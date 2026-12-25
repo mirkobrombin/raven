@@ -68,7 +68,7 @@ namespace {
 
 bool known_code_page(uint32_t page)
 {
-	return page == 437 || page == 850 || page == 1252 || page == 65001 || native_single_byte_page(page) != nullptr;
+	return page == 1252 || page == 65001 || native_single_byte_page(page) != nullptr || native_double_byte_page(page) != nullptr;
 }
 
 // Console control handlers (SetConsoleCtrlHandler) and the Ctrl+C and Ctrl+Break presses that wait for them. The terminal signals Ctrl+C
@@ -533,7 +533,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	registry.add("SetConsoleTitleA", 1, [title_output, &context, &console](ApiCall &call) {
-		console.set_title(title_output(), from_ansi(call.narrow(call[0]), context.launch.ansi_code_page));
+		console.set_title(title_output(), from_ansi(call.narrow(call[0]), system_ansi_page()));
 		call.ret(1);
 	});
 	const auto get_title = [&context, &console](ApiCall &call, bool wide) {
@@ -543,7 +543,7 @@ void register_console_api(ApiRegistry &registry, KernelContext &context)
 			call.put_wide(call[0], title.substr(0, capacity ? capacity - 1 : 0), capacity);
 			call.ret(std::min<size_t>(title.size(), capacity ? capacity - 1 : 0));
 		} else {
-			const auto narrow = to_ansi(title, context.launch.ansi_code_page);
+			const auto narrow = to_ansi(title, system_ansi_page());
 			call.put_narrow(call[0], std::string_view(narrow).substr(0, capacity ? capacity - 1 : 0), capacity);
 			call.ret(std::min<size_t>(narrow.size(), capacity ? capacity - 1 : 0));
 		}

@@ -309,6 +309,18 @@ std::optional<ActivationContexts::Assembly> ActivationContexts::resolve(const As
 	return best;
 }
 
+// Whether a program's manifest sets activeCodePage to UTF-8, which makes that the code page of its ANSI functions.
+static bool asks_for_unicode(std::string_view manifest)
+{
+	const auto text = lowered(std::string(manifest));
+	auto at = text.find("<activecodepage");
+	at = at == text.npos ? at : text.find('>', at);
+	if (at == text.npos)
+		return false;
+	at = text.find_first_not_of(" \t\r\n", at + 1);
+	return at != text.npos && text.compare(at, 5, "utf-8") == 0;
+}
+
 void ActivationContexts::prepare(const std::filesystem::path &store, bool wide, std::string_view program_manifest,
 	const std::filesystem::path &application_folder)
 {
@@ -316,6 +328,8 @@ void ActivationContexts::prepare(const std::filesystem::path &store, bool wide, 
 	wide_process = wide;
 	application = application_folder;
 	program = program_manifest.empty() ? std::nullopt : parse(program_manifest, false);
+	if (asks_for_unicode(program_manifest))
+		use_unicode_ansi_page();
 }
 
 std::filesystem::path ActivationContexts::folder_of(const Assembly &assembly) const
@@ -677,7 +691,7 @@ void register_actctx_api(ApiRegistry &registry, KernelContext &context)
 		const uint64_t resource_name = word(narrow ? 20 : 32, narrow ? 4 : 8);
 		const uint64_t module = word(narrow ? 28 : 48, narrow ? 4 : 8);
 		std::string manifest;
-		std::u16string path = !source ? std::u16string() : ansi ? from_ansi(call.narrow(source, 1024), 1252) : call.wide(source, 1024);
+		std::u16string path = !source ? std::u16string() : ansi ? from_ansi(call.narrow(source, 1024), system_ansi_page()) : call.wide(source, 1024);
 		const bool from_resource = (flags & 0x8) || (flags & 0x80);
 		if (from_resource) {
 			// The resource of a loaded module, read from its image; RT_MANIFEST with the name asked for, else the first one.

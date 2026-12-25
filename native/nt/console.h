@@ -1,5 +1,7 @@
 #pragma once
 
+#include "text.h"
+
 #include "console_cells.h"
 
 #include <array>
@@ -184,7 +186,7 @@ public:
 	// What WriteFile puts on a screen buffer: text in the output code page, written to the terminal as UTF-8.
 	bool write_text(int descriptor, std::string_view bytes);
 	// A console starts on the OEM code page, as on Windows; the text a program reads and writes in it is UTF-8 on the terminal.
-	uint32_t input_code_page = 437, output_code_page = 437;
+	uint32_t input_code_page = system_oem_page(), output_code_page = system_oem_page();
 
 	// Puts the terminal back as it was before this process changed it.
 	void restore();
