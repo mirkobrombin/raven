@@ -177,3 +177,80 @@ static HRESULT plain_sound(xact_sound_bank *out, sound *made, UINT32 wave, UINT3
 	only->wave.choices[0].bank = (BYTE)bank;
 	return S_OK;
 }
+
+static HRESULT read_tracks(xact_sound_bank *out, reader *from, sound *made, UINT32 content)
+{
+	HRESULT status = S_OK;
+	for (UINT32 at = 0; at < made->track_count && SUCCEEDED(status); ++at) {
+		track *const each = made->tracks + at;
+		reader events = *from;
+		each->volume = volume_of(take(from, 1));
+		events.bad = from->bad;
+		go_to(&events, take(from, 4));
+		each->filter = NO_FILTER;
+		if (content > FIRST_CONTENT) {
+			const UINT32 filter = take(from, 2);
+			if (filter & 1)
+				each->filter = filter >> 1 & 3;
+			each->q = (BYTE)(filter >> 8);
+			each->frequency = (WORD)take(from, 2);
+		}
+		each->count = (BYTE)take(&events, 1);
+		if (from->bad || events.bad)
+			return XACT_INVALID_DATA;
+		if (!(each->events = arena_take(&out->memory, each->count * sizeof *each->events)))
+			return E_OUTOFMEMORY;
+		for (UINT32 number = 0; number < each->count && SUCCEEDED(status); ++number)
+			status = read_event(out, &events, each->events + number, content);
+		if (events.bad)
+			status = XACT_INVALID_DATA;
+	}
+	return status;
+}
+
+static HRESULT read_sound(xact_sound_bank *out, reader *from, sound *made, UINT32 content)
+{
+	HRESULT status = S_OK;
+	made->code = (UINT32)(from->at - from->start);
+	const UINT32 flags = take(from, 1);
+	made->category = (WORD)take(from, 2);
+	made->volume = volume_of(take(from, 1));
+	made->pitch = (SHORT)take(from, 2);
+	made->priority = (BYTE)take(from, 1);
+	const UINT32 length = take(from, 2);
+	if (flags & SOUND_HAS_TRACKS) {
+		made->track_count = (BYTE)take(from, 1);
+		if (!(made->tracks = arena_take(&out->memory, made->track_count * sizeof *made->tracks)))
+			return E_OUTOFMEMORY;
+	} else {
+		const UINT32 wave = take(from, 2);
+		status = plain_sound(out, made, wave, take(from, 1));
+	}
+	if (flags & SOUND_MAY_HAVE_CURVES) {
+		skip(from, 2);
+		if (SUCCEEDED(status) && flags & SOUND_HAS_CURVES)
+			status = read_codes(out, from, &made->curves);
+		for (UINT32 at = 0; at < made->track_count && SUCCEEDED(status) && flags & TRACKS_HAVE_CURVES; ++at)
+			status = read_codes(out, from, &made->tracks[at].curves);
+	}
+	if (SUCCEEDED(status) && flags & SOUND_HAS_PRESETS) {
+		skip(from, 2);
+		status = read_codes(out, from, &made->presets);
+	}
+	if (SUCCEEDED(status) && flags & SOUND_HAS_TRACKS)
+		status = read_tracks(out, from, made, content);
+	/* The events of its tracks may come before the next sound. */
+	if (length && !from->bad)
+		go_to(from, made->code + length);
+	return FAILED(status) ? status : from->bad ? XACT_INVALID_DATA : S_OK;
+}
+
+static sound *sound_of(const xact_sound_bank *from, UINT32 code)
+{
+	for (UINT32 at = 0; at < from->sound_count; ++at)
+		if (from->sounds[at].code == code)
+			return from->sounds + at;
+	return NULL;
+}
+
+/* ---- cues ---- */
