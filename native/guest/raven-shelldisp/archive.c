@@ -312,3 +312,57 @@ static HRESULT add_file(builder *self, const WCHAR *name, const WCHAR *path)
 	CloseHandle(file);
 	return status;
 }
+
+static HRESULT add_directory(builder *self, const WCHAR *name, const WCHAR *path)
+{
+	WCHAR *const pattern = joined(path, L'\\', L"*"), *const own = joined(name, 0, L"/");
+	WIN32_FIND_DATAW found;
+	HANDLE walk;
+	HRESULT status = S_OK;
+	BOOL empty = TRUE;
+	if (!pattern || !own)
+		status = E_OUTOFMEMORY;
+	else if ((walk = FindFirstFileW(pattern, &found)) != INVALID_HANDLE_VALUE) {
+		do {
+			WCHAR *inner, *outer;
+			if (!lstrcmpW(found.cFileName, L".") || !lstrcmpW(found.cFileName, L".."))
+				continue;
+			empty = FALSE;
+			inner = joined(name, L'/', found.cFileName);
+			outer = joined(path, L'\\', found.cFileName);
+			status = !inner || !outer ? E_OUTOFMEMORY : found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? add_directory(self, inner, outer) : add_file(self, inner, outer);
+			release_memory(inner);
+			release_memory(outer);
+		} while (SUCCEEDED(status) && FindNextFileW(walk, &found));
+		FindClose(walk);
+	}
+	/* Only an empty folder needs an entry of its own. */
+	if (SUCCEEDED(status) && empty)
+		status = add_entry(self, own, NULL, 0, NULL, TRUE);
+	release_memory(pattern);
+	release_memory(own);
+	return status;
+}
+
+HRESULT archive_add(const WCHAR *archive, const WCHAR *inner, const WCHAR *path)
+{
+	const DWORD attributes = GetFileAttributesW(path);
+	builder self = {INVALID_HANDLE_VALUE};
+	WCHAR *name;
+	HRESULT status;
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	if (!(name = joined(inner, L'/', PathFindFileNameW(path))))
+		return E_OUTOFMEMORY;
+	status = builder_open(&self, archive);
+	if (SUCCEEDED(status)) {
+		status = attributes & FILE_ATTRIBUTE_DIRECTORY ? add_directory(&self, name, path) : add_file(&self, name, path);
+		/* What was put in before a failure stays, with a directory that knows it. */
+		if (FAILED(builder_close(&self, S_OK)) && SUCCEEDED(status))
+			status = E_FAIL;
+	} else {
+		builder_close(&self, status);
+	}
+	release_memory(name);
+	return status;
+}
