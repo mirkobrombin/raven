@@ -161,3 +161,97 @@ static HRESULT to_units(date_time *self, BOOL local, LONGLONG *out)
 	*out = (LONGLONG)value.QuadPart;
 	return S_OK;
 }
+
+static HRESULT from_units(date_time *self, LONGLONG from, BOOL local)
+{
+	ULARGE_INTEGER value;
+	FILETIME moment, world_time;
+	SYSTEMTIME fields, world;
+	LONG offset = 0;
+	int part;
+	value.QuadPart = (ULONGLONG)from;
+	moment.dwLowDateTime = value.LowPart;
+	moment.dwHighDateTime = value.HighPart;
+	if (from < 0 || !FileTimeToSystemTime(&moment, &fields))
+		return tell(wbemErrValueOutOfRange);
+	if (local && TzSpecificLocalTimeToSystemTime(NULL, &fields, &world) && SystemTimeToFileTime(&world, &world_time)) {
+		ULARGE_INTEGER there;
+		there.LowPart = world_time.dwLowDateTime;
+		there.HighPart = world_time.dwHighDateTime;
+		offset = (LONG)((from / units - (LONGLONG)(there.QuadPart / (ULONGLONG)units)) / 60);
+	}
+	self->span = FALSE;
+	self->values[YEAR] = fields.wYear;
+	self->values[MONTH] = fields.wMonth;
+	self->values[DAY] = fields.wDay;
+	self->values[HOURS] = fields.wHour;
+	self->values[MINUTES] = fields.wMinute;
+	self->values[SECONDS] = fields.wSecond;
+	self->values[MICROSECONDS] = (LONG)(from % units / 10);
+	self->values[UTC] = offset;
+	for (part = 0; part < PARTS; ++part)
+		self->told[part] = TRUE;
+	return S_OK;
+}
+
+/* Days of scripts begin on 30 December 1899. */
+static const LONGLONG first_day = 94353120000000000LL;
+
+static HRESULT WINAPI time_GetVarDate(date_time *self, VARIANT_BOOL local, DATE *out)
+{
+	LONGLONG value;
+	const HRESULT status = to_units(self, local != VARIANT_FALSE, &value);
+	*out = 0;
+	if (FAILED(status))
+		return status;
+	if (self->span)
+		*out = (double)value / (double)day_units;
+	else {
+		const LONGLONG since = value - first_day, day = since >= 0 ? since / day_units : -((-since + day_units - 1) / day_units);
+		const double rest = (double)(since - day * day_units) / (double)day_units;
+		/* Before that day the hours still count forward. */
+		*out = day >= 0 ? (double)day + rest : (double)day - rest;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI time_SetVarDate(date_time *self, DATE from, VARIANT_BOOL local)
+{
+	const LONGLONG day = (LONGLONG)from;
+	const double rest = from >= 0 ? from - (double)day : (double)day - from;
+	/* Scripts tell times to the second. */
+	const LONGLONG seconds = (LONGLONG)(rest * 86400.0 + 0.5);
+	return from_units(self, first_day + day * day_units + seconds * units, local != VARIANT_FALSE);
+}
+
+static HRESULT WINAPI time_GetFileTime(date_time *self, VARIANT_BOOL local, BSTR *out)
+{
+	WCHAR text[24];
+	LONGLONG value;
+	int at = ARRAYSIZE(text) - 1;
+	const HRESULT status = to_units(self, local != VARIANT_FALSE, &value);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	text[at] = 0;
+	do
+		text[--at] = (WCHAR)('0' + value % 10);
+	while (value /= 10);
+	return give_text(out, text + at);
+}
+
+static HRESULT WINAPI time_SetFileTime(date_time *self, BSTR text, VARIANT_BOOL local)
+{
+	LONGLONG value = 0;
+	const WCHAR *at = text ? text : L"";
+	if (!*at)
+		return tell(wbemErrInvalidSyntax);
+	for (; *at; ++at) {
+		if (*at < '0' || *at > '9')
+			return tell(wbemErrInvalidSyntax);
+		if (value > (0x7fffffffffffffffLL - 9) / 10)
+			return tell(wbemErrValueOutOfRange);
+		value = value * 10 + (*at - '0');
+	}
+	return from_units(self, value, local != VARIANT_FALSE);
+}
