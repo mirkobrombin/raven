@@ -263,3 +263,72 @@ static BOOL read_side(bits *from, const layer3_frame *about, granule *to)
 	to->last_table = take(from, 1);
 	return to->pairs <= 288;
 }
+
+static int long_count(const layer3_frame *about, const granule *of) { return of->kind != 2 ? 22 : of->mixed ? (about->halved ? 6 : 8) : 0; }
+static int short_start(const granule *of) { return of->kind != 2 ? 13 : of->mixed ? 3 : 0; }
+
+/* MPEG 1: a part of the bands may keep the factors of the granule before. */
+static void read_factors(bits *from, const layer3_frame *about, granule *to, const granule *before, int kept)
+{
+	static const BYTE low[16] = {0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4}, high[16] = {0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3}, groups[5] = {0, 6, 11, 16, 21};
+	const int first = low[to->factors], second = high[to->factors];
+	memset(to->short_factors, 0, sizeof to->short_factors);
+	to->long_factors[21] = 0;
+	if (to->kind != 2) {
+		for (int group = 0; group < 4; ++group)
+			for (int band = groups[group]; band < groups[group + 1]; ++band)
+				to->long_factors[band] = before && kept & 8 >> group ? before->long_factors[band] : (BYTE)take(from, band < 11 ? first : second);
+	} else {
+		for (int band = 0; band < long_count(about, to); ++band)
+			to->long_factors[band] = (BYTE)take(from, first);
+		for (int band = short_start(to); band < 12; ++band)
+			for (int part = 0; part < 3; ++part)
+				to->short_factors[band][part] = (BYTE)take(from, band < 6 ? first : second);
+	}
+	memset(to->long_limits, 7, sizeof to->long_limits);
+	memset(to->short_limits, 7, sizeof to->short_limits);
+}
+
+/* MPEG 2: four groups of bands, whose sizes follow from the number of the way the factors are packed. */
+static void read_later_factors(bits *from, const layer3_frame *about, granule *to, BOOL places)
+{
+	static const BYTE counts[6][3][4] = {{{6, 5, 5, 5}, {9, 9, 9, 9}, {6, 9, 9, 9}}, {{6, 5, 7, 3}, {9, 9, 12, 6}, {6, 9, 12, 6}}, {{11, 10, 0, 0}, {18, 18, 0, 0}, {15, 18, 0, 0}},
+		{{7, 7, 7, 0}, {12, 12, 12, 0}, {6, 15, 12, 0}}, {{6, 6, 6, 3}, {12, 9, 9, 6}, {6, 12, 9, 6}}, {{8, 8, 5, 0}, {15, 12, 9, 0}, {6, 18, 9, 0}}};
+	int way, lengths[4] = {0}, packed = to->factors;
+	if (places) {
+		packed >>= 1;
+		if (packed < 180)
+			way = 3, lengths[0] = packed / 36, lengths[1] = packed % 36 / 6, lengths[2] = packed % 6;
+		else if (packed < 244)
+			way = 4, packed -= 180, lengths[0] = packed >> 4 & 3, lengths[1] = packed >> 2 & 3, lengths[2] = packed & 3;
+		else
+			way = 5, packed -= 244, lengths[0] = packed / 3, lengths[1] = packed % 3;
+	} else if (packed < 400) {
+		way = 0, lengths[0] = (packed >> 4) / 5, lengths[1] = (packed >> 4) % 5, lengths[2] = packed >> 2 & 3, lengths[3] = packed & 3;
+	} else if (packed < 500) {
+		way = 1, packed -= 400, lengths[0] = (packed >> 2) / 5, lengths[1] = (packed >> 2) % 5, lengths[2] = packed & 3;
+	} else {
+		way = 2, packed -= 500, lengths[0] = packed / 3, lengths[1] = packed % 3;
+		to->raise = TRUE;
+	}
+	const BYTE *const count = counts[way][to->kind != 2 ? 0 : to->mixed ? 2 : 1];
+	const int longs = to->kind != 2 ? 21 : long_count(about, to), all = longs + (to->kind != 2 ? 0 : (12 - short_start(to)) * 3);
+	int group = 0, left = count[0];
+	memset(to->long_factors, 0, sizeof to->long_factors);
+	memset(to->short_factors, 0, sizeof to->short_factors);
+	memset(to->long_limits, 255, sizeof to->long_limits);
+	memset(to->short_limits, 255, sizeof to->short_limits);
+	for (int at = 0; at < all; ++at, --left) {
+		while (!left && group < 3)
+			left = count[++group];
+		const int length = lengths[group], place = at - longs;
+		const BYTE value = (BYTE)take(from, length), limit = length ? (BYTE)((1 << length) - 1) : 255;
+		if (at < longs) {
+			to->long_factors[at] = value;
+			to->long_limits[at] = limit;
+		} else {
+			to->short_factors[short_start(to) + place / 3][place % 3] = value;
+			to->short_limits[short_start(to) + place / 3][place % 3] = limit;
+		}
+	}
+}
