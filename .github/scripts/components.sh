@@ -39,6 +39,8 @@ case "${1:-}" in
 -DRAVEN_METADATA_DIR=${components}/metadata
 -DRAVEN_XAML_COMPONENT_DIR=${components}/xaml
 -DRAVEN_XAML32_COMPONENT_DIR=${components}/xaml32
+-DRAVEN_CXX_COMPONENT_DIR=${components}/cxx
+-DRAVEN_CXX32_COMPONENT_DIR=${components}/cxx32
 EOF
         ;;
     *)
