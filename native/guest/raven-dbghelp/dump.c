@@ -180,3 +180,101 @@ static BOOL readable_region(const dump *of, ULONG64 address, ULONG64 *start, ULO
 	*end = *start + about.RegionSize;
 	return TRUE;
 }
+
+#ifdef _WIN64
+#define STACK_OF(context) ((context).Rsp)
+#define PC_OF(context) ((context).Rip)
+#else
+#define STACK_OF(context) ((context).Esp)
+#define PC_OF(context) ((context).Eip)
+#endif
+
+static void take_threads(dump *to)
+{
+	enum { AROUND = 128 };
+	THREADENTRY32 entry = {.dwSize = sizeof entry};
+	const BOOL own = to->id == GetCurrentProcessId();
+	const HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	table found = {0};
+	for (BOOL more = list != INVALID_HANDLE_VALUE && Thread32First(list, &entry); more; more = Thread32Next(list, &entry)) {
+		MINIDUMP_CALLBACK_INPUT in = {0};
+		MINIDUMP_CALLBACK_OUTPUT out = {.ThreadWriteFlags = 0x7f};
+		if (entry.th32OwnerProcessID != to->id)
+			continue;
+		in.IncludeThread.ThreadId = entry.th32ThreadID;
+		if (to->callback && !(ask(to, IncludeThreadCallback, &in, &out) || out.ThreadWriteFlags == 0x7f))
+			continue;
+		thread *made = append(&found, sizeof *made);
+		if (made) {
+			made->out.ThreadId = entry.th32ThreadID;
+			made->out.Priority = (ULONG32)entry.tpBasePri;
+			made->handle = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
+		}
+	}
+	if (list != INVALID_HANDLE_VALUE)
+		CloseHandle(list);
+	thread *threads = found.items;
+	/* Another process stands still until its stacks are copied. The own one's threads could hold a lock this needs, so each stops only
+	 * for its registers to be read. */
+	for (DWORD i = 0; i < found.count; ++i) {
+		thread *one = &threads[i];
+		thread_basics about;
+		if (!one->handle)
+			continue;
+		if (NT_SUCCESS(NtQueryInformationThread(one->handle, (THREADINFOCLASS)0, &about, sizeof about, NULL)))
+			one->out.Teb = (ULONG_PTR)about.teb;
+		one->context.ContextFlags = CONTEXT_FULL | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT | CONTEXT_DEBUG_REGISTERS;
+		if (one->out.ThreadId == to->writer && own) {
+			one->context = *to->own;
+			continue;
+		}
+		const DWORD count = SuspendThread(one->handle);
+		one->out.SuspendCount = count == (DWORD)-1 ? 0 : count;
+		if (!GetThreadContext(one->handle, &one->context))
+			one->context.ContextFlags = 0;
+		if (own && count != (DWORD)-1)
+			ResumeThread(one->handle);
+	}
+	for (DWORD i = 0; i < found.count; ++i) {
+		thread *one = &threads[i];
+		ULONG64 start = 0, end = 0;
+		MINIDUMP_CALLBACK_INPUT in = {0};
+		MINIDUMP_CALLBACK_OUTPUT out = {.ThreadWriteFlags = ThreadWriteThread | ThreadWriteStack | ThreadWriteContext | ThreadWriteInstructionWindow};
+		NT_TIB block;
+		if (one->out.Teb && ReadProcessMemory(to->process, (const void *)(ULONG_PTR)one->out.Teb, &block, sizeof block, NULL)) {
+			end = (ULONG_PTR)block.StackBase;
+			start = one->context.ContextFlags ? STACK_OF(one->context) : (ULONG_PTR)block.StackLimit;
+			if (start >= end || start < (ULONG_PTR)block.StackLimit)
+				start = (ULONG_PTR)block.StackLimit;
+		}
+		in.Thread.ThreadId = one->out.ThreadId;
+		in.Thread.ThreadHandle = one->handle;
+		in.Thread.Context = one->context;
+		in.Thread.SizeOfContext = sizeof one->context;
+		in.Thread.StackBase = end;
+		in.Thread.StackEnd = start;
+		if (to->callback && !ask(to, ThreadCallback, &in, &out))
+			out.ThreadWriteFlags = 0;
+		if (out.ThreadWriteFlags & ThreadWriteThread) {
+			if (out.ThreadWriteFlags & ThreadWriteContext)
+				one->out.ThreadContext = (MINIDUMP_LOCATION_DESCRIPTOR){sizeof one->context, put(to, &one->context, sizeof one->context)};
+			if ((out.ThreadWriteFlags & ThreadWriteStack) && start < end) {
+				one->out.Stack.StartOfMemoryRange = start;
+				one->out.Stack.Memory = add_memory(to, start, end - start);
+			}
+			if ((out.ThreadWriteFlags & ThreadWriteInstructionWindow) && one->context.ContextFlags && readable_region(to, PC_OF(one->context), &start, &end)) {
+				const ULONG64 pc = PC_OF(one->context), first = pc - start > AROUND ? pc - AROUND : start, last = end - pc > AROUND ? pc + AROUND : end;
+				add_memory(to, first, last - first);
+			}
+			MINIDUMP_THREAD *made = append(&to->threads, sizeof *made);
+			if (made)
+				*made = one->out;
+		}
+	}
+	for (DWORD i = 0; i < found.count; ++i)
+		if (threads[i].handle) {
+			if (!own)
+				ResumeThread(threads[i].handle);
+			CloseHandle(threads[i].handle);
+		}
+	release(found.items);
