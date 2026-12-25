@@ -254,3 +254,22 @@ API(BOOL) RangeMapAddPeImageSections(PVOID map, PCWSTR name, PVOID mapping, DWOR
 	}
 	return TRUE;
 }
+
+static BOOL use_pieces(const table *map, DWORD64 at, BYTE *out, const BYTE *in, DWORD size, DWORD *done)
+{
+	const piece *pieces = map->items;
+	DWORD count = 0;
+	for (DWORD i = 0; i < map->count && !count; ++i)
+		if (at >= pieces[i].start && at - pieces[i].start < pieces[i].size) {
+			const DWORD64 rest = pieces[i].size - (at - pieces[i].start);
+			BYTE *place = (BYTE *)pieces[i].bytes + (at - pieces[i].start);
+			count = size < rest ? size : (DWORD)rest;
+			memcpy(out ? out : place, out ? place : in, count);
+		}
+	if (done)
+		*done = count;
+	return count ? TRUE : set_error(ERROR_NOACCESS);
+}
+
+API(BOOL) RangeMapRead(PVOID map, DWORD64 at, PVOID out, DWORD size, DWORD flags, PDWORD done) { return use_pieces(map, at, out, NULL, size, done); }
+API(BOOL) RangeMapWrite(PVOID map, DWORD64 at, PVOID in, DWORD size, DWORD flags, PDWORD done) { return use_pieces(map, at, NULL, in, size, done); }
