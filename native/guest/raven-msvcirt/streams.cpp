@@ -184,3 +184,93 @@ int ios::xalloc()
 	unlockc();
 	return index;
 }
+
+void ios::setlock()
+{
+	--unlocked_;
+	if (buffer_)
+		buffer_->setlock();
+}
+void ios::clrlock()
+{
+	if (unlocked_ <= 0)
+		++unlocked_;
+	if (buffer_)
+		buffer_->clrlock();
+}
+void ios::lock()
+{
+	if (unlocked_ < 0)
+		EnterCriticalSection(&section_);
+}
+void ios::unlock()
+{
+	if (unlocked_ < 0)
+		LeaveCriticalSection(&section_);
+}
+void ios::lockbuf()
+{
+	if (buffer_)
+		buffer_->lock();
+}
+void ios::unlockbuf()
+{
+	if (buffer_)
+		buffer_->unlock();
+}
+void ios::lockc() { EnterCriticalSection(&x_lockc); }
+void ios::unlockc() { LeaveCriticalSection(&x_lockc); }
+_CRT_CRITICAL_SECTION *ios::lockptr() { return &section_; }
+
+ios &__cdecl dec(ios &stream)
+{
+	stream.setf(ios::dec, ios::basefield);
+	return stream;
+}
+ios &__cdecl hex(ios &stream)
+{
+	stream.setf(ios::hex, ios::basefield);
+	return stream;
+}
+ios &__cdecl oct(ios &stream)
+{
+	stream.setf(ios::oct, ios::basefield);
+	return stream;
+}
+
+/* Streams on a buffer of the caller's. */
+iostream::iostream() {}
+iostream::iostream(streambuf *buffer) : ios(buffer), istream(buffer), ostream(buffer) {}
+iostream::iostream(const iostream &other) : ios(other), istream(other), ostream(other) {}
+iostream::~iostream() {}
+iostream &iostream::operator=(streambuf *buffer)
+{
+	istream::operator=(buffer);
+	ostream::operator=(buffer);
+	return *this;
+}
+iostream &iostream::operator=(iostream &other) { return *this = other.rdbuf(); }
+
+istream_withassign::istream_withassign() {}
+istream_withassign::istream_withassign(streambuf *buffer) : ios(buffer), istream(buffer) {}
+istream_withassign::istream_withassign(const istream_withassign &other) : ios(other), istream(other) {}
+istream_withassign::~istream_withassign() {}
+istream &istream_withassign::operator=(const istream &other) { return istream::operator=(other); }
+istream &istream_withassign::operator=(streambuf *buffer) { return istream::operator=(buffer); }
+istream_withassign &istream_withassign::operator=(const istream_withassign &other)
+{
+	istream::operator=(other);
+	return *this;
+}
+
+ostream_withassign::ostream_withassign() {}
+ostream_withassign::ostream_withassign(streambuf *buffer) : ios(buffer), ostream(buffer) {}
+ostream_withassign::ostream_withassign(const ostream_withassign &other) : ios(other), ostream(other) {}
+ostream_withassign::~ostream_withassign() {}
+ostream &ostream_withassign::operator=(const ostream &other) { return ostream::operator=(other); }
+ostream &ostream_withassign::operator=(streambuf *buffer) { return ostream::operator=(buffer); }
+ostream_withassign &ostream_withassign::operator=(const ostream_withassign &other)
+{
+	ostream::operator=(other);
+	return *this;
+}
