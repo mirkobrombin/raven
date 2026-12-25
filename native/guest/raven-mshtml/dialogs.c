@@ -434,3 +434,49 @@ int run_application(const WCHAR *line, int show)
 				style = WS_POPUP;
 			else if (says(own, L"border", L"dialog") || says(own, L"border", L"thin"))
 				style &= ~(DWORD)WS_THICKFRAME;
+			SetWindowLongW(handle, GWL_STYLE, (LONG)style);
+			if (says(own, L"showintaskbar", L"no"))
+				SetWindowLongW(handle, GWL_EXSTYLE, WS_EX_TOOLWINDOW);
+			SetWindowPos(handle, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+			if (says(own, L"windowstate", L"maximize"))
+				show = SW_SHOWMAXIMIZED;
+			else if (says(own, L"windowstate", L"minimize"))
+				show = SW_SHOWMINIMIZED;
+			object_drop(&sketch->base.base);
+		}
+	}
+	page->command_line = line;
+	SendMessageW(handle, WM_SIZE, SIZE_RESTORED, 0);
+	load_text(page, text, address);
+	if (script) {
+		const BOOL quoted = *rest == '"', visual = rest[quoted] == 'v' || rest[quoted] == 'V';
+		WCHAR *const code = copy_text(rest + quoted + (visual ? 9 : 11));
+		if (code && quoted && *code && code[lstrlenW(code) - 1] == '"')
+			code[lstrlenW(code) - 1] = 0;
+		if (code)
+			run_script(page, visual ? L"VBScript" : L"JScript", code, 0);
+		release_memory(code);
+	}
+	if (!self.done && !page->view->closed) {
+		VARIANT name;
+		if (SUCCEEDED(object_read_name(&page->base.base, L"title", &name))) {
+			title = name.bstrVal;
+			SetWindowTextW(handle, title && *title ? title : address);
+			VariantClear(&name);
+		}
+		ShowWindow(handle, show);
+		SetForegroundWindow(handle);
+	}
+	message.wParam = 0;
+	while (GetMessageW(&message, NULL, 0, 0) > 0) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	object_drop(&page->base.base);
+	object_drop(&page->base.base);
+	release_memory(text);
+	release_memory(bytes);
+	release_memory(address);
+	release_memory(word);
+	return (int)message.wParam;
+}
