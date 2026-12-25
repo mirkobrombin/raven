@@ -203,3 +203,62 @@ static HRESULT WINAPI profile_remove(IWMProfile3 *self, IWMStreamConfig *stream)
 	const HRESULT status = stream ? IWMStreamConfig_GetStreamNumber(stream, &number) : E_INVALIDARG;
 	return FAILED(status) ? status : profile_remove_numbered(self, number);
 }
+
+/* The profile keeps what the stream says now; what the program changes in its own object later needs another call. */
+static HRESULT copy_config(IWMStreamConfig *from, IWMStreamConfig **out)
+{
+	const config *const self = (const config *)from;
+	HRESULT status;
+	if (!from || from->lpVtbl != &config_table)
+		return E_INVALIDARG;
+	if (FAILED(status = make_config(self->number, self->type, self->bits_per_second, out)))
+		return status;
+	((config *)*out)->window = self->window;
+	if (self->name)
+		keep_text(&((config *)*out)->name, self->name);
+	if (self->connection)
+		keep_text(&((config *)*out)->connection, self->connection);
+	return S_OK;
+}
+static HRESULT WINAPI profile_add(IWMProfile3 *face, IWMStreamConfig *stream)
+{
+	profile *const self = (profile *)face;
+	IWMStreamConfig *made;
+	const HRESULT status = copy_config(stream, &made);
+	if (FAILED(status))
+		return status;
+	if (!((config *)made)->number || self->count == MOST_STREAMS || place_of(self, ((config *)made)->number) < self->count) {
+		IWMStreamConfig_Release(made);
+		return NS_E_INVALID_STREAM;
+	}
+	self->streams[self->count++] = made;
+	return S_OK;
+}
+static HRESULT WINAPI profile_change(IWMProfile3 *face, IWMStreamConfig *stream)
+{
+	profile *const self = (profile *)face;
+	IWMStreamConfig *made;
+	const HRESULT status = copy_config(stream, &made);
+	DWORD index;
+	if (FAILED(status))
+		return status;
+	if ((index = place_of(self, ((config *)made)->number)) == self->count) {
+		IWMStreamConfig_Release(made);
+		return NS_E_NO_STREAM;
+	}
+	IWMStreamConfig_Release(self->streams[index]);
+	self->streams[index] = made;
+	return S_OK;
+}
+static HRESULT WINAPI profile_create(IWMProfile3 *face, REFGUID kind, IWMStreamConfig **out)
+{
+	const profile *const self = (profile *)face;
+	WM_MEDIA_TYPE type = {0};
+	WORD number = 1;
+	if (!out || !kind)
+		return E_INVALIDARG;
+	while (place_of(self, number) < self->count)
+		++number;
+	type.majortype = *kind;
+	return make_config(number, &type, 0, out);
+}
