@@ -775,3 +775,87 @@ static HRESULT WINAPI device_current_view(void *self, void **out)
 }
 
 /* ---- the first version, which draws from buffers of commands ---- */
+
+static HRESULT WINAPI device_initialize(void *self, IDirect3D *space, GUID *kind, D3DDEVICEDESC *about) { return DDERR_ALREADYINITIALIZED; }
+static HRESULT WINAPI device_commands(void *self, D3DEXECUTEBUFFERDESC *about, void **out, IUnknown *outer) { return outer ? CLASS_E_NOAGGREGATION : make_commands(device_of(self), about, out); }
+static HRESULT WINAPI device_execute(void *self, void *commands, void *with, DWORD flags)
+{
+	if (!commands || !with || view_of(with)->on != device_of(self))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	ANSWER(run_commands(device_of(self), commands, view_of(with)));
+}
+/* What lies under a point was never told by any card's driver. */
+static HRESULT WINAPI device_pick(void *self, void *commands, void *with, DWORD flags, D3DRECT *part) { return D3D_OK; }
+static HRESULT WINAPI device_picked(void *self, DWORD *count, D3DPICKRECORD *out)
+{
+	if (!count)
+		return DDERR_INVALIDPARAMS;
+	*count = 0;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_make_matrix(void *self, D3DMATRIXHANDLE *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	D3DMATRIX *const made = grab(sizeof *made);
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	ENTER;
+	*out = name_object(NAMED_MATRIX, made);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_write_matrix(void *self, D3DMATRIXHANDLE name, D3DMATRIX *from)
+{
+	device *const on = device_of(self);
+	ENTER;
+	D3DMATRIX *const to = named_object(name, NAMED_MATRIX);
+	if (!to || !from)
+		ANSWER(DDERR_INVALIDPARAMS);
+	*to = *from;
+	/* A matrix in use counts at once. */
+	for (DWORD state = 1; state < TRANSFORMS; ++state)
+		if (on->matrices[state] == name)
+			set_transform(on, state, to);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_read_matrix(void *self, D3DMATRIXHANDLE name, D3DMATRIX *out)
+{
+	ENTER;
+	const D3DMATRIX *const from = named_object(name, NAMED_MATRIX);
+	if (!from || !out)
+		ANSWER(DDERR_INVALIDPARAMS);
+	*out = *from;
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_delete_matrix(void *self, D3DMATRIXHANDLE name)
+{
+	ENTER;
+	D3DMATRIX *const gone = named_object(name, NAMED_MATRIX);
+	if (gone) {
+		forget_name(name);
+		release(gone);
+	}
+	ANSWER(D3D_OK);
+}
+
+#define ANY (void *)
+static const IDirect3DDeviceVtbl first_table = {ANY device_query, ANY device_reference, ANY device_release, ANY device_initialize, ANY device_old_caps, ANY device_swap_textures, ANY device_commands, ANY device_stats, ANY device_execute,
+	ANY device_add_view, ANY device_delete_view, ANY device_next_view, ANY device_pick, ANY device_picked, ANY device_formats, ANY device_make_matrix, ANY device_write_matrix, ANY device_read_matrix,
+	ANY device_delete_matrix, ANY device_begin, ANY device_end, ANY device_space};
+static const IDirect3DDevice2Vtbl second_table = {ANY device_query, ANY device_reference, ANY device_release, ANY device_old_caps, ANY device_swap_textures, ANY device_stats, ANY device_add_view, ANY device_delete_view,
+	ANY device_next_view, ANY device_formats, ANY device_begin, ANY device_end, ANY device_space, ANY device_use_view, ANY device_current_view, ANY device_set_target, ANY device_get_target, ANY device_open,
+	ANY device_open_indexed, ANY device_vertex, ANY device_index, ANY device_close, ANY device_get_render, ANY device_set_render, ANY device_get_light_state, ANY device_set_light_state, ANY device_set_transform,
+	ANY device_get_transform, ANY device_multiply, ANY device_draw, ANY device_draw_indexed, ANY device_set_clipped, ANY device_get_clipped};
+static const IDirect3DDevice3Vtbl third_table = {ANY device_query, ANY device_reference, ANY device_release, ANY device_old_caps, ANY device_stats, ANY device_add_view, ANY device_delete_view, ANY device_next_view,
+	ANY device_formats, ANY device_begin, ANY device_end, ANY device_space, ANY device_use_view, ANY device_current_view, ANY device_set_target, ANY device_get_target, ANY device_open, ANY device_open_indexed,
+	ANY device_vertex, ANY device_index, ANY device_close, ANY device_get_render, ANY device_set_render, ANY device_get_light_state, ANY device_set_light_state, ANY device_set_transform, ANY device_get_transform,
+	ANY device_multiply, ANY device_draw, ANY device_draw_indexed, ANY device_set_clipped, ANY device_get_clipped, ANY device_draw_strided, ANY device_draw_indexed_strided, ANY device_draw_buffer,
+	ANY device_draw_indexed_buffer_3, ANY device_spheres, ANY device_get_texture, ANY device_set_texture, ANY device_get_stage, ANY device_set_stage, ANY device_validate};
+static const IDirect3DDevice7Vtbl last_table = {device_query, device_reference, device_release, device_caps, ANY device_formats, ANY device_begin, ANY device_end, ANY device_space, ANY device_set_target, ANY device_get_target,
+	device_clear, ANY device_set_transform, ANY device_get_transform, device_set_view, ANY device_multiply, device_get_view, device_set_material, device_get_material, device_set_light, device_get_light,
+	ANY device_set_render, ANY device_get_render, device_begin_block, device_end_block, device_preload, ANY device_draw, ANY device_draw_indexed, ANY device_set_clipped, ANY device_get_clipped, ANY device_draw_strided,
+	ANY device_draw_indexed_strided, ANY device_draw_buffer, ANY device_draw_indexed_buffer, ANY device_spheres, ANY device_get_texture, ANY device_set_texture, ANY device_get_stage, ANY device_set_stage,
+	ANY device_validate, device_apply_block, device_capture_block, device_delete_block, device_make_block, device_load, device_light_on, device_is_light_on, device_set_plane, device_get_plane, device_info};
+
+const void *const device_tables[DEVICE_COUNT] = {&first_table, &second_table, &third_table, &last_table};
