@@ -654,3 +654,49 @@ static HRESULT clear(object *self, VARIANT *args, int count, VARIANT *out)
 	drop_selection(page_of(self));
 	return S_OK;
 }
+
+static HRESULT word(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	VARIANT made;
+	HRESULT status = make_range(self, NULL, 0, &made);
+	if (SUCCEEDED(status)) {
+		status = get_text(object_from((IUnknown *)made.pdispVal), out);
+		VariantClear(&made);
+	}
+	return status;
+}
+
+static const member selection_members[] = {{L"type", get_type}, {L"typeDetail", get_detail}, {L"createRange", .call = make_range},
+	{L"empty", .call = empty}, {L"removeAllRanges", .call = empty}, {L"clear", .call = clear}, {L"toString", .call = word}, {0}};
+static const face *const selection_faces[] = {&face_IHTMLSelectionObject, &face_IHTMLSelectionObject2, NULL};
+static const member *const selection_tables[] = {selection_members, NULL};
+static class_info selection_class = {selection_faces, selection_tables, destroy_selection};
+
+HRESULT give_selection(VARIANT *out, document *page)
+{
+	selection *const made = object_create(&selection_class, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->page = page;
+	object_add(&page->base.base);
+	return give_object(out, &made->base);
+}
+
+void copy_selection(document *page)
+{
+	VARIANT made, text;
+	if (FAILED(give_selection(&made, page)))
+		return;
+	if (SUCCEEDED(word(object_from((IUnknown *)made.pdispVal), NULL, 0, &text))) {
+		if (*text.bstrVal)
+			copy_words(page, text.bstrVal);
+		VariantClear(&text);
+	}
+	VariantClear(&made);
+}
+
+void select_page(document *page)
+{
+	const range whole = {{0}, &page->base};
+	select_part(page, &page->base, 0, whole_length(&whole));
+}
