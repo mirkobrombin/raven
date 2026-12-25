@@ -78,3 +78,48 @@ typedef struct {
 	D3DXVECTOR3 *points;
 	DWORD count, room;
 } cloud;
+
+/* All vertices of the tree, where its frames put them. */
+static HRESULT gather(const D3DXFRAME *frame, const D3DXMATRIX *parent, cloud *to)
+{
+	for (; frame; frame = frame->pFrameSibling) {
+		D3DXMATRIX place;
+		D3DXMatrixMultiply(&place, &frame->TransformationMatrix, parent);
+		for (const D3DXMESHCONTAINER *container = frame->pMeshContainer; container; container = container->pNextMeshContainer) {
+			if (container->MeshData.Type != D3DXMESHTYPE_MESH || !container->MeshData.pMesh)
+				continue;
+			ID3DXBaseMesh *const mesh = (ID3DXBaseMesh *)container->MeshData.pMesh;
+			const DWORD count = mesh->lpVtbl->GetNumVertices(mesh), wanted = to->count + count;
+			if (wanted > to->room) {
+				D3DXVECTOR3 *const more = grow(to->points, (size_t)wanted * 2 * sizeof *more);
+				if (!more)
+					return E_OUTOFMEMORY;
+				to->points = more;
+				to->room = wanted * 2;
+			}
+			D3DXVECTOR3 *const positions = read_positions(mesh);
+			if (!positions)
+				return E_OUTOFMEMORY;
+			D3DXVec3TransformCoordArray(to->points + to->count, sizeof *positions, positions, sizeof *positions, &place, count);
+			to->count = wanted;
+			FREE(positions);
+		}
+		const HRESULT result = gather(frame->pFrameFirstChild, &place, to);
+		if (FAILED(result))
+			return result;
+	}
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXFrameCalculateBoundingSphere(const D3DXFRAME *root, D3DXVECTOR3 *center, FLOAT *radius)
+{
+	cloud all = {0};
+	D3DXMATRIX still;
+	if (!root || !center || !radius)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = gather(root, D3DXMatrixIdentity(&still), &all);
+	if (SUCCEEDED(result))
+		result = all.count ? D3DXComputeBoundingSphere(all.points, all.count, sizeof *all.points, center, radius) : D3DERR_INVALIDCALL;
+	FREE(all.points);
+	return result;
+}
