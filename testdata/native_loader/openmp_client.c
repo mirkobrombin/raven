@@ -258,3 +258,99 @@ static void __cdecl blocks(LONG *singles, LONG *sections, LONG *copied)
 }
 
 static void *section_word;
+
+static void __cdecl changes(int *counted, LONGLONG *added, double *multiplied, unsigned char *shifted, int *reduced, double *summed)
+{
+	const int own = omp_get_thread_num();
+	for (int turn = 0; turn < 500; ++turn) {
+		_vcomp_enter_critsect(&section_word);
+		++*counted;
+		_vcomp_leave_critsect(section_word);
+		_vcomp_atomic_add_i8(added, 0x100000001);
+	}
+	_vcomp_atomic_mul_r8(multiplied, own + 1);
+	_vcomp_atomic_shr_ui1(shifted, 1);
+	_vcomp_barrier();
+	_vcomp_reduction_i4(0x004, &reduced[0], own);
+	_vcomp_reduction_i4(0x204, &reduced[1], own + 1);
+	_vcomp_reduction_i4(0x304, &reduced[2], ~(1 << own));
+	_vcomp_reduction_i4(0x404, &reduced[3], 1 << own);
+	_vcomp_reduction_i4(0x504, &reduced[4], 1 << own);
+	_vcomp_reduction_i4(0x604, &reduced[5], own);
+	_vcomp_reduction_i4(0x704, &reduced[6], own);
+	_vcomp_reduction_r8(0x048, summed, own + 0.25);
+}
+
+static void together(void)
+{
+	static const UINT kinds[] = {0x72, 0x71, 0x73, 0x54};
+	LONG singles = 0, sections = 0, copied = 0;
+	LONGLONG added = 0;
+	double multiplied = 1, summed = 1;
+	unsigned char shifted = 0xf0;
+	int counted = 0, reduced[7] = {10, 1, -1, 0, 0, 1, 0};
+	void *lock, *nested;
+	for (UINT kind = 0; kind < sizeof kinds / sizeof *kinds; ++kind) {
+		int order[100], count = 0;
+		BOOL sorted = TRUE;
+		_vcomp_fork(TRUE, 3, in_order, &kinds[kind], order, &count);
+		for (int index = 0; index < count; ++index)
+			sorted = sorted && order[index] == index / 2 * 3 + index % 2 + 1;
+		CHECK(sorted && count == 66);
+	}
+	_vcomp_fork(TRUE, 3, blocks, &singles, &sections, &copied);
+	CHECK(singles == 50 && sections == 0x11111 && copied == 19 * 4);
+	_vcomp_fork(TRUE, 6, changes, &counted, &added, &multiplied, &shifted, reduced, &summed);
+	CHECK(counted == 2000 && added == 2000 * 0x100000001ll && multiplied == 24 && shifted == 0x0f && summed == 8);
+	CHECK(reduced[0] == 16 && reduced[1] == 24 && reduced[2] == ~15 && reduced[3] == 15 && reduced[4] == 15 && !reduced[5] && reduced[6] == 1);
+	omp_init_lock(&lock);
+	CHECK(omp_test_lock(&lock) == 1 && !omp_test_lock(&lock));
+	omp_unset_lock(&lock);
+	CHECK(omp_test_lock(&lock) == 1);
+	omp_init_nest_lock(&nested);
+	CHECK(omp_test_nest_lock(&nested) == 1 && omp_test_nest_lock(&nested) == 2);
+	omp_unset_nest_lock(&nested);
+	omp_unset_nest_lock(&nested);
+	omp_destroy_nest_lock(&nested);
+}
+
+static void __cdecl span(int begin, int end, float scale, LONG *seen, int more, int last)
+{
+	if (scale == 2.5f && more == 6 && last == 7)
+		for (; begin < end; ++begin)
+			InterlockedIncrement(&seen[begin]);
+}
+
+static void __cdecl ends(int begin, int end, int *told)
+{
+	told[omp_get_thread_num() * 2] = begin;
+	told[omp_get_thread_num() * 2 + 1] = end;
+}
+
+static void vectors(void)
+{
+	static const union {
+		float value;
+		int bits;
+	} scale = {2.5f};
+	int told[8] = {0};
+	for (int shared = 0; shared < 2; ++shared) {
+		forget();
+		C2VectParallel(0, 777, 1, FALSE, 4, shared, span, 6, scale.bits, hits, 6, 7);
+		CHECK(each_once(777));
+	}
+	C2VectParallel(0, 100, 16, FALSE, 4, 0, ends, 3, told);
+	CHECK(told[0] == 0 && told[1] == 17 && told[2] == 32 && told[3] == 49 && told[6] == 96 && told[7] == 97);
+	C2VectParallel(0, 100, 1, TRUE, 4, 0, ends, 3, told);
+	CHECK(told[0] == 0 && told[1] == 25 && told[2] == 26 && told[3] == 50 && told[6] == 76 && told[7] == 100);
+	C2VectParallel(100, 0, -1, FALSE, 4, 0, ends, 3, told);
+	CHECK(told[0] == 100 && told[1] == 75 && told[2] == 75 && told[3] == 50 && told[6] == 25 && told[7] == 0);
+}
+
+static DWORD WINAPI elsewhere(void *context)
+{
+	LONG seen[4] = {0};
+	DWORD ids[4];
+	_vcomp_fork(TRUE, 2, who, seen, ids);
+	return seen[0] == 41 && seen[3] == 41 && ids[0] == GetCurrentThreadId();
+}
