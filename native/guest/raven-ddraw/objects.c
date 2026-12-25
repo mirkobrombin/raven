@@ -429,3 +429,101 @@ static HRESULT depth_face(view *from, int version, void **out, WINBOOL *valid)
 }
 static HRESULT WINAPI view_depth(void *self, void **out, WINBOOL *valid) { return depth_face(view_of(self), FACE_1, out, valid); }
 static HRESULT WINAPI view_depth_4(void *self, void **out, WINBOOL *valid) { return depth_face(view_of(self), FACE_4, out, valid); }
+
+static HRESULT clear_view(view *with, DWORD count, const D3DRECT *parts, DWORD flags, DWORD color, float z, DWORD stencil)
+{
+	if (!with->on)
+		return D3DERR_VIEWPORTHASNODEVICE;
+	if (!count || !parts)
+		return D3D_OK;
+	ENTER;
+	view *const before = borrow_device(with);
+	const HRESULT status = clear_device(with->on, count, parts, flags, color, z, stencil);
+	give_back(with, before);
+	ANSWER(status);
+}
+static DWORD color_byte(float value) { return value <= 0 ? 0 : value >= 1 ? 255 : (DWORD)(value * 255); }
+static HRESULT WINAPI view_clear(void *self, DWORD count, D3DRECT *parts, DWORD flags)
+{
+	view *const with = view_of(self);
+	const material *const from = named_object(with->background, NAMED_MATERIAL);
+	/* The background's own colour, whatever light there is. */
+	const DWORD color = from ? color_byte(from->about.diffuse.r) << 16 | color_byte(from->about.diffuse.g) << 8 | color_byte(from->about.diffuse.b) | 0xff000000 : 0;
+	if (with->on && !with->on->depth)
+		flags &= ~(DWORD)D3DCLEAR_ZBUFFER;
+	return clear_view(with, count, parts, flags & (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER), color, 1, 0);
+}
+static HRESULT WINAPI view_clear_2(void *self, DWORD count, D3DRECT *parts, DWORD flags, DWORD color, D3DVALUE z, DWORD stencil) { return clear_view(view_of(self), count, parts, flags, color, z, stencil); }
+
+static HRESULT WINAPI view_add_light(void *self, void *added)
+{
+	view *const to = view_of(self);
+	light *const with = light_of(added);
+	if (!with)
+		return DDERR_INVALIDPARAMS;
+	if (with->on)
+		return D3DERR_LIGHTHASVIEWPORT;
+	ENTER;
+	light **at = &to->lights;
+	while (*at)
+		at = &(*at)->next;
+	*at = with;
+	with->on = to;
+	light_reference(&with->face);
+	send_lights(to);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI view_delete_light(void *self, void *gone)
+{
+	view *const from = view_of(self);
+	light *const with = light_of(gone);
+	if (!with || with->on != from)
+		return D3DERR_LIGHTNOTINTHISVIEWPORT;
+	ENTER;
+	light **at = &from->lights;
+	while (*at != with)
+		at = &(*at)->next;
+	drop_light(from, at);
+	send_lights(from);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI view_next_light(void *self, void *reference, void **out, DWORD flags)
+{
+	const view *const from = view_of(self);
+	light *found = from->lights;
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	if (flags == D3DNEXT_NEXT) {
+		if (!reference || light_of(reference)->on != from)
+			return DDERR_INVALIDPARAMS;
+		found = light_of(reference)->next;
+	} else if (flags == D3DNEXT_TAIL) {
+		while (found && found->next)
+			found = found->next;
+	} else if (flags != D3DNEXT_HEAD) {
+		return DDERR_INVALIDPARAMS;
+	}
+	if (found) {
+		light_reference(&found->face);
+		*out = &found->face;
+	}
+	return D3D_OK;
+}
+
+static const IDirect3DViewport3Vtbl view_table = {ANY view_query, ANY view_reference, ANY view_release, ANY view_initialize, ANY view_get, ANY view_set, ANY view_transform, ANY view_light, ANY view_set_background,
+	ANY view_background, ANY view_set_depth, ANY view_depth, ANY view_clear, ANY view_add_light, ANY view_delete_light, ANY view_next_light, ANY view_get_2, ANY view_set_2, ANY view_set_depth, ANY view_depth_4,
+	ANY view_clear_2};
+
+HRESULT make_view(void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	view *const made = grab(sizeof *made);
+	*out = made ? &made->face : NULL;
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	made->face = (face){&view_table, made, 1, 0};
+	made->about.dwSize = sizeof made->about;
+	return D3D_OK;
+}
