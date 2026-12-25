@@ -76,3 +76,75 @@ static void paths(void)
 	lstrcpyA(file, "c:\\one.txt");
 	CHECK(PathRenameExtensionA(file, ".doc") && same(file, "c:\\one.doc") && same(PathBuildRootA(file, 3), "D:\\"));
 }
+
+static void settings(void)
+{
+	static const char place[] = "Software\\Raven\\Rest";
+	HUSKEY key;
+	HKEY user;
+	char value[16];
+	DWORD size = sizeof value, type, count = 0;
+	CHECK(!SHRegCreateUSKeyA(place, KEY_ALL_ACCESS, NULL, &key, SHREGSET_FORCE_HKCU | SHREGSET_FORCE_HKLM) && key);
+	CHECK(!SHRegWriteUSValueA(key, "Both", REG_SZ, "machine", 8, SHREGSET_FORCE_HKLM));
+	CHECK(!SHRegQueryUSValueA(key, "Both", &type, value, &size, FALSE, NULL, 0) && same(value, "machine"));
+	CHECK(!SHRegWriteUSValueA(key, "Both", REG_SZ, "user", 5, SHREGSET_HKCU));
+	size = sizeof value;
+	CHECK(!SHRegQueryUSValueA(key, "Both", &type, value, &size, FALSE, NULL, 0) && same(value, "user") && type == REG_SZ && size == 5);
+	size = sizeof value;
+	CHECK(!SHRegQueryUSValueA(key, "Both", &type, value, &size, TRUE, NULL, 0) && same(value, "machine"));
+	size = sizeof value;
+	CHECK(!SHRegQueryUSValueA(key, "None", &type, value, &size, FALSE, "usual", 6) && same(value, "usual"));
+	CHECK(!SHRegQueryInfoUSKeyA(key, NULL, NULL, &count, NULL, SHREGENUM_DEFAULT) && count == 1);
+	CHECK(!SHRegDeleteUSValueA(key, "Both", SHREGDEL_HKCU));
+	size = sizeof value;
+	CHECK(!SHRegQueryUSValueA(key, "Both", &type, value, &size, FALSE, NULL, 0) && same(value, "machine"));
+	CHECK(!SHRegCloseUSKey(key));
+	CHECK(!RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Raven", 0, KEY_ALL_ACCESS, &user) && !SHDeleteOrphanKeyA(user, "Rest"));
+	CHECK(RegOpenKeyExA(user, "Rest", 0, KEY_READ, &user) == ERROR_FILE_NOT_FOUND);
+	CHECK(!SHDeleteKeyA(HKEY_LOCAL_MACHINE, place));
+}
+
+static DWORD first_thread, second_thread;
+static IUnknown *seen;
+static DWORD WINAPI before(void *data) { first_thread = *(DWORD *)data; return 0; }
+static DWORD WINAPI after(void *data) { second_thread = GetCurrentThreadId(); SHGetThreadRef(&seen); return 7; }
+
+static void threads(void)
+{
+	LONG count = 0;
+	IUnknown *object, *again, *held = NULL;
+	DWORD number = 5, code;
+	HANDLE thread;
+	CHECK(SHGetThreadRef(&again) == E_NOINTERFACE && SHCreateThreadRef(&count, &object) == S_OK && count == 1);
+	CHECK(SHSetThreadRef(object) == S_OK && SHGetThreadRef(&again) == S_OK && again == object && count == 2 && IUnknown_Release(again) == 1);
+	CHECK(SHCreateThreadWithHandle(after, &number, CTF_THREAD_REF | CTF_COINIT, before, &thread) && first_thread == 5);
+	CHECK(!WaitForSingleObject(thread, 10000) && GetExitCodeThread(thread, &code) && code == 7 && second_thread != GetCurrentThreadId());
+	CloseHandle(thread);
+	CHECK(!seen && count == 1);
+	SHSetThreadRef(NULL);
+	IUnknown_Set(&held, object);
+	CHECK(held == object && count == 2 && IUnknown_Release(object) == 1);
+	IUnknown_AtomicRelease((void **)&held);
+	CHECK(!held && !count);
+}
+
+static void shared(void)
+{
+	const HANDLE handle = SHAllocShared("shared", 7, GetCurrentProcessId());
+	char *data = SHLockShared(handle, GetCurrentProcessId());
+	CHECK(handle && data && same(data, "shared"));
+	data[0] = 'S';
+	CHECK(SHUnlockShared(data) && (data = SHLockShared(handle, GetCurrentProcessId())) && same(data, "Shared"));
+	CHECK(SHUnlockShared(data) && SHFreeShared(handle, GetCurrentProcessId()));
+}
+
+void raven_entry(void)
+{
+	text();
+	addresses();
+	paths();
+	settings();
+	threads();
+	shared();
+	ExitProcess(0);
+}
