@@ -345,3 +345,78 @@ static void put_effect(filled *to, const material *of, D3DXEFFECTINSTANCE *out)
 	if (out)
 		*out = (D3DXEFFECTINSTANCE){file, used, defaults};
 }
+
+static HRESULT give_materials(const material *list, DWORD count, loaded_mesh *out)
+{
+	for (UINT kind = 0; kind < 2; ++kind) {
+		filled to = {0};
+		HRESULT result;
+		for (UINT pass = 0; pass < 2; ++pass) {
+			ID3DXBuffer **const buffer = kind ? &out->effects : &out->materials;
+			if (pass && FAILED(result = D3DXCreateBuffer((DWORD)to.size, buffer)))
+				return result;
+			to = (filled){pass ? ID3DXBuffer_GetBufferPointer(*buffer) : NULL, 0};
+			if (kind) {
+				D3DXEFFECTINSTANCE *const instances = put_block(&to, NULL, count * sizeof *instances);
+				for (DWORD index = 0; index < count; ++index)
+					put_effect(&to, &list[index], instances ? &instances[index] : NULL);
+				continue;
+			}
+			D3DXMATERIAL *const materials = put_block(&to, NULL, count * sizeof *materials);
+			for (DWORD index = 0; index < count; ++index) {
+				char *const texture = list[index].texture ? put_string(&to, list[index].texture) : NULL;
+				if (materials)
+					materials[index] = (D3DXMATERIAL){list[index].look, texture};
+			}
+		}
+	}
+	out->material_count = count;
+	return D3D_OK;
+}
+
+static HRESULT read_materials(loading *own, ID3DXFileData *of, loaded_mesh *out)
+{
+	x_values values;
+	SIZE_T children = 0;
+	DWORD made = 0;
+	HRESULT result = open_values(of, &values);
+	if (FAILED(result))
+		return result;
+	const DWORD count = take_dword(&values), given = take_dword(&values);
+	const DWORD *const faces = take_block(&values, given, sizeof *faces);
+	/* Faces past those that the list has are of the last material it names. */
+	for (DWORD triangle = 0; faces && given && triangle < own->triangles; ++triangle) {
+		const DWORD own_material = faces[MIN(own->face_of[triangle], given - 1)];
+		own->attributes[triangle] = own_material < count ? own_material : 0;
+	}
+	close_values(&values);
+	if (!faces || out->materials)
+		return D3DXFERR_BADVALUE;
+	of->lpVtbl->GetChildren(of, &children);
+	material *const list = ALLOC(MAX(children, 1) * sizeof *list);
+	if (!list)
+		return E_OUTOFMEMORY;
+	for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+		ID3DXFileData *child;
+		GUID kind;
+		if (FAILED(result = of->lpVtbl->GetChild(of, index, &child)))
+			break;
+		child->lpVtbl->GetType(child, &kind);
+		if (IsEqualGUID(&kind, &X_Material))
+			result = made < count ? read_material(child, &list[made++]) : D3DXFERR_BADVALUE;
+		child->lpVtbl->Release(child);
+	}
+	if (SUCCEEDED(result) && made != count)
+		result = D3DXFERR_BADVALUE;
+	if (SUCCEEDED(result) && count)
+		result = give_materials(list, count, out);
+	for (DWORD index = 0; index < made; ++index) {
+		FREE(list[index].texture);
+		if (list[index].effect)
+			list[index].effect->lpVtbl->Release(list[index].effect);
+	}
+	FREE(list);
+	return result;
+}
+
+/* ---- bones ---- */
