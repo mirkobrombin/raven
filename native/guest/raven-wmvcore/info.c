@@ -226,3 +226,60 @@ const IWMHeaderInfo3Vtbl header_table = {info_query, info_reference, info_releas
 	info_modify, info_add, info_delete, info_add_codec};
 
 /* ---- the smaller faces ---- */
+
+static film *of_language(IWMLanguageList *self) { return CONTAINING_RECORD(self, film, language_face); }
+static HRESULT WINAPI language_query(IWMLanguageList *self, REFIID iid, void **out) { return IUnknown_QueryInterface(of_language(self)->outer, iid, out); }
+static ULONG WINAPI language_reference(IWMLanguageList *self) { return IUnknown_AddRef(of_language(self)->outer); }
+static ULONG WINAPI language_release(IWMLanguageList *self) { return IUnknown_Release(of_language(self)->outer); }
+static HRESULT WINAPI language_count(IWMLanguageList *self, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 1;
+	return S_OK;
+}
+static HRESULT WINAPI language_details(IWMLanguageList *self, WORD index, WCHAR *to, WORD *room)
+{
+	WCHAR name[LOCALE_NAME_MAX_LENGTH];
+	if (index || !room)
+		return E_INVALIDARG;
+	GetUserDefaultLocaleName(name, ARRAYSIZE(name));
+	return short_text(name, to, room);
+}
+static HRESULT WINAPI language_add(IWMLanguageList *self, LPCWSTR_WMSDK_TYPE_SAFE name, WORD *index) { return NS_E_INVALID_REQUEST; }
+const IWMLanguageListVtbl language_table = {language_query, language_reference, language_release, language_count, language_details, language_add};
+
+static film *of_packet(IWMPacketSize2 *self) { return CONTAINING_RECORD(self, film, packet_face); }
+static HRESULT WINAPI packet_query(IWMPacketSize2 *self, REFIID iid, void **out) { return IUnknown_QueryInterface(of_packet(self)->outer, iid, out); }
+static ULONG WINAPI packet_reference(IWMPacketSize2 *self) { return IUnknown_AddRef(of_packet(self)->outer); }
+static ULONG WINAPI packet_release(IWMPacketSize2 *self) { return IUnknown_Release(of_packet(self)->outer); }
+static HRESULT WINAPI packet_most(IWMPacketSize2 *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = of_packet(self)->header.largest_packet;
+	return S_OK;
+}
+static HRESULT WINAPI packet_least(IWMPacketSize2 *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return S_OK;
+}
+static HRESULT WINAPI packet_set(IWMPacketSize2 *self, DWORD size) { return NS_E_INVALID_REQUEST; }
+const IWMPacketSize2Vtbl packet_table = {packet_query, packet_reference, packet_release, packet_most, packet_set, packet_least, packet_set};
+
+static film *of_timecode(IWMReaderTimecode *self) { return CONTAINING_RECORD(self, film, timecode_face); }
+static HRESULT WINAPI timecode_query(IWMReaderTimecode *self, REFIID iid, void **out) { return IUnknown_QueryInterface(of_timecode(self)->outer, iid, out); }
+static ULONG WINAPI timecode_reference(IWMReaderTimecode *self) { return IUnknown_AddRef(of_timecode(self)->outer); }
+static ULONG WINAPI timecode_release(IWMReaderTimecode *self) { return IUnknown_Release(of_timecode(self)->outer); }
+static HRESULT WINAPI timecode_count(IWMReaderTimecode *self, WORD stream, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return S_OK;
+}
+static HRESULT WINAPI timecode_bounds(IWMReaderTimecode *self, WORD stream, WORD range, DWORD *start, DWORD *end) { return E_INVALIDARG; }
+const IWMReaderTimecodeVtbl timecode_table = {timecode_query, timecode_reference, timecode_release, timecode_count, timecode_bounds};
