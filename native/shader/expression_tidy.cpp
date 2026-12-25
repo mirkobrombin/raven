@@ -89,3 +89,68 @@ void drop_unneeded(std::vector<Instruction> &all)
 	}
 	std::erase_if(all, [](const Instruction &one) { return !one.needed; });
 }
+
+// A temporary that only a move to a result reads is that result.
+void write_results_at_once(std::vector<Instruction> &all)
+{
+	std::map<uint32_t, uint32_t> reads;
+	std::map<uint32_t, Instruction *> makers;
+	for (auto &one : all) {
+		each_read(one, [&](uint32_t &at) { ++reads[at]; });
+		if (one.places.back().table == temporary)
+			makers[one.places.back().at] = &one;
+	}
+	for (auto &one : all) {
+		const Place &from = one.places.front();
+		if (one.operation >> 20 != move || one.places.back().table != output || from.moved || from.table != temporary || reads[from.at] != 1)
+			continue;
+		makers.at(from.at)->places.back() = one.places.back();
+		one.needed = false;
+	}
+	std::erase_if(all, [](const Instruction &one) { return !one.needed; });
+}
+
+// A place is free again after the last instruction that reads it.
+void share_temporaries(std::vector<Instruction> &all)
+{
+	std::map<uint32_t, size_t> last;
+	std::map<uint32_t, uint32_t> given;
+	std::vector<bool> taken;
+	for (size_t i = 0; i < all.size(); ++i)
+		each_read(all[i], [&](uint32_t &at) { last[at] = i; });
+	for (size_t i = 0; i < all.size(); ++i) {
+		std::vector<uint32_t> done;
+		each_read(all[i], [&](uint32_t &at) {
+			if (last.at(at) == i)
+				done.push_back(given.at(at));
+			at = given.at(at);
+		});
+		Place &to = all[i].places.back();
+		if (to.table == temporary) {
+			const auto free = std::find(taken.begin(), taken.end(), false);
+			const auto place = uint32_t(free - taken.begin());
+			if (free == taken.end())
+				taken.push_back(true);
+			else
+				*free = true;
+			given[to.at] = place;
+			to.at = place;
+		}
+		for (const uint32_t place : done)
+			taken[place] = false;
+	}
+}
+
+}
+
+uint32_t tidy_expression(std::vector<uint32_t> &code)
+{
+	std::vector<Instruction> all = read(code);
+	drop_unneeded(all);
+	write_results_at_once(all);
+	share_temporaries(all);
+	code = write(all);
+	return uint32_t(all.size());
+}
+
+}
