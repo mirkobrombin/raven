@@ -294,6 +294,9 @@ int main(int count, char **arguments)
 	const char *nvidia_cache = std::getenv("__GL_SHADER_DISK_CACHE_PATH");
 	check(nvidia_cache && nvidia_cache == (root / "cache/raven-nvidia").string() && opens(root / "cache/raven-nvidia/index", O_WRONLY | O_CREAT),
 		"the confined runtime cannot write NVIDIA's shader cache");
+	const char *kernel_cache = std::getenv("POCL_CACHE_DIR");
+	check(kernel_cache && kernel_cache == (root / "cache/raven-opencl").string() && opens(root / "cache/raven-opencl/index", O_WRONLY | O_CREAT),
+		"the confined runtime cannot write the OpenCL drivers' cache");
 	check(opens(root / "cache/mesa_shader_cache_sf/index", O_WRONLY | O_CREAT),
 		"the confined runtime cannot write Mesa's single-file shader cache");
 	check(!opens(root / "cache/nvidia/index", O_WRONLY | O_CREAT) && errno == EACCES, "the confined runtime writes the shader cache the host's programs share");

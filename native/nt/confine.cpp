@@ -514,10 +514,11 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 		if (grant.write)
 			writable.push_back(grant.host);
 	// raven-roots holds the code signing roots the runtime downloads from Microsoft the first time it checks a signature.
-	// raven-nvidia holds NVIDIA's shader cache: the one the host's programs share stays closed to the program.
+	// raven-nvidia holds NVIDIA's shader cache and raven-opencl the kernels the OpenCL drivers compiled: those the host's programs share
+	// stay closed to the program.
 	// A link at one of these names gets no rule: a program that can write the cache folder could point it at any folder.
 	if (!cache.empty() && !replaceable(cache, writable))
-		for (const char *kept : {"mesa_shader_cache", "mesa_shader_cache_db", "mesa_shader_cache_sf", "fontconfig", "raven-roots", "raven-nvidia"}) {
+		for (const char *kept : {"mesa_shader_cache", "mesa_shader_cache_db", "mesa_shader_cache_sf", "fontconfig", "raven-roots", "raven-nvidia", "raven-opencl"}) {
 			std::filesystem::create_directories(cache / kept, error);
 			allow(ruleset, cache / kept, all, all, O_NOFOLLOW | O_DIRECTORY);
 		}
@@ -551,8 +552,11 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 	}
 	broker_socket = pair[0];
 	// Set here, after the broker is forked: the host programs the broker starts keep the host's own cache.
-	if (!cache.empty())
+	if (!cache.empty()) {
 		::setenv("__GL_SHADER_DISK_CACHE_PATH", (cache / "raven-nvidia").c_str(), 1);
+		for (const char *driver : {"POCL_CACHE_DIR", "NEO_CACHE_DIR"})
+			::setenv(driver, (cache / "raven-opencl").c_str(), 1);
+	}
 	if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || ::syscall(SYS_landlock_restrict_self, ruleset, 0)) {
 		::close(ruleset);
 		return false;
