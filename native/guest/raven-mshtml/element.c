@@ -734,3 +734,87 @@ static HRESULT by_class(object *self, VARIANT *args, int count, VARIANT *out)
 	SysFreeString(name);
 	return status;
 }
+
+static HRESULT select_one(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR what = text_argument(args, count, 0);
+	node *one;
+	for (one = node_after(of(self), of(self)); one; one = node_after(one, of(self)))
+		if (one->type == NODE_ELEMENT && match_selector(one, what))
+			break;
+	SysFreeString(what);
+	return give_node(out, one);
+}
+
+/* A list that stays as it is when the page changes. */
+static HRESULT select_all(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR what = text_argument(args, count, 0);
+	node *one, **found = NULL;
+	int length = 0;
+	HRESULT status;
+	for (one = node_after(of(self), of(self)); one; one = node_after(one, of(self)))
+		if (one->type == NODE_ELEMENT && match_selector(one, what)) {
+			node **const grown = resize(found, (length + 1) * sizeof *grown);
+			if (!grown)
+				break;
+			found = grown;
+			found[length++] = one;
+		}
+	SysFreeString(what);
+	status = give_nodes(out, found, length);
+	release_memory(found);
+	return status;
+}
+
+static HRESULT matches_selector(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR what = text_argument(args, count, 0);
+	const BOOL found = match_selector(of(self), what);
+	SysFreeString(what);
+	return give_flag(out, found);
+}
+
+/* ---- where elements lie ---- */
+
+static BOOL is_placed(node *one)
+{
+	char text[32];
+	return update_layout(one->page) && html_computed(one->page->layout, one->number, "position", text, sizeof text) && lstrcmpA(text, "static");
+}
+
+/* The element whose corner the offsets of this one count from. */
+static node *offset_parent(node *one)
+{
+	node *at;
+	if (is_tag(one, L"body") || is_tag(one, L"html"))
+		return NULL;
+	for (at = one->parent; at && at->type == NODE_ELEMENT; at = at->parent)
+		if (is_tag(at, L"body") || is_tag(at, L"td") || is_tag(at, L"th") || is_tag(at, L"table") || is_placed(at))
+			return at;
+	return NULL;
+}
+
+static HRESULT offset(object *self, VARIANT *out, int side)
+{
+	node *const parent = offset_parent(of(self));
+	RECT box = {0}, from = {0};
+	if (element_box(of(self), FALSE, &box) && side < 2 && parent && !is_tag(parent, L"body"))
+		element_box(parent, FALSE, &from);
+	return give_number(out, side == 0 ? box.left - from.left : side == 1 ? box.top - from.top : side == 2 ? box.right - box.left : box.bottom - box.top);
+}
+
+static HRESULT offset_left(object *self, VARIANT *out) { return offset(self, out, 0); }
+static HRESULT offset_top(object *self, VARIANT *out) { return offset(self, out, 1); }
+static HRESULT offset_width(object *self, VARIANT *out) { return offset(self, out, 2); }
+static HRESULT offset_height(object *self, VARIANT *out) { return offset(self, out, 3); }
+static HRESULT get_offset_parent(object *self, VARIANT *out) { return give_node(out, offset_parent(of(self))); }
+
+static int border_of(node *one, const char *side)
+{
+	char text[32];
+	return html_computed(one->page->layout, one->number, side, text, sizeof text) ? StrToIntA(text) : 0;
+}
+
+/* The element that stands for the window: its sizes are those of the view, and its scrolling is the view's. */
+static BOOL is_viewport(const node *one) { return is_tag(one, one->page->quirks ? L"body" : L"html"); }
