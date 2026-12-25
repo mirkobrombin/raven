@@ -182,3 +182,17 @@ static void files(void)
 		note(" %u\n", GetLastError());
 	}
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	kernel = GetModuleHandleW(L"kernel32.dll");
+	versions();
+	settings();
+	files();
+	measured_end();
+	return 0;
+}
