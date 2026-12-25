@@ -236,3 +236,60 @@ static void fill_optical(const class_schema *schema, instance_list *list)
 		add_instance(list, object);
 	}
 }
+
+static void fill_storage(const class_schema *schema, instance_list *list)
+{
+	static const LONG fine[] = {2};
+	const WCHAR root[] = {system_drive(), ':', '\\', 0};
+	class_object *object = make_object(schema, TRUE);
+	ULARGE_INTEGER whole = {{0}};
+	WCHAR serial[16];
+	if (!object)
+		return;
+	GetDiskFreeSpaceExW(root, NULL, &whole, NULL);
+	serial_text(serial);
+	put_text(object, L"DeviceId", L"0");
+	put_text(object, L"FriendlyName", L"Raven Virtual Disk");
+	put_text(object, L"Model", L"Raven Virtual Disk");
+	put_text(object, L"Manufacturer", L"Raven");
+	put_text(object, L"FirmwareVersion", L"1.0");
+	put_text(object, L"SerialNumber", serial);
+	put_text(object, L"UniqueId", serial);
+	put_number(object, L"AllocatedSize", whole.QuadPart);
+	put_number(object, L"Size", whole.QuadPart);
+	put_number(object, L"BusType", 17);
+	/* A solid state disk, which programs treat as one without seeking. */
+	put_number(object, L"MediaType", 4);
+	put_number(object, L"SpindleSpeed", 0);
+	put_number(object, L"HealthStatus", 0);
+	put_number(object, L"CanPool", 0);
+	put_number(object, L"Usage", 1);
+	put_number(object, L"LogicalSectorSize", 512);
+	put_number(object, L"PhysicalSectorSize", 4096);
+	put_numbers(object, L"OperationalStatus", fine, 1);
+	add_instance(list, object);
+}
+
+/* ---- files and folders ---- */
+
+static void put_version(class_object *object, const WCHAR *path)
+{
+	const DWORD size = GetFileVersionInfoSizeW(path, NULL);
+	void *block = size ? wmi_alloc(size) : NULL;
+	VS_FIXEDFILEINFO *fixed;
+	struct { WORD language, page; } *translation;
+	WCHAR text[64], *maker;
+	UINT length;
+	if (block && GetFileVersionInfoW(path, 0, size, block)) {
+		if (VerQueryValueW(block, L"\\", (void **)&fixed, &length) && length) {
+			wsprintfW(text, L"%u.%u.%u.%u", HIWORD(fixed->dwFileVersionMS), LOWORD(fixed->dwFileVersionMS), HIWORD(fixed->dwFileVersionLS), LOWORD(fixed->dwFileVersionLS));
+			put_text(object, L"Version", text);
+		}
+		if (VerQueryValueW(block, L"\\VarFileInfo\\Translation", (void **)&translation, &length) && length >= sizeof *translation) {
+			wsprintfW(text, L"\\StringFileInfo\\%04x%04x\\CompanyName", translation->language, translation->page);
+			if (VerQueryValueW(block, text, (void **)&maker, &length) && length)
+				put_text(object, L"Manufacturer", maker);
+		}
+	}
+	wmi_free(block);
+}
