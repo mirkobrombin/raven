@@ -172,3 +172,79 @@ HRESULT face_put(void *face, int member, VARIANT *values);
 HRESULT face_call(void *face, int member, VARIANT *values, int count, VARTYPE type, const IID *iid, void *out);
 
 extern const face face_dispatch;
+
+/* ---- values ---- */
+
+void *allocate(size_t size);
+void *resize(void *block, size_t size);
+void release_memory(void *block);
+WCHAR *copy_text(const WCHAR *from);
+WCHAR *copy_part(const WCHAR *from, int length);
+char *narrow(const WCHAR *text, int length);
+WCHAR *widen(const char *text, int length, UINT page);
+
+typedef struct {
+	WCHAR *text;
+	int length, room;
+} builder;
+
+void add_text(builder *into, const WCHAR *text);
+void add_part(builder *into, const WCHAR *text, int length);
+void add_char(builder *into, WCHAR one);
+/* Takes the text out as a string and leaves the builder empty. */
+BSTR take_string(builder *from);
+
+HRESULT give_text(VARIANT *out, const WCHAR *text);
+HRESULT give_number(VARIANT *out, LONG value);
+HRESULT give_flag(VARIANT *out, BOOL value);
+/* Gives an object and with it the caller's reference; without an object it gives null. */
+HRESULT give_object(VARIANT *out, object *made);
+HRESULT give_shared(VARIANT *out, object *kept);
+/* Reads of arguments that never fail: what cannot be converted reads as empty. The text is freed with SysFreeString. */
+BSTR text_of(const VARIANT *value);
+LONG number_of(const VARIANT *value, LONG otherwise);
+BOOL flag_of(const VARIANT *value);
+IDispatch *dispatch_of(const VARIANT *value);
+BOOL is_missing(const VARIANT *args, int count, int index);
+
+/* ---- the tree ---- */
+
+/* What a tag means to the page. */
+enum { TAG_VOID = 1, TAG_BLOCK = 2, TAG_RAW = 4, TAG_FIELD = 8 };
+
+typedef struct {
+	const WCHAR *name;
+	class_info *kind;
+	int flags;
+} tag_info;
+
+typedef struct {
+	WCHAR *name, *value;
+} attribute;
+
+struct node {
+	object base;
+	document *page;
+	int type;
+	const tag_info *tag;
+	/* The tag in small letters, or the text of what is no element. */
+	WCHAR *text;
+	node *parent, *first, *last, *next, *previous;
+	attribute *attributes;
+	int attribute_count;
+	/* The number the layout knows the element by. */
+	int number;
+	/* What the user or a script made of a field, apart from its markup. */
+	WCHAR *value;
+	BOOL changed, checked, checked_set, ready;
+	int chosen;
+	HWND control;
+	/* A frame's document, or the object an element holds. */
+	document *content;
+	IUnknown *held;
+	void *held_site;
+	struct picture *picture;
+};
+
+extern class_info document_class, text_class, comment_class, fragment_class, attribute_class;
+const tag_info *find_tag(const WCHAR *name);
