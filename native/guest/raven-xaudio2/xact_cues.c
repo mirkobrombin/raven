@@ -585,3 +585,76 @@ static xact_cue *to_replace(const xact_cue *self, UINT32 behaviour, UINT32 of_ca
 		}
 	return found;
 }
+
+static BOOL make_way(xact_cue *self, UINT32 behaviour, UINT32 of_category, UINT32 fade_in, UINT32 fade_out)
+{
+	if (behaviour == LIMIT_FAILS)
+		return FALSE;
+	xact_cue *const gone = to_replace(self, behaviour, of_category);
+	if (!gone)
+		return TRUE;
+	if (fade_out) {
+		gone->state |= XACT_STOPPING;
+		fade(gone, SOUND_FADES_OUT, fade_out);
+	} else
+		finish_cue(gone);
+	if (self->sound && fade_in)
+		fade(self, SOUND_FADES_IN, fade_in);
+	/* One that queues begins when the other is gone. */
+	if (self->sound && behaviour == LIMIT_QUEUES)
+		self->sound->begun = self->sound->fade_start = self->elapsed + fade_out;
+	return TRUE;
+}
+
+/* ---- what the engine and the program do with a cue ---- */
+
+HRESULT play_cue(xact_cue *self)
+{
+	cue_data *const data = self->data;
+	const settings *const project = &self->bank->engine->settings;
+	if (self->state & (XACT_PLAYING | XACT_STOPPING | XACT_STOPPED))
+		return XACT_INVALID_USAGE;
+	const category *const its = self->sound && self->sound->of->category < project->category_count ? project->categories + self->sound->of->category : NULL;
+	if ((data->limit != XACT_FOREVER && data->instances >= data->limit && !make_way(self, data->behaviour, XACT_NONE, data->fade_in, data->fade_out)) ||
+		(its && its->limit != XACT_FOREVER && its->instances >= its->limit && !make_way(self, its->behaviour, self->sound->of->category, its->fade_in, its->fade_out))) {
+		finish_cue(self);
+		return XACT_INSTANCE_LIMIT;
+	}
+	self->state = (self->state & ~XACT_PREPARED) | XACT_PLAYING;
+	self->last = now_in_ms();
+	self->counted = TRUE;
+	++data->instances;
+	if (self->sound)
+		count_in_category(self);
+	tell_instances(self, FALSE);
+	tell_cue(self, NOTICE_CUE_PLAY, 0);
+	move_cue(self);
+	return S_OK;
+}
+
+void stop_cue(xact_cue *self, BOOL at_once)
+{
+	if (self->state & XACT_STOPPED)
+		return;
+	if (at_once || !self->sound || self->sound->over || !(self->state & XACT_PLAYING) || self->state & XACT_PAUSED)
+		finish_cue(self);
+	else
+		stop_gently(self);
+}
+
+void pause_cue(xact_cue *self, BOOL pause)
+{
+	live_sound *const live = self->sound;
+	if (self->state & XACT_STOPPED || !(self->state & XACT_PAUSED) == !pause)
+		return;
+	if (pause)
+		move_cue(self);
+	if (self->state & XACT_STOPPED)
+		return;
+	self->state ^= XACT_PAUSED;
+	self->last = now_in_ms();
+	for (UINT32 at = 0; live && at < live->of->track_count; ++at)
+		for (UINT32 number = 0; number < live->of->tracks[at].count; ++number)
+			if (live->tracks[at].events[number].wave)
+				pause_wave(live->tracks[at].events[number].wave, pause);
+}
