@@ -314,3 +314,45 @@ static void run_range(const vector_loop *loop, int begin, int end)
 		own[index] = loop->arguments[index - 2];
 	raven_call(loop->function, loop->argument_count, own);
 }
+
+static void run_vector(void *context)
+{
+	const vector_loop *const loop = context;
+	const int past = loop->inclusive ? 0 : loop->step < 0 ? -1 : 1;
+	place *const at = here();
+	ULONGLONG begin, size;
+	if (at->of->count == 1) {
+		run_range(loop, loop->first, loop->last);
+		return;
+	}
+	if (!loop->shared) {
+		size = even_part(at, loop->count, &begin);
+		const int from = loop->first + (int)begin * loop->step;
+		if (size)
+			run_range(loop, from, from + (int)(size - 1) * loop->step + past);
+		return;
+	}
+	enter_construct(at);
+	at->schedule = SCHEDULE_GUIDED;
+	at->count = loop->count;
+	at->chunk = 1;
+	while ((size = next_part(at, &begin))) {
+		const int from = loop->first + (int)begin * loop->step;
+		run_range(loop, from, from + (int)(size - 1) * loop->step + past);
+	}
+	leave_construct(at);
+}
+
+void __cdecl C2VectParallel(int first, int last, int step, BOOL inclusive, int threads, int shared, void *function, int count, ...)
+{
+	va_list arguments;
+	va_start(arguments, count);
+	vector_loop loop = {function, first, last, step, inclusive, shared, count, (void **)arguments};
+	const LONGLONG distance = ((LONGLONG)last - first) * (step < 0 ? -1 : 1) + !!inclusive, stride = step < 0 ? -(LONGLONG)step : step;
+	loop.count = distance > 0 && stride ? (distance + stride - 1) / stride : 0;
+	team own = {0};
+	own.body = run_vector;
+	own.context = &loop;
+	run_team(&own, threads > 0 ? threads : 0, loop.count > 0);
+	va_end(arguments);
+}
