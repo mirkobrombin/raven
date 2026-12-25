@@ -346,3 +346,86 @@ static void give_back(view *with, view *before)
 	if (before != with)
 		use_view(with->on, before);
 }
+
+static HRESULT WINAPI view_transform(void *self, DWORD count, D3DTRANSFORMDATA *data, DWORD flags, DWORD *outside)
+{
+	view *const with = view_of(self);
+	if (!data || data->dwSize != sizeof *data || !data->lpIn || !data->lpOut || !(flags & (D3DTRANSFORM_CLIPPED | D3DTRANSFORM_UNCLIPPED)))
+		return DDERR_INVALIDPARAMS;
+	if (!with->on)
+		return D3DERR_VIEWPORTHASNODEVICE;
+	ENTER;
+	DWORD all = ~0U, any = 0;
+	view *const before = borrow_device(with);
+	for (DWORD index = 0; index < count; ++index) {
+		const float *const from = (const float *)((const BYTE *)data->lpIn + index * data->dwInSize);
+		float *const to = (float *)((BYTE *)data->lpOut + index * data->dwOutSize);
+		lit_vertex worked;
+		work_vertices(with->on, WORK_TRANSFORM, D3DFVF_XYZ, (const BYTE *)from, 1, &worked);
+		const DWORD clip = flags & D3DTRANSFORM_CLIPPED ? clip_flags(&worked) : 0;
+		all &= clip;
+		any |= clip;
+		if (flags & D3DTRANSFORM_CLIPPED && data->lpHOut) {
+			D3DHVERTEX *const place = data->lpHOut + index;
+			place->dwFlags = clip;
+			place->hx = worked.x;
+			place->hy = worked.y;
+			place->hz = worked.z;
+		}
+		/* One outside keeps what the program's memory had but for its depth. */
+		if (!clip)
+			place_vertex(with->on, &worked, to);
+		else if (worked.w != 0)
+			to[3] = 1 / worked.w;
+	}
+	give_back(with, before);
+	if (flags & D3DTRANSFORM_CLIPPED) {
+		data->dwClipIntersection = count ? all : 0;
+		data->dwClipUnion = any;
+	}
+	if (outside)
+		*outside = count ? all : 0;
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI view_light(void *self, DWORD count, D3DLIGHTDATA *data) { return DDERR_UNSUPPORTED; }
+
+static HRESULT WINAPI view_set_background(void *self, D3DMATERIALHANDLE name)
+{
+	ENTER;
+	if (name && !named_object(name, NAMED_MATERIAL))
+		ANSWER(DDERR_INVALIDPARAMS);
+	view_of(self)->background = name;
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI view_background(void *self, D3DMATERIALHANDLE *out, WINBOOL *valid)
+{
+	const DWORD name = view_of(self)->background;
+	if (valid)
+		*valid = name != 0;
+	if (out)
+		*out = name;
+	return D3D_OK;
+}
+static HRESULT WINAPI view_set_depth(void *self, void *from)
+{
+	view *const to = view_of(self);
+	surface *const wanted = surface_of(from), *const before = to->depth;
+	ENTER;
+	if (wanted)
+		keep_surface(wanted);
+	to->depth = wanted;
+	if (before)
+		drop_surface(before);
+	ANSWER(D3D_OK);
+}
+static HRESULT depth_face(view *from, int version, void **out, WINBOOL *valid)
+{
+	ENTER;
+	if (valid)
+		*valid = from->depth != NULL;
+	if (out)
+		*out = from->depth ? surface_face(from->depth, version) : NULL;
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI view_depth(void *self, void **out, WINBOOL *valid) { return depth_face(view_of(self), FACE_1, out, valid); }
+static HRESULT WINAPI view_depth_4(void *self, void **out, WINBOOL *valid) { return depth_face(view_of(self), FACE_4, out, valid); }
