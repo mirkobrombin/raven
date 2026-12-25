@@ -1666,6 +1666,71 @@ static int bounded_result(size_t *converted, size_t length, size_t size, size_t 
 	return result;
 }
 
+/* The bytes the character at the start of a text takes in the ANSI code page, without going past the end of the text. */
+static size_t narrow_width(const char *text)
+{
+	const unsigned char lead = (unsigned char)text[0];
+	size_t width = lead < 0x80 ? 1 : GetACP() == CP_UTF8 ? lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4 : IsDBCSLeadByte(lead) ? 2 : 1;
+	for (size_t index = 1; index < width; ++index)
+		if (!text[index])
+			return index;
+	return width;
+}
+
+/* Converts whole characters while no more than `limit` units are made of them, and keeps those that fit in front of a terminator. Tells the
+ * units made, or -1 for a character that is none and that there is room for, and where in the source the kept ones end. */
+static size_t widen_units(wchar_t *to, size_t size, const char *text, size_t limit, size_t *taken)
+{
+	size_t made = 0;
+	const char *at = text;
+	*taken = 0;
+	to[0] = 0;
+	while (made < limit && *at) {
+		wchar_t units[2];
+		const size_t width = narrow_width(at);
+		const int count = (unsigned char)*at < 0x80 ? (units[0] = *at, 1) :
+			MultiByteToWideChar(CP_ACP, width > 1 ? MB_ERR_INVALID_CHARS : 0, at, (int)width, units, 2);
+		if (count <= 0)
+			return made + 1 < size ? (size_t)-1 : made + 1;
+		if (made + (size_t)count > limit)
+			break;
+		at += width;
+		if (made + (size_t)count < size) {
+			memcpy(to + made, units, (size_t)count * sizeof(wchar_t));
+			to[made + (size_t)count] = 0;
+			*taken = (size_t)(at - text);
+		}
+		made += (size_t)count;
+	}
+	return made;
+}
+
+static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t limit, size_t *taken)
+{
+	size_t made = 0;
+	const wchar_t *at = text;
+	*taken = 0;
+	to[0] = 0;
+	while (made < limit && *at) {
+		char bytes[8];
+		BOOL lost = FALSE;
+		const BOOL plain = *at < 0x80, unicode = !plain && GetACP() == CP_UTF8;
+		const int width = at[0] >= 0xd800 && at[0] < 0xdc00 && at[1] >= 0xdc00 && at[1] < 0xe000 ? 2 : 1;
+		const int count = plain ? (bytes[0] = (char)*at, 1) : WideCharToMultiByte(CP_ACP, 0, at, width, bytes, sizeof bytes, NULL, unicode ? NULL : &lost);
+		if (count <= 0 || lost)
+			return made + 1 < size ? (size_t)-1 : made + 1;
+		if (made + (size_t)count > limit)
+			break;
+		at += width;
+		if (made + (size_t)count < size) {
+			memcpy(to + made, bytes, (size_t)count);
+			to[made + (size_t)count] = 0;
+			*taken = (size_t)(at - text);
+		}
+		made += (size_t)count;
+	}
+	return made;
+}
 CRT int mbstowcs_s(size_t *converted, wchar_t *to, size_t size, const char *text, size_t count)
 {
 	size_t kept;
