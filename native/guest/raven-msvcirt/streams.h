@@ -234,3 +234,98 @@ public:
 private:
 	int file_, raven_opened_;
 };
+
+class EXPORT strstreambuf : public streambuf {
+public:
+	strstreambuf();
+	strstreambuf(int);
+	strstreambuf(char *, int, char * = nullptr);
+	strstreambuf(unsigned char *, int, unsigned char * = nullptr);
+	strstreambuf(void *(__cdecl *)(long), void(__cdecl *)(void *));
+	strstreambuf(const strstreambuf &);
+	strstreambuf &operator=(const strstreambuf &);
+	virtual ~strstreambuf();
+	void freeze(int = 1);
+	char *str();
+	virtual int overflow(int);
+	virtual int underflow();
+	virtual streambuf *setbuf(char *, int);
+	virtual streampos seekoff(streamoff, ios::seek_dir, int);
+	virtual int sync();
+
+protected:
+	virtual int doallocate();
+
+private:
+	void _init(char *, int, char *);
+
+	int growing_, growth_, spare_, constant_;
+	void *(__cdecl *allocate_)(long);
+	void(__cdecl *release_)(void *);
+};
+
+class EXPORT stdiobuf : public streambuf {
+public:
+	stdiobuf(FILE *);
+	stdiobuf(const stdiobuf &);
+	stdiobuf &operator=(const stdiobuf &);
+	virtual ~stdiobuf();
+	FILE *stdiofile();
+	int setrwbuf(int, int);
+	virtual int pbackfail(int);
+	virtual int overflow(int = EOF);
+	virtual int underflow();
+	virtual streampos seekoff(streamoff, ios::seek_dir, int);
+	virtual int sync();
+
+private:
+	FILE *stream_;
+};
+
+class EXPORT istream : virtual public ios {
+public:
+	istream(streambuf *);
+	virtual ~istream();
+	int ipfx(int = 0);
+	void isfx();
+	istream &operator>>(istream &(__cdecl *)(istream &));
+	istream &operator>>(ios &(__cdecl *)(ios &));
+	istream &operator>>(char *);
+	istream &operator>>(unsigned char *);
+	istream &operator>>(signed char *);
+	istream &operator>>(char &);
+	istream &operator>>(unsigned char &);
+	istream &operator>>(signed char &);
+	istream &operator>>(short &);
+	istream &operator>>(unsigned short &);
+	istream &operator>>(int &);
+	istream &operator>>(unsigned int &);
+	istream &operator>>(long &);
+	istream &operator>>(unsigned long &);
+	istream &operator>>(float &);
+	istream &operator>>(double &);
+	istream &operator>>(long double &);
+	istream &operator>>(streambuf *);
+	int get();
+	istream &get(char *, int, char = '\n');
+	istream &get(unsigned char *, int, char = '\n');
+	istream &get(signed char *, int, char = '\n');
+	istream &get(char &);
+	istream &get(unsigned char &);
+	istream &get(signed char &);
+	istream &get(streambuf &, char = '\n');
+	istream &getline(char *, int, char = '\n');
+	istream &getline(unsigned char *, int, char = '\n');
+	istream &getline(signed char *, int, char = '\n');
+	istream &ignore(int = 1, int = EOF);
+	istream &read(char *, int);
+	istream &read(unsigned char *, int);
+	istream &read(signed char *, int);
+	int gcount() const;
+	int peek();
+	istream &putback(char);
+	int sync();
+	istream &seekg(streampos);
+	istream &seekg(streamoff, ios::seek_dir);
+	streampos tellg();
+	void eatwhite();
