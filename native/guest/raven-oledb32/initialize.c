@@ -271,3 +271,99 @@ static HRESULT set_property(IDBProperties *properties, const GUID *set, DBPROPID
 	property.vValue = *value;
 	return IDBProperties_SetProperties(properties, 1, &whole);
 }
+
+static HRESULT apply(IUnknown *source, const assignments *list)
+{
+	const DBPROPIDSET wanted = {NULL, 0, DBPROPSET_DBINITALL};
+	IDBProperties *properties;
+	DBPROPINFOSET *sets = NULL;
+	WCHAR *texts = NULL;
+	BSTR extended = NULL;
+	ULONG count = 0, set, index;
+	HRESULT status = IUnknown_QueryInterface(source, &IID_IDBProperties, (void **)&properties);
+	int each;
+	if (FAILED(status))
+		return status;
+	if (FAILED(IDBProperties_GetPropertyInfo(properties, 1, &wanted, &count, &sets, &texts)))
+		count = 0;
+	for (each = 0; each < list->count && SUCCEEDED(status); ++each) {
+		const pair *const from = list->pairs + each;
+		const GUID *group = NULL;
+		DBPROPID id = 0;
+		VARTYPE type = VT_EMPTY;
+		VARIANT value;
+		int known;
+		if (!lstrcmpiW(from->name, L"Provider"))
+			continue;
+		for (set = 0; set < count && !group; ++set)
+			for (index = 0; index < sets[set].cPropertyInfos && !group; ++index) {
+				const DBPROPINFO *const info = sets[set].rgPropertyInfos + index;
+				if (info->pwszDescription && !lstrcmpiW(info->pwszDescription, from->name)) {
+					group = &sets[set].guidPropertySet;
+					id = info->dwPropertyID;
+					type = info->vtType;
+				}
+			}
+		for (known = 0; known < (int)ARRAYSIZE(known_names) && !group; ++known)
+			if (!lstrcmpiW(known_names[known].name, from->name)) {
+				group = &DBPROPSET_DBINIT;
+				id = known_names[known].id;
+				for (set = 0; set < count; ++set)
+					for (index = 0; index < sets[set].cPropertyInfos; ++index)
+						if (IsEqualGUID(&sets[set].guidPropertySet, group) && sets[set].rgPropertyInfos[index].dwPropertyID == id)
+							type = sets[set].rgPropertyInfos[index].vtType;
+			}
+		if (!group) {
+			status = add_extended(&extended, from);
+			continue;
+		}
+		if (id == DBPROP_INIT_PROVIDERSTRING && IsEqualGUID(group, &DBPROPSET_DBINIT)) {
+			const int before = SysStringLen(extended);
+			BSTR whole = SysAllocStringLen(NULL, before + lstrlenW(from->value) + 1);
+			if (whole) {
+				lstrcpyW(whole, before ? extended : L"");
+				lstrcatW(whole, from->value);
+				SysFreeString(extended);
+				extended = whole;
+			}
+			status = whole ? S_OK : E_OUTOFMEMORY;
+			continue;
+		}
+		status = make_value(id, from->value, type & ~VT_VECTOR, &value);
+		if (SUCCEEDED(status)) {
+			/* A provider that knows no services stays without them. */
+			const HRESULT set_status = set_property(properties, group, id, &value);
+			if (FAILED(set_status) && id != DBPROP_INIT_OLEDBSERVICES)
+				status = set_status;
+			VariantClear(&value);
+		}
+	}
+	if (extended && SUCCEEDED(status)) {
+		VARIANT value;
+		V_VT(&value) = VT_BSTR;
+		V_BSTR(&value) = SysAllocString(extended);
+		status = set_property(properties, &DBPROPSET_DBINIT, DBPROP_INIT_PROVIDERSTRING, &value);
+		VariantClear(&value);
+	}
+	SysFreeString(extended);
+	free_infos(sets, count, texts);
+	IDBProperties_Release(properties);
+	return status;
+}
+
+/* the interface */
+
+static HRESULT WINAPI init_QueryInterface(IDataInitialize *face, REFIID riid, void **out)
+{
+	initializer *const self = CONTAINING_RECORD(face, initializer, face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDataInitialize) ? (void *)&self->face :
+		IsEqualGUID(riid, &IID_IDBPromptInitialize) ? (void *)&self->prompt : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&self->references);
+	return S_OK;
+}
+
+static ULONG WINAPI init_AddRef(IDataInitialize *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, initializer, face)->references); }
