@@ -185,3 +185,45 @@ static int archives(void)
 	CHECK((inside = ask(shell, L"NameSpace", text(in(packed, L"below")))) && count_of(get(inside, L"Items")) == 1 && says(inside, L"Title", L"below"));
 	return 0;
 }
+
+static int about_system(void)
+{
+	IDispatch *windows;
+	VARIANT out;
+	CHECK(!ASK(shell, L"GetSystemInformation", &out, text(L"PhysicalMemoryInstalled")) && out.vt == VT_R8 && out.dblVal > 1e8);
+	CHECK(!ASK(shell, L"GetSystemInformation", &out, text(L"DoubleClickTime")) && out.vt == VT_I4 && out.lVal == (LONG)GetDoubleClickTime());
+	CHECK(!ASK(shell, L"IsServiceRunning", &out, text(L"no such service")) && out.vt == VT_BOOL && !out.boolVal);
+	CHECK((windows = get(shell, L"Windows")) && !count_of(windows));
+	CHECK(get(shell, L"Application") == shell);
+	return 0;
+}
+
+static int run(void)
+{
+	CLSID class;
+	int failed;
+	CHECK(!CLSIDFromProgID(L"Shell.Application", &class) && !CoCreateInstance(&class, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&shell));
+	GetTempPathW(MAX_PATH, folder);
+	PathAppendW(folder, L"raven-shell-automation");
+	CHECK(CreateDirectoryW(folder, NULL) && CreateDirectoryW(in(folder, L"below"), NULL));
+	lstrcpyW(packed, folder);
+	lstrcatW(packed, L".zip");
+	lstrcpyW(taken, folder);
+	lstrcatW(taken, L"-taken");
+	CHECK(write_file(in(folder, L"first.txt"), "first", 5) && write_file(in(folder, L"other.dat"), "", 0) && write_file(in(folder, L"below\\second.txt"), "second second second second", 27));
+	if ((failed = folders()) || (failed = shortcuts()) || (failed = archives()) || (failed = about_system()))
+		return failed;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	char said[64];
+	DWORD written;
+	int failed;
+	CoInitialize(NULL);
+	failed = run();
+	wsprintfA(said, failed ? "FAIL at line %d\n" : "%d checks passed\n", failed ? failed : checks);
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), said, (DWORD)lstrlenA(said), &written, NULL);
+	ExitProcess(failed != 0);
+}
