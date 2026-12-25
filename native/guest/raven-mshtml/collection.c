@@ -184,3 +184,96 @@ static HRESULT give_list(VARIANT *out, class_info *kind, node *top, matches test
 	made->deep = deep;
 	return give_object(out, &made->base);
 }
+
+HRESULT give_matches(VARIANT *out, node *top, matches test, const WCHAR *what, BOOL deep)
+{
+	return give_list(out, &collection_class, top, test, what, deep);
+}
+
+static BOOL match_any(const node *one, const WCHAR *what) { return one->type != NODE_DOCUMENT_TYPE; }
+
+HRESULT give_children(VARIANT *out, node *top) { return give_list(out, &children_class, top, match_any, NULL, FALSE); }
+
+HRESULT give_nodes(VARIANT *out, node **nodes, int count)
+{
+	collection *const made = object_create(&collection_class, sizeof *made);
+	int index;
+	if (!made)
+		return E_OUTOFMEMORY;
+	if (count && !(made->nodes = allocate(count * sizeof *nodes))) {
+		object_drop(&made->base);
+		return E_OUTOFMEMORY;
+	}
+	for (index = 0; index < count; ++index)
+		object_add(&(made->nodes[index] = nodes[index])->base);
+	made->count = count;
+	return give_object(out, &made->base);
+}
+
+/* ---- attributes as objects ---- */
+
+typedef struct {
+	object base;
+	node *owner;
+	WCHAR *name;
+} attribute_object;
+
+static void destroy_attribute(object *self)
+{
+	attribute_object *const one = (attribute_object *)self;
+	release_memory(one->name);
+	if (one->owner)
+		object_drop(&one->owner->base);
+}
+
+static HRESULT attribute_name(object *self, VARIANT *out) { return give_text(out, ((attribute_object *)self)->name); }
+
+static HRESULT attribute_value(object *self, VARIANT *out)
+{
+	const attribute_object *const one = (attribute_object *)self;
+	const WCHAR *const value = one->owner ? attribute_of(one->owner, one->name) : NULL;
+	return give_text(out, value ? value : L"");
+}
+
+static HRESULT put_attribute_value(object *self, VARIANT *value)
+{
+	const attribute_object *const one = (attribute_object *)self;
+	const BSTR text = text_of(value);
+	if (one->owner)
+		set_attribute(one->owner, one->name, text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT attribute_there(object *self, VARIANT *out)
+{
+	const attribute_object *const one = (attribute_object *)self;
+	return give_flag(out, one->owner && attribute_of(one->owner, one->name));
+}
+
+static HRESULT attribute_type(object *self, VARIANT *out) { return give_number(out, NODE_ATTRIBUTE); }
+
+static const member attribute_members[] = {
+	{L"nodeName", attribute_name},
+	{L"name", attribute_name},
+	{L"nodeValue", attribute_value, put_attribute_value},
+	{L"value", attribute_value, put_attribute_value},
+	{L"specified", attribute_there},
+	{L"nodeType", attribute_type},
+	{0}};
+static const face *const attribute_faces[] = {&face_IHTMLDOMAttribute, &face_IHTMLDOMAttribute2, NULL};
+static const member *const attribute_tables[] = {attribute_members, NULL};
+class_info attribute_class = {attribute_faces, attribute_tables, destroy_attribute};
+
+static HRESULT give_attribute(VARIANT *out, node *owner, const WCHAR *name)
+{
+	attribute_object *const made = object_create(&attribute_class, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	object_add(&owner->base);
+	made->owner = owner;
+	made->name = copy_text(name);
+	return give_object(out, &made->base);
+}
+
+static HRESULT attributes_length(object *self, VARIANT *out) { return give_number(out, of(self)->top->attribute_count); }
