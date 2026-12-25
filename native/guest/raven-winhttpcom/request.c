@@ -421,3 +421,101 @@ static HRESULT WINAPI request_ResponseStream(http *self, VARIANT *out)
 	out->punkVal = (IUnknown *)stream;
 	return S_OK;
 }
+
+/* ---- options ---- */
+
+static HRESULT WINAPI request_get_Option(http *self, WinHttpRequestOption which, VARIANT *out)
+{
+	if (!out || (UINT)which >= OPTIONS)
+		return E_INVALIDARG;
+	switch (which) {
+	case WinHttpRequestOption_UserAgentString:
+		out->vt = VT_BSTR;
+		return give_text(&out->bstrVal, self->agent ? self->agent : L"Mozilla/4.0 (compatible; Win32; WinHttp.WinHttpRequest.5)");
+	case WinHttpRequestOption_URL:
+		if (self->state < STATE_OPEN)
+			return refused(ERROR_WINHTTP_CANNOT_CALL_BEFORE_OPEN);
+		out->vt = VT_BSTR;
+		/* After redirects, where the answer came from. */
+		if (self->state == STATE_ANSWERED) {
+			DWORD size = 0;
+			WCHAR *place;
+			WinHttpQueryOption(self->request, WINHTTP_OPTION_URL, NULL, &size);
+			if (size && (place = allocate(size + sizeof(WCHAR)))) {
+				const BOOL told = WinHttpQueryOption(self->request, WINHTTP_OPTION_URL, place, &size);
+				const HRESULT status = told ? give_text(&out->bstrVal, place) : S_FALSE;
+				release_memory(place);
+				if (told)
+					return status;
+			}
+		}
+		return give_text(&out->bstrVal, self->url);
+	case WinHttpRequestOption_URLCodePage:
+	case WinHttpRequestOption_SslErrorIgnoreFlags:
+	case WinHttpRequestOption_SecureProtocols:
+	case WinHttpRequestOption_MaxAutomaticRedirects:
+	case WinHttpRequestOption_MaxResponseHeaderSize:
+	case WinHttpRequestOption_MaxResponseDrainSize:
+		out->vt = VT_I4;
+		out->lVal = (LONG)self->options[which];
+		return S_OK;
+	case WinHttpRequestOption_SelectCertificate:
+		return E_INVALIDARG;
+	default:
+		out->vt = VT_BOOL;
+		out->boolVal = self->options[which] ? VARIANT_TRUE : VARIANT_FALSE;
+		return S_OK;
+	}
+}
+
+static HRESULT WINAPI request_put_Option(http *self, WinHttpRequestOption which, VARIANT value)
+{
+	VARIANT turned;
+	HRESULT status;
+	VariantInit(&turned);
+	if ((UINT)which >= OPTIONS || which == WinHttpRequestOption_URL)
+		return E_INVALIDARG;
+	if (which == WinHttpRequestOption_UserAgentString) {
+		if (FAILED(status = VariantChangeType(&turned, &value, 0, VT_BSTR)))
+			return status;
+		replace_text(&self->agent, turned.bstrVal ? turned.bstrVal : L"");
+		VariantClear(&turned);
+		if (self->session)
+			WinHttpSetOption(self->session, WINHTTP_OPTION_USER_AGENT, self->agent, (DWORD)lstrlenW(self->agent) + 1);
+		if (self->request)
+			WinHttpSetOption(self->request, WINHTTP_OPTION_USER_AGENT, self->agent, (DWORD)lstrlenW(self->agent) + 1);
+		return S_OK;
+	}
+	if (which == WinHttpRequestOption_SelectCertificate)
+		return S_OK;
+	if (FAILED(status = VariantChangeType(&turned, &value, 0, VT_I4)))
+		return status;
+	if (which == WinHttpRequestOption_SslErrorIgnoreFlags && turned.lVal & ~(SslErrorFlag_Ignore_All))
+		return E_INVALIDARG;
+	self->options[which] = (DWORD)turned.lVal;
+	return S_OK;
+}
+
+static HRESULT WINAPI request_SetTimeouts(http *self, LONG resolve, LONG connect, LONG send, LONG receive)
+{
+	const LONG given[4] = {resolve, connect, send, receive};
+	int index;
+	for (index = 0; index < 4; ++index)
+		if (given[index] < -1)
+			return E_INVALIDARG;
+	memcpy(self->timeouts, given, sizeof given);
+	return S_OK;
+}
+
+/* A certificate of the user's own store: servers here are met without one. */
+static HRESULT WINAPI request_SetClientCertificate(http *self, BSTR name) { return name ? S_OK : E_INVALIDARG; }
+
+static HRESULT WINAPI request_SetAutoLogonPolicy(http *self, WinHttpRequestAutoLogonPolicy policy)
+{
+	if (policy < AutoLogonPolicy_Always || policy > AutoLogonPolicy_Never)
+		return E_INVALIDARG;
+	self->autologon = policy;
+	return S_OK;
+}
+
+/* ---- the object ---- */
