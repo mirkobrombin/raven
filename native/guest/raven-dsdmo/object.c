@@ -302,3 +302,99 @@ static HRESULT WINAPI settings_get_quality(void *self, LONG *quality)
 }
 static const void *const settings_table[] = {settings_query, settings_reference, settings_release, settings_set, settings_get,
 	settings_set_preset, settings_get_preset, settings_set_quality, settings_get_quality};
+
+static HRESULT WINAPI values_get(void *self, DWORD index, float *value)
+{
+	object *const mine = object_at(self, VALUES);
+	if (index >= mine->about->count)
+		return E_INVALIDARG;
+	if (!value)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	*value = value_of(mine, &mine->about->parameters[index]);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+static HRESULT WINAPI values_set(void *self, DWORD index, float value)
+{
+	object *const mine = object_at(self, VALUES);
+	if (index >= mine->about->count)
+		return E_INVALIDARG;
+	const parameter *const each = &mine->about->parameters[index];
+	if (!value_allowed(each, value))
+		return E_INVALIDARG;
+	EnterCriticalSection(&mine->lock);
+	if (each->type == REAL)
+		mine->values[each->place].real = value;
+	else
+		mine->values[each->place].whole = (LONG)value;
+	apply(mine);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+/* Values that move by themselves are not provided. */
+static HRESULT WINAPI values_envelope(void *self, DWORD index, DWORD count, void *segments) { return (void)self, (void)index, (void)count, (void)segments, E_NOTIMPL; }
+static HRESULT WINAPI values_flush(void *self, DWORD index, REFERENCE_TIME from, REFERENCE_TIME to)
+{
+	return (void)from, (void)to, index >= object_at(self, VALUES)->about->count && index != ~0u ? E_INVALIDARG : S_OK;
+}
+static HRESULT WINAPI values_time(void *self, GUID format, DWORD data) { return (void)self, (void)data, IsEqualGUID(&format, &reference_time) ? S_OK : E_INVALIDARG; }
+static const void *const values_table[] = {values_query, values_reference, values_release, values_get, values_set, values_envelope, values_flush, values_time};
+
+static HRESULT WINAPI info_count(void *self, DWORD *count) { return count ? (*count = object_at(self, INFO)->about->count, S_OK) : E_POINTER; }
+static HRESULT WINAPI info_about(void *self, DWORD index, parameter_info *out)
+{
+	const description *const about = object_at(self, INFO)->about;
+	if (index >= about->count)
+		return E_INVALIDARG;
+	if (!out)
+		return E_POINTER;
+	const parameter *const each = &about->parameters[index];
+	memset(out, 0, sizeof *out);
+	out->type = each->type;
+	/* It may jump and follow every curve. */
+	out->caps = 0x1f;
+	out->least = each->least;
+	out->most = each->most;
+	out->usual = each->usual;
+	lstrcpynW(out->unit, each->unit, ARRAYSIZE(out->unit));
+	lstrcpynW(out->label, each->label, ARRAYSIZE(out->label));
+	return S_OK;
+}
+/* The label and the unit, each with its end, and the end of the list. */
+static HRESULT WINAPI info_text(void *self, DWORD index, WCHAR **text)
+{
+	const description *const about = object_at(self, INFO)->about;
+	if (index >= about->count)
+		return E_INVALIDARG;
+	if (!text)
+		return E_POINTER;
+	const parameter *const each = &about->parameters[index];
+	const int label = lstrlenW(each->label) + 1, unit = lstrlenW(each->unit) + 1;
+	WCHAR *const made = CoTaskMemAlloc((label + unit + 1) * sizeof(WCHAR));
+	if (!made)
+		return E_OUTOFMEMORY;
+	memcpy(made, each->label, label * sizeof(WCHAR));
+	memcpy(made + label, each->unit, unit * sizeof(WCHAR));
+	made[label + unit] = 0;
+	*text = made;
+	return S_OK;
+}
+static HRESULT WINAPI info_time_count(void *self, DWORD *count) { return (void)self, count ? (*count = 1, S_OK) : E_POINTER; }
+static HRESULT WINAPI info_time(void *self, DWORD index, GUID *format)
+{
+	(void)self;
+	return !format ? E_POINTER : index ? E_INVALIDARG : (*format = reference_time, S_OK);
+}
+static HRESULT WINAPI info_time_now(void *self, GUID *format, DWORD *data)
+{
+	(void)self;
+	if (!format || !data)
+		return E_POINTER;
+	*format = reference_time;
+	*data = 0;
+	return S_OK;
+}
+static const void *const info_table[] = {info_query, info_reference, info_release, info_count, info_about, info_text, info_time_count, info_time, info_time_now};
+
+/* ---- the streams and their types ---- */
