@@ -369,3 +369,89 @@ static HRESULT WINAPI storage_OpenStorage(IStorage *face, const OLECHAR *name, I
 	release_memory(whole);
 	return status;
 }
+
+static HRESULT WINAPI storage_CopyTo(IStorage *face, DWORD count, const IID *exclude, SNB names, IStorage *to)
+{
+	IEnumSTATSTG *all;
+	STATSTG one;
+	HRESULT status = IStorage_EnumElements(face, 0, NULL, 0, &all);
+	if (FAILED(status))
+		return status;
+	while (SUCCEEDED(status) && IEnumSTATSTG_Next(all, 1, &one, NULL) == S_OK) {
+		static const ULARGE_INTEGER whole = {.QuadPart = ~0ull};
+		if (one.type == STGTY_STREAM) {
+			IStream *from = NULL, *into = NULL;
+			if (SUCCEEDED(status = storage_OpenStream(face, one.pwcsName, NULL, STGM_READ, 0, &from)) &&
+				SUCCEEDED(status = IStorage_CreateStream(to, one.pwcsName, STGM_CREATE | STGM_WRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &into)))
+				status = IStream_CopyTo(from, into, whole, NULL, NULL);
+			if (from)
+				IStream_Release(from);
+			if (into)
+				IStream_Release(into);
+		} else {
+			IStorage *from = NULL, *into = NULL;
+			if (SUCCEEDED(status = storage_OpenStorage(face, one.pwcsName, NULL, STGM_READ, NULL, 0, &from)) &&
+				SUCCEEDED(status = IStorage_CreateStorage(to, one.pwcsName, STGM_CREATE | STGM_WRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &into)))
+				status = IStorage_CopyTo(from, 0, NULL, NULL, into);
+			if (from)
+				IStorage_Release(from);
+			if (into)
+				IStorage_Release(into);
+		}
+		CoTaskMemFree(one.pwcsName);
+	}
+	IEnumSTATSTG_Release(all);
+	return status;
+}
+
+static HRESULT WINAPI storage_MoveElementTo(IStorage *face, const OLECHAR *name, IStorage *to, const OLECHAR *as, DWORD flags) { return refused(); }
+
+static HRESULT WINAPI storage_Commit(IStorage *face, DWORD flags) { return S_OK; }
+
+static HRESULT WINAPI storage_Revert(IStorage *face) { return S_OK; }
+
+static HRESULT WINAPI storage_EnumElements(IStorage *face, DWORD first, void *second, DWORD third, IEnumSTATSTG **out)
+{
+	const storage *const self = CONTAINING_RECORD(face, storage, face);
+	return out ? list_create(self->file, self->directory, chm_first(self->file, self->directory), out) : STG_E_INVALIDPOINTER;
+}
+
+static HRESULT WINAPI storage_DestroyElement(IStorage *face, const OLECHAR *name) { return refused(); }
+
+static HRESULT WINAPI storage_RenameElement(IStorage *face, const OLECHAR *name, const OLECHAR *as) { return refused(); }
+
+static HRESULT WINAPI storage_SetElementTimes(IStorage *face, const OLECHAR *name, const FILETIME *created, const FILETIME *read, const FILETIME *written)
+{
+	return refused();
+}
+
+static HRESULT WINAPI storage_SetClass(IStorage *face, REFCLSID id) { return refused(); }
+
+static HRESULT WINAPI storage_SetStateBits(IStorage *face, DWORD bits, DWORD which) { return refused(); }
+
+static HRESULT WINAPI storage_Stat(IStorage *face, STATSTG *out, DWORD flags)
+{
+	const storage *const self = CONTAINING_RECORD(face, storage, face);
+	const entry own = {(WCHAR *)self->directory};
+	return out ? describe(self->file, &own, TRUE, flags, out) : STG_E_INVALIDPOINTER;
+}
+
+static IStorageVtbl storage_methods = {storage_QueryInterface, storage_AddRef, storage_Release, storage_CreateStream, storage_OpenStream,
+	storage_CreateStorage, storage_OpenStorage, storage_CopyTo, storage_MoveElementTo, storage_Commit, storage_Revert, storage_EnumElements,
+	storage_DestroyElement, storage_RenameElement, storage_SetElementTimes, storage_SetClass, storage_SetStateBits, storage_Stat};
+
+HRESULT storage_create(chm *file, const WCHAR *directory, IStorage **out)
+{
+	storage *const self = allocate(sizeof *self + lstrlenW(directory) * sizeof(WCHAR));
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &storage_methods;
+	self->references = 1;
+	self->file = file;
+	lstrcpyW(self->directory, directory);
+	chm_add(file);
+	InterlockedIncrement(&objects);
+	*out = &self->face;
+	return S_OK;
+}
