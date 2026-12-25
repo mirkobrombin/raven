@@ -346,3 +346,87 @@ static BYTE *write_sounds(const object *self, const layer3_frame *frame, DWORD f
 }
 
 static REFERENCE_TIME time_of(const object *self, ULONGLONG sounds) { return (REFERENCE_TIME)((sounds * 10000000 + self->out.nSamplesPerSec / 2) / self->out.nSamplesPerSec); }
+
+/* All the whole frames there is room for. The rest of a buffer that no frame ends in is kept for the next. */
+static HRESULT produce(object *self, DMO_OUTPUT_DATA_BUFFER *to)
+{
+	BYTE *bytes, *out, *end;
+	DWORD size, room, read = 0;
+	const int skip = skip_of(self);
+	layer3_frame frame;
+	HRESULT status = S_FALSE;
+	to->dwStatus = 0;
+	if (!self->given)
+		return S_FALSE;
+	if (FAILED(status = IMediaBuffer_GetMaxLength(to->pBuffer, &room)) || FAILED(status = IMediaBuffer_GetBufferAndLength(to->pBuffer, &out, NULL)))
+		return status;
+	if (!self->read) {
+		if (FAILED(status = IMediaBuffer_GetBufferAndLength(self->given, &bytes, &size)))
+			return status;
+		if (!hold(self, bytes, size))
+			return E_OUTOFMEMORY;
+		self->read = 1;
+	}
+	end = out;
+	for (;;) {
+		while (read + 4 <= self->held_size && !layer3_read(self->held + read, &frame))
+			++read;
+		if (read + 4 > self->held_size || read + frame.size > self->held_size) {
+			drop_buffer(self);
+			break;
+		}
+		const DWORD count = frame.count / skip;
+		if (room - (DWORD)(end - out) < count * self->out.nBlockAlign) {
+			to->dwStatus = DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE | DMO_OUTPUT_DATA_BUFFERF_SYNCPOINT;
+			break;
+		}
+		layer3_decode(&self->reader, &frame, self->held + read, skip, self->sounds);
+		read += frame.size;
+		const DWORD late = min(self->late / skip, count);
+		self->late -= late * skip;
+		end = write_sounds(self, &frame, late, count, end);
+	}
+	self->held_size -= read;
+	memmove(self->held, self->held + read, self->held_size);
+	if (end == out)
+		return S_FALSE;
+	const ULONGLONG now = self->gone + (end - out) / self->out.nBlockAlign;
+	to->dwStatus |= DMO_OUTPUT_DATA_BUFFERF_SYNCPOINT | DMO_OUTPUT_DATA_BUFFERF_TIME | DMO_OUTPUT_DATA_BUFFERF_TIMELENGTH;
+	to->rtTimestamp = self->since + time_of(self, self->gone);
+	to->rtTimelength = self->since + time_of(self, now) - to->rtTimestamp;
+	self->gone = now;
+	return IMediaBuffer_SetLength(to->pBuffer, (DWORD)(end - out));
+}
+
+static HRESULT WINAPI object_output(IMediaObject *self, DWORD flags, DWORD count, DMO_OUTPUT_DATA_BUFFER *out, DWORD *status)
+{
+	object *const mine = object_of(self);
+	if (flags & ~(DWORD)DMO_PROCESS_OUTPUT_DISCARD_WHEN_NO_BUFFER || count != 1)
+		return E_INVALIDARG;
+	if (!out || !status)
+		return E_POINTER;
+	*status = 0;
+	EnterCriticalSection(&mine->lock);
+	HRESULT result = !ready(mine) ? DMO_E_TYPE_NOT_SET : S_FALSE;
+	if (result == S_FALSE && out->pBuffer)
+		result = produce(mine, out);
+	else if (result == S_FALSE && flags)
+		drop_buffer(mine);
+	LeaveCriticalSection(&mine->lock);
+	return result;
+}
+
+static HRESULT WINAPI object_lock(IMediaObject *self, LONG lock)
+{
+	if (lock)
+		EnterCriticalSection(&object_of(self)->lock);
+	else
+		LeaveCriticalSection(&object_of(self)->lock);
+	return S_OK;
+}
+
+static const IMediaObjectVtbl object_table = {object_query, object_reference, object_release, object_streams, object_stream_about, object_stream_about, object_input_type, object_output_type, object_set_input,
+	object_set_output, object_current_input, object_current_output, object_input_size, object_output_size, object_latency, object_set_latency, object_flush, object_gap, object_resources, object_resources,
+	object_input_status, object_input, object_output, object_lock};
+
+/* ---- the class ---- */
