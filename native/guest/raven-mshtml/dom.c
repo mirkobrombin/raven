@@ -364,3 +364,99 @@ static void take_text(void *context, const char *text)
 }
 
 static void take_comment(void *context, const char *text) { add_node(context, NODE_COMMENT, text); }
+
+static void take_doctype(void *context, const char *name, const char *public_id, const char *system_id)
+{
+	growth *const into = context;
+	/* What comes without a document type, or with one of the old ones that name no address, is laid out as the first browsers did. */
+	into->top->page->quirks = public_id && *public_id && !(system_id && *system_id);
+	add_node(into, NODE_DOCUMENT_TYPE, name && *name ? name : "html");
+}
+
+BOOL parse_into(node *parent, node *before, const WCHAR *markup, BOOL whole)
+{
+	static const html_sink sink = {open_tag, close_tag, take_text, take_comment, take_doctype};
+	growth into = {parent, parent, before};
+	char *const text = narrow(markup, -1), *tag;
+	BOOL done;
+	if (!text)
+		return FALSE;
+	if (whole)
+		parent->page->quirks = TRUE;
+	tag = whole ? NULL : narrow(parent->type == NODE_ELEMENT ? parent->text : L"body", -1);
+	done = html_walk(text, lstrlenA(text), tag, &sink, &into);
+	release_memory(text);
+	release_memory(tag);
+	return done;
+}
+
+/* ---- markup out ---- */
+
+static void add_escaped(builder *into, const WCHAR *text, BOOL quoted)
+{
+	const WCHAR *from = text;
+	for (; *text; ++text) {
+		const WCHAR *const name = *text == '&' ? L"&amp;" : *text == 0xa0 ? L"&nbsp;" : quoted ? (*text == '"' ? L"&quot;" : NULL)
+			: *text == '<' ? L"&lt;" : *text == '>' ? L"&gt;" : NULL;
+		if (!name)
+			continue;
+		add_part(into, from, (int)(text - from));
+		add_text(into, name);
+		from = text + 1;
+	}
+	add_text(into, from);
+}
+
+static void add_attribute(builder *into, const WCHAR *name, const WCHAR *value)
+{
+	add_char(into, ' ');
+	add_text(into, name);
+	add_text(into, L"=\"");
+	add_escaped(into, value, TRUE);
+	add_char(into, '"');
+}
+
+void write_markup(const node *one, BOOL outer, builder *into)
+{
+	const node *child;
+	int index;
+	if (!outer) {
+		for (child = one->first; child; child = child->next)
+			write_markup(child, TRUE, into);
+		return;
+	}
+	switch (one->type) {
+	case NODE_TEXT:
+		if (one->parent && one->parent->type == NODE_ELEMENT && one->parent->tag->flags & TAG_RAW)
+			add_text(into, one->text);
+		else
+			add_escaped(into, one->text, FALSE);
+		return;
+	case NODE_COMMENT:
+		add_text(into, L"<!--");
+		add_text(into, one->text);
+		add_text(into, L"-->");
+		return;
+	case NODE_DOCUMENT_TYPE:
+		add_text(into, L"<!DOCTYPE ");
+		add_text(into, one->text);
+		add_char(into, '>');
+		return;
+	case NODE_ELEMENT:
+		break;
+	default:
+		write_markup(one, FALSE, into);
+		return;
+	}
+	add_char(into, '<');
+	add_text(into, one->text);
+	for (index = 0; index < one->attribute_count; ++index)
+		add_attribute(into, one->attributes[index].name, one->attributes[index].value);
+	add_char(into, '>');
+	if (one->tag->flags & TAG_VOID)
+		return;
+	write_markup(one, FALSE, into);
+	add_text(into, L"</");
+	add_text(into, one->text);
+	add_char(into, '>');
+}
