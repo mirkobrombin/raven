@@ -341,6 +341,50 @@ void register_version_api(ApiRegistry &registry, KernelContext &context)
 					if (offered && offered->page != held->page)
 						result |= mismatch | other_page;
 					if (offered && (offered->type != held->type || offered->subtype != held->subtype))
+						result |= mismatch | other_type;
+				}
+				if ((std::filesystem::status(target->host, error).permissions() & std::filesystem::perms::owner_write) == std::filesystem::perms::none) {
+					call.ret(result | write_protected);
+					return;
+				}
+			}
+			std::u16string temporary;
+			std::filesystem::path file;
+			for (int number = 0; number < 1000; ++number) {
+				const auto digits = std::to_string(1000 + number).substr(1);
+				temporary = u"temp." + std::u16string(digits.begin(), digits.end());
+				file = target->host.parent_path() / to_utf8(temporary);
+				if (!std::filesystem::exists(file, error))
+					break;
+			}
+			{
+				std::ofstream stream(file, std::ios::binary | std::ios::trunc);
+				stream.write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size()));
+				if (!stream.flush()) {
+					stream.close();
+					std::filesystem::remove(file, error);
+					call.ret(result | cannot_create);
+					return;
+				}
+			}
+			if (result) {
+				// The program may put the file it was given the name of in place itself.
+				call.ret(result | temporary_left | (answer(call, 6, 7, temporary, wide) ? 0 : small_buffer));
+				return;
+			}
+			std::filesystem::last_write_time(file, std::filesystem::last_write_time(source->host, error), error);
+			std::filesystem::rename(file, target->host, error);
+			if (error) {
+				call.ret(cannot_rename | temporary_left | (answer(call, 6, 7, temporary, wide) ? 0 : small_buffer));
+				return;
+			}
+			const auto old = current.empty() ? std::nullopt : paths.resolve(joined(current, own));
+			if (old && old->exists && !(flags & keep_old) && !std::filesystem::equivalent(old->host, target->host, error) &&
+				(!old->writable || !std::filesystem::remove(old->host, error)))
+				result |= cannot_delete_current;
+			call.ret(result);
+		});
+	}
 	const auto query = [name_at, store_pointer, &context](ApiCall &call, bool ansi) {
 		if (!call[0] || !call[1]) {
 			call.fail(87);
