@@ -714,3 +714,101 @@ static HRESULT add_object(control *self, WORD flags, DISPPARAMS *params)
 	SysFreeString(name);
 	return told(&self->base.base, hr);
 }
+
+static HRESULT control_invoke(sr_object *object, DISPID id, WORD flags, DISPPARAMS *params, VARIANT *result)
+{
+	control *const self = (control *)object;
+	IDispatch *const iface = &object->IDispatch_iface;
+	IDispatch *made = NULL;
+	LONG number;
+	HRESULT hr;
+	if (sr_is_put(flags))
+		return set_property(self, id, sr_put_value(params));
+	switch (id) {
+	case CONTROL_LANGUAGE:
+		return sr_return_text(result, self->language);
+	case CONTROL_STATE:
+		hr = control_get_State(iface, &number);
+		return FAILED(hr) ? told(object, hr) : sr_return_long(result, number);
+	case CONTROL_WINDOW:
+		return sr_return_long(result, (LONG)(LONG_PTR)self->window);
+	case CONTROL_TIMEOUT:
+		return sr_return_long(result, self->timeout);
+	case CONTROL_ALLOW_UI:
+		return sr_return_bool(result, self->allow_ui);
+	case CONTROL_SAFE_SUBSET:
+		return sr_return_bool(result, self->safe_subset);
+	case CONTROL_MODULES:
+	case CONTROL_ERROR:
+	case CONTROL_CODE_OBJECT:
+	case CONTROL_PROCEDURES:
+		hr = id == CONTROL_MODULES ? control_get_Modules(iface, &made) : id == CONTROL_ERROR ? control_get_Error(iface, &made) :
+			id == CONTROL_CODE_OBJECT ? control_get_CodeObject(iface, &made) : control_get_Procedures(iface, &made);
+		return FAILED(hr) ? told(object, hr) : sr_return_object(result, made);
+	case CONTROL_ABOUT:
+		return control_AboutBox(iface);
+	case CONTROL_ADD_OBJECT:
+		return add_object(self, flags, params);
+	case CONTROL_RESET:
+		return told(object, control_Reset(iface));
+	case CONTROL_ADD_CODE:
+	case CONTROL_EVAL:
+	case CONTROL_EXECUTE:
+	case CONTROL_RUN:
+		hr = ready(self);
+		return FAILED(hr) ? told(object, hr) : module_invoke_code(object, self->items[0], id, flags, params, result);
+	}
+	return DISP_E_MEMBERNOTFOUND;
+}
+
+/* The one connection point, for the events. */
+
+static HRESULT control_query(sr_object *object, REFIID riid, void **out)
+{
+	control *const self = (control *)object;
+	if (!IsEqualIID(riid, &IID_IConnectionPointContainer))
+		return S_FALSE;
+	*out = &self->IConnectionPointContainer_iface;
+	IDispatch_AddRef(sr_dispatch(self));
+	return S_OK;
+}
+
+static HRESULT WINAPI container_QueryInterface(IConnectionPointContainer *iface, REFIID riid, void **out)
+{
+	return IDispatch_QueryInterface(sr_dispatch(container_impl(iface)), riid, out);
+}
+
+static ULONG WINAPI container_AddRef(IConnectionPointContainer *iface) { return IDispatch_AddRef(sr_dispatch(container_impl(iface))); }
+static ULONG WINAPI container_Release(IConnectionPointContainer *iface) { return IDispatch_Release(sr_dispatch(container_impl(iface))); }
+
+static HRESULT WINAPI container_FindConnectionPoint(IConnectionPointContainer *iface, REFIID riid, IConnectionPoint **out)
+{
+	*out = NULL;
+	if (!IsEqualIID(riid, &DIID_DScriptControlSource))
+		return CONNECT_E_NOCONNECTION;
+	*out = &container_impl(iface)->IConnectionPoint_iface;
+	IConnectionPoint_AddRef(*out);
+	return S_OK;
+}
+
+/* The enumerator over the one point. */
+typedef struct {
+	IEnumConnectionPoints IEnumConnectionPoints_iface;
+	LONG refs;
+	IConnectionPoint *point;
+	BOOL past;
+} points;
+
+static points *points_impl(IEnumConnectionPoints *iface) { return CONTAINING_RECORD(iface, points, IEnumConnectionPoints_iface); }
+static HRESULT points_new(IConnectionPoint *point, BOOL past, IEnumConnectionPoints **out);
+
+static HRESULT WINAPI points_QueryInterface(IEnumConnectionPoints *iface, REFIID riid, void **out)
+{
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IEnumConnectionPoints) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumConnectionPoints_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI points_AddRef(IEnumConnectionPoints *iface) { return InterlockedIncrement(&points_impl(iface)->refs); }
