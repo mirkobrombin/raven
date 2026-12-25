@@ -432,3 +432,93 @@ static void tell_active(profiles *self, manager *thread, const active_profile *w
 	if (thread)
 		tell_list(manager_sinks(thread), &copy, activated);
 }
+
+static HRESULT activate(profiles *self, REFCLSID class, LANGID language, REFGUID profile)
+{
+	active_profile *const now = active();
+	if (!now)
+		return E_OUTOFMEMORY;
+	const active_profile before = *now;
+	const BOOL changes = !IsEqualGUID(&before.class, class);
+	HRESULT result = S_OK;
+	if (changes) {
+		stop_service(now);
+		if (!IsEqualGUID(class, &(GUID){0}))
+			result = start_service(now, class);
+	}
+	if (FAILED(result)) {
+		now->class = now->profile = (GUID){0};
+		return result;
+	}
+	now->language = language;
+	now->class = *class;
+	now->profile = *profile;
+	if (changes || !IsEqualGUID(&before.profile, profile)) {
+		manager *const thread = current_manager();
+		if (!IsEqualGUID(&before.class, &(GUID){0}))
+			tell_active(self, thread, &before, FALSE);
+		if (!IsEqualGUID(class, &(GUID){0}))
+			tell_active(self, thread, now, TRUE);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI profiles_activate_language(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile)
+{
+	if (!class || !profile)
+		return E_INVALIDARG;
+	if (language != current_language() || !enabled(class, language, profile))
+		return E_FAIL;
+	return activate(OWNER(profiles, ITfInputProcessorProfiles_iface, iface), class, language, profile);
+}
+
+static HRESULT WINAPI profiles_active(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID *language, GUID *profile)
+{
+	const active_profile *const now = active();
+	if (!class || !language || !profile)
+		return E_INVALIDARG;
+	const BOOL used = now && !IsEqualGUID(class, &(GUID){0}) && IsEqualGUID(&now->class, class);
+	*language = used ? now->language : current_language();
+	*profile = used ? now->profile : (GUID){0};
+	return used ? S_OK : S_FALSE;
+}
+
+static BOOL is_active(REFCLSID class, LANGID language, REFGUID profile)
+{
+	const active_profile *const now = active();
+	return now && now->language == language && IsEqualGUID(&now->class, class) && IsEqualGUID(&now->profile, profile);
+}
+
+/* Goes through every profile of a language, or of all of them for zero. */
+static ULONG collect(LANGID language, TF_LANGUAGEPROFILE **out)
+{
+	ULONG count = 0, room = 0;
+	CLSID class;
+	HKEY services, languages, key;
+	*out = NULL;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, user_services, 0, KEY_READ, &services) != ERROR_SUCCESS)
+		return 0;
+	for (DWORD at = 0; next_guid(services, &at, &class);) {
+		WCHAR name[32];
+		DWORD length = COUNT(name);
+		if (open_service(&class, L"LanguageProfile", FALSE, &languages) != ERROR_SUCCESS)
+			continue;
+		for (DWORD index = 0; RegEnumKeyExW(languages, index, name, &length, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; ++index, length = COUNT(name)) {
+			DWORD found = 0;
+			GUID profile;
+			for (const WCHAR *digit = name + (length > 2 ? 2 : 0); *digit; ++digit)
+				found = found * 16 + (*digit <= '9' ? *digit - '0' : (*digit | 32) - 'a' + 10);
+			if ((language && found != language) || RegOpenKeyExW(languages, name, 0, KEY_READ, &key) != ERROR_SUCCESS)
+				continue;
+			for (DWORD place = 0; next_guid(key, &place, &profile);) {
+				TF_LANGUAGEPROFILE *const added = grow((void **)out, &count, &room, sizeof **out);
+				if (added)
+					*added = (TF_LANGUAGEPROFILE){class, (LANGID)found, category_of(&class), is_active(&class, (LANGID)found, &profile), profile};
+			}
+			RegCloseKey(key);
+		}
+		RegCloseKey(languages);
+	}
+	RegCloseKey(services);
+	return count;
+}
