@@ -275,3 +275,100 @@ static void read_value(reader *from, parameter *own, UINT *offset)
 			from->failed = TRUE;
 	}
 }
+
+static void read_parameter(reader *from, parameter *own, UINT type, UINT value)
+{
+	read_shape(from, own, &type, own, 0);
+	if (from->failed)
+		return;
+	own->block = ALLOC(sizeof *own->block + MAX(own->bytes, sizeof(void *)));
+	if (!own->block) {
+		from->failed = TRUE;
+		return;
+	}
+	own->block->references = 1;
+	own->block->changed = next_change();
+	place_data(own, own->block->data);
+	read_value(from, own, &value);
+}
+
+static void read_state(reader *from, const DWORD words[4], effect_state *out)
+{
+	out->operation = words[0];
+	out->index = words[1];
+	out->value = ALLOC(sizeof *out->value);
+	if (out->value)
+		read_parameter(from, out->value, words[2], words[3]);
+	else
+		from->failed = TRUE;
+}
+
+/* The states of a sampler lie among the values. */
+static void read_states(reader *from, UINT *offset, state_list *out)
+{
+	const UINT count = word_at(from, *offset);
+	*offset += 4;
+	out->states = list_of(from, count, sizeof *out->states);
+	out->count = out->states ? count : 0;
+	for (UINT index = 0; !from->failed && index < out->count; ++index, *offset += 16) {
+		const DWORD words[4] = {word_at(from, *offset), word_at(from, *offset + 4), word_at(from, *offset + 8), word_at(from, *offset + 12)};
+		if (!from->failed)
+			read_state(from, words, &out->states[index]);
+	}
+}
+
+static parameter *read_annotations(reader *from, UINT count)
+{
+	parameter *const list = list_of(from, count, sizeof *list);
+	for (UINT index = 0; !from->failed && index < count; ++index) {
+		const UINT type = next(from), value = next(from);
+		list[index].flags = D3DX_PARAMETER_ANNOTATION;
+		read_parameter(from, &list[index], type, value);
+	}
+	return list;
+}
+
+/* ---- pools ---- */
+
+static BOOL same_shape(const parameter *first, const parameter *second)
+{
+	const UINT count = first->elements ? first->elements : first->members;
+	if (first->class != second->class || first->type != second->type || first->rows != second->rows || first->columns != second->columns ||
+		first->elements != second->elements || first->members != second->members || first->bytes != second->bytes)
+		return FALSE;
+	if (!first->name != !second->name || (first->name && strcmp(first->name, second->name)))
+		return FALSE;
+	for (UINT index = 0; index < count; ++index)
+		if (!same_shape(&first->children[index], &second->children[index]))
+			return FALSE;
+	return TRUE;
+}
+
+/* A shared parameter takes the value that an effect of the pool has for it. */
+static void share_value(const effect_pool *pool, parameter *own)
+{
+	if (!(own->flags & D3DX_PARAMETER_SHARED) || !own->name || is_sampler(own->type) || is_shader(own->type))
+		return;
+	for (const effect *each = pool->effects; each; each = each->next_in_pool)
+		for (UINT index = 0; index < each->parameter_count; ++index) {
+			const parameter *const other = &each->parameters[index];
+			if (!(other->flags & D3DX_PARAMETER_SHARED) || !same_shape(other, own))
+				continue;
+			drop_value(own, own->block->data);
+			FREE(own->block);
+			own->block = other->block;
+			InterlockedIncrement(&own->block->references);
+			place_data(own, own->block->data);
+			return;
+		}
+}
+
+static void join_pool(effect *self, effect_pool *pool)
+{
+	for (UINT index = 0; index < self->parameter_count; ++index)
+		share_value(pool, &self->parameters[index]);
+	self->pool = pool;
+	self->next_in_pool = pool->effects;
+	pool->effects = self;
+	pool->ID3DXEffectPool_iface.lpVtbl->AddRef(&pool->ID3DXEffectPool_iface);
+}
