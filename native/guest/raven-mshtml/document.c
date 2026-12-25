@@ -92,3 +92,88 @@ static HRESULT by(object *self, VARIANT *args, int count, VARIANT *out, matches 
 	SysFreeString(name);
 	return status;
 }
+
+static HRESULT by_name(object *self, VARIANT *args, int count, VARIANT *out) { return by(self, args, count, out, match_named); }
+static HRESULT by_tag(object *self, VARIANT *args, int count, VARIANT *out) { return by(self, args, count, out, match_tag); }
+static HRESULT by_class(object *self, VARIANT *args, int count, VARIANT *out) { return by(self, args, count, out, match_class); }
+static HRESULT select_all(object *self, VARIANT *args, int count, VARIANT *out) { return by(self, args, count, out, match_selector); }
+
+static HRESULT select_one(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR selector = count ? text_of(args) : SysAllocString(L"");
+	node *one = &of(self)->base;
+	while (one && !(one->type == NODE_ELEMENT && match_selector(one, selector)))
+		one = node_after(one, &of(self)->base);
+	SysFreeString(selector);
+	return give_node(out, one);
+}
+
+static HRESULT at_point(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const found = count > 1 ? element_at(of(self), number_of(args, 0), number_of(args + 1, 0)) : NULL;
+	return give_node(out, found);
+}
+
+/* ---- new nodes ---- */
+
+static HRESULT make_element(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : SysAllocString(L"");
+	node *made = NULL;
+	HRESULT status = E_INVALIDARG;
+	if (*name == '<') {
+		/* This browser takes a whole tag, with its attributes. */
+		node *const holder = node_create(of(self), NODE_DOCUMENT_FRAGMENT, NULL);
+		if (holder && parse_into(holder, NULL, name, FALSE) && (made = holder->first)) {
+			while (made && made->type != NODE_ELEMENT)
+				made = made->next;
+			if (made) {
+				object_add(&made->base);
+				node_remove(made);
+			}
+		}
+		if (holder)
+			object_drop(&holder->base);
+	} else if (*name && !name[StrCSpnW(name, L"< >\"'/=\t\r\n")]) {
+		CharLowerW(name);
+		made = node_create(of(self), NODE_ELEMENT, name);
+	}
+	if (made)
+		status = give_object(out, &made->base);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT make_node(object *self, int type, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = count ? text_of(args) : SysAllocString(L"");
+	node *const made = node_create(of(self), type, type == NODE_DOCUMENT_FRAGMENT ? NULL : text);
+	SysFreeString(text);
+	return made ? give_object(out, &made->base) : E_OUTOFMEMORY;
+}
+
+static HRESULT make_text(object *self, VARIANT *args, int count, VARIANT *out) { return make_node(self, NODE_TEXT, args, count, out); }
+static HRESULT make_comment(object *self, VARIANT *args, int count, VARIANT *out) { return make_node(self, NODE_COMMENT, args, count, out); }
+static HRESULT make_fragment(object *self, VARIANT *args, int count, VARIANT *out) { return make_node(self, NODE_DOCUMENT_FRAGMENT, args, count, out); }
+
+/* An attribute has to be of some element; one made alone belongs to one nobody sees. */
+static HRESULT make_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : NULL;
+	node *const holder = name && *name ? node_create(of(self), NODE_ELEMENT, L"span") : NULL;
+	HRESULT status = E_INVALIDARG;
+	VARIANT list;
+	if (holder) {
+		set_attribute(holder, name, L"");
+		if (SUCCEEDED(status = give_attributes(&list, holder))) {
+			VARIANT which;
+			give_text(&which, name);
+			status = object_call(object_from((IUnknown *)list.pdispVal), member_index(L"getNamedItem", TRUE), &which, 1, out);
+			VariantClear(&which);
+			VariantClear(&list);
+		}
+		object_drop(&holder->base);
+	}
+	SysFreeString(name);
+	return status;
+}
