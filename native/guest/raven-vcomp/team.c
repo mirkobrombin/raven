@@ -95,3 +95,99 @@ static void run_part(team *of, int number)
 		leave_construct(&now);
 	self->at = before;
 }
+
+static DWORD WINAPI work(void *context)
+{
+	worker *const self = context;
+	for (LONG turn = 0;; ++turn) {
+		wait_while(&self->turn, turn);
+		if (self->quit)
+			break;
+		team *const of = self->of;
+		run_part(of, self->number);
+		/* The team is gone as soon as its master sees that nobody runs. */
+		volatile LONG *const running = &of->running;
+		if (!InterlockedDecrement(running))
+			WakeByAddressAll((void *)running);
+	}
+	FREE(self);
+	return 0;
+}
+
+/* The helpers there are, up to this many. */
+static int gather(thread *self, int wanted)
+{
+	static LONG held;
+	HMODULE own;
+	if (wanted <= self->worker_count)
+		return wanted;
+	worker **const more = ALLOC(wanted * sizeof *more);
+	if (!more)
+		return self->worker_count;
+	/* Helpers wait in this library's code for as long as the program runs. */
+	if (!InterlockedExchange(&held, 1))
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)work, &own);
+	for (int index = 0; index < self->worker_count; ++index)
+		more[index] = self->workers[index];
+	FREE(self->workers);
+	self->workers = more;
+	while (self->worker_count < wanted) {
+		worker *const made = ALLOC(sizeof *made);
+		const HANDLE started = made ? CreateThread(NULL, 0, work, made, 0, NULL) : NULL;
+		if (!started) {
+			FREE(made);
+			break;
+		}
+		CloseHandle(started);
+		more[self->worker_count++] = made;
+	}
+	return self->worker_count;
+}
+
+void run_team(team *what, int count, BOOL parallel)
+{
+	thread *const self = current();
+	const BOOL inside = here()->of->inside;
+	if (!count)
+		count = self->wanted ? self->wanted : most;
+	if (!parallel || (inside && !nested))
+		count = 1;
+	const int busy = self->busy, helpers = count > 1 ? gather(self, busy + count - 1) - busy : 0;
+	worker **const own = self->workers + busy;
+	what->count = helpers + 1;
+	what->inside = inside || helpers;
+	what->running = helpers;
+	for (int index = 0; index < SLOTS; ++index)
+		what->slots[index].number = -1;
+	for (int index = 0; index < helpers; ++index) {
+		own[index]->of = what;
+		own[index]->number = index + 1;
+		raise_value(&own[index]->turn);
+	}
+	self->busy = busy + helpers;
+	run_part(what, 0);
+	self->busy = busy;
+	for (LONG left; (left = what->running);)
+		wait_while(&what->running, left);
+}
+
+void __cdecl _vcomp_fork(BOOL parallel, int count, void *function, ...)
+{
+	va_list arguments;
+	team own = {0};
+	va_start(arguments, function);
+	own.function = function;
+	own.argument_count = count;
+	own.arguments = (void **)arguments;
+	run_team(&own, 0, parallel);
+	va_end(arguments);
+}
+
+/* ---- waiting ---- */
+
+void __cdecl _vcomp_barrier(void)
+{
+	place *const at = here();
+	at->received = 0;
+	raven_barrier(at);
+}
