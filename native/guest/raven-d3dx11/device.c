@@ -92,3 +92,67 @@ HRESULT texture_create(device_type *device, const texture *shape, UINT bind, UIN
 	const D3D(TEXTURE2D_DESC) flat = {shape->width, shape->height, shape->levels, shape->elements, shape->format, {1, 0}, shape->usage, bind, access, shape->misc};
 	return CALL(device, CreateTexture2D, &flat, data, (DEVICE_KIND(Texture2D) **)out);
 }
+
+typedef struct {
+	BYTE *bits;
+	UINT row_pitch, slice_pitch;
+} mapping;
+
+static HRESULT map(const texture *self, resource_type *resource, UINT which, D3D(MAP) how, mapping *out)
+{
+#if DIRECT3D == 11
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	const HRESULT result = CALL(self->context, Map, resource, which, how, 0, &mapped);
+	out->bits = mapped.pData;
+	out->row_pitch = mapped.RowPitch;
+	out->slice_pitch = mapped.DepthPitch;
+	return result;
+#else
+	void *bits = NULL;
+	HRESULT result;
+	memset(out, 0, sizeof *out);
+	if (self->dimension == D3D10_RESOURCE_DIMENSION_TEXTURE1D)
+		result = CALL((ID3D10Texture1D *)resource, Map, which, how, 0, &bits);
+	else if (self->dimension == D3D10_RESOURCE_DIMENSION_TEXTURE2D) {
+		D3D10_MAPPED_TEXTURE2D flat = {0};
+		result = CALL((ID3D10Texture2D *)resource, Map, which, how, 0, &flat);
+		bits = flat.pData;
+		out->row_pitch = flat.RowPitch;
+	} else {
+		D3D10_MAPPED_TEXTURE3D solid = {0};
+		result = CALL((ID3D10Texture3D *)resource, Map, which, how, 0, &solid);
+		bits = solid.pData;
+		out->row_pitch = solid.RowPitch;
+		out->slice_pitch = solid.DepthPitch;
+	}
+	out->bits = bits;
+	return result;
+#endif
+}
+
+static void unmap(const texture *self, resource_type *resource, UINT which)
+{
+#if DIRECT3D == 11
+	CALL(self->context, Unmap, resource, which);
+#else
+	if (self->dimension == D3D10_RESOURCE_DIMENSION_TEXTURE1D)
+		CALL((ID3D10Texture1D *)resource, Unmap, which);
+	else if (self->dimension == D3D10_RESOURCE_DIMENSION_TEXTURE2D)
+		CALL((ID3D10Texture2D *)resource, Unmap, which);
+	else
+		CALL((ID3D10Texture3D *)resource, Unmap, which);
+#endif
+}
+
+#if DIRECT3D == 11
+#define DRAWER(self) (self)->context
+#else
+#define DRAWER(self) (self)->device
+#endif
+
+static void copy_rows(BYTE *to, UINT to_pitch, UINT to_slice, const BYTE *from, UINT from_pitch, UINT from_slice, UINT bytes, UINT rows, UINT slices)
+{
+	for (UINT z = 0; z < slices; ++z)
+		for (UINT row = 0; row < rows; ++row)
+			memcpy(to + (size_t)z * to_slice + (size_t)row * to_pitch, from + (size_t)z * from_slice + (size_t)row * from_pitch, bytes);
+}
