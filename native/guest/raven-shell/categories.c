@@ -165,3 +165,76 @@ static void class_key(REFCLSID class, const WCHAR *list, REFCATID category, WCHA
 		lstrcatW(out, text);
 	}
 }
+
+static HRESULT list_categories(REFCLSID class, const WCHAR *list, ULONG count, const CATID *categories, BOOL add)
+{
+	if (count && !categories)
+		return E_POINTER;
+	for (ULONG at = 0; at < count; ++at) {
+		WCHAR path[KEY_ROOM * 2];
+		HKEY key;
+		LSTATUS failure;
+		class_key(class, list, &categories[at], path);
+		if (!add) {
+			RegDeleteKeyW(HKEY_CLASSES_ROOT, path);
+			continue;
+		}
+		if ((failure = RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL)))
+			return HRESULT_FROM_WIN32(failure);
+		RegCloseKey(key);
+	}
+	/* The list goes with the last of its categories. */
+	if (!add) {
+		WCHAR path[KEY_ROOM * 2];
+		class_key(class, list, NULL, path);
+		RegDeleteKeyW(HKEY_CLASSES_ROOT, path);
+	}
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE registrar_implements(ICatRegister *face, REFCLSID class, ULONG count, CATID categories[])
+{
+	return list_categories(class, IMPLEMENTED, count, categories, TRUE);
+}
+
+static HRESULT STDMETHODCALLTYPE registrar_implements_not(ICatRegister *face, REFCLSID class, ULONG count, CATID categories[])
+{
+	return list_categories(class, IMPLEMENTED, count, categories, FALSE);
+}
+
+static HRESULT STDMETHODCALLTYPE registrar_needs(ICatRegister *face, REFCLSID class, ULONG count, CATID categories[])
+{
+	return list_categories(class, REQUIRED, count, categories, TRUE);
+}
+
+static HRESULT STDMETHODCALLTYPE registrar_needs_not(ICatRegister *face, REFCLSID class, ULONG count, CATID categories[])
+{
+	return list_categories(class, REQUIRED, count, categories, FALSE);
+}
+
+/* ---- questions ---- */
+
+/* The description in the language asked for, in its main one, in the user's or in English, whichever comes first, or else in any. */
+static HRESULT describe(const WCHAR *category, LCID locale, WCHAR *out, DWORD characters)
+{
+	const LCID tried[] = {locale, PRIMARYLANGID(locale), GetUserDefaultLCID(), 0x409, 9};
+	WCHAR key[KEY_ROOM] = L"Component Categories\\", name[16];
+	HKEY opened;
+	LSTATUS failure = ERROR_FILE_NOT_FOUND;
+	lstrcatW(key, category);
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &opened))
+		return CAT_E_CATIDNOEXIST;
+	*out = 0;
+	for (UINT at = 0; at < ARRAYSIZE(tried) && failure; ++at) {
+		DWORD size = characters * sizeof(WCHAR);
+		wnsprintfW(name, ARRAYSIZE(name), L"%lX", tried[at]);
+		failure = RegGetValueW(opened, NULL, name, RRF_RT_REG_SZ, NULL, out, &size);
+	}
+	if (failure) {
+		DWORD length = ARRAYSIZE(name), size = characters * sizeof(WCHAR);
+		if (!RegEnumValueW(opened, 0, name, &length, NULL, NULL, NULL, NULL))
+			failure = RegGetValueW(opened, NULL, name, RRF_RT_REG_SZ, NULL, out, &size);
+	}
+	RegCloseKey(opened);
+	return failure ? CAT_E_NODESCRIPTION : S_OK;
+}
