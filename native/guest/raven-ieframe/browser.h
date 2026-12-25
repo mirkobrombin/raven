@@ -3,7 +3,7 @@
  * See LICENSES/MIT.txt.
  */
 /* The parts of the WebBrowser control: the control itself in ieframe.c, its members by name in members.c, the page it shows in page.c, the
- * requests that carry a body in request.c, and the runtime's page engine in engine.c. */
+ * requests that carry a body in request.c, and the runtime's page engine in engine.c. The files of Internet shortcuts are in shortcut.c. */
 #ifndef RAVEN_IEFRAME_BROWSER_H
 #define RAVEN_IEFRAME_BROWSER_H
 
@@ -26,6 +26,7 @@
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <urlmon.h>
+#include <wininet.h>
 #include <idispids.h>
 #include <stddef.h>
 #include "webengine.h"
@@ -109,6 +110,10 @@ void page_move(browser *control);
 void page_hide(browser *control);
 void page_close(browser *control);
 HRESULT page_query(browser *control, REFIID iid, void **out);
+
+/* shortcut.c */
+extern LONG locks;
+HRESULT create_shortcut(REFIID iid, void **out);
 
 /* request.c */
 HRESULT request_context(const VARIANT *data, const VARIANT *headers, IBindCtx **out);

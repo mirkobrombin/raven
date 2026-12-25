@@ -10,6 +10,7 @@
  * runtime brings a page engine, addresses of the web are fetched and drawn by it instead; such a page has no document, and the object the
  * site offers through IDocHostUIHandler is its window.external. */
 #include "browser.h"
+#include <isguids.h>
 
 static const CLSID browser_class = {0x8856f961, 0x340a, 0x11d0, {0xa9, 0x6b, 0x00, 0xc0, 0x4f, 0xd7, 0x05, 0xa2}};
 static const IID unknown_iid = {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
@@ -34,7 +35,7 @@ static const IID host_handler_iid = {0xbd3f23c0, 0xd43e, 0x11cf, {0x89, 0x3b, 0x
 
 #define NAVIGATED (WM_APP + 0x51)
 
-static LONG locks;
+LONG locks;
 HINSTANCE module;
 
 __declspec(dllimport) void WINAPI RavenTrace(const char *text);
@@ -2090,6 +2091,8 @@ static HRESULT create_browser(REFIID iid, void **out)
 	return status;
 }
 
+static IClassFactory browser_factory, shortcut_factory;
+
 static HRESULT WINAPI factory_query(IClassFactory *iface, REFIID iid, void **out)
 {
 	if (!out)
@@ -2120,7 +2123,7 @@ static HRESULT WINAPI factory_create(IClassFactory *iface, IUnknown *outer, REFI
 	*out = NULL;
 	if (outer)
 		return CLASS_E_NOAGGREGATION;
-	return create_browser(iid, out);
+	return iface == &shortcut_factory ? create_shortcut(iid, out) : create_browser(iid, out);
 }
 
 static HRESULT WINAPI factory_lock(IClassFactory *iface, BOOL lock)
@@ -2133,16 +2136,16 @@ static HRESULT WINAPI factory_lock(IClassFactory *iface, BOOL lock)
 }
 
 static const IClassFactoryVtbl factory_vtbl = {factory_query, factory_add_ref, factory_release, factory_create, factory_lock};
-static IClassFactory browser_factory = {&factory_vtbl};
+static IClassFactory browser_factory = {&factory_vtbl}, shortcut_factory = {&factory_vtbl};
 
 HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
 {
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	if (!IsEqualCLSID(clsid, &browser_class))
-		return CLASS_E_CLASSNOTAVAILABLE;
-	return factory_query(&browser_factory, iid, out);
+	if (IsEqualCLSID(clsid, &browser_class))
+		return factory_query(&browser_factory, iid, out);
+	return IsEqualCLSID(clsid, &CLSID_InternetShortcut) ? factory_query(&shortcut_factory, iid, out) : CLASS_E_CLASSNOTAVAILABLE;
 }
 
 HRESULT WINAPI DllCanUnloadNow(void)
