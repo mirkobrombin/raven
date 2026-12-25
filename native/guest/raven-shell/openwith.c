@@ -94,3 +94,82 @@ static BOOL is_plain_text(const WCHAR *extension)
 			return TRUE;
 	return FALSE;
 }
+
+/* First what the kind of file names itself, which is what is recommended for it, then every program that says it opens files. */
+static void find_programs(choices *list, const WCHAR *extension, BOOL all)
+{
+	WCHAR name[MAX_PATH], command[2 * MAX_PATH];
+	DWORD size;
+	HKEY key;
+	if (*extension == '.') {
+		if (raven_class_value(extension, NULL, name, ARRAYSIZE(name)))
+			add_class(list, L"", name, TRUE);
+		if ((key = kind_key(extension, L"\\OpenWithProgids"))) {
+			for (DWORD index = 0; size = ARRAYSIZE(name), !RegEnumValueW(key, index, name, &size, NULL, NULL, NULL, NULL); ++index)
+				add_class(list, L"", name, TRUE);
+			RegCloseKey(key);
+		}
+		if ((key = kind_key(extension, L"\\OpenWithList"))) {
+			for (DWORD index = 0; size = ARRAYSIZE(name), !RegEnumKeyExW(key, index, name, &size, NULL, NULL, NULL, NULL); ++index)
+				add_class(list, L"Applications\\", name, TRUE);
+			RegCloseKey(key);
+		}
+	}
+	/* The system's own editor needs no entry. */
+	const BOOL text = is_plain_text(extension);
+	if (text || all) {
+		GetSystemDirectoryW(command, MAX_PATH);
+		lstrcatW(command, L"\\notepad.exe");
+		if (GetFileAttributesW(command) != INVALID_FILE_ATTRIBUTES) {
+			lstrcatW(command, L" %1");
+			add_command(list, command, text);
+		}
+	}
+	if (all && !RegOpenKeyExW(HKEY_CLASSES_ROOT, L"Applications", 0, KEY_READ, &key)) {
+		for (DWORD index = 0; size = ARRAYSIZE(name), !RegEnumKeyExW(key, index, name, &size, NULL, NULL, NULL, NULL); ++index)
+			if (RegGetValueW(key, name, L"NoOpenWith", RRF_RT_ANY, NULL, NULL, NULL))
+				add_class(list, L"Applications\\", name, FALSE);
+		RegCloseKey(key);
+	}
+}
+
+/* ---- opening ---- */
+
+/* The command with the file in the places kept for it, or after it when there are none. */
+static BOOL command_for(const WCHAR *command, const WCHAR *file, WCHAR *out, int room)
+{
+	const int file_length = lstrlenW(file);
+	int length = 0;
+	BOOL placed = FALSE;
+	for (; *command; ++command) {
+		if (*command == '%' && command[1] && StrChrW(L"1lLvV", command[1])) {
+			const BOOL quoted = length && out[length - 1] == '"';
+			if (length + file_length + 3 > room)
+				return FALSE;
+			if (!quoted)
+				out[length++] = '"';
+			lstrcpyW(out + length, file);
+			length += file_length;
+			if (!quoted)
+				out[length++] = '"';
+			placed = TRUE;
+			++command;
+		} else if (*command == '%' && command[1] == '*')
+			++command;
+		else if (length + 1 < room)
+			out[length++] = *command;
+		else
+			return FALSE;
+	}
+	if (!placed) {
+		if (length + file_length + 4 > room)
+			return FALSE;
+		out[length++] = ' ';
+		out[length++] = '"';
+		lstrcpyW(out + length, file);
+		length += file_length;
+		out[length++] = '"';
+	}
+	out[length] = 0;
+	return TRUE;
+}
