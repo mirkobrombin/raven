@@ -643,3 +643,30 @@ HRESULT write_file(const WCHAR *path, ID3DXBuffer *buffer)
 	CloseHandle(file);
 	return result;
 }
+
+/* A resource of the type given, or of the two an image may have. */
+HRESULT find_resource(HMODULE module, const void *name, BOOL wide, const WCHAR *type, const void **data, DWORD *size)
+{
+	const WCHAR *const types[2] = {type ? type : (const WCHAR *)RT_RCDATA, type ? type : (const WCHAR *)RT_BITMAP};
+	for (int index = 0; index < 2; ++index) {
+		/* Types are numbers here, which both forms take alike. */
+		const HRSRC found = wide ? FindResourceW(module, name, types[index]) : FindResourceA(module, name, (const char *)types[index]);
+		const HGLOBAL loaded = found ? LoadResource(module, found) : NULL;
+		if (loaded) {
+			*data = LockResource(loaded);
+			*size = SizeofResource(module, found);
+			return S_OK;
+		}
+	}
+	return D3DXERR_INVALIDDATA;
+}
+
+HRESULT WINAPI D3DXGetImageInfoFromFileInMemory(const void *data, UINT size, D3DXIMAGE_INFO *info)
+{
+	image_file file;
+	const HRESULT result = open_image(data, size, FALSE, &file);
+	if (SUCCEEDED(result) && info)
+		*info = file.info;
+	close_image(&file);
+	return result;
+}
