@@ -349,3 +349,92 @@ protected:
 			streamsize some = pptr() ? epptr() - pptr() : 0;
 			if (some > 0) {
 				if (count < some)
+					some = count;
+				T::copy(pptr(), from, some);
+				pbump(int(some));
+			} else {
+				if (T::eq_int_type(T::eof(), overflow(T::to_int_type(*from))))
+					break;
+				some = 1;
+			}
+			from += some;
+			done += some;
+			count -= some;
+		}
+		return done;
+	}
+	virtual streampos seekoff(streamoff, ios_base::seekdir, int = ios_base::in | ios_base::out) { return streampos(-1); }
+	virtual streampos seekpos(streampos, int = ios_base::in | ios_base::out) { return streampos(-1); }
+	virtual own *setbuf(E *, streamsize) { return this; }
+	virtual int sync() { return 0; }
+	virtual void imbue(const locale &) {}
+
+private:
+	streamsize raven_left() const { return gptr() && *read_count_ > 0 ? *read_count_ : 0; }
+
+	E *first_read_, *first_write_;
+	E **read_first_, **write_first_;
+	E *next_read_, *next_write_;
+	E **read_next_, **write_next_;
+	int left_read_, left_write_;
+	int *read_count_, *write_count_;
+	locale locale_;
+};
+
+template <class E, class T>
+class basic_ostream;
+
+template <class E, class T = char_traits<E>>
+class EXPORT basic_ios : public ios_base {
+public:
+	typedef basic_streambuf<E, T> buffer;
+	typedef basic_ios<E, T> own;
+	explicit basic_ios(buffer *with) { init(with); }
+	basic_ios(const own &other) = default;
+	own &operator=(const own &other) = default;
+	virtual ~basic_ios() {}
+	void clear(int state = 0, bool again = false) { ios_base::clear(buffer_ ? state : state | badbit, again); }
+	void clear(short state) { clear(int(state)); }
+	void setstate(int state, bool again = false)
+	{
+		if (state)
+			clear(rdstate() | state, again);
+	}
+	void setstate(short state) { setstate(int(state)); }
+	own &copyfmt(const own &other)
+	{
+		tied_ = other.tied_;
+		fill_ = other.fill_;
+		ios_base::copyfmt(other);
+		return *this;
+	}
+	basic_ostream<E, T> *tie() const { return tied_; }
+	basic_ostream<E, T> *tie(basic_ostream<E, T> *next)
+	{
+		basic_ostream<E, T> *const before = tied_;
+		tied_ = next;
+		return before;
+	}
+	buffer *rdbuf() const { return buffer_; }
+	buffer *rdbuf(buffer *next)
+	{
+		buffer *const before = buffer_;
+		buffer_ = next;
+		clear();
+		return before;
+	}
+	locale imbue(const locale &next)
+	{
+		if (rdbuf())
+			rdbuf()->pubimbue(next);
+		return ios_base::imbue(next);
+	}
+	E fill() const { return fill_; }
+	E fill(E next)
+	{
+		const E before = fill_;
+		fill_ = next;
+		return before;
+	}
+	char narrow(E letter, char other = '\0') const { return use_facet<ctype<E>>(getloc()).narrow(letter, other); }
+	E widen(char letter) const { return use_facet<ctype<E>>(getloc()).widen(letter); }
