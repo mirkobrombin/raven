@@ -609,3 +609,93 @@ static HRESULT WINAPI own_leave(data_loader *self)
 	lstrcatA(((worker *)self)->log, "x");
 	return S_OK;
 }
+
+#define WORKER(self) ((worker *)((char *)(self) - offsetof(worker, processor)))
+static HRESULT WINAPI own_process(data_processor *self, void *data, SIZE_T size)
+{
+	lstrcatA(WORKER(self)->log, data == logs && size == 5 ? "p" : "?");
+	return WORKER(self)->process;
+}
+
+static HRESULT WINAPI own_make(data_processor *self, void **object)
+{
+	lstrcatA(WORKER(self)->log, "m");
+	if (object)
+		*object = logs;
+	return WORKER(self)->make;
+}
+
+static HRESULT WINAPI own_end(data_processor *self)
+{
+	lstrcatA(WORKER(self)->log, "e");
+	return S_OK;
+}
+
+static void elsewhere(void)
+{
+	static const data_loader_methods load_methods = {own_load, own_open, own_leave};
+	static const data_processor_methods process_methods = {own_process, own_make, own_end};
+	worker workers[4] = {{{&load_methods}, {&process_methods}, 0, 0, 0, logs[0]}, {{&load_methods}, {&process_methods}, 0x80004005, 0, 0, logs[1]},
+		{{&load_methods}, {&process_methods}, 0, 0x80004005, 0, logs[2]}, {{&load_methods}, {&process_methods}, 0, 0, 0x80004005, logs[3]}};
+	HRESULT results[4] = {1, 2, 3, 4};
+	void *made[4] = {NULL};
+	thread_pump *pump = NULL;
+	UINT loading = 9, processing = 9, waiting = 9;
+	HRESULT result = D3DX(CreateThreadPump)(1, 1, &pump);
+	note("pump %x", result);
+	if (!pump)
+		return;
+	for (int index = 0; index < 4; ++index)
+		note(" %x", CALL(pump, AddWorkItem, &workers[index].loader, &workers[index].processor, &results[index], &made[index]));
+	result = CALL(pump, WaitForAllItems);
+	note(" waited %x left %d", result, CALL(pump, GetWorkItemCount));
+	result = CALL(pump, GetQueueStatus, &loading, &processing, &waiting);
+	note(" status %x %d %d %d", result, loading, processing, waiting);
+	for (int index = 0; index < 4; ++index)
+		note(" %s %x %d", logs[index], results[index], made[index] == logs);
+	result = CALL(pump, ProcessDeviceWorkItems, 5);
+	note(" none %x purge %x\n", result, CALL(pump, PurgeAllItems));
+	image_info info = {0};
+	resource_type *texture = NULL;
+	HRESULT first = 1, second = 1;
+	result = D3DX(GetImageInfoFromMemory)(png_alpha, sizeof png_alpha, pump, &info, &first);
+	note("later %x", result);
+	result = D3DX(CreateTextureFromMemory)(device, png_alpha, sizeof png_alpha, NULL, pump, &texture, &second);
+	note(" %x", result);
+	result = CALL(pump, WaitForAllItems);
+	note(" waited %x %x %x %d", result, first, second, info.Width);
+	if (texture)
+		show_texture(texture, FALSE);
+	note(" released %d\n", CALL(pump, Release));
+	data_loader *loader = NULL;
+	data_processor *processor = NULL;
+	void *data = NULL;
+	SIZE_T size = 0;
+	result = D3DX(CreateAsyncMemoryLoader)(png_alpha, sizeof png_alpha, &loader);
+	note("loader %x", result);
+	note(" %x", CALL(loader, Load));
+	result = CALL(loader, Decompress, &data, &size);
+	note(" %x same %d size %d", result, data == png_alpha, (int)size);
+	result = D3DX(CreateAsyncTextureInfoProcessor)(&info, &processor);
+	note(" processor %x", result);
+	info.Width = 0;
+	note(" %x width %d", CALL(processor, Process, data, size), info.Width);
+	data = &info;
+	result = CALL(processor, CreateDeviceObject, &data);
+	note(" %x %d", result, data == &info);
+	result = CALL(processor, Destroy);
+	note(" %x %x", result, CALL(loader, Destroy));
+	result = D3DX(CreateAsyncTextureProcessor)(device, NULL, &processor);
+	note(" texture %x", result);
+	note(" %x", CALL(processor, Process, (void *)png_alpha, sizeof png_alpha));
+	texture = NULL;
+	result = CALL(processor, CreateDeviceObject, (void **)&texture);
+	note(" %x %d", result, texture != NULL);
+	note(" %x", CALL(processor, Destroy));
+	result = D3DX(CreateAsyncFileLoaderW)(L"no such file", &loader);
+	note(" file %x", result);
+	if (result == S_OK)
+		note(" %x %x", CALL(loader, Load), CALL(loader, Destroy));
+	result = D3DX(CreateAsyncResourceLoaderW)(NULL, L"none", &loader);
+	note(" resource %x\n", result);
+}
