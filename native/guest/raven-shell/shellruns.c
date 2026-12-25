@@ -178,3 +178,96 @@ HRESULT WINAPI SHEnumerateUnreadMailAccountsW(HKEY user, DWORD index, LPWSTR add
 }
 
 /* ---- folders and lists ---- */
+
+HRESULT WINAPI SHBindToFolderIDListParentEx(IShellFolder *root, PCUIDLIST_RELATIVE list, IBindCtx *context, REFIID iid, void **out, PCUITEMID_CHILD *last)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (last)
+		*last = NULL;
+	if (!list)
+		return E_INVALIDARG;
+	const PIDLIST_RELATIVE parent = ILClone(list);
+	if (!parent)
+		return E_OUTOFMEMORY;
+	ILRemoveLastID(parent);
+	const HRESULT result = SHBindToObject(root, parent, context, iid, out);
+	CoTaskMemFree(parent);
+	if (SUCCEEDED(result) && last)
+		*last = ILFindLastID(list);
+	return result;
+}
+
+HRESULT WINAPI SHBindToFolderIDListParent(IShellFolder *root, PCUIDLIST_RELATIVE list, REFIID iid, void **out, PCUITEMID_CHILD *last)
+{
+	return SHBindToFolderIDListParentEx(root, list, NULL, iid, out, last);
+}
+
+/* Lists made from a path alone say as much as any other here. */
+HRESULT WINAPI SHGetRealIDL(IShellFolder *folder, PCUITEMID_CHILD simple, PITEMID_CHILD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = simple ? (PITEMID_CHILD)ILClone((PCUIDLIST_RELATIVE)simple) : NULL;
+	return !simple ? E_INVALIDARG : *out ? S_OK : E_OUTOFMEMORY;
+}
+
+HRESULT WINAPI CIDLData_CreateFromIDArray(PCIDLIST_ABSOLUTE folder, UINT count, PCUIDLIST_RELATIVE_ARRAY items, IDataObject **out)
+{
+	return SHCreateDataObject(folder, count, (PCUITEMID_CHILD_ARRAY)items, NULL, &IID_IDataObject, (void **)out);
+}
+
+HRESULT WINAPI SHGetAttributesFromDataObject(IDataObject *data, DWORD mask, DWORD *attributes, UINT *count)
+{
+	IShellItemArray *items;
+	DWORD found = 0, number = 0;
+	if (attributes)
+		*attributes = 0;
+	if (count)
+		*count = 0;
+	if (!data)
+		return S_OK;
+	HRESULT result = SHCreateShellItemArrayFromDataObject(data, &IID_IShellItemArray, (void **)&items);
+	if (FAILED(result))
+		return S_FALSE;
+	result = IShellItemArray_GetCount(items, &number);
+	if (SUCCEEDED(result) && attributes)
+		result = IShellItemArray_GetAttributes(items, SIATTRIBFLAGS_AND, mask, &found);
+	IShellItemArray_Release(items);
+	if (FAILED(result))
+		return result;
+	if (attributes)
+		*attributes = found & mask;
+	if (count)
+		*count = number;
+	return S_OK;
+}
+
+/* The source of a drag that has none of its own: the button let go drops, the other one and Escape give up. */
+static HRESULT WINAPI source_query(IDropSource *self, REFIID iid, void **out)
+{
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDropSource) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI source_count(IDropSource *self) { return 1; }
+
+static HRESULT WINAPI source_goes_on(IDropSource *self, BOOL escaped, DWORD keys)
+{
+	if (escaped || (keys & (MK_LBUTTON | MK_RBUTTON)) == (MK_LBUTTON | MK_RBUTTON))
+		return DRAGDROP_S_CANCEL;
+	return keys & (MK_LBUTTON | MK_RBUTTON) ? S_OK : DRAGDROP_S_DROP;
+}
+
+static HRESULT WINAPI source_feedback(IDropSource *self, DWORD effect) { return DRAGDROP_S_USEDEFAULTCURSORS; }
+
+static IDropSourceVtbl source_methods = {source_query, source_count, source_count, source_goes_on, source_feedback};
+
+HRESULT WINAPI SHDoDragDrop(HWND window, IDataObject *data, IDropSource *source, DWORD allowed, DWORD *effect)
+{
+	static IDropSource usual = {&source_methods};
+	return DoDragDrop(data, source ? source : &usual, allowed, effect);
+}
+
+/* ---- the rest ---- */
