@@ -172,3 +172,96 @@ int streambuf::sputbackc(char letter)
 	}
 	return pbackfail(byte(letter));
 }
+
+int streambuf::pbackfail(int letter)
+{
+	if (get_ > get_first_) {
+		*--get_ = char(letter);
+		return letter;
+	}
+	if (seekoff(-1, ios::cur, ios::in) == EOF)
+		return EOF;
+	if (!unbuffered_ && get_end_ > get_) {
+		memmove(get_ + 1, get_, get_end_ - get_ - 1);
+		*get_ = char(letter);
+	}
+	return letter;
+}
+
+int streambuf::sputc(int letter)
+{
+	if (put_ < put_end_) {
+		*put_++ = char(letter);
+		return byte(char(letter));
+	}
+	return overflow(byte(char(letter)));
+}
+
+int streambuf::sputn(const char *text, int count) { return xsputn(text, count); }
+int streambuf::sgetn(char *to, int count) { return xsgetn(to, count); }
+
+int streambuf::xsputn(const char *text, int count)
+{
+	int done = 0;
+	while (done < count) {
+		if (put_ < put_end_) {
+			const int room = int(put_end_ - put_), part = room < count - done ? room : count - done;
+			memcpy(put_, text + done, part);
+			put_ += part;
+			done += part;
+		} else if (overflow(byte(text[done])) == EOF)
+			break;
+		else
+			++done;
+	}
+	return done;
+}
+
+int streambuf::xsgetn(char *to, int count)
+{
+	int done = 0;
+	if (unbuffered_) {
+		if (kept_ == EOF)
+			kept_ = underflow();
+		for (; done < count && kept_ != EOF; kept_ = underflow())
+			to[done++] = char(kept_);
+		return done;
+	}
+	while (done < count && underflow() != EOF) {
+		const int left = int(get_end_ - get_), part = left < count - done ? left : count - done;
+		if (part <= 0)
+			continue;
+		memcpy(to + done, get_, part);
+		get_ += part;
+		done += part;
+	}
+	return done;
+}
+
+void streambuf::setlock() { --unlocked_; }
+void streambuf::clrlock()
+{
+	if (unlocked_ <= 0)
+		++unlocked_;
+}
+void streambuf::lock()
+{
+	if (unlocked_ < 0)
+		EnterCriticalSection(&section_);
+}
+void streambuf::unlock()
+{
+	if (unlocked_ < 0)
+		LeaveCriticalSection(&section_);
+}
+_CRT_CRITICAL_SECTION *streambuf::lockptr() { return &section_; }
+
+/* What a buffer looks like inside, for its author, on the standard output. */
+void streambuf::dbp()
+{
+	char text[400];
+	const int length = _snprintf(text, sizeof text,
+		"\nSTREAMBUF DEBUG INFO: this=%p, %sbuffered\nbase()=%p, ebuf()=%p,  blen()=%d\npbase()=%p, pptr()=%p, epptr()=%p\neback()=%p, gptr()=%p, egptr()=%p\n",
+		static_cast<void *>(this), unbuffered_ ? "un" : "", base_, base_end_, blen(), put_first_, put_, put_end_, get_first_, get_, get_end_);
+	_write(1, text, length < 0 ? sizeof text : length);
+}
