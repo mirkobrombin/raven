@@ -528,3 +528,45 @@ static void profiles(void)
 	CALL(manager, Release);
 	CALL(own, Release);
 }
+
+static void keys(ITfThreadMgr *manager)
+{
+	const TF_PRESERVEDKEY key = {'K', TF_MOD_CONTROL};
+	ITfKeystrokeMgr *own = NULL;
+	ITfMessagePump *pump = NULL;
+	BOOL eaten = 9, found = 9;
+	CLSID class;
+	GUID command;
+	MSG message;
+	CALL(manager, QueryInterface, &IID_ITfKeystrokeMgr, (void **)&own);
+	HRESULT result = CALL(own, TestKeyDown, 'A', 0, &eaten);
+	note("keys %x %d", result, eaten);
+	eaten = 9;
+	result = CALL(own, KeyDown, 'A', 0, &eaten);
+	note(" | %x %d", result, eaten);
+	eaten = 9;
+	result = CALL(own, KeyUp, 'A', 0, &eaten);
+	note(" | %x %d", result, eaten);
+	result = CALL(own, GetForeground, &class);
+	note(" | %x %d", result, !!IsEqualGUID(&class, &nothing));
+	result = CALL(own, PreserveKey, client, &own_value, &key, L"own", 3);
+	note(" | %x", result);
+	result = CALL(own, PreserveKey, client, &own_value, &key, L"own", 3);
+	note(" %x", result);
+	result = CALL(own, IsPreservedKey, &own_value, &key, &found);
+	note(" | %x %d", result, found);
+	result = CALL(own, GetPreservedKey, NULL, &key, &command);
+	note(" | %x", result);
+	result = CALL(own, UnpreserveKey, &own_value, &key);
+	note(" | %x", result);
+	result = CALL(own, UnpreserveKey, &own_value, &key);
+	note(" %x", result);
+	CALL(manager, QueryInterface, &IID_ITfMessagePump, (void **)&pump);
+	PostThreadMessageW(GetCurrentThreadId(), WM_USER + 5, 1, 2);
+	result = CALL(pump, PeekMessageW, &message, NULL, WM_USER, WM_USER + 9, PM_REMOVE, &found);
+	note(" | %x %d %x", result, found, message.message);
+	result = CALL(pump, PeekMessageW, &message, NULL, WM_USER, WM_USER + 9, PM_REMOVE, &found);
+	note(" | %x %d\n", result, found);
+	CALL(pump, Release);
+	CALL(own, Release);
+}
