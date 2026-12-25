@@ -641,3 +641,91 @@ static HRESULT WINAPI player_pause(IMFPMediaPlayer *face)
 	const HRESULT status = enter(self, TRUE);
 	return FAILED(status) ? status : leave(self, halt(self, DO_PAUSE));
 }
+
+static HRESULT WINAPI player_stop(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	const HRESULT status = enter(self, TRUE);
+	if (FAILED(status))
+		return status;
+	self->place = self->current ? self->current->start : 0;
+	return leave(self, halt(self, DO_STOP));
+}
+
+static LONGLONG now_at(player *self)
+{
+	IMFClock *clock;
+	IMFPresentationClock *time;
+	MFTIME moment = 0;
+	if (self->place >= 0)
+		return self->place;
+	if (SUCCEEDED(IMFMediaSession_GetClock(self->session, &clock))) {
+		if (SUCCEEDED(IMFClock_QueryInterface(clock, &IID_IMFPresentationClock, (void **)&time))) {
+			IMFPresentationClock_GetTime(time, &moment);
+			IMFPresentationClock_Release(time);
+		}
+		IMFClock_Release(clock);
+	}
+	return moment;
+}
+
+static HRESULT move_to(player *self, LONGLONG place, deed what)
+{
+	HRESULT status;
+	self->place = place;
+	/* A stopped player starts there when it is told to play. */
+	if (self->state == MFP_MEDIAPLAYER_STATE_STOPPED || !self->current) {
+		tell(self, what == DO_STEP ? MFP_EVENT_TYPE_FRAME_STEP : MFP_EVENT_TYPE_POSITION_SET, S_OK, self->current);
+		return S_OK;
+	}
+	status = start(self, what);
+	if (SUCCEEDED(status) && self->state == MFP_MEDIAPLAYER_STATE_PAUSED)
+		status = halt(self, DO_NOTHING);
+	return status;
+}
+
+static HRESULT WINAPI player_step(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	HRESULT status = enter(self, TRUE);
+	UINT32 rate = 0, scale = 0;
+	LONGLONG place;
+	if (FAILED(status))
+		return status;
+	if (!self->current)
+		return leave(self, MF_E_INVALIDREQUEST);
+	for (DWORD index = 0; index < self->current->count && !rate; ++index) {
+		PROPVARIANT value;
+		PropVariantInit(&value);
+		if (SUCCEEDED(IMFPMediaItem_GetStreamAttribute(&self->current->face, index, &MF_MT_FRAME_RATE, &value)) && value.vt == VT_UI8) {
+			rate = value.uhVal.HighPart;
+			scale = value.uhVal.LowPart;
+		}
+		PropVariantClear(&value);
+	}
+	if (!rate || !scale)
+		return leave(self, MF_E_INVALIDREQUEST);
+	place = now_at(self) + 10000000LL * scale / rate;
+	if (self->state == MFP_MEDIAPLAYER_STATE_PLAYING) {
+		halt(self, DO_NOTHING);
+		self->state = MFP_MEDIAPLAYER_STATE_PAUSED;
+	}
+	return leave(self, move_to(self, place, DO_STEP));
+}
+
+static HRESULT WINAPI player_set_position(IMFPMediaPlayer *face, REFGUID kind, const PROPVARIANT *value)
+{
+	player *const self = PLAYER(face);
+	HRESULT status;
+	UINT64 length;
+	if (!kind || !value)
+		return E_POINTER;
+	if (!IsEqualGUID(kind, &GUID_NULL) || (value->vt != VT_I8 && value->vt != VT_UI8))
+		return E_INVALIDARG;
+	if (FAILED(status = enter(self, TRUE)))
+		return status;
+	if (value->hVal.QuadPart < 0 || (self->current && SUCCEEDED(IMFPresentationDescriptor_GetUINT64(self->current->streams, &MF_PD_DURATION, &length)) &&
+		value->uhVal.QuadPart > length))
+		return leave(self, MF_E_OUT_OF_RANGE);
+	return leave(self, move_to(self, value->hVal.QuadPart, DO_SEEK));
+}
