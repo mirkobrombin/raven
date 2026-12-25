@@ -528,3 +528,89 @@ bool Server::parse(const std::shared_ptr<Connection> &connection)
 	route(request);
 	return !connection->broken && !connection->closing && !connection->request;
 }
+
+// Moves what came of a body to its request, and what is no part of it stays.
+void Server::take_body(Connection &connection, Request &request)
+{
+	auto &input = connection.input;
+	size_t used = 0;
+	const auto take = [&](size_t size) {
+		if (!request.finished)
+			request.body.insert(request.body.end(), input.begin() + ptrdiff_t(used), input.begin() + ptrdiff_t(used + size));
+		request.received += size;
+		used += size;
+	};
+	if (request.raw) {
+		take(input.size());
+		request.complete = connection.ended;
+	}
+	while (!request.complete && used < input.size() && request.body.size() < largest_waiting_body) {
+		if (request.left) {
+			const auto size = size_t(std::min<uint64_t>(request.left, input.size() - used));
+			take(size);
+			request.left -= size;
+			request.chunk_ended = request.chunked && !request.left;
+			request.complete = !request.chunked && !request.left;
+			continue;
+		}
+		const std::string_view rest(reinterpret_cast<const char *>(input.data()) + used, input.size() - used);
+		const auto end = rest.find("\r\n");
+		if (end == rest.npos)
+			break;
+		used += end + 2;
+		// The end of a chunk, the size of the next, or after the last one trailers up to an empty line.
+		if (request.chunk_ended) {
+			request.chunk_ended = false;
+		} else if (request.trailing) {
+			request.complete = !end;
+		} else if (!number(trimmed(rest.substr(0, std::min(rest.find(';'), end))), request.left, 16)) {
+			request.complete = true;
+			request.keep = false;
+		} else {
+			request.trailing = !request.left;
+		}
+	}
+	input.erase(input.begin(), input.begin() + ptrdiff_t(used));
+	if (connection.ended && !request.complete && input.empty()) {
+		request.complete = true;
+		request.keep = false;
+	}
+}
+
+void Server::route(const std::shared_ptr<Request> &request)
+{
+	const auto &connection = request->connection;
+	std::u16string host = request->host;
+	uint16_t port = 80;
+	const auto &local = connection->local;
+	port = ntohs(local.ss_family == AF_INET6 ? reinterpret_cast<const sockaddr_in6 &>(local).sin6_port : reinterpret_cast<const sockaddr_in &>(local).sin_port);
+	if (const auto colon = host.rfind(u':'); colon != host.npos && host.find(u']', colon) == host.npos)
+		host.resize(colon);
+	const Address *best = nullptr;
+	std::pair<int, size_t> how{};
+	for (const auto &one : addresses)
+		if (const auto fit = one.prefix.fits(host, port, request->path); fit && (!best || *fit > how)) {
+			best = &one;
+			how = *fit;
+		}
+	const auto group = best ? groups.find(best->group) : groups.end();
+	const auto queue = !best ? nullptr : group != groups.end() ? group->second.queue.lock() : best->queue.lock();
+	if (!queue || queue->stopped || (group != groups.end() && !group->second.active)) {
+		connection->request.reset();
+		if (!best)
+			refuse(*connection, 404, "Not Found", "The requested resource is not found.");
+		else
+			refuse(*connection, 503, "Service Unavailable", "The service is unavailable.");
+		return write(connection);
+	}
+	request->url_context = best->url_context;
+	queue->arrived.push_back(request);
+	// The oldest operation that waits for any request takes it.
+	const auto waiting = std::find_if(queue->readers.begin(), queue->readers.end(), [](const Waiting &one) { return !one.request; });
+	if (waiting == queue->readers.end())
+		return;
+	const auto one = *waiting;
+	queue->readers.erase(waiting);
+	if (const auto outcome = receive(*queue, one))
+		finish(one, *outcome);
+}
