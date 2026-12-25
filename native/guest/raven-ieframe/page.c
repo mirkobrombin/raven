@@ -374,3 +374,85 @@ static const IServiceProviderVtbl services_vtbl = {
 	.Release = services_release,
 	.QueryService = services_service,
 };
+
+static HRESULT WINAPI notify_changed(IPropertyNotifySink *iface, DISPID property)
+{
+	page *self = from_notify(iface);
+	IHTMLDocument2 *document;
+	BSTR state = NULL;
+	if (property != DISPID_READYSTATE || !self->control || !self->document || self->opening)
+		return S_OK;
+	if (FAILED(IUnknown_QueryInterface(self->document, &IID_IHTMLDocument2, (void **)&document)))
+		return S_OK;
+	IHTMLDocument2_get_readyState(document, &state);
+	IHTMLDocument2_Release(document);
+	/* A host may go on to another page from within an event. */
+	InterlockedIncrement(&self->refs);
+	if (state && !lstrcmpiW(state, L"interactive"))
+		announce(self->control);
+	else if (state && !lstrcmpiW(state, L"complete"))
+		complete(self->control);
+	release(self);
+	SysFreeString(state);
+	return S_OK;
+}
+
+static HRESULT WINAPI notify_edit(IPropertyNotifySink *iface, DISPID property)
+{
+	return S_OK;
+}
+
+static const IPropertyNotifySinkVtbl notify_vtbl = {
+	.QueryInterface = notify_query,
+	.AddRef = notify_add_ref,
+	.Release = notify_release,
+	.OnChanged = notify_changed,
+	.OnRequestEdit = notify_edit,
+};
+
+static HRESULT WINAPI ambient_count(IDispatch *iface, UINT *count)
+{
+	*count = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI ambient_info(IDispatch *iface, UINT index, LCID locale, ITypeInfo **out)
+{
+	*out = NULL;
+	return DISP_E_BADINDEX;
+}
+
+static HRESULT WINAPI ambient_names(IDispatch *iface, REFIID iid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids)
+{
+	return DISP_E_UNKNOWNNAME;
+}
+
+static HRESULT WINAPI ambient_invoke(IDispatch *iface, DISPID member, REFIID iid, LCID locale, WORD flags, DISPPARAMS *parameters, VARIANT *result,
+	EXCEPINFO *exception, UINT *argument)
+{
+	const page *self = from_ambient(iface);
+	IDispatch *host;
+	if (!self->control || !result)
+		return DISP_E_MEMBERNOTFOUND;
+	if (member == DISPID_AMBIENT_SILENT || member == DISPID_AMBIENT_OFFLINEIFNOTCONNECTED) {
+		V_VT(result) = VT_BOOL;
+		V_BOOL(result) = member == DISPID_AMBIENT_SILENT ? self->control->silent : self->control->offline;
+		if (V_BOOL(result))
+			return S_OK;
+	}
+	if (FAILED(host_interface(self->control, &IID_IDispatch, (void **)&host)))
+		return DISP_E_MEMBERNOTFOUND;
+	const HRESULT status = IDispatch_Invoke(host, member, iid, locale, flags, parameters, result, exception, argument);
+	IDispatch_Release(host);
+	return status;
+}
+
+static const IDispatchVtbl ambient_vtbl = {
+	.QueryInterface = ambient_query,
+	.AddRef = ambient_add_ref,
+	.Release = ambient_release,
+	.GetTypeInfoCount = ambient_count,
+	.GetTypeInfo = ambient_info,
+	.GetIDsOfNames = ambient_names,
+	.Invoke = ambient_invoke,
+};
