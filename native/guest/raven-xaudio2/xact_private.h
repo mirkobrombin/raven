@@ -283,3 +283,85 @@ enum { PIECES = 3 };
 typedef struct wave_piece {
 	BYTE *memory;
 } wave_piece;
+
+typedef struct wave_reading {
+	wave_piece pieces[PIECES];
+	UINT32 piece_size, next;
+	/* Where the wave is read from now, and the piece under way. */
+	UINT32 at, lead, wanted;
+	OVERLAPPED state;
+	BOOL under_way, finished, whole;
+} wave_reading;
+
+struct xact_wave {
+	xact_wave_face face;
+	IXAudio2VoiceCallback callback;
+	xact_engine *engine;
+	xact_wave *next;
+	xact_wave_bank *bank;
+	xact_cue *cue;
+	WORD index;
+	wave_source source;
+	void *managed;
+	IXAudio2SourceVoice *voice;
+	wave_reading *reading;
+	DWORD state, flags;
+	BYTE loops, loops_left;
+	/* Marks of the audio thread. */
+	volatile LONG ended, looped, pieces_done;
+	UINT32 loops_told;
+	SHORT pitch;
+	float volume;
+	/* Its owner may be the program, a cue, or nobody, and then it goes when it ends. */
+	BOOL unowned;
+};
+
+/* A wave with the filter it needs and a send to the reverb, both only for cues. */
+HRESULT make_wave(xact_engine *engine, const wave_source *source, xact_wave_bank *bank, UINT32 index, UINT32 flags, UINT32 offset, BYTE loops, BOOL filtered, BOOL reverberant, xact_wave **out);
+HRESULT wave_of_bank(xact_wave_bank *bank, UINT32 index, UINT32 flags, UINT32 offset, BYTE loops, BOOL filtered, BOOL reverberant, xact_wave **out);
+void destroy_wave(xact_wave *gone);
+void play_wave(xact_wave *self);
+void stop_wave(xact_wave *self, BOOL at_once);
+void pause_wave(xact_wave *self, BOOL pause);
+void set_wave_sound(xact_wave *self, float volume, float pitch);
+HRESULT set_wave_matrix(xact_wave *self, UINT32 from, UINT32 to, const float *matrix);
+void set_wave_filter(xact_wave *self, BYTE type, float frequency, float q);
+void set_wave_reverb(xact_wave *self, float level);
+void move_wave(xact_wave *self);
+UINT32 wave_length(const xact_entry *entry);
+/* The number that stands for the block and the bytes of a second of WMA in a format, or XACT_NONE, and the packets of such a wave. */
+UINT32 wma_block_code(UINT32 block, UINT32 rate);
+UINT32 wma_packets(const xact_entry *entry);
+
+/* ---- cues ---- */
+
+typedef struct live_event {
+	UINT32 time;
+	UINT32 times_left;
+	BOOL done;
+	/* Of an event that plays waves: the wave, which of the choices, how often it is played again, and what was drawn for it. */
+	xact_wave *wave;
+	WORD choice;
+	BYTE loops_left;
+	float pitch, volume, frequency, q;
+} live_event;
+
+typedef struct live_track {
+	live_event *events;
+	/* What the events of pitch and volume made of them. */
+	float pitch, volume;
+} live_track;
+
+enum { SOUND_PLAYS, SOUND_FADES_IN, SOUND_FADES_OUT, SOUND_RELEASES };
+typedef struct live_sound {
+	sound *of;
+	WORD choice, category;
+	/* Whether its waves have all ended. */
+	BOOL over;
+	int state;
+	/* On the clock of its cue: when it began, and when its fade or its release did. */
+	UINT32 begun, fade_start, fade_length;
+	/* The loudest of its waves, when one has to give way. */
+	float loudness;
+	live_track tracks[];
+} live_sound;
