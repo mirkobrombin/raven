@@ -323,3 +323,99 @@ static HRESULT WINAPI module_Eval(IDispatch *iface, BSTR expression, VARIANT *ou
 {
 	return module_parse(module_impl(iface), expression, SCRIPTTEXT_ISEXPRESSION, out);
 }
+
+static HRESULT WINAPI module_ExecuteStatement(IDispatch *iface, BSTR statement)
+{
+	return module_parse(module_impl(iface), statement, SCRIPTTEXT_ISVISIBLE, NULL);
+}
+
+static HRESULT WINAPI module_Run(IDispatch *iface, BSTR procedure, SAFEARRAY **arguments, VARIANT *out)
+{
+	return module_run(module_impl(iface), procedure, arguments, out);
+}
+
+static const module_methods module_vtbl = {
+	MSC_DISPATCH_METHODS, module_get_Name, module_get_CodeObject, module_get_Procedures, module_AddCode, module_Eval,
+	module_ExecuteStatement, module_Run,
+};
+
+static const sr_member module_members[] = {
+	{ L"Name", DISPID_VALUE, 0 }, { L"CodeObject", MODULE_CODE_OBJECT, 0 }, { L"Procedures", MODULE_PROCEDURES, 0 },
+	{ L"AddCode", MODULE_ADD_CODE, 1 }, { L"Eval", MODULE_EVAL, 1 }, { L"ExecuteStatement", MODULE_EXECUTE, 1 }, { L"Run", MODULE_RUN, 255 },
+	{ NULL },
+};
+
+/* The members that run code, which the control has under the same numbers and passes on to its first module. */
+HRESULT module_invoke_code(sr_object *caller, module *self, DISPID id, WORD flags, DISPPARAMS *params, VARIANT *result)
+{
+	BSTR text;
+	VARIANT value;
+	if (sr_is_put(flags))
+		return DISP_E_MEMBERNOTFOUND;
+	if (!sr_arg(params, flags, 0))
+		return DISP_E_PARAMNOTOPTIONAL;
+	HRESULT hr = sr_text(sr_arg(params, flags, 0), &text);
+	if (FAILED(hr))
+		return hr;
+	VariantInit(&value);
+	if (id == MODULE_RUN) {
+		SAFEARRAY *arguments = SafeArrayCreateVector(VT_VARIANT, 0, params->cArgs - 1);
+		VARIANT *places;
+		hr = arguments ? SafeArrayAccessData(arguments, (void **)&places) : E_OUTOFMEMORY;
+		if (SUCCEEDED(hr)) {
+			for (UINT place = 1; place < params->cArgs && SUCCEEDED(hr); place++)
+				hr = VariantCopy(&places[place - 1], &params->rgvarg[params->cArgs - 1 - place]);
+			SafeArrayUnaccessData(arguments);
+			if (SUCCEEDED(hr))
+				hr = module_run(self, text, &arguments, &value);
+		}
+		if (arguments)
+			SafeArrayDestroy(arguments);
+	} else
+		hr = module_parse(self, text, id == MODULE_EVAL ? SCRIPTTEXT_ISEXPRESSION : SCRIPTTEXT_ISVISIBLE, id == MODULE_EVAL ? &value : NULL);
+	SysFreeString(text);
+	if (SUCCEEDED(hr) && result)
+		*result = value;
+	else
+		VariantClear(&value);
+	return told(caller, hr);
+}
+
+static HRESULT module_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS *params, VARIANT *result)
+{
+	module *const item = (module *)self;
+	IDispatch *made;
+	if (id >= MODULE_ADD_CODE && id <= MODULE_RUN)
+		return module_invoke_code(self, item, id, flags, params, result);
+	if (sr_is_put(flags))
+		return DISP_E_MEMBERNOTFOUND;
+	switch (id) {
+	case DISPID_VALUE:
+		return sr_return_text(result, item->name);
+	case MODULE_CODE_OBJECT:
+	case MODULE_PROCEDURES: {
+		const HRESULT hr = id == MODULE_PROCEDURES ? module_procedures(item, &made) : module_code_object(item, &made);
+		return FAILED(hr) ? told(self, hr) : sr_return_object(result, made);
+	}
+	}
+	return DISP_E_MEMBERNOTFOUND;
+}
+
+static void module_destroy(sr_object *self)
+{
+	module_close((module *)self);
+	sr_free(((module *)self)->name);
+}
+
+static const sr_class module_class = {module_members, module_invoke, module_destroy, L"IScriptModule", &module_vtbl, &IID_IScriptModule};
+
+/* Scripts of a program that asked for the safe subset may use no object that says nothing of its safety. */
+static void make_safe(IActiveScript *script)
+{
+	IObjectSafety *safety;
+	const DWORD wanted = INTERFACESAFE_FOR_UNTRUSTED_DATA | INTERFACESAFE_FOR_UNTRUSTED_CALLER;
+	if (FAILED(IActiveScript_QueryInterface(script, &IID_IObjectSafety, (void **)&safety)))
+		return;
+	IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IActiveScript, wanted, wanted);
+	IObjectSafety_Release(safety);
+}
