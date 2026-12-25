@@ -591,3 +591,43 @@ static void read_technique(reader *self, technique *own)
 }
 
 /* ---- the file ---- */
+
+HRESULT effect_read(effect *of, const BYTE *data, SIZE_T size)
+{
+	enum { TAG_4_0 = 0xfeff1001, TAG_4_1 = 0xfeff1011 };
+	UINT header[HEADER_WORDS], length = 0;
+	const BYTE *part = find_part(data, size, "FX10", &length);
+	if (!part || length < sizeof header)
+		return E_FAIL;
+	/* The effect outlives what the program gave. */
+	of->file = keep(of, length);
+	if (!of->file)
+		return E_OUTOFMEMORY;
+	memcpy(of->file, part, length);
+	memcpy(header, of->file, sizeof header);
+	length -= sizeof header;
+	if ((header[HEADER_TAG] != TAG_4_0 && header[HEADER_TAG] != TAG_4_1) || header[HEADER_DATA] > length)
+		return E_FAIL;
+	reader self = {of, of->file + sizeof header, of->file + sizeof header + header[HEADER_DATA], header[HEADER_DATA], (length - header[HEADER_DATA]) / sizeof(UINT), 0,
+		S_OK};
+	const UINT64 variables = (UINT64)header[HEADER_NUMBERS] + header[HEADER_OBJECTS];
+	if (header[HEADER_BUFFERS] > length || variables > length)
+		return E_FAIL;
+	of->variable_room = (UINT)variables;
+	of->buffers = reserve(&self, header[HEADER_BUFFERS], sizeof *of->buffers);
+	of->variables = reserve(&self, of->variable_room, sizeof *of->variables);
+	for (UINT index = 0; SUCCEEDED(self.result) && index < header[HEADER_BUFFERS]; ++index)
+		read_buffer(&self);
+	for (UINT index = 0; SUCCEEDED(self.result) && index < header[HEADER_OBJECTS]; ++index)
+		read_object(&self, FALSE);
+	for (UINT index = 0; SUCCEEDED(self.result) && index < header[HEADER_SHARED_BUFFERS]; ++index)
+		read_shared_buffer(&self);
+	for (UINT index = 0; SUCCEEDED(self.result) && index < header[HEADER_SHARED_OBJECTS]; ++index)
+		read_object(&self, TRUE);
+	of->techniques = reserve(&self, header[HEADER_TECHNIQUES], sizeof *of->techniques);
+	for (UINT index = 0; SUCCEEDED(self.result) && index < header[HEADER_TECHNIQUES]; ++index) {
+		read_technique(&self, &of->techniques[index]);
+		of->technique_count = index + 1;
+	}
+	return self.result;
+}
