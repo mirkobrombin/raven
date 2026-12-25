@@ -1352,3 +1352,99 @@ static HRESULT make_caption(object *self, VARIANT *args, int count, VARIANT *out
 static HRESULT drop_head(object *self, VARIANT *args, int count, VARIANT *out) { return drop_section(of(self), L"thead"); }
 static HRESULT drop_foot(object *self, VARIANT *args, int count, VARIANT *out) { return drop_section(of(self), L"tfoot"); }
 static HRESULT drop_caption(object *self, VARIANT *args, int count, VARIANT *out) { return drop_section(of(self), L"caption"); }
+
+static HRESULT insert_row(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const top = of(self);
+	const int length = gather_rows(top, NULL), at = is_missing(args, count, 0) ? -1 : number_of(args, -1);
+	node **const rows = allocate((length + 1) * sizeof *rows), *made, *parent, *before = NULL;
+	if (!rows)
+		return E_OUTOFMEMORY;
+	gather_rows(top, rows);
+	if (at < -1 || at > length) {
+		release_memory(rows);
+		return E_INVALIDARG;
+	}
+	if (at >= 0 && at < length)
+		before = rows[at];
+	parent = before ? before->parent : length ? rows[length - 1]->parent : top;
+	release_memory(rows);
+	/* A table without rows gets a body for its first. */
+	if (parent == top && is_tag(top, L"table") && !length) {
+		node *body = child_tag(top, L"tbody");
+		if (!body && (body = node_create(top->page, NODE_ELEMENT, L"tbody"))) {
+			node_insert(top, body, NULL);
+			object_drop(&body->base);
+		}
+		if (body)
+			parent = body;
+	}
+	if (!(made = node_create(top->page, NODE_ELEMENT, L"tr")))
+		return E_OUTOFMEMORY;
+	node_insert(parent, made, before);
+	return give_object(out, &made->base);
+}
+
+static HRESULT delete_row(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const int length = gather_rows(of(self), NULL);
+	int at = is_missing(args, count, 0) ? -1 : number_of(args, -1);
+	node **rows;
+	if (at == -1)
+		at = length - 1;
+	if (at < 0 || at >= length)
+		return E_INVALIDARG;
+	if (!(rows = allocate(length * sizeof *rows)))
+		return E_OUTOFMEMORY;
+	gather_rows(of(self), rows);
+	node_remove(rows[at]);
+	release_memory(rows);
+	return S_OK;
+}
+
+static node *cell_at(node *row, int index)
+{
+	node *one;
+	for (one = row->first; one; one = one->next)
+		if (is_cell(one, NULL) && !index--)
+			return one;
+	return NULL;
+}
+
+static HRESULT insert_cell(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const int at = is_missing(args, count, 0) ? -1 : number_of(args, -1);
+	node *const made = node_create(of(self)->page, NODE_ELEMENT, L"td");
+	if (!made)
+		return E_OUTOFMEMORY;
+	node_insert(of(self), made, at < 0 ? NULL : cell_at(of(self), at));
+	return give_object(out, &made->base);
+}
+
+static HRESULT delete_cell(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const int at = is_missing(args, count, 0) ? -1 : number_of(args, -1);
+	node *one = at < 0 ? NULL : cell_at(of(self), at);
+	if (at < 0)
+		for (one = of(self)->last; one && !is_cell(one, NULL); one = one->previous)
+			;
+	if (!one)
+		return E_INVALIDARG;
+	node_remove(one);
+	return S_OK;
+}
+
+static HRESULT row_place(node *top, const node *row, VARIANT *out)
+{
+	const int count = top ? gather_rows(top, NULL) : 0;
+	node **const rows = allocate((count + 1) * sizeof *rows);
+	int index = 0;
+	if (!rows)
+		return E_OUTOFMEMORY;
+	if (top)
+		gather_rows(top, rows);
+	while (index < count && rows[index] != row)
+		++index;
+	release_memory(rows);
+	return give_number(out, index < count ? index : -1);
+}
