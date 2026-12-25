@@ -77,3 +77,81 @@ static void put_object(class_object *event, const WCHAR *name, class_object *obj
 	V_UNKNOWN(&value) = (IUnknown *)&object->IWbemClassObject_iface;
 	IWbemClassObject_Put(&event->IWbemClassObject_iface, name, 0, &value, 0);
 }
+
+static void tell(event_watch *watch, int kind, class_object *before, class_object *after)
+{
+	class_object *const object = after ? after : before;
+	const class_schema *schema = watch->event;
+	FILETIME now;
+	BOOL kept = TRUE;
+	class_object *event;
+	if (!(watch->kinds & kind))
+		return;
+	/* Whoever asks for any change gets each by its own class. */
+	if (same_text(schema->name, L"__InstanceOperationEvent"))
+		schema = &schemas[kind == COMES ? 0 : kind == GOES ? 1 : 2];
+	if (!(event = make_object(schema, TRUE)))
+		return;
+	GetSystemTimeAsFileTime(&now);
+	put_number(event, L"TIME_CREATED", ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime);
+	if (value_of(event, L"TargetInstance"))
+		put_object(event, L"TargetInstance", object);
+	if (kind == CHANGES)
+		put_object(event, L"PreviousInstance", before);
+	if (value_of(event, L"ProcessName")) {
+		put_text(event, L"ProcessName", text_of(object, L"Name"));
+		put_number(event, L"ProcessID", (ULONG)number_of(object, L"ProcessId", 0));
+		put_number(event, L"ParentProcessID", (ULONG)number_of(object, L"ParentProcessId", 0));
+		put_number(event, L"SessionID", (ULONG)number_of(object, L"SessionId", 0));
+		put_number(event, L"ExitStatus", 0);
+	}
+	put_text(event, L"DriveName", text_of(object, L"DeviceID"));
+	put_number(event, L"EventType", kind == COMES ? 2 : 3);
+	if (watch->condition && (condition_holds(event, watch->condition, &kept) != S_OK || !kept))
+		IWbemClassObject_Release(&event->IWbemClassObject_iface);
+	else
+		add_instance(&watch->ready, event);
+}
+
+static void look(event_watch *watch, BOOL first)
+{
+	instance_list now = {0};
+	watch->target->fill(watch->target, &now);
+	for (ULONG i = 0; !first && i < now.count; i++) {
+		class_object *before = find_in(&watch->seen, now.objects[i]);
+		if (!before)
+			tell(watch, COMES, NULL, now.objects[i]);
+		else if (watch->kinds & CHANGES && IWbemClassObject_CompareTo(&before->IWbemClassObject_iface, 0, &now.objects[i]->IWbemClassObject_iface) != WBEM_S_SAME)
+			tell(watch, CHANGES, before, now.objects[i]);
+	}
+	for (ULONG i = 0; !first && i < watch->seen.count; i++)
+		if (!find_in(&now, watch->seen.objects[i]))
+			tell(watch, GOES, watch->seen.objects[i], NULL);
+	clear_list(&watch->seen, 0);
+	watch->seen = now;
+}
+
+HRESULT watch_open(const event_query *query, event_watch **out)
+{
+	event_watch *watch = wmi_alloc(sizeof(*watch));
+	*out = watch;
+	if (!watch)
+		return E_OUTOFMEMORY;
+	watch->event = query->event;
+	watch->target = query->target;
+	watch->condition = query->condition;
+	watch->interval = query->interval;
+	for (ULONG i = 0; i < ARRAYSIZE(origins); i++)
+		if (same_text(origins[i].name, query->event->name)) {
+			watch->kinds = origins[i].kinds;
+			if (origins[i].watched)
+				watch->target = find_schema(NULL, origins[i].watched, -1);
+		}
+	/* Without a class to look at, as for the registry's events, nothing ever comes. */
+	if (watch->target && !watch->target->fill)
+		watch->target = NULL;
+	if (watch->target)
+		look(watch, TRUE);
+	watch->looked = GetTickCount64();
+	return S_OK;
+}
