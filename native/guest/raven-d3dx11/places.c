@@ -90,3 +90,75 @@ static HRESULT name_loader(HRESULT made, data_loader **loader, const WCHAR *wide
 	*loader = &self->loader;
 	return S_OK;
 }
+
+typedef struct {
+	const char *name, *entry, *profile;
+	const shader_macro *defines;
+	ID3DInclude *include;
+	UINT flags, effect_flags;
+	thread_pump *pump;
+	ID3D10Blob **code, **errors;
+	HRESULT *result;
+	BOOL compiles;
+} shader_work;
+
+static HRESULT shader(data_loader *loader, HRESULT made, const shader_work *wish)
+{
+	data_processor *processor = NULL;
+	if (SUCCEEDED(made))
+		made = wish->compiles ? D3DX(CreateAsyncCompilerProcessor)(wish->name, wish->defines, wish->include, wish->entry, wish->profile, wish->flags,
+			wish->effect_flags, wish->code, wish->errors, &processor) :
+			D3DX(CreateAsyncShaderPreprocessProcessor)(wish->name, wish->defines, wish->include, wish->code, wish->errors, &processor);
+	return work(loader, made, processor, wish->pump, wish->result, NULL);
+}
+
+#define COMPILED const shader_macro *defines, ID3DInclude *include, const char *entry, const char *profile, UINT flags, UINT effect_flags, thread_pump *pump, \
+	ID3D10Blob **code, ID3D10Blob **errors, HRESULT *result
+#define PREPROCESSED const shader_macro *defines, ID3DInclude *include, thread_pump *pump, ID3D10Blob **code, ID3D10Blob **errors, HRESULT *result
+#define COMPILE_WISH(name) {name, entry, profile, defines, include, flags, effect_flags, pump, code, errors, result, TRUE}
+#define PREPROCESS_WISH(name) {name, NULL, NULL, defines, include, 0, 0, pump, code, errors, result, FALSE}
+
+#define SHADER_FROM(what, arguments, wish_of) \
+	HRESULT WINAPI D3DX(what##FromMemory)(const char *source, SIZE_T size, const char *name, arguments) \
+	{ \
+		const shader_work wish = wish_of(name); \
+		data_loader *loader = NULL; \
+		const HRESULT made = D3DX(CreateAsyncMemoryLoader)(source, size, &loader); \
+		return shader(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX(what##FromFileA)(const char *path, arguments) \
+	{ \
+		const shader_work wish = wish_of(path); \
+		data_loader *loader = NULL; \
+		const HRESULT made = D3DX(CreateAsyncFileLoaderA)(path, &loader); \
+		return shader(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX(what##FromFileW)(const WCHAR *path, arguments) \
+	{ \
+		shader_work wish = wish_of(NULL); \
+		data_loader *loader = NULL; \
+		const HRESULT made = name_loader(D3DX(CreateAsyncFileLoaderW)(path, &loader), &loader, path, &wish.name); \
+		return shader(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX(what##FromResourceA)(HMODULE module, const char *resource, const char *name, arguments) \
+	{ \
+		const shader_work wish = wish_of(name); \
+		data_loader *loader = NULL; \
+		const HRESULT made = D3DX(CreateAsyncResourceLoaderA)(module, resource, &loader); \
+		return shader(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX(what##FromResourceW)(HMODULE module, const WCHAR *resource, const WCHAR *name, arguments) \
+	{ \
+		shader_work wish = wish_of(NULL); \
+		data_loader *loader = NULL; \
+		const HRESULT made = name_loader(D3DX(CreateAsyncResourceLoaderW)(module, resource, &loader), &loader, name, &wish.name); \
+		return shader(loader, made, &wish); \
+	}
+
+SHADER_FROM(Compile, COMPILED, COMPILE_WISH)
+SHADER_FROM(PreprocessShader, PREPROCESSED, PREPROCESS_WISH)
+
+HRESULT WINAPI D3DX(CheckVersion)(UINT sdk, UINT helper)
+{
+	return sdk == D3D(SDK_VERSION) && helper == 43 ? S_OK : E_FAIL;
+}
