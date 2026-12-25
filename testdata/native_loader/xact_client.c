@@ -754,3 +754,68 @@ static void test_cues(xact_engine_face *engine)
 }
 
 /* ---- who is told ---- */
+
+static void test_notices(xact_engine_face *engine)
+{
+	xact_wave_bank_face *first = NULL, *second = NULL;
+	xact_wanted_notice wanted, other;
+	note("wrong: %08x", CALL(engine, want_notice, NULL));
+	for (int type = 0; type < 22; ++type) {
+		const xact_wanted_notice each = {.type = (BYTE)type};
+		note(" %08x", CALL(engine, want_notice, &each));
+	}
+	note(" none %08x\n", CALL(engine, unwant_notice, NULL));
+	want(engine, NOTICE_WAVE_BANK_DESTROYED, NOTICE_PERSISTS, 1, &wanted);
+	want(engine, NOTICE_WAVE_BANK_DESTROYED, 0, 2, &other);
+	for (int turn = 0; turn < 3; ++turn) {
+		CALL(engine, memory_wave_bank, waves.data, waves.size, 0, 0, &first);
+		CALL(first, destroy);
+	}
+	show_heard("the last that asked");
+	CALL(engine, want_notice, &wanted);
+	CALL(engine, want_notice, &wanted);
+	note("one of two: %08x\n", CALL(engine, unwant_notice, &wanted));
+	CALL(engine, memory_wave_bank, waves.data, waves.size, 0, 0, &first);
+	CALL(engine, memory_wave_bank, waves.data, waves.size, 0, 0, &second);
+	CALL(engine, want_notice, &wanted);
+	other.wave_bank = second;
+	other.flags = NOTICE_PERSISTS;
+	CALL(engine, want_notice, &other);
+	CALL(first, destroy);
+	CALL(second, destroy);
+	show_heard("of one bank");
+	CALL(engine, unwant_notice, NULL);
+	work(engine, 0);
+	show_heard("nobody");
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	/* The last release of an engine would have COM let go of them while threads of theirs still end. */
+	LoadLibraryW(L"xactengine3_7.dll");
+	LoadLibraryW(L"XAudio2_7.dll");
+	make_settings(&project);
+	make_sounds(&sounds, 46);
+	make_waves(&waves, BANK_HAS_NAMES, 46);
+	make_waves(&streamed, BANK_HAS_NAMES | BANK_STREAMING, 46);
+	test_versions();
+	test_begin();
+	test_own_audio();
+	xact_engine_face *const engine = begin();
+	note("engine %d\n", engine != NULL);
+	if (engine) {
+		test_values(engine);
+		test_notices(engine);
+		test_banks(engine);
+		test_waves(engine);
+		test_cues(engine);
+		note("end %08x", CALL(engine, shut_down));
+		note(" left %d\n", CALL(engine, release));
+	}
+	measured_end();
+}
