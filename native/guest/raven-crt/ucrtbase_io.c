@@ -10,7 +10,7 @@
 #define MAX_DESCRIPTORS 1024
 typedef struct {
 	HANDLE handle;
-	int open, text;
+	int open, text, append;
 } Descriptor;
 
 static Descriptor descriptors[MAX_DESCRIPTORS];
@@ -29,38 +29,57 @@ static Descriptor *descriptor_of(int fd)
 	return descriptors[fd].open ? &descriptors[fd] : NULL;
 }
 
-static int allocate_descriptor(HANDLE handle, int text)
+/* The mode of a file: its text is translated, and what is written goes to its end. */
+#define MODE_TEXT 1
+#define MODE_APPEND 2
+
+static int allocate_descriptor(HANDLE handle, int mode)
 {
 	for (int fd = 3; fd < MAX_DESCRIPTORS; ++fd)
 		if (!descriptors[fd].open) {
 			descriptors[fd].handle = handle;
 			descriptors[fd].open = 1;
-			descriptors[fd].text = text;
+			descriptors[fd].text = mode & MODE_TEXT;
+			descriptors[fd].append = mode & MODE_APPEND;
 			return fd;
 		}
 	set_errno(24);
 	return -1;
 }
 
-static HANDLE open_file(const wchar_t *path, int flags, int *text)
+/* What others may do with a file while it is open (_SH_DENYRW and its neighbours). */
+enum { SHARE_ALL = 0x40, SHARE_SECURE = 0x80 };
+
+static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 {
+	DWORD others;
+	switch (share) {
+	case 0x10: others = 0; break;
+	case 0x20: others = FILE_SHARE_READ; break;
+	case 0x30: others = FILE_SHARE_WRITE; break;
+	case SHARE_ALL: others = FILE_SHARE_READ | FILE_SHARE_WRITE; break;
+	case SHARE_SECURE: others = flags & 3 ? 0 : FILE_SHARE_READ; break;
+	default:
+		set_errno(22);
+		return INVALID_HANDLE_VALUE;
+	}
 	DWORD access = (flags & 3) == 0 ? GENERIC_READ : (flags & 3) == 1 ? GENERIC_WRITE : GENERIC_READ | GENERIC_WRITE;
 	DWORD disposition = OPEN_EXISTING;
 	if (flags & 0x100)
 		disposition = (flags & 0x400) ? CREATE_NEW : (flags & 0x200) ? CREATE_ALWAYS : OPEN_ALWAYS;
 	else if (flags & 0x200)
 		disposition = TRUNCATE_EXISTING;
-	HANDLE handle = CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
+	HANDLE handle = CreateFileW(path, access, others, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (handle == INVALID_HANDLE_VALUE) {
 		DWORD error = GetLastError();
 		*__doserrno() = error;
 		set_errno(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 2 : error == ERROR_FILE_EXISTS ? 17 : 13);
 		return INVALID_HANDLE_VALUE;
 	}
-	if (flags & 8)
-		SetFilePointer(handle, 0, NULL, FILE_END);
 	/* The default translation mode is text unless the flags or the default mode say binary. */
-	*text = (flags & 0x8000) ? 0 : (flags & 0x4000) ? 1 : (fmode & 0x8000) ? 0 : 1;
+	*mode = (flags & 0x8000) ? 0 : (flags & 0x4000) ? MODE_TEXT : (fmode & 0x8000) ? 0 : MODE_TEXT;
+	if (flags & 8)
+		*mode |= MODE_APPEND;
 	return handle;
 }
 
@@ -74,14 +93,10 @@ static wchar_t *widen_path(const char *path)
 	return wide;
 }
 
-CRT int _open(const char *path, int flags, ...)
+static int open_shared_wide(const wchar_t *path, int flags, int share)
 {
 	int text;
-	wchar_t *wide = widen_path(path);
-	if (!wide)
-		return -1;
-	HANDLE handle = open_file(wide, flags, &text);
-	HeapFree(GetProcessHeap(), 0, wide);
+	HANDLE handle = open_file(path, flags, share, &text);
 	if (handle == INVALID_HANDLE_VALUE)
 		return -1;
 	int fd = allocate_descriptor(handle, text);
@@ -89,6 +104,18 @@ CRT int _open(const char *path, int flags, ...)
 		CloseHandle(handle);
 	return fd;
 }
+
+static int open_shared(const char *path, int flags, int share)
+{
+	wchar_t *wide = widen_path(path);
+	if (!wide)
+		return -1;
+	const int fd = open_shared_wide(wide, flags, share);
+	HeapFree(GetProcessHeap(), 0, wide);
+	return fd;
+}
+
+CRT int _open(const char *path, int flags, ...) { return open_shared(path, flags, SHARE_ALL); }
 
 CRT int _close(int fd)
 {
@@ -124,6 +151,15 @@ CRT int _read(int fd, void *buffer, unsigned count)
 			}
 			if (bytes[at] == '\r' && at + 1 < got && bytes[at + 1] == '\n')
 				continue;
+			/* The line feed of a pair may be the next byte of the file. */
+			char next;
+			DWORD more;
+			if (bytes[at] == '\r' && at + 1 == got && GetFileType(entry->handle) == FILE_TYPE_DISK && ReadFile(entry->handle, &next, 1, &more, NULL) && more) {
+				if (next == '\n')
+					bytes[at] = '\n';
+				else
+					SetFilePointer(entry->handle, -1, NULL, FILE_CURRENT);
+			}
 			bytes[kept++] = bytes[at];
 		}
 		got = kept;
@@ -139,6 +175,8 @@ CRT int _write(int fd, const void *buffer, unsigned count)
 		set_errno(9);
 		return -1;
 	}
+	if (entry->append)
+		SetFilePointer(entry->handle, 0, NULL, FILE_END);
 	if (entry->text && fd > 2) {
 		const char *bytes = buffer;
 		unsigned total = 0;
@@ -267,7 +305,7 @@ static int parse_mode(const char *mode, int *text)
 	return flags;
 }
 
-static void *open_stream_wide(const wchar_t *path, const char *mode)
+static void *open_stream_wide(const wchar_t *path, const char *mode, int share)
 {
 	int text;
 	int flags = parse_mode(mode, &text);
@@ -275,7 +313,7 @@ static void *open_stream_wide(const wchar_t *path, const char *mode)
 		set_errno(22);
 		return NULL;
 	}
-	HANDLE handle = open_file(path, flags, &text);
+	HANDLE handle = open_file(path, flags, share, &text);
 	if (handle == INVALID_HANDLE_VALUE)
 		return NULL;
 	int fd = allocate_descriptor(handle, text);
@@ -283,7 +321,7 @@ static void *open_stream_wide(const wchar_t *path, const char *mode)
 		CloseHandle(handle);
 		return NULL;
 	}
-	Stream *stream = new_stream(handle, fd, text, (flags & 3) != 0);
+	Stream *stream = new_stream(handle, fd, text & MODE_TEXT, (flags & 3) != 0);
 	if (!stream) {
 		_close(fd);
 		return NULL;
@@ -291,17 +329,19 @@ static void *open_stream_wide(const wchar_t *path, const char *mode)
 	return stream;
 }
 
-CRT void *fopen(const char *path, const char *mode)
+CRT void *_fsopen(const char *path, const char *mode, int share)
 {
 	wchar_t *wide = widen_path(path);
 	if (!wide)
 		return NULL;
-	void *stream = open_stream_wide(wide, mode);
+	void *stream = open_stream_wide(wide, mode, share);
 	HeapFree(GetProcessHeap(), 0, wide);
 	return stream;
 }
 
-CRT void *_wfopen(const wchar_t *path, const wchar_t *mode)
+CRT void *fopen(const char *path, const char *mode) { return _fsopen(path, mode, SHARE_ALL); }
+
+CRT void *_wfsopen(const wchar_t *path, const wchar_t *mode, int share)
 {
 	char narrow[8];
 	size_t at = 0;
@@ -310,8 +350,10 @@ CRT void *_wfopen(const wchar_t *path, const wchar_t *mode)
 		++at;
 	}
 	narrow[at] = 0;
-	return open_stream_wide(path, narrow);
+	return open_stream_wide(path, narrow, share);
 }
+
+CRT void *_wfopen(const wchar_t *path, const wchar_t *mode) { return _wfsopen(path, mode, SHARE_ALL); }
 
 CRT void *_fdopen(int fd, const char *mode)
 {
