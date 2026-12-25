@@ -599,3 +599,87 @@ static HRESULT WINAPI prompt_QueryInterface(IDBPromptInitialize *face, REFIID ri
 static ULONG WINAPI prompt_AddRef(IDBPromptInitialize *face) { return init_AddRef(&CONTAINING_RECORD(face, initializer, prompt)->face); }
 
 static ULONG WINAPI prompt_Release(IDBPromptInitialize *face) { return init_Release(&CONTAINING_RECORD(face, initializer, prompt)->face); }
+
+/* The provider asks for what it needs itself: the one that is given, or that of ODBC, which lets the user choose among its sources. */
+static HRESULT WINAPI prompt_PromptDataSource(IDBPromptInitialize *face, IUnknown *outer, HWND parent, DBPROMPTOPTIONS options, ULONG filter_count,
+	DBSOURCETYPE *filters, LPCOLESTR providers, REFIID riid, IUnknown **source)
+{
+	const BOOL given = source && *source;
+	IDBProperties *properties = NULL;
+	IDBInitialize *starter = NULL;
+	IUnknown *made = NULL;
+	VARIANT value;
+	HRESULT status;
+	if (!source)
+		return E_INVALIDARG;
+	status = given ? IUnknown_QueryInterface(*source, riid, (void **)&made) : CoCreateInstance(&CLSID_MSDASQL, outer, CLSCTX_INPROC_SERVER, riid, (void **)&made);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(status = IUnknown_QueryInterface(made, &IID_IDBProperties, (void **)&properties))) {
+		V_VT(&value) = VT_I2;
+		V_I2(&value) = DBPROMPT_PROMPT;
+		set_property(properties, &DBPROPSET_DBINIT, DBPROP_INIT_PROMPT, &value);
+#ifdef _WIN64
+		V_VT(&value) = VT_I8;
+		V_I8(&value) = (LONGLONG)(LONG_PTR)parent;
+#else
+		V_VT(&value) = VT_I4;
+		V_I4(&value) = (LONG)(LONG_PTR)parent;
+#endif
+		set_property(properties, &DBPROPSET_DBINIT, DBPROP_INIT_HWND, &value);
+		if (SUCCEEDED(status = IUnknown_QueryInterface(made, &IID_IDBInitialize, (void **)&starter))) {
+			status = IDBInitialize_Initialize(starter);
+			/* What the user chose stays in the properties, and the program connects. */
+			if (SUCCEEDED(status))
+				IDBInitialize_Uninitialize(starter);
+			IDBInitialize_Release(starter);
+		}
+		V_VT(&value) = VT_I2;
+		V_I2(&value) = DBPROMPT_NOPROMPT;
+		set_property(properties, &DBPROPSET_DBINIT, DBPROP_INIT_PROMPT, &value);
+		IDBProperties_Release(properties);
+	}
+	if (SUCCEEDED(status) && !given)
+		*source = made;
+	else
+		IUnknown_Release(made);
+	return status;
+}
+
+static HRESULT WINAPI prompt_PromptFileName(IDBPromptInitialize *face, HWND parent, DBPROMPTOPTIONS options, LPCOLESTR folder, LPCOLESTR file, LPOLESTR *out)
+{
+	WCHAR path[MAX_PATH] = L"";
+	OPENFILENAMEW dialog = {.lStructSize = sizeof dialog, .hwndOwner = parent, .lpstrFilter = L"Microsoft Data Links (*.udl)\0*.udl\0", .lpstrFile = path,
+		.nMaxFile = MAX_PATH, .lpstrInitialDir = folder, .Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY, .lpstrDefExt = L"udl"};
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (file)
+		lstrcpynW(path, file, MAX_PATH);
+	if (!GetOpenFileNameW(&dialog))
+		return DB_E_CANCELED;
+	if (!(*out = CoTaskMemAlloc((lstrlenW(path) + 1) * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	lstrcpyW(*out, path);
+	return S_OK;
+}
+
+static IDBPromptInitializeVtbl prompt_methods = {prompt_QueryInterface, prompt_AddRef, prompt_Release, prompt_PromptDataSource, prompt_PromptFileName};
+
+HRESULT create_initializer(IUnknown *outer, REFIID riid, void **out)
+{
+	initializer *self;
+	HRESULT status;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (!(self = allocate(sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &init_methods;
+	self->prompt.lpVtbl = &prompt_methods;
+	self->references = 1;
+	InterlockedIncrement(&objects);
+	status = init_QueryInterface(&self->face, riid, out);
+	init_Release(&self->face);
+	return status;
+}
