@@ -335,3 +335,28 @@ static int compare_rows(const table *in, int one, int other, const sort_key *key
 	}
 	return 0;
 }
+
+/* Rows that are equal keep their order. */
+void sort_rows(const table *in, int *order, int count, const sort_key *keys, int key_count)
+{
+	int *const room = count > 1 ? allocate(count * sizeof *room) : NULL, *from = order, *into = room;
+	int width, index;
+	if (!room)
+		return;
+	for (width = 1; width < count; width *= 2) {
+		for (index = 0; index < count; index += 2 * width) {
+			const int middle = min(index + width, count), end = min(index + 2 * width, count);
+			int left = index, right = middle, at = index;
+			while (at < end)
+				into[at++] = left < middle && (right == end || compare_rows(in, from[left], from[right], keys, key_count) <= 0) ? from[left++] : from[right++];
+		}
+		{
+			int *const swapped = from;
+			from = into;
+			into = swapped;
+		}
+	}
+	if (from != order)
+		CopyMemory(order, from, count * sizeof *order);
+	release_memory(room);
+}
