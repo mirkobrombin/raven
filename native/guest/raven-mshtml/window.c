@@ -459,3 +459,95 @@ static HRESULT store_item(object *self, VARIANT *args, int count, VARIANT *out)
 	SysFreeString(name);
 	return status;
 }
+
+static HRESULT remove_stored(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const HKEY key = open_storage(self);
+	const BSTR name = count ? text_of(args) : NULL;
+	if (key) {
+		RegDeleteValueW(key, name);
+		RegCloseKey(key);
+	}
+	SysFreeString(name);
+	return S_OK;
+}
+
+static HRESULT clear_stored(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const HKEY key = open_storage(self);
+	WCHAR name[1024];
+	DWORD length = ARRAYSIZE(name);
+	while (key && !RegEnumValueW(key, 0, name, &length, NULL, NULL, NULL, NULL) && !RegDeleteValueW(key, name))
+		length = ARRAYSIZE(name);
+	if (key)
+		RegCloseKey(key);
+	return S_OK;
+}
+
+static BOOL find_stored(object *self, const WCHAR *name, VARIANT *out)
+{
+	read_stored(self, name, out);
+	return out->vt == VT_BSTR;
+}
+
+static const member storage_members[] = {{L"length", stored_length}, {L"remainingSpace", stored_room}, {L"key", .call = stored_key},
+	{L"getItem", .call = stored_item}, {L"setItem", .call = store_item}, {L"removeItem", .call = remove_stored}, {L"clear", .call = clear_stored}, {0}};
+static const face *const storage_faces[] = {&face_IHTMLStorage, NULL};
+static const member *const storage_tables[] = {storage_members, NULL};
+static class_info storage_class = {storage_faces, storage_tables, destroy_aspect, find_stored, store_text};
+
+/* ---- what makes pictures, choices and requests ---- */
+
+static HRESULT make_image(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const made = node_create(view_of(self)->page, NODE_ELEMENT, L"img");
+	if (!made)
+		return E_OUTOFMEMORY;
+	if (!is_missing(args, count, 0))
+		object_write_name(&made->base, L"width", args);
+	if (!is_missing(args, count, 1))
+		object_write_name(&made->base, L"height", args + 1);
+	return give_object(out, &made->base);
+}
+
+static HRESULT make_option(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	static const WCHAR *const names[] = {L"text", L"value", L"defaultSelected", L"selected"};
+	node *const made = node_create(view_of(self)->page, NODE_ELEMENT, L"option");
+	int index;
+	if (!made)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < ARRAYSIZE(names); ++index)
+		if (!is_missing(args, count, index) && (index < 2 || flag_of(args + index)))
+			object_write_name(&made->base, names[index], args + index);
+	return give_object(out, &made->base);
+}
+
+static HRESULT make_request(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	CLSID clsid;
+	HRESULT status = CLSIDFromProgID(L"Microsoft.XMLHTTP", &clsid);
+	if (SUCCEEDED(status) && SUCCEEDED(status = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&out->pdispVal)))
+		out->vt = VT_DISPATCH;
+	return status;
+}
+
+static const member image_maker_members[] = {{L"create", .call = make_image}, {0}}, option_maker_members[] = {{L"create", .call = make_option}, {0}},
+	request_maker_members[] = {{L"create", .call = make_request}, {0}};
+static const face *const image_maker_faces[] = {&face_IHTMLImageElementFactory, NULL}, *const option_maker_faces[] = {&face_IHTMLOptionElementFactory, NULL},
+	*const request_maker_faces[] = {&face_IHTMLXMLHttpRequestFactory, NULL};
+static const member *const image_maker_tables[] = {image_maker_members, NULL}, *const option_maker_tables[] = {option_maker_members, NULL},
+	*const request_maker_tables[] = {request_maker_members, NULL};
+static class_info image_maker_class = {image_maker_faces, image_maker_tables, destroy_aspect};
+static class_info option_maker_class = {option_maker_faces, option_maker_tables, destroy_aspect};
+static class_info request_maker_class = {request_maker_faces, request_maker_tables, destroy_aspect};
+
+/* ---- timers ---- */
+
+struct timer {
+	struct timer *next;
+	UINT_PTR id;
+	IDispatch *call;
+	WCHAR *text, *language;
+	BOOL repeats;
+};
