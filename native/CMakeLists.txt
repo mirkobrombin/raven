@@ -10013,6 +10013,100 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_odbc_x${width} COMMAND raven --run-process --execution=native --timeout-ms=40000 ${odbc_folder}/odbc-client.exe)
                     set_tests_properties(native_odbc_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0")
                 endforeach()
+                # oledb32.dll and msdasql.dll for each width: the services of OLE DB and its provider over ODBC, below the ADO of msado15.dll. The test
+                # reaches a driver of its own that lies beside it through each of the three, the last from a script.
+                set(oledb_files ${odbc_sources}/raven-dwrite/crt.c)
+                foreach(part convert errors initialize main moment numeric)
+                    list(APPEND oledb_files ${odbc_sources}/raven-oledb32/${part}.c)
+                endforeach()
+                set(msdasql_files ${odbc_sources}/raven-dwrite/crt.c)
+                foreach(part accessor column command errors main parameter properties results rowset schema session source statement)
+                    list(APPEND msdasql_files ${odbc_sources}/raven-msdasql/${part}.c)
+                endforeach()
+                set(oledb_components)
+                foreach(name oledb32 msdasql)
+                    if(name STREQUAL oledb32)
+                        set(oledb_inputs ${oledb_files} ${odbc_sources}/raven-oledb32/oledb32.def -lcomdlg32)
+                        set(oledb_depends ${oledb_files} ${odbc_sources}/raven-oledb32/oledb32.def ${odbc_sources}/raven-oledb32/data.h)
+                    else()
+                        set(oledb_inputs ${msdasql_files} ${odbc_sources}/raven-msdasql/msdasql.def -lodbc32)
+                        set(oledb_depends ${msdasql_files} ${odbc_sources}/raven-msdasql/msdasql.def ${odbc_sources}/raven-msdasql/provider.h)
+                    endif()
+                    list(APPEND oledb_inputs -lole32 -loleaut32 -ladvapi32 -luser32 -lkernel32 -luuid -lgcc)
+                    set(oledb_outputs ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll)
+                    add_custom_command(OUTPUT ${oledb_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${name}.dll
+                            ${oledb_inputs}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${name}.dll ${oledb_inputs}
+                        DEPENDS ${oledb_depends} VERBATIM)
+                    list(APPEND oledb_components ${oledb_outputs})
+                endforeach()
+                add_custom_target(oledb_component ALL DEPENDS ${oledb_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${oledb_components})
+                foreach(width 64 32)
+                    set(ado_folder ${CMAKE_CURRENT_BINARY_DIR}/ado-client${width})
+                    set(ado_fixtures ${ado_folder}/ado-client.exe ${ado_folder}/people.dll ${ado_folder}/ado_tests.vbs)
+                    add_custom_command(OUTPUT ${ado_fixtures}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${ado_folder}
+                        COMMAND ${CMAKE_COMMAND} -E copy ${LOADER_SOURCES}/ado_tests.vbs ${ado_folder}/ado_tests.vbs
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${ado_folder}/ado-client.exe
+                            ${LOADER_SOURCES}/ado_client.c ${odbc_sources}/raven-dwrite/crt.c -lodbccp32 -lole32 -loleaut32 -luser32 -lkernel32 -luuid -lgcc
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin $<$<EQUAL:${width},32>:-Wl,--kill-at> -shared
+                            -Wl,--no-insert-timestamp,--export-all-symbols,--entry,$<IF:$<EQUAL:${width},32>,_DllMain@12,DllMain>
+                            -o ${ado_folder}/people.dll ${LOADER_SOURCES}/people_driver.c ${odbc_sources}/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/ado_client.c ${LOADER_SOURCES}/people_driver.c ${LOADER_SOURCES}/ado_tests.vbs
+                            ${odbc_sources}/raven-dwrite/crt.c
+                        COMMAND_EXPAND_LISTS VERBATIM)
+                    add_custom_target(ado_fixture${width} ALL DEPENDS ${ado_fixtures})
+                    add_test(NAME native_ado_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000
+                        ${ado_folder}/ado-client.exe)
+                    set_tests_properties(native_ado_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL|failed")
+                endforeach()
+                # itss.dll for each width: compiled help files as storages, and the protocols of their pages.
+                set(help_sources ${PROJECT_SOURCE_DIR}/native/guest)
+                set(itss_files ${help_sources}/raven-itss/chm.c ${help_sources}/raven-itss/library.c ${help_sources}/raven-itss/main.c ${help_sources}/raven-itss/name.c
+                    ${help_sources}/raven-itss/protocol.c ${help_sources}/raven-itss/storage.c ${help_sources}/raven-cabinet/lzx.c
+                    ${help_sources}/raven-dwrite/crt.c)
+                set(itss_inputs ${itss_files} ${help_sources}/raven-itss/itss.def -lurlmon -lshlwapi -lole32 -luser32 -lkernel32 -luuid -lgcc)
+                set(itss_outputs ${CMAKE_CURRENT_BINARY_DIR}/itss.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/itss.dll)
+                add_custom_command(OUTPUT ${itss_outputs}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/itss.dll ${itss_inputs}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/itss.dll ${itss_inputs}
+                    DEPENDS ${itss_files} ${help_sources}/raven-itss/chm.h ${help_sources}/raven-itss/itss.def ${help_sources}/raven-cabinet/format.h
+                    VERBATIM)
+                add_custom_target(itss_component ALL DEPENDS ${itss_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${itss_outputs})
+                # hnetcfg.dll for each width: the firewall's rules, for setups that let their program through.
+                file(GLOB firewall_files CONFIGURE_DEPENDS ${help_sources}/raven-hnetcfg/*.c)
+                set(firewall_inputs ${firewall_files} ${help_sources}/raven-dwrite/crt.c ${help_sources}/raven-hnetcfg/hnetcfg.def -lshlwapi -lole32
+                    -loleaut32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                set(firewall_outputs ${CMAKE_CURRENT_BINARY_DIR}/hnetcfg.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hnetcfg.dll)
+                add_custom_command(OUTPUT ${firewall_outputs}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/hnetcfg.dll ${firewall_inputs}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/hnetcfg.dll ${firewall_inputs}
+                    DEPENDS ${firewall_files} ${help_sources}/raven-hnetcfg/hnetcfg.h ${help_sources}/raven-hnetcfg/members.h ${help_sources}/raven-hnetcfg/hnetcfg.def
+                        ${help_sources}/raven-dwrite/crt.c VERBATIM)
+                add_custom_target(firewall_component ALL DEPENDS ${firewall_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${firewall_outputs})
+                # Calls of the system few programs make, the functions of user32 few call, what the shell says of kinds of files, and OpenCL.
+                foreach(width 64 32)
+                    foreach(client system_calls window_functions association compute http_server)
+                        set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client}-client${width}.exe)
+                        add_custom_command(OUTPUT ${client_program}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${client_program}
+                                ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c -lntdsapi -lshlwapi -lshell32 -lole32
+                                -lhttpapi -lmswsock -lws2_32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c COMMAND_EXPAND_LISTS VERBATIM)
+                        add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
