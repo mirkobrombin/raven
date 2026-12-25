@@ -9,7 +9,7 @@
 #include <objidl.h>
 
 /* The running object table of this process. Nothing outside the process looks into it here, so it stays a plain object with no
- * marshalling. */
+ * marshalling. Names are the same when their comparison data is, which they give through IROTData or else is their text and class. */
 
 typedef struct rot_entry
 {
@@ -18,7 +18,13 @@ typedef struct rot_entry
 	IUnknown *object;
 	IMoniker *moniker;
 	FILETIME changed;
+	/* The object is told of its registration when that is to keep it alive. */
+	IExternalConnection *connection;
+	ULONG size;
+	BYTE data[];
 } rot_entry;
+
+#define LONGEST_DATA 2048
 
 static rot_entry *entries;
 static DWORD next_cookie = 1;
@@ -136,7 +142,7 @@ HRESULT raven_list_monikers(IMoniker **items, ULONG count, ULONG at, IEnumMonike
 		self->items[index] = items[index];
 		IMoniker_AddRef(items[index]);
 	}
-	self->iface.lpVtbl = &list_vtbl;
+	self->iface.lpVtbl = (IEnumMonikerVtbl *)&list_vtbl;
 	self->refs = 1;
 	self->count = count;
 	self->at = at;
@@ -167,11 +173,76 @@ static ULONG WINAPI table_Release(IRunningObjectTable *iface)
 	return 1;
 }
 
-static rot_entry *find_entry(IMoniker *moniker)
+/* The simplest form of a name, which is the one compared. */
+static HRESULT reduce(IMoniker *moniker, IMoniker **out)
+{
+	IBindCtx *context;
+	HRESULT status = CreateBindCtx(0, &context);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	status = IMoniker_Reduce(moniker, context, MKRREDUCE_ALL, NULL, out);
+	IBindCtx_Release(context);
+	if (SUCCEEDED(status) && !*out) {
+		IMoniker_AddRef(moniker);
+		*out = moniker;
+	}
+	return SUCCEEDED(status) ? S_OK : status;
+}
+
+/* The comparison data of a reduced name, in memory for LONGEST_DATA bytes. */
+static HRESULT compare_by(IMoniker *moniker, BYTE *data, ULONG *size)
+{
+	IROTData *own;
+	IBindCtx *context;
+	WCHAR *text = NULL;
+	HRESULT status = IMoniker_QueryInterface(moniker, &IID_IROTData, (void **)&own);
+	if (SUCCEEDED(status))
+	{
+		status = IROTData_GetComparisonData(own, data, LONGEST_DATA, size);
+		IROTData_Release(own);
+		return status;
+	}
+	if (FAILED(status = CreateBindCtx(0, &context)))
+		return status;
+	status = IMoniker_GetDisplayName(moniker, context, NULL, &text);
+	IBindCtx_Release(context);
+	if (FAILED(status))
+		return status;
+	*size = sizeof(CLSID) + (ULONG)(lstrlenW(text) + 1) * sizeof(WCHAR);
+	if (*size > LONGEST_DATA)
+		status = E_OUTOFMEMORY;
+	else if (SUCCEEDED(status = IMoniker_GetClassID(moniker, (CLSID *)data)))
+	{
+		memcpy(data + sizeof(CLSID), text, *size - sizeof(CLSID));
+		CharUpperW((WCHAR *)(data + sizeof(CLSID)));
+	}
+	CoTaskMemFree(text);
+	return status;
+}
+
+/* What a name is looked up by, which the caller frees. */
+static HRESULT data_of(IMoniker *moniker, BYTE **data, ULONG *size)
+{
+	IMoniker *reduced;
+	HRESULT status;
+	if (!(*data = HeapAlloc(GetProcessHeap(), 0, LONGEST_DATA)))
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = reduce(moniker, &reduced)))
+	{
+		status = compare_by(reduced, *data, size);
+		IMoniker_Release(reduced);
+	}
+	if (FAILED(status))
+		HeapFree(GetProcessHeap(), 0, *data);
+	return status;
+}
+
+static rot_entry *find_entry(const BYTE *data, ULONG size)
 {
 	rot_entry *entry;
 	for (entry = entries; entry; entry = entry->next)
-		if (IMoniker_IsEqual(entry->moniker, moniker) == S_OK)
+		if (entry->size == size && !memcmp(entry->data, data, size))
 			return entry;
 	return NULL;
 }
