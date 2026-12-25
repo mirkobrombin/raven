@@ -92,3 +92,89 @@ void card_ask(card *self, card_abilities *out)
 		.vertex = caps.FVFCaps, .operations = caps.TextureOpCaps, .stages = caps.MaxTextureBlendStages, .textures = caps.MaxSimultaneousTextures, .lights = caps.MaxActiveLights,
 		.planes = caps.MaxUserClipPlanes, .matrices = caps.MaxVertexBlendMatrices, .processing = caps.VertexProcessingCaps, .w = caps.MaxVertexW};
 }
+
+static void begin(card *self)
+{
+	if (!self->drawing)
+		self->drawing = SUCCEEDED(IDirect3DDevice9_BeginScene(self->device));
+}
+static void end(card *self)
+{
+	if (self->drawing)
+		IDirect3DDevice9_EndScene(self->device);
+	self->drawing = FALSE;
+}
+
+/* ---- images ---- */
+
+static IDirect3DSurface9 *level_of(IDirect3DBaseTexture9 *from, BOOL cube, int side, int level)
+{
+	IDirect3DSurface9 *found = NULL;
+	if (cube)
+		IDirect3DCubeTexture9_GetCubeMapSurface((IDirect3DCubeTexture9 *)from, side, level, &found);
+	else
+		IDirect3DTexture9_GetSurfaceLevel((IDirect3DTexture9 *)from, level, &found);
+	return found;
+}
+static BOOL is_cube(const image *of) { return IDirect3DBaseTexture9_GetType(of->texture) == D3DRTYPE_CUBETEXTURE; }
+
+static D3DFORMAT depth_format(card *self, BOOL stencil)
+{
+	static const D3DFORMAT with[] = {D3DFMT_D24S8, D3DFMT_D24FS8}, without[] = {D3DFMT_D24X8, D3DFMT_D24S8, D3DFMT_D16};
+	const D3DFORMAT *const tried = stencil ? with : without;
+	for (int at = 0; at < (stencil ? 2 : 3); ++at)
+		if (SUCCEEDED(IDirect3D9_CheckDeviceFormat(self->root, 0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_SURFACE, tried[at])))
+			return tried[at];
+	return D3DFMT_D16;
+}
+
+image *image_make(card *self, image_kind kind, texels made_of, int width, int height, int levels, BOOL cube)
+{
+	static const D3DFORMAT formats[] = {D3DFMT_A8R8G8B8, D3DFMT_DXT1, D3DFMT_DXT2, D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5, D3DFMT_V8U8};
+	image *const made = grab(sizeof *made);
+	HRESULT status;
+	if (!made)
+		return NULL;
+	*made = (image){.owner = self, .kind = kind, .made_of = made_of, .format = formats[made_of], .width = width, .height = height, .levels = levels};
+	switch (kind) {
+	case IMAGE_TARGET:
+		status = IDirect3DDevice9_CreateTexture(self->device, width, height, 1, D3DUSAGE_RENDERTARGET, made->format, D3DPOOL_DEFAULT, (IDirect3DTexture9 **)&made->texture, NULL);
+		if (SUCCEEDED(status))
+			made->surface = level_of(made->texture, FALSE, 0, 0);
+		break;
+	case IMAGE_DEPTH:
+	case IMAGE_STENCIL:
+		status = IDirect3DDevice9_CreateDepthStencilSurface(self->device, width, height, depth_format(self, kind == IMAGE_STENCIL), D3DMULTISAMPLE_NONE, 0, FALSE, &made->surface, NULL);
+		break;
+	default:
+		status = cube ? IDirect3DDevice9_CreateCubeTexture(self->device, width, levels, 0, made->format, D3DPOOL_MANAGED, (IDirect3DCubeTexture9 **)&made->texture, NULL)
+			: IDirect3DDevice9_CreateTexture(self->device, width, height, levels, 0, made->format, D3DPOOL_MANAGED, (IDirect3DTexture9 **)&made->texture, NULL);
+	}
+	if (SUCCEEDED(status))
+		return made;
+	image_drop(made);
+	return NULL;
+}
+
+void image_drop(image *from)
+{
+	if (!from)
+		return;
+	card *const owner = from->owner;
+	if (owner->target == from || owner->depth == from)
+		card_target(owner, owner->target == from ? NULL : owner->target, owner->depth == from ? NULL : owner->depth);
+	if (from->surface)
+		IDirect3DSurface9_Release(from->surface);
+	if (from->readable)
+		IDirect3DSurface9_Release(from->readable);
+	if (from->texture)
+		IDirect3DBaseTexture9_Release(from->texture);
+	release(from);
+}
+
+static IDirect3DSurface9 *readable(image *of)
+{
+	if (!of->readable)
+		IDirect3DDevice9_CreateOffscreenPlainSurface(of->owner->device, of->width, of->height, of->format, D3DPOOL_SYSTEMMEM, &of->readable, NULL);
+	return of->readable;
+}
