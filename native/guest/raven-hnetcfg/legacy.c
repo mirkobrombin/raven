@@ -535,3 +535,92 @@ static HRESULT WINAPI profile_get_Services(void *face, INetFwServices **out) { r
 static HRESULT WINAPI profile_get_AuthorizedApplications(void *face, INetFwAuthorizedApplications **out) { return list_create(A_PROGRAM, -1, (void **)out); }
 
 #define FLAG(name) (void *)profile_get_##name, (void *)profile_put_##name
+
+static void *const profile_methods[] = {BASE, (void *)profile_get_Type, FLAG(FirewallEnabled), FLAG(ExceptionsNotAllowed), FLAG(NotificationsDisabled),
+	FLAG(UnicastDisabled), (void *)profile_get_RemoteAdminSettings, (void *)profile_get_IcmpSettings, (void *)profile_get_GloballyOpenPorts,
+	(void *)profile_get_Services, (void *)profile_get_AuthorizedApplications};
+static const thing_kind profile_kind = {{&IID_INetFwProfile}, profile_members, ARRAYSIZE(profile_members), NULL};
+
+static HRESULT WINAPI policy_get_CurrentProfile(void *face, INetFwProfile **out) { return of_profile_new(profile_methods, &profile_kind, CURRENT_PROFILE, (void **)out); }
+
+static HRESULT WINAPI policy_GetProfileByType(void *face, NET_FW_PROFILE_TYPE type, INetFwProfile **out)
+{
+	*out = NULL;
+	if (type < NET_FW_PROFILE_DOMAIN || type >= NET_FW_PROFILE_TYPE_MAX)
+		return E_INVALIDARG;
+	return of_profile_new(profile_methods, &profile_kind, type == NET_FW_PROFILE_DOMAIN ? NET_FW_PROFILE2_DOMAIN : CURRENT_PROFILE, (void **)out);
+}
+
+static void *const policy_methods[] = {BASE, (void *)policy_get_CurrentProfile, (void *)policy_GetProfileByType};
+static const thing_kind policy_kind = {{&IID_INetFwPolicy}, policy_members, ARRAYSIZE(policy_members), NULL};
+
+static HRESULT WINAPI manager_get_LocalPolicy(void *face, INetFwPolicy **out)
+{
+	*out = thing_new(sizeof(thing), policy_methods, &policy_kind);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI manager_get_CurrentProfileType(void *face, NET_FW_PROFILE_TYPE *out) { return *out = NET_FW_PROFILE_STANDARD, S_OK; }
+static HRESULT WINAPI manager_RestoreDefaults(void *face) { return restore_defaults(); }
+
+static void answer(VARIANT *out, BOOL value)
+{
+	VariantInit(out);
+	out->vt = VT_BOOL;
+	out->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+}
+
+/* A port is open to a program when the firewall is off or a rule lets one of the two through. */
+static HRESULT WINAPI manager_IsPortAllowed(void *face, BSTR image, NET_FW_IP_VERSION version, LONG port, BSTR address, NET_FW_IP_PROTOCOL protocol, VARIANT *allowed,
+	VARIANT *restricted)
+{
+	BOOL open = !profile_flag(CURRENT_PROFILE, NULL, L"EnableFirewall", TRUE), narrow = FALSE;
+	rule **all;
+	int count, index;
+	if (!allowed || !restricted)
+		return E_POINTER;
+	if (port < 0 || port > 65535 || version < NET_FW_IP_VERSION_V4 || version >= NET_FW_IP_VERSION_MAX)
+		return E_INVALIDARG;
+	count = open || profile_flag(CURRENT_PROFILE, NULL, L"DoNotAllowExceptions", FALSE) ? 0 : rules_read(RULES_KEY, &all);
+	for (index = 0; index < count; ++index)
+		if (all[index]->enabled && ((image && *image && stands_for(all[index], A_PROGRAM, image, 0, 0) && (all[index]->protocol == protocol || all[index]->protocol == NET_FW_IP_PROTOCOL_ANY)) ||
+				(port && stands_for(all[index], A_PORT, NULL, port, protocol)))) {
+			const BOOL some = scope_of(all[index]->texts[RULE_REMOTE_ADDRESSES]) != NET_FW_SCOPE_ALL;
+			narrow = open ? narrow && some : some;
+			open = TRUE;
+		}
+	if (count)
+		rules_free(all, count);
+	answer(allowed, open);
+	answer(restricted, narrow);
+	return S_OK;
+}
+
+static HRESULT WINAPI manager_IsIcmpTypeAllowed(void *face, NET_FW_IP_VERSION version, BSTR address, BYTE type, VARIANT *allowed, VARIANT *restricted)
+{
+	static const struct {
+		BYTE type;
+		const WCHAR *name;
+	} known[] = {{3, L"AllowOutboundDestinationUnreachable"}, {4, L"AllowOutboundSourceQuench"}, {5, L"AllowRedirect"}, {8, L"AllowInboundEchoRequest"},
+		{10, L"AllowInboundRouterRequest"}, {11, L"AllowOutboundTimeExceeded"}, {12, L"AllowOutboundParameterProblem"}, {13, L"AllowInboundTimestampRequest"},
+		{17, L"AllowInboundMaskRequest"}};
+	BOOL open = !profile_flag(CURRENT_PROFILE, NULL, L"EnableFirewall", TRUE);
+	int index;
+	if (!allowed || !restricted)
+		return E_POINTER;
+	for (index = 0; !open && index < (int)ARRAYSIZE(known); ++index)
+		open = known[index].type == type && profile_flag(CURRENT_PROFILE, L"IcmpSettings", known[index].name, FALSE);
+	answer(allowed, open);
+	answer(restricted, FALSE);
+	return S_OK;
+}
+
+static void *const manager_methods[] = {BASE, (void *)manager_get_LocalPolicy, (void *)manager_get_CurrentProfileType, (void *)manager_RestoreDefaults,
+	(void *)manager_IsPortAllowed, (void *)manager_IsIcmpTypeAllowed};
+static const thing_kind manager_kind = {{&IID_INetFwMgr}, mgr_members, ARRAYSIZE(mgr_members), NULL};
+
+HRESULT manager_create(IDispatch **out)
+{
+	*out = thing_new(sizeof(thing), manager_methods, &manager_kind);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
