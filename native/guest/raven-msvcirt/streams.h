@@ -426,3 +426,94 @@ public:
 	ostream &operator=(streambuf *);
 	ostream_withassign &operator=(const ostream_withassign &);
 };
+
+/* The three streams over files differ only in what they read or write. */
+#define RAVEN_FILE_STREAM(NAME, BASE, ASSIGNED, MODE) \
+	class EXPORT NAME : public BASE { \
+	public: \
+		NAME(); \
+		NAME(const char *, int MODE, int = filebuf::openprot); \
+		NAME(int); \
+		NAME(int, char *, int); \
+		NAME(const NAME &); \
+		NAME &operator=(ASSIGNED); \
+		virtual ~NAME(); \
+		streambuf *setbuf(char *, int); \
+		filebuf *rdbuf() const; \
+		void attach(int); \
+		int fd() const; \
+		int is_open() const; \
+		void open(const char *, int MODE, int = filebuf::openprot); \
+		void close(); \
+		int setmode(int = filebuf::text); \
+	};
+RAVEN_FILE_STREAM(ifstream, istream, const ifstream &, = ios::in)
+RAVEN_FILE_STREAM(ofstream, ostream, const ofstream &, = ios::out)
+RAVEN_FILE_STREAM(fstream, iostream, fstream &, )
+#undef RAVEN_FILE_STREAM
+
+class EXPORT istrstream : public istream {
+public:
+	istrstream(char *);
+	istrstream(char *, int);
+	istrstream(const istrstream &);
+	istrstream &operator=(const istrstream &);
+	virtual ~istrstream();
+	strstreambuf *rdbuf() const;
+	char *str();
+};
+
+class EXPORT ostrstream : public ostream {
+public:
+	ostrstream();
+	ostrstream(char *, int, int = ios::out);
+	ostrstream(const ostrstream &);
+	ostrstream &operator=(const ostrstream &);
+	virtual ~ostrstream();
+	int pcount() const;
+	strstreambuf *rdbuf() const;
+	char *str();
+};
+
+class EXPORT strstream : public iostream {
+public:
+	strstream();
+	strstream(char *, int, int);
+	strstream(const strstream &);
+	strstream &operator=(strstream &);
+	virtual ~strstream();
+	int pcount() const;
+	strstreambuf *rdbuf() const;
+	char *str();
+};
+
+class EXPORT stdiostream : public iostream {
+public:
+	stdiostream(FILE *);
+	stdiostream(const stdiostream &);
+	stdiostream &operator=(stdiostream &);
+	virtual ~stdiostream();
+	stdiobuf *rdbuf() const;
+};
+
+class EXPORT Iostream_init {
+public:
+	Iostream_init();
+	Iostream_init(ios &, int = 0);
+	~Iostream_init();
+	Iostream_init &operator=(const Iostream_init &);
+};
+
+class EXPORT exception {
+public:
+	exception();
+	exception(const char *const &);
+	exception(const exception &);
+	exception &operator=(const exception &);
+	virtual ~exception();
+	virtual const char *what() const;
+
+private:
+	const char *name_;
+	int owned_;
+};
