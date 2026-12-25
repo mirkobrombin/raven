@@ -96,3 +96,88 @@ static HRESULT WINAPI pass_geometry(ID3D10EffectPass *iface, D3D10_PASS_SHADER_D
 {
 	return pass_shader((pass *)iface, PASS_GEOMETRY, out);
 }
+
+static HRESULT WINAPI pass_pixel(ID3D10EffectPass *iface, D3D10_PASS_SHADER_DESC *out)
+{
+	return pass_shader((pass *)iface, PASS_PIXEL, out);
+}
+
+static ID3D10EffectVariable *WINAPI pass_annotation(ID3D10EffectPass *iface, UINT index)
+{
+	const pass *const self = (pass *)iface;
+	return &(index < self->annotation_count ? &self->annotations[index] : no_variable(KIND_NONE))->iface;
+}
+
+static ID3D10EffectVariable *annotation_named(variable *list, UINT count, const char *name)
+{
+	for (UINT index = 0; name && index < count; ++index)
+		if (list[index].name && !strcmp(list[index].name, name))
+			return &list[index].iface;
+	return &no_variable(KIND_NONE)->iface;
+}
+
+static ID3D10EffectVariable *WINAPI pass_annotation_named(ID3D10EffectPass *iface, const char *name)
+{
+	return annotation_named(((pass *)iface)->annotations, ((pass *)iface)->annotation_count, name);
+}
+
+/* The three stages set the same things through methods of the same form. */
+typedef struct {
+	void (WINAPI *buffers)(ID3D10Device *device, UINT slot, UINT count, ID3D10Buffer *const *buffers);
+	void (WINAPI *views)(ID3D10Device *device, UINT slot, UINT count, ID3D10ShaderResourceView *const *views);
+	void (WINAPI *samplers)(ID3D10Device *device, UINT slot, UINT count, ID3D10SamplerState *const *samplers);
+} stage_methods;
+
+static stage_methods methods_of(ID3D10Device *device, enum stage stage)
+{
+	const ID3D10DeviceVtbl *const own = device->lpVtbl;
+	const stage_methods all[STAGES] = {{own->VSSetConstantBuffers, own->VSSetShaderResources, own->VSSetSamplers},
+		{own->GSSetConstantBuffers, own->GSSetShaderResources, own->GSSetSamplers}, {own->PSSetConstantBuffers, own->PSSetShaderResources, own->PSSetSamplers}};
+	return all[stage];
+}
+
+static HRESULT apply_binding(ID3D10Device *device, const stage_methods *stage, const binding *own)
+{
+	variable *const from = own->variable;
+	HRESULT result = S_OK;
+	if (from->kind == KIND_BUFFER) {
+		buffer_data *const data = from->at.buffer;
+		result = buffer_flush(from);
+		if (own->kind == D3D10_SIT_CBUFFER)
+			stage->buffers(device, own->slot, 1, data->given ? &data->given : &data->own);
+		else
+			stage->views(device, own->slot, 1, data->given_view ? &data->given_view : &data->own_view);
+		return result;
+	}
+	for (UINT index = 0; SUCCEEDED(result) && index < own->count && own->element + index < things_of(from); ++index) {
+		const UINT element = own->element + index;
+		if (from->kind == KIND_SAMPLER) {
+			result = state_make(from, &from->at.states[element]);
+			stage->samplers(device, own->slot + index, 1, (ID3D10SamplerState **)&from->at.states[element].object);
+		} else if (from->kind == KIND_RESOURCE) {
+			stage->views(device, own->slot + index, 1, (ID3D10ShaderResourceView **)&from->at.objects[element]);
+		}
+	}
+	return result;
+}
+
+static HRESULT apply_shader(const pass *self, UINT state, enum stage stage)
+{
+	ID3D10Device *const device = self->effect->device;
+	const assignment *const from = assigned(self, state);
+	HRESULT result = S_OK;
+	if (!from)
+		return S_OK;
+	const shader *const own = shader_of(self, state);
+	const stage_methods methods = methods_of(device, stage);
+	for (UINT index = 0; own && SUCCEEDED(result) && index < own->binding_count; ++index)
+		result = apply_binding(device, &methods, &own->bindings[index]);
+	IUnknown *const object = own ? own->object : NULL;
+	if (stage == STAGE_VERTEX)
+		CALL(device, VSSetShader, (ID3D10VertexShader *)object);
+	else if (stage == STAGE_GEOMETRY)
+		CALL(device, GSSetShader, (ID3D10GeometryShader *)object);
+	else
+		CALL(device, PSSetShader, (ID3D10PixelShader *)object);
+	return result;
+}
