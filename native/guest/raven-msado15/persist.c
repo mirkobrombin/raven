@@ -324,3 +324,90 @@ static HRESULT begin_column(loader *self, const WCHAR *name)
 		return status;
 	return (grown[self->name_count++] = copy_text(name)) ? S_OK : E_OUTOFMEMORY;
 }
+
+/* An attribute of a column or of its type; both may stand in either element. */
+static void describe_column(column *of, const WCHAR *name, const WCHAR *value, WCHAR *type, WCHAR *detail)
+{
+	const struct {
+		const WCHAR *name;
+		LONG attribute;
+	} flags[] = {{L"nullable", adFldIsNullable | adFldMayBeNull}, {L"maydefer", adFldMayDefer}, {L"write", adFldUpdatable}, {L"writeunknown", adFldUnknownUpdatable},
+		{L"long", adFldLong}, {L"fixedlength", adFldFixed}};
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(flags); ++index)
+		if (!lstrcmpW(name, flags[index].name) && is_true(value))
+			of->attributes |= flags[index].attribute;
+	if (!lstrcmpW(name, L"type"))
+		lstrcpynW(type, value, 32);
+	else if (!lstrcmpW(name, L"dbtype"))
+		lstrcpynW(detail, value, 32);
+	else if (!lstrcmpW(name, L"maxLength"))
+		of->size = StrToIntW(value);
+	else if (!lstrcmpW(name, L"precision"))
+		of->precision = (BYTE)StrToIntW(value);
+	else if (!lstrcmpW(name, L"scale"))
+		of->scale = (BYTE)StrToIntW(value);
+	else if (!lstrcmpW(name, L"basecatalog"))
+		set_copy(&of->base_catalog, value);
+	else if (!lstrcmpW(name, L"baseschema"))
+		set_copy(&of->base_schema, value);
+	else if (!lstrcmpW(name, L"basetable"))
+		set_copy(&of->base_table, value);
+	else if (!lstrcmpW(name, L"basecolumn"))
+		set_copy(&of->base_name, value);
+	else if (!lstrcmpW(name, L"keycolumn"))
+		of->key = is_true(value);
+	else if (!lstrcmpW(name, L"autoincrement"))
+		of->automatic = is_true(value);
+}
+
+static void settle_type(column *of, const WCHAR *type, const WCHAR *detail)
+{
+	const BOOL is_long = (of->attributes & adFldLong) != 0, fixed = (of->attributes & adFldFixed) != 0;
+	int index;
+	if (!*type)
+		return;
+	for (index = 0; index < (int)ARRAYSIZE(types) - 1; ++index)
+		if (!lstrcmpW(types[index].kind, type) && (!types[index].detail || !lstrcmpW(types[index].detail, detail)))
+			break;
+	of->type = types[index].type;
+	if (of->type == adVarWChar)
+		of->type = is_long ? adLongVarWChar : fixed ? adWChar : adVarWChar;
+	else if (of->type == adVarChar)
+		of->type = is_long ? adLongVarChar : fixed ? adChar : adVarChar;
+	else if (of->type == adVarBinary)
+		of->type = is_long ? adLongVarBinary : fixed ? adBinary : adVarBinary;
+}
+
+static int read_digits(const WCHAR **at, int most)
+{
+	int value = 0;
+	for (; most && **at >= '0' && **at <= '9'; --most)
+		value = value * 10 + *(*at)++ - '0';
+	return value;
+}
+
+static BOOL read_date(const WCHAR *text, DATE *out)
+{
+	SYSTEMTIME when = {1899, 12, 0, 30};
+	const BOOL dated = StrChrW(text, '-') != NULL;
+	if (dated) {
+		when.wYear = read_digits(&text, 4);
+		text += *text == '-';
+		when.wMonth = read_digits(&text, 2);
+		text += *text == '-';
+		when.wDay = read_digits(&text, 2);
+		text += *text == 'T' || *text == ' ';
+	}
+	when.wHour = read_digits(&text, 2);
+	text += *text == ':';
+	when.wMinute = read_digits(&text, 2);
+	text += *text == ':';
+	when.wSecond = read_digits(&text, 2);
+	return SystemTimeToVariantTime(&when, out);
+}
+
+static int read_nibble(WCHAR digit)
+{
+	return digit >= '0' && digit <= '9' ? digit - '0' : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10 : digit >= 'A' && digit <= 'F' ? digit - 'A' + 10 : 0;
+}
