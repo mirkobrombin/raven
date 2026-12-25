@@ -549,3 +549,99 @@ void register_consoles(const Rare &rare)
 }
 
 /* ---- the machine and its processes ---- */
+
+void register_machine(const Rare &rare)
+{
+	rare.registry.add("GetSystemRegistryQuota", 2, [](ApiCall &call) {
+		constexpr uint32_t allowed = 0x08000000, used = 0x01000000;
+		if (call[0])
+			call.store<uint32_t>(call[0], allowed);
+		if (call[1])
+			call.store<uint32_t>(call[1], used);
+		call.ret(1);
+	});
+	rare.registry.add("GetDevicePowerState", 2, [](ApiCall &call) {
+		if (!call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.store<uint32_t>(call[1], 1);
+		call.ret(1);
+	});
+	// QueryIdleProcessorCycleTime(size, times), and with a group first: a time for each processor, of which none is told.
+	for (const bool grouped : {false, true})
+		rare.registry.add(grouped ? "QueryIdleProcessorCycleTimeEx" : "QueryIdleProcessorCycleTime", grouped ? 3 : 2, [rare, grouped](ApiCall &call) {
+			const uint64_t size_at = call[grouped ? 1 : 0], times = call[grouped ? 2 : 1];
+			const uint32_t needed = uint32_t(rare.ask(call, "GetActiveProcessorCount", {0xffff})) * 8;
+			if (!size_at || (grouped && (call.u32(0) & 0xffff))) {
+				call.fail(error_invalid_parameter);
+				return;
+			}
+			const uint32_t room = call.load<uint32_t>(size_at);
+			call.store<uint32_t>(size_at, needed);
+			if (!times || room < needed) {
+				if (times)
+					call.fail(error_insufficient_buffer);
+				else
+					call.ret(1);
+				return;
+			}
+			call.write(times, std::vector<uint8_t>(needed));
+			call.ret(1);
+		});
+	// GetWriteWatch(flags, start, size, pages, count, size of a page): what the program wrote is not followed, so every page may have been.
+	rare.registry.add("GetWriteWatch", 6, [](ApiCall &call) {
+		constexpr uint64_t page = 4096;
+		const size_t width = call.pointer_width();
+		if (!call[3] || !call[4] || (call.u32(0) & ~1U) || !call[2]) {
+			call.fail(error_invalid_parameter, UINT32_MAX);
+			return;
+		}
+		const uint64_t first = call[1] / page, last = (call[1] + call[2] + page - 1) / page, room = call.load_pointer(call[4]);
+		const uint64_t count = std::min(last - first, room);
+		std::vector<uint8_t> pages(size_t(count) * width);
+		for (uint64_t index = 0; index < count; ++index) {
+			const uint64_t address = (first + index) * page;
+			std::memcpy(pages.data() + index * width, &address, width);
+		}
+		call.write(call[3], pages);
+		call.store_pointer(call[4], count);
+		if (call[5])
+			call.store<uint32_t>(call[5], uint32_t(page));
+		call.ret(0);
+	});
+	rare.answer("ResetWriteWatch", 2, 0);
+	rare.registry.add("QueryThreadpoolStackInformation", 2, [](ApiCall &call) {
+		// TP_POOL_STACK_INFORMATION: what is reserved and what is there from the start.
+		constexpr uint32_t reserved = 0x100000, committed = 0x1000;
+		if (call[1]) {
+			call.store_pointer(call[1], reserved);
+			call.store_pointer(call[1] + call.pointer_width(), committed);
+		}
+		call.ret(call[1] != 0);
+	});
+	for (const auto &[name, words] : {std::pair{"SetThreadpoolStackInformation", 2U}, std::pair{"SetProcessAffinityUpdateMode", 2U}, std::pair{"SetProcessDefaultCpuSets", 3U},
+			std::pair{"SetThreadSelectedCpuSets", 3U}, std::pair{"InitAtomTable", 1U}, std::pair{"SetTermsrvAppInstallMode", 1U},
+			std::pair{"BaseFlushAppcompatCache", 0U}, std::pair{"RequestWakeupLatency", 1U}, std::pair{"RequestDeviceWakeup", 1U}})
+		rare.answer(name, words, 1);
+	for (const auto &[name, words] : {std::pair{"TermsrvAppInstallMode", 0U}, std::pair{"LoadAppInitDlls", 0U}, std::pair{"CmdBatNotification", 1U}, std::pair{"GlobalCompact", 1U},
+			std::pair{"LocalCompact", 1U}, std::pair{"LocalShrink", 2U}, std::pair{"GetConsoleInputWaitHandle", 0U}})
+		rare.answer(name, words, 0);
+	rare.refuse("Heap32ListFirst", 2, error_no_more_files);
+	rare.refuse("SetSystemTimeAdjustment", 2, error_privilege_not_held);
+	rare.refuse("AllocateUserPhysicalPagesNuma", 4, error_privilege_not_held);
+	rare.refuse("GetFirmwareEnvironmentVariableA", 4, error_privilege_not_held);
+	rare.refuse("SetFirmwareEnvironmentVariableA", 4, error_privilege_not_held);
+	rare.refuse("OpenProfileUserMapping", 0, error_call_not_implemented);
+	rare.refuse("CloseProfileUserMapping", 0, error_call_not_implemented);
+	for (const auto *name : {"K32GetWsChangesEx", "GetWsChangesEx"})
+		rare.registry.add(name, 3, [](ApiCall &call) {
+			const uint32_t record = uint32_t(call.pointer_width()) * 4;
+			if (!call[1] || !call[2] || call.load<uint32_t>(call[2]) < record)
+				call.fail(error_insufficient_buffer);
+			else
+				call.fail(error_no_more_items);
+		});
+}
+
+}
