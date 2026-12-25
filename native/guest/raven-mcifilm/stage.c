@@ -79,3 +79,95 @@ static int depth_of(const WCHAR *path)
 	}
 	return depth;
 }
+
+static MCIERROR load(film *self)
+{
+	LONGLONG duration = 0;
+	LONG volume;
+	if (GetFileAttributesW(self->path) == INVALID_FILE_ATTRIBUTES)
+		return MCIERR_FILE_NOT_FOUND;
+	if (FAILED(CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IGraphBuilder, (void **)&self->graph)))
+		return MCIERR_CANNOT_LOAD_DRIVER;
+	IBaseFilter *const renderer = add_renderer(self);
+	if (FAILED(IGraphBuilder_RenderFile(self->graph, self->path, NULL)) ||
+		FAILED(IGraphBuilder_QueryInterface(self->graph, &IID_IMediaControl, (void **)&self->media)) ||
+		FAILED(IGraphBuilder_QueryInterface(self->graph, &IID_IMediaSeeking, (void **)&self->seeking)) ||
+		FAILED(IGraphBuilder_QueryInterface(self->graph, &IID_IMediaEventEx, (void **)&self->events)) ||
+		FAILED(IMediaSeeking_GetDuration(self->seeking, &duration))) {
+		if (renderer)
+			IBaseFilter_Release(renderer);
+		return MCIERR_INVALID_FILE;
+	}
+	if (renderer) {
+		if (FAILED(IVMRWindowlessControl_GetNativeVideoSize(self->picture, &self->size.cx, &self->size.cy, NULL, NULL)) || !self->size.cx) {
+			/* Sound only: a renderer that gets nothing would have the graph wait for it. */
+			IVMRWindowlessControl_Release(self->picture);
+			self->picture = NULL;
+			IGraphBuilder_RemoveFilter(self->graph, renderer);
+		} else if (!(self->frame = frame_time(renderer))) {
+			self->frame = 400000;
+		}
+		IBaseFilter_Release(renderer);
+	}
+	if (SUCCEEDED(IGraphBuilder_QueryInterface(self->graph, &IID_IBasicAudio, (void **)&self->sound)) && FAILED(IBasicAudio_get_Volume(self->sound, &volume))) {
+		IBasicAudio_Release(self->sound);
+		self->sound = NULL;
+	}
+	self->format = self->picture ? MCI_FORMAT_FRAMES : MCI_FORMAT_MILLISECONDS;
+	if (!self->picture)
+		self->frame = 10000;
+	self->length = (DWORD)((duration + self->frame / 2) / self->frame);
+	self->depth = IS_AVI ? depth_of(self->path) : 0;
+	self->volume = IS_AVI && !self->sound ? 500 : 1000;
+	return 0;
+}
+
+static void unload(film *self)
+{
+	if (self->media)
+		IMediaControl_Stop(self->media);
+	if (self->picture)
+		IVMRWindowlessControl_Release(self->picture);
+	if (self->sound)
+		IBasicAudio_Release(self->sound);
+	if (self->events)
+		IMediaEventEx_Release(self->events);
+	if (self->seeking)
+		IMediaSeeking_Release(self->seeking);
+	if (self->media)
+		IMediaControl_Release(self->media);
+	if (self->graph)
+		IGraphBuilder_Release(self->graph);
+}
+
+/* ---- playing ---- */
+
+DWORD film_position(film *self)
+{
+	LONGLONG now;
+	if ((self->mode != MCI_MODE_PLAY && self->mode != MCI_MODE_PAUSE) || self->reverse || !self->seeking || FAILED(IMediaSeeking_GetCurrentPosition(self->seeking, &now)))
+		return self->position;
+	const LONGLONG at = now / self->frame;
+	return at < self->from ? self->from : at > self->until ? self->until : (DWORD)at;
+}
+
+static void tell(film *self, UINT how)
+{
+	const HWND window = self->notified;
+	self->notified = NULL;
+	if (window)
+		mciDriverNotify(window, self->id, how);
+}
+
+void film_halt(film *self, UINT how)
+{
+	if (self->mode == MCI_MODE_PLAY || self->mode == MCI_MODE_PAUSE) {
+		self->position = film_position(self);
+		IMediaControl_Pause(self->media);
+	}
+	self->mode = MCI_MODE_STOP;
+	self->reverse = FALSE;
+	film_fill_screen(self, FALSE);
+	tell(self, how);
+	SetEvent(self->idle);
+}
