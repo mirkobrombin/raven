@@ -1,5 +1,6 @@
 #include "child_process.h"
 #include "completion_port.h"
+#include "file_objects.h"
 #include "kernel_context.h"
 #include "sandbox.h"
 #include "winsock_socket.h"
@@ -20,7 +21,9 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace raven {
@@ -1418,6 +1421,96 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 
+	// TransmitFile and TransmitPackets send pieces of memory and of files one after the other; the host sends the files itself.
+	struct Piece {
+		std::vector<uint8_t> memory;
+		std::shared_ptr<FileObject> file;
+		off_t offset = 0;
+		uint64_t left = 0;
+	};
+	struct Transmission {
+		std::shared_ptr<SocketObject> socket;
+		std::vector<Piece> pieces;
+		size_t current = 0;
+		uint64_t sent = 0;
+		bool disconnect = false;
+	};
+	// Sends what the socket takes: true when nothing is left or it failed, with the error.
+	const auto advance = [](Transmission &work, uint32_t &error) {
+		constexpr size_t most = 1 << 20;
+		for (; work.current < work.pieces.size(); ++work.current) {
+			auto &piece = work.pieces[work.current];
+			while (piece.left) {
+				const size_t wanted = size_t(std::min<uint64_t>(piece.left, most));
+				const auto count = piece.file ? ::sendfile(work.socket->descriptor, piece.file->descriptor, &piece.offset, wanted)
+					: ::send(work.socket->descriptor, piece.memory.data() + (piece.memory.size() - piece.left), wanted, MSG_NOSIGNAL | MSG_DONTWAIT);
+				if (count < 0 && errno == EINTR)
+					continue;
+				if (count < 0) {
+					error = errno == EAGAIN ? 0 : wsa_error(errno);
+					return errno != EAGAIN;
+				}
+				// A file that ends before its count is sent as far as it goes.
+				if (!count)
+					break;
+				piece.left -= uint64_t(count);
+				work.sent += uint64_t(count);
+			}
+		}
+		if (work.disconnect)
+			::shutdown(work.socket->descriptor, SHUT_RDWR);
+		error = 0;
+		return true;
+	};
+	const auto begin_transmission = [fail, finish, wait_ready, advance, &reactor](ApiCall &call, const std::shared_ptr<Transmission> &work, uint64_t overlapped) {
+		const size_t width = call.pointer_width();
+		uint32_t error = 0;
+		bool done = advance(*work, error);
+		if (!overlapped)
+			while (!done) {
+				wait_ready(work->socket->descriptor, POLLOUT, std::nullopt);
+				done = advance(*work, error);
+			}
+		if (done && error) {
+			fail(call, error, 0);
+			return;
+		}
+		if (done) {
+			if (overlapped)
+				finish(work->socket, overlapped, width, 0, work->sent, true);
+			call.ret(1);
+			return;
+		}
+		reactor.add([work, advance, finish, overlapped, width] {
+			constexpr uint32_t aborted = 995;
+			uint32_t failure = work->socket->closed ? aborted : 0;
+			if (!failure && !advance(*work, failure))
+				return false;
+			finish(work->socket, overlapped, width, failure, work->sent, false);
+			return true;
+		}, work->socket->descriptor, short(POLLOUT));
+		fail(call, 997, 0);
+	};
+	const auto memory_piece = [](ApiCall &call, uint64_t address, uint32_t length) {
+		Piece piece;
+		if (address && length)
+			piece.memory = call.read(address, length);
+		piece.left = piece.memory.size();
+		return piece;
+	};
+	// A length of zero stands for the rest of the file, and no offset for its file pointer, which moves past what is sent.
+	const auto file_piece = [](const std::shared_ptr<FileObject> &file, std::optional<uint64_t> offset, uint64_t length) {
+		Piece piece;
+		std::lock_guard lock(file->transfer);
+		struct stat about{};
+		::fstat(file->descriptor, &about);
+		piece.file = file;
+		piece.offset = offset ? off_t(*offset) : ::lseek(file->descriptor, 0, SEEK_CUR);
+		const uint64_t rest = about.st_size > piece.offset ? uint64_t(about.st_size - piece.offset) : 0;
+		piece.left = length ? std::min(length, rest) : rest;
+		if (!offset)
+			::lseek(file->descriptor, piece.offset + off_t(piece.left), SEEK_SET);
+		return piece;
 	// Completion ports: one queue that overlapped operations report to and worker threads take from.
 	context.threads.add_pump([&reactor] { reactor.poll(); });
 	constexpr uint32_t modify_completion = 2;
