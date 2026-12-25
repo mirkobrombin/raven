@@ -178,3 +178,98 @@ BOOL control_window(const control *self, HWND *window)
 	*window = self->allow_ui ? self->window : NULL;
 	return self->allow_ui;
 }
+
+IDispatch *control_item(control *self, const WCHAR *name)
+{
+	IDispatch *found = NULL;
+	for (UINT place = 0; place < self->object_count && !found; place++)
+		if (!lstrcmpiW(self->objects[place].name, name))
+			found = self->objects[place].object;
+	if (found) {
+		IDispatch_AddRef(found);
+		return found;
+	}
+	/* The first module's own procedures and variables, which the others reach. */
+	if (self->count && !lstrcmpiW(module_name(self->items[0]), name))
+		module_code_object(self->items[0], &found);
+	return found;
+}
+
+HRESULT control_add_items(control *self, module *into)
+{
+	/* A name the first module has is its own there, also when an object has a member of that name. */
+	HRESULT hr = self->count ? module_add_item(into, module_name(self->items[0]), SCRIPTITEM_ISVISIBLE | SCRIPTITEM_GLOBALMEMBERS) : S_OK;
+	for (UINT place = 0; place < self->object_count && SUCCEEDED(hr); place++)
+		hr = module_add_item(into, self->objects[place].name, SCRIPTITEM_ISVISIBLE | (self->objects[place].global ? SCRIPTITEM_GLOBALMEMBERS : 0));
+	return hr;
+}
+
+/* The time a script may take is over: on a thread of its own, since the script's is busy. */
+static void CALLBACK time_over(void *context, BOOLEAN fired)
+{
+	control *const self = context;
+	if (self->allow_ui && MessageBoxW(self->window, L"A script is taking longer than expected to finish.\n\nDo you want to end it?",
+		L"Script Control", MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) != IDYES)
+		return;
+	InterlockedExchange(&self->timed_out, TRUE);
+	AcquireSRWLockShared(&self->lock);
+	for (UINT place = 0; place < self->count; place++)
+		module_interrupt(self->items[place]);
+	ReleaseSRWLockShared(&self->lock);
+}
+
+void control_enter(control *self)
+{
+	if (self->depth++)
+		return;
+	error_Clear(sr_dispatch(self->error));
+	self->recorded = S_OK;
+	self->timed_out = FALSE;
+	if (self->timeout != NO_TIMEOUT)
+		CreateTimerQueueTimer(&self->timer, NULL, time_over, self, (DWORD)self->timeout, (DWORD)self->timeout, WT_EXECUTELONGFUNCTION);
+}
+
+void control_leave(control *self)
+{
+	if (--self->depth)
+		return;
+	/* The timer's question, when it is open, is waited for. */
+	if (self->timer)
+		DeleteTimerQueueTimer(NULL, self->timer, INVALID_HANDLE_VALUE);
+	self->timer = NULL;
+	if (self->timed_out)
+		fire(self, EVENT_TIMEOUT);
+}
+
+void control_record(control *self, const EXCEPINFO *info, const WCHAR *line_text, LONG line, LONG column)
+{
+	script_error *const error = self->error;
+	const HRESULT code = info->scode ? info->scode : sr_error(info->wCode);
+	error_Clear(sr_dispatch(error));
+	self->recorded = code;
+	error->number = HRESULT_FACILITY(code) == FACILITY_CONTROL ? HRESULT_CODE(code) : code;
+	error->source = SysAllocString(info->bstrSource);
+	error->description = SysAllocString(info->bstrDescription);
+	error->help_file = SysAllocString(info->bstrHelpFile);
+	error->help_context = info->dwHelpContext;
+	error->text = SysAllocString(line_text);
+	error->line = line;
+	error->column = column;
+	fire(self, EVENT_ERROR);
+}
+
+HRESULT control_failure(control *self, HRESULT hr)
+{
+	const script_error *const error = self->error;
+	/* The event may have cleared the error; its number stays the caller's. */
+	if (FAILED(self->recorded))
+		return msc_failure(self->recorded, error->source, error->description);
+	return hr;
+}
+
+/* Modules. */
+
+static HRESULT ready(const control *self)
+{
+	return self->count ? S_OK : msc_refuse(E_FAIL, L"The operation could not be completed because the script engine has not been initialized to a valid language.");
+}
