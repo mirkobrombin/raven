@@ -45,7 +45,6 @@ typedef struct {
 
 /* ---- the picture ---- */
 
-BOOL shows(const AM_MEDIA_TYPE *type);
 HRESULT keep_picture(shower *self, const AM_MEDIA_TYPE *type, const BYTE *bytes, LONG size);
 /* Draws the picture where it belongs in a window, and the border around it. */
 void draw(shower *self, HWND window, HDC to);
