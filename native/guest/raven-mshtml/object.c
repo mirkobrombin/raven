@@ -588,3 +588,77 @@ static const IDispatchExVtbl ex_methods = {(void *)face_QueryInterface, (void *)
 const face face_dispatch = {&IID_IDispatchEx, &ex_methods, NULL, 0};
 
 /* ---- the generated interfaces ---- */
+
+/* Puts a value where a caller of an interface wants it, in the type it has there. */
+static HRESULT hand_over(VARIANT *value, VARTYPE type, const IID *iid, void *out)
+{
+	HRESULT status = S_OK;
+	if (type == VT_VARIANT) {
+		*(VARIANT *)out = *value;
+		return S_OK;
+	}
+	if (type == VT_UNKNOWN) {
+		*(void **)out = NULL;
+		if ((value->vt == VT_DISPATCH || value->vt == VT_UNKNOWN) && value->punkVal)
+			status = IUnknown_QueryInterface(value->punkVal, iid, out);
+		VariantClear(value);
+		return status;
+	}
+	if (value->vt == VT_NULL)
+		VariantClear(value);
+	if (value->vt != type && FAILED(status = VariantChangeType(value, value, 0, type))) {
+		VariantClear(value);
+		return status;
+	}
+	switch (type) {
+	case VT_BSTR: *(BSTR *)out = value->bstrVal; break;
+	case VT_I4: case VT_UI4: *(LONG *)out = value->lVal; break;
+	case VT_I2: case VT_UI2: *(SHORT *)out = value->iVal; break;
+	case VT_BOOL: *(VARIANT_BOOL *)out = value->boolVal; break;
+	case VT_R4: *(FLOAT *)out = value->fltVal; break;
+	case VT_R8: case VT_DATE: *(DOUBLE *)out = value->dblVal; break;
+	case VT_UI1: *(BYTE *)out = value->bVal; break;
+	case VT_UI8: *(ULONGLONG *)out = value->ullVal; break;
+	default: VariantClear(value); break;
+	}
+	return S_OK;
+}
+
+HRESULT face_get(void *face, int index, VARTYPE type, const IID *iid, void *out)
+{
+	VARIANT value;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	status = object_read(owner_of(face), index, &value);
+	/* A caller that looks at the answer of a failed call finds nothing there. */
+	if (FAILED(status)) {
+		VariantInit(&value);
+		hand_over(&value, type, iid, out);
+		return status;
+	}
+	return hand_over(&value, type, iid, out);
+}
+
+HRESULT face_put(void *face, int index, VARIANT *values) { return object_write(owner_of(face), index, values); }
+
+HRESULT face_call(void *face, int index, VARIANT *values, int count, VARTYPE type, const IID *iid, void *out)
+{
+	VARIANT value;
+	HRESULT status;
+	int place;
+	for (place = 0; place < count; ++place)
+		if (values[place].vt == (VT_BYREF | VT_VARIANT))
+			values[place] = *values[place].pvarVal;
+	status = object_call(owner_of(face), index, values, count, &value);
+	if (type == VT_EMPTY || !out) {
+		VariantClear(&value);
+		return status;
+	}
+	if (FAILED(status))
+		VariantInit(&value);
+	{
+		const HRESULT handed = hand_over(&value, type, iid, out);
+		return FAILED(status) ? status : handed;
+	}
+}
