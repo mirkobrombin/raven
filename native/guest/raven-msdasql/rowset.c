@@ -96,3 +96,92 @@ FACE(rowset, converts, IConvertType)
 FACE(rowset, support, ISupportErrorInfo)
 
 /* reading */
+
+/* The whole of a value of any length, piece by piece. */
+static SQLRETURN read_long(SQLHSTMT from, SQLUSMALLINT place, SQLSMALLINT type, value *out)
+{
+	const size_t end = type == SQL_C_WCHAR ? sizeof(WCHAR) : 0;
+	size_t room = 256, used = 0;
+	BYTE *made = allocate(room);
+	while (made) {
+		SQLLEN length = 0;
+		const SQLRETURN result = SQLGetData(from, place, type, made + used, (SQLLEN)(room - used), &length);
+		if (result == SQL_NO_DATA)
+			break;
+		if (!SQL_SUCCEEDED(result) || length == SQL_NULL_DATA) {
+			release_memory(made);
+			out->null = length == SQL_NULL_DATA;
+			return result;
+		}
+		if (length != SQL_NO_TOTAL && (size_t)length + end <= room - used) {
+			used += (size_t)length;
+			break;
+		}
+		{
+			/* The rest follows. A driver that does not know how much gets twice the room. */
+			const size_t got = room - used - end, wanted = length == SQL_NO_TOTAL ? 2 * room : used + (size_t)length + end;
+			BYTE *const grown = allocate(max(wanted, room + 64));
+			used += got;
+			if (grown)
+				CopyMemory(grown, made, used);
+			release_memory(made);
+			made = grown;
+			room = max(wanted, room + 64);
+		}
+	}
+	if (!made)
+		return SQL_ERROR;
+	out->data = made;
+	out->length = used;
+	return SQL_SUCCESS;
+}
+
+static SQLRETURN read_value(const rowset *self, int index, value *out)
+{
+	const column *const which = self->columns + index;
+	const SQLUSMALLINT place = (SQLUSMALLINT)(index + 1);
+	SQLSMALLINT c_type, sql_type;
+	SQLRETURN result;
+	SQLLEN length = 0;
+	BYTE data[64] = {0};
+	sql_of_type(which->type, &c_type, &sql_type);
+	if (c_type == SQL_C_BINARY)
+		return read_long(self->from->handle, place, c_type, out);
+	if (c_type == SQL_C_WCHAR) {
+		value text = {0};
+		result = read_long(self->from->handle, place, c_type, &text);
+		if (which->type != DBTYPE_NUMERIC || !text.data) {
+			*out = text;
+			return result;
+		}
+		out->data = allocate(sizeof(DB_NUMERIC));
+		out->length = sizeof(DB_NUMERIC);
+		if (out->data) {
+			const DBBINDING wanted = {.dwPart = DBPART_VALUE | DBPART_STATUS, .obStatus = sizeof(DB_NUMERIC) + 1, .cbMaxLen = sizeof(DB_NUMERIC),
+				.wType = DBTYPE_NUMERIC, .bPrecision = which->precision, .bScale = which->scale};
+			const DBSTATUS status = bind_value(&wanted, data, DBTYPE_WSTR, text.data, text.length, FALSE);
+			CopyMemory(out->data, data, sizeof(DB_NUMERIC));
+			if (status != DBSTATUS_S_OK && status != DBSTATUS_S_TRUNCATED)
+				out->null = TRUE;
+		}
+		release_memory(text.data);
+		return out->data ? SQL_SUCCESS : SQL_ERROR;
+	}
+	result = SQLGetData(self->from->handle, place, c_type, data, sizeof data, &length);
+	if (!SQL_SUCCEEDED(result) || length == SQL_NULL_DATA) {
+		out->null = length == SQL_NULL_DATA;
+		return result;
+	}
+	if (which->type == DBTYPE_BOOL)
+		*(VARIANT_BOOL *)data = *data ? VARIANT_TRUE : VARIANT_FALSE;
+	out->length = which->size;
+	if (!(out->data = allocate((size_t)which->size)))
+		return SQL_ERROR;
+	CopyMemory(out->data, data, (size_t)which->size);
+	return SQL_SUCCESS;
+}
+
+static row *new_row(const rowset *self)
+{
+	return allocate(FIELD_OFFSET(row, values) + max(self->column_count, 1) * sizeof(value));
+}
