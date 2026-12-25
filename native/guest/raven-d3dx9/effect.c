@@ -433,3 +433,98 @@ static HRESULT WINAPI effect_get_device(ID3DXEffect *iface, IDirect3DDevice9 **o
 	IDirect3DDevice9_AddRef(*out);
 	return D3D_OK;
 }
+
+/* Blocks of states do not outlive a device's reset. */
+static HRESULT WINAPI effect_lost(ID3DXEffect *iface)
+{
+	effect *const self = SELF(iface);
+	for (UINT index = 0; index < self->technique_count; ++index) {
+		if (self->techniques[index].saved)
+			IDirect3DStateBlock9_Release(self->techniques[index].saved);
+		self->techniques[index].saved = NULL;
+	}
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_reset(ID3DXEffect *iface)
+{
+	(void)iface;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_set_manager(ID3DXEffect *iface, ID3DXEffectStateManager *manager)
+{
+	effect *const self = SELF(iface);
+	if (manager)
+		manager->lpVtbl->AddRef(manager);
+	if (self->manager)
+		self->manager->lpVtbl->Release(self->manager);
+	self->manager = manager;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_get_manager(ID3DXEffect *iface, ID3DXEffectStateManager **out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = SELF(iface)->manager;
+	if (*out)
+		(*out)->lpVtbl->AddRef(*out);
+	return D3D_OK;
+}
+
+/* ---- blocks of values ---- */
+
+static void free_block(parameter_block *own)
+{
+	for (block_entry *each = own->entries; each;) {
+		block_entry *const next = each->next;
+		drop_value(each->target, each->data);
+		FREE(each);
+		each = next;
+	}
+	FREE(own);
+}
+
+static HRESULT WINAPI effect_begin_block(ID3DXEffect *iface)
+{
+	effect *const self = SELF(iface);
+	if (self->recording)
+		return D3DERR_INVALIDCALL;
+	self->recording = ALLOC(sizeof *self->recording);
+	if (!self->recording)
+		return E_OUTOFMEMORY;
+	memcpy(self->recording->mark, block_mark, MARK_SIZE);
+	return D3D_OK;
+}
+
+static D3DXHANDLE WINAPI effect_end_block(ID3DXEffect *iface)
+{
+	effect *const self = SELF(iface);
+	parameter_block *const own = self->recording;
+	if (!own)
+		return NULL;
+	self->recording = NULL;
+	own->next = self->blocks;
+	self->blocks = own;
+	return (D3DXHANDLE)(const void *)own;
+}
+
+static parameter_block **find_block(effect *self, D3DXHANDLE handle)
+{
+	for (parameter_block **at = &self->blocks; *at; at = &(*at)->next)
+		if ((D3DXHANDLE)(const void *)*at == handle)
+			return at;
+	return NULL;
+}
+
+static HRESULT WINAPI effect_apply_block(ID3DXEffect *iface, D3DXHANDLE handle)
+{
+	effect *const self = SELF(iface);
+	parameter_block **const at = find_block(self, handle);
+	if (!at || self->recording)
+		return D3DERR_INVALIDCALL;
+	for (const block_entry *each = (*at)->entries; each; each = each->next)
+		keep_value(each->target, writable(self, each->target), each->data);
+	return D3D_OK;
+}
