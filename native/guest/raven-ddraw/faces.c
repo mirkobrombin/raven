@@ -140,3 +140,58 @@ static HRESULT WINAPI surface_attached(face7 *self, DDSCAPS2 *wanted, face7 **ou
 }
 
 /* ---- drawing ---- */
+
+static HRESULT WINAPI surface_blt(face7 *self, RECT *target, face7 *from, RECT *source, DWORD flags, DDBLTFX *effects)
+{
+	ENTER;
+	ANSWER(copy_surface(surface_of(self), target, surface_of(from), source, flags, effects));
+}
+static HRESULT WINAPI surface_batch(face7 *self, DDBLTBATCH *list, DWORD count, DWORD flags) { return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI surface_fast(face7 *self, DWORD x, DWORD y, face7 *from, RECT *source, DWORD flags)
+{
+	ENTER;
+	ANSWER(copy_fast(surface_of(self), x, y, surface_of(from), source, flags));
+}
+static HRESULT WINAPI surface_flip(face7 *self, face7 *target, DWORD flags)
+{
+	ENTER;
+	ANSWER(flip_surface(surface_of(self), surface_of(target), flags));
+}
+static HRESULT WINAPI surface_blt_status(face7 *self, DWORD flags) { return flags == DDGBS_CANBLT || flags == DDGBS_ISBLTDONE ? DD_OK : DDERR_INVALIDPARAMS; }
+static HRESULT WINAPI surface_flip_status(face7 *self, DWORD flags) { return flags == DDGFS_CANFLIP || flags == DDGFS_ISFLIPDONE ? DD_OK : DDERR_INVALIDPARAMS; }
+static HRESULT WINAPI surface_get_dc(face7 *self, HDC *out)
+{
+	surface *const from = surface_of(self);
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	if (from->emptied || from->lost)
+		ANSWER(DDERR_SURFACELOST);
+	if (from->dc)
+		ANSWER(DDERR_DCALREADYCREATED);
+	ANSWER(begin_dc(from, out));
+}
+static HRESULT WINAPI surface_release_dc(face7 *self, HDC dc)
+{
+	surface *const from = surface_of(self);
+	ENTER;
+	if (!from->dc || from->dc != dc)
+		ANSWER(from->dc ? DDERR_INVALIDPARAMS : DDERR_NODC);
+	end_dc(from);
+	++from->store.written;
+	++from->changes;
+	show_surface(from, NULL);
+	ANSWER(DD_OK);
+}
+static HRESULT WINAPI surface_lock(face7 *self, RECT *part, DDSURFACEDESC2 *out, DWORD flags, HANDLE event)
+{
+	ENTER;
+	ANSWER(lock_surface(surface_of(self), part, version_of(self), out, flags));
+}
+static HRESULT WINAPI surface_unlock(face7 *self, RECT *part)
+{
+	ENTER;
+	ANSWER(unlock_surface(surface_of(self), part, version_of(self)));
+}
+
+/* ---- what a surface is ---- */
