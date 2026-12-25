@@ -734,3 +734,75 @@ static void documents(ITfThreadMgr *manager)
 	note("\n");
 	deafen(manager, cookie_events);
 }
+
+/* What Windows answers, line by line. */
+static const char *const expected[] = {
+	"manager 0",
+	"manager: ThreadMgr ThreadMgrEx Source SourceSingle KeystrokeMgr MessagePump ClientId UIElementMgr CompartmentMgr CategoryMgr",
+	"existing 0 1 | 0 | 0 1 | 0 1 | 0 | 0 80000000 | 0 1 0 | 0",
+	"categories 0 | 0 1 0 1 | 0 1 | 80004005 1 | 0 1 | 80004005 0 | 0",
+	"profiles 0 | 0 1 | 0 1 | 0 | 0 | 0 1 | 0 | 0 2 1 3 | 0",
+	"keys 0 0 | 0 0 | 0 0 | 1 1 | 80070057 80070057 | 1 0 | 80070057 | 80040200 80040200 | 0 1 405 | 0 0",
+	"global values: 0 1 0",
+	"listen 0 0 1",
+	"set: value(1) 0 value(1) again 0 byte 80070057 value(1) nobody 0 | 0 3 5 | 0 1",
+	"deafen 0 80040200",
+	"cleared 0 8000ffff 10 none 80040200 | 0 1 0",
+	"thread values: 0 1 0",
+	"listen 0 0 1",
+	"set: value(1) 0 value(1) again 0 byte 80070057 value(1) nobody 0 | 0 3 5 | 0 1",
+	"deafen 0 80040200",
+	"cleared 0 8000ffff 10 none 80040200 | 0 1 0",
+	"listen 0 0 1",
+	"document: 0 | 0 1 | 0 1 | 0 1",
+	"document: Source CompartmentMgr DocumentMgr",
+	"context: 0 1",
+	"context: Source SourceSingle CompartmentMgr Context InsertAtSelection ContextComposition OwnerCompositionServices OwnerServices"
+		" MouseTracker",
+	"push: advise(1f) document begins pushed = 0 | 0 1 | 0 0 pushed = 0 = 80040501 lower upper popped | pop 0 pop 80004005",
+	"focus: focus(1,1) = 0 | 0 1 focus(1,1) again = 0 focus(1,1) | associate = 0 1 focus(0,1) | 0 1 | 0 3",
+	"listen 0 0 1",
+	"listen 0 0 1",
+	"deafen 0 80040200",
+	"listen 0 0 1",
+	"deafen 0 80040200",
+	"listen 0 0 1",
+	"deafen 0 80040200",
+	"listen 0 80040202 1",
+	"deafen 80070057 80070057",
+	"status 0 0 8 | 0 1",
+	"view 0 0 1 0 400 9",
+	"ranges: lock(3) | 0 start 0+0 | 0 end 14+0 | gravity 0 1 | 0 9 nine 0+9 | 0 9 Tt | 0 4 rest 4+5 | 0 copy 4+5 | 0 10 far 14+0 | 0"
+		" -14 near 0+14 | 0 collapsed 14+0 | 0 1 | 0 1 | 0 -1 | 0 1 | 0 moved 14+0 | 0 | bad cookie 80040201 | write 80040201 unlock = 0"
+		" 12345",
+	"write: lock(7) | 0 1 | 0 1 2 selected 4+5 | 0 insert(2,3) | 0 place 4+5 insert(0,3) composition begins composition ends | 0"
+		" inserted 4+3 selected 4+3 end 12+0 start 0+0 composition begins set(0,4,7,6) composition changes(-1+-1) composition ends | 0"
+		" written 4+6 end 15+0 select(4,10,1) | 0 edited(0,1) unlock = 0 12345",
+	"later: lock(2) | 0 start 0+0 | 0 end 15+0 | gravity 0 1 | 0 9 nine 0+9 | 0 9 Te | 0 4 rest 4+5 | 0 copy 4+5 | 0 11 far 15+0 | 0"
+		" -15 near 0+15 | 0 collapsed 15+0 | 0 1 | 0 1 | 0 -1 | 0 1 | 0 moved 15+0 | 0 | bad cookie 80040201 | write 80040201 unlock = 0 0",
+	"refused: lock(3) = 0 80040208",
+	"compose: lock(7) composition begins | 0 1 | 0 0 1 0 | 0 composed 0+3 | 0 0 3 1 set(0,0,3,4) composition changes(-1+-1) | 0"
+		" composed 0+4 composition changes(0+2) | 0 composed 0+2 composition changes(0+3) | 0 composed 0+3 edited(0,0) unlock = 0 12345",
+	"finish: lock(7) composition ends | 0 | 8000ffff 0 | 8000ffff edited(0,0) unlock = 0 12345",
+	"compose: lock(7) composition begins | 0 1 | 0 0 1 0 | 0 composed 0+3 | 0 0 3 1 set(0,0,3,4) composition changes(-1+-1) | 0"
+		" composed 0+4 composition changes(0+2) | 0 composed 0+2 composition changes(0+3) | 0 composed 0+3 edited(0,0) unlock = 0 12345",
+	"end others' 0 lock(7) ended by others composition ends edited(0,0) unlock = 0",
+	"properties: lock(7) | 0 0 1 | 1 0 | empty 80070057 | 0 | 0 3 1 | 0 found 0+6 | 0 | 0 part 3+3=3 edited(0,0) unlock = 0 12345",
+	"compose: lock(7) composition begins | 0 1 | 0 0 1 0 | 0 composed 0+3 | 0 0 3 1 set(0,0,3,4) composition changes(-1+-1) | 0"
+		" composed 0+4 composition changes(0+2) | 0 composed 0+2 composition changes(0+3) | 0 composed 0+3 edited(0,0) unlock = 0 12345",
+	"tracked: lock(3) | 0 | 80070057 | 0 part 0+3=0 13 c3 a0 part 3+1=0 13 c0 a0 part 4+3=0 13 c0 a3 part 7+11=0 13 c0 a0 unlock = 0"
+		" 12345",
+	"finish: lock(7) composition ends | 0 | 8000ffff 0 | 8000ffff edited(0,0) unlock = 0 12345",
+	"tracked: lock(3) | 0 | 80070057 | 0 part 0+4=0 13 c0 a0 part 4+3=0 13 c0 a3 part 7+11=0 13 c0 a0 unlock = 0 12345",
+	"text 18 4 10 Mineee longer line",
+	"the program writes: lock(2) edited(0,0) unlock 0 lock(2) edited(0,1) unlock 0 0",
+	"document values: 0 1 0",
+	"listen 0 0 1",
+	"set: value(1) 0 value(1) again 0 byte 80070057 value(1) nobody 0 | 0 3 5 | 0 1",
+	"deafen 0 80040200",
+	"cleared 0 8000ffff 10 none 80040200 | 0 1 0",
+	"deafen 0 80040200",
+	"leave: = 0 popped unadvise document ends = 0 = 80004005",
+	"deafen 0 80040200",
+	"deactivate 0 0",
+};
