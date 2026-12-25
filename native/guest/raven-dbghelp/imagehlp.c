@@ -448,3 +448,84 @@ static BOOL give_digest(const digested *image, DIGEST_FUNCTION function, DIGEST_
 	}
 	return done;
 }
+
+/* Gives the caller's function what a digest of the image covers, by the level: headers and sections, never what lies outside of them. */
+API(BOOL) ImageGetDigestStream(HANDLE file, DWORD level, DIGEST_FUNCTION function, DIGEST_HANDLE handle)
+{
+	digested image = {.size = GetFileSize(file, NULL), .level = level};
+	if (!function)
+		return set_error(ERROR_INVALID_PARAMETER);
+	const HANDLE map = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+	if (!map)
+		return FALSE;
+	image.view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+	image.of = image.view ? headers_in(image.view, image.size) : NULL;
+	const BOOL done = image.of ? give_digest(&image, function, handle) : set_error(ERROR_INVALID_PARAMETER);
+	const DWORD error = GetLastError();
+	if (image.view)
+		UnmapViewOfFile(image.view);
+	CloseHandle(map);
+	SetLastError(error);
+	return done;
+}
+
+/* The load configuration as the width of this library has it. */
+static IMAGE_LOAD_CONFIG_DIRECTORY *configuration(PLOADED_IMAGE image, DWORD *size)
+{
+	headers *found = (headers *)image->FileHeader;
+	const DWORD file_size = image->SizeOfImage;
+	if (is_wide(found) != (sizeof(void *) == 8)) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return NULL;
+	}
+	const IMAGE_DATA_DIRECTORY *where = directory_of(found, IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG);
+	void *bytes = where->VirtualAddress ? bytes_at(found, image->MappedAddress, file_size, where->VirtualAddress, 4) : NULL;
+	if (!bytes)
+		return NULL;
+	*size = *(const DWORD *)bytes;
+	if (*size < 4 || !bytes_at(found, image->MappedAddress, file_size, where->VirtualAddress, *size))
+		return NULL;
+	return bytes;
+}
+
+API(BOOL) GetImageConfigInformation(PLOADED_IMAGE image, PIMAGE_LOAD_CONFIG_DIRECTORY out)
+{
+	DWORD size = 0;
+	const IMAGE_LOAD_CONFIG_DIRECTORY *found = configuration(image, &size);
+	memset(out, 0, sizeof *out);
+	if (found)
+		memcpy(out, found, size < sizeof *out ? size : sizeof *out);
+	return found != NULL;
+}
+
+API(BOOL) SetImageConfigInformation(PLOADED_IMAGE image, PIMAGE_LOAD_CONFIG_DIRECTORY in)
+{
+	DWORD size = 0;
+	IMAGE_LOAD_CONFIG_DIRECTORY *found = image->fReadOnly ? NULL : configuration(image, &size);
+	if (found)
+		memcpy(found, in, size < sizeof *in ? size : sizeof *in);
+	return found != NULL;
+}
+
+/* How much of the headers' room nothing uses, and where that starts. */
+API(DWORD) GetImageUnusedHeaderBytes(PLOADED_IMAGE image, PDWORD unused)
+{
+	headers *found = (headers *)image->FileHeader;
+	const DWORD start = (DWORD)((BYTE *)(image->Sections + image->NumberOfSections) - image->MappedAddress), end = found->narrow.OptionalHeader.SizeOfHeaders;
+	*unused = end > start ? end - start : 0;
+	return start;
+}
+
+API(BOOL) TouchFileTimes(HANDLE file, PSYSTEMTIME time)
+{
+	FILETIME now;
+	if (!time)
+		GetSystemTimeAsFileTime(&now);
+	else if (!SystemTimeToFileTime(time, &now))
+		return FALSE;
+	return SetFileTime(file, NULL, NULL, &now);
+}
+
+/* Imports are looked up when a program starts, so an image needs no addresses put in it beforehand. */
+API(BOOL) BindImageEx(DWORD flags, PCSTR name, PCSTR path, PCSTR symbols, PIMAGEHLP_STATUS_ROUTINE status) { return TRUE; }
+API(BOOL) BindImage(PCSTR name, PCSTR path, PCSTR symbols) { return BindImageEx(0, name, path, symbols, NULL); }
