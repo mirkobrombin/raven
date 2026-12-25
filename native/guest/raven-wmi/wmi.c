@@ -3251,13 +3251,69 @@ static BOOL path_names(const object_path *path, const class_object *row)
 	}
 	return matched;
 }
+
+/* The object a path names: a class, or an instance by its class and key. */
+static HRESULT object_by_path(const WCHAR *space, const WCHAR *text, class_object **out)
+{
+	object_path path = {0};
+	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL, text);
+	const class_schema *schema = SUCCEEDED(status) && path.class_name ? find_schema(space, path.class_name, -1) : NULL;
+	*out = NULL;
+	if (FAILED(status) || !path.class_name)
+		status = WBEM_E_INVALID_OBJECT_PATH;
+	else if (!schema)
+		status = path.key_count ? WBEM_E_INVALID_CLASS : WBEM_E_NOT_FOUND;
+	else if (!path.key_count && !path.singleton) {
+		*out = make_object(schema, FALSE);
+		status = *out ? S_OK : E_OUTOFMEMORY;
+	} else {
+		instance_list all = {0};
+		if (path.key_count == 1 && V_VT(&path.keys[0].value) == VT_BSTR)
+			all.wanted = V_BSTR(&path.keys[0].value);
+		list_instances(schema, &all);
+		status = WBEM_E_NOT_FOUND;
+		for (ULONG i = 0; i < all.count && !*out; i++)
+			if (path.singleton ? all.count == 1 : path_names(&path, all.objects[i])) {
+				*out = all.objects[i];
+				IWbemClassObject_AddRef(&(*out)->IWbemClassObject_iface);
+				status = S_OK;
+			}
+		clear_instances(&all);
+	}
+	clear_path(&path);
+	return status;
+}
+
+/* The words after WHERE in a query for associations. */
+typedef struct association_filter {
+	WCHAR *association, *result, *result_role, *role;
+	BOOL definitions;
+} association_filter;
+
+static HRESULT parse_filter(query_parser *parser, BOOL references, association_filter *filter)
+{
+	const struct { const WCHAR *word; WCHAR **place; } words[] = {{L"AssocClass", &filter->association}, {L"ResultClass", references ? &filter->association : &filter->result},
+		{L"ResultRole", &filter->result_role}, {L"Role", &filter->role}, {L"RequiredQualifier", NULL}, {L"RequiredAssocQualifier", NULL}};
+	if (parser->current.kind == token_end)
+		return S_OK;
+	if (!token_is(&parser->current, L"WHERE"))
 		return WBEM_E_INVALID_QUERY;
-	next_token(&parser);
-	const WCHAR *selected = parser.current.start;
-	while (parser.current.kind != token_end && !token_is(&parser.current, L"FROM")) {
-		if (parser.current.kind == token_bad)
+	for (next_token(parser); parser->current.kind != token_end; next_token(parser)) {
+		ULONG i = 0;
+		if (token_is(&parser->current, L"ClassDefsOnly") || token_is(&parser->current, L"KeysOnly")) {
+			filter->definitions |= token_is(&parser->current, L"ClassDefsOnly");
+			continue;
+		}
+		while (i < ARRAYSIZE(words) && !token_is(&parser->current, words[i].word))
+			i++;
+		next_token(parser);
+		if (i == ARRAYSIZE(words) || !token_is(&parser->current, L"="))
 			return WBEM_E_INVALID_QUERY;
-		next_token(&parser);
+		next_token(parser);
+		if (parser->current.kind != token_name)
+			return WBEM_E_INVALID_QUERY;
+		if (words[i].place && !*words[i].place)
+			*words[i].place = wmi_copy(parser->current.start, parser->current.length);
 	}
 	const WCHAR *selected_end = parser.current.start;
 	if (!token_is(&parser.current, L"FROM"))
