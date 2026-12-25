@@ -86,3 +86,91 @@ void close_source(source_text *source)
 	FREE(source->own_name);
 	memset(source, 0, sizeof *source);
 }
+
+static HRESULT compile_shader(const source_text *from, const D3DXMACRO *defines, ID3DXInclude *include, const char *entry, const char *target, DWORD flags,
+	ID3DXBuffer **shader, ID3DXBuffer **errors, ID3DXConstantTable **table)
+{
+	ID3DXBuffer *code = NULL;
+	if (shader)
+		*shader = NULL;
+	if (table)
+		*table = NULL;
+	HRESULT result = compile_source(from, defines, include, entry, target, flags, &code, errors);
+	if (SUCCEEDED(result) && table)
+		result = D3DXGetShaderConstantTable(ID3DXBuffer_GetBufferPointer(code), table);
+	if (SUCCEEDED(result) && shader) {
+		*shader = code;
+		code = NULL;
+	}
+	if (code)
+		ID3DXBuffer_Release(code);
+	return result;
+}
+
+static HRESULT assemble_shader(const source_text *from, const D3DXMACRO *defines, ID3DXInclude *include, DWORD flags, ID3DXBuffer **shader,
+	ID3DXBuffer **errors)
+{
+	const assemble_text call = (assemble_text)(void *)compiler_call("D3DAssemble");
+	ID3DXBuffer *code = NULL;
+	if (shader)
+		*shader = NULL;
+	const HRESULT result = call ? call(from->text, from->size, from->name, defines, include ? include : from->include, flags, &code, errors) : E_NOTIMPL;
+	if (shader)
+		*shader = code;
+	else if (code)
+		ID3DXBuffer_Release(code);
+	return result;
+}
+
+HRESULT preprocess_source(const source_text *from, const D3DXMACRO *defines, ID3DXInclude *include, ID3DXBuffer **text, ID3DXBuffer **errors)
+{
+	const preprocess_text call = (preprocess_text)(void *)compiler_call("D3DPreprocess");
+	return call ? compiled(call(from->text, from->size, from->name, defines, include ? include : from->include, text, errors)) : E_NOTIMPL;
+}
+
+FROM_TEXTS(D3DXCompileShader, compile_shader, (const D3DXMACRO *defines, ID3DXInclude *include, const char *entry, const char *target, DWORD flags,
+	ID3DXBuffer **shader, ID3DXBuffer **errors, ID3DXConstantTable **table), (defines, include, entry, target, flags, shader, errors, table))
+FROM_TEXTS(D3DXAssembleShader, assemble_shader, (const D3DXMACRO *defines, ID3DXInclude *include, DWORD flags, ID3DXBuffer **shader, ID3DXBuffer **errors),
+	(defines, include, flags, shader, errors))
+FROM_TEXTS(D3DXPreprocessShader, preprocess_source, (const D3DXMACRO *defines, ID3DXInclude *include, ID3DXBuffer **text, ID3DXBuffer **errors),
+	(defines, include, text, errors))
+
+HRESULT WINAPI D3DXDisassembleShader(const DWORD *code, BOOL colored, const char *comments, ID3DXBuffer **out)
+{
+	const disassemble_code call = (disassemble_code)(void *)compiler_call("D3DDisassemble");
+	(void)colored;
+	if (!code || !out)
+		return D3DERR_INVALIDCALL;
+	return call ? call(code, D3DXGetShaderSize(code), 0, comments, out) : E_NOTIMPL;
+}
+
+HRESULT disassemble(const void *code, UINT size, ID3DXBuffer **out)
+{
+	const disassemble_code call = (disassemble_code)(void *)compiler_call("D3DDisassemble");
+	return call ? call(code, size, 0, NULL, out) : E_NOTIMPL;
+}
+
+/* ---- the code ---- */
+
+enum { OPCODE_COMMENT = 0xfffe, OPCODE_END = 0xffff, OPCODE_DEFINE = 81, OPCODE_DECLARE = 31 };
+
+/* The place after the instruction or comment at `at`. Shader model 1 does not say how long an instruction is, but its parameters have the top bit set. */
+static const DWORD *after(const DWORD *at, UINT major)
+{
+	const DWORD token = *at++;
+	if ((token & 0xffff) == OPCODE_COMMENT)
+		return at + (token >> 16 & 0x7fff);
+	if (major >= 2)
+		return at + (token >> 24 & 15);
+	if ((token & 0xffff) == OPCODE_DEFINE)
+		return at + 5;
+	while (*at & 0x80000000)
+		++at;
+	return at;
+}
+
+static BOOL is_code(const DWORD *code)
+{
+	const DWORD kind = code ? *code >> 16 : 0;
+	return kind == 0xffff || kind == 0xfffe || kind == 0x4658 || kind == 0x5458;
+}
