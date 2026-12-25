@@ -573,3 +573,72 @@ struct raven_reading {
 					if (T::eq_int_type(T::eof(), read)) {
 						state |= ios_base::eofbit;
 						break;
+					}
+					if (T::eq(T::to_char_type(read), end)) {
+						any = true;
+						from.rdbuf()->sbumpc();
+						break;
+					}
+					if (to.size() >= to.max_size()) {
+						state |= ios_base::failbit;
+						break;
+					}
+					to.append(1, T::to_char_type(read));
+					any = true;
+				}
+			} catch (...) {
+				from.setstate(ios_base::badbit, true);
+			}
+		from.setstate(any ? state : state | ios_base::failbit);
+		return from;
+	}
+};
+
+template <class E, class T = char_traits<E>>
+class EXPORT basic_iostream : public basic_istream<E, T>, public basic_ostream<E, T> {
+public:
+	explicit basic_iostream(basic_streambuf<E, T> *with) : basic_istream<E, T>(with, false), basic_ostream<E, T>(with, false, false) {}
+	basic_iostream(const basic_iostream &other) = default;
+	basic_iostream &operator=(const basic_iostream &other) = default;
+	virtual ~basic_iostream() {}
+};
+
+/* A file of the C library, which keeps the characters read ahead and those not yet written. */
+template <class E, class T = char_traits<E>>
+class EXPORT basic_filebuf : public basic_streambuf<E, T> {
+public:
+	typedef basic_filebuf<E, T> own;
+	typedef basic_streambuf<E, T> base;
+	typedef typename T::int_type I;
+	typedef codecvt<E, char, mbstate_t> codes;
+
+	basic_filebuf(FILE *file = nullptr) : local_(_Noinit) { _Init(file, _Newfl); }
+	basic_filebuf(_Uninitialized) : base(_Noinit), local_(_Noinit) { _Init(nullptr, _Newfl); }
+	basic_filebuf(const own &other) = default;
+	own &operator=(const own &other) = default;
+	virtual ~basic_filebuf()
+	{
+		if (closes_)
+			close();
+		delete pending_;
+	}
+	bool is_open() const { return file_ != nullptr; }
+	own *open(const char *name, int mode)
+	{
+		if (file_)
+			return nullptr;
+		FILE *const file = __Fiopen(name, mode);
+		if (!file)
+			return nullptr;
+		_Init(file, _Openfl);
+		_Initcvt();
+		return this;
+	}
+	own *open(const char *name, short mode) { return open(name, int(mode)); }
+	own *close()
+	{
+		if (!file_ || fclose(file_))
+			return nullptr;
+		_Init(nullptr, _Closefl);
+		return this;
+	}
