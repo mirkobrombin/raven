@@ -1630,3 +1630,83 @@ static HRESULT held_object(object *self, VARIANT *out)
 		out->vt = VT_DISPATCH;
 	return S_OK;
 }
+
+static const member holder_members[] = {
+	{L"object", held_object},
+	{L"classid", .attribute = L"classid", .kind = AS_TEXT},
+	{L"code", .attribute = L"code", .kind = AS_TEXT},
+	{L"codeBase", .attribute = L"codebase", .kind = AS_TEXT},
+	{L"codeType", .attribute = L"codetype", .kind = AS_TEXT},
+	{L"data", .attribute = L"data", .kind = AS_ADDRESS},
+	{L"src", .attribute = L"src", .kind = AS_ADDRESS},
+	{L"standby", .attribute = L"standby", .kind = AS_TEXT},
+	{L"hspace", .attribute = L"hspace", .kind = AS_NUMBER},
+	{L"vspace", .attribute = L"vspace", .kind = AS_NUMBER},
+	{L"altHtml", .attribute = L"alt", .kind = AS_TEXT},
+	{L"valueType", .attribute = L"valuetype", .kind = AS_TEXT},
+	{0}};
+
+/* What an element that holds an object does not know, the object may. */
+static BOOL held_id(node *one, const WCHAR *name, IDispatch **to, DISPID *id)
+{
+	LPOLESTR names = (LPOLESTR)name;
+	*to = NULL;
+	if (!one->held || FAILED(IUnknown_QueryInterface(one->held, &IID_IDispatch, (void **)to)))
+		return FALSE;
+	if (SUCCEEDED(IDispatch_GetIDsOfNames(*to, &IID_NULL, &names, 1, LOCALE_USER_DEFAULT, id)))
+		return TRUE;
+	IDispatch_Release(*to);
+	return FALSE;
+}
+
+static BOOL find_held(object *self, const WCHAR *name, VARIANT *out)
+{
+	IDispatch *to;
+	DISPID id;
+	DISPPARAMS none = {0};
+	HRESULT status;
+	if (!held_id(of(self), name, &to, &id))
+		return find_attribute(self, name, out);
+	status = IDispatch_Invoke(to, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &none, out, NULL, NULL);
+	IDispatch_Release(to);
+	/* A method reads as nothing here and is called through the object itself. */
+	return SUCCEEDED(status);
+}
+
+static HRESULT store_held(object *self, const WCHAR *name, VARIANT *value)
+{
+	IDispatch *to;
+	DISPID id, put = DISPID_PROPERTYPUT;
+	DISPPARAMS params = {value, &put, 1, 1};
+	HRESULT status;
+	if (!held_id(of(self), name, &to, &id))
+		return store_attribute(self, name, value);
+	status = IDispatch_Invoke(to, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &params, NULL, NULL, NULL);
+	IDispatch_Release(to);
+	return status;
+}
+
+/* ---- classes ---- */
+
+#define COMMON_FACES &face_IHTMLElement, &face_IHTMLElement2, &face_IHTMLElement3, &face_IHTMLElement4, &face_IHTMLElement5, &face_IHTMLElement6, \
+	&face_IHTMLDOMNode, &face_IHTMLDOMNode2, &face_IHTMLUniqueName
+
+#define EVENTS(name, dispatch) static const IID *const name##_events[] = {&dispatch, &DIID_HTMLElementEvents2, &DIID_HTMLElementEvents, NULL}
+
+/* A class of elements: its own interfaces and members before those all elements have. */
+#define ELEMENT(name, dispatch, faces, tables) \
+	EVENTS(name, dispatch); \
+	static const face *const name##_faces[] = {COMMON_FACES, faces, NULL}; \
+	static const member *const name##_tables[] = {element_members, node_members, tables, NULL}; \
+	static class_info name##_class = {name##_faces, name##_tables, destroy_node, find_attribute, store_attribute, name##_events, TRUE}
+
+#define SET(...) __VA_ARGS__
+
+/* Members of a class hide those of all elements, so the tables of a class come first where they share names. */
+#define OWN_ELEMENT(name, dispatch, faces, tables) FINDING_ELEMENT(name, dispatch, SET(faces), SET(tables), find_attribute)
+/* One whose parts are its members too. */
+#define FINDING_ELEMENT(name, dispatch, faces, tables, find) \
+	EVENTS(name, dispatch); \
+	static const face *const name##_faces[] = {COMMON_FACES, faces, NULL}; \
+	static const member *const name##_tables[] = {tables, node_members, element_members, NULL}; \
+	static class_info name##_class = {name##_faces, name##_tables, destroy_node, find, store_attribute, name##_events, TRUE}
