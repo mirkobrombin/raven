@@ -593,3 +593,93 @@ static HRESULT begin_data(file *self)
 	self->end = self->data + 12;
 	return write_at(self, self->data, list, sizeof list) ? AVIERR_OK : AVIERR_FILEWRITE;
 }
+
+static HRESULT finish(file *self)
+{
+	text headers = {0}, index = {0};
+	DWORD size;
+	HRESULT status;
+	if (!self->changed || !self->writable)
+		return AVIERR_OK;
+	if (self->wave && (!self->count || !self->streams[0]->format))
+		return AVIERR_OK;
+	if ((status = begin_data(self)) != AVIERR_OK)
+		return status;
+	if (self->end & 1)
+		write_at(self, self->end++, "", 1);
+	if (self->wave) {
+		const stream *const only = self->streams[0];
+		open_list(&headers, FOURCC_RIFF, FCC('W', 'A', 'V', 'E'));
+		chunk(&headers, FCC('f', 'm', 't', ' '), only->format, only->format_size);
+		size = only->samples * only->info.dwSampleSize;
+	} else {
+		put_headers(&headers, self);
+		put_index(&index, self);
+		/* What is left before the chunks is passed over. */
+		if (headers.size != self->data) {
+			const DWORD left[2] = {FCC('J', 'U', 'N', 'K'), (DWORD)(self->data - headers.size - CHUNK)};
+			if (headers.size + CHUNK > self->data)
+				status = AVIERR_BADSIZE;
+			else
+				append(&headers, left, sizeof left);
+		}
+		size = (DWORD)(self->end - self->data - CHUNK);
+	}
+	if (headers.failed || index.failed)
+		status = AVIERR_MEMORY;
+	if (status == AVIERR_OK) {
+		LARGE_INTEGER end;
+		*(DWORD *)(headers.bytes + 4) = (DWORD)(self->end + index.size - CHUNK);
+		end.QuadPart = (LONGLONG)(self->end + index.size);
+		if (!write_at(self, 0, headers.bytes, headers.size) || !write_at(self, self->data + 4, &size, sizeof size) ||
+			(index.size && !write_at(self, self->end, index.bytes, index.size)) || !SetFilePointerEx(self->handle, end, NULL, FILE_BEGIN) ||
+			!SetEndOfFile(self->handle))
+			status = AVIERR_FILEWRITE;
+		else
+			self->changed = FALSE;
+	}
+	drop(headers.bytes);
+	drop(index.bytes);
+	return status;
+}
+
+/* ---- The stream ---- */
+
+static HRESULT WINAPI stream_query(IAVIStream *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IAVIStream))
+		return E_NOINTERFACE;
+	IAVIStream_AddRef(face);
+	*out = face;
+	return S_OK;
+}
+
+/* The file lives as long as any of its streams is held. */
+static ULONG WINAPI stream_reference(IAVIStream *face)
+{
+	const LONG now = InterlockedIncrement(&STREAM_OF(face)->references);
+	if (now == 1)
+		IAVIFile_AddRef(&STREAM_OF(face)->owner->face);
+	return now;
+}
+
+static ULONG WINAPI stream_release(IAVIStream *face)
+{
+	const LONG left = InterlockedDecrement(&STREAM_OF(face)->references);
+	if (!left)
+		IAVIFile_Release(&STREAM_OF(face)->owner->face);
+	return left;
+}
+
+static HRESULT WINAPI stream_create(IAVIStream *face, LPARAM one, LPARAM other) { return AVIERR_UNSUPPORTED; }
+
+static HRESULT WINAPI stream_info(IAVIStream *face, AVISTREAMINFOW *info, LONG size)
+{
+	if (!info || size < 0)
+		return AVIERR_BADPARAM;
+	CopyMemory(info, &STREAM_OF(face)->info, at_most(size, sizeof *info));
+	return size < (LONG)sizeof *info ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
+}
