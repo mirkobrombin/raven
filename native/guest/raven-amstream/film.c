@@ -212,3 +212,99 @@ static HRESULT WINAPI face_add(IAMMultiMediaStream *self, IUnknown *source, cons
 	release_channel(added);
 	return status;
 }
+
+/* Renders what comes out of the source, and starts it if the flags say so. */
+static HRESULT show(film *self, IBaseFilter *source, DWORD flags)
+{
+	const DWORD how = (flags & AMMSF_RENDERTYPEMASK) == AMMSF_RENDERALLSTREAMS ? 0 : AM_RENDEREX_RENDERTOEXISTINGRENDERERS;
+	IFilterGraph2 *graph;
+	IEnumPins *pins;
+	IPin *pin;
+	HRESULT status = IGraphBuilder_QueryInterface(self->graph, &IID_IFilterGraph2, (void **)&graph);
+	if (FAILED(status))
+		return status;
+	if (!(flags & AMMSF_NORENDER) && SUCCEEDED(status = IBaseFilter_EnumPins(source, &pins))) {
+		status = VFW_E_CANNOT_RENDER;
+		while (IEnumPins_Next(pins, 1, &pin, NULL) == S_OK) {
+			PIN_DIRECTION direction;
+			if (SUCCEEDED(IPin_QueryDirection(pin, &direction)) && direction == PINDIR_OUTPUT) {
+				const HRESULT one = IFilterGraph2_RenderEx(graph, pin, how, NULL);
+				status = FAILED(status) ? one : status;
+			}
+			IPin_Release(pin);
+		}
+		IEnumPins_Release(pins);
+	}
+	IFilterGraph2_Release(graph);
+	if (FAILED(status))
+		return status;
+	IMediaStreamFilter_SupportSeeking(&self->hub->face, TRUE);
+	if (flags & AMMSF_NOCLOCK) {
+		IMediaFilter *whole;
+		if (SUCCEEDED(IGraphBuilder_QueryInterface(self->graph, &IID_IMediaFilter, (void **)&whole))) {
+			IMediaFilter_SetSyncSource(whole, NULL);
+			IMediaFilter_Release(whole);
+		}
+	}
+	return flags & AMMSF_RUN ? face_set_state(&self->face, STREAMSTATE_RUN) : S_OK;
+}
+
+static HRESULT WINAPI face_open(IAMMultiMediaStream *self, LPCWSTR path, DWORD flags)
+{
+	film *const mine = of_face(self);
+	IBaseFilter *source;
+	HRESULT status;
+	if (!path)
+		return E_POINTER;
+	if (!mine->graph && FAILED(status = start(mine, mine->type, NULL)))
+		return status;
+	if (FAILED(status = IGraphBuilder_AddSourceFilter(mine->graph, path, L"Source", &source)))
+		return status;
+	if (FAILED(status = show(mine, source, flags)))
+		IGraphBuilder_RemoveFilter(mine->graph, source);
+	IBaseFilter_Release(source);
+	return status;
+}
+static HRESULT WINAPI face_open_moniker(IAMMultiMediaStream *self, IBindCtx *context, IMoniker *moniker, DWORD flags)
+{
+	film *const mine = of_face(self);
+	IFilterGraph2 *graph;
+	IBaseFilter *source;
+	HRESULT status;
+	if (!moniker)
+		return E_POINTER;
+	if (!mine->graph && FAILED(status = start(mine, mine->type, NULL)))
+		return status;
+	if (FAILED(status = IGraphBuilder_QueryInterface(mine->graph, &IID_IFilterGraph2, (void **)&graph)))
+		return status;
+	status = IFilterGraph2_AddSourceFilterForMoniker(graph, moniker, context, L"Source", &source);
+	IFilterGraph2_Release(graph);
+	if (FAILED(status))
+		return status;
+	if (FAILED(status = show(mine, source, flags)))
+		IGraphBuilder_RemoveFilter(mine->graph, source);
+	IBaseFilter_Release(source);
+	return status;
+}
+static HRESULT WINAPI face_render(IAMMultiMediaStream *self, DWORD flags) { return (void)self, flags & ~(DWORD)AMMSF_NOCLOCK ? E_INVALIDARG : S_OK; }
+static IAMMultiMediaStreamVtbl face_table = {face_query, face_reference, face_release, face_about, face_stream, face_streams, face_state, face_set_state,
+	face_time, face_duration, face_seek, face_end_event, face_initialize, face_graph, face_filter, face_add, face_open, face_open_moniker, face_render};
+
+HRESULT make_film(REFIID iid, void **out)
+{
+	film *const made = LocalAlloc(LPTR, sizeof *made);
+	IMediaStreamFilter *filter;
+	HRESULT status;
+	if (!made)
+		return E_OUTOFMEMORY;
+	if (FAILED(status = make_hub(&IID_IMediaStreamFilter, (void **)&filter))) {
+		LocalFree(made);
+		return status;
+	}
+	made->face.lpVtbl = &face_table;
+	made->references = 1;
+	made->hub = hub_of_face(filter);
+	status = face_query(&made->face, iid, out);
+	face_release(&made->face);
+	return status;
+}
