@@ -635,3 +635,88 @@ static node *focus_around(node *one)
 		one = one->parent;
 	return one;
 }
+
+BOOL hear_pointer(document *page, UINT message, int x, int y, WPARAM keys)
+{
+	node *over = element_at(page, x, y), *pressed;
+	BOOL stopped = FALSE;
+	/* What a frame shows is another page's, with a window of its own. */
+	object_add(&page->base.base);
+	if (over)
+		object_add(&over->base);
+	switch (message) {
+	case WM_MOUSEMOVE:
+		move_over(page, over, x, y);
+		if (over)
+			stopped = !send_pointer(over, L"mousemove", x, y, keys & MK_LBUTTON ? 1 : keys & MK_RBUTTON ? 2 : keys & MK_MBUTTON ? 4 : 0);
+		break;
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONDBLCLK:
+	case WM_RBUTTONDOWN:
+	case WM_MBUTTONDOWN:
+		if (!over)
+			break;
+		stopped = !send_pointer(over, L"mousedown", x, y, message == WM_RBUTTONDOWN ? 2 : message == WM_MBUTTONDOWN ? 4 : 1);
+		if (page->pressed)
+			object_drop(&page->pressed->base);
+		page->pressed = NULL;
+		if (message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN || !over->parent)
+			break;
+		object_add(&over->base);
+		page->pressed = over;
+		if (message == WM_LBUTTONDBLCLK)
+			send_pointer(over, L"dblclick", x, y, 1);
+		if (!stopped) {
+			node *const focus = focus_around(over);
+			const BOOL already = focus && focus->control;
+			set_focus(page, focus);
+			if (focus && !already) {
+				place_caret(focus, x, y);
+				if (focus->control && is_tag(focus, L"select"))
+					SendMessageW(focus->control, CB_SHOWDROPDOWN, TRUE, 0);
+			}
+		}
+		refresh_view(page);
+		break;
+	case WM_LBUTTONUP:
+		pressed = page->pressed;
+		page->pressed = NULL;
+		if (over) {
+			send_pointer(over, L"mouseup", x, y, 1);
+			/* A click is on what both ends of it have in common. */
+			node *both = over;
+			while (both && !holds(both, pressed))
+				both = both->parent;
+			if (pressed && both && both->type == NODE_ELEMENT) {
+				happening what = {L"click", x, y};
+				set_keys(&what);
+				click_element(both, &what);
+			}
+		}
+		if (pressed)
+			object_drop(&pressed->base);
+		refresh_view(page);
+		break;
+	case WM_RBUTTONUP:
+		if (over) {
+			send_pointer(over, L"mouseup", x, y, 2);
+			if ((stopped = !send_pointer(over, L"contextmenu", x, y, 0)))
+				break;
+		}
+		if (page->host_ui) {
+			POINT at = {x, y};
+			ClientToScreen(page->window, &at);
+			IDocHostUIHandler_ShowContextMenu(page->host_ui, over && is_tag(over, L"img") ? CONTEXT_MENU_IMAGE : over && link_of(over, x, y) ? CONTEXT_MENU_ANCHOR :
+				CONTEXT_MENU_DEFAULT, &at, NULL, over ? object_dispatch(&over->base) : NULL);
+		}
+		break;
+	case WM_MBUTTONUP:
+		if (over)
+			send_pointer(over, L"mouseup", x, y, 4);
+		break;
+	}
+	if (over)
+		object_drop(&over->base);
+	object_drop(&page->base.base);
+	return stopped;
+}
