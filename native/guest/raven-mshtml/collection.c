@@ -467,3 +467,99 @@ static int name_length(const WCHAR *text)
 }
 
 static BOOL same_part(const WCHAR *own, const WCHAR *part, int length) { return own && lstrlenW(own) == length && !StrCmpNW(own, part, length); }
+
+/* [name], [name=value] and its kin: the text of the brackets without them. */
+static BOOL has_attribute(const node *one, const WCHAR *text, int length)
+{
+	WCHAR *const own = copy_part(text, length), *value, *name;
+	const WCHAR *is;
+	BOOL found = FALSE;
+	WCHAR kind = 0;
+	if (!own)
+		return FALSE;
+	name = own + StrSpnW(own, L" ");
+	if ((value = StrChrW(name, '='))) {
+		if (value > name && StrChrW(L"~|^$*", value[-1])) {
+			kind = value[-1];
+			value[-1] = 0;
+		}
+		*value++ = 0;
+		value += StrSpnW(value, L" ");
+		StrTrimW(value, L" ");
+		if (*value == '"' || *value == '\'')
+			StrTrimW(value, *value == '"' ? L"\"" : L"'");
+	}
+	StrTrimW(name, L" ");
+	is = attribute_of(one, name);
+	if (is && !value)
+		found = TRUE;
+	else if (is) {
+		const int whole = lstrlenW(is), part = lstrlenW(value);
+		switch (kind) {
+		case '~': found = has_word(is, value, part); break;
+		case '|': found = !StrCmpNW(is, value, part) && (!is[part] || is[part] == '-'); break;
+		case '^': found = part && !StrCmpNW(is, value, part); break;
+		case '$': found = part && part <= whole && !lstrcmpW(is + whole - part, value); break;
+		case '*': found = part && StrStrW(is, value); break;
+		default: found = !lstrcmpW(is, value); break;
+		}
+	}
+	release_memory(own);
+	return found;
+}
+
+static const node *before_element(const node *one)
+{
+	for (one = one->previous; one && one->type != NODE_ELEMENT; one = one->previous)
+		;
+	return one;
+}
+
+static BOOL has_state(const node *one, const WCHAR *name, int length)
+{
+	const node *next;
+	if (length == 11 && !StrCmpNIW(name, L"first-child", 11))
+		return !before_element(one);
+	if (length == 10 && !StrCmpNIW(name, L"last-child", 10)) {
+		for (next = one->next; next && next->type != NODE_ELEMENT; next = next->next)
+			;
+		return !next;
+	}
+	if (length == 7 && !StrCmpNIW(name, L"checked", 7))
+		return field_checked((node *)one);
+	if (length == 8 && !StrCmpNIW(name, L"disabled", 8))
+		return is_disabled(one);
+	if (length == 5 && !StrCmpNIW(name, L"empty", 5))
+		return !one->first;
+	return FALSE;
+}
+
+/* Whether an element fits simple selectors that stand together, such as a.new[href]. */
+static BOOL fits(const node *one, const WCHAR *text, const WCHAR *end)
+{
+	while (text < end) {
+		const WCHAR kind = *text;
+		int length;
+		if (kind == '*') {
+			++text;
+			continue;
+		}
+		if (kind == '[') {
+			const WCHAR *const close = StrChrW(text, ']');
+			if (!close || close > end || !has_attribute(one, text + 1, (int)(close - text - 1)))
+				return FALSE;
+			text = close + 1;
+			continue;
+		}
+		if (kind == '#' || kind == '.' || kind == ':')
+			++text;
+		length = name_length(text);
+		if (!length)
+			return FALSE;
+		if (kind == '#' ? !same_part(attribute_of(one, L"id"), text, length) : kind == '.' ? !has_word(attribute_of(one, L"class"), text, length)
+			: kind == ':' ? !has_state(one, text, length) : lstrlenW(one->text) != length || StrCmpNIW(one->text, text, length))
+			return FALSE;
+		text += length;
+	}
+	return TRUE;
+}
