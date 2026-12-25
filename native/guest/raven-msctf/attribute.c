@@ -88,3 +88,37 @@ static HRESULT WINAPI attributes_list(ITfDisplayAttributeMgr *iface, IEnumTfDisp
 	FREE(all);
 	return result;
 }
+
+static HRESULT WINAPI attributes_get(ITfDisplayAttributeMgr *iface, REFGUID name, ITfDisplayAttributeInfo **out, CLSID *owner)
+{
+	IEnumGUID *classes;
+	CLSID class;
+	if (!name || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (owner)
+		*owner = (CLSID){0};
+	if (SUCCEEDED(bridge_attribute(name, out)))
+		return S_OK;
+	if (FAILED(list_providers(&classes)))
+		return E_INVALIDARG;
+	while (!*out && CALL(classes, Next, 1, &class, NULL) == S_OK) {
+		provider *from;
+		if (FAILED(open_provider(&class, &from)))
+			continue;
+		if (FAILED(CALL(from, GetDisplayAttributeInfo, name, out)))
+			*out = NULL;
+		else if (owner)
+			*owner = class;
+		CALL(from, Release);
+	}
+	CALL(classes, Release);
+	return *out ? S_OK : E_INVALIDARG;
+}
+
+HRESULT create_attributes(IUnknown *outer, REFIID riid, void **out)
+{
+	static ITfDisplayAttributeMgrVtbl methods = {attributes_query, attributes_add, attributes_release, attributes_update, attributes_list, attributes_get};
+	static ITfDisplayAttributeMgr own = {&methods};
+	return outer ? CLASS_E_NOAGGREGATION : attributes_query(&own, riid, out);
+}
