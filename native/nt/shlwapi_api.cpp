@@ -391,8 +391,14 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 			if ((flags & 0x02000000U) && (url[at] == u'?' || url[at] == u'#'))
 				rest = true;
 			if (!rest && url[at] == u'%' && at + 2 < url.size() + 0 && digit(url[at + 1]) >= 0 && digit(url[at + 2]) >= 0) {
-				result.push_back(char16_t(digit(url[at + 1]) * 16 + digit(url[at + 2])));
-				at += 2;
+				// With URL_UNESCAPE_AS_UTF8 a run of escapes holds the bytes of UTF-8.
+				std::string bytes;
+				do {
+					bytes.push_back(char(digit(url[at + 1]) * 16 + digit(url[at + 2])));
+					at += 3;
+				} while ((flags & 0x00040000U) && at + 2 < url.size() && url[at] == u'%' && digit(url[at + 1]) >= 0 && digit(url[at + 2]) >= 0);
+				--at;
+				result += (flags & 0x00040000U) ? from_utf8(bytes) : widen_ascii(bytes);
 			} else {
 				result.push_back(url[at]);
 			}
@@ -651,6 +657,9 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 				path = host_end == std::u16string::npos ? base.size() : host_end;
 				if (base.compare(0, 8, u"file:///") == 0)
 					path = base.find_first_of(u"/\\", 8) == std::u16string::npos ? base.size() : base.find_first_of(u"/\\", 8);
+			} else if (const size_t inside = base.find(u"::"); base.starts_with(u"mk:") && inside != std::u16string::npos) {
+				// The root of a page in a help file comes after the file's own path.
+				path = inside + 2;
 			}
 			if (relative.empty())
 				joined = base;
@@ -776,26 +785,42 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 			call.ret(0x80070057U);
 			return;
 		}
-		std::u16string rest = unescape(url.substr(5), 0);
+		// Only slashes written as such part the names: an escaped one stays a slash of its name.
+		std::u16string rest = url.substr(5);
 		for (auto &character : rest)
 			if (character == u'/')
 				character = u'\\';
-		size_t slashes = 0;
-		while (slashes < rest.size() && rest[slashes] == u'\\')
-			++slashes;
-		const auto body = rest.substr(slashes);
-		const bool drive = body.size() >= 2 && (body[1] == u':' || body[1] == u'|');
+		const auto drive_at = [&rest](size_t at) {
+			return at + 1 < rest.size() && ((rest[at] | 32) >= u'a' && (rest[at] | 32) <= u'z') && (rest[at + 1] == u':' || rest[at + 1] == u'|');
+		};
+		const size_t slashes = std::min(rest.find_first_not_of(u'\\'), rest.size());
 		std::u16string path;
-		if (drive) {
-			path = body;
+		// Two and four slashes stand before what was a path from the start, which nothing escaped.
+		bool escaped = true;
+		if (slashes <= 4 && drive_at(slashes)) {
+			path = rest.substr(slashes);
 			path[1] = u':';
-		} else if (slashes == 2 && body.compare(0, 10, u"localhost\\") == 0) {
-			path = body.substr(10);
-		} else if (slashes >= 2) {
-			path = u"\\\\" + body;
+			escaped = slashes != 2 && slashes != 4;
+		} else if (slashes == 2) {
+			const size_t end = std::min(rest.find(u'\\', 2), rest.size());
+			std::u16string host = rest.substr(2, end - 2);
+			for (auto &character : host)
+				if (character >= u'A' && character <= u'Z')
+					character = char16_t(character + 32);
+			const bool drive = drive_at(end + 1);
+			path = rest.substr(end + (end < rest.size() && drive));
+			if (host != u"localhost" || end == rest.size())
+				path = rest.substr(0, end) + path;
+			else if (drive)
+				path[1] = u':';
+		} else if (slashes >= 4) {
+			path = rest.substr(slashes - 2);
+			escaped = slashes != 4;
 		} else {
-			path = rest;
+			path = rest.substr(slashes ? slashes - 1 : 0);
 		}
+		if (escaped)
+			path = unescape(path, 0);
 		put_url(call, wide, call[1], call[2], path);
 	};
 	// The file URL of a path: "C:\\dir\\a b" is "file:///C:/dir/a%20b" and "\\\\server\\share" is "file://server/share", with spaces,
@@ -1589,7 +1614,6 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 			value += amount * 240 / 1000;
 		call.ret(hls_to_rgb(hue, std::clamp(value, 0, 240), saturation));
 	});
-	registry.add("AssocQueryStringW", 6, [](ApiCall &call) { call.ret(0x80070483U); });
 
 	// The ANSI forms of the path and string functions run their wide forms: each string the program gives is widened from its code page
 	// into guest memory, the wide form runs on those copies, and what it wrote is narrowed back into the program's buffers. A pointer it

@@ -243,9 +243,9 @@ void register_strings(ApiRegistry &registry, KernelContext &context)
 				call.store_pointer(data, 0);
 			}
 		} else if (kind == offset && item) {
-			text = from_ansi(call.narrow(item + call.load<uint32_t>(data)), 1252);
+			text = from_ansi(call.narrow(item + call.load<uint32_t>(data)), system_ansi_page());
 		} else if (kind == characters) {
-			text = from_ansi(call.narrow(data, path_room), 1252);
+			text = from_ansi(call.narrow(data, path_room), system_ansi_page());
 		}
 		return text;
 	};
@@ -265,7 +265,7 @@ void register_strings(ApiRegistry &registry, KernelContext &context)
 			if (wide)
 				call.put_wide(call[2], text, call.u32(3));
 			else
-				call.put_narrow(call[2], to_ansi(text, 1252), call.u32(3));
+				call.put_narrow(call[2], to_ansi(text, system_ansi_page()), call.u32(3));
 			call.ret(text.size() < call.u32(3) ? 0 : insufficient_buffer);
 		});
 }
@@ -277,13 +277,6 @@ void register_shlwapi_path_api(ApiRegistry &registry, KernelContext &context)
 	register_forms(registry);
 	register_system_folders(registry);
 	register_strings(registry, context);
-	// No program is registered for a kind of file but through the shell's own lists.
-	registry.add("AssocQueryKeyW", 5, [](ApiCall &call) {
-		constexpr uint32_t no_association = 0x80070483;
-		if (call[4])
-			call.store_pointer(call[4], 0);
-		call.ret(no_association);
-	});
 }
 
 }
