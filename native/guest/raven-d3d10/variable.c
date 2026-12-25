@@ -91,3 +91,101 @@ variable *no_variable(enum variable_kind kind)
 	self->iface.lpVtbl = (void *)methods_of[kind];
 	return self;
 }
+
+void variable_init(variable *self, effect *of, enum variable_kind kind, type *type)
+{
+	self->iface.lpVtbl = (void *)methods_of[kind];
+	self->kind = kind;
+	self->effect = of;
+	self->type = type;
+}
+
+static enum variable_kind kind_of(const type *type)
+{
+	switch (type->form) {
+	case D3D10_SVC_SCALAR: return KIND_SCALAR;
+	case D3D10_SVC_VECTOR: return KIND_VECTOR;
+	case D3D10_SVC_MATRIX_ROWS: case D3D10_SVC_MATRIX_COLUMNS: return KIND_MATRIX;
+	case D3D10_SVC_STRUCT: return KIND_NONE;
+	default: break;
+	}
+	switch (type->kind) {
+	case D3D10_SVT_STRING: return KIND_STRING;
+	case D3D10_SVT_BLEND: return KIND_BLEND;
+	case D3D10_SVT_DEPTHSTENCIL: return KIND_DEPTH;
+	case D3D10_SVT_RASTERIZER: return KIND_RASTER;
+	case D3D10_SVT_SAMPLER: return KIND_SAMPLER;
+	case D3D10_SVT_PIXELSHADER: case D3D10_SVT_VERTEXSHADER: case D3D10_SVT_GEOMETRYSHADER: return KIND_SHADER;
+	case D3D10_SVT_RENDERTARGETVIEW: return KIND_TARGET;
+	case D3D10_SVT_DEPTHSTENCILVIEW: return KIND_DEPTH_TARGET;
+	case D3D10_SVT_CBUFFER: case D3D10_SVT_TBUFFER: return KIND_BUFFER;
+	default: return KIND_RESOURCE;
+	}
+}
+
+/* The variable, its members and its elements, all over the same bytes or things. The caller has set everything but these. */
+HRESULT variable_build(variable *self, effect *of, type *type, BYTE *bytes)
+{
+	variable_init(self, of, kind_of(type), type);
+	self->bytes = bytes;
+	if (type->member_count) {
+		self->members = keep(of, type->member_count * sizeof *self->members);
+		if (!self->members)
+			return E_OUTOFMEMORY;
+		for (UINT index = 0; index < type->member_count; ++index) {
+			variable *const part = &self->members[index];
+			const member *const from = &type->members[index];
+			part->name = from->name;
+			part->semantic = from->semantic;
+			part->buffer = self->buffer;
+			part->offset = self->offset + from->offset;
+			const HRESULT result = variable_build(part, of, from->type, bytes ? bytes + from->offset : NULL);
+			if (FAILED(result))
+				return result;
+		}
+	}
+	if (type->elements) {
+		self->elements = keep(of, type->elements * sizeof *self->elements);
+		if (!self->elements)
+			return E_OUTOFMEMORY;
+		for (UINT index = 0; index < type->elements; ++index) {
+			variable *const part = &self->elements[index];
+			part->name = self->name;
+			part->semantic = self->semantic;
+			part->buffer = self->buffer;
+			part->annotations = self->annotations;
+			part->annotation_count = self->annotation_count;
+			part->offset = self->offset + index * type->stride;
+			const HRESULT result = variable_build(part, of, type->element, bytes ? bytes + index * type->stride : NULL);
+			if (FAILED(result))
+				return result;
+		}
+	}
+	return S_OK;
+}
+
+BOOL WINAPI variable_valid(variable *self)
+{
+	return self->effect != NULL;
+}
+
+type *WINAPI variable_type(variable *self)
+{
+	return self->type;
+}
+
+HRESULT WINAPI variable_desc(variable *self, D3D10_EFFECT_VARIABLE_DESC *out)
+{
+	if (!self->effect)
+		return E_FAIL;
+	if (!out)
+		return E_INVALIDARG;
+	const BOOL named = !self->effect->optimized;
+	out->Name = named ? self->name : NULL;
+	out->Semantic = named ? self->semantic : NULL;
+	out->Flags = self->flags;
+	out->Annotations = self->annotation_count;
+	out->BufferOffset = self->offset;
+	out->ExplicitBindPoint = self->flags & D3D10_EFFECT_VARIABLE_EXPLICIT_BIND_POINT ? self->bind : 0;
+	return S_OK;
+}
