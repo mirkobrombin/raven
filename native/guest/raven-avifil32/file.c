@@ -1205,3 +1205,82 @@ static HRESULT open_named(file *self, const WCHAR *path, UINT mode, DWORD attrib
 		self->writable = FALSE;
 	return status;
 }
+
+#define FROM_SAVED(face) CONTAINING_RECORD(face, file, saved)
+static HRESULT WINAPI saved_query(IPersistFile *face, REFIID iid, void **out) { return file_query(&FROM_SAVED(face)->face, iid, out); }
+static ULONG WINAPI saved_reference(IPersistFile *face) { return file_reference(&FROM_SAVED(face)->face); }
+static ULONG WINAPI saved_release(IPersistFile *face) { return file_release(&FROM_SAVED(face)->face); }
+static HRESULT WINAPI saved_class(IPersistFile *face, CLSID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = CLSID_AVIFile;
+	if (FROM_SAVED(face)->wave)
+		out->Data1 = 0x00020003;
+	return S_OK;
+}
+static HRESULT WINAPI saved_dirty(IPersistFile *face) { return FROM_SAVED(face)->changed ? S_OK : S_FALSE; }
+static HRESULT WINAPI saved_load(IPersistFile *face, const WCHAR *path, DWORD mode)
+{
+	file *const self = FROM_SAVED(face);
+	return !path ? AVIERR_BADPARAM : self->handle != INVALID_HANDLE_VALUE ? AVIERR_ERROR : open_named(self, path, mode, FILE_ATTRIBUTE_NORMAL);
+}
+static HRESULT WINAPI saved_save(IPersistFile *face, const WCHAR *path, BOOL remember) { return finish(FROM_SAVED(face)); }
+static HRESULT WINAPI saved_done(IPersistFile *face, const WCHAR *path) { return S_OK; }
+static HRESULT WINAPI saved_name(IPersistFile *face, WCHAR **out)
+{
+	file *const self = FROM_SAVED(face);
+	if (!out)
+		return E_POINTER;
+	if (!(*out = CoTaskMemAlloc((lstrlenW(self->path) + 1) * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	lstrcpyW(*out, self->path);
+	return S_OK;
+}
+static IPersistFileVtbl saved_table = {saved_query, saved_reference, saved_release, saved_class, saved_dirty, saved_load, saved_save, saved_done, saved_name};
+
+static file *new_file(void)
+{
+	file *const self = grab(sizeof *self);
+	if (!self)
+		return NULL;
+	self->face.lpVtbl = &file_table;
+	self->saved.lpVtbl = &saved_table;
+	self->references = 1;
+	self->handle = INVALID_HANDLE_VALUE;
+	InitializeCriticalSection(&self->guard);
+	return self;
+}
+
+static HRESULT made_file(const WCHAR *path, UINT mode, DWORD attributes, BOOL wave, IAVIFile **out)
+{
+	file *const self = new_file();
+	HRESULT status;
+	*out = NULL;
+	if (!self)
+		return AVIERR_MEMORY;
+	self->wave = wave;
+	status = open_named(self, path, mode, attributes);
+	if (status == AVIERR_OK)
+		*out = &self->face;
+	else
+		IAVIFile_Release(&self->face);
+	return status;
+}
+
+HRESULT open_file(const WCHAR *path, UINT mode, BOOL wave, IAVIFile **out) { return made_file(path, mode, FILE_ATTRIBUTE_NORMAL, wave, out); }
+
+#define PASSING (FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE)
+
+static BOOL passing_path(WCHAR *path)
+{
+	WCHAR folder[MAX_PATH];
+	return GetTempPathW(MAX_PATH - 16, folder) && GetTempFileNameW(folder, L"avi", 0, path);
+}
+
+HRESULT temporary_file(IAVIFile **out)
+{
+	WCHAR path[MAX_PATH];
+	*out = NULL;
+	return passing_path(path) ? made_file(path, OF_CREATE | OF_READWRITE, PASSING, FALSE, out) : AVIERR_FILEOPEN;
+}
