@@ -1560,6 +1560,7 @@
         "native/guest/raven-msvcirt/text.cpp",
         "native/guest/raven-msvcp60/base.cpp",
         "native/guest/raven-msvcp60/base.h",
+        "native/guest/raven-msvcp60/complex.cpp",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
