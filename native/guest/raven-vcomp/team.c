@@ -288,3 +288,82 @@ static ULONG number_in(const WCHAR *text)
 		value = value * 10 + (*text - '0');
 	return value;
 }
+
+static void read_environment(void)
+{
+	static const struct {
+		WCHAR name[8];
+		enum schedule kind;
+	} kinds[] = {{L"static", SCHEDULE_STATIC}, {L"dynamic", SCHEDULE_DYNAMIC}, {L"guided", SCHEDULE_GUIDED}};
+	WCHAR text[64];
+	if (GetEnvironmentVariableW(L"OMP_NUM_THREADS", text, 64) - 1 < 63)
+		omp_set_num_threads((int)number_in(text));
+	if (GetEnvironmentVariableW(L"OMP_DYNAMIC", text, 64) - 1 < 63)
+		dynamic = !lstrcmpiW(text, L"true");
+	if (GetEnvironmentVariableW(L"OMP_NESTED", text, 64) - 1 < 63)
+		nested = !lstrcmpiW(text, L"true");
+	if (GetEnvironmentVariableW(L"OMP_SCHEDULE", text, 64) - 1 >= 63)
+		return;
+	WCHAR *end = text;
+	while (*end && *end != ',' && *end != ' ')
+		++end;
+	WCHAR *chunk = end;
+	while (*chunk == ' ' || *chunk == ',')
+		*chunk++ = 0;
+	set_chunk = number_in(chunk);
+	for (UINT index = 0; index < sizeof kinds / sizeof *kinds; ++index)
+		if (!lstrcmpiW(text, kinds[index].name))
+			set_schedule = kinds[index].kind == SCHEDULE_STATIC && !set_chunk ? SCHEDULE_SPLIT : kinds[index].kind;
+}
+
+static void forget_thread(void)
+{
+	thread *const self = TlsGetValue(tls);
+	if (!self)
+		return;
+	for (int index = 0; index < self->worker_count; ++index) {
+		self->workers[index]->quit = TRUE;
+		raise_value(&self->workers[index]->turn);
+	}
+	FREE(self->workers);
+	FREE(self->at);
+	FREE(self);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	SYSTEM_INFO system;
+	if (reason == DLL_PROCESS_ATTACH) {
+		if ((tls = TlsAlloc()) == TLS_OUT_OF_INDEXES)
+			return FALSE;
+		GetSystemInfo(&system);
+		processors = most = (LONG)system.dwNumberOfProcessors;
+		read_environment();
+	} else if (reason == DLL_THREAD_DETACH) {
+		forget_thread();
+	} else if (reason == DLL_PROCESS_DETACH && !reserved) {
+		forget_thread();
+		TlsFree(tls);
+	}
+	return TRUE;
+}
+
+/* ---- calling a function with a count of arguments known only now ---- */
+
+#ifdef __x86_64__
+/* A number with a fraction may be one of the first four, which the registers for those carry. */
+__asm__(".text\n.globl raven_call\n.def raven_call; .scl 2; .type 32; .endef\n.seh_proc raven_call\nraven_call:\n"
+	"	pushq %rbp\n	.seh_pushreg %rbp\n	pushq %rsi\n	.seh_pushreg %rsi\n	pushq %rdi\n	.seh_pushreg %rdi\n"
+	"	movq %rsp, %rbp\n	.seh_setframe %rbp, 0\n	.seh_endprologue\n"
+	"	movq %rcx, %r11\n	movq %r8, %rsi\n	movl %edx, %ecx\n"
+	"	leaq 47(,%rcx,8), %rax\n	andq $-16, %rax\n	subq %rax, %rsp\n"
+	"	movq %rsp, %rdi\n	rep movsq\n"
+	"	movq (%rsp), %rcx\n	movq 8(%rsp), %rdx\n	movq 16(%rsp), %r8\n	movq 24(%rsp), %r9\n"
+	"	movq %rcx, %xmm0\n	movq %rdx, %xmm1\n	movq %r8, %xmm2\n	movq %r9, %xmm3\n"
+	"	call *%r11\n	movq %rbp, %rsp\n	popq %rdi\n	popq %rsi\n	popq %rbp\n	ret\n.seh_endproc\n");
+#else
+__asm__(".text\n.globl _raven_call\n.def _raven_call; .scl 2; .type 32; .endef\n_raven_call:\n"
+	"	pushl %ebp\n	movl %esp, %ebp\n	pushl %esi\n	pushl %edi\n"
+	"	movl 12(%ebp), %ecx\n	movl 16(%ebp), %esi\n	leal 0(,%ecx,4), %eax\n	subl %eax, %esp\n	andl $-16, %esp\n"
+	"	movl %esp, %edi\n	rep movsl\n	call *8(%ebp)\n	leal -8(%ebp), %esp\n	popl %edi\n	popl %esi\n	popl %ebp\n	ret\n");
+#endif
