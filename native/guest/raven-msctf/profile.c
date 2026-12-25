@@ -706,3 +706,13 @@ void start_default_service(void)
 	now->class = class;
 	now->profile = profile;
 }
+
+void stop_active_service(void)
+{
+	active_profile *const now = active();
+	if (!now)
+		return;
+	stop_service(now);
+	TlsSetValue(slot, NULL);
+	FREE(now);
+}
