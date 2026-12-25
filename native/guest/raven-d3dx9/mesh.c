@@ -536,3 +536,87 @@ typedef struct {
 	DWORD *faces, *vertices, *indices;
 	DWORD vertex_count;
 } new_order;
+
+static void free_order(new_order *own)
+{
+	FREE(own->faces);
+	FREE(own->vertices);
+	FREE(own->indices);
+}
+
+static HRESULT plan_order(const mesh *self, DWORD flags, const DWORD *indices, new_order *out)
+{
+	const BOOL grouped = (flags & (D3DXMESHOPT_ATTRSORT | D3DXMESHOPT_VERTEXCACHE | D3DXMESHOPT_STRIPREORDER)) != 0;
+	const BOOL cached = (flags & (D3DXMESHOPT_VERTEXCACHE | D3DXMESHOPT_STRIPREORDER)) != 0;
+	const DWORD corners = self->faces * 3;
+	out->faces = ALLOC(self->faces * sizeof *out->faces);
+	out->indices = ALLOC(corners * sizeof *out->indices);
+	out->vertices = ALLOC(MAX(self->vertices, corners) * sizeof *out->vertices);
+	DWORD *const place = ALLOC(self->vertices * sizeof *place), *const spare = ALLOC(self->faces * sizeof *spare);
+	HRESULT result = out->faces && out->indices && out->vertices && place && spare ? D3D_OK : E_OUTOFMEMORY;
+	for (DWORD face = 0; SUCCEEDED(result) && face < self->faces; ++face)
+		out->faces[face] = face;
+	if (SUCCEEDED(result) && grouped)
+		/* Merging keeps the order of the faces of a subset. */
+		for (DWORD width = 1; width < self->faces; width *= 2) {
+			for (DWORD start = 0; start < self->faces; start += 2 * width) {
+				DWORD a = start, b = MIN(start + width, self->faces);
+				const DWORD middle = b, end = MIN(start + 2 * width, self->faces);
+				for (DWORD at = start; at < end; ++at)
+					spare[at] = a < middle && (b >= end || self->attributes[out->faces[a]] <= self->attributes[out->faces[b]]) ? out->faces[a++] : out->faces[b++];
+			}
+			memcpy(out->faces, spare, self->faces * sizeof *spare);
+		}
+	for (DWORD start = 0, end; SUCCEEDED(result) && cached && start < self->faces; start = end) {
+		for (end = start + 1; end < self->faces && self->attributes[out->faces[end]] == self->attributes[out->faces[start]];)
+			++end;
+		DWORD *const group = ALLOC((end - start) * 4 * sizeof *group);
+		if (!group) {
+			result = E_OUTOFMEMORY;
+			break;
+		}
+		for (DWORD face = start; face < end; ++face)
+			memcpy(&group[(face - start) * 3], &indices[out->faces[face] * 3], 3 * sizeof *indices);
+		result = order_faces(group, end - start, self->vertices, group + (end - start) * 3);
+		for (DWORD face = start; SUCCEEDED(result) && face < end; ++face)
+			spare[face] = out->faces[start + group[(end - start) * 3 + face - start]];
+		if (SUCCEEDED(result))
+			memcpy(&out->faces[start], &spare[start], (end - start) * sizeof *spare);
+		FREE(group);
+	}
+	if (SUCCEEDED(result) && flags & D3DXMESHOPT_IGNOREVERTS) {
+		out->vertex_count = self->vertices;
+		for (DWORD index = 0; index < self->vertices; ++index)
+			out->vertices[index] = index;
+		for (DWORD corner = 0; corner < corners; ++corner)
+			out->indices[corner] = indices[out->faces[corner / 3] * 3 + corner % 3];
+	} else if (SUCCEEDED(result) && !grouped) {
+		/* The vertices no face uses go; the others keep their order. */
+		memset(place, 0xff, self->vertices * sizeof *place);
+		for (DWORD corner = 0; corner < corners; ++corner)
+			place[indices[corner]] = 0;
+		for (DWORD index = 0; index < self->vertices; ++index)
+			if (!place[index]) {
+				out->vertices[out->vertex_count] = index;
+				place[index] = out->vertex_count++;
+			}
+		for (DWORD corner = 0; corner < corners; ++corner)
+			out->indices[corner] = place[indices[corner]];
+	} else if (SUCCEEDED(result)) {
+		/* The vertices follow the faces; one that more subsets use has a copy in each. */
+		memset(place, 0xff, self->vertices * sizeof *place);
+		for (DWORD corner = 0; corner < corners; ++corner) {
+			const DWORD face = corner / 3, old = indices[out->faces[face] * 3 + corner % 3];
+			if (!(corner % 3) && face && !(flags & D3DXMESHOPT_DONOTSPLIT) && self->attributes[out->faces[face]] != self->attributes[out->faces[face - 1]])
+				memset(place, 0xff, self->vertices * sizeof *place);
+			if (place[old] == NOWHERE) {
+				out->vertices[out->vertex_count] = old;
+				place[old] = out->vertex_count++;
+			}
+			out->indices[corner] = place[old];
+		}
+	}
+	FREE(place);
+	FREE(spare);
+	return result;
+}
