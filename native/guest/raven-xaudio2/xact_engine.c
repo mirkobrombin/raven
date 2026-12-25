@@ -256,3 +256,98 @@ static DWORD WINAPI keep_moving(void *context)
 }
 
 /* ---- beginning and ending ---- */
+
+static HRESULT open_audio(xact_engine *self, void *given, void *mastering, const WCHAR *device)
+{
+	IXAudio2MasteringVoice *made;
+	HRESULT status = S_OK;
+	if (given) {
+		if (!(self->audio = engine_given(given)))
+			return E_INVALIDARG;
+		IXAudio2_AddRef(&self->audio->IXAudio2_iface);
+	} else {
+		IXAudio2 *audio;
+		if (FAILED(status = XAudio2Create(&audio, 0, XAUDIO2_DEFAULT_PROCESSOR)))
+			return status;
+		self->audio = engine_from(audio);
+	}
+	if (given && mastering) {
+		self->mastering = voice_from(mastering);
+		return self->mastering->engine == self->audio && self->mastering->kind == MASTERING_VOICE ? S_OK : E_INVALIDARG;
+	}
+	status = IXAudio2_CreateMasteringVoice(&self->audio->IXAudio2_iface, &made, XAUDIO2_DEFAULT_CHANNELS, XAUDIO2_DEFAULT_SAMPLERATE, 0, device && *device ? device : NULL, NULL, AudioCategory_GameEffects);
+	if (SUCCEEDED(status)) {
+		self->mastering = voice_from(made);
+		self->own_mastering = TRUE;
+	}
+	return status;
+}
+
+static void clean(xact_engine *self)
+{
+	while (self->pending) {
+		pending_notice *const gone = self->pending;
+		self->pending = gone->next;
+		HeapFree(GetProcessHeap(), 0, gone);
+	}
+	self->last_pending = &self->pending;
+	while (self->wanted) {
+		wanted_notice *const gone = self->wanted;
+		self->wanted = gone->next;
+		HeapFree(GetProcessHeap(), 0, gone);
+	}
+	if (self->reverb)
+		IXAudio2SubmixVoice_DestroyVoice(self->reverb);
+	if (self->own_mastering)
+		source_voice_vtbl.DestroyVoice((IXAudio2SourceVoice *)&self->mastering->iface.voice);
+	if (self->audio)
+		IXAudio2_Release(&self->audio->IXAudio2_iface);
+	arena_free(&self->settings.memory);
+	CoTaskMemFree(self->managed);
+	memset(&self->settings, 0, sizeof self->settings);
+	memset(self->reverb_values, 0, sizeof self->reverb_values);
+	self->managed = NULL;
+	self->callback = NULL;
+	self->reverb = NULL;
+	self->mastering = NULL;
+	self->audio = NULL;
+	self->own_mastering = FALSE;
+	self->running = FALSE;
+}
+
+static HRESULT WINAPI engine_initialize(xact_engine_face *face, const xact_parameters *given)
+{
+	xact_engine *const self = engine_of(face);
+	if (!given)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	HRESULT status = self->running ? XACT_ALREADY_INITIALIZED : S_OK;
+	if (SUCCEEDED(status)) {
+		status = given->settings ? read_settings(&self->settings, given->settings, given->settings_size) : S_OK;
+		if (SUCCEEDED(status))
+			/* The last two members came with the third version. */
+			status = self->is_second ? open_audio(self, NULL, NULL, given->renderer) : open_audio(self, given->audio, given->mastering, given->renderer);
+		if (SUCCEEDED(status) && self->settings.preset_count)
+			status = make_reverb(self);
+		if (SUCCEEDED(status)) {
+			self->read_file = given->read_file ? given->read_file : (xact_read_file)ReadFile;
+			self->read_result = given->read_result ? given->read_result : GetOverlappedResult;
+			self->callback = given->callback;
+			self->quit = CreateEventW(NULL, TRUE, FALSE, NULL);
+			self->thread = self->quit ? CreateThread(NULL, 0, keep_moving, self, 0, NULL) : NULL;
+			if (!self->thread)
+				status = E_OUTOFMEMORY;
+		}
+		if (SUCCEEDED(status)) {
+			self->managed = given->settings_flags & XACT_MANAGE_DATA ? given->settings : NULL;
+			self->running = TRUE;
+		} else {
+			if (self->quit)
+				CloseHandle(self->quit);
+			self->quit = NULL;
+			clean(self);
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
