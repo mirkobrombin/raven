@@ -702,3 +702,68 @@ EXPORT HRESULT WINAPI AVIPutFileOnClipboard(PAVIFILE file)
 	CloseClipboard();
 	return AVIERR_OK;
 }
+
+EXPORT HRESULT WINAPI AVIGetFromClipboard(PAVIFILE *out)
+{
+	static const UINT whole[] = {CF_RIFF, CF_WAVE};
+	IAVIStream *stream;
+	HANDLE memory;
+	HRESULT status = AVIERR_OK;
+	if (!out)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (!OpenClipboard(NULL))
+		return AVIERR_ERROR;
+	for (UINT index = 0; index < ARRAYSIZE(whole) && !*out && status == AVIERR_OK; ++index)
+		if ((memory = GetClipboardData(whole[index]))) {
+			const void *const bytes = GlobalLock(memory);
+			status = bytes ? file_of_bytes(bytes, GlobalSize(memory), out) : AVIERR_MEMORY;
+			GlobalUnlock(memory);
+		}
+	if (!*out && status == AVIERR_OK && (memory = GetClipboardData(CF_DIB)) && SUCCEEDED(status = AVIMakeStreamFromClipboard(CF_DIB, memory, &stream))) {
+		status = AVIMakeFileFromStreams(out, 1, &stream);
+		IAVIStream_Release(stream);
+	}
+	CloseClipboard();
+	return status;
+}
+
+EXPORT HRESULT WINAPI AVIClearClipboard(void)
+{
+	if (!OpenClipboard(NULL))
+		return AVIERR_ERROR;
+	EmptyClipboard();
+	CloseClipboard();
+	return AVIERR_OK;
+}
+
+/* ---- The class of files ---- */
+
+static HRESULT WINAPI factory_query(IClassFactory *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IClassFactory) ? face : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI factory_reference(IClassFactory *face) { return 2; }
+static ULONG WINAPI factory_release(IClassFactory *face) { return 1; }
+static HRESULT WINAPI factory_create(IClassFactory *face, IUnknown *outer, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : empty_file(iid, out);
+}
+static HRESULT WINAPI factory_lock(IClassFactory *face, BOOL lock) { return S_OK; }
+static IClassFactoryVtbl factory_table = {factory_query, factory_reference, factory_release, factory_create, factory_lock};
+static IClassFactory factory = {&factory_table};
+
+EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID class, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return class->Data1 == 0x00020000 || class->Data1 == 0x00020003 ? factory_query(&factory, iid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
