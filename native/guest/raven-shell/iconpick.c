@@ -146,3 +146,65 @@ typedef struct cached_icon {
 
 static cached_icon *cached;
 static SRWLOCK cache_lock = SRWLOCK_INIT;
+
+/* Both lists get the icon in the same place, which is what the callers are told. */
+static int add_to_lists(const WCHAR *file, int index)
+{
+	const HMODULE controls = GetModuleHandleW(L"comctl32.dll");
+	const __typeof__(&ImageList_ReplaceIcon) put = controls ? (void *)GetProcAddress(controls, "ImageList_ReplaceIcon") : NULL;
+	const HIMAGELIST lists[2] = {system_icons(FALSE), system_icons(TRUE)};
+	HICON icons[2] = {NULL, NULL};
+	int place = -1;
+	ExtractIconExW(file, index, &icons[0], &icons[1], 1);
+	if (put && lists[0] && lists[1] && icons[0] && icons[1]) {
+		place = put(lists[0], -1, icons[0]);
+		if (place >= 0 && put(lists[1], -1, icons[1]) != place)
+			place = -1;
+	}
+	for (int which = 0; which < 2; ++which)
+		if (icons[which])
+			DestroyIcon(icons[which]);
+	return place;
+}
+
+int WINAPI Shell_GetCachedImageIndexW(LPCWSTR file, int index, UINT document)
+{
+	WCHAR path[MAX_PATH];
+	int place = -1;
+	if (!file || !*file || !ExpandEnvironmentStringsW(file, path, ARRAYSIZE(path)))
+		return -1;
+	/* The lists are made on their first use, which loads the library their functions are found in. */
+	system_icons(FALSE);
+	AcquireSRWLockExclusive(&cache_lock);
+	const cached_icon *known = cached;
+	while (known && (known->index != index || lstrcmpiW(known->file, path)))
+		known = known->next;
+	if (known)
+		place = known->place;
+	else if ((place = add_to_lists(path, index)) >= 0) {
+		const SIZE_T size = (lstrlenW(path) + 1) * sizeof(WCHAR);
+		cached_icon *const made = ALLOC(sizeof *made + size);
+		if (made) {
+			made->index = index;
+			made->place = place;
+			CopyMemory(made->file, path, size);
+			made->next = cached;
+			cached = made;
+		}
+	}
+	ReleaseSRWLockExclusive(&cache_lock);
+	return place;
+}
+
+int WINAPI Shell_GetCachedImageIndexA(LPCSTR file, int index, UINT document)
+{
+	WCHAR wide[MAX_PATH];
+	return file && MultiByteToWideChar(CP_ACP, 0, file, -1, wide, ARRAYSIZE(wide)) ? Shell_GetCachedImageIndexW(wide, index, document) : -1;
+}
+
+#undef Shell_GetCachedImageIndex
+int WINAPI Shell_GetCachedImageIndex(LPCWSTR file, int index, UINT document) { return Shell_GetCachedImageIndexW(file, index, document); }
+
+/* The lists have no pictures that lie over others. */
+int WINAPI SHGetIconOverlayIndexW(LPCWSTR file, int index) { return -1; }
+int WINAPI SHGetIconOverlayIndexA(LPCSTR file, int index) { return -1; }
