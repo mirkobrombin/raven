@@ -162,3 +162,95 @@ static void say_date(words *to, const WCHAR *before, WORD year, WORD month, WORD
 	if (GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &date, NULL, text, ARRAYSIZE(text)))
 		say(to, text);
 }
+
+HRESULT describe_trigger(const TASK_TRIGGER *of, WCHAR **out)
+{
+	static const WCHAR *const weeks[] = {L"first", L"second", L"third", L"fourth", L"last"};
+	const SYSTEMTIME time = {.wYear = 2000, .wMonth = 1, .wDay = 1, .wHour = of->wStartHour, .wMinute = of->wStartMinute};
+	WCHAR clock[80];
+	words made = {{0}};
+	if (of->TriggerType <= TASK_TIME_TRIGGER_MONTHLYDOW && day_of(of->wBeginYear, of->wBeginMonth, of->wBeginDay) == NO_TIME)
+		return E_INVALIDARG;
+	GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &time, NULL, clock, ARRAYSIZE(clock));
+	switch (of->TriggerType) {
+	case TASK_EVENT_TRIGGER_ON_IDLE:
+		say(&made, L"Run when idle");
+		return copy_text(made.text, out);
+	case TASK_EVENT_TRIGGER_AT_SYSTEMSTART:
+		say(&made, L"Run at system startup");
+		return copy_text(made.text, out);
+	case TASK_EVENT_TRIGGER_AT_LOGON:
+		say(&made, L"Run at user logon");
+		return copy_text(made.text, out);
+	default:
+		break;
+	}
+	if (of->MinutesInterval) {
+		say(&made, L"Every ");
+		say_number(&made, of->MinutesInterval % 60 ? of->MinutesInterval : of->MinutesInterval / 60);
+		say(&made, of->MinutesInterval % 60 ? L" minute(s) from " : L" hour(s) from ");
+		say(&made, clock);
+		say(&made, L" for ");
+		say_number(&made, of->MinutesDuration % 60 ? of->MinutesDuration : of->MinutesDuration / 60);
+		say(&made, of->MinutesDuration % 60 ? L" minutes" : L" hour(s)");
+	} else {
+		say(&made, L"At ");
+		say(&made, clock);
+	}
+	switch (of->TriggerType) {
+	case TASK_TIME_TRIGGER_ONCE:
+		say_date(&made, L" on ", of->wBeginYear, of->wBeginMonth, of->wBeginDay);
+		return copy_text(made.text, out);
+	case TASK_TIME_TRIGGER_DAILY:
+		if (of->Type.Daily.DaysInterval == 1)
+			say(&made, L" every day");
+		else {
+			say(&made, L" every ");
+			say_number(&made, of->Type.Daily.DaysInterval);
+			say(&made, L" days");
+		}
+		break;
+	case TASK_TIME_TRIGGER_WEEKLY:
+		say(&made, L" every ");
+		say_names(&made, of->Type.Weekly.rgfDaysOfTheWeek, 7, LOCALE_SABBREVDAYNAME1, 1);
+		if (of->Type.Weekly.WeeksInterval == 1)
+			say(&made, L" of every week");
+		else {
+			say(&made, L" of every ");
+			say_number(&made, of->Type.Weekly.WeeksInterval);
+			say(&made, L" weeks");
+		}
+		break;
+	case TASK_TIME_TRIGGER_MONTHLYDATE: {
+		/* Only the first of several days is told. */
+		UINT day = 0;
+		while (day < 31 && !(of->Type.MonthlyDate.rgfDays >> day & 1))
+			++day;
+		say(&made, L" on day ");
+		say_number(&made, day + 1);
+		if (of->Type.MonthlyDate.rgfDays & ~(1u << day))
+			say(&made, L", etc.");
+		say(&made, L" of ");
+		if ((of->Type.MonthlyDate.rgfMonths & 0xfff) == 0xfff)
+			say(&made, L"every month");
+		else
+			say_names(&made, of->Type.MonthlyDate.rgfMonths, 12, LOCALE_SABBREVMONTHNAME1, 0);
+		break;
+	}
+	default:
+		say(&made, L" on the ");
+		if (of->Type.MonthlyDOW.wWhichWeek >= TASK_FIRST_WEEK && of->Type.MonthlyDOW.wWhichWeek <= TASK_LAST_WEEK)
+			say(&made, weeks[of->Type.MonthlyDOW.wWhichWeek - 1]);
+		say(&made, L" ");
+		say_names(&made, of->Type.MonthlyDOW.rgfDaysOfTheWeek, 7, LOCALE_SABBREVDAYNAME1, 1);
+		say(&made, L" of ");
+		if ((of->Type.MonthlyDOW.rgfMonths & 0xfff) == 0xfff)
+			say(&made, L"every month");
+		else
+			say_names(&made, of->Type.MonthlyDOW.rgfMonths, 12, LOCALE_SABBREVMONTHNAME1, 0);
+	}
+	say_date(&made, L", starting ", of->wBeginYear, of->wBeginMonth, of->wBeginDay);
+	if (of->rgFlags & TASK_TRIGGER_FLAG_HAS_END_DATE)
+		say_date(&made, L" and ending ", of->wEndYear, of->wEndMonth, of->wEndDay);
+	return copy_text(made.text, out);
+}
