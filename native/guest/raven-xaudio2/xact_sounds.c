@@ -347,3 +347,51 @@ static HRESULT read_names(xact_sound_bank *out, reader from, UINT32 table)
 	}
 	return S_OK;
 }
+
+HRESULT read_sound_bank(xact_sound_bank *out, const void *data, UINT32 size)
+{
+	enum { PLAIN_CUES, WHOLE_CUES, NAMES, WAVE_BANKS = 6, NAME_TABLE = 8, SOUNDS, OFFSETS };
+	UINT32 offsets[OFFSETS];
+	BYTE *const copy = arena_take(&out->memory, size);
+	if (!copy)
+		return E_OUTOFMEMORY;
+	memcpy(copy, data, size);
+	reader from = {copy, copy, copy + size, FALSE};
+	const UINT32 magic = take(&from, 4), content = take(&from, 2), tool = take(&from, 2);
+	skip(&from, 2 + 8);
+	const UINT32 platform = take(&from, 1);
+	const UINT32 plain = take(&from, 2), whole = take(&from, 2);
+	skip(&from, 2 + 2);
+	out->wave_bank_count = (BYTE)take(&from, 1);
+	out->sound_count = (WORD)take(&from, 2);
+	skip(&from, 2 + 2);
+	for (UINT32 at = 0; at < OFFSETS; ++at)
+		offsets[at] = take(&from, 4);
+	if (from.bad || magic != SOUNDS_MAGIC || content < FIRST_CONTENT || tool != SOUNDS_TOOL || platform != FOR_WINDOWS || !has_right_sum(copy, size) || plain + whole >= XACT_NONE)
+		return XACT_INVALID_DATA;
+	out->cue_count = (WORD)(plain + whole);
+	out->cues = arena_take(&out->memory, out->cue_count * sizeof *out->cues);
+	out->sounds = arena_take(&out->memory, out->sound_count * sizeof *out->sounds);
+	out->wave_banks = arena_take(&out->memory, out->wave_bank_count * sizeof *out->wave_banks);
+	if (!out->cues || !out->sounds || !out->wave_banks)
+		return E_OUTOFMEMORY;
+	go_to(&from, offsets[WAVE_BANKS]);
+	for (UINT32 at = 0; at < out->wave_bank_count; ++at) {
+		out->wave_banks[at] = (const char *)from.at;
+		skip(&from, BANK_NAME);
+		if (from.bad || !memchr(out->wave_banks[at], 0, BANK_NAME))
+			return XACT_INVALID_DATA;
+	}
+	HRESULT status = S_OK;
+	if (out->sound_count)
+		go_to(&from, offsets[SOUNDS]);
+	for (UINT32 at = 0; at < out->sound_count && SUCCEEDED(status); ++at)
+		status = read_sound(out, &from, out->sounds + at, content);
+	if (SUCCEEDED(status))
+		status = read_cues(out, from, offsets[PLAIN_CUES], 0, plain, FALSE);
+	if (SUCCEEDED(status))
+		status = read_cues(out, from, offsets[WHOLE_CUES], plain, whole, TRUE);
+	if (SUCCEEDED(status) && offsets[NAMES] != ~0u)
+		status = read_names(out, from, offsets[NAME_TABLE]);
+	return status;
+}
