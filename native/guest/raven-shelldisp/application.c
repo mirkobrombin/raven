@@ -169,3 +169,90 @@ static HRESULT WINAPI shell_ExplorerPolicy(shell *self, BSTR name, VARIANT *out)
 	}
 	return S_OK;
 }
+
+static HRESULT WINAPI shell_GetSetting(shell *self, LONG setting, VARIANT_BOOL *out)
+{
+	SHELLSTATEW state = {0};
+	BOOL value = FALSE;
+	if (!out)
+		return E_INVALIDARG;
+	SHGetSetSettings((SHELLSTATE *)&state, (DWORD)setting, FALSE);
+	switch (setting) {
+	case SSF_SHOWALLOBJECTS:
+		value = state.fShowAllObjects;
+		break;
+	case SSF_SHOWEXTENSIONS:
+		value = state.fShowExtensions;
+		break;
+	case SSF_SHOWCOMPCOLOR:
+		value = state.fShowCompColor;
+		break;
+	case SSF_SHOWSYSFILES:
+		value = state.fShowSysFiles;
+		break;
+	case SSF_DOUBLECLICKINWEBVIEW:
+		value = state.fDoubleClickInWebView;
+		break;
+	case SSF_SHOWINFOTIP:
+		value = state.fShowInfoTip;
+		break;
+	default:
+		break;
+	}
+	*out = value ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT give_boolean(VARIANT *out, BOOL value)
+{
+	if (!out)
+		return E_INVALIDARG;
+	out->vt = VT_BOOL;
+	out->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI shell_GetSystemInformation(shell *self, BSTR name, VARIANT *out)
+{
+	SYSTEM_INFO system;
+	MEMORYSTATUSEX memory = {.dwLength = sizeof memory};
+	DWORD speed = 0, size = sizeof speed;
+	if (!out || !name)
+		return E_INVALIDARG;
+	GetNativeSystemInfo(&system);
+	out->vt = VT_I4;
+	if (!lstrcmpiW(name, L"DoubleClickTime")) {
+		out->lVal = (LONG)GetDoubleClickTime();
+	} else if (!lstrcmpiW(name, L"ProcessorLevel")) {
+		out->lVal = system.wProcessorLevel;
+	} else if (!lstrcmpiW(name, L"ProcessorArchitecture")) {
+		out->lVal = system.wProcessorArchitecture;
+	} else if (!lstrcmpiW(name, L"ProcessorSpeed")) {
+		RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"~MHz", RRF_RT_REG_DWORD, NULL, &speed, &size);
+		out->lVal = (LONG)speed;
+	} else if (!lstrcmpiW(name, L"PhysicalMemoryInstalled")) {
+		GlobalMemoryStatusEx(&memory);
+		out->vt = VT_R8;
+		out->dblVal = (double)memory.ullTotalPhys;
+	} else if (!StrCmpNIW(name, L"IsOS_", 5)) {
+		return give_boolean(out, !lstrcmpiW(name + 5, L"Professional") && IsOS(OS_PROFESSIONAL));
+	} else if (!lstrcmpiW(name, L"DirectoryServiceAvailable")) {
+		return give_boolean(out, FALSE);
+	} else {
+		out->vt = VT_EMPTY;
+		return S_FALSE;
+	}
+	return S_OK;
+}
+
+/* ---- services ---- */
+
+static SC_HANDLE open_service(const WCHAR *name, DWORD access, SC_HANDLE *manager)
+{
+	SC_HANDLE service;
+	*manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+	service = *manager && name ? OpenServiceW(*manager, name, access) : NULL;
+	if (!service && *manager)
+		CloseServiceHandle(*manager);
+	return service;
+}
