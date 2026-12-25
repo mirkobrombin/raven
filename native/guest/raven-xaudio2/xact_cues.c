@@ -849,3 +849,99 @@ static void tell_properties(const cue_data *of, xact_cue_properties *out)
 	out->limit = of->limit;
 	out->instances = of->instances;
 }
+
+/* What of a track the program is told is that of the first wave it plays, but the longest of them all. */
+static void tell_track(const live_sound *live, UINT32 track_at, xact_track_properties *out)
+{
+	const track *const its = live->of->tracks + track_at;
+	BOOL told = FALSE;
+	for (UINT32 at = 0; at < its->count; ++at) {
+		const event *const of = its->events + at;
+		const live_event *const mine = live->tracks[track_at].events + at;
+		if (!is_wave(of))
+			continue;
+		if (mine->wave) {
+			const xact_entry *const entry = &mine->wave->source.entry;
+			const LONG length = of->wave.loops == XACT_FOREVER ? MAXLONG : (LONG)((UINT64)wave_length(entry) * SECOND / FORMAT_RATE(entry->format)) * (of->wave.loops + 1);
+			out->duration = max(out->duration, length);
+			if (!out->channels)
+				out->channels = FORMAT_CHANNELS(entry->format);
+		}
+		if (told)
+			continue;
+		told = TRUE;
+		out->variations = of->wave.count;
+		out->variation = mine->choice;
+		out->loops = of->wave.loops;
+	}
+}
+
+static HRESULT WINAPI cue_properties(xact_cue_face *face, xact_cue_instance_properties **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	BEGIN;
+	/* An interactive one tells of the sound that is leaving as long as there is one. */
+	const live_sound *const live = self->state & XACT_STOPPED ? NULL : self->leaving ? self->leaving : self->sound;
+	const UINT32 tracks = live ? live->of->track_count : 0;
+	const SIZE_T size = sizeof **out + (tracks ? tracks - 1 : 0) * sizeof *(*out)->sound.tracks;
+	xact_cue_instance_properties *const made = *out = CoTaskMemAlloc(size);
+	if (made) {
+		memset(made, 0, size);
+		made->attributes = 1;
+		tell_properties(self->data, &made->cue);
+		made->variation.index = made->sound.category = XACT_NONE;
+		made->sound.pitch = OCTAVE_BELOW;
+		if (live) {
+			const cue_choice *const chosen = self->data->choices + live->choice;
+			made->variation.index = live->choice;
+			made->variation.weight = chosen->odds.weight;
+			made->variation.low = chosen->low;
+			made->variation.high = chosen->high;
+			made->variation.linger = chosen->linger;
+			made->sound.category = live->of->category;
+			made->sound.priority = live->of->priority;
+			made->sound.pitch = live->of->pitch;
+			made->sound.volume = live->of->volume;
+			made->sound.count = (WORD)tracks;
+			for (UINT32 at = 0; at < tracks; ++at)
+				tell_track(live, at, made->sound.tracks + at);
+		}
+	}
+	END;
+	return made ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI cue_outputs(xact_cue_face *face, const void *sends)
+{
+	const XAUDIO2_VOICE_SENDS *const given = sends;
+	const SIZE_T list = given ? given->SendCount * sizeof *given->pSends : 0;
+	XAUDIO2_VOICE_SENDS *copy = NULL;
+	if (given) {
+		if (!(copy = HeapAlloc(GetProcessHeap(), 0, sizeof *copy + list)))
+			return E_OUTOFMEMORY;
+		copy->SendCount = given->SendCount;
+		copy->pSends = (void *)(copy + 1);
+		memcpy(copy->pSends, given->pSends, list);
+	}
+	BEGIN;
+	HRESULT status = S_OK;
+	for (xact_wave *each = engine->waves; each; each = each->next)
+		if (each->cue == self && SUCCEEDED(status))
+			status = source_voice_vtbl.SetOutputVoices(each->voice, copy);
+	HeapFree(GetProcessHeap(), 0, self->sends);
+	self->sends = copy;
+	END;
+	return status;
+}
+
+static HRESULT WINAPI cue_output_matrix(xact_cue_face *face, void *voice, UINT32 from, UINT32 to, const float *matrix)
+{
+	BEGIN;
+	HRESULT status = S_OK;
+	for (xact_wave *each = engine->waves; each; each = each->next)
+		if (each->cue == self && SUCCEEDED(status))
+			status = source_voice_vtbl.SetOutputMatrix(each->voice, voice, from, to, matrix, XAUDIO2_COMMIT_NOW);
+	END;
+	return status;
+}
