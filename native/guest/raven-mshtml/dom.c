@@ -178,3 +178,95 @@ void node_insert(node *parent, node *child, node *before)
 		parent->last = child;
 	page_changed(parent->page);
 }
+
+void node_remove(node *child)
+{
+	document *const page = child->page;
+	node *one;
+	if (!child->parent)
+		return;
+	for (one = child; one; one = node_after(one, child))
+		forget(one);
+	unlink_node(child);
+	object_drop(&child->base);
+	page_changed(page);
+}
+
+node *node_copy(node *from, BOOL deep)
+{
+	node *const made = node_create(from->page, from->type, from->text), *child;
+	int index;
+	if (!made)
+		return NULL;
+	for (index = 0; index < from->attribute_count; ++index)
+		set_attribute(made, from->attributes[index].name, from->attributes[index].value);
+	made->value = copy_text(from->value);
+	made->changed = from->changed;
+	made->checked = from->checked;
+	made->checked_set = from->checked_set;
+	/* A script that ran does not run again as a copy. */
+	made->ready = from->ready;
+	for (child = deep ? from->first : NULL; child; child = child->next) {
+		node *const own = node_copy(child, TRUE);
+		if (own) {
+			node_insert(made, own, NULL);
+			object_drop(&own->base);
+		}
+	}
+	return made;
+}
+
+/* ---- attributes ---- */
+
+static int attribute_index(const node *one, const WCHAR *name)
+{
+	int index;
+	for (index = 0; index < one->attribute_count; ++index)
+		if (!lstrcmpiW(one->attributes[index].name, name))
+			return index;
+	return -1;
+}
+
+const WCHAR *attribute_of(const node *one, const WCHAR *name)
+{
+	const int index = attribute_index(one, name);
+	return index < 0 ? NULL : one->attributes[index].value;
+}
+
+void set_attribute(node *one, const WCHAR *name, const WCHAR *value)
+{
+	int index = attribute_index(one, name);
+	WCHAR *const own = copy_text(value ? value : L"");
+	if (!own)
+		return;
+	if (index < 0) {
+		attribute *const grown = resize(one->attributes, (one->attribute_count + 1) * sizeof *grown);
+		if (!grown) {
+			release_memory(own);
+			return;
+		}
+		one->attributes = grown;
+		index = one->attribute_count++;
+		grown[index].name = copy_text(name);
+		if (grown[index].name)
+			CharLowerW(grown[index].name);
+	} else {
+		release_memory(one->attributes[index].value);
+	}
+	one->attributes[index].value = own;
+	if (!StrCmpNIW(name, L"on", 2))
+		forget_handler(&one->base, name);
+	page_changed(one->page);
+}
+
+void drop_attribute(node *one, const WCHAR *name)
+{
+	const int index = attribute_index(one, name);
+	if (index < 0)
+		return;
+	release_memory(one->attributes[index].name);
+	release_memory(one->attributes[index].value);
+	--one->attribute_count;
+	MoveMemory(one->attributes + index, one->attributes + index + 1, (one->attribute_count - index) * sizeof *one->attributes);
+	page_changed(one->page);
+}
