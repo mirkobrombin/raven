@@ -514,3 +514,98 @@ static void between(void)
 	}
 	note("harmonics of what is no cube %x\n", D3DX(SHProjectCubeMap)(WITH_CONTEXT 3, height, (float[36]){0}, NULL, NULL));
 }
+
+static void saves(void)
+{
+	static const DXGI_FORMAT formats[] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
+	static const int kinds[] = {0, 1, 2, 3, 4, 10, 11, 12, 13};
+	for (int format = 0; format < LENGTH(formats); ++format)
+		for (int kind = 0; kind < LENGTH(kinds); ++kind) {
+			DEVICE_KIND(Texture2D) *const from = flat_texture(4, 4, 2, 1, formats[format], 0, 8, 0);
+			ID3D10Blob *out = NULL;
+			const HRESULT result = D3DX(SaveTextureToMemory)(WITH_CONTEXT (resource_type *)from, kinds[kind], &out, 0);
+			note("save %d as %d: %x", formats[format], kinds[kind], result);
+			if (out) {
+				const BYTE *const bytes = CALL(out, GetBufferPointer);
+				const UINT size = (UINT)CALL(out, GetBufferSize);
+				if (kinds[kind] == 0 || kinds[kind] == 4) {
+					note(" size %d", size);
+					show_bytes(bytes, 256, size > 200 ? 200 : size);
+				}
+				image_info info;
+				if (D3DX(GetImageInfoFromMemory)(bytes, size, NULL, &info, NULL) == S_OK)
+					show_info(&info);
+				CALL(out, Release);
+			}
+			note("\n");
+			CALL(from, Release);
+		}
+	DEVICE_KIND(Texture2D) *const cube = flat_texture(2, 2, 2, 6, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, 4), *const pages = flat_texture(2, 2, 1, 3, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, 0);
+	DEVICE_KIND(Texture2D) *const both[] = {cube, pages};
+	for (int index = 0; index < 2; ++index)
+		for (int flags = 0; flags < 2; ++flags) {
+			ID3D10Blob *out = NULL;
+			const HRESULT result = D3DX(SaveTextureToMemory)(WITH_CONTEXT (resource_type *)both[index], D3DX_DDS, &out, flags);
+			note("save many %d %d: %x", index, flags, result);
+			if (out) {
+				note(" size %d", (int)CALL(out, GetBufferSize));
+				show_bytes(CALL(out, GetBufferPointer), 256, 200);
+			}
+			note("\n");
+		}
+}
+
+/* Formats brought to the common one, and every format a file can be saved in. */
+static void more_formats(void)
+{
+	static const BYTE formats[] = {2, 6, 10, 11, 12, 13, 14, 16, 24, 25, 26, 28, 29, 30, 31, 32, 34, 35, 36, 37, 41, 42, 49, 50, 51, 52, 54, 56, 57, 58, 61, 62, 63, 64, 65, 67, 68, 69, 71, 72, 74,
+		75, 77, 78, 80, 81, 83, 84, 87, 88, 91, 93, 95, 98};
+	for (int index = 0; index < LENGTH(formats); ++index) {
+		image_load_info load = {-1, -1, -1, -1, 1, -1, -1, -1, -1, 28, -1, -1, NULL};
+		resource_type *texture = NULL;
+		HRESULT result = D3DX(CreateTextureFromMemory)(device, file, dds10(4, 4, 0, 1, formats[index], 3, 0, 1, 256), &load, NULL, &texture, NULL);
+		note("from %d: %x", formats[index], result);
+		if (texture) {
+			show_texture(texture, TRUE);
+			CALL(texture, Release);
+		}
+		texture = NULL;
+		result = D3DX(CreateTextureFromMemory)(device, file, dds10(4, 4, 0, 1, formats[index], 3, 0, 1, 256), &(image_load_info){-1, -1, -1, -1, 1, -1, -1, -1, -1, -3, -1, -1, NULL},
+			NULL, &texture, NULL);
+		if (texture) {
+			ID3D10Blob *out = NULL;
+			result = D3DX(SaveTextureToMemory)(WITH_CONTEXT texture, D3DX_DDS, &out, 0);
+			note(" save %x", result);
+			if (out)
+				show_bytes((const BYTE *)CALL(out, GetBufferPointer) + 76, 256, 72);
+			result = D3DX(SaveTextureToMemory)(WITH_CONTEXT texture, D3DX_PNG, &out, 0);
+			note(" png %x", result);
+			CALL(texture, Release);
+		}
+		note("\n");
+	}
+}
+
+/* Work done elsewhere. */
+typedef struct { data_loader loader; data_processor processor; HRESULT load, process, make; char *log; } worker;
+static char logs[4][64];
+
+static HRESULT WINAPI own_load(data_loader *self)
+{
+	lstrcatA(((worker *)self)->log, "l");
+	return ((worker *)self)->load;
+}
+
+static HRESULT WINAPI own_open(data_loader *self, void **data, SIZE_T *size)
+{
+	lstrcatA(((worker *)self)->log, "d");
+	*data = logs;
+	*size = 5;
+	return S_OK;
+}
+
+static HRESULT WINAPI own_leave(data_loader *self)
+{
+	lstrcatA(((worker *)self)->log, "x");
+	return S_OK;
+}
