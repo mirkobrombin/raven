@@ -326,3 +326,88 @@ static BOOL give_values(node *holder, IUnknown *made)
 	}
 	return SUCCEEDED(status);
 }
+
+void start_object(node *holder)
+{
+	CLSID clsid;
+	IUnknown *made = NULL;
+	IOleObject *shown;
+	IObjectWithSite *sited;
+	site *own;
+	SIZE size;
+	if (!class_of(holder, &clsid) || !may_create(holder->page, &clsid))
+		return;
+	if (FAILED(CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER, &IID_IUnknown, (void **)&made)) || !made)
+		return;
+	if (!may_use(holder->page, &clsid, made) || !(own = allocate(sizeof *own))) {
+		IUnknown_Release(made);
+		return;
+	}
+	own->client.lpVtbl = &client_methods;
+	own->place.lpVtbl = &place_methods;
+	own->control.lpVtbl = &control_methods;
+	own->services.lpVtbl = &services_methods;
+	own->ambient.lpVtbl = &ambient_methods;
+	own->references = 1;
+	own->holder = holder;
+	holder->held = made;
+	holder->held_site = own;
+	if (SUCCEEDED(IUnknown_QueryInterface(made, &IID_IOleObject, (void **)&shown))) {
+		IOleObject_SetClientSite(shown, &own->client);
+		give_values(holder, made);
+		if (holder->page->window && !attribute_of(holder, L"hidden")) {
+			RECT box;
+			const WCHAR *const width = attribute_of(holder, L"width"), *const height = attribute_of(holder, L"height");
+			size.cx = width ? StrToIntW(width) : 0;
+			size.cy = height ? StrToIntW(height) : 0;
+			if (size.cx && size.cy) {
+				const HDC dc = GetDC(NULL);
+				SIZEL extent = {MulDiv(size.cx, 2540, GetDeviceCaps(dc, LOGPIXELSX)), MulDiv(size.cy, 2540, GetDeviceCaps(dc, LOGPIXELSY))};
+				ReleaseDC(NULL, dc);
+				IOleObject_SetExtent(shown, DVASPECT_CONTENT, &extent);
+			}
+			page_changed(holder->page);
+			if (shown_box(holder, &box) && !IsRectEmpty(&box))
+				IOleObject_DoVerb(shown, OLEIVERB_INPLACEACTIVATE, NULL, &own->client, 0, holder->page->window, &box);
+		}
+		IOleObject_Release(shown);
+	} else {
+		if (SUCCEEDED(IUnknown_QueryInterface(made, &IID_IObjectWithSite, (void **)&sited))) {
+			IObjectWithSite_SetSite(sited, (IUnknown *)&own->client);
+			IObjectWithSite_Release(sited);
+		}
+		give_values(holder, made);
+	}
+}
+
+void move_object(node *holder)
+{
+	IOleInPlaceObject *placed;
+	RECT box;
+	if (!holder->held || FAILED(IUnknown_QueryInterface(holder->held, &IID_IOleInPlaceObject, (void **)&placed)))
+		return;
+	if (shown_box(holder, &box))
+		IOleInPlaceObject_SetObjectRects(placed, &box, &box);
+	IOleInPlaceObject_Release(placed);
+}
+
+void stop_object(node *holder)
+{
+	IUnknown *const held = holder->held;
+	site *const own = holder->held_site;
+	IOleObject *shown;
+	if (!held)
+		return;
+	holder->held = NULL;
+	holder->held_site = NULL;
+	if (own)
+		own->holder = NULL;
+	if (SUCCEEDED(IUnknown_QueryInterface(held, &IID_IOleObject, (void **)&shown))) {
+		IOleObject_Close(shown, OLECLOSE_NOSAVE);
+		IOleObject_SetClientSite(shown, NULL);
+		IOleObject_Release(shown);
+	}
+	IUnknown_Release(held);
+	if (own)
+		drop(own);
+}
