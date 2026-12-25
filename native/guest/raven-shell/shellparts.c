@@ -271,3 +271,35 @@ void WINAPI SHGetSetSettings(LPSHELLSTATE state, DWORD asked, BOOL write)
 	if (write)
 		SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ShellState");
 }
+
+BOOL WINAPI ReadCabinetState(CABINETSTATE *state, int size)
+{
+	DWORD room = sizeof *state;
+	if (!state || size < (int)sizeof *state)
+		return FALSE;
+	if (!SHGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CabinetState", L"Settings", NULL, state, &room) && room == sizeof *state)
+		return TRUE;
+	ZeroMemory(state, sizeof *state);
+	state->cLength = sizeof *state;
+	state->nVersion = CABINETSTATE_VERSION;
+	state->fSimpleDefault = state->fNewWindowMode = 1;
+	state->fMenuEnumFilter = SHCONTF_FOLDERS | SHCONTF_NONFOLDERS;
+	return FALSE;
+}
+
+/* ---- pictures of the system ---- */
+
+BOOL WINAPI Shell_GetImageLists(HIMAGELIST *large, HIMAGELIST *small)
+{
+	SHFILEINFOW info;
+	if (large)
+		*large = (HIMAGELIST)SHGetFileInfoW(L".txt", FILE_ATTRIBUTE_NORMAL, &info, sizeof info, SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX);
+	if (small)
+		*small = (HIMAGELIST)SHGetFileInfoW(L".txt", FILE_ATTRIBUTE_NORMAL, &info, sizeof info, SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
+	return TRUE;
+}
+
+/* ---- formatting ---- */
+
+/* A drive here is a folder or a disk of the host's, which no program formats. */
+DWORD WINAPI SHFormatDrive(HWND window, UINT drive, UINT kind, UINT how) { return SHFMT_NOFORMAT; }
