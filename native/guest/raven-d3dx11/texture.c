@@ -268,3 +268,88 @@ HRESULT WINAPI D3DX(LoadTextureFromTexture)(CONTEXT_FIRST resource_type *from, t
 	texture_close(&source);
 	return result;
 }
+
+HRESULT WINAPI D3DX(FilterTexture)(CONTEXT_FIRST resource_type *resource, UINT first, UINT given)
+{
+	texture self;
+	DWORD filter;
+	HRESULT result = texture_open(CONTEXT, resource, &self);
+	if (first == (UINT)D3DX_DEFAULT_VALUE)
+		first = 0;
+	if (SUCCEEDED(result) && (!filter_of(given, D3DX_FILTER_BOX, FALSE, &filter) || self.usage == D3D(USAGE_IMMUTABLE)))
+		result = D3DERR_INVALIDCALL;
+	for (UINT element = 0; SUCCEEDED(result) && first + 1 < self.levels && element < self.elements; ++element) {
+		level_chain chain = {{NULL}};
+		picture from;
+		result = texture_read(&self, element, first, &from);
+		if (FAILED(result))
+			break;
+		result = chain_start(&chain, &from, from.format, self.srgb);
+		FREE(from.bits);
+		for (UINT level = first + 1; SUCCEEDED(result) && level < self.levels; ++level) {
+			picture to;
+			result = texture_room(&self, level, &to);
+			if (SUCCEEDED(result))
+				result = chain_next(&chain, to.width, to.height, to.depth, filter);
+			if (SUCCEEDED(result))
+				result = convert(&to, self.srgb, &chain.kept, chain.srgb, D3DX_FILTER_POINT);
+			if (SUCCEEDED(result))
+				result = texture_write(&self, element, level, NULL, &to);
+			FREE(to.bits);
+		}
+		chain_end(&chain);
+	}
+	texture_close(&self);
+	return result;
+}
+
+HRESULT WINAPI D3DX(ComputeNormalMap)(CONTEXT_FIRST DEVICE_KIND(Texture2D) *from, UINT flags, UINT channel, float amplitude, DEVICE_KIND(Texture2D) *to)
+{
+	const UINT all = D3DX_NORMALMAP_MIRROR_U | D3DX_NORMALMAP_MIRROR_V | D3DX_NORMALMAP_INVERTSIGN | D3DX_NORMALMAP_COMPUTE_OCCLUSION;
+	texture source, target;
+	if (!channel || channel > D3DX_CHANNEL_LUMINANCE || channel & (channel - 1) || flags & ~all)
+		return D3DERR_INVALIDCALL;
+	memset(&target, 0, sizeof target);
+	HRESULT result = texture_open(CONTEXT, (resource_type *)from, &source);
+	if (SUCCEEDED(result))
+		result = texture_open(CONTEXT, (resource_type *)to, &target);
+	if (SUCCEEDED(result) && (!is_convertible(source.pixels) || !is_convertible(target.pixels)))
+		result = D3DERR_INVALIDCALL;
+	picture heights = {NULL}, made = {NULL}, out = {NULL};
+	if (SUCCEEDED(result))
+		result = texture_read(&source, 0, 0, &heights);
+	if (SUCCEEDED(result))
+		result = make_normals(&heights, flags, channel, amplitude, target.pixels, &made);
+	if (SUCCEEDED(result))
+		result = texture_room(&target, 0, &out);
+	if (SUCCEEDED(result))
+		result = convert(&out, FALSE, &made, FALSE, D3DX_FILTER_TRIANGLE);
+	if (SUCCEEDED(result))
+		result = texture_write(&target, 0, 0, NULL, &out);
+	FREE(heights.bits);
+	FREE(made.bits);
+	FREE(out.bits);
+	if (SUCCEEDED(result) && target.levels > 1)
+		result = D3DX(FilterTexture)(FIRST_CONTEXT (resource_type *)to, 0, D3DX_DEFAULT_VALUE);
+	texture_close(&target);
+	texture_close(&source);
+	return result;
+}
+
+HRESULT WINAPI D3DX(SHProjectCubeMap)(CONTEXT_FIRST UINT order, DEVICE_KIND(Texture2D) *cube, float *red, float *green, float *blue)
+{
+	texture self;
+	picture faces[6] = {{NULL}};
+	HRESULT result = texture_open(CONTEXT, (resource_type *)cube, &self);
+	if (SUCCEEDED(result) && (!red || order < SH_LOWEST || order > SH_HIGHEST || self.elements < 6 || !(self.misc & D3D(RESOURCE_MISC_TEXTURECUBE)) ||
+		!is_convertible(self.pixels)))
+		result = D3DERR_INVALIDCALL;
+	for (UINT face = 0; SUCCEEDED(result) && face < 6; ++face)
+		result = texture_read(&self, face, 0, &faces[face]);
+	if (SUCCEEDED(result))
+		result = project_cube(order, faces, red, green, blue);
+	for (UINT face = 0; face < 6; ++face)
+		FREE(faces[face].bits);
+	texture_close(&self);
+	return result;
+}
