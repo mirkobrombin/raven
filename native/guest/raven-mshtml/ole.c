@@ -656,3 +656,99 @@ static HRESULT save_markup(document *page, IStream *to)
 }
 
 static HRESULT WINAPI moniker_IsDirty(IPersistMoniker *face) { return S_FALSE; }
+
+static HRESULT WINAPI moniker_Load(IPersistMoniker *face, BOOL available, IMoniker *moniker, IBindCtx *context, DWORD mode)
+{
+	document *const page = of(face);
+	IOleClientSite *site = NULL;
+	IUnknown *kept = NULL;
+	/* The browser may give its site along with the address. */
+	if (!page->site && context && SUCCEEDED(IBindCtx_GetObjectParam(context, (LPOLESTR)L"{d4db6850-5385-11d0-89e9-00a0c90a90ac}", &kept)) && kept) {
+		if (SUCCEEDED(IUnknown_QueryInterface(kept, &IID_IOleClientSite, (void **)&site))) {
+			IOleObject *own;
+			if (SUCCEEDED(object_query(&page->base.base, &IID_IOleObject, (void **)&own))) {
+				IOleObject_SetClientSite(own, site);
+				IOleObject_Release(own);
+			}
+			IOleClientSite_Release(site);
+		}
+		IUnknown_Release(kept);
+	}
+	return load_moniker(page, moniker, context);
+}
+
+static HRESULT WINAPI moniker_Save(IPersistMoniker *face, IMoniker *moniker, IBindCtx *context, BOOL remember) { return E_NOTIMPL; }
+static HRESULT WINAPI moniker_SaveCompleted(IPersistMoniker *face, IMoniker *moniker, IBindCtx *context) { return E_NOTIMPL; }
+
+static HRESULT WINAPI moniker_GetCurMoniker(IPersistMoniker *face, IMoniker **out)
+{
+	document *const page = of(face);
+	if (!page->moniker && page->address)
+		CreateURLMonikerEx(NULL, page->address, &page->moniker, URL_MK_UNIFORM);
+	if ((*out = page->moniker))
+		IMoniker_AddRef(*out);
+	return *out ? S_OK : E_UNEXPECTED;
+}
+
+static const IPersistMonikerVtbl moniker_methods = {COMMON(IPersistMoniker), (void *)class_of, moniker_IsDirty, moniker_Load, moniker_Save,
+	moniker_SaveCompleted, moniker_GetCurMoniker};
+const face face_persist_moniker = {&IID_IPersistMoniker, &moniker_methods};
+
+static HRESULT WINAPI file_IsDirty(IPersistFile *face) { return S_FALSE; }
+
+static HRESULT WINAPI file_Load(IPersistFile *face, LPCOLESTR name, DWORD mode)
+{
+	WCHAR address[2100];
+	DWORD length = ARRAYSIZE(address);
+	const HRESULT status = UrlCreateFromPathW(name, address, &length, 0);
+	return FAILED(status) ? status : load_address(of(face), address, NULL);
+}
+
+static HRESULT WINAPI file_Save(IPersistFile *face, LPCOLESTR name, BOOL remember)
+{
+	IStream *stream;
+	HRESULT status = name ? SHCreateStreamOnFileW(name, STGM_CREATE | STGM_WRITE, &stream) : E_INVALIDARG;
+	if (SUCCEEDED(status)) {
+		status = save_markup(of(face), stream);
+		IStream_Release(stream);
+	}
+	return status;
+}
+
+static HRESULT WINAPI file_SaveCompleted(IPersistFile *face, LPCOLESTR name) { return S_OK; }
+
+static HRESULT WINAPI file_GetCurFile(IPersistFile *face, LPOLESTR *out)
+{
+	WCHAR path[MAX_PATH];
+	DWORD length = ARRAYSIZE(path);
+	*out = NULL;
+	return of(face)->address && SUCCEEDED(PathCreateFromUrlW(of(face)->address, path, &length, 0)) ? SHStrDupW(path, out) : E_UNEXPECTED;
+}
+
+static const IPersistFileVtbl file_methods = {COMMON(IPersistFile), (void *)class_of, file_IsDirty, file_Load, file_Save, file_SaveCompleted, file_GetCurFile};
+const face face_persist_file = {&IID_IPersistFile, &file_methods};
+
+static HRESULT WINAPI stream_IsDirty(IPersistStreamInit *face) { return S_FALSE; }
+static HRESULT WINAPI stream_Load(IPersistStreamInit *face, IStream *from) { return load_stream(of(face), from); }
+static HRESULT WINAPI stream_Save(IPersistStreamInit *face, IStream *to, BOOL clean) { return save_markup(of(face), to); }
+
+static HRESULT WINAPI stream_GetSizeMax(IPersistStreamInit *face, ULARGE_INTEGER *out)
+{
+	builder text = {0};
+	write_markup(&of(face)->base, TRUE, &text);
+	out->QuadPart = text.length * 3ull;
+	release_memory(text.text);
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_InitNew(IPersistStreamInit *face)
+{
+	load_text(of(face), L"<html><head></head><body></body></html>", L"about:blank");
+	return S_OK;
+}
+
+static const IPersistStreamInitVtbl stream_methods = {COMMON(IPersistStreamInit), (void *)class_of, stream_IsDirty, stream_Load, stream_Save,
+	stream_GetSizeMax, stream_InitNew};
+const face face_persist_stream = {&IID_IPersistStreamInit, &stream_methods};
+
+/* ---- drawing without a window ---- */
