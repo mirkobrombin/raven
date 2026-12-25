@@ -666,3 +666,91 @@ static void test_cues(xact_engine_face *engine)
 	note(" %x", state_of_cue(cue));
 	note(" %08x", CALL(engine, pause, 0, FALSE));
 	note(" %x", state_of_cue(cue));
+	note(" stop other %08x", CALL(engine, stop, 1, 1));
+	work(engine, 50);
+	note(" %x", state_of_cue(cue));
+	note(" stop %08x", CALL(engine, stop, 0, 1));
+	note(" %x\n", wait_for_cue(engine, cue, XACT_STOPPED));
+	CALL(cue, destroy);
+	/* No more than one. */
+	for (int kind = CUE_FAILS; kind <= CUE_REPLACES; ++kind) {
+		second = NULL;
+		note("one of %d", kind);
+		note(": %08x", CALL(bank, play, (WORD)kind, 0, 0, &cue));
+		work(engine, 50);
+		note(" two %08x", CALL(bank, play, (WORD)kind, 0, 0, &second));
+		note(" %d", second != NULL);
+		work(engine, 100);
+		note(" %x", state_of_cue(cue));
+		CALL(bank, cue_properties, (WORD)kind, &about);
+		note(" now %d", about.instances);
+		if (second) {
+			note(" %x", state_of_cue(second));
+			CALL(second, stop, 1);
+			CALL(second, destroy);
+		}
+		CALL(bank, prepare, (WORD)kind, 0, 0, &second);
+		if (second) {
+			note(" later %08x", CALL(second, play));
+			work(engine, 50);
+			note(" %x", state_of_cue(second));
+			CALL(second, destroy);
+		}
+		CALL(cue, destroy);
+		note("\n");
+		work(engine, 0);
+		heard_count = 0;
+	}
+	/* By a value of its own. */
+	CALL(bank, prepare, CUE_BY_VALUE, 0, 0, &cue);
+	note("own values: %d", CALL(cue, variable_index, "v2"));
+	note(" %d", CALL(cue, variable_index, "V2"));
+	note(" %d", CALL(cue, variable_index, "v1"));
+	note(" %d", CALL(cue, variable_index, "NumCueInstances"));
+	note(" %d", CALL(cue, variable_index, "Distance"));
+	note("\n");
+	for (WORD at = 0; at < 12; ++at) {
+		value = -1;
+		note("own %d", at);
+		note(": %08x", CALL(cue, get_variable, at, &value));
+		note(" %08x", *(UINT32 *)&value);
+		note(" set %08x", CALL(cue, set_variable, at, 1000000));
+		CALL(cue, get_variable, at, &value);
+		note(" %08x\n", *(UINT32 *)&value);
+	}
+	CALL(cue, set_variable, 8, 5);
+	note("play %08x", CALL(cue, play));
+	work(engine, 60);
+	note(" %x ", state_of_cue(cue));
+	show_cue(cue);
+	CALL(cue, set_variable, 8, 50);
+	work(engine, 60);
+	note("changed %x ", state_of_cue(cue));
+	show_cue(cue);
+	note("ends %x\n", wait_for_cue(engine, cue, XACT_STOPPED));
+	CALL(cue, destroy);
+	work(engine, 0);
+	show_heard("by value");
+	/* Left to the engine. */
+	note("left alone: %08x", CALL(bank, play, CUE_PLAIN, 0, 0, NULL));
+	for (int turn = 0; turn < 300; ++turn) {
+		CALL(bank, get_state, &state);
+		if (!(state & XACT_IN_USE))
+			break;
+		work(engine, 10);
+	}
+	note(" bank %x\n", state);
+	show_heard("left alone");
+	/* The banks go while a cue plays. */
+	CALL(bank, play, CUE_LOOP, 0, 0, &cue);
+	work(engine, 50);
+	heard_count = 0;
+	note("waves gone: %08x\n", CALL(wave_bank, destroy));
+	show_heard("waves gone");
+	heard_count = 0;
+	note("sounds gone: %08x\n", CALL(bank, destroy));
+	show_heard("sounds gone");
+	CALL(engine, unwant_notice, NULL);
+}
+
+/* ---- who is told ---- */
