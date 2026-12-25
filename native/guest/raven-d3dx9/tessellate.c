@@ -397,3 +397,68 @@ static UINT edge_place(UINT most, UINT edge, UINT step)
 {
 	return edge == 0 ? row_place(step, 0) : edge == 1 ? row_place(most, step) : row_place(most - step, most - step);
 }
+
+/* `vertices` has the rows of every face, one after the other. */
+static void bend_face(bender *own, const DWORD *corners, const DWORD *adjacency, UINT face, DWORD *vertices)
+{
+	const UINT most = own->most, each = row_place(most + 1, 0);
+	DWORD *const rows = vertices + (size_t)face * each;
+	const DWORD *const mine = &corners[face * 3];
+	bent_face shape;
+	bend(own, mine, &shape);
+	for (UINT index = 0; index < each; ++index)
+		rows[index] = NOWHERE;
+	for (UINT edge = 0; edge < 3; ++edge)
+		rows[edge_place(most, edge, 0)] = mine[edge];
+	/* Along an edge the vertices are those a face before this one has made, if it has the same corners there. */
+	DWORD same[3 * 64];
+	memset(same, 0xff, sizeof same);
+	for (UINT edge = 0; adjacency && edge < 3; ++edge) {
+		const DWORD other = adjacency[face * 3 + edge];
+		if (other >= face)
+			continue;
+		UINT theirs = 0;
+		while (theirs < 3 && adjacency[other * 3 + theirs] != face)
+			++theirs;
+		if (theirs == 3)
+			continue;
+		const DWORD *const across = &corners[other * 3];
+		const BOOL shared = across[theirs] == mine[(edge + 1) % 3] && across[(theirs + 1) % 3] == mine[edge];
+		for (UINT step = 1; step < most; ++step) {
+			const DWORD found = vertices[(size_t)other * each + edge_place(most, theirs, most - step)];
+			if (shared)
+				rows[edge_place(most, edge, step)] = found;
+			else if (step < 64)
+				same[edge * 64 + step] = found;
+		}
+	}
+	for (UINT row = 1; row <= most; ++row)
+		for (UINT column = 0; column <= row; ++column) {
+			DWORD *const to = &rows[row_place(row, column)];
+			if (*to != NOWHERE)
+				continue;
+			/* With a part of a segment over, that lies toward the second corner. */
+			const float a = MIN((most - row) / own->segments, 1), c = MIN(column / own->segments, 1 - a);
+			*to = put_bent(own, &shape, (const float[]){a, 1 - a - c, c});
+		}
+	for (UINT edge = 0; edge < 3; ++edge)
+		for (UINT step = 1; step < MIN(most, 64); ++step)
+			if (same[edge * 64 + step] != NOWHERE)
+				own->points[rows[edge_place(most, edge, step)]] = own->points[same[edge * 64 + step]];
+}
+
+static void put_rows(const DWORD *rows, UINT most, DWORD *to)
+{
+	for (UINT row = 0; row < most; ++row)
+		for (UINT column = 0; column <= row; ++column) {
+			const DWORD own = rows[row_place(row, column)], next = rows[row_place(row + 1, column + 1)];
+			*to++ = own;
+			*to++ = rows[row_place(row + 1, column)];
+			*to++ = next;
+			if (column == row)
+				continue;
+			*to++ = own;
+			*to++ = next;
+			*to++ = rows[row_place(row, column + 1)];
+		}
+}
