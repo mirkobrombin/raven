@@ -336,3 +336,101 @@ HRESULT show_dialog(HWND parent, const WCHAR *address, IMoniker *moniker, VARIAN
 	object_drop(&page->base.base);
 	return status;
 }
+
+/* ---- HTML applications ---- */
+
+static node *application(document *page)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (is_tag(one, L"hta:application"))
+			return one;
+	return NULL;
+}
+
+static BOOL says(const node *one, const WCHAR *name, const WCHAR *value)
+{
+	const WCHAR *const own = one ? attribute_of(one, name) : NULL;
+	return own && !lstrcmpiW(own, value);
+}
+
+/* The first word of a command line, with what may be around it, and the rest. */
+static WCHAR *first_word(const WCHAR **line)
+{
+	const WCHAR *at = *line + StrSpnW(*line, L" \t");
+	const BOOL quoted = *at == '"';
+	const int length = StrCSpnW(at += quoted, quoted ? L"\"" : L" \t");
+	WCHAR *const made = copy_part(at, length);
+	*line = at + length + (quoted && at[length]);
+	return made;
+}
+
+int run_application(const WCHAR *line, int show)
+{
+	const WCHAR *rest = line + StrSpnW(line, L" \t");
+	const BOOL script = !StrCmpNIW(rest, L"javascript:", 11) || !StrCmpNIW(rest, L"vbscript:", 9) || !StrCmpNIW(rest, L"\"javascript:", 12) ||
+		!StrCmpNIW(rest, L"\"vbscript:", 10);
+	WCHAR *const word = script ? NULL : first_word(&rest);
+	WCHAR *address = NULL, *title;
+	DWORD size = 0, style = WS_OVERLAPPEDWINDOW, length = 2100;
+	BYTE *bytes = NULL;
+	WCHAR *text = NULL;
+	frame self = {0};
+	document *page;
+	HWND handle;
+	node *own;
+	MSG message;
+	if (!script && (!word || !*word))
+		return 1;
+	if (!register_frames() || !(page = self.page = document_create(NULL, NULL)))
+		return 1;
+	self.program = TRUE;
+	page->trusted = TRUE;
+	if (script) {
+		address = copy_text(L"about:blank");
+		text = copy_text(L"<html><head></head><body></body></html>");
+	} else {
+		if (PathIsURLW(word)) {
+			address = copy_text(word);
+		} else if ((address = allocate(length * sizeof *address))) {
+			WCHAR whole[MAX_PATH];
+			if (!GetFullPathNameW(word, ARRAYSIZE(whole), whole, NULL) || FAILED(UrlCreateFromPathW(whole, address, &length, 0)))
+				lstrcpynW(address, word, 2100);
+		}
+		if (address && (bytes = fetch(address, &size, NULL)))
+			text = decode_text(bytes, size, NULL, &page->code_page);
+		if (!text) {
+			WCHAR said[600];
+			wnsprintfW(said, ARRAYSIZE(said), L"File %s not found.", word);
+			MessageBoxW(NULL, said, L"HTML Application", MB_OK | MB_ICONERROR);
+			release_memory(address);
+			release_memory(word);
+			object_drop(&page->base.base);
+			return 1;
+		}
+	}
+	/* The window is there before the scripts run, which move it and write its title. */
+	handle = CreateWindowExW(0, PROGRAM_CLASS, L"", style, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, NULL, NULL, module, NULL);
+	if (!handle)
+		return 1;
+	SetWindowLongPtrW(handle, GWLP_USERDATA, (LONG_PTR)&self);
+	page->view->dialog = handle;
+	object_add(&page->base.base);
+	/* What the element of the application says is known from the markup, whose scripts come later. */
+	{
+		document *const sketch = document_create(NULL, NULL);
+		if (sketch) {
+			parse_into(&sketch->base, NULL, text, TRUE);
+			own = application(sketch);
+			if (says(own, L"caption", L"no"))
+				style &= ~(DWORD)WS_CAPTION;
+			if (says(own, L"sysmenu", L"no"))
+				style &= ~(DWORD)WS_SYSMENU;
+			if (says(own, L"maximizebutton", L"no"))
+				style &= ~(DWORD)WS_MAXIMIZEBOX;
+			if (says(own, L"minimizebutton", L"no"))
+				style &= ~(DWORD)WS_MINIMIZEBOX;
+			if (says(own, L"border", L"none"))
+				style = WS_POPUP;
+			else if (says(own, L"border", L"dialog") || says(own, L"border", L"thin"))
+				style &= ~(DWORD)WS_THICKFRAME;
