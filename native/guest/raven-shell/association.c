@@ -431,3 +431,97 @@ HRESULT WINAPI AssocCreate(CLSID class, REFIID iid, LPVOID *out)
 	return IsEqualGUID(&class, &CLSID_QueryAssociations) || IsEqualGUID(&class, &IID_IQueryAssociations) ? raven_association(iid, out) :
 		CLASS_E_CLASSNOTAVAILABLE;
 }
+
+/* The first class that names something: a key, a class by its name, or what stands behind files and folders. */
+HRESULT WINAPI AssocCreateForClasses(const ASSOCIATIONELEMENT *classes, ULONG count, REFIID iid, void **out)
+{
+	IQueryAssociations *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!classes || !count)
+		return E_INVALIDARG;
+	HRESULT status = raven_association(&IID_IQueryAssociations, (void **)&made);
+	if (FAILED(status))
+		return status;
+	status = NO_ASSOCIATION;
+	for (ULONG index = 0; index < count && FAILED(status); ++index)
+		switch (classes[index].ac) {
+		case ASSOCCLASS_SHELL_KEY: case ASSOCCLASS_PROGID_KEY: case ASSOCCLASS_CLSID_KEY: case ASSOCCLASS_APP_KEY:
+			status = association_init(made, 0, NULL, classes[index].hkClass, NULL);
+			break;
+		case ASSOCCLASS_APP_STR: status = association_init(made, ASSOCF_OPEN_BYEXENAME, classes[index].pszClass, NULL, NULL); break;
+		case ASSOCCLASS_FOLDER: status = association_init(made, 0, L"Folder", NULL, NULL); break;
+		case ASSOCCLASS_STAR: status = association_init(made, 0, L"*", NULL, NULL); break;
+		default: status = association_init(made, 0, classes[index].pszClass, NULL, NULL); break;
+		}
+	if (SUCCEEDED(status))
+		status = made->lpVtbl->QueryInterface(made, iid, out);
+	made->lpVtbl->Release(made);
+	return status;
+}
+
+static HRESULT query_string(ASSOCF flags, ASSOCSTR which, const WCHAR *name, HKEY key, const WCHAR *extra, WCHAR *out, DWORD *room)
+{
+	IQueryAssociations *made;
+	HRESULT status = raven_association(&IID_IQueryAssociations, (void **)&made);
+	if (FAILED(status))
+		return status;
+	status = association_init(made, flags, name, key, NULL);
+	if (SUCCEEDED(status))
+		status = association_string(made, flags, which, extra, out, room);
+	made->lpVtbl->Release(made);
+	return status;
+}
+
+/* The narrow forms: the text comes back whole and goes to the caller as far as it fits. */
+static HRESULT query_narrow(ASSOCF flags, ASSOCSTR which, const char *name, HKEY key, const char *extra, char *out, DWORD *room)
+{
+	WCHAR wide_name[MAX_PATH], wide_extra[MAX_PATH];
+	DWORD length = 0;
+	if (!room)
+		return E_INVALIDARG;
+	if ((name && !MultiByteToWideChar(CP_ACP, 0, name, -1, wide_name, MAX_PATH)) || (extra && !MultiByteToWideChar(CP_ACP, 0, extra, -1, wide_extra, MAX_PATH)))
+		return E_INVALIDARG;
+	const WCHAR *const more = extra ? wide_extra : NULL;
+	HRESULT status = query_string(flags, which, name ? wide_name : NULL, key, more, NULL, &length);
+	if (FAILED(status))
+		return status;
+	WCHAR *const text = HeapAlloc(GetProcessHeap(), 0, length * sizeof(WCHAR));
+	if (!text)
+		return E_OUTOFMEMORY;
+	status = query_string(flags, which, name ? wide_name : NULL, key, more, text, &length);
+	if (SUCCEEDED(status)) {
+		const DWORD needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+		if (!out)
+			status = S_FALSE;
+		else if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, *room, NULL, NULL)) {
+			if (*room)
+				out[flags & ASSOCF_NOTRUNCATE ? 0 : *room - 1] = 0;
+			status = E_POINTER;
+		}
+		*room = needed;
+	}
+	drop(text);
+	return status;
+}
+
+HRESULT WINAPI AssocQueryStringW(ASSOCF flags, ASSOCSTR which, LPCWSTR name, LPCWSTR extra, LPWSTR out, DWORD *room)
+{
+	return query_string(flags, which, name, NULL, extra, out, room);
+}
+
+HRESULT WINAPI AssocQueryStringA(ASSOCF flags, ASSOCSTR which, LPCSTR name, LPCSTR extra, LPSTR out, DWORD *room)
+{
+	return query_narrow(flags, which, name, NULL, extra, out, room);
+}
+
+HRESULT WINAPI AssocQueryStringByKeyW(ASSOCF flags, ASSOCSTR which, HKEY key, LPCWSTR extra, LPWSTR out, DWORD *room)
+{
+	return query_string(flags, which, NULL, key, extra, out, room);
+}
+
+HRESULT WINAPI AssocQueryStringByKeyA(ASSOCF flags, ASSOCSTR which, HKEY key, LPCSTR extra, LPSTR out, DWORD *room)
+{
+	return query_narrow(flags, which, NULL, key, extra, out, room);
+}
