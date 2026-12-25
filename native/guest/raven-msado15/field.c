@@ -276,3 +276,101 @@ static HRESULT WINAPI field_AppendChunk(ADOField *face, VARIANT piece)
 	self->adding = TRUE;
 	return place_value(self->of, self->column, &joined);
 }
+
+static HRESULT WINAPI field_GetChunk(ADOField *face, long length, VARIANT *out)
+{
+	field *const self = (field *)face;
+	const VARIANT *value;
+	HRESULT status;
+	record *row;
+	LONG whole;
+	if (!out)
+		return E_POINTER;
+	VariantInit(out);
+	if (FAILED(status = row_of(self->of, &row)))
+		return status;
+	value = row->now + self->column;
+	if (V_VT(value) != VT_BSTR && V_VT(value) != (VT_ARRAY | VT_UI1) && V_VT(value) != VT_NULL)
+		return fail(adErrIllegalOperation);
+	if (self->chunked != row || self->adding)
+		self->given = 0;
+	self->chunked = row;
+	self->adding = FALSE;
+	V_VT(out) = VT_NULL;
+	whole = V_VT(value) == VT_NULL ? 0 : V_VT(value) == VT_BSTR ? (LONG)SysStringLen(V_BSTR(value)) : (LONG)V_ARRAY(value)->rgsabound[0].cElements;
+	/* After the last piece comes nothing, and then the first again. */
+	if (self->given >= whole || length <= 0) {
+		self->given = 0;
+		return S_OK;
+	}
+	length = min(length, whole - self->given);
+	if (V_VT(value) == VT_BSTR) {
+		if (!(V_BSTR(out) = SysAllocStringLen(V_BSTR(value) + self->given, length)))
+			return E_OUTOFMEMORY;
+		V_VT(out) = VT_BSTR;
+	} else {
+		if (!(V_ARRAY(out) = SafeArrayCreateVector(VT_UI1, 0, length)))
+			return E_OUTOFMEMORY;
+		CopyMemory(V_ARRAY(out)->pvData, (const BYTE *)V_ARRAY(value)->pvData + self->given, length);
+		V_VT(out) = VT_ARRAY | VT_UI1;
+	}
+	self->given += length;
+	return S_OK;
+}
+
+static HRESULT WINAPI field_get_OriginalValue(ADOField *face, VARIANT *out)
+{
+	const field *const self = (field *)face;
+	const VARIANT *from;
+	HRESULT status;
+	record *row;
+	if (!out)
+		return E_POINTER;
+	VariantInit(out);
+	if (FAILED(status = row_of(self->of, &row)))
+		return status;
+	from = row->before ? row->before : self->of->edited == row ? self->of->kept : row->now;
+	return VariantCopy(out, (VARIANT *)from + self->column);
+}
+
+static HRESULT WINAPI field_get_DataFormat(ADOField *face, IUnknown **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI field_putref_DataFormat(ADOField *face, IUnknown *format) { return format ? fail(adErrFeatureNotAvailable) : S_OK; }
+
+/* What a column is may be changed as long as the program itself makes the recordset and has not opened it. */
+static column *changeable(ADOField *face, HRESULT *status)
+{
+	field *const self = (field *)face;
+	column *const of = (column *)column_of(self);
+	*status = of && self->of->fabricated && !self->of->open ? S_OK : fail(adErrIllegalOperation);
+	return of;
+}
+
+#define FIELD_PUT(name, type, what) \
+	static HRESULT WINAPI field_put_##name(ADOField *face, type value) \
+	{ \
+		HRESULT status; \
+		column *const of = changeable(face, &status); \
+		if (SUCCEEDED(status)) \
+			of->what = value; \
+		return status; \
+	}
+FIELD_PUT(Precision, BYTE, precision)
+FIELD_PUT(NumericScale, BYTE, scale)
+FIELD_PUT(Type, DataTypeEnum, type)
+FIELD_PUT(DefinedSize, ADO_LONGPTR, size)
+FIELD_PUT(Attributes, long, attributes)
+
+static HRESULT WINAPI field_get_Status(ADOField *face, long *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = adFieldOK;
+	return S_OK;
+}
