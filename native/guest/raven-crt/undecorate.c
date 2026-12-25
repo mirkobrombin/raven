@@ -192,3 +192,97 @@ static const char *read_template_arguments(reader *r)
 	}
 	return text;
 }
+
+static const char *read_template(reader *r)
+{
+	/* The names and types inside are counted on their own. */
+	const reader outer = *r;
+	const char *name, *arguments, *text;
+	r->name_count = r->type_count = 0;
+	if (take(r, '?')) {
+		--r->at;
+		name = read_scoped(r, NULL);
+	} else {
+		name = read_identifier(r);
+		keep_name(r, name);
+	}
+	arguments = read_template_arguments(r);
+	text = JOIN(r, name, "<", arguments, *arguments && arguments[length_of(arguments) - 1] == '>' ? " >" : ">");
+	for (int i = 0; i < KEPT; ++i) {
+		r->names[i] = outer.names[i];
+		r->types[i] = outer.types[i];
+	}
+	r->name_count = outer.name_count;
+	r->type_count = outer.type_count;
+	return text;
+}
+
+/* One part of a qualified name, further out than the ones before it. */
+static const char *read_scope(reader *r)
+{
+	const char *text;
+	if (*r->at >= '0' && *r->at <= '9') {
+		const int index = *r->at++ - '0';
+		return index < r->name_count ? r->names[index] : fail(r);
+	}
+	if (take_text(r, "?$")) {
+		text = read_template(r);
+		keep_name(r, text);
+		return text;
+	}
+	if (take_text(r, "?A")) {
+		while (*r->at && *r->at != '@')
+			++r->at;
+		if (!take(r, '@'))
+			return fail(r);
+		text = "`anonymous namespace'";
+		keep_name(r, text);
+		return text;
+	}
+	if (take(r, '?')) {
+		/* A block of a function, or the function itself. */
+		if (*r->at == '?')
+			return JOIN(r, "`", read_symbol(r), "'");
+		return JOIN(r, "`", read_number_text(r), "'");
+	}
+	text = read_identifier(r);
+	keep_name(r, text);
+	return text;
+}
+
+/* The scopes around a name, from the innermost out, up to an @. */
+static const char *read_scoped(reader *r, const char *last)
+{
+	const char *text = last ? last : "";
+	while (!r->failed && !take(r, '@')) {
+		if (!*r->at)
+			return fail(r);
+		const char *scope = read_scope(r);
+		text = *text ? JOIN(r, scope, "::", text) : scope;
+	}
+	return text;
+}
+
+static const char *cv_text(char code)
+{
+	switch (code) {
+	case 'B': case 'R': return "const";
+	case 'C': case 'S': return "volatile";
+	case 'D': case 'T': return "const volatile";
+	}
+	return "";
+}
+
+/* What stands before the code of the thing pointed to: 64-bit pointers, unaligned data, no aliases. */
+static const char *read_pointer_kind(reader *r)
+{
+	const char *text = "";
+	for (;; ++r->at) {
+		const char *word = *r->at == 'E' ? "__ptr64" : *r->at == 'I' ? "__restrict" : *r->at == 'F' ? "__unaligned" : NULL;
+		if (!word)
+			return text;
+		word = keyword(r, word);
+		if (*word)
+			text = JOIN(r, text, " ", word);
+	}
+}
