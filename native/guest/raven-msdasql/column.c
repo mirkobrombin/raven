@@ -188,3 +188,80 @@ HRESULT read_columns(statement *from, column **out, int *count)
 	}
 	return S_OK;
 }
+
+void free_columns(column *columns, int count)
+{
+	int index;
+	for (index = 0; index < count; ++index) {
+		release_memory(columns[index].name);
+		release_memory(columns[index].base_name);
+		release_memory(columns[index].base_table);
+		release_memory(columns[index].base_schema);
+		release_memory(columns[index].base_catalog);
+	}
+	release_memory(columns);
+}
+
+HRESULT column_info(const column *columns, int count, DBORDINAL *out_count, DBCOLUMNINFO **out, OLECHAR **texts)
+{
+	size_t letters = 1;
+	WCHAR *text;
+	int index;
+	if (!out_count || !out || !texts)
+		return E_INVALIDARG;
+	*out_count = 0;
+	*out = NULL;
+	*texts = NULL;
+	if (!count)
+		return S_OK;
+	for (index = 0; index < count; ++index)
+		letters += lstrlenW(columns[index].name ? columns[index].name : L"") + 1;
+	*out = CoTaskMemAlloc(count * sizeof **out);
+	text = *texts = CoTaskMemAlloc(letters * sizeof(WCHAR));
+	if (!*out || !text) {
+		CoTaskMemFree(*out);
+		CoTaskMemFree(text);
+		*out = NULL;
+		*texts = NULL;
+		return E_OUTOFMEMORY;
+	}
+	ZeroMemory(*out, count * sizeof **out);
+	for (index = 0; index < count; ++index) {
+		DBCOLUMNINFO *const info = *out + index;
+		info->pwszName = lstrcpyW(text, columns[index].name ? columns[index].name : L"");
+		text += lstrlenW(text) + 1;
+		info->iOrdinal = index + 1;
+		info->dwFlags = columns[index].flags;
+		info->ulColumnSize = columns[index].size;
+		info->wType = columns[index].type;
+		info->bPrecision = columns[index].precision;
+		info->bScale = columns[index].scale;
+		if (columns[index].id) {
+			info->columnid = *columns[index].id;
+		} else {
+			info->columnid.eKind = DBKIND_NAME;
+			info->columnid.uName.pwszName = info->pwszName;
+		}
+	}
+	*out_count = count;
+	return S_OK;
+}
+
+HRESULT map_columns(const column *columns, int count, DBORDINAL id_count, const DBID *ids, DBORDINAL *out)
+{
+	DBORDINAL each, good = 0;
+	int index;
+	if (id_count && (!ids || !out))
+		return E_INVALIDARG;
+	for (each = 0; each < id_count; ++each) {
+		out[each] = DB_INVALIDCOLUMN;
+		for (index = 0; index < count && out[each] == DB_INVALIDCOLUMN; ++index) {
+			const DBID *const own = columns[index].id;
+			if (own ? ids[each].eKind == own->eKind && IsEqualGUID(&ids[each].uGuid.guid, &own->uGuid.guid) && ids[each].uName.ulPropid == own->uName.ulPropid :
+				ids[each].eKind == DBKIND_NAME && ids[each].uName.pwszName && !lstrcmpW(ids[each].uName.pwszName, columns[index].name))
+				out[each] = index + 1;
+		}
+		good += out[each] != DB_INVALIDCOLUMN;
+	}
+	return good == id_count ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
