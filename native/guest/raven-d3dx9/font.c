@@ -589,3 +589,21 @@ HRESULT WINAPI D3DXCreateFontIndirectA(IDirect3DDevice9 *device, const D3DXFONT_
 	MultiByteToWideChar(CP_ACP, 0, desc->FaceName, -1, wide.FaceName, LF_FACESIZE);
 	return D3DXCreateFontIndirectW(device, &wide, out);
 }
+
+HRESULT WINAPI D3DXCreateFontW(IDirect3DDevice9 *device, INT height, UINT width, UINT weight, UINT levels, BOOL italic, DWORD charset, DWORD precision,
+	DWORD quality, DWORD pitch, const WCHAR *face, ID3DXFont **out)
+{
+	D3DXFONT_DESCW desc = {height, width, weight, levels, italic, (BYTE)charset, (BYTE)precision, (BYTE)quality, (BYTE)pitch, {0}};
+	if (face)
+		lstrcpynW(desc.FaceName, face, LF_FACESIZE);
+	return D3DXCreateFontIndirectW(device, &desc, out);
+}
+
+HRESULT WINAPI D3DXCreateFontA(IDirect3DDevice9 *device, INT height, UINT width, UINT weight, UINT levels, BOOL italic, DWORD charset, DWORD precision,
+	DWORD quality, DWORD pitch, const char *face, ID3DXFont **out)
+{
+	D3DXFONT_DESCA desc = {height, width, weight, levels, italic, (BYTE)charset, (BYTE)precision, (BYTE)quality, (BYTE)pitch, {0}};
+	if (face)
+		lstrcpynA(desc.FaceName, face, LF_FACESIZE);
+	return D3DXCreateFontIndirectA(device, &desc, out);
+}
