@@ -361,11 +361,11 @@ OWN(unsigned char *, _mbstok)(unsigned char *text, const unsigned char *separato
 
 /* The table of what each byte is, behind its first entry for the end of a file: 4 a lead byte, 8 a trail one, 16 a capital, 32 a small
  * letter, 1 single byte kana and 2 their punctuation. */
+unsigned char raven_byte_classes[257];
 OWN(unsigned char *, __p__mbctype)(void)
 {
-	static unsigned char table[257];
 	for (unsigned c = 0; c < 256; ++c)
-		table[c + 1] = (unsigned char)((mb_lead((unsigned char)c) ? 4 : 0) | (mb_trail(c) ? 8 : 0) | (c >= 'A' && c <= 'Z' ? 16 : 0) |
+		raven_byte_classes[c + 1] = (unsigned char)((mb_lead((unsigned char)c) ? 4 : 0) | (mb_trail(c) ? 8 : 0) | (c >= 'A' && c <= 'Z' ? 16 : 0) |
 			(c >= 'a' && c <= 'z' ? 32 : 0) | (mb_japanese() && c >= 0xa6 && c <= 0xdf ? 1 : 0) | (mb_japanese() && c >= 0xa1 && c <= 0xa5 ? 2 : 0));
-	return table;
+	return raven_byte_classes;
 }

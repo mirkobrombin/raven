@@ -215,6 +215,8 @@ OWN(void, _searchenv)(const char *file, const char *variable, char *path) { rave
 FOUND_WITH(FoundLong, long, unsigned long, char)
 FOUND_WITH(FoundLongWide, long, unsigned long, wchar_t)
 FOUND_WITH(FoundWide64i32, long long, unsigned long, wchar_t)
+FOUND_WITH(FoundLong64, long, long long, char)
+FOUND_WITH(FoundLongWide64, long, long long, wchar_t)
 
 #define FIND_WITH(suffix, letters, found_type, data_type, first, next) \
 	static void fill_##found_type(found_type *out, const data_type *data) \
@@ -223,7 +225,7 @@ FOUND_WITH(FoundWide64i32, long long, unsigned long, wchar_t)
 		out->created = file_time_to_unix(data->ftCreationTime); \
 		out->accessed = file_time_to_unix(data->ftLastAccessTime); \
 		out->written = file_time_to_unix(data->ftLastWriteTime); \
-		out->size = data->nFileSizeLow; \
+		out->size = (__typeof__(out->size))((ULONGLONG)data->nFileSizeHigh << 32 | data->nFileSizeLow); \
 		memcpy(out->name_text, data->cFileName, sizeof out->name_text); \
 	} \
 	OWN(intptr_t, letters##findfirst##suffix)(const void *pattern, found_type *out) \
@@ -253,6 +255,8 @@ FOUND_WITH(FoundWide64i32, long long, unsigned long, wchar_t)
 FIND_WITH(32, _, FoundLong, WIN32_FIND_DATAA, FindFirstFileA, FindNextFileA)
 FIND_WITH(32, _w, FoundLongWide, WIN32_FIND_DATAW, FindFirstFileW, FindNextFileW)
 FIND_WITH(64i32, _w, FoundWide64i32, WIN32_FIND_DATAW, FindFirstFileW, FindNextFileW)
+FIND_WITH(32i64, _, FoundLong64, WIN32_FIND_DATAA, FindFirstFileA, FindNextFileA)
+FIND_WITH(32i64, _w, FoundLongWide64, WIN32_FIND_DATAW, FindFirstFileW, FindNextFileW)
 
 /* struct _stat32: the fields of _stat64 with a 32-bit size and 32-bit times. */
 typedef struct {

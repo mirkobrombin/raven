@@ -57,16 +57,18 @@ static char *whole_object(const void *object, const type_locator *locator)
 
 /* ---- the exceptions of the casts ---- */
 
-enum { BAD_TYPEID, BAD_CAST, EXCEPTION, STANDARD_TYPES };
+/* The older runtime's names for them come after the standard library's: a program built for either catches what is thrown. */
+enum { BAD_TYPEID, BAD_CAST, EXCEPTION, OLDER, STANDARD_TYPES = 2 * OLDER };
 
 /* Throws an exception of the standard library derived from std::exception, described here as the compiler would. Each has a description of
  * its own, as one may be thrown while the other is being handled. */
 static void __attribute__((noreturn)) throw_standard(int kind, const char *message)
 {
 	static struct { const void *vtable; char *readable; char mangled[24]; } types[STANDARD_TYPES] = {
-		{0, 0, ".?AVbad_typeid@std@@"}, {0, 0, ".?AVbad_cast@std@@"}, {0, 0, ".?AVexception@std@@"}};
+		{0, 0, ".?AVbad_typeid@std@@"}, {0, 0, ".?AVbad_cast@std@@"}, {0, 0, ".?AVexception@std@@"},
+		{0, 0, ".?AVbad_typeid@@"}, {0, 0, ".?AVbad_cast@@"}, {0, 0, ".?AVexception@@"}};
 	static cxx_catchable catchable[STANDARD_TYPES];
-	static struct { int count; type_reference types[2]; } lists[EXCEPTION];
+	static struct { int count; type_reference types[4]; } lists[EXCEPTION];
 	static cxx_throw_info infos[EXCEPTION];
 	const char *const base __attribute__((unused)) = __ImageBase;
 	exception_object object;
@@ -76,9 +78,11 @@ static void __attribute__((noreturn)) throw_standard(int kind, const char *messa
 		types[at].vtable = raven_type_info_vtable;
 		catchable[at] = (cxx_catchable){0, REFER(base, &types[at]), {0, -1, 0}, sizeof object, REFER(base, raven_exception_copy)};
 	}
-	lists[kind].count = 2;
+	lists[kind].count = 4;
 	lists[kind].types[0] = REFER(base, &catchable[kind]);
 	lists[kind].types[1] = REFER(base, &catchable[EXCEPTION]);
+	lists[kind].types[2] = REFER(base, &catchable[OLDER + kind]);
+	lists[kind].types[3] = REFER(base, &catchable[OLDER + EXCEPTION]);
 	infos[kind].destructor = REFER(base, raven_exception_destroy);
 	infos[kind].catchable = REFER(base, &lists[kind]);
 	ReleaseSRWLockExclusive(&lock);
