@@ -84,3 +84,96 @@ static HRESULT stop(object *self, VARIANT *args, int count, VARIANT *out)
 	of(self)->stopped = TRUE;
 	return S_OK;
 }
+
+static const member event_members[] = {
+	{L"type", event_type},
+	{L"srcElement", event_source},
+	{L"target", event_source},
+	{L"fromElement", event_from},
+	{L"toElement", event_to},
+	{L"altKey", event_alt},
+	{L"ctrlKey", event_control},
+	{L"shiftKey", event_shift},
+	{L"x", event_x},
+	{L"y", event_y},
+	{L"clientX", event_x},
+	{L"clientY", event_y},
+	{L"offsetX", event_offset_x},
+	{L"offsetY", event_offset_y},
+	{L"screenX", event_screen_x},
+	{L"screenY", event_screen_y},
+	{L"keyCode", event_key, put_event_key},
+	{L"button", event_button},
+	{L"reason", event_reason},
+	{L"cancelBubble", event_stopped, put_event_stopped},
+	{L"returnValue", event_answer, put_event_answer},
+	{L"preventDefault", .call = prevent},
+	{L"stopPropagation", .call = stop},
+	{0}};
+static const face *const event_faces[] = {&face_IHTMLEventObj, &face_IHTMLEventObj2, NULL};
+static const member *const event_tables[] = {event_members, NULL};
+static class_info event_class = {event_faces, event_tables, destroy_event};
+
+static event_object *make_event(document *page, node *source, const happening *what)
+{
+	event_object *const made = object_create(&event_class, sizeof *made);
+	POINT place = {what->x, what->y};
+	RECT box;
+	if (!made)
+		return NULL;
+	made->what = *what;
+	made->type = copy_text(what->type);
+	made->what.type = made->type;
+	if ((made->source = source))
+		object_add(&source->base);
+	if (what->from)
+		object_add(&what->from->base);
+	if (what->to)
+		object_add(&what->to->base);
+	/* Only what the pointer does has a place within the element. */
+	if (source && (what->x || what->y) && element_box(source, FALSE, &box)) {
+		made->offset_x = what->x + page->scroll_x - box.left;
+		made->offset_y = what->y + page->scroll_y - box.top;
+	}
+	if (page->window)
+		ClientToScreen(page->window, &place);
+	made->screen_x = place.x;
+	made->screen_y = place.y;
+	return made;
+}
+
+HRESULT current_event(window *view, VARIANT *out) { return give_shared(out, view->event_object); }
+
+HRESULT blank_event(window *view, VARIANT *out)
+{
+	const happening nothing = {L""};
+	event_object *const made = make_event(view->page, NULL, &nothing);
+	return made ? give_object(out, &made->base) : E_OUTOFMEMORY;
+}
+
+/* ---- handlers ---- */
+
+static const WCHAR *plain_type(const WCHAR *name) { return StrCmpNIW(name, L"on", 2) ? name : name + 2; }
+
+static listener *find_listener(const object *self, const WCHAR *type, IDispatch *call)
+{
+	listener *one;
+	for (one = self->listeners; one; one = one->next)
+		if (!lstrcmpiW(one->type, type) && (call ? !one->property && one->call == call : one->property))
+			return one;
+	return NULL;
+}
+
+static void drop_listener(object *self, listener *which)
+{
+	listener **at = &self->listeners;
+	while (*at && *at != which)
+		at = &(*at)->next;
+	if (!*at)
+		return;
+	*at = which->next;
+	release_memory(which->type);
+	if (which->call)
+		IDispatch_Release(which->call);
+	release_memory(which);
+}
