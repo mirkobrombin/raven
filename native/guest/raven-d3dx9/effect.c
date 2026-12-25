@@ -606,3 +606,42 @@ void base_free(effect *self)
 	FREE(self->file);
 	FREE(self);
 }
+
+HRESULT start_effect(effect *self, IDirect3DDevice9 *device, const void *file, UINT size, UINT flags, effect_pool *pool, const char *const *skipped, UINT count)
+{
+	static ID3DXEffectVtbl methods = {.GetPool = effect_get_pool, .SetTechnique = effect_set_technique, .GetCurrentTechnique = effect_technique_now,
+		.ValidateTechnique = effect_validate, .FindNextValidTechnique = effect_next_technique, .IsParameterUsed = effect_uses, .Begin = effect_begin,
+		.BeginPass = effect_begin_pass, .CommitChanges = effect_commit, .EndPass = effect_end_pass, .End = effect_end, .GetDevice = effect_get_device,
+		.OnLostDevice = effect_lost, .OnResetDevice = effect_reset, .SetStateManager = effect_set_manager, .GetStateManager = effect_get_manager,
+		.BeginParameterBlock = effect_begin_block, .EndParameterBlock = effect_end_block, .ApplyParameterBlock = effect_apply_block,
+		.DeleteParameterBlock = effect_delete_block, .CloneEffect = effect_clone, .SetRawValue = effect_set_raw};
+	/* The first methods are those that every kind of effect has. */
+	memcpy(&methods, &base_methods, sizeof base_methods);
+	self->iface.effect.lpVtbl = &methods;
+	self->references = 1;
+	self->flags = flags;
+	self->device = device;
+	if (device)
+		IDirect3DDevice9_AddRef(device);
+	HRESULT result = D3D_OK;
+	self->file = ALLOC(MAX(size, 1));
+	self->skipped = count ? ALLOC(count * sizeof *self->skipped) : NULL;
+	if (!self->file || (count && !self->skipped))
+		result = E_OUTOFMEMORY;
+	for (UINT index = 0; SUCCEEDED(result) && index < count; ++index) {
+		const size_t length = strlen(skipped[index]) + 1;
+		self->skipped[index] = ALLOC(length);
+		if (!self->skipped[index])
+			result = E_OUTOFMEMORY;
+		else
+			memcpy(self->skipped[self->skipped_count++], skipped[index], length);
+	}
+	if (SUCCEEDED(result)) {
+		memcpy(self->file, file, size);
+		self->file_size = size;
+		result = load_effect(self, pool);
+	}
+	if (FAILED(result))
+		base_free(self);
+	return result;
+}
