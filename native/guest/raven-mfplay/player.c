@@ -1001,3 +1001,96 @@ static HRESULT sizes(player *self, BOOL ideal, SIZE *first, SIZE *second)
 	IMFVideoDisplayControl_Release(control);
 	return leave(self, status);
 }
+
+static HRESULT WINAPI player_native_size(IMFPMediaPlayer *face, SIZE *video, SIZE *aspect) { return sizes(PLAYER(face), FALSE, video, aspect); }
+static HRESULT WINAPI player_ideal_size(IMFPMediaPlayer *face, SIZE *least, SIZE *most) { return sizes(PLAYER(face), TRUE, least, most); }
+static HRESULT WINAPI player_set_part(IMFPMediaPlayer *face, const MFVideoNormalizedRect *part)
+{
+	if (!part)
+		return E_POINTER;
+	if (part->left < 0 || part->top < 0 || part->right > 1 || part->bottom > 1 || part->left > part->right || part->top > part->bottom)
+		return E_INVALIDARG;
+	KEEP(part, *part, fit_video);
+}
+static HRESULT WINAPI player_part(IMFPMediaPlayer *face, MFVideoNormalizedRect *out) { ANSWER(part); }
+static HRESULT WINAPI player_set_aspect(IMFPMediaPlayer *face, DWORD mode)
+{
+	if (mode & ~(DWORD)MFVideoARMode_Mask)
+		return E_INVALIDARG;
+	KEEP(aspect, mode, fit_video);
+}
+static HRESULT WINAPI player_aspect(IMFPMediaPlayer *face, DWORD *out) { ANSWER(aspect); }
+static HRESULT WINAPI player_window(IMFPMediaPlayer *face, HWND *out) { ANSWER(video); }
+
+static HRESULT WINAPI player_update(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	IMFVideoDisplayControl *control;
+	HRESULT status = enter(self, FALSE);
+	if (FAILED(status))
+		return status;
+	if (FAILED(status = fit_video(self)) || !(control = display(self)))
+		return leave(self, status);
+	status = IMFVideoDisplayControl_RepaintVideo(control);
+	IMFVideoDisplayControl_Release(control);
+	return leave(self, status);
+}
+
+static HRESULT WINAPI player_set_border(IMFPMediaPlayer *face, COLORREF color) { KEEP(border, color, fit_video); }
+static HRESULT WINAPI player_border(IMFPMediaPlayer *face, COLORREF *out) { ANSWER(border); }
+
+/* ---- Effects, which count from the next item on ---- */
+
+static HRESULT WINAPI player_insert_effect(IMFPMediaPlayer *face, IUnknown *object, WINBOOL optional)
+{
+	player *const self = PLAYER(face);
+	HRESULT status = !object ? E_POINTER : enter(self, FALSE);
+	int index = 0;
+	if (FAILED(status))
+		return status;
+	while (index < EFFECTS && self->effects[index].object && self->effects[index].object != object)
+		++index;
+	if (index == EFFECTS || self->effects[index].object)
+		return leave(self, index == EFFECTS ? E_OUTOFMEMORY : MF_E_INVALIDINDEX);
+	self->effects[index].object = object;
+	IUnknown_AddRef(object);
+	self->effects[index].optional = optional;
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI player_remove_effect(IMFPMediaPlayer *face, IUnknown *object)
+{
+	player *const self = PLAYER(face);
+	const HRESULT status = !object ? E_POINTER : enter(self, FALSE);
+	if (FAILED(status))
+		return status;
+	for (int index = 0; index < EFFECTS; ++index)
+		if (self->effects[index].object == object) {
+			IUnknown_Release(object);
+			MoveMemory(self->effects + index, self->effects + index + 1, (EFFECTS - index - 1) * sizeof *self->effects);
+			self->effects[EFFECTS - 1].object = NULL;
+			return leave(self, S_OK);
+		}
+	return leave(self, MF_E_NOT_FOUND);
+}
+
+static HRESULT WINAPI player_remove_effects(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	const HRESULT status = enter(self, FALSE);
+	if (FAILED(status))
+		return status;
+	for (int index = 0; index < EFFECTS && self->effects[index].object; ++index) {
+		IUnknown_Release(self->effects[index].object);
+		self->effects[index].object = NULL;
+	}
+	return leave(self, S_OK);
+}
+
+static IMFPMediaPlayerVtbl player_table = {player_query, player_reference, player_release, player_play, player_pause, player_stop, player_step,
+	player_set_position, player_position, player_duration, player_set_rate, player_rate, player_rates, player_state, player_item_of_url,
+	player_item_of_object, player_set_item, player_clear_item, player_item, player_volume, player_set_volume, player_balance, player_set_balance,
+	player_mute, player_set_mute, player_native_size, player_ideal_size, player_set_part, player_part, player_set_aspect, player_aspect, player_window,
+	player_update, player_set_border, player_border, player_insert_effect, player_remove_effect, player_remove_effects, player_shutdown};
+
+/* ---- A new one ---- */
