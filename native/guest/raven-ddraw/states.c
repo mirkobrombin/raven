@@ -176,3 +176,81 @@ static void send_view(device *self)
 	if (now->dwX < width && now->dwY < height)
 		card_viewport(self->owner->card, now->dwX, now->dwY, min(now->dwWidth, width - now->dwX), min(now->dwHeight, height - now->dwY), now->dvMinZ, now->dvMaxZ);
 }
+
+/* A light of the seventh version has the same fields in the same order as the card's. */
+static void send_lamp(device *self, DWORD index)
+{
+	const lamp *const from = &self->now.lamps[index];
+	D3DLIGHT7 about = from->about;
+	/* The card has no light that lies at a place and does not fade: one that reaches everywhere is the same. */
+	if (about.dltType == D3DLIGHT_PARALLELPOINT || about.dltType == D3DLIGHT_GLSPOT) {
+		about.dltType = D3DLIGHT_POINT;
+		about.dvRange = 1e18f;
+		about.dvAttenuation0 = 1;
+		about.dvAttenuation1 = about.dvAttenuation2 = 0;
+	}
+	card_light(self->owner->card, index, &about);
+	card_light_on(self->owner->card, index, from->on);
+}
+
+static BOOL drawing(const device *self) { return self->owner->drawing == self; }
+
+static void send_all(device *self)
+{
+	settings *const now = &self->now;
+	for (DWORD state = 0; state < STATES; ++state)
+		send_render(self, state);
+	for (DWORD stage = 0; stage < STAGES; ++stage)
+		for (DWORD state = 1; state < STAGE_STATES; ++state)
+			send_stage(self, stage, state);
+	for (DWORD state = 1; state < TRANSFORMS; ++state)
+		send_transform(self, state);
+	send_view(self);
+	card_material(self->owner->card, &now->material);
+	for (DWORD index = 0; index < CLIP_PLANES; ++index)
+		card_plane(self->owner->card, index, now->planes[index]);
+	for (DWORD index = 0; index < now->lamp_count; ++index)
+		if (now->lamps[index].set)
+			send_lamp(self, index);
+}
+
+/* ---- setting ---- */
+
+/* The states of the first versions that stand for one of the first stage. */
+static BOOL as_stage(DWORD state, DWORD value, DWORD *out, DWORD *with)
+{
+	*with = value;
+	switch (state) {
+	case D3DRENDERSTATE_TEXTUREADDRESS: *out = D3DTSS_ADDRESS; return TRUE;
+	case D3DRENDERSTATE_TEXTUREADDRESSU: *out = D3DTSS_ADDRESSU; return TRUE;
+	case D3DRENDERSTATE_TEXTUREADDRESSV: *out = D3DTSS_ADDRESSV; return TRUE;
+	case D3DRENDERSTATE_BORDERCOLOR: *out = D3DTSS_BORDERCOLOR; return TRUE;
+	case D3DRENDERSTATE_MIPMAPLODBIAS: *out = D3DTSS_MIPMAPLODBIAS; return TRUE;
+	case D3DRENDERSTATE_ANISOTROPY: *out = D3DTSS_MAXANISOTROPY; return TRUE;
+	case D3DRENDERSTATE_TEXTUREMAG:
+		*out = D3DTSS_MAGFILTER;
+		*with = value == D3DFILTER_LINEAR || value == D3DFILTER_MIPLINEAR || value == D3DFILTER_LINEARMIPLINEAR ? D3DTFG_LINEAR : D3DTFG_POINT;
+		return TRUE;
+	case D3DRENDERSTATE_TEXTUREMIN:
+		*out = D3DTSS_MINFILTER;
+		*with = value == D3DFILTER_LINEAR || value == D3DFILTER_MIPLINEAR || value == D3DFILTER_LINEARMIPLINEAR ? D3DTFN_LINEAR : D3DTFN_POINT;
+		return TRUE;
+	default: return FALSE;
+	}
+}
+
+/* What the first versions call blending a texture, as operations of the first stage. */
+static void blend_texture(device *self)
+{
+	static const BYTE operations[][4] = {{0}, {D3DTOP_SELECTARG1, D3DTOP_SELECTARG1}, {D3DTOP_MODULATE, D3DTOP_SELECTARG1}, {D3DTOP_BLENDTEXTUREALPHA, D3DTOP_SELECTARG2}, {D3DTOP_MODULATE, D3DTOP_MODULATE},
+		{D3DTOP_SELECTARG1, D3DTOP_SELECTARG1}, {D3DTOP_MODULATE, D3DTOP_SELECTARG1}, {D3DTOP_SELECTARG1, D3DTOP_SELECTARG1}, {D3DTOP_ADD, D3DTOP_SELECTARG2}};
+	const DWORD wanted = self->now.render[D3DRENDERSTATE_TEXTUREMAPBLEND];
+	if (!wanted || wanted >= ARRAYSIZE(operations))
+		return;
+	set_stage(self, 0, D3DTSS_COLOROP, operations[wanted][0]);
+	set_stage(self, 0, D3DTSS_ALPHAOP, operations[wanted][1]);
+	set_stage(self, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+	set_stage(self, 0, D3DTSS_COLORARG2, D3DTA_CURRENT);
+	set_stage(self, 0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+	set_stage(self, 0, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
+}
