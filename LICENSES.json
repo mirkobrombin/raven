@@ -1200,9 +1200,19 @@
       "boundary": "PE guest component built from source, loaded into the supervised Windows process. No native linking into the Linux host. Closed Microsoft packages the build links against are never kept: provenance.json lists every file left out."
     },
     {
+      "name": "Microsoft C++ Standard Library (STL)",
+      "review": "reviewed",
+      "revision": "1f6e5b16ec02216665624c1e762f3732605cf2b4",
+      "provenance": "scripts/provision-cxx.py builds the pinned https://github.com/microsoft/STL unmodified on a Windows runner and writes provenance.json beside the binaries, with upstream's LICENSE.txt and NOTICE.txt",
+      "source_terms": "Apache-2.0 WITH LLVM-exception",
+      "distribution_license": "Apache-2.0 WITH LLVM-exception",
+      "boundary": "PE guest components (msvcp140.dll and its satellites) built from source, loaded into the supervised Windows process. No native linking into the Linux host. Visual Studio's own libraries are never kept."
+    },
+    {
       "name": "Windows Runtime interface declarations",
       "paths": [
         "native/guest/raven-composition/microsoft_identities.h",
+        "native/guest/raven-crt/ucrtbase_compressed.c",
         "native/guest/raven-crt/ucrtbase_formats.c",
         "native/guest/raven-crt/ucrtbase_older.c",
         "native/guest/raven-crt/ucrtbase_scan.c",
@@ -1225,7 +1235,6 @@
         "native/guest/raven-hnetcfg/legacy.c",
         "native/guest/raven-hnetcfg/main.c",
         "native/guest/raven-hnetcfg/members.h",
-        "native/guest/raven-hnetcfg/object.c",
         "native/guest/raven-hnetcfg/policy.c",
         "native/guest/raven-hnetcfg/product.c",
         "native/guest/raven-hnetcfg/rule.c",
