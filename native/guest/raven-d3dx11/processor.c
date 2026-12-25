@@ -90,3 +90,87 @@ static HRESULT WINAPI task_make(data_processor *iface, void **object)
 	}
 	return S_OK;
 }
+
+static HRESULT WINAPI task_leave(data_processor *iface)
+{
+	task *const self = (task *)iface;
+	if (self->made)
+		CALL(self->made, Release);
+	if (self->device)
+		CALL(self->device, Release);
+	FREE(self);
+	return S_OK;
+}
+
+static const data_processor_methods task_methods = {task_process, task_make, task_leave};
+
+static task *new_task(enum what what, data_processor **out)
+{
+	task *const self = out ? ALLOC(sizeof *self) : NULL;
+	if (self) {
+		self->processor.lpVtbl = &task_methods;
+		self->what = what;
+		*out = &self->processor;
+	}
+	return self;
+}
+
+HRESULT WINAPI D3DX(CreateAsyncTextureInfoProcessor)(image_info *info, data_processor **out)
+{
+	task *const self = new_task(GIVES_INFO, out);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->info = info;
+	return S_OK;
+}
+
+static HRESULT image_task(enum what what, device_type *device, const image_load_info *load, data_processor **out)
+{
+	static const image_load_info usual = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, NULL};
+	if (!device)
+		return E_INVALIDARG;
+	task *const self = new_task(what, out);
+	if (!self)
+		return E_OUTOFMEMORY;
+	CALL(device, AddRef);
+	self->device = device;
+	self->load = load ? *load : usual;
+	return S_OK;
+}
+
+HRESULT WINAPI D3DX(CreateAsyncTextureProcessor)(device_type *device, image_load_info *load, data_processor **out)
+{
+	return image_task(GIVES_TEXTURE, device, load, out);
+}
+
+HRESULT WINAPI D3DX(CreateAsyncShaderResourceViewProcessor)(device_type *device, image_load_info *load, data_processor **out)
+{
+	return image_task(GIVES_VIEW, device, load, out);
+}
+
+HRESULT WINAPI D3DX(CreateAsyncCompilerProcessor)(const char *name, const shader_macro *defines, ID3DInclude *include, const char *entry,
+	const char *profile, UINT flags, UINT effect_flags, ID3D10Blob **code, ID3D10Blob **errors, data_processor **out)
+{
+	task *const self = new_task(COMPILES, out);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->name = name;
+	self->defines = defines;
+	self->include = include;
+	self->entry = entry;
+	self->profile = profile;
+	self->flags = flags;
+	self->effect_flags = effect_flags;
+	self->code = code;
+	self->errors = errors;
+	return S_OK;
+}
+
+HRESULT WINAPI D3DX(CreateAsyncShaderPreprocessProcessor)(const char *name, const shader_macro *defines, ID3DInclude *include, ID3D10Blob **text,
+	ID3D10Blob **errors, data_processor **out)
+{
+	const HRESULT result = D3DX(CreateAsyncCompilerProcessor)(name, defines, include, NULL, NULL, 0, 0, text, errors, out);
+	if (SUCCEEDED(result))
+		((task *)*out)->what = PREPROCESSES;
+	return result;
+}
