@@ -559,3 +559,89 @@ static const char *read_operator(reader *r, int *kind)
 	if (code == '_') {
 		code = *r->at;
 		if (code < 'A' || code > 'M')
+			return fail(r);
+		++r->at;
+		if (code == 'E' || code == 'F') {
+			*kind = NAME_WHOLE;
+			if (*r->at == '?') {
+				/* A name with its type has two marks after it. */
+				text = read_symbol(r);
+				take_text(r, "@@");
+			} else
+				text = read_scoped(r, NULL);
+			return JOIN(r, code == 'E' ? "`dynamic initializer for '" : "`dynamic atexit destructor for '", text, "''");
+		}
+		if (code == 'K')
+			return JOIN(r, "operator \"\" ", read_identifier(r));
+		text = later[code - 'A'];
+	} else if (code >= 'A' && code <= 'Y')
+		text = made[code - 'A'];
+	return text ? text : fail(r);
+}
+
+/* The innermost part of a name's scopes, for constructors: a template keeps its arguments. */
+static const char *innermost(reader *r, const char *scopes)
+{
+	const char *start = scopes;
+	int depth = 0, quoted = 0;
+	for (const char *at = scopes; *at; ++at) {
+		if (*at == '`')
+			++quoted;
+		else if (*at == '\'' && quoted)
+			--quoted;
+		else if (*at == '<')
+			++depth;
+		else if (*at == '>')
+			--depth;
+		else if (*at == ':' && at[1] == ':' && !depth && !quoted) {
+			start = at + 2;
+			++at;
+		}
+	}
+	return JOIN(r, start);
+}
+
+static const char *access_text(const reader *r, int access)
+{
+	static const char *const words[] = {"private: ", "protected: ", "public: "};
+	return r->flags & UNDECORATE_NO_ACCESS ? "" : words[access];
+}
+
+static const char *read_data(reader *r, const char *name)
+{
+	const char code = *r->at++;
+	const char *text, *before = "";
+	if (code <= '2')
+		before = JOIN(r, access_text(r, code - '0'), r->flags & UNDECORATE_NO_MEMBER ? "" : "static ");
+	const char sort = *r->at, *target = r->at + 1;
+	while (*target == 'E' || *target == 'I' || *target == 'F')
+		++target;
+	const int to_function = sort >= 'P' && sort <= 'S' && *target == '6';
+	text = read_type(r, to_function ? (const char[]){' ', HOLE, 0} : (const char[]){HOLE, 0});
+	const char *kind = read_pointer_kind(r);
+	/* The qualifiers of data that is itself a constant pointer are those of the pointer. */
+	const char *cv = sort == 'Q' || sort == 'S' ? "" : cv_text(*r->at);
+	if (*r->at)
+		++r->at;
+	if (r->flags & UNDECORATE_NAME_ONLY)
+		return name;
+	return JOIN(r, before, filled(r, text, spaced(r, spaced(r, cv, *kind ? kind + 1 : ""), name)));
+}
+
+/* A table of a class, with the bases it is for. */
+static const char *read_table(reader *r, const char *name)
+{
+	const char *bases = "";
+	read_pointer_kind(r);
+	const char *cv = cv_text(*r->at);
+	if (*r->at)
+		++r->at;
+	while (!r->failed && *r->at && !take(r, '@')) {
+		const char *base = JOIN(r, "`", read_scoped(r, NULL), "'");
+		bases = *bases ? JOIN(r, bases, "s ", base) : base;
+	}
+	if (r->flags & UNDECORATE_NAME_ONLY)
+		return name;
+	name = spaced(r, cv, name);
+	return *bases ? JOIN(r, name, "{for ", bases, "}") : name;
+}
