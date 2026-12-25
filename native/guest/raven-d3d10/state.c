@@ -78,3 +78,99 @@ UINT assignment_element(const assignment *from)
 		expression_run(from->expression, &element, 1, NUMBER_UINT);
 	return element;
 }
+
+/* The numbers an assignment gives, as many as the state takes; a single one stands for all. */
+HRESULT assignment_values(const assignment *from, enum number kind, UINT *out, UINT count)
+{
+	/* Compiled effects number the kinds of constants from one. */
+	static const enum number kinds[] = {NUMBER_FLOAT, NUMBER_FLOAT, NUMBER_INT, NUMBER_UINT, NUMBER_BOOL};
+	UINT given = 1;
+	if (from->source == FROM_EXPRESSION)
+		return expression_run(from->expression, out, count, kind);
+	if (from->source == FROM_CONSTANT) {
+		given = MIN(from->constant[0], count);
+		for (UINT index = 0; index < given; ++index) {
+			const UINT own = from->constant[1 + 2 * index];
+			out[index] = convert_number(from->constant[2 + 2 * index], own < COUNT(kinds) ? kinds[own] : NUMBER_UINT, kind);
+		}
+	} else {
+		const variable *const of = from->variable;
+		const UINT element = from->source == FROM_ELEMENT ? assignment_element(from) : 0;
+		if (!of->bytes || element >= things_of(of))
+			return D3DERR_INVALIDCALL;
+		given = MIN(MAX(of->type->columns, 1), count);
+		for (UINT index = 0; index < given; ++index) {
+			UINT value;
+			memcpy(&value, of->bytes + element * of->type->stride + index * sizeof value, sizeof value);
+			out[index] = convert_number(value, number_of(of->type->kind), kind);
+		}
+	}
+	for (UINT index = given; index < count; ++index)
+		out[index] = given ? out[given - 1] : 0;
+	return S_OK;
+}
+
+static HRESULT state_describe(const variable *of, const state_block *self, state_desc *out)
+{
+	state_defaults(of->kind, out);
+	for (UINT index = 0; index < self->assignment_count; ++index) {
+		const assignment *const own = &self->assignments[index];
+		if (state_takes_object(own->state))
+			continue;
+		const state_kind *const kind = &states[own->state];
+		const enum number number = kind->takes >= TAKES_FLOAT ? NUMBER_FLOAT : kind->takes == TAKES_BOOL ? NUMBER_BOOL : NUMBER_UINT;
+		const UINT count = kind->takes == TAKES_COLOR ? 4 : 1, size = kind->takes == TAKES_BYTE ? 1 : 4;
+		UINT values[4];
+		const HRESULT result = assignment_values(own, number, values, count);
+		if (FAILED(result))
+			return result;
+		if (kind->takes == TAKES_BOOL)
+			values[0] = values[0] != 0;
+		memcpy((BYTE *)out + kind->offset + own->index * size, values, count * size);
+	}
+	return S_OK;
+}
+
+HRESULT state_make(variable *of, state_block *self)
+{
+	ID3D10Device *const device = of->effect->device;
+	state_desc desc;
+	HRESULT result;
+	if (self->object && !self->changes)
+		return S_OK;
+	result = state_describe(of, self, &desc);
+	if (FAILED(result) || (self->object && !memcmp(&desc, &self->desc, sizeof desc)))
+		return result;
+	IUnknown *object = NULL;
+	if (of->kind == KIND_BLEND)
+		result = CALL(device, CreateBlendState, &desc.blend, (ID3D10BlendState **)&object);
+	else if (of->kind == KIND_DEPTH)
+		result = CALL(device, CreateDepthStencilState, &desc.depth, (ID3D10DepthStencilState **)&object);
+	else if (of->kind == KIND_RASTER)
+		result = CALL(device, CreateRasterizerState, &desc.raster, (ID3D10RasterizerState **)&object);
+	else
+		result = CALL(device, CreateSamplerState, &desc.sampler, (ID3D10SamplerState **)&object);
+	self->desc = desc;
+	if (SUCCEEDED(result)) {
+		if (self->object)
+			CALL(self->object, Release);
+		self->object = object;
+	}
+	return result;
+}
+
+static HRESULT state_get(variable *self, UINT index, IUnknown **out)
+{
+	if (out)
+		*out = NULL;
+	if (!self->effect)
+		return E_FAIL;
+	if (!out || index >= things_of(self))
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = state_make(self, &self->at.states[index]);
+	if (SUCCEEDED(result)) {
+		*out = self->at.states[index].object;
+		CALL(*out, AddRef);
+	}
+	return result;
+}
