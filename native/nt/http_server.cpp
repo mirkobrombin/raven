@@ -378,3 +378,77 @@ void Server::write(const std::shared_ptr<Connection> &connection)
 		drop(connection);
 	}
 }
+
+void Server::drop(const std::shared_ptr<Connection> &connection)
+{
+	if (connection->broken)
+		return;
+	connection->broken = true;
+	connection->output.clear();
+	::shutdown(connection->descriptor, SHUT_RDWR);
+	connections.erase(connection->id);
+	for (const auto &waiting : std::exchange(connection->leaving, {}))
+		finish(waiting, {});
+	for (const auto &waiting : std::exchange(connection->draining, {}))
+		finish(waiting, {error_netname_deleted, 0});
+	if (const auto request = std::exchange(connection->request, nullptr)) {
+		answer_readers(*request);
+		for (const auto &one : addresses) {
+			const auto group = groups.find(one.group);
+			if (const auto queue = one.group && group != groups.end() ? group->second.queue.lock() : one.queue.lock())
+				std::erase(queue->arrived, request);
+		}
+	}
+}
+
+void Server::advance(const std::shared_ptr<Connection> &connection)
+{
+	while (!connection->broken && !connection->closing) {
+		if (const auto request = connection->request) {
+			take_body(*connection, *request);
+			answer_readers(*request);
+			// What is left of a body nobody asks for is read only to reach the next request.
+			if (!request->finished || (!request->complete && request->keep) || connection->broken)
+				break;
+			connection->request.reset();
+			if (!request->keep) {
+				connection->closing = true;
+				return write(connection);
+			}
+		}
+		if (!parse(connection))
+			break;
+	}
+	if (connection->broken)
+		return;
+	if (connection->ended && !connection->request && connection->output.empty())
+		return drop(connection);
+	watch(connection);
+}
+
+void Server::resume(const std::shared_ptr<Connection> &connection)
+{
+	if (!connection->broken)
+		advance(connection);
+}
+
+// ---- requests ----
+
+const std::string *Request::header(std::string_view name) const
+{
+	const auto wanted = lower(name);
+	const auto found = std::find_if(headers.begin(), headers.end(), [&](const Header &one) { return lower(one.name) == wanted; });
+	return found == headers.end() ? nullptr : &found->value;
+}
+
+// Answers for the system itself, and ends the connection.
+void Server::refuse(Connection &connection, int status, std::string_view reason, std::string_view text)
+{
+	const std::string body = "<!DOCTYPE HTML>\r\n<HTML><HEAD><TITLE>" + std::string(reason) + "</TITLE></HEAD>\r\n<BODY><h2>" + std::string(reason) + "</h2>\r\n<hr><p>HTTP Error " +
+		std::to_string(status) + ". " + std::string(text) + "</p>\r\n</BODY></HTML>\r\n";
+	const std::string answer = "HTTP/1.1 " + std::to_string(status) + " " + std::string(reason) + "\r\nContent-Type: text/html; charset=us-ascii\r\n"
+		"Server: Microsoft-HTTPAPI/2.0\r\nDate: " + date_text() + "\r\nConnection: close\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+	connection.output.insert(connection.output.end(), answer.begin(), answer.end());
+	connection.closing = true;
+	connection.input.clear();
+}
