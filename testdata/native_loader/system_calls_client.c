@@ -78,3 +78,78 @@ static int check_names(void)
 }
 
 typedef LONG (NTAPI *query_object)(HANDLE, ULONG, void *, ULONG, ULONG *);
+
+static int check_native(void)
+{
+	const HMODULE native = GetModuleHandleW(L"ntdll.dll");
+	const query_object semaphore = (query_object)GetProcAddress(native, "NtQuerySemaphore"), mutant = (query_object)GetProcAddress(native, "NtQueryMutant"),
+		timer = (query_object)GetProcAddress(native, "ZwQueryTimer"), port = (query_object)GetProcAddress(native, "NtQueryIoCompletion");
+	struct { LONG count; BOOLEAN mine, abandoned; } held;
+	struct { LONGLONG left; BOOLEAN signaled; } due;
+	LARGE_INTEGER when;
+	LONG two[2];
+	ULONG needed;
+	CHECK(semaphore && mutant && timer && port);
+	const HANDLE counted = CreateSemaphoreW(NULL, 2, 5, NULL), lock = CreateMutexW(NULL, FALSE, NULL), alarm = CreateWaitableTimerW(NULL, TRUE, NULL),
+		queue = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+	CHECK(!semaphore(counted, 0, two, sizeof two, &needed) && two[0] == 2 && two[1] == 5 && needed == sizeof two);
+	CHECK(semaphore(counted, 0, two, 4, NULL) == (LONG)0xc0000004 && semaphore(lock, 0, two, sizeof two, NULL) == (LONG)0xc0000024);
+	CHECK(!mutant(lock, 0, &held, sizeof held, NULL) && held.count == 1 && !held.mine && !held.abandoned);
+	WaitForSingleObject(lock, INFINITE);
+	WaitForSingleObject(lock, INFINITE);
+	CHECK(!mutant(lock, 0, &held, sizeof held, NULL) && held.count == -1 && held.mine);
+	ReleaseMutex(lock);
+	ReleaseMutex(lock);
+	CHECK(!mutant(lock, 0, &held, sizeof held, NULL) && held.count == 1 && !held.mine);
+	when.QuadPart = -600000000;
+	CHECK(SetWaitableTimer(alarm, &when, 0, NULL, NULL, FALSE));
+	CHECK(!timer(alarm, 0, &due, sizeof due, NULL) && due.left > 500000000 && due.left <= 600000000 && !due.signaled);
+	CHECK(PostQueuedCompletionStatus(queue, 1, 2, NULL) && !port(queue, 0, two, sizeof(LONG), NULL) && two[0] == 1);
+	CloseHandle(counted);
+	CloseHandle(lock);
+	CloseHandle(alarm);
+	CloseHandle(queue);
+	return 0;
+}
+
+static int check_scatter(void)
+{
+	WCHAR path[MAX_PATH];
+	FILE_SEGMENT_ELEMENT pieces[3] = {{0}};
+	OVERLAPPED about = {0};
+	DWORD done;
+	BYTE *const pages = VirtualAlloc(NULL, 4 * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	const HANDLE file = CreateFileW(in_folder(path, L"scatter.bin"), GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+		FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+	CHECK(file != INVALID_HANDLE_VALUE);
+	pages[0] = 1;
+	pages[2 * 4096] = 2;
+	/* The last page of the memory goes first. */
+	pieces[0].Buffer = PtrToPtr64(pages + 2 * 4096);
+	pieces[1].Buffer = PtrToPtr64(pages);
+	CHECK(WriteFileGather(file, pieces, 2 * 4096, NULL, &about) || GetLastError() == ERROR_IO_PENDING);
+	CHECK(GetOverlappedResult(file, &about, &done, TRUE) && done == 2 * 4096);
+	pieces[0].Buffer = PtrToPtr64(pages + 4096);
+	pieces[1].Buffer = PtrToPtr64(pages + 3 * 4096);
+	CHECK(ReadFileScatter(file, pieces, 2 * 4096, NULL, &about) || GetLastError() == ERROR_IO_PENDING);
+	CHECK(GetOverlappedResult(file, &about, &done, TRUE) && done == 2 * 4096 && pages[4096] == 2 && pages[3 * 4096] == 1);
+	CloseHandle(file);
+	VirtualFree(pages, 0, MEM_RELEASE);
+	return 0;
+}
+
+static DWORD receive_whole(SOCKET from, char *text, DWORD room)
+{
+	DWORD have = 0;
+	int got;
+	while (have < room && (got = recv(from, text + have, (int)(room - have), 0)) > 0)
+		have += (DWORD)got;
+	return have;
+}
+
+static BOOL same(const char *left, const char *right, DWORD size)
+{
+	while (size && *left == *right)
+		++left, ++right, --size;
+	return !size;
+}
