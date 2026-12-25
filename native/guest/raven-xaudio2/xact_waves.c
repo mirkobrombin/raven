@@ -225,3 +225,91 @@ static HRESULT submit_piece(xact_wave *self, const BYTE *data)
 	}
 	return VOICE(self, SubmitSourceBuffer, &buffer, NULL);
 }
+
+static void go_on_reading(xact_wave *self)
+{
+	wave_reading *const reading = self->reading;
+	DWORD done;
+	if (reading->under_way) {
+		if (!self->engine->read_result(self->source.file, &reading->state, &done, FALSE)) {
+			if (GetLastError() == ERROR_IO_INCOMPLETE || GetLastError() == ERROR_IO_PENDING)
+				return;
+			done = 0;
+		}
+		reading->under_way = FALSE;
+		const BYTE *const data = reading->pieces[reading->next % PIECES].memory + reading->lead;
+		HRESULT status = done < reading->lead + reading->wanted ? XACT_READ_FAILED : reading->whole ? submit_whole(self, data, reading->at) : submit_piece(self, data);
+		if (reading->whole || FAILED(status))
+			reading->finished = TRUE;
+		if (FAILED(status)) {
+			InterlockedExchange(&self->ended, TRUE);
+			return;
+		}
+		++reading->next;
+		if (self->state & XACT_PREPARING) {
+			self->state = (self->state & ~XACT_PREPARING) | XACT_PREPARED;
+			tell_wave(self, NOTICE_WAVE_PREPARED);
+		}
+	}
+	if (!reading->finished && reading->next - (UINT32)self->pieces_done < PIECES)
+		begin_reading(self);
+}
+
+/* ---- what others do with it ---- */
+
+HRESULT make_wave(xact_engine *engine, const wave_source *source, xact_wave_bank *bank, UINT32 index, UINT32 flags, UINT32 offset, BYTE loops, BOOL filtered, BOOL reverberant, xact_wave **out)
+{
+	adpcm_format format;
+	XAUDIO2_SEND_DESCRIPTOR to[2] = {{0, &engine->mastering->iface.voice}, {0, (IXAudio2Voice *)engine->reverb}};
+	const XAUDIO2_VOICE_SENDS sends = {reverberant && engine->reverb ? 2 : 1, to};
+	HRESULT status = give_format(source->entry.format, &format);
+	if (FAILED(status))
+		return status;
+	if (FORMAT_KIND(source->entry.format) == WAVE_WMA && !source->seek_table)
+		return XACT_INVALID_DATA;
+	xact_wave *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.calls = &wave_calls;
+	made->callback.lpVtbl = &callback_calls;
+	made->engine = engine;
+	made->bank = bank;
+	made->index = (WORD)index;
+	made->source = *source;
+	made->flags = flags;
+	made->loops = made->loops_left = loops;
+	made->volume = 1;
+	made->state = XACT_PREPARED;
+	if (flags & XACT_UNITS_MS)
+		offset = (UINT32)((UINT64)offset * FORMAT_RATE(source->entry.format) / 1000);
+	if (offset && wave_length(&source->entry) && offset >= wave_length(&source->entry)) {
+		HeapFree(GetProcessHeap(), 0, made);
+		return XACT_PAST_THE_END;
+	}
+	status = IXAudio2_CreateSourceVoice(&engine->audio->IXAudio2_iface, &made->voice, &format.format, filtered ? XAUDIO2_VOICE_USEFILTER : 0, MOST_RATIO, &made->callback, &sends, NULL);
+	if (SUCCEEDED(status) && source->data)
+		status = submit_whole(made, source->data, offset);
+	else if (SUCCEEDED(status)) {
+		if (!(made->reading = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made->reading)))
+			status = E_OUTOFMEMORY;
+		else {
+			const UINT32 block = block_bytes(source->entry.format), second = format.format.nAvgBytesPerSec;
+			made->state = XACT_PREPARING;
+			made->reading->at = offset;
+			made->reading->whole = FORMAT_KIND(source->entry.format) == WAVE_WMA;
+			made->reading->piece_size = (max(second / 4, LEAST_PIECE) + block - 1) / block * block;
+			made->reading->state.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+			begin_reading(made);
+		}
+	}
+	if (FAILED(status)) {
+		if (made->voice)
+			VOICE(made, DestroyVoice);
+		HeapFree(GetProcessHeap(), 0, made);
+		return status;
+	}
+	made->next = engine->waves;
+	engine->waves = made;
+	*out = made;
+	return S_OK;
+}
