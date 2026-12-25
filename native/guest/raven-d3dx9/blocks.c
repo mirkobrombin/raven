@@ -282,3 +282,43 @@ static void encode_channel(const float values[16], BOOL is_signed, BYTE *out)
 			out[2 + byte] = (BYTE)(places >> (8 * byte));
 	}
 }
+
+void encode_block(D3DFORMAT id, const D3DXVECTOR4 pixels[16], BYTE *block)
+{
+	float colors[16][3], channel[16];
+	BYTE used[16];
+	BOOL holes = FALSE;
+	if (id == FORMAT_BC4 || id == FORMAT_BC4_SIGNED || id == FORMAT_BC5 || id == FORMAT_BC5_SIGNED) {
+		for (int part = 0; part < (id == FORMAT_BC5 || id == FORMAT_BC5_SIGNED ? 2 : 1); ++part) {
+			for (int pixel = 0; pixel < 16; ++pixel)
+				channel[pixel] = part ? pixels[pixel].y : pixels[pixel].x;
+			encode_channel(channel, id == FORMAT_BC4_SIGNED || id == FORMAT_BC5_SIGNED, block + 8 * part);
+		}
+		return;
+	}
+	for (int pixel = 0; pixel < 16; ++pixel) {
+		colors[pixel][0] = pixels[pixel].x;
+		colors[pixel][1] = pixels[pixel].y;
+		colors[pixel][2] = pixels[pixel].z;
+		used[pixel] = id != D3DFMT_DXT1 || pixels[pixel].w >= 0.5f;
+		holes |= !used[pixel];
+	}
+	if (id == D3DFMT_DXT1) {
+		encode_colors(colors, used, holes, block);
+		return;
+	}
+	if (id == D3DFMT_DXT2 || id == D3DFMT_DXT3)
+		for (int line = 0; line < 4; ++line) {
+			UINT row = 0;
+			for (int x = 0; x < 4; ++x)
+				row |= (UINT)(MIN(MAX(pixels[4 * line + x].w, 0.0f), 1.0f) * 15 + 0.5f) << (4 * x);
+			block[2 * line] = (BYTE)row;
+			block[2 * line + 1] = (BYTE)(row >> 8);
+		}
+	else {
+		for (int pixel = 0; pixel < 16; ++pixel)
+			channel[pixel] = pixels[pixel].w;
+		encode_channel(channel, FALSE, block);
+	}
+	encode_colors(colors, used, FALSE, block + 8);
+}
