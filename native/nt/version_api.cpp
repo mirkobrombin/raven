@@ -187,27 +187,10 @@ void register_version_api(ApiRegistry &registry, KernelContext &context)
 	const auto load = [&paths, &modules](ApiCall &call, std::u16string name) -> std::optional<std::vector<uint8_t>> {
 		const auto resolved = paths.resolve(name);
 		if (resolved && resolved->exists && std::filesystem::is_regular_file(resolved->host)) {
-			// One read of the whole file: a stream iterator takes seconds over a library of hundreds of megabytes.
-			std::ifstream stream(resolved->host, std::ios::binary | std::ios::ate);
-			const auto size = stream.tellg();
-			std::vector<uint8_t> bytes(size > 0 ? static_cast<size_t>(size) : 0);
-			stream.seekg(0);
-			if (size > 0 && !stream.read(reinterpret_cast<char *>(bytes.data()), size))
-				bytes.resize(static_cast<size_t>(stream.gcount()));
-			try {
-				const PEImage image(bytes);
-				for (const auto &resource : image.resources()) {
-					const auto *type = std::get_if<uint32_t>(&resource.type);
-					if (type && *type == rt_version) {
-						const auto data = image.file_span(resource.data_address, resource.size);
-						return std::vector<uint8_t>(data.begin(), data.end());
-					}
-				}
-			} catch (const std::runtime_error &) {
-				call.set_last_error(193);
-				return std::nullopt;
-			}
-			call.set_last_error(1813);
+			uint32_t error = 0;
+			if (auto block = version_resource(whole_file(resolved->host), error))
+				return block;
+			call.set_last_error(error);
 			return std::nullopt;
 		}
 		auto base = name.substr(name.find_last_of(u"\\/") == name.npos ? 0 : name.find_last_of(u"\\/") + 1);
