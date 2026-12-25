@@ -77,3 +77,26 @@ READS(wchar_t, wstring &)
 	}
 CHANGES(char)
 CHANGES(wchar_t)
+
+/* What a manipulator with a number does to the stream it is written to. */
+template <class N>
+struct _Smanip {
+	_Smanip(void(__cdecl *change)(ios_base &, N), N value) : change(change), value(value) {}
+	void(__cdecl *change)(ios_base &, N);
+	N value;
+};
+static void __cdecl clear_flags(ios_base &stream, int flags) { stream.setf(ios_base::_Fmtzero, flags); }
+static void __cdecl set_flags(ios_base &stream, int flags) { stream.setf(ios_base::_Fmtmask, flags); }
+static void __cdecl set_base(ios_base &stream, int base)
+{
+	stream.setf(base == 8 ? ios_base::oct : base == 10 ? ios_base::dec : base == 16 ? ios_base::hex : ios_base::_Fmtzero, ios_base::basefield);
+}
+static void __cdecl set_precision(ios_base &stream, streamsize digits) { stream.precision(int(digits)); }
+static void __cdecl set_width(ios_base &stream, streamsize width) { stream.width(width); }
+EXPORT _Smanip<int> __cdecl resetiosflags(int flags) { return _Smanip<int>(clear_flags, flags); }
+EXPORT _Smanip<int> __cdecl setiosflags(int flags) { return _Smanip<int>(set_flags, flags); }
+EXPORT _Smanip<int> __cdecl setbase(int base) { return _Smanip<int>(set_base, base); }
+EXPORT _Smanip<streamsize> __cdecl setprecision(streamsize digits) { return _Smanip<streamsize>(set_precision, digits); }
+EXPORT _Smanip<streamsize> __cdecl setw(streamsize width) { return _Smanip<streamsize>(set_width, width); }
+
+}
