@@ -183,3 +183,76 @@ HRESULT attach(surface *to, surface *what, int version, BOOL own)
 		what->root = to->root;
 	return DD_OK;
 }
+
+/* The smaller pictures of a texture, each hanging on the one before. */
+static HRESULT add_levels(surface *top)
+{
+	DDSURFACEDESC2 about = top->about;
+	surface *above = top;
+	for (DWORD left = about.dwMipMapCount; left > 1; --left) {
+		about.dwWidth = max(about.dwWidth / 2, 1U);
+		about.dwHeight = max(about.dwHeight / 2, 1U);
+		about.dwMipMapCount = left - 1;
+		about.ddsCaps.dwCaps2 |= DDSCAPS2_MIPMAPSUBLEVEL;
+		surface *const level = new_surface(top->owner, &about, top->version);
+		if (!level)
+			return DDERR_OUTOFMEMORY;
+		HRESULT status = attach(above, level, top->version, TRUE);
+		if (SUCCEEDED(status))
+			status = add_pixels(level);
+		if (FAILED(status))
+			return status;
+		above = level;
+	}
+	return DD_OK;
+}
+
+static HRESULT add_sides(surface *top)
+{
+	static const DWORD sides[] = {DDSCAPS2_CUBEMAP_NEGATIVEX, DDSCAPS2_CUBEMAP_POSITIVEY, DDSCAPS2_CUBEMAP_NEGATIVEY, DDSCAPS2_CUBEMAP_POSITIVEZ, DDSCAPS2_CUBEMAP_NEGATIVEZ};
+	const DWORD wanted = top->sides;
+	for (int at = 0; at < (int)ARRAYSIZE(sides); ++at) {
+		DDSURFACEDESC2 about = top->about;
+		if (!(wanted & sides[at]))
+			continue;
+		about.ddsCaps.dwCaps2 = (about.ddsCaps.dwCaps2 & ~(DWORD)DDSCAPS2_CUBEMAP_ALLFACES) | sides[at];
+		surface *const side = new_surface(top->owner, &about, top->version);
+		if (!side)
+			return DDERR_OUTOFMEMORY;
+		side->side = at + 1;
+		HRESULT status = attach(top, side, top->version, TRUE);
+		if (SUCCEEDED(status))
+			status = add_pixels(side);
+		if (SUCCEEDED(status))
+			status = add_levels(side);
+		if (FAILED(status))
+			return status;
+	}
+	return DD_OK;
+}
+
+/* The surfaces that take turns on the screen: each one leads to the next, and the last one back to the front. */
+static HRESULT add_chain(surface *front, DWORD count)
+{
+	surface *before = front;
+	for (DWORD at = 0; at < count; ++at) {
+		DDSURFACEDESC2 about = front->about;
+		about.dwFlags &= ~(DWORD)DDSD_BACKBUFFERCOUNT;
+		about.dwBackBufferCount = 0;
+		about.ddsCaps.dwCaps &= ~(DWORD)(DDSCAPS_PRIMARYSURFACE | DDSCAPS_FRONTBUFFER | DDSCAPS_VISIBLE);
+		if (!at)
+			about.ddsCaps.dwCaps |= DDSCAPS_BACKBUFFER;
+		surface *const back = new_surface(front->owner, &about, front->version);
+		if (!back)
+			return DDERR_OUTOFMEMORY;
+		HRESULT status = attach(front, back, front->version, TRUE);
+		if (SUCCEEDED(status))
+			status = add_pixels(back);
+		if (FAILED(status))
+			return status;
+		before->back = back;
+		before = back;
+	}
+	before->back = front;
+	return DD_OK;
+}
