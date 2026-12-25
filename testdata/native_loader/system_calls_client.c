@@ -153,3 +153,99 @@ static BOOL same(const char *left, const char *right, DWORD size)
 		++left, ++right, --size;
 	return !size;
 }
+
+static int check_sending(void)
+{
+	WCHAR path[MAX_PATH];
+	WSADATA data;
+	struct sockaddr_in address = {AF_INET};
+	int length = sizeof address;
+	TRANSMIT_FILE_BUFFERS around = {"<<", 2, ">>", 2};
+	TRANSMIT_PACKETS_ELEMENT parts[2] = {{0}};
+	OVERLAPPED about = {0};
+	GUID identity = WSAID_TRANSMITPACKETS;
+	LPFN_TRANSMITPACKETS packets = NULL;
+	char text[32];
+	DWORD size, flags;
+	WSAStartup(MAKEWORD(2, 2), &data);
+	const SOCKET listener = socket(AF_INET, SOCK_STREAM, 0), sender = socket(AF_INET, SOCK_STREAM, 0);
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(!bind(listener, (struct sockaddr *)&address, sizeof address) && !listen(listener, 1) && !getsockname(listener, (struct sockaddr *)&address, &length));
+	CHECK(!connect(sender, (struct sockaddr *)&address, sizeof address));
+	const SOCKET receiver = accept(listener, NULL, NULL);
+	CHECK(write_file(in_folder(path, L"sent.txt"), "0123456789", 10));
+	const HANDLE file = CreateFileW(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+	CHECK(TransmitFile(sender, file, 0, 0, NULL, &around, 0) && receive_whole(receiver, text, 14) == 14 && same(text, "<<0123456789>>", 14));
+	CHECK(!WSAIoctl(sender, SIO_GET_EXTENSION_FUNCTION_POINTER, &identity, sizeof identity, &packets, sizeof packets, &size, NULL, NULL) && packets);
+	parts[0].dwElFlags = TP_ELEMENT_FILE;
+	parts[0].cLength = 3;
+	parts[0].nFileOffset.QuadPart = 4;
+	parts[0].hFile = file;
+	parts[1].dwElFlags = TP_ELEMENT_MEMORY;
+	parts[1].cLength = 2;
+	parts[1].pBuffer = "ok";
+	about.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+	CHECK(packets(sender, parts, 2, 0, &about, 0) || WSAGetLastError() == ERROR_IO_PENDING);
+	CHECK(WSAGetOverlappedResult(sender, &about, &size, TRUE, &flags) && size == 5);
+	CHECK(receive_whole(receiver, text, 5) == 5 && same(text, "456ok", 5));
+	CloseHandle(about.hEvent);
+	CloseHandle(file);
+	closesocket(receiver);
+	closesocket(sender);
+	closesocket(listener);
+	WSACleanup();
+	return 0;
+}
+
+static int check_directory_names(void)
+{
+	const WCHAR *names[] = {L"CN=Ann,OU=Desk,DC=example,DC=com"}, *hosts[] = {L"web"};
+	WCHAR **made = NULL;
+	DS_NAME_RESULTW *result = NULL;
+	DWORD count = 0;
+	CHECK(!DsCrackNamesW(NULL, DS_NAME_FLAG_SYNTACTICAL_ONLY, DS_FQDN_1779_NAME, DS_CANONICAL_NAME, 1, names, &result) && result && result->cItems == 1);
+	CHECK(!result->rItems[0].status && !lstrcmpW(result->rItems[0].pName, L"example.com/Desk/Ann"));
+	DsFreeNameResultW(result);
+	CHECK(!DsGetSpnW(DS_SPN_DNS_HOST, L"HTTP", NULL, 8080, 1, hosts, NULL, &count, &made) && count == 1 && !lstrcmpW(made[0], L"HTTP/web:8080"));
+	DsFreeSpnArrayW(count, made);
+	return 0;
+}
+
+static int check_accounts(void)
+{
+	BYTE everyone[SECURITY_MAX_SID_SIZE], known[SECURITY_MAX_SID_SIZE];
+	WCHAR domain[64], name[64];
+	DWORD size = sizeof everyone, domain_size = 64, name_size = 64;
+	SID_NAME_USE use;
+	CHECK(LookupAccountNameW(NULL, L"Everyone", everyone, &size, domain, &domain_size, &use) && use == SidTypeWellKnownGroup);
+	size = sizeof known;
+	CHECK(CreateWellKnownSid(WinWorldSid, NULL, known, &size) && EqualSid(everyone, known));
+	domain_size = 64;
+	CHECK(LookupAccountSidW(NULL, known, name, &name_size, domain, &domain_size, &use) && !lstrcmpW(name, L"Everyone"));
+	size = 0;
+	domain_size = 0;
+	CHECK(!LookupAccountNameW(NULL, L"Everyone", NULL, &size, NULL, &domain_size, &use) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && size == GetLengthSid(known));
+	return 0;
+}
+
+/* SYMSRV_INDEX_INFOW, which the headers here lack. */
+typedef struct {
+	DWORD size;
+	WCHAR file[MAX_PATH + 1];
+	BOOL stripped;
+	DWORD stamp, image_size;
+	WCHAR debug_file[MAX_PATH + 1], symbols[MAX_PATH + 1];
+	GUID identity;
+	DWORD signature, age;
+} index_information;
+
+static LONG CALLBACK end_with_code(EXCEPTION_POINTERS *raised)
+{
+	ExitThread(raised->ExceptionRecord->ExceptionCode);
+}
+
+static DWORD WINAPI call_missing(void *hook)
+{
+	((void *(WINAPI *)(const char *, const char *))hook)("no-such-library.dll", "Nothing");
+	return 0;
+}
