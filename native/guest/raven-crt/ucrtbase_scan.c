@@ -384,3 +384,90 @@ static int scan_format(scan_source *from, const wchar_t *format, va_list argumen
 		converted = 1;
 	}
 	return assigned;
+}
+
+#define SCANF_SECURE 1ULL
+
+static int scan_from(scan_source *from, const void *format, va_list arguments, unsigned long long options)
+{
+	wchar_t near_format[128], *copy = NULL;
+	const wchar_t *wide = format;
+	if (!format || (!from->text && !from->stream && from->left)) {
+		set_errno(22);
+		return SCAN_END;
+	}
+	if (!from->wide) {
+		const size_t length = strlen(format);
+		wide = copy = length < sizeof near_format / sizeof *near_format ? near_format : malloc((length + 1) * sizeof *copy);
+		if (!copy)
+			return SCAN_END;
+		for (size_t at = 0; at <= length; ++at)
+			copy[at] = ((const unsigned char *)format)[at];
+	}
+	const int result = scan_format(from, wide, arguments, !from->wide, (options & SCANF_SECURE) != 0);
+	scan_leave(from);
+	if (copy != near_format)
+		free(copy);
+	return result;
+}
+
+/* ---- the common entry points ---- */
+
+CRT int __stdio_common_vsscanf(unsigned long long options, const char *input, size_t count, const char *format, void *locale, va_list arguments)
+{
+	scan_source from = {.text = input, .left = count ? count : !input};
+	return scan_from(&from, format, arguments, options);
+}
+
+CRT int __stdio_common_vswscanf(unsigned long long options, const wchar_t *input, size_t count, const wchar_t *format, void *locale, va_list arguments)
+{
+	scan_source from = {.text = input, .left = count ? count : !input, .wide = 1};
+	return scan_from(&from, format, arguments, options);
+}
+
+CRT int __stdio_common_vfscanf(unsigned long long options, void *stream, const char *format, void *locale, va_list arguments)
+{
+	scan_source from = {.stream = stream, .left = !stream};
+	return scan_from(&from, format, arguments, options);
+}
+
+CRT int __stdio_common_vfwscanf(unsigned long long options, void *stream, const wchar_t *format, void *locale, va_list arguments)
+{
+	scan_source from = {.stream = stream, .left = !stream, .wide = 1};
+	return scan_from(&from, format, arguments, options);
+}
+
+CRT int __conio_common_vcscanf(unsigned long long options, const char *format, void *locale, va_list arguments)
+{
+	scan_source from = {0};
+	return scan_from(&from, format, arguments, options);
+}
+
+CRT int __conio_common_vcwscanf(unsigned long long options, const wchar_t *format, void *locale, va_list arguments)
+{
+	scan_source from = {.wide = 1};
+	return scan_from(&from, format, arguments, options);
+}
+
+CRT int vsscanf(const char *input, const char *format, va_list arguments) { return __stdio_common_vsscanf(0, input, (size_t)-1, format, NULL, arguments); }
+CRT int vswscanf(const wchar_t *input, const wchar_t *format, va_list arguments)
+{
+	return __stdio_common_vswscanf(0, input, (size_t)-1, format, NULL, arguments);
+}
+
+/* The functions with their arguments after the format. */
+#define SCANS(name, source, character, common, options, ...) \
+	CRT int name(source, const character *format, ...) \
+	{ \
+		va_list arguments; \
+		va_start(arguments, format); \
+		const int result = common(options, __VA_ARGS__, format, NULL, arguments); \
+		va_end(arguments); \
+		return result; \
+	}
+SCANS(sscanf, const char *input, char, __stdio_common_vsscanf, 0, input, (size_t)-1)
+SCANS(sscanf_s, const char *input, char, __stdio_common_vsscanf, SCANF_SECURE, input, (size_t)-1)
+SCANS(swscanf, const wchar_t *input, wchar_t, __stdio_common_vswscanf, 0, input, (size_t)-1)
+SCANS(swscanf_s, const wchar_t *input, wchar_t, __stdio_common_vswscanf, SCANF_SECURE, input, (size_t)-1)
+SCANS(fscanf, void *stream, char, __stdio_common_vfscanf, 0, stream)
+#undef SCANS
