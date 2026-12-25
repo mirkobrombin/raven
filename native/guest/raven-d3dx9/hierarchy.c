@@ -154,3 +154,94 @@ static HRESULT load_vectors(x_values *values, DWORD count, D3DXKEY_VECTOR3 **lis
 	}
 	return D3D_OK;
 }
+
+static HRESULT load_turns(x_values *values, DWORD count, keys *own)
+{
+	if (own->turns)
+		return D3D_OK;
+	if (!(own->turns = ALLOC(MAX(count, 1) * sizeof *own->turns)))
+		return E_OUTOFMEMORY;
+	for (; own->turn_count < count; ++own->turn_count) {
+		D3DXKEY_QUATERNION *const one = &own->turns[own->turn_count];
+		const float *const from = take_key(values, 4, &one->Time);
+		if (!from)
+			return E_FAIL;
+		/* The file has w first. */
+		one->Value = (D3DXQUATERNION){from[1], from[2], from[3], from[0]};
+	}
+	return D3D_OK;
+}
+
+static HRESULT load_matrices(x_values *values, DWORD count, keys *own)
+{
+	if (own->scales || own->turns || own->moves)
+		return D3D_OK;
+	own->scales = ALLOC(MAX(count, 1) * sizeof *own->scales);
+	own->turns = ALLOC(MAX(count, 1) * sizeof *own->turns);
+	own->moves = ALLOC(MAX(count, 1) * sizeof *own->moves);
+	if (!own->scales || !own->turns || !own->moves)
+		return E_OUTOFMEMORY;
+	for (DWORD index = 0; index < count; ++index) {
+		D3DXQUATERNION turn;
+		D3DXMATRIX whole;
+		float time;
+		const float *const from = take_key(values, 16, &time);
+		if (!from)
+			return E_FAIL;
+		memcpy(&whole, from, sizeof whole);
+		if (FAILED(D3DXMatrixDecompose(&own->scales[index].Value, &turn, &own->moves[index].Value, &whole)))
+			D3DXQuaternionIdentity(&turn);
+		own->turns[index].Value = (D3DXQUATERNION){-turn.x, -turn.y, -turn.z, turn.w};
+		own->scales[index].Time = own->turns[index].Time = own->moves[index].Time = time;
+	}
+	own->scale_count = own->turn_count = own->move_count = count;
+	return D3D_OK;
+}
+
+static HRESULT load_keys(ID3DXFileData *of, keys *own)
+{
+	x_values values;
+	HRESULT result = open_values(of, &values);
+	if (FAILED(result))
+		return result;
+	const DWORD kind = take_dword(&values), count = take_dword(&values);
+	/* No key is shorter than a time, a count and three values. */
+	if (count > (size_t)(values.end - values.at) / 20)
+		result = E_FAIL;
+	else if (kind == KEY_ROTATION)
+		result = load_turns(&values, count, own);
+	else if (kind == KEY_SCALE)
+		result = load_vectors(&values, count, &own->scales, &own->scale_count);
+	else if (kind == KEY_TRANSLATION)
+		result = load_vectors(&values, count, &own->moves, &own->move_count);
+	else if (kind == KEY_MATRIX)
+		result = load_matrices(&values, count, own);
+	close_values(&values);
+	return result;
+}
+
+static HRESULT load_animation(ID3DXFileData *of, ID3DXKeyframedAnimationSet *to)
+{
+	keys own = {0};
+	SIZE_T children = 0;
+	HRESULT result = D3D_OK;
+	of->lpVtbl->GetChildren(of, &children);
+	for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+		ID3DXFileData *child;
+		GUID kind;
+		if (FAILED(result = of->lpVtbl->GetChild(of, index, &child)))
+			break;
+		child->lpVtbl->GetType(child, &kind);
+		if (IsEqualGUID(&kind, &X_Frame) && !own.name)
+			own.name = object_name(child);
+		else if (IsEqualGUID(&kind, &X_AnimationKey))
+			result = load_keys(child, &own);
+		child->lpVtbl->Release(child);
+	}
+	if (SUCCEEDED(result) && (!own.name || !(own.scale_count || own.turn_count || own.move_count)))
+		result = E_FAIL;
+	if (SUCCEEDED(result))
+		result = to->lpVtbl->RegisterAnimationSRTKeys(to, own.name, own.scale_count, own.turn_count, own.move_count, own.scales, own.turns, own.moves, NULL);
+	free_keys(&own);
+	return result;
+}
