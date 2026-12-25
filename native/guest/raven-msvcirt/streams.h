@@ -147,3 +147,90 @@ private:
 	friend class ostream;
 	friend class stdiostream;
 };
+
+class EXPORT streambuf {
+public:
+	virtual ~streambuf();
+	int in_avail() const;
+	int out_waiting() const;
+	int sgetc();
+	int snextc();
+	int sbumpc();
+	void stossc();
+	int sputbackc(char);
+	int sputc(int);
+	int sputn(const char *, int);
+	int sgetn(char *, int);
+	virtual int sync();
+	virtual streambuf *setbuf(char *, int);
+	virtual streampos seekoff(streamoff, ios::seek_dir, int = ios::in | ios::out);
+	virtual streampos seekpos(streampos, int = ios::in | ios::out);
+	virtual int xsputn(const char *, int);
+	virtual int xsgetn(char *, int);
+	virtual int overflow(int = EOF) = 0;
+	virtual int underflow() = 0;
+	virtual int pbackfail(int);
+	void dbp();
+	void setlock();
+	void clrlock();
+	void lock();
+	void unlock();
+	streambuf(const streambuf &);
+	streambuf &operator=(const streambuf &);
+
+protected:
+	streambuf();
+	streambuf(char *, int);
+	char *base() const;
+	char *ebuf() const;
+	char *pbase() const;
+	char *pptr() const;
+	char *epptr() const;
+	char *eback() const;
+	char *gptr() const;
+	char *egptr() const;
+	int blen() const;
+	void setp(char *, char *);
+	void setg(char *, char *, char *);
+	void pbump(int);
+	void gbump(int);
+	void setb(char *, char *, int = 0);
+	int unbuffered() const;
+	void unbuffered(int);
+	int allocate();
+	virtual int doallocate();
+	_CRT_CRITICAL_SECTION *lockptr();
+
+	int owned_, unbuffered_, kept_;
+	char *base_, *base_end_, *put_first_, *put_, *put_end_, *get_first_, *get_, *get_end_;
+	int unlocked_;
+	_CRT_CRITICAL_SECTION section_;
+	friend class ios;
+};
+
+class EXPORT filebuf : public streambuf {
+public:
+	enum { raven_closed = -1 };
+	static const int openprot, sh_none, sh_read, sh_write, binary, text;
+
+	filebuf();
+	filebuf(int);
+	filebuf(int, char *, int);
+	filebuf(const filebuf &);
+	filebuf &operator=(const filebuf &);
+	virtual ~filebuf();
+	filebuf *attach(int);
+	int fd() const;
+	int is_open() const;
+	filebuf *open(const char *, int, int = openprot);
+	filebuf *close();
+	int setmode(int = text);
+	virtual int overflow(int = EOF);
+	virtual int underflow();
+	virtual streambuf *setbuf(char *, int);
+	virtual streampos seekoff(streamoff, ios::seek_dir, int);
+	virtual int sync();
+
+private:
+	int file_, raven_opened_;
+};
