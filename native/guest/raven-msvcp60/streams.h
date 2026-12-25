@@ -475,3 +475,101 @@ private:
 		if (ipfx())
 			try {
 				use_facet<reader>(ios::getloc()).get(place(ios::rdbuf()), place(nullptr), *this, state, read);
+				if (state & ios_base::failbit || read < least || read > most)
+					state |= ios_base::failbit;
+				else
+					value = N(read);
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		ios::setstate(state);
+		return *this;
+	}
+
+	streamsize count_;
+};
+
+template <class E, class T>
+struct raven_reading {
+	typedef basic_istream<E, T> stream;
+	static void spaces(stream &from) { from.spaces(ios_base::eofbit); }
+	static stream &letter(stream &from, E &to)
+	{
+		int state = ios_base::goodbit;
+		if (from.ipfx())
+			try {
+				const typename T::int_type read = from.rdbuf()->sbumpc();
+				if (T::eq_int_type(T::eof(), read))
+					state |= ios_base::eofbit | ios_base::failbit;
+				else
+					to = T::to_char_type(read);
+			} catch (...) {
+				from.setstate(ios_base::badbit, true);
+			}
+		from.setstate(state);
+		return from;
+	}
+	static stream &word(stream &from, E *to)
+	{
+		int state = ios_base::goodbit;
+		const E *const begin = to;
+		if (from.ipfx())
+			try {
+				const ctype<E> &letters = use_facet<ctype<E>>(from.getloc());
+				streamsize room = from.width() > 0 ? from.width() : streamsize(size_t(-1) / 2 / sizeof(E));
+				for (typename T::int_type read = from.rdbuf()->sgetc(); --room > 0; read = from.rdbuf()->snextc()) {
+					if (T::eq_int_type(T::eof(), read)) {
+						state |= ios_base::eofbit;
+						break;
+					}
+					if (letters.is(ctype_base::space, T::to_char_type(read)) || !read)
+						break;
+					*to++ = T::to_char_type(read);
+				}
+			} catch (...) {
+				from.setstate(ios_base::badbit, true);
+			}
+		*to = E(0);
+		from.width(0);
+		from.setstate(to == begin ? state | ios_base::failbit : state);
+		return from;
+	}
+	template <class A>
+	static stream &word(stream &from, basic_string<E, T, A> &to)
+	{
+		int state = ios_base::goodbit;
+		bool any = false;
+		if (from.ipfx())
+			try {
+				const ctype<E> &letters = use_facet<ctype<E>>(from.getloc());
+				to.erase();
+				size_t room = from.width() > 0 && size_t(from.width()) < to.max_size() ? from.width() : to.max_size();
+				for (typename T::int_type read = from.rdbuf()->sgetc(); room; --room, read = from.rdbuf()->snextc()) {
+					if (T::eq_int_type(T::eof(), read)) {
+						state |= ios_base::eofbit;
+						break;
+					}
+					if (letters.is(ctype_base::space, T::to_char_type(read)))
+						break;
+					to.append(1, T::to_char_type(read));
+					any = true;
+				}
+			} catch (...) {
+				from.setstate(ios_base::badbit, true);
+			}
+		from.width(0);
+		from.setstate(any ? state : state | ios_base::failbit);
+		return from;
+	}
+	template <class A>
+	static stream &line(stream &from, basic_string<E, T, A> &to, E end)
+	{
+		int state = ios_base::goodbit;
+		bool any = false;
+		to.erase();
+		if (from.ipfx(true))
+			try {
+				for (typename T::int_type read = from.rdbuf()->sgetc();; read = from.rdbuf()->snextc()) {
+					if (T::eq_int_type(T::eof(), read)) {
+						state |= ios_base::eofbit;
+						break;
