@@ -1448,3 +1448,95 @@ static HRESULT row_place(node *top, const node *row, VARIANT *out)
 	release_memory(rows);
 	return give_number(out, index < count ? index : -1);
 }
+
+static HRESULT row_index(object *self, VARIANT *out) { return row_place(table_of(of(self)), of(self), out); }
+static HRESULT section_row_index(object *self, VARIANT *out) { return row_place(of(self)->parent, of(self), out); }
+
+static HRESULT cell_index(object *self, VARIANT *out)
+{
+	const node *one;
+	int index = 0;
+	if (!of(self)->parent)
+		return give_number(out, -1);
+	for (one = of(self)->previous; one; one = one->previous)
+		index += is_cell(one, NULL);
+	return give_number(out, index);
+}
+
+static const member table_members[] = {
+	{L"rows", table_rows},
+	{L"cells", table_cells},
+	{L"tBodies", table_bodies},
+	{L"tHead", table_head},
+	{L"tFoot", table_foot},
+	{L"caption", table_caption},
+	{L"createTHead", .call = make_head},
+	{L"createTFoot", .call = make_foot},
+	{L"createCaption", .call = make_caption},
+	{L"deleteTHead", .call = drop_head},
+	{L"deleteTFoot", .call = drop_foot},
+	{L"deleteCaption", .call = drop_caption},
+	{L"insertRow", .call = insert_row},
+	{L"deleteRow", .call = delete_row},
+	{L"cols", .attribute = L"cols", .kind = AS_NUMBER},
+	{L"cellPadding", .attribute = L"cellpadding", .kind = AS_VALUE},
+	{L"cellSpacing", .attribute = L"cellspacing", .kind = AS_VALUE},
+	{L"frame", .attribute = L"frame", .kind = AS_TEXT},
+	{L"rules", .attribute = L"rules", .kind = AS_TEXT},
+	{L"summary", .attribute = L"summary", .kind = AS_TEXT},
+	{0}};
+
+static const member section_members[] = {
+	{L"rows", table_rows},
+	{L"insertRow", .call = insert_row},
+	{L"deleteRow", .call = delete_row},
+	{0}};
+
+static const member row_members[] = {
+	{L"cells", row_cells},
+	{L"rowIndex", row_index},
+	{L"sectionRowIndex", section_row_index},
+	{L"insertCell", .call = insert_cell},
+	{L"deleteCell", .call = delete_cell},
+	{0}};
+
+static const member cell_members[] = {
+	{L"cellIndex", cell_index},
+	{L"colSpan", .attribute = L"colspan", .kind = AS_NUMBER, .otherwise = 1},
+	{L"rowSpan", .attribute = L"rowspan", .kind = AS_NUMBER, .otherwise = 1},
+	{L"span", .attribute = L"span", .kind = AS_NUMBER, .otherwise = 1},
+	{L"abbr", .attribute = L"abbr", .kind = AS_TEXT},
+	{L"axis", .attribute = L"axis", .kind = AS_TEXT},
+	{L"headers", .attribute = L"headers", .kind = AS_TEXT},
+	{L"scope", .attribute = L"scope", .kind = AS_TEXT},
+	{0}};
+
+/* ---- the attributes of looks that many tags share ---- */
+
+static const member look_members[] = {
+	{L"align", .attribute = L"align", .kind = AS_TEXT},
+	{L"vAlign", .attribute = L"valign", .kind = AS_TEXT},
+	{L"noWrap", .attribute = L"nowrap", .kind = AS_FLAG},
+	{L"bgColor", .attribute = L"bgcolor", .kind = AS_TEXT},
+	{L"background", .attribute = L"background", .kind = AS_ADDRESS},
+	{L"border", .attribute = L"border", .kind = AS_VALUE},
+	{L"borderColor", .attribute = L"bordercolor", .kind = AS_TEXT},
+	{L"borderColorLight", .attribute = L"bordercolorlight", .kind = AS_TEXT},
+	{L"borderColorDark", .attribute = L"bordercolordark", .kind = AS_TEXT},
+	{L"width", .attribute = L"width", .kind = AS_VALUE},
+	{L"height", .attribute = L"height", .kind = AS_VALUE},
+	{L"color", .attribute = L"color", .kind = AS_TEXT},
+	{L"face", .attribute = L"face", .kind = AS_TEXT},
+	{L"size", .attribute = L"size", .kind = AS_VALUE},
+	{L"noShade", .attribute = L"noshade", .kind = AS_FLAG},
+	{L"clear", .attribute = L"clear", .kind = AS_TEXT},
+	{L"compact", .attribute = L"compact", .kind = AS_FLAG},
+	{L"start", .attribute = L"start", .kind = AS_NUMBER, .otherwise = 1},
+	{L"type", .attribute = L"type", .kind = AS_TEXT},
+	{L"value", .attribute = L"value", .kind = AS_VALUE},
+	{L"cite", .attribute = L"cite", .kind = AS_TEXT},
+	{L"dateTime", .attribute = L"datetime", .kind = AS_TEXT},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{0}};
+
+/* ---- the page's own elements ---- */
