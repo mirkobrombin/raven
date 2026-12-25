@@ -182,3 +182,100 @@ static BOOL take_ranges(HWND window, Job *job)
 	job->count = count;
 	return TRUE;
 }
+
+static BOOL take_pages(HWND window, Job *job)
+{
+	BOOL first, last;
+	if (job->sheet)
+		return take_ranges(window, job);
+	PRINTPAGERANGE one = {GetDlgItemInt(window, FROM, &first, FALSE), GetDlgItemInt(window, TO, &last, FALSE)};
+	if (!first)
+		return wrong(window, FROM, L"The From value cannot be empty.");
+	if (!last)
+		one.nToPage = one.nFromPage;
+	if (!within(job, &one))
+		return out_of_pages(window, job);
+	job->ranges[0] = one;
+	return TRUE;
+}
+
+BOOL job_take(HWND window, Job *job)
+{
+	BOOL read;
+	DWORD flags = job->flags & ~(DWORD)CHOSEN;
+	const UINT copies = GetDlgItemInt(window, COPIES, &read, FALSE);
+	if (GetDlgItem(window, COPIES) && (!read || !copies || copies > 9999))
+		return wrong(window, COPIES, L"The number of copies must be between 1 and 9999.");
+	if (IsDlgButtonChecked(window, PAGES) == BST_CHECKED) {
+		if (!take_pages(window, job))
+			return FALSE;
+		flags |= PD_PAGENUMS;
+	} else if (IsDlgButtonChecked(window, SELECTION) == BST_CHECKED) {
+		flags |= PD_SELECTION;
+	} else if (GetDlgItem(window, CURRENT_PAGE) && IsDlgButtonChecked(window, CURRENT_PAGE) == BST_CHECKED) {
+		flags |= PD_CURRENTPAGE;
+	}
+	if (IsDlgButtonChecked(window, TO_FILE) == BST_CHECKED)
+		flags |= PD_PRINTTOFILE;
+	if (IsDlgButtonChecked(window, COLLATE) == BST_CHECKED)
+		flags |= PD_COLLATE;
+	if (GetDlgItem(window, COPIES))
+		job->copies = copies;
+	job->flags = flags;
+	return TRUE;
+}
+
+BOOL job_command(HWND window, Job *job, WPARAM wparam, BOOL *changed)
+{
+	*changed = FALSE;
+	switch (LOWORD(wparam)) {
+	case PRINTERS:
+		if (HIWORD(wparam) != CBN_SELCHANGE)
+			return TRUE;
+		if (take_printer(GetDlgItem(window, PRINTERS), &job->device))
+			*changed = TRUE;
+		else
+			fill_printers(GetDlgItem(window, PRINTERS), &job->device);
+		show_device(window, job);
+		return TRUE;
+	case PROPERTIES: {
+		Setup setup = {.device = &job->device};
+		show_setup(&setup, GetAncestor(window, GA_ROOT));
+		return TRUE;
+	}
+	case FROM:
+	case TO:
+		/* Who types pages means to print those. */
+		if (HIWORD(wparam) == EN_CHANGE && GetFocus() == GetDlgItem(window, LOWORD(wparam)))
+			CheckRadioButton(window, ALL_PAGES, CURRENT_PAGE, PAGES);
+		return TRUE;
+	case COPIES:
+		if (HIWORD(wparam) == EN_CHANGE)
+			show_collated(window);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+void job_copies(Job *job)
+{
+	DEVMODEW *mode = job->device.mode;
+	/* The copies of a printer that makes none itself are the program's work, whatever it asked for. */
+	const BOOL in_settings = (job->flags & PD_USEDEVMODECOPIESANDCOLLATE) != 0 && device_asks(&job->device, DC_COPIES, NULL) > 1;
+	mode->dmFields |= DM_COPIES;
+	mode->dmCopies = (short)(in_settings ? job->copies : 1);
+	if (!in_settings)
+		return;
+	mode->dmFields |= DM_COLLATE;
+	mode->dmCollate = job->flags & PD_COLLATE ? DMCOLLATE_TRUE : DMCOLLATE_FALSE;
+	job->copies = 1;
+	job->flags &= ~(DWORD)PD_COLLATE;
+}
+
+/* ---- the plain dialog ---- */
+
+typedef struct PrintDialog {
+	Job job;
+	Hook hook;
+	PRINTDLGW *request;
+} PrintDialog;
