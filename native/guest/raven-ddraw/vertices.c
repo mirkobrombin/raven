@@ -245,3 +245,93 @@ DWORD clip_flags(const lit_vertex *from)
 	return (from->x < -from->w ? D3DCLIP_LEFT : 0) | (from->x > from->w ? D3DCLIP_RIGHT : 0) | (from->y > from->w ? D3DCLIP_TOP : 0) | (from->y < -from->w ? D3DCLIP_BOTTOM : 0) | (from->z < 0 ? D3DCLIP_FRONT : 0) |
 		(from->z > from->w ? D3DCLIP_BACK : 0);
 }
+
+void place_vertex(const device *self, const lit_vertex *from, float *out)
+{
+	const D3DVIEWPORT7 *const view = &self->now.view;
+	const float near_one = from->w ? 1 / from->w : 1;
+	out[0] = view->dwX + (from->x * near_one + 1) * view->dwWidth / 2;
+	out[1] = view->dwY + (1 - from->y * near_one) * view->dwHeight / 2;
+	out[2] = view->dvMinZ + from->z * near_one * (view->dvMaxZ - view->dvMinZ);
+	out[3] = near_one;
+}
+
+/* ---- buffers ---- */
+
+vertex_buffer *buffer_of(void *from) { return from ? ((face *)from)->owner : NULL; }
+static int version_of(void *from) { return ((face *)from)->version; }
+
+static HRESULT WINAPI buffer_query(IDirect3DVertexBuffer7 *self, REFIID iid, void **out)
+{
+	static const IID *const versions[] = {&IID_IDirect3DVertexBuffer, &IID_IDirect3DVertexBuffer7};
+	const int version = version_of(self);
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, versions[version]) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&buffer_of(self)->held);
+	return S_OK;
+}
+static ULONG WINAPI buffer_reference(IDirect3DVertexBuffer7 *self) { return InterlockedIncrement(&buffer_of(self)->held); }
+static ULONG WINAPI buffer_release(IDirect3DVertexBuffer7 *self)
+{
+	vertex_buffer *const gone = buffer_of(self);
+	const LONG left = InterlockedDecrement(&gone->held);
+	if (!left) {
+		release(gone->bytes);
+		release(gone);
+	}
+	return left;
+}
+static HRESULT WINAPI buffer_lock(IDirect3DVertexBuffer7 *self, DWORD flags, void **out, DWORD *size)
+{
+	vertex_buffer *const from = buffer_of(self);
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	if (from->about.dwCaps & D3DVBCAPS_OPTIMIZED)
+		return D3DERR_VERTEXBUFFEROPTIMIZED;
+	InterlockedIncrement(&from->locked);
+	*out = from->bytes;
+	if (size)
+		*size = from->size;
+	return D3D_OK;
+}
+static HRESULT WINAPI buffer_unlock(IDirect3DVertexBuffer7 *self)
+{
+	vertex_buffer *const from = buffer_of(self);
+	if (from->locked)
+		InterlockedDecrement(&from->locked);
+	return D3D_OK;
+}
+
+/* Writes the vertices as the buffer has them: on the screen when it is of places already transformed. */
+static HRESULT process(vertex_buffer *to, DWORD what, DWORD first, DWORD count, const BYTE *from, DWORD format, device *with)
+{
+	const parts at = parts_of(to->about.dwFVF), was = parts_of(format);
+	/* Windows takes work it does not do for done. */
+	if (with && (!(what & D3DVOP_TRANSFORM) || (to->about.dwFVF & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW))
+		return D3D_OK;
+	if (!with || first > to->about.dwNumVertices || count > to->about.dwNumVertices - first)
+		return DDERR_INVALIDPARAMS;
+	lit_vertex *const worked = grab(count * sizeof *worked + 1);
+	if (!worked)
+		return DDERR_OUTOFMEMORY;
+	work_vertices(with, what & D3DVOP_LIGHT ? WORK_TRANSFORM | WORK_LIGHT : WORK_TRANSFORM, format, from, count, worked);
+	for (DWORD index = 0; index < count; ++index) {
+		BYTE *const out = to->bytes + (first + index) * at.size;
+		place_vertex(with, worked + index, (float *)out);
+		if (at.diffuse >= 0)
+			*(DWORD *)(out + at.diffuse) = worked[index].diffuse;
+		if (at.specular >= 0)
+			*(DWORD *)(out + at.specular) = worked[index].specular;
+		/* The coordinates of the textures go over as they are. */
+		if (at.coordinates >= 0) {
+			memset(out + at.coordinates, 0, at.size - at.coordinates);
+			if (was.coordinates >= 0)
+				memcpy(out + at.coordinates, from + index * was.size + was.coordinates, min(at.size - at.coordinates, was.size - was.coordinates));
+		}
+	}
+	release(worked);
+	return D3D_OK;
+}
