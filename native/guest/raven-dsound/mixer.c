@@ -8,12 +8,12 @@
 #include "../raven-audio/samples.h"
 
 /* A frame as stereo: the centre and surround channels of the standard layouts fold into the front pair at -3 dB and the LFE is dropped. */
-static void frame_of(const buffer_data *data, DWORD frame, float *left, float *right)
+static void frame_of(const buffer_data *data, const BYTE *memory, DWORD frame, float *left, float *right)
 {
 	static const float fold = 0.7071f;
 	const WORD channels = data->format.Format.nChannels;
 	const UINT bytes = data->sample_bytes;
-	const BYTE *at = data->memory + (SIZE_T)frame * data->format.Format.nBlockAlign;
+	const BYTE *at = memory + (SIZE_T)frame * data->format.Format.nBlockAlign;
 	float s[8];
 	for (WORD channel = 0; channel < channels; channel++)
 		s[channel] = sample_of(at + channel * bytes, bytes, data->is_float);
@@ -61,13 +61,16 @@ static void mix_buffer(buffer *buffer, float *out, UINT frames, UINT64 device_fr
 	const UINT64 step = ((UINT64)buffer->frequency << 32) / MIX_RATE, end = (UINT64)size << 32;
 	const float gain_left = buffer->gain_left * buffer->gain_3d_left, gain_right = buffer->gain_right * buffer->gain_3d_right;
 	UINT64 cursor = buffer->cursor;
+	const DWORD begin = (DWORD)(cursor >> 32);
+	const UINT64 passing = ((cursor & 0xffffffffu) + step * frames) >> 32;
+	const BYTE *const memory = buffer->path ? effects_ahead(buffer->path, data, begin, passing + 2, buffer->looping) : data->memory;
 	for (UINT index = 0; index < frames; index++) {
 		const DWORD frame = (DWORD)(cursor >> 32);
 		const DWORD next = frame + 1 < size ? frame + 1 : buffer->looping ? 0 : frame;
 		const float fraction = (float)(cursor & 0xffffffffu) / 4294967296.0f;
 		float left, right, next_left, next_right;
-		frame_of(data, frame, &left, &right);
-		frame_of(data, next, &next_left, &next_right);
+		frame_of(data, memory, frame, &left, &right);
+		frame_of(data, memory, next, &next_left, &next_right);
 		out[index * 2] += (left + (next_left - left) * fraction) * gain_left;
 		out[index * 2 + 1] += (right + (next_right - right) * fraction) * gain_right;
 		cursor += step;
@@ -83,6 +86,8 @@ static void mix_buffer(buffer *buffer, float *out, UINT frames, UINT64 device_fr
 		}
 	}
 	buffer->cursor = cursor;
+	if (buffer->path)
+		effects_passed(buffer->path, (DWORD)(cursor >> 32), passing);
 }
 
 void buffer_anchor(buffer *buffer)

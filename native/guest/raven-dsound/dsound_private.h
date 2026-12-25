@@ -61,6 +61,9 @@ typedef struct notify_list {
 	DWORD count;
 } notify_list;
 
+/* effects.c: the objects the sounds of a buffer pass through. */
+typedef struct effect_path effect_path;
+
 typedef struct buffer {
 	IDirectSoundBuffer8 IDirectSoundBuffer8_iface;
 	IDirectSoundNotify IDirectSoundNotify_iface;
@@ -90,6 +93,7 @@ typedef struct buffer {
 	UINT64 notified_device;
 	notify_list notify;
 	DS3DBUFFER params, pending;
+	effect_path *path;
 } buffer;
 
 typedef struct device {
@@ -110,6 +114,12 @@ typedef struct device {
 	/* The device frames mixed into the ring since the stream was last reset: the ring's write counter. */
 	UINT64 mixed;
 } device;
+
+HRESULT effects_make(const buffer_data *data, const DSEFFECTDESC *effects, DWORD count, DWORD *results, effect_path **out);
+void effects_free(effect_path *path);
+HRESULT effects_find(const effect_path *path, const GUID *id, DWORD index, const GUID *iid, void **out);
+const BYTE *effects_ahead(effect_path *path, const buffer_data *data, DWORD frame, UINT64 frames, BOOL looping);
+void effects_passed(effect_path *path, DWORD frame, UINT64 frames);
 
 /* The device's clock: the frames the engine has taken from the ring, which is where Windows puts the play cursor, at the mixer that
  * reads ahead of the speaker, rather than what has been heard, which a sound server's latency holds back. */

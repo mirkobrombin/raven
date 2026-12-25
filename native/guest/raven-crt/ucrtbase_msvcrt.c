@@ -325,3 +325,15 @@ OLDER_DIGITS(atoi, char, int)
 OLDER_DIGITS(atol, char, long)
 OLDER_DIGITS(_wtoi, wchar_t, int)
 OLDER_DIGITS(_wtol, wchar_t, long)
+
+CRT size_t raven_msvcrt_strftime(char *to, size_t capacity, const char *format, const void *time)
+{
+	TimeText text = {to, NULL, 0, capacity};
+	return time_text(&text, format, NULL, time, TRUE);
+}
+
+CRT size_t raven_msvcrt_wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time)
+{
+	TimeText text = {NULL, to, 0, capacity};
+	return time_text(&text, NULL, format, time, TRUE);
+}
