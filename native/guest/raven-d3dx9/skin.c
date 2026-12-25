@@ -425,3 +425,92 @@ static HRESULT WINAPI skin_declaration(ID3DXSkinInfo *iface, D3DVERTEXELEMENT9 o
 	memcpy(out, self->declaration, (D3DXGetDeclLength(self->declaration) + 1) * sizeof *out);
 	return D3D_OK;
 }
+
+/* ---- moving vertices ---- */
+
+static HRESULT WINAPI skin_update(ID3DXSkinInfo *iface, const D3DXMATRIX *bones, const D3DXMATRIX *turned, const void *from, void *to)
+{
+	const skin *const self = SELF(iface);
+	const UINT size = D3DXGetDeclVertexSize(self->declaration, 0);
+	influences all;
+	if (!bones || !from || !to || !size)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = list_influences(self, &all);
+	if (FAILED(result))
+		return result;
+	for (DWORD vertex = 0; vertex < self->vertices; ++vertex) {
+		const BYTE *const old = (const BYTE *)from + (size_t)vertex * size;
+		BYTE *const new = (BYTE *)to + (size_t)vertex * size;
+		const DWORD first = all.start[vertex], end = all.start[vertex + 1];
+		memmove(new, old, size);
+		for (const D3DVERTEXELEMENT9 *own = self->declaration; first < end && own->Stream != 0xff; ++own) {
+			const BOOL place = own->Usage == D3DDECLUSAGE_POSITION && !own->UsageIndex;
+			const BOOL normal = own->Usage == D3DDECLUSAGE_NORMAL, along = own->Usage == D3DDECLUSAGE_TANGENT || own->Usage == D3DDECLUSAGE_BINORMAL;
+			D3DXVECTOR3 total = {0, 0, 0};
+			D3DXVECTOR4 value;
+			if (!place && !normal && !along)
+				continue;
+			/* The new vertex still has the old one's values, also when it lies in the same place. */
+			read_element(new + own->Offset, own->Type, &value);
+			const D3DXVECTOR3 start = {value.x, value.y, value.z};
+			for (DWORD entry = first; entry < end; ++entry) {
+				const D3DXMATRIX *const by = &(normal && turned ? turned : bones)[all.bones[entry]];
+				D3DXVECTOR3 moved;
+				if (place)
+					D3DXVec3TransformCoord(&moved, &start, by);
+				else
+					D3DXVec3TransformNormal(&moved, &start, by);
+				D3DXVec3Add(&total, &total, D3DXVec3Scale(&moved, &moved, all.weights[entry]));
+			}
+			if (!place)
+				D3DXVec3Normalize(&total, &total);
+			value = (D3DXVECTOR4){total.x, total.y, total.z, value.w};
+			write_element(new + own->Offset, own->Type, &value);
+		}
+	}
+	free_influences(&all);
+	return D3D_OK;
+}
+
+/* ---- meshes whose vertices have the weights ---- */
+
+/* Faces of one subset that one set of bones moves. */
+typedef struct {
+	DWORD attribute, count, faces;
+	DWORD *bones;
+} bone_group;
+
+typedef struct {
+	influences all;
+	DWORD faces, vertices, group_count, room, most;
+	DWORD *indices, *attributes, *group_of, *order;
+	DWORD *new_indices, *origins, *origin_groups, new_vertices;
+	bone_group *groups;
+} blend_work;
+
+static void end_blend(blend_work *own)
+{
+	free_influences(&own->all);
+	for (DWORD index = 0; index < own->group_count; ++index)
+		FREE(own->groups[index].bones);
+	FREE(own->indices);
+	FREE(own->attributes);
+	FREE(own->group_of);
+	FREE(own->order);
+	FREE(own->new_indices);
+	FREE(own->origins);
+	FREE(own->origin_groups);
+	FREE(own->groups);
+}
+
+static DWORD missing_bones(const bone_group *group, const DWORD *bones, DWORD count)
+{
+	DWORD missing = 0;
+	for (DWORD index = 0; index < count; ++index) {
+		DWORD at = 0;
+		while (at < group->count && group->bones[at] != bones[index])
+			++at;
+		missing += at == group->count;
+	}
+	return missing;
+}
