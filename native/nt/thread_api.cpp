@@ -1902,6 +1902,77 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 		semaphore->state = static_cast<SemaphoreState *>(semaphore->shared->data);
 		call.ret(objects.add_object(semaphore).value);
 	});
+	// The basic information of native objects, their only class: what a query answers goes to a buffer of exactly its size.
+	const auto answer_native = [](ApiCall &call, std::initializer_list<uint32_t> words) {
+		constexpr uint32_t status_invalid_info_class = 0xc0000003U, status_info_length_mismatch = 0xc0000004U, status_access_violation = 0xc0000005U;
+		const uint32_t size = uint32_t(words.size() * 4);
+		if (call.u32(1)) {
+			call.ret(status_invalid_info_class);
+			return;
+		}
+		if (call.u32(3) != size) {
+			call.ret(status_info_length_mismatch);
+			return;
+		}
+		if (!call[2]) {
+			call.ret(status_access_violation);
+			return;
+		}
+		uint64_t at = call[2];
+		for (const auto word : words) {
+			call.store<uint32_t>(at, word);
+			at += 4;
+		}
+		if (call[4])
+			call.store<uint32_t>(call[4], size);
+		call.ret(0);
+	};
+	// MUTANT_BASIC_INFORMATION: one less the times it is held, whether by the calling thread, and whether its owner ended
+	// holding it.
+	registry.add("NtQueryMutant", 5, [&context, &objects, answer_native](ApiCall &call) {
+		const auto mutex = objects.object_as<MutexObject>(call[0]);
+		if (!mutex) {
+			call.ret(objects.object(call[0]) ? 0xc0000024U : 0xc0000008U);
+			return;
+		}
+		const auto holding = mutex->holding(context.threads.current().id);
+		answer_native(call, {uint32_t(1 - int32_t(holding.depth)), (holding.mine ? 1U : 0U) | (holding.abandoned ? 0x100U : 0U)});
+	});
+	// IO_COMPLETION_BASIC_INFORMATION: how many packets wait.
+	registry.add("NtQueryIoCompletion", 5, [&objects, answer_native](ApiCall &call) {
+		const auto port = objects.object_as<CompletionPort>(call[0]);
+		if (port)
+			answer_native(call, {port->waiting()});
+		else
+			call.ret(objects.object(call[0]) ? 0xc0000024U : 0xc0000008U);
+	});
+	// SEMAPHORE_BASIC_INFORMATION: the count now and the highest one.
+	registry.add("NtQuerySemaphore", 5, [&objects, answer_native](ApiCall &call) {
+		const auto semaphore = objects.object_as<SemaphoreObject>(call[0]);
+		if (!semaphore) {
+			call.ret(objects.object(call[0]) ? 0xc0000024U : 0xc0000008U);
+			return;
+		}
+		uint32_t count = 0;
+		if (semaphore->waits_object)
+			raven_waits_query(kernel_waits(), semaphore->waits_object, &count);
+		else
+			count = uint32_t(semaphore->state->count.load());
+		answer_native(call, {count, uint32_t(semaphore->state->maximum)});
+	});
+	// TIMER_BASIC_INFORMATION: the time left, in 100 ns units, and whether the timer is signaled.
+	registry.add("NtQueryTimer", 5, [&objects, answer_native](ApiCall &call) {
+		const auto timer = objects.object_as<WaitableTimerObject>(call[0]);
+		if (!timer) {
+			call.ret(objects.object(call[0]) ? 0xc0000024U : 0xc0000008U);
+			return;
+		}
+		const uint32_t signaled = timer->signaled(0) ? 1 : 0;
+		int64_t left = 0;
+		if (const auto due = timer->wakes_at())
+			left = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::nanoseconds>(*due - std::chrono::steady_clock::now()).count() / 100);
+		answer_native(call, {uint32_t(left), uint32_t(uint64_t(left) >> 32), signaled, 0});
+	});
 	registry.add("ReleaseSemaphore", 3, [&objects](ApiCall &call) {
 		const auto semaphore = objects.object_as<SemaphoreObject>(call[0]);
 		const int32_t amount = call.i32(1);
