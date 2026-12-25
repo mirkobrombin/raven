@@ -96,3 +96,85 @@ static void put_code_row(struct Text *text, const WCHAR *label, DWORD value)
 	put_row(text, label, made.data);
 	release(made.data);
 }
+
+static void put_status(struct Text *text, const WCHAR *name, const WCHAR *shown, const SERVICE_STATUS_PROCESS *status, BOOL extended)
+{
+	text_put(text, L"\r\nSERVICE_NAME: ");
+	text_put(text, name);
+	text_put(text, L" \r\n");
+	if (shown) {
+		text_put(text, L"DISPLAY_NAME: ");
+		text_put(text, shown);
+		text_put(text, L"\r\n");
+	}
+	put_number_row(text, L"TYPE", status->dwServiceType, 16, name_of(kinds, status->dwServiceType));
+	put_number_row(text, L"STATE", status->dwCurrentState, 10, name_of(states, status->dwCurrentState));
+	text_put(text, L"                                ");
+	text_put(text, status->dwControlsAccepted & SERVICE_ACCEPT_STOP ? L"(STOPPABLE, " : L"(NOT_STOPPABLE, ");
+	text_put(text, status->dwControlsAccepted & SERVICE_ACCEPT_PAUSE_CONTINUE ? L"PAUSABLE, " : L"NOT_PAUSABLE, ");
+	text_put(text, status->dwControlsAccepted & SERVICE_ACCEPT_SHUTDOWN ? L"ACCEPTS_SHUTDOWN)\r\n" : L"IGNORES_SHUTDOWN)\r\n");
+	put_code_row(text, L"WIN32_EXIT_CODE", status->dwWin32ExitCode);
+	put_code_row(text, L"SERVICE_EXIT_CODE", status->dwServiceSpecificExitCode);
+	put_number_row(text, L"CHECKPOINT", status->dwCheckPoint, 10, NULL);
+	put_number_row(text, L"WAIT_HINT", status->dwWaitHint, 10, NULL);
+	if (extended) {
+		put_number_row(text, L"PID", status->dwProcessId, 10, NULL);
+		put_row(text, L"FLAGS", status->dwServiceFlags ? L"RUNS_IN_SYSTEM_PROCESS" : L"");
+	}
+}
+
+/* What the service is doing now, which ends the program. */
+static void show_status(SC_HANDLE service, const WCHAR *name, BOOL extended)
+{
+	SERVICE_STATUS_PROCESS status;
+	struct Text text = {0};
+	DWORD size;
+	if (!QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE *)&status, sizeof status, &size))
+		leave(L"QueryServiceStatus", GetLastError());
+	put_status(&text, name, NULL, &status, extended);
+	say_text(&text);
+	ExitProcess(0);
+}
+
+/* The value after "option=", which stands by itself or right after the sign. */
+static const WCHAR *option(const struct Arguments *arguments, const WCHAR *name)
+{
+	const DWORD size = length(name);
+	for (DWORD index = 0; index < arguments->count; ++index)
+		if (starts(arguments->items[index], name) && arguments->items[index][size] == L'=') {
+			if (arguments->items[index][size + 1])
+				return arguments->items[index] + size + 1;
+			return index + 1 < arguments->count ? arguments->items[index + 1] : L"";
+		}
+	return NULL;
+}
+
+static BOOL is_option(const WCHAR *argument)
+{
+	while (*argument && *argument != L'=')
+		++argument;
+	return *argument == L'=';
+}
+
+static void query(const struct Arguments *arguments, const WCHAR *name, BOOL extended)
+{
+	if (name && !is_option(name))
+		show_status(open_service(name, SERVICE_QUERY_STATUS), name, extended);
+	const WCHAR *const type = option(arguments, L"type"), *const state = option(arguments, L"state"), *const group = option(arguments, L"group");
+	const DWORD kind = type && equal(type, L"driver") ? SERVICE_DRIVER : type && equal(type, L"all") ? SERVICE_WIN32 | SERVICE_DRIVER : SERVICE_WIN32,
+		which = state && equal(state, L"all") ? SERVICE_STATE_ALL : state && equal(state, L"inactive") ? SERVICE_INACTIVE : SERVICE_ACTIVE;
+	DWORD size = 0, count = 0, resume = 0;
+	struct Text text = {0};
+	EnumServicesStatusExW(manager, SC_ENUM_PROCESS_INFO, kind, which, NULL, 0, &size, &count, &resume, group);
+	const DWORD room = size + 1024;
+	BYTE *const rows = allocate(room);
+	resume = 0;
+	if (!EnumServicesStatusExW(manager, SC_ENUM_PROCESS_INFO, kind, which, rows, room, &size, &count, &resume, group))
+		leave(L"EnumQueryServicesStatus", GetLastError());
+	for (DWORD index = 0; index < count; ++index) {
+		const ENUM_SERVICE_STATUS_PROCESSW *const row = (const ENUM_SERVICE_STATUS_PROCESSW *)rows + index;
+		put_status(&text, row->lpServiceName, row->lpDisplayName, &row->ServiceStatusProcess, extended);
+	}
+	say_text(&text);
+	ExitProcess(0);
+}
