@@ -223,3 +223,88 @@ bool list_set_above(const NativePaths &paths, const std::u16string &path)
 			return true;
 	return false;
 }
+
+SecurityDescriptor security_of(const NativePaths &paths, const std::u16string &path, bool directory)
+{
+	auto result = usual_security(path, directory);
+	const auto kept = kept_at(paths, path);
+	if (kept) {
+		if (!kept->owner.empty())
+			result.owner = kept->owner;
+		if (!kept->group.empty())
+			result.group = kept->group;
+		result.sacl = kept->sacl;
+		result.control |= kept->control & sacl_bits;
+	}
+	const bool own = kept && kept->control & dacl_present;
+	if (own && !(kept->control & dacl_inherited)) {
+		result.control = uint16_t((result.control & ~dacl_bits) | (kept->control & dacl_bits));
+		result.dacl = kept->dacl;
+		return result;
+	}
+	const bool above = !(result.control & dacl_protected) && list_set_above(paths, path);
+	if (!own && !above)
+		return result;
+	AccessList list;
+	if (own)
+		each_entry(kept->dacl, [&](std::span<const uint8_t> entry) { list.add(entry, entry[1]); });
+	if (above)
+		inherit(security_of(paths, folder_of(path), true).dacl, result, directory, list);
+	else
+		each_entry(result.dacl, [&](std::span<const uint8_t> entry) {
+			if (entry[1] & came_from_folder)
+				list.add(entry, entry[1]);
+		});
+	result.control = uint16_t((result.control & ~dacl_bits) | dacl_present | dacl_inherited);
+	result.dacl = list.take();
+	return result;
+}
+
+// A full path without the prefix of the long ones and the "\" at its end.
+std::u16string plain(const NativePaths &paths, std::u16string_view path)
+{
+	auto whole = paths.full(path);
+	if (whole.starts_with(u"\\\\?\\"))
+		whole.erase(0, 4);
+	std::replace(whole.begin(), whole.end(), u'/', u'\\');
+	while (whole.size() > 2 && whole.back() == u'\\')
+		whole.pop_back();
+	return whole;
+}
+
+}
+
+std::vector<uint8_t> sid_at(ApiCall &call, uint64_t address)
+{
+	return address ? call.read(address, 8 + 4 * size_t(call.load<uint8_t>(address + 1))) : std::vector<uint8_t>();
+}
+
+std::vector<uint8_t> acl_at(ApiCall &call, uint64_t address)
+{
+	return address ? call.read(address, std::max<uint16_t>(call.load<uint16_t>(address + 2), acl_header)) : std::vector<uint8_t>();
+}
+
+std::vector<uint8_t> SecurityDescriptor::image(uint32_t wanted) const
+{
+	std::vector<uint8_t> bytes(20);
+	bytes[0] = 1;
+	uint16_t flags = uint16_t(control | self_relative);
+	if (!(wanted & want_dacl))
+		flags = uint16_t(flags & ~dacl_bits);
+	if (!(wanted & (want_sacl | want_label)))
+		flags = uint16_t(flags & ~sacl_bits);
+	std::memcpy(bytes.data() + 2, &flags, 2);
+	const auto place = [&](size_t at, const std::vector<uint8_t> &part, uint32_t which) {
+		if (!(wanted & which) || part.empty())
+			return;
+		const auto offset = uint32_t(bytes.size());
+		std::memcpy(bytes.data() + at, &offset, 4);
+		bytes.insert(bytes.end(), part.begin(), part.end());
+		bytes.resize((bytes.size() + 3) / 4 * 4);
+	};
+	place(12, sacl, want_sacl | want_label);
+	place(16, dacl, want_dacl);
+	place(4, owner, want_owner);
+	place(8, group, want_group);
+	return bytes;
+}
