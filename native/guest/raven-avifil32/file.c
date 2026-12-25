@@ -169,3 +169,98 @@ static BYTE *load(file *self, ULONGLONG offset, DWORD size)
 	drop(bytes);
 	return NULL;
 }
+
+static HRESULT read_stream(file *self, ULONGLONG at, ULONGLONG end, BYTE **index, DWORD *index_size)
+{
+	stream *const made = new_stream(self);
+	if (!made)
+		return AVIERR_MEMORY;
+	while (at + CHUNK <= end) {
+		DWORD head[2];
+		BYTE *bytes;
+		if (!read_at(self, at, head, sizeof head))
+			break;
+		at += CHUNK;
+		if (!(bytes = load(self, at, head[1])))
+			return AVIERR_FILEREAD;
+		if (head[0] == ckidSTREAMHEADER) {
+			AVISTREAMHEADER header;
+			ZeroMemory(&header, sizeof header);
+			CopyMemory(&header.fccType, bytes, at_most(head[1], sizeof header - CHUNK));
+			made->info.fccType = header.fccType;
+			made->info.fccHandler = header.fccHandler;
+			made->info.dwFlags = header.dwFlags;
+			made->info.wPriority = header.wPriority;
+			made->info.wLanguage = header.wLanguage;
+			made->info.dwInitialFrames = header.dwInitialFrames;
+			made->info.dwScale = header.dwScale ? header.dwScale : 1;
+			made->info.dwRate = header.dwRate ? header.dwRate : 1;
+			made->info.dwStart = header.dwStart;
+			made->info.dwSuggestedBufferSize = header.dwSuggestedBufferSize;
+			made->info.dwQuality = header.dwQuality;
+			made->info.dwSampleSize = header.dwSampleSize;
+			SetRect(&made->info.rcFrame, header.rcFrame.left, header.rcFrame.top, header.rcFrame.right, header.rcFrame.bottom);
+		} else if (head[0] == ckidSTREAMFORMAT) {
+			made->format = bytes;
+			made->format_size = head[1];
+			bytes = NULL;
+		} else if (head[0] == ckidSTREAMNAME) {
+			MultiByteToWideChar(CP_ACP, 0, (const char *)bytes, -1, made->info.szName, ARRAYSIZE(made->info.szName) - 1);
+		} else if (head[0] == FCC('i', 'n', 'd', 'x')) {
+			*index = bytes;
+			*index_size = head[1];
+			bytes = NULL;
+		} else if (head[0] != FCC('J', 'U', 'N', 'K')) {
+			put_block(&made->extra, head[0], bytes, head[1]);
+		}
+		drop(bytes);
+		at += (ULONGLONG)head[1] + (head[1] & 1);
+	}
+	if (made->info.fccType == streamtypeVIDEO && made->format && IsRectEmpty(&made->info.rcFrame))
+		SetRect(&made->info.rcFrame, 0, 0, ((BITMAPINFOHEADER *)made->format)->biWidth, positive(((BITMAPINFOHEADER *)made->format)->biHeight));
+	return AVIERR_OK;
+}
+
+/* The indexes of files past two gigabytes: one that says where the others are, and those with a place and a size for each chunk. */
+static void read_standard(file *self, stream *to, const BYTE *bytes, DWORD size)
+{
+	const DWORD *const head = (const DWORD *)bytes;
+	DWORD count;
+	ULONGLONG base;
+	if (size < 24 || LOWORD(head[0]) != 2)
+		return;
+	count = head[1];
+	base = *(const UNALIGNED ULONGLONG *)(bytes + 12);
+	for (DWORD index = 0; index < count && 24 + 8 * index + 8 <= size; ++index) {
+		const DWORD *const item = head + 6 + 2 * index;
+		add_entry(to, base + item[0], item[1] & 0x7FFFFFFF, item[1] >> 31 ? 0 : AVIIF_KEYFRAME);
+	}
+}
+
+static void read_super(file *self, stream *to, const BYTE *bytes, DWORD size)
+{
+	const DWORD *const head = (const DWORD *)bytes;
+	if (size < 24)
+		return;
+	/* The kind is in the fourth byte: a list of indexes, or the index itself. */
+	if (bytes[3]) {
+		read_standard(self, to, bytes, size);
+		return;
+	}
+	for (DWORD index = 0; index < head[1] && 24 + 16 * index + 16 <= size; ++index) {
+		const BYTE *const item = bytes + 24 + 16 * index;
+		const DWORD length = *(const DWORD *)(item + 8);
+		BYTE *const part = length > CHUNK ? load(self, *(const UNALIGNED ULONGLONG *)item, length) : NULL;
+		if (part)
+			read_standard(self, to, part + CHUNK, length - CHUNK);
+		drop(part);
+	}
+}
+
+static int digit(char character) { return character >= '0' && character <= '9' ? character - '0' : 99; }
+
+static stream *stream_of_chunk(file *self, DWORD id)
+{
+	const UINT number = digit(LOBYTE(id)) * 10 + digit(HIBYTE(LOWORD(id)));
+	return number < self->count ? self->streams[number] : NULL;
+}
