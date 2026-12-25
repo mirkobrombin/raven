@@ -448,3 +448,86 @@ void receive_request(Server &server, ApiCall &call)
 	}
 	done(context, call, *queue, into.overlapped, counted, *outcome);
 }
+
+void receive_body(Server &server, ApiCall &call)
+{
+	auto &context = server.context;
+	ArgumentCursor given(call);
+	const auto queue = queue_of(context, given.word());
+	const auto request = queue ? request_of(*queue, given.wide()) : nullptr;
+	if (!queue || !request)
+		return call.ret(queue ? error_connection_invalid : error_invalid_handle);
+	Waiting into;
+	into.flags = given.number();
+	into.buffer = given.word();
+	into.size = given.number();
+	const auto counted = given.word();
+	into.overlapped = given.word();
+	into.width = given.width;
+	into.queue = queue;
+	if (!into.buffer || !into.size)
+		return call.ret(error_invalid_parameter);
+	auto outcome = request->readers.empty() ? server.read_body(*request, into) : std::nullopt;
+	if (!outcome && into.overlapped) {
+		request->readers.push_back(into);
+		return pend(context, call, into.overlapped);
+	}
+	// The condition of a wait is looked at as often as the scheduler likes, so it takes nothing of the body.
+	while (!outcome) {
+		HostWait waiting;
+		context.threads.block([&] { return !request->body.empty() || request->complete || request->connection->broken; }, std::nullopt);
+		outcome = server.read_body(*request, into);
+	}
+	server.resume(request->connection);
+	done(context, call, *queue, into.overlapped, counted, *outcome);
+}
+
+void answer(Server &server, ApiCall &call, bool with_head)
+{
+	auto &context = server.context;
+	ArgumentCursor given(call);
+	const auto queue = queue_of(context, given.word());
+	const auto id = given.wide();
+	const auto flags = given.number();
+	const auto count = with_head ? 0 : uint16_t(given.word());
+	const auto from = given.word();
+	if (with_head)
+		given.word();
+	const auto counted = given.word();
+	given.word();
+	given.word();
+	const auto overlapped = given.word();
+	const auto request = queue ? request_of(*queue, id) : nullptr;
+	if (!queue || !request)
+		return call.ret(queue ? error_connection_invalid : error_invalid_handle);
+	if (request->answered == with_head || (with_head && !from))
+		return call.ret(error_invalid_parameter);
+	Answer built(call, server, *request);
+	if (const auto error = with_head ? built.head(from, flags, queue->second) : built.chunks(count, from))
+		return call.ret(error);
+	// The answer to a request for the head alone has no body.
+	if (request->verb != "HEAD" || request->raw)
+		built.bytes.insert(built.bytes.end(), built.body.begin(), built.body.end());
+	const bool last = !(flags & send_more);
+	const auto connection = request->connection;
+	request->answered = true;
+	const auto error = server.send(*request, built.bytes, last, flags & send_disconnects);
+	if (last || error)
+		queue->given.erase(id);
+	const auto size = uint32_t(built.bytes.size());
+	if (!error && !connection->broken && connection->output.size() > (size_t(1) << 20)) {
+		// So much waits for the peer that the program waits as well.
+		if (overlapped) {
+			Waiting waiting;
+			waiting.queue = queue;
+			waiting.overlapped = overlapped;
+			waiting.width = given.width;
+			waiting.size = size;
+			connection->draining.push_back(waiting);
+			return pend(context, call, overlapped);
+		}
+		HostWait waiting;
+		context.threads.block([&] { return connection->broken || connection->output.empty(); }, std::nullopt);
+	}
+	done(context, call, *queue, overlapped, counted, {error, error ? 0 : size});
+}
