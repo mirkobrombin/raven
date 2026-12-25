@@ -234,3 +234,96 @@ HRESULT sink_list(IDispatch *face, HRESULT status, IDispatch *set, IDispatch *co
 		IDispatch_Release(set);
 	return sink_done(face, status, context);
 }
+
+HRESULT sink_events(IDispatch *face, IDispatch *events, IDispatch *context)
+{
+	sink *const self = sink_of(face);
+	watching *one = allocate(sizeof *one);
+	awaited *given;
+	HANDLE thread;
+	int index;
+	if (!self || !one) {
+		release_memory(one);
+		if (self)
+			thing_Release(self);
+		return self ? E_OUTOFMEMORY : tell(WBEM_E_INVALID_PARAMETER);
+	}
+	one->events = events;
+	IDispatch_AddRef(events);
+	if ((one->context = context))
+		IDispatch_AddRef(context);
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < (int)ARRAYSIZE(self->watched) && self->watched[index]; ++index)
+		;
+	if (index < (int)ARRAYSIZE(self->watched))
+		self->watched[index] = one;
+	LeaveCriticalSection(&self->lock);
+	/* The watch keeps the reference to the sink from here on. */
+	if (index == (int)ARRAYSIZE(self->watched)) {
+		watch_free(self, one);
+		return tell(WBEM_E_OUT_OF_MEMORY);
+	}
+	if (self->window)
+		return SetTimer(self->window, WATCH_TIMER, WATCH_PERIOD, NULL) ? S_OK : E_FAIL;
+	if ((given = allocate(sizeof *given))) {
+		given->self = self;
+		given->index = index;
+		if ((thread = CreateThread(NULL, 0, wait_for_events, given, 0, NULL))) {
+			CloseHandle(thread);
+			return S_OK;
+		}
+		release_memory(given);
+	}
+	self->watched[index] = NULL;
+	watch_free(self, one);
+	return E_OUTOFMEMORY;
+}
+
+/* ---- the object ---- */
+
+static HRESULT WINAPI sink_Cancel(sink *self)
+{
+	int index;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < (int)ARRAYSIZE(self->watched); ++index)
+		if (self->watched[index])
+			self->watched[index]->stopped = TRUE;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static const void *const sink_methods[] = {BASE, sink_Cancel};
+static const member sink_members[] = {{L"Cancel", 7, METHOD, "", 0, 0, 1}};
+
+static void sink_end(thing *face)
+{
+	sink *const self = (sink *)face;
+	if (self->window)
+		DestroyWindow(self->window);
+	events_end(&self->events);
+	DeleteCriticalSection(&self->lock);
+}
+
+static HRESULT sink_more(thing *face, REFIID riid, void **out) { return events_more(&((sink *)face)->events, riid, out); }
+
+static const thing_kind sink_kind = KIND(SWbemSink, sink_members, sink_end, sink_more, NULL);
+
+HRESULT sink_create(IDispatch **out)
+{
+	WNDCLASSW class = {.lpfnWndProc = sink_window, .hInstance = GetModuleHandleW(L"wbemdisp.dll"), .lpszClassName = L"RavenWbemSink"};
+	APTTYPE apartment;
+	APTTYPEQUALIFIER more;
+	sink *const made = thing_new(sizeof *made, sink_methods, &sink_kind);
+	*out = (IDispatch *)made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	InitializeCriticalSection(&made->lock);
+	events_start(&made->events, made, &sink_events_kind);
+	if (SUCCEEDED(CoGetApartmentType(&apartment, &more)) && (apartment == APTTYPE_STA || apartment == APTTYPE_MAINSTA)) {
+		RegisterClassW(&class);
+		made->window = CreateWindowExW(0, class.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, class.hInstance, NULL);
+		if (made->window)
+			SetWindowLongPtrW(made->window, GWLP_USERDATA, (LONG_PTR)made);
+	}
+	return S_OK;
+}
