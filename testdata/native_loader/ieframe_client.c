@@ -242,6 +242,9 @@ static HRESULT WINAPI sink_names(IDispatch *iface, REFIID iid, LPOLESTR *names, 
 static HRESULT WINAPI sink_invoke(IDispatch *iface, DISPID member, REFIID iid, LCID locale, WORD flags, DISPPARAMS *parameters, VARIANT *result,
 	EXCEPINFO *exception, UINT *argument)
 {
+	// The others tell how a page is coming along, which the control may do as often as it likes; only these name the control.
+	if (member != DISPID_BEFORENAVIGATE2 && member != DISPID_NAVIGATECOMPLETE2 && member != DISPID_DOCUMENTCOMPLETE)
+		return S_OK;
 	if (heard_count < 16)
 		heard[heard_count++] = member;
 	VARIANT *first = &parameters->rgvarg[parameters->cArgs - 1];

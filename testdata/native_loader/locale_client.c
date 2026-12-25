@@ -10,12 +10,25 @@ static int same(const WCHAR *left, const WCHAR *right)
 	return *left == *right;
 }
 
-static unsigned enumerated;
+/* How many locales the routine heard of, those with a region and those of a language alone, and whether Italian was among them. */
+static unsigned regions, languages;
+static BOOL italian;
 static BOOL CALLBACK locale_found(LPWSTR name, DWORD flags, LPARAM parameter)
 {
-	if (!same(name, L"en-US") || flags != (LOCALE_WINDOWS | LOCALE_SPECIFICDATA) || parameter != (LPARAM)&enumerated)
-		enumerated = 100;
-	++enumerated;
+	if (parameter != (LPARAM)&regions || !(flags & LOCALE_WINDOWS))
+		regions = 100000;
+	if (flags & LOCALE_SPECIFICDATA)
+		++regions;
+	if (flags & LOCALE_NEUTRALDATA)
+		++languages;
+	if (same(name, L"it-IT") && flags & LOCALE_SPECIFICDATA)
+		italian = TRUE;
+	return TRUE;
+}
+
+static BOOL CALLBACK locale_first(LPWSTR name, DWORD flags, LPARAM parameter)
+{
+	++*(unsigned *)parameter;
 	return FALSE;
 }
 

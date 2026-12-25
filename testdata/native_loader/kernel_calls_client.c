@@ -104,7 +104,7 @@ static int lists(void)
 	if (!EnumTimeFormatsA(hear_narrow, LOCALE_USER_DEFAULT, 0) || heard != 1 || lstrcmpA(first_narrow, "h:mm:ss tt"))
 		return 32;
 	heard = 0;
-	if (!EnumSystemLocalesA(hear_narrow, LCID_INSTALLED) || heard != 1 || lstrcmpA(first_narrow, "00000409"))
+	if (!EnumSystemLocalesA(hear_narrow, LCID_INSTALLED) || heard != 1 || lstrcmpA(first_narrow, "00000401"))
 		return 33;
 	heard = 0;
 	return EnumDateFormatsW(hear, LOCALE_USER_DEFAULT, DATE_SHORTDATE) && heard > 1 ? 0 : 34;
