@@ -182,3 +182,96 @@ static HRESULT WINAPI items_deafen_all(ITfLangBarItemMgr *iface, ULONG count, DW
 		result = items_deafen(iface, cookies[index]);
 	return result;
 }
+
+HRESULT create_bar_items(IUnknown *outer, REFIID riid, void **out)
+{
+	static ITfLangBarItemMgrVtbl methods = {items_ITfLangBarItemMgr_iface_query, items_ITfLangBarItemMgr_iface_add, items_ITfLangBarItemMgr_iface_release,
+		items_list, items_get, items_put, items_remove, items_listen, items_deafen, items_area, items_status, items_number, items_get_all, items_listen_all,
+		items_deafen_all};
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	item_manager *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (item_manager){{&methods}, 1};
+	InterlockedIncrement(&objects);
+	const HRESULT result = CALL(&self->ITfLangBarItemMgr_iface, QueryInterface, riid, out);
+	CALL(&self->ITfLangBarItemMgr_iface, Release);
+	return result;
+}
+
+/* ---- the bar itself ---- */
+
+static DWORD floating = TF_SFT_HIDDEN;
+
+static HRESULT WINAPI bar_query(ITfLangBarMgr *iface, REFIID riid, void **out)
+{
+	static const interface_place places[] = {{&IID_IUnknown, 0}, {&IID_ITfLangBarMgr, 0}};
+	return find_interface(iface, places, COUNT(places), riid, out);
+}
+
+static ULONG WINAPI bar_add(ITfLangBarMgr *iface) { return InterlockedIncrement(&objects) + 1; }
+static ULONG WINAPI bar_release(ITfLangBarMgr *iface) { return InterlockedDecrement(&objects); }
+
+static HRESULT WINAPI bar_listen(ITfLangBarMgr *iface, ITfLangBarEventSink *sink, HWND window, DWORD flags, DWORD *cookie)
+{
+	if (!sink || !cookie)
+		return E_INVALIDARG;
+	*cookie = next_cookie();
+	return S_OK;
+}
+
+static HRESULT WINAPI bar_deafen(ITfLangBarMgr *iface, DWORD cookie) { return S_OK; }
+
+/* Interfaces of other threads are not handed over. */
+static HRESULT WINAPI bar_marshal(ITfLangBarMgr *iface, DWORD thread, DWORD type, REFIID riid, IUnknown **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI bar_items(ITfLangBarMgr *iface, DWORD thread, ITfLangBarItemMgr **out, DWORD *found)
+{
+	if (!out || !found)
+		return E_INVALIDARG;
+	*out = NULL;
+	*found = GetCurrentThreadId();
+	return thread && thread != *found ? E_NOTIMPL : create_bar_items(NULL, &IID_ITfLangBarItemMgr, (void **)out);
+}
+
+static HRESULT WINAPI bar_profiles(ITfLangBarMgr *iface, DWORD thread, ITfInputProcessorProfiles **out, DWORD *found)
+{
+	if (!out || !found)
+		return E_INVALIDARG;
+	*out = NULL;
+	*found = GetCurrentThreadId();
+	return thread && thread != *found ? E_NOTIMPL : create_profiles(NULL, &IID_ITfInputProcessorProfiles, (void **)out);
+}
+
+static HRESULT WINAPI bar_restore(ITfLangBarMgr *iface, DWORD *thread, BOOL previous) { return S_OK; }
+static HRESULT WINAPI bar_modal(ITfLangBarMgr *iface, ITfLangBarEventSink *sink, DWORD thread, DWORD flags) { return S_OK; }
+
+static HRESULT WINAPI bar_show(ITfLangBarMgr *iface, DWORD flags)
+{
+	floating = flags;
+	return S_OK;
+}
+
+static HRESULT WINAPI bar_shown(ITfLangBarMgr *iface, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = floating;
+	return S_OK;
+}
+
+HRESULT create_bar(IUnknown *outer, REFIID riid, void **out)
+{
+	static ITfLangBarMgrVtbl methods = {bar_query, bar_add, bar_release, bar_listen, bar_deafen, bar_marshal, bar_items, bar_profiles, bar_restore,
+		bar_modal, bar_show, bar_shown};
+	static ITfLangBarMgr own = {&methods};
+	return outer ? CLASS_E_NOAGGREGATION : bar_query(&own, riid, out);
+}
