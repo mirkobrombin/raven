@@ -191,3 +191,100 @@ void __cdecl _vcomp_barrier(void)
 	at->received = 0;
 	raven_barrier(at);
 }
+
+/* The master waits for the others, which go on. */
+void __cdecl _vcomp_master_barrier(void)
+{
+	place *const at = here();
+	team *const of = at->of;
+	++at->master_barriers;
+	if (at->number) {
+		raise_value(&of->signed_in);
+		return;
+	}
+	const LONG wanted = at->master_barriers * (of->count - 1);
+	for (LONG seen; (seen = of->signed_in) - wanted < 0;)
+		wait_while(&of->signed_in, seen);
+}
+
+BOOL __cdecl _vcomp_master_begin(void) { return !here()->number; }
+void __cdecl _vcomp_master_end(void) {}
+void __cdecl _vcomp_flush(void) { MemoryBarrier(); }
+
+/* The thread that ran a single block waits until the others have copied its values, which lie on its stack. */
+void __cdecl _vcomp_copyprivate_broadcast(int count, ...)
+{
+	va_list values;
+	place *const at = here();
+	va_start(values, count);
+	at->of->shared = (void **)values;
+	raven_barrier(at);
+	raven_barrier(at);
+	va_end(values);
+}
+
+void *__cdecl _vcomp_copyprivate_receive(void)
+{
+	place *const at = here();
+	if (!at->received)
+		raven_barrier(at);
+	return at->of->shared[at->received++];
+}
+
+/* ---- what programs set and ask ---- */
+
+void __cdecl _vcomp_set_num_threads(int count)
+{
+	if (count > 0)
+		current()->wanted = count;
+}
+
+int __cdecl _vcomp_get_thread_num(void) { return here()->number; }
+int __cdecl omp_get_thread_num(void) { return here()->number; }
+int __cdecl omp_get_num_threads(void) { return here()->of->count; }
+int __cdecl omp_in_parallel(void) { return here()->of->inside; }
+int __cdecl omp_get_num_procs(void) { return processors; }
+int __cdecl omp_get_max_threads(void) { return most; }
+int __cdecl omp_get_dynamic(void) { return dynamic; }
+int __cdecl omp_get_nested(void) { return nested; }
+void __cdecl omp_set_dynamic(int on) { dynamic = !!on; }
+void __cdecl omp_set_nested(int on) { nested = !!on; }
+
+void __cdecl omp_set_num_threads(int count)
+{
+	if (count > 0)
+		most = count;
+}
+
+double __cdecl omp_get_wtick(void)
+{
+	LARGE_INTEGER rate;
+	QueryPerformanceFrequency(&rate);
+	return 1.0 / (double)rate.QuadPart;
+}
+
+double __cdecl omp_get_wtime(void)
+{
+	LARGE_INTEGER now, rate;
+	QueryPerformanceCounter(&now);
+	QueryPerformanceFrequency(&rate);
+	return (double)now.QuadPart / (double)rate.QuadPart;
+}
+
+void default_schedule(enum schedule *kind, ULONGLONG *chunk)
+{
+	*kind = set_schedule;
+	*chunk = set_chunk;
+}
+
+/* ---- the environment ---- */
+
+static ULONG number_in(const WCHAR *text)
+{
+	ULONG value = 0;
+	while (*text == ' ')
+		++text;
+	for (; *text >= '0' && *text <= '9' && value < 100000; ++text)
+		value = value * 10 + (*text - '0');
+	return value;
+}
