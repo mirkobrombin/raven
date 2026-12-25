@@ -274,3 +274,73 @@ static void reading()
 				note("%s %d: [%s] %d count %d next %d", kind ? "getline" : "get", size, text, stream.rdstate(), stream.gcount(), stream.peek());
 			}
 		}
+	{
+		char stream_text[] = "one;two;three";
+		istrstream stream(stream_text);
+		char text[24];
+		stream.getline(text, sizeof text, ';');
+		note("until [%s] %d", text, stream.gcount());
+		stream.ignore(2);
+		note("ignored %d %d", stream.gcount(), stream.rdstate());
+		stream.ignore(100, ';');
+		note("ignored %d %d %c", stream.gcount(), stream.rdstate(), stream.peek());
+		stream.read(text, 3);
+		note("read %d %d %.3s", stream.gcount(), stream.rdstate(), text);
+		stream.read(text, 10);
+		note("read %d %d %.2s", stream.gcount(), stream.rdstate(), text);
+		stream.ignore(3);
+		note("ignored %d %d", stream.gcount(), stream.rdstate());
+		stream.clear();
+		stream.ignore(3);
+		note("ignored %d %d", stream.gcount(), stream.rdstate());
+		stream.clear();
+		stream.seekg(0);
+		strstreambuf into;
+		stream.get(into, ';');
+		note("into %d %d %d %c", stream.gcount(), stream.rdstate(), into.out_waiting(), stream.peek());
+		stream.get(into, ';');
+		note("into %d %d", stream.gcount(), stream.rdstate());
+		stream.clear();
+		stream >> &into;
+		note("into %d %d %d", stream.gcount(), stream.rdstate(), into.out_waiting());
+		stream.clear();
+		stream >> &into;
+		note("into %d %d", stream.gcount(), stream.rdstate());
+	}
+}
+
+/* A buffer that tells what is asked of it. */
+class told : public streambuf {
+public:
+	told() {}
+	told(char *buffer, int length) : streambuf(buffer, length) {}
+	virtual int overflow(int letter)
+	{
+		note(" overflow %d", letter);
+		if (letter >= 0)
+			last = letter;
+		return letter == '!' ? EOF : 1;
+	}
+	virtual int underflow()
+	{
+		note(" underflow");
+		return next < 4 ? "read"[next++] : EOF;
+	}
+	virtual streampos seekoff(streamoff by, ios::seek_dir from, int which)
+	{
+		note(" seekoff %d %d %d", by, from, which);
+		return by == 99 ? EOF : 5;
+	}
+	void areas(const char *what)
+	{
+		const char *const from = base();
+		const auto at = [&](const char *place) { return place ? int(place - from) : -1; };
+		note("%s: length %d end %d put %d %d %d get %d %d %d none %d in %d out %d", what, blen(), at(ebuf()), at(pbase()), at(pptr()), at(epptr()),
+			at(eback()), at(gptr()), at(egptr()), unbuffered(), in_avail(), out_waiting());
+	}
+	void put_area(int from, int to) { setp(base() + from, base() + to); }
+	void get_area(int first, int at, int end) { setg(base() + first, base() + at, base() + end); }
+	void none(int value) { unbuffered(value); }
+	int reserve() { return allocate(); }
+	int last = 0, next = 0;
+};
