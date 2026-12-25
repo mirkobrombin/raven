@@ -159,3 +159,87 @@ static HRESULT walk(const context *owner, LONG *at, LONG wanted, const TF_HALTCO
 		*passed = -*passed;
 	return result;
 }
+
+static HRESULT WINAPI range_text(ITfRangeACP *iface, TfEditCookie cookie, DWORD flags, WCHAR *out, ULONG room, ULONG *count)
+{
+	range *const self = self_of(iface);
+	chunk part;
+	if (!count || (!out && room))
+		return E_INVALIDARG;
+	*count = 0;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	const LONG to = (flags & TF_TF_IGNOREEND) ? -1 : self->to;
+	LONG at = self->from;
+	while (*count < room && (to < 0 || at < to)) {
+		const HRESULT result = read_chunk(self->owner, at, to, room - *count, &part);
+		if (FAILED(result))
+			return result;
+		CopyMemory(out + *count, part.text, part.count * sizeof *out);
+		*count += part.count;
+		if (part.next <= at)
+			break;
+		at = part.next;
+	}
+	if (flags & TF_TF_MOVESTART) {
+		self->from = at;
+		self->to = max(self->to, at);
+	}
+	return S_OK;
+}
+
+/* ---- writing ---- */
+
+static HRESULT WINAPI range_set_text(ITfRangeACP *iface, TfEditCookie cookie, DWORD flags, const WCHAR *text, LONG length)
+{
+	range *const self = self_of(iface);
+	context *const owner = self->owner;
+	TS_TEXTCHANGE change;
+	composition *made = NULL;
+	if (!text && length)
+		return E_INVALIDARG;
+	if (!may_write(owner, cookie))
+		return TF_E_NOLOCK;
+	if (length < 0)
+		length = lstrlenW(text);
+	if (!composition_around(owner, self->from, self->to)) {
+		const HRESULT started = start_composition(owner, self, NULL, &made);
+		if (FAILED(started))
+			return started;
+		if (!made)
+			return TF_E_COMPOSITION_REJECTED;
+	}
+	const LONG from = self->from;
+	const HRESULT result = CALL(owner->store, SetText, (flags & TF_ST_CORRECTION) ? TS_ST_CORRECTION : 0, from, self->to, text ? text : L"", length, &change);
+	if (SUCCEEDED(result)) {
+		context_moved(owner, &change);
+		self->from = change.acpStart;
+		self->to = change.acpNewEnd;
+		composition *const around = made ? made : composition_around(owner, self->from, self->to);
+		if (around)
+			tell_composer(around, NULL);
+	}
+	if (made) {
+		end_composition(made);
+		CALL(&made->ITfComposition_iface, Release);
+	}
+	return result;
+}
+
+static HRESULT WINAPI range_formatted(ITfRangeACP *iface, TfEditCookie cookie, IDataObject **out)
+{
+	const range *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return may_read(self->owner, cookie) ? CALL(self->owner->store, GetFormattedText, self->from, self->to, out) : TF_E_NOLOCK;
+}
+
+static HRESULT WINAPI range_embedded(ITfRangeACP *iface, TfEditCookie cookie, REFGUID service, REFIID riid, IUnknown **out)
+{
+	const range *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return may_read(self->owner, cookie) ? CALL(self->owner->store, GetEmbedded, self->from, service, riid, out) : TF_E_NOLOCK;
+}
