@@ -91,3 +91,97 @@ API(DWORD) MapFileAndCheckSumW(PCWSTR name, PDWORD stored, PDWORD computed)
 	CloseHandle(file);
 	return result;
 }
+
+API(DWORD) MapFileAndCheckSumA(PCSTR name, PDWORD stored, PDWORD computed)
+{
+	WCHAR *wide = wide_copy(name);
+	const DWORD result = wide ? MapFileAndCheckSumW(wide, stored, computed) : CHECKSUM_UNICODE_FAILURE;
+	release(wide);
+	return result;
+}
+
+API(BOOL) MapAndLoad(PCSTR name, PCSTR path, PLOADED_IMAGE out, BOOL library, BOOL read_only)
+{
+	char full[MAX_PATH];
+	memset(out, 0, sizeof *out);
+	if (!SearchPathA(path, name, library ? ".dll" : ".exe", sizeof full, full, NULL))
+		return set_error(ERROR_FILE_NOT_FOUND);
+	const HANDLE file = CreateFileA(full, GENERIC_READ | (read_only ? 0 : GENERIC_WRITE), FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	const HANDLE map = CreateFileMappingW(file, NULL, read_only ? PAGE_READONLY : PAGE_READWRITE, 0, 0, NULL);
+	BYTE *view = map ? MapViewOfFile(map, read_only ? FILE_MAP_READ : FILE_MAP_WRITE, 0, 0, 0) : NULL;
+	const DWORD size = GetFileSize(file, NULL);
+	if (map)
+		CloseHandle(map);
+	headers *found = view ? headers_in(view, size) : NULL;
+	const size_t length = length_of(full) + 1;
+	char *kept = found ? grab(length) : NULL;
+	if (!kept) {
+		if (view)
+			UnmapViewOfFile(view);
+		CloseHandle(file);
+		return set_error(ERROR_BAD_EXE_FORMAT);
+	}
+	copy_text(kept, length, full);
+	out->ModuleName = kept;
+	/* A file only read is closed once it is mapped. */
+	out->hFile = read_only ? INVALID_HANDLE_VALUE : file;
+	if (read_only)
+		CloseHandle(file);
+	out->MappedAddress = view;
+	out->FileHeader = (void *)found;
+	out->Sections = out->LastRvaSection = sections_of(found);
+	out->NumberOfSections = found->narrow.FileHeader.NumberOfSections;
+	out->Characteristics = found->narrow.FileHeader.Characteristics;
+	out->fSystemImage = (out->Characteristics & IMAGE_FILE_SYSTEM) != 0;
+	out->fReadOnly = read_only != 0;
+	out->SizeOfImage = size;
+	out->Links.Flink = out->Links.Blink = &out->Links;
+	return TRUE;
+}
+
+/* What was changed gets a new checksum. */
+API(BOOL) UnMapAndLoad(PLOADED_IMAGE image)
+{
+	if (!image->MappedAddress)
+		return set_error(ERROR_INVALID_PARAMETER);
+	if (!image->fReadOnly) {
+		DWORD stored, computed;
+		headers *found = (headers *)CheckSumMappedFile(image->MappedAddress, GetFileSize(image->hFile, NULL), &stored, &computed);
+		if (found && stored)
+			found->narrow.OptionalHeader.CheckSum = computed;
+		FlushViewOfFile(image->MappedAddress, 0);
+	}
+	UnmapViewOfFile(image->MappedAddress);
+	if (image->hFile != INVALID_HANDLE_VALUE)
+		CloseHandle(image->hFile);
+	release(image->ModuleName);
+	image->MappedAddress = NULL;
+	image->ModuleName = NULL;
+	return TRUE;
+}
+
+/* The images ImageLoad opened, found again by their names. */
+static LIST_ENTRY loaded = {&loaded, &loaded};
+
+API(PLOADED_IMAGE) ImageLoad(PCSTR name, PCSTR path)
+{
+	for (LIST_ENTRY *at = loaded.Flink; at != &loaded; at = at->Flink) {
+		LOADED_IMAGE *one = CONTAINING_RECORD(at, LOADED_IMAGE, Links);
+		if (!lstrcmpiA(one->ModuleName, name))
+			return one;
+	}
+	LOADED_IMAGE *made = grab(sizeof *made);
+	if (!made || !MapAndLoad(name, path, made, TRUE, TRUE)) {
+		const DWORD error = GetLastError();
+		release(made);
+		SetLastError(error);
+		return NULL;
+	}
+	made->Links.Flink = &loaded;
+	made->Links.Blink = loaded.Blink;
+	loaded.Blink->Flink = &made->Links;
+	loaded.Blink = &made->Links;
+	return made;
+}
