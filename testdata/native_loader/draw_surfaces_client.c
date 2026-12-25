@@ -495,3 +495,100 @@ static void locks(void)
 	note("dc of depth %x\n", surface ? (int)IDirectDrawSurface7_GetDC(surface, &dc) : -1);
 	left(surface);
 }
+
+static void copies(const char *name, const DDPIXELFORMAT *format)
+{
+	static const struct { const char *name; int to[4], from[4]; DWORD flags, effects; } tried[] = {{"whole", {0}, {0}, 0, 0}, {"part", {1, 2, 9, 8}, {3, 1, 11, 7}, 0, 0}, {"grow", {0, 0, 16, 12}, {2, 2, 7, 6}, 0, 0},
+		{"shrink", {2, 1, 9, 6}, {0, 0, 16, 12}, 0, 0}, {"key", {0}, {0}, DDBLT_KEYSRC, 0}, {"key grown", {0, 0, 16, 12}, {2, 2, 7, 6}, DDBLT_KEYSRC, 0}, {"own key", {0}, {0}, DDBLT_KEYSRCOVERRIDE, 0},
+		{"target key", {0}, {0}, DDBLT_KEYDESTOVERRIDE, 0}, {"mirror", {0}, {0}, DDBLT_DDFX, DDBLTFX_MIRRORLEFTRIGHT}, {"flip", {0}, {0}, DDBLT_DDFX, DDBLTFX_MIRRORUPDOWN},
+		{"mirror part", {1, 2, 9, 8}, {3, 1, 11, 7}, DDBLT_DDFX, DDBLTFX_MIRRORLEFTRIGHT}, {"turn", {0, 0, 12, 12}, {0, 0, 12, 12}, DDBLT_DDFX, DDBLTFX_ROTATE90}, {"beyond", {8, 8, 20, 20}, {0, 0, 12, 12}, 0, 0},
+		{"from beyond", {0, 0, 12, 12}, {8, 8, 20, 20}, 0, 0}, {"backwards", {8, 8, 2, 2}, {0, 0, 6, 6}, 0, 0}, {"nothing", {4, 4, 4, 8}, {0, 0, 6, 6}, 0, 0}, {"no wait", {0}, {0}, DDBLT_ASYNC, 0},
+		{"odd flag", {0}, {0}, 0x80000000, 0}};
+	IDirectDrawSurface7 *to = memory(16, 12, format, 0), *from = memory(16, 12, format, 0);
+	note("%s copies\n", name);
+	if (!to || !from)
+		return;
+	const DDCOLORKEY key = {0x101010 & (format->dwRGBBitCount == 32 ? ~0U : (1U << format->dwRGBBitCount) - 1), 0x101010 & (format->dwRGBBitCount == 32 ? ~0U : (1U << format->dwRGBBitCount) - 1)};
+	DDCOLORKEY got = {0};
+	note("no key %x", (int)IDirectDrawSurface7_Blt(to, NULL, from, NULL, DDBLT_KEYSRC | DDBLT_WAIT, NULL));
+	note(" get %x", (int)IDirectDrawSurface7_GetColorKey(from, DDCKEY_SRCBLT, &got));
+	note("\n");
+	note("set key %x", (int)IDirectDrawSurface7_SetColorKey(from, DDCKEY_SRCBLT, (DDCOLORKEY *)&key));
+	note(" get %x", (int)IDirectDrawSurface7_GetColorKey(from, DDCKEY_SRCBLT, &got));
+	note(" %x", (int)got.dwColorSpaceLowValue);
+	note(" %x", (int)got.dwColorSpaceHighValue);
+	note(" other %x", (int)IDirectDrawSurface7_GetColorKey(from, DDCKEY_DESTBLT, &got));
+	note("\n");
+	for (int at = 0; at < (int)ARRAYSIZE(tried); ++at) {
+		DDBLTFX effects = {.dwSize = sizeof effects, .dwDDFX = tried[at].effects, .ddckSrcColorkey = key, .ddckDestColorkey = key};
+		paint(to, 7);
+		paint(from, 91);
+		const HRESULT status = IDirectDrawSurface7_Blt(to, tried[at].to[2] ? (RECT *)tried[at].to : NULL, from, tried[at].from[2] ? (RECT *)tried[at].from : NULL, tried[at].flags | (tried[at].flags & DDBLT_ASYNC ? 0 : DDBLT_WAIT), &effects);
+		note("%s", tried[at].name);
+		note(" %x", (int)status);
+		note(" %x", (int)sum_of(to));
+		note("\n");
+	}
+	static const DWORD operations[] = {BLACKNESS, WHITENESS, SRCCOPY, SRCPAINT, PATCOPY, DSTINVERT};
+	for (int at = 0; at < (int)ARRAYSIZE(operations); ++at) {
+		DDBLTFX effects = {.dwSize = sizeof effects, .dwROP = operations[at]};
+		paint(to, 7);
+		const HRESULT status = IDirectDrawSurface7_Blt(to, NULL, from, NULL, DDBLT_ROP | DDBLT_WAIT, &effects);
+		note("operation %x", (int)operations[at]);
+		note(" %x", (int)status);
+		note(" %x", (int)sum_of(to));
+		note("\n");
+	}
+	static const struct { int x, y, from[4]; DWORD flags; } fast[] = {{0, 0, {0}, DDBLTFAST_NOCOLORKEY}, {3, 2, {1, 1, 8, 7}, DDBLTFAST_WAIT}, {3, 2, {1, 1, 8, 7}, DDBLTFAST_SRCCOLORKEY | DDBLTFAST_WAIT}, {12, 2, {1, 1, 8, 7}, DDBLTFAST_WAIT},
+		{0, 0, {4, 4, 20, 20}, DDBLTFAST_WAIT}, {-1, 0, {0, 0, 4, 4}, DDBLTFAST_WAIT}, {0, 0, {0, 0, 4, 4}, DDBLTFAST_DESTCOLORKEY | DDBLTFAST_WAIT}};
+	for (int at = 0; at < (int)ARRAYSIZE(fast); ++at) {
+		paint(to, 7);
+		const HRESULT status = IDirectDrawSurface7_BltFast(to, fast[at].x, fast[at].y, from, fast[at].from[2] ? (RECT *)fast[at].from : NULL, fast[at].flags);
+		note("fast %d", at);
+		note(" %x", (int)status);
+		note(" %x", (int)sum_of(to));
+		note("\n");
+	}
+	/* A surface over itself, both ways. */
+	RECT upper = {0, 0, 12, 9}, lower = {3, 2, 15, 11};
+	paint(to, 7);
+	note("down %x", (int)IDirectDrawSurface7_Blt(to, &lower, to, &upper, DDBLT_WAIT, NULL));
+	note(" %x", (int)sum_of(to));
+	paint(to, 7);
+	note(" up %x", (int)IDirectDrawSurface7_Blt(to, &upper, to, &lower, DDBLT_WAIT, NULL));
+	note(" %x\n", (int)sum_of(to));
+	DDBLTFX fill = {.dwSize = sizeof fill, .dwFillColor = 0x89abcdef};
+	RECT part = {3, 2, 9, 11}, beyond = {3, 2, 17, 11};
+	note("fill %x", (int)IDirectDrawSurface7_Blt(to, &part, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fill));
+	note(" %x", (int)sum_of(to));
+	note(" beyond %x", (int)IDirectDrawSurface7_Blt(to, &beyond, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fill));
+	note(" without colour %x", (int)IDirectDrawSurface7_Blt(to, &part, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, NULL));
+	note("\n");
+	note("depth fill %x", (int)IDirectDrawSurface7_Blt(to, &part, NULL, NULL, DDBLT_DEPTHFILL | DDBLT_WAIT, &fill));
+	note(" nothing %x", (int)IDirectDrawSurface7_Blt(to, NULL, NULL, NULL, DDBLT_WAIT, NULL));
+	note("\n");
+	left(to);
+	left(from);
+}
+
+static void between(void)
+{
+	static const struct { const char *name; const DDPIXELFORMAT *format; } formats[] = {{"eight", &eight}, {"five", &five}, {"fifteen", &fifteen}, {"packed", &packed}, {"solid", &solid}, {"glass", &glass}};
+	for (int a = 0; a < (int)ARRAYSIZE(formats); ++a)
+		for (int b = 0; b < (int)ARRAYSIZE(formats); ++b)
+			if (a != b) {
+				IDirectDrawSurface7 *to = memory(16, 12, formats[b].format, 0), *from = memory(16, 12, formats[a].format, 0);
+				paint(to, 7);
+				paint(from, 91);
+				note("%s", formats[a].name);
+				note(" to %s", formats[b].name);
+				note(" %x", (int)IDirectDrawSurface7_Blt(to, NULL, from, NULL, DDBLT_WAIT, NULL));
+				note(" %x", (int)sum_of(to));
+				note(" fast %x", (int)IDirectDrawSurface7_BltFast(to, 0, 0, from, NULL, DDBLTFAST_WAIT));
+				note("\n");
+				left(to);
+				left(from);
+			}
+}
+
+/* ---- palettes and clippers ---- */
