@@ -87,3 +87,93 @@ typedef struct xact_bank_data {
 	xact_wave_format format;
 	FILETIME built;
 } xact_bank_data;
+
+typedef struct xact_entry {
+	/* Four bits of flags, then the length in samples. */
+	DWORD duration;
+	xact_wave_format format;
+	xact_region play;
+	/* The first sample of the loop and its length. */
+	xact_region loop;
+} xact_entry;
+#pragma pack(pop)
+
+/* ---- records ---- */
+
+typedef struct xact_engine_face xact_engine_face;
+typedef struct xact_sound_bank_face xact_sound_bank_face;
+typedef struct xact_wave_bank_face xact_wave_bank_face;
+typedef struct xact_cue_face xact_cue_face;
+typedef struct xact_wave_face xact_wave_face;
+
+typedef struct xact_renderer {
+	WCHAR id[XACT_NAME], name[XACT_NAME];
+	BOOL is_default;
+} xact_renderer;
+
+typedef BOOL (WINAPI *xact_read_file)(HANDLE file, void *data, DWORD size, DWORD *done, OVERLAPPED *state);
+typedef BOOL (WINAPI *xact_read_result)(HANDLE file, OVERLAPPED *state, DWORD *done, BOOL wait);
+
+typedef struct xact_streaming {
+	HANDLE file;
+	DWORD offset, flags;
+	WORD packet;
+} xact_streaming;
+
+typedef struct xact_cue_properties {
+	char name[XACT_NAME];
+	BOOL interactive;
+	WORD variable, variations;
+	BYTE limit, instances;
+} xact_cue_properties;
+
+typedef struct xact_track_properties {
+	LONG duration;
+	WORD variations;
+	BYTE channels;
+	WORD variation;
+	BYTE loops;
+} xact_track_properties;
+
+typedef struct xact_cue_instance_properties {
+	DWORD attributes;
+	xact_cue_properties cue;
+	struct {
+		WORD index;
+		BYTE weight;
+		float low, high;
+		BOOL linger;
+	} variation;
+	struct {
+		WORD category;
+		BYTE priority;
+		SHORT pitch;
+		float volume;
+		WORD count;
+		xact_track_properties tracks[1];
+	} sound;
+} xact_cue_instance_properties;
+
+typedef struct xact_wave_properties {
+	char name[WAVE_NAME];
+	xact_wave_format format;
+	DWORD duration;
+	xact_region loop;
+	BOOL streaming;
+} xact_wave_properties;
+
+typedef struct xact_wave_instance_properties {
+	xact_wave_properties wave;
+	BOOL background;
+} xact_wave_instance_properties;
+
+#pragma pack(push, 1)
+typedef struct xact_wanted_notice {
+	BYTE type, flags;
+	xact_sound_bank_face *sound_bank;
+	xact_wave_bank_face *wave_bank;
+	xact_cue_face *cue;
+	xact_wave_face *wave;
+	WORD cue_index, wave_index;
+	void *context;
+} xact_wanted_notice;
