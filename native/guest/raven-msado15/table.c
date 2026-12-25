@@ -274,3 +274,97 @@ static WCHAR *described_text(const table *from, const record *row, int place)
 	return place >= 0 && place < from->column_count && V_VT(row->now + place) == VT_BSTR && V_BSTR(row->now + place) && *V_BSTR(row->now + place) ?
 		copy_text(V_BSTR(row->now + place)) : NULL;
 }
+
+void table_describe(table *self)
+{
+	const DBID *const wanted[] = {&DBCOLUMN_NUMBER, &DBCOLUMN_BASECOLUMNNAME, &DBCOLUMN_BASETABLENAME, &DBCOLUMN_BASESCHEMANAME, &DBCOLUMN_BASECATALOGNAME,
+		&DBCOLUMN_KEYCOLUMN, &DBCOLUMN_ISAUTOINCREMENT};
+	int places[ARRAYSIZE(wanted)], index;
+	IColumnsRowset *describer;
+	IColumnsInfo *names;
+	IUnknown *rows = NULL;
+	DBID *known = NULL;
+	DBORDINAL count = 0;
+	table *found = NULL;
+	HRESULT status;
+	if (self->described || !self->rows || FAILED(IUnknown_QueryInterface(self->rows, &IID_IColumnsRowset, (void **)&describer)))
+		return;
+	self->described = TRUE;
+	IColumnsRowset_GetAvailableColumns(describer, &count, &known);
+	if (SUCCEEDED(IColumnsRowset_GetColumnsRowset(describer, NULL, count, known, &IID_IRowset, 0, NULL, &rows)) && rows &&
+		SUCCEEDED(table_from_rows(rows, NULL, 0, &found)) && SUCCEEDED(IUnknown_QueryInterface(rows, &IID_IColumnsInfo, (void **)&names))) {
+		DBCOLUMNINFO *infos = NULL;
+		OLECHAR *texts = NULL;
+		DBORDINAL amount = 0;
+		IColumnsInfo_GetColumnInfo(names, &amount, &infos, &texts);
+		for (index = 0; index < (int)ARRAYSIZE(wanted); ++index)
+			places[index] = described_place(infos, amount, wanted[index]);
+		for (index = 0; places[0] >= 0 && table_reach(found, index, &status); ++index) {
+			const record *const row = found->records[index];
+			VARIANT number;
+			int place;
+			VariantInit(&number);
+			if (FAILED(VariantChangeType(&number, row->now + places[0], 0, VT_I4)) || V_I4(&number) < 1 || V_I4(&number) > self->column_count)
+				continue;
+			place = V_I4(&number) - 1;
+			self->columns[place].base_name = described_text(found, row, places[1]);
+			self->columns[place].base_table = described_text(found, row, places[2]);
+			self->columns[place].base_schema = described_text(found, row, places[3]);
+			self->columns[place].base_catalog = described_text(found, row, places[4]);
+			self->columns[place].key = places[5] >= 0 && V_VT(row->now + places[5]) == VT_BOOL && V_BOOL(row->now + places[5]);
+			self->columns[place].automatic = places[6] >= 0 && V_VT(row->now + places[6]) == VT_BOOL && V_BOOL(row->now + places[6]);
+		}
+		CoTaskMemFree(infos);
+		CoTaskMemFree(texts);
+		IColumnsInfo_Release(names);
+	}
+	table_drop(found);
+	if (rows)
+		IUnknown_Release(rows);
+	CoTaskMemFree(known);
+	IColumnsRowset_Release(describer);
+}
+
+/* The type of a variant that holds values of a column. */
+static VARTYPE held_type(DataTypeEnum type)
+{
+	switch ((int)type) {
+	case adDBDate: case adDBTime: case adDBTimeStamp: case adFileTime:
+		return VT_DATE;
+	case adNumeric: case adVarNumeric:
+		return VT_DECIMAL;
+	case adGUID: case adChar: case adVarChar: case adLongVarChar: case adWChar: case adVarWChar: case adLongVarWChar:
+		return VT_BSTR;
+	case adBinary: case adVarBinary: case adLongVarBinary:
+		return VT_ARRAY | VT_UI1;
+	}
+	return (VARTYPE)type;
+}
+
+HRESULT fit_value(const column *into, const VARIANT *from, VARIANT *out)
+{
+	const VARTYPE type = held_type(into->type);
+	VARIANT given;
+	HRESULT status;
+	VariantInit(out);
+	VariantInit(&given);
+	if (FAILED(status = VariantCopyInd(&given, (VARIANT *)from)))
+		return status;
+	if (V_VT(&given) == VT_NULL || V_VT(&given) == VT_EMPTY || into->type == adVariant || V_VT(&given) == type) {
+		*out = given;
+		if (V_VT(out) == VT_EMPTY)
+			V_VT(out) = VT_NULL;
+	} else {
+		status = VariantChangeType(out, &given, 0, type);
+		VariantClear(&given);
+		if (FAILED(status))
+			return fail(status == DISP_E_OVERFLOW ? adErrDataOverflow : adErrDataConversion);
+	}
+	/* A text longer than its column would be cut by the database. */
+	if (V_VT(out) == VT_BSTR && into->size > 0 && !(into->attributes & adFldLong) && into->type != adBSTR && into->type != adGUID &&
+		(ADO_LONGPTR)SysStringLen(V_BSTR(out)) > into->size) {
+		VariantClear(out);
+		return fail(DB_E_ERRORSOCCURRED);
+	}
+	return S_OK;
+}
