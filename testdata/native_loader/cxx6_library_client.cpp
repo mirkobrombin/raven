@@ -371,3 +371,71 @@ static void files()
 	note("none %d %d", none.is_open(), none.rdstate());
 	DeleteFileA(path);
 }
+
+static void places()
+{
+	const locale classic = locale::classic(), copy = classic;
+	note("locale %s %d", classic.name().c_str(), classic == copy);
+	const ctype<char> &letters = use_facet<ctype<char>>(classic);
+	note("letters %c %c %d %d %d", letters.toupper('q'), letters.tolower('Q'), letters.is(ctype_base::alpha, 'x'), letters.is(ctype_base::digit, 'x'),
+		letters.is(ctype_base::space, '\t'));
+	const numpunct<char> &marks = use_facet<numpunct<char>>(classic);
+	note("marks %c %d [%s] %s %s", marks.decimal_point(), marks.thousands_sep(), marks.grouping().c_str(), marks.truename().c_str(), marks.falsename().c_str());
+	const collate<char> &order = use_facet<collate<char>>(classic);
+	const char one[] = "apple", two[] = "Banana";
+	note("order %d %d %d", order.compare(one, one + 5, two, two + 6), order.compare(one, one + 2, one, one + 5), int(order.hash(one, one + 5)));
+	note("key %s", order.transform(one, one + 5).c_str());
+	const moneypunct<char, false> &money = use_facet<moneypunct<char, false>>(classic);
+	note("money %d %d %d [%s] [%s] [%s] %.4s %.4s", money.frac_digits(), money.decimal_point(), money.thousands_sep(), money.curr_symbol().c_str(),
+		money.positive_sign().c_str(), money.negative_sign().c_str(), money.pos_format().field, money.neg_format().field);
+	const time_get<char> &days = use_facet<time_get<char>>(classic);
+	note("days %d", days.date_order());
+	static const char *const texts6[] = { "12/25/26", "3/4/1999", "13/1/20", "5-6-7", "Jan 5 2001" };
+	for (const char *const text : texts6) {
+		istringstream from((string(text)));
+		tm read = {};
+		int state = 0;
+		days.get_date(istreambuf_iterator<char>(from.rdbuf()), istreambuf_iterator<char>(), from, state, &read);
+		note("date %s %d %d %d state %d", text, read.tm_mon, read.tm_mday, read.tm_year, state);
+	}
+	static const char *const texts7[] = { "12:34:56", "25:00:00", "1:2", "7:08:09 pm" };
+	for (const char *const text : texts7) {
+		istringstream from((string(text)));
+		tm read = {};
+		int state = 0;
+		days.get_time(istreambuf_iterator<char>(from.rdbuf()), istreambuf_iterator<char>(), from, state, &read);
+		note("time %s %d %d %d state %d", text, read.tm_hour, read.tm_min, read.tm_sec, state);
+	}
+	static const char *const texts8[] = { "Mon", "Monday", "Sund", "Tuesdayish", "sun" };
+	for (const char *const text : texts8) {
+		istringstream from((string(text)));
+		tm read = {};
+		int state = 0;
+		days.get_weekday(istreambuf_iterator<char>(from.rdbuf()), istreambuf_iterator<char>(), from, state, &read);
+		note("day %s %d state %d", text, read.tm_wday, state);
+	}
+	static const char *const texts9[] = { "99", "1999", "2004", "4", "150", "2036", "1899" };
+	for (const char *const text : texts9) {
+		istringstream from((string(text)));
+		tm read = {};
+		int state = 0;
+		days.get_year(istreambuf_iterator<char>(from.rdbuf()), istreambuf_iterator<char>(), from, state, &read);
+		note("year %s %d state %d", text, read.tm_year, state);
+	}
+	tm when = {};
+	when.tm_year = 99, when.tm_mon = 6, when.tm_mday = 4, when.tm_hour = 15, when.tm_min = 7, when.tm_wday = 0, when.tm_yday = 184;
+	ostringstream to;
+	const char format[] = "%A %d %B %Y, %I:%M %p %j %% %#d %";
+	use_facet<time_put<char>>(classic).put(ostreambuf_iterator<char>(to.rdbuf()), to, &when, format, format + sizeof format - 1);
+	note("put [%s]", to.str().c_str());
+	const locale mixed = locale::classic();
+	try {
+		const locale wrong("no such place");
+	} catch (const runtime_error &error) {
+		note("error %s", error.what());
+	}
+	note("global %s", locale().name().c_str());
+}
+
+static int events[4];
+static void __cdecl heard(ios_base::event what, ios_base &, int index) { events[what] += index; }
