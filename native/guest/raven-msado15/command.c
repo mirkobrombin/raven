@@ -94,3 +94,87 @@ static HRESULT WINAPI parameter_get_Value(_ADOParameter *face, VARIANT *out)
 	VariantInit(out);
 	return VariantCopy(out, &((parameter *)face)->value);
 }
+
+static HRESULT WINAPI parameter_put_Value(_ADOParameter *face, VARIANT value)
+{
+	parameter *const self = (parameter *)face;
+	column as = {0};
+	VARIANT fitted;
+	HRESULT status;
+	as.type = self->type;
+	self->adding = FALSE;
+	if (self->type == adEmpty || V_VT(&value) == VT_EMPTY) {
+		VariantInit(&fitted);
+		status = VariantCopyInd(&fitted, &value);
+	} else {
+		status = fit_value(&as, &value, &fitted);
+	}
+	if (FAILED(status))
+		return status;
+	VariantClear(&self->value);
+	self->value = fitted;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_get_Type(_ADOParameter *face, DataTypeEnum *out) { return give_number(((parameter *)face)->type, (LONG *)out); }
+
+static HRESULT WINAPI parameter_put_Type(_ADOParameter *face, DataTypeEnum type)
+{
+	((parameter *)face)->type = type;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_put_Direction(_ADOParameter *face, ParameterDirectionEnum direction)
+{
+	if (direction < adParamUnknown || direction > adParamReturnValue)
+		return fail(adErrInvalidArgument);
+	((parameter *)face)->direction = direction;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_get_Direction(_ADOParameter *face, ParameterDirectionEnum *out)
+{
+	return give_number(((parameter *)face)->direction, (LONG *)out);
+}
+
+static HRESULT WINAPI parameter_put_Precision(_ADOParameter *face, BYTE precision)
+{
+	((parameter *)face)->precision = precision;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_get_Precision(_ADOParameter *face, BYTE *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((parameter *)face)->precision;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_put_NumericScale(_ADOParameter *face, BYTE scale)
+{
+	((parameter *)face)->scale = scale;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_get_NumericScale(_ADOParameter *face, BYTE *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((parameter *)face)->scale;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_put_Size(_ADOParameter *face, ADO_LONGPTR size)
+{
+	((parameter *)face)->size = size;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_get_Size(_ADOParameter *face, ADO_LONGPTR *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((parameter *)face)->size;
+	return S_OK;
+}
