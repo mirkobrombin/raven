@@ -91,3 +91,101 @@ static BOOL start_server(void)
 }
 
 /* ---- helpers ---- */
+
+static VARIANT words(const WCHAR *text)
+{
+	VARIANT value;
+	value.vt = VT_BSTR;
+	value.bstrVal = SysAllocString(text);
+	return value;
+}
+
+static HRESULT open(const WCHAR *method, const WCHAR *url, BOOL beside)
+{
+	VARIANT asynchronous;
+	asynchronous.vt = VT_BOOL;
+	asynchronous.boolVal = beside ? VARIANT_TRUE : VARIANT_FALSE;
+	return IWinHttpRequest_Open(request, SysAllocString(method), SysAllocString(url), asynchronous);
+}
+
+static BOOL answers(LONG status, const WCHAR *text)
+{
+	LONG code;
+	BSTR body;
+	return !IWinHttpRequest_get_Status(request, &code) && code == status && !IWinHttpRequest_get_ResponseText(request, &body) && !lstrcmpW(body, text);
+}
+
+/* ---- by its methods ---- */
+
+static int by_methods(void)
+{
+	LONG code;
+	BSTR text;
+	VARIANT value;
+	CHECK(IWinHttpRequest_get_Status(request, &code) == BEFORE_SEND);
+	CHECK(IWinHttpRequest_Send(request, nothing) == BEFORE_OPEN);
+	CHECK(IWinHttpRequest_SetRequestHeader(request, SysAllocString(L"X-Raven"), SysAllocString(L"here")) == BEFORE_OPEN);
+	CHECK(FAILED(open(L"GET", L"not an address", FALSE)));
+	CHECK(!open(L"get", BASE L"/head", FALSE));
+	CHECK(!IWinHttpRequest_SetRequestHeader(request, SysAllocString(L"X-Raven"), SysAllocString(L"here")));
+	CHECK(IWinHttpRequest_get_ResponseText(request, &text) == BEFORE_SEND);
+	CHECK(!IWinHttpRequest_Send(request, nothing) && answers(200, L"yes"));
+	CHECK(!open(L"POST", BASE L"/echo", FALSE) && !IWinHttpRequest_Send(request, words(L"perch\x00e9 no")) && answers(200, L"perch\x00e9 no"));
+	CHECK(!IWinHttpRequest_GetResponseHeader(request, SysAllocString(L"X-Method"), &text) && !lstrcmpW(text, L"P"));
+	CHECK(IWinHttpRequest_GetResponseHeader(request, SysAllocString(L"X-None"), &text) == HRESULT_FROM_WIN32(12150));
+	CHECK(!IWinHttpRequest_get_StatusText(request, &text) && !lstrcmpW(text, L"Fine"));
+	/* The text is ten bytes, and the first is a letter. */
+	CHECK(!IWinHttpRequest_get_ResponseBody(request, &value) && value.vt == (VT_ARRAY | VT_UI1) && value.parray->rgsabound[0].cElements == 10 && *(BYTE *)value.parray->pvData == 'p');
+	CHECK(!open(L"PUT", BASE L"/echo", FALSE) && !IWinHttpRequest_Send(request, value) && answers(200, L"perch\x00e9 no"));
+	CHECK(!open(L"GET", BASE L"/away", FALSE) && !IWinHttpRequest_Send(request, nothing) && answers(200, L"per"));
+	value.vt = VT_BOOL;
+	value.boolVal = VARIANT_FALSE;
+	CHECK(!IWinHttpRequest_put_Option(request, WinHttpRequestOption_EnableRedirects, value));
+	CHECK(!open(L"GET", BASE L"/away", FALSE) && !IWinHttpRequest_Send(request, nothing) && answers(302, L""));
+	CHECK(!IWinHttpRequest_get_Option(request, WinHttpRequestOption_UserAgentString, &value) && value.vt == VT_BSTR && value.bstrVal[0] == L'M');
+	CHECK(!open(L"GET", L"http://127.0.0.1:9/", FALSE) && IWinHttpRequest_Send(request, nothing) == HRESULT_FROM_WIN32(12029));
+	return 0;
+}
+
+/* ---- as a script ---- */
+
+static HRESULT say_name(const WCHAR *name, WORD kind, VARIANT *arguments, UINT count, VARIANT *out)
+{
+	DISPID id, put = DISPID_PROPERTYPUT;
+	DISPPARAMS given = {arguments, kind == DISPATCH_PROPERTYPUT ? &put : NULL, count, kind == DISPATCH_PROPERTYPUT};
+	WCHAR *const names = (WCHAR *)name;
+	const HRESULT status = IDispatch_GetIDsOfNames((IDispatch *)request, &IID_NULL, (WCHAR **)&names, 1, 0, &id);
+	VariantInit(out);
+	return status ? status : IDispatch_Invoke((IDispatch *)request, id, &IID_NULL, 0, kind, &given, out, NULL, NULL);
+}
+
+static int as_script(void)
+{
+	VARIANT arguments[2], out;
+	arguments[1] = words(L"GET");
+	arguments[0] = words(BASE L"/latin?q=1");
+	CHECK(!say_name(L"open", DISPATCH_METHOD, arguments, 2, &out));
+	CHECK(!say_name(L"send", DISPATCH_METHOD, NULL, 0, &out));
+	CHECK(!say_name(L"STATUS", DISPATCH_PROPERTYGET | DISPATCH_METHOD, NULL, 0, &out) && out.vt == VT_I4 && out.lVal == 200);
+	CHECK(!say_name(L"ResponseText", DISPATCH_PROPERTYGET, NULL, 0, &out) && out.vt == VT_BSTR && !lstrcmpW(out.bstrVal, L"per"));
+	arguments[1].vt = VT_I2;
+	arguments[1].iVal = 0;
+	arguments[0] = words(L"Raven script");
+	CHECK(!say_name(L"Option", DISPATCH_PROPERTYPUT, arguments, 2, &out));
+	CHECK(!say_name(L"Option", DISPATCH_PROPERTYGET, arguments + 1, 1, &out) && out.vt == VT_BSTR && !lstrcmpW(out.bstrVal, L"Raven script"));
+	CHECK(say_name(L"nowhere", DISPATCH_METHOD, NULL, 0, &out) == DISP_E_UNKNOWNNAME);
+	return 0;
+}
+
+/* ---- beside the program ---- */
+
+DEFINE_GUID(IID_Events, 0xf97f4e15, 0xb787, 0x4212, 0x80, 0xd1, 0xd3, 0x80, 0xcb, 0xbf, 0x98, 0x2e);
+
+static LONG started, bytes, finished;
+static DWORD told_on;
+
+static HRESULT WINAPI events_query(void *self, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_Events) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
