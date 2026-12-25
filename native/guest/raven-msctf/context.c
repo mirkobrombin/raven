@@ -861,3 +861,101 @@ static HRESULT WINAPI compositions_list(ITfContextOwnerCompositionServices *ifac
 {
 	return list_compositions(of_compositions(iface), NULL, out);
 }
+
+static HRESULT WINAPI compositions_find(ITfContextOwnerCompositionServices *iface, TfEditCookie cookie, ITfRange *part, IEnumITfCompositionView **out)
+{
+	context *const self = of_compositions(iface);
+	const range *const place = range_of(self, part);
+	if (!out || (part && !place))
+		return E_INVALIDARG;
+	*out = NULL;
+	return may_read(self, cookie) ? list_compositions(self, place, out) : TF_E_NOLOCK;
+}
+
+static HRESULT WINAPI compositions_take(ITfContextOwnerCompositionServices *iface, TfEditCookie cookie, ITfCompositionView *which, ITfCompositionSink *sink, ITfComposition **out)
+{
+	context *const self = of_compositions(iface);
+	composition *const found = which ? composition_of(self, which) : NULL;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!found)
+		return E_INVALIDARG;
+	if (!may_write(self, cookie))
+		return TF_E_NOLOCK;
+	ITfCompositionSink *const before = found->sink;
+	if (before) {
+		CALL(before, OnCompositionTerminated, cookie, &found->ITfComposition_iface);
+		CALL(before, Release);
+	}
+	if (sink)
+		CALL(sink, AddRef);
+	found->sink = sink;
+	*out = &found->ITfComposition_iface;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+typedef struct {
+	ITfEditSession ITfEditSession_iface;
+	LONG references;
+	context *owner;
+	composition *only;
+} ending;
+
+static void ending_free(ending *self)
+{
+	if (self->only)
+		CALL(&self->only->ITfComposition_iface, Release);
+	CALL(&self->owner->ITfContext_iface, Release);
+	FREE(self);
+}
+
+static const interface_place ending_places[] = {{&IID_IUnknown, 0}, {&IID_ITfEditSession, 0}};
+
+UNKNOWN(ending, ending, ITfEditSession_iface, ITfEditSession)
+
+static HRESULT WINAPI ending_run(ITfEditSession *iface, TfEditCookie cookie)
+{
+	ending *const self = (ending *)iface;
+	if (self->only)
+		terminate_composition(self->only, cookie);
+	while (!self->only && self->owner->compositions)
+		terminate_composition(self->owner->compositions, cookie);
+	return S_OK;
+}
+
+/* The program ends one composition, or all of them. */
+static HRESULT WINAPI compositions_terminate(ITfContextOwnerCompositionServices *iface, ITfCompositionView *which)
+{
+	static ITfEditSessionVtbl methods = {ending_ITfEditSession_iface_query, ending_ITfEditSession_iface_add, ending_ITfEditSession_iface_release, ending_run};
+	context *const self = of_compositions(iface);
+	composition *const found = which ? composition_of(self, which) : NULL;
+	HRESULT done;
+	if (which && !found)
+		return E_INVALIDARG;
+	if (!self->compositions)
+		return S_OK;
+	ending *const work = ALLOC(sizeof *work);
+	if (!work)
+		return E_OUTOFMEMORY;
+	*work = (ending){{&methods}, 1, self, found};
+	CALL(&self->ITfContext_iface, AddRef);
+	if (found)
+		CALL(&found->ITfComposition_iface, AddRef);
+	InterlockedIncrement(&objects);
+	HRESULT result = CALL(&self->ITfContext_iface, RequestEditSession, 0, &work->ITfEditSession_iface, TF_ES_SYNC | TF_ES_READWRITE, &done);
+	/* A program that cannot do it now does it once it is done with what it does. */
+	if (SUCCEEDED(result) && done == TF_E_SYNCHRONOUS)
+		result = CALL(&self->ITfContext_iface, RequestEditSession, 0, &work->ITfEditSession_iface, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &done);
+	CALL(&work->ITfEditSession_iface, Release);
+	return FAILED(result) ? result : done;
+}
+
+static ITfContextOwnerCompositionServicesVtbl composition_methods = {context_ITfContextOwnerCompositionServices_iface_query,
+	context_ITfContextOwnerCompositionServices_iface_add, context_ITfContextOwnerCompositionServices_iface_release, compositions_start, compositions_list,
+	compositions_find, compositions_take, compositions_terminate};
+
+/* ---- its owner's services ---- */
+
+static context *of_owner(ITfContextOwnerServices *iface) { return OWNER(context, ITfContextOwnerServices_iface, iface); }
