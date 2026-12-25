@@ -150,3 +150,73 @@ EXPORT WINBOOL WINAPI QOSSetFlow(HANDLE handle, QOS_FLOWID flow, QOS_SET_FLOW op
 	LeaveCriticalSection(&self->guard);
 	return found || refuse(ERROR_NOT_FOUND);
 }
+
+EXPORT WINBOOL WINAPI QOSQueryFlow(HANDLE handle, QOS_FLOWID flow, QOS_QUERY_FLOW operation, PULONG size, PVOID data, DWORD flags, LPOVERLAPPED overlapped)
+{
+	client *const self = known(handle);
+	union {
+		QOS_FLOW_FUNDAMENTALS measured;
+		QOS_PACKET_PRIORITY priority;
+		QOS_FLOWRATE_OUTGOING rate;
+	} answer;
+	ULONG needed;
+	BOOL found = FALSE;
+	if (!self)
+		return FALSE;
+	if (!size || (ULONG)operation > QOSQueryOutgoingRate)
+		return refuse(ERROR_INVALID_PARAMETER);
+	ZeroMemory(&answer, sizeof answer);
+	needed = operation == QOSQueryFlowFundamentals ? sizeof answer.measured : operation == QOSQueryPacketPriority ? sizeof answer.priority : sizeof answer.rate;
+	EnterCriticalSection(&self->guard);
+	for (int index = 0; index < FLOWS && !found; ++index)
+		if (self->flows[index].id && self->flows[index].id == flow) {
+			found = TRUE;
+			if (operation == QOSQueryPacketPriority)
+				answer.priority.ConformantDSCPValue = answer.priority.NonConformantDSCPValue = self->flows[index].mark;
+			else if (operation == QOSQueryOutgoingRate)
+				answer.rate = self->flows[index].rate;
+		}
+	LeaveCriticalSection(&self->guard);
+	if (!found)
+		return refuse(ERROR_NOT_FOUND);
+	if (*size < needed || !data) {
+		*size = needed;
+		return refuse(ERROR_INSUFFICIENT_BUFFER);
+	}
+	CopyMemory(data, &answer, *size = needed);
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI QOSEnumerateFlows(HANDLE handle, PULONG size, PVOID data)
+{
+	client *const self = known(handle);
+	ULONG count = 0, ids[FLOWS];
+	if (!self)
+		return FALSE;
+	if (!size)
+		return refuse(ERROR_INVALID_PARAMETER);
+	EnterCriticalSection(&self->guard);
+	for (int index = 0; index < FLOWS; ++index)
+		if (self->flows[index].id)
+			ids[count++] = self->flows[index].id;
+	LeaveCriticalSection(&self->guard);
+	if (*size < (count + 1) * sizeof(ULONG) || !data) {
+		*size = (count + 1) * sizeof(ULONG);
+		return refuse(ERROR_INSUFFICIENT_BUFFER);
+	}
+	*(ULONG *)data = count;
+	CopyMemory((ULONG *)data + 1, ids, count * sizeof *ids);
+	*size = (count + 1) * sizeof(ULONG);
+	return TRUE;
+}
+
+/* The path is not measured, so nothing is ever told about it. */
+EXPORT WINBOOL WINAPI QOSNotifyFlow(HANDLE handle, QOS_FLOWID flow, QOS_NOTIFY_FLOW operation, PULONG size, PVOID data, DWORD flags, LPOVERLAPPED overlapped)
+{
+	return known(handle) && refuse(ERROR_NOT_SUPPORTED);
+}
+EXPORT WINBOOL WINAPI QOSCancel(HANDLE handle, LPOVERLAPPED overlapped) { return known(handle) != NULL; }
+EXPORT WINBOOL WINAPI QOSStartTrackingClient(HANDLE handle, PSOCKADDR destination, DWORD flags) { return known(handle) != NULL; }
+EXPORT WINBOOL WINAPI QOSStopTrackingClient(HANDLE handle, PSOCKADDR destination, DWORD flags) { return known(handle) != NULL; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
