@@ -286,3 +286,80 @@ static HRESULT WINAPI adapter_set_state(adapter_face *face, UINT32 state, SIZE_T
 }
 
 static HRESULT WINAPI adapter_factory(adapter_face *face, REFIID iid, void **out) { return DXCoreCreateAdapterFactory(iid, out); }
+
+static const adapter_calls calls_of_adapter = {adapter_query, adapter_add, adapter_release, adapter_is_valid, adapter_has_attribute, adapter_has_property, adapter_property, adapter_property_size,
+	adapter_has_state, adapter_state, adapter_can_set_state, adapter_set_state, adapter_factory, adapter_property_of};
+
+static adapter *make_adapter(IDXGIAdapter1 *of)
+{
+	IDXGIAdapter2 *newer;
+	adapter *const made = memory(sizeof *made);
+	if (!made)
+		return NULL;
+	made->face.calls = &calls_of_adapter;
+	made->held = 1;
+	made->of = of;
+	IDXGIAdapter1_AddRef(of);
+	if (SUCCEEDED(IDXGIAdapter1_QueryInterface(of, &IID_IDXGIAdapter2, (void **)&newer))) {
+		IDXGIAdapter2_GetDesc2(newer, &made->about);
+		IDXGIAdapter2_Release(newer);
+	} else {
+		DXGI_ADAPTER_DESC1 about;
+		IDXGIAdapter1_GetDesc1(of, &about);
+		memcpy(&made->about, &about, sizeof about);
+	}
+	WideCharToMultiByte(CP_UTF8, 0, made->about.Description, -1, made->name, sizeof made->name, NULL, NULL);
+	return made;
+}
+
+/* ---- a list of them ---- */
+
+static adapter_list *list_of(list_face *face) { return CONTAINING_RECORD(face, adapter_list, face); }
+
+static ULONG WINAPI list_add(list_face *face) { return InterlockedIncrement(&list_of(face)->held); }
+static ULONG WINAPI list_release(list_face *face)
+{
+	adapter_list *const self = list_of(face);
+	const ULONG left = InterlockedDecrement(&self->held);
+	if (left)
+		return left;
+	for (UINT32 at = 0; at < self->count; ++at)
+		adapter_release(&self->all[at]->face);
+	forget(self);
+	return 0;
+}
+
+static HRESULT WINAPI list_query(list_face *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &list_id) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	list_add(face);
+	return S_OK;
+}
+
+static HRESULT WINAPI list_get(list_face *face, UINT32 index, REFIID iid, void **out)
+{
+	const adapter_list *const self = list_of(face);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return index < self->count ? adapter_query(&self->all[index]->face, iid, out) : E_INVALIDARG;
+}
+static UINT32 WINAPI list_count(list_face *face) { return list_of(face)->count; }
+static yes_or_no WINAPI list_is_stale(list_face *face) { return FALSE; }
+static HRESULT WINAPI list_factory(list_face *face, REFIID iid, void **out) { return DXCoreCreateAdapterFactory(iid, out); }
+
+/* Whether a preference puts one before another: 1, 0 or -1 if the other comes first. */
+static int before(const adapter *one, const adapter *other, UINT32 preference)
+{
+	const UINT64 its = one->about.DedicatedVideoMemory, others = other->about.DedicatedVideoMemory;
+	const int software = is_software(other) - is_software(one), larger = (its > others) - (its < others);
+	if (preference >= PREFERENCES)
+		return 0;
+	if (preference == PREFER_HARDWARE || software)
+		return software;
+	return preference == PREFER_PERFORMANCE ? larger : -larger;
+}
