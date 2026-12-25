@@ -231,3 +231,97 @@ static void triangle_weights(UINT degree, float a, float b, float c, blend *out)
 			++out->count;
 		}
 }
+
+HRESULT WINAPI D3DXTessellateTriPatch(IDirect3DVertexBuffer9 *buffer, const float *segments, const D3DVERTEXELEMENT9 *declaration,
+	const D3DTRIPATCH_INFO *info, ID3DXMesh *mesh)
+{
+	DWORD faces, vertices, *indices;
+	patch own;
+	if (!buffer || !segments || !declaration || !info || !mesh)
+		return D3DERR_INVALIDCALL;
+	if (!is_degree(info->Degree) || info->Basis != D3DBASIS_BEZIER || info->NumVertices != (UINT)(info->Degree + 1) * (info->Degree + 2) / 2)
+		return E_INVALIDARG;
+	for (const D3DVERTEXELEMENT9 *element = declaration; element->Stream != 0xff; ++element)
+		if (element->Method == D3DDECLMETHOD_PARTIALU || element->Method == D3DDECLMETHOD_PARTIALV)
+			return E_INVALIDARG;
+	if (FAILED(D3DXTriPatchSize(segments, &faces, &vertices)) || !faces)
+		return D3DERR_INVALIDCALL;
+	const UINT side = (UINT)ceil(MAX(segments[0], MAX(segments[1], segments[2])));
+	HRESULT result = open_patch(&own, buffer, declaration, mesh, info->StartVertexOffset + info->NumVertices - 1, faces, vertices);
+	if (FAILED(result))
+		return result;
+	for (UINT row = 0, vertex = 0; row <= side; ++row)
+		for (UINT column = 0; column <= side - row; ++column, ++vertex) {
+			float b = (float)column / side, c = (float)row / side;
+			/* The edges are, in the order of their segments, the one from B to C, the base, and the one from A to C. */
+			if (!row) {
+				b = on_edge(column, side, segments[1]);
+			} else if (!column) {
+				c = on_edge(row, side, segments[2]);
+			} else if (column == side - row) {
+				c = on_edge(row, side, segments[0]);
+				b = 1 - c;
+			}
+			blend place = {.u = b, .v = 1 - c};
+			triangle_weights(info->Degree, 1 - b - c, b, c, &place);
+			for (UINT index = 0; index < place.count; ++index)
+				place.points[index] = info->StartVertexOffset + index;
+			put_place(&own, vertex, &place);
+		}
+	close_patch(&own);
+	if (!(indices = read_indices((ID3DXBaseMesh *)mesh)))
+		return E_OUTOFMEMORY;
+	DWORD *to = indices;
+	for (UINT row = 0, first = 0; row < side; first += side - row++ + 1)
+		for (UINT column = 0; column < side - row; ++column) {
+			const DWORD own_vertex = first + column, above = first + side - row + 1 + column;
+			*to++ = own_vertex;
+			*to++ = above;
+			*to++ = own_vertex + 1;
+			if (column + 1 == side - row)
+				continue;
+			*to++ = above;
+			*to++ = above + 1;
+			*to++ = own_vertex + 1;
+		}
+	result = write_indices((ID3DXBaseMesh *)mesh, indices);
+	FREE(indices);
+	return result;
+}
+
+/* ---- faces that bend with their normals ---- */
+
+typedef struct {
+	const D3DVERTEXELEMENT9 *elements;
+	const BYTE *from;
+	BYTE *to;
+	UINT size, most;       /* bytes of a vertex, segments of an edge */
+	float segments;
+	BOOL quadratic;
+	DWORD count;           /* vertices made so far */
+	DWORD *points;         /* which vertices lie at one place, by the first of them */
+} bender;
+
+/* The control points of a face: ten for the position and six for the normal. */
+typedef struct {
+	const BYTE *corners[3];
+	D3DXVECTOR3 place[3], edges[3][2], middle, normal[3], between[3];
+} bent_face;
+
+static D3DXVECTOR3 weighted(const D3DXVECTOR3 *const vectors[], const float *weights, UINT count)
+{
+	D3DXVECTOR3 out = {0, 0, 0};
+	for (UINT index = 0; index < count; ++index) {
+		out.x += vectors[index]->x * weights[index];
+		out.y += vectors[index]->y * weights[index];
+		out.z += vectors[index]->z * weights[index];
+	}
+	return out;
+}
+
+/* A third of the way from one corner to another, brought down into the plane of the first one's normal. */
+static D3DXVECTOR3 toward(D3DXVECTOR3 from, D3DXVECTOR3 to, D3DXVECTOR3 normal)
+{
+	const float height = (to.x - from.x) * normal.x + (to.y - from.y) * normal.y + (to.z - from.z) * normal.z;
+	return (D3DXVECTOR3){(2 * from.x + to.x - height * normal.x) / 3, (2 * from.y + to.y - height * normal.y) / 3, (2 * from.z + to.z - height * normal.z) / 3};
+}
