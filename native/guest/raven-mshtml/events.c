@@ -529,3 +529,89 @@ static ULONG WINAPI container_AddRef(IConnectionPointContainer *face)
 {
 	return InterlockedIncrement(&CONTAINING_RECORD(face, connection, container)->references);
 }
+
+static ULONG WINAPI container_Release(IConnectionPointContainer *face) { return drop_connection(CONTAINING_RECORD(face, connection, container)); }
+
+static HRESULT WINAPI container_EnumConnectionPoints(IConnectionPointContainer *face, IEnumConnectionPoints **out)
+{
+	return *out = NULL, E_NOTIMPL;
+}
+
+static HRESULT WINAPI container_FindConnectionPoint(IConnectionPointContainer *face, REFIID riid, IConnectionPoint **out)
+{
+	object *const owner = CONTAINING_RECORD(face, connection, container)->owner;
+	const IID *const *one;
+	connection *made;
+	HRESULT status;
+	*out = NULL;
+	for (one = owner->kind->events; *one && !IsEqualGUID(*one, riid); ++one)
+		;
+	if (!*one && !IsEqualGUID(riid, &IID_IDispatch) && !IsEqualGUID(riid, &IID_IPropertyNotifySink))
+		return CONNECT_E_NOCONNECTION;
+	if (SUCCEEDED(status = make_connection(owner, riid, &made)))
+		*out = &made->point;
+	return status;
+}
+
+static IConnectionPointContainerVtbl container_methods = {container_QueryInterface, container_AddRef, container_Release, container_EnumConnectionPoints,
+	container_FindConnectionPoint};
+
+static HRESULT WINAPI point_QueryInterface(IConnectionPoint *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IConnectionPoint) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IConnectionPoint_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI point_AddRef(IConnectionPoint *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, connection, point)->references); }
+static ULONG WINAPI point_Release(IConnectionPoint *face) { return drop_connection(CONTAINING_RECORD(face, connection, point)); }
+
+static HRESULT WINAPI point_GetConnectionInterface(IConnectionPoint *face, IID *out)
+{
+	*out = CONTAINING_RECORD(face, connection, point)->iid;
+	return S_OK;
+}
+
+static HRESULT WINAPI point_GetConnectionPointContainer(IConnectionPoint *face, IConnectionPointContainer **out)
+{
+	return connections_query(CONTAINING_RECORD(face, connection, point)->owner, &IID_IConnectionPointContainer, (void **)out);
+}
+
+static HRESULT WINAPI point_Advise(IConnectionPoint *face, IUnknown *listening, DWORD *cookie)
+{
+	connection *const self = CONTAINING_RECORD(face, connection, point);
+	sink *const made = allocate(sizeof *made);
+	*cookie = 0;
+	if (!made)
+		return E_OUTOFMEMORY;
+	if (FAILED(IUnknown_QueryInterface(listening, &self->iid, (void **)&made->call)) &&
+		(IsEqualGUID(&self->iid, &IID_IPropertyNotifySink) || FAILED(IUnknown_QueryInterface(listening, &IID_IDispatch, (void **)&made->call)))) {
+		release_memory(made);
+		return CONNECT_E_CANNOTCONNECT;
+	}
+	made->iid = self->iid;
+	made->cookie = *cookie = InterlockedIncrement((LONG *)&next_cookie);
+	made->next = self->owner->sinks;
+	self->owner->sinks = made;
+	return S_OK;
+}
+
+static HRESULT WINAPI point_Unadvise(IConnectionPoint *face, DWORD cookie)
+{
+	sink **at = &CONTAINING_RECORD(face, connection, point)->owner->sinks, *found;
+	while (*at && (*at)->cookie != cookie)
+		at = &(*at)->next;
+	if (!(found = *at))
+		return CONNECT_E_NOCONNECTION;
+	*at = found->next;
+	IUnknown_Release(found->call);
+	release_memory(found);
+	return S_OK;
+}
+
+static HRESULT WINAPI point_EnumConnections(IConnectionPoint *face, IEnumConnections **out) { return *out = NULL, E_NOTIMPL; }
+
+static IConnectionPointVtbl point_methods = {point_QueryInterface, point_AddRef, point_Release, point_GetConnectionInterface,
+	point_GetConnectionPointContainer, point_Advise, point_Unadvise, point_EnumConnections};
