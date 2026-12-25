@@ -324,3 +324,98 @@ HRESULT WINAPI IUnknown_GetWindow(IUnknown *object, HWND *window)
 		}
 	return status;
 }
+
+HRESULT WINAPI ConnectToConnectionPoint(IUnknown *sink, REFIID iid, BOOL connect, IUnknown *source, DWORD *cookie, IConnectionPoint **out)
+{
+	IConnectionPointContainer *container;
+	IConnectionPoint *point;
+	HRESULT status;
+	if (out)
+		*out = NULL;
+	if (!source || (connect && !sink))
+		return E_FAIL;
+	if (FAILED(status = IUnknown_QueryInterface(source, &IID_IConnectionPointContainer, (void **)&container)))
+		return status;
+	if (SUCCEEDED(status = container->lpVtbl->FindConnectionPoint(container, iid, &point))) {
+		status = connect ? point->lpVtbl->Advise(point, sink, cookie) : point->lpVtbl->Unadvise(point, *cookie);
+		if (FAILED(status) && connect)
+			*cookie = 0;
+		if (SUCCEEDED(status) && out)
+			*out = point;
+		else
+			point->lpVtbl->Release(point);
+	}
+	container->lpVtbl->Release(container);
+	return status;
+}
+
+HRESULT WINAPI IStream_WritePidl(IStream *stream, PCUIDLIST_RELATIVE list)
+{
+	const ULONG size = ILGetSize(list);
+	const HRESULT status = IStream_Write(stream, &size, sizeof size);
+	return FAILED(status) ? status : IStream_Write(stream, list, size);
+}
+
+HRESULT WINAPI IStream_ReadPidl(IStream *stream, PIDLIST_RELATIVE *out)
+{
+	ULONG size, at = 0;
+	HRESULT status = IStream_Read(stream, &size, sizeof size);
+	BYTE *list;
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	if (size < sizeof(USHORT) || size > 0x100000)
+		return E_FAIL;
+	if (!(list = CoTaskMemAlloc(size)))
+		return E_OUTOFMEMORY;
+	status = IStream_Read(stream, list, size);
+	/* A list that does not end where its bytes do is no list. */
+	while (SUCCEEDED(status) && at + sizeof(USHORT) <= size && *(const USHORT *)(list + at))
+		at += *(const USHORT *)(list + at);
+	if (SUCCEEDED(status) && at + sizeof(USHORT) != size)
+		status = E_FAIL;
+	if (FAILED(status))
+		CoTaskMemFree(list);
+	else
+		*out = (PIDLIST_RELATIVE)list;
+	return status;
+}
+
+/* Whether the context says the class is not to be bound through, as one being bound already is. */
+BOOL WINAPI SHSkipJunction(IBindCtx *context, const CLSID *wanted)
+{
+	IUnknown *object;
+	IPersist *kind;
+	CLSID found;
+	BOOL skip = FALSE;
+	if (!context || FAILED(context->lpVtbl->GetObjectParam(context, (LPOLESTR)L"Skip Binding CLSID", &object)))
+		return FALSE;
+	if (SUCCEEDED(IUnknown_QueryInterface(object, &IID_IPersist, (void **)&kind))) {
+		skip = SUCCEEDED(kind->lpVtbl->GetClassID(kind, &found)) && IsEqualCLSID(&found, wanted);
+		kind->lpVtbl->Release(kind);
+	}
+	IUnknown_Release(object);
+	return skip;
+}
+
+HRESULT WINAPI SHCreateStreamWrapper(BYTE *data, DWORD size, DWORD reserved, IStream **out)
+{
+	*out = NULL;
+	if (reserved || (size && !data))
+		return E_INVALIDARG;
+	*out = SHCreateMemStream(data, size);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+/* There are no folder views that keep their state. */
+HRESULT WINAPI SHGetViewStatePropertyBag(LPCITEMIDLIST list, LPCWSTR name, DWORD flags, REFIID iid, void **out)
+{
+	*out = NULL;
+	return E_NOTIMPL;
+}
+
+/* ---- windows, menus and modules ---- */
+
+HMODULE WINAPI MLLoadLibraryW(LPCWSTR name, HMODULE near_module, DWORD pages) { return LoadLibraryW(name); }
+HMODULE WINAPI MLLoadLibraryA(LPCSTR name, HMODULE near_module, DWORD pages) { return LoadLibraryA(name); }
+BOOL WINAPI MLFreeLibrary(HMODULE library) { return FreeLibrary(library); }
