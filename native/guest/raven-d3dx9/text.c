@@ -383,3 +383,98 @@ static void put_vertex(shape_vertex **to, D3DXVECTOR2 at, float shift, float z, 
 {
 	*(*to)++ = (shape_vertex){{at.x + shift, at.y, z}, normal};
 }
+
+/* The sides around one contour. Without a place to write to it only counts the vertices. */
+static UINT put_sides(const glyph *own, const contour *of, float extrusion, shape *to, shape_vertex **vertex, WORD **face)
+{
+	const outline_point *const points = &own->points[of->first];
+	shape_vertex spare[4], *place;
+	UINT count = 0;
+	for (UINT index = 0; index < of->count; ++index) {
+		const outline_point *const before = &points[(index + of->count - 1) % of->count], *const own_point = &points[index];
+		const outline_point *const next = &points[(index + 1) % of->count], *const later = &points[(index + 2) % of->count];
+		const UINT first = to ? (UINT)(*vertex - to->vertices) : 0;
+		const D3DXVECTOR3 normal = own_point->kind == SMOOTH ? side_normal(before->at, next->at) :
+			own_point->kind == CURVE_STARTS ? side_normal(before->at, own_point->at) : side_normal(own_point->at, next->at);
+		shape_vertex **const at = to ? vertex : &place;
+		place = spare;
+		put_vertex(at, own_point->at, own->shift, 0, normal);
+		put_vertex(at, own_point->at, own->shift, -extrusion, normal);
+		count += 2;
+		if (own_point->kind != SMOOTH && next->kind != SMOOTH && next->kind != CURVE_ENDS) {
+			/* A flat side has its four corners to itself. */
+			put_vertex(at, next->at, own->shift, -extrusion, normal);
+			put_vertex(at, next->at, own->shift, 0, normal);
+			count += 2;
+			if (to) {
+				put_face(face, first, first + 2, first + 1);
+				put_face(face, first, first + 3, first + 2);
+			}
+			continue;
+		}
+		if (next->kind != SMOOTH) {
+			const D3DXVECTOR3 last = next->kind == CURVE_ENDS ? side_normal(next->at, later->at) : side_normal(own_point->at, next->at);
+			put_vertex(at, next->at, own->shift, 0, last);
+			put_vertex(at, next->at, own->shift, -extrusion, last);
+			count += 2;
+		}
+		if (to) {
+			put_face(face, first, first + 3, first + 1);
+			put_face(face, first, first + 2, first + 3);
+		}
+	}
+	/* A contour that starts smooth ends at its first two vertices, once more. */
+	if (points->kind == SMOOTH) {
+		if (to) {
+			const shape_vertex *const start = *vertex - count;
+			*(*vertex)++ = start[0];
+			*(*vertex)++ = start[1];
+		}
+		count += 2;
+	}
+	return count;
+}
+
+static void put_glyph(const glyph *own, float extrusion, shape *to, shape_vertex **vertex, WORD **face)
+{
+	for (UINT index = 0; index < own->contour_count; ++index)
+		put_sides(own, &own->contours[index], extrusion, to, vertex, face);
+	for (UINT front = 0; front < 2; ++front) {
+		/* Letters without a thickness are seen from one side only. */
+		const BOOL turned = front && extrusion != 0;
+		const UINT first = (UINT)(*vertex - to->vertices);
+		for (UINT index = 0; index < own->point_count; ++index)
+			put_vertex(vertex, own->points[index].at, own->shift, front ? -extrusion : 0, (D3DXVECTOR3){0, 0, turned ? -1 : 1});
+		for (UINT index = 0; index < own->face_count; ++index) {
+			const UINT *const of = own->faces[index];
+			put_face(face, first + of[0], first + of[turned ? 2 : 1], first + of[turned ? 1 : 2]);
+		}
+	}
+}
+
+static HRESULT load_glyph(HDC dc, WCHAR letter, float scale, float deviation, float *shift, glyph *own, GLYPHMETRICSFLOAT *measures)
+{
+	static const MAT2 same = {{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+	GLYPHMETRICS known;
+	const DWORD size = GetGlyphOutlineW(dc, letter, GGO_NATIVE, &known, 0, NULL, &same);
+	if (size == GDI_ERROR)
+		return E_FAIL;
+	own->shift = *shift;
+	*shift += known.gmCellIncX * scale;
+	if (measures)
+		*measures = (GLYPHMETRICSFLOAT){known.gmBlackBoxX * scale, known.gmBlackBoxY * scale,
+			{known.gmptGlyphOrigin.x * scale, known.gmptGlyphOrigin.y * scale}, known.gmCellIncX * scale, known.gmCellIncY * scale};
+	if (!size)
+		return D3D_OK;
+	BYTE *const data = ALLOC(size);
+	if (!data)
+		return E_OUTOFMEMORY;
+	const DWORD read = GetGlyphOutlineW(dc, letter, GGO_NATIVE, &known, size, data, &same);
+	if (read != GDI_ERROR) {
+		read_outline(own, data, MIN(read, size), scale, deviation);
+		if (!own->failed)
+			fill_glyph(own);
+	}
+	FREE(data);
+	return read == GDI_ERROR ? E_FAIL : own->failed ? E_OUTOFMEMORY : D3D_OK;
+}
