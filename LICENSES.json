@@ -1204,6 +1204,7 @@
         "native/guest/raven-hhctrl/hhctrl.def",
         "native/guest/raven-hhctrl/hhctrl.h",
         "native/guest/raven-hhctrl/lists.c",
+        "native/guest/raven-hhctrl/main.c",
         "native/guest/raven-hhctrl/page.c",
         "native/guest/raven-hhctrl/popup.c",
         "native/guest/raven-hhctrl/search.c",
