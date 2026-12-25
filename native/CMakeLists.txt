@@ -9606,6 +9606,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(mf_session_fixture${width} ALL DEPENDS ${mf_session_client})
                         add_test(NAME native_mf_session_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mf_session_client} -- ${film_path})
                         set_tests_properties(native_mf_session_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(mf_player_client ${CMAKE_CURRENT_BINARY_DIR}/mf-player-client${width}.exe)
+                        add_custom_command(OUTPUT ${mf_player_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mf_player_client} ${LOADER_SOURCES}/mf_player_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lmfplay -lole32 -luser32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mf_player_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mf_player_fixture${width} ALL DEPENDS ${mf_player_client})
+                        add_test(NAME native_mf_player_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mf_player_client} -- ${film_path})
+                        set_tests_properties(native_mf_player_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                         set(quartz_client ${CMAKE_CURRENT_BINARY_DIR}/quartz-client${width}.exe)
                         add_custom_command(OUTPUT ${quartz_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
@@ -9666,8 +9676,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # raven-ntdll.dll for each width: the part of the native API that stands on the Win32 one, and the calls of kernel32.dll and
                 # advapi32.dll that go with it.
                 set(ntdll_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ntdll)
-                set(ntdll_files ${ntdll_source}/acl.c ${ntdll_source}/address.c ${ntdll_source}/bits.c ${ntdll_source}/callback.c
-                    ${ntdll_source}/compress.c ${ntdll_source}/crt.c ${ntdll_source}/crt_narrow.c ${ntdll_source}/crt_wide.c
+                set(ntdll_files ${ntdll_source}/acl.c ${ntdll_source}/address.c ${ntdll_source}/bits.c ${ntdll_source}/callback.c ${ntdll_source}/ciphers.c
+                    ${ntdll_source}/compress.c ${ntdll_source}/crt.c ${ntdll_source}/crt_narrow.c ${ntdll_source}/crt_wide.c ${ntdll_source}/debug.c
                     ${ntdll_source}/descriptor.c ${ntdll_source}/digest.c ${ntdll_source}/directory.c
                     ${ntdll_source}/environment.c ${ntdll_source}/files.c ${ntdll_source}/format.c ${ntdll_source}/later.c
                     ${ntdll_source}/loader.c ${ntdll_source}/locks.c ${ntdll_source}/memory.c ${ntdll_source}/narrow.c
