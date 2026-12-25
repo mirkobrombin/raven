@@ -86,3 +86,99 @@ static HRESULT WINAPI trigger_query(ITaskTrigger *face, REFIID iid, void **out)
 }
 
 static ULONG WINAPI trigger_add(ITaskTrigger *face) { return InterlockedIncrement(&trigger_of(face)->held); }
+
+static ULONG WINAPI trigger_release(ITaskTrigger *face)
+{
+	trigger *const self = trigger_of(face);
+	const ULONG left = InterlockedDecrement(&self->held);
+	if (left)
+		return left;
+	ITask_Release(&self->of->ITask_iface);
+	forget(self);
+	return 0;
+}
+
+static BOOL is_time_trigger(TASK_TRIGGER_TYPE type) { return type <= TASK_TIME_TRIGGER_MONTHLYDOW; }
+
+static HRESULT WINAPI trigger_set(ITaskTrigger *face, const PTASK_TRIGGER given)
+{
+	trigger *const self = trigger_of(face);
+	if (!given || given->cbTriggerSize != sizeof *given || !is_date(given->wBeginYear, given->wBeginMonth, given->wBeginDay) || !has_days(given))
+		return E_INVALIDARG;
+	if (given->rgFlags & TASK_TRIGGER_FLAG_HAS_END_DATE && !is_date(given->wEndYear, given->wEndMonth, given->wEndDay))
+		return E_INVALIDARG;
+	if (given->wStartHour > 23 || given->wStartMinute > 59 || given->TriggerType > TASK_EVENT_TRIGGER_AT_LOGON)
+		return E_INVALIDARG;
+	if (given->MinutesInterval && given->MinutesDuration <= given->MinutesInterval)
+		return E_INVALIDARG;
+	if (self->at >= self->of->trigger_count)
+		return E_FAIL;
+	TASK_TRIGGER *const kept = self->of->triggers + self->at;
+	*kept = *given;
+	kept->rgFlags &= KNOWN_FLAGS;
+	kept->Reserved1 = kept->Reserved2 = kept->wRandomMinutesInterval = 0;
+	if (!is_time_trigger(given->TriggerType) || given->TriggerType == TASK_TIME_TRIGGER_ONCE)
+		memset(&kept->Type, 0, sizeof kept->Type);
+	self->of->changed = TRUE;
+	return S_OK;
+}
+
+static HRESULT WINAPI trigger_get(ITaskTrigger *face, PTASK_TRIGGER out)
+{
+	const trigger *const self = trigger_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	if (self->at >= self->of->trigger_count)
+		return E_FAIL;
+	const TASK_TRIGGER *const kept = self->of->triggers + self->at;
+	/* What the type has no use for stays as the caller had it. */
+	const TRIGGER_TYPE_UNION its = out->Type;
+	*out = *kept;
+	out->cbTriggerSize = sizeof *out;
+	out->Type = its;
+	switch (kept->TriggerType) {
+	case TASK_TIME_TRIGGER_DAILY:
+		out->Type.Daily = kept->Type.Daily;
+		break;
+	case TASK_TIME_TRIGGER_WEEKLY:
+		out->Type.Weekly = kept->Type.Weekly;
+		break;
+	case TASK_TIME_TRIGGER_MONTHLYDATE:
+		out->Type.MonthlyDate = kept->Type.MonthlyDate;
+		break;
+	case TASK_TIME_TRIGGER_MONTHLYDOW:
+		out->Type.MonthlyDOW = kept->Type.MonthlyDOW;
+		break;
+	default:
+		break;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI trigger_text(ITaskTrigger *face, LPWSTR *out)
+{
+	const trigger *const self = trigger_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	return self->at >= self->of->trigger_count ? E_FAIL : describe_trigger(self->of->triggers + self->at, out);
+}
+
+static ITaskTriggerVtbl trigger_calls = {trigger_query, trigger_add, trigger_release, trigger_set, trigger_get, trigger_text};
+
+static HRESULT make_trigger(task *of, WORD at, ITaskTrigger **out)
+{
+	trigger *const made = memory(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->ITaskTrigger_iface.lpVtbl = &trigger_calls;
+	made->held = 1;
+	made->of = of;
+	made->at = at;
+	ITask_AddRef(&of->ITask_iface);
+	*out = &made->ITaskTrigger_iface;
+	return S_OK;
+}
+
+/* ---- a task ---- */
+
+static task *task_of(ITask *face) { return CONTAINING_RECORD(face, task, ITask_iface); }
