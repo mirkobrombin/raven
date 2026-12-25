@@ -93,3 +93,88 @@ void manager_tell_document(manager *self, document *which, BOOL begins)
 		else
 			CALL(sink, OnUninitDocumentMgr, document_interface(which));
 }
+
+void manager_tell_context(manager *self, context *which, BOOL pushed)
+{
+	FOR_LISTENERS(ITfThreadMgrEventSink, sink, &self->sinks, &IID_ITfThreadMgrEventSink)
+		if (pushed)
+			CALL(sink, OnPushContext, &which->ITfContext_iface);
+		else
+			CALL(sink, OnPopContext, &which->ITfContext_iface);
+}
+
+/* The document ends; what it was associated with is free again. */
+void manager_forget(manager *self, document *which)
+{
+	for (ULONG index = 0; index < self->document_count; ++index)
+		if (self->documents[index] == which) {
+			self->documents[index] = self->documents[--self->document_count];
+			break;
+		}
+	for (ULONG index = 0; index < self->place_count;)
+		if (self->places[index].document == which)
+			self->places[index] = self->places[--self->place_count];
+		else
+			++index;
+}
+
+/* Work that must not happen before the caller goes on comes back as a message. */
+static LRESULT CALLBACK later_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message != WM_USER)
+		return DefWindowProcW(window, message, wparam, lparam);
+	context *const which = (context *)lparam;
+	context_later(which);
+	CALL(&which->ITfContext_iface, Release);
+	return 0;
+}
+
+void manager_later(manager *self, context *which)
+{
+	if (self && !self->window) {
+		self->window = CreateWindowExW(0, L"Static", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+		if (self->window)
+			SetWindowLongPtrW(self->window, GWLP_WNDPROC, (LONG_PTR)later_procedure);
+	}
+	CALL(&which->ITfContext_iface, AddRef);
+	if (!self || !self->window || !PostMessageW(self->window, WM_USER, 0, (LPARAM)which))
+		CALL(&which->ITfContext_iface, Release);
+}
+
+/* ---- the focus ---- */
+
+static void set_focus(manager *self, document *now)
+{
+	document *const before = self->focus;
+	if (!now && !before)
+		return;
+	if (now)
+		CALL(document_interface(now), AddRef);
+	self->focus = now;
+	FOR_LISTENERS(ITfThreadMgrEventSink, sink, &self->sinks, &IID_ITfThreadMgrEventSink)
+		CALL(sink, OnSetFocus, now ? document_interface(now) : NULL, before ? document_interface(before) : NULL);
+	if (before)
+		CALL(document_interface(before), Release);
+}
+
+static window_place *place_of(manager *self, HWND window)
+{
+	for (ULONG index = 0; index < self->place_count; ++index)
+		if (self->places[index].window == window)
+			return &self->places[index];
+	return NULL;
+}
+
+/* Windows with a document of their own take the focus of the documents along with that of the keyboard. */
+static LRESULT CALLBACK follow_focus(int code, WPARAM wparam, LPARAM lparam)
+{
+	manager *const self = current_manager();
+	if (code == HCBT_SETFOCUS && self) {
+		const window_place *const now = place_of(self, (HWND)wparam), *const before = place_of(self, (HWND)lparam);
+		if (now)
+			set_focus(self, now->document);
+		else if (before && self->focus == before->document)
+			set_focus(self, NULL);
+	}
+	return CallNextHookEx(NULL, code, wparam, lparam);
+}
