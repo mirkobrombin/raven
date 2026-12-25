@@ -553,3 +553,93 @@ static HRESULT open_bare_bitmap(const BYTE *data, UINT size, BOOL pixels, image_
 	FREE(whole);
 	return result;
 }
+
+HRESULT open_image(const void *data, UINT size, BOOL pixels, image_file *out)
+{
+	const BYTE *const bytes = data;
+	HRESULT result;
+	DWORD first;
+	memset(out, 0, sizeof *out);
+	if (!data || !size)
+		return D3DERR_INVALIDCALL;
+	if (size < 12)
+		return D3DXERR_INVALIDDATA;
+	memcpy(&first, bytes, sizeof first);
+	if (first == FOURCC('D', 'D', 'S', ' '))
+		result = open_dds(bytes, size, out);
+	else if (first == FOURCC(0x89, 'P', 'N', 'G'))
+		result = open_coded(bytes, size, pixels, D3DXIFF_PNG, out);
+	else if ((first & 0xffffff) == 0xffd8ff)
+		result = open_coded(bytes, size, pixels, D3DXIFF_JPG, out);
+	else if ((first & 0xffff) == 0x4d42)
+		result = open_coded(bytes, size, pixels, D3DXIFF_BMP, out);
+	else if (!memcmp(bytes, "#?RADIANCE", 10) || !memcmp(bytes, "#?RGBE", 6))
+		result = open_radiance(bytes, size, pixels, out);
+	else if (bytes[0] == 'P' && (bytes[1] == '3' || bytes[1] == '6' || bytes[1] == 'F' || bytes[1] == 'f') && bytes[2] <= ' ')
+		result = open_portable(bytes, size, pixels, out);
+	else if (first == sizeof(BITMAPCOREHEADER) || first == sizeof(BITMAPINFOHEADER) || first == sizeof(BITMAPV4HEADER) || first == sizeof(BITMAPV5HEADER))
+		result = open_bare_bitmap(bytes, size, pixels, out);
+	else
+		result = open_targa(bytes, size, pixels, out);
+	if (FAILED(result))
+		close_image(out);
+	return result;
+}
+
+void close_image(image_file *file)
+{
+	FREE(file->made);
+	file->made = NULL;
+}
+
+/* Files and resources. */
+
+char *copy_text(const char *text)
+{
+	const size_t size = text ? strlen(text) + 1 : 0;
+	char *const own = size ? ALLOC(size) : NULL;
+	return own ? memcpy(own, text, size) : NULL;
+}
+
+WCHAR *wide_text(const char *text)
+{
+	const int length = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+	WCHAR *const out = ALLOC(length * sizeof *out);
+	if (out)
+		MultiByteToWideChar(CP_ACP, 0, text, -1, out, length);
+	return out;
+}
+
+HRESULT read_file(const WCHAR *path, void **data, DWORD *size)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	*data = NULL;
+	*size = 0;
+	if (file == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	const DWORD length = GetFileSize(file, NULL);
+	HRESULT result = S_OK;
+	*data = ALLOC(length + 1);
+	if (!*data)
+		result = E_OUTOFMEMORY;
+	else if (!ReadFile(file, *data, length, size, NULL) || *size != length)
+		result = HRESULT_FROM_WIN32(GetLastError());
+	CloseHandle(file);
+	if (FAILED(result)) {
+		FREE(*data);
+		*data = NULL;
+	}
+	return result;
+}
+
+HRESULT write_file(const WCHAR *path, ID3DXBuffer *buffer)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	DWORD written = 0;
+	const BOOL fine = WriteFile(file, ID3DXBuffer_GetBufferPointer(buffer), ID3DXBuffer_GetBufferSize(buffer), &written, NULL);
+	const HRESULT result = fine ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	CloseHandle(file);
+	return result;
+}
