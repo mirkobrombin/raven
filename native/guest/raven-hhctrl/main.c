@@ -172,3 +172,78 @@ static HWND run_lookup(const request *asked, book *one, const WCHAR *window)
 	release_memory((void *)own.pszWindow);
 	return shown;
 }
+
+/* A line of help beside the pointer or a control: the program's own text, one of its resources or a line of the book. */
+static HWND run_popup(const request *asked, const book *one, const WCHAR *topic)
+{
+	HH_POPUP about = {sizeof about};
+	WCHAR *text = NULL, *font = NULL;
+	HWND shown = NULL;
+	if (asked->command == HH_DISPLAY_TEXT_POPUP) {
+		const HH_POPUP *const given = (const HH_POPUP *)asked->data;
+		if (!given)
+			return NULL;
+		about = *given;
+		font = given_text(asked, given->pszFont);
+		if (given->idString && one) {
+			text = popup_text(one, topic, given->idString);
+		} else if (given->idString) {
+			WCHAR line[1024];
+			if (LoadStringW(given->hinst, given->idString, line, ARRAYSIZE(line)))
+				text = copy_text(line);
+		} else {
+			text = given_text(asked, given->pszText);
+		}
+	} else {
+		/* Pairs of a control's number and its text's, with a zero after the last. The text is that of the control under the pointer, or of the
+		 * one that has the keys when the help was asked for by a key. */
+		const DWORD *pair = (const DWORD *)asked->data;
+		HWND at = asked->caller;
+		RECT box;
+		int id = GetDlgCtrlID(at);
+		if (asked->command == HH_TP_HELP_CONTEXTMENU && (GetWindowLongW(at, GWL_STYLE) & WS_CHILD) == 0) {
+			POINT place;
+			GetCursorPos(&place);
+			ScreenToClient(at, &place);
+			at = ChildWindowFromPointEx(at, place, CWP_SKIPINVISIBLE);
+			id = at ? GetDlgCtrlID(at) : 0;
+		}
+		while (pair && pair[0] && (int)pair[0] != id)
+			pair += 2;
+		if (!pair || !pair[0] || pair[1] == (DWORD)-1 || !one)
+			return NULL;
+		text = popup_text(one, topic, pair[1]);
+		GetWindowRect(at, &box);
+		about.pt.x = (box.left + box.right) / 2;
+		about.pt.y = box.bottom;
+		about.clrForeground = about.clrBackground = (COLORREF)-1;
+		SetRect(&about.rcMargins, -1, -1, -1, -1);
+	}
+	about.pszFont = font;
+	if (text)
+		shown = show_popup(asked->caller, &about, text);
+	release_memory(text);
+	release_memory(font);
+	return shown;
+}
+
+static HWND run_type(const request *asked, const book *one, const WCHAR *window)
+{
+	const window_type *type;
+	WCHAR *name;
+	if (asked->command == HH_SET_WIN_TYPE)
+		return asked->data && store_type((const HH_WINTYPE *)asked->data, asked->plain) ? (HWND)(LONG_PTR)1 : NULL;
+	if (one)
+		load_types(one);
+	/* The name comes with the book, or by itself in its place. */
+	name = window ? copy_text(window) : copy_text(one && one->window ? one->window : L"");
+	type = name ? find_type(name) : NULL;
+	release_memory(name);
+	if (!type)
+		return (HWND)(LONG_PTR)-1;
+	if (asked->command == HH_GET_WIN_HANDLE)
+		return type->wide.hwndHelp;
+	if (asked->data)
+		*(const HH_WINTYPE **)asked->data = asked->plain ? &type->plain : &type->wide;
+	return type->wide.hwndHelp;
+}
