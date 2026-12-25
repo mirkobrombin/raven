@@ -161,3 +161,78 @@ static void put_rights(struct Text *text, DWORD rights)
 		}
 	text_char(text, L')');
 }
+
+static void put_who(struct Text *text, PSID who)
+{
+	WCHAR name[256], domain[256], *number = NULL;
+	DWORD size = 256, room = 256;
+	SID_NAME_USE use;
+	if (LookupAccountSidW(NULL, who, name, &size, domain, &room, &use)) {
+		if (*domain) {
+			text_put(text, domain);
+			text_char(text, L'\\');
+		}
+		text_put(text, name);
+	} else if (ConvertSidToStringSidW(who, &number)) {
+		text_put(text, number);
+	}
+}
+
+static DWORD show(const WCHAR *path)
+{
+	PACL list = NULL;
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	struct Text text = {0};
+	const DWORD status = GetNamedSecurityInfoW((WCHAR *)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &list, NULL, &descriptor);
+	if (status)
+		return status;
+	text_put(&text, path);
+	for (DWORD index = 0; list && index < list->AceCount; ++index) {
+		ACCESS_ALLOWED_ACE *one;
+		if (!GetAce(list, index, (void **)&one))
+			continue;
+		const BYTE flags = one->Header.AceFlags;
+		if (index)
+			for (DWORD pad = length(path); pad; --pad)
+				text_char(&text, L' ');
+		text_char(&text, L' ');
+		put_who(&text, &one->SidStart);
+		text_char(&text, L':');
+		if (flags & INHERITED_ACE)
+			text_put(&text, L"(I)");
+		if (flags & OBJECT_INHERIT_ACE)
+			text_put(&text, L"(OI)");
+		if (flags & CONTAINER_INHERIT_ACE)
+			text_put(&text, L"(CI)");
+		if (flags & INHERIT_ONLY_ACE)
+			text_put(&text, L"(IO)");
+		if (flags & NO_PROPAGATE_INHERIT_ACE)
+			text_put(&text, L"(NP)");
+		if (one->Header.AceType == ACCESS_DENIED_ACE_TYPE)
+			text_put(&text, L"(DENY)");
+		put_rights(&text, one->Mask);
+		text_put(&text, L"\r\n");
+	}
+	if (!list || !list->AceCount)
+		text_put(&text, L" Everyone:(F)\r\n");
+	text_put(&text, L"\r\n");
+	say_text(&text);
+	release(text.data);
+	LocalFree(descriptor);
+	return 0;
+}
+
+/* ---- changing ---- */
+
+static BOOL taken_out(const ACCESS_ALLOWED_ACE *one)
+{
+	const BOOL denies = one->Header.AceType == ACCESS_DENIED_ACE_TYPE;
+	for (DWORD index = 0; index < change_count; ++index) {
+		const change *const each = &changes[index];
+		if (!EqualSid(each->who, (PSID)&one->SidStart))
+			continue;
+		if (each->kind == REMOVE || (each->kind == REMOVE_GRANTS && !denies) || (each->kind == REMOVE_DENIALS && denies) || (each->kind == REPLACE && !denies))
+			return TRUE;
+	}
+	return FALSE;
+}
