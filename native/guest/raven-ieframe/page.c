@@ -282,3 +282,95 @@ static HRESULT WINAPI frame_remove_menus(IOleInPlaceFrame *iface, HMENU menu)
 {
 	return E_NOTIMPL;
 }
+
+static HRESULT WINAPI frame_status(IOleInPlaceFrame *iface, LPCOLESTR text)
+{
+	const page *self = from_frame(iface);
+	if (self->control)
+		set_status(self->control, text);
+	return S_OK;
+}
+
+static HRESULT WINAPI frame_modeless(IOleInPlaceFrame *iface, BOOL enable)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI frame_key(IOleInPlaceFrame *iface, LPMSG message, WORD id)
+{
+	return S_FALSE;
+}
+
+static const IOleInPlaceFrameVtbl frame_vtbl = {
+	.QueryInterface = frame_query,
+	.AddRef = frame_add_ref,
+	.Release = frame_release,
+	.GetWindow = frame_window,
+	.ContextSensitiveHelp = frame_help,
+	.GetBorder = frame_border,
+	.RequestBorderSpace = frame_request_border,
+	.SetBorderSpace = frame_set_border,
+	.SetActiveObject = frame_active,
+	.InsertMenus = frame_insert_menus,
+	.SetMenu = frame_menu,
+	.RemoveMenus = frame_remove_menus,
+	.SetStatusText = frame_status,
+	.EnableModeless = frame_modeless,
+	.TranslateAccelerator = frame_key,
+};
+
+static HRESULT WINAPI target_status(IOleCommandTarget *iface, const GUID *group, ULONG count, OLECMD *commands, OLECMDTEXT *text)
+{
+	const page *self = from_target(iface);
+	IOleCommandTarget *host;
+	if (!self->control || FAILED(host_interface(self->control, &IID_IOleCommandTarget, (void **)&host)))
+		return group ? OLECMDERR_E_UNKNOWNGROUP : OLECMDERR_E_NOTSUPPORTED;
+	const HRESULT status = IOleCommandTarget_QueryStatus(host, group, count, commands, text);
+	IOleCommandTarget_Release(host);
+	return status;
+}
+
+/* The page tells its container how far it is; whatever else it asks, such as what to do about an error of a script, is for the host. */
+static HRESULT WINAPI target_exec(IOleCommandTarget *iface, const GUID *group, DWORD command, DWORD option, VARIANT *in, VARIANT *out)
+{
+	const page *self = from_target(iface);
+	HRESULT status = group ? OLECMDERR_E_UNKNOWNGROUP : OLECMDERR_E_NOTSUPPORTED;
+	IOleCommandTarget *host;
+	if (!self->control)
+		return status;
+	if (!group && command == OLECMDID_SETTITLE && in && V_VT(in) == VT_BSTR) {
+		set_title(self->control, V_BSTR(in));
+		status = S_OK;
+	} else if (!group && (command == OLECMDID_SETPROGRESSPOS || command == OLECMDID_SETPROGRESSMAX || command == OLECMDID_SETPROGRESSTEXT)) {
+		status = S_OK;
+	}
+	if (SUCCEEDED(host_interface(self->control, &IID_IOleCommandTarget, (void **)&host))) {
+		const HRESULT theirs = IOleCommandTarget_Exec(host, group, command, option, in, out);
+		if (FAILED(status))
+			status = theirs;
+		IOleCommandTarget_Release(host);
+	}
+	return status;
+}
+
+static const IOleCommandTargetVtbl target_vtbl = {
+	.QueryInterface = target_query,
+	.AddRef = target_add_ref,
+	.Release = target_release,
+	.QueryStatus = target_status,
+	.Exec = target_exec,
+};
+
+static HRESULT WINAPI services_service(IServiceProvider *iface, REFGUID service, REFIID iid, void **out)
+{
+	const page *self = from_services(iface);
+	*out = NULL;
+	return self->control ? IServiceProvider_QueryService(&self->control->IServiceProvider_iface, service, iid, out) : E_NOINTERFACE;
+}
+
+static const IServiceProviderVtbl services_vtbl = {
+	.QueryInterface = services_query,
+	.AddRef = services_add_ref,
+	.Release = services_release,
+	.QueryService = services_service,
+};
