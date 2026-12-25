@@ -552,3 +552,93 @@ static HRESULT WINAPI convert_QueryInterface(IDataConvert *face, REFIID riid, vo
 }
 
 static ULONG WINAPI convert_AddRef(IDataConvert *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, converter, face)->references); }
+
+static ULONG WINAPI convert_Release(IDataConvert *face)
+{
+	converter *const self = CONTAINING_RECORD(face, converter, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		release_memory(self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+static HRESULT WINAPI convert_DataConvert(IDataConvert *face, DBTYPE from, DBTYPE to, DBLENGTH length, DBLENGTH *out_length, void *source, void *place,
+	DBLENGTH room, DBSTATUS given, DBSTATUS *out_status, BYTE precision, BYTE scale, DBDATACONVERT flags)
+{
+	const target into = {place, room, out_length, (to & DBTYPE_BYREF) != 0};
+	const DBTYPE wanted = to & ~DBTYPE_BYREF;
+	DBSTATUS status = DBSTATUS_S_OK;
+	HRESULT result;
+	taken value;
+	if (!out_status)
+		return E_INVALIDARG;
+	if (out_length)
+		*out_length = 0;
+	if (given == DBSTATUS_S_ISNULL || from == DBTYPE_NULL || from == DBTYPE_EMPTY) {
+		*out_status = DBSTATUS_S_ISNULL;
+		if (wanted == DBTYPE_VARIANT && place) {
+			V_VT((VARIANT *)place) = VT_NULL;
+			*out_status = DBSTATUS_S_OK;
+		}
+		return S_OK;
+	}
+	if (!converts(from, to)) {
+		*out_status = DBSTATUS_E_CANTCONVERTVALUE;
+		return DB_E_UNSUPPORTEDCONVERSION;
+	}
+	if (!source)
+		return E_INVALIDARG;
+	result = take(from, source, length, (flags & DBDATACONVERT_LENGTHFROMNTS) != 0, &value);
+	if (SUCCEEDED(result)) {
+		/* A VARIANT may say that there is no value, and stay as it is where one is wanted. */
+		if (value.kind == AS_VARIANT && wanted != DBTYPE_VARIANT && (V_VT(&value.variant) == VT_NULL || V_VT(&value.variant) == VT_EMPTY))
+			status = DBSTATUS_S_ISNULL;
+		else
+			status = put(&into, &value, wanted, precision, flags & DBDATACONVERT_DECIMALSCALE || precision ? scale : 0);
+	} else {
+		status = result == DB_E_DATAOVERFLOW ? DBSTATUS_E_DATAOVERFLOW : DBSTATUS_E_CANTCONVERTVALUE;
+	}
+	VariantClear(&value.variant);
+	*out_status = status;
+	return status == DBSTATUS_S_OK || status == DBSTATUS_S_ISNULL || status == DBSTATUS_S_TRUNCATED ? S_OK : result == E_OUTOFMEMORY ? result :
+		status == DBSTATUS_E_DATAOVERFLOW ? DB_E_DATAOVERFLOW : DB_E_ERRORSOCCURRED;
+}
+
+static HRESULT WINAPI convert_CanConvert(IDataConvert *face, DBTYPE from, DBTYPE to)
+{
+	return !known(from) || !known(to) ? DB_E_BADTYPE : converts(from, to) ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI convert_GetConversionSize(IDataConvert *face, DBTYPE from, DBTYPE to, DBLENGTH *length, DBLENGTH *out, void *source)
+{
+	const DBTYPE wanted = to & ~DBTYPE_BYREF;
+	DBSTATUS status;
+	HRESULT result;
+	if (!out)
+		return E_INVALIDARG;
+	if (!converts(from, to))
+		return DB_E_UNSUPPORTEDCONVERSION;
+	if (fixed_size(wanted)) {
+		*out = fixed_size(wanted);
+		return S_OK;
+	}
+	result = convert_DataConvert(face, from, to, length ? *length : 0, out, source, NULL, 0, DBSTATUS_S_OK, &status, 0, 0,
+		length ? DBDATACONVERT_DEFAULT : DBDATACONVERT_LENGTHFROMNTS);
+	if (SUCCEEDED(result))
+		*out += wanted == DBTYPE_WSTR ? 2 : wanted == DBTYPE_STR ? 1 : 0;
+	return result;
+}
+
+static IDataConvertVtbl convert_methods = {convert_QueryInterface, convert_AddRef, convert_Release, convert_DataConvert, convert_CanConvert,
+	convert_GetConversionSize};
+
+static HRESULT WINAPI info_QueryInterface(IDCInfo *face, REFIID riid, void **out)
+{
+	return convert_QueryInterface(&CONTAINING_RECORD(face, converter, info)->face, riid, out);
+}
+
+static ULONG WINAPI info_AddRef(IDCInfo *face) { return convert_AddRef(&CONTAINING_RECORD(face, converter, info)->face); }
+
+static ULONG WINAPI info_Release(IDCInfo *face) { return convert_Release(&CONTAINING_RECORD(face, converter, info)->face); }
