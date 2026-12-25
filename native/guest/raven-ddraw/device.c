@@ -254,3 +254,101 @@ static HRESULT WINAPI device_get_target(void *self, void **out)
 	*out = surface_face(device_of(self)->target, surface_versions[version_of(self)]);
 	ANSWER(D3D_OK);
 }
+
+HRESULT clear_device(device *self, DWORD count, const D3DRECT *parts, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
+{
+	if (count && !parts)
+		return DDERR_INVALIDPARAMS;
+	if (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL) && !self->depth)
+		return D3DERR_ZBUFFER_NOTPRESENT;
+	if (flags & D3DCLEAR_STENCIL && !(self->depth->about.ddpfPixelFormat.dwFlags & DDPF_STENCILBUFFER))
+		return D3DERR_STENCILBUFFER_NOTPRESENT;
+	if (!use_device(self, FALSE))
+		return DDERR_SURFACELOST;
+	card_clear(self->owner->card, count, (const RECT *)parts, flags, color, z, stencil);
+	if (flags & D3DCLEAR_TARGET)
+		drawn(self->target);
+	return D3D_OK;
+}
+static HRESULT WINAPI device_clear(IDirect3DDevice7 *self, DWORD count, D3DRECT *parts, DWORD flags, D3DCOLOR color, D3DVALUE z, DWORD stencil)
+{
+	ENTER;
+	ANSWER(clear_device(device_of(self), count, parts, flags, color, z, stencil));
+}
+
+/* ---- states ---- */
+
+static BOOL is_transform(DWORD state) { return (state >= D3DTRANSFORMSTATE_WORLD && state <= D3DTRANSFORMSTATE_WORLD3) || (state >= D3DTRANSFORMSTATE_TEXTURE0 && state < TRANSFORMS); }
+static HRESULT WINAPI device_set_transform(void *self, D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix)
+{
+	if (!matrix || !is_transform(state))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	set_transform(device_of(self), state, matrix);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_transform(void *self, D3DTRANSFORMSTATETYPE state, D3DMATRIX *out)
+{
+	if (!out || !is_transform(state))
+		return DDERR_INVALIDPARAMS;
+	*out = device_of(self)->now.transforms[state];
+	return D3D_OK;
+}
+static HRESULT WINAPI device_multiply(void *self, D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix)
+{
+	D3DMATRIX both;
+	if (!matrix || !state || (DWORD)state >= TRANSFORMS)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	multiply(&both, matrix, &device_of(self)->now.transforms[state]);
+	set_transform(device_of(self), state, &both);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_set_view(IDirect3DDevice7 *self, D3DVIEWPORT7 *about)
+{
+	device *const on = device_of(self);
+	if (!about)
+		return DDERR_INVALIDPARAMS;
+	if (about->dwX + (ULONGLONG)about->dwWidth > on->target->about.dwWidth || about->dwY + (ULONGLONG)about->dwHeight > on->target->about.dwHeight)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	set_view(on, about);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_view(IDirect3DDevice7 *self, D3DVIEWPORT7 *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = device_of(self)->now.view;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_set_material(IDirect3DDevice7 *self, D3DMATERIAL7 *about)
+{
+	if (!about)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	set_material(device_of(self), about);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_material(IDirect3DDevice7 *self, D3DMATERIAL7 *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = device_of(self)->now.material;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_set_light(IDirect3DDevice7 *self, DWORD index, D3DLIGHT7 *about)
+{
+	if (!about || about->dltType < D3DLIGHT_POINT || about->dltType > D3DLIGHT_DIRECTIONAL)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	set_lamp(device_of(self), index, about);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_light(IDirect3DDevice7 *self, DWORD index, D3DLIGHT7 *out)
+{
+	const settings *const now = &device_of(self)->now;
+	if (!out || index >= now->lamp_count || !now->lamps[index].set)
+		return DDERR_INVALIDPARAMS;
+	*out = now->lamps[index].about;
+	return D3D_OK;
