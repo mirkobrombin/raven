@@ -68,3 +68,82 @@ typedef long streampos;
 typedef long streamoff;
 class streambuf;
 class ostream;
+
+/* The state every stream shares; the streams have it once however many ways they come from it. */
+class EXPORT ios {
+public:
+	enum io_state { goodbit = 0, eofbit = 1, failbit = 2, badbit = 4 };
+	enum open_mode { in = 1, out = 2, ate = 4, app = 8, trunc = 0x10, nocreate = 0x20, noreplace = 0x40, binary = 0x80 };
+	enum seek_dir { beg, cur, end };
+	enum { skipws = 1, left = 2, right = 4, internal = 8, dec = 0x10, oct = 0x20, hex = 0x40, showbase = 0x80, showpoint = 0x100,
+		uppercase = 0x200, showpos = 0x400, scientific = 0x800, fixed = 0x1000, unitbuf = 0x2000, stdio = 0x4000 };
+	static const long basefield, adjustfield, floatfield;
+
+	ios(streambuf *);
+	virtual ~ios();
+	long flags() const;
+	long flags(long);
+	long setf(long);
+	long setf(long, long);
+	long unsetf(long);
+	int width() const;
+	int width(int);
+	ostream *tie(ostream *);
+	ostream *tie() const;
+	char fill() const;
+	char fill(char);
+	int precision(int);
+	int precision() const;
+	int rdstate() const;
+	void clear(int = 0);
+	operator void *() const;
+	int operator!() const;
+	int good() const;
+	int eof() const;
+	int fail() const;
+	int bad() const;
+	streambuf *rdbuf() const;
+	long &iword(int) const;
+	void *&pword(int) const;
+	static long __cdecl bitalloc();
+	static int __cdecl xalloc();
+	static void __cdecl sync_with_stdio();
+	void __cdecl setlock();
+	void __cdecl clrlock();
+	void __cdecl lock();
+	void __cdecl unlock();
+	void __cdecl lockbuf();
+	void __cdecl unlockbuf();
+	int delbuf() const;
+	void delbuf(int);
+
+protected:
+	ios();
+	ios(const ios &);
+	ios &operator=(const ios &);
+	void init(streambuf *);
+	void assign_default();
+	static void __cdecl lockc();
+	static void __cdecl unlockc();
+	_CRT_CRITICAL_SECTION *lockptr();
+
+	streambuf *buffer_;
+	int state_, given_[4], owned_;
+	ostream *tied_;
+	long flags_;
+	int precision_;
+	char fill_;
+	int width_, unlocked_;
+	_CRT_CRITICAL_SECTION section_;
+
+private:
+	static long x_maxbit;
+	static int x_curindex, sunk_with_stdio, fLockcInit;
+	static long x_statebuf[];
+	static _CRT_CRITICAL_SECTION x_lockc;
+	friend class raven_streams;
+	friend class streambuf;
+	friend class istream;
+	friend class ostream;
+	friend class stdiostream;
+};
