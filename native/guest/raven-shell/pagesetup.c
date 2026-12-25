@@ -162,3 +162,97 @@ static void draw_page(PageDialog *dialog, HWND window, HDC dc, const RECT *place
 		draw_text_lines(dc, &inner[1]);
 	draws(dialog, window, WM_PSD_YAFULLPAGERECT, dc, &page);
 }
+
+static LRESULT CALLBACK sample_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	PageDialog *dialog = GetPropW(GetParent(window), L"RavenPageSetup");
+	PAINTSTRUCT paint;
+	RECT area;
+	if (dialog && message == WM_PAINT) {
+		const HDC dc = BeginPaint(window, &paint);
+		GetClientRect(window, &area);
+		draw_page(dialog, window, dc, &area);
+		EndPaint(window, &paint);
+		return 0;
+	}
+	return message == WM_ERASEBKGND ? 1 : DefWindowProcW(window, message, wparam, lparam);
+}
+
+/* ---- the dialog ---- */
+
+static void show_sample(HWND window)
+{
+	if (GetDlgItem(window, SAMPLE))
+		InvalidateRect(GetDlgItem(window, SAMPLE), NULL, FALSE);
+}
+
+static void show_device(HWND window, PageDialog *dialog)
+{
+	const DEVMODEW *mode = dialog->device.mode;
+	fill_papers(GetDlgItem(window, PAPERS), &dialog->device);
+	fill_trays(GetDlgItem(window, TRAYS), &dialog->device);
+	CheckRadioButton(window, PORTRAIT, LANDSCAPE, mode->dmFields & DM_ORIENTATION && mode->dmOrientation == DMORIENT_LANDSCAPE ? LANDSCAPE : PORTRAIT);
+	measure_paper(dialog);
+	show_sample(window);
+}
+
+static void start(HWND window, PageDialog *dialog)
+{
+	static const struct { DWORD flag; int ids[6]; } disabled[] = {
+		{PSD_DISABLEMARGINS, {LEFT_EDGE, TOP_EDGE, RIGHT_EDGE, BOTTOM_EDGE}}, {PSD_DISABLEORIENTATION, {PORTRAIT, LANDSCAPE}},
+		{PSD_DISABLEPAPER, {PAPERS, TRAYS, stc2, stc3}}, {PSD_DISABLEPRINTER, {OTHER_PRINTER}}};
+	SetPropW(window, L"RavenPageSetup", dialog);
+	if (GetDlgItem(window, SAMPLE))
+		SetWindowLongPtrW(GetDlgItem(window, SAMPLE), GWLP_WNDPROC, (LONG_PTR)sample_proc);
+	if (GetDlgItem(window, grp4))
+		SetDlgItemTextW(window, grp4, dialog->metric ? L"Margins (millimeters)" : L"Margins (inches)");
+	for (int index = 0; index < 4; ++index)
+		show_measure(window, edges[index], *edge_of(&dialog->margin, index), dialog->metric);
+	for (int row = 0; row < ARRAYSIZE(disabled); ++row)
+		for (int index = 0; dialog->request->Flags & disabled[row].flag && index < 6 && disabled[row].ids[index]; ++index)
+			if (GetDlgItem(window, disabled[row].ids[index]))
+				EnableWindow(GetDlgItem(window, disabled[row].ids[index]), FALSE);
+	if (GetDlgItem(window, pshHelp) && !(dialog->request->Flags & PSD_SHOWHELP))
+		ShowWindow(GetDlgItem(window, pshHelp), SW_HIDE);
+	show_device(window, dialog);
+}
+
+static BOOL wrong(HWND window, int id)
+{
+	WCHAR title[64];
+	GetWindowTextW(window, title, ARRAYSIZE(title));
+	MessageBoxW(window, L"The margins do not fit the size of the page. Enter different margins.", title, MB_OK | MB_ICONEXCLAMATION);
+	SetFocus(GetDlgItem(window, id));
+	SendDlgItemMessageW(window, id, EM_SETSEL, 0, -1);
+	return FALSE;
+}
+
+static BOOL take_margins(HWND window, PageDialog *dialog)
+{
+	for (int index = 0; index < 4; ++index)
+		if (GetDlgItem(window, edges[index]) && (!read_measure(window, edges[index], dialog->metric, edge_of(&dialog->margin, index)) ||
+			*edge_of(&dialog->margin, index) < *edge_of(&dialog->least, index)))
+			return wrong(window, edges[index]);
+	if (dialog->margin.left + dialog->margin.right >= dialog->paper.cx)
+		return wrong(window, LEFT_EDGE);
+	return dialog->margin.top + dialog->margin.bottom < dialog->paper.cy || wrong(window, TOP_EDGE);
+}
+
+/* The margins turn with the page, so that what is left of the text stays there. */
+static void turn(HWND window, PageDialog *dialog, BOOL landscape)
+{
+	const DEVMODEW *mode = dialog->device.mode;
+	const BOOL before = mode->dmFields & DM_ORIENTATION && mode->dmOrientation == DMORIENT_LANDSCAPE;
+	if (before == landscape)
+		return;
+	set_landscape(&dialog->device, landscape);
+	RECT *const both[] = {&dialog->margin, &dialog->least};
+	for (int index = 0; index < 2; ++index) {
+		const RECT old = *both[index];
+		*both[index] = landscape ? (RECT){old.bottom, old.left, old.top, old.right} : (RECT){old.top, old.right, old.bottom, old.left};
+	}
+	for (int index = 0; index < 4; ++index)
+		show_measure(window, edges[index], *edge_of(&dialog->margin, index), dialog->metric);
+	measure_paper(dialog);
+	show_sample(window);
+}
