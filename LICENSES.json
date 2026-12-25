@@ -1556,6 +1556,7 @@
         "native/guest/raven-msvcirt/exports64.def",
         "native/guest/raven-msvcirt/imports.def",
         "native/guest/raven-msvcirt/streams.cpp",
+        "native/guest/raven-msvcirt/streams.h",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
