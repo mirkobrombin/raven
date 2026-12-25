@@ -658,3 +658,55 @@ HRESULT connection_create(IUnknown *outer, REFIID riid, void **out)
 	object_drop(self);
 	return status;
 }
+
+HRESULT connection_of(const VARIANT *from, connection **out)
+{
+	_ADOConnection *known;
+	connection *made;
+	HRESULT status;
+	*out = NULL;
+	while (V_VT(from) == (VT_BYREF | VT_VARIANT))
+		from = V_VARIANTREF(from);
+	if (V_VT(from) == VT_DISPATCH || V_VT(from) == VT_UNKNOWN || V_VT(from) == (VT_BYREF | VT_DISPATCH)) {
+		IUnknown *const what = V_VT(from) & VT_BYREF ? (IUnknown *)*V_DISPATCHREF(from) : V_UNKNOWN(from);
+		if (!what)
+			return S_OK;
+		if (FAILED(IUnknown_QueryInterface(what, &IID__Connection, (void **)&known)))
+			return fail(adErrInvalidConnection);
+		if ((void *)known->lpVtbl != (void *)&connection_methods) {
+			known->lpVtbl->Release(known);
+			return fail(adErrInvalidConnection);
+		}
+		*out = (connection *)known;
+		return S_OK;
+	}
+	if (V_VT(from) != VT_BSTR && V_VT(from) != (VT_BYREF | VT_BSTR))
+		return fail(adErrInvalidConnection);
+	if (FAILED(status = connection_create(NULL, &IID__Connection, (void **)&made)))
+		return status;
+	if (FAILED(status = connection_open(made, V_VT(from) & VT_BYREF ? *V_BSTRREF(from) : V_BSTR(from), NULL, NULL))) {
+		object_drop(made);
+		return status;
+	}
+	*out = made;
+	return S_OK;
+}
+
+void connection_quotes(connection *self, WCHAR *prefix, WCHAR *suffix)
+{
+	const DBLITERAL wanted[] = {DBLITERAL_QUOTE_PREFIX, DBLITERAL_QUOTE_SUFFIX};
+	DBLITERALINFO *infos = NULL;
+	OLECHAR *texts = NULL;
+	IDBInfo *describer;
+	ULONG count = 0;
+	*prefix = *suffix = 0;
+	if (!self->source || FAILED(IDBInitialize_QueryInterface(self->source, &IID_IDBInfo, (void **)&describer)))
+		return;
+	IDBInfo_GetLiteralInfo(describer, ARRAYSIZE(wanted), wanted, &count, &infos, &texts);
+	if (count && infos[0].fSupported && infos[0].pwszLiteralValue && *infos[0].pwszLiteralValue != ' ')
+		lstrcpynW(prefix, infos[0].pwszLiteralValue, 4);
+	lstrcpynW(suffix, count > 1 && infos[1].fSupported && infos[1].pwszLiteralValue && *infos[1].pwszLiteralValue != ' ' ? infos[1].pwszLiteralValue : prefix, 4);
+	CoTaskMemFree(infos);
+	CoTaskMemFree(texts);
+	IDBInfo_Release(describer);
+}
