@@ -336,3 +336,98 @@ static WCHAR *string_of(const association *self, ASSOCSTR which, const WCHAR *ex
 	default: return NULL;
 	}
 }
+
+static HRESULT WINAPI association_string(IQueryAssociations *face, ASSOCF flags, ASSOCSTR which, LPCWSTR extra, LPWSTR out, DWORD *room)
+{
+	if (!room || which <= 0 || which >= ASSOCSTR_MAX)
+		return E_INVALIDARG;
+	WCHAR *const text = string_of((association *)face, which, extra);
+	HRESULT status = S_OK;
+	if (!text)
+		return NO_ASSOCIATION;
+	const DWORD needed = lstrlenW(text) + 1;
+	if (!out) {
+		*room = needed;
+		status = S_FALSE;
+	} else if (*room >= needed) {
+		lstrcpyW(out, text);
+		*room = needed;
+	} else {
+		if (*room)
+			lstrcpynW(out, text, flags & ASSOCF_NOTRUNCATE ? 1 : *room);
+		*room = needed;
+		status = E_POINTER;
+	}
+	drop(text);
+	return status;
+}
+
+static HRESULT WINAPI association_key(IQueryAssociations *face, ASSOCF flags, ASSOCKEY which, LPCWSTR extra, HKEY *out)
+{
+	association *const self = (association *)face;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (which == ASSOCKEY_SHELLEXECCLASS || which == ASSOCKEY_CLASS)
+		*out = open_key(self->class ? self->class : self->base, NULL);
+	else if (which == ASSOCKEY_BASECLASS)
+		*out = open_key(self->base, NULL);
+	else if (which == ASSOCKEY_APP) {
+		WCHAR *const program = string_of(self, ASSOCSTR_EXECUTABLE, extra);
+		if (program)
+			*out = open_joined(HKEY_CLASSES_ROOT, L"Applications\\", file_part(program));
+		drop(program);
+	} else
+		return E_INVALIDARG;
+	return *out ? S_OK : NO_ASSOCIATION;
+}
+
+static HRESULT WINAPI association_data(IQueryAssociations *face, ASSOCF flags, ASSOCDATA which, LPCWSTR extra, LPVOID out, DWORD *room)
+{
+	association *const self = (association *)face;
+	const WCHAR *path = NULL, *name = NULL;
+	HKEY verb = NULL, key = self->class;
+	switch (which) {
+	case ASSOCDATA_EDITFLAGS: name = L"EditFlags"; break;
+	case ASSOCDATA_VALUE: name = extra; break;
+	case ASSOCDATA_NOACTIVATEHANDLER: path = L"ddeexec"; name = L"NoActivateHandler"; key = verb = verb_key(self->class, extra); break;
+	case ASSOCDATA_MSIDESCRIPTOR: path = name = L"command"; key = verb = verb_key(self->class, extra); break;
+	case ASSOCDATA_HASPERUSERASSOC: return S_FALSE;
+	default: return E_INVALIDARG;
+	}
+	const LONG status = key ? RegGetValueW(key, path, name, RRF_RT_ANY, NULL, out, room) : ERROR_FILE_NOT_FOUND;
+	if (verb)
+		RegCloseKey(verb);
+	return status == ERROR_MORE_DATA ? E_POINTER : status ? NO_ASSOCIATION : out || !room ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI association_enum(IQueryAssociations *face, ASSOCF flags, ASSOCENUM which, LPCWSTR extra, REFIID iid, LPVOID *out)
+{
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
+
+static const IQueryAssociationsVtbl association_table = {association_query, association_reference, association_release, association_init,
+	association_string, association_key, association_data, association_enum};
+
+HRESULT raven_association(REFIID iid, void **out)
+{
+	association *const self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = (IQueryAssociationsVtbl *)&association_table;
+	self->references = 1;
+	const HRESULT status = association_query(&self->face, iid, out);
+	association_release(&self->face);
+	return status;
+}
+
+HRESULT WINAPI AssocCreate(CLSID class, REFIID iid, LPVOID *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return IsEqualGUID(&class, &CLSID_QueryAssociations) || IsEqualGUID(&class, &IID_IQueryAssociations) ? raven_association(iid, out) :
+		CLASS_E_CLASSNOTAVAILABLE;
+}
