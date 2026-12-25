@@ -180,3 +180,100 @@ static HRESULT WINAPI point_EnumConnections(IConnectionPoint *face, IEnumConnect
 static HRESULT WINAPI class_QueryInterface(IProvideClassInfo2 *face, REFIID riid, void **out) { return thing_QueryInterface(PART(face, class)->owner, riid, out); }
 static ULONG WINAPI class_AddRef(IProvideClassInfo2 *face) { return thing_AddRef(PART(face, class)->owner); }
 static ULONG WINAPI class_Release(IProvideClassInfo2 *face) { return thing_Release(PART(face, class)->owner); }
+
+/* A class whose one interface is that of the events. */
+static HRESULT WINAPI class_GetClassInfo(IProvideClassInfo2 *face, ITypeInfo **out)
+{
+	static WCHAR value_name[] = L"value";
+	const event_kind *const kind = PART(face, class)->kind;
+	PARAMDATA values[VALUES];
+	INTERFACEDATA data;
+	METHODDATA *methods;
+	HRESULT status;
+	int index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(methods = allocate(kind->count * sizeof *methods)))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < VALUES; ++index) {
+		values[index].szName = value_name;
+		values[index].vt = VT_VARIANT;
+	}
+	for (index = 0; index < kind->count; ++index) {
+		methods[index].szName = (OLECHAR *)kind->names[index].name;
+		methods[index].ppdata = values;
+		methods[index].dispid = kind->names[index].id;
+		methods[index].iMeth = (UINT)index;
+		methods[index].cc = CC_STDCALL;
+		methods[index].cArgs = (UINT)kind->names[index].brings;
+		methods[index].wFlags = DISPATCH_METHOD;
+		methods[index].vtReturn = VT_EMPTY;
+	}
+	data.pmethdata = methods;
+	data.cMembers = (UINT)kind->count;
+	status = CreateDispTypeInfo(&data, 0, out);
+	release_memory(methods);
+	return status;
+}
+
+static HRESULT WINAPI class_GetGUID(IProvideClassInfo2 *face, DWORD which, GUID *out)
+{
+	if (!out)
+		return E_POINTER;
+	if (which != GUIDKIND_DEFAULT_SOURCE_DISP_IID)
+		return E_INVALIDARG;
+	*out = *PART(face, class)->kind->face;
+	return S_OK;
+}
+
+/* ---- for the object ---- */
+
+void events_start(event_part *self, void *owner, const event_kind *kind)
+{
+	static IConnectionPointContainerVtbl container_methods = {container_QueryInterface, container_AddRef, container_Release, container_EnumConnectionPoints,
+		container_FindConnectionPoint};
+	static IConnectionPointVtbl point_methods = {point_QueryInterface, point_AddRef, point_Release, point_GetConnectionInterface, point_GetConnectionPointContainer,
+		point_Advise, point_Unadvise, point_EnumConnections};
+	static IProvideClassInfo2Vtbl class_methods = {class_QueryInterface, class_AddRef, class_Release, class_GetClassInfo, class_GetGUID};
+	self->container.lpVtbl = &container_methods;
+	self->point.lpVtbl = &point_methods;
+	self->class.lpVtbl = &class_methods;
+	self->owner = owner;
+	self->kind = kind;
+}
+
+HRESULT events_more(event_part *self, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IConnectionPointContainer) ? (void *)&self->container :
+		IsEqualGUID(riid, &IID_IProvideClassInfo) || IsEqualGUID(riid, &IID_IProvideClassInfo2) ? (void *)&self->class : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	thing_AddRef(self->owner);
+	return S_OK;
+}
+
+void events_tell_all(event_part *self, DISPID id, const VARIANT *values, int count)
+{
+	VARIANT given[VALUES];
+	int index;
+	for (index = 0; index < count && index < VALUES; ++index)
+		given[index] = values[count - 1 - index];
+	for (index = 0; index < LISTENERS; ++index) {
+		DISPPARAMS params = {given, NULL, (UINT)count, 0};
+		IDispatch *const listener = self->listeners[index];
+		if (!listener)
+			continue;
+		/* One that stops listening while it is told stays until it has heard. */
+		IDispatch_AddRef(listener);
+		IDispatch_Invoke(listener, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, NULL, NULL, NULL);
+		IDispatch_Release(listener);
+	}
+}
+
+void events_end(event_part *self)
+{
+	int index;
+	for (index = 0; index < LISTENERS; ++index)
+		point_Unadvise(&self->point, (DWORD)index + 1);
+}
