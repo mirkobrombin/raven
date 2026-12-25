@@ -605,3 +605,94 @@ static BOOL knows_command(const VARIANT *args, int count)
 static HRESULT command_known(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, knows_command(args, count)); }
 static HRESULT command_state(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, FALSE); }
 static HRESULT command_text(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L""); }
+
+static HRESULT do_command(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = of(self);
+	const BSTR name = count ? text_of(args) : NULL;
+	const node *const field = page->active;
+	VARIANT ignored;
+	BOOL done = knows_command(args, count);
+	VariantInit(&ignored);
+	if (!done) {
+		/* A field that is typed into edits its own text. */
+		const UINT message = !name ? 0 : !lstrcmpiW(name, L"Cut") ? WM_CUT : !lstrcmpiW(name, L"Paste") && is_trusted(page) ? WM_PASTE :
+			!lstrcmpiW(name, L"Delete") ? WM_CLEAR : !lstrcmpiW(name, L"Undo") ? WM_UNDO : 0;
+		if (message && field && field->control) {
+			SendMessageW(field->control, message, 0, 0);
+			done = TRUE;
+		}
+	} else if (!lstrcmpiW(name, L"Copy")) {
+		if (field && field->control)
+			SendMessageW(field->control, WM_COPY, 0, 0);
+		else
+			copy_selection(page);
+	} else if (!lstrcmpiW(name, L"SelectAll")) {
+		if (field && field->control)
+			SendMessageW(field->control, EM_SETSEL, 0, -1);
+		else
+			select_page(page);
+	} else if (!lstrcmpiW(name, L"Print")) {
+		object_call(&page->view->base, MEMBER_print, NULL, 0, &ignored);
+	} else if (!lstrcmpiW(name, L"Refresh")) {
+		load_address(page, address_of(self), NULL);
+	}
+	SysFreeString(name);
+	return give_flag(out, done);
+}
+
+/* ---- what this browser can do, as an object ---- */
+
+typedef struct {
+	object base;
+} abilities;
+
+static HRESULT has_feature(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : NULL, version = is_missing(args, count, 1) ? NULL : text_of(args + 1);
+	const BOOL known = name && !lstrcmpiW(name, L"HTML") && (!version || !*version || !lstrcmpW(version, L"1.0"));
+	SysFreeString(name);
+	SysFreeString(version);
+	return give_flag(out, known);
+}
+
+static const member ability_members[] = {{L"hasFeature", .call = has_feature}, {0}};
+static const face *const ability_faces[] = {&face_IHTMLDOMImplementation, NULL};
+static const member *const ability_tables[] = {ability_members, NULL};
+static class_info ability_class = {ability_faces, ability_tables};
+
+static HRESULT get_abilities(object *self, VARIANT *out)
+{
+	object *const made = object_create(&ability_class, sizeof(abilities));
+	return made ? give_object(out, made) : E_OUTOFMEMORY;
+}
+
+/* ---- the class ---- */
+
+static const member document_members[] = {
+	{L"all", get_all}, {L"images", get_images}, {L"links", get_links}, {L"forms", get_forms}, {L"anchors", get_anchors}, {L"applets", get_applets},
+	{L"scripts", get_scripts}, {L"embeds", get_embeds}, {L"plugins", get_plugins}, {L"frames", get_frames}, {L"styleSheets", get_sheets},
+	{L"body", get_body}, {L"head", get_head}, {L"documentElement", get_root}, {L"activeElement", get_active}, {L"doctype", get_doctype},
+	{L"title", get_title, put_title}, {L"readyState", get_state}, {L"URL", get_address, put_address}, {L"URLUnencoded", get_address},
+	{L"location", get_place, put_address}, {L"parentWindow", get_window}, {L"defaultView", get_window}, {L"Script", get_window},
+	{L"selection", get_selection}, {L"getSelection", .call = call_selection}, {L"referrer", get_referrer}, {L"protocol", get_protocol},
+	{L"nameProp", get_name_part}, {L"lastModified", get_modified}, {L"fileModifiedDate", get_modified}, {L"fileCreatedDate", get_modified},
+	{L"fileUpdatedDate", get_modified}, {L"fileSize", get_size}, {L"mimeType", get_mime}, {L"security", get_referrer},
+	{L"domain", get_domain, put_domain}, {L"cookie", get_cookie, put_cookie}, {L"charset", get_charset, put_charset},
+	{L"characterSet", get_charset}, {L"inputEncoding", get_charset}, {L"defaultCharset", get_charset, ignore},
+	{L"designMode", get_design, put_design}, {L"compatMode", get_mode}, {L"documentMode", get_mode_number}, {L"expando", get_true, ignore},
+	{L"enableDownload", get_true, ignore}, {L"inheritStyleSheets", get_false, ignore}, {L"parentDocument", get_null}, {L"namespaces", get_null},
+	{L"media", get_referrer, ignore}, {L"uniqueID", get_id}, {L"baseUrl", get_base, put_base}, {L"bgColor", get_background, put_background},
+	{L"fgColor", get_foreground, put_foreground}, {L"linkColor", get_link_color, put_link_color}, {L"alinkColor", get_active_color, put_active_color},
+	{L"vlinkColor", get_visited_color, put_visited_color}, {L"dir", get_direction, put_direction}, {L"implementation", get_abilities},
+	{L"getElementById", .call = by_id}, {L"getElementsByName", .call = by_name}, {L"getElementsByTagName", .call = by_tag},
+	{L"getElementsByClassName", .call = by_class}, {L"querySelector", .call = select_one}, {L"querySelectorAll", .call = select_all},
+	{L"elementFromPoint", .call = at_point}, {L"createElement", .call = make_element}, {L"createTextNode", .call = make_text},
+	{L"createComment", .call = make_comment}, {L"createDocumentFragment", .call = make_fragment}, {L"createAttribute", .call = make_attribute},
+	{L"importNode", .call = import_node}, {L"createStyleSheet", .call = make_sheet}, {L"createEventObject", .call = make_event},
+	{L"fireEvent", .call = send_event}, {L"write", .call = do_write}, {L"writeln", .call = do_writeln}, {L"open", .call = do_open},
+	{L"close", .call = do_close}, {L"clear", .call = do_clear}, {L"focus", .call = take_focus}, {L"hasFocus", .call = has_focus},
+	{L"releaseCapture", .call = let_go}, {L"recalc", .call = lay_out}, {L"updateSettings", .call = do_clear}, {L"toString", .call = word},
+	{L"queryCommandSupported", .call = command_known}, {L"queryCommandEnabled", .call = command_known}, {L"queryCommandState", .call = command_state},
+	{L"queryCommandIndeterm", .call = command_state}, {L"queryCommandText", .call = command_text}, {L"queryCommandValue", .call = command_state},
+	{L"execCommand", .call = do_command}, {0}};
