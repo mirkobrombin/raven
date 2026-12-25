@@ -541,3 +541,72 @@ static BOOL list_processes(HANDLE server, DWORD session, BOOL more, void **out, 
 			}
 		}
 		++total;
+	}
+	CloseHandle(snapshot);
+	if (!block)
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	*out = block;
+	*count = total;
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI WTSEnumerateProcessesW(HANDLE server, DWORD reserved, DWORD version, PWTS_PROCESS_INFOW *out, DWORD *count)
+{
+	return !out || !count || reserved || version != 1 ? fail(ERROR_INVALID_PARAMETER) : list_processes(server, WTS_ANY_SESSION, FALSE, (void **)out, count, TRUE);
+}
+
+EXPORT BOOL WINAPI WTSEnumerateProcessesA(HANDLE server, DWORD reserved, DWORD version, PWTS_PROCESS_INFOA *out, DWORD *count)
+{
+	return !out || !count || reserved || version != 1 ? fail(ERROR_INVALID_PARAMETER) : list_processes(server, WTS_ANY_SESSION, FALSE, (void **)out, count, FALSE);
+}
+
+static BOOL list_more(HANDLE server, DWORD *level, DWORD session, void **out, DWORD *count, BOOL wide)
+{
+	if (!level || !out || !count)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (*level > 1)
+		return fail(ERROR_INVALID_LEVEL);
+	if (session == WTS_CURRENT_SESSION)
+		session = own_session();
+	return list_processes(server, session, *level == 1, out, count, wide);
+}
+
+EXPORT BOOL WINAPI WTSEnumerateProcessesExW(HANDLE server, DWORD *level, DWORD session, LPWSTR *out, DWORD *count)
+{
+	return list_more(server, level, session, (void **)out, count, TRUE);
+}
+
+EXPORT BOOL WINAPI WTSEnumerateProcessesExA(HANDLE server, DWORD *level, DWORD session, LPSTR *out, DWORD *count)
+{
+	return list_more(server, level, session, (void **)out, count, FALSE);
+}
+
+EXPORT BOOL WINAPI WTSTerminateProcess(HANDLE server, DWORD process, DWORD code)
+{
+	if (!here(server))
+		return FALSE;
+	const HANDLE handle = OpenProcess(PROCESS_TERMINATE, FALSE, process);
+	const BOOL ended = handle && TerminateProcess(handle, code);
+	if (handle)
+		CloseHandle(handle);
+	return ended;
+}
+
+/* ---- messages to the user ---- */
+
+typedef struct {
+	WCHAR *title, *text;
+	DWORD style, seconds;
+} Message;
+
+int WINAPI MessageBoxTimeoutW(HWND owner, LPCWSTR text, LPCWSTR caption, UINT kind, WORD language, DWORD milliseconds);
+
+static DWORD WINAPI show(void *data)
+{
+	Message *const message = data;
+	const int answer = MessageBoxTimeoutW(NULL, message->text, message->title, message->style | MB_SETFOREGROUND, 0, message->seconds ? message->seconds * 1000 : INFINITE);
+	LocalFree(message->title);
+	LocalFree(message->text);
+	LocalFree(message);
+	return answer;
+}
