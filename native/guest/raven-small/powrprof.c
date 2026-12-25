@@ -450,3 +450,5 @@ EXPORT HRESULT WINAPI PowerRegisterForEffectivePowerModeNotifications(ULONG vers
 	tell(EffectivePowerModeBalanced, context);
 	return S_OK;
 }
+
+EXPORT HRESULT WINAPI PowerUnregisterFromEffectivePowerModeNotifications(void *handle) { return HRESULT_FROM_WIN32(unregistered(handle)); }
