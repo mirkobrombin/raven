@@ -645,3 +645,16 @@ void register_machine(const Rare &rare)
 }
 
 }
+
+void register_rare_kernel_api(ApiRegistry &registry)
+{
+	const Rare rare{registry};
+	register_names(rare);
+	register_serial(rare);
+	register_texts(rare);
+	register_sorting(rare);
+	register_consoles(rare);
+	register_machine(rare);
+}
+
+}
