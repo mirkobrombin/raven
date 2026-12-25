@@ -86,3 +86,95 @@ private:
 	string days_, months_, before_, now_;
 	_Lockit lock_;
 };
+
+class EXPORT locale {
+public:
+	typedef int category;
+	enum { collate = 1, ctype = 2, monetary = 4, numeric = 8, time = 16, messages = 32, all = 63, none = 0 };
+
+	class EXPORT id {
+	public:
+		constexpr id(size_t value = 0) : id_(value) {}
+		id(const id &) = delete;
+		id &operator=(const id &) = default;
+		id &operator=(id &&) = default;
+		operator size_t();
+
+	private:
+		size_t id_;
+		static int _Id_cnt;
+	};
+
+	/* What makes a facet whose references nobody counted, for arrays of them. */
+#ifdef _WIN64
+#define FACET_CLOSURE "??_Ffacet@locale@std@@QEAAXXZ"
+#else
+#define FACET_CLOSURE "??_Ffacet@locale@std@@QAEXXZ"
+#endif
+	class EXPORT facet {
+	public:
+		static size_t __cdecl _Getcat() { return size_t(-1); }
+		void _Incref();
+		facet *_Decref();
+		virtual ~facet() {}
+
+	protected:
+		explicit facet(size_t references = 0) : references_(references) {}
+
+	public:
+		void raven_make_plain() __asm__(FACET_CLOSURE);
+
+	private:
+		facet(const facet &) = delete;
+		facet &operator=(const facet &) = delete;
+		size_t references_;
+	};
+
+	class _Locimp : public facet {
+	public:
+		_Locimp(bool transparent = false);
+		_Locimp(const _Locimp &other);
+		void raven_add(facet *part, size_t place);
+		void raven_make(const _Locinfo &from, int categories, const _Locimp *other);
+
+		facet **facets;
+		size_t count;
+		int categories;
+		bool transparent;
+		string name;
+
+	private:
+		friend class locale;
+		EXPORT static _Locimp *_Clocptr;
+		EXPORT static _Locimp *_Global;
+
+	protected:
+		virtual ~_Locimp();
+	};
+
+	locale();
+	explicit locale(_Uninitialized) {}
+	locale(const locale &other) : own_(other.own_) { own_->_Incref(); }
+	explicit locale(const char *name, int categories = all);
+	locale(const locale &other, const char *name, int categories);
+	locale(const locale &other, const locale &one, int categories);
+	~locale();
+	locale &operator=(const locale &other);
+	locale &_Addfac(facet *part, size_t place, size_t categories);
+	string name() const { return own_->name; }
+	const facet *_Getfacet(size_t place, bool global) const;
+	bool _Iscloc() const { return own_ == _Locimp::_Clocptr; }
+	bool operator==(const locale &other) const { return own_ == other.own_ || raven_same_name(other); }
+	bool operator!=(const locale &other) const { return !(*this == other); }
+	bool operator()(const string &one, const string &two) const;
+	static const locale &__cdecl classic();
+	static locale __cdecl global(const locale &next);
+	static locale __cdecl empty();
+
+private:
+	locale(_Locimp *own) : own_(own) {}
+	bool raven_same_name(const locale &other) const;
+	static _Locimp *__cdecl _Init();
+	static void __cdecl _Tidy();
+	_Locimp *own_;
+};
