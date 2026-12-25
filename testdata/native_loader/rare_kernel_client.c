@@ -165,3 +165,19 @@ static void others(void)
 	if (length)
 		note("length %d\n", length("four"));
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	kernel = GetModuleHandleW(L"kernel32.dll");
+	texts();
+	environment();
+	memory();
+	ports();
+	others();
+	measured_end();
+	return 0;
+}
