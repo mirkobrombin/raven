@@ -400,3 +400,51 @@ static void show_arrays(ID3D10Effect *effect)
 	}
 	note("\n");
 }
+
+static void show_states(ID3D10Effect *effect)
+{
+	D3D10_SAMPLER_DESC sampler;
+	D3D10_BLEND_DESC blend;
+	D3D10_DEPTH_STENCIL_DESC depth;
+	D3D10_RASTERIZER_DESC raster;
+	static const char *const samplers[] = {"Linear", "Compared", "Samplers"};
+	for (int index = 0; index < 3; ++index) {
+		ID3D10EffectSamplerVariable *const own = CALL(NAMED(samplers[index]), AsSampler);
+		for (UINT which = 0; which < (index == 2 ? 2 : 1); ++which) {
+			ID3D10SamplerState *state = NULL;
+			ZeroMemory(&sampler, sizeof sampler);
+			HRESULT result = CALL(own, GetBackingStore, which, &sampler);
+			note("%s %d: %x", samplers[index], which, result);
+			words(&sampler, sizeof sampler / 4);
+			result = CALL(own, GetSampler, which, &state);
+			note(" | %x %d\n", result, state != NULL);
+			if (state)
+				CALL(state, Release);
+		}
+	}
+	HRESULT result = CALL(CALL(NAMED("Blend"), AsBlend), GetBackingStore, 0, &blend);
+	note("Blend: %x", result);
+	words(&blend, sizeof blend / 4);
+	result = CALL(CALL(NAMED("NoBlend"), AsBlend), GetBackingStore, 0, &blend);
+	note("\nNoBlend: %x", result);
+	words(&blend, sizeof blend / 4);
+	result = CALL(CALL(NAMED("DepthOff"), AsDepthStencil), GetBackingStore, 0, &depth);
+	note("\nDepthOff: %x", result);
+	words(&depth, sizeof depth / 4);
+	result = CALL(CALL(NAMED("Lines"), AsRasterizer), GetBackingStore, 0, &raster);
+	note("\nLines: %x", result);
+	words(&raster, sizeof raster / 4);
+	CALL(CALL(NAMED("EmptySampler"), AsSampler), GetBackingStore, 0, &sampler);
+	note("\nempty:");
+	words(&sampler, sizeof sampler / 4);
+	CALL(CALL(NAMED("EmptyBlend"), AsBlend), GetBackingStore, 0, &blend);
+	note(" |");
+	words(&blend, sizeof blend / 4);
+	CALL(CALL(NAMED("EmptyDepth"), AsDepthStencil), GetBackingStore, 0, &depth);
+	note(" |");
+	words(&depth, sizeof depth / 4);
+	CALL(CALL(NAMED("EmptyLines"), AsRasterizer), GetBackingStore, 0, &raster);
+	note(" |");
+	words(&raster, sizeof raster / 4);
+	note("\n");
+}
