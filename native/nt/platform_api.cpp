@@ -631,8 +631,36 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 	// Ghosting replaces a hung window with a frame the user can move; it is not drawn here, so turning it off changes nothing. Reasons that
 	// hold back a shutdown are kept by Windows only for its shutdown screen, which this desktop does not show.
 	registry.add("DisableProcessWindowsGhosting", 0, [](ApiCall &call) { call.ret(0); });
-	registry.add("ShutdownBlockReasonCreate", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("ShutdownBlockReasonDestroy", 1, [](ApiCall &call) { call.ret(1); });
+	auto shutdown_reasons = std::make_shared<std::map<uint64_t, std::u16string>>();
+	registry.add("ShutdownBlockReasonCreate", 2, [shutdown_reasons](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.fail(87);
+			return;
+		}
+		(*shutdown_reasons)[call[0]] = call.wide(call[1], 256);
+		call.ret(1);
+	});
+	registry.add("ShutdownBlockReasonDestroy", 1, [shutdown_reasons](ApiCall &call) {
+		shutdown_reasons->erase(call[0]);
+		call.ret(1);
+	});
+	// The characters of the reason with its terminator go to the third argument, also when there is no room for them.
+	registry.add("ShutdownBlockReasonQuery", 3, [shutdown_reasons](ApiCall &call) {
+		const auto found = shutdown_reasons->find(call[0]);
+		if (found == shutdown_reasons->end() || !call[2]) {
+			call.ret(0);
+			return;
+		}
+		const uint32_t room = call.load<uint32_t>(call[2]), needed = uint32_t(found->second.size()) + 1;
+		call.store<uint32_t>(call[2], needed);
+		if (call[1] && room >= needed)
+			call.put_wide(call[1], found->second, needed);
+		else if (call[1]) {
+			call.fail(122);
+			return;
+		}
+		call.ret(1);
+	});
 
 	// Owned pop-ups are shown and hidden with their owner by the window manager here already, and a logical palette has nothing to
 	// realize on a true colour display; both succeed. Non-client areas are scaled with the window's DPI by the frame drawing itself.
@@ -649,8 +677,19 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 	});
 	registry.add("DllCanUnloadNow", 0, [](ApiCall &call) { call.ret(1); });
 
-	// The shell's desktop window belongs to Explorer, which does not run here; Windows answers no window without a shell.
-	registry.add("GetShellWindow", 0, [](ApiCall &call) { call.ret(0); });
+	// The shell's desktop window belongs to Explorer, which does not run here; Windows answers no window without a shell. A program that
+	// is a shell itself names its window, once.
+	auto shell_window = std::make_shared<uint64_t>(0);
+	registry.add("GetShellWindow", 0, [shell_window](ApiCall &call) { call.ret(*shell_window); });
+	for (const bool with_list : {false, true})
+		registry.add(with_list ? "SetShellWindowEx" : "SetShellWindow", with_list ? 2 : 1, [shell_window](ApiCall &call) {
+			if (*shell_window) {
+				call.fail(5);
+				return;
+			}
+			*shell_window = call[0];
+			call.ret(1);
+		});
 	// The window composition attributes (blur and accent effects behind a window) are accepted and drawn as an ordinary frame.
 	registry.add("SetWindowCompositionAttribute", 2, [](ApiCall &call) { call.ret(1); });
 	// PERFORMANCE_INFORMATION from the host's memory figures, in pages, with this process's handles and the host's process and thread counts.
@@ -3131,7 +3170,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 			value.push_back(0);
 		} else if (parameter == 6 || parameter == 36) {
 			const auto container = crypt->container_of.find(call[0]);
-			const auto name = container == crypt->container_of.end() ? std::string() : to_ansi(container->second.name, 1252);
+			const auto name = container == crypt->container_of.end() ? std::string() : to_ansi(container->second.name, system_ansi_page());
 			value.assign(name.c_str(), name.c_str() + name.size() + 1);
 		} else if (parameter == 2) {
 			const auto container = crypt->container_of.find(call[0]);
@@ -3144,7 +3183,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 				return;
 			}
 			// Without a buffer the room for the longest name.
-			auto name = to_ansi(names[position], 1252);
+			auto name = to_ansi(names[position], system_ansi_page());
 			for (size_t index = position; !call[2] && index < names.size(); ++index)
 				name.resize(std::max(name.size(), names[index].size()));
 			value.assign(name.c_str(), name.c_str() + name.size() + 1);
