@@ -382,3 +382,96 @@ static HRESULT method_parameters(method *self, BOOL given, void *out)
 
 static HRESULT WINAPI method_get_InParameters(method *self, void *out) { return method_parameters(self, FALSE, out); }
 static HRESULT WINAPI method_get_OutParameters(method *self, void *out) { return method_parameters(self, TRUE, out); }
+
+static HRESULT WINAPI method_get_Qualifiers(method *self, void *out)
+{
+	IWbemQualifierSet *set = NULL;
+	HRESULT status = IWbemClassObject_GetMethodQualifierSet(self->class, self->name, &set);
+	*(void **)out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	status = qualifiers_new(set, out);
+	IWbemQualifierSet_Release(set);
+	return status;
+}
+
+static const void *const method_methods[] = {BASE, method_get_Name, method_get_Origin, method_get_InParameters, method_get_OutParameters, method_get_Qualifiers};
+static const member method_members[] = {{L"Name", 7, GET, "", 's', 0, 1}, {L"Origin", 8, GET, "", 's', 0, 2}, {L"InParameters", 9, GET, "", 'u', 0, 3},
+	{L"OutParameters", 10, GET, "", 'u', 0, 4}, {L"Qualifiers_", 11, GET, "", 'u', 0, 5}};
+
+static void method_end(thing *face)
+{
+	IWbemClassObject_Release(((method *)face)->class);
+	thing_Release(((method *)face)->of);
+	release_memory(((method *)face)->name);
+}
+
+static const thing_kind method_kind = KIND(SWbemMethod, method_members, method_end, NULL, L"Name");
+
+typedef struct {
+	thing base;
+	IWbemClassObject *class;
+	services *of;
+} method_set;
+
+static HRESULT method_new(method_set *self, const WCHAR *name, IDispatch **out)
+{
+	method *const made = thing_new(sizeof *made, method_methods, &method_kind);
+	*out = (IDispatch *)made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->class = self->class;
+	IWbemClassObject_AddRef(self->class);
+	made->of = self->of;
+	thing_AddRef(self->of);
+	made->name = copy_text(name);
+	return S_OK;
+}
+
+static HRESULT WINAPI methods_Item(method_set *self, BSTR name, LONG flags, IDispatch **out)
+{
+	IWbemClassObject *in = NULL, *back = NULL;
+	const HRESULT status = IWbemClassObject_GetMethod(self->class, name, 0, &in, &back);
+	*out = NULL;
+	if (in)
+		IWbemClassObject_Release(in);
+	if (back)
+		IWbemClassObject_Release(back);
+	return SUCCEEDED(status) ? method_new(self, name, out) : tell(status);
+}
+
+/* Counts the methods, and makes the objects for them when there is a place for these. */
+static int all_methods(method_set *self, IDispatch **items)
+{
+	BSTR name;
+	int count = 0;
+	if (FAILED(IWbemClassObject_BeginMethodEnumeration(self->class, 0)))
+		return 0;
+	while (IWbemClassObject_NextMethod(self->class, 0, &name, NULL, NULL) == S_OK) {
+		if (!items || SUCCEEDED(method_new(self, name, &items[count])))
+			++count;
+		SysFreeString(name);
+	}
+	IWbemClassObject_EndMethodEnumeration(self->class);
+	return count;
+}
+
+static HRESULT WINAPI methods_get_NewEnum(method_set *self, IUnknown **out)
+{
+	IDispatch **const items = allocate((all_methods(self, NULL) + 1) * sizeof *items);
+	*out = NULL;
+	return items ? list_objects(items, all_methods(self, items), out) : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI methods_get_Count(method_set *self, LONG *out) { return *out = all_methods(self, NULL), S_OK; }
+
+static const void *const methods_methods[] = {BASE, methods_get_NewEnum, methods_Item, methods_get_Count};
+static const member methods_members[] = {{L"_NewEnum", 7, GET, "", 'u'}, {L"Item", 8, METHOD, "sl", 'u', 1, DISPID_VALUE}, {L"Count", 9, GET, "", 'l', 0, 1}};
+
+static void methods_end(thing *face)
+{
+	IWbemClassObject_Release(((method_set *)face)->class);
+	thing_Release(((method_set *)face)->of);
+}
+
+static const thing_kind methods_kind = KIND(SWbemMethodSet, methods_members, methods_end, NULL, NULL);
