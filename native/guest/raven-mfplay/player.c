@@ -171,3 +171,94 @@ static void apply_sound(player *self)
 	}
 	IMFAudioStreamVolume_Release(levels);
 }
+
+static HRESULT fit_video(player *self)
+{
+	IMFVideoDisplayControl *const control = display(self);
+	RECT area;
+	if (!control)
+		return MF_E_INVALIDREQUEST;
+	if (self->video && GetClientRect(self->video, &area))
+		IMFVideoDisplayControl_SetVideoPosition(control, &self->part, &area);
+	IMFVideoDisplayControl_SetAspectRatioMode(control, self->aspect);
+	IMFVideoDisplayControl_SetBorderColor(control, self->border);
+	IMFVideoDisplayControl_Release(control);
+	return S_OK;
+}
+
+/* ---- What the session is asked for ---- */
+
+static void expect(player *self, deed what)
+{
+	if (self->waiting < ARRAYSIZE(self->asked))
+		self->asked[self->waiting++] = what;
+}
+
+static deed answered(player *self)
+{
+	const deed what = self->waiting ? self->asked[0] : DO_NOTHING;
+	if (self->waiting)
+		MoveMemory(self->asked, self->asked + 1, --self->waiting * sizeof *self->asked);
+	return what;
+}
+
+static HRESULT start(player *self, deed what)
+{
+	PROPVARIANT from;
+	HRESULT status;
+	PropVariantInit(&from);
+	if (self->place >= 0) {
+		from.vt = VT_I8;
+		from.hVal.QuadPart = self->place;
+	}
+	expect(self, what);
+	if (FAILED(status = IMFMediaSession_Start(self->session, &GUID_NULL, &from)))
+		--self->waiting;
+	else
+		self->place = -1;
+	return status;
+}
+
+static HRESULT halt(player *self, deed what)
+{
+	HRESULT status;
+	expect(self, what);
+	status = what == DO_STOP ? IMFMediaSession_Stop(self->session) : IMFMediaSession_Pause(self->session);
+	if (FAILED(status))
+		--self->waiting;
+	return status;
+}
+
+/* ---- The way from a stream to what shows it ---- */
+
+static HRESULT add_source(item *from, IMFStreamDescriptor *stream, IMFTopology *to, IMFTopologyNode **out)
+{
+	HRESULT status = MFCreateTopologyNode(MF_TOPOLOGY_SOURCESTREAM_NODE, out);
+	if (FAILED(status))
+		return status;
+	IMFTopologyNode_SetUnknown(*out, &MF_TOPONODE_SOURCE, (IUnknown *)from->source);
+	IMFTopologyNode_SetUnknown(*out, &MF_TOPONODE_PRESENTATION_DESCRIPTOR, (IUnknown *)from->streams);
+	IMFTopologyNode_SetUnknown(*out, &MF_TOPONODE_STREAM_DESCRIPTOR, (IUnknown *)stream);
+	if (from->start)
+		IMFTopologyNode_SetUINT64(*out, &MF_TOPONODE_MEDIASTART, from->start);
+	if (from->stop)
+		IMFTopologyNode_SetUINT64(*out, &MF_TOPONODE_MEDIASTOP, from->stop);
+	return IMFTopology_AddNode(to, *out);
+}
+
+static HRESULT sink_of(player *self, IUnknown *chosen, BOOL video, IUnknown **out)
+{
+	IMFMediaSink *sink;
+	IMFStreamSink *stream;
+	HRESULT status;
+	if (!chosen)
+		return video ? MFCreateVideoRendererActivate(self->video, (IMFActivate **)out) : MFCreateAudioRendererActivate((IMFActivate **)out);
+	if (SUCCEEDED(IUnknown_QueryInterface(chosen, &IID_IMFActivate, (void **)out)) || SUCCEEDED(IUnknown_QueryInterface(chosen, &IID_IMFStreamSink, (void **)out)))
+		return S_OK;
+	if (FAILED(status = IUnknown_QueryInterface(chosen, &IID_IMFMediaSink, (void **)&sink)))
+		return status;
+	if (SUCCEEDED(status = IMFMediaSink_GetStreamSinkByIndex(sink, 0, &stream)))
+		*out = (IUnknown *)stream;
+	IMFMediaSink_Release(sink);
+	return status;
+}
