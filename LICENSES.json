@@ -1317,6 +1317,7 @@
         "native/guest/raven-small/samcli.def",
         "native/guest/raven-small/schannel.def",
         "native/guest/raven-small/schedcli.def",
+        "native/guest/raven-small/sechost.def",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
