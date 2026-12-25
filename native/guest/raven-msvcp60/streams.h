@@ -740,3 +740,67 @@ protected:
 			case codecvt_base::error: return T::eof();
 			default:
 				if (end != &value)
+					return T::to_int_type(value);
+			}
+		}
+		return T::eof();
+	}
+	virtual streampos seekoff(streamoff offset, ios_base::seekdir way, int = ios_base::in | ios_base::out)
+	{
+		fpos_t place;
+		if (!file_ || fseek(file_, long(offset), way) || fgetpos(file_, &place))
+			return streampos(-1);
+		return streampos(state_, place);
+	}
+	virtual streampos seekpos(streampos to, int = ios_base::in | ios_base::out)
+	{
+		fpos_t place = to.get_fpos_t();
+		const streamoff offset = streamoff(to) - streamoff(place);
+		if (!file_ || fsetpos(file_, &place) || (offset && fseek(file_, long(offset), ios_base::cur)) || fgetpos(file_, &place))
+			return streampos(-1);
+		state_ = to.state();
+		return streampos(state_, place);
+	}
+	virtual base *setbuf(E *buffer, streamsize count)
+	{
+		enum { WHOLE = 0, NONE = 4 };
+		return !file_ || setvbuf(file_, reinterpret_cast<char *>(buffer), !buffer && !count ? NONE : WHOLE, count * sizeof(E)) ? nullptr : this;
+	}
+	virtual int sync() { return !file_ || !fflush(file_) ? 0 : -1; }
+
+private:
+	const codes *codes_;
+	mbstate_t first_state_, state_;
+	string *pending_;
+	bool closes_;
+	locale local_;
+	FILE *file_;
+};
+
+template <class E, class T = char_traits<E>, class A = allocator<E>>
+class EXPORT basic_stringbuf : public basic_streambuf<E, T> {
+public:
+	typedef basic_streambuf<E, T> base;
+	typedef typename T::int_type I;
+	typedef basic_string<E, T, A> text;
+
+	explicit basic_stringbuf(int which = ios_base::in | ios_base::out) { _Init(nullptr, 0, _Mode(which)); }
+	explicit basic_stringbuf(const text &from, int which = ios_base::in | ios_base::out) { _Init(from.c_str(), from.size(), _Mode(which)); }
+	basic_stringbuf(const basic_stringbuf &other) = default;
+	basic_stringbuf &operator=(const basic_stringbuf &other) = default;
+	virtual ~basic_stringbuf() { _Tidy(); }
+	text str() const
+	{
+		if (!(mode_ & NO_WRITE) && base::pptr()) {
+			const E *const end = high_ && base::pptr() < high_ ? high_ : base::pptr();
+			return text(base::pbase(), end - base::pbase(), allocator_);
+		}
+		if (!(mode_ & NO_READ) && base::gptr())
+			return text(base::eback(), base::egptr() - base::eback(), allocator_);
+		return text(allocator_);
+	}
+	void str(const text &from)
+	{
+		_Tidy();
+		_Init(from.c_str(), from.size(), mode_);
+	}
