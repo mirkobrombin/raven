@@ -93,3 +93,91 @@ static HRESULT read_categories(settings *out, reader from, UINT32 offset, UINT32
 	}
 	return S_OK;
 }
+
+static HRESULT read_variables(settings *out, reader from, UINT32 offset, UINT32 names)
+{
+	go_to(&from, offset);
+	if (!(out->variables = arena_take(&out->memory, out->variable_count * sizeof *out->variables)))
+		return E_OUTOFMEMORY;
+	for (UINT32 at = 0; at < out->variable_count; ++at) {
+		variable *const made = out->variables + at;
+		made->flags = (BYTE)take(&from, 1);
+		made->initial = made->value = take_float(&from);
+		made->low = take_float(&from);
+		made->high = take_float(&from);
+		made->name = name_at(from, names, at);
+		if (from.bad || !made->name)
+			return XACT_INVALID_DATA;
+	}
+	return S_OK;
+}
+
+static HRESULT read_curves(settings *out, reader from, UINT32 offset)
+{
+	if (!out->curve_count)
+		return S_OK;
+	go_to(&from, offset);
+	if (!(out->curves = arena_take(&out->memory, out->curve_count * sizeof *out->curves)))
+		return E_OUTOFMEMORY;
+	for (UINT32 at = 0; at < out->curve_count; ++at) {
+		curve *const made = out->curves + at;
+		made->code = (UINT32)(from.at - from.start);
+		made->variable = (WORD)take(&from, 2);
+		made->count = (BYTE)take(&from, 1);
+		made->parameter = (WORD)take(&from, 2);
+		if (from.bad || made->variable >= out->variable_count)
+			return XACT_INVALID_DATA;
+		if (!(made->points = arena_take(&out->memory, made->count * sizeof *made->points)))
+			return E_OUTOFMEMORY;
+		for (UINT32 point = 0; point < made->count; ++point) {
+			made->points[point].x = take_float(&from);
+			made->points[point].y = take_float(&from);
+			made->points[point].shape = (BYTE)take(&from, 1);
+		}
+	}
+	return from.bad ? XACT_INVALID_DATA : S_OK;
+}
+
+static HRESULT read_presets(settings *out, reader from, UINT32 offset, UINT32 parameters, UINT32 parameter_count)
+{
+	UINT32 used = 0;
+	if (!out->preset_count)
+		return S_OK;
+	go_to(&from, offset);
+	if (!(out->presets = arena_take(&out->memory, out->preset_count * sizeof *out->presets)))
+		return E_OUTOFMEMORY;
+	for (UINT32 at = 0; at < out->preset_count; ++at) {
+		out->presets[at].code = (UINT32)(from.at - from.start);
+		skip(&from, 1);
+		out->presets[at].count = (WORD)take(&from, 2);
+		skip(&from, 2);
+		used += out->presets[at].count;
+	}
+	if (from.bad || used > parameter_count)
+		return XACT_INVALID_DATA;
+	go_to(&from, parameters);
+	for (UINT32 at = 0; at < out->preset_count; ++at) {
+		preset *const made = out->presets + at;
+		if (!(made->parameters = arena_take(&out->memory, made->count * sizeof *made->parameters)))
+			return E_OUTOFMEMORY;
+		for (UINT32 parameter = 0; parameter < made->count; ++parameter) {
+			skip(&from, 1);
+			made->parameters[parameter].value = take_float(&from);
+			made->parameters[parameter].low = take_float(&from);
+			made->parameters[parameter].high = take_float(&from);
+			skip(&from, 2);
+		}
+	}
+	return from.bad ? XACT_INVALID_DATA : S_OK;
+}
+
+BOOL has_right_sum(const BYTE *data, UINT32 size)
+{
+	UINT32 sum = 0xffff;
+	for (UINT32 at = SUMMED_FROM; at < size; ++at) {
+		sum ^= data[at];
+		for (int bit = 0; bit < 8; ++bit)
+			sum = sum & 1 ? sum >> 1 ^ 0x8408 : sum >> 1;
+	}
+	return size > SUMMED_FROM && (sum ^ 0xffff) == (data[SUM_AT] | (UINT32)data[SUM_AT + 1] << 8);
+}
