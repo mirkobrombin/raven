@@ -222,3 +222,15 @@ static HRESULT WINAPI factory_CreateInstance(IClassFactory *face, IUnknown *oute
 }
 
 static HRESULT WINAPI factory_LockServer(IClassFactory *face, BOOL lock) { return lock ? InterlockedIncrement(&objects) : InterlockedDecrement(&objects), S_OK; }
+
+static IClassFactoryVtbl factory_methods = {factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateInstance, factory_LockServer};
+static IClassFactory factory = {&factory_methods};
+
+static HRESULT WINAPI parser_QueryInterface(IParseDisplayName *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IParseDisplayName) ? (void *)&parser :
+		IsEqualGUID(riid, &IID_IClassFactory) ? (void *)&factory : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+HRESULT moniker_class(REFIID riid, void **out) { return parser_QueryInterface(&parser, riid, out); }
