@@ -1618,3 +1618,101 @@ static HRESULT WINAPI recordset_put_StayInSync(_ADORecordset *face, VARIANT_BOOL
 }
 
 static HRESULT WINAPI recordset_get_StayInSync(_ADORecordset *face, VARIANT_BOOL *out) { return give_truth(((recordset *)face)->stay, out); }
+
+static HRESULT WINAPI recordset_get_DataMember(_ADORecordset *face, BSTR *out) { return give_text(((recordset *)face)->member, out); }
+
+static HRESULT WINAPI recordset_put_DataMember(_ADORecordset *face, BSTR member) { return set_text(&((recordset *)face)->member, member); }
+
+static HRESULT WINAPI recordset_CompareBookmarks(_ADORecordset *face, VARIANT one, VARIANT other, CompareEnum *out)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = need_open(self);
+	int first, second;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(status))
+		return status;
+	if (FAILED(find_bookmark(self, &one, &first)) || FAILED(find_bookmark(self, &other, &second))) {
+		SetErrorInfo(0, NULL);
+		*out = adCompareNotComparable;
+	} else {
+		*out = first < second ? adCompareLessThan : first > second ? adCompareGreaterThan : adCompareEqual;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_Clone(_ADORecordset *face, LockTypeEnum lock, _ADORecordset **out)
+{
+	recordset *const self = (recordset *)face;
+	recordset *made;
+	HRESULT status = need_open(self);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	if (is_forward_only(self))
+		return fail(adErrFeatureNotAvailable);
+	if (FAILED(status = recordset_new(self->active, &made)))
+		return status;
+	made->cursor = self->cursor;
+	made->lock = lock == adLockReadOnly ? adLockReadOnly : self->lock;
+	made->location = self->location;
+	/* The rows are the same ones, so a change in one shows in the other. */
+	made->fabricated = self->fabricated;
+	made->source = copy_text(self->source);
+	if ((made->command = self->command))
+		object_add(made->command);
+	table_add(self->data);
+	if (FAILED(status = recordset_hold(made, self->data))) {
+		object_drop(made);
+		return status;
+	}
+	*out = (_ADORecordset *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_OldClone(_ADORecordset *face, _ADORecordset **out) { return recordset_Clone(face, adLockUnspecified, out); }
+
+/* An index is of a provider that opens tables without a command, and there is none. */
+static HRESULT WINAPI recordset_Seek(_ADORecordset *face, VARIANT values, SeekEnum option) { return fail(adErrFeatureNotAvailable); }
+
+static HRESULT WINAPI recordset_put_Index(_ADORecordset *face, BSTR index) { return index && *index ? fail(adErrFeatureNotAvailable) : S_OK; }
+
+static HRESULT WINAPI recordset_get_Index(_ADORecordset *face, BSTR *out) { return give_text(NULL, out); }
+
+static _RecordsetVtbl recordset_methods = {OBJECT_METHODS, recordset_get_Properties, recordset_get_AbsolutePosition, recordset_put_AbsolutePosition,
+	recordset_putref_ActiveConnection, recordset_put_ActiveConnection, recordset_get_ActiveConnection, recordset_get_BOF, recordset_get_Bookmark,
+	recordset_put_Bookmark, recordset_get_CacheSize, recordset_put_CacheSize, recordset_get_CursorType, recordset_put_CursorType, recordset_get_EOF,
+	recordset_get_Fields, recordset_get_LockType, recordset_put_LockType, recordset_get_MaxRecords, recordset_put_MaxRecords,
+	recordset_get_RecordCount, recordset_putref_Source, recordset_put_Source, recordset_get_Source, recordset_AddNew, recordset_CancelUpdate,
+	recordset_Close, recordset_Delete, recordset_GetRows, recordset_Move, recordset_MoveNext, recordset_MovePrevious, recordset_MoveFirst,
+	recordset_MoveLast, recordset_Open, recordset_Requery, recordset_OldResync, recordset_Update, recordset_get_AbsolutePage,
+	recordset_put_AbsolutePage, recordset_get_EditMode, recordset_get_Filter, recordset_put_Filter, recordset_get_PageCount, recordset_get_PageSize,
+	recordset_put_PageSize, recordset_get_Sort, recordset_put_Sort, recordset_get_Status, recordset_get_State, recordset_OldClone,
+	recordset_UpdateBatch, recordset_CancelBatch, recordset_get_CursorLocation, recordset_put_CursorLocation, recordset_NextRecordset,
+	recordset_Supports, recordset_get_Collect, recordset_put_Collect, recordset_get_MarshalOptions, recordset_put_MarshalOptions, recordset_Find,
+	recordset_Cancel, recordset_get_DataSource, recordset_putref_DataSource, recordset_OldSave, recordset_get_ActiveCommand,
+	recordset_put_StayInSync, recordset_get_StayInSync, recordset_GetString, recordset_get_DataMember, recordset_put_DataMember,
+	recordset_CompareBookmarks, recordset_Clone, recordset_Resync, recordset_Seek, recordset_put_Index, recordset_get_Index, recordset_Save};
+
+OTHER_DISPATCH(recordset, construction, ADORecordsetConstruction)
+
+static HRESULT WINAPI construction_get_Rowset(ADORecordsetConstruction *face, IUnknown **out)
+{
+	const recordset *const self = CONTAINING_RECORD(face, recordset, construction);
+	if (!out)
+		return E_POINTER;
+	if ((*out = self->data ? self->data->rows : NULL))
+		IUnknown_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI construction_put_Rowset(ADORecordsetConstruction *face, IUnknown *rows)
+{
+	recordset *const self = CONTAINING_RECORD(face, recordset, construction);
+	recordset_reset(self);
+	return rows ? recordset_take(self, rows, NULL) : S_OK;
+}
+
+static HRESULT WINAPI construction_get_Chapter(ADORecordsetConstruction *face, ADO_LONGPTR *out) { return give_size(0, out); }
