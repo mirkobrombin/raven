@@ -1284,3 +1284,52 @@ HRESULT temporary_file(IAVIFile **out)
 	*out = NULL;
 	return passing_path(path) ? made_file(path, OF_CREATE | OF_READWRITE, PASSING, FALSE, out) : AVIERR_FILEOPEN;
 }
+
+HRESULT file_of_bytes(const void *bytes, DWORD size, IAVIFile **out)
+{
+	WCHAR path[MAX_PATH];
+	HANDLE handle;
+	DWORD done = 0;
+	HRESULT status;
+	*out = NULL;
+	if (!passing_path(path))
+		return AVIERR_FILEOPEN;
+	handle = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+	if (handle != INVALID_HANDLE_VALUE) {
+		WriteFile(handle, bytes, size, &done, NULL);
+		CloseHandle(handle);
+	}
+	status = done == size ? made_file(path, OF_READ, PASSING, FALSE, out) : AVIERR_FILEWRITE;
+	if (FAILED(status))
+		DeleteFileW(path);
+	return status;
+}
+
+HRESULT empty_file(REFIID iid, void **out)
+{
+	file *const self = new_file();
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	status = file_query(&self->face, iid, out);
+	IAVIFile_Release(&self->face);
+	return status;
+}
+
+HGLOBAL bytes_of_file(IAVIFile *face)
+{
+	file *const self = FILE_OF(face);
+	LARGE_INTEGER size;
+	HGLOBAL memory;
+	if (face->lpVtbl != &file_table || self->handle == INVALID_HANDLE_VALUE || FAILED(finish(self)) || !GetFileSizeEx(self->handle, &size) || size.HighPart)
+		return NULL;
+	if (!(memory = GlobalAlloc(GMEM_MOVEABLE, size.LowPart)))
+		return NULL;
+	if (!read_at(self, 0, GlobalLock(memory), size.LowPart)) {
+		GlobalUnlock(memory);
+		GlobalFree(memory);
+		return NULL;
+	}
+	GlobalUnlock(memory);
+	return memory;
+}
