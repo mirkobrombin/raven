@@ -6,24 +6,16 @@
  * and the .NET Framework's System.Management read what the machine is made of.
  *
  * Windows serves the classes from a service of its own, with a repository of their schemas and providers for each; here the locator
- * hands out the root\cimv2 namespace in the program that asks, and its classes are filled from the system calls when a query runs:
- * Win32_OperatingSystem, Win32_Processor, Win32_ComputerSystem, Win32_Process, Win32_BIOS and Win32_BaseBoard (from the SMBIOS tables),
- * Win32_VideoController (one for each display adapter) and Win32_DiskDrive (the disk of the system drive). Queries are WQL's SELECT, with
- * a WHERE clause of comparisons joined by AND, OR and NOT. Values follow the conventions of the automation types: unsigned 16 and 32 bit integers travel as
- * VT_I4, 64 bit integers as decimal strings, dates as DMTF text. Methods, events, writes back to the namespace and other namespaces are
- * not provided. */
-#define CINTERFACE
-#define COBJMACROS
-#define CONST_VTABLE
-#define WIN32_LEAN_AND_MEAN
-#define WINVER 0x0A00
-#define _WIN32_WINNT 0x0A00
-#include <windows.h>
-#include <objbase.h>
-#include <oleauto.h>
+ * hands out the namespaces in the program that asks, and their classes are filled from the system calls when a query runs. Those of the
+ * system itself, its processor, processes, firmware, display and disk are here, the others in the files wmi.h names. Queries are WQL's
+ * SELECT, with a WHERE clause of comparisons joined by AND, OR and NOT, and its ASSOCIATORS OF and REFERENCES OF; those for events are in
+ * events.c. Values follow the conventions of the automation types: unsigned 16 and 32 bit integers travel as VT_I4, 64 bit integers as
+ * decimal strings, dates as DMTF text. The classes themselves cannot be changed. */
+#include "wmi.h"
 #include <tlhelp32.h>
-#include <wbemcli.h>
 #include <wmiutils.h>
+#include "events.h"
+#include <shlwapi.h>
 #include <cpuid.h>
 
 static const CLSID path_class = {0xcf4cc405, 0xe2c5, 0x4ddd, {0xb3, 0xce, 0x5e, 0x75, 0x82, 0xd8, 0xc9, 0xfa}};
@@ -54,23 +46,23 @@ static HRESULT unanswered(const char *object, REFIID iid, void **out)
 	return E_NOINTERFACE;
 }
 
-static void *wmi_alloc(SIZE_T size)
+void *wmi_alloc(SIZE_T size)
 {
 	return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size ? size : 1);
 }
 
-static void *wmi_grow(void *block, SIZE_T size)
+void *wmi_grow(void *block, SIZE_T size)
 {
 	return block ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, block, size) : wmi_alloc(size);
 }
 
-static void wmi_free(void *block)
+void wmi_free(void *block)
 {
 	if (block)
 		HeapFree(GetProcessHeap(), 0, block);
 }
 
-static WCHAR *wmi_copy(const WCHAR *text, int length)
+WCHAR *wmi_copy(const WCHAR *text, int length)
 {
 	if (!text)
 		return NULL;
@@ -82,7 +74,7 @@ static WCHAR *wmi_copy(const WCHAR *text, int length)
 	return copy;
 }
 
-static BOOL same_text(const WCHAR *left, const WCHAR *right)
+BOOL same_text(const WCHAR *left, const WCHAR *right)
 {
 	return left && right && CompareStringOrdinal(left, -1, right, -1, TRUE) == CSTR_EQUAL;
 }
@@ -112,13 +104,7 @@ static HRESULT give_text(const WCHAR *text, ULONG *length, WCHAR *buffer)
 	return S_OK;
 }
 
-/* A growing string for the text of paths, queries and objects. */
-typedef struct text_builder {
-	WCHAR *text;
-	int length, room;
-} text_builder;
-
-static void append(text_builder *builder, const WCHAR *text, int length)
+void append(text_builder *builder, const WCHAR *text, int length)
 {
 	if (length < 0)
 		length = lstrlenW(text);
@@ -137,7 +123,7 @@ static void append(text_builder *builder, const WCHAR *text, int length)
 	builder->text[builder->length] = 0;
 }
 
-static void append_number(text_builder *builder, ULONGLONG value, BOOL negative)
+void append_number(text_builder *builder, ULONGLONG value, BOOL negative)
 {
 	WCHAR digits[24];
 	int at = 23;
@@ -151,7 +137,7 @@ static void append_number(text_builder *builder, ULONGLONG value, BOOL negative)
 	append(builder, digits + at, -1);
 }
 
-static const WCHAR *built(text_builder *builder)
+const WCHAR *built(text_builder *builder)
 {
 	return builder->text ? builder->text : L"";
 }
@@ -369,10 +355,10 @@ static HRESULT parse_path(object_path *path, ULONG mode, const WCHAR *text)
 	}
 	/* The object part follows the namespace after a colon; quoted key values may hold colons and separators of their own. */
 	const WCHAR *colon = NULL, *separator = NULL;
-	BOOL quoted = FALSE;
+	WCHAR quoted = 0;
 	for (const WCHAR *scan = at; *scan; scan++) {
-		if (*scan == '"')
-			quoted = !quoted;
+		if ((*scan == '"' || *scan == '\'') && (!quoted || *scan == quoted))
+			quoted = quoted ? 0 : *scan;
 		else if (!quoted && *scan == ':' && !colon)
 			colon = scan;
 		else if (!quoted && is_separator(*scan) && !colon && !separator)
@@ -970,51 +956,19 @@ static HRESULT create_path(REFIID iid, void **out)
 	return status;
 }
 
-/* The classes of root\cimv2: each property's name and CIM type; the first property marked key names the instance. */
-typedef struct class_property {
-	const WCHAR *name;
-	CIMTYPE type;
-	BOOL key;
-} class_property;
-
-typedef struct class_object class_object;
-typedef struct instance_list instance_list;
-
-typedef struct class_schema {
-	const WCHAR *name;
-	const class_property *properties;
-	ULONG count;
-	void (*fill)(const struct class_schema *schema, instance_list *list);
-} class_schema;
-
-struct class_object {
-	IWbemClassObject IWbemClassObject_iface;
-	LONG refs;
-	const class_schema *schema;
-	VARIANT *values;
-	BOOL instance;
-	/* Where BeginEnumeration left the walk over the properties, the system ones first, and what it was asked for. */
-	LONG position, enumeration;
-};
-
-struct instance_list {
-	class_object **objects;
-	ULONG count;
-};
-
 static const WCHAR *system_names[] = {L"__GENUS", L"__CLASS", L"__SUPERCLASS", L"__DYNASTY", L"__RELPATH", L"__PROPERTY_COUNT", L"__DERIVATION",
 	L"__SERVER", L"__NAMESPACE", L"__PATH"};
 
 static const class_property operating_system_properties[] = {
 	{L"BootDevice", CIM_STRING}, {L"BuildNumber", CIM_STRING}, {L"BuildType", CIM_STRING}, {L"Caption", CIM_STRING}, {L"CodeSet", CIM_STRING},
-	{L"CountryCode", CIM_STRING}, {L"CreationClassName", CIM_STRING}, {L"CSCreationClassName", CIM_STRING}, {L"CSName", CIM_STRING},
+	{L"CountryCode", CIM_STRING}, {L"CreationClassName", CIM_STRING}, {L"CSCreationClassName", CIM_STRING}, {L"CSDVersion", CIM_STRING}, {L"CSName", CIM_STRING},
 	{L"CurrentTimeZone", CIM_SINT16}, {L"Description", CIM_STRING}, {L"FreePhysicalMemory", CIM_UINT64}, {L"FreeSpaceInPagingFiles", CIM_UINT64},
 	{L"FreeVirtualMemory", CIM_UINT64}, {L"InstallDate", CIM_DATETIME}, {L"LastBootUpTime", CIM_DATETIME}, {L"LocalDateTime", CIM_DATETIME},
 	{L"Locale", CIM_STRING}, {L"Manufacturer", CIM_STRING}, {L"MaxProcessMemorySize", CIM_UINT64}, {L"Name", CIM_STRING, TRUE},
-	{L"NumberOfProcesses", CIM_UINT32}, {L"NumberOfUsers", CIM_UINT32}, {L"OperatingSystemSKU", CIM_UINT32}, {L"OSArchitecture", CIM_STRING},
+	{L"NumberOfProcesses", CIM_UINT32}, {L"NumberOfUsers", CIM_UINT32}, {L"OperatingSystemSKU", CIM_UINT32}, {L"Organization", CIM_STRING}, {L"OSArchitecture", CIM_STRING},
 	{L"OSLanguage", CIM_UINT32}, {L"OSProductSuite", CIM_UINT32}, {L"OSType", CIM_UINT16}, {L"Primary", CIM_BOOLEAN}, {L"ProductType", CIM_UINT32},
-	{L"SerialNumber", CIM_STRING}, {L"ServicePackMajorVersion", CIM_UINT16}, {L"ServicePackMinorVersion", CIM_UINT16},
-	{L"SizeStoredInPagingFiles", CIM_UINT64}, {L"Status", CIM_STRING}, {L"SystemDirectory", CIM_STRING}, {L"SystemDrive", CIM_STRING},
+	{L"RegisteredUser", CIM_STRING}, {L"SerialNumber", CIM_STRING}, {L"ServicePackMajorVersion", CIM_UINT16}, {L"ServicePackMinorVersion", CIM_UINT16},
+	{L"SizeStoredInPagingFiles", CIM_UINT64}, {L"Status", CIM_STRING}, {L"SuiteMask", CIM_UINT32}, {L"SystemDirectory", CIM_STRING}, {L"SystemDrive", CIM_STRING},
 	{L"TotalVirtualMemorySize", CIM_UINT64}, {L"TotalVisibleMemorySize", CIM_UINT64}, {L"Version", CIM_STRING}, {L"WindowsDirectory", CIM_STRING},
 };
 
