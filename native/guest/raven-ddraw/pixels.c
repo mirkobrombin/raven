@@ -89,3 +89,60 @@ HRESULT make_pixels(pixels *out, const DDPIXELFORMAT *format, int width, int hei
 	out->owned = TRUE;
 	return (out->bits = grab(out->size + 16)) ? DD_OK : DDERR_OUTOFMEMORY;
 }
+
+HRESULT share_pixels(pixels *out, pixels *from)
+{
+	if (!from->shared && !(from->shared = grab(sizeof *from->shared)))
+		return DDERR_OUTOFMEMORY;
+	++*from->shared;
+	*out = *from;
+	/* A bitmap is in one device context at a time: the other surface draws through pixels it borrows. */
+	out->dc = NULL;
+	return DD_OK;
+}
+
+void drop_pixels(pixels *from)
+{
+	if (from->shared && (*from->shared)--) {
+		if (from->dc)
+			DeleteDC(from->dc);
+		memset(from, 0, sizeof *from);
+		return;
+	}
+	release(from->shared);
+	if (from->dc)
+		DeleteDC(from->dc);
+	if (from->bitmap)
+		DeleteObject(from->bitmap);
+	if (from->owned)
+		release(from->bits);
+	memset(from, 0, sizeof *from);
+}
+
+static DWORD load(const BYTE *at, int bytes)
+{
+	switch (bytes) {
+	case 1: return *at;
+	case 2: return *(const WORD *)at;
+	case 3: return *(const WORD *)at | (DWORD)at[2] << 16;
+	default: return *(const DWORD *)at;
+	}
+}
+static void store(BYTE *at, int bytes, DWORD value)
+{
+	switch (bytes) {
+	case 1: *at = (BYTE)value; break;
+	case 2: *(WORD *)at = (WORD)value; break;
+	case 3:
+		*(WORD *)at = (WORD)value;
+		at[2] = (BYTE)(value >> 16);
+		break;
+	default: *(DWORD *)at = value; break;
+	}
+}
+
+static BOOL in_key(const DDCOLORKEY *key, DWORD value) { return value >= key->dwColorSpaceLowValue && value <= key->dwColorSpaceHighValue; }
+
+/* Copies the part of `target` inside `part` from the pixels of `source` that fall on it, each the nearest one. */
+/* Where a row of `to` pixels starts in one of `from`, in halves of a step. */
+static ULONGLONG nearest(int from, int to, int bytes) { return bytes == 3 || from == to ? 0 : from < to ? from : 2 * (ULONGLONG)((from + to) / 2 - 1); }
