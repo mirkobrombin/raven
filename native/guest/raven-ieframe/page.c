@@ -187,3 +187,98 @@ static HRESULT WINAPI place_scroll(IOleInPlaceSite *iface, SIZE by)
 {
 	return E_NOTIMPL;
 }
+
+static HRESULT WINAPI place_on_keys_left(IOleInPlaceSite *iface, BOOL undoable)
+{
+	const page *self = from_place(iface);
+	if (self->control)
+		leave_keys(self->control);
+	return S_OK;
+}
+
+static HRESULT WINAPI place_on_deactivate(IOleInPlaceSite *iface)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI place_discard_undo(IOleInPlaceSite *iface)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI place_undo(IOleInPlaceSite *iface)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI place_moved(IOleInPlaceSite *iface, LPCRECT position)
+{
+	return S_OK;
+}
+
+static const IOleInPlaceSiteVtbl place_vtbl = {
+	.QueryInterface = place_query,
+	.AddRef = place_add_ref,
+	.Release = place_release,
+	.GetWindow = place_window,
+	.ContextSensitiveHelp = place_help,
+	.CanInPlaceActivate = place_can_activate,
+	.OnInPlaceActivate = place_on_activate,
+	.OnUIActivate = place_on_keys,
+	.GetWindowContext = place_context,
+	.Scroll = place_scroll,
+	.OnUIDeactivate = place_on_keys_left,
+	.OnInPlaceDeactivate = place_on_deactivate,
+	.DiscardUndoState = place_discard_undo,
+	.DeactivateAndUndo = place_undo,
+	.OnPosRectChange = place_moved,
+};
+
+static HRESULT WINAPI frame_window(IOleInPlaceFrame *iface, HWND *out)
+{
+	const HRESULT status = control_window(from_frame(iface), out);
+	if (SUCCEEDED(status))
+		*out = GetAncestor(*out, GA_ROOT);
+	return status;
+}
+
+static HRESULT WINAPI frame_help(IOleInPlaceFrame *iface, BOOL enter)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI frame_border(IOleInPlaceFrame *iface, LPRECT border)
+{
+	return INPLACE_E_NOTOOLSPACE;
+}
+
+static HRESULT WINAPI frame_request_border(IOleInPlaceFrame *iface, LPCBORDERWIDTHS widths)
+{
+	return INPLACE_E_NOTOOLSPACE;
+}
+
+static HRESULT WINAPI frame_set_border(IOleInPlaceFrame *iface, LPCBORDERWIDTHS widths)
+{
+	return S_OK;
+}
+
+/* The host's frame knows the control, which asks the page. */
+static HRESULT WINAPI frame_active(IOleInPlaceFrame *iface, IOleInPlaceActiveObject *active, LPCOLESTR name)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI frame_insert_menus(IOleInPlaceFrame *iface, HMENU menu, LPOLEMENUGROUPWIDTHS widths)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI frame_menu(IOleInPlaceFrame *iface, HMENU menu, HOLEMENU handle, HWND window)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI frame_remove_menus(IOleInPlaceFrame *iface, HMENU menu)
+{
+	return E_NOTIMPL;
+}
