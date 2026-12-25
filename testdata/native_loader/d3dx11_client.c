@@ -277,3 +277,77 @@ static UINT dds10(UINT width, UINT height, UINT depth, UINT levels, UINT format,
 		file[148 + index] = (BYTE)(index * 37 + 11);
 	return 148 + bytes;
 }
+
+static void images(void)
+{
+	char name[64];
+	image("png alpha", png_alpha, sizeof png_alpha);
+	image("png plain", png_plain, sizeof png_plain);
+	image("png gray", png_gray, sizeof png_gray);
+	image("png deep", png_deep, sizeof png_deep);
+	image("png gray16", png_gray16, sizeof png_gray16);
+	image("png indexed", png_indexed, sizeof png_indexed);
+	image("bmp24", bmp24, sizeof bmp24);
+	image("bmp32", bmp32, sizeof bmp32);
+	image("bmp16", bmp16, sizeof bmp16);
+	image("bmp565", bmp565, sizeof bmp565);
+	image("bmp8", bmp8, sizeof bmp8);
+	image("bare bmp24", bmp24 + 14, sizeof bmp24 - 14);
+	image("gif", gif, sizeof gif);
+	image("tiff", tiff, sizeof tiff);
+	image("nothing", "nothing of an image is in here at all", 37);
+	image("short", png_alpha, 20);
+	image("P6", "P6 2 1 255\nabcdef", 17);
+	image("empty", png_alpha, 0);
+	image("null", NULL, 10);
+	static const struct { const char *name; UINT flags, fourcc, bits, red, green, blue, alpha, bytes; } old[] = {
+		{"A8R8G8B8", 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 4}, {"X8R8G8B8", 0x40, 0, 32, 0xff0000, 0xff00, 0xff, 0, 4},
+		{"A8B8G8R8", 0x41, 0, 32, 0xff, 0xff00, 0xff0000, 0xff000000, 4}, {"X8B8G8R8", 0x40, 0, 32, 0xff, 0xff00, 0xff0000, 0, 4},
+		{"R8G8B8", 0x40, 0, 24, 0xff0000, 0xff00, 0xff, 0, 3}, {"R5G6B5", 0x40, 0, 16, 0xf800, 0x7e0, 0x1f, 0, 2},
+		{"A1R5G5B5", 0x41, 0, 16, 0x7c00, 0x3e0, 0x1f, 0x8000, 2}, {"X1R5G5B5", 0x40, 0, 16, 0x7c00, 0x3e0, 0x1f, 0, 2},
+		{"A4R4G4B4", 0x41, 0, 16, 0xf00, 0xf0, 0xf, 0xf000, 2}, {"X4R4G4B4", 0x40, 0, 16, 0xf00, 0xf0, 0xf, 0, 2},
+		{"R3G3B2", 0x40, 0, 8, 0xe0, 0x1c, 3, 0, 1}, {"A8R3G3B2", 0x41, 0, 16, 0xe0, 0x1c, 3, 0xff00, 2},
+		{"A2B10G10R10", 0x41, 0, 32, 0x3ff, 0xffc00, 0x3ff00000, 0xc0000000, 4}, {"A2R10G10B10", 0x41, 0, 32, 0x3ff00000, 0xffc00, 0x3ff, 0xc0000000, 4},
+		{"G16R16", 0x40, 0, 32, 0xffff, 0xffff0000, 0, 0, 4}, {"A8", 2, 0, 8, 0, 0, 0, 0xff, 1}, {"L8", 0x20000, 0, 8, 0xff, 0, 0, 0, 1},
+		{"L16", 0x20000, 0, 16, 0xffff, 0, 0, 0, 2}, {"A8L8", 0x20001, 0, 16, 0xff, 0, 0, 0xff00, 2}, {"A4L4", 0x20001, 0, 8, 0xf, 0, 0, 0xf0, 1},
+		{"V8U8", 0x80000, 0, 16, 0xff, 0xff00, 0, 0, 2}, {"Q8W8V8U8", 0x80000, 0, 32, 0xff, 0xff00, 0xff0000, 0xff000000, 4},
+		{"V16U16", 0x80000, 0, 32, 0xffff, 0xffff0000, 0, 0, 4}, {"L6V5U5", 0x80000, 0, 16, 0x1f, 0x3e0, 0xfc00, 0, 2},
+		{"X8L8V8U8", 0x80000, 0, 32, 0xff, 0xff00, 0xff0000, 0, 4}, {"A2W10V10U10", 0x80000, 0, 32, 0x3ff, 0xffc00, 0x3ff00000, 0xc0000000, 4},
+		{"R16F", 4, 111, 0, 0, 0, 0, 0, 2}, {"G16R16F", 4, 112, 0, 0, 0, 0, 0, 4}, {"A16B16G16R16F", 4, 113, 0, 0, 0, 0, 0, 8},
+		{"R32F", 4, 114, 0, 0, 0, 0, 0, 4}, {"G32R32F", 4, 115, 0, 0, 0, 0, 0, 8}, {"A32B32G32R32F", 4, 116, 0, 0, 0, 0, 0, 16},
+		{"A16B16G16R16", 4, 36, 0, 0, 0, 0, 0, 8}, {"Q16W16V16U16", 4, 110, 0, 0, 0, 0, 0, 8}, {"UYVY", 4, 0x59565955, 0, 0, 0, 0, 0, 2},
+		{"YUY2", 4, 0x32595559, 0, 0, 0, 0, 0, 2}, {"RGBG", 4, 0x47424752, 0, 0, 0, 0, 0, 2}, {"GRGB", 4, 0x42475247, 0, 0, 0, 0, 0, 2}};
+	for (int index = 0; index < LENGTH(old); ++index) {
+		wsprintfA(name, "dds %s", old[index].name);
+		image(name, file, dds(4, 2, 0, 1, 0, old[index].flags, old[index].fourcc, old[index].bits, old[index].red, old[index].green, old[index].blue,
+			old[index].alpha, 8 * old[index].bytes));
+	}
+	image("dds P8", file, dds(4, 2, 0, 1, 0, 0x20, 0, 8, 0, 0, 0, 0, 1024 + 8));
+	static const DWORD blocks[] = {0x31545844, 0x32545844, 0x33545844, 0x34545844, 0x35545844, 0x31495441, 0x32495441, 0x55344342, 0x53344342, 0x55354342, 0x53354342};
+	for (int index = 0; index < LENGTH(blocks); ++index) {
+		wsprintfA(name, "dds block %x", blocks[index]);
+		image(name, file, dds(8, 4, 0, 1, 0, 4, blocks[index], 0, 0, 0, 0, 0, 32));
+	}
+	image("dds two levels", file, dds(4, 4, 0, 2, 0, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 80));
+	image("dds no levels", file, dds(4, 4, 0, 0, 0, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 64));
+	image("dds cut", file, dds(4, 4, 0, 1, 0, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 40));
+	image("dds cut level", file, dds(4, 4, 0, 3, 0, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 80));
+	image("dds cube", file, dds(2, 2, 0, 1, 0xfe00, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 96));
+	image("dds some faces", file, dds(2, 2, 0, 1, 0x600, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 96));
+	image("dds volume", file, dds(2, 2, 2, 2, 0x200000, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 36));
+	static const BYTE later[] = {2, 10, 11, 13, 16, 24, 25, 26, 28, 29, 30, 31, 34, 35, 41, 49, 50, 51, 54, 56, 61, 62, 65, 67, 68, 69, 71, 72, 74, 77, 80, 81, 83, 84,
+		85, 86, 87, 88, 91, 93, 95, 96, 98, 99};
+	for (int index = 0; index < LENGTH(later); ++index) {
+		wsprintfA(name, "dds10 %d", later[index]);
+		image(name, file, dds10(4, 4, 0, 1, later[index], 3, 0, 1, 256));
+	}
+	image("dds10 array", file, dds10(2, 2, 0, 2, 28, 3, 0, 3, 60));
+	image("dds10 cube", file, dds10(2, 2, 0, 1, 28, 3, 4, 1, 96));
+	image("dds10 cubes", file, dds10(2, 2, 0, 1, 28, 3, 4, 2, 192));
+	image("dds10 volume", file, dds10(2, 2, 2, 1, 28, 4, 0, 1, 32));
+	image("dds10 line", file, dds10(4, 1, 0, 1, 28, 2, 0, 1, 16));
+	image("dds10 unknown", file, dds10(4, 4, 0, 1, 0, 3, 0, 1, 64));
+	static const BYTE targa[18 + 8] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 32, 0x20, 1, 2, 3, 4, 5, 6, 7, 8};
+	image("targa", targa, sizeof targa);
+	image("radiance", "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\nabcdefgh", 53);
+}
