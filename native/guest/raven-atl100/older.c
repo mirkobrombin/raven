@@ -191,3 +191,75 @@ static HRESULT register_objects(atl_old_module *module, const CLSID *clsid, BOOL
 	}
 	return S_OK;
 }
+
+HRESULT WINAPI AtlModuleRegisterServer(atl_old_module *module, BOOL type_library, const CLSID *clsid)
+{
+	HRESULT status;
+	if (!module || !module->instance)
+		return E_INVALIDARG;
+	status = register_objects(module, clsid, TRUE);
+	return SUCCEEDED(status) && type_library ? AtlModuleRegisterTypeLib(module, NULL) : status;
+}
+
+HRESULT WINAPI AtlModuleUnregisterServerEx(atl_old_module *module, BOOL type_library, const CLSID *clsid)
+{
+	HRESULT status;
+	if (!module || !module->instance)
+		return E_INVALIDARG;
+	status = register_objects(module, clsid, FALSE);
+	return SUCCEEDED(status) && type_library ? AtlModuleUnRegisterTypeLib(module, NULL) : status;
+}
+
+HRESULT WINAPI AtlModuleUnregisterServer(atl_old_module *module, const CLSID *clsid)
+{
+	return AtlModuleUnregisterServerEx(module, FALSE, clsid);
+}
+
+HRESULT WINAPI AtlModuleUpdateRegistryFromResourceD(atl_old_module *module, const WCHAR *name, BOOL registering, const atl_replacement *map, atl_registrar *given)
+{
+	return module ? AtlUpdateRegistryFromResourceD(module->instance, name, registering, map, given) : E_INVALIDARG;
+}
+
+void WINAPI AtlModuleAddCreateWndData(atl_old_module *module, atl_create_data *data, void *object)
+{
+	data->object = object;
+	data->thread = GetCurrentThreadId();
+	EnterCriticalSection(&module->window_lock);
+	data->next = module->windows;
+	module->windows = data;
+	LeaveCriticalSection(&module->window_lock);
+}
+
+void *WINAPI AtlModuleExtractCreateWndData(atl_old_module *module)
+{
+	atl_create_data **link;
+	void *object = NULL;
+	EnterCriticalSection(&module->window_lock);
+	for (link = &module->windows; *link; link = &(*link)->next)
+		if ((*link)->thread == GetCurrentThreadId())
+		{
+			object = (*link)->object;
+			*link = (*link)->next;
+			break;
+		}
+	LeaveCriticalSection(&module->window_lock);
+	return object;
+}
+
+ATOM WINAPI AtlModuleRegisterWndClassInfoW(atl_old_module *module, atl_class_w *info, WNDPROC *over)
+{
+	ATOM atom;
+	EnterCriticalSection(&module->window_lock);
+	atom = atl_register_W(info, module->instance, over);
+	LeaveCriticalSection(&module->window_lock);
+	return atom;
+}
+
+ATOM WINAPI AtlModuleRegisterWndClassInfoA(atl_old_module *module, atl_class_a *info, WNDPROC *over)
+{
+	ATOM atom;
+	EnterCriticalSection(&module->window_lock);
+	atom = atl_register_A(info, module->instance, over);
+	LeaveCriticalSection(&module->window_lock);
+	return atom;
+}
