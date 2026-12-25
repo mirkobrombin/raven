@@ -174,3 +174,91 @@ static void take_from_list(sample *self)
 		*at = self->next;
 	self->next = NULL;
 }
+
+static void put_in_list(sample *self)
+{
+	sample **at = &self->channel->first;
+	while (*at)
+		at = &(*at)->next;
+	*at = self;
+	self->status = MS_S_PENDING;
+	self->filled = 0;
+	ResetEvent(self->done);
+	reference_sample(self);
+}
+
+void complete_sample(sample *self, HRESULT status)
+{
+	take_from_list(self);
+	self->status = status;
+	if (self->event)
+		SetEvent(self->event);
+	if (self->call)
+		QueueUserAPC(self->call, self->thread, self->context);
+	if (self->again && status == S_OK)
+		put_in_list(self);
+	else {
+		if (self->thread)
+			CloseHandle(self->thread);
+		self->thread = NULL;
+		SetEvent(self->done);
+	}
+	release_sample(self);
+}
+
+HRESULT update_sample(sample *self, DWORD flags, HANDLE event, PAPCFUNC call, DWORD_PTR context)
+{
+	channel *const owner = self->channel;
+	hub *const at = owner->hub;
+	HRESULT status = MS_S_PENDING;
+	if (event && call)
+		return E_INVALIDARG;
+	if (!at)
+		return MS_E_NOTRUNNING;
+	EnterCriticalSection(&at->waiting);
+	if (self->status == MS_S_PENDING)
+		status = MS_E_BUSY;
+	else if (at->filter.state != State_Running)
+		status = MS_E_NOTRUNNING;
+	else if (owner->ended || !owner->pin->peer)
+		status = MS_S_ENDOFSTREAM;
+	else {
+		self->event = event;
+		self->call = call;
+		self->context = context;
+		self->again = (flags & SSUPDATE_CONTINUOUS) != 0;
+		self->thread = NULL;
+		if (call)
+			DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self->thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+		put_in_list(self);
+		WakeAllConditionVariable(&at->changed);
+	}
+	LeaveCriticalSection(&at->waiting);
+	if (status != MS_S_PENDING || event || call || flags & (SSUPDATE_ASYNC | SSUPDATE_CONTINUOUS))
+		return status;
+	WaitForSingleObject(self->done, INFINITE);
+	return self->status;
+}
+
+HRESULT sample_status(sample *self, DWORD flags, DWORD timeout)
+{
+	hub *const at = self->channel->hub;
+	HRESULT status;
+	if (!at)
+		return self->status;
+	if (flags & COMPSTAT_WAIT) {
+		/* A sample that is filled again and again is only over once it is told so. */
+		EnterCriticalSection(&at->waiting);
+		self->again = FALSE;
+		LeaveCriticalSection(&at->waiting);
+		WaitForSingleObject(self->done, timeout);
+	}
+	EnterCriticalSection(&at->waiting);
+	if (self->status == MS_S_PENDING && flags & (COMPSTAT_NOUPDATEOK | COMPSTAT_ABORT)) {
+		self->again = FALSE;
+		complete_sample(self, flags & COMPSTAT_ABORT ? E_ABORT : MS_S_NOUPDATE);
+	}
+	status = self->status;
+	LeaveCriticalSection(&at->waiting);
+	return status;
+}
