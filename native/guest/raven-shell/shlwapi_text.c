@@ -279,3 +279,99 @@ static HRESULT size_text(ULONGLONG size, BOOL round, WCHAR *out, UINT room)
 	lstrcpyW(out, text);
 	return S_OK;
 }
+
+HRESULT WINAPI StrFormatByteSizeEx(ULONGLONG size, SFBS_FLAGS flags, PWSTR out, UINT room)
+{
+	if (!out || !room || (flags != SFBS_FLAGS_ROUND_TO_NEAREST_DISPLAYED_DIGIT && flags != SFBS_FLAGS_TRUNCATE_UNDISPLAYED_DECIMAL_DIGITS))
+		return E_INVALIDARG;
+	return size_text(size, flags == SFBS_FLAGS_ROUND_TO_NEAREST_DISPLAYED_DIGIT, out, room);
+}
+
+LPSTR WINAPI StrFormatByteSize64A(LONGLONG size, LPSTR out, UINT room)
+{
+	WCHAR text[32];
+	if (!out || !room)
+		return out;
+	if (size < 0)
+		wsprintfW(text, L"%d bytes", (int)size);
+	else
+		size_text(size, FALSE, text, ARRAYSIZE(text));
+	SHUnicodeToAnsi(text, out, room);
+	return out;
+}
+
+LPSTR WINAPI StrFormatByteSizeA(DWORD size, LPSTR out, UINT room) { return StrFormatByteSize64A(size, out, room); }
+
+/* Hours, minutes and seconds with as many digits as the caller wants; those past them are zeros. */
+int WINAPI StrFromTimeIntervalW(LPWSTR out, UINT room, DWORD milliseconds, int digits)
+{
+	const DWORD seconds = milliseconds / 1000 + (milliseconds % 1000 >= 500);
+	const struct { DWORD count; const WCHAR *unit; } parts[] = {{seconds / 3600, L" hr"}, {seconds / 60 % 60, L" min"}, {seconds % 60, L" sec"}};
+	WCHAR text[64] = L"";
+	for (int part = 0; part < 3 && (digits > 0 || !*text); ++part) {
+		WCHAR number[16];
+		if (!parts[part].count && part < 2)
+			continue;
+		const int length = wsprintfW(number, L"%u", parts[part].count);
+		for (int at = max(digits, 0); at < length; ++at)
+			number[at] = '0';
+		digits -= length;
+		lstrcatW(text, L" ");
+		lstrcatW(text, number);
+		lstrcatW(text, parts[part].unit);
+	}
+	if (!out || !room)
+		return lstrlenW(text);
+	lstrcpynW(out, text, room);
+	return lstrlenW(out);
+}
+
+int WINAPI StrFromTimeIntervalA(LPSTR out, UINT room, DWORD milliseconds, int digits)
+{
+	WCHAR text[64];
+	const int length = StrFromTimeIntervalW(text, ARRAYSIZE(text), milliseconds, digits);
+	return out && room ? SHUnicodeToAnsi(text, out, room) - 1 : length;
+}
+
+/* A time as the user's settings show it. */
+int WINAPI SHFormatDateTimeW(const FILETIME *time, DWORD *flags, LPWSTR out, UINT room)
+{
+	const DWORD wanted = flags ? *flags : FDTF_DEFAULT;
+	FILETIME local;
+	SYSTEMTIME fields;
+	int length = 0;
+	if (!time || !out || !room || !FileTimeToLocalFileTime(time, &local) || !FileTimeToSystemTime(&local, &fields))
+		return 0;
+	*out = 0;
+	if (wanted & (FDTF_SHORTDATE | FDTF_LONGDATE)) {
+		DWORD form = wanted & FDTF_LONGDATE ? DATE_LONGDATE : DATE_SHORTDATE;
+		if (wanted & FDTF_LTRDATE)
+			form |= DATE_LTRREADING;
+		if (wanted & FDTF_RTLDATE)
+			form |= DATE_RTLREADING;
+		length = GetDateFormatW(LOCALE_USER_DEFAULT, form, &fields, NULL, out, room);
+		if (length && wanted & (FDTF_SHORTTIME | FDTF_LONGTIME)) {
+			const WCHAR *const between = wanted & FDTF_LONGDATE ? L", " : L" ";
+			if (length + lstrlenW(between) < (int)room) {
+				lstrcpyW(out + length - 1, between);
+				length += lstrlenW(between);
+			}
+		}
+	}
+	if (wanted & (FDTF_SHORTTIME | FDTF_LONGTIME)) {
+		const int at = length ? length - 1 : 0;
+		const int more = GetTimeFormatW(LOCALE_USER_DEFAULT, wanted & FDTF_LONGTIME ? 0 : TIME_NOSECONDS, &fields, NULL, out + at, room - at);
+		length = more ? at + more : 0;
+	}
+	return length;
+}
+
+int WINAPI SHFormatDateTimeA(const FILETIME *time, DWORD *flags, LPSTR out, UINT room)
+{
+	WCHAR text[256];
+	if (!out || !room || !SHFormatDateTimeW(time, flags, text, ARRAYSIZE(text)))
+		return 0;
+	return SHUnicodeToAnsi(text, out, room);
+}
+
+/* ---- names the shell gives ---- */
