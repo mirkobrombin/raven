@@ -96,3 +96,18 @@ static void rest(void)
 	note(" users %d", SHTestTokenMembership(NULL, DOMAIN_ALIAS_RID_USERS));
 	note(" guests %d\n", SHTestTokenMembership(NULL, DOMAIN_ALIAS_RID_GUESTS));
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	mail();
+	lists();
+	rest();
+	CoUninitialize();
+	measured_end();
+	return 0;
+}
