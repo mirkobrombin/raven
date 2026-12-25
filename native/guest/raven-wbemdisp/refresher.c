@@ -96,3 +96,100 @@ static HRESULT WINAPI refresher_Item(refresher *self, LONG index, refreshed **ou
 }
 
 static HRESULT WINAPI refresher_get_Count(refresher *self, LONG *out) { return *out = self->count, S_OK; }
+
+/* Takes the object or list over. */
+static HRESULT keep(refresher *self, IDispatch *what, BOOL set, refreshed **out)
+{
+	refreshed **const grown = allocate((self->count + 1) * sizeof *grown);
+	refreshed *const made = grown ? thing_new(sizeof *made, refreshed_methods, &refreshed_kind) : NULL;
+	*out = made;
+	if (!made) {
+		release_memory(grown);
+		IDispatch_Release(what);
+		return E_OUTOFMEMORY;
+	}
+	CopyMemory(grown, self->items, self->count * sizeof *grown);
+	release_memory(self->items);
+	self->items = grown;
+	grown[self->count++] = made;
+	made->owner = self;
+	made->index = ++self->next;
+	made->set = set;
+	made->held = what;
+	thing_AddRef(made);
+	return S_OK;
+}
+
+static HRESULT WINAPI refresher_Add(refresher *self, IDispatch *from, BSTR path, LONG flags, IDispatch *values, refreshed **out)
+{
+	ISWbemServicesEx *of;
+	ISWbemObject *object;
+	HRESULT status;
+	*out = NULL;
+	if (!from || FAILED(IDispatch_QueryInterface(from, &IID_ISWbemServicesEx, (void **)&of)))
+		return tell(WBEM_E_INVALID_PARAMETER);
+	status = ISWbemServicesEx_Get(of, path, flags, values, &object);
+	ISWbemServicesEx_Release(of);
+	return SUCCEEDED(status) ? keep(self, (IDispatch *)object, FALSE, out) : status;
+}
+
+static HRESULT WINAPI refresher_AddEnum(refresher *self, IDispatch *from, BSTR name, LONG flags, IDispatch *values, refreshed **out)
+{
+	ISWbemServicesEx *of;
+	ISWbemObjectSet *set;
+	HRESULT status;
+	*out = NULL;
+	if (!from || FAILED(IDispatch_QueryInterface(from, &IID_ISWbemServicesEx, (void **)&of)))
+		return tell(WBEM_E_INVALID_PARAMETER);
+	status = ISWbemServicesEx_InstancesOf(of, name, 0, values, &set);
+	ISWbemServicesEx_Release(of);
+	return SUCCEEDED(status) ? keep(self, (IDispatch *)set, TRUE, out) : status;
+}
+
+static HRESULT WINAPI refresher_Remove(refresher *self, LONG index, LONG flags)
+{
+	const int at = place_of(self, index);
+	refreshed *gone;
+	if (at < 0)
+		return tell(WBEM_E_NOT_FOUND);
+	gone = self->items[at];
+	--self->count;
+	MoveMemory(self->items + at, self->items + at + 1, (self->count - at) * sizeof *self->items);
+	gone->owner = NULL;
+	thing_Release(gone);
+	return S_OK;
+}
+
+static HRESULT WINAPI refresher_Refresh(refresher *self, LONG flags)
+{
+	HRESULT status = S_OK;
+	int index;
+	for (index = 0; index < self->count; ++index) {
+		const HRESULT one = self->items[index]->set ? set_refresh(self->items[index]->held) : object_refresh(self->items[index]->held);
+		if (FAILED(one))
+			status = one;
+	}
+	return tell(status);
+}
+
+static HRESULT WINAPI refresher_get_AutoReconnect(refresher *self, VARIANT_BOOL *out) { return *out = self->reconnect ? VARIANT_TRUE : VARIANT_FALSE, S_OK; }
+static HRESULT WINAPI refresher_put_AutoReconnect(refresher *self, VARIANT_BOOL on) { return self->reconnect = on != VARIANT_FALSE, S_OK; }
+
+static HRESULT WINAPI refresher_DeleteAll(refresher *self)
+{
+	while (self->count)
+		refresher_Remove(self, self->items[self->count - 1]->index, 0);
+	return S_OK;
+}
+
+static const void *const refresher_methods[] = {BASE, refresher_get_NewEnum, refresher_Item, refresher_get_Count, refresher_Add, refresher_AddEnum, refresher_Remove,
+	refresher_Refresh, refresher_get_AutoReconnect, refresher_put_AutoReconnect, refresher_DeleteAll};
+static const member refresher_members[] = {{L"_NewEnum", 7, GET, "", 'u'}, {L"Item", 8, METHOD, "l", 'u'}, {L"Count", 9, GET, "", 'l', 0, 1},
+	{L"Add", 10, METHOD, "uslu", 'u', 2, 2}, {L"AddEnum", 11, METHOD, "uslu", 'u', 2, 3}, {L"Remove", 12, METHOD, "ll", 0, 1, 4}, {L"Refresh", 13, METHOD, "l", 0, 1, 5},
+	{L"AutoReconnect", 14, GET, "", 'b', 0, 6}, {L"AutoReconnect", 15, PUT, "b", 0, 0, 6}, {L"DeleteAll", 16, METHOD, "", 0, 0, 7}};
+
+static void refresher_end(thing *face)
+{
+	refresher_DeleteAll((refresher *)face);
+	release_memory(((refresher *)face)->items);
+}
