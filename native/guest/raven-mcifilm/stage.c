@@ -171,3 +171,101 @@ void film_halt(film *self, UINT how)
 	tell(self, how);
 	SetEvent(self->idle);
 }
+
+/* The time of a position; the end has no picture, the one before it stays. */
+static LONGLONG time_of(const film *self, DWORD position)
+{
+	if (self->picture && position && position == self->length)
+		--position;
+	/* A little into the frame, so that no rounding shows the one before. */
+	return position * self->frame + (position && self->picture ? self->frame / 8 : 0);
+}
+
+static void move_to(film *self, DWORD position, LONGLONG until)
+{
+	LONGLONG at = time_of(self, position);
+	IMediaSeeking_SetPositions(self->seeking, &at, AM_SEEKING_AbsolutePositioning, &until, AM_SEEKING_AbsolutePositioning);
+}
+
+void film_cue(film *self)
+{
+	OAFilterState state;
+	if (!self->media || self->mode == MCI_MODE_PLAY)
+		return;
+	if (!self->cued)
+		move_to(self, self->position, self->length * self->frame);
+	self->cued = TRUE;
+	IMediaControl_Pause(self->media);
+	IMediaControl_GetState(self->media, 2000, &state);
+}
+
+void film_seek(film *self, DWORD to)
+{
+	film_halt(self, MCI_NOTIFY_ABORTED);
+	self->position = to;
+	self->cued = FALSE;
+	/* Sound has nothing to show for it. */
+	if (self->picture)
+		film_cue(self);
+}
+
+static MCIERROR run(film *self, DWORD from)
+{
+	LONG_PTR first, second;
+	LONG event;
+	const LONGLONG end = self->until * self->frame;
+	IMediaControl_Pause(self->media);
+	move_to(self, from, end);
+	/* What an earlier run said is no news of this one. */
+	while (IMediaEventEx_GetEvent(self->events, &event, &first, &second, 0) == S_OK)
+		IMediaEventEx_FreeEventParams(self->events, event, first, second);
+	self->cued = TRUE;
+	return SUCCEEDED(IMediaControl_Run(self->media)) ? 0 : MCIERR_DRIVER_INTERNAL;
+}
+
+static void finish(film *self, UINT how)
+{
+	IMediaControl_Pause(self->media);
+	self->position = self->until;
+	self->mode = MCI_MODE_STOP;
+	self->reverse = FALSE;
+	film_fill_screen(self, FALSE);
+	tell(self, how);
+	SetEvent(self->idle);
+}
+
+MCIERROR film_start(film *self, DWORD from, DWORD to)
+{
+	self->from = from;
+	self->until = to;
+	self->position = from;
+	if (self->picture && !self->whole)
+		film_show(self);
+	if (self->reverse ? from <= to : from >= to) {
+		self->until = self->reverse ? to : from;
+		finish(self, MCI_NOTIFY_SUCCESSFUL);
+		return 0;
+	}
+	if (!self->reverse) {
+		const MCIERROR failed = run(self, from);
+		if (failed)
+			return failed;
+	}
+	ResetEvent(self->idle);
+	self->last_step = GetTickCount();
+	self->signal_seen = from;
+	self->mode = MCI_MODE_PLAY;
+	return 0;
+}
+
+void film_pause(film *self, BOOL paused)
+{
+	if (paused)
+		self->position = film_position(self);
+	if (paused)
+		IMediaControl_Pause(self->media);
+	else if (!self->reverse)
+		IMediaControl_Run(self->media);
+	self->last_step = GetTickCount();
+	self->mode = paused ? MCI_MODE_PAUSE : MCI_MODE_PLAY;
+}
