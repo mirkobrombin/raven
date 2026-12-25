@@ -446,3 +446,97 @@ static HRESULT WINAPI base_get_vector(ID3DXBaseEffect *iface, D3DXHANDLE handle,
 {
 	return get_vectors(iface, handle, out, 1, TRUE);
 }
+
+static HRESULT WINAPI base_set_vectors(ID3DXBaseEffect *iface, D3DXHANDLE handle, const D3DXVECTOR4 *values, UINT count)
+{
+	return set_vectors(iface, handle, values, count, FALSE);
+}
+
+static HRESULT WINAPI base_get_vectors(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXVECTOR4 *out, UINT count)
+{
+	return get_vectors(iface, handle, out, count, FALSE);
+}
+
+/* The rows of a matrix lie one after the other; a smaller one takes its part of the whole and leaves zeros outside it when read. */
+static HRESULT set_matrices(ID3DXBaseEffect *iface, D3DXHANDLE handle, const D3DXMATRIX *values, const D3DXMATRIX *const *pointers, UINT count,
+	BOOL transposed, BOOL single)
+{
+	effect *const self = SELF(iface);
+	parameter *const own = find_parameter(self, handle);
+	if (!own || (!values && !pointers) || !is_matrix(own) || (single ? own->elements : !own->elements || count > own->elements))
+		return D3DERR_INVALIDCALL;
+	scalar *to = writable(self, own);
+	if (!to)
+		return E_OUTOFMEMORY;
+	for (UINT index = 0; index < count; ++index) {
+		const D3DXMATRIX *const from = pointers ? pointers[index] : &values[index];
+		for (UINT row = 0; row < own->rows; ++row)
+			for (UINT column = 0; column < own->columns; ++column) {
+				scalar value;
+				value.number = transposed ? from->m[column][row] : from->m[row][column];
+				*to++ = convert_scalar(value, D3DXPT_FLOAT, own->type);
+			}
+	}
+	return D3D_OK;
+}
+
+static HRESULT get_matrices(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXMATRIX *out, D3DXMATRIX **pointers, UINT count, BOOL transposed, BOOL single)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own || (!out && !pointers) || !is_matrix(own) || (single ? own->elements : !own->elements || count > own->elements))
+		return D3DERR_INVALIDCALL;
+	const scalar *from = own->data;
+	for (UINT index = 0; index < count; ++index) {
+		D3DXMATRIX *const to = pointers ? pointers[index] : &out[index];
+		memset(to, 0, sizeof *to);
+		for (UINT row = 0; row < own->rows; ++row)
+			for (UINT column = 0; column < own->columns; ++column)
+				*(transposed ? &to->m[column][row] : &to->m[row][column]) = convert_scalar(*from++, own->type, D3DXPT_FLOAT).number;
+	}
+	return D3D_OK;
+}
+
+#define MATRICES(name, transposed) \
+	static HRESULT WINAPI base_set_##name(ID3DXBaseEffect *iface, D3DXHANDLE handle, const D3DXMATRIX *value) \
+	{ \
+		return set_matrices(iface, handle, value, NULL, 1, transposed, TRUE); \
+	} \
+	static HRESULT WINAPI base_get_##name(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXMATRIX *out) \
+	{ \
+		return get_matrices(iface, handle, out, NULL, 1, transposed, TRUE); \
+	} \
+	static HRESULT WINAPI base_set_##name##_array(ID3DXBaseEffect *iface, D3DXHANDLE handle, const D3DXMATRIX *values, UINT count) \
+	{ \
+		return set_matrices(iface, handle, values, NULL, count, transposed, FALSE); \
+	} \
+	static HRESULT WINAPI base_get_##name##_array(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXMATRIX *out, UINT count) \
+	{ \
+		return get_matrices(iface, handle, out, NULL, count, transposed, FALSE); \
+	} \
+	static HRESULT WINAPI base_set_##name##_pointers(ID3DXBaseEffect *iface, D3DXHANDLE handle, const D3DXMATRIX **values, UINT count) \
+	{ \
+		return set_matrices(iface, handle, NULL, values, count, transposed, FALSE); \
+	} \
+	static HRESULT WINAPI base_get_##name##_pointers(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXMATRIX **out, UINT count) \
+	{ \
+		return get_matrices(iface, handle, NULL, out, count, transposed, FALSE); \
+	}
+MATRICES(matrix, FALSE)
+MATRICES(transposed, TRUE)
+
+/* An object that is no array, of the kind asked for. */
+static HRESULT get_object(ID3DXBaseEffect *iface, D3DXHANDLE handle, BOOL (*fits)(D3DXPARAMETER_TYPE), IUnknown **out)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own || !out || own->elements || own->class != D3DXPC_OBJECT || !fits(own->type))
+		return D3DERR_INVALIDCALL;
+	*out = *(IUnknown *const *)own->data;
+	if (*out)
+		IUnknown_AddRef(*out);
+	return D3D_OK;
+}
+
+static BOOL is_vertex_shader(D3DXPARAMETER_TYPE type)
+{
+	return type == D3DXPT_VERTEXSHADER;
+}
