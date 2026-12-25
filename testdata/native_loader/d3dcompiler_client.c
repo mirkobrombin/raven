@@ -6,6 +6,10 @@
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
 
+/* The headers leave the assembler out, which the library has all the same. */
+HRESULT WINAPI D3DAssemble(const void *text, SIZE_T size, const char *name, const D3D_SHADER_MACRO *macros, ID3DInclude *include, UINT flags, ID3DBlob **shader,
+	ID3DBlob **errors);
+
 /* The MinGW reflection header declares the interfaces without their C call macros. */
 #define CALL(object, method, ...) ((object)->lpVtbl->method((object), ##__VA_ARGS__))
 #define ID3D11ShaderReflection_GetDesc(p, ...) CALL(p, GetDesc, __VA_ARGS__)
@@ -93,6 +97,8 @@ static const char effect[] =
 	"SetBlendState(opaque, float4(0, 0, 0, 0), 0xffffffff); } }\n";
 
 static const char legacy[] = "float4 tint; sampler2D image; float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2D(image, uv) * tint; }\n";
+static const char assembly[] = "vs_1_1\nadd oPos, r0, OWN ; not a program that works\n";
+static const D3D_SHADER_MACRO assembly_macros[] = {{"OWN", "c3"}, {NULL, NULL}};
 static const char effect9[] = "float4 tint; sampler2D image; float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2D(image, uv) * tint; }\n"
 	"technique T { pass P { AlphaBlendEnable = true; PixelShader = compile ps_2_0 main(); } }\n";
 
@@ -233,6 +239,16 @@ int raven_entry(void)
 		return 36;
 	ID3D10Blob_Release(part);
 	ID3D10Blob_Release(code);
+
+	/* Assembly text, and the line of what is wrong with it. */
+	if (D3DAssemble(assembly, sizeof(assembly) - 1, "own", assembly_macros, NULL, 0, &code, NULL) != S_OK || ID3D10Blob_GetBufferSize(code) != 24 ||
+		((const DWORD *)ID3D10Blob_GetBufferPointer(code))[0] != 0xfffe0101 || ((const DWORD *)ID3D10Blob_GetBufferPointer(code))[4] != 0xa0e40003)
+		return 39;
+	ID3D10Blob_Release(code);
+	if (D3DAssemble("vs_1_1\nfly r0\n", 14, "own", NULL, NULL, 0, &code, &part) != (HRESULT)0x88760b59 || code || !part ||
+		!contains(ID3D10Blob_GetBufferPointer(part), "own(2)"))
+		return 40;
+	ID3D10Blob_Release(part);
 
 	/* A Direct3D 9 effect comes out bare, starting with its version. */
 	if (D3DCompile(effect9, sizeof(effect9) - 1, NULL, NULL, NULL, NULL, "fx_2_0", 0, 0, &code, NULL) != S_OK)

@@ -9,7 +9,7 @@ typedef HRESULT (WINAPI *create_device)(IDXGIAdapter *, D3D10_DRIVER_TYPE, HMODU
 typedef HRESULT (WINAPI *create_block)(ID3D10Device *, D3D10_STATE_BLOCK_MASK *, ID3D10StateBlock **);
 
 /* Direct3D 10.1 loaded by name, as programs that delay-load it do: the library resolves, only hardware devices are offered, a hardware
- * device without a d3d10core.dll beside the runtime is unsupported rather than a fault, and state blocks are not implemented. */
+ * device without a d3d10core.dll beside the runtime is unsupported rather than a fault, and there is no state block of no device. */
 int raven_entry(void)
 {
 	ID3D10Device1 *device = (ID3D10Device1 *)(UINT_PTR)1;
@@ -29,7 +29,7 @@ int raven_entry(void)
 	if (D3D10CreateDevice1(NULL, D3D10_DRIVER_TYPE_HARDWARE, NULL, 0, D3D10_FEATURE_LEVEL_10_1, D3D10_1_SDK_VERSION, &device) !=
 		DXGI_ERROR_UNSUPPORTED || device)
 		return 3;
-	if (D3D10CreateStateBlock(NULL, &mask, &block) != E_NOTIMPL || block)
+	if (D3D10CreateStateBlock(NULL, &mask, &block) != E_INVALIDARG || block)
 		return 4;
 	return 0;
 }
