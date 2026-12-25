@@ -126,3 +126,77 @@ static float choose(const float pixels[16][3], const BYTE used[16], const float 
 	}
 	return whole;
 }
+
+/* The two ends of the line the colors lie along: through their mean, in the direction they differ most. */
+static void ends_of(const float pixels[16][3], const BYTE used[16], float ends[2][3])
+{
+	float mean[3] = {0}, spread[6] = {0}, axis[3] = {1, 1, 1};
+	int count = 0;
+	for (int pixel = 0; pixel < 16; ++pixel)
+		if (used[pixel]) {
+			for (int channel = 0; channel < 3; ++channel)
+				mean[channel] += pixels[pixel][channel];
+			++count;
+		}
+	for (int channel = 0; channel < 3; ++channel)
+		mean[channel] /= MAX(count, 1);
+	for (int pixel = 0; pixel < 16; ++pixel)
+		if (used[pixel]) {
+			const float r = pixels[pixel][0] - mean[0], g = pixels[pixel][1] - mean[1], b = pixels[pixel][2] - mean[2];
+			spread[0] += r * r;
+			spread[1] += r * g;
+			spread[2] += r * b;
+			spread[3] += g * g;
+			spread[4] += g * b;
+			spread[5] += b * b;
+		}
+	for (int round = 0; round < 8; ++round) {
+		const float next[3] = {spread[0] * axis[0] + spread[1] * axis[1] + spread[2] * axis[2],
+			spread[1] * axis[0] + spread[3] * axis[1] + spread[4] * axis[2], spread[2] * axis[0] + spread[4] * axis[1] + spread[5] * axis[2]};
+		const float length = root(next[0] * next[0] + next[1] * next[1] + next[2] * next[2]);
+		if (length < 1e-12f)
+			break;
+		for (int channel = 0; channel < 3; ++channel)
+			axis[channel] = next[channel] / length;
+	}
+	const float square = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+	float low = 0, high = 0;
+	for (int pixel = 0; pixel < 16; ++pixel)
+		if (used[pixel]) {
+			const float along = ((pixels[pixel][0] - mean[0]) * axis[0] + (pixels[pixel][1] - mean[1]) * axis[1] +
+				(pixels[pixel][2] - mean[2]) * axis[2]) / square;
+			low = MIN(low, along);
+			high = MAX(high, along);
+		}
+	for (int channel = 0; channel < 3; ++channel) {
+		ends[0][channel] = mean[channel] + high * axis[channel];
+		ends[1][channel] = mean[channel] + low * axis[channel];
+	}
+}
+
+/* The ends that fit the choices made best, by least squares; no answer when every pixel took the same one. */
+static BOOL better_ends(const float pixels[16][3], const BYTE used[16], const BYTE choices[16], BOOL three_only, float ends[2][3])
+{
+	static const float shares[2][4] = {{1, 0, 2.0f / 3, 1.0f / 3}, {1, 0, 0.5f, 0}};
+	float aa = 0, ab = 0, bb = 0, ax[3] = {0}, bx[3] = {0};
+	for (int pixel = 0; pixel < 16; ++pixel) {
+		if (!used[pixel])
+			continue;
+		const float a = shares[three_only][choices[pixel]], b = 1 - a;
+		aa += a * a;
+		ab += a * b;
+		bb += b * b;
+		for (int channel = 0; channel < 3; ++channel) {
+			ax[channel] += a * pixels[pixel][channel];
+			bx[channel] += b * pixels[pixel][channel];
+		}
+	}
+	const float whole = aa * bb - ab * ab;
+	if (whole < 1e-6f)
+		return FALSE;
+	for (int channel = 0; channel < 3; ++channel) {
+		ends[0][channel] = (ax[channel] * bb - bx[channel] * ab) / whole;
+		ends[1][channel] = (bx[channel] * aa - ax[channel] * ab) / whole;
+	}
+	return TRUE;
+}
