@@ -443,3 +443,101 @@ EXPORT BOOL WINAPI WTSWaitSystemEvent(HANDLE server, DWORD mask, DWORD *events)
 		;
 	return FALSE;
 }
+
+/* A window is told of locks and changes of session when there are any. */
+EXPORT BOOL WINAPI WTSRegisterSessionNotification(HWND window, DWORD flags)
+{
+	return IsWindow(window) ? flags <= NOTIFY_FOR_ALL_SESSIONS || fail(ERROR_INVALID_PARAMETER) : fail(ERROR_INVALID_WINDOW_HANDLE);
+}
+
+EXPORT BOOL WINAPI WTSUnRegisterSessionNotification(HWND window) { return IsWindow(window) || fail(ERROR_INVALID_WINDOW_HANDLE); }
+EXPORT BOOL WINAPI WTSRegisterSessionNotificationEx(HANDLE server, HWND window, DWORD flags) { return here(server) && WTSRegisterSessionNotification(window, flags); }
+EXPORT BOOL WINAPI WTSUnRegisterSessionNotificationEx(HANDLE server, HWND window) { return here(server) && WTSUnRegisterSessionNotification(window); }
+
+/* ---- processes ---- */
+
+static DWORD user_of(DWORD process, BYTE *sid, DWORD room)
+{
+	BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+	const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+	HANDLE token;
+	DWORD size = 0;
+	if (handle && OpenProcessToken(handle, TOKEN_QUERY, &token)) {
+		if (GetTokenInformation(token, TokenUser, user, sizeof user, &size) && CopySid(room, sid, ((TOKEN_USER *)user)->User.Sid))
+			size = GetLengthSid(sid);
+		else
+			size = 0;
+		CloseHandle(token);
+	}
+	if (handle)
+		CloseHandle(handle);
+	return size;
+}
+
+/* WTS_PROCESS_INFO_EXW, which the headers lack. */
+typedef struct {
+	DWORD SessionId, ProcessId;
+	WCHAR *pProcessName;
+	PSID pUserSid;
+	DWORD NumberOfThreads, HandleCount, PagefileUsage, PeakPagefileUsage, WorkingSetSize, PeakWorkingSetSize;
+	LARGE_INTEGER UserTime, KernelTime;
+} ProcessDetails;
+
+/* The records first and then the names and identifiers they point to. */
+static BOOL list_processes(HANDLE server, DWORD session, BOOL more, void **out, DWORD *count, BOOL wide)
+{
+	const DWORD record = more ? sizeof(ProcessDetails) : sizeof(WTS_PROCESS_INFOW), tail = MAX_PATH * sizeof(WCHAR) + SECURITY_MAX_SID_SIZE + 4;
+	PROCESSENTRY32W entry = {sizeof entry};
+	DWORD total = 0, room = 0;
+	BYTE *block = NULL;
+	*out = NULL;
+	*count = 0;
+	if (!here(server))
+		return FALSE;
+	const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snapshot == INVALID_HANDLE_VALUE)
+		return FALSE;
+	for (BOOL more_left = Process32FirstW(snapshot, &entry); more_left; more_left = Process32NextW(snapshot, &entry))
+		++room;
+	block = LocalAlloc(LMEM_ZEROINIT, (room + 1) * (record + tail));
+	entry.dwSize = sizeof entry;
+	for (BOOL left = block && Process32FirstW(snapshot, &entry); left && total < room; left = Process32NextW(snapshot, &entry)) {
+		/* The first members are the same in both records. */
+		WTS_PROCESS_INFOW *const info = (WTS_PROCESS_INFOW *)(block + total * record);
+		BYTE *const text = block + room * record + total * tail, *const sid = text + MAX_PATH * sizeof(WCHAR);
+		DWORD in = 0;
+		ProcessIdToSessionId(entry.th32ProcessID, &in);
+		if (session != WTS_ANY_SESSION && session != in)
+			continue;
+		info->SessionId = in;
+		info->ProcessId = entry.th32ProcessID;
+		info->pProcessName = (WCHAR *)text;
+		if (wide)
+			lstrcpynW((WCHAR *)text, entry.szExeFile, MAX_PATH);
+		else
+			narrow(entry.szExeFile, (char *)text, MAX_PATH * sizeof(WCHAR));
+		info->pUserSid = user_of(entry.th32ProcessID, sid, SECURITY_MAX_SID_SIZE) ? sid : NULL;
+		if (more) {
+			ProcessDetails *const full = (ProcessDetails *)info;
+			const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+			PROCESS_MEMORY_COUNTERS memory = {sizeof memory};
+			FILETIME made, ended, kernel, user;
+			full->NumberOfThreads = entry.cntThreads;
+			if (process) {
+				GetProcessHandleCount(process, &full->HandleCount);
+				if (K32GetProcessMemoryInfo(process, &memory, sizeof memory)) {
+					full->PagefileUsage = memory.PagefileUsage;
+					full->PeakPagefileUsage = memory.PeakPagefileUsage;
+					full->WorkingSetSize = memory.WorkingSetSize;
+					full->PeakWorkingSetSize = memory.PeakWorkingSetSize;
+				}
+				if (GetProcessTimes(process, &made, &ended, &kernel, &user)) {
+					full->UserTime.LowPart = user.dwLowDateTime;
+					full->UserTime.HighPart = user.dwHighDateTime;
+					full->KernelTime.LowPart = kernel.dwLowDateTime;
+					full->KernelTime.HighPart = kernel.dwHighDateTime;
+				}
+				CloseHandle(process);
+			}
+		}
+		++total;
