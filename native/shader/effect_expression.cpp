@@ -340,3 +340,86 @@ protected:
 			sum = compute(op_add, {sum, values[i]});
 		return sum;
 	}
+
+	virtual Value call(const Expr &expr)
+	{
+		std::vector<Value> values;
+		for (const auto &item : expr.operands)
+			values.push_back(generate(*item));
+		static const struct {
+			const char *name;
+			size_t inputs;
+			Operation operation;
+		} direct[] = {{"min", 2, op_min}, {"max", 2, op_max}, {"sin", 1, op_sin}, {"cos", 1, op_cos}, {"asin", 1, op_asin}, {"acos", 1, op_acos},
+			{"atan", 1, op_atan}, {"atan2", 2, op_atan2}, {"frac", 1, op_frc}, {"exp2", 1, op_exp}, {"log2", 1, op_log}, {"rsqrt", 1, op_rsq}};
+		for (const auto &item : direct)
+			if (expr.text == item.name && values.size() == item.inputs)
+				return each(values, expr.line, [&](const std::vector<Source> &in) { return compute(item.operation, in); });
+		const auto over = [&](size_t inputs, auto function) { return values.size() == inputs ? each(values, expr.line, function) : Value(); };
+		using In = const std::vector<Source> &;
+		Value result;
+		if (expr.text == "abs")
+			result = over(1, [&](In in) { return compute(op_max, {in[0], compute(op_neg, {in[0]})}); });
+		else if (expr.text == "sqrt")
+			result = over(1, [&](In in) { return compute(op_rcp, {compute(op_rsq, {in[0]})}); });
+		else if (expr.text == "pow")
+			result = over(2, [&](In in) { return compute(op_exp, {compute(op_mul, {in[1], compute(op_log, {in[0]})})}); });
+		else if (expr.text == "exp")
+			result = over(1, [&](In in) { return compute(op_exp, {compute(op_mul, {in[0], number(1.4426950408889634)})}); });
+		else if (expr.text == "log")
+			result = over(1, [&](In in) { return compute(op_mul, {compute(op_log, {in[0]}), number(0.6931471805599453)}); });
+		else if (expr.text == "floor")
+			result = over(1, [&](In in) { return compute(op_add, {in[0], compute(op_neg, {compute(op_frc, {in[0]})})}); });
+		else if (expr.text == "ceil")
+			result = over(1, [&](In in) { return compute(op_add, {in[0], compute(op_frc, {compute(op_neg, {in[0]})})}); });
+		else if (expr.text == "saturate")
+			result = over(1, [&](In in) { return compute(op_min, {compute(op_max, {in[0], number(0)}), number(1)}); });
+		else if (expr.text == "clamp")
+			result = over(3, [&](In in) { return compute(op_min, {compute(op_max, {in[0], in[1]}), in[2]}); });
+		else if (expr.text == "lerp")
+			result = over(3, [&](In in) {
+				return compute(op_add, {in[0], compute(op_mul, {in[2], compute(op_add, {in[1], compute(op_neg, {in[0]})})})});
+			});
+		else if (expr.text == "step")
+			result = over(2, [&](In in) { return compute(op_ge, {in[1], in[0]}); });
+		else if (expr.text == "radians" || expr.text == "degrees")
+			result = over(1, [&](In in) { return compute(op_mul, {in[0], number(expr.text == "radians" ? 0.017453292519943295 : 57.29577951308232)}); });
+		else if (expr.text == "dot" || expr.text == "length") {
+			if (expr.text == "length" && values.size() == 1)
+				values.push_back(values[0]);
+			result = over(2, [&](In in) { return compute(op_mul, in); });
+			if (!result.empty()) {
+				const Source sum = total(result);
+				result = {expr.text == "dot" ? sum : compute(op_rcp, {compute(op_rsq, {sum})})};
+			}
+		}
+		if (result.empty())
+			fail(expr.line, "'" + expr.text + "' has no place in an expression that the effect computes");
+		return result;
+	}
+
+	virtual Source made(const Source &part, Scalar kind)
+	{
+		return kind == Scalar::boolean ? truth(part) : kind == Scalar::integer || kind == Scalar::unsigned_integer ? whole(part) : part;
+	}
+
+	Value converted(Value value, const Type &type, uint32_t line)
+	{
+		const uint32_t width = type.components();
+		if (!type.numeric() || (value.size() != 1 && value.size() < width))
+			fail(line, "a value of this type is not computed by an effect");
+		value.resize(width, value[0]);
+		value.rows = type.rows;
+		for (auto &part : value)
+			part = made(part, type.scalar);
+		return value;
+	}
+
+	Value generate(const Expr &expr)
+	{
+		if (++depth > deepest)
+			fail(expr.line, "the expression is too deep");
+		Value value = one_kind(expr);
+		--depth;
+		return value;
+	}
