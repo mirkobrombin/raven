@@ -356,3 +356,83 @@ static void told(const char *what, LONG event, UINT flags, const void *first, co
 	}
 	note("  %d\n", seen - before);
 }
+
+static void changes(void)
+{
+	const WNDCLASSW class = {.lpfnWndProc = watcher, .lpszClassName = L"Watcher", .hInstance = GetModuleHandleW(NULL)};
+	WCHAR base[MAX_PATH], file[MAX_PATH], deep[MAX_PATH], other[MAX_PATH];
+	char narrow[MAX_PATH];
+	SHChangeNotifyEntry entries[2] = {{NULL, FALSE}, {NULL, TRUE}};
+	RegisterClassW(&class);
+	const HWND window = CreateWindowExW(0, L"Watcher", NULL, 0, 0, 0, 0, 0, NULL, NULL, class.hInstance, NULL);
+	lstrcpyW(base, folder);
+	lstrcatW(base, L"raven changes");
+	CreateDirectoryW(base, NULL);
+	wsprintfW(file, L"%s\\a.txt", base);
+	wsprintfW(other, L"%s\\b.txt", base);
+	wsprintfW(deep, L"%s\\in", base);
+	CreateDirectoryW(deep, NULL);
+	lstrcatW(deep, L"\\c.txt");
+	WideCharToMultiByte(CP_ACP, 0, file, -1, narrow, MAX_PATH, NULL, NULL);
+	entries[0].pidl = ILCreateFromPathW(base);
+	ULONG id = SHChangeNotifyRegister(window, SHCNRF_ShellLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS, CHANGED + 1, 1, entries);
+	note("registered %d\n", id != 0);
+	told("created", SHCNE_CREATE, SHCNF_PATHW, file, NULL);
+	told("created narrow", SHCNE_CREATE, SHCNF_PATHA, narrow, NULL);
+	told("renamed", SHCNE_RENAMEITEM, SHCNF_PATHW, file, other);
+	told("deep", SHCNE_CREATE, SHCNF_PATHW, deep, NULL);
+	told("itself", SHCNE_UPDATEDIR, SHCNF_PATHW, base, NULL);
+	told("elsewhere", SHCNE_CREATE, SHCNF_PATHW, L"C:\\Windows\\elsewhere.txt", NULL);
+	types_changed = FALSE;
+	told("programs", SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+	note("  types %d\n", types_changed);
+	told("list", SHCNE_ATTRIBUTES, SHCNF_IDLIST, entries[0].pidl, NULL);
+	told("flush", SHCNE_DELETE, SHCNF_PATHW | SHCNF_FLUSH, file, NULL);
+	note("left %d %d\n", SHChangeNotifyDeregister(id) != 0, SHChangeNotifyDeregister(id) != 0);
+	told("nobody", SHCNE_CREATE, SHCNF_PATHW, file, NULL);
+	entries[1].pidl = entries[0].pidl;
+	id = SHChangeNotifyRegister(window, SHCNRF_ShellLevel, SHCNE_CREATE | SHCNE_DELETE, CHANGED, 1, entries + 1);
+	note("registered %d\n", id != 0);
+	told("created", SHCNE_CREATE, SHCNF_PATHW, file, NULL);
+	told("deep", SHCNE_DELETE, SHCNF_PATHW, deep, NULL);
+	told("not asked", SHCNE_MKDIR, SHCNF_PATHW, file, NULL);
+	SHChangeNotifyDeregister(id);
+	id = SHChangeNotifyRegister(window, SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS, CHANGED + 1, 1, entries);
+	note("registered for the disk %d\n", id != 0);
+	told("shell level", SHCNE_CREATE, SHCNF_PATHW, file, NULL);
+	SHChangeNotifyDeregister(id);
+	note("nothing %d %d\n", SHChangeNotifyRegister(window, SHCNRF_ShellLevel, SHCNE_ALLEVENTS, CHANGED, 0, entries) != 0,
+		SHChangeNotifyRegister(NULL, SHCNRF_ShellLevel, SHCNE_ALLEVENTS, CHANGED, 1, entries) != 0);
+	DestroyWindow(window);
+	ILFree((PIDLIST_ABSOLUTE)entries[0].pidl);
+	wsprintfW(deep, L"%s\\in", base);
+	RemoveDirectoryW(deep);
+	RemoveDirectoryW(base);
+}
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	shell = LoadLibraryW(L"shell32.dll");
+	GetTempPathW(MAX_PATH, folder);
+	GetLongPathNameW(folder, folder, MAX_PATH);
+	quotes();
+	variables();
+	names();
+	disks();
+	lists();
+	boxes();
+	icons();
+	older_names();
+	changes();
+#ifndef SHOW_LINES
+	if (!gone_names())
+		note("the old names are not right\n");
+#endif
+	measured_end();
+	return measured_bad ? 1 : 0;
+}
