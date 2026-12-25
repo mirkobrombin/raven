@@ -188,3 +188,100 @@ static HRESULT WINAPI connection_Execute(_ADOConnection *face, BSTR text, VARIAN
 	connection_event(self, 5, count, status, NULL, made);
 	return status;
 }
+
+static ITransactionLocal *transaction_of(const connection *self)
+{
+	ITransactionLocal *out;
+	return self->session && SUCCEEDED(IUnknown_QueryInterface(self->session, &IID_ITransactionLocal, (void **)&out)) ? out : NULL;
+}
+
+static HRESULT begin(connection *self)
+{
+	ITransactionLocal *const with = transaction_of(self);
+	HRESULT status;
+	ULONG level = 0;
+	if (!with)
+		return fail(self->session ? adErrFeatureNotAvailable : adErrObjectClosed);
+	status = ITransactionLocal_StartTransaction(with, self->isolation == adXactUnspecified ? (ISOLEVEL)ISOLATIONLEVEL_READCOMMITTED : (ISOLEVEL)self->isolation, 0, NULL, &level);
+	ITransactionLocal_Release(with);
+	if (FAILED(status))
+		return provider_failed(self, status);
+	++self->level;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_BeginTrans(_ADOConnection *face, long *level)
+{
+	connection *const self = (connection *)face;
+	const HRESULT status = begin(self);
+	if (level)
+		*level = self->level;
+	if (self->session)
+		connection_event(self, 1, self->level, status, NULL, NULL);
+	return status;
+}
+
+static HRESULT finish(connection *self, BOOL commit)
+{
+	ITransactionLocal *const with = transaction_of(self);
+	HRESULT status;
+	if (!with)
+		return fail(self->session ? adErrFeatureNotAvailable : adErrObjectClosed);
+	if (!self->level) {
+		ITransactionLocal_Release(with);
+		return fail(adErrInvalidTransaction);
+	}
+	status = commit ? ITransactionLocal_Commit(with, FALSE, XACTTC_SYNC, 0) : ITransactionLocal_Abort(with, NULL, FALSE, FALSE);
+	ITransactionLocal_Release(with);
+	if (SUCCEEDED(status))
+		--self->level;
+	else
+		provider_failed(self, status);
+	connection_event(self, commit ? 3 : 2, 0, status, NULL, NULL);
+	/* The next transaction begins at once if the attributes say so. */
+	if (SUCCEEDED(status) && self->attributes & (commit ? adXactCommitRetaining : adXactAbortRetaining))
+		return begin(self);
+	return status;
+}
+
+static HRESULT WINAPI connection_CommitTrans(_ADOConnection *face) { return finish((connection *)face, TRUE); }
+
+static HRESULT WINAPI connection_RollbackTrans(_ADOConnection *face) { return finish((connection *)face, FALSE); }
+
+/* The string with what is said outside of it, which the string wins over: the provider, the user and what properties were set. */
+static WCHAR *whole_text(const connection *self, const WCHAR *text, const WCHAR *user, const WCHAR *password)
+{
+	const struct {
+		const WCHAR *name, *value;
+	} more[] = {{L"Provider=", self->provider}, {L"User ID=", user}, {L"Password=", password}};
+	size_t length = lstrlenW(text) + 1;
+	WCHAR *made, *at;
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(more); ++index)
+		length += more[index].value ? lstrlenW(more[index].name) + 2 * lstrlenW(more[index].value) + 4 : 0;
+	if (!(made = at = allocate(length * sizeof(WCHAR))))
+		return NULL;
+	for (index = 0; index < (int)ARRAYSIZE(more); ++index) {
+		const WCHAR *from = more[index].value;
+		BOOL named = FALSE;
+		/* A string that names its provider keeps it. */
+		if (!index && from) {
+			const WCHAR *each;
+			for (each = text; *each && !named; ++each)
+				named = CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, each, min(9, lstrlenW(each)), L"Provider=", 9) == CSTR_EQUAL;
+		}
+		if (!from || !*from || named)
+			continue;
+		at += lstrlenW(lstrcpyW(at, more[index].name));
+		*at++ = '"';
+		for (; *from; ++from) {
+			if (*from == '"')
+				*at++ = '"';
+			*at++ = *from;
+		}
+		*at++ = '"';
+		*at++ = ';';
+	}
+	lstrcpyW(at, text);
+	return made;
+}
