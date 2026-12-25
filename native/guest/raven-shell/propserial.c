@@ -345,3 +345,70 @@ static BOOL put_vector(Writer *writer, VARTYPE kind, const CAC *vector)
 	}
 	return done;
 }
+
+static BOOL put_value(Writer *writer, const PROPVARIANT *value)
+{
+	static const CLSID no_class;
+	const ULONG size = plain_size(value->vt);
+	put_number(writer, value->vt);
+	if (value->vt & VT_VECTOR)
+		return put_vector(writer, value->vt & VT_TYPEMASK, &value->cac);
+	if (size) {
+		put(writer, &value->lVal, size);
+		return TRUE;
+	}
+	switch (value->vt) {
+	case VT_EMPTY:
+	case VT_NULL:
+		return TRUE;
+	case VT_BSTR:
+		return put_string(writer, value->bstrVal);
+	case VT_LPSTR:
+		return put_narrow(writer, value->pszVal);
+	case VT_LPWSTR:
+		put_wide(writer, value->pwszVal);
+		return TRUE;
+	case VT_CLSID:
+		put(writer, value->puuid ? value->puuid : &no_class, sizeof(CLSID));
+		return TRUE;
+	case VT_BLOB:
+	case VT_BLOB_OBJECT:
+		put_number(writer, value->blob.cbSize);
+		put(writer, value->blob.pBlobData, value->blob.cbSize);
+		return TRUE;
+	case VT_CF:
+		put_clip(writer, value->pclipdata);
+		return TRUE;
+	case VT_DECIMAL: {
+		DECIMAL number;
+		memcpy(&number, value, sizeof number);
+		number.wReserved = 0;
+		put(writer, &number, sizeof number);
+		return TRUE;
+	}
+	default:
+		return FALSE;
+	}
+}
+
+/* Writes a value into the caller's memory, or only says how much it takes when there is none or too little. A stream or a storage of a
+ * set is written by its name, which is made of the identifier of the property. */
+SERIALIZEDPROPERTYVALUE *WINAPI StgConvertVariantToProperty(const PROPVARIANT *value, USHORT page, SERIALIZEDPROPERTYVALUE *property, ULONG *size, PROPID identifier, BOOLEAN reserved, ULONG *indirect)
+{
+	Writer writer = {(BYTE *)property, property ? *size : 0, 0, page};
+	WCHAR name[16];
+	BOOL done;
+	if (value->vt >= VT_STREAM && value->vt <= VT_STORED_OBJECT) {
+		wsprintfW(name, L"prop%lu", identifier);
+		put_number(&writer, value->vt);
+		done = put_text(&writer, name, lstrlenW(name), page);
+		if (indirect)
+			++*indirect;
+	} else {
+		done = put_value(&writer, value);
+	}
+	*size = done ? writer.used : 0;
+	if (!done)
+		SetLastError(ERROR_NOT_SUPPORTED);
+	return done && property && writer.used <= writer.room ? property : NULL;
+}
