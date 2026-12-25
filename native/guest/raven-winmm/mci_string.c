@@ -262,6 +262,95 @@ static const keyword film_keywords[] = {
 	ABLE(L"can play", MCI_GETDEVCAPS_CAN_PLAY),
 	ABLE(L"can eject", MCI_GETDEVCAPS_CAN_EJECT),
 	ABLE(L"can stretch", MCI_DGV_GETDEVCAPS_CAN_STRETCH),
+	ABLE(L"can freeze", MCI_DGV_GETDEVCAPS_CAN_FREEZE),
+	ABLE(L"can lock", MCI_DGV_GETDEVCAPS_CAN_LOCK),
+	ABLE(L"can reverse", MCI_DGV_GETDEVCAPS_CAN_REVERSE),
+	ABLE(L"can test", MCI_DGV_GETDEVCAPS_CAN_TEST),
+	ABLE(L"has audio", MCI_GETDEVCAPS_HAS_AUDIO),
+	ABLE(L"has video", MCI_GETDEVCAPS_HAS_VIDEO),
+	ABLE(L"has still", MCI_DGV_GETDEVCAPS_HAS_STILL),
+	ABLE(L"uses files", MCI_GETDEVCAPS_USES_FILES),
+	ABLE(L"compound device", MCI_GETDEVCAPS_COMPOUND_DEVICE),
+	ABLE(L"device type", MCI_GETDEVCAPS_DEVICE_TYPE),
+	ABLE(L"windows", MCI_DGV_GETDEVCAPS_MAX_WINDOWS),
+	ABLE(L"maximum play rate", MCI_DGV_GETDEVCAPS_MAXIMUM_RATE),
+	ABLE(L"minimum play rate", MCI_DGV_GETDEVCAPS_MINIMUM_RATE),
+	{MCI_SET, L"time format milliseconds", MCI_SET_TIME_FORMAT, KIND_FORMAT, MCI_FORMAT_MILLISECONDS},
+	{MCI_SET, L"time format ms", MCI_SET_TIME_FORMAT, KIND_FORMAT, MCI_FORMAT_MILLISECONDS},
+	{MCI_SET, L"time format frames", MCI_SET_TIME_FORMAT, KIND_FORMAT, MCI_FORMAT_FRAMES},
+	{MCI_SET, L"audio all", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_ALL},
+	{MCI_SET, L"audio left", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_LEFT},
+	{MCI_SET, L"audio right", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_RIGHT},
+	{MCI_SET, L"audio", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_ALL},
+	{MCI_SET, L"video", MCI_SET_VIDEO, KIND_FLAG},
+	{MCI_SET, L"seek exactly", MCI_DGV_SET_SEEK_EXACTLY, KIND_FLAG},
+	{MCI_SET, L"speed", MCI_DGV_SET_SPEED, KIND_VALUE, WORD_VALUE},
+	{MCI_SET, L"on", MCI_SET_ON, KIND_FLAG},
+	{MCI_SET, L"off", MCI_SET_OFF, KIND_FLAG},
+	{MCI_SET, L"door open", MCI_SET_DOOR_OPEN, KIND_FLAG},
+	{MCI_SET, L"door closed", MCI_SET_DOOR_CLOSED, KIND_FLAG},
+	{MCI_SET, L"file format", MCI_DGV_SET_FILEFORMAT, KIND_TEXT},
+	{MCI_SET, L"still", MCI_DGV_SET_STILL, KIND_FLAG},
+	{MCI_SETAUDIO, L"volume to", MCI_DGV_SETAUDIO_ITEM | MCI_DGV_SETAUDIO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETAUDIO, L"left", MCI_DGV_SETAUDIO_LEFT, KIND_FLAG},
+	{MCI_SETAUDIO, L"right", MCI_DGV_SETAUDIO_RIGHT, KIND_FLAG},
+	{MCI_SETAUDIO, L"on", MCI_SET_ON, KIND_FLAG},
+	{MCI_SETAUDIO, L"off", MCI_SET_OFF, KIND_FLAG},
+	{MCI_SETVIDEO, L"brightness to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"contrast to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"color to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"stream to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"on", MCI_SET_ON, KIND_FLAG},
+	{MCI_SETVIDEO, L"off", MCI_SET_OFF, KIND_FLAG},
+	{MCI_WHERE, L"source", MCI_DGV_WHERE_SOURCE, KIND_FLAG},
+	{MCI_WHERE, L"destination", MCI_DGV_WHERE_DESTINATION, KIND_FLAG},
+	{MCI_WHERE, L"window", MCI_DGV_WHERE_WINDOW, KIND_FLAG},
+	{MCI_WHERE, L"frame", MCI_DGV_WHERE_FRAME, KIND_FLAG},
+	{MCI_WHERE, L"video", MCI_DGV_WHERE_VIDEO, KIND_FLAG},
+	{MCI_WHERE, L"max", MCI_DGV_WHERE_MAX, KIND_FLAG},
+	{MCI_PUT, L"source", MCI_DGV_PUT_SOURCE, KIND_FLAG},
+	{MCI_PUT, L"destination", MCI_DGV_PUT_DESTINATION, KIND_FLAG},
+	{MCI_PUT, L"window client", MCI_DGV_PUT_CLIENT, KIND_FLAG},
+	{MCI_PUT, L"window", MCI_DGV_PUT_WINDOW, KIND_FLAG},
+	{MCI_PUT, L"frame", MCI_DGV_PUT_FRAME, KIND_FLAG},
+	{MCI_PUT, L"video", MCI_DGV_PUT_VIDEO, KIND_FLAG},
+	{MCI_PUT, L"at", MCI_DGV_RECT, KIND_RECT},
+	{MCI_WINDOW, L"handle", MCI_DGV_WINDOW_HWND, KIND_WINDOW},
+	{MCI_WINDOW, L"state hide", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_HIDE},
+	{MCI_WINDOW, L"state iconic", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMINIMIZED},
+	{MCI_WINDOW, L"state show maximized", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMAXIMIZED},
+	{MCI_WINDOW, L"state maximized", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMAXIMIZED},
+	{MCI_WINDOW, L"state minimize", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_MINIMIZE},
+	{MCI_WINDOW, L"state minimized", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMINIMIZED},
+	{MCI_WINDOW, L"state no action", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWNA},
+	{MCI_WINDOW, L"state no activate", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWNOACTIVATE},
+	{MCI_WINDOW, L"state normal", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_NORMAL},
+	{MCI_WINDOW, L"state restore", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_RESTORE},
+	{MCI_WINDOW, L"state show", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOW},
+	{MCI_WINDOW, L"text", MCI_DGV_WINDOW_TEXT, KIND_TEXT},
+};
+
+/* The words after which a constant comes: one that is not known is a wrong constant, not a wrong word. */
+static const struct { UINT message; const WCHAR *text; } constants[] = {{MCI_STATUS, L""}, {MCI_GETDEVCAPS, L""}, {MCI_SET, L"time format"}, {MCI_WINDOW, L"state"}};
+
+static const struct { const WCHAR *text; UINT message; } film_commands[] = {
+	{L"where", MCI_WHERE}, {L"put", MCI_PUT}, {L"window", MCI_WINDOW}, {L"update", MCI_UPDATE}, {L"realize", MCI_REALIZE}, {L"step", MCI_STEP},
+	{L"setaudio", MCI_SETAUDIO}, {L"setvideo", MCI_SETVIDEO}, {L"signal", MCI_SIGNAL}, {L"configure", MCI_CONFIGURE}, {L"freeze", MCI_FREEZE},
+	{L"unfreeze", MCI_UNFREEZE}, {L"copy", MCI_COPY}, {L"cut", MCI_CUT}, {L"paste", MCI_PASTE}, {L"delete", MCI_DELETE}, {L"undo", MCI_UNDO},
+	{L"list", MCI_LIST}, {L"monitor", MCI_MONITOR}, {L"capture", MCI_CAPTURE}, {L"quality", MCI_QUALITY}, {L"reserve", MCI_RESERVE}, {L"restore", MCI_RESTORE},
+};
+
+/* What no film can do has its words left unread. */
+static BOOL unread(UINT message)
+{
+	switch (message) {
+	case MCI_FREEZE: case MCI_UNFREEZE: case MCI_COPY: case MCI_CUT: case MCI_PASTE: case MCI_DELETE: case MCI_UNDO: case MCI_LIST: case MCI_MONITOR:
+	case MCI_CAPTURE: case MCI_QUALITY: case MCI_RESERVE: case MCI_RESTORE: case MCI_RECORD: case MCI_SAVE: case MCI_LOAD: case MCI_CONFIGURE:
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* A command string cut into words; a quoted one may hold blanks. */
 typedef struct words {
 	WCHAR *text;
