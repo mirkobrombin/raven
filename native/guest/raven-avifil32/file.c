@@ -264,3 +264,69 @@ static stream *stream_of_chunk(file *self, DWORD id)
 	const UINT number = digit(LOBYTE(id)) * 10 + digit(HIBYTE(LOWORD(id)));
 	return number < self->count ? self->streams[number] : NULL;
 }
+
+/* The chunks one after the other, for a file whose index is missing. Pictures as they are stand alone; the others may need those before. */
+static void scan(file *self, ULONGLONG at, ULONGLONG end)
+{
+	while (at + CHUNK <= end) {
+		DWORD head[2];
+		stream *to;
+		if (!read_at(self, at, head, sizeof head))
+			break;
+		if (head[0] == FOURCC_LIST) {
+			at += CHUNK + 4;
+			continue;
+		}
+		if ((to = stream_of_chunk(self, head[0])) && at + CHUNK + head[1] <= end)
+			add_entry(to, at + CHUNK, head[1], to->info.fccType == streamtypeVIDEO && to->count && HIWORD(head[0]) != MAKEWORD('d', 'b') ? 0 : AVIIF_KEYFRAME);
+		at += CHUNK + (ULONGLONG)head[1] + (head[1] & 1);
+	}
+}
+
+/* The offsets of the old index are from the list of chunks in most files, and from the start of the file in some. */
+static void read_index(file *self, const BYTE *bytes, DWORD size, ULONGLONG list)
+{
+	const struct _avioldindex_entry *const items = (const struct _avioldindex_entry *)bytes;
+	const DWORD count = size / sizeof *items;
+	ULONGLONG base = list;
+	DWORD id;
+	for (DWORD index = 0; index < count; ++index)
+		if (stream_of_chunk(self, items[index].dwChunkId)) {
+			if (!read_at(self, list + items[index].dwOffset, &id, sizeof id) || id != items[index].dwChunkId)
+				base = 0;
+			break;
+		}
+	for (DWORD index = 0; index < count; ++index) {
+		stream *const to = stream_of_chunk(self, items[index].dwChunkId);
+		if (to && !(items[index].dwFlags & AVIIF_LIST))
+			add_entry(to, base + items[index].dwOffset + CHUNK, items[index].dwSize, items[index].dwFlags & AVIIF_KEYFRAME);
+	}
+}
+
+static HRESULT read_headers(file *self, ULONGLONG at, ULONGLONG end, BYTE **super, DWORD *super_size)
+{
+	HRESULT status = AVIERR_OK;
+	while (at + CHUNK <= end && status == AVIERR_OK) {
+		DWORD head[3];
+		if (!read_at(self, at, head, sizeof head))
+			break;
+		if (head[0] == FOURCC_LIST && head[2] == listtypeSTREAMHEADER) {
+			if (self->count >= STREAMS)
+				return AVIERR_BADFORMAT;
+			status = read_stream(self, at + 12, at + CHUNK + head[1], &super[self->count], &super_size[self->count]);
+		} else if (head[0] == ckidAVIMAINHDR) {
+			DWORD header[14] = {0};
+			if (!read_at(self, at + CHUNK, header, at_most(head[1], sizeof header)))
+				return AVIERR_FILEREAD;
+			self->frame_time = header[0];
+			self->flags = header[3];
+		} else if (head[0] != FOURCC_LIST && head[0] != FCC('J', 'U', 'N', 'K')) {
+			BYTE *const bytes = load(self, at + CHUNK, head[1]);
+			if (bytes)
+				put_block(&self->extra, head[0], bytes, head[1]);
+			drop(bytes);
+		}
+		at += CHUNK + (ULONGLONG)head[1] + (head[1] & 1);
+	}
+	return status;
+}
