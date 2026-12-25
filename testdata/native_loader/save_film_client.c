@@ -382,3 +382,26 @@ static void files(void)
 	if (face)
 		IUnknown_Release(face);
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	AVIFileInit();
+	DeleteFileW(L"copy.avi");
+	DeleteFileW(L"written.bin");
+	note("film %d\n", make_film(L"film.avi", 64, 48, 10));
+	writer();
+	mixer();
+	copy_film();
+	several(&CLSID_InfTee, "tee");
+	several(&CLSID_SmartTee, "smart");
+	files();
+	AVIFileExit();
+	CoUninitialize();
+	measured_end();
+	return 0;
+}
