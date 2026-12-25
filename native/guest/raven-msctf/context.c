@@ -770,3 +770,94 @@ static HRESULT WINAPI context_backup(ITfContext *iface, TfEditCookie cookie, ITf
 }
 
 /* ---- text at the selection ---- */
+
+static HRESULT inserted(context *self, HRESULT result, DWORD flags, LONG from, LONG to, const TS_TEXTCHANGE *change, ITfRange **out)
+{
+	const BOOL query = (flags & TF_IAS_QUERYONLY) != 0;
+	range *made = NULL;
+	composition *around = NULL;
+	if (FAILED(result))
+		return result;
+	if (!query) {
+		context_moved(self, change);
+		self->selection_changed = TRUE;
+		from = change->acpStart;
+		to = change->acpNewEnd;
+	}
+	result = create_range(self, from, to, &made);
+	if (FAILED(result))
+		return result;
+	if (!query && !(flags & TF_IAS_NO_DEFAULT_COMPOSITION) && !composition_around(self, from, to) &&
+		SUCCEEDED(start_composition(self, made, NULL, &around)) && around) {
+		end_composition(around);
+		CALL(&around->ITfComposition_iface, Release);
+	}
+	if (out && !(flags & TF_IAS_NOQUERY))
+		*out = (ITfRange *)&made->ITfRangeACP_iface;
+	else
+		CALL(&made->ITfRangeACP_iface, Release);
+	return S_OK;
+}
+
+static HRESULT WINAPI insert_text(ITfInsertAtSelection *iface, TfEditCookie cookie, DWORD flags, const WCHAR *text, LONG length, ITfRange **out)
+{
+	context *const self = OWNER(context, ITfInsertAtSelection_iface, iface);
+	LONG from = 0, to = 0;
+	TS_TEXTCHANGE change = {0};
+	if (out)
+		*out = NULL;
+	if ((!out && !(flags & TF_IAS_NOQUERY)) || (!text && length && !(flags & TF_IAS_QUERYONLY)) ||
+		(flags & (TF_IAS_NOQUERY | TF_IAS_QUERYONLY)) == (TF_IAS_NOQUERY | TF_IAS_QUERYONLY))
+		return E_INVALIDARG;
+	if (!(flags & TF_IAS_QUERYONLY ? may_read(self, cookie) : may_write(self, cookie)))
+		return TF_E_NOLOCK;
+	if (length < 0)
+		length = text ? lstrlenW(text) : 0;
+	const HRESULT result = CALL(self->store, InsertTextAtSelection, flags & (TS_IAS_NOQUERY | TS_IAS_QUERYONLY), text ? text : L"", length, &from, &to, &change);
+	return inserted(self, result, flags, from, to, &change, out);
+}
+
+static HRESULT WINAPI insert_object(ITfInsertAtSelection *iface, TfEditCookie cookie, DWORD flags, IDataObject *object, ITfRange **out)
+{
+	context *const self = OWNER(context, ITfInsertAtSelection_iface, iface);
+	LONG from = 0, to = 0;
+	TS_TEXTCHANGE change = {0};
+	if (out)
+		*out = NULL;
+	if (!object || (!out && !(flags & TF_IAS_NOQUERY)))
+		return E_INVALIDARG;
+	if (!(flags & TF_IAS_QUERYONLY ? may_read(self, cookie) : may_write(self, cookie)))
+		return TF_E_NOLOCK;
+	const HRESULT result = CALL(self->store, InsertEmbeddedAtSelection, flags & (TS_IAS_NOQUERY | TS_IAS_QUERYONLY), object, &from, &to, &change);
+	return inserted(self, result, flags, from, to, &change, out);
+}
+
+static ITfInsertAtSelectionVtbl insert_methods = {context_ITfInsertAtSelection_iface_query, context_ITfInsertAtSelection_iface_add,
+	context_ITfInsertAtSelection_iface_release, insert_text, insert_object};
+
+/* ---- compositions ---- */
+
+static context *of_compositions(ITfContextOwnerCompositionServices *iface) { return OWNER(context, ITfContextOwnerCompositionServices_iface, iface); }
+
+static HRESULT WINAPI compositions_start(ITfContextOwnerCompositionServices *iface, TfEditCookie cookie, ITfRange *part, ITfCompositionSink *sink, ITfComposition **out)
+{
+	context *const self = of_compositions(iface);
+	range *const place = range_of(self, part);
+	composition *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!place)
+		return E_INVALIDARG;
+	if (!may_write(self, cookie))
+		return TF_E_NOLOCK;
+	const HRESULT result = start_composition(self, place, sink, &made);
+	if (SUCCEEDED(result) && made)
+		*out = &made->ITfComposition_iface;
+	return result;
+}
+
+static HRESULT WINAPI compositions_list(ITfContextOwnerCompositionServices *iface, IEnumITfCompositionView **out)
+{
+	return list_compositions(of_compositions(iface), NULL, out);
+}
