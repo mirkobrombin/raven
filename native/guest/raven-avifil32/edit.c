@@ -429,3 +429,84 @@ static HRESULT set_info(editable *self, const AVISTREAMINFOW *info, LONG size)
 
 static HRESULT WINAPI edit_set_info(IAVIEditStream *face, AVISTREAMINFOW *info, LONG size) { return set_info(FROM_EDIT(face), info, size); }
 static HRESULT WINAPI editable_set_info(IAVIStream *face, AVISTREAMINFOW *info, LONG size) { return set_info(EDITABLE_OF(face), info, size); }
+
+static IAVIStreamVtbl editable_table = {editable_query, editable_reference, editable_release, editable_create, editable_info, editable_find, editable_read_format,
+	editable_set_format, editable_read, editable_write, editable_delete, editable_read_data, editable_write_data, editable_set_info};
+static IAVIEditStreamVtbl edit_table = {edit_query, edit_reference, edit_release, edit_cut, edit_copy, edit_paste, edit_clone, edit_set_info};
+
+static HRESULT make_editable(const AVISTREAMINFOW *info, editable **out)
+{
+	editable *const self = *out = grab(sizeof *self);
+	if (!self)
+		return AVIERR_MEMORY;
+	self->face.lpVtbl = &editable_table;
+	self->edit.lpVtbl = &edit_table;
+	self->references = 1;
+	self->info = *info;
+	self->info.dwStart = self->info.dwLength = self->info.dwEditCount = 0;
+	return AVIERR_OK;
+}
+
+EXPORT HRESULT WINAPI CreateEditableStream(PAVISTREAM *out, PAVISTREAM source)
+{
+	AVISTREAMINFOW info;
+	LONG position = 0, length;
+	IAVIEditStream *edit;
+	editable *made;
+	HRESULT status;
+	if (!out)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (!source)
+		return AVIERR_BADPARAM;
+	if (SUCCEEDED(IAVIStream_QueryInterface(source, &IID_IAVIEditStream, (void **)&edit))) {
+		status = edit->lpVtbl->Clone(edit, out);
+		edit->lpVtbl->Release(edit);
+		return status;
+	}
+	if (FAILED(status = source->lpVtbl->Info(source, &info, sizeof info)) || FAILED(status = make_editable(&info, &made)))
+		return status;
+	if (FAILED(status = edit_paste(&made->edit, &position, &length, source, -1, -1))) {
+		editable_release(&made->face);
+		return status;
+	}
+	made->info.dwStart = info.dwStart;
+	made->info.dwEditCount = 0;
+	*out = &made->face;
+	return AVIERR_OK;
+}
+
+/* ---- A file of streams ---- */
+
+typedef struct {
+	IAVIFile face;
+	LONG references;
+	int count;
+	IAVIStream *streams[1];
+} bundle;
+
+#define BUNDLE_OF(face) ((bundle *)(face))
+
+static HRESULT WINAPI bundle_query(IAVIFile *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IAVIFile))
+		return E_NOINTERFACE;
+	IAVIFile_AddRef(face);
+	*out = face;
+	return S_OK;
+}
+static ULONG WINAPI bundle_reference(IAVIFile *face) { return InterlockedIncrement(&BUNDLE_OF(face)->references); }
+static ULONG WINAPI bundle_release(IAVIFile *face)
+{
+	bundle *const self = BUNDLE_OF(face);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		for (int index = 0; index < self->count; ++index)
+			AVIStreamRelease(self->streams[index]);
+		drop(self);
+	}
+	return left;
+}
