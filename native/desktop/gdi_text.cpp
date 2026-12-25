@@ -13,7 +13,6 @@
 #include <optional>
 #include <memory>
 #include <map>
-#include <mutex>
 #include <set>
 #include <span>
 #include <sys/mman.h>
@@ -84,8 +83,8 @@ std::vector<uint8_t> glyph_polygons(const TextRenderer::GlyphOutline &outline)
 	return bytes;
 }
 
-// The families GDI enumerates: the usual Windows faces the bundled fonts stand for, then every family installed in the prefix.
-std::vector<InstalledFamily> enumerable_families()
+// The usual Windows faces the bundled fonts stand for.
+std::vector<InstalledFamily> usual_families()
 {
 	static const char16_t *const usual[] = {u"Arial", u"Courier New", u"Times New Roman", u"MS Shell Dlg", u"MS Sans Serif", u"Tahoma",
 		u"Segoe UI", u"Verdana", u"Lucida Console", u"Consolas", u"Microsoft Sans Serif"};
@@ -98,11 +97,38 @@ std::vector<InstalledFamily> enumerable_families()
 		family.code_pages[0] = 1;
 		families.push_back(family);
 	}
+	return families;
+}
+
+// The family of a name, listed or not; nothing for one text falls back for.
+std::optional<InstalledFamily> family_named(std::u16string_view name)
+{
+	for (auto &family : usual_families())
+		if (equal_fold(family.name, name))
+			return std::move(family);
+	return find_font_family(name);
+}
+
+// The families GDI enumerates: the usual ones, then every family installed in the prefix. Those of one name are its faces, bold and
+// slanted ones too.
+std::vector<InstalledFamily> enumerable_families(std::u16string_view wanted)
+{
+	auto families = usual_families();
+	if (!wanted.empty()) {
+		std::erase_if(families, [&](const InstalledFamily &family) { return !equal_fold(family.name, wanted); });
+		return families.empty() ? installed_font_faces(wanted) : families;
+	}
 	for (auto &installed : installed_font_families())
 		if (std::none_of(families.begin(), families.end(), [&](const InstalledFamily &family) { return equal_fold(family.name, installed.name); }))
 			families.push_back(std::move(installed));
 	return families;
 }
+
+// In the order of the code page bits of a font signature; the last bit is the symbol set.
+constexpr struct CharacterSet { uint32_t charset, code_page; int bit; } character_sets[] = {
+	{0, 1252, 0}, {238, 1250, 1}, {204, 1251, 2}, {161, 1253, 3}, {162, 1254, 4}, {177, 1255, 5}, {178, 1256, 6}, {186, 1257, 7},
+	{163, 1258, 8}, {222, 874, 16}, {128, 932, 17}, {134, 936, 18}, {129, 949, 19}, {136, 950, 20}, {130, 1361, 21}, {2, 42, 31},
+};
 
 // The LOGFONT of an enumerated family and the NEWTEXTMETRICEX that follows the ENUMLOGFONTEX at metrics: the ANSI forms keep characters
 // in bytes, so their fields after tmLastChar sit four bytes earlier. Sizes are those of a 12-pixel em, and italic is 255, as on Windows.
@@ -616,20 +642,13 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			}
 			// The face actually used, as Windows names it: the dialog aliases become the fonts the substitution table gives them, a face
 			// the system enumerates keeps its own name, and any other comes out as the default face.
-			const auto lower = [](std::u16string text) {
-				for (auto &character : text)
-					if (character >= u'A' && character <= u'Z')
-						character = char16_t(character + 32);
-				return text;
-			};
-			if (lower(face) == u"ms shell dlg")
+			if (equal_fold(face, u"ms shell dlg"))
 				face = u"Microsoft Sans Serif";
-			else if (lower(face) == u"ms shell dlg 2")
+			else if (equal_fold(face, u"ms shell dlg 2"))
 				face = u"Tahoma";
 			else {
-				const auto families = enumerable_families();
-				const auto found = std::find_if(families.begin(), families.end(), [&](const InstalledFamily &family) { return lower(family.name) == lower(face); });
-				face = found == families.end() ? u"Arial" : found->name;
+				const auto family = family_named(face);
+				face = family ? family->name : u"Arial";
 			}
 			if (!call[2]) {
 				call.ret(face.size() + 1);
@@ -647,39 +666,19 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	});
 	// GetTextCharsetInfo(dc, FONTSIGNATURE, flags): the character set of the selected font, and the scripts and code pages its OS/2 table
 	// claims; a face the system does not enumerate stands in for the default face, which covers Latin.
-	// What a font covers is known by the blocks its OS/2 table claims, the first of which are listed here.
+	// GetFontUnicodeRanges(dc, GLYPHSET): the runs of characters the font has glyphs for.
 	registry.add("GetFontUnicodeRanges", 2, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
-			static constexpr struct { int bit; uint16_t first, last; } blocks[] = {
-				{0, 0x20, 0x7e}, {1, 0xa0, 0xff}, {2, 0x100, 0x17f}, {3, 0x180, 0x24f}, {7, 0x370, 0x3ff}, {9, 0x400, 0x4ff}, {11, 0x590, 0x5ff}, {13, 0x600, 0x6ff},
-				{24, 0xe00, 0xe7f}, {31, 0x2000, 0x206f}, {33, 0x20a0, 0x20cf}, {49, 0x3040, 0x309f}, {50, 0x30a0, 0x30ff}, {56, 0xac00, 0xd7a3}, {59, 0x4e00, 0x9fff},
-			};
-			auto &dc = require_dc(call, 0);
-			const auto &font = selected_font(dc);
-			std::u16string face;
-			for (size_t at = 28; at + 1 < font.definition.size() && at < 28 + 64; at += 2) {
-				const char16_t character = char16_t(font.definition[at] | font.definition[at + 1] << 8);
-				if (!character)
-					break;
-				face.push_back(character);
-			}
-			InstalledFamily family{face};
-			family.unicode_ranges[0] = 3;
-			const auto families = enumerable_families();
-			if (const auto found = std::find_if(families.begin(), families.end(), [&](const InstalledFamily &item) { return equal_fold(item.name, face); });
-				found != families.end())
-				family = *found;
 			std::vector<uint8_t> set(16, 0);
-			uint32_t ranges = 0, glyphs = 0;
-			for (const auto &block : blocks) {
-				if (!(family.unicode_ranges[block.bit / 32] >> (block.bit % 32) & 1))
-					continue;
-				const uint16_t count = uint16_t(block.last - block.first + 1);
-				set.push_back(uint8_t(block.first));
-				set.push_back(uint8_t(block.first >> 8));
-				set.push_back(uint8_t(count));
-				set.push_back(uint8_t(count >> 8));
-				glyphs += count;
+			uint32_t ranges = 0;
+			const auto characters = objects.text().logical_characters(selected_font(require_dc(call, 0)).definition);
+			const uint32_t glyphs = uint32_t(characters.size());
+			for (size_t first = 0, next; first < characters.size(); first = next) {
+				for (next = first + 1; next < characters.size() && characters[next].first == characters[next - 1].first + 1; ++next) {}
+				for (const uint16_t value : {characters[first].first, uint16_t(next - first)}) {
+					set.push_back(uint8_t(value));
+					set.push_back(uint8_t(value >> 8));
+				}
 				++ranges;
 			}
 			const uint32_t size = uint32_t(set.size());
