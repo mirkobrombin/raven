@@ -1269,3 +1269,86 @@ static node *table_of(node *one)
 		one = one->parent;
 	return one;
 }
+
+/* The rows of a table or of one of its sections: the head's first and the foot's last, without those of tables in its cells. */
+static int gather_rows(node *top, node **into)
+{
+	static const WCHAR *const order[] = {L"thead", NULL, L"tfoot"};
+	node *part, *one;
+	int count = 0, pass;
+	if (!is_tag(top, L"table")) {
+		for (one = top->first; one; one = one->next)
+			if (is_tag(one, L"tr")) {
+				if (into)
+					into[count] = one;
+				++count;
+			}
+		return count;
+	}
+	for (pass = 0; pass < 3; ++pass)
+		for (part = top->first; part; part = part->next) {
+			if (pass == 1 && is_tag(part, L"tr")) {
+				if (into)
+					into[count] = part;
+				++count;
+			} else if (order[pass] ? is_tag(part, order[pass]) : is_tag(part, L"tbody")) {
+				count += gather_rows(part, into ? into + count : NULL);
+			}
+		}
+	return count;
+}
+
+static HRESULT table_rows(object *self, VARIANT *out)
+{
+	const int count = gather_rows(of(self), NULL);
+	node **const rows = allocate((count + 1) * sizeof *rows);
+	HRESULT status;
+	if (!rows)
+		return E_OUTOFMEMORY;
+	gather_rows(of(self), rows);
+	status = give_nodes(out, rows, count);
+	release_memory(rows);
+	return status;
+}
+
+static HRESULT table_cells(object *self, VARIANT *out) { return give_matches(out, of(self), is_cell, NULL, TRUE); }
+static HRESULT row_cells(object *self, VARIANT *out) { return give_matches(out, of(self), is_cell, NULL, FALSE); }
+static HRESULT table_bodies(object *self, VARIANT *out) { return give_matches(out, of(self), match_tag, L"tbody", FALSE); }
+
+static node *child_tag(const node *one, const WCHAR *name)
+{
+	node *child = one->first;
+	while (child && !is_tag(child, name))
+		child = child->next;
+	return child;
+}
+
+static HRESULT table_head(object *self, VARIANT *out) { return give_node(out, child_tag(of(self), L"thead")); }
+static HRESULT table_foot(object *self, VARIANT *out) { return give_node(out, child_tag(of(self), L"tfoot")); }
+static HRESULT table_caption(object *self, VARIANT *out) { return give_node(out, child_tag(of(self), L"caption")); }
+
+static HRESULT make_section(node *table, const WCHAR *name, VARIANT *out)
+{
+	node *made = child_tag(table, name);
+	if (made)
+		return give_node(out, made);
+	if (!(made = node_create(table->page, NODE_ELEMENT, name)))
+		return E_OUTOFMEMORY;
+	node_insert(table, made, lstrcmpW(name, L"tfoot") ? table->first : NULL);
+	return give_object(out, &made->base);
+}
+
+static HRESULT drop_section(node *table, const WCHAR *name)
+{
+	node *const old = child_tag(table, name);
+	if (old)
+		node_remove(old);
+	return S_OK;
+}
+
+static HRESULT make_head(object *self, VARIANT *args, int count, VARIANT *out) { return make_section(of(self), L"thead", out); }
+static HRESULT make_foot(object *self, VARIANT *args, int count, VARIANT *out) { return make_section(of(self), L"tfoot", out); }
+static HRESULT make_caption(object *self, VARIANT *args, int count, VARIANT *out) { return make_section(of(self), L"caption", out); }
+static HRESULT drop_head(object *self, VARIANT *args, int count, VARIANT *out) { return drop_section(of(self), L"thead"); }
+static HRESULT drop_foot(object *self, VARIANT *args, int count, VARIANT *out) { return drop_section(of(self), L"tfoot"); }
+static HRESULT drop_caption(object *self, VARIANT *args, int count, VARIANT *out) { return drop_section(of(self), L"caption"); }
