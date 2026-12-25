@@ -189,7 +189,7 @@ static constexpr std::string_view comctl32_exports[]{
 	"TaskDialog","TaskDialogIndirect","UninitializeFlatSB","_TrackMouseEvent",
 };
 static constexpr std::string_view comdlg32_exports[]{
-	"ChooseColorA","ChooseColorW","ChooseFontA","ChooseFontW","CommDlgExtendedError","FindTextA",
+	"ChooseColorA","ChooseColorW","ChooseFontA","ChooseFontW","CommDlgExtendedError","DllGetClassObject","FindTextA",
 	"FindTextW","GetFileTitleA","GetFileTitleW","GetOpenFileNameA","GetOpenFileNameW","GetSaveFileNameA",
 	"GetSaveFileNameW","LoadAlterBitmap","PageSetupDlgA","PageSetupDlgW","PrintDlgA","PrintDlgExA",
 	"PrintDlgExW","PrintDlgW","ReplaceTextA","ReplaceTextW","Ssync_ANSI_UNICODE_Struct_For_WOW","WantArrows",
@@ -797,7 +797,7 @@ static constexpr std::string_view ole32_exports[]{
 	"ComPs_NdrDllUnregisterProxy","CreateAntiMoniker","CreateBindCtx","CreateClassMoniker","CreateDataAdviseHolder","CreateDataCache",
 	"CreateErrorInfo","CreateFileMoniker","CreateGenericComposite","CreateILockBytesOnHGlobal","CreateItemMoniker","CreateObjrefMoniker",
 	"CreateOleAdviseHolder","CreatePointerMoniker","CreateStdProgressIndicator","CreateStreamOnHGlobal","DcomChannelSetHResult","DdeBindToObject",
-	"DeletePatternAndExtensionTables","DestroyRunningObjectTable","DllDebugObjectRPCHook","DllGetClassObjectWOW","DoDragDrop","DragDropSetFDT",
+	"DeletePatternAndExtensionTables","DestroyRunningObjectTable","DllDebugObjectRPCHook","DllGetClassObject","DllGetClassObjectWOW","DoDragDrop","DragDropSetFDT",
 	"EnableHookObject","FindExt","FmtIdToPropStgName","FreePropVariantArray","GetActiveObjectExt","GetClassFile",
 	"GetConvertStg","GetDocumentBitStg","GetErrorInfo","GetHGlobalFromILockBytes","GetHGlobalFromStream","GetHookInterface",
 	"GetObjectFromRotByPath","GetRunningObjectTable","HACCEL_UserFree","HACCEL_UserFree64","HACCEL_UserMarshal","HACCEL_UserMarshal64",
@@ -1075,7 +1075,7 @@ static constexpr std::string_view shell32_exports[]{
 	"CIDLData_CreateFromIDArray","CallCPLEntry16","CheckEscapesA","CheckEscapesW","CommandLineToArgvW","Control_FillCache_RunDLL",
 	"Control_FillCache_RunDLLA","Control_FillCache_RunDLLW","Control_RunDLL","Control_RunDLLA","Control_RunDLLAsUserW","Control_RunDLLW",
 	"CreateStorageItemFromShellItem_FullTrustCaller","CreateStorageItemFromShellItem_FullTrustCaller_ForPackage","CreateStorageItemFromShellItem_FullTrustCaller_ForPackage_WithProcessHandle","CreateStorageItemFromShellItem_FullTrustCaller_UseImplicitFlagsAndPackage","DAD_AutoScroll","DAD_DragEnterEx",
-	"DAD_DragEnterEx2","DAD_DragLeave","DAD_DragMove","DAD_SetDragImage","DAD_ShowDragImage","DoEnvironmentSubstA",
+	"DAD_DragEnterEx2","DAD_DragLeave","DAD_DragMove","DAD_SetDragImage","DAD_ShowDragImage","DllGetClassObject","DoEnvironmentSubstA",
 	"DoEnvironmentSubstW","DragAcceptFiles","DragFinish","DragQueryFile","DragQueryFileA","DragQueryFileAorW",
 	"DragQueryFileW","DragQueryPoint","DriveType","DuplicateIcon","ExtractAssociatedIconA","ExtractAssociatedIconExA",
 	"ExtractAssociatedIconExW","ExtractAssociatedIconW","ExtractIconA","ExtractIconEx","ExtractIconExA","ExtractIconExW",

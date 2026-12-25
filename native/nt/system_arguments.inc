@@ -187,7 +187,7 @@ static constexpr std::pair<std::string_view, uint8_t> comctl32_words[]{
 	{"TaskDialogIndirect",4},{"UninitializeFlatSB",1},{"_TrackMouseEvent",1},
 };
 static constexpr std::pair<std::string_view, uint8_t> comdlg32_words[]{
-	{"ChooseColorA",1},{"ChooseColorW",1},{"ChooseFontA",1},{"ChooseFontW",1},{"CommDlgExtendedError",0},{"FindTextA",1},
+	{"ChooseColorA",1},{"ChooseColorW",1},{"ChooseFontA",1},{"ChooseFontW",1},{"CommDlgExtendedError",0},{"DllGetClassObject",3},{"FindTextA",1},
 	{"FindTextW",1},{"GetFileTitleA",3},{"GetFileTitleW",3},{"GetOpenFileNameA",1},{"GetOpenFileNameW",1},{"GetSaveFileNameA",1},
 	{"GetSaveFileNameW",1},{"LoadAlterBitmap",3},{"PageSetupDlgA",1},{"PageSetupDlgW",1},{"PrintDlgA",1},{"PrintDlgExA",1},
 	{"PrintDlgExW",1},{"PrintDlgW",1},{"ReplaceTextA",1},{"ReplaceTextW",1},{"WantArrows",4},{"dwLBSubclass",4},

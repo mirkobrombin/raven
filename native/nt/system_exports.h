@@ -44,9 +44,32 @@ inline constexpr std::string_view runtime_components[]{"msi.dll", "cabinet.dll",
 	"libjpeg.dll", "libtiff.dll", "propsys.dll", "mlang.dll", "windowscodecs.dll", "gdiplus.dll", "urlmon.dll", "riched20.dll", "msftedit.dll", "msvfw32.dll", "advpack.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "jscript.dll",
 	"mscoree.dll", "taskschd.dll", "webservices.dll", "hlink.dll", "oleacc.dll", "hid.dll", "ncrypt.dll", "wininet.dll", "icu.dll", "icuuc.dll", "icuin.dll", "raven-accprop.dll", "raven-deployment.dll", "raven-netlist.dll", "raven-bits.dll", "raven-uisettings.dll", "bcp47langs.dll", "bcp47mrm.dll", "ninput.dll", "dcomp.dll", "dcompi.dll", "raven-twinapi.dll", "coremessaging.dll", "coremessagingxp.dll", "microsoft.internal.frameworkudk.dll",
 	"microsoft.ui.windowing.core.dll", "xmllite.dll", "d3dcompiler_47.dll", "windows.ui.xaml.dll",
-	"winsqlite3.dll", "avrt.dll", "mfplat.dll", "raven-msacm32.dll", "mmdevapi.dll", "resampledmo.dll", "winscard.dll", "winusb.dll", "tbs.dll", "authz.dll", "credui.dll", "cryptui.dll", "dxva2.dll", "mf.dll", "evr.dll", "mfreadwrite.dll", "quartz.dll", "devenum.dll", "qedit.dll", "dmime.dll", "dmusic.dll", "dmloader.dll", "dmband.dll", "dmstyle.dll", "dmcompos.dll", "dswave.dll", "dplayx.dll", "dplay.dll", "dpnet.dll", "dpnaddr.dll", "dpnlobby.dll", "msxml6.dll", "msxml4.dll", "wldap32.dll", "odbc32.dll", "odbccp32.dll", "oledb32.dll", "itss.dll", "hnetcfg.dll", "hhctrl.ocx", "raven-html.dll", "mshtml.dll", "msdasql.dll", "msado15.dll", "mapi32.dll", "tapi32.dll", "bluetoothapis.dll", "bthprops.cpl", "fontsub.dll", "dhcpcsvc6.dll", "msdmo.dll", "rtutils.dll", "snmpapi.dll", "wlanapi.dll", "qwave.dll", "virtdisk.dll", "newdev.dll", "fltlib.dll", "clusapi.dll", "wimgapi.dll", "mprapi.dll", "davclnt.dll", "fwpuclnt.dll", "rasdlg.dll", "amsi.dll", "wldp.dll", "wofutil.dll", "winbrand.dll", "magnification.dll", "cryptnet.dll", "wtsapi32.dll", "powrprof.dll", "cryptsp.dll", "sechost.dll", "netutils.dll", "srvcli.dll", "wkscli.dll", "samcli.dll", "logoncli.dll", "dsrole.dll", "browcli.dll", "schedcli.dll", "mssip32.dll", "softpub.dll", "olepro32.dll", "schannel.dll", "avifil32.dll", "mfplay.dll", "lz32.dll", "dhcpcsvc.dll", "avicap32.dll", "ndfapi.dll", "tdh.dll", "cryptbase.dll", "raven-web.dll", "raven-appx.dll", "raven-wmi.dll", "raven-ieframe.dll", "raven-webengine.dll", "xaudio2_9.dll"};
-// The runtime's components that stand in for a library only when the program does not ship its own: the common controls, DirectSound
-// and DirectInput.
-inline constexpr std::string_view fallback_components[]{"comctl32.dll", "dsound.dll", "dinput8.dll"};
+	"wing32.dll", "url.dll", "winnls32.dll", "dciman32.dll", "vdmdbg.dll", "nddeapi.dll", "sfc_os.dll", "riched32.dll", "wmi.dll", "icmp.dll",
+	"coml2.dll", "srclient.dll", "mapistub.dll", "ieframe.dll", "shdocvw.dll", "esent.dll", "samlib.dll", "regapi.dll", "utildll.dll", "resutils.dll", "feclient.dll", "sas.dll",
+	"scarddlg.dll", "svrapi.dll", "query.dll", "traffic.dll",
+	"faultrep.dll", "xolehlp.dll", "initpki.dll", "cryptdll.dll", "mscat32.dll", "mssign32.dll", "acledit.dll", "objsel.dll", "aclui.dll", "compstui.dll",
+	"serialui.dll", "msident.dll", "cryptdlg.dll", "ntprint.dll", "adsldp.dll", "sti.dll",
+	"dxdiagn.dll", "wbemdisp.dll", "d3dxof.dll", "d3d10.dll", "msctf.dll",
+	"winsqlite3.dll", "winhttpcom.dll", "raven-shelldisp.dll", "avrt.dll", "mfplat.dll", "raven-msacm32.dll", "mmdevapi.dll", "resampledmo.dll", "winscard.dll", "winusb.dll", "tbs.dll", "authz.dll", "credui.dll", "cryptui.dll", "dxva2.dll", "mf.dll", "evr.dll", "mfreadwrite.dll", "quartz.dll", "devenum.dll", "qedit.dll", "dmime.dll", "dmusic.dll", "dmloader.dll", "dmband.dll", "dmstyle.dll", "dmcompos.dll", "dswave.dll", "dplayx.dll", "dplay.dll", "dpnet.dll", "dpnaddr.dll", "dpnlobby.dll", "msxml6.dll", "msxml4.dll", "wldap32.dll", "odbc32.dll", "odbccp32.dll", "oledb32.dll", "itss.dll", "hnetcfg.dll", "hhctrl.ocx", "raven-html.dll", "mshtml.dll", "msdasql.dll", "msado15.dll", "mapi32.dll", "tapi32.dll", "bluetoothapis.dll", "bthprops.cpl", "fontsub.dll", "dhcpcsvc6.dll", "msdmo.dll", "rtutils.dll", "snmpapi.dll", "wlanapi.dll", "qwave.dll", "virtdisk.dll", "newdev.dll", "fltlib.dll", "clusapi.dll", "wimgapi.dll", "mprapi.dll", "davclnt.dll", "fwpuclnt.dll", "rasdlg.dll", "amsi.dll", "wldp.dll", "wofutil.dll", "winbrand.dll", "magnification.dll", "cryptnet.dll", "wtsapi32.dll", "powrprof.dll", "cryptsp.dll", "sechost.dll", "netutils.dll", "srvcli.dll", "wkscli.dll", "samcli.dll", "logoncli.dll", "dsrole.dll", "browcli.dll", "schedcli.dll", "mssip32.dll", "softpub.dll", "olepro32.dll", "schannel.dll", "avifil32.dll", "mfplay.dll", "lz32.dll", "dhcpcsvc.dll", "avicap32.dll", "ndfapi.dll", "tdh.dll", "cryptbase.dll", "raven-web.dll", "raven-appx.dll", "raven-wmi.dll", "raven-ieframe.dll", "raven-webengine.dll", "xaudio2_9.dll"};
+// The runtime's components that stand in for a library only when the program does not ship its own: the common controls, DirectSound,
+// DirectInput, the playing cards, and the manager of scanners.
+inline constexpr std::string_view fallback_components[]{"comctl32.dll", "dsound.dll", "dinput8.dll", "ctl3d32.dll", "cards.dll", "twain_32.dll", "twaindsm.dll"};
+// The DirectX libraries and C runtimes of one version, which programs ship or have the redistributable install: the runtime's answer when nobody did.
+inline constexpr std::string_view versioned_components[]{
+	"xaudio2_0.dll", "xaudio2_1.dll", "xaudio2_2.dll", "xaudio2_3.dll", "xaudio2_4.dll", "xaudio2_5.dll", "xaudio2_6.dll", "xaudio2_7.dll",
+	"xaudio2_8.dll", "x3daudio1_0.dll", "x3daudio1_1.dll", "x3daudio1_2.dll", "x3daudio1_3.dll", "x3daudio1_4.dll", "x3daudio1_5.dll",
+	"x3daudio1_6.dll", "x3daudio1_7.dll", "xapofx1_1.dll", "xapofx1_2.dll", "xapofx1_3.dll", "xapofx1_4.dll", "xapofx1_5.dll", "d3dcompiler_33.dll",
+	"d3dcompiler_34.dll", "d3dcompiler_35.dll", "d3dcompiler_36.dll", "d3dcompiler_37.dll", "d3dcompiler_38.dll", "d3dcompiler_39.dll",
+	"d3dcompiler_40.dll", "d3dcompiler_41.dll", "d3dcompiler_42.dll", "d3dcompiler_43.dll", "d3dcompiler_46.dll",
+	"d3dx9_24.dll", "d3dx9_25.dll", "d3dx9_26.dll", "d3dx9_27.dll", "d3dx9_28.dll", "d3dx9_29.dll", "d3dx9_30.dll", "d3dx9_31.dll", "d3dx9_32.dll",
+	"d3dx9_33.dll", "d3dx9_34.dll", "d3dx9_35.dll", "d3dx9_36.dll", "d3dx9_37.dll", "d3dx9_38.dll", "d3dx9_39.dll", "d3dx9_40.dll", "d3dx9_41.dll",
+	"d3dx9_42.dll", "d3dx9_43.dll",
+	"d3dx10_33.dll", "d3dx10_34.dll", "d3dx10_35.dll", "d3dx10_36.dll", "d3dx10_37.dll", "d3dx10_38.dll", "d3dx10_39.dll", "d3dx10_40.dll",
+	"d3dx10_41.dll", "d3dx10_42.dll", "d3dx10_43.dll", "d3dx11_42.dll", "d3dx11_43.dll",
+	// The runtime and C++ libraries of Visual C++.
+	"msvcr70.dll", "msvcr71.dll", "msvcr80.dll", "msvcr90.dll", "msvcr100.dll", "msvcr110.dll", "msvcr120.dll", "msvcr120_app.dll", "msvcrtd.dll",
+	"vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+	"msvcp140_codecvt_ids.dll",
+	"vcomp.dll", "vcomp90.dll", "vcomp100.dll", "vcomp110.dll", "vcomp120.dll", "vcomp140.dll"};
 
 }
