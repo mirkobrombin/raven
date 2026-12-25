@@ -1203,6 +1203,7 @@
         "native/guest/raven-html/paint.h",
         "native/guest/raven-html/raven-html.def",
         "native/guest/raven-html/walk.c",
+        "native/guest/raven-mshtml/dom.c",
         "native/guest/raven-mshtml/guids.c",
         "native/guest/raven-mshtml/make_faces.py",
         "native/guest/raven-mshtml/mshtml.def",
