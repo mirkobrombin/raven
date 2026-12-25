@@ -531,3 +531,90 @@ void answer(Server &server, ApiCall &call, bool with_head)
 	}
 	done(context, call, *queue, overlapped, counted, {error, error ? 0 : size});
 }
+
+void wait_disconnect(Server &server, ApiCall &call, bool extended)
+{
+	ArgumentCursor given(call);
+	const auto queue = queue_of(server.context, given.word());
+	const auto connection = server.connection(given.wide());
+	if (extended)
+		given.word();
+	const auto overlapped = given.word();
+	if (!queue || !connection)
+		return call.ret(queue ? error_connection_invalid : error_invalid_handle);
+	if (overlapped) {
+		Waiting waiting;
+		waiting.queue = queue;
+		waiting.overlapped = overlapped;
+		waiting.width = given.width;
+		connection->leaving.push_back(waiting);
+		return pend(server.context, call, overlapped);
+	}
+	HostWait waiting;
+	server.context.threads.block([&] { return connection->broken; }, std::nullopt);
+	call.ret(0);
+}
+
+// ---- the settings of the service ----
+
+constexpr std::u16string_view settings_path = u"SYSTEM\\CurrentControlSet\\Services\\HTTP\\Parameters\\";
+
+struct Setting {
+	std::u16string key, name;
+	std::vector<uint8_t> value;
+};
+
+// A setting a program gives: the rights to an address with their text, or an address of the computer to listen at. Certificates are kept as
+// the program gives them, by the port they are for.
+std::optional<Setting> setting_of(ApiCall &call, uint32_t kind, uint64_t from)
+{
+	const size_t width = call.pointer_width();
+	const auto bytes_of = [](std::u16string_view text) {
+		const auto *const start = reinterpret_cast<const uint8_t *>(text.data());
+		return std::vector<uint8_t>(start, start + text.size() * 2);
+	};
+	const auto address_text = [&](uint64_t address) {
+		static constexpr char digits[] = "0123456789ABCDEF";
+		std::u16string text;
+		if (address)
+			for (const auto byte : call.read(address, call.load<uint16_t>(address) == 23 ? 28 : 16)) {
+				text += char16_t(digits[byte >> 4]);
+				text += char16_t(digits[byte & 15]);
+			}
+		return text;
+	};
+	if (kind == 0)
+		return Setting{u"ListenOnlyList", address_text(call.load_pointer(from + width)), {}};
+	if (kind == 1) {
+		const auto size = call.load<uint32_t>(from + width);
+		const auto hash = call.load_pointer(from + 2 * width);
+		return Setting{u"SslBindingInfo", address_text(call.load_pointer(from)), size && size <= 64 && hash ? call.read(hash, size) : std::vector<uint8_t>()};
+	}
+	if (kind != 2)
+		return std::nullopt;
+	const auto url = call.load_pointer(from), rights = call.load_pointer(from + width);
+	const auto text = rights ? call.wide(rights) : std::u16string();
+	return Setting{u"UrlAclInfo", url ? call.wide(url) : std::u16string(), bytes_of(text + u'\0')};
+}
+
+void change_setting(NativeRegistry &registry, ApiCall &call, bool remove)
+{
+	constexpr uint32_t text_type = 1, binary_type = 3;
+	const auto kind = call.u32(1);
+	const auto setting = call[2] ? setting_of(call, kind, call[2]) : std::nullopt;
+	if (!setting || setting->name.empty() || (kind == 2 && !Prefix::parse(setting->name)))
+		return call.ret(error_invalid_parameter);
+	uint64_t key = 0;
+	uint32_t disposition = 0, type = 0;
+	std::vector<uint8_t> data;
+	if (const auto error = registry.create(machine_root, std::u16string(settings_path) + setting->key, key, disposition))
+		return call.ret(error);
+	const bool there = !registry.query(key, setting->name, type, data);
+	uint32_t error = there ? error_already_exists : 0;
+	if (remove)
+		error = there ? registry.remove_value(key, setting->name) : error_file_not_found;
+	else if (!there)
+		error = registry.set(key, setting->name, kind == 2 ? text_type : binary_type, setting->value);
+	registry.close(key);
+	call.ret(error);
+}
