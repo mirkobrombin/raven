@@ -279,3 +279,100 @@ static void WINAPI older_debug(void *iface, const XAUDIO2_DEBUG_CONFIGURATION *c
 static const void *const older_methods[] = {older_query, older_add, older_release, older_device_count, older_device_details,
 	older_initialize, older_register, older_unregister, older_source, older_submix, older_mastering, older_start, older_stop, older_commit,
 	older_performance, older_debug};
+
+/* ---- classes ---- */
+
+enum made { AN_ENGINE, A_REVERB, A_METER };
+
+typedef struct older_class {
+	const IClassFactoryVtbl *lpVtbl;
+	GUID clsid;
+	enum made makes;
+	UINT32 version;
+} older_class;
+
+static HRESULT make_engine(UINT32 version, IUnknown **out)
+{
+	IXAudio2 *made;
+	engine *self;
+	const HRESULT result = XAudio2CreateWithVersionInfo(&made, 0, XAUDIO2_DEFAULT_PROCESSOR, 0);
+	if (FAILED(result))
+		return result;
+	make_voice_tables();
+	self = engine_from(made);
+	self->older = older_methods;
+	self->version = version;
+	*out = (IUnknown *)&self->older;
+	return S_OK;
+}
+
+static HRESULT WINAPI class_query(IClassFactory *iface, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IClassFactory) ? iface : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI class_add(IClassFactory *iface) { return 2; }
+static ULONG WINAPI class_release(IClassFactory *iface) { return 1; }
+
+static HRESULT WINAPI class_create(IClassFactory *iface, IUnknown *outer, REFIID iid, void **out)
+{
+	const older_class *const self = (const older_class *)iface;
+	IUnknown *made;
+	HRESULT result;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	result = self->makes == AN_ENGINE ? make_engine(self->version, &made) : self->makes == A_REVERB ? CreateAudioReverb(&made) : CreateAudioVolumeMeter(&made);
+	if (FAILED(result))
+		return result;
+	result = IUnknown_QueryInterface(made, iid, out);
+	IUnknown_Release(made);
+	return result;
+}
+
+static HRESULT WINAPI class_lock(IClassFactory *iface, BOOL lock) { return S_OK; }
+
+static const IClassFactoryVtbl class_vtbl = {class_query, class_add, class_release, class_create, class_lock};
+
+/* Each version has classes of its own: the engine, the engine that checks its caller, the volume meter and the reverb. */
+static const older_class classes[] = {
+#define VERSION(number, plain, checking, meter, reverb) {&class_vtbl, plain, AN_ENGINE, number}, {&class_vtbl, checking, AN_ENGINE, number}, \
+	{&class_vtbl, meter, A_METER, number}, {&class_vtbl, reverb, A_REVERB, number}
+#define G(a, b, c, d, e, f, g, h, i, j, k) {0x##a, 0x##b, 0x##c, {0x##d, 0x##e, 0x##f, 0x##g, 0x##h, 0x##i, 0x##j, 0x##k}}
+	VERSION(0, G(fac23f48, 31f5, 45a8, b4, 9b, 52, 25, d6, 14, 01, aa), G(fac23f48, 31f5, 45a8, b4, 9b, 52, 25, d6, 14, 01, db),
+		G(c0c56f46, 29b1, 44e9, 99, 39, a3, 2c, e8, 68, 67, e2), G(6f6ea3a9, 2cf5, 41cf, 91, c1, 21, 70, b1, 54, 00, 63)),
+	VERSION(1, G(e21a7345, eb21, 468e, be, 50, 80, 4d, b9, 7c, f7, 08), G(f7a76c21, 53d4, 46bb, ac, 53, 8b, 45, 9c, ae, 46, bd),
+		G(c1e3f122, a2ea, 442c, 85, 4f, 20, d9, 8f, 83, 57, a1), G(f4769300, b949, 4df9, b3, 33, 00, d3, 39, 32, e9, a6)),
+	VERSION(2, G(b802058a, 464a, 42db, bc, 10, b6, 50, d6, f2, 58, 6a), G(97dfb7e7, 5161, 4015, 87, a9, c7, 9e, 6a, 19, 52, cc),
+		G(f5ca7b34, 8055, 42c0, b8, 36, 21, 61, 29, eb, 7e, 30), G(629cf0de, 3ecc, 41e7, 99, 26, f7, e4, 3e, eb, ec, 51)),
+	VERSION(3, G(4c5e637a, 16c7, 4de3, 9c, 46, 5e, d2, 21, 81, 96, 2d), G(ef0aa05d, 8075, 4e5d, be, ad, 45, be, 0c, 3c, cb, b3),
+		G(e180344b, ac83, 4483, 95, 9e, 18, a5, c5, 6a, 5e, 19), G(9cab402c, 1d37, 44b4, 88, 6d, fa, 4f, 36, 17, 0a, 4c)),
+	VERSION(4, G(03219e78, 5bc3, 44d1, b9, 2e, f6, 3d, 89, cc, 65, 26), G(4256535c, 1ea4, 4d4b, 8a, d5, f9, db, 76, 2e, ca, 9e),
+		G(c7338b95, 52b8, 4542, aa, 79, 42, eb, 01, 6c, 8c, 1c), G(8bb7778b, 645b, 4475, 9a, 73, 1d, e3, 17, 0b, d3, af)),
+	VERSION(5, G(4c9b6dde, 6809, 46e6, a2, 78, 9b, 6a, 97, 58, 86, 70), G(715bdd1a, aa82, 436b, b0, fa, 6a, ce, a3, 9b, d0, a1),
+		G(2139e6da, c341, 4774, 9a, c3, b4, e0, 26, 34, 7f, 64), G(d06df0d0, 8518, 441e, 82, 2f, 54, 51, d5, c5, 95, b8)),
+	VERSION(6, G(3eda9b49, 2085, 498b, 9b, b2, 39, a6, 77, 84, 93, de), G(47199894, 7cc2, 444d, 98, 73, ce, d2, 56, 2c, c6, 0e),
+		G(e48c5a3f, 93ef, 43bb, a0, 92, 2c, 7c, eb, 94, 6f, 27), G(cecec95a, d894, 491a, be, e3, 5e, 10, 6f, b5, 9f, 2d)),
+	VERSION(7, G(5a508685, a254, 4fba, 9b, 82, 9a, 24, b0, 03, 06, af), G(db05ea35, 0329, 4d4b, a5, 3a, 6d, ea, d0, 3d, 38, 52),
+		G(cac1105f, 619b, 4d04, 83, 1a, 44, e1, cb, f1, 2d, 57), G(6a93130e, 1d53, 41d1, a9, cf, e7, 58, 80, 0b, b1, 79)),
+};
+
+HRESULT WINAPI raven_older_class_object(REFCLSID clsid, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	for (UINT32 index = 0; index < ARRAYSIZE(classes); ++index)
+		if (IsEqualGUID(clsid, &classes[index].clsid))
+			return class_query((IClassFactory *)&classes[index], iid, out);
+	return CLASS_E_CLASSNOTAVAILABLE;
+}
+
+/* ---- what their own libraries give by name ---- */
+
+HRESULT __cdecl raven_older_fx(REFCLSID clsid, IUnknown **out) { return CreateFX(clsid, out, NULL, 0); }
+
+/* X3DAudio up to 1.2 took its arguments off the stack itself. */
+HRESULT __cdecl X3DAudioInitialize(UINT32 mask, float speed, BYTE *handle);
+void __cdecl X3DAudioCalculate(const BYTE *handle, const void *listener, const void *emitter, UINT32 flags, void *settings);
