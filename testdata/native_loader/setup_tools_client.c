@@ -90,3 +90,99 @@ static int check_access(void)
 	DeleteFileW(L"raven-access.txt");
 	return 0;
 }
+
+static int check_firewall(void)
+{
+	const BSTR name = SysAllocString(L"Raven Probe Rule"), program = SysAllocString(L"C:\\probe\\server.exe");
+	INetFwPolicy2 *policy;
+	INetFwRules *rules;
+	INetFwRule *rule;
+	INetFwMgr *manager;
+	INetFwPolicy *local;
+	INetFwProfile *profile;
+	INetFwAuthorizedApplications *programs;
+	INetFwAuthorizedApplication *one;
+	INetFwOpenPorts *ports;
+	INetFwOpenPort *port;
+	IDispatch *plain;
+	OLECHAR *member = L"Rules";
+	DISPID id;
+	DISPPARAMS none = {0};
+	VARIANT answer, narrow;
+	VARIANT_BOOL enabled;
+	BSTR text;
+	LONG before, count, number;
+	CLSID class;
+	run(L"netsh advfirewall firewall delete rule name=\"Raven Probe Rule\"");
+	CHECK(run(L"netsh advfirewall firewall add rule name=\"Raven Probe Rule\" dir=in action=allow protocol=TCP localport=8080,9000-9010 program=\"C:\\probe\\server.exe\" enable=yes") == 0);
+	CHECK(has("Ok."));
+	CHECK(CLSIDFromProgID(L"HNetCfg.FwPolicy2", &class) == S_OK && IsEqualGUID(&class, &CLSID_NetFwPolicy2));
+	CHECK(CoCreateInstance(&class, NULL, CLSCTX_INPROC_SERVER, &IID_INetFwPolicy2, (void **)&policy) == S_OK);
+	CHECK(INetFwPolicy2_get_FirewallEnabled(policy, NET_FW_PROFILE2_PUBLIC, &enabled) == S_OK && enabled == VARIANT_TRUE);
+	CHECK(INetFwPolicy2_get_Rules(policy, &rules) == S_OK);
+	CHECK(INetFwRules_Item(rules, name, &rule) == S_OK);
+	CHECK(INetFwRule_get_ApplicationName(rule, &text) == S_OK && !lstrcmpW(text, program));
+	CHECK(INetFwRule_get_LocalPorts(rule, &text) == S_OK && !lstrcmpW(text, L"8080,9000-9010"));
+	CHECK(INetFwRule_get_Protocol(rule, &number) == S_OK && number == NET_FW_IP_PROTOCOL_TCP);
+	CHECK(INetFwRule_get_Enabled(rule, &enabled) == S_OK && enabled == VARIANT_TRUE);
+	/* What is changed on a rule of the list is so for everyone. */
+	CHECK(INetFwRule_put_Enabled(rule, VARIANT_FALSE) == S_OK);
+	INetFwRule_Release(rule);
+	CHECK(run(L"netsh advfirewall firewall show rule name=\"Raven Probe Rule\"") == 0 && has("Raven Probe Rule") && has("8080,9000-9010"));
+	CHECK(INetFwRules_get_Count(rules, &before) == S_OK && before >= 1);
+	CHECK(run(L"netsh advfirewall firewall delete rule name=\"Raven Probe Rule\"") == 0 && has("Deleted 1 rule(s)."));
+	CHECK(run(L"netsh advfirewall firewall delete rule name=\"Raven Probe Rule\"") == 1 && has("No rules match"));
+	CHECK(INetFwRules_get_Count(rules, &count) == S_OK && count == before - 1);
+	CHECK(INetFwRules_Item(rules, name, &rule) == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) && !rule);
+	/* By name, as scripts do. */
+	CHECK(INetFwPolicy2_QueryInterface(policy, &IID_IDispatch, (void **)&plain) == S_OK);
+	CHECK(IDispatch_GetIDsOfNames(plain, &IID_NULL, &member, 1, 0, &id) == S_OK);
+	CHECK(IDispatch_Invoke(plain, id, &IID_NULL, 0, DISPATCH_PROPERTYGET, &none, &answer, NULL, NULL) == S_OK && answer.vt == VT_DISPATCH);
+	VariantClear(&answer);
+	IDispatch_Release(plain);
+	/* The interfaces of Windows XP over the same rules. */
+	CHECK(CoCreateInstance(&CLSID_NetFwMgr, NULL, CLSCTX_INPROC_SERVER, &IID_INetFwMgr, (void **)&manager) == S_OK);
+	CHECK(INetFwMgr_get_LocalPolicy(manager, &local) == S_OK && INetFwPolicy_get_CurrentProfile(local, &profile) == S_OK);
+	CHECK(INetFwProfile_get_AuthorizedApplications(profile, &programs) == S_OK);
+	CHECK(CoCreateInstance(&CLSID_NetFwAuthorizedApplication, NULL, CLSCTX_INPROC_SERVER, &IID_INetFwAuthorizedApplication, (void **)&one) == S_OK);
+	CHECK(INetFwAuthorizedApplications_Add(programs, one) == E_INVALIDARG);
+	CHECK(INetFwAuthorizedApplication_put_Name(one, name) == S_OK && INetFwAuthorizedApplication_put_ProcessImageFileName(one, program) == S_OK);
+	CHECK(INetFwAuthorizedApplications_Add(programs, one) == S_OK);
+	INetFwAuthorizedApplication_Release(one);
+	CHECK(INetFwAuthorizedApplications_Item(programs, program, &one) == S_OK);
+	CHECK(INetFwAuthorizedApplication_get_Enabled(one, &enabled) == S_OK && enabled == VARIANT_TRUE);
+	INetFwAuthorizedApplication_Release(one);
+	CHECK(INetFwMgr_IsPortAllowed(manager, program, NET_FW_IP_VERSION_ANY, 7777, NULL, NET_FW_IP_PROTOCOL_UDP, &answer, &narrow) == S_OK);
+	CHECK(answer.vt == VT_BOOL && answer.boolVal == VARIANT_TRUE && narrow.vt == VT_BOOL && narrow.boolVal == VARIANT_FALSE);
+	CHECK(INetFwRules_get_Count(rules, &count) == S_OK && count == before + 1);
+	CHECK(run(L"netsh firewall delete allowedprogram C:\\probe\\server.exe") == 0);
+	run(L"netsh http delete urlacl url=http://+:8099/probe/");
+	CHECK(run(L"netsh http add urlacl url=http://+:8099/probe/ user=Everyone") == 0 && has("successfully added"));
+	CHECK(run(L"netsh http add urlacl url=http://+:8099/probe/ user=Everyone") == 1);
+	CHECK(run(L"netsh http show urlacl") == 0 && has("http://+:8099/probe/") && has("D:(A;;GX;;;S-1-1-0)"));
+	CHECK(run(L"netsh http delete urlacl url=http://+:8099/probe/") == 0 && run(L"netsh http delete urlacl url=http://+:8099/probe/") == 1);
+	CHECK(INetFwAuthorizedApplications_Item(programs, program, &one) == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+	CHECK(run(L"netsh firewall add portopening TCP 7070 \"Raven Probe Port\"") == 0);
+	CHECK(INetFwProfile_get_GloballyOpenPorts(profile, &ports) == S_OK);
+	CHECK(INetFwOpenPorts_Item(ports, 7070, NET_FW_IP_PROTOCOL_TCP, &port) == S_OK);
+	CHECK(INetFwOpenPort_get_Name(port, &text) == S_OK && !lstrcmpW(text, L"Raven Probe Port"));
+	CHECK(INetFwOpenPorts_Remove(ports, 7070, NET_FW_IP_PROTOCOL_TCP) == S_OK);
+	CHECK(INetFwOpenPorts_Item(ports, 7070, NET_FW_IP_PROTOCOL_TCP, &port) == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+	return 0;
+}
+
+static int check_tasks(void)
+{
+	run(L"schtasks /Delete /TN RavenProbe\\Daily /F");
+	CHECK(run(L"schtasks /Create /TN RavenProbe\\Daily /TR \"\\\"C:\\probe\\task.exe\\\" /quiet\" /SC DAILY /ST 10:30") == 0 && has("successfully been created"));
+	CHECK(run(L"schtasks /Query /TN RavenProbe\\Daily") == 0 && has("Daily") && has("Ready"));
+	CHECK(run(L"schtasks /Query /TN RavenProbe\\Daily /XML") == 0 && has("C:\\probe\\task.exe") && has("/quiet") && has("T10:30:00"));
+	CHECK(run(L"schtasks /Change /TN RavenProbe\\Daily /DISABLE") == 0);
+	CHECK(run(L"schtasks /Query /TN RavenProbe\\Daily /FO LIST") == 0 && has("Disabled"));
+	CHECK(run(L"schtasks /Delete /TN RavenProbe\\Daily /F") == 0);
+	CHECK(run(L"schtasks /Query /TN RavenProbe\\Daily") == 1 && has("cannot find the file"));
+	return 0;
+}
+
+/* "Hello, Hello, Hello!": seven letters as they are, twelve from what came before, and the last. */
+static const BYTE pressed[] = {'S', 'Z', 'D', 'D', 0x88, 0xf0, 0x27, 0x33, 'A', 't', 20, 0, 0, 0, 0x7f, 'H', 'e', 'l', 'l', 'o', ',', ' ', 0xf0, 0xf9, 0x01, '!'};
