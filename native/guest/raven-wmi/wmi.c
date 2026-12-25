@@ -3691,6 +3691,66 @@ static void free_call(async_call *call)
 		CloseHandle(call->stop);
 	wmi_free(call);
 }
+
+static DWORD WINAPI run_call(void *context)
+{
+	async_call *call = context, **place;
+	const HMODULE library = call->library;
+	const HRESULT started = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	deliver(call);
+	AcquireSRWLockExclusive(&running_lock);
+	for (place = &running; *place != call; place = &(*place)->next)
+		;
+	*place = call->next;
+	ReleaseSRWLockExclusive(&running_lock);
+	free_call(call);
+	if (SUCCEEDED(started))
+		CoUninitialize();
+	FreeLibraryAndExitThread(library, 0);
+}
+
+static HRESULT start_call(IWbemServices *services, IWbemObjectSink *sink, int kind, const WCHAR *first, const WCHAR *second, IWbemClassObject *in, event_watch *watch)
+{
+	async_call *call = sink ? wmi_alloc(sizeof(*call)) : NULL;
+	HANDLE thread;
+	if (!call) {
+		watch_close(watch);
+		return sink ? E_OUTOFMEMORY : WBEM_E_INVALID_PARAMETER;
+	}
+	call->services = services;
+	call->sink = sink;
+	call->kind = kind;
+	call->first = SysAllocString(first);
+	call->second = SysAllocString(second);
+	call->in = in;
+	call->watch = watch;
+	call->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+	IWbemServices_AddRef(services);
+	IWbemObjectSink_AddRef(sink);
+	if (in)
+		IWbemClassObject_AddRef(in);
+	/* The library stays loaded for as long as the thread runs in it. */
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)(void *)run_call, &call->library)) {
+		free_call(call);
+		return WBEM_E_FAILED;
+	}
+	AcquireSRWLockExclusive(&running_lock);
+	call->next = running;
+	running = call;
+	ReleaseSRWLockExclusive(&running_lock);
+	if ((thread = CreateThread(NULL, 0, run_call, call, 0, NULL))) {
+		CloseHandle(thread);
+		return S_OK;
+	}
+	AcquireSRWLockExclusive(&running_lock);
+	async_call **place = &running;
+	while (*place != call)
+		place = &(*place)->next;
+	*place = call->next;
+	ReleaseSRWLockExclusive(&running_lock);
+	FreeLibrary(call->library);
+	free_call(call);
+	return E_OUTOFMEMORY;
 }
 
 static HRESULT WINAPI services_cancel_async_call(IWbemServices *iface, IWbemObjectSink *sink)
