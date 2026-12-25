@@ -171,3 +171,90 @@ static HRESULT WINAPI container_child_name(IDxDiagContainer *iface, DWORD index,
 		child = child->next;
 	return child ? copy_name(child->name, out, size) : E_INVALIDARG;
 }
+
+/* A path of names with dots between them leads through several containers at once. */
+static HRESULT WINAPI container_child(IDxDiagContainer *iface, const WCHAR *path, IDxDiagContainer **out)
+{
+	node *at = from_container(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!path)
+		return E_INVALIDARG;
+	do {
+		int length = 0;
+		node *child;
+		while (path[length] && path[length] != '.')
+			++length;
+		for (child = at->children; child; child = child->next)
+			if (lstrlenW(child->name) == length && CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, child->name, length, path, length) == CSTR_EQUAL)
+				break;
+		if (!child)
+			return E_INVALIDARG;
+		at = child;
+		path += length;
+	} while (*path++ == '.' && *path);
+	*out = &at->iface;
+	container_add(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI container_count(IDxDiagContainer *iface, DWORD *out)
+{
+	const property *one;
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	for (one = from_container(iface)->properties; one; one = one->next)
+		++*out;
+	return S_OK;
+}
+
+static HRESULT WINAPI container_property_name(IDxDiagContainer *iface, DWORD index, WCHAR *out, DWORD size)
+{
+	const property *one = from_container(iface)->properties;
+	if (!out || !size)
+		return E_INVALIDARG;
+	*out = 0;
+	while (one && index--)
+		one = one->next;
+	return one ? copy_name(one->name, out, size) : E_INVALIDARG;
+}
+
+/* What the caller's variant held before is written over, not freed. */
+static HRESULT WINAPI container_property(IDxDiagContainer *iface, const WCHAR *name, VARIANT *out)
+{
+	const property *one;
+	if (!out || !name)
+		return E_INVALIDARG;
+	for (one = from_container(iface)->properties; one; one = one->next)
+		if (!lstrcmpiW(one->name, name)) {
+			VariantInit(out);
+			return VariantCopy(out, (VARIANT *)&one->value);
+		}
+	return E_INVALIDARG;
+}
+
+static IDxDiagContainerVtbl container_methods = {container_query, container_add, container_release, container_children, container_child_name,
+	container_child, container_count, container_property_name, container_property};
+
+/* ---- IDxDiagProvider ---- */
+
+typedef struct {
+	IDxDiagProvider iface;
+	LONG references;
+	node *root;
+} provider;
+
+static HRESULT WINAPI provider_query(IDxDiagProvider *iface, REFIID riid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDxDiagProvider) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IDxDiagProvider_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI provider_add(IDxDiagProvider *iface) { return (ULONG)InterlockedIncrement(&((provider *)iface)->references); }
