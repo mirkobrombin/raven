@@ -71,3 +71,96 @@ struct object {
 	object *owner;
 	LONG references;
 };
+
+void object_start(object *self, const void *methods, const kind *is, object *owner);
+/* Cuts an object off from its owner, which may go away; it ends once nobody uses it. */
+void object_detach(object *self);
+HRESULT WINAPI object_query(void *face, REFIID riid, void **out);
+ULONG WINAPI object_add(void *face);
+ULONG WINAPI object_drop(void *face);
+HRESULT WINAPI object_count_info(void *face, UINT *count);
+HRESULT WINAPI object_info(void *face, UINT index, LCID locale, ITypeInfo **out);
+HRESULT WINAPI object_names(void *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids);
+HRESULT WINAPI object_invoke(void *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *arguments, VARIANT *result, EXCEPINFO *problem, UINT *wrong);
+#define OBJECT_METHODS (void *)object_query, (void *)object_add, (void *)object_drop, (void *)object_count_info, (void *)object_info, (void *)object_names, \
+	(void *)object_invoke
+/* An interface `member` of an object of type `type` besides its first. */
+#define OTHER_FACE(type, member, iface) \
+	static HRESULT WINAPI member##_QueryInterface(iface *face, REFIID riid, void **out) { return object_query(CONTAINING_RECORD(face, type, member), riid, out); } \
+	static ULONG WINAPI member##_AddRef(iface *face) { return object_add(CONTAINING_RECORD(face, type, member)); } \
+	static ULONG WINAPI member##_Release(iface *face) { return object_drop(CONTAINING_RECORD(face, type, member)); }
+/* The same for an interface with the members of IDispatch, which are those of the object. */
+#define OTHER_DISPATCH(type, member, iface) \
+	OTHER_FACE(type, member, iface) \
+	static HRESULT WINAPI member##_GetTypeInfoCount(iface *face, UINT *count) { return object_count_info(CONTAINING_RECORD(face, type, member), count); } \
+	static HRESULT WINAPI member##_GetTypeInfo(iface *face, UINT index, LCID locale, ITypeInfo **out) \
+	{ return object_info(CONTAINING_RECORD(face, type, member), index, locale, out); } \
+	static HRESULT WINAPI member##_GetIDsOfNames(iface *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids) \
+	{ return object_names(CONTAINING_RECORD(face, type, member), riid, names, count, locale, ids); } \
+	static HRESULT WINAPI member##_Invoke(iface *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *arguments, VARIANT *result, \
+		EXCEPINFO *problem, UINT *wrong) \
+	{ return object_invoke(CONTAINING_RECORD(face, type, member), id, riid, locale, flags, arguments, result, problem, wrong); }
+#define DISPATCH_METHODS(member) member##_QueryInterface, member##_AddRef, member##_Release, member##_GetTypeInfoCount, member##_GetTypeInfo, \
+	member##_GetIDsOfNames, member##_Invoke
+void release_types(void);
+/* An argument of a method that was left out. */
+BOOL is_missing(const VARIANT *value);
+
+/* collection.c: Fields, Parameters, Properties and Errors. */
+typedef struct {
+	object base;
+	object **items;
+	int count, room;
+} collection;
+
+HRESULT collection_add(collection *self, object *item);
+void collection_remove(collection *self, int index);
+void collection_clear(collection *self);
+int collection_find(const collection *self, const VARIANT *index);
+HRESULT collection_item(collection *self, const VARIANT *index, void **out);
+HRESULT WINAPI collection_get_Count(void *face, long *out);
+HRESULT WINAPI collection_NewEnum(void *face, IUnknown **out);
+HRESULT WINAPI collection_Refresh(void *face);
+#define COLLECTION_METHODS OBJECT_METHODS, (void *)collection_get_Count, (void *)collection_NewEnum, (void *)collection_Refresh
+
+/* error.c */
+typedef struct connection connection;
+
+/* Leaves an error of ADO for the caller. */
+HRESULT fail(HRESULT status);
+/* What the provider said of its failure becomes the errors of the connection, if there is one. */
+HRESULT provider_failed(connection *of, HRESULT status);
+void errors_start(collection *self, object *owner);
+/* The first error of the connection for an event, which the caller releases, or NULL. */
+ADOError *first_error(connection *of);
+
+/* property.c */
+typedef struct {
+	/* One of these takes and gives the values; none for a property that is just a value. */
+	IUnknown *provider;
+	GUID set;
+	DBPROPID id;
+} property_place;
+
+void properties_start(collection *self, object *owner);
+HRESULT properties_add(collection *self, const WCHAR *name, DBTYPE type, LONG attributes, const VARIANT *value, const property_place *place);
+/* Adds all the properties a provider has for a data source, a session, a command or a rowset. */
+void properties_fill(collection *self, IDBProperties *describer, IUnknown *holder, const DBPROPIDSET *sets, ULONG count);
+/* Hands those that were set before there was anything to set them on. */
+HRESULT properties_apply(collection *self, IUnknown *holder);
+
+/* run.c: a command text with its arguments, executed. */
+typedef struct {
+	const WCHAR *name;
+	DBTYPE type;
+	ParameterDirectionEnum direction;
+	ADO_LONGPTR size;
+	BYTE precision, scale;
+	BOOL is_long;
+	/* What goes in, and where what comes out goes; an object keeps the place alive. */
+	const VARIANT *value;
+	VARIANT *out;
+	object *keeper;
+} argument;
+
+typedef struct execution execution;
