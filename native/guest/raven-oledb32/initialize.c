@@ -534,3 +534,68 @@ static HRESULT WINAPI init_CreateDBInstanceEx(IDataInitialize *face, REFCLSID pr
 {
 	return CoCreateInstanceEx(provider, outer, context, server, count, results);
 }
+
+/* The file is UTF-16 with a mark in front: "[oledb]", a line of remarks, and the string. */
+static HRESULT WINAPI init_LoadStringFromStorage(IDataInitialize *face, LPCOLESTR path, LPOLESTR *out)
+{
+	HRESULT status = STG_E_FILENOTFOUND;
+	WCHAR *whole, *line, *end;
+	DWORD size, read = 0;
+	HANDLE file;
+	if (!path || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return report(status, &IID_IDataInitialize, L"The data link file could not be opened.");
+	size = GetFileSize(file, NULL);
+	whole = size < 0x100000 ? allocate(size + 2 * sizeof(WCHAR)) : NULL;
+	if (whole && ReadFile(file, whole, size, &read, NULL) && *whole == 0xfeff) {
+		status = DB_E_BADINITSTRING;
+		for (line = whole + 1; *line; line = end) {
+			while (blank(*line))
+				++line;
+			for (end = line; *end && *end != '\r' && *end != '\n';)
+				++end;
+			if (*line && *line != '[' && *line != ';') {
+				if ((*out = CoTaskMemAlloc((end - line + 1) * sizeof(WCHAR)))) {
+					lstrcpynW(*out, line, (int)(end - line) + 1);
+					status = S_OK;
+				}
+				break;
+			}
+		}
+	}
+	release_memory(whole);
+	CloseHandle(file);
+	return status;
+}
+
+static HRESULT WINAPI init_WriteStringToStorage(IDataInitialize *face, LPCOLESTR path, LPCOLESTR text, DWORD disposition)
+{
+	static const WCHAR head[] = L"\xfeff[oledb]\r\n; Everything after this line is an OLE DB initstring\r\n";
+	DWORD written;
+	HANDLE file;
+	BOOL whole;
+	if (!path || !text)
+		return E_INVALIDARG;
+	file = CreateFileW(path, GENERIC_WRITE, 0, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_FILE_EXISTS ? STG_E_FILEALREADYEXISTS : HRESULT_FROM_WIN32(GetLastError());
+	whole = WriteFile(file, head, sizeof head - sizeof(WCHAR), &written, NULL) &&
+		WriteFile(file, text, lstrlenW(text) * sizeof(WCHAR), &written, NULL) && WriteFile(file, L"\r\n", 2 * sizeof(WCHAR), &written, NULL);
+	CloseHandle(file);
+	return whole ? S_OK : STG_E_WRITEFAULT;
+}
+
+static IDataInitializeVtbl init_methods = {init_QueryInterface, init_AddRef, init_Release, init_GetDataSource, init_GetInitializationString,
+	init_CreateDBInstance, init_CreateDBInstanceEx, init_LoadStringFromStorage, init_WriteStringToStorage};
+
+static HRESULT WINAPI prompt_QueryInterface(IDBPromptInitialize *face, REFIID riid, void **out)
+{
+	return init_QueryInterface(&CONTAINING_RECORD(face, initializer, prompt)->face, riid, out);
+}
+
+static ULONG WINAPI prompt_AddRef(IDBPromptInitialize *face) { return init_AddRef(&CONTAINING_RECORD(face, initializer, prompt)->face); }
+
+static ULONG WINAPI prompt_Release(IDBPromptInitialize *face) { return init_Release(&CONTAINING_RECORD(face, initializer, prompt)->face); }
