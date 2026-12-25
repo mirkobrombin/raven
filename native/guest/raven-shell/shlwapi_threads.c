@@ -247,3 +247,80 @@ void *WINAPI SHLockShared(HANDLE handle, DWORD process)
 		CloseHandle(map);
 	return block ? block + 1 : NULL;
 }
+
+BOOL WINAPI SHUnlockShared(void *data)
+{
+	return UnmapViewOfFile((SharedHeader *)data - 1);
+}
+
+BOOL WINAPI SHFreeShared(HANDLE handle, DWORD process)
+{
+	if (!handle)
+		return TRUE;
+	const HANDLE map = handed(handle, process, GetCurrentProcessId(), DUPLICATE_CLOSE_SOURCE);
+	return map && CloseHandle(map);
+}
+
+/* ---- calls on objects ---- */
+
+void WINAPI IUnknown_AtomicRelease(void **place)
+{
+	IUnknown *const object = place ? InterlockedExchangePointer(place, NULL) : NULL;
+	if (object)
+		IUnknown_Release(object);
+}
+
+void WINAPI IUnknown_Set(IUnknown **place, IUnknown *object)
+{
+	if (object)
+		IUnknown_AddRef(object);
+	object = InterlockedExchangePointer((void **)place, object);
+	if (object)
+		IUnknown_Release(object);
+}
+
+HRESULT WINAPI IUnknown_SetSite(IUnknown *object, IUnknown *site)
+{
+	IObjectWithSite *sited;
+	IInternetSecurityManager *manager;
+	HRESULT status;
+	if (!object)
+		return E_FAIL;
+	if (SUCCEEDED(status = IUnknown_QueryInterface(object, &IID_IObjectWithSite, (void **)&sited))) {
+		status = sited->lpVtbl->SetSite(sited, site);
+		sited->lpVtbl->Release(sited);
+	} else if (SUCCEEDED(IUnknown_QueryInterface(object, &IID_IInternetSecurityManager, (void **)&manager))) {
+		status = manager->lpVtbl->SetSecuritySite(manager, (IInternetSecurityMgrSite *)site);
+		manager->lpVtbl->Release(manager);
+	}
+	return status;
+}
+
+HRESULT WINAPI IUnknown_GetSite(IUnknown *object, REFIID iid, void **out)
+{
+	IObjectWithSite *sited;
+	HRESULT status;
+	if (!object)
+		return E_FAIL;
+	if (FAILED(status = IUnknown_QueryInterface(object, &IID_IObjectWithSite, (void **)&sited)))
+		return status;
+	status = sited->lpVtbl->GetSite(sited, iid, out);
+	sited->lpVtbl->Release(sited);
+	return status;
+}
+
+HRESULT WINAPI IUnknown_GetWindow(IUnknown *object, HWND *window)
+{
+	/* Each of these has the window right after the calls of every object. */
+	const IID *const kinds[] = {&IID_IOleWindow, &IID_IInternetSecurityMgrSite};
+	IOleWindow *holder;
+	HRESULT status = E_FAIL;
+	*window = NULL;
+	for (int at = 0; object && at < ARRAYSIZE(kinds); ++at)
+		if (SUCCEEDED(status = IUnknown_QueryInterface(object, kinds[at], (void **)&holder))) {
+			status = holder->lpVtbl->GetWindow(holder, window);
+			holder->lpVtbl->Release(holder);
+			break;
+		}
+	return status;
+}
