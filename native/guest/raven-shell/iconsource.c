@@ -87,3 +87,98 @@ static BOOL icon_text(const WCHAR *text, WCHAR *file, UINT room, int *index)
 	lstrcpyW(file, path);
 	return TRUE;
 }
+
+static HRESULT WINAPI wide_location(wide_icon *face, UINT flags, PWSTR file, UINT room, int *index, UINT *result)
+{
+	icon_source *const self = (icon_source *)face;
+	const UINT wanted = flags & GIL_DEFAULTICON ? DEFAULT_ICON : (flags & GIL_FORSHORTCUT) && self->icons[SHORTCUT_ICON].file[0] ? SHORTCUT_ICON :
+		(flags & GIL_OPENICON) && self->icons[OPEN_ICON].file[0] ? OPEN_ICON : NORMAL_ICON;
+	if (!file || !room || !index)
+		return E_INVALIDARG;
+	const UINT which = self->icons[wanted].file[0] ? wanted : self->icons[NORMAL_ICON].file[0] ? NORMAL_ICON : DEFAULT_ICON;
+	WCHAR text[MAX_PATH];
+	DWORD size = sizeof text;
+	if (result)
+		*result = self->flags;
+	if (which != DEFAULT_ICON || self->icons[which].file[0]) {
+		if ((UINT)lstrlenW(self->icons[which].file) >= room)
+			return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+		lstrcpyW(file, self->icons[which].file);
+		*index = self->icons[which].index;
+		return S_OK;
+	}
+	if (self->key && !RegGetValueW(self->key, L"DefaultIcon", NULL, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, text, &size) &&
+		icon_text(text, file, room, index))
+		return S_OK;
+	/* What has no icon of its own is drawn by Extract, from the pictures of the shell. */
+	lstrcpynW(file, self->directory ? L"folder" : L"file", room);
+	*index = 0;
+	if (result)
+		*result = self->flags | GIL_NOTFILENAME;
+	return S_OK;
+}
+
+static HRESULT WINAPI wide_extract(wide_icon *face, PCWSTR file, UINT index, HICON *large, HICON *small, UINT size)
+{
+	icon_source *const self = (icon_source *)face;
+	HICON first = NULL, second = NULL;
+	const int picture = self->directory ? ICON_FOLDER : ICON_FILE;
+	if (file && is_absolute(file))
+		shell_icons(file, (int)index, large ? &first : NULL, small ? &second : NULL, 1);
+	if (large)
+		*large = first ? first : system_icon(picture, FALSE);
+	if (small)
+		*small = second ? second : system_icon(picture, TRUE);
+	return S_OK;
+}
+
+static const wide_icon_table wide_table = {wide_query, wide_reference, wide_release, wide_location, wide_extract};
+
+static HRESULT WINAPI narrow_query(narrow_icon *face, REFIID iid, void **out) { return wide_query(&FROM_NARROW(face)->wide, iid, out); }
+static ULONG WINAPI narrow_reference(narrow_icon *face) { return wide_reference(&FROM_NARROW(face)->wide); }
+static ULONG WINAPI narrow_release(narrow_icon *face) { return wide_release(&FROM_NARROW(face)->wide); }
+
+static HRESULT WINAPI narrow_location(narrow_icon *face, UINT flags, PSTR file, UINT room, int *index, UINT *result)
+{
+	WCHAR wide[MAX_PATH];
+	const HRESULT status = file ? wide_location(&FROM_NARROW(face)->wide, flags, wide, MAX_PATH, index, result) : E_INVALIDARG;
+	return status == S_OK && !WideCharToMultiByte(CP_ACP, 0, wide, -1, file, room, NULL, NULL) ? HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) : status;
+}
+
+static HRESULT WINAPI narrow_extract(narrow_icon *face, PCSTR file, UINT index, HICON *large, HICON *small, UINT size)
+{
+	WCHAR wide[MAX_PATH];
+	if (file && !MultiByteToWideChar(CP_ACP, 0, file, -1, wide, MAX_PATH))
+		return E_INVALIDARG;
+	return wide_extract(&FROM_NARROW(face)->wide, file ? wide : NULL, index, large, small, size);
+}
+
+static const narrow_icon_table narrow_table = {narrow_query, narrow_reference, narrow_release, narrow_location, narrow_extract};
+
+static HRESULT WINAPI setup_query(IDefaultExtractIconInit *face, REFIID iid, void **out) { return wide_query(&FROM_SETUP(face)->wide, iid, out); }
+static ULONG WINAPI setup_reference(IDefaultExtractIconInit *face) { return wide_reference(&FROM_SETUP(face)->wide); }
+static ULONG WINAPI setup_release(IDefaultExtractIconInit *face) { return wide_release(&FROM_SETUP(face)->wide); }
+
+static HRESULT WINAPI setup_flags(IDefaultExtractIconInit *face, UINT flags)
+{
+	FROM_SETUP(face)->flags = flags;
+	return S_OK;
+}
+
+static HRESULT WINAPI setup_key(IDefaultExtractIconInit *face, HKEY key)
+{
+	icon_source *const self = FROM_SETUP(face);
+	if (self->key)
+		RegCloseKey(self->key);
+	self->key = NULL;
+	return key && RegOpenKeyExW(key, NULL, 0, KEY_READ, &self->key) ? E_FAIL : S_OK;
+}
+
+static HRESULT set_icon(icon_source *self, UINT which, const WCHAR *file, int index)
+{
+	if (file && lstrlenW(file) >= MAX_PATH)
+		return E_INVALIDARG;
+	lstrcpyW(self->icons[which].file, file ? file : L"");
+	self->icons[which].index = index;
+	return S_OK;
+}
