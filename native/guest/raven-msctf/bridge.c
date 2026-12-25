@@ -277,3 +277,55 @@ static HRESULT WINAPI attribute_query(ITfDisplayAttributeInfo *iface, REFIID rii
 
 static ULONG WINAPI attribute_add(ITfDisplayAttributeInfo *iface) { return 2; }
 static ULONG WINAPI attribute_release(ITfDisplayAttributeInfo *iface) { return 1; }
+
+static HRESULT WINAPI attribute_guid(ITfDisplayAttributeInfo *iface, GUID *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = looks[((attribute *)iface)->look];
+	return S_OK;
+}
+
+static HRESULT WINAPI attribute_description(ITfDisplayAttributeInfo *iface, BSTR *out)
+{
+	static const WCHAR *const names[] = {L"Typed text", L"Text being converted", L"Converted text"};
+	if (!out)
+		return E_INVALIDARG;
+	*out = SysAllocString(names[((attribute *)iface)->look]);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI attribute_get(ITfDisplayAttributeInfo *iface, TF_DISPLAYATTRIBUTE *out)
+{
+	const UINT look = ((attribute *)iface)->look;
+	if (!out)
+		return E_INVALIDARG;
+	*out = (TF_DISPLAYATTRIBUTE){.lsStyle = look == LOOK_INPUT ? TF_LS_DOT : TF_LS_SOLID, .fBoldLine = look == LOOK_TARGET,
+		.bAttr = look == LOOK_INPUT ? TF_ATTR_INPUT : look == LOOK_TARGET ? TF_ATTR_TARGET_CONVERTED : TF_ATTR_CONVERTED};
+	return S_OK;
+}
+
+static HRESULT WINAPI attribute_set(ITfDisplayAttributeInfo *iface, const TF_DISPLAYATTRIBUTE *given) { return E_NOTIMPL; }
+static HRESULT WINAPI attribute_reset(ITfDisplayAttributeInfo *iface) { return S_OK; }
+
+HRESULT bridge_attributes(ITfDisplayAttributeInfo *out[3])
+{
+	static ITfDisplayAttributeInfoVtbl methods = {attribute_query, attribute_add, attribute_release, attribute_guid, attribute_description, attribute_get,
+		attribute_set, attribute_reset};
+	static attribute own[] = {{{&methods}, LOOK_INPUT}, {{&methods}, LOOK_TARGET}, {{&methods}, LOOK_CONVERTED}};
+	for (UINT index = 0; index < COUNT(own); ++index)
+		out[index] = &own[index].ITfDisplayAttributeInfo_iface;
+	return S_OK;
+}
+
+HRESULT bridge_attribute(REFGUID name, ITfDisplayAttributeInfo **out)
+{
+	ITfDisplayAttributeInfo *all[3];
+	bridge_attributes(all);
+	for (UINT index = 0; index < COUNT(all); ++index)
+		if (IsEqualGUID(&looks[index], name)) {
+			*out = all[index];
+			return S_OK;
+		}
+	return E_INVALIDARG;
+}
