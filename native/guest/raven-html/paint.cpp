@@ -228,3 +228,101 @@ private:
 	const HDC dc;
 	const int state;
 };
+
+static void fill(HDC dc, const RECT &box, const web_color &color)
+{
+	if (is_empty(box) || !color.alpha)
+		return;
+	if (color.alpha == 255) {
+		const COLORREF was = SetBkColor(dc, plain(color));
+		ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &box, nullptr, 0, nullptr);
+		SetBkColor(dc, was);
+		return;
+	}
+	const HDC memory = CreateCompatibleDC(dc);
+	BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), 1, 1, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {}};
+	void *bits = nullptr;
+	const HBITMAP one = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+	if (one) {
+		const HGDIOBJ old = SelectObject(memory, one);
+		*static_cast<DWORD *>(bits) = DWORD(color.red) << 16 | DWORD(color.green) << 8 | color.blue;
+		const BLENDFUNCTION blend = {AC_SRC_OVER, 0, color.alpha, 0};
+		AlphaBlend(dc, box.left, box.top, box.right - box.left, box.bottom - box.top, memory, 0, 0, 1, 1, blend);
+		SelectObject(memory, old);
+		DeleteObject(one);
+	}
+	DeleteDC(memory);
+}
+
+void painter::draw_solid_fill(uint_ptr dc, const background_layer &layer, const web_color &color)
+{
+	const layer_clip clip(reinterpret_cast<HDC>(dc), layer);
+	fill(reinterpret_cast<HDC>(dc), box_of(layer.clip_box), color);
+}
+
+void painter::draw_image(uint_ptr dc, const background_layer &layer, const std::string &address, const std::string &from)
+{
+	const HDC to = reinterpret_cast<HDC>(dc);
+	const RECT clip = box_of(layer.clip_box), first = box_of(layer.origin_box);
+	const LONG across = first.right - first.left, down = first.bottom - first.top;
+	RECT seen;
+	if (address.empty() || is_empty(first) || !host.picture_draw)
+		return;
+	const layer_clip kept(to, layer);
+	if (GetClipBox(to, &seen) == NULLREGION || !IntersectRect(&seen, &seen, &clip))
+		return;
+	const bool columns = layer.repeat == background_repeat_repeat || layer.repeat == background_repeat_repeat_x;
+	const bool rows = layer.repeat == background_repeat_repeat || layer.repeat == background_repeat_repeat_y;
+	const auto start = [](LONG from, LONG step, LONG edge) { return from > edge ? from - (from - edge + step - 1) / step * step : from + (edge - from) / step * step; };
+	const LONG left = columns ? start(first.left, across, seen.left) : first.left, top = rows ? start(first.top, down, seen.top) : first.top;
+	for (LONG y = top; y < seen.bottom; y += down) {
+		for (LONG x = left; x < seen.right; x += across) {
+			const RECT box = {x, y, x + across, y + down};
+			host.picture_draw(host.context, address.c_str(), from.c_str(), to, &box);
+			if (!columns)
+				break;
+		}
+		if (!rows)
+			break;
+	}
+}
+
+/* Fills a layer pixel by pixel, each with the colour of the gradient at the offset its place has. */
+template <typename place_of> void painter::shade(HDC dc, const background_layer &layer, const background_layer::gradient_base &gradient, const place_of &at)
+{
+	const layer_clip clip(dc, layer);
+	RECT box, seen;
+	const RECT whole = box_of(layer.clip_box);
+	const auto &points = gradient.color_points;
+	if (points.empty() || GetClipBox(dc, &seen) == NULLREGION || !IntersectRect(&box, &whole, &seen))
+		return;
+	const int across = box.right - box.left, down = box.bottom - box.top;
+	const HDC memory = CreateCompatibleDC(dc);
+	BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), across, -down, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {}};
+	void *bits = nullptr;
+	const HBITMAP made = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+	if (made) {
+		auto *pixel = static_cast<DWORD *>(bits);
+		for (int y = 0; y < down; ++y)
+			for (int x = 0; x < across; ++x) {
+				const float offset = at(float(box.left + x) + 0.5f, float(box.top + y) + 0.5f);
+				size_t next = 0;
+				while (next < points.size() && points[next].offset <= offset)
+					++next;
+				const auto &low = points[next ? next - 1 : 0], &high = points[std::min(next, points.size() - 1)];
+				const float span = high.offset - low.offset, part = span > 0 ? std::clamp((offset - low.offset) / span, 0.0f, 1.0f) : 0;
+				const float alpha = float(low.color.alpha) + float(high.color.alpha - low.color.alpha) * part;
+				const auto mix = [&](litehtml::byte from, litehtml::byte to) {
+					return DWORD((float(from) + float(to - from) * part) * alpha / 255 + 0.5f);
+				};
+				*pixel++ = DWORD(alpha + 0.5f) << 24 | mix(low.color.red, high.color.red) << 16 | mix(low.color.green, high.color.green) << 8 |
+					mix(low.color.blue, high.color.blue);
+			}
+		const HGDIOBJ old = SelectObject(memory, made);
+		const BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+		AlphaBlend(dc, box.left, box.top, across, down, memory, 0, 0, across, down, blend);
+		SelectObject(memory, old);
+		DeleteObject(made);
+	}
+	DeleteDC(memory);
+}
