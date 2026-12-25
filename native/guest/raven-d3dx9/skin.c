@@ -883,3 +883,101 @@ static HRESULT WINAPI skin_indexed(ID3DXSkinInfo *iface, ID3DXMesh *in, DWORD op
 }
 
 /* ---- making one ---- */
+
+HRESULT WINAPI D3DXCreateSkinInfo(DWORD vertices, const D3DVERTEXELEMENT9 *declaration, DWORD bones, ID3DXSkinInfo **out)
+{
+	static ID3DXSkinInfoVtbl methods = {skin_query, skin_add, skin_release, skin_set_influence, skin_set_vertex_influence, skin_influence_count,
+		skin_influence, skin_vertex_influence, skin_most_for_vertex, skin_bones, skin_find_influence, skin_most_for_face, skin_set_lowest, skin_lowest,
+		skin_set_name, skin_name, skin_set_offset, skin_offset, skin_clone, skin_remap, skin_set_fvf, skin_set_declaration, skin_fvf, skin_declaration,
+		skin_update, skin_blended, skin_indexed};
+	if (!declaration || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	skin *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DXSkinInfo_iface.lpVtbl = &methods;
+	self->references = 1;
+	self->vertices = vertices;
+	self->bone_count = bones;
+	self->bones = ALLOC(MAX(bones, 1) * sizeof *self->bones);
+	const HRESULT result = self->bones ? skin_set_declaration(&self->ID3DXSkinInfo_iface, declaration) : E_OUTOFMEMORY;
+	if (FAILED(result)) {
+		FREE(self->bones);
+		FREE(self);
+		return result;
+	}
+	for (DWORD index = 0; index < bones; ++index)
+		D3DXMatrixIdentity(&self->bones[index].offset);
+	*out = &self->ID3DXSkinInfo_iface;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXCreateSkinInfoFVF(DWORD vertices, DWORD fvf, DWORD bones, ID3DXSkinInfo **out)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	const HRESULT result = D3DXDeclaratorFromFVF(fvf, declaration);
+	return FAILED(result) ? result : D3DXCreateSkinInfo(vertices, declaration, bones, out);
+}
+
+HRESULT WINAPI D3DXCreateSkinInfoFromBlendedMesh(ID3DXBaseMesh *mesh, DWORD bones, const D3DXBONECOMBINATION *table, ID3DXSkinInfo **out)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	DWORD groups = 0;
+	BYTE *data;
+	if (!mesh || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	HRESULT result = mesh->lpVtbl->GetDeclaration(mesh, declaration);
+	if (FAILED(result))
+		return result;
+	const D3DVERTEXELEMENT9 *const weights = find_element(declaration, D3DDECLUSAGE_BLENDWEIGHT, 0);
+	const D3DVERTEXELEMENT9 *const indices = find_element(declaration, D3DDECLUSAGE_BLENDINDICES, 0);
+	const DWORD vertices = mesh->lpVtbl->GetNumVertices(mesh), size = mesh->lpVtbl->GetNumBytesPerVertex(mesh);
+	if ((!weights && !indices) || (!indices && !table) || (weights && weights->Type > D3DDECLTYPE_FLOAT4))
+		return D3DERR_INVALIDCALL;
+	const UINT given = weights ? weights->Type + 1u : 0, all = MIN(given + 1, BLENDED);
+	if (table && FAILED(result = mesh->lpVtbl->GetAttributeTable(mesh, NULL, &groups)))
+		return result;
+	DWORD *const own_vertices = ALLOC((size_t)vertices * BLENDED * sizeof *own_vertices);
+	float *const own_weights = ALLOC((size_t)vertices * BLENDED * sizeof *own_weights);
+	DWORD *const own_bones = ALLOC((size_t)vertices * BLENDED * sizeof *own_bones);
+	DWORD count = 0;
+	result = own_vertices && own_weights && own_bones ? D3DXCreateSkinInfo(vertices, declaration, bones, out) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && SUCCEEDED(result = mesh->lpVtbl->LockVertexBuffer(mesh, D3DLOCK_READONLY, (void **)&data))) {
+		for (DWORD vertex = 0; vertex < vertices; ++vertex) {
+			const D3DXBONECOMBINATION *group = NULL;
+			D3DXVECTOR4 value = {0, 0, 0, 0}, place = {0, 1, 2, 3};
+			float rest = 1;
+			for (DWORD index = 0; table && index < groups; ++index)
+				if (vertex >= table[index].VertexStart && vertex - table[index].VertexStart < table[index].VertexCout)
+					group = &table[index];
+			if (table && !group)
+				continue;
+			if (weights)
+				read_element(data + (size_t)vertex * size + weights->Offset, weights->Type, &value);
+			if (indices)
+				read_element(data + (size_t)vertex * size + indices->Offset, D3DDECLTYPE_UBYTE4, &place);
+			for (UINT index = 0; index < all; ++index) {
+				const float weight = index < given ? (&value.x)[index] : rest;
+				const DWORD at = (DWORD)(&place.x)[index], own = group ? group->BoneId[at] : at;
+				rest -= weight;
+				if (weight <= 1e-6f || own >= bones)
+					continue;
+				own_vertices[count] = vertex;
+				own_weights[count] = weight;
+				own_bones[count++] = own;
+			}
+		}
+		mesh->lpVtbl->UnlockVertexBuffer(mesh);
+	}
+	/* The entries of each bone, in the order of the vertices. */
+	DWORD *const some_vertices = ALLOC(MAX(count, 1) * sizeof *some_vertices);
+	float *const some_weights = ALLOC(MAX(count, 1) * sizeof *some_weights);
+	if (SUCCEEDED(result) && (!some_vertices || !some_weights))
+		result = E_OUTOFMEMORY;
+	for (DWORD index = 0; SUCCEEDED(result) && index < bones; ++index) {
+		DWORD some = 0;
+		for (DWORD entry = 0; entry < count; ++entry)
+			if (own_bones[entry] == index) {
+				some_vertices[some] = own_vertices[entry];
