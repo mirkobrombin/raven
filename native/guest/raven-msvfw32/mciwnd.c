@@ -689,6 +689,87 @@ static void give(const WCHAR *text, WPARAM size, void *out, BOOL wide)
 	else if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, (int)size, NULL, NULL))
 		((char *)out)[size - 1] = 0;
 }
+
+static LRESULT texts(mci_view *view, UINT message, WPARAM size, void *out, BOOL wide)
+{
+	WCHAR text[MAX_PATH] = L"";
+	LRESULT result = 0;
+	switch (message)
+	{
+	case MCIWNDM_GETPOSITIONW:
+		result = position_of(view);
+		say(view, L"status position", text, ARRAYSIZE(text));
+		break;
+	case MCIWNDM_GETMODEW:
+		result = mode_of(view);
+		say(view, L"status mode", text, ARRAYSIZE(text));
+		break;
+	case MCIWNDM_GETTIMEFORMATW:
+		result = status(view, MCI_STATUS_TIME_FORMAT, 0, 0);
+		say(view, L"status time format", text, ARRAYSIZE(text));
+		break;
+	case MCIWNDM_GETFILENAMEW:
+		lstrcpynW(text, view->name, ARRAYSIZE(text));
+		break;
+	case MCIWNDM_GETDEVICEW:
+	{
+		MCI_SYSINFO_PARMSW params = {0, text, ARRAYSIZE(text)};
+		if (view->device)
+			send(view, MCI_SYSINFO, MCI_SYSINFO_INSTALLNAME, &params);
+		break;
+	}
+	case MCIWNDM_GETERRORW:
+		result = view->error;
+		if (!mciGetErrorStringW((MCIERROR)view->error, text, ARRAYSIZE(text)))
+			text[0] = 0;
+		break;
+	case MCIWNDM_RETURNSTRINGW:
+		lstrcpynW(text, view->answer, ARRAYSIZE(text));
+		break;
+	}
+	give(text, size, out, wide);
+	return result;
+}
+
+/* A message that brings a text, with it as wide characters. */
+static LRESULT given(mci_view *view, UINT message, WPARAM wparam, const WCHAR *text)
+{
+	(void)wparam;
+	switch (message)
+	{
+	case MCIWNDM_OPENW: return (LONG_PTR)text == -1 ? ask_file(view) : open_named(view, text, (wparam & MCIWNDOPENF_NEW) != 0);
+	case MCIWNDM_NEWW: return open_named(view, text, TRUE);
+	case MCIWNDM_SETTIMEFORMATW: return set_format(view, text);
+	default: return send_words(view, text);
+	}
+}
+
+static LRESULT create(HWND window, const CREATESTRUCTW *create)
+{
+	mci_view *const view = vf_alloc(sizeof(*view));
+	const BOOL wide = creating_wide || (create->hwndParent && IsWindowUnicode(create->hwndParent));
+	if (!view)
+		return -1;
+	memset(view, 0, sizeof(*view));
+	view->window = window;
+	view->owner = create->hwndParent;
+	view->zoom = 100;
+	view->active = ACTIVE_PERIOD;
+	view->inactive = INACTIVE_PERIOD;
+	view->told_mode = ~0u;
+	view->styles = (DWORD)create->style & 0xffff;
+	if (!(create->style & WS_CAPTION))
+		view->styles &= ~MCIWNDF_SHOWALL;
+	SetWindowLongPtrW(window, 0, (LONG_PTR)view);
+	if (!(create->style & (MCIWNDF_NOMENU | MCIWNDF_NOOPEN)))
+		SetWindowLongW(window, GWL_EXSTYLE, GetWindowLongW(window, GWL_EXSTYLE) | WS_EX_ACCEPTFILES);
+	show_bar(view);
+	fit(view);
+	set_title(view);
+	tell_media(view);
+	if (create->lpCreateParams)
+		SendMessageW(window, wide ? MCIWNDM_OPENW : MCIWNDM_OPENA, 0, (LPARAM)create->lpCreateParams);
+	return 0;
 }
 
 static LRESULT CALLBACK mci_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
