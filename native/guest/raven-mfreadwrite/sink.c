@@ -364,3 +364,76 @@ static HRESULT WINAPI sink_service(IMFSinkWriterEx *face, DWORD index, REFGUID s
 	IMFGetService_Release(services);
 	return status;
 }
+
+static HRESULT WINAPI sink_statistics(IMFSinkWriterEx *face, DWORD index, MF_SINK_WRITER_STATISTICS *out)
+{
+	sink_writer *const self = (sink_writer *)face;
+	HRESULT status = S_OK;
+	DWORD at;
+	if (!out || out->cb != sizeof *out)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (index < self->count)
+		*out = self->streams[index].seen;
+	else if (index != every_stream)
+		status = MF_E_INVALIDSTREAMNUMBER;
+	else {
+		memset(out, 0, sizeof *out);
+		out->cb = sizeof *out;
+		for (at = 0; at < self->count; ++at) {
+			const MF_SINK_WRITER_STATISTICS *const seen = &self->streams[at].seen;
+			out->qwNumSamplesReceived += seen->qwNumSamplesReceived;
+			out->qwNumSamplesProcessed += seen->qwNumSamplesProcessed;
+			out->qwNumStreamTicksReceived += seen->qwNumStreamTicksReceived;
+			out->qwByteCountProcessed += seen->qwByteCountProcessed;
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI sink_transform(IMFSinkWriterEx *self, DWORD stream, DWORD index, GUID *category, IMFTransform **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return stream >= ((sink_writer *)self)->count ? MF_E_INVALIDSTREAMNUMBER : MF_E_INVALIDINDEX;
+}
+
+static IMFSinkWriterExVtbl sink_table = {
+	sink_query, sink_reference, sink_release, sink_add, sink_input, sink_begin, sink_write, sink_tick, sink_mark, sink_segment, sink_flush,
+	sink_finalize, sink_service, sink_statistics, sink_transform
+};
+
+EXPORT HRESULT WINAPI MFCreateSinkWriterFromMediaSink(IMFMediaSink *sink, IMFAttributes *attributes, IMFSinkWriter **out)
+{
+	sink_writer *self;
+	IMFStreamSink *stream;
+	HRESULT status;
+	DWORD count = 0, index;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!sink)
+		return E_INVALIDARG;
+	if (!(self = LocalAlloc(LPTR, sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &sink_table;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	self->sink = sink;
+	IMFMediaSink_AddRef(sink);
+	if (attributes)
+		IMFAttributes_GetUnknown(attributes, &MF_SINK_WRITER_ASYNC_CALLBACK, &IID_IMFSinkWriterCallback, (void **)&self->callback);
+	/* The streams the sink already has come first, in its order. */
+	status = IMFMediaSink_GetStreamSinkCount(sink, &count);
+	for (index = 0; SUCCEEDED(status) && index < count; ++index)
+		if (SUCCEEDED(status = IMFMediaSink_GetStreamSinkByIndex(sink, index, &stream)))
+			status = keep_stream(self, stream);
+	if (FAILED(status)) {
+		free_sink_writer(self);
+		return status;
+	}
+	*out = (IMFSinkWriter *)&self->face;
+	return S_OK;
+}
