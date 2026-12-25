@@ -362,3 +362,18 @@ static HRESULT WINAPI factory_LockServer(IClassFactory *face, BOOL lock)
 }
 
 static IClassFactoryVtbl factory_methods = {factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateInstance, factory_LockServer};
+
+HRESULT class_object(HRESULT (*create)(IDispatch **out), REFIID riid, void **out)
+{
+	factory *const made = allocate(sizeof *made);
+	HRESULT status;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &factory_methods;
+	made->references = 1;
+	made->create = create;
+	InterlockedIncrement(&objects);
+	status = IClassFactory_QueryInterface(&made->face, riid, out);
+	IClassFactory_Release(&made->face);
+	return status;
+}
