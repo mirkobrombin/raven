@@ -93,3 +93,92 @@ static HRESULT WINAPI items_remove(ITfLangBarItemMgr *iface, ITfLangBarItem *ite
 		}
 	return E_FAIL;
 }
+
+static HRESULT WINAPI items_listen(ITfLangBarItemMgr *iface, ITfLangBarItemSink *sink, DWORD *cookie, REFGUID name)
+{
+	item_manager *const self = (item_manager *)iface;
+	if (!sink || !cookie || !name)
+		return E_INVALIDARG;
+	item_sink *const place = grow((void **)&self->sinks, &self->sink_count, &self->sink_room, sizeof *place);
+	if (!place)
+		return E_OUTOFMEMORY;
+	*place = (item_sink){*cookie = next_cookie(), *name, sink};
+	CALL(sink, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI items_deafen(ITfLangBarItemMgr *iface, DWORD cookie)
+{
+	item_manager *const self = (item_manager *)iface;
+	for (ULONG index = 0; index < self->sink_count; ++index)
+		if (self->sinks[index].cookie == cookie) {
+			ITfLangBarItemSink *const sink = self->sinks[index].sink;
+			self->sinks[index] = self->sinks[--self->sink_count];
+			CALL(sink, Release);
+			return S_OK;
+		}
+	return CONNECT_E_NOCONNECTION;
+}
+
+static HRESULT WINAPI items_area(ITfLangBarItemMgr *iface, DWORD thread, REFGUID name, RECT *out)
+{
+	if (!name || !out)
+		return E_INVALIDARG;
+	*out = (RECT){0};
+	return S_FALSE;
+}
+
+static HRESULT WINAPI items_status(ITfLangBarItemMgr *iface, ULONG count, const GUID *names, DWORD *out)
+{
+	if (count && (!names || !out))
+		return E_INVALIDARG;
+	for (ULONG index = 0; index < count; ++index) {
+		ITfLangBarItem *const item = find((item_manager *)iface, &names[index]);
+		out[index] = 0;
+		if (item)
+			CALL(item, GetStatus, &out[index]);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI items_number(ITfLangBarItemMgr *iface, ULONG *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = ((item_manager *)iface)->count;
+	return S_OK;
+}
+
+static HRESULT WINAPI items_get_all(ITfLangBarItemMgr *iface, ULONG count, ITfLangBarItem **out, TF_LANGBARITEMINFO *infos, DWORD *status, ULONG *fetched)
+{
+	const item_manager *const self = (item_manager *)iface;
+	const ULONG given = min(count, self->count);
+	if (!out || !fetched)
+		return E_INVALIDARG;
+	for (ULONG index = 0; index < given; ++index) {
+		out[index] = self->items[index];
+		CALL(out[index], AddRef);
+		if (infos)
+			CALL(out[index], GetInfo, &infos[index]);
+		if (status)
+			CALL(out[index], GetStatus, &status[index]);
+	}
+	*fetched = given;
+	return given == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI items_listen_all(ITfLangBarItemMgr *iface, ULONG count, ITfLangBarItemSink **sinks, const GUID *names, DWORD *cookies)
+{
+	HRESULT result = count && (!sinks || !names || !cookies) ? E_INVALIDARG : S_OK;
+	for (ULONG index = 0; index < count && SUCCEEDED(result); ++index)
+		result = items_listen(iface, sinks[index], &cookies[index], &names[index]);
+	return result;
+}
+
+static HRESULT WINAPI items_deafen_all(ITfLangBarItemMgr *iface, ULONG count, DWORD *cookies)
+{
+	HRESULT result = count && !cookies ? E_INVALIDARG : S_OK;
+	for (ULONG index = 0; index < count && SUCCEEDED(result); ++index)
+		result = items_deafen(iface, cookies[index]);
+	return result;
+}
