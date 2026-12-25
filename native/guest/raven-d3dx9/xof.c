@@ -286,3 +286,85 @@ static HRESULT WINAPI save_save(ID3DXFileSaveObject *iface)
 	FREE(data);
 	return fine ? S_OK : D3DXFERR_BADFILE;
 }
+
+static void save_data_free(save_data *self)
+{
+	save_release(&self->owner->ID3DXFileSaveObject_iface);
+	FREE(self);
+}
+
+COUNTED(save_data, save_data, ID3DXFileSaveData)
+
+static HRESULT WINAPI save_data_save(ID3DXFileSaveData *iface, ID3DXFileSaveObject **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = &((save_data *)iface)->owner->ID3DXFileSaveObject_iface;
+	save_add(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI save_data_name(ID3DXFileSaveData *iface, char *name, SIZE_T *size)
+{
+	return give_name(((save_data *)iface)->own->name, name, size);
+}
+
+static HRESULT WINAPI save_data_id(ID3DXFileSaveData *iface, GUID *out)
+{
+	const x_object *const own = ((save_data *)iface)->own;
+	if (!out)
+		return E_POINTER;
+	*out = own->has_id ? own->id : GUID_NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI save_data_type(ID3DXFileSaveData *iface, GUID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((save_data *)iface)->own->of->id;
+	return S_OK;
+}
+
+static HRESULT WINAPI save_data_add_object(ID3DXFileSaveData *iface, REFGUID kind, const char *name, const GUID *id, SIZE_T size, const void *data,
+	ID3DXFileSaveData **out)
+{
+	const save_data *const self = (save_data *)iface;
+	return make_object(self->owner, self->own, kind, name, id, size, data, out);
+}
+
+static HRESULT WINAPI save_data_add_reference(ID3DXFileSaveData *iface, const char *name, const GUID *id)
+{
+	const save_data *const self = (save_data *)iface;
+	x_object *made;
+	if (!name && !id)
+		return D3DXFERR_BADVALUE;
+	x_result result = x_make_reference(self->owner->file, name, id, &made);
+	if (result == X_FINE)
+		result = x_add_child(self->owner->file, self->own, made);
+	return code_of(result);
+}
+
+static HRESULT create_save_data(save_object *owner, x_object *own, ID3DXFileSaveData **out)
+{
+	static ID3DXFileSaveDataVtbl methods = {save_data_query, save_data_add, save_data_release, save_data_save, save_data_name, save_data_id,
+		save_data_type, save_data_add_object, save_data_add_reference};
+	save_data *const self = ALLOC(sizeof *self);
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (save_data){{&methods}, 1, own, owner};
+	save_add(&owner->ID3DXFileSaveObject_iface);
+	*out = &self->ID3DXFileSaveData_iface;
+	return S_OK;
+}
+
+/* ---- the file object ---- */
+
+static void file_free(file_object *self)
+{
+	x_release(self->file);
+	FREE(self);
+}
+
+COUNTED(file_object, file, ID3DXFile)
