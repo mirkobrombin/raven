@@ -65,3 +65,100 @@ static HIC open(const char *code)
 #else
 static HIC open(const char *code) { return ICOpen(ICTYPE_VIDEO, CODE(code), ICMODE_QUERY); }
 #endif
+
+/* What the codec says of itself and of a format. */
+static HIC meet(const char *code, const format *in)
+{
+	const HIC codec = open(code);
+	ICINFO about;
+	DWORD number = 77;
+	note("%s: %d", code, codec != NULL);
+	if (!codec) {
+		note("\n");
+		return NULL;
+	}
+	note(" info %d", (int)ICGetInfo(codec, &about, sizeof about));
+	note(" [%.4s] [%.4s] version %x of %x\n", (char *)&about.fccType, (char *)&about.fccHandler, about.dwVersion, about.dwVersionICM);
+	note("quality %d", (int)ICSendMessage(codec, ICM_GETDEFAULTQUALITY, (DWORD_PTR)&number, 0));
+	note(" %d", number);
+	note(" key %d", (int)ICSendMessage(codec, ICM_GETDEFAULTKEYFRAMERATE, (DWORD_PTR)&number, 0));
+	note(" %d\n", number);
+	static format out;
+	memset(&out, 0x55, sizeof out);
+	note("format %d", (int)ICDecompressGetFormat(codec, in, &out));
+	note(" %dx%d %d bits %d compression %x size %d colours %x %x\n", out.h.biWidth, out.h.biHeight, out.h.biPlanes, out.h.biBitCount, out.h.biCompression, out.h.biSizeImage, out.colours[1], out.colours[77]);
+	static const struct { short bits, how, across, down; } ways[] = {{1, 0, 1, 1}, {4, 0, 1, 1}, {8, 0, 1, 1}, {16, 0, 1, 1}, {16, 3, 1, 1}, {24, 0, 1, 1}, {32, 0, 1, 1}, {32, 3, 1, 1},
+		{8, 0, 1, -1}, {16, 0, 1, -1}, {24, 0, 1, -1}, {8, 0, 2, 2}, {24, 0, 2, 2}, {8, 0, 2, 1}, {16, 0, 1, 2}};
+	note("query %d:", (int)ICDecompressQuery(codec, in, NULL));
+	for (int index = 0; index < (int)ARRAYSIZE(ways); ++index) {
+		set(&out, in->h.biWidth * ways[index].across, in->h.biHeight * ways[index].down, ways[index].bits, ways[index].how);
+		note(" %d", (int)ICDecompressQuery(codec, in, &out));
+	}
+	set(&out, in->h.biWidth - 4, in->h.biHeight, 8, 0);
+	note(" %d", (int)ICDecompressQuery(codec, in, &out));
+	set(&out, in->h.biWidth, in->h.biHeight - 4, 24, 0);
+	note(" %d\n", (int)ICDecompressQuery(codec, in, &out));
+	return codec;
+}
+
+static void draw(HIC codec, format *in, int size, int bits, DWORD how, int direction, int times)
+{
+	static format out;
+	set(&out, in->h.biWidth * times, in->h.biHeight * times * direction, bits, how);
+	const int pitch = pitch_of(out.h.biWidth, bits), height = in->h.biHeight * times;
+	in->h.biSizeImage = size;
+	memset(shown, 0x11, sizeof shown);
+	note("draw %d %d %d %d:", bits, how, direction, times);
+	note(" %d", (int)ICDecompressBegin(codec, in, &out));
+	note(" %d", (int)ICDecompress(codec, 0, &in->h, source, &out.h, shown));
+	note(" %d", (int)ICDecompressEnd(codec));
+	lines(shown, pitch, height);
+}
+
+static void runs(void)
+{
+	static const BYTE stream[] = {5, 0x21, 0, 5, 1, 2, 3, 4, 5, 0, 3, 0x77, 0, 0, 0, 2, 3, 1, 4, 0x9a, 0, 4, 0x12, 0x34, 0x56, 0x78, 0, 0, 16, 0x3c, 0, 0, 1, 7, 0, 1, 9, 9, 0, 1};
+	format in;
+	set(&in, 16, 8, 8, BI_RLE8);
+	const HIC codec = meet("mrle", &in);
+	if (!codec)
+		return;
+	memcpy(source, stream, sizeof stream);
+	draw(codec, &in, sizeof stream, 8, 0, 1, 1);
+	ICClose(codec);
+}
+
+static void squares(int bits)
+{
+	format in;
+	set(&in, 64, 32, bits, CODE("CRAM"));
+	const HIC codec = meet("msvc", &in);
+	if (!codec)
+		return;
+	for (int round = 0; round < 3; ++round) {
+		seed = round * 77 + bits;
+		for (int index = 0; index < 8000; ++index)
+			source[index] = chance();
+		draw(codec, &in, round == 2 ? 501 : 8000, bits, 0, 1, 1);
+	}
+	if (bits == 8)
+		draw(codec, &in, 8000, 8, 0, 1, 2);
+	draw(codec, &in, 8000, bits, 0, -1, 1);
+	if (bits == 16) {
+		draw(codec, &in, 8000, 16, BI_BITFIELDS, 1, 1);
+		draw(codec, &in, 8000, 24, 0, 1, 1);
+	}
+	ICClose(codec);
+}
+
+/* ---- Cinepak ---- */
+
+static BYTE *stream;
+static void put_size(BYTE *at, int size) { at[1] = (BYTE)(size >> 16), at[2] = (BYTE)(size >> 8), at[3] = (BYTE)size; }
+static BYTE *open_part(int kind)
+{
+	BYTE *const at = stream;
+	*at = (BYTE)kind;
+	stream += 4;
+	return at;
+}
