@@ -517,3 +517,23 @@ private:
 	const char *name_;
 	int owned_;
 };
+
+class EXPORT logic_error : public exception {
+public:
+	logic_error(const char *const &);
+	logic_error(const logic_error &);
+	logic_error(logic_error &&);
+	logic_error &operator=(const logic_error &);
+	logic_error &operator=(logic_error &&);
+	virtual ~logic_error();
+};
+
+extern EXPORT istream_withassign cin;
+extern EXPORT ostream_withassign cout, cerr, clog;
+EXPORT ostream &__cdecl flush(ostream &);
+EXPORT ostream &__cdecl endl(ostream &);
+EXPORT ostream &__cdecl ends(ostream &);
+EXPORT istream &__cdecl ws(istream &);
+EXPORT ios &__cdecl dec(ios &);
+EXPORT ios &__cdecl hex(ios &);
+EXPORT ios &__cdecl oct(ios &);
