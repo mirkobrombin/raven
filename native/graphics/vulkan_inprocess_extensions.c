@@ -23,7 +23,7 @@ static const char *const presenting[] = {
 	"VK_KHR_present_id", "VK_KHR_present_wait", "VK_KHR_present_id2", "VK_KHR_present_wait2", "VK_KHR_incremental_present",
 	"VK_GOOGLE_display_timing", "VK_KHR_display_swapchain", "VK_EXT_display_control", "VK_KHR_shared_presentable_image",
 	"VK_EXT_hdr_metadata", "VK_EXT_image_compression_control_swapchain", "VK_NV_present_barrier", "VK_EXT_present_timing",
-	"VK_EXT_present_mode_fifo_latest_ready", "VK_KHR_present_mode_fifo_latest_ready", "VK_AMD_display_native_hdr",
+	"VK_EXT_present_mode_fifo_latest_ready", "VK_KHR_present_mode_fifo_latest_ready", "VK_AMD_display_native_hdr", "VK_NV_low_latency2",
 };
 
 // Their feature structures, by number: older headers lack some of the names.
