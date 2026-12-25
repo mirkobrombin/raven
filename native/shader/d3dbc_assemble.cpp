@@ -419,3 +419,89 @@ private:
 				return number;
 		return std::nullopt;
 	}
+
+	void statement()
+	{
+		uint32_t flags = 0, modifiers = 0;
+		std::optional<uint32_t> predicate;
+		if (take("+"))
+			flags |= 1u << 30;
+		if (take("(")) {
+			std::optional<uint32_t> relative;
+			predicate = source_token(relative);
+			need(")");
+			flags |= 1u << 28;
+		}
+		const uint32_t own_line = line();
+		const std::string whole = lower(word());
+		auto parts = split(whole);
+		const std::string name = parts[0];
+		parts.erase(parts.begin());
+		if (name == "def")
+			return definition(81, 2, 4);
+		if (name == "defi")
+			return definition(48, 7, 4);
+		if (name == "defb")
+			return definition(47, 14, 1);
+		if (name == "phase") {
+			out.push_back(0xfffd);
+			return;
+		}
+		// What the destination does with the result, and how a comparison compares.
+		uint32_t compares = 0;
+		std::erase_if(parts, [&](const std::string &part) {
+			static constexpr std::pair<const char *, uint32_t> results[] = {{"sat", 1u << 20}, {"pp", 2u << 20}, {"centroid", 4u << 20},
+				{"x2", 1u << 24}, {"x4", 2u << 24}, {"x8", 3u << 24}, {"d8", 13u << 24}, {"d4", 14u << 24}, {"d2", 15u << 24}};
+			static constexpr const char *orders[] = {"", "gt", "eq", "ge", "lt", "ne", "le"};
+			for (const auto &[text, value] : results)
+				if (part == text) {
+					modifiers |= value;
+					return true;
+				}
+			for (uint32_t i = 1; i < 7; ++i)
+				if (part == orders[i]) {
+					compares = i;
+					return true;
+				}
+			return false;
+		});
+		if (name == "dcl")
+			return declaration(parts, modifiers);
+		auto opcode = opcode_of(name);
+		if (!opcode || !parts.empty())
+			throw Problem{own_line, "'" + whole + "' is not an instruction"};
+		if (name == "if")
+			*opcode = compares ? 41 : 40;
+		else if (name == "break")
+			*opcode = compares ? 45 : is_register_next() ? 96 : 44;
+		if (compares && *opcode != 41 && *opcode != 45 && *opcode != 94)
+			throw Problem{own_line, "'" + name + "' does not compare"};
+		const auto about = opcodes().at(*opcode & 0xffff);
+		uint32_t dests = about.dests, sources = about.sources;
+		const size_t start = out.size();
+		out.push_back(*opcode | compares << 16 | flags);
+		if ((*opcode & 0xffff) == 66 && major == 1)
+			sources = minor >= 4 ? 1 : 0;
+		else if ((*opcode & 0xffff) == 64)
+			sources = major == 1 && minor >= 4 ? 1 : 0;
+		else if ((*opcode & 0xffff) == 37 && major >= 3)
+			sources = 1;
+		for (uint32_t i = 0; i < dests + sources; ++i) {
+			if (i)
+				need(",");
+			if (i < dests)
+				destination(modifiers, predicate);
+			else
+				source();
+		}
+		finish(start);
+	}
+
+	// "break p0.x" ends a loop by the predicate; a name on another line is the next instruction.
+	bool is_register_next()
+	{
+		return more() && at && tokens[at].line == tokens[at - 1].line && tokens[at].text != ";";
+	}
+};
+
+}
