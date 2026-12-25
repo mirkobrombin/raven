@@ -699,3 +699,90 @@ static void elsewhere(void)
 	result = D3DX(CreateAsyncResourceLoaderW)(NULL, L"none", &loader);
 	note(" resource %x\n", result);
 }
+
+static void files(void)
+{
+	HRESULT extra = 0x1234;
+	image_info info = {0};
+	resource_type *texture = NULL;
+	DWORD done;
+	HANDLE out = CreateFileW(L"d3dx-image.png", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(out, png_alpha, sizeof png_alpha, &done, NULL);
+	CloseHandle(out);
+	HRESULT result = D3DX(GetImageInfoFromFileW)(L"d3dx-image.png", NULL, &info, &extra);
+	note("files: %x %x %d", result, extra, info.Width);
+	result = D3DX(GetImageInfoFromFileA)("d3dx-image.png", NULL, &info, &extra);
+	note(" | %x", result);
+	result = D3DX(GetImageInfoFromFileW)(L"d3dx-missing.png", NULL, &info, &extra);
+	note(" | missing %x %x", result, extra);
+	result = D3DX(GetImageInfoFromFileW)(NULL, NULL, &info, &extra);
+	note(" | null %x", result);
+	result = D3DX(CreateTextureFromFileW)(device, L"d3dx-image.png", NULL, NULL, &texture, &extra);
+	note(" | %x", result);
+	result = D3DX(CreateTextureFromFileW)(device, L"d3dx-missing.png", NULL, NULL, &texture, &extra);
+	note(" | %x %x", result, extra);
+	result = D3DX(GetImageInfoFromResourceW)(NULL, L"none", NULL, &info, &extra);
+	note(" | resource %x %x", result, extra);
+	result = D3DX(CreateTextureFromResourceA)(device, NULL, "none", NULL, NULL, &texture, &extra);
+	note(" %x", result);
+	if (texture) {
+		result = D3DX(SaveTextureToFileW)(WITH_CONTEXT texture, D3DX_DDS, L"d3dx-image.dds");
+		note(" | save %x", result);
+		result = D3DX(GetImageInfoFromFileW)(L"d3dx-image.dds", NULL, &info, NULL);
+		note(" %x", result);
+		show_info(&info);
+	}
+	DeleteFileW(L"d3dx-image.png");
+	DeleteFileW(L"d3dx-image.dds");
+	note("\n");
+	static const char source[] = "#ifdef HALF\nfloat4 main() : SV_Target { return HALF; }\n#endif\n";
+	static const shader_macro defines[] = {{"HALF", "0.5"}, {NULL, NULL}};
+	ID3D10Blob *code = NULL, *errors = NULL;
+	result = D3DX(CompileFromMemory)(source, sizeof source - 1, "name", defines, NULL, "main", "ps_4_0", 0, 0, NULL, &code, &errors, &extra);
+	note("compile %x %x %d %d", result, extra, code != NULL, errors != NULL);
+	code = NULL;
+	result = D3DX(CompileFromMemory)(source, sizeof source - 1, "name", NULL, NULL, "main", "ps_4_0", 0, 0, NULL, &code, &errors, &extra);
+	note(" | wrong %x %x %d %d", result, extra, code != NULL, errors != NULL);
+	errors = NULL;
+	result = D3DX(PreprocessShaderFromMemory)(source, sizeof source - 1, "name", defines, NULL, NULL, &code, &errors, &extra);
+	note(" | text %x %d %d", result, code != NULL, errors != NULL);
+	for (UINT version = 41; version < 45; ++version)
+		note(" version %d", D3DX(CheckVersion)(DIRECT3D == 11 ? 7 : 29, version));
+	note(" %d\n", D3DX(CheckVersion)(8, 43));
+}
+
+#ifdef __i386__
+#define ENTRY __attribute__((force_align_arg_pointer))
+#else
+#define ENTRY
+#endif
+
+/* The device is the one without a card on Windows. */
+#ifdef SHOW_LINES
+#define KIND 5
+#elif DIRECT3D == 11
+#define KIND 1
+#else
+#define KIND 0
+#endif
+
+ENTRY void raven_entry(void)
+{
+	CoInitialize(NULL);
+#if DIRECT3D == 11
+	HRESULT result = D3D11CreateDevice(NULL, KIND, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &device, NULL, &context);
+#else
+	HRESULT (WINAPI *const create)(IDXGIAdapter *, D3D10_DRIVER_TYPE, HMODULE, UINT, D3D10_FEATURE_LEVEL1, UINT, ID3D10Device1 **) =
+		(void *)GetProcAddress(LoadLibraryA("d3d10_1.dll"), "D3D10CreateDevice1");
+	HRESULT result = create(NULL, KIND, NULL, 0, D3D10_FEATURE_LEVEL_10_1, D3D10_1_SDK_VERSION, (ID3D10Device1 **)&device);
+#endif
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = LENGTH(answers);
+#endif
+	note("device %x\n", result);
+	void (*const parts[])(void) = {images, loads, between, saves, more_formats, files, elsewhere};
+	for (int index = 0; index < LENGTH(parts); ++index)
+		parts[index]();
+	measured_end();
+}
