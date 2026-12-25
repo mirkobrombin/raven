@@ -1520,3 +1520,101 @@ static HRESULT WINAPI recordset_put_MarshalOptions(_ADORecordset *face, MarshalO
 	((recordset *)face)->marshal = options;
 	return S_OK;
 }
+
+static HRESULT WINAPI recordset_Find(_ADORecordset *face, BSTR text, ADO_LONGPTR skip, SearchDirectionEnum direction, VARIANT start)
+{
+	recordset *const self = (recordset *)face;
+	const int step = direction == adSearchBackward ? -1 : 1;
+	criteria *wanted;
+	HRESULT status = leave_row(self);
+	BOOL there = TRUE;
+	int place;
+	if (FAILED(status) || FAILED(status = start_place(self, &start, &place)))
+		return status;
+	if (step < 0 && is_forward_only(self))
+		return fail(DB_E_CANTFETCHBACKWARDS);
+	if (place < 0 && is_missing(&start))
+		return fail(adErrNoCurrentRecord);
+	if (FAILED(status = criteria_parse(self->data, text ? text : L"", &wanted)))
+		return status;
+	place = (int)max(min(place + skip * step, WHOLE), BEFORE_FIRST);
+	for (; place >= 0 && SUCCEEDED(status = recordset_reach(self, place, &there)) && there; place += step)
+		if (criteria_match(wanted, self->data->records[self->view.order[place]]))
+			break;
+	criteria_free(wanted);
+	return FAILED(status) ? status : go_to(self, place, adRsnMove);
+}
+
+static HRESULT WINAPI recordset_Cancel(_ADORecordset *face) { return S_OK; }
+
+static HRESULT WINAPI recordset_get_DataSource(_ADORecordset *face, IUnknown **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_putref_DataSource(_ADORecordset *face, IUnknown *source) { return source ? fail(adErrFeatureNotAvailable) : S_OK; }
+
+static HRESULT WINAPI recordset_Save(_ADORecordset *face, VARIANT into, PersistFormatEnum format)
+{
+	recordset *const self = (recordset *)face;
+	const VARIANT *where = &into;
+	const WCHAR *path = self->path;
+	IStream *stream = NULL;
+	HRESULT status = leave_row(self);
+	BOOL again = TRUE;
+	if (FAILED(status))
+		return status;
+	while (V_VT(where) == (VT_BYREF | VT_VARIANT))
+		where = V_VARIANTREF(where);
+	if ((V_VT(where) == VT_DISPATCH || V_VT(where) == VT_UNKNOWN) && V_UNKNOWN(where)) {
+		if (FAILED(IUnknown_QueryInterface(V_UNKNOWN(where), &IID_IStream, (void **)&stream)))
+			return fail(adErrInvalidArgument);
+	} else {
+		if (!is_missing(where)) {
+			if (V_VT(where) != VT_BSTR && V_VT(where) != (VT_BYREF | VT_BSTR))
+				return fail(adErrInvalidArgument);
+			path = V_VT(where) == VT_BSTR ? V_BSTR(where) : *V_BSTRREF(where);
+			again = self->path && path && !lstrcmpiW(self->path, path);
+		}
+		if (!path || !*path)
+			return fail(adErrInvalidArgument);
+		/* The first time the file must not be there; after that it is written anew. */
+		if (FAILED(status = open_file(path, TRUE, again, &stream)))
+			return status;
+	}
+	status = save_recordset(self, stream);
+	IStream_Release(stream);
+	if (SUCCEEDED(status) && path && path != self->path && V_VT(where) != VT_DISPATCH && V_VT(where) != VT_UNKNOWN)
+		set_text(&self->path, path);
+	return status;
+}
+
+static HRESULT WINAPI recordset_OldSave(_ADORecordset *face, BSTR path, PersistFormatEnum format)
+{
+	VARIANT into;
+	V_VT(&into) = path ? VT_BSTR : VT_EMPTY;
+	V_BSTR(&into) = path;
+	return recordset_Save(face, into, format);
+}
+
+static HRESULT WINAPI recordset_get_ActiveCommand(_ADORecordset *face, IDispatch **out)
+{
+	object *const command = ((recordset *)face)->command;
+	if (!out)
+		return E_POINTER;
+	if (command)
+		object_add(command);
+	*out = (IDispatch *)command;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_put_StayInSync(_ADORecordset *face, VARIANT_BOOL stay)
+{
+	((recordset *)face)->stay = stay != VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_StayInSync(_ADORecordset *face, VARIANT_BOOL *out) { return give_truth(((recordset *)face)->stay, out); }
