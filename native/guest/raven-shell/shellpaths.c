@@ -214,3 +214,52 @@ HRESULT WINAPI SHRemoveLocalizedName(LPCWSTR path)
 }
 
 /* ---- new links ---- */
+
+/* The path of a new link in a folder to what a path or a list names. A link to a link is a copy of it, and a drive is called what the shell
+ * shows for it. */
+BOOL WINAPI SHGetNewLinkInfoW(LPCWSTR target, LPCWSTR folder, LPWSTR out, BOOL *copy, UINT flags)
+{
+	WCHAR path[MAX_PATH], name[MAX_PATH + 32];
+	SHFILEINFOW shown;
+	if (!target || !folder || !out || !copy)
+		return FALSE;
+	*out = 0;
+	*copy = FALSE;
+	if (flags & SHGNLI_PIDL ? !raven_path_of_list((PCIDLIST_ABSOLUTE)target, path) : lstrlenW(target) >= MAX_PATH || !lstrcpyW(path, target))
+		return FALSE;
+	const DWORD attributes = GetFileAttributesW(path);
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+		return FALSE;
+	const WCHAR *const extension = PathFindExtensionW(path);
+	*copy = !lstrcmpiW(extension, L".lnk") || !lstrcmpiW(extension, L".pif") || !lstrcmpiW(extension, L".url");
+	if (PathIsRootW(path) && SHGetFileInfoW(path, 0, &shown, sizeof shown, SHGFI_DISPLAYNAME)) {
+		lstrcpyW(name, shown.szDisplayName);
+		PathCleanupSpec(NULL, name);
+	} else {
+		lstrcpyW(name, PathFindFileNameW(path));
+		if (!*copy && !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+			PathRemoveExtensionW(name);
+	}
+	if (!*copy && flags & SHGNLI_PREFIXNAME)
+		lstrcatW(name, L" - Shortcut");
+	if (!*copy && !(flags & SHGNLI_NOLNK))
+		lstrcatW(name, L".lnk");
+	if (!(flags & SHGNLI_NOUNIQUE))
+		return PathYetAnotherMakeUniqueName(out, folder, NULL, name);
+	return PathCombineW(out, folder, name) != NULL;
+}
+
+BOOL WINAPI SHGetNewLinkInfoA(LPCSTR target, LPCSTR folder, LPSTR out, BOOL *copy, UINT flags)
+{
+	WCHAR wide[MAX_PATH], where[MAX_PATH], made[MAX_PATH];
+	if (!target || !folder || !out || !copy || !MultiByteToWideChar(CP_ACP, 0, folder, -1, where, MAX_PATH))
+		return FALSE;
+	if (!(flags & SHGNLI_PIDL) && !MultiByteToWideChar(CP_ACP, 0, target, -1, wide, MAX_PATH))
+		return FALSE;
+	return SHGetNewLinkInfoW(flags & SHGNLI_PIDL ? (LPCWSTR)target : wide, where, made, copy, flags) &&
+		WideCharToMultiByte(CP_ACP, 0, made, -1, out, MAX_PATH, NULL, NULL) != 0;
+}
+
+/* The name without a letter is the old one. */
+#undef SHGetNewLinkInfo
+BOOL WINAPI SHGetNewLinkInfo(LPCSTR target, LPCSTR folder, LPSTR out, BOOL *copy, UINT flags) { return SHGetNewLinkInfoA(target, folder, out, copy, flags); }
