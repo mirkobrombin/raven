@@ -443,3 +443,74 @@ static DEVICE_KIND(Texture2D) *flat_texture(UINT width, UINT height, UINT levels
 		note("(texture %x)", result);
 	return made;
 }
+
+static void between(void)
+{
+	static const texture_load_info usual = {NULL, NULL, 0, 0, -1, 0, 0, -1, -1, -1};
+	D3D(BOX) source = {1, 0, 0, 3, 2, 1}, target = {0, 1, 0, 4, 4, 1};
+	DEVICE_KIND(Texture2D) *const from = flat_texture(4, 4, 3, 2, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, 0);
+	struct { const char *name; texture_load_info load; UINT width, levels, format; } tries[] = {
+		{"as usual", usual, 4, 3, 28}, {"smaller", usual, 2, 2, 28}, {"larger", usual, 8, 4, 28}, {"other format", usual, 4, 3, 10}, {"blocks", usual, 4, 3, 71},
+		{"boxes", {&source, &target, 0, 0, 1, 0, 0, 1, -1, -1}, 4, 3, 28}, {"levels", {NULL, NULL, 1, 0, 1, 1, 0, 1, 2, 1}, 2, 1, 28},
+		{"one level", {NULL, NULL, 0, 0, 1, 0, 0, 1, 1, 1}, 4, 3, 28}, {"no such level", {NULL, NULL, 7, 0, 1, 0, 0, 1, 1, 1}, 4, 3, 28},
+		{"no such element", {NULL, NULL, 0, 0, 1, 5, 0, 1, 1, 1}, 4, 3, 28}, {"zero", {NULL, NULL, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 3, 28}};
+	for (int index = 0; index < LENGTH(tries); ++index) {
+		DEVICE_KIND(Texture2D) *const to = flat_texture(tries[index].width, tries[index].width, tries[index].levels, 2, tries[index].format, 0, 8, 0);
+		const HRESULT result = D3DX(LoadTextureFromTexture)(WITH_CONTEXT (resource_type *)from, &tries[index].load, (resource_type *)to);
+		note("between %s: %x", tries[index].name, result);
+		if (to) {
+			show_texture((resource_type *)to, TRUE);
+			CALL(to, Release);
+		}
+		note("\n");
+	}
+	DEVICE_KIND(Texture2D) *to = flat_texture(4, 4, 3, 2, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, 0);
+	note("without wishes %x\n", D3DX(LoadTextureFromTexture)(WITH_CONTEXT (resource_type *)from, NULL, (resource_type *)to));
+	static const struct { UINT level, filter, usage, bind, misc; } filters[] = {{0, -1, 0, 8}, {1, -1, 0, 8}, {0, 2, 0, 8}, {0, 3, 0, 8}, {0, 4, 0, 8}, {0, 5, 0, 8},
+		{0, 1, 0, 8}, {0, 0, 0, 8}, {0, 9, 0, 8}, {2, 5, 0, 8}, {3, 5, 0, 8}, {-1, 5, 0, 8}, {0, 5, 3, 0}, {0, 5, 1, 8}, {0, -1, 0, 0x28, 1}, {0, 0x600005, 0, 8}, {0, 0x70004, 0, 8}};
+	for (int index = 0; index < LENGTH(filters); ++index) {
+		to = flat_texture(8, 4, 4, 1, DXGI_FORMAT_R8G8B8A8_UNORM, filters[index].usage, filters[index].bind, filters[index].misc);
+		const HRESULT result = D3DX(FilterTexture)(WITH_CONTEXT (resource_type *)to, filters[index].level, filters[index].filter);
+		note("filter %d %x usage %d: %x", filters[index].level, filters[index].filter, filters[index].usage, result);
+		show_texture((resource_type *)to, SUCCEEDED(result));
+		note("\n");
+		CALL(to, Release);
+	}
+	static const UINT ways[] = {0, 0x10000, 0x20000, 0x80000, 0x100000};
+	for (int way = 0; way < LENGTH(ways); ++way) {
+		BYTE heights[8 * 8 * 4], read = 7;
+		const D3D(SUBRESOURCE_DATA) data = {heights, 32, 0};
+		const D3D(TEXTURE2D_DESC) shape = {8, 8, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, 0, 8, 0, 0};
+		DEVICE_KIND(Texture2D) *smooth = NULL;
+		for (int index = 0; index < LENGTH(heights); ++index)
+			heights[index] = 100 + (read = (BYTE)(read * 5 + 3)) % 41;
+		CALL(device, CreateTexture2D, &shape, &data, &smooth);
+		to = flat_texture(8, 8, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 8, 0);
+		note("slopes %x: %x", ways[way], D3DX(ComputeNormalMap)(WITH_CONTEXT smooth, ways[way], 1, 3, to));
+		show_texture((resource_type *)to, TRUE);
+		note("\n");
+		CALL(to, Release);
+		CALL(smooth, Release);
+	}
+	static const UINT normals[][3] = {{0, 16, 1}, {0, 1, 1}, {0, 2, 1}, {0, 4, 1}, {0, 8, 2}, {0x10000, 16, 1}, {0x20000, 16, 1}, {0x40000, 16, 1}, {0x80000, 16, 1}, {0x100000, 16, 1}, {0, 0, 1}, {0, 3, 1}, {0x100000, 8, 5}};
+	DEVICE_KIND(Texture2D) *const height = flat_texture(4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, 0);
+	for (int index = 0; index < LENGTH(normals); ++index) {
+		to = flat_texture(4, 4, 1, 1, index % 2 ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8G8B8A8_SNORM, 0, 8, 0);
+		const HRESULT result = D3DX(ComputeNormalMap)(WITH_CONTEXT height, normals[index][0], normals[index][1], (float)normals[index][2], to);
+		note("normals %x %x: %x", normals[index][0], normals[index][1], result);
+		show_texture((resource_type *)to, SUCCEEDED(result));
+		note("\n");
+		CALL(to, Release);
+	}
+	DEVICE_KIND(Texture2D) *const cube = flat_texture(4, 4, 1, 6, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 8, 4);
+	for (UINT order = 1; order < 8; ++order) {
+		float values[3][36];
+		FillMemory(values, sizeof values, 0);
+		const HRESULT result = D3DX(SHProjectCubeMap)(WITH_CONTEXT order, cube, values[0], order == 3 ? NULL : values[1], values[2]);
+		note("harmonics %d: %x", order, result);
+		for (UINT index = 0; SUCCEEDED(result) && index < order * order; ++index)
+			note(" %d,%d,%d", (int)(values[0][index] * 10000), (int)(values[1][index] * 10000), (int)(values[2][index] * 10000));
+		note("\n");
+	}
+	note("harmonics of what is no cube %x\n", D3DX(SHProjectCubeMap)(WITH_CONTEXT 3, height, (float[36]){0}, NULL, NULL));
+}
