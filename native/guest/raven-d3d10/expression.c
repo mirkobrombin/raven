@@ -151,3 +151,90 @@ static UINT word_at(const BYTE *part, UINT index)
 	memcpy(&value, part + index * sizeof value, sizeof value);
 	return value;
 }
+
+/* The variables an expression reads, from the table that names them and the registers they are given. */
+static BOOL read_inputs(effect *of, expression *self, const BYTE *part, UINT size)
+{
+	enum { COUNT_WORD = 3, FIRST_WORD, HEADER = 28, ENTRY = 20, FLOATS = 2 };
+	if (size < HEADER)
+		return FALSE;
+	const UINT count = word_at(part, COUNT_WORD), first = word_at(part, FIRST_WORD);
+	if (first > size || count > (size - first) / ENTRY)
+		return FALSE;
+	self->inputs = keep(of, count * sizeof *self->inputs);
+	if (count && !self->inputs)
+		return FALSE;
+	for (UINT index = 0; index < count; ++index) {
+		UINT name, element;
+		WORD places[3];
+		memcpy(&name, part + first + index * ENTRY, sizeof name);
+		memcpy(places, part + first + index * ENTRY + sizeof name, sizeof places);
+		if (places[0] != FLOATS || name >= size || !memchr(part + name, 0, size - name))
+			return FALSE;
+		input *const own = &self->inputs[self->input_count++];
+		own->variable = effect_variable(of, (const char *)part + name, FALSE, &element);
+		own->at = places[1] * LANES;
+		own->count = places[2] * LANES;
+		if (!own->variable || !own->variable->bytes)
+			return FALSE;
+		self->value_count = MAX(self->value_count, own->at + own->count);
+	}
+	return TRUE;
+}
+
+static BOOL place_fits(const expression *self, UINT table, UINT at, UINT count, BOOL written)
+{
+	const UINT room = table == TABLE_CONSTANTS ? self->constant_count : table == TABLE_INPUTS ? self->value_count : table == TABLE_OUTPUT ? OUTPUTS :
+		table == TABLE_TEMPORARIES ? TEMPORARIES : 0;
+	return at < room && count <= room - at && (!written || table == TABLE_OUTPUT || table == TABLE_TEMPORARIES);
+}
+
+static BOOL read_instructions(effect *of, expression *self, const BYTE *part, UINT size)
+{
+	const UINT words = size / sizeof(UINT), count = words ? word_at(part, 0) : 0;
+	UINT at = 1;
+	if (count > words)
+		return FALSE;
+	self->instructions = keep(of, count * sizeof *self->instructions);
+	if (count && !self->instructions)
+		return FALSE;
+	for (; self->instruction_count < count; ++self->instruction_count) {
+		instruction *const own = &self->instructions[self->instruction_count];
+		if (words - at < 2)
+			return FALSE;
+		const UINT code = word_at(part, at++);
+		own->operand_count = word_at(part, at++) + 1;
+		own->operation = code >> 20 & 0x7ff;
+		own->first_alone = code >> 31;
+		own->lanes = code & 0xffff;
+		if (own->operand_count > OPERANDS || !own->lanes || own->lanes > LANES)
+			return FALSE;
+		for (UINT index = 0; index < own->operand_count; ++index) {
+			operand *const place = &own->operands[index];
+			const BOOL written = index == own->operand_count - 1;
+			if (words - at < 3)
+				return FALSE;
+			place->indexed = word_at(part, at++) != 0;
+			if (place->indexed) {
+				if (words - at < 4 || written)
+					return FALSE;
+				place->index_table = word_at(part, at++);
+				place->index_at = word_at(part, at++);
+				if (!place_fits(self, place->index_table, place->index_at, 1, FALSE))
+					return FALSE;
+			}
+			place->table = word_at(part, at++);
+			place->at = word_at(part, at++);
+			const UINT lanes = (index == 0 && own->first_alone) || (written && own->operation == OP_DOT) ? 1 : own->lanes;
+			if (!place_fits(self, place->table, place->at, lanes, written))
+				return FALSE;
+			if (place->table == TABLE_TEMPORARIES)
+				self->temporary_count = MAX(self->temporary_count, place->at + LANES);
+		}
+		const number_bits none = {0};
+		number_bits ignored;
+		if (own->operation != OP_DOT && !compute(own->operation, none, none, none, &ignored))
+			return FALSE;
+	}
+	return TRUE;
+}
