@@ -170,6 +170,11 @@ HRESULT vbs_create_object(engine *en, const WCHAR *name, IDispatch **out)
 	return create_for_host(en->site, en->safety, &clsid, out);
 }
 
+HRESULT vbs_find_object(engine *en, const WCHAR *name, const WCHAR *program, IDispatch **out)
+{
+	return object_for_host(en->site, en->safety, name, program, out);
+}
+
 static BOOL syntax_failure(const parse_error *error, script_failure *failure)
 {
 	failure->number = error->number ? error->number : VBS_E_SYNTAX;
