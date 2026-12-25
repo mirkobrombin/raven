@@ -140,3 +140,89 @@ static HRESULT WINAPI info_add(IWMHeaderInfo3 *self, WORD stream, const WCHAR *n
 	return NS_E_ATTRIBUTE_READ_ONLY;
 }
 static HRESULT WINAPI info_delete(IWMHeaderInfo3 *self, WORD stream, WORD index) { return NS_E_ATTRIBUTE_READ_ONLY; }
+
+static HRESULT WINAPI info_markers(IWMHeaderInfo3 *self, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = of_header(self)->header.marker_count;
+	return S_OK;
+}
+static HRESULT WINAPI info_marker(IWMHeaderInfo3 *self, WORD index, WCHAR *name, WORD *room, QWORD *time)
+{
+	const header *const mine = &of_header(self)->header;
+	if (index >= mine->marker_count)
+		return E_INVALIDARG;
+	if (time)
+		*time = mine->markers[index].time;
+	return room ? short_text(mine->markers[index].name, name, room) : S_OK;
+}
+static HRESULT WINAPI info_add_marker(IWMHeaderInfo3 *self, LPCWSTR_WMSDK_TYPE_SAFE name, QWORD time) { return NS_E_INVALID_REQUEST; }
+static HRESULT WINAPI info_remove(IWMHeaderInfo3 *self, WORD index) { return NS_E_INVALID_REQUEST; }
+static HRESULT WINAPI info_scripts(IWMHeaderInfo3 *self, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = of_header(self)->header.script_count;
+	return S_OK;
+}
+static HRESULT WINAPI info_script(IWMHeaderInfo3 *self, WORD index, WCHAR *kind, WORD *kind_room, WCHAR *command, WORD *command_room, QWORD *time)
+{
+	const header *const mine = &of_header(self)->header;
+	HRESULT status = S_OK;
+	if (index >= mine->script_count)
+		return E_INVALIDARG;
+	if (time)
+		*time = mine->scripts[index].time;
+	if (kind_room)
+		status = short_text(mine->scripts[index].kind, kind, kind_room);
+	return FAILED(status) || !command_room ? status : short_text(mine->scripts[index].name, command, command_room);
+}
+static HRESULT WINAPI info_add_script(IWMHeaderInfo3 *self, LPCWSTR_WMSDK_TYPE_SAFE kind, LPCWSTR_WMSDK_TYPE_SAFE command, QWORD time)
+{
+	return NS_E_INVALID_REQUEST;
+}
+static HRESULT WINAPI info_codecs(IWMHeaderInfo3 *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = of_header(self)->header.codec_count;
+	return S_OK;
+}
+static HRESULT WINAPI info_codec(IWMHeaderInfo3 *self, DWORD index, WORD *name_room, WCHAR *name, WORD *description_room, WCHAR *description,
+	WMT_CODEC_INFO_TYPE *type, WORD *size, BYTE *data)
+{
+	const header *const mine = &of_header(self)->header;
+	const codec *item;
+	HRESULT status = S_OK;
+	WORD room;
+	if (index >= mine->codec_count)
+		return E_INVALIDARG;
+	item = &mine->codecs[index];
+	if (type)
+		*type = item->type;
+	if (name_room)
+		status = short_text(item->name, name, name_room);
+	if (SUCCEEDED(status) && description_room)
+		status = short_text(item->description, description, description_room);
+	if (FAILED(status) || !size)
+		return status;
+	room = *size;
+	*size = item->size;
+	if (!data)
+		return S_OK;
+	if (room < item->size)
+		return ASF_BUFFER_TOO_SMALL;
+	memcpy(data, item->data, item->size);
+	return S_OK;
+}
+static HRESULT WINAPI info_add_codec(IWMHeaderInfo3 *self, LPCWSTR_WMSDK_TYPE_SAFE name, LPCWSTR_WMSDK_TYPE_SAFE description, WMT_CODEC_INFO_TYPE type,
+	WORD size, BYTE *data)
+{
+	return NS_E_INVALID_REQUEST;
+}
+const IWMHeaderInfo3Vtbl header_table = {info_query, info_reference, info_release, info_count, info_at, info_named, info_set, info_markers, info_marker,
+	info_add_marker, info_remove, info_scripts, info_script, info_add_script, info_remove, info_codecs, info_codec, info_count, info_indices, info_at_ex,
+	info_modify, info_add, info_delete, info_add_codec};
+
+/* ---- the smaller faces ---- */
