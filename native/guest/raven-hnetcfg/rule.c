@@ -342,3 +342,67 @@ static HRESULT WINAPI rule_get_LocalAddresses(INetFwRule3 *face, BSTR *out) { re
 static HRESULT WINAPI rule_put_LocalAddresses(INetFwRule3 *face, BSTR text) { return rule_set_text((rule *)face, RULE_LOCAL_ADDRESSES, text); }
 static HRESULT WINAPI rule_get_RemoteAddresses(INetFwRule3 *face, BSTR *out) { return get_addresses((rule *)face, RULE_REMOTE_ADDRESSES, out); }
 static HRESULT WINAPI rule_put_RemoteAddresses(INetFwRule3 *face, BSTR text) { return rule_set_text((rule *)face, RULE_REMOTE_ADDRESSES, text); }
+
+static HRESULT WINAPI rule_get_Interfaces(INetFwRule3 *face, VARIANT *out)
+{
+	VariantInit(out);
+	return VariantCopy(out, &((rule *)face)->interfaces);
+}
+
+static HRESULT WINAPI rule_put_Interfaces(INetFwRule3 *face, VARIANT value) { return VariantCopy(&((rule *)face)->interfaces, &value); }
+
+static HRESULT WINAPI rule_get_InterfaceTypes(INetFwRule3 *face, BSTR *out)
+{
+	const WCHAR *const own = ((rule *)face)->texts[RULE_INTERFACE_TYPES];
+	return give_text(out, own && *own ? own : L"All");
+}
+
+static HRESULT WINAPI rule_put_InterfaceTypes(INetFwRule3 *face, BSTR text) { return rule_set_text((rule *)face, RULE_INTERFACE_TYPES, text); }
+
+#define TRUTH_MEMBER(name, part) \
+	static HRESULT WINAPI rule_get_##name(INetFwRule3 *face, VARIANT_BOOL *out) { return *out = ((rule *)face)->part ? VARIANT_TRUE : VARIANT_FALSE, S_OK; } \
+	static HRESULT WINAPI rule_put_##name(INetFwRule3 *face, VARIANT_BOOL value) \
+	{ \
+		((rule *)face)->part = value != VARIANT_FALSE; \
+		return changed((rule *)face); \
+	}
+
+TRUTH_MEMBER(Enabled, enabled)
+TRUTH_MEMBER(EdgeTraversal, edge)
+
+#define BOTH(name) rule_get_##name, rule_put_##name
+
+static const INetFwRule3Vtbl rule_methods = {BASE, BOTH(Name), BOTH(Description), BOTH(ApplicationName), BOTH(ServiceName), BOTH(Protocol), BOTH(LocalPorts),
+	BOTH(RemotePorts), BOTH(LocalAddresses), BOTH(RemoteAddresses), BOTH(IcmpTypesAndCodes), BOTH(Direction), BOTH(Interfaces), BOTH(InterfaceTypes), BOTH(Enabled),
+	BOTH(Grouping), BOTH(Profiles), BOTH(EdgeTraversal), BOTH(Action), BOTH(EdgeTraversalOptions), BOTH(LocalAppPackageId), BOTH(LocalUserOwner),
+	BOTH(LocalUserAuthorizedList), BOTH(RemoteUserAuthorizedList), BOTH(RemoteMachineAuthorizedList), BOTH(SecureFlags)};
+
+static const thing_kind rule_kind = {{&IID_INetFwRule, &IID_INetFwRule2, &IID_INetFwRule3}, rule_members, ARRAYSIZE(rule_members), rule_end};
+
+rule *rule_new(void)
+{
+	rule *const made = thing_new(sizeof *made, &rule_methods, &rule_kind);
+	if (made) {
+		made->protocol = NET_FW_IP_PROTOCOL_ANY;
+		made->direction = NET_FW_RULE_DIR_IN;
+		made->action = NET_FW_ACTION_ALLOW;
+		made->profiles = NET_FW_PROFILE2_ALL;
+	}
+	return made;
+}
+
+/* ---- all of them ---- */
+
+typedef struct {
+	thing base;
+	const WCHAR *place;
+} rule_list;
+
+
+static HRESULT WINAPI rules_get_Count(INetFwRules *face, LONG *out)
+{
+	rule **all;
+	*out = rules_read(((rule_list *)face)->place, &all);
+	rules_free(all, *out);
+	return S_OK;
+}
