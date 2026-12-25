@@ -245,3 +245,85 @@ static int skip_comment(const WCHAR *text, int at)
 	const WCHAR *const end = StrStrW(text + at + 2, L"*/");
 	return end ? (int)(end - text) + 2 : at + lstrlenW(text + at);
 }
+
+/* The next rule of a sheet, without what an @ begins and the marks of old pages around their styles. */
+static BOOL next_rule(const WCHAR *text, int *at, rule *out)
+{
+	int place = *at, depth;
+	for (;;) {
+		while (text[place] && StrChrW(L" \t\r\n;}", text[place]))
+			++place;
+		if (text[place] == '/' && text[place + 1] == '*')
+			place = skip_comment(text, place);
+		else if (!StrCmpNW(text + place, L"<!--", 4))
+			place += 4;
+		else if (!StrCmpNW(text + place, L"-->", 3))
+			place += 3;
+		else if (text[place] == '@') {
+			while (text[place] && text[place] != ';' && text[place] != '{')
+				++place;
+			if (text[place] == '{')
+				for (depth = 0; text[place]; ++place) {
+					depth += text[place] == '{' ? 1 : text[place] == '}' ? -1 : 0;
+					if (!depth)
+						break;
+				}
+			if (text[place])
+				++place;
+		} else {
+			break;
+		}
+	}
+	if (!text[place])
+		return FALSE;
+	out->selector = place;
+	while (text[place] && text[place] != '{')
+		++place;
+	if (!text[place])
+		return FALSE;
+	out->selector_length = place - out->selector;
+	while (out->selector_length > 0 && StrChrW(L" \t\r\n", text[out->selector + out->selector_length - 1]))
+		--out->selector_length;
+	out->body = ++place;
+	while (text[place] && text[place] != '}')
+		place = text[place] == '/' && text[place + 1] == '*' ? skip_comment(text, place) : place + 1;
+	out->body_length = place - out->body;
+	*at = out->end = text[place] ? place + 1 : place;
+	return TRUE;
+}
+
+static BOOL find_rule(const WCHAR *text, int index, rule *out)
+{
+	int at = 0;
+	while (next_rule(text, &at, out))
+		if (!index--)
+			return TRUE;
+	return FALSE;
+}
+
+/* ---- the styles of an element, of a rule, and those in effect ---- */
+
+enum { STYLE_OWN, STYLE_CURRENT, STYLE_RULE };
+
+typedef struct {
+	object base;
+	node *owner;
+	int kind, index;
+} style;
+
+static style *of(object *self) { return (style *)self; }
+
+static void destroy_style(object *self) { object_drop(&of(self)->owner->base); }
+
+static WCHAR *declarations_of(const style *self)
+{
+	if (self->kind == STYLE_RULE) {
+		WCHAR *const whole = sheet_text(self->owner), *made = NULL;
+		rule found;
+		if (whole && find_rule(whole, self->index, &found))
+			made = copy_part(whole + found.body, found.body_length);
+		release_memory(whole);
+		return made ? made : copy_text(L"");
+	}
+	return copy_text(attribute_of(self->owner, L"style") ? attribute_of(self->owner, L"style") : L"");
+}
