@@ -518,3 +518,91 @@ static char *take_string(reader *in)
 }
 
 static x_result read_values(reader *in, const x_template *of, value_buffer *to);
+
+/* Where the values of an object end too early the rest of them are nothing. */
+static x_result leave_out(reader *in, const x_member *member, value_buffer *to, DWORD *whole)
+{
+	static const double nothing;
+	const char *const text = member->type == X_STRING ? x_copy_text(in->file, "", 0) : NULL;
+	*whole = 0;
+	if (member->type == X_STRING)
+		return text && append(to, &text, sizeof text) ? X_FINE : X_NO_MEMORY;
+	return append(to, &nothing, x_type_size(member->type)) ? X_FINE : X_NO_MEMORY;
+}
+
+static x_result read_value(reader *in, const x_member *member, value_buffer *to, DWORD *whole)
+{
+	BOOL fits = TRUE;
+	if (member->type == X_STRUCT)
+		return read_values(in, member->of, to);
+	next_value(in);
+	if (in->kind != (member->type == X_STRING ? T_TEXT : T_NUMBER)) {
+		back(in);
+		if (in->kind == T_CLOSE && in->file->forgiving)
+			return leave_out(in, member, to, whole);
+		return in->kind == T_END ? X_BAD_FILE : X_BAD_VALUE;
+	}
+	*whole = in->whole;
+	switch (member->type) {
+	case X_WORD:
+	case X_SWORD: fits = append(to, &(WORD){(WORD)in->whole}, 2); break;
+	case X_DWORD:
+	case X_SDWORD: fits = append(to, &in->whole, 4); break;
+	case X_FLOAT: fits = append(to, &(float){(float)in->number}, 4); break;
+	case X_DOUBLE: fits = append(to, &in->number, 8); break;
+	case X_CHAR:
+	case X_UCHAR: fits = append(to, &(BYTE){(BYTE)in->whole}, 1); break;
+	case X_STRING: {
+		char *const text = take_string(in);
+		fits = text && append(to, &text, sizeof text);
+		break;
+	}
+	case X_STRUCT: break;
+	}
+	return fits ? X_FINE : X_NO_MEMORY;
+}
+
+static x_result read_values(reader *in, const x_template *of, value_buffer *to)
+{
+	DWORD *const counts = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (of->count + 1) * sizeof *counts);
+	x_result result = counts ? X_FINE : X_NO_MEMORY;
+	for (UINT index = 0; result == X_FINE && index < of->count; ++index) {
+		const x_member *const member = &of->members[index];
+		ULONGLONG times = 1;
+		for (UINT at = 0; at < member->dimensions; ++at) {
+			times *= member->sizes[at].is_member ? counts[member->sizes[at].value] : member->sizes[at].value;
+			if (times > 0xffffffff)
+				result = X_BAD_ARRAY_SIZE;
+		}
+		if (member->type == X_STRUCT && !member->of->count)
+			times = 0;
+		while (result == X_FINE && times--)
+			result = read_value(in, member, to, &counts[index]);
+	}
+	HeapFree(GetProcessHeap(), 0, counts);
+	return result;
+}
+
+x_result x_add_child(x_file *file, x_object *to, x_object *child)
+{
+	x_object **const list = widened(file, to->children, to->count, &to->room, sizeof *list);
+	if (!list)
+		return X_NO_MEMORY;
+	to->children = list;
+	list[to->count++] = child;
+	return X_FINE;
+}
+
+x_result x_make_reference(x_file *file, const char *name, const GUID *id, x_object **out)
+{
+	x_object *const own = x_alloc(file, sizeof *own);
+	if (!own || (name && !(own->name = x_copy_text(file, name, strlen(name)))))
+		return X_NO_MEMORY;
+	own->is_reference = TRUE;
+	if (id) {
+		own->id = *id;
+		own->has_id = TRUE;
+	}
+	*out = own;
+	return X_FINE;
+}
