@@ -182,3 +182,62 @@ HRESULT WINAPI DirectXFileCreate(IDirectXFile **out)
 }
 
 /* ---- the class ---- */
+
+static HRESULT WINAPI factory_query(IClassFactory *iface, REFIID riid, void **out)
+{
+	static const IID *const ids[] = {&IID_IUnknown, &IID_IClassFactory};
+	return find_interface(iface, riid, out, ids, COUNT(ids));
+}
+
+static ULONG WINAPI factory_add(IClassFactory *iface) { return 2; }
+static ULONG WINAPI factory_release(IClassFactory *iface) { return 1; }
+
+static HRESULT WINAPI factory_create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+{
+	IDirectXFile *made;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	HRESULT result = DirectXFileCreate(&made);
+	if (FAILED(result))
+		return result;
+	result = made->lpVtbl->QueryInterface(made, riid, out);
+	made->lpVtbl->Release(made);
+	return result;
+}
+
+static HRESULT WINAPI factory_lock(IClassFactory *iface, BOOL locked)
+{
+	if (locked)
+		InterlockedIncrement(&objects);
+	else
+		InterlockedDecrement(&objects);
+	return S_OK;
+}
+
+HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
+{
+	static IClassFactoryVtbl methods = {factory_query, factory_add, factory_release, factory_create, factory_lock};
+	static IClassFactory factory = {&methods};
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return IsEqualCLSID(clsid, &CLSID_CDirectXFile) ? factory_query(&factory, riid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
+
+HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+
+HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	else if (reason == DLL_PROCESS_DETACH && !reserved && known)
+		x_release(known);
+	return TRUE;
+}
