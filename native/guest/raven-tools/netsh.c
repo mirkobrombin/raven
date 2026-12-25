@@ -394,3 +394,67 @@ static void set_profile(const struct Arguments *arguments, LONG profiles)
 	}
 	leave(L"Ok.\r\n", 0);
 }
+
+static void show_profiles(LONG profiles)
+{
+	static const WCHAR *const names[] = {L"Domain", L"Private", NULL, L"Public"};
+	struct Text text = {0};
+	for (LONG each = NET_FW_PROFILE2_DOMAIN; each <= NET_FW_PROFILE2_PUBLIC; each <<= 1) {
+		VARIANT_BOOL enabled = VARIANT_FALSE, silent = VARIANT_FALSE;
+		NET_FW_ACTION in = NET_FW_ACTION_BLOCK, out = NET_FW_ACTION_ALLOW;
+		if (!(profiles & each))
+			continue;
+		INetFwPolicy2_get_FirewallEnabled(policy, each, &enabled);
+		INetFwPolicy2_get_NotificationsDisabled(policy, each, &silent);
+		INetFwPolicy2_get_DefaultInboundAction(policy, each, &in);
+		INetFwPolicy2_get_DefaultOutboundAction(policy, each, &out);
+		text_put(&text, L"\r\n");
+		text_put(&text, names[each - 1]);
+		text_put(&text, L" Profile Settings: \r\n----------------------------------------------------------------------\r\n");
+		put_line(&text, L"State", enabled ? L"ON" : L"OFF");
+		text_put(&text, L"Firewall Policy                       ");
+		text_put(&text, in == NET_FW_ACTION_BLOCK ? L"BlockInbound" : L"AllowInbound");
+		text_put(&text, out == NET_FW_ACTION_BLOCK ? L",BlockOutbound\r\n" : L",AllowOutbound\r\n");
+		put_line(&text, L"InboundUserNotification", silent ? L"Disable" : L"Enable");
+	}
+	say_text(&text);
+	leave(L"Ok.\r\n", 0);
+}
+
+static void advanced(const struct Arguments *arguments)
+{
+	const WCHAR *const first = arguments->count > 1 ? arguments->items[1] : L"", *const second = arguments->count > 2 ? arguments->items[2] : L"",
+		*const third = arguments->count > 3 ? arguments->items[3] : L"";
+	open_policy();
+	if (equal(first, L"FIREWALL") && equal(third, L"RULE")) {
+		if (equal(second, L"ADD"))
+			add_rule(arguments, 4);
+		if (equal(second, L"SET") || equal(second, L"DELETE") || equal(second, L"SHOW"))
+			work_on_rules(arguments, second, 4);
+	}
+	if (equal(first, L"RESET")) {
+		check(INetFwPolicy2_RestoreLocalFirewallDefaults(policy));
+		leave(L"Ok.\r\n", 0);
+	}
+	if (equal(first, L"SET") && named_profiles(second))
+		set_profile(arguments, named_profiles(second));
+	if (equal(first, L"SHOW") && named_profiles(second))
+		show_profiles(named_profiles(second));
+	leave(L"The following command was not found.", 1);
+}
+
+/* ---- the older FIREWALL context ---- */
+
+/* A value by its name or, where none is named, by its place. */
+static const WCHAR *older_value(const struct Arguments *arguments, const WCHAR *name, DWORD place)
+{
+	const WCHAR *const named = value_of(arguments, 3, name);
+	if (named)
+		return named;
+	if (3 + place >= arguments->count)
+		return NULL;
+	for (DWORD index = 0; arguments->items[3 + place][index]; ++index)
+		if (arguments->items[3 + place][index] == L'=')
+			return NULL;
+	return arguments->items[3 + place];
+}
