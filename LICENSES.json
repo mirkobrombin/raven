@@ -1383,6 +1383,7 @@
         "native/guest/raven-dsdmo/effects.c",
         "native/guest/raven-dsdmo/effects.h",
         "native/guest/raven-dsdmo/object.c",
+        "native/guest/raven-dsound/effects.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
