@@ -519,3 +519,97 @@ streambuf *strstreambuf::setbuf(char *, int length)
 		growth_ = length;
 	return this;
 }
+
+int strstreambuf::doallocate()
+{
+	const int had = blen(), wanted = had + (growth_ > 0 ? growth_ : 1), size = wanted;
+	char *const memory = static_cast<char *>(allocate_ ? allocate_(size) : ::operator new(size));
+	if (!memory)
+		return EOF;
+	char *const old = base_;
+	if (old) {
+		memcpy(memory, old, had);
+		const ptrdiff_t moved = memory - old;
+		if (get_end_) {
+			get_first_ += moved;
+			get_ += moved;
+			get_end_ += moved;
+		}
+		if (put_end_) {
+			put_first_ += moved;
+			put_ += moved;
+			put_end_ += moved;
+		}
+	}
+	if (release_)
+		release_(old);
+	else
+		delete old;
+	owned_ = 0;
+	base_ = memory;
+	base_end_ = memory + size;
+	return 1;
+}
+
+int strstreambuf::overflow(int letter)
+{
+	if (put_ >= put_end_) {
+		if (!growing_ || doallocate() == EOF)
+			return EOF;
+		if (put_end_)
+			put_end_ = base_end_;
+		else
+			setp(get_end_ ? get_end_ : base_, base_end_);
+	}
+	if (letter != EOF)
+		*put_++ = char(letter);
+	return 1;
+}
+
+/* What was written can be read as soon as it is there. */
+int strstreambuf::underflow()
+{
+	if (get_ >= get_end_ && put_ > get_end_)
+		setg(get_first_ ? get_first_ : base_, get_ ? get_ : base_, put_);
+	return get_ < get_end_ ? byte(*get_) : EOF;
+}
+
+streampos strstreambuf::seekoff(streamoff by, ios::seek_dir from, int which)
+{
+	if (from < ios::beg || from > ios::end || !(which & (ios::in | ios::out)))
+		return EOF;
+	char *put = put_, *get = get_;
+	if (which & ios::in) {
+		underflow();
+		get = (from == ios::beg ? get_first_ : from == ios::cur ? get_ : get_end_) + by;
+		if (get < get_first_ || get > get_end_)
+			return EOF;
+	}
+	if (which & ios::out) {
+		if (!put_end_ && (!growing_ || overflow(EOF) == EOF))
+			return EOF;
+		put = (from == ios::beg ? put_first_ : from == ios::cur ? put_ : put_end_) + by;
+		if (put < put_first_)
+			return EOF;
+		if (put > put_end_) {
+			const ptrdiff_t place = put - put_first_, missing = put - base_end_;
+			const int growth = growth_;
+			if (!growing_)
+				return EOF;
+			if (missing > 0) {
+				if (growth_ < missing)
+					growth_ = int(by > missing ? by : missing);
+				const int made = doallocate();
+				growth_ = growth;
+				if (made == EOF)
+					return EOF;
+				put = put_first_ + place;
+			}
+		}
+	}
+	if (which & ios::in)
+		get_ += get - get_;
+	if (which & ios::out)
+		put_ = put;
+	return streampos(which & ios::out ? put_ - put_first_ : get_ - get_first_);
+}
