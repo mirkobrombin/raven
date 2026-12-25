@@ -771,3 +771,93 @@ static void *moved(void *pointer, const void *from, size_t size, BYTE *to)
 	const size_t offset = (size_t)((const BYTE *)pointer - (const BYTE *)from);
 	return pointer && offset < size ? to + offset : NULL;
 }
+
+static HRESULT join_buffers(const mesh_set *set, BOOL effects, DWORD total, ID3DXBuffer **out)
+{
+	const size_t entry = effects ? sizeof(D3DXEFFECTINSTANCE) : sizeof(D3DXMATERIAL);
+	size_t size = (total * entry + 7) & ~(size_t)7, at = size;
+	DWORD made = 0;
+	for (UINT index = 0; index < set->count; ++index) {
+		ID3DXBuffer *const from = effects ? set->list[index].effects : set->list[index].materials;
+		size += from ? (ID3DXBuffer_GetBufferSize(from) + 7) & ~7u : 0;
+	}
+	const HRESULT result = D3DXCreateBuffer((DWORD)size, out);
+	if (FAILED(result))
+		return result;
+	BYTE *const start = ID3DXBuffer_GetBufferPointer(*out);
+	for (UINT index = 0; index < set->count; ++index) {
+		ID3DXBuffer *const from = effects ? set->list[index].effects : set->list[index].materials;
+		if (!from)
+			continue;
+		const void *const old = ID3DXBuffer_GetBufferPointer(from);
+		const DWORD length = ID3DXBuffer_GetBufferSize(from);
+		memcpy(start + at, old, length);
+		for (DWORD each = 0; each < set->list[index].material_count; ++each, ++made) {
+			if (!effects) {
+				D3DXMATERIAL *const own = &((D3DXMATERIAL *)start)[made];
+				*own = ((const D3DXMATERIAL *)old)[each];
+				own->pTextureFilename = moved(own->pTextureFilename, old, length, start + at);
+				continue;
+			}
+			D3DXEFFECTINSTANCE *const own = &((D3DXEFFECTINSTANCE *)start)[made];
+			*own = ((const D3DXEFFECTINSTANCE *)old)[each];
+			own->pEffectFilename = moved(own->pEffectFilename, old, length, start + at);
+			own->pDefaults = moved(own->pDefaults, old, length, start + at);
+			for (DWORD value = 0; own->pDefaults && value < own->NumDefaults; ++value) {
+				own->pDefaults[value].pParamName = moved(own->pDefaults[value].pParamName, old, length, start + at);
+				own->pDefaults[value].pValue = moved(own->pDefaults[value].pValue, old, length, start + at);
+			}
+		}
+		at += (length + 7) & ~7u;
+	}
+	return D3D_OK;
+}
+
+static HRESULT join_set(const mesh_set *set, DWORD flags, IDirect3DDevice9 *device, loaded_mesh *out)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	ID3DXMesh **const meshes = ALLOC(set->count * sizeof *meshes);
+	DWORD *attributes, materials = 0, faces = 0;
+	if (!meshes)
+		return E_OUTOFMEMORY;
+	/* The joined mesh has the values of the one with the most. */
+	UINT richest = 0;
+	for (UINT index = 0; index < set->count; ++index) {
+		meshes[index] = set->list[index].mesh;
+		if (meshes[index]->lpVtbl->GetNumBytesPerVertex(meshes[index]) > set->list[richest].mesh->lpVtbl->GetNumBytesPerVertex(set->list[richest].mesh))
+			richest = index;
+		materials += set->list[index].material_count;
+		faces += meshes[index]->lpVtbl->GetNumFaces(meshes[index]);
+	}
+	meshes[richest]->lpVtbl->GetDeclaration(meshes[richest], declaration);
+	HRESULT result = D3DXConcatenateMeshes(meshes, set->count, flags & 0x1ffff, set->places, NULL, declaration, device, &out->mesh);
+	FREE(meshes);
+	if (SUCCEEDED(result) && materials && SUCCEEDED(result = join_buffers(set, FALSE, materials, &out->materials)))
+		result = join_buffers(set, TRUE, materials, &out->effects);
+	out->material_count = materials;
+	if (SUCCEEDED(result))
+		result = D3DXCreateBuffer(faces * 3 * sizeof(DWORD), &out->adjacency);
+	if (SUCCEEDED(result) && SUCCEEDED(result = out->mesh->lpVtbl->LockAttributeBuffer(out->mesh, 0, &attributes))) {
+		DWORD *const adjacency = ID3DXBuffer_GetBufferPointer(out->adjacency);
+		DWORD face_at = 0, material_at = 0;
+		for (UINT index = 0; index < set->count; ++index) {
+			const loaded_mesh *const own = &set->list[index];
+			const DWORD count = own->mesh->lpVtbl->GetNumFaces(own->mesh);
+			const DWORD *const from = ID3DXBuffer_GetBufferPointer(own->adjacency);
+			DWORD *old;
+			for (DWORD edge = 0; edge < count * 3; ++edge)
+				adjacency[face_at * 3 + edge] = from[edge] < count ? from[edge] + face_at : NOWHERE;
+			if (SUCCEEDED(own->mesh->lpVtbl->LockAttributeBuffer(own->mesh, D3DLOCK_READONLY, &old))) {
+				for (DWORD face = 0; face < count; ++face)
+					attributes[face_at + face] = old[face] + material_at;
+				own->mesh->lpVtbl->UnlockAttributeBuffer(own->mesh);
+			}
+			face_at += count;
+			material_at += own->material_count;
+		}
+		out->mesh->lpVtbl->UnlockAttributeBuffer(out->mesh);
+	}
+	if (FAILED(result))
+		free_loaded(out);
+	return result;
+}
