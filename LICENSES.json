@@ -1260,6 +1260,7 @@
         "native/guest/raven-msado15/error.c",
         "native/guest/raven-msado15/event.c",
         "native/guest/raven-msado15/field.c",
+        "native/guest/raven-msado15/find.c",
         "native/guest/raven-msado15/make_idl.py",
         "native/guest/raven-msado15/object.c",
         "native/guest/raven-msado15/property.c",
