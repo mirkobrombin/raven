@@ -179,3 +179,91 @@ static int check_kernel(void)
 	CHECK(!call(on_one, clReleaseKernel)(kernel));
 	return 0;
 }
+
+static int check_image(void)
+{
+	struct { UINT type; SIZE_T width, height, depth, array, row_pitch, slice_pitch; UINT levels, samples; object buffer; } about = {0x10f1, 6, 4, 0, 0, 32};
+	const UINT format[2] = {0x10b5, 0x10da};
+	const SIZE_T origin[3] = {1, 1, 0}, region[3] = {3, 2, 1}, items[2] = {6, 4};
+	BOOL images = FALSE;
+	BYTE pixels[128], back[64];
+	UINT shaded[24];
+	int error = 1;
+	CHECK(!call(ask, clGetDeviceInfo)(device, 0x1016, sizeof images, &images, NULL));
+	if (!images)
+		return 0;
+	for (int index = 0; index < 128; ++index)
+		pixels[index] = (BYTE)index;
+	const object image = call(make_image, clCreateImage)(context, 4 | 32, format, &about, pixels, &error);
+	CHECK(image && !error);
+	FillMemory(back, sizeof back, 0xee);
+	CHECK(!call(move_image, clEnqueueReadImage)(queue, image, TRUE, origin, region, 16, 0, back, 0, NULL, NULL));
+	CHECK(back[0] == 36 && back[11] == 47 && back[12] == 0xee && back[16] == 68 && back[27] == 79 && back[28] == 0xee);
+	const object kernel = call(make_kernel, clCreateKernel)(program, "shade", &error);
+	const object buffer = call(make_buffer, clCreateBuffer)(context, 1, sizeof shaded, NULL, &error);
+	const set_argument set = call(set_argument, clSetKernelArg);
+	CHECK(kernel && buffer && !set(kernel, 0, sizeof image, &image) && !set(kernel, 1, sizeof buffer, &buffer));
+	CHECK(!call(run, clEnqueueNDRangeKernel)(queue, kernel, 2, NULL, items, NULL, 0, NULL, NULL));
+	CHECK(!call(move, clEnqueueReadBuffer)(queue, buffer, TRUE, 0, sizeof shaded, shaded, 0, NULL, NULL));
+	CHECK(shaded[0] == 1 && shaded[5] == 21 && shaded[6] == 33 && shaded[23] == 117);
+	call(on_one, clReleaseKernel)(kernel);
+	call(on_one, clReleaseMemObject)(buffer);
+	call(on_one, clReleaseMemObject)(image);
+	return 0;
+}
+
+static HANDLE heard;
+static object told_event;
+static LONG told_status = 1;
+static void WINAPI hear_event(object event, int status, void *user)
+{
+	told_event = event;
+	told_status = status;
+	SetEvent((HANDLE)user);
+}
+
+static int check_events(void)
+{
+	int data[4] = {1, 2, 3, 4}, back[4] = {0}, error = 1, status = -1;
+	object done = NULL;
+	heard = CreateEventW(NULL, FALSE, FALSE, NULL);
+	const object gate = call(make_event, clCreateUserEvent)(context, &error);
+	const object buffer = call(make_buffer, clCreateBuffer)(context, 1 | 32, sizeof data, data, &error);
+	CHECK(gate && buffer && !error);
+	CHECK(!call(move, clEnqueueReadBuffer)(queue, buffer, FALSE, 0, sizeof back, back, 1, &gate, &done) && !call(on_one, clFlush)(queue));
+	CHECK(!call(hear, clSetEventCallback)(done, 0, hear_event, heard));
+	CHECK(WaitForSingleObject(heard, 50) == WAIT_TIMEOUT && !back[0]);
+	CHECK(!call(ask, clGetEventInfo)(done, 0x11d3, sizeof status, &status, NULL) && status > 0);
+	CHECK(!call(set_status, clSetUserEventStatus)(gate, 0));
+	CHECK(!WaitForSingleObject(heard, 10000) && told_event == done && !told_status && back[0] == 1 && back[3] == 4);
+	call(on_one, clReleaseEvent)(done);
+	call(on_one, clReleaseEvent)(gate);
+	call(on_one, clReleaseMemObject)(buffer);
+	CHECK(!call(on_one, clReleaseProgram)(program) && !call(on_one, clReleaseCommandQueue)(queue) && !call(on_one, clReleaseContext)(context));
+	return 0;
+}
+
+void raven_entry(void)
+{
+	static int (*const parts[])(void) = {check_platform, check_buffers, check_kernel, check_image, check_events};
+	static const char *const names[] = {"platform", "buffers", "kernel", "image", "events"};
+	const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+	char line[128];
+	DWORD done;
+	UINT count = 0;
+	int failures = 0;
+	library = LoadLibraryW(L"opencl.dll");
+	if (library && call(list_platforms, clGetPlatformIDs)(0, NULL, &count) == -1001) {
+		WriteFile(output, line, wsprintfA(line, "no OpenCL on this host\r\n"), &done, NULL);
+		ExitProcess(0);
+	}
+	for (int index = 0; library && !failures && index < (int)ARRAYSIZE(parts); ++index) {
+		const int failed = parts[index]();
+		if (failed)
+			WriteFile(output, line, wsprintfA(line, "FAIL %s, line %d\r\n", names[index], failed), &done, NULL);
+		failures += failed != 0;
+	}
+	if (library && !failures)
+		WriteFile(output, line, wsprintfA(line, "%d checks passed\r\n", checks), &done, NULL);
+	ExitProcess(library ? failures : 1);
+}
