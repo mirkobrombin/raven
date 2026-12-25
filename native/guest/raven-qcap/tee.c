@@ -167,3 +167,91 @@ static void input_flush(pin *self, BOOL begins)
 		}
 	}
 }
+
+/* Without an input there is no type for the outputs. */
+static void input_left(pin *self)
+{
+	for (ULONG index = 0; index < outputs(self->owner); ++index) {
+		IPin *const peer = output_at(self->owner, index)->pin.peer;
+		if (!peer)
+			continue;
+		IPin_AddRef(peer);
+		IPin_Disconnect(peer);
+		IPin_Disconnect(&output_at(self->owner, index)->pin.face);
+		IPin_Release(peer);
+	}
+}
+
+/* ---- the outputs ---- */
+
+static HRESULT output_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	const pin *const input = self->owner->pins[0];
+	return !input->peer ? VFW_E_NOT_CONNECTED : index ? VFW_S_NO_MORE_ITEMS : copy_type(out, &input->type);
+}
+
+static BOOL output_accepts(pin *self, const AM_MEDIA_TYPE *type)
+{
+	const pin *const input = self->owner->pins[0];
+	return input->peer && same_type(type, &input->type);
+}
+
+static void output_buffers(pin *self, ALLOCATOR_PROPERTIES *wanted)
+{
+	const pin *const input = self->owner->pins[0];
+	if (!input->allocator || FAILED(IMemAllocator_GetProperties(input->allocator, wanted)))
+		*wanted = (ALLOCATOR_PROPERTIES){1, max(input->type.lSampleSize, 1), 1, 0};
+}
+
+static pin *add_output(filter *self);
+static HRESULT output_joined(pin *self)
+{
+	filter *const owner = self->owner;
+	if (((tee *)owner)->smart)
+		return S_OK;
+	for (ULONG index = 0; index < outputs(owner); ++index)
+		if (!output_at(owner, index)->pin.peer)
+			return S_OK;
+	return add_output(owner) ? S_OK : E_OUTOFMEMORY;
+}
+
+static const pin_class input_class = {.accepts = input_accepts, .receive = input_receive, .ended = input_ended, .flush = input_flush, .segment = input_segment, .left = input_left};
+static const pin_class output_class = {.accepts = output_accepts, .offer = output_offer, .buffers = output_buffers, .joined = output_joined};
+
+static pin *add_output(filter *self)
+{
+	const ULONG number = outputs(self);
+	const BOOL smart = ((tee *)self)->smart;
+	WCHAR name[16];
+	wsprintfW(name, smart ? number ? L"Preview" : L"Capture" : L"Output%lu", number + 1);
+	output *const made = (output *)add_pin(self, sizeof *made, PINDIR_OUTPUT, name, &output_class);
+	if (!made)
+		return NULL;
+	InitializeCriticalSection(&made->lock);
+	InitializeConditionVariable(&made->changed);
+	made->last = &made->first;
+	made->shows = smart && number;
+	return &made->pin;
+}
+
+/* ---- the filter ---- */
+
+static HRESULT tee_stop(filter *self)
+{
+	for (ULONG index = 0; index < outputs(self); ++index) {
+		output *const to = output_at(self, index);
+		if (!to->thread)
+			continue;
+		EnterCriticalSection(&to->lock);
+		to->leaving = TRUE;
+		WakeAllConditionVariable(&to->changed);
+		LeaveCriticalSection(&to->lock);
+		if (to->pin.allocator)
+			IMemAllocator_Decommit(to->pin.allocator);
+		WaitForSingleObject(to->thread, INFINITE);
+		CloseHandle(to->thread);
+		to->thread = NULL;
+		drop_all(to);
+	}
+	return S_OK;
+}
