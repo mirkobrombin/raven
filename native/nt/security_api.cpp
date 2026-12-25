@@ -762,24 +762,79 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 					nodes[node].denied |= mask & ~nodes[node].granted;
 					continue;
 				}
-				const auto sid = call.read(at + 8, sid_length(call, at + 8));
-				const bool applies = std::any_of(mine.begin(), mine.end(), [&](const auto &candidate) { return candidate == sid; });
-				if (applies && entry[0] == 0)
-					granted |= mask & ~denied;
-				else if (applies && entry[0] == 1)
-					denied |= mask & ~granted;
-				at += size;
+				uint32_t common = ~0U;
+				for (size_t child = node + 1; child < end_of(node); ++child)
+					if (nodes[child].level == nodes[node].level + 1)
+						common &= nodes[child].granted;
+				nodes[node].granted |= common & ~nodes[node].denied;
 			}
 		}
-		// MAXIMUM_ALLOWED asks for everything the descriptor grants.
-		const bool maximum = wanted & 0x02000000U;
-		const bool allowed = maximum ? granted != 0 : wanted && (granted & wanted) == wanted;
-		call.store<uint32_t>(call[6], maximum ? granted : allowed ? wanted : 0);
+		return nodes;
+	};
+	// What the caller is told of one node: MAXIMUM_ALLOWED asks for everything the descriptor grants.
+	const auto outcome = [](const TypeNode &node, uint32_t wanted) {
+		if (wanted & maximum_allowed)
+			return std::pair{node.granted, node.granted != 0};
+		const bool allowed = wanted && (node.granted & wanted) == wanted;
+		return std::pair{allowed ? wanted : 0U, allowed};
+	};
+	registry.add("AccessCheck", 8, [&objects, specific_rights, access_to, outcome](ApiCall &call) {
+		if (!objects.object_as<AccessToken>(call[1]) || !call[0] || !call[6] || !call[7]) {
+			call.fail(call[0] && call[6] && call[7] ? 6 : 87);
+			return;
+		}
+		const auto wanted = specific_rights(call, call.u32(2), call[3]);
+		const auto [granted, allowed] = outcome(access_to(call, call[0], wanted, {TypeNode{}})[0], wanted);
+		call.store<uint32_t>(call[6], granted);
 		call.store<uint32_t>(call[7], allowed);
 		if (!allowed)
 			call.set_last_error(5);
 		call.ret(1);
 	});
+	// The same over a tree of types: descriptor, the principal's account, token, access, types and their count, mapping, privileges and
+	// their size, then the access granted and the outcome: of the first node, or of each one in the list's order.
+	for (const bool each : {false, true})
+		registry.add(each ? "AccessCheckByTypeResultList" : "AccessCheckByType", 11,
+			[&objects, specific_rights, access_to, outcome, each](ApiCall &call) {
+			const uint32_t count = call.u32(5);
+			if (!call[0] || !call[9] || !call[10] || (count && !call[4]) || (each && !count) || count > 0x10000) {
+				call.fail(87);
+				return;
+			}
+			if (!objects.object_as<AccessToken>(call[2])) {
+				call.fail(6);
+				return;
+			}
+			std::vector<TypeNode> nodes(std::max(count, 1U));
+			const size_t width = call.pointer_width(), size = width == 4 ? 8 : 16;
+			for (uint32_t index = 0; index < count; ++index) {
+				const uint64_t at = call[4] + index * size;
+				nodes[index].level = call.load<uint16_t>(at);
+				nodes[index].type = call.read(call.load_pointer(at + width), 16);
+				// The first is the root and there is no other; each goes at most one level below the one before.
+				if (index ? !nodes[index].level || nodes[index].level > nodes[index - 1].level + 1 : nodes[index].level != 0) {
+					call.fail(87);
+					return;
+				}
+			}
+			const auto wanted = specific_rights(call, call.u32(3), call[6]);
+			nodes = access_to(call, call[0], wanted, std::move(nodes));
+			if (each) {
+				for (uint32_t index = 0; index < count; ++index) {
+					const auto [granted, allowed] = outcome(nodes[index], wanted);
+					call.store<uint32_t>(call[9] + 4 * index, granted);
+					// These are errors, not truth values.
+					call.store<uint32_t>(call[10] + 4 * index, allowed ? 0 : 5);
+				}
+			} else {
+				const auto [granted, allowed] = outcome(nodes[0], wanted);
+				call.store<uint32_t>(call[9], granted);
+				call.store<uint32_t>(call[10], allowed);
+				if (!allowed)
+					call.set_last_error(5);
+			}
+			call.ret(1);
+		});
 	// DsMakeSpn: "class/instance[:port][/service]", the instance being the service's host when none is named and the service part left
 	// out when it is the instance itself. The length is in characters with the terminator, the needed one when the buffer is short.
 	for (const bool wide : {true, false})
