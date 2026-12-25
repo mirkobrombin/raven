@@ -550,3 +550,101 @@ static void drop_older(void)
 	note(" seven %d", left(draw));
 	note(" one %d\n", left(older));
 }
+
+static void old_objects(void)
+{
+	static const struct { const char *name; const IID *iid; } faces[] = {{"one", &IID_IDirect3D}, {"two", &IID_IDirect3D2}, {"three", &IID_IDirect3D3}, {"seven", &IID_IDirect3D7}};
+	for (int at = 0; at < (int)ARRAYSIZE(faces); ++at) {
+		void *found = NULL, *back = NULL;
+		note("old space %s %x", faces[at].name, (int)IDirectDraw_QueryInterface(older, faces[at].iid, &found));
+		if (found)
+			note(" back %x %d", (int)IUnknown_QueryInterface((IUnknown *)found, &IID_IDirectDraw, &back), back == older);
+		left(back);
+		note(" left %d\n", left(found));
+	}
+	IDirect3D3 *third = NULL;
+	IDirectDraw_QueryInterface(older, &IID_IDirect3D3, (void **)&third);
+	if (third) {
+		note("old devices %x", (int)IDirect3D3_EnumDevices(third, seen_old_device, NULL));
+		note("\n");
+		D3DFINDDEVICESEARCH search = {.dwSize = sizeof search, .dwFlags = D3DFDS_GUID, .guid = IID_IDirect3DRGBDevice};
+		D3DFINDDEVICERESULT result = {.dwSize = sizeof result};
+		note("find %x", (int)IDirect3D3_FindDevice(third, &search, &result));
+		note(" %d size %d", IsEqualGUID(&result.guid, &IID_IDirect3DRGBDevice), (int)result.dwSize);
+		search.dwFlags = D3DFDS_COLORMODEL;
+		search.dcmColorModel = D3DCOLOR_RGB;
+		result.dwSize = sizeof result;
+		note(" model %x", (int)IDirect3D3_FindDevice(third, &search, &result));
+		search.dwSize = 4;
+		note(" short %x\n", (int)IDirect3D3_FindDevice(third, &search, &result));
+	}
+	left(third);
+}
+
+static void third(void)
+{
+	IDirect3D3 *old = NULL;
+	IDirect3DDevice3 *on = NULL;
+	IDirectDrawSurface4 *four = NULL;
+	IDirect3DViewport3 *view = NULL, *found = NULL;
+	IDirect3DMaterial3 *material = NULL;
+	IDirect3DLight *light = NULL, *next = NULL;
+	IDirectDraw_QueryInterface(older, &IID_IDirect3D3, (void **)&old);
+	IDirectDrawSurface7_QueryInterface(target, &IID_IDirectDrawSurface4, (void **)&four);
+	note("three %x", (int)IDirect3D3_CreateDevice(old, &IID_IDirect3DRGBDevice, four, &on, NULL));
+	if (!on) {
+		note("\n");
+		return;
+	}
+	void *other = NULL;
+	note(" two %x", (int)IDirect3DDevice3_QueryInterface(on, &IID_IDirect3DDevice2, &other));
+	left(other);
+	other = NULL;
+	note(" seven %x", (int)IDirect3DDevice3_QueryInterface(on, &IID_IDirect3DDevice7, &other));
+	left(other);
+	note(" one %x\n", (int)IDirect3DDevice3_QueryInterface(on, &IID_IDirect3DDevice, &other));
+	left(other);
+	for (int state = 0; state < 155; ++state) {
+		DWORD value = 0xabcdef;
+		const HRESULT status = IDirect3DDevice3_GetRenderState(on, state, &value);
+		note("old state %d %x %x\n", state, (int)status, (int)value);
+	}
+	for (int state = 0; state < 10; ++state) {
+		DWORD value = 0xabcdef;
+		const HRESULT status = IDirect3DDevice3_GetLightState(on, state, &value);
+		note("light state %d %x %x\n", state, (int)status, (int)value);
+	}
+	for (int state = 1; state < 25; ++state) {
+		DWORD value = 0xabcdef;
+		const HRESULT status = IDirect3DDevice3_GetTextureStageState(on, 0, state, &value);
+		note("old stage %d %x %x\n", state, (int)status, (int)value);
+	}
+	D3DVIEWPORT2 about = {sizeof about, 0, 0, SIDE, SIDE, -1, 1, 2, 2, 0, 1}, back = {.dwSize = sizeof back};
+	D3DVIEWPORT first = {.dwSize = sizeof first};
+	note("view %x", (int)IDirect3D3_CreateViewport(old, &view, NULL));
+	note(" set early %x", (int)IDirect3DViewport3_SetViewport2(view, &about));
+	note(" current %x", (int)IDirect3DDevice3_GetCurrentViewport(on, &found));
+	note(" use early %x", (int)IDirect3DDevice3_SetCurrentViewport(on, view));
+	note(" add %x", (int)IDirect3DDevice3_AddViewport(on, view));
+	note(" again %x", (int)IDirect3DDevice3_AddViewport(on, view));
+	note(" get %x", (int)IDirect3DViewport3_GetViewport2(view, &back));
+	note(" set %x", (int)IDirect3DViewport3_SetViewport2(view, &about));
+	note(" old %x", (int)IDirect3DViewport3_GetViewport(view, &first));
+	note(" %d %d %d %d", thousand(first.dvScaleX), thousand(first.dvScaleY), thousand(first.dvMaxX), thousand(first.dvMaxY));
+	note(" use %x", (int)IDirect3DDevice3_SetCurrentViewport(on, view));
+	note(" next %x", (int)IDirect3DDevice3_NextViewport(on, NULL, &found, D3DNEXT_HEAD));
+	note(" %d\n", found == view);
+	left(found);
+	first = (D3DVIEWPORT){sizeof first, 0, 0, SIDE, SIDE, 16, 8, 1, 1, 0, 1};
+	note("first %x", (int)IDirect3DViewport3_SetViewport(view, &first));
+	back.dwSize = sizeof back;
+	note(" get %x", (int)IDirect3DViewport3_GetViewport2(view, &back));
+	note(" %d %d %d %d\n", thousand(back.dvClipX), thousand(back.dvClipY), thousand(back.dvClipWidth), thousand(back.dvClipHeight));
+	IDirect3DViewport3_SetViewport2(view, &about);
+	/* The background. */
+	D3DMATERIAL colors = {.dwSize = sizeof colors, .diffuse = {{1}, {0.5f}, {0}, {1}}};
+	D3DMATERIALHANDLE name = 0;
+	D3DRECT all = {{0}, {0}, {SIDE}, {SIDE}};
+	WINBOOL valid = 5;
+	note("material %x", (int)IDirect3D3_CreateMaterial(old, &material, NULL));
+	note(" set %x", (int)IDirect3DMaterial3_SetMaterial(material, &colors));
