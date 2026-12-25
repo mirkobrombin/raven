@@ -276,3 +276,99 @@ static HRESULT WINAPI ole_GetClientSite(IOleObject *face, IOleClientSite **out)
 }
 
 static HRESULT WINAPI ole_SetHostNames(IOleObject *face, LPCOLESTR program, LPCOLESTR name) { return S_OK; }
+
+static HRESULT WINAPI ole_Close(IOleObject *face, DWORD save)
+{
+	document *const page = of(face);
+	object_add(&page->base.base);
+	leave_place(page);
+	close_timers(page->view);
+	close_scripts(page);
+	if (page->advise)
+		IOleAdviseHolder_SendOnClose(page->advise);
+	object_drop(&page->base.base);
+	return S_OK;
+}
+
+static HRESULT WINAPI ole_SetMoniker(IOleObject *face, DWORD which, IMoniker *moniker) { return E_NOTIMPL; }
+static HRESULT WINAPI ole_GetMoniker(IOleObject *face, DWORD assign, DWORD which, IMoniker **out) { return *out = NULL, E_NOTIMPL; }
+static HRESULT WINAPI ole_InitFromData(IOleObject *face, IDataObject *data, BOOL creating, DWORD reserved) { return E_NOTIMPL; }
+static HRESULT WINAPI ole_GetClipboardData(IOleObject *face, DWORD reserved, IDataObject **out) { return *out = NULL, E_NOTIMPL; }
+
+static HRESULT WINAPI ole_DoVerb(IOleObject *face, LONG verb, LPMSG message, IOleClientSite *site, LONG index, HWND parent, LPCRECT box)
+{
+	document *const page = of(face);
+	IOleDocumentSite *shows;
+	IOleDocumentView *view;
+	HRESULT status = E_FAIL;
+	switch (verb) {
+	case OLEIVERB_HIDE:
+		return leave_place(page);
+	case OLEIVERB_PRIMARY:
+	case OLEIVERB_SHOW:
+	case OLEIVERB_UIACTIVATE:
+	case OLEIVERB_INPLACEACTIVATE:
+	case OLEIVERB_OPEN:
+		break;
+	default:
+		return E_NOTIMPL;
+	}
+	/* A program for whole documents shows the view itself. */
+	if (!page->in_place && page->site && SUCCEEDED(IOleClientSite_QueryInterface(page->site, &IID_IOleDocumentSite, (void **)&shows))) {
+		if (SUCCEEDED(object_query(&page->base.base, &IID_IOleDocumentView, (void **)&view))) {
+			status = IOleDocumentSite_ActivateMe(shows, view);
+			IOleDocumentView_Release(view);
+		}
+		IOleDocumentSite_Release(shows);
+		if (SUCCEEDED(status))
+			return status;
+	}
+	status = activate_in_place(page, box);
+	return SUCCEEDED(status) && verb != OLEIVERB_INPLACEACTIVATE ? activate_keys(page) : status;
+}
+
+static HRESULT WINAPI ole_EnumVerbs(IOleObject *face, IEnumOLEVERB **out) { return *out = NULL, E_NOTIMPL; }
+static HRESULT WINAPI ole_Update(IOleObject *face) { return S_OK; }
+static HRESULT WINAPI ole_IsUpToDate(IOleObject *face) { return S_OK; }
+
+static HRESULT WINAPI ole_GetUserClassID(IOleObject *face, CLSID *out)
+{
+	*out = CLSID_HTMLDocument;
+	return S_OK;
+}
+
+static HRESULT WINAPI ole_GetUserType(IOleObject *face, DWORD form, LPOLESTR *out) { return OleRegGetUserType(&CLSID_HTMLDocument, form, out); }
+
+static HRESULT WINAPI ole_SetExtent(IOleObject *face, DWORD aspect, SIZEL *size)
+{
+	document *const page = of(face);
+	const HDC dc = GetDC(NULL);
+	if (aspect == DVASPECT_CONTENT && !page->window)
+		SetRect(&page->box, 0, 0, MulDiv(size->cx, GetDeviceCaps(dc, LOGPIXELSX), 2540), MulDiv(size->cy, GetDeviceCaps(dc, LOGPIXELSY), 2540));
+	ReleaseDC(NULL, dc);
+	page->stale = TRUE;
+	return aspect == DVASPECT_CONTENT ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT WINAPI ole_GetExtent(IOleObject *face, DWORD aspect, SIZEL *out)
+{
+	const HDC dc = GetDC(NULL);
+	SIZE size;
+	view_size(of(face), &size);
+	out->cx = MulDiv(size.cx, 2540, GetDeviceCaps(dc, LOGPIXELSX));
+	out->cy = MulDiv(size.cy, 2540, GetDeviceCaps(dc, LOGPIXELSY));
+	ReleaseDC(NULL, dc);
+	return aspect == DVASPECT_CONTENT ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT WINAPI ole_Advise(IOleObject *face, IAdviseSink *sink, DWORD *out)
+{
+	document *const page = of(face);
+	HRESULT status = page->advise ? S_OK : CreateOleAdviseHolder(&page->advise);
+	return SUCCEEDED(status) ? IOleAdviseHolder_Advise(page->advise, sink, out) : status;
+}
+
+static HRESULT WINAPI ole_Unadvise(IOleObject *face, DWORD cookie)
+{
+	return of(face)->advise ? IOleAdviseHolder_Unadvise(of(face)->advise, cookie) : OLE_E_NOCONNECTION;
+}
