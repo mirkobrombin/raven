@@ -73,3 +73,90 @@ static BOOLEAN write_value(const WCHAR *key, const WCHAR *name, DWORD type, cons
 	const LONG status = RegSetKeyValueW(HKEY_CURRENT_USER, key, name, type, data, size);
 	return !status || fail(status);
 }
+
+EXPORT BOOLEAN WINAPI ReadPwrScheme(UINT plan, PPOWER_POLICY out)
+{
+	WCHAR key[64];
+	number_name(plan, key);
+	if (!out)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (read_block(key, L"Policies", out, sizeof *out))
+		return TRUE;
+	if (plan >= ARRAYSIZE(plans))
+		return fail(ERROR_FILE_NOT_FOUND);
+	ZeroMemory(out, sizeof *out);
+	out->user.Revision = out->mach.Revision = 1;
+	out->user.MaxSleepAc = out->user.MaxSleepDc = PowerSystemSleeping3;
+	out->user.VideoTimeoutAc = plans[plan].screen * 60;
+	out->user.VideoTimeoutDc = plans[plan].screen_battery * 60;
+	out->user.SpindownTimeoutAc = plans[plan].disk * 60;
+	out->user.SpindownTimeoutDc = plans[plan].disk_battery * 60;
+	out->user.IdleSensitivityAc = out->user.IdleSensitivityDc = 50;
+	out->user.FanThrottleToleranceAc = out->user.FanThrottleToleranceDc = 100;
+	out->user.ForcedThrottleAc = out->user.ForcedThrottleDc = 100;
+	out->mach.MinSleepAc = out->mach.MinSleepDc = PowerSystemSleeping1;
+	out->mach.ReducedLatencySleepAc = out->mach.ReducedLatencySleepDc = PowerSystemSleeping1;
+	out->mach.MinThrottleAc = out->mach.MinThrottleDc = 100;
+	return TRUE;
+}
+
+static UINT active_plan(void)
+{
+	WCHAR text[16];
+	DWORD size = sizeof text;
+	UINT plan = 0;
+	if (!RegGetValueW(HKEY_CURRENT_USER, PLACE, L"CurrentPowerPolicy", RRF_RT_REG_SZ, NULL, text, &size))
+		for (const WCHAR *at = text; *at >= '0' && *at <= '9'; ++at)
+			plan = plan * 10 + *at - '0';
+	return plan;
+}
+
+EXPORT BOOLEAN WINAPI GetActivePwrScheme(PUINT plan)
+{
+	if (!plan)
+		return fail(ERROR_INVALID_PARAMETER);
+	*plan = active_plan();
+	return TRUE;
+}
+
+static BOOL has_plan(UINT plan)
+{
+	WCHAR key[64];
+	HKEY handle;
+	number_name(plan, key);
+	if (plan < ARRAYSIZE(plans))
+		return TRUE;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_READ, &handle))
+		return FALSE;
+	RegCloseKey(handle);
+	return TRUE;
+}
+
+EXPORT BOOLEAN WINAPI WriteGlobalPwrPolicy(PGLOBAL_POWER_POLICY policy)
+{
+	return policy ? write_value(PLACE L"\\GlobalPowerPolicy", L"Policies", REG_BINARY, policy, sizeof *policy) : fail(ERROR_INVALID_PARAMETER);
+}
+
+EXPORT BOOLEAN WINAPI ReadGlobalPwrPolicy(PGLOBAL_POWER_POLICY out)
+{
+	if (!out)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (read_block(PLACE L"\\GlobalPowerPolicy", L"Policies", out, sizeof *out))
+		return TRUE;
+	ZeroMemory(out, sizeof *out);
+	out->user.Revision = out->mach.Revision = 1;
+	out->user.PowerButtonAc.Action = out->user.PowerButtonDc.Action = PowerActionShutdownOff;
+	out->user.GlobalFlags = EnablePasswordLogon;
+	return TRUE;
+}
+
+EXPORT BOOLEAN WINAPI SetActivePwrScheme(UINT plan, PGLOBAL_POWER_POLICY global, PPOWER_POLICY policy)
+{
+	WCHAR text[16], key[64];
+	if (!has_plan(plan))
+		return fail(ERROR_FILE_NOT_FOUND);
+	number_name(plan, key);
+	if ((policy && !write_value(key, L"Policies", REG_BINARY, policy, sizeof *policy)) || (global && !WriteGlobalPwrPolicy(global)))
+		return FALSE;
+	return write_value(PLACE, L"CurrentPowerPolicy", REG_SZ, text, (wsprintfW(text, L"%u", plan) + 1) * sizeof *text);
+}
