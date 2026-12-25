@@ -190,3 +190,96 @@ static HRESULT set_keys(object_path *self, BOOL single)
 	IWbemPathKeyList_Release(keys);
 	return tell(status);
 }
+
+static HRESULT WINAPI path_get_IsClass(object_path *self, VARIANT_BOOL *out) { return kind_of(self, WBEMPATH_INFO_IS_CLASS_REF, out); }
+static HRESULT WINAPI path_SetAsClass(object_path *self) { return set_keys(self, FALSE); }
+static HRESULT WINAPI path_get_IsSingleton(object_path *self, VARIANT_BOOL *out) { return kind_of(self, WBEMPATH_INFO_CONTAINS_SINGLETON, out); }
+static HRESULT WINAPI path_SetAsSingleton(object_path *self) { return set_keys(self, TRUE); }
+
+/* The keys as they are at this moment. */
+static HRESULT WINAPI path_get_Keys(object_path *self, IDispatch **out)
+{
+	IWbemPathKeyList *keys = NULL;
+	ULONG count = 0, index;
+	HRESULT status = value_set_create(out);
+	if (FAILED(status) || FAILED(IWbemPath_GetKeyList(self->real, &keys)))
+		return status;
+	IWbemPathKeyList_GetCount(keys, &count);
+	for (index = 0; index < count; ++index) {
+		WCHAR name[300];
+		ULONG length = ARRAYSIZE(name), type = 0;
+		VARIANT value;
+		VariantInit(&value);
+		name[0] = 0;
+		if (FAILED(IWbemPathKeyList_GetKey2(keys, index, 0, &length, name, &value, &type)))
+			continue;
+		value_set_add(*out, name, &value);
+		VariantClear(&value);
+	}
+	IWbemPathKeyList_Release(keys);
+	return S_OK;
+}
+
+static HRESULT WINAPI path_get_Security(object_path *self, void *out) { return security_of(&self->security, out); }
+
+static HRESULT keep_text(WCHAR **place, const WCHAR *text)
+{
+	WCHAR *const made = copy_text(text);
+	if (!made)
+		return E_OUTOFMEMORY;
+	release_memory(*place);
+	*place = made;
+	return S_OK;
+}
+
+static HRESULT WINAPI path_get_Locale(object_path *self, BSTR *out) { return give_text(out, self->locale); }
+static HRESULT WINAPI path_put_Locale(object_path *self, BSTR text) { return keep_text(&self->locale, text); }
+static HRESULT WINAPI path_get_Authority(object_path *self, BSTR *out) { return give_text(out, self->authority); }
+static HRESULT WINAPI path_put_Authority(object_path *self, BSTR text) { return keep_text(&self->authority, text); }
+
+static const void *const path_methods[] = {BASE, path_get_Path, path_put_Path, path_get_RelPath, path_put_RelPath, path_get_Server, path_put_Server, path_get_Namespace,
+	path_put_Namespace, path_get_ParentNamespace, path_get_DisplayName, path_put_DisplayName, path_get_Class, path_put_Class, path_get_IsClass, path_SetAsClass,
+	path_get_IsSingleton, path_SetAsSingleton, path_get_Keys, path_get_Security, path_get_Locale, path_put_Locale, path_get_Authority, path_put_Authority};
+static const member path_members[] = {{L"Path", 7, GET, "", 's'}, {L"Path", 8, PUT, "s"}, {L"RelPath", 9, GET, "", 's', 0, 1}, {L"RelPath", 10, PUT, "s", 0, 0, 1},
+	{L"Server", 11, GET, "", 's', 0, 2}, {L"Server", 12, PUT, "s", 0, 0, 2}, {L"Namespace", 13, GET, "", 's', 0, 3}, {L"Namespace", 14, PUT, "s", 0, 0, 3},
+	{L"ParentNamespace", 15, GET, "", 's', 0, 4}, {L"DisplayName", 16, GET, "", 's', 0, 5}, {L"DisplayName", 17, PUT, "s", 0, 0, 5}, {L"Class", 18, GET, "", 's', 0, 6},
+	{L"Class", 19, PUT, "s", 0, 0, 6}, {L"IsClass", 20, GET, "", 'b', 0, 7}, {L"SetAsClass", 21, METHOD, "", 0, 0, 8}, {L"IsSingleton", 22, GET, "", 'b', 0, 9},
+	{L"SetAsSingleton", 23, METHOD, "", 0, 0, 10}, {L"Keys", 24, GET, "", 'u', 0, 11}, {L"Security_", 25, GET, "", 'u', 0, 12}, {L"Locale", 26, GET, "", 's', 0, 13},
+	{L"Locale", 27, PUT, "s", 0, 0, 13}, {L"Authority", 28, GET, "", 's', 0, 14}, {L"Authority", 29, PUT, "s", 0, 0, 14}};
+
+static void path_end(thing *face)
+{
+	object_path *const self = (object_path *)face;
+	if (self->real)
+		IWbemPath_Release(self->real);
+	if (self->security)
+		IDispatch_Release(self->security);
+	release_memory(self->locale);
+	release_memory(self->authority);
+}
+
+static const thing_kind path_kind = KIND(SWbemObjectPath, path_members, path_end, NULL, L"Path");
+
+HRESULT path_create(IDispatch **out)
+{
+	object_path *const made = thing_new(sizeof *made, path_methods, &path_kind);
+	HRESULT status;
+	*out = NULL;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->locale = copy_text(NULL);
+	made->authority = copy_text(NULL);
+	status = CoCreateInstance(&path_class, NULL, CLSCTX_INPROC_SERVER, &path_iid, (void **)&made->real);
+	if (FAILED(status))
+		return thing_Release(made), status;
+	*out = (IDispatch *)made;
+	return S_OK;
+}
+
+HRESULT path_new(const WCHAR *text, void *out)
+{
+	HRESULT status = path_create(out);
+	if (SUCCEEDED(status) && text && *text)
+		set_text(*(object_path **)out, text);
+	return status;
+}
