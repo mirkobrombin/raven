@@ -449,3 +449,101 @@ static void rate_changed(player *self, HRESULT status, IMFMediaEvent *event)
 	if (said)
 		send_news(self, said);
 }
+
+/* Everything else is passed on as it is. */
+static void pass_on(player *self, MediaEventType type, HRESULT status, IMFMediaEvent *event)
+{
+	news *said;
+	EnterCriticalSection(&self->guard);
+	if ((said = make_news(self, MFP_EVENT_TYPE_MF, status, NULL))) {
+		said->session.MFEventType = type;
+		said->session.pMFMediaEvent = event;
+		IMFMediaEvent_AddRef(event);
+		if (self->current) {
+			said->session.pMediaItem = &self->current->face;
+			IMFPMediaItem_AddRef(&self->current->face);
+		}
+	}
+	LeaveCriticalSection(&self->guard);
+	if (said)
+		send_news(self, said);
+}
+
+static void hear(player *self, IMFMediaEvent *event)
+{
+	MediaEventType type = MEUnknown;
+	HRESULT status = S_OK;
+	UINT32 progress;
+	IMFMediaEvent_GetType(event, &type);
+	IMFMediaEvent_GetStatus(event, &status);
+	switch (type) {
+	case MESessionTopologySet:
+		if (FAILED(status))
+			topology_ready(self, status);
+		return;
+	case MESessionTopologyStatus:
+		if (SUCCEEDED(IMFMediaEvent_GetUINT32(event, &MF_EVENT_TOPOLOGY_STATUS, &progress)) && progress == MF_TOPOSTATUS_READY)
+			topology_ready(self, status);
+		return;
+	case MESessionStarted:
+		changed(self, status, MFP_MEDIAPLAYER_STATE_PLAYING);
+		return;
+	case MESessionPaused:
+		changed(self, status, MFP_MEDIAPLAYER_STATE_PAUSED);
+		return;
+	case MESessionStopped:
+		changed(self, status, MFP_MEDIAPLAYER_STATE_STOPPED);
+		return;
+	case MESessionEnded:
+		ended(self);
+		return;
+	case MESessionRateChanged:
+		rate_changed(self, status, event);
+		return;
+	case MEError:
+		tell(self, MFP_EVENT_TYPE_ERROR, FAILED(status) ? status : E_FAIL, NULL);
+		return;
+	case MESessionTopologiesCleared:
+	case MESessionClosed:
+	case MESessionNotifyPresentationTime:
+	case MEEndOfPresentation:
+		return;
+	default:
+		pass_on(self, type, status, event);
+	}
+}
+
+static HRESULT WINAPI listener_invoke(IMFAsyncCallback *face, IMFAsyncResult *result)
+{
+	player *const self = FROM_LISTENER(face);
+	IMFMediaSession *session;
+	IMFMediaEvent *event;
+	EnterCriticalSection(&self->guard);
+	if ((session = self->session))
+		IMFMediaSession_AddRef(session);
+	LeaveCriticalSection(&self->guard);
+	if (!session)
+		return S_OK;
+	if (SUCCEEDED(IMFMediaSession_EndGetEvent(session, result, &event))) {
+		hear(self, event);
+		IMFMediaEvent_Release(event);
+		IMFMediaSession_BeginGetEvent(session, face, NULL);
+	}
+	IMFMediaSession_Release(session);
+	return S_OK;
+}
+
+static IMFAsyncCallbackVtbl listener_table = {listener_query, listener_reference, listener_release, listener_parameters, listener_invoke};
+
+/* ---- The methods ---- */
+
+static HRESULT WINAPI player_query(IMFPMediaPlayer *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IMFPMediaPlayer) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFPMediaPlayer_AddRef(face);
+	return S_OK;
+}
