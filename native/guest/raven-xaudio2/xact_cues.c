@@ -1037,3 +1037,64 @@ static HRESULT WINAPI sounds_stop(xact_sound_bank_face *face, WORD index, DWORD 
 	LeaveCriticalSection(&self->engine->lock);
 	return S_OK;
 }
+
+static HRESULT WINAPI sounds_destroy(xact_sound_bank_face *face)
+{
+	xact_sound_bank *const self = sounds_of(face);
+	xact_engine *const engine = self->engine;
+	EnterCriticalSection(&engine->lock);
+	destroy_sound_bank(self);
+	LeaveCriticalSection(&engine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI sounds_state(xact_sound_bank_face *face, DWORD *out)
+{
+	xact_sound_bank *const self = sounds_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->engine->lock);
+	*out = self->playing ? XACT_IN_USE : 0;
+	LeaveCriticalSection(&self->engine->lock);
+	return S_OK;
+}
+
+static const struct xact_sound_bank_face_calls sound_calls = {sounds_index, sounds_count, sounds_properties, sounds_prepare, sounds_play, sounds_stop, sounds_destroy, sounds_state};
+static const void *const first_sound_calls[] = {sounds_index, sounds_prepare, sounds_play, sounds_stop, sounds_destroy, sounds_state};
+const void *calls_of_sound_bank(BOOL first) { return first ? (const void *)first_sound_calls : &sound_calls; }
+
+HRESULT make_sound_bank(xact_engine *engine, const void *data, UINT32 size, UINT32 flags, xact_sound_bank_face **out)
+{
+	xact_sound_bank *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.calls = calls_of_sound_bank(engine->is_first);
+	made->engine = engine;
+	const HRESULT status = read_sound_bank(made, data, size);
+	if (FAILED(status)) {
+		arena_free(&made->memory);
+		HeapFree(GetProcessHeap(), 0, made);
+		return status;
+	}
+	made->managed = flags & XACT_MANAGE_DATA ? (void *)data : NULL;
+	made->next = engine->sound_banks;
+	engine->sound_banks = made;
+	*out = &made->face;
+	return S_OK;
+}
+
+void destroy_sound_bank(xact_sound_bank *gone)
+{
+	xact_engine *const engine = gone->engine;
+	xact_sound_bank **at = &engine->sound_banks;
+	while (gone->playing)
+		destroy_cue(gone->playing);
+	tell(engine, &(xact_notice){.type = NOTICE_SOUND_BANK_DESTROYED, .sound_bank = &gone->face});
+	while (*at && *at != gone)
+		at = &(*at)->next;
+	if (*at)
+		*at = gone->next;
+	CoTaskMemFree(gone->managed);
+	arena_free(&gone->memory);
+	HeapFree(GetProcessHeap(), 0, gone);
+}
