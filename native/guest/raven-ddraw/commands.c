@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ *
+ * The buffers of commands the first version draws from: vertices, and instructions that work on them, set states and draw. */
+#include "direct3d.h"
+
+typedef struct {
+	face face;
+	device *on;
+	DWORD size, caps;
+	BYTE *bytes;
+	/* The memory is this object's and not the program's. */
+	BOOL owned, locked;
+	D3DEXECUTEDATA about;
+} commands;
+
+/* A vertex after it was worked on. One the program had already placed is drawn where it says. */
+typedef struct {
+	lit_vertex lit;
+	BOOL placed;
+} worked;
+
+typedef struct { float x, y, z, w; DWORD diffuse, specular; float u, v; } placed_vertex;
+
+typedef struct {
+	device *on;
+	const commands *from;
+	worked *vertices;
+	DWORD count, kind;
+	placed_vertex *out;
+	DWORD made, room;
+} run;
+
+static commands *commands_of(void *from) { return ((face *)from)->owner; }
+
+/* ---- the object ---- */
+
+static HRESULT WINAPI commands_query(void *self, REFIID iid, void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDirect3DExecuteBuffer) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&((face *)self)->held);
+	return S_OK;
+}
+static ULONG WINAPI commands_reference(void *self) { return InterlockedIncrement(&((face *)self)->held); }
+static ULONG WINAPI commands_release(void *self)
+{
+	commands *const gone = commands_of(self);
+	const LONG left = InterlockedDecrement(&gone->face.held);
+	if (!left) {
+		if (gone->owned)
+			release(gone->bytes);
+		release(gone);
+	}
+	return left;
+}
+static HRESULT WINAPI commands_initialize(void *self, IDirect3DDevice *on, D3DEXECUTEBUFFERDESC *about) { return DDERR_ALREADYINITIALIZED; }
+static HRESULT WINAPI commands_lock(void *self, D3DEXECUTEBUFFERDESC *out)
+{
+	commands *const from = commands_of(self);
+	if (!out || out->dwSize != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	if (from->locked)
+		return D3DERR_EXECUTE_LOCKED;
+	*out = (D3DEXECUTEBUFFERDESC){sizeof *out, D3DDEB_LPDATA, from->caps, from->size, from->bytes};
+	from->locked = TRUE;
+	return D3D_OK;
+}
+static HRESULT WINAPI commands_unlock(void *self)
+{
+	commands *const from = commands_of(self);
+	if (!from->locked)
+		return D3DERR_EXECUTE_NOT_LOCKED;
+	from->locked = FALSE;
+	return D3D_OK;
+}
+static HRESULT WINAPI commands_set(void *self, D3DEXECUTEDATA *about)
+{
+	if (!about || about->dwSize != sizeof *about)
+		return DDERR_INVALIDPARAMS;
+	commands_of(self)->about = *about;
+	return D3D_OK;
+}
+static HRESULT WINAPI commands_get(void *self, D3DEXECUTEDATA *out)
+{
+	if (!out || out->dwSize != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	*out = commands_of(self)->about;
+	out->dwSize = sizeof *out;
+	return D3D_OK;
+}
+static HRESULT WINAPI commands_validate(void *self, DWORD *offset, LPD3DVALIDATECALLBACK tell, void *context, DWORD reserved) { return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI commands_optimize(void *self, DWORD flags) { return DDERR_UNSUPPORTED; }
