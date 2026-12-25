@@ -307,3 +307,94 @@ static void fill_sound(const class_schema *schema, instance_list *list)
 		add_instance(list, object);
 	}
 }
+
+static void fill_monitors(const class_schema *schema, instance_list *list)
+{
+	DISPLAY_DEVICEW adapter = {.cb = sizeof adapter};
+	ULONG number = 0;
+	const HDC screen = GetDC(NULL);
+	const int across = GetDeviceCaps(screen, LOGPIXELSX), down = GetDeviceCaps(screen, LOGPIXELSY);
+	ReleaseDC(NULL, screen);
+	for (DWORD i = 0; EnumDisplayDevicesW(NULL, i, &adapter, 0); i++, adapter.cb = sizeof adapter) {
+		DISPLAY_DEVICEW device = {.cb = sizeof device};
+		DEVMODEW mode = {.dmSize = sizeof mode};
+		class_object *object;
+		WCHAR id[32];
+		if (!(adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || !(object = make_object(schema, TRUE)))
+			continue;
+		const BOOL named = EnumDisplayDevicesW(adapter.DeviceName, 0, &device, 0) && device.DeviceString[0];
+		wsprintfW(id, L"DesktopMonitor%u", ++number);
+		put_names(object, named ? device.DeviceString : L"Generic PnP Monitor");
+		put_text(object, L"MonitorType", named ? device.DeviceString : L"Generic PnP Monitor");
+		put_text(object, L"MonitorManufacturer", L"(Standard monitor types)");
+		put_text(object, L"DeviceID", id);
+		if (named)
+			put_text(object, L"PNPDeviceID", device.DeviceID);
+		put_text(object, L"Status", L"OK");
+		put_number(object, L"Availability", 3);
+		put_number(object, L"PixelsPerXLogicalInch", across);
+		put_number(object, L"PixelsPerYLogicalInch", down);
+		if (EnumDisplaySettingsW(adapter.DeviceName, ENUM_CURRENT_SETTINGS, &mode)) {
+			put_number(object, L"ScreenWidth", mode.dmPelsWidth);
+			put_number(object, L"ScreenHeight", mode.dmPelsHeight);
+		}
+		add_instance(list, object);
+	}
+}
+
+static void fill_controller(const class_schema *schema, instance_list *list)
+{
+	DISPLAY_DEVICEW adapter = {.cb = sizeof adapter};
+	DEVMODEW mode = {.dmSize = sizeof mode};
+	class_object *object = make_object(schema, TRUE);
+	WCHAR text[64];
+	if (!object)
+		return;
+	put_names(object, EnumDisplayDevicesW(NULL, 0, &adapter, 0) ? adapter.DeviceString : L"Current Display Controller Configuration");
+	if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)) {
+		put_number(object, L"BitsPerPixel", mode.dmBitsPerPel);
+		put_number(object, L"HorizontalResolution", mode.dmPelsWidth);
+		put_number(object, L"VerticalResolution", mode.dmPelsHeight);
+		put_number(object, L"RefreshRate", mode.dmDisplayFrequency);
+		wsprintfW(text, L"%u by %u pixels, True Color, %u Hertz", mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency);
+		put_text(object, L"VideoMode", text);
+	}
+	add_instance(list, object);
+}
+
+/* ---- the devices of the device tree ---- */
+
+/* A text of a device, or the first one of a list. */
+static BOOL device_text(HDEVINFO set, SP_DEVINFO_DATA *device, DWORD property, WCHAR *text, DWORD size)
+{
+	text[0] = 0;
+	/* Two zeros end the text whatever the buffer holds. */
+	ZeroMemory(text, size * sizeof(*text));
+	return SetupDiGetDeviceRegistryPropertyW(set, device, property, NULL, (BYTE *)text, (size - 2) * sizeof(*text), NULL) && text[0];
+}
+
+static void put_device_text(class_object *object, const WCHAR *name, HDEVINFO set, SP_DEVINFO_DATA *device, DWORD property)
+{
+	WCHAR text[256];
+	if (device_text(set, device, property, text, ARRAYSIZE(text)))
+		put_text(object, name, text);
+}
+
+static void put_device_list(class_object *object, const WCHAR *name, HDEVINFO set, SP_DEVINFO_DATA *device, DWORD property)
+{
+	WCHAR text[1024];
+	const WCHAR *parts[16];
+	ULONG count = 0;
+	if (!device_text(set, device, property, text, ARRAYSIZE(text)))
+		return;
+	for (const WCHAR *at = text; *at && count < ARRAYSIZE(parts); at += lstrlenW(at) + 1)
+		parts[count++] = at;
+	put_texts(object, name, parts, count);
+}
+
+/* What a device calls itself: its friendly name, or else its description. */
+static void device_title(HDEVINFO set, SP_DEVINFO_DATA *device, WCHAR *text, DWORD size)
+{
+	if (!device_text(set, device, SPDRP_FRIENDLYNAME, text, size) && !device_text(set, device, SPDRP_DEVICEDESC, text, size))
+		lstrcpynW(text, L"Unknown Device", size);
+}
