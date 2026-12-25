@@ -85,3 +85,88 @@ uint32_t ports(SpoolerRecords &records, uint32_t level)
 struct Environment {
 	const char *name, *folder;
 };
+
+std::optional<Environment> environment_of(ApiCall &call, uint64_t address, bool wide)
+{
+	static constexpr std::array all{Environment{"Windows x64", "x64"}, Environment{"Windows NT x86", "w32x86"}, Environment{"Windows 4.0", "win40"}};
+	const auto wanted = text_of(call, address, wide);
+	if (wanted.empty())
+		return all[0];
+	for (const auto &one : all)
+		if (equal_fold(from_utf8(one.name), wanted))
+			return one;
+	return std::nullopt;
+}
+
+uint32_t drivers(SpoolerRecords &records, uint32_t level, const Environment &environment)
+{
+	const std::string folder = std::string("C:\\windows\\system32\\spool\\drivers\\") + environment.folder + "\\3\\";
+	if (!level || level > 3)
+		return 0;
+	if (level > 1)
+		records.number(3);
+	records.text(driver_name);
+	if (level > 1)
+		records.text(environment.name).text(folder + "ravenpdf.dll").text(folder + "ravenpdf.ppd").text(folder + "ravenui.dll");
+	if (level > 2)
+		records.text("").pointer(0).text("").text("RAW");
+	records.end();
+	return 1;
+}
+
+// GetPrinterDriverDirectory and GetPrintProcessorDirectory(server, environment, level, buffer, size, needed): the folder alone.
+void folder(ApiCall &call, bool wide, const std::string &before)
+{
+	const auto environment = environment_of(call, call[1], wide);
+	if (!environment) {
+		call.fail(error_invalid_environment);
+		return;
+	}
+	const auto text = from_utf8(before + environment->folder);
+	const size_t needed = (text.size() + 1) * (wide ? 2 : 1);
+	// The narrow form tells the size of the wide one, too.
+	if (call[5])
+		call.store<uint32_t>(call[5], uint32_t((text.size() + 1) * 2));
+	if (!call[3] || call.u32(4) < needed) {
+		call.fail(122);  // ERROR_INSUFFICIENT_BUFFER
+		return;
+	}
+	if (wide)
+		call.put_wide(call[3], text, text.size() + 1);
+	else
+		call.put_narrow(call[3], to_utf8(text), text.size() + 1);
+	call.ret(1);
+}
+
+/* ---- the values of a printer ---- */
+
+struct Values {
+	NativeRegistry &hive;
+	// Where the values of the printer behind a handle are; nothing for a handle that is none.
+	std::optional<std::u16string> path(ApiCall &call, const std::u16string &key) const
+	{
+		const auto printer = opened_printer(call[0]);
+		if (!printer)
+			return std::nullopt;
+		const auto whole = print_path + u"\\Printers\\" + from_utf8(printer->name);
+		return key.empty() ? whole : whole + u"\\" + key;
+	}
+};
+
+bool is_text(uint32_t kind) { return kind == text_kind || kind == expanded_kind || kind == texts_kind; }
+
+std::vector<uint8_t> narrowed(const std::vector<uint8_t> &data)
+{
+	std::u16string text(data.size() / 2, u'\0');
+	std::memcpy(text.data(), data.data(), text.size() * 2);
+	const auto bytes = to_ansi(text, system_ansi_page());
+	return {bytes.begin(), bytes.end()};
+}
+
+std::vector<uint8_t> widened(const std::vector<uint8_t> &data)
+{
+	const auto text = from_ansi({reinterpret_cast<const char *>(data.data()), data.size()}, system_ansi_page());
+	std::vector<uint8_t> bytes(text.size() * 2);
+	std::memcpy(bytes.data(), text.data(), bytes.size());
+	return bytes;
+}
