@@ -364,3 +364,8 @@ HRESULT WINAPI D3DXCreateFragmentLinkerEx(IDirect3DDevice9 *device, UINT size, D
 	*out = NULL;
 	return E_NOTIMPL;
 }
+
+HRESULT WINAPI D3DXCreateFragmentLinker(IDirect3DDevice9 *device, UINT size, ID3DXFragmentLinker **out)
+{
+	return D3DXCreateFragmentLinkerEx(device, size, 0, out);
+}
