@@ -237,3 +237,95 @@ static int frame(int number, int width, int height, BOOL soft)
 	source[0] = number & 1;
 	return (int)(stream - source);
 }
+
+static void cinepak(void)
+{
+	static const struct { int bits; DWORD how; int direction; } ways[] = {{24, 0, 1}, {24, 0, -1}, {32, 0, 1}, {16, 0, 1}, {16, 3, 1}};
+	format in;
+	set(&in, 64, 32, 24, CODE("cvid"));
+	const HIC codec = meet("cvid", &in);
+	if (!codec)
+		return;
+	for (int soft = 1; soft >= 0; --soft)
+		for (int way = 0; way < (soft ? 5 : 1); ++way) {
+			static format out;
+			set(&out, 64, 32 * ways[way].direction, ways[way].bits, ways[way].how);
+			memset(shown, 0x11, sizeof shown);
+			seed = 3;
+			note("begin %d\n", (int)ICDecompressBegin(codec, &in, &out));
+			for (int number = 0; number < 3; ++number) {
+				in.h.biSizeImage = frame(number, 64, 32, soft);
+				note("frame %d %d %d:", soft, way, (int)ICDecompress(codec, number ? ICDECOMPRESS_NOTKEYFRAME : 0, &in.h, source, &out.h, shown));
+				lines(shown, pitch_of(64, ways[way].bits), 32);
+			}
+			ICDecompressEnd(codec);
+		}
+	ICClose(codec);
+}
+
+static void light_and_colours(const char *code, const char *compression, int bits, int size)
+{
+	format in;
+	set(&in, 64, 32, bits, CODE(compression));
+	in.h.biSizeImage = size;
+	const HIC codec = meet(code, &in);
+	if (!codec)
+		return;
+	seed = 9;
+	for (int index = 0; index < size; ++index)
+		source[index] = chance();
+	static const struct { int bits; DWORD how; int direction; } ways[] = {{24, 0, 1}, {24, 0, -1}, {32, 0, 1}, {16, 0, 1}, {16, 3, 1}};
+	for (int way = bits == 9 ? 3 : 0; way < 5; ++way)
+		draw(codec, &in, size, ways[way].bits, ways[way].how, ways[way].direction, 1);
+	ICClose(codec);
+}
+
+/* A picture with plain parts, slopes and noise, and one after it that moves a little; both come back nearly as they were. */
+static void round_trip(const char *code, int bits)
+{
+	const int width = 64, height = 32, pitch = pitch_of(width, bits);
+	static format in, out, back;
+	const HIC codec = open(code);
+	note("pack %s %d: %d\n", code, bits, codec != NULL);
+	if (!codec)
+		return;
+	set(&in, width, height, bits, 0);
+	note("ask %d", (int)ICCompressQuery(codec, &in, NULL));
+	note(" %d", (int)ICCompressGetFormat(codec, &in, &out));
+	note(" [%.4s] %d %dx%d\n", out.h.biCompression > 256 ? (char *)&out.h.biCompression : "", out.h.biBitCount, out.h.biWidth, out.h.biHeight);
+	set(&back, width, height, out.h.biBitCount == 8 ? 8 : 24, 0);
+	const DWORD most = (DWORD)ICSendMessage(codec, ICM_COMPRESS_GET_SIZE, (DWORD_PTR)&in, (DWORD_PTR)&out);
+	memset(shown, 0, sizeof shown);
+	int good = 0, late = 0;
+	BOOL fits = !ICCompressBegin(codec, &in, &out) && !ICDecompressBegin(codec, &out, &back);
+	for (int turn = 0; turn < 2; ++turn) {
+		seed = 11;
+		memcpy(again, source, pitch * height);
+		for (int y = 0; y < height; ++y)
+			for (int x = 0; x < width; ++x) {
+				const int noise = chance() & 7, value = y < 8 ? 96 : y < 16 ? x * 4 : (x / 8 + y / 8 + (turn && y > 23)) & 1 ? 200 : 40 + (y > 27 ? noise : 0);
+				BYTE *const at = source + y * pitch + x * bits / 8;
+				if (bits == 8)
+					*at = (BYTE)(x / 16 * 32 + y / 8 + (turn && y > 23));
+				else if (bits == 16)
+					*(WORD *)at = (WORD)(value >> 3 << 10 | value >> 3 << 5 | value >> 3);
+				else
+					at[0] = at[1] = at[2] = (BYTE)value;
+			}
+		DWORD id = 0, flags = 0;
+		out.h.biSizeImage = most;
+		const DWORD done = ICCompress(codec, turn ? 0 : ICCOMPRESS_KEYFRAME, &out.h, packed_now, &in.h, source, &id, &flags, turn, 0, 10000, turn ? &in.h : NULL, turn ? again : NULL);
+		fits = fits && !done && out.h.biSizeImage <= most && ICDecompress(codec, turn ? ICDECOMPRESS_NOTKEYFRAME : 0, &out.h, packed_now, &back.h, shown) == 0;
+		for (int y = 0; y < height; ++y)
+			for (int x = 0; x < width; ++x) {
+				const int from = bits == 8 ? source[y * pitch + x] : bits == 16 ? (((WORD *)(source + y * pitch))[x] & 31) << 3 : source[y * pitch + x * bits / 8];
+				const int to = back.h.biBitCount == 8 ? shown[y * width + x] : shown[y * width * 3 + x * 3];
+				const int off = from > to ? from - to : to - from;
+				*(turn ? &late : &good) += off <= (bits == 8 ? 0 : 16);
+			}
+	}
+	ICCompressEnd(codec);
+	ICDecompressEnd(codec);
+	note("back %d first %d then %d\n", fits, good >= width * height * 9 / 10, late >= width * height * 9 / 10);
+	ICClose(codec);
+}
