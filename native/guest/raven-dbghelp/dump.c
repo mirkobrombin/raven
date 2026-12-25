@@ -563,3 +563,42 @@ API(BOOL) MiniDumpWriteDump(HANDLE process, DWORD id, HANDLE file, MINIDUMP_TYPE
 	release(to->modules.items);
 	release(to->memory.items);
 	release(to);
+	return done ? TRUE : set_error(error);
+}
+
+API(BOOL) MiniDumpReadDumpStream(PVOID base, ULONG number, PMINIDUMP_DIRECTORY *directory, PVOID *stream, ULONG *size)
+{
+	const MINIDUMP_HEADER *header = base;
+	if (!header || header->Signature != MINIDUMP_SIGNATURE || (header->Version & 0xffff) != MINIDUMP_VERSION)
+		return set_error(ERROR_INVALID_PARAMETER);
+	MINIDUMP_DIRECTORY *entry = (MINIDUMP_DIRECTORY *)((BYTE *)base + header->StreamDirectoryRva);
+	for (ULONG32 i = 0; i < header->NumberOfStreams; ++i, ++entry)
+		if (entry->StreamType == number) {
+			if (directory)
+				*directory = entry;
+			if (stream)
+				*stream = (BYTE *)base + entry->Location.Rva;
+			if (size)
+				*size = entry->Location.DataSize;
+			return TRUE;
+		}
+	return set_error(ERROR_NOT_FOUND);
+}
+
+/* The older form: a dump of the program itself into a file of this name. */
+API(BOOL) DbgHelpCreateUserDumpW(LPCWSTR name, PDBGHELP_CREATE_USER_DUMP_CALLBACK callback, PVOID data)
+{
+	const HANDLE file = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	const BOOL done = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpNormal, NULL, NULL, NULL);
+	CloseHandle(file);
+	return done;
+}
+
+API(BOOL) DbgHelpCreateUserDump(LPCSTR name, PDBGHELP_CREATE_USER_DUMP_CALLBACK callback, PVOID data)
+{
+	WCHAR wide[MAX_PATH];
+	to_wide(wide, MAX_PATH, name);
+	return DbgHelpCreateUserDumpW(wide, callback, data);
+}
