@@ -747,3 +747,83 @@ static const void *const pages_table[] = {pages_query, pages_reference, pages_re
 /* ---- the classes ---- */
 
 static const void *const itself_table[] = {itself_query, itself_reference, itself_release};
+
+static HRESULT make(const description *about, IUnknown *outer, object **out)
+{
+	static const void *const tables[FACES] = {itself_table, object_table, place_table, values_table, info_table, settings_table, kept_table, pages_table};
+	object *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	memcpy(made->faces, tables, sizeof made->faces);
+	made->references = 1;
+	made->outer = outer ? outer : (IUnknown *)made;
+	made->about = about;
+	made->quality = DSFX_I3DL2REVERB_QUALITY_DEFAULT;
+	made->sound.kind = (enum effect_kind)(about - descriptions);
+	for (DWORD each = 0; each < about->count; ++each)
+		if (about->parameters[each].type == REAL)
+			made->values[about->parameters[each].place].real = about->parameters[each].usual;
+		else
+			made->values[about->parameters[each].place].whole = (LONG)about->parameters[each].usual;
+	apply(made);
+	InitializeCriticalSection(&made->lock);
+	InterlockedIncrement(&objects);
+	*out = made;
+	return S_OK;
+}
+
+typedef struct {
+	IClassFactory face;
+	const description *about;
+} factory;
+
+static HRESULT WINAPI factory_query(IClassFactory *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IClassFactory) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI factory_reference(IClassFactory *self) { return (void)self, 2; }
+static HRESULT WINAPI factory_make(IClassFactory *self, IUnknown *outer, REFIID iid, void **out)
+{
+	object *made;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (outer && !IsEqualGUID(iid, &IID_IUnknown))
+		return E_NOINTERFACE;
+	HRESULT status = make(CONTAINING_RECORD(self, factory, face)->about, outer, &made);
+	if (SUCCEEDED(status)) {
+		status = itself_query(made, iid, out);
+		itself_release(made);
+	}
+	return status;
+}
+static HRESULT WINAPI factory_lock(IClassFactory *self, BOOL lock) { return (void)self, lock ? InterlockedIncrement(&objects) : InterlockedDecrement(&objects), S_OK; }
+static const IClassFactoryVtbl factory_table = {factory_query, factory_reference, factory_reference, factory_make, factory_lock};
+static factory factories[EFFECT_KINDS];
+
+__declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID id, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	for (int kind = 0; kind < EFFECT_KINDS; ++kind)
+		if (IsEqualGUID(id, descriptions[kind].class_id)) {
+			factories[kind] = (factory){{(IClassFactoryVtbl *)&factory_table}, &descriptions[kind]};
+			return factory_query(&factories[kind].face, iid, out);
+		}
+	return CLASS_E_CLASSNOTAVAILABLE;
+}
+__declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
+__declspec(dllexport) HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+__declspec(dllexport) HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
