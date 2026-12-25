@@ -102,15 +102,82 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_invalid_handle);
 			return;
 		}
-		auto found = open_object();
-		if (objects.object_as<FileObject>(call[0])) {
-			const auto block = call.lend(std::vector<uint8_t>(call.pointer_width()));
-			if (!serve(registry, call, "GetSecurityInfo", {call[0], file_object, 0xf, 0, 0, 0, 0, block})) {
-				found = *descriptor_at(call, call.load_pointer(block));
-				allocator.release(call.load_pointer(block));
-			}
+		answer_descriptor(call, security_of(call[0]).image(call.u32(1)), call[2], call.u32(3), call[4]);
+	});
+	// The runtime's own objects keep no descriptor, so a new one is accepted for any that exists.
+	registry.add("SetKernelObjectSecurity", 3, [known, change_security](ApiCall &call) {
+		const auto given = known(call[0]) ? security_descriptor_at(call, call[2]) : std::nullopt;
+		const auto status = !known(call[0]) ? error_invalid_handle : !given ? error_invalid_descriptor : change_security(call[0], call.u32(1), *given, false);
+		if (status) {
+			call.fail(status);
+			return;
 		}
-		answer_descriptor(call, found.image(call.u32(1)), call[2], call.u32(3), call[4]);
+		call.ret(1);
+	});
+	registry.add("NtQuerySecurityObject", 5, [known, security_of](ApiCall &call) {
+		if (!known(call[0])) {
+			call.ret(status_invalid_handle);
+			return;
+		}
+		const auto bytes = security_of(call[0]).image(call.u32(1));
+		if (call[4])
+			call.store<uint32_t>(call[4], uint32_t(bytes.size()));
+		if (!call[2] || call.u32(3) < bytes.size()) {
+			call.ret(status_buffer_too_small);
+			return;
+		}
+		call.write(call[2], bytes);
+		call.ret(0);
+	});
+	registry.add("NtSetSecurityObject", 3, [known, change_security](ApiCall &call) {
+		if (!known(call[0])) {
+			call.ret(status_invalid_handle);
+			return;
+		}
+		const auto given = security_descriptor_at(call, call[2]);
+		call.ret(!given ? status_invalid_parameter : change_security(call[0], call.u32(1), *given, false) ? status_access_denied : 0);
+	});
+	// A descriptor as one block that the program frees with LocalFree; the owner, the group and the lists are pointers into it.
+	const auto answer_parts = [&allocator](ApiCall &call, const SecurityDescriptor &found) {
+		const auto bytes = found.image(call.u32(2));
+		const auto block = call[7] ? allocator.allocate(bytes.size(), true) : 0;
+		if (call[7] && !block) {
+			call.ret(error_not_enough_memory);
+			return;
+		}
+		if (block) {
+			call.write(block, bytes);
+			call.store_pointer(call[7], block);
+		}
+		constexpr std::array<std::pair<uint32_t, size_t>, 4> parts{{{want_owner, 4}, {want_group, 8}, {want_dacl, 16}, {want_sacl | want_label, 12}}};
+		for (size_t index = 0; index < parts.size(); ++index) {
+			uint32_t offset;
+			std::memcpy(&offset, bytes.data() + parts[index].second, 4);
+			if (call[3 + index] && (call.u32(2) & parts[index].first))
+				call.store_pointer(call[3 + index], block && offset ? block + offset : 0);
+		}
+		call.ret(0);
+	};
+	// Objects other than files are owned by the account, and readable and usable by everyone.
+	const auto shared_object = [] {
+		std::vector<uint8_t> list{2, 0, 28, 0, 1, 0, 0, 0, 0, 0, 20, 0, 0xff, 0x01, 0x1f, 0};
+		const auto everyone = make_sid(1, {0});
+		list.insert(list.end(), everyone.begin(), everyone.end());
+		auto found = open_object();
+		found.dacl = std::move(list);
+		return found;
+	};
+	registry.add("GetSecurityInfo", 8, [&objects, answer_parts, security_of, shared_object](ApiCall &call) {
+		answer_parts(call, call.u32(1) == file_object && objects.object_as<FileObject>(call[0]) ? security_of(call[0]) : shared_object());
+	});
+	registry.add("GetNamedSecurityInfoW", 8, [answer_parts, security_by_name, shared_object](ApiCall &call) {
+		uint32_t status = 0;
+		const auto found = call.u32(1) == file_object ? security_by_name(call.wide(call[0], 32768), status) : shared_object();
+		if (!found) {
+			call.ret(status);
+			return;
+		}
+		answer_parts(call, *found);
 	});
 	// Objects keep no descriptor of their own, so a new one is accepted for any object that exists.
 	registry.add("SetKernelObjectSecurity", 3, [known](ApiCall &call) {
