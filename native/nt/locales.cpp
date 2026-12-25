@@ -450,3 +450,71 @@ std::u16string locale_calendar_name(const Locale &locale) { return field(locale.
 // ---- what the user changed ----
 
 namespace {
+
+struct SettingName {
+	uint32_t type;
+	const char16_t *name;
+};
+constexpr SettingName setting_names[] = {{0x1009, u"iCalendarType"}, {0x5, u"iCountry"}, {0x19, u"iCurrDigits"}, {0x1b, u"iCurrency"}, {0x21, u"iDate"},
+	{0x11, u"iDigits"}, {0x100c, u"iFirstDayOfWeek"}, {0x100d, u"iFirstWeekOfYear"}, {0x12, u"iLZero"}, {0xd, u"iMeasure"}, {0x1c, u"iNegCurr"},
+	{0x1010, u"iNegNumber"}, {0x100a, u"iPaperSize"}, {0x23, u"iTime"}, {0x1005, u"iTimePrefix"}, {0x25, u"iTLZero"}, {0x1014, u"NumShape"}, {0x28, u"s1159"},
+	{0x29, u"s2359"}, {0x6, u"sCountry"}, {0x14, u"sCurrency"}, {0x1d, u"sDate"}, {0xe, u"sDecimal"}, {0x10, u"sGrouping"}, {0x3, u"sLanguage"}, {0xc, u"sList"},
+	{0x20, u"sLongDate"}, {0x16, u"sMonDecimalSep"}, {0x18, u"sMonGrouping"}, {0x17, u"sMonThousandSep"}, {0x13, u"sNativeDigits"}, {0x51, u"sNegativeSign"},
+	{0x50, u"sPositiveSign"}, {0x1f, u"sShortDate"}, {0x79, u"sShortTime"}, {0xf, u"sThousand"}, {0x1e, u"sTime"}, {0x1003, u"sTimeFormat"}, {0x1006, u"sYearMonth"}};
+// What a program may not change: where the user is and what follows from the pictures.
+constexpr uint32_t fixed_types[] = {0x3, 0x5, 0x6, 0x21, 0x23, 0x25, 0x1005};
+constexpr std::u16string_view settings_place = u"Control Panel\\International";
+constexpr uint64_t current_user = 0x80000001, local_machine = 0x80000002;
+
+const char16_t *setting_name(uint32_t type)
+{
+	const auto found = std::find_if(std::begin(setting_names), std::end(setting_names), [type](const auto &setting) { return setting.type == type; });
+	return found == std::end(setting_names) ? nullptr : found->name;
+}
+
+std::optional<std::u16string> read_text(NativeRegistry &hive, uint64_t key, std::u16string_view name)
+{
+	uint32_t type = 0;
+	std::vector<uint8_t> data;
+	if (hive.query(key, name, type, data) || type != 1)
+		return std::nullopt;
+	std::u16string text(data.size() / 2, u'\0');
+	std::memcpy(text.data(), data.data(), text.size() * 2);
+	return text.substr(0, text.find(u'\0'));
+}
+
+uint32_t write_text(NativeRegistry &hive, uint64_t key, std::u16string_view name, const std::u16string &text)
+{
+	return hive.set(key, name, 1, {reinterpret_cast<const uint8_t *>(text.c_str()), (text.size() + 1) * 2});
+}
+
+struct OpenKey {
+	OpenKey(NativeRegistry &hive, uint64_t root, std::u16string_view path) : hive(hive)
+	{
+		uint32_t disposition = 0;
+		if (hive.create(root, path, key, disposition))
+			key = 0;
+	}
+	~OpenKey()
+	{
+		if (key)
+			hive.close(key);
+	}
+	OpenKey(const OpenKey &) = delete;
+	OpenKey &operator=(const OpenKey &) = delete;
+	NativeRegistry &hive;
+	uint64_t key = 0;
+};
+
+// A picture with the marks between its numbers replaced by others.
+std::u16string with_separator(const std::u16string &picture, std::u16string_view old, std::u16string_view separator)
+{
+	std::u16string text = picture;
+	if (old.empty())
+		return text;
+	for (size_t at = 0; (at = text.find(old, at)) != text.npos; at += separator.size())
+		text.replace(at, old.size(), separator);
+	return text;
+}
+
+}
