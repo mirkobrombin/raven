@@ -270,3 +270,92 @@ uint32_t locale_number(const std::u16string &text)
 }
 
 namespace {
+
+std::u16string hexadecimal(uint32_t value, int digits)
+{
+	char text[16];
+	std::snprintf(text, sizeof text, "%0*x", digits, value);
+	return widen_ascii(text);
+}
+
+// The letters of a picture outside its quotes.
+std::u16string pattern_letters(std::u16string_view picture)
+{
+	std::u16string letters;
+	bool quoted = false;
+	for (const auto character : picture) {
+		if (character == u'\'')
+			quoted = !quoted;
+		letters.push_back(quoted ? u' ' : character);
+	}
+	return letters;
+}
+
+// 0 for the month first, 1 for the day and 2 for the year.
+std::u16string date_order(std::u16string_view picture)
+{
+	const auto letters = pattern_letters(picture);
+	std::u16string plain;
+	// The name of the day is not one of the numbers.
+	for (size_t at = 0; at < letters.size();) {
+		const size_t end = std::min(letters.find_first_not_of(letters[at], at), letters.size());
+		if (letters[at] != u'd' || end - at < 3)
+			plain.append(letters, at, end - at);
+		at = end;
+	}
+	const auto first = plain.find_first_of(u"dMy");
+	return first == plain.npos || plain[first] == u'M' ? u"0" : plain[first] == u'd' ? u"1" : u"2";
+}
+
+// FONTSIGNATURE as text: the ranges of Unicode the language is written in and the code pages that hold it.
+std::u16string font_signature(const LocaleRecord *record)
+{
+	struct Script { std::u16string_view name; std::array<uint32_t, 4> ranges; };
+	static constexpr Script scripts[] = {{u"Latn", {0x0000002f, 0, 0, 0}}, {u"Cyrl", {0x00000203, 0, 0, 0}}, {u"Grek", {0x00000083, 0, 0, 0}},
+		{u"Hebr", {0x00000801, 0, 0, 0}}, {u"Arab", {0x00002001, 0, 0, 0}}, {u"Thai", {0x01000001, 0, 0, 0}}, {u"Deva", {0x00008000, 0, 0, 0}},
+		{u"Hani", {0x00000001, 0x28cf0000, 0, 0}}, {u"Hang", {0x00000001, 0x29d70000, 0, 0}}, {u"Armn", {0x00000400, 0, 0, 0}}, {u"Geor", {0x04000000, 0, 0, 0}}};
+	static constexpr std::pair<uint32_t, uint32_t> page_bits[] = {{1252, 0}, {1250, 1}, {1251, 2}, {1253, 3}, {1254, 4}, {1255, 5}, {1256, 6}, {1257, 7}, {1258, 8},
+		{874, 16}, {932, 17}, {936, 18}, {949, 19}, {950, 20}};
+	std::array<uint32_t, 8> words{0x0000002f, 0, 0, 0x80000000U, 0, 0, 0, 0};
+	const auto written = field(record, 0x6c).value_or(u"Latn;");
+	for (const auto &script : scripts)
+		if (written.starts_with(script.name))
+			for (size_t index = 0; index < 4; ++index)
+				words[index] |= script.ranges[index];
+	const auto page = locale_number(field(record, 0x1004).value_or(u""));
+	for (const auto &[number, bit] : page_bits)
+		if (number == page)
+			words[4] = words[6] = 1U << bit;
+	std::u16string text(16, u'\0');
+	std::memcpy(text.data(), words.data(), sizeof words);
+	return text;
+}
+
+// The invariant locale where it differs from US English.
+std::optional<std::u16string> invariant_text(uint32_t type)
+{
+	switch (type) {
+	case 0x5c: case 0x6d: return u"";
+	case 0x4: case 0x1001: case 0x6f: return u"Invariant Language";
+	case 0x8: case 0x1002: case 0x6: return u"Invariant Country";
+	case 0x2: case 0x72: return u"Unknown Locale (127)";
+	case 0x73: return u"Invariant Language (Invariant Country)";
+	case 0x3: case 0x7: return u"IVL";
+	case 0x59: return u"iv";
+	case 0x5a: return u"IV";
+	case 0x67: case 0x68: return u"ivl";
+	case 0xd: return u"0";
+	case 0x14: return u"\u00a4";
+	case 0x15: return u"XDR";
+	case 0x1007: case 0x1008: return u"International Monetary Fund";
+	case 0x1f: return u"MM/dd/yyyy";
+	case 0x20: return u"dddd, dd MMMM yyyy";
+	case 0x1003: return u"HH:mm:ss";
+	case 0x79: return u"HH:mm";
+	case 0x1006: return u"yyyy MMMM";
+	case 0x78: return u"MMMM dd";
+	case 0x100a: return u"9";
+	case 0x5b: return u"244";
+	default: return std::nullopt;
+	}
+}
