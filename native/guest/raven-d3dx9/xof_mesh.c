@@ -861,3 +861,67 @@ static HRESULT join_set(const mesh_set *set, DWORD flags, IDirect3DDevice9 *devi
 		free_loaded(out);
 	return result;
 }
+
+static HRESULT load_file(const void *source, D3DXF_FILELOADOPTIONS kind, DWORD flags, IDirect3DDevice9 *device, ID3DXBuffer **adjacency,
+	ID3DXBuffer **materials, ID3DXBuffer **effects, DWORD *count, ID3DXMesh **mesh)
+{
+	ID3DXFileEnumObject *all;
+	loaded_mesh own = {0};
+	mesh_set set = {0};
+	D3DXMATRIX still;
+	SIZE_T children = 0;
+	if (!source || !device || !mesh)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_mesh_file(source, kind, &all);
+	if (FAILED(result))
+		return result;
+	D3DXMatrixIdentity(&still);
+	all->lpVtbl->GetChildren(all, &children);
+	for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+		ID3DXFileData *child;
+		if (FAILED(result = all->lpVtbl->GetChild(all, index, &child)))
+			break;
+		result = collect(child, &still, flags, device, 0, &set);
+		child->lpVtbl->Release(child);
+	}
+	all->lpVtbl->Release(all);
+	if (SUCCEEDED(result) && !set.count)
+		result = D3DXERR_LOADEDMESHASNODATA;
+	if (SUCCEEDED(result) && set.count == 1 && D3DXMatrixIsIdentity(&set.places[0])) {
+		own = set.list[0];
+		set.count = 0;
+	} else if (SUCCEEDED(result)) {
+		result = join_set(&set, flags, device, &own);
+	}
+	while (set.count)
+		free_loaded(&set.list[--set.count]);
+	FREE(set.list);
+	FREE(set.places);
+	return FAILED(result) ? result : hand_over(&own, adjacency, materials, effects, count, NULL, mesh);
+}
+
+HRESULT WINAPI D3DXLoadMeshFromXA(const char *path, DWORD flags, IDirect3DDevice9 *device, ID3DXBuffer **adjacency, ID3DXBuffer **materials,
+	ID3DXBuffer **effects, DWORD *count, ID3DXMesh **mesh)
+{
+	return load_file(path, D3DXF_FILELOAD_FROMFILE, flags, device, adjacency, materials, effects, count, mesh);
+}
+
+HRESULT WINAPI D3DXLoadMeshFromXW(const WCHAR *path, DWORD flags, IDirect3DDevice9 *device, ID3DXBuffer **adjacency, ID3DXBuffer **materials,
+	ID3DXBuffer **effects, DWORD *count, ID3DXMesh **mesh)
+{
+	return load_file(path, D3DXF_FILELOAD_FROMWFILE, flags, device, adjacency, materials, effects, count, mesh);
+}
+
+HRESULT WINAPI D3DXLoadMeshFromXInMemory(const void *data, DWORD size, DWORD flags, IDirect3DDevice9 *device, ID3DXBuffer **adjacency,
+	ID3DXBuffer **materials, ID3DXBuffer **effects, DWORD *count, ID3DXMesh **mesh)
+{
+	const D3DXF_FILELOADMEMORY from = {data, size};
+	return data && size ? load_file(&from, D3DXF_FILELOAD_FROMMEMORY, flags, device, adjacency, materials, effects, count, mesh) : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXLoadMeshFromXResource(HMODULE module, const char *name, const char *type, DWORD flags, IDirect3DDevice9 *device,
+	ID3DXBuffer **adjacency, ID3DXBuffer **materials, ID3DXBuffer **effects, DWORD *count, ID3DXMesh **mesh)
+{
+	const D3DXF_FILELOADRESOURCE from = {module, name, type};
+	return load_file(&from, D3DXF_FILELOAD_FROMRESOURCE, flags, device, adjacency, materials, effects, count, mesh);
+}
