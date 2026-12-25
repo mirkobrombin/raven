@@ -189,3 +189,68 @@ static HRESULT WINAPI events_query(void *self, REFIID riid, void **out)
 	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_Events) ? self : NULL;
 	return *out ? S_OK : E_NOINTERFACE;
 }
+
+static ULONG WINAPI events_count(void *self) { return 2; }
+
+static void WINAPI events_start(void *self, LONG status, BSTR kind)
+{
+	started = status + (lstrcmpW(kind, L"text/slow") ? 1 : 0);
+	told_on = GetCurrentThreadId();
+}
+
+static void WINAPI events_data(void *self, SAFEARRAY **data) { bytes += (LONG)(*data)->rgsabound[0].cElements; }
+static void WINAPI events_finished(void *self) { ++finished; }
+static void WINAPI events_error(void *self, LONG number, BSTR text) { finished = -number; }
+
+static int beside(void)
+{
+	static void *const methods[] = {events_query, events_count, events_count, events_start, events_data, events_finished, events_error}, *const *listening = methods;
+	IConnectionPointContainer *container;
+	IConnectionPoint *point;
+	VARIANT patience;
+	VARIANT_BOOL come = VARIANT_TRUE;
+	DWORD cookie;
+	LONG code;
+	CHECK(!IWinHttpRequest_QueryInterface(request, &IID_IConnectionPointContainer, (void **)&container) && !IConnectionPointContainer_FindConnectionPoint(container, &IID_Events, &point));
+	CHECK(!IConnectionPoint_Advise(point, (IUnknown *)&listening, &cookie));
+	CHECK(!open(L"GET", BASE L"/slow", TRUE) && !IWinHttpRequest_Send(request, nothing));
+	CHECK(IWinHttpRequest_get_Status(request, &code) == E_PENDING);
+	patience.vt = VT_I4;
+	patience.lVal = 0;
+	CHECK(!IWinHttpRequest_WaitForResponse(request, patience, &come) && come == VARIANT_FALSE);
+	patience.lVal = 20;
+	CHECK(!IWinHttpRequest_WaitForResponse(request, patience, &come) && come == VARIANT_TRUE && answers(200, L"late"));
+	CHECK(started == 200 && bytes == 4 && finished == 1 && told_on == GetCurrentThreadId());
+	/* One given up says nothing more. */
+	CHECK(!open(L"GET", BASE L"/slow", TRUE) && !IWinHttpRequest_Send(request, nothing) && !IWinHttpRequest_Abort(request) && finished == 1);
+	CHECK(!IConnectionPoint_Unadvise(point, cookie) && IConnectionPoint_Unadvise(point, cookie) == CONNECT_E_NOCONNECTION);
+	IConnectionPoint_Release(point);
+	IConnectionPointContainer_Release(container);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	char text[64];
+	CLSID class;
+	DWORD written;
+	int failed = 0;
+	CoInitialize(NULL);
+	nothing.vt = VT_ERROR;
+	nothing.scode = DISP_E_PARAMNOTFOUND;
+	if (!start_server())
+		failed = __LINE__;
+	else if (CLSIDFromProgID(L"WinHttp.WinHttpRequest.5.1", &class) || CoCreateInstance(&class, NULL, CLSCTX_INPROC_SERVER, &IID_IWinHttpRequest, (void **)&request))
+		failed = __LINE__;
+	if (!failed)
+		failed = by_methods();
+	if (!failed)
+		failed = as_script();
+	if (!failed)
+		failed = beside();
+	if (!failed && IWinHttpRequest_Release(request))
+		failed = __LINE__;
+	wsprintfA(text, failed ? "FAIL at line %d\n" : "%d checks passed\n", failed ? failed : checks);
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, (DWORD)lstrlenA(text), &written, NULL);
+	ExitProcess(failed != 0);
+}
