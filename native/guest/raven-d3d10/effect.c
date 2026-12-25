@@ -68,3 +68,96 @@ static void drop(void *place)
 	if (object)
 		CALL(object, Release);
 }
+
+/* An object of Direct3D 10 that nothing holds any more is no longer the device's either; the one below keeps what is bound to it. */
+static void drop_state(ID3D10Device *device, enum variable_kind kind, IUnknown *object)
+{
+	IUnknown *bound = NULL;
+	float factor[4];
+	UINT number = 0;
+	if (!object)
+		return;
+	CALL(object, AddRef);
+	if (CALL(object, Release) == 1 && device) {
+		if (kind == KIND_BLEND)
+			CALL(device, OMGetBlendState, (ID3D10BlendState **)&bound, factor, &number);
+		else if (kind == KIND_DEPTH)
+			CALL(device, OMGetDepthStencilState, (ID3D10DepthStencilState **)&bound, &number);
+		else if (kind == KIND_RASTER)
+			CALL(device, RSGetState, (ID3D10RasterizerState **)&bound);
+		if (bound == object) {
+			if (kind == KIND_BLEND)
+				CALL(device, OMSetBlendState, NULL, factor, number);
+			else if (kind == KIND_DEPTH)
+				CALL(device, OMSetDepthStencilState, NULL, number);
+			else
+				CALL(device, RSSetState, NULL);
+		}
+		if (bound)
+			CALL(bound, Release);
+	}
+	CALL(object, Release);
+}
+
+static void drop_shaders(shader *shaders, UINT count)
+{
+	for (UINT index = 0; shaders && index < count; ++index) {
+		drop(&shaders[index].object);
+		drop(&shaders[index].signature);
+	}
+}
+
+static void drop_variable(variable *self)
+{
+	const UINT count = things_of(self);
+	if (!self->at.objects)
+		return;
+	switch (self->kind) {
+	case KIND_RESOURCE: case KIND_TARGET: case KIND_DEPTH_TARGET:
+		for (UINT index = 0; index < count; ++index)
+			drop(&self->at.objects[index]);
+		break;
+	case KIND_SHADER:
+		drop_shaders(self->at.shaders, count);
+		break;
+	case KIND_BLEND: case KIND_DEPTH: case KIND_RASTER: case KIND_SAMPLER:
+		for (UINT index = 0; index < count; ++index)
+			drop_state(self->effect->device, self->kind, self->at.states[index].object);
+		break;
+	case KIND_BUFFER:
+		drop(&self->at.buffer->own_view);
+		drop(&self->at.buffer->given_view);
+		drop(&self->at.buffer->own);
+		drop(&self->at.buffer->given);
+		break;
+	default:
+		break;
+	}
+}
+
+static void effect_free(effect *self)
+{
+	for (UINT index = 0; index < self->buffer_count; ++index)
+		drop_variable(self->buffers[index]);
+	for (UINT index = 0; index < self->variable_count; ++index)
+		drop_variable(self->variables[index]);
+	for (UINT index = 0; index < self->technique_count; ++index)
+		for (UINT place = 0; place < self->techniques[index].pass_count; ++place) {
+			const pass *const own = &self->techniques[index].passes[place];
+			for (UINT state = 0; state < own->assignment_count; ++state) {
+				variable *const of = own->assignments[state].variable;
+				if (of && of->kind == KIND_SHADER && of->at.shaders && of->at.shaders[0].is_inline)
+					drop_variable(of);
+			}
+		}
+	if (self->shared)
+		CALL(self->shared, Release);
+	if (self->device)
+		CALL(self->device, Release);
+	while (self->blocks) {
+		block *const own = self->blocks;
+		self->blocks = own->next;
+		FREE(own);
+	}
+	FREE(self);
+}
