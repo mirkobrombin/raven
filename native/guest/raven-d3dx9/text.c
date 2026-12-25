@@ -157,3 +157,81 @@ static D3DXVECTOR2 plain(const POINTFX *point, float scale)
 {
 	return (D3DXVECTOR2){(point->x.value + point->x.fract / 65536.0f) * scale, (point->y.value + point->y.fract / 65536.0f) * scale};
 }
+
+static void read_outline(glyph *own, const BYTE *data, DWORD size, float scale, float deviation)
+{
+	const BYTE *const end = data + size;
+	while (!own->failed && (size_t)(end - data) >= sizeof(TTPOLYGONHEADER)) {
+		const TTPOLYGONHEADER *const header = (const TTPOLYGONHEADER *)data;
+		if (header->cb < sizeof *header || header->cb > (size_t)(end - data))
+			return;
+		own->contours = place_for(own, own->contours, sizeof *own->contours, own->contour_count, &own->contour_room);
+		if (own->failed)
+			return;
+		contour *const of = &own->contours[own->contour_count++];
+		*of = (contour){own->point_count, 0};
+		add_point(own, plain(&header->pfxStart, scale), CORNER);
+		const BYTE *at = (const BYTE *)(header + 1), *const over = data + header->cb;
+		while (!own->failed && (size_t)(over - at) >= offsetof(TTPOLYCURVE, apfx)) {
+			const TTPOLYCURVE *const part = (const TTPOLYCURVE *)at;
+			const UINT count = part->cpfx;
+			const BOOL curve = part->wType != TT_PRIM_LINE && count > 1;
+			at = (const BYTE *)&part->apfx[count];
+			if (at > over)
+				return;
+			if (!count)
+				continue;
+			D3DXVECTOR2 from = own->points[own->point_count - 1].at;
+			go_on(own, of, of->count - 1, plain(part->apfx, scale), curve);
+			if (!curve) {
+				for (UINT index = 0; index < count; ++index)
+					add_point(own, plain(&part->apfx[index], scale), CORNER);
+				continue;
+			}
+			/* Between two control points a curve ends and another starts. */
+			for (UINT index = 0; index + 1 < count; ++index) {
+				const D3DXVECTOR2 control = plain(&part->apfx[index], scale), next = plain(&part->apfx[index + 1], scale);
+				const D3DXVECTOR2 to = index + 2 < count ? middle_of(control, next) : next;
+				add_curve(own, from, control, to, deviation, 0);
+				from = to;
+			}
+			add_point(own, from, CURVE_ENDS);
+		}
+		if (!own->failed)
+			close_contour(own, of);
+		data = over;
+	}
+}
+
+/* ---- filling ---- */
+
+static float side_of(D3DXVECTOR2 a, D3DXVECTOR2 b, D3DXVECTOR2 c)
+{
+	return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+static float area_of(const glyph *own, const contour *of)
+{
+	const outline_point *const points = &own->points[of->first];
+	float area = 0;
+	for (UINT index = 1; index + 1 < of->count; ++index)
+		area += side_of(points[0].at, points[index].at, points[index + 1].at) / 2;
+	return area;
+}
+
+static BOOL holds(const glyph *own, const contour *of, D3DXVECTOR2 point)
+{
+	const outline_point *const points = &own->points[of->first];
+	BOOL inside = FALSE;
+	for (UINT index = 0, before = of->count - 1; index < of->count; before = index++) {
+		const D3DXVECTOR2 a = points[index].at, b = points[before].at;
+		if ((a.y > point.y) != (b.y > point.y) && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x)
+			inside = !inside;
+	}
+	return inside;
+}
+
+static BOOL in_corners(D3DXVECTOR2 a, D3DXVECTOR2 b, D3DXVECTOR2 c, D3DXVECTOR2 point)
+{
+	return side_of(a, b, point) >= 0 && side_of(b, c, point) >= 0 && side_of(c, a, point) >= 0;
+}
