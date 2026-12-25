@@ -188,3 +188,101 @@ static HRESULT WINAPI adapter_property(adapter_face *face, UINT32 property, SIZE
 		its.bytes = about->DedicatedSystemMemory;
 		break;
 	case PROPERTY_SHARED_MEMORY:
+		its.bytes = about->SharedSystemMemory;
+		break;
+	case PROPERTY_ACG:
+		its.yes = TRUE;
+		break;
+	case PROPERTY_IS_HARDWARE:
+		its.yes = !is_software(self);
+		break;
+	case PROPERTY_IS_INTEGRATED:
+		/* The memory of one that shares the machine's is not its own. */
+		its.yes = !is_software(self) && about->DedicatedVideoMemory < about->SharedSystemMemory / 16;
+		break;
+	default:
+		break;
+	}
+	memcpy(out, &its, needed);
+	return S_OK;
+}
+
+/* Every adapter is one card with one engine that does all. */
+static HRESULT WINAPI adapter_property_of(adapter_face *face, UINT32 property, SIZE_T in_size, const void *in, SIZE_T out_size, void *out)
+{
+	static const WCHAR name[] = L"3D";
+	if (property != PROPERTY_ENGINE_COUNT && property != PROPERTY_ENGINE_NAME)
+		return in || in_size ? E_INVALIDARG : adapter_property(face, property, out_size, out);
+	if (!in || !out)
+		return E_POINTER;
+	if (out_size < sizeof(UINT32) || in_size < (property == PROPERTY_ENGINE_COUNT ? sizeof(UINT32) : sizeof(engine_name_place)) || *(const UINT32 *)in)
+		return E_INVALIDARG;
+	if (property == PROPERTY_ENGINE_COUNT) {
+		*(UINT32 *)out = 1;
+		return S_OK;
+	}
+	const engine_name_place *const where = in;
+	if (where->engine)
+		return E_INVALIDARG;
+	*(UINT32 *)out = ARRAYSIZE(name);
+	if (!where->name || where->size < ARRAYSIZE(name))
+		return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+	memcpy(where->name, name, sizeof name);
+	return S_OK;
+}
+
+static yes_or_no WINAPI adapter_has_state(adapter_face *face, UINT32 state) { return state <= STATE_MEMORY_USAGE; }
+
+static HRESULT WINAPI adapter_state(adapter_face *face, UINT32 state, SIZE_T in_size, const void *in, SIZE_T out_size, void *out)
+{
+	IDXGIAdapter3 *newer;
+	DXGI_QUERY_VIDEO_MEMORY_INFO its = {0};
+	if (state > STATE_MEMORY_USAGE)
+		return DXGI_ERROR_INVALID_CALL;
+	if (!out)
+		return E_POINTER;
+	if (state == STATE_IS_UPDATING) {
+		if (out_size < sizeof(yes_or_no))
+			return E_INVALIDARG;
+		*(yes_or_no *)out = FALSE;
+		return S_OK;
+	}
+	const budget_place *const where = in;
+	if (!where)
+		return E_POINTER;
+	if (in_size < sizeof *where || out_size < (state == STATE_MEMORY_BUDGET ? sizeof(memory_budget) : sizeof(memory_usage)) || where->group > DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)
+		return E_INVALIDARG;
+	HRESULT status = IDXGIAdapter1_QueryInterface(adapter_of(face)->of, &IID_IDXGIAdapter3, (void **)&newer);
+	if (FAILED(status))
+		return status;
+	status = IDXGIAdapter3_QueryVideoMemoryInfo(newer, where->node, where->group, &its);
+	IDXGIAdapter3_Release(newer);
+	if (SUCCEEDED(status) && state == STATE_MEMORY_USAGE)
+		*(memory_usage *)out = (memory_usage){its.CurrentUsage, its.CurrentUsage};
+	else if (SUCCEEDED(status))
+		*(memory_budget *)out = (memory_budget){its.Budget, its.CurrentUsage, its.AvailableForReservation, its.CurrentReservation};
+	return status;
+}
+
+static yes_or_no WINAPI adapter_can_set_state(adapter_face *face, UINT32 state) { return state == STATE_MEMORY_BUDGET; }
+
+/* The one state a program sets is how much memory it wants kept for it. */
+static HRESULT WINAPI adapter_set_state(adapter_face *face, UINT32 state, SIZE_T in_size, const void *in, SIZE_T data_size, const void *data)
+{
+	IDXGIAdapter3 *newer;
+	if (state != STATE_MEMORY_BUDGET)
+		return DXGI_ERROR_INVALID_CALL;
+	const budget_place *const where = in;
+	if (!where || !data)
+		return E_POINTER;
+	if (in_size < sizeof *where || data_size < sizeof(UINT64) || where->group > DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)
+		return E_INVALIDARG;
+	HRESULT status = IDXGIAdapter1_QueryInterface(adapter_of(face)->of, &IID_IDXGIAdapter3, (void **)&newer);
+	if (FAILED(status))
+		return status;
+	status = IDXGIAdapter3_SetVideoMemoryReservation(newer, where->node, where->group, *(const UINT64 *)data);
+	IDXGIAdapter3_Release(newer);
+	return status;
+}
+
+static HRESULT WINAPI adapter_factory(adapter_face *face, REFIID iid, void **out) { return DXCoreCreateAdapterFactory(iid, out); }
