@@ -292,7 +292,34 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		call.ret(last!=retrieved.end() ? last->second.time : 0);
 	});
 	registry.add("DragDetect", 3, [](ApiCall &call) { call.ret(0); });
-	registry.add("SetWindowContextHelpId", 2, [](ApiCall &call) { call.ret(1); });
+	registry.add("SetWindowContextHelpId", 2, [this](ApiCall &call) {
+		if (auto *window = objects.window(call[0])) {
+			window->context_help = call.u32(1);
+			call.ret(1);
+		} else {
+			call.fail(1400);
+		}
+	});
+	registry.add("GetWindowContextHelpId", 1, [this](ApiCall &call) {
+		if (const auto *window = std::as_const(objects).window(call[0]))
+			call.ret(window->context_help);
+		else
+			call.fail(1400);
+	});
+	registry.add("SetMenuContextHelpId", 2, [this](ApiCall &call) {
+		if (auto *menu = objects.edit_menu(call[0])) {
+			menu->help = call.u32(1);
+			call.ret(1);
+		} else {
+			call.fail(1401);
+		}
+	});
+	registry.add("GetMenuContextHelpId", 1, [this](ApiCall &call) {
+		if (const auto *menu = objects.menu(call[0]))
+			call.ret(menu->help);
+		else
+			call.fail(1401);
+	});
 	// No WinHelp viewer comes with Windows any more, nor with Raven: HELP_QUIT, which MFC frames send as they close, finds no help open
 	// and succeeds; asking for a help file fails.
 	for (const auto *name : {"WinHelpW", "WinHelpA"})
@@ -478,7 +505,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			call.fail(8);
 	});
 	registry.add("RegisterClipboardFormatA", 1, [this](ApiCall &call) {
-		const auto name = from_ansi(call.narrow(call[0], 255), 1252);
+		const auto name = from_ansi(call.narrow(call[0], 255), system_ansi_page());
 		if (name.empty()) {
 			call.fail(87);
 			return;
@@ -513,7 +540,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			call.fail(87);
 			return;
 		}
-		auto text = to_ansi(*name, 1252);
+		auto text = to_ansi(*name, system_ansi_page());
 		text = text.substr(0, size_t(capacity - 1));
 		call.put_narrow(call[1], text, size_t(capacity));
 		call.ret(text.size());
@@ -750,7 +777,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 	registry.add("VkKeyScanExW", 2, key_scan);
 	const auto key_scan_ansi = [key_scan](ApiCall &call) {
 		const char narrow = char(call.u32(0));
-		const auto wide = from_ansi(std::string(1, narrow), 1252);
+		const auto wide = from_ansi(std::string(1, narrow), system_ansi_page());
 		auto inner = call.with({wide.empty() ? 0U : uint32_t(wide[0]), 0});
 		key_scan(inner);
 		call.ret(inner.result);
@@ -1115,7 +1142,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		return send(window, message, wparam, lparam);
 	};
 	const auto narrow_to_scratch = [this](const std::string &text) {
-		const auto wide = from_ansi(text, 1252);
+		const auto wide = from_ansi(text, system_ansi_page());
 		std::vector<uint8_t> bytes((wide.size() + 1) * 2, 0);
 		std::memcpy(bytes.data(), wide.data(), wide.size() * 2);
 		const auto at = scratch_allocate(bytes.size());
@@ -1138,11 +1165,21 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			if (result == UINT64_MAX || (message == 0x0d && !capacity))
 				return result;
 			const auto text = call.wide(buffer, capacity);
-			call.put_narrow(lparam, to_ansi(text, 1252), capacity);
+			call.put_narrow(lparam, to_ansi(text, system_ansi_page()), capacity);
 			return std::min<size_t>(text.size(), capacity - 1);
 		}
+		// WM_MDICREATE: the class, unless it is an atom, and the title of a MDICREATESTRUCT.
+		if (message == 0x220 && lparam) {
+			const size_t width = call.pointer_width(), size = width == 4 ? 36 : 56;
+			const auto request = scratch_allocate(size);
+			process.write_memory(request, call.read(lparam, size));
+			for (const size_t place : {size_t(0), width})
+				if (const auto text = call.load_pointer(lparam + place); text > 0xffff)
+					call.store_pointer(request + place, narrow_to_scratch(call.narrow(text, 65536)));
+			return call_wide(call, window, message, wparam, request);
+		}
 		if ((message == 0x102 || message == 0x106 || message == 0x103) && wparam < 0x100)
-			wparam = from_ansi(std::string(1, char(wparam)), 1252)[0];
+			wparam = from_ansi(std::string(1, char(wparam)), system_ansi_page())[0];
 		return call_wide(call, window, message, wparam, lparam);
 	};
 	registry.add("SendMessageA", 4, [=](ApiCall &call) { call.ret(send_ansi(call, call[0], call.u32(1), call[2], call[3])); });
@@ -1185,7 +1222,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 	registry.add("PostMessageA", 4, [=, this](ApiCall &call) {
 		auto wparam = call[2];
 		if ((call.u32(1) == 0x102 || call.u32(1) == 0x106) && wparam < 0x100)
-			wparam = from_ansi(std::string(1, char(wparam)), 1252)[0];
+			wparam = from_ansi(std::string(1, char(wparam)), system_ansi_page())[0];
 		try {
 			post(call[0], call.u32(1), wparam, call[3]);
 			call.ret(1);
@@ -1203,7 +1240,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			return;
 		}
 		if (const auto foreign = std::as_const(objects).window(call[0]) ? std::nullopt : foreign_window_traits(call[0])) {
-			const auto text = to_ansi(from_utf8(foreign->title), 1252);
+			const auto text = to_ansi(from_utf8(foreign->title), system_ansi_page());
 			call.put_narrow(call[1], text, size_t(call.i32(2)));
 			call.ret(std::min<size_t>(text.size(), size_t(call.i32(2)) - 1));
 			return;
@@ -1366,6 +1403,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		case 0x200e: case 0x2010: answer(1); return;
 		case 0x1022: case 0x1026: case 0x1042: answer(0); return;
 		case 0x0a: case 0x0d: answer(500); return;
+		case 0x20: double_click_time = parameter ? std::min(parameter, 5000U) : 500; call.ret(1); return;
 		case 0x0b: answer(0); return;
 		// SPI_GETHIGHCONTRAST and SPI_GETANIMATION fill structures whose first field is their size: no high contrast, no minimize animation.
 		case 0x42:
