@@ -1286,6 +1286,7 @@
         "native/guest/raven-shell/association.h",
         "native/guest/raven-shell/iconsource.c",
         "native/guest/raven-shell/itemmenu.c",
+        "native/guest/raven-shell/shlwapi_names.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
