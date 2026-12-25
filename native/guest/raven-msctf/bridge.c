@@ -184,3 +184,96 @@ static void begin(composing *own, context *where, TfEditCookie cookie)
 	own->where = own->composition ? where : NULL;
 	CALL(part, Release);
 }
+
+static HRESULT WINAPI work_run(ITfEditSession *iface, TfEditCookie cookie)
+{
+	work *const self = OWNER(work, ITfEditSession_iface, iface);
+	context *const where = self->where;
+	const host_update *const update = &self->update;
+	composing *const own = mine();
+	ITfRange *part = NULL;
+	if (!own)
+		return E_OUTOFMEMORY;
+	if (own->composition && update->cursor_begin == SETTLE)
+		settle(own, where, cookie, NULL, 0);
+	else if (own->composition && (update->committed || !update->preedit))
+		settle(own, where, cookie, update->text, update->committed);
+	else if (update->committed && SUCCEEDED(CALL(&where->ITfInsertAtSelection_iface, InsertTextAtSelection, cookie, 0, update->text, update->committed, &part))) {
+		put_cursor(where, cookie, part, -1, -1);
+		CALL(part, Release);
+	}
+	if (!update->preedit)
+		return S_OK;
+	if (!own->composition)
+		begin(own, where, cookie);
+	if (!own->composition || FAILED(CALL(own->composition, GetRange, &part)))
+		return S_OK;
+	if (SUCCEEDED(CALL(part, SetText, cookie, 0, update->text + update->committed, update->preedit))) {
+		ITfContextView *view;
+		BOOL clipped;
+		show_as(where, cookie, part, update->cursor_begin, update->cursor_end);
+		put_cursor(where, cookie, part, update->cursor_begin, update->cursor_begin);
+		if (SUCCEEDED(CALL(&where->ITfContext_iface, GetActiveView, &view))) {
+			self->has_area = SUCCEEDED(CALL(view, GetTextExt, cookie, part, &self->area, &clipped));
+			CALL(view, Release);
+		}
+	}
+	CALL(part, Release);
+	return S_OK;
+}
+
+/* Gives whether the text was taken, and where the desktop may show its candidates. */
+static BOOL WINAPI compose(HWND window, const host_update *update, RECT *area)
+{
+	static ITfEditSessionVtbl methods = {work_ITfEditSession_iface_query, work_ITfEditSession_iface_add, work_ITfEditSession_iface_release, work_run};
+	manager *const thread = current_manager();
+	document *const focus = thread ? manager_focus(thread) : NULL;
+	context *const where = focus ? document_top(focus) : NULL;
+	const composing *const own = mine();
+	HRESULT done;
+	if (!where || where->own_store || !own)
+		return FALSE;
+	/* What was begun elsewhere ends there before anything is written here. */
+	if (own->composition && own->where != where)
+		CALL(&((context *)own->where)->ITfContextOwnerCompositionServices_iface, TerminateComposition, NULL);
+	const SIZE_T size = FIELD_OFFSET(host_update, text) + (update->committed + update->preedit) * sizeof *update->text;
+	work *const self = ALLOC(sizeof *self + size);
+	if (!self)
+		return FALSE;
+	*self = (work){{&methods}, 1, where};
+	CopyMemory(&self->update, update, size);
+	CALL(&where->ITfContext_iface, AddRef);
+	InterlockedIncrement(&objects);
+	CALL(&where->ITfContext_iface, RequestEditSession, 0, &self->ITfEditSession_iface, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &done);
+	if (self->has_area)
+		*area = self->area;
+	CALL(&self->ITfEditSession_iface, Release);
+	return TRUE;
+}
+
+void bridge_start(void)
+{
+	static LONG started;
+	if (InterlockedExchange(&started, TRUE))
+		return;
+	void (WINAPI *const set)(composer) = (void *)GetProcAddress(GetModuleHandleW(L"raven-user32.dll"), "RavenInputService");
+	slot = TlsAlloc();
+	if (set && slot != TLS_OUT_OF_INDEXES)
+		set(compose);
+}
+
+/* ---- how it looks ---- */
+
+typedef struct {
+	ITfDisplayAttributeInfo ITfDisplayAttributeInfo_iface;
+	UINT look;
+} attribute;
+
+static HRESULT WINAPI attribute_query(ITfDisplayAttributeInfo *iface, REFIID riid, void **out)
+{
+	static const interface_place places[] = {{&IID_IUnknown, 0}, {&IID_ITfDisplayAttributeInfo, 0}};
+	return find_interface(iface, places, COUNT(places), riid, out);
+}
+
+static ULONG WINAPI attribute_add(ITfDisplayAttributeInfo *iface) { return 2; }
+static ULONG WINAPI attribute_release(ITfDisplayAttributeInfo *iface) { return 1; }
