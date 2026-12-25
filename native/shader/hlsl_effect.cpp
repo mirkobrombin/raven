@@ -1,7 +1,9 @@
 #include "hlsl_effect.h"
 
 #include "dxbc.h"
+#include "effect_expression.h"
 #include "hlsl_codegen.h"
+#include "hlsl_compile.h"
 
 #include <algorithm>
 #include <cctype>
@@ -25,7 +27,8 @@ uint32_t align16(uint32_t value) { return (value + 15) & ~15u; }
 
 // ECompilerAssignmentType.
 enum Assignment : uint32_t {
-	constant_assignment = 1, variable_assignment = 2, index_assignment = 3, variable_index_assignment = 4, inline_shader = 7, inline_shader5 = 8
+	constant_assignment = 1, variable_assignment = 2, index_assignment = 3, variable_index_assignment = 4, expression_index_assignment = 5,
+	expression_assignment = 6, inline_shader = 7, inline_shader5 = 8
 };
 
 // EScalarType.
@@ -194,8 +197,8 @@ private:
 
 class Effect {
 public:
-	Effect(const Program &program, const std::string &target, uint32_t flags, const EffectShaderCompiler &compile)
-		: program(program), flags(flags), compile(compile)
+	Effect(const Program &program, const std::string &target, uint32_t flags, bool child, const EffectShaderCompiler &compile)
+		: program(program), flags(flags), child(child), compile(compile)
 	{
 		if (target == "fx_4_0")
 			tag = 0xfeff1001;
@@ -217,14 +220,17 @@ public:
 	{
 		buffers();
 		objects();
+		if (child)
+			shared_ones();
 		techniques();
 		Writer header;
 		header.u32(tag);
 		header.u32(buffer_count);
 		header.u32(numeric_count);
 		header.u32(object_count);
-		for (int i = 0; i < 3; ++i)
-			header.u32(0);
+		header.u32(shared_buffer_count);
+		header.u32(shared_numeric_count);
+		header.u32(shared_object_count);
 		header.u32(technique_count);
 		const auto data = unstructured.take();
 		header.u32(uint32_t(data.size()));
@@ -252,6 +258,8 @@ public:
 private:
 	const Program &program;
 	uint32_t flags;
+	bool child;
+	uint32_t shared_buffer_count = 0, shared_numeric_count = 0, shared_object_count = 0;
 	const EffectShaderCompiler &compile;
 	uint32_t tag = 0;
 	bool five = false;
@@ -360,7 +368,7 @@ private:
 		Type plain = type;
 		plain.array.clear();
 		switch (type.object) {
-		case ObjectKind::string: return "string";
+		case ObjectKind::string: return "String";
 		case ObjectKind::blend_state: return "BlendState";
 		case ObjectKind::depth_stencil_state: return "DepthStencilState";
 		case ObjectKind::rasterizer_state: return "RasterizerState";
@@ -383,6 +391,7 @@ private:
 		case ObjectKind::texture3d: return "Texture3D";
 		case ObjectKind::texture_cube: return "TextureCube";
 		case ObjectKind::texture_cube_array: return "TextureCubeArray";
+		case ObjectKind::buffer: return "Buffer";
 		default: return plain.name();
 		}
 	}
@@ -435,6 +444,64 @@ private:
 	}
 
 	// ---- constant buffers ----
+
+	const ConstantBuffer *declared_buffer(const std::string &name) const
+	{
+		for (const auto &buffer : program.buffers)
+			if (buffer.name == name)
+				return &buffer;
+		return nullptr;
+	}
+
+	bool is_shared(const std::string &buffer) const
+	{
+		const auto *source = declared_buffer(buffer);
+		return source && source->shared;
+	}
+
+	static bool is_shared(const Variable &variable)
+	{
+		return std::find(variable.modifiers.begin(), variable.modifiers.end(), "shared") != variable.modifiers.end();
+	}
+
+	void buffer_head(const ReflectedBuffer &buffer)
+	{
+		const auto *source = declared_buffer(buffer.name);
+		structured.u32(unstructured.text(buffer.name));
+		structured.u32(buffer.size);
+		structured.u32(buffer.kind == 1 ? 1 : 0);
+		structured.u32(uint32_t(buffer.variables.size()));
+		structured.u32(source ? uint32_t(source->register_index) : ~0u);
+	}
+
+	// The buffers and objects a child finds in its pool, by their names and types.
+	void shared_ones()
+	{
+		for (const auto &variable : program.globals)
+			if (variable.type.shape != Type::Shape::object && !variable.is_static && is_shared(variable))
+				fail(variable.line, "'" + variable.name + "' is shared by a child effect only within a shared cbuffer");
+		for (const auto &buffer : effect_layout(program, flags)) {
+			if (!is_shared(buffer.name))
+				continue;
+			buffer_head(buffer);
+			for (const auto &variable : buffer.variables) {
+				const auto found = declared.find(variable.name);
+				structured.u32(unstructured.text(variable.name));
+				structured.u32(numeric_type(variable.type));
+				structured.u32(found == declared.end() ? 0 : unstructured.text_or_none(found->second->semantic));
+				structured.u32(variable.offset);
+				structured.u32(0);
+				structured.u32(found != declared.end() && found->second->pack_offset >= 0 ? 4 : 0);
+				++shared_numeric_count;
+			}
+			++shared_buffer_count;
+		}
+		for (const auto &variable : program.globals)
+			if (variable.type.shape == Type::Shape::object && !variable.is_static && is_shared(variable)) {
+				object_head(variable);
+				++shared_object_count;
+			}
+	}
 
 	void buffers()
 	{

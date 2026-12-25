@@ -176,6 +176,8 @@ struct Function {
 struct ConstantBuffer {
 	std::string name;
 	bool texture_buffer = false;
+	// "shared cbuffer": an effect made as a child finds it in its pool.
+	bool shared = false;
 	int register_index = -1;
 	uint32_t register_space = 0;
 	std::vector<Variable> members;
