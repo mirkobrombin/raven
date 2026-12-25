@@ -163,3 +163,68 @@ static void drop_entry(entry *one)
 	release_memory(one->titles);
 	ZeroMemory(one, sizeof *one);
 }
+
+/* An item is an object of the kind text/sitemap. Its first Name is its own; in an index each further Name is the title of the page after it. */
+static void read_entry(reader *from, int depth, listing *out)
+{
+	entry made = {0};
+	WCHAR *title = NULL;
+	made.depth = max(depth, 0);
+	while (next_tag(from) && !(from->closing && !lstrcmpW(from->tag, L"object"))) {
+		WCHAR *name, *value;
+		if (lstrcmpW(from->tag, L"param"))
+			continue;
+		name = attribute(from, L"name");
+		value = attribute(from, L"value");
+		if (name && value) {
+			if (!lstrcmpiW(name, L"Name")) {
+				if (!made.name) {
+					made.name = value;
+				} else {
+					release_memory(title);
+					title = value;
+				}
+				value = NULL;
+			} else if (!lstrcmpiW(name, L"Local")) {
+				made.pages = append(made.pages, value);
+				made.titles = append(made.titles, title ? title : made.name ? made.name : value);
+			}
+		}
+		release_memory(name);
+		release_memory(value);
+	}
+	release_memory(title);
+	if (!made.name || !add_entry(out, &made))
+		drop_entry(&made);
+}
+
+BOOL read_list(const book *one, const WCHAR *file, listing *out)
+{
+	char *const bytes = file ? read_part(one, file, NULL) : NULL;
+	WCHAR *const text = bytes ? widen(bytes, -1, one->code_page) : NULL;
+	reader from = {text};
+	int depth = -1;
+	release_memory(bytes);
+	if (!text)
+		return FALSE;
+	while (next_tag(&from)) {
+		if (!lstrcmpW(from.tag, L"ul")) {
+			depth += from.closing ? -1 : 1;
+		} else if (!lstrcmpW(from.tag, L"object") && !from.closing) {
+			WCHAR *const kind = attribute(&from, L"type");
+			if (kind && !lstrcmpiW(kind, L"text/sitemap"))
+				read_entry(&from, depth, out);
+			release_memory(kind);
+		}
+	}
+	release_memory(text);
+	return out->count > 0;
+}
+
+void clear_list(listing *one)
+{
+	while (one->count)
+		drop_entry(&one->entries[--one->count]);
+	release_memory(one->entries);
+	one->entries = NULL;
+}
