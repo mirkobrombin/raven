@@ -330,3 +330,48 @@ static int play(const WCHAR *path)
 }
 
 /* ---- the rest ---- */
+
+static int look_around(const WCHAR *path)
+{
+	IWMProfileManager *manager;
+	IWMMetadataEditor *editor;
+	IWMStreamConfig *stream;
+	IWMHeaderInfo *info;
+	IWMProfile *profile;
+	WINBOOL truth = TRUE;
+	DWORD count;
+	WORD markers;
+	CHECK(is_protected(path, &truth) == S_FALSE && !truth);
+	CHECK(check_extension(L"http://localhost/a.WMV") == S_OK && check_extension(L"a.ogg") == NS_E_INVALID_NAME);
+	CHECK(create_editor(&editor) == S_OK && IWMMetadataEditor_Open(editor, path) == S_OK);
+	CHECK(IWMMetadataEditor_QueryInterface(editor, &IID_IWMHeaderInfo, (void **)&info) == S_OK && IWMHeaderInfo_GetMarkerCount(info, &markers) == S_OK);
+	IWMHeaderInfo_Release(info);
+	CHECK(IWMMetadataEditor_Close(editor) == S_OK && IWMMetadataEditor_Release(editor) == 0);
+	CHECK(create_manager(&manager) == S_OK && IWMProfileManager_CreateEmptyProfile(manager, WMT_VER_9_0, &profile) == S_OK);
+	CHECK(IWMProfile_CreateNewStream(profile, &MEDIATYPE_Audio, &stream) == S_OK && IWMStreamConfig_SetStreamNumber(stream, 3) == S_OK);
+	CHECK(IWMProfile_AddStream(profile, stream) == S_OK && IWMProfile_AddStream(profile, stream) == NS_E_INVALID_STREAM);
+	IWMStreamConfig_Release(stream);
+	CHECK(IWMProfile_GetStreamByNumber(profile, 3, &stream) == S_OK && IWMProfile_RemoveStream(profile, stream) == S_OK);
+	IWMStreamConfig_Release(stream);
+	CHECK(IWMProfile_GetStreamCount(profile, &count) == S_OK && !count && IWMProfile_Release(profile) == 0 && IWMProfileManager_Release(manager) == 0);
+	return 0;
+}
+
+static const WCHAR *last_word(void)
+{
+	const WCHAR *const line = GetCommandLineW();
+	const WCHAR *at = line + lstrlenW(line);
+	while (at > line && at[-1] != L' ')
+		--at;
+	return at;
+}
+
+int raven_entry(void)
+{
+	const WCHAR *const path = last_word();
+	int line;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
+	if ((line = load()) || (line = read_samples(path)) || (line = play(path)))
+		return line;
+	return look_around(path);
+}
