@@ -317,3 +317,33 @@ std::vector<uint8_t> system_file(std::string_view library, bool is_64)
 	file.resize(offset, 0);
 	return file;
 }
+
+void place_system_files(const std::filesystem::path &root)
+{
+	// Raised when what is written changes; the files written before stay as they are.
+	constexpr std::string_view edition = "1";
+	const auto mark = root / "system-files";
+	std::error_code error;
+	if (std::ifstream written(mark); written) {
+		std::string text;
+		written >> text;
+		if (text == edition)
+			return;
+	}
+	for (const auto &[folder, is_64] : {std::pair{"system32", true}, std::pair{"syswow64", false}})
+		for (const auto library : system_library_names()) {
+			const auto path = root / "drive_c" / "windows" / folder / library;
+			if (std::filesystem::exists(std::filesystem::symlink_status(path, error)))
+				continue;
+			const auto bytes = system_file(library, is_64);
+			// Another process of the prefix may write the same file: each writes its own and the last one named stays.
+			auto temporary = path;
+			temporary += "." + std::to_string(::getpid());
+			if (std::ofstream out(temporary, std::ios::binary); !out.write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size())))
+				continue;
+			std::filesystem::rename(temporary, path, error);
+		}
+	std::ofstream(mark) << edition << '\n';
+}
+
+}
