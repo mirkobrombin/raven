@@ -186,3 +186,69 @@ static void describe(ID3D10Effect *effect)
 	note("by name: %d %d %d\n", CALL(CALL(effect, GetTechniqueByName, "Second"), IsValid), CALL(CALL(effect, GetTechniqueByName, "second"), IsValid),
 		CALL(CALL(CALL(effect, GetTechniqueByName, "First"), GetPassByName, "Inline"), IsValid));
 }
+
+static void floats(const float *values, int count)
+{
+	for (int index = 0; index < count; ++index)
+		note(" %d", ((const UINT *)values)[index] == 0xdddddddd ? 0 : (int)(values[index] * 100));
+}
+
+static void words(const void *bytes, int count)
+{
+	for (int index = 0; index < count; ++index)
+		note(" %x", ((const UINT *)bytes)[index]);
+}
+
+static void set_values(ID3D10Effect *effect)
+{
+	float read[32] = {0};
+	int whole[16] = {0};
+	BOOL truth[8] = {0};
+#define NAMED(name) CALL(effect, GetVariableByName, name)
+	ID3D10EffectScalarVariable *const loose = CALL(NAMED("Loose"), AsScalar), *const count = CALL(NAMED("Count"), AsScalar), *const on = CALL(NAMED("On"), AsScalar),
+		*const levels = CALL(NAMED("Levels"), AsScalar), *const size = CALL(NAMED("Size"), AsScalar);
+	HRESULT result = CALL(loose, GetFloat, read);
+	note("scalars: %x %d", result, (int)(read[0] * 100));
+	result = CALL(loose, GetInt, whole);
+	note(" %x %d", result, whole[0]);
+	result = CALL(loose, GetBool, truth);
+	note(" %x %d", result, truth[0]);
+	result = CALL(count, GetFloat, read);
+	note(" %x %d", result, (int)(read[0] * 100));
+	result = CALL(count, SetFloat, 2.75f);
+	note(" set %x", result);
+	CALL(count, GetInt, whole);
+	note(" %d", whole[0]);
+	CALL(size, SetFloat, -2.75f);
+	CALL(size, GetInt, whole);
+	note(" %d", whole[0]);
+	result = CALL(on, SetInt, 7);
+	CALL(on, GetInt, whole);
+	note(" %x %d", result, whole[0]);
+	CALL(on, GetRawValue, whole, 0, 4);
+	note(" raw %x", whole[0]);
+	CALL(on, GetFloat, read);
+	note(" %d", (int)(read[0] * 100));
+	CALL(loose, SetBool, 5);
+	CALL(loose, GetFloat, read);
+	note(" %d", (int)(read[0] * 100));
+	result = CALL(levels, GetFloatArray, read, 0, 3);
+	note(" array %x", result);
+	floats(read, 3);
+	result = CALL(levels, SetFloatArray, (float[]){5, 6}, 1, 2);
+	CALL(levels, GetFloatArray, read, 0, 3);
+	note(" %x", result);
+	floats(read, 3);
+	result = CALL(levels, SetFloatArray, (float[]){6, 7}, 1, 2);
+	note(" again %x", result);
+	result = CALL(levels, SetFloat, 8.0f);
+	note(" one %x", result);
+	CALL(levels, GetIntArray, whole, 0, 3);
+	words(whole, 3);
+	ID3D10EffectScalarVariable *const second = CALL(CALL(levels, GetElement, 1), AsScalar);
+	result = CALL(second, SetFloat, 4.5f);
+	CALL(levels, GetFloatArray, read, 0, 3);
+	note(" element %x", result);
+	floats(read, 3);
+	ID3D10EffectScalarVariable *const wrong = CALL(NAMED("Tint"), AsScalar);
+	note(" wrong %x %d\n", CALL(wrong, SetFloat, 1), CALL(CALL(wrong, GetType), IsValid));
