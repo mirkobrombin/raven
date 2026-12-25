@@ -261,3 +261,98 @@ static void stop_service(active_profile *one)
 	CALL(service, Deactivate);
 	CALL(service, Release);
 }
+
+/* A text service starts to work on this thread. */
+static HRESULT start_service(active_profile *one, REFCLSID class)
+{
+	manager *const own = current_manager();
+	TfClientId client;
+	ITfTextInputProcessor *service;
+	if (!own)
+		return S_OK;
+	HRESULT result = CoCreateInstance(class, NULL, CLSCTX_INPROC_SERVER, &IID_ITfTextInputProcessor, (void **)&service);
+	if (FAILED(result))
+		return result;
+	result = manager_client(own, class, &client);
+	if (SUCCEEDED(result))
+		result = CALL(service, Activate, (ITfThreadMgr *)manager_interface(own), client);
+	if (FAILED(result)) {
+		CALL(service, Release);
+		return result;
+	}
+	one->service = service;
+	return S_OK;
+}
+
+static HKL layout_of(LANGID language)
+{
+	HKL all[64];
+	const int count = GetKeyboardLayoutList(COUNT(all), all);
+	for (int index = 0; index < count; ++index)
+		if (LOWORD(all[index]) == language)
+			return all[index];
+	return NULL;
+}
+
+static HRESULT WINAPI profiles_language(ITfInputProcessorProfiles *iface, LANGID *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = current_language();
+	return S_OK;
+}
+
+static HRESULT WINAPI profiles_change_language(ITfInputProcessorProfiles *iface, LANGID language)
+{
+	profiles *const self = OWNER(profiles, ITfInputProcessorProfiles_iface, iface);
+	const HKL layout = layout_of(language);
+	BOOL accepted = TRUE;
+	if (!layout)
+		return E_FAIL;
+	if (language == current_language())
+		return S_OK;
+	FOR_LISTENERS(ITfLanguageProfileNotifySink, asked, &self->sinks, &IID_ITfLanguageProfileNotifySink) {
+		BOOL fine = TRUE;
+		if (SUCCEEDED(CALL(asked, OnLanguageChange, language, &fine)) && !fine)
+			accepted = FALSE;
+	}
+	if (!accepted || !ActivateKeyboardLayout(layout, 0))
+		return E_FAIL;
+	FOR_LISTENERS(ITfLanguageProfileNotifySink, told, &self->sinks, &IID_ITfLanguageProfileNotifySink)
+		CALL(told, OnLanguageChanged);
+	return S_OK;
+}
+
+static HRESULT WINAPI profiles_languages(ITfInputProcessorProfiles *iface, LANGID **out, ULONG *count)
+{
+	HKL all[64];
+	if (!out || !count)
+		return E_INVALIDARG;
+	*count = 0;
+	*out = CoTaskMemAlloc(COUNT(all) * sizeof **out);
+	if (!*out)
+		return E_OUTOFMEMORY;
+	const int layouts = GetKeyboardLayoutList(COUNT(all), all);
+	for (int index = 0; index < layouts; ++index) {
+		ULONG at = 0;
+		while (at < *count && (*out)[at] != LOWORD(all[index]))
+			++at;
+		if (at == *count)
+			(*out)[(*count)++] = LOWORD(all[index]);
+	}
+	return S_OK;
+}
+
+static void default_path(LANGID language, REFGUID category, WCHAR out[128])
+{
+	WCHAR name[39];
+	guid_text(category, name);
+	wsprintfW(out, L"%s\\0x%08x\\%s", assemblies, language, name);
+}
+
+static BOOL read_guid(HKEY root, const WCHAR *path, const WCHAR *value, GUID *out)
+{
+	WCHAR text[40];
+	DWORD size = sizeof text;
+	return RegGetValueW(root, path, value, RRF_RT_REG_SZ, NULL, text, &size) == ERROR_SUCCESS && CLSIDFromString(text, out) == S_OK;
+}
