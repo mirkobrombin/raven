@@ -88,3 +88,77 @@ static void close_keys(association *self)
 	self->kind = self->class = self->base = NULL;
 	self->progid[0] = 0;
 }
+
+static HRESULT WINAPI association_query(IQueryAssociations *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IQueryAssociations))
+		return E_NOINTERFACE;
+	*out = face;
+	InterlockedIncrement(&((association *)face)->references);
+	return S_OK;
+}
+
+static ULONG WINAPI association_reference(IQueryAssociations *face) { return InterlockedIncrement(&((association *)face)->references); }
+
+static ULONG WINAPI association_release(IQueryAssociations *face)
+{
+	association *const self = (association *)face;
+	const LONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		close_keys(self);
+		HeapFree(GetProcessHeap(), 0, self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI association_init(IQueryAssociations *face, ASSOCF flags, LPCWSTR name, HKEY key, HWND window)
+{
+	association *const self = (association *)face;
+	close_keys(self);
+	if (!name && !key)
+		return E_INVALIDARG;
+	if (!name) {
+		self->kind = open_key(key, NULL);
+		self->class = self->kind;
+		return self->class ? S_OK : NO_ASSOCIATION;
+	}
+	if (flags & ASSOCF_INIT_DEFAULTTOSTAR)
+		self->base = open_key(HKEY_CLASSES_ROOT, L"*");
+	else if (flags & ASSOCF_INIT_DEFAULTTOFOLDER)
+		self->base = open_key(HKEY_CLASSES_ROOT, L"Folder");
+	if (flags & ASSOCF_OPEN_BYEXENAME) {
+		self->kind = open_joined(HKEY_CLASSES_ROOT, L"Applications\\", file_part(name));
+		self->class = self->kind;
+		return self->class || self->base ? S_OK : NO_ASSOCIATION;
+	}
+	if (*name == L'{') {
+		self->kind = open_joined(HKEY_CLASSES_ROOT, L"CLSID\\", name);
+		WCHAR *const progid = (flags & ASSOCF_INIT_NOREMAPCLSID) ? NULL : text_of(self->kind, L"ProgID", NULL);
+		if (progid) {
+			copy_text(self->progid, ARRAYSIZE(self->progid), progid);
+			self->class = open_key(HKEY_CLASSES_ROOT, progid);
+			drop(progid);
+		}
+	} else {
+		const WCHAR *extension = NULL;
+		if (*name == L'.')
+			extension = name;
+		else if (is_absolute(name))
+			for (const WCHAR *at = file_part(name); *at; ++at)
+				if (*at == L'.')
+					extension = at;
+		if (is_absolute(name) && !extension)
+			return self->base ? S_OK : NO_ASSOCIATION;
+		self->kind = open_key(HKEY_CLASSES_ROOT, extension ? extension : name);
+		if (extension)
+			class_named(self, extensions, extension, flags & ASSOCF_NOUSERSETTINGS);
+		else if (!class_named(self, addresses, name, flags & ASSOCF_NOUSERSETTINGS))
+			copy_text(self->progid, ARRAYSIZE(self->progid), name);
+	}
+	if (!self->class)
+		self->class = self->kind;
+	return self->class || self->base ? S_OK : NO_ASSOCIATION;
+}
