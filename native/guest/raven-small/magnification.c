@@ -69,3 +69,93 @@ static BOOL plain_colors(const MAGCOLOREFFECT *colors)
 			return FALSE;
 	return TRUE;
 }
+
+static void paint(HWND window, const lens *self, HDC out)
+{
+	const HDC from = GetDC(NULL), memory = CreateCompatibleDC(out);
+	const int width = self->source.right - self->source.left, height = self->source.bottom - self->source.top;
+	BITMAPINFOHEADER format = {sizeof format, width, -height, 1, 32, BI_RGB};
+	BYTE *bits;
+	const HBITMAP bitmap = width > 0 && height > 0 ? CreateDIBSection(memory, (BITMAPINFO *)&format, DIB_RGB_COLORS, (void **)&bits, NULL, 0) : NULL;
+	if (bitmap) {
+		const HGDIOBJ before = SelectObject(memory, bitmap);
+		RECT area;
+		GetClientRect(window, &area);
+		BitBlt(memory, 0, 0, width, height, from, self->source.left, self->source.top, SRCCOPY);
+		GdiFlush();
+		if (!plain_colors(&self->colors))
+			for (BYTE *at = bits; at < bits + 4 * (SIZE_T)width * height; at += 4) {
+				const float blue = at[0] / 255.0f, green = at[1] / 255.0f, red = at[2] / 255.0f;
+				at[2] = mixed(&self->colors, 0, red, green, blue);
+				at[1] = mixed(&self->colors, 1, red, green, blue);
+				at[0] = mixed(&self->colors, 2, red, green, blue);
+			}
+		StretchBlt(out, 0, 0, (int)(width * self->transform.v[0][0]), (int)(height * self->transform.v[1][1]), memory, 0, 0, width, height, SRCCOPY);
+		SelectObject(memory, before);
+		DeleteObject(bitmap);
+	}
+	DeleteDC(memory);
+	ReleaseDC(NULL, from);
+}
+
+static LRESULT CALLBACK lens_message(HWND window, UINT message, WPARAM wide, LPARAM number)
+{
+	lens *self = (lens *)GetWindowLongPtrW(window, 0);
+	PAINTSTRUCT area;
+	switch (message) {
+	case WM_NCCREATE:
+		if (!(self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self)))
+			return FALSE;
+		self->transform.v[0][0] = self->transform.v[1][1] = self->transform.v[2][2] = 1;
+		self->colors = same_colors;
+		SetWindowLongPtrW(window, 0, (LONG_PTR)self);
+		break;
+	case WM_NCDESTROY:
+		SetWindowLongPtrW(window, 0, 0);
+		if (self)
+			HeapFree(GetProcessHeap(), 0, self);
+		break;
+	case WM_PAINT:
+		BeginPaint(window, &area);
+		if (self)
+			paint(window, self, area.hdc);
+		EndPaint(window, &area);
+		return 0;
+	}
+	return DefWindowProcW(window, message, wide, number);
+}
+
+EXPORT WINBOOL WINAPI MagInitialize(void)
+{
+	WNDCLASSW class = {CS_GLOBALCLASS, lens_message, 0, sizeof(void *), module, NULL, NULL, NULL, NULL, class_name};
+	if (InterlockedIncrement(&screen.users) == 1)
+		RegisterClassW(&class);
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagUninitialize(void)
+{
+	if (screen.users <= 0)
+		return FALSE;
+	if (!InterlockedDecrement(&screen.users))
+		UnregisterClassW(class_name, module);
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagSetWindowSource(HWND window, RECT source)
+{
+	lens *const self = lens_of(window);
+	if (!self)
+		return FALSE;
+	self->source = source;
+	return InvalidateRect(window, NULL, FALSE);
+}
+
+EXPORT WINBOOL WINAPI MagGetWindowSource(HWND window, RECT *source)
+{
+	const lens *const self = lens_of(window);
+	if (!self || !source)
+		return self ? refuse(ERROR_INVALID_PARAMETER) : FALSE;
+	*source = self->source;
+	return TRUE;
+}
