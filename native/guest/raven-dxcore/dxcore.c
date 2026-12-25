@@ -363,3 +363,100 @@ static int before(const adapter *one, const adapter *other, UINT32 preference)
 		return software;
 	return preference == PREFER_PERFORMANCE ? larger : -larger;
 }
+
+static HRESULT WINAPI list_sort(list_face *face, UINT32 count, const UINT32 *preferences)
+{
+	adapter_list *const self = list_of(face);
+	if (!count || !preferences)
+		return E_INVALIDARG;
+	for (UINT32 at = 1; at < self->count; ++at) {
+		adapter *const moved = self->all[at];
+		UINT32 to = at;
+		for (; to; --to) {
+			int order = 0;
+			for (UINT32 which = 0; which < count && !order; ++which)
+				order = before(moved, self->all[to - 1], preferences[which]);
+			if (order <= 0)
+				break;
+			self->all[to] = self->all[to - 1];
+		}
+		self->all[to] = moved;
+	}
+	return S_OK;
+}
+static yes_or_no WINAPI list_can_prefer(list_face *face, UINT32 preference) { return preference < PREFERENCES; }
+
+static const list_calls calls_of_list = {list_query, list_add, list_release, list_get, list_count, list_is_stale, list_factory, list_sort, list_can_prefer};
+
+/* ---- the factory ---- */
+
+static ULONG WINAPI factory_add(factory_face *face) { return InterlockedIncrement(&the_factory.held); }
+
+static ULONG WINAPI factory_release(factory_face *face)
+{
+	EnterCriticalSection(&lock);
+	const ULONG left = InterlockedDecrement(&the_factory.held);
+	if (!left) {
+		for (UINT32 at = 0; at < the_factory.count; ++at)
+			adapter_release(&the_factory.all[at]->face);
+		the_factory.count = 0;
+		for (wanted_notice *gone; (gone = the_factory.wanted);) {
+			the_factory.wanted = gone->next;
+			forget(gone);
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return left;
+}
+
+static HRESULT WINAPI factory_query(factory_face *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &factory_id) || IsEqualGUID(iid, &factory1_id) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	factory_add(face);
+	return S_OK;
+}
+
+static adapter_list *make_list(void)
+{
+	adapter_list *const made = memory(sizeof *made);
+	if (made) {
+		made->face.calls = &calls_of_list;
+		made->held = 1;
+	}
+	return made;
+}
+static void append(adapter_list *to, adapter *added)
+{
+	adapter_add(&added->face);
+	to->all[to->count++] = added;
+}
+static HRESULT give(adapter_list *made, REFIID iid, void **out)
+{
+	const HRESULT status = list_query(&made->face, iid, out);
+	list_release(&made->face);
+	return status;
+}
+
+static HRESULT WINAPI factory_list(factory_face *face, UINT32 count, const GUID *attributes, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!count || !attributes)
+		return E_INVALIDARG;
+	adapter_list *const made = make_list();
+	if (!made)
+		return E_OUTOFMEMORY;
+	for (UINT32 at = 0; at < the_factory.count; ++at) {
+		BOOL has = TRUE;
+		for (UINT32 which = 0; which < count && has; ++which)
+			has = adapter_has_attribute(&the_factory.all[at]->face, attributes + which);
+		if (has)
+			append(made, the_factory.all[at]);
+	}
+	return give(made, iid, out);
+}
