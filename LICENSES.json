@@ -1214,6 +1214,7 @@
         "native/guest/raven-hnetcfg/hnetcfg.def",
         "native/guest/raven-hnetcfg/hnetcfg.h",
         "native/guest/raven-hnetcfg/legacy.c",
+        "native/guest/raven-hnetcfg/main.c",
         "native/guest/raven-hnetcfg/members.h",
         "native/guest/raven-hnetcfg/object.c",
         "native/guest/raven-hnetcfg/policy.c",
