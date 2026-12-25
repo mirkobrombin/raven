@@ -353,3 +353,101 @@ typedef struct {
 } parameter;
 
 enum { PARAMETERS = 32 };
+
+static int read_parameters(IWbemClassObject *from, BOOL out, parameter *list, int count)
+{
+	BSTR name;
+	int index;
+	if (!from || FAILED(IWbemClassObject_BeginEnumeration(from, WBEM_FLAG_NONSYSTEM_ONLY)))
+		return count;
+	while (IWbemClassObject_Next(from, 0, &name, NULL, NULL, NULL) == S_OK) {
+		IWbemQualifierSet *qualifiers = NULL;
+		VARIANT order;
+		for (index = 0; index < count && lstrcmpiW(list[index].name, name); ++index)
+			;
+		if (!lstrcmpiW(name, L"ReturnValue") || index == PARAMETERS || index < count) {
+			if (index < count)
+				list[index].out |= out;
+			SysFreeString(name);
+			continue;
+		}
+		VariantInit(&order);
+		list[count].name = name;
+		list[count].order = count;
+		list[count].in = !out;
+		list[count].out = out;
+		if (SUCCEEDED(IWbemClassObject_GetPropertyQualifierSet(from, name, &qualifiers))) {
+			if (SUCCEEDED(IWbemQualifierSet_Get(qualifiers, L"ID", 0, &order, NULL)) && V_VT(&order) == VT_I4)
+				list[count].order = V_I4(&order);
+			IWbemQualifierSet_Release(qualifiers);
+		}
+		VariantClear(&order);
+		for (index = count++; index && list[index].order < list[index - 1].order; --index) {
+			const parameter kept = list[index];
+			list[index] = list[index - 1];
+			list[index - 1] = kept;
+		}
+	}
+	IWbemClassObject_EndEnumeration(from);
+	return count;
+}
+
+static HRESULT call_method(object *self, const WCHAR *name, DISPPARAMS *given, VARIANT *result)
+{
+	IWbemClassObject *class = NULL, *takes = NULL, *gives = NULL, *in = NULL, *out = NULL;
+	parameter list[PARAMETERS] = {{0}};
+	int count = 0, index;
+	BSTR path = NULL, method = SysAllocString(name);
+	HRESULT status = class_of(self->real, self->of, &class);
+	if (SUCCEEDED(status))
+		status = IWbemClassObject_GetMethod(class, name, 0, &takes, &gives);
+	if (SUCCEEDED(status)) {
+		count = read_parameters(gives, TRUE, list, read_parameters(takes, FALSE, list, 0));
+		if ((int)given->cArgs > count)
+			status = WBEM_E_INVALID_METHOD_PARAMETERS;
+	}
+	if (SUCCEEDED(status) && takes)
+		status = IWbemClassObject_SpawnInstance(takes, 0, &in);
+	for (index = 0; SUCCEEDED(status) && index < (int)given->cArgs; ++index) {
+		const VARIANT *const argument = given->rgvarg + given->cArgs - 1 - index;
+		VARIANT value;
+		if (!list[index].in || (V_VT(argument) == VT_ERROR && V_ERROR(argument) == DISP_E_PARAMNOTFOUND))
+			continue;
+		if (SUCCEEDED(status = from_script(argument, &value))) {
+			status = IWbemClassObject_Put(in, list[index].name, 0, &value, 0);
+			VariantClear(&value);
+		}
+	}
+	if (SUCCEEDED(status)) {
+		path = path_text(self->real, FALSE);
+		status = path ? IWbemServices_ExecMethod(self->of->real, path, method, 0, NULL, in, &out, NULL) : WBEM_E_INVALID_OBJECT_PATH;
+	}
+	/* What the method gives goes into the variables the script named, and its value is that of the call. */
+	for (index = 0; SUCCEEDED(status) && out && index < (int)given->cArgs; ++index) {
+		VARIANT *const argument = given->rgvarg + given->cArgs - 1 - index;
+		VARIANT value;
+		VariantInit(&value);
+		if (!list[index].out || V_VT(argument) != (VT_BYREF | VT_VARIANT) || FAILED(IWbemClassObject_Get(out, list[index].name, 0, &value, NULL, NULL)))
+			continue;
+		if (SUCCEEDED(status = to_script(&value, self->of))) {
+			VariantClear(V_VARIANTREF(argument));
+			*V_VARIANTREF(argument) = value;
+		}
+	}
+	if (SUCCEEDED(status) && out && result) {
+		VariantInit(result);
+		if (SUCCEEDED(IWbemClassObject_Get(out, L"ReturnValue", 0, result, NULL, NULL)))
+			status = to_script(result, self->of);
+	}
+	for (index = 0; index < count; ++index)
+		SysFreeString(list[index].name);
+	SysFreeString(path);
+	SysFreeString(method);
+	if (class)
+		IWbemClassObject_Release(class);
+	if (takes)
+		IWbemClassObject_Release(takes);
+	if (gives)
+		IWbemClassObject_Release(gives);
+	if (in)
+		IWbemClassObject_Release(in);
