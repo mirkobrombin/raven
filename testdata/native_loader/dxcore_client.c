@@ -194,3 +194,32 @@ void raven_entry(void)
 		note("prefer %u %d\n", at, can);
 	}
 	status = CALL(list, sort, 1, wrong);
+	note("sort %08lx\n", status);
+	status = CALL(list, sort, 0, right);
+	note("sort %08lx\n", status);
+	status = CALL(list, sort, 1, NULL);
+	note("sort %08lx\n", status);
+	status = CALL(list, sort, 2, right);
+	note("sort %08lx\n", status);
+	status = CALL(list, get, count, &adapter_id, (void **)&adapter);
+	note("past the end %08lx %d\n", status, !!adapter);
+	status = CALL(list, get, 0, &list_id, (void **)&adapter);
+	note("as another %08lx\n", status);
+	status = CALL(list, get, 0, &adapter_id, NULL);
+	note("nowhere %08lx\n", status);
+	status = CALL(list, get, 0, &adapter_id, (void **)&adapter);
+	CALL(list, get, 0, &adapter_id, (void **)&same);
+	note("adapter %08lx %d\n", status, adapter == same);
+	CALL(same, release);
+	status = CALL(list, get_factory, &factory_id, (void **)&second);
+	note("its factory %08lx %d\n", status, factory == second);
+	CALL(second, release);
+	show_adapter(factory, adapter);
+	show_notices(factory, list, adapter);
+	const int d3d11 = CALL(adapter, has_attribute, &has_d3d11), d3d12 = CALL(adapter, has_attribute, &has_d3d12), nothing = CALL(adapter, has_attribute, &odd);
+	note("attributes %d %d %d\n", d3d11, d3d12, nothing);
+	CALL(adapter, release);
+	note("left %lu\n", CALL(list, release));
+	note("left %lu\n", CALL(factory, release));
+	measured_end();
+}
