@@ -266,3 +266,85 @@ void set_argument(Parameters &given)
 }
 
 }
+
+void add_programs(const Adder &add)
+{
+	add("clCreateContext", 6, 0, create_context);
+	add("clCreateContextFromType", 5, 1, create_context_from_type);
+	add("clCreateProgramWithSource", 5, 0, create_from_source);
+	add("clCreateProgramWithBinary", 7, 0, create_from_binaries);
+	add("clCreateProgramWithIL", 4, 0, create_from_il);
+	add("clCreateProgramWithBuiltInKernels", 5, 0, create_built_in);
+	add("clBuildProgram", 6, 0, [](Parameters &given) { build(given, false); });
+	add("clCompileProgram", 9, 0, [](Parameters &given) { build(given, true); });
+	add("clLinkProgram", 9, 0, link);
+	add("clCreateKernel", 3, 0, create_kernel);
+	add("clCreateKernelsInProgram", 4, 0, create_kernels);
+	add("clCloneKernel", 2, 0, [](Parameters &given) {
+		const auto kernel = given.object(Kind::kernel);
+		const auto error_at = given.pointer();
+		int32_t error = given.refused;
+		const auto copy = error ? 0 : given.state.library.make("clCloneKernel", error, kernel);
+		given.made(copy, Kind::kernel, error_at, error);
+	});
+	add("clSetKernelArg", 4, 0, set_argument);
+	add("clSetProgramSpecializationConstant", 4, 0, [](Parameters &given) {
+		const auto program = given.object(Kind::program);
+		const auto constant = given.number();
+		const auto size = given.size(), value = given.pointer();
+		if (!value || size > 128)
+			given.refuse(invalid_value);
+		const auto bytes = given.refused ? std::vector<uint8_t>() : given.call.read(value, size);
+		given.done(given.refused ? given.refused : given.state.library.status("clSetProgramSpecializationConstant", program, constant, size, at(bytes.data())));
+	});
+	add("clUnloadCompiler", 0, 0, [](Parameters &given) { given.done(success); });
+	add("clUnloadPlatformCompiler", 1, 0, [](Parameters &given) {
+		const auto platform = given.object(Kind::platform);
+		given.done(given.refused ? given.refused : given.state.library.status("clUnloadPlatformCompiler", platform));
+	});
+}
+
+}
+
+namespace raven {
+
+void register_opencl_api(ApiRegistry &registry, KernelContext &context)
+{
+	using namespace opencl;
+	const Adder add(registry, std::make_shared<State>(context));
+	add_questions(add);
+	add_memory(add);
+	add_commands(add);
+	add_programs(add);
+	// Functions asked for by name are those the library has.
+	const auto by_name = [&registry, &context](Parameters &given, uint64_t name) {
+		const auto text = name ? given.call.narrow(name) : std::string();
+		given.call.ret(text.starts_with("cl") && registry.has(text) ? context.modules.resolve(PEImport{"opencl.dll", text, 0, false, 0}) : 0);
+	};
+	add("clGetExtensionFunctionAddress", 1, 0, [by_name](Parameters &given) { by_name(given, given.pointer()); });
+	add("clGetExtensionFunctionAddressForPlatform", 2, 0, [by_name](Parameters &given) {
+		given.object(Kind::platform);
+		by_name(given, given.pointer());
+	});
+	// Memory shared by address, the program's own functions as commands, pipes, and objects of the drawing libraries of Windows, none of
+	// which the devices are said to have.
+	static constexpr std::pair<std::string_view, uint32_t> refused[]{{"clEnqueueNativeKernel", 10}, {"clEnqueueSVMFree", 8}, {"clEnqueueSVMMap", 9},
+		{"clEnqueueSVMMemFill", 8}, {"clEnqueueSVMMemcpy", 8}, {"clEnqueueSVMMigrateMem", 9}, {"clEnqueueSVMUnmap", 5}, {"clSetKernelArgSVMPointer", 3},
+		{"clSetKernelExecInfo", 4}, {"clSetMemObjectDestructorCallback", 3}, {"clSetProgramReleaseCallback", 3},
+		{"clSetContextDestructorCallback", 3}, {"clSetDefaultDeviceCommandQueue", 3}, {"clEnqueueAcquireGLObjects", 6}, {"clEnqueueReleaseGLObjects", 6},
+		{"clGetGLObjectInfo", 3}, {"clGetGLTextureInfo", 5}, {"clSetCommandQueueProperty", 5}};
+	for (const auto &[name, words] : refused)
+		add(name, words, 0, [](Parameters &given) { given.done(invalid_operation); });
+	add("clSVMAlloc", 4, 1, [](Parameters &given) { given.call.ret(0); });
+	add("clSVMFree", 2, 0, [](Parameters &given) { given.call.ret(0); });
+	// The error comes last: after a context, flags and what each names.
+	static constexpr std::pair<std::string_view, uint32_t> none_made[]{{"clCreateFromGLBuffer", 4}, {"clCreateFromGLRenderbuffer", 4}, {"clCreateFromGLTexture", 6},
+		{"clCreateFromGLTexture2D", 6}, {"clCreateFromGLTexture3D", 6}, {"clCreatePipe", 6}};
+	for (const auto &[name, parameters] : none_made)
+		add(name, parameters, 1, [parameters](Parameters &given) {
+			given.store_error(given.call[parameters - 1 + (given.width == 4 ? 1 : 0)], invalid_operation);
+			given.call.ret(0);
+		});
+}
+
+}
