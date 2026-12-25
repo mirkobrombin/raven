@@ -249,3 +249,95 @@ typedef struct {
 	/* The service whose ports they are, or -1 for those programs opened. */
 	int service;
 } exception_list;
+
+static exception *exception_of(const rule *from, int kind)
+{
+	exception *const made = exception_new(kind);
+	if (!made)
+		return NULL;
+	made->name = SysAllocString(from->texts[RULE_NAME]);
+	made->image = SysAllocString(from->texts[RULE_APPLICATION]);
+	made->addresses = SysAllocString(from->texts[RULE_REMOTE_ADDRESSES]);
+	made->protocol = from->protocol;
+	made->port = kind == A_PORT ? StrToIntW(from->texts[RULE_LOCAL_PORTS]) : 0;
+	made->enabled = from->enabled;
+	made->stored = TRUE;
+	return made;
+}
+
+static int list_ports_of(int service, exception **out)
+{
+	static const struct {
+		int service;
+		LONG port, protocol;
+		const WCHAR *name;
+	} fixed[] = {{NET_FW_SERVICE_FILE_AND_PRINT, 139, NET_FW_IP_PROTOCOL_TCP, L"NetBIOS Session Service"},
+		{NET_FW_SERVICE_FILE_AND_PRINT, 445, NET_FW_IP_PROTOCOL_TCP, L"SMB over TCP"},
+		{NET_FW_SERVICE_FILE_AND_PRINT, 137, NET_FW_IP_PROTOCOL_UDP, L"NetBIOS Name Service"},
+		{NET_FW_SERVICE_FILE_AND_PRINT, 138, NET_FW_IP_PROTOCOL_UDP, L"NetBIOS Datagram Service"},
+		{NET_FW_SERVICE_UPNP, 1900, NET_FW_IP_PROTOCOL_UDP, L"SSDP Component of UPnP Framework"},
+		{NET_FW_SERVICE_UPNP, 2869, NET_FW_IP_PROTOCOL_TCP, L"UPnP Framework over TCP"},
+		{NET_FW_SERVICE_REMOTE_DESKTOP, 3389, NET_FW_IP_PROTOCOL_TCP, L"Remote Desktop"}};
+	int index, count = 0;
+	for (index = 0; index < (int)ARRAYSIZE(fixed); ++index)
+		if (fixed[index].service == service && (out[count] = exception_new(A_PORT))) {
+			out[count]->name = SysAllocString(fixed[index].name);
+			out[count]->port = fixed[index].port;
+			out[count]->protocol = fixed[index].protocol;
+			out[count]->enabled = profile_flag(CURRENT_PROFILE, service == NET_FW_SERVICE_FILE_AND_PRINT ? L"Services\\FileAndPrint" :
+				service == NET_FW_SERVICE_UPNP ? L"Services\\UPnPFramework" : L"Services\\RemoteDesktop", L"Enabled", FALSE);
+			++count;
+		}
+	return count;
+}
+
+/* All there are, each program and each port once. */
+static int list_all(const exception_list *self, exception ***out)
+{
+	rule **all = NULL;
+	int count = 0, rules = 0, index, before;
+	if (self->kind == A_PORT && self->service >= 0) {
+		if (!(*out = allocate(8 * sizeof **out)))
+			return 0;
+		return list_ports_of(self->service, *out);
+	}
+	if (self->kind == A_SERVICE) {
+		if ((*out = allocate(4 * sizeof **out)))
+			for (index = 0; index < 3; ++index)
+				if (((*out)[count] = service_new(index)))
+					++count;
+		return count;
+	}
+	rules = rules_read(RULES_KEY, &all);
+	*out = allocate((rules + 1) * sizeof **out);
+	for (index = 0; *out && index < rules; ++index) {
+		exception *made;
+		if (!stands_for(all[index], self->kind, NULL, 0, 0) || !(made = exception_of(all[index], self->kind)))
+			continue;
+		for (before = 0; before < count; ++before)
+			if (self->kind == A_PROGRAM ? !lstrcmpiW((*out)[before]->image, made->image) : (*out)[before]->port == made->port && (*out)[before]->protocol == made->protocol)
+				break;
+		if (before < count)
+			thing_Release(made);
+		else
+			(*out)[count++] = made;
+	}
+	rules_free(all, rules);
+	return count;
+}
+
+static void let_go(exception **all, int count)
+{
+	while (count--)
+		if (all[count])
+			thing_Release(all[count]);
+	release_memory(all);
+}
+
+static HRESULT WINAPI list_get_Count(void *face, LONG *out)
+{
+	exception **all;
+	*out = list_all(face, &all);
+	let_go(all, *out);
+	return S_OK;
+}
