@@ -242,3 +242,55 @@ static void put_waves_event(made *to, UINT32 order, UINT32 loops, const BYTE *wa
 		put(to, 100, 1);
 	}
 }
+
+/* A sound that is one wave, or the beginning of one with tracks, whose length comes when it is done. */
+static UINT32 put_sound(made *to, UINT32 category, UINT32 volume, int pitch, UINT32 priority, UINT32 tracks, UINT32 wave)
+{
+	const UINT32 begin = to->size;
+	put(to, tracks != 0, 1);
+	put(to, category, 2);
+	put(to, volume, 1);
+	put(to, pitch, 2);
+	put(to, priority, 1);
+	put(to, 12, 2);
+	if (tracks)
+		put(to, tracks, 1);
+	else {
+		put(to, wave, 2);
+		put(to, 0, 1);
+	}
+	return begin;
+}
+static UINT32 put_track(made *to, UINT32 volume)
+{
+	put(to, volume, 1);
+	put(to, 0, 4);
+	put(to, 0x5dc0, 2);
+	put(to, 1000, 2);
+	return to->size - 8;
+}
+static void begin_track(made *to, UINT32 track, UINT32 events)
+{
+	set(to, track, to->size);
+	put(to, events, 1);
+}
+static void end_sound(made *to, UINT32 begin)
+{
+	to->data[begin + 7] = (BYTE)(to->size - begin);
+	to->data[begin + 8] = (BYTE)((to->size - begin) >> 8);
+}
+
+enum { SOUND_PLAIN, SOUND_TRACKS, SOUND_LOOP, SOUND_STOPS, SOUND_MARKS, SOUND_TURNS, SOUNDS };
+enum { CUE_PLAIN, CUE_TRACKS, CUE_ORDERED, CUE_LOOP, CUE_FAILS, CUE_REPLACES, CUE_BY_VALUE, CUE_MARKS, CUE_STOPS, CUES };
+static const char *const cue_names[CUES] = {"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"};
+
+static void put_whole_cue(made *to, UINT32 flags, UINT32 code, UINT32 limit, UINT32 fade_in, UINT32 fade_out, UINT32 behaviour)
+{
+	put(to, flags, 1);
+	put(to, code, 4);
+	put(to, NOWHERE, 4);
+	put(to, limit, 1);
+	put(to, fade_in, 2);
+	put(to, fade_out, 2);
+	put(to, behaviour << 3, 1);
+}
