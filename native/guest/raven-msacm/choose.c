@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ *
+ * The dialogs in which a user chooses a format or a filter. One dialog does both: a list of kinds and, for the kind that is chosen, a list of what the drivers
+ * have of it. The numbers of its controls are those a program's own template and hook know. */
+#include "manager.h"
+#include <msacmdlg.h>
+
+enum { TEXT_KIND = 200, TEXT_CHOICE, WIDTH = 230, HEIGHT = 92 };
+
+/* An entry of the second list: a WAVEFORMATEX or a WAVEFILTER, whose size comes first. */
+typedef struct { DWORD size; BYTE bytes[]; } entry;
+
+typedef struct {
+	BOOL filters, narrow;
+	/* What the program gave, in either width: the two begin alike and the texts are read before. */
+	void *about;
+	DWORD style, enumeration, room;
+	BYTE *chosen;
+	const void *like;
+	const WCHAR *title;
+	UINT(CALLBACK *hook)(HWND, UINT, WPARAM, LPARAM);
+	WCHAR kind[ACMFORMATTAGDETAILS_FORMATTAG_CHARS], choice[ACMFORMATDETAILS_FORMAT_CHARS];
+	DWORD tag;
+	MMRESULT result;
+} dialog;
+
+static DWORD tag_of(const dialog *self, const void *what) { return self->filters ? ((const WAVEFILTER *)what)->dwFilterTag : ((const WAVEFORMATEX *)what)->wFormatTag; }
+
+/* ---- a template of our own ---- */
+
+static WORD *aligned(WORD *at) { return (WORD *)(((ULONG_PTR)at + 3) & ~(ULONG_PTR)3); }
+
+static WORD *text(WORD *at, const WCHAR *what)
+{
+	const int count = lstrlenW(what) + 1;
+	memcpy(at, what, count * sizeof(WCHAR));
+	return at + count;
+}
+
+static WORD *control(WORD *at, WORD kind, DWORD style, int x, int y, int width, int height, WORD id, const WCHAR *label)
+{
+	DLGITEMTEMPLATE *const item = (DLGITEMTEMPLATE *)aligned(at);
+	item->style = WS_CHILD | WS_VISIBLE | style, item->dwExtendedStyle = 0;
+	item->x = (short)x, item->y = (short)y, item->cx = (short)width, item->cy = (short)height, item->id = id;
+	at = (WORD *)(item + 1);
+	*at++ = 0xffff, *at++ = kind;
+	at = text(at, label);
+	*at++ = 0;
+	return at;
+}
+
+static const DLGTEMPLATE *own_template(const dialog *self, WORD *room)
+{
+	enum { BUTTON = 0x80, STATIC = 0x82, COMBO = 0x85 };
+	const DWORD lists = CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP;
+	const BOOL help = (self->style & ACMFORMATCHOOSE_STYLEF_SHOWHELP) != 0;
+	DLGTEMPLATE *const made = (DLGTEMPLATE *)room;
+	made->style = DS_MODALFRAME | DS_SETFONT | DS_3DLOOK | WS_POPUP | WS_CAPTION | WS_SYSMENU | (self->style & ACMFORMATCHOOSE_STYLEF_CONTEXTHELP ? DS_CONTEXTHELP : 0);
+	made->dwExtendedStyle = 0, made->cdit = help ? 7 : 6, made->x = made->y = 20, made->cx = WIDTH, made->cy = HEIGHT;
+	WORD *at = (WORD *)(made + 1);
+	*at++ = 0, *at++ = 0;
+	at = text(at, self->title ? self->title : self->filters ? L"Filter Selection" : L"Sound Selection");
+	*at++ = 8;
+	at = text(at, L"MS Shell Dlg");
+	at = control(at, STATIC, SS_LEFT, 6, 10, 46, 9, TEXT_KIND, self->filters ? L"&Filter:" : L"&Format:");
+	at = control(at, COMBO, lists | CBS_SORT, 54, 8, WIDTH - 60, 90, IDD_ACMFORMATCHOOSE_CMB_FORMATTAG, L"");
+	at = control(at, STATIC, SS_LEFT, 6, 30, 46, 9, TEXT_CHOICE, L"&Attributes:");
+	at = control(at, COMBO, lists, 54, 28, WIDTH - 60, 110, IDD_ACMFORMATCHOOSE_CMB_FORMAT, L"");
+	at = control(at, BUTTON, BS_DEFPUSHBUTTON | WS_TABSTOP, WIDTH - (help ? 162 : 108), HEIGHT - 22, 50, 14, IDOK, L"OK");
+	at = control(at, BUTTON, BS_PUSHBUTTON | WS_TABSTOP, WIDTH - (help ? 108 : 54), HEIGHT - 22, 50, 14, IDCANCEL, L"Cancel");
+	if (help)
+		control(at, BUTTON, BS_PUSHBUTTON | WS_TABSTOP, WIDTH - 54, HEIGHT - 22, 50, 14, IDD_ACMFORMATCHOOSE_BTN_HELP, L"&Help");
+	return made;
+}
+
+/* ---- what is in the lists ---- */
+
+/* A hook that answers anything but nothing keeps an entry out. */
+static BOOL kept_out(HWND window, const dialog *self, WPARAM what, void *about)
+{
+	return self->hook && self->hook(window, MM_ACM_FORMATCHOOSE, what, (LPARAM)about) == TRUE;
+}
+
+typedef struct { HWND window; dialog *self; } filling;
+
+static void add_kind(const filling *to, const WCHAR *name, DWORD tag, BOOL chosen)
+{
+	const HWND kinds = GetDlgItem(to->window, IDD_ACMFORMATCHOOSE_CMB_FORMATTAG);
+	if (SendMessageW(kinds, CB_FINDSTRINGEXACT, -1, (LPARAM)name) != CB_ERR)
+		return;
+	const int at = (int)SendMessageW(kinds, CB_ADDSTRING, 0, (LPARAM)name);
+	SendMessageW(kinds, CB_SETITEMDATA, at, tag);
+	if (chosen)
+		SendMessageW(kinds, CB_SETCURSEL, at, 0);
+}
