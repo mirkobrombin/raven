@@ -93,3 +93,93 @@ static HRESULT delete_value(const class_object *target, const class_object *in, 
 	}
 	return answer(out, status);
 }
+
+static HRESULT check_access(const class_object *target, const class_object *in, class_object *out)
+{
+	HKEY key;
+	/* Reading and writing values, when the caller does not say. */
+	const LONG status = open_key(in, number_of(in, L"uRequired", KEY_QUERY_VALUE | KEY_SET_VALUE), &key);
+	if (!status)
+		RegCloseKey(key);
+	put_number(out, L"bGranted", !status);
+	return answer(out, status);
+}
+
+/* The names below a key, of its keys or of its values with their kinds. */
+static LONG list_names(HKEY key, BOOL values, class_object *out)
+{
+	DWORD count = 0, longest = 0, got = 0;
+	LONG status = RegQueryInfoKeyW(key, NULL, NULL, NULL, values ? NULL : &count, values ? NULL : &longest, NULL, values ? &count : NULL, values ? &longest : NULL,
+		NULL, NULL, NULL);
+	if (status || !count)
+		return status;
+	const DWORD room = longest + 1;
+	const WCHAR **names = wmi_alloc(count * sizeof(*names));
+	WCHAR *text = wmi_alloc((SIZE_T)count * room * sizeof(*text));
+	LONG *kinds = wmi_alloc(count * sizeof(*kinds));
+	if (names && text && kinds) {
+		while (got < count) {
+			DWORD length = room, kind = 0;
+			WCHAR *name = text + (SIZE_T)got * room;
+			if (values ? RegEnumValueW(key, got, name, &length, NULL, &kind, NULL, NULL) : RegEnumKeyExW(key, got, name, &length, NULL, NULL, NULL, NULL))
+				break;
+			kinds[got] = kind;
+			names[got++] = name;
+		}
+		put_texts(out, L"sNames", names, got);
+		if (values)
+			put_numbers(out, L"Types", kinds, got);
+	} else
+		status = ERROR_NOT_ENOUGH_MEMORY;
+	wmi_free(names);
+	wmi_free(text);
+	wmi_free(kinds);
+	return status;
+}
+
+static HRESULT enum_key(const class_object *target, const class_object *in, class_object *out)
+{
+	HKEY key;
+	LONG status = open_key(in, KEY_READ, &key);
+	if (!status) {
+		status = list_names(key, FALSE, out);
+		RegCloseKey(key);
+	}
+	return answer(out, status);
+}
+
+static HRESULT enum_values(const class_object *target, const class_object *in, class_object *out)
+{
+	HKEY key;
+	LONG status = open_key(in, KEY_READ, &key);
+	if (!status) {
+		status = list_names(key, TRUE, out);
+		RegCloseKey(key);
+	}
+	return answer(out, status);
+}
+
+/* A value of one of the kinds asked for, with two zeros behind it so that any text in it ends; the caller frees it. */
+static LONG read_value(const class_object *in, DWORD kinds, BYTE **value, DWORD *size)
+{
+	HKEY key;
+	LONG status = open_key(in, KEY_QUERY_VALUE, &key);
+	*value = NULL;
+	*size = 0;
+	if (status)
+		return status;
+	/* Texts with names in them come with what these stand for. */
+	status = RegGetValueW(key, NULL, text_of(in, L"sValueName"), kinds, NULL, NULL, size);
+	if (!status) {
+		*value = wmi_alloc(*size + 2 * sizeof(WCHAR));
+		status = *value ? RegGetValueW(key, NULL, text_of(in, L"sValueName"), kinds, NULL, *value, size) : ERROR_NOT_ENOUGH_MEMORY;
+	}
+	RegCloseKey(key);
+	if (status) {
+		wmi_free(*value);
+		*value = NULL;
+		/* WMI's own answer for a value of another kind. */
+		return status == ERROR_UNSUPPORTED_TYPE ? (LONG)WBEM_E_TYPE_MISMATCH : status == ERROR_FILE_NOT_FOUND ? 1 : status;
+	}
+	return ERROR_SUCCESS;
+}
