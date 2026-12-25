@@ -522,3 +522,97 @@ static ULONG collect(LANGID language, TF_LANGUAGEPROFILE **out)
 	RegCloseKey(services);
 	return count;
 }
+
+static HRESULT WINAPI profiles_of_language(ITfInputProcessorProfiles *iface, LANGID language, IEnumTfLanguageProfiles **out)
+{
+	TF_LANGUAGEPROFILE *all;
+	if (!out)
+		return E_INVALIDARG;
+	const ULONG count = collect(language, &all);
+	const HRESULT result = create_list(LIST_LANGUAGES, all, count, (void **)out);
+	FREE(all);
+	return result;
+}
+
+/* ---- the newer interface, for which keyboards are profiles too ---- */
+
+static TF_INPUTPROCESSORPROFILE of_layout(HKL layout)
+{
+	const active_profile *const now = active();
+	const BOOL used = layout == GetKeyboardLayout(0) && (!now || !now->service);
+	return (TF_INPUTPROCESSORPROFILE){.dwProfileType = TF_PROFILETYPE_KEYBOARDLAYOUT, .langid = LOWORD(layout), .catid = keyboard_category, .hkl = layout,
+		.dwFlags = TF_IPP_FLAG_ENABLED | (used ? TF_IPP_FLAG_ACTIVE : 0)};
+}
+
+static TF_INPUTPROCESSORPROFILE of_service(const TF_LANGUAGEPROFILE *from)
+{
+	return (TF_INPUTPROCESSORPROFILE){.dwProfileType = TF_PROFILETYPE_INPUTPROCESSOR, .langid = from->langid, .clsid = from->clsid,
+		.guidProfile = from->guidProfile, .catid = from->catid, .dwFlags = (from->fActive ? TF_IPP_FLAG_ACTIVE : 0) |
+			(enabled(&from->clsid, from->langid, &from->guidProfile) ? TF_IPP_FLAG_ENABLED : 0)};
+}
+
+static HRESULT WINAPI mgr_activate(ITfInputProcessorProfileMgr *iface, DWORD type, LANGID language, REFCLSID class, REFGUID profile, HKL layout, DWORD flags)
+{
+	profiles *const self = OWNER(profiles, ITfInputProcessorProfileMgr_iface, iface);
+	const GUID none = {0};
+	if (type == TF_PROFILETYPE_KEYBOARDLAYOUT) {
+		if (!layout || !ActivateKeyboardLayout(layout, 0))
+			return E_INVALIDARG;
+		return activate(self, &none, language, &none);
+	}
+	if (type != TF_PROFILETYPE_INPUTPROCESSOR || !class || !profile || layout)
+		return E_INVALIDARG;
+	if (!enabled(class, language, profile))
+		return E_FAIL;
+	if (language != current_language())
+		return (flags & TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE) ? S_FALSE : E_INVALIDARG;
+	return activate(self, class, language, profile);
+}
+
+static HRESULT WINAPI mgr_deactivate(ITfInputProcessorProfileMgr *iface, DWORD type, LANGID language, REFCLSID class, REFGUID profile, HKL layout, DWORD flags)
+{
+	const GUID none = {0};
+	if (type != TF_PROFILETYPE_INPUTPROCESSOR || !class || !profile)
+		return E_INVALIDARG;
+	return is_active(class, language, profile) ? activate(OWNER(profiles, ITfInputProcessorProfileMgr_iface, iface), &none, language, &none) : S_OK;
+}
+
+static HRESULT WINAPI mgr_get(ITfInputProcessorProfileMgr *iface, DWORD type, LANGID language, REFCLSID class, REFGUID profile, HKL layout, TF_INPUTPROCESSORPROFILE *out)
+{
+	HKEY key;
+	if (!out)
+		return E_INVALIDARG;
+	if (type == TF_PROFILETYPE_KEYBOARDLAYOUT) {
+		*out = of_layout(layout);
+		return S_OK;
+	}
+	if (type != TF_PROFILETYPE_INPUTPROCESSOR || !class || !profile)
+		return E_INVALIDARG;
+	if (open_profile(class, language, profile, FALSE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	RegCloseKey(key);
+	*out = of_service(&(TF_LANGUAGEPROFILE){*class, language, category_of(class), is_active(class, language, profile), *profile});
+	return S_OK;
+}
+
+static HRESULT WINAPI mgr_list(ITfInputProcessorProfileMgr *iface, LANGID language, IEnumTfInputProcessorProfiles **out)
+{
+	HKL layouts[64];
+	TF_LANGUAGEPROFILE *services;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	const int layout_count = GetKeyboardLayoutList(COUNT(layouts), layouts);
+	const ULONG service_count = collect(language, &services);
+	TF_INPUTPROCESSORPROFILE *const all = ALLOC((layout_count + service_count + 1) * sizeof *all);
+	ULONG count = 0;
+	for (int index = 0; all && index < layout_count; ++index)
+		if (!language || LOWORD(layouts[index]) == language)
+			all[count++] = of_layout(layouts[index]);
+	for (ULONG index = 0; all && index < service_count; ++index)
+		all[count++] = of_service(&services[index]);
+	const HRESULT result = all ? create_list(LIST_PROFILES, all, count, (void **)out) : E_OUTOFMEMORY;
+	FREE(services);
+	FREE(all);
+	return result;
+}
