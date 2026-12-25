@@ -84,3 +84,97 @@ const property rowset_properties[] = {
 	ROWS(DBPROP_STRONGIDENTITY, VT_BOOL, L"Strong Row Identity", 0), ROWS(DBPROP_UPDATABILITY, VT_I4, L"Updatability", 0),
 };
 const int rowset_property_count = ARRAYSIZE(rowset_properties);
+
+static void set_default(const property *from, VARIANT *out)
+{
+	VariantInit(out);
+	if (from->number == UNSET || (from->type == VT_BSTR && !from->text))
+		return;
+	V_VT(out) = from->type;
+	if (from->type == VT_BSTR)
+		V_BSTR(out) = SysAllocString(from->text);
+	else if (from->type == VT_BOOL)
+		V_BOOL(out) = from->number ? VARIANT_TRUE : VARIANT_FALSE;
+	else if (from->type == VT_I2)
+		V_I2(out) = (SHORT)from->number;
+	else
+		V_I4(out) = from->number;
+}
+
+HRESULT bag_start(bag *self, const property *known, int count)
+{
+	int index;
+	self->known = known;
+	self->count = count;
+	if (!(self->values = allocate(count * sizeof(VARIANT))))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < count; ++index)
+		set_default(known + index, self->values + index);
+	return S_OK;
+}
+
+void bag_end(bag *self)
+{
+	int index;
+	for (index = 0; self->values && index < self->count; ++index)
+		VariantClear(self->values + index);
+	release_memory(self->values);
+	self->values = NULL;
+}
+
+VARIANT *bag_find(const bag *self, const GUID *set, DBPROPID id)
+{
+	int index;
+	for (index = 0; index < self->count; ++index)
+		if (self->known[index].id == id && IsEqualGUID(self->known[index].set, set))
+			return self->values + index;
+	return NULL;
+}
+
+LONG bag_number(const bag *self, const GUID *set, DBPROPID id, LONG otherwise)
+{
+	const VARIANT *const value = bag_find(self, set, id);
+	return !value ? otherwise : V_VT(value) == VT_I4 ? V_I4(value) : V_VT(value) == VT_I2 || V_VT(value) == VT_BOOL ? V_I2(value) : otherwise;
+}
+
+const WCHAR *bag_text(const bag *self, const GUID *set, DBPROPID id)
+{
+	const VARIANT *const value = bag_find(self, set, id);
+	return value && V_VT(value) == VT_BSTR && V_BSTR(value) && *V_BSTR(value) ? V_BSTR(value) : NULL;
+}
+
+/* The group whose every member one of these stands for. */
+static const GUID *whole_group(const GUID *set)
+{
+	static const struct {
+		const GUID *whole, *group;
+	} groups[] = {
+		{&DBPROPSET_DBINITALL, &DBPROPSET_DBINIT}, {&DBPROPSET_DATASOURCEALL, &DBPROPSET_DATASOURCE}, {&DBPROPSET_ROWSETALL, &DBPROPSET_ROWSET},
+		{&DBPROPSET_DATASOURCEINFOALL, &DBPROPSET_DATASOURCEINFO}, {&DBPROPSET_SESSIONALL, &DBPROPSET_SESSION},
+	};
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(groups); ++index)
+		if (IsEqualGUID(set, groups[index].whole))
+			return groups[index].group;
+	return NULL;
+}
+
+/* Without sets all of them are meant, one after the other as the table has them. */
+static ULONG list_sets(const bag *self, ULONG count, const DBPROPIDSET *sets, DBPROPIDSET *out)
+{
+	ULONG made = 0, index;
+	int each;
+	for (index = 0; index < count; ++index) {
+		const GUID *const group = whole_group(&sets[index].guidPropertySet);
+		out[made] = sets[index];
+		if (group) {
+			out[made].guidPropertySet = *group;
+			out[made].cPropertyIDs = 0;
+		}
+		++made;
+	}
+	for (each = 0; !count && each < self->count; ++each)
+		if (!made || !IsEqualGUID(&out[made - 1].guidPropertySet, self->known[each].set))
+			out[made++] = (DBPROPIDSET){NULL, 0, *self->known[each].set};
+	return made;
+}
