@@ -351,3 +351,93 @@ API(BOOL) SymQueryInlineTrace(HANDLE process, DWORD64 start, DWORD start_context
 	*context = *index = 0;
 	return set_error(ERROR_NOT_FOUND);
 }
+
+API(BOOL) SymFromName(HANDLE process, PCSTR name, PSYMBOL_INFO out)
+{
+	found at;
+	if (out->SizeOfStruct < sizeof *out || !name || !*name)
+		return set_error(ERROR_INVALID_PARAMETER);
+	lock_symbols();
+	const BOOL done = find_name(process, name, &at) && fill(&at, out);
+	unlock_symbols();
+	return done;
+}
+
+API(BOOL) SymFromNameW(HANDLE process, PCWSTR name, PSYMBOL_INFOW out)
+{
+	char narrow[1024];
+	found at;
+	if (out->SizeOfStruct < sizeof *out || !name || !*name)
+		return set_error(ERROR_INVALID_PARAMETER);
+	to_ansi(narrow, sizeof narrow, name);
+	lock_symbols();
+	const BOOL done = find_name(process, narrow, &at) && fill_wide(&at, out);
+	unlock_symbols();
+	return done;
+}
+
+static BOOL find_index(HANDLE process, DWORD64 base, DWORD index, found *result)
+{
+	session *of = session_of(process);
+	if (!of || !(result->in = module_at(of, base)))
+		return FALSE;
+	load_symbols(of, result->in);
+	for (DWORD i = 0; i < result->in->symbols.count; ++i) {
+		result->one = (const symbol *)result->in->symbols.items + i;
+		if (result->one->index == index)
+			return TRUE;
+	}
+	return set_error(ERROR_INVALID_PARAMETER);
+}
+
+API(BOOL) SymFromIndex(HANDLE process, ULONG64 base, DWORD index, PSYMBOL_INFO out)
+{
+	found at;
+	lock_symbols();
+	const BOOL done = find_index(process, base, index, &at) && fill(&at, out);
+	unlock_symbols();
+	return done;
+}
+
+API(BOOL) SymFromIndexW(HANDLE process, ULONG64 base, DWORD index, PSYMBOL_INFOW out)
+{
+	found at;
+	lock_symbols();
+	const BOOL done = find_index(process, base, index, &at) && fill_wide(&at, out);
+	unlock_symbols();
+	return done;
+}
+
+API(BOOL) SymFromToken(HANDLE process, DWORD64 base, DWORD token, PSYMBOL_INFO out) { return set_error(ERROR_NOT_FOUND); }
+API(BOOL) SymFromTokenW(HANDLE process, DWORD64 base, DWORD token, PSYMBOL_INFOW out) { return set_error(ERROR_NOT_FOUND); }
+
+/* The next symbol or the one before; the ends stay where they are. */
+static BOOL step(HANDLE process, DWORD64 address, int by, found *result)
+{
+	if (!find_address(process, address, result))
+		return FALSE;
+	const symbol *first = result->in->symbols.items, *next = result->one + by;
+	if (next >= first && next < first + result->in->symbols.count)
+		result->one = next;
+	return TRUE;
+}
+
+#define STEPS(name, by) \
+	API(BOOL) name(HANDLE process, PSYMBOL_INFO out) \
+	{ \
+		found at; \
+		lock_symbols(); \
+		const BOOL done = step(process, out->Address, by, &at) && fill(&at, out); \
+		unlock_symbols(); \
+		return done; \
+	} \
+	API(BOOL) name##W(HANDLE process, PSYMBOL_INFOW out) \
+	{ \
+		found at; \
+		lock_symbols(); \
+		const BOOL done = step(process, out->Address, by, &at) && fill_wide(&at, out); \
+		unlock_symbols(); \
+		return done; \
+	}
+STEPS(SymNext, 1)
+STEPS(SymPrev, -1)
