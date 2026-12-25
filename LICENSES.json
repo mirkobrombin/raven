@@ -1477,6 +1477,7 @@
         "native/guest/raven-wbemdisp/wbemdisp.def",
         "native/guest/raven-wbemdisp/wbemdisp.h",
         "native/guest/raven-web/windows.web.http.h",
+        "native/guest/raven-winhttpcom/events.c",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
       ],
