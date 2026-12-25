@@ -14,6 +14,19 @@ unsigned int raven_entry(void)
 	uint32_t count = 16;
 	if (vkCreateInstance(&instance_info, 0, &instance) != VK_SUCCESS ||
 		vkEnumeratePhysicalDevices(instance, &count, physical) != VK_SUCCESS || !count) return 1;
+	/* Every device names its display adapter, as on Windows, in both structures that hold it. */
+	PFN_vkGetPhysicalDeviceProperties2 get_properties = (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2");
+	for (uint32_t i = 0; i < count; ++i) {
+		VkPhysicalDeviceVulkan11Properties core = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
+		VkPhysicalDeviceIDProperties ids = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+		VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ids};
+		get_properties(physical[i], &properties);
+		if (!ids.deviceLUIDValid || !ids.deviceNodeMask) return 43;
+		properties.pNext = &core;
+		get_properties(physical[i], &properties);
+		for (uint32_t byte = 0; byte < VK_LUID_SIZE; ++byte)
+			if (!core.deviceLUIDValid || core.deviceLUID[byte] != ids.deviceLUID[byte]) return 44;
+	}
 	count = 256;
 	if (vkEnumerateDeviceExtensionProperties(physical[0], 0, &count, offered) != VK_SUCCESS) return 2;
 	for (uint32_t e = 0; e < sizeof extensions / sizeof extensions[0]; ++e) {
