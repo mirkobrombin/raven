@@ -255,3 +255,65 @@ static void tell_instances(xact_cue *self, BOOL later)
 			return;
 		}
 }
+
+/* One that never played has nothing to tell of its end. Its sounds stay with it. */
+static void finish_cue(xact_cue *self)
+{
+	if (self->state & XACT_STOPPED)
+		return;
+	silence(self, self->leaving);
+	silence(self, self->sound);
+	self->state = XACT_STOPPED;
+	if (!self->counted)
+		return;
+	self->counted = FALSE;
+	--self->data->instances;
+	tell_instances(self, TRUE);
+	tell_cue(self, NOTICE_CUE_STOP, 0);
+}
+
+static void stop_track(live_track *live, UINT32 count, BOOL at_once)
+{
+	for (UINT32 at = 0; at < count; ++at) {
+		live->events[at].done = TRUE;
+		live->events[at].loops_left = 0;
+		if (live->events[at].wave)
+			stop_wave(live->events[at].wave, at_once);
+	}
+}
+
+/* A stop as its maker meant it: with the fade of the cue, or the release of its sound, or with neither at once. */
+static void stop_gently(xact_cue *self)
+{
+	const UINT32 release = release_length(self);
+	if (self->sound->state >= SOUND_FADES_OUT)
+		return;
+	self->state |= XACT_STOPPING;
+	if (self->data->fade_out)
+		fade(self, SOUND_FADES_OUT, self->data->fade_out);
+	else
+		fade(self, release ? SOUND_RELEASES : SOUND_FADES_OUT, release);
+}
+
+/* The values of a ramp and of a repeated event follow the clock; the others are set once. TRUE when the event is over. */
+static BOOL set_value(xact_cue *self, live_track *live, const event *of, live_event *mine, UINT32 since)
+{
+	const BOOL pitch = of->type == EVENT_PITCH || of->type == EVENT_PITCH_AGAIN;
+	float value = of->value.first;
+	if (of->value.is_ramp)
+		value += of->value.slope * min(since - mine->time, of->value.duration) / SECOND;
+	else if (of->value.is_random)
+		value = between(self->bank->engine, of->value.first, of->value.second);
+	if (pitch)
+		live->pitch = of->value.adds ? live->pitch + value : value;
+	else
+		live->volume = of->value.adds ? live->volume * factor_of(value) : factor_of(value);
+	if (of->value.is_ramp)
+		return since - mine->time >= of->value.duration;
+	if (!mine->times_left)
+		return TRUE;
+	if (mine->times_left != XACT_NONE)
+		--mine->times_left;
+	mine->time += max(of->value.every, 1);
+	return FALSE;
+}
