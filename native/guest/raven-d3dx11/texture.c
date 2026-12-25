@@ -84,3 +84,100 @@ static UINT levels_of(UINT width, UINT height, UINT depth)
 		++levels;
 	return levels;
 }
+
+/* Every level of every element, whose bits the caller frees. */
+static HRESULT fill_levels(const texture *shape, const image *file, UINT first, DWORD filter, DWORD level_filter, picture *levels)
+{
+	for (UINT element = 0; element < shape->elements; ++element) {
+		level_chain chain = {{NULL}};
+		HRESULT result = S_OK;
+		BOOL started = FALSE;
+		for (UINT level = 0; SUCCEEDED(result) && level < shape->levels; ++level) {
+			picture *const to = &levels[element * shape->levels + level], from;
+			BOOL srgb;
+			result = texture_room(shape, level, to);
+			if (FAILED(result))
+				break;
+			if (first + level < file->info.MipLevels) {
+				if (!image_part(file, element, first + level, &from))
+					result = E_FAIL;
+				else
+					result = convert(to, shape->srgb, &from, file->srgb, filter);
+				if (SUCCEEDED(result) && level + 1 < shape->levels && first + level + 1 >= file->info.MipLevels) {
+					result = chain_start(&chain, &from, pixels_of(file->info.Format, &srgb), file->srgb);
+					started = TRUE;
+				}
+			} else if (started) {
+				result = chain_next(&chain, to->width, to->height, to->depth, level_filter);
+				if (SUCCEEDED(result))
+					result = convert(to, shape->srgb, &chain.kept, chain.srgb, (filter & ~0xff) | D3DX_FILTER_POINT);
+			}
+		}
+		chain_end(&chain);
+		if (FAILED(result))
+			return result;
+	}
+	return S_OK;
+}
+
+HRESULT create_from_image(device_type *device, const void *data, SIZE_T size, image_load_info *load, resource_type **out)
+{
+	static const image_load_info usual = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, NULL};
+	const image_load_info wish = load ? *load : usual;
+	image file;
+	texture shape = {NULL};
+	DWORD filter, level_filter;
+	HRESULT result = image_open(data, size, TRUE, &file);
+	if (SUCCEEDED(result) && wish.pSrcInfo)
+		*wish.pSrcInfo = file.info;
+	if (FAILED(result))
+		return result;
+	const image_info *const info = &file.info;
+	UINT first = wish.FirstMipLevel == (UINT)D3DX_DEFAULT_VALUE || wish.FirstMipLevel == (UINT)D3DX_FROM_FILE ? 0 : wish.FirstMipLevel;
+	if (first >= info->MipLevels)
+		first = 0;
+	shape.dimension = info->ResourceDimension;
+	shape.format = wish.Format == (DXGI_FORMAT)D3DX_DEFAULT_VALUE || wish.Format == (DXGI_FORMAT)D3DX_FROM_FILE || !wish.Format ? info->Format : wish.Format;
+	shape.pixels = pixels_of(shape.format, &shape.srgb);
+	shape.width = given_or(wish.Width, info->Width);
+	shape.height = given_or(wish.Height, info->Height);
+	shape.depth = given_or(wish.Depth, info->Depth);
+	shape.elements = info->ArraySize;
+	shape.usage = wish.Usage == (D3D(USAGE))D3DX_DEFAULT_VALUE ? D3D(USAGE_DEFAULT) : wish.Usage;
+	shape.misc = (wish.MiscFlags == (UINT)D3DX_DEFAULT_VALUE ? 0 : wish.MiscFlags) | info->MiscFlags;
+	if (!filter_of(wish.Filter, D3DX_FILTER_LINEAR, TRUE, &filter) || !filter_of(wish.MipFilter, D3DX_FILTER_BOX, TRUE, &level_filter) || !shape.pixels)
+		result = D3DERR_INVALIDCALL;
+	else if (shape.dimension != D3D(RESOURCE_DIMENSION_TEXTURE3D) && shape.depth > 1)
+		result = E_FAIL;
+	if (SUCCEEDED(result)) {
+		if (shape.pixels->kind == PIXEL_BLOCK) {
+			shape.width = (shape.width + 3) & ~3u;
+			shape.height = (shape.height + 3) & ~3u;
+		}
+		const UINT most = levels_of(shape.width, shape.height, shape.depth);
+		shape.levels = wish.MipLevels == (UINT)D3DX_FROM_FILE ? info->MipLevels - first : given_or(wish.MipLevels, most);
+		/* Levels cannot be made of the formats that are only copied. */
+		if (!is_convertible(shape.pixels) || !is_convertible(file.format))
+			shape.levels = MIN(shape.levels, info->MipLevels - first);
+		shape.levels = MIN(shape.levels, most);
+		const UINT count = shape.levels * shape.elements;
+		picture *const levels = ALLOC(count * sizeof *levels);
+		D3D(SUBRESOURCE_DATA) *const parts = ALLOC(count * sizeof *parts);
+		result = levels && parts ? fill_levels(&shape, &file, first, filter, level_filter, levels) : E_OUTOFMEMORY;
+		if (SUCCEEDED(result)) {
+			for (UINT index = 0; index < count; ++index) {
+				parts[index].pSysMem = levels[index].bits;
+				parts[index].SysMemPitch = levels[index].row_pitch;
+				parts[index].SysMemSlicePitch = levels[index].slice_pitch;
+			}
+			result = texture_create(device, &shape, wish.BindFlags == (UINT)D3DX_DEFAULT_VALUE ? D3D(BIND_SHADER_RESOURCE) : wish.BindFlags,
+				wish.CpuAccessFlags == (UINT)D3DX_DEFAULT_VALUE ? 0 : wish.CpuAccessFlags, parts, out);
+		}
+		for (UINT index = 0; levels && index < count; ++index)
+			FREE(levels[index].bits);
+		FREE(levels);
+		FREE(parts);
+	}
+	image_close(&file);
+	return result;
+}
