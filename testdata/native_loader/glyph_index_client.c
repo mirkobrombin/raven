@@ -1,7 +1,7 @@
 // Glyph indices are the selected face's own, the ones its cmap table gives, as programs that read the table themselves (Qt) compute
 // them: GetGlyphIndicesW, GetCharWidthI, GetCharABCWidthsI, GetGlyphOutlineW with GGO_GLYPH_INDEX, ExtTextOutW with ETO_GLYPH_INDEX and
 // Uniscribe's shape, place, font properties and text calls all agree with it. GetGlyphOutlineW measures a glyph of a very large font,
-// as programs create one to read design metrics.
+// as programs create one to read design metrics, and gives outlines and turned glyphs.
 #include <windows.h>
 #include <usp10.h>
 
@@ -72,6 +72,97 @@ static void clear(void)
 {
 	for (int i = 0; i < 64 * 32; i++)
 		pixels[i] = 0x00ffffff;
+}
+
+typedef struct {
+	int contours, lines, curves, other;
+	double left, top, right, bottom;
+} walked;
+
+static double number(FIXED value) { return value.value + value.fract / 65536.0; }
+
+static void meet(walked *so_far, const POINTFX *point)
+{
+	const double x = number(point->x), y = number(point->y);
+	so_far->left = min(so_far->left, x);
+	so_far->right = max(so_far->right, x);
+	so_far->bottom = min(so_far->bottom, y);
+	so_far->top = max(so_far->top, y);
+}
+
+// Whether an outline is made as documented, and what is in it.
+static BOOL walk(DWORD size, WORD curve, walked *so_far)
+{
+	const walked nothing = {0, 0, 0, 0, 1e9, -1e9, -1e9, 1e9};
+	*so_far = nothing;
+	for (DWORD at = 0; at < size; ++so_far->contours) {
+		const TTPOLYGONHEADER *header = (const TTPOLYGONHEADER *)(cmap + at);
+		if (size - at < sizeof *header || header->cb <= sizeof *header || header->cb > size - at || header->dwType != TT_POLYGON_TYPE)
+			return FALSE;
+		meet(so_far, &header->pfxStart);
+		DWORD inside = at + sizeof *header;
+		at += header->cb;
+		while (inside < at) {
+			const TTPOLYCURVE *part = (const TTPOLYCURVE *)(cmap + inside);
+			inside += FIELD_OFFSET(TTPOLYCURVE, apfx) + part->cpfx * sizeof *part->apfx;
+			if (!part->cpfx || inside > at)
+				return FALSE;
+			if (part->wType == TT_PRIM_LINE)
+				++so_far->lines;
+			else if (part->wType == curve)
+				++so_far->curves;
+			else
+				++so_far->other;
+			for (int index = 0; index < part->cpfx; ++index)
+				meet(so_far, &part->apfx[index]);
+		}
+	}
+	return TRUE;
+}
+
+static BOOL fits(const walked *outline, const GLYPHMETRICS *metrics)
+{
+	const LONG left = metrics->gmptGlyphOrigin.x, top = metrics->gmptGlyphOrigin.y;
+	return outline->left >= left && outline->left < left + 1 && outline->right <= left + (LONG)metrics->gmBlackBoxX && outline->top <= top && outline->top > top - 1 &&
+		outline->bottom >= top - (LONG)metrics->gmBlackBoxY;
+}
+
+// The outlines of a glyph made of lines, of one made of curves, and the first one again a quarter turned.
+static int check_outlines(WORD glyph)
+{
+	static const MAT2 identity = {{0, 1}, {0, 0}, {0, 0}, {0, 1}}, quarter = {{0, 0}, {0, 1}, {0, -1}, {0, 0}};
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HFONT font = CreateFontW(-40, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Arial");
+	GLYPHMETRICS metrics, turned;
+	walked straight, round;
+	SelectObject(dc, font);
+	DWORD size = GetGlyphOutlineW(dc, glyph, GGO_NATIVE | GGO_GLYPH_INDEX, &metrics, 0, NULL, &identity);
+	if (size == GDI_ERROR || !size || size > sizeof cmap || GetGlyphOutlineW(dc, glyph, GGO_NATIVE | GGO_GLYPH_INDEX, &metrics, size - 1, cmap, &identity) != GDI_ERROR)
+		return 70;
+	if (GetGlyphOutlineW(dc, L'A', GGO_NATIVE, &metrics, size, cmap, &identity) != size || !walk(size, TT_PRIM_QSPLINE, &straight) || straight.contours != 2 ||
+		!fits(&straight, &metrics))
+		return 71;
+	size = GetGlyphOutlineW(dc, L'H', GGO_NATIVE, &turned, sizeof cmap, cmap, &identity);
+	if (!walk(size, TT_PRIM_QSPLINE, &straight) || straight.contours != 1 || straight.lines != 1 || straight.curves || straight.other || !fits(&straight, &turned))
+		return 72;
+	size = GetGlyphOutlineW(dc, L'A', GGO_NATIVE, &turned, sizeof cmap, cmap, &quarter);
+	if (!walk(size, TT_PRIM_QSPLINE, &straight) || straight.contours != 2 || !fits(&straight, &turned) || turned.gmCellIncX || turned.gmCellIncY != metrics.gmCellIncX ||
+		turned.gmBlackBoxX != metrics.gmBlackBoxY || turned.gmBlackBoxY != metrics.gmBlackBoxX)
+		return 73;
+	size = GetGlyphOutlineW(dc, L'A', GGO_GRAY8_BITMAP, &turned, sizeof cmap, cmap, &quarter);
+	if (size != turned.gmBlackBoxY * ((turned.gmBlackBoxX + 3) & ~3U))
+		return 74;
+	size = GetGlyphOutlineW(dc, L'O', GGO_NATIVE, &metrics, sizeof cmap, cmap, &identity);
+	if (!walk(size, TT_PRIM_QSPLINE, &round) || round.contours != 2 || !round.curves || round.other)
+		return 75;
+	size = GetGlyphOutlineW(dc, L'O', GGO_BEZIER, &metrics, sizeof cmap, cmap, &identity);
+	if (!walk(size, TT_PRIM_CSPLINE, &round) || round.contours != 2 || !round.curves || round.other || !fits(&round, &metrics))
+		return 76;
+	if (GetGlyphOutlineW(dc, L' ', GGO_NATIVE, &metrics, 0, NULL, &identity))
+		return 77;
+	DeleteDC(dc);
+	DeleteObject(font);
+	return 0;
 }
 
 int raven_entry(void)
