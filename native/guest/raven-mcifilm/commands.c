@@ -346,3 +346,100 @@ static MCIERROR window(film *self, DWORD_PTR flags, const MCI_DGV_WINDOW_PARMSW 
 		SetWindowTextW(self->shown, params->lpstrText);
 	return 0;
 }
+
+static MCIERROR signal(film *self, DWORD_PTR flags, const MCI_DGV_SIGNAL_PARMS *params)
+{
+	DWORD at = film_position(self), every = 0;
+	if (flags & MCI_DGV_SIGNAL_CANCEL) {
+		self->signals = FALSE;
+		return 0;
+	}
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (flags & MCI_DGV_SIGNAL_AT && !to_units(self, params->dwPosition, &at))
+		return MCIERR_OUTOFRANGE;
+	if (flags & MCI_DGV_SIGNAL_EVERY && (!to_units(self, params->dwPeriod, &every) || !every))
+		return MCIERR_OUTOFRANGE;
+	self->signalled = (HWND)params->dwCallback;
+	self->signal_at = at;
+	self->signal_every = every;
+	self->signal_user = flags & MCI_DGV_SIGNAL_USERVAL ? params->dwUserParm : 0;
+	self->signal_seen = film_position(self);
+	self->signals = TRUE;
+	return 0;
+}
+
+/* ---- all of them ---- */
+
+static MCIERROR carry_out(film *self, UINT message, DWORD_PTR flags, void *params)
+{
+	switch (message) {
+	case MCI_GETDEVCAPS: return capability(flags, params);
+	case MCI_INFO: return information(self, flags, params);
+	case MCI_BREAK: return 0;
+	case MCI_CLOSE_DRIVER:
+		film_halt(self, MCI_NOTIFY_ABORTED);
+		return 0;
+	case MCI_CONFIGURE: return IS_AVI ? 0 : MCIERR_UNRECOGNIZED_COMMAND;
+	}
+	/* What is left is asked of a film. */
+	if (!self->graph)
+		return MCIERR_FILENAME_REQUIRED;
+	switch (message) {
+	case MCI_PLAY: return play(self, flags, params);
+	case MCI_STOP:
+		film_halt(self, MCI_NOTIFY_ABORTED);
+		return 0;
+	case MCI_PAUSE:
+		if (self->mode != MCI_MODE_PAUSE) {
+			if (self->mode == MCI_MODE_STOP) {
+				self->until = self->length;
+				self->from = self->position;
+				film_cue(self);
+			}
+			film_pause(self, TRUE);
+		}
+		return 0;
+	case MCI_RESUME:
+		if (self->mode == MCI_MODE_PAUSE)
+			film_pause(self, FALSE);
+		return 0;
+	case MCI_SEEK: return seek(self, flags, params);
+	case MCI_STEP: return step(self, flags, params);
+	case MCI_CUE: {
+		DWORD to;
+		if (flags & MCI_DGV_CUE_INPUT)
+			return MCIERR_UNSUPPORTED_FUNCTION;
+		if (flags & MCI_TO) {
+			if (!params || !to_units(self, ((const MCI_DGV_CUE_PARMS *)params)->dwTo, &to))
+				return params ? MCIERR_OUTOFRANGE : MCIERR_NULL_PARAMETER_BLOCK;
+			film_seek(self, to);
+		} else {
+			film_cue(self);
+		}
+		return 0;
+	}
+	case MCI_STATUS: return status(self, flags, params);
+	case MCI_SET: return set(self, flags, params);
+	case MCI_SETAUDIO: return set_sound(self, flags, params);
+	case MCI_SETVIDEO: return set_picture(self, flags);
+	case MCI_WHERE: return where(self, flags, params);
+	case MCI_PUT: return put(self, flags, params);
+	case MCI_WINDOW: return window(self, flags, params);
+	case MCI_UPDATE:
+		film_draw(self, flags & MCI_DGV_UPDATE_HDC && params ? ((const MCI_DGV_UPDATE_PARMS *)params)->hDC : NULL);
+		return 0;
+	case MCI_REALIZE: return 0;
+	case MCI_SIGNAL: return signal(self, flags, params);
+	default: return MCIERR_UNSUPPORTED_FUNCTION;
+	}
+}
+
+MCIERROR film_command(film *self, UINT message, DWORD_PTR flags, void *params)
+{
+	const MCIERROR result = carry_out(self, message, flags, params);
+	/* A play tells when it is over; a signal keeps the window for itself. */
+	if (!result && flags & MCI_NOTIFY && params && message != MCI_PLAY && message != MCI_SIGNAL && message != MCI_CLOSE_DRIVER)
+		mciDriverNotify((HWND)((const MCI_GENERIC_PARMS *)params)->dwCallback, self->id, MCI_NOTIFY_SUCCESSFUL);
+	return result;
+}
