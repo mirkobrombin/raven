@@ -174,3 +174,99 @@ static BOOL is_code(const DWORD *code)
 	const DWORD kind = code ? *code >> 16 : 0;
 	return kind == 0xffff || kind == 0xfffe || kind == 0x4658 || kind == 0x5458;
 }
+
+UINT WINAPI D3DXGetShaderSize(const DWORD *code)
+{
+	if (!code)
+		return 0;
+	const UINT major = *code >> 8 & 0xff;
+	const DWORD *at = code + 1;
+	while (*at != OPCODE_END)
+		at = after(at, major);
+	return (UINT)(at + 1 - code) * sizeof *code;
+}
+
+DWORD WINAPI D3DXGetShaderVersion(const DWORD *code)
+{
+	return code ? *code : 0;
+}
+
+HRESULT WINAPI D3DXFindShaderComment(const DWORD *code, DWORD tag, const void **data, UINT *size)
+{
+	if (data)
+		*data = NULL;
+	if (size)
+		*size = 0;
+	if (!code)
+		return D3DERR_INVALIDCALL;
+	if (!is_code(code))
+		return D3DXERR_INVALIDDATA;
+	const UINT major = *code >> 8 & 0xff;
+	for (const DWORD *at = code + 1; *at != OPCODE_END; at = after(at, major)) {
+		const UINT words = *at >> 16 & 0x7fff;
+		if ((*at & 0xffff) != OPCODE_COMMENT || !words || at[1] != tag)
+			continue;
+		if (data)
+			*data = at + 2;
+		if (size)
+			*size = (words - 1) * sizeof *at;
+		return D3D_OK;
+	}
+	return S_FALSE;
+}
+
+/* What the registers of a program are declared for; before shader model 3 some kinds of register say it by themselves. */
+static HRESULT list_semantics(const DWORD *code, BOOL output, D3DXSEMANTIC *out, UINT *count)
+{
+	enum { KIND_INPUT = 1, KIND_TEXTURE = 3, KIND_POSITION = 4, KIND_COLOR = 5, KIND_OUTPUT = 6 };
+	static const BYTE fixed[3] = {D3DDECLUSAGE_POSITION, D3DDECLUSAGE_FOG, D3DDECLUSAGE_PSIZE};
+	D3DXSEMANTIC found[MAXD3DDECLLENGTH];
+	UINT used = 0;
+	if (!code)
+		return D3DERR_INVALIDCALL;
+	const UINT major = *code >> 8 & 0xff;
+	const BOOL pixel = *code >> 16 == 0xffff;
+	for (const DWORD *at = code + 1; *at != OPCODE_END; at = after(at, major)) {
+		const DWORD opcode = *at & 0xffff;
+		D3DXSEMANTIC own;
+		if (opcode == OPCODE_COMMENT || opcode == OPCODE_DEFINE)
+			continue;
+		const BOOL declared = opcode == OPCODE_DECLARE;
+		const DWORD *const to = declared ? at + 2 : at + 1;
+		if (!(*to & 0x80000000))
+			continue;
+		const UINT kind = (*to >> 28 & 7) | (*to >> 8 & 0x18), number = *to & 0x7ff;
+		if (declared && kind == (output ? KIND_OUTPUT : KIND_INPUT) && !(pixel && major < 3)) {
+			own.Usage = at[1] & 31;
+			own.UsageIndex = at[1] >> 16 & 15;
+		} else if (declared && !output && pixel && major < 3 && (kind == KIND_INPUT || kind == KIND_TEXTURE)) {
+			own.Usage = kind == KIND_INPUT ? D3DDECLUSAGE_COLOR : D3DDECLUSAGE_TEXCOORD;
+			own.UsageIndex = number;
+		} else if (!declared && output && !pixel && major < 3 && kind >= KIND_POSITION && kind <= KIND_OUTPUT) {
+			own.Usage = kind == KIND_POSITION ? fixed[MIN(number, 2)] : kind == KIND_COLOR ? D3DDECLUSAGE_COLOR : D3DDECLUSAGE_TEXCOORD;
+			own.UsageIndex = kind == KIND_POSITION ? 0 : number;
+		} else {
+			continue;
+		}
+		UINT same = 0;
+		while (same < used && (found[same].Usage != own.Usage || found[same].UsageIndex != own.UsageIndex))
+			++same;
+		if (same == used && used < COUNT(found))
+			found[used++] = own;
+	}
+	if (out)
+		memcpy(out, found, used * sizeof *out);
+	if (count)
+		*count = used;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXGetShaderInputSemantics(const DWORD *code, D3DXSEMANTIC *out, UINT *count)
+{
+	return list_semantics(code, FALSE, out, count);
+}
+
+HRESULT WINAPI D3DXGetShaderOutputSemantics(const DWORD *code, D3DXSEMANTIC *out, UINT *count)
+{
+	return list_semantics(code, TRUE, out, count);
+}
