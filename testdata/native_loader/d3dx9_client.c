@@ -629,3 +629,74 @@ static void look_at_scene(D3DXFRAME *root, ID3DXAnimationController *controller,
 	CHECK(SAME(arm->TransformationMatrix, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 2, 2, 0, 1) || SAME(arm->TransformationMatrix, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 2, 2, 0, 1));
 	CALL(set, Release);
 }
+
+static void scenes(void)
+{
+	D3DXFRAME *root = NULL, *second = NULL;
+	ID3DXAnimationController *controller = NULL, *other = NULL;
+	D3DXMATRIX bones[2];
+	ID3DXMesh *skinned;
+	D3DXVECTOR3 center;
+	float radius, *from, *to;
+	static BYTE file[65536];
+	DWORD size = 0;
+	NEED(D3DXLoadMeshHierarchyFromXInMemory(scene, sizeof scene - 1, D3DXMESH_MANAGED, device, &maker, NULL, &root, &controller) == D3D_OK);
+	CHECK(material_count == 2 && effect_count == 1);
+	CHECK(D3DXFrameCalculateBoundingSphere(root, &center, &radius) == D3D_OK && center.x > 5.4f && center.x < 5.7f && center.y > 0.4f && center.y < 0.7f && radius > 0.7f && radius < 0.8f);
+	CHECK(D3DXFrameNumNamedMatrices(root) == 2);
+	/* Before the animations have moved anything, so that what is saved is what was loaded. */
+	CHECK(D3DXSaveMeshHierarchyToFileA("d3dx9-client.x", D3DXF_FILEFORMAT_TEXT, root, controller, NULL) == D3D_OK);
+	look_at_scene(root, controller, FALSE);
+	if (root && root->pMeshContainer && root->pMeshContainer->pSkinInfo) {
+		ID3DXMesh *const body = root->pMeshContainer->MeshData.pMesh;
+		D3DXMatrixTranslation(&bones[0], 0, 0, 1);
+		D3DXMatrixTranslation(&bones[1], 0, 0, 3);
+		const DWORD fvf = CALL(body, GetFVF);
+		if (CHECK(CALL(body, CloneMeshFVF, D3DXMESH_MANAGED, fvf, device, &skinned) == D3D_OK)) {
+			const DWORD stride = CALL(body, GetNumBytesPerVertex);
+			CALL(body, LockVertexBuffer, D3DLOCK_READONLY, (void **)&from);
+			CALL(skinned, LockVertexBuffer, 0, (void **)&to);
+			CHECK(CALL(root->pMeshContainer->pSkinInfo, UpdateSkinnedMesh, bones, NULL, from, to) == D3D_OK);
+			UINT found = 0;
+			for (DWORD index = 0; index < CALL(body, GetNumVertices); ++index) {
+				const float *const before = (const float *)((const BYTE *)from + index * stride), *const after = (const float *)((const BYTE *)to + index * stride);
+				/* The two corners that are not shared have copies, which a skin may leave where they are. */
+				found += near_to(after[2], before[1] < 0.5f ? 1 : before[0] > 0.5f ? 2 : 3);
+			}
+			CHECK(found >= 4);
+			CALL(body, UnlockVertexBuffer);
+			CALL(skinned, UnlockVertexBuffer);
+			CALL(skinned, Release);
+		}
+	}
+	const HANDLE saved = CreateFileA("d3dx9-client.x", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+	if (CHECK(saved != INVALID_HANDLE_VALUE)) {
+		CHECK(ReadFile(saved, file, sizeof file, &size, NULL) && size > 500 && !memcmp(file, "xof 0303txt 0032", 16));
+		CloseHandle(saved);
+		DeleteFileA("d3dx9-client.x");
+		CHECK(D3DXLoadMeshHierarchyFromXInMemory(file, size, D3DXMESH_MANAGED, device, &maker, NULL, &second, &other) == D3D_OK);
+		look_at_scene(second, other, TRUE);
+	}
+	if (other)
+		CHECK(!CALL(other, Release));
+	if (second)
+		CHECK(D3DXFrameDestroy(second, &maker) == D3D_OK);
+	if (controller)
+		CHECK(!CALL(controller, Release));
+	CHECK(D3DXFrameDestroy(root, &maker) == D3D_OK);
+	CHECK(FAILED(D3DXLoadMeshHierarchyFromXInMemory("xof 0303txt 0032\nFrame {", 25, 0, device, &maker, NULL, &root, NULL)));
+}
+
+static UINT called_track, called_count;
+static void *called_data;
+
+static HRESULT WINAPI key_reached(ID3DXAnimationCallbackHandler *iface, UINT track, void *data)
+{
+	called_track = track;
+	called_data = data;
+	++called_count;
+	return S_OK;
+}
+
+static ID3DXAnimationCallbackHandlerVtbl handler_methods = {key_reached};
+static ID3DXAnimationCallbackHandler handler = {&handler_methods};
