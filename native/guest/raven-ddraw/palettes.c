@@ -81,3 +81,29 @@ static HRESULT WINAPI palette_set(IDirectDrawPalette *face, DWORD flags, DWORD s
 static HRESULT WINAPI palette_initialize(IDirectDrawPalette *face, IDirectDraw *owner, DWORD flags, PALETTEENTRY *entries) { return DDERR_ALREADYINITIALIZED; }
 
 static IDirectDrawPaletteVtbl palette_table = {palette_query, palette_reference, palette_release, palette_caps, palette_get, palette_initialize, palette_set};
+
+HRESULT make_palette(DWORD flags, const PALETTEENTRY *entries, IDirectDrawPalette **out)
+{
+	const DWORD size = flags & (DDPCAPS_1BIT | DDPCAPS_2BIT | DDPCAPS_4BIT | DDPCAPS_8BIT);
+	palette *made;
+	if (!out || !entries)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	if (!size || size & (size - 1) || flags & DDPCAPS_PRIMARYSURFACE || (flags & DDPCAPS_8BITENTRIES && flags & DDPCAPS_8BIT))
+		return DDERR_INVALIDPARAMS;
+	if (!(made = grab(sizeof *made)))
+		return DDERR_OUTOFMEMORY;
+	made->face.lpVtbl = &palette_table;
+	made->held = 1;
+	made->caps = flags & ~(DWORD)(DDPCAPS_INITIALIZE | DDPCAPS_ALPHA);
+	made->count = size == DDPCAPS_1BIT ? 2 : size == DDPCAPS_2BIT ? 4 : size == DDPCAPS_4BIT ? 16 : 256;
+	take(made, 0, made->count, entries);
+	*out = &made->face;
+	return DD_OK;
+}
+
+void palette_colors(const palette *from, RGBQUAD *out)
+{
+	for (int at = 0; at < 256; ++at)
+		out[at] = from ? (RGBQUAD){from->entries[at].peBlue, from->entries[at].peGreen, from->entries[at].peRed, 0} : (RGBQUAD){0};
+}
