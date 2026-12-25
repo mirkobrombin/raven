@@ -91,3 +91,56 @@ static HRESULT CALLBACK seen_texture(DDPIXELFORMAT *format, void *context)
 	note(" [%x %d %x %x]", (int)format->dwFlags, (int)format->dwRGBBitCount, (int)format->dwRBitMask, (int)format->dwRGBAlphaBitMask);
 	return D3DENUMRET_OK;
 }
+
+static void objects(void)
+{
+	static const struct { const char *name; const IID *iid; } faces[] = {{"one", &IID_IDirect3D}, {"two", &IID_IDirect3D2}, {"three", &IID_IDirect3D3}, {"seven", &IID_IDirect3D7}, {"device", &IID_IDirect3DDevice7}};
+	for (int at = 0; at < (int)ARRAYSIZE(faces); ++at) {
+		void *found = NULL, *back = NULL;
+		note("space %s %x", faces[at].name, (int)IDirect3D7_QueryInterface(space, faces[at].iid, &found));
+		note(" same %d", found == space);
+		if (found) {
+			note(" back %x", (int)IUnknown_QueryInterface((IUnknown *)found, &IID_IDirectDraw7, &back));
+			note(" %d", back == draw);
+			left(back);
+		}
+		left(found);
+		note("\n");
+	}
+	note("devices %x", (int)IDirect3D7_EnumDevices(space, seen_device, NULL));
+	note("\n");
+	note("depths %x", (int)IDirect3D7_EnumZBufferFormats(space, &IID_IDirect3DRGBDevice, seen_depth, NULL));
+	note("\n");
+	D3DDEVICEDESC7 caps;
+	note("caps %x", (int)IDirect3DDevice7_GetCaps(device, &caps));
+	note(" guid %d stages %d textures %d lights %d planes %d side %d\n", IsEqualGUID(&caps.deviceGUID, &IID_IDirect3DRGBDevice), (int)caps.wMaxTextureBlendStages, (int)caps.wMaxSimultaneousTextures,
+		(int)caps.dwMaxActiveLights, (int)caps.wMaxUserClipPlanes, (int)caps.dwMaxTextureWidth);
+	note("device caps %x misc %x raster %x z %x source %x target %x\n", (int)caps.dwDevCaps, (int)caps.dpcTriCaps.dwMiscCaps, (int)caps.dpcTriCaps.dwRasterCaps, (int)caps.dpcTriCaps.dwZCmpCaps,
+		(int)caps.dpcTriCaps.dwSrcBlendCaps, (int)caps.dpcTriCaps.dwDestBlendCaps);
+	note("alpha %x shade %x texture %x filter %x blend %x address %x\n", (int)caps.dpcTriCaps.dwAlphaCmpCaps, (int)caps.dpcTriCaps.dwShadeCaps, (int)caps.dpcTriCaps.dwTextureCaps, (int)caps.dpcTriCaps.dwTextureFilterCaps,
+		(int)caps.dpcTriCaps.dwTextureBlendCaps, (int)caps.dpcTriCaps.dwTextureAddressCaps);
+	note("depth %x %x stencil %x vertex %x operations %x processing %x\n", (int)caps.dwDeviceRenderBitDepth, (int)caps.dwDeviceZBufferBitDepth, (int)caps.dwStencilCaps, (int)caps.dwFVFCaps, (int)caps.dwTextureOpCaps,
+		(int)caps.dwVertexProcessingCaps);
+	note("textures %x", (int)IDirect3DDevice7_EnumTextureFormats(device, seen_texture, NULL));
+	note("\n");
+	IDirect3DDevice7 *other = NULL;
+	IDirectDrawSurface7 *const plain = surface(DDSCAPS_OFFSCREENPLAIN, 16, 16, 0, 32, 0xff0000, 0xff00, 0xff, 0);
+	note("device on plain %x", (int)IDirect3D7_CreateDevice(space, &IID_IDirect3DRGBDevice, plain, &other));
+	note(" %d nowhere %x", left(other), (int)IDirect3D7_CreateDevice(space, &IID_IDirect3DRGBDevice, NULL, &other));
+	note(" odd %x\n", (int)IDirect3D7_CreateDevice(space, &IID_IDirect3D7, target, &other));
+	left(plain);
+	void *found = NULL;
+	note("device to three %x", (int)IDirect3DDevice7_QueryInterface(device, &IID_IDirect3DDevice3, &found));
+	note(" unknown %x", (int)IDirect3DDevice7_QueryInterface(device, &IID_IUnknown, &found));
+	note(" same %d left %d\n", found == device, left(found));
+	IDirectDrawSurface7 *now = NULL;
+	note("target %x", (int)IDirect3DDevice7_GetRenderTarget(device, &now));
+	note(" %d", now == target);
+	left(now);
+	IDirect3D7 *from = NULL;
+	note(" space %x", (int)IDirect3DDevice7_GetDirect3D(device, &from));
+	note(" %d\n", from == space);
+	left(from);
+}
+
+/* ---- states ---- */
