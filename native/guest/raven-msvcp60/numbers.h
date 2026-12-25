@@ -621,3 +621,87 @@ protected:
 		size_t separators = 0;
 		if (rule.size() && rule[0] != 127 && rule[0] > 0) {
 			size_t left = count - prefix, place = 0;
+			while (rule[place] != 127 && rule[place] > 0 && size_t(rule[place]) < left) {
+				left -= rule[place];
+				after[prefix + left - 1] = true;
+				++separators;
+				if (place + 1 < rule.size())
+					++place;
+			}
+		}
+		size_t room = padding(how, count + separators);
+		const int side = how.flags() & ios_base::adjustfield;
+		size_t at = 0;
+		if (side == ios_base::internal) {
+			to = _Putc(to, text, prefix);
+			at = prefix;
+		}
+		if (side != ios_base::left) {
+			to = _Rep(to, fill, room);
+			room = 0;
+		}
+		for (; at < count; ++at) {
+			to = _Putc(to, text + at, 1);
+			if (after[at])
+				to = _Rep(to, marks.thousands_sep(), 1);
+		}
+		how.width(0);
+		return _Rep(to, fill, room);
+	}
+	static OI __cdecl _Put(OI to, const E *text, size_t count)
+	{
+		for (; count; --count)
+			to.put(*text++);
+		return to;
+	}
+	static OI __cdecl _Putc(OI to, const char *text, size_t count)
+	{
+		for (; count; --count)
+			to.put(raven_letter(*text++));
+		return to;
+	}
+	static OI __cdecl _Rep(OI to, E letter, size_t count)
+	{
+		for (; count; --count)
+			to.put(letter);
+		return to;
+	}
+
+private:
+	static E raven_letter(char letter) { return E(static_cast<unsigned char>(letter)); }
+	static size_t padding(ios_base &how, size_t count) { return how.width() <= 0 || size_t(how.width()) <= count ? 0 : how.width() - count; }
+#ifdef _WIN64
+	template <class N>
+	static OI longer(OI to, ios_base &how, E fill, N value, char kind)
+	{
+		char format[8], wide[12], text[32];
+		char *in = _Ifmt(format, kind, how.flags()), *out = wide;
+		for (; *in; ++in)
+			if (*in == 'l') {
+				*out++ = 'I';
+				*out++ = '6';
+				*out++ = '4';
+			} else
+				*out++ = *in;
+		*out = '\0';
+		return _Iput(to, how, fill, text, _snprintf(text, sizeof text, wide, value));
+	}
+#endif
+	static OI real(OI to, ios_base &how, E fill, double value, char size)
+	{
+		const bool fixed = (how.flags() & ios_base::floatfield) == ios_base::fixed;
+		const int wanted = how.precision() <= 0 && !fixed ? 6 : int(how.precision());
+		const int precision = wanted < MOST_DIGITS ? wanted : MOST_DIGITS;
+		char format[8], text[400];
+		const int count = _snprintf(text, sizeof text, _Ffmt(format, size, how.flags()), precision, value);
+		/* More digits than a number has are zeros, before the exponent when there is one. */
+		if (wanted <= precision || !memchr(text, localeconv()->decimal_point[0], count))
+			return _Fput(to, how, fill, text, 0, count);
+		string longer(text, count);
+		size_t end = longer.find_first_of("eE");
+		longer.insert(end == string::npos ? longer.size() : end, wanted - precision, '0');
+		return _Fput(to, how, fill, longer.c_str(), 0, longer.size());
+	}
+};
+
+}
