@@ -167,8 +167,6 @@ GetICMProfileA
 GetIconInfoExA
 GetIconInfoExW
 GetKBCodePage
-GetKerningPairsA
-GetKerningPairsW
 GetListBoxInfo
 GetLogColorSpaceA
 GetLogColorSpaceW

@@ -119,14 +119,14 @@ LPSTR WINAPI CharNextExA(WORD code_page, LPCSTR text, DWORD flags)
 
 LPSTR WINAPI CharPrevExA(WORD code_page, LPCSTR start, LPCSTR text, DWORD flags)
 {
-	/* Lead and trail bytes can only be told apart walking from the start. */
-	while (*start && start < text) {
-		LPCSTR next = CharNextExA(code_page, start, 0);
-		if (next >= text)
-			break;
-		start = next;
-	}
-	return (LPSTR)start;
+	if (!text || text <= start)
+		return (LPSTR)text;
+	/* A byte after an odd number of lead bytes ends a pair; what lies before the start's own text is never read. */
+	LPCSTR const last = text - 1;
+	LPCSTR run = last;
+	while (run > start && IsDBCSLeadByteEx(code_page, (BYTE)run[-1]))
+		--run;
+	return (LPSTR)((last - run) & 1 ? last - 1 : last);
 }
 
 LPSTR WINAPI CharNextA(LPCSTR text)

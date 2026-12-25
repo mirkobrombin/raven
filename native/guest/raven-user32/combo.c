@@ -532,8 +532,32 @@ static LRESULT forward_owner_item(HWND window, combo_state *state, UINT message,
 	return SendMessageW(state->owner, message, id, lparam);
 }
 
+static BOOL tell_info(HWND window, combo_state *state, COMBOBOXINFO *info)
+{
+	if (!info || info->cbSize != sizeof(*info)) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	field_rect(window, state, &info->rcItem);
+	button_rect(window, state, &info->rcButton);
+	info->stateButton = kind_of(window) == CBS_SIMPLE ? STATE_SYSTEM_INVISIBLE : (state->pressed ? STATE_SYSTEM_PRESSED : 0);
+	info->hwndCombo = window;
+	info->hwndItem = state->edit ? state->edit : window;
+	info->hwndList = state->list;
+	return TRUE;
+}
+
 BOOL WINAPI GetComboBoxInfo(HWND window, PCOMBOBOXINFO info)
 {
+	/* A combo box of this process is asked without a message, which its thread may not answer. */
+	DWORD process = 0;
+	WCHAR class_name[16];
+	GetWindowThreadProcessId(window, &process);
+	if (process == GetCurrentProcessId() && GetClassNameW(window, class_name, ARRAYSIZE(class_name)) && !lstrcmpiW(class_name, L"ComboBox")) {
+		combo_state *const state = state_of(window);
+		if (state)
+			return tell_info(window, state, info);
+	}
 	return (BOOL)SendMessageW(window, CB_GETCOMBOBOXINFO, 0, (LPARAM)info);
 }
 
@@ -862,20 +886,8 @@ LRESULT WINAPI RavenComboProcW(HWND window, UINT message, WPARAM wparam, LPARAM 
 		return CB_OKAY;
 	case CB_GETEXTENDEDUI:
 		return state->extended_ui;
-	case CB_GETCOMBOBOXINFO: {
-		COMBOBOXINFO *info = (COMBOBOXINFO *)lparam;
-		if (!info || info->cbSize != sizeof(*info)) {
-			SetLastError(ERROR_INVALID_PARAMETER);
-			return FALSE;
-		}
-		field_rect(window, state, &info->rcItem);
-		button_rect(window, state, &info->rcButton);
-		info->stateButton = kind_of(window) == CBS_SIMPLE ? STATE_SYSTEM_INVISIBLE : (state->pressed ? STATE_SYSTEM_PRESSED : 0);
-		info->hwndCombo = window;
-		info->hwndItem = state->edit ? state->edit : window;
-		info->hwndList = state->list;
-		return TRUE;
-	}
+	case CB_GETCOMBOBOXINFO:
+		return tell_info(window, state, (COMBOBOXINFO *)lparam);
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
