@@ -90,3 +90,98 @@ static HRESULT WINAPI object_DeleteAsync(object *self, IDispatch *sink, LONG fla
 {
 	return sink_done(sink, object_Delete(self, flags, values), context);
 }
+
+static BSTR class_name(object *self)
+{
+	VARIANT name;
+	VariantInit(&name);
+	IWbemClassObject_Get(self->real, L"__CLASS", 0, &name, NULL, NULL);
+	return V_VT(&name) == VT_BSTR ? V_BSTR(&name) : NULL;
+}
+
+static HRESULT WINAPI object_Instances(object *self, LONG flags, IDispatch *values, void *out)
+{
+	const BSTR name = class_name(self);
+	const HRESULT status = set_instances(self->of, name, flags, out);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT WINAPI object_InstancesAsync(object *self, IDispatch *sink, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = object_Instances(self, flags, values, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static HRESULT WINAPI object_Subclasses(object *self, LONG flags, IDispatch *values, void *out)
+{
+	const BSTR name = class_name(self);
+	const HRESULT status = set_classes(self->of, name, flags, out);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT WINAPI object_SubclassesAsync(object *self, IDispatch *sink, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = object_Subclasses(self, flags, values, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static HRESULT WINAPI object_Associators(object *self, BSTR tie, BSTR result, BSTR result_role, BSTR role, VARIANT_BOOL classes, VARIANT_BOOL schema, BSTR tie_qualifier,
+	BSTR qualifier, LONG flags, IDispatch *values, void *out)
+{
+	const BSTR path = path_text(self->real, FALSE);
+	WCHAR *const text = ties_query(path, FALSE, tie, result, result_role, role, classes, schema, tie_qualifier, qualifier);
+	const HRESULT status = set_query(self->of, text, flags, out);
+	release_memory(text);
+	SysFreeString(path);
+	return status;
+}
+
+static HRESULT WINAPI object_AssociatorsAsync(object *self, IDispatch *sink, BSTR tie, BSTR result, BSTR result_role, BSTR role, VARIANT_BOOL classes, VARIANT_BOOL schema,
+	BSTR tie_qualifier, BSTR qualifier, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = object_Associators(self, tie, result, result_role, role, classes, schema, tie_qualifier, qualifier, flags, values, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static HRESULT WINAPI object_References(object *self, BSTR result, BSTR role, VARIANT_BOOL classes, VARIANT_BOOL schema, BSTR qualifier, LONG flags, IDispatch *values,
+	void *out)
+{
+	const BSTR path = path_text(self->real, FALSE);
+	WCHAR *const text = ties_query(path, TRUE, NULL, result, NULL, role, classes, schema, NULL, qualifier);
+	const HRESULT status = set_query(self->of, text, flags, out);
+	release_memory(text);
+	SysFreeString(path);
+	return status;
+}
+
+static HRESULT WINAPI object_ReferencesAsync(object *self, IDispatch *sink, BSTR result, BSTR role, VARIANT_BOOL classes, VARIANT_BOOL schema, BSTR qualifier, LONG flags,
+	IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = object_References(self, result, role, classes, schema, qualifier, flags, values, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static HRESULT WINAPI object_ExecMethod(object *self, BSTR method, IDispatch *parameters, LONG flags, IDispatch *values, void *out)
+{
+	const BSTR path = path_text(self->real, FALSE);
+	const HRESULT status = run_method(self->of, path, method, parameters, flags, out);
+	SysFreeString(path);
+	return status;
+}
+
+static HRESULT WINAPI object_ExecMethodAsync(object *self, IDispatch *sink, BSTR method, IDispatch *parameters, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *result;
+	const HRESULT status = object_ExecMethod(self, method, parameters, flags, values, &result);
+	if (result) {
+		sink_object(sink, result, context);
+		IDispatch_Release(result);
+	}
+	return sink_done(sink, status, context);
+}
