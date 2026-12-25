@@ -314,3 +314,66 @@ public:
 		other.length_ = length;
 		other.room_ = room;
 	}
+
+	size_t find(const own &other, size_t at = 0) const { return find(other.c_str(), at, other.length_); }
+	size_t find(const E *text, size_t at, size_t count) const
+	{
+		if (!count && at <= length_)
+			return at;
+		for (; at < length_ && count <= length_ - at; ++at)
+			if (!T::compare(text_ + at, text, count))
+				return at;
+		return npos;
+	}
+	size_t find(const E *text, size_t at = 0) const { return find(text, at, T::length(text)); }
+	size_t find(E letter, size_t at = 0) const { return find(&letter, at, 1); }
+	size_t rfind(const own &other, size_t at = npos) const { return rfind(other.c_str(), at, other.length_); }
+	size_t rfind(const E *text, size_t at, size_t count) const
+	{
+		if (!count)
+			return least(at, length_);
+		if (count <= length_)
+			for (at = least(at, length_ - count) + 1; at--;)
+				if (!T::compare(text_ + at, text, count))
+					return at;
+		return npos;
+	}
+	size_t rfind(const E *text, size_t at = npos) const { return rfind(text, at, T::length(text)); }
+	size_t rfind(E letter, size_t at = npos) const { return rfind(&letter, at, 1); }
+	size_t find_first_of(const own &other, size_t at = 0) const { return find_first_of(other.c_str(), at, other.length_); }
+	size_t find_first_of(const E *set, size_t at, size_t count) const { return forward(set, at, count, true); }
+	size_t find_first_of(const E *set, size_t at = 0) const { return find_first_of(set, at, T::length(set)); }
+	size_t find_first_of(E letter, size_t at = 0) const { return find(&letter, at, 1); }
+	size_t find_last_of(const own &other, size_t at = npos) const { return find_last_of(other.c_str(), at, other.length_); }
+	size_t find_last_of(const E *set, size_t at, size_t count) const { return backward(set, at, count, true); }
+	size_t find_last_of(const E *set, size_t at = npos) const { return find_last_of(set, at, T::length(set)); }
+	size_t find_last_of(E letter, size_t at = npos) const { return rfind(&letter, at, 1); }
+	size_t find_first_not_of(const own &other, size_t at = 0) const { return find_first_not_of(other.c_str(), at, other.length_); }
+	size_t find_first_not_of(const E *set, size_t at, size_t count) const { return forward(set, at, count, false); }
+	size_t find_first_not_of(const E *set, size_t at = 0) const { return find_first_not_of(set, at, T::length(set)); }
+	size_t find_first_not_of(E letter, size_t at = 0) const { return find_first_not_of(&letter, at, 1); }
+	size_t find_last_not_of(const own &other, size_t at = npos) const { return find_last_not_of(other.c_str(), at, other.length_); }
+	size_t find_last_not_of(const E *set, size_t at, size_t count) const { return backward(set, at, count, false); }
+	size_t find_last_not_of(const E *set, size_t at = npos) const { return find_last_not_of(set, at, T::length(set)); }
+	size_t find_last_not_of(E letter, size_t at = npos) const { return find_last_not_of(&letter, at, 1); }
+
+	own substr(size_t at = 0, size_t count = npos) const { return own(*this, at, count); }
+	int compare(const own &other) const { return compare(0, length_, other.c_str(), other.length_); }
+	int compare(size_t at, size_t count, const own &other) const { return compare(at, count, other, 0, npos); }
+	int compare(size_t at, size_t count, const own &other, size_t from, size_t with) const
+	{
+		if (other.length_ < from)
+			_Xran();
+		return compare(at, count, other.c_str() + from, least(with, other.length_ - from));
+	}
+	int compare(const E *text) const { return compare(0, length_, text, T::length(text)); }
+	int compare(size_t at, size_t count, const E *text) const { return compare(at, count, text, T::length(text)); }
+	int compare(size_t at, size_t count, const E *text, size_t with) const
+	{
+		if (length_ < at)
+			_Xran();
+		count = least(count, length_ - at);
+		const int order = T::compare(_Psum(static_cast<const E *>(text_), at), text, least(count, with));
+		return order ? order : count < with ? -1 : count != with;
+	}
+	A get_allocator() const { return allocator_; }
