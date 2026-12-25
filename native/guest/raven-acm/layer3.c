@@ -505,3 +505,97 @@ static void smooth(granule *of)
 			*upper = high * made.straight[at] + low * made.slant[at];
 		}
 }
+
+/* The sounds of one of the 32 bands: a block laps over the one before and leaves its second half for the next. */
+static void turn_band(const float *values, int kind, float *overlap, float *out)
+{
+	float whole[36] = {0};
+	if (kind == 2) {
+		for (int part = 0; part < 3; ++part) {
+			float middle[6];
+			for (int at = 0; at < 6; ++at) {
+				middle[at] = 0;
+				for (int wave = 0; wave < 6; ++wave)
+					middle[at] += values[wave * 3 + part] * made.short_waves[at][wave];
+			}
+			for (int at = 0; at < 3; ++at) {
+				float *const to = whole + 6 + part * 6;
+				to[at] -= middle[2 - at] * made.windows[2][at];
+				to[3 + at] += middle[at] * made.windows[2][3 + at];
+				to[6 + at] += middle[3 + at] * made.windows[2][6 + at];
+				to[9 + at] += middle[5 - at] * made.windows[2][9 + at];
+			}
+		}
+	} else {
+		const float *const shape = made.windows[kind];
+		float middle[18];
+		for (int at = 0; at < 18; ++at) {
+			float sum = 0;
+			for (int wave = 0; wave < 18; ++wave)
+				sum += values[wave] * made.long_waves[at][wave];
+			middle[at] = sum;
+		}
+		for (int at = 0; at < 9; ++at) {
+			whole[at] = -middle[8 - at] * shape[at];
+			whole[9 + at] = middle[at] * shape[9 + at];
+			whole[18 + at] = middle[9 + at] * shape[18 + at];
+			whole[27 + at] = middle[17 - at] * shape[27 + at];
+		}
+	}
+	for (int at = 0; at < 18; ++at) {
+		out[at] = whole[at] + overlap[at];
+		overlap[at] = whole[18 + at];
+	}
+}
+
+static SHORT rounded(float value)
+{
+	if (value >= 32767)
+		return 32767;
+	if (value <= -32768)
+		return -32768;
+	return (SHORT)(int)(value < 0 ? value - 0.5f : value + 0.5f);
+}
+
+/* The 32 bands of one moment become 32 sounds, by a filter over the last sixteen moments. */
+static void filter(layer3 *self, int channel, const float *bands, int skip, SHORT *out, int step)
+{
+	float *const kept = self->filter[channel], *const now = kept + self->filter_at;
+	float waves[32];
+	for (int at = 0; at < 32; ++at) {
+		float sum = 0;
+		for (int band = 0; band < 32 / skip; ++band)
+			sum += bands[band] * made.filter_waves[at][band];
+		waves[at] = sum;
+	}
+	for (int at = 0; at < 16; ++at)
+		now[at] = waves[16 + at];
+	now[16] = 0;
+	for (int at = 17; at < 48; ++at)
+		now[at] = -waves[48 - at];
+	for (int at = 48; at < 64; ++at)
+		now[at] = -waves[at - 48];
+	for (int at = 0; at < 32; at += skip) {
+		float sum = 0;
+		for (int moment = 0; moment < 8; ++moment) {
+			sum += kept[(self->filter_at + moment * 128 + at) & 1023] * made.shape[moment * 64 + at];
+			sum += kept[(self->filter_at + moment * 128 + 96 + at) & 1023] * made.shape[moment * 64 + 32 + at];
+		}
+		out[at / skip * step] = rounded(sum);
+	}
+}
+
+static void sound(layer3 *self, int channel, const granule *of, int skip, SHORT *out, int step, int start)
+{
+	float times[32][18], bands[32];
+	for (int band = 0; band < 32; ++band)
+		turn_band(of->values + band * 18, of->mixed && band < 2 ? 0 : of->kind, self->overlap[channel][band], times[band]);
+	for (int moment = 0; moment < 18; ++moment) {
+		for (int band = 0; band < 32; ++band)
+			bands[band] = band & moment & 1 ? -times[band][moment] : times[band][moment];
+		self->filter_at = (start - (moment + 1) * 64) & 1023;
+		filter(self, channel, bands, skip, out + moment * 32 / skip * step, step);
+	}
+}
+
+/* ---- frames ---- */
