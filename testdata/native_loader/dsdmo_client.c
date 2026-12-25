@@ -346,3 +346,28 @@ static void check_buffer(void)
 	IDirectSound8_Release(sound);
 }
 #endif
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	for (int kind = 0; kind < ARRAYSIZE(effects); ++kind) {
+		IMediaObject *object = NULL;
+		note("%s", effects[kind].name);
+		note(" %08lx", CoCreateInstance(effects[kind].id, NULL, CLSCTX_INPROC_SERVER, &IID_IMediaObject, (void **)&object));
+		note("\n");
+		show_types(object);
+		show_parameters(object);
+		IMediaObject_Release(object);
+		show_settings(kind);
+	}
+	show_sounds();
+#ifndef SHOW_LINES
+	check_room();
+	check_buffer();
+#endif
+	measured_end();
+}
