@@ -1379,6 +1379,7 @@
         "native/guest/raven-ddraw/surface.c",
         "native/guest/raven-ddraw/textures.c",
         "native/guest/raven-ddraw/vertices.c",
+        "native/guest/raven-dsdmo/dsdmo.def",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
