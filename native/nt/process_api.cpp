@@ -39,22 +39,6 @@ std::u16string atom_text(ApiCall &call, uint64_t name)
 	return call.wide(name, 256);
 }
 
-int compare_text(const std::string &left, const std::string &right, uint32_t flags)
-{
-	const bool ignore_case = flags & 1;
-	const size_t length = std::min(left.size(), right.size());
-	for (size_t i = 0; i < length; ++i) {
-		auto a = static_cast<unsigned char>(left[i]), b = static_cast<unsigned char>(right[i]);
-		if (ignore_case) {
-			a = static_cast<unsigned char>(std::tolower(a));
-			b = static_cast<unsigned char>(std::tolower(b));
-		}
-		if (a != b)
-			return a < b ? 1 : 3;
-	}
-	return left.size() == right.size() ? 2 : left.size() < right.size() ? 1 : 3;
-}
-
 // printf formatting of a guest format string with a 64-bit va_list: every argument takes an eight-byte slot, doubles as their bits.
 std::string format_guest(ApiCall &call, uint64_t format, uint64_t arguments)
 {
@@ -541,16 +525,6 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("IsDBCSLeadByte", 1, [lead_byte](ApiCall &call) { call.ret(lead_byte(0, call.u32(0) & 0xff)); });
 	registry.add("IsDBCSLeadByteEx", 2, [lead_byte](ApiCall &call) { call.ret(lead_byte(call.u32(0), call.u32(1) & 0xff)); });
-	registry.add("CompareStringA", 6, [](ApiCall &call) {
-		const int32_t left_count = call.i32(3), right_count = call.i32(5);
-		auto left = call.narrow(call[2], left_count < 0 ? 65536 : size_t(left_count));
-		auto right = call.narrow(call[4], right_count < 0 ? 65536 : size_t(right_count));
-		if (left_count >= 0)
-			left = call.narrow(call[2], 65536).substr(0, size_t(left_count));
-		if (right_count >= 0)
-			right = call.narrow(call[4], 65536).substr(0, size_t(right_count));
-		call.ret(uint64_t(compare_text(left, right, call.u32(1))));
-	});
 	registry.add("GetStringTypeExA", 5, [](ApiCall &call) {
 		// C1 classification of each byte: upper 1, lower 2, digit 4, space 8, punctuation 0x10, control 0x20, blank 0x40, hex 0x80.
 		const int32_t count = call.i32(3) < 0 ? int32_t(call.narrow(call[2]).size()) : call.i32(3);

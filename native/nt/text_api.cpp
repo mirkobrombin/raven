@@ -623,10 +623,10 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("lstrcmpW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0]), call.wide(call[1]), 0); }); });
 	registry.add("lstrcmpiW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0]), call.wide(call[1]), 1); }); });
 	registry.add("lstrcmpiA", 2, [ordered](ApiCall &call) {
-		ordered(call, [&] { return collate(widen_ascii(call.narrow(call[0])), widen_ascii(call.narrow(call[1])), 1); });
+		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0]), system_ansi_page()), decode_ansi(call.narrow(call[1]), system_ansi_page()), 1); });
 	});
 	registry.add("lstrcmpA", 2, [ordered](ApiCall &call) {
-		ordered(call, [&] { return collate(widen_ascii(call.narrow(call[0])), widen_ascii(call.narrow(call[1])), 0); });
+		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0]), system_ansi_page()), decode_ansi(call.narrow(call[1]), system_ansi_page()), 0); });
 	});
 
 	registry.add("WideCharToMultiByte", 8, [&, ansi_page](ApiCall &call) {
@@ -705,6 +705,11 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 
 	registry.add("CompareStringW", 6, [](ApiCall &call) {
 		const auto left = counted_wide(call, call[2], call.i32(3)), right = counted_wide(call, call[4], call.i32(5));
+		call.ret(uint32_t(collate(left, right, call.u32(1)) + 2));
+	});
+	registry.add("CompareStringA", 6, [](ApiCall &call) {
+		const auto left = decode_ansi(counted_narrow(call, call[2], call.i32(3)), system_ansi_page());
+		const auto right = decode_ansi(counted_narrow(call, call[4], call.i32(5)), system_ansi_page());
 		call.ret(uint32_t(collate(left, right, call.u32(1)) + 2));
 	});
 	registry.add("CompareStringEx", 9, [](ApiCall &call) {
@@ -1062,7 +1067,7 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		const uint32_t flags = call.u32(0);
 		std::optional<std::u16string> text;
 		if (flags & 0x400)
-			text = wide ? call.wide(call[1]) : decode_ansi(call.narrow(call[1]), 0);
+			text = wide ? call.wide(call[1]) : decode_ansi(call.narrow(call[1]), system_ansi_page());
 		else {
 			if (flags & 0x800)
 				text = module_message(context, call[1], call.u32(2), call.u32(3));
