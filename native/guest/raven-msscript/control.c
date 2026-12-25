@@ -364,3 +364,84 @@ static HRESULT WINAPI modules_get_Count(IDispatch *iface, LONG *out)
 	*out = (LONG)modules_impl(iface)->owner->count;
 	return S_OK;
 }
+
+static HRESULT WINAPI modules_Add(IDispatch *iface, BSTR name, VARIANT *object, IDispatch **out)
+{
+	control *const owner = modules_impl(iface)->owner;
+	IDispatch *own = NULL;
+	module *made;
+	*out = NULL;
+	HRESULT hr = ready(owner);
+	if (SUCCEEDED(hr))
+		hr = name_is_free(owner, name ? name : L"");
+	if (FAILED(hr))
+		return hr;
+	while (object && V_VT(object) == (VT_BYREF | VT_VARIANT))
+		object = V_VARIANTREF(object);
+	if (object && V_VT(object) == VT_DISPATCH)
+		own = V_DISPATCH(object);
+	else if (object && V_VT(object) == (VT_BYREF | VT_DISPATCH))
+		own = *V_DISPATCHREF(object);
+	else if (object && V_VT(object) != VT_ERROR && V_VT(object) != VT_EMPTY)
+		return DISP_E_TYPEMISMATCH;
+	hr = add_module(owner, name ? name : L"", own, &made);
+	if (FAILED(hr))
+		return hr;
+	*out = module_dispatch(made);
+	IDispatch_AddRef(*out);
+	return S_OK;
+}
+
+static const modules_methods modules_vtbl = {
+	MSC_DISPATCH_METHODS, modules_get__NewEnum, modules_get_Item, modules_get_Count, modules_Add,
+};
+
+enum { MODULES_COUNT = 1, MODULES_ADD };
+
+static const sr_member modules_members[] = {
+	{ L"Item", DISPID_VALUE, 1 }, { L"Count", MODULES_COUNT, 0 }, { L"Add", MODULES_ADD, 2 }, { L"_NewEnum", DISPID_NEWENUM, 0 }, { NULL },
+};
+
+static HRESULT modules_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS *params, VARIANT *result)
+{
+	IDispatch *const iface = &self->IDispatch_iface;
+	VARIANT *const first = sr_arg(params, flags, 0);
+	IDispatch *item;
+	HRESULT hr;
+	if (sr_is_put(flags))
+		return DISP_E_MEMBERNOTFOUND;
+	switch (id) {
+	case DISPID_VALUE:
+		if (!first)
+			return DISP_E_PARAMNOTOPTIONAL;
+		hr = modules_get_Item(iface, *first, &item);
+		return FAILED(hr) ? told(self, hr) : sr_return_object(result, item);
+	case MODULES_COUNT:
+		return sr_return_long(result, (LONG)((modules *)self)->owner->count);
+	case MODULES_ADD: {
+		BSTR name;
+		if (!first)
+			return DISP_E_PARAMNOTOPTIONAL;
+		hr = sr_text(first, &name);
+		if (FAILED(hr))
+			return hr;
+		hr = modules_Add(iface, name, sr_arg(params, flags, 1), &item);
+		SysFreeString(name);
+		return FAILED(hr) ? told(self, hr) : sr_return_object(result, item);
+	}
+	case DISPID_NEWENUM:
+		if (!result)
+			return S_OK;
+		V_VT(result) = VT_UNKNOWN;
+		return told(self, modules_get__NewEnum(iface, &V_UNKNOWN(result)));
+	}
+	return DISP_E_MEMBERNOTFOUND;
+}
+
+static void modules_destroy(sr_object *self) { IDispatch_Release(sr_dispatch(((modules *)self)->owner)); }
+
+static const sr_class modules_class = {modules_members, modules_invoke, modules_destroy, L"IScriptModuleCollection", &modules_vtbl, &IID_IScriptModuleCollection};
+
+/* IScriptControl. */
+
+static HRESULT WINAPI control_get_Language(IDispatch *iface, BSTR *out) { return msc_text(control_impl(iface)->language, out); }
