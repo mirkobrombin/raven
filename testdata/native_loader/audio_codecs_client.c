@@ -371,3 +371,92 @@ static LRESULT CALLBACK own_driver(DWORD_PTR id, HDRVR driver, UINT message, LPA
 	}
 	return MMSYSERR_NOTSUPPORTED;
 }
+
+static void own(void)
+{
+	HACMDRIVERID id = NULL;
+	HACMDRIVER driver = NULL;
+	ACMDRIVERDETAILSW details = {sizeof details};
+	format from, to;
+	DWORD value = 0;
+	note("add %d", acmDriverAddW(&id, GetModuleHandleW(NULL), (LPARAM)own_driver, 0, ACM_DRIVERADDF_FUNCTION));
+	note(" %d\n", id != NULL);
+	note("details %d", acmDriverDetailsW(id, &details, 0));
+	note(" [%S] support %x\n", details.szShortName, details.fdwSupport);
+	note("local %d", acmMetrics(NULL, ACM_METRIC_COUNT_LOCAL_DRIVERS, &value));
+	note(" %d\n", value);
+	note("open %d", acmDriverOpen(&driver, id, 0));
+	note("\nmessage %d", (int)acmDriverMessage(driver, DRV_USER + 5, 1, 2));
+	note("\nclose %d\n", acmDriverClose(driver, 0));
+	pcm(&from, 1, 9000, 16);
+	memset(&to, 0, sizeof to);
+	to.plain.wFormatTag = 0x7755;
+	note("suggest %d", acmFormatSuggest(NULL, &from.plain, &to.plain, sizeof to, ACM_FORMATSUGGESTF_WFORMATTAG));
+	note(" %x %d\n", to.plain.wFormatTag, to.plain.nSamplesPerSec);
+	to.plain.cbSize = 2;
+	for (int index = 0; index < 64; ++index)
+		sound[index] = (BYTE)index;
+	turn("own", &from.plain, &to.plain, sound, 64, back, 64, 0);
+	turn("own back", &to.plain, &from.plain, back, 64, packed, 64, ACM_STREAMOPENF_QUERY);
+	note("off %d\n", acmDriverPriority(id, 0, ACM_DRIVERPRIORITYF_DISABLE));
+	turn("own off", &from.plain, &to.plain, sound, 64, back, 64, 0);
+	note("on %d\n", acmDriverPriority(id, 1, ACM_DRIVERPRIORITYF_ENABLE));
+	note("remove %d\n", acmDriverRemove(id, 0));
+	note("again %d\n", acmDriverRemove(id, 0));
+	turn("own gone", &from.plain, &to.plain, sound, 64, back, 64, 0);
+}
+
+/* ---- what goes wrong ---- */
+
+static void refusals(void)
+{
+	format from, to;
+	HACMSTREAM stream;
+	ACMSTREAMHEADER header = {sizeof header};
+	DWORD value;
+	pcm(&from, 1, 22050, 16);
+	pcm(&to, 1, 22050, 8);
+	note("open %d", acmStreamOpen(&stream, NULL, &from.plain, NULL, NULL, 0, 0, 0));
+	note(" %d", acmStreamOpen(&stream, NULL, &from.plain, &to.plain, NULL, 0, 0, ACM_STREAMOPENF_QUERY));
+	note(" %d", acmStreamOpen(&stream, NULL, &from.plain, &to.plain, NULL, 0, 0, 0x8000));
+	from.plain.wFormatTag = 0x7777;
+	note(" %d", acmStreamOpen(&stream, NULL, &from.plain, &to.plain, NULL, 0, 0, 0));
+	pcm(&from, 1, 22050, 16);
+	note(" %d\n", acmStreamOpen(&stream, NULL, &from.plain, &to.plain, NULL, 0, 0, 0));
+	note("size %d", acmStreamSize(stream, 0, &value, 0));
+	note(" %d", acmStreamSize(stream, 1, &value, 0));
+	note(" %d", acmStreamSize(stream, 3, &value, 0));
+	note(" %d\n", value);
+	header.pbSrc = sound, header.cbSrcLength = 100, header.pbDst = back, header.cbDstLength = 20;
+	note("convert %d", acmStreamConvert(stream, &header, 0));
+	note(" prepare %d", acmStreamPrepareHeader(stream, &header, 0));
+	note(" again %d", acmStreamPrepareHeader(stream, &header, 0));
+	note(" convert %d", acmStreamConvert(stream, &header, 0));
+	note(" %d %d", header.cbSrcLengthUsed, header.cbDstLengthUsed);
+	header.cbSrcLength = 7;
+	note(" odd %d", acmStreamConvert(stream, &header, ACM_STREAMCONVERTF_BLOCKALIGN));
+	note(" %d %d", header.cbSrcLengthUsed, header.cbDstLengthUsed);
+	note(" close %d", acmStreamClose(stream, 0));
+	header.cbSrcLength = 100;
+	note(" away %d", acmStreamUnprepareHeader(stream, &header, 0));
+	note(" again %d", acmStreamUnprepareHeader(stream, &header, 0));
+	note(" reset %d", acmStreamReset(stream, 0));
+	note(" close %d %d\n", acmStreamClose(stream, 0), acmDriverClose(NULL, 0));
+}
+
+/* ---- lists over all drivers ---- */
+
+static BOOL CALLBACK each_tag(HACMDRIVERID id, LPACMFORMATTAGDETAILSW about, DWORD_PTR stop, DWORD support)
+{
+	(void)id;
+	note(" %x:%x:%d", about->dwFormatTag, support, about->cStandardFormats);
+	return stop != about->dwFormatTag;
+}
+
+static int listed;
+static BOOL CALLBACK each_format(HACMDRIVERID id, LPACMFORMATDETAILSW about, DWORD_PTR most, DWORD support)
+{
+	(void)id;
+	note(" %x/%d/%d/%d:%x", about->pwfx->wFormatTag, about->pwfx->nChannels, about->pwfx->nSamplesPerSec, about->pwfx->wBitsPerSample, support);
+	return ++listed < (int)most;
+}
