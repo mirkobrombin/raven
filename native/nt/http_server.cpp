@@ -452,3 +452,79 @@ void Server::refuse(Connection &connection, int status, std::string_view reason,
 	connection.closing = true;
 	connection.input.clear();
 }
+
+// Takes the head of a request; false while it is not all there or when there is nothing to go on with.
+bool Server::parse(const std::shared_ptr<Connection> &connection)
+{
+	auto &input = connection->input;
+	const auto refused = [&](std::string_view text) {
+		refuse(*connection, 400, "Bad Request", text);
+		write(connection);
+		return false;
+	};
+	size_t start = 0;
+	while (start + 1 < input.size() && input[start] == '\r' && input[start + 1] == '\n')
+		start += 2;
+	input.erase(input.begin(), input.begin() + ptrdiff_t(start));
+	const std::string_view all(reinterpret_cast<const char *>(input.data()), input.size());
+	const auto end = all.find("\r\n\r\n");
+	if (end == all.npos)
+		return input.size() >= largest_head ? refused("The size of the request headers is too long.") : false;
+	const auto request = std::make_shared<Request>();
+	std::string_view head = all.substr(0, end + 2);
+	const auto line = head.substr(0, head.find("\r\n"));
+	head.remove_prefix(line.size() + 2);
+	const auto first = line.find(' '), second = line.rfind(' ');
+	const auto version = second == line.npos ? std::string_view() : line.substr(second + 1);
+	if (first == line.npos || first == second || !first || version.size() != 8 || !version.starts_with("HTTP/") || version[6] != '.' || !std::isdigit(uint8_t(version[5])) ||
+		!std::isdigit(uint8_t(version[7])))
+		return refused("The request is badly formed.");
+	request->verb = line.substr(0, first);
+	request->url = line.substr(first + 1, second - first - 1);
+	request->major = uint16_t(version[5] - '0');
+	request->minor = uint16_t(version[7] - '0');
+	while (!head.empty()) {
+		const auto text = head.substr(0, head.find("\r\n"));
+		head.remove_prefix(text.size() + 2);
+		const auto colon = text.find(':');
+		if (colon == text.npos || !colon || text[colon - 1] == ' ')
+			return refused("The request has an invalid header name.");
+		const std::string name(text.substr(0, colon)), value(trimmed(text.substr(colon + 1)));
+		const auto folded = lower(name);
+		const auto same = std::find_if(request->headers.begin(), request->headers.end(), [&](const Header &one) { return lower(one.name) == folded; });
+		// A header given again goes on with the list of the first.
+		if (same == request->headers.end())
+			request->headers.push_back({name, value});
+		else if (folded == "host" || folded == "content-length")
+			return refused("The request has an invalid header name.");
+		else
+			same->value += (folded == "cookie" ? "; " : ", ") + value;
+	}
+	const auto *const length = request->header("Content-Length"), *const coding = request->header("Transfer-Encoding"), *const host = request->header("Host"),
+		*const kept = request->header("Connection"), *const expected = request->header("Expect");
+	const bool modern = request->major > 1 || (request->major == 1 && request->minor >= 1);
+	if ((coding && (!has_token(*coding, "chunked") || length)) || (length && !number(*length, request->left)) || (modern && !host))
+		return refused(modern && !host ? "The request hostname is invalid." : "There is an invalid content length or chunk length in the request.");
+	request->chunked = coding != nullptr;
+	request->complete = !coding && !request->left;
+	request->keep = modern && !(kept && has_token(*kept, "close"));
+	request->expects = expected && lower(*expected) == "100-continue";
+	std::string_view place = request->url;
+	std::string named = host ? *host : "";
+	if (const auto scheme = place.find("://"); scheme != place.npos && !place.starts_with('/')) {
+		place.remove_prefix(scheme + 3);
+		named = place.substr(0, place.find('/'));
+		place.remove_prefix(named.size());
+	}
+	const auto question = std::min(place.find('?'), place.size());
+	request->path = unescaped(place.substr(0, question));
+	request->query = from_utf8(place.substr(question));
+	request->host = lower(from_utf8(named));
+	request->connection = connection;
+	request->id = ++last_id;
+	connection->input.erase(connection->input.begin(), connection->input.begin() + ptrdiff_t(end + 4));
+	connection->request = request;
+	take_body(*connection, *request);
+	route(request);
+	return !connection->broken && !connection->closing && !connection->request;
+}
