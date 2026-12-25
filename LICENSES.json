@@ -1062,6 +1062,7 @@
         "native/guest/raven-tbs/tbs.c",
         "native/guest/raven-winusb/winusb.c",
         "native/guest/raven-wmi/disks.c",
+        "native/guest/raven-wmi/events.c",
         "native/guest/raven-wmi/wmi.c",
         "native/guest/raven-wshom/README.md",
         "native/guest/raven-wshom/exec.c",
