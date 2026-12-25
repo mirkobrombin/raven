@@ -192,3 +192,5 @@ For Each one In services.ExecQuery("SELECT * FROM Win32_Process WHERE ProcessId 
 	one.Terminate
 Next
 WScript.DisconnectObject sink
+
+If failures = 0 Then WScript.Echo checks & " checks passed" Else WScript.Quit 1
