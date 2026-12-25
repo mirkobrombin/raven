@@ -1258,6 +1258,7 @@
         "native/guest/raven-d3dx11/main.c",
         "native/guest/raven-d3dx11/places.c",
         "native/guest/raven-d3dx11/processor.c",
+        "native/guest/raven-d3dx11/pump.c",
         "native/guest/raven-d3dxof/d3dxof.def",
         "native/guest/raven-d3dxof/d3dxof.h",
         "native/guest/raven-d3dxof/data.c",
