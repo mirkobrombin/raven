@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -67,6 +68,32 @@ public:
 	};
 	GlyphBox logical_glyph_box(std::span<const uint8_t,92> definition,uint16_t glyph);
 	std::vector<uint8_t> render_glyph_box(std::span<const uint8_t,92> definition,uint16_t glyph,const GlyphBox &box);
+	// One glyph as lines and curves after a transform, y growing upward from the baseline. The parts of a contour begin where the one
+	// before ends; between two control points of a run of quadratic curves lies a point halfway that is not written.
+	struct GlyphOutline {
+		enum Kind : uint16_t { lines=1,quadratic=2,cubic=3 };
+		struct Point {
+			float x,y;
+		};
+		struct Part {
+			Kind kind;
+			std::vector<Point> points;
+		};
+		struct Contour {
+			Point start;
+			std::vector<Part> parts;
+		};
+		std::vector<Contour> contours;
+		// The box is that of the transformed glyph, and the advance goes along both axes.
+		GlyphBox box;
+		Point advance;
+		std::vector<uint8_t> coverage;
+	};
+	// The matrix maps x to m[0]x+m[2]y and y to m[1]x+m[3]y. The glyph is one of the face's own, or that of a character, which a fallback
+	// face gives where the font lacks it. Curves are all cubic when asked; the coverage of the box is drawn when asked. None for a font
+	// without outlines.
+	std::optional<GlyphOutline> glyph_outline(std::span<const uint8_t,92> definition,uint16_t value,bool is_glyph,std::span<const float,4> matrix,
+		bool all_cubic,bool covered);
 	// Alpha coverage of glyphs drawn as render() draws text, each at the next rounded advance or at its offset.
 	std::vector<uint8_t> render_glyphs(std::span<const uint8_t,92> definition,std::span<const uint16_t> glyphs,
 		uint32_t width,uint32_t height,int32_t origin_x,int32_t origin_y,std::span<const int32_t> offsets={});

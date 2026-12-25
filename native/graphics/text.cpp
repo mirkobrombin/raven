@@ -634,6 +634,41 @@ struct OutlineWriter {
 };
 
 }
+
+std::optional<TextRenderer::GlyphOutline> TextRenderer::glyph_outline(std::span<const uint8_t,92> definition,uint16_t value,bool is_glyph,
+	std::span<const float,4> matrix,bool all_cubic,bool covered)
+{
+	if (is_marlett(definition)) return std::nullopt;
+	auto font=state->logical(definition);
+	Resolved glyph{value,-1};
+	if (!is_glyph) glyph=logical_glyphs(font,std::span<const uint16_t>(&value,1),state->fallbacks)[0];
+	if (glyph.fallback>=0) font.setTypeface(state->fallbacks[size_t(glyph.fallback)]);
+	SkScalar width=0;
+	font.getWidths({&glyph.id,1},{&width,1});
+	GlyphOutline result{};
+	result.advance={matrix[0]*width,matrix[1]*width};
+	result.box.advance=int32_t(std::lround(result.advance.x));
+	const auto own=font.getPath(glyph.id);
+	if (!own) return std::nullopt;
+	const auto path=own->makeTransform(SkMatrix::MakeAll(matrix[0],-matrix[2],0,-matrix[1],matrix[3],0,0,0,1));
+	const auto bounds=path.computeTightBounds();
+	if (path.isEmpty() || bounds.isEmpty()) return result;
+	result.box={int32_t(std::floor(bounds.left())),int32_t(std::floor(bounds.top())),int32_t(std::ceil(bounds.right())),int32_t(std::ceil(bounds.bottom())),
+		result.box.advance};
+	OutlineWriter{result.contours,all_cubic}.write(path);
+	if (!covered) return result;
+	const int64_t across=int64_t(result.box.right)-result.box.left,down=int64_t(result.box.bottom)-result.box.top;
+	if (across>16384 || down>16384 || across*down>32*1024*1024) throw uint32_t(87);
+	result.coverage.resize(size_t(across*down));
+	SkBitmap bitmap;
+	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(across),int(down)),result.coverage.data(),size_t(across))) throw std::bad_alloc();
+	SkCanvas canvas(bitmap); canvas.clear(SK_ColorTRANSPARENT);
+	SkPaint paint; paint.setColor(SK_ColorBLACK); paint.setAntiAlias(font.getEdging()!=SkFont::Edging::kAlias);
+	canvas.translate(SkScalar(-result.box.left),SkScalar(-result.box.top));
+	canvas.drawPath(path,paint);
+	return result;
+}
+
 std::vector<uint8_t> TextRenderer::render_glyphs(std::span<const uint8_t,92> definition,std::span<const uint16_t> glyphs,
 	uint32_t width,uint32_t height,int32_t origin_x,int32_t origin_y,std::span<const int32_t> offsets)
 {
