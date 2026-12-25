@@ -242,3 +242,84 @@ static HRESULT WINAPI request_Send(http *self, VARIANT body)
 		return status;
 	return exchange_start(self);
 }
+
+static HRESULT WINAPI request_WaitForResponse(http *self, VARIANT timeout, VARIANT_BOOL *succeeded)
+{
+	VARIANT seconds;
+	DWORD wait = INFINITE;
+	BOOL come;
+	if (self->state < STATE_SENT)
+		return refused(ERROR_WINHTTP_CANNOT_CALL_BEFORE_SEND);
+	VariantInit(&seconds);
+	if (timeout.vt != VT_ERROR && timeout.vt != VT_EMPTY && SUCCEEDED(VariantChangeType(&seconds, &timeout, 0, VT_I4)) && seconds.lVal >= 0)
+		wait = (DWORD)seconds.lVal > 4000000 ? INFINITE : (DWORD)seconds.lVal * 1000;
+	come = exchange_wait(self, wait);
+	if (succeeded)
+		*succeeded = come ? VARIANT_TRUE : VARIANT_FALSE;
+	return come && self->failure ? refused(self->failure) : S_OK;
+}
+
+static HRESULT WINAPI request_Abort(http *self)
+{
+	self->aborted = TRUE;
+	exchange_end(self);
+	close_handles(self);
+	return S_OK;
+}
+
+/* ---- the answer ---- */
+
+static HRESULT answered(http *self)
+{
+	if (self->state < STATE_SENT)
+		return refused(ERROR_WINHTTP_CANNOT_CALL_BEFORE_SEND);
+	if (self->state == STATE_SENT)
+		return E_PENDING;
+	return self->failure ? refused(self->failure) : S_OK;
+}
+
+WCHAR *answer_header(const http *self, DWORD which, const WCHAR *name)
+{
+	DWORD size = 0;
+	WCHAR *text;
+	WinHttpQueryHeaders(self->request, which, name, NULL, &size, NULL);
+	if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !(text = allocate(size + sizeof(WCHAR))))
+		return NULL;
+	if (WinHttpQueryHeaders(self->request, which, name, text, &size, NULL))
+		return text;
+	release_memory(text);
+	return NULL;
+}
+
+static HRESULT give_header(http *self, DWORD which, const WCHAR *name, BSTR *out)
+{
+	HRESULT status = out ? answered(self) : E_INVALIDARG;
+	WCHAR *text;
+	if (out)
+		*out = NULL;
+	if (FAILED(status))
+		return status;
+	SetLastError(0);
+	if (!(text = answer_header(self, which, name)))
+		return refused(GetLastError() ? GetLastError() : ERROR_WINHTTP_HEADER_NOT_FOUND);
+	status = give_text(out, text);
+	release_memory(text);
+	return status;
+}
+
+static HRESULT WINAPI request_GetResponseHeader(http *self, BSTR name, BSTR *out)
+{
+	return name ? give_header(self, WINHTTP_QUERY_CUSTOM, name, out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI request_GetAllResponseHeaders(http *self, BSTR *out) { return give_header(self, WINHTTP_QUERY_RAW_HEADERS_CRLF, NULL, out); }
+static HRESULT WINAPI request_StatusText(http *self, BSTR *out) { return give_header(self, WINHTTP_QUERY_STATUS_TEXT, NULL, out); }
+
+static HRESULT WINAPI request_Status(http *self, LONG *out)
+{
+	const HRESULT status = out ? answered(self) : E_INVALIDARG;
+	DWORD size = sizeof *out;
+	if (FAILED(status))
+		return status;
+	return WinHttpQueryHeaders(self->request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, out, &size, NULL) ? S_OK : refused(GetLastError());
+}
