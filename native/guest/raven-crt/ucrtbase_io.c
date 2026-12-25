@@ -508,6 +508,26 @@ CRT long long _ftelli64(void *stream)
 	return position.QuadPart - (long long)(file->buffer_length - at) - (file->pushed >= 0 ? 1 : 0) - with_return;
 }
 
+CRT int _fseeki64(void *stream, long long offset, int origin)
+{
+	Stream *file = stream;
+	LARGE_INTEGER target, ignored;
+	if (origin == 1) {
+		const long long at = _ftelli64(file);
+		if (at < 0 && file->buffer_length)
+			return -1;
+		if (at >= 0)
+			offset += at, origin = 0;
+	}
+	target.QuadPart = offset;
+	file->buffer_length = file->buffer_position = 0;
+	file->pushed = -1;
+	file->end_of_file = 0;
+	return SetFilePointerEx(file->handle, target, &ignored, (DWORD)origin) ? 0 : -1;
+}
+
+CRT int fseek(void *stream, long offset, int origin) { return _fseeki64(stream, offset, origin); }
+
 CRT long ftell(void *stream) { return (long)_ftelli64(stream); }
 CRT void rewind(void *stream) { fseek(stream, 0, 0); ((Stream *)stream)->error = 0; }
 CRT int setvbuf(void *stream, char *buffer, int mode, size_t size) { return 0; }
@@ -633,21 +653,8 @@ CRT char *strncat(char *to, const char *from, size_t count)
 	return to;
 }
 
-CRT long long strtoll(const char *text, char **end, int base)
-{
-	int negative;
-	unsigned long long value = _strtoull_core(text, end, base, &negative);
-	if (negative)
-		return value > 0x8000000000000000ULL ? (long long)0x8000000000000000ULL : -(long long)value;
-	return value > 0x7fffffffffffffffULL ? 0x7fffffffffffffffLL : (long long)value;
-}
-
-CRT unsigned long long strtoull(const char *text, char **end, int base)
-{
-	int negative;
-	unsigned long long value = _strtoull_core(text, end, base, &negative);
-	return negative ? (unsigned long long)(-(long long)value) : value;
-}
+CRT long long strtoll(const char *text, char **end, int base) { return _strtoi64(text, end, base); }
+CRT unsigned long long strtoull(const char *text, char **end, int base) { return whole_number(text, end, base, ~0ULL, 0); }
 
 CRT int isprint(int c) { return c >= 32 && c < 127; }
 CRT int iswctype(wint_t c, unsigned short type)
@@ -938,31 +945,63 @@ typedef struct {
 static const char *const day_names[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 static const char *const month_names[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
 
-static size_t append_number(char *to, size_t used, size_t capacity, int value, int digits)
+/* Where the text of a time goes, in bytes or in wide characters; what does not fit is counted alone. */
+typedef struct {
+	char *bytes;
+	wchar_t *wide;
+	size_t used, capacity;
+} TimeText;
+
+static void time_letter(TimeText *to, wchar_t letter)
+{
+	if (to->used < to->capacity) {
+		if (to->wide)
+			to->wide[to->used] = letter;
+		else
+			to->bytes[to->used] = (char)letter;
+	}
+	++to->used;
+}
+
+static void time_words(TimeText *to, const char *text, size_t limit)
+{
+	while (*text && limit--)
+		time_letter(to, (unsigned char)*text++);
+}
+
+/* A number with at least `digits` digits, filled up in front with `fill`. */
+static void time_number(TimeText *to, int value, int digits, char fill)
 {
 	char text[16];
 	int length = 0;
-	do { text[length++] = (char)('0' + value % 10); value /= 10; } while (value && length < 15);
+	do {
+		text[length++] = (char)('0' + value % 10);
+		value /= 10;
+	} while (value && length < 15);
 	while (length < digits && length < 15)
-		text[length++] = '0';
-	while (length && used < capacity)
-		to[used++] = text[--length];
-	return used;
+		text[length++] = fill;
+	while (length)
+		time_letter(to, (unsigned char)text[--length]);
 }
 
-static size_t append_text(char *to, size_t used, size_t capacity, const char *text, size_t limit)
+static int year_days(int year) { return 365 + ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0); }
+
+/* The week of ISO 8601, which starts on Monday and belongs to the year its Thursday is in. */
+static int iso_week(const BrokenTime *time, int *year)
 {
-	while (*text && limit-- && used < capacity)
-		to[used++] = *text++;
-	return used;
+	const int monday = time->yday - (time->wday + 6) % 7;
+	*year = time->year + 1900;
+	if (monday + 3 < 0)
+		return (monday + year_days(--*year) + 10) / 7;
+	if (monday + 3 < year_days(*year))
+		return (monday + 10) / 7;
+	++*year;
+	return 1;
 }
 
-static size_t format_time(char *to, size_t capacity, const char *format, const BrokenTime *time)
+/* The name of the time zone and its distance from UTC, for %Z and %z. */
+static void time_zone(TimeText *to, int daylight, BOOL name)
 {
-	size_t used = 0;
-	for (; *format && used < capacity; ++format) {
-		if (*format != '%') {
-			to[used++] = *format;
 			continue;
 		}
 		switch (*++format) {
