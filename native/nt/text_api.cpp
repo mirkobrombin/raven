@@ -16,26 +16,6 @@ namespace raven {
 
 namespace {
 
-std::optional<std::u16string> locale_text(uint32_t type)
-{
-	type &= ~locale_return_number & ~0x80000000U;
-	const auto found = locale_strings().find(type);
-	if (found == locale_strings().end())
-		return std::nullopt;
-	return found->second;
-}
-
-uint32_t as_number(const std::u16string &text)
-{
-	uint32_t value = 0;
-	for (const auto character : text)
-		if (character >= u'0' && character <= u'9')
-			value = value * 10 + (character - u'0');
-		else if (character == u';')
-			break;
-	return value;
-}
-
 // Reads a counted or zero-terminated UTF-16 argument; a count of -1 means "until the terminator", however far that is.
 std::u16string counted_wide(ApiCall &call, uint64_t address, int32_t count)
 {
