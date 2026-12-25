@@ -94,3 +94,78 @@ static HRESULT WINAPI shell_MinimizeAll(shell *self)
 	EnumWindows(lower_window, 0);
 	return S_OK;
 }
+
+static HRESULT WINAPI shell_UndoMinimizeAll(shell *self)
+{
+	while (lowered_count)
+		ShowWindowAsync(lowered[--lowered_count], SW_RESTORE);
+	return S_OK;
+}
+
+static HRESULT WINAPI shell_ToggleDesktop(shell *self) { return lowered_count ? shell_UndoMinimizeAll(self) : shell_MinimizeAll(self); }
+
+/* The desktop is the host's: it lays windows out, shuts down and shows its own panels when its user says so, not when a script does. */
+static HRESULT WINAPI shell_desktop_matter(shell *self) { return S_OK; }
+
+/* ---- running ---- */
+
+static HRESULT WINAPI shell_ControlPanelItem(shell *self, BSTR name)
+{
+	ShellExecuteW(NULL, NULL, L"control.exe", name, NULL, SW_SHOWNORMAL);
+	return S_OK;
+}
+
+static HRESULT WINAPI shell_ShellExecute(shell *self, BSTR file, VARIANT arguments, VARIANT directory, VARIANT verb, VARIANT show)
+{
+	const WCHAR *const operation = given_text(&verb);
+	ShellExecuteW(NULL, operation && *operation ? operation : NULL, file, given_text(&arguments), given_text(&directory), (int)given_number(&show, SW_SHOWNORMAL));
+	return S_OK;
+}
+
+static HRESULT WINAPI shell_AddToRecent(shell *self, VARIANT file, BSTR category)
+{
+	const WCHAR *const path = given_text(&file);
+	SHAddToRecentDocs(SHARD_PATHW, path);
+	return S_OK;
+}
+
+static HRESULT WINAPI shell_FindPrinter(shell *self, BSTR name, BSTR location, BSTR model) { return S_OK; }
+
+/* ---- what the system is and may ---- */
+
+static BOOL policy(const WCHAR *group, const WCHAR *name, DWORD *value)
+{
+	static const HKEY roots[] = {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER};
+	WCHAR *const key = joined(L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies", L'\\', group);
+	UINT index;
+	BOOL found = FALSE;
+	for (index = 0; key && index < ARRAYSIZE(roots) && !found; ++index) {
+		DWORD size = sizeof *value;
+		found = !RegGetValueW(roots[index], key, name, RRF_RT_REG_DWORD, NULL, value, &size);
+	}
+	release_memory(key);
+	return found;
+}
+
+static HRESULT WINAPI shell_IsRestricted(shell *self, BSTR group, BSTR name, LONG *out)
+{
+	DWORD value = 0;
+	if (!out || !group || !name)
+		return E_INVALIDARG;
+	policy(group, name, &value);
+	*out = (LONG)value;
+	return S_OK;
+}
+
+static HRESULT WINAPI shell_ExplorerPolicy(shell *self, BSTR name, VARIANT *out)
+{
+	DWORD value;
+	if (!out || !name)
+		return E_INVALIDARG;
+	out->vt = VT_EMPTY;
+	if (policy(L"Explorer", name, &value)) {
+		out->vt = VT_I4;
+		out->lVal = (LONG)value;
+	}
+	return S_OK;
+}
