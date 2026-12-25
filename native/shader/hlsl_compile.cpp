@@ -1,5 +1,6 @@
 #include "hlsl_compile.h"
 
+#include "d3dbc.h"
 #include "dxbc.h"
 #include "hlsl_codegen.h"
 #include "hlsl_effect.h"
@@ -8,11 +9,12 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <unistd.h>
 #include <map>
+#include <unistd.h>
 
 namespace raven::shader {
 
@@ -146,6 +148,18 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 			type_offsets.back().push_back(put_type(variable.type));
 	}
 	at += types.size();
+	Writer defaults;
+	std::vector<std::vector<uint32_t>> default_offsets;
+	for (const auto &buffer : generated.buffers) {
+		default_offsets.emplace_back();
+		for (const auto &variable : buffer.variables) {
+			const auto registers = default_registers(variable, false);
+			default_offsets.back().push_back(registers.empty() ? 0 : uint32_t(at + defaults.size()));
+			for (const uint32_t value : registers)
+				defaults.u32(value);
+		}
+	}
+	at += defaults.size();
 	Strings strings(at);
 	const uint32_t creator = strings.add("Raven HLSL Compiler");
 	for (auto &[field, name] : type_names)
@@ -199,7 +213,7 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 			out.u32(variable.size);
 			out.u32(variable.used ? 2 : 0);
 			out.u32(type_offsets[i][k]);
-			out.u32(0);
+			out.u32(default_offsets[i][k]);
 			if (sm5) {
 				out.u32(~0u);
 				out.u32(0);
@@ -209,6 +223,8 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 		}
 	auto type_bytes = types.take();
 	out.bytes(type_bytes);
+	const auto default_bytes = defaults.take();
+	out.bytes(default_bytes);
 	strings.write(out);
 	return out.take();
 }
@@ -281,11 +297,13 @@ CompileResult compile_source(const CompileRequest &request)
 				result.messages += generated.warnings;
 				return bytecode(generated, request.flags);
 			};
+			if (request.child_effect && request.target != "fx_4_0" && request.target != "fx_4_1")
+				throw GenerateError{0, "a child effect needs fx_4_0 or fx_4_1"};
 			if (request.target == "fx_2_0") {
 				result.code = effect9_binary(parsed.program, request.flags, shader);
 				return result;
 			}
-			auto effect = effect_binary(parsed.program, request.target, request.flags, shader);
+			auto effect = effect_binary(parsed.program, request.target, request.flags, request.child_effect, shader);
 			// Direct3D 10 effects come in a container; the Direct3D 11 effect runtime reads fx_5_0 bytes as they are.
 			if (request.target == "fx_5_0")
 				result.code = std::move(effect);
@@ -360,6 +378,34 @@ CompileResult preprocess_text(const CompileRequest &request)
 	}
 	text += '\n';
 	result.code.assign(text.begin(), text.end());
+	return result;
+}
+
+CompileResult assemble_text(const CompileRequest &request)
+{
+	CompileResult result;
+	// A semicolon starts a comment, which may hold what no token does.
+	std::string source;
+	for (size_t at = 0; at < request.source.size(); ++at) {
+		if (request.source[at] == ';')
+			at = std::min(request.source.find('\n', at), request.source.size());
+		if (at < request.source.size())
+			source += request.source[at];
+	}
+	const auto preprocessed = preprocess(source, request.name, request.macros, request.include);
+	if (preprocessed.failed) {
+		result.messages = preprocessed.errors;
+		result.failed = true;
+		return result;
+	}
+	const auto program = d3dbc::assemble(preprocessed.tokens);
+	if (!program.error.empty()) {
+		result.messages = request.name + "(" + std::to_string(program.line) + "): error X5000: " + program.error + "\n";
+		result.failed = true;
+		return result;
+	}
+	result.code.resize(program.tokens.size() * 4);
+	std::memcpy(result.code.data(), program.tokens.data(), result.code.size());
 	return result;
 }
 

@@ -21,6 +21,8 @@ struct CompileRequest {
 	std::vector<Macro> macros;
 	IncludeReader include;
 	uint32_t flags = 0;
+	// Whether an effect is the child of a pool, which holds what it declares as shared.
+	bool child_effect = false;
 };
 
 struct CompileResult {
@@ -35,6 +37,9 @@ CompileResult compile(const CompileRequest &request);
 
 // The source after preprocessing, as text, in `code`.
 CompileResult preprocess_text(const CompileRequest &request);
+
+// The shader model 1 to 3 program of assembly text, with the same preprocessing; the entry and the target are not read.
+CompileResult assemble_text(const CompileRequest &request);
 
 // The bodies of a program's signature chunk (ISGN, OSGN, PCSG, or OSG5 with streams) and of its RDEF, which also take the stage and
 // shader model of the generated program; the linker writes its programs' with them.
