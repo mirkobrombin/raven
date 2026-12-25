@@ -83,3 +83,95 @@ static UINT number_text(char *out, UINT value)
 		out[index] = turned[length - 1 - index];
 	return length;
 }
+
+static HRESULT save_bitmap(writer *out, const picture *from, BOOL bare)
+{
+	const BOOL indexed = from->format->id == D3DFMT_P8 && from->palette, alpha = has_alpha(from->format);
+	const UINT bytes = indexed ? 1 : alpha ? 4 : 3, pitch = (from->width * bytes + 3) & ~3u, colors = indexed ? 256 * 4 : 0;
+	BYTE *const rows = brought_to(from, indexed ? D3DFMT_P8 : alpha ? D3DFMT_A8R8G8B8 : D3DFMT_R8G8B8, pitch, from->palette);
+	if (!rows)
+		return E_OUTOFMEMORY;
+	const DWORD image = pitch * from->height, start = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + colors, whole = start + image;
+	BITMAPINFOHEADER header = {sizeof header, (LONG)from->width, (LONG)from->height, 1, (WORD)(bytes * 8), BI_RGB, image, 0, 0, colors / 4, 0};
+	if (!bare) {
+		BYTE file[sizeof(BITMAPFILEHEADER)] = {'B', 'M'};
+		memcpy(file + 2, &whole, 4);
+		memcpy(file + 10, &start, 4);
+		put(out, file, sizeof file);
+	}
+	put(out, &header, sizeof header);
+	for (UINT index = 0; index < colors / 4; ++index) {
+		const RGBQUAD color = {from->palette[index].peBlue, from->palette[index].peGreen, from->palette[index].peRed, 0};
+		put(out, &color, sizeof color);
+	}
+	for (UINT y = from->height; y--;)
+		put(out, rows + (size_t)y * pitch, pitch);
+	FREE(rows);
+	return S_OK;
+}
+
+static HRESULT save_targa(writer *out, const picture *from)
+{
+	const UINT bytes = has_alpha(from->format) ? 4 : 3;
+	BYTE *const rows = brought_to(from, bytes == 4 ? D3DFMT_A8R8G8B8 : D3DFMT_R8G8B8, from->width * bytes, NULL);
+	const BYTE header[18] = {[2] = 2, [12] = (BYTE)from->width, [13] = (BYTE)(from->width >> 8), [14] = (BYTE)from->height,
+		[15] = (BYTE)(from->height >> 8), [16] = (BYTE)(bytes * 8), [17] = bytes == 4 ? 0x28 : 0x20};
+	if (!rows)
+		return E_OUTOFMEMORY;
+	put(out, header, sizeof header);
+	put(out, rows, (size_t)from->width * bytes * from->height);
+	FREE(rows);
+	return S_OK;
+}
+
+static HRESULT save_floats(writer *out, const picture *from, D3DXIMAGE_FILEFORMAT kind)
+{
+	D3DXVECTOR4 *const row = ALLOC(from->width * sizeof *row);
+	char text[64];
+	UINT length = 0;
+	if (!row)
+		return E_OUTOFMEMORY;
+	if (kind == D3DXIFF_HDR) {
+		static const char start[] = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y ";
+		put(out, start, sizeof start - 1);
+		length = number_text(text, from->height);
+		memcpy(text + length, " +X ", 4);
+		length += 4 + number_text(text + length + 4, from->width);
+		text[length++] = '\n';
+	} else {
+		memcpy(text, kind == D3DXIFF_PFM ? "PF\n" : "P6\n", 3);
+		length = 3 + number_text(text + 3, from->width);
+		text[length++] = ' ';
+		length += number_text(text + length, from->height);
+		const char *const last = kind == D3DXIFF_PFM ? "\n-1.0\n" : "\n255\n";
+		const UINT rest = kind == D3DXIFF_PFM ? 6 : 5;
+		memcpy(text + length, last, rest);
+		length += rest;
+	}
+	put(out, text, length);
+	for (UINT y = 0; y < from->height; ++y) {
+		read_pixels(from, kind == D3DXIFF_PFM ? from->height - 1 - y : y, 0, row);
+		for (UINT x = 0; x < from->width; ++x) {
+			const float parts[3] = {row[x].x, row[x].y, row[x].z};
+			if (kind == D3DXIFF_PFM) {
+				put(out, parts, sizeof parts);
+				continue;
+			}
+			BYTE bytes[4] = {0};
+			float by = 255.999f;
+			if (kind == D3DXIFF_HDR) {
+				const float most = MAX(MAX(parts[0], parts[1]), parts[2]);
+				int exponent;
+				by = most > 1e-32f ? (float)(frexp(most, &exponent) * 256 / most) : 0;
+				bytes[3] = most > 1e-32f ? (BYTE)(exponent + 128) : 0;
+			}
+			for (int part = 0; part < 3; ++part)
+				bytes[part] = (BYTE)MIN(MAX(parts[part] * by, 0.0f), 255.0f);
+			put(out, bytes, kind == D3DXIFF_HDR ? 4 : 3);
+		}
+	}
+	FREE(row);
+	return S_OK;
+}
+
+IWICImagingFactory *image_codecs(void);
