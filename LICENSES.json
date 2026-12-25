@@ -1375,6 +1375,7 @@
         "native/guest/raven-shell/association.h",
         "native/guest/raven-shell/categories.c",
         "native/guest/raven-shell/defaultprograms.c",
+        "native/guest/raven-shell/desktopobjects.c",
         "native/guest/raven-shell/iconsource.c",
         "native/guest/raven-shell/itemmenu.c",
         "native/guest/raven-shell/shlwapi_names.c",
