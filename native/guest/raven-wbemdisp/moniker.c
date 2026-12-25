@@ -125,3 +125,100 @@ static BOOL is_namespace(const WCHAR *path)
 			return TRUE;
 	return !*at && !lstrcmpiW(path, L"root");
 }
+
+static HRESULT resolve(const WCHAR *name, IDispatch **out)
+{
+	IDispatch *security = NULL, *own = NULL;
+	services *of = NULL;
+	WCHAR *path = NULL, *server = NULL, *space, *object, *at;
+	const WCHAR *place;
+	HRESULT status = security_of(&security, &own);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	IDispatch_Release(own);
+	if (!(place = read_settings(name, (ISWbemSecurity *)security)))
+		status = MK_E_SYNTAX;
+	else if (!(path = copy_text(place)))
+		status = E_OUTOFMEMORY;
+	if (FAILED(status))
+		goto done;
+	space = object = path;
+	for (at = path; *at && *at != ':' && *at != '=' && *at != '"'; ++at)
+		;
+	if (*at == ':') {
+		*at = 0;
+		object = at + 1;
+	} else if (is_namespace(path)) {
+		object = NULL;
+	} else {
+		space = NULL;
+	}
+	if (space && (space[0] == '\\' || space[0] == '/') && (space[1] == '\\' || space[1] == '/')) {
+		server = space + 2;
+		for (space = server; *space && *space != '\\' && *space != '/'; ++space)
+			;
+		if (*space)
+			*space++ = 0;
+	}
+	while (space && (*space == '\\' || *space == '/'))
+		++space;
+	status = services_connect(server, space, &of);
+	if (SUCCEEDED(status)) {
+		of->security = security;
+		security = NULL;
+		if (object && *object) {
+			const BSTR text = SysAllocString(object);
+			status = ISWbemServices_Get((ISWbemServices *)of, text, 0, NULL, (ISWbemObject **)out);
+			SysFreeString(text);
+			thing_Release(of);
+		} else {
+			*out = (IDispatch *)of;
+		}
+	}
+done:
+	if (security)
+		IDispatch_Release(security);
+	release_memory(path);
+	return status;
+}
+
+/* ---- the class that reads such names ---- */
+
+static HRESULT WINAPI parser_QueryInterface(IParseDisplayName *face, REFIID riid, void **out);
+static ULONG WINAPI parser_AddRef(IParseDisplayName *face) { return 2; }
+static ULONG WINAPI parser_Release(IParseDisplayName *face) { return 1; }
+
+static HRESULT WINAPI parser_ParseDisplayName(IParseDisplayName *face, IBindCtx *context, LPOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	const WCHAR *const rest = name ? StrChrW(name, ':') : NULL;
+	IDispatch *found;
+	HRESULT status;
+	if (!eaten || !out)
+		return E_POINTER;
+	*eaten = 0;
+	*out = NULL;
+	if (!rest)
+		return MK_E_SYNTAX;
+	if (FAILED(status = resolve(rest + 1, &found)))
+		return tell(status);
+	if (SUCCEEDED(status = CreatePointerMoniker((IUnknown *)found, out)))
+		*eaten = (ULONG)lstrlenW(name);
+	IDispatch_Release(found);
+	return status;
+}
+
+static IParseDisplayNameVtbl parser_methods = {parser_QueryInterface, parser_AddRef, parser_Release, parser_ParseDisplayName};
+static IParseDisplayName parser = {&parser_methods};
+
+static HRESULT WINAPI factory_QueryInterface(IClassFactory *face, REFIID riid, void **out) { return parser_QueryInterface(&parser, riid, out); }
+static ULONG WINAPI factory_AddRef(IClassFactory *face) { return 2; }
+static ULONG WINAPI factory_Release(IClassFactory *face) { return 1; }
+
+static HRESULT WINAPI factory_CreateInstance(IClassFactory *face, IUnknown *outer, REFIID riid, void **out)
+{
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : parser_QueryInterface(&parser, riid, out);
+}
+
+static HRESULT WINAPI factory_LockServer(IClassFactory *face, BOOL lock) { return lock ? InterlockedIncrement(&objects) : InterlockedDecrement(&objects), S_OK; }
