@@ -376,3 +376,13 @@ HRESULT __cdecl raven_older_fx(REFCLSID clsid, IUnknown **out) { return CreateFX
 /* X3DAudio up to 1.2 took its arguments off the stack itself. */
 HRESULT __cdecl X3DAudioInitialize(UINT32 mask, float speed, BYTE *handle);
 void __cdecl X3DAudioCalculate(const BYTE *handle, const void *listener, const void *emitter, UINT32 flags, void *settings);
+
+void WINAPI raven_older_x3daudio_initialize(UINT32 mask, float speed, BYTE *handle) { X3DAudioInitialize(mask, speed, handle); }
+
+void WINAPI raven_older_x3daudio_calculate(const BYTE *handle, const void *listener, const void *emitter, UINT32 flags, void *settings)
+{
+	X3DAudioCalculate(handle, listener, emitter, flags, settings);
+}
+
+HRESULT WINAPI raven_can_unload(void) { return S_FALSE; }
+HRESULT WINAPI raven_registered(void) { return S_OK; }
