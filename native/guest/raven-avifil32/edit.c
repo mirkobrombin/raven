@@ -233,3 +233,101 @@ static BOOL split(editable *self, LONG at, UINT *which)
 	*which = index + 1;
 	return TRUE;
 }
+
+/* Frames that build on others cannot begin a piece as they are. */
+static void check_pictures(editable *self)
+{
+	if (self->info.fccType != streamtypeVIDEO || self->pictures)
+		return;
+	for (UINT index = 0; index < self->count; ++index) {
+		const piece *const one = &self->pieces[index];
+		if (one->from->lpVtbl->FindSample(one->from, one->start, FIND_PREV | FIND_KEY) != one->start &&
+			(!index || self->pieces[index - 1].from != one->from || self->pieces[index - 1].start + self->pieces[index - 1].length != one->start))
+			self->pictures = TRUE;
+	}
+	if (self->pictures)
+		self->info.fccHandler = comptypeDIB;
+}
+
+static HRESULT WINAPI editable_delete(IAVIStream *face, LONG start, LONG samples)
+{
+	editable *const self = EDITABLE_OF(face);
+	const LONG at = start - (LONG)self->info.dwStart;
+	UINT first, last;
+	if (at < 0 || samples < 0 || at + samples > (LONG)self->info.dwLength)
+		return AVIERR_BADPARAM;
+	if (!split(self, at, &first) || !split(self, at + samples, &last))
+		return AVIERR_MEMORY;
+	for (UINT index = first; index < last; ++index)
+		leave(&self->pieces[index]);
+	MoveMemory(self->pieces + first, self->pieces + last, (self->count - last) * sizeof *self->pieces);
+	self->count -= last - first;
+	self->info.dwLength -= samples;
+	++self->info.dwEditCount;
+	check_pictures(self);
+	return AVIERR_OK;
+}
+
+static HRESULT make_editable(const AVISTREAMINFOW *info, editable **out);
+
+/* ---- The changes to it ---- */
+
+static HRESULT WINAPI edit_query(IAVIEditStream *face, REFIID iid, void **out) { return editable_query(&FROM_EDIT(face)->face, iid, out); }
+static ULONG WINAPI edit_reference(IAVIEditStream *face) { return editable_reference(&FROM_EDIT(face)->face); }
+static ULONG WINAPI edit_release(IAVIEditStream *face) { return editable_release(&FROM_EDIT(face)->face); }
+
+static HRESULT insert(editable *self, UINT at, const piece *from, UINT count)
+{
+	piece *const pieces = regrab(self->pieces, (self->count + count) * sizeof *pieces);
+	if (!pieces)
+		return AVIERR_MEMORY;
+	self->pieces = pieces;
+	MoveMemory(pieces + at + count, pieces + at, (self->count - at) * sizeof *pieces);
+	CopyMemory(pieces + at, from, count * sizeof *pieces);
+	for (UINT index = at; index < at + count; ++index) {
+		pieces[index].frames = NULL;
+		AVIStreamAddRef(pieces[index].from);
+		self->info.dwLength += pieces[index].length;
+	}
+	self->count += count;
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI edit_copy(IAVIEditStream *face, LONG *start, LONG *length, IAVIStream **out)
+{
+	editable *const self = FROM_EDIT(face);
+	editable *made;
+	LONG at;
+	UINT first, last;
+	HRESULT status;
+	if (!start || !length || !out)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	at = *start - (LONG)self->info.dwStart;
+	if (at < 0) {
+		*length += at;
+		*start = self->info.dwStart;
+		at = 0;
+	}
+	*length = at_most(*length, (LONG)self->info.dwLength - at);
+	if (*length < 0)
+		return AVIERR_BADPARAM;
+	if (!split(self, at, &first) || !split(self, at + *length, &last))
+		return AVIERR_MEMORY;
+	if (FAILED(status = make_editable(&self->info, &made)))
+		return status;
+	made->pictures = self->pictures;
+	if (FAILED(status = insert(made, 0, self->pieces + first, last - first))) {
+		editable_release(&made->face);
+		return status;
+	}
+	check_pictures(made);
+	*out = &made->face;
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI edit_cut(IAVIEditStream *face, LONG *start, LONG *length, IAVIStream **out)
+{
+	const HRESULT status = edit_copy(face, start, length, out);
+	return FAILED(status) ? status : editable_delete(&FROM_EDIT(face)->face, *start, *length);
+}
