@@ -436,3 +436,99 @@ FLOAT WINAPI D3DXMatrixDeterminant(const D3DXMATRIX *matrix)
 	halves(matrix, upper, lower);
 	return whole_determinant(upper, lower);
 }
+
+D3DXMATRIX *WINAPI D3DXMatrixInverse(D3DXMATRIX *out, FLOAT *determinant, const D3DXMATRIX *matrix)
+{
+	const D3DXMATRIX f = *matrix;
+	float s[6], c[6];
+	halves(&f, s, c);
+	const float whole = whole_determinant(s, c);
+	if (!whole)
+		return NULL;
+	if (determinant)
+		*determinant = whole;
+	const float by = 1 / whole;
+	for (int row = 0; row < 4; ++row) {
+		/* The two rows' own cofactors: the columns that are not this one, with their signs. */
+		const int x = row == 0 ? 1 : 0, y = row < 2 ? 2 : 1, z = row < 3 ? 3 : 2;
+		static const BYTE pair[4][4] = {{0, 0, 1, 2}, {0, 0, 3, 4}, {1, 3, 0, 5}, {2, 4, 5, 0}};
+		const float sign = row & 1 ? -by : by;
+		out->m[row][0] = sign * (f.m[1][x] * c[pair[y][z]] - f.m[1][y] * c[pair[x][z]] + f.m[1][z] * c[pair[x][y]]);
+		out->m[row][1] = -sign * (f.m[0][x] * c[pair[y][z]] - f.m[0][y] * c[pair[x][z]] + f.m[0][z] * c[pair[x][y]]);
+		out->m[row][2] = sign * (f.m[3][x] * s[pair[y][z]] - f.m[3][y] * s[pair[x][z]] + f.m[3][z] * s[pair[x][y]]);
+		out->m[row][3] = -sign * (f.m[2][x] * s[pair[y][z]] - f.m[2][y] * s[pair[x][z]] + f.m[2][z] * s[pair[x][y]]);
+	}
+	return out;
+}
+
+/* The scale of each axis, the rotation and the translation; a matrix that mirrors has a negative scale on its longest axis. */
+HRESULT WINAPI D3DXMatrixDecompose(D3DXVECTOR3 *scale, D3DXQUATERNION *rotation, D3DXVECTOR3 *translation, const D3DXMATRIX *matrix)
+{
+	D3DXMATRIX turn;
+	float lengths[3];
+	int longest = 0;
+	D3DXMatrixIdentity(&turn);
+	for (int row = 0; row < 3; ++row) {
+		const float *from = matrix->m[row];
+		lengths[row] = root(from[0] * from[0] + from[1] * from[1] + from[2] * from[2]);
+		if (lengths[row] > lengths[longest])
+			longest = row;
+	}
+	if (!lengths[0] || !lengths[1] || !lengths[2])
+		return D3DERR_INVALIDCALL;
+	for (int row = 0; row < 3; ++row)
+		for (int column = 0; column < 3; ++column)
+			turn.m[row][column] = matrix->m[row][column] / lengths[row];
+	if (D3DXMatrixDeterminant(&turn) < 0) {
+		lengths[longest] = -lengths[longest];
+		for (int column = 0; column < 3; ++column)
+			turn.m[longest][column] = -turn.m[longest][column];
+	}
+	translation->x = matrix->m[3][0];
+	translation->y = matrix->m[3][1];
+	translation->z = matrix->m[3][2];
+	scale->x = lengths[0];
+	scale->y = lengths[1];
+	scale->z = lengths[2];
+	D3DXQuaternionRotationMatrix(rotation, &turn);
+	return D3D_OK;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixScaling(D3DXMATRIX *out, FLOAT x, FLOAT y, FLOAT z)
+{
+	fill(out, x, y, z, 1);
+	return out;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixTranslation(D3DXMATRIX *out, FLOAT x, FLOAT y, FLOAT z)
+{
+	fill(out, 1, 1, 1, 1);
+	out->m[3][0] = x;
+	out->m[3][1] = y;
+	out->m[3][2] = z;
+	return out;
+}
+
+static D3DXMATRIX *turn_about(D3DXMATRIX *out, int first, int second, float angle)
+{
+	fill(out, 1, 1, 1, 1);
+	out->m[first][first] = out->m[second][second] = cosine(angle);
+	out->m[first][second] = sine(angle);
+	out->m[second][first] = -out->m[first][second];
+	return out;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixRotationX(D3DXMATRIX *out, FLOAT angle)
+{
+	return turn_about(out, 1, 2, angle);
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixRotationY(D3DXMATRIX *out, FLOAT angle)
+{
+	return turn_about(out, 2, 0, angle);
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixRotationZ(D3DXMATRIX *out, FLOAT angle)
+{
+	return turn_about(out, 0, 1, angle);
+}
