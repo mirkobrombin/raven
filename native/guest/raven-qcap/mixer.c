@@ -470,3 +470,32 @@ static HRESULT mixer_query(filter *self, REFIID iid, void **out)
 	*out = same(iid, &IID_IConfigAviMux) ? (void *)&mine->config : same(iid, &IID_IConfigInterleaving) ? (void *)&mine->interleaving : NULL;
 	return *out ? reference_filter(self), S_OK : E_NOINTERFACE;
 }
+
+static void mixer_destroy(filter *self)
+{
+	mixer *const mine = (mixer *)self;
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	if (mine->index)
+		HeapFree(GetProcessHeap(), 0, mine->index);
+	DeleteCriticalSection(&mine->lock);
+}
+
+static const filter_class mixer_class = {.pause = mixer_pause, .stop = mixer_stop, .query = mixer_query, .destroy = mixer_destroy};
+
+HRESULT new_mixer(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	mixer *const made = (mixer *)make_filter(sizeof *made, identity, &mixer_class);
+	(void)outer;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->config.lpVtbl = &config_table;
+	made->interleaving.lpVtbl = &interleaving_table;
+	made->master = -1;
+	made->old_index = TRUE;
+	made->every = 10000000;
+	InitializeCriticalSection(&made->lock);
+	if (add_pin(&made->filter, sizeof(pin), PINDIR_OUTPUT, L"AVI Out", &output_class) && SUCCEEDED(add_input(made)))
+		make_pass_through((IUnknown *)&made->filter.face, &input_at(made, 0)->pin.face, &made->seeking);
+	return hand_over(&made->filter, iid, out);
+}
