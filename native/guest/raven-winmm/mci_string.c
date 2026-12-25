@@ -434,25 +434,85 @@ typedef struct parsed {
 	DWORD from, to, track, item;
 	const WCHAR *type, *alias;
 	MCI_WAVE_SET_PARMS set;
+	/* What only films have. */
+	BOOL film;
+	DWORD words[WORD_COUNT], state;
+	DWORD_PTR window;
+	const WCHAR *text;
+	RECT place;
 } parsed;
+
+/* A window's number, which has as many bits as a pointer, or `default`. */
+static BOOL window_of(const WCHAR *text, DWORD_PTR *window)
+{
+	*window = 0;
+	if (!lstrcmpiW(text, L"default"))
+		return TRUE;
+	const BOOL below = *text == L'-';
+	for (text += below; *text; ++text) {
+		if (*text < L'0' || *text > L'9')
+			return FALSE;
+		*window = *window * 10 + (DWORD_PTR)(*text - L'0');
+	}
+	if (below)
+		*window = 0u - *window;
+	return TRUE;
+}
+
+/* The words of films that take something of their own with them. */
+static MCIERROR take_film_word(const words *words, int *index, const keyword *found, parsed *parsed)
+{
+	if (found->kind == KIND_STATE) {
+		parsed->state = found->value;
+		return 0;
+	}
+	if (found->kind == KIND_RECT) {
+		DWORD numbers[4];
+		for (int each = 0; each < 4; ++each)
+			if (*index == words->count || !number_of(words->word[(*index)++], &numbers[each]))
+				return MCIERR_BAD_INTEGER;
+		parsed->place = (RECT){(LONG)numbers[0], (LONG)numbers[1], (LONG)numbers[2], (LONG)numbers[3]};
+		return 0;
+	}
+	if (*index == words->count)
+		return found->kind == KIND_TEXT ? MCIERR_MISSING_STRING_ARGUMENT : MCIERR_NO_INTEGER;
+	const WCHAR *const value = words->word[(*index)++];
+	if (found->kind == KIND_TEXT) {
+		parsed->text = value;
+		return 0;
+	}
+	if (found->kind == KIND_WINDOW)
+		return window_of(value, &parsed->window) ? 0 : MCIERR_BAD_INTEGER;
+	return number_of(value, found->kind == KIND_STYLE ? &parsed->state : &parsed->words[found->value]) ? 0 : MCIERR_BAD_INTEGER;
+}
+
+static MCIERROR unknown_word(const words *words, int index, const parsed *parsed)
+{
+	for (size_t each = 0; parsed->film && each < sizeof constants / sizeof *constants; ++each)
+		if (constants[each].message == parsed->message && (!*constants[each].text || matches(words, index, constants[each].text)))
+			return MCIERR_BAD_CONSTANT;
+	return MCIERR_UNRECOGNIZED_KEYWORD;
+}
 
 /* Reads the words after the device. */
 static MCIERROR parse(const words *words, int index, parsed *parsed)
 {
 	while (index < words->count) {
 		const keyword *found = NULL;
+		const keyword *const known = parsed->film ? film_keywords : keywords;
+		const size_t count = parsed->film ? sizeof film_keywords / sizeof *film_keywords : sizeof keywords / sizeof *keywords;
 		int length = 0;
-		for (size_t each = 0; each < sizeof keywords / sizeof *keywords && !length; ++each) {
-			if (keywords[each].message && keywords[each].message != parsed->message)
+		for (size_t each = 0; each < count && !length; ++each) {
+			if (known[each].message && known[each].message != parsed->message)
 				continue;
-			found = &keywords[each];
+			found = &known[each];
 			/* The file a save names comes without a word before it. */
 			length = *found->text ? matches(words, index, found->text) : 0;
 			if (!*found->text)
 				break;
 		}
 		if (!length && (!found || *found->text))
-			return MCIERR_UNRECOGNIZED_KEYWORD;
+			return unknown_word(words, index, parsed);
 		index += length;
 		if (found->flag && (parsed->flags & found->flag) == found->flag && found->kind != KIND_ITEM)
 			return MCIERR_DUPLICATE_FLAGS;
@@ -463,6 +523,10 @@ static MCIERROR parse(const words *words, int index, parsed *parsed)
 			parsed->set.dwTimeFormat = found->value;
 		} else if (found->kind == KIND_AUDIO) {
 			parsed->set.dwAudio = found->value;
+		} else if (found->kind >= KIND_RECT) {
+			const MCIERROR result = take_film_word(words, &index, found, parsed);
+			if (result)
+				return result;
 		} else if (found->kind != KIND_FLAG) {
 			if (index == words->count)
 				return found->kind == KIND_TYPE || found->kind == KIND_ALIAS ? MCIERR_MISSING_STRING_ARGUMENT : MCIERR_NO_INTEGER;
@@ -604,7 +668,7 @@ static void say_status(answer *answer, DWORD item, DWORD value, DWORD format)
 /* The device of an open is a type, a file, or both with an exclamation mark between them. */
 static MCIERROR run_open(const WCHAR *name, parsed *parsed, DWORD_PTR window, answer *answer)
 {
-	MCI_OPEN_PARMSW open = {window, 0, parsed->type, NULL, parsed->alias};
+	MCI_DGV_OPEN_PARMSW open = {window, 0, (WCHAR *)parsed->type, NULL, (WCHAR *)parsed->alias, parsed->state, (HWND)parsed->window};
 	WCHAR *type = NULL;
 	if (!lstrcmpiW(name, L"new")) {
 		if (!parsed->alias)
@@ -622,17 +686,17 @@ static MCIERROR run_open(const WCHAR *name, parsed *parsed, DWORD_PTR window, an
 				return MCIERR_OUT_OF_MEMORY;
 			type[mark - name] = 0;
 			open.lpstrDeviceType = type;
-			open.lpstrElementName = mark + 1;
+			open.lpstrElementName = (WCHAR *)mark + 1;
 			parsed->flags |= MCI_OPEN_TYPE | MCI_OPEN_ELEMENT;
 		} else if (mci_driver_for(name)) {
-			open.lpstrElementName = name;
+			open.lpstrElementName = (WCHAR *)name;
 			parsed->flags |= MCI_OPEN_ELEMENT;
 		} else {
-			open.lpstrDeviceType = name;
+			open.lpstrDeviceType = (WCHAR *)name;
 			parsed->flags |= MCI_OPEN_TYPE;
 		}
 	} else {
-		open.lpstrElementName = name;
+		open.lpstrElementName = (WCHAR *)name;
 		parsed->flags |= MCI_OPEN_ELEMENT;
 	}
 	const MCIERROR result = mci_command(0, MCI_OPEN, parsed->flags, &open);
@@ -642,6 +706,12 @@ static MCIERROR run_open(const WCHAR *name, parsed *parsed, DWORD_PTR window, an
 		say_number(answer, open.wDeviceID);
 	return result;
 }
+
+/* The names of the types themselves, which are not those of the drivers of each. */
+static const struct { const WCHAR *name; UINT type; } type_names[] = {{L"cdaudio", MCI_DEVTYPE_CD_AUDIO}, {L"dat", MCI_DEVTYPE_DAT},
+	{L"digitalvideo", MCI_DEVTYPE_DIGITAL_VIDEO}, {L"animation", MCI_DEVTYPE_ANIMATION}, {L"other", MCI_DEVTYPE_OTHER}, {L"overlay", MCI_DEVTYPE_OVERLAY},
+	{L"scanner", MCI_DEVTYPE_SCANNER}, {L"sequencer", MCI_DEVTYPE_SEQUENCER}, {L"vcr", MCI_DEVTYPE_VCR}, {L"videodisc", MCI_DEVTYPE_VIDEODISC},
+	{L"waveaudio", MCI_DEVTYPE_WAVEFORM_AUDIO}};
 
 static MCIERROR run_sysinfo(const WCHAR *name, const parsed *parsed, answer *answer)
 {
