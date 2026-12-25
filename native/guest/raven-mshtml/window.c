@@ -551,3 +551,97 @@ struct timer {
 	WCHAR *text, *language;
 	BOOL repeats;
 };
+
+static void free_timer(struct timer *one)
+{
+	if (one->call)
+		IDispatch_Release(one->call);
+	release_memory(one->text);
+	release_memory(one->language);
+	release_memory(one);
+}
+
+static void stop_timer(window *view, UINT_PTR id)
+{
+	struct timer **at = &view->timers, *found;
+	while (*at && (*at)->id != id)
+		at = &(*at)->next;
+	if (!(found = *at))
+		return;
+	*at = found->next;
+	if (view->page->messages)
+		KillTimer(view->page->messages, id);
+	free_timer(found);
+}
+
+void close_timers(window *view)
+{
+	while (view->timers)
+		stop_timer(view, view->timers->id);
+}
+
+void run_timer(window *view, UINT_PTR id)
+{
+	struct timer *one = view->timers;
+	IDispatch *call;
+	WCHAR *text, *tongue;
+	VARIANT ignored;
+	while (one && one->id != id)
+		one = one->next;
+	if (!one)
+		return;
+	/* A script that shows a dialog lets other timers run, but none within itself. */
+	if ((call = one->call))
+		IDispatch_AddRef(call);
+	text = copy_text(one->text);
+	tongue = copy_text(one->language);
+	if (!one->repeats)
+		stop_timer(view, id);
+	VariantInit(&ignored);
+	if (call) {
+		call_function(call, object_dispatch(&view->base), NULL, 0, &ignored);
+		IDispatch_Release(call);
+	} else if (text) {
+		run_script(view->page, tongue, text, 0);
+	}
+	VariantClear(&ignored);
+	release_memory(text);
+	release_memory(tongue);
+}
+
+static HRESULT start_timer(window *view, VARIANT *args, int count, BOOL repeats, VARIANT *out)
+{
+	struct timer *const made = count ? allocate(sizeof *made) : NULL;
+	const int wait = count > 1 ? number_of(args + 1, 0) : 0;
+	if (!made)
+		return count ? E_OUTOFMEMORY : E_INVALIDARG;
+	made->id = ++view->next_timer;
+	made->repeats = repeats;
+	if ((made->call = dispatch_of(args))) {
+		IDispatch_AddRef(made->call);
+	} else {
+		const BSTR text = text_of(args), tongue = is_missing(args, count, 2) ? NULL : text_of(args + 2);
+		made->text = copy_text(text);
+		made->language = copy_text(tongue);
+		SysFreeString(text);
+		SysFreeString(tongue);
+	}
+	made->next = view->timers;
+	view->timers = made;
+	SetTimer(messages_of(view->page), made->id, wait > 0 ? wait : 1, NULL);
+	return give_number(out, (LONG)made->id);
+}
+
+static HRESULT set_timeout(object *self, VARIANT *args, int count, VARIANT *out) { return start_timer(of(self), args, count, FALSE, out); }
+static HRESULT set_interval(object *self, VARIANT *args, int count, VARIANT *out) { return start_timer(of(self), args, count, TRUE, out); }
+
+static HRESULT clear_timer(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	if (!is_missing(args, count, 0))
+		stop_timer(of(self), number_of(args, 0));
+	return S_OK;
+}
+
+/* ---- the window ---- */
+
+static BOOL is_frame(const node *one) { return (is_tag(one, L"iframe") || is_tag(one, L"frame")) && one->content; }
