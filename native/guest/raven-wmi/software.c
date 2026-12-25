@@ -530,3 +530,95 @@ static void fill_page_file(const class_schema *schema, instance_list *list)
 	put_number(object, L"TempPageFile", 0);
 	add_instance(list, object);
 }
+
+static void fill_printers(const class_schema *schema, instance_list *list)
+{
+	const DWORD where = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+	DWORD size = 0, count = 0;
+	WCHAR usual[256];
+	DWORD length = ARRAYSIZE(usual);
+	EnumPrintersW(where, NULL, 2, NULL, 0, &size, &count);
+	PRINTER_INFO_2W *all = size ? wmi_alloc(size) : NULL;
+	if (!all || !EnumPrintersW(where, NULL, 2, (BYTE *)all, size, &size, &count))
+		count = 0;
+	if (!GetDefaultPrinterW(usual, &length))
+		usual[0] = 0;
+	for (DWORD i = 0; i < count; i++) {
+		const PRINTER_INFO_2W *one = &all[i];
+		const BOOL far_away = (one->Attributes & PRINTER_ATTRIBUTE_NETWORK) != 0;
+		class_object *object = make_object(schema, TRUE);
+		if (!object)
+			break;
+		put_text(object, L"DeviceID", one->pPrinterName);
+		put_text(object, L"Name", one->pPrinterName);
+		put_text(object, L"Caption", one->pPrinterName);
+		put_text(object, L"DriverName", one->pDriverName);
+		put_text(object, L"PortName", one->pPortName);
+		put_text(object, L"Location", one->pLocation);
+		put_text(object, L"Comment", one->pComment);
+		put_text(object, L"ShareName", one->pShareName);
+		put_text(object, L"PrintProcessor", one->pPrintProcessor);
+		put_number(object, L"Attributes", one->Attributes);
+		put_number(object, L"Default", same_text(one->pPrinterName, usual));
+		put_number(object, L"Local", !far_away);
+		put_number(object, L"Network", far_away);
+		put_number(object, L"Shared", (one->Attributes & PRINTER_ATTRIBUTE_SHARED) != 0);
+		put_number(object, L"WorkOffline", (one->Attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) != 0);
+		put_number(object, L"PrinterState", one->Status);
+		/* Printing or waiting for something to print. */
+		put_number(object, L"PrinterStatus", one->Status & PRINTER_STATUS_PRINTING ? 4 : 3);
+		put_number(object, L"HorizontalResolution", one->pDevMode && one->pDevMode->dmPrintQuality > 0 ? one->pDevMode->dmPrintQuality : 600);
+		put_number(object, L"VerticalResolution", one->pDevMode && one->pDevMode->dmYResolution > 0 ? one->pDevMode->dmYResolution : 600);
+		add_instance(list, object);
+	}
+	wmi_free(all);
+}
+
+/* No update was installed by itself: what they bring is part of the system Raven describes. */
+static void fill_nothing(const class_schema *schema, instance_list *list)
+{
+}
+
+static void fill_clock(const class_schema *schema, instance_list *list)
+{
+	class_object *object = make_object(schema, TRUE);
+	SYSTEMTIME now;
+	if (!object)
+		return;
+	if (same_text(schema->name, L"Win32_UTCTime"))
+		GetSystemTime(&now);
+	else
+		GetLocalTime(&now);
+	put_number(object, L"Year", now.wYear);
+	put_number(object, L"Month", now.wMonth);
+	put_number(object, L"Quarter", (now.wMonth + 2) / 3);
+	put_number(object, L"Day", now.wDay);
+	put_number(object, L"DayOfWeek", now.wDayOfWeek);
+	/* Weeks begin on Sunday, and the first one may be short. */
+	put_number(object, L"WeekInMonth", (now.wDay + 6 + (now.wDayOfWeek + 35 - now.wDay + 1) % 7) / 7);
+	put_number(object, L"Hour", now.wHour);
+	put_number(object, L"Minute", now.wMinute);
+	put_number(object, L"Second", now.wSecond);
+	add_instance(list, object);
+}
+
+static void fill_time_zone(const class_schema *schema, instance_list *list)
+{
+	class_object *object = make_object(schema, TRUE);
+	TIME_ZONE_INFORMATION zone;
+	if (!object)
+		return;
+	GetTimeZoneInformation(&zone);
+	put_text(object, L"StandardName", zone.StandardName);
+	put_text(object, L"DaylightName", zone.DaylightName);
+	put_text(object, L"Caption", zone.StandardName);
+	put_text(object, L"Description", zone.StandardName);
+	/* The class counts from UTC, the function to it. */
+	put_number(object, L"Bias", (ULONGLONG)(LONGLONG)-zone.Bias);
+	put_number(object, L"StandardBias", (ULONGLONG)(LONGLONG)zone.StandardBias);
+	put_number(object, L"DaylightBias", (ULONGLONG)(LONGLONG)zone.DaylightBias);
+	add_instance(list, object);
+}
+
+/* The texts of a key by name, handed one after another to a function that makes an instance of each. */
+typedef void (*text_receiver)(const class_schema *schema, instance_list *list, const WCHAR *name, const WCHAR *value, const WCHAR *where, const WCHAR *user);
