@@ -303,3 +303,90 @@ std::vector<PicturePart> picture_parts(std::u16string_view format, std::u16strin
 	}
 	return parts;
 }
+
+// Takes the fields of some letters out of a picture with what joined them to the rest: the text before them, or after the last one the
+// name of its unit.
+void drop_fields(std::vector<PicturePart> &parts, std::u16string_view letters)
+{
+	const auto dropped = [letters](const PicturePart &part) { return part.letter && letters.find(part.letter) != letters.npos; };
+	for (size_t at = 0; at < parts.size();) {
+		if (!dropped(parts[at])) {
+			++at;
+			continue;
+		}
+		const bool before = at && !parts[at - 1].letter, after = at + 1 < parts.size() && !parts[at + 1].letter;
+		const bool last = std::none_of(parts.begin() + ptrdiff_t(at) + 1, parts.end(), [&](const auto &part) { return part.letter && !dropped(part); });
+		if (after && (last || !before))
+			parts.erase(parts.begin() + ptrdiff_t(at) + 1);
+		parts.erase(parts.begin() + ptrdiff_t(at));
+		if (before && (!last || !after))
+			parts.erase(parts.begin() + ptrdiff_t(--at));
+	}
+	while (!parts.empty() && !parts.back().letter && !parts.back().text.empty() && parts.back().text.back() == u' ') {
+		parts.back().text.pop_back();
+		if (parts.back().text.empty())
+			parts.pop_back();
+	}
+}
+
+struct Moment {
+	uint16_t year, month, weekday, day, hour, minute, second, millisecond;
+};
+
+Moment moment_now()
+{
+	timespec now{};
+	::clock_gettime(CLOCK_REALTIME, &now);
+	tm local{};
+	::localtime_r(&now.tv_sec, &local);
+	return {uint16_t(local.tm_year + 1900), uint16_t(local.tm_mon + 1), uint16_t(local.tm_wday), uint16_t(local.tm_mday), uint16_t(local.tm_hour), uint16_t(local.tm_min),
+		uint16_t(local.tm_sec), uint16_t(now.tv_nsec / 1000000)};
+}
+
+// Whether the date exists; its day of the week is found out, whatever the program wrote there.
+bool settle_date(Moment &moment)
+{
+	static constexpr uint16_t days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}, shifts[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+	if (moment.year < 1601 || moment.year > 30827 || !moment.month || moment.month > 12)
+		return false;
+	const bool leap = moment.year % 4 == 0 && (moment.year % 100 || moment.year % 400 == 0);
+	if (!moment.day || moment.day > days[moment.month - 1] + (leap && moment.month == 2))
+		return false;
+	const uint32_t year = moment.year - (moment.month < 3);
+	moment.weekday = uint16_t((year + year / 4 - year / 100 + year / 400 + shifts[moment.month - 1] + moment.day) % 7);
+	return true;
+}
+
+std::u16string digits(unsigned value, size_t width)
+{
+	auto text = widen_ascii(std::to_string(value));
+	if (text.size() < width)
+		text.insert(0, width - text.size(), u'0');
+	return text;
+}
+
+std::u16string write_date(KernelContext &context, const Locale &locale, uint32_t flags, std::u16string_view format, const Moment &moment)
+{
+	const auto parts = picture_parts(format, u"dMyg");
+	const bool with_day = std::any_of(parts.begin(), parts.end(), [](const auto &part) { return part.letter == u'd' && part.count < 3; });
+	const auto of = [&](uint32_t kind) { return locale_answer(context, locale, kind, flags); };
+	// The Buddhist calendar, the default one of Thailand, counts its years from another beginning.
+	const unsigned year = moment.year + (of(0x1009) == u"7" ? 543 : 0);
+	std::u16string text;
+	for (const auto &part : parts) {
+		const size_t count = part.count;
+		switch (part.letter) {
+		case 0: text += part.text; break;
+		case u'd':
+			// The names of the days start with Monday.
+			text += count > 3 ? of(0x2a + (moment.weekday + 6) % 7) : count == 3 ? of(0x31 + (moment.weekday + 6) % 7) : digits(moment.day, count);
+			break;
+		case u'M':
+			text += count > 2 ? locale_text(locale, (count > 3 ? 0x38 : 0x44) + moment.month - 1, with_day).value_or(u"") : digits(moment.month, count);
+			break;
+		case u'y': text += count > 2 ? digits(year, count) : digits(year % 100, count); break;
+		default: text += calendar_values(context, locale, 1, 4).at(0);
+		}
+	}
+	return text;
+}
