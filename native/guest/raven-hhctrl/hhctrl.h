@@ -95,3 +95,54 @@ void clear_list(listing *one);
 /* The pages of the book with all the words, or with an object that has the keyword under the given name. */
 void find_words(const book *one, const WCHAR *words, BOOL titles_only, listing *out);
 void find_links(const book *one, const WCHAR *kind, const WCHAR *keywords, listing *out);
+
+/* ---- page.c: the browser ---- */
+
+typedef struct help_window help_window;
+
+IWebBrowser2 *create_browser(help_window *owner, HWND parent);
+void move_browser(IWebBrowser2 *browser, const RECT *box);
+void close_browser(IWebBrowser2 *browser);
+
+/* ---- window.c ---- */
+
+enum { TAB_CONTENTS, TAB_INDEX, TAB_SEARCH, TAB_COUNT };
+
+struct help_window {
+	help_window *next;
+	HWND handle, bar, navigation, tabs, tree, index_word, index_list, index_show, search_word, search_list, search_go, page;
+	IWebBrowser2 *browser;
+	window_type *type;
+	book *book;
+	listing contents, index, found;
+	BOOL expanded, quiet;
+	int navigation_width, tab;
+	HFONT font;
+};
+
+/* Shows a page of the book in the window of the type, making it when it is not there. The window takes the book over. */
+HWND show_topic(HWND caller, book *one, const WCHAR *topic, const WCHAR *window);
+HWND show_tab(HWND caller, book *one, const WCHAR *window, int tab, const WCHAR *words);
+help_window *find_window(const WCHAR *type);
+BOOL sync_contents(help_window *self, const WCHAR *address);
+void went_to(help_window *self, const WCHAR *address);
+void close_windows(void);
+BOOL window_key(MSG *message);
+/* The page the user picks among many; NULL when none is wanted. */
+const WCHAR *choose_page(HWND owner, const WCHAR *pages, const WCHAR *titles);
+
+/* ---- popup.c ---- */
+
+HWND show_popup(HWND caller, const HH_POPUP *about, const WCHAR *text);
+/* The text a book's file of short help has for a number. */
+WCHAR *popup_text(const book *one, const WCHAR *file, DWORD number);
+
+/* ---- button.c ---- */
+
+HRESULT create_button(IUnknown *outer, REFIID riid, void **out);
+
+/* ---- main.c ---- */
+
+HWND look_up(HWND caller, book *one, const WCHAR *kind, const HH_AKLINK *link);
+
+#endif
