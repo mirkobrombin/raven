@@ -241,3 +241,61 @@ static void suggest(const WAVEFORMATEX *from, WAVEFORMATEX *to, DWORD how)
 		note_format(to);
 	note("\n");
 }
+
+static void suggestions(void)
+{
+	static const struct { short channels, bits; int rate; } kinds[] = {{1, 16, 22050}, {2, 16, 44100}, {1, 8, 8000}, {2, 8, 12345}};
+	static const int tags[] = {WAVE_FORMAT_PCM, WAVE_FORMAT_ADPCM, WAVE_FORMAT_IMA_ADPCM, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW, WAVE_FORMAT_GSM610, 0x7777};
+	for (int kind = 0; kind < (int)ARRAYSIZE(kinds); ++kind)
+		for (int tag = 0; tag < (int)ARRAYSIZE(tags); ++tag) {
+			format from, to, again;
+			pcm(&from, kinds[kind].channels, kinds[kind].rate, kinds[kind].bits);
+			memset(&to, 0, sizeof to);
+			to.plain.wFormatTag = (WORD)tags[tag];
+			suggest(&from.plain, &to.plain, ACM_FORMATSUGGESTF_WFORMATTAG);
+			if (tags[tag] != WAVE_FORMAT_PCM && to.plain.nChannels) {
+				memset(&again, 0, sizeof again);
+				again.plain.wFormatTag = WAVE_FORMAT_PCM;
+				suggest(&to.plain, &again.plain, ACM_FORMATSUGGESTF_WFORMATTAG);
+				again.plain.wBitsPerSample = 8;
+				suggest(&to.plain, &again.plain, ACM_FORMATSUGGESTF_WFORMATTAG | ACM_FORMATSUGGESTF_WBITSPERSAMPLE);
+				again.plain.nSamplesPerSec = 11025;
+				suggest(&to.plain, &again.plain, ACM_FORMATSUGGESTF_WFORMATTAG | ACM_FORMATSUGGESTF_NSAMPLESPERSEC);
+			}
+		}
+	format from, to;
+	pcm(&from, 2, 44100, 16);
+	memset(&to, 0, sizeof to);
+	suggest(&from.plain, &to.plain, 0);
+	to.plain.nChannels = 1, to.plain.nSamplesPerSec = 22050, to.plain.wBitsPerSample = 8;
+	suggest(&from.plain, &to.plain, ACM_FORMATSUGGESTF_NCHANNELS | ACM_FORMATSUGGESTF_NSAMPLESPERSEC | ACM_FORMATSUGGESTF_WBITSPERSAMPLE);
+	/* The words for a format, and for a tag. */
+	static const int about_tags[] = {WAVE_FORMAT_PCM, WAVE_FORMAT_ADPCM, WAVE_FORMAT_IMA_ADPCM, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW, WAVE_FORMAT_GSM610, 0x7777};
+	for (int tag = 0; tag < (int)ARRAYSIZE(about_tags); ++tag) {
+		ACMFORMATTAGDETAILSW about = {sizeof about};
+		about.dwFormatTag = about_tags[tag];
+		note("tag %x: %d", about_tags[tag], acmFormatTagDetailsW(NULL, &about, ACM_FORMATTAGDETAILSF_FORMATTAG));
+		note(" index %d size %d support %x formats %d [%S]", about.dwFormatTagIndex, about.cbFormatSize, about.fdwSupport, about.cStandardFormats, about.szFormatTag);
+		about.dwFormatTag = about_tags[tag], about.fdwSupport = 0;
+		note(" largest %d %d\n", acmFormatTagDetailsW(NULL, &about, ACM_FORMATTAGDETAILSF_LARGESTSIZE), about.cbFormatSize);
+	}
+	for (int kind = 0; kind < 3; ++kind) {
+		ACMFORMATDETAILSW about = {sizeof about};
+		pcm(&from, kinds[kind].channels, kinds[kind].rate, kinds[kind].bits);
+		about.pwfx = &from.plain, about.cbwfx = kind == 1 ? sizeof(WAVEFORMATEX) : sizeof(PCMWAVEFORMAT), about.dwFormatTag = WAVE_FORMAT_PCM;
+		note("details %d", acmFormatDetailsW(NULL, &about, ACM_FORMATDETAILSF_FORMAT));
+		note(" support %x [%S]\n", about.fdwSupport, about.szFormat);
+	}
+}
+
+/* ---- a driver of the program ---- */
+
+/* The part of the driver interface that is used here, which the headers of the SDK for drivers have. */
+enum { DM_BASE = 0x6000, DM_DRIVER_NOTIFY = DM_BASE + 1, DM_DRIVER_DETAILS = DM_BASE + 10, DM_HARDWARE_IN = DM_BASE + 20, DM_TAG_DETAILS = DM_BASE + 25, DM_FORMAT_DETAILS, DM_FORMAT_SUGGEST, DM_FILTERTAG_DETAILS = DM_BASE + 50,
+	DM_FILTER_DETAILS, DM_STREAM_OPEN = DM_BASE + 76, DM_STREAM_CLOSE, DM_STREAM_SIZE, DM_STREAM_CONVERT, DM_STREAM_RESET, DM_STREAM_PREPARE, DM_STREAM_UNPREPARE };
+#include <pshpack1.h>
+typedef struct { DWORD cbStruct; WAVEFORMATEX *pwfxSrc, *pwfxDst; WAVEFILTER *pwfltr; DWORD_PTR dwCallback, dwInstance; DWORD fdwOpen, fdwDriver; DWORD_PTR dwDriver; HACMSTREAM has; } stream_instance;
+typedef struct { DWORD cbStruct, fdwSize, cbSrcLength, cbDstLength; } stream_size;
+typedef struct { DWORD cbStruct, fdwStatus; DWORD_PTR dwUser; BYTE *pbSrc; DWORD cbSrcLength, cbSrcLengthUsed; DWORD_PTR dwSrcUser; BYTE *pbDst; DWORD cbDstLength, cbDstLengthUsed; } stream_header;
+typedef struct { DWORD cbStruct, fdwSuggest; WAVEFORMATEX *pwfxSrc; DWORD cbwfxSrc; WAVEFORMATEX *pwfxDst; DWORD cbwfxDst; } suggestion;
+#include <poppack.h>
