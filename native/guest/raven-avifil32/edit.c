@@ -510,3 +510,101 @@ static ULONG WINAPI bundle_release(IAVIFile *face)
 	}
 	return left;
 }
+
+static HRESULT WINAPI bundle_info(IAVIFile *face, AVIFILEINFOW *info, LONG size)
+{
+	const bundle *const self = BUNDLE_OF(face);
+	AVIFILEINFOW all;
+	if (!info || size < 0)
+		return AVIERR_BADPARAM;
+	ZeroMemory(&all, sizeof all);
+	all.dwCaps = AVIFILECAPS_CANREAD | AVIFILECAPS_ALLKEYFRAMES | AVIFILECAPS_NOCOMPRESSION;
+	all.dwStreams = self->count;
+	all.dwScale = all.dwRate = 1;
+	for (int index = 0; index < self->count; ++index) {
+		AVISTREAMINFOW one;
+		if (FAILED(AVIStreamInfoW(self->streams[index], &one, sizeof one)) || !one.dwScale || !one.dwRate)
+			continue;
+		if (!index) {
+			all.dwScale = one.dwScale;
+			all.dwRate = one.dwRate;
+		}
+		if (one.fccType == streamtypeVIDEO) {
+			all.dwWidth = max(all.dwWidth, (DWORD)(one.rcFrame.right - one.rcFrame.left));
+			all.dwHeight = max(all.dwHeight, (DWORD)(one.rcFrame.bottom - one.rcFrame.top));
+		}
+		all.dwSuggestedBufferSize = max(all.dwSuggestedBufferSize, one.dwSuggestedBufferSize);
+		all.dwLength = max(all.dwLength, (DWORD)((ULONGLONG)(one.dwStart + one.dwLength) * one.dwScale * all.dwRate / ((ULONGLONG)one.dwRate * all.dwScale)));
+	}
+	CopyMemory(info, &all, at_most(size, sizeof all));
+	return size < (LONG)sizeof all ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
+}
+
+static HRESULT WINAPI bundle_stream(IAVIFile *face, IAVIStream **out, DWORD type, LONG number)
+{
+	const bundle *const self = BUNDLE_OF(face);
+	if (!out)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	for (int index = 0; index < self->count; ++index) {
+		AVISTREAMINFOW info;
+		if ((!type || (SUCCEEDED(AVIStreamInfoW(self->streams[index], &info, sizeof info)) && info.fccType == type)) && number-- <= 0) {
+			*out = self->streams[index];
+			IAVIStream_AddRef(*out);
+			return AVIERR_OK;
+		}
+	}
+	return AVIERR_NODATA;
+}
+
+static HRESULT WINAPI bundle_create(IAVIFile *face, IAVIStream **out, AVISTREAMINFOW *info) { return AVIERR_UNSUPPORTED; }
+static HRESULT WINAPI bundle_write(IAVIFile *face, DWORD id, void *bytes, LONG size) { return AVIERR_UNSUPPORTED; }
+static HRESULT WINAPI bundle_read(IAVIFile *face, DWORD id, void *bytes, LONG *size) { return AVIERR_UNSUPPORTED; }
+static HRESULT WINAPI bundle_end(IAVIFile *face) { return AVIERR_OK; }
+static HRESULT WINAPI bundle_delete(IAVIFile *face, DWORD type, LONG number) { return AVIERR_UNSUPPORTED; }
+static IAVIFileVtbl bundle_table = {bundle_query, bundle_reference, bundle_release, bundle_info, bundle_stream, bundle_create, bundle_write, bundle_read,
+	bundle_end, bundle_delete};
+
+EXPORT HRESULT WINAPI AVIMakeFileFromStreams(PAVIFILE *out, int count, PAVISTREAM *streams)
+{
+	bundle *self;
+	if (!out || count < 0 || (count && !streams))
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (!(self = grab(sizeof *self + count * sizeof *streams)))
+		return AVIERR_MEMORY;
+	self->face.lpVtbl = &bundle_table;
+	self->references = 1;
+	self->count = count;
+	for (int index = 0; index < count; ++index)
+		AVIStreamAddRef(self->streams[index] = streams[index]);
+	*out = &self->face;
+	return AVIERR_OK;
+}
+
+/* ---- The clipboard ---- */
+
+static HRESULT stream_of_picture(const BITMAPINFOHEADER *picture, SIZE_T size, IAVIStream **out)
+{
+	AVISTREAMINFOW info;
+	IAVIFile *file;
+	const DWORD header = size >= sizeof *picture ? dib_header(picture) : 0;
+	HRESULT status;
+	if (!header || header + (SIZE_T)dib_bits(picture) > size)
+		return AVIERR_BADFORMAT;
+	ZeroMemory(&info, sizeof info);
+	info.fccType = streamtypeVIDEO;
+	info.fccHandler = comptypeDIB;
+	info.dwScale = info.dwRate = 1;
+	SetRect(&info.rcFrame, 0, 0, picture->biWidth, positive(picture->biHeight));
+	if (FAILED(status = temporary_file(&file)))
+		return status;
+	if (SUCCEEDED(status = file->lpVtbl->CreateStream(file, out, &info)) &&
+		(FAILED(status = AVIStreamSetFormat(*out, 0, (void *)picture, header)) ||
+		FAILED(status = AVIStreamWrite(*out, 0, 1, (BYTE *)picture + header, dib_bits(picture), AVIIF_KEYFRAME, NULL, NULL)))) {
+		IAVIStream_Release(*out);
+		*out = NULL;
+	}
+	IAVIFile_Release(file);
+	return status;
+}
