@@ -274,3 +274,85 @@ ostream_withassign &ostream_withassign::operator=(const ostream_withassign &othe
 	ostream::operator=(other);
 	return *this;
 }
+
+/* Streams on files. */
+#define FILE_STREAM(NAME, BASE, ASSIGNED, WAY) \
+	NAME::NAME() : ios(new filebuf), BASE(ios::rdbuf()) { delbuf(1); } \
+	NAME::NAME(const char *name, int mode, int sharing) : NAME() \
+	{ \
+		if (!rdbuf()->open(name, mode | (WAY), sharing)) \
+			state_ |= failbit; \
+	} \
+	NAME::NAME(int file) : ios(new filebuf(file)), BASE(ios::rdbuf()) { delbuf(1); } \
+	NAME::NAME(int file, char *buffer, int length) : ios(new filebuf(file, buffer, length)), BASE(ios::rdbuf()) { delbuf(1); } \
+	NAME::NAME(const NAME &other) : ios(other), BASE(other) {} \
+	NAME &NAME::operator=(ASSIGNED other) \
+	{ \
+		BASE::operator=(other); \
+		return *this; \
+	} \
+	NAME::~NAME() {} \
+	streambuf *NAME::setbuf(char *buffer, int length) \
+	{ \
+		if (is_open()) { \
+			clear(state_ | failbit); \
+			return nullptr; \
+		} \
+		return rdbuf()->setbuf(buffer, length); \
+	} \
+	filebuf *NAME::rdbuf() const { return static_cast<filebuf *>(ios::rdbuf()); } \
+	void NAME::attach(int file) \
+	{ \
+		if (!rdbuf()->attach(file)) \
+			clear(state_ | failbit); \
+	} \
+	int NAME::fd() const { return rdbuf()->fd(); } \
+	int NAME::is_open() const { return rdbuf()->is_open(); } \
+	void NAME::open(const char *name, int mode, int sharing) \
+	{ \
+		if (is_open() || !rdbuf()->open(name, mode | (WAY), sharing)) \
+			clear(state_ | failbit); \
+	} \
+	void NAME::close() { clear(rdbuf()->close() ? 0 : state_ | failbit); } \
+	int NAME::setmode(int mode) { return rdbuf()->setmode(mode); }
+FILE_STREAM(ifstream, istream, const ifstream &, in)
+FILE_STREAM(ofstream, ostream, const ofstream &, out)
+FILE_STREAM(fstream, iostream, fstream &, 0)
+
+/* Streams on memory; one that adds to a text starts at its end, and counts what was there. */
+static strstreambuf *on_memory(char *buffer, int length, int mode)
+{
+	strstreambuf *const made = new strstreambuf(buffer, length, buffer);
+	if (mode & (ios::app | ios::ate))
+		made->seekoff(streamoff(strlen(buffer)), ios::beg, ios::out);
+	return made;
+}
+
+istrstream::istrstream(char *text) : istrstream(text, 0) {}
+istrstream::istrstream(char *buffer, int length) : ios(new strstreambuf(buffer, length)), istream(ios::rdbuf()) { delbuf(1); }
+istrstream::istrstream(const istrstream &other) : ios(other), istream(other) {}
+istrstream &istrstream::operator=(const istrstream &other)
+{
+	istream::operator=(other);
+	return *this;
+}
+istrstream::~istrstream() {}
+strstreambuf *istrstream::rdbuf() const { return static_cast<strstreambuf *>(ios::rdbuf()); }
+char *istrstream::str() { return rdbuf()->str(); }
+
+ostrstream::ostrstream() : ios(new strstreambuf), ostream(ios::rdbuf()) { delbuf(1); }
+ostrstream::ostrstream(char *buffer, int length, int mode)
+	: ios(on_memory(buffer, length, mode)), ostream(ios::rdbuf())
+{
+	delbuf(1);
+}
+ostrstream::ostrstream(const ostrstream &other) : ios(other), ostream(other) {}
+ostrstream &ostrstream::operator=(const ostrstream &other)
+{
+	ostream::operator=(other);
+	return *this;
+}
+ostrstream::~ostrstream() {}
+int ostrstream::pcount() const { return rdbuf()->out_waiting(); }
+strstreambuf *ostrstream::rdbuf() const { return static_cast<strstreambuf *>(ios::rdbuf()); }
+char *ostrstream::str() { return rdbuf()->str(); }
