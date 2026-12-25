@@ -1398,6 +1398,7 @@
         "native/guest/raven-shelldisp/main.c",
         "native/guest/raven-shelldisp/place.c",
         "native/guest/raven-shelldisp/shelldisp.def",
+        "native/guest/raven-shelldisp/shelldisp.h",
         "native/guest/raven-small/absent.h",
         "native/guest/raven-small/amsi.c",
         "native/guest/raven-small/browcli.def",
