@@ -259,3 +259,93 @@ WCHAR *topic_address(const book *one, const WCHAR *topic)
 }
 
 static const char *string_at(const book *one, DWORD at) { return at && one->strings && at < one->strings_size ? one->strings + at : NULL; }
+
+WCHAR *topic_of_number(const book *one, DWORD number)
+{
+	DWORD size, at;
+	char *const table = read_part(one, L"#IVB", &size);
+	WCHAR *made = NULL;
+	for (at = 4; table && !made && at + 8 <= size; at += 8)
+		if (number_at(table, at) == number && string_at(one, number_at(table, at + 4)))
+			made = widen(string_at(one, number_at(table, at + 4)), -1, one->code_page);
+	release_memory(table);
+	return made;
+}
+
+/* ---- window types ---- */
+
+static void places_of(HH_WINTYPE *type, const void **places[TYPE_STRINGS])
+{
+	int count = 0;
+	places[count++] = (const void **)&type->pszType;
+	places[count++] = (const void **)&type->pszCaption;
+	places[count++] = (const void **)&type->pszToc;
+	places[count++] = (const void **)&type->pszIndex;
+	places[count++] = (const void **)&type->pszFile;
+	places[count++] = (const void **)&type->pszHome;
+	places[count++] = (const void **)&type->pszJump1;
+	places[count++] = (const void **)&type->pszJump2;
+	places[count++] = (const void **)&type->pszUrlJump1;
+	places[count++] = (const void **)&type->pszUrlJump2;
+	places[count++] = (const void **)&type->pszCustomTabs;
+}
+
+window_type *find_type(const WCHAR *name)
+{
+	window_type *one;
+	for (one = types; one; one = one->next)
+		if (!lstrcmpiW(one->wide.pszType, name))
+			return one;
+	return NULL;
+}
+
+window_type *store_type(const HH_WINTYPE *given, BOOL plain)
+{
+	HH_WINTYPE whole = {0};
+	const void **from[TYPE_STRINGS], **wide[TYPE_STRINGS], **narrow_places[TYPE_STRINGS];
+	WCHAR *const name = plain ? widen((const char *)given->pszType, -1, CP_ACP) : copy_text(given->pszType);
+	window_type *one = name ? find_type(name) : NULL;
+	void *before[2][TYPE_STRINGS];
+	HWND windows[4];
+	int index;
+	if (!name)
+		return NULL;
+	/* Older programs know a shorter structure. */
+	CopyMemory(&whole, given, given->cbStruct > 0 ? min((SIZE_T)given->cbStruct, sizeof whole) : sizeof whole);
+	if (!one) {
+		if (!(one = allocate(sizeof *one))) {
+			release_memory(name);
+			return NULL;
+		}
+		one->next = types;
+		types = one;
+	}
+	release_memory(name);
+	windows[0] = one->wide.hwndHelp;
+	windows[1] = one->wide.hwndToolBar;
+	windows[2] = one->wide.hwndNavigation;
+	windows[3] = one->wide.hwndHTML;
+	places_of(&one->wide, wide);
+	places_of(&one->plain, narrow_places);
+	places_of(&whole, from);
+	one->wide = one->plain = whole;
+	/* What is given may point at the strings of before, which go last. */
+	CopyMemory(before, one->strings, sizeof before);
+	for (index = 0; index < TYPE_STRINGS; ++index) {
+		WCHAR *const text = !*from[index] ? NULL : plain ? widen(*from[index], -1, CP_ACP) : copy_text(*from[index]);
+		*wide[index] = one->strings[0][index] = text;
+		*narrow_places[index] = one->strings[1][index] = text ? narrow(text) : NULL;
+	}
+	for (index = 0; index < TYPE_STRINGS; ++index) {
+		release_memory(before[0][index]);
+		release_memory(before[1][index]);
+	}
+	one->wide.hwndHelp = one->plain.hwndHelp = windows[0];
+	one->wide.hwndToolBar = one->plain.hwndToolBar = windows[1];
+	one->wide.hwndNavigation = one->plain.hwndNavigation = windows[2];
+	one->wide.hwndHTML = one->plain.hwndHTML = windows[3];
+	one->wide.cbStruct = one->plain.cbStruct = sizeof whole;
+	one->wide.fUniCodeStrings = TRUE;
+	one->plain.fUniCodeStrings = FALSE;
+	return one;
+}
