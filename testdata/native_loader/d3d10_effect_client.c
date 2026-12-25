@@ -448,3 +448,86 @@ static void show_states(ID3D10Effect *effect)
 	words(&raster, sizeof raster / 4);
 	note("\n");
 }
+
+/* What the device holds, seen from a pass's work. */
+static void show_device(void)
+{
+	ID3D10VertexShader *vertex = NULL;
+	ID3D10GeometryShader *geometry = NULL;
+	ID3D10PixelShader *pixel = NULL;
+	ID3D10BlendState *blend = NULL;
+	ID3D10DepthStencilState *depth = NULL;
+	ID3D10RasterizerState *raster = NULL;
+	ID3D10Buffer *buffers[2][6] = {{NULL}};
+	ID3D10SamplerState *samplers[4] = {NULL};
+	ID3D10ShaderResourceView *views[6] = {NULL};
+	float factor[4] = {0};
+	UINT mask = 0, reference = 0;
+	CALL(device, VSGetShader, &vertex);
+	CALL(device, GSGetShader, &geometry);
+	CALL(device, PSGetShader, &pixel);
+	CALL(device, OMGetBlendState, &blend, factor, &mask);
+	CALL(device, OMGetDepthStencilState, &depth, &reference);
+	CALL(device, RSGetState, &raster);
+	CALL(device, VSGetConstantBuffers, 0, 6, buffers[0]);
+	CALL(device, PSGetConstantBuffers, 0, 6, buffers[1]);
+	CALL(device, PSGetSamplers, 0, 4, samplers);
+	CALL(device, PSGetShaderResources, 0, 6, views);
+	note(" shaders %d%d%d states %d%d%d factor %d mask %x ref %d", vertex != NULL, geometry != NULL, pixel != NULL, blend != NULL, depth != NULL, raster != NULL,
+		(int)factor[1], mask, reference);
+	for (int stage = 0; stage < 2; ++stage)
+		for (int slot = 0; slot < 6; ++slot) {
+			D3D10_BUFFER_DESC desc;
+			if (!buffers[stage][slot])
+				continue;
+			CALL(buffers[stage][slot], GetDesc, &desc);
+			note(" %cb%d size %d usage %d bind %x cpu %x", stage ? 'p' : 'v', slot, desc.ByteWidth, desc.Usage, desc.BindFlags, desc.CPUAccessFlags);
+			desc.Usage = D3D10_USAGE_STAGING;
+			desc.BindFlags = 0;
+			desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+			ID3D10Buffer *copy = NULL;
+			void *data = NULL;
+			CALL(device, CreateBuffer, &desc, NULL, &copy);
+			CALL(device, CopyResource, (ID3D10Resource *)copy, (ID3D10Resource *)buffers[stage][slot]);
+			if (CALL(copy, Map, D3D10_MAP_READ, 0, &data) == S_OK) {
+				/* Windows leaves a mark where no variable lies. */
+				for (UINT index = 0; index < desc.ByteWidth / 4; ++index)
+					note(" %x", ((const UINT *)data)[index] == 0xdddddddd ? 0 : ((const UINT *)data)[index]);
+			}
+			CALL(copy, Release);
+			CALL(buffers[stage][slot], Release);
+		}
+	note(" samplers %d%d%d%d views", samplers[0] != NULL, samplers[1] != NULL, samplers[2] != NULL, samplers[3] != NULL);
+	for (int slot = 0; slot < 6; ++slot)
+		if (views[slot]) {
+			D3D10_SHADER_RESOURCE_VIEW_DESC desc;
+			CALL(views[slot], GetDesc, &desc);
+			note(" %d:%d.%d", slot, desc.ViewDimension, desc.Format);
+			CALL(views[slot], Release);
+		} else
+			note(" %d:none", slot);
+	note("\n");
+	for (int slot = 0; slot < 4; ++slot)
+		if (samplers[slot])
+			CALL(samplers[slot], Release);
+	if (vertex)
+		CALL(vertex, Release);
+	if (geometry)
+		CALL(geometry, Release);
+	if (pixel)
+		CALL(pixel, Release);
+	if (blend)
+		CALL(blend, Release);
+	if (depth)
+		CALL(depth, Release);
+	if (raster)
+		CALL(raster, Release);
+}
+
+static void show_mask(const D3D10_STATE_BLOCK_MASK *mask)
+{
+	const BYTE *const bytes = (const BYTE *)mask;
+	for (int index = 0; index < (int)sizeof *mask; ++index)
+		if (bytes[index])
+			note(" %d:%x", index, bytes[index]);
+}
