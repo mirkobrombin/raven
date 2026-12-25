@@ -321,7 +321,7 @@ std::vector<uint8_t> system_file(std::string_view library, bool is_64)
 void place_system_files(const std::filesystem::path &root)
 {
 	// Raised when what is written changes; the files written before stay as they are.
-	constexpr std::string_view edition = "1";
+	constexpr std::string_view edition = "2";
 	const auto mark = root / "system-files";
 	std::error_code error;
 	if (std::ifstream written(mark); written) {
@@ -343,6 +343,11 @@ void place_system_files(const std::filesystem::path &root)
 				continue;
 			std::filesystem::rename(temporary, path, error);
 		}
+	// The settings files every Windows has, which old programs look for and add to.
+	for (const auto &[name, text] : {std::pair{"win.ini", "; for 16-bit app support\r\n[fonts]\r\n[extensions]\r\n[mci extensions]\r\n[files]\r\n"},
+			std::pair{"system.ini", "; for 16-bit app support\r\n[386Enh]\r\n[drivers]\r\n[mci]\r\n"}})
+		if (const auto path = root / "drive_c" / "windows" / name; !std::filesystem::exists(std::filesystem::symlink_status(path, error)))
+			std::ofstream(path, std::ios::binary) << text;
 	std::ofstream(mark) << edition << '\n';
 }
 

@@ -2131,6 +2131,21 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		call.store<uint32_t>(call[2], 0);
 		call.ret(1);
 	});
+	for (const std::string letter : {"W", "A"}) {
+		// ReadEventLog(log, flags, record, buffer, size, read, needed): the end of the log comes at once.
+		on_log("ReadEventLog" + letter, 7, [](ApiCall &call) {
+			if (!call[3] || !call[5] || !call[6]) {
+				call.fail(87);
+				return;
+			}
+			call.store<uint32_t>(call[5], 0);
+			call.store<uint32_t>(call[6], 0);
+			call.fail(38);
+		});
+		on_log("ClearEventLog" + letter, 2, [](ApiCall &call) { call.ret(1); });
+		on_log("BackupEventLog" + letter, 2, [](ApiCall &call) { call.fail(5); });
+		registry.add("OpenBackupEventLog" + letter, 2, [](ApiCall &call) { call.fail(call[1] ? 2 : 87); });
+	}
 	// No error object is set for the thread.
 	registry.add("GetErrorInfo", 2, [](ApiCall &call) {
 		if (call[1])

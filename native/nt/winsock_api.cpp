@@ -551,7 +551,9 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			::inet_ntop(AF_INET, &target->sin_addr, text, sizeof(text));
 			std::fprintf(stderr, "raven: socket %llx connects to %s:%u\n", (unsigned long long)call[0], text, unsigned(ntohs(target->sin_port)));
 		}
-		if (::connect(socket->descriptor, reinterpret_cast<const sockaddr *>(address.data()), socklen_t(address.size())) == 0) {
+		const auto attempt = [&] { return ::connect(socket->descriptor, reinterpret_cast<const sockaddr *>(address.data()), socklen_t(address.size())); };
+		// After a connection that failed while it was waited for, Linux tells the socket so once more before it takes another address.
+		if (attempt() == 0 || (errno == ECONNABORTED && attempt() == 0)) {
 			call.ret(0);
 			return;
 		}
