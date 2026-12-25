@@ -265,3 +265,61 @@ REPORTER(A, char)
 REPORTER(W, WCHAR)
 
 /* ---- Work for later ---- */
+
+typedef struct {
+	void (WINAPI *function)(void *);
+	void *context;
+} work;
+
+static DWORD WINAPI run_work(void *context)
+{
+	const work item = *(work *)context;
+	HeapFree(GetProcessHeap(), 0, context);
+	item.function(item.context);
+	return 0;
+}
+
+EXPORT DWORD WINAPI QueueWorkItem(void (WINAPI *function)(void *), void *context, BOOL alertable)
+{
+	work *const item = HeapAlloc(GetProcessHeap(), 0, sizeof *item);
+	if (!item)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	item->function = function;
+	item->context = context;
+	if (QueueUserWorkItem(run_work, item, alertable ? WT_EXECUTEINIOTHREAD : WT_EXECUTEDEFAULT))
+		return ERROR_SUCCESS;
+	HeapFree(GetProcessHeap(), 0, item);
+	return GetLastError();
+}
+
+EXPORT DWORD WINAPI SetIoCompletionProc(HANDLE file, LPOVERLAPPED_COMPLETION_ROUTINE done)
+{
+	return BindIoCompletionCallback(file, done, 0) ? ERROR_SUCCESS : GetLastError();
+}
+
+EXPORT void WINAPI RouterAssert(PSTR condition, PSTR file, DWORD line, PSTR message)
+{
+	char text[LINE];
+	wsprintfA(text, "%.200s(%lu): %.400s %.400s\r\n", file ? file : "", line, condition ? condition : "", message ? message : "");
+	OutputDebugStringA(text);
+	DebugBreak();
+}
+
+/* No routing protocol is installed. */
+EXPORT DWORD WINAPI MprSetupProtocolEnum(DWORD transport, BYTE **buffer, DWORD *count)
+{
+	if (!buffer || !count)
+		return ERROR_INVALID_PARAMETER;
+	*buffer = NULL;
+	*count = 0;
+	return ERROR_SUCCESS;
+}
+
+EXPORT DWORD WINAPI MprSetupProtocolFree(void *buffer) { return buffer ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		InitializeCriticalSection(&guard);
+	return TRUE;
+}
