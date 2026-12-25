@@ -165,3 +165,93 @@ static void end_sound(xact_cue *self, live_sound **of)
 		--project->categories[gone->category].instances;
 	HeapFree(GetProcessHeap(), 0, gone);
 }
+
+static HRESULT make_sound(xact_cue *self, UINT32 choice_at)
+{
+	sound *const of = self->data->choices[choice_at].sound;
+	live_sound *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, FIELD_OFFSET(live_sound, tracks) + of->track_count * sizeof *made->tracks);
+	HRESULT status = S_OK;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->of = of;
+	made->choice = (WORD)choice_at;
+	made->category = XACT_NONE;
+	made->begun = self->state & XACT_PLAYING ? self->elapsed : 0;
+	self->sound = made;
+	for (UINT32 at = 0; at < of->track_count && SUCCEEDED(status); ++at) {
+		live_track *const live = made->tracks + at;
+		live->volume = 1;
+		if (!(live->events = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (of->tracks[at].count + 1) * sizeof *live->events)))
+			status = E_OUTOFMEMORY;
+		for (UINT32 number = 0; number < of->tracks[at].count && SUCCEEDED(status); ++number) {
+			const event *const its = of->tracks[at].events + number;
+			live_event *const mine = live->events + number;
+			mine->time = its->time + (UINT32)(any_number(self->bank->engine) * its->random_time);
+			if (is_wave(its)) {
+				mine->loops_left = its->wave.loops;
+				status = draw_wave(self, made, at, number, FALSE, self->elapsed - made->begun > mine->time ? self->elapsed - made->begun - mine->time : 0);
+			} else if (its->type == EVENT_MARKER_AGAIN)
+				mine->times_left = its->marker.times;
+			else if (its->type == EVENT_PITCH_AGAIN || its->type == EVENT_VOLUME_AGAIN)
+				mine->times_left = its->value.times;
+		}
+	}
+	if (FAILED(status))
+		end_sound(self, &self->sound);
+	return status;
+}
+
+/* The sound for what the variable of an interactive cue is now, or XACT_NONE. */
+static WORD choice_for_value(const xact_cue *self)
+{
+	const cue_data *const data = self->data;
+	if (data->variable >= self->bank->engine->settings.variable_count)
+		return XACT_NONE;
+	const float value = value_of(self, data->variable);
+	for (UINT32 at = 0; at < data->count; ++at)
+		if (value >= data->choices[at].low && value <= data->choices[at].high)
+			return (WORD)at;
+	return XACT_NONE;
+}
+
+static void fade(xact_cue *self, int state, UINT32 length)
+{
+	self->sound->state = state;
+	self->sound->fade_start = self->elapsed;
+	self->sound->fade_length = length;
+}
+
+/* The longest that a curve of the time since its release still changes the volume of a sound. */
+static UINT32 release_length(const xact_cue *self)
+{
+	const settings *const project = &self->bank->engine->settings;
+	const sound *const of = self->sound->of;
+	float longest = 0;
+	for (UINT32 at = 0; at <= of->track_count; ++at) {
+		const codes *const list = at ? &of->tracks[at - 1].curves : &of->curves;
+		for (UINT32 number = 0; number < list->count; ++number)
+			for (UINT32 each = 0; each < project->curve_count; ++each) {
+				const curve *const its = project->curves + each;
+				if (its->code == list->codes[number] && its->parameter == CURVE_VOLUME && its->count && named(project->variables + its->variable, "ReleaseTime"))
+					longest = max(longest, its->points[its->count - 1].x);
+			}
+	}
+	return (UINT32)longest;
+}
+
+/* ---- events ---- */
+
+/* How many of a cue there are is a variable of each of them. */
+static void tell_instances(xact_cue *self, BOOL later)
+{
+	xact_engine *const engine = self->bank->engine;
+	for (UINT32 at = 0; at < engine->settings.variable_count; ++at)
+		if (named(engine->settings.variables + at, "NumCueInstances")) {
+			xact_notice made = {.type = NOTICE_LOCAL_VARIABLE, .variable = {self->index, &self->bank->face, &self->face, (WORD)at, self->data->instances, TRUE}};
+			if (later)
+				tell_later(engine, &made);
+			else
+				tell(engine, &made);
+			return;
+		}
+}
