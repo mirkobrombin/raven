@@ -366,9 +366,78 @@ uint32_t open_faces(const FontSource &source, std::vector<LibraryFace> &faces)
 {
 	if (!freetype())
 		return 0;
-	const auto faces = uint32_t(face->num_faces);
-	FT_Done_Face(face);
-	return faces;
+	FT_Long count = 1;
+	for (FT_Long index = 0; index < count; ++index) {
+		FT_Face face = nullptr;
+		const auto failed = source.bytes ? FT_New_Memory_Face(library, source.bytes->data(), FT_Long(source.bytes->size()), index, &face) :
+			FT_New_Face(library, source.path.c_str(), index, &face);
+		if (failed)
+			return index ? uint32_t(count) : 0;
+		count = face->num_faces;
+		if (face->family_name && FT_IS_SCALABLE(face)) {
+			auto own = source;
+			own.index = int(index);
+			faces.push_back(library_face(face, std::move(own)));
+		}
+		FT_Done_Face(face);
+	}
+	return uint32_t(count);
+}
+
+// The file a font is added from: a path, or the name of a file in the Fonts folder.
+std::optional<std::string> font_file(KernelContext &context, const std::u16string &name)
+{
+	auto found = context.paths.resolve(name);
+	if ((!found || !found->exists) && name.find_first_of(u"\\/:") == name.npos)
+		found = context.paths.resolve(u"C:\\Windows\\Fonts\\" + name);
+	std::error_code error;
+	if (!found || !found->exists || !std::filesystem::is_regular_file(found->host, error))
+		return std::nullopt;
+	return found->host.string();
+}
+
+void add_font_file(ApiCall &call, KernelContext &context, uint32_t flags)
+{
+	if (!call[0] || (flags & ~(FONT_PRIVATE | FONT_NOT_ENUMERATED))) {
+		call.fail(87);
+		return;
+	}
+	const auto path = font_file(context, call.wide(call[0], 32768));
+	if (!path) {
+		call.fail(2);
+		return;
+	}
+	std::lock_guard lock(font_mutex);
+	AddedFont font{.path = *path, .flags = flags};
+	const auto count = open_faces({.path = *path}, font.faces);
+	if (!count) {
+		call.fail(87);
+		return;
+	}
+	const auto same = std::find_if(added_fonts.begin(), added_fonts.end(), [&](const auto &other) { return !other.handle && other.path == *path && other.flags == flags; });
+	if (same != added_fonts.end())
+		++same->times;
+	else
+		added_fonts.push_back(std::move(font));
+	library_state.fetch_add(1, std::memory_order_release);
+	call.ret(count);
+}
+
+void remove_font_file(ApiCall &call, KernelContext &context, uint32_t flags)
+{
+	const auto path = call[0] ? font_file(context, call.wide(call[0], 32768)) : std::nullopt;
+	std::lock_guard lock(font_mutex);
+	const auto found = std::find_if(added_fonts.begin(), added_fonts.end(), [&](const auto &font) { return path && !font.handle && font.path == *path && font.flags == flags; });
+	if (found == added_fonts.end()) {
+		call.ret(0);
+		return;
+	}
+	if (!--found->times)
+		added_fonts.erase(found);
+	library_state.fetch_add(1, std::memory_order_release);
+	call.ret(1);
+}
+
 }
 
 namespace {
@@ -398,7 +467,7 @@ void emit(std::vector<uint8_t> &bytes, uint32_t operation, std::initializer_list
 
 }
 
-void register_font_service(ApiRegistry &registry, KernelContext &)
+void register_font_service(ApiRegistry &registry, KernelContext &context)
 {
 	registry.add("RavenFontScan", 2, [](ApiCall &call) {
 		std::lock_guard lock(font_mutex);
