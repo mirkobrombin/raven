@@ -447,3 +447,81 @@ static void free_reader(reader *self)
 }
 
 /* ---- IWMReader ---- */
+
+static HRESULT WINAPI reader_query(IWMReader *face, REFIID iid, void **out)
+{
+	reader *const self = (reader *)face;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IWMReader) ? (void *)face :
+		same(iid, &IID_IWMReaderAdvanced) || same(iid, &IID_IWMReaderAdvanced2) || same(iid, &IID_IWMReaderAdvanced3) ||
+		same(iid, &IID_IWMReaderAdvanced4) || same(iid, &IID_IWMReaderAdvanced5) || same(iid, &IID_IWMReaderAdvanced6) ? (void *)&self->advanced :
+		same(iid, &IID_IWMReaderStreamClock) ? (void *)&self->clock :
+		same(iid, &IID_IWMReaderTypeNegotiation) ? (void *)&self->negotiation : film_face(&self->film, iid);
+	if (!*out)
+		return E_NOINTERFACE;
+	IWMReader_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI reader_reference(IWMReader *face) { return (ULONG)InterlockedIncrement(&((reader *)face)->references); }
+static ULONG WINAPI reader_release(IWMReader *face)
+{
+	reader *const self = (reader *)face;
+	const LONG count = InterlockedDecrement(&self->references);
+	if (count)
+		return (ULONG)count;
+	/* What the program does with the reader in the calls that follow must not end it again. */
+	self->references = 1;
+	close(self);
+	if (self->thread_id == GetCurrentThreadId())
+		self->orphan = TRUE;
+	else
+		free_reader(self);
+	return 0;
+}
+static HRESULT WINAPI reader_open(IWMReader *face, const WCHAR *name, IWMReaderCallback *callback, void *context)
+{
+	return open((reader *)face, name, NULL, callback, context);
+}
+static HRESULT WINAPI reader_close(IWMReader *face) { return close((reader *)face); }
+static HRESULT count_outputs(const film *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->count;
+	return S_OK;
+}
+static HRESULT WINAPI reader_outputs(IWMReader *face, DWORD *out) { WITH_FILM((reader *)face, count_outputs(&self->film, out)); }
+static HRESULT WINAPI reader_output(IWMReader *face, DWORD number, IWMOutputMediaProps **out) { WITH_FILM((reader *)face, film_output(&self->film, number, out)); }
+static HRESULT WINAPI reader_set_output(IWMReader *face, DWORD number, IWMOutputMediaProps *properties)
+{
+	WITH_FILM((reader *)face, film_set_output(&self->film, number, properties));
+}
+static HRESULT WINAPI reader_formats(IWMReader *face, DWORD number, DWORD *out) { WITH_FILM((reader *)face, film_output_formats(&self->film, number, out)); }
+static HRESULT WINAPI reader_format(IWMReader *face, DWORD number, DWORD format, IWMOutputMediaProps **out)
+{
+	WITH_FILM((reader *)face, film_output_format(&self->film, number, format, out));
+}
+static HRESULT WINAPI reader_start(IWMReader *face, QWORD from, QWORD duration, float rate, void *context)
+{
+	/* The time that stands for "go on from here" after a change of streams or outputs. */
+	const QWORD go_on = ~(QWORD)0;
+	reader *const self = (reader *)face;
+	if (from == go_on) {
+		EnterCriticalSection(&self->lock);
+		from = clock_now(self);
+		LeaveCriticalSection(&self->lock);
+	}
+	return order(self, DO_START, from, (LONGLONG)duration, rate > 0 ? rate : 1, context);
+}
+static HRESULT WINAPI reader_stop(IWMReader *face) { return order((reader *)face, DO_STOP, 0, 0, 0, NULL); }
+static HRESULT WINAPI reader_pause(IWMReader *face) { return order((reader *)face, DO_PAUSE, 0, 0, 0, NULL); }
+static HRESULT WINAPI reader_resume(IWMReader *face) { return order((reader *)face, DO_RESUME, 0, 0, 0, NULL); }
+static const IWMReaderVtbl reader_table = {reader_query, reader_reference, reader_release, reader_open, reader_close, reader_outputs, reader_output,
+	reader_set_output, reader_formats, reader_format, reader_start, reader_stop, reader_pause, reader_resume};
+
+/* ---- IWMReaderAdvanced ---- */
+
+typedef IWMReaderAdvanced6 advanced;
+
+static HRESULT WINAPI more_query(advanced *face, REFIID iid, void **out) { return reader_query(&of_advanced(face)->face, iid, out); }
+static ULONG WINAPI more_reference(advanced *face) { return reader_reference(&of_advanced(face)->face); }
+static ULONG WINAPI more_release(advanced *face) { return reader_release(&of_advanced(face)->face); }
