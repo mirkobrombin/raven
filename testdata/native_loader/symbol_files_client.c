@@ -85,3 +85,48 @@ static int database(void)
 	CHECK(SymEnumLines(process, module.BaseOfImage, NULL, NULL, count_lines, &count) && count >= 4);
 	return 0;
 }
+
+/* Called from outer by way of innermost. */
+int check_stack(void)
+{
+	CONTEXT context;
+	STACKFRAME64 frame = {0};
+	static const char *const names[] = {"check_stack", "innermost", "outer", "raven_entry"};
+	/* In 32-bit code, a function that asks for its registers gets those of its caller. */
+	int step = sizeof(void *) == 4;
+	RtlCaptureContext(&context);
+#ifdef _WIN64
+	const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+	frame.AddrPC.Offset = context.Rip;
+	frame.AddrFrame.Offset = context.Rbp;
+	frame.AddrStack.Offset = context.Rsp;
+#else
+	const DWORD machine = IMAGE_FILE_MACHINE_I386;
+	frame.AddrPC.Offset = context.Eip;
+	frame.AddrFrame.Offset = context.Ebp;
+	frame.AddrStack.Offset = context.Esp;
+#endif
+	frame.AddrPC.Mode = frame.AddrFrame.Mode = frame.AddrStack.Mode = AddrModeFlat;
+	while (step < 4 && StackWalk64(machine, process, GetCurrentThread(), &frame, &context, NULL, SymFunctionTableAccess64, SymGetModuleBase64, NULL)) {
+		CHECK(SymFromAddr(process, frame.AddrPC.Offset, NULL, empty()) && same(found->Name, names[step]));
+		++step;
+	}
+	CHECK(step == 4);
+	return 0;
+}
+
+static int names(void)
+{
+	char text[256];
+	CHECK(UnDecorateSymbolName("?get@box@@QBEHPBD@Z", text, sizeof text, UNDNAME_COMPLETE) == 51);
+	CHECK(same(text, "public: int __thiscall box::get(char const *)const "));
+	CHECK(UnDecorateSymbolName("?get@box@@QBEHPBD@Z", text, sizeof text, UNDNAME_NAME_ONLY) && same(text, "box::get"));
+	CHECK(UnDecorateSymbolName("plain", text, sizeof text, UNDNAME_COMPLETE) == 5 && same(text, "plain"));
+	CHECK(SymMatchString("kernel32", "ker*32", FALSE) && SymMatchString("abbc", "ab+c", TRUE) && !SymMatchString("ac", "ab+c", TRUE));
+	return 0;
+}
+
+static int WINAPI other_thread(void *event)
+{
+	return (int)WaitForSingleObject(event, INFINITE);
+}
