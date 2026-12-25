@@ -37,6 +37,11 @@ public:
 		// The type of the identity, such as win32, for the textual identity the runtime is given.
 		std::string type;
 		std::map<std::string, std::string, std::less<>> winrt_classes{};
+		// What the manifest's windowsSettings give, each by the names of its schema and of itself.
+		struct Setting {
+			std::string space, name, value;
+		};
+		std::vector<Setting> settings{};
 	};
 	// A class an activation context serves: the class, the library it comes from as a guest path, the textual identity of its
 	// assembly and the assembly's place in the context.
@@ -88,6 +93,8 @@ public:
 	static constexpr size_t current_slots = 64, current_slot = 16;
 	static constexpr uint64_t current_cookie = 0x5276;
 	void set_current_table(uint8_t *table);
+	// What the program's own manifest says; null without one.
+	const Assembly *program_manifest() const { return program ? &*program : nullptr; }
 	uint64_t process_default_context() const { return process_default; }
 	// The name a class registers under while a thread has a context active: its version and an exclamation mark come first when the
 	// context's assembly declares the class. Lookups ask for the name an assembly the current context depends on gives it.

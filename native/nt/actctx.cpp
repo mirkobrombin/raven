@@ -21,6 +21,13 @@ std::string lowered(std::string_view text)
 	return result;
 }
 
+std::string trimmed(std::string_view text)
+{
+	constexpr std::string_view blanks = " \t\r\n";
+	const auto first = text.find_first_not_of(blanks);
+	return first == text.npos ? std::string() : std::string(text.substr(first, text.find_last_not_of(blanks) - first + 1));
+}
+
 // The manifest text as bytes of ASCII and UTF-8: UTF-16 manifests, with or without a byte order mark, are narrowed.
 std::string manifest_text(std::string_view bytes)
 {
@@ -125,7 +132,7 @@ std::optional<ActivationContexts::Assembly> ActivationContexts::parse(std::strin
 	};
 	std::vector<Namespace> namespaces;
 	size_t depth = 0;
-	std::optional<size_t> file_depth;
+	std::optional<size_t> file_depth, settings_depth;
 	size_t at = 0;
 	while ((at = text.find('<', at)) != text.npos) {
 		if (text.compare(at, 4, "<!--") == 0) {
@@ -186,6 +193,14 @@ std::optional<ActivationContexts::Assembly> ActivationContexts::parse(std::strin
 				found != attributes.end() && !found->second.empty() && !root.files.empty())
 				root.winrt_classes.try_emplace(found->second, root.files.back());
 		}
+		if (element == "windowssettings")
+			settings_depth = closing || self_closing ? std::nullopt : std::optional(depth + 1);
+		else if (settings_depth && !closing && !self_closing && depth == *settings_depth) {
+			const auto key = colon == qualified.npos ? "xmlns" : "xmlns:" + qualified.substr(0, colon);
+			const auto space = std::find_if(namespaces.rbegin(), namespaces.rend(), [&](const auto &entry) { return entry.attribute == key; });
+			root.settings.push_back({space == namespaces.rend() ? std::string() : space->value, std::string(tag.substr(colon == qualified.npos ? 0 : colon + 1, element.size())),
+				text.substr(at, text.find('<', at) - at)});
+		}
 		if (closing && depth)
 			--depth;
 		if (closing || self_closing) {
@@ -240,17 +255,14 @@ std::optional<ActivationContexts::Assembly> ActivationContexts::parse(std::strin
 			const auto close = text.find('<', at);
 			if (close == text.npos)
 				break;
-			std::string name = text.substr(at, close - at);
-			while (!name.empty() && (name.back() == ' ' || name.back() == '\n' || name.back() == '\r' || name.back() == '\t'))
-				name.pop_back();
-			while (!name.empty() && (name.front() == ' ' || name.front() == '\n' || name.front() == '\r' || name.front() == '\t'))
-				name.erase(name.begin());
+			const std::string name = trimmed(std::string_view(text).substr(at, close - at));
 			if (!name.empty())
 				root.classes[lowered(name)] = lowered(attributes["versioned"]) != "no";
 		}
 	}
 	// A program's manifest may leave out its own identity and still say which versions of Windows it supports.
-	if (!assembly || (!identified && root.dependencies.empty() && root.supported_os.empty() && root.classes.empty() && root.com_classes.empty()))
+	if (!assembly || (!identified && root.dependencies.empty() && root.supported_os.empty() && root.classes.empty() && root.com_classes.empty() &&
+			root.settings.empty()))
 		return std::nullopt;
 	return root;
 }
@@ -830,6 +842,37 @@ void register_actctx_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(122);
 			return;
 		}
+		call.ret(1);
+	});
+	// QueryActCtxSettings(flags, context, schema, name, text, letters, needed): what the manifest's windowsSettings say, as it says it.
+	registry.add("QueryActCtxSettingsW", 7, [&contexts, thread](ApiCall &call) {
+		constexpr uint32_t error_invalid_parameter = 87, error_insufficient_buffer = 122, error_key_not_found = 14007;
+		static constexpr std::string_view schemas = "http://schemas.microsoft.com/smi/", usual = "http://schemas.microsoft.com/smi/2005/windowssettings";
+		const auto space = call[2] ? lowered(to_utf8(call.wide(call[2]))) : std::string(usual);
+		if (call[6])
+			call.store_pointer(call[6], 0);
+		if (call.u32(0) || !call[3] || (call.u32(5) && !call[4]) || !space.starts_with(schemas) || !space.ends_with("/windowssettings")) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const auto name = lowered(to_utf8(call.wide(call[3])));
+		const auto *found = contexts.find(call[1] ? call[1] : contexts.current(thread()));
+		const auto *program = contexts.program_manifest();
+		static const std::vector<ActivationContexts::Assembly::Setting> none;
+		const auto &settings = found ? found->root.settings : program ? program->settings : none;
+		const auto setting = std::find_if(settings.begin(), settings.end(), [&](const auto &one) { return lowered(one.space) == space && lowered(one.name) == name; });
+		if (setting == settings.end()) {
+			call.fail(error_key_not_found);
+			return;
+		}
+		const auto text = from_utf8(setting->value);
+		if (call[6])
+			call.store_pointer(call[6], text.size() + 1);
+		if (call.u32(5) <= text.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		call.put_wide(call[4], text, call.u32(5));
 		call.ret(1);
 	});
 	registry.add("RtlQueryInformationActiveActivationContext", 4, [&contexts, thread, write_basic_context](ApiCall &call) {
