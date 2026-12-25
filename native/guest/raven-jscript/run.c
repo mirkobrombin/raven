@@ -805,7 +805,8 @@ static BOOL eval_call(engine *en, context *ctx, node *n, js_value *result)
 			host_name = js_string_retain(r.name);
 			reference_free(&r);
 		} else {
-			BOOL fine = get_value(en, &r, &fn);
+			/* A name nothing defines is no object to call. */
+			BOOL fine = r.unresolved ? js_throw_error(en, L"TypeError", JS_E_OBJECT_EXPECTED, NULL) : get_value(en, &r, &fn);
 			/* this is the object of a with statement the name was found in, and the global object otherwise. */
 			if (fine && r.base && r.base->cls != JC_ACTIVATION && r.base != en->global)
 				self = js_obj(js_object_retain(r.base));
@@ -1284,6 +1285,8 @@ static completion exec_switch(engine *en, context *ctx, node *n, js_value *value
 static completion exec_try(engine *en, context *ctx, node *n, js_value *value, js_string **label)
 {
 	completion c = exec_node(en, ctx, n->a, value, label);
+	if (c == C_THROW && en->interrupted)
+		return c;
 	if (c == C_THROW && n->b) {
 		js_value thrown = en->exception;
 		en->exception = js_undefined;
@@ -1329,6 +1332,8 @@ static completion exec_try(engine *en, context *ctx, node *n, js_value *value, j
 static completion exec_node(engine *en, context *ctx, node *n, js_value *value, js_string **label)
 {
 	js_value v;
+	if (en->interrupted)
+		return js_throw(en, js_undefined), C_THROW;
 	switch (n->kind) {
 	case N_BLOCK:
 		return exec_list(en, ctx, n->list, n->count, value, label);

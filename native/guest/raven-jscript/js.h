@@ -436,15 +436,19 @@ struct engine {
 	UINT last_groups;
 	double random_state;
 	IDispatch *global_dispatch;
+	/* Set by another thread to end what runs; no script can catch it. */
+	LONG interrupted;
 };
 
 void js_init_runtime(engine *en);
 void js_free_runtime(engine *en);
 IDispatch *js_item_object(engine *en, UINT index);
 HRESULT js_create_object(engine *en, const WCHAR *name, IDispatch **out);
-HRESULT js_report(engine *en, const script_failure *failure);
+HRESULT js_report(engine *en, const script_failure *failure, BOOL of_text);
 /* Takes the engine's exception and describes it for the site. */
 void js_failure_of_exception(engine *en, script_failure *failure);
+/* The end of a call into the engine: an interruption lasts until the outermost one. */
+void js_leave(engine *en);
 /* Compiles and runs code given as text, as eval and the Function constructor do. */
 BOOL js_eval_text(engine *en, const js_string *source, context *ctx, js_value *result);
 
