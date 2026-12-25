@@ -335,3 +335,30 @@ static void frames(void)
 			DestroyWindow(window);
 		}
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	WNDCLASSW kind = {0};
+	WCHAR folder[MAX_PATH];
+	kind.lpfnWndProc = procedure;
+	kind.lpszClassName = L"RavenStage";
+	kind.hInstance = GetModuleHandleW(NULL);
+	RegisterClassW(&kind);
+	stage = CreateWindowExW(0, kind.lpszClassName, L"Stage", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 500, 420, NULL, NULL, kind.hInstance, NULL);
+	GetTempPathW(MAX_PATH, folder);
+	SetCurrentDirectoryW(folder);
+	note("film %d\n", make_film(L"film.avi", 64, 48, 20));
+	empty("empty", MCIWNDF_NOERRORDLG | MCIWNDF_NOTIFYALL, NULL);
+	empty("nothing around", MCIWNDF_NOERRORDLG | MCIWNDF_NOTIFYALL | MCIWNDF_NOPLAYBAR | MCIWNDF_NOMENU, NULL);
+	empty("missing", MCIWNDF_NOERRORDLG | MCIWNDF_NOTIFYALL, L"missing.avi");
+	film();
+	frames();
+	DeleteFileW(L"film.avi");
+	DestroyWindow(stage);
+	measured_end();
+	return 0;
+}
