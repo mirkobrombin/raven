@@ -89,3 +89,89 @@ typedef struct {
 } manager;
 
 static manager *of(IInternetHostSecurityManager *face) { return CONTAINING_RECORD(face, manager, face); }
+
+static HRESULT WINAPI manager_QueryInterface(IInternetHostSecurityManager *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IInternetHostSecurityManager) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IInternetHostSecurityManager_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI manager_AddRef(IInternetHostSecurityManager *face) { return InterlockedIncrement(&of(face)->references); }
+
+static ULONG WINAPI manager_Release(IInternetHostSecurityManager *face)
+{
+	manager *const self = of(face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		object_drop(&self->page->base.base);
+		release_memory(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI manager_GetSecurityId(IInternetHostSecurityManager *face, BYTE *id, DWORD *size, DWORD_PTR reserved)
+{
+	const WCHAR *const address = of(face)->page->address;
+	IInternetSecurityManager *own;
+	HRESULT status = CoInternetCreateSecurityManager(NULL, &own, 0);
+	if (FAILED(status))
+		return status;
+	status = IInternetSecurityManager_GetSecurityId(own, address ? address : L"about:blank", id, size, reserved);
+	IInternetSecurityManager_Release(own);
+	return status;
+}
+
+static HRESULT WINAPI manager_ProcessUrlAction(IInternetHostSecurityManager *face, DWORD action, BYTE *policy, DWORD size, BYTE *about, DWORD about_size,
+	DWORD flags, DWORD reserved)
+{
+	BOOL allowed = TRUE;
+	if (size < sizeof(DWORD))
+		return E_INVALIDARG;
+	if (action == URLACTION_ACTIVEX_RUN)
+		allowed = about_size >= sizeof(CLSID) && may_create(of(face)->page, (const CLSID *)about);
+	else if (ask_program(of(face)->page, action, about, about_size) >= 0)
+		allowed = ask_program(of(face)->page, action, about, about_size);
+	else
+		allowed = is_trusted(of(face)->page);
+	*(DWORD *)policy = allowed ? URLPOLICY_ALLOW : URLPOLICY_DISALLOW;
+	return allowed ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI manager_QueryCustomPolicy(IInternetHostSecurityManager *face, REFGUID key, BYTE **policy, DWORD *size, BYTE *about, DWORD about_size,
+	DWORD reserved)
+{
+	static const GUID confirm_object = {0x10200490, 0xfa38, 0x11d0, {0xac, 0x0e, 0x00, 0xa0, 0xc9, 0x0f, 0xff, 0xc0}};
+	const struct CONFIRMSAFETY *const confirm = (const struct CONFIRMSAFETY *)about;
+	DWORD *made;
+	*policy = NULL;
+	*size = 0;
+	if (!IsEqualGUID(key, &confirm_object) || about_size < sizeof *confirm)
+		return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+	if (!(made = CoTaskMemAlloc(sizeof *made)))
+		return E_OUTOFMEMORY;
+	*made = may_use(of(face)->page, &confirm->clsid, confirm->pUnk) ? URLPOLICY_ALLOW : URLPOLICY_DISALLOW;
+	*policy = (BYTE *)made;
+	*size = sizeof *made;
+	return S_OK;
+}
+
+static IInternetHostSecurityManagerVtbl manager_methods = {manager_QueryInterface, manager_AddRef, manager_Release, manager_GetSecurityId,
+	manager_ProcessUrlAction, manager_QueryCustomPolicy};
+
+HRESULT host_manager_create(document *page, REFIID riid, void **out)
+{
+	manager *const made = allocate(sizeof *made);
+	HRESULT status;
+	if (!made)
+		return *out = NULL, E_OUTOFMEMORY;
+	made->face.lpVtbl = &manager_methods;
+	made->references = 1;
+	made->page = page;
+	object_add(&page->base.base);
+	status = IInternetHostSecurityManager_QueryInterface(&made->face, riid, out);
+	IInternetHostSecurityManager_Release(&made->face);
+	return status;
+}
