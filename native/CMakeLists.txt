@@ -7494,6 +7494,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         set(language_kernel_client ${CMAKE_CURRENT_BINARY_DIR}/language-kernel${width}.exe)
                         add_custom_command(OUTPUT ${language_kernel_client}
                             COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${language_kernel_client} ${LOADER_SOURCES}/language_kernel_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/language_kernel_client.c ${LOADER_SOURCES}/language_kernel_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(language_kernel_fixture${width} ALL DEPENDS ${language_kernel_client})
+                        add_test(NAME native_language_kernel_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${language_kernel_client})
+                        set_tests_properties(native_language_kernel_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(install_file_client ${CMAKE_CURRENT_BINARY_DIR}/install-file${width}.exe)
+                        add_custom_command(OUTPUT ${install_file_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${install_file_client} ${LOADER_SOURCES}/install_file_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lversion -lpsapi -ladvapi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/install_file_client.c VERBATIM)
+                        add_custom_target(install_file_fixture${width} ALL DEPENDS ${install_file_client})
+                        add_test(NAME native_install_file_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${install_file_client})
+                        set_tests_properties(native_install_file_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native (entry returned|process exited with status) 0")
                     endif()
                     set(slow_start_dir ${CMAKE_CURRENT_BINARY_DIR}/slow-start-${width})
                     add_custom_command(OUTPUT ${slow_start_dir}/client.exe ${slow_start_dir}/slow-start.dll
