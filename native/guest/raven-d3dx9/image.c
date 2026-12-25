@@ -321,3 +321,101 @@ static HRESULT open_portable(const BYTE *data, UINT size, BOOL pixels, image_fil
 		}
 	return D3D_OK;
 }
+
+static BOOL radiance_row(reader *from, BYTE *row, UINT width)
+{
+	/* New rows say their length and hold each of the four parts in runs; the others hold whole pixels. */
+	if (from->end - from->at >= 4 && width >= 8 && width < 32768 && from->at[0] == 2 && from->at[1] == 2 &&
+		(UINT)(from->at[2] << 8 | from->at[3]) == width) {
+		from->at += 4;
+		for (UINT part = 0; part < 4; ++part)
+			for (UINT x = 0; x < width;) {
+				if (from->end - from->at < 2)
+					return FALSE;
+				UINT count = *from->at++;
+				const BOOL same = count > 128;
+				count -= same ? 128 : 0;
+				if (!count || count > width - x || (size_t)(from->end - from->at) < (same ? 1 : count))
+					return FALSE;
+				for (UINT index = 0; index < count; ++index)
+					row[4 * x++ + part] = from->at[same ? 0 : index];
+				from->at += same ? 1 : count;
+			}
+		return TRUE;
+	}
+	UINT shift = 0;
+	for (UINT x = 0; x < width;) {
+		if (from->end - from->at < 4)
+			return FALSE;
+		const BYTE *const pixel = from->at;
+		from->at += 4;
+		if (x && pixel[0] == 1 && pixel[1] == 1 && pixel[2] == 1) {
+			for (UINT count = (UINT)pixel[3] << shift; count && x < width; --count, ++x)
+				memcpy(row + 4 * x, row + 4 * (x - 1), 4);
+			shift = MIN(shift + 8, 24);
+		} else {
+			memcpy(row + 4 * x++, pixel, 4);
+			shift = 0;
+		}
+	}
+	return TRUE;
+}
+
+static HRESULT open_radiance(const BYTE *data, UINT size, BOOL pixels, image_file *out)
+{
+	reader from = {data, data + size};
+	/* Lines until an empty one, then the size: "-Y height +X width". */
+	for (UINT length = 1; length;) {
+		length = 0;
+		while (from.at < from.end && *from.at != '\n')
+			++from.at, ++length;
+		if (from.at++ >= from.end)
+			return D3DXERR_INVALIDDATA;
+	}
+	char axis[4], other[4];
+	UINT width, height;
+	if (!next_word(&from, axis, sizeof axis) || !next_number(&from, &height) || !next_word(&from, other, sizeof other) || !next_number(&from, &width) ||
+		axis[1] != 'Y' || other[0] != '+' || other[1] != 'X' || !make_room(out, D3DFMT_A32B32G32R32F, width, height, D3DXIFF_HDR, pixels))
+		return D3DXERR_INVALIDDATA;
+	if (!pixels)
+		return D3D_OK;
+	++from.at;
+	BYTE *const row = ALLOC(4 * (size_t)width);
+	if (!row)
+		return E_OUTOFMEMORY;
+	BOOL fine = TRUE;
+	for (UINT y = 0; fine && y < height; ++y) {
+		fine = radiance_row(&from, row, width);
+		float *const pixel = (float *)(out->made + (size_t)(axis[0] == '-' ? y : height - 1 - y) * out->row_pitch);
+		for (UINT x = 0; fine && x < width; ++x) {
+			const BYTE *const shared = row + 4 * x;
+			const float by = shared[3] ? (float)ldexp(1, shared[3] - 136) : 0;
+			for (int part = 0; part < 3; ++part)
+				pixel[4 * x + part] = shared[part] * by;
+			pixel[4 * x + 3] = 1;
+		}
+	}
+	FREE(row);
+	return fine ? D3D_OK : D3DXERR_INVALIDDATA;
+}
+
+/* The system's codecs. */
+
+static const struct {
+	const GUID *id;
+	D3DFORMAT format;
+	UINT bits;
+} coded[] = {
+	{&GUID_WICPixelFormat8bppIndexed, D3DFMT_P8, 8},
+	{&GUID_WICPixelFormat4bppIndexed, D3DFMT_P8, 4},
+	{&GUID_WICPixelFormat2bppIndexed, D3DFMT_P8, 2},
+	{&GUID_WICPixelFormat1bppIndexed, D3DFMT_P8, 1},
+	{&GUID_WICPixelFormat8bppGray, D3DFMT_L8, 8},
+	{&GUID_WICPixelFormat16bppGray, D3DFMT_L16, 16},
+	{&GUID_WICPixelFormat16bppBGR555, D3DFMT_X1R5G5B5, 16},
+	{&GUID_WICPixelFormat16bppBGR565, D3DFMT_R5G6B5, 16},
+	{&GUID_WICPixelFormat24bppBGR, D3DFMT_R8G8B8, 24},
+	{&GUID_WICPixelFormat32bppBGR, D3DFMT_X8R8G8B8, 32},
+	{&GUID_WICPixelFormat32bppBGRA, D3DFMT_A8R8G8B8, 32},
+	{&GUID_WICPixelFormat64bppRGBA, D3DFMT_A16B16G16R16, 64},
+};
