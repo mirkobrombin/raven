@@ -286,3 +286,99 @@ static HRESULT WINAPI properties_Item(property_set *self, BSTR name, LONG flags,
 	*out = (IDispatch *)made;
 	return S_OK;
 }
+
+static HRESULT property_names(property_set *self, SAFEARRAY **out)
+{
+	*out = NULL;
+	return IWbemClassObject_GetNames(self->real, NULL, WBEM_FLAG_ALWAYS | (self->system ? WBEM_FLAG_SYSTEM_ONLY : WBEM_FLAG_NONSYSTEM_ONLY), NULL, out);
+}
+
+static HRESULT WINAPI properties_get_NewEnum(property_set *self, IUnknown **out)
+{
+	SAFEARRAY *names;
+	HRESULT status = property_names(self, &names);
+	*out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	status = walk_names(self, names, (void *)properties_Item, out);
+	SafeArrayDestroy(names);
+	return status;
+}
+
+static HRESULT WINAPI properties_get_Count(property_set *self, LONG *out)
+{
+	SAFEARRAY *names;
+	const HRESULT status = property_names(self, &names);
+	*out = 0;
+	if (FAILED(status))
+		return tell(status);
+	*out = length_of(names);
+	SafeArrayDestroy(names);
+	return S_OK;
+}
+
+static HRESULT WINAPI properties_Add(property_set *self, BSTR name, LONG type, VARIANT_BOOL array, LONG flags, IDispatch **out)
+{
+	const HRESULT status = IWbemClassObject_Put(self->real, name, 0, NULL, type | (array ? CIM_FLAG_ARRAY : 0));
+	*out = NULL;
+	return SUCCEEDED(status) ? properties_Item(self, name, 0, out) : tell(status);
+}
+
+static HRESULT WINAPI properties_Remove(property_set *self, BSTR name, LONG flags) { return tell(IWbemClassObject_Delete(self->real, name)); }
+
+static const void *const properties_methods[] = {BASE, properties_get_NewEnum, properties_Item, properties_get_Count, properties_Add, properties_Remove};
+static const member properties_members[] = {{L"_NewEnum", 7, GET, "", 'u'}, {L"Item", 8, METHOD, "sl", 'u', 1, DISPID_VALUE}, {L"Count", 9, GET, "", 'l', 0, 1},
+	{L"Add", 10, METHOD, "slbl", 'u', 2, 2}, {L"Remove", 11, METHOD, "sl", 0, 1, 3}};
+
+static void properties_end(thing *face)
+{
+	IWbemClassObject_Release(((property_set *)face)->real);
+	thing_Release(((property_set *)face)->of);
+}
+
+static const thing_kind properties_kind = KIND(SWbemPropertySet, properties_members, properties_end, NULL, NULL);
+
+HRESULT properties_new(IWbemClassObject *real, services *of, BOOL system, void *out)
+{
+	property_set *const made = thing_new(sizeof *made, properties_methods, &properties_kind);
+	*(void **)out = made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->real = real;
+	IWbemClassObject_AddRef(real);
+	made->of = of;
+	thing_AddRef(of);
+	made->system = system;
+	return S_OK;
+}
+
+/* ---- methods ---- */
+
+typedef struct {
+	thing base;
+	IWbemClassObject *class;
+	services *of;
+	WCHAR *name;
+} method;
+
+static HRESULT WINAPI method_get_Name(method *self, BSTR *out) { return give_text(out, self->name); }
+static HRESULT WINAPI method_get_Origin(method *self, BSTR *out) { return *out = NULL, tell(IWbemClassObject_GetMethodOrigin(self->class, self->name, out)); }
+
+static HRESULT method_parameters(method *self, BOOL given, void *out)
+{
+	IWbemClassObject *in = NULL, *back = NULL, *wanted;
+	HRESULT status = IWbemClassObject_GetMethod(self->class, self->name, 0, &in, &back);
+	*(void **)out = NULL;
+	wanted = given ? back : in;
+	/* A method that takes or gives nothing has none. */
+	if (SUCCEEDED(status) && wanted)
+		status = object_new(wanted, self->of, out);
+	if (in)
+		IWbemClassObject_Release(in);
+	if (back)
+		IWbemClassObject_Release(back);
+	return tell(status);
+}
+
+static HRESULT WINAPI method_get_InParameters(method *self, void *out) { return method_parameters(self, FALSE, out); }
+static HRESULT WINAPI method_get_OutParameters(method *self, void *out) { return method_parameters(self, TRUE, out); }
