@@ -419,3 +419,57 @@ HRESULT WINAPI SHGetViewStatePropertyBag(LPCITEMIDLIST list, LPCWSTR name, DWORD
 HMODULE WINAPI MLLoadLibraryW(LPCWSTR name, HMODULE near_module, DWORD pages) { return LoadLibraryW(name); }
 HMODULE WINAPI MLLoadLibraryA(LPCSTR name, HMODULE near_module, DWORD pages) { return LoadLibraryA(name); }
 BOOL WINAPI MLFreeLibrary(HMODULE library) { return FreeLibrary(library); }
+
+LRESULT WINAPI SHSendMessageBroadcastW(UINT message, WPARAM first, LPARAM second)
+{
+	DWORD_PTR result = 0;
+	return SendMessageTimeoutW(HWND_BROADCAST, message, first, second, SMTO_ABORTIFHUNG, 2000, &result) ? result : 0;
+}
+
+LRESULT WINAPI SHSendMessageBroadcastA(UINT message, WPARAM first, LPARAM second)
+{
+	DWORD_PTR result = 0;
+	return SendMessageTimeoutA(HWND_BROADCAST, message, first, second, SMTO_ABORTIFHUNG, 2000, &result) ? result : 0;
+}
+
+int WINAPI GetMenuPosFromID(HMENU menu, UINT id)
+{
+	MENUITEMINFOW item = {sizeof item, MIIM_ID};
+	for (int at = GetMenuItemCount(menu) - 1; at >= 0; --at)
+		if (GetMenuItemInfoW(menu, at, TRUE, &item) && item.wID == id)
+			return at;
+	return -1;
+}
+
+/* S_OK for the window itself and those in it. */
+HRESULT WINAPI SHIsChildOrSelf(HWND parent, HWND window)
+{
+	return parent && window && (parent == window || IsChild(parent, window)) ? S_OK : S_FALSE;
+}
+
+HPALETTE WINAPI SHCreateShellPalette(HDC context) { return CreateHalftonePalette(context); }
+
+/* ---- the scale of the screen ---- */
+
+UINT WINAPI GetDpiForShellUIComponent(int component) { return GetDpiForSystem(); }
+
+/* The scale is that of the start all along, so what is registered here is never told anything. */
+HRESULT WINAPI RegisterScaleChangeEvent(HANDLE event, DWORD_PTR *cookie)
+{
+	if (!event || !cookie)
+		return E_INVALIDARG;
+	*cookie = 1;
+	return S_OK;
+}
+
+HRESULT WINAPI UnregisterScaleChangeEvent(DWORD_PTR cookie) { return S_OK; }
+
+HRESULT WINAPI RegisterScaleChangeNotifications(int device, HWND window, UINT message, DWORD *cookie)
+{
+	if (!window || !cookie)
+		return E_INVALIDARG;
+	*cookie = 1;
+	return S_OK;
+}
+
+HRESULT WINAPI RevokeScaleChangeNotifications(int device, DWORD cookie) { return S_OK; }
