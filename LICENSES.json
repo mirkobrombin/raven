@@ -1096,6 +1096,7 @@
         "native/guest/raven-wmi/wmi.c",
         "native/guest/raven-wmi/wmi.h",
         "native/guest/raven-wmvcore/asf.c",
+        "native/guest/raven-wmvcore/buffer.c",
         "native/guest/raven-wshom/README.md",
         "native/guest/raven-wshom/exec.c",
         "native/guest/raven-wshom/exports.txt",
