@@ -627,3 +627,100 @@ ostream &ostream::operator<<(char letter)
 }
 ostream &ostream::operator<<(unsigned char letter) { return *this << char(letter); }
 ostream &ostream::operator<<(signed char letter) { return *this << char(letter); }
+
+/* What stands before a whole number, and how the C library writes it. */
+static const char *whole_form(long flags, long value, bool has_sign, char lead[3])
+{
+	int at = 0;
+	const char *form = has_sign ? "%ld" : "%lu";
+	if (flags & ios::hex) {
+		form = flags & ios::uppercase ? "%lX" : "%lx";
+		if (value && flags & ios::showbase) {
+			lead[at++] = '0';
+			lead[at++] = flags & ios::uppercase ? 'X' : 'x';
+		}
+	} else if (flags & ios::oct) {
+		form = "%lo";
+		if (value && flags & ios::showbase)
+			lead[at++] = '0';
+	} else if (value && (!has_sign || value > 0) && flags & ios::showpos)
+		lead[at++] = '+';
+	lead[at] = '\0';
+	return form;
+}
+
+ostream &ostream::operator<<(long value)
+{
+	char lead[3], text[NUMBER_SIZE];
+	if (opfx()) {
+		const char *const form = whole_form(flags_, value, true, lead);
+		_snprintf(text, sizeof text, form, value);
+		writepad(lead, text);
+		osfx();
+	}
+	return *this;
+}
+ostream &ostream::operator<<(unsigned long value)
+{
+	char lead[3], text[NUMBER_SIZE];
+	if (opfx()) {
+		const char *const form = whole_form(flags_, long(value), false, lead);
+		_snprintf(text, sizeof text, form, value);
+		writepad(lead, text);
+		osfx();
+	}
+	return *this;
+}
+ostream &ostream::operator<<(int value) { return *this << long(value); }
+ostream &ostream::operator<<(unsigned int value) { return *this << static_cast<unsigned long>(value); }
+ostream &ostream::operator<<(short value)
+{
+	return flags_ & (hex | oct) ? *this << static_cast<unsigned long>(static_cast<unsigned short>(value)) : *this << long(value);
+}
+ostream &ostream::operator<<(unsigned short value) { return *this << static_cast<unsigned long>(value); }
+
+ostream &ostream::operator<<(const void *place)
+{
+	char text[20];
+	if (opfx()) {
+		_snprintf(text, sizeof text, "%p", place);
+		writepad(flags_ & uppercase ? "0X" : "0x", text);
+		osfx();
+	}
+	return *this;
+}
+
+/* A number with a fraction, with no more digits than its type holds; all of them when nobody chose. */
+void ostream::raven_fraction(double value, int most)
+{
+	char form[16], text[400], *to = form;
+	if (opfx()) {
+		*to++ = '%';
+		if (flags_ & showpos)
+			*to++ = '+';
+		if (flags_ & showpoint)
+			*to++ = '#';
+		*to++ = '.';
+		*to++ = '*';
+		const int kind = flags_ & floatfield;
+		const char letter = kind == fixed ? 'f' : kind == scientific ? 'e' : 'g';
+		*to++ = letter != 'f' && flags_ & uppercase ? char(letter - 32) : letter;
+		*to = '\0';
+		_snprintf(text, sizeof text, form, precision_ < 0 || precision_ > most ? most : precision_, value);
+		const bool sign = *text == '-' || *text == '+';
+		const char lead[2] = { sign ? *text : '\0', '\0' };
+		writepad(lead, text + sign);
+		osfx();
+	}
+}
+ostream &ostream::operator<<(double value)
+{
+	raven_fraction(value, 15);
+	return *this;
+}
+ostream &ostream::operator<<(long double value) { return *this << double(value); }
+ostream &ostream::operator<<(float value)
+{
+	raven_fraction(value, 6);
+	return *this;
+}
