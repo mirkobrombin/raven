@@ -174,3 +174,97 @@ static void put(run *self, const lit_vertex *from, BOOL placed)
 	if (!placed)
 		place_vertex(self->on, from, &to->x);
 }
+
+static void put_figure(run *self, const DWORD *corners, int count)
+{
+	lit_vertex first[8], second[8];
+	BOOL placed = FALSE;
+	for (int at = 0; at < count; ++at) {
+		if (corners[at] >= self->count)
+			return;
+		first[at] = self->vertices[corners[at]].lit;
+		placed |= self->vertices[corners[at]].placed;
+	}
+	int left = count;
+	if (!placed) {
+		left = cut(first, left, count == 3, FALSE, second);
+		left = left ? cut(second, left, count == 3, TRUE, first) : 0;
+	}
+	if (count < 3) {
+		if (left == count)
+			for (int at = 0; at < left; ++at)
+				put(self, first + at, placed);
+		return;
+	}
+	for (int at = 2; at < left; ++at) {
+		put(self, first, placed);
+		put(self, first + at - 1, placed);
+		put(self, first + at, placed);
+	}
+}
+
+static HRESULT draw_made(run *self, DWORD kind)
+{
+	const DWORD made = self->made;
+	self->made = 0;
+	return made ? draw_vertices(self->on, kind, D3DFVF_TLVERTEX, self->out, made, NULL, 0, FALSE) : D3D_OK;
+}
+
+/* ---- running ---- */
+
+static void work(run *self, D3DSTATUS *status, const D3DPROCESSVERTICES *what)
+{
+	static const DWORD formats[] = {D3DFVF_VERTEX, D3DFVF_LVERTEX, D3DFVF_TLVERTEX};
+	const DWORD operation = what->dwFlags & D3DPROCESSVERTICES_OPMASK, offset = self->from->about.dwVertexOffset;
+	if (operation > D3DPROCESSVERTICES_COPY || what->wDest > self->count || what->dwCount > self->count - what->wDest || offset > self->from->size || what->wStart + (ULONGLONG)what->dwCount > (self->from->size - offset) / 32)
+		return;
+	const BYTE *const from = self->from->bytes + offset + what->wStart * 32;
+	worked *const to = self->vertices + what->wDest;
+	if (operation == D3DPROCESSVERTICES_COPY) {
+		/* Vertices the program has placed: they have the layout this file draws in. */
+		for (DWORD index = 0; index < what->dwCount; ++index) {
+			memcpy(&to[index].lit, from + index * 32, 32);
+			to[index].placed = TRUE;
+		}
+		return;
+	}
+	lit_vertex *const lit = grab(what->dwCount * sizeof *lit + 1);
+	if (!lit)
+		return;
+	/* Without a material there is nothing the lights could fall on. */
+	work_vertices(self->on, operation == D3DPROCESSVERTICES_TRANSFORMLIGHT && self->on->material ? WORK_TRANSFORM | WORK_LIGHT : WORK_TRANSFORM, formats[operation], from, what->dwCount, lit);
+	DWORD any = 0, all = ~0U;
+	for (DWORD index = 0; index < what->dwCount; ++index) {
+		to[index] = (worked){lit[index], FALSE};
+		const DWORD clip = clip_flags(lit + index);
+		any |= clip;
+		all &= clip;
+		if (what->dwFlags & D3DPROCESSVERTICES_UPDATEEXTENTS && !clip) {
+			float place[4];
+			place_vertex(self->on, lit + index, place);
+			status->drExtent.x1 = min(status->drExtent.x1, (LONG)place[0]);
+			status->drExtent.y1 = min(status->drExtent.y1, (LONG)place[1]);
+			status->drExtent.x2 = max(status->drExtent.x2, (LONG)place[0]);
+			status->drExtent.y2 = max(status->drExtent.y2, (LONG)place[1]);
+		}
+	}
+	if (what->dwCount)
+		status->dwStatus = (status->dwStatus | any) & ~(D3DSTATUS_CLIPINTERSECTIONALL & ~(all << 12));
+	release(lit);
+}
+
+static HRESULT figure(run *self, DWORD kind, const BYTE *argument, DWORD size, DWORD count)
+{
+	for (DWORD index = 0; index < count; ++index, argument += size) {
+		const WORD *const words = (const WORD *)argument;
+		if (kind == D3DPT_TRIANGLELIST) {
+			put_figure(self, (const DWORD[]){words[0], words[1], words[2]}, 3);
+		} else if (kind == D3DPT_LINELIST) {
+			put_figure(self, (const DWORD[]){words[0], words[1]}, 2);
+		} else {
+			for (DWORD point = 0; point < words[0]; ++point)
+				put_figure(self, (const DWORD[]){words[1] + point}, 1);
+		}
+	}
+	return draw_made(self, kind);
+}
