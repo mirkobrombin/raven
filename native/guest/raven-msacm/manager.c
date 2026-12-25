@@ -270,3 +270,91 @@ EXPORT LRESULT WINAPI acmDriverMessage(HACMDRIVER handle, UINT message, LPARAM f
 		return MMSYSERR_INVALPARAM;
 	return call(id, driver ? driver->instance : id->own, message, first, second);
 }
+
+EXPORT MMRESULT WINAPI acmDriverAddW(LPHACMDRIVERID out, HINSTANCE module, LPARAM what, DWORD order, DWORD flags)
+{
+	if (!out)
+		return MMSYSERR_INVALPARAM;
+	*out = NULL;
+	if (flags & ~(ACM_DRIVERADDF_TYPEMASK | ACM_DRIVERADDF_LOCAL | ACM_DRIVERADDF_GLOBAL))
+		return MMSYSERR_INVALFLAG;
+	const DWORD type = flags & ACM_DRIVERADDF_TYPEMASK;
+	if (!what || (type != ACM_DRIVERADDF_FUNCTION && type != ACM_DRIVERADDF_NOTIFYHWND && type != ACM_DRIVERADDF_NAME))
+		return MMSYSERR_INVALPARAM;
+	first_driver();
+	driver_id *const made = ALLOC(sizeof *made);
+	if (!made)
+		return MMSYSERR_NOMEM;
+	made->local = !(flags & ACM_DRIVERADDF_GLOBAL);
+	if (type == ACM_DRIVERADDF_FUNCTION) {
+		made->function = (driver_function)what;
+		made->module = module;
+	} else if (type == ACM_DRIVERADDF_NOTIFYHWND) {
+		made->window = (HWND)what;
+		made->message = order;
+		/* It has no formats: it is there to be told of changes. */
+		made->failed = TRUE;
+	} else {
+		HKEY key;
+		DWORD size = sizeof made->library;
+		if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, drivers_key, 0, KEY_READ, &key) || RegQueryValueExW(key, (const WCHAR *)what, NULL, NULL, (BYTE *)made->library, &size))
+			lstrcpynW(made->library, (const WCHAR *)what, MAX_PATH);
+		else
+			RegCloseKey(key);
+	}
+	if (!made->window && !driver_ready(made)) {
+		FREE(made);
+		return MMSYSERR_NODRIVER;
+	}
+	EnterCriticalSection(&manager_lock);
+	append(made, made->local);
+	LeaveCriticalSection(&manager_lock);
+	if (made->loaded) {
+		call(made, made->own, DRV_QUERYCONFIGURE, 0, 0);
+		call(made, made->own, ACMDM_DRIVER_ABOUT, -1, 0);
+	}
+	*out = (HACMDRIVERID)made;
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI acmDriverAddA(LPHACMDRIVERID out, HINSTANCE module, LPARAM what, DWORD order, DWORD flags)
+{
+	WCHAR name[MAX_PATH];
+	if ((flags & ACM_DRIVERADDF_TYPEMASK) != ACM_DRIVERADDF_NAME || !what)
+		return acmDriverAddW(out, module, what, order, flags);
+	if (!MultiByteToWideChar(CP_ACP, 0, (const char *)what, -1, name, MAX_PATH))
+		return MMSYSERR_INVALPARAM;
+	return acmDriverAddW(out, module, (LPARAM)name, order, flags);
+}
+
+EXPORT MMRESULT WINAPI acmDriverRemove(HACMDRIVERID handle, DWORD flags)
+{
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	EnterCriticalSection(&manager_lock);
+	driver_id **at = &drivers;
+	while (*at && (HACMDRIVERID)*at != handle)
+		at = &(*at)->next;
+	driver_id *const id = *at;
+	if (!id || id->opened) {
+		LeaveCriticalSection(&manager_lock);
+		return id ? ACMERR_BUSY : MMSYSERR_INVALHANDLE;
+	}
+	*at = id->next;
+	LeaveCriticalSection(&manager_lock);
+	if (id->loaded) {
+		call(id, id->own, DRV_CLOSE, 0, 0);
+		call(id, id->own, DRV_DISABLE, 0, 0);
+		call(id, id->own, DRV_FREE, 0, 0);
+	}
+	id->kind = 0;
+	FREE(id);
+	return MMSYSERR_NOERROR;
+}
+
+static void tell_of_changes(void)
+{
+	for (driver_id *id = drivers; id; id = id->next)
+		if (id->window)
+			PostMessageW(id->window, id->message, 0, 0);
+}
