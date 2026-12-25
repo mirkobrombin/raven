@@ -92,3 +92,97 @@ static HRESULT WINAPI name_ComposeWith(IMoniker *face, IMoniker *right, BOOL not
 static HRESULT WINAPI name_Enum(IMoniker *face, BOOL forward, IEnumMoniker **out) { return IMoniker_Enum(of(face)->address, forward, out); }
 
 static IMonikerVtbl name_methods;
+
+static HRESULT WINAPI name_IsEqual(IMoniker *face, IMoniker *other)
+{
+	return IMoniker_IsEqual(of(face)->address, other && other->lpVtbl == &name_methods ? of(other)->address : other);
+}
+
+static HRESULT WINAPI name_Hash(IMoniker *face, DWORD *hash) { return IMoniker_Hash(of(face)->address, hash); }
+
+static HRESULT WINAPI name_IsRunning(IMoniker *face, IBindCtx *context, IMoniker *left, IMoniker *running)
+{
+	return IMoniker_IsRunning(of(face)->address, context, left, running);
+}
+
+static HRESULT WINAPI name_GetTimeOfLastChange(IMoniker *face, IBindCtx *context, IMoniker *left, FILETIME *time)
+{
+	return IMoniker_GetTimeOfLastChange(of(face)->address, context, left, time);
+}
+
+static HRESULT WINAPI name_Inverse(IMoniker *face, IMoniker **out) { return IMoniker_Inverse(of(face)->address, out); }
+
+static HRESULT WINAPI name_CommonPrefixWith(IMoniker *face, IMoniker *other, IMoniker **out)
+{
+	return IMoniker_CommonPrefixWith(of(face)->address, other, out);
+}
+
+static HRESULT WINAPI name_RelativePathTo(IMoniker *face, IMoniker *other, IMoniker **out)
+{
+	return IMoniker_RelativePathTo(of(face)->address, other, out);
+}
+
+static HRESULT WINAPI name_GetDisplayName(IMoniker *face, IBindCtx *context, IMoniker *left, LPOLESTR *out)
+{
+	return IMoniker_GetDisplayName(of(face)->address, context, left, out);
+}
+
+static HRESULT WINAPI name_ParseDisplayName(IMoniker *face, IBindCtx *context, IMoniker *left, LPOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	return IMoniker_ParseDisplayName(of(face)->address, context, left, name, eaten, out);
+}
+
+static HRESULT WINAPI name_IsSystemMoniker(IMoniker *face, DWORD *kind) { return IMoniker_IsSystemMoniker(of(face)->address, kind); }
+
+static IMonikerVtbl name_methods = {name_QueryInterface, name_AddRef, name_Release, name_GetClassID, name_IsDirty, name_Load, name_Save, name_GetSizeMax,
+	name_BindToObject, name_BindToStorage, name_Reduce, name_ComposeWith, name_Enum, name_IsEqual, name_Hash, name_IsRunning, name_GetTimeOfLastChange,
+	name_Inverse, name_CommonPrefixWith, name_RelativePathTo, name_GetDisplayName, name_ParseDisplayName, name_IsSystemMoniker};
+
+/* ---- the class ---- */
+
+static HRESULT WINAPI parser_QueryInterface(IParseDisplayName *face, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IParseDisplayName) ? face : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI parser_AddRef(IParseDisplayName *face) { return 2; }
+
+static ULONG WINAPI parser_Release(IParseDisplayName *face) { return 1; }
+
+static HRESULT WINAPI parser_ParseDisplayName(IParseDisplayName *face, IBindCtx *context, LPOLESTR name, ULONG *eaten, IMoniker **out)
+{
+	static const WCHAR scheme[] = L"ms-its:", own[] = L"@MSITStore:";
+	const WCHAR *rest = name;
+	page_name *made;
+	HRESULT status;
+	if (!name || !eaten || !out)
+		return E_POINTER;
+	*eaten = 0;
+	*out = NULL;
+	if (!StrCmpNIW(rest, own, lstrlenW(own)))
+		rest += lstrlenW(own);
+	else if (*rest == ':')
+		++rest;
+	if (!StrStrW(rest, L"::"))
+		return MK_E_SYNTAX;
+	if (!(made = allocate(sizeof *made + (lstrlenW(rest) + ARRAYSIZE(scheme)) * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &name_methods;
+	made->references = 1;
+	lstrcpyW(made->text, scheme);
+	lstrcatW(made->text, rest);
+	if (FAILED(status = CreateURLMoniker(NULL, made->text, &made->address))) {
+		release_memory(made);
+		return status;
+	}
+	InterlockedIncrement(&objects);
+	*eaten = lstrlenW(name);
+	*out = &made->face;
+	return S_OK;
+}
+
+static IParseDisplayNameVtbl parser_methods = {parser_QueryInterface, parser_AddRef, parser_Release, parser_ParseDisplayName};
+static IParseDisplayName parser = {&parser_methods};
