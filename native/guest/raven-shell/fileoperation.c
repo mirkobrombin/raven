@@ -367,3 +367,83 @@ static HRESULT STDMETHODCALLTYPE operation_rename(IFileOperation *face, IShellIt
 {
 	return item && name && *name ? add_step(SELF(face), RENAME, item, NULL, name, sink) : E_INVALIDARG;
 }
+
+static HRESULT STDMETHODCALLTYPE operation_rename_all(IFileOperation *face, IUnknown *items, LPCWSTR name)
+{
+	return name && *name ? add_steps(SELF(face), RENAME, items, NULL, name) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_move(IFileOperation *face, IShellItem *item, IShellItem *folder, LPCWSTR name, IFileOperationProgressSink *sink)
+{
+	return item && folder ? add_step(SELF(face), MOVE, item, folder, name, sink) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_move_all(IFileOperation *face, IUnknown *items, IShellItem *folder)
+{
+	return folder ? add_steps(SELF(face), MOVE, items, folder, NULL) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_copy(IFileOperation *face, IShellItem *item, IShellItem *folder, LPCWSTR name, IFileOperationProgressSink *sink)
+{
+	return item && folder ? add_step(SELF(face), COPY, item, folder, name, sink) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_copy_all(IFileOperation *face, IUnknown *items, IShellItem *folder)
+{
+	return folder ? add_steps(SELF(face), COPY, items, folder, NULL) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_delete(IFileOperation *face, IShellItem *item, IFileOperationProgressSink *sink)
+{
+	return item ? add_step(SELF(face), DELETE_ITEM, item, NULL, NULL, sink) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_delete_all(IFileOperation *face, IUnknown *items)
+{
+	return add_steps(SELF(face), DELETE_ITEM, items, NULL, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE operation_new(IFileOperation *face, IShellItem *folder, DWORD attributes, LPCWSTR name, LPCWSTR template,
+	IFileOperationProgressSink *sink)
+{
+	Operation *const self = SELF(face);
+	Step **const place = self->last;
+	HRESULT status = folder && name && *name ? add_step(self, NEW_ITEM, NULL, folder, name, sink) : E_INVALIDARG;
+	if (SUCCEEDED(status)) {
+		(*place)->attributes = attributes;
+		status = raven_keep_text(&(*place)->template, template);
+	}
+	return status;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_aborted(IFileOperation *face, WINBOOL *aborted)
+{
+	if (!aborted)
+		return E_POINTER;
+	*aborted = SELF(face)->aborted;
+	return S_OK;
+}
+
+static const IFileOperationVtbl operation_methods = {UNKNOWN_METHODS, operation_advise, operation_unadvise, operation_flags, operation_message,
+	operation_dialog, operation_properties, operation_owner, operation_apply, operation_apply_all, operation_rename, operation_rename_all,
+	operation_move, operation_move_all, operation_copy, operation_copy_all, operation_delete, operation_delete_all, operation_new,
+	operation_perform, operation_aborted};
+static const FaceEntry operation_faces[] = {FACE(Operation, face, IID_IFileOperation, operation_methods), NO_FACE};
+
+static void operation_end(Object *object)
+{
+	Operation *const self = (Operation *)object;
+	drop_steps(self);
+	while (self->listeners)
+		operation_unadvise((IFileOperation *)&self->face, self->listeners->cookie);
+}
+
+HRESULT raven_make_file_operation(REFIID iid, void **out)
+{
+	Operation *const self = raven_new_object(sizeof *self, operation_faces, operation_end);
+	if (self) {
+		self->last = &self->first;
+		self->flags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
+	}
+	return raven_hand_out(self, iid, out);
+}
