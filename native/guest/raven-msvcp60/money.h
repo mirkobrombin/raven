@@ -449,3 +449,97 @@ protected:
 				state |= ios_base::failbit;
 			if (!(state & ios_base::failbit))
 				value->tm_year = year;
+		}
+		return first;
+	}
+
+private:
+	/* Skips one mark between the parts, with the spaces around it. */
+	static bool passes(II &first, II &last, const ctype<E> &letters, char mark)
+	{
+		while (first != last && letters.is(ctype_base::space, *first))
+			++first;
+		bool seen = false;
+		if (first != last) {
+			const char letter = letters.narrow(*first);
+			if (letter == mark || (mark == '/' && (letter == '-' || letter == ',' || letter == ':'))) {
+				++first;
+				seen = true;
+			}
+		}
+		while (first != last && letters.is(ctype_base::space, *first))
+			++first;
+		return seen;
+	}
+	static int __cdecl _Getint(II &first, II &last, int least, int most, int &value)
+	{
+		int read = 0, state = 0;
+		bool any = false, negative = false;
+		if (first != last && (*first == E('+') || *first == E('-'))) {
+			negative = *first == E('-');
+			++first;
+		}
+		for (; first != last && *first >= E('0') && *first <= E('9'); ++first) {
+			any = true;
+			if (read < 100000000)
+				read = read * 10 + int(*first - E('0'));
+		}
+		if (negative)
+			read = -read;
+		if (first == last)
+			state |= ios_base::eofbit;
+		if (!any || read < least || read > most)
+			state |= ios_base::failbit;
+		else
+			value = read;
+		return state;
+	}
+	const E *days_, *months_;
+};
+
+template <class E, class OI = ostreambuf_iterator<E>>
+class EXPORT time_put : public locale::facet {
+public:
+	static locale::id id;
+	explicit time_put(size_t references = 0) : facet(references) { _Init(_Locinfo()); }
+	time_put(const _Locinfo &from, size_t references = 0) : facet(references) { _Init(from); }
+	OI put(OI to, ios_base &how, const tm *value, const E *format, const E *end) const
+	{
+		const ctype<E> &letters = use_facet<ctype<E>>(how.getloc());
+		while (format != end) {
+			char kind;
+			if (letters.narrow(*format) != '%' || format + 1 == end)
+				to.put(*format++);
+			else if ((kind = letters.narrow(*++format)) != '#' || format + 1 == end) {
+				to = do_put(to, how, value, kind, '\0');
+				++format;
+			} else {
+				to = do_put(to, how, value, letters.narrow(*++format), kind);
+				++format;
+			}
+		}
+		return to;
+	}
+	OI put(OI to, ios_base &how, const tm *value, char kind, char modifier = 0) const { return do_put(to, how, value, kind, modifier); }
+	static size_t __cdecl _Getcat() { return locale::time; }
+	virtual ~time_put() {}
+
+protected:
+	void _Init(const _Locinfo &from) { names_ = from._Gettnames(); }
+	virtual OI do_put(OI to, ios_base &, const tm *value, char kind, char modifier) const
+	{
+		/* The mark before it keeps a text of no characters from looking like one that did not fit. */
+		char format[5] = "!%", text[256];
+		if (modifier) {
+			format[2] = modifier;
+			format[3] = kind;
+		} else
+			format[2] = kind;
+		const size_t count = _Strftime(text, sizeof text, format, value, names_._Getptr());
+		for (size_t at = 1; at < count;) {
+			wchar_t wide;
+			at += raven_letter(text + at, count - at, wide);
+			to.put(E(wide));
+		}
+		return to;
+	}
