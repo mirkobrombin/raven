@@ -1470,6 +1470,7 @@
         "native/guest/raven-wbemdisp/object.c",
         "native/guest/raven-wbemdisp/path.c",
         "native/guest/raven-wbemdisp/refresher.c",
+        "native/guest/raven-wbemdisp/security.c",
         "native/guest/raven-web/windows.web.http.h",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
