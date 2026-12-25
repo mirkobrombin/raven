@@ -39,8 +39,12 @@ struct ReflectedVariable {
 	uint32_t offset = 0, size = 0;
 	bool used = false;
 	ReflectedType type;
+	// The scalars it starts with, one after the other as they were written.
 	std::vector<uint8_t> default_value;
 };
+
+// The registers of a variable with the values it starts with, as they are or as floating numbers; empty when it starts with none.
+std::vector<uint32_t> default_registers(const ReflectedVariable &variable, bool numbers);
 
 struct ReflectedBuffer {
 	std::string name;

@@ -5153,6 +5153,7 @@ private:
 				item.size = variable.size;
 				item.used = variable.used;
 				item.type = reflect(variable.type);
+				item.default_value = default_value(variable);
 				reflected.variables.push_back(item);
 			}
 			out.buffers.push_back(reflected);
@@ -5344,6 +5345,46 @@ Generated Generator::run(const std::string &entry, const std::string &target)
 	}
 	finish(*function);
 	return std::move(out);
+}
+
+namespace {
+
+void lay_out(const ReflectedType &type, const std::vector<uint8_t> &bytes, size_t &taken, std::vector<uint32_t> &registers, size_t offset, bool numbers)
+{
+	const size_t elements = std::max<size_t>(1, type.elements), stride = (size_t(type.element_size) + 15) / 16 * 16;
+	for (size_t element = 0; element < elements; ++element) {
+		const size_t start = offset + element * stride;
+		for (size_t member = 0; member < type.members.size(); ++member)
+			lay_out(type.members[member].second, bytes, taken, registers, start + type.member_offsets[member], numbers);
+		if (!type.members.empty())
+			continue;
+		// D3D_SVC_MATRIX_COLUMNS.
+		const bool columns = type.type_class == 3;
+		for (size_t row = 0; row < type.rows; ++row)
+			for (size_t column = 0; column < type.columns; ++column, taken += 4) {
+				const size_t place = start / 4 + (columns ? column * 4 + row : row * 4 + column);
+				if (taken + 4 > bytes.size() || place >= registers.size())
+					return;
+				uint32_t bits;
+				std::memcpy(&bits, bytes.data() + taken, 4);
+				// D3D_SVT_FLOAT and D3D_SVT_UINT.
+				if (numbers && type.type != 3)
+					bits = std::bit_cast<uint32_t>(type.type == 19 ? float(bits) : float(int32_t(bits)));
+				registers[place] = bits;
+			}
+	}
+}
+
+}
+
+std::vector<uint32_t> default_registers(const ReflectedVariable &variable, bool numbers)
+{
+	if (variable.default_value.empty())
+		return {};
+	std::vector<uint32_t> registers((size_t(variable.size) + 15) / 16 * 4);
+	size_t taken = 0;
+	lay_out(variable.type, variable.default_value, taken, registers, 0, numbers);
+	return registers;
 }
 
 std::vector<ReflectedBuffer> Generator::layout()

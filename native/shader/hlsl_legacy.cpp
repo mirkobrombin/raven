@@ -1695,6 +1695,7 @@ private:
 			std::string name;
 			uint16_t set = 2, index = 0, count = 0;
 			ReflectedType type;
+			std::vector<uint32_t> defaults;
 		};
 		std::vector<Entry> entries;
 		for (const auto &binding : in.bindings) {
@@ -1709,6 +1710,7 @@ private:
 				entry.index = uint16_t(constant_place.at({binding.bind_point, variable.offset / 16}));
 				entry.count = uint16_t((variable.size + 15) / 16);
 				entry.type = variable.type;
+				entry.defaults = default_registers(variable, true);
 				entries.push_back(entry);
 			}
 		}
@@ -1783,7 +1785,12 @@ private:
 			u16(at + 6, entries[i].index);
 			u16(at + 8, entries[i].count);
 			u32(at + 12, type_info(entries[i].type));
-			u32(at + 16, 0);
+			if (entries[i].defaults.empty())
+				continue;
+			const size_t values = reserve(entries[i].defaults.size() * 4);
+			for (size_t k = 0; k < entries[i].defaults.size(); ++k)
+				u32(values + k * 4, entries[i].defaults[k]);
+			u32(at + 16, uint32_t(values));
 		}
 		u32(header, 28);
 		u32(header + 4, text("Raven HLSL compiler"));
