@@ -95,3 +95,100 @@ static HRESULT WINAPI folder_ParentFolder(folder *self, IDispatch **out)
 	parent = place_parent(self->where);
 	return parent ? folder_create(parent, out) : S_FALSE;
 }
+
+static HRESULT WINAPI folder_Items(folder *self, IDispatch **out)
+{
+	places list = {0};
+	if (!out)
+		return E_INVALIDARG;
+	place_children(self->where, FALSE, &list);
+	return items_create(&list, out);
+}
+
+static HRESULT WINAPI folder_ParseName(folder *self, BSTR name, IDispatch **out)
+{
+	place *found;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!name || !*name)
+		return S_FALSE;
+	found = place_child(self->where, name);
+	return found ? item_create(found, out) : S_FALSE;
+}
+
+static HRESULT WINAPI folder_NewFolder(folder *self, BSTR name, VARIANT options)
+{
+	WCHAR *const base = place_path(self->where), *const path = base && name ? joined(base, L'\\', name) : NULL;
+	HRESULT status = !name || !*name ? E_INVALIDARG : !path ? E_OUTOFMEMORY : self->where->archive ? E_NOTIMPL : S_OK;
+	if (SUCCEEDED(status) && !CreateDirectoryW(path, NULL))
+		status = HRESULT_FROM_WIN32(GetLastError());
+	release_memory(base);
+	release_memory(path);
+	return status;
+}
+
+static HRESULT WINAPI folder_MoveHere(folder *self, VARIANT what, VARIANT options) { return bring(self, &what, &options, TRUE); }
+static HRESULT WINAPI folder_CopyHere(folder *self, VARIANT what, VARIANT options) { return bring(self, &what, &options, FALSE); }
+
+static void date_text(const FILETIME *when, WCHAR *out, int capacity)
+{
+	FILETIME local;
+	SYSTEMTIME parts;
+	int length;
+	*out = 0;
+	if ((!when->dwLowDateTime && !when->dwHighDateTime) || !FileTimeToLocalFileTime(when, &local) || !FileTimeToSystemTime(&local, &parts))
+		return;
+	length = GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &parts, NULL, out, capacity);
+	if (length > 0) {
+		out[length - 1] = L' ';
+		GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, &parts, NULL, out + length, capacity - length);
+	}
+}
+
+enum { COLUMN_NAME, COLUMN_SIZE, COLUMN_TYPE, COLUMN_CHANGED, COLUMN_CREATED, COLUMN_USED, COLUMN_ATTRIBUTES };
+
+static HRESULT WINAPI folder_GetDetailsOf(folder *self, VARIANT what, int column, BSTR *out)
+{
+	static const WCHAR *const titles[] = {L"Name", L"Size", L"Item type", L"Date modified", L"Date created", L"Date accessed", L"Attributes"};
+	static const struct {
+		DWORD attribute;
+		WCHAR letter;
+	} letters[] = {{FILE_ATTRIBUTE_READONLY, L'R'}, {FILE_ATTRIBUTE_HIDDEN, L'H'}, {FILE_ATTRIBUTE_SYSTEM, L'S'}, {FILE_ATTRIBUTE_DIRECTORY, L'D'}, {FILE_ATTRIBUTE_ARCHIVE, L'A'}};
+	WIN32_FILE_ATTRIBUTE_DATA details;
+	WCHAR text[MAX_PATH] = L"", *name;
+	place *one;
+	UINT index, at = 0;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (column < 0 || column >= (int)ARRAYSIZE(titles))
+		return give_text(out, L"");
+	/* Without an item, for which scripts pass null or a number, it is the title of the column. */
+	if (what.vt == VT_I2 || what.vt == VT_I4 || !(one = place_of(&what)))
+		return give_text(out, titles[column]);
+	place_details(one, &details);
+	switch (column) {
+	case COLUMN_NAME:
+		name = place_name(one, TRUE);
+		lstrcpynW(text, name ? name : L"", MAX_PATH);
+		release_memory(name);
+		break;
+	case COLUMN_SIZE:
+		if (!one->folder)
+			StrFormatKBSizeW((LONGLONG)details.nFileSizeHigh << 32 | details.nFileSizeLow, text, MAX_PATH);
+		break;
+	case COLUMN_TYPE:
+		place_kind(one, text, MAX_PATH);
+		break;
+	case COLUMN_ATTRIBUTES:
+		for (index = 0; index < ARRAYSIZE(letters); ++index)
+			if (details.dwFileAttributes & letters[index].attribute)
+				text[at++] = letters[index].letter;
+		break;
+	default:
+		date_text(column == COLUMN_CHANGED ? &details.ftLastWriteTime : column == COLUMN_CREATED ? &details.ftCreationTime : &details.ftLastAccessTime, text, MAX_PATH);
+	}
+	place_free(one);
+	return give_text(out, text);
+}
