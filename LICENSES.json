@@ -1230,6 +1230,7 @@
         "native/guest/raven-dxdiagn/display.c",
         "native/guest/raven-dxdiagn/dxdiagn.def",
         "native/guest/raven-dxdiagn/dxdiagn.h",
+        "native/guest/raven-dxdiagn/gather.c",
         "native/guest/raven-hh/hh.c",
         "native/guest/raven-hhctrl/book.c",
         "native/guest/raven-hhctrl/button.c",
