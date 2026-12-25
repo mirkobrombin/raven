@@ -456,3 +456,88 @@ static const IDispatchVtbl ambient_vtbl = {
 	.GetIDsOfNames = ambient_names,
 	.Invoke = ambient_invoke,
 };
+
+static page *page_create(browser *control)
+{
+	page *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*self));
+	IOleObject *object;
+	IConnectionPointContainer *container;
+	if (!self)
+		return NULL;
+	self->IOleClientSite_iface.lpVtbl = &site_vtbl;
+	self->IOleInPlaceSite_iface.lpVtbl = &place_vtbl;
+	self->IOleInPlaceFrame_iface.lpVtbl = &frame_vtbl;
+	self->IOleCommandTarget_iface.lpVtbl = &target_vtbl;
+	self->IServiceProvider_iface.lpVtbl = &services_vtbl;
+	self->IPropertyNotifySink_iface.lpVtbl = &notify_vtbl;
+	self->IDispatch_iface.lpVtbl = &ambient_vtbl;
+	self->refs = 1;
+	if (FAILED(CoCreateInstance(&CLSID_HTMLDocument, NULL, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)&self->document)) || !self->document) {
+		release(self);
+		return NULL;
+	}
+	self->control = control;
+	if (SUCCEEDED(IUnknown_QueryInterface(self->document, &IID_IOleObject, (void **)&object))) {
+		IOleObject_SetClientSite(object, &self->IOleClientSite_iface);
+		IOleObject_Release(object);
+	}
+	if (SUCCEEDED(IUnknown_QueryInterface(self->document, &IID_IConnectionPointContainer, (void **)&container))) {
+		if (SUCCEEDED(IConnectionPointContainer_FindConnectionPoint(container, &IID_IPropertyNotifySink, &self->point)))
+			IConnectionPoint_Advise(self->point, (IUnknown *)&self->IPropertyNotifySink_iface, &self->cookie);
+		IConnectionPointContainer_Release(container);
+	}
+	return self;
+}
+
+HRESULT page_query(browser *control, REFIID iid, void **out)
+{
+	*out = NULL;
+	return control->shown ? IUnknown_QueryInterface(control->shown->document, iid, out) : E_NOINTERFACE;
+}
+
+HRESULT page_load(browser *control, const WCHAR *address, const VARIANT *data, const VARIANT *headers)
+{
+	page_close(control);
+	page *self = control->shown = page_create(control);
+	IPersistStreamInit *empty;
+	IPersistMoniker *persist;
+	IMoniker *moniker = NULL;
+	IBindCtx *context = NULL;
+	HRESULT status;
+	if (!self)
+		return REGDB_E_CLASSNOTREG;
+	/* The empty page is there at once: hosts write into it without waiting for the message loop. */
+	if (!lstrcmpiW(address, L"about:blank")) {
+		status = page_query(control, &IID_IPersistStreamInit, (void **)&empty);
+		if (SUCCEEDED(status)) {
+			/* Its state goes to the sinks from the message loop, as a page's does. */
+			self->opening = TRUE;
+			status = IPersistStreamInit_InitNew(empty);
+			self->opening = FALSE;
+			IPersistStreamInit_Release(empty);
+		}
+	} else if (SUCCEEDED(status = CreateURLMonikerEx(NULL, address, &moniker, URL_MK_UNIFORM))) {
+		if (SUCCEEDED(status = request_context(data, headers, &context)) && SUCCEEDED(status = page_query(control, &IID_IPersistMoniker, (void **)&persist))) {
+			status = IPersistMoniker_Load(persist, FALSE, moniker, context, STGM_READ);
+			IPersistMoniker_Release(persist);
+		}
+		if (context)
+			IBindCtx_Release(context);
+		IMoniker_Release(moniker);
+	}
+	if (control->window && control->shown == self)
+		page_show(control, control->ui_active);
+	return status;
+}
+
+static IHTMLWindow2 *page_window(browser *control)
+{
+	IHTMLDocument2 *document;
+	IHTMLWindow2 *window = NULL;
+	if (FAILED(page_query(control, &IID_IHTMLDocument2, (void **)&document)))
+		return NULL;
+	if (FAILED(IHTMLDocument2_get_parentWindow(document, &window)))
+		window = NULL;
+	IHTMLDocument2_Release(document);
+	return window;
+}
