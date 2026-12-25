@@ -653,9 +653,6 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		mask &= ~0xf0000000U;
 		call.store<uint32_t>(call[0], mask);
 	});
-	// Descriptors are not kept: every object answers with the same one, so setting one changes nothing that could be read back.
-	registry.add("SetSecurityInfo", 7, [&objects](ApiCall &call) { call.ret(0); });
-	registry.add("SetNamedSecurityInfoW", 7, [](ApiCall &call) { call.ret(0); });
 	// The access a descriptor grants to the token's account: the entries of its list in order, allow entries adding rights and deny entries
 	// refusing them, for the account, its group, the users of the machine and everyone.
 	registry.add("AccessCheck", 8, [&objects](ApiCall &call) {
@@ -996,67 +993,6 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		const auto sid = well_known_sid(call.u32(1));
 		call.ret(!sid.empty() && sid_length(call, call[0]) == sid.size() && call.read(call[0], sid.size()) == sid);
 	});
-	// A descriptor as one self-relative block that the program frees with LocalFree: the owner, group and ACL pointers point inside it.
-	struct Entry {
-		uint8_t flags;
-		uint32_t mask;
-		std::vector<uint8_t> sid;
-	};
-	const auto answer_descriptor = [&context](ApiCall &call, const std::vector<uint8_t> &owner, const std::vector<uint8_t> &group,
-		const std::vector<Entry> &entries, uint16_t inheritance) {
-		const uint32_t wanted = call.u32(2);
-		std::vector<uint8_t> acl(acl_header);
-		acl[0] = 2;
-		for (const auto &entry : entries) {
-			const uint16_t size = uint16_t(8 + entry.sid.size());
-			const size_t at = acl.size();
-			acl.resize(at + size);
-			acl[at + 1] = entry.flags;
-			std::memcpy(acl.data() + at + 2, &size, 2);
-			std::memcpy(acl.data() + at + 4, &entry.mask, 4);
-			std::memcpy(acl.data() + at + 8, entry.sid.data(), entry.sid.size());
-		}
-		const uint16_t acl_size = uint16_t(acl.size()), count = uint16_t(entries.size());
-		std::memcpy(acl.data() + 2, &acl_size, 2);
-		std::memcpy(acl.data() + 4, &count, 2);
-		std::vector<uint8_t> block(20);
-		const auto place = [&](const std::vector<uint8_t> &bytes) {
-			const uint32_t at = uint32_t(block.size());
-			block.insert(block.end(), bytes.begin(), bytes.end());
-			while (block.size() % 4)
-				block.push_back(0);
-			return at;
-		};
-		const uint32_t owner_at = place(owner), group_at = place(group), dacl_at = place(acl);
-		const uint16_t control = 0x8000 | dacl_present | inheritance;
-		block[0] = 1;
-		std::memcpy(block.data() + 2, &control, 2);
-		std::memcpy(block.data() + 4, &owner_at, 4);
-		std::memcpy(block.data() + 8, &group_at, 4);
-		std::memcpy(block.data() + 16, &dacl_at, 4);
-		const auto memory = context.allocator.allocate(block.size(), true);
-		if (!memory) {
-			call.ret(8);
-			return;
-		}
-		call.write(memory, block);
-		if (call[3] && (wanted & 1))
-			call.store_pointer(call[3], memory + owner_at);
-		if (call[4] && (wanted & 2))
-			call.store_pointer(call[4], memory + group_at);
-		if (call[5] && (wanted & 4))
-			call.store_pointer(call[5], memory + dacl_at);
-		if (call[6] && (wanted & 8))
-			call.store_pointer(call[6], 0);
-		if (call[7])
-			call.store_pointer(call[7], memory);
-		else
-			context.allocator.release(memory);
-		call.ret(0);
-	};
-	// Objects other than files are owned by the account, and readable and usable by everyone.
-	const auto security_info = [answer_descriptor](ApiCall &call) {
-		answer_descriptor(call, user_sid(), make_sid(5, {21, 1000, 1000, 1000, 513}), {{0, 0x1f01ffU, make_sid(1, {0})}}, 0);
 	};
 	// A file or directory carries the list Windows gives it. The drive's root, Windows and the Program Files folders belong to
 	// TrustedInstaller; what an installer creates in them inherits their list and belongs to the administrators. Only those, SYSTEM and
