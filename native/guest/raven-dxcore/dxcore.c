@@ -90,3 +90,101 @@ static BOOL takes_d3d12(adapter *self)
 	}
 	return self->takes_d3d12 == YES;
 }
+
+static yes_or_no WINAPI adapter_has_attribute(adapter_face *face, REFGUID attribute)
+{
+	if (IsEqualGUID(attribute, &has_d3d11) || IsEqualGUID(attribute, &is_gpu))
+		return TRUE;
+	return (IsEqualGUID(attribute, &has_d3d12) || IsEqualGUID(attribute, &has_d3d12_compute)) && takes_d3d12(adapter_of(face));
+}
+
+/* The size of a property, or 0 for none. */
+static SIZE_T size_of_property(const adapter *self, UINT32 property)
+{
+	switch (property) {
+	case PROPERTY_LUID: return sizeof(LUID);
+	case PROPERTY_DRIVER_VERSION: return sizeof(LARGE_INTEGER);
+	case PROPERTY_DESCRIPTION: return lstrlenA(self->name) + 1;
+	case PROPERTY_HARDWARE_ID: return sizeof(hardware_id);
+	case PROPERTY_DRIVER_MODEL: case PROPERTY_PHYSICAL_COUNT: case PROPERTY_ENGINE_COUNT: case PROPERTY_ENGINE_NAME: return sizeof(UINT32);
+	case PROPERTY_COMPUTE_PREEMPTION: case PROPERTY_GRAPHICS_PREEMPTION: return sizeof(UINT32);
+	case PROPERTY_ADAPTER_MEMORY: case PROPERTY_SYSTEM_MEMORY: case PROPERTY_SHARED_MEMORY: return sizeof(UINT64);
+	case PROPERTY_ACG: case PROPERTY_IS_HARDWARE: case PROPERTY_IS_INTEGRATED: case PROPERTY_IS_DETACHABLE: return sizeof(yes_or_no);
+	case PROPERTY_HARDWARE_PARTS: return sizeof(hardware_parts);
+	default: return 0;
+	}
+}
+
+static BOOL is_software(const adapter *self) { return self->about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE; }
+
+static yes_or_no WINAPI adapter_has_property(adapter_face *face, UINT32 property) { return property < PROPERTIES; }
+
+static HRESULT WINAPI adapter_property_size(adapter_face *face, UINT32 property, SIZE_T *out)
+{
+	const SIZE_T size = size_of_property(adapter_of(face), property);
+	if (!out)
+		return E_POINTER;
+	*out = size;
+	return size ? S_OK : DXGI_ERROR_INVALID_CALL;
+}
+
+static HRESULT WINAPI adapter_property(adapter_face *face, UINT32 property, SIZE_T size, void *out)
+{
+	adapter *const self = adapter_of(face);
+	const DXGI_ADAPTER_DESC2 *const about = &self->about;
+	/* Two bytes do for a granularity, although four are asked for. */
+	const SIZE_T needed = property == PROPERTY_COMPUTE_PREEMPTION || property == PROPERTY_GRAPHICS_PREEMPTION ? sizeof(UINT16) : size_of_property(self, property);
+	union {
+		LUID luid;
+		LARGE_INTEGER version;
+		hardware_id id;
+		hardware_parts parts;
+		UINT32 number;
+		UINT16 small_number;
+		UINT64 bytes;
+		yes_or_no yes;
+	} its = {0};
+	if (!needed)
+		return DXGI_ERROR_INVALID_CALL;
+	if (!out)
+		return E_POINTER;
+	if (size < needed || property == PROPERTY_ENGINE_COUNT || property == PROPERTY_ENGINE_NAME) {
+		if (property == PROPERTY_DESCRIPTION && size)
+			*(char *)out = 0;
+		return E_INVALIDARG;
+	}
+	switch (property) {
+	case PROPERTY_LUID:
+		its.luid = about->AdapterLuid;
+		break;
+	case PROPERTY_DRIVER_VERSION:
+		IDXGIAdapter1_CheckInterfaceSupport(self->of, &IID_IDXGIDevice, &its.version);
+		break;
+	case PROPERTY_DESCRIPTION:
+		memcpy(out, self->name, needed);
+		return S_OK;
+	case PROPERTY_HARDWARE_ID:
+		its.id = (hardware_id){about->VendorId, about->DeviceId, about->SubSysId, about->Revision};
+		break;
+	case PROPERTY_HARDWARE_PARTS:
+		its.parts = (hardware_parts){about->VendorId, about->DeviceId, about->SubSysId >> 16, about->SubSysId & 0xffff, about->Revision};
+		break;
+	case PROPERTY_DRIVER_MODEL:
+		its.number = DRIVER_MODEL;
+		break;
+	case PROPERTY_PHYSICAL_COUNT:
+		its.number = 1;
+		break;
+	case PROPERTY_COMPUTE_PREEMPTION:
+		its.small_number = (UINT16)about->ComputePreemptionGranularity;
+		break;
+	case PROPERTY_GRAPHICS_PREEMPTION:
+		its.small_number = (UINT16)about->GraphicsPreemptionGranularity;
+		break;
+	case PROPERTY_ADAPTER_MEMORY:
+		its.bytes = about->DedicatedVideoMemory;
+		break;
+	case PROPERTY_SYSTEM_MEMORY:
+		its.bytes = about->DedicatedSystemMemory;
+		break;
+	case PROPERTY_SHARED_MEMORY:
