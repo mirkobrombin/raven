@@ -771,3 +771,30 @@ void register_locale_api(ApiRegistry &registry, KernelContext &context)
 	register_interface_languages(registry, context);
 	register_regions(registry, context);
 }
+
+// The table of the user's locale (see locales.h), whose first text is its name and whose second number is its own.
+std::vector<uint8_t> locale_table(LocaleSettings &settings)
+{
+	const auto &locale = user_locale();
+	std::vector<uint8_t> table(locale_table_entries * 8, 0xff);
+	std::u16string pool = locale.name + u'\0';
+	for (uint32_t index = 0; index < locale_table_entries; ++index) {
+		const uint32_t kind = index < 0x80 ? index : 0x1000 + index - 0x80;
+		const auto text = kind == font_signature ? std::nullopt : settings.text(locale, kind);
+		if (!text)
+			continue;
+		const uint16_t offset = uint16_t(pool.size()), length = uint16_t(text->size());
+		const uint32_t number = is_number(kind) ? number_of(*text, kind) : UINT32_MAX;
+		std::memcpy(table.data() + index * 8, &offset, 2);
+		std::memcpy(table.data() + index * 8 + 2, &length, 2);
+		std::memcpy(table.data() + index * 8 + 4, &number, 4);
+		pool += *text;
+		pool += u'\0';
+	}
+	const size_t start = table.size();
+	table.resize(start + pool.size() * 2);
+	std::memcpy(table.data() + start, pool.data(), pool.size() * 2);
+	return table;
+}
+
+}
