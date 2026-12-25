@@ -75,3 +75,99 @@ API(HANDLE) SymFindExecutableImage(HANDLE process, PCSTR name, PSTR found, PFIND
 	char path[2048];
 	return SymGetSearchPath(process, path, sizeof path) ? FindExecutableImageEx(name, path, found, callback, context) : NULL;
 }
+
+/* The file of symbols of an image: 1 the image itself, 2 a debug file, 3 the program database. */
+API(BOOL) SymGetSymbolFileW(HANDLE process, PCWSTR path, PCWSTR name, DWORD type, PWSTR symbols, size_t symbols_size, PWSTR debug, size_t debug_size)
+{
+	enum { DATABASE = 3 };
+	SYMSRV_INDEX_INFOW about = {.sizeofstruct = sizeof about};
+	WCHAR *own = path ? NULL : own_path(process), folder[2048], found[MAX_PATH] = L"";
+	if (type != DATABASE || !SymSrvGetFileIndexInfoW(name, &about, 0) || !about.pdbfile[0]) {
+		release(own);
+		return set_error(ERROR_FILE_NOT_FOUND);
+	}
+	/* The folder of the image counts first. */
+	copy_wide(folder, MAX_PATH, name);
+	((WCHAR *)file_part(folder))[0] = 0;
+	lstrcatW(folder, L";");
+	if ((path || own) && lstrlenW(path ? path : own) + lstrlenW(folder) < (int)ARRAYSIZE(folder))
+		lstrcatW(folder, path ? path : own);
+	release(own);
+	const HANDLE file = FindDebugInfoFileExW(about.pdbfile, folder, found, NULL, NULL);
+	if (!file)
+		return FALSE;
+	CloseHandle(file);
+	if (symbols && symbols_size)
+		copy_wide(symbols, symbols_size, about.pdbfile);
+	if (debug && debug_size)
+		copy_wide(debug, debug_size, found);
+	return TRUE;
+}
+
+API(BOOL) SymGetSymbolFile(HANDLE process, PCSTR path, PCSTR name, DWORD type, PSTR symbols, size_t symbols_size, PSTR debug, size_t debug_size)
+{
+	WCHAR *wide_path = path ? wide_copy(path) : NULL, wide_name[MAX_PATH], wide_symbols[MAX_PATH], wide_debug[MAX_PATH];
+	to_wide(wide_name, MAX_PATH, name);
+	const BOOL done = SymGetSymbolFileW(process, wide_path, wide_name, type, wide_symbols, MAX_PATH, wide_debug, MAX_PATH);
+	release(wide_path);
+	if (done && symbols && symbols_size)
+		to_ansi(symbols, (int)symbols_size, wide_symbols);
+	if (done && debug && debug_size)
+		to_ansi(debug, (int)debug_size, wide_debug);
+	return done;
+}
+
+/* Where a file stands in a store: its identity and age, or its date and size. */
+API(BOOL) SymSrvGetFileIndexStringW(HANDLE process, PCWSTR store, PCWSTR path, PWSTR index, size_t size, DWORD flags)
+{
+	SYMSRV_INDEX_INFOW about = {.sizeofstruct = sizeof about};
+	WCHAR text[MAX_PATH + 48];
+	if (!SymSrvGetFileIndexInfoW(path, &about, 0))
+		return FALSE;
+	if (about.timestamp)
+		wsprintfW(text, L"%.200s\\%08X%x\\", about.file, about.timestamp, about.size);
+	else
+		wsprintfW(text, L"%.200s\\%08X%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X%x\\", about.file, about.guid.Data1, about.guid.Data2, about.guid.Data3,
+			about.guid.Data4[0], about.guid.Data4[1], about.guid.Data4[2], about.guid.Data4[3], about.guid.Data4[4], about.guid.Data4[5], about.guid.Data4[6],
+			about.guid.Data4[7], about.age);
+	if ((size_t)lstrlenW(text) >= size)
+		return set_error(ERROR_INSUFFICIENT_BUFFER);
+	copy_wide(index, size, text);
+	return TRUE;
+}
+
+API(BOOL) SymSrvGetFileIndexString(HANDLE process, PCSTR store, PCSTR path, PSTR index, size_t size, DWORD flags)
+{
+	WCHAR wide[MAX_PATH], text[MAX_PATH + 48];
+	to_wide(wide, MAX_PATH, path);
+	if (!SymSrvGetFileIndexStringW(process, NULL, wide, text, ARRAYSIZE(text), flags))
+		return FALSE;
+	if ((size_t)lstrlenW(text) >= size)
+		return set_error(ERROR_INSUFFICIENT_BUFFER);
+	to_ansi(index, (int)size, text);
+	return TRUE;
+}
+
+/* Files are found in stores but not put into them. */
+static void *not_supported(void)
+{
+	SetLastError(ERROR_NOT_SUPPORTED);
+	return NULL;
+}
+
+API(PCSTR) SymSrvStoreFile(HANDLE process, PCSTR store, PCSTR file, DWORD flags) { return not_supported(); }
+API(PCWSTR) SymSrvStoreFileW(HANDLE process, PCWSTR store, PCWSTR file, DWORD flags) { return not_supported(); }
+API(PCSTR) SymSrvStoreSupplement(HANDLE process, const PCTSTR path, PCSTR node, PCSTR file, DWORD flags) { return not_supported(); }
+API(PCWSTR) SymSrvStoreSupplementW(HANDLE process, PCWSTR path, PCWSTR node, PCWSTR file, DWORD flags) { return not_supported(); }
+API(PCSTR) SymSrvGetSupplement(HANDLE process, PCSTR path, PCSTR node, PCSTR file) { return not_supported(); }
+API(PCWSTR) SymSrvGetSupplementW(HANDLE process, PCWSTR path, PCWSTR node, PCWSTR file) { return not_supported(); }
+API(PCSTR) SymSrvDeltaName(HANDLE process, PCSTR path, PCSTR type, PCSTR first, PCSTR second) { return not_supported(); }
+API(PCWSTR) SymSrvDeltaNameW(HANDLE process, PCWSTR path, PCWSTR type, PCWSTR first, PCWSTR second) { return not_supported(); }
+API(BOOL) SymAddSourceStream(HANDLE process, ULONG64 base, PCSTR name, PBYTE bytes, size_t size) { return set_error(ERROR_NOT_SUPPORTED); }
+API(BOOL) SymAddSourceStreamA(HANDLE process, ULONG64 base, PCSTR name, PBYTE bytes, size_t size) { return set_error(ERROR_NOT_SUPPORTED); }
+API(BOOL) SymAddSourceStreamW(HANDLE process, ULONG64 base, PCWSTR name, PBYTE bytes, size_t size) { return set_error(ERROR_NOT_SUPPORTED); }
+API(BOOL) SymGetSourceFileFromToken(HANDLE process, PVOID token, PCSTR parameters, PSTR path, DWORD size) { return set_error(ERROR_INVALID_PARAMETER); }
+API(BOOL) SymGetSourceFileFromTokenW(HANDLE process, PVOID token, PCWSTR parameters, PWSTR path, DWORD size) { return set_error(ERROR_INVALID_PARAMETER); }
+API(BOOL) SymGetSourceVarFromToken(HANDLE process, PVOID token, PCSTR parameters, PCSTR name, PSTR value, DWORD size) { return set_error(ERROR_INVALID_PARAMETER); }
+API(BOOL) SymGetSourceVarFromTokenW(HANDLE process, PVOID token, PCWSTR parameters, PCWSTR name, PWSTR value, DWORD size) { return set_error(ERROR_INVALID_PARAMETER); }
+API(BOOL) SymEnumSourceFileTokens(HANDLE process, ULONG64 base, PVOID callback) { return set_error(ERROR_NOT_SUPPORTED); }
