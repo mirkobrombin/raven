@@ -84,3 +84,32 @@ HRESULT effects_find(const effect_path *path, const GUID *id, DWORD index, const
 			return IMediaObject_QueryInterface(path->each[at].object, iid, out);
 	return DSERR_OBJECTNOTFOUND;
 }
+
+/* Processes up to `frames` from the frame of the cursor on, going round in a looping buffer, and answers where they are. */
+const BYTE *effects_ahead(effect_path *path, const buffer_data *data, DWORD frame, UINT64 frames, BOOL looping)
+{
+	const DWORD block = data->format.Format.nBlockAlign, size = data->size / block, whole = looping ? size : size - frame;
+	if (path->begin != frame)
+		path->ahead = 0;
+	path->begin = frame;
+	const DWORD wanted = frames < whole ? (DWORD)frames : whole;
+	while (path->ahead < wanted) {
+		const DWORD at = (frame + path->ahead) % size;
+		DWORD count = wanted - path->ahead;
+		if (count > size - at)
+			count = size - at;
+		BYTE *const sounds = path->memory + (SIZE_T)at * block;
+		memcpy(sounds, data->memory + (SIZE_T)at * block, (SIZE_T)count * block);
+		for (DWORD index = 0; index < path->count; index++)
+			IMediaObjectInPlace_Process(path->each[index].in_place, count * block, sounds, 0, DMO_INPLACE_NORMAL);
+		path->ahead += count;
+	}
+	return path->memory;
+}
+
+/* The cursor went on by `frames`, to `frame`. */
+void effects_passed(effect_path *path, DWORD frame, UINT64 frames)
+{
+	path->ahead = frames < path->ahead ? path->ahead - (DWORD)frames : 0;
+	path->begin = frame;
+}
