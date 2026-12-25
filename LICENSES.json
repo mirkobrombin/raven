@@ -1481,6 +1481,7 @@
         "native/guest/raven-small/powrprof.c",
         "native/guest/raven-small/qwave.c",
         "native/guest/raven-small/rasdlg.c",
+        "native/guest/raven-small/riched32.c",
         "native/guest/raven-small/rtutils.c",
         "native/guest/raven-small/samcli.def",
         "native/guest/raven-small/schannel.def",
