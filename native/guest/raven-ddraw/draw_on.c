@@ -256,3 +256,29 @@ HRESULT copy_surface(surface *to, const RECT *target, surface *from, const RECT 
 	place = *target;
 	return copy(to, &place, from, source, &rule, TRUE);
 }
+
+HRESULT copy_fast(surface *to, DWORD x, DWORD y, surface *from, const RECT *source, DWORD flags)
+{
+	const RECT all = {0, 0, from ? from->about.dwWidth : 0, from ? from->about.dwHeight : 0};
+	const DWORD keys = flags & (DDBLTFAST_SRCCOLORKEY | DDBLTFAST_DESTCOLORKEY);
+	if (!from)
+		return DDERR_INVALIDPARAMS;
+	if (to->clip)
+		return DDERR_BLTFASTCANTCLIP;
+	if (!source)
+		source = &all;
+	const RECT target = {(LONG)x, (LONG)y, (LONG)x + source->right - source->left, (LONG)y + source->bottom - source->top};
+	if (!inside(from, source) || !inside(to, &target))
+		return DDERR_INVALIDRECT;
+	HRESULT status = ready(to);
+	if (SUCCEEDED(status) && from != to)
+		status = ready(from);
+	if (FAILED(status))
+		return status;
+	if (!same_format(&to->about.ddpfPixelFormat, &from->about.ddpfPixelFormat))
+		return DDERR_UNSUPPORTED;
+	if ((keys & DDBLTFAST_SRCCOLORKEY && !(from->about.dwFlags & DDSD_CKSRCBLT)) || (keys & DDBLTFAST_DESTCOLORKEY && !(to->about.dwFlags & DDSD_CKDESTBLT)))
+		return DDERR_INVALIDPARAMS;
+	const copy_rule rule = {(keys & DDBLTFAST_SRCCOLORKEY) != 0, (keys & DDBLTFAST_DESTCOLORKEY) != 0, from->about.ddckCKSrcBlt, to->about.ddckCKDestBlt, FALSE, FALSE};
+	return copy(to, &target, from, source, &rule, FALSE);
+}
