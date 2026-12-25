@@ -1553,6 +1553,85 @@ static BOOL fn_msgbox(builtin_call *c)
 	return set_long(c, answer);
 }
 
+/* InputBox builds its dialog here: the question, a line to answer in, and two buttons. */
+
+enum { ASK_TEXT = 100, ASK_ANSWER };
+
+typedef struct {
+	const WCHAR *prompt, *title, *answer;
+	BOOL placed;
+	LONG x, y;
+	BSTR given;
+} question;
+
+static INT_PTR CALLBACK ask_message(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	question *const own = (question *)GetWindowLongPtrW(dialog, DWLP_USER);
+	if (message == WM_INITDIALOG) {
+		question *const now = (question *)lparam;
+		SetWindowLongPtrW(dialog, DWLP_USER, lparam);
+		SetWindowTextW(dialog, now->title);
+		SetDlgItemTextW(dialog, ASK_TEXT, now->prompt);
+		SetDlgItemTextW(dialog, ASK_ANSWER, now->answer);
+		/* The place is given in twentieths of a point. */
+		if (now->placed) {
+			const HDC screen = GetDC(NULL);
+			const int across = GetDeviceCaps(screen, LOGPIXELSX), down = GetDeviceCaps(screen, LOGPIXELSY);
+			ReleaseDC(NULL, screen);
+			SetWindowPos(dialog, NULL, MulDiv(now->x, across, 1440), MulDiv(now->y, down, 1440), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+		}
+		SetForegroundWindow(dialog);
+		return TRUE;
+	}
+	if (message == WM_COMMAND && (LOWORD(wparam) == IDOK || LOWORD(wparam) == IDCANCEL)) {
+		if (LOWORD(wparam) == IDOK) {
+			const int length = GetWindowTextLengthW(GetDlgItem(dialog, ASK_ANSWER));
+			if ((own->given = SysAllocStringLen(NULL, length)))
+				GetDlgItemTextW(dialog, ASK_ANSWER, own->given, length + 1);
+		}
+		EndDialog(dialog, LOWORD(wparam));
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static WORD *template_text(WORD *to, const WCHAR *text)
+{
+	const size_t length = wcslen(text) + 1;
+	memcpy(to, text, length * sizeof(WCHAR));
+	return to + length;
+}
+
+static WORD *template_item(WORD *to, DWORD style, short x, short y, short width, short height, WORD id, WORD kind, const WCHAR *text)
+{
+	DLGITEMTEMPLATE *const item = (DLGITEMTEMPLATE *)(((ULONG_PTR)to + 3) & ~(ULONG_PTR)3);
+	*item = (DLGITEMTEMPLATE){ WS_CHILD | WS_VISIBLE | style, 0, x, y, width, height, id };
+	to = (WORD *)(item + 1);
+	*to++ = 0xffff;
+	*to++ = kind;
+	to = template_text(to, text);
+	*to++ = 0;
+	return to;
+}
+
+static BOOL ask(question *own, HWND owner)
+{
+	__attribute__((aligned(4))) WORD space[256] = { 0 };
+	DLGTEMPLATE *const dialog = (DLGTEMPLATE *)space;
+	*dialog = (DLGTEMPLATE){ DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 4, 0, 0, 250, 90 };
+	WORD *to = (WORD *)(dialog + 1);
+	/* No menu, the usual class and no title yet, then the font. */
+	to += 3;
+	*to++ = 8;
+	to = template_text(to, L"MS Shell Dlg");
+	to = template_item(to, SS_LEFT | SS_NOPREFIX, 7, 7, 175, 55, ASK_TEXT, 0x82, L"");
+	to = template_item(to, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 7, 70, 236, 13, ASK_ANSWER, 0x81, L"");
+	to = template_item(to, BS_DEFPUSHBUTTON | WS_TABSTOP, 193, 7, 50, 14, IDOK, 0x80, L"OK");
+	template_item(to, BS_PUSHBUTTON | WS_TABSTOP, 193, 25, 50, 14, IDCANCEL, 0x80, L"Cancel");
+	return DialogBoxIndirectParamW(NULL, dialog, owner, ask_message, (LPARAM)own) == IDOK;
+}
+}
+
 /* Constants that read as functions with no arguments. */
 static BOOL constant_text(builtin_call *c, const WCHAR *text, UINT length) { return set_text(c, text, length); }
 static BOOL fn_vbcrlf(builtin_call *c) { return constant_text(c, L"\r\n", 2); }
