@@ -378,7 +378,7 @@ static HRESULT environment_invoke(sr_object *self, DISPID id, WORD flags, DISPPA
 	return hr;
 }
 
-static const sr_class environment_class = { environment_members, environment_invoke, NULL };
+static const sr_class environment_class = { environment_members, environment_invoke, NULL, L"IWshEnvironment" };
 
 HRESULT wsh_environment_new(const WCHAR *kind, VARIANT *result)
 {

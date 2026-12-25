@@ -62,7 +62,7 @@ static void exec_destroy(sr_object *self)
 	CloseHandle(e->process.hThread);
 }
 
-static const sr_class exec_class = { members, exec_invoke, exec_destroy };
+static const sr_class exec_class = { members, exec_invoke, exec_destroy, L"WshExec" };
 
 /* A pipe whose one end the child inherits; the other end stays here. */
 static BOOL pipe_for_child(HANDLE *child, HANDLE *ours, BOOL child_reads)
