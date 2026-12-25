@@ -90,3 +90,60 @@ static void put_two(struct Text *text, DWORD value)
 	text_char(text, (WCHAR)(L'0' + value / 10 % 10));
 	text_char(text, (WCHAR)(L'0' + value % 10));
 }
+
+/* "2024-05-31T14:30:00" from the options, today and now when they do not say. */
+static BSTR start_of(const WCHAR *time, const WCHAR *date)
+{
+	SYSTEMTIME now;
+	ULONGLONG parts[3];
+	struct Text text = {0};
+	GetLocalTime(&now);
+	now.wSecond = 0;
+	if (date && *date) {
+		int part = 0;
+		parts[0] = parts[1] = parts[2] = 0;
+		for (; *date && part < 3; ++date)
+			if (digit(*date))
+				parts[part] = parts[part] * 10 + (ULONGLONG)(*date - L'0');
+			else
+				++part;
+		/* Month first, or the day where the user's language has it so. */
+		WCHAR order[4] = L"0";
+		GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_IDATE, order, 4);
+		now.wDay = (WORD)parts[order[0] == L'0' ? 1 : order[0] == L'1' ? 0 : 2];
+		now.wMonth = (WORD)parts[order[0] == L'0' ? 0 : 1];
+		now.wYear = (WORD)parts[order[0] == L'2' ? 0 : 2];
+	}
+	if (time && digit(time[0]) && digit(time[1]) && time[2] == L':' && digit(time[3]) && digit(time[4])) {
+		now.wHour = (WORD)((time[0] - L'0') * 10 + time[1] - L'0');
+		now.wMinute = (WORD)((time[3] - L'0') * 10 + time[4] - L'0');
+	}
+	put_number(&text, now.wYear, FALSE);
+	text_char(&text, L'-');
+	put_two(&text, now.wMonth);
+	text_char(&text, L'-');
+	put_two(&text, now.wDay);
+	text_char(&text, L'T');
+	put_two(&text, now.wHour);
+	text_char(&text, L':');
+	put_two(&text, now.wMinute);
+	text_put(&text, L":00");
+	return SysAllocString(text.data);
+}
+
+static short days_of(const WCHAR *given)
+{
+	static const WCHAR *const names[] = {L"SUN", L"MON", L"TUE", L"WED", L"THU", L"FRI", L"SAT"};
+	SYSTEMTIME now;
+	short days = 0;
+	GetLocalTime(&now);
+	if (!given || !*given)
+		return (short)(1 << now.wDayOfWeek);
+	if (*given == L'*')
+		return 0x7f;
+	for (; *given; ++given)
+		for (int index = 0; index < 7; ++index)
+			if (starts(given, names[index]))
+				days |= (short)(1 << index);
+	return days ? days : (short)(1 << now.wDayOfWeek);
+}
