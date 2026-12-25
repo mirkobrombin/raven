@@ -806,3 +806,89 @@ static HRESULT WINAPI recordset_put_LockType(_ADORecordset *face, LockTypeEnum l
 }
 
 static HRESULT WINAPI recordset_get_MaxRecords(_ADORecordset *face, ADO_LONGPTR *out) { return give_size(((recordset *)face)->most, out); }
+
+static HRESULT WINAPI recordset_put_MaxRecords(_ADORecordset *face, ADO_LONGPTR most)
+{
+	recordset *const self = (recordset *)face;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	if (most < 0)
+		return fail(adErrInvalidArgument);
+	self->most = min(most, WHOLE);
+	return S_OK;
+}
+
+/* How many rows there are, or -1 when a recordset that only goes forward cannot tell. */
+static HRESULT count_rows(recordset *self, ADO_LONGPTR *out)
+{
+	HRESULT status = need_open(self);
+	BOOL there;
+	if (FAILED(status))
+		return status;
+	leave_out_removed(self);
+	*out = -1;
+	if (is_forward_only(self) && filter_group(self) == adFilterNone && !self->chosen)
+		return S_OK;
+	if (SUCCEEDED(status = recordset_reach(self, WHOLE, &there)))
+		*out = self->view.count;
+	return status;
+}
+
+static HRESULT WINAPI recordset_get_RecordCount(_ADORecordset *face, ADO_LONGPTR *out) { return out ? count_rows((recordset *)face, out) : E_POINTER; }
+
+static HRESULT WINAPI recordset_putref_Source(_ADORecordset *face, IDispatch *what)
+{
+	recordset *const self = (recordset *)face;
+	object *command;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	if (!is_command((IUnknown *)what, &command))
+		return fail(adErrInvalidArgument);
+	set_command(self, command);
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_put_Source(_ADORecordset *face, BSTR source)
+{
+	recordset *const self = (recordset *)face;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	set_command(self, NULL);
+	return set_text(&self->source, source);
+}
+
+static HRESULT WINAPI recordset_get_Source(_ADORecordset *face, VARIANT *out)
+{
+	const recordset *const self = (recordset *)face;
+	if (!out)
+		return E_POINTER;
+	V_VT(out) = VT_BSTR;
+	return give_text(self->command ? command_words(self->command) : self->source, &V_BSTR(out));
+}
+
+/* changing rows */
+
+/* Sets the values of a list of fields, or of one. */
+static HRESULT set_values(recordset *self, const VARIANT *fields, const VARIANT *values)
+{
+	const SAFEARRAY *names = NULL, *given = NULL;
+	HRESULT status = S_OK;
+	int place;
+	ULONG index;
+	while (V_VT(fields) == (VT_BYREF | VT_VARIANT))
+		fields = V_VARIANTREF(fields);
+	while (V_VT(values) == (VT_BYREF | VT_VARIANT))
+		values = V_VARIANTREF(values);
+	if (V_VT(fields) & VT_ARRAY)
+		names = V_VT(fields) & VT_BYREF ? *V_ARRAYREF(fields) : V_ARRAY(fields);
+	if (V_VT(values) & VT_ARRAY)
+		given = V_VT(values) & VT_BYREF ? *V_ARRAYREF(values) : V_ARRAY(values);
+	if (!names)
+		return FAILED(status = field_column(self, fields, &place)) ? status : field_set(self, place, values);
+	if (!given || names->cbElements != sizeof(VARIANT) || given->cbElements != sizeof(VARIANT) || names->rgsabound[0].cElements != given->rgsabound[0].cElements)
+		return fail(adErrInvalidArgument);
+	for (index = 0; index < names->rgsabound[0].cElements && SUCCEEDED(status); ++index)
+		if (SUCCEEDED(status = field_column(self, (const VARIANT *)names->pvData + index, &place)))
+			status = field_set(self, place, (const VARIANT *)given->pvData + index);
+	return status;
+}
