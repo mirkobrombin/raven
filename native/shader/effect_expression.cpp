@@ -900,3 +900,10 @@ std::vector<uint8_t> expression_program(const Program &program, const Expr &expr
 {
 	return Expression(program, parameter).build(expr, width);
 }
+
+std::vector<uint8_t> typed_expression_program(const Program &program, const Expr &expr, const FindParameter &parameter, uint32_t width, bool pack_rows)
+{
+	return TypedExpression(program, parameter, pack_rows).build_container(expr, width);
+}
+
+}
