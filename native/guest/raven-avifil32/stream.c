@@ -179,3 +179,100 @@ EXPORT HRESULT WINAPI AVIStreamInfoA(PAVISTREAM stream, LPAVISTREAMINFOA info, L
 	WideCharToMultiByte(CP_ACP, 0, wide.szName, -1, info->szName, sizeof info->szName, NULL, NULL);
 	return status;
 }
+
+EXPORT LONG WINAPI AVIStreamFindSample(PAVISTREAM stream, LONG position, LONG flags)
+{
+	return stream ? stream->lpVtbl->FindSample(stream, position, flags) : -1;
+}
+EXPORT HRESULT WINAPI AVIStreamReadFormat(PAVISTREAM stream, LONG position, LPVOID format, LONG *size)
+{
+	return stream ? stream->lpVtbl->ReadFormat(stream, position, format, size) : AVIERR_BADHANDLE;
+}
+EXPORT HRESULT WINAPI AVIStreamSetFormat(PAVISTREAM stream, LONG position, LPVOID format, LONG size)
+{
+	return stream ? stream->lpVtbl->SetFormat(stream, position, format, size) : AVIERR_BADHANDLE;
+}
+EXPORT HRESULT WINAPI AVIStreamReadData(PAVISTREAM stream, DWORD id, LPVOID bytes, LONG *size)
+{
+	return stream ? stream->lpVtbl->ReadData(stream, id, bytes, size) : AVIERR_BADHANDLE;
+}
+EXPORT HRESULT WINAPI AVIStreamWriteData(PAVISTREAM stream, DWORD id, LPVOID bytes, LONG size)
+{
+	return stream ? stream->lpVtbl->WriteData(stream, id, bytes, size) : AVIERR_BADHANDLE;
+}
+EXPORT HRESULT WINAPI AVIStreamRead(PAVISTREAM stream, LONG start, LONG samples, LPVOID buffer, LONG room, LONG *bytes, LONG *count)
+{
+	return stream ? stream->lpVtbl->Read(stream, start, samples, buffer, room, bytes, count) : AVIERR_BADHANDLE;
+}
+EXPORT HRESULT WINAPI AVIStreamWrite(PAVISTREAM stream, LONG start, LONG samples, LPVOID bytes, LONG size, DWORD flags, LONG *written, LONG *written_bytes)
+{
+	return stream ? stream->lpVtbl->Write(stream, start, samples, bytes, size, flags, written, written_bytes) : AVIERR_BADHANDLE;
+}
+
+EXPORT LONG WINAPI AVIStreamStart(PAVISTREAM stream)
+{
+	AVISTREAMINFOW info;
+	return stream && SUCCEEDED(stream->lpVtbl->Info(stream, &info, sizeof info)) ? (LONG)info.dwStart : -1;
+}
+
+EXPORT LONG WINAPI AVIStreamLength(PAVISTREAM stream)
+{
+	AVISTREAMINFOW info;
+	return stream && SUCCEEDED(stream->lpVtbl->Info(stream, &info, sizeof info)) ? (LONG)info.dwLength : -1;
+}
+
+/* In thousandths of a second. */
+EXPORT LONG WINAPI AVIStreamTimeToSample(PAVISTREAM stream, LONG time)
+{
+	AVISTREAMINFOW info;
+	LONGLONG sample;
+	if (!stream || time < 0 || FAILED(stream->lpVtbl->Info(stream, &info, sizeof info)) || !info.dwScale || !info.dwRate)
+		return -1;
+	sample = ((LONGLONG)time * info.dwRate + info.dwScale * 500LL) / (info.dwScale * 1000LL);
+	return sample < info.dwStart ? (LONG)info.dwStart : sample >= (LONGLONG)info.dwStart + info.dwLength ? (LONG)(info.dwStart + info.dwLength - 1) : (LONG)sample;
+}
+
+EXPORT LONG WINAPI AVIStreamSampleToTime(PAVISTREAM stream, LONG sample)
+{
+	AVISTREAMINFOW info;
+	if (!stream || FAILED(stream->lpVtbl->Info(stream, &info, sizeof info)) || !info.dwScale || !info.dwRate)
+		return -1;
+	sample = max(sample, (LONG)info.dwStart);
+	sample = min(sample, (LONG)(info.dwStart + info.dwLength));
+	return (LONG)(((LONGLONG)sample * info.dwScale * 1000 + info.dwRate / 2) / info.dwRate);
+}
+
+EXPORT HRESULT WINAPI AVIStreamBeginStreaming(PAVISTREAM stream, LONG start, LONG end, LONG rate)
+{
+	IAVIStreaming *streaming;
+	HRESULT status;
+	if (!stream)
+		return AVIERR_BADHANDLE;
+	if (FAILED(IAVIStream_QueryInterface(stream, &IID_IAVIStreaming, (void **)&streaming)))
+		return AVIERR_OK;
+	status = streaming->lpVtbl->Begin(streaming, start, end, rate);
+	streaming->lpVtbl->Release(streaming);
+	return status;
+}
+
+EXPORT HRESULT WINAPI AVIStreamEndStreaming(PAVISTREAM stream)
+{
+	IAVIStreaming *streaming;
+	if (stream && SUCCEEDED(IAVIStream_QueryInterface(stream, &IID_IAVIStreaming, (void **)&streaming))) {
+		streaming->lpVtbl->End(streaming);
+		streaming->lpVtbl->Release(streaming);
+	}
+	return AVIERR_OK;
+}
+
+void *stream_format(IAVIStream *stream, LONG position, LONG *size)
+{
+	void *format;
+	*size = 0;
+	if (FAILED(stream->lpVtbl->ReadFormat(stream, position, NULL, size)) || *size <= 0 || !(format = grab(*size)))
+		return NULL;
+	if (SUCCEEDED(stream->lpVtbl->ReadFormat(stream, position, format, size)))
+		return format;
+	drop(format);
+	return NULL;
+}
