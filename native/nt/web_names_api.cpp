@@ -232,3 +232,101 @@ Identity read_identity(ApiCall &call, uint64_t address)
 	}
 	return identity;
 }
+
+uint64_t make_identity(ApiCall &call, KernelContext &context, const Identity &identity)
+{
+	constexpr uint32_t wide_texts = 2;
+	const uint64_t flags_at = part_at(call, 0, 3);
+	uint64_t size = flags_at + 8;
+	for (const auto &part : identity.parts)
+		size += part ? 2 * (part->size() + 1) : 0;
+	const auto address = context.allocator.allocate(size);
+	if (!address)
+		return 0;
+	uint64_t text = address + flags_at + 8;
+	for (size_t part = 0; part < 3; ++part) {
+		if (!identity.parts[part])
+			continue;
+		const auto &value = *identity.parts[part];
+		call.store_pointer(part_at(call, address, part), text);
+		call.store<uint32_t>(part_at(call, address, part) + call.pointer_width(), uint32_t(value.size()));
+		call.put_wide(text, value, value.size() + 1);
+		text += 2 * (value.size() + 1);
+	}
+	call.store<uint32_t>(address + flags_at, wide_texts);
+	return address;
+}
+
+void register_identities(ApiRegistry &registry, KernelContext &context)
+{
+	constexpr uint32_t no_memory = 0x80090300, invalid_token = 0x80090308;
+	auto &allocator = context.allocator;
+	const auto copy_text = [&allocator](ApiCall &call, const std::optional<std::u16string> &text) -> uint64_t {
+		const auto address = text ? allocator.allocate(2 * (text->size() + 1)) : 0;
+		if (address)
+			call.put_wide(address, *text, text->size() + 1);
+		return address;
+	};
+	// SspiEncodeStringsAsAuthIdentity(user, domain, password, identity)
+	registry.add("SspiEncodeStringsAsAuthIdentity", 4, [&context](ApiCall &call) {
+		Identity identity;
+		for (size_t part = 0; part < 3; ++part)
+			if (call[part])
+				identity.parts[part] = call.wide(call[part], 4096);
+		auto &[user, domain, password] = identity.parts;
+		if (!call[3] || (!user && !domain && !password))
+			return call.ret(invalid_token);
+		if (const auto split = user && !domain ? user->find(u'\\') : std::u16string::npos; split != std::u16string::npos) {
+			domain = user->substr(0, split);
+			user->erase(0, split + 1);
+		}
+		const auto made = make_identity(call, context, identity);
+		call.store_pointer(call[3], made);
+		call.ret(made ? 0 : no_memory);
+	});
+	registry.add("SspiEncodeAuthIdentityAsStrings", 4, [copy_text](ApiCall &call) {
+		if (!call[0] || !call[1] || !call[2])
+			return call.ret(invalid_token);
+		const auto identity = read_identity(call, call[0]);
+		for (size_t part = 0; part < 3; ++part)
+			if (call[part + 1])
+				call.store_pointer(call[part + 1], copy_text(call, identity.parts[part]));
+		call.ret(0);
+	});
+	registry.add("SspiCopyAuthIdentity", 2, [&context](ApiCall &call) {
+		if (!call[0] || !call[1])
+			return call.ret(invalid_token);
+		const auto made = make_identity(call, context, read_identity(call, call[0]));
+		call.store_pointer(call[1], made);
+		call.ret(made ? 0 : no_memory);
+	});
+	for (const char *name : {"SspiFreeAuthIdentity", "SspiLocalFree"})
+		registry.add(name, 1, [&allocator](ApiCall &call) {
+			if (call[0])
+				allocator.release(call[0]);
+			call.ret(0);
+		});
+	registry.add("SspiZeroAuthIdentity", 1, [](ApiCall &call) {
+		if (call[0]) {
+			const auto at = part_at(call, call[0], 2), password = call.load_pointer(at);
+			if (const uint32_t length = call.load<uint32_t>(at + call.pointer_width()); password && length)
+				call.write(password, std::vector<uint8_t>(size_t(length) * 2));
+		}
+		call.ret(0);
+	});
+	// No other program can read the memory of this one, so a password stays there as it is.
+	registry.add("SspiIsAuthIdentityEncrypted", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("SspiEncryptAuthIdentity", 1, [](ApiCall &call) { call.ret(call[0] ? 0 : invalid_token); });
+	registry.add("SspiDecryptAuthIdentity", 1, [](ApiCall &call) { call.ret(call[0] ? 0 : invalid_token); });
+	registry.add("SspiValidateAuthIdentity", 1, [](ApiCall &call) { call.ret(call[0] ? 0 : invalid_token); });
+}
+
+}
+
+void register_web_names_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_addresses(registry);
+	register_identities(registry, context);
+}
+
+}
