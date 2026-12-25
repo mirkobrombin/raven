@@ -236,3 +236,99 @@ static BOOL taken_out(const ACCESS_ALLOWED_ACE *one)
 	}
 	return FALSE;
 }
+
+/* The list as it is to be: denials first, then what is granted, then what comes from the folder above. */
+static DWORD apply(const WCHAR *path)
+{
+	PACL list = NULL;
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	SECURITY_INFORMATION what = 0;
+	const BOOL folder = is_folder(path);
+	DWORD status = GetNamedSecurityInfoW((WCHAR *)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &list, NULL, &descriptor);
+	if (status)
+		return status;
+	const DWORD room = (list ? list->AclSize : 0) + 1024 + change_count * 128;
+	ACL *const made = allocate(room);
+	InitializeAcl(made, room, ACL_REVISION);
+	for (int pass = 0; pass < 3; ++pass) {
+		for (DWORD index = 0; pass < 2 && index < change_count; ++index) {
+			const change *const each = &changes[index];
+			const DWORD inherit = folder ? each->inherit : 0;
+			if (pass == 0 && each->kind == DENY)
+				AddAccessDeniedAceEx(made, ACL_REVISION, inherit, each->rights, each->who);
+			if (pass == 1 && (each->kind == GRANT || each->kind == REPLACE) && each->rights)
+				AddAccessAllowedAceEx(made, ACL_REVISION, inherit, each->rights, each->who);
+		}
+		for (DWORD index = 0; !fresh && !reset && list && index < list->AceCount; ++index) {
+			ACCESS_ALLOWED_ACE *one;
+			if (!GetAce(list, index, (void **)&one))
+				continue;
+			const BOOL inherited = (one->Header.AceFlags & INHERITED_ACE) != 0, denies = one->Header.AceType == ACCESS_DENIED_ACE_TYPE;
+			if ((inherited ? 2 : denies ? 0 : 1) != pass || taken_out(one) || (inherited && inheritance == L'R'))
+				continue;
+			if (inherited && inheritance == L'D')
+				one->Header.AceFlags &= (BYTE)~INHERITED_ACE;
+			AddAce(made, ACL_REVISION, MAXDWORD, one, one->Header.AceSize);
+		}
+	}
+	if (change_count || inheritance || reset)
+		what |= DACL_SECURITY_INFORMATION;
+	if (inheritance)
+		what |= inheritance == L'E' ? UNPROTECTED_DACL_SECURITY_INFORMATION : PROTECTED_DACL_SECURITY_INFORMATION;
+	if (reset)
+		what |= UNPROTECTED_DACL_SECURITY_INFORMATION;
+	if (owner)
+		what |= OWNER_SECURITY_INFORMATION;
+	status = SetNamedSecurityInfoW((WCHAR *)path, SE_FILE_OBJECT, what, owner, NULL, made, NULL);
+	release(made);
+	LocalFree(descriptor);
+	return status;
+}
+
+static void handle(const WCHAR *path)
+{
+	const BOOL changing = change_count || inheritance || owner || reset;
+	const DWORD status = changing ? apply(path) : show(path);
+	if (status) {
+		++failed;
+		put_error(path, status);
+		if (!go_on)
+			ExitProcess(status);
+		return;
+	}
+	++handled;
+	if (changing && !quiet) {
+		struct Text text = {0};
+		text_put(&text, L"processed file: ");
+		text_put(&text, path);
+		text_put(&text, L"\r\n");
+		say_text(&text);
+		release(text.data);
+	}
+}
+
+/* The files of a folder that match, and with /T those in the folders below. */
+static DWORD walk(const WCHAR *folder, const WCHAR *pattern, BOOL deeper)
+{
+	WIN32_FIND_DATAW about;
+	WCHAR *const all = joined(folder, L"*");
+	DWORD found = 0;
+	const HANDLE search = FindFirstFileW(all, &about);
+	release(all);
+	if (search == INVALID_HANDLE_VALUE)
+		return 0;
+	do {
+		if (equal(about.cFileName, L".") || equal(about.cFileName, L".."))
+			continue;
+		WCHAR *const path = joined(folder, about.cFileName);
+		if (matches(pattern, about.cFileName)) {
+			++found;
+			handle(path);
+		}
+		if (deeper && about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY && !(about.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+			found += walk(path, pattern, TRUE);
+		release(path);
+	} while (FindNextFileW(search, &about));
+	FindClose(search);
+	return found;
+}
