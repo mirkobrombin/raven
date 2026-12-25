@@ -250,3 +250,81 @@ static DWORD keep_heaviest(DWORD *bones, float *weights, DWORD count, DWORD most
 	}
 	return kept;
 }
+
+static HRESULT WINAPI skin_most_for_face(ID3DXSkinInfo *iface, IDirect3DIndexBuffer9 *indices, DWORD faces, DWORD *out)
+{
+	const skin *const self = SELF(iface);
+	D3DINDEXBUFFER_DESC shape;
+	influences all;
+	void *data;
+	DWORD most = 0;
+	if (!indices || !out)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = IDirect3DIndexBuffer9_GetDesc(indices, &shape);
+	if (FAILED(result) || FAILED(result = list_influences(self, &all)))
+		return result;
+	DWORD *const bones = ALLOC(MAX(all.most, 1) * 3 * sizeof *bones);
+	float *const weights = ALLOC(MAX(all.most, 1) * 3 * sizeof *weights);
+	result = bones && weights ? IDirect3DIndexBuffer9_Lock(indices, 0, 0, &data, D3DLOCK_READONLY) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result)) {
+		faces = MIN(faces, shape.Size / (shape.Format == D3DFMT_INDEX32 ? 12 : 6));
+		for (DWORD face = 0; face < faces; ++face) {
+			DWORD corners[3];
+			for (UINT corner = 0; corner < 3; ++corner)
+				corners[corner] = shape.Format == D3DFMT_INDEX32 ? ((const DWORD *)data)[face * 3 + corner] : ((const WORD *)data)[face * 3 + corner];
+			if (corners[0] < self->vertices && corners[1] < self->vertices && corners[2] < self->vertices)
+				most = MAX(most, face_bones(&all, corners, bones, weights));
+		}
+		result = IDirect3DIndexBuffer9_Unlock(indices);
+		*out = most;
+	}
+	FREE(bones);
+	FREE(weights);
+	free_influences(&all);
+	return result;
+}
+
+static HRESULT WINAPI skin_set_lowest(ID3DXSkinInfo *iface, FLOAT weight)
+{
+	SELF(iface)->lowest = weight;
+	return D3D_OK;
+}
+
+static FLOAT WINAPI skin_lowest(ID3DXSkinInfo *iface)
+{
+	return SELF(iface)->lowest;
+}
+
+static HRESULT WINAPI skin_set_name(ID3DXSkinInfo *iface, DWORD index, const char *name)
+{
+	bone *const own = bone_of(iface, index);
+	if (!own || !name)
+		return D3DERR_INVALIDCALL;
+	char *const copy = copy_text(name);
+	if (!copy)
+		return E_OUTOFMEMORY;
+	FREE(own->name);
+	own->name = copy;
+	return D3D_OK;
+}
+
+static const char *WINAPI skin_name(ID3DXSkinInfo *iface, DWORD index)
+{
+	const bone *const own = bone_of(iface, index);
+	return own ? own->name : NULL;
+}
+
+static HRESULT WINAPI skin_set_offset(ID3DXSkinInfo *iface, DWORD index, const D3DXMATRIX *matrix)
+{
+	bone *const own = bone_of(iface, index);
+	if (!own || !matrix)
+		return D3DERR_INVALIDCALL;
+	own->offset = *matrix;
+	return D3D_OK;
+}
+
+static D3DXMATRIX *WINAPI skin_offset(ID3DXSkinInfo *iface, DWORD index)
+{
+	bone *const own = bone_of(iface, index);
+	return own ? &own->offset : NULL;
+}
