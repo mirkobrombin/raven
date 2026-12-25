@@ -163,3 +163,82 @@ class EXPORT allocator<void> {};
 
 template <class E>
 struct EXPORT char_traits {};
+
+/* The two kinds of characters differ in the type that also has room for the end of a file. */
+template <class E, class I, int END>
+struct raven_traits {
+	static size_t length(const E *text)
+	{
+		size_t count = 0;
+		while (text[count])
+			++count;
+		return count;
+	}
+	static int compare(const E *one, const E *two, size_t count)
+	{
+		for (; count; --count, ++one, ++two)
+			if (*one != *two)
+				return *one < *two ? -1 : 1;
+		return 0;
+	}
+	static const E *find(const E *text, size_t count, const E &wanted)
+	{
+		for (; count; --count, ++text)
+			if (*text == wanted)
+				return text;
+		return nullptr;
+	}
+	static E *fill(E *text, size_t count, const E &with)
+	{
+		const E value = with;
+		for (size_t index = 0; index < count; ++index)
+			text[index] = value;
+		return text;
+	}
+};
+
+#define TRAITS(E, I, END) \
+	template <> \
+	struct EXPORT char_traits<E> { \
+		typedef E char_type; \
+		typedef I int_type; \
+		typedef raven_traits<E, I, END> own; \
+		static void __cdecl assign(E &to, const E &from) { to = from; } \
+		static bool __cdecl eq(const E &one, const E &two) { return one == two; } \
+		static bool __cdecl lt(const E &one, const E &two) { return one < two; } \
+		static int __cdecl compare(const E *one, const E *two, size_t count) { return own::compare(one, two, count); } \
+		static size_t __cdecl length(const E *text) { return own::length(text); } \
+		static E *__cdecl copy(E *to, const E *from, size_t count) { return static_cast<E *>(memcpy(to, from, count * sizeof(E))); } \
+		static const E *__cdecl find(const E *text, size_t count, const E &wanted) { return own::find(text, count, wanted); } \
+		static E *__cdecl move(E *to, const E *from, size_t count) { return static_cast<E *>(memmove(to, from, count * sizeof(E))); } \
+		static E *__cdecl assign(E *text, size_t count, const E &with) { return own::fill(text, count, with); } \
+		static E __cdecl to_char_type(const I &value) { return E(value); } \
+		static I __cdecl to_int_type(const E &value); \
+		static bool __cdecl eq_int_type(const I &one, const I &two) { return one == two; } \
+		static I __cdecl eof() { return I(END); } \
+		static I __cdecl not_eof(const I &value) { return value != eof() ? value : I(!eof()); } \
+	};
+
+TRAITS(char, int, -1)
+TRAITS(wchar_t, wchar_t, -1)
+#undef TRAITS
+inline int char_traits<char>::to_int_type(const char &value) { return static_cast<unsigned char>(value); }
+inline wchar_t char_traits<wchar_t>::to_int_type(const wchar_t &value) { return value; }
+
+struct input_iterator_tag {};
+struct output_iterator_tag {};
+struct random_access_iterator_tag {};
+template <class C, class T, class D>
+struct iterator {};
+
+template <class I, class T, class R, class P, class D>
+class reverse_iterator : public iterator<random_access_iterator_tag, T, D> {
+public:
+	explicit reverse_iterator(I at) : current(at) {}
+	I base() const { return current; }
+
+protected:
+	I current;
+};
+
+}
