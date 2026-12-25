@@ -286,3 +286,82 @@ static ULONG WINAPI list_release(IEnumDMO *face)
 		CoTaskMemFree(face);
 	return left;
 }
+
+static HRESULT WINAPI list_next(IEnumDMO *face, DWORD count, CLSID *objects, WCHAR **names, DWORD *fetched)
+{
+	object_list *const self = (object_list *)face;
+	DWORD done = 0;
+	if (!objects || (count > 1 && !fetched))
+		return E_POINTER;
+	for (; done < count && self->next < self->count; ++done) {
+		objects[done] = self->items[self->next++];
+		if (names) {
+			WCHAR name[80] = L"";
+			DMOGetName(&objects[done], name);
+			if ((names[done] = CoTaskMemAlloc((lstrlenW(name) + 1) * sizeof(WCHAR))))
+				lstrcpyW(names[done], name);
+		}
+	}
+	if (fetched)
+		*fetched = done;
+	return done == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_skip(IEnumDMO *face, DWORD count)
+{
+	object_list *const self = (object_list *)face;
+	const ULONG left = self->count - self->next;
+	self->next += min(count, left);
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_reset(IEnumDMO *face)
+{
+	((object_list *)face)->next = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI list_clone(IEnumDMO *face, IEnumDMO **out)
+{
+	object_list *const self = (object_list *)face, *copy;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status = make_list(self->count, &copy)))
+		return status;
+	CopyMemory(copy->items, self->items, self->count * sizeof *self->items);
+	copy->next = self->next;
+	*out = &copy->face;
+	return S_OK;
+}
+
+static IEnumDMOVtbl list_table = {list_query, list_reference, list_release, list_next, list_skip, list_reset, list_clone};
+
+static HRESULT make_list(ULONG count, object_list **out)
+{
+	object_list *const self = CoTaskMemAlloc(sizeof *self + count * sizeof *self->items);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &list_table;
+	self->references = 1;
+	self->count = count;
+	self->next = 0;
+	*out = self;
+	return S_OK;
+}
+
+static BOOL alike(const GUID *one, const GUID *other) { return IsEqualGUID(one, other) || IsEqualGUID(one, &GUID_NULL) || IsEqualGUID(other, &GUID_NULL); }
+
+/* Whether the object lists one of the types asked for; a null identifier stands for any. */
+static BOOL takes(HKEY key, const WCHAR *value, DWORD count, const DMO_PARTIAL_MEDIATYPE *wanted)
+{
+	DWORD have;
+	BOOL found = !count;
+	DMO_PARTIAL_MEDIATYPE *const types = found ? NULL : types_of(key, value, &have);
+	for (DWORD index = 0; types && !found && index < count; ++index)
+		for (DWORD each = 0; !found && each < have; ++each)
+			found = alike(&types[each].type, &wanted[index].type) && alike(&types[each].subtype, &wanted[index].subtype);
+	CoTaskMemFree(types);
+	return found;
+}
