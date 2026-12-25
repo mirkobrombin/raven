@@ -463,3 +463,95 @@ static HRESULT put_element_style(object *self, VARIANT *value)
 	SysFreeString(text);
 	return S_OK;
 }
+
+static HRESULT element_current_style(object *self, VARIANT *out) { return give_current_style(out, of(self)); }
+
+static BOOL is_element(const node *one, const WCHAR *what) { return one->type == NODE_ELEMENT; }
+
+static HRESULT element_children(object *self, VARIANT *out) { return give_matches(out, of(self), is_element, NULL, FALSE); }
+static HRESULT element_all(object *self, VARIANT *out) { return give_matches(out, of(self), match_all, NULL, TRUE); }
+
+static HRESULT source_index(object *self, VARIANT *out)
+{
+	const node *one;
+	int index = 0;
+	if (!in_page(of(self)))
+		return give_number(out, -1);
+	for (one = &of(self)->page->base; one && one != of(self); one = node_after((node *)one, &of(self)->page->base))
+		index += one->type == NODE_ELEMENT;
+	return give_number(out, index);
+}
+
+static HRESULT inner_markup(object *self, VARIANT *out)
+{
+	builder text = {0};
+	write_markup(of(self), FALSE, &text);
+	out->vt = VT_BSTR;
+	out->bstrVal = take_string(&text);
+	return S_OK;
+}
+
+static HRESULT outer_markup(object *self, VARIANT *out) { return comment_markup(self, out); }
+
+static HRESULT inner_text(object *self, VARIANT *out)
+{
+	builder text = {0};
+	const node *const one = of(self);
+	if (one->tag->flags & TAG_RAW)
+		gather_text(one, &text);
+	else
+		write_text(one, &text);
+	out->vt = VT_BSTR;
+	out->bstrVal = take_string(&text);
+	return S_OK;
+}
+
+/* Scripts that come with markup set by a program do not run. */
+static void add_quietly(node *parent, node *before, const WCHAR *markup)
+{
+	node *one = before ? before->previous : parent->last, *inner;
+	parse_into(parent, before, markup, FALSE);
+	for (one = one ? one->next : parent->first; one && one != before; one = one->next)
+		for (inner = one; inner; inner = node_after(inner, one))
+			if (is_tag(inner, L"script"))
+				inner->ready = TRUE;
+}
+
+static HRESULT put_inner_markup(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	if (of(self)->tag->flags & TAG_VOID) {
+		SysFreeString(text);
+		return E_FAIL;
+	}
+	empty_node(of(self));
+	if (of(self)->tag->flags & TAG_RAW)
+		put_text_content(self, value);
+	else
+		add_quietly(of(self), NULL, text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+/* Text as a program gives it: its line breaks become breaks of the page. */
+static void add_lines(node *parent, node *before, const WCHAR *text)
+{
+	while (*text) {
+		const int length = StrCSpnW(text, L"\r\n");
+		WCHAR *const part = copy_part(text, length);
+		node *made = part && length ? node_create(parent->page, NODE_TEXT, part) : NULL;
+		release_memory(part);
+		if (made) {
+			node_insert(parent, made, before);
+			object_drop(&made->base);
+		}
+		text += length;
+		if (!*text)
+			break;
+		text += text[0] == '\r' && text[1] == '\n' ? 2 : 1;
+		if ((made = node_create(parent->page, NODE_ELEMENT, L"br"))) {
+			node_insert(parent, made, before);
+			object_drop(&made->base);
+		}
+	}
+}
