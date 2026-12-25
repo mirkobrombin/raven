@@ -372,3 +372,67 @@ static void join_pool(effect *self, effect_pool *pool)
 	pool->effects = self;
 	pool->ID3DXEffectPool_iface.lpVtbl->AddRef(&pool->ID3DXEffectPool_iface);
 }
+
+static void leave_pool(effect *self)
+{
+	effect **at = &self->pool->effects;
+	while (*at && *at != self)
+		at = &(*at)->next_in_pool;
+	if (*at)
+		*at = self->next_in_pool;
+	self->pool->ID3DXEffectPool_iface.lpVtbl->Release(&self->pool->ID3DXEffectPool_iface);
+	self->pool = NULL;
+}
+
+/* ---- objects ---- */
+
+/* Strings and shaders are made once the whole tree is read, as their bytes come last. */
+static void make_objects(effect *self, parameter *own)
+{
+	const UINT count = own->elements ? own->elements : own->members;
+	if (own->children) {
+		for (UINT index = 0; index < count; ++index)
+			make_objects(self, &own->children[index]);
+		return;
+	}
+	if (own->class != D3DXPC_OBJECT || is_sampler(own->type) || !own->object)
+		return;
+	effect_object *const object = &self->objects[own->object];
+	if (!object->size)
+		return;
+	if (own->type == D3DXPT_STRING) {
+		*(char **)own->data = object->data[object->size - 1] ? NULL : copy_text((const char *)object->data);
+	} else if (is_shader(own->type)) {
+		const DWORD *const code = (const DWORD *)object->data;
+		const DWORD kind = own->type == D3DXPT_PIXELSHADER ? 0xffff : 0xfffe;
+		/* A device that does not take the shader leaves it out: ValidateTechnique says so. */
+		if (object->size < 8 || *code >> 16 != kind)
+			return;
+		if (self->device && kind == 0xffff)
+			IDirect3DDevice9_CreatePixelShader(self->device, code, (IDirect3DPixelShader9 **)own->data);
+		else if (self->device)
+			IDirect3DDevice9_CreateVertexShader(self->device, code, (IDirect3DVertexShader9 **)own->data);
+		if (!object->program)
+			object->program = load_program(self, object->data, object->size, TRUE);
+	}
+}
+
+static void make_state_objects(effect *self, state_list *list)
+{
+	for (UINT index = 0; index < list->count; ++index)
+		make_objects(self, list->states[index].value);
+}
+
+static void make_all(effect *self, parameter *list, UINT count)
+{
+	for (UINT index = 0; index < count; ++index) {
+		parameter *const own = &list[index];
+		make_objects(self, own);
+		make_all(self, own->annotations, own->annotation_count);
+		if (own->sampler)
+			make_state_objects(self, own->sampler);
+		else if (is_sampler(own->type))
+			for (UINT element = 0; element < own->elements; ++element)
+				make_state_objects(self, own->children[element].sampler);
+	}
+}
