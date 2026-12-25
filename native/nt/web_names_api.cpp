@@ -147,3 +147,88 @@ std::optional<Time> read_date(std::u16string_view text)
 	time[0] = uint16_t(year), time[1] = uint16_t(month + 1), time[2] = uint16_t(week_day), time[3] = uint16_t(day);
 	return is_real(time) ? std::optional(time) : std::nullopt;
 }
+
+void register_addresses(ApiRegistry &registry)
+{
+	// WinHttpCreateUrl(parts, flags, address, its length)
+	registry.add("WinHttpCreateUrl", 4, [](ApiCall &call) {
+		constexpr uint32_t escape = 0x80000000;
+		const uint32_t size = call.pointer_width() == 8 ? 104 : 60;
+		if (!call[0] || !call[3] || call.load<uint32_t>(call[0]) != size)
+			return call.fail(error_invalid_parameter);
+		const uint32_t room = call.load<uint32_t>(call[3]);
+		const auto address = !call[2] && room ? std::nullopt : address_of(call, call[0], call.u32(1) & escape);
+		if (!address)
+			return call.fail(error_invalid_parameter);
+		if (room <= address->size()) {
+			call.store<uint32_t>(call[3], uint32_t(address->size() + 1));
+			return call.fail(error_insufficient_buffer);
+		}
+		call.put_wide(call[2], *address, room);
+		call.store<uint32_t>(call[3], uint32_t(address->size()));
+		call.ret(1);
+	});
+	registry.add("WinHttpTimeFromSystemTime", 2, [](ApiCall &call) {
+		if (!call[0] || !call[1])
+			return call.fail(error_invalid_parameter);
+		const auto time = call.load<Time>(call[0]);
+		if (!is_real(time) || time[2] > 6)
+			return call.fail(error_invalid_parameter);
+		const auto text = std::u16string(days.substr(time[2] * 3, 3)) + u", " + number(time[3], 2) + u' ' + std::u16string(months.substr(time[1] * 3 - 3, 3)) + u' '
+			+ number(time[0], 4) + u' ' + number(time[4], 2) + u':' + number(time[5], 2) + u':' + number(time[6], 2) + u" GMT";
+		call.put_wide(call[1], text, text.size() + 1);
+		call.ret(1);
+	});
+	registry.add("WinHttpTimeToSystemTime", 2, [](ApiCall &call) {
+		if (!call[0] || !call[1])
+			return call.fail(error_invalid_parameter);
+		const auto text = call.wide(call[0], 1024);
+		auto time = read_date(text);
+		// A text without any number is no date, and stands for now.
+		if (!time && text.find_first_of(u"0123456789") == text.npos) {
+			const std::time_t now = std::time(nullptr);
+			std::tm parts{};
+			gmtime_r(&now, &parts);
+			time = Time{uint16_t(parts.tm_year + 1900), uint16_t(parts.tm_mon + 1), uint16_t(parts.tm_wday), uint16_t(parts.tm_mday), uint16_t(parts.tm_hour),
+				uint16_t(parts.tm_min), uint16_t(std::min(parts.tm_sec, 59)), 0};
+		}
+		if (!time)
+			return call.fail(error_invalid_parameter);
+		call.store(call[1], *time);
+		call.ret(1);
+	});
+	registry.add("WinHttpCheckPlatform", 0, [](ApiCall &call) { call.ret(1); });
+	// Nothing is kept from finding proxies, and the settings of connections are the ones of the user.
+	registry.add("WinHttpResetAutoProxy", 2, [](ApiCall &call) { call.ret(0); });
+	registry.add("WinHttpSetProxySettingsPerUser", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("WinHttpGetProxyForUrlEx2", 6, [](ApiCall &call) { call.ret(no_autodetection); });
+	registry.add("WinHttpGetProxyResultEx", 2, [](ApiCall &call) { call.ret(no_autodetection); });
+	registry.add("WinHttpFreeProxyResultEx", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("WinHttpGetProxySettingsVersion", 2, [](ApiCall &call) { call.ret(error_not_supported); });
+	registry.add("WinHttpReadProxySettings", 7, [](ApiCall &call) { call.ret(error_not_supported); });
+	registry.add("WinHttpWriteProxySettings", 3, [](ApiCall &call) { call.ret(error_not_supported); });
+	registry.add("WinHttpFreeProxySettings", 1, [](ApiCall &call) { call.ret(0); });
+}
+
+// SEC_WINNT_AUTH_IDENTITY_W: the user, the domain and the password, each with its length, and which characters they have. The texts follow it
+// in the same block.
+struct Identity {
+	std::array<std::optional<std::u16string>, 3> parts;
+};
+
+uint64_t part_at(ApiCall &call, uint64_t identity, size_t part)
+{
+	return identity + part * 2 * call.pointer_width();
+}
+
+Identity read_identity(ApiCall &call, uint64_t address)
+{
+	Identity identity;
+	for (size_t part = 0; part < 3; ++part) {
+		const auto at = part_at(call, address, part), text = call.load_pointer(at);
+		const uint32_t length = call.load<uint32_t>(at + call.pointer_width());
+		if (text)
+			identity.parts[part] = length ? call.counted(text, length) : std::u16string();
+	}
+	return identity;
+}
