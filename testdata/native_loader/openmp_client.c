@@ -354,3 +354,43 @@ static DWORD WINAPI elsewhere(void *context)
 	_vcomp_fork(TRUE, 2, who, seen, ids);
 	return seen[0] == 41 && seen[3] == 41 && ids[0] == GetCurrentThreadId();
 }
+
+static void two_masters(void)
+{
+	HANDLE threads[3];
+	for (int index = 0; index < 3; ++index)
+		threads[index] = CreateThread(NULL, 0, elsewhere, NULL, 0, NULL);
+	CHECK(WaitForMultipleObjects(3, threads, TRUE, 30000) == WAIT_OBJECT_0);
+	for (int index = 0; index < 3; ++index) {
+		DWORD code = 0;
+		CHECK(GetExitCodeThread(threads[index], &code) && code == 1);
+		CloseHandle(threads[index]);
+	}
+}
+
+#ifdef __i386__
+#define ENTRY __attribute__((force_align_arg_pointer))
+#else
+#define ENTRY
+#endif
+
+ENTRY void raven_entry(void)
+{
+	/* Names of the older runtimes for the same functions. */
+	static const char *const older[] = {"vcomp.dll", "vcomp90.dll", "vcomp100.dll", "vcomp110.dll", "vcomp120.dll"};
+	char text[64];
+	const double start = omp_get_wtime();
+	teams();
+	loops();
+	together();
+	vectors();
+	two_masters();
+	for (int index = 0; index < 5; ++index) {
+		const HMODULE library = LoadLibraryA(older[index]);
+		CHECK(library && GetProcAddress(library, "_vcomp_fork") && GetProcAddress(library, "omp_get_wtime"));
+	}
+	CHECK(omp_get_wtime() > start);
+	wsprintfA(text, failures ? "FAIL: %d of %d\r\n" : "%d checks passed\r\n", failures ? failures : checks, checks);
+	say(text);
+	ExitProcess(failures != 0);
+}
