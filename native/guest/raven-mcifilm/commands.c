@@ -81,3 +81,93 @@ static MCIERROR step(film *self, DWORD_PTR flags, const MCI_DGV_STEP_PARMS *para
 }
 
 /* ---- asking ---- */
+
+static MCIERROR status(film *self, DWORD_PTR flags, MCI_STATUS_PARMS *params)
+{
+	DWORD_PTR value = 0;
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (!(flags & MCI_STATUS_ITEM))
+		return MCIERR_MISSING_PARAMETER;
+	if (flags & MCI_TRACK && params->dwTrack != 1)
+		return MCIERR_OUTOFRANGE;
+	const DWORD rate = self->picture ? (DWORD)((10000000000LL + self->frame / 2) / self->frame) : 0;
+	switch (params->dwItem) {
+	case MCI_STATUS_LENGTH: value = from_units(self, self->length); break;
+	case MCI_STATUS_POSITION: value = flags & (MCI_STATUS_START | MCI_TRACK) ? 0 : from_units(self, film_position(self)); break;
+	case MCI_STATUS_MODE: value = self->mode; break;
+	case MCI_STATUS_TIME_FORMAT: value = self->format; break;
+	case MCI_STATUS_READY:
+	case MCI_STATUS_NUMBER_OF_TRACKS:
+	case MCI_STATUS_CURRENT_TRACK:
+	case MCI_DGV_STATUS_FORWARD: value = 1; break;
+	case MCI_STATUS_MEDIA_PRESENT: value = self->graph != NULL; break;
+	case MCI_DGV_STATUS_HWND: value = (DWORD_PTR)self->shown; break;
+	case MCI_DGV_STATUS_FRAME_RATE: value = flags & MCI_DGV_STATUS_NOMINAL ? rate : (DWORD)((LONGLONG)rate * self->speed / 1000); break;
+	case MCI_DGV_STATUS_SPEED: value = self->speed; break;
+	case MCI_DGV_STATUS_AUDIO: value = IS_AVI && !self->sound ? FALSE : !self->muted; break;
+	case MCI_DGV_STATUS_VIDEO: value = !self->dark; break;
+	case MCI_DGV_STATUS_VOLUME: value = self->volume; break;
+	case MCI_DGV_STATUS_MONITOR: value = MCI_DGV_MONITOR_FILE; break;
+	case MCI_DGV_STATUS_UNSAVED: value = FALSE; break;
+	case MCI_DGV_STATUS_WINDOW_VISIBLE: value = IsWindowVisible(self->shown); break;
+	case MCI_DGV_STATUS_WINDOW_MINIMIZED: value = IsIconic(self->shown); break;
+	case MCI_DGV_STATUS_WINDOW_MAXIMIZED: value = IsZoomed(self->shown); break;
+	case MCI_DGV_STATUS_AUDIO_STREAM: value = !IS_AVI || self->sound; break;
+	case MCI_DGV_STATUS_VIDEO_STREAM:
+		if (IS_AVI)
+			return MCIERR_UNSUPPORTED_FUNCTION;
+		value = 1;
+		break;
+	case MCI_DGV_STATUS_SEEK_EXACTLY:
+		if (!IS_AVI)
+			return MCIERR_UNSUPPORTED_FUNCTION;
+		value = self->exact;
+		break;
+	case MCI_DGV_STATUS_BITSPERPEL:
+		if (!IS_AVI)
+			return MCIERR_UNSUPPORTED_FUNCTION;
+		value = (DWORD)self->depth;
+		break;
+	case MCI_DGV_STATUS_PAUSE_MODE:
+		if (self->mode != MCI_MODE_PAUSE)
+			return MCIERR_NONAPPLICABLE_FUNCTION;
+		value = MCI_MODE_PLAY;
+		break;
+	default:
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	}
+	params->dwReturn = value;
+	return 0;
+}
+
+static MCIERROR capability(DWORD_PTR flags, MCI_GETDEVCAPS_PARMS *params)
+{
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (!(flags & MCI_GETDEVCAPS_ITEM))
+		return MCIERR_MISSING_PARAMETER;
+	switch (params->dwItem) {
+	case MCI_GETDEVCAPS_CAN_PLAY:
+	case MCI_GETDEVCAPS_HAS_AUDIO:
+	case MCI_GETDEVCAPS_HAS_VIDEO:
+	case MCI_GETDEVCAPS_USES_FILES:
+	case MCI_GETDEVCAPS_COMPOUND_DEVICE:
+	case MCI_DGV_GETDEVCAPS_CAN_STRETCH:
+	case MCI_DGV_GETDEVCAPS_CAN_TEST: params->dwReturn = TRUE; return 0;
+	case MCI_GETDEVCAPS_CAN_RECORD:
+	case MCI_GETDEVCAPS_CAN_SAVE:
+	case MCI_GETDEVCAPS_CAN_EJECT:
+	case MCI_DGV_GETDEVCAPS_CAN_FREEZE:
+	case MCI_DGV_GETDEVCAPS_CAN_LOCK:
+	case MCI_DGV_GETDEVCAPS_HAS_STILL: params->dwReturn = FALSE; return 0;
+	case MCI_DGV_GETDEVCAPS_CAN_REVERSE: params->dwReturn = IS_AVI; return 0;
+	case MCI_GETDEVCAPS_DEVICE_TYPE: params->dwReturn = MCI_DEVTYPE_DIGITAL_VIDEO; return 0;
+	case MCI_DGV_GETDEVCAPS_MAX_WINDOWS:
+		if (IS_AVI)
+			break;
+		params->dwReturn = 1;
+		return 0;
+	}
+	return MCIERR_UNSUPPORTED_FUNCTION;
+}
