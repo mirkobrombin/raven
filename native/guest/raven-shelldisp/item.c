@@ -173,3 +173,96 @@ LINK_TEXT(link_Path, IShellLinkW_GetPath(self->link, text, ARRAYSIZE(text), NULL
 LINK_TEXT(link_Description, IShellLinkW_GetDescription(self->link, text, ARRAYSIZE(text)), 1024)
 LINK_TEXT(link_WorkingDirectory, IShellLinkW_GetWorkingDirectory(self->link, text, ARRAYSIZE(text)), MAX_PATH)
 LINK_TEXT(link_Arguments, IShellLinkW_GetArguments(self->link, text, ARRAYSIZE(text)), 1024)
+
+static const WCHAR *plain(BSTR text) { return text ? text : L""; }
+static HRESULT WINAPI link_set_Path(shortcut *self, BSTR text) { return IShellLinkW_SetPath(self->link, plain(text)); }
+static HRESULT WINAPI link_set_Description(shortcut *self, BSTR text) { return IShellLinkW_SetDescription(self->link, plain(text)); }
+static HRESULT WINAPI link_set_WorkingDirectory(shortcut *self, BSTR text) { return IShellLinkW_SetWorkingDirectory(self->link, plain(text)); }
+static HRESULT WINAPI link_set_Arguments(shortcut *self, BSTR text) { return IShellLinkW_SetArguments(self->link, plain(text)); }
+
+static HRESULT WINAPI link_Hotkey(shortcut *self, int *out)
+{
+	WORD key = 0;
+	const HRESULT status = IShellLinkW_GetHotkey(self->link, &key);
+	*out = key;
+	return status;
+}
+
+static HRESULT WINAPI link_set_Hotkey(shortcut *self, int key) { return IShellLinkW_SetHotkey(self->link, (WORD)key); }
+static HRESULT WINAPI link_ShowCommand(shortcut *self, int *out) { return IShellLinkW_GetShowCmd(self->link, out); }
+static HRESULT WINAPI link_set_ShowCommand(shortcut *self, int show) { return IShellLinkW_SetShowCmd(self->link, show); }
+static HRESULT WINAPI link_Resolve(shortcut *self, int flags) { return IShellLinkW_Resolve(self->link, NULL, (DWORD)flags); }
+
+static HRESULT WINAPI link_GetIconLocation(shortcut *self, BSTR *path, int *index)
+{
+	WCHAR text[MAX_PATH] = L"";
+	const HRESULT status = IShellLinkW_GetIconLocation(self->link, text, MAX_PATH, index);
+	return FAILED(status) ? status : give_text(path, text);
+}
+
+static HRESULT WINAPI link_SetIconLocation(shortcut *self, BSTR path, int index) { return IShellLinkW_SetIconLocation(self->link, plain(path), index); }
+
+static HRESULT WINAPI link_Save(shortcut *self, VARIANT where)
+{
+	const WCHAR *const path = given_text(&where);
+	IPersistFile *file;
+	HRESULT status = IShellLinkW_QueryInterface(self->link, &IID_IPersistFile, (void **)&file);
+	if (FAILED(status))
+		return status;
+	status = IPersistFile_Save(file, path && *path ? path : self->file, TRUE);
+	IPersistFile_Release(file);
+	return status;
+}
+
+static HRESULT WINAPI link_Target(shortcut *self, IDispatch **out)
+{
+	WCHAR text[MAX_PATH] = L"";
+	place *target;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	IShellLinkW_GetPath(self->link, text, MAX_PATH, NULL, 0);
+	target = place_named(text);
+	return target ? item_create(target, out) : S_FALSE;
+}
+
+static void link_end(thing *base)
+{
+	shortcut *const self = (shortcut *)base;
+	if (self->link)
+		IShellLinkW_Release(self->link);
+	release_memory(self->file);
+}
+
+static void *const link_methods[] = {BASE, link_Path, link_set_Path, link_Description, link_set_Description, link_WorkingDirectory, link_set_WorkingDirectory, link_Arguments,
+	link_set_Arguments, link_Hotkey, link_set_Hotkey, link_ShowCommand, link_set_ShowCommand, link_Resolve, link_GetIconLocation, link_SetIconLocation, link_Save, link_Target};
+static const member link_members[] = {{L"Path", 7, DISPATCH_PROPERTYGET, "", 's'}, {L"Path", 8, DISPATCH_PROPERTYPUT, "s", 0}, {L"Description", 9, DISPATCH_PROPERTYGET, "", 's'},
+	{L"Description", 10, DISPATCH_PROPERTYPUT, "s", 0}, {L"WorkingDirectory", 11, DISPATCH_PROPERTYGET, "", 's'}, {L"WorkingDirectory", 12, DISPATCH_PROPERTYPUT, "s", 0},
+	{L"Arguments", 13, DISPATCH_PROPERTYGET, "", 's'}, {L"Arguments", 14, DISPATCH_PROPERTYPUT, "s", 0}, {L"Hotkey", 15, DISPATCH_PROPERTYGET, "", 'l'},
+	{L"Hotkey", 16, DISPATCH_PROPERTYPUT, "l", 0}, {L"ShowCommand", 17, DISPATCH_PROPERTYGET, "", 'l'}, {L"ShowCommand", 18, DISPATCH_PROPERTYPUT, "l", 0},
+	{L"Resolve", 19, DISPATCH_METHOD, "l", 0}, {L"SetIconLocation", 21, DISPATCH_METHOD, "sl", 0}, {L"Save", 22, DISPATCH_METHOD, "v", 0, 1},
+	{L"Target", 23, DISPATCH_PROPERTYGET, "", 'u'}};
+static const thing_kind link_kind = {{&IID_IShellLinkDual, &IID_IShellLinkDual2}, link_members, ARRAYSIZE(link_members), link_end, NULL, L"Path", .type = L"IShellLinkDual2"};
+
+HRESULT link_create(const WCHAR *path, IDispatch **out)
+{
+	shortcut *const made = thing_new(sizeof *made, link_methods, &link_kind);
+	IPersistFile *file;
+	HRESULT status;
+	*out = NULL;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->file = text_of(path);
+	status = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&made->link);
+	if (SUCCEEDED(status) && SUCCEEDED(status = IShellLinkW_QueryInterface(made->link, &IID_IPersistFile, (void **)&file))) {
+		status = IPersistFile_Load(file, path, STGM_READ);
+		IPersistFile_Release(file);
+	}
+	if (FAILED(status))
+		thing_Release(made);
+	else
+		*out = (IDispatch *)made;
+	return status;
+}
+
+/* ---- FolderItem ---- */
