@@ -83,3 +83,69 @@ static BOOL read_operation(const WCHAR **at, operation *out)
 	*out = TEST_LIKE;
 	return read_word(at, L"LIKE");
 }
+
+/* 'a text', #a date#, or a word such as a number, True or Null. */
+static BOOL read_value(const WCHAR **at, VARIANT *out)
+{
+	WCHAR quote, *into;
+	const WCHAR *from;
+	int length = 0;
+	BOOL truth;
+	VariantInit(out);
+	skip_spaces(at);
+	quote = **at;
+	if (quote == '\'' || quote == '"' || quote == '#') {
+		from = ++*at;
+		while (from[length] && (from[length] != quote || (quote != '#' && from[length + 1] == quote)))
+			length += from[length] == quote ? 2 : 1;
+		if (!from[length] || !(V_BSTR(out) = SysAllocStringLen(NULL, length)))
+			return FALSE;
+		V_VT(out) = VT_BSTR;
+		*at += length + 1;
+		for (into = V_BSTR(out); length > 0; --length, ++from) {
+			*into++ = *from;
+			if (*from == quote && quote != '#') {
+				++from;
+				--length;
+			}
+		}
+		*into = 0;
+		if (into != V_BSTR(out) + SysStringLen(V_BSTR(out))) {
+			const BSTR shorter = SysAllocString(V_BSTR(out));
+			SysFreeString(V_BSTR(out));
+			V_BSTR(out) = shorter;
+		}
+		if (quote == '#' && FAILED(VariantChangeTypeEx(out, out, MAKELCID(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), SORT_DEFAULT), 0, VT_DATE)))
+			return FALSE;
+		return V_VT(out) != VT_BSTR || V_BSTR(out);
+	}
+	if (read_word(at, L"NULL")) {
+		V_VT(out) = VT_NULL;
+		return TRUE;
+	}
+	if ((truth = read_word(at, L"TRUE")) || read_word(at, L"FALSE")) {
+		V_VT(out) = VT_BOOL;
+		V_BOOL(out) = truth ? VARIANT_TRUE : VARIANT_FALSE;
+		return TRUE;
+	}
+	for (from = *at; from[length] && from[length] != ' ' && from[length] != ')' && from[length] != '\t'; ++length)
+		;
+	if (!length || !(V_BSTR(out) = SysAllocStringLen(from, length)))
+		return FALSE;
+	V_VT(out) = VT_BSTR;
+	*at += length;
+	/* Numbers are written the same way everywhere. */
+	return SUCCEEDED(VariantChangeTypeEx(out, out, MAKELCID(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), SORT_DEFAULT), 0, VT_R8));
+}
+
+void criteria_free(criteria *self)
+{
+	if (!self)
+		return;
+	criteria_free(self->left);
+	criteria_free(self->right);
+	VariantClear(&self->value);
+	release_memory(self);
+}
+
+static criteria *read_either(reader *from);
