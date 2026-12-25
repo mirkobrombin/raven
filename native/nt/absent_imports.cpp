@@ -89,3 +89,24 @@ void place_absent_imports(ModuleSet &modules, NativeProcess &process, NativeMemo
 			std::cerr << "raven: " << import.importer->name << " imports " << import.library << '!' << import.name << ", which the runtime lacks\n";
 	}
 }
+
+std::string absent_function(NativeProcess &process, std::span<const uint8_t> record, size_t width)
+{
+	const auto word = [&](size_t at, size_t size) {
+		uint64_t value = 0;
+		std::memcpy(&value, record.data() + at, size);
+		return value;
+	};
+	const auto text = [&](uint64_t address) {
+		std::string value;
+		for (char character; value.size() < 256 && (character = char(process.read_memory(address + value.size(), 1)[0]));)
+			value += character;
+		return value;
+	};
+	const size_t information = width == 8 ? 32 : 20;
+	if (record.size() < information + 2 * width || word(0, 4) != function_is_absent || word(width == 8 ? 24 : 16, 4) != 2)
+		return {};
+	return text(word(information, width)) + "!" + text(word(information + width, width));
+}
+
+}
