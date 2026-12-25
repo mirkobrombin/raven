@@ -94,3 +94,67 @@ int strstreambuf::overflow(int letter)
 	high_ = made + written;
 	return static_cast<unsigned char>(*_Pninc() = char(letter));
 }
+
+int strstreambuf::pbackfail(int letter)
+{
+	if (!gptr() || gptr() <= eback() || (letter != -1 && char(letter) != gptr()[-1] && mode_ & CONSTANT))
+		return -1;
+	gbump(-1);
+	if (letter == -1)
+		return 0;
+	return static_cast<unsigned char>(*gptr() = char(letter));
+}
+
+int strstreambuf::underflow()
+{
+	if (!gptr())
+		return -1;
+	if (gptr() < egptr())
+		return static_cast<unsigned char>(*gptr());
+	if (!pptr() || (pptr() <= gptr() && (!high_ || high_ <= gptr())))
+		return -1;
+	if (!high_ || high_ < pptr())
+		high_ = pptr();
+	setg(eback(), gptr(), high_);
+	return static_cast<unsigned char>(*gptr());
+}
+
+streampos strstreambuf::seekoff(streamoff offset, ios_base::seekdir way, int which)
+{
+	if (pptr() && (!high_ || high_ < pptr()))
+		high_ = pptr();
+	const bool reads = which & ios_base::in && gptr(), writes = which & ios_base::out && pptr();
+	if (!reads && !writes)
+		return streampos(-1);
+	char *const begin = eback();
+	if (way == ios_base::end)
+		offset += streamoff(high_ - begin);
+	else if (way == ios_base::cur) {
+		if (reads && writes)
+			return streampos(-1);
+		offset += streamoff((reads ? gptr() : pptr()) - begin);
+	} else if (way != ios_base::beg)
+		return streampos(-1);
+	if (offset < 0 || offset > streamoff(high_ - begin))
+		return streampos(-1);
+	if (reads)
+		setg(begin, begin + offset, egptr() < begin + offset ? begin + offset : egptr());
+	if (writes)
+		setp(pbase(), begin + offset, epptr());
+	return streampos(offset);
+}
+
+streampos strstreambuf::seekpos(streampos to, int which)
+{
+	return streamoff(to) == -1 ? streampos(-1) : seekoff(streamoff(to), ios_base::beg, which);
+}
+
+static char *end_of(char *text, int mode) { return text && mode & ios_base::app ? text + strlen(text) : text; }
+
+istrstream::~istrstream() {}
+ostrstream::ostrstream(char *text, streamsize room, int mode) : basic_ostream<char>(&buffer_), buffer_(text, int(room), end_of(text, mode)) {}
+ostrstream::~ostrstream() {}
+strstream::strstream(char *text, streamsize room, int mode) : basic_iostream<char>(&buffer_), buffer_(text, int(room), end_of(text, mode)) {}
+strstream::~strstream() {}
+
+}
