@@ -116,51 +116,51 @@ void write_formatted(KernelContext &context, ApiCall &call, bool wide, bool by_n
 
 std::vector<EnumeratedText> with_extra(const std::vector<std::u16string> &values, const std::vector<uint64_t> &extra)
 {
-	if (!routine) {
-		call.fail(87);
-		return;
-	}
-	for (const auto &value : values) {
-		std::vector<uint8_t> bytes((value.size() + 1) * 2);
-		if (wide) {
-			std::memcpy(bytes.data(), value.data(), value.size() * 2);
-		} else {
-			const auto narrow = to_ansi(value, ansi_page);
-			bytes.assign(narrow.begin(), narrow.end());
-			bytes.push_back(0);
-		}
-		const uint64_t text = context.allocator.allocate(bytes.size());
-		if (!text) {
-			call.fail(8);
-			return;
-		}
-		call.write(text, bytes);
-		std::vector<uint64_t> arguments{text};
-		arguments.insert(arguments.end(), extra.begin(), extra.end());
-		const auto result = context.call(routine, arguments);
-		if (result.stop != NativeStop::returned)
-			throw result;
-		context.allocator.release(text);
-		if (!uint32_t(result.value))
-			break;
-	}
-	call.ret(1);
+	std::vector<EnumeratedText> texts;
+	for (const auto &value : values)
+		texts.push_back({value, extra});
+	return texts;
 }
 
 // DATE_SHORTDATE, DATE_LONGDATE, DATE_YEARMONTH or DATE_MONTHDAY as the kind of calendar data that lists its formats.
 uint32_t date_kind(uint32_t flags) { return flags & 2 ? 6 : flags & 8 ? 0x2f : flags & 0x80 ? 0x38 : 5; }
 
-// The long time formats, or without seconds (TIME_NOSECONDS) the short ones.
-std::vector<std::u16string> time_formats(uint32_t flags)
+// The locale's own time format and then the usual ones, or without seconds (TIME_NOSECONDS) the short ones.
+std::vector<std::u16string> time_formats(KernelContext &context, const Locale &locale, uint32_t flags)
 {
-	return flags & 2 ? std::vector<std::u16string>{u"h:mm tt", u"hh:mm tt", u"H:mm", u"HH:mm"} :
-		std::vector<std::u16string>{u"h:mm:ss tt", u"hh:mm:ss tt", u"H:mm:ss", u"HH:mm:ss"};
+	const bool brief = flags & 2, marked = !locale_answer(context, locale, 0x28, flags).empty();
+	std::vector<std::u16string> formats{locale_answer(context, locale, brief ? 0x79 : 0x1003, flags)};
+	const auto add = [&formats](const char16_t *format) {
+		if (std::find(formats.begin(), formats.end(), format) == formats.end())
+			formats.emplace_back(format);
+	};
+	if (marked) {
+		add(brief ? u"h:mm tt" : u"h:mm:ss tt");
+		add(brief ? u"hh:mm tt" : u"hh:mm:ss tt");
+	}
+	add(brief ? u"H:mm" : u"H:mm:ss");
+	add(brief ? u"HH:mm" : u"HH:mm:ss");
+	return formats;
 }
 
-// The values of a kind for the Gregorian calendar or for every calendar (ENUM_ALL_CALENDARS); another calendar has none.
-std::vector<std::u16string> calendar_list(uint32_t calendar, uint32_t type)
+// What a list of a locale is asked with: the locale, by number or by name, and the values it has.
+template <typename Values>
+void enumerate_of(KernelContext &context, ApiCall &call, size_t index, bool by_name, bool wide, const std::vector<uint64_t> &extra, Values values)
 {
-	return calendar == 1 || calendar == UINT32_MAX ? calendar_values(type) : std::vector<std::u16string>{};
+	const auto locale = locale_argument(call, index, by_name);
+	if (!locale) {
+		call.fail(87);
+		return;
+	}
+	const std::vector<std::u16string> found = values(*locale);
+	enumerate_texts(context, call, call[0], with_extra(found, extra), wide, wide ? 0 : narrow_page(*locale, 0));
+}
+
+std::u16string number_text(uint32_t number, int digits)
+{
+	char text[16];
+	std::snprintf(text, sizeof text, "%0*x", digits, number);
+	return widen_ascii(text);
 }
 
 }
@@ -173,11 +173,20 @@ static void register_locale_lists(ApiRegistry &registry, KernelContext &context)
 		};
 		// The one user interface language: by number unless the flags ask for its name.
 		add("EnumUILanguages", 3, [&context, wide](ApiCall &call) {
-			enumerate(context, call, call[0], {call.u32(1) & 8 ? u"en-US" : u"0409"}, wide, {call[2]});
+			const auto &language = interface_locale();
+			enumerate_texts(context, call, call[0], {{call.u32(1) & 8 ? language.name : number_text(language.id, 4), {call[2]}}}, wide, system_ansi_page());
 		});
-		add("EnumSystemLocales", 2, [&context, wide](ApiCall &call) { enumerate(context, call, call[0], {u"00000409"}, wide, {}); });
+		add("EnumSystemLocales", 2, [&context, wide](ApiCall &call) {
+			std::vector<EnumeratedText> locales;
+			for (const auto &locale : known_locales_list(false))
+				locales.push_back({number_text(locale.id, 8), {}});
+			enumerate_texts(context, call, call[0], locales, wide, system_ansi_page());
+		});
 		add("EnumSystemCodePages", 2, [&context, wide](ApiCall &call) {
-			enumerate(context, call, call[0], {u"437", u"850", u"1200", u"1201", u"1252", u"20127", u"28591", u"65001"}, wide, {});
+			std::vector<EnumeratedText> pages;
+			for (const auto &page : native_code_pages())
+				pages.push_back({widen_ascii(std::to_string(page.id)), {}});
+			enumerate_texts(context, call, call[0], pages, wide, system_ansi_page());
 		});
 		// Function(routine, locale, calendar, type), where the Ex form tells the routine the calendar of each value.
 		add("EnumCalendarInfo", 4, [&context, wide](ApiCall &call) {
