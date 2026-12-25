@@ -181,3 +181,89 @@ WCHAR *place_path(const place *self)
 				*path = L'\\';
 	return made;
 }
+
+WCHAR *place_name(const place *self, BOOL shown)
+{
+	WCHAR *name = NULL, *made;
+	if (!self->item) {
+		const WCHAR *const last = StrRChrW(self->inner, NULL, L'/');
+		return text_of(last ? last + 1 : self->inner);
+	}
+	if (FAILED(IShellItem_GetDisplayName(self->item, shown ? SIGDN_NORMALDISPLAY : SIGDN_PARENTRELATIVEPARSING, &name)))
+		return text_of(L"");
+	made = text_of(name);
+	CoTaskMemFree(name);
+	return made;
+}
+
+place *place_parent(const place *self)
+{
+	IShellItem *parent;
+	place *found;
+	if (!self->item) {
+		WCHAR *const inner = text_of(self->inner);
+		WCHAR *const last = inner ? StrRChrW(inner, NULL, L'/') : NULL;
+		if (last) {
+			*last = 0;
+			found = place_inside(self->archive, inner, TRUE, 0);
+		} else {
+			found = place_named(self->archive);
+		}
+		release_memory(inner);
+		return found;
+	}
+	if (FAILED(IShellItem_GetParent(self->item, &parent)))
+		return NULL;
+	found = place_from(parent);
+	IShellItem_Release(parent);
+	return found;
+}
+
+void places_add(places *list, place *one)
+{
+	if (!one)
+		return;
+	if (list->count == list->room) {
+		const int room = list->room ? list->room * 2 : 32;
+		place **const grown = allocate(room * sizeof *grown);
+		if (!grown) {
+			place_free(one);
+			return;
+		}
+		if (list->count)
+			memcpy(grown, list->all, list->count * sizeof *grown);
+		release_memory(list->all);
+		list->all = grown;
+		list->room = room;
+	}
+	list->all[list->count++] = one;
+}
+
+void places_free(places *list)
+{
+	while (list->count)
+		place_free(list->all[--list->count]);
+	release_memory(list->all);
+	ZeroMemory(list, sizeof *list);
+}
+
+void place_children(const place *self, BOOL hidden, places *out)
+{
+	IEnumShellItems *walk;
+	IShellItem *item;
+	if (self->archive) {
+		archive_children(self->archive, self->inner, out);
+		return;
+	}
+	if (!self->folder || FAILED(IShellItem_BindToHandler(self->item, NULL, &BHID_EnumItems, &IID_IEnumShellItems, (void **)&walk)))
+		return;
+	while (IEnumShellItems_Next(walk, 1, &item, NULL) == S_OK) {
+		SFGAOF attributes = 0;
+		if (!hidden)
+			IShellItem_GetAttributes(item, SFGAO_HIDDEN, &attributes);
+		if (!(attributes & SFGAO_HIDDEN))
+			places_add(out, place_from(item));
+		IShellItem_Release(item);
+	}
+	IEnumShellItems_Release(walk);
+}
