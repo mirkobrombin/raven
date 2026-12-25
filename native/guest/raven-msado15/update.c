@@ -307,3 +307,54 @@ HRESULT write_record(recordset *self, record *row, RecordStatusEnum as, const VA
 		}
 	return S_OK;
 }
+
+HRESULT read_record(recordset *self, record *row)
+{
+	const VARIANT *const before = row->before ? row->before : row->now;
+	statement into;
+	IUnknown *rows = NULL;
+	table *found = NULL;
+	LONG affected = -1;
+	HRESULT status = begin(&into, self, row, NULL);
+	int index, used = 0;
+	if (SUCCEEDED(status)) {
+		add_text(&into, L"SELECT ");
+		for (index = 0; index < self->data->column_count; ++index) {
+			if (!is_of_table(&into, index))
+				continue;
+			if (used++)
+				add_text(&into, L", ");
+			add_column(&into, index);
+		}
+		add_text(&into, L" FROM ");
+		add_table(&into);
+		status = used && add_condition(&into, NULL, before) ? run_statement(&into, self->active, &affected, &rows) : fail(adErrFeatureNotAvailable);
+	}
+	if (SUCCEEDED(status) && rows && SUCCEEDED(status = table_from_rows(rows, NULL, 1, &found))) {
+		if (table_reach(found, 0, &status)) {
+			VARIANT *const values = copy_values(before, self->data->column_count);
+			for (index = used = 0; values && index < self->data->column_count; ++index)
+				if (is_of_table(&into, index)) {
+					VariantClear(values + index);
+					VariantCopy(values + index, found->records[0]->now + used++);
+				}
+			if (values) {
+				free_values(row->now, self->data->column_count);
+				free_values(row->before, self->data->column_count);
+				row->now = values;
+				row->before = NULL;
+				row->status = adRecUnmodified;
+			} else {
+				status = E_OUTOFMEMORY;
+			}
+		} else if (SUCCEEDED(status)) {
+			row->status = adRecDBDeleted;
+			status = provider_failed(self->active, fail(DB_E_CONCURRENCYVIOLATION));
+		}
+		table_drop(found);
+	}
+	if (rows)
+		IUnknown_Release(rows);
+	end(&into);
+	return status;
+}
