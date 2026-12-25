@@ -169,3 +169,100 @@ static HRESULT read_colors(loading *own, ID3DXFileData *of)
 	add_column(own, D3DDECLTYPE_D3DCOLOR, D3DDECLUSAGE_COLOR, 0, own->colors, sizeof *own->colors);
 	return fine ? D3D_OK : D3DXFERR_BADVALUE;
 }
+
+static HRESULT read_declared(loading *own, ID3DXFileData *of, BOOL coded)
+{
+	x_values *const values = open_kept(own, of);
+	D3DVERTEXELEMENT9 list[MAX_FVF_DECL_SIZE];
+	UINT stride = 0, count;
+	if (!values)
+		return D3DXFERR_BADOBJECT;
+	if (coded) {
+		const DWORD fvf = take_dword(values);
+		if (FAILED(D3DXDeclaratorFromFVF(fvf, list)))
+			return D3DXFERR_BADVALUE;
+		count = D3DXGetDeclLength(list);
+		stride = D3DXGetFVFVertexSize(fvf);
+	} else {
+		count = take_dword(values);
+		const DWORD *const from = take_block(values, count, 4 * sizeof *from);
+		if (!from || count >= COUNT(list))
+			return D3DXFERR_BADVALUE;
+		for (UINT index = 0; index < count; ++index) {
+			const DWORD *const one = &from[index * 4];
+			if (one[0] >= D3DDECLTYPE_UNUSED)
+				return D3DXFERR_BADVALUE;
+			list[index] = (D3DVERTEXELEMENT9){0, (WORD)stride, (BYTE)one[0], (BYTE)one[1], (BYTE)one[2], (BYTE)one[3]};
+			stride += element_size((BYTE)one[0]);
+		}
+	}
+	const DWORD size = take_dword(values);
+	const BYTE *const data = take_block(values, size, sizeof(DWORD));
+	if (!data || (size_t)size * 4 < (size_t)stride * own->vertices)
+		return D3DXFERR_BADVALUE;
+	for (UINT index = 0; index < count; ++index)
+		if (list[index].Usage != D3DDECLUSAGE_POSITION && list[index].Usage != D3DDECLUSAGE_POSITIONT)
+			add_column(own, list[index].Type, list[index].Usage, list[index].UsageIndex, data + list[index].Offset, stride);
+	return D3D_OK;
+}
+
+/* ---- materials ---- */
+
+typedef struct {
+	D3DMATERIAL9 look;
+	char *texture;
+	ID3DXFileData *effect;
+} material;
+
+static HRESULT read_material(ID3DXFileData *of, material *out)
+{
+	x_values values;
+	SIZE_T children = 0;
+	HRESULT result = open_values(of, &values);
+	if (FAILED(result))
+		return result;
+	const D3DCOLORVALUE *const face = take_block(&values, 1, sizeof *face);
+	const float *const rest = take_block(&values, 7, sizeof *rest);
+	if (face && rest) {
+		out->look.Diffuse = *face;
+		out->look.Power = rest[0];
+		out->look.Specular = (D3DCOLORVALUE){rest[1], rest[2], rest[3], 1};
+		out->look.Emissive = (D3DCOLORVALUE){rest[4], rest[5], rest[6], 1};
+		out->look.Ambient = (D3DCOLORVALUE){0, 0, 0, 1};
+	}
+	close_values(&values);
+	if (!face || !rest)
+		return D3DXFERR_BADVALUE;
+	of->lpVtbl->GetChildren(of, &children);
+	for (SIZE_T index = 0; index < children; ++index) {
+		ID3DXFileData *child;
+		GUID kind;
+		if (FAILED(of->lpVtbl->GetChild(of, index, &child)))
+			continue;
+		child->lpVtbl->GetType(child, &kind);
+		if (IsEqualGUID(&kind, &X_TextureFilename) && !out->texture && SUCCEEDED(open_values(child, &values))) {
+			out->texture = copy_text(take_name(&values));
+			close_values(&values);
+		} else if (IsEqualGUID(&kind, &X_EffectInstance) && !out->effect) {
+			out->effect = child;
+			child->lpVtbl->AddRef(child);
+		}
+		child->lpVtbl->Release(child);
+	}
+	return D3D_OK;
+}
+
+/* A block that is filled twice: first only to see how long it is. */
+typedef struct {
+	BYTE *data;
+	size_t size;
+} filled;
+
+static void *put_block(filled *to, const void *from, size_t size)
+{
+	BYTE *const place = to->data ? to->data + to->size : NULL;
+	if (place && from)
+		memcpy(place, from, size);
+	to->size += (size + 7) & ~(size_t)7;
+	return place;
+}
