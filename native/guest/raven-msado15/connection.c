@@ -92,3 +92,99 @@ static HRESULT WINAPI connection_get_ConnectionString(_ADOConnection *face, BSTR
 	CoTaskMemFree(text);
 	return *out ? S_OK : E_OUTOFMEMORY;
 }
+
+static HRESULT WINAPI connection_put_ConnectionString(_ADOConnection *face, BSTR text)
+{
+	connection *const self = (connection *)face;
+	return self->session ? fail(adErrObjectOpen) : set_text(&self->text, text);
+}
+
+static HRESULT WINAPI connection_get_CommandTimeout(_ADOConnection *face, LONG *out) { return give_number(((connection *)face)->timeout, out); }
+
+static HRESULT WINAPI connection_put_CommandTimeout(_ADOConnection *face, LONG seconds)
+{
+	if (seconds < 0)
+		return fail(adErrInvalidArgument);
+	((connection *)face)->timeout = seconds;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_get_ConnectionTimeout(_ADOConnection *face, LONG *out) { return give_number(((connection *)face)->connect_timeout, out); }
+
+static HRESULT WINAPI connection_put_ConnectionTimeout(_ADOConnection *face, LONG seconds)
+{
+	connection *const self = (connection *)face;
+	if (self->session)
+		return fail(adErrObjectOpen);
+	if (seconds < 0)
+		return fail(adErrInvalidArgument);
+	self->connect_timeout = seconds;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_get_Version(_ADOConnection *face, BSTR *out) { return give_text(L"6.1", out); }
+
+static HRESULT WINAPI connection_Close(_ADOConnection *face)
+{
+	connection *const self = (connection *)face;
+	if (!self->session)
+		return fail(adErrObjectClosed);
+	if (self->level)
+		return fail(adErrInTransaction);
+	collection_clear(&self->properties);
+	hang_up(self);
+	connection_event(self, 8, 0, S_OK, NULL, NULL);
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_Execute(_ADOConnection *face, BSTR text, VARIANT *affected, long options, _ADORecordset **out)
+{
+	connection *const self = (connection *)face;
+	request what = {NULL, NULL, 0, self->timeout, 0, FALSE, (options != -1 && options & adExecuteNoRecords) || !out, NULL, NULL};
+	recordset *made = NULL;
+	execution *from = NULL;
+	IUnknown *rows = NULL;
+	LONG count = -1;
+	HRESULT status;
+	WCHAR *words;
+	BSTR given;
+	if (out)
+		*out = NULL;
+	if (!self->session)
+		return fail(adErrObjectClosed);
+	given = text_of(text);
+	if (!will_execute(self, &given, &options, NULL)) {
+		SysFreeString(given);
+		return fail(adErrOperationCancelled);
+	}
+	words = statement_text(given ? given : L"", options, FALSE, FALSE, 0);
+	SysFreeString(given);
+	if (!words)
+		return E_OUTOFMEMORY;
+	what.text = words;
+	collection_clear(&self->errors);
+	status = run_request(self, &what, &count, &rows, &from);
+	release_memory(words);
+	if (SUCCEEDED(status) && affected) {
+		VariantClear(affected);
+		V_VT(affected) = VT_I4;
+		V_I4(affected) = count;
+	}
+	/* Without rows the recordset that comes back is a closed one. */
+	if (SUCCEEDED(status) && out && SUCCEEDED(status = recordset_new(self, &made))) {
+		made->source = copy_text(text);
+		status = recordset_take(made, rows, from);
+		if (SUCCEEDED(status)) {
+			made->lock = adLockReadOnly;
+			*out = (_ADORecordset *)made;
+		} else {
+			object_drop(made);
+			made = NULL;
+		}
+	}
+	if (rows)
+		IUnknown_Release(rows);
+	execution_drop(from);
+	connection_event(self, 5, count, status, NULL, made);
+	return status;
+}
