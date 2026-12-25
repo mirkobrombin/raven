@@ -363,3 +363,87 @@ OWN(int, __swprintf_l)(wchar_t *buffer, const wchar_t *text, void *locale, ...)
 	va_end(list);
 	return length;
 }
+
+/* A number as the C library's long double, which is a double here; the answer says how it went, as the other conversions into place do. */
+OWN(int, __STRINGTOLD_L)(double *value, char **end, const char *text, int multiple, void *locale)
+{
+	errno = 0;
+	*value = raven_strtod(text, end);
+	return errno == 34 ? (*value ? 3 : 4) : 0;
+}
+
+OWN(int, feraiseexcept)(int flags)
+{
+	raise_flags(raven_crt__statusfp() | ((unsigned)flags & FLOAT_STANDARD));
+	return 0;
+}
+
+OWN(int, feupdateenv)(const FloatEnvironment *from)
+{
+	const unsigned raised = raven_crt__statusfp() & FLOAT_STANDARD;
+	raven_crt_fesetenv(from);
+	return raven_crt_feraiseexcept((int)raised);
+}
+
+__asm__(".section .drectve\n\t.ascii \""
+	" -export:__clean_type_info_names_internal=raven_type_info_names_clean -export:__create_locale=_create_locale -export:__free_locale=_free_locale"
+	" -export:__get_current_locale=_get_current_locale -export:__vswprintf_l=raven_crt__vswprintf_l -export:_calloc_crt=calloc"
+	" -export:_malloc_crt=malloc -export:_realloc_crt=realloc"
+	"\"\n\t.text");
+
+/* ---- the debug library's names, which msvcrtd.dll has ---- */
+
+/* The heap keeps no marks of its own here, so there is never anything to report, and the settings are only kept. */
+OWN(int, _crtDbgFlag);
+OWN(long, _crtBreakAlloc);
+OWN(long, _crtAssertBusy);
+OWN(int *, __p__crtDbgFlag)(void) { return &raven_crt__crtDbgFlag; }
+OWN(long *, __p__crtBreakAlloc)(void) { return &raven_crt__crtBreakAlloc; }
+OWN(long *, __p__crtAssertBusy)(void) { return &raven_crt__crtAssertBusy; }
+OWN(int, _CrtSetDbgFlag)(int flags) { return InterlockedExchange((volatile LONG *)&raven_crt__crtDbgFlag, flags); }
+OWN(long, _CrtSetBreakAlloc)(long number) { return InterlockedExchange((volatile LONG *)&raven_crt__crtBreakAlloc, number); }
+OWN(void *, _CrtSetDumpClient)(void *client) { return NULL; }
+OWN(int, _CrtCheckMemory)(void) { return HeapValidate(GetProcessHeap(), 0, NULL); }
+OWN(int, _CrtDumpMemoryLeaks)(void) { return 0; }
+
+static void *report_hook;
+static int report_modes[3] = {4, 4, 4};
+OWN(void *, _CrtSetReportHook)(void *hook) { return InterlockedExchangePointer(&report_hook, hook); }
+/* -1 asks for the mode in effect. */
+OWN(int, _CrtSetReportMode)(int kind, int mode)
+{
+	if (kind < 0 || kind > 2)
+		return -1;
+	const int before = report_modes[kind];
+	if (mode != -1)
+		report_modes[kind] = mode;
+	return before;
+}
+
+/* A report goes to the program's hook and then to the debugger; the answer 1 would ask for a break into it. */
+OWN(int, _CrtDbgReport)(int kind, const char *file, int line, const char *module, const char *text, ...)
+{
+	char said[1024], whole[1200];
+	int answer = 0;
+	va_list list;
+	va_start(list, text);
+	said[0] = 0;
+	if (text)
+		_vsnprintf(said, sizeof said - 1, text, list);
+	va_end(list);
+	said[sizeof said - 1] = 0;
+	_snprintf(whole, sizeof whole - 1, file ? "%s(%d) : %s\n" : "%.0s%.0d%s\n", file ? file : "", file ? line : 0, said);
+	whole[sizeof whole - 1] = 0;
+	if (report_hook && ((int (__cdecl *)(int, char *, int *))report_hook)(kind, whole, &answer))
+		return answer;
+	OutputDebugStringA(whole);
+	return 0;
+}
+
+/* The blocks are ordinary ones, whatever file and line asks for them. */
+OWN(void *, _malloc_dbg)(size_t size, int kind, const char *file, int line) { return malloc(size); }
+OWN(void *, _calloc_dbg)(size_t count, size_t size, int kind, const char *file, int line) { return calloc(count, size); }
+OWN(void *, _realloc_dbg)(void *block, size_t size, int kind, const char *file, int line) { return realloc(block, size); }
+OWN(void *, _expand_dbg)(void *block, size_t size, int kind, const char *file, int line) { return _expand(block, size); }
+OWN(void, _free_dbg)(void *block, int kind) { free(block); }
+OWN(size_t, _msize_dbg)(void *block, int kind) { return _msize(block); }
