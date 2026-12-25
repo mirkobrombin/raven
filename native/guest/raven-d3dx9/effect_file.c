@@ -524,3 +524,90 @@ static void read_techniques(reader *from, effect *self)
 		}
 	}
 }
+
+HRESULT load_effect(effect *self, effect_pool *pool)
+{
+	const DWORD *const words = (const DWORD *)self->file;
+	if (self->file_size < 24 || (*words & 0xffffff00) != 0xfeff0900 || words[1] > self->file_size - 24)
+		return D3DXERR_INVALIDDATA;
+	reader from = {self, self->file + 8, words[1], (const DWORD *)(self->file + 8 + words[1]), (const DWORD *)(self->file + (self->file_size & ~3u)), FALSE};
+	self->parameter_count = next(&from);
+	self->technique_count = next(&from);
+	next(&from);
+	self->object_count = next(&from);
+	self->objects = list_of(&from, self->object_count, sizeof *self->objects);
+	self->parameters = list_of(&from, self->parameter_count, sizeof *self->parameters);
+	for (UINT index = 0; !from.failed && index < self->parameter_count; ++index) {
+		parameter *const own = &self->parameters[index];
+		const UINT type = next(&from), value = next(&from);
+		own->flags = next(&from);
+		own->annotation_count = next(&from);
+		const UINT flags = own->flags, count = own->annotation_count;
+		read_parameter(&from, own, type, value);
+		for (UINT element = 0; own->children && element < (own->elements ? own->elements : own->members); ++element) {
+			own->children[element].flags = flags;
+			own->children[element].annotation_count = 0;
+		}
+		own->annotations = read_annotations(&from, count);
+	}
+	if (!from.failed)
+		read_techniques(&from, self);
+	const UINT objects = next(&from), resources = next(&from);
+	for (UINT index = 0; !from.failed && index < objects; ++index) {
+		const UINT id = next(&from), size = next(&from);
+		if (from.failed || id >= self->object_count || size > (UINT)((const BYTE *)from.end - (const BYTE *)from.at)) {
+			from.failed = TRUE;
+			break;
+		}
+		self->objects[id].data = (const BYTE *)from.at;
+		self->objects[id].size = size;
+		from.at += (size + 3) / 4;
+	}
+	for (UINT index = 0; !from.failed && index < resources; ++index)
+		read_resource(&from, self);
+	if (from.failed)
+		return D3DXERR_INVALIDDATA;
+	/* The values that are shared stand before the programs that read them are made. */
+	if (pool)
+		join_pool(self, pool);
+	make_all(self, self->parameters, self->parameter_count);
+	for (UINT index = 0; index < self->technique_count; ++index) {
+		effect_technique *const own = &self->techniques[index];
+		make_all(self, own->annotations, own->annotation_count);
+		for (UINT at = 0; at < own->pass_count; ++at) {
+			make_all(self, own->passes[at].annotations, own->passes[at].annotation_count);
+			make_state_objects(self, &own->passes[at].list);
+		}
+	}
+	self->technique = self->techniques;
+	return D3D_OK;
+}
+
+static void free_list(parameter *list, UINT count)
+{
+	for (UINT index = 0; list && index < count; ++index)
+		free_shape(&list[index]);
+	FREE(list);
+}
+
+void unload_effect(effect *self)
+{
+	if (self->pool)
+		leave_pool(self);
+	for (UINT index = 0; self->techniques && index < self->technique_count; ++index) {
+		effect_technique *const own = &self->techniques[index];
+		for (UINT at = 0; own->passes && at < own->pass_count; ++at) {
+			free_list(own->passes[at].annotations, own->passes[at].annotation_count);
+			free_states(&own->passes[at].list);
+		}
+		if (own->saved)
+			IDirect3DStateBlock9_Release(own->saved);
+		free_list(own->annotations, own->annotation_count);
+		FREE(own->passes);
+	}
+	FREE(self->techniques);
+	free_list(self->parameters, self->parameter_count);
+	for (UINT index = 0; self->objects && index < self->object_count; ++index)
+		free_program(self->objects[index].program);
+	FREE(self->objects);
+}
