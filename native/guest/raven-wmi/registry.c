@@ -183,3 +183,97 @@ static LONG read_value(const class_object *in, DWORD kinds, BYTE **value, DWORD 
 	}
 	return ERROR_SUCCESS;
 }
+
+static HRESULT get_text(const class_object *target, const class_object *in, class_object *out)
+{
+	BYTE *value;
+	DWORD size;
+	const LONG status = read_value(in, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, &value, &size);
+	if (!status)
+		put_text(out, L"sValue", (const WCHAR *)value);
+	wmi_free(value);
+	return answer(out, status);
+}
+
+static HRESULT get_texts(const class_object *target, const class_object *in, class_object *out)
+{
+	BYTE *value;
+	DWORD size;
+	ULONG count = 0;
+	LONG status = read_value(in, RRF_RT_REG_MULTI_SZ, &value, &size);
+	if (!status) {
+		const WCHAR **parts;
+		for (const WCHAR *at = (const WCHAR *)value; *at; at += lstrlenW(at) + 1)
+			count++;
+		if ((parts = wmi_alloc((count + 1) * sizeof(*parts)))) {
+			count = 0;
+			for (const WCHAR *at = (const WCHAR *)value; *at; at += lstrlenW(at) + 1)
+				parts[count++] = at;
+			put_texts(out, L"sValue", parts, count);
+		} else
+			status = ERROR_NOT_ENOUGH_MEMORY;
+		wmi_free(parts);
+	}
+	wmi_free(value);
+	return answer(out, status);
+}
+
+static HRESULT get_number(const class_object *target, const class_object *in, class_object *out)
+{
+	BYTE *value;
+	DWORD size;
+	const LONG status = read_value(in, RRF_RT_REG_DWORD, &value, &size);
+	if (!status)
+		put_number(out, L"uValue", *(const DWORD *)value);
+	wmi_free(value);
+	return answer(out, status);
+}
+
+static HRESULT get_long(const class_object *target, const class_object *in, class_object *out)
+{
+	BYTE *value;
+	DWORD size;
+	const LONG status = read_value(in, RRF_RT_REG_QWORD, &value, &size);
+	if (!status)
+		put_number(out, L"uValue", *(const ULONGLONG *)value);
+	wmi_free(value);
+	return answer(out, status);
+}
+
+static HRESULT get_bytes(const class_object *target, const class_object *in, class_object *out)
+{
+	BYTE *value;
+	DWORD size;
+	const LONG status = read_value(in, RRF_RT_REG_BINARY, &value, &size);
+	if (!status)
+		put_bytes(out, L"uValue", value, size);
+	wmi_free(value);
+	return answer(out, status);
+}
+
+static HRESULT write_value(const class_object *in, class_object *out, DWORD kind, const void *value, DWORD size)
+{
+	HKEY key;
+	LONG status = value ? open_key(in, KEY_SET_VALUE, &key) : ERROR_INVALID_PARAMETER;
+	if (!status) {
+		status = RegSetValueExW(key, text_of(in, L"sValueName"), 0, kind, value, size);
+		RegCloseKey(key);
+	}
+	return answer(out, status);
+}
+
+static HRESULT write_text(const class_object *in, class_object *out, DWORD kind)
+{
+	const WCHAR *value = text_of(in, L"sValue");
+	return write_value(in, out, kind, value ? value : L"", value ? (lstrlenW(value) + 1) * sizeof(*value) : sizeof(*value));
+}
+
+static HRESULT set_text(const class_object *target, const class_object *in, class_object *out)
+{
+	return write_text(in, out, REG_SZ);
+}
+
+static HRESULT set_expanding(const class_object *target, const class_object *in, class_object *out)
+{
+	return write_text(in, out, REG_EXPAND_SZ);
+}
