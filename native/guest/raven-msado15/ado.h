@@ -346,3 +346,58 @@ HRESULT read_record(recordset *self, record *row);
 /* persist.c */
 HRESULT save_recordset(recordset *self, IStream *into);
 HRESULT load_recordset(recordset *self, IStream *from);
+
+/* connection.c */
+struct connection {
+	object base;
+	ADOConnectionConstruction construction;
+	IConnectionPointContainer points;
+	collection errors, properties;
+	IDBInitialize *source;
+	IUnknown *session;
+	WCHAR *text, *provider, *database;
+	LONG timeout, connect_timeout, attributes, level;
+	IsolationLevelEnum isolation;
+	CursorLocationEnum location;
+	ConnectModeEnum mode;
+	struct sinks *listeners;
+};
+
+HRESULT connection_create(IUnknown *outer, REFIID riid, void **out);
+/* The connection an object or a connection string stands for; a string opens one. */
+HRESULT connection_of(const VARIANT *from, connection **out);
+BOOL connection_is_open(const connection *self);
+HRESULT connection_open(connection *self, const WCHAR *text, const WCHAR *user, const WCHAR *password);
+void connection_quotes(connection *self, WCHAR *prefix, WCHAR *suffix);
+
+/* command.c */
+/* Puts a piece behind a value: a text behind a text, bytes behind bytes. */
+HRESULT append_piece(VARIANT *into, const VARIANT *piece, BOOL bytes);
+HRESULT command_create(IUnknown *outer, REFIID riid, void **out);
+HRESULT command_run(object *command, LONG options, LONG most, BOOL no_rows, LONG *affected, IUnknown **rows, execution **from);
+connection *command_connection(const object *command);
+const WCHAR *command_words(const object *command);
+BOOL is_command(IUnknown *what, object **out);
+HRESULT parameter_create(IUnknown *outer, REFIID riid, void **out);
+
+/* stream.c, record.c */
+HRESULT stream_create(IUnknown *outer, REFIID riid, void **out);
+/* Writes a text into one of our streams that holds text; FALSE when it is another. */
+BOOL stream_take_text(IStream *into, const WCHAR *text, UINT length);
+HRESULT open_file(const WCHAR *path, BOOL write, BOOL replace, IStream **out);
+HRESULT record_create(IUnknown *outer, REFIID riid, void **out);
+
+/* event.c */
+enum { CONNECTION_EVENTS, RECORDSET_EVENTS };
+void sinks_end(struct sinks **self);
+HRESULT sinks_point(struct sinks **self, IConnectionPointContainer *owner, int which, REFIID riid, IConnectionPoint **out);
+HRESULT sinks_points(struct sinks **self, IConnectionPointContainer *owner, int which, IEnumConnectionPoints **out);
+/* Tells the listeners; the arguments are those of the event in order. FALSE when one of them cancelled what is about to happen. */
+BOOL tell(struct sinks *self, DISPID event, VARIANT *arguments, int count);
+/* What is about to happen; the listeners may change the texts. */
+BOOL will_connect(connection *self, BSTR *text, BSTR *user, BSTR *password);
+BOOL will_execute(connection *self, BSTR *text, LONG *options, object *command);
+BOOL connection_event(connection *self, DISPID event, LONG number, HRESULT status, object *command, recordset *rows);
+BOOL recordset_event(recordset *self, DISPID event, EventReasonEnum reason, LONG count, HRESULT status);
+
+#endif
