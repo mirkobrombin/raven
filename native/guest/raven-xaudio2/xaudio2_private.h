@@ -99,6 +99,9 @@ struct voice {
 };
 
 struct engine {
+	/* The interface of XAudio2 2.0 to 2.7 (see older.c), and which of those the engine is; nine is the one here. */
+	const void *older;
+	UINT32 version;
 	IXAudio2 IXAudio2_iface;
 	IXAudio2Extension IXAudio2Extension_iface;
 	LONG refs;
@@ -134,6 +137,8 @@ typedef struct builtin_class {
 	BOOL (*valid)(const builtin *self, const void *parameters);
 	void (*changed)(builtin *self);
 	void (*read)(builtin *self, void *parameters, UINT32 size);
+	/* Parameters of an earlier version, known by their size, made its own, or its own made them when back; FALSE for other sizes. */
+	BOOL (*convert)(void *own, void *earlier, UINT32 size, BOOL back);
 } builtin_class;
 
 /* One of them: its interfaces, the formats it is locked for, a bound its initial data may set, as the echo's longest delay, its
@@ -174,8 +179,14 @@ HRESULT WINAPI effect_set_parameters(IXAudio2Voice *iface, UINT32 index, const v
 HRESULT WINAPI effect_get_parameters(IXAudio2Voice *iface, UINT32 index, void *parameters, UINT32 size);
 /* xapo.c: a new XAPO of a class, with its parameters from defaults, which may be NULL. */
 HRESULT builtin_create(const builtin_class *class, const void *defaults, IUnknown **out);
+/* fx.c, meter.c and reverb.c: what the library gives by name. */
+HRESULT __cdecl CreateFX(REFCLSID clsid, IUnknown **out, const void *initial, UINT32 size);
+HRESULT WINAPI CreateAudioVolumeMeter(IUnknown **out);
+HRESULT WINAPI CreateAudioReverb(IUnknown **out);
 /* reverb.c: xapofx.h's reverb, which CreateFX makes. */
 HRESULT fx_reverb_create(IUnknown **out);
+/* voice.c: the methods of a source voice, which those of every voice begin. */
+extern const IXAudio2SourceVoiceVtbl source_voice_vtbl;
 /* source.c: the methods of a source voice beyond those of every voice, and its format. */
 HRESULT WINAPI source_start(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
 HRESULT WINAPI source_stop(IXAudio2SourceVoice *iface, UINT32 flags, UINT32 operation_set);
@@ -195,6 +206,13 @@ UINT64 source_bytes(const voice *voice, UINT64 frames);
 void source_frame(voice *voice, const BYTE *data, UINT32 index, float *out);
 /* voice.c: the channel mask of a count of channels where a format gives none: mono, stereo, 2.1, quad, 4.1, 5.1, 6.1 and 7.1. */
 DWORD default_mask(UINT32 channels);
+/* older.c: whether an identifier is that of a XAPO's interface or of its parameters', in XAudio2 up to 2.7 or since, and the methods of a
+ * voice of an engine of 2.0 to 2.7. */
+BOOL is_xapo(REFIID iid);
+BOOL is_xapo_parameters(REFIID iid);
+extern const GUID older_xapo, older_xapo_parameters;
+const void *older_voice(enum voice_kind kind, UINT32 version);
+HRESULT WINAPI raven_older_class_object(REFCLSID clsid, REFIID iid, void **out);
 /* mix.c: one processing pass of the engine into frames of the mastering voice's channels, and the callbacks of a source voice's queue. */
 void mix_pass(engine *engine, float *out);
 /* stream.c: the engine's stream of the mastering voice's format and the thread that fills it. */

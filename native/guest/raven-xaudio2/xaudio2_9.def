@@ -7,3 +7,9 @@ EXPORTS
 	CreateFX
 	X3DAudioCalculate
 	X3DAudioInitialize
+	raven_older_class_object
+	raven_older_fx
+	raven_older_x3daudio_initialize
+	raven_older_x3daudio_calculate
+	raven_can_unload
+	raven_registered
