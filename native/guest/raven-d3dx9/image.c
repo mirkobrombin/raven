@@ -464,3 +464,92 @@ static void spread_bits(image_file *out, UINT bits)
 			row[x] = row[x * bits / 8] >> (8 - bits - x * bits % 8) & ((1 << bits) - 1);
 	}
 }
+
+/* An image the system's codecs know. */
+HRESULT open_coded(const BYTE *data, UINT size, BOOL pixels, D3DXIMAGE_FILEFORMAT kind, image_file *out)
+{
+	IWICImagingFactory *const factory = image_codecs();
+	IWICStream *stream = NULL;
+	IWICBitmapDecoder *decoder = NULL;
+	IWICBitmapFrameDecode *frame = NULL;
+	IWICBitmapSource *source = NULL;
+	WICPixelFormatGUID format;
+	UINT width, height, bits = 0;
+	if (!factory)
+		return E_FAIL;
+	HRESULT result = IWICImagingFactory_CreateStream(factory, &stream);
+	if (SUCCEEDED(result))
+		result = IWICStream_InitializeFromMemory(stream, (BYTE *)data, size);
+	if (SUCCEEDED(result))
+		result = IWICImagingFactory_CreateDecoderFromStream(factory, (IStream *)stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder);
+	if (SUCCEEDED(result))
+		result = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
+	if (SUCCEEDED(result))
+		result = IWICBitmapFrameDecode_GetSize(frame, &width, &height);
+	if (SUCCEEDED(result))
+		result = IWICBitmapFrameDecode_GetPixelFormat(frame, &format);
+	if (SUCCEEDED(result)) {
+		D3DFORMAT made = D3DFMT_UNKNOWN;
+		for (size_t index = 0; index < COUNT(coded); ++index)
+			if (IsEqualGUID(&format, coded[index].id)) {
+				made = coded[index].format;
+				bits = coded[index].bits;
+				result = IWICBitmapFrameDecode_QueryInterface(frame, &IID_IWICBitmapSource, (void **)&source);
+			}
+		if (made == D3DFMT_UNKNOWN) {
+			/* The deep forms PNG has become sixteen bits a channel, everything else eight. */
+			const BOOL deep = IsEqualGUID(&format, &GUID_WICPixelFormat48bppRGB) || IsEqualGUID(&format, &GUID_WICPixelFormat48bppBGR) ||
+				IsEqualGUID(&format, &GUID_WICPixelFormat64bppBGRA);
+			made = deep ? D3DFMT_A16B16G16R16 : D3DFMT_A8R8G8B8;
+			bits = deep ? 64 : 32;
+			result = WICConvertBitmapSource(deep ? &GUID_WICPixelFormat64bppRGBA : &GUID_WICPixelFormat32bppBGRA, (IWICBitmapSource *)frame, &source);
+		}
+		if (SUCCEEDED(result) && !make_room(out, made, width, height, kind, pixels))
+			result = pixels ? E_OUTOFMEMORY : D3DXERR_INVALIDDATA;
+		if (SUCCEEDED(result) && made == D3DFMT_P8)
+			take_palette(factory, frame, out);
+	}
+	if (SUCCEEDED(result) && pixels) {
+		/* Rows of few bits go in short rows of their own length first; the pitch has room for them. */
+		result = IWICBitmapSource_CopyPixels(source, NULL, out->row_pitch, out->row_pitch * height, out->made);
+		if (SUCCEEDED(result) && out->info.Format == D3DFMT_P8)
+			spread_bits(out, bits);
+	}
+	if (source)
+		IWICBitmapSource_Release(source);
+	if (frame)
+		IWICBitmapFrameDecode_Release(frame);
+	if (decoder)
+		IWICBitmapDecoder_Release(decoder);
+	if (stream)
+		IWICStream_Release(stream);
+	return SUCCEEDED(result) || result == E_OUTOFMEMORY ? result : D3DXERR_INVALIDDATA;
+}
+
+/* A bitmap as resources hold it: without the header that says where the pixels start. */
+static HRESULT open_bare_bitmap(const BYTE *data, UINT size, BOOL pixels, image_file *out)
+{
+	BITMAPINFOHEADER header;
+	DWORD place, colors;
+	memcpy(&place, data, sizeof place);
+	if (place == sizeof(BITMAPCOREHEADER))
+		colors = little(data + 10) <= 8 ? 3u << little(data + 10) : 0;
+	else {
+		if (size < sizeof header)
+			return D3DXERR_INVALIDDATA;
+		memcpy(&header, data, sizeof header);
+		colors = header.biClrUsed ? header.biClrUsed : header.biBitCount <= 8 ? 1u << header.biBitCount : 0;
+		colors = MIN(colors, 256) * 4 + (header.biCompression == BI_BITFIELDS && place == sizeof header ? 12 : 0);
+	}
+	BYTE *const whole = ALLOC((size_t)size + sizeof(BITMAPFILEHEADER));
+	if (!whole)
+		return E_OUTOFMEMORY;
+	const DWORD length = size + sizeof(BITMAPFILEHEADER), start = sizeof(BITMAPFILEHEADER) + place + colors;
+	memcpy(whole, "BM", 2);
+	memcpy(whole + 2, &length, 4);
+	memcpy(whole + 10, &start, 4);
+	memcpy(whole + sizeof(BITMAPFILEHEADER), data, size);
+	const HRESULT result = open_coded(whole, length, pixels, D3DXIFF_DIB, out);
+	FREE(whole);
+	return result;
+}
