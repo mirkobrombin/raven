@@ -332,3 +332,25 @@ EXPORT DWORD WINAPI SnmpSvcInitUptime(void) { return started = GetTickCount(); }
 EXPORT DWORD WINAPI SnmpSvcGetUptimeFromTime(DWORD time) { return (time - started) / 10; }
 EXPORT VOID WINAPI SnmpSvcSetLogLevel(INT level) { log_level = level; }
 EXPORT VOID WINAPI SnmpSvcSetLogType(INT type) { log_type = type; }
+
+EXPORT VOID WINAPIV SnmpUtilDbgPrint(INT level, LPSTR format, ...)
+{
+	char text[1200];
+	va_list list;
+	if (level > log_level)
+		return;
+	va_start(list, format);
+	wvsprintfA(text, format, list);
+	va_end(list);
+	if (log_type & SNMP_OUTPUT_TO_CONSOLE)
+		print(text);
+	if (log_type & SNMP_OUTPUT_TO_DEBUGGER)
+		OutputDebugStringA(text);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		started = GetTickCount();
+	return TRUE;
+}
