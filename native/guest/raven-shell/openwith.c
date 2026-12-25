@@ -173,3 +173,96 @@ static BOOL command_for(const WCHAR *command, const WCHAR *file, WCHAR *out, int
 	out[length] = 0;
 	return TRUE;
 }
+
+static HRESULT open_with(const choice *with, const WCHAR *file)
+{
+	enum { ROOM = 32768 };
+	STARTUPINFOW startup = {.cb = sizeof startup};
+	PROCESS_INFORMATION process;
+	WCHAR *const line = HeapAlloc(GetProcessHeap(), 0, ROOM * sizeof(WCHAR));
+	HRESULT status = S_OK;
+	if (!line)
+		return E_OUTOFMEMORY;
+	if (!command_for(with->command, file, line, ROOM))
+		status = HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+	else if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+		status = HRESULT_FROM_WIN32(GetLastError());
+	else {
+		CloseHandle(process.hThread);
+		CloseHandle(process.hProcess);
+	}
+	HeapFree(GetProcessHeap(), 0, line);
+	return status;
+}
+
+/* The kind opens with the program from now on, for this user. */
+static HRESULT make_default(const choice *with, const WCHAR *extension)
+{
+	WCHAR path[2 * MAX_PATH], class[MAX_PATH + 16] = L"Applications\\";
+	lstrcatW(class, file_part(with->program));
+	lstrcpyW(path, L"Software\\Classes\\");
+	lstrcatW(path, class);
+	lstrcatW(path, L"\\shell\\open\\command");
+	LONG status = RegSetKeyValueW(HKEY_CURRENT_USER, path, NULL, REG_SZ, with->command, (lstrlenW(with->command) + 1) * sizeof(WCHAR));
+	if (!status) {
+		lstrcpyW(path, L"Software\\Classes\\");
+		lstrcpynW(path + lstrlenW(path), extension, MAX_PATH);
+		status = RegSetKeyValueW(HKEY_CURRENT_USER, path, NULL, REG_SZ, class, (lstrlenW(class) + 1) * sizeof(WCHAR));
+	}
+	if (!status)
+		SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+	return HRESULT_FROM_WIN32(status);
+}
+
+/* ---- the objects ---- */
+
+typedef struct {
+	IAssocHandler face;
+	LONG references;
+	choice with;
+	WCHAR extension[MAX_PATH];
+} handler;
+
+static HRESULT WINAPI handler_QueryInterface(IAssocHandler *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IAssocHandler) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IAssocHandler_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI handler_AddRef(IAssocHandler *face) { return InterlockedIncrement(&((handler *)face)->references); }
+
+static ULONG WINAPI handler_Release(IAssocHandler *face)
+{
+	const ULONG left = InterlockedDecrement(&((handler *)face)->references);
+	if (!left)
+		HeapFree(GetProcessHeap(), 0, face);
+	return left;
+}
+
+static HRESULT WINAPI handler_GetName(IAssocHandler *face, LPWSTR *name) { return raven_task_text(((handler *)face)->with.program, name); }
+
+static HRESULT WINAPI handler_GetUIName(IAssocHandler *face, LPWSTR *name)
+{
+	WCHAR shown[MAX_PATH];
+	raven_program_name(((handler *)face)->with.program, shown, ARRAYSIZE(shown));
+	return raven_task_text(shown, name);
+}
+
+static HRESULT WINAPI handler_GetIconLocation(IAssocHandler *face, LPWSTR *path, int *index)
+{
+	*index = 0;
+	return raven_task_text(((handler *)face)->with.program, path);
+}
+
+static HRESULT WINAPI handler_IsRecommended(IAssocHandler *face) { return ((handler *)face)->with.recommended ? S_OK : S_FALSE; }
+
+static HRESULT WINAPI handler_MakeDefault(IAssocHandler *face, LPCWSTR description)
+{
+	const handler *self = (handler *)face;
+	return *self->extension == '.' ? make_default(&self->with, self->extension) : E_FAIL;
+}
