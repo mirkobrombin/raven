@@ -265,3 +265,92 @@ EXPORT HRESULT WINAPI AVIStreamGetFrameClose(PGETFRAME frames)
 }
 
 /* ---- Compressing ---- */
+
+typedef struct {
+	IAVIStream face;
+	LONG references;
+	IAVIStream *source;
+	IGetFrame *frames;
+	HIC codec;
+	AVISTREAMINFOW info;
+	AVICOMPRESSOPTIONS options;
+	BITMAPINFOHEADER *in, *out;
+	BYTE *data, *before;
+	LONG room, size, current, last_key;
+	DWORD flags;
+} squeezed;
+
+#define SQUEEZED_OF(face) ((squeezed *)(face))
+
+static HRESULT WINAPI squeezed_query(IAVIStream *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IAVIStream))
+		return E_NOINTERFACE;
+	IAVIStream_AddRef(face);
+	*out = face;
+	return S_OK;
+}
+
+static ULONG WINAPI squeezed_reference(IAVIStream *face) { return InterlockedIncrement(&SQUEEZED_OF(face)->references); }
+
+static ULONG WINAPI squeezed_release(IAVIStream *face)
+{
+	squeezed *const self = SQUEEZED_OF(face);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	if (self->codec) {
+		if (self->room)
+			ICCompressEnd(self->codec);
+		ICClose(self->codec);
+	}
+	AVIStreamGetFrameClose(self->frames);
+	IAVIStream_Release(self->source);
+	drop(self->in);
+	drop(self->out);
+	drop(self->data);
+	drop(self->before);
+	drop(self);
+	return 0;
+}
+
+/* Frames are compressed one after the other, each against the one before; going back starts again from the first. */
+static BOOL squeeze(squeezed *self, LONG position)
+{
+	LONG at = self->current >= 0 && self->current <= position ? self->current + 1 : (LONG)self->info.dwStart;
+	for (; at <= position; ++at) {
+		const LONG since = at - self->last_key;
+		const BOOL key = at == (LONG)self->info.dwStart || ((self->options.dwFlags & AVICOMPRESSF_KEYFRAMES) && self->options.dwKeyFrameEvery &&
+			since >= (LONG)self->options.dwKeyFrameEvery);
+		BITMAPINFOHEADER *const frame = AVIStreamGetFrame(self->frames, at);
+		DWORD kind = 0, id = 0, most = 0;
+		if (!frame)
+			return FALSE;
+		if ((self->options.dwFlags & AVICOMPRESSF_DATARATE) && self->options.dwBytesPerSecond)
+			most = MulDiv(self->options.dwBytesPerSecond, self->info.dwScale, self->info.dwRate);
+		self->out->biSizeImage = self->room;
+		if (ICCompress(self->codec, key ? ICCOMPRESS_KEYFRAME : 0, self->out, self->data, self->in, (BYTE *)frame + dib_header(frame), &id, &kind, at, most,
+			self->options.dwQuality, key ? NULL : self->in, key ? NULL : self->before) != ICERR_OK)
+			return FALSE;
+		self->size = self->out->biSizeImage;
+		self->flags = kind & AVIIF_KEYFRAME;
+		if (key || (kind & AVIIF_KEYFRAME))
+			self->last_key = at;
+		CopyMemory(self->before, (const BYTE *)frame + dib_header(frame), dib_bits(self->in));
+		self->current = at;
+	}
+	return TRUE;
+}
+
+static HRESULT WINAPI squeezed_create(IAVIStream *face, LPARAM one, LPARAM other) { return AVIERR_UNSUPPORTED; }
+
+static HRESULT WINAPI squeezed_info(IAVIStream *face, AVISTREAMINFOW *info, LONG size)
+{
+	if (!info || size < 0)
+		return AVIERR_BADPARAM;
+	CopyMemory(info, &SQUEEZED_OF(face)->info, at_most(size, sizeof *info));
+	return size < (LONG)sizeof *info ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
+}
