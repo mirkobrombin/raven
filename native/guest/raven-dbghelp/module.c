@@ -528,3 +528,101 @@ API(BOOL) SymGetModuleInfo(HANDLE process, DWORD address, PIMAGEHLP_MODULE out)
 }
 
 enum { NARROW, WIDE, NARROW32 };
+
+static BOOL list_modules(HANDLE process, void *callback, void *context, int kind)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	for (const module *one = of ? of->modules : NULL, *next; one; one = next) {
+		char name[128];
+		next = one->next;
+		to_ansi(name, sizeof name, one->name);
+		if (!(kind == WIDE ? ((PSYM_ENUMMODULES_CALLBACKW64)callback)(one->name, one->base, context) :
+				kind == NARROW ? ((PSYM_ENUMMODULES_CALLBACK64)callback)(name, one->base, context) :
+				((PSYM_ENUMMODULES_CALLBACK)callback)(name, (ULONG)one->base, context)))
+			break;
+	}
+	unlock_symbols();
+	return of != NULL;
+}
+
+API(BOOL) SymEnumerateModules64(HANDLE process, PSYM_ENUMMODULES_CALLBACK64 callback, PVOID context) { return list_modules(process, callback, context, NARROW); }
+API(BOOL) SymEnumerateModulesW64(HANDLE process, PSYM_ENUMMODULES_CALLBACKW64 callback, PVOID context) { return list_modules(process, callback, context, WIDE); }
+API(BOOL) SymEnumerateModules(HANDLE process, PSYM_ENUMMODULES_CALLBACK callback, PVOID context) { return list_modules(process, callback, context, NARROW32); }
+
+/* The modules a process has loaded, whether or not a symbol handler knows them. */
+static BOOL list_loaded(HANDLE process, void *callback, void *context, int kind)
+{
+	session of = {.process = process};
+	const DWORD options = symbol_options;
+	lock_symbols();
+	symbol_options |= SYMOPT_DEFERRED_LOADS;
+	take_modules(&of);
+	symbol_options = options;
+	unlock_symbols();
+	const BOOL any = of.modules != NULL;
+	BOOL wanted = TRUE;
+	while (of.modules) {
+		module *one = of.modules;
+		char path[MAX_PATH];
+		to_ansi(path, sizeof path, one->image);
+		if (wanted)
+			wanted = kind == WIDE ? ((PENUMLOADED_MODULES_CALLBACKW64)callback)(one->image, one->base, one->size, context) :
+				kind == NARROW ? ((PENUMLOADED_MODULES_CALLBACK64)callback)(path, one->base, one->size, context) :
+				((PENUMLOADED_MODULES_CALLBACK)callback)(path, (ULONG)one->base, one->size, context);
+		of.modules = one->next;
+		drop_module(one);
+	}
+	return any ? TRUE : set_error(ERROR_INVALID_HANDLE);
+}
+
+API(BOOL) EnumerateLoadedModules64(HANDLE process, PENUMLOADED_MODULES_CALLBACK64 callback, PVOID context) { return list_loaded(process, callback, context, NARROW); }
+API(BOOL) EnumerateLoadedModulesW64(HANDLE process, PENUMLOADED_MODULES_CALLBACKW64 callback, PVOID context) { return list_loaded(process, callback, context, WIDE); }
+API(BOOL) EnumerateLoadedModulesEx(HANDLE process, PENUMLOADED_MODULES_CALLBACK64 callback, PVOID context) { return list_loaded(process, callback, context, NARROW); }
+API(BOOL) EnumerateLoadedModulesExW(HANDLE process, PENUMLOADED_MODULES_CALLBACKW64 callback, PVOID context) { return list_loaded(process, callback, context, WIDE); }
+API(BOOL) EnumerateLoadedModules(HANDLE process, PENUMLOADED_MODULES_CALLBACK callback, PVOID context) { return list_loaded(process, callback, context, NARROW32); }
+
+API(BOOL) SymRegisterCallback64(HANDLE process, PSYMBOL_REGISTERED_CALLBACK64 callback, ULONG64 context)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	if (of) {
+		of->callback = callback;
+		of->callback_context = context;
+	}
+	unlock_symbols();
+	return of != NULL;
+}
+
+API(BOOL) SymRegisterCallbackW64(HANDLE process, PSYMBOL_REGISTERED_CALLBACK64 callback, ULONG64 context) { return SymRegisterCallback64(process, callback, context); }
+
+API(BOOL) SymRegisterCallback(HANDLE process, PSYMBOL_REGISTERED_CALLBACK callback, PVOID context)
+{
+	return SymRegisterCallback64(process, (PSYMBOL_REGISTERED_CALLBACK64)(void *)callback, (ULONG_PTR)context);
+}
+
+API(BOOL) SymRegisterFunctionEntryCallback64(HANDLE process, PSYMBOL_FUNCENTRY_CALLBACK64 callback, ULONG64 context)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	if (of) {
+		of->entries = callback;
+		of->entries32 = NULL;
+		of->entries_context = context;
+	}
+	unlock_symbols();
+	return of != NULL;
+}
+
+API(BOOL) SymRegisterFunctionEntryCallback(HANDLE process, PSYMBOL_FUNCENTRY_CALLBACK callback, PVOID context)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	if (of) {
+		of->entries = NULL;
+		of->entries32 = callback;
+		of->entries_context = (ULONG_PTR)context;
+	}
+	unlock_symbols();
+	return of != NULL;
+}
