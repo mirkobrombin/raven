@@ -95,3 +95,100 @@ static BOOL WINAPI font_metrics_w(ID3DXFont *iface, TEXTMETRICW *out)
 {
 	return GetTextMetricsW(((font *)iface)->context, out);
 }
+
+static HDC WINAPI font_get_context(ID3DXFont *iface)
+{
+	return ((font *)iface)->context;
+}
+
+/* A place for a glyph on the last sheet, in rows, or on a new one. */
+static HRESULT find_room(font *self, UINT width, UINT height, UINT *left, UINT *top)
+{
+	sheet *last = self->sheet_count ? &self->sheets[self->sheet_count - 1] : NULL;
+	if (last && last->x + width > self->sheet_size) {
+		last->x = 0;
+		last->y += last->tallest;
+		last->tallest = 0;
+	}
+	if (!last || last->y + height > self->sheet_size) {
+		sheet *const sheets = grow(self->sheets, (self->sheet_count + 1) * sizeof *sheets);
+		if (!sheets)
+			return E_OUTOFMEMORY;
+		self->sheets = sheets;
+		last = &sheets[self->sheet_count];
+		memset(last, 0, sizeof *last);
+		const HRESULT result = D3DXCreateTexture(self->device, self->sheet_size, self->sheet_size, self->desc.MipLevels, self->usage, self->format,
+			self->pool, &last->texture);
+		if (FAILED(result))
+			return result;
+		++self->sheet_count;
+		/* White everywhere: only the alpha tells the glyphs from what is between them. */
+		for (UINT level = 0; level < IDirect3DTexture9_GetLevelCount(last->texture); ++level) {
+			opened to;
+			if (FAILED(open_level((IDirect3DBaseTexture9 *)last->texture, 0, level, TRUE, &to)))
+				continue;
+			static const DWORD white = 0x00ffffff;
+			const picture one = {format_of(D3DFMT_A8R8G8B8), (BYTE *)&white, 4, 0, 0, 0, 0, 1, 1, 1, 1, 1, NULL};
+			copy_picture(&to.view, &one, D3DX_FILTER_POINT, 0);
+			close_opened(&to);
+		}
+	}
+	*left = last->x;
+	*top = last->y;
+	last->x += width;
+	last->tallest = MAX(last->tallest, height);
+	return D3D_OK;
+}
+
+static HRESULT draw_glyph(font *self, glyph *own)
+{
+	static const MAT2 same = {{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+	GLYPHMETRICS metrics;
+	const BOOL plain = self->desc.Quality == NONANTIALIASED_QUALITY;
+	const UINT form = (plain ? GGO_BITMAP : GGO_GRAY8_BITMAP) | GGO_GLYPH_INDEX;
+	const DWORD size = GetGlyphOutlineW(self->context, own->index, form, &metrics, 0, NULL, &same);
+	if (size == GDI_ERROR || !size) {
+		/* A blank: nothing to draw. */
+		SetRectEmpty(&own->box);
+		return D3D_OK;
+	}
+	BYTE *const bits = ALLOC(size);
+	if (!bits)
+		return E_OUTOFMEMORY;
+	GetGlyphOutlineW(self->context, own->index, form, &metrics, size, bits, &same);
+	const UINT width = metrics.gmBlackBoxX, height = metrics.gmBlackBoxY, pitch = plain ? (width + 31) / 32 * 4 : (width + 3) & ~3u;
+	UINT left, top;
+	/* An empty pixel on each side keeps neighbours out of a filtered glyph. */
+	HRESULT result = find_room(self, width + 2, height + 2, &left, &top);
+	if (SUCCEEDED(result)) {
+		sheet *const last = &self->sheets[self->sheet_count - 1];
+		IDirect3DSurface9 *surface;
+		opened to;
+		const RECT box = {(LONG)left + 1, (LONG)top + 1, (LONG)(left + 1 + width), (LONG)(top + 1 + height)};
+		own->sheet = self->sheet_count - 1;
+		own->box = box;
+		own->place.x = metrics.gmptGlyphOrigin.x;
+		own->place.y = self->metrics.tmAscent - metrics.gmptGlyphOrigin.y;
+		result = IDirect3DTexture9_GetSurfaceLevel(last->texture, 0, &surface);
+		if (SUCCEEDED(result)) {
+			result = open_surface(surface, &box, TRUE, &to);
+			IDirect3DSurface9_Release(surface);
+		}
+		if (SUCCEEDED(result)) {
+			DWORD *const pixels = ALLOC((size_t)width * height * 4);
+			for (UINT y = 0; pixels && y < height; ++y)
+				for (UINT x = 0; x < width; ++x) {
+					const BYTE *const row = bits + (size_t)y * pitch;
+					const UINT shade = plain ? row[x / 8] >> (7 - x % 8) & 1 ? 255 : 0 : MIN(row[x], 64) * 255u / 64;
+					pixels[(size_t)y * width + x] = shade << 24 | 0xffffff;
+				}
+			const picture from = {format_of(D3DFMT_A8R8G8B8), (BYTE *)pixels, width * 4, 0, 0, 0, 0, width, height, 1, width, height, NULL};
+			result = pixels ? copy_picture(&to.view, &from, D3DX_FILTER_NONE, 0) : E_OUTOFMEMORY;
+			close_opened(&to);
+			FREE(pixels);
+			last->changed = TRUE;
+		}
+	}
+	FREE(bits);
+	return result;
+}
