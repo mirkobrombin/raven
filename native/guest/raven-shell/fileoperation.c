@@ -271,3 +271,99 @@ static HRESULT carry_out(Operation *self, const Step *step, IShellItem **made)
 		raven_item_from_path(to, &IID_IShellItem, (void **)made);
 	return status;
 }
+
+static HRESULT STDMETHODCALLTYPE operation_perform(IFileOperation *face)
+{
+	Operation *const self = SELF(face);
+	HRESULT status = S_OK;
+	UINT count = 0, done = 0;
+	if (!self->first)
+		return E_UNEXPECTED;
+	for (const Step *step = self->first; step; step = step->next)
+		++count;
+	self->aborted = FALSE;
+	for (const Listener *at = self->listeners; at; at = at->next)
+		IFileOperationProgressSink_StartOperations(at->sink);
+	for (const Step *step = self->first; step && !self->aborted; step = step->next) {
+		IShellItem *made = NULL;
+		HRESULT result = before(self, step);
+		if (FAILED(result)) {
+			self->aborted = TRUE;
+			status = result;
+			break;
+		}
+		result = carry_out(self, step, &made);
+		if (FAILED(result) && SUCCEEDED(status))
+			status = result;
+		if (FAILED(after(self, step, result, made)))
+			self->aborted = TRUE;
+		if (made)
+			IShellItem_Release(made);
+		++done;
+		for (const Listener *at = self->listeners; at; at = at->next)
+			IFileOperationProgressSink_UpdateProgress(at->sink, count, done);
+		if (FAILED(result) && (self->flags & FOFX_EARLYFAILURE))
+			break;
+	}
+	for (const Listener *at = self->listeners; at; at = at->next)
+		IFileOperationProgressSink_FinishOperations(at->sink, status);
+	drop_steps(self);
+	return status;
+}
+
+/* ---- the methods ---- */
+
+static HRESULT STDMETHODCALLTYPE operation_advise(IFileOperation *face, IFileOperationProgressSink *sink, DWORD *cookie)
+{
+	Operation *const self = SELF(face);
+	Listener *added;
+	if (!sink || !cookie)
+		return E_INVALIDARG;
+	if (!(added = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *added)))
+		return E_OUTOFMEMORY;
+	IFileOperationProgressSink_AddRef(sink);
+	added->sink = sink;
+	added->cookie = *cookie = ++self->next_cookie;
+	added->next = self->listeners;
+	self->listeners = added;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_unadvise(IFileOperation *face, DWORD cookie)
+{
+	for (Listener **at = &SELF(face)->listeners; *at; at = &(*at)->next)
+		if ((*at)->cookie == cookie) {
+			Listener *const found = *at;
+			*at = found->next;
+			IFileOperationProgressSink_Release(found->sink);
+			HeapFree(GetProcessHeap(), 0, found);
+			return S_OK;
+		}
+	return E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_flags(IFileOperation *face, DWORD flags)
+{
+	SELF(face)->flags = flags;
+	return S_OK;
+}
+
+/* The runtime shows no progress of its own, so there is nowhere to put these. */
+static HRESULT STDMETHODCALLTYPE operation_message(IFileOperation *face, LPCWSTR message) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE operation_dialog(IFileOperation *face, IOperationsProgressDialog *dialog) { return S_OK; }
+
+/* Files keep no properties here but those the file system has. */
+static HRESULT STDMETHODCALLTYPE operation_properties(IFileOperation *face, IPropertyChangeArray *properties) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE operation_apply(IFileOperation *face, IShellItem *item) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE operation_apply_all(IFileOperation *face, IUnknown *items) { return E_NOTIMPL; }
+
+static HRESULT STDMETHODCALLTYPE operation_owner(IFileOperation *face, HWND owner)
+{
+	SELF(face)->owner = owner;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE operation_rename(IFileOperation *face, IShellItem *item, LPCWSTR name, IFileOperationProgressSink *sink)
+{
+	return item && name && *name ? add_step(SELF(face), RENAME, item, NULL, name, sink) : E_INVALIDARG;
+}
