@@ -144,3 +144,101 @@ BOOL WINAPI AnyPopup(VOID)
 			return TRUE;
 	return FALSE;
 }
+
+/* The rectangle a caption's text and icon are drawn in, for windows that draw a caption of their own. */
+BOOL WINAPI DrawCaptionTempW(HWND window, HDC dc, const RECT *given, HFONT font, HICON icon, const WCHAR *text, UINT flags)
+{
+	RECT area = *given;
+	const BOOL active = (flags & DC_ACTIVE) != 0;
+	const BOOL small = (flags & DC_SMALLCAP) != 0;
+	NONCLIENTMETRICSW look = {sizeof look};
+	WCHAR title[256];
+	HFONT own = NULL;
+	if (!(flags & DC_GRADIENT)) {
+		FillRect(dc, &area, GetSysColorBrush(flags & DC_INBUTTON ? COLOR_3DFACE : active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION));
+	} else {
+		const COLORREF from = GetSysColor(active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION),
+			to = GetSysColor(active ? COLOR_GRADIENTACTIVECAPTION : COLOR_GRADIENTINACTIVECAPTION);
+		const int width = area.right - area.left, steps = min(64, max(1, width));
+		for (int index = 0; index < steps; ++index) {
+			const RECT part = {area.left + index * width / steps, area.top, area.left + (index + 1) * width / steps, area.bottom};
+			const int left = steps - 1 - index, whole = max(1, steps - 1);
+			const HBRUSH brush = CreateSolidBrush(RGB((GetRValue(from) * left + GetRValue(to) * index) / whole,
+				(GetGValue(from) * left + GetGValue(to) * index) / whole, (GetBValue(from) * left + GetBValue(to) * index) / whole));
+			FillRect(dc, &part, brush);
+			DeleteObject(brush);
+		}
+	}
+	if ((flags & DC_ICON) && !small) {
+		const int width = GetSystemMetrics(SM_CXSMICON), height = GetSystemMetrics(SM_CYSMICON);
+		if (!icon && window)
+			icon = (HICON)SendMessageW(window, WM_GETICON, ICON_SMALL, 0);
+		if (!icon && window)
+			icon = (HICON)GetClassLongPtrW(window, GCLP_HICONSM);
+		if (!icon && window)
+			icon = (HICON)GetClassLongPtrW(window, GCLP_HICON);
+		if (icon) {
+			DrawIconEx(dc, area.left + 2, (area.top + area.bottom - height) / 2, icon, width, height, 0, NULL, DI_NORMAL);
+			area.left += width + 4;
+		}
+	}
+	if (flags & DC_TEXT) {
+		if (!text) {
+			title[0] = 0;
+			if (window)
+				GetWindowTextW(window, title, ARRAYSIZE(title));
+			text = title;
+		}
+		if (!font && SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof look, &look, 0))
+			font = own = CreateFontIndirectW(small ? &look.lfSmCaptionFont : &look.lfCaptionFont);
+		const HGDIOBJ before = font ? SelectObject(dc, font) : NULL;
+		const COLORREF color = SetTextColor(dc, GetSysColor(flags & DC_INBUTTON ? COLOR_BTNTEXT : active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT));
+		const int mode = SetBkMode(dc, TRANSPARENT);
+		area.left += 2;
+		DrawTextW(dc, text, -1, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_LEFT | DT_END_ELLIPSIS);
+		SetBkMode(dc, mode);
+		SetTextColor(dc, color);
+		if (before)
+			SelectObject(dc, before);
+		if (own)
+			DeleteObject(own);
+	}
+	return TRUE;
+}
+
+BOOL WINAPI DrawCaptionTempA(HWND window, HDC dc, const RECT *area, HFONT font, HICON icon, const char *text, UINT flags)
+{
+	WCHAR wide[256];
+	if (text)
+		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, ARRAYSIZE(wide));
+	wide[ARRAYSIZE(wide) - 1] = 0;
+	return DrawCaptionTempW(window, dc, area, font, icon, text ? wide : NULL, flags);
+}
+
+BOOL WINAPI DrawCaption(HWND window, HDC dc, const RECT *area, UINT flags)
+{
+	return IsWindow(window) && DrawCaptionTempW(window, dc, area, NULL, NULL, NULL, flags);
+}
+
+/* The desktop is one color here, whatever the host shows behind the windows. */
+BOOL WINAPI PaintDesktop(HDC dc)
+{
+	RECT area;
+	return GetClipBox(dc, &area) != ERROR && FillRect(dc, &area, GetSysColorBrush(COLOR_DESKTOP));
+}
+
+/* Leaves out of a device context what the window will paint later. */
+INT WINAPI ExcludeUpdateRgn(HDC dc, HWND window)
+{
+	const HRGN region = CreateRectRgn(0, 0, 0, 0);
+	POINT origin = {0, 0}, own = {0, 0};
+	INT kind = GetUpdateRgn(window, region, FALSE);
+	if (kind != ERROR) {
+		ClientToScreen(window, &origin);
+		GetDCOrgEx(dc, &own);
+		OffsetRgn(region, origin.x - own.x, origin.y - own.y);
+		kind = ExtSelectClipRgn(dc, region, RGN_DIFF);
+	}
+	DeleteObject(region);
+	return kind;
+}
