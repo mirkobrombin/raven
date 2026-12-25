@@ -396,3 +396,101 @@ static LONG run_of(text_work *work, const WCHAR *text, INT length, LONG x, LONG 
 	}
 	return width;
 }
+
+/* The next line: up to its end in the text, or as many words as fit. */
+static const WCHAR *next_line(text_work *work, const WCHAR *text, const WCHAR *end, LONG room, text_line *out)
+{
+	const BOOL single = (work->format & DT_SINGLELINE) != 0;
+	const WCHAR *stop = text;
+	while (stop < end && (single || (*stop != '\n' && *stop != '\r')))
+		++stop;
+	out->text = text;
+	out->length = (INT)(stop - text);
+	out->width = run_of(work, text, out->length, 0, 0, FALSE);
+	if (!single && work->format & DT_WORDBREAK && out->width > room) {
+		const WCHAR *fits = NULL;
+		for (const WCHAR *at = text; at < stop; ++at) {
+			if (*at != ' ' && *at != '\t')
+				continue;
+			if (at > text && run_of(work, text, (INT)(at - text), 0, 0, FALSE) > room)
+				break;
+			fits = at;
+		}
+		if (fits && fits > text) {
+			out->length = (INT)(fits - text);
+			out->width = run_of(work, text, out->length, 0, 0, FALSE);
+			return fits + 1;
+		}
+		/* A word longer than the line stays whole, up to the next space. */
+		const WCHAR *space = text;
+		while (space < stop && *space != ' ')
+			++space;
+		if (space < stop) {
+			out->length = (INT)(space - text);
+			out->width = run_of(work, text, out->length, 0, 0, FALSE);
+			return space + 1;
+		}
+	}
+	if (stop < end && !single)
+		stop += *stop == '\r' && stop + 1 < end && stop[1] == '\n' ? 2 : 1;
+	return stop;
+}
+
+static INT WINAPI font_draw_w(ID3DXFont *iface, ID3DXSprite *sprite, const WCHAR *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
+{
+	font *const self = (font *)iface;
+	const RECT none = {0, 0, 0, 0};
+	if (!text || !count)
+		return 0;
+	if (count < 0)
+		count = lstrlenW(text);
+	if (!count)
+		return 0;
+	RECT box = rect ? *rect : none;
+	if (!rect)
+		format |= DT_NOCLIP;
+	const LONG spacing = self->metrics.tmHeight + (format & DT_EXTERNALLEADING ? self->metrics.tmExternalLeading : 0);
+	text_work work = {self, format, MAX(self->metrics.tmAveCharWidth * (LONG)(format & DT_TABSTOP ? MAX(format >> 8 & 255, 1) : 8), 1), sprite, color, D3D_OK};
+	text_line *lines = NULL;
+	UINT line_count = 0, room = 0;
+	LONG widest = 0;
+	for (const WCHAR *at = text, *const end = text + count; at < end && line_count < LONGEST_LINE; ++line_count) {
+		if (line_count == room) {
+			text_line *const more = grow(lines, (room = room ? room * 2 : 16) * sizeof *more);
+			if (!more)
+				break;
+			lines = more;
+		}
+		at = next_line(&work, at, end, box.right - box.left, &lines[line_count]);
+		widest = MAX(widest, lines[line_count].width);
+	}
+	const LONG height = (LONG)line_count * spacing;
+	if (format & DT_SINGLELINE) {
+		if (format & DT_VCENTER)
+			box.top += (box.bottom - box.top - height) / 2;
+		else if (format & DT_BOTTOM)
+			box.top = box.bottom - height;
+	}
+	if (format & DT_CALCRECT) {
+		if (rect) {
+			const LONG wide = rect->right - rect->left;
+			if (format & DT_CENTER)
+				rect->left += (wide - widest) / 2;
+			else if (format & DT_RIGHT)
+				rect->left = rect->right - widest;
+			rect->right = rect->left + widest;
+			rect->top = box.top;
+			rect->bottom = box.top + height;
+		}
+		FREE(lines);
+		return height;
+	}
+	/* Without a sprite of the program's, one of the font's own draws at once. */
+	const BOOL own = !sprite;
+	if (own) {
+		if (!self->sprite && FAILED(D3DXCreateSprite(self->device, &self->sprite))) {
+			FREE(lines);
+			return 0;
+		}
+		work.sprite = self->sprite;
+		ID3DXSprite_Begin(work.sprite, D3DXSPRITE_ALPHABLEND | D3DXSPRITE_SORT_TEXTURE);
