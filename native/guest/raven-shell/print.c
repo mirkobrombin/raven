@@ -365,3 +365,59 @@ static INT_PTR ask_job(PrintDialog *dialog, BOOL wide)
 		dialog_failure(CDERR_DIALOGFAILURE);
 	return answer;
 }
+
+static BOOL give_job(PrintDialog *dialog, BOOL wide)
+{
+	PRINTDLGW *request = dialog->request;
+	Job *job = &dialog->job;
+	const DWORD flags = request->Flags;
+	if (!(flags & (PD_PRINTSETUP | PD_RETURNDEFAULT))) {
+		job_copies(job);
+		request->nFromPage = (WORD)job->ranges[0].nFromPage;
+		request->nToPage = (WORD)job->ranges[0].nToPage;
+		request->nCopies = (WORD)job->copies;
+		request->Flags = job->flags;
+	}
+	if (flags & PD_RETURNDEFAULT)
+		request->nCopies = 1;
+	if (!device_give(&job->device, &request->hDevMode, &request->hDevNames, wide, (request->Flags & PD_PRINTTOFILE) != 0))
+		return FALSE;
+	if (flags & (PD_RETURNDC | PD_RETURNIC) && !(request->hDC = device_context(&job->device, !(flags & PD_RETURNDC))))
+		return dialog_failure(PDERR_CREATEICFAILURE);
+	return TRUE;
+}
+
+/* Both forms hold the same fields; what differs is the text in the handles and the names of the templates. */
+static BOOL print_dialog(PRINTDLGW *request, BOOL wide)
+{
+	PRINTPAGERANGE pages;
+	if (!request || request->lStructSize != sizeof *request)
+		return dialog_failure(CDERR_STRUCTSIZE);
+	const DWORD flags = request->Flags;
+	if ((flags & PD_ENABLEPRINTHOOK && !request->lpfnPrintHook) || (flags & PD_ENABLESETUPHOOK && !request->lpfnSetupHook))
+		return dialog_failure(CDERR_NOHOOK);
+	if (flags & PD_RETURNDEFAULT && (request->hDevMode || request->hDevNames))
+		return dialog_failure(PDERR_RETDEFFAILURE);
+	if (!(flags & (PD_RETURNDEFAULT | PD_PRINTSETUP | PD_NOPAGENUMS)) && request->nMaxPage < request->nMinPage)
+		return dialog_failure(PDERR_INITFAILURE);
+	PrintDialog dialog = {.request = request};
+	set_dialog_error(0);
+	pages = (PRINTPAGERANGE){request->nFromPage, request->nToPage};
+	dialog.job = (Job){.flags = flags, .lowest = request->nMinPage, .highest = request->nMaxPage, .copies = request->nCopies, .ranges = &pages, .count = 1, .room = 1};
+	if (!device_open(&dialog.job.device, request->hDevMode, request->hDevNames, wide))
+		return FALSE;
+	const DEVMODEW *mode = dialog.job.device.mode;
+	if (flags & PD_USEDEVMODECOPIESANDCOLLATE) {
+		dialog.job.copies = mode->dmFields & DM_COPIES ? (DWORD)mode->dmCopies : 1;
+		dialog.job.flags &= ~(DWORD)PD_COLLATE;
+		if (request->hDevMode && mode->dmFields & DM_COLLATE && mode->dmCollate == DMCOLLATE_TRUE)
+			dialog.job.flags |= PD_COLLATE;
+	}
+	const INT_PTR answer = flags & PD_RETURNDEFAULT ? IDOK : flags & PD_PRINTSETUP ? ask_setup(&dialog, wide) : ask_job(&dialog, wide);
+	const BOOL done = answer == IDOK && give_job(&dialog, wide);
+	device_close(&dialog.job.device);
+	return done;
+}
+
+BOOL WINAPI PrintDlgW(LPPRINTDLGW request) { return print_dialog(request, TRUE); }
+BOOL WINAPI PrintDlgA(LPPRINTDLGA request) { return print_dialog((PRINTDLGW *)request, FALSE); }
