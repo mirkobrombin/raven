@@ -58,3 +58,92 @@ static int check_conversions(void)
 	IDataConvert_Release(convert);
 	return 0;
 }
+
+static int check_provider(void)
+{
+	typedef struct {
+		DBSTATUS states[3];
+		LONG id;
+		WCHAR name[8];
+		WCHAR *note;
+	} person;
+	static const DBBINDING bindings[] = {
+		{.iOrdinal = 1, .obValue = FIELD_OFFSET(person, id), .obStatus = FIELD_OFFSET(person, states), .dwPart = DBPART_VALUE | DBPART_STATUS,
+			.cbMaxLen = 4, .wType = DBTYPE_I4},
+		{.iOrdinal = 2, .obValue = FIELD_OFFSET(person, name), .obStatus = FIELD_OFFSET(person, states) + 4, .dwPart = DBPART_VALUE | DBPART_STATUS,
+			.cbMaxLen = 16, .wType = DBTYPE_WSTR},
+		{.iOrdinal = 5, .obValue = FIELD_OFFSET(person, note), .obStatus = FIELD_OFFSET(person, states) + 8, .dwPart = DBPART_VALUE | DBPART_STATUS,
+			.cbMaxLen = 0, .wType = DBTYPE_WSTR | DBTYPE_BYREF},
+	};
+	static const WCHAR *const names[] = {L"Ann", L"Bob", L"Zo\xeb"};
+	IDataInitialize *maker;
+	IDBInitialize *source = NULL;
+	IDBCreateSession *sessions;
+	IDBCreateCommand *commands;
+	ICommandText *command;
+	IRowset *rows;
+	IAccessor *accessors;
+	IColumnsInfo *columns;
+	IErrorInfo *problem = NULL;
+	DBCOLUMNINFO *infos;
+	OLECHAR *texts, *whole = NULL;
+	HACCESSOR handle;
+	DBORDINAL count = 0;
+	DBCOUNTITEM got = 0;
+	DBROWCOUNT affected;
+	HROW list[4], *found = list;
+	BSTR said = NULL;
+	int index;
+	CHECK(CoCreateInstance(&CLSID_MSDAINITIALIZE, NULL, CLSCTX_INPROC_SERVER, &IID_IDataInitialize, (void **)&maker) == S_OK);
+	CHECK(IDataInitialize_GetDataSource(maker, NULL, CLSCTX_INPROC_SERVER, L"Provider=MSDASQL;Extended Properties=\"Driver={Raven Test People};UID=me\"",
+		&IID_IDBInitialize, (IUnknown **)&source) == S_OK && source);
+	CHECK(IDataInitialize_GetInitializationString(maker, (IUnknown *)source, FALSE, &whole) == S_OK && whole);
+	CoTaskMemFree(whole);
+	CHECK(IDBInitialize_Initialize(source) == S_OK && IDBInitialize_Initialize(source) == DB_E_ALREADYINITIALIZED);
+	CHECK(IDBInitialize_QueryInterface(source, &IID_IDBCreateSession, (void **)&sessions) == S_OK);
+	CHECK(IDBCreateSession_CreateSession(sessions, NULL, &IID_IDBCreateCommand, (IUnknown **)&commands) == S_OK);
+	CHECK(IDBCreateCommand_CreateCommand(commands, NULL, &IID_ICommandText, (IUnknown **)&command) == S_OK);
+	CHECK(ICommandText_Execute(command, NULL, &IID_IRowset, NULL, &affected, (IUnknown **)&rows) == DB_E_NOCOMMAND);
+	/* What the driver says of a failure is there to be asked for. */
+	SetErrorInfo(0, NULL);
+	CHECK(ICommandText_SetCommandText(command, &DBGUID_DEFAULT, L"bad") == S_OK);
+	CHECK(FAILED(ICommandText_Execute(command, NULL, &IID_IRowset, NULL, &affected, (IUnknown **)&rows)));
+	CHECK(GetErrorInfo(0, &problem) == S_OK && problem && IErrorInfo_GetDescription(problem, &said) == S_OK);
+	CHECK(!lstrcmpW(said, L"[People] that is no statement"));
+	SysFreeString(said);
+	IErrorInfo_Release(problem);
+	CHECK(ICommandText_SetCommandText(command, &DBGUID_DEFAULT, L"SELECT * FROM people") == S_OK);
+	CHECK(ICommandText_Execute(command, NULL, &IID_IRowset, NULL, &affected, (IUnknown **)&rows) == S_OK && rows);
+	CHECK(IRowset_QueryInterface(rows, &IID_IColumnsInfo, (void **)&columns) == S_OK && IColumnsInfo_GetColumnInfo(columns, &count, &infos, &texts) == S_OK);
+	CHECK(count == 5 && infos[0].iOrdinal == 1 && infos[0].wType == DBTYPE_I4 && infos[1].wType == DBTYPE_WSTR && infos[1].ulColumnSize == 30);
+	CHECK(!lstrcmpW(infos[4].pwszName, L"note") && infos[4].dwFlags & DBCOLUMNFLAGS_ISLONG && infos[2].wType == DBTYPE_NUMERIC && infos[2].bScale == 2);
+	CoTaskMemFree(infos);
+	CoTaskMemFree(texts);
+	IColumnsInfo_Release(columns);
+	CHECK(IRowset_QueryInterface(rows, &IID_IAccessor, (void **)&accessors) == S_OK);
+	CHECK(IAccessor_CreateAccessor(accessors, DBACCESSOR_ROWDATA, 3, bindings, 0, &handle, NULL) == S_OK);
+	CHECK(IRowset_GetNextRows(rows, DB_NULL_HCHAPTER, 0, 4, &got, &found) == DB_S_ENDOFROWSET && got == 3);
+	for (index = 0; index < 3; ++index) {
+		person one = {{0}};
+		CHECK(SUCCEEDED(IRowset_GetData(rows, list[index], handle, &one)) && one.id == index + 1 && !lstrcmpW(one.name, names[index]));
+		CHECK(one.states[2] == (index ? DBSTATUS_S_ISNULL : DBSTATUS_S_OK) && (index || lstrlenW(one.note) == 300));
+		CoTaskMemFree(one.note);
+	}
+	CHECK(IRowset_ReleaseRows(rows, got, list, NULL, NULL, NULL) == S_OK);
+	CHECK(IRowset_RestartPosition(rows, DB_NULL_HCHAPTER) >= 0 && IRowset_GetNextRows(rows, DB_NULL_HCHAPTER, 1, 1, &got, &found) == S_OK && got == 1);
+	{
+		person one = {{0}};
+		CHECK(SUCCEEDED(IRowset_GetData(rows, list[0], handle, &one)) && one.id == 2);
+	}
+	IRowset_ReleaseRows(rows, 1, list, NULL, NULL, NULL);
+	IAccessor_ReleaseAccessor(accessors, handle, NULL);
+	IAccessor_Release(accessors);
+	/* The source and all in between live as long as the rows that need them. */
+	ICommandText_Release(command);
+	IDBCreateCommand_Release(commands);
+	IDBCreateSession_Release(sessions);
+	IDBInitialize_Release(source);
+	CHECK(!IRowset_Release(rows));
+	IDataInitialize_Release(maker);
+	return 0;
+}
