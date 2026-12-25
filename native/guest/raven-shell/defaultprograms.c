@@ -83,3 +83,98 @@ static HRESULT STDMETHODCALLTYPE defaults_current(IApplicationAssociationRegistr
 }
 
 /* ---- what a program can open ---- */
+
+/* The key with a program's capabilities, open. */
+static HKEY capabilities_of(const WCHAR *application)
+{
+	static const HKEY roots[] = {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+	WCHAR path[KIND_ROOM];
+	HKEY key;
+	for (UINT at = 0; application && at < ARRAYSIZE(roots); ++at)
+		if (read_text(roots[at], L"Software\\RegisteredApplications", application, path, KIND_ROOM))
+			for (UINT under = 0; under < ARRAYSIZE(roots); ++under)
+				if (!RegOpenKeyExW(roots[under], path, 0, KEY_READ, &key))
+					return key;
+	return NULL;
+}
+
+static const WCHAR *const lists[] = {[AT_FILEEXTENSION] = L"FileAssociations", [AT_URLPROTOCOL] = L"UrlAssociations",
+	[AT_STARTMENUCLIENT] = L"StartMenu", [AT_MIMETYPE] = L"MimeAssociations"};
+
+static HRESULT is_default(HKEY capabilities, const WCHAR *what, ASSOCIATIONTYPE type, ASSOCIATIONLEVEL level, WINBOOL *out)
+{
+	WCHAR own[KIND_ROOM], now[KIND_ROOM];
+	*out = FALSE;
+	if ((UINT)type >= ARRAYSIZE(lists))
+		return E_INVALIDARG;
+	if (!read_text(capabilities, lists[type], what, own, KIND_ROOM))
+		return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+	*out = SUCCEEDED(current_default(what, type, level, now)) && !lstrcmpiW(own, now);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE defaults_is(IApplicationAssociationRegistration *face, LPCWSTR what, ASSOCIATIONTYPE type, ASSOCIATIONLEVEL level,
+	LPCWSTR application, WINBOOL *out)
+{
+	const HKEY capabilities = what && out ? capabilities_of(application) : NULL;
+	HRESULT status;
+	if (!capabilities)
+		return what && out ? HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) : E_INVALIDARG;
+	status = is_default(capabilities, what, type, level, out);
+	RegCloseKey(capabilities);
+	return status;
+}
+
+static HRESULT choose(HKEY capabilities, const WCHAR *what, ASSOCIATIONTYPE type)
+{
+	WCHAR own[KIND_ROOM], key[KIND_ROOM];
+	LSTATUS failure;
+	if ((UINT)type >= ARRAYSIZE(lists) || !read_text(capabilities, lists[type], what, own, KIND_ROOM))
+		return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+	const DWORD size = ((DWORD)lstrlenW(own) + 1) * sizeof(WCHAR);
+	if (type == AT_FILEEXTENSION || type == AT_URLPROTOCOL) {
+		choice_key(what, type, key);
+		failure = RegSetKeyValueW(HKEY_CURRENT_USER, key, L"ProgId", REG_SZ, own, size);
+	} else if (type == AT_STARTMENUCLIENT) {
+		wnsprintfW(key, KIND_ROOM, L"Software\\Clients\\%ls", what);
+		failure = RegSetKeyValueW(HKEY_CURRENT_USER, key, NULL, REG_SZ, own, size);
+	} else {
+		failure = ERROR_NOT_SUPPORTED;
+	}
+	return HRESULT_FROM_WIN32(failure);
+}
+
+/* Goes through all a program can open, to choose it for each or to ask whether it is chosen for all. */
+static HRESULT every(HKEY capabilities, ASSOCIATIONLEVEL level, WINBOOL *all)
+{
+	WCHAR what[KIND_ROOM];
+	HRESULT status = S_OK;
+	for (UINT type = 0; type < ARRAYSIZE(lists); ++type) {
+		HKEY list;
+		if (RegOpenKeyExW(capabilities, lists[type], 0, KEY_READ, &list))
+			continue;
+		for (DWORD at = 0;; ++at) {
+			DWORD length = KIND_ROOM;
+			WINBOOL chosen;
+			if (RegEnumValueW(list, at, what, &length, NULL, NULL, NULL, NULL))
+				break;
+			if (!all)
+				status = choose(capabilities, what, (ASSOCIATIONTYPE)type);
+			else if (FAILED(is_default(capabilities, what, (ASSOCIATIONTYPE)type, level, &chosen)) || !chosen)
+				*all = FALSE;
+		}
+		RegCloseKey(list);
+	}
+	return status;
+}
+
+static HRESULT STDMETHODCALLTYPE defaults_is_all(IApplicationAssociationRegistration *face, ASSOCIATIONLEVEL level, LPCWSTR application, WINBOOL *out)
+{
+	const HKEY capabilities = out ? capabilities_of(application) : NULL;
+	if (!capabilities)
+		return out ? HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) : E_INVALIDARG;
+	*out = TRUE;
+	every(capabilities, level, out);
+	RegCloseKey(capabilities);
+	return S_OK;
+}
