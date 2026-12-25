@@ -161,3 +161,91 @@ static void whose(DWORD session, WCHAR *user, WCHAR *domain)
 		GetComputerNameW(domain, &domain_room);
 	}
 }
+
+static BOOL list_sessions_more(HANDLE server, DWORD *level, DWORD filter, void **out, DWORD *count, BOOL wide)
+{
+	const DWORD sessions[] = {0, active()};
+	const int room = UNLEN + 1;
+	if (!level || !out || !count || filter)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (*level != 1) {
+		*level = 1;
+		return fail(ERROR_INVALID_LEVEL);
+	}
+	if (!here(server))
+		return FALSE;
+	WTS_SESSION_INFO_1W *const found = LocalAlloc(LMEM_ZEROINIT, ARRAYSIZE(sessions) * (sizeof *found + 4 * room * sizeof(WCHAR)));
+	if (!found)
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	WCHAR *text = (WCHAR *)(found + ARRAYSIZE(sessions));
+	for (int at = 0; at < ARRAYSIZE(sessions); ++at, text += 4 * room) {
+		WCHAR user[UNLEN + 1], domain[UNLEN + 1];
+		const WCHAR *const values[] = {station(sessions[at]), NULL, sessions[at] ? user : NULL, sessions[at] ? domain : NULL};
+		WCHAR **const places[] = {&found[at].pSessionName, &found[at].pHostName, &found[at].pUserName, &found[at].pDomainName};
+		whose(sessions[at], user, domain);
+		found[at].State = state(sessions[at]);
+		found[at].SessionId = sessions[at];
+		/* The machine a session comes from is told of remote ones alone. */
+		for (int which = 0; which < 4; ++which) {
+			if (!values[which])
+				continue;
+			*places[which] = text + which * room;
+			if (wide)
+				lstrcpyW(*places[which], values[which]);
+			else
+				narrow(values[which], (char *)*places[which], room);
+		}
+	}
+	*out = found;
+	*count = ARRAYSIZE(sessions);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI WTSEnumerateSessionsExW(HANDLE server, DWORD *level, DWORD filter, PWTS_SESSION_INFO_1W *out, DWORD *count)
+{
+	return list_sessions_more(server, level, filter, (void **)out, count, TRUE);
+}
+
+EXPORT BOOL WINAPI WTSEnumerateSessionsExA(HANDLE server, DWORD *level, DWORD filter, PWTS_SESSION_INFO_1A *out, DWORD *count)
+{
+	return list_sessions_more(server, level, filter, (void **)out, count, FALSE);
+}
+
+/* The time in the units of the calls, a hundred nanoseconds each since 1601. */
+static LARGE_INTEGER now(void)
+{
+	FILETIME time;
+	LARGE_INTEGER value;
+	GetSystemTimeAsFileTime(&time);
+	value.LowPart = time.dwLowDateTime;
+	value.HighPart = time.dwHighDateTime;
+	return value;
+}
+
+static LARGE_INTEGER logged_on(void)
+{
+	LARGE_INTEGER value = now();
+	value.QuadPart -= (LONGLONG)GetTickCount64() * 10000;
+	return value;
+}
+
+/* What is asked for as text goes in with its words, everything else as it is. */
+static BOOL give(void **out, DWORD *size, const void *data, DWORD bytes, BOOL text, BOOL wide)
+{
+	void *const block = LocalAlloc(LMEM_ZEROINIT, bytes ? bytes : sizeof(WCHAR));
+	if (!block)
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	if (text && !wide)
+		*size = WideCharToMultiByte(CP_ACP, 0, data, -1, block, bytes, NULL, NULL);
+	else
+		CopyMemory(block, data, *size = bytes);
+	*out = block;
+	return TRUE;
+}
+
+static BOOL give_text(void **out, DWORD *size, const WCHAR *text, BOOL wide)
+{
+	return give(out, size, text, (lstrlenW(text) + 1) * sizeof *text, TRUE, wide);
+}
+
+#define COPY_NAME(to, from) (wide ? (void)lstrcpynW((WCHAR *)(to), from, ARRAYSIZE(to)) : (void)narrow(from, (char *)(to), ARRAYSIZE(to)))
