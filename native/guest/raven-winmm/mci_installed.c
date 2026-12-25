@@ -66,3 +66,87 @@ static UINT asked_type(const WCHAR *library)
 	CloseDriver(driver, 0, 0);
 	return about.wType;
 }
+
+const mci_driver *mci_installed_named(const WCHAR *name)
+{
+	WCHAR library[MAX_PATH];
+	const mci_driver *found = NULL;
+	EnterCriticalSection(&mci_lock);
+	for (const installed *each = types; each && !found; each = each->next)
+		if (!lstrcmpiW(name, each->name))
+			found = &each->driver;
+	LeaveCriticalSection(&mci_lock);
+	if (found)
+		return found;
+	if (lstrlenW(name) >= 64 || (!read_value(drivers_key, name, library, MAX_PATH) && !GetPrivateProfileStringW(L"mci", name, L"", library, MAX_PATH, L"system.ini")))
+		return NULL;
+	installed *made = ALLOC(sizeof *made);
+	if (!made)
+		return NULL;
+	lstrcpyW(made->name, name);
+	lstrcpyW(made->library, library);
+	made->driver.name = made->name;
+	made->driver.library = made->library;
+	for (size_t index = 0; index < sizeof known / sizeof *known; ++index)
+		if (!lstrcmpiW(name, known[index].name))
+			made->driver.type = known[index].type;
+	if (!made->driver.type)
+		made->driver.type = asked_type(library);
+	EnterCriticalSection(&mci_lock);
+	made->next = types;
+	types = made;
+	LeaveCriticalSection(&mci_lock);
+	return &made->driver;
+}
+
+const mci_driver *mci_installed_for(const WCHAR *extension)
+{
+	WCHAR name[64], *at = name;
+	if (!read_value(extensions_key, extension, name, 64) && !GetPrivateProfileStringW(L"mci extensions", extension, L"", name, 64, L"system.ini"))
+		return NULL;
+	while (*at && *at != L' ')
+		++at;
+	*at = 0;
+	return mci_driver_named(name);
+}
+
+MCIERROR mci_installed_open(mci_device *device, DWORD_PTR flags, MCI_OPEN_PARMSW *params)
+{
+	WCHAR library[MAX_PATH];
+	lstrcpynW(library, device->driver->library, MAX_PATH);
+	/* What follows the library's name is for the driver. */
+	const WCHAR *rest = L"";
+	for (WCHAR *at = library; *at; ++at)
+		if (*at == L' ') {
+			*at = 0;
+			rest = at + 1;
+			break;
+		}
+	MCI_OPEN_DRIVER_PARMS about = {device->id, rest, (UINT)-1, 0};
+	LeaveCriticalSection(&mci_lock);
+	const HDRVR driver = OpenDriver(library, NULL, (LPARAM)&about);
+	MCIERROR result = !driver ? MCIERR_CANNOT_LOAD_DRIVER : 0;
+	if (driver) {
+		result = (MCIERROR)SendDriverMessage(driver, MCI_OPEN_DRIVER, (LPARAM)flags, (LPARAM)params) & 0xffff;
+		if (result)
+			CloseDriver(driver, 0, 0);
+	}
+	EnterCriticalSection(&mci_lock);
+	if (!result)
+		device->installed = driver;
+	return result;
+}
+
+/* With the lock held once, which is left while the driver works. */
+MCIERROR mci_installed_command(mci_device *device, UINT message, DWORD_PTR flags, void *params)
+{
+	const HDRVR driver = device->installed;
+	if (!driver)
+		return MCIERR_DEVICE_NOT_READY;
+	++device->users;
+	LeaveCriticalSection(&mci_lock);
+	const MCIERROR result = (MCIERROR)SendDriverMessage(driver, message, (LPARAM)flags, (LPARAM)params) & 0xffff;
+	EnterCriticalSection(&mci_lock);
+	--device->users;
+	return result;
+}
