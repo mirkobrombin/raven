@@ -364,3 +364,97 @@ static void ask_to_submit(node *form, node *by)
 	if (fire_simple(&form->base, L"submit"))
 		submit_form(form, by);
 }
+
+void click_field(node *field)
+{
+	node *const form = form_of(field);
+	const WCHAR *const type = input_type(field);
+	if (is_disabled(field))
+		return;
+	if (is_check(field)) {
+		const BOOL before = field_checked(field);
+		if (before && has_type(field, L"radio"))
+			return;
+		set_field_checked(field, !before);
+		fire_simple(&field->base, L"change");
+	} else if (has_type(field, L"file")) {
+		WCHAR *const chosen = ask_file(field->page);
+		if (chosen) {
+			set_field_value(field, chosen);
+			fire_simple(&field->base, L"change");
+		}
+		release_memory(chosen);
+	} else if (is_tag(field, L"button") || is_tag(field, L"input")) {
+		if (form && (!lstrcmpW(type, L"submit") || !lstrcmpW(type, L"image")))
+			ask_to_submit(form, field);
+		else if (form && !lstrcmpW(type, L"reset"))
+			reset_form(form);
+	}
+}
+
+/* ---- windows over fields ---- */
+
+static HFONT font_of(node *field, COLORREF *color)
+{
+	COLORREF ink = GetSysColor(COLOR_WINDOWTEXT);
+	HFONT font = field->page->layout && field->number >= 0 ? html_font(field->page->layout, field->number, &ink) : NULL;
+	if (color)
+		*color = ink;
+	return font ? font : GetStockObject(DEFAULT_GUI_FONT);
+}
+
+/* A field without a border of its styles has the sunken one of the system. */
+static BOOL has_own_border(node *field)
+{
+	char text[32];
+	return html_computed(field->page->layout, field->number, "border-top-style", text, sizeof text) && lstrcmpA(text, "none");
+}
+
+static void field_inside(node *field, RECT *box)
+{
+	if (!has_own_border(field))
+		InflateRect(box, -2, -2);
+}
+
+/* Keeps what was typed, and lets the keys the page uses through to it. */
+static LRESULT CALLBACK typed_proc(HWND handle, UINT message, WPARAM word, LPARAM value)
+{
+	const WNDPROC own = (WNDPROC)GetPropW(handle, L"raven.mshtml.proc");
+	node *const field = (node *)GetPropW(handle, L"raven.mshtml.field");
+	if (field && (message == WM_KEYDOWN || message == WM_CHAR)) {
+		MSG key = {handle, message, word, value};
+		if (translate_key(field->page, &key))
+			return 0;
+		word = key.wParam;
+	}
+	if (field && message >= WM_MOUSEFIRST && message <= WM_MBUTTONDBLCLK) {
+		POINT place = {(short)LOWORD(value), (short)HIWORD(value)};
+		MapWindowPoints(handle, field->page->window, &place, 1);
+		if (hear_pointer(field->page, message, place.x, place.y, word))
+			return 0;
+	}
+	if (field && message == WM_KILLFOCUS && (HWND)word != field->page->window && !IsChild(handle, (HWND)word))
+		set_focus(field->page, NULL);
+	if (message == WM_NCDESTROY) {
+		RemovePropW(handle, L"raven.mshtml.field");
+		RemovePropW(handle, L"raven.mshtml.proc");
+	}
+	return own ? CallWindowProcW(own, handle, message, word, value) : DefWindowProcW(handle, message, word, value);
+}
+
+static void fill_list(node *list, HWND control, BOOL box)
+{
+	const int length = select_length(list);
+	int index;
+	for (index = 0; index < length; ++index) {
+		node *const option = select_option(list, index);
+		builder text = {0};
+		option_text(option, &text);
+		SendMessageW(control, box ? LB_ADDSTRING : CB_ADDSTRING, 0, (LPARAM)(text.text ? text.text : L""));
+		release_memory(text.text);
+		if (box && attribute_of(list, L"multiple") && option_chosen(option))
+			SendMessageW(control, LB_SETSEL, TRUE, index);
+	}
+	if (!attribute_of(list, L"multiple"))
+		SendMessageW(control, box ? LB_SETCURSEL : CB_SETCURSEL, select_index(list), 0);
+}
