@@ -334,10 +334,95 @@ static void set_title(const mci_view *view)
 		wsprintfW(title + lstrlenW(title), L" (%s%s%s)", position, *position && *mode ? L" - " : L"", mode);
 	SetWindowTextW(view->window, title);
 }
-		else
-			*(char *)text = 0;
+
+/* What has changed since the last look: told, and shown on the bar and in the title. */
+static void look(mci_view *view)
+{
+	const DWORD mode = mode_of(view), position = position_of(view);
+	const BOOL moved = position != view->told_position, changed = mode != view->told_mode;
+	view->told_mode = mode;
+	view->told_position = position;
+	if (changed)
+	{
+		SetTimer(view->window, TIMER, mode == MCI_MODE_PLAY || mode == MCI_MODE_RECORD || mode == MCI_MODE_SEEK ? view->active : view->inactive, NULL);
+		if (view->buttons)
+			SendMessageW(view->buttons, TB_CHANGEBITMAP, COMMAND_PLAY, mode == MCI_MODE_PLAY);
+		tell(view, MCIWNDF_NOTIFYMODE, MCIWNDM_NOTIFYMODE, mode);
 	}
-	return data->error;
+	if (moved)
+	{
+		if (view->slider && !view->dragging)
+			SendMessageW(view->slider, TBM_SETPOS, TRUE, position);
+		tell(view, MCIWNDF_NOTIFYPOS, MCIWNDM_NOTIFYPOS, position);
+	}
+	if (moved || changed)
+		set_title(view);
+}
+
+/* ---- the device ---- */
+
+static void close_device(mci_view *view)
+{
+	const MCIDEVICEID device = view->device;
+	view->device = 0;
+	view->name[0] = 0;
+	if (device)
+		mciSendCommandW(device, MCI_CLOSE, 0, 0);
+}
+
+/* The film in this window, with its size for the one it has at a zoom of 100. */
+static void take_picture(mci_view *view)
+{
+	MCI_DGV_WINDOW_PARMSW params = {0};
+	RECT source;
+	params.hWnd = view->window;
+	view->shows = able(view, MCI_GETDEVCAPS_HAS_VIDEO) && !send(view, MCI_WINDOW, MCI_DGV_WINDOW_HWND, &params);
+	if (view->shows && !where(view, MCI_DGV_WHERE_SOURCE, &source))
+	{
+		view->natural.cx = source.right - source.left;
+		view->natural.cy = source.bottom - source.top;
+		if (view->buttons)
+			view->natural.cx = max(view->natural.cx, LEAST_WIDTH);
+	}
+}
+
+/* Opens a file, or a new one of a type, in the place of what the window has. */
+static LRESULT open_device(mci_view *view, const WCHAR *name, BOOL fresh)
+{
+	MCI_OPEN_PARMSW params = {0};
+	WCHAR alias[20];
+	const HCURSOR before = SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
+	const UINT number = InterlockedIncrement(&last_alias);
+	wsprintfW(alias, L"%u", number);
+	params.lpstrAlias = alias;
+	params.lpstrDeviceType = fresh ? (name ? name : L"waveaudio") : NULL;
+	params.lpstrElementName = fresh ? L"" : name;
+	const MCIERROR error = !name && !fresh ? MCIERR_NULL_PARAMETER_BLOCK : mciSendCommandW(0, MCI_OPEN, MCI_WAIT | MCI_OPEN_ALIAS | MCI_OPEN_ELEMENT | (fresh ? MCI_OPEN_TYPE : 0), (DWORD_PTR)&params);
+	SetCursor(before);
+	if (error)
+		return outcome(view, error);
+	close_device(view);
+	view->device = params.wDeviceID;
+	lstrcpynW(view->name, fresh ? params.lpstrDeviceType : name, ARRAYSIZE(view->name));
+	view->alias = number;
+	return 0;
+}
+		else
+		{
+			if (position_of(view) >= start_of(view) + status(view, MCI_STATUS_LENGTH, 0, 0))
+				seek(view, MCIWND_START);
+			play(view, 0, 0, 0);
+		}
+		break;
+	case COMMAND_MENU: show_menu(view); break;
+	case COMMAND_RECORD: simple(view, mode_of(view) == MCI_MODE_RECORD ? MCI_STOP : MCI_RECORD); break;
+	case COMMAND_OPEN: ask_file(view); break;
+	case COMMAND_CLOSE: shut(view); break;
+	case COMMAND_CONFIGURE: simple(view, MCI_CONFIGURE); break;
+	case COMMAND_HALF: set_zoom(view, 50); break;
+	case COMMAND_SAME: set_zoom(view, 100); break;
+	case COMMAND_TWICE: set_zoom(view, 200); break;
+	}
 }
 
 static LRESULT CALLBACK mci_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
