@@ -134,3 +134,83 @@ std::optional<std::vector<uint8_t>> image_of(KernelContext &context, size_t widt
 }
 
 }
+
+std::optional<std::vector<uint8_t>> process_details(KernelContext &context, uint32_t information, size_t width, uint64_t size)
+{
+	Fields fields;
+	rusage usage{};
+	switch (information) {
+	case quota_limits:
+		for (const uint64_t value : {uint64_t(UINT32_MAX), uint64_t(UINT32_MAX), uint64_t(200 * 1024), uint64_t(1380 * 1024), uint64_t(UINT32_MAX)})
+			fields.put(value, width);
+		fields.put(INT64_MAX, 8);
+		return fields.bytes;
+	case io_counters: {
+		auto counts = numbers_of("/proc/self/io");
+		for (const uint64_t value : {counts["syscr"], counts["syscw"], uint64_t(0), counts["rchar"], counts["wchar"], uint64_t(0)})
+			fields.put(value, 8);
+		return fields.bytes;
+	}
+	case memory_counters:
+		return memory_of(width, size);
+	case process_times:
+		getrusage(RUSAGE_SELF, &usage);
+		for (const uint64_t value : {created(), uint64_t(0), hundreds_of_nanoseconds(usage.ru_stime), hundreds_of_nanoseconds(usage.ru_utime)})
+			fields.put(value, 8);
+		return fields.bytes;
+	case priority_class:
+		// In front or not, and the normal class by its number here.
+		fields.put(0, 1);
+		fields.put(2, 1);
+		return fields.bytes;
+	case hard_error_mode:
+	case priority_boost:
+		fields.put(information == hard_error_mode, 4);
+		return fields.bytes;
+	case device_map: {
+		// The drives as bits, then the kind of each.
+		fields.put(0, 4);
+		for (int drive = 0; drive < 32; ++drive)
+			fields.put(0, 1);
+		const uint32_t drives = context.paths.drives();
+		for (int drive = 0; drive < 26; ++drive)
+			fields.bytes[4 + drive] = drives >> drive & 1 ? 3 : 0;
+		std::memcpy(fields.bytes.data(), &drives, sizeof drives);
+		return fields.bytes;
+	}
+	case session:
+	case device_maps_apart:
+	case debug_flags:
+		fields.put(1, 4);
+		return fields.bytes;
+	case io_priority:
+		fields.put(2, 4);
+		return fields.bytes;
+	case page_priority:
+		fields.put(5, 4);
+		return fields.bytes;
+	case cookie: {
+		static const uint32_t made = std::random_device{}() | 1;
+		fields.put(made, 4);
+		return fields.bytes;
+	}
+	case image_information:
+		return image_of(context, width);
+	case cycle_time: {
+		// At a nominal 1 GHz, as QueryProcessCycleTime counts.
+		timespec spent{};
+		clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &spent);
+		fields.put(uint64_t(spent.tv_sec) * 1000000000 + uint64_t(spent.tv_nsec), 8);
+		fields.put(0, 8);
+		return fields.bytes;
+	}
+	case protection:
+		fields.put(0, 1);
+		return fields.bytes;
+	case subsystem:
+		fields.put(0, 4);
+		return fields.bytes;
+	default:
+		return std::nullopt;
+	}
+}
