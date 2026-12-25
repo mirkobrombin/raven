@@ -902,3 +902,95 @@ protected:
 		if (!count || (mode_ & (NO_READ | NO_WRITE)) == (NO_READ | NO_WRITE))
 			return;
 		E *const made = allocator_.allocate(count);
+		T::copy(made, from, count);
+		high_ = made + count;
+		base::setg(made, made, mode_ & NO_READ ? made : high_);
+		if (!(mode_ & NO_WRITE))
+			base::setp(made, mode_ & AT_END ? high_ : made, high_);
+		mode_ |= ALLOCATED;
+	}
+	void _Tidy()
+	{
+		if (mode_ & ALLOCATED)
+			allocator_.deallocate(base::eback(), (base::pptr() ? base::epptr() : base::egptr()) - base::eback());
+		base::setg(nullptr, nullptr, nullptr);
+		base::setp(nullptr, nullptr);
+		high_ = nullptr;
+		mode_ &= ~ALLOCATED;
+	}
+
+private:
+	enum { ALLOCATED = 1, NO_WRITE = 2, NO_READ = 4, APPEND = 8, AT_END = 16, LEAST = 32 };
+	int _Mode(int which)
+	{
+		return (which & ios_base::in ? 0 : NO_READ) | (which & ios_base::out ? 0 : NO_WRITE) | (which & ios_base::app ? APPEND : 0);
+	}
+	E *saved_, *high_;
+	int mode_, spare_;
+	A allocator_;
+};
+
+#define FILE_STREAM(name, kind, start, default_mode, added) \
+	template <class E, class T = char_traits<E>> \
+	class EXPORT name : public kind<E, T> { \
+	public: \
+		typedef basic_ios<E, T> ios; \
+		name() : kind<E, T> start {} \
+		explicit name(const char *path, int mode = default_mode) : kind<E, T> start { open(path, mode); } \
+		name(const name &other) = default; \
+		name &operator=(const name &other) = default; \
+		virtual ~name() {} \
+		basic_filebuf<E, T> *rdbuf() const { return const_cast<basic_filebuf<E, T> *>(&buffer_); } \
+		bool is_open() const { return buffer_.is_open(); } \
+		void open(const char *path, int mode = default_mode) \
+		{ \
+			if (!buffer_.open(path, (mode) | (added))) \
+				ios::setstate(ios_base::failbit); \
+		} \
+		void open(const char *path, short mode) { open(path, int(mode)); } \
+		void close() \
+		{ \
+			if (!buffer_.close()) \
+				ios::setstate(ios_base::failbit); \
+		} \
+\
+	private: \
+		basic_filebuf<E, T> buffer_; \
+	};
+FILE_STREAM(basic_ifstream, basic_istream, (&buffer_), ios_base::in, ios_base::in)
+FILE_STREAM(basic_ofstream, basic_ostream, (&buffer_), ios_base::out | ios_base::trunc, ios_base::out)
+FILE_STREAM(basic_fstream, basic_iostream, (&buffer_), ios_base::in | ios_base::out, 0)
+#undef FILE_STREAM
+
+#define STRING_STREAM(name, kind, default_mode, added) \
+	template <class E, class T = char_traits<E>, class A = allocator<E>> \
+	class EXPORT name : public kind<E, T> { \
+	public: \
+		typedef basic_string<E, T, A> text; \
+		explicit name(int mode = default_mode) : kind<E, T>(&buffer_), buffer_((mode) | (added)) {} \
+		explicit name(const text &from, int mode = default_mode) : kind<E, T>(&buffer_), buffer_(from, (mode) | (added)) {} \
+		name(const name &other) = default; \
+		name &operator=(const name &other) = default; \
+		virtual ~name() {} \
+		basic_stringbuf<E, T, A> *rdbuf() const { return const_cast<basic_stringbuf<E, T, A> *>(&buffer_); } \
+		text str() const { return buffer_.str(); } \
+		void str(const text &from) { buffer_.str(from); } \
+\
+	private: \
+		basic_stringbuf<E, T, A> buffer_; \
+	};
+STRING_STREAM(basic_istringstream, basic_istream, ios_base::in, ios_base::in)
+STRING_STREAM(basic_ostringstream, basic_ostream, ios_base::out, ios_base::out)
+STRING_STREAM(basic_stringstream, basic_iostream, ios_base::in | ios_base::out, 0)
+#undef STRING_STREAM
+
+/* The older texts in memory, which work in an array of the program. */
+class EXPORT strstreambuf : public basic_streambuf<char> {
+public:
+	typedef basic_streambuf<char> base;
+	typedef char_traits<char> T;
+	/* The two a program asks for are put there by its own code. */
+	enum { ALLOCATED = 1, CONSTANT = 2, DYNAMIC = 4, FROZEN = 8 };
+	explicit strstreambuf(char *text, int room, char *end) { _Init(room, text, end); }
+	virtual ~strstreambuf();
+	void freeze(bool frozen = true);
