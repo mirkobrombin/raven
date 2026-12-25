@@ -161,3 +161,22 @@ static int extended_font(void)
 	CHECK(logical.lfHeight == -33 && !lstrcmpW(logical.lfFaceName, L"Arial") && DeleteObject(font));
 	return 0;
 }
+
+int raven_entry(void)
+{
+	BITMAPINFO info = {.bmiHeader = {sizeof info.bmiHeader, 100, -100, 1, 32, BI_RGB}};
+	void *pixels;
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
+	const HGDIOBJ kept = SelectObject(dc, bitmap);
+	int line = meta_region(dc);
+	if (!line) line = drawn_rectangle(dc);
+	if (!line) line = adjustments(dc);
+	if (!line) line = kerning(dc);
+	if (!line) line = extended_font();
+	if (!line) line = glyph_runs(dc);
+	SelectObject(dc, kept);
+	DeleteObject(bitmap);
+	DeleteDC(dc);
+	return line;
+}
