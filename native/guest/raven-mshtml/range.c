@@ -566,3 +566,91 @@ static const range *range_of(const VARIANT *args, int count, int index)
 	object *const found = index < count ? object_from((IUnknown *)dispatch_of(args + index)) : NULL;
 	return found && found->kind == &range_class ? (range *)found : NULL;
 }
+
+static HRESULT give_part(VARIANT *out, node *top, int start, int end)
+{
+	range *const made = object_create(&range_class, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->top = top;
+	made->start = start;
+	made->end = end;
+	object_add(&top->base);
+	return give_object(out, &made->base);
+}
+
+HRESULT give_range(VARIANT *out, node *top)
+{
+	const range whole = {{0}, top};
+	return give_part(out, top, 0, whole_length(&whole));
+}
+
+/* ---- the selection ---- */
+
+typedef struct {
+	object base;
+	document *page;
+} selection;
+
+static document *page_of(object *self) { return ((selection *)self)->page; }
+
+static void destroy_selection(object *self) { object_drop(&page_of(self)->base.base); }
+
+/* What is selected now: within the field that is typed into, or on the page. */
+static BOOL selected(document *page, node **top, int *start, int *end)
+{
+	const range *const kept = (range *)page->selection;
+	*start = *end = 0;
+	if (page->active && page->active->control && is_field(page->active)) {
+		DWORD from = 0, to = 0;
+		SendMessageW(page->active->control, EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+		*top = page->active;
+		*start = from;
+		*end = to;
+		return from != to;
+	}
+	*top = kept ? kept->top : &page->base;
+	if (kept) {
+		*start = kept->start;
+		*end = kept->end;
+	}
+	return *end > *start;
+}
+
+static HRESULT get_type(object *self, VARIANT *out)
+{
+	node *top;
+	int start, end;
+	return give_text(out, selected(page_of(self), &top, &start, &end) ? L"Text" : L"None");
+}
+
+static HRESULT get_detail(object *self, VARIANT *out) { return give_text(out, L"undefined"); }
+
+static HRESULT make_range(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *top;
+	int start, end;
+	selected(page_of(self), &top, &start, &end);
+	return give_part(out, top, start, end);
+}
+
+static HRESULT empty(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	drop_selection(page_of(self));
+	return S_OK;
+}
+
+static HRESULT clear(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *top;
+	int start, end;
+	if (selected(page_of(self), &top, &start, &end)) {
+		range gone = {{0}, top, start, end};
+		if (is_field(top))
+			SendMessageW(top->control, WM_CLEAR, 0, 0);
+		else
+			cut(&gone);
+	}
+	drop_selection(page_of(self));
+	return S_OK;
+}
