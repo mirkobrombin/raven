@@ -92,3 +92,100 @@ static const member qualifier_members[] = {{L"Value", 7, GET, "", 'v', 0, DISPID
 	{L"IsLocal", 10, GET, "", 'b', 0, 2}, {L"PropagatesToSubclass", 11, GET, "", 'b', 0, 3}, {L"PropagatesToSubclass", 12, PUT, "b", 0, 0, 3},
 	{L"PropagatesToInstance", 13, GET, "", 'b', 0, 4}, {L"PropagatesToInstance", 14, PUT, "b", 0, 0, 4}, {L"IsOverridable", 15, GET, "", 'b', 0, 5},
 	{L"IsOverridable", 16, PUT, "b", 0, 0, 5}, {L"IsAmended", 17, GET, "", 'b', 0, 6}};
+
+static void qualifier_end(thing *face)
+{
+	IWbemQualifierSet_Release(((qualifier *)face)->of);
+	release_memory(((qualifier *)face)->name);
+}
+
+static const thing_kind qualifier_kind = KIND(SWbemQualifier, qualifier_members, qualifier_end, NULL, L"Value");
+
+typedef struct {
+	thing base;
+	IWbemQualifierSet *real;
+} qualifier_set;
+
+static HRESULT WINAPI qualifiers_Item(qualifier_set *self, BSTR name, LONG flags, IDispatch **out)
+{
+	qualifier *made;
+	HRESULT status = IWbemQualifierSet_Get(self->real, name, 0, NULL, NULL);
+	*out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	if (!(made = thing_new(sizeof *made, qualifier_methods, &qualifier_kind)))
+		return E_OUTOFMEMORY;
+	made->of = self->real;
+	IWbemQualifierSet_AddRef(self->real);
+	made->name = copy_text(name);
+	*out = (IDispatch *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI qualifiers_get_NewEnum(qualifier_set *self, IUnknown **out)
+{
+	SAFEARRAY *names = NULL;
+	HRESULT status = IWbemQualifierSet_GetNames(self->real, 0, &names);
+	*out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	status = walk_names(self, names, (void *)qualifiers_Item, out);
+	SafeArrayDestroy(names);
+	return status;
+}
+
+static HRESULT WINAPI qualifiers_get_Count(qualifier_set *self, LONG *out)
+{
+	SAFEARRAY *names = NULL;
+	const HRESULT status = IWbemQualifierSet_GetNames(self->real, 0, &names);
+	*out = 0;
+	if (FAILED(status))
+		return tell(status);
+	*out = length_of(names);
+	SafeArrayDestroy(names);
+	return S_OK;
+}
+
+static HRESULT WINAPI qualifiers_Add(qualifier_set *self, BSTR name, VARIANT *value, VARIANT_BOOL to_subclass, VARIANT_BOOL to_instance, VARIANT_BOOL overridable,
+	LONG flags, IDispatch **out)
+{
+	VARIANT kept;
+	HRESULT status = from_script(value, &kept);
+	*out = NULL;
+	if (SUCCEEDED(status))
+		status = IWbemQualifierSet_Put(self->real, name, &kept, (to_subclass ? WBEM_FLAVOR_FLAG_PROPAGATE_TO_DERIVED_CLASS : 0) |
+			(to_instance ? WBEM_FLAVOR_FLAG_PROPAGATE_TO_INSTANCE : 0) | (overridable ? 0 : WBEM_FLAVOR_NOT_OVERRIDABLE));
+	VariantClear(&kept);
+	return SUCCEEDED(status) ? qualifiers_Item(self, name, 0, out) : tell(status);
+}
+
+static HRESULT WINAPI qualifiers_Remove(qualifier_set *self, BSTR name, LONG flags) { return tell(IWbemQualifierSet_Delete(self->real, name)); }
+
+static const void *const qualifiers_methods[] = {BASE, qualifiers_get_NewEnum, qualifiers_Item, qualifiers_get_Count, qualifiers_Add, qualifiers_Remove};
+static const member qualifiers_members[] = {{L"_NewEnum", 7, GET, "", 'u'}, {L"Item", 8, METHOD, "sl", 'u', 1, DISPID_VALUE}, {L"Count", 9, GET, "", 'l', 0, 1},
+	{L"Add", 10, METHOD, "spoool", 'u', 4, 2}, {L"Remove", 11, METHOD, "sl", 0, 1, 3}};
+
+static void qualifiers_end(thing *face) { IWbemQualifierSet_Release(((qualifier_set *)face)->real); }
+
+static const thing_kind qualifiers_kind = KIND(SWbemQualifierSet, qualifiers_members, qualifiers_end, NULL, NULL);
+
+HRESULT qualifiers_new(IWbemQualifierSet *real, void *out)
+{
+	qualifier_set *const made = thing_new(sizeof *made, qualifiers_methods, &qualifiers_kind);
+	*(void **)out = made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->real = real;
+	IWbemQualifierSet_AddRef(real);
+	return S_OK;
+}
+
+/* ---- properties ---- */
+
+typedef struct {
+	thing base;
+	IWbemClassObject *real;
+	services *of;
+	WCHAR *name;
+	BOOL system;
+} property;
