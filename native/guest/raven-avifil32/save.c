@@ -271,3 +271,91 @@ EXPORT HRESULT CDECL AVISaveW(LPCWSTR path, CLSID *handler, AVISAVECALLBACK prog
 	drop(streams);
 	return status;
 }
+
+EXPORT HRESULT CDECL AVISaveA(LPCSTR path, CLSID *handler, AVISAVECALLBACK progress, int count, PAVISTREAM stream, LPAVICOMPRESSOPTIONS option, ...)
+{
+	__builtin_va_list rest;
+	PAVISTREAM *streams;
+	LPAVICOMPRESSOPTIONS *options;
+	HRESULT status;
+	__builtin_va_start(rest, option);
+	if ((status = gather(count, stream, option, rest, &streams, &options)) == AVIERR_OK)
+		status = AVISaveVA(path, handler, progress, count, streams, options);
+	__builtin_va_end(rest);
+	drop(streams);
+	return status;
+}
+
+/* ---- The choice of a compressor for each stream ---- */
+
+enum { STREAMS = 100, CHOOSE, INTERLEAVE, EVERY, FORMAT };
+
+typedef struct {
+	int count;
+	UINT flags;
+	PAVISTREAM *streams;
+	LPAVICOMPRESSOPTIONS *options;
+} choice;
+
+static void describe(HWND dialog, const choice *self)
+{
+	const int index = (int)SendDlgItemMessageW(dialog, STREAMS, CB_GETCURSEL, 0, 0);
+	AVISTREAMINFOW info;
+	WCHAR text[256] = L"";
+	if (index < 0 || FAILED(AVIStreamInfoW(self->streams[index], &info, sizeof info)))
+		return;
+	if (info.fccType == streamtypeVIDEO) {
+		const DWORD handler = self->options[index]->fccHandler;
+		const HIC codec = handler && handler != comptypeDIB ? ICOpen(ICTYPE_VIDEO, handler, ICMODE_QUERY) : NULL;
+		ICINFO about;
+		wsprintfW(text, L"%d x %d\n", info.rcFrame.right - info.rcFrame.left, info.rcFrame.bottom - info.rcFrame.top);
+		about.dwSize = sizeof about;
+		if (codec && ICGetInfo(codec, &about, sizeof about))
+			lstrcatW(text, about.szDescription);
+		else
+			lstrcatW(text, L"Full Frames (Uncompressed)");
+		if (codec)
+			ICClose(codec);
+	} else if (info.fccType == streamtypeAUDIO) {
+		LONG size;
+		WAVEFORMATEX *const own = self->options[index]->lpFormat ? NULL : stream_format(self->streams[index], info.dwStart, &size);
+		const WAVEFORMATEX *const format = own ? own : self->options[index]->lpFormat;
+		if (format)
+			wsprintfW(text, L"%d Hz, %d bit, %d channels\n%d bytes per second", format->nSamplesPerSec, format->wBitsPerSample, format->nChannels,
+				format->nAvgBytesPerSec);
+		drop(own);
+	}
+	EnableWindow(GetDlgItem(dialog, CHOOSE), info.fccType == streamtypeVIDEO || info.fccType == streamtypeAUDIO);
+	SetDlgItemTextW(dialog, FORMAT, text);
+}
+
+static void choose_picture(HWND dialog, const choice *self, int index)
+{
+	AVICOMPRESSOPTIONS *const options = self->options[index];
+	LONG size;
+	void *const format = stream_format(self->streams[index], AVIStreamStart(self->streams[index]), &size);
+	COMPVARS chosen;
+	ZeroMemory(&chosen, sizeof chosen);
+	chosen.cbSize = sizeof chosen;
+	chosen.dwFlags = ICMF_COMPVARS_VALID;
+	chosen.fccHandler = options->fccHandler;
+	chosen.lQ = options->dwQuality;
+	chosen.lKey = options->dwFlags & AVICOMPRESSF_KEYFRAMES ? options->dwKeyFrameEvery : 0;
+	chosen.lDataRate = options->dwFlags & AVICOMPRESSF_DATARATE ? options->dwBytesPerSecond / 1024 : 0;
+	if (ICCompressorChoose(dialog, self->flags & (ICMF_CHOOSE_KEYFRAME | ICMF_CHOOSE_DATARATE | ICMF_CHOOSE_PREVIEW), format, self->streams[index], &chosen, NULL)) {
+		options->fccHandler = chosen.fccHandler;
+		options->dwQuality = chosen.lQ;
+		options->dwKeyFrameEvery = chosen.lKey;
+		options->dwBytesPerSecond = chosen.lDataRate * 1024;
+		options->dwFlags = (options->dwFlags & ~(DWORD)(AVICOMPRESSF_KEYFRAMES | AVICOMPRESSF_DATARATE)) | AVICOMPRESSF_VALID |
+			(chosen.lKey ? AVICOMPRESSF_KEYFRAMES : 0) | (chosen.lDataRate ? AVICOMPRESSF_DATARATE : 0);
+		if (chosen.hic && (size = ICGetStateSize(chosen.hic)) > 0) {
+			drop(options->lpParms);
+			if ((options->lpParms = grab(size)))
+				ICGetState(chosen.hic, options->lpParms, size);
+			options->cbParms = options->lpParms ? size : 0;
+		}
+		ICCompressorFree(&chosen);
+	}
+	drop(format);
+}
