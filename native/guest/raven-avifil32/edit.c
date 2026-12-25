@@ -331,3 +331,101 @@ static HRESULT WINAPI edit_cut(IAVIEditStream *face, LONG *start, LONG *length, 
 	const HRESULT status = edit_copy(face, start, length, out);
 	return FAILED(status) ? status : editable_delete(&FROM_EDIT(face)->face, *start, *length);
 }
+
+static BOOL same_format(IAVIStream *one, LONG at, IAVIStream *other, LONG place)
+{
+	LONG size = 0, length = 0;
+	void *const first = stream_format(one, at, &size), *const second = stream_format(other, place, &length);
+	const BOOL same = first && second && size == length && RtlEqualMemory(first, second, size);
+	drop(first);
+	drop(second);
+	return same;
+}
+
+static HRESULT WINAPI edit_paste(IAVIEditStream *face, LONG *position, LONG *length, IAVIStream *from, LONG start, LONG count)
+{
+	editable *const self = FROM_EDIT(face);
+	AVISTREAMINFOW info;
+	piece whole;
+	LONG at;
+	UINT place;
+	HRESULT status;
+	if (!position || !length || !from)
+		return AVIERR_BADPARAM;
+	if (FAILED(status = from->lpVtbl->Info(from, &info, sizeof info)))
+		return status;
+	if (info.fccType != self->info.fccType)
+		return AVIERR_UNSUPPORTED;
+	if (start == -1)
+		start = info.dwStart;
+	if (count == -1)
+		count = info.dwStart + info.dwLength - start;
+	at = *position - (LONG)self->info.dwStart;
+	if (*position == -1 || at > (LONG)self->info.dwLength)
+		at = self->info.dwLength;
+	if (at < 0 || start < (LONG)info.dwStart || count < 0 || start + count > (LONG)(info.dwStart + info.dwLength))
+		return AVIERR_BADPARAM;
+	if (self->count && !same_format(&self->face, self->info.dwStart, from, start)) {
+		/* Pictures of one size can follow each other whatever they were stored as; sounds cannot. */
+		if (info.fccType != streamtypeVIDEO || info.rcFrame.right - info.rcFrame.left != self->info.rcFrame.right - self->info.rcFrame.left ||
+			info.rcFrame.bottom - info.rcFrame.top != self->info.rcFrame.bottom - self->info.rcFrame.top)
+			return AVIERR_UNSUPPORTED;
+		self->pictures = TRUE;
+		self->info.fccHandler = comptypeDIB;
+	}
+	if (!split(self, at, &place))
+		return AVIERR_MEMORY;
+	/* The pieces of another stream like this are taken over, so that copies do not lean on each other. */
+	if (from->lpVtbl == self->face.lpVtbl && EDITABLE_OF(from) != self) {
+		editable *const source = EDITABLE_OF(from);
+		UINT first, last;
+		if (!split(source, start - (LONG)info.dwStart, &first) || !split(source, start - (LONG)info.dwStart + count, &last))
+			return AVIERR_MEMORY;
+		status = insert(self, place, source->pieces + first, last - first);
+	} else if (from->lpVtbl == self->face.lpVtbl) {
+		IAVIStream *copy;
+		if (SUCCEEDED(status = edit_copy(&self->edit, &start, &count, &copy))) {
+			status = split(self, at, &place) ? insert(self, place, EDITABLE_OF(copy)->pieces, EDITABLE_OF(copy)->count) : AVIERR_MEMORY;
+			IAVIStream_Release(copy);
+		}
+	} else {
+		whole.from = from;
+		whole.start = start;
+		whole.length = count;
+		status = insert(self, place, &whole, 1);
+	}
+	if (FAILED(status))
+		return status;
+	++self->info.dwEditCount;
+	self->info.dwSuggestedBufferSize = max(self->info.dwSuggestedBufferSize, info.dwSuggestedBufferSize);
+	check_pictures(self);
+	*position = at + self->info.dwStart;
+	*length = count;
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI edit_clone(IAVIEditStream *face, IAVIStream **out)
+{
+	const editable *const self = FROM_EDIT(face);
+	LONG start = self->info.dwStart, length = self->info.dwLength;
+	return edit_copy(face, &start, &length, out);
+}
+
+static HRESULT set_info(editable *self, const AVISTREAMINFOW *info, LONG size)
+{
+	if (!info || size < (LONG)sizeof *info)
+		return AVIERR_BADSIZE;
+	self->info.wPriority = info->wPriority;
+	self->info.wLanguage = info->wLanguage;
+	self->info.dwScale = info->dwScale ? info->dwScale : self->info.dwScale;
+	self->info.dwRate = info->dwRate ? info->dwRate : self->info.dwRate;
+	self->info.dwQuality = info->dwQuality;
+	self->info.rcFrame = info->rcFrame;
+	self->info.dwStart = info->dwStart;
+	CopyMemory(self->info.szName, info->szName, sizeof info->szName);
+	++self->info.dwEditCount;
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI edit_set_info(IAVIEditStream *face, AVISTREAMINFOW *info, LONG size) { return set_info(FROM_EDIT(face), info, size); }
+static HRESULT WINAPI editable_set_info(IAVIStream *face, AVISTREAMINFOW *info, LONG size) { return set_info(EDITABLE_OF(face), info, size); }
