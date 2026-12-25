@@ -699,3 +699,75 @@ void register_regions(ApiRegistry &registry, KernelContext &context)
 	// EnumSystemGeoNames(class, routine, parameter).
 	registry.add("EnumSystemGeoNames", 3, [&context](ApiCall &call) {
 		if (!call[1] || (call.u32(0) != class_nation && call.u32(0) != class_all)) {
+			call.fail(call[1] ? error_invalid_flags : error_invalid_parameter);
+			return;
+		}
+		std::vector<EnumeratedText> names;
+		for (const auto &region : geo_regions)
+			names.push_back({std::u16string(region.two), {call[2]}});
+		enumerate_texts(context, call, call[1], names, true, 0);
+	});
+}
+
+}
+
+std::optional<Locale> locale_argument(ApiCall &call, size_t index, bool by_name)
+{
+	if (!by_name)
+		return find_locale(call.u32(index));
+	return call[index] ? find_locale(call.wide(call[index], 86)) : user_locale();
+}
+
+std::u16string locale_answer(KernelContext &context, const Locale &locale, uint32_t kind, uint32_t flags)
+{
+	const auto text = flags & locale_no_user_override ? locale_text(locale, kind) : context.locale_settings->text(locale, kind);
+	return text.value_or(u"");
+}
+
+uint32_t narrow_page(const Locale &locale, uint32_t flags)
+{
+	const uint32_t own = flags & locale_use_system_page ? 0 : locale_number(locale_text(locale, 0x1004).value_or(u""));
+	return own ? own : system_ansi_page();
+}
+
+void enumerate_texts(KernelContext &context, ApiCall &call, uint64_t routine, const std::vector<EnumeratedText> &texts, bool wide, uint32_t page)
+{
+	if (!routine) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	for (const auto &[value, extra] : texts) {
+		std::vector<uint8_t> bytes((value.size() + 1) * 2);
+		if (wide) {
+			std::memcpy(bytes.data(), value.data(), value.size() * 2);
+		} else {
+			const auto narrow = to_ansi(value, page);
+			bytes.assign(narrow.begin(), narrow.end());
+			bytes.push_back(0);
+		}
+		const uint64_t text = context.allocator.allocate(bytes.size());
+		if (!text) {
+			call.fail(8);
+			return;
+		}
+		call.write(text, bytes);
+		std::vector<uint64_t> arguments{text};
+		arguments.insert(arguments.end(), extra.begin(), extra.end());
+		const auto result = context.call(routine, arguments);
+		if (result.stop != NativeStop::returned)
+			throw result;
+		context.allocator.release(text);
+		if (!uint32_t(result.value))
+			break;
+	}
+	call.ret(1);
+}
+
+void register_locale_api(ApiRegistry &registry, KernelContext &context)
+{
+	register_names(registry, context);
+	register_calendars(registry, context);
+	register_dates(registry, context);
+	register_interface_languages(registry, context);
+	register_regions(registry, context);
+}
