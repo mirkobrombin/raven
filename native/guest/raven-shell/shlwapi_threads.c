@@ -92,3 +92,64 @@ static ULONG WINAPI reference_release(IUnknown *face)
 }
 
 static const IUnknownVtbl reference_calls = {reference_query, reference_add, reference_release};
+
+HRESULT WINAPI SHCreateThreadRef(LONG *count, IUnknown **out)
+{
+	if (!count || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	ThreadReference *const self = HeapAlloc(GetProcessHeap(), 0, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = (IUnknownVtbl *)&reference_calls;
+	self->count = count;
+	self->thread = GetCurrentThreadId();
+	*count = 1;
+	*out = &self->face;
+	return S_OK;
+}
+
+typedef struct {
+	LPTHREAD_START_ROUTINE run, first;
+	void *data;
+	DWORD flags;
+	HANDLE ready;
+	IUnknown *thread, *process;
+	HMODULE library;
+} ThreadStart;
+
+static HRESULT enter_com(DWORD flags)
+{
+	if (flags & CTF_OLEINITIALIZE)
+		return OleInitialize(NULL);
+	if (flags & (CTF_COINIT | CTF_COINIT_MTA)) {
+		/* A thread that already has the other model goes without its old features only. */
+		const HRESULT status = CoInitializeEx(NULL, (flags & CTF_COINIT_MTA ? COINIT_MULTITHREADED : COINIT_APARTMENTTHREADED) | COINIT_DISABLE_OLE1DDE);
+		return status;
+	}
+	return E_FAIL;
+}
+
+static DWORD WINAPI started(void *argument)
+{
+	ThreadStart start = *(ThreadStart *)argument;
+	const HRESULT com = enter_com(start.flags);
+	/* The one who started the thread waits until the first call is over. */
+	if (start.first)
+		start.first(start.data);
+	SetEvent(start.ready);
+	const DWORD result = start.run(start.data);
+	if (SUCCEEDED(com)) {
+		if (start.flags & CTF_OLEINITIALIZE)
+			OleUninitialize();
+		else
+			CoUninitialize();
+	}
+	if (start.thread)
+		IUnknown_Release(start.thread);
+	if (start.process)
+		IUnknown_Release(start.process);
+	if (start.library)
+		FreeLibraryAndExitThread(start.library, result);
+	return result;
+}
