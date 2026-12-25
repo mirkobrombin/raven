@@ -1,9 +1,12 @@
 #include "api.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <stdexcept>
+#include <system_error>
 
 namespace raven {
 
@@ -15,6 +18,41 @@ bool memory_error(const std::runtime_error &failure)
 	return message.find("readable") != message.npos || message.find("writable") != message.npos;
 }
 
+}
+
+uint32_t windows_error(int error)
+{
+	switch (error) {
+	case ENOENT: return 2;
+	case ENOTDIR: return 3;
+	case EACCES: case EPERM: case EROFS: case EISDIR: return 5;
+	case EEXIST: return 80;
+	case ENOTEMPTY: return 145;
+	case ENOSPC: case EDQUOT: return 112;
+	case EMFILE: case ENFILE: return 4;
+	case ENAMETOOLONG: return 206;
+	case EXDEV: return 17;
+	case EBUSY: case ETXTBSY: return 32;
+	case EINVAL: return 87;
+	case EBADF: return 6;
+	default: return 31;
+	}
+}
+
+std::optional<uint32_t> call_failure(const std::exception &failure, std::string_view name)
+{
+	std::optional<uint32_t> error;
+	if (const auto *system = dynamic_cast<const std::system_error *>(&failure))
+		error = windows_error(system->code().value());
+	else if (dynamic_cast<const std::bad_alloc *>(&failure) || dynamic_cast<const std::length_error *>(&failure))
+		error = 8;
+	else if (dynamic_cast<const std::out_of_range *>(&failure))
+		error = 1359;
+	else if (const auto *runtime = dynamic_cast<const std::runtime_error *>(&failure); runtime && memory_error(*runtime))
+		return 998;
+	if (error)
+		std::fprintf(stderr, "raven: %.*s failed: %s\n", int(name.size()), name.data(), failure.what());
+	return error;
 }
 
 ApiCall::ApiCall(NativeProcess &process, NativeEnvironment &environment, std::vector<uint64_t> arguments)
@@ -228,6 +266,14 @@ std::string ApiCall::narrow(uint64_t address, size_t limit) const
 	throw ApiFault{};
 }
 
+std::u16string ApiCall::counted(uint64_t address, size_t length) const
+{
+	const auto bytes = read(address, length * 2);
+	std::u16string text(length, 0);
+	std::memcpy(text.data(), bytes.data(), bytes.size());
+	return text;
+}
+
 size_t ApiCall::put_wide(uint64_t address, std::u16string_view text, size_t capacity) const
 {
 	if (capacity > text.size()) {
@@ -319,6 +365,11 @@ bool ApiRegistry::dispatch(NativeProcess &process, NativeEnvironment &environmen
 		call.fail(error);
 	} catch (const ApiDeclined &) {
 		return false;
+	} catch (const std::exception &failure) {
+		const auto error = call_failure(failure, name);
+		if (!error)
+			throw;
+		call.fail(*error);
 	}
 	process.return_api(call.result);
 	return true;
