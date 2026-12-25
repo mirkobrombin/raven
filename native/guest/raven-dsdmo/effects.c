@@ -461,3 +461,38 @@ void effect_silence(effect *self)
 	}
 	self->turn = self->level = 0;
 }
+
+void effect_run(effect *self, float *sounds, DWORD frames)
+{
+	switch (self->kind) {
+	case EFFECT_GARGLE:
+		gargle_run(self, sounds, frames);
+		break;
+	case EFFECT_CHORUS:
+	case EFFECT_FLANGER:
+		chorus_run(self, sounds, frames);
+		break;
+	case EFFECT_ECHO:
+		echo_run(self, sounds, frames);
+		break;
+	case EFFECT_DISTORTION:
+		distortion_run(self, sounds, frames);
+		break;
+	case EFFECT_COMPRESSOR:
+		compressor_run(self, sounds, frames);
+		break;
+	case EFFECT_EQUALIZER:
+		for (DWORD frame = 0; frame < frames; ++frame)
+			for (DWORD channel = 0; channel < self->channels; ++channel, ++sounds)
+				*sounds = (float)filter_run(&self->peak, channel, *sounds);
+		break;
+	case EFFECT_ROOM:
+		room_run(self, sounds, frames);
+		break;
+	case EFFECT_WAVES:
+		waves_run(self, sounds, frames);
+		break;
+	default:
+		break;
+	}
+}
