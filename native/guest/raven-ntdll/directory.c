@@ -207,7 +207,60 @@ NATIVE(NTSTATUS) NtQueryDirectoryObject(HANDLE directory, DIRECTORY_INFORMATION 
 	return more && !single ? STATUS_MORE_ENTRIES : STATUS_SUCCESS;
 }
 
-/* The links are the drives and devices of DOS and the folder of the known libraries. */
+/* The links the program made, by their whole names. They last as long as the program, and the others do not see them. */
+typedef struct {
+	WCHAR *name, *target;
+} made_link;
+
+static made_link made_links[64];
+static LONG made_count;
+
+static BOOL find_made(const WCHAR *name, WCHAR *target, int room)
+{
+	BOOL found = FALSE;
+	AcquireSRWLockShared(&opened_lock);
+	for (LONG index = 0; index < made_count && !found; ++index)
+		if ((found = CompareStringOrdinal(name, -1, made_links[index].name, -1, TRUE) == CSTR_EQUAL))
+			lstrcpynW(target, made_links[index].target, room);
+	ReleaseSRWLockShared(&opened_lock);
+	return found;
+}
+
+/* The drives and devices of DOS belong to the system: a link there is for DefineDosDevice, and of the others only a new name is taken. */
+NATIVE(NTSTATUS) NtCreateSymbolicLinkObject(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, const UNICODE_STRING *target)
+{
+	WCHAR *name, *kept, known[MAX_PATH];
+	if (!handle || !target || !target->Length || (target->Length & 1))
+		return STATUS_INVALID_PARAMETER;
+	NTSTATUS status = name_of(attributes, &name);
+	if (!NT_SUCCESS(status))
+		return status;
+	if (!(kept = copy_counted(target))) {
+		release(name);
+		return STATUS_NO_MEMORY;
+	}
+	WCHAR *const link = copy_counted(target);
+	status = !link ? STATUS_NO_MEMORY : find_made(name, known, ARRAYSIZE(known)) ? STATUS_OBJECT_NAME_COLLISION : remember(handle, PROGRAM_OWN, link);
+	if (!NT_SUCCESS(status)) {
+		if (status == STATUS_OBJECT_NAME_COLLISION)
+			release(link);
+		release(kept);
+		release(name);
+		return status;
+	}
+	AcquireSRWLockExclusive(&opened_lock);
+	const BOOL room = made_count < (LONG)ARRAYSIZE(made_links);
+	if (room)
+		made_links[made_count++] = (made_link){name, kept};
+	ReleaseSRWLockExclusive(&opened_lock);
+	if (!room) {
+		release(kept);
+		release(name);
+	}
+	return STATUS_SUCCESS;
+}
+
+/* The links are the drives and devices of DOS, the folder of the known libraries and those of the program. */
 NATIVE(NTSTATUS) NtOpenSymbolicLinkObject(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes)
 {
 	static const WCHAR *const prefixes[] = {L"\\??\\", L"\\GLOBAL??\\", L"\\DosDevices\\"};
@@ -230,6 +283,8 @@ NATIVE(NTSTATUS) NtOpenSymbolicLinkObject(HANDLE *handle, ACCESS_MASK access, co
 		GetSystemDirectoryW(target, ARRAYSIZE(target));
 	else if (CompareStringOrdinal(name, -1, L"\\KnownDlls32\\KnownDllPath", -1, TRUE) == CSTR_EQUAL && !GetSystemWow64DirectoryW(target, ARRAYSIZE(target)))
 		GetSystemDirectoryW(target, ARRAYSIZE(target));
+	else
+		find_made(name, target, ARRAYSIZE(target));
 	release(name);
 	if (!*target)
 		return STATUS_OBJECT_NAME_NOT_FOUND;
