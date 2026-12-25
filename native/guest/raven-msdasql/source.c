@@ -425,3 +425,27 @@ FACE(source, support, ISupportErrorInfo)
 static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { return S_OK; }
 
 static ISupportErrorInfoVtbl source_support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
+
+HRESULT create_source(IUnknown *outer, REFIID riid, void **out)
+{
+	source *self;
+	HRESULT status;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (!(self = allocate(sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->starter.lpVtbl = &starter_methods;
+	self->properties.lpVtbl = &properties_methods;
+	self->sessions.lpVtbl = &sessions_methods;
+	self->literals.lpVtbl = &literals_methods;
+	self->persist.lpVtbl = &persist_methods;
+	self->support.lpVtbl = &source_support_methods;
+	self->references = 1;
+	InterlockedIncrement(&objects);
+	status = bag_start(&self->values, source_properties, source_property_count);
+	if (SUCCEEDED(status))
+		status = source_query(self, riid, out);
+	source_drop(self);
+	return status;
+}
