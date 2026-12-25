@@ -1353,6 +1353,7 @@
         "native/guest/raven-dbghelp/memory.c",
         "native/guest/raven-dbghelp/module.c",
         "native/guest/raven-dbghelp/pdb.c",
+        "native/guest/raven-dbghelp/query.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
