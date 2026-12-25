@@ -89,3 +89,81 @@ static HRESULT load_level(surface *to, const POINT *place, surface *from, const 
 	++to->changes;
 	return D3D_OK;
 }
+
+static surface *side_of(surface *top, DWORD side)
+{
+	if (top->about.ddsCaps.dwCaps2 & side || !(top->about.ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP))
+		return top;
+	for (const attachment *at = top->attached; at; at = at->next)
+		if (at->what->about.ddsCaps.dwCaps2 & side)
+			return at->what;
+	return NULL;
+}
+
+/* All the levels both have, each a half of the one before. */
+static HRESULT load_levels(surface *to, const POINT *place, surface *from, const RECT *part)
+{
+	RECT taken = *part;
+	POINT put = *place;
+	/* A smaller texture is loaded from the level that has its size. */
+	while (from && from->about.dwWidth > to->about.dwWidth && from->about.dwHeight > to->about.dwHeight && next_level(from)) {
+		from = next_level(from);
+		SetRect(&taken, taken.left / 2, taken.top / 2, max(1, taken.right / 2), max(1, taken.bottom / 2));
+	}
+	for (; to && from; to = next_level(to), from = next_level(from)) {
+		const HRESULT status = load_level(to, &put, from, &taken);
+		if (FAILED(status))
+			return status;
+		SetRect(&taken, taken.left / 2, taken.top / 2, max(taken.left / 2 + 1, taken.right / 2), max(taken.top / 2 + 1, taken.bottom / 2));
+		put = (POINT){put.x / 2, put.y / 2};
+	}
+	return D3D_OK;
+}
+
+static void load_colors(surface *to, const surface *from)
+{
+	if (to->colors && from->colors && to->colors != from->colors)
+		IDirectDrawPalette_SetEntries(&to->colors->face, 0, 0, min(to->colors->count, from->colors->count), (PALETTEENTRY *)from->colors->entries);
+	if (from->about.dwFlags & DDSD_CKSRCBLT) {
+		to->about.dwFlags |= DDSD_CKSRCBLT;
+		to->about.ddckCKSrcBlt = from->about.ddckCKSrcBlt;
+	}
+}
+
+HRESULT load_texture(surface *to, surface *from)
+{
+	const POINT start = {0, 0};
+	const RECT all = {0, 0, from->about.dwWidth, from->about.dwHeight};
+	if (to == from)
+		return D3D_OK;
+	if (to->about.dwWidth != from->about.dwWidth || to->about.dwHeight != from->about.dwHeight || to->locked_count || from->locked_count)
+		return D3DERR_TEXTURE_LOAD_FAILED;
+	/* A texture made to be loaded has its memory from now on. */
+	to->about.ddsCaps.dwCaps &= ~DDSCAPS_ALLOCONLOAD;
+	load_colors(to, from);
+	return FAILED(load_levels(to, &start, from, &all)) ? D3DERR_TEXTURE_LOAD_FAILED : D3D_OK;
+}
+
+HRESULT load_part(surface *to, const POINT *place, surface *from, const RECT *part)
+{
+	const POINT start = place ? *place : (POINT){0, 0};
+	RECT taken;
+	SetRect(&taken, 0, 0, from->about.dwWidth, from->about.dwHeight);
+	if (part)
+		taken = *part;
+	if (!(to->about.ddsCaps.dwCaps & DDSCAPS_TEXTURE) || !(from->about.ddsCaps.dwCaps & DDSCAPS_TEXTURE) || taken.left < 0 || taken.top < 0 || taken.right > (LONG)from->about.dwWidth ||
+		taken.bottom > (LONG)from->about.dwHeight || IsRectEmpty(&taken) || start.x < 0 || start.y < 0)
+		return DDERR_INVALIDPARAMS;
+	if (!same_format(&to->about.ddpfPixelFormat, &from->about.ddpfPixelFormat))
+		return DDERR_UNSUPPORTED;
+	load_colors(to, from);
+	if (!(from->about.ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP))
+		return load_levels(to, &start, from, &taken);
+	for (DWORD side = DDSCAPS2_CUBEMAP_POSITIVEX; side <= DDSCAPS2_CUBEMAP_NEGATIVEZ; side <<= 1) {
+		surface *const target = side_of(to, side), *const source = side_of(from, side);
+		const HRESULT status = target && source ? load_levels(target, &start, source, &taken) : D3D_OK;
+		if (FAILED(status))
+			return status;
+	}
+	return D3D_OK;
+}
