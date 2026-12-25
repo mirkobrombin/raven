@@ -359,3 +359,80 @@ D3DXVECTOR3 *WINAPI D3DXPlaneIntersectLine(D3DXVECTOR3 *out, const D3DXPLANE *pl
 	*out = made;
 	return out;
 }
+
+D3DXPLANE *WINAPI D3DXPlaneNormalize(D3DXPLANE *out, const D3DXPLANE *plane)
+{
+	const float length = root(plane->a * plane->a + plane->b * plane->b + plane->c * plane->c);
+	const D3DXPLANE made = {length ? plane->a / length : 0, length ? plane->b / length : 0, length ? plane->c / length : 0,
+		length ? plane->d / length : 0};
+	*out = made;
+	return out;
+}
+
+D3DXPLANE *WINAPI D3DXPlaneTransform(D3DXPLANE *out, const D3DXPLANE *plane, const D3DXMATRIX *matrix)
+{
+	const D3DXVECTOR4 made = row_times(plane->a, plane->b, plane->c, plane->d, matrix);
+	memcpy(out, &made, sizeof *out);
+	return out;
+}
+ARRAY_OF(D3DXPlaneTransform, D3DXPLANE, D3DXPLANE)
+
+/* Matrices. */
+
+static void fill(D3DXMATRIX *out, float a, float b, float c, float d)
+{
+	memset(out, 0, sizeof *out);
+	out->m[0][0] = a;
+	out->m[1][1] = b;
+	out->m[2][2] = c;
+	out->m[3][3] = d;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixMultiply(D3DXMATRIX *out, const D3DXMATRIX *a, const D3DXMATRIX *b)
+{
+	D3DXMATRIX made;
+	for (int row = 0; row < 4; ++row)
+		for (int column = 0; column < 4; ++column)
+			made.m[row][column] = a->m[row][0] * b->m[0][column] + a->m[row][1] * b->m[1][column] + a->m[row][2] * b->m[2][column] +
+				a->m[row][3] * b->m[3][column];
+	*out = made;
+	return out;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixTranspose(D3DXMATRIX *out, const D3DXMATRIX *matrix)
+{
+	const D3DXMATRIX from = *matrix;
+	for (int row = 0; row < 4; ++row)
+		for (int column = 0; column < 4; ++column)
+			out->m[row][column] = from.m[column][row];
+	return out;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixMultiplyTranspose(D3DXMATRIX *out, const D3DXMATRIX *a, const D3DXMATRIX *b)
+{
+	D3DXMatrixMultiply(out, a, b);
+	return D3DXMatrixTranspose(out, out);
+}
+
+/* The two by two determinants of the matrix's upper and lower halves, which its determinant and inverse are made of. */
+static void halves(const D3DXMATRIX *matrix, float upper[6], float lower[6])
+{
+	static const BYTE pairs[6][2] = {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}};
+	for (int pair = 0; pair < 6; ++pair) {
+		const int a = pairs[pair][0], b = pairs[pair][1];
+		upper[pair] = matrix->m[0][a] * matrix->m[1][b] - matrix->m[0][b] * matrix->m[1][a];
+		lower[pair] = matrix->m[2][a] * matrix->m[3][b] - matrix->m[2][b] * matrix->m[3][a];
+	}
+}
+
+static float whole_determinant(const float s[6], const float c[6])
+{
+	return s[0] * c[5] - s[1] * c[4] + s[2] * c[3] + s[3] * c[2] - s[4] * c[1] + s[5] * c[0];
+}
+
+FLOAT WINAPI D3DXMatrixDeterminant(const D3DXMATRIX *matrix)
+{
+	float upper[6], lower[6];
+	halves(matrix, upper, lower);
+	return whole_determinant(upper, lower);
+}
