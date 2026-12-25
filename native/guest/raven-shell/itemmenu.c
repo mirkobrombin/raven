@@ -153,3 +153,77 @@ static HRESULT WINAPI menu_fill(IContextMenu *face, HMENU menu, UINT at, UINT fi
 	}
 	return MAKE_HRESULT(SEVERITY_SUCCESS, 0, used);
 }
+
+/* The command of a verb with a file in it: %1 and %L stand for the file, %* for nothing. */
+static HRESULT run_command(const item_menu *self, const WCHAR *verb, const WCHAR *file, const CMINVOKECOMMANDINFO *how)
+{
+	WCHAR path[VERB_LENGTH + 24] = L"shell\\", command[1024], *line;
+	DWORD size = sizeof command;
+	UINT length = 0;
+	BOOL named = FALSE;
+	lstrcatW(path, verb);
+	lstrcatW(path, L"\\command");
+	if (!self->class || RegGetValueW(self->class, path, NULL, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, command, &size) || !*command)
+		return HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION);
+	const UINT room = lstrlenW(command) + 2 * lstrlenW(file) + 8;
+	if (!(line = HeapAlloc(GetProcessHeap(), 0, room * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	for (const WCHAR *at = command; *at; ++at) {
+		if (*at != L'%' || !at[1]) {
+			line[length++] = *at;
+			continue;
+		}
+		++at;
+		if ((*at == L'1' || *at == L'l' || *at == L'L') && !named) {
+			lstrcpyW(line + length, file);
+			length += lstrlenW(file);
+			named = TRUE;
+		} else if (*at != L'*') {
+			line[length++] = L'%';
+			line[length++] = *at;
+		}
+	}
+	line[length] = 0;
+	if (!named) {
+		lstrcatW(line, L" \"");
+		lstrcatW(line, file);
+		lstrcatW(line, L"\"");
+	}
+	STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION process;
+	startup.dwFlags = STARTF_USESHOWWINDOW;
+	startup.wShowWindow = (WORD)how->nShow;
+	const BOOL started = CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process);
+	const HRESULT status = started ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	if (started) {
+		CloseHandle(process.hThread);
+		CloseHandle(process.hProcess);
+	}
+	HeapFree(GetProcessHeap(), 0, line);
+	return status;
+}
+
+static HRESULT delete_files(const item_menu *self, const CMINVOKECOMMANDINFO *how)
+{
+	int (WINAPI *const operate)(SHFILEOPSTRUCTW *) = raven_system_call("SHFileOperationW");
+	SHFILEOPSTRUCTW operation = {how->hwnd, FO_DELETE, self->paths, NULL, FOF_ALLOWUNDO};
+	if (how->fMask & CMIC_MASK_FLAG_NO_UI)
+		operation.fFlags |= FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+	if (!operate)
+		return E_NOTIMPL;
+	const int status = operate(&operation);
+	return status ? HRESULT_FROM_WIN32(status) : operation.fAnyOperationsAborted ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : S_OK;
+}
+
+static HRESULT open_file(const WCHAR *file, const CMINVOKECOMMANDINFO *how)
+{
+	BOOL (WINAPI *const execute)(SHELLEXECUTEINFOW *) = raven_system_call("ShellExecuteExW");
+	SHELLEXECUTEINFOW target = {sizeof target};
+	target.fMask = how->fMask & CMIC_MASK_FLAG_NO_UI ? SEE_MASK_FLAG_NO_UI : 0;
+	target.hwnd = how->hwnd;
+	target.lpFile = file;
+	target.nShow = how->nShow;
+	if (!execute)
+		return E_NOTIMPL;
+	return execute(&target) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
