@@ -351,3 +351,98 @@ static HRESULT set_numbers(ID3DXBaseEffect *iface, D3DXHANDLE handle, const void
 		to[index] = convert_scalar(((const scalar *)data)[index], type, own->type);
 	return D3D_OK;
 }
+
+static HRESULT get_numbers(ID3DXBaseEffect *iface, D3DXHANDLE handle, void *data, UINT count, D3DXPARAMETER_TYPE type, BOOL single)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	const UINT size = own ? own->rows * own->columns : 0;
+	if (!own || !data || !is_numeric(own) || (single && own->elements))
+		return D3DERR_INVALIDCALL;
+	const scalar *const from = own->data;
+	if (single && size != 1) {
+		if (type != D3DXPT_INT || own->type != D3DXPT_FLOAT || own->class != D3DXPC_VECTOR || size < 3)
+			return D3DERR_INVALIDCALL;
+		DWORD bits = 0;
+		for (UINT index = 0; index < size; ++index)
+			bits |= (DWORD)(MIN(MAX(from[index].number, 0.0f), 1.0f) * 255.0f) << (index < 3 ? 16 - 8 * index : 24);
+		*(DWORD *)data = bits;
+		return D3D_OK;
+	}
+	for (UINT index = 0; index < MIN(count, own->bytes / 4); ++index)
+		((scalar *)data)[index] = convert_scalar(from[index], own->type, type);
+	return D3D_OK;
+}
+
+#define NUMBERS(name, plain, type) \
+	static HRESULT WINAPI base_set_##name(ID3DXBaseEffect *iface, D3DXHANDLE handle, plain value) \
+	{ \
+		return set_numbers(iface, handle, &value, 1, type, TRUE); \
+	} \
+	static HRESULT WINAPI base_get_##name(ID3DXBaseEffect *iface, D3DXHANDLE handle, plain *out) \
+	{ \
+		return get_numbers(iface, handle, out, 1, type, TRUE); \
+	} \
+	static HRESULT WINAPI base_set_##name##s(ID3DXBaseEffect *iface, D3DXHANDLE handle, const plain *values, UINT count) \
+	{ \
+		return set_numbers(iface, handle, values, count, type, FALSE); \
+	} \
+	static HRESULT WINAPI base_get_##name##s(ID3DXBaseEffect *iface, D3DXHANDLE handle, plain *out, UINT count) \
+	{ \
+		return get_numbers(iface, handle, out, count, type, FALSE); \
+	}
+NUMBERS(bool, BOOL, D3DXPT_BOOL)
+NUMBERS(int, INT, D3DXPT_INT)
+NUMBERS(float, FLOAT, D3DXPT_FLOAT)
+
+static HRESULT set_vectors(ID3DXBaseEffect *iface, D3DXHANDLE handle, const D3DXVECTOR4 *values, UINT count, BOOL single)
+{
+	effect *const self = SELF(iface);
+	parameter *const own = find_parameter(self, handle);
+	if (!own || !values || (own->class != D3DXPC_SCALAR && own->class != D3DXPC_VECTOR) || (single ? own->elements : !own->elements || count > own->elements))
+		return D3DERR_INVALIDCALL;
+	scalar *to = writable(self, own);
+	if (!to)
+		return E_OUTOFMEMORY;
+	/* A whole number takes a vector as a colour. */
+	if (single && own->type == D3DXPT_INT && own->class == D3DXPC_SCALAR) {
+		const float *const from = (const float *)values;
+		to->bits = 0;
+		for (UINT index = 0; index < 4; ++index)
+			to->bits |= (DWORD)(MIN(MAX(from[index], 0.0f), 1.0f) * 255.0f + 0.5f) << (index < 3 ? 16 - 8 * index : 24);
+		return D3D_OK;
+	}
+	for (UINT index = 0; index < count; ++index)
+		for (UINT column = 0; column < own->columns; ++column) {
+			scalar value;
+			value.number = ((const float *)&values[index])[column];
+			*to++ = convert_scalar(value, D3DXPT_FLOAT, own->type);
+		}
+	return D3D_OK;
+}
+
+static HRESULT get_vectors(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXVECTOR4 *out, UINT count, BOOL single)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own || !out || (own->class != D3DXPC_SCALAR && own->class != D3DXPC_VECTOR) || (single ? own->elements : !own->elements || count > own->elements))
+		return D3DERR_INVALIDCALL;
+	const scalar *from = own->data;
+	if (single && own->type == D3DXPT_INT && own->class == D3DXPC_SCALAR) {
+		for (UINT index = 0; index < 4; ++index)
+			((float *)out)[index] = (float)(from->bits >> (index < 3 ? 16 - 8 * index : 24) & 255) / 255.0f;
+		return D3D_OK;
+	}
+	for (UINT index = 0; index < count; ++index)
+		for (UINT column = 0; column < 4; ++column)
+			((float *)&out[index])[column] = column < own->columns ? convert_scalar(*from++, own->type, D3DXPT_FLOAT).number : 0;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI base_set_vector(ID3DXBaseEffect *iface, D3DXHANDLE handle, const D3DXVECTOR4 *value)
+{
+	return set_vectors(iface, handle, value, 1, TRUE);
+}
+
+static HRESULT WINAPI base_get_vector(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXVECTOR4 *out)
+{
+	return get_vectors(iface, handle, out, 1, TRUE);
+}
