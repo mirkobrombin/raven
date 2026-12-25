@@ -153,3 +153,99 @@ static LRESULT CALLBACK progress_proc(HWND window, UINT message, WPARAM wparam, 
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
+
+static DWORD CALLBACK progress_thread(void *context)
+{
+	Progress *const self = context;
+	const INITCOMMONCONTROLSEX controls = {sizeof controls, ICC_PROGRESS_CLASS};
+	BOOL (WINAPI *start)(const INITCOMMONCONTROLSEX *) = (void *)GetProcAddress(LoadLibraryW(L"comctl32.dll"), "InitCommonControlsEx");
+	const WNDCLASSEXW class = {sizeof class, 0, progress_proc, 0, 0, GetModuleHandleW(NULL), NULL, LoadCursorW(NULL, (LPCWSTR)IDC_ARROW),
+		(HBRUSH)(COLOR_BTNFACE + 1), NULL, L"RavenProgressDialog", NULL};
+	const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | (self->flags & PROGDLG_NOMINIMIZE ? 0 : WS_MINIMIZEBOX);
+	RECT frame = {0, 0, 420, 150}, screen;
+	MSG message;
+	if (start)
+		start(&controls);
+	RegisterClassExW(&class);
+	AdjustWindowRect(&frame, style, FALSE);
+	SystemParametersInfoW(SPI_GETWORKAREA, 0, &screen, 0);
+	const int width = frame.right - frame.left, height = frame.bottom - frame.top;
+	self->window = CreateWindowExW(WS_EX_DLGMODALFRAME, class.lpszClassName, self->title, style, (screen.left + screen.right - width) / 2,
+		(screen.top + screen.bottom - height) / 2, width, height, self->owner, NULL, class.hInstance, NULL);
+	if (self->window) {
+		SetWindowLongPtrW(self->window, GWLP_USERDATA, (LONG_PTR)self);
+		make_parts(self, self->window);
+		show_state(self);
+		if (self->owner && (self->flags & PROGDLG_MODAL))
+			EnableWindow(self->owner, FALSE);
+		ShowWindow(self->window, SW_SHOWNORMAL);
+		SetTimer(self->window, 1, 1000, NULL);
+	}
+	SetEvent(self->ready);
+	while (self->window && GetMessageW(&message, NULL, 0, 0) > 0)
+		if (!IsDialogMessageW(self->window, &message)) {
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+	if (self->owner && (self->flags & PROGDLG_MODAL)) {
+		EnableWindow(self->owner, TRUE);
+		SetForegroundWindow(self->owner);
+	}
+	return 0;
+}
+
+/* ---- the methods ---- */
+
+static void refresh(const Progress *self)
+{
+	if (self->window)
+		PostMessageW(self->window, WM_SHOW_STATE, 0, 0);
+}
+
+static HRESULT STDMETHODCALLTYPE progress_start(IProgressDialog *face, HWND owner, IUnknown *modeless, DWORD flags, LPCVOID reserved)
+{
+	Progress *const self = SELF(face);
+	if (self->thread)
+		return S_FALSE;
+	self->owner = owner ? GetAncestor(owner, GA_ROOT) : NULL;
+	self->flags = flags;
+	self->cancelled = FALSE;
+	self->started = GetTickCount64();
+	self->paused = self->waited = 0;
+	if (!(self->ready = CreateEventW(NULL, TRUE, FALSE, NULL)))
+		return HRESULT_FROM_WIN32(GetLastError());
+	if ((self->thread = CreateThread(NULL, 0, progress_thread, self, 0, NULL)))
+		WaitForSingleObject(self->ready, INFINITE);
+	CloseHandle(self->ready);
+	return self->thread ? S_OK : E_FAIL;
+}
+
+/* The window's thread may send messages to an owner on this one while it ends, so those are answered meanwhile. */
+static HRESULT STDMETHODCALLTYPE progress_stop(IProgressDialog *face)
+{
+	Progress *const self = SELF(face);
+	MSG message;
+	if (!self->thread)
+		return S_OK;
+	PostMessageW(self->window, WM_FINISH, 0, 0);
+	while (MsgWaitForMultipleObjects(1, &self->thread, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
+		PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+	CloseHandle(self->thread);
+	self->thread = NULL;
+	self->window = NULL;
+	return S_OK;
+}
+
+static HRESULT keep(Progress *self, WCHAR *place, UINT capacity, const WCHAR *text)
+{
+	AcquireSRWLockExclusive(&self->lock);
+	lstrcpynW(place, text ? text : L"", (int)capacity);
+	ReleaseSRWLockExclusive(&self->lock);
+	refresh(self);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE progress_title(IProgressDialog *face, PCWSTR title)
+{
+	return keep(SELF(face), SELF(face)->title, ARRAYSIZE(SELF(face)->title), title);
+}
