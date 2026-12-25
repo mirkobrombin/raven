@@ -1300,6 +1300,7 @@
         "native/guest/raven-d3dx9/shapes.c",
         "native/guest/raven-d3dx9/skin.c",
         "native/guest/raven-d3dx9/sprite.c",
+        "native/guest/raven-d3dx9/target.c",
         "native/guest/raven-d3dxof/d3dxof.def",
         "native/guest/raven-d3dxof/d3dxof.h",
         "native/guest/raven-d3dxof/data.c",
