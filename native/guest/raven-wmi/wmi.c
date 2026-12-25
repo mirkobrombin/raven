@@ -1393,6 +1393,11 @@ static void fill_operating_system(const class_schema *schema, instance_list *lis
 	put_number(object, L"ProductType", 1);
 	put_number(object, L"OperatingSystemSKU", 48);
 	put_number(object, L"OSProductSuite", 256);
+	put_number(object, L"SuiteMask", 256);
+	registry_text(HKEY_LOCAL_MACHINE, version_key, L"RegisteredOwner", text, ARRAYSIZE(text));
+	put_text(object, L"RegisteredUser", text);
+	registry_text(HKEY_LOCAL_MACHINE, version_key, L"RegisteredOrganization", text, ARRAYSIZE(text));
+	put_text(object, L"Organization", text);
 	put_number(object, L"ServicePackMajorVersion", 0);
 	put_number(object, L"ServicePackMinorVersion", 0);
 	put_number(object, L"Primary", 1);
@@ -1549,12 +1554,34 @@ static void fill_computer_system(const class_schema *schema, instance_list *list
 	}
 	put_number(object, L"NumberOfLogicalProcessors", info.dwNumberOfProcessors);
 	put_number(object, L"NumberOfProcessors", 1);
+	put_text(object, L"DNSHostName", computer);
+	put_number(object, L"DomainRole", 0);
+	put_number(object, L"HypervisorPresent", 0);
 	put_number(object, L"PartOfDomain", 0);
 	put_number(object, L"PCSystemType", 1);
 	MEMORYSTATUSEX memory = {sizeof(memory)};
 	if (GlobalMemoryStatusEx(&memory))
 		put_number(object, L"TotalPhysicalMemory", memory.ullTotalPhys);
 	add_instance(list, object);
+}
+
+/* The command line the process was started with, which the kernel keeps. */
+static void put_command_line(class_object *object, HANDLE process)
+{
+	typedef struct { USHORT length, room; const WCHAR *text; } kernel_text;
+	LONG (WINAPI *ask)(HANDLE, int, void *, ULONG, ULONG *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+	const int command_line = 60;
+	ULONG size = 0;
+	if (ask)
+		ask(process, command_line, NULL, 0, &size);
+	kernel_text *line = size ? wmi_alloc(size + sizeof(WCHAR)) : NULL;
+	if (line && !ask(process, command_line, line, size, &size)) {
+		WCHAR *text = wmi_copy(line->text, line->length / (int)sizeof(WCHAR));
+		put_text(object, L"CommandLine", text);
+		wmi_free(text);
+	} else if (GetProcessId(process) == GetCurrentProcessId())
+		put_text(object, L"CommandLine", GetCommandLineW());
+	wmi_free(line);
 }
 
 static void fill_process(const class_schema *schema, instance_list *list)
@@ -1590,8 +1617,6 @@ static void fill_process(const class_schema *schema, instance_list *list)
 		put_number(object, L"ThreadCount", entry.cntThreads);
 		put_number(object, L"Priority", (ULONGLONG)entry.pcPriClassBase);
 		put_number(object, L"SessionId", 1);
-		if (entry.th32ProcessID == GetCurrentProcessId())
-			put_text(object, L"CommandLine", GetCommandLineW());
 		HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
 		if (process) {
 			DWORD size = ARRAYSIZE(path);
@@ -1603,6 +1628,7 @@ static void fill_process(const class_schema *schema, instance_list *list)
 				put_number(object, L"KernelModeTime", ((ULONGLONG)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime);
 				put_number(object, L"UserModeTime", ((ULONGLONG)user.dwHighDateTime << 32) | user.dwLowDateTime);
 			}
+			put_command_line(object, process);
 			CloseHandle(process);
 		}
 		add_instance(list, object);
@@ -1610,15 +1636,7 @@ static void fill_process(const class_schema *schema, instance_list *list)
 	CloseHandle(snapshot);
 }
 
-/* The SMBIOS tables of the firmware, as GetSystemFirmwareTable gives them: a header of four bytes and the length, then the structures,
- * each a formatted part followed by its strings, the last string ended by two zero bytes. */
-typedef struct firmware_tables {
-	BYTE *raw;
-	const BYTE *data;
-	DWORD size;
-} firmware_tables;
-
-static void read_firmware(firmware_tables *tables)
+void read_firmware(firmware_tables *tables)
 {
 	tables->raw = NULL;
 	tables->data = NULL;
@@ -1636,8 +1654,7 @@ static void read_firmware(firmware_tables *tables)
 	tables->size = length <= size - 8 ? length : size - 8;
 }
 
-/* The first structure of a type, or NULL; *strings is where its strings begin. */
-static const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, const BYTE **strings)
+const BYTE *firmware_next(const firmware_tables *tables, const BYTE *after, BYTE type, const BYTE **strings)
 {
 	DWORD at = 0;
 	while (tables->data && at + 4 <= tables->size) {
@@ -1647,7 +1664,7 @@ static const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, 
 		DWORD end = at + structure[1];
 		while (end + 1 < tables->size && (tables->data[end] || tables->data[end + 1]))
 			end++;
-		if (structure[0] == type) {
+		if (structure[0] == type && (!after || structure > after)) {
 			*strings = tables->data + at + structure[1];
 			return structure;
 		}
@@ -1658,8 +1675,13 @@ static const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, 
 	return NULL;
 }
 
+const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, const BYTE **strings)
+{
+	return firmware_next(tables, NULL, type, strings);
+}
+
 /* String number index of a structure (1 the first, 0 none) into text, empty when it is absent. */
-static void firmware_string(const firmware_tables *tables, const BYTE *structure, const BYTE *strings, DWORD offset, WCHAR *text, int size)
+void firmware_string(const firmware_tables *tables, const BYTE *structure, const BYTE *strings, DWORD offset, WCHAR *text, int size)
 {
 	*text = 0;
 	if (!structure || offset >= structure[1])
@@ -1829,6 +1851,11 @@ static void fill_disk_drive(const class_schema *schema, instance_list *list)
 	put_text(object, L"Caption", L"Raven Virtual Disk");
 	put_text(object, L"Description", L"Disk drive");
 	put_text(object, L"InterfaceType", L"SCSI");
+	put_text(object, L"Manufacturer", L"(Standard disk drives)");
+	put_text(object, L"PNPDeviceID", L"SCSI\\DISK&VEN_RAVEN&PROD_VIRTUAL_DISK\\000000");
+	put_text(object, L"FirmwareRevision", L"1.0");
+	put_number(object, L"SectorsPerTrack", 63);
+	put_number(object, L"TotalHeads", 255);
 	put_text(object, L"MediaType", L"Fixed hard disk media");
 	put_text(object, L"Status", L"OK");
 	put_number(object, L"Index", 0);
@@ -1837,6 +1864,7 @@ static void fill_disk_drive(const class_schema *schema, instance_list *list)
 	if (GetVolumeInformationW(root, NULL, 0, &serial, NULL, NULL, NULL, 0)) {
 		wsprintfW(text, L"%08X", serial);
 		put_text(object, L"SerialNumber", text);
+		put_number(object, L"Signature", serial);
 	}
 	if (GetDiskFreeSpaceW(root, &sectors, &bytes, &free_clusters, &clusters))
 		put_number(object, L"BytesPerSector", bytes);
@@ -1847,7 +1875,7 @@ static void fill_disk_drive(const class_schema *schema, instance_list *list)
 }
 
 /* The relative path of an instance: its class and key; a class object's is its name. */
-static WCHAR *relative_path(const class_object *object)
+WCHAR *relative_path(const class_object *object)
 {
 	text_builder builder = {0};
 	append(&builder, object->schema->name, -1);
