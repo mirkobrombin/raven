@@ -344,3 +344,87 @@ static HANDLE stream_file(void)
 	CloseHandle(file);
 	return CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
 }
+
+static void test_banks(xact_engine_face *engine)
+{
+	xact_wave_bank_face *bank = NULL;
+	xact_sound_bank_face *sound_bank = NULL;
+	want_all(engine);
+	for (int trouble = 0; trouble < 5; ++trouble) {
+		static const char *const names[] = {"streaming flag", "magic", "version 47", "version 30", "cut"};
+		CopyMemory(&spare, &waves, sizeof spare);
+		switch (trouble) {
+		case 0: CopyMemory(&spare, &streamed, sizeof spare); break;
+		case 1: spare.data[0] ^= 1; break;
+		case 2: spare.data[4] = 47; break;
+		case 3: spare.data[4] = 30; break;
+		case 4: spare.size = 60;
+		}
+		bank = NULL;
+		note("waves with %s", names[trouble]);
+		note(": %08x", CALL(engine, memory_wave_bank, spare.data, spare.size, 0, 0, &bank));
+		note("\n");
+		if (bank)
+			CALL(bank, destroy);
+	}
+	for (int trouble = 0; trouble < 5; ++trouble) {
+		static const char *const names[] = {"magic", "version 47", "tool", "sum", "platform"};
+		CopyMemory(&spare, &sounds, sizeof spare);
+		switch (trouble) {
+		case 0: spare.data[0] ^= 1; break;
+		case 1: spare.data[4] = 47; seal(&spare); break;
+		case 2: spare.data[6] = 42; break;
+		case 3: spare.data[8] ^= 1; break;
+		case 4: spare.data[18] = 3; seal(&spare);
+		}
+		sound_bank = NULL;
+		note("sounds with %s", names[trouble]);
+		note(": %08x", CALL(engine, sound_bank, spare.data, spare.size, 0, 0, &sound_bank));
+		note("\n");
+		if (sound_bank)
+			CALL(sound_bank, destroy);
+	}
+	work(engine, 0);
+	heard_count = 0;
+	note("waves: %08x\n", CALL(engine, memory_wave_bank, waves.data, waves.size, 0, 0, &bank));
+	show_heard("before work");
+	work(engine, 0);
+	show_heard("after work");
+	show_wave_bank("in memory", bank);
+	note("gone: %08x\n", CALL(bank, destroy));
+	show_heard("at once");
+	const HANDLE file = stream_file();
+	const xact_streaming from = {file, 0, 0, 16};
+	bank = NULL;
+	note("streamed: %08x\n", CALL(engine, streaming_wave_bank, &from, &bank));
+	if (bank) {
+		DWORD state = 0;
+		for (int turn = 0; turn < 300 && !(state & XACT_PREPARED); ++turn) {
+			work(engine, 10);
+			CALL(bank, get_state, &state);
+		}
+		show_heard("streamed bank");
+		show_wave_bank("streamed", bank);
+		for (WORD at = 0; at < WAVES; ++at) {
+			xact_wave_face *wave = NULL;
+			note("streamed wave %d", at);
+			note(": %08x", CALL(bank, prepare, at, 0, 0, 0, &wave));
+			if (wave) {
+				note(" %x", wait_for_wave(engine, wave, XACT_PREPARED));
+				note(" play %08x", CALL(wave, play));
+				note(" %x", wait_for_wave(engine, wave, XACT_STOPPED));
+				note(" gone %08x", CALL(wave, destroy));
+			}
+			note("\n");
+			show_heard("heard");
+		}
+		note("gone: %08x\n", CALL(bank, destroy));
+	}
+	CloseHandle(file);
+	DeleteFileW(file_name);
+	work(engine, 0);
+	heard_count = 0;
+	CALL(engine, unwant_notice, NULL);
+}
+
+/* ---- waves ---- */
