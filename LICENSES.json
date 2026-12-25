@@ -1480,6 +1480,7 @@
         "native/guest/raven-winhttpcom/events.c",
         "native/guest/raven-winhttpcom/exchange.c",
         "native/guest/raven-winhttpcom/main.c",
+        "native/guest/raven-winhttpcom/request.c",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
       ],
