@@ -1575,6 +1575,7 @@
         "native/guest/raven-msvcp60/locale.cpp",
         "native/guest/raven-msvcp60/locale.h",
         "native/guest/raven-msvcp60/money.h",
+        "native/guest/raven-msvcp60/narrow.cpp",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
