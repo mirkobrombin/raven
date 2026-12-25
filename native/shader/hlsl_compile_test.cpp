@@ -136,14 +136,94 @@ bool legacy_well_formed(const std::vector<uint8_t> &blob, const std::string &tar
 	}
 	// Every instruction must be one the listing knows.
 	const std::string listing = d3dbc::disassemble(tokens);
-	// ps_2_a, ps_2_b and vs_2_a are version 2.1 in the program.
-	const std::string listed = target.back() == 'a' || target.back() == 'b' ? target.substr(0, 5) + "1" : target;
+	// ps_2_a, ps_2_b and vs_2_a are version 2.x in the program.
+	const std::string listed = target.back() == 'a' || target.back() == 'b' ? target.substr(0, 5) + "x" : target;
 	if (listing.find("    " + listed + "\n") == std::string::npos || listing.find("unknown opcode") != std::string::npos ||
 		listing.find(" ?") != std::string::npos) {
 		problem = "the listing does not read back:\n" + listing;
 		return false;
 	}
+	// The listing, assembled, is the program again, without its comments.
+	std::vector<uint32_t> plain{tokens[0]};
+	for (size_t at = 1; at < tokens.size();) {
+		if ((tokens[at] & 0xffff) == 0xfffe) {
+			at += 1 + (tokens[at] >> 16 & 0x7fff);
+			continue;
+		}
+		const size_t end = tokens[at] == 0xffff ? at + 1 : at + 1 + (tokens[at] >> 24 & 15);
+		plain.insert(plain.end(), tokens.begin() + long(at), tokens.begin() + long(std::min(end, tokens.size())));
+		at = end;
+	}
+	CompileRequest request;
+	request.source = listing;
+	const auto again = assemble_text(request);
+	if (again.code.size() != plain.size() * 4 || std::memcmp(again.code.data(), plain.data(), again.code.size()) != 0) {
+		std::vector<uint32_t> words(again.code.size() / 4);
+		std::memcpy(words.data(), again.code.data(), words.size() * 4);
+		size_t at = 0;
+		while (at < words.size() && at < plain.size() && words[at] == plain[at])
+			++at;
+		std::ostringstream text;
+		text << "the listing does not assemble to the program: word " << at << std::hex << " is " << (at < words.size() ? words[at] : 0) << ", not "
+			<< (at < plain.size() ? plain[at] : 0) << "\n" << again.messages << listing;
+		problem = text.str();
+		return false;
+	}
 	return true;
+}
+
+// Assembly text against the words that Direct3D's own assembler makes of it.
+int assembly_failures()
+{
+	struct Sample {
+		const char *source;
+		std::vector<uint32_t> words;
+	};
+	const Sample samples[] = {
+		{"vs_1_1 ; it's a comment\ndcl_position v0\n#define COLOR c4\nm4x4 oPos, v0, c0\nmov oD0, COLOR\n",
+			{0xfffe0101, 0x0000001f, 0x80000000, 0x900f0000, 0x00000014, 0xc00f0000, 0x90e40000, 0xa0e40000, 0x00000001, 0xd00f0000, 0xa0e40004, 0xffff}},
+		{"vs.1.1\ndef c1, 1.0, -0.5f, 0, 2\nmov a0.x, v1.x\nadd r0.xy, c[a0.x + 5], -c1.zyxw\n",
+			{0xfffe0101, 0x00000051, 0xa00f0001, 0x3f800000, 0xbf000000, 0x00000000, 0x40000000, 0x00000001, 0xb0010000, 0x90000001, 0x00000002, 0x80030000,
+				0xa0e42005, 0xa1c60001, 0xffff}},
+		{"ps_1_1\ntex t0\nmul_x2_sat r0.rgb, t0, 1-v0\n+mov r0.a, t0_bx2\n",
+			{0xffff0101, 0x00000042, 0xb00f0000, 0x00000005, 0x81170000, 0xb0e40000, 0x96e40000, 0x40000001, 0x80080000, 0xb4e40000, 0xffff}},
+		{"ps_1_4\ntexcrd r0.rgb, t0.xyz\nphase\ntexld r1, r0_dz.xyz\n",
+			{0xffff0104, 0x00000040, 0x80070000, 0xb0a40000, 0x0000fffd, 0x00000042, 0x800f0001, 0x89a40000, 0xffff}},
+		{"vs_2_x\ndefi i0, 3, 0, 1, 0\nsetp_gt p0.x, r0.x, c0.x\nloop aL, i0\n(!p0.x) mov r1, c[aL]\nbreak_ge r0.x, c1.x\nendloop\n",
+			{0xfffe0201, 0x05000030, 0xf00f0000, 3, 0, 1, 0, 0x0301005e, 0xb0011000, 0x80000000, 0xa0000000, 0x0200001b, 0xf0e40800, 0xf0e40000,
+				0x14000001, 0x800f0001, 0xbd001000, 0xa0e42000, 0xf0e40800, 0x0203002d, 0x80000000, 0xa0000001, 0x0000001d, 0xffff}},
+		{"ps_3_0\ndcl_texcoord1_centroid v0.xy\ndcl_cube s2\ndcl vPos.xy\ntexldp_pp r0, v0, s2\nmov oC0, r0_abs\n",
+			{0xffff0300, 0x0200001f, 0x80010005, 0x90430000, 0x0200001f, 0x98000000, 0xa00f0802, 0x0200001f, 0x80000000, 0x90031000, 0x03010042,
+				0x802f0000, 0x90e40000, 0xa0e40802, 0x02000001, 0x800f0800, 0x8be40000, 0xffff}}};
+	int failures = 0;
+	for (const auto &sample : samples) {
+		CompileRequest request;
+		request.source = sample.source;
+		request.name = "text";
+		const auto result = assemble_text(request);
+		std::vector<uint32_t> words(result.code.size() / 4);
+		std::memcpy(words.data(), result.code.data(), words.size() * 4);
+		if (words == sample.words)
+			continue;
+		++failures;
+		std::cout << "FAIL assembling\n" << sample.source << result.messages << std::hex;
+		for (const auto word : words)
+			std::cout << word << " ";
+		std::cout << std::dec << "\n";
+	}
+	const std::pair<const char *, const char *> wrong[] = {{"vs_1_1\nmov oPos, q0\n", "text(2): error X5000: 'q0' is not a register"},
+		{"vs_1_1\n\nfly r0, r1\n", "text(3): error X5000: 'fly' is not an instruction"}, {"mov r0, r1\n", "text(1): error X5000:"}};
+	for (const auto &[source, message] : wrong) {
+		CompileRequest request;
+		request.source = source;
+		request.name = "text";
+		const auto result = assemble_text(request);
+		if (result.failed && result.messages.find(message) != std::string::npos)
+			continue;
+		++failures;
+		std::cout << "FAIL assembling a wrong program: " << result.messages << "\n";
+	}
+	return failures;
 }
 
 // The lines an effect must print: "// contains: text".
@@ -285,7 +365,7 @@ int main(int argc, char **argv)
 		if (entry.path().extension() == ".hlsl")
 			files.push_back(entry.path());
 	std::sort(files.begin(), files.end());
-	int failures = 0, passed = 0;
+	int failures = assembly_failures(), passed = 0;
 	for (const auto &file : files) {
 		const std::string source = read_file(file);
 		for (const auto &item : cases_of(source)) {
@@ -311,7 +391,7 @@ int main(int argc, char **argv)
 			} else if (result.failed)
 				problem = result.messages;
 			else if (item.target.starts_with("fx_")) {
-				if (validate)
+				if (validate && source.find("// not listed") == std::string::npos)
 					effect_reads(result.code, item.target, work, file.stem().string() + "-" + item.target, contained_of(source), problem);
 			} else {
 				const bool legacy = item.target.size() > 3 && item.target[3] < '4';
