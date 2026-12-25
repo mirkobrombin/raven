@@ -248,3 +248,53 @@ static BOOL file_reads(const WCHAR *name, const char *wanted)
 	CloseHandle(file);
 	return !StrCmpNA(text, wanted, lstrlenA(wanted));
 }
+
+static int check_programs(void)
+{
+	WCHAR program[MAX_PATH], line[2 * MAX_PATH + 40], made[MAX_PATH];
+	DWORD left = 77;
+	GetWindowsDirectoryW(program, ARRAYSIZE(program));
+	PathAppendW(program, sizeof(void *) == 8 ? L"hh.exe" : L"SysWOW64\\hh.exe");
+	wnsprintfW(line, ARRAYSIZE(line), L"-decompile \"%s\\taken\" \"%s\"", folder, book);
+	CHECK(run(program, line, &left) && !left);
+	CHECK(file_reads(L"taken\\start.htm", "<html><head><title>Start") && file_reads(L"taken\\data\\numbers.txt", "line 0 of the numbers"));
+	CHECK(!file_reads(L"taken\\#SYSTEM", ""));
+
+	PathCombineW(made, folder, L"application.txt");
+	DeleteFileW(made);
+	GetSystemDirectoryW(program, ARRAYSIZE(program));
+	PathAppendW(program, L"mshta.exe");
+	wnsprintfW(line, ARRAYSIZE(line), L"\"%s\\application_tests.hta\" one two", folder);
+	CHECK(run(program, line, &left) && !left);
+	CHECK(file_reads(L"application.txt", "Application of Tests|two|HTML Application Host Window Class|yes"));
+	return 0;
+}
+
+int raven_entry(void)
+{
+	WNDCLASSW kind = {0, desk_proc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"RavenHelpTest"};
+	const HMODULE library = LoadLibraryW(L"hhctrl.ocx");
+	HWND window;
+	char text[128];
+	DWORD done;
+	int line;
+	GetModuleFileNameW(NULL, folder, MAX_PATH);
+	PathRemoveFileSpecW(folder);
+	PathCombineW(book, folder, L"book.chm");
+	RegisterClassW(&kind);
+	desk = CreateWindowExW(0, kind.lpszClassName, L"Desk", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 100, NULL, NULL, kind.hInstance, NULL);
+	help = library ? (void *)GetProcAddress(library, "HtmlHelpW") : NULL;
+	plain_help = library ? (void *)GetProcAddress(library, (LPCSTR)14) : NULL;
+	line = CoInitialize(NULL) != S_OK || !desk || !help || !plain_help ? __LINE__ : 0;
+	if (!line && !(line = check_window()) && !(line = check_finding()) && !(line = check_popup())) {
+		window = help(desk, L">book", HH_GET_WIN_HANDLE, 0);
+		help(NULL, NULL, HH_CLOSE_ALL, 0);
+		line = IsWindow(window) || created ? __LINE__ : check_programs();
+	}
+	if (line)
+		wsprintfA(text, "FAIL at line %d, the document is \"%S\"\r\n", line, shown);
+	else
+		wsprintfA(text, "%d checks passed\r\n", checks);
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, lstrlenA(text), &done, NULL);
+	ExitProcess(line != 0);
+}
