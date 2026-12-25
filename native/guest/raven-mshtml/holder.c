@@ -78,3 +78,90 @@ typedef struct {
 } site;
 
 #define SITE(face, part) CONTAINING_RECORD(face, site, part)
+
+static HRESULT query(site *self, REFIID riid, void **out)
+{
+	*out = NULL;
+	if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IOleClientSite))
+		*out = &self->client;
+	else if (IsEqualGUID(riid, &IID_IOleInPlaceSite) || IsEqualGUID(riid, &IID_IOleWindow))
+		*out = &self->place;
+	else if (IsEqualGUID(riid, &IID_IOleControlSite))
+		*out = &self->control;
+	else if (IsEqualGUID(riid, &IID_IServiceProvider))
+		*out = &self->services;
+	else if (IsEqualGUID(riid, &IID_IDispatch))
+		*out = &self->ambient;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&self->references);
+	return S_OK;
+}
+
+static ULONG drop(site *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left)
+		release_memory(self);
+	return left;
+}
+
+#define UNKNOWN(type, part) \
+	static HRESULT WINAPI part##_QueryInterface(type *face, REFIID riid, void **out) { return query(SITE(face, part), riid, out); } \
+	static ULONG WINAPI part##_AddRef(type *face) { return InterlockedIncrement(&SITE(face, part)->references); } \
+	static ULONG WINAPI part##_Release(type *face) { return drop(SITE(face, part)); }
+
+UNKNOWN(IOleClientSite, client)
+UNKNOWN(IOleInPlaceSite, place)
+UNKNOWN(IOleControlSite, control)
+UNKNOWN(IServiceProvider, services)
+UNKNOWN(IDispatch, ambient)
+
+static HRESULT WINAPI client_SaveObject(IOleClientSite *face) { return S_OK; }
+
+static HRESULT WINAPI client_GetMoniker(IOleClientSite *face, DWORD assign, DWORD which, IMoniker **out)
+{
+	const node *const holder = SITE(face, client)->holder;
+	*out = NULL;
+	return holder && holder->page->address ? CreateURLMonikerEx(NULL, holder->page->address, out, URL_MK_UNIFORM) : E_FAIL;
+}
+
+static HRESULT WINAPI client_GetContainer(IOleClientSite *face, IOleContainer **out)
+{
+	const node *const holder = SITE(face, client)->holder;
+	*out = NULL;
+	return holder ? object_query(&holder->page->base.base, &IID_IOleContainer, (void **)out) : E_FAIL;
+}
+
+static HRESULT WINAPI client_ShowObject(IOleClientSite *face) { return S_OK; }
+static HRESULT WINAPI client_OnShowWindow(IOleClientSite *face, BOOL show) { return S_OK; }
+
+static HRESULT WINAPI client_RequestNewObjectLayout(IOleClientSite *face)
+{
+	if (SITE(face, client)->holder)
+		page_changed(SITE(face, client)->holder->page);
+	return S_OK;
+}
+
+static IOleClientSiteVtbl client_methods = {client_QueryInterface, client_AddRef, client_Release, client_SaveObject, client_GetMoniker, client_GetContainer,
+	client_ShowObject, client_OnShowWindow, client_RequestNewObjectLayout};
+
+static HRESULT WINAPI place_GetWindow(IOleInPlaceSite *face, HWND *out)
+{
+	const node *const holder = SITE(face, place)->holder;
+	*out = holder ? holder->page->window : NULL;
+	return *out ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI place_ContextSensitiveHelp(IOleInPlaceSite *face, BOOL enter) { return E_NOTIMPL; }
+static HRESULT WINAPI place_CanInPlaceActivate(IOleInPlaceSite *face) { return SITE(face, place)->holder && SITE(face, place)->holder->page->window ? S_OK : S_FALSE; }
+static HRESULT WINAPI place_OnInPlaceActivate(IOleInPlaceSite *face) { return S_OK; }
+static HRESULT WINAPI place_OnUIActivate(IOleInPlaceSite *face) { return S_OK; }
+
+static BOOL shown_box(node *holder, RECT *box)
+{
+	if (!element_box(holder, TRUE, box))
+		return FALSE;
+	OffsetRect(box, -holder->page->scroll_x, -holder->page->scroll_y);
+	return TRUE;
+}
