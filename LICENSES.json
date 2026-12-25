@@ -1370,6 +1370,7 @@
         "native/guest/raven-ddraw/mirror.c",
         "native/guest/raven-ddraw/names.c",
         "native/guest/raven-ddraw/objects.c",
+        "native/guest/raven-ddraw/palettes.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
