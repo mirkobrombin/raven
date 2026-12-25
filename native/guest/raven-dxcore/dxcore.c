@@ -554,3 +554,29 @@ static HRESULT find_adapters(void)
 	IDXGIFactory1_Release(from);
 	return S_OK;
 }
+
+HRESULT WINAPI DXCoreCreateAdapterFactory(REFIID iid, void **out)
+{
+	HRESULT status = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualGUID(iid, &IID_IUnknown) && !IsEqualGUID(iid, &factory_id) && !IsEqualGUID(iid, &factory1_id))
+		return E_NOINTERFACE;
+	EnterCriticalSection(&lock);
+	if (!the_factory.held) {
+		the_factory.face.calls = &calls_of_factory;
+		status = find_adapters();
+	}
+	if (SUCCEEDED(status))
+		status = factory_query(&the_factory.face, iid, out);
+	LeaveCriticalSection(&lock);
+	return status;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
