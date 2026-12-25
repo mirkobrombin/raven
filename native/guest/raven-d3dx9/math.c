@@ -722,3 +722,28 @@ static D3DXQUATERNION about_z(float angle)
 	const D3DXQUATERNION out = {0, 0, sine(angle / 2), cosine(angle / 2)};
 	return out;
 }
+
+D3DXMATRIX *WINAPI D3DXMatrixTransformation2D(D3DXMATRIX *out, const D3DXVECTOR2 *scaling_center, FLOAT scaling_rotation, const D3DXVECTOR2 *scaling,
+	const D3DXVECTOR2 *rotation_center, FLOAT rotation, const D3DXVECTOR2 *translation)
+{
+	D3DXVECTOR3 rooms[4];
+	const D3DXQUATERNION scaling_turn = about_z(scaling_rotation), turn = about_z(rotation);
+	return D3DXMatrixTransformation(out, deep(&rooms[0], scaling_center, 0), &scaling_turn, deep(&rooms[1], scaling, 1),
+		deep(&rooms[2], rotation_center, 0), &turn, deep(&rooms[3], translation, 0));
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixAffineTransformation(D3DXMATRIX *out, FLOAT scaling, const D3DXVECTOR3 *rotation_center, const D3DXQUATERNION *rotation,
+	const D3DXVECTOR3 *translation)
+{
+	const D3DXVECTOR3 all = {scaling, scaling, scaling};
+	return D3DXMatrixTransformation(out, NULL, NULL, &all, rotation_center, rotation, translation);
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixAffineTransformation2D(D3DXMATRIX *out, FLOAT scaling, const D3DXVECTOR2 *rotation_center, FLOAT rotation,
+	const D3DXVECTOR2 *translation)
+{
+	D3DXVECTOR3 rooms[2];
+	const D3DXVECTOR3 all = {scaling, scaling, 1};
+	const D3DXQUATERNION turn = about_z(rotation);
+	return D3DXMatrixTransformation(out, NULL, NULL, &all, deep(&rooms[0], rotation_center, 0), &turn, deep(&rooms[1], translation, 0));
+}
