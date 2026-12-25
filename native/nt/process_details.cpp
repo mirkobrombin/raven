@@ -214,3 +214,26 @@ std::optional<std::vector<uint8_t>> process_details(KernelContext &context, uint
 		return std::nullopt;
 	}
 }
+
+std::optional<std::u16string> process_text(KernelContext &context, uint32_t information, size_t width)
+{
+	if (information == image_name || information == image_path) {
+		const auto &path = context.launch.image_path;
+		return information == image_name && path.size() > 2 && path[1] == u':' ? NativePaths::device_path(path) : path;
+	}
+	if (information != command_line)
+		return std::nullopt;
+	const auto load = [&](uint64_t address, size_t size) {
+		uint64_t value = 0;
+		const auto bytes = context.process.read_memory(address, size);
+		std::memcpy(&value, bytes.data(), std::min(size, bytes.size()));
+		return value;
+	};
+	const uint64_t parameters = load(context.environment.peb() + 4 * width, width), line = parameters + (width == 8 ? 0x70 : 0x40);
+	const auto bytes = context.process.read_memory(load(line + width, width), load(line, 2));
+	std::u16string text(bytes.size() / sizeof(char16_t), u'\0');
+	std::memcpy(text.data(), bytes.data(), text.size() * sizeof(char16_t));
+	return text;
+}
+
+}
