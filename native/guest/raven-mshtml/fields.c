@@ -275,3 +275,92 @@ void reset_form(node *form)
 	}
 	refresh_view(form->page);
 }
+
+static void add_encoded(builder *into, const WCHAR *text)
+{
+	char *const bytes = narrow(text, -1);
+	const unsigned char *at;
+	for (at = (const unsigned char *)bytes; at && *at; ++at) {
+		WCHAR code[4];
+		if (IsCharAlphaNumericA((char)*at) && *at < 0x80) {
+			add_char(into, *at);
+		} else if (StrChrW(L"-_.*", *at)) {
+			add_char(into, *at);
+		} else if (*at == ' ') {
+			add_char(into, '+');
+		} else {
+			wsprintfW(code, L"%%%02X", *at);
+			add_text(into, code);
+		}
+	}
+	release_memory(bytes);
+}
+
+static void add_pair(builder *into, const WCHAR *name, const WCHAR *value)
+{
+	if (into->length)
+		add_char(into, '&');
+	add_encoded(into, name);
+	add_char(into, '=');
+	add_encoded(into, value ? value : L"");
+}
+
+static void add_field(builder *into, node *field, const node *by)
+{
+	const WCHAR *const name = attribute_of(field, L"name");
+	WCHAR *value;
+	if (!name || !*name || is_disabled(field) || (is_check(field) && !field_checked(field)) ||
+		((is_push(field) || has_type(field, L"image") || is_tag(field, L"button")) && field != by))
+		return;
+	if (is_tag(field, L"select")) {
+		const int length = select_length(field);
+		int index;
+		for (index = 0; index < length; ++index) {
+			node *const option = select_option(field, index);
+			if (option_chosen(option)) {
+				value = option_value(option);
+				add_pair(into, name, value);
+				release_memory(value);
+			}
+		}
+		return;
+	}
+	value = field_value(field);
+	add_pair(into, name, value);
+	release_memory(value);
+}
+
+void submit_form(node *form, node *by)
+{
+	const WCHAR *const action = attribute_of(form, L"action"), *const method = attribute_of(form, L"method"), *const target = attribute_of(form, L"target");
+	const WCHAR *const where = action && *action ? action : form->page->address ? form->page->address : L"";
+	builder text = {0}, whole = {0};
+	node *one;
+	for (one = form->first; one; one = node_after(one, form))
+		if (one->type == NODE_ELEMENT && one->tag->flags & TAG_FIELD)
+			add_field(&text, one, by);
+	if (method && !lstrcmpiW(method, L"post") && StrCmpNIW(where, L"javascript:", 11)) {
+		char *const body = narrow(text.text ? text.text : L"", -1);
+		if (body)
+			post(form->page, where, target, body);
+		release_memory(body);
+	} else {
+		const int length = StrCSpnW(where, L"?#");
+		if (!StrCmpNIW(where, L"javascript:", 11) || !StrCmpNIW(where, L"mailto:", 7)) {
+			add_text(&whole, where);
+		} else {
+			add_part(&whole, where, length);
+			add_char(&whole, '?');
+			add_text(&whole, text.text);
+		}
+		navigate(form->page, whole.text, target);
+	}
+	release_memory(whole.text);
+	release_memory(text.text);
+}
+
+static void ask_to_submit(node *form, node *by)
+{
+	if (fire_simple(&form->base, L"submit"))
+		submit_form(form, by);
+}
