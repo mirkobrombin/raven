@@ -89,3 +89,75 @@ static void look_at_first(IDirectXFileData *one, BOOL has_id)
 	CHECK(CALL(one, GetData, "s", &size, NULL) == DXFILEERR_BADVALUE && CALL(one, GetData, NULL, NULL, &data) == DXFILEERR_BADVALUE);
 	CHECK(CALL(one, GetNextObject, &below) == DXFILEERR_NOMOREOBJECTS);
 }
+
+static void reading(IDirectXFile *file)
+{
+	IDirectXFileEnumObject *all = NULL;
+	IDirectXFileData *one, *two, *data;
+	IDirectXFileDataReference *reference;
+	IDirectXFileObject *below;
+	DXFILELOADMEMORY memory = {objects, sizeof objects - 1};
+	char text[32];
+	DWORD size;
+	NEED(CALL(file, CreateEnumObject, &memory, DXFILELOAD_FROMMEMORY, &all) == DXFILE_OK);
+	NEED(CALL(all, GetNextDataObject, &one) == DXFILE_OK);
+	look_at_first(one, TRUE);
+	size = 1;
+	CHECK(CALL(one, GetName, text, &size) == DXFILEERR_BADVALUE && CALL(one, GetName, NULL, &size) == DXFILE_OK && size == 4);
+	CHECK(CALL(one, GetName, text, NULL) == DXFILEERR_BADVALUE);
+	NEED(CALL(all, GetNextDataObject, &two) == DXFILE_OK);
+	CHECK(has(two, "a", &(DWORD){5}, 4) && CALL(two, GetData, "inner", &size, (void **)&below) == DXFILE_OK && size == 10 + sizeof(char *));
+	NEED(CALL(two, GetNextObject, &below) == DXFILE_OK);
+	if ((data = data_named(below, "kid"))) {
+		CHECK(has(data, "w", NULL, 0) && has_text(data, "s", "k"));
+		CALL(data, Release);
+	}
+	CALL(below, Release);
+	for (int turn = 0; turn < 2; ++turn) {
+		NEED(CALL(two, GetNextObject, &below) == DXFILE_OK);
+		CHECK(CALL(below, QueryInterface, &IID_IDirectXFileData, (void **)&data) == E_NOINTERFACE);
+		size = sizeof text;
+		CHECK(CALL(below, GetName, text, &size) == DXFILE_OK && !size && !*text);
+		if (CHECK(CALL(below, QueryInterface, &IID_IDirectXFileDataReference, (void **)&reference) == S_OK)) {
+			if (CHECK(CALL(reference, Resolve, &data) == DXFILE_OK)) {
+				CHECK(has_text(data, "s", "hello"));
+				CALL(data, Release);
+			}
+			CALL(reference, Release);
+		}
+		CALL(below, Release);
+	}
+	NEED(CALL(two, GetNextObject, &below) == DXFILE_OK);
+	if ((data = data_named(below, ""))) {
+		CHECK(has(data, "q", &(DWORD){77}, 4));
+		CALL(data, Release);
+	}
+	CALL(below, Release);
+	CHECK(CALL(two, GetNextObject, &below) == DXFILEERR_NOMOREOBJECTS);
+	CALL(two, Release);
+	CALL(one, Release);
+	CHECK(CALL(all, GetNextDataObject, &one) == DXFILE_OK && !CALL(one, Release) + 1);
+	CHECK(CALL(all, GetNextDataObject, &one) == DXFILEERR_NOMOREOBJECTS);
+	CHECK(CALL(all, GetDataObjectByName, "kid", &one) == DXFILE_OK && has_text(one, "s", "k"));
+	CALL(one, Release);
+	CHECK(CALL(all, GetDataObjectById, &given, &one) == DXFILE_OK && has_text(one, "s", "hello"));
+	CALL(one, Release);
+	CHECK(CALL(all, GetDataObjectByName, "none", &one) == DXFILEERR_NOTFOUND && CALL(all, GetDataObjectById, &item, &one) == DXFILEERR_NOTFOUND);
+	CHECK(!CALL(all, Release));
+}
+
+static HRESULT opened(IDirectXFile *file, const char *text, HRESULT *next)
+{
+	DXFILELOADMEMORY memory = {(void *)text, lstrlenA(text)};
+	IDirectXFileEnumObject *all = NULL;
+	IDirectXFileData *data = NULL;
+	const HRESULT result = CALL(file, CreateEnumObject, &memory, DXFILELOAD_FROMMEMORY, &all);
+	*next = S_FALSE;
+	if (all) {
+		*next = CALL(all, GetNextDataObject, &data);
+		if (data)
+			CALL(data, Release);
+		CALL(all, Release);
+	}
+	return result;
+}
