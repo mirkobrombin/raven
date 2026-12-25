@@ -91,3 +91,86 @@ static void sample(int index, double direction[3], double *weight)
 	direction[2] = z;
 	*weight = weights[height / 2] * 2 * PI / ANGLES;
 }
+
+static FLOAT *multiplied(FLOAT *out, UINT order, const FLOAT *a, const FLOAT *b)
+{
+	double sums[SH_VALUES] = {0};
+	for (int index = 0; index < SAMPLES; ++index) {
+		double direction[3], weight, basis[SH_VALUES], first = 0, second = 0;
+		sample(index, direction, &weight);
+		evaluate(basis, order, direction[0], direction[1], direction[2]);
+		for (UINT value = 0; value < order * order; ++value) {
+			first += basis[value] * a[value];
+			second += basis[value] * b[value];
+		}
+		for (UINT value = 0; value < order * order; ++value)
+			sums[value] += weight * first * second * basis[value];
+	}
+	for (UINT value = 0; value < order * order; ++value)
+		out[value] = (float)sums[value];
+	return out;
+}
+
+FLOAT *WINAPI D3DXSHMultiply2(FLOAT *out, const FLOAT *a, const FLOAT *b)
+{
+	return multiplied(out, 2, a, b);
+}
+
+FLOAT *WINAPI D3DXSHMultiply3(FLOAT *out, const FLOAT *a, const FLOAT *b)
+{
+	return multiplied(out, 3, a, b);
+}
+
+FLOAT *WINAPI D3DXSHMultiply4(FLOAT *out, const FLOAT *a, const FLOAT *b)
+{
+	return multiplied(out, 4, a, b);
+}
+
+FLOAT *WINAPI D3DXSHMultiply5(FLOAT *out, const FLOAT *a, const FLOAT *b)
+{
+	return multiplied(out, 5, a, b);
+}
+
+FLOAT *WINAPI D3DXSHMultiply6(FLOAT *out, const FLOAT *a, const FLOAT *b)
+{
+	return multiplied(out, 6, a, b);
+}
+
+/* What a turned function gives in a direction is what the function gives in that direction turned back. */
+FLOAT *WINAPI D3DXSHRotate(FLOAT *out, UINT order, const D3DXMATRIX *matrix, const FLOAT *in)
+{
+	double sums[SH_VALUES] = {0};
+	if (!usable(order))
+		return out;
+	for (int index = 0; index < SAMPLES; ++index) {
+		double direction[3], back[3], weight, basis[SH_VALUES], value = 0;
+		sample(index, direction, &weight);
+		for (int axis = 0; axis < 3; ++axis)
+			back[axis] = direction[0] * matrix->m[axis][0] + direction[1] * matrix->m[axis][1] + direction[2] * matrix->m[axis][2];
+		evaluate(basis, order, back[0], back[1], back[2]);
+		for (UINT part = 0; part < order * order; ++part)
+			value += basis[part] * in[part];
+		evaluate(basis, order, direction[0], direction[1], direction[2]);
+		for (UINT part = 0; part < order * order; ++part)
+			sums[part] += weight * value * basis[part];
+	}
+	for (UINT part = 0; part < order * order; ++part)
+		out[part] = (float)sums[part];
+	return out;
+}
+
+FLOAT *WINAPI D3DXSHRotateZ(FLOAT *out, UINT order, FLOAT angle, const FLOAT *in)
+{
+	if (!usable(order))
+		return out;
+	for (int l = 0; l < (int)order; ++l) {
+		const int middle = l * (l + 1);
+		out[middle] = in[middle];
+		for (int m = 1; m <= l; ++m) {
+			const float c = cosine(m * angle), s = sine(m * angle), along = in[middle + m], across = in[middle - m];
+			out[middle + m] = c * along - s * across;
+			out[middle - m] = s * along + c * across;
+		}
+	}
+	return out;
+}
