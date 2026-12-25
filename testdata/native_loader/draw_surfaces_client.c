@@ -173,3 +173,96 @@ static IDirectDrawSurface7 *memory(int width, int height, const DDPIXELFORMAT *f
 	IDirectDraw7_CreateSurface(seven, &about, &made, NULL);
 	return made;
 }
+
+static void surfaces(void)
+{
+	static const struct { const char *name; DWORD flags, caps, caps2; int width, height; const DDPIXELFORMAT *format; int levels; } tried[] = {
+		{"plain", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 16, 9, &solid, 0},
+		{"glass", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 16, 9, &glass, 0},
+		{"palette", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 13, 9, &eight, 0},
+		{"five", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 13, 9, &five, 0},
+		{"fifteen", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 13, 9, &fifteen, 0},
+		{"packed", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 13, 9, &packed, 0},
+		{"odd format", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 13, 9, &odd_format, 0},
+		{"squeezed", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_TEXTURE | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &squeezed, 0},
+		{"video", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &video, 0},
+		{"depth", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_ZBUFFER | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &deep, 0},
+		{"depth unnamed", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_ZBUFFER | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, NULL, 0},
+		{"target", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &solid, 0},
+		{"no caps", DDSD_WIDTH | DDSD_HEIGHT, 0, 0, 16, 8, &solid, 0},
+		{"no width", DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &solid, 0},
+		{"empty", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 0, 8, &solid, 0},
+		{"flat", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, 0, 8, 0, &solid, 0},
+		{"texture", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_TEXTURE | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &solid, 0},
+		{"managed", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_TEXTURE, DDSCAPS2_TEXTUREMANAGE, 16, 8, &five, 0},
+		{"managed in memory", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_TEXTURE | DDSCAPS_SYSTEMMEMORY, DDSCAPS2_TEXTUREMANAGE, 16, 8, &five, 0},
+		{"levels", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &five, 0},
+		{"three levels", DDSD_WIDTH | DDSD_HEIGHT | DDSD_MIPMAPCOUNT, DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &five, 3},
+		{"levels alone", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &five, 0},
+		{"levels without texture", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_MIPMAP | DDSCAPS_COMPLEX | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, &five, 0},
+		{"primary sized", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_PRIMARYSURFACE, 0, 16, 8, NULL, 0},
+		{"chain without exclusive", DDSD_BACKBUFFERCOUNT, DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP | DDSCAPS_COMPLEX, 0, 0, 0, NULL, 0},
+		{"back alone", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_BACKBUFFER | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, NULL, 0},
+		{"front alone", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_FRONTBUFFER | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, NULL, 0},
+		{"both memories", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY, 0, 16, 8, NULL, 0},
+		{"overlay", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_OVERLAY | DDSCAPS_SYSTEMMEMORY, 0, 16, 8, NULL, 0},
+		{"cube", DDSD_WIDTH | DDSD_HEIGHT, DDSCAPS_TEXTURE | DDSCAPS_COMPLEX | DDSCAPS_SYSTEMMEMORY, DDSCAPS2_CUBEMAP | DDSCAPS2_CUBEMAP_ALLFACES, 16, 16, &five, 0}};
+	for (int at = 0; at < (int)ARRAYSIZE(tried); ++at) {
+		DDSURFACEDESC2 about = {.dwSize = sizeof about, .dwFlags = DDSD_CAPS | tried[at].flags | (tried[at].format ? DDSD_PIXELFORMAT : 0), .dwWidth = tried[at].width, .dwHeight = tried[at].height,
+			.ddsCaps = {.dwCaps = tried[at].caps, .dwCaps2 = tried[at].caps2}};
+		IDirectDrawSurface7 *made = NULL;
+		if (tried[at].format)
+			about.ddpfPixelFormat = *tried[at].format;
+		if (tried[at].flags & DDSD_MIPMAPCOUNT)
+			about.dwMipMapCount = tried[at].levels;
+		if (tried[at].flags & DDSD_BACKBUFFERCOUNT)
+			about.dwBackBufferCount = 1;
+		const HRESULT status = IDirectDraw7_CreateSurface(seven, &about, &made, NULL);
+		say_surface(tried[at].name, made, status, TRUE);
+		/* The levels below live as long as the surface they were made with. */
+		for (IDirectDrawSurface7 *now = made, *next; now; now = next) {
+			DDSCAPS2 below = {.dwCaps = DDSCAPS_TEXTURE};
+			next = NULL;
+			note("  below %x", (int)IDirectDrawSurface7_GetAttachedSurface(now, &below, &next));
+			if (next)
+				{
+				note(" held %d", held(next));
+				note(" left %d", left(next));
+			}
+			note("\n");
+		}
+		note("  left %d\n", left(made));
+	}
+	DDSURFACEDESC2 about = {.dwSize = sizeof about, .dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT, .dwWidth = 4, .dwHeight = 4, .ddpfPixelFormat = solid,
+		.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY};
+	IDirectDrawSurface7 *made = NULL;
+	about.dwSize = sizeof(DDSURFACEDESC);
+	note("old description %x\n", (int)IDirectDraw7_CreateSurface(seven, &about, &made, NULL));
+	about.dwSize = sizeof about;
+	note("no place %x", (int)IDirectDraw7_CreateSurface(seven, &about, NULL, NULL));
+	note(" inside %x", (int)IDirectDraw7_CreateSurface(seven, &about, &made, (IUnknown *)seven));
+	note(" nothing %x\n", (int)IDirectDraw7_CreateSurface(seven, NULL, &made, NULL));
+	/* Pixels of the program itself. */
+	static DWORD own[6 * 6];
+	about.dwFlags |= DDSD_LPSURFACE | DDSD_PITCH;
+	about.lpSurface = own;
+	about.lPitch = 24;
+	HRESULT status = IDirectDraw7_CreateSurface(seven, &about, &made, NULL);
+	say_surface("own pixels", made, status, FALSE);
+	if (made) {
+		DDBLTFX fill = {.dwSize = sizeof fill, .dwFillColor = 0x123456};
+		note("own fill %x", (int)IDirectDrawSurface7_Blt(made, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fill));
+		note(" %x %x %x\n", (int)own[0], (int)own[4], (int)own[6]);
+		about.dwFlags = DDSD_LPSURFACE;
+		about.lpSurface = own + 6;
+		note("own moved %x", (int)IDirectDrawSurface7_SetSurfaceDesc(made, &about, 0));
+		fill.dwFillColor = 0x654321;
+		note(" fill %x", (int)IDirectDrawSurface7_Blt(made, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fill));
+		note(" %x", (int)own[0]);
+		note(" %x", (int)own[6]);
+		note(" left %d", left(made));
+		note("\n");
+	}
+}
+
+/* ---- faces of a surface ---- */
