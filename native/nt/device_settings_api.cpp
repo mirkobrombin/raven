@@ -64,3 +64,67 @@ uint32_t open_key(ApiCall &call, NativeRegistry &hive, const std::u16string &pat
 	call.store_pointer(out, status ? 0 : key);
 	return status ? no_such_key : success;
 }
+
+void register_machine(ApiRegistry &registry, const std::string &end, uint32_t more)
+{
+	registry.add("CM_Get_Version" + end, more, [](ApiCall &call) { call.ret(0x400); });
+	registry.add("CM_Is_Version_Available" + end, 1 + more, [](ApiCall &call) { call.ret(1); });
+	// The configuration manager is there, with its services.
+	registry.add("CM_Get_Global_State" + end, 2 + more, [](ApiCall &call) {
+		if (call[0] && !call.u32(1))
+			call.store<uint32_t>(call[0], 5);
+		call.ret(!call[0] ? invalid_pointer : call.u32(1) ? invalid_flag : success);
+	});
+	registry.add("CM_Is_Dock_Station_Present" + end, 1 + more, [](ApiCall &call) {
+		if (call[0])
+			call.store<uint32_t>(call[0], 0);
+		call.ret(call[0] ? success : invalid_pointer);
+	});
+	registry.add("CM_Request_Eject_PC" + end, more, [](ApiCall &call) { call.ret(no_such_node); });
+	registry.add("CM_Run_Detection" + end, 1 + more, [](ApiCall &call) { call.ret(no_services); });
+	registry.add("CM_Set_HW_Prof" + end, 2 + more, [](ApiCall &call) { call.ret(no_services); });
+	for (const bool wide : {false, true}) {
+		const std::string name = end + (wide ? "W" : "A");
+		// The one profile there is, by its place or as the current one: its number, its name of 80 characters and what is known of the dock.
+		registry.add("CM_Get_Hardware_Profile_Info" + name, 3 + more, [wide](ApiCall &call) {
+			if (!call[1] || call.u32(2)) {
+				call.ret(call[1] ? invalid_flag : invalid_pointer);
+				return;
+			}
+			const auto text = characters(u"Undocked Profile", wide);
+			std::vector<uint8_t> about(8 + 80 * (wide ? 2 : 1));
+			if (call.u32(0) && call.u32(0) != ~0U) {
+				call.write(call[1], about);
+				call.ret(no_more_profiles);
+				return;
+			}
+			about[0] = 1;
+			std::copy(text.begin(), text.end(), about.begin() + 4);
+			call.write(call[1], about);
+			call.ret(success);
+		});
+		for (const bool set : {false, true})
+			registry.add((set ? "CM_Set_HW_Prof_Flags" : "CM_Get_HW_Prof_Flags") + name, 4 + more, [wide, set](ApiCall &call) {
+				if (!call[0] || (!set && !call[2])) {
+					call.ret(invalid_pointer);
+					return;
+				}
+				if (!names_device(text_at(call, call[0], wide))) {
+					call.ret(invalid_identifier);
+					return;
+				}
+				if (!set)
+					call.store<uint32_t>(call[2], 0);
+				call.ret(success);
+			});
+	}
+}
+
+const SetupClass *class_at(ApiCall &call, uint64_t address) { return address ? find_setup_class(guid_at(call, address)) : nullptr; }
+
+std::optional<std::u16string> class_text(const SetupClass &setup, const Guid &group, uint32_t property)
+{
+	if ((group == class_group && property == 2) || (group == name_group && property == 10))
+		return setup.label;
+	return group == class_group && property == 3 ? std::optional(setup.name) : std::nullopt;
+}
