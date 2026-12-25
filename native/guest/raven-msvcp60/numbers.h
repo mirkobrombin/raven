@@ -235,3 +235,97 @@ protected:
 		return first;
 	}
 	virtual II do_get(II first, II last, ios_base &how, int &state, double &value) const
+	{
+		real(first, last, how, state, value);
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, long double &value) const
+	{
+		double read;
+		if (real(first, last, how, state, read))
+			value = read;
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, void *&value) const
+	{
+#ifdef _WIN64
+		unsigned __int64 read;
+		bool negative;
+		if (longer(first, last, how, ios_base::hex, state, read, negative))
+			value = reinterpret_cast<void *>(negative ? 0 - read : read);
+		return first;
+#else
+		unsigned long read;
+		if (whole(first, last, how, ios_base::hex, state, read))
+			value = reinterpret_cast<void *>(read);
+		return first;
+#endif
+	}
+
+private:
+	static void finish(const II &first, const II &last, int &state, bool good)
+	{
+		if (first == last)
+			state |= ios_base::eofbit;
+		if (!good)
+			state |= ios_base::failbit;
+	}
+	static bool whole(II &first, II &last, ios_base &how, int bases, int &state, unsigned long &value)
+	{
+		char field[MOST_WHOLE], *end;
+		*_errno() = 0;
+		const int base = _Getifld(field, first, last, bases, how.getloc());
+		value = strtoul(field, &end, base);
+		const bool good = end != field && !*_errno();
+		finish(first, last, state, good);
+		return good;
+	}
+#ifdef _WIN64
+	static bool longer(II &first, II &last, ios_base &how, int bases, int &state, unsigned __int64 &value, bool &negative)
+	{
+		char field[MOST_WHOLE];
+		const int found = _Getifld(field, first, last, bases, how.getloc());
+		const unsigned base = found ? found : 10;
+		const char *at = field;
+		negative = *at == '-';
+		if (*at == '+' || *at == '-')
+			++at;
+		const char *const digits = at;
+		bool over = false;
+		value = 0;
+		for (; *at; ++at) {
+			const unsigned digit = *at <= '9' ? *at - '0' : (*at | 0x20) - 'a' + 10;
+			over = over || value > (~0ull - digit) / base;
+			value = value * base + digit;
+		}
+		finish(first, last, state, at != digits && !over);
+		return at != digits && !over;
+	}
+#endif
+	static bool real(II &first, II &last, ios_base &how, int &state, double &value)
+	{
+		char field[FLOAT_ROOM], *end;
+		*_errno() = 0;
+		_Getffld(field, first, last, how.getloc());
+		const double read = strtod(field, &end);
+		const bool good = end != field && !*_errno();
+		finish(first, last, state, good);
+		if (good)
+			value = read;
+		return good;
+	}
+	static char plain(const ctype<E> &letters, E letter) { return letters.narrow(letter, '\0'); }
+	/* Whether the groups read, the last digits last, are as long as the locale wants them. */
+	static bool grouped(const string &rule, const string &groups)
+	{
+		size_t place = 0;
+		for (size_t at = groups.size(); at-- > 1;) {
+			const char wanted = rule[place];
+			if (wanted <= 0 || wanted == 127 || groups[at] != wanted)
+				return false;
+			if (place + 1 < rule.size())
+				++place;
+		}
+		const char wanted = rule[place];
+		return wanted <= 0 || wanted == 127 || (groups[0] > 0 && groups[0] <= wanted);
+	}
