@@ -10104,6 +10104,40 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll)
+                # qcap.dll: the builder of graphs, the filters that copy a stream, and those that write one to a file.
+                set(qcap_source ${PROJECT_SOURCE_DIR}/native/guest/raven-qcap)
+                set(qcap_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part builder main mixer tee writer)
+                    list(APPEND qcap_sources ${qcap_source}/${part}.c)
+                endforeach()
+                foreach(part classes filter pace pass pin position sample types)
+                    list(APPEND qcap_sources ${quartz_source}/${part}.c)
+                endforeach()
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${qcap_sources} ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll ${qcap_sources} ${quartz_libraries}
+                    DEPENDS ${qcap_sources} ${qcap_source}/qcap.h ${quartz_headers} VERBATIM)
+                add_custom_target(qcap_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll)
+                # amstream.dll, which hands the pictures and the sound of a film to surfaces and buffers of the program.
+                set(amstream_source ${PROJECT_SOURCE_DIR}/native/guest/raven-amstream)
+                set(amstream_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part channel film hub main picture sound)
+                    list(APPEND amstream_sources ${amstream_source}/${part}.c)
+                endforeach()
+                foreach(part classes filter frame pace pass pin position sample types)
+                    list(APPEND amstream_sources ${quartz_source}/${part}.c)
+                endforeach()
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${amstream_sources} ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll ${amstream_sources} ${quartz_libraries}
+                    DEPENDS ${amstream_sources} ${amstream_source}/amstream.h ${quartz_headers} VERBATIM)
+                add_custom_target(amstream_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll)
                 # GStreamer reads media files on the host: the tests are registered only where it can also make the film they read.
                 find_program(RAVEN_GST_LAUNCH gst-launch-1.0)
                 find_program(RAVEN_GST_INSPECT gst-inspect-1.0)
@@ -10124,6 +10158,42 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             videotestsrc num-buffers=10 ! video/x-raw,width=64,height=48,framerate=10/1 ! theoraenc ! mux.
                             audiotestsrc num-buffers=43 ! audio/x-raw,rate=44100,channels=1 ! audioconvert ! vorbisenc ! mux. VERBATIM)
                     add_custom_target(media_film_fixture ALL DEPENDS ${media_film})
+                    # The same as a Windows Media file, when the host can make one and read it again.
+                    set(wmv_muxer)
+                    foreach(element avmux_asf asfmux)
+                        execute_process(COMMAND ${RAVEN_GST_INSPECT} ${element} RESULT_VARIABLE element_missing OUTPUT_QUIET ERROR_QUIET)
+                        if(element_missing EQUAL 0)
+                            set(wmv_muxer ${element})
+                        endif()
+                    endforeach()
+                    foreach(element asfdemux avenc_wmv1 avdec_wmv1 avenc_wmav2 avdec_wmav2)
+                        execute_process(COMMAND ${RAVEN_GST_INSPECT} ${element} RESULT_VARIABLE element_missing OUTPUT_QUIET ERROR_QUIET)
+                        if(NOT element_missing EQUAL 0)
+                            message(STATUS "No Windows Media tests: GStreamer has no ${element}")
+                            set(wmv_muxer)
+                        endif()
+                    endforeach()
+                    if(wmv_muxer)
+                        set(wmv_film ${CMAKE_CURRENT_BINARY_DIR}/film.wmv)
+                        add_custom_command(OUTPUT ${wmv_film}
+                            COMMAND ${RAVEN_GST_LAUNCH} -q ${wmv_muxer} name=mux ! filesink location=${wmv_film}
+                                videotestsrc num-buffers=10 ! video/x-raw,width=64,height=48,framerate=10/1 ! videoconvert ! avenc_wmv1 bitrate=400000 ! identity single-segment=true ! mux.
+                                audiotestsrc num-buffers=43 ! audio/x-raw,rate=44100,channels=1 ! audioconvert ! avenc_wmav2 ! mux. VERBATIM)
+                        add_custom_target(wmv_film_fixture ALL DEPENDS ${wmv_film})
+                        string(REPLACE "/" "\\" wmv_path "Z:${wmv_film}")
+                        foreach(width 64 32)
+                            set(wmvcore_client ${CMAKE_CURRENT_BINARY_DIR}/wmvcore-client${width}.exe)
+                            add_custom_command(OUTPUT ${wmvcore_client}
+                                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                    -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                    -o ${wmvcore_client} ${LOADER_SOURCES}/wmvcore_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                    -lole32 -luuid -luser32 -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/wmvcore_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                            add_custom_target(wmvcore_fixture${width} ALL DEPENDS ${wmvcore_client})
+                            add_test(NAME native_wmvcore_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${wmvcore_client} -- ${wmv_path})
+                            set_tests_properties(native_wmvcore_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        endforeach()
+                    endif()
                     add_executable(media_decoder_test nt/media_decoder_test.cpp)
                     target_link_libraries(media_decoder_test PRIVATE raven_cpu)
                     add_test(NAME native_media_decoder COMMAND media_decoder_test ${media_film})
