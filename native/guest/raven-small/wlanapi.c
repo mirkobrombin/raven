@@ -90,3 +90,57 @@ EXPORT DWORD WINAPI WlanReasonCodeToString(DWORD reason, DWORD size, WCHAR *text
 	lstrcpynW(text, said, size);
 	return ERROR_SUCCESS;
 }
+
+/* The functions that name an interface. */
+#define WITH_INTERFACE(name, ...) EXPORT DWORD WINAPI name(HANDLE handle, const GUID *adapter, __VA_ARGS__) { return no_interface(handle, adapter); }
+WITH_INTERFACE(WlanConnect, void *parameters, PVOID reserved)
+WITH_INTERFACE(WlanConnect2, void *parameters, PVOID reserved)
+WITH_INTERFACE(WlanDisconnect, PVOID reserved)
+WITH_INTERFACE(WlanScan, void *network, void *data, PVOID reserved)
+WITH_INTERFACE(WlanQueryInterface, int code, PVOID reserved, PDWORD size, PVOID *data, void *kind)
+WITH_INTERFACE(WlanSetInterface, int code, DWORD size, void *data, PVOID reserved)
+WITH_INTERFACE(WlanGetInterfaceCapability, PVOID reserved, void **out)
+WITH_INTERFACE(WlanGetAvailableNetworkList, DWORD flags, PVOID reserved, void **out)
+WITH_INTERFACE(WlanGetAvailableNetworkList2, DWORD flags, PVOID reserved, void **out)
+WITH_INTERFACE(WlanGetNetworkBssList, void *network, int kind, BOOL secure, PVOID reserved, void **out)
+WITH_INTERFACE(WlanGetProfile, LPCWSTR profile, PVOID reserved, LPWSTR *text, DWORD *flags, PDWORD access)
+WITH_INTERFACE(WlanGetProfileList, PVOID reserved, void **out)
+WITH_INTERFACE(WlanSetProfile, DWORD flags, LPCWSTR text, LPCWSTR security, BOOL overwrite, PVOID reserved, DWORD *reason)
+WITH_INTERFACE(WlanSetProfileList, DWORD count, LPCWSTR *profiles, PVOID reserved)
+WITH_INTERFACE(WlanSetProfilePosition, LPCWSTR profile, DWORD position, PVOID reserved)
+WITH_INTERFACE(WlanDeleteProfile, LPCWSTR profile, PVOID reserved)
+WITH_INTERFACE(WlanRenameProfile, LPCWSTR profile, LPCWSTR name, PVOID reserved)
+WITH_INTERFACE(WlanSaveTemporaryProfile, LPCWSTR profile, LPCWSTR security, DWORD flags, BOOL overwrite, PVOID reserved)
+WITH_INTERFACE(WlanGetProfileCustomUserData, LPCWSTR profile, PVOID reserved, DWORD *size, BYTE **data)
+WITH_INTERFACE(WlanSetProfileCustomUserData, LPCWSTR profile, DWORD size, BYTE *data, PVOID reserved)
+WITH_INTERFACE(WlanSetProfileEapXmlUserData, LPCWSTR profile, DWORD flags, LPCWSTR text, PVOID reserved)
+WITH_INTERFACE(WlanIhvControl, int kind, DWORD given, PVOID in, DWORD room, PVOID out, PDWORD size)
+WITH_INTERFACE(WlanDeviceServiceCommand, GUID *service, DWORD code, DWORD given, PVOID in, DWORD room, PVOID out, PDWORD size)
+WITH_INTERFACE(WlanGetSupportedDeviceServices, void **out)
+
+/* The settings of the service as a whole. */
+#define OF_SERVICE(name, ...) EXPORT DWORD WINAPI name(HANDLE handle, __VA_ARGS__) { return known(handle) ? ERROR_NOT_SUPPORTED : ERROR_INVALID_HANDLE; }
+OF_SERVICE(WlanQueryAutoConfigParameter, int code, PVOID reserved, PDWORD size, PVOID *data, void *kind)
+OF_SERVICE(WlanSetAutoConfigParameter, int code, DWORD size, void *data, PVOID reserved)
+OF_SERVICE(WlanSetFilterList, int kind, void *networks, PVOID reserved)
+OF_SERVICE(WlanSetPsdIEDataList, LPCWSTR format, void *data, PVOID reserved)
+OF_SERVICE(WlanExtractPsdIEDataList, DWORD size, BYTE *data, LPCWSTR format, PVOID reserved, void **out)
+OF_SERVICE(WlanGetSecuritySettings, int object, void *kind, LPWSTR *descriptor, PDWORD access)
+OF_SERVICE(WlanSetSecuritySettings, int object, LPCWSTR descriptor)
+OF_SERVICE(WlanHostedNetworkInitSettings, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkQueryProperty, int code, PDWORD size, PVOID *data, void *kind, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkSetProperty, int code, DWORD size, PVOID data, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkQueryStatus, void **status, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkStartUsing, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkStopUsing, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkForceStart, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkForceStop, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkQuerySecondaryKey, DWORD *size, BYTE **key, BOOL *phrase, BOOL *kept, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkSetSecondaryKey, DWORD size, BYTE *key, BOOL phrase, BOOL kept, void *reason, PVOID reserved)
+OF_SERVICE(WlanHostedNetworkRefreshSecuritySettings, void *reason, PVOID reserved)
+
+/* Wi-Fi Direct, which needs a card as well. */
+EXPORT DWORD WINAPI WFDOpenHandle(DWORD version, PDWORD negotiated, PHANDLE out) { return out ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER; }
+EXPORT DWORD WINAPI WFDCloseHandle(HANDLE handle) { return ERROR_INVALID_HANDLE; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
