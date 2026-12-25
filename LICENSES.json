@@ -1633,6 +1633,7 @@
         "native/guest/raven-shell/propserial.c",
         "native/guest/raven-shell/propvariant.c",
         "native/guest/raven-shell/setup.c",
+        "native/guest/raven-shell/shellmisc.c",
         "native/guest/raven-shell/shlwapi_names.c",
         "native/guest/raven-shell/shlwapi_settings.c",
         "native/guest/raven-shell/shlwapi_text.c",
