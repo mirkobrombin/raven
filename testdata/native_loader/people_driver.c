@@ -417,3 +417,84 @@ static const WCHAR *const lists[][12] = {
 	{L"TABLE_CAT", L"TABLE_SCHEM", L"TABLE_NAME", L"COLUMN_NAME", L"KEY_SEQ", L"PK_NAME"},
 };
 static const int widths[] = {5, 12, 6};
+
+/* The value of the current row, or NULL. */
+static const WCHAR *cell(const thing *self, int column)
+{
+	static WCHAR made[NOTE + 1];
+	const int row = self->at - 1;
+	const WCHAR *const id = names[row < COLUMNS ? row : 0];
+	int index;
+	switch (self->gives) {
+	case IDENTITY:
+		wsprintfW(made, L"%d", last);
+		return made;
+	case TABLES_LIST: return column == 2 ? L"people" : column == 3 ? L"TABLE" : NULL;
+	case KEYS_LIST: return column == 2 ? L"people" : column == 3 ? L"id" : column == 4 ? L"1" : NULL;
+	case COLUMNS_LIST:
+		if (column == 2 || column == 3)
+			return column == 2 ? L"people" : id;
+		if (column != 4 && column != 6 && column != 10)
+			return NULL;
+		wsprintfW(made, L"%d", column == 4 ? types[row] : column == 6 ? (int)sizes[row] : row > 1);
+		return made;
+	}
+	if (!people[self->rows[row]].there[column])
+		return NULL;
+	if (column < 4)
+		return people[self->rows[row]].text[column];
+	for (index = 0; index < NOTE; ++index)
+		made[index] = (WCHAR)('a' + index % 26);
+	made[NOTE] = 0;
+	return made;
+}
+
+SQLRETURN SQL_API SQLTablesW(SQLHSTMT stmt, WCHAR *catalog, SQLSMALLINT catalog_length, WCHAR *schema, SQLSMALLINT schema_length, WCHAR *table,
+	SQLSMALLINT table_length, WCHAR *type, SQLSMALLINT type_length)
+{
+	thing *const self = stmt;
+	self->gives = TABLES_LIST;
+	self->count = 1;
+	self->at = 0;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLColumnsW(SQLHSTMT stmt, WCHAR *catalog, SQLSMALLINT catalog_length, WCHAR *schema, SQLSMALLINT schema_length, WCHAR *table,
+	SQLSMALLINT table_length, WCHAR *column, SQLSMALLINT column_length)
+{
+	SQLTablesW(stmt, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+	((thing *)stmt)->gives = COLUMNS_LIST;
+	((thing *)stmt)->count = COLUMNS;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLPrimaryKeysW(SQLHSTMT stmt, WCHAR *catalog, SQLSMALLINT catalog_length, WCHAR *schema, SQLSMALLINT schema_length, WCHAR *table,
+	SQLSMALLINT table_length)
+{
+	SQLTablesW(stmt, NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+	((thing *)stmt)->gives = KEYS_LIST;
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API SQLFetch(SQLHSTMT stmt)
+{
+	thing *const self = stmt;
+	self->offset = 0;
+	return self->at < self->count ? ++self->at, SQL_SUCCESS : SQL_NO_DATA;
+}
+
+SQLRETURN SQL_API SQLNumResultCols(SQLHSTMT stmt, SQLSMALLINT *count)
+{
+	const int gives = ((thing *)stmt)->gives;
+	*count = (SQLSMALLINT)(gives == NO_ROWS ? 0 : gives == TABLE ? COLUMNS : gives == IDENTITY ? 1 : widths[gives - TABLES_LIST]);
+	return SQL_SUCCESS;
+}
+
+SQLRETURN SQL_API SQLDescribeColW(SQLHSTMT stmt, SQLUSMALLINT column, WCHAR *name, SQLSMALLINT room, SQLSMALLINT *length, SQLSMALLINT *type, SQLULEN *size,
+	SQLSMALLINT *digits, SQLSMALLINT *nullable)
+{
+	const int gives = ((thing *)stmt)->gives, index = column - 1;
+	*type = gives == TABLE ? types[index] : gives == IDENTITY ? SQL_INTEGER : SQL_WVARCHAR;
+	*size = gives == TABLE ? sizes[index] : gives == IDENTITY ? 10 : 128;
+	*digits = gives == TABLE && index == 2 ? 2 : 0;
+	*nullable = gives == TABLE && index < 2 ? SQL_NO_NULLS : SQL_NULLABLE;
+	return say(gives == TABLE ? names[index] : gives == IDENTITY ? L"" : lists[gives - TABLES_LIST][index], name, room, length);
+}
