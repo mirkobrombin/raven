@@ -92,3 +92,64 @@ static void extent(const char *name, ITfRange *range)
 	}
 	note(" %s %d+%d", name, from, count);
 }
+
+static void ranges(ITfContext *context, TfEditCookie cookie)
+{
+	ITfRange *start = NULL, *last = NULL, *copy = NULL;
+	WCHAR out[32];
+	ULONG got = 99;
+	LONG moved = 99, compared = 99;
+	BOOL yes = 99;
+	TfGravity left = 9, right = 9;
+	HRESULT result = CALL(context, GetStart, cookie, &start);
+	note(" | %x", result);
+	extent("start", start);
+	result = CALL(context, GetEnd, cookie, &last);
+	note(" | %x", result);
+	extent("end", last);
+	CALL(start, GetGravity, &left, &right);
+	note(" | gravity %d %d |", left, right);
+	result = CALL(start, ShiftEnd, cookie, 9, &moved, NULL);
+	note(" %x %d", result, moved);
+	extent("nine", start);
+	result = CALL(start, GetText, cookie, 0, out, 32, &got);
+	note(" | %x %d %c%c |", result, got, out[0], out[8]);
+	got = 99;
+	result = CALL(start, GetText, cookie, TF_TF_MOVESTART, out, 4, &got);
+	note(" %x %d", result, got);
+	extent("rest", start);
+	result = CALL(start, Clone, &copy);
+	note(" | %x", result);
+	extent("copy", copy);
+	result = CALL(copy, ShiftStart, cookie, 100, &moved, NULL);
+	note(" | %x %d", result, moved);
+	extent("far", copy);
+	result = CALL(copy, ShiftStart, cookie, -100, &moved, NULL);
+	note(" | %x %d", result, moved);
+	extent("near", copy);
+	result = CALL(copy, Collapse, cookie, TF_ANCHOR_END);
+	note(" | %x", result);
+	extent("collapsed", copy);
+	result = CALL(copy, IsEmpty, cookie, &yes);
+	note(" | %x %d", result, yes);
+	result = CALL(copy, IsEqualStart, cookie, last, TF_ANCHOR_START, &yes);
+	note(" | %x %d", result, yes);
+	result = CALL(start, CompareStart, cookie, last, TF_ANCHOR_END, &compared);
+	note(" | %x %d", result, compared);
+	result = CALL(start, CompareEnd, cookie, start, TF_ANCHOR_START, &compared);
+	note(" | %x %d", result, compared);
+	result = CALL(start, ShiftStartToRange, cookie, last, TF_ANCHOR_START);
+	note(" | %x", result);
+	extent("moved", start);
+	result = CALL(start, SetGravity, cookie, TF_GRAVITY_FORWARD, TF_GRAVITY_BACKWARD);
+	note(" | %x", result);
+	result = CALL(start, GetText, cookie + 1, 0, out, 32, &got);
+	note(" | bad cookie %x", result);
+	result = CALL(start, SetText, cookie, 0, L"x", 1);
+	note(" | write %x", result);
+	CALL(copy, Release);
+	CALL(last, Release);
+	CALL(start, Release);
+}
+
+static ITfComposition *composition;
