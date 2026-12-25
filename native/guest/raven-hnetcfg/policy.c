@@ -282,3 +282,9 @@ static const INetFwPolicy2Vtbl policy_methods = {BASE, policy_get_CurrentProfile
 	policy_IsRuleGroupEnabled, policy_RestoreLocalFirewallDefaults, BOTH(DefaultInboundAction), BOTH(DefaultOutboundAction), policy_get_IsRuleGroupCurrentlyEnabled,
 	policy_get_LocalPolicyModifyState};
 static const thing_kind policy_kind = {{&IID_INetFwPolicy2}, policy2_members, ARRAYSIZE(policy2_members), NULL};
+
+HRESULT policy2_create(IDispatch **out)
+{
+	*out = thing_new(sizeof(thing), &policy_methods, &policy_kind);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
