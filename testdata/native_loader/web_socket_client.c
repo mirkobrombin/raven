@@ -243,3 +243,74 @@ static void CALLBACK changed(HINTERNET handle, DWORD_PTR context, DWORD status, 
 	case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: SetEvent(gone); break;
 	}
 }
+
+static int asynchronous(USHORT port)
+{
+	static char buffer[256];
+	const HINTERNET session = WinHttpOpen(L"raven", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+	HINTERNET socket;
+	DWORD total = 0;
+	read_done = CreateEventW(NULL, FALSE, FALSE, NULL);
+	send_done = CreateEventW(NULL, FALSE, FALSE, NULL);
+	close_done = CreateEventW(NULL, FALSE, FALSE, NULL);
+	failed = CreateEventW(NULL, FALSE, FALSE, NULL);
+	gone = CreateEventW(NULL, FALSE, FALSE, NULL);
+	if (WinHttpSetStatusCallback(session, changed, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, 0) == WINHTTP_INVALID_STATUS_CALLBACK)
+		return 1;
+	if (!(socket = open_socket(session, port, 77)))
+		return 2;
+	do {
+		if (WinHttpWebSocketReceive(socket, buffer + total, sizeof buffer - total, NULL, NULL) || WaitForSingleObject(read_done, 5000))
+			return 3;
+		total += read_status.dwBytesTransferred;
+	} while (read_status.eBufferType == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE);
+	if (total != 5 || !same_text(buffer, "Hello", 5) || read_thread == GetCurrentThreadId())
+		return 4;
+	/* Nothing arrives until something is sent, so this reading waits, and there is room for no other. */
+	if (WinHttpWebSocketReceive(socket, buffer, sizeof buffer, NULL, NULL) || WaitForSingleObject(read_done, 100) != WAIT_TIMEOUT)
+		return 5;
+	if (WinHttpWebSocketReceive(socket, buffer, sizeof buffer, NULL, NULL) != ERROR_INVALID_OPERATION)
+		return 6;
+	if (WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, "again", 5) || WaitForSingleObject(send_done, 5000))
+		return 7;
+	if (WaitForSingleObject(read_done, 5000) || read_status.dwBytesTransferred != 5 || !same_text(buffer, "again", 5) ||
+		read_status.eBufferType != WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE)
+		return 8;
+	if (WinHttpWebSocketClose(socket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0) || WaitForSingleObject(close_done, 5000))
+		return 9;
+	WinHttpCloseHandle(socket);
+	if (WaitForSingleObject(gone, 5000))
+		return 10;
+	/* A handle that closes ends the reading that waits on it. */
+	if (!(socket = open_socket(session, port, 77)))
+		return 11;
+	for (total = 0; total < 5; total += read_status.dwBytesTransferred)
+		if (WinHttpWebSocketReceive(socket, buffer, sizeof buffer, NULL, NULL) || WaitForSingleObject(read_done, 5000))
+			return 12;
+	if (WinHttpWebSocketReceive(socket, buffer, sizeof buffer, NULL, NULL))
+		return 13;
+	WinHttpCloseHandle(socket);
+	if (WaitForSingleObject(gone, 5000))
+		return 14;
+	WinHttpCloseHandle(session);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	WSADATA data;
+	struct sockaddr_in address = {0};
+	int size = sizeof address, result;
+	WSAStartup(MAKEWORD(2, 2), &data);
+	listener = socket(AF_INET, SOCK_STREAM, 0);
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, 4) || getsockname(listener, (struct sockaddr *)&address, &size))
+		return 100;
+	CloseHandle(CreateThread(NULL, 0, serve, NULL, 0, NULL));
+	if ((result = synchronous(ntohs(address.sin_port))))
+		return result;
+	if ((result = asynchronous(ntohs(address.sin_port))))
+		return 40 + result;
+	return server_failed ? 90 + server_failed : 0;
+}
