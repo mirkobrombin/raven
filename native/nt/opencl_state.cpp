@@ -178,3 +178,55 @@ uint64_t Parameters::object(Kind kind)
 		refuse(error_of(kind));
 	return host.value_or(0);
 }
+
+std::vector<uint64_t> Parameters::objects(uint64_t count, Kind kind, int32_t error)
+{
+	const uint64_t list = pointer();
+	std::vector<uint64_t> found;
+	if (!count != !list)
+		refuse(error);
+	if (list && !refused)
+		for (uint64_t index = 0; index < count; ++index) {
+			const auto host = state.handles.take(call.load_pointer(list + index * width), kind);
+			if (!host)
+				refuse(error);
+			found.push_back(host.value_or(0));
+		}
+	return found;
+}
+
+std::vector<uint64_t> Parameters::wait_list()
+{
+	const uint32_t count = number();
+	return objects(count, Kind::event, invalid_wait_list);
+}
+
+std::vector<uint64_t> Parameters::sizes(uint64_t count, bool needed)
+{
+	const uint64_t list = pointer();
+	std::vector<uint64_t> values;
+	if (!list && needed)
+		refuse(invalid_value);
+	if (list && count <= 16)
+		for (uint64_t index = 0; index < count; ++index)
+			values.push_back(call.load_pointer(list + index * width));
+	return values;
+}
+
+void Parameters::made(uint64_t host, Kind kind, uint64_t error_at, int32_t error)
+{
+	store_error(error_at, error);
+	call.ret(error ? 0 : state.handles.give(host, kind));
+}
+
+void Adder::operator()(std::string_view name, uint32_t parameters, uint32_t wide, Handler handler) const
+{
+	registry.add(name, parameters + wide, [state = state, handler = std::move(handler)](ApiCall &call) {
+		if (state->library.there())
+			state->settle(call);
+		Parameters given(*state, call);
+		handler(given);
+	});
+}
+
+}
