@@ -326,3 +326,96 @@ private:
 		const double value = tokens[at++].number;
 		return negated ? -value : value;
 	}
+
+	// def c0, 1, 2, 3, 4 and its forms for integers and booleans.
+	void definition(uint32_t opcode, uint32_t type, int count)
+	{
+		const size_t start = out.size();
+		uint32_t own = 0, index_number = 0;
+		std::string suffix;
+		out.push_back(opcode);
+		if (!read_register(word(), own, index_number, suffix) || own != type || !suffix.empty())
+			fail("a definition takes a constant register");
+		split_constants(own, index_number);
+		out.push_back(register_token(own, index_number) | full_mask << 16);
+		for (int i = 0; i < count; ++i) {
+			need(",");
+			skip_comments();
+			if (count == 1) {
+				const std::string value = more() ? lower(tokens[at].text) : "";
+				if (value != "true" && value != "false" && value != "1" && value != "0")
+					unexpected();
+				out.push_back(value == "true" || value == "1");
+				++at;
+			} else if (type == 2)
+				out.push_back(std::bit_cast<uint32_t>(float(number())));
+			else
+				out.push_back(uint32_t(int32_t(number())));
+		}
+		finish(start);
+	}
+
+	// dcl_texcoord2_centroid_pp v0.xy, dcl_2d s0, dcl t0
+	void declaration(const std::vector<std::string> &parts, uint32_t modifiers)
+	{
+		static constexpr std::pair<const char *, uint32_t> textures[] = {{"2d", 2}, {"cube", 3}, {"volume", 4}};
+		const size_t start = out.size();
+		uint32_t kind = 0x80000000u;
+		for (const auto &part : parts) {
+			bool known = false;
+			for (const auto &[name, value] : textures)
+				if (part == name) {
+					kind |= value << 27;
+					known = true;
+				}
+			size_t digits = part.size();
+			while (digits && std::isdigit(uint8_t(part[digits - 1])))
+				--digits;
+			const auto &names = usages();
+			const auto found = std::find(names.begin(), names.end(), part.substr(0, digits));
+			if (!known && found != names.end()) {
+				kind |= uint32_t(found - names.begin()) | uint32_t(std::strtoul(part.c_str() + digits, nullptr, 10) & 15) << 16;
+				known = true;
+			}
+			if (!known)
+				fail("'" + part + "' cannot be declared");
+		}
+		out.push_back(31);
+		out.push_back(kind);
+		destination(modifiers);
+		finish(start);
+	}
+
+	// Shader model 2 and later say how many words follow the instruction's own.
+	void finish(size_t start)
+	{
+		if (major >= 2)
+			out[start] |= uint32_t(out.size() - start - 1) << 24;
+	}
+
+	static std::vector<std::string> split(const std::string &text)
+	{
+		std::vector<std::string> parts;
+		size_t start = 0;
+		for (size_t end; (end = text.find('_', start)) != std::string::npos; start = end + 1)
+			parts.push_back(text.substr(start, end - start));
+		parts.push_back(text.substr(start));
+		return parts;
+	}
+
+	// The opcode a name without its modifiers stands for in this version, or nothing.
+	std::optional<uint32_t> opcode_of(const std::string &name) const
+	{
+		if (name == "tex")
+			return 66;
+		if (name == "texldp" || name == "texldb")
+			return 66 | (name == "texldp" ? 1u : 2u) << 16;
+		if (name == "texcrd" || name == "texcoord")
+			return 64;
+		if (name == "breakp")
+			return 96;
+		for (const auto &[number, about] : opcodes())
+			if (name == about.name)
+				return number;
+		return std::nullopt;
+	}
