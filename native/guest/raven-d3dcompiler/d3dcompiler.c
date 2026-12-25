@@ -9,6 +9,7 @@
  * opens it through the program's ID3DInclude (or from disk for D3D_COMPILE_STANDARD_FILE_INCLUDE) and asks again with every file read so
  * far attached. Reflection is read here, from the RDEF, signature and shader chunks of the container. */
 #define INITGUID
+#include <stddef.h>
 #include "component.h"
 
 size_t length_of(const char *text)
@@ -315,7 +316,7 @@ static HRESULT include_failure(const char *source, const char *name, ID3DBlob **
 }
 
 static HRESULT run_compile(UINT mode, const void *data, SIZE_T size, const char *name, UINT codepage, const D3D_SHADER_MACRO *defines,
-	ID3DInclude *include, const char *entry, const char *target, UINT flags, ID3DBlob **code, ID3DBlob **errors)
+	ID3DInclude *include, const char *entry, const char *target, UINT flags, UINT effect_flags, ID3DBlob **code, ID3DBlob **errors)
 {
 	include_set files = {NULL, 0};
 	HRESULT result = E_FAIL;
@@ -331,6 +332,7 @@ static HRESULT run_compile(UINT mode, const void *data, SIZE_T size, const char 
 		UINT count = 0, index, status, system, handle;
 		put_word(&out, mode);
 		put_word(&out, flags);
+		put_word(&out, effect_flags);
 		put_bytes(&out, data, size);
 		put_text(&out, name);
 		put_text(&out, entry);
@@ -400,10 +402,10 @@ EXPORT HRESULT WINAPI D3DCompile2(const void *data, SIZE_T size, const char *nam
 		*errors = NULL;
 	if (!target || (!entry && !effect))
 		return E_INVALIDARG;
-	/* Child effects share variables with a pool and secondary data would change what comes out; they are refused rather than ignored. */
-	if ((secondary_flags && secondary) || (effect && (effect_flags & D3DCOMPILE_EFFECT_CHILD_EFFECT)))
-		return unimplemented(effect ? "D3DCompile child effects" : "D3DCompile2 secondary data");
-	return run_compile(MODE_COMPILE, data, size, name, CP_ACP, defines, include, entry ? entry : "", target, flags, code, errors);
+	/* Secondary data would change what comes out; it is refused rather than ignored. */
+	if (secondary_flags && secondary)
+		return unimplemented("D3DCompile2 secondary data");
+	return run_compile(MODE_COMPILE, data, size, name, CP_ACP, defines, include, entry ? entry : "", target, flags, effect_flags, code, errors);
 }
 
 EXPORT HRESULT WINAPI D3DCompile(const void *data, SIZE_T size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
@@ -415,7 +417,7 @@ EXPORT HRESULT WINAPI D3DCompile(const void *data, SIZE_T size, const char *name
 EXPORT HRESULT WINAPI D3DPreprocess(const void *data, SIZE_T size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
 	ID3DBlob **text, ID3DBlob **errors)
 {
-	return run_compile(MODE_PREPROCESS, data, size, name, CP_ACP, defines, include, "", "", 0, text, errors);
+	return run_compile(MODE_PREPROCESS, data, size, name, CP_ACP, defines, include, "", "", 0, 0, text, errors);
 }
 
 static HRESULT read_whole_file(const WCHAR *path, BYTE **data, DWORD *size)
@@ -456,14 +458,12 @@ EXPORT HRESULT WINAPI D3DCompileFromFile(const WCHAR *path, const D3D_SHADER_MAC
 		*errors = NULL;
 	if (!path || !target || (!entry && !(target[0] == 'f' && target[1] == 'x' && target[2] == '_')))
 		return E_INVALIDARG;
-	if ((effect_flags & D3DCOMPILE_EFFECT_CHILD_EFFECT) && target[0] == 'f' && target[1] == 'x' && target[2] == '_')
-		return unimplemented("D3DCompile child effects");
 	if (FAILED(result = read_whole_file(path, &data, &size)))
 		return result;
 	/* Messages and standard includes use the path as given, in UTF-8. */
 	if (!WideCharToMultiByte(CP_UTF8, 0, path, -1, name, sizeof(name), NULL, NULL))
 		name[0] = 0;
-	result = run_compile(MODE_COMPILE, data, size, name, CP_UTF8, defines, include, entry ? entry : "", target, flags, code, errors);
+	result = run_compile(MODE_COMPILE, data, size, name, CP_UTF8, defines, include, entry ? entry : "", target, flags, effect_flags, code, errors);
 	FREE(data);
 	return result;
 }
@@ -616,7 +616,18 @@ typedef struct {
 	reflected_signature inputs, outputs, patch;
 	reflected_type *types;
 	UINT group[3], movs, movcs, conversions, bitwise, sample_frequency;
+	/* Asked for by the interface of the compilers up to 43. */
+	BOOL earlier;
 } reflection;
+
+/* The description of a parameter without its minimum precision, which the interface of the compilers up to 43 does not have. */
+static HRESULT signature_answer(const reflection *object, const reflected_signature *signature, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
+{
+	if (!desc || index >= signature->count)
+		return E_INVALIDARG;
+	memcpy(desc, &signature->elements[index], object->earlier ? offsetof(D3D11_SIGNATURE_PARAMETER_DESC, MinPrecision) : sizeof *desc);
+	return S_OK;
+}
 
 /* What a lookup that finds nothing returns: objects whose GetDesc fails. */
 static reflected_type null_type;
@@ -773,9 +784,17 @@ static ID3D11ShaderReflectionConstantBufferVtbl buffer_vtbl = {buffer_desc, buff
 
 static ULONG STDMETHODCALLTYPE reflection_add_ref(ID3D11ShaderReflection *iface);
 
+/* ID3D11ShaderReflection as the compilers up to 42 and that of 43 identify it. */
+static BOOL earlier_reflection(REFIID riid)
+{
+	static const GUID older = {0x17f27486, 0xa342, 0x4d10, {0x88, 0x42, 0xab, 0x08, 0x74, 0xe7, 0xf6, 0x70}};
+	static const GUID old = {0x0a233719, 0x3960, 0x4578, {0x9d, 0x7c, 0x20, 0x3b, 0x8b, 0x1d, 0x9c, 0xc1}};
+	return IsEqualGUID(riid, &older) || IsEqualGUID(riid, &old);
+}
+
 static HRESULT STDMETHODCALLTYPE reflection_query(ID3D11ShaderReflection *iface, REFIID riid, void **out)
 {
-	if (IsEqualGUID(riid, &IID_ID3D11ShaderReflection) || IsEqualGUID(riid, &IID_IUnknown)) {
+	if (IsEqualGUID(riid, &IID_ID3D11ShaderReflection) || (((reflection *)iface)->earlier && earlier_reflection(riid)) || IsEqualGUID(riid, &IID_IUnknown)) {
 		*out = iface;
 		reflection_add_ref(iface);
 		return S_OK;
@@ -852,27 +871,19 @@ static HRESULT STDMETHODCALLTYPE reflection_binding(ID3D11ShaderReflection *ifac
 	return S_OK;
 }
 
-static HRESULT signature_element(const reflected_signature *signature, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
-{
-	if (!desc || index >= signature->count)
-		return E_INVALIDARG;
-	*desc = signature->elements[index];
-	return S_OK;
-}
-
 static HRESULT STDMETHODCALLTYPE reflection_input(ID3D11ShaderReflection *iface, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
 {
-	return signature_element(&((reflection *)iface)->inputs, index, desc);
+	return signature_answer((reflection *)iface, &((reflection *)iface)->inputs, index, desc);
 }
 
 static HRESULT STDMETHODCALLTYPE reflection_output(ID3D11ShaderReflection *iface, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
 {
-	return signature_element(&((reflection *)iface)->outputs, index, desc);
+	return signature_answer((reflection *)iface, &((reflection *)iface)->outputs, index, desc);
 }
 
 static HRESULT STDMETHODCALLTYPE reflection_patch(ID3D11ShaderReflection *iface, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
 {
-	return signature_element(&((reflection *)iface)->patch, index, desc);
+	return signature_answer((reflection *)iface, &((reflection *)iface)->patch, index, desc);
 }
 
 static ID3D11ShaderReflectionVariable *STDMETHODCALLTYPE reflection_variable_named(ID3D11ShaderReflection *iface, const char *name)
@@ -1262,7 +1273,7 @@ EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, voi
 	if (!out)
 		return E_INVALIDARG;
 	*out = NULL;
-	if (!IsEqualGUID(riid, &IID_ID3D11ShaderReflection))
+	if (!IsEqualGUID(riid, &IID_ID3D11ShaderReflection) && !earlier_reflection(riid))
 		return E_NOINTERFACE;
 	if (!is_container(data, size) || size > 0x7fffffff)
 		return E_FAIL;
@@ -1272,6 +1283,7 @@ EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, voi
 	}
 	object->iface.lpVtbl = &reflection_vtbl;
 	object->refs = 1;
+	object->earlier = earlier_reflection(riid);
 	object->size = size;
 	memcpy(object->data, data, size);
 	if (!read_definitions(object) || !read_signature(object, inputs, &object->inputs) || !read_signature(object, outputs, &object->outputs) ||
@@ -1290,16 +1302,14 @@ EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, voi
 	return S_OK;
 }
 
-/* Parts of the library nothing in Raven compiles for: assembling, library reflection, compression and traces. */
+/* Assembly text of shader models 1 to 3, then what nothing in Raven compiles for: library reflection, compression and traces. */
 
 EXPORT HRESULT WINAPI D3DAssemble(const void *data, SIZE_T size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
 	UINT flags, ID3DBlob **shader, ID3DBlob **errors)
 {
-	if (shader)
-		*shader = NULL;
-	if (errors)
-		*errors = NULL;
-	return unimplemented("D3DAssemble");
+	const HRESULT invalid_data = (HRESULT)0x88760b59;
+	const HRESULT result = run_compile(MODE_ASSEMBLE, data, size, name, CP_ACP, defines, include, "", "", flags, 0, shader, errors);
+	return result == E_FAIL ? invalid_data : result;
 }
 
 EXPORT HRESULT WINAPI D3DReflectLibrary(const void *data, SIZE_T size, REFIID riid, void **out)
