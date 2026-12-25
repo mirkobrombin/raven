@@ -190,3 +190,89 @@ static HRESULT WINAPI field_get_Attributes(ADOField *face, long *out)
 	*out = of->attributes | (of->key ? adFldKeyColumn : 0);
 	return S_OK;
 }
+
+static HRESULT WINAPI field_get_DefinedSize(ADOField *face, ADO_LONGPTR *out)
+{
+	const column *const of = column_of((field *)face);
+	if (!out)
+		return E_POINTER;
+	if (!of)
+		return fail(adErrObjectNotSet);
+	*out = of->size;
+	return S_OK;
+}
+
+static HRESULT WINAPI field_get_Name(ADOField *face, BSTR *out)
+{
+	const column *const of = column_of((field *)face);
+	if (!out)
+		return E_POINTER;
+	return !of ? fail(adErrObjectNotSet) : (*out = text_of(of->name)) ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI field_get_Type(ADOField *face, DataTypeEnum *out)
+{
+	const column *const of = column_of((field *)face);
+	if (!out)
+		return E_POINTER;
+	if (!of)
+		return fail(adErrObjectNotSet);
+	*out = of->type;
+	return S_OK;
+}
+
+static HRESULT WINAPI field_get_Value(ADOField *face, VARIANT *out)
+{
+	const field *const self = (field *)face;
+	return out ? field_get(self->of, self->column, out) : E_POINTER;
+}
+
+static HRESULT WINAPI field_put_Value(ADOField *face, VARIANT value)
+{
+	field *const self = (field *)face;
+	self->chunked = NULL;
+	return field_set(self->of, self->column, &value);
+}
+
+static HRESULT WINAPI field_get_Precision(ADOField *face, BYTE *out)
+{
+	const column *const of = column_of((field *)face);
+	if (!out)
+		return E_POINTER;
+	if (!of)
+		return fail(adErrObjectNotSet);
+	*out = of->precision;
+	return S_OK;
+}
+
+static HRESULT WINAPI field_get_NumericScale(ADOField *face, BYTE *out)
+{
+	const column *const of = column_of((field *)face);
+	if (!out)
+		return E_POINTER;
+	if (!of)
+		return fail(adErrObjectNotSet);
+	*out = of->scale;
+	return S_OK;
+}
+
+static HRESULT WINAPI field_AppendChunk(ADOField *face, VARIANT piece)
+{
+	field *const self = (field *)face;
+	const column *const of = column_of(self);
+	record *row;
+	VARIANT joined;
+	HRESULT status = row_of(self->of, &row);
+	if (FAILED(status))
+		return status;
+	VariantInit(&joined);
+	if (self->chunked == row && self->adding)
+		VariantCopy(&joined, row->now + self->column);
+	if (FAILED(status = append_piece(&joined, &piece, is_binary(of->type)))) {
+		VariantClear(&joined);
+		return status;
+	}
+	self->chunked = row;
+	self->adding = TRUE;
+	return place_value(self->of, self->column, &joined);
+}
