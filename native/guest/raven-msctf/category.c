@@ -91,3 +91,91 @@ static HRESULT WINAPI category_guid(ITfCategoryMgr *iface, TfGuidAtom atom, GUID
 	ReleaseSRWLockShared(&lock);
 	return found ? S_OK : E_FAIL;
 }
+
+static HRESULT WINAPI category_same(ITfCategoryMgr *iface, TfGuidAtom atom, REFGUID guid, BOOL *out)
+{
+	GUID meant;
+	if (!guid || !out)
+		return E_INVALIDARG;
+	category_guid(iface, atom, &meant);
+	*out = atom && IsEqualGUID(&meant, guid);
+	return S_OK;
+}
+
+/* ---- categories ---- */
+
+/* Every item stands below its category and every category below its item. */
+static void item_path(const WCHAR *kind, REFGUID outer, REFGUID inner, WCHAR *out, UINT room)
+{
+	WCHAR first[39], second[39];
+	guid_text(outer, first);
+	if (inner)
+		guid_text(inner, second);
+	const WCHAR *const parts[] = {L"Category", kind, first, second};
+	join(out, room, parts, inner ? 4 : 3);
+}
+
+static HRESULT WINAPI category_register(ITfCategoryMgr *iface, REFCLSID class, REFGUID category, REFGUID item)
+{
+	WCHAR path[160];
+	HKEY key;
+	if (!class || !category || !item)
+		return E_INVALIDARG;
+	for (UINT side = 0; side < 2; ++side) {
+		item_path(side ? L"Item" : L"Category", side ? item : category, side ? category : item, path, COUNT(path));
+		if (open_service(class, path, TRUE, &key) != ERROR_SUCCESS)
+			return E_FAIL;
+		RegCloseKey(key);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI category_unregister(ITfCategoryMgr *iface, REFCLSID class, REFGUID category, REFGUID item)
+{
+	WCHAR path[160];
+	HKEY key;
+	if (!class || !category || !item)
+		return E_INVALIDARG;
+	if (open_service(class, NULL, TRUE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	for (UINT side = 0; side < 2; ++side) {
+		item_path(side ? L"Item" : L"Category", side ? item : category, side ? category : item, path, COUNT(path));
+		RegDeleteTreeW(key, path);
+	}
+	RegCloseKey(key);
+	return S_OK;
+}
+
+/* What every text service has below that identifier, each once. */
+static HRESULT collect(const WCHAR *kind, REFGUID outer, IEnumGUID **out)
+{
+	WCHAR path[160];
+	GUID class, inner, *all = NULL;
+	ULONG count = 0, room = 0;
+	HKEY services, key;
+	if (!outer || !out)
+		return E_INVALIDARG;
+	item_path(kind, outer, NULL, path, COUNT(path));
+	if (SUCCEEDED(open_services(&services))) {
+		for (DWORD at = 0; next_guid(services, &at, &class);) {
+			if (open_service(&class, path, FALSE, &key) != ERROR_SUCCESS)
+				continue;
+			for (DWORD place = 0; next_guid(key, &place, &inner);) {
+				ULONG index = 0;
+				while (index < count && !IsEqualGUID(&all[index], &inner))
+					++index;
+				GUID *const added = index == count ? grow((void **)&all, &count, &room, sizeof *all) : NULL;
+				if (added)
+					*added = inner;
+			}
+			RegCloseKey(key);
+		}
+		RegCloseKey(services);
+	}
+	const HRESULT result = create_list(LIST_GUIDS, all, count, (void **)out);
+	FREE(all);
+	return result;
+}
+
+static HRESULT WINAPI category_of_item(ITfCategoryMgr *iface, REFGUID item, IEnumGUID **out) { return collect(L"Item", item, out); }
+static HRESULT WINAPI category_items(ITfCategoryMgr *iface, REFGUID category, IEnumGUID **out) { return collect(L"Category", category, out); }
