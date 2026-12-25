@@ -828,3 +828,16 @@ static HRESULT WINAPI scheduler_is_type(ITaskScheduler *face, LPCWSTR name, REFI
 
 static ITaskSchedulerVtbl scheduler_calls = {scheduler_query, scheduler_add, scheduler_release, scheduler_set_computer, scheduler_get_computer, scheduler_enum, scheduler_activate, scheduler_delete,
 	scheduler_new, scheduler_add_item, scheduler_is_type};
+
+HRESULT make_scheduler(REFIID iid, void **out)
+{
+	scheduler *const made = memory(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->ITaskScheduler_iface.lpVtbl = &scheduler_calls;
+	made->held = 1;
+	own_name(made->computer);
+	const HRESULT status = scheduler_query(&made->ITaskScheduler_iface, iid, out);
+	scheduler_release(&made->ITaskScheduler_iface);
+	return status;
+}
