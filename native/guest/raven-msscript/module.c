@@ -419,3 +419,39 @@ static void make_safe(IActiveScript *script)
 	IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IActiveScript, wanted, wanted);
 	IObjectSafety_Release(safety);
 }
+
+HRESULT module_new(control *owner, const WCHAR *name, IDispatch *object, module **out)
+{
+	module *const self = sr_object_new(&module_class, sizeof(module));
+	self->IActiveScriptSite_iface.lpVtbl = &site_vtbl;
+	self->IActiveScriptSiteWindow_iface.lpVtbl = &window_vtbl;
+	self->owner = owner;
+	self->name = sr_copy(name);
+	self->object = object;
+	if (object)
+		IDispatch_AddRef(object);
+	*out = NULL;
+	HRESULT hr = CoCreateInstance(control_language(owner), NULL, CLSCTX_INPROC_SERVER, &IID_IActiveScript, (void **)&self->script);
+	if (SUCCEEDED(hr))
+		hr = IActiveScript_QueryInterface(self->script, &parse_id, (void **)&self->parse);
+	if (SUCCEEDED(hr)) {
+		if (control_is_safe(owner))
+			make_safe(self->script);
+		hr = self->parse->lpVtbl->InitNew(self->parse);
+	}
+	if (SUCCEEDED(hr))
+		hr = IActiveScript_SetScriptSite(self->script, &self->IActiveScriptSite_iface);
+	if (SUCCEEDED(hr) && object)
+		hr = module_add_item(self, name, SCRIPTITEM_ISVISIBLE | SCRIPTITEM_GLOBALMEMBERS);
+	if (SUCCEEDED(hr))
+		hr = control_add_items(owner, self);
+	if (SUCCEEDED(hr) && control_state(owner) != SCRIPTSTATE_INITIALIZED)
+		hr = module_set_state(self, control_state(owner));
+	if (FAILED(hr)) {
+		module_close(self);
+		IDispatch_Release(module_dispatch(self));
+		return hr;
+	}
+	*out = self;
+	return S_OK;
+}
