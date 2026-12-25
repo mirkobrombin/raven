@@ -1538,6 +1538,7 @@
         "native/guest/raven-mshtml/view.c",
         "native/guest/raven-mshtml/window.c",
         "native/guest/raven-msscript/README.md",
+        "native/guest/raven-msscript/control.c",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
