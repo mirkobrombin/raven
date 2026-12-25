@@ -186,3 +186,97 @@ static HRESULT open_media(film *self)
 		status = describe_stream(self, index);
 	return status;
 }
+
+/* The one kind of file besides ASF that this library reads is MP3. */
+static BOOL reads_kind(const film *self)
+{
+	return self->header.found || (self->count == 1 && self->streams->about.format == RAVEN_MEDIA_MP3);
+}
+
+HRESULT open_film(film *self, const WCHAR *name, IStream *from)
+{
+	HRESULT status;
+	if (self->opened)
+		return NS_E_INVALID_REQUEST;
+	if (!name && !from)
+		return E_INVALIDARG;
+	if (SUCCEEDED(status = open_source(&self->source, name, from))) {
+		read_header(&self->header, &self->source);
+		status = self->header.protected_content ? NS_E_LICENSE_REQUIRED : open_media(self);
+		if (SUCCEEDED(status) && !reads_kind(self))
+			status = NS_E_INVALID_INPUT_FORMAT;
+	}
+	if (FAILED(status)) {
+		close_film(self);
+		return status;
+	}
+	tell_more(self);
+	self->opened = TRUE;
+	self->until = ~(QWORD)0;
+	return S_OK;
+}
+
+void close_film(film *self)
+{
+	DWORD index, kind;
+	if (self->media)
+		RavenMediaClose(self->media);
+	if (self->news)
+		CloseHandle(self->news);
+	if (self->source.file)
+		CloseHandle(self->source.file);
+	if (self->source.stream)
+		IStream_Release(self->source.stream);
+	LocalFree(self->buffer);
+	for (index = 0; index < self->count; ++index) {
+		clear_type(self->streams[index].stored);
+		clear_type(self->streams[index].output);
+		for (kind = 0; kind < 2; ++kind)
+			if (self->streams[index].allocators[kind])
+				IWMReaderAllocatorEx_Release(self->streams[index].allocators[kind]);
+	}
+	LocalFree(self->streams);
+	free_header(&self->header);
+	empty_profile(&self->profile);
+	memset(&self->source, 0, sizeof self->source);
+	self->media = self->news = NULL;
+	self->buffer = NULL;
+	self->streams = NULL;
+	self->count = 0;
+	self->opened = self->running = FALSE;
+	self->from = self->duration = 0;
+}
+
+void begin_film(film *self, IUnknown *outer)
+{
+	self->outer = outer;
+	self->header_face.lpVtbl = (IWMHeaderInfo3Vtbl *)&header_table;
+	self->language_face.lpVtbl = (IWMLanguageListVtbl *)&language_table;
+	self->packet_face.lpVtbl = (IWMPacketSize2Vtbl *)&packet_table;
+	self->timecode_face.lpVtbl = (IWMReaderTimecodeVtbl *)&timecode_table;
+	begin_profile(&self->profile, outer);
+}
+
+void *film_face(film *self, REFIID iid)
+{
+	return same(iid, &IID_IWMHeaderInfo) || same(iid, &IID_IWMHeaderInfo2) || same(iid, &IID_IWMHeaderInfo3) ? (void *)&self->header_face :
+		same(iid, &IID_IWMProfile) || same(iid, &IID_IWMProfile2) || same(iid, &IID_IWMProfile3) ? (void *)&self->profile.face :
+		same(iid, &IID_IWMLanguageList) ? (void *)&self->language_face :
+		same(iid, &IID_IWMPacketSize) || same(iid, &IID_IWMPacketSize2) ? (void *)&self->packet_face :
+		same(iid, &IID_IWMReaderTimecode) ? (void *)&self->timecode_face : NULL;
+}
+
+/* ---- reading ---- */
+
+stream *stream_numbered(film *self, WORD number)
+{
+	DWORD index;
+	for (index = 0; index < self->count; ++index)
+		if (self->streams[index].number == number)
+			return &self->streams[index];
+	return NULL;
+}
+stream *output_numbered(film *self, DWORD number) { return number < self->count ? &self->streams[number] : NULL; }
+
+/* The host starts over at the next reading. */
+static void start_over(film *self) { self->running = FALSE; }
