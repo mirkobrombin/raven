@@ -630,3 +630,30 @@ static void server(const struct Arguments *arguments)
 	}
 	leave(L"The following command was not found.", 1);
 }
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	start_tool();
+	read_arguments(&arguments);
+	/* "-c context" and "-r computer" may come first. */
+	while (arguments.count > 1 && (switch_is(arguments.items[0], L"/C") || switch_is(arguments.items[0], L"/R"))) {
+		const BOOL context = switch_is(arguments.items[0], L"/C");
+		arguments.items += context ? 1 : 2;
+		arguments.count -= context ? 1 : 2;
+	}
+	if (!arguments.count || switch_is(arguments.items[0], L"/?") || equal(arguments.items[0], L"HELP") || equal(arguments.items[0], L"?"))
+		leave(L"\r\nUsage: netsh [-c Context] [-r RemoteMachine] [Command]\r\n\r\nadvfirewall    - Changes to the `netsh advfirewall' context.\r\n"
+			L"firewall       - Changes to the `netsh firewall' context.\r\nhttp           - Changes to the `netsh http' context.\r\nwinsock        - Changes to the `netsh winsock' context.", 0);
+	if (equal(arguments.items[0], L"ADVFIREWALL"))
+		advanced(&arguments);
+	if (equal(arguments.items[0], L"FIREWALL"))
+		older(&arguments);
+	if (equal(arguments.items[0], L"HTTP"))
+		server(&arguments);
+	/* The catalogue of providers is what Raven makes it at every start. */
+	if (equal(arguments.items[0], L"WINSOCK") && arguments.count > 1 && equal(arguments.items[1], L"RESET"))
+		leave(L"\r\nSuccessfully reset the Winsock Catalog.\r\nYou must restart the computer in order to complete the reset.\r\n", 0);
+	leave(L"The following command was not found.", 1);
+	return 0;
+}
