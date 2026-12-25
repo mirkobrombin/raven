@@ -232,3 +232,83 @@ static BOOL walk64(const walker *by, STACKFRAME64 *frame, BYTE *context)
 }
 
 enum { CONTEXT32_FRAME = 0xb4, CONTEXT32_PC = 0xb8, CONTEXT32_STACK = 0xc4 };
+
+static BOOL walk32(const walker *by, STACKFRAME64 *frame, BYTE *context)
+{
+	DWORD pc = (DWORD)frame->AddrPC.Offset, base = (DWORD)frame->AddrFrame.Offset, stack = (DWORD)frame->AddrStack.Offset, link[2] = {0};
+	if (frame->Reserved[0] == WALKED) {
+		if (!base || (base & 3) || !peek(by, base, link, sizeof link) || !link[1] || (link[0] && link[0] <= base))
+			return FALSE;
+		pc = link[1];
+		stack = base + 8;
+		base = link[0];
+	} else if (context && !pc) {
+		memcpy(&pc, context + CONTEXT32_PC, 4);
+		memcpy(&base, context + CONTEXT32_FRAME, 4);
+		memcpy(&stack, context + CONTEXT32_STACK, 4);
+	}
+	if (!pc)
+		return FALSE;
+	if (context) {
+		memcpy(context + CONTEXT32_PC, &pc, 4);
+		memcpy(context + CONTEXT32_FRAME, &base, 4);
+		memcpy(context + CONTEXT32_STACK, &stack, 4);
+	}
+	link[0] = link[1] = 0;
+	DWORD arguments[4] = {0};
+	if (base && peek(by, base, link, sizeof link))
+		peek(by, base + 8, arguments, sizeof arguments);
+	set_address(&frame->AddrPC, pc);
+	set_address(&frame->AddrStack, stack);
+	set_address(&frame->AddrFrame, base);
+	set_address(&frame->AddrReturn, link[1]);
+	for (int i = 0; i < 4; ++i)
+		frame->Params[i] = arguments[i];
+	frame->FuncTableEntry = NULL;
+	frame->Far = FALSE;
+	frame->Virtual = frame->Reserved[0] != WALKED;
+	frame->Reserved[0] = WALKED;
+	return TRUE;
+}
+
+API(BOOL) StackWalk64(DWORD machine, HANDLE process, HANDLE thread, LPSTACKFRAME64 frame, PVOID context, PREAD_PROCESS_MEMORY_ROUTINE64 read,
+	PFUNCTION_TABLE_ACCESS_ROUTINE64 table, PGET_MODULE_BASE_ROUTINE64 base, PTRANSLATE_ADDRESS_ROUTINE64 translate)
+{
+	const walker by = {process, read, table, base};
+	if (!frame)
+		return set_error(ERROR_INVALID_PARAMETER);
+	switch (machine) {
+	case IMAGE_FILE_MACHINE_AMD64: return walk64(&by, frame, context);
+	case IMAGE_FILE_MACHINE_I386:
+		/* The program itself has no 32-bit stack when it is a 64-bit one. */
+		if (sizeof(void *) == 8 && own_process(process))
+			return set_error(ERROR_INVALID_PARAMETER);
+		return walk32(&by, frame, context);
+	default: return set_error(ERROR_INVALID_PARAMETER);
+	}
+}
+
+/* The newer structure adds what is told of code put into its caller. */
+API(BOOL) StackWalkEx(DWORD machine, HANDLE process, HANDLE thread, LPSTACKFRAME_EX frame, PVOID context, PREAD_PROCESS_MEMORY_ROUTINE64 read,
+	PFUNCTION_TABLE_ACCESS_ROUTINE64 table, PGET_MODULE_BASE_ROUTINE64 base, PTRANSLATE_ADDRESS_ROUTINE64 translate, DWORD flags)
+{
+	const BOOL done = StackWalk64(machine, process, thread, (LPSTACKFRAME64)frame, context, read, table, base, translate);
+	if (done && frame->StackFrameSize >= sizeof *frame)
+		frame->InlineFrameContext = 0;
+	return done;
+}
+
+/* The oldest form, with 32-bit addresses, and functions of the program's that take them. */
+typedef struct older {
+	PREAD_PROCESS_MEMORY_ROUTINE read;
+	PFUNCTION_TABLE_ACCESS_ROUTINE table;
+	PGET_MODULE_BASE_ROUTINE base;
+} older;
+
+static DWORD older_slot = TLS_OUT_OF_INDEXES;
+
+static BOOL CALLBACK read_older(HANDLE process, DWORD64 address, PVOID out, DWORD size, LPDWORD done)
+{
+	const older *by = TlsGetValue(older_slot);
+	return by->read(process, (DWORD)address, out, size, done);
+}
