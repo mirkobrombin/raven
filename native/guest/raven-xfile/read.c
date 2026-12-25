@@ -430,3 +430,91 @@ static x_result read_member(reader *in, x_template *own, UINT *room)
 	list[own->count++] = member;
 	return X_FINE;
 }
+
+static x_result read_limits(reader *in, x_template *own)
+{
+	UINT room = 0, id_room = 0;
+	if (next(in) == T_DOT) {
+		own->open = TRUE;
+		while (next(in) == T_DOT)
+			;
+		return in->kind == T_BRACKET_END ? X_FINE : X_PARSE_ERROR;
+	}
+	own->restricted = TRUE;
+	while (in->kind == T_NAME) {
+		const char **const names = widened(in->file, own->allowed, own->allowed_count, &room, sizeof *names);
+		GUID *const ids = widened(in->file, own->allowed_ids, own->allowed_count, &id_room, sizeof *ids);
+		char *const name = take_name(in);
+		if (!names || !ids || !name)
+			return X_NO_MEMORY;
+		own->allowed = names;
+		own->allowed_ids = ids;
+		names[own->allowed_count] = name;
+		if (next(in) == T_GUID) {
+			ids[own->allowed_count] = in->id;
+			next(in);
+		}
+		++own->allowed_count;
+		if (in->kind == T_COMMA)
+			next(in);
+	}
+	return in->kind == T_BRACKET_END ? X_FINE : X_PARSE_ERROR;
+}
+
+static x_result read_template(reader *in)
+{
+	x_template *const own = x_alloc(in->file, sizeof *own);
+	UINT room = 0;
+	if (!own)
+		return X_NO_MEMORY;
+	if (!is_name(in, next(in)))
+		return X_PARSE_ERROR;
+	if (!(own->name = take_name(in)))
+		return X_NO_MEMORY;
+	if (next(in) != T_OPEN || next(in) != T_GUID)
+		return X_PARSE_ERROR;
+	own->id = in->id;
+	while (next_value(in) != T_CLOSE) {
+		const x_result result = in->kind == T_NAME ? read_member(in, own, &room) : in->kind == T_BRACKET ? read_limits(in, own) : X_PARSE_ERROR;
+		if (result != X_FINE)
+			return result;
+	}
+	return keep_template(in->file, own);
+}
+
+/* ---- objects ---- */
+
+typedef struct {
+	BYTE *data;
+	size_t size, room;
+} value_buffer;
+
+static BOOL append(value_buffer *to, const void *value, size_t size)
+{
+	if (to->room - to->size < size) {
+		const size_t wanted = to->room ? to->room * 2 : 256;
+		BYTE *const more = to->data ? HeapReAlloc(GetProcessHeap(), 0, to->data, wanted) : HeapAlloc(GetProcessHeap(), 0, wanted);
+		if (!more)
+			return FALSE;
+		to->data = more;
+		to->room = wanted;
+	}
+	memcpy(to->data + to->size, value, size);
+	to->size += size;
+	return TRUE;
+}
+
+/* The text without the bars that stand before quotes and bars. */
+static char *take_string(reader *in)
+{
+	char *const out = x_alloc(in->file, in->length + 1);
+	size_t to = 0;
+	for (size_t from = 0; out && from < in->length; ++from) {
+		if (!in->binary && in->text[from] == '\\' && from + 1 < in->length && (in->text[from + 1] == '"' || in->text[from + 1] == '\\'))
+			++from;
+		out[to++] = in->text[from];
+	}
+	return out;
+}
+
+static x_result read_values(reader *in, const x_template *of, value_buffer *to);
