@@ -1207,6 +1207,7 @@
         "native/guest/raven-ieframe/browser.h",
         "native/guest/raven-ieframe/guids.c",
         "native/guest/raven-ieframe/members.c",
+        "native/guest/raven-ieframe/request.c",
         "native/guest/raven-mshtml/collection.c",
         "native/guest/raven-mshtml/dialogs.c",
         "native/guest/raven-mshtml/document.c",
