@@ -11,3 +11,5 @@ HRESULT raven_association(REFIID iid, void **out);
 /* The menu of items of a folder, and the source of the icon of a path. */
 HRESULT raven_items_menu(HWND window, IShellFolder *folder, UINT count, PCUITEMID_CHILD_ARRAY items, REFIID iid, void **out);
 HRESULT raven_path_icon(const WCHAR *path, REFIID iid, void **out);
+/* What a program calls itself, or the name of its file. */
+void raven_program_name(const WCHAR *program, WCHAR *out, int room);

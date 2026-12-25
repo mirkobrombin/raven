@@ -145,9 +145,17 @@ BOOL raven_list_path(const WCHAR *base, PCUIDLIST_RELATIVE list, WCHAR *out, UIN
 	return path_of_list(base, list, out, capacity);
 }
 
-PIDLIST_ABSOLUTE WINAPI ILCreateFromPathW(PCWSTR path)
+/* The list of any path, whether something is there or not. */
+PIDLIST_ABSOLUTE WINAPI SHSimpleIDListFromPath(PCWSTR path)
 {
 	return path ? (PIDLIST_ABSOLUTE)list_of_text(path) : NULL;
+}
+
+/* Only what exists has a list here; the shell's own places are named by their class. */
+PIDLIST_ABSOLUTE WINAPI ILCreateFromPathW(PCWSTR path)
+{
+	const BOOL named = path && (!*path || (path[0] == L':' && path[1] == L':') || !StrCmpNIW(path, L"shell:", 6));
+	return path && (named || GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) ? SHSimpleIDListFromPath(path) : NULL;
 }
 
 BOOL WINAPI ILIsEqual(PCIDLIST_ABSOLUTE first, PCIDLIST_ABSOLUTE second)

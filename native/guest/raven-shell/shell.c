@@ -1425,7 +1425,10 @@ HRESULT WINAPI SHDefExtractIconW(LPCWSTR file, int index, UINT flags, HICON *lar
 		*small = NULL;
 	if (!large && !small)
 		return extract_sized(file, -1, NULL, NULL, 0, large_size, small_size) > (UINT)(index < 0 ? 0 : index) ? S_OK : S_FALSE;
-	return extract_sized(file, index, large, small, 1, large_size, small_size) ? S_OK : S_FALSE;
+	if (extract_sized(file, index, large, small, 1, large_size, small_size))
+		return S_OK;
+	WCHAR found[MAX_PATH];
+	return SearchPathW(NULL, file, NULL, MAX_PATH, found, NULL) ? S_FALSE : E_FAIL;
 }
 
 UINT shell_icons(LPCWSTR file, int index, HICON *large, HICON *small, UINT count)

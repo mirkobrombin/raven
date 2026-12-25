@@ -49,3 +49,10 @@ HRESULT raven_files_object(PathList *paths, IDataObject *inner, REFIID iid, void
 HRESULT raven_enum_formats(const FORMATETC *formats, ULONG count, IEnumFORMATETC **out);
 /* A function of shell32 that another part of the runtime answers. */
 void *raven_system_call(const char *name);
+/* SHGetPathFromIDListW, which is the host's. */
+BOOL raven_path_of_list(PCIDLIST_ABSOLUTE list, WCHAR *path);
+
+/* Calls of shell32 that the public headers leave out. */
+DWORD WINAPI DoEnvironmentSubstA(LPSTR text, UINT room);
+BOOL WINAPI IsLFNDriveA(LPCSTR path);
+PIDLIST_ABSOLUTE WINAPI SHSimpleIDListFromPath(PCWSTR path);
