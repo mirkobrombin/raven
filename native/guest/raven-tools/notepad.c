@@ -808,3 +808,16 @@ int raven_tool_entry(void)
 	while (GetMessageW(&message, NULL, 0, 0) > 0) {
 		const UINT command = command_of(&message);
 		if (search && IsDialogMessageW(search, &message))
+			continue;
+		if (command) {
+			SendMessageW(window, WM_COMMAND, command, 0);
+			continue;
+		}
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+		if (message.message == WM_KEYUP || message.message == WM_LBUTTONUP)
+			show_place();
+	}
+	ExitProcess((UINT)message.wParam);
+	return 0;
+}
