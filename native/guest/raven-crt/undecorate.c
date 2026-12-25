@@ -286,3 +286,80 @@ static const char *read_pointer_kind(reader *r)
 			text = JOIN(r, text, " ", word);
 	}
 }
+
+static const char *read_convention(reader *r)
+{
+	static const char *const conventions[] = {"__cdecl", "__pascal", "__thiscall", "__stdcall", "__fastcall", "", "__clrcall", "__eabi", "__vectorcall"};
+	const char code = *r->at;
+	if (code == 'w') {
+		++r->at;
+		return keyword(r, "__regcall");
+	}
+	if (code < 'A' || code > 'R')
+		return fail(r);
+	++r->at;
+	const char *word = conventions[(code - 'A') / 2];
+	return *word ? keyword(r, word) : word;
+}
+
+static const char *read_arguments(reader *r)
+{
+	const char *text = "";
+	int first = 1;
+	if (take(r, 'X'))
+		return "void";
+	for (;;) {
+		const char *one;
+		if (r->failed || !*r->at)
+			return fail(r);
+		if (take(r, '@'))
+			return text;
+		if (take(r, 'Z'))
+			return first ? "..." : JOIN(r, text, ",...");
+		if (*r->at >= '0' && *r->at <= '9') {
+			const int index = *r->at++ - '0';
+			one = index < r->type_count ? r->types[index] : fail(r);
+		} else {
+			const char *const start = r->at;
+			one = read_type(r, "");
+			if (r->at - start > 1 && r->type_count < KEPT)
+				r->types[r->type_count++] = one;
+		}
+		text = first ? one : JOIN(r, text, ",", one);
+		first = 0;
+	}
+}
+
+static const char *spaced(reader *r, const char *left, const char *right)
+{
+	return !*left ? right : !*right ? left : JOIN(r, left, " ", right);
+}
+
+/* The rest of a function's type: its convention, what it returns and what it takes. The declarator is what is called, of which the
+ * pointers to functions come in brackets with the convention. */
+static const char *read_function(reader *r, const char *declarator, const char *after, int pointer, int with_return)
+{
+	const char *convention = read_convention(r), *result, *arguments, *text;
+	const int named = *declarator && !pointer;
+	if (named && (r->flags & UNDECORATE_NO_LANGUAGE))
+		convention = "";
+	result = take(r, '@') ? "" : read_type(r, (const char[]){HOLE, 0});
+	arguments = read_arguments(r);
+	if (take_text(r, "_E"))
+		after = JOIN(r, after, " noexcept");
+	else if (!take(r, 'Z') && *r->at)
+		return fail(r);
+	text = pointer ? JOIN(r, "(", convention, declarator, ")") : spaced(r, convention, declarator);
+	text = JOIN(r, text, "(", arguments, ")", after);
+	return *result && with_return ? filled(r, result, text) : text;
+}
+
+static const char *read_array(reader *r, const char *inner)
+{
+	int negative;
+	unsigned long long count = read_number(r, &negative);
+	const char *bounds = "";
+	while (count-- && !r->failed)
+		bounds = JOIN(r, bounds, "[", read_number_text(r), "]");
+	return read_type(r, *inner ? JOIN(r, "(", inner, ")", bounds) : bounds);
+}
