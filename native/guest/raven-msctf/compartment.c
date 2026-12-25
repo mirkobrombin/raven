@@ -95,3 +95,100 @@ static compartment *find(const compartments *self, REFGUID name)
 		one = one->next;
 	return one;
 }
+
+HRESULT compartments_get(compartments *self, IUnknown *owner, REFGUID name, ITfCompartment **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!name)
+		return E_INVALIDARG;
+	AcquireSRWLockExclusive(&lock);
+	compartment *one = find(self, name);
+	if (!one && (one = ALLOC(sizeof *one))) {
+		*one = (compartment){{&compartment_methods}, 1, {&compartment_source_methods}, self->first, *name};
+		InterlockedIncrement(&objects);
+		self->first = one;
+	}
+	if (one) {
+		CALL(&one->ITfCompartment_iface, AddRef);
+		*out = &one->ITfCompartment_iface;
+	}
+	ReleaseSRWLockExclusive(&lock);
+	return one ? S_OK : E_OUTOFMEMORY;
+}
+
+/* A value that is cleared leaves its owner; whoever still holds it finds it empty. */
+HRESULT compartments_clear(compartments *self, TfClientId client, REFGUID name)
+{
+	compartment **place = &self->first;
+	if (!name)
+		return E_INVALIDARG;
+	VARIANT before = {.vt = VT_EMPTY};
+	AcquireSRWLockExclusive(&lock);
+	while (*place && !IsEqualGUID(&(*place)->name, name))
+		place = &(*place)->next;
+	compartment *const one = *place;
+	if (one) {
+		*place = one->next;
+		before = one->value;
+		one->gone = TRUE;
+		one->value = (VARIANT){.vt = VT_EMPTY};
+	}
+	ReleaseSRWLockExclusive(&lock);
+	if (!one)
+		return CONNECT_E_NOCONNECTION;
+	VariantClear(&before);
+	CALL(&one->ITfCompartment_iface, Release);
+	return S_OK;
+}
+
+HRESULT compartments_list(const compartments *self, IEnumGUID **out)
+{
+	GUID *names = NULL;
+	ULONG count = 0, room = 0;
+	AcquireSRWLockShared(&lock);
+	for (const compartment *one = self->first; one; one = one->next) {
+		GUID *const place = grow((void **)&names, &count, &room, sizeof *names);
+		if (place)
+			*place = one->name;
+	}
+	ReleaseSRWLockShared(&lock);
+	const HRESULT result = create_list(LIST_GUIDS, names, count, (void **)out);
+	FREE(names);
+	return result;
+}
+
+void compartments_free(compartments *self)
+{
+	while (self->first) {
+		compartment *const one = self->first;
+		self->first = one->next;
+		CALL(&one->ITfCompartment_iface, Release);
+	}
+}
+
+/* ---- the values of the whole program ---- */
+
+static compartments shared;
+
+static HRESULT WINAPI shared_query(ITfCompartmentMgr *iface, REFIID riid, void **out)
+{
+	static const interface_place places[] = {{&IID_IUnknown, 0}, {&IID_ITfCompartmentMgr, 0}};
+	return find_interface(iface, places, COUNT(places), riid, out);
+}
+
+static ULONG WINAPI shared_add(ITfCompartmentMgr *iface) { return 2; }
+static ULONG WINAPI shared_release(ITfCompartmentMgr *iface) { return 1; }
+
+static HRESULT WINAPI shared_get(ITfCompartmentMgr *iface, REFGUID name, ITfCompartment **out)
+{
+	return compartments_get(&shared, (IUnknown *)iface, name, out);
+}
+
+static HRESULT WINAPI shared_clear(ITfCompartmentMgr *iface, TfClientId client, REFGUID name)
+{
+	return compartments_clear(&shared, client, name);
+}
+
+static HRESULT WINAPI shared_list(ITfCompartmentMgr *iface, IEnumGUID **out) { return compartments_list(&shared, out); }
