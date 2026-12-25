@@ -622,3 +622,50 @@ static void wait_answering(HANDLE for_what)
 		PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
 	}
 }
+
+MCIERROR film_open(film *self, const WCHAR *path, HWND parent, DWORD style)
+{
+	opening how = {self, parent, style, MCIERR_OUT_OF_MEMORY};
+	WCHAR *name;
+	self->mode = MCI_MODE_STOP;
+	self->speed = 1000;
+	self->exact = TRUE;
+	self->frame = 10000;
+	if (path && (IS_AVI ? !GetFullPathNameW(path, MAX_PATH, self->path, &name) : lstrlenW(path) >= MAX_PATH))
+		return MCIERR_FILENAME_REQUIRED;
+	if (path && !IS_AVI)
+		lstrcpynW(self->path, path, MAX_PATH);
+	self->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+	self->idle = CreateEventW(NULL, TRUE, TRUE, NULL);
+	if (self->ready && self->idle && (self->thread = CreateThread(NULL, 0, stage, &how, 0, NULL)))
+		wait_answering(self->ready);
+	if (how.result)
+		film_close(self);
+	return how.result;
+}
+
+void film_close(film *self)
+{
+	if (self->thread) {
+		if (self->control)
+			PostMessageW(self->control, WM_CLOSE, 0, 0);
+		wait_answering(self->thread);
+		CloseHandle(self->thread);
+	}
+	if (self->ready)
+		CloseHandle(self->ready);
+	if (self->idle)
+		CloseHandle(self->idle);
+	memset(self, 0, sizeof *self);
+}
+
+MCIERROR film_send(film *self, UINT message, DWORD_PTR flags, void *params)
+{
+	const request wanted = {message, flags, params};
+	if (!self->control)
+		return MCIERR_INVALID_DEVICE_ID;
+	const MCIERROR result = (MCIERROR)SendMessageW(self->control, WM_FILM, (WPARAM)self, (LPARAM)&wanted);
+	if (!result && flags & MCI_WAIT && (message == MCI_PLAY || message == MCI_STEP))
+		wait_answering(self->idle);
+	return result;
+}
