@@ -152,3 +152,41 @@ DEVMODEA *WINAPI AtlDevModeW2A(DEVMODEA *out, const DEVMODEW *in)
 	memcpy((BYTE *)out + out->dmSize, wide + in->dmSize, in->dmDriverExtra);
 	return out;
 }
+
+/* Tells the caller of an object what went wrong. A text may be the number of one in the module's resources. */
+HRESULT WINAPI AtlSetErrorInfo(REFCLSID clsid, const WCHAR *text, DWORD help, const WCHAR *help_file, REFIID iid, HRESULT status, HINSTANCE module)
+{
+	ICreateErrorInfo *made;
+	IErrorInfo *info;
+	WCHAR loaded[1024], *program = NULL;
+	if (IS_INTRESOURCE(text))
+	{
+		const UINT number = LOWORD(text);
+		loaded[0] = 0;
+		if (!LoadStringW(module, number, loaded, ARRAYSIZE(loaded)))
+			lstrcpyW(loaded, L"Unknown error");
+		text = loaded;
+		if (!status)
+			status = MAKE_HRESULT(3, FACILITY_ITF, number);
+	}
+	if (SUCCEEDED(CreateErrorInfo(&made)))
+	{
+		ICreateErrorInfo_SetGUID(made, iid);
+		if (SUCCEEDED(ProgIDFromCLSID(clsid, &program)) && program)
+			ICreateErrorInfo_SetSource(made, program);
+		CoTaskMemFree(program);
+		if (help && help_file)
+		{
+			ICreateErrorInfo_SetHelpContext(made, help);
+			ICreateErrorInfo_SetHelpFile(made, (WCHAR *)help_file);
+		}
+		ICreateErrorInfo_SetDescription(made, (WCHAR *)text);
+		if (SUCCEEDED(ICreateErrorInfo_QueryInterface(made, &IID_IErrorInfo, (void **)&info)))
+		{
+			SetErrorInfo(0, info);
+			IErrorInfo_Release(info);
+		}
+		ICreateErrorInfo_Release(made);
+	}
+	return status ? status : DISP_E_EXCEPTION;
+}
