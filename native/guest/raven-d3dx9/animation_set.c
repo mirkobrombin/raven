@@ -179,3 +179,99 @@ static void value_at(const moments *list, float time, BOOL turns, float out[4])
 	for (UINT index = 0; index < 4; ++index)
 		out[index] = from->value[index] * first + to->value[index] * second;
 }
+
+static HRESULT STDMETHODCALLTYPE set_GetSRT(ID3DXKeyframedAnimationSet *iface, double position, UINT index, D3DXVECTOR3 *scale, D3DXQUATERNION *rotation,
+	D3DXVECTOR3 *translation)
+{
+	const animation_set *const self = SELF(iface);
+	float value[4];
+	if (index >= self->count)
+		return D3DERR_INVALIDCALL;
+	if (self->playback == D3DXPLAY_PINGPONG && position > self->period / 2)
+		position = self->period - position;
+	const moments *const parts = self->list[index].parts;
+	const float time = (float)(position * self->ticks);
+	if (scale) {
+		*scale = (D3DXVECTOR3){1, 1, 1};
+		if (parts[SCALE].count) {
+			value_at(&parts[SCALE], time, FALSE, value);
+			*scale = (D3DXVECTOR3){value[0], value[1], value[2]};
+		}
+	}
+	if (translation) {
+		*translation = (D3DXVECTOR3){0, 0, 0};
+		if (parts[TRANSLATION].count) {
+			value_at(&parts[TRANSLATION], time, FALSE, value);
+			*translation = (D3DXVECTOR3){value[0], value[1], value[2]};
+		}
+	}
+	if (rotation) {
+		D3DXQuaternionIdentity(rotation);
+		if (parts[ROTATION].count) {
+			/* Keys turn the other way round than the quaternions of the library's functions do. */
+			value_at(&parts[ROTATION], time, TRUE, value);
+			const D3DXQUATERNION turned = {-value[0], -value[1], -value[2], value[3]};
+			D3DXQuaternionNormalize(rotation, &turned);
+		}
+	}
+	return D3D_OK;
+}
+
+/* When the call of this number in one period is due, counted from the period's start; the way back has the same calls in reverse order. */
+static double call_time(const animation_set *own, UINT at, const D3DXKEY_CALLBACK **out)
+{
+	const BOOL back = at >= own->call_count;
+	const D3DXKEY_CALLBACK *const call = &own->calls[back ? 2 * own->call_count - 1 - at : at];
+	*out = call;
+	return back ? own->period - call->Time / own->ticks : call->Time / own->ticks;
+}
+
+static HRESULT STDMETHODCALLTYPE set_GetCallback(ID3DXKeyframedAnimationSet *iface, double position, DWORD flags, double *when, void **data)
+{
+	const animation_set *const self = SELF(iface);
+	const BOOL once = self->playback == D3DXPLAY_ONCE, after = flags & D3DXCALLBACK_SEARCH_EXCLUDING_INITIAL_POSITION;
+	const UINT count = self->call_count * (self->playback == D3DXPLAY_PINGPONG ? 2 : 1);
+	const D3DXKEY_CALLBACK *call;
+	if (!count)
+		return D3DERR_NOTFOUND;
+	const double start = once ? 0 : position - set_GetPeriodicPosition(iface, position), within = once ? position : position - start;
+	if (flags & D3DXCALLBACK_SEARCH_BEHIND_INITIAL_POSITION) {
+		for (UINT at = count; at--;) {
+			const double time = call_time(self, at, &call);
+			if (time < within || (!after && time == within)) {
+				if (when)
+					*when = start + time;
+				if (data)
+					*data = call->pCallbackData;
+				return D3D_OK;
+			}
+		}
+		if (once)
+			return D3DERR_NOTFOUND;
+		const double time = call_time(self, count - 1, &call);
+		if (when)
+			*when = start - self->period + time;
+		if (data)
+			*data = call->pCallbackData;
+		return D3D_OK;
+	}
+	for (UINT at = 0; at < count; ++at) {
+		const double time = call_time(self, at, &call);
+		if (time > within || (!after && time == within)) {
+			if (when)
+				*when = start + time;
+			if (data)
+				*data = call->pCallbackData;
+			return D3D_OK;
+		}
+	}
+	/* Even a set that plays once names its first call again at its end, for one that asks from before the end. */
+	if (once && (!after || position >= self->period))
+		return D3DERR_NOTFOUND;
+	const double time = call_time(self, 0, &call);
+	if (when)
+		*when = start + self->period + time;
+	if (data)
+		*data = call->pCallbackData;
+	return D3D_OK;
+}
