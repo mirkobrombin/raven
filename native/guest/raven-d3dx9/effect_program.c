@@ -187,3 +187,79 @@ static void need(struct program *own, UINT table, UINT offset)
 	if (table < TABLE_COUNT)
 		own->sizes[table] = MAX(own->sizes[table], offset / 4 + 1);
 }
+
+static void add_output(struct program *own, const operand *to, UINT width)
+{
+	const D3DXREGISTER_SET set = to->table == TABLE_FLOATS ? D3DXRS_FLOAT4 : to->table == TABLE_BOOLS ? D3DXRS_BOOL : D3DXRS_INT4;
+	if (to->table < TABLE_FLOATS || to->table > TABLE_INTEGERS)
+		return;
+	for (UINT index = to->offset / 4; index <= (to->offset + width - 1) / 4; ++index) {
+		UINT at = 0;
+		while (at < own->output_count && (own->outputs[at].set < set || (own->outputs[at].set == set && own->outputs[at].index < index)))
+			++at;
+		if (at < own->output_count && own->outputs[at].set == set && own->outputs[at].index == index)
+			continue;
+		memmove(&own->outputs[at + 1], &own->outputs[at], (own->output_count++ - at) * sizeof *own->outputs);
+		own->outputs[at].set = set;
+		own->outputs[at].index = index;
+	}
+}
+
+static HRESULT read_code(const effect *self, const DWORD *code, UINT size, struct program *own)
+{
+	UINT literal_words = 0, table_words = 0, code_words = 0;
+	const DWORD *const literals = find_comment(code, size, MAKEFOURCC('C', 'L', 'I', 'T'), &literal_words);
+	const DWORD *const table = find_comment(code, size, TABLE_TAG, &table_words);
+	const DWORD *const body = find_comment(code, size, MAKEFOURCC('F', 'X', 'L', 'C'), &code_words);
+	if (!body)
+		return D3D_OK;
+	HRESULT result = table ? read_uploads(self, table, table_words, FALSE, NULL, &own->inputs, &own->input_count) : D3D_OK;
+	words from = {body, body + code_words, FALSE};
+	const UINT count = next(&from);
+	if (FAILED(result))
+		return result;
+	if (count > code_words)
+		return D3DXERR_INVALIDDATA;
+	own->code = ALLOC(MAX(count, 1) * sizeof *own->code);
+	own->outputs = ALLOC((count * 4 + 1) * sizeof *own->outputs);
+	if (!own->code || !own->outputs)
+		return E_OUTOFMEMORY;
+	for (UINT index = 0; !from.failed && index < count; ++index) {
+		instruction *const each = &own->code[own->code_count++];
+		const DWORD head = next(&from), inputs = next(&from);
+		each->code = head >> 20 & 0x7ff;
+		each->scalar = head >> 31;
+		each->width = head & 0xffff;
+		each->inputs = inputs;
+		if (inputs > COUNT(each->in) || !(head & 0xffff) || (head & 0xffff) > 4)
+			return D3DXERR_INVALIDDATA;
+		const UINT narrow = each->code == OP_DOT || each->code == OP_DOT_SWIZZLED;
+		for (UINT input = 0; input < inputs; ++input) {
+			const operand *const in = &each->in[input];
+			each->in[input] = read_operand(&from);
+			need(own, in->index_table, in->index_offset);
+			/* A place that moves is held to the table when the program runs. */
+			if (!in->index_table)
+				need(own, in->table, in->offset + (each->code == OP_DOT_SWIZZLED || (each->scalar && !input) ? 0 : each->width - 1));
+		}
+		each->out = read_operand(&from);
+		if (from.failed || each->out.index_table || each->out.table == TABLE_LITERAL)
+			return D3DXERR_INVALIDDATA;
+		need(own, each->out.table, each->out.offset + (narrow ? 0 : each->width - 1));
+		add_output(own, &each->out, narrow ? 1 : each->width);
+	}
+	if (from.failed)
+		return D3DXERR_INVALIDDATA;
+	for (UINT index = 0; index < own->input_count; ++index) {
+		const upload *const in = &own->inputs[index];
+		need(own, in->set == D3DXRS_FLOAT4 ? TABLE_CONSTANT : in->set == D3DXRS_BOOL ? TABLE_BOOLS : TABLE_INTEGERS, (in->first + in->count) * 4 - 1);
+	}
+	const UINT literal_count = literals && literal_words ? MIN(*literals, (literal_words - 1) / 2) : 0;
+	own->sizes[TABLE_LITERAL] = MAX(own->sizes[TABLE_LITERAL], (literal_count + 3) / 4);
+	for (UINT index = 0; index < TABLE_COUNT; ++index)
+		if (own->sizes[index] && !(own->tables[index] = ALLOC(own->sizes[index] * 4 * sizeof(double))))
+			return E_OUTOFMEMORY;
+	if (literal_count)
+		memcpy(own->tables[TABLE_LITERAL], literals + 1, literal_count * sizeof(double));
+	return D3D_OK;
+}
