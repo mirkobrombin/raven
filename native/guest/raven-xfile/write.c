@@ -94,3 +94,101 @@ static void put_guid(writer *to, const GUID *id)
 		id->Data4[2], id->Data4[3], id->Data4[4], id->Data4[5], id->Data4[6], id->Data4[7]);
 	put_text(to, text);
 }
+
+static const struct {
+	const char *name;
+	WORD token;
+	BYTE size;
+} types[] = {{"WORD", 40, 2}, {"DWORD", 41, 4}, {"FLOAT", 42, 4}, {"DOUBLE", 43, 8}, {"CHAR", 44, 1}, {"UCHAR", 45, 1}, {"SWORD", 46, 2}, {"SDWORD", 47, 4},
+	{"STRING", 49, sizeof(char *)}};
+
+static void write_template(writer *to, const x_template *own)
+{
+	char text[32];
+	if (to->text) {
+		put_text(to, "template ");
+		put_text(to, own->name);
+		put_text(to, " {\r\n ");
+	} else {
+		put_token(to, 31);
+		put_name(to, 1, own->name);
+		put_token(to, 10);
+	}
+	put_guid(to, &own->id);
+	for (UINT index = 0; index < own->count; ++index) {
+		const x_member *const member = &own->members[index];
+		const char *const type = member->type == X_STRUCT ? member->of->name : types[member->type].name;
+		if (to->text) {
+			put_text(to, member->dimensions ? "\r\n array " : "\r\n ");
+			put_text(to, type);
+			put_text(to, " ");
+			put_text(to, member->name);
+		} else {
+			if (member->dimensions)
+				put_token(to, 52);
+			if (member->type == X_STRUCT)
+				put_name(to, 1, type);
+			else
+				put_token(to, types[member->type].token);
+			if (*member->name)
+				put_name(to, 1, member->name);
+		}
+		for (UINT at = 0; at < member->dimensions; ++at) {
+			const DWORD value = member->sizes[at].value;
+			if (to->text) {
+				put_text(to, "[");
+				if (member->sizes[at].is_member)
+					put_text(to, own->members[value].name);
+				else
+					put_text(to, (snprintf(text, sizeof text, "%lu", (unsigned long)value), text));
+				put_text(to, "]");
+				continue;
+			}
+			put_token(to, 14);
+			if (member->sizes[at].is_member) {
+				put_name(to, 1, own->members[value].name);
+			} else {
+				put_token(to, 3);
+				put(to, &value, 4);
+			}
+			put_token(to, 15);
+		}
+		if (to->text)
+			put_text(to, ";");
+		else
+			put_token(to, 20);
+	}
+	if (own->open || own->restricted) {
+		if (to->text)
+			put_text(to, "\r\n [");
+		else
+			put_token(to, 14);
+		for (UINT index = 0; index < 3 && own->open; ++index)
+			if (to->text)
+				put_text(to, ".");
+			else
+				put_token(to, 18);
+		for (UINT index = 0; index < own->allowed_count && !own->open; ++index) {
+			static const GUID none;
+			if (to->text) {
+				put_text(to, index ? ", " : "");
+				put_text(to, own->allowed[index]);
+				put_text(to, " ");
+			} else {
+				if (index)
+					put_token(to, 19);
+				put_name(to, 1, own->allowed[index]);
+			}
+			if (!IsEqualGUID(&own->allowed_ids[index], &none))
+				put_guid(to, &own->allowed_ids[index]);
+		}
+		if (to->text)
+			put_text(to, "]");
+		else
+			put_token(to, 15);
+	}
+	if (to->text)
+		put_text(to, "\r\n}\r\n\r\n");
+	else
+		put_token(to, 11);
+}
