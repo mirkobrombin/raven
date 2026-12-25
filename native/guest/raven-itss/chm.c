@@ -150,3 +150,82 @@ static HRESULT read_directory(chm *self, ULONGLONG at, ULONGLONG size)
 		sort_entries(self);
 	return status;
 }
+
+/* What the compressed section says of itself lies in files whose names begin with two colons. */
+static HRESULT find_packed(chm *self)
+{
+	static const WCHAR section[] = L"::DataSpace/Storage/MSCompressed/";
+	static const WCHAR *const parts[] = {L"Content", L"ControlData", L"Transform/{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable"};
+	const entry *found[3];
+	BYTE control[0x20], *table;
+	DWORD index, version, window, header;
+	ULONG got;
+	HRESULT status = S_OK;
+	for (index = 0; index < 3; ++index) {
+		WCHAR name[128];
+		lstrcpyW(name, section);
+		lstrcatW(name, parts[index]);
+		if (!(found[index] = chm_find(self, name)) || found[index]->section)
+			return S_OK;
+	}
+	if (found[1]->size < 0x18 || found[2]->size < 0x28 || found[2]->size > 0x10000000)
+		return STG_E_DOCFILECORRUPT;
+	if (FAILED(status = chm_read(self, found[1], 0, control, (ULONG)min(found[1]->size, sizeof control), &got)))
+		return status;
+	version = get_32(control + 8);
+	self->interval = get_32(control + 0xc);
+	window = get_32(control + 0x10);
+	/* The first version counts bytes, the second frames. */
+	if (get_32(control + 4) != 0x43585a4c || (version != 1 && version != 2))
+		return STG_E_DOCFILECORRUPT;
+	if (version == 1) {
+		self->interval /= FRAME;
+		window /= FRAME;
+	}
+	for (self->window_bits = 15; self->window_bits < 21 && FRAME << (self->window_bits - 15) < (int)min(window, 64) * FRAME; ++self->window_bits)
+		;
+	if (!(table = allocate((size_t)found[2]->size)))
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = chm_read(self, found[2], 0, table, (ULONG)found[2]->size, &got))) {
+		self->frame_count = get_32(table + 4);
+		header = get_32(table + 0xc);
+		self->plain_size = get_64(table + 0x10);
+		self->packed_size = min(get_64(table + 0x18), found[0]->size);
+		if (!self->interval || header > got || (got - header) / 8 < self->frame_count || get_64(table + 0x20) != FRAME ||
+			self->plain_size > (ULONGLONG)self->frame_count * FRAME)
+			status = STG_E_DOCFILECORRUPT;
+		else if (!(self->frames = allocate((self->frame_count + 1) * sizeof *self->frames)))
+			status = E_OUTOFMEMORY;
+	}
+	for (index = 0; SUCCEEDED(status) && index < self->frame_count; ++index)
+		self->frames[index] = get_64(table + header + index * 8);
+	release_memory(table);
+	if (SUCCEEDED(status)) {
+		self->frames[self->frame_count] = self->packed_size;
+		self->packed_at = self->data + found[0]->offset;
+		self->held_frame = self->next_frame = ~0u;
+		self->packed = TRUE;
+	}
+	return status;
+}
+
+static HRESULT read_header(chm *self)
+{
+	BYTE header[0x60];
+	ULONGLONG at, size;
+	DWORD version;
+	HRESULT status;
+	if (!read_at(self->file, self->bytes, 0, header, SMALLEST_HEADER) || get_32(header) != 0x46535449)
+		return STG_E_INVALIDHEADER;
+	version = get_32(header + 4);
+	at = get_64(header + 0x48);
+	size = get_64(header + 0x50);
+	self->data = at + size;
+	if (version >= 3) {
+		if (!read_at(self->file, self->bytes, SMALLEST_HEADER, header + SMALLEST_HEADER, 8))
+			return STG_E_INVALIDHEADER;
+		self->data = get_64(header + SMALLEST_HEADER);
+	}
+	status = read_directory(self, at, size);
+	return SUCCEEDED(status) ? find_packed(self) : status;
+}
