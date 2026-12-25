@@ -400,8 +400,46 @@ static HRESULT WINAPI global_Invoke(IDispatch *iface, DISPID id, REFIID riid, LC
 	return S_OK;
 }
 
+static HRESULT WINAPI script_GetTypeInfoCount(IDispatch *iface, UINT *count)
+{
+	*count = 1;
+	return S_OK;
+}
+
+/* The script's procedures and variables as they are now; the ones called again by the same name count once, and private ones not at all. */
+static HRESULT WINAPI script_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info)
+{
+	engine *en = global_impl(iface)->en;
+	*info = NULL;
+	if (index)
+		return DISP_E_BADINDEX;
+	UINT variables = 0, count = 0;
+	for (variable *v = en->globals; v; v = v->next)
+		variables++;
+	script_member *members = vbs_alloc((en->procedure_count + variables) * sizeof(script_member));
+	for (UINT i = 0; i < en->procedure_count; i++) {
+		const procedure *proc = en->procedures[i];
+		BOOL replaced = proc->is_private;
+		for (UINT later = i + 1; later < en->procedure_count && !replaced; later++)
+			replaced = vbs_same(en->procedures[later]->name, proc->name);
+		if (!replaced)
+			members[count++] = (script_member){proc->name, proc->id, FALSE, proc->kind != P_SUB, proc->param_count, proc->params};
+	}
+	UINT place = variables;
+	const UINT functions = count;
+	for (variable *v = en->globals; v; v = v->next)
+		members[functions + --place] = (script_member){.name = v->is_private ? NULL : v->name, .id = v->id, .variable = TRUE};
+	for (UINT i = 0; i < variables; i++)
+		if (members[functions + i].name)
+			members[count++] = members[functions + i];
+	static const script_language language = {L"VBScriptTypeInfo", L"VBScriptTypeLib", 10, 8, TRUE};
+	*info = script_type_info(&language, members, count);
+	vbs_free(members);
+	return *info ? S_OK : E_OUTOFMEMORY;
+}
+
 static IDispatchVtbl global_vtbl = {
-	global_QueryInterface, global_AddRef, global_Release, global_GetTypeInfoCount, global_GetTypeInfo, global_GetIDsOfNames, global_Invoke,
+	global_QueryInterface, global_AddRef, global_Release, script_GetTypeInfoCount, script_GetTypeInfo, global_GetIDsOfNames, global_Invoke,
 };
 
 /* What GetRef hands out: an object whose default method calls one of the script's procedures, as an event handler is called. */
@@ -456,7 +494,7 @@ IDispatch *vbs_function_ref(engine *en, const WCHAR *name)
 			ref->IDispatch_iface.lpVtbl = &ref_vtbl;
 			ref->refs = 1;
 			ref->en = en;
-			ref->id = GLOBAL_PROCEDURE_IDS + i;
+			ref->id = en->procedures[i]->id;
 			IActiveScript_AddRef(&en->IActiveScript_iface);
 			return &ref->IDispatch_iface;
 		}
@@ -665,9 +703,23 @@ static HRESULT WINAPI script_GetScriptThreadState(IActiveScript *iface, SCRIPTTH
 	return S_OK;
 }
 
+/* Called from any thread. The engine looks at the flag before each statement, so one long call out of the script is not cut short. */
 static HRESULT WINAPI script_InterruptScriptThread(IActiveScript *iface, SCRIPTTHREADID id, const EXCEPINFO *info, DWORD flags)
 {
-	return E_NOTIMPL;
+	engine *en = script_impl(iface);
+	if (en->state == SCRIPTSTATE_CLOSED)
+		return E_UNEXPECTED;
+	if ((!en->running && !en->depth) || en->interrupted)
+		return S_OK;
+	vbs_failure_clear(&en->interruption);
+	en->interruption_told = info && (flags & SCRIPTINTERRUPT_RAISEEXCEPTION);
+	en->interruption.number = en->interruption_told ? info->scode ? info->scode : info->wCode : E_ABORT;
+	if (en->interruption_told) {
+		en->interruption.description = SysAllocString(info->bstrDescription);
+		en->interruption.source = SysAllocString(info->bstrSource);
+	}
+	InterlockedExchange(&en->interrupted, TRUE);
+	return S_OK;
 }
 
 static HRESULT WINAPI script_Clone(IActiveScript *iface, IActiveScript **out)
@@ -725,7 +777,7 @@ static HRESULT WINAPI parse_ParseScriptText(IActiveScriptParse *iface, LPCOLESTR
 		script_code source = { .source = (WCHAR *)text };
 		script_code *outer = en->running;
 		en->running = &source;
-		HRESULT hr = vbs_report(en, &failure);
+		HRESULT hr = vbs_report(en, &failure, TRUE);
 		en->running = outer;
 		vbs_failure_clear(&failure);
 		return hr;
