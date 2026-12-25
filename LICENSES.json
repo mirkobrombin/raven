@@ -1197,6 +1197,7 @@
       "name": "Windows Runtime interface declarations",
       "paths": [
         "native/guest/raven-composition/microsoft_identities.h",
+        "native/guest/raven-html/html.h",
         "native/guest/raven-web/windows.web.http.h",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
