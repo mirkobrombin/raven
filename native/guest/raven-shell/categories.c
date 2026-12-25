@@ -84,3 +84,84 @@ static List *make_list(const FaceEntry *faces, SIZE_T size)
 		self->size = size;
 	return self;
 }
+
+static HRESULT STDMETHODCALLTYPE list_clone(void *face, void **out)
+{
+	const List *const self = OBJECT_OF(List, face);
+	List *copy;
+	HRESULT status = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(copy = make_list(self->object.faces, self->size)))
+		return E_OUTOFMEMORY;
+	for (ULONG at = 0; at < self->count && SUCCEEDED(status); ++at)
+		status = append(copy, self->items + at * self->size);
+	copy->at = self->at;
+	if (SUCCEEDED(status))
+		return raven_hand_out(copy, self->object.faces->iid, out);
+	raven_face_release(&copy->face);
+	return status;
+}
+
+static const IEnumGUIDVtbl guid_methods = {UNKNOWN_METHODS, (void *)list_next, (void *)list_skip, (void *)list_reset, (void *)list_clone};
+static const IEnumCATEGORYINFOVtbl category_methods = {UNKNOWN_METHODS, (void *)list_next, (void *)list_skip, (void *)list_reset, (void *)list_clone};
+static const FaceEntry guid_faces[] = {FACE(List, face, IID_IEnumGUID, guid_methods), NO_FACE};
+static const FaceEntry category_faces[] = {FACE(List, face, IID_IEnumCATEGORYINFO, category_methods), NO_FACE};
+
+/* ---- the registry ---- */
+
+static HRESULT category_key(REFCATID category, WCHAR *out)
+{
+	WCHAR text[GUID_ROOM];
+	if (!StringFromGUID2(category, text, GUID_ROOM))
+		return E_INVALIDARG;
+	lstrcpyW(out, L"Component Categories\\");
+	lstrcatW(out, text);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE registrar_add(ICatRegister *face, ULONG count, CATEGORYINFO categories[])
+{
+	if (count && !categories)
+		return E_POINTER;
+	for (ULONG at = 0; at < count; ++at) {
+		WCHAR key[KEY_ROOM], locale[12];
+		HRESULT status = category_key(&categories[at].catid, key);
+		if (FAILED(status))
+			return status;
+		wnsprintfW(locale, ARRAYSIZE(locale), L"%lX", categories[at].lcid);
+		if (RegSetKeyValueW(HKEY_CLASSES_ROOT, key, locale, REG_SZ, categories[at].szDescription,
+				((DWORD)lstrlenW(categories[at].szDescription) + 1) * sizeof(WCHAR)))
+			return CAT_E_CATIDNOEXIST;
+	}
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE registrar_remove(ICatRegister *face, ULONG count, CATID categories[])
+{
+	if (count && !categories)
+		return E_POINTER;
+	for (ULONG at = 0; at < count; ++at) {
+		WCHAR key[KEY_ROOM];
+		if (SUCCEEDED(category_key(&categories[at], key)))
+			RegDeleteTreeW(HKEY_CLASSES_ROOT, key);
+	}
+	return S_OK;
+}
+
+/* "CLSID\{class}\Implemented Categories", with a category of it when there is one. */
+static void class_key(REFCLSID class, const WCHAR *list, REFCATID category, WCHAR *out)
+{
+	WCHAR text[GUID_ROOM];
+	StringFromGUID2(class, text, GUID_ROOM);
+	lstrcpyW(out, L"CLSID\\");
+	lstrcatW(out, text);
+	lstrcatW(out, L"\\");
+	lstrcatW(out, list);
+	if (category) {
+		StringFromGUID2(category, text, GUID_ROOM);
+		lstrcatW(out, L"\\");
+		lstrcatW(out, text);
+	}
+}
