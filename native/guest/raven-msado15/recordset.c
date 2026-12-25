@@ -1716,3 +1716,94 @@ static HRESULT WINAPI construction_put_Rowset(ADORecordsetConstruction *face, IU
 }
 
 static HRESULT WINAPI construction_get_Chapter(ADORecordsetConstruction *face, ADO_LONGPTR *out) { return give_size(0, out); }
+
+static HRESULT WINAPI construction_put_Chapter(ADORecordsetConstruction *face, ADO_LONGPTR chapter) { return chapter ? fail(adErrFeatureNotAvailable) : S_OK; }
+
+static HRESULT WINAPI construction_get_RowPosition(ADORecordsetConstruction *face, IUnknown **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI construction_put_RowPosition(ADORecordsetConstruction *face, IUnknown *position)
+{
+	return position ? fail(adErrFeatureNotAvailable) : S_OK;
+}
+
+static ADORecordsetConstructionVtbl construction_methods = {DISPATCH_METHODS(construction), construction_get_Rowset,
+	construction_put_Rowset, construction_get_Chapter, construction_put_Chapter, construction_get_RowPosition, construction_put_RowPosition};
+
+OTHER_FACE(recordset, points, IConnectionPointContainer)
+
+static HRESULT WINAPI points_EnumConnectionPoints(IConnectionPointContainer *face, IEnumConnectionPoints **out)
+{
+	return sinks_points(&CONTAINING_RECORD(face, recordset, points)->listeners, face, RECORDSET_EVENTS, out);
+}
+
+static HRESULT WINAPI points_FindConnectionPoint(IConnectionPointContainer *face, REFIID riid, IConnectionPoint **out)
+{
+	return sinks_point(&CONTAINING_RECORD(face, recordset, points)->listeners, face, RECORDSET_EVENTS, riid, out);
+}
+
+static IConnectionPointContainerVtbl points_methods = {points_QueryInterface, points_AddRef, points_Release, points_EnumConnectionPoints,
+	points_FindConnectionPoint};
+
+static void recordset_end(object *base)
+{
+	recordset *const self = (recordset *)base;
+	recordset_reset(self);
+	sinks_end(&self->listeners);
+	if (self->command)
+		object_drop(self->command);
+	if (self->active)
+		object_drop(self->active);
+	release_memory(self->source);
+	release_memory(self->path);
+	release_memory(self->member);
+	release_memory(self);
+}
+
+static HRESULT recordset_more(object *base, REFIID riid, void **out)
+{
+	recordset *const self = (recordset *)base;
+	*out = IsEqualGUID(riid, &IID_ADORecordsetConstruction) ? (void *)&self->construction : IsEqualGUID(riid, &IID_IConnectionPointContainer) ? (void *)&self->points : NULL;
+	return S_OK;
+}
+
+static const kind recordset_kind = {"Recordset", {&IID__Recordset, &IID_Recordset21, &IID_Recordset20, &IID_Recordset15, &IID__ADO}, recordset_end,
+	recordset_more, 0};
+
+HRESULT recordset_new(connection *on, recordset **out)
+{
+	recordset *const self = allocate(sizeof *self);
+	if (!(*out = self))
+		return E_OUTOFMEMORY;
+	object_start(&self->base, &recordset_methods, &recordset_kind, NULL);
+	self->construction.lpVtbl = &construction_methods;
+	self->points.lpVtbl = &points_methods;
+	fields_start(&self->fields, &self->base);
+	properties_start(&self->properties, &self->base);
+	self->cursor = adOpenForwardOnly;
+	self->lock = adLockReadOnly;
+	self->location = on ? on->location : adUseServer;
+	self->page = 10;
+	self->cache = 1;
+	self->options = -1;
+	self->stay = TRUE;
+	if ((self->active = on))
+		object_add(on);
+	return S_OK;
+}
+
+HRESULT recordset_create(IUnknown *outer, REFIID riid, void **out)
+{
+	recordset *self;
+	HRESULT status = recordset_new(NULL, &self);
+	if (FAILED(status))
+		return status;
+	status = object_query(self, riid, out);
+	object_drop(self);
+	return status;
+}
