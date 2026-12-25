@@ -358,3 +358,95 @@ static void tell_of_changes(void)
 		if (id->window)
 			PostMessageW(id->window, id->message, 0, 0);
 }
+
+EXPORT MMRESULT WINAPI acmDriverPriority(HACMDRIVERID handle, DWORD priority, DWORD flags)
+{
+	const DWORD able = flags & ACM_DRIVERPRIORITYF_ABLEMASK, defer = flags & ACM_DRIVERPRIORITYF_DEFERMASK;
+	if (flags & ~(ACM_DRIVERPRIORITYF_ABLEMASK | ACM_DRIVERPRIORITYF_DEFERMASK) || able == ACM_DRIVERPRIORITYF_ABLEMASK || defer == ACM_DRIVERPRIORITYF_DEFERMASK)
+		return MMSYSERR_INVALFLAG;
+	if (defer)
+		return handle || priority ? MMSYSERR_INVALPARAM : MMSYSERR_NOERROR;
+	driver_id *const id = id_of(handle);
+	if (!id)
+		return MMSYSERR_INVALHANDLE;
+	/* A program's own drivers have no place among the others. */
+	if (id->local && priority)
+		return MMSYSERR_NOTSUPPORTED;
+	EnterCriticalSection(&manager_lock);
+	if (able)
+		id->disabled = able == ACM_DRIVERPRIORITYF_DISABLE;
+	if (priority) {
+		driver_id **at = &drivers;
+		DWORD place = 1;
+		while (*at != id)
+			at = &(*at)->next;
+		*at = id->next;
+		for (at = &drivers; *at && ((*at)->local || (priority != (DWORD)-1 && place < priority) || (priority == (DWORD)-1)); at = &(*at)->next)
+			place += !(*at)->local;
+		id->next = *at;
+		*at = id;
+	}
+	LeaveCriticalSection(&manager_lock);
+	tell_of_changes();
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI acmDriverDetailsW(HACMDRIVERID handle, LPACMDRIVERDETAILSW out, DWORD flags)
+{
+	ACMDRIVERDETAILSW about;
+	if (!out || out->cbStruct < 4)
+		return MMSYSERR_INVALPARAM;
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	driver_id *const id = id_of(handle);
+	if (!id)
+		return MMSYSERR_INVALHANDLE;
+	memset(&about, 0, sizeof about);
+	about.cbStruct = sizeof about;
+	const MMRESULT result = (MMRESULT)ask_driver(id, ACMDM_DRIVER_DETAILS, &about, 0);
+	if (result)
+		return result;
+	about.fdwSupport |= (id->local ? ACMDRIVERDETAILS_SUPPORTF_LOCAL : 0) | (id->disabled ? ACMDRIVERDETAILS_SUPPORTF_DISABLED : 0);
+	about.cbStruct = min(out->cbStruct, sizeof about);
+	memcpy(out, &about, about.cbStruct);
+	return MMSYSERR_NOERROR;
+}
+
+static void narrow(char *out, int count, const WCHAR *text)
+{
+	if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, count, NULL, NULL))
+		out[count - 1] = 0;
+}
+
+EXPORT MMRESULT WINAPI acmDriverDetailsA(HACMDRIVERID handle, LPACMDRIVERDETAILSA out, DWORD flags)
+{
+	ACMDRIVERDETAILSW wide;
+	ACMDRIVERDETAILSA about;
+	if (!out || out->cbStruct < 4)
+		return MMSYSERR_INVALPARAM;
+	wide.cbStruct = sizeof wide;
+	const MMRESULT result = acmDriverDetailsW(handle, &wide, flags);
+	if (result)
+		return result;
+	memset(&about, 0, sizeof about);
+	/* The two begin alike. */
+	memcpy(&about, &wide, offsetof(ACMDRIVERDETAILSA, szShortName));
+	narrow(about.szShortName, ARRAYSIZE(about.szShortName), wide.szShortName);
+	narrow(about.szLongName, ARRAYSIZE(about.szLongName), wide.szLongName);
+	narrow(about.szCopyright, ARRAYSIZE(about.szCopyright), wide.szCopyright);
+	narrow(about.szLicensing, ARRAYSIZE(about.szLicensing), wide.szLicensing);
+	narrow(about.szFeatures, ARRAYSIZE(about.szFeatures), wide.szFeatures);
+	about.cbStruct = min(out->cbStruct, sizeof about);
+	memcpy(out, &about, about.cbStruct);
+	return MMSYSERR_NOERROR;
+}
+
+/* ---- numbers ---- */
+
+static DWORD count_drivers(DWORD support, BOOL local, BOOL disabled)
+{
+	DWORD count = 0;
+	for (driver_id *id = first_driver(); id; id = next_driver(id))
+		count += id->disabled == disabled && id->local == local && (!support || id->support & support);
+	return count;
+}
