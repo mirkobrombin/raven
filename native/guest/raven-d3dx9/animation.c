@@ -446,3 +446,95 @@ static void begin(event *own, event *before, double time, float *value)
 	own->begun = TRUE;
 	settle(own, own->desc.StartTime, value);
 }
+
+/* How far a track moves from one time to another, neither of them past the end of what changes its speed. */
+static double moved(const track *of, const event *change, double from, double to)
+{
+	if (!of->desc.Enable)
+		return 0;
+	if (!change)
+		return of->desc.Speed * (to - from);
+	const double first = part_of(change, from), last = part_of(change, to);
+	return change->desc.Duration * (change->from * (last - first) + (change->to - change->from) * (summed(change, last) - summed(change, first)));
+}
+
+/* Events are taken at the time they start even when that has gone by: the track first moves back to it. */
+static void advance_track(controller *self, UINT index, double to)
+{
+	track *const own = &self->tracks[index];
+	double now = self->time;
+	for (;;) {
+		event *const change = running(self, index, D3DXEVENT_TRACKSPEED), *start = upcoming(self, index, NULL);
+		double until = to;
+		if (start && start->desc.StartTime > to)
+			start = NULL;
+		if (change)
+			until = MIN(until, change->desc.StartTime + change->desc.Duration);
+		if (start && start->desc.StartTime <= until)
+			until = start->desc.StartTime;
+		else
+			start = NULL;
+		own->desc.Position += moved(own, change, now, until);
+		now = until;
+		settle(change, now, &own->desc.Speed);
+		if (start) {
+			event *const speeding = running(self, index, D3DXEVENT_TRACKSPEED), *const weighing = running(self, index, D3DXEVENT_TRACKWEIGHT);
+			switch (start->desc.Type) {
+			case D3DXEVENT_TRACKSPEED:
+				begin(start, speeding, now, &own->desc.Speed);
+				break;
+			case D3DXEVENT_TRACKWEIGHT:
+				begin(start, weighing, now, &own->desc.Weight);
+				break;
+			case D3DXEVENT_TRACKPOSITION:
+				own->desc.Position = start->desc.Position;
+				find_next(own, own->desc.Position, 0);
+				start->handle = 0;
+				break;
+			default:
+				own->desc.Enable = start->desc.Enable;
+				start->handle = 0;
+			}
+		} else if (now >= to) {
+			break;
+		}
+	}
+	settle(running(self, index, D3DXEVENT_TRACKWEIGHT), to, &own->desc.Weight);
+}
+
+static void advance_blend(controller *self, double to)
+{
+	event *start;
+	while ((start = upcoming(self, NOTHING, NULL)) && start->desc.StartTime <= to)
+		begin(start, running(self, NOTHING, D3DXEVENT_PRIORITYBLEND), start->desc.StartTime, &self->blend);
+	settle(running(self, NOTHING, D3DXEVENT_PRIORITYBLEND), to, &self->blend);
+}
+
+static BOOL find_matches(const controller *self, track *own)
+{
+	const UINT count = own->set->lpVtbl->GetNumAnimations(own->set);
+	if (own->matches_known && own->matched == count)
+		return TRUE;
+	if (!own->matches && !(own->matches = ALLOC(self->most_outputs * sizeof *own->matches)))
+		return FALSE;
+	for (UINT index = 0; index < self->output_count; ++index)
+		if (FAILED(own->set->lpVtbl->GetAnimationIndexByName(own->set, self->outputs[index].name, &own->matches[index])))
+			own->matches[index] = NOTHING;
+	own->matched = count;
+	return own->matches_known = TRUE;
+}
+
+/* Adds something of this weight to what is there. */
+static void mix(mixture *to, const mixture *more)
+{
+	to->weight += more->weight;
+	if (to->weight == more->weight) {
+		*to = *more;
+		return;
+	}
+	const float part = more->weight / to->weight;
+	const D3DXQUATERNION before = to->rotation;
+	D3DXVec3Lerp(&to->scale, &to->scale, &more->scale, part);
+	D3DXVec3Lerp(&to->translation, &to->translation, &more->translation, part);
+	D3DXQuaternionSlerp(&to->rotation, &before, &more->rotation, part);
+}
