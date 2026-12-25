@@ -91,3 +91,24 @@ HRESULT rules_create(const WCHAR *place, INetFwRules **out);
 HRESULT rule_set_text(rule *self, int which, const WCHAR *text);
 
 /* ---- policy.c ---- */
+
+HRESULT policy2_create(IDispatch **out);
+/* What the registry has for a profile, one of NET_FW_PROFILE2_, by the name of the value; part is a key within the profile's own, or NULL. */
+BOOL profile_flag(LONG profile, const WCHAR *part, const WCHAR *name, BOOL otherwise);
+HRESULT set_profile_flag(LONG profile, const WCHAR *part, const WCHAR *name, BOOL value);
+HRESULT restore_defaults(void);
+/* The networks Raven tells of are the user's own. */
+#define CURRENT_PROFILE NET_FW_PROFILE2_PRIVATE
+
+/* ---- legacy.c: the interfaces of Windows XP ---- */
+
+HRESULT manager_create(IDispatch **out);
+HRESULT application_create(IDispatch **out);
+HRESULT port_create(IDispatch **out);
+
+/* ---- product.c ---- */
+
+HRESULT product_create(IDispatch **out);
+HRESULT products_create(IDispatch **out);
+
+#endif
