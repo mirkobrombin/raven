@@ -1540,3 +1540,93 @@ static const member look_members[] = {
 	{0}};
 
 /* ---- the page's own elements ---- */
+
+static const member body_members[] = {
+	{L"text", .attribute = L"text", .kind = AS_TEXT},
+	{L"link", .attribute = L"link", .kind = AS_TEXT},
+	{L"vLink", .attribute = L"vlink", .kind = AS_TEXT},
+	{L"aLink", .attribute = L"alink", .kind = AS_TEXT},
+	{L"scroll", .attribute = L"scroll", .kind = AS_TEXT},
+	{L"bgProperties", .attribute = L"bgproperties", .kind = AS_TEXT},
+	{L"leftMargin", .attribute = L"leftmargin", .kind = AS_VALUE},
+	{L"topMargin", .attribute = L"topmargin", .kind = AS_VALUE},
+	{L"rightMargin", .attribute = L"rightmargin", .kind = AS_VALUE},
+	{L"bottomMargin", .attribute = L"bottommargin", .kind = AS_VALUE},
+	{L"createTextRange", .call = element_range},
+	{0}};
+
+static HRESULT raw_text(object *self, VARIANT *out)
+{
+	builder text = {0};
+	gather_text(of(self), &text);
+	out->vt = VT_BSTR;
+	out->bstrVal = take_string(&text);
+	return S_OK;
+}
+
+static HRESULT owned_sheet(object *self, VARIANT *out) { return give_sheet(out, of(self)); }
+
+static const member head_members[] = {
+	{L"text", raw_text, put_text_content},
+	{L"content", .attribute = L"content", .kind = AS_TEXT},
+	{L"httpEquiv", .attribute = L"http-equiv", .kind = AS_TEXT},
+	{L"charset", .attribute = L"charset", .kind = AS_TEXT},
+	{L"scheme", .attribute = L"scheme", .kind = AS_TEXT},
+	{L"media", .attribute = L"media", .kind = AS_TEXT},
+	{L"href", .attribute = L"href", .kind = AS_ADDRESS},
+	{L"rel", .attribute = L"rel", .kind = AS_TEXT},
+	{L"rev", .attribute = L"rev", .kind = AS_TEXT},
+	{L"target", .attribute = L"target", .kind = AS_TEXT},
+	{L"src", .attribute = L"src", .kind = AS_ADDRESS},
+	{L"event", .attribute = L"event", .kind = AS_TEXT},
+	{L"htmlFor", .attribute = L"for", .kind = AS_TEXT},
+	{L"defer", .attribute = L"defer", .kind = AS_FLAG},
+	{L"version", .attribute = L"version", .kind = AS_TEXT},
+	{L"profile", .attribute = L"profile", .kind = AS_TEXT},
+	{L"styleSheet", owned_sheet},
+	{L"sheet", owned_sheet},
+	{0}};
+
+static HRESULT map_areas(object *self, VARIANT *out) { return give_matches(out, of(self), match_tag, L"area", TRUE); }
+static const member map_members[] = {{L"areas", map_areas}, {L"name", .attribute = L"name", .kind = AS_TEXT}, {0}};
+
+/* ---- frames and objects ---- */
+
+static HRESULT frame_window(object *self, VARIANT *out) { return give_shared(out, of(self)->content ? &of(self)->content->view->base : NULL); }
+static HRESULT frame_document(object *self, VARIANT *out) { return give_shared(out, of(self)->content ? &of(self)->content->base.base : NULL); }
+
+static HRESULT put_frame_source(object *self, VARIANT *value)
+{
+	put_side(self, value, L"src");
+	if (of(self)->content) {
+		WCHAR *const whole = join_address(of(self)->page, attribute_of(of(self), L"src"));
+		if (whole)
+			load_address(of(self)->content, whole, NULL);
+		release_memory(whole);
+	}
+	return S_OK;
+}
+
+static const member frame_members[] = {
+	{L"src", picture_source, put_frame_source},
+	{L"contentWindow", frame_window},
+	{L"contentDocument", frame_document},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"scrolling", .attribute = L"scrolling", .kind = AS_TEXT},
+	{L"frameBorder", .attribute = L"frameborder", .kind = AS_TEXT},
+	{L"frameSpacing", .attribute = L"framespacing", .kind = AS_VALUE},
+	{L"marginWidth", .attribute = L"marginwidth", .kind = AS_VALUE},
+	{L"marginHeight", .attribute = L"marginheight", .kind = AS_VALUE},
+	{L"noResize", .attribute = L"noresize", .kind = AS_FLAG},
+	{L"rows", .attribute = L"rows", .kind = AS_TEXT},
+	{L"cols", .attribute = L"cols", .kind = AS_TEXT},
+	{L"allowTransparency", .attribute = L"allowtransparency", .kind = AS_FLAG},
+	{0}};
+
+static HRESULT held_object(object *self, VARIANT *out)
+{
+	out->vt = VT_NULL;
+	if (of(self)->held && SUCCEEDED(IUnknown_QueryInterface(of(self)->held, &IID_IDispatch, (void **)&out->pdispVal)))
+		out->vt = VT_DISPATCH;
+	return S_OK;
+}
