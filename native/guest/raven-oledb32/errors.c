@@ -176,3 +176,83 @@ static HRESULT WINAPI single_GetSource(IErrorInfo *face, BSTR *out)
 	const single *const self = CONTAINING_RECORD(face, single, face);
 	return get_text(self->owner, self->index, self->locale, TRUE, out);
 }
+
+static HRESULT WINAPI single_GetDescription(IErrorInfo *face, BSTR *out)
+{
+	const single *const self = CONTAINING_RECORD(face, single, face);
+	return get_text(self->owner, self->index, self->locale, FALSE, out);
+}
+
+static HRESULT WINAPI single_GetHelpFile(IErrorInfo *face, BSTR *out)
+{
+	const single *const self = CONTAINING_RECORD(face, single, face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return get_help(self->owner, self->index, self->locale, out, NULL);
+}
+
+static HRESULT WINAPI single_GetHelpContext(IErrorInfo *face, DWORD *out)
+{
+	const single *const self = CONTAINING_RECORD(face, single, face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return get_help(self->owner, self->index, self->locale, NULL, out);
+}
+
+static IErrorInfoVtbl single_methods = {single_QueryInterface, single_AddRef, single_Release, single_GetGUID, single_GetSource,
+	single_GetDescription, single_GetHelpFile, single_GetHelpContext};
+
+/* the whole: what it says of itself is what its last record says */
+
+static void free_parameters(DISPPARAMS *parameters)
+{
+	UINT index;
+	for (index = 0; index < parameters->cArgs; ++index)
+		VariantClear(parameters->rgvarg + index);
+	CoTaskMemFree(parameters->rgvarg);
+	CoTaskMemFree(parameters->rgdispidNamedArgs);
+	ZeroMemory(parameters, sizeof *parameters);
+}
+
+static HRESULT copy_parameters(const DISPPARAMS *from, DISPPARAMS *out)
+{
+	UINT index;
+	ZeroMemory(out, sizeof *out);
+	if (!from || !from->cArgs)
+		return S_OK;
+	if (!(out->rgvarg = CoTaskMemAlloc(from->cArgs * sizeof *out->rgvarg)))
+		return E_OUTOFMEMORY;
+	ZeroMemory(out->rgvarg, from->cArgs * sizeof *out->rgvarg);
+	out->cArgs = from->cArgs;
+	for (index = 0; index < from->cArgs; ++index)
+		if (FAILED(VariantCopy(out->rgvarg + index, from->rgvarg + index))) {
+			free_parameters(out);
+			return E_OUTOFMEMORY;
+		}
+	if (from->cNamedArgs) {
+		if (!(out->rgdispidNamedArgs = CoTaskMemAlloc(from->cNamedArgs * sizeof(DISPID)))) {
+			free_parameters(out);
+			return E_OUTOFMEMORY;
+		}
+		CopyMemory(out->rgdispidNamedArgs, from->rgdispidNamedArgs, from->cNamedArgs * sizeof(DISPID));
+		out->cNamedArgs = from->cNamedArgs;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI errors_QueryInterface(IErrorInfo *face, REFIID riid, void **out)
+{
+	errors *const self = CONTAINING_RECORD(face, errors, face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IErrorInfo) ? (void *)&self->face :
+		IsEqualGUID(riid, &IID_IErrorRecords) ? (void *)&self->list : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&self->references);
+	return S_OK;
+}
+
+static ULONG WINAPI errors_AddRef(IErrorInfo *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, errors, face)->references); }
