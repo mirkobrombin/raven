@@ -366,3 +366,99 @@ static HRESULT WINAPI rows_ReleaseRows(IRowset *face, DBCOUNTITEM count, const H
 	LeaveCriticalSection(&self->lock);
 	return good == count ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
 }
+
+/* A statement goes forward only; running it again is up to its command. */
+static HRESULT WINAPI rows_RestartPosition(IRowset *face, HCHAPTER chapter)
+{
+	rowset *const self = CONTAINING_RECORD(face, rowset, rows);
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (!self->from) {
+		self->next = 0;
+	} else if (self->read || self->ended) {
+		/* The driver reads forward only, so the rows come from the command once more. */
+		status = statement_again(self->from, &IID_IRowset);
+		if (SUCCEEDED(status)) {
+			self->read = 0;
+			self->ended = FALSE;
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static IRowsetVtbl rows_methods = {rows_QueryInterface, rows_AddRef, rows_Release, rows_AddRefRows, rows_GetData, rows_GetNextRows, rows_ReleaseRows,
+	rows_RestartPosition};
+
+static HRESULT WINAPI info_GetProperties(IRowsetInfo *face, const ULONG count, const DBPROPIDSET *sets, ULONG *out_count, DBPROPSET **out)
+{
+	return bag_get(&CONTAINING_RECORD(face, rowset, info)->values, count, sets, out_count, out, NULL, NULL);
+}
+
+static HRESULT WINAPI info_GetReferencedRowset(IRowsetInfo *face, DBORDINAL ordinal, REFIID riid, IUnknown **out)
+{
+	if (out)
+		*out = NULL;
+	return !out ? E_INVALIDARG : DB_E_NOTAREFERENCECOLUMN;
+}
+
+/* The command that made the rowset, or the session that opened it. */
+static HRESULT WINAPI info_GetSpecification(IRowsetInfo *face, REFIID riid, IUnknown **out)
+{
+	rowset *const self = CONTAINING_RECORD(face, rowset, info);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return self->maker ? IUnknown_QueryInterface(self->maker, riid, (void **)out) : session_query(self->owner, riid, (void **)out);
+}
+
+static IRowsetInfoVtbl info_methods = {info_QueryInterface, info_AddRef, info_Release, info_GetProperties, info_GetReferencedRowset, info_GetSpecification};
+
+static HRESULT WINAPI accessors_AddRefAccessor(IAccessor *face, HACCESSOR handle, DBREFCOUNT *count)
+{
+	return accessor_add(&CONTAINING_RECORD(face, rowset, accessors)->bindings, handle, count);
+}
+
+static HRESULT WINAPI accessors_CreateAccessor(IAccessor *face, DBACCESSORFLAGS flags, DBCOUNTITEM count, const DBBINDING *bindings, DBLENGTH size,
+	HACCESSOR *out, DBBINDSTATUS *states)
+{
+	return accessor_make(&CONTAINING_RECORD(face, rowset, accessors)->bindings, flags, count, bindings, out, states);
+}
+
+static HRESULT WINAPI accessors_GetBindings(IAccessor *face, HACCESSOR handle, DBACCESSORFLAGS *flags, DBCOUNTITEM *count, DBBINDING **out)
+{
+	return accessor_bindings(&CONTAINING_RECORD(face, rowset, accessors)->bindings, handle, flags, count, out);
+}
+
+static HRESULT WINAPI accessors_ReleaseAccessor(IAccessor *face, HACCESSOR handle, DBREFCOUNT *count)
+{
+	return accessor_release(&CONTAINING_RECORD(face, rowset, accessors)->bindings, handle, count);
+}
+
+static IAccessorVtbl accessors_methods = {accessors_QueryInterface, accessors_AddRef, accessors_Release, accessors_AddRefAccessor, accessors_CreateAccessor,
+	accessors_GetBindings, accessors_ReleaseAccessor};
+
+static HRESULT WINAPI columns_info_GetColumnInfo(IColumnsInfo *face, DBORDINAL *count, DBCOLUMNINFO **out, OLECHAR **texts)
+{
+	const rowset *const self = CONTAINING_RECORD(face, rowset, columns_info);
+	return column_info(self->columns, self->column_count, count, out, texts);
+}
+
+static HRESULT WINAPI columns_info_MapColumnIDs(IColumnsInfo *face, DBORDINAL count, const DBID *ids, DBORDINAL *out)
+{
+	const rowset *const self = CONTAINING_RECORD(face, rowset, columns_info);
+	return map_columns(self->columns, self->column_count, count, ids, out);
+}
+
+static IColumnsInfoVtbl columns_info_methods = {columns_info_QueryInterface, columns_info_AddRef, columns_info_Release, columns_info_GetColumnInfo,
+	columns_info_MapColumnIDs};
+
+static HRESULT WINAPI converts_CanConvert(IConvertType *face, DBTYPE from, DBTYPE to, DBCONVERTFLAGS flags) { return can_convert(from, to); }
+
+static IConvertTypeVtbl converts_methods = {converts_QueryInterface, converts_AddRef, converts_Release, converts_CanConvert};
+
+static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { return S_OK; }
+
+static ISupportErrorInfoVtbl support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
+
+/* columns as rows: where each comes from, and which of them tell a row from the others */
