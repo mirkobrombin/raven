@@ -701,3 +701,20 @@ static HRESULT WINAPI construction_put_Stream(ADOStreamConstruction *face, IUnkn
 }
 
 static ADOStreamConstructionVtbl construction_methods = {DISPATCH_METHODS(construction), construction_get_Stream, construction_put_Stream};
+
+HRESULT stream_create(IUnknown *outer, REFIID riid, void **out)
+{
+	stream *const self = allocate(sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	object_start(&self->base, &stream_methods, &stream_kind, NULL);
+	self->bytes.lpVtbl = &bytes_methods;
+	self->construction.lpVtbl = &construction_methods;
+	self->type = adTypeText;
+	self->separator = adCRLF;
+	self->page = PAGE_WIDE;
+	status = (self->charset = copy_text(L"Unicode")) ? object_query(self, riid, out) : E_OUTOFMEMORY;
+	object_drop(self);
+	return status;
+}
