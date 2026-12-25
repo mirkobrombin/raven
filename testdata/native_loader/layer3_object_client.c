@@ -89,3 +89,101 @@ static DMO_MEDIA_TYPE out_type(DWORD rate, WORD channels, WORD bits, WORD tag)
 	out.subtype.Data1 = tag;
 	return out;
 }
+
+static void types(IMediaObject *object)
+{
+	DWORD ins = 9, outs = 9, flags = 9;
+	note("streams %x", (int)IMediaObject_GetStreamCount(object, &ins, &outs));
+	note(" %d %d", (int)ins, (int)outs);
+	note(" in %x", (int)IMediaObject_GetInputStreamInfo(object, 0, &flags));
+	note(" %x", (int)flags);
+	note(" out %x", (int)IMediaObject_GetOutputStreamInfo(object, 0, &flags));
+	note(" %x", (int)flags);
+	note(" second %x %x\n", (int)IMediaObject_GetInputStreamInfo(object, 1, &flags), (int)IMediaObject_GetOutputStreamInfo(object, 1, &flags));
+	for (DWORD index = 0; index < 3; ++index) {
+		DMO_MEDIA_TYPE type = {{0}};
+		const HRESULT status = IMediaObject_GetInputType(object, 0, index, &type);
+		note("takes %d %x", (int)index, (int)status);
+		if (status == S_OK) {
+			show_type(&type);
+			MoFreeMediaType(&type);
+		}
+		note("\n");
+	}
+	DMO_MEDIA_TYPE type = {{0}};
+	note("early out %x", (int)IMediaObject_GetOutputType(object, 0, 0, &type));
+	note(" current %x %x", (int)IMediaObject_GetInputCurrentType(object, 0, &type), (int)IMediaObject_GetOutputCurrentType(object, 0, &type));
+	DWORD size = 7, look = 7, alignment = 7;
+	note(" size %x", (int)IMediaObject_GetInputSizeInfo(object, 0, &size, &look, &alignment));
+	note(" %x", (int)IMediaObject_GetOutputSizeInfo(object, 0, &size, &alignment));
+	type = out_type(44100, 2, 16, WAVE_FORMAT_PCM);
+	note(" set out %x", (int)IMediaObject_SetOutputType(object, 0, &type, 0));
+	note(" null %x\n", (int)IMediaObject_SetInputType(object, 0, NULL, 0));
+	static const struct { DWORD rate, bitrate; WORD channels; } tried[] = {{44100, 128000, 2}, {48000, 192000, 2}, {22050, 40000, 1}, {8000, 8000, 1}, {12345, 64000, 1}, {44100, 128000, 3}, {96000, 64000, 2}};
+	for (int at = 0; at < (int)ARRAYSIZE(tried); ++at) {
+		type = in_type(tried[at].rate, tried[at].channels, tried[at].bitrate);
+		note("try %d %x", at, (int)IMediaObject_SetInputType(object, 0, &type, DMO_SET_TYPEF_TEST_ONLY));
+		type.cbFormat = sizeof(WAVEFORMATEX);
+		note(" short %x", (int)IMediaObject_SetInputType(object, 0, &type, DMO_SET_TYPEF_TEST_ONLY));
+		type.cbFormat = sizeof in_wave;
+		type.formattype = FORMAT_None;
+		note(" none %x\n", (int)IMediaObject_SetInputType(object, 0, &type, DMO_SET_TYPEF_TEST_ONLY));
+	}
+	for (int change = 0; change < 7; ++change) {
+		type = in_type(44100, 2, 128000);
+		switch (change) {
+		case 0: in_wave.wID = 0; break;
+		case 1: in_wave.nBlockSize = 0; break;
+		case 2: in_wave.wfx.nAvgBytesPerSec = 0; break;
+		case 3: in_wave.wfx.nBlockAlign = 0; break;
+		case 4: in_wave.wfx.cbSize = 0; break;
+		case 5: in_wave.wfx.wFormatTag = WAVE_FORMAT_PCM; break;
+		default: type.subtype = MEDIASUBTYPE_PCM; break;
+		}
+		note(" change %d %x", change, (int)IMediaObject_SetInputType(object, 0, &type, DMO_SET_TYPEF_TEST_ONLY));
+	}
+	note("\n");
+	for (int kind = 0; kind < 3; ++kind) {
+		type = kind == 0 ? in_type(44100, 2, 128000) : kind == 1 ? in_type(22050, 1, 40000) : in_type(48000, 2, 192000);
+		note("set %x", (int)IMediaObject_SetInputType(object, 0, &type, 0));
+		for (DWORD index = 0; index < 20; ++index) {
+			DMO_MEDIA_TYPE made = {{0}};
+			const HRESULT status = IMediaObject_GetOutputType(object, 0, index, &made);
+			note(" makes %d %x", (int)index, (int)status);
+			if (status != S_OK)
+				break;
+			show_type(&made);
+			MoFreeMediaType(&made);
+		}
+		note("\n");
+		static const struct { DWORD rate; WORD channels, bits, tag; } wanted[] = {{44100, 2, 16, 1}, {44100, 1, 16, 1}, {44100, 2, 8, 1}, {44100, 2, 24, 1}, {44100, 2, 32, 3}, {22050, 2, 16, 1}, {22050, 1, 16, 1}, {11025, 1, 8, 1}, {48000, 2, 16, 1}, {24000, 1, 16, 1}};
+		note("wants");
+		for (int at = 0; at < (int)ARRAYSIZE(wanted); ++at) {
+			type = out_type(wanted[at].rate, wanted[at].channels, wanted[at].bits, wanted[at].tag);
+			note(" %x", (int)IMediaObject_SetOutputType(object, 0, &type, DMO_SET_TYPEF_TEST_ONLY));
+		}
+		note("\n");
+	}
+	type = in_type(44100, 2, 128000);
+	IMediaObject_SetInputType(object, 0, &type, 0);
+	type = out_type(44100, 2, 16, WAVE_FORMAT_PCM);
+	note("out %x", (int)IMediaObject_SetOutputType(object, 0, &type, 0));
+	type = (DMO_MEDIA_TYPE){{0}};
+	note(" current %x", (int)IMediaObject_GetInputCurrentType(object, 0, &type));
+	show_type(&type);
+	MoFreeMediaType(&type);
+	note(" and %x", (int)IMediaObject_GetOutputCurrentType(object, 0, &type));
+	show_type(&type);
+	MoFreeMediaType(&type);
+	note(" size %x", (int)IMediaObject_GetInputSizeInfo(object, 0, &size, &look, &alignment));
+	note(" %d %d %d", (int)size, (int)look, (int)alignment);
+	note(" %x", (int)IMediaObject_GetOutputSizeInfo(object, 0, &size, &alignment));
+	note(" %d %d", (int)size, (int)alignment);
+	REFERENCE_TIME late = 5;
+	note(" late %x", (int)IMediaObject_GetInputMaxLatency(object, 0, &late));
+	note(" %d %x", (int)late, (int)IMediaObject_SetInputMaxLatency(object, 0, 0));
+	note(" resources %x", (int)IMediaObject_AllocateStreamingResources(object));
+	note(" lock %x %x", (int)IMediaObject_Lock(object, TRUE), (int)IMediaObject_Lock(object, FALSE));
+	note(" clear %x", (int)IMediaObject_SetInputType(object, 0, NULL, DMO_SET_TYPEF_CLEAR));
+	note(" after %x %x\n", (int)IMediaObject_GetInputCurrentType(object, 0, &type), (int)IMediaObject_GetOutputCurrentType(object, 0, &type));
+}
