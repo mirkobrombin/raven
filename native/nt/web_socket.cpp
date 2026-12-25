@@ -248,3 +248,19 @@ uint32_t WebSocket::shut_down(uint16_t code, std::string_view why)
 	own_closed = true;
 	return write_frame(closing, true, data);
 }
+
+uint32_t WebSocket::close(uint16_t code, std::string_view why)
+{
+	if (!own_closed)
+		if (const auto error = shut_down(code, why))
+			return error;
+	// What is still on its way before the server's answer has no reader any more.
+	std::string dropped;
+	Kind kind;
+	while (!server_closed)
+		if (const auto error = receive(SIZE_MAX, dropped, kind))
+			return error;
+	return 0;
+}
+
+}
