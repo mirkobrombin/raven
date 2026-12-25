@@ -76,3 +76,87 @@ static void tell_waiting(sink *self)
 		thing_Release(self);
 	}
 }
+
+static void put_news(sink *self, DISPID what, HRESULT status, IDispatch *object, IDispatch *context)
+{
+	news *const one = allocate(sizeof *one);
+	if (!one)
+		return;
+	one->what = what;
+	one->status = status;
+	if ((one->object = object))
+		IDispatch_AddRef(object);
+	if ((one->context = context))
+		IDispatch_AddRef(context);
+	/* A sink the script has let go of still tells what it was given. */
+	thing_AddRef(self);
+	EnterCriticalSection(&self->lock);
+	if (self->last)
+		self->last->next = one;
+	else
+		self->first = one;
+	self->last = one;
+	LeaveCriticalSection(&self->lock);
+	if (self->window)
+		PostMessageW(self->window, TELL, 0, 0);
+	else
+		tell_waiting(self);
+}
+
+/* ---- events awaited ---- */
+
+static HRESULT next_event(watching *one, LONG timeout, IDispatch **out)
+{
+	return ISWbemEventSource_NextEvent((ISWbemEventSource *)one->events, timeout, (ISWbemObject **)out);
+}
+
+static void watch_free(sink *self, watching *one)
+{
+	IDispatch_Release(one->events);
+	if (one->context)
+		IDispatch_Release(one->context);
+	release_memory(one);
+	thing_Release(self);
+}
+
+/* Takes the events that have come; tells whether the watch goes on. */
+static BOOL take_events(sink *self, watching *one, LONG timeout)
+{
+	IDispatch *object;
+	HRESULT status = S_OK;
+	while (!one->stopped && SUCCEEDED(status = next_event(one, timeout, &object))) {
+		put_news(self, OBJECT_READY, S_OK, object, one->context);
+		IDispatch_Release(object);
+	}
+	SetErrorInfo(0, NULL);
+	if (one->stopped)
+		put_news(self, COMPLETED, wbemErrCallCancelled, NULL, one->context);
+	else if (status != (HRESULT)wbemErrTimedout)
+		put_news(self, COMPLETED, status, NULL, one->context);
+	else
+		return TRUE;
+	return FALSE;
+}
+
+static void look_at_all(sink *self)
+{
+	int index, left = 0;
+	for (index = 0; index < (int)ARRAYSIZE(self->watched); ++index) {
+		watching *const one = self->watched[index];
+		if (!one)
+			continue;
+		if (take_events(self, one, 0)) {
+			++left;
+		} else {
+			self->watched[index] = NULL;
+			watch_free(self, one);
+		}
+	}
+	if (!left)
+		KillTimer(self->window, WATCH_TIMER);
+}
+
+typedef struct {
+	sink *self;
+	int index;
+} awaited;
