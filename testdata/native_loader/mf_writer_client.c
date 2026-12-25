@@ -207,6 +207,95 @@ static int check_mp4(const WCHAR *path)
 	return check_file(path, RATE * 2 * 9 / 10);
 }
 
+/* ---- a sink of the program ---- */
+
+/* One stream, whose kind of picture or sound is kept by the handler of a stream descriptor. */
+static IMFMediaTypeHandler *kept_type;
+static IMFPresentationClock *kept_clock;
+static LONGLONG last_time = -1;
+static DWORD samples, segments, ticks;
+static IMFStreamSink stream_face;
+static IMFMediaSink sink_face;
+
+static HRESULT WINAPI stream_query(IMFStreamSink *self, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IMFMediaEventGenerator) || IsEqualGUID(iid, &IID_IMFStreamSink) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI stream_reference(IMFStreamSink *self) { return 2; }
+static ULONG WINAPI stream_release(IMFStreamSink *self) { return 1; }
+static HRESULT WINAPI stream_event(IMFStreamSink *self, DWORD flags, IMFMediaEvent **event) { return E_NOTIMPL; }
+static HRESULT WINAPI stream_begin_event(IMFStreamSink *self, IMFAsyncCallback *callback, IUnknown *state) { return E_NOTIMPL; }
+static HRESULT WINAPI stream_end_event(IMFStreamSink *self, IMFAsyncResult *result, IMFMediaEvent **event) { return E_NOTIMPL; }
+static HRESULT WINAPI stream_queue(IMFStreamSink *self, MediaEventType kind, REFGUID extended, HRESULT status, const PROPVARIANT *value) { return E_NOTIMPL; }
+
+static HRESULT WINAPI stream_sink(IMFStreamSink *self, IMFMediaSink **out)
+{
+	*out = &sink_face;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_identifier(IMFStreamSink *self, DWORD *out)
+{
+	*out = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_handler(IMFStreamSink *self, IMFMediaTypeHandler **out)
+{
+	IMFMediaTypeHandler_AddRef(*out = kept_type);
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_process(IMFStreamSink *self, IMFSample *sample)
+{
+	++samples;
+	return IMFSample_GetSampleTime(sample, &last_time);
+}
+
+static HRESULT WINAPI stream_marker(IMFStreamSink *self, MFSTREAMSINK_MARKER_TYPE kind, const PROPVARIANT *value, const PROPVARIANT *context)
+{
+	segments += kind == MFSTREAMSINK_MARKER_ENDOFSEGMENT;
+	ticks += kind == MFSTREAMSINK_MARKER_TICK && value->vt == VT_I8 && value->hVal.QuadPart == 5 * TENTH;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_flush(IMFStreamSink *self) { return S_OK; }
+
+static IMFStreamSinkVtbl stream_table = {stream_query, stream_reference, stream_release, stream_event, stream_begin_event, stream_end_event, stream_queue,
+	stream_sink, stream_identifier, stream_handler, stream_process, stream_marker, stream_flush};
+static IMFStreamSink stream_face = {&stream_table};
+
+static HRESULT WINAPI sink_query(IMFMediaSink *self, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IMFMediaSink) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI sink_reference(IMFMediaSink *self) { return 2; }
+static ULONG WINAPI sink_release(IMFMediaSink *self) { return 1; }
+
+static HRESULT WINAPI sink_characteristics(IMFMediaSink *self, DWORD *out)
+{
+	*out = MEDIASINK_FIXED_STREAMS;
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_add(IMFMediaSink *self, DWORD identifier, IMFMediaType *type, IMFStreamSink **out) { return MF_E_STREAMSINKS_FIXED; }
+static HRESULT WINAPI sink_remove(IMFMediaSink *self, DWORD identifier) { return MF_E_STREAMSINKS_FIXED; }
+
+static HRESULT WINAPI sink_count(IMFMediaSink *self, DWORD *out)
+{
+	*out = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_stream(IMFMediaSink *self, DWORD index, IMFStreamSink **out)
+{
+	*out = index ? NULL : &stream_face;
+	return index ? MF_E_INVALIDINDEX : S_OK;
+}
 int raven_entry(void)
 {
 	const WCHAR *line = GetCommandLineW(), *path = line;
