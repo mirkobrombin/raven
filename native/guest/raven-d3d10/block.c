@@ -180,3 +180,33 @@ static HRESULT WINAPI block_let_go(ID3D10StateBlock *iface)
 	let_go((state_block_object *)iface);
 	return S_OK;
 }
+
+static HRESULT WINAPI block_device(ID3D10StateBlock *iface, ID3D10Device **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = ((state_block_object *)iface)->device;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static const ID3D10StateBlockVtbl block_methods = {.QueryInterface = block_query, .AddRef = block_add, .Release = block_release, .Capture = block_capture,
+	.Apply = block_apply, .ReleaseAllDeviceObjects = block_let_go, .GetDevice = block_device};
+
+HRESULT WINAPI D3D10CreateStateBlock(ID3D10Device *device, D3D10_STATE_BLOCK_MASK *mask, ID3D10StateBlock **out)
+{
+	if (out)
+		*out = NULL;
+	if (!device || !mask || !out)
+		return E_INVALIDARG;
+	state_block_object *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->iface.lpVtbl = (void *)&block_methods;
+	self->references = 1;
+	self->device = device;
+	self->mask = *mask;
+	CALL(device, AddRef);
+	*out = &self->iface;
+	return S_OK;
+}
