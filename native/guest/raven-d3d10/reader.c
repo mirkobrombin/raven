@@ -520,3 +520,74 @@ static void read_shaders(reader *self, variable *own, BOOL streamed)
 		read_shader(self, &shaders[index], stage, code, outputs);
 	}
 }
+
+static void read_object(reader *self, BOOL shared)
+{
+	enum { KIND_WORD = 6, STREAMED = 8, NOWHERE = 0xffffffff };
+	effect *const of = self->of;
+	const char *const name = text_at(self, next(self));
+	const UINT type_at = next(self);
+	type *const type = read_type(self, type_at, 0);
+	const char *const semantic = text_at(self, next(self));
+	const UINT bind = next(self);
+	if (SUCCEEDED(self->result) && (type->form != D3D10_SVC_OBJECT || (!shared && of->variable_count == of->variable_room)))
+		self->result = E_FAIL;
+	if (FAILED(self->result))
+		return;
+	if (shared) {
+		pool_variable(self, name, type, FALSE);
+		return;
+	}
+	variable *const own = reserve(self, 1, sizeof *own);
+	if (!own)
+		return;
+	of->variables[of->variable_count++] = own;
+	own->name = name;
+	own->semantic = semantic;
+	own->bind = bind;
+	own->flags = shared_flag(of) | (bind != NOWHERE ? D3D10_EFFECT_VARIABLE_EXPLICIT_BIND_POINT : 0);
+	build(self, own, type, NULL);
+	if (FAILED(self->result))
+		return;
+	switch (own->kind) {
+	case KIND_STRING: read_texts(self, own); break;
+	case KIND_BLEND: case KIND_DEPTH: case KIND_RASTER: case KIND_SAMPLER: read_states(self, own); break;
+	case KIND_SHADER: read_shaders(self, own, data_word(self, type_at, KIND_WORD) == STREAMED); break;
+	default: reserve_things(self, own, sizeof(IUnknown *)); break;
+	}
+	read_annotations(self, &own->annotations, &own->annotation_count);
+	for (UINT index = 0; own->elements && index < type->elements; ++index) {
+		own->elements[index].annotations = own->annotations;
+		own->elements[index].annotation_count = own->annotation_count;
+	}
+}
+
+/* ---- techniques ---- */
+
+static void read_pass(reader *self, pass *own)
+{
+	own->iface.lpVtbl = (void *)&pass_methods;
+	own->effect = self->of;
+	own->name = text_at(self, next(self));
+	const UINT count = next(self);
+	read_annotations(self, &own->annotations, &own->annotation_count);
+	if (SUCCEEDED(self->result))
+		own->assignments = read_assignments(self, count, OWNER_PASS);
+	own->assignment_count = SUCCEEDED(self->result) ? count : 0;
+}
+
+static void read_technique(reader *self, technique *own)
+{
+	own->iface.lpVtbl = (void *)&technique_methods;
+	own->effect = self->of;
+	own->name = text_at(self, next(self));
+	const UINT count = next(self);
+	read_annotations(self, &own->annotations, &own->annotation_count);
+	own->passes = count ? reserve(self, count, sizeof *own->passes) : NULL;
+	for (UINT index = 0; SUCCEEDED(self->result) && index < count; ++index) {
+		read_pass(self, &own->passes[index]);
+		own->pass_count = index + 1;
+	}
+}
+
+/* ---- the file ---- */
