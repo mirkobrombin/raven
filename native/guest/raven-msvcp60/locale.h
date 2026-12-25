@@ -273,3 +273,88 @@ private:
 	_Ctypevec how_;
 	static const short *_Cltab;
 };
+
+class EXPORT codecvt_base : public locale::facet {
+public:
+	enum result { ok, partial, error, noconv };
+	codecvt_base(size_t references = 0) : facet(references) {}
+	~codecvt_base() {}
+	bool always_noconv() const { return do_always_noconv(); }
+	int max_length() const { return do_max_length(); }
+	int encoding() const { return do_encoding(); }
+
+protected:
+	virtual bool do_always_noconv() const { return true; }
+	virtual int do_max_length() const { return 1; }
+	virtual int do_encoding() const { return 1; }
+};
+
+template <class E, class B, class S>
+class EXPORT codecvt : public codecvt_base {
+public:
+	static locale::id id;
+	explicit codecvt(size_t references = 0) : codecvt_base(references) { how_ = ::_Getcvt(); }
+	codecvt(const _Locinfo &from, size_t references = 0) : codecvt_base(references) { _Init(from); }
+	int in(S &state, const B *first, const B *last, const B *&next, E *to, E *to_last, E *&to_next) const
+	{
+		return do_in(state, first, last, next, to, to_last, to_next);
+	}
+	int out(S &state, const E *first, const E *last, const E *&next, B *to, B *to_last, B *&to_next) const
+	{
+		return do_out(state, first, last, next, to, to_last, to_next);
+	}
+	int length(S &state, const E *first, const E *last, size_t most) const { return do_length(state, first, last, most); }
+	static size_t __cdecl _Getcat() { return locale::ctype; }
+	virtual ~codecvt() {}
+
+protected:
+	void _Init(const _Locinfo &from) { how_ = from._Getcvt(); }
+	virtual int do_in(S &, const B *first, const B *, const B *&next, E *to, E *, E *&to_next) const
+	{
+		next = first;
+		to_next = to;
+		return noconv;
+	}
+	virtual int do_out(S &, const E *first, const E *, const E *&next, B *to, B *, B *&to_next) const
+	{
+		next = first;
+		to_next = to;
+		return noconv;
+	}
+	virtual int do_length(S &, const E *first, const E *last, size_t most) const { return int(most < size_t(last - first) ? most : last - first); }
+
+private:
+	_Cvtvec how_;
+};
+
+/* Wide characters are kept as the bytes of the code page. */
+template <>
+class EXPORT codecvt<wchar_t, char, mbstate_t> : public codecvt_base {
+public:
+	static locale::id id;
+	explicit codecvt(size_t references = 0) : codecvt_base(references) { how_ = ::_Getcvt(); }
+	codecvt(const _Locinfo &from, size_t references = 0) : codecvt_base(references) { _Init(from); }
+	int in(int &state, const char *first, const char *last, const char *&next, wchar_t *to, wchar_t *to_last, wchar_t *&to_next) const
+	{
+		return do_in(state, first, last, next, to, to_last, to_next);
+	}
+	int out(int &state, const wchar_t *first, const wchar_t *last, const wchar_t *&next, char *to, char *to_last, char *&to_next) const
+	{
+		return do_out(state, first, last, next, to, to_last, to_next);
+	}
+	int length(int &state, const wchar_t *first, const wchar_t *last, size_t most) const { return do_length(state, first, last, most); }
+	static size_t __cdecl _Getcat() { return locale::ctype; }
+	virtual ~codecvt() {}
+
+protected:
+	void _Init(const _Locinfo &from) { how_ = from._Getcvt(); }
+	virtual int do_in(int &, const char *, const char *, const char *&, wchar_t *, wchar_t *, wchar_t *&) const;
+	virtual int do_out(int &, const wchar_t *, const wchar_t *, const wchar_t *&, char *, char *, char *&) const;
+	virtual int do_length(int &, const wchar_t *, const wchar_t *, size_t) const;
+	virtual bool do_always_noconv() const { return false; }
+	virtual int do_max_length() const { return 5; }
+	virtual int do_encoding() const { return 0; }
+
+private:
+	_Cvtvec how_;
+};
