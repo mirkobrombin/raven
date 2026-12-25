@@ -741,3 +741,37 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *about)
 	ExitThread(1);
 }
 #endif
+
+int raven_entry(void)
+{
+	static void (*const parts[])(void) = {objects, levels, surfaces, surface_faces, locks, colors, between, palettes, clippers};
+#ifdef SHOW_LINES
+	SetUnhandledExceptionFilter(crashed);
+#endif
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	window = CreateWindowExA(0, "STATIC", "surfaces", WS_POPUP, 20, 20, 64, 48, NULL, NULL, NULL, NULL);
+	for (int part = 0; part < (int)ARRAYSIZE(parts); ++part) {
+#ifdef SHOW_LINES
+		/* A call the library does not survive ends its part alone. */
+		const HANDLE thread = CreateThread(NULL, 0, run_part, (void *)parts[part], 0, NULL);
+		const DWORD start = GetTickCount();
+		DWORD ended;
+		MSG message;
+		while ((ended = MsgWaitForMultipleObjects(1, &thread, FALSE, 1000, QS_ALLINPUT)) != WAIT_OBJECT_0 && GetTickCount() - start < 20000)
+			while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE))
+				DispatchMessageA(&message);
+		if (ended != WAIT_OBJECT_0)
+			note("part %d hangs\n", part);
+#else
+		run_part((void *)parts[part]);
+#endif
+	}
+	note("left %d", left(seven));
+	note(" %d", left(one));
+	note("\n");
+	measured_end();
+	return 0;
+}
