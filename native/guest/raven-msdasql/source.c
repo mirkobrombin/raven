@@ -283,3 +283,59 @@ static HRESULT WINAPI properties_GetProperties(IDBProperties *face, ULONG count,
 	const BOOL early = !count && !self->connected;
 	return bag_get(&self->values, early ? 1 : count, early ? &first_set : sets, out_count, out, read_driver, self);
 }
+
+static HRESULT WINAPI properties_GetPropertyInfo(IDBProperties *face, ULONG count, const DBPROPIDSET *sets, ULONG *out_count, DBPROPINFOSET **out,
+	OLECHAR **texts)
+{
+	source *const self = CONTAINING_RECORD(face, source, properties);
+	const BOOL early = !count && !self->connected;
+	return bag_info(&self->values, early ? 1 : count, early ? &first_set : sets, out_count, out, texts);
+}
+
+static HRESULT WINAPI properties_SetProperties(IDBProperties *face, ULONG count, DBPROPSET *sets)
+{
+	source *const self = CONTAINING_RECORD(face, source, properties);
+	HRESULT status;
+	ULONG set, index;
+	/* The connection is made with what was set before. */
+	for (set = 0; self->connected && set < count; ++set)
+		if (IsEqualGUID(&sets[set].guidPropertySet, &DBPROPSET_DBINIT)) {
+			for (index = 0; index < sets[set].cProperties; ++index)
+				sets[set].rgProperties[index].dwStatus = DBPROPSTATUS_NOTSETTABLE;
+			return DB_E_ALREADYINITIALIZED;
+		}
+	status = bag_set(&self->values, count, sets);
+	if (self->connected && SUCCEEDED(status)) {
+		const WCHAR *const catalog = bag_text(&self->values, &DBPROPSET_DATASOURCE, DBPROP_CURRENTCATALOG);
+		if (catalog && !SQL_SUCCEEDED(SQLSetConnectAttrW(self->connection, SQL_ATTR_CURRENT_CATALOG, (SQLPOINTER)catalog, SQL_NTS)))
+			return fail(SQL_HANDLE_DBC, self->connection, &IID_IDBProperties);
+	}
+	return status;
+}
+
+static IDBPropertiesVtbl properties_methods = {properties_QueryInterface, properties_AddRef, properties_Release, properties_GetProperties,
+	properties_GetPropertyInfo, properties_SetProperties};
+
+static HRESULT WINAPI sessions_CreateSession(IDBCreateSession *face, IUnknown *outer, REFIID riid, IUnknown **out)
+{
+	source *const self = CONTAINING_RECORD(face, source, sessions);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return outer ? DB_E_NOAGGREGATION : self->connected ? create_session(self, riid, out) : E_UNEXPECTED;
+}
+
+static IDBCreateSessionVtbl sessions_methods = {sessions_QueryInterface, sessions_AddRef, sessions_Release, sessions_CreateSession};
+
+static HRESULT WINAPI literals_GetKeywords(IDBInfo *face, LPOLESTR *out)
+{
+	source *const self = CONTAINING_RECORD(face, source, literals);
+	SQLSMALLINT length = 0;
+	if (!out)
+		return E_INVALIDARG;
+	if (!(*out = CoTaskMemAlloc(8192 * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	**out = 0;
+	SQLGetInfoW(self->connection, SQL_KEYWORDS, *out, 8192 * sizeof(WCHAR), &length);
+	return S_OK;
+}
