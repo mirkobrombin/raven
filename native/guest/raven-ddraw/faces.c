@@ -57,3 +57,86 @@ static ULONG WINAPI surface_release(face7 *self)
 }
 
 /* ---- what hangs on a surface ---- */
+
+static HRESULT WINAPI surface_attach(face7 *self, face7 *what)
+{
+	surface *const to = surface_of(self), *const hung = surface_of(what);
+	if (!hung)
+		return DDERR_INVALIDPARAMS;
+	if (hung == to)
+		return DDERR_CANNOTATTACHSURFACE;
+	ENTER;
+	for (const attachment *at = to->attached; at; at = at->next)
+		if (at->what == hung)
+			ANSWER(DDERR_SURFACEALREADYATTACHED);
+	const BOOL depth = (hung->about.ddsCaps.dwCaps & DDSCAPS_ZBUFFER) != 0, level = hung->about.ddsCaps.dwCaps & to->about.ddsCaps.dwCaps & DDSCAPS_TEXTURE && hung->about.dwWidth < to->about.dwWidth;
+	if ((!depth && !level) || (depth && (hung->about.dwWidth != to->about.dwWidth || hung->about.dwHeight != to->about.dwHeight)))
+		ANSWER(DDERR_CANNOTATTACHSURFACE);
+	ANSWER(attach(to, hung, version_of(what), FALSE));
+}
+static HRESULT WINAPI surface_detach(face7 *self, DWORD flags, face7 *what)
+{
+	surface *const from = surface_of(self), *const hung = surface_of(what);
+	if (flags)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	HRESULT status = what ? DDERR_SURFACENOTATTACHED : DD_OK;
+	for (attachment **at = &from->attached; *at;) {
+		attachment *const now = *at;
+		if (what && now->what != hung) {
+			at = &now->next;
+			continue;
+		}
+		if (now->own) {
+			if (what)
+				ANSWER(DDERR_CANNOTDETACHSURFACE);
+			at = &now->next;
+			continue;
+		}
+		*at = now->next;
+		release_face(&now->what->faces[now->version]);
+		release(now);
+		status = DD_OK;
+		if (what)
+			break;
+	}
+	ANSWER(status);
+}
+static HRESULT WINAPI surface_each(face7 *self, void *context, LPDDENUMSURFACESCALLBACK7 tell)
+{
+	surface *const from = surface_of(self);
+	if (!tell)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	for (attachment *at = from->attached, *next; at; at = next) {
+		next = at->next;
+		if (tell_surface(at->what, version_of(self), context, tell) == DDENUMRET_CANCEL)
+			break;
+	}
+	ANSWER(DD_OK);
+}
+
+static BOOL has_caps(const surface *what, const DDSCAPS2 *wanted, BOOL wide)
+{
+	const DDSCAPS2 *const caps = &what->about.ddsCaps;
+	return (caps->dwCaps & wanted->dwCaps) == wanted->dwCaps && (!wide || (caps->dwCaps2 & wanted->dwCaps2) == wanted->dwCaps2);
+}
+static HRESULT WINAPI surface_attached(face7 *self, DDSCAPS2 *wanted, face7 **out)
+{
+	surface *const from = surface_of(self);
+	surface *found = NULL;
+	if (!wanted || !out)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	ENTER;
+	/* From one of the surfaces that take turns the way leads to the next. */
+	if (from->back && has_caps(from->back, wanted, longer(self)))
+		found = from->back;
+	for (const attachment *at = from->attached; at && !found; at = at->next)
+		if (has_caps(at->what, wanted, longer(self)))
+			found = at->what;
+	*out = found ? surface_face(found, version_of(self)) : NULL;
+	ANSWER(found ? DD_OK : DDERR_NOTFOUND);
+}
+
+/* ---- drawing ---- */
