@@ -187,3 +187,98 @@ istream &istream::ignore(int most, int end)
 	}
 	return *this;
 }
+
+istream &istream::read(char *to, int size)
+{
+	if (ipfx(1)) {
+		count_ = rdbuf()->sgetn(to, size);
+		if (count_ < size)
+			state_ |= eofbit | failbit;
+		isfx();
+	}
+	return *this;
+}
+istream &istream::read(unsigned char *to, int size) { return read(reinterpret_cast<char *>(to), size); }
+istream &istream::read(signed char *to, int size) { return read(reinterpret_cast<char *>(to), size); }
+
+int istream::peek()
+{
+	if (!ipfx(1))
+		return EOF;
+	const int letter = rdbuf()->sgetc();
+	isfx();
+	return letter;
+}
+
+istream &istream::putback(char letter)
+{
+	if (good()) {
+		lockbuf();
+		if (rdbuf()->sputbackc(letter) == EOF)
+			clear(state_ | failbit);
+		unlockbuf();
+	}
+	return *this;
+}
+
+int istream::sync()
+{
+	lockbuf();
+	const int answer = rdbuf()->sync();
+	unlockbuf();
+	if (answer == EOF)
+		clear(state_ | badbit | failbit);
+	return answer;
+}
+
+istream &istream::seekg(streampos place)
+{
+	lockbuf();
+	if (rdbuf()->seekpos(place, in) == EOF)
+		clear(state_ | failbit);
+	unlockbuf();
+	return *this;
+}
+istream &istream::seekg(streamoff by, ios::seek_dir from)
+{
+	lockbuf();
+	if (rdbuf()->seekoff(by, from, in) == EOF)
+		clear(state_ | failbit);
+	unlockbuf();
+	return *this;
+}
+streampos istream::tellg()
+{
+	lockbuf();
+	const streampos place = rdbuf()->seekoff(0, cur, in);
+	unlockbuf();
+	if (place == EOF)
+		clear(state_ | failbit);
+	return place;
+}
+
+istream &istream::operator>>(istream &(__cdecl *change)(istream &))
+{
+	change(*this);
+	return *this;
+}
+istream &istream::operator>>(ios &(__cdecl *change)(ios &))
+{
+	change(*this);
+	return *this;
+}
+
+istream &istream::operator>>(char &to)
+{
+	if (ipfx(0)) {
+		const int letter = rdbuf()->sbumpc();
+		if (letter == EOF)
+			state_ |= eofbit | badbit;
+		else
+			to = char(letter);
+		isfx();
+	}
+	return *this;
+}
+istream &istream::operator>>(unsigned char &to) { return *this >> reinterpret_cast<char &>(to); }
+istream &istream::operator>>(signed char &to) { return *this >> reinterpret_cast<char &>(to); }
