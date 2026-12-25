@@ -224,3 +224,44 @@ OPERATION(-)
 OPERATION(*)
 OPERATION(/)
 #undef OPERATION
+
+template <class N>
+complex<N> __cdecl operator+(const complex<N> &one)
+{
+	return one;
+}
+template <class N>
+complex<N> __cdecl operator-(const complex<N> &one)
+{
+	return complex<N>(-one.real(), -one.imag());
+}
+template <class N>
+bool __cdecl operator==(const complex<N> &one, const complex<N> &two)
+{
+	return one.real() == two.real() && one.imag() == two.imag();
+}
+template <class N>
+bool __cdecl operator==(const complex<N> &one, const N &two)
+{
+	return one.real() == two && one.imag() == 0;
+}
+template <class N>
+bool __cdecl operator==(const N &one, const complex<N> &two)
+{
+	return one == two.real() && two.imag() == 0;
+}
+template <class N>
+bool __cdecl operator!=(const complex<N> &one, const complex<N> &two)
+{
+	return !operator==<N>(one, two);
+}
+template <class N>
+bool __cdecl operator!=(const complex<N> &one, const N &two)
+{
+	return !operator==<N>(one, two);
+}
+template <class N>
+bool __cdecl operator!=(const N &one, const complex<N> &two)
+{
+	return !operator==<N>(one, two);
+}
