@@ -104,3 +104,78 @@ void register_names(const Rare &rare)
 		call.ret(done);
 	});
 }
+
+// SetEnvironmentStrings(block): the variables of the block, "NAME=value" one after the other, take the place of all there are.
+void set_environment(const Rare &rare, ApiCall &call, bool wide)
+{
+	std::vector<std::u16string> wanted, there;
+	const auto take = [&](uint64_t at, bool letters) {
+		std::vector<std::u16string> lines;
+		while (at) {
+			const auto wide_line = letters ? call.wide(at) : std::u16string();
+			const auto narrow_line = letters ? std::string() : call.narrow(at);
+			if (wide_line.empty() && narrow_line.empty())
+				break;
+			at += letters ? (wide_line.size() + 1) * 2 : narrow_line.size() + 1;
+			lines.push_back(letters ? wide_line : from_ansi(narrow_line, system_ansi_page()));
+		}
+		return lines;
+	};
+	// A name may begin with the sign, as those of the current folders of drives do.
+	const auto split = [](const std::u16string &line) { return line.find(u'=', 1); };
+	const auto set = [&](const std::u16string &name, const std::u16string *value) {
+		auto inner = call.with({0, 0});
+		const auto lend = [&](const std::u16string &text) {
+			std::vector<uint8_t> bytes((text.size() + 1) * 2, 0);
+			std::memcpy(bytes.data(), text.data(), text.size() * 2);
+			return inner.lend(std::move(bytes));
+		};
+		const uint64_t first = lend(name), second = value ? lend(*value) : 0;
+		auto change = inner.with({first, second});
+		rare.registry.handler("SetEnvironmentVariableW")(change);
+	};
+	wanted = take(call[0], wide);
+	if (std::any_of(wanted.begin(), wanted.end(), [&](const auto &line) { return split(line) == std::u16string::npos; })) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	const uint64_t block = rare.ask(call, "GetEnvironmentStringsW", {});
+	there = take(block, true);
+	rare.ask(call, "FreeEnvironmentStringsW", {block});
+	for (const auto &line : there)
+		if (split(line) != std::u16string::npos)
+			set(line.substr(0, split(line)), nullptr);
+	for (const auto &line : wanted) {
+		const auto value = line.substr(split(line) + 1);
+		set(line.substr(0, split(line)), &value);
+	}
+	call.ret(1);
+}
+
+/* ---- serial ports ---- */
+
+constexpr uint32_t state_size = 28, config_size = 52, state_at = 8;
+
+// COMMCONFIG: its size, its version, the state of the port, and the kind of the port, which is a serial one.
+std::vector<uint8_t> configuration(const std::vector<uint8_t> &state)
+{
+	std::vector<uint8_t> bytes(config_size, 0);
+	const auto put = [&](size_t at, uint32_t value) { std::memcpy(bytes.data() + at, &value, 4); };
+	put(0, config_size);
+	put(4, 1);
+	std::copy(state.begin(), state.end(), bytes.begin() + state_at);
+	put(state_at + state_size, 1);
+	return bytes;
+}
+
+void give_configuration(ApiCall &call, const std::vector<uint8_t> &state)
+{
+	const bool fits = call.load<uint32_t>(call[2]) >= config_size;
+	call.store<uint32_t>(call[2], config_size);
+	if (!fits || !call[1]) {
+		call.fail(error_insufficient_buffer);
+		return;
+	}
+	call.write(call[1], configuration(state));
+	call.ret(1);
+}
