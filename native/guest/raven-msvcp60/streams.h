@@ -804,3 +804,101 @@ public:
 		_Tidy();
 		_Init(from.c_str(), from.size(), mode_);
 	}
+
+protected:
+	virtual I overflow(I letter = T::eof())
+	{
+		if (mode_ & ALLOCATED && mode_ & APPEND && base::pptr() && high_ && base::pptr() < high_)
+			base::pbump(int(high_ - base::pptr()));
+		if (T::eq_int_type(T::eof(), letter))
+			return T::not_eof(letter);
+		if (mode_ & NO_WRITE)
+			return T::eof();
+		if (base::pptr() && base::pptr() < base::epptr()) {
+			*base::_Pninc() = T::to_char_type(letter);
+			return letter;
+		}
+		const size_t before = base::pptr() ? base::epptr() - base::eback() : 0, written = base::pptr() ? base::pptr() - base::eback() : 0,
+			read = base::gptr() ? base::gptr() - base::eback() : 0;
+		size_t room = before / 2 < LEAST ? before + LEAST : before + before / 2;
+		E *const made = allocator_.allocate(room), *const old = base::eback();
+		if (before)
+			T::copy(made, old, before);
+		if (mode_ & ALLOCATED)
+			allocator_.deallocate(old, before);
+		mode_ |= ALLOCATED;
+		base::setp(made, made + written, made + room);
+		if (!before || mode_ & NO_READ)
+			base::setg(made, nullptr, made);
+		else
+			base::setg(made, made + read, made + written + 1);
+		if (mode_ & NO_READ)
+			base::setg(made, made, made);
+		else if (!before)
+			base::setg(made, made, made + 1);
+		high_ = made + written;
+		*base::_Pninc() = T::to_char_type(letter);
+		return letter;
+	}
+	virtual I pbackfail(I letter = T::eof())
+	{
+		if (!base::gptr() || base::gptr() <= base::eback()
+			|| (!T::eq_int_type(T::eof(), letter) && !T::eq(T::to_char_type(letter), base::gptr()[-1]) && mode_ & NO_WRITE))
+			return T::eof();
+		base::gbump(-1);
+		if (!T::eq_int_type(T::eof(), letter))
+			*base::gptr() = T::to_char_type(letter);
+		return T::not_eof(letter);
+	}
+	virtual I underflow()
+	{
+		if (!base::gptr())
+			return T::eof();
+		if (base::gptr() < base::egptr())
+			return T::to_int_type(*base::gptr());
+		if (mode_ & NO_READ || !base::pptr() || (base::pptr() <= base::gptr() && (!high_ || high_ <= base::gptr())))
+			return T::eof();
+		if (!high_ || high_ < base::pptr())
+			high_ = base::pptr();
+		base::setg(base::eback(), base::gptr(), high_);
+		return T::to_int_type(*base::gptr());
+	}
+	virtual streampos seekoff(streamoff offset, ios_base::seekdir way, int which = ios_base::in | ios_base::out)
+	{
+		if (base::pptr() && (!high_ || high_ < base::pptr()))
+			high_ = base::pptr();
+		E *const begin = base::eback();
+		const bool reads = which & ios_base::in && base::gptr(), writes = which & ios_base::out && base::pptr();
+		if (!reads && !writes)
+			return streampos(-1);
+		E *const end = high_ && !(mode_ & NO_WRITE) ? high_ : base::egptr();
+		if (way == ios_base::end)
+			offset += streamoff(end - begin);
+		else if (way == ios_base::cur) {
+			if (reads && writes)
+				return streampos(-1);
+			offset += streamoff((reads ? base::gptr() : base::pptr()) - begin);
+		} else if (way != ios_base::beg)
+			return streampos(-1);
+		if (offset < 0 || offset > streamoff(end - begin))
+			return streampos(-1);
+		if (reads)
+			base::setg(begin, begin + offset, base::egptr() < begin + offset ? begin + offset : base::egptr());
+		if (writes)
+			base::setp(base::pbase(), begin + offset, base::epptr());
+		return streampos(offset);
+	}
+	virtual streampos seekpos(streampos to, int which = ios_base::in | ios_base::out)
+	{
+		return streamoff(to) == -1 ? streampos(-1) : seekoff(streamoff(to), ios_base::beg, which);
+	}
+	void _Init(const E *from, size_t count, int mode)
+	{
+		base::_Init();
+		high_ = nullptr;
+		saved_ = nullptr;
+		mode_ = mode;
+		spare_ = 0;
+		if (!count || (mode_ & (NO_READ | NO_WRITE)) == (NO_READ | NO_WRITE))
+			return;
+		E *const made = allocator_.allocate(count);
