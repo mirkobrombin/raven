@@ -165,3 +165,82 @@ static void check_process(IWbemServices *services)
 	IEnumWbemClassObject_Release(events);
 	SysFreeString(language);
 }
+
+static void check_registry(IWbemServices *services)
+{
+	static const WCHAR place[] = L"Software\\Raven Management Test";
+	const DWORD user = 0x80000001;
+	IWbemClassObject *in, *out;
+	WCHAR text[32];
+	DWORD size = sizeof text, value = 0;
+	LONG low = 0;
+	BSTR *names;
+	VARIANT list;
+	in = parameters(services, L"StdRegProv", L"CreateKey");
+	put_number(in, L"hDefKey", user);
+	put_text(in, L"sSubKeyName", L"Software\\Raven Management Test\\inner");
+	out = run(services, L"StdRegProv", L"CreateKey", in);
+	CHECK(!number(out, L"ReturnValue"));
+	IWbemClassObject_Release(out);
+	in = parameters(services, L"StdRegProv", L"SetStringValue");
+	put_number(in, L"hDefKey", user);
+	put_text(in, L"sSubKeyName", place);
+	put_text(in, L"sValueName", L"word");
+	put_text(in, L"sValue", L"kept");
+	out = run(services, L"StdRegProv", L"SetStringValue", in);
+	CHECK(!number(out, L"ReturnValue"));
+	IWbemClassObject_Release(out);
+	CHECK(!RegGetValueW(HKEY_CURRENT_USER, place, L"word", RRF_RT_REG_SZ, NULL, text, &size) && !lstrcmpW(text, L"kept"));
+	value = 77;
+	CHECK(!RegSetKeyValueW(HKEY_CURRENT_USER, place, L"count", REG_DWORD, &value, sizeof value));
+	in = parameters(services, L"StdRegProv", L"GetDWORDValue");
+	put_number(in, L"hDefKey", user);
+	put_text(in, L"sSubKeyName", place);
+	put_text(in, L"sValueName", L"count");
+	out = run(services, L"StdRegProv", L"GetDWORDValue", in);
+	CHECK(!number(out, L"ReturnValue") && number(out, L"uValue") == 77);
+	IWbemClassObject_Release(out);
+	in = parameters(services, L"StdRegProv", L"EnumKey");
+	put_number(in, L"hDefKey", user);
+	put_text(in, L"sSubKeyName", place);
+	out = run(services, L"StdRegProv", L"EnumKey", in);
+	CHECK(!number(out, L"ReturnValue") && !IWbemClassObject_Get(out, L"sNames", 0, &list, NULL, NULL) && V_VT(&list) == (VT_ARRAY | VT_BSTR));
+	CHECK(!SafeArrayGetLBound(V_ARRAY(&list), 1, &low) && !SafeArrayAccessData(V_ARRAY(&list), (void **)&names) && !lstrcmpW(names[0], L"inner"));
+	SafeArrayUnaccessData(V_ARRAY(&list));
+	VariantClear(&list);
+	IWbemClassObject_Release(out);
+	/* What is not there is told by the number Windows has for it. */
+	in = parameters(services, L"StdRegProv", L"GetStringValue");
+	put_number(in, L"hDefKey", user);
+	put_text(in, L"sSubKeyName", place);
+	put_text(in, L"sValueName", L"nothing");
+	out = run(services, L"StdRegProv", L"GetStringValue", in);
+	CHECK(number(out, L"ReturnValue") != 0);
+	IWbemClassObject_Release(out);
+	RegDeleteTreeW(HKEY_CURRENT_USER, place);
+}
+
+static void check_ties(IWbemServices *services)
+{
+	ULONG total;
+	IWbemClassObject *one = first(services, L"SELECT * FROM Win32_LogicalDisk WHERE DeviceID = 'C:'", &total);
+	CHECK(one && total == 1 && number(one, L"DriveType") == DRIVE_FIXED);
+	IWbemClassObject_Release(one);
+	one = first(services, L"ASSOCIATORS OF {Win32_LogicalDisk.DeviceID='C:'} WHERE AssocClass = Win32_LogicalDiskToPartition", &total);
+	CHECK(one && total == 1 && says(one, L"__CLASS", L"Win32_DiskPartition"));
+	IWbemClassObject_Release(one);
+	one = first(services, L"REFERENCES OF {Win32_LogicalDisk.DeviceID='C:'} WHERE ResultClass = Win32_LogicalDiskToPartition", &total);
+	CHECK(one && total == 1);
+	IWbemClassObject_Release(one);
+	one = first(services, L"SELECT Name, State FROM Win32_Service", &total);
+	CHECK(one && total > 3);
+	IWbemClassObject_Release(one);
+	one = first(services, L"SELECT * FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = TRUE", &total);
+	if (one)
+		IWbemClassObject_Release(one);
+	one = first(services, L"SELECT Bias FROM Win32_TimeZone", &total);
+	CHECK(one && total == 1);
+	IWbemClassObject_Release(one);
+}
+
+typedef NTSTATUS (WINAPI *query_process)(HANDLE, ULONG, void *, ULONG, ULONG *);
