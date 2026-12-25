@@ -87,3 +87,68 @@ ATOM WINAPI AtlWinModuleRegisterClassExA(atl_win_module *module, const WNDCLASSE
 	LeaveCriticalSection(&module->lock);
 	return atom;
 }
+
+ATOM WINAPI AtlWinModuleRegisterWndClassInfoW(atl_win_module *module, const atl_base_module *base, atl_class_w *info, WNDPROC *over)
+{
+	BOOL fresh;
+	ATOM atom;
+	EnterCriticalSection(&module->lock);
+	fresh = !info->atom;
+	atom = atl_register_W(info, base->instance, over);
+	if (fresh)
+		keep_class(module, atom);
+	LeaveCriticalSection(&module->lock);
+	return atom;
+}
+
+ATOM WINAPI AtlWinModuleRegisterWndClassInfoA(atl_win_module *module, const atl_base_module *base, atl_class_a *info, WNDPROC *over)
+{
+	BOOL fresh;
+	ATOM atom;
+	EnterCriticalSection(&module->lock);
+	fresh = !info->atom;
+	atom = atl_register_A(info, base->instance, over);
+	if (fresh)
+		keep_class(module, atom);
+	LeaveCriticalSection(&module->lock);
+	return atom;
+}
+
+HRESULT WINAPI AtlWinModuleTerm(atl_win_module *module, HINSTANCE instance)
+{
+	int index;
+	if (!module)
+		return E_INVALIDARG;
+	if (!module->size)
+		return S_OK;
+	if (module->size != sizeof(*module))
+		return E_INVALIDARG;
+	for (index = 0; index < module->atom_count; index++)
+		UnregisterClassW(MAKEINTATOM(module->atoms[index]), instance);
+	if (module->atoms)
+		atl_free(module->atoms);
+	module->atoms = NULL;
+	module->atom_count = module->atom_room = 0;
+	module->list = NULL;
+	DeleteCriticalSection(&module->lock);
+	module->size = 0;
+	return S_OK;
+}
+
+/* A printer's settings with narrow texts; what the driver keeps behind them follows. */
+DEVMODEA *WINAPI AtlDevModeW2A(DEVMODEA *out, const DEVMODEW *in)
+{
+	const BYTE *const wide = (const BYTE *)in;
+	const DWORD wide_rest = FIELD_OFFSET(DEVMODEW, dmLogPixels), narrow_rest = FIELD_OFFSET(DEVMODEA, dmLogPixels);
+	DWORD rest;
+	if (!in || !out)
+		return NULL;
+	WideCharToMultiByte(CP_ACP, 0, in->dmDeviceName, -1, (char *)out->dmDeviceName, CCHDEVICENAME, NULL, NULL);
+	memcpy(&out->dmSpecVersion, &in->dmSpecVersion, FIELD_OFFSET(DEVMODEW, dmFormName) - FIELD_OFFSET(DEVMODEW, dmSpecVersion));
+	WideCharToMultiByte(CP_ACP, 0, in->dmFormName, -1, (char *)out->dmFormName, CCHFORMNAME, NULL, NULL);
+	rest = in->dmSize > wide_rest ? in->dmSize - wide_rest : 0;
+	memcpy((BYTE *)out + narrow_rest, wide + wide_rest, rest);
+	out->dmSize = (WORD)(narrow_rest + rest);
+	memcpy((BYTE *)out + out->dmSize, wide + in->dmSize, in->dmDriverExtra);
+	return out;
+}
