@@ -518,3 +518,80 @@ std::u16string with_separator(const std::u16string &picture, std::u16string_view
 }
 
 }
+
+// The registry follows the host's locale: what is there for another one is written anew, as Windows does when the user picks a region.
+static void write_locale_settings(NativeRegistry &hive)
+{
+	const auto &user = user_locale();
+	const OpenKey own(hive, current_user, settings_place);
+	const auto number = hexadecimal(user.id, 8);
+	if (!own.key)
+		return;
+	if (read_text(hive, own.key, u"Locale") != number) {
+		for (const auto &setting : setting_names)
+			write_text(hive, own.key, setting.name, locale_text(user, setting.type).value_or(u""));
+		write_text(hive, own.key, u"Locale", number);
+		write_text(hive, own.key, u"LocaleName", user.name);
+		const OpenKey place(hive, current_user, std::u16string(settings_place) + u"\\Geo");
+		if (place.key) {
+			write_text(hive, place.key, u"Nation", locale_text(user, 0x5b).value_or(u"244"));
+			write_text(hive, place.key, u"Name", locale_text(user, 0x5a).value_or(u"US"));
+		}
+	}
+	const OpenKey languages(hive, local_machine, u"System\\CurrentControlSet\\Control\\Nls\\Language");
+	const auto system = hexadecimal(system_locale().id, 4);
+	if (languages.key && read_text(hive, languages.key, u"Default") != system) {
+		write_text(hive, languages.key, u"Default", system);
+		write_text(hive, languages.key, u"InstallLanguage", hexadecimal(interface_locale().id, 4));
+	}
+	const OpenKey pages(hive, local_machine, u"System\\CurrentControlSet\\Control\\Nls\\CodePage");
+	const auto ansi = widen_ascii(std::to_string(system_ansi_page())), oem = widen_ascii(std::to_string(system_oem_page()));
+	if (pages.key && (read_text(hive, pages.key, u"ACP") != ansi || read_text(hive, pages.key, u"OEMCP") != oem)) {
+		write_text(hive, pages.key, u"ACP", ansi);
+		write_text(hive, pages.key, u"OEMCP", oem);
+		write_text(hive, pages.key, u"MACCP", locale_text(system_locale(), 0x1011).value_or(u"10000"));
+	}
+}
+
+LocaleSettings::LocaleSettings(NativeRegistry &hive) : hive(hive) { write_locale_settings(hive); }
+
+void LocaleSettings::load()
+{
+	if (loaded)
+		return;
+	loaded = true;
+	uint64_t key = 0;
+	if (hive.open(current_user, settings_place, key))
+		return;
+	if (read_text(hive, key, u"Locale") == hexadecimal(user_locale().id, 8))
+		for (const auto &setting : setting_names) {
+			const auto value = read_text(hive, key, setting.name);
+			if (value && *value != locale_text(user_locale(), setting.type) && std::find(std::begin(fixed_types), std::end(fixed_types), setting.type) == std::end(fixed_types))
+				changes[setting.type] = *value;
+		}
+	hive.close(key);
+}
+
+std::optional<std::u16string> LocaleSettings::changed(uint32_t type)
+{
+	const std::lock_guard lock(guard);
+	load();
+	const auto found = changes.find(type);
+	return found == changes.end() ? std::nullopt : std::optional(found->second);
+}
+
+std::optional<std::u16string> LocaleSettings::text(const Locale &locale, uint32_t type)
+{
+	if (locale.id != user_locale().id)
+		return locale_text(locale, type);
+	const std::lock_guard lock(guard);
+	load();
+	if (changes.empty())
+		return locale_text(locale, type);
+	if (const auto found = changes.find(type); found != changes.end())
+		return found->second;
+	return text_from(locale, type, [&](uint32_t kind) -> std::optional<std::u16string> {
+		const auto found = changes.find(kind);
+		return found != changes.end() ? found->second : field(locale.record, kind);
+	});
+}
