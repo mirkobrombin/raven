@@ -462,3 +462,76 @@ static void put_rows(const DWORD *rows, UINT most, DWORD *to)
 			*to++ = rows[row_place(row, column + 1)];
 		}
 }
+
+HRESULT WINAPI D3DXTessellateNPatches(ID3DXMesh *in, const DWORD *adjacency, float segments, BOOL quadratic, ID3DXMesh **out, ID3DXBuffer **adjacency_out)
+{
+	D3DVERTEXELEMENT9 elements[MAX_FVF_DECL_SIZE];
+	IDirect3DDevice9 *device = NULL;
+	ID3DXMesh *made = NULL;
+	ID3DXBuffer *joined = NULL;
+	if (!in || !out || !(segments >= 1) || segments > 1024 || FAILED(in->lpVtbl->GetDeclaration(in, elements)) || !find_element(elements, D3DDECLUSAGE_POSITION, 0) ||
+		!find_element(elements, D3DDECLUSAGE_NORMAL, 0))
+		return D3DERR_INVALIDCALL;
+	const DWORD faces = in->lpVtbl->GetNumFaces(in), vertices = in->lpVtbl->GetNumVertices(in);
+	const UINT most = (UINT)ceil(segments), each = row_place(most + 1, 0), cut = most * most;
+	const size_t room = vertices + (size_t)faces * (each - 3);
+	if (!faces || room > 0x7fffffff / 64 || (size_t)faces * cut > 0x7fffffff / 64)
+		return D3DERR_INVALIDCALL;
+	bender own = {.elements = elements, .size = in->lpVtbl->GetNumBytesPerVertex(in), .most = most, .segments = segments, .quadratic = quadratic, .count = vertices};
+	DWORD *const corners = read_indices((ID3DXBaseMesh *)in), *const rows = ALLOC((size_t)faces * each * sizeof *rows);
+	DWORD *const indices = ALLOC((size_t)faces * cut * 3 * sizeof *indices), *attributes = NULL, *from = NULL;
+	own.points = ALLOC(room * sizeof *own.points);
+	own.to = ALLOC(room * own.size);
+	HRESULT result = corners && rows && indices && own.points && own.to ? D3D_OK : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && adjacency)
+		result = in->lpVtbl->ConvertAdjacencyToPointReps(in, adjacency, own.points);
+	for (DWORD index = 0; SUCCEEDED(result) && !adjacency && index < vertices; ++index)
+		own.points[index] = index;
+	if (SUCCEEDED(result) && SUCCEEDED(result = in->lpVtbl->LockVertexBuffer(in, D3DLOCK_READONLY, (void **)&own.from))) {
+		memcpy(own.to, own.from, (size_t)vertices * own.size);
+		for (DWORD face = 0; face < faces; ++face) {
+			bend_face(&own, corners, adjacency, face, rows);
+			put_rows(rows + (size_t)face * each, most, indices + (size_t)face * cut * 3);
+		}
+		in->lpVtbl->UnlockVertexBuffer(in);
+	}
+	if (SUCCEEDED(result))
+		result = in->lpVtbl->GetDevice(in, &device);
+	if (SUCCEEDED(result)) {
+		const DWORD options = (in->lpVtbl->GetOptions(in) & ~D3DXMESH_32BIT) | (own.count > 0xffff ? D3DXMESH_32BIT : 0);
+		result = D3DXCreateMesh(faces * cut, own.count, options, elements, device, &made);
+		IDirect3DDevice9_Release(device);
+	}
+	void *to;
+	if (SUCCEEDED(result) && SUCCEEDED(result = made->lpVtbl->LockVertexBuffer(made, 0, &to))) {
+		memcpy(to, own.to, (size_t)own.count * own.size);
+		made->lpVtbl->UnlockVertexBuffer(made);
+		result = write_indices((ID3DXBaseMesh *)made, indices);
+	}
+	if (SUCCEEDED(result) && SUCCEEDED(result = in->lpVtbl->LockAttributeBuffer(in, D3DLOCK_READONLY, &from))) {
+		if (SUCCEEDED(result = made->lpVtbl->LockAttributeBuffer(made, 0, &attributes))) {
+			for (DWORD face = 0; face < faces * cut; ++face)
+				attributes[face] = from[face / cut];
+			made->lpVtbl->UnlockAttributeBuffer(made);
+		}
+		in->lpVtbl->UnlockAttributeBuffer(in);
+	}
+	if (SUCCEEDED(result) && adjacency_out && SUCCEEDED(result = D3DXCreateBuffer(faces * cut * 3 * sizeof(DWORD), &joined)))
+		result = join_faces(indices, faces * cut, own.count, own.points, ID3DXBuffer_GetBufferPointer(joined));
+	FREE(corners);
+	FREE(rows);
+	FREE(indices);
+	FREE(own.points);
+	FREE(own.to);
+	if (FAILED(result)) {
+		if (made)
+			made->lpVtbl->Release(made);
+		if (joined)
+			ID3DXBuffer_Release(joined);
+		return result;
+	}
+	*out = made;
+	if (adjacency_out)
+		*adjacency_out = joined;
+	return D3D_OK;
+}
