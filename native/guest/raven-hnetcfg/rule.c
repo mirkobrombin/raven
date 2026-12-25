@@ -152,3 +152,99 @@ static void read_field(rule *self, const WCHAR *name, const WCHAR *value)
 		if (!lstrcmpiW(name, known[index].name))
 			add_part(&self->texts[known[index].text], value);
 }
+
+/* "v2.30|Action=Allow|Active=TRUE|...". */
+static void read_text(rule *self, WCHAR *text)
+{
+	self->enabled = FALSE;
+	while (*text) {
+		const int size = StrCSpnW(text, L"|");
+		const BOOL last = !text[size];
+		WCHAR *value;
+		text[size] = 0;
+		if ((value = StrChrW(text, '='))) {
+			*value++ = 0;
+			read_field(self, text, value);
+		}
+		if (last)
+			break;
+		text += size + 1;
+	}
+}
+
+/* ---- in the registry ---- */
+
+HRESULT rule_store(rule *self)
+{
+	WCHAR *const text = rule_text(self);
+	HKEY key;
+	LONG status;
+	GUID made;
+	if (!text)
+		return E_OUTOFMEMORY;
+	if (!self->place)
+		self->place = RULES_KEY;
+	if (!*self->key && (FAILED(CoCreateGuid(&made)) || !StringFromGUID2(&made, self->key, ARRAYSIZE(self->key)))) {
+		release_memory(text);
+		return E_FAIL;
+	}
+	status = RegCreateKeyExW(HKEY_LOCAL_MACHINE, self->place, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL);
+	if (!status) {
+		status = RegSetValueExW(key, self->key, 0, REG_SZ, (const BYTE *)text, (lstrlenW(text) + 1) * sizeof *text);
+		RegCloseKey(key);
+	}
+	release_memory(text);
+	return HRESULT_FROM_WIN32(status);
+}
+
+HRESULT rule_remove(const rule *self)
+{
+	HKEY key;
+	LONG status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, self->place, 0, KEY_SET_VALUE, &key);
+	if (!status) {
+		status = RegDeleteValueW(key, self->key);
+		RegCloseKey(key);
+	}
+	return HRESULT_FROM_WIN32(status);
+}
+
+int rules_read(const WCHAR *place, rule ***out)
+{
+	HKEY key;
+	DWORD index, values = 0, longest = 0;
+	WCHAR *text;
+	int count = 0;
+	*out = NULL;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, place, 0, KEY_QUERY_VALUE, &key))
+		return 0;
+	RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, &values, NULL, &longest, NULL, NULL);
+	text = allocate(longest + 2 * sizeof *text);
+	*out = allocate((values + 1) * sizeof **out);
+	for (index = 0; text && *out && index < values; ++index) {
+		WCHAR name[260];
+		DWORD name_size = ARRAYSIZE(name), size = longest, type;
+		rule *made;
+		if (RegEnumValueW(key, index, name, &name_size, NULL, &type, (BYTE *)text, &size) || type != REG_SZ || !(made = rule_new()))
+			continue;
+		text[size / sizeof *text] = 0;
+		read_text(made, text);
+		lstrcpynW(made->key, name, ARRAYSIZE(made->key));
+		made->place = place;
+		(*out)[count++] = made;
+	}
+	release_memory(text);
+	RegCloseKey(key);
+	return count;
+}
+
+void rules_free(rule **all, int count)
+{
+	while (count--)
+		if (all[count])
+			thing_Release(all[count]);
+	release_memory(all);
+}
+
+/* ---- the members of a rule ---- */
+
+static HRESULT changed(rule *self) { return *self->key ? rule_store(self) : S_OK; }
