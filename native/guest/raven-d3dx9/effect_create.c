@@ -193,3 +193,77 @@ static HRESULT WINAPI compiler_set_literal(ID3DXEffectCompiler *iface, D3DXHANDL
 	own->flags = literal ? own->flags | D3DX_PARAMETER_LITERAL : own->flags & ~D3DX_PARAMETER_LITERAL;
 	return D3D_OK;
 }
+
+static HRESULT WINAPI compiler_get_literal(ID3DXEffectCompiler *iface, D3DXHANDLE handle, BOOL *literal)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own || !literal)
+		return D3DERR_INVALIDCALL;
+	*literal = (own->flags & D3DX_PARAMETER_LITERAL) != 0;
+	return D3D_OK;
+}
+
+static source_text own_text(const effect *self)
+{
+	const source_text text = {ID3DXBuffer_GetBufferPointer(self->text), ID3DXBuffer_GetBufferSize(self->text), NULL, NULL, NULL, NULL};
+	return text;
+}
+
+static HRESULT WINAPI compiler_compile(ID3DXEffectCompiler *iface, DWORD flags, ID3DXBuffer **out, ID3DXBuffer **errors)
+{
+	const source_text text = own_text(SELF(iface));
+	if (errors)
+		*errors = NULL;
+	return out ? compile_source(&text, NULL, NULL, NULL, "fx_2_0", flags, out, errors) : D3DERR_INVALIDCALL;
+}
+
+static HRESULT WINAPI compiler_compile_shader(ID3DXEffectCompiler *iface, D3DXHANDLE function, const char *target, DWORD flags, ID3DXBuffer **out,
+	ID3DXBuffer **errors, ID3DXConstantTable **table)
+{
+	const source_text text = own_text(SELF(iface));
+	if (!function || !target || !out)
+		return D3DERR_INVALIDCALL;
+	return D3DXCompileShader(text.text, (UINT)text.size, NULL, NULL, function, target, flags, out, errors, table);
+}
+
+static HRESULT create_compiler(const source_text *from, const D3DXMACRO *defines, ID3DXInclude *include, DWORD flags, ID3DXEffectCompiler **out,
+	ID3DXBuffer **errors)
+{
+	static ID3DXEffectCompilerVtbl methods = {.SetLiteral = compiler_set_literal, .GetLiteral = compiler_get_literal, .CompileEffect = compiler_compile,
+		.CompileShader = compiler_compile_shader};
+	ID3DXBuffer *text = NULL, *made = NULL;
+	const void *data;
+	UINT size;
+	if (errors)
+		*errors = NULL;
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	effect *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	HRESULT result = preprocess_source(from, defines, include, &text, errors);
+	if (SUCCEEDED(result)) {
+		const source_text whole = {ID3DXBuffer_GetBufferPointer(text), ID3DXBuffer_GetBufferSize(text), NULL, NULL, NULL, NULL};
+		result = effect_bytes(&whole, NULL, NULL, flags, &made, errors, &data, &size);
+	}
+	if (FAILED(result)) {
+		if (text)
+			ID3DXBuffer_Release(text);
+		FREE(self);
+		return result;
+	}
+	self->text = text;
+	result = start_effect(self, NULL, data, size, flags, NULL, NULL, 0);
+	if (made)
+		ID3DXBuffer_Release(made);
+	if (FAILED(result))
+		return result;
+	memcpy(&methods, &base_methods, sizeof base_methods);
+	self->iface.compiler.lpVtbl = &methods;
+	*out = &self->iface.compiler;
+	return D3D_OK;
+}
+
+FROM_TEXTS(D3DXCreateEffectCompiler, create_compiler, (const D3DXMACRO *defines, ID3DXInclude *include, DWORD flags, ID3DXEffectCompiler **out,
+	ID3DXBuffer **errors), (defines, include, flags, out, errors))
