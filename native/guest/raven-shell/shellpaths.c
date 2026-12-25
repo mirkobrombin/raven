@@ -144,3 +144,73 @@ BOOL WINAPI SHValidateUNC(HWND owner, LPWSTR path, UINT how)
 /* ---- names in the user's language ---- */
 
 static const WCHAR section[] = L".ShellClassInfo", entry[] = L"LocalizedResourceName";
+
+/* The file that says it, and the part and the name in it: a folder has its own, a file has a line in that of its folder. */
+static HRESULT place_of(LPCWSTR path, WCHAR *file, const WCHAR **part, const WCHAR **name)
+{
+	const DWORD attributes = GetFileAttributesW(path);
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+		return HRESULT_FROM_WIN32(GetLastError());
+	lstrcpynW(file, path, MAX_PATH);
+	*part = section;
+	*name = entry;
+	if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+		*part = L"LocalizedFileNames";
+		*name = PathFindFileNameW(path);
+		PathRemoveFileSpecW(file);
+	}
+	return PathAppendW(file, L"desktop.ini") ? S_OK : HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+}
+
+HRESULT WINAPI SHGetLocalizedName(LPCWSTR path, LPWSTR module, UINT room, int *id)
+{
+	WCHAR file[MAX_PATH], line[MAX_PATH + 16];
+	const WCHAR *part, *name;
+	if (!path || !module || !id || !room)
+		return E_INVALIDARG;
+	const HRESULT status = place_of(path, file, &part, &name);
+	if (FAILED(status))
+		return status;
+	*module = 0;
+	*id = 0;
+	/* A folder where nothing was ever named has no such file, which Windows tells apart. */
+	if (part != section && !PathFileExistsW(file))
+		return E_INVALIDARG;
+	if (!GetPrivateProfileStringW(part, name, L"", line, ARRAYSIZE(line), file) || *line != L'@')
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	*id = PathParseIconLocationW(line + 1);
+	*id = *id < 0 ? -*id : *id;
+	return ExpandEnvironmentStringsW(line + 1, module, room) <= room ? S_OK : HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+}
+
+HRESULT WINAPI SHSetLocalizedName(LPCWSTR path, LPCWSTR module, int id)
+{
+	WCHAR file[MAX_PATH], line[MAX_PATH + 16];
+	const WCHAR *part, *name;
+	if (!path || !module || lstrlenW(module) >= MAX_PATH)
+		return E_INVALIDARG;
+	const HRESULT status = place_of(path, file, &part, &name);
+	if (FAILED(status))
+		return status;
+	wsprintfW(line, L"@%s,-%d", module, id);
+	if (!WritePrivateProfileStringW(part, name, line, file))
+		return HRESULT_FROM_WIN32(GetLastError());
+	SetFileAttributesW(file, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+	if (part == section)
+		PathMakeSystemFolderW(path);
+	return S_OK;
+}
+
+HRESULT WINAPI SHRemoveLocalizedName(LPCWSTR path)
+{
+	WCHAR file[MAX_PATH];
+	const WCHAR *part, *name;
+	if (!path)
+		return E_INVALIDARG;
+	const HRESULT status = place_of(path, file, &part, &name);
+	if (FAILED(status))
+		return status;
+	return WritePrivateProfileStringW(part, name, NULL, file) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+/* ---- new links ---- */
