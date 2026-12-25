@@ -244,3 +244,76 @@ static SQLRETURN ask(SQLHSTMT from, REFGUID schema, WCHAR *const *names)
 		return SQLProceduresW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS);
 	return SQLProcedureColumnsW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS, names[3], SQL_NTS);
 }
+
+/* Whether a row is one of those the consumer asked for. A field ODBC left empty is not held against it. */
+static BOOL matches(const cell *cells, const BYTE *restricted, ULONG count, const VARIANT *restrictions)
+{
+	ULONG index;
+	for (index = 0; index < count; ++index) {
+		const cell *const own = cells + restricted[index];
+		VARIANT wanted;
+		BOOL same = TRUE;
+		if (V_VT(restrictions + index) == VT_EMPTY || V_VT(restrictions + index) == VT_NULL || own->null)
+			continue;
+		VariantInit(&wanted);
+		if (SUCCEEDED(VariantChangeType(&wanted, (VARIANT *)(restrictions + index), 0, own->type == DBTYPE_WSTR ? VT_BSTR : VT_I4)))
+			same = own->type != DBTYPE_WSTR ? own->number == V_I4(&wanted) || (own->type == DBTYPE_BOOL && !own->number == !V_I4(&wanted)) :
+				!own->text || !lstrcmpiW(own->text, V_BSTR(&wanted) ? V_BSTR(&wanted) : L"");
+		VariantClear(&wanted);
+		if (!same)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The columns of a schema's rowset. */
+static column *make_columns(const field *fields, int count)
+{
+	column *const made = allocate(count * sizeof *made);
+	int index;
+	for (index = 0; made && index < count; ++index) {
+		const DBTYPE type = fields[index].type;
+		made[index].name = copy_text(fields[index].name);
+		made[index].type = type;
+		made[index].size = type == DBTYPE_WSTR ? LONGEST : type == DBTYPE_GUID ? 16 : type == DBTYPE_DATE ? 8 : type == DBTYPE_UI4 || type == DBTYPE_I4 ? 4 : 2;
+		made[index].precision = type == DBTYPE_UI4 || type == DBTYPE_I4 ? 10 : type == DBTYPE_UI2 || type == DBTYPE_I2 ? 5 : 0xff;
+		made[index].scale = 0xff;
+		made[index].flags = DBCOLUMNFLAGS_ISNULLABLE | DBCOLUMNFLAGS_MAYBENULL | (type == DBTYPE_WSTR ? 0 : DBCOLUMNFLAGS_ISFIXEDLENGTH);
+	}
+	return made;
+}
+
+static HRESULT add_rows(rowset *into, statement *from, int which, ULONG count, const VARIANT *restrictions)
+{
+	const field *const fields = schemas[which].fields;
+	WCHAR (*const texts)[LONGEST] = allocate((MOST_COLUMNS + 1) * sizeof *texts);
+	HRESULT status = texts ? S_OK : E_OUTOFMEMORY;
+	SQLRETURN result = SQL_NO_DATA;
+	while (SUCCEEDED(status) && SQL_SUCCEEDED(result = SQLFetch(from->handle))) {
+		BOOL there[MOST_COLUMNS + 1] = {0};
+		cell cells[MOST_FIELDS];
+		LONG sql_type;
+		DBTYPE type;
+		int index;
+		/* Drivers of older versions have fewer columns, and give them only in order. */
+		for (index = 1; index <= schemas[which].columns; ++index) {
+			SQLLEN length = 0;
+			texts[index][0] = 0;
+			there[index] = SQL_SUCCEEDED(SQLGetData(from->handle, (SQLUSMALLINT)index, SQL_C_WCHAR, texts[index], sizeof *texts, &length)) &&
+				length != SQL_NULL_DATA;
+		}
+		sql_type = schemas[which].type_at ? number_of(texts[schemas[which].type_at]) : 0;
+		type = type_of_sql((SQLSMALLINT)sql_type, schemas[which].unsigned_at && number_of(texts[schemas[which].unsigned_at]) == 1);
+		/* The statistics of the table itself are no index, and the columns of a result no parameters. */
+		if ((fields == indexes && number_of(texts[7]) == SQL_TABLE_STAT) || (fields == procedure_parameters && number_of(texts[5]) == SQL_RESULT_COL))
+			continue;
+		for (index = 0; index < schemas[which].count; ++index)
+			change_value(fields + index, texts[fields[index].from], fields[index].from && there[fields[index].from], sql_type, type, cells + index);
+		if (matches(cells, schemas[which].restricted, count, restrictions))
+			status = rowset_append(into, cells);
+	}
+	if (SUCCEEDED(status) && result != SQL_NO_DATA)
+		status = fail(SQL_HANDLE_STMT, from->handle, &IID_IDBSchemaRowset);
+	release_memory(texts);
+	return status;
+}
