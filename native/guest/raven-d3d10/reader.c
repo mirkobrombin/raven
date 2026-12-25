@@ -177,3 +177,100 @@ static const BYTE *unpack(const type *type, const BYTE *from, BYTE *to)
 			memcpy(to + (columns ? column * 16 + row * 4 : row * 16 + column * 4), from, sizeof(UINT));
 	return from;
 }
+
+static UINT packed_size(const type *type)
+{
+	UINT size = type->rows * type->columns * sizeof(UINT);
+	for (UINT index = 0; index < type->member_count; ++index)
+		size += packed_size(type->members[index].type);
+	return size * MAX(type->elements, 1);
+}
+
+static void read_value(reader *self, const type *type, UINT at, BYTE *to)
+{
+	const BYTE *const from = SUCCEEDED(self->result) && at ? data_at(self, at, packed_size(type)) : NULL;
+	if (from)
+		unpack(type, from, to);
+}
+
+/* ---- variables ---- */
+
+/* The things an object variable names, and which of them each element is. */
+static void *reserve_things(reader *self, variable *own, size_t size)
+{
+	BYTE *const things = reserve(self, things_of(own), size);
+	own->at.objects = (void *)things;
+	for (UINT index = 0; things && own->elements && index < own->type->elements; ++index)
+		own->elements[index].at.objects = (void *)(things + index * size);
+	return things;
+}
+
+static void build(reader *self, variable *own, type *type, BYTE *bytes)
+{
+	if (SUCCEEDED(self->result))
+		self->result = variable_build(own, self->of, type, bytes);
+}
+
+static void read_texts(reader *self, variable *own)
+{
+	const char **const texts = reserve_things(self, own, sizeof *texts);
+	for (UINT index = 0; SUCCEEDED(self->result) && index < things_of(own); ++index)
+		texts[index] = text_at(self, next(self));
+}
+
+static void read_annotations(reader *self, variable **out, UINT *count)
+{
+	const UINT given = next(self);
+	*out = given ? reserve(self, given, sizeof **out) : NULL;
+	for (UINT index = 0; SUCCEEDED(self->result) && index < given; ++index) {
+		variable *const own = &(*out)[index];
+		own->name = text_at(self, next(self));
+		own->flags = D3D10_EFFECT_VARIABLE_ANNOTATION;
+		type *const type = read_type(self, next(self), 0);
+		if (FAILED(self->result))
+			break;
+		if (type->form == D3D10_SVC_OBJECT) {
+			if (type->kind != D3D10_SVT_STRING)
+				self->result = E_FAIL;
+			build(self, own, type, NULL);
+			if (SUCCEEDED(self->result))
+				read_texts(self, own);
+		} else {
+			BYTE *const bytes = reserve(self, 1, MAX(type->unpacked, 16));
+			build(self, own, type, bytes);
+			read_value(self, type, next(self), bytes);
+		}
+		*count = index + 1;
+	}
+}
+
+/* ---- assignments ---- */
+
+static variable *variable_named(reader *self, UINT at)
+{
+	UINT element;
+	const char *const name = text_at(self, at);
+	variable *const found = name ? effect_variable(self->of, name, FALSE, &element) : NULL;
+	if (!found)
+		self->result = E_FAIL;
+	return found;
+}
+
+static expression *expression_at(reader *self, UINT at)
+{
+	UINT size;
+	const BYTE *const code = sized_at(self, at, &size);
+	expression *const own = code ? expression_open(self->of, code, size) : NULL;
+	if (!own)
+		self->result = E_FAIL;
+	return own;
+}
+
+static void read_shader(reader *self, shader *own, enum stage stage, UINT code, UINT outputs)
+{
+	own->stage = stage;
+	own->code = sized_at(self, code, &own->size);
+	own->outputs = text_at(self, outputs);
+	if (SUCCEEDED(self->result))
+		self->result = shader_make(self->of, own);
+}
