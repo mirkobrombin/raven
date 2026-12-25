@@ -151,3 +151,97 @@ EXPORT MMRESULT WINAPI acmStreamSize(HACMSTREAM handle, DWORD size, LPDWORD out,
 		*out = flags == ACM_STREAMSIZEF_SOURCE ? about.cbDstLength : about.cbSrcLength;
 	return result;
 }
+
+EXPORT MMRESULT WINAPI acmStreamPrepareHeader(HACMSTREAM handle, LPACMSTREAMHEADER header, DWORD flags)
+{
+	stream *const self = stream_of(handle);
+	acm_stream_header *const about = (acm_stream_header *)header;
+	if (!self)
+		return MMSYSERR_INVALHANDLE;
+	if (!header || header->cbStruct < sizeof *header || !header->pbSrc || !header->pbDst || !header->cbSrcLength || !header->cbDstLength)
+		return MMSYSERR_INVALPARAM;
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	if (about->fdwStatus & ACMSTREAMHEADER_STATUSF_PREPARED)
+		return MMSYSERR_NOERROR;
+	/* A driver that cannot tell the sizes cannot convert that much either. */
+	acm_stream_size size = {sizeof size, ACM_STREAMSIZEF_SOURCE, about->cbSrcLength, 0};
+	MMRESULT result = (MMRESULT)tell(self, ACMDM_STREAM_SIZE, (LPARAM)&size);
+	if (result)
+		return result;
+	about->fdwConvert = 0, about->padshNext = NULL, about->fdwDriver = 0, about->dwDriver = 0;
+	result = (MMRESULT)tell(self, ACMDM_STREAM_PREPARE, (LPARAM)about);
+	if (result && result != MMSYSERR_NOTSUPPORTED)
+		return result;
+	about->fdwPrepared = 0, about->dwPrepared = (DWORD_PTR)self;
+	about->pbPreparedSrc = about->pbSrc, about->cbPreparedSrcLength = about->cbSrcLength;
+	about->pbPreparedDst = about->pbDst, about->cbPreparedDstLength = about->cbDstLength;
+	about->cbSrcLengthUsed = about->cbDstLengthUsed = 0;
+	about->fdwStatus = ACMSTREAMHEADER_STATUSF_PREPARED;
+	++self->prepared;
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI acmStreamUnprepareHeader(HACMSTREAM handle, LPACMSTREAMHEADER header, DWORD flags)
+{
+	stream *const self = stream_of(handle);
+	acm_stream_header *const about = (acm_stream_header *)header;
+	if (!self)
+		return MMSYSERR_INVALHANDLE;
+	if (!header || header->cbStruct < sizeof *header)
+		return MMSYSERR_INVALPARAM;
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	if (!(about->fdwStatus & ACMSTREAMHEADER_STATUSF_PREPARED))
+		return ACMERR_UNPREPARED;
+	if (about->fdwStatus & ACMSTREAMHEADER_STATUSF_INQUEUE)
+		return ACMERR_BUSY;
+	if (about->pbSrc != about->pbPreparedSrc || about->cbSrcLength != about->cbPreparedSrcLength || about->pbDst != about->pbPreparedDst || about->cbDstLength != about->cbPreparedDstLength)
+		return MMSYSERR_INVALPARAM;
+	const MMRESULT result = (MMRESULT)tell(self, ACMDM_STREAM_UNPREPARE, (LPARAM)about);
+	if (result && result != MMSYSERR_NOTSUPPORTED)
+		return result;
+	about->fdwStatus &= ~ACMSTREAMHEADER_STATUSF_PREPARED;
+	--self->prepared;
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI acmStreamConvert(HACMSTREAM handle, LPACMSTREAMHEADER header, DWORD flags)
+{
+	const stream *const self = stream_of(handle);
+	acm_stream_header *const about = (acm_stream_header *)header;
+	if (!self)
+		return MMSYSERR_INVALHANDLE;
+	if (!header || header->cbStruct < sizeof *header)
+		return MMSYSERR_INVALPARAM;
+	if (flags & ~(ACM_STREAMCONVERTF_BLOCKALIGN | ACM_STREAMCONVERTF_START | ACM_STREAMCONVERTF_END))
+		return MMSYSERR_INVALFLAG;
+	if (!(about->fdwStatus & ACMSTREAMHEADER_STATUSF_PREPARED))
+		return ACMERR_UNPREPARED;
+	if (about->fdwStatus & ACMSTREAMHEADER_STATUSF_INQUEUE)
+		return ACMERR_BUSY;
+	if (about->pbSrc != about->pbPreparedSrc || about->cbSrcLength > about->cbPreparedSrcLength || about->pbDst != about->pbPreparedDst || about->cbDstLength > about->cbPreparedDstLength)
+		return MMSYSERR_INVALPARAM;
+	const BOOL later = (self->about.fdwOpen & ACM_STREAMOPENF_ASYNC) != 0;
+	about->cbSrcLengthUsed = about->cbDstLengthUsed = 0;
+	about->fdwConvert = flags;
+	about->padshNext = NULL;
+	about->fdwStatus = (about->fdwStatus & ~ACMSTREAMHEADER_STATUSF_DONE) | (later ? ACMSTREAMHEADER_STATUSF_INQUEUE : 0);
+	const MMRESULT result = (MMRESULT)tell(self, ACMDM_STREAM_CONVERT, (LPARAM)about);
+	if (result)
+		about->fdwStatus &= ~ACMSTREAMHEADER_STATUSF_INQUEUE;
+	else if (!later)
+		about->fdwStatus |= ACMSTREAMHEADER_STATUSF_DONE;
+	return result;
+}
+
+EXPORT MMRESULT WINAPI acmStreamReset(HACMSTREAM handle, DWORD flags)
+{
+	const stream *const self = stream_of(handle);
+	if (!self)
+		return MMSYSERR_INVALHANDLE;
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	/* Only a driver that works by itself has something to stop. */
+	return self->about.fdwOpen & ACM_STREAMOPENF_ASYNC ? (MMRESULT)tell(self, ACMDM_STREAM_RESET, 0) : MMSYSERR_NOERROR;
+}
