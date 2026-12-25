@@ -184,3 +184,93 @@ done:
 	}
 	*out = self;
 	return S_OK;
+}
+
+record *table_append(table *self)
+{
+	record *const made = allocate(sizeof *made);
+	int index;
+	if (!made)
+		return NULL;
+	if (self->count == self->room) {
+		const int room = self->room * 2 + 64;
+		record **const grown = allocate(room * sizeof *grown);
+		if (!grown) {
+			release_memory(made);
+			return NULL;
+		}
+		CopyMemory(grown, self->records, self->count * sizeof *grown);
+		release_memory(self->records);
+		self->records = grown;
+		self->room = room;
+	}
+	if (!(made->now = allocate(max(self->column_count, 1) * sizeof *made->now))) {
+		release_memory(made);
+		return NULL;
+	}
+	for (index = 0; index < self->column_count; ++index)
+		V_VT(made->now + index) = VT_NULL;
+	self->records[self->count++] = made;
+	return made;
+}
+
+/* Reads some more rows. */
+static HRESULT read_more(table *self)
+{
+	HROW handles[ROWS_AT_ONCE], *given = handles;
+	const LONG wanted = self->most ? min(self->most - self->count, ROWS_AT_ONCE) : ROWS_AT_ONCE;
+	slot *const slots = (slot *)self->buffer;
+	DBCOUNTITEM got = 0, index;
+	HRESULT status;
+	int each;
+	if (wanted <= 0) {
+		self->whole = TRUE;
+		return S_OK;
+	}
+	status = IRowset_GetNextRows(self->reader, 0, 0, wanted, &got, &given);
+	for (index = 0; index < got; ++index) {
+		record *const into = table_append(self);
+		HRESULT done;
+		if (!into) {
+			status = E_OUTOFMEMORY;
+			break;
+		}
+		ZeroMemory(slots, self->column_count * sizeof *slots);
+		done = IRowset_GetData(self->reader, given[index], self->accessor, slots);
+		for (each = 0; each < self->column_count; ++each)
+			if (SUCCEEDED(done) && (slots[each].status == DBSTATUS_S_OK || slots[each].status == DBSTATUS_S_TRUNCATED))
+				into->now[each] = slots[each].value;
+		into->status = adRecUnmodified;
+	}
+	if (got)
+		IRowset_ReleaseRows(self->reader, got, given, NULL, NULL, NULL);
+	if (status == DB_S_ENDOFROWSET || FAILED(status) || !got) {
+		self->whole = TRUE;
+		return FAILED(status) ? status : S_OK;
+	}
+	return S_OK;
+}
+
+BOOL table_reach(table *self, int index, HRESULT *status)
+{
+	*status = S_OK;
+	while (index >= self->count && !self->whole && SUCCEEDED(*status))
+		*status = read_more(self);
+	return index < self->count;
+}
+
+static int described_place(const DBCOLUMNINFO *infos, DBORDINAL count, const DBID *id)
+{
+	DBORDINAL index;
+	for (index = 0; index < count; ++index)
+		if (infos[index].columnid.eKind == id->eKind && IsEqualGUID(&infos[index].columnid.uGuid.guid, &id->uGuid.guid) &&
+			infos[index].columnid.uName.ulPropid == id->uName.ulPropid)
+			return (int)index;
+	return -1;
+}
+
+static WCHAR *described_text(const table *from, const record *row, int place)
+{
+	return place >= 0 && place < from->column_count && V_VT(row->now + place) == VT_BSTR && V_BSTR(row->now + place) && *V_BSTR(row->now + place) ?
+		copy_text(V_BSTR(row->now + place)) : NULL;
+}
