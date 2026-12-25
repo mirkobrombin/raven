@@ -372,3 +372,75 @@ OWN(int, __CxxExceptionFilter)(EXCEPTION_POINTERS *pointers, const cxx_type *wan
 
 /* The compiler gives a __finally block the answer itself; only code written by hand asks this. */
 OWN(int, _abnormal_termination)(void) { return 0; }
+
+#ifdef _WIN64
+OWN(void, _local_unwind)(void *frame, void *target) { RtlUnwind(frame, target, NULL, NULL); }
+#else
+/* The handler of the frames the first compilers made, whose tables _except_handler3's have the layout of. */
+OWN(EXCEPTION_DISPOSITION, _except_handler2)(EXCEPTION_RECORD *record, cxx_registration *link, CONTEXT *context, void *dispatcher)
+{
+	seh3_frame *const frame = seh3_of(link);
+	if (record->ExceptionFlags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND)) {
+		raven_crt__local_unwind2(link, -1);
+		return ExceptionContinueSearch;
+	}
+	EXCEPTION_POINTERS pointers = {record, context};
+	frame->pointers = &pointers;
+	for (int level = frame->level; level != -1; level = frame->scopes[level].enclosing) {
+		const seh4_scope *const scope = &frame->scopes[level];
+		const int verdict = scope->filter ? (int)(INT_PTR)raven_call_with_frame(scope->filter, frame + 1) : 0;
+		if (verdict < 0)
+			return ExceptionContinueExecution;
+		if (!verdict)
+			continue;
+		raven_unwind(link, NULL, record, NULL);
+		raven_crt__local_unwind2(link, level);
+		frame->level = scope->enclosing;
+		raven_enter_block(scope->handler, (char *)(frame + 1));
+	}
+	return ExceptionContinueSearch;
+}
+
+/* ---- divisions that worked around the first Pentium, and the processor's ports ---- */
+
+#define ROUTINE(name, body) __asm__(".section .drectve\n\t.ascii \" -export:" #name "\"\n\t.text\n\t.globl _" #name "\n_" #name ":\n\t" body "\n");
+/* A jump out of these frames leaves nothing to undo that the unwinding did not. */
+ROUTINE(__CxxLongjmpUnwind, "ret $4")
+ROUTINE(_seh_longjmp_unwind, "ret $4")
+ROUTINE(_seh_longjmp_unwind4, "ret $4")
+ROUTINE(_adj_fdiv_m32, "fdivs 4(%esp)\n\tret $4")
+ROUTINE(_adj_fdiv_m64, "fdivl 4(%esp)\n\tret $8")
+ROUTINE(_adj_fdiv_m16i, "fidivs 4(%esp)\n\tret $4")
+ROUTINE(_adj_fdiv_m32i, "fidivl 4(%esp)\n\tret $4")
+ROUTINE(_adj_fdivr_m32, "fdivrs 4(%esp)\n\tret $4")
+ROUTINE(_adj_fdivr_m64, "fdivrl 4(%esp)\n\tret $8")
+ROUTINE(_adj_fdivr_m16i, "fidivrs 4(%esp)\n\tret $4")
+ROUTINE(_adj_fdivr_m32i, "fidivrl 4(%esp)\n\tret $4")
+ROUTINE(_adj_fdiv_r, "ret")
+ROUTINE(_adj_fpatan, "fpatan\n\tret")
+ROUTINE(_adj_fprem, "fprem\n\tret")
+ROUTINE(_adj_fprem1, "fprem1\n\tret")
+ROUTINE(_adj_fptan, "fptan\n\tret")
+/* st(1) by st(0), which goes, and the other way round. */
+ROUTINE(_safe_fdiv, ".byte 0xde, 0xf9\n\tret")
+ROUTINE(_safe_fdivr, ".byte 0xde, 0xf1\n\tret")
+ROUTINE(_safe_fprem, "fprem\n\tret")
+ROUTINE(_safe_fprem1, "fprem1\n\tret")
+ROUTINE(_inp, "movw 4(%esp), %dx\n\txorl %eax, %eax\n\tinb %dx, %al\n\tret")
+ROUTINE(_inpw, "movw 4(%esp), %dx\n\txorl %eax, %eax\n\tinw %dx, %ax\n\tret")
+ROUTINE(_inpd, "movw 4(%esp), %dx\n\tinl %dx, %eax\n\tret")
+ROUTINE(_outp, "movw 4(%esp), %dx\n\tmovl 8(%esp), %eax\n\toutb %al, %dx\n\tret")
+ROUTINE(_outpw, "movw 4(%esp), %dx\n\tmovl 8(%esp), %eax\n\toutw %ax, %dx\n\tret")
+ROUTINE(_outpd, "movw 4(%esp), %dx\n\tmovl 8(%esp), %eax\n\toutl %eax, %dx\n\tret")
+
+/* ---- crtdll.dll, msvcrt20.dll and msvcrt40.dll ---- */
+
+OWN(void, _mtlock)(CRITICAL_SECTION *section) { EnterCriticalSection(section); }
+OWN(void, _mtunlock)(CRITICAL_SECTION *section) { LeaveCriticalSection(section); }
+OWN(int, _matherr)(void *exception) { return 0; }
+
+OWN(void, __GetMainArgs)(int *count, char ***vector, char ***environment_out, int wildcard)
+{
+	int startup = 0;
+	__getmainargs(count, vector, environment_out, wildcard, &startup);
+}
