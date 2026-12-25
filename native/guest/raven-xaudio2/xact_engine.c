@@ -708,3 +708,99 @@ static HRESULT WINAPI engine_set_variable(xact_engine_face *face, WORD index, fl
 	END;
 	return right ? S_OK : XACT_INVALID_VARIABLE;
 }
+
+static HRESULT WINAPI engine_get_variable(xact_engine_face *face, WORD index, float *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	xact_engine *const self = engine_of(face);
+	EnterCriticalSection(&self->lock);
+	const HRESULT status = !self->settings.variable_count ? XACT_NO_SETTINGS : has_variable(self, index, FALSE) ? S_OK : XACT_INVALID_VARIABLE;
+	if (SUCCEEDED(status))
+		*out = self->settings.variables[index].value;
+	END;
+	return status;
+}
+
+/* ---- the object and its classes ---- */
+
+/* Each of the second version has an interface of its own; the third had three. */
+enum { SECOND_VERSIONS = 11, FIRST_WITH_WAVES = 5, FIRST_WITH_FORMAT = 7, THIRD_INTERFACES = 3 };
+#define G(a, b, c, d, e, f, g, h, i, j, k) {0x##a, 0x##b, 0x##c, {0x##d, 0x##e, 0x##f, 0x##g, 0x##h, 0x##i, 0x##j, 0x##k}}
+static const GUID third_interfaces[THIRD_INTERFACES] = {G(9e33f661, 2d07, 43ec, 97, 04, bb, cb, 71, a5, 49, 72), G(e72c1b9a, d717, 41c0, 81, a6, 50, eb, 56, e8, 06, 49),
+	G(b1ee676a, d9cd, 4d2a, 89, a8, fa, 53, eb, 9e, 48, 0b)};
+/* The interface, the engine, the one that a sound designer can listen in on, and the one that checks its caller. */
+static const GUID second_classes[SECOND_VERSIONS][4] = {
+	{G(0aa000a0, f404, 11d9, bd, 7a, 00, 10, dc, 4f, 8f, 81), G(0aa000aa, f404, 11d9, bd, 7a, 00, 10, dc, 4f, 8f, 81), G(0aa000ab, f404, 11d9, bd, 7a, 00, 10, dc, 4f, 8f, 81),
+		G(0aa000ac, f404, 11d9, bd, 7a, 00, 10, dc, 4f, 8f, 81)},
+	{G(7cdd1894, 643b, 4168, 83, 6f, d1, 9d, 59, d0, ce, 53), G(1f1b577e, 5e5a, 4e8a, ba, 73, c6, 57, ea, 8e, 85, 98), G(fcecc8be, b09a, 48cb, 92, 08, 95, a7, ed, 45, 82, a6),
+		G(2b4a46bb, ae7a, 4072, ae, 18, 11, 28, 15, 4f, ba, 97)},
+	{G(9c454686, b827, 4e5e, 88, d9, 5b, 99, d6, 6b, 02, 2f), G(c60fae90, 4183, 4a3f, b2, f7, ac, 1d, c4, 9b, 0e, 5c), G(4cb2112c, 62e9, 43fc, 8d, 9d, 6c, a0, 8c, ed, 45, f1),
+		G(3ec76fdc, b626, 43fb, be, 22, 9b, 43, 1d, 06, b9, 68)},
+	{G(b28629f1, 0cb0, 47bc, b4, 6a, a2, a1, a7, 29, 6f, 02), G(1138472b, d187, 44e9, 81, f2, ae, 1b, 0e, 77, 85, f1), G(07fb2b69, 0ee4, 4eee, bb, e8, c7, 62, 89, 79, 87, 17),
+		G(9ebf716a, 4c83, 4db0, 9a, 5a, c7, 27, de, 92, b2, 73)},
+	{G(43a0d4a8, 9387, 4e06, 94, 33, 65, 41, 8f, e7, 0a, 67), G(bc3e0fc6, 2e0d, 4c45, bc, 61, d9, c3, 28, 31, 9b, d8), G(30bad9f7, 0018, 49e9, bf, 94, 4a, e8, 9c, c5, 4d, 64),
+		G(74ee14d5, ca1d, 44ac, 8b, d3, fa, 94, f7, 34, 6e, 24)},
+	{G(f9df94ad, 6960, 4307, bf, ad, 4e, 97, ac, 18, 94, c6), G(54b68bc7, 3a45, 416b, a8, c9, 19, bf, 19, ec, 1d, f5), G(aeaf4809, 6e94, 4663, 8f, f8, 1b, 4c, 7c, 0e, 6d, fd),
+		G(290d0a8c, a131, 4cf4, 8b, bd, 37, d0, 2b, 59, cc, 4a)},
+	{G(5a5d41d0, 2161, 4a39, aa, dc, 11, 49, 30, 14, 7e, aa), G(3a2495ce, 31d0, 435b, 8c, cf, e9, f0, 84, 3f, d9, 60), G(a17e147b, c168, 45d4, 95, f6, b2, 15, 15, ec, 1e, 66),
+		G(fe7e064f, f9ea, 49ee, ba, 64, 84, 5e, 42, 35, 59, c5)},
+	{G(c2f0af68, 1f6d, 40ed, 96, 4f, 26, 25, 68, 42, ed, c4), G(cd0d66ec, 8057, 43f5, ac, bd, 66, df, b3, 6f, d7, 8c), G(9b94bf7a, ce0f, 4c68, 8b, 5e, d0, 62, cb, 37, 30, c3),
+		G(1bd54a4b, a1dc, 4e4c, 92, a2, 73, ed, 33, 55, 21, 48)},
+	{G(f1fff4f0, ec75, 45cb, 98, 6d, e6, 37, f7, e7, cd, d5), G(77c56bf4, 18a1, 42b0, 88, af, 50, 72, ce, 81, 49, 49), G(46f7c2b1, 774b, 419e, 9a, be, a4, 8f, b0, 42, a3, b0),
+		G(307473ef, c3d4, 4d97, 9b, 9c, ce, 23, 92, 85, 21, db)},
+	{G(893ff2e4, 8d03, 4d5f, b0, aa, 36, 3a, 9c, bb, f4, 37), G(343e68e6, 8f82, 4a8d, a2, da, 6e, 9a, 94, 4b, 37, 8c), G(cedde475, 50b5, 47ef, 91, a7, 3b, 49, a0, e8, e5, 88),
+		G(3cbb606b, 06f1, 473e, 9d, d5, 0e, 4a, 3b, 47, 14, 13)},
+	{G(5ac3994b, ac77, 4c40, b9, fd, 7d, 5a, fb, e9, 64, c5), G(65d822a4, 4799, 42c6, 9b, 18, d2, 6c, f6, 6d, d3, 20), G(03dd980d, eca1, 4de0, 98, 22, eb, 22, 44, a0, e2, 75),
+		G(871dc2b3, c947, 4aed, bf, ad, a1, 79, 18, fb, cf, 05)},
+};
+/* The engines of 3.0 to 3.7, and those two others, which every one of them shares and which make whichever interface is asked for. */
+static const struct third_class {
+	GUID clsid;
+	int which;
+} third_classes[] = {
+	{G(3b80ee2a, b0f5, 4780, 9e, 30, 90, cb, 39, 68, 5b, 03), 0}, {G(962f5027, 99be, 4692, a4, 68, 85, 80, 2c, f8, de, 61), 1}, {G(d3332f02, 3dd0, 4de9, 9a, ec, 20, d8, 5c, 41, 11, b6), 1},
+	{G(94c1affa, 66e7, 4961, 95, 21, cf, de, f3, 12, 8d, 4f), 1}, {G(0977d092, 2d95, 4e43, 8d, 42, 9d, dc, c2, 54, 5e, d5), 1}, {G(074b110f, 7f58, 4743, ae, a5, 12, f1, 5b, 50, 74, ed), 2},
+	{G(248d8a3b, 6256, 44d3, a0, 18, 2a, c9, 6c, 45, 9f, 47), 2}, {G(bcc782bc, 6492, 4c22, 8c, 35, f5, d7, 2f, e7, 3c, 6e), 2}, {G(9ecdd80d, 0e81, 40d8, 89, 03, 2b, f7, b1, 31, ac, 43), -1},
+	{G(02860630, bf3b, 42a8, b1, 4e, 91, ed, a2, f5, 1e, a5), -1},
+};
+
+static HRESULT WINAPI engine_query_face(xact_engine_face *face, REFIID iid, void **out)
+{
+	const xact_engine *const self = engine_of(face);
+	if (!out)
+		return E_POINTER;
+	BOOL has = IsEqualGUID(iid, &IID_IUnknown) || (self->iid && IsEqualGUID(iid, self->iid));
+	for (int at = 0; at < THIRD_INTERFACES && !self->iid; ++at)
+		has |= IsEqualGUID(iid, third_interfaces + at);
+	*out = has ? face : NULL;
+	if (has)
+		face->calls->reference(face);
+	return has ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI engine_reference(xact_engine_face *face) { return InterlockedIncrement(&engine_of(face)->held); }
+
+static ULONG WINAPI engine_let_go(xact_engine_face *face)
+{
+	xact_engine *const self = engine_of(face);
+	const ULONG left = InterlockedDecrement(&self->held);
+	if (left)
+		return left;
+	engine_shut_down(face);
+	DeleteCriticalSection(&self->lock);
+	HeapFree(GetProcessHeap(), 0, self);
+	return 0;
+}
+
+static const struct xact_engine_face_calls engine_calls = {engine_query_face, engine_reference, engine_let_go, engine_renderer_count, engine_renderer_details, engine_mix_format, engine_initialize,
+	engine_shut_down, engine_do_work, engine_sound_bank, engine_memory_bank, engine_streaming_bank, engine_wave_of_file, engine_wave_of_memory, engine_wave_of_stream, engine_want_notice, engine_unwant_notice,
+	engine_category, engine_stop, engine_set_volume, engine_pause, engine_variable_index, engine_set_variable, engine_get_variable};
+static const void *const first_engine_calls[] = {engine_query_face, engine_reference, engine_let_go, engine_renderer_count, engine_renderer_details, engine_initialize, engine_shut_down, engine_do_work,
+	engine_sound_bank, engine_memory_bank, engine_streaming_bank, engine_want_notice, engine_unwant_notice, engine_category, engine_stop, engine_set_volume, engine_pause, engine_variable_index,
+	engine_set_variable, engine_get_variable};
+
+/* 2.5 and 2.6 had the calls for loose waves, but not yet the one for the format. */
+static const void *const middle_engine_calls[] = {engine_query_face, engine_reference, engine_let_go, engine_renderer_count, engine_renderer_details, engine_initialize, engine_shut_down, engine_do_work,
+	engine_sound_bank, engine_memory_bank, engine_streaming_bank, engine_wave_of_file, engine_wave_of_memory, engine_wave_of_stream, engine_want_notice, engine_unwant_notice, engine_category, engine_stop,
+	engine_set_volume, engine_pause, engine_variable_index, engine_set_variable, engine_get_variable};
