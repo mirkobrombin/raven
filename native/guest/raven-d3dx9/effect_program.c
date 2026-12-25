@@ -263,3 +263,82 @@ static HRESULT read_code(const effect *self, const DWORD *code, UINT size, struc
 		memcpy(own->tables[TABLE_LITERAL], literals + 1, literal_count * sizeof(double));
 	return D3D_OK;
 }
+
+struct program *load_program(const effect *self, const BYTE *bytes, UINT size, BOOL shader)
+{
+	const DWORD *const code = (const DWORD *)bytes;
+	const UINT count = size / 4;
+	UINT length;
+	struct program *const own = count ? ALLOC(sizeof *own) : NULL;
+	HRESULT result = D3D_OK;
+	if (!own)
+		return NULL;
+	if (shader) {
+		const DWORD *const table = find_comment(code, count, TABLE_TAG, &length);
+		if (table)
+			result = read_uploads(self, table, length, *code >> 16 == 0xfffe, own, &own->uploads, &own->upload_count);
+		const DWORD *const before = find_comment(code, count, MAKEFOURCC('P', 'R', 'E', 'S'), &length);
+		if (before && SUCCEEDED(result))
+			result = read_code(self, before, length, own);
+	} else {
+		result = read_code(self, code, count, own);
+	}
+	if (FAILED(result)) {
+		free_program(own);
+		return NULL;
+	}
+	return own;
+}
+
+/* ---- running one ---- */
+
+static scalar number_of(const parameter *source, UINT place, D3DXPARAMETER_TYPE as)
+{
+	scalar value;
+	D3DXPARAMETER_TYPE type = source->type;
+	value.bits = ((const DWORD *)source->data)[place];
+	/* The members of a structure are each of their own type. */
+	for (const parameter *at = source; at->children && at->type == D3DXPT_VOID;) {
+		const UINT count = at->elements ? at->elements : at->members;
+		UINT index = 0;
+		while (index + 1 < count && place >= at->children[index].bytes / 4)
+			place -= at->children[index++].bytes / 4;
+		at = &at->children[index];
+		type = at->type;
+	}
+	return convert_scalar(value, type, as);
+}
+
+static BOOL list_changed(const upload *list, UINT count, ULONG64 since)
+{
+	for (UINT index = 0; index < count; ++index)
+		if (list[index].source->top->block->changed > since)
+			return TRUE;
+	return FALSE;
+}
+
+BOOL program_changed(const struct program *own, ULONG64 since)
+{
+	return own && list_changed(own->inputs, own->input_count, since);
+}
+
+BOOL program_uses(const struct program *own, const parameter *wanted)
+{
+	if (!own)
+		return FALSE;
+	for (UINT index = 0; index < own->input_count; ++index)
+		if (own->inputs[index].source == wanted)
+			return TRUE;
+	for (UINT index = 0; index < own->upload_count; ++index)
+		if (own->uploads[index].source == wanted)
+			return TRUE;
+	for (UINT index = 0; index < own->sampler_count; ++index) {
+		const parameter *const sampler = own->samplers[index].source;
+		if (sampler->top == wanted)
+			return TRUE;
+		for (UINT state = 0; sampler->sampler && state < sampler->sampler->count; ++state)
+			if (sampler->sampler->states[state].referenced == wanted || program_uses(sampler->sampler->states[state].program, wanted))
+				return TRUE;
+	}
+	return FALSE;
+}
