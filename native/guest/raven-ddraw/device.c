@@ -162,3 +162,95 @@ HRESULT each_texture_format(BOOL hardware, BOOL (*tell)(void *context, DDPIXELFO
 typedef struct {
 	void *context, *tell;
 } format_teller;
+
+static BOOL tell_format(void *context, DDPIXELFORMAT *format)
+{
+	const format_teller *const teller = context;
+	return ((LPD3DENUMPIXELFORMATSCALLBACK)teller->tell)(format, teller->context) != D3DENUMRET_CANCEL;
+}
+/* The first versions tell a whole description of a surface, and do not know the formats that came later. */
+static BOOL tell_surface_format(void *context, DDPIXELFORMAT *format)
+{
+	const format_teller *const teller = context;
+	DDSURFACEDESC about = {.dwSize = sizeof about, .dwFlags = DDSD_CAPS | DDSD_PIXELFORMAT, .ddsCaps = {DDSCAPS_TEXTURE}};
+	if (format->dwFlags & (DDPF_FOURCC | DDPF_BUMPDUDV | DDPF_LUMINANCE))
+		return TRUE;
+	about.ddpfPixelFormat = *format;
+	return ((LPD3DENUMTEXTUREFORMATSCALLBACK)teller->tell)(&about, teller->context) != D3DENUMRET_CANCEL;
+}
+static HRESULT WINAPI device_formats(void *self, void *tell, void *context)
+{
+	format_teller teller = {context, tell};
+	return tell ? each_texture_format(is_hardware(&device_of(self)->kind), version_of(self) >= DEVICE_3 ? tell_format : tell_surface_format, &teller) : DDERR_INVALIDPARAMS;
+}
+static HRESULT WINAPI device_validate(void *self, DWORD *passes)
+{
+	if (!passes)
+		return DDERR_INVALIDPARAMS;
+	*passes = 1;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_info(IDirect3DDevice7 *self, DWORD what, void *out, DWORD size)
+{
+	if (!out || !size)
+		return DDERR_INVALIDPARAMS;
+	return S_FALSE;
+}
+static HRESULT WINAPI device_stats(void *self, D3DSTATS *out)
+{
+	if (!out || out->dwSize != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	*out = device_of(self)->drawn;
+	return D3D_OK;
+}
+
+/* ---- the scene and its target ---- */
+
+static HRESULT WINAPI device_begin(void *self)
+{
+	device *const on = device_of(self);
+	if (on->in_scene)
+		return D3DERR_SCENE_IN_SCENE;
+	on->in_scene = TRUE;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_end(void *self)
+{
+	device *const on = device_of(self);
+	if (!on->in_scene)
+		return D3DERR_SCENE_NOT_IN_SCENE;
+	on->in_scene = FALSE;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_space(void *self, void **out)
+{
+	device *const from = device_of(self);
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = hold_draw_face(from->owner, &from->owner->spaces[version_of(self)]);
+	return D3D_OK;
+}
+static const BYTE surface_versions[DEVICE_COUNT] = {FACE_1, FACE_1, FACE_4, FACE_7};
+
+static HRESULT WINAPI device_set_target(void *self, void *target, DWORD flags)
+{
+	device *const on = device_of(self);
+	surface *const wanted = surface_of(target);
+	if (!wanted)
+		return DDERR_INVALIDPARAMS;
+	if (!(wanted->about.ddsCaps.dwCaps & DDSCAPS_3DDEVICE) || !drawn_on_card(wanted))
+		return DDERR_INVALIDCAPS;
+	ENTER;
+	set_target(on, wanted);
+	if (on->version == DEVICE_7)
+		set_view(on, &(D3DVIEWPORT7){0, 0, wanted->about.dwWidth, wanted->about.dwHeight, 0, 1});
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_target(void *self, void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	*out = surface_face(device_of(self)->target, surface_versions[version_of(self)]);
+	ANSWER(D3D_OK);
+}
