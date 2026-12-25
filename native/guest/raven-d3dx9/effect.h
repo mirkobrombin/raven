@@ -90,3 +90,77 @@ typedef struct parameter_block {
 	struct parameter_block *next;
 	block_entry *entries;
 } parameter_block;
+
+/* The effects of a pool are a list, where a new one looks for the values it shares. */
+typedef struct {
+	ID3DXEffectPool ID3DXEffectPool_iface;
+	LONG references;
+	struct effect *effects;
+} effect_pool;
+
+typedef struct effect {
+	union {
+		ID3DXBaseEffect base;
+		ID3DXEffect effect;
+		ID3DXEffectCompiler compiler;
+	} iface;
+	LONG references;
+	IDirect3DDevice9 *device;
+	ID3DXEffectStateManager *manager;
+	effect_pool *pool;
+	struct effect *next_in_pool;
+	BYTE *file;
+	UINT file_size, flags;
+	char **skipped;                   /* the names of the constants that the program sets by itself */
+	UINT skipped_count;
+	UINT parameter_count, technique_count, object_count;
+	parameter *parameters;
+	effect_technique *techniques, *technique;
+	effect_object *objects;
+	effect_pass *pass;
+	BOOL started;
+	DWORD begin_flags;
+	parameter_block *blocks, *recording;
+	D3DMATERIAL9 material;
+	D3DLIGHT9 lights[8];
+	BOOL material_changed, light_changed[8];
+	ID3DXBuffer *text;                /* the preprocessed source of a compiler */
+} effect;
+
+/* The file. */
+HRESULT load_effect(effect *self, effect_pool *pool);
+void unload_effect(effect *self);
+void drop_value(const parameter *shape, void *data);
+void keep_value(const parameter *shape, void *data, const void *from);
+BOOL is_sampler(D3DXPARAMETER_TYPE type);
+BOOL is_texture(D3DXPARAMETER_TYPE type);
+BOOL is_shader(D3DXPARAMETER_TYPE type);
+ULONG64 next_change(void);
+
+/* Handles and values. */
+parameter *find_parameter(const effect *self, D3DXHANDLE handle);
+parameter *child_named(parameter *list, UINT count, const char *name);
+effect_technique *find_technique(const effect *self, D3DXHANDLE handle);
+effect_pass *find_pass(const effect *self, D3DXHANDLE handle);
+void *writable(effect *self, parameter *target);
+const void *pass_shader(const effect *self, const effect_pass *pass, D3DXPARAMETER_TYPE type);
+extern const ID3DXBaseEffectVtbl base_methods;
+void base_free(effect *self);
+/* Fills a new effect from the bytes of its file; one that fails is freed. */
+HRESULT start_effect(effect *self, IDirect3DDevice9 *device, const void *file, UINT size, UINT flags, effect_pool *pool, const char *const *skipped,
+	UINT count);
+
+/* Shaders and expressions, with the parameters their constants come from. */
+struct program *load_program(const effect *self, const BYTE *code, UINT size, BOOL shader);
+void free_program(struct program *own);
+BOOL program_changed(const struct program *own, ULONG64 since);
+BOOL program_uses(const struct program *own, const parameter *wanted);
+void evaluate_program(struct program *own, D3DXPARAMETER_TYPE type, UINT count, scalar *out);
+
+HRESULT apply_constants(struct program *own, const state_target *target, BOOL pixel, ULONG64 since);
+/* The samplers of a shader, by their order: the parameter and the stage it is for, or nothing after the last. */
+const parameter *program_sampler(const struct program *own, UINT index, UINT *stage);
+
+/* The registers of a constant that each number of a parameter goes to: `map` holds, for every number of the registers, one more than its place
+ * in the parameter, or 0. */
+void map_constant(ID3DXConstantTable *table, D3DXHANDLE handle, UINT *map);
