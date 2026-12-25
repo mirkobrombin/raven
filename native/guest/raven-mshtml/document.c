@@ -273,3 +273,97 @@ static HRESULT write_values(document *page, const VARIANT *args, int count, BOOL
 		take_written(page, L"\r\n");
 	return S_OK;
 }
+
+static HRESULT do_write(object *self, VARIANT *args, int count, VARIANT *out) { return write_values(of(self), args, count, FALSE); }
+static HRESULT do_writeln(object *self, VARIANT *args, int count, VARIANT *out) { return write_values(of(self), args, count, TRUE); }
+
+static HRESULT do_open(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	/* With an address it is the window's own. */
+	if (count > 2 && !is_missing(args, count, 1) && args[1].vt == VT_BSTR && *args[1].bstrVal)
+		return object_call(&of(self)->view->base, MEMBER_open, args, count, out);
+	if (!of(self)->writing && !of(self)->loading)
+		open_page(of(self));
+	return give_shared(out, self);
+}
+
+static HRESULT do_close(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = of(self);
+	if (!page->opened || page->writing || page->loading)
+		return S_OK;
+	object_add(self);
+	settle(page);
+	page->opened = FALSE;
+	release_memory(page->written.text);
+	ZeroMemory(&page->written, sizeof page->written);
+	page->loading = TRUE;
+	finish_loading(page);
+	object_drop(self);
+	return S_OK;
+}
+
+static HRESULT do_clear(object *self, VARIANT *args, int count, VARIANT *out) { return S_OK; }
+
+/* ---- what is known of it ---- */
+
+static HRESULT get_title(object *self, VARIANT *out)
+{
+	const node *const title = first_tag(of(self), L"title");
+	builder text = {0};
+	const node *child;
+	for (child = title ? title->first : NULL; child; child = child->next)
+		if (child->type == NODE_TEXT)
+			add_text(&text, child->text);
+	if (text.text)
+		StrTrimW(text.text, L" \t\r\n");
+	give_text(out, text.text ? text.text : L"");
+	release_memory(text.text);
+	return S_OK;
+}
+
+static HRESULT put_title(object *self, VARIANT *value)
+{
+	node *title = first_tag(of(self), L"title"), *const head = first_tag(of(self), L"head"), *made;
+	const BSTR text = text_of(value);
+	if (!title && head && (title = node_create(of(self), NODE_ELEMENT, L"title"))) {
+		node_insert(head, title, NULL);
+		object_drop(&title->base);
+	}
+	while (title && title->first)
+		node_remove(title->first);
+	if (title && (made = node_create(of(self), NODE_TEXT, text))) {
+		node_insert(title, made, NULL);
+		object_drop(&made->base);
+	}
+	SysFreeString(text);
+	ole_navigated(of(self));
+	return S_OK;
+}
+
+static HRESULT get_state(object *self, VARIANT *out)
+{
+	static const WCHAR *const names[] = {L"uninitialized", L"loading", L"loaded", L"interactive", L"complete"};
+	return give_text(out, names[of(self)->ready]);
+}
+
+static const WCHAR *address_of(object *self) { return of(self)->address ? of(self)->address : L"about:blank"; }
+static HRESULT get_address(object *self, VARIANT *out) { return give_text(out, address_of(self)); }
+static HRESULT put_address(object *self, VARIANT *value) { return object_write(&of(self)->view->base, MEMBER_location, value); }
+static HRESULT get_place(object *self, VARIANT *out) { return object_read(&of(self)->view->base, MEMBER_location, out); }
+static HRESULT get_window(object *self, VARIANT *out) { return give_shared(out, &of(self)->view->base); }
+static HRESULT get_frames(object *self, VARIANT *out) { return give_shared(out, &of(self)->view->base); }
+static HRESULT get_plugins(object *self, VARIANT *out)
+{
+	VARIANT browser;
+	HRESULT status = object_read(&of(self)->view->base, MEMBER_navigator, &browser);
+	if (SUCCEEDED(status)) {
+		status = object_read_name(object_from((IUnknown *)browser.pdispVal), L"plugins", out);
+		VariantClear(&browser);
+	}
+	return status;
+}
+
+static HRESULT get_selection(object *self, VARIANT *out) { return give_selection(out, of(self)); }
+static HRESULT call_selection(object *self, VARIANT *args, int count, VARIANT *out) { return give_selection(out, of(self)); }
+static HRESULT get_referrer(object *self, VARIANT *out) { return give_text(out, L""); }
