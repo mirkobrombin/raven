@@ -402,3 +402,95 @@ static float fade_volume(const xact_cue *self)
 		return since < live->fade_length ? 1 - (float)since / live->fade_length : 0;
 	return 1;
 }
+
+static void set_sounds(xact_cue *self)
+{
+	live_sound *const live = self->sound;
+	const float outer = category_volume(&self->bank->engine->settings, live->of->category) * fade_volume(self);
+	moved whole = {1, 0, 1, -1, -1};
+	move_by_curves(self, &live->of->curves, &whole);
+	live->loudness = 0;
+	for (UINT32 at = 0; at < live->of->track_count; ++at) {
+		const track *const its = live->of->tracks + at;
+		moved by = whole;
+		move_by_curves(self, &its->curves, &by);
+		for (UINT32 number = 0; number < its->count; ++number) {
+			const live_event *const mine = live->tracks[at].events + number;
+			if (!mine->wave)
+				continue;
+			const float volume = mine->volume * live->tracks[at].volume * by.volume * outer;
+			live->loudness = max(live->loudness, volume);
+			set_wave_sound(mine->wave, volume, mine->pitch + live->tracks[at].pitch + by.pitch);
+			if (its->filter != NO_FILTER)
+				set_wave_filter(mine->wave, its->filter, by.frequency >= 0 ? by.frequency : mine->frequency, by.q >= 0 ? by.q : mine->q);
+			if (live->of->presets.count)
+				set_wave_reverb(mine->wave, by.reverb);
+		}
+	}
+}
+
+/* ---- the clock ---- */
+
+/* Its waves go on and end; one whose loops differ begins again with another. TRUE while the track has something to play. */
+static BOOL move_waves(xact_cue *self, live_sound *live, UINT32 track_at)
+{
+	const track *const its = live->of->tracks + track_at;
+	BOOL busy = FALSE;
+	for (UINT32 at = 0; at < its->count; ++at) {
+		live_event *const mine = live->tracks[track_at].events + at;
+		if (!mine->wave) {
+			busy |= !mine->done;
+			continue;
+		}
+		move_wave(mine->wave);
+		if (mine->wave->state & XACT_STOPPED) {
+			if (!mine->loops_left || !changes_on_loop(its->events + at))
+				continue;
+			destroy_wave(mine->wave);
+			mine->wave = NULL;
+			if (FAILED(draw_wave(self, live, track_at, at, TRUE, 0)))
+				continue;
+			if (mine->loops_left != XACT_FOREVER)
+				--mine->loops_left;
+			play_wave(mine->wave);
+		}
+		busy = TRUE;
+	}
+	return busy;
+}
+
+static BOOL all_ready(const xact_cue *self)
+{
+	const live_sound *const live = self->sound;
+	for (UINT32 at = 0; live && at < live->of->track_count; ++at)
+		for (UINT32 number = 0; number < live->of->tracks[at].count; ++number)
+			if (live->tracks[at].events[number].wave && live->tracks[at].events[number].wave->state & XACT_PREPARING)
+				return FALSE;
+	return TRUE;
+}
+
+static void count_in_category(xact_cue *self)
+{
+	settings *const project = &self->bank->engine->settings;
+	const UINT32 index = self->sound->of->category;
+	if (index >= project->category_count || self->sound->category != XACT_NONE)
+		return;
+	self->sound->category = (WORD)index;
+	++project->categories[index].instances;
+}
+
+/* The sound that was lingers beside the new one for as long as its maker meant it to. */
+static void follow_variable(xact_cue *self)
+{
+	const WORD wanted = choice_for_value(self);
+	if (wanted == XACT_NONE || wanted == self->chosen || (self->sound && self->sound->state >= SOUND_FADES_OUT))
+		return;
+	end_sound(self, &self->leaving);
+	self->leaving = self->sound;
+	self->sound = NULL;
+	if (self->leaving)
+		self->leaving->fade_start = self->elapsed;
+	self->chosen = wanted;
+	if (SUCCEEDED(make_sound(self, wanted)))
+		count_in_category(self);
+}
