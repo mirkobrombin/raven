@@ -1788,83 +1788,14 @@ CONVERT(narrow_bounded, char, wchar_t, narrow_units, measured_loss(text))
 
 CRT int mbstowcs_s(size_t *converted, wchar_t *to, size_t size, const char *text, size_t count)
 {
-	size_t kept;
-	if (converted)
-		*converted = 0;
-	if (!text || (!to && size) || (to && !size)) {
-		if (to && size)
-			to[0] = 0;
-		set_errno(22);
-		return 22;
-	}
-	if (!to) {
-		const int needed = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
-		if (needed <= 0) {
-			set_errno(42);
-			return 42;
-		}
-		if (converted)
-			*converted = (size_t)needed;
-		return 0;
-	}
-	/* Only what count and the destination keep is read and converted.
-	 * shortcut: one byte a character, as in Raven's code page 1252; count characters when Raven uses a multibyte one. */
-	const int result = bounded_result(NULL, strnlen(text, count < size ? count : size), size, count, &kept);
-	if (result == 34) {
-		to[0] = 0;
-		set_errno(34);
-		return 34;
-	}
-	if (kept && MultiByteToWideChar(CP_ACP, 0, text, (int)kept, to, (int)kept) != (int)kept) {
-		to[0] = 0;
-		set_errno(42);
-		return 42;
-	}
-	to[kept] = 0;
-	if (converted)
-		*converted = kept + 1;
-	return result;
+	size_t taken;
+	return widen_bounded(converted, to, size, text, count, &taken);
 }
 
 CRT int wcstombs_s(size_t *converted, char *to, size_t size, const wchar_t *text, size_t count)
 {
-	BOOL lost = FALSE;
-	size_t kept;
-	if (converted)
-		*converted = 0;
-	if (!text || (!to && size) || (to && !size)) {
-		if (to && size)
-			to[0] = 0;
-		set_errno(22);
-		return 22;
-	}
-	if (!to) {
-		const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, &lost);
-		if (needed <= 0 || lost) {
-			set_errno(42);
-			return 42;
-		}
-		if (converted)
-			*converted = (size_t)needed;
-		return 0;
-	}
-	/* Only what count and the destination keep is read and converted, so a character the code page lacks after it does not fail the call.
-	 * shortcut: one byte a character, as in Raven's code page 1252; measure in bytes when Raven uses a multibyte one. */
-	const int result = bounded_result(NULL, wcsnlen(text, count < size ? count : size), size, count, &kept);
-	if (result == 34) {
-		to[0] = 0;
-		set_errno(34);
-		return 34;
-	}
-	if (kept && (WideCharToMultiByte(CP_ACP, 0, text, (int)kept, to, (int)kept, NULL, &lost) != (int)kept || lost)) {
-		to[0] = 0;
-		set_errno(42);
-		return 42;
-	}
-	to[kept] = 0;
-	if (converted)
-		*converted = kept + 1;
-	return result;
+	size_t taken;
+	return narrow_bounded(converted, to, size, text, count, &taken);
 }
 
 /* The restartable forms convert as mbstowcs_s and wcstombs_s do, then move the source past what they converted, to NULL when they
