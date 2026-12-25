@@ -85,3 +85,83 @@ static HRESULT write_value(IStream *stream, VARIANT *value)
 	VariantClear(&text);
 	return status;
 }
+
+static HRESULT read_value(IStream *stream, VARIANT *out)
+{
+	VARTYPE type;
+	DWORD size;
+	HRESULT status;
+	VariantInit(out);
+	if (FAILED(status = read_all(stream, &type, sizeof(type))))
+		return status;
+	if (type == VT_UNKNOWN || type == VT_DISPATCH)
+	{
+		status = OleLoadFromStream(stream, type == VT_DISPATCH ? &IID_IDispatch : &IID_IUnknown, (void **)&V_UNKNOWN(out));
+		/* What was nothing comes back as nothing. */
+		if (status == REGDB_E_CLASSNOTREG)
+			status = S_OK;
+		V_VT(out) = type;
+		return status;
+	}
+	if ((size = plain_size(type)))
+	{
+		V_VT(out) = type;
+		return read_all(stream, &V_I1(out), size);
+	}
+	if (type == VT_EMPTY || type == VT_NULL)
+	{
+		V_VT(out) = type;
+		return S_OK;
+	}
+	if (SUCCEEDED(status = read_text(stream, &V_BSTR(out))))
+	{
+		V_VT(out) = VT_BSTR;
+		if (type != VT_BSTR)
+			status = VariantChangeType(out, out, 0, type);
+	}
+	return status;
+}
+
+/* The object a property is asked of, kept while the next ones are of the same interface. */
+typedef struct
+{
+	const IID *iid;
+	IDispatch *object;
+} asked;
+
+static HRESULT ask(asked *self, IUnknown *control, const IID *iid)
+{
+	if (self->object && self->iid && IsEqualGUID(self->iid, iid))
+		return S_OK;
+	if (self->object)
+		IDispatch_Release(self->object);
+	self->object = NULL;
+	self->iid = iid;
+	return IUnknown_QueryInterface(control, iid, (void **)&self->object);
+}
+
+static void done_asking(asked *self)
+{
+	if (self->object)
+		IDispatch_Release(self->object);
+}
+
+static HRESULT get_property(IDispatch *object, DISPID id, VARIANT *out)
+{
+	DISPPARAMS none = {NULL, NULL, 0, 0};
+	VariantInit(out);
+	return IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &none, out, NULL, NULL);
+}
+
+static HRESULT put_property(IDispatch *object, DISPID id, VARIANT *value)
+{
+	DISPID put = DISPID_PROPERTYPUT;
+	DISPPARAMS given = {value, &put, 1, 1};
+	if (V_VT(value) == VT_UNKNOWN || V_VT(value) == VT_DISPATCH)
+	{
+		const HRESULT status = IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUTREF, &given, NULL, NULL, NULL);
+		if (SUCCEEDED(status))
+			return status;
+	}
+	return IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &given, NULL, NULL, NULL);
+}
