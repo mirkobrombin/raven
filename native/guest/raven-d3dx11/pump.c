@@ -93,3 +93,89 @@ static void serve(pump_object *self, enum stage stage)
 	}
 	LeaveCriticalSection(&self->lock);
 }
+
+static DWORD WINAPI load_thread(void *self)
+{
+	serve(self, LOADING);
+	return 0;
+}
+
+static DWORD WINAPI process_thread(void *self)
+{
+	const HRESULT result = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	serve(self, PROCESSING);
+	if (SUCCEEDED(result))
+		CoUninitialize();
+	return 0;
+}
+
+static UINT items_left(const pump_object *self)
+{
+	return self->queues[LOADING].count + self->queues[PROCESSING].count + self->queues[WAITING].count;
+}
+
+/* Makes the object of the item that waits longest. The lock is held before and after. */
+static BOOL make_one(pump_object *self)
+{
+	item *const work = dequeue(&self->queues[WAITING]);
+	if (!work)
+		return FALSE;
+	LeaveCriticalSection(&self->lock);
+	const HRESULT result = finish(work, CALL(work->processor, CreateDeviceObject, work->object));
+	FREE(work);
+	EnterCriticalSection(&self->lock);
+	if (FAILED(result))
+		self->failure = result;
+	--self->queues[WAITING].count;
+	WakeAllConditionVariable(&self->changed);
+	return TRUE;
+}
+
+static HRESULT WINAPI pump_query(thread_pump *iface, REFIID iid, void **out)
+{
+	static const GUID own = {0xc93fecfa, 0x6967, 0x478a, {0xab, 0xbc, 0x40, 0x2d, 0x90, 0x62, 0x1f, 0xcb}};
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &own) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	CALL(iface, AddRef);
+	return S_OK;
+}
+
+static ULONG WINAPI pump_add(thread_pump *iface)
+{
+	return InterlockedIncrement(&((pump_object *)iface)->references);
+}
+
+static HRESULT WINAPI pump_purge(thread_pump *iface)
+{
+	pump_object *const self = (pump_object *)iface;
+	EnterCriticalSection(&self->lock);
+	for (int stage = 0; stage < STAGES; ++stage)
+		for (item *work; (work = dequeue(&self->queues[stage])); --self->queues[stage].count) {
+			finish(work, E_ABORT);
+			FREE(work);
+		}
+	WakeAllConditionVariable(&self->changed);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static ULONG WINAPI pump_release(thread_pump *iface)
+{
+	pump_object *const self = (pump_object *)iface;
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	EnterCriticalSection(&self->lock);
+	self->ends = TRUE;
+	WakeAllConditionVariable(&self->changed);
+	LeaveCriticalSection(&self->lock);
+	for (UINT index = 0; index < self->thread_count; ++index) {
+		WaitForSingleObject(self->threads[index], INFINITE);
+		CloseHandle(self->threads[index]);
+	}
+	pump_purge(iface);
+	DeleteCriticalSection(&self->lock);
+	FREE(self);
+	return 0;
+}
