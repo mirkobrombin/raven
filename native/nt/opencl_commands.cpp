@@ -241,3 +241,60 @@ void listen(Parameters &given, const ApiRegistry &registry)
 }
 
 }
+
+void add_commands(const Adder &add)
+{
+	add("clCreateCommandQueue", 4, 1, create_queue);
+	add("clCreateCommandQueueWithProperties", 4, 0, create_queue_with_properties);
+	add("clEnqueueNDRangeKernel", 9, 0, run_kernel);
+	add("clEnqueueTask", 5, 0, run_task);
+	add("clEnqueueFillBuffer", 9, 0, fill_buffer);
+	add("clEnqueueFillImage", 8, 0, fill_image);
+	add("clEnqueueCopyBuffer", 9, 0, copy_buffer);
+	add("clEnqueueCopyBufferRect", 13, 0, copy_box);
+	add("clEnqueueCopyImage", 9, 0, copy_image);
+	add("clEnqueueCopyImageToBuffer", 9, 0, image_to_buffer);
+	add("clEnqueueCopyBufferToImage", 9, 0, buffer_to_image);
+	add("clEnqueueMigrateMemObjects", 7, 1, migrate);
+	add("clEnqueueMarkerWithWaitList", 4, 0, [](Parameters &given) { mark(given, "clEnqueueMarkerWithWaitList"); });
+	add("clEnqueueBarrierWithWaitList", 4, 0, [](Parameters &given) { mark(given, "clEnqueueBarrierWithWaitList"); });
+	add("clEnqueueMarker", 2, 0, [](Parameters &given) {
+		const auto queue = given.object(Kind::queue);
+		const auto event_at = given.pointer();
+		enqueue(given, "clEnqueueMarkerWithWaitList", {}, event_at, queue);
+	});
+	add("clEnqueueBarrier", 1, 0, [](Parameters &given) {
+		const auto queue = given.object(Kind::queue);
+		enqueue(given, "clEnqueueBarrierWithWaitList", {}, 0, queue);
+	});
+	add("clEnqueueWaitForEvents", 3, 0, [](Parameters &given) {
+		const auto queue = given.object(Kind::queue);
+		const auto list = given.wait_list();
+		enqueue(given, "clEnqueueBarrierWithWaitList", list, 0, queue);
+	});
+	add("clWaitForEvents", 2, 0, wait_for_events);
+	add("clFinish", 1, 0, finish);
+	add("clFlush", 1, 0, [](Parameters &given) {
+		const auto queue = given.object(Kind::queue);
+		given.done(given.refused ? given.refused : given.state.library.status("clFlush", queue));
+	});
+	add("clCreateUserEvent", 2, 0, [](Parameters &given) {
+		const auto context = given.object(Kind::context);
+		const auto error_at = given.pointer();
+		int32_t error = given.refused;
+		const auto event = error ? 0 : given.state.library.make("clCreateUserEvent", error, context);
+		given.made(event, Kind::event, error_at, error);
+	});
+	add("clSetUserEventStatus", 2, 0, [](Parameters &given) {
+		const auto event = given.object(Kind::event);
+		const auto status = given.number();
+		given.done(given.refused ? given.refused : given.state.library.status("clSetUserEventStatus", event, int64_t(int32_t(status))));
+	});
+	add("clSetEventCallback", 4, 0, [&registry = add.registry](Parameters &given) { listen(given, registry); });
+	add.registry.add("RavenComputeEvent", 1, [state = add.state](ApiCall &call) {
+		call.ret(0);
+		tell_event(*state, call);
+	});
+}
+
+}
