@@ -177,3 +177,85 @@ static BOOL gives(const object *self, const DMO_MEDIA_TYPE *type)
 		return FALSE;
 	return IsEqualGUID(&type->subtype, &MEDIASUBTYPE_IEEE_FLOAT) ? wave->wBitsPerSample == 32 : IsEqualGUID(&type->subtype, &MEDIASUBTYPE_PCM) && (wave->wBitsPerSample == 8 || wave->wBitsPerSample == 16);
 }
+
+static HRESULT set_type(object *self, int side, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags)
+{
+	DMO_MEDIA_TYPE copy;
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (flags & ~(DWORD)(DMO_SET_TYPEF_TEST_ONLY | DMO_SET_TYPEF_CLEAR))
+		return E_INVALIDARG;
+	if (flags & DMO_SET_TYPEF_CLEAR) {
+		EnterCriticalSection(&self->lock);
+		if (self->set[side])
+			MoFreeMediaType(&self->types[side]);
+		self->set[side] = FALSE;
+		restart(self);
+		LeaveCriticalSection(&self->lock);
+		return S_OK;
+	}
+	if (side && !self->set[0])
+		return DMO_E_TYPE_NOT_SET;
+	if (!type)
+		return E_POINTER;
+	if (side ? !gives(self, type) : !takes(type))
+		return DMO_E_TYPE_NOT_ACCEPTED;
+	if (flags & DMO_SET_TYPEF_TEST_ONLY)
+		return S_OK;
+	const HRESULT status = MoCopyMediaType(&copy, type);
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&self->lock);
+	if (self->set[side])
+		MoFreeMediaType(&self->types[side]);
+	self->types[side] = copy;
+	self->set[side] = TRUE;
+	*(side ? &self->out : &self->in) = *(const WAVEFORMATEX *)copy.pbFormat;
+	restart(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+static HRESULT WINAPI object_set_input(IMediaObject *self, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags) { return set_type(object_of(self), 0, stream, type, flags); }
+static HRESULT WINAPI object_set_output(IMediaObject *self, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags) { return set_type(object_of(self), 1, stream, type, flags); }
+
+static HRESULT current(object *self, int side, DWORD stream, DMO_MEDIA_TYPE *out)
+{
+	return stream ? DMO_E_INVALIDSTREAMINDEX : !self->set[side] ? DMO_E_TYPE_NOT_SET : out ? MoCopyMediaType(out, &self->types[side]) : E_POINTER;
+}
+static HRESULT WINAPI object_current_input(IMediaObject *self, DWORD stream, DMO_MEDIA_TYPE *out) { return current(object_of(self), 0, stream, out); }
+static HRESULT WINAPI object_current_output(IMediaObject *self, DWORD stream, DMO_MEDIA_TYPE *out) { return current(object_of(self), 1, stream, out); }
+
+static BOOL ready(const object *self) { return self->set[0] && self->set[1]; }
+/* What every second or fourth sound of a frame is taken for. */
+static int skip_of(const object *self) { return (int)(self->in.nSamplesPerSec / self->out.nSamplesPerSec); }
+
+static HRESULT WINAPI object_input_size(IMediaObject *self, DWORD stream, DWORD *size, DWORD *ahead, DWORD *alignment)
+{
+	(void)ahead;
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!ready(object_of(self)))
+		return DMO_E_TYPE_NOT_SET;
+	if (size)
+		*size = 1;
+	if (alignment)
+		*alignment = 1;
+	return S_OK;
+}
+static HRESULT WINAPI object_output_size(IMediaObject *self, DWORD stream, DWORD *size, DWORD *alignment)
+{
+	const object *const mine = object_of(self);
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!ready(mine))
+		return DMO_E_TYPE_NOT_SET;
+	if (size)
+		*size = (DWORD)(LAYER3_MOST / 2 / skip_of(mine) * mine->out.nBlockAlign);
+	if (alignment)
+		*alignment = 1;
+	return S_OK;
+}
+static HRESULT WINAPI object_latency(IMediaObject *self, DWORD stream, REFERENCE_TIME *out) { return (void)self, (void)stream, (void)out, E_NOTIMPL; }
+static HRESULT WINAPI object_set_latency(IMediaObject *self, DWORD stream, REFERENCE_TIME most) { return (void)self, (void)stream, (void)most, E_NOTIMPL; }
+
+/* ---- the sounds ---- */
