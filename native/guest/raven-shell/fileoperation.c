@@ -178,3 +178,96 @@ static HRESULT after(const Operation *self, const Step *step, HRESULT result, IS
 }
 
 /* ---- doing it ---- */
+
+static HRESULT path_of(IShellItem *item, WCHAR *out)
+{
+	WCHAR *text;
+	const HRESULT status = item ? IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &text) : E_INVALIDARG;
+	if (FAILED(status))
+		return status;
+	lstrcpynW(out, text, MAX_PATH);
+	CoTaskMemFree(text);
+	return S_OK;
+}
+
+/* A name nothing has yet: "name (2).txt" after "name.txt". */
+static void free_name(WCHAR *path)
+{
+	WCHAR stem[MAX_PATH], extension[MAX_PATH];
+	lstrcpynW(stem, path, MAX_PATH - 16);
+	lstrcpynW(extension, PathFindExtensionW(path), MAX_PATH);
+	PathRemoveExtensionW(stem);
+	for (int number = 2; number < 10000 && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; ++number)
+		if (wnsprintfW(path, MAX_PATH, L"%ls (%d)%ls", stem, number, extension) < 0)
+			return;
+}
+
+/* The path an item will have after its step. */
+static HRESULT place_of(const Operation *self, const Step *step, const WCHAR *from, WCHAR *out)
+{
+	HRESULT status = S_OK;
+	if (step->action == RENAME) {
+		lstrcpynW(out, from, MAX_PATH);
+		PathRemoveFileSpecW(out);
+	} else {
+		status = path_of(step->folder, out);
+	}
+	if (FAILED(status))
+		return status;
+	const WCHAR *const name = step->name && *step->name ? step->name : PathFindFileNameW(from);
+	if (lstrlenW(out) + lstrlenW(name) + 2 > MAX_PATH || !PathAppendW(out, name))
+		return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+	if ((self->flags & FOF_RENAMEONCOLLISION) && lstrcmpiW(out, from))
+		free_name(out);
+	return S_OK;
+}
+
+static HRESULT make_new(const Step *step, const WCHAR *path)
+{
+	HANDLE file;
+	if (step->attributes != INVALID_FILE_ATTRIBUTES && (step->attributes & FILE_ATTRIBUTE_DIRECTORY))
+		return CreateDirectoryW(path, NULL) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	if (step->template && *step->template) {
+		WCHAR model[MAX_PATH];
+		lstrcpynW(model, step->template, MAX_PATH);
+		if (PathIsRelativeW(model)) {
+			GetWindowsDirectoryW(model, MAX_PATH);
+			PathAppendW(model, L"ShellNew");
+			PathAppendW(model, step->template);
+		}
+		return CopyFileW(model, path, TRUE) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	}
+	file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, step->attributes ? step->attributes : FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	CloseHandle(file);
+	return S_OK;
+}
+
+static HRESULT carry_out(Operation *self, const Step *step, IShellItem **made)
+{
+	static const UINT functions[] = {[RENAME] = FO_RENAME, [MOVE] = FO_MOVE, [COPY] = FO_COPY, [DELETE_ITEM] = FO_DELETE};
+	int (WINAPI *const operate)(SHFILEOPSTRUCTW *) = raven_system_call("SHFileOperationW");
+	/* The lists end in a null of their own. */
+	WCHAR from[MAX_PATH + 1] = {0}, to[MAX_PATH + 1] = {0};
+	HRESULT status = step->action == NEW_ITEM ? S_OK : path_of(step->item, from);
+	if (SUCCEEDED(status) && step->action != DELETE_ITEM)
+		status = place_of(self, step, from, to);
+	if (FAILED(status))
+		return status;
+	if (step->action == NEW_ITEM) {
+		status = make_new(step, to);
+	} else {
+		SHFILEOPSTRUCTW asked = {self->owner, functions[step->action], from, step->action == DELETE_ITEM ? NULL : to,
+			(FILEOP_FLAGS)(self->flags & 0xffff)};
+		int failure = GetFileAttributesW(from) == INVALID_FILE_ATTRIBUTES ? ERROR_FILE_NOT_FOUND : ERROR_CALL_NOT_IMPLEMENTED;
+		if (failure != ERROR_FILE_NOT_FOUND && operate)
+			failure = operate(&asked);
+		if (asked.fAnyOperationsAborted || failure == ERROR_CANCELLED)
+			self->aborted = TRUE;
+		status = HRESULT_FROM_WIN32((DWORD)failure);
+	}
+	if (SUCCEEDED(status) && step->action != DELETE_ITEM && GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES)
+		raven_item_from_path(to, &IID_IShellItem, (void **)made);
+	return status;
+}
