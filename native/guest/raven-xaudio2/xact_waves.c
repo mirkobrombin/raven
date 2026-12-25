@@ -402,3 +402,95 @@ HRESULT set_wave_matrix(xact_wave *self, UINT32 from, UINT32 to, const float *ma
 	}
 	return VOICE(self, SetOutputMatrix, &self->engine->mastering->iface.voice, channels, to, matrix, XAUDIO2_COMMIT_NOW);
 }
+
+void set_wave_filter(xact_wave *self, BYTE type, float frequency, float q)
+{
+	const float rate = (float)self->engine->mastering->rate;
+	XAUDIO2_FILTER_PARAMETERS filter = {(XAUDIO2_FILTER_TYPE)type, filter_open, 1};
+	if (frequency * 6 < rate)
+		filter.Frequency = 2 * sinf(3.14159265f * frequency / rate);
+	if (q > 0)
+		filter.OneOverQ = min(1 / q, XAUDIO2_MAX_FILTER_ONEOVERQ);
+	VOICE(self, SetFilterParameters, &filter, XAUDIO2_COMMIT_NOW);
+}
+
+void set_wave_reverb(xact_wave *self, float level)
+{
+	float matrix[8];
+	const UINT32 channels = FORMAT_CHANNELS(self->source.entry.format);
+	for (UINT32 at = 0; at < channels; ++at)
+		matrix[at] = level / channels;
+	if (self->engine->reverb)
+		VOICE(self, SetOutputMatrix, (IXAudio2Voice *)self->engine->reverb, channels, 1, matrix, XAUDIO2_COMMIT_NOW);
+}
+
+void move_wave(xact_wave *self)
+{
+	if (self->state & XACT_STOPPED)
+		return;
+	if (self->reading && !self->reading->finished)
+		go_on_reading(self);
+	for (; self->loops_told < (UINT32)self->looped; ++self->loops_told)
+		tell_wave(self, NOTICE_WAVE_LOOPED);
+	if (self->ended)
+		end_wave(self);
+}
+
+/* ---- its calls ---- */
+
+#define BEGIN xact_wave *const self = wave_of(face); xact_engine *const engine = self->engine; EnterCriticalSection(&engine->lock)
+#define END LeaveCriticalSection(&engine->lock)
+
+static HRESULT WINAPI wave_destroy(xact_wave_face *face)
+{
+	BEGIN;
+	destroy_wave(self);
+	END;
+	return S_OK;
+}
+
+static HRESULT WINAPI wave_play(xact_wave_face *face)
+{
+	BEGIN;
+	const HRESULT status = self->state & (XACT_PLAYING | XACT_STOPPING | XACT_STOPPED) ? XACT_INVALID_USAGE : S_OK;
+	/* One held up before it played does not begin when it is let go on either. */
+	if (SUCCEEDED(status) && !(self->state & XACT_PAUSED))
+		play_wave(self);
+	END;
+	return status;
+}
+
+static HRESULT WINAPI wave_stop(xact_wave_face *face, DWORD flags)
+{
+	BEGIN;
+	stop_wave(self, flags & XACT_STOP_IMMEDIATE);
+	END;
+	return S_OK;
+}
+
+static HRESULT WINAPI wave_pause(xact_wave_face *face, BOOL pause)
+{
+	BEGIN;
+	pause_wave(self, pause);
+	END;
+	return S_OK;
+}
+
+static HRESULT WINAPI wave_state(xact_wave_face *face, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	BEGIN;
+	*out = self->state;
+	END;
+	return S_OK;
+}
+
+static HRESULT WINAPI wave_pitch(xact_wave_face *face, SHORT pitch)
+{
+	BEGIN;
+	self->pitch = max(-1200, min(1200, pitch));
+	set_wave_sound(self, self->volume, self->pitch);
+	END;
+	return S_OK;
+}
