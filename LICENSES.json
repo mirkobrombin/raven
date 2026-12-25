@@ -1198,6 +1198,7 @@
       "paths": [
         "native/guest/raven-composition/microsoft_identities.h",
         "native/guest/raven-html/html.h",
+        "native/guest/raven-html/page.cpp",
         "native/guest/raven-html/paint.h",
         "native/guest/raven-html/raven-html.def",
         "native/guest/raven-html/walk.c",
