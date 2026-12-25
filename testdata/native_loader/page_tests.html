@@ -96,3 +96,95 @@ attempt("tables", function () {
 	check(table.rows[2].cells[0].innerText, "new", "insertRow");
 	table.deleteRow(2);
 	check(table.rows.length, 2, "deleteRow");
+});
+attempt("forms", function () {
+	var form = document.forms[0];
+	check(form.word.value, "hello", "value of a field");
+	check(form.elements.length, 6, "fields");
+	check(form.tick.checked, true, "checked");
+	check(form.pick.value, "y", "value of a list");
+	check(form.pick.selectedIndex, 1, "selectedIndex");
+	check(form.pick.options[0].text, "ex", "text of an option");
+	form.pick.selectedIndex = 0;
+	check(form.pick.value, "x", "another option");
+	check(form.lines.value.replace("\r", ""), "some\ntext", "value of an area");
+	check(form.way.length, 2, "fields of one name");
+	form.word.value = "other";
+	check(document.form.word.value, "other", "a form by its name");
+});
+attempt("styles", function () {
+	var square = document.getElementById("square");
+	check(square.offsetLeft + "," + square.offsetTop, "20,30", "place");
+	check(square.offsetWidth + "," + square.offsetHeight, "100,50", "size");
+	check(square.currentStyle.backgroundColor.toLowerCase(), "#ff0000", "currentStyle");
+	square.style.width = "120px";
+	check(square.offsetWidth, 120, "size after a change");
+	check(square.style.width, "120px", "style.width");
+	square.style.width = "";
+	square.className = "wide";
+	check(square.offsetWidth, 100, "the rule of an id is stronger");
+	square.style.cssText = "border: 2px solid blue";
+	check(square.style.borderTopWidth, "2px", "a part of cssText");
+	check(square.offsetWidth, 104, "size with a border");
+	square.style.cssText = "";
+	square.style.display = "none";
+	check(square.offsetWidth, 0, "size of what is not shown");
+	square.style.display = "";
+	check(document.styleSheets.length, 1, "style sheets");
+	check(document.styleSheets[0].rules.length, 3, "rules");
+	document.styleSheets[0].addRule("#first", "width: 77px");
+	check(document.getElementById("first").offsetWidth, 77, "a rule that was added");
+});
+attempt("events", function () {
+	var button = document.getElementById("button");
+	button.attachEvent("onclick", function () { order.push("attached:" + window.event.srcElement.id); });
+	document.body.onclick = function () { order.push("body:" + (this === document.body)); };
+	button.click();
+	document.body.onclick = null;
+	check(order.join(" "), "handler:button attached:button body:true", "the way of an event");
+	order = [];
+	button.onclick = function () { window.event.cancelBubble = true; return false; };
+	button.fireEvent("onclick");
+	check(order.join(" "), "attached:button", "fireEvent");
+	order = [];
+});
+attempt("languages", function () {
+	check(window.fromBasic, "basic21", "a variable of VBScript");
+	check(Twice(21), 42, "a function of VBScript");
+	window.execScript("var late = 3;");
+	check(late, 3, "execScript");
+	check(eval("late + 1"), 4, "eval");
+});
+attempt("the window", function () {
+	check(window.location.protocol, "file:", "protocol");
+	check(/page_tests\.html$/.test(location.href), true, "address");
+	check(window.document === document, true, "document");
+	check(window.parent === window.top, true, "parent");
+	check(navigator.appName, "Microsoft Internet Explorer", "appName");
+	check(screen.width > 0, true, "screen");
+	check(document.readyState !== "complete", true, "readyState while loading");
+	document.body.scrollTop = 0;
+	check(document.documentElement.clientWidth > 0, true, "clientWidth");
+});
+attempt("ranges", function () {
+	var range = document.body.createTextRange();
+	range.moveToElementText(document.getElementById("first"));
+	check(range.text, "The first paragraph", "text of a range");
+	check(range.findText("first"), true, "findText");
+	check(range.text, "first", "what was found");
+	check(range.parentElement().tagName, "B", "parentElement");
+});
+var ticks = 0, timer = setInterval(function () {
+	if (++ticks === 3) {
+		clearInterval(timer);
+		setTimeout("finish()", 10);
+	}
+}, 5);
+function finish() {
+	check(document.readyState, "complete", "readyState at the end");
+	check(order.sort().join(" "), "body for", "both handlers of load");
+	document.title = failures.length ? "FAIL " + failures.join("; ") : checks + " checks passed";
+}
+</script>
+</body>
+</html>
