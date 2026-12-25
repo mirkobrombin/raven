@@ -266,3 +266,92 @@ HRESULT link_create(const WCHAR *path, IDispatch **out)
 }
 
 /* ---- FolderItem ---- */
+
+static HRESULT WINAPI item_Parent(item *self, IDispatch **out)
+{
+	place *parent;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	parent = place_parent(self->what);
+	return parent ? folder_create(parent, out) : S_FALSE;
+}
+
+static HRESULT give_and_release(BSTR *out, WCHAR *text)
+{
+	const HRESULT status = give_text(out, text);
+	release_memory(text);
+	return status;
+}
+
+static HRESULT WINAPI item_Name(item *self, BSTR *out) { return give_and_release(out, place_name(self->what, TRUE)); }
+static HRESULT WINAPI item_Path(item *self, BSTR *out) { return give_and_release(out, place_path(self->what)); }
+
+static HRESULT WINAPI item_set_Name(item *self, BSTR name)
+{
+	WCHAR *path, *target;
+	HRESULT status = E_OUTOFMEMORY;
+	place *renamed;
+	if (!name || !*name)
+		return E_INVALIDARG;
+	if (!self->what->item)
+		return E_NOTIMPL;
+	path = place_path(self->what);
+	target = path ? text_of(path) : NULL;
+	if (target) {
+		WCHAR *whole;
+		PathRemoveFileSpecW(target);
+		whole = joined(target, L'\\', name);
+		status = whole && MoveFileW(path, whole) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+		if (SUCCEEDED(status) && (renamed = place_named(whole))) {
+			place_free(self->what);
+			self->what = renamed;
+		}
+		release_memory(whole);
+	}
+	release_memory(path);
+	release_memory(target);
+	return status;
+}
+
+static HRESULT WINAPI item_GetLink(item *self, IDispatch **out)
+{
+	WCHAR *path;
+	HRESULT status;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!(place_attributes(self->what) & SFGAO_LINK))
+		return E_NOTIMPL;
+	path = place_path(self->what);
+	status = path ? link_create(path, out) : E_OUTOFMEMORY;
+	release_memory(path);
+	return status;
+}
+
+static HRESULT WINAPI item_GetFolder(item *self, IDispatch **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return self->what->folder || (self->what->archive && !*self->what->inner) ? folder_create(place_copy(self->what), out) : E_NOTIMPL;
+}
+
+static HRESULT give_flag(VARIANT_BOOL *out, BOOL value) { return out ? *out = value ? VARIANT_TRUE : VARIANT_FALSE, S_OK : E_INVALIDARG; }
+static HRESULT WINAPI item_IsLink(item *self, VARIANT_BOOL *out) { return give_flag(out, place_attributes(self->what) & SFGAO_LINK); }
+static HRESULT WINAPI item_IsFolder(item *self, VARIANT_BOOL *out) { return give_flag(out, self->what->folder || (self->what->archive && !*self->what->inner)); }
+static HRESULT WINAPI item_IsFileSystem(item *self, VARIANT_BOOL *out) { return give_flag(out, place_attributes(self->what) & SFGAO_FILESYSTEM); }
+static HRESULT WINAPI item_IsBrowsable(item *self, VARIANT_BOOL *out) { return give_flag(out, place_attributes(self->what) & SFGAO_BROWSABLE); }
+
+static HRESULT WINAPI item_ModifyDate(item *self, DATE *out)
+{
+	WIN32_FILE_ATTRIBUTE_DATA details;
+	FILETIME local;
+	SYSTEMTIME parts;
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	if (place_details(self->what, &details) && FileTimeToLocalFileTime(&details.ftLastWriteTime, &local) && FileTimeToSystemTime(&local, &parts))
+		SystemTimeToVariantTime(&parts, out);
+	return S_OK;
+}
