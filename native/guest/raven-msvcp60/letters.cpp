@@ -275,3 +275,58 @@ int codecvt<wchar_t, char, mbstate_t>::do_in(int &state, const char *first, cons
 	}
 	return result;
 }
+
+int codecvt<wchar_t, char, mbstate_t>::do_out(int &state, const wchar_t *first, const wchar_t *last, const wchar_t *&next, char *to, char *to_last,
+	char *&to_next) const
+{
+	next = first;
+	to_next = to;
+	int result = next == last ? ok : partial;
+	while (next != last && to_next != to_last) {
+		char bytes[8];
+		const int made = _Wcrtomb(bytes, *next, &state, &how_);
+		if (made < 0)
+			return error;
+		if (made > to_last - to_next)
+			return result;
+		memcpy(to_next, bytes, made);
+		++next;
+		to_next += made;
+		result = ok;
+	}
+	return result;
+}
+
+int codecvt<wchar_t, char, mbstate_t>::do_length(int &, const wchar_t *first, const wchar_t *last, size_t most) const
+{
+	return int(most < size_t(last - first) ? most : last - first);
+}
+
+bool ctype<wchar_t>::do_is(short mask, wchar_t letter) const { return (raven_wide_class(letter) & mask) != 0; }
+
+const wchar_t *ctype<wchar_t>::do_is(const wchar_t *first, const wchar_t *last, short *masks) const
+{
+	for (; first != last; ++first)
+		*masks++ = raven_wide_class(*first);
+	return first;
+}
+
+wchar_t ctype<wchar_t>::do_tolower(wchar_t letter) const { return raven_wide_case(letter, &how_, false); }
+
+const wchar_t *ctype<wchar_t>::do_tolower(wchar_t *first, const wchar_t *last) const
+{
+	for (; first != last; ++first)
+		*first = raven_wide_case(*first, &how_, false);
+	return first;
+}
+
+wchar_t ctype<wchar_t>::do_toupper(wchar_t letter) const { return raven_wide_case(letter, &how_, true); }
+
+const wchar_t *ctype<wchar_t>::do_toupper(wchar_t *first, const wchar_t *last) const
+{
+	for (; first != last; ++first)
+		*first = raven_wide_case(*first, &how_, true);
+	return first;
+}
+
+}
