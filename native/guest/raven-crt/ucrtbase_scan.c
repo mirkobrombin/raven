@@ -286,3 +286,101 @@ static int in_set(const wchar_t *set, const wchar_t *end, int c)
 			return 1;
 	return 0;
 }
+
+/* Reads what the format asks for. With `narrow` set, strings without a size are narrow ones, as sscanf's are. With `secure`, the room of
+ * each string follows it. */
+static int scan_format(scan_source *from, const wchar_t *format, va_list arguments, int narrow, int secure)
+{
+	int assigned = 0, converted = 0;
+	while (*format) {
+		wchar_t c = *format++;
+		if (iswspace(c)) {
+			scan_skip_blanks(from);
+			continue;
+		}
+		if (c != '%' || *format == '%') {
+			if (c == '%') {
+				++format;
+				scan_skip_blanks(from);
+			}
+			if (scan_look(from) == SCAN_END)
+				return converted ? assigned : SCAN_END;
+			if (scan_look(from) != c)
+				return assigned;
+			scan_take(from);
+			continue;
+		}
+		const int store = *format != '*';
+		int width = 0, size;
+		format += !store;
+		for (; *format >= '0' && *format <= '9'; ++format)
+			width = width * 10 + (*format - '0');
+		const int bytes = integer_size(&format, &size);
+		if (!(c = *format))
+			return assigned;
+		++format;
+		if (c == 'n') {
+			if (store)
+				store_integer(va_arg(arguments, void *), bytes, (unsigned long long)from->taken);
+			continue;
+		}
+		const int text = c == 's' || c == 'S' || c == 'c' || c == 'C' || c == '[';
+		if (c != 'c' && c != 'C' && c != '[')
+			scan_skip_blanks(from);
+		if (scan_look(from) == SCAN_END)
+			return converted ? assigned : SCAN_END;
+		if (text) {
+			const int own = c == 'S' || c == 'C' ? !narrow : narrow, one = c == 'c' || c == 'C';
+			const wchar_t *set = NULL, *end = NULL;
+			void *const place = store ? va_arg(arguments, void *) : NULL;
+			scan_target to = {.room = store && secure ? va_arg(arguments, unsigned) : (size_t)-1 / 2};
+			int inverted = 0, first = 1;
+			if (size < 0 || (!size && own))
+				to.narrow = place;
+			else
+				to.wide = place;
+			if (c == '[') {
+				inverted = *format == '^';
+				format += inverted;
+				set = format;
+				format += *format == ']';
+				while (*format && *format != ']')
+					++format;
+				end = format;
+				format += *format == ']';
+			}
+			for (int left = width ? width : one ? 1 : NO_WIDTH; left; --left, first = 0) {
+				const int next = scan_look(from);
+				if (next == SCAN_END || (set ? in_set(set, end, next) == inverted : !one && scan_blank(from, next)))
+					break;
+				if (!scan_store(&to, from, next, !one)) {
+					scan_empty(&to);
+					set_errno(12);
+					return assigned;
+				}
+				scan_take(from);
+			}
+			if (first)
+				return assigned;
+			if (!one)
+				scan_finish(&to);
+		} else if (c == 'e' || c == 'f' || c == 'g' || c == 'a' || c == 'E' || c == 'F' || c == 'G' || c == 'A') {
+			double value;
+			if (!read_float(from, width ? width : NO_WIDTH, &value))
+				return assigned;
+			if (store && size > 0)
+				*va_arg(arguments, double *) = value;
+			else if (store)
+				*va_arg(arguments, float *) = (float)value;
+		} else {
+			const int base = c == 'x' || c == 'X' || c == 'p' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : c == 'd' || c == 'u' ? 10 : -1;
+			unsigned long long value;
+			if (base < 0 || !read_integer(from, base, width ? width : NO_WIDTH, &value))
+				return assigned;
+			if (store)
+				store_integer(va_arg(arguments, void *), c == 'p' ? (int)sizeof(void *) : bytes, value);
+		}
+		assigned += store;
+		converted = 1;
+	}
+	return assigned;
