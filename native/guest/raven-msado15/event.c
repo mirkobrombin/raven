@@ -446,3 +446,60 @@ static void put_text(VARIANT *into, BSTR *place)
 	V_VT(into) = VT_BYREF | VT_BSTR;
 	V_BSTRREF(into) = place;
 }
+
+BOOL will_connect(connection *self, BSTR *text, BSTR *user, BSTR *password)
+{
+	LONG state = adStatusOK, options = -1;
+	VARIANT arguments[6];
+	put_text(arguments, text);
+	put_text(arguments + 1, user);
+	put_text(arguments + 2, password);
+	put_place(arguments + 3, &options);
+	put_place(arguments + 4, &state);
+	put_object(arguments + 5, self);
+	return tell(self->listeners, 6, arguments, 6);
+}
+
+BOOL will_execute(connection *self, BSTR *text, LONG *options, object *command)
+{
+	LONG state = adStatusOK, cursor = adOpenUnspecified, lock = adLockUnspecified;
+	VARIANT arguments[8];
+	put_text(arguments, text);
+	put_place(arguments + 1, &cursor);
+	put_place(arguments + 2, &lock);
+	put_place(arguments + 3, options);
+	put_place(arguments + 4, &state);
+	put_object(arguments + 5, command);
+	put_object(arguments + 6, NULL);
+	put_object(arguments + 7, self);
+	return tell(self->listeners, 4, arguments, 8);
+}
+
+BOOL recordset_event(recordset *self, DISPID event, EventReasonEnum reason, LONG count, HRESULT status)
+{
+	const BOOL done = event == 12 || event == 14 || event == 16 || event == 19;
+	LONG state = FAILED(status) ? adStatusErrorsOccurred : adStatusOK;
+	VARIANT arguments[MOST_ARGUMENTS];
+	VARIANT_BOOL more = VARIANT_FALSE;
+	ADOError *problem = NULL;
+	int used = 0;
+	BOOL go_on;
+	if (!self->listeners || !self->listeners->count)
+		return TRUE;
+	if (event == 17) {
+		V_VT(arguments) = VT_BYREF | VT_BOOL;
+		V_BOOLREF(arguments + used++) = &more;
+	} else if (event != 19) {
+		put_number(arguments + used++, reason);
+	}
+	if (event == 11 || event == 12)
+		put_number(arguments + used++, count);
+	if (done)
+		put_object(arguments + used++, problem = FAILED(status) ? first_error(self->active) : NULL);
+	put_place(arguments + used++, &state);
+	put_object(arguments + used++, self);
+	go_on = tell(self->listeners, event, arguments, used);
+	if (problem)
+		object_drop(problem);
+	return go_on;
+}
