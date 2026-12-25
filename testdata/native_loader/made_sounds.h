@@ -155,3 +155,90 @@ static void put_samples(made *to, UINT32 wave)
 		}
 	}
 }
+
+/* A bank that is streamed begins each wave at a sector. */
+static void make_waves(made *to, UINT32 flags, UINT32 version)
+{
+	const UINT32 alignment = flags & BANK_STREAMING ? 2048 : 4;
+	UINT32 at = 0;
+	to->size = 0;
+	put(to, WAVE_BANK_MAGIC, 4);
+	put(to, version, 4);
+	put(to, version == 46 ? 44 : version - 2, 4);
+	const UINT32 segments = to->size;
+	for (int number = 0; number < BANK_SEGMENTS * 2; ++number)
+		put(to, 0, 4);
+	set(to, segments, to->size);
+	set(to, segments + 4, sizeof(xact_bank_data));
+	put(to, flags, 4);
+	put(to, WAVES, 4);
+	put_text(to, "wb", WAVE_NAME);
+	put(to, sizeof(xact_entry), 4);
+	put(to, WAVE_NAME, 4);
+	put(to, alignment, 4);
+	put(to, 0, 4);
+	put(to, 0x0bb752a2, 4);
+	put(to, 0x01dc0b0c, 4);
+	set(to, segments + 8, to->size);
+	set(to, segments + 12, WAVES * sizeof(xact_entry));
+	for (UINT32 wave = 0; wave < WAVES; ++wave) {
+		put(to, wave_samples[wave] << 4, 4);
+		put(to, wave_formats[wave], 4);
+		put(to, at, 4);
+		put(to, wave_sizes[wave], 4);
+		/* The first has a loop in its middle. */
+		put(to, wave ? 0 : 800, 4);
+		put(to, wave ? 0 : 800, 4);
+		at += (wave_sizes[wave] + alignment - 1) / alignment * alignment;
+	}
+	set(to, segments + 16, to->size);
+	if (flags & BANK_HAS_NAMES) {
+		set(to, segments + 24, to->size);
+		set(to, segments + 28, WAVES * WAVE_NAME);
+		for (UINT32 wave = 0; wave < WAVES; ++wave)
+			put_text(to, wave_names[wave], WAVE_NAME);
+	}
+	while (to->size % alignment)
+		put(to, 0, 1);
+	const UINT32 begin = to->size;
+	set(to, segments + 32, begin);
+	set(to, segments + 36, at);
+	for (UINT32 wave = 0; wave < WAVES; ++wave) {
+		put_samples(to, wave);
+		while ((to->size - begin) % alignment)
+			put(to, 0, 1);
+	}
+}
+
+/* ---- the sounds ---- */
+
+/* What an event begins with: its type, when, and by how much that may change. */
+static void put_event(made *to, UINT32 type, UINT32 time)
+{
+	put(to, type | time << 5 | 0x20000000, 4);
+	put(to, 0, 2);
+	put(to, 0xff, 1);
+}
+static void put_wave_event(made *to, UINT32 time, UINT32 wave, UINT32 loops)
+{
+	put_event(to, 1, time);
+	put(to, 0x0c, 1);
+	put(to, wave, 2);
+	put(to, 0, 1);
+	put(to, loops, 1);
+	put(to, 0, 4);
+}
+static void put_waves_event(made *to, UINT32 order, UINT32 loops, const BYTE *waves, UINT32 count)
+{
+	put_event(to, 3, 0);
+	put(to, 0x0c, 1);
+	put(to, loops, 1);
+	put(to, 0, 4);
+	put(to, count | order << 16, 4);
+	put(to, NOWHERE, 4);
+	for (UINT32 at = 0; at < count; ++at) {
+		put(to, waves[at], 2);
+		put(to, 0, 2);
+		put(to, 100, 1);
+	}
+}
