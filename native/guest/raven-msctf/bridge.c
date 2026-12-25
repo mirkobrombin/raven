@@ -93,3 +93,94 @@ typedef struct {
 	BOOL has_area;
 	host_update update;
 } work;
+
+static void work_free(work *self)
+{
+	CALL(&self->where->ITfContext_iface, Release);
+	FREE(self);
+}
+
+static const interface_place work_places[] = {{&IID_IUnknown, 0}, {&IID_ITfEditSession, 0}};
+
+UNKNOWN(work, work, ITfEditSession_iface, ITfEditSession)
+
+/* Where text goes when nothing is being composed. */
+static HRESULT selected(context *where, TfEditCookie cookie, ITfRange **out)
+{
+	return CALL(&where->ITfInsertAtSelection_iface, InsertTextAtSelection, cookie, TF_IAS_QUERYONLY, NULL, 0, out);
+}
+
+static void put_cursor(context *where, TfEditCookie cookie, ITfRange *part, LONG begin, LONG end)
+{
+	ITfRange *place;
+	LONG from, count;
+	if (FAILED(CALL(part, Clone, &place)))
+		return;
+	CALL((ITfRangeACP *)place, GetExtent, &from, &count);
+	begin = begin < 0 || begin > count ? count : begin;
+	end = end < begin || end > count ? begin : end;
+	CALL((ITfRangeACP *)place, SetExtent, from + begin, end - begin);
+	CALL(&where->ITfContext_iface, SetSelection, cookie, 1, &(TF_SELECTION){place, {TF_AE_END, FALSE}});
+	CALL(place, Release);
+}
+
+/* The part the cursor covers is the one being converted, the rest is converted already; without one all of it is typed text. */
+static void show_as(context *where, TfEditCookie cookie, ITfRange *part, LONG begin, LONG end)
+{
+	ITfCategoryMgr *categories;
+	ITfProperty *property;
+	LONG from, count;
+	if (FAILED(create_categories(NULL, &IID_ITfCategoryMgr, (void **)&categories)))
+		return;
+	CALL((ITfRangeACP *)part, GetExtent, &from, &count);
+	const BOOL marked = begin >= 0 && end > begin && end <= count;
+	const LONG places[4] = {0, marked ? begin : count, marked ? end : count, count};
+	if (SUCCEEDED(CALL(&where->ITfContext_iface, GetProperty, &GUID_PROP_ATTRIBUTE, &property))) {
+		for (UINT index = 0; index < 3; ++index) {
+			ITfRange *piece;
+			VARIANT value = {.vt = VT_I4};
+			TfGuidAtom atom;
+			if (places[index] == places[index + 1] || FAILED(CALL(part, Clone, &piece)))
+				continue;
+			CALL((ITfRangeACP *)piece, SetExtent, from + places[index], places[index + 1] - places[index]);
+			CALL(categories, RegisterGUID, &looks[!marked ? LOOK_INPUT : index == 1 ? LOOK_TARGET : LOOK_CONVERTED], &atom);
+			value.lVal = (LONG)atom;
+			CALL(property, SetValue, cookie, piece, &value);
+			CALL(piece, Release);
+		}
+		CALL(property, Release);
+	}
+	CALL(categories, Release);
+}
+
+/* The text of the composition becomes the one given and ends there. */
+static void settle(composing *own, context *where, TfEditCookie cookie, const WCHAR *text, LONG length)
+{
+	ITfRange *part;
+	ITfProperty *property;
+	ITfComposition *const composition = own->composition;
+	CALL(composition, AddRef);
+	if (SUCCEEDED(CALL(composition, GetRange, &part))) {
+		if (text)
+			CALL(part, SetText, cookie, 0, text, length);
+		if (SUCCEEDED(CALL(&where->ITfContext_iface, GetProperty, &GUID_PROP_ATTRIBUTE, &property))) {
+			CALL(property, Clear, cookie, part);
+			CALL(property, Release);
+		}
+		put_cursor(where, cookie, part, -1, -1);
+		CALL(part, Release);
+	}
+	let_go(own);
+	CALL(composition, EndComposition, cookie);
+	CALL(composition, Release);
+}
+
+static void begin(composing *own, context *where, TfEditCookie cookie)
+{
+	ITfRange *part;
+	if (FAILED(selected(where, cookie, &part)))
+		return;
+	CALL(&where->ITfContextOwnerCompositionServices_iface, StartComposition, cookie, part, &sink, &own->composition);
+	own->where = own->composition ? where : NULL;
+	CALL(part, Release);
+}
