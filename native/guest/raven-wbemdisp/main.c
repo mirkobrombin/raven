@@ -87,3 +87,59 @@ static const thing_kind locator_kind = KIND(SWbemLocator, locator_members, locat
 static HRESULT locator_create(IDispatch **out) { return finish(thing_new(sizeof(locator), locator_methods, &locator_kind), out); }
 
 /* ---- the last error ---- */
+
+/* The object that describes the last failure, when the instrumentation left one. */
+static HRESULT error_create(IDispatch **out)
+{
+	IErrorInfo *said = NULL;
+	IWbemClassObject *real = NULL;
+	services *of = NULL;
+	HRESULT status = GetErrorInfo(0, &said);
+	*out = NULL;
+	if (status != S_OK)
+		return WBEM_E_NOT_FOUND;
+	status = IErrorInfo_QueryInterface(said, &IID_IWbemClassObject, (void **)&real);
+	IErrorInfo_Release(said);
+	if (FAILED(status))
+		return WBEM_E_NOT_FOUND;
+	if (SUCCEEDED(status = services_connect(NULL, NULL, &of))) {
+		status = object_new(real, of, out);
+		thing_Release(of);
+	}
+	IWbemClassObject_Release(real);
+	return status;
+}
+
+/* ---- entry points ---- */
+
+static const CLSID moniker_id = {0x172bddf8, 0xceea, 0x11d1, {0x8b, 0x05, 0x00, 0x60, 0x08, 0x06, 0xd9, 0xb6}};
+
+static const struct {
+	const CLSID *class;
+	HRESULT (*create)(IDispatch **out);
+} classes[] = {{&CLSID_SWbemLocator, locator_create}, {&CLSID_SWbemNamedValueSet, value_set_create}, {&CLSID_SWbemObjectPath, path_create},
+	{&CLSID_SWbemLastError, error_create}, {&CLSID_SWbemSink, sink_create}, {&CLSID_SWbemDateTime, datetime_create}, {&CLSID_SWbemRefresher, refresher_create}};
+
+HRESULT WINAPI DllGetClassObject(REFCLSID class, REFIID riid, void **out)
+{
+	int index;
+	*out = NULL;
+	if (IsEqualGUID(class, &moniker_id))
+		return moniker_class(riid, out);
+	for (index = 0; index < (int)ARRAYSIZE(classes); ++index)
+		if (IsEqualGUID(class, classes[index].class))
+			return class_object(classes[index].create, riid, out);
+	return CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
+/* The classes are in the registry of every prefix. */
+HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
