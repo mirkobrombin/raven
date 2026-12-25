@@ -453,3 +453,80 @@ static void fill_accounts(const class_schema *schema, instance_list *list)
 	}
 	wmi_free(user);
 }
+
+static void put_identity(const class_schema *schema, instance_list *list, PSID sid)
+{
+	account_name name;
+	WCHAR *text;
+	class_object *object;
+	if (!name_account(sid, &name) || !(object = make_object(schema, TRUE)))
+		return;
+	put_text(object, L"AccountName", name.user);
+	put_text(object, L"ReferencedDomainName", name.domain);
+	if (ConvertSidToStringSidW(sid, &text)) {
+		put_text(object, L"SID", text);
+		LocalFree(text);
+	}
+	put_number(object, L"SidLength", GetLengthSid(sid));
+	put_bytes(object, L"BinaryRepresentation", sid, GetLengthSid(sid));
+	add_instance(list, object);
+}
+
+static void fill_identities(const class_schema *schema, instance_list *list)
+{
+	PSID sid;
+	if (list->wanted) {
+		if (ConvertStringSidToSidW(list->wanted, &sid)) {
+			put_identity(schema, list, sid);
+			LocalFree(sid);
+		}
+		return;
+	}
+	TOKEN_USER *user = process_user(GetCurrentProcessId());
+	if (user)
+		put_identity(schema, list, user->User.Sid);
+	wmi_free(user);
+}
+
+static void fill_profiles(const class_schema *schema, instance_list *list)
+{
+	TOKEN_USER *user = process_user(GetCurrentProcessId());
+	WCHAR path[MAX_PATH], *text;
+	class_object *object = user ? make_object(schema, TRUE) : NULL;
+	if (object) {
+		if (ConvertSidToStringSidW(user->User.Sid, &text)) {
+			put_text(object, L"SID", text);
+			LocalFree(text);
+		}
+		if (GetEnvironmentVariableW(L"USERPROFILE", path, ARRAYSIZE(path)) - 1 < ARRAYSIZE(path) - 1)
+			put_text(object, L"LocalPath", path);
+		put_number(object, L"Loaded", 1);
+		put_number(object, L"Special", 0);
+		put_number(object, L"Status", 0);
+		add_instance(list, object);
+	}
+	wmi_free(user);
+}
+
+/* ---- the rest of the system ---- */
+
+static void fill_page_file(const class_schema *schema, instance_list *list)
+{
+	MEMORYSTATUSEX status = {sizeof status};
+	class_object *object;
+	WCHAR name[MAX_PATH];
+	if (!GlobalMemoryStatusEx(&status) || status.ullTotalPageFile <= status.ullTotalPhys || !GetWindowsDirectoryW(name, ARRAYSIZE(name)) ||
+		!(object = make_object(schema, TRUE)))
+		return;
+	lstrcpyW(name + 2, L"\\pagefile.sys");
+	const ULONGLONG whole = status.ullTotalPageFile - status.ullTotalPhys, used = status.ullTotalPageFile - status.ullAvailPageFile,
+		memory = status.ullTotalPhys - status.ullAvailPhys;
+	put_text(object, L"Name", name);
+	put_text(object, L"Caption", name);
+	put_text(object, L"Description", name);
+	put_number(object, L"AllocatedBaseSize", whole >> 20);
+	put_number(object, L"CurrentUsage", used > memory ? min(used - memory, whole) >> 20 : 0);
+	put_number(object, L"PeakUsage", used > memory ? min(used - memory, whole) >> 20 : 0);
+	put_number(object, L"TempPageFile", 0);
+	add_instance(list, object);
+}
