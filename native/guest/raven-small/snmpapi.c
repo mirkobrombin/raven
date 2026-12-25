@@ -237,3 +237,98 @@ EXPORT VOID WINAPI SnmpUtilAsnAnyFree(AsnAny *any)
 	}
 	any->asnType = ASN_NULL;
 }
+
+EXPORT VOID WINAPI SnmpUtilPrintAsnAny(AsnAny *any)
+{
+	char line[64];
+	if (!any)
+		return;
+	switch (any->asnType) {
+	case ASN_INTEGER:
+		wsprintfA(line, "INTEGER: %ld\n", any->asnValue.number);
+		break;
+	case ASN_COUNTER32:
+	case ASN_GAUGE32:
+	case ASN_TIMETICKS:
+		wsprintfA(line, "%s: %lu\n", any->asnType == ASN_COUNTER32 ? "Counter32" : any->asnType == ASN_GAUGE32 ? "Gauge32" : "TimeTicks", any->asnValue.gauge);
+		break;
+	case ASN_OBJECTIDENTIFIER:
+		print("OBJECT IDENTIFIER: ");
+		SnmpUtilPrintOid(&any->asnValue.object);
+		lstrcpyA(line, "\n");
+		break;
+	case ASN_OCTETSTRING:
+	case ASN_IPADDRESS:
+	case ASN_OPAQUE:
+	case ASN_BITS:
+		print("OCTET STRING: ");
+		for (UINT index = 0; index < any->asnValue.string.length; ++index) {
+			wsprintfA(line, "%02x ", any->asnValue.string.stream[index]);
+			print(line);
+		}
+		lstrcpyA(line, "\n");
+		break;
+	default:
+		wsprintfA(line, "type 0x%02x\n", any->asnType);
+	}
+	print(line);
+}
+
+EXPORT SNMPAPI WINAPI SnmpUtilVarBindCpy(SnmpVarBind *to, SnmpVarBind *from)
+{
+	if (!to)
+		return SNMPAPI_ERROR;
+	ZeroMemory(to, sizeof *to);
+	if (!from)
+		return SNMPAPI_NOERROR;
+	if (SnmpUtilOidCpy(&to->name, &from->name) && SnmpUtilAsnAnyCpy(&to->value, &from->value))
+		return SNMPAPI_NOERROR;
+	SnmpUtilOidFree(&to->name);
+	return SNMPAPI_ERROR;
+}
+
+EXPORT VOID WINAPI SnmpUtilVarBindFree(SnmpVarBind *binding)
+{
+	if (!binding)
+		return;
+	SnmpUtilOidFree(&binding->name);
+	SnmpUtilAsnAnyFree(&binding->value);
+}
+
+EXPORT VOID WINAPI SnmpUtilVarBindListFree(SnmpVarBindList *list)
+{
+	if (!list)
+		return;
+	for (UINT index = 0; index < list->len; ++index)
+		SnmpUtilVarBindFree(&list->list[index]);
+	SnmpUtilMemFree(list->list);
+	list->list = NULL;
+	list->len = 0;
+}
+
+EXPORT SNMPAPI WINAPI SnmpUtilVarBindListCpy(SnmpVarBindList *to, SnmpVarBindList *from)
+{
+	if (!to)
+		return SNMPAPI_ERROR;
+	to->list = NULL;
+	to->len = 0;
+	if (!from || !from->list)
+		return SNMPAPI_NOERROR;
+	if (!(to->list = SnmpUtilMemAlloc(from->len * sizeof *from->list)))
+		return SNMPAPI_ERROR;
+	for (; to->len < from->len; ++to->len)
+		if (!SnmpUtilVarBindCpy(&to->list[to->len], &from->list[to->len])) {
+			SnmpUtilVarBindListFree(to);
+			return SNMPAPI_ERROR;
+		}
+	return SNMPAPI_NOERROR;
+}
+
+/* ---- The agent's time and messages ---- */
+
+/* In hundredths of a second, as the protocol counts it. */
+EXPORT DWORD WINAPI SnmpSvcGetUptime(void) { return (GetTickCount() - started) / 10; }
+EXPORT DWORD WINAPI SnmpSvcInitUptime(void) { return started = GetTickCount(); }
+EXPORT DWORD WINAPI SnmpSvcGetUptimeFromTime(DWORD time) { return (time - started) / 10; }
+EXPORT VOID WINAPI SnmpSvcSetLogLevel(INT level) { log_level = level; }
+EXPORT VOID WINAPI SnmpSvcSetLogType(INT type) { log_type = type; }
