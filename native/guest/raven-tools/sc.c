@@ -361,3 +361,59 @@ static void start(const WCHAR *name, WCHAR **given, DWORD count)
 		leave(L"StartService", GetLastError());
 	show_status(service, name, TRUE);
 }
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	DWORD at = 0;
+	const WCHAR *server = NULL;
+	ULONGLONG code = 0;
+	start_tool();
+	read_arguments(&arguments);
+	if (arguments.count && starts(arguments.items[0], L"\\\\"))
+		server = arguments.items[at++];
+	const WCHAR *const command = at < arguments.count ? arguments.items[at++] : L"", *const name = at < arguments.count ? arguments.items[at] : NULL;
+	const BOOL listing = equal(command, L"query") || equal(command, L"queryex");
+	if (!*command || equal(command, L"/?") || (!name && !listing)) {
+		say(L"DESCRIPTION:\r\n        SC is a command line program used for communicating with the\r\n        Service Control Manager and services.\r\n"
+			L"USAGE:\r\n        sc <server> [command] [service name] <option1> <option2>...\r\n\r\n        Commands: query, queryex, start, stop, pause, continue, "
+			L"interrogate,\r\n        control, config, create, delete, description, qdescription, failure,\r\n        qc, GetDisplayName, GetKeyName\r\n");
+		ExitProcess(ERROR_INVALID_COMMAND_LINE);
+	}
+	if (!(manager = OpenSCManagerW(server, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE | (equal(command, L"create") ? SC_MANAGER_CREATE_SERVICE : 0))))
+		leave(L"OpenSCManager", GetLastError());
+	if (listing)
+		query(&arguments, name, equal(command, L"queryex"));
+	else if (equal(command, L"qc"))
+		query_configuration(name);
+	else if (equal(command, L"create") || equal(command, L"config"))
+		create_or_change(&arguments, name, equal(command, L"create"));
+	else if (equal(command, L"description"))
+		describe(name, at + 1 < arguments.count ? arguments.items[at + 1] : (WCHAR *)L"");
+	else if (equal(command, L"qdescription"))
+		query_description(name);
+	else if (equal(command, L"failure"))
+		set_failure(&arguments, name);
+	else if (equal(command, L"start"))
+		start(name, arguments.items + at + 1, arguments.count - at - 1);
+	else if (equal(command, L"stop"))
+		control(name, SERVICE_CONTROL_STOP, SERVICE_STOP);
+	else if (equal(command, L"pause") || equal(command, L"continue"))
+		control(name, equal(command, L"pause") ? SERVICE_CONTROL_PAUSE : SERVICE_CONTROL_CONTINUE, SERVICE_PAUSE_CONTINUE);
+	else if (equal(command, L"interrogate"))
+		control(name, SERVICE_CONTROL_INTERROGATE, SERVICE_INTERROGATE);
+	else if (equal(command, L"GetDisplayName") || equal(command, L"GetKeyName"))
+		show_name(name, equal(command, L"GetKeyName"));
+	else if (equal(command, L"delete")) {
+		if (!DeleteService(open_service(name, DELETE)))
+			leave(L"DeleteService", GetLastError());
+		leave(L"DeleteService", 0);
+	} else if (equal(command, L"control")) {
+		if (at + 1 >= arguments.count || !read_number(arguments.items[at + 1], &code))
+			leave(L"ControlService", ERROR_INVALID_PARAMETER);
+		control(name, (DWORD)code, SERVICE_USER_DEFINED_CONTROL);
+	}
+	say(L"*** Unrecognized Command ***\r\n");
+	ExitProcess(ERROR_INVALID_COMMAND_LINE);
+	return 0;
+}
