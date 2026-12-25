@@ -608,3 +608,101 @@ static UINT size_from(UINT asked, UINT own)
 		return power_above(own);
 	return asked == D3DX_DEFAULT_NONPOW2 || asked == D3DX_FROM_FILE ? own : asked;
 }
+
+static HRESULT texture_from(IDirect3DDevice9 *device, D3DRESOURCETYPE type, const void *data, UINT size, UINT width, UINT height, UINT depth,
+	UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL pool, DWORD filter, DWORD mip_filter, D3DCOLOR key, D3DXIMAGE_INFO *info,
+	PALETTEENTRY *palette, void *out)
+{
+	image_file file;
+	IDirect3DBaseTexture9 *texture = NULL, *staging = NULL;
+	if (!device || !out || !data || !size)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_image(data, size, TRUE, &file);
+	if (FAILED(result))
+		return result;
+	if (type == D3DRTYPE_CUBETEXTURE && file.info.ResourceType != D3DRTYPE_CUBETEXTURE) {
+		close_image(&file);
+		return E_FAIL;
+	}
+	/* Levels of the file the program leaves out, named beside the filter for the levels. */
+	UINT skipped = 0;
+	if (file.info.ImageFileFormat == D3DXIFF_DDS && mip_filter != D3DX_DEFAULT)
+		skipped = MIN(mip_filter >> D3DX_SKIP_DDS_MIP_LEVELS_SHIFT & D3DX_SKIP_DDS_MIP_LEVELS_MASK, file.info.MipLevels - 1);
+	const UINT held = file.info.MipLevels - skipped;
+	width = size_from(width, MAX(file.info.Width >> skipped, 1));
+	height = size_from(height, MAX(file.info.Height >> skipped, 1));
+	depth = size_from(depth, MAX(file.info.Depth >> skipped, 1));
+	if (levels == D3DX_DEFAULT)
+		levels = 0;
+	const BOOL exact = levels == D3DX_FROM_FILE;
+	if (exact)
+		levels = held;
+	if (format == D3DFMT_UNKNOWN || format == D3DFMT_FROM_FILE || format == (D3DFORMAT)D3DX_DEFAULT)
+		format = key ? with_alpha(file.info.Format) : file.info.Format;
+	result = requirements(device, type, &width, &height, &depth, &levels, usage, &format, pool);
+	if (SUCCEEDED(result))
+		result = make_texture(device, type, width, height, depth, levels, usage, format, pool, &texture);
+	/* What only the graphics card can reach is filled through a texture in system memory. */
+	if (SUCCEEDED(result) && pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_DYNAMIC))
+		result = make_texture(device, type, width, height, depth, usage & D3DUSAGE_AUTOGENMIPMAP ? 1 : levels, 0, format, D3DPOOL_SYSTEMMEM, &staging);
+	IDirect3DBaseTexture9 *const target = staging ? staging : texture;
+	const UINT made = SUCCEEDED(result) ? IDirect3DBaseTexture9_GetLevelCount(target) : 0, filled = MIN(made, held);
+	const PALETTEENTRY *const colors = file.indexed ? file.palette : NULL;
+	for (UINT face = 0; SUCCEEDED(result) && face < (type == D3DRTYPE_CUBETEXTURE ? 6u : 1u); ++face)
+		for (UINT level = 0; SUCCEEDED(result) && level < filled; ++level) {
+			picture from;
+			opened to;
+			image_level(&file, face, level + skipped, &from);
+			if (type != D3DRTYPE_VOLUMETEXTURE)
+				from.depth = 1;
+			result = open_level(target, face, level, TRUE, &to);
+			if (SUCCEEDED(result))
+				result = fill(&to, &from, colors, filter, key);
+		}
+	if (SUCCEEDED(result) && filled < made)
+		result = D3DXFilterTexture(target, colors, filled - 1, mip_filter);
+	if (SUCCEEDED(result) && staging)
+		result = IDirect3DDevice9_UpdateTexture(device, staging, texture);
+	if (staging)
+		IDirect3DBaseTexture9_Release(staging);
+	if (SUCCEEDED(result)) {
+		if (info)
+			*info = file.info;
+		if (palette && file.indexed)
+			memcpy(palette, file.palette, sizeof file.palette);
+		else if (palette)
+			memset(palette, 0xff, sizeof file.palette);
+		*(IDirect3DBaseTexture9 **)out = texture;
+	} else if (texture)
+		IDirect3DBaseTexture9_Release(texture);
+	close_image(&file);
+	return result;
+}
+
+HRESULT WINAPI D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice9 *device, const void *data, UINT size, UINT width, UINT height, UINT levels,
+	DWORD usage, D3DFORMAT format, D3DPOOL pool, DWORD filter, DWORD mip_filter, D3DCOLOR key, D3DXIMAGE_INFO *info, PALETTEENTRY *palette,
+	IDirect3DTexture9 **out)
+{
+	return texture_from(device, D3DRTYPE_TEXTURE, data, size, width, height, 1, levels, usage, format, pool, filter, mip_filter, key, info, palette, out);
+}
+
+HRESULT WINAPI D3DXCreateCubeTextureFromFileInMemoryEx(IDirect3DDevice9 *device, const void *data, UINT size, UINT edge, UINT levels, DWORD usage,
+	D3DFORMAT format, D3DPOOL pool, DWORD filter, DWORD mip_filter, D3DCOLOR key, D3DXIMAGE_INFO *info, PALETTEENTRY *palette,
+	IDirect3DCubeTexture9 **out)
+{
+	return texture_from(device, D3DRTYPE_CUBETEXTURE, data, size, edge, edge, 1, levels, usage, format, pool, filter, mip_filter, key, info, palette, out);
+}
+
+HRESULT WINAPI D3DXCreateVolumeTextureFromFileInMemoryEx(IDirect3DDevice9 *device, const void *data, UINT size, UINT width, UINT height, UINT depth,
+	UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL pool, DWORD filter, DWORD mip_filter, D3DCOLOR key, D3DXIMAGE_INFO *info,
+	PALETTEENTRY *palette, IDirect3DVolumeTexture9 **out)
+{
+	return texture_from(device, D3DRTYPE_VOLUMETEXTURE, data, size, width, height, depth, levels, usage, format, pool, filter, mip_filter, key, info,
+		palette, out);
+}
+
+HRESULT WINAPI D3DXCreateTextureFromFileInMemory(IDirect3DDevice9 *device, const void *data, UINT size, IDirect3DTexture9 **out)
+{
+	return D3DXCreateTextureFromFileInMemoryEx(device, data, size, D3DX_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
+		D3DX_DEFAULT, D3DX_DEFAULT, 0, NULL, NULL, out);
+}
