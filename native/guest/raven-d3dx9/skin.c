@@ -569,3 +569,75 @@ static HRESULT group_faces(blend_work *own, BOOL indexed)
 	FREE(weights);
 	return result;
 }
+
+/* The groups of a subset follow each other, and so do the faces of a group. */
+static HRESULT order_groups(blend_work *own, DWORD options)
+{
+	DWORD *const rank = ALLOC(own->group_count * 2 * sizeof *rank), *const start = rank + own->group_count, total = 0;
+	bone_group *const sorted = ALLOC(own->group_count * sizeof *sorted);
+	if (!rank || !sorted) {
+		FREE(rank);
+		FREE(sorted);
+		return E_OUTOFMEMORY;
+	}
+	for (DWORD group = 0; group < own->group_count; ++group)
+		for (DWORD other = 0; other < own->group_count; ++other)
+			rank[group] += own->groups[other].attribute < own->groups[group].attribute ||
+				(own->groups[other].attribute == own->groups[group].attribute && other < group);
+	for (DWORD group = 0; group < own->group_count; ++group)
+		sorted[rank[group]] = own->groups[group];
+	memcpy(own->groups, sorted, own->group_count * sizeof *sorted);
+	FREE(sorted);
+	for (DWORD group = 0; group < own->group_count; ++group) {
+		start[group] = total;
+		total += own->groups[group].faces;
+	}
+	for (DWORD face = 0; face < own->faces; ++face) {
+		own->group_of[face] = rank[own->group_of[face]];
+		own->order[start[own->group_of[face]]++] = face;
+	}
+	FREE(rank);
+	HRESULT result = D3D_OK;
+	for (DWORD group = 0, first = 0; SUCCEEDED(result) && options & (D3DXMESHOPT_VERTEXCACHE | D3DXMESHOPT_STRIPREORDER) && group < own->group_count;
+		first += own->groups[group++].faces) {
+		const DWORD count = own->groups[group].faces;
+		DWORD *const corners = ALLOC(count * 5 * sizeof *corners), *const places = corners + count * 3, *const old = places + count;
+		if (!corners)
+			return E_OUTOFMEMORY;
+		for (DWORD face = 0; face < count; ++face)
+			memcpy(&corners[face * 3], &own->indices[own->order[first + face] * 3], 3 * sizeof *corners);
+		memcpy(old, &own->order[first], count * sizeof *old);
+		result = order_faces(corners, count, own->vertices, places);
+		for (DWORD face = 0; SUCCEEDED(result) && face < count; ++face)
+			own->order[first + face] = old[places[face]];
+		FREE(corners);
+	}
+	return result;
+}
+
+/* A vertex that faces of more groups use has a copy in each. */
+static HRESULT place_vertices(blend_work *own)
+{
+	DWORD *const place = ALLOC(own->vertices * sizeof *place), before = NOWHERE;
+	own->new_indices = ALLOC(own->faces * 3 * sizeof *own->new_indices);
+	own->origins = ALLOC(own->faces * 3 * sizeof *own->origins);
+	own->origin_groups = ALLOC(own->faces * 3 * sizeof *own->origin_groups);
+	if (!place || !own->new_indices || !own->origins || !own->origin_groups) {
+		FREE(place);
+		return E_OUTOFMEMORY;
+	}
+	for (DWORD corner = 0; corner < own->faces * 3; ++corner) {
+		const DWORD face = own->order[corner / 3], old = own->indices[face * 3 + corner % 3], group = own->group_of[face];
+		if (group != before)
+			memset(place, 0xff, own->vertices * sizeof *place);
+		before = group;
+		if (place[old] == NOWHERE) {
+			own->origins[own->new_vertices] = old;
+			own->origin_groups[own->new_vertices] = group;
+			place[old] = own->new_vertices++;
+		}
+		own->new_indices[corner] = place[old];
+	}
+	FREE(place);
+	return D3D_OK;
+}
