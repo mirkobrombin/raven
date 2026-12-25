@@ -176,3 +176,97 @@ static HRESULT node_remove_child(object *self, VARIANT *args, int count, VARIANT
 	node_remove(child);
 	return S_OK;
 }
+
+static HRESULT node_replace_child(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const child = count ? node_of(args) : NULL, *const old = count > 1 ? node_of(args + 1) : NULL;
+	node *after;
+	if (!may_hold(of(self), child) || !old || old->parent != of(self))
+		return E_INVALIDARG;
+	give_node(out, old);
+	if (child == old)
+		return S_OK;
+	after = old->next == child ? child->next : old->next;
+	node_remove(old);
+	return insert_and_run(of(self), child, after);
+}
+
+static HRESULT node_clone(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const made = of(self)->type == NODE_DOCUMENT ? NULL : node_copy(of(self), count && flag_of(args));
+	return made ? give_object(out, &made->base) : E_NOTIMPL;
+}
+
+/* Takes a node out of its place; without its children they stay where it was. */
+static HRESULT node_remove_node(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self), *child;
+	give_node(out, one);
+	if (!one->parent)
+		return S_OK;
+	while (!(count && flag_of(args)) && (child = one->first))
+		node_insert(one->parent, child, one);
+	node_remove(one);
+	return S_OK;
+}
+
+static HRESULT node_replace_node(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self), *const made = count ? node_of(args) : NULL;
+	node *const parent = one->parent;
+	if (!parent || !may_hold(parent, made) || made == one)
+		return E_INVALIDARG;
+	give_node(out, one);
+	insert_and_run(parent, made, one);
+	node_remove(one);
+	return S_OK;
+}
+
+static HRESULT node_swap(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self), *const other = count ? node_of(args) : NULL;
+	node *const parent = one->parent, *const after = one->next;
+	if (!parent || !other || !other->parent || !may_hold(parent, other) || !may_hold(other->parent, one))
+		return E_INVALIDARG;
+	give_node(out, one);
+	if (after == other)
+		node_insert(parent, other, one);
+	else {
+		node_insert(other->parent, one, other);
+		node_insert(parent, other, after);
+	}
+	return S_OK;
+}
+
+static HRESULT node_contains(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const node *const one = count ? node_of(args) : NULL;
+	return give_flag(out, one && node_within(one, of(self)));
+}
+
+static void gather_text(const node *top, builder *into)
+{
+	const node *one;
+	if (top->type == NODE_TEXT || top->type == NODE_COMMENT) {
+		add_text(into, top->text);
+		return;
+	}
+	for (one = top->first; one; one = one->next)
+		if (one->type != NODE_COMMENT)
+			gather_text(one, into);
+}
+
+static HRESULT text_content(object *self, VARIANT *out)
+{
+	builder text = {0};
+	gather_text(of(self), &text);
+	out->vt = VT_BSTR;
+	out->bstrVal = take_string(&text);
+	return S_OK;
+}
+
+static void empty_node(node *one)
+{
+	while (one->first)
+		node_remove(one->first);
+}
