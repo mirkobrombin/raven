@@ -260,3 +260,97 @@ static WCHAR *path_copy(const WCHAR *path)
 		memcpy(copy, path, size);
 	return copy;
 }
+
+API(BOOL) SymInitializeW(HANDLE process, PCWSTR path, WINBOOL invade)
+{
+	lock_symbols();
+	if (session_of(process)) {
+		unlock_symbols();
+		return set_error(ERROR_INVALID_PARAMETER);
+	}
+	session *made = grab(sizeof *made);
+	if (made) {
+		made->process = process;
+		made->path = path_copy(path);
+		made->next = sessions;
+		sessions = made;
+		if (invade)
+			take_modules(made);
+		SetLastError(ERROR_SUCCESS);
+	}
+	unlock_symbols();
+	return made != NULL;
+}
+
+API(BOOL) SymInitialize(HANDLE process, PCSTR path, WINBOOL invade)
+{
+	WCHAR *wide = path ? wide_copy(path) : NULL;
+	const BOOL done = SymInitializeW(process, wide, invade);
+	const DWORD error = GetLastError();
+	release(wide);
+	SetLastError(error);
+	return done;
+}
+
+API(BOOL) SymCleanup(HANDLE process)
+{
+	lock_symbols();
+	session *of = session_of(process), **link = &sessions;
+	if (of) {
+		while (*link != of)
+			link = &(*link)->next;
+		*link = of->next;
+		while (of->modules) {
+			module *next = of->modules->next;
+			drop_module(of->modules);
+			of->modules = next;
+		}
+		release(of->path);
+		release(of);
+	}
+	unlock_symbols();
+	return of != NULL;
+}
+
+API(DWORD) SymSetOptions(DWORD options) { return symbol_options = options; }
+API(DWORD) SymGetOptions(void) { return symbol_options; }
+
+static DWORD extended_options;
+
+API(BOOL) SymSetExtendedOption(DWORD option, BOOL value)
+{
+	const BOOL before = extended_options >> (option & 31) & 1;
+	extended_options = (extended_options & ~(1U << (option & 31))) | (value ? 1U << (option & 31) : 0);
+	return before;
+}
+
+API(BOOL) SymGetExtendedOption(DWORD option) { return extended_options >> (option & 31) & 1; }
+
+API(BOOL) SymSetSearchPathW(HANDLE process, PCWSTR path)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	if (of)
+		set_path(of, path_copy(path));
+	unlock_symbols();
+	return of != NULL;
+}
+
+API(BOOL) SymSetSearchPath(HANDLE process, PCSTR path)
+{
+	WCHAR *wide = path ? wide_copy(path) : NULL;
+	const BOOL done = SymSetSearchPathW(process, wide);
+	release(wide);
+	return done;
+}
+
+API(BOOL) SymGetSearchPathW(HANDLE process, PWSTR path, DWORD size)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	const BOOL fits = of && of->path && (DWORD)lstrlenW(of->path) < size;
+	if (fits && path)
+		copy_wide(path, size, of->path);
+	unlock_symbols();
+	return of && (fits && path ? TRUE : set_error(ERROR_INSUFFICIENT_BUFFER));
+}
