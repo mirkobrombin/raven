@@ -32,9 +32,15 @@ WCHAR *sr_copy(const WCHAR *text)
 
 static sr_object *impl(IDispatch *iface) { return CONTAINING_RECORD(iface, sr_object, IDispatch_iface); }
 
-static HRESULT WINAPI object_QueryInterface(IDispatch *iface, REFIID riid, void **out)
+HRESULT WINAPI sr_QueryInterface(IDispatch *iface, REFIID riid, void **out)
 {
-	if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDispatch)) {
+	const sr_class *const cls = impl(iface)->cls;
+	if (cls->query) {
+		const HRESULT hr = cls->query(impl(iface), riid, out);
+		if (hr != S_FALSE)
+			return hr;
+	}
+	if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDispatch) || (cls->iid && IsEqualIID(riid, cls->iid))) {
 		*out = iface;
 		IDispatch_AddRef(iface);
 		return S_OK;
@@ -43,9 +49,9 @@ static HRESULT WINAPI object_QueryInterface(IDispatch *iface, REFIID riid, void 
 	return E_NOINTERFACE;
 }
 
-static ULONG WINAPI object_AddRef(IDispatch *iface) { return InterlockedIncrement(&impl(iface)->refs); }
+ULONG WINAPI sr_AddRef(IDispatch *iface) { return InterlockedIncrement(&impl(iface)->refs); }
 
-static ULONG WINAPI object_Release(IDispatch *iface)
+ULONG WINAPI sr_Release(IDispatch *iface)
 {
 	sr_object *object = impl(iface);
 	LONG refs = InterlockedDecrement(&object->refs);
@@ -58,18 +64,18 @@ static ULONG WINAPI object_Release(IDispatch *iface)
 	return refs;
 }
 
-static HRESULT WINAPI object_GetTypeInfoCount(IDispatch *iface, UINT *count)
+HRESULT WINAPI sr_GetTypeInfoCount(IDispatch *iface, UINT *count)
 {
 	*count = 0;
 	return S_OK;
 }
 
-static HRESULT WINAPI object_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info)
+HRESULT WINAPI sr_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info)
 {
 	return type_name_new(impl(iface)->cls->type, index, info);
 }
 
-static HRESULT WINAPI object_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids)
+HRESULT WINAPI sr_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids)
 {
 	for (UINT i = 0; i < count; i++)
 		ids[i] = DISPID_UNKNOWN;
@@ -83,7 +89,7 @@ static HRESULT WINAPI object_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLES
 	return DISP_E_UNKNOWNNAME;
 }
 
-static HRESULT WINAPI object_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags, DISPPARAMS *params, VARIANT *result,
+HRESULT WINAPI sr_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags, DISPPARAMS *params, VARIANT *result,
 	EXCEPINFO *info, UINT *bad)
 {
 	DISPPARAMS none = { 0 };
@@ -103,14 +109,12 @@ static HRESULT WINAPI object_Invoke(IDispatch *iface, DISPID id, REFIID riid, LC
 	return impl(iface)->cls->invoke(impl(iface), id, flags, params, result);
 }
 
-static IDispatchVtbl object_vtbl = {
-	object_QueryInterface, object_AddRef, object_Release, object_GetTypeInfoCount, object_GetTypeInfo, object_GetIDsOfNames, object_Invoke,
-};
+static IDispatchVtbl object_vtbl = SR_DISPATCH_METHODS;
 
 void *sr_object_new(const sr_class *cls, SIZE_T size)
 {
 	sr_object *object = sr_alloc(size);
-	object->IDispatch_iface.lpVtbl = &object_vtbl;
+	object->IDispatch_iface.lpVtbl = cls->methods ? (IDispatchVtbl *)cls->methods : &object_vtbl;
 	object->refs = 1;
 	object->cls = cls;
 	InterlockedIncrement(&module_locks);
@@ -119,7 +123,7 @@ void *sr_object_new(const sr_class *cls, SIZE_T size)
 
 sr_object *sr_object_of(IDispatch *dispatch, const sr_class *cls)
 {
-	if (!dispatch || dispatch->lpVtbl != &object_vtbl || impl(dispatch)->cls != cls)
+	if (!dispatch || dispatch->lpVtbl != (cls->methods ? (IDispatchVtbl *)cls->methods : &object_vtbl) || impl(dispatch)->cls != cls)
 		return NULL;
 	return impl(dispatch);
 }

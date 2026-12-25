@@ -30,6 +30,11 @@ typedef struct {
 	void (*destroy)(sr_object *self);
 	/* What scripts are told its type is. */
 	const WCHAR *type;
+	/* For objects programs also call by their own interface: its table, which starts with SR_DISPATCH_METHODS, and its identifier. */
+	const void *methods;
+	const IID *iid;
+	/* What else the object answers for; S_FALSE leaves it to the rest. */
+	HRESULT (*query)(sr_object *self, REFIID riid, void **out);
 } sr_class;
 
 struct sr_object {
@@ -42,6 +47,17 @@ struct sr_object {
 void *sr_object_new(const sr_class *cls, SIZE_T size);
 static inline IDispatch *sr_dispatch(void *object) { return &((sr_object *)object)->IDispatch_iface; }
 sr_object *sr_object_of(IDispatch *dispatch, const sr_class *cls);
+
+/* IDispatch over a class's members, for the tables of interfaces that go on from it. */
+HRESULT WINAPI sr_QueryInterface(IDispatch *iface, REFIID riid, void **out);
+ULONG WINAPI sr_AddRef(IDispatch *iface);
+ULONG WINAPI sr_Release(IDispatch *iface);
+HRESULT WINAPI sr_GetTypeInfoCount(IDispatch *iface, UINT *count);
+HRESULT WINAPI sr_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info);
+HRESULT WINAPI sr_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids);
+HRESULT WINAPI sr_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags, DISPPARAMS *params, VARIANT *result,
+	EXCEPINFO *info, UINT *bad);
+#define SR_DISPATCH_METHODS {sr_QueryInterface, sr_AddRef, sr_Release, sr_GetTypeInfoCount, sr_GetTypeInfo, sr_GetIDsOfNames, sr_Invoke}
 
 /* Arguments in their natural order, without the value of a property put; NULL when the caller left it out. */
 VARIANT *sr_arg(DISPPARAMS *params, WORD flags, UINT index);
