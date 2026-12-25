@@ -377,3 +377,96 @@ static void drawing(void)
 	note("\n");
 	note("end %x\n", (int)IDirect3DDevice7_EndScene(device));
 }
+
+static void textures(void)
+{
+	IDirectDrawSurface7 *const texture = surface(DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX, 16, 16, 2, 32, 0xff0000, 0xff00, 0xff, 0xff000000), *found = NULL;
+	IDirectDrawSurface7 *const five = surface(DDSCAPS_TEXTURE, 16, 16, 0, 16, 0xf800, 0x7e0, 0x1f, 0);
+	RECT half = {0, 0, 8, 16};
+	DDBLTFX effects = {.dwSize = sizeof effects, .dwFillColor = 0xffffffff};
+	paint(texture, 0x99ff0000);
+	IDirectDrawSurface7_Blt(texture, &half, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &effects);
+	note("texture %x", (int)IDirect3DDevice7_SetTexture(device, 0, texture));
+	note(" get %x", (int)IDirect3DDevice7_GetTexture(device, 0, &found));
+	note(" %d left %d", found == texture, left(found));
+	note(" target as texture %x", (int)IDirect3DDevice7_SetTexture(device, 0, target));
+	IDirect3DDevice7_SetTexture(device, 0, texture);
+	DWORD passes = 9;
+	note(" validate %x", (int)IDirect3DDevice7_ValidateDevice(device, &passes));
+	note(" %d\n", (int)passes);
+	IDirect3DDevice7_BeginScene(device);
+	fresh();
+	square(0.5f, 0xff00ffff);
+	note("modulate");
+	look("one", 16, 32);
+	look("two", 48, 32);
+	IDirect3DDevice7_SetTextureStageState(device, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	square(0.5f, 0xff00ffff);
+	note(" select");
+	look("one", 16, 32);
+	look("two", 48, 32);
+	IDirect3DDevice7_SetTextureStageState(device, 0, D3DTSS_COLOROP, D3DTOP_BLENDTEXTUREALPHA);
+	square(0.5f, 0xff00ff00);
+	note(" blend");
+	look("two", 48, 32);
+	IDirect3DDevice7_SetTextureStageState(device, 0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+	/* The alpha of the texture is that of the pixel. */
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHATESTENABLE, TRUE);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHAREF, 0xc0);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHAFUNC, D3DCMP_GREATER);
+	fresh();
+	square(0.5f, 0xffffffff);
+	note(" alpha");
+	look("one", 16, 32);
+	look("two", 48, 32);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHATESTENABLE, FALSE);
+	note("\n");
+	/* A colour that is seen through. */
+	DDCOLORKEY key = {0xf800, 0xf800};
+	paint(five, 0xf800);
+	effects.dwFillColor = 0x7e0;
+	IDirectDrawSurface7_Blt(five, &half, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &effects);
+	IDirect3DDevice7_SetTexture(device, 0, five);
+	fresh();
+	square(0.5f, 0xffffffff);
+	note("sixteen");
+	look("one", 16, 32);
+	look("two", 48, 32);
+	note(" key %x", (int)IDirectDrawSurface7_SetColorKey(five, DDCKEY_SRCBLT, &key));
+	fresh();
+	square(0.5f, 0xffffffff);
+	look("off", 48, 32);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_COLORKEYENABLE, TRUE);
+	fresh();
+	square(0.5f, 0xffffffff);
+	look("one", 16, 32);
+	look("on", 48, 32);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_COLORKEYENABLE, FALSE);
+	note("\n");
+	/* A program writes while the texture is in use. */
+	paint(five, 0x1f);
+	fresh();
+	square(0.5f, 0xffffffff);
+	note("written");
+	look("one", 16, 32);
+	IDirect3DDevice7_SetTexture(device, 0, NULL);
+	square(0.5f, 0xff8000ff);
+	look("none", 16, 32);
+	note("\n");
+	IDirect3DDevice7_EndScene(device);
+	IDirectDrawSurface7 *const empty = surface(DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX, 16, 16, 2, 32, 0xff0000, 0xff00, 0xff, 0xff000000);
+	POINT place = {4, 4};
+	RECT part = {8, 0, 12, 4};
+	paint(empty, 0);
+	note("load %x", (int)IDirect3DDevice7_Load(device, empty, &place, texture, &part, 0));
+	DDSURFACEDESC2 about = {.dwSize = sizeof about};
+	IDirectDrawSurface7_Lock(empty, NULL, &about, DDLOCK_WAIT, NULL);
+	const DWORD *const row = (const DWORD *)((const BYTE *)about.lpSurface + 5 * about.lPitch);
+	note(" %x %x %x %x", (int)row[3], (int)row[4], (int)row[7], (int)row[8]);
+	IDirectDrawSurface7_Unlock(empty, NULL);
+	note(" other format %x", (int)IDirect3DDevice7_Load(device, five, NULL, texture, NULL, 0));
+	note(" preload %x\n", (int)IDirect3DDevice7_PreLoad(device, texture));
+	note("left %d", left(empty));
+	note(" %d", left(texture));
+	note(" %d\n", left(five));
+}
