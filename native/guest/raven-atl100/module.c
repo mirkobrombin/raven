@@ -103,17 +103,17 @@ HRESULT WINAPI AtlComModuleGetClassObject(atl_com_module *module, REFCLSID clsid
 		HRESULT status = S_OK;
 		if (!object || !IsEqualGUID(object->clsid, clsid) || !object->get_class_object)
 			continue;
-		if (!object->factory)
+		if (!ATL_CACHE(object)->factory)
 		{
 			EnterCriticalSection(&module->lock);
-			if (!object->factory)
-				status = object->get_class_object(object->create_instance, &IID_IUnknown, (void **)&object->factory);
+			if (!ATL_CACHE(object)->factory)
+				status = object->get_class_object(object->create_instance, &IID_IUnknown, (void **)&ATL_CACHE(object)->factory);
 			LeaveCriticalSection(&module->lock);
 		}
 		if (FAILED(status))
 			return status;
-		if (object->factory)
-			return IUnknown_QueryInterface(object->factory, riid, out);
+		if (ATL_CACHE(object)->factory)
+			return IUnknown_QueryInterface(ATL_CACHE(object)->factory, riid, out);
 	}
 	return CLASS_E_CLASSNOTAVAILABLE;
 }
@@ -133,7 +133,7 @@ HRESULT WINAPI AtlComModuleRegisterClassObjects(atl_com_module *module, DWORD co
 		status = object->get_class_object(object->create_instance, &IID_IUnknown, (void **)&factory);
 		if (FAILED(status))
 			return status;
-		status = CoRegisterClassObject(object->clsid, factory, context, flags, &object->registered);
+		status = CoRegisterClassObject(object->clsid, factory, context, flags, &ATL_CACHE(object)->registered);
 		IUnknown_Release(factory);
 		if (FAILED(status))
 			return status;
@@ -147,12 +147,12 @@ HRESULT WINAPI AtlComModuleRevokeClassObjects(atl_com_module *module)
 	if (!module)
 		return E_INVALIDARG;
 	for (entry = module->first; entry && entry < module->last; entry++)
-		if (*entry && (*entry)->registered)
+		if (*entry && ATL_CACHE(*entry)->registered)
 		{
-			HRESULT status = CoRevokeClassObject((*entry)->registered);
+			HRESULT status = CoRevokeClassObject(ATL_CACHE(*entry)->registered);
 			if (FAILED(status))
 				return status;
-			(*entry)->registered = 0;
+			ATL_CACHE(*entry)->registered = 0;
 		}
 	return S_OK;
 }
@@ -220,22 +220,7 @@ HRESULT WINAPI AtlComModuleUnregisterServer(atl_com_module *module, BOOL type_li
 		if (FAILED(status = object->update_registry(FALSE)))
 			return status;
 	}
-	if (type_library)
-	{
-		WCHAR path[MAX_PATH];
-		ITypeLib *library;
-		if (GetModuleFileNameW(module->type_library_module, path, ARRAYSIZE(path)) && SUCCEEDED(LoadTypeLib(path, &library)))
-		{
-			TLIBATTR *attributes;
-			if (SUCCEEDED(ITypeLib_GetLibAttr(library, &attributes)))
-			{
-				UnRegisterTypeLib(&attributes->guid, attributes->wMajorVerNum, attributes->wMinorVerNum, attributes->lcid, attributes->syskind);
-				ITypeLib_ReleaseTLibAttr(library, attributes);
-			}
-			ITypeLib_Release(library);
-		}
-	}
-	return S_OK;
+	return type_library ? atl_unregister_library(module->type_library_module, NULL) : S_OK;
 }
 
 BOOL WINAPI AtlWaitWithMessageLoop(HANDLE handle)
@@ -348,7 +333,7 @@ HRESULT WINAPI AtlInternalQueryInterface(void *self, const atl_interface_entry *
 
 DWORD WINAPI AtlGetVersion(void *reserved)
 {
-	return 0x0a00;
+	return ATL_NUMBER;
 }
 
 void WINAPI AtlWinModuleAddCreateWndData(atl_win_module *module, atl_create_data *data, void *object)
@@ -386,27 +371,6 @@ HRESULT WINAPI AtlWinModuleInit(atl_win_module *module)
 	InitializeCriticalSection(&module->lock);
 	module->list = NULL;
 	return S_OK;
-}
-
-/* Saving and loading a control's property map needs the map's own conventions, which nothing here has been asked to follow yet. */
-HRESULT WINAPI AtlIPersistStreamInit_Load(IStream *stream, const void *map, void *object, IUnknown *unknown)
-{
-	return E_NOTIMPL;
-}
-
-HRESULT WINAPI AtlIPersistStreamInit_Save(IStream *stream, BOOL clear, const void *map, void *object, IUnknown *unknown)
-{
-	return E_NOTIMPL;
-}
-
-HRESULT WINAPI AtlIPersistPropertyBag_Load(IPropertyBag *bag, IErrorLog *log, const void *map, void *object, IUnknown *unknown)
-{
-	return E_NOTIMPL;
-}
-
-HRESULT WINAPI AtlIPersistPropertyBag_Save(IPropertyBag *bag, BOOL clear, BOOL all, const void *map, void *object, IUnknown *unknown)
-{
-	return E_NOTIMPL;
 }
 
 /* The default source interface of a type's class, marked as both source and default among what it implements. */
