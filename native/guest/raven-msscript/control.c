@@ -445,3 +445,94 @@ static const sr_class modules_class = {modules_members, modules_invoke, modules_
 /* IScriptControl. */
 
 static HRESULT WINAPI control_get_Language(IDispatch *iface, BSTR *out) { return msc_text(control_impl(iface)->language, out); }
+
+static HRESULT WINAPI control_put_Language(IDispatch *iface, BSTR language)
+{
+	control *const self = control_impl(iface);
+	CLSID engine;
+	IActiveScript *script = NULL;
+	const BOOL none = !language || !*language;
+	/* A language nobody has leaves the control as it was. */
+	if (!none) {
+		if (SUCCEEDED(CLSIDFromProgID(language, &engine)))
+			CoCreateInstance(&engine, NULL, CLSCTX_INPROC_SERVER, &IID_IActiveScript, (void **)&script);
+		if (!script)
+			return msc_refuse(sr_error(INVALID_VALUE), L"A script engine for the specified language can not be created.");
+		IActiveScript_Release(script);
+		self->engine = engine;
+	}
+	sr_free(self->language);
+	self->language = none ? NULL : sr_copy(language);
+	return restart(self);
+}
+
+static HRESULT WINAPI control_get_State(IDispatch *iface, LONG *out)
+{
+	const control *const self = control_impl(iface);
+	*out = self->state == SCRIPTSTATE_CONNECTED;
+	return ready(self);
+}
+
+static HRESULT WINAPI control_put_State(IDispatch *iface, LONG state)
+{
+	control *const self = control_impl(iface);
+	HRESULT hr = ready(self);
+	if (FAILED(hr))
+		return hr;
+	if (state != 0 && state != 1)
+		return sr_error(INVALID_VALUE);
+	const SCRIPTSTATE wanted = state ? SCRIPTSTATE_CONNECTED : SCRIPTSTATE_INITIALIZED;
+	if (wanted == self->state)
+		return S_OK;
+	self->state = wanted;
+	for (UINT place = 0; place < self->count && SUCCEEDED(hr); place++)
+		hr = module_set_state(self->items[place], wanted);
+	return hr;
+}
+
+static HRESULT WINAPI control_put_SitehWnd(IDispatch *iface, LONG window)
+{
+	HWND const given = (HWND)(LONG_PTR)window;
+	if (given && !IsWindow(given))
+		return sr_error(INVALID_VALUE);
+	control_impl(iface)->window = given;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_get_SitehWnd(IDispatch *iface, LONG *out)
+{
+	*out = (LONG)(LONG_PTR)control_impl(iface)->window;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_get_Timeout(IDispatch *iface, LONG *out)
+{
+	*out = control_impl(iface)->timeout;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_put_Timeout(IDispatch *iface, LONG milliseconds)
+{
+	if (milliseconds < NO_TIMEOUT)
+		return msc_refuse(sr_error(INVALID_VALUE), L"The timeout value must be greater than or equal to 0.");
+	control_impl(iface)->timeout = milliseconds;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_get_AllowUI(IDispatch *iface, VARIANT_BOOL *out)
+{
+	*out = control_impl(iface)->allow_ui ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_put_AllowUI(IDispatch *iface, VARIANT_BOOL allowed)
+{
+	control_impl(iface)->allow_ui = allowed != VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI control_get_UseSafeSubset(IDispatch *iface, VARIANT_BOOL *out)
+{
+	*out = control_impl(iface)->safe_subset ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
