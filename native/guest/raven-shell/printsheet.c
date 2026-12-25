@@ -255,3 +255,43 @@ static HRESULT give_sheet(Sheet *sheet, BOOL wide)
 		return E_FAIL;
 	return S_OK;
 }
+
+/* Both forms hold the same fields here, too. */
+static HRESULT print_sheet(PRINTDLGEXW *request, BOOL wide)
+{
+	PRINTPAGERANGE none = {0};
+	if (!request || request->lStructSize != sizeof *request)
+		return E_INVALIDARG;
+	HRESULT status = refused(request);
+	if (FAILED(status))
+		return status;
+	Sheet sheet = {.services = services_table, .request = request};
+	sheet.job = (Job){.flags = request->Flags, .lowest = request->nMinPage, .highest = request->nMaxPage, .copies = request->nCopies, .sheet = TRUE,
+		.ranges = request->Flags & PD_NOPAGENUMS ? &none : request->lpPageRanges, .count = request->Flags & PD_NOPAGENUMS ? 0 : request->nPageRanges,
+		.room = request->Flags & PD_NOPAGENUMS ? 0 : request->nMaxPageRanges};
+	if (request->Flags & (PD_ENABLEPRINTTEMPLATE | PD_ENABLEPRINTTEMPLATEHANDLE) &&
+		!(sheet.lower = program_template(request->hInstance, request->lpPrintTemplateName, (request->Flags & PD_ENABLEPRINTTEMPLATE) != 0, wide)))
+		return E_INVALIDARG;
+	if (!device_open(&sheet.job.device, request->hDevMode, request->hDevNames, wide))
+		return E_FAIL;
+	if (!(request->Flags & PD_RETURNDEFAULT)) {
+		if (request->lpCallback) {
+			IUnknown_QueryInterface(request->lpCallback, &callback_iid, (void **)&sheet.callback);
+			IUnknown_QueryInterface(request->lpCallback, &IID_IObjectWithSite, (void **)&sheet.sited);
+		}
+		status = show_sheet(&sheet) ? S_OK : E_FAIL;
+		if (sheet.sited) {
+			IObjectWithSite_SetSite(sheet.sited, NULL);
+			IObjectWithSite_Release(sheet.sited);
+		}
+		if (sheet.callback)
+			sheet.callback->lpVtbl->Release(sheet.callback);
+	}
+	if (SUCCEEDED(status))
+		status = give_sheet(&sheet, wide);
+	device_close(&sheet.job.device);
+	return status;
+}
+
+HRESULT WINAPI PrintDlgExW(LPPRINTDLGEXW request) { return print_sheet(request, TRUE); }
+HRESULT WINAPI PrintDlgExA(LPPRINTDLGEXA request) { return print_sheet((PRINTDLGEXW *)request, FALSE); }
