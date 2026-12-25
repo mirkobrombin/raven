@@ -1213,6 +1213,7 @@
         "native/guest/raven-hnetcfg/guids.c",
         "native/guest/raven-hnetcfg/hnetcfg.def",
         "native/guest/raven-hnetcfg/hnetcfg.h",
+        "native/guest/raven-hnetcfg/members.h",
         "native/guest/raven-html/html.h",
         "native/guest/raven-html/page.cpp",
         "native/guest/raven-html/paint.cpp",
