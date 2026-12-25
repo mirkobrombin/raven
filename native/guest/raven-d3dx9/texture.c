@@ -706,3 +706,87 @@ HRESULT WINAPI D3DXCreateTextureFromFileInMemory(IDirect3DDevice9 *device, const
 	return D3DXCreateTextureFromFileInMemoryEx(device, data, size, D3DX_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
 		D3DX_DEFAULT, D3DX_DEFAULT, 0, NULL, NULL, out);
 }
+
+HRESULT WINAPI D3DXCreateCubeTextureFromFileInMemory(IDirect3DDevice9 *device, const void *data, UINT size, IDirect3DCubeTexture9 **out)
+{
+	return D3DXCreateCubeTextureFromFileInMemoryEx(device, data, size, D3DX_DEFAULT, D3DX_DEFAULT, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
+		D3DX_DEFAULT, D3DX_DEFAULT, 0, NULL, NULL, out);
+}
+
+HRESULT WINAPI D3DXCreateVolumeTextureFromFileInMemory(IDirect3DDevice9 *device, const void *data, UINT size, IDirect3DVolumeTexture9 **out)
+{
+	return D3DXCreateVolumeTextureFromFileInMemoryEx(device, data, size, D3DX_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, D3DFMT_UNKNOWN,
+		D3DPOOL_MANAGED, D3DX_DEFAULT, D3DX_DEFAULT, 0, NULL, NULL, out);
+}
+
+/* The four other places an image comes from, each with what the function takes before and after the place: a file and a resource, by names of
+ * both kinds. */
+#define LIST(...) __VA_ARGS__
+#define FROM_PLACES(name, ex, before, before_names, after, after_names) \
+	HRESULT WINAPI name##FromFile##ex##W(before const WCHAR *path after) \
+	{ \
+		void *data; \
+		DWORD size; \
+		if (!path) \
+			return D3DERR_INVALIDCALL; \
+		if (FAILED(read_file(path, &data, &size))) \
+			return D3DXERR_INVALIDDATA; \
+		const HRESULT result = name##FromFileInMemory##ex(before_names data, size after_names); \
+		FREE(data); \
+		return result; \
+	} \
+	HRESULT WINAPI name##FromFile##ex##A(before const char *path after) \
+	{ \
+		WCHAR *const wide = path ? wide_text(path) : NULL; \
+		const HRESULT result = name##FromFile##ex##W(before_names wide after_names); \
+		FREE(wide); \
+		return result; \
+	} \
+	HRESULT WINAPI name##FromResource##ex##W(before HMODULE module, const WCHAR *resource after) \
+	{ \
+		const void *data; \
+		DWORD size; \
+		const HRESULT found = find_resource(module, resource, TRUE, NULL, &data, &size); \
+		return FAILED(found) ? found : name##FromFileInMemory##ex(before_names data, size after_names); \
+	} \
+	HRESULT WINAPI name##FromResource##ex##A(before HMODULE module, const char *resource after) \
+	{ \
+		const void *data; \
+		DWORD size; \
+		const HRESULT found = find_resource(module, resource, FALSE, NULL, &data, &size); \
+		return FAILED(found) ? found : name##FromFileInMemory##ex(before_names data, size after_names); \
+	}
+
+#define REST LIST(, DWORD usage, D3DFORMAT format, D3DPOOL pool, DWORD filter, DWORD mip_filter, D3DCOLOR key, D3DXIMAGE_INFO *info, PALETTEENTRY *palette)
+#define REST_NAMES LIST(, usage, format, pool, filter, mip_filter, key, info, palette, out)
+FROM_PLACES(D3DXGetImageInfo, , , , LIST(, D3DXIMAGE_INFO *info), LIST(, info))
+FROM_PLACES(D3DXCreateTexture, , LIST(IDirect3DDevice9 *device,), LIST(device,), LIST(, IDirect3DTexture9 **out), LIST(, out))
+FROM_PLACES(D3DXCreateCubeTexture, , LIST(IDirect3DDevice9 *device,), LIST(device,), LIST(, IDirect3DCubeTexture9 **out), LIST(, out))
+FROM_PLACES(D3DXCreateVolumeTexture, , LIST(IDirect3DDevice9 *device,), LIST(device,), LIST(, IDirect3DVolumeTexture9 **out), LIST(, out))
+FROM_PLACES(D3DXCreateTexture, Ex, LIST(IDirect3DDevice9 *device,), LIST(device,),
+	LIST(, UINT width, UINT height, UINT levels REST, IDirect3DTexture9 **out), LIST(, width, height, levels REST_NAMES))
+FROM_PLACES(D3DXCreateCubeTexture, Ex, LIST(IDirect3DDevice9 *device,), LIST(device,), LIST(, UINT edge, UINT levels REST, IDirect3DCubeTexture9 **out),
+	LIST(, edge, levels REST_NAMES))
+FROM_PLACES(D3DXCreateVolumeTexture, Ex, LIST(IDirect3DDevice9 *device,), LIST(device,),
+	LIST(, UINT width, UINT height, UINT depth, UINT levels REST, IDirect3DVolumeTexture9 **out), LIST(, width, height, depth, levels REST_NAMES))
+FROM_PLACES(D3DXLoadSurface, , LIST(IDirect3DSurface9 *surface, const PALETTEENTRY *palette, const RECT *rect,), LIST(surface, palette, rect,),
+	LIST(, const RECT *own_rect, DWORD filter, D3DCOLOR key, D3DXIMAGE_INFO *info), LIST(, own_rect, filter, key, info))
+FROM_PLACES(D3DXLoadVolume, , LIST(IDirect3DVolume9 *volume, const PALETTEENTRY *palette, const D3DBOX *box,), LIST(volume, palette, box,),
+	LIST(, const D3DBOX *own_box, DWORD filter, D3DCOLOR key, D3DXIMAGE_INFO *info), LIST(, own_box, filter, key, info))
+
+/* Saving. */
+
+HRESULT WINAPI D3DXSaveSurfaceToFileInMemory(ID3DXBuffer **buffer, D3DXIMAGE_FILEFORMAT kind, IDirect3DSurface9 *surface,
+	const PALETTEENTRY *palette, const RECT *rect)
+{
+	opened from;
+	if (!buffer || !surface)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_surface(surface, rect, FALSE, &from);
+	if (FAILED(result))
+		return result;
+	from.view.palette = palette;
+	result = from.view.width && from.view.height ? save_pictures(buffer, kind, &from.view, 1, D3DRTYPE_TEXTURE) : D3DERR_INVALIDCALL;
+	close_opened(&from);
+	return result;
+}
