@@ -250,3 +250,97 @@ static void fill_list(HWND list, const listing *from, BOOL nested)
 	SendMessageW(list, WM_SETREDRAW, TRUE, 0);
 	InvalidateRect(list, NULL, TRUE);
 }
+
+/* The index goes along with what is typed. */
+static void follow_word(help_window *self)
+{
+	WCHAR word[200];
+	const int length = GetWindowTextW(self->index_word, word, ARRAYSIZE(word));
+	int index;
+	for (index = 0; length && index < self->index.count; ++index)
+		if (!StrCmpNIW(self->index.entries[index].name, word, length)) {
+			SendMessageW(self->index_list, LB_SETTOPINDEX, index, 0);
+			SendMessageW(self->index_list, LB_SETCURSEL, index, 0);
+			return;
+		}
+}
+
+static void search(help_window *self)
+{
+	WCHAR words[300];
+	const HCURSOR before = SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
+	GetWindowTextW(self->search_word, words, ARRAYSIZE(words));
+	clear_list(&self->found);
+	find_words(self->book, words, FALSE, &self->found);
+	fill_list(self->search_list, &self->found, FALSE);
+	SetCursor(before);
+	if (!self->found.count)
+		MessageBoxW(self->handle, L"No topics found.", L"HTML Help", MB_OK | MB_ICONINFORMATION);
+	else
+		SendMessageW(self->search_list, LB_SETCURSEL, 0, 0);
+}
+
+static void place_tab(help_window *self)
+{
+	RECT box;
+	int width, height;
+	const BOOL contents = self->tab == TAB_CONTENTS, index = self->tab == TAB_INDEX, searching = self->tab == TAB_SEARCH;
+	GetClientRect(self->navigation, &box);
+	MoveWindow(self->tabs, 0, 0, box.right, box.bottom, TRUE);
+	TabCtrl_AdjustRect(self->tabs, FALSE, &box);
+	InflateRect(&box, -EDGE, -EDGE);
+	width = max(box.right - box.left, 0);
+	height = max(box.bottom - box.top, 0);
+	MoveWindow(self->tree, box.left, box.top, width, height, TRUE);
+	MoveWindow(self->index_word, box.left, box.top, width, 22, TRUE);
+	MoveWindow(self->index_list, box.left, box.top + 28, width, max(height - 60, 0), TRUE);
+	MoveWindow(self->index_show, box.right - 80, box.bottom - 24, 80, 24, TRUE);
+	MoveWindow(self->search_word, box.left, box.top, max(width - 86, 0), 22, TRUE);
+	MoveWindow(self->search_go, box.right - 80, box.top - 1, 80, 24, TRUE);
+	MoveWindow(self->search_list, box.left, box.top + 28, width, max(height - 28, 0), TRUE);
+	ShowWindow(self->tree, contents ? SW_SHOW : SW_HIDE);
+	ShowWindow(self->index_word, index ? SW_SHOW : SW_HIDE);
+	ShowWindow(self->index_list, index ? SW_SHOW : SW_HIDE);
+	ShowWindow(self->index_show, index ? SW_SHOW : SW_HIDE);
+	ShowWindow(self->search_word, searching ? SW_SHOW : SW_HIDE);
+	ShowWindow(self->search_go, searching ? SW_SHOW : SW_HIDE);
+	ShowWindow(self->search_list, searching ? SW_SHOW : SW_HIDE);
+}
+
+static void pick_tab(help_window *self, int tab)
+{
+	int index;
+	const int count = TabCtrl_GetItemCount(self->tabs);
+	for (index = 0; index < count; ++index) {
+		TCITEMW about = {TCIF_PARAM};
+		SendMessageW(self->tabs, TCM_GETITEMW, index, (LPARAM)&about);
+		if (about.lParam == tab) {
+			TabCtrl_SetCurSel(self->tabs, index);
+			self->tab = tab;
+			place_tab(self);
+		}
+	}
+}
+
+static void place_parts(help_window *self)
+{
+	RECT box, bar = {0};
+	int left = 0;
+	GetClientRect(self->handle, &box);
+	if (self->bar) {
+		SendMessageW(self->bar, TB_AUTOSIZE, 0, 0);
+		GetWindowRect(self->bar, &bar);
+		box.top = bar.bottom - bar.top;
+	}
+	if (self->expanded && self->navigation) {
+		self->navigation_width = max(60, min(self->navigation_width, max(box.right - 60, 60)));
+		MoveWindow(self->navigation, 0, box.top, self->navigation_width, max(box.bottom - box.top, 0), TRUE);
+		left = self->navigation_width + GAP;
+	}
+	if (self->navigation)
+		ShowWindow(self->navigation, self->expanded ? SW_SHOW : SW_HIDE);
+	MoveWindow(self->page, left, box.top, max(box.right - left, 0), max(box.bottom - box.top, 0), TRUE);
+	self->type->wide.fNotExpanded = self->type->plain.fNotExpanded = !self->expanded;
+}
+
+/* ---- the buttons ---- */
