@@ -693,3 +693,49 @@ std::vector<Locale> InterfaceLanguages::of_process()
 	const std::lock_guard lock(guard);
 	return process;
 }
+
+std::optional<Locale> InterfaceLanguages::chosen(uint32_t thread)
+{
+	const std::lock_guard lock(guard);
+	const auto found = threads.find(thread);
+	if (found != threads.end())
+		return found->second.front();
+	return process.empty() ? std::nullopt : std::optional(process.front());
+}
+
+InterfaceLanguages &interface_languages()
+{
+	static InterfaceLanguages languages;
+	return languages;
+}
+
+std::vector<uint32_t> interface_order(uint32_t thread, uint32_t thread_locale)
+{
+	std::vector<uint32_t> order;
+	for (const auto &list : {interface_languages().of_thread(thread), interface_languages().of_process()})
+		for (const auto &language : list)
+			order.push_back(language.id);
+	if ((thread_locale & 0xffff) != user_locale().id)
+		order.push_back(thread_locale & 0xffff);
+	order.push_back(interface_locale().id);
+	return order;
+}
+
+size_t language_rank(uint32_t language, std::span<const uint32_t> order)
+{
+	constexpr uint32_t chinese = 0x04, english = 0x09;
+	const uint32_t primary = language & 0x3ff;
+	// Taiwan, Hong Kong and Macao read traditional Chinese; the other regions cannot serve them, nor they those.
+	const auto traditional = [](uint32_t id) { return id == 0x404 || id == 0xc04 || id == 0x1404 || id == 0x7c04; };
+	for (size_t index = 0; index < order.size(); ++index) {
+		if (language == order[index])
+			return index * 3;
+		if (primary != (order[index] & 0x3ff) || !primary || (primary == chinese && traditional(language) != traditional(order[index])))
+			continue;
+		return index * 3 + (language == primary ? 1 : 2);
+	}
+	const size_t after = order.size() * 3;
+	return !language ? after : language == 0x409 ? after + 1 : language == english ? after + 2 : primary == english ? after + 3 : after + 4;
+}
+
+}
