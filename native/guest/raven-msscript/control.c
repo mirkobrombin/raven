@@ -812,3 +812,98 @@ static HRESULT WINAPI points_QueryInterface(IEnumConnectionPoints *iface, REFIID
 }
 
 static ULONG WINAPI points_AddRef(IEnumConnectionPoints *iface) { return InterlockedIncrement(&points_impl(iface)->refs); }
+
+static ULONG WINAPI points_Release(IEnumConnectionPoints *iface)
+{
+	points *const self = points_impl(iface);
+	const LONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		IConnectionPoint_Release(self->point);
+		sr_free(self);
+	}
+	return refs;
+}
+
+static HRESULT WINAPI points_Next(IEnumConnectionPoints *iface, ULONG count, IConnectionPoint **items, ULONG *fetched)
+{
+	points *const self = points_impl(iface);
+	const ULONG got = count && !self->past;
+	if (got) {
+		items[0] = self->point;
+		IConnectionPoint_AddRef(items[0]);
+		self->past = TRUE;
+	}
+	if (fetched)
+		*fetched = got;
+	return got == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI points_Skip(IEnumConnectionPoints *iface, ULONG count)
+{
+	points *const self = points_impl(iface);
+	const ULONG left = !self->past;
+	if (count)
+		self->past = TRUE;
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI points_Reset(IEnumConnectionPoints *iface)
+{
+	points_impl(iface)->past = FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI points_Clone(IEnumConnectionPoints *iface, IEnumConnectionPoints **out)
+{
+	return points_new(points_impl(iface)->point, points_impl(iface)->past, out);
+}
+
+static IEnumConnectionPointsVtbl points_vtbl = {
+	points_QueryInterface, points_AddRef, points_Release, points_Next, points_Skip, points_Reset, points_Clone,
+};
+
+static HRESULT points_new(IConnectionPoint *point, BOOL past, IEnumConnectionPoints **out)
+{
+	points *const self = sr_alloc(sizeof(points));
+	self->IEnumConnectionPoints_iface.lpVtbl = &points_vtbl;
+	self->refs = 1;
+	self->point = point;
+	self->past = past;
+	IConnectionPoint_AddRef(point);
+	*out = &self->IEnumConnectionPoints_iface;
+	return S_OK;
+}
+
+static HRESULT WINAPI container_EnumConnectionPoints(IConnectionPointContainer *iface, IEnumConnectionPoints **out)
+{
+	return points_new(&container_impl(iface)->IConnectionPoint_iface, FALSE, out);
+}
+
+static IConnectionPointContainerVtbl container_vtbl = {
+	container_QueryInterface, container_AddRef, container_Release, container_EnumConnectionPoints, container_FindConnectionPoint,
+};
+
+static HRESULT WINAPI point_QueryInterface(IConnectionPoint *iface, REFIID riid, void **out)
+{
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IConnectionPoint) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IConnectionPoint_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI point_AddRef(IConnectionPoint *iface) { return IDispatch_AddRef(sr_dispatch(point_impl(iface))); }
+static ULONG WINAPI point_Release(IConnectionPoint *iface) { return IDispatch_Release(sr_dispatch(point_impl(iface))); }
+
+static HRESULT WINAPI point_GetConnectionInterface(IConnectionPoint *iface, IID *out)
+{
+	*out = DIID_DScriptControlSource;
+	return S_OK;
+}
+
+static HRESULT WINAPI point_GetConnectionPointContainer(IConnectionPoint *iface, IConnectionPointContainer **out)
+{
+	*out = &point_impl(iface)->IConnectionPointContainer_iface;
+	IConnectionPointContainer_AddRef(*out);
+	return S_OK;
+}
