@@ -351,3 +351,28 @@ void set_landscape(Device *device, BOOL landscape)
 	device->mode->dmOrientation = landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
 	device->mode->dmFields |= DM_ORIENTATION;
 }
+
+void fill_printers(HWND list, const Device *device)
+{
+	DWORD count;
+	PRINTER_INFO_2W *all = all_printers(&count);
+	SendMessageW(list, CB_RESETCONTENT, 0, 0);
+	for (DWORD index = 0; index < count; ++index)
+		SendMessageW(list, CB_ADDSTRING, 0, (LPARAM)all[index].pPrinterName);
+	SendMessageW(list, CB_SELECTSTRING, (WPARAM)-1, (LPARAM)device->printer);
+	const LRESULT exact = SendMessageW(list, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)device->printer);
+	if (exact >= 0)
+		SendMessageW(list, CB_SETCURSEL, (WPARAM)exact, 0);
+	if (all)
+		FREE(all);
+}
+
+BOOL take_printer(HWND list, Device *device)
+{
+	WCHAR name[MAX_PATH];
+	const LRESULT place = SendMessageW(list, CB_GETCURSEL, 0, 0);
+	if (place < 0 || SendMessageW(list, CB_GETLBTEXTLEN, (WPARAM)place, 0) >= MAX_PATH)
+		return FALSE;
+	SendMessageW(list, CB_GETLBTEXT, (WPARAM)place, (LPARAM)name);
+	return !lstrcmpW(name, device->printer) || device_choose(device, name);
+}
