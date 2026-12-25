@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* The state of a control kept by the map of its properties: in a stream, one after the other, or in a bag, by name. */
+#include "atl.h"
+
+static DWORD plain_size(VARTYPE type)
+{
+	switch (type)
+	{
+	case VT_I1: case VT_UI1:
+		return 1;
+	case VT_I2: case VT_UI2: case VT_BOOL:
+		return 2;
+	case VT_I4: case VT_UI4: case VT_R4: case VT_INT: case VT_UINT: case VT_ERROR:
+		return 4;
+	case VT_I8: case VT_UI8: case VT_R8: case VT_CY: case VT_DATE:
+		return 8;
+	}
+	return 0;
+}
+
+static HRESULT read_all(IStream *stream, void *out, ULONG size)
+{
+	ULONG done = 0;
+	const HRESULT status = IStream_Read(stream, out, size, &done);
+	return FAILED(status) ? status : done == size ? S_OK : E_FAIL;
+}
+
+/* A text is its size in bytes, with the zero, and then the characters. */
+static HRESULT write_text(IStream *stream, BSTR text)
+{
+	const ULONG size = text ? SysStringByteLen(text) + sizeof(WCHAR) : 0;
+	HRESULT status = IStream_Write(stream, &size, sizeof(size), NULL);
+	return FAILED(status) || !size ? status : IStream_Write(stream, text, size, NULL);
+}
+
+static HRESULT read_text(IStream *stream, BSTR *out)
+{
+	ULONG size;
+	HRESULT status;
+	*out = NULL;
+	if (FAILED(status = read_all(stream, &size, sizeof(size))) || !size)
+		return status;
+	if (size < sizeof(WCHAR) || size & 1)
+		return E_FAIL;
+	if (!(*out = SysAllocStringByteLen(NULL, size - sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = read_all(stream, *out, size)))
+	{
+		SysFreeString(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+static HRESULT write_value(IStream *stream, VARIANT *value)
+{
+	const VARTYPE type = V_VT(value);
+	const DWORD size = plain_size(type);
+	VARIANT text;
+	HRESULT status = IStream_Write(stream, &type, sizeof(type), NULL);
+	if (FAILED(status))
+		return status;
+	if (type == VT_UNKNOWN || type == VT_DISPATCH)
+	{
+		IPersistStream *kept = NULL;
+		if (V_UNKNOWN(value) && FAILED(status = IUnknown_QueryInterface(V_UNKNOWN(value), &IID_IPersistStream, (void **)&kept)) &&
+			FAILED(status = IUnknown_QueryInterface(V_UNKNOWN(value), &IID_IPersistStreamInit, (void **)&kept)))
+			return status;
+		if (!kept)
+			return WriteClassStm(stream, &CLSID_NULL);
+		status = OleSaveToStream(kept, stream);
+		IPersistStream_Release(kept);
+		return status;
+	}
+	if (size)
+		return IStream_Write(stream, &V_I1(value), size, NULL);
+	if (type == VT_EMPTY || type == VT_NULL)
+		return S_OK;
+	VariantInit(&text);
+	if (SUCCEEDED(status = VariantChangeType(&text, value, VARIANT_NOVALUEPROP, VT_BSTR)))
+		status = write_text(stream, V_BSTR(&text));
+	VariantClear(&text);
+	return status;
+}

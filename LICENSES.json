@@ -605,6 +605,7 @@
         "native/guest/raven-atl100/exports30.txt",
         "native/guest/raven-atl100/module.c",
         "native/guest/raven-atl100/older.c",
+        "native/guest/raven-atl100/persist.c",
         "native/guest/raven-atl100/registrar.c",
         "native/guest/raven-msi/README.md",
         "native/guest/raven-msi/actions.c",
