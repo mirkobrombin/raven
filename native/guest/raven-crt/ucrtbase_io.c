@@ -383,35 +383,47 @@ static void stream_prepare_write(Stream *stream)
 	if (stream->index > 2 || stream->buffer_length)
 		discard_read_ahead(stream);
 	stream->pushed = -1;
+	const Descriptor *const entry = descriptor_of(stream->index);
+	if (entry && entry->append)
+		SetFilePointer(stream->handle, 0, NULL, FILE_END);
+}
+
+static BOOL fill_stream(Stream *stream)
+{
+	DWORD got = 0;
+	stream->buffer_position = stream->buffer_length = 0;
+	if (!stream->buffer && !(stream->buffer = HeapAlloc(GetProcessHeap(), 0, STREAM_BUFFER))) {
+		stream->error = 1;
+		return FALSE;
+	}
+	if (!ReadFile(stream->handle, stream->buffer, STREAM_BUFFER, &got, NULL) || !got) {
+		if (GetLastError() != ERROR_BROKEN_PIPE && got == 0 && GetLastError() != 0 && GetLastError() != ERROR_HANDLE_EOF)
+			stream->error = 1;
+		stream->end_of_file = 1;
+		return FALSE;
+	}
+	stream->buffer_length = got;
+	return TRUE;
 }
 
 static int stream_get(Stream *stream)
 {
-	DWORD got;
 	if (stream->pushed >= 0) {
 		int value = stream->pushed;
 		stream->pushed = -1;
 		return value;
 	}
 	for (;;) {
-		if (stream->buffer_position == stream->buffer_length) {
-			stream->buffer_position = 0;
-			if (!stream->buffer && !(stream->buffer = HeapAlloc(GetProcessHeap(), 0, STREAM_BUFFER))) {
-				stream->error = 1;
-				return -1;
-			}
-			if (!ReadFile(stream->handle, stream->buffer, STREAM_BUFFER, &got, NULL) || !got) {
-				stream->buffer_length = 0;
-				if (GetLastError() != ERROR_BROKEN_PIPE && got == 0 && GetLastError() != 0 && GetLastError() != ERROR_HANDLE_EOF)
-					stream->error = 1;
-				stream->end_of_file = 1;
-				return -1;
-			}
-			stream->buffer_length = got;
-		}
+		if (stream->buffer_position == stream->buffer_length && !fill_stream(stream))
+			return -1;
 		int value = stream->buffer[stream->buffer_position++];
 		if (stream->text) {
-			if (value == '\r' && stream->buffer_position < stream->buffer_length && stream->buffer[stream->buffer_position] == '\n')
+			/* The line feed of a pair may be the first of the next bytes; when nothing follows, the end is told by the next call. */
+			if (value == '\r' && stream->buffer_position == stream->buffer_length && !fill_stream(stream)) {
+				stream->end_of_file = 0;
+				return value;
+			}
+			if (value == '\r' && stream->buffer[stream->buffer_position] == '\n')
 				continue;
 			if (value == 0x1a) {
 				stream->end_of_file = 1;
@@ -483,32 +495,7 @@ CRT wint_t getwc(void *stream)
 }
 CRT wint_t ungetwc(wint_t c, void *stream) { return c == 0xffff || c > 255 ? (wint_t)0xffff : (wint_t)ungetc((int)c, stream); }
 
-CRT int fseek(void *stream, long offset, int origin)
-{
-	Stream *file = stream;
-	LARGE_INTEGER target, ignored;
-	if (origin == 1)
-		offset -= (long)(file->buffer_length - file->buffer_position);
-	file->buffer_length = file->buffer_position = 0;
-	file->pushed = -1;
-	file->end_of_file = 0;
-	target.QuadPart = offset;
-	return SetFilePointerEx(file->handle, target, &ignored, (DWORD)origin) ? 0 : -1;
-}
-
-CRT int _fseeki64(void *stream, long long offset, int origin)
-{
-	Stream *file = stream;
-	LARGE_INTEGER target, ignored;
-	if (origin == 1)
-		offset -= (long long)(file->buffer_length - file->buffer_position);
-	file->buffer_length = file->buffer_position = 0;
-	file->pushed = -1;
-	file->end_of_file = 0;
-	target.QuadPart = offset;
-	return SetFilePointerEx(file->handle, target, &ignored, (DWORD)origin) ? 0 : -1;
-}
-
+/* Where the next character comes from. A line's end put back in text mode takes the carriage return before it along. */
 CRT long long _ftelli64(void *stream)
 {
 	Stream *file = stream;
@@ -516,7 +503,9 @@ CRT long long _ftelli64(void *stream)
 	zero.QuadPart = 0;
 	if (!SetFilePointerEx(file->handle, zero, &position, FILE_CURRENT))
 		return -1;
-	return position.QuadPart - (long long)(file->buffer_length - file->buffer_position) - (file->pushed >= 0 ? 1 : 0);
+	const unsigned at = file->buffer_position;
+	const int with_return = file->text && file->pushed == '\n' && at > 1 && file->buffer[at - 1] == '\n' && file->buffer[at - 2] == '\r';
+	return position.QuadPart - (long long)(file->buffer_length - at) - (file->pushed >= 0 ? 1 : 0) - with_return;
 }
 
 CRT long ftell(void *stream) { return (long)_ftelli64(stream); }
