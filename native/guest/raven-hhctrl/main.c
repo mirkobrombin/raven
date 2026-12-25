@@ -90,3 +90,85 @@ static WCHAR *join_topics(const listing *from, BOOL titles)
 	}
 	return made;
 }
+
+HWND look_up(HWND caller, book *one, const WCHAR *kind, const HH_AKLINK *link)
+{
+	listing found = {0}, index = {0};
+	WCHAR *pages = NULL, *titles = NULL;
+	const WCHAR *chosen;
+	HWND shown = NULL;
+	int count = 0;
+	if (!one)
+		return NULL;
+	if (kind) {
+		find_links(one, kind, link->pszKeywords ? link->pszKeywords : L"", &found);
+		count = found.count;
+		if (count) {
+			pages = join_topics(&found, FALSE);
+			titles = join_topics(&found, TRUE);
+		}
+	} else if (read_list(one, one->index, &index)) {
+		const WCHAR *word = link->pszKeywords ? link->pszKeywords : L"";
+		while (*word && !count) {
+			const int size = StrCSpnW(word, L";");
+			int at;
+			for (at = 0; at < index.count && !count; ++at)
+				if (index.entries[at].pages && lstrlenW(index.entries[at].name) == size && !StrCmpNIW(index.entries[at].name, word, size)) {
+					const entry *const own = &index.entries[at];
+					const WCHAR *end = own->pages;
+					for (; *end; end += lstrlenW(end) + 1)
+						++count;
+					pages = copy_part(own->pages, end - own->pages + 1);
+					for (end = own->titles; end && *end; end += lstrlenW(end) + 1)
+						;
+					titles = own->titles ? copy_part(own->titles, end - own->titles + 1) : NULL;
+				}
+			word += size + (word[size] == ';');
+		}
+	}
+	if (count && pages) {
+		chosen = count > 1 && titles ? choose_page(caller, pages, titles) : pages;
+		if (chosen)
+			shown = show_topic(caller, one, chosen, link->pszWindow);
+		else
+			close_book(one);
+	} else if (link->pszUrl && *link->pszUrl) {
+		shown = show_topic(caller, one, link->pszUrl, link->pszWindow);
+	} else if (link->pszMsgText && *link->pszMsgText) {
+		MessageBoxW(caller, link->pszMsgText, link->pszMsgTitle ? link->pszMsgTitle : L"HTML Help", MB_OK | MB_ICONINFORMATION);
+		close_book(one);
+	} else if (link->fIndexOnFail) {
+		shown = show_tab(caller, one, link->pszWindow, TAB_INDEX, link->pszKeywords);
+	} else {
+		close_book(one);
+	}
+	clear_list(&found);
+	clear_list(&index);
+	release_memory(pages);
+	release_memory(titles);
+	return shown;
+}
+
+static HWND run_lookup(const request *asked, book *one, const WCHAR *window)
+{
+	const HH_AKLINK *const given = (const HH_AKLINK *)asked->data;
+	HH_AKLINK own;
+	HWND shown;
+	if (!given || given->cbStruct < (int)sizeof own) {
+		close_book(one);
+		return NULL;
+	}
+	own = *given;
+	own.pszKeywords = given_text(asked, given->pszKeywords);
+	own.pszUrl = given_text(asked, given->pszUrl);
+	own.pszMsgText = given_text(asked, given->pszMsgText);
+	own.pszMsgTitle = given_text(asked, given->pszMsgTitle);
+	own.pszWindow = given->pszWindow ? given_text(asked, given->pszWindow) : copy_text(window);
+	shown = look_up(asked->caller, one, asked->command == HH_ALINK_LOOKUP ? L"ALink Name" : NULL, &own);
+	release_memory((void *)own.pszKeywords);
+	release_memory((void *)own.pszUrl);
+	release_memory((void *)own.pszMsgText);
+	release_memory((void *)own.pszMsgTitle);
+	release_memory((void *)own.pszWindow);
+	return shown;
+}
