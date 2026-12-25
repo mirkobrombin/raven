@@ -1616,6 +1616,7 @@
         "native/guest/raven-shell/icons.c",
         "native/guest/raven-shell/iconsource.c",
         "native/guest/raven-shell/itemmenu.c",
+        "native/guest/raven-shell/make_icons.py",
         "native/guest/raven-shell/object.c",
         "native/guest/raven-shell/object.h",
         "native/guest/raven-shell/ownclasses.c",
