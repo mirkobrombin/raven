@@ -172,7 +172,7 @@ static void float_scaled(double v, float_big *r, float_big *s, int *point)
 
 /* The first count significant digits of v, rounded to nearest, with v = 0.ddd * 10^point; zero has no digits and its point is 1. Digits
  * past the returned count read as zeros. */
-static int float_digits(double v, int count, char *digits, int *point)
+static int float_digits(double v, int count, BOOL half_up, char *digits, int *point)
 {
 	float_big r, s;
 	digits[0] = 0;
@@ -188,8 +188,9 @@ static int float_digits(double v, int count, char *digits, int *point)
 		big_mul_small(&r, 10);
 		digits[i] = (char)('0' + big_digit(&r, &s));
 	}
-	/* Past the last digit: above half rounds up, below down, and an exact half to the even digit, as the default rounding mode does. */
-	const BOOL up = digits[count] > '5' || (digits[count] == '5' && (r.n || (count ? digits[count - 1] - '0' : 0) & 1));
+	/* Past the last digit: above half rounds up, below down, and an exact half to the even digit, as the default rounding mode does,
+	 * or up like the runtimes did at first. */
+	const BOOL up = digits[count] > '5' || (digits[count] == '5' && (half_up || r.n || (count ? digits[count - 1] - '0' : 0) & 1));
 	digits[count] = 0;
 	if (!up)
 		return count;
@@ -211,7 +212,7 @@ static int float_digits(double v, int count, char *digits, int *point)
 }
 
 /* The digits of v rounded to `fraction` places after the point. */
-static int float_fixed_digits(double v, int fraction, char *digits, int *point)
+static int float_fixed_digits(double v, int fraction, BOOL half_up, char *digits, int *point)
 {
 	float_big r, s;
 	if (v == 0) {
@@ -220,7 +221,7 @@ static int float_fixed_digits(double v, int fraction, char *digits, int *point)
 		return 0;
 	}
 	float_scaled(v, &r, &s, point);
-	return float_digits(v, *point + fraction, digits, point);
+	return float_digits(v, *point + fraction, half_up, digits, point);
 }
 
 static double float_infinity(void)
@@ -389,7 +390,7 @@ static double float_read(const wchar_t *text, size_t *used)
 				c = close + 1;
 		}
 		*used = (size_t)(c - text);
-		parts.bits = 0x7ff8000000000000ULL;
+		parts.bits = 0x7fffffffffffffffULL;
 		return parts.value;
 	}
 	if (c[0] == '0' && float_lower(c[1]) == 'x' && (float_hex(c[2]) >= 0 || (c[2] == '.' && float_hex(c[3]) >= 0))) {
@@ -460,6 +461,19 @@ static double float_read(const wchar_t *text, size_t *used)
 
 #define FLOAT_DIGITS 360
 
+/* Options of the common formatter: a wide format's %s is a wide string, an exponent has three digits at least, an exact half goes
+ * to the even digit instead of up, and, only in here, the digits and
+ * the names of infinities the runtimes before the Universal CRT write. All of them are what msvcrt.dll's own functions ask for. */
+#define PRINT_WIDE_STRINGS 4
+#define PRINT_LONG_EXPONENT 0x10
+#define PRINT_EVEN_HALVES 0x20
+#define PRINT_OLDER_DIGITS (1ULL << 40)
+#define PRINT_OLDER (PRINT_LONG_EXPONENT | PRINT_OLDER_DIGITS)
+#define PRINT_OLDER_WIDE (PRINT_OLDER | PRINT_WIDE_STRINGS)
+
+/* What _set_output_format chose; 1 is an exponent of two digits where they do. */
+static unsigned output_format;
+
 /* The fixed form of digits whose point is at `point`, with `fraction` places; missing digits are zeros. */
 static int float_layout_fixed(char *text, const char *digits, int count, int point, int fraction, int alternate)
 {
@@ -477,7 +491,7 @@ static int float_layout_fixed(char *text, const char *digits, int count, int poi
 	return length;
 }
 
-static int float_layout_exponent(char *text, const char *digits, int count, int exponent, int fraction, int alternate, int upper)
+static int float_layout_exponent(char *text, const char *digits, int count, int exponent, int fraction, int alternate, int upper, int long_exponent)
 {
 	int length = 0;
 	text[length++] = count ? digits[0] : '0';
@@ -489,16 +503,53 @@ static int float_layout_exponent(char *text, const char *digits, int count, int 
 	text[length++] = exponent < 0 ? '-' : '+';
 	if (exponent < 0)
 		exponent = -exponent;
-	if (exponent >= 100)
+	if (exponent >= 100 || long_exponent)
 		text[length++] = (char)('0' + exponent / 100);
 	text[length++] = (char)('0' + exponent / 10 % 10);
 	text[length++] = (char)('0' + exponent % 10);
 	return length;
 }
 
-/* The text of a positive or zero finite value for the conversions f, e and g, without its sign. text holds FLOAT_DIGITS + 340. */
-static int float_text(char *text, double value, wchar_t spec, int precision, int alternate)
+/* The digits the runtimes before the Universal CRT write: at most 17 of the value, cut from there with halves up; `places` counts them after the
+ * point, or from the first one with `leading`. What is not a number has a name in place of digits, cut and rounded in the same way. */
+static int float_older_digits(double value, int places, int leading, char *digits, int *point)
 {
+	const float_bits parts = {value};
+	int count = 0;
+	*point = 0;
+	if (((parts.bits >> 52) & 0x7ff) == 0x7ff) {
+		const char *const name = !(parts.bits & 0xfffffffffffffULL) ? "1#INF" : !(parts.bits & 0x8000000000000ULL) ? "1#SNAN" :
+			parts.bits >> 63 && !(parts.bits & 0x7ffffffffffffULL) ? "1#IND" : "1#QNAN";
+		for (; name[count]; ++count)
+			digits[count] = name[count];
+		*point = 1;
+	} else if (value != 0)
+		count = float_digits(value, 17, FALSE, digits, point);
+	const int kept = leading ? places : *point + places;
+	if (kept >= count)
+		return count;
+	if (kept < 0)
+		return 0;
+	const BOOL up = digits[kept] >= '5';
+	count = kept;
+	if (!up)
+		return count;
+	while (count && digits[count - 1] == '9')
+		--count;
+	if (count) {
+		++digits[count - 1];
+		return count;
+	}
+	digits[0] = '1';
+	++*point;
+	return 1;
+}
+
+/* The text of a positive or zero value, or of a name with its sign, for the conversions f, e and g, without its sign: a finite one, or any as the older runtimes write it, with
+ * the options of the formatter for them. text holds FLOAT_DIGITS + 340. */
+static int float_text(char *text, double value, wchar_t spec, int precision, int alternate, unsigned long long options)
+{
+	const int long_exponent = options & PRINT_LONG_EXPONENT && !(output_format & 1), older = (options & PRINT_OLDER_DIGITS) != 0, half_up = !(options & PRINT_EVEN_HALVES);
 	char digits[FLOAT_DIGITS + 340];
 	const int upper = spec == 'E' || spec == 'G';
 	int point;
@@ -507,23 +558,24 @@ static int float_text(char *text, double value, wchar_t spec, int precision, int
 	if (precision > FLOAT_DIGITS - 10)
 		precision = FLOAT_DIGITS - 10;
 	if (spec == 'f' || spec == 'F') {
-		const int count = float_fixed_digits(value, precision, digits, &point);
+		const int count = older ? float_older_digits(value, precision, 0, digits, &point) : float_fixed_digits(value, precision, half_up, digits, &point);
 		return float_layout_fixed(text, digits, count, point, precision, alternate);
 	}
 	if (spec == 'e' || spec == 'E') {
-		const int count = float_digits(value, precision + 1, digits, &point);
-		return float_layout_exponent(text, digits, count, value == 0 ? 0 : point - 1, precision, alternate, upper);
+		const int count = older ? float_older_digits(value, precision + 1, 1, digits, &point) : float_digits(value, precision + 1, half_up, digits, &point);
+		return float_layout_exponent(text, digits, count, value == 0 ? 0 : point - 1, precision, alternate, upper, long_exponent);
 	}
 	/* g: the exponent form when the exponent is below -4 or not below the precision, trailing zeros dropped unless # asks for them. */
 	if (!precision)
 		precision = 1;
-	const int count = float_digits(value, precision, digits, &point);
+	const int count = older ? float_older_digits(value, precision, 1, digits, &point) : float_digits(value, precision, half_up, digits, &point);
 	const int exponent = value == 0 ? 0 : point - 1;
 	int length, end;
 	if (exponent < -4 || exponent >= precision)
-		length = float_layout_exponent(text, digits, count, exponent, precision - 1, alternate, upper);
+		length = float_layout_exponent(text, digits, count, exponent, precision - 1, alternate, upper, long_exponent);
 	else
-		length = float_layout_fixed(text, digits, count, point, precision - 1 - exponent, alternate);
+		/* The older runtimes give a zero as many digits after its point as others have in all. */
+		length = float_layout_fixed(text, digits, count, point, precision - 1 - exponent + (older && value == 0), alternate);
 	if (alternate)
 		return length;
 	int dot = -1;
