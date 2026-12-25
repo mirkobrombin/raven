@@ -982,3 +982,96 @@ static HRESULT for_rows(recordset *self, AffectEnum which, HRESULT (*what)(recor
 	}
 	return worst;
 }
+
+static HRESULT WINAPI recordset_Delete(_ADORecordset *face, AffectEnum which)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	if (self->lock == adLockReadOnly && !self->fabricated)
+		return fail(adErrFeatureNotAvailable);
+	leave_out_removed(self);
+	if (!recordset_event(self, 11, adRsnDelete, 1, S_OK))
+		return fail(adErrOperationCancelled);
+	status = for_rows(self, which, delete_row);
+	leave_out_removed(self);
+	recordset_event(self, 12, adRsnDelete, 1, status);
+	return status;
+}
+
+static HRESULT write_waiting(recordset *self, record *row)
+{
+	const LONG as = row->status & (adRecNew | adRecModified | adRecDeleted);
+	HRESULT status;
+	if (!as)
+		return S_OK;
+	row->touched = TRUE;
+	status = self->fabricated ? S_OK : write_record(self, row, as, row->before ? row->before : row->now);
+	if (FAILED(status)) {
+		row->status = as | (status == DB_E_CONCURRENCYVIOLATION ? adRecConcurrencyViolation : status == DB_E_INTEGRITYVIOLATION ? adRecIntegrityViolation : adRecInvalid);
+		return status;
+	}
+	now_unchanged(self, row);
+	if (as == adRecDeleted)
+		row->status = adRecDBDeleted;
+	return S_OK;
+}
+
+static HRESULT untouch(recordset *self, record *row)
+{
+	row->touched = FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_UpdateBatch(_ADORecordset *face, AffectEnum which)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = need_open(self);
+	if (FAILED(status) || FAILED(status = finish_edit(self)))
+		return status;
+	if (!self->fabricated && !is_connected(self))
+		return fail(adErrInvalidConnection);
+	for_rows(self, adAffectAll, untouch);
+	return for_rows(self, which, write_waiting);
+}
+
+static HRESULT take_back(recordset *self, record *row)
+{
+	const LONG as = row->status & (adRecNew | adRecModified | adRecDeleted);
+	if (!as)
+		return S_OK;
+	row->touched = TRUE;
+	if (as == adRecNew) {
+		take_out(self, row, adRecCanceled);
+		return S_OK;
+	}
+	if (row->before) {
+		free_values(row->now, self->data->column_count);
+		row->now = row->before;
+		row->before = NULL;
+	}
+	row->removed = FALSE;
+	row->status = adRecUnmodified;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_CancelBatch(_ADORecordset *face, AffectEnum which)
+{
+	recordset *const self = (recordset *)face;
+	const record *row;
+	HRESULT status = need_open(self);
+	int index;
+	if (FAILED(status))
+		return status;
+	undo_edit(self);
+	row = recordset_current(self);
+	for_rows(self, adAffectAll, untouch);
+	if (FAILED(status = for_rows(self, which, take_back)) || FAILED(status = recordset_rebuild(self)))
+		return status;
+	/* Deleted rows are back; it stays on the one it was on if that is still there. */
+	for (index = 0; row && index < self->view.count; ++index)
+		if (self->data->records[self->view.order[index]] == row)
+			self->position = index;
+	return S_OK;
+}
