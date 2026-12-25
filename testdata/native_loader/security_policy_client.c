@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Mirko Brombin
  * See LICENSES/MIT.txt.
  *
- * Whole security descriptors, the rights a list gives, the local policy and its secrets, the cryptographic providers and the services. The
- * exit code names the first check that failed. */
+ * Whole security descriptors, those that stay with files, the rights a list gives, the local policy and its secrets, the cryptographic
+ * providers and the services. The exit code names the first check that failed. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <aclapi.h>
@@ -39,6 +39,61 @@ static int descriptors(void)
 	if (!GetKernelObjectSecurity(GetCurrentProcess(), OWNER_SECURITY_INFORMATION, &buffer, sizeof buffer, &needed) || !SetKernelObjectSecurity(GetCurrentProcess(), OWNER_SECURITY_INFORMATION, &buffer))
 		return 16;
 	return 0;
+}
+
+/* Whether a file's own list reads so. */
+static BOOL reads(const WCHAR *path, const WCHAR *wanted)
+{
+	PSECURITY_DESCRIPTOR held = NULL;
+	WCHAR *text = NULL;
+	const BOOL same = !GetNamedSecurityInfoW((WCHAR *)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &held) &&
+		ConvertSecurityDescriptorToStringSecurityDescriptorW(held, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, NULL) && !lstrcmpW(text, wanted);
+	LocalFree(text);
+	LocalFree(held);
+	return same;
+}
+
+static DWORD change(const WCHAR *path, const WCHAR *text, SECURITY_INFORMATION how)
+{
+	PSECURITY_DESCRIPTOR given;
+	BOOL present, defaulted;
+	PACL dacl = NULL;
+	DWORD status;
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(text, SDDL_REVISION_1, &given, NULL) || !GetSecurityDescriptorDacl(given, &present, &dacl, &defaulted))
+		return ~0u;
+	status = SetNamedSecurityInfoW((WCHAR *)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | how, NULL, NULL, dacl, NULL);
+	LocalFree(given);
+	return status;
+}
+
+/* The lists of files stay with them, and what a folder passes on follows the folder's. */
+static int kept_lists(void)
+{
+	static const WCHAR folder[] = L"C:\\raven-kept", file[] = L"C:\\raven-kept\\file.txt", inner[] = L"C:\\raven-kept\\inner";
+	SECURITY_ATTRIBUTES attributes = {sizeof attributes};
+	PSECURITY_DESCRIPTOR given;
+	HANDLE handle;
+	int failed = 0;
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;WD)", SDDL_REVISION_1, &attributes.lpSecurityDescriptor, NULL) ||
+		!CreateDirectoryW(folder, &attributes) || !CreateDirectoryW(inner, NULL))
+		return 60;
+	handle = CreateFileW(file, GENERIC_WRITE | WRITE_DAC | READ_CONTROL, 0, NULL, CREATE_NEW, 0, NULL);
+	if (!reads(folder, L"D:P(A;OICI;FA;;;WD)") || !reads(file, L"D:AI(A;ID;FA;;;WD)") || !reads(inner, L"D:AI(A;OICIID;FA;;;WD)"))
+		failed = 61;
+	else if (change(file, L"D:(A;;FR;;;BU)", 0) || !reads(file, L"D:AI(A;;FR;;;BU)(A;ID;FA;;;WD)"))
+		failed = 62;
+	else if (change(folder, L"D:(A;OICI;FR;;;BA)(A;CIIO;FA;;;CO)", PROTECTED_DACL_SECURITY_INFORMATION) || !reads(file, L"D:AI(A;;FR;;;BU)(A;ID;FR;;;BA)"))
+		failed = 63;
+	else if (change(file, L"D:(A;ID;FX;;;BU)", PROTECTED_DACL_SECURITY_INFORMATION) || !reads(file, L"D:P(A;;FX;;;BU)"))
+		failed = 64;
+	else if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(D;;FW;;;WD)", SDDL_REVISION_1, &given, NULL) ||
+		!SetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, given) || !reads(file, L"D:(D;;FW;;;WD)") || LocalFree(given))
+		failed = 65;
+	else if (change(L"C:\\raven-kept\\none.txt", L"D:(A;;FR;;;BU)", 0) != ERROR_FILE_NOT_FOUND)
+		failed = 66;
+	CloseHandle(handle);
+	LocalFree(attributes.lpSecurityDescriptor);
+	return DeleteFileW(file) && RemoveDirectoryW(inner) && RemoveDirectoryW(folder) ? failed : failed ? failed : 67;
 }
 
 static int rights(void)
@@ -115,6 +170,6 @@ static int services(void)
 int raven_entry(void)
 {
 	int failed;
-	(void)((failed = descriptors()) || (failed = rights()) || (failed = policy()) || (failed = providers()) || (failed = services()));
+	(void)((failed = descriptors()) || (failed = kept_lists()) || (failed = rights()) || (failed = policy()) || (failed = providers()) || (failed = services()));
 	return failed;
 }
