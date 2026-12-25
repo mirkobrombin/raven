@@ -191,3 +191,67 @@ static HRESULT WINAPI draw_surfaces(IDirectDraw7 *self, DWORD flags, DDSURFACEDE
 }
 
 static HRESULT WINAPI draw_to_gdi(IDirectDraw7 *self) { return draw_of(self)->primary ? DD_OK : DDERR_NOTFOUND; }
+
+/* What is asked of a card is answered by the processor, and by Direct3D where it draws. */
+static void own_caps(DDCAPS_DX7 *out)
+{
+	const DWORD surfaces = DDSCAPS_BACKBUFFER | DDSCAPS_COMPLEX | DDSCAPS_FLIP | DDSCAPS_FRONTBUFFER | DDSCAPS_OFFSCREENPLAIN | DDSCAPS_PALETTE | DDSCAPS_PRIMARYSURFACE | DDSCAPS_SYSTEMMEMORY |
+		DDSCAPS_TEXTURE | DDSCAPS_3DDEVICE | DDSCAPS_VIDEOMEMORY | DDSCAPS_ZBUFFER | DDSCAPS_MIPMAP | DDSCAPS_LOCALVIDMEM;
+	const DWORD copy = DDCAPS_BLT | DDCAPS_BLTSTRETCH | DDCAPS_COLORKEY | DDCAPS_BLTCOLORFILL | DDCAPS_BLTDEPTHFILL | DDCAPS_CANCLIP | DDCAPS_CANCLIPSTRETCHED | DDCAPS_CANBLTSYSMEM;
+	memset(out, 0, sizeof *out);
+	out->dwSize = sizeof *out;
+	out->dwCaps = copy | DDCAPS_3D | DDCAPS_GDI | DDCAPS_PALETTE | DDCAPS_PALETTEVSYNC | DDCAPS_READSCANLINE;
+	out->dwCaps2 = DDCAPS2_WIDESURFACES | DDCAPS2_CANRENDERWINDOWED | DDCAPS2_FLIPNOVSYNC | DDCAPS2_FLIPINTERVAL | DDCAPS2_PRIMARYGAMMA | DDCAPS2_CANMANAGETEXTURE | DDCAPS2_NOPAGELOCKREQUIRED;
+	out->dwCKeyCaps = DDCKEYCAPS_SRCBLT;
+	out->dwFXCaps = DDFXCAPS_BLTMIRRORLEFTRIGHT | DDFXCAPS_BLTMIRRORUPDOWN | DDFXCAPS_BLTSHRINKX | DDFXCAPS_BLTSHRINKXN | DDFXCAPS_BLTSHRINKY | DDFXCAPS_BLTSHRINKYN | DDFXCAPS_BLTSTRETCHX |
+		DDFXCAPS_BLTSTRETCHXN | DDFXCAPS_BLTSTRETCHY | DDFXCAPS_BLTSTRETCHYN;
+	out->dwPalCaps = DDPCAPS_8BIT | DDPCAPS_PRIMARYSURFACE | DDPCAPS_ALLOW256;
+	out->dwRops[0] = 1;
+	out->dwRops[6] = 0x1000;
+	out->dwRops[7] = 0x80000000;
+	out->dwSVBCaps = out->dwVSBCaps = out->dwSSBCaps = copy;
+	out->dwSVBCKeyCaps = out->dwVSBCKeyCaps = out->dwSSBCKeyCaps = out->dwCKeyCaps;
+	out->dwSVBFXCaps = out->dwVSBFXCaps = out->dwSSBFXCaps = out->dwFXCaps;
+	for (int at = 0; at < DD_ROP_SPACE; ++at)
+		out->dwSVBRops[at] = out->dwVSBRops[at] = out->dwSSBRops[at] = out->dwRops[at];
+	out->dwZBufferBitDepths = DDBD_16 | DDBD_24 | DDBD_32;
+	out->dwVidMemTotal = video_memory;
+	out->dwVidMemFree = video_memory;
+	out->dwMaxVisibleOverlays = 0;
+	out->ddsCaps.dwCaps = out->ddsOldCaps.dwCaps = surfaces;
+	out->ddsCaps.dwCaps2 = DDSCAPS2_CUBEMAP | DDSCAPS2_CUBEMAP_ALLFACES;
+}
+
+/* What Windows' own drawing without a card can do, which programs read next to the card's. */
+static void helper_caps(DDCAPS_DX7 *out)
+{
+	own_caps(out);
+	out->dwCaps = 0xf4c08241;
+	out->dwCaps2 = 1;
+	out->dwCKeyCaps = 0x200;
+	out->dwFXCaps = 0x3fce3;
+	out->dwPalCaps = 0x347;
+	out->dwRops[7] = 0;
+	out->ddsCaps.dwCaps = out->ddsOldCaps.dwCaps = 0x421350;
+	out->dwZBufferBitDepths = DDBD_16;
+	out->dwVidMemTotal = out->dwVidMemFree = 0;
+}
+
+static BOOL caps_size(const DDCAPS *out) { return !out || out->dwSize == sizeof(DDCAPS_DX3) || out->dwSize == sizeof(DDCAPS_DX5) || out->dwSize == sizeof(DDCAPS_DX6) || out->dwSize == sizeof(DDCAPS_DX7); }
+
+static HRESULT WINAPI draw_caps(IDirectDraw7 *self, DDCAPS *card, DDCAPS *helper)
+{
+	DDCAPS_DX7 caps;
+	if ((!card && !helper) || !caps_size(card) || !caps_size(helper))
+		return DDERR_INVALIDPARAMS;
+	for (int at = 0; at < 2; ++at) {
+		DDCAPS *const out = at ? helper : card;
+		if (!out)
+			continue;
+		const DWORD size = out->dwSize;
+		(at ? helper_caps : own_caps)(&caps);
+		memcpy(out, &caps, size);
+		out->dwSize = size;
+	}
+	return DD_OK;
+}
