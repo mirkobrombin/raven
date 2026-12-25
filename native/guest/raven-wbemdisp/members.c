@@ -475,3 +475,22 @@ static void methods_end(thing *face)
 }
 
 static const thing_kind methods_kind = KIND(SWbemMethodSet, methods_members, methods_end, NULL, NULL);
+
+HRESULT methods_new(IWbemClassObject *real, services *of, void *out)
+{
+	IWbemClassObject *class;
+	method_set *made;
+	const HRESULT status = class_of(real, of, &class);
+	*(void **)out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	if (!(made = thing_new(sizeof *made, methods_methods, &methods_kind))) {
+		IWbemClassObject_Release(class);
+		return E_OUTOFMEMORY;
+	}
+	made->class = class;
+	made->of = of;
+	thing_AddRef(of);
+	*(void **)out = made;
+	return S_OK;
+}
