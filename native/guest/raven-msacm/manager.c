@@ -179,3 +179,94 @@ MMRESULT open_instance(driver_id *id, open_driver **out)
 	*out = made;
 	return MMSYSERR_NOERROR;
 }
+
+void close_instance(open_driver *driver)
+{
+	open_driver **at = &driver->id->opened;
+	while (*at && *at != driver)
+		at = &(*at)->next;
+	if (*at)
+		*at = driver->next;
+	call(driver->id, driver->instance, DRV_CLOSE, 0, 0);
+	driver->kind = 0;
+	FREE(driver);
+}
+
+/* ---- what programs call ---- */
+
+EXPORT DWORD WINAPI acmGetVersion(void) { return 0x05000000; }
+
+EXPORT MMRESULT WINAPI acmDriverEnum(ACMDRIVERENUMCB callback, DWORD_PTR instance, DWORD flags)
+{
+	if (!callback)
+		return MMSYSERR_INVALPARAM;
+	if (flags & ~(ACM_DRIVERENUMF_NOLOCAL | ACM_DRIVERENUMF_DISABLED))
+		return MMSYSERR_INVALFLAG;
+	for (driver_id *id = first_driver(); id; id = next_driver(id)) {
+		if ((id->disabled && !(flags & ACM_DRIVERENUMF_DISABLED)) || (id->local && flags & ACM_DRIVERENUMF_NOLOCAL))
+			continue;
+		if (!callback((HACMDRIVERID)id, instance, id->support | (id->local ? ACMDRIVERDETAILS_SUPPORTF_LOCAL : 0) | (id->disabled ? ACMDRIVERDETAILS_SUPPORTF_DISABLED : 0)))
+			break;
+	}
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI acmDriverID(HACMOBJ object, LPHACMDRIVERID out, DWORD flags)
+{
+	if (!out)
+		return MMSYSERR_INVALPARAM;
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	const open_driver *driver = driver_of((HACMDRIVER)object);
+	if (!driver && object && *(const DWORD *)object == KIND_STREAM)
+		driver = ((const stream *)object)->driver;
+	if (!driver)
+		return MMSYSERR_INVALHANDLE;
+	*out = (HACMDRIVERID)driver->id;
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI acmDriverOpen(LPHACMDRIVER out, HACMDRIVERID handle, DWORD flags)
+{
+	open_driver *made;
+	if (!out)
+		return MMSYSERR_INVALPARAM;
+	*out = NULL;
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	driver_id *const id = id_of(handle);
+	if (!id)
+		return MMSYSERR_INVALHANDLE;
+	if (id->disabled)
+		return MMSYSERR_NOTENABLED;
+	EnterCriticalSection(&manager_lock);
+	const MMRESULT result = open_instance(id, &made);
+	LeaveCriticalSection(&manager_lock);
+	*out = (HACMDRIVER)made;
+	return result;
+}
+
+EXPORT MMRESULT WINAPI acmDriverClose(HACMDRIVER handle, DWORD flags)
+{
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	EnterCriticalSection(&manager_lock);
+	open_driver *const driver = driver_of(handle);
+	const MMRESULT result = !driver ? MMSYSERR_INVALHANDLE : driver->streams ? ACMERR_BUSY : MMSYSERR_NOERROR;
+	if (!result)
+		close_instance(driver);
+	LeaveCriticalSection(&manager_lock);
+	return result;
+}
+
+EXPORT LRESULT WINAPI acmDriverMessage(HACMDRIVER handle, UINT message, LPARAM first, LPARAM second)
+{
+	const open_driver *const driver = driver_of(handle);
+	driver_id *const id = id_of_either(handle);
+	if (!id)
+		return MMSYSERR_INVALHANDLE;
+	/* A driver's own messages, its questions of configuration and what it shows of itself; the rest is the manager's. */
+	if ((message < DRV_USER || message >= ACMDM_FIRST) && message != DRV_QUERYCONFIGURE && message != DRV_CONFIGURE && message != ACMDM_DRIVER_ABOUT)
+		return MMSYSERR_INVALPARAM;
+	return call(id, driver ? driver->instance : id->own, message, first, second);
+}
