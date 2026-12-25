@@ -66,3 +66,96 @@ static BOOL read_file(const WCHAR *path, content *out)
 	CloseHandle(file);
 	return read;
 }
+
+static BOOL read_address(const WCHAR *url, DWORD flags, DWORD timeout, content *out)
+{
+	const DWORD cache = (flags & CRYPT_CACHE_ONLY_RETRIEVAL ? INTERNET_FLAG_OFFLINE : 0) | (flags & CRYPT_WIRE_ONLY_RETRIEVAL ? INTERNET_FLAG_RELOAD : 0) |
+		(flags & CRYPT_DONT_CACHE_RESULT ? INTERNET_FLAG_NO_CACHE_WRITE : 0);
+	DWORD time = timeout ? timeout : CONNECT_TIME, status = 0, size = sizeof status, got;
+	const HINTERNET session = InternetOpenW(L"Microsoft-CryptoAPI/10.0", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+	HINTERNET answer = NULL;
+	BYTE part[4096];
+	BOOL read = FALSE;
+	if (session) {
+		InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &time, sizeof time);
+		InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &time, sizeof time);
+		answer = InternetOpenUrlW(session, url, NULL, 0, cache | INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_AUTH, 0);
+	}
+	if (answer) {
+		if (starts(url, L"http") && HttpQueryInfoW(answer, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, NULL) && status != HTTP_STATUS_OK)
+			SetLastError(status == HTTP_STATUS_NOT_FOUND ? ERROR_FILE_NOT_FOUND : ERROR_INVALID_DATA);
+		else
+			while ((read = InternetReadFile(answer, part, sizeof part, &got)) && got && (read = put(out, part, got)))
+				;
+	}
+	if (answer || session) {
+		const DWORD error = GetLastError();
+		if (answer)
+			InternetCloseHandle(answer);
+		InternetCloseHandle(session);
+		SetLastError(error);
+	}
+	return read;
+}
+
+static BOOL fetch(const WCHAR *url, DWORD flags, DWORD timeout, content *out)
+{
+	WCHAR path[MAX_PATH];
+	int at = 0;
+	if (starts(url, L"file:")) {
+		/* file:///C:/name and file://server/name. */
+		const WCHAR *from = url + 5;
+		const BOOL own = starts(from, L"///");
+		for (from += own ? 3 : 0; *from && at < MAX_PATH - 1; ++from)
+			path[at++] = *from == L'/' ? L'\\' : *from;
+		path[at] = 0;
+		return read_file(path, out);
+	}
+	if (starts(url, L"http:") || starts(url, L"https:") || starts(url, L"ftp:"))
+		return read_address(url, flags, timeout, out);
+	return refuse(starts(url, L"ldap:") ? ERROR_NOT_SUPPORTED : ERROR_PATH_NOT_FOUND);
+}
+
+/* ---- What the bytes are ---- */
+
+/* A store from the bytes of a certificate, a list, a store or a signed message, whatever the program asked for, with one item or more. */
+static HCERTSTORE store_of(const content *from, DWORD kinds)
+{
+	const CERT_BLOB blob = {from->size, from->bytes};
+	HCERTSTORE store = NULL;
+	return CryptQueryObject(CERT_QUERY_OBJECT_BLOB, &blob, kinds, CERT_QUERY_FORMAT_FLAG_ALL, 0, NULL, NULL, NULL, &store, NULL, NULL) ? store : NULL;
+}
+
+static BOOL give_objects(content *from, LPVOID *out)
+{
+	CRYPT_BLOB_ARRAY *const array = CryptMemAlloc(sizeof *array + sizeof *array->rgBlob + from->size);
+	if (!array)
+		return refuse(ERROR_NOT_ENOUGH_MEMORY);
+	array->cBlob = 1;
+	array->rgBlob = (CRYPT_DATA_BLOB *)(array + 1);
+	array->rgBlob->cbData = from->size;
+	array->rgBlob->pbData = (BYTE *)(array->rgBlob + 1);
+	CopyMemory(array->rgBlob->pbData, from->bytes, from->size);
+	*out = array;
+	return TRUE;
+}
+
+static BOOL give_context(content *from, WORD kind, DWORD flags, LPVOID *out)
+{
+	static const DWORD both = CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED | CERT_QUERY_CONTENT_FLAG_SERIALIZED_STORE;
+	const DWORD kinds = kind == 1 ? CERT_QUERY_CONTENT_FLAG_CERT | CERT_QUERY_CONTENT_FLAG_SERIALIZED_CERT | both : kind == 2 ?
+		CERT_QUERY_CONTENT_FLAG_CRL | CERT_QUERY_CONTENT_FLAG_SERIALIZED_CRL | both : kind == 3 ?
+		CERT_QUERY_CONTENT_FLAG_CTL | CERT_QUERY_CONTENT_FLAG_SERIALIZED_CTL | both : kind == 4 ? both : CERT_QUERY_CONTENT_FLAG_ALL;
+	const HCERTSTORE store = store_of(from, kinds);
+	if (!store)
+		return refuse(CRYPT_E_NO_MATCH);
+	/* A store is what was asked for, when more than one may come or its kind is a store's. */
+	if (kind >= 4 || (flags & CRYPT_RETRIEVE_MULTIPLE_OBJECTS)) {
+		*out = store;
+		return TRUE;
+	}
+	*out = kind == 1 ? (void *)CertEnumCertificatesInStore(store, NULL) : kind == 2 ? (void *)CertEnumCRLsInStore(store, NULL) :
+		(void *)CertEnumCTLsInStore(store, NULL);
+	CertCloseStore(store, 0);
+	return *out ? TRUE : refuse(CRYPT_E_NO_MATCH);
+}
