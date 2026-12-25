@@ -192,6 +192,16 @@ static HRESULT create_device(IUnknown *rendering, BOOL interop, IUnknown *partne
 	return hr;
 }
 
+/* The surfaces here are not shared through handles, neither with other processes nor with a swap chain, and programs then present to a
+ * window or to a visual. */
+__declspec(dllexport) HRESULT WINAPI DCompositionCreateSurfaceHandle(DWORD access, SECURITY_ATTRIBUTES *security, HANDLE *handle)
+{
+	if (!handle)
+		return E_INVALIDARG;
+	*handle = NULL;
+	return DXGI_ERROR_UNSUPPORTED;
+}
+
 __declspec(dllexport) HRESULT WINAPI DCompositionCreateDevice(IUnknown *dxgi, REFIID iid, void **out)
 {
 	return create_device(dxgi, FALSE, NULL, iid, out);
