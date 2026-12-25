@@ -1,0 +1,92 @@
+name: Conformance score
+
+# Wine's conformance tests under Raven and under Wine itself, on the same machine: where the two differ is a list to work from, never a
+# gate. The tests come with Wine's own daily build and are not kept.
+on:
+  schedule:
+    - cron: "43 2 * * 6"
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: Libraries to test, by name (all when empty)
+        default: ""
+      run:
+        description: CI run to take Raven from (the nightly when empty)
+        default: ""
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Take Wine's daily build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Download and pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/wine.zip" \
+            "https://gitlab.winehq.org/wine/wine/-/jobs/artifacts/master/download?job=build-daily-linux"
+          unzip -q "${RUNNER_TEMP}/wine.zip" "usr/local/bin/*" "usr/local/lib/wine/*" "usr/local/share/wine/*" -d "${RUNNER_TEMP}/wine"
+          tar -C "${RUNNER_TEMP}/wine/usr" -cf - local | zstd -q -T0 -o "${RUNNER_TEMP}/wine.tar.zst"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wine
+          path: ${{ runner.temp }}/wine.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  score:
+    name: Score (${{ matrix.shard }})
+    needs: tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 340
+    container:
+      image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+      options: --cap-add SYS_PTRACE --security-opt seccomp=unconfined --shm-size 2g
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      XDG_RUNTIME_DIR: /run/ci-runtime
+      RAVEN_TEST_RUNTIME: /run/ci-runtime
+      COMPONENTS: /opt/ci/components
+    steps:
+      - name: Install packages
+        run: |
+          for pause in 30 60 120 240 0; do
+            dnf install -y --setopt=install_weak_deps=False git python3 gh gnutls && break
+            [ $pause != 0 ] && dnf clean all && sleep $pause
+          done
+          git config --global --add safe.directory "*"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install test packages
+        run: |
+          .github/scripts/install-fedora.sh test
+          # Wine's 32-bit half is a 32-bit program of the host.
+          dnf install -y --setopt=install_weak_deps=False glibc.i686 freetype.i686 fontconfig.i686 gnutls.i686 libwayland-client.i686 \
+            libwayland-egl.i686 libxkbcommon.i686 mesa-libEGL.i686 vulkan-loader.i686 dbus-libs.i686 libunwind.i686 \
+            freetype fontconfig gnutls dbus-libs libunwind
+          # Both widths of a library come from one build, which the programs of it have to match.
+          dnf upgrade -y zstd
+
+      - name: Download Wine
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wine
+          path: /opt/ci
