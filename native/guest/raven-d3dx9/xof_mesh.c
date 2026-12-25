@@ -266,3 +266,82 @@ static void *put_block(filled *to, const void *from, size_t size)
 	to->size += (size + 7) & ~(size_t)7;
 	return place;
 }
+
+static char *put_string(filled *to, const char *text)
+{
+	return put_block(to, text, strlen(text) + 1);
+}
+
+/* The defaults of a material without an effect are what the fixed pipeline makes of it. */
+static void put_plain_effect(filled *to, const material *of, D3DXEFFECTINSTANCE *out)
+{
+	static const struct {
+		const char *name;
+		size_t offset, size;
+	} fields[] = {{"Diffuse", offsetof(D3DMATERIAL9, Diffuse), 16}, {"Power", offsetof(D3DMATERIAL9, Power), 4},
+		{"Specular", offsetof(D3DMATERIAL9, Specular), 16}, {"Emissive", offsetof(D3DMATERIAL9, Emissive), 16}, {"Ambient", offsetof(D3DMATERIAL9, Ambient), 16}};
+	const UINT count = COUNT(fields) + (of->texture ? 1 : 0);
+	D3DXEFFECTDEFAULT *const defaults = put_block(to, NULL, count * sizeof *defaults);
+	if (out) {
+		out->NumDefaults = count;
+		out->pDefaults = defaults;
+	}
+	for (UINT index = 0; index < count; ++index) {
+		const BOOL texture = index == COUNT(fields);
+		const DWORD size = texture ? (DWORD)strlen(of->texture) + 1 : (DWORD)fields[index].size;
+		char *const name = put_string(to, texture ? "Texture0@Name" : fields[index].name);
+		void *const value = put_block(to, texture ? (const void *)of->texture : (const BYTE *)&of->look + fields[index].offset, size);
+		if (defaults)
+			defaults[index] = (D3DXEFFECTDEFAULT){name, texture ? D3DXEDT_STRING : D3DXEDT_FLOATS, size, value};
+	}
+}
+
+static void put_effect(filled *to, const material *of, D3DXEFFECTINSTANCE *out)
+{
+	x_values values;
+	SIZE_T children = 0;
+	UINT used = 0;
+	if (!of->effect || FAILED(open_values(of->effect, &values))) {
+		put_plain_effect(to, of, out);
+		return;
+	}
+	char *const file = put_string(to, take_name(&values));
+	close_values(&values);
+	of->effect->lpVtbl->GetChildren(of->effect, &children);
+	D3DXEFFECTDEFAULT *const defaults = put_block(to, NULL, children * sizeof *defaults);
+	for (SIZE_T index = 0; index < children; ++index) {
+		ID3DXFileData *child;
+		D3DXEFFECTDEFAULT one = {0};
+		const void *value = NULL;
+		GUID kind;
+		if (FAILED(of->effect->lpVtbl->GetChild(of->effect, index, &child)))
+			continue;
+		child->lpVtbl->GetType(child, &kind);
+		if (SUCCEEDED(open_values(child, &values))) {
+			const BOOL text = IsEqualGUID(&kind, &X_EffectParamString), floats = IsEqualGUID(&kind, &X_EffectParamFloats);
+			if (text || floats || IsEqualGUID(&kind, &X_EffectParamDWord)) {
+				const char *const name = take_name(&values);
+				if (text) {
+					value = take_name(&values);
+					one.NumBytes = (DWORD)strlen(value) + 1;
+				} else {
+					const DWORD count = floats ? take_dword(&values) : 1;
+					value = take_block(&values, count, 4);
+					one.NumBytes = count * 4;
+				}
+				one.Type = text ? D3DXEDT_STRING : floats ? D3DXEDT_FLOATS : D3DXEDT_DWORD;
+				if (value) {
+					one.pParamName = put_string(to, name);
+					one.pValue = put_block(to, value, one.NumBytes);
+					if (defaults)
+						defaults[used] = one;
+					++used;
+				}
+			}
+			close_values(&values);
+		}
+		child->lpVtbl->Release(child);
+	}
+	if (out)
+		*out = (D3DXEFFECTINSTANCE){file, used, defaults};
+}
