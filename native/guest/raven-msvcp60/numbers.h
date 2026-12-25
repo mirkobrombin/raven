@@ -329,3 +329,57 @@ private:
 		const char wanted = rule[place];
 		return wanted <= 0 || wanted == 127 || (groups[0] > 0 && groups[0] <= wanted);
 	}
+
+	static int __cdecl _Getifld(char *to, II &first, II &last, int bases, const locale &where)
+	{
+		const ctype<E> &letters = use_facet<ctype<E>>(where);
+		const numpunct<E> &marks = use_facet<numpunct<E>>(where);
+		const string rule = marks.grouping();
+		const E separator = rule.size() ? marks.thousands_sep() : E(0);
+		char *const begin = to;
+		char letter;
+		if (first != last && ((letter = plain(letters, *first)) == '+' || letter == '-')) {
+			*to++ = letter;
+			++first;
+		}
+		int base = bases == ios_base::oct ? 8 : bases == ios_base::hex ? 16 : bases ? 10 : 0;
+		bool any = false, significant = false;
+		if (first != last && plain(letters, *first) == '0') {
+			any = true;
+			++first;
+			if (first != last && ((letter = plain(letters, *first)) == 'x' || letter == 'X') && (!base || base == 16)) {
+				base = 16;
+				any = false;
+				++first;
+			} else if (!base)
+				base = 8;
+		}
+		const int digits = !base || base == 10 ? 10 : base == 8 ? 8 : 16;
+		string groups(1, char(any));
+		for (; first != last; ++first) {
+			letter = plain(letters, *first);
+			const int digit = letter >= '0' && letter <= '9' ? letter - '0'
+				: (letter | 0x20) >= 'a' && (letter | 0x20) <= 'f' ? (letter | 0x20) - 'a' + 10 : 16;
+			if (digit < digits) {
+				if ((significant || digit) && to < begin + MOST_WHOLE - 1) {
+					*to++ = letter;
+					significant = true;
+				}
+				any = true;
+				char &group = groups[groups.size() - 1];
+				if (group != 127)
+					++group;
+			} else if (separator && groups[groups.size() - 1] && *first == separator)
+				groups.append(1, '\0');
+			else
+				break;
+		}
+		if (any && groups.size() > 1 && !grouped(rule, groups))
+			any = false;
+		if (any && !significant)
+			*to++ = '0';
+		else if (!any)
+			to = begin;
+		*to = '\0';
+		return base;
+	}
