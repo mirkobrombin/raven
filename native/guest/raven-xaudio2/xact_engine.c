@@ -96,3 +96,78 @@ static void deliver(xact_engine *engine, xact_notice *notice)
 		return;
 	}
 }
+
+static void deliver_pending(xact_engine *engine, const xact_wanted_notice *only)
+{
+	pending_notice **at = &engine->pending;
+	while (*at) {
+		pending_notice *const next = *at;
+		if (only) {
+			const xact_wanted_notice of = about(&next->notice);
+			if (!(only->cue ? of.cue == only->cue : only->wave ? of.wave == only->wave : only->sound_bank ? of.sound_bank == only->sound_bank : of.wave_bank == only->wave_bank)) {
+				at = &next->next;
+				continue;
+			}
+		}
+		*at = next->next;
+		if (engine->last_pending == &next->next)
+			engine->last_pending = at;
+		deliver(engine, &next->notice);
+		HeapFree(GetProcessHeap(), 0, next);
+		/* The program may have had the engine do more in the meantime. */
+		at = &engine->pending;
+	}
+}
+
+void tell_later(xact_engine *engine, const xact_notice *notice)
+{
+	pending_notice *const made = engine->callback ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made) : NULL;
+	if (!made)
+		return;
+	made->notice = *notice;
+	*engine->last_pending = made;
+	engine->last_pending = &made->next;
+}
+
+/* The program hears at once, on its own thread, of what it did itself; whatever is yet to be told about that comes first, while it is still there. */
+void tell(xact_engine *engine, xact_notice *notice)
+{
+	if (!engine->callback)
+		return;
+	if (engine->moving) {
+		tell_later(engine, notice);
+		return;
+	}
+	const xact_wanted_notice of = about(notice);
+	deliver_pending(engine, &of);
+	deliver(engine, notice);
+}
+
+void tell_cue(xact_cue *cue, BYTE type, DWORD marker)
+{
+	xact_notice made = {.type = type, .cue = {cue->index, &cue->bank->face, &cue->face, marker}};
+	if (is_progress(type))
+		tell_later(cue->bank->engine, &made);
+	else
+		tell(cue->bank->engine, &made);
+}
+
+void tell_wave(xact_wave *wave, BYTE type)
+{
+	xact_notice made = {.type = type, .wave = {wave->bank ? &wave->bank->face : NULL, wave->index, XACT_NONE, NULL, NULL, &wave->face}};
+	if (wave->cue) {
+		made.wave.cue_index = wave->cue->index;
+		made.wave.sound_bank = &wave->cue->bank->face;
+		made.wave.cue = &wave->cue->face;
+	}
+	if (is_progress(type))
+		tell_later(wave->engine, &made);
+	else
+		tell(wave->engine, &made);
+}
+
+/* ---- the reverb ---- */
+
+/* The parameters of a preset in their order in the file. */
+enum { REFLECTIONS_DELAY, REVERB_DELAY, POSITION_LEFT, POSITION_RIGHT, MATRIX_LEFT, MATRIX_RIGHT, EARLY_DIFFUSION, LATE_DIFFUSION, LOW_GAIN, LOW_CUTOFF, HIGH_GAIN, HIGH_CUTOFF, REAR_DELAY, ROOM_FREQUENCY,
+	ROOM_MAIN, ROOM_HF, REFLECTIONS_GAIN, REVERB_GAIN, DECAY_TIME, DENSITY, ROOM_SIZE, WET_DRY_MIX, REVERB_PARAMETERS };
