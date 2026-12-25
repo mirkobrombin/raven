@@ -94,3 +94,16 @@ typedef struct {
 	IDirect3DDevice9 *device;
 	ID3DXEffectStateManager *manager;
 } state_target;
+
+/* Registers that follow each other go there together. */
+typedef struct {
+	state_target target;
+	BOOL pixel;
+	D3DXREGISTER_SET set;
+	UINT first, count;
+	DWORD data[256][4];
+	HRESULT result;
+} register_run;
+
+void put_register(register_run *run, D3DXREGISTER_SET set, UINT index, const DWORD *values);
+void send_registers(register_run *run);
