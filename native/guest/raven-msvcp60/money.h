@@ -155,3 +155,101 @@ protected:
 		value = raven_text(digits, how);
 		return first;
 	}
+
+private:
+	static bool matches(II &first, II &last, const text &wanted, size_t from = 0)
+	{
+		for (; from < wanted.size() && first != last && *first == wanted[from]; ++first)
+			++from;
+		return from == wanted.size();
+	}
+	static text raven_text(const string &digits, ios_base &how)
+	{
+		text made;
+		const ctype<E> &letters = use_facet<ctype<E>>(how.getloc());
+		for (size_t at = 0; at < digits.size(); ++at)
+			made.append(1, letters.widen(digits[at]));
+		return made;
+	}
+	text _Getmfld(II &first, II &last, bool intl, ios_base &how) const { return raven_text(raven_digits(first, last, intl, how), how); }
+	/* The digits of an amount in its smallest unit, with a minus before those below zero; empty when it is no amount. */
+	string raven_digits(II &first, II &last, bool intl, ios_base &how) const
+	{
+		const _Mpunct<E> &marks = raven_money<E>(how, intl);
+		const ctype<E> &letters = use_facet<ctype<E>>(how.getloc());
+		const money_base::pattern order = marks.neg_format();
+		const text symbol = marks.curr_symbol(), plus = marks.positive_sign(), minus = marks.negative_sign();
+		const string rule = marks.grouping();
+		text sign;
+		bool negative = false, bad = false;
+		string digits;
+		for (int part = 0; part < 4 && !bad; ++part)
+			switch (order.field[part]) {
+			case '$':
+				if (how.flags() & ios_base::showbase)
+					bad = !matches(first, last, symbol);
+				else if (symbol.size() && first != last && *first == symbol[0])
+					bad = !matches(first, last, symbol);
+				break;
+			case '+':
+				if (plus.size() && first != last && *first == plus[0]) {
+					++first;
+					sign = plus;
+				} else if (minus.size() && first != last && *first == minus[0]) {
+					++first;
+					sign = minus;
+					negative = true;
+				} else if (!minus.size() && plus.size())
+					negative = true;
+				else if (plus.size() && minus.size())
+					bad = true;
+				break;
+			case 'v': {
+				int fraction = marks.frac_digits();
+				string groups(1, '\0');
+				const E separator = rule.size() ? marks.thousands_sep() : E(0);
+				for (; first != last; ++first) {
+					const E letter = *first;
+					if (letters.is(ctype_base::digit, letter)) {
+						digits.append(1, letters.narrow(letter));
+						if (groups[groups.size() - 1] != 127)
+							++groups[groups.size() - 1];
+					} else if (separator && letter == separator && groups[groups.size() - 1])
+						groups.append(1, '\0');
+					else
+						break;
+				}
+				bad = groups.size() > 1 && !groups[groups.size() - 1];
+				if (!digits.size() || bad) {
+					bad = true;
+					break;
+				}
+				if (fraction > 0 && first != last && *first == marks.decimal_point()) {
+					for (++first; fraction && first != last && letters.is(ctype_base::digit, *first); --fraction, ++first)
+						digits.append(1, letters.narrow(*first));
+					bad = fraction != 0;
+				} else
+					digits.append(fraction, '0');
+				const size_t begin = digits.find_first_not_of('0');
+				digits.erase(0, begin == string::npos ? digits.size() - 1 : begin);
+				break;
+			}
+			case ' ':
+				if (first == last || !letters.is(ctype_base::space, *first)) {
+					bad = true;
+					break;
+				}
+			case 'x':
+				if (part < 3)
+					while (first != last && letters.is(ctype_base::space, *first))
+						++first;
+				break;
+			}
+		if (!bad && sign.size() > 1)
+			bad = !matches(first, last, sign, 1);
+		if (bad)
+			return string();
+		if (negative)
+			digits.insert(size_t(0), 1, '-');
+		return digits;
+	}
