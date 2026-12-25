@@ -153,3 +153,97 @@ static DWORD WINAPI started(void *argument)
 		FreeLibraryAndExitThread(start.library, result);
 	return result;
 }
+
+BOOL WINAPI SHCreateThreadWithHandle(LPTHREAD_START_ROUTINE run, void *data, SHCT_FLAGS flags, LPTHREAD_START_ROUTINE first, HANDLE *handle)
+{
+	ThreadStart start = {run, first, data, flags};
+	HANDLE thread;
+	if (handle)
+		*handle = NULL;
+	if (!(start.ready = CreateEventW(NULL, TRUE, FALSE, NULL)))
+		return FALSE;
+	if (flags & CTF_THREAD_REF)
+		SHGetThreadRef(&start.thread);
+	else if (flags & CTF_REF_COUNTED)
+		SHGetThreadRef(&start.thread);
+	if (flags & CTF_PROCESS_REF)
+		GetProcessReference(&start.process);
+	if (flags & CTF_FREELIBANDEXIT)
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)run, &start.library);
+	if ((thread = CreateThread(NULL, 0, started, &start, 0, NULL))) {
+		WaitForSingleObject(start.ready, INFINITE);
+		CloseHandle(start.ready);
+		if (handle)
+			*handle = thread;
+		else
+			CloseHandle(thread);
+		return TRUE;
+	}
+	CloseHandle(start.ready);
+	if (start.thread)
+		IUnknown_Release(start.thread);
+	if (start.process)
+		IUnknown_Release(start.process);
+	if (start.library)
+		FreeLibrary(start.library);
+	if (!(flags & CTF_INSIST))
+		return FALSE;
+	/* The work is done all the same, here. */
+	if (first)
+		first(data);
+	run(data);
+	return TRUE;
+}
+
+BOOL WINAPI SHCreateThread(LPTHREAD_START_ROUTINE run, void *data, SHCT_FLAGS flags, LPTHREAD_START_ROUTINE first)
+{
+	return SHCreateThreadWithHandle(run, data, flags, first, NULL);
+}
+
+/* ---- memory shared between processes ---- */
+
+typedef struct {
+	DWORD size, reserved;
+} SharedHeader;
+
+/* A handle of one process as another one holds it. */
+static HANDLE handed(HANDLE handle, DWORD from, DWORD to, DWORD options)
+{
+	const DWORD self = GetCurrentProcessId();
+	const HANDLE giver = from == self ? GetCurrentProcess() : OpenProcess(PROCESS_DUP_HANDLE, FALSE, from);
+	const HANDLE taker = to == self ? GetCurrentProcess() : OpenProcess(PROCESS_DUP_HANDLE, FALSE, to);
+	HANDLE copy = NULL;
+	if (giver && taker && !DuplicateHandle(giver, handle, taker, &copy, FILE_MAP_ALL_ACCESS, FALSE, options))
+		copy = NULL;
+	if (giver && from != self)
+		CloseHandle(giver);
+	if (taker && to != self)
+		CloseHandle(taker);
+	return copy;
+}
+
+HANDLE WINAPI SHAllocShared(const void *data, DWORD size, DWORD process)
+{
+	const HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, size + sizeof(SharedHeader), NULL);
+	SharedHeader *const block = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
+	HANDLE result = NULL;
+	if (block) {
+		block->size = size;
+		if (data)
+			memcpy(block + 1, data, size);
+		UnmapViewOfFile(block);
+		result = handed(map, GetCurrentProcessId(), process, 0);
+	}
+	if (map)
+		CloseHandle(map);
+	return result;
+}
+
+void *WINAPI SHLockShared(HANDLE handle, DWORD process)
+{
+	const HANDLE map = handed(handle, process, GetCurrentProcessId(), 0);
+	SharedHeader *const block = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
+	if (map)
+		CloseHandle(map);
+	return block ? block + 1 : NULL;
+}
