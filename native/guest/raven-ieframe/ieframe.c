@@ -438,9 +438,50 @@ static HRESULT navigate_with(browser *control, const WCHAR *address, const VARIA
 		if (!control->window || !PostMessageW(control->window, NAVIGATED, 0, 0))
 			complete(control);
 		return S_OK;
-	if (!control->window || !PostMessageW(control->window, NAVIGATED, 0, 0))
+	}
+	fire_both(control, DISPID_DOWNLOADBEGIN, NULL, 0);
+	property_changed(control, DISPID_READYSTATE);
+	// The runtime's page engine draws the web, and tells the window when it got there.
+	control->on_engine = control->window && (starts_with(text, L"http://") || starts_with(text, L"https://")) && engine_navigate(control->window, text);
+	if (control->on_engine) {
+		page_close(control);
+		return S_OK;
+	}
+	engine_close(control->window);
+	const BOOL blank = !lstrcmpiW(text, L"about:blank");
+	status = page_load(control, text, given(data), given(headers));
+	// The empty page and one that cannot be had finish from the message loop; a control not yet in a window finishes at once.
+	if (FAILED(status))
+		fire_failed(control, status);
+	if ((FAILED(status) || blank) && (!control->window || !PostMessageW(control->window, NAVIGATED, 0, 0)))
 		complete(control);
 	return S_OK;
+}
+
+static HRESULT navigate(browser *control, const WCHAR *address)
+{
+	return navigate_with(control, address, NULL, NULL, NULL, NULL, TRUE);
+}
+
+HRESULT take_keys(browser *control)
+{
+	if (!control->window || control->ui_active)
+		return S_OK;
+	control->ui_active = TRUE;
+	IOleInPlaceSite_OnUIActivate(control->place);
+	if (control->frame)
+		IOleInPlaceFrame_SetActiveObject(control->frame, &control->IOleInPlaceActiveObject_iface, NULL);
+	return S_OK;
+}
+
+void leave_keys(browser *control)
+{
+	if (!control->ui_active)
+		return;
+	control->ui_active = FALSE;
+	if (control->frame)
+		IOleInPlaceFrame_SetActiveObject(control->frame, NULL, NULL);
+	IOleInPlaceSite_OnUIDeactivate(control->place, FALSE);
 }
 
 /* What the site offers pages as window.external, through IDocHostUIHandler as for Internet Explorer's pages; a reference for the caller. */
@@ -475,12 +516,16 @@ static LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wpara
 {
 	browser *control = (browser *)GetWindowLongPtrW(window, GWLP_USERDATA);
 	LRESULT result = 0;
-	if (control && engine_message(window, message, wparam, lparam, &result))
+	if (control && control->on_engine && engine_message(window, message, wparam, lparam, &result))
 		return result;
 	if (message == NAVIGATED && control) {
 		complete(control);
 		return 0;
 	}
+	if (control && message == WM_SIZE)
+		page_move(control);
+	if (control && message == WM_SETFOCUS)
+		page_show(control, TRUE);
 	// The page engine reached an address of its own or the one asked for; a navigation the page started asks the sinks first.
 	if (message == ENGINE_REACHED) {
 		WCHAR *address = (WCHAR *)lparam;
@@ -500,11 +545,12 @@ static LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wpara
 		BSTR text = SysAllocString((const WCHAR *)lparam);
 		if (!text)
 			return FALSE;
-		if (fire_before(control, text)) {
+		if (fire_before(control, text, NULL, NULL, NULL, NULL)) {
 			SysFreeString(text);
 			return TRUE;
 		}
 		set_location(control, text);
+		visit(control, text);
 		return FALSE;
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
@@ -557,11 +603,11 @@ static HRESULT activate(browser *control, IOleClientSite *site, BOOL ui, HWND co
 			parent = container;
 		if (SUCCEEDED(IOleInPlaceSite_GetWindowContext(place, &frame, &document, &position, &clip, &frame_info)))
 			control->position = position;
-		if (frame)
-			IOleInPlaceFrame_Release(frame);
 		if (document)
 			IOleInPlaceUIWindow_Release(document);
 		if (!register_window_class() || !parent) {
+			if (frame)
+				IOleInPlaceFrame_Release(frame);
 			IOleInPlaceSite_OnInPlaceDeactivate(place);
 			IOleInPlaceSite_Release(place);
 			return E_FAIL;
@@ -570,19 +616,27 @@ static HRESULT activate(browser *control, IOleClientSite *site, BOOL ui, HWND co
 			control->position.top, control->position.right - control->position.left, control->position.bottom - control->position.top, parent, NULL,
 			module, NULL);
 		if (!control->window) {
+			if (frame)
+				IOleInPlaceFrame_Release(frame);
 			IOleInPlaceSite_OnInPlaceDeactivate(place);
 			IOleInPlaceSite_Release(place);
 			return E_FAIL;
 		}
 		SetWindowLongPtrW(control->window, GWLP_USERDATA, (LONG_PTR)control);
 		control->place = place;
-		// A navigation that came before the window goes to the page engine now, or completes from the loop.
-		if (control->pending && !engine_navigate(control->window, control->location))
-			PostMessageW(control->window, NAVIGATED, 0, 0);
+		control->frame = frame;
+		// A navigation that came before the window goes to the page engine now; a page already read is shown.
+		if (control->shown)
+			page_show(control, FALSE);
+		else if (control->pending && control->location) {
+			control->on_engine = engine_navigate(control->window, control->location);
+			if (!control->on_engine)
+				PostMessageW(control->window, NAVIGATED, 0, 0);
+		}
 	}
-	if (ui && !control->ui_active) {
-		control->ui_active = TRUE;
-		IOleInPlaceSite_OnUIActivate(control->place);
+	if (ui) {
+		take_keys(control);
+		page_show(control, TRUE);
 	}
 	return S_OK;
 }
@@ -592,10 +646,11 @@ static void deactivate(browser *control)
 	if (!control->window)
 		return;
 	IOleInPlaceSite *place = control->place;
-	if (control->ui_active) {
-		control->ui_active = FALSE;
-		IOleInPlaceSite_OnUIDeactivate(place, FALSE);
-	}
+	page_hide(control);
+	leave_keys(control);
+	if (control->frame)
+		IOleInPlaceFrame_Release(control->frame);
+	control->frame = NULL;
 	engine_close(control->window);
 	SetWindowLongPtrW(control->window, GWLP_USERDATA, 0);
 	DestroyWindow(control->window);
