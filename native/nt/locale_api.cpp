@@ -515,3 +515,89 @@ void add_language(std::vector<Locale> &languages, const Locale &language)
 	if (std::none_of(languages.begin(), languages.end(), [&](const auto &known) { return known.id == language.id; }))
 		languages.push_back(language);
 }
+
+void register_interface_languages(ApiRegistry &registry, KernelContext &context)
+{
+	registry.add("GetUserDefaultUILanguage", 0, [](ApiCall &call) { call.ret(interface_locale().id); });
+	registry.add("GetSystemDefaultUILanguage", 0, [](ApiCall &call) { call.ret(interface_locale().id); });
+	registry.add("GetThreadUILanguage", 0, [&context](ApiCall &call) {
+		call.ret(interface_languages().chosen(context.environment.thread_id()).value_or(interface_locale()).id);
+	});
+	registry.add("SetThreadUILanguage", 1, [&context](ApiCall &call) {
+		const uint32_t number = call.u32(0) & 0xffff;
+		const uint32_t thread = context.environment.thread_id();
+		const auto language = number ? find_locale(number) : std::nullopt;
+		if (!number || language)
+			interface_languages().set_thread(thread, language ? std::vector{*language} : std::vector<Locale>());
+		call.ret(number ? number : interface_languages().chosen(thread).value_or(interface_locale()).id);
+	});
+	registry.add("GetThreadPreferredUILanguages", 4, [&context](ApiCall &call) {
+		const uint32_t flags = call.u32(0);
+		auto languages = interface_languages().of_thread(context.environment.thread_id());
+		if (!(flags & thread_only)) {
+			for (const auto &language : interface_languages().of_process())
+				add_language(languages, language);
+			if (languages.empty() || flags & merge_user)
+				add_language(languages, interface_locale());
+			// Each language falls back to the one without its region, and all of them to the system's.
+			if (flags & (merge_user | merge_system)) {
+				for (const auto &language : std::vector(languages))
+					if (const auto parent = find_locale(locale_text(language, 0x6d).value_or(u"")); parent && parent->id != 0x7f)
+						add_language(languages, *parent);
+			}
+		}
+		answer_languages(call, languages);
+	});
+	registry.add("GetUserPreferredUILanguages", 4, [](ApiCall &call) { answer_languages(call, {interface_locale()}); });
+	registry.add("GetSystemPreferredUILanguages", 4, [](ApiCall &call) { answer_languages(call, {interface_locale()}); });
+	registry.add("GetProcessPreferredUILanguages", 4, [](ApiCall &call) {
+		const auto languages = interface_languages().of_process();
+		answer_languages(call, languages.empty() ? std::vector{interface_locale()} : languages);
+	});
+	registry.add("SetThreadPreferredUILanguages", 3, [&context](ApiCall &call) {
+		const auto languages = languages_at(call, call[1], call.u32(0) & language_by_name);
+		// A call for the filters alone changes no language.
+		if (call[1] || !(call.u32(0) & 0x301))
+			interface_languages().set_thread(context.environment.thread_id(), languages);
+		if (call[2])
+			call.store<uint32_t>(call[2], uint32_t(languages.size()));
+		call.ret(1);
+	});
+	registry.add("SetProcessPreferredUILanguages", 3, [](ApiCall &call) {
+		const auto languages = languages_at(call, call[1], call.u32(0) & language_by_name);
+		interface_languages().set_process(languages);
+		if (call[2])
+			call.store<uint32_t>(call[2], uint32_t(languages.size()));
+		call.ret(1);
+	});
+}
+
+// ---- the regions ----
+
+struct GeoRegion {
+	std::u16string_view two, three, number, name, currency, symbol;
+	uint32_t id;
+};
+#define GEO_REGION(two, three, number, name, currency, symbol, id) GeoRegion{u##two, u##three, u##number, u##name, u##currency, u##symbol, id},
+constexpr GeoRegion geo_regions[] = {
+#include "geo_regions.inc"
+};
+#undef GEO_REGION
+
+template <typename Test>
+const GeoRegion *region_where(Test test)
+{
+	const auto found = std::find_if(std::begin(geo_regions), std::end(geo_regions), test);
+	return found == std::end(geo_regions) ? nullptr : found;
+}
+
+// A region by its two-letter code, in either case, or by its three-digit number, as GetGeoInfoEx names one.
+const GeoRegion *region_named(std::u16string_view place)
+{
+	return region_where([place](const auto &region) { return place == region.number || equal_fold(place, region.two); });
+}
+
+const GeoRegion *region_numbered(uint32_t id)
+{
+	return region_where([id](const auto &region) { return region.id == id; });
+}
