@@ -519,3 +519,58 @@ static HRESULT WINAPI request_SetAutoLogonPolicy(http *self, WinHttpRequestAutoL
 }
 
 /* ---- the object ---- */
+
+static const IWinHttpRequestVtbl methods = {BASE, (void *)request_SetProxy, (void *)request_SetCredentials, (void *)request_Open, (void *)request_SetRequestHeader,
+	(void *)request_GetResponseHeader, (void *)request_GetAllResponseHeaders, (void *)request_Send, (void *)request_Status, (void *)request_StatusText,
+	(void *)request_ResponseText, (void *)request_ResponseBody, (void *)request_ResponseStream, (void *)request_get_Option, (void *)request_put_Option,
+	(void *)request_WaitForResponse, (void *)request_Abort, (void *)request_SetTimeouts, (void *)request_SetClientCertificate, (void *)request_SetAutoLogonPolicy};
+
+static const member members[] = {{L"SetProxy", 7, DISPATCH_METHOD, "lvv", 0, 2, 13}, {L"SetCredentials", 8, DISPATCH_METHOD, "ssl", 0, 0, 14},
+	{L"Open", 9, DISPATCH_METHOD, "ssv", 0, 1, 1}, {L"SetRequestHeader", 10, DISPATCH_METHOD, "ss", 0, 0, 2}, {L"GetResponseHeader", 11, DISPATCH_METHOD, "s", 's', 0, 3},
+	{L"GetAllResponseHeaders", 12, DISPATCH_METHOD, "", 's', 0, 4}, {L"Send", 13, DISPATCH_METHOD, "v", 0, 1, 5}, {L"Status", 14, DISPATCH_PROPERTYGET, "", 'l', 0, 7},
+	{L"StatusText", 15, DISPATCH_PROPERTYGET, "", 's', 0, 8}, {L"ResponseText", 16, DISPATCH_PROPERTYGET, "", 's', 0, 9},
+	{L"ResponseBody", 17, DISPATCH_PROPERTYGET, "", 'v', 0, 10}, {L"ResponseStream", 18, DISPATCH_PROPERTYGET, "", 'v', 0, 11},
+	{L"Option", 19, DISPATCH_PROPERTYGET, "l", 'v', 0, 6}, {L"Option", 20, DISPATCH_PROPERTYPUT, "lv", 0, 0, 6}, {L"WaitForResponse", 21, DISPATCH_METHOD, "v", 'b', 1, 15},
+	{L"Abort", 22, DISPATCH_METHOD, "", 0, 0, 12}, {L"SetTimeouts", 23, DISPATCH_METHOD, "llll", 0, 0, 16}, {L"SetClientCertificate", 24, DISPATCH_METHOD, "s", 0, 0, 17},
+	{L"SetAutoLogonPolicy", 25, DISPATCH_METHOD, "l", 0, 0, 18}};
+
+static void http_end(thing *base)
+{
+	http *const self = (http *)base;
+	self->aborted = TRUE;
+	exchange_end(self);
+	close_handles(self);
+	if (self->session)
+		WinHttpCloseHandle(self->session);
+	events_end(self);
+	release_memory(self->agent);
+	release_memory(self->url);
+	release_memory(self->proxy);
+	release_memory(self->bypass);
+	release_memory(self->body);
+}
+
+static const thing_kind kind = {{&IID_IWinHttpRequest}, members, ARRAYSIZE(members), http_end, events_face, .type = L"IWinHttpRequest"};
+
+HRESULT http_create(IDispatch **out)
+{
+	http *const self = thing_new(sizeof *self, &methods, &kind);
+	*out = (IDispatch *)self;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->proxy_kind = WINHTTP_ACCESS_TYPE_DEFAULT_PROXY;
+	self->options[WinHttpRequestOption_URLCodePage] = CP_UTF8;
+	self->options[WinHttpRequestOption_EnableRedirects] = TRUE;
+	self->options[WinHttpRequestOption_SecureProtocols] = 0xa80;
+	self->options[WinHttpRequestOption_RevertImpersonationOverSsl] = TRUE;
+	self->options[WinHttpRequestOption_EnableHttp1_1] = TRUE;
+	self->options[WinHttpRequestOption_MaxAutomaticRedirects] = 10;
+	self->options[WinHttpRequestOption_MaxResponseHeaderSize] = 64 * 1024;
+	self->options[WinHttpRequestOption_MaxResponseDrainSize] = 1024 * 1024;
+	self->timeouts[0] = 0;
+	self->timeouts[1] = 60000;
+	self->timeouts[2] = self->timeouts[3] = 30000;
+	self->autologon = AutoLogonPolicy_OnlyIfBypassProxy;
+	events_start(self);
+	return S_OK;
+}
