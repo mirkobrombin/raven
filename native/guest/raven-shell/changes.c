@@ -184,3 +184,76 @@ HANDLE WINAPI SHChangeNotification_Lock(HANDLE handle, DWORD process, PIDLIST_AB
 	SHFreeShared(handle, process);
 	return lock;
 }
+
+BOOL WINAPI SHChangeNotification_Unlock(HANDLE handle)
+{
+	change_lock *const lock = handle;
+	if (!lock)
+		return FALSE;
+	const BOOL done = SHUnlockShared((void *)lock->data);
+	LocalFree(lock);
+	return done;
+}
+
+/* ---- telling ---- */
+
+/* Whether a place that is looked at has the file in it, or is it. */
+static BOOL looks_at(const watched *place, const WCHAR *path)
+{
+	const int length = lstrlenW(place->path);
+	if (!length || !path)
+		return !length;
+	if (CompareStringOrdinal(place->path, length, path, min(length, lstrlenW(path)), TRUE) != CSTR_EQUAL)
+		return FALSE;
+	const WCHAR *rest = path + length;
+	if (*rest && place->path[length - 1] != L'\\' && *rest++ != L'\\')
+		return FALSE;
+	return place->recursive || !StrChrW(rest, L'\\');
+}
+
+static void tell(const watched *place, LONG event, PCIDLIST_ABSOLUTE const *lists, UINT flags)
+{
+	const DWORD first = lists[0] ? ILGetSize(lists[0]) : 0, second = lists[1] ? ILGetSize(lists[1]) : 0;
+	change *const made = LocalAlloc(LPTR, sizeof *made + first + second);
+	if (!made)
+		return;
+	*made = (change){event, first, second};
+	CopyMemory(made + 1, lists[0], first);
+	CopyMemory((BYTE *)(made + 1) + first, lists[1], second);
+	const HANDLE shared = SHAllocShared(made, sizeof *made + first + second, place->process);
+	const HWND window = (HWND)(UINT_PTR)place->window;
+	DWORD_PTR ignored;
+	LocalFree(made);
+	if (!shared)
+		return;
+	const BOOL waits = (flags & SHCNF_FLUSH) && (flags & SHCNF_FLUSHNOWAIT) != SHCNF_FLUSHNOWAIT;
+	if (waits ? !SendMessageTimeoutW(window, place->message, (WPARAM)shared, place->process, SMTO_ABORTIFHUNG, PATIENCE, &ignored)
+		: !PostMessageW(window, place->message, (WPARAM)shared, place->process))
+		SHFreeShared(shared, place->process);
+}
+
+/* What an item of a change is: a list, a path in letters of either size, or a number, which goes in a list of its own form. */
+static PIDLIST_ABSOLUTE item_list(UINT kind, const void *item, const void *other, BOOL second)
+{
+	WCHAR wide[MAX_PATH];
+	switch (kind) {
+	case SHCNF_IDLIST:
+		return item ? ILClone(item) : NULL;
+	case SHCNF_PATHA:
+		return item && MultiByteToWideChar(CP_ACP, 0, item, -1, wide, MAX_PATH) ? SHSimpleIDListFromPath(wide) : NULL;
+	case SHCNF_PATHW:
+		return item ? SHSimpleIDListFromPath(item) : NULL;
+	case SHCNF_DWORD: {
+		const DWORD numbers[2] = {(DWORD)(UINT_PTR)item, (DWORD)(UINT_PTR)other};
+		BYTE *const list = second ? NULL : CoTaskMemAlloc(12);
+		if (!list)
+			return NULL;
+		ZeroMemory(list, 12);
+		*list = 10;
+		CopyMemory(list + 2, numbers, sizeof numbers);
+		return (PIDLIST_ABSOLUTE)list;
+	}
+	default:
+		return NULL;
+	}
+}
