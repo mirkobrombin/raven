@@ -24,6 +24,7 @@
         "native/guest/raven-acm/adpcm.c",
         "native/guest/raven-acm/codec.h",
         "native/guest/raven-acm/driver.c",
+        "native/guest/raven-acm/g711.c",
         "native/guest/raven-advpack/README.md",
         "native/guest/raven-advpack/advpack.h",
         "native/guest/raven-advpack/exports.txt",
