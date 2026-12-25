@@ -299,3 +299,75 @@ typedef struct { DWORD cbStruct, fdwSize, cbSrcLength, cbDstLength; } stream_siz
 typedef struct { DWORD cbStruct, fdwStatus; DWORD_PTR dwUser; BYTE *pbSrc; DWORD cbSrcLength, cbSrcLengthUsed; DWORD_PTR dwSrcUser; BYTE *pbDst; DWORD cbDstLength, cbDstLengthUsed; } stream_header;
 typedef struct { DWORD cbStruct, fdwSuggest; WAVEFORMATEX *pwfxSrc; DWORD cbwfxSrc; WAVEFORMATEX *pwfxDst; DWORD cbwfxDst; } suggestion;
 #include <poppack.h>
+
+static LRESULT CALLBACK own_driver(DWORD_PTR id, HDRVR driver, UINT message, LPARAM first, LPARAM second)
+{
+	(void)driver;
+	note("<%x %d>", message, id == 0x1234);
+	switch (message) {
+	case DRV_LOAD: case DRV_ENABLE: case DRV_DISABLE: case DRV_FREE: case DRV_CLOSE: return 1;
+	case DRV_OPEN: return 0x1234;
+	case DM_DRIVER_DETAILS: {
+		ACMDRIVERDETAILSW *about = (ACMDRIVERDETAILSW *)first;
+		about->fccType = ACMDRIVERDETAILS_FCCTYPE_AUDIOCODEC, about->fdwSupport = ACMDRIVERDETAILS_SUPPORTF_CODEC, about->cFormatTags = 2, about->vdwACM = 0x4000000, about->vdwDriver = 0x1020003;
+		lstrcpynW(about->szShortName, L"Raven turn", 32);
+		lstrcpynW(about->szLongName, L"Raven turned samples", 128);
+		return MMSYSERR_NOERROR;
+	}
+	case DM_TAG_DETAILS: {
+		ACMFORMATTAGDETAILSW *about = (ACMFORMATTAGDETAILSW *)first;
+		note("(%x)", (UINT)second & 0xf);
+		if ((second & 0xf) == ACM_FORMATTAGDETAILSF_INDEX)
+			about->dwFormatTag = about->dwFormatTagIndex ? 0x7755 : WAVE_FORMAT_PCM;
+		else if ((second & 0xf) == ACM_FORMATTAGDETAILSF_LARGESTSIZE && !about->dwFormatTag)
+			about->dwFormatTag = 0x7755;
+		if (about->dwFormatTag != 0x7755 && about->dwFormatTag != WAVE_FORMAT_PCM)
+			return ACMERR_NOTPOSSIBLE;
+		about->dwFormatTagIndex = about->dwFormatTag != WAVE_FORMAT_PCM, about->cbFormatSize = about->dwFormatTag == WAVE_FORMAT_PCM ? 16 : 20, about->fdwSupport = ACMDRIVERDETAILS_SUPPORTF_CODEC, about->cStandardFormats = 1;
+		lstrcpynW(about->szFormatTag, about->dwFormatTag == WAVE_FORMAT_PCM ? L"" : L"Turned", 48);
+		return MMSYSERR_NOERROR;
+	}
+	case DM_FORMAT_DETAILS: {
+		ACMFORMATDETAILSW *about = (ACMFORMATDETAILSW *)first;
+		note("(%x)", (UINT)second & 0xf);
+		if ((second & 0xf) == ACM_FORMATDETAILSF_INDEX) {
+			if (about->dwFormatIndex)
+				return ACMERR_NOTPOSSIBLE;
+			about->pwfx->wFormatTag = (WORD)about->dwFormatTag, about->pwfx->nChannels = 1, about->pwfx->nSamplesPerSec = 9000, about->pwfx->nAvgBytesPerSec = 18000, about->pwfx->nBlockAlign = 2, about->pwfx->wBitsPerSample = 16;
+			if (about->dwFormatTag != WAVE_FORMAT_PCM)
+				about->pwfx->cbSize = 2, *(WORD *)(about->pwfx + 1) = 0x4321;
+		}
+		about->fdwSupport = ACMDRIVERDETAILS_SUPPORTF_CODEC, about->szFormat[0] = 0;
+		return MMSYSERR_NOERROR;
+	}
+	case DM_FORMAT_SUGGEST: {
+		const suggestion *about = (const suggestion *)first;
+		memcpy(about->pwfxDst, about->pwfxSrc, sizeof(PCMWAVEFORMAT));
+		about->pwfxDst->wFormatTag = about->pwfxSrc->wFormatTag == 0x7755 ? WAVE_FORMAT_PCM : 0x7755;
+		return MMSYSERR_NOERROR;
+	}
+	case DM_STREAM_OPEN: {
+		const stream_instance *about = (const stream_instance *)first;
+		note("(%d %x)", (int)about->cbStruct == (int)sizeof *about, about->fdwOpen);
+		return about->pwfxSrc->wFormatTag == 0x7755 || about->pwfxDst->wFormatTag == 0x7755 ? MMSYSERR_NOERROR : ACMERR_NOTPOSSIBLE;
+	}
+	case DM_STREAM_CLOSE: return MMSYSERR_NOERROR;
+	case DM_STREAM_SIZE: {
+		stream_size *about = (stream_size *)second;
+		if (about->fdwSize == ACM_STREAMSIZEF_SOURCE)
+			about->cbDstLength = about->cbSrcLength;
+		else
+			about->cbSrcLength = about->cbDstLength;
+		return MMSYSERR_NOERROR;
+	}
+	case DM_STREAM_CONVERT: {
+		stream_header *about = (stream_header *)second;
+		const DWORD size = min(about->cbSrcLength, about->cbDstLength);
+		for (DWORD index = 0; index < size; ++index)
+			about->pbDst[index] = about->pbSrc[index] ^ 0x55;
+		about->cbSrcLengthUsed = about->cbDstLengthUsed = size;
+		return MMSYSERR_NOERROR;
+	}
+	}
+	return MMSYSERR_NOTSUPPORTED;
+}
