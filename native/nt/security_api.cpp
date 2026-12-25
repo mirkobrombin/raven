@@ -1894,6 +1894,80 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		call.store_pointer(call[2], memory);
 		call.ret(0);
 	};
+	// The parts of a descriptor, each in memory of its own: the owner and the group as trustees by name, and the entries of its lists.
+	for (const bool wide : {true, false})
+		registry.add(wide ? "LookupSecurityDescriptorPartsW" : "LookupSecurityDescriptorPartsA", 7, [&registry, &context, explicit_entries, wide](ApiCall &call) {
+			if (!call[6]) {
+				call.ret(87);
+				return;
+			}
+			const size_t width = call.pointer_width(), trustee = width == 4 ? 20 : 32, letter = wide ? 2 : 1;
+			const auto words = context.allocator.allocate(16, true);
+			// What a call that writes its answer behind a pointer says of the descriptor.
+			const auto asked = [&](const char *name) {
+				call.store_pointer(words, 0);
+				auto inner = call.with({call[6], words, words + 8});
+				registry.handler(name)(inner);
+				return inner.result ? call.load_pointer(words) : 0;
+			};
+			uint32_t status = 0;
+			for (size_t index = 0; index < 2 && !status; ++index) {
+				if (!call[index])
+					continue;
+				call.store_pointer(call[index], 0);
+				const auto sid = asked(index ? "GetSecurityDescriptorGroup" : "GetSecurityDescriptorOwner");
+				if (!sid)
+					continue;
+				constexpr uint32_t room = 256;
+				const auto block = context.allocator.allocate(trustee + 2 * room * letter, true);
+				const auto name = block + trustee, domain = name + room * letter;
+				call.store<uint32_t>(words, room);
+				call.store<uint32_t>(words + 4, room);
+				auto lookup = call.with({0, sid, name, words, domain, words + 4, words + 8});
+				registry.handler(wide ? "LookupAccountSidW" : "LookupAccountSidA")(lookup);
+				if (lookup.result)
+					write_trustee(call, block, 1, name, call.load<uint32_t>(words + 8));
+				else {
+					// An account nobody knows is told by its identifier.
+					call.write(name, call.read(sid, sid_length(call, sid)));
+					write_trustee(call, block, 0, name, 8);
+				}
+				call.store_pointer(call[index], block);
+			}
+			for (const size_t index : {2, 4}) {
+				if (status || !call[index] || !call[index + 1])
+					continue;
+				call.store<uint32_t>(call[index], 0);
+				call.store_pointer(call[index + 1], 0);
+				call.store_pointer(words, 0);
+				call.store_pointer(words + 8, 0);
+				const auto flags = context.allocator.allocate(8, true);
+				auto list = call.with({call[6], flags, words, flags + 4});
+				registry.handler(index == 2 ? "GetSecurityDescriptorDacl" : "GetSecurityDescriptorSacl")(list);
+				const auto acl = list.result ? call.load_pointer(words) : 0;
+				context.allocator.release(flags);
+				if (!acl)
+					continue;
+				auto entries = call.with({acl, call[index], call[index + 1]});
+				explicit_entries(entries);
+				status = uint32_t(entries.result);
+			}
+			context.allocator.release(words);
+			call.ret(status);
+		});
+	// Entries in the security log are for services that hold the right to write there, which no program here has. The first of these calls
+	// looks at the thread's own token before that, and a thread that acts for nobody has none.
+	struct AuditCall {
+		const char *name;
+		size_t words;
+		uint32_t error;
+	};
+	for (const auto &[name, count, error] : {AuditCall{"AccessCheckAndAuditAlarm", 11, 1309}, AuditCall{"ObjectOpenAuditAlarm", 12, 1314},
+		AuditCall{"ObjectCloseAuditAlarm", 3, 1314}, AuditCall{"ObjectDeleteAuditAlarm", 3, 1314}, AuditCall{"ObjectPrivilegeAuditAlarm", 6, 1314},
+		AuditCall{"PrivilegedServiceAuditAlarm", 5, 1314}, AuditCall{"AccessCheckByTypeAndAuditAlarm", 16, 1309},
+		AuditCall{"AccessCheckByTypeResultListAndAuditAlarm", 16, 1309}, AuditCall{"AccessCheckByTypeResultListAndAuditAlarmByHandle", 17, 1314}})
+		for (const char *letter : {"W", "A"})
+			registry.add(std::string(name) + letter, count, [error](ApiCall &call) { call.fail(error); });
 	registry.add("GetExplicitEntriesFromAclA", 3, explicit_entries);
 	registry.add("GetExplicitEntriesFromAclW", 3, explicit_entries);
 	// AddAce: ready-made entries go into the list at a position, or at its end for MAXDWORD, and the entries after them move up.
