@@ -244,3 +244,50 @@ static void check_ties(IWbemServices *services)
 }
 
 typedef NTSTATUS (WINAPI *query_process)(HANDLE, ULONG, void *, ULONG, ULONG *);
+
+/* What the system tells about a process beyond its basic facts: the memory counters, the times, and the texts behind their string. */
+static void check_details(void)
+{
+	const query_process query = (query_process)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+	PROCESS_MEMORY_COUNTERS_EX memory = {sizeof memory};
+	KERNEL_USER_TIMES times;
+	union {
+		UNICODE_STRING text;
+		BYTE bytes[2048];
+	} said;
+	ULONG size = 0, session = 99;
+	DWORD own = 0;
+	HANDLE debugger = (HANDLE)1;
+	CHECK(GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&memory, sizeof memory));
+	CHECK(memory.cb == sizeof memory && memory.WorkingSetSize && memory.PeakWorkingSetSize >= memory.WorkingSetSize && memory.PrivateUsage);
+	CHECK(!query(GetCurrentProcess(), 4, &times, sizeof times, &size) && size == sizeof times && times.CreateTime.dwHighDateTime);
+	CHECK(ProcessIdToSessionId(GetCurrentProcessId(), &own));
+	CHECK(!query(GetCurrentProcess(), 24, &session, sizeof session, &size) && session == own);
+	CHECK(query(GetCurrentProcess(), 30, &debugger, sizeof debugger, &size) == (NTSTATUS)0xc0000353 && !debugger);
+	CHECK(query(GetCurrentProcess(), 60, &said, 4, &size) == (NTSTATUS)0xc0000004 && size > sizeof said.text);
+	CHECK(!query(GetCurrentProcess(), 60, &said, sizeof said, &size) && !lstrcmpW(said.text.Buffer, GetCommandLineW()));
+	CHECK(!query(GetCurrentProcess(), 27, &said, sizeof said, &size) && said.text.Length && said.text.Buffer[0] == L'\\');
+}
+
+void raven_entry(void)
+{
+	IWbemServices *services;
+	const WCHAR *line = GetCommandLineW();
+	const int length = lstrlenW(line);
+	if (length > 6 && !lstrcmpW(line + length - 6, L" waits")) {
+		Sleep(60000);
+		ExitProcess(1);
+	}
+	check_details();
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)));
+	services = space(L"root\\cimv2");
+	check_ties(services);
+	check_registry(services);
+	check_process(services);
+	IWbemServices_Release(services);
+	services = space(L"\\\\.\\root\\default");
+	check_registry(services);
+	IWbemServices_Release(services);
+	CoUninitialize();
+	ExitProcess(0);
+}
