@@ -615,3 +615,92 @@ static HRESULT make_style(VARIANT *out, class_info *class, node *owner, int kind
 
 HRESULT give_style(VARIANT *out, node *element) { return make_style(out, &style_class, element, STYLE_OWN, 0); }
 HRESULT give_current_style(VARIANT *out, node *element) { return make_style(out, &current_class, element, STYLE_CURRENT, 0); }
+
+/* ---- rules as objects ---- */
+
+static HRESULT rule_selector(object *self, VARIANT *out)
+{
+	WCHAR *const whole = sheet_text(of(self)->owner);
+	rule found;
+	out->vt = VT_BSTR;
+	out->bstrVal = whole && find_rule(whole, of(self)->index, &found) ? SysAllocStringLen(whole + found.selector, found.selector_length) : NULL;
+	release_memory(whole);
+	return S_OK;
+}
+
+static HRESULT put_rule_selector(object *self, VARIANT *value)
+{
+	WCHAR *const whole = sheet_text(of(self)->owner);
+	const BSTR text = text_of(value);
+	rule found;
+	builder made = {0};
+	if (whole && find_rule(whole, of(self)->index, &found)) {
+		add_part(&made, whole, found.selector);
+		add_text(&made, text);
+		add_text(&made, whole + found.selector + found.selector_length);
+		put_sheet_text(of(self)->owner, made.text);
+	}
+	release_memory(made.text);
+	release_memory(whole);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT rule_style(object *self, VARIANT *out) { return make_style(out, &rule_style_class, of(self)->owner, STYLE_RULE, of(self)->index); }
+static HRESULT not_read_only(object *self, VARIANT *out) { return give_flag(out, FALSE); }
+
+static const member rule_members[] = {
+	{L"selectorText", rule_selector, put_rule_selector},
+	{L"style", rule_style},
+	{L"readOnly", not_read_only},
+	{L"cssText", get_css_text, put_css_text},
+	{0}};
+static const face *const rule_faces[] = {&face_IHTMLStyleSheetRule, NULL};
+static const member *const rule_tables[] = {rule_members, NULL};
+static class_info rule_class = {rule_faces, rule_tables, destroy_style};
+
+static int rule_count(const node *owner)
+{
+	WCHAR *const whole = sheet_text(owner);
+	rule one;
+	int at = 0, count = 0;
+	while (whole && next_rule(whole, &at, &one))
+		++count;
+	release_memory(whole);
+	return count;
+}
+
+static HRESULT rules_length(object *self, VARIANT *out) { return give_number(out, rule_count(of(self)->owner)); }
+
+static HRESULT rules_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const int index = count ? number_of(args, -1) : -1;
+	return index < 0 || index >= rule_count(of(self)->owner) ? E_INVALIDARG : make_style(out, &rule_class, of(self)->owner, STYLE_RULE, index);
+}
+
+static BOOL find_rule_item(object *self, const WCHAR *name, VARIANT *out)
+{
+	const int index = *name && !name[StrSpnW(name, L"0123456789")] ? StrToIntW(name) : -1;
+	return index >= 0 && index < rule_count(of(self)->owner) && SUCCEEDED(make_style(out, &rule_class, of(self)->owner, STYLE_RULE, index));
+}
+
+static const member rules_members[] = {{L"length", rules_length}, {L"item", .call = rules_item}, {0}};
+static const face *const rules_faces[] = {&face_IHTMLStyleSheetRulesCollection, NULL};
+static const member *const rules_tables[] = {rules_members, NULL};
+static class_info rules_class = {rules_faces, rules_tables, destroy_style, find_rule_item};
+
+/* ---- sheets as objects ---- */
+
+static HRESULT sheet_attribute(object *self, VARIANT *out, const WCHAR *name)
+{
+	const WCHAR *const value = attribute_of(of(self)->owner, name);
+	return give_text(out, value ? value : L"");
+}
+
+static HRESULT put_sheet_attribute(object *self, VARIANT *value, const WCHAR *name)
+{
+	const BSTR text = text_of(value);
+	set_attribute(of(self)->owner, name, text);
+	SysFreeString(text);
+	return S_OK;
+}
