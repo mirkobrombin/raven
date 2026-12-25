@@ -1206,6 +1206,7 @@
         "native/guest/raven-hhctrl/page.c",
         "native/guest/raven-hhctrl/popup.c",
         "native/guest/raven-hhctrl/search.c",
+        "native/guest/raven-hhctrl/window.c",
         "native/guest/raven-html/html.h",
         "native/guest/raven-html/page.cpp",
         "native/guest/raven-html/paint.cpp",
