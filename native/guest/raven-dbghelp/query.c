@@ -182,3 +182,81 @@ static BOOL wanted_kind(const symbol *one)
 {
 	return !(one->tag == TAG_PUBLIC ? symbol_options & SYMOPT_NO_PUBLICS : symbol_options & SYMOPT_PUBLICS_ONLY);
 }
+
+/* The symbol an address is in, or the last one before it. */
+static const symbol *symbol_at(const module *in, DWORD rva)
+{
+	const symbol *symbols = in->symbols.items, *before = NULL;
+	DWORD low = 0, high = in->symbols.count;
+	while (low < high) {
+		const DWORD middle = low + (high - low) / 2;
+		if (symbols[middle].rva <= rva)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	for (DWORD tried = 0; low-- && tried < 64; ++tried) {
+		if (!wanted_kind(&symbols[low]))
+			continue;
+		if (rva - symbols[low].rva < symbols[low].size)
+			return &symbols[low];
+		/* Of names for one place the first stands. */
+		if (!before || symbols[low].rva == before->rva)
+			before = &symbols[low];
+	}
+	/* In front of the first one of a database there is that one. */
+	for (DWORD i = 0; !before && in->type == SymPdb && i < in->symbols.count && i < 64; ++i)
+		if (wanted_kind(&symbols[i]))
+			before = &symbols[i];
+	return before;
+}
+
+static BOOL find_address(HANDLE process, DWORD64 address, found *result)
+{
+	session *of = session_of(process);
+	*result = (found){0};
+	if (!of || !(result->in = module_at(of, address)))
+		return FALSE;
+	load_symbols(of, result->in);
+	result->one = symbol_at(result->in, (DWORD)(address - result->in->base));
+	return result->one ? TRUE : set_error(ERROR_INVALID_ADDRESS);
+}
+
+static const symbol *symbol_named(const module *in, const char *name)
+{
+	const int sensitive = !(symbol_options & SYMOPT_CASE_INSENSITIVE);
+	const symbol *symbols = in->symbols.items;
+	for (DWORD i = 0; i < in->symbols.count; ++i) {
+		char room[1024];
+		if (wanted_kind(&symbols[i]) && (same_text(symbols[i].name, name, sensitive) || ((*symbols[i].name == '?' || symbols[i].lead) && same_text(shown(&symbols[i], room, sizeof room), name, sensitive))))
+			return &symbols[i];
+	}
+	return NULL;
+}
+
+/* A name may start with that of its module and an exclamation mark. */
+static BOOL find_name(HANDLE process, const char *name, found *result)
+{
+	session *of = session_of(process);
+	const char *mark = name;
+	*result = (found){0};
+	if (!of)
+		return FALSE;
+	while (*mark && *mark != '!')
+		++mark;
+	if (*mark) {
+		if (!(result->in = module_named(of, name, (size_t)(mark - name))))
+			return set_error(ERROR_MOD_NOT_FOUND);
+		load_symbols(of, result->in);
+		result->one = symbol_named(result->in, mark + 1);
+		return result->one ? TRUE : set_error(ERROR_NOT_FOUND);
+	}
+	for (module *in = of->modules; in; in = in->next) {
+		load_symbols(of, in);
+		if ((result->one = symbol_named(in, name))) {
+			result->in = in;
+			return TRUE;
+		}
+	}
+	return set_error(ERROR_MOD_NOT_FOUND);
+}
