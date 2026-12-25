@@ -356,3 +356,79 @@ static BOOL read_guid(HKEY root, const WCHAR *path, const WCHAR *value, GUID *ou
 	DWORD size = sizeof text;
 	return RegGetValueW(root, path, value, RRF_RT_REG_SZ, NULL, text, &size) == ERROR_SUCCESS && CLSIDFromString(text, out) == S_OK;
 }
+
+static BOOL keyboard_for(LANGID language)
+{
+	HKL all[32];
+	for (int left = GetKeyboardLayoutList(COUNT(all), all); left-- > 0;)
+		if (LOWORD(all[left]) == language)
+			return TRUE;
+	return FALSE;
+}
+
+static HRESULT WINAPI profiles_default(ITfInputProcessorProfiles *iface, LANGID language, REFGUID category, CLSID *class, GUID *profile)
+{
+	WCHAR path[128];
+	if (!category || !class || !profile)
+		return E_INVALIDARG;
+	*class = *profile = (GUID){0};
+	default_path(language, category, path);
+	if (read_guid(HKEY_CURRENT_USER, path, L"Default", class) && read_guid(HKEY_CURRENT_USER, path, L"Profile", profile))
+		return S_OK;
+	*class = *profile = (GUID){0};
+	/* Windows keeps an empty entry for each language the user has a keyboard for. */
+	return keyboard_for(language) ? S_OK : S_FALSE;
+}
+
+/* The category a service belongs to, which is the keyboard unless it says otherwise. */
+static GUID category_of(REFCLSID class)
+{
+	static const GUID others[] = {
+		{0xb5a73cd1, 0x8355, 0x426b, {0xa1, 0x61, 0x25, 0x98, 0x08, 0xf2, 0x6b, 0x14}},         /* speech */
+		{0x246ecb87, 0xc2f2, 0x4abe, {0x90, 0x5b, 0xc8, 0xb3, 0x8a, 0xdd, 0x2c, 0x43}},         /* handwriting */
+	};
+	for (UINT index = 0; index < COUNT(others); ++index) {
+		WCHAR name[39], own[39], path[128];
+		HKEY key;
+		guid_text(&others[index], name);
+		guid_text(class, own);
+		wsprintfW(path, L"Category\\Category\\%s\\%s", name, own);
+		if (open_service(class, path, FALSE, &key) == ERROR_SUCCESS) {
+			RegCloseKey(key);
+			return others[index];
+		}
+	}
+	return keyboard_category;
+}
+
+static HRESULT WINAPI profiles_set_default(ITfInputProcessorProfiles *iface, LANGID language, REFCLSID class, REFGUID profile)
+{
+	WCHAR path[128], text[39];
+	if (!class || !profile)
+		return E_INVALIDARG;
+	const GUID category = category_of(class);
+	default_path(language, &category, path);
+	guid_text(class, text);
+	if (RegSetKeyValueW(HKEY_CURRENT_USER, path, L"Default", REG_SZ, text, sizeof text) != ERROR_SUCCESS)
+		return E_FAIL;
+	guid_text(profile, text);
+	return RegSetKeyValueW(HKEY_CURRENT_USER, path, L"Profile", REG_SZ, text, sizeof text) == ERROR_SUCCESS ? S_OK : E_FAIL;
+}
+
+static void tell_list(const listeners *all, const active_profile *which, BOOL activated)
+{
+	FOR_LISTENERS(ITfActiveLanguageProfileNotifySink, older, all, &IID_ITfActiveLanguageProfileNotifySink)
+		CALL(older, OnActivated, &which->class, &which->profile, activated);
+	FOR_LISTENERS(ITfInputProcessorProfileActivationSink, newer, all, &IID_ITfInputProcessorProfileActivationSink)
+		CALL(newer, OnActivated, TF_PROFILETYPE_INPUTPROCESSOR, which->language, &which->class, &keyboard_category, &which->profile, NULL,
+			activated ? TF_IPSINK_FLAG_ACTIVE : 0);
+}
+
+/* Those who listen to the profiles hear of it, and those who listen to the thread. */
+static void tell_active(profiles *self, manager *thread, const active_profile *which, BOOL activated)
+{
+	const active_profile copy = *which;
+	tell_list(&self->sinks, &copy, activated);
+	if (thread)
+		tell_list(manager_sinks(thread), &copy, activated);
+}
