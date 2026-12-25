@@ -445,3 +445,95 @@ istream &istream::operator>>(unsigned short &to)
 	}
 	return *this;
 }
+
+/* The letters of a number with a fraction, at most `size` of them; how many there were. */
+int istream::getdouble(char *text, int size)
+{
+	int count = 0, digits = 0;
+	bool dot = false, power = false;
+	int letter = rdbuf()->sgetc();
+	for (; count < size; letter = rdbuf()->snextc()) {
+		if (letter >= '0' && letter <= '9')
+			digits += !power;
+		else if (letter == '+' || letter == '-') {
+			if (count && (text[count - 1] | 32) != 'e')
+				break;
+		} else if (letter == '.') {
+			if (dot || power)
+				break;
+			dot = true;
+		} else if ((letter | 32) == 'e' && letter != EOF) {
+			if (power)
+				break;
+			power = true;
+		} else
+			break;
+		text[count++] = char(letter);
+	}
+	if (letter == EOF)
+		state_ |= eofbit;
+	if (!digits || count == size)
+		state_ |= failbit;
+	text[count] = '\0';
+	return count;
+}
+
+istream &istream::operator>>(double &to)
+{
+	char text[DOUBLE_SIZE + 1];
+	if (ipfx(0)) {
+		if (getdouble(text, DOUBLE_SIZE))
+			to = atof(text);
+		isfx();
+	}
+	return *this;
+}
+istream &istream::operator>>(long double &to)
+{
+	char text[LONG_DOUBLE_SIZE + 1];
+	if (ipfx(0)) {
+		if (getdouble(text, LONG_DOUBLE_SIZE))
+			to = atof(text);
+		isfx();
+	}
+	return *this;
+}
+istream &istream::operator>>(float &to)
+{
+	char text[FLOAT_SIZE + 1];
+	if (ipfx(0)) {
+		if (getdouble(text, FLOAT_SIZE)) {
+			const double value = atof(text), most = 3.4028234663852886e+38;
+			to = float(value > most ? most : value < -most ? -most : value);
+		}
+		isfx();
+	}
+	return *this;
+}
+
+/* Writing. */
+ostream::ostream() : spare_(0) {}
+ostream::ostream(streambuf *buffer) : ios(buffer), spare_(0) { init(buffer); }
+ostream::ostream(const ostream &other) : ios(other), spare_(0) { init(other.rdbuf()); }
+ostream::~ostream() {}
+ostream &ostream::operator=(streambuf *buffer)
+{
+	assign_default();
+	init(buffer);
+	return *this;
+}
+ostream &ostream::operator=(const ostream &other) { return *this = other.rdbuf(); }
+
+int ostream::opfx()
+{
+	lock();
+	if (state_ != goodbit) {
+		state_ |= failbit;
+		unlock();
+		return 0;
+	}
+	lockbuf();
+	if (tied_ && tied_ != this)
+		tied_->flush();
+	return 1;
+}
