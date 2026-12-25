@@ -538,3 +538,92 @@ static void mix(mixture *to, const mixture *more)
 	D3DXVec3Lerp(&to->translation, &to->translation, &more->translation, part);
 	D3DXQuaternionSlerp(&to->rotation, &before, &more->rotation, part);
 }
+
+static void write_output(const output *to, const mixture *from)
+{
+	/* An output without a matrix is known by its name and never written. */
+	if (!to->matrix)
+		return;
+	if (to->scale)
+		*to->scale = from->scale;
+	if (to->rotation)
+		*to->rotation = from->rotation;
+	if (to->translation)
+		*to->translation = from->translation;
+	D3DXMATRIX turned;
+	const float sizes[] = {from->scale.x, from->scale.y, from->scale.z};
+	D3DXMatrixRotationQuaternion(&turned, &from->rotation);
+	for (UINT row = 0; row < 3; ++row)
+		for (UINT column = 0; column < 3; ++column)
+			turned.m[row][column] *= sizes[row];
+	turned._41 = from->translation.x;
+	turned._42 = from->translation.y;
+	turned._43 = from->translation.z;
+	*to->matrix = turned;
+}
+
+static void write_outputs(controller *self)
+{
+	for (UINT index = 0; index < self->output_count; ++index) {
+		mixture groups[2] = {{0}};
+		for (UINT at = 0; at < self->most_tracks; ++at) {
+			track *const own = &self->tracks[at];
+			mixture one = {.weight = own->desc.Weight};
+			if (!own->set || !own->desc.Enable || !own->desc.Weight || !find_matches(self, own) || own->matches[index] == NOTHING)
+				continue;
+			const double position = own->set->lpVtbl->GetPeriodicPosition(own->set, own->desc.Position);
+			if (SUCCEEDED(own->set->lpVtbl->GetSRT(own->set, position, own->matches[index], &one.scale, &one.rotation, &one.translation)))
+				mix(&groups[own->desc.Priority != D3DXPRIORITY_LOW], &one);
+		}
+		/* The blend counts only where both priorities have something. */
+		if (groups[0].weight && groups[1].weight) {
+			groups[0].weight = 1 - self->blend;
+			groups[1].weight = self->blend;
+			if (self->blend)
+				mix(&groups[0], &groups[1]);
+			write_output(&self->outputs[index], &groups[0]);
+		} else if (groups[0].weight || groups[1].weight) {
+			write_output(&self->outputs[index], &groups[groups[0].weight ? 0 : 1]);
+		}
+	}
+}
+
+static HRESULT WINAPI controller_advance(ID3DXAnimationController *iface, double delta, ID3DXAnimationCallbackHandler *handler)
+{
+	controller *const self = SELF(iface);
+	const double to = self->time + delta;
+	for (UINT index = 0; index < self->most_tracks; ++index) {
+		track *const own = &self->tracks[index];
+		const BOOL due = own->desc.Enable && own->has_next && own->next <= own->desc.Position;
+		void *const data = own->data;
+		/* One key is called for each time, when the track begins to move from it or past it. */
+		if (due)
+			find_next(own, own->next, D3DXCALLBACK_SEARCH_EXCLUDING_INITIAL_POSITION);
+		advance_track(self, index, to);
+		if (due && handler)
+			handler->lpVtbl->HandleCallback(handler, index, data);
+	}
+	advance_blend(self, to);
+	self->time = to;
+	write_outputs(self);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_reset(ID3DXAnimationController *iface)
+{
+	controller *const self = SELF(iface);
+	for (UINT index = 0; index < self->most_tracks; ++index) {
+		track *const own = &self->tracks[index];
+		if (!own->set)
+			continue;
+		const double position = own->set->lpVtbl->GetPeriodicPosition(own->set, own->desc.Position);
+		own->next -= own->desc.Position - position;
+		own->desc.Position = position;
+	}
+	for (UINT index = 0; index < self->most_events; ++index)
+		self->events[index].desc.StartTime -= self->time;
+	self->time = 0;
+	return D3D_OK;
+}
+
+/* ---- making ---- */
