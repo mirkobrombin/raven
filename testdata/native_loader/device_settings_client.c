@@ -309,3 +309,83 @@ static void resources(void)
 	note("arbiter %x", call5("CM_Query_Arbitrator_Free_Data", (word)text, 100, root, 1, 0));
 	note(" size %x\n", call4("CM_Query_Arbitrator_Free_Size", (word)&value, root, 1, 0));
 }
+
+static void ranges(void)
+{
+	word list = 0, second = 0, at = 0;
+	ULONGLONG start = 0, end = 0;
+	note("list %x", call2("CM_Create_Range_List", (word)&list, 0));
+	note(" %d none %x flag %x", list != 0, call2("CM_Create_Range_List", 0, 0), call2("CM_Create_Range_List", (word)&second, 1));
+	note(" second %x\n", call2("CM_Create_Range_List", (word)&second, 0));
+	UINT(WINAPI *const add)(WIDE, WIDE, word, ULONG) = (void *)GetProcAddress(library, "CM_Add_Range");
+	UINT(WINAPI *const drop)(WIDE, WIDE, word, ULONG) = (void *)GetProcAddress(library, "CM_Delete_Range");
+	UINT(WINAPI *const test)(WIDE, WIDE, word, ULONG) = (void *)GetProcAddress(library, "CM_Test_Range_Available");
+	UINT(WINAPI *const invert)(word, word, WIDE, ULONG) = (void *)GetProcAddress(library, "CM_Invert_Range_List");
+	note("have %d %d %d %d\n", add != NULL, drop != NULL, test != NULL, invert != NULL);
+	if (list && add && drop && test && invert) {
+		note("add %x", add(10, 20, list, 0));
+		note(" %x %x", add(30, 40, list, 0), add(15, 32, list, 1));
+		note(" wrong %x list %x", add(9, 3, list, 0), add(1, 2, 0, 0));
+		note(" test %x %x", test(1, 5, list, 0), test(12, 13, list, 0));
+		note(" delete %x\n", drop(12, 14, list, 0));
+		UINT status = call5("CM_First_Range", list, (word)&start, (word)&end, (word)&at, 0);
+		for (UINT turn = 0; !status && turn < 10; ++turn) {
+			note("range %d %d\n", (int)start, (int)end);
+			status = call4("CM_Next_Range", (word)&at, (word)&start, (word)&end, 0);
+		}
+		note("end %x", status);
+		note(" invert %x", invert(list, second, 100, 0));
+		note(" copy %x", call3("CM_Dup_Range_List", list, second, 0));
+		note(" merge %x", call4("CM_Merge_Range_List", list, second, second, 0));
+		note(" cut %x\n", call4("CM_Intersect_Range_List", list, second, second, 0));
+	}
+	note("free %x none %x\n", call2("CM_Free_Range_List", list, 0), call2("CM_Free_Range_List", 0, 0));
+	call2("CM_Free_Range_List", second, 0);
+}
+
+static void others(void)
+{
+	note("detection %x", call1("CMP_Init_Detection", 0));
+	note(" logon %x", call2("CMP_Report_LogOn", 0, 0));
+	note(" installs %x services %x\n", call1("CMP_WaitNoPendingInstallEvents", 0), call1("CMP_WaitServicesAvailable", 0));
+	ULONG size = 0;
+	note("blocked %x\n", call4("CMP_GetBlockedDriverInfo", 0, (word)&size, 0, 0));
+	note("driver %x %x\n", call4("CM_Get_Device_Interface_List_SizeW", 0, 0, 0, 0), call3("CM_Get_Device_ID_Size", 0, 0, 0));
+	/* A filter of all interfaces of a class, one for a device that is not there, and one that is wrong. */
+	struct { DWORD size, flags, type, reserved; GUID guid; WCHAR rest[196]; } filter = {416, 0, 0, 0, disk_interface};
+	word told = 0;
+	note("tell %x", call4("CM_Register_Notification", (word)&filter, 0, (word)raven_entry, (word)&told));
+	note(" %d", told != 0);
+	note(" stop %x", call1("CM_Unregister_Notification", told));
+	note(" none %x", call1("CM_Unregister_Notification", 0));
+	told = 0;
+	note(" place %x callback %x", call4("CM_Register_Notification", (word)&filter, 0, (word)raven_entry, 0), call4("CM_Register_Notification", (word)&filter, 0, 0, (word)&told));
+	filter.size = 10;
+	note(" size %x", call4("CM_Register_Notification", (word)&filter, 0, (word)raven_entry, (word)&told));
+	filter.size = 416;
+	filter.type = 7;
+	note(" type %x", call4("CM_Register_Notification", (word)&filter, 0, (word)raven_entry, (word)&told));
+	filter.type = 2;
+	filter.rest[0] = 0;
+	*(WCHAR *)&filter.guid = 0;
+	note(" device %x\n", call4("CM_Register_Notification", (word)&filter, 0, (word)raven_entry, (word)&told));
+}
+
+int raven_entry(void)
+{
+	library = LoadLibraryW(L"cfgmgr32.dll");
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	versions();
+	states();
+	classes();
+	properties();
+	devices();
+	resources();
+	ranges();
+	others();
+	measured_end();
+	return 0;
+}
