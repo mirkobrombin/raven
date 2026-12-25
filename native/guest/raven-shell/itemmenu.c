@@ -227,3 +227,92 @@ static HRESULT open_file(const WCHAR *file, const CMINVOKECOMMANDINFO *how)
 		return E_NOTIMPL;
 	return execute(&target) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
+
+static HRESULT WINAPI menu_invoke(IContextMenu *face, CMINVOKECOMMANDINFO *how)
+{
+	item_menu *const self = (item_menu *)face;
+	WCHAR verb[VERB_LENGTH];
+	int index;
+	if (!how || how->cbSize < sizeof *how)
+		return E_INVALIDARG;
+	if (IS_INTRESOURCE(how->lpVerb) && !((how->fMask & CMIC_MASK_UNICODE) && !how->lpVerb && how->cbSize >= sizeof(CMINVOKECOMMANDINFOEX) &&
+		!IS_INTRESOURCE(((CMINVOKECOMMANDINFOEX *)how)->lpVerbW))) {
+		index = LOWORD(how->lpVerb);
+		if ((UINT)index >= self->verb_count)
+			return self->callback && (UINT)index < self->verb_count + self->added ? IContextMenuCB_CallBack(self->callback, self->folder, self->window,
+				self->data, DFM_INVOKECOMMAND, index - self->verb_count, 0) : E_INVALIDARG;
+	} else {
+		if ((how->fMask & CMIC_MASK_UNICODE) && how->cbSize >= sizeof(CMINVOKECOMMANDINFOEX) && !IS_INTRESOURCE(((CMINVOKECOMMANDINFOEX *)how)->lpVerbW))
+			lstrcpynW(verb, ((CMINVOKECOMMANDINFOEX *)how)->lpVerbW, ARRAYSIZE(verb));
+		else if (!MultiByteToWideChar(CP_ACP, 0, how->lpVerb, -1, verb, ARRAYSIZE(verb)))
+			return E_INVALIDARG;
+		if ((index = verb_index(self, verb)) < 0)
+			return E_INVALIDARG;
+	}
+	const WCHAR *const name = self->verbs[index];
+	if ((UINT)index >= self->registered) {
+		const WPARAM command = !lstrcmpiW(name, L"copy") ? DFM_CMD_COPY : !lstrcmpiW(name, L"delete") ? DFM_CMD_DELETE : 0;
+		if (command && self->callback && IContextMenuCB_CallBack(self->callback, self->folder, self->window, self->data, DFM_INVOKECOMMAND, command, 0) == S_OK)
+			return S_OK;
+		if (command == DFM_CMD_COPY)
+			return self->data ? OleSetClipboard(self->data) : E_FAIL;
+		/* The view renames an item, as it is the one that shows its name. */
+		return command == DFM_CMD_DELETE ? delete_files(self, how) : E_NOTIMPL;
+	}
+	HRESULT status = S_OK;
+	const WCHAR *file = self->paths;
+	for (UINT at = 0; at < self->path_count && SUCCEEDED(status); ++at, file += lstrlenW(file) + 1) {
+		status = lstrcmpiW(name, L"open") ? run_command(self, name, file, how) : open_file(file, how);
+	}
+	return status;
+}
+
+static HRESULT WINAPI menu_string(IContextMenu *face, UINT_PTR id, UINT kind, UINT *reserved, CHAR *out, UINT room)
+{
+	item_menu *const self = (item_menu *)face;
+	const BOOL known = id < self->verb_count;
+	WCHAR text[128];
+	if (kind == GCS_VALIDATEA || kind == GCS_VALIDATEW)
+		return known || id < self->verb_count + self->added ? S_OK : S_FALSE;
+	if (!known || !out || !room)
+		return E_INVALIDARG;
+	if (kind == GCS_VERBA || kind == GCS_VERBW)
+		lstrcpyW(text, self->verbs[id]);
+	else if (kind == GCS_HELPTEXTA || kind == GCS_HELPTEXTW)
+		verb_label(self, (UINT)id, text);
+	else
+		return E_INVALIDARG;
+	if (kind & GCS_UNICODE) {
+		if ((UINT)lstrlenW(text) >= room)
+			return E_INVALIDARG;
+		lstrcpyW((WCHAR *)out, text);
+		return S_OK;
+	}
+	return WideCharToMultiByte(CP_ACP, 0, text, -1, out, room, NULL, NULL) ? S_OK : E_INVALIDARG;
+}
+
+static const IContextMenuVtbl menu_table = {menu_query, menu_reference, menu_release, menu_fill, menu_invoke, menu_string};
+
+/* The paths of the items one after the other, with one more null at the end, as a file operation takes them. */
+static HRESULT collect_paths(item_menu *self, UINT count, PCUITEMID_CHILD_ARRAY items)
+{
+	PathList list = {0};
+	for (UINT index = 0; index < count; ++index) {
+		STRRET name;
+		WCHAR path[MAX_PATH];
+		HRESULT status = IShellFolder_GetDisplayNameOf(self->folder, items[index], SHGDN_FORPARSING, &name);
+		if (SUCCEEDED(status))
+			status = StrRetToBufW(&name, items[index], path, MAX_PATH);
+		if (SUCCEEDED(status) && !raven_add_path(&list, path))
+			status = E_OUTOFMEMORY;
+		if (FAILED(status)) {
+			if (list.text)
+				HeapFree(GetProcessHeap(), 0, list.text);
+			return status;
+		}
+	}
+	/* The list ends in two nulls already, as SHFileOperation asks for. */
+	self->paths = list.text;
+	self->path_count = list.count;
+	return S_OK;
+}
