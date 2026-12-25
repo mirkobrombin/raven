@@ -165,3 +165,76 @@ static HRESULT put_property(IDispatch *object, DISPID id, VARIANT *value)
 	}
 	return IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &given, NULL, NULL, NULL);
 }
+
+/* The version of the library comes first, and a later one's streams are refused. */
+HRESULT WINAPI AtlIPersistStreamInit_Load(IStream *stream, const atl_property *map, void *object, IUnknown *control)
+{
+	asked from = {NULL, NULL};
+	DWORD version;
+	HRESULT status;
+	if (!stream || !map || !object || !control)
+		return E_INVALIDARG;
+	if (FAILED(status = read_all(stream, &version, sizeof(version))))
+		return status;
+	if (version > ATL_NUMBER)
+		return E_FAIL;
+	for (; map->page && SUCCEEDED(status); map++)
+	{
+		if (!map->name)
+			continue;
+		if (map->size)
+		{
+			void *const place = (BYTE *)object + map->offset;
+			if (map->type == VT_BSTR)
+			{
+				BSTR text;
+				if (SUCCEEDED(status = read_text(stream, &text)))
+				{
+					SysFreeString(*(BSTR *)place);
+					*(BSTR *)place = text;
+				}
+			}
+			else
+				status = read_all(stream, place, map->size);
+		}
+		else
+		{
+			VARIANT value;
+			if (SUCCEEDED(status = read_value(stream, &value)) && SUCCEEDED(status = ask(&from, control, map->interface_id)))
+				status = put_property(from.object, map->id, &value);
+			VariantClear(&value);
+		}
+	}
+	done_asking(&from);
+	return status;
+}
+
+HRESULT WINAPI AtlIPersistStreamInit_Save(IStream *stream, BOOL clear, const atl_property *map, void *object, IUnknown *control)
+{
+	const DWORD version = ATL_NUMBER;
+	asked from = {NULL, NULL};
+	HRESULT status;
+	if (!stream || !map || !object || !control)
+		return E_INVALIDARG;
+	status = IStream_Write(stream, &version, sizeof(version), NULL);
+	for (; map->page && SUCCEEDED(status); map++)
+	{
+		if (!map->name)
+			continue;
+		if (map->size)
+		{
+			const void *const place = (const BYTE *)object + map->offset;
+			status = map->type == VT_BSTR ? write_text(stream, *(const BSTR *)place) : IStream_Write(stream, place, map->size, NULL);
+		}
+		else
+		{
+			VARIANT value;
+			VariantInit(&value);
+			if (SUCCEEDED(status = ask(&from, control, map->interface_id)) && SUCCEEDED(status = get_property(from.object, map->id, &value)))
+				status = write_value(stream, &value);
+			VariantClear(&value);
+		}
+	}
+	done_asking(&from);
+	return status;
+}
