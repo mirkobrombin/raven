@@ -188,3 +188,86 @@ static BYTE *put_skip(BYTE *at, DWORD *count)
 	}
 	return at;
 }
+
+static DWORD pack(instance *self, const BITMAPINFOHEADER *in, const BYTE *bits, const BYTE *before, WORD depth, BYTE *out)
+{
+	/* What the eye is asked to forgive: none of it at the highest quality. */
+	const int lost = (int)(10000 - min(self->quality, 10000)) / 50, slack = lost * lost / 4 * 10;
+	BYTE *at = out;
+	DWORD kept = 0;
+	for (LONG top = 0; top + 4 <= in->biHeight; top += 4)
+		for (LONG left = 0; left + 4 <= in->biWidth; left += 4) {
+			colour pixels[16];
+			const colour *all[16], *first, *second;
+			int moved = 0, worst;
+			for (int index = 0; index < 16; ++index) {
+				pixels[index] = colour_at(in, bits, left + (index & 3), top + (index >> 2));
+				all[index] = &pixels[index];
+				if (before) {
+					const colour old = colour_at(in, before, left + (index & 3), top + (index >> 2));
+					moved = max(moved, apart(&old, &pixels[index]) + (!slack && old.code != pixels[index].code));
+				}
+			}
+			if (before && moved <= slack) {
+				++kept;
+				continue;
+			}
+			at = put_skip(at, &kept);
+			worst = pair(all, 16, &first, &second);
+			if (apart(first, second) <= slack && (slack || first->code == second->code)) {
+				/* The colour that says to leave squares alone cannot be said: the next one is. */
+				WORD code = (WORD)(0x8000 | first->code);
+				if (code >= 0x8400 && code < 0x8800)
+					code = (WORD)((code & 0x3ff) | (code & 0x200 ? 0x8800 : 0x8000));
+				*at++ = (BYTE)code, *at++ = (BYTE)(code >> 8);
+				continue;
+			}
+			WORD mask = 0;
+			if (worst <= slack) {
+				for (int index = 0; index < 16; ++index)
+					if (apart(all[index], first) < apart(all[index], second))
+						mask |= (WORD)(1 << index);
+				/* The last pixel is never of the first colour: the top bit has another meaning. */
+				if (mask & 0x8000) {
+					const colour *const other = first;
+					first = second, second = other, mask = (WORD)~mask;
+				}
+				*at++ = (BYTE)mask, *at++ = (BYTE)(mask >> 8);
+				at = put_colour(put_colour(at, first->code, depth), second->code, depth);
+				continue;
+			}
+			const colour *chosen[8];
+			for (int quarter = 0; quarter < 4; ++quarter) {
+				static const BYTE places[4] = {0, 1, 4, 5};
+				const int start = (quarter & 1) * 2 + (quarter >> 1) * 8;
+				const colour *part[4];
+				for (int index = 0; index < 4; ++index)
+					part[index] = all[start + places[index]];
+				pair(part, 4, &chosen[quarter * 2], &chosen[quarter * 2 + 1]);
+				for (int index = 0; index < 4; ++index)
+					if (apart(part[index], chosen[quarter * 2]) < apart(part[index], chosen[quarter * 2 + 1]))
+						mask |= (WORD)(1 << (start + places[index]));
+			}
+			/* With indexes the top of the mask says that there are eight, and 16 bits have a bit in the first colour for it. */
+			const BOOL top_set = mask >> 15;
+			if (top_set != (depth == 8)) {
+				const colour *const other = chosen[6];
+				chosen[6] = chosen[7], chosen[7] = other;
+				mask ^= 0xcc00;
+			}
+			if (depth == 8 && mask < 0x9000) {
+				const colour *const other = chosen[4];
+				chosen[4] = chosen[5], chosen[5] = other;
+				mask ^= 0x3300;
+			}
+			*at++ = (BYTE)mask, *at++ = (BYTE)(mask >> 8);
+			for (int index = 0; index < 8; ++index)
+				at = put_colour(at, (WORD)(chosen[index]->code | (depth == 16 && !index ? 0x8000 : 0)), depth);
+		}
+	at = put_skip(at, &kept);
+	*at++ = 0, *at++ = 0;
+	return (DWORD)(at - out);
+}
+
+const codec this_codec = {mmioFOURCC('M', 'S', 'V', 'C'), VIDCF_QUALITY | VIDCF_TEMPORAL, 0x10000, L"MS-CRAM", L"Microsoft Video 1", 7500, 15, reads, draws, depth, 4, TRUE, NULL, draw, takes,
+	packs, mmioFOURCC('C', 'R', 'A', 'M'), most, pack};
