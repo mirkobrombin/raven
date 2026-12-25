@@ -270,3 +270,94 @@ static void create_or_change(const struct Arguments *arguments, const WCHAR *nam
 	}
 	leave(create ? L"CreateService" : L"ChangeServiceConfig", 0);
 }
+
+static void describe(const WCHAR *name, WCHAR *description)
+{
+	SERVICE_DESCRIPTIONW about = {description};
+	if (!ChangeServiceConfig2W(open_service(name, SERVICE_CHANGE_CONFIG), SERVICE_CONFIG_DESCRIPTION, &about))
+		leave(L"ChangeServiceConfig2", GetLastError());
+	leave(L"ChangeServiceConfig2", 0);
+}
+
+static void query_description(const WCHAR *name)
+{
+	const SC_HANDLE service = open_service(name, SERVICE_QUERY_CONFIG);
+	struct Text text = {0};
+	DWORD size = 0;
+	QueryServiceConfig2W(service, SERVICE_CONFIG_DESCRIPTION, NULL, 0, &size);
+	const DWORD room = size + 1024;
+	SERVICE_DESCRIPTIONW *const about = allocate(room);
+	if (!QueryServiceConfig2W(service, SERVICE_CONFIG_DESCRIPTION, (BYTE *)about, room, &size))
+		leave(L"QueryServiceConfig2", GetLastError());
+	text_put(&text, L"[SC] QueryServiceConfig2 SUCCESS\r\n\r\nSERVICE_NAME: ");
+	text_put(&text, name);
+	text_put(&text, L"\r\nDESCRIPTION:  ");
+	text_put(&text, about->lpDescription);
+	text_put(&text, L"\r\n");
+	say_text(&text);
+	ExitProcess(0);
+}
+
+/* What the system does when the service fails: "restart/60000/run/1000//" pairs an action with how long it waits. */
+static void set_failure(const struct Arguments *arguments, const WCHAR *name)
+{
+	const WCHAR *const reset = option(arguments, L"reset"), *at = option(arguments, L"actions");
+	SERVICE_FAILURE_ACTIONSW about = {0};
+	SC_ACTION actions[16];
+	ULONGLONG number;
+	about.lpRebootMsg = (WCHAR *)option(arguments, L"reboot");
+	about.lpCommand = (WCHAR *)option(arguments, L"command");
+	about.dwResetPeriod = !reset ? 0 : read_number(reset, &number) ? (DWORD)number : INFINITE;
+	about.lpsaActions = at ? actions : NULL;
+	while (at && *at && about.cActions < sizeof actions / sizeof actions[0]) {
+		WCHAR *parts[2];
+		for (int part = 0; part < 2; ++part) {
+			DWORD size = 0;
+			while (at[size] && at[size] != L'/')
+				++size;
+			parts[part] = duplicate(at, size);
+			at += size + (at[size] == L'/');
+		}
+		SC_ACTION *const action = &actions[about.cActions++];
+		action->Type = equal(parts[0], L"restart") ? SC_ACTION_RESTART : equal(parts[0], L"reboot") ? SC_ACTION_REBOOT :
+			equal(parts[0], L"run") ? SC_ACTION_RUN_COMMAND : SC_ACTION_NONE;
+		action->Delay = read_number(parts[1], &number) ? (DWORD)number : 0;
+	}
+	if (!ChangeServiceConfig2W(open_service(name, SERVICE_CHANGE_CONFIG | SERVICE_START), SERVICE_CONFIG_FAILURE_ACTIONS, &about))
+		leave(L"ChangeServiceConfig2", GetLastError());
+	leave(L"ChangeServiceConfig2", 0);
+}
+
+static void control(const WCHAR *name, DWORD code, DWORD access)
+{
+	const SC_HANDLE service = open_service(name, access | SERVICE_QUERY_STATUS);
+	SERVICE_STATUS status;
+	if (!ControlService(service, code, &status))
+		leave(L"ControlService", GetLastError());
+	show_status(service, name, FALSE);
+}
+
+static void show_name(const WCHAR *name, BOOL key)
+{
+	WCHAR found[512];
+	DWORD size = sizeof found / sizeof found[0];
+	struct Text text = {0};
+	const WCHAR *const call = key ? L"GetServiceKeyName" : L"GetServiceDisplayName";
+	if (!(key ? GetServiceKeyNameW(manager, name, found, &size) : GetServiceDisplayNameW(manager, name, found, &size)))
+		leave(call, GetLastError());
+	text_put(&text, L"[SC] ");
+	text_put(&text, call);
+	text_put(&text, L" SUCCESS\r\nName = ");
+	text_put(&text, found);
+	text_put(&text, L"\r\n");
+	say_text(&text);
+	ExitProcess(0);
+}
+
+static void start(const WCHAR *name, WCHAR **given, DWORD count)
+{
+	const SC_HANDLE service = open_service(name, SERVICE_START | SERVICE_QUERY_STATUS);
+	if (!StartServiceW(service, count, (const WCHAR **)given))
+		leave(L"StartService", GetLastError());
+	show_status(service, name, TRUE);
+}
