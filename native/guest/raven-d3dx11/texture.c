@@ -181,3 +181,90 @@ HRESULT create_from_image(device_type *device, const void *data, SIZE_T size, im
 	image_close(&file);
 	return result;
 }
+
+/* A box of a texture's first level brought to another: later levels take half of it each. */
+static BOOL place_box(const D3D(BOX) *box, UINT level, picture *out, D3D(BOX) *placed)
+{
+	const D3D(BOX) whole = {0, 0, 0, out->width, out->height, out->depth};
+	*placed = whole;
+	if (!box)
+		return TRUE;
+	if (box->left >= box->right || box->top >= box->bottom || box->front >= box->back)
+		return FALSE;
+	placed->left = MIN(box->left >> level, out->width - 1);
+	placed->top = MIN(box->top >> level, out->height - 1);
+	placed->front = MIN(box->front >> level, out->depth - 1);
+	placed->right = MIN(MAX(box->right >> level, placed->left + 1), out->width);
+	placed->bottom = MIN(MAX(box->bottom >> level, placed->top + 1), out->height);
+	placed->back = MIN(MAX(box->back >> level, placed->front + 1), out->depth);
+	out->x = placed->left;
+	out->y = placed->top;
+	out->z = placed->front;
+	out->width = placed->right - placed->left;
+	out->height = placed->bottom - placed->top;
+	out->depth = placed->back - placed->front;
+	return TRUE;
+}
+
+static HRESULT load_element(const texture *from, UINT from_element, const texture *to, UINT to_element, const texture_load_info *wish, UINT count, DWORD filter,
+	DWORD level_filter)
+{
+	level_chain chain = {{NULL}};
+	HRESULT result = S_OK;
+	for (UINT index = 0; SUCCEEDED(result) && index < count; ++index) {
+		const UINT level = wish->DstFirstMip + index, source = wish->SrcFirstMip + index;
+		picture target, own;
+		D3D(BOX) placed, taken;
+		result = wish->pDstBox ? texture_read(to, to_element, level, &target) : texture_room(to, level, &target);
+		if (FAILED(result))
+			break;
+		picture part = target;
+		if (!place_box(wish->pDstBox, index, &part, &placed))
+			result = D3DERR_INVALIDCALL;
+		else if (source < from->levels) {
+			result = texture_read(from, from_element, source, &own);
+			if (SUCCEEDED(result)) {
+				picture piece = own;
+				result = place_box(wish->pSrcBox, index, &piece, &taken) ? convert(&part, to->srgb, &piece, from->srgb, filter) : D3DERR_INVALIDCALL;
+				if (SUCCEEDED(result) && index + 1 < count && source + 1 >= from->levels)
+					result = chain_start(&chain, &piece, piece.format, from->srgb);
+				FREE(own.bits);
+			}
+		} else if (chain.kept.bits) {
+			result = chain_next(&chain, part.width, part.height, part.depth, level_filter);
+			if (SUCCEEDED(result))
+				result = convert(&part, to->srgb, &chain.kept, chain.srgb, (filter & ~0xff) | D3DX_FILTER_POINT);
+		}
+		if (SUCCEEDED(result))
+			result = texture_write(to, to_element, level, NULL, &target);
+		FREE(target.bits);
+	}
+	chain_end(&chain);
+	return result;
+}
+
+HRESULT WINAPI D3DX(LoadTextureFromTexture)(CONTEXT_FIRST resource_type *from, texture_load_info *load, resource_type *to)
+{
+	static const texture_load_info usual = {NULL, NULL, 0, 0, -1, 0, 0, -1, -1, -1};
+	const texture_load_info wish = load ? *load : usual;
+	texture source, target;
+	DWORD filter, level_filter;
+	HRESULT result = texture_open(CONTEXT, from, &source);
+	if (SUCCEEDED(result))
+		result = texture_open(CONTEXT, to, &target);
+	else
+		memset(&target, 0, sizeof target);
+	if (SUCCEEDED(result) && (!filter_of(wish.Filter, D3DX_FILTER_LINEAR, FALSE, &filter) || !filter_of(wish.MipFilter, D3DX_FILTER_BOX, FALSE, &level_filter) ||
+		target.usage == D3D(USAGE_IMMUTABLE)))
+		result = D3DERR_INVALIDCALL;
+	if (SUCCEEDED(result)) {
+		const UINT levels = wish.DstFirstMip < target.levels ? MIN(wish.NumMips, target.levels - wish.DstFirstMip) : 0;
+		const UINT here = wish.SrcFirstElement < source.elements ? source.elements - wish.SrcFirstElement : 0;
+		const UINT there = wish.DstFirstElement < target.elements ? target.elements - wish.DstFirstElement : 0, elements = MIN(wish.NumElements, MIN(here, there));
+		for (UINT element = 0; SUCCEEDED(result) && element < elements; ++element)
+			result = load_element(&source, wish.SrcFirstElement + element, &target, wish.DstFirstElement + element, &wish, levels, filter, level_filter);
+	}
+	texture_close(&target);
+	texture_close(&source);
+	return result;
+}
