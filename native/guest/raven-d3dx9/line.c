@@ -270,3 +270,20 @@ static HRESULT WINAPI line_nothing(ID3DXLine *iface)
 static ID3DXLineVtbl line_methods = {line_query, line_add, line_release, line_get_device, line_begin, line_draw, line_draw_transform, line_set_pattern,
 	line_get_pattern, line_set_scale, line_get_scale, line_set_width, line_get_width, line_set_smooth, line_get_smooth, line_set_plain, line_get_plain,
 	line_end, line_nothing, line_nothing};
+
+HRESULT WINAPI D3DXCreateLine(IDirect3DDevice9 *device, ID3DXLine **out)
+{
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	line *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DXLine_iface.lpVtbl = &line_methods;
+	self->references = 1;
+	self->device = device;
+	self->pattern = 0xffffffff;
+	self->scale = self->width = 1;
+	IDirect3DDevice9_AddRef(device);
+	*out = &self->ID3DXLine_iface;
+	return D3D_OK;
+}
