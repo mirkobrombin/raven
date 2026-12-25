@@ -184,3 +184,97 @@ static DWORD picture_bytes(int index, LONG width, LONG height)
 	const DWORD plane = stride_of(index, width) * (pictures[index].bits == 12 ? (height + 1) & ~1 : height);
 	return pictures[index].bits == 12 ? plane / 2 * 3 : plane;
 }
+
+static WM_MEDIA_TYPE *decoded_video(const RavenMediaStreamAbout *about, int index)
+{
+	WM_MEDIA_TYPE *const made = make_type(sizeof(VIDEOINFOHEADER) + (pictures[index].code == BI_BITFIELDS ? 3 * sizeof(DWORD) : 0));
+	VIDEOINFOHEADER *info;
+	if (!made)
+		return NULL;
+	info = (VIDEOINFOHEADER *)made->pbFormat;
+	describe_picture(info, about);
+	info->bmiHeader.biSize = sizeof info->bmiHeader;
+	info->bmiHeader.biWidth = about->width;
+	info->bmiHeader.biHeight = about->height;
+	info->bmiHeader.biPlanes = 1;
+	info->bmiHeader.biBitCount = pictures[index].bits;
+	info->bmiHeader.biCompression = pictures[index].code;
+	info->bmiHeader.biSizeImage = picture_bytes(index, about->width, about->height);
+	if (info->AvgTimePerFrame)
+		info->dwBitRate = (DWORD)((ULONGLONG)info->bmiHeader.biSizeImage * 8 * 10000000 / info->AvgTimePerFrame);
+	if (pictures[index].code == BI_BITFIELDS) {
+		DWORD *const masks = (DWORD *)(info + 1);
+		masks[0] = 0xf800;
+		masks[1] = 0x07e0;
+		masks[2] = 0x001f;
+	}
+	made->majortype = MEDIATYPE_Video;
+	made->subtype = *pictures[index].subtype;
+	made->bFixedSizeSamples = TRUE;
+	made->lSampleSize = info->bmiHeader.biSizeImage;
+	made->formattype = FORMAT_VideoInfo;
+	return made;
+}
+
+static WM_MEDIA_TYPE *decoded_audio(const RavenMediaStreamAbout *about)
+{
+	WM_MEDIA_TYPE *const made = make_type(sizeof(WAVEFORMATEX));
+	WAVEFORMATEX *format;
+	if (!made)
+		return NULL;
+	format = (WAVEFORMATEX *)made->pbFormat;
+	format->wFormatTag = WAVE_FORMAT_PCM;
+	format->nChannels = (WORD)about->channels;
+	format->nSamplesPerSec = about->rate;
+	format->wBitsPerSample = 16;
+	format->nBlockAlign = format->nChannels * 2;
+	format->nAvgBytesPerSec = format->nSamplesPerSec * format->nBlockAlign;
+	made->majortype = MEDIATYPE_Audio;
+	made->subtype = MEDIASUBTYPE_PCM;
+	made->bFixedSizeSamples = TRUE;
+	made->lSampleSize = format->nBlockAlign;
+	made->formattype = FORMAT_WaveFormatEx;
+	return made;
+}
+
+DWORD decoded_count(const RavenMediaStreamAbout *about) { return about->video ? ARRAYSIZE(pictures) : 1; }
+WM_MEDIA_TYPE *decoded_type(const RavenMediaStreamAbout *about, DWORD index) { return about->video ? decoded_video(about, index) : decoded_audio(about); }
+WM_MEDIA_TYPE *first_type(const RavenMediaStreamAbout *about) { return decoded_type(about, about->video ? FIRST_PICTURE : 0); }
+
+BOOL choose_type(const RavenMediaStreamAbout *about, const WM_MEDIA_TYPE *type, RavenMediaChoice *choice)
+{
+	memset(choice, 0, sizeof *choice);
+	choice->kind = RAVEN_MEDIA_DECODED;
+	if (about->video) {
+		const VIDEOINFOHEADER *const info = (const VIDEOINFOHEADER *)type->pbFormat;
+		const int index = picture_index(&type->subtype);
+		if (!same(&type->majortype, &MEDIATYPE_Video) || !same(&type->formattype, &FORMAT_VideoInfo) || type->cbFormat < sizeof *info || index < 0 ||
+			info->bmiHeader.biWidth <= 0 || !info->bmiHeader.biHeight)
+			return FALSE;
+		choice->format = pictures[index].format;
+		if ((UINT32)info->bmiHeader.biWidth != about->width || (UINT32)height_of(&info->bmiHeader) != about->height) {
+			choice->width = info->bmiHeader.biWidth;
+			choice->height = height_of(&info->bmiHeader);
+		}
+	} else {
+		const WAVEFORMATEX *const format = (const WAVEFORMATEX *)type->pbFormat;
+		BOOL real;
+		if (!same(&type->majortype, &MEDIATYPE_Audio) || !same(&type->formattype, &FORMAT_WaveFormatEx) || type->cbFormat < sizeof *format - sizeof format->cbSize)
+			return FALSE;
+		real = same(&type->subtype, &MEDIASUBTYPE_IEEE_FLOAT);
+		if ((!real && !same(&type->subtype, &MEDIASUBTYPE_PCM)) || !format->nChannels || !format->nSamplesPerSec || (real && format->wBitsPerSample != 32))
+			return FALSE;
+		choice->format = real ? RAVEN_MEDIA_FLOAT : RAVEN_MEDIA_PCM;
+		choice->rate = format->nSamplesPerSec;
+		choice->channels = format->nChannels;
+		choice->bits = format->wBitsPerSample;
+	}
+	return TRUE;
+}
+
+DWORD largest_sample(const WM_MEDIA_TYPE *type)
+{
+	if (same(&type->majortype, &MEDIATYPE_Audio))
+		return ((const WAVEFORMATEX *)type->pbFormat)->nAvgBytesPerSec;
+	return ((const VIDEOINFOHEADER *)type->pbFormat)->bmiHeader.biSizeImage;
+}
