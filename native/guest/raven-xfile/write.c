@@ -192,3 +192,69 @@ static void write_template(writer *to, const x_template *own)
 	else
 		put_token(to, 11);
 }
+
+static DWORD whole_value(x_type type, const BYTE *from)
+{
+	DWORD value = 0;
+	memcpy(&value, from, MIN(types[type].size, 4));
+	return type == X_SWORD ? (DWORD)(SHORT)value : type == X_CHAR ? (DWORD)(signed char)value : value;
+}
+
+/* How many values an array member has; counts[] are those of the members before it. */
+static ULONGLONG member_times(const x_member *member, const DWORD *counts)
+{
+	ULONGLONG times = 1;
+	for (UINT at = 0; at < member->dimensions && times <= 0xffffffff; ++at)
+		times *= member->sizes[at].is_member ? counts[member->sizes[at].value] : member->sizes[at].value;
+	return times > 0xffffffff ? 0xffffffff : times;
+}
+
+/* Goes over the values of a template, and stops after the member of this name, which begins at `start`. */
+static size_t measure(const x_template *of, const BYTE *data, size_t left, const char *name, size_t *start)
+{
+	DWORD *const counts = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (of->count + 1) * sizeof *counts);
+	size_t size = 0;
+	BOOL found = FALSE;
+	for (UINT index = 0; counts && index < of->count && size <= left && !found; ++index) {
+		const x_member *const member = &of->members[index];
+		ULONGLONG times = member_times(member, counts);
+		if (name && !strcmp(member->name, name)) {
+			found = TRUE;
+			*start = size;
+		}
+		if (member->type != X_STRUCT) {
+			if (times * types[member->type].size > left - size) {
+				size = left + 1;
+				break;
+			}
+			if (times && member->type != X_STRING)
+				counts[index] = whole_value(member->type, data + size);
+			size += (size_t)times * types[member->type].size;
+			continue;
+		}
+		for (; member->of->count && times && size <= left; --times)
+			size += measure(member->of, data + size, left - size, NULL, NULL);
+	}
+	HeapFree(GetProcessHeap(), 0, counts);
+	return counts && (found || !name) ? size : left + 1;
+}
+
+/* The bytes of `data` the values of a template take, or more than `left` when they do not fit. */
+size_t x_template_size(const x_template *of, const BYTE *data, size_t left)
+{
+	return measure(of, data, left, NULL, NULL);
+}
+
+BOOL x_member_place(const x_template *of, const BYTE *data, size_t size, const char *name, size_t *start, size_t *length)
+{
+	size_t from = 0;
+	const size_t end = measure(of, data, size, name, &from);
+	*start = from;
+	*length = end - from;
+	return end <= size;
+}
+
+size_t x_type_size(x_type type)
+{
+	return types[type].size;
+}
