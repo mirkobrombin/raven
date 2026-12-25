@@ -289,3 +289,93 @@ void read_pixels(const picture *from, UINT y, UINT z, D3DXVECTOR4 *out)
 		out[x].w = channels[0];
 	}
 }
+
+static UINT to_small_float(float value, UINT after)
+{
+	const UINT most = (30u << after) | ((1u << after) - 1);
+	int power;
+	if (!(value > 0))
+		return 0;
+	const double half = frexp(value, &power);
+	if (power < -13)
+		return (UINT)(ldexp(value, 14 + after));
+	const UINT made = (UINT)((power + 14) << after) + (UINT)((half * 2 - 1) * (1u << after));
+	return power > 16 ? most : MIN(made, most);
+}
+
+static UINT to_packed(const pixel_format *format, const D3DXVECTOR4 *in)
+{
+	if (format->kind == PIXEL_SMALL_FLOATS)
+		return to_small_float(in->x, 6) | to_small_float(in->y, 6) << 11 | to_small_float(in->z, 5) << 22;
+	/* Three colors share the power of two of the largest. */
+	const float r = limited(in->x, 0, 65408), g = limited(in->y, 0, 65408), b = limited(in->z, 0, 65408), most = MAX(MAX(r, g), b);
+	int power = -15;
+	if (most > 0)
+		frexp(most, &power);
+	power = MAX(power, -15);
+	const double unit = ldexp(1, 9 - power);
+	return (UINT)(r * unit) | (UINT)(g * unit) << 9 | (UINT)(b * unit) << 18 | (UINT)(power + 15) << 27;
+}
+
+static void write_whole(const pixel_format *format, BYTE *at, const float channels[4])
+{
+	memset(at, 0, format->bytes);
+	for (int channel = 0; channel < 4; ++channel) {
+		const UINT bits = format->bits[channel], shift = format->shifts[channel];
+		if (!bits)
+			continue;
+		const double most = (double)((1ull << (bits - !!format->is_signed)) - 1), least = format->is_signed ? -most - 1 : 0;
+		const double value = channels[channel] > least ? MIN((double)channels[channel], most) : least;
+		const UINT64 kept = ((UINT64)(INT64)nearest(value) & ((1ull << bits) - 1)) << (shift % 8);
+		for (UINT byte = 0; byte < (shift % 8 + bits + 7) / 8; ++byte)
+			at[shift / 8 + byte] |= (BYTE)(kept >> (8 * byte));
+	}
+}
+
+static UINT nearest_entry(const PALETTEENTRY *palette, const D3DXVECTOR4 *color)
+{
+	UINT best = 0;
+	float least = 1e30f;
+	for (UINT index = 0; palette && index < 256; ++index) {
+		const float r = palette[index].peRed / 255.0f - color->x, g = palette[index].peGreen / 255.0f - color->y;
+		const float b = palette[index].peBlue / 255.0f - color->z, a = palette[index].peFlags / 255.0f - color->w;
+		const float gap = r * r + g * g + b * b + a * a;
+		if (gap < least) {
+			least = gap;
+			best = index;
+		}
+	}
+	return best;
+}
+
+static void write_pair(D3DFORMAT id, BYTE *pair, const D3DXVECTOR4 *first, const D3DXVECTOR4 *second)
+{
+	const BYTE *const places = pair_places(id);
+	float own[2], shared[2];
+	if (id == D3DFMT_YUY2 || id == D3DFMT_UYVY) {
+		const D3DXVECTOR4 *const both[2] = {first, second};
+		shared[0] = shared[1] = 128 / 255.0f;
+		for (int pixel = 0; pixel < 2; ++pixel) {
+			const float r = limited(both[pixel]->x, 0, 1), g = limited(both[pixel]->y, 0, 1), b = limited(both[pixel]->z, 0, 1);
+			own[pixel] = 16 / 255.0f + 0.256788f * r + 0.504129f * g + 0.097906f * b;
+			shared[0] += (-0.148223f * r - 0.290993f * g + 0.439216f * b) / 2;
+			shared[1] += (0.439216f * r - 0.367788f * g - 0.071427f * b) / 2;
+		}
+	} else {
+		own[0] = first->y;
+		own[1] = second->y;
+		shared[0] = (first->x + second->x) / 2;
+		shared[1] = (first->z + second->z) / 2;
+	}
+	for (int part = 0; part < 2; ++part) {
+		pair[places[part]] = (BYTE)(limited(own[part], 0, 1) * 255 + 0.5f);
+		pair[places[2 + part]] = (BYTE)(limited(shared[part], 0, 1) * 255 + 0.5f);
+	}
+}
+
+/* An even pattern of small steps that keeps the mean of what a format of few bits cannot hold. */
+static float dither_at(UINT x, UINT y)
+{
+	static const BYTE order[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+	return (order[y & 3][x & 3] - 7.5f) / 16;
+}
