@@ -549,3 +549,101 @@ static void show_files(void)
 	status = ITaskScheduler_IsOfType(scheduler, NAME, &IID_IPersistStream);
 	note("type %08lx\n", status);
 }
+
+static void show_list(void)
+{
+	IEnumWorkItems *all = NULL, *copy = NULL;
+	WCHAR **names = NULL;
+	ULONG fetched = 77, found = 0;
+	HRESULT status = ITaskScheduler_Enum(scheduler, NULL);
+	note("list %08lx\n", status);
+	status = ITaskScheduler_Enum(scheduler, &all);
+	note("list %08lx\n", status);
+	status = IEnumWorkItems_Next(all, 0, &names, &fetched);
+	note("next %08lx %lu\n", status, fetched);
+	status = IEnumWorkItems_Next(all, 2, &names, NULL);
+	note("next %08lx\n", status);
+	while (SUCCEEDED(IEnumWorkItems_Next(all, 1, &names, &fetched)) && fetched) {
+		if (!lstrcmpiW(names[0], L"raven task.job") || !lstrcmpiW(names[0], L"raven other.job"))
+			++found;
+		CoTaskMemFree(names[0]);
+		CoTaskMemFree(names);
+	}
+	note("found %lu\n", found);
+	status = IEnumWorkItems_Next(all, 1, &names, &fetched);
+	note("next %08lx %d %lu\n", status, !!names, fetched);
+	status = IEnumWorkItems_Skip(all, 1);
+	note("skip %08lx\n", status);
+	status = IEnumWorkItems_Clone(all, &copy);
+	note("clone %08lx\n", status);
+	if (copy) {
+		status = IEnumWorkItems_Skip(copy, 1);
+		note("skip %08lx\n", status);
+		IEnumWorkItems_Release(copy);
+	}
+	status = IEnumWorkItems_Reset(all);
+	note("reset %08lx\n", status);
+	status = IEnumWorkItems_Skip(all, 1);
+	note("skip %08lx\n", status);
+	IEnumWorkItems_Release(all);
+}
+
+/* Whoever wants to know how a task goes looks at it again. */
+static void show_run(void)
+{
+	ITask *task = NULL;
+	SYSTEMTIME time;
+	DWORD value = 0;
+	HRESULT inner = 0, status = ITaskScheduler_Activate(scheduler, NAME, &IID_ITask, (IUnknown **)&task);
+	status = ITask_Run(task);
+	note("run %08lx\n", status);
+	ITask_GetStatus(task, &inner);
+	note("status %08lx\n", inner);
+	ITask_Release(task);
+	for (int at = 0; at < 100; ++at) {
+		ITaskScheduler_Activate(scheduler, NAME, &IID_ITask, (IUnknown **)&task);
+		status = ITask_GetExitCode(task, &value);
+		ITask_GetStatus(task, &inner);
+		ITask_GetMostRecentRunTime(task, &time);
+		ITask_Release(task);
+		if (value == 7 && inner != SCHED_S_TASK_RUNNING)
+			break;
+		Sleep(100);
+	}
+#ifndef SHOW_LINES
+	/* The machine that the answers are from had nobody logged on to run it for. */
+	if (value != 7)
+		say("FAIL the task did not run\n", 26);
+#endif
+	note("exit %08lx %lx\n", status, value);
+	note("then %08lx %d\n", inner, time.wYear > 2000);
+	status = ITaskScheduler_Delete(scheduler, NAME);
+	note("delete %08lx\n", status);
+	status = ITaskScheduler_Delete(scheduler, L"raven other");
+	note("delete %08lx\n", status);
+	status = ITaskScheduler_Delete(scheduler, NAME);
+	note("delete %08lx\n", status);
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	const HRESULT status = CoCreateInstance(&scheduler_id, NULL, CLSCTX_INPROC_SERVER, &IID_ITaskScheduler, (void **)&scheduler);
+	note("scheduler %08lx\n", status);
+	if (scheduler) {
+		show_names();
+		show_faces();
+		show_values();
+		show_triggers();
+		show_many();
+		show_files();
+		show_list();
+		show_run();
+		ITaskScheduler_Release(scheduler);
+	}
+	measured_end();
+}
