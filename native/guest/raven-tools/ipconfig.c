@@ -80,3 +80,62 @@ static void put_adapter(struct Text *text, const IP_ADAPTER_ADDRESSES *adapter, 
 	for (const IP_ADAPTER_DNS_SERVER_ADDRESS *one = adapter->FirstDnsServerAddress; all && up && one; one = one->Next)
 		put_address(text, one == adapter->FirstDnsServerAddress ? L"DNS Servers" : L"", &one->Address);
 }
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	WSADATA sockets;
+	ULONG size = 0;
+	struct Text text = {0};
+	BOOL all = FALSE;
+	start_tool();
+	read_arguments(&arguments);
+	text_put(&text, L"\r\nWindows IP Configuration\r\n\r\n");
+	if (arguments.count) {
+		const WCHAR *const asked = arguments.items[0];
+		if (switch_is(asked, L"/FLUSHDNS")) {
+			/* No import library has it for both widths. */
+			const HMODULE resolver = LoadLibraryW(L"dnsapi.dll");
+			BOOL (WINAPI *const flush)(void) = resolver ? (void *)GetProcAddress(resolver, "DnsFlushResolverCache") : NULL;
+			const BOOL done = flush && flush();
+			text_put(&text, done ? L"Successfully flushed the DNS Resolver Cache.\r\n" : L"Could not flush the DNS Resolver Cache.\r\n");
+			say_text(&text);
+			ExitProcess(!done);
+		}
+		if (switch_is(asked, L"/REGISTERDNS") || switch_is(asked, L"/DISPLAYDNS")) {
+			say_text(&text);
+			ExitProcess(0);
+		}
+		all = switch_is(asked, L"/ALL");
+		if (!all && !switch_is(asked, L"/RENEW") && !switch_is(asked, L"/RELEASE") && !switch_is(asked, L"/RENEW6") && !switch_is(asked, L"/RELEASE6")) {
+			say(switch_is(asked, L"/?") ? L"" : L"\r\nError: unrecognized or incomplete command line.\r\n");
+			say(L"\r\nUSAGE:\r\n    ipconfig [/? | /all | /renew | /release | /flushdns | /displaydns | /registerdns]\r\n");
+			ExitProcess(!switch_is(asked, L"/?"));
+		}
+	}
+	WSAStartup(MAKEWORD(2, 2), &sockets);
+	if (all) {
+		WCHAR name[256] = L"";
+		DWORD room = sizeof name / sizeof name[0];
+		GetComputerNameExW(ComputerNameDnsHostname, name, &room);
+		put_row(&text, L"Host Name", name);
+		room = sizeof name / sizeof name[0];
+		name[0] = 0;
+		GetComputerNameExW(ComputerNameDnsDomain, name, &room);
+		put_row(&text, L"Primary Dns Suffix", name);
+	}
+	GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS, NULL, NULL, &size);
+	IP_ADAPTER_ADDRESSES *const first = allocate(size + 4096);
+	size += 4096;
+	const ULONG status = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS, NULL, first, &size);
+	if (status && status != ERROR_NO_DATA) {
+		complain(L"An internal error occurred: the adapters could not be read.\r\n");
+		ExitProcess(1);
+	}
+	for (const IP_ADAPTER_ADDRESSES *one = status ? NULL : first; one; one = one->Next)
+		if (one->IfType != IF_TYPE_SOFTWARE_LOOPBACK)
+			put_adapter(&text, one, all);
+	say_text(&text);
+	ExitProcess(0);
+	return 0;
+}
