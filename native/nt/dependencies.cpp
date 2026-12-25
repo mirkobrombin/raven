@@ -97,6 +97,7 @@ void load_initial_dependencies(ModuleSet &modules,
 	const std::function<std::optional<ModuleBytes>(std::string_view)> &source,
 	std::span<const std::string_view> native_modules,bool is_64,bool tolerate_missing)
 {
+	modules.set_answered_libraries(runtime_answers);
 	if (!source) return;
 	std::vector<PEModule *> pending,staged;
 	for (const auto &[name,module]:modules.all()) pending.push_back(module.get());
@@ -109,7 +110,7 @@ void load_initial_dependencies(ModuleSet &modules,
 				symbols.push_back(PEImport{"mscoree.dll","_CorExeMain",0,false,0});
 			for (const auto &symbol:symbols)
 				for (;;) {
-					try { modules.resolve(symbol);break; }
+					try { modules.require(symbol);break; }
 					catch (const std::runtime_error &error) {
 						const std::string_view message=error.what();
 						if (!message.starts_with("missing PE module: ")) throw;
@@ -188,7 +189,8 @@ void alias_api_sets(ModuleSet &modules)
 			if (!modules.all().contains(identity)) names.push_back(identity);
 		}
 	for (const auto &identity:names) {
-		const auto host=apiset_host(identity);
+		auto host=apiset_host(identity);
+		if (host.empty()) host=older_runtime_host(identity);
 		if (!host.empty() && modules.all().contains(host) && !modules.all().contains(identity))
 			modules.add_alias(identity,host);
 	}

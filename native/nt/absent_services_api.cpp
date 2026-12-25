@@ -57,8 +57,7 @@ constexpr Answer answers[] = {
 	{"RasDialW", 6, no_phone_book}, {"RasHangUpW", 1, no_error}, {"RasGetEntryDialParamsW", 3, no_such_entry}, {"RasSetEntryDialParamsW", 3, no_such_entry},
 	{"RasCreatePhonebookEntryW", 2, no_phone_book}, {"RasEditPhonebookEntryW", 3, no_phone_book}, {"RasGetAutodialAddressW", 5, 2}, {"RasSetAutodialAddressW", 5, access_denied},
 	{"RasGetAutodialEnableW", 2, 2}, {"RasGetAutodialParamW", 3, 2}, {"RasGetEapUserIdentityW", 5, no_such_entry}, {"RasFreeEapUserIdentityW", 1, 0},
-	// A sleep of the computer is the host's to begin.
-	{"SetSuspendState", 3, 0, access_denied}};
+};
 
 }
 

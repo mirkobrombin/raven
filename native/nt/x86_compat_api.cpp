@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include "absent_imports.h"
 #include "x86_compat_api.h"
 
 #include "actctx.h"
@@ -465,6 +466,8 @@ bool NativeX86Compat::dispatch(std::string_view name)
 				const auto name = process.read_memory(type + 8, 64);
 				std::cerr << " of type " << std::string(reinterpret_cast<const char *>(name.data()), strnlen(reinterpret_cast<const char *>(name.data()), 64));
 			}
+			if (const auto function = absent_function(process, bytes, 4); !function.empty())
+				std::cerr << ": the runtime lacks " << function;
 			std::cerr << '\n';
 		} catch (...) {
 		}

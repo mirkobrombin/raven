@@ -197,4 +197,11 @@ bool program_may_replace(std::string_view dll)
 		std::find(std::begin(core_system_libraries), std::end(core_system_libraries), dll) == std::end(core_system_libraries);
 }
 
+bool runtime_answers(std::string_view dll)
+{
+	const auto names = system_library_names();
+	return dll.starts_with("raven-") || std::find(names.begin(), names.end(), dll) != names.end() ||
+		std::find(std::begin(runtime_components), std::end(runtime_components), dll) != std::end(runtime_components);
+}
+
 }

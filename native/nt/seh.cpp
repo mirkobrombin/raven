@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include "absent_imports.h"
 #include "kernel_context.h"
 #include "exceptions.h"
 #include "processor_exception.h"
@@ -464,6 +465,8 @@ public:
 		const auto *module = unwinder.module_at(context_rip(origin));
 		std::fprintf(stderr, "raven: unhandled exception %08x at %llx (%s+%llx)\n", code, (unsigned long long)context_rip(origin),
 			module ? module->name.c_str() : "unknown", module ? (unsigned long long)(context_rip(origin) - module->loaded.base()) : 0ULL);
+		if (const auto function = absent_function(context.process, record, 8); !function.empty())
+			std::fprintf(stderr, "raven: the runtime lacks %s\n", function.c_str());
 		// Code outside every module is most often a call through a null or freed pointer: the return address on top of the stack names
 		// the caller.
 		if (!module) {
@@ -984,7 +987,7 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 	auto search_path = std::make_shared<std::pair<std::mutex, std::u16string>>();
 	const auto set_path = [search_path](ApiCall &call, uint64_t path, bool wide) {
 		std::lock_guard lock(search_path->first);
-		search_path->second = !path ? u"." : wide ? call.wide(path, 32768) : from_ansi(call.narrow(path, 32768), 1252);
+		search_path->second = !path ? u"." : wide ? call.wide(path, 32768) : from_ansi(call.narrow(path, 32768), system_ansi_page());
 	};
 	for (const bool wide : {false, true}) {
 		registry.add(wide ? "SymInitializeW" : "SymInitialize", 3, [set_path, wide](ApiCall &call) {
@@ -1002,7 +1005,7 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 				path = search_path->second;
 			}
 			const size_t capacity = call.u32(2);
-			const size_t needed = wide ? call.put_wide(call[1], path, capacity) : call.put_narrow(call[1], to_ansi(path, 1252), capacity);
+			const size_t needed = wide ? call.put_wide(call[1], path, capacity) : call.put_narrow(call[1], to_ansi(path, system_ansi_page()), capacity);
 			if (!call[1] || needed >= capacity) {
 				call.fail(122);
 				return;
@@ -1026,12 +1029,12 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 				call.fail(87);
 				return;
 			}
-			const auto name = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), 1252);
+			const auto name = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), system_ansi_page());
 			const auto kept = std::u16string_view(name).substr(0, capacity - 1);
 			if (wide)
 				call.put_wide(call[1], kept, capacity);
 			else
-				call.put_narrow(call[1], to_ansi(kept, 1252), capacity);
+				call.put_narrow(call[1], to_ansi(kept, system_ansi_page()), capacity);
 			call.ret(kept.size());
 		});
 	// The library's version, 4.0.2 as Wine's dbghelp gives it: ImagehlpApiVersion returns the library's own record, written once into
