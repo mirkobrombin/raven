@@ -260,3 +260,94 @@ static D3DXHANDLE WINAPI base_annotation_by_name(ID3DXBaseEffect *iface, D3DXHAN
 }
 
 /* ---- values ---- */
+
+/* Where a new value goes: the parameter itself, or its place in the block that is being recorded, which starts as the parameter is. */
+void *writable(effect *self, parameter *target)
+{
+	if (!self->recording) {
+		if (target->top->block)
+			target->top->block->changed = next_change();
+		return target->data;
+	}
+	for (block_entry *each = self->recording->entries; each; each = each->next)
+		if (each->target == target)
+			return each->data;
+	block_entry *const own = ALLOC(sizeof *own + MAX(target->bytes, sizeof(void *)));
+	if (!own)
+		return NULL;
+	keep_value(target, own->data, target->data);
+	own->target = target;
+	block_entry **last = &self->recording->entries;
+	while (*last)
+		last = &(*last)->next;
+	*last = own;
+	return own->data;
+}
+
+static BOOL is_numeric(const parameter *own)
+{
+	return own->class <= D3DXPC_MATRIX_COLUMNS;
+}
+
+static BOOL is_matrix(const parameter *own)
+{
+	return own->class == D3DXPC_MATRIX_ROWS || own->class == D3DXPC_MATRIX_COLUMNS;
+}
+
+static HRESULT WINAPI base_set_value(ID3DXBaseEffect *iface, D3DXHANDLE handle, const void *data, UINT size)
+{
+	effect *const self = SELF(iface);
+	parameter *const own = find_parameter(self, handle);
+	if (!own || !data || size < own->bytes || is_shader(own->type) || is_sampler(own->type))
+		return D3DERR_INVALIDCALL;
+	void *const to = writable(self, own);
+	if (!to)
+		return E_OUTOFMEMORY;
+	keep_value(own, to, data);
+	return D3D_OK;
+}
+
+/* A texture or shader that is read is the caller's to release; a string stays the effect's. */
+static void hand_out(const parameter *own, const void *data)
+{
+	const UINT count = own->elements ? own->elements : own->members;
+	for (UINT index = 0; own->children && index < count; data = (const BYTE *)data + own->children[index++].bytes)
+		hand_out(&own->children[index], data);
+	if (!own->children && own->class == D3DXPC_OBJECT && (is_texture(own->type) || is_shader(own->type)) && *(IUnknown *const *)data)
+		IUnknown_AddRef(*(IUnknown *const *)data);
+}
+
+static HRESULT WINAPI base_get_value(ID3DXBaseEffect *iface, D3DXHANDLE handle, void *data, UINT size)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own || !data || size < own->bytes || is_sampler(own->type))
+		return D3DERR_INVALIDCALL;
+	memcpy(data, own->data, own->bytes);
+	hand_out(own, own->data);
+	return D3D_OK;
+}
+
+/* Numbers of one kind, one after the other. A whole colour given to a vector of floats becomes its channels, and the other way round. */
+static HRESULT set_numbers(ID3DXBaseEffect *iface, D3DXHANDLE handle, const void *data, UINT count, D3DXPARAMETER_TYPE type, BOOL single)
+{
+	effect *const self = SELF(iface);
+	parameter *const own = find_parameter(self, handle);
+	const UINT size = own ? own->rows * own->columns : 0;
+	if (!own || !data || !is_numeric(own) || (single && own->elements))
+		return D3DERR_INVALIDCALL;
+	const BOOL color = single && type == D3DXPT_INT && own->type == D3DXPT_FLOAT && own->class == D3DXPC_VECTOR && size > 2;
+	if (single && size != 1 && !color)
+		return D3DERR_INVALIDCALL;
+	scalar *const to = writable(self, own);
+	if (!to)
+		return E_OUTOFMEMORY;
+	if (color) {
+		const DWORD bits = *(const DWORD *)data;
+		for (UINT index = 0; index < size; ++index)
+			to[index].number = (float)(bits >> (index < 3 ? 16 - 8 * index : 24) & 255) / 255.0f;
+		return D3D_OK;
+	}
+	for (UINT index = 0; index < MIN(count, own->bytes / 4); ++index)
+		to[index] = convert_scalar(((const scalar *)data)[index], type, own->type);
+	return D3D_OK;
+}
