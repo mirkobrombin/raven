@@ -2069,8 +2069,16 @@ static HRESULT create_browser(REFIID iid, void **out)
 	control->IOleInPlaceActiveObject_iface.lpVtbl = &active_vtbl;
 	control->IOleControl_iface.lpVtbl = &control_vtbl;
 	control->IConnectionPointContainer_iface.lpVtbl = &container_vtbl;
-	control->IConnectionPoint_iface.lpVtbl = &point_vtbl;
+	for (int which = 0; which < POINT_COUNT; which++) {
+		control->points[which].IConnectionPoint_iface.lpVtbl = &point_vtbl;
+		control->points[which].control = control;
+	}
 	control->IPersistStreamInit_iface.lpVtbl = &persist_vtbl;
+	control->IPersistPropertyBag_iface.lpVtbl = &bag_vtbl;
+	control->IOleCommandTarget_iface.lpVtbl = &target_vtbl;
+	control->IServiceProvider_iface.lpVtbl = &services_vtbl;
+	control->IProvideClassInfo2_iface.lpVtbl = &class_info_vtbl;
+	control->IViewObject2_iface.lpVtbl = &view_vtbl;
 	control->refs = 1;
 	control->visible = VARIANT_TRUE;
 	control->register_browser = VARIANT_FALSE;
