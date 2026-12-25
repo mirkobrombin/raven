@@ -1108,13 +1108,15 @@ static HRESULT WINAPI browser_query_status(IWebBrowser2 *iface, OLECMDID command
 {
 	if (!out)
 		return E_POINTER;
-	*out = 0;
-	return S_OK;
+	OLECMD asked = {command, 0};
+	const HRESULT status = IOleCommandTarget_QueryStatus(&from_browser(iface)->IOleCommandTarget_iface, NULL, 1, &asked, NULL);
+	*out = asked.cmdf;
+	return status;
 }
 
 static HRESULT WINAPI browser_exec(IWebBrowser2 *iface, OLECMDID command, OLECMDEXECOPT option, VARIANT *in, VARIANT *out)
 {
-	return OLECMDERR_E_NOTSUPPORTED;
+	return IOleCommandTarget_Exec(&from_browser(iface)->IOleCommandTarget_iface, NULL, command, option, in, out);
 }
 
 static HRESULT WINAPI browser_show_bar(IWebBrowser2 *iface, VARIANT *bar, VARIANT *show, VARIANT *size)
@@ -1126,7 +1128,11 @@ static HRESULT WINAPI browser_ready_state(IWebBrowser2 *iface, READYSTATE *out)
 {
 	if (!out)
 		return E_POINTER;
-	*out = from_browser(iface)->pending ? READYSTATE_LOADING : READYSTATE_COMPLETE;
+	const browser *control = from_browser(iface);
+	if (control->pending)
+		*out = control->announced ? READYSTATE_INTERACTIVE : READYSTATE_LOADING;
+	else
+		*out = control->location ? READYSTATE_COMPLETE : READYSTATE_UNINITIALIZED;
 	return S_OK;
 }
 
@@ -1445,11 +1451,7 @@ static HRESULT WINAPI in_place_deactivate(IOleInPlaceObject *iface)
 
 static HRESULT WINAPI in_place_ui_deactivate(IOleInPlaceObject *iface)
 {
-	browser *control = from_in_place(iface);
-	if (control->ui_active) {
-		control->ui_active = FALSE;
-		IOleInPlaceSite_OnUIDeactivate(control->place, FALSE);
-	}
+	leave_keys(from_in_place(iface));
 	return S_OK;
 }
 
@@ -1505,10 +1507,14 @@ static HRESULT WINAPI active_help(IOleInPlaceActiveObject *iface, BOOL enter)
 	return E_NOTIMPL;
 }
 
-/* With no page there are no keys of its own to take, so every key goes back to the host. */
 static HRESULT WINAPI active_accelerator(IOleInPlaceActiveObject *iface, LPMSG message)
 {
-	return S_FALSE;
+	IOleInPlaceActiveObject *page;
+	if (FAILED(page_query(from_active(iface), &in_place_active_iid, (void **)&page)))
+		return S_FALSE;
+	const HRESULT status = IOleInPlaceActiveObject_TranslateAccelerator(page, message);
+	IOleInPlaceActiveObject_Release(page);
+	return status;
 }
 
 static HRESULT WINAPI active_frame_activate(IOleInPlaceActiveObject *iface, BOOL activate)
@@ -1611,20 +1617,22 @@ static HRESULT WINAPI container_enum(IConnectionPointContainer *iface, IEnumConn
 	return E_NOTIMPL;
 }
 
-/* The events are those of DWebBrowserEvents2; the older DWebBrowserEvents are not sent. */
+static const IID *const point_iids[POINT_COUNT] = {&events2_iid, &DIID_DWebBrowserEvents, &IID_IPropertyNotifySink};
+
 static HRESULT WINAPI container_find(IConnectionPointContainer *iface, REFIID iid, IConnectionPoint **out)
 {
 	browser *control = from_container(iface);
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	if (!IsEqualIID(iid, &events2_iid)) {
-		trace_guid("control sends no", iid);
-		return CONNECT_E_NOCONNECTION;
-	}
-	*out = &control->IConnectionPoint_iface;
-	IWebBrowser2_AddRef(&control->IWebBrowser2_iface);
-	return S_OK;
+	for (int which = 0; which < POINT_COUNT; which++)
+		if (IsEqualIID(iid, point_iids[which])) {
+			*out = &control->points[which].IConnectionPoint_iface;
+			IWebBrowser2_AddRef(&control->IWebBrowser2_iface);
+			return S_OK;
+		}
+	trace_guid("control sends no", iid);
+	return CONNECT_E_NOCONNECTION;
 }
 
 static const IConnectionPointContainerVtbl container_vtbl = {
@@ -1637,7 +1645,7 @@ static const IConnectionPointContainerVtbl container_vtbl = {
 
 static HRESULT WINAPI point_query(IConnectionPoint *iface, REFIID iid, void **out)
 {
-	browser *control = from_point(iface);
+	browser *control = from_point(iface)->control;
 	if (!out)
 		return E_POINTER;
 	if (IsEqualIID(iid, &unknown_iid) || IsEqualIID(iid, &point_iid)) {
@@ -1651,25 +1659,26 @@ static HRESULT WINAPI point_query(IConnectionPoint *iface, REFIID iid, void **ou
 
 static ULONG WINAPI point_add_ref(IConnectionPoint *iface)
 {
-	return browser_add_ref(&from_point(iface)->IWebBrowser2_iface);
+	return browser_add_ref(&from_point(iface)->control->IWebBrowser2_iface);
 }
 
 static ULONG WINAPI point_release(IConnectionPoint *iface)
 {
-	return browser_release(&from_point(iface)->IWebBrowser2_iface);
+	return browser_release(&from_point(iface)->control->IWebBrowser2_iface);
 }
 
 static HRESULT WINAPI point_interface(IConnectionPoint *iface, IID *out)
 {
 	if (!out)
 		return E_POINTER;
-	*out = events2_iid;
+	const event_point *point = from_point(iface);
+	*out = *point_iids[point - point->control->points];
 	return S_OK;
 }
 
 static HRESULT WINAPI point_container(IConnectionPoint *iface, IConnectionPointContainer **out)
 {
-	browser *control = from_point(iface);
+	browser *control = from_point(iface)->control;
 	if (!out)
 		return E_POINTER;
 	*out = &control->IConnectionPointContainer_iface;
@@ -1679,32 +1688,34 @@ static HRESULT WINAPI point_container(IConnectionPoint *iface, IConnectionPointC
 
 static HRESULT WINAPI point_advise(IConnectionPoint *iface, IUnknown *sink, DWORD *cookie)
 {
-	browser *control = from_point(iface);
-	IDispatch *dispatch = NULL;
+	event_point *point = from_point(iface);
+	const int which = (int)(point - point->control->points);
+	IUnknown *own = NULL;
 	if (!sink || !cookie)
 		return E_POINTER;
 	*cookie = 0;
-	if (FAILED(IUnknown_QueryInterface(sink, &events2_iid, (void **)&dispatch)) && FAILED(IUnknown_QueryInterface(sink, &dispatch_iid, (void **)&dispatch)))
+	if (FAILED(IUnknown_QueryInterface(sink, point_iids[which], (void **)&own)) &&
+		(which == POINT_PROPERTIES || FAILED(IUnknown_QueryInterface(sink, &dispatch_iid, (void **)&own))))
 		return CONNECT_E_CANNOTCONNECT;
 	for (int i = 0; i < SINKS; i++) {
-		if (control->sinks[i])
+		if (point->sinks[i])
 			continue;
-		control->sinks[i] = dispatch;
+		point->sinks[i] = own;
 		*cookie = i + 1;
 		return S_OK;
 	}
-	IDispatch_Release(dispatch);
+	IUnknown_Release(own);
 	return CONNECT_E_ADVISELIMIT;
 }
 
 static HRESULT WINAPI point_unadvise(IConnectionPoint *iface, DWORD cookie)
 {
-	browser *control = from_point(iface);
-	if (!cookie || cookie > SINKS || !control->sinks[cookie - 1])
+	event_point *point = from_point(iface);
+	if (!cookie || cookie > SINKS || !point->sinks[cookie - 1])
 		return CONNECT_E_NOCONNECTION;
-	IDispatch *sink = control->sinks[cookie - 1];
-	control->sinks[cookie - 1] = NULL;
-	IDispatch_Release(sink);
+	IUnknown *sink = point->sinks[cookie - 1];
+	point->sinks[cookie - 1] = NULL;
+	IUnknown_Release(sink);
 	return S_OK;
 }
 
