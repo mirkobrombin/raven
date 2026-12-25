@@ -3611,9 +3611,86 @@ static ULONG WINAPI services_release(IWbemServices *iface)
 static HRESULT WINAPI services_open_namespace(IWbemServices *iface, const BSTR name, LONG flags, IWbemContext *context, IWbemServices **out,
 	IWbemCallResult **result)
 {
-	if (out)
-		*out = NULL;
-	return WBEM_E_INVALID_NAMESPACE;
+	if (!out || !name)
+		return WBEM_E_INVALID_PARAMETER;
+	return open_space(services_from(iface)->space ? services_from(iface)->space : L"cimv2", name, out);
+}
+
+/* ---- calls that answer through a sink ---- */
+
+enum { ASYNC_QUERY, ASYNC_OBJECT, ASYNC_METHOD, ASYNC_EVENTS };
+
+typedef struct async_call {
+	struct async_call *next;
+	IWbemServices *services;
+	IWbemObjectSink *sink;
+	int kind;
+	BSTR first, second;
+	IWbemClassObject *in;
+	event_watch *watch;
+	HANDLE stop;
+	HMODULE library;
+} async_call;
+
+static async_call *running;
+static SRWLOCK running_lock = SRWLOCK_INIT;
+
+static void deliver(async_call *call)
+{
+	IEnumWbemClassObject *found = NULL;
+	IWbemClassObject *object = NULL;
+	ULONG returned;
+	HRESULT status = S_OK;
+	switch (call->kind) {
+	case ASYNC_EVENTS: {
+		class_object *event;
+		while ((status = watch_next(call->watch, WBEM_INFINITE, call->stop, &event)) == S_OK) {
+			object = &event->IWbemClassObject_iface;
+			IWbemObjectSink_Indicate(call->sink, 1, &object);
+			IWbemClassObject_Release(object);
+			object = NULL;
+		}
+		break;
+	}
+	case ASYNC_QUERY:
+		status = IWbemServices_ExecQuery(call->services, call->first, call->second, 0, NULL, &found);
+		while (status == S_OK && WaitForSingleObject(call->stop, 0) != WAIT_OBJECT_0 && IEnumWbemClassObject_Next(found, 0, 1, &object, &returned) == S_OK) {
+			IWbemObjectSink_Indicate(call->sink, 1, &object);
+			IWbemClassObject_Release(object);
+			object = NULL;
+		}
+		if (found)
+			IEnumWbemClassObject_Release(found);
+		break;
+	case ASYNC_OBJECT:
+		status = IWbemServices_GetObject(call->services, call->first, 0, NULL, &object, NULL);
+		break;
+	default:
+		status = IWbemServices_ExecMethod(call->services, call->first, call->second, 0, NULL, call->in, &object, NULL);
+		break;
+	}
+	if (object) {
+		IWbemObjectSink_Indicate(call->sink, 1, &object);
+		IWbemClassObject_Release(object);
+	}
+	if (status == S_OK && WaitForSingleObject(call->stop, 0) == WAIT_OBJECT_0)
+		status = WBEM_E_CALL_CANCELLED;
+	IWbemObjectSink_SetStatus(call->sink, WBEM_STATUS_COMPLETE, status, NULL, NULL);
+}
+
+static void free_call(async_call *call)
+{
+	IWbemServices_Release(call->services);
+	IWbemObjectSink_Release(call->sink);
+	if (call->in)
+		IWbemClassObject_Release(call->in);
+	SysFreeString(call->first);
+	SysFreeString(call->second);
+	watch_close(call->watch);
+	if (call->stop)
+		CloseHandle(call->stop);
+	wmi_free(call);
+}
 }
 
 static HRESULT WINAPI services_cancel_async_call(IWbemServices *iface, IWbemObjectSink *sink)
