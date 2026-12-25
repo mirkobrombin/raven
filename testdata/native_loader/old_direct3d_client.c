@@ -284,3 +284,96 @@ static HRESULT square(float z, DWORD color)
 	return IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLESTRIP, D3DFVF_TLVERTEX, all, 4, 0);
 }
 static void fresh(void) { IDirect3DDevice7_Clear(device, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xff000000, 1, 0); }
+
+static void drawing(void)
+{
+	D3DRECT part = {{4}, {4}, {12}, {12}};
+	note("clear %x", (int)IDirect3DDevice7_Clear(device, 0, NULL, D3DCLEAR_TARGET, 0x336699, 1, 0));
+	note(" part %x", (int)IDirect3DDevice7_Clear(device, 1, &part, D3DCLEAR_TARGET, 0xff0000, 1, 0));
+	look("inside", 5, 5);
+	look("outside", 20, 20);
+	note(" stencil %x\n", (int)IDirect3DDevice7_Clear(device, 0, NULL, D3DCLEAR_STENCIL, 0, 1, 0));
+	note("end early %x", (int)IDirect3DDevice7_EndScene(device));
+	note(" begin %x", (int)IDirect3DDevice7_BeginScene(device));
+	note(" again %x\n", (int)IDirect3DDevice7_BeginScene(device));
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_CULLMODE, D3DCULL_NONE);
+	fresh();
+	note("square %x", (int)square(0.5f, 0xff00ff00));
+	look("inside", 32, 32);
+	look("beyond", 7, 7);
+	look("last", 55, 55);
+	note("\n");
+	note("behind %x", (int)square(0.75f, 0xffff0000));
+	look("inside", 32, 32);
+	note(" before %x", (int)square(0.25f, 0xff0000ff));
+	look("inside", 32, 32);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ZENABLE, FALSE);
+	note(" without depth %x", (int)square(0.75f, 0xffff0000));
+	look("inside", 32, 32);
+	note("\n");
+	/* Vertices in the world: a triangle whose third corner lies behind the eye. */
+	const colored world[] = {{-1, -1, 0.5f, 0xffff0000}, {-1, 1, 0.5f, 0xffff0000}, {1, 1, 0.5f, 0xffff0000}, {1, -1, 0.5f, 0xffff0000}};
+	const WORD indices[] = {0, 1, 2, 0, 2, 3};
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_LIGHTING, FALSE);
+	fresh();
+	note("world %x", (int)IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLEFAN, D3DFVF_XYZ | D3DFVF_DIFFUSE, (void *)world, 3, 0));
+	look("upper", 16, 16);
+	look("lower", 48, 48);
+	note(" indexed %x", (int)IDirect3DDevice7_DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, D3DFVF_XYZ | D3DFVF_DIFFUSE, (void *)world, 4, (WORD *)indices, 6, 0));
+	look("lower", 48, 48);
+	note(" none %x", (int)IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLEFAN, D3DFVF_XYZ | D3DFVF_DIFFUSE, (void *)world, 0, 0));
+	note(" no place %x\n", (int)IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLEFAN, D3DFVF_DIFFUSE, (void *)world, 3, 0));
+	/* The same in arrays apart. */
+	float places[4][3];
+	DWORD colors[4];
+	for (int at = 0; at < 4; ++at) {
+		memcpy(places[at], &world[at], sizeof places[at]);
+		colors[at] = 0xffffff00;
+	}
+	D3DDRAWPRIMITIVESTRIDEDDATA apart = {.position = {places, 12}, .diffuse = {colors, 4}};
+	fresh();
+	note("apart %x", (int)IDirect3DDevice7_DrawPrimitiveStrided(device, D3DPT_TRIANGLEFAN, D3DFVF_XYZ | D3DFVF_DIFFUSE, &apart, 4, 0));
+	look("lower", 48, 48);
+	note("\n");
+	/* Lights. */
+	const facing lit[] = {{-1, -1, 0.5f, 0, 0, -1}, {-1, 1, 0.5f, 0, 0, -1}, {1, 1, 0.5f, 0, 0, -1}, {1, -1, 0.5f, 0, 0, -1}};
+	D3DMATERIAL7 material = {.diffuse = {{1}, {0.5f}, {1}, {1}}, .ambient = {{1}, {1}, {1}, {1}}, .emissive = {{0}, {0}, {0.25f}, {0}}};
+	D3DLIGHT7 light = {.dltType = D3DLIGHT_DIRECTIONAL, .dcvDiffuse = {{1}, {1}, {0}, {0}}, .dvDirection = {{0}, {0}, {1}}};
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_LIGHTING, TRUE);
+	IDirect3DDevice7_SetMaterial(device, &material);
+	IDirect3DDevice7_SetLight(device, 0, &light);
+	IDirect3DDevice7_LightEnable(device, 0, TRUE);
+	fresh();
+	note("lit %x", (int)IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLEFAN, D3DFVF_XYZ | D3DFVF_NORMAL, (void *)lit, 4, 0));
+	look("lower", 48, 48);
+	light.dvDirection.z = -1;
+	IDirect3DDevice7_SetLight(device, 0, &light);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_AMBIENT, 0x004000);
+	IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLEFAN, D3DFVF_XYZ | D3DFVF_NORMAL, (void *)lit, 4, 0);
+	look("from behind", 48, 48);
+	light = (D3DLIGHT7){.dltType = D3DLIGHT_POINT, .dcvDiffuse = {{1}, {1}, {1}, {0}}, .dvPosition = {{0}, {0}, {-1}}, .dvRange = 100, .dvAttenuation0 = 1};
+	IDirect3DDevice7_SetLight(device, 0, &light);
+	IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLEFAN, D3DFVF_XYZ | D3DFVF_NORMAL, (void *)lit, 4, 0);
+	look("point", 32, 32);
+	note("\n");
+	IDirect3DDevice7_LightEnable(device, 0, FALSE);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_AMBIENT, 0);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_LIGHTING, FALSE);
+	/* Blending. */
+	fresh();
+	square(0.5f, 0xff0000ff);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHABLENDENABLE, TRUE);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_SRCBLEND, D3DBLEND_SRCALPHA);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_DESTBLEND, D3DBLEND_INVSRCALPHA);
+	square(0.5f, 0x99ff0000);
+	note("blend");
+	look("inside", 32, 32);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHABLENDENABLE, FALSE);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_FOGENABLE, TRUE);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_FOGCOLOR, 0x00ff00);
+	square(0.5f, 0xffff0000);
+	look("fog", 32, 32);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_FOGENABLE, FALSE);
+	note("\n");
+	note("end %x\n", (int)IDirect3DDevice7_EndScene(device));
+}
