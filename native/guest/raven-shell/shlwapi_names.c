@@ -85,3 +85,95 @@ HRESULT WINAPI ParseURLA(LPCSTR address, PARSEDURLA *parts)
 	parts->nScheme = scheme_kind(text + start, length);
 	return S_OK;
 }
+
+/* The place an address points to in its document, which a file's address has not. */
+LPCWSTR WINAPI UrlGetLocationW(LPCWSTR address)
+{
+	PARSEDURLW parts = {sizeof parts};
+	if (ParseURLW(address, &parts) != S_OK || parts.nScheme == URL_SCHEME_FILE)
+		return NULL;
+	for (const WCHAR *at = parts.pszSuffix; *at; ++at)
+		if (*at == '#')
+			return at;
+	return NULL;
+}
+
+LPCSTR WINAPI UrlGetLocationA(LPCSTR address)
+{
+	PARSEDURLA parts = {sizeof parts};
+	if (ParseURLA(address, &parts) != S_OK || parts.nScheme == URL_SCHEME_FILE)
+		return NULL;
+	for (const char *at = parts.pszSuffix; *at; ++at)
+		if (*at == '#')
+			return at;
+	return NULL;
+}
+
+int WINAPI UrlCompareW(LPCWSTR one, LPCWSTR other, BOOL ignore_slash)
+{
+	int length = lstrlenW(one), other_length = lstrlenW(other), result;
+	if (!ignore_slash)
+		return StrCmpCW(one, other);
+	if (length && one[length - 1] == '/')
+		--length;
+	if (other_length && other[other_length - 1] == '/')
+		--other_length;
+	result = StrCmpNCW(one, other, min(length, other_length));
+	return result ? result : length - other_length;
+}
+
+int WINAPI UrlCompareA(LPCSTR one, LPCSTR other, BOOL ignore_slash)
+{
+	int length = lstrlenA(one), other_length = lstrlenA(other), result;
+	if (!ignore_slash)
+		return StrCmpCA(one, other);
+	if (length && one[length - 1] == '/')
+		--length;
+	if (other_length && other[other_length - 1] == '/')
+		--other_length;
+	result = StrCmpNCA(one, other, min(length, other_length));
+	return result ? result : length - other_length;
+}
+
+BOOL WINAPI UrlIsNoHistoryA(LPCSTR address) { return UrlIsA(address, URLIS_NOHISTORY); }
+BOOL WINAPI UrlIsNoHistoryW(LPCWSTR address) { return UrlIsW(address, URLIS_NOHISTORY); }
+BOOL WINAPI UrlIsOpaqueA(LPCSTR address) { return UrlIsA(address, URLIS_OPAQUE); }
+BOOL WINAPI UrlIsOpaqueW(LPCWSTR address) { return UrlIsW(address, URLIS_OPAQUE); }
+
+HRESULT WINAPI PathCreateFromUrlAlloc(PCWSTR address, PWSTR *path, DWORD flags)
+{
+	DWORD room = INTERNET_MAX_PATH_LENGTH;
+	*path = HeapAlloc(GetProcessHeap(), 0, room * sizeof **path);
+	if (!*path)
+		return E_OUTOFMEMORY;
+	const HRESULT status = PathCreateFromUrlW(address, *path, &room, flags);
+	if (status != S_OK) {
+		HeapFree(GetProcessHeap(), 0, *path);
+		*path = NULL;
+	}
+	return status;
+}
+
+/* ---- parts of paths ---- */
+
+LPWSTR WINAPI PathFindNextComponentW(LPCWSTR path)
+{
+	if (!path || !*path)
+		return NULL;
+	while (*path && *path != '\\')
+		++path;
+	if (*path && *++path == '\\')
+		++path;
+	return (LPWSTR)path;
+}
+
+LPSTR WINAPI PathFindNextComponentA(LPCSTR path)
+{
+	if (!path || !*path)
+		return NULL;
+	while (*path && *path != '\\')
+		path = CharNextA(path);
+	if (*path && *++path == '\\')
+		++path;
+	return (LPSTR)path;
+}
