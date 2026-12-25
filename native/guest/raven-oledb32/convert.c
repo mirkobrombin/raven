@@ -461,3 +461,94 @@ static DBSTATUS put(const target *to, const taken *value, DBTYPE type, BYTE prec
 	}
 	case DBTYPE_DBDATE: case DBTYPE_DBTIME: case DBTYPE_DBTIMESTAMP: case DBTYPE_FILETIME:
 		if (!as_moment(value, &moment))
+			return DBSTATUS_E_CANTCONVERTVALUE;
+		if (to->length)
+			*to->length = fixed_size(type);
+		if (!to->place)
+			return DBSTATUS_S_OK;
+		if (type == DBTYPE_DBTIMESTAMP) {
+			*(DBTIMESTAMP *)to->place = moment;
+		} else if (type == DBTYPE_DBDATE) {
+			*(DBDATE *)to->place = (DBDATE){moment.year, moment.month, moment.day};
+			return value->kind == AS_MOMENT && (moment.hour || moment.minute || moment.second || moment.fraction) ? DBSTATUS_S_TRUNCATED : DBSTATUS_S_OK;
+		} else if (type == DBTYPE_DBTIME) {
+			*(DBTIME *)to->place = (DBTIME){moment.hour, moment.minute, moment.second};
+		} else {
+			const SYSTEMTIME time = {(WORD)moment.year, moment.month, 0, moment.day, moment.hour, moment.minute, moment.second, 0};
+			if (!SystemTimeToFileTime(&time, to->place))
+				return DBSTATUS_E_DATAOVERFLOW;
+			*(ULONGLONG *)to->place += moment.fraction / 100;
+		}
+		return DBSTATUS_S_OK;
+	case DBTYPE_DATE:
+		/* A text in the way of databases is not one VariantChangeType reads. */
+		if (value->kind == AS_VARIANT && V_VT(&value->variant) == VT_BSTR) {
+			DATE date;
+			if (!as_moment(value, &moment) || !moment_to_date(&moment, &date))
+				return DBSTATUS_E_CANTCONVERTVALUE;
+			if (to->length)
+				*to->length = sizeof date;
+			if (to->place)
+				*(DATE *)to->place = date;
+			return DBSTATUS_S_OK;
+		}
+		return put_simple(to, value, type);
+	}
+	return put_simple(to, value, type);
+}
+
+/* the interface */
+
+typedef struct {
+	IDataConvert face;
+	IDCInfo info;
+	LONG references;
+} converter;
+
+static BOOL known(DBTYPE type)
+{
+	const DBTYPE base = type & ~DBTYPE_BYREF;
+	return fixed_size(base) || base == DBTYPE_STR || base == DBTYPE_WSTR || base == DBTYPE_BYTES || base == DBTYPE_VARNUMERIC;
+}
+
+/* Whether some value of the one type can become one of the other. */
+static BOOL converts(DBTYPE from, DBTYPE to)
+{
+	const DBTYPE source = from & ~DBTYPE_BYREF, wanted = to & ~DBTYPE_BYREF;
+	const BOOL moment = source == DBTYPE_DBDATE || source == DBTYPE_DBTIME || source == DBTYPE_DBTIMESTAMP || source == DBTYPE_FILETIME ||
+		source == DBTYPE_DATE;
+	const BOOL to_moment = wanted == DBTYPE_DBDATE || wanted == DBTYPE_DBTIME || wanted == DBTYPE_DBTIMESTAMP || wanted == DBTYPE_FILETIME ||
+		wanted == DBTYPE_DATE;
+	const BOOL object = source == DBTYPE_IUNKNOWN || source == DBTYPE_IDISPATCH, to_object = wanted == DBTYPE_IUNKNOWN || wanted == DBTYPE_IDISPATCH;
+	const BOOL texts = wanted == DBTYPE_STR || wanted == DBTYPE_WSTR || wanted == DBTYPE_BSTR || wanted == DBTYPE_VARIANT;
+	if (!known(from) || !known(to) || wanted == DBTYPE_VARNUMERIC || ((to & DBTYPE_BYREF) && fixed_size(wanted)))
+		return FALSE;
+	if (source == wanted || source == DBTYPE_VARIANT || source == DBTYPE_STR || source == DBTYPE_WSTR || source == DBTYPE_BSTR)
+		return !to_object || source == wanted || source == DBTYPE_VARIANT;
+	if (object || to_object)
+		return object && (to_object || wanted == DBTYPE_VARIANT);
+	if (texts)
+		return TRUE;
+	if (source == DBTYPE_GUID || source == DBTYPE_BYTES)
+		return wanted == DBTYPE_GUID || wanted == DBTYPE_BYTES;
+	if (moment)
+		return to_moment;
+	if (wanted == DBTYPE_BYTES)
+		return is_fixed_variant(source);
+	return wanted != DBTYPE_GUID && (!to_moment || wanted == DBTYPE_DATE);
+}
+
+static HRESULT WINAPI convert_QueryInterface(IDataConvert *face, REFIID riid, void **out)
+{
+	converter *const self = CONTAINING_RECORD(face, converter, face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDataConvert) ? (void *)&self->face :
+		IsEqualGUID(riid, &IID_IDCInfo) ? (void *)&self->info : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&self->references);
+	return S_OK;
+}
+
+static ULONG WINAPI convert_AddRef(IDataConvert *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, converter, face)->references); }
