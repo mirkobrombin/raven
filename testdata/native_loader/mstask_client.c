@@ -174,3 +174,63 @@ static void show_values(void)
 		note("program %d %08lx\n", at, status);
 		status = ITask_GetApplicationName(task, &text);
 		show_text(" is", status, &text);
+	}
+	status = ITask_SetParameters(task, L"/a \"b c\"");
+	note("set parameters %08lx\n", status);
+	status = ITask_GetParameters(task, &text);
+	show_text(" is", status, &text);
+	status = ITask_SetWorkingDirectory(task, L"C:\\no such folder");
+	note("set folder %08lx\n", status);
+	status = ITask_GetWorkingDirectory(task, &text);
+	show_text(" is", status, &text);
+	status = ITask_SetComment(task, L"some words");
+	note("set comment %08lx\n", status);
+	status = ITask_GetComment(task, &text);
+	show_text(" is", status, &text);
+	status = ITask_SetCreator(task, L"somebody");
+	note("set creator %08lx\n", status);
+	status = ITask_GetCreator(task, &text);
+	show_text(" is", status, &text);
+	status = ITask_SetIdleWait(task, 7, 9);
+	first = second = 77;
+	ITask_GetIdleWait(task, &first, &second);
+	note("set idle %08lx %u %u\n", status, first, second);
+	status = ITask_SetFlags(task, 0xffffffff);
+	ITask_GetFlags(task, &value);
+	note("set flags %08lx %lx\n", status, value);
+	memset(&time, 0x11, sizeof time);
+	status = ITask_GetNextRunTime(task, &time);
+	show_time("next", status, &time);
+	inner = 0;
+	ITask_GetStatus(task, &inner);
+	note("status %08lx\n", inner);
+	status = ITask_SetTaskFlags(task, 0xffffffff);
+	ITask_GetTaskFlags(task, &value);
+	note("set task flags %08lx %lx\n", status, value);
+	status = ITask_SetMaxRunTime(task, 5);
+	ITask_GetMaxRunTime(task, &value);
+	note("set longest %08lx %lu\n", status, value);
+	status = ITask_SetWorkItemData(task, sizeof data, NULL);
+	note("data %08lx\n", status);
+	status = ITask_SetWorkItemData(task, 0, data);
+	note("data %08lx\n", status);
+	status = ITask_SetWorkItemData(task, sizeof data, data);
+	note("data %08lx\n", status);
+	status = ITask_GetWorkItemData(task, &first, &kept);
+	note("data %08lx %u %d\n", status, first, kept ? kept[4] : -1);
+	CoTaskMemFree(kept);
+	status = ITask_SetAccountInformation(task, L"", NULL);
+	note("system account %08lx\n", status);
+	status = ITask_GetAccountInformation(task, &text);
+	note("account %08lx\n", status);
+	ITask_Release(task);
+}
+
+typedef struct tried {
+	TASK_TRIGGER_TYPE type;
+	WORD year, month, day, hour, minute;
+	DWORD duration, interval, flags;
+	/* The two or three values of the type, in the order of its structure. */
+	DWORD first, second, third;
+	WORD end_year, end_month, end_day;
+} tried;
