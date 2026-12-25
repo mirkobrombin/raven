@@ -210,3 +210,96 @@ void register_names(ApiRegistry &registry, KernelContext &context)
 		call.ret(written ? std::min(length, capacity - 1) : length);
 	};
 	registry.add("VerLanguageNameW", 3, [language_name](ApiCall &call) { language_name(call, true); });
+	registry.add("VerLanguageNameA", 3, [language_name](ApiCall &call) { language_name(call, false); });
+}
+
+// ---- calendars ----
+
+void register_calendars(ApiRegistry &registry, KernelContext &context)
+{
+	// GetCalendarInfo: the first value of a kind, or with CAL_RETURN_NUMBER its number in `value`.
+	const auto calendar_info = [&context](ApiCall &call, const std::optional<Locale> &locale, uint32_t calendar, uint32_t type, uint64_t buffer, int32_t capacity,
+		uint64_t value) {
+		const auto values = locale ? calendar_values(context, *locale, calendar, type) : std::vector<std::u16string>();
+		const bool number = type & return_number;
+		if (values.empty() || (number ? !value || buffer || capacity : value != 0)) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (number) {
+			const uint32_t kind = type & 0xffff;
+			if (kind != 1 && kind != 3 && kind != 0x30) {
+				call.fail(error_invalid_flags);
+				return;
+			}
+			call.store<uint32_t>(value, locale_number(values[0]));
+			call.ret(2);
+			return;
+		}
+		answer_text(call, values[0], buffer, capacity);
+	};
+	registry.add("GetCalendarInfoEx", 7, [calendar_info](ApiCall &call) {
+		calendar_info(call, locale_argument(call, 0, true), call.u32(1), call.u32(3), call[4], call.i32(5), call[6]);
+	});
+	registry.add("GetCalendarInfoW", 6, [calendar_info](ApiCall &call) {
+		calendar_info(call, locale_argument(call, 0, false), call.u32(1), call.u32(2), call[3], call.i32(4), call[5]);
+	});
+	// The one thing of a calendar a user sets: the last year two digits stand for.
+	registry.add("SetCalendarInfoW", 4, [&context](ApiCall &call) {
+		if (!call[3] || !find_locale(call.u32(0)) || (call.u32(2) & 0xffff) != 0x30) {
+			call.fail(call[3] ? error_invalid_flags : error_invalid_parameter);
+			return;
+		}
+		const uint32_t year = call.u32(2) & return_number ? call.load<uint32_t>(call[3]) : locale_number(call.wide(call[3], 8));
+		if (year < 99 || year > 9999) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		context.locale_settings->set_last_short_year(year);
+		call.ret(1);
+	});
+}
+
+// ---- dates and times ----
+
+// A picture taken apart: runs of one letter and what is between them, texts in quotes without the quotes.
+struct PicturePart {
+	char16_t letter;
+	size_t count;
+	std::u16string text;
+};
+
+std::vector<PicturePart> picture_parts(std::u16string_view format, std::u16string_view letters)
+{
+	std::vector<PicturePart> parts;
+	const auto literal = [&parts](std::u16string_view text) {
+		if (parts.empty() || parts.back().letter)
+			parts.push_back({0, 0, {}});
+		parts.back().text += text;
+	};
+	for (size_t at = 0; at < format.size();) {
+		const char16_t letter = format[at];
+		if (letter == u'\'') {
+			size_t end = at + 1;
+			while (end < format.size()) {
+				if (format[end] == u'\'' && end + 1 < format.size() && format[end + 1] == u'\'') {
+					literal(u"'");
+					end += 2;
+				} else if (format[end] == u'\'') {
+					break;
+				} else {
+					literal(format.substr(end++, 1));
+				}
+			}
+			at = end + 1;
+			continue;
+		}
+		const size_t run = std::min(format.find_first_not_of(letter, at), format.size()) - at;
+		if (letters.find(letter) != letters.npos)
+			parts.push_back({letter, run, {}});
+		else
+			literal(format.substr(at, run));
+		at += run;
+	}
+	return parts;
+}
