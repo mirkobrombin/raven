@@ -95,3 +95,45 @@ static HRESULT WINAPI library_StgOpenStorage(library_face *face, const WCHAR *na
 {
 	return open_file(name, NULL, out);
 }
+
+static HRESULT WINAPI library_StgOpenStorageOnILockBytes(library_face *face, ILockBytes *bytes, IStorage *priority, DWORD mode, SNB exclude, DWORD reserved,
+	IStorage **out)
+{
+	return open_file(NULL, bytes, out);
+}
+
+static HRESULT WINAPI library_StgSetTimes(library_face *face, const WCHAR *name, const FILETIME *created, const FILETIME *read, const FILETIME *written)
+{
+	const HANDLE file = CreateFileW(name, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	BOOL done;
+	if (file == INVALID_HANDLE_VALUE)
+		return STG_E_FILENOTFOUND;
+	done = SetFileTime(file, created, read, written);
+	CloseHandle(file);
+	return done ? S_OK : STG_E_ACCESSDENIED;
+}
+
+static HRESULT WINAPI library_SetControlData(library_face *face, control_data *data) { return data ? S_OK : E_POINTER; }
+
+static HRESULT WINAPI library_DefaultControlData(library_face *face, control_data **data) { return data ? *data = NULL, E_NOTIMPL : E_POINTER; }
+
+static HRESULT WINAPI library_Compact(library_face *face, const WCHAR *name, int level) { return library_StgIsStorageFile(face, name) == S_OK ? S_OK : STG_E_FILENOTFOUND; }
+
+static const library_methods methods = {library_QueryInterface, library_AddRef, library_Release, library_StgCreateDocfile,
+	library_StgCreateDocfileOnILockBytes, library_StgIsStorageFile, library_StgIsStorageILockBytes, library_StgOpenStorage,
+	library_StgOpenStorageOnILockBytes, library_StgSetTimes, library_SetControlData, library_DefaultControlData, library_Compact};
+
+HRESULT create_library(IUnknown *outer, REFIID riid, void **out)
+{
+	library *const self = outer ? NULL : allocate(sizeof *self);
+	HRESULT status;
+	*out = NULL;
+	if (!self)
+		return outer ? CLASS_E_NOAGGREGATION : E_OUTOFMEMORY;
+	self->face.lpVtbl = &methods;
+	self->references = 1;
+	InterlockedIncrement(&objects);
+	status = library_QueryInterface(&self->face, riid, out);
+	library_Release(&self->face);
+	return status;
+}
