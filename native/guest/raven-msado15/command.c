@@ -849,3 +849,16 @@ HRESULT command_create(IUnknown *outer, REFIID riid, void **out)
 connection *command_connection(const object *base) { return ((const command *)base)->active; }
 
 const WCHAR *command_words(const object *base) { return ((const command *)base)->text; }
+
+BOOL is_command(IUnknown *what, object **out)
+{
+	object *known;
+	*out = NULL;
+	if (!what || FAILED(IUnknown_QueryInterface(what, &IID__Command, (void **)&known)))
+		return FALSE;
+	if ((void *)known->face.lpVtbl == (void *)&command_methods)
+		*out = known;
+	else
+		IDispatch_Release(&known->face);
+	return *out != NULL;
+}
