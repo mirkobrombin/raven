@@ -598,3 +598,75 @@ static void apply(ID3D10Effect *effect)
 	note("device: %x %d", result, owner == device);
 	note("\n");
 }
+
+static void blocks(void)
+{
+	D3D10_STATE_BLOCK_MASK first, second, out;
+	HRESULT result = D3D10StateBlockMaskEnableAll(&first);
+	note("masks: %x", result);
+	show_mask(&first);
+	result = D3D10StateBlockMaskDisableAll(&second);
+	note("\n %x", result);
+	show_mask(&second);
+	result = D3D10StateBlockMaskEnableCapture(&second, D3D10_DST_PS_SHADER_RESOURCES, 5, 20);
+	note(" %x", result);
+	show_mask(&second);
+	result = D3D10StateBlockMaskDisableCapture(&second, D3D10_DST_PS_SHADER_RESOURCES, 8, 3);
+	note(" %x", result);
+	show_mask(&second);
+	note(" %x %x %x", D3D10StateBlockMaskEnableCapture(&second, D3D10_DST_PS_SHADER_RESOURCES, 100, 40), D3D10StateBlockMaskEnableCapture(&second, 99, 0, 1),
+		D3D10StateBlockMaskEnableCapture(NULL, D3D10_DST_VS, 0, 1));
+	note(" %d %d %d %d", D3D10StateBlockMaskGetSetting(&second, D3D10_DST_PS_SHADER_RESOURCES, 5), D3D10StateBlockMaskGetSetting(&second, D3D10_DST_PS_SHADER_RESOURCES, 8),
+		D3D10StateBlockMaskGetSetting(&second, D3D10_DST_PS_SHADER_RESOURCES, 200), D3D10StateBlockMaskGetSetting(&first, D3D10_DST_RS_VIEWPORTS, 0));
+	for (UINT kind = 0; kind < 24; ++kind) {
+		D3D10StateBlockMaskDisableAll(&second);
+		result = D3D10StateBlockMaskEnableCapture(&second, kind, 0, 1);
+		note("\n kind %d %x", kind, result);
+		show_mask(&second);
+	}
+	D3D10StateBlockMaskDisableAll(&second);
+	D3D10StateBlockMaskEnableCapture(&second, D3D10_DST_VS_SAMPLERS, 0, 9);
+	result = D3D10StateBlockMaskDifference(&first, &second, &out);
+	note("\n difference %x", result);
+	show_mask(&out);
+	result = D3D10StateBlockMaskIntersect(&first, &second, &out);
+	note(" intersect %x", result);
+	show_mask(&out);
+	result = D3D10StateBlockMaskUnion(&second, &second, &out);
+	note(" union %x", result);
+	show_mask(&out);
+	ID3D10StateBlock *block = NULL;
+	D3D10StateBlockMaskDisableAll(&second);
+	D3D10StateBlockMaskEnableCapture(&second, D3D10_DST_PS, 0, 1);
+	D3D10StateBlockMaskEnableCapture(&second, D3D10_DST_OM_BLEND_STATE, 0, 1);
+	result = D3D10CreateStateBlock(device, &second, &block);
+	note("\nblock %x", result);
+	if (!block)
+		return;
+	note(" capture %x", CALL(block, Capture));
+	CALL(device, ClearState);
+	show_device();
+	note(" apply %x", CALL(block, Apply));
+	show_device();
+	note(" again %x", CALL(block, Apply));
+	show_device();
+	note(" release %x\n", CALL(block, ReleaseAllDeviceObjects));
+}
+
+/* What a pass sets that depends on the variables. */
+static void show_pass(ID3D10Effect *effect, UINT index)
+{
+	ID3D10BlendState *blend = NULL;
+	ID3D10DepthStencilState *depth = NULL;
+	float factor[4] = {0};
+	UINT mask = 0, reference = 0;
+	const HRESULT result = CALL(CALL(CALL(effect, GetTechniqueByIndex, 0), GetPassByIndex, index), Apply, 0);
+	CALL(device, OMGetBlendState, &blend, factor, &mask);
+	CALL(device, OMGetDepthStencilState, &depth, &reference);
+	note(" %x mask %x ref %d", result, mask, reference);
+	floats(factor, 4);
+	if (blend)
+		CALL(blend, Release);
+	if (depth)
+		CALL(depth, Release);
+}
