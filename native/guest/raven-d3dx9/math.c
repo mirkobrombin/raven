@@ -626,3 +626,99 @@ static D3DXMATRIX *field_of_view(D3DXMATRIX *out, float angle, float aspect, flo
 	out->m[3][2] = near_z * far_z / (near_z - far_z);
 	return out;
 }
+
+#define BOTH_HANDS(name, parameters, call) \
+	D3DXMATRIX *WINAPI name##LH parameters { const float hand = 1; return call; } \
+	D3DXMATRIX *WINAPI name##RH parameters { const float hand = -1; return call; }
+BOTH_HANDS(D3DXMatrixOrtho, (D3DXMATRIX *out, FLOAT width, FLOAT height, FLOAT near_z, FLOAT far_z),
+	orthographic(out, -width / 2, width / 2, -height / 2, height / 2, near_z, far_z, hand))
+BOTH_HANDS(D3DXMatrixOrthoOffCenter, (D3DXMATRIX *out, FLOAT left, FLOAT right, FLOAT bottom, FLOAT top, FLOAT near_z, FLOAT far_z),
+	orthographic(out, left, right, bottom, top, near_z, far_z, hand))
+BOTH_HANDS(D3DXMatrixPerspective, (D3DXMATRIX *out, FLOAT width, FLOAT height, FLOAT near_z, FLOAT far_z),
+	perspective(out, -width / 2, width / 2, -height / 2, height / 2, near_z, far_z, hand))
+BOTH_HANDS(D3DXMatrixPerspectiveOffCenter, (D3DXMATRIX *out, FLOAT left, FLOAT right, FLOAT bottom, FLOAT top, FLOAT near_z, FLOAT far_z),
+	perspective(out, left, right, bottom, top, near_z, far_z, hand))
+BOTH_HANDS(D3DXMatrixPerspectiveFov, (D3DXMATRIX *out, FLOAT angle, FLOAT aspect, FLOAT near_z, FLOAT far_z),
+	field_of_view(out, angle, aspect, near_z, far_z, hand))
+
+D3DXMATRIX *WINAPI D3DXMatrixReflect(D3DXMATRIX *out, const D3DXPLANE *plane)
+{
+	D3DXPLANE flat;
+	D3DXPlaneNormalize(&flat, plane);
+	const float normal[3] = {flat.a, flat.b, flat.c}, whole[4] = {flat.a, flat.b, flat.c, flat.d};
+	for (int row = 0; row < 4; ++row)
+		for (int column = 0; column < 4; ++column)
+			out->m[row][column] = (row == column) - (column < 3 ? 2 * whole[row] * normal[column] : 0);
+	return out;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixShadow(D3DXMATRIX *out, const D3DXVECTOR4 *light, const D3DXPLANE *plane)
+{
+	D3DXPLANE flat;
+	D3DXPlaneNormalize(&flat, plane);
+	const float across[4] = {flat.a, flat.b, flat.c, flat.d}, from[4] = {light->x, light->y, light->z, light->w};
+	const float distance = across[0] * from[0] + across[1] * from[1] + across[2] * from[2] + across[3] * from[3];
+	for (int row = 0; row < 4; ++row)
+		for (int column = 0; column < 4; ++column)
+			out->m[row][column] = (row == column ? distance : 0) - across[row] * from[column];
+	return out;
+}
+
+static void then(D3DXMATRIX *out, const D3DXMATRIX *next)
+{
+	D3DXMatrixMultiply(out, out, next);
+}
+
+static void then_move(D3DXMATRIX *out, const D3DXVECTOR3 *by, float sign)
+{
+	if (by) {
+		out->m[3][0] += sign * by->x;
+		out->m[3][1] += sign * by->y;
+		out->m[3][2] += sign * by->z;
+	}
+}
+
+/* Scale about a center along axes of its own, turn about another center, then move; each step may be left out. */
+D3DXMATRIX *WINAPI D3DXMatrixTransformation(D3DXMATRIX *out, const D3DXVECTOR3 *scaling_center, const D3DXQUATERNION *scaling_rotation,
+	const D3DXVECTOR3 *scaling, const D3DXVECTOR3 *rotation_center, const D3DXQUATERNION *rotation, const D3DXVECTOR3 *translation)
+{
+	D3DXMATRIX made, step;
+	D3DXMatrixIdentity(&made);
+	if (scaling) {
+		then_move(&made, scaling_center, -1);
+		if (scaling_rotation) {
+			D3DXMatrixRotationQuaternion(&step, scaling_rotation);
+			D3DXMatrixTranspose(&step, &step);
+			then(&made, &step);
+		}
+		then(&made, D3DXMatrixScaling(&step, scaling->x, scaling->y, scaling->z));
+		if (scaling_rotation)
+			then(&made, D3DXMatrixRotationQuaternion(&step, scaling_rotation));
+		then_move(&made, scaling_center, 1);
+	}
+	if (rotation) {
+		then_move(&made, rotation_center, -1);
+		then(&made, D3DXMatrixRotationQuaternion(&step, rotation));
+		then_move(&made, rotation_center, 1);
+	}
+	then_move(&made, translation, 1);
+	*out = made;
+	return out;
+}
+
+/* A place or a size of two dimensions among those of three. */
+static const D3DXVECTOR3 *deep(D3DXVECTOR3 *room, const D3DXVECTOR2 *flat, float z)
+{
+	if (!flat)
+		return NULL;
+	room->x = flat->x;
+	room->y = flat->y;
+	room->z = z;
+	return room;
+}
+
+static D3DXQUATERNION about_z(float angle)
+{
+	const D3DXQUATERNION out = {0, 0, sine(angle / 2), cosine(angle / 2)};
+	return out;
+}
