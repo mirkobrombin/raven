@@ -1,0 +1,83 @@
+#include "opencl.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace raven::opencl {
+
+namespace {
+
+constexpr uint64_t use_host_pointer = 8, copy_host_pointer = 32;
+constexpr uint32_t array_of_lines = 0x10f5;
+
+// The image description of OpenCL 1.2, as the host has it.
+struct ImageDescription {
+	uint32_t type = 0;
+	uint64_t width = 0, height = 0, depth = 0, array = 0, row_pitch = 0, slice_pitch = 0;
+	uint32_t levels = 0, samples = 0;
+	uint64_t buffer = 0;
+};
+
+struct ImageFormat {
+	uint32_t order = 0, type = 0;
+};
+
+uint64_t pixel_size(const ImageFormat &format)
+{
+	switch (format.type) {
+	case 0x10d4: case 0x10d5: return 2;
+	case 0x10d6: case 0x10e0: return 4;
+	default: break;
+	}
+	const bool one = format.type == 0x10d0 || format.type == 0x10d2 || format.type == 0x10d7 || format.type == 0x10da,
+		two = format.type == 0x10d1 || format.type == 0x10d3 || format.type == 0x10d8 || format.type == 0x10db || format.type == 0x10dd;
+	const uint64_t channel = one ? 1 : two ? 2 : 4;
+	switch (format.order) {
+	case 0x10b2: case 0x10b3: case 0x10bb: case 0x10be: return 2 * channel;
+	case 0x10b4: case 0x10bc: case 0x10bf: return 3 * channel;
+	case 0x10b5: case 0x10b6: case 0x10b7: case 0x10c0: case 0x10c1: case 0x10c2: case 0x10c3: return 4 * channel;
+	default: return channel;
+	}
+}
+
+// Memory the program keeps itself is copied like memory it only gives the start of, and remembered for the mappings of the object.
+uint64_t host_flags(uint64_t flags)
+{
+	return flags & use_host_pointer ? (flags & ~use_host_pointer) | copy_host_pointer : flags;
+}
+
+void remember(State &state, uint64_t flags, uint64_t memory, uint64_t given)
+{
+	if (!memory || !(flags & use_host_pointer))
+		return;
+	std::lock_guard guard(state.lock);
+	state.host_pointers[memory] = given;
+}
+
+// The properties OpenCL 3 adds to buffers and images are those of its extensions, none of which a device is said to have.
+void take_no_properties(Parameters &given)
+{
+	constexpr int32_t invalid_property = -64;
+	const auto list = given.pointer();
+	if (list && given.call.load<uint64_t>(list))
+		given.refuse(invalid_property);
+}
+
+void create_buffer(Parameters &given, bool properties)
+{
+	auto &state = given.state;
+	const auto context = given.object(Kind::context);
+	if (properties)
+		take_no_properties(given);
+	const auto flags = given.wide();
+	const auto size = given.size(), pointer = given.pointer(), error_at = given.pointer();
+	if (!pointer != !(flags & (use_host_pointer | copy_host_pointer)))
+		given.refuse(invalid_host_pointer);
+	if (given.refused)
+		return given.made(0, Kind::memory, error_at, given.refused);
+	int32_t error = 0;
+	const auto bytes = pointer ? given.call.read(pointer, size) : std::vector<uint8_t>();
+	const auto memory = state.library.make("clCreateBuffer", error, context, host_flags(flags), size, pointer ? at(bytes.data()) : 0);
+	remember(state, flags, memory, pointer);
+	given.made(memory, Kind::memory, error_at, error);
+}
