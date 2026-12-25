@@ -184,3 +184,97 @@ static HRESULT WINAPI stream_about(IStream *self, STATSTG *out, DWORD flags)
 {
 	(void)flags;
 	if (!out)
+		return STG_E_INVALIDPOINTER;
+	memset(out, 0, sizeof *out);
+	out->type = STGTY_STREAM;
+	out->grfMode = STGM_READWRITE | STGM_SHARE_DENY_NONE;
+	return outcome(GetFileSizeEx(of_face(self)->file, (LARGE_INTEGER *)&out->cbSize));
+}
+static HRESULT WINAPI stream_clone(IStream *self, IStream **out) { return (void)self, out ? (*out = NULL, E_NOTIMPL) : E_POINTER; }
+static IStreamVtbl stream_table = {face_query, face_reference, face_release, stream_read, stream_write, stream_seek, stream_size, stream_copy, stream_commit, stream_revert, stream_lock, stream_lock, stream_about, stream_clone};
+
+static HRESULT make_stream(const writer *self, void **out)
+{
+	stream *const made = LocalAlloc(LPTR, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	const HRESULT status = open_file(self, OPEN_ALWAYS, &made->file);
+	if (FAILED(status)) {
+		LocalFree(made);
+		return status;
+	}
+	made->face.lpVtbl = &stream_table;
+	made->references = 1;
+	*out = &made->face;
+	return S_OK;
+}
+
+/* ---- the pin ---- */
+
+static writer *writer_of(const pin *self) { return (writer *)self->owner; }
+static BOOL input_accepts(pin *self, const AM_MEDIA_TYPE *type)
+{
+	const AM_MEDIA_TYPE *const wanted = &writer_of(self)->type;
+	return same(&wanted->majortype, &GUID_NULL) ? same(&type->majortype, &MEDIATYPE_Stream) : fits_type(type, wanted);
+}
+
+/* A sample without times follows the one before. */
+static HRESULT input_receive(pin *self, IMediaSample *sample)
+{
+	writer *const mine = writer_of(self);
+	const LONG size = IMediaSample_GetActualDataLength(sample);
+	REFERENCE_TIME start, stop;
+	BYTE *bytes;
+	DWORD done;
+	HRESULT status = IMediaSample_GetPointer(sample, &bytes);
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&mine->lock);
+	if (!mine->file)
+		status = VFW_E_WRONG_STATE;
+	else {
+		if (SUCCEEDED(IMediaSample_GetTime(sample, &start, &stop)))
+			status = outcome(SetFilePointerEx(mine->file, (LARGE_INTEGER){.QuadPart = start}, NULL, FILE_BEGIN));
+		if (SUCCEEDED(status))
+			status = outcome(WriteFile(mine->file, bytes, size, &done, NULL));
+	}
+	LeaveCriticalSection(&mine->lock);
+	if (FAILED(status))
+		tell_graph(self->owner, EC_ERRORABORT, status, 0);
+	return FAILED(status) ? status : S_OK;
+}
+
+/* The graph hears of the end once it runs. */
+static void set_told(writer *self, BOOL *what, BOOL value)
+{
+	EnterCriticalSection(&self->lock);
+	*what = value;
+	const BOOL tells = self->running && self->ended;
+	if (tells)
+		self->ended = FALSE;
+	LeaveCriticalSection(&self->lock);
+	if (tells)
+		tell_graph(&self->filter, EC_COMPLETE, S_OK, (LONG_PTR)&self->filter.face);
+}
+static HRESULT input_ended(pin *self) { return set_told(writer_of(self), &writer_of(self)->ended, TRUE), S_OK; }
+static void input_flush(pin *self, BOOL begins)
+{
+	if (begins)
+		set_told(writer_of(self), &writer_of(self)->ended, FALSE);
+}
+
+static HRESULT input_query(pin *self, REFIID iid, void **out) { return same(iid, &IID_IStream) ? make_stream(writer_of(self), out) : E_NOINTERFACE; }
+
+static const pin_class input_class = {.accepts = input_accepts, .receive = input_receive, .ended = input_ended, .flush = input_flush, .query = input_query};
+
+/* ---- the filter ---- */
+
+static HRESULT writer_pause(filter *self)
+{
+	writer *const mine = (writer *)self;
+	mine->ended = self->pins[0]->ended = FALSE;
+	return self->pins[0]->peer ? open_file(mine, mine->mode & AM_FILE_OVERWRITE ? CREATE_ALWAYS : OPEN_ALWAYS, &mine->file) : S_OK;
+}
+
+static HRESULT writer_run(filter *self, REFERENCE_TIME start) { return (void)start, set_told((writer *)self, &((writer *)self)->running, TRUE), S_OK; }
+static HRESULT writer_hold(filter *self) { return set_told((writer *)self, &((writer *)self)->running, FALSE), S_OK; }
