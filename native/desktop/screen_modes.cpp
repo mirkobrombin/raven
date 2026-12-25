@@ -89,3 +89,59 @@ void NativeWindows::tell_screen_mode(ApiCall &call, bool ansi)
 	call.write(call[2], bytes);
 	call.ret(1);
 }
+
+// ChangeDisplaySettings: a mode of the list, or the screen's own one for no mode at all. What the caller leaves out stays as it is.
+int32_t NativeWindows::change_screen_mode(ApiCall &call, uint64_t name, uint64_t wanted, uint32_t flags, bool ansi)
+{
+	const std::u16string device = u"\\\\.\\DISPLAY1";
+	if (name && (ansi ? call.narrow(name, 32) != to_utf8(device) : call.wide(name, 64) != device))
+		return bad_parameter;
+	if (flags & ~known_flags)
+		return bad_flags;
+	std::optional<ScreenMode> mode;
+	if (wanted) {
+		const Layout &at = ansi ? narrow_layout : wide_layout;
+		if (call.load<uint16_t>(wanted + at.size) < at.whole)
+			return bad_parameter;
+		const uint32_t fields = call.load<uint32_t>(wanted + at.fields);
+		const auto &metrics = std::as_const(objects).nonclient_metrics();
+		ScreenMode asked = chosen_mode.value_or(ScreenMode{metrics.screen_x, metrics.screen_y, 32});
+		if (fields & width_field && call.load<int32_t>(wanted + at.width))
+			asked.width = call.load<int32_t>(wanted + at.width);
+		if (fields & height_field && call.load<int32_t>(wanted + at.height))
+			asked.height = call.load<int32_t>(wanted + at.height);
+		if (fields & bits_field && call.load<int32_t>(wanted + at.bits))
+			asked.bits = call.load<int32_t>(wanted + at.bits) == 24 ? 32 : call.load<int32_t>(wanted + at.bits) == 15 ? 16 : call.load<int32_t>(wanted + at.bits);
+		const auto modes = screen_modes();
+		if (std::none_of(modes.begin(), modes.end(), [&](const ScreenMode &one) {
+				return one.width == asked.width && one.height == asked.height && one.bits == asked.bits;
+			}))
+			return bad_mode;
+		const auto own = own_screen();
+		if (asked.width != own.first || asked.height != own.second || asked.bits != 32)
+			mode = asked;
+	}
+	if (flags & only_test)
+		return 0;
+	if (!screen_before)
+		screen_before = own_screen();
+	chosen_mode = mode;
+	if (presentation.screen_mode)
+		presentation.screen_mode(mode ? std::optional(std::pair{mode->width, mode->height}) : std::nullopt);
+	refresh_screen();
+	return 0;
+}
+
+void NativeWindows::register_screen_modes(ApiRegistry &registry)
+{
+	registry.add("EnumDisplaySettingsW", 3, [this](ApiCall &call) { tell_screen_mode(call, false); });
+	registry.add("EnumDisplaySettingsExW", 4, [this](ApiCall &call) { tell_screen_mode(call, false); });
+	registry.add("EnumDisplaySettingsA", 3, [this](ApiCall &call) { tell_screen_mode(call, true); });
+	registry.add("EnumDisplaySettingsExA", 4, [this](ApiCall &call) { tell_screen_mode(call, true); });
+	registry.add("ChangeDisplaySettingsW", 2, [this](ApiCall &call) { call.ret(uint32_t(change_screen_mode(call, 0, call[0], call.u32(1), false))); });
+	registry.add("ChangeDisplaySettingsA", 2, [this](ApiCall &call) { call.ret(uint32_t(change_screen_mode(call, 0, call[0], call.u32(1), true))); });
+	registry.add("ChangeDisplaySettingsExW", 5, [this](ApiCall &call) { call.ret(uint32_t(change_screen_mode(call, call[0], call[1], call.u32(3), false))); });
+	registry.add("ChangeDisplaySettingsExA", 5, [this](ApiCall &call) { call.ret(uint32_t(change_screen_mode(call, call[0], call[1], call.u32(3), true))); });
+}
+
+}
