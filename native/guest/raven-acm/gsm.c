@@ -88,3 +88,93 @@ static void split_loudest(int code, int *power, int *part_of)
 	}
 	*power = up, *part_of = rest;
 }
+
+static void pulses_back(const part *is, int *out)
+{
+	int power, rest;
+	split_loudest(is->loudest, &power, &rest);
+	const int down = 6 - power, half = down > 0 ? 1 << (down - 1) : 0;
+	memset(out, 0, PART * sizeof *out);
+	for (int index = 0; index < PULSES; ++index)
+		out[is->grid + 3 * index] = limited(times(pulse_back[rest], (is->pulses[index] * 2 - 7) * 4096) + half) >> down;
+}
+
+static void remember(state *self, const int *samples)
+{
+	memmove(self->history, self->history + PART, (HISTORY - PART) * sizeof *self->history);
+	memcpy(self->history + HISTORY - PART, samples, PART * sizeof *samples);
+}
+
+/* ---- bits ---- */
+
+static int take(const BYTE *in, int *at, int count)
+{
+	int value = 0;
+	for (int bit = 0; bit < count; ++bit, ++*at)
+		value |= (in[*at >> 3] >> (*at & 7) & 1) << bit;
+	return value;
+}
+
+static void put(BYTE *out, int *at, int value, int count)
+{
+	for (int bit = 0; bit < count; ++bit, ++*at)
+		out[*at >> 3] |= (BYTE)((value >> bit & 1) << (*at & 7));
+}
+
+static void read_frame(const BYTE *in, int at, frame *out)
+{
+	for (int index = 0; index < ORDER; ++index)
+		out->areas[index] = take(in, &at, area_bits[index]);
+	for (part *is = out->parts; is < out->parts + PARTS; ++is) {
+		is->lag = take(in, &at, 7), is->gain = take(in, &at, 2), is->grid = take(in, &at, 2), is->loudest = take(in, &at, 6);
+		for (int index = 0; index < PULSES; ++index)
+			is->pulses[index] = take(in, &at, 3);
+	}
+}
+
+static void write_frame(BYTE *out, int at, const frame *in)
+{
+	for (int index = 0; index < ORDER; ++index)
+		put(out, &at, in->areas[index], area_bits[index]);
+	for (const part *is = in->parts; is < in->parts + PARTS; ++is) {
+		put(out, &at, is->lag, 7), put(out, &at, is->gain, 2), put(out, &at, is->grid, 2), put(out, &at, is->loudest, 6);
+		for (int index = 0; index < PULSES; ++index)
+			put(out, &at, is->pulses[index], 3);
+	}
+}
+
+/* ---- to sound ---- */
+
+static void to_sound(state *self, const frame *in, SHORT *out)
+{
+	int driven[FRAME], pulses[PART], areas[ORDER], bends[ORDER];
+	for (int index = 0; index < PARTS; ++index) {
+		const part *const is = &in->parts[index];
+		int *const made = driven + index * PART;
+		pulses_back(is, pulses);
+		if (is->lag >= PART && is->lag <= HISTORY)
+			self->lag = is->lag;
+		for (int at = 0; at < PART; ++at)
+			made[at] = limited(pulses[at] + times(gains[is->gain], self->history[HISTORY - self->lag + at]));
+		remember(self, made);
+	}
+	areas_back(in->areas, areas);
+	for (int span = 0; span < 4; ++span) {
+		reflections(self->areas, areas, spans[span], bends);
+		for (int at = spans[span]; at < spans[span + 1]; ++at) {
+			int sample = driven[at];
+			for (int index = ORDER - 1; index >= 0; --index) {
+				sample = limited(sample - times(bends[index], self->filter[index]));
+				self->filter[index + 1] = limited(self->filter[index] + times(bends[index], sample));
+			}
+			self->filter[0] = sample;
+			self->last = limited(sample + times(self->last, 28180));
+			out[at] = (SHORT)(limited(self->last * 2) & ~7);
+		}
+	}
+	memcpy(self->areas, areas, sizeof areas);
+}
+
+/* ---- from sound ---- */
+
+static int limited_long(LONGLONG value) { return value > 2147483647 ? 2147483647 : value < -2147483647 - 1 ? -2147483647 - 1 : (int)value; }
