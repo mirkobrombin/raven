@@ -89,3 +89,99 @@ static HRESULT STDMETHODCALLTYPE collection_clear(IObjectCollection *face)
 	self->at = 0;
 	return S_OK;
 }
+
+static HRESULT STDMETHODCALLTYPE walk_next(IEnumObjects *face, ULONG wanted, REFIID iid, void **out, ULONG *fetched)
+{
+	Collection *const self = COLLECTION(face);
+	ULONG given = 0;
+	HRESULT status = S_OK;
+	if (!out || (wanted > 1 && !fetched))
+		return E_INVALIDARG;
+	while (given < wanted && self->at < self->count && SUCCEEDED(status = IUnknown_QueryInterface(self->items[self->at], iid, out + given))) {
+		++self->at;
+		++given;
+	}
+	if (fetched)
+		*fetched = given;
+	return FAILED(status) ? status : given == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT STDMETHODCALLTYPE walk_skip(IEnumObjects *face, ULONG count)
+{
+	Collection *const self = COLLECTION(face);
+	const ULONG left = self->count > self->at ? self->count - self->at : 0;
+	self->at += min(count, left);
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT STDMETHODCALLTYPE walk_reset(IEnumObjects *face)
+{
+	COLLECTION(face)->at = 0;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE walk_clone(IEnumObjects *face, IEnumObjects **out)
+{
+	Collection *const self = COLLECTION(face);
+	IObjectCollection *copy;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status = raven_make_collection(&IID_IObjectCollection, (void **)&copy)))
+		return status;
+	status = collection_add_all(copy, (IObjectArray *)&self->collection);
+	COLLECTION(copy)->at = self->at;
+	if (SUCCEEDED(status))
+		status = IObjectCollection_QueryInterface(copy, &IID_IEnumObjects, (void **)out);
+	IObjectCollection_Release(copy);
+	return status;
+}
+
+static const IObjectCollectionVtbl collection_methods = {UNKNOWN_METHODS, collection_count, collection_at, collection_add, collection_add_all,
+	collection_remove, collection_clear};
+static const IEnumObjectsVtbl walk_methods = {UNKNOWN_METHODS, walk_next, walk_skip, walk_reset, walk_clone};
+static const FaceEntry collection_faces[] = {FACE(Collection, collection, IID_IObjectCollection, collection_methods),
+	FACE(Collection, collection, IID_IObjectArray, collection_methods), FACE(Collection, walk, IID_IEnumObjects, walk_methods), NO_FACE};
+
+static void collection_end(Object *object)
+{
+	Collection *const self = (Collection *)object;
+	collection_clear((IObjectCollection *)&self->collection);
+	HeapFree(GetProcessHeap(), 0, self->items);
+}
+
+HRESULT raven_make_collection(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(Collection), collection_faces, collection_end), iid, out);
+}
+
+/* ---- the lists of a program ---- */
+
+typedef struct {
+	Object object;
+	Face face;
+	BOOL begun;
+} List;
+
+static HRESULT STDMETHODCALLTYPE list_application(ICustomDestinationList *face, LPCWSTR name) { return name && *name ? S_OK : E_INVALIDARG; }
+
+/* Nothing was ever removed by the user from a list that is not shown. */
+static HRESULT STDMETHODCALLTYPE list_begin(ICustomDestinationList *face, UINT *slots, REFIID iid, void **removed)
+{
+	if (!slots || !removed)
+		return E_POINTER;
+	*slots = 10;
+	OBJECT_OF(List, face)->begun = TRUE;
+	return raven_make_collection(iid, removed);
+}
+
+static HRESULT list_change(ICustomDestinationList *face)
+{
+	return OBJECT_OF(List, face)->begun ? S_OK : E_UNEXPECTED;
+}
+
+static HRESULT STDMETHODCALLTYPE list_category(ICustomDestinationList *face, LPCWSTR name, IObjectArray *items)
+{
+	return name && items ? list_change(face) : E_INVALIDARG;
+}
