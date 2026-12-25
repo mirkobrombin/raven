@@ -1658,6 +1658,51 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(entry.data() + trustee_at + (width == 4 ? 16 : 24), &name, width);
 		call.write(call[0], entry);
 	});
+	for (const std::string letter : {"W", "A"}) {
+		// A TRUSTEE of a name: its form is after the pointer and the operation, then its type and the name.
+		registry.add("BuildTrusteeWithName" + letter, 2, [](ApiCall &call) {
+			if (!call[0])
+				return;
+			const size_t width = call.pointer_width();
+			std::vector<uint8_t> trustee(width == 4 ? 20 : 32);
+			const uint32_t form = 1;
+			const uint64_t name = call[1];
+			std::memcpy(trustee.data() + width + 4, &form, 4);
+			std::memcpy(trustee.data() + (width == 4 ? 16 : 24), &name, width);
+			call.write(call[0], trustee);
+		});
+		registry.add("GetTrusteeForm" + letter, 1, [](ApiCall &call) { call.ret(call[0] ? call.load<uint32_t>(call[0] + call.pointer_width() + 4) : 2); });
+		registry.add("GetTrusteeType" + letter, 1, [](ApiCall &call) { call.ret(call[0] ? call.load<uint32_t>(call[0] + call.pointer_width() + 8) : 0); });
+		registry.add("GetTrusteeName" + letter, 1, [](ApiCall &call) {
+			call.ret(call[0] ? call.load_pointer(call[0] + (call.pointer_width() == 4 ? 16 : 24)) : 0);
+		});
+	}
+	// Trustees with the types of object an entry is for: a record the caller gives room for holds them with the name or the account. The
+	// types are the kind of object with two names, or two identifiers copied into the record; the first word says which of them there are.
+	for (const std::string letter : {"W", "A"}) {
+		registry.add("BuildTrusteeWithObjectsAndName" + letter, 6, [](ApiCall &call) {
+			if (!call[0] || !call[1])
+				return;
+			const size_t width = call.pointer_width();
+			call.store<uint32_t>(call[1], (call[3] ? 1U : 0U) | (call[4] ? 2U : 0U));
+			call.store<uint32_t>(call[1] + 4, call.u32(2));
+			for (size_t index = 0; index < 3; ++index)
+				call.store_pointer(call[1] + 8 + index * width, call[3 + index]);
+			write_trustee(call, call[0], 4, call[1]);
+		});
+		registry.add("BuildTrusteeWithObjectsAndSid" + letter, 5, [](ApiCall &call) {
+			if (!call[0] || !call[1])
+				return;
+			std::vector<uint8_t> none(16);
+			call.store<uint32_t>(call[1], (call[2] ? 1U : 0U) | (call[3] ? 2U : 0U));
+			call.write(call[1] + 4, call[2] ? call.read(call[2], 16) : none);
+			call.write(call[1] + 20, call[3] ? call.read(call[3], 16) : none);
+			call.store_pointer(call[1] + (call.pointer_width() == 4 ? 36 : 40), call[4]);
+			write_trustee(call, call[0], 3, call[1]);
+		});
+	}
+	registry.add("BuildTrusteeWithSidA", 2, [&registry](ApiCall &call) { registry.handler("BuildTrusteeWithSidW")(call); });
+	registry.add("BuildExplicitAccessWithNameA", 5, [&registry](ApiCall &call) { registry.handler("BuildExplicitAccessWithNameW")(call); });
 	// Building an ACL from explicit entries: each entry grants or denies a mask to a trustee named by its SID.
 	registry.add("BuildTrusteeWithSidW", 2, [](ApiCall &call) {
 		if (!call[0])
