@@ -710,3 +710,86 @@ static HRESULT WINAPI mesh_optimize(ID3DXMesh *iface, DWORD flags, const DWORD *
 	FREE(indices);
 	return result;
 }
+
+static HRESULT WINAPI mesh_optimize_inplace(ID3DXMesh *iface, DWORD flags, const DWORD *adjacency_in, DWORD *adjacency_out, DWORD *face_remap,
+	ID3DXBuffer **vertex_remap)
+{
+	mesh *const self = SELF(iface);
+	ID3DXMesh *made;
+	const HRESULT result = mesh_optimize(iface, flags & ~0x1ffffu, adjacency_in, adjacency_out, face_remap, vertex_remap, &made);
+	if (FAILED(result))
+		return result;
+	/* The two trade what they hold: the old parts go with the new object. */
+	mesh *const own = SELF(made);
+#define TRADE(field) do { __typeof__(self->field) kept = self->field; self->field = own->field; own->field = kept; } while (0)
+	TRADE(vertices);
+	TRADE(options);
+	TRADE(vertex_buffer);
+	TRADE(index_buffer);
+	TRADE(attributes);
+	TRADE(table);
+	TRADE(table_size);
+#undef TRADE
+	mesh_release(made);
+	return D3D_OK;
+}
+
+/* ---- making one ---- */
+
+HRESULT WINAPI D3DXCreateMesh(DWORD faces, DWORD vertices, DWORD options, const D3DVERTEXELEMENT9 *declaration, IDirect3DDevice9 *device, ID3DXMesh **out)
+{
+	static ID3DXMeshVtbl methods = {mesh_query, mesh_add, mesh_release, mesh_draw, mesh_faces, mesh_vertices, mesh_fvf, mesh_declaration, mesh_vertex_size,
+		mesh_options, mesh_device, mesh_clone_fvf, mesh_clone, mesh_vertex_buffer, mesh_index_buffer, mesh_lock_vertices, mesh_unlock_vertices,
+		mesh_lock_indices, mesh_unlock_indices, mesh_table, mesh_points_to_adjacency, mesh_adjacency_to_points, mesh_generate_adjacency,
+		mesh_update_semantics, mesh_lock_attributes, mesh_unlock_attributes, mesh_optimize, mesh_optimize_inplace, mesh_set_table};
+	if (!faces || !vertices || !declaration || !device || !out || (vertices > 0x10000 && !(options & D3DXMESH_32BIT)))
+		return D3DERR_INVALIDCALL;
+	const UINT count = D3DXGetDeclLength(declaration);
+	if (!count || count >= MAX_FVF_DECL_SIZE)
+		return D3DERR_INVALIDCALL;
+	for (UINT index = 0; index < count; ++index)
+		if (declaration[index].Stream)
+			return D3DERR_INVALIDCALL;
+	mesh *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DXMesh_iface.lpVtbl = &methods;
+	self->references = 1;
+	self->device = device;
+	IDirect3DDevice9_AddRef(device);
+	self->faces = faces;
+	self->vertices = vertices;
+	self->options = options;
+	memcpy(self->declaration, declaration, (count + 1) * sizeof *declaration);
+	if (FAILED(D3DXFVFFromDeclarator(declaration, &self->fvf)))
+		self->fvf = 0;
+	self->vertex_size = D3DXGetDeclVertexSize(declaration, 0);
+	self->attributes = ALLOC(faces * sizeof *self->attributes);
+	const DWORD shared = (options & D3DXMESH_DONOTCLIP ? D3DUSAGE_DONOTCLIP : 0) | (options & D3DXMESH_POINTS ? D3DUSAGE_POINTS : 0) |
+		(options & D3DXMESH_RTPATCHES ? D3DUSAGE_RTPATCHES : 0) | (options & D3DXMESH_NPATCHES ? D3DUSAGE_NPATCHES : 0);
+	const DWORD vertex_usage = shared | (options & D3DXMESH_VB_WRITEONLY ? D3DUSAGE_WRITEONLY : 0) | (options & D3DXMESH_VB_DYNAMIC ? D3DUSAGE_DYNAMIC : 0) |
+		(options & D3DXMESH_VB_SOFTWAREPROCESSING ? D3DUSAGE_SOFTWAREPROCESSING : 0);
+	const DWORD index_usage = shared | (options & D3DXMESH_IB_WRITEONLY ? D3DUSAGE_WRITEONLY : 0) | (options & D3DXMESH_IB_DYNAMIC ? D3DUSAGE_DYNAMIC : 0) |
+		(options & D3DXMESH_IB_SOFTWAREPROCESSING ? D3DUSAGE_SOFTWAREPROCESSING : 0);
+	HRESULT result = self->attributes ? IDirect3DDevice9_CreateVertexDeclaration(device, declaration, &self->vertex_declaration) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result))
+		result = IDirect3DDevice9_CreateVertexBuffer(device, vertices * self->vertex_size, vertex_usage, self->fvf, options & D3DXMESH_VB_SYSTEMMEM ?
+			D3DPOOL_SYSTEMMEM : options & D3DXMESH_VB_MANAGED ? D3DPOOL_MANAGED : D3DPOOL_DEFAULT, &self->vertex_buffer, NULL);
+	if (SUCCEEDED(result))
+		result = IDirect3DDevice9_CreateIndexBuffer(device, faces * 3 * INDEX_SIZE(options), index_usage, options & D3DXMESH_32BIT ? D3DFMT_INDEX32 :
+			D3DFMT_INDEX16, options & D3DXMESH_IB_SYSTEMMEM ? D3DPOOL_SYSTEMMEM : options & D3DXMESH_IB_MANAGED ? D3DPOOL_MANAGED : D3DPOOL_DEFAULT,
+			&self->index_buffer, NULL);
+	if (FAILED(result)) {
+		mesh_free(self);
+		return result;
+	}
+	*out = &self->ID3DXMesh_iface;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXCreateMeshFVF(DWORD faces, DWORD vertices, DWORD options, DWORD fvf, IDirect3DDevice9 *device, ID3DXMesh **out)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	const HRESULT result = D3DXDeclaratorFromFVF(fvf, declaration);
+	return FAILED(result) ? result : D3DXCreateMesh(faces, vertices, options, declaration, device, out);
+}
