@@ -230,3 +230,72 @@ static IGraphBuilder *graph_with(ICaptureGraphBuilder2 *builder, const WCHAR *pa
 	note(" source %x\n", (int)IGraphBuilder_AddSourceFilter(graph, path, L"film", source));
 	return graph;
 }
+
+static void copy_film(void)
+{
+	ICaptureGraphBuilder2 *builder;
+	ICaptureGraphBuilder *older = NULL;
+	IGraphBuilder *graph, *same = NULL;
+	IBaseFilter *source = NULL, *mixing = NULL;
+	IFileSinkFilter *sink = NULL;
+	IConfigAviMux *config = NULL;
+	IPin *pin = NULL;
+	HRESULT end;
+	note("builder %x", (int)make(&CLSID_CaptureGraphBuilder2, &IID_ICaptureGraphBuilder2, &builder));
+	if (!builder)
+		return;
+	note(" older %x", (int)ICaptureGraphBuilder2_QueryInterface(builder, &IID_ICaptureGraphBuilder, (void **)&older));
+	if (older)
+		ICaptureGraphBuilder_Release(older);
+	note(" none %x", (int)ICaptureGraphBuilder2_GetFiltergraph(builder, &same));
+	note(" %d", same != NULL);
+	note(" null %x\n", (int)ICaptureGraphBuilder2_SetFiltergraph(builder, NULL));
+	graph = graph_with(builder, L"film.avi", &source);
+	note("again %x", (int)ICaptureGraphBuilder2_SetFiltergraph(builder, graph));
+	note(" get %x", (int)ICaptureGraphBuilder2_GetFiltergraph(builder, &same));
+	note(" %d\n", same == graph);
+	if (same)
+		IGraphBuilder_Release(same);
+	note("output %x", (int)ICaptureGraphBuilder2_SetOutputFileName(builder, &MEDIASUBTYPE_Avi, L"copy.avi", &mixing, &sink));
+	note(" %d %d", mixing != NULL, sink != NULL);
+	note(" there %d\n", GetFileAttributesW(L"copy.avi") != INVALID_FILE_ATTRIBUTES);
+	if (!mixing)
+		return;
+	show_pins("before", mixing);
+	note("pin %x", (int)ICaptureGraphBuilder2_FindPin(builder, (IUnknown *)source, PINDIR_OUTPUT, NULL, NULL, TRUE, 0, &pin));
+	note(" %d", pin != NULL);
+	if (pin)
+		IPin_Release(pin);
+	pin = NULL;
+	note(" second %x", (int)ICaptureGraphBuilder2_FindPin(builder, (IUnknown *)source, PINDIR_OUTPUT, NULL, NULL, TRUE, 1, &pin));
+	note(" input %x", (int)ICaptureGraphBuilder2_FindPin(builder, (IUnknown *)source, PINDIR_INPUT, NULL, NULL, TRUE, 0, &pin));
+	note(" capture %x\n", (int)ICaptureGraphBuilder2_FindPin(builder, (IUnknown *)source, PINDIR_OUTPUT, &PIN_CATEGORY_CAPTURE, NULL, TRUE, 0, &pin));
+	note("render %x\n", (int)ICaptureGraphBuilder2_RenderStream(builder, NULL, NULL, (IUnknown *)source, NULL, mixing));
+	show_pins("after", mixing);
+	note("find %x", (int)ICaptureGraphBuilder2_FindInterface(builder, NULL, NULL, source, &IID_IConfigAviMux, (void **)&config));
+	if (config)
+		IConfigAviMux_Release(config);
+	config = NULL;
+	note(" down %x", (int)ICaptureGraphBuilder2_FindInterface(builder, &LOOK_DOWNSTREAM_ONLY, NULL, source, &IID_IConfigAviMux, (void **)&config));
+	if (config)
+		IConfigAviMux_Release(config);
+	config = NULL;
+	note(" up %x", (int)ICaptureGraphBuilder2_FindInterface(builder, &LOOK_UPSTREAM_ONLY, NULL, source, &IID_IConfigAviMux, (void **)&config));
+	const GUID *const sides[] = {NULL, &LOOK_DOWNSTREAM_ONLY, &LOOK_UPSTREAM_ONLY};
+	for (int at = 0; at < 3; ++at) {
+		IUnknown *none = NULL;
+		note(" nothing %x", (int)ICaptureGraphBuilder2_FindInterface(builder, sides[at], NULL, source, &IID_IMoniker, (void **)&none));
+		note(" %x", (int)ICaptureGraphBuilder2_FindInterface(builder, sides[at], NULL, mixing, &IID_IMoniker, (void **)&none));
+	}
+	note("\nrun %d", run(graph, &end));
+	note(" %x\n", (int)end);
+	show_film(L"copy.avi");
+	if (sink)
+		IFileSinkFilter_Release(sink);
+	IBaseFilter_Release(mixing);
+	IBaseFilter_Release(source);
+	ICaptureGraphBuilder2_Release(builder);
+	IGraphBuilder_Release(graph);
+}
+
+/* ---- a stream for several filters ---- */
