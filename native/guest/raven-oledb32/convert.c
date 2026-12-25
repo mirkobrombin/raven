@@ -287,3 +287,79 @@ typedef struct {
 	DBLENGTH room, *length;
 	BOOL by_reference;
 } target;
+
+/* `bytes` counts no terminator, which takes `end` bytes more and has to fit. Without a place only the length is told. */
+static DBSTATUS put_bytes(const target *to, const void *data, DBLENGTH bytes, DBLENGTH end)
+{
+	DBLENGTH fits = bytes;
+	BYTE *place = to->place;
+	if (to->length)
+		*to->length = bytes;
+	if (!place)
+		return DBSTATUS_S_OK;
+	if (to->by_reference) {
+		if (!(place = CoTaskMemAlloc((SIZE_T)(bytes + end + 1))))
+			return DBSTATUS_E_CANTCREATE;
+		*(void **)to->place = place;
+	} else if (bytes + end > to->room) {
+		fits = to->room < end ? 0 : (to->room - end) / max(end, 1) * max(end, 1);
+	}
+	CopyMemory(place, data, (size_t)fits);
+	if (to->by_reference || to->room >= end)
+		ZeroMemory(place + fits, (size_t)end);
+	return fits < bytes ? DBSTATUS_S_TRUNCATED : DBSTATUS_S_OK;
+}
+
+static DBSTATUS put_narrow(const target *to, const WCHAR *text, int letters)
+{
+	const int bytes = letters ? WideCharToMultiByte(CP_ACP, 0, text, letters, NULL, 0, NULL, NULL) : 0;
+	char *const made = allocate(bytes + 1);
+	DBSTATUS status = DBSTATUS_E_CANTCREATE;
+	if (made) {
+		WideCharToMultiByte(CP_ACP, 0, text, letters, made, bytes, NULL, NULL);
+		status = put_bytes(to, made, bytes, 1);
+	}
+	release_memory(made);
+	return status;
+}
+
+static int hex_digit(WCHAR letter)
+{
+	return letter >= '0' && letter <= '9' ? letter - '0' : letter >= 'A' && letter <= 'F' ? letter - 'A' + 10 : letter >= 'a' && letter <= 'f' ?
+		letter - 'a' + 10 : -1;
+}
+
+/* A text stands for the bytes its digits write, "0x" before them or not. */
+static DBSTATUS put_binary(const target *to, const taken *value)
+{
+	const WCHAR *text;
+	BYTE *made;
+	DBSTATUS status;
+	int count, index;
+	if (value->kind == AS_BYTES)
+		return put_bytes(to, value->bytes, value->length, 0);
+	if (value->kind == AS_GUID)
+		return put_bytes(to, &value->guid, sizeof value->guid, 0);
+	if (value->kind != AS_VARIANT)
+		return DBSTATUS_E_CANTCONVERTVALUE;
+	if (V_VT(&value->variant) != VT_BSTR)
+		return is_fixed_variant(V_VT(&value->variant)) ? put_bytes(to, &V_UI1(&value->variant), fixed_size(V_VT(&value->variant)), 0) :
+			DBSTATUS_E_CANTCONVERTVALUE;
+	text = V_BSTR(&value->variant) ? V_BSTR(&value->variant) : L"";
+	if (*text == '0' && (text[1] == 'x' || text[1] == 'X'))
+		text += 2;
+	count = lstrlenW(text);
+	if (count & 1)
+		return DBSTATUS_E_CANTCONVERTVALUE;
+	if (!(made = allocate(count / 2 + 1)))
+		return DBSTATUS_E_CANTCREATE;
+	for (index = 0; index < count; index += 2) {
+		const int high = hex_digit(text[index]), low = hex_digit(text[index + 1]);
+		if (high < 0 || low < 0)
+			break;
+		made[index / 2] = (BYTE)(high << 4 | low);
+	}
+	status = index < count ? DBSTATUS_E_CANTCONVERTVALUE : put_bytes(to, made, count / 2, 0);
+	release_memory(made);
+	return status;
+}
