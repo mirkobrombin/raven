@@ -94,3 +94,96 @@ int istream::get()
 	isfx();
 	return letter;
 }
+
+istream &istream::get(char &to)
+{
+	const int letter = get();
+	if (letter == EOF)
+		state_ |= failbit;
+	to = char(letter);
+	return *this;
+}
+istream &istream::get(unsigned char &to) { return get(reinterpret_cast<char &>(to)); }
+istream &istream::get(signed char &to) { return get(reinterpret_cast<char &>(to)); }
+
+/* A line up to its end, which stays unless getline asked for it; a buffer that fills up before is no failure. */
+istream &istream::get(char *to, int size, int end)
+{
+	if (ipfx(1)) {
+		int letter = 0;
+		while (count_ < size - 1) {
+			letter = rdbuf()->sgetc();
+			if (letter == EOF) {
+				state_ |= count_ ? eofbit : eofbit | failbit;
+				break;
+			}
+			if (letter == end) {
+				if (delimiter_) {
+					++count_;
+					rdbuf()->stossc();
+				}
+				break;
+			}
+			if (to)
+				*to++ = char(letter);
+			++count_;
+			rdbuf()->stossc();
+		}
+		delimiter_ = 0;
+		isfx();
+	}
+	if (to && size > 0)
+		*to = '\0';
+	return *this;
+}
+istream &istream::get(char *to, int size, char end) { return get(to, size, int(static_cast<unsigned char>(end))); }
+istream &istream::get(unsigned char *to, int size, char end) { return get(reinterpret_cast<char *>(to), size, end); }
+istream &istream::get(signed char *to, int size, char end) { return get(reinterpret_cast<char *>(to), size, end); }
+
+istream &istream::getline(char *to, int size, char end)
+{
+	lock();
+	delimiter_ = 1;
+	get(to, size, int(static_cast<unsigned char>(end)));
+	delimiter_ = 0;
+	unlock();
+	return *this;
+}
+istream &istream::getline(unsigned char *to, int size, char end) { return getline(reinterpret_cast<char *>(to), size, end); }
+istream &istream::getline(signed char *to, int size, char end) { return getline(reinterpret_cast<char *>(to), size, end); }
+
+istream &istream::get(streambuf &to, char end)
+{
+	if (ipfx(1)) {
+		for (int letter; (letter = rdbuf()->sgetc()) != static_cast<unsigned char>(end);) {
+			if (letter == EOF) {
+				state_ |= eofbit;
+				break;
+			}
+			if (to.sputc(letter) == EOF)
+				break;
+			++count_;
+			rdbuf()->stossc();
+		}
+		isfx();
+	}
+	return *this;
+}
+
+istream &istream::ignore(int most, int end)
+{
+	if (ipfx(1)) {
+		while (count_ < most) {
+			const int letter = rdbuf()->sbumpc();
+			if (letter == EOF) {
+				state_ |= eofbit | failbit;
+				break;
+			}
+			++count_;
+			if (letter == end)
+				break;
+		}
+		isfx();
+	}
+	return *this;
+}
