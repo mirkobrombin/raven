@@ -238,3 +238,95 @@ static BOOL read_instructions(effect *of, expression *self, const BYTE *part, UI
 	}
 	return TRUE;
 }
+
+/* What kind of number each place of the output is given. */
+static enum number kind_at(const expression *self, UINT before, UINT table, UINT at)
+{
+	if (table == TABLE_INPUTS)
+		for (UINT index = 0; index < self->input_count; ++index)
+			if (at >= self->inputs[index].at && at < self->inputs[index].at + self->inputs[index].count)
+				return number_of(self->inputs[index].variable->type->kind);
+	while (before--) {
+		const instruction *const own = &self->instructions[before];
+		const operand *const to = &own->operands[own->operand_count - 1];
+		const UINT lanes = own->operation == OP_DOT ? 1 : own->lanes;
+		if (to->table != table || at < to->at || at >= to->at + lanes)
+			continue;
+		if (own->operation == OP_MOVE || own->operation == OP_CHOOSE) {
+			const operand *const from = &own->operands[own->operand_count - 2];
+			return kind_at(self, before, from->table, from->at + at - to->at);
+		}
+		return kind_made(own->operation);
+	}
+	return table == TABLE_CONSTANTS ? NUMBER_FLOAT : NUMBER_INT;
+}
+
+expression *expression_open(effect *of, const BYTE *code, UINT size)
+{
+	UINT length;
+	expression *const self = keep(of, sizeof *self);
+	if (!self)
+		return NULL;
+	const BYTE *part = find_part(code, size, "CTAB", &length);
+	if (part && !read_inputs(of, self, part, length))
+		return NULL;
+	part = find_part(code, size, "CLI4", &length);
+	if (part && length >= sizeof(UINT)) {
+		self->constant_count = MIN(word_at(part, 0), length / sizeof(UINT) - 1);
+		self->constants = keep(of, self->constant_count * sizeof(UINT));
+		if (self->constant_count && !self->constants)
+			return NULL;
+		if (self->constant_count)
+			memcpy(self->constants, part + sizeof(UINT), self->constant_count * sizeof(UINT));
+	}
+	part = find_part(code, size, "FXLC", &length);
+	if (!part || !read_instructions(of, self, part, length))
+		return NULL;
+	self->values = keep(of, self->value_count * sizeof(UINT));
+	self->temporaries = keep(of, self->temporary_count * sizeof(UINT));
+	if ((self->value_count && !self->values) || (self->temporary_count && !self->temporaries))
+		return NULL;
+	for (UINT index = 0; index < OUTPUTS; ++index)
+		self->kinds[index] = kind_at(self, self->instruction_count, TABLE_OUTPUT, index);
+	return self;
+}
+
+/* ---- running ---- */
+
+static UINT *place_of(expression *self, const operand *own, UINT *room)
+{
+	UINT *const tables[TABLES + 1] = {[TABLE_CONSTANTS] = self->constants, [TABLE_INPUTS] = self->values, [TABLE_OUTPUT] = self->output,
+		[TABLE_TEMPORARIES] = self->temporaries};
+	const UINT rooms[TABLES + 1] = {[TABLE_CONSTANTS] = self->constant_count, [TABLE_INPUTS] = self->value_count, [TABLE_OUTPUT] = OUTPUTS,
+		[TABLE_TEMPORARIES] = self->temporary_count};
+	const UINT moved = own->indexed ? tables[own->index_table][own->index_at] * LANES : 0;
+	*room = rooms[own->table];
+	return *room > own->at && moved < *room - own->at ? (*room -= own->at + moved, tables[own->table] + own->at + moved) : (*room = 0, NULL);
+}
+
+static void run_instruction(expression *self, const instruction *own)
+{
+	number_bits in[OPERANDS][LANES] = {0}, result[LANES] = {0};
+	const UINT inputs = own->operand_count - 1;
+	UINT room;
+	/* Everything is read before anything is written, as the two may be the same place. */
+	for (UINT index = 0; index < inputs; ++index) {
+		const UINT *const from = place_of(self, &own->operands[index], &room);
+		for (UINT lane = 0; lane < own->lanes; ++lane) {
+			const UINT at = index == 0 && own->first_alone ? 0 : lane;
+			in[index][lane].bits = at < room ? from[at] : 0;
+		}
+	}
+	UINT lanes = own->lanes;
+	if (own->operation == OP_DOT) {
+		for (UINT lane = 0; lane < own->lanes; ++lane)
+			result[0].value += in[0][lane].value * in[1][lane].value;
+		lanes = 1;
+	} else {
+		for (UINT lane = 0; lane < lanes; ++lane)
+			compute(own->operation, in[0][lane], in[1][lane], in[2][lane], &result[lane]);
+	}
+	UINT *const to = place_of(self, &own->operands[inputs], &room);
+	for (UINT lane = 0; lane < lanes && lane < room; ++lane)
+		to[lane] = result[lane].bits;
+}
