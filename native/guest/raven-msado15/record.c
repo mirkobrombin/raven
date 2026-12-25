@@ -177,3 +177,40 @@ static HRESULT WINAPI single_Close(_ADORecord *face)
 	self->from = NULL;
 	return S_OK;
 }
+
+static HRESULT WINAPI single_get_Fields(_ADORecord *face, ADOFields **out)
+{
+	single *const self = (single *)face;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!self->from)
+		return fail(adErrObjectClosed);
+	object_add(&self->from->fields);
+	*out = (ADOFields *)&self->from->fields;
+	return S_OK;
+}
+
+static HRESULT WINAPI single_get_RecordType(_ADORecord *face, RecordTypeEnum *out) { return give_number(adSimpleRecord, (LONG *)out); }
+
+static HRESULT WINAPI single_GetChildren(_ADORecord *face, _ADORecordset **out) { return fail(adErrFeatureNotAvailable); }
+
+static HRESULT WINAPI single_Cancel(_ADORecord *face) { return S_OK; }
+
+static _RecordVtbl single_methods = {OBJECT_METHODS, single_get_Properties, single_get_ActiveConnection, single_put_ActiveConnection,
+	single_putref_ActiveConnection, single_get_State, single_get_Source, single_put_Source, single_putref_Source, single_get_Mode, single_put_Mode,
+	single_get_ParentURL, single_MoveRecord, single_CopyRecord, single_DeleteRecord, single_Open, single_Close, single_get_Fields,
+	single_get_RecordType, single_GetChildren, single_Cancel};
+
+HRESULT record_create(IUnknown *outer, REFIID riid, void **out)
+{
+	single *const self = allocate(sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	object_start(&self->base, &single_methods, &single_kind, NULL);
+	properties_start(&self->properties, &self->base);
+	status = object_query(self, riid, out);
+	object_drop(self);
+	return status;
+}
