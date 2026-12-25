@@ -222,3 +222,61 @@ void register_classes(ApiRegistry &registry, NativeRegistry &hive, const Nodes &
 		});
 	}
 }
+
+// Who may open the devices of a class, and what kind of device they are. Only display adapters have something of their own here.
+void register_class_values(ApiRegistry &registry)
+{
+	for (const bool wide : {false, true}) {
+		const std::string name = wide ? "W" : "A";
+		registry.add("CM_Get_Class_Registry_Property" + name, 7, [wide](ApiCall &call) {
+			if (!call[0] || !call[4]) {
+				call.ret(invalid_pointer);
+				return;
+			}
+			const auto *setup = class_at(call, call[0]);
+			// The system alone, as a descriptor and as "D:P(A;;GA;;;SY)".
+			static constexpr uint8_t system_only[]{1, 0, 4, 0x90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0, 2, 0, 28, 0, 1, 0, 0, 0, 0, 0, 20, 0, 0, 0, 0, 0x10,
+				1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
+			const uint32_t property = call.u32(1);
+			std::vector<uint8_t> bytes;
+			uint32_t type = 4;
+			if (setup && setup->name == u"Display") {
+				if (property == 0x18)
+					type = 3, bytes.assign(std::begin(system_only), std::end(system_only));
+				else if (property == 0x19)
+					type = 1, bytes = characters(std::u16string_view(u"D:P(A;;GA;;;SY)\0", 16), wide);
+				else if (property == 0x1a)
+					bytes = {0x23, 0, 0, 0};
+				else if (property == 0x1c)
+					bytes = {0, 1, 0, 0};
+			}
+			if (bytes.empty()) {
+				call.store<uint32_t>(call[4], 0);
+				call.ret(setup ? no_such_value : no_such_key);
+				return;
+			}
+			if (call[2])
+				call.store<uint32_t>(call[2], type);
+			call.ret(give_bytes(call, bytes, call[3], call[4]));
+		});
+		registry.add("CM_Set_Class_Registry_Property" + name, 6, [](ApiCall &call) {
+			call.ret(!call[0] ? invalid_pointer : class_at(call, call[0]) ? access_denied : no_such_key);
+		});
+	}
+}
+
+struct FoundInterface {
+	const HostDevice *device = nullptr;
+	const DeviceInterface *item = nullptr;
+};
+
+// A path is one of an interface only with the class at its end, "\\?\HID#...#{4d1e55b2-...}".
+std::pair<FoundInterface, uint32_t> interface_of(const std::vector<HostDevice> &tree, const std::u16string &path)
+{
+	const auto wanted = lowered(path);
+	for (const auto &device : tree)
+		for (const auto &item : device.interfaces)
+			if (lowered(item.path) == wanted)
+				return {{&device, &item}, success};
+	return {{}, wanted.starts_with(u"\\\\?\\") && wanted.find(u"#{") != wanted.npos ? no_such_interface : invalid_data};
+}
