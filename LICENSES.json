@@ -1488,6 +1488,7 @@
         "native/guest/raven-small/schannel.def",
         "native/guest/raven-small/schedcli.def",
         "native/guest/raven-small/sechost.def",
+        "native/guest/raven-small/sfc_os.c",
         "native/guest/raven-small/snmpapi.c",
         "native/guest/raven-small/softpub.def",
         "native/guest/raven-small/srvcli.def",
