@@ -81,3 +81,58 @@ static int ink(int weight)
 	DeleteDC(dc);
 	return count;
 }
+
+int raven_entry(void)
+{
+	WCHAR path[MAX_PATH + 16];
+	char narrow_path[MAX_PATH + 16];
+	DWORD length = GetModuleFileNameW(NULL, path, MAX_PATH), size, done, faces = 0;
+	while (length && path[length - 1] != '\\')
+		--length;
+	lstrcpyW(path + length, L"font.ttf");
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	CHECK(file != INVALID_HANDLE_VALUE);
+	CHECK(ReadFile(file, font, sizeof font, &size, NULL) && size > 1000 && size < sizeof font);
+	CloseHandle(file);
+	rename_font(font, size);
+	lstrcpyW(path + length, L"own.ttf");
+	file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	CHECK(file != INVALID_HANDLE_VALUE && WriteFile(file, font, size, &done, NULL) && done == size);
+	CloseHandle(file);
+	WideCharToMultiByte(CP_ACP, 0, path, -1, narrow_path, sizeof narrow_path, NULL, NULL);
+
+	const HDC dc = CreateCompatibleDC(NULL);
+	CHECK(!is_fixed(dc, -20, 400, FALSE) && !listed(dc));
+	CHECK(AddFontResourceExW(path, FR_PRIVATE | FR_NOT_ENUM, NULL) == 1);
+	CHECK(is_fixed(dc, -20, 400, FALSE) && is_fixed(dc, 30, 400, FALSE) && is_fixed(dc, -20, 700, TRUE) && !listed(dc));
+	/* The cell of a positive height is that high, and the family's lone face is thickened for a bold text. */
+	const HFONT made = CreateFontW(30, 0, 0, 0, 400, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, 0, 0, own_wide);
+	const HGDIOBJ before = SelectObject(dc, made);
+	TEXTMETRICW metrics;
+	CHECK(GetTextMetricsW(dc, &metrics) && metrics.tmHeight == 30 && !(metrics.tmPitchAndFamily & TMPF_FIXED_PITCH));
+	CHECK(GetFontData(dc, 0, 0, NULL, 0) == size);
+	WCHAR face[LF_FACESIZE];
+	CHECK(GetTextFaceW(dc, LF_FACESIZE, face) && !lstrcmpW(face, own_wide));
+	DeleteObject(SelectObject(dc, before));
+	const int regular = ink(400), bold = ink(700);
+	CHECK(regular > 100 && bold > regular + 20);
+	/* Another way of adding is another font to remove. */
+	CHECK(!RemoveFontResourceExW(path, FR_PRIVATE, NULL) && is_fixed(dc, -20, 400, FALSE));
+	CHECK(RemoveFontResourceExW(path, FR_PRIVATE | FR_NOT_ENUM, NULL) && !is_fixed(dc, -20, 400, FALSE));
+
+	CHECK(AddFontResourceA(narrow_path) == 1 && AddFontResourceW(path) == 1 && listed(dc) && is_fixed(dc, -20, 400, FALSE));
+	CHECK(RemoveFontResourceW(path) && is_fixed(dc, -20, 400, FALSE));
+	CHECK(RemoveFontResourceA(narrow_path) && !is_fixed(dc, -20, 400, FALSE) && !RemoveFontResourceW(path) && !listed(dc));
+
+	const HANDLE held = AddFontMemResourceEx(font, size, NULL, &faces);
+	CHECK(held && faces == 1);
+	/* The program may let go of the bytes. */
+	SecureZeroMemory(font, size);
+	CHECK(is_fixed(dc, -20, 400, FALSE) && !listed(dc));
+	CHECK(RemoveFontMemResourceEx(held) && !is_fixed(dc, -20, 400, FALSE));
+
+	CHECK(!AddFontResourceExW(L"C:\\nowhere.ttf", FR_PRIVATE, NULL));
+	CHECK(!AddFontResourceExW(L"C:\\Windows", 0, NULL));
+	DeleteDC(dc);
+	return 0;
+}
