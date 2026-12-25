@@ -279,3 +279,97 @@ static INT64 next_of_task(const task *self, INT64 from)
 	}
 	return best;
 }
+
+static BOOL has_trigger(const task *self, BOOL of_time)
+{
+	for (WORD at = 0; at < self->trigger_count; ++at)
+		if (is_time_trigger(self->triggers[at].TriggerType) == of_time && !(self->triggers[at].rgFlags & TASK_TRIGGER_FLAG_DISABLED))
+			return TRUE;
+	return FALSE;
+}
+
+/* Whether nothing but what happens can start the task, or nothing at all. */
+static HRESULT without_time(const task *self) { return has_trigger(self, FALSE) ? SCHED_S_EVENT_TRIGGER : SCHED_S_TASK_NO_VALID_TRIGGERS; }
+
+static HRESULT WINAPI task_run_times(ITask *face, const LPSYSTEMTIME begin, const LPSYSTEMTIME end, WORD *count, LPSYSTEMTIME *out)
+{
+	const task *const self = task_of(face);
+	if (!begin || !count || !out || !*count || *count > MOST_LISTED)
+		return E_INVALIDARG;
+	const WORD wanted = *count;
+	const INT64 last = end ? minutes_of(end) : NO_TIME;
+	*count = 0;
+	*out = NULL;
+	if (self->flags & TASK_FLAG_DISABLED)
+		return SCHED_S_TASK_DISABLED;
+	for (WORD at = 0; at < self->trigger_count; ++at)
+		if (self->triggers[at].wBeginYear < FIRST_YEAR)
+			return E_INVALIDARG;
+	SYSTEMTIME *const times = CoTaskMemAlloc(wanted * sizeof *times);
+	if (!times)
+		return E_OUTOFMEMORY;
+	/* A time in the middle of a minute is after that minute began. */
+	INT64 from = minutes_of(begin) + (begin->wSecond || begin->wMilliseconds);
+	for (INT64 time; *count < wanted && (time = next_of_task(self, from)) != NO_TIME && (last == NO_TIME || time < last); from = time + 1)
+		time_of(time, times + (*count)++);
+	if (*count) {
+		*out = times;
+		return *count == wanted ? S_OK : S_FALSE;
+	}
+	CoTaskMemFree(times);
+	return has_trigger(self, TRUE) ? S_FALSE : without_time(self);
+}
+
+static HRESULT WINAPI task_next_run(ITask *face, SYSTEMTIME *out)
+{
+	const task *const self = task_of(face);
+	SYSTEMTIME now;
+	if (!out)
+		return E_INVALIDARG;
+	memset(out, 0, sizeof *out);
+	if (self->flags & TASK_FLAG_DISABLED)
+		return SCHED_S_TASK_DISABLED;
+	GetLocalTime(&now);
+	const INT64 time = next_of_task(self, minutes_of(&now) + 1);
+	if (time == NO_TIME)
+		return without_time(self);
+	time_of(time, out);
+	return S_OK;
+}
+
+static HRESULT WINAPI task_set_idle(ITask *face, WORD wait, WORD deadline)
+{
+	task *const self = task_of(face);
+	self->idle_wait = wait;
+	self->idle_deadline = deadline;
+	self->changed = TRUE;
+	return S_OK;
+}
+static HRESULT WINAPI task_get_idle(ITask *face, WORD *wait, WORD *deadline)
+{
+	if (!wait || !deadline)
+		return E_INVALIDARG;
+	*wait = task_of(face)->idle_wait;
+	*deadline = task_of(face)->idle_deadline;
+	return S_OK;
+}
+
+static HRESULT WINAPI task_run(ITask *face) { return run_task(task_of(face)); }
+static HRESULT WINAPI task_terminate(ITask *face) { return end_task(task_of(face)); }
+static HRESULT WINAPI task_edit(ITask *face, HWND parent, DWORD reserved) { return E_NOTIMPL; }
+
+static HRESULT WINAPI task_last_run(ITask *face, SYSTEMTIME *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = task_of(face)->last_run;
+	return out->wYear ? S_OK : SCHED_S_TASK_HAS_NOT_RUN;
+}
+
+static HRESULT WINAPI task_get_status(ITask *face, HRESULT *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = task_of(face)->status;
+	return S_OK;
+}
