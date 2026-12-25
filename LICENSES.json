@@ -1269,6 +1269,7 @@
         "native/guest/raven-msado15/recordset.c",
         "native/guest/raven-msado15/resources.rc",
         "native/guest/raven-msado15/run.c",
+        "native/guest/raven-msado15/stream.c",
         "native/guest/raven-msado15/table.c",
         "native/guest/raven-msado15/update.c",
         "native/guest/raven-msdasql/accessor.c",
