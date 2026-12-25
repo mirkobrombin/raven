@@ -87,3 +87,97 @@ static HRESULT WINAPI older_outputs(IXAudio2Voice *iface, const older_sends *giv
 }
 
 static void WINAPI older_state(IXAudio2SourceVoice *iface, XAUDIO2_VOICE_STATE *state) { source_state(iface, state, 0); }
+
+static HRESULT WINAPI first_submit(IXAudio2SourceVoice *iface, const XAUDIO2_BUFFER *buffer, const XAUDIO2_BUFFER_WMA *wma)
+{
+	XAUDIO2_BUFFER counted;
+	if (!buffer)
+		return E_INVALIDARG;
+	counted = *buffer;
+	if (counted.LoopCount > XAUDIO2_MAX_LOOP_COUNT)
+		counted.LoopCount = counted.LoopCount == LOOPS_WITHOUT_END_FIRST ? XAUDIO2_LOOP_INFINITE : XAUDIO2_MAX_LOOP_COUNT;
+	return source_submit(iface, &counted, wma);
+}
+
+static HRESULT WINAPI first_get_matrix(IXAudio2Voice *iface, IXAudio2Voice *target, UINT32 sources, UINT32 targets, float *matrix)
+{
+	source_voice_vtbl.GetOutputMatrix((IXAudio2SourceVoice *)iface, target, sources, targets, matrix);
+	return S_OK;
+}
+
+/* The methods of the voices of 2.0, of 2.1 to 2.3 and of 2.4 to 2.7, made from those of 2.9 when the first engine is. */
+static const void *voice_tables[3][SOURCE_METHODS];
+
+static UINT32 table_of(UINT32 version) { return HAS_SEND_FLAGS(version) ? 2 : version ? 1 : 0; }
+const void *older_voice(enum voice_kind kind, UINT32 version) { return voice_tables[table_of(version)]; }
+
+static void make_voice_tables(void)
+{
+	const void *methods[SOURCE_METHODS];
+	memcpy(methods, &source_voice_vtbl, sizeof methods);
+	methods[VOICE_DETAILS] = older_get_details;
+	methods[SOURCE_STATE] = older_state;
+	memcpy(voice_tables[2], methods, sizeof methods);
+	methods[VOICE_OUTPUTS] = older_outputs;
+	for (UINT32 table = 0; table < 2; ++table) {
+		if (!table) {
+			methods[VOICE_MATRIX] = first_get_matrix;
+			methods[SOURCE_SUBMIT] = first_submit;
+		} else {
+			methods[VOICE_MATRIX] = ((const void *const *)&source_voice_vtbl)[VOICE_MATRIX];
+			methods[SOURCE_SUBMIT] = source_submit;
+		}
+		memcpy(voice_tables[table], methods, VOICE_OUTPUT_FILTERS * sizeof *methods);
+		memcpy(voice_tables[table] + VOICE_OUTPUT_FILTERS, methods + VOICE_OUTPUT_FILTERS + OUTPUT_FILTERS,
+			(SOURCE_METHODS - VOICE_OUTPUT_FILTERS - OUTPUT_FILTERS) * sizeof *methods);
+	}
+}
+
+/* ---- the engine ---- */
+
+typedef struct older_device {
+	WCHAR id[256], name[256];
+	UINT32 role;
+	WAVEFORMATEXTENSIBLE format;
+} older_device;
+
+/* The default device plays for consoles, multimedia, communications and games. */
+#define EVERY_ROLE 0xf
+
+static engine *from_older(void *iface) { return CONTAINING_RECORD(iface, engine, older); }
+#define NEWER(iface) (&from_older(iface)->IXAudio2_iface)
+
+static HRESULT WINAPI older_query(void *iface, REFIID iid, void **out) { return IXAudio2_QueryInterface(NEWER(iface), iid, out); }
+static ULONG WINAPI older_add(void *iface) { return IXAudio2_AddRef(NEWER(iface)); }
+static ULONG WINAPI older_release(void *iface) { return IXAudio2_Release(NEWER(iface)); }
+
+static IMMDevice *default_device(void)
+{
+	IMMDeviceEnumerator *devices;
+	IMMDevice *device = NULL;
+	if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void **)&devices)))
+		return NULL;
+	if (FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(devices, eRender, eMultimedia, &device)))
+		device = NULL;
+	IMMDeviceEnumerator_Release(devices);
+	return device;
+}
+
+static HRESULT WINAPI older_device_count(void *iface, UINT32 *out)
+{
+	IMMDevice *const device = default_device();
+	if (!out)
+		return E_INVALIDARG;
+	*out = device != NULL;
+	if (device)
+		IMMDevice_Release(device);
+	return S_OK;
+}
+
+static void copy_text(WCHAR *to, const WCHAR *from, UINT32 size)
+{
+	UINT32 index = 0;
+	for (; from && from[index] && index + 1 < size; ++index)
+		to[index] = from[index];
+	to[index] = 0;
+}
