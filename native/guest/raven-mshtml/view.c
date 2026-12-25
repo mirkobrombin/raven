@@ -1072,3 +1072,19 @@ HRESULT show_view(document *page, HWND parent, const RECT *box)
 	}
 	return S_OK;
 }
+
+void hide_view(document *page)
+{
+	node *const active = page->active;
+	if (active && active->control)
+		close_field(active);
+	if (page->window)
+		DestroyWindow(page->window);
+}
+
+BOOL register_views(void)
+{
+	WNDCLASSW view = {CS_DBLCLKS, view_proc, 0, 0, module, NULL, NULL, NULL, NULL, VIEW_CLASS};
+	WNDCLASSW messages = {0, messages_proc, 0, 0, module, NULL, NULL, NULL, NULL, MESSAGES_CLASS};
+	return RegisterClassW(&view) && RegisterClassW(&messages);
+}
