@@ -464,3 +464,93 @@ void painter::draw_borders(uint_ptr dc, const borders &borders, const position &
 		}
 	}
 }
+
+void painter::draw_list_marker(uint_ptr dc, const list_marker &marker)
+{
+	const HDC to = reinterpret_cast<HDC>(dc);
+	const RECT box = box_of(marker.pos);
+	if (!marker.image.empty()) {
+		if (host.picture_draw)
+			host.picture_draw(host.context, marker.image.c_str(), marker.baseurl ? marker.baseurl : "", to, &box);
+		return;
+	}
+	if (marker.marker_type == list_style_type_square) {
+		fill(to, box, marker.color);
+	} else if (marker.marker_type == list_style_type_disc || marker.marker_type == list_style_type_circle) {
+		const HPEN pen = CreatePen(PS_SOLID, 1, plain(marker.color));
+		const HBRUSH brush = marker.marker_type == list_style_type_disc ? CreateSolidBrush(plain(marker.color)) : nullptr;
+		const HGDIOBJ old_pen = SelectObject(to, pen), old_brush = SelectObject(to, brush ? HGDIOBJ(brush) : GetStockObject(NULL_BRUSH));
+		Ellipse(to, box.left, box.top, box.right, box.bottom);
+		SelectObject(to, old_brush);
+		SelectObject(to, old_pen);
+		if (brush)
+			DeleteObject(brush);
+		DeleteObject(pen);
+	}
+}
+
+void painter::set_clip(const position &place, const border_radiuses &radius)
+{
+	const RECT box = box_of(place);
+	const HRGN region = round_region(box, radius);
+	SaveDC(target);
+	ExtSelectClipRgn(target, region, RGN_AND);
+	DeleteObject(region);
+}
+
+void painter::del_clip() { RestoreDC(target, -1); }
+
+/* ---- pictures and style sheets ---- */
+
+void painter::load_image(const char *, const char *, bool) {}
+
+void painter::get_image_size(const char *address, const char *from, size &size)
+{
+	SIZE found = {};
+	if (address && *address && host.picture_size && host.picture_size(host.context, address, from ? from : "", &found)) {
+		size.width = pixel_t(found.cx);
+		size.height = pixel_t(found.cy);
+	} else {
+		size.width = size.height = 0;
+	}
+}
+
+void painter::set_base_url(const char *address) { base = address ? address : ""; }
+
+void painter::import_css(string &text, const string &address, string &from)
+{
+	char *found = nullptr;
+	char *const sheet = host.style_sheet ? host.style_sheet(host.context, address.c_str(), from.empty() ? base.c_str() : from.c_str(), &found) : nullptr;
+	text = sheet ? sheet : "";
+	if (found)
+		from = found;
+	if (sheet)
+		HeapFree(GetProcessHeap(), 0, sheet);
+	if (found)
+		HeapFree(GetProcessHeap(), 0, found);
+}
+
+/* ---- what the library over this one does by itself ---- */
+
+void painter::set_caption(const char *) {}
+void painter::link(const std::shared_ptr<document> &, const element::ptr &) {}
+void painter::on_anchor_click(const char *, const element::ptr &) {}
+void painter::on_mouse_event(const element::ptr &, litehtml::mouse_event) {}
+void painter::set_cursor(const char *) {}
+
+/* ---- the window ---- */
+
+void painter::get_viewport(position &viewport) const { viewport = position(0, 0, pixel_t(width), pixel_t(height)); }
+
+void painter::get_media_features(media_features &media) const
+{
+	media.type = media_type_screen;
+	media.width = pixel_t(width);
+	media.height = pixel_t(height);
+	media.device_width = pixel_t(GetSystemMetrics(SM_CXSCREEN));
+	media.device_height = pixel_t(GetSystemMetrics(SM_CYSCREEN));
+	media.color = 8;
+	media.color_index = 256;
+	media.monochrome = 0;
+	media.resolution = 96;
+}
