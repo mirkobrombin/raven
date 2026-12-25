@@ -165,3 +165,63 @@ static int threads()
 	CHECK(ready.wait_for(held, std::chrono::milliseconds(20)) == std::cv_status::timeout);
 	return 0;
 }
+
+static int files()
+{
+	namespace fs = std::filesystem;
+	const fs::path folder = fs::temp_directory_path() / "raven-cxx-library";
+	fs::remove_all(folder);
+	CHECK(fs::create_directories(folder / "inner"));
+	{
+		std::ofstream out(folder / "inner" / "file.txt");
+		out << "one\ntwo\n";
+	}
+	std::ifstream in(folder / "inner" / "file.txt");
+	std::string line;
+	int lines = 0;
+	while (std::getline(in, line))
+		++lines;
+	in.close();
+	CHECK(lines == 2 && fs::file_size(folder / "inner" / "file.txt") == 10);
+	int entries = 0;
+	for (const auto &entry : fs::recursive_directory_iterator(folder))
+		entries += entry.exists();
+	CHECK(entries == 2);
+	fs::rename(folder / "inner" / "file.txt", folder / "moved.txt");
+	CHECK(fs::exists(folder / "moved.txt") && !fs::exists(folder / "inner" / "file.txt"));
+	const auto age = fs::file_time_type::clock::now() - fs::last_write_time(folder / "moved.txt");
+	CHECK(age < std::chrono::hours(1) && age > -std::chrono::hours(1));
+	CHECK(fs::remove_all(folder) == 3);
+	std::error_code error;
+	(void)fs::file_size(folder, error);
+	CHECK(error);
+	return 0;
+}
+
+static int rest()
+{
+	std::pmr::monotonic_buffer_resource pool;
+	std::pmr::vector<std::pmr::string> names(&pool);
+	names.emplace_back("a name long enough to need memory of its own");
+	CHECK(names.front().get_allocator().resource() == &pool);
+	CHECK(std::abs(std::riemann_zeta(2.0) - 1.6449340668482264) < 1e-12);
+	CHECK(std::random_device{}() != std::random_device{}() || std::random_device{}() != std::random_device{}());
+	const auto start = std::chrono::steady_clock::now();
+	std::this_thread::sleep_for(std::chrono::milliseconds(15));
+	CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(14));
+	std::map<std::string, int> counts;
+	std::istringstream words("b a b c b");
+	for (std::string word; words >> word;)
+		++counts[word];
+	CHECK(counts.size() == 3 && counts["b"] == 3);
+	return 0;
+}
+
+int main()
+{
+	for (const auto part : {text, exceptions, threads, files, rest})
+		if (const int failed = part())
+			return failed;
+	std::cout << "C++ library ok after " << check << " checks" << std::endl;
+	return 0;
+}
