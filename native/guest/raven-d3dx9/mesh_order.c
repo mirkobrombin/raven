@@ -96,3 +96,57 @@ HRESULT order_faces(const DWORD *indices, UINT faces, UINT vertices, DWORD *orde
 	FREE(users);
 	FREE(place);
 	FREE(done);
+	return D3D_OK;
+}
+
+static DWORD *widen(const void *indices, UINT count, UINT vertices, BOOL wide)
+{
+	DWORD *const own = ALLOC(MAX(count, 1) * sizeof *own);
+	for (UINT index = 0; own && index < count; ++index) {
+		own[index] = wide ? ((const DWORD *)indices)[index] : ((const WORD *)indices)[index];
+		if (own[index] >= vertices) {
+			FREE(own);
+			return NULL;
+		}
+	}
+	return own;
+}
+
+HRESULT WINAPI D3DXOptimizeFaces(const void *indices, UINT faces, UINT vertices, BOOL wide, DWORD *remap)
+{
+	if (!indices || !faces || !vertices || !remap || (!wide && faces >= 0x8000))
+		return D3DERR_INVALIDCALL;
+	DWORD *const own = widen(indices, faces * 3, vertices, wide);
+	const HRESULT result = own ? order_faces(own, faces, vertices, remap) : D3DERR_INVALIDCALL;
+	FREE(own);
+	return result;
+}
+
+/* The vertices in the order the faces first use them; those no face uses are nowhere, at the end. */
+HRESULT WINAPI D3DXOptimizeVertices(const void *indices, UINT faces, UINT vertices, BOOL wide, DWORD *remap)
+{
+	UINT count = 0;
+	if (!indices || !faces || !vertices || !remap || (!wide && faces >= 0x8000))
+		return D3DERR_INVALIDCALL;
+	DWORD *const own = widen(indices, faces * 3, vertices, wide);
+	BYTE *const seen = ALLOC(vertices);
+	if (own && seen) {
+		for (UINT corner = 0; corner < faces * 3; ++corner)
+			if (!seen[own[corner]]) {
+				seen[own[corner]] = 1;
+				remap[count++] = own[corner];
+			}
+		while (count < vertices)
+			remap[count++] = NOWHERE;
+	}
+	FREE(seen);
+	FREE(own);
+	return own && seen ? D3D_OK : E_OUTOFMEMORY;
+}
+
+/* ---- strips ---- */
+
+typedef struct {
+	DWORD *indices, *lengths;
+	DWORD count, strips;
+} strip_list;
