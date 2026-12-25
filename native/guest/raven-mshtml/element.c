@@ -1881,3 +1881,30 @@ static const tag_info tags[] = {
 	{L"tbody", &section_class, TAG_BLOCK},
 	{L"td", &cell_class, TAG_BLOCK},
 	{L"textarea", &text_area_class, TAG_FIELD},
+	{L"tfoot", &section_class, TAG_BLOCK},
+	{L"th", &cell_class, TAG_BLOCK},
+	{L"thead", &section_class, TAG_BLOCK},
+	{L"title", &title_class, TAG_BLOCK},
+	{L"tr", &row_class, TAG_BLOCK},
+	{L"tt", &phrase_class, 0},
+	{L"u", &phrase_class, 0},
+	{L"ul", &unordered_class, TAG_BLOCK},
+	{L"var", &phrase_class, 0},
+	{L"wbr", &generic_class, TAG_VOID},
+	{L"xmp", &block_class, TAG_BLOCK | TAG_RAW}};
+
+const tag_info *find_tag(const WCHAR *name)
+{
+	static const tag_info unknown = {L"", &generic_class, 0};
+	int low = 0, high = ARRAYSIZE(tags);
+	while (low < high) {
+		const int middle = (low + high) / 2, order = CompareStringOrdinal(tags[middle].name, -1, name, -1, TRUE) - CSTR_EQUAL;
+		if (!order)
+			return tags + middle;
+		if (order < 0)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return &unknown;
+}
