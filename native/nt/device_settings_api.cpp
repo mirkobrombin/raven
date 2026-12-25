@@ -355,3 +355,90 @@ void register_interfaces(ApiRegistry &registry, NativeRegistry &hive, const Node
 		});
 	}
 }
+
+void register_device_keys(ApiRegistry &registry, NativeRegistry &hive, const Nodes &nodes, const std::string &end, uint32_t more)
+{
+	registry.add("CM_Open_DevNode_Key" + end, 6 + more, [&hive, nodes](ApiCall &call) {
+		constexpr uint32_t software = 1, user = 0x100, configuration = 0x200;
+		const uint32_t kind = call.u32(5);
+		if (!call[4] || kind & ~(software | user | configuration)) {
+			call.ret(call[4] ? invalid_flag : invalid_pointer);
+			return;
+		}
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(0));
+		if (!device || device == &tree->front() || (kind & software && device->driver.empty())) {
+			call.store_pointer(call[4], 0);
+			call.ret(device ? no_such_key : invalid_node);
+			return;
+		}
+		// What belongs to the driver lies with its class, and what belongs to the device with its name.
+		const auto path = kind & software ? std::u16string(class_root) + u"\\" + device->driver
+			: u"SYSTEM\\CurrentControlSet\\Enum\\" + device->instance + u"\\Device Parameters";
+		call.ret(open_key(call, hive, path, call.u32(3), call[4]));
+	});
+	registry.add("CM_Delete_DevNode_Key" + end, 3 + more, [nodes](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto *device = nodes->find(*tree, call.u32(0));
+		call.ret(!device ? invalid_node : device == &tree->front() ? success : access_denied);
+	});
+	for (const bool wide : {false, true})
+		registry.add("CM_Get_DevNode_Custom_Property" + end + (wide ? "W" : "A"), 6 + more, [nodes](ApiCall &call) {
+			const bool known = nodes->find(*nodes->devices(), call.u32(0));
+			if (known && call[1] && call[4])
+				call.store<uint32_t>(call[4], 0);
+			call.ret(!known ? invalid_node : call[1] && call[4] ? no_such_value : invalid_pointer);
+		});
+}
+
+void register_changes(ApiRegistry &registry, const Nodes &nodes, const std::string &end, uint32_t more)
+{
+	// Each request, with its words, which of them is the device, and the answers for the root and for the others.
+	struct Request {
+		std::string name;
+		uint32_t words, device, root, other;
+	};
+	const Request requests[] = {{"CM_Disable_DevNode" + end, 2, 0, failure, access_denied}, {"CM_Enable_DevNode" + end, 2, 0, invalid_node, success},
+		{"CM_Setup_DevNode" + end, 2, 0, success, success}, {"CM_Uninstall_DevNode" + end, 2, 0, access_denied, access_denied},
+		{"CM_Set_DevNode_Problem" + end, 3, 0, access_denied, access_denied}, {"CM_Register_Device_Driver" + end, 2, 0, access_denied, access_denied},
+		{"CM_Set_DevNode_Registry_Property" + end + "A", 5, 0, access_denied, access_denied},
+		{"CM_Set_DevNode_Registry_Property" + end + "W", 5, 0, access_denied, access_denied},
+		{"CM_Set_DevNode_Property" + end + "W", 6, 0, access_denied, access_denied}, {"CM_Add_ID" + end + "A", 3, 0, access_denied, access_denied},
+		{"CM_Add_ID" + end + "W", 3, 0, access_denied, access_denied}, {"CM_Install_DevNode" + end + "W", 8, 0, access_denied, access_denied}};
+	for (const auto &request : requests)
+		registry.add(request.name, request.words + more, [nodes, root = request.root, other = request.other](ApiCall &call) {
+			const auto tree = nodes->devices();
+			const auto *device = nodes->find(*tree, call.u32(0));
+			call.ret(!device ? uint32_t(invalid_node) : device == &tree->front() ? root : other);
+		});
+	registry.add("CM_Reenumerate_DevNode" + end, 2 + more, [nodes](ApiCall &call) {
+		call.ret(!nodes->find(*nodes->devices(), call.u32(0)) ? invalid_node : call.u32(1) & ~7U ? invalid_flag : success);
+	});
+	for (const auto &[name, words] : {std::pair("CM_Remove_SubTree", 2U), std::pair("CM_Query_Remove_SubTree", 2U), std::pair("CM_Move_DevNode", 3U)})
+		registry.add(name + end, words + more, [](ApiCall &call) { call.ret(no_services); });
+	for (const bool wide : {false, true}) {
+		const std::string name = end + (wide ? "W" : "A");
+		// Taking a device away is vetoed, for the reason that the program has not the rights: 12 of PNP_VETO_TYPE.
+		for (const char *start : {"CM_Query_And_Remove_SubTree", "CM_Request_Device_Eject"})
+			registry.add(start + name, 5 + more, [nodes, wide](ApiCall &call) {
+				const auto tree = nodes->devices();
+				const auto *device = nodes->find(*tree, call.u32(0));
+				if (!device) {
+					call.ret(invalid_node);
+					return;
+				}
+				const bool root = device == &tree->front();
+				if (call[1])
+					call.store<uint32_t>(call[1], root ? 0 : 12);
+				if (call[2] && call.u32(3)) {
+					auto text = root ? std::u16string() : device->instance;
+					text.resize(std::min<size_t>(text.size(), call.u32(3) - 1));
+					call.write(call[2], characters(text + u'\0', wide));
+				}
+				call.ret(root ? failure : remove_vetoed);
+			});
+		registry.add("CM_Create_DevNode" + name, 4 + more, [wide](ApiCall &call) {
+			call.ret(!call[0] || !call[1] ? invalid_pointer : names_device(text_at(call, call[1], wide)) ? access_denied : invalid_identifier);
+		});
+	}
+}
