@@ -168,3 +168,97 @@ static BOOL read_vector(Reader *reader, VARTYPE kind, CAC *vector)
 	}
 	return TRUE;
 }
+
+/* Whether the kind is one a property set can hold. The streams and storages of a set are named by a text. */
+static BOOL read_value(Reader *reader, PROPVARIANT *value)
+{
+	const VARTYPE type = (VARTYPE)read_number(reader);
+	const ULONG size = plain_size(type);
+	memset(value, 0, sizeof *value);
+	value->vt = type;
+	if (type & VT_VECTOR)
+		return read_vector(reader, type & VT_TYPEMASK, &value->cac);
+	if (size) {
+		memcpy(&value->lVal, reader->at, size);
+		reader->at += (size + 3) & ~3U;
+		return TRUE;
+	}
+	switch (type) {
+	case VT_EMPTY:
+	case VT_NULL:
+		return TRUE;
+	case VT_BSTR:
+		value->bstrVal = read_string(reader);
+		return TRUE;
+	case VT_LPSTR:
+		value->pszVal = read_narrow(reader);
+		return TRUE;
+	case VT_LPWSTR:
+		value->pwszVal = read_bytes(reader, read_number(reader) * sizeof(WCHAR));
+		return TRUE;
+	case VT_CLSID:
+		value->puuid = read_bytes(reader, sizeof(CLSID));
+		return TRUE;
+	case VT_BLOB:
+	case VT_BLOB_OBJECT:
+		value->blob.cbSize = read_number(reader);
+		value->blob.pBlobData = read_bytes(reader, value->blob.cbSize);
+		return TRUE;
+	case VT_CF:
+		if ((value->pclipdata = take_memory(reader, sizeof *value->pclipdata)))
+			read_clip(reader, value->pclipdata);
+		return TRUE;
+	case VT_DECIMAL:
+		memcpy(value, reader->at, sizeof(DECIMAL));
+		value->vt = type;
+		reader->at += sizeof(DECIMAL);
+		return TRUE;
+	case VT_STREAM:
+	case VT_STORAGE:
+	case VT_STREAMED_OBJECT:
+	case VT_STORED_OBJECT:
+		value->pszVal = read_narrow(reader);
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/* Says whether the value only names where it is: a stream or a storage of the set. */
+BOOLEAN WINAPI StgConvertPropertyToVariant(const void *property, USHORT page, PROPVARIANT *value, Allocator *memory)
+{
+	Reader reader = {property, memory, page, FALSE};
+	const BOOL known = read_value(&reader, value);
+	if (!known || reader.failed) {
+		const VARTYPE type = value->vt;
+		memset(value, 0, sizeof *value);
+		SetLastError(known ? ERROR_NOT_ENOUGH_MEMORY : ERROR_NOT_SUPPORTED);
+		return type >= VT_STREAM && type <= VT_STORED_OBJECT;
+	}
+	return value->vt >= VT_STREAM && value->vt <= VT_STORED_OBJECT;
+}
+
+/* ---- writing ---- */
+
+/* The bytes are counted also when there is no more room for them. */
+typedef struct {
+	BYTE *place;
+	ULONG room, used;
+	USHORT page;
+} Writer;
+
+static void put(Writer *writer, const void *bytes, ULONG size)
+{
+	const ULONG padded = (size + 3) & ~3U;
+	if (writer->place && writer->used + padded <= writer->room) {
+		memset(writer->place + writer->used, 0, padded);
+		if (size)
+			memcpy(writer->place + writer->used, bytes, size);
+	}
+	writer->used += padded;
+}
+
+static void put_number(Writer *writer, ULONG number)
+{
+	put(writer, &number, sizeof number);
+}
