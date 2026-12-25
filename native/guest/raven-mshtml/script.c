@@ -157,3 +157,100 @@ static HRESULT WINAPI services_QueryInterface(IServiceProvider *face, REFIID rii
 
 static ULONG WINAPI services_AddRef(IServiceProvider *face) { return site_AddRef(&of_services(face)->site); }
 static ULONG WINAPI services_Release(IServiceProvider *face) { return site_Release(&of_services(face)->site); }
+
+static HRESULT WINAPI services_QueryService(IServiceProvider *face, REFGUID service, REFIID riid, void **out)
+{
+	document *const page = of_services(face)->page;
+	*out = NULL;
+	if (!page)
+		return E_UNEXPECTED;
+	if (IsEqualGUID(service, &IID_IInternetHostSecurityManager))
+		return host_manager_create(page, riid, out);
+	return site_service(page, service, riid, out);
+}
+
+static IServiceProviderVtbl services_methods = {services_QueryInterface, services_AddRef, services_Release, services_QueryService};
+
+/* ---- engines ---- */
+
+/* The engine for a language of the markup: NULL for what is no script at all. */
+static const WCHAR *engine_of(const WCHAR *language)
+{
+	if (!language || !*language)
+		return L"JScript";
+	if (!StrCmpNIW(language, L"text/", 5))
+		language += 5;
+	else if (!StrCmpNIW(language, L"application/", 12))
+		language += 12;
+	if (!StrCmpNIW(language, L"x-", 2))
+		language += 2;
+	if (!StrCmpNIW(language, L"javascript", 10) || !StrCmpNIW(language, L"jscript", 7) || !StrCmpNIW(language, L"ecmascript", 10) ||
+		!StrCmpNIW(language, L"livescript", 10))
+		return L"JScript";
+	return !StrCmpNIW(language, L"vbs", 3) ? L"VBScript" : NULL;
+}
+
+static script_engine *find_engine(document *page, const WCHAR *language, BOOL make)
+{
+	const WCHAR *const name = engine_of(language);
+	script_engine *one;
+	script_site *site;
+	IObjectSafety *safety;
+	CLSID clsid;
+	if (!name)
+		return NULL;
+	for (one = page->engines; one; one = one->next)
+		if (!lstrcmpW(one->language, name))
+			return one;
+	if (!make || page->closing || FAILED(CLSIDFromProgID(name, &clsid)) || !(one = allocate(sizeof *one)))
+		return NULL;
+	if (!(site = allocate(sizeof *site))) {
+		release_memory(one);
+		return NULL;
+	}
+	site->site.lpVtbl = &site_methods;
+	site->place.lpVtbl = &place_methods;
+	site->services.lpVtbl = &services_methods;
+	site->references = 1;
+	site->page = page;
+	if (FAILED(CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IActiveScript, (void **)&one->engine)) ||
+		FAILED(IActiveScript_QueryInterface(one->engine, &IID_IActiveScriptParse, (void **)&one->parser)) ||
+		FAILED(IActiveScript_SetScriptSite(one->engine, &site->site)) || FAILED(one->parser->lpVtbl->InitNew(one->parser)) ||
+		FAILED(IActiveScript_AddNamedItem(one->engine, L"window", SCRIPTITEM_ISVISIBLE | SCRIPTITEM_ISSOURCE | SCRIPTITEM_GLOBALMEMBERS)) ||
+		FAILED(IActiveScript_SetScriptState(one->engine, SCRIPTSTATE_CONNECTED))) {
+		if (one->parser)
+			one->parser->lpVtbl->Release(one->parser);
+		if (one->engine)
+			IActiveScript_Release(one->engine);
+		IActiveScriptSite_Release(&site->site);
+		release_memory(one);
+		return NULL;
+	}
+	/* The engine asks this site before it makes objects for a script. */
+	if (SUCCEEDED(IActiveScript_QueryInterface(one->engine, &IID_IObjectSafety, (void **)&safety))) {
+		IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IDispatch, INTERFACE_USES_SECURITY_MANAGER | INTERFACE_USES_DISPEX,
+			INTERFACE_USES_SECURITY_MANAGER | INTERFACE_USES_DISPEX);
+		IObjectSafety_Release(safety);
+	}
+	one->language = copy_text(name);
+	one->visual = !lstrcmpW(name, L"VBScript");
+	one->site = site;
+	one->next = page->engines;
+	return page->engines = one;
+}
+
+void close_scripts(document *page)
+{
+	while (page->engines) {
+		script_engine *const one = page->engines;
+		page->engines = one->next;
+		one->site->page = NULL;
+		IActiveScript_Close(one->engine);
+		one->parser->lpVtbl->Release(one->parser);
+		IActiveScript_Release(one->engine);
+		IActiveScriptSite_Release(&one->site->site);
+		release_memory(one->language);
+		release_memory(one);
+	}
+	page->running = 0;
+}
