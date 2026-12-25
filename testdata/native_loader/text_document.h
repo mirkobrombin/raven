@@ -96,3 +96,97 @@ static HRESULT WINAPI store_query_insert(ITextStoreACP *self, LONG from, LONG to
 	*out_to = to;
 	return S_OK;
 }
+
+static HRESULT WINAPI store_selection(ITextStoreACP *self, ULONG index, ULONG count, TS_SELECTION_ACP *out, ULONG *fetched)
+{
+	*fetched = 0;
+	if (!lock)
+		return TS_E_NOLOCK;
+	*out = (TS_SELECTION_ACP){selected_from, selected_to, {TS_AE_END, FALSE}};
+	*fetched = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_select(ITextStoreACP *self, ULONG count, const TS_SELECTION_ACP *given)
+{
+	note(" select(%d,%d,%d)", given->acpStart, given->acpEnd, given->style.ase);
+	selected_from = given->acpStart;
+	selected_to = given->acpEnd;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_text(ITextStoreACP *self, LONG from, LONG to, WCHAR *plain, ULONG room, ULONG *copied, TS_RUNINFO *runs, ULONG run_room, ULONG *run_count, LONG *next)
+{
+	if (!lock)
+		return TS_E_NOLOCK;
+	if (from < 0 || from > length || to > length)
+		return TS_E_INVALIDPOS;
+	if (to < 0)
+		to = length;
+	*copied = 0;
+	*run_count = 0;
+	for (; from < to && *copied < room; ++from)
+		plain[(*copied)++] = text[from];
+	if (run_room && *copied) {
+		*runs = (TS_RUNINFO){*copied, TS_RT_PLAIN};
+		*run_count = 1;
+	}
+	*next = from;
+	return S_OK;
+}
+
+static void replace(LONG from, LONG to, const WCHAR *with, ULONG count, TS_TEXTCHANGE *change)
+{
+	const LONG after = length - to;
+	for (LONG index = 0; index < after && (LONG)count <= to - from; ++index)
+		text[from + count + index] = text[to + index];
+	for (LONG index = after; index-- > 0 && (LONG)count > to - from;)
+		text[from + count + index] = text[to + index];
+	for (ULONG index = 0; index < count; ++index)
+		text[from + index] = with[index];
+	length = from + count + after;
+	*change = (TS_TEXTCHANGE){from, to, from + count};
+}
+
+static HRESULT WINAPI store_set_text(ITextStoreACP *self, DWORD flags, LONG from, LONG to, const WCHAR *with, ULONG count, TS_TEXTCHANGE *change)
+{
+	note(" set(%x,%d,%d,%d)", flags, from, to, count);
+	if (lock != TS_LF_READWRITE)
+		return TS_E_NOLOCK;
+	replace(from, to, with, count, change);
+	return S_OK;
+}
+
+static HRESULT WINAPI store_none3(ITextStoreACP *self, LONG from, LONG to, IDataObject **out) { return E_NOTIMPL; }
+static HRESULT WINAPI store_embedded(ITextStoreACP *self, LONG at, REFGUID service, REFIID iid, IUnknown **out) { return E_NOTIMPL; }
+static HRESULT WINAPI store_query_embedded(ITextStoreACP *self, const GUID *service, const FORMATETC *format, BOOL *may) { *may = FALSE; return S_OK; }
+static HRESULT WINAPI store_embed(ITextStoreACP *self, DWORD flags, LONG from, LONG to, IDataObject *object, TS_TEXTCHANGE *change) { return E_NOTIMPL; }
+
+static HRESULT WINAPI store_insert(ITextStoreACP *self, DWORD flags, const WCHAR *with, ULONG count, LONG *from, LONG *to, TS_TEXTCHANGE *change)
+{
+	note(" insert(%x,%d)", flags, count);
+	if (flags & TS_IAS_QUERYONLY) {
+		*from = selected_from;
+		*to = selected_to;
+		return S_OK;
+	}
+	replace(selected_from, selected_to, with, count, change);
+	if (from)
+		*from = selected_from;
+	if (to)
+		*to = selected_from + count;
+	selected_from = selected_to = selected_from + count;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_insert_object(ITextStoreACP *self, DWORD flags, IDataObject *object, LONG *from, LONG *to, TS_TEXTCHANGE *change) { return E_NOTIMPL; }
+
+static HRESULT WINAPI store_attributes(ITextStoreACP *self, DWORD flags, ULONG count, const TS_ATTRID *names)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI store_attributes_at(ITextStoreACP *self, LONG at, ULONG count, const TS_ATTRID *names, DWORD flags)
+{
+	return S_OK;
+}
