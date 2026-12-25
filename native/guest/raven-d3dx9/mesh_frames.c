@@ -189,3 +189,97 @@ static void settle_directions(frame_work *own, DWORD flags)
 		}
 	}
 }
+
+HRESULT WINAPI D3DXComputeTangentFrameEx(ID3DXMesh *in, DWORD texture_usage, DWORD texture_index, DWORD u_usage, DWORD u_index, DWORD v_usage, DWORD v_index,
+	DWORD normal_usage, DWORD normal_index, DWORD flags, const DWORD *adjacency, float partial_edge, float singular_point, float normal_edge, ID3DXMesh **out,
+	ID3DXBuffer **mapping)
+{
+	const BOOL directions = u_usage != D3DX_DEFAULT || v_usage != D3DX_DEFAULT, in_place = (flags & D3DXTANGENT_GENERATE_IN_PLACE) != 0;
+	D3DXVECTOR4 *texture = NULL, *given = NULL;
+	frame_work own;
+	ID3DXMesh *to = in;
+	/* Vertices are never split where directions differ much: every one keeps the mean of its faces. */
+	(void)partial_edge;
+	(void)singular_point;
+	(void)normal_edge;
+	if (!in || (!in_place && !out))
+		return D3DERR_INVALIDCALL;
+	if (out)
+		*out = NULL;
+	if (mapping)
+		*mapping = NULL;
+	if (!in_place) {
+		D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+		IDirect3DDevice9 *device;
+		HRESULT cloned = in->lpVtbl->GetDevice(in, &device);
+		if (SUCCEEDED(cloned)) {
+			in->lpVtbl->GetDeclaration(in, declaration);
+			cloned = in->lpVtbl->CloneMesh(in, in->lpVtbl->GetOptions(in), declaration, device, &to);
+			IDirect3DDevice9_Release(device);
+		}
+		if (FAILED(cloned))
+			return cloned;
+	}
+	ID3DXBaseMesh *const base = (ID3DXBaseMesh *)to;
+	HRESULT result = start_work(base, adjacency, &own);
+	if (SUCCEEDED(result) && directions)
+		result = read_values(base, &own, texture_usage, texture_index, &texture);
+	if (SUCCEEDED(result)) {
+		if (flags & D3DXTANGENT_CALCULATE_NORMALS || normal_usage == D3DX_DEFAULT || !find_element(own.declaration, (BYTE)normal_usage, (BYTE)normal_index)) {
+			sum_normals(&own, flags);
+		} else if (SUCCEEDED(result = read_values(base, &own, normal_usage, normal_index, &given))) {
+			for (DWORD vertex = 0; vertex < own.vertices; ++vertex)
+				own.normals[vertex] = (D3DXVECTOR3){given[vertex].x, given[vertex].y, given[vertex].z};
+		}
+	}
+	if (SUCCEEDED(result) && flags & D3DXTANGENT_CALCULATE_NORMALS)
+		result = write_values(base, &own, normal_usage, normal_index, own.normals);
+	if (SUCCEEDED(result) && directions) {
+		sum_directions(&own, texture, flags);
+		settle_directions(&own, flags);
+		if (u_usage != D3DX_DEFAULT)
+			result = write_values(base, &own, u_usage, u_index, own.along_u);
+		if (SUCCEEDED(result) && v_usage != D3DX_DEFAULT)
+			result = write_values(base, &own, v_usage, v_index, own.along_v);
+	}
+	if (SUCCEEDED(result) && mapping && SUCCEEDED(result = D3DXCreateBuffer(own.vertices * sizeof(DWORD), mapping)))
+		for (DWORD vertex = 0; vertex < own.vertices; ++vertex)
+			((DWORD *)ID3DXBuffer_GetBufferPointer(*mapping))[vertex] = vertex;
+	FREE(texture);
+	FREE(given);
+	end_work(&own);
+	if (FAILED(result) && !in_place)
+		to->lpVtbl->Release(to);
+	else if (SUCCEEDED(result) && !in_place)
+		*out = to;
+	return result;
+}
+
+HRESULT WINAPI D3DXComputeTangentFrame(ID3DXMesh *mesh, DWORD flags)
+{
+	return D3DXComputeTangentFrameEx(mesh, D3DDECLUSAGE_TEXCOORD, 0, D3DDECLUSAGE_TANGENT, 0, D3DDECLUSAGE_BINORMAL, 0, D3DDECLUSAGE_NORMAL, 0,
+		flags | D3DXTANGENT_GENERATE_IN_PLACE, NULL, 0.01f, 0.25f, 0.01f, NULL, NULL);
+}
+
+HRESULT WINAPI D3DXComputeTangent(ID3DXMesh *mesh, DWORD stage, DWORD tangent, DWORD binormal, DWORD wrap, const DWORD *adjacency)
+{
+	return D3DXComputeTangentFrameEx(mesh, D3DDECLUSAGE_TEXCOORD, stage, tangent == D3DX_DEFAULT ? D3DX_DEFAULT : D3DDECLUSAGE_TANGENT, tangent,
+		binormal == D3DX_DEFAULT ? D3DX_DEFAULT : D3DDECLUSAGE_BINORMAL, binormal, D3DDECLUSAGE_NORMAL, 0,
+		(wrap ? D3DXTANGENT_WRAP_UV : 0) | D3DXTANGENT_GENERATE_IN_PLACE | D3DXTANGENT_ORTHOGONALIZE_FROM_U, adjacency, 0.01f, 0.25f, 0.01f, NULL, NULL);
+}
+
+HRESULT WINAPI D3DXComputeNormals(ID3DXBaseMesh *mesh, const DWORD *adjacency)
+{
+	frame_work own;
+	if (!mesh)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = start_work(mesh, adjacency, &own);
+	if (SUCCEEDED(result) && !find_element(own.declaration, D3DDECLUSAGE_NORMAL, 0))
+		result = D3DERR_INVALIDCALL;
+	if (SUCCEEDED(result)) {
+		sum_normals(&own, 0);
+		result = write_values(mesh, &own, D3DDECLUSAGE_NORMAL, 0, own.normals);
+	}
+	end_work(&own);
+	return result;
+}
