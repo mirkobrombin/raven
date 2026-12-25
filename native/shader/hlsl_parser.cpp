@@ -1,4 +1,5 @@
 #include "hlsl_parser.h"
+#include "d3dbc.h"
 
 #include <algorithm>
 #include <cstring>
@@ -554,8 +555,9 @@ private:
 			program.groups.push_back(std::move(group));
 			return;
 		}
-		if (is("cbuffer") || is("tbuffer")) {
+		if (is("cbuffer") || is("tbuffer") || (is("shared") && (is("cbuffer", 1) || is("tbuffer", 1)))) {
 			ConstantBuffer buffer;
+			buffer.shared = accept("shared");
 			buffer.texture_buffer = next().text == "tbuffer";
 			buffer.line = peek().line;
 			buffer.name = identifier();
@@ -595,12 +597,17 @@ private:
 			return;
 		}
 		if ((is("struct") || is("class") || is("interface")) && (is("{", 2) || is(";", 2) || is(":", 2))) {
+			const size_t start = at, structures = program.structures.size(), functions = program.functions.size();
 			structure_definition();
-			expect(";");
-			return;
+			if (accept(";"))
+				return;
+			// Variables or a function follow, which are read again with the structure as their type.
+			at = start;
+			program.structures.resize(structures);
+			program.functions.resize(functions);
 		}
 		// A function: a type, a name and a parenthesis.
-		const size_t start = at;
+		const size_t start = at, structures = program.structures.size(), functions = program.functions.size();
 		std::vector<std::string> modifiers;
 		auto result = type(&modifiers);
 		if (peek().kind == TokenKind::identifier && is("(", 1)) {
@@ -629,6 +636,8 @@ private:
 			return;
 		}
 		at = start;
+		program.structures.resize(structures);
+		program.functions.resize(functions);
 		for (auto &variable : declaration_list())
 			program.globals.push_back(std::move(variable));
 	}
@@ -681,7 +690,7 @@ private:
 				variable.has_states = true;
 			} else if (accept("="))
 				// A Direct3D 9 effect gives a shader variable its program as compile vs_2_0 f().
-				variable.initializer = is("{") ? initializer_list() : is("compile") ? state_value() : assignment();
+				variable.initializer = is("{") ? initializer_list() : is("compile") || is("asm") ? state_value() : assignment();
 			list.push_back(std::move(variable));
 			if (!accept(","))
 				break;
@@ -705,10 +714,31 @@ private:
 		return list;
 	}
 
+	// asm { vs_1_1 ... }: a program of assembly text, whose bytes stand as a string.
+	ExprPtr assembled(uint32_t line)
+	{
+		std::vector<Token> text;
+		at += 2;
+		while (!is("}")) {
+			if (peek().kind == TokenKind::end)
+				fail("missing '}'");
+			text.push_back(next());
+		}
+		next();
+		const auto program = d3dbc::assemble(text);
+		if (!program.error.empty())
+			throw ParseError{program.line, program.error};
+		auto value = node(Expr::Kind::call, "AssembleShader", line);
+		value->operands.push_back(node(Expr::Kind::string, std::string(reinterpret_cast<const char *>(program.tokens.data()), program.tokens.size() * 4), line));
+		return value;
+	}
+
 	// The value of a state: an expression, "compile vs_2_0 main()" or a D3D9 "<name>".
 	ExprPtr state_value()
 	{
 		const uint32_t line = peek().line;
+		if (is("asm") && is("{", 1))
+			return assembled(line);
 		if (accept("compile")) {
 			auto compiled = node(Expr::Kind::call, "CompileShader", line);
 			compiled->operands.push_back(node(Expr::Kind::name, identifier(), line));
@@ -796,7 +826,7 @@ private:
 		list->line = peek().line;
 		expect("{");
 		while (!accept("}")) {
-			list->operands.push_back(is("{") ? initializer_list() : assignment());
+			list->operands.push_back(is("{") ? initializer_list() : is("compile") || is("asm") ? state_value() : assignment());
 			if (!is("}"))
 				expect(",");
 		}
