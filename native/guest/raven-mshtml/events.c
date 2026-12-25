@@ -274,3 +274,68 @@ void forget_handler(object *self, const WCHAR *name)
 	if (found)
 		drop_listener(self, found);
 }
+
+HRESULT event_get(object *self, const WCHAR *name, VARIANT *out)
+{
+	IDispatch *const call = property_call(self, plain_type(name));
+	out->vt = call ? VT_DISPATCH : VT_NULL;
+	out->pdispVal = call;
+	if (call)
+		IDispatch_AddRef(call);
+	return S_OK;
+}
+
+HRESULT event_put(object *self, const WCHAR *name, VARIANT *value)
+{
+	IDispatch *const call = dispatch_of(value);
+	/* The body takes the handlers of the window. */
+	if (is_node(self) && (is_tag((node *)self, L"body") || is_tag((node *)self, L"frameset")) && is_window_event(plain_type(name)))
+		self = &page_of(self)->view->base;
+	if (value->vt == VT_BSTR && is_node(self)) {
+		set_attribute((node *)self, name, value->bstrVal);
+		return S_OK;
+	}
+	forget_handler(self, name);
+	/* An empty place hides what the attribute says. */
+	put_listener(self, plain_type(name), call, TRUE);
+	return S_OK;
+}
+
+HRESULT attach_event(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	BSTR name;
+	if (count < 2 || !dispatch_of(args + 1))
+		return give_flag(out, FALSE);
+	name = text_of(args);
+	add_listener(self, name, dispatch_of(args + 1));
+	SysFreeString(name);
+	return give_flag(out, TRUE);
+}
+
+HRESULT detach_event(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	BSTR name;
+	listener *found;
+	if (count < 2 || !dispatch_of(args + 1))
+		return S_OK;
+	name = text_of(args);
+	found = find_listener(self, plain_type(name), dispatch_of(args + 1));
+	if (found)
+		drop_listener(self, found);
+	SysFreeString(name);
+	return S_OK;
+}
+
+/* ---- sending ---- */
+
+/* FALSE of a handler keeps the usual effect from happening. */
+static void take_answer(event_object *event, VARIANT *answer)
+{
+	if (answer->vt == VT_BOOL && !answer->boolVal)
+		event->prevented = TRUE;
+	else if (answer->vt == VT_BSTR) {
+		VariantClear(&event->answer);
+		VariantCopy(&event->answer, answer);
+	}
+	VariantClear(answer);
+}
