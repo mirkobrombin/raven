@@ -1807,3 +1807,16 @@ HRESULT recordset_create(IUnknown *outer, REFIID riid, void **out)
 	object_drop(self);
 	return status;
 }
+
+BOOL is_recordset(IUnknown *what, recordset **out)
+{
+	object *known;
+	*out = NULL;
+	if (!what || FAILED(IUnknown_QueryInterface(what, &IID__Recordset, (void **)&known)))
+		return FALSE;
+	if ((void *)known->face.lpVtbl == (void *)&recordset_methods)
+		*out = (recordset *)known;
+	else
+		IDispatch_Release(&known->face);
+	return *out != NULL;
+}
