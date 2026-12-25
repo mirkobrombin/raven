@@ -74,3 +74,94 @@ static void trustees(void)
 		note(" inherits %x form %d\n", (int)entries[index].grfInheritance, entries[index].Trustee.TrusteeForm);
 	}
 }
+
+static void checks(void)
+{
+	static GENERIC_MAPPING mapping = {1, 2, 4, 0x1f};
+	HANDLE process = NULL, token = NULL;
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	BYTE privileges[256];
+	DWORD size = sizeof(privileges), granted = 77, grants[3] = {77, 77, 77}, statuses[3] = {77, 77, 77};
+	BOOL status = 77, closing = 77;
+	OBJECT_TYPE_LIST types[3] = {{ACCESS_OBJECT_GUID, 0, (GUID *)&object_type}, {ACCESS_PROPERTY_SET_GUID, 0, (GUID *)&inherited_type}, {ACCESS_PROPERTY_GUID, 0, (GUID *)&property_type}};
+	OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &process);
+	DuplicateToken(process, SecurityImpersonation, &token);
+	/* One property may be written, all may be read. */
+	note("descriptor %d\n", ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYG:SYD:(OA;;0x2;33333333-0003-0003-0300-000000000000;;WD)(A;;0x1;;;WD)", SDDL_REVISION_1, &descriptor, NULL));
+	for (int which = 0; which < 4; ++which) {
+		static const DWORD wanted[] = {1, 2, 3, MAXIMUM_ALLOWED};
+		size = sizeof(privileges);
+		SetLastError(77);
+		note("by type %x: %d", (int)wanted[which], AccessCheckByType(descriptor, NULL, token, wanted[which], types, 3, &mapping, (PRIVILEGE_SET *)privileges, &size, &granted, &status));
+		note(" granted %x status %d", (int)granted, status);
+		note(" error %d\n", status ? 0 : (int)GetLastError());
+		size = sizeof(privileges);
+		note(" list %d", AccessCheckByTypeResultList(descriptor, NULL, token, wanted[which], types, 3, &mapping, (PRIVILEGE_SET *)privileges, &size, grants, statuses));
+		for (int item = 0; item < 3; ++item)
+			note(" %x:%d", (int)grants[item], (int)statuses[item]);
+		note("\n");
+	}
+	types[1].Level = 3;
+	SetLastError(77);
+	note("levels %d", AccessCheckByType(descriptor, NULL, token, 1, types, 3, &mapping, (PRIVILEGE_SET *)privileges, &size, &granted, &status));
+	note(" error %d\n", (int)GetLastError());
+	SetLastError(77);
+	note("audit %d", AccessCheckAndAuditAlarmW(L"Tests", NULL, (WCHAR *)L"Kind", (WCHAR *)L"thing", descriptor, 1, &mapping, FALSE, &granted, &status, &closing));
+	note(" error %d\n", (int)GetLastError());
+	SetLastError(77);
+	note("open %d", ObjectOpenAuditAlarmW(L"Tests", NULL, (WCHAR *)L"Kind", (WCHAR *)L"thing", descriptor, token, 1, 1, NULL, FALSE, TRUE, &closing));
+	note(" error %d\n", (int)GetLastError());
+	SetLastError(77);
+	note("close %d", ObjectCloseAuditAlarmW(L"Tests", NULL, TRUE));
+	note(" error %d\n", (int)GetLastError());
+}
+
+/* The network names iphlpapi reads. */
+typedef struct {
+	int format;
+	union {
+		struct { WCHAR address[256], port[6]; } named;
+		SOCKADDR_IN v4;
+		struct sockaddr_in6 v6;
+		BYTE room[600];
+	};
+} network_address;
+
+static void names(void)
+{
+	static const WCHAR *const texts[] = {L"192.168.1.20", L"192.168.1.20:80", L"192.168.1.0/24", L"192.168.1.1/24", L"192.168.1.20/33", L"2001:db8::1", L"[2001:db8::1]:443", L"2001:db8::/32",
+		L"example.com", L"example.com:8080", L"example", L"bad name", L"", L"1.2.3", L"10.0.0.1:70000"};
+	static const DWORD kinds[] = {0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0xffff};
+	DWORD (WINAPI *parse)(const WCHAR *, DWORD, network_address *, USHORT *, BYTE *) = (void *)GetProcAddress(LoadLibraryW(L"iphlpapi.dll"), "ParseNetworkString");
+	for (int text = 0; text < ARRAYSIZE(texts); ++text) {
+		note("[%S]", texts[text]);
+		for (int kind = 0; kind < ARRAYSIZE(kinds); ++kind) {
+			network_address address;
+			USHORT port = 7777;
+			BYTE prefix = 77;
+			FillMemory(&address, sizeof(address), 0);
+			const DWORD result = parse(texts[text], kinds[kind], &address, &port, &prefix);
+			note(" %d", (int)result);
+			if (result)
+				continue;
+			note(":%d", address.format);
+			note(",%d,%d", port, prefix);
+			if (address.format == 2)
+				note(",%x", (int)address.v4.sin_addr.s_addr);
+		}
+		note("\n");
+	}
+	note("null %d\n", (int)parse(NULL, 0xffff, NULL, NULL, NULL));
+}
+
+static UINT asked;
+
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM first, LPARAM second)
+{
+	if (asked && message == asked) {
+		note("  got %d %d", (int)first, (int)second);
+		note(" in %d\n", InSendMessage());
+		return first == 9 ? BROADCAST_QUERY_DENY : TRUE;
+	}
+	return DefWindowProcW(window, message, first, second);
+}
