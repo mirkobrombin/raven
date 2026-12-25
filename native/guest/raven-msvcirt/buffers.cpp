@@ -613,3 +613,98 @@ streampos strstreambuf::seekoff(streamoff by, ios::seek_dir from, int which)
 		put_ = put;
 	return streampos(which & ios::out ? put_ - put_first_ : get_ - get_first_);
 }
+
+/* Files of the C library. */
+stdiobuf::stdiobuf(FILE *stream) : stream_(stream) { unbuffered_ = 1; }
+stdiobuf::stdiobuf(const stdiobuf &other) : streambuf(other), stream_(other.stream_) {}
+stdiobuf &stdiobuf::operator=(const stdiobuf &other)
+{
+	streambuf::operator=(other);
+	stream_ = other.stream_;
+	return *this;
+}
+stdiobuf::~stdiobuf() { stdiobuf::sync(); }
+FILE *stdiobuf::stdiofile() { return stream_; }
+
+/* The buffer's first part holds what is read and its second what is written. */
+int stdiobuf::setrwbuf(int reading, int writing)
+{
+	if (sync() == EOF)
+		return 0;
+	setp(nullptr, nullptr);
+	setg(nullptr, nullptr, nullptr);
+	const int size = (reading > 0 ? reading : 0) + (writing > 0 ? writing : 0);
+	char *const memory = size ? new char[size] : nullptr;
+	if (!memory) {
+		unbuffered_ = 1;
+		return 0;
+	}
+	setb(memory, memory + size, 1);
+	unbuffered_ = 0;
+	if (reading > 0)
+		setg(memory, memory + reading, memory + reading);
+	if (writing > 0)
+		setp(memory + size - writing, memory + size);
+	return 1;
+}
+
+int stdiobuf::overflow(int letter)
+{
+	for (const char *at = put_first_; at < put_; ++at)
+		if (fputc(byte(*at), stream_) == EOF)
+			return EOF;
+	put_ = put_first_;
+	if (letter == EOF)
+		return 1;
+	if (!unbuffered_ && put_ < put_end_) {
+		*put_++ = char(letter);
+		return 1;
+	}
+	return fputc(byte(char(letter)), stream_);
+}
+
+int stdiobuf::underflow()
+{
+	if (unbuffered_ || !get_end_)
+		return fgetc(stream_);
+	if (get_ >= get_end_) {
+		const int room = int(get_end_ - get_first_);
+		int count = 0;
+		for (int letter; count < room && (letter = fgetc(stream_)) != EOF;)
+			get_first_[count++] = char(letter);
+		get_ = get_end_ - count;
+		memmove(get_, get_first_, count);
+	}
+	return get_ < get_end_ ? byte(*get_) : EOF;
+}
+
+int stdiobuf::pbackfail(int letter)
+{
+	if (get_ > get_first_) {
+		*--get_ = char(letter);
+		return letter;
+	}
+	return ungetc(letter, stream_);
+}
+
+int stdiobuf::sync()
+{
+	if (overflow(EOF) == EOF)
+		return EOF;
+	if (get_ < get_end_) {
+		long back = long(get_end_ - get_);
+		for (const char *at = get_; at < get_end_; ++at)
+			back += *at == '\n';
+		if (fseek(stream_, -back, ios::cur))
+			return EOF;
+		get_ = get_end_;
+	}
+	return 0;
+}
+
+streampos stdiobuf::seekoff(streamoff by, ios::seek_dir from, int)
+{
+	if (sync() == EOF || fseek(stream_, by, from))
+		return EOF;
+	return ftell(stream_);
+}
