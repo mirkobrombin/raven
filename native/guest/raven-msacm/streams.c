@@ -245,3 +245,13 @@ EXPORT MMRESULT WINAPI acmStreamReset(HACMSTREAM handle, DWORD flags)
 	/* Only a driver that works by itself has something to stop. */
 	return self->about.fdwOpen & ACM_STREAMOPENF_ASYNC ? (MMRESULT)tell(self, ACMDM_STREAM_RESET, 0) : MMSYSERR_NOERROR;
 }
+
+EXPORT MMRESULT WINAPI acmStreamMessage(HACMSTREAM handle, UINT message, LPARAM first, LPARAM second)
+{
+	const stream *const self = stream_of(handle);
+	if (!self)
+		return MMSYSERR_INVALHANDLE;
+	if (message < DRV_USER || message >= ACMDM_FIRST)
+		return MMSYSERR_INVALPARAM;
+	return (MMRESULT)self->driver->id->function(self->driver->instance, (HDRVR)self->driver->id, message, first, second);
+}
