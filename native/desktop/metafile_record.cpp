@@ -77,7 +77,7 @@ constexpr PlainCall plain_calls[] = {
 	{"SetTextCharacterExtra", none, 0x108, "w"}, {"SetTextJustification", none, 0x20a, "ww"},
 	{"BeginPath", emr_beginpath, none, ""}, {"EndPath", emr_endpath, none, ""}, {"CloseFigure", emr_closefigure, none, ""},
 	{"FlattenPath", emr_flattenpath, none, ""}, {"WidenPath", emr_widenpath, none, ""}, {"AbortPath", emr_abortpath, none, ""},
-	{"SelectClipPath", emr_selectclippath, none, "d"},
+	{"SelectClipPath", emr_selectclippath, none, "d"}, {"SetMetaRgn", emr_setmetargn, none, ""},
 };
 
 void record_plain(const Recording &recording, uint32_t type, const char *arguments)

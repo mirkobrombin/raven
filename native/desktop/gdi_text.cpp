@@ -2242,13 +2242,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			return;
 		}
 		const auto text = widen(call, call[0], length, false);
-		std::vector<uint8_t> attributes(static_cast<size_t>(length), 0);
-		for (size_t i = 0; i < text.size(); ++i) {
-			const bool space = text[i] == u' ' || text[i] == u'\t' || text[i] == u'\n' || text[i] == u'\r';
-			const bool start = !space && (!i || text[i - 1] == u' ' || text[i - 1] == u'\t' || text[i - 1] == u'\n' || text[i - 1] == u'\r');
-			attributes[i] = uint8_t((start ? 1 : 0) | (space ? 2 : 0) | 4 | (start ? 8 : 0));
-		}
-		call.write(call[3], attributes);
+		call.write(call[3], break_attributes(text));
 		call.ret(0);
 	});
 }
