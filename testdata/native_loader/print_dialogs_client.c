@@ -89,3 +89,95 @@ static UINT_PTR CALLBACK setup_hook(HWND dialog, UINT message, WPARAM wparam, LP
 	PostMessageW(dialog, WM_COMMAND, IDOK, 0);
 	return 1;
 }
+
+static int job(void)
+{
+	PRINTDLGW request = {.lStructSize = sizeof request, .Flags = PD_PAGENUMS | PD_NOSELECTION | PD_ENABLEPRINTHOOK, .nFromPage = 2, .nToPage = 3, .nMinPage = 1,
+		.nMaxPage = 9, .nCopies = 1, .lCustData = 77, .lpfnPrintHook = print_hook};
+	if (!PrintDlgW(&request) || !hooked)
+		return 10;
+	if (request.nFromPage != 2 || request.nToPage != 5 || request.nCopies != 4)
+		return 11;
+	if ((request.Flags & (PD_PAGENUMS | PD_COLLATE | PD_PRINTTOFILE | PD_SELECTION)) != (PD_PAGENUMS | PD_COLLATE | PD_PRINTTOFILE))
+		return 12;
+	const DEVNAMES *names = GlobalLock(request.hDevNames);
+	if (lstrcmpW((const WCHAR *)names + names->wOutputOffset, L"FILE:"))
+		return 13;
+	GlobalUnlock(request.hDevNames);
+	/* With this flag the copies are in the settings alone. */
+	request.Flags = PD_USEDEVMODECOPIESANDCOLLATE | PD_PAGENUMS | PD_NOSELECTION | PD_ENABLEPRINTHOOK;
+	request.nToPage = 3;
+	request.nCopies = 1;
+	if (!PrintDlgW(&request) || request.nCopies != 1 || request.Flags & PD_COLLATE)
+		return 14;
+	const DEVMODEW *mode = GlobalLock(request.hDevMode);
+	if (mode->dmCopies != 4 || mode->dmCollate != DMCOLLATE_TRUE)
+		return 15;
+	GlobalUnlock(request.hDevMode);
+	request.Flags = PD_PRINTSETUP | PD_ENABLESETUPHOOK;
+	request.lpfnSetupHook = setup_hook;
+	hooked = FALSE;
+	if (!PrintDlgW(&request) || !hooked)
+		return 16;
+	mode = GlobalLock(request.hDevMode);
+	if (mode->dmOrientation != DMORIENT_LANDSCAPE || mode->dmPaperSize != DMPAPER_A5)
+		return 17;
+	GlobalUnlock(request.hDevMode);
+	return 0;
+}
+
+/* ---- the property sheet ---- */
+
+typedef struct Answers {
+	const IPrintDialogCallbackVtbl *table;
+	const IObjectWithSiteVtbl *site;
+} Answers;
+
+static const IID callback_iid = {0x5852a2c3, 0x6530, 0x11d1, {0xb6, 0xa3, 0x00, 0x00, 0xf8, 0x75, 0x7b, 0xf9}};
+static const IID site_iid = {0xfc4801a3, 0x2ba9, 0x11cf, {0xa2, 0x29, 0x00, 0xaa, 0x00, 0x3d, 0x73, 0x52}};
+static const IID services_iid = {0x509aaeda, 0x5639, 0x11d1, {0xb6, 0xa1, 0x00, 0x00, 0xf8, 0x75, 0x7b, 0xf9}};
+static IPrintDialogServices *services;
+static int begun, ended;
+static HWND general;
+
+static BOOL same(REFIID one, const IID *other)
+{
+	const DWORD *left = (const DWORD *)one, *right = (const DWORD *)other;
+	return left[0] == right[0] && left[1] == right[1] && left[2] == right[2] && left[3] == right[3];
+}
+
+static HRESULT STDMETHODCALLTYPE answers_query(Answers *self, REFIID iid, void **out)
+{
+	*out = same(iid, &callback_iid) ? (void *)&self->table : same(iid, &site_iid) ? (void *)&self->site : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static HRESULT STDMETHODCALLTYPE no_query(void *self, REFIID iid, void **out) { return E_NOINTERFACE; }
+static ULONG STDMETHODCALLTYPE counted(void *self) { return 1; }
+static HRESULT STDMETHODCALLTYPE answers_change(Answers *self) { return S_OK; }
+
+/* By now the page is filled and the services are there. */
+static HRESULT STDMETHODCALLTYPE answers_done(Answers *self)
+{
+	WCHAR name[32], pages[32];
+	UINT size = 32;
+	GetDlgItemTextW(general, edt1, pages, 32);
+	hooked = services && services->lpVtbl->GetCurrentPrinterName(services, (LPTSTR)name, &size) == S_OK && !lstrcmpW(name, L"Office") && !lstrcmpW(pages, L"2,4-6");
+	SetDlgItemTextW(general, edt1, L"1,3-5,7");
+	PostMessageW(GetAncestor(general, GA_ROOT), WM_COMMAND, IDOK, 0);
+	return ++begun, S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE answers_message(Answers *self, HWND page, UINT message, WPARAM wparam, LPARAM lparam, LRESULT *result)
+{
+	if (message == WM_INITDIALOG)
+		general = page;
+	return S_FALSE;
+}
+
+static HRESULT STDMETHODCALLTYPE set_site(void *self, IUnknown *site)
+{
+	if (site)
+		return IUnknown_QueryInterface(site, &services_iid, (void **)&services);
+	++ended;
+	return S_OK;
+}
