@@ -363,3 +363,92 @@ static HRESULT WINAPI handlers_QueryInterface(IEnumAssocHandlers *face, REFIID i
 }
 
 static ULONG WINAPI handlers_AddRef(IEnumAssocHandlers *face) { return InterlockedIncrement(&((handlers *)face)->references); }
+
+static void free_choices(choices *list)
+{
+	if (list->rows)
+		HeapFree(GetProcessHeap(), 0, list->rows);
+}
+
+static ULONG WINAPI handlers_Release(IEnumAssocHandlers *face)
+{
+	handlers *self = (handlers *)face;
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		free_choices(&self->list);
+		HeapFree(GetProcessHeap(), 0, self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI handlers_Next(IEnumAssocHandlers *face, ULONG count, IAssocHandler **out, ULONG *fetched)
+{
+	handlers *self = (handlers *)face;
+	ULONG given = 0;
+	for (; given < count && self->at < self->list.count; ++given) {
+		handler *made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+		if (!made)
+			break;
+		made->face.lpVtbl = (IAssocHandlerVtbl *)&handler_table;
+		made->references = 1;
+		made->with = self->list.rows[self->at++];
+		lstrcpyW(made->extension, self->extension);
+		out[given] = &made->face;
+	}
+	if (fetched)
+		*fetched = given;
+	return given == count ? S_OK : S_FALSE;
+}
+
+static const IEnumAssocHandlersVtbl handlers_table = {handlers_QueryInterface, handlers_AddRef, handlers_Release, handlers_Next};
+
+static HRESULT make_handlers(REFIID iid, void **out, handlers **made)
+{
+	*made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof **made);
+	if (!*made)
+		return E_OUTOFMEMORY;
+	(*made)->face.lpVtbl = (IEnumAssocHandlersVtbl *)&handlers_table;
+	(*made)->references = 1;
+	const HRESULT status = handlers_QueryInterface(&(*made)->face, iid, out);
+	handlers_Release(&(*made)->face);
+	return status;
+}
+
+HRESULT WINAPI SHAssocEnumHandlers(PCWSTR extension, ASSOC_FILTER filter, IEnumAssocHandlers **out)
+{
+	handlers *made;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	const HRESULT status = make_handlers(&IID_IEnumAssocHandlers, (void **)out, &made);
+	if (SUCCEEDED(status)) {
+		lstrcpynW(made->extension, extension ? extension : L"", ARRAYSIZE(made->extension));
+		find_programs(&made->list, made->extension, !(filter & ASSOC_FILTER_RECOMMENDED));
+	}
+	return status;
+}
+
+/* An address has the program its protocol names, if there is one. */
+HRESULT WINAPI SHAssocEnumHandlersForProtocolByApplication(PCWSTR protocol, REFIID iid, void **out)
+{
+	handlers *made;
+	if (!protocol || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	const HRESULT status = make_handlers(iid, out, &made);
+	if (SUCCEEDED(status))
+		add_class(&made->list, L"", protocol, TRUE);
+	return status;
+}
+
+/* ---- the window ---- */
+
+enum { ID_LIST = 101, ID_BROWSE, ID_ALWAYS };
+
+typedef struct {
+	const OPENASINFO *request;
+	const WCHAR *extension;
+	choices list;
+	choice chosen;
+	BOOL always;
+} open_as;
