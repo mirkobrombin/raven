@@ -186,3 +186,61 @@ BOOL WINAPI PathIsExe(LPCWSTR path)
 			return TRUE;
 	return FALSE;
 }
+
+/* A name no file of the folder has: the wanted one, or that with a number in brackets. */
+BOOL WINAPI PathYetAnotherMakeUniqueName(LPWSTR out, LPCWSTR folder, LPCWSTR short_name, LPCWSTR long_name)
+{
+	WCHAR made[MAX_PATH], name[MAX_PATH];
+	const WCHAR *wanted = long_name ? long_name : short_name;
+	if (!out || !folder || !wanted || lstrlenW(folder) + lstrlenW(wanted) + 8 >= MAX_PATH || !PathCombineW(made, folder, wanted))
+		return FALSE;
+	const WCHAR *extension = PathFindExtensionW(wanted);
+	lstrcpynW(name, wanted, (int)(extension - wanted) + 1);
+	for (int number = 2; PathFileExistsW(made); ++number) {
+		WCHAR numbered[MAX_PATH + 16];
+		if (number > 9999)
+			return FALSE;
+		wsprintfW(numbered, L"%s (%d)%s", name, number, extension);
+		if (!PathCombineW(made, folder, numbered))
+			return FALSE;
+	}
+	lstrcpyW(out, made);
+	return TRUE;
+}
+
+/* ---- the length a field takes, by the disk it names a file of ---- */
+
+HRESULT WINAPI SHLimitInputEdit(HWND edit, IShellFolder *folder)
+{
+	IItemNameLimits *limits;
+	WCHAR *valid = NULL, *invalid = NULL;
+	int longest = 0;
+	HRESULT status = IShellFolder_QueryInterface(folder, &IID_IItemNameLimits, (void **)&limits);
+	if (FAILED(status))
+		return status;
+	status = IItemNameLimits_GetMaxLength(limits, L"", &longest);
+	if (SUCCEEDED(status))
+		SendMessageW(edit, EM_LIMITTEXT, (WPARAM)longest, 0);
+	if (SUCCEEDED(IItemNameLimits_GetValidCharacters(limits, &valid, &invalid))) {
+		CoTaskMemFree(valid);
+		CoTaskMemFree(invalid);
+	}
+	IItemNameLimits_Release(limits);
+	return status;
+}
+
+/* No policy of the kinds the shell knows is set. */
+DWORD WINAPI SHRestricted(RESTRICTIONS which) { return 0; }
+
+HRESULT WINAPI ILSaveToStream(IStream *stream, PCUIDLIST_RELATIVE list)
+{
+	WORD size = (WORD)ILGetSize(list);
+	const HRESULT status = IStream_Write(stream, &size, sizeof size, NULL);
+	return SUCCEEDED(status) ? IStream_Write(stream, (void *)list, size, NULL) : status;
+}
+
+PIDLIST_ABSOLUTE WINAPI ILCreateFromPathA(PCSTR path)
+{
+	WCHAR wide[MAX_PATH];
+	return path && MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH) ? ILCreateFromPathW(wide) : NULL;
+}
