@@ -96,3 +96,95 @@ def run(command: list[str], environment: dict[str, str], seconds: float, directo
         said.seek(max(0, log.stat().st_size - SAID))
         return code, said.read().decode("utf-8", "replace").replace("\r", ""), sorted(missed)
 
+
+def judge(code: int | None, said: str) -> dict:
+    """What a part came to: it has to reach its end, where it says how many checks it made."""
+    ends = [tuple(map(int, end)) for end in SUMMARY.findall(said)]
+    outcome = "time" if code is None else "crash" if not ends or "unhandled exception" in said else "failures" if any(end[2] for end in ends) else "clean"
+    return {"outcome": outcome, "checks": sum(end[0] for end in ends), "failures": sum(end[2] for end in ends)}
+
+
+class Runtime:
+    """A runtime, the variable that names its prefix, what ends it, a prefix to begin with, none for an empty one, and what comes before the
+    words of the program."""
+
+    def __init__(self, name: str, command: list[str], prefix: str, environment: dict[str, str], ending: list[str], fresh: Path | None = None,
+                 before_words: tuple[str, ...] = ()):
+        self.name, self.command, self.prefix, self.environment, self.ending, self.fresh = name, command, prefix, environment, ending, fresh
+        self.before_words = before_words
+
+    def make_fresh(self, setup: list[str], environment: dict[str, str], work: Path) -> None:
+        code, said, _ = run(setup, {**self.environment, **environment, self.prefix: str(self.fresh)}, SETUP_SECONDS, work)
+        subprocess.run(self.ending, env={**self.environment, self.prefix: str(self.fresh)}, check=False, timeout=60)
+        if code != 0:
+            sys.exit(f"{self.name}: no prefix, exit code {code}: {said}")
+
+    def try_parts(self, test: Path, parts: list[str], work: Path, logs: Path) -> dict[str, dict]:
+        prefix, results = work / f"prefix-{self.name}", {}
+        shutil.rmtree(prefix, ignore_errors=True)
+        if self.fresh:
+            shutil.copytree(self.fresh, prefix, symlinks=True)
+        environment = {**self.environment, self.prefix: str(prefix)}
+        for part in parts:
+            code, said, missed = run([*self.command, str(test), *self.before_words, part], environment, PART_SECONDS, work)
+            results[part] = judge(code, said) | ({"missed": missed} if missed else {})
+            if results[part]["outcome"] != "clean":
+                (logs / f"{test.stem}-{part}.{self.name}.txt").write_text(said)
+        if self.ending:
+            subprocess.run(self.ending, env=environment, check=False, timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        shutil.rmtree(prefix, ignore_errors=True)
+        return results
+
+
+def parts_of(runtime: Runtime, test: Path, work: Path) -> list[str]:
+    environment = {**runtime.environment, runtime.prefix: str(runtime.fresh)}
+    code, said, _ = run([*runtime.command, str(test), "--list"], environment, PART_SECONDS, work)
+    parts = re.findall(r"^ +(\S+)$", said.partition("Valid test names:")[2], re.M)
+    if not parts:
+        print(f"{test.stem}: no list of parts, exit code {code}: {said[-600:]}", flush=True)
+    return parts
+
+
+def score(tree: Path, raven: Path, work: Path, shard: int, shards: int, modules: list[str]) -> None:
+    work.mkdir(parents=True, exist_ok=True)
+    log = (work / "labwc.log").open("wb")
+    compositor = labwc_session.start(log, False)
+    base = {**os.environ, "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "winemenubuilder.exe=d", "WINETEST_REPORT_SUCCESS": "0"}
+    base.update(labwc_session.environment(False))
+    wine = Runtime("wine", [str(tree / "bin/wine")], "WINEPREFIX", base, [str(tree / "bin/wineserver"), "-k"], work / "prefix-fresh")
+    ours = Runtime("raven", [str(raven), "--run-process", "--execution=native", "--stdio=inherit"], "RAVEN_PREFIX", {**base, "RAVEN_CONTINUE_UNIMPLEMENTED": "1"}, [],
+                   before_words=("--",))
+    figures = {}
+    try:
+        # Without these two the setup of a prefix does not ask whether to download them.
+        wine.make_fresh([str(tree / "bin/wine"), "wineboot", "--init"], {"WINEDLLOVERRIDES": "mscoree,mshtml,winemenubuilder.exe="}, work)
+        jobs = [(width, name) for width in WIDTHS for name in sorted(tests_of(tree / "lib/wine" / WIDTHS[width] / "winetest.exe"))]
+        for number, (width, name) in enumerate(jobs):
+            stem = name.removesuffix(".exe")
+            if stem in LEFT_OUT or (modules and stem.removesuffix("_test") not in modules) or (not modules and number % shards != shard - 1):
+                continue
+            program = tree / "lib/wine" / WIDTHS[width] / "winetest.exe"
+            start, size = tests_of(program)[name]
+            logs = work / "logs" / width
+            logs.mkdir(parents=True, exist_ok=True)
+            test = work / "desk" / name
+            shutil.rmtree(test.parent, ignore_errors=True)
+            test.parent.mkdir()
+            with program.open("rb") as source:
+                source.seek(start)
+                test.write_bytes(source.read(size))
+            began = time.monotonic()
+            parts = parts_of(wine, test, work)
+            figures[f"{stem.removesuffix('_test')} {width}"] = {
+                runtime.name: runtime.try_parts(test, parts, work, logs) for runtime in (wine, ours)}
+            test.unlink(missing_ok=True)
+            print(f"{stem} {width}: {len(parts)} parts, {time.monotonic() - began:.0f} s", flush=True)
+            (work / "score.json").write_text(json.dumps(figures, indent=1))
+    finally:
+        if compositor:
+            compositor.terminate()
+            compositor.wait()
+        shutil.rmtree(work / "prefix-fresh", ignore_errors=True)
+    if not any(parts for results in figures.values() for parts in results.values()):
+        sys.exit("No test told its parts.")
+
