@@ -511,3 +511,80 @@ static HRESULT WINAPI ex_InvokeEx(IDispatchEx *face, DISPID id, LCID locale, WOR
 {
 	return face_Invoke(face, id, &IID_NULL, locale, flags, params, out, info, NULL);
 }
+
+static HRESULT remove_extra(object *self, int index)
+{
+	if (index < 0 || index >= self->extra_count)
+		return S_OK;
+	/* Its number may be known, so the name stays and only the value goes. */
+	return VariantClear(&self->extras[index].value);
+}
+
+static HRESULT WINAPI ex_DeleteMemberByName(IDispatchEx *face, BSTR name, DWORD flags)
+{
+	object *const self = owner_of(face);
+	return remove_extra(self, find_extra(self, name, (flags & fdexNameCaseSensitive) != 0));
+}
+
+static HRESULT WINAPI ex_DeleteMemberByDispID(IDispatchEx *face, DISPID id) { return remove_extra(owner_of(face), id - EXTRA_IDS); }
+
+static HRESULT WINAPI ex_GetMemberProperties(IDispatchEx *face, DISPID id, DWORD wanted, DWORD *out)
+{
+	const object *const self = owner_of(face);
+	const int index = id >= MEMBER_IDS && id < MEMBER_IDS + MEMBER_COUNT ? id - MEMBER_IDS : member_by_id(self, id);
+	const member *const row = index >= 0 ? member_row(self->kind, index) : NULL;
+	if (id < EXTRA_IDS && index < 0)
+		return DISP_E_UNKNOWNNAME;
+	*out = (row && row->call ? fdexPropCanCall : fdexPropCanGet | fdexPropCanPut) & wanted;
+	return S_OK;
+}
+
+static HRESULT WINAPI ex_GetMemberName(IDispatchEx *face, DISPID id, BSTR *out)
+{
+	const object *const self = owner_of(face);
+	const int index = id >= MEMBER_IDS && id < MEMBER_IDS + MEMBER_COUNT ? id - MEMBER_IDS : member_by_id(self, id);
+	*out = NULL;
+	if (id >= EXTRA_IDS && id - EXTRA_IDS < self->extra_count)
+		*out = SysAllocString(self->extras[id - EXTRA_IDS].name);
+	else if (id < EXTRA_IDS && index >= 0)
+		*out = SysAllocString(member_names[index]);
+	return *out ? S_OK : DISP_E_UNKNOWNNAME;
+}
+
+/* The members an object has, by their places in the table of names, and then its own names. */
+static HRESULT WINAPI ex_GetNextDispID(IDispatchEx *face, DWORD flags, DISPID id, DISPID *next)
+{
+	object *const self = owner_of(face);
+	int index = id >= MEMBER_IDS && id < MEMBER_IDS + MEMBER_COUNT ? id - MEMBER_IDS : -1;
+	if (id < EXTRA_IDS) {
+		if (id != DISPID_STARTENUM && index < 0)
+			index = member_by_id(self, id);
+		for (++index; index < MEMBER_COUNT; ++index) {
+			const member *const row = member_row(self->kind, index);
+			if (row && !row->call && member_names[index][0] != '_') {
+				*next = MEMBER_IDS + index;
+				return S_OK;
+			}
+		}
+		index = 0;
+	} else {
+		index = id - EXTRA_IDS + 1;
+	}
+	for (; index < self->extra_count; ++index)
+		if (self->extras[index].value.vt != VT_EMPTY || self->extras[index].found) {
+			*next = EXTRA_IDS + index;
+			return S_OK;
+		}
+	*next = DISPID_UNKNOWN;
+	return S_FALSE;
+}
+
+static HRESULT WINAPI ex_GetNameSpaceParent(IDispatchEx *face, IUnknown **out) { return *out = NULL, E_NOTIMPL; }
+
+static const IDispatchExVtbl ex_methods = {(void *)face_QueryInterface, (void *)face_AddRef, (void *)face_Release, (void *)face_GetTypeInfoCount,
+	(void *)face_GetTypeInfo, (void *)face_GetIDsOfNames, (void *)face_Invoke, ex_GetDispID, ex_InvokeEx, ex_DeleteMemberByName,
+	ex_DeleteMemberByDispID, ex_GetMemberProperties, ex_GetMemberName, ex_GetNextDispID, ex_GetNameSpaceParent};
+
+const face face_dispatch = {&IID_IDispatchEx, &ex_methods, NULL, 0};
+
+/* ---- the generated interfaces ---- */
