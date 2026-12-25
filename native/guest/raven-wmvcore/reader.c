@@ -402,3 +402,48 @@ static HRESULT open(reader *self, const WCHAR *name, IStream *from, IWMReaderCal
 	}
 	return left(self, S_OK);
 }
+
+/* The program may close the file from its callback, that is on the thread that has to end. */
+static HRESULT close(reader *self)
+{
+	IWMReaderCallback *callback;
+	IWMReaderCallbackAdvanced *more;
+	HANDLE thread;
+	HRESULT status;
+	SetEvent(self->commanded);
+	if (FAILED(status = entered(self)))
+		return status;
+	++self->turn;
+	self->film.opened = FALSE;
+	thread = self->thread;
+	self->thread = NULL;
+	WakeAllConditionVariable(&self->changed);
+	LeaveCriticalSection(&self->lock);
+	if (self->thread_id != GetCurrentThreadId())
+		WaitForSingleObject(thread, INFINITE);
+	CloseHandle(thread);
+	tell(self, WMT_CLOSED, S_OK, 0, NULL);
+	EnterCriticalSection(&self->lock);
+	close_film(&self->film);
+	callback = self->callback;
+	more = self->more;
+	self->callback = NULL;
+	self->more = NULL;
+	LocalFree(self->name);
+	self->name = NULL;
+	self->playing = FALSE;
+	LeaveCriticalSection(&self->lock);
+	if (more)
+		IWMReaderCallbackAdvanced_Release(more);
+	IWMReaderCallback_Release(callback);
+	return S_OK;
+}
+
+static void free_reader(reader *self)
+{
+	CloseHandle(self->commanded);
+	DeleteCriticalSection(&self->lock);
+	LocalFree(self);
+}
+
+/* ---- IWMReader ---- */
