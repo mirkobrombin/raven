@@ -188,3 +188,46 @@ def score(tree: Path, raven: Path, work: Path, shard: int, shards: int, modules:
     if not any(parts for results in figures.values() for parts in results.values()):
         sys.exit("No test told its parts.")
 
+
+def report(directories: list[Path]) -> None:
+    figures = {}
+    for directory in directories:
+        for file in sorted(directory.rglob("score.json")):
+            figures.update(json.loads(file.read_text()))
+    totals = {runtime: collections.Counter() for runtime in ("wine", "raven")}
+    rows = []
+    for test, results in sorted(figures.items()):
+        behind = [part for part, result in results["wine"].items() if result["outcome"] == "clean" and results["raven"][part]["outcome"] != "clean"]
+        ahead = [part for part, result in results["raven"].items() if result["outcome"] == "clean" and results["wine"][part]["outcome"] != "clean"]
+        for runtime, parts in results.items():
+            totals[runtime].update(result["outcome"] for result in parts.values())
+            totals[runtime]["parts"] += len(parts)
+        clean = {runtime: sum(result["outcome"] == "clean" for result in parts.values()) for runtime, parts in results.items()}
+        rows.append((len(behind), test, len(results["wine"]), clean, behind, ahead))
+    print("## Conformance tests\n\n| | Parts | Clean | With failures | Crashed | Out of time |\n|---|---:|---:|---:|---:|---:|")
+    for runtime, name in (("raven", "Raven"), ("wine", "Wine")):
+        count = totals[runtime]
+        print(f"| {name} | {count['parts']} | {count['clean']} | {count['failures']} | {count['crash']} | {count['time']} |")
+    print("\n| Library | Parts | Raven clean | Wine clean | Clean in Wine alone |\n|---|---:|---:|---:|---|")
+    for missing, test, parts, clean, behind, _ in sorted(rows, key=lambda row: (-row[0], row[1]))[:SHOWN]:
+        if missing:
+            print(f"| {test} | {parts} | {clean['raven']} | {clean['wine']} | {', '.join(behind)} |")
+    missed = collections.Counter(name for results in figures.values() for result in results["raven"].values() for name in result.get("missed", ()))
+    if missed:
+        print(f"\nFunctions Raven lacks ({len(missed)}): " + ", ".join(f"{name} ({count})" for name, count in missed.most_common()))
+    better = [f"{test} {part}" for _, test, _, _, _, ahead in rows for part in ahead]
+    if better:
+        print(f"\nClean in Raven alone ({len(better)}): {', '.join(better[:SHOWN * 2])}")
+
+
+def main() -> None:
+    if len(sys.argv) > 2 and sys.argv[1] == "report":
+        report([Path(argument) for argument in sys.argv[2:]])
+    elif len(sys.argv) > 6 and sys.argv[1] == "run":
+        tree, raven, work = (Path(argument).resolve() for argument in sys.argv[2:5])
+        score(tree, raven, work, int(sys.argv[5]), int(sys.argv[6]), sys.argv[7:])
+    else:
+        sys.exit(__doc__)
+
+
+main()
