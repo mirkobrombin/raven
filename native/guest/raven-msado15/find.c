@@ -245,3 +245,93 @@ int compare_values(const VARIANT *one, const VARIANT *other)
 	found = VarCmp((VARIANT *)one, (VARIANT *)other, LOCALE_USER_DEFAULT, 0);
 	return found == (HRESULT)VARCMP_LT ? -1 : found == (HRESULT)VARCMP_GT ? 1 : 0;
 }
+
+/* `*` and `%` stand for any text. */
+static BOOL like(const WCHAR *text, const WCHAR *pattern)
+{
+	const WCHAR *mark = NULL, *from = NULL;
+	while (*text) {
+		if (*pattern == '*' || *pattern == '%') {
+			mark = ++pattern;
+			from = text;
+		} else if (*pattern && CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, text, 1, pattern, 1) == CSTR_EQUAL) {
+			++pattern;
+			++text;
+		} else if (mark) {
+			pattern = mark;
+			text = ++from;
+		} else {
+			return FALSE;
+		}
+	}
+	while (*pattern == '*' || *pattern == '%')
+		++pattern;
+	return !*pattern;
+}
+
+BOOL criteria_match(const criteria *self, const record *row)
+{
+	const VARIANT *value;
+	int order;
+	if (self->what == BOTH)
+		return criteria_match(self->left, row) && criteria_match(self->right, row);
+	if (self->what == EITHER)
+		return criteria_match(self->left, row) || criteria_match(self->right, row);
+	value = row->now + self->column;
+	if (self->what == TEST_LIKE) {
+		VARIANT text;
+		BOOL found;
+		VariantInit(&text);
+		if (V_VT(value) == VT_BSTR)
+			return like(V_BSTR(value), V_BSTR(&self->value));
+		if (V_VT(value) == VT_NULL || FAILED(VariantChangeType(&text, (VARIANT *)value, 0, VT_BSTR)))
+			return FALSE;
+		found = like(V_BSTR(&text), V_BSTR(&self->value));
+		VariantClear(&text);
+		return found;
+	}
+	/* A value that is not there is neither below nor above any other. */
+	if ((V_VT(value) == VT_NULL) != (V_VT(&self->value) == VT_NULL))
+		return self->what == TEST_OTHER;
+	order = compare_values(value, &self->value);
+	switch (self->what) {
+	case TEST_EQUAL: return !order;
+	case TEST_OTHER: return order != 0;
+	case TEST_BELOW: return order < 0;
+	case TEST_ABOVE: return order > 0;
+	case TEST_NOT_ABOVE: return order <= 0;
+	default: return order >= 0;
+	}
+}
+
+HRESULT parse_sorting(const table *over, const WCHAR *text, sort_key *keys, int most, int *count)
+{
+	for (*count = 0; ; ++text) {
+		sort_key *const into = keys + *count;
+		skip_spaces(&text);
+		if (!*text && !*count)
+			return S_OK;
+		if (*count == most || (into->column = read_column(over, &text)) < 0)
+			return fail(adErrInvalidArgument);
+		into->down = read_word(&text, L"DESC");
+		if (!into->down)
+			read_word(&text, L"ASC");
+		++*count;
+		skip_spaces(&text);
+		if (!*text)
+			return S_OK;
+		if (*text != ',')
+			return fail(adErrInvalidArgument);
+	}
+}
+
+static int compare_rows(const table *in, int one, int other, const sort_key *keys, int key_count)
+{
+	int index;
+	for (index = 0; index < key_count; ++index) {
+		const int order = compare_values(in->records[one]->now + keys[index].column, in->records[other]->now + keys[index].column);
+		if (order)
+			return keys[index].down ? -order : order;
+	}
+	return 0;
+}
