@@ -190,3 +190,24 @@ static int check_system(void)
 	CHECK(!HttpRemoveUrl(queue, L"http://+:18473/") && CloseHandle(queue) && !HttpTerminate(HTTP_INITIALIZE_SERVER, NULL));
 	return 0;
 }
+
+void raven_entry(void)
+{
+	static int (*const parts[])(void) = {check_addresses, check_request, check_port, check_system};
+	static const char *const names[] = {"addresses", "requests", "completion port", "answers of the system"};
+	const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+	WSADATA data;
+	char line[128];
+	DWORD done;
+	int failures = 0;
+	WSAStartup(MAKEWORD(2, 2), &data);
+	for (int index = 0; !failures && index < (int)ARRAYSIZE(parts); ++index) {
+		const int failed = parts[index]();
+		if (failed)
+			WriteFile(output, line, wsprintfA(line, "FAIL %s, line %d, error %lu\r\n", names[index], failed, GetLastError()), &done, NULL);
+		failures += failed != 0;
+	}
+	if (!failures)
+		WriteFile(output, line, wsprintfA(line, "%d checks passed\r\n", checks), &done, NULL);
+	ExitProcess(failures);
+}
