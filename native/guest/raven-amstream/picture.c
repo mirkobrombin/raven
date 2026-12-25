@@ -95,3 +95,92 @@ static void write_line(const pictures *self, const DDPIXELFORMAT *format, const 
 		memcpy(to, &value, bytes);
 	}
 }
+
+static HRESULT draw_shot(pictures *self, picture_sample *to, const picture *from)
+{
+	const LONG width = to->part.right - to->part.left, height = to->part.bottom - to->part.top;
+	DDSURFACEDESC lines = {.dwSize = sizeof lines};
+	HRESULT status;
+	LONG y;
+	if (self->room < (SIZE_T)width * height) {
+		LocalFree(self->image);
+		self->room = 0;
+		if (!(self->image = LocalAlloc(LMEM_FIXED, (SIZE_T)width * height * sizeof *self->image)))
+			return E_OUTOFMEMORY;
+		self->room = (SIZE_T)width * height;
+	}
+	if (FAILED(status = draw_picture(from, (BYTE *)self->image, width * sizeof *self->image, width, height)))
+		return status;
+	if (IDirectDrawSurface_IsLost(to->surface) == DDERR_SURFACELOST)
+		IDirectDrawSurface_Restore(to->surface);
+	if (FAILED(status = IDirectDrawSurface_Lock(to->surface, &to->part, &lines, DDLOCK_WAIT, NULL)))
+		return status;
+	if (lines.ddpfPixelFormat.dwFlags & DDPF_PALETTEINDEXED8)
+		status = match_palette(self, to->surface);
+	else if (!(lines.ddpfPixelFormat.dwFlags & DDPF_RGB) || lines.ddpfPixelFormat.dwRGBBitCount < 16)
+		status = DDERR_INVALIDPIXELFORMAT;
+	for (y = 0; SUCCEEDED(status) && y < height; ++y)
+		write_line(self, &lines.ddpfPixelFormat, self->image + (SIZE_T)y * width, (BYTE *)lines.lpSurface + (LONG_PTR)y * lines.lPitch, width);
+	IDirectDrawSurface_Unlock(to->surface, NULL);
+	return status;
+}
+
+/* ---- the stream ---- */
+
+static BOOL accepts(channel *self, const AM_MEDIA_TYPE *type)
+{
+	const pictures *const mine = (const pictures *)self;
+	const BITMAPINFOHEADER *const header = picture_of(type);
+	return shows(type) && (!mine->width || mine->width == header->biWidth) && (!mine->height || mine->height == magnitude(header->biHeight));
+}
+
+static HRESULT offer(channel *self, ULONG index, AM_MEDIA_TYPE *out) { return (void)self, (void)index, (void)out, VFW_S_NO_MORE_ITEMS; }
+
+static HRESULT fill(channel *self, sample *to, IMediaSample *from, STREAM_TIME start, STREAM_TIME end, LONG *used)
+{
+	picture shown;
+	RECT part;
+	BYTE *bytes;
+	HRESULT status = IMediaSample_GetPointer(from, &bytes);
+	*used = IMediaSample_GetActualDataLength(from);
+	if (FAILED(status) || FAILED(status = frame_of(&self->pin->type, bytes, *used, &shown, &part)))
+		return status;
+	to->start = start;
+	to->end = end;
+	return draw_shot((pictures *)self, (picture_sample *)to, &shown);
+}
+
+static HRESULT finish(sample *to) { return (void)to, S_FALSE; }
+
+/* ---- samples ---- */
+
+static HRESULT WINAPI shot_surface(IDirectDrawStreamSample *self, IDirectDrawSurface **out, RECT *part)
+{
+	picture_sample *const mine = (picture_sample *)self;
+	if (out) {
+		*out = mine->surface;
+		IDirectDrawSurface_AddRef(*out);
+	}
+	if (part)
+		*part = mine->part;
+	return S_OK;
+}
+static HRESULT WINAPI shot_set_part(IDirectDrawStreamSample *self, const RECT *part)
+{
+	picture_sample *const mine = (picture_sample *)self;
+	DDSURFACEDESC about = {.dwSize = sizeof about};
+	HRESULT status;
+	if (!part)
+		return E_POINTER;
+	if (FAILED(status = IDirectDrawSurface_GetSurfaceDesc(mine->surface, &about)))
+		return status;
+	if (part->left < 0 || part->top < 0 || part->left >= part->right || part->top >= part->bottom || part->right > (LONG)about.dwWidth ||
+		part->bottom > (LONG)about.dwHeight)
+		return E_INVALIDARG;
+	mine->part = *part;
+	return S_OK;
+}
+static IDirectDrawStreamSampleVtbl shot_table = {shot_query, shot_reference, shot_release, shot_stream, shot_times, shot_set_times, shot_update, shot_status,
+	shot_surface, shot_set_part};
+
+static void drop_shot(sample *self) { IDirectDrawSurface_Release(((picture_sample *)self)->surface); }
