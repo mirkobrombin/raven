@@ -898,3 +898,54 @@ static HRESULT sheets_item(object *self, VARIANT *args, int count, VARIANT *out)
 		one = sheet_at(page, number_of(args, -1));
 	return one && is_sheet(one) ? give_sheet(out, one) : E_INVALIDARG;
 }
+
+static BOOL find_sheet(object *self, const WCHAR *name, VARIANT *out)
+{
+	document *const page = (document *)of(self)->owner;
+	node *const one = *name && !name[StrSpnW(name, L"0123456789")] ? sheet_at(page, StrToIntW(name)) : find_by_id(page, name, FALSE);
+	return one && is_sheet(one) && SUCCEEDED(give_sheet(out, one));
+}
+
+static HRESULT sheets_enumerate(object *self, VARIANT *out)
+{
+	document *const page = (document *)of(self)->owner;
+	const int count = sheet_count(page);
+	VARIANT *const values = allocate((count + 1) * sizeof *values);
+	int index;
+	if (!values)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < count; ++index)
+		give_sheet(values + index, sheet_at(page, index));
+	return give_enumerator(out, values, count);
+}
+
+static const member sheets_members[] = {
+	{L"length", sheets_length},
+	{L"item", .call = sheets_item},
+	{L"_newEnum", sheets_enumerate},
+	{0}};
+static const face *const sheets_faces[] = {&face_IHTMLStyleSheetsCollection, NULL};
+static const member *const sheets_tables[] = {sheets_members, NULL};
+static class_info sheets_class = {sheets_faces, sheets_tables, destroy_style, find_sheet};
+
+HRESULT give_sheets(VARIANT *out, document *page) { return make_style(out, &sheets_class, &page->base, STYLE_RULE, 0); }
+
+HRESULT add_sheet(document *page, const WCHAR *address, int index, VARIANT *out)
+{
+	node *const before = index >= 0 ? sheet_at(page, index) : NULL;
+	node *one, *parent = NULL, *made;
+	for (one = &page->base; one && !parent; one = node_after(one, &page->base))
+		if (is_tag(one, L"head"))
+			parent = one;
+	if (!parent)
+		return E_FAIL;
+	if (!(made = node_create(page, NODE_ELEMENT, address && *address ? L"link" : L"style")))
+		return E_OUTOFMEMORY;
+	if (address && *address) {
+		set_attribute(made, L"rel", L"stylesheet");
+		set_attribute(made, L"href", address);
+	}
+	node_insert(before ? before->parent : parent, made, before);
+	object_drop(&made->base);
+	return give_sheet(out, made);
+}
