@@ -91,3 +91,10 @@ EXPORT HRESULT WINAPI WMIsAvailableOffline(const WCHAR *address, const WCHAR *la
 	return S_OK;
 }
 EXPORT HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE library, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(library);
+	return TRUE;
+}
