@@ -253,3 +253,83 @@ void page_changed(document *page)
 }
 
 /* ---- scrolling ---- */
+
+void scroll_view_to(document *page, int x, int y)
+{
+	const int old_x = page->scroll_x, old_y = page->scroll_y;
+	if (!update_layout(page))
+		return;
+	page->scroll_x = x;
+	page->scroll_y = y;
+	clamp_scroll(page);
+	if (page->scroll_x == old_x && page->scroll_y == old_y)
+		return;
+	if (page->window) {
+		SetScrollPos(page->window, SB_VERT, page->scroll_y, TRUE);
+		SetScrollPos(page->window, SB_HORZ, page->scroll_x, TRUE);
+		place_fields(page);
+	}
+	refresh_view(page);
+	fire_simple(&page->view->base, L"scroll");
+}
+
+void scroll_into_view(node *element, BOOL top)
+{
+	document *const page = element->page;
+	RECT box;
+	int x = page->scroll_x;
+	if (!element_box(element, FALSE, &box))
+		return;
+	if (box.left < x || box.right > x + page->laid_width)
+		x = box.left;
+	scroll_view_to(page, x, top ? box.top : box.bottom - page->laid_height);
+}
+
+/* Brings an element in without moving the page more than that takes. */
+static void reveal(node *element)
+{
+	document *const page = element->page;
+	RECT box;
+	if (!element_box(element, FALSE, &box))
+		return;
+	if (box.top < page->scroll_y)
+		scroll_into_view(element, TRUE);
+	else if (box.bottom > page->scroll_y + page->laid_height)
+		scroll_into_view(element, FALSE);
+}
+
+static void scroll_by_bar(document *page, int bar, int code)
+{
+	const BOOL tall = bar == SB_VERT;
+	const int shown = tall ? page->laid_height : page->laid_width;
+	int at = tall ? page->scroll_y : page->scroll_x;
+	SCROLLINFO info = {sizeof info, SIF_TRACKPOS};
+	switch (code) {
+	case SB_LINEUP: at -= LINE; break;
+	case SB_LINEDOWN: at += LINE; break;
+	case SB_PAGEUP: at -= shown - LINE; break;
+	case SB_PAGEDOWN: at += shown - LINE; break;
+	case SB_TOP: at = 0; break;
+	case SB_BOTTOM: at = tall ? page->extent.cy : page->extent.cx; break;
+	case SB_THUMBTRACK:
+	case SB_THUMBPOSITION:
+		GetScrollInfo(page->window, bar, &info);
+		at = info.nTrackPos;
+		break;
+	default: return;
+	}
+	scroll_view_to(page, tall ? page->scroll_x : at, tall ? at : page->scroll_y);
+}
+
+/* ---- focus ---- */
+
+static BOOL is_frame(const node *one) { return is_tag(one, L"iframe") || is_tag(one, L"frame"); }
+
+BOOL takes_focus(const node *one)
+{
+	if (!one || one->type != NODE_ELEMENT || is_disabled(one))
+		return FALSE;
+	if (one->tag->flags & TAG_FIELD)
+		return !is_tag(one, L"input") || lstrcmpW(input_type(one), L"hidden");
+	return ((is_tag(one, L"a") || is_tag(one, L"area")) && attribute_of(one, L"href")) || attribute_of(one, L"tabindex") || is_frame(one);
+}
