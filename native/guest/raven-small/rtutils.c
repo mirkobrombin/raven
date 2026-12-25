@@ -171,3 +171,97 @@ PRINTER(TracePrintfA, LPCSTR, TraceVprintfExA, , 0)
 PRINTER(TracePrintfW, LPCWSTR, TraceVprintfExW, , 0)
 PRINTER(TracePrintfExA, LPCSTR, TraceVprintfExA, FLAGS, flags)
 PRINTER(TracePrintfExW, LPCWSTR, TraceVprintfExW, FLAGS, flags)
+
+/* Sixteen bytes a line, in groups, with the address when asked for. */
+EXPORT DWORD WINAPI TraceDumpExA(DWORD id, DWORD flags, BYTE *bytes, DWORD count, DWORD group, BOOL addresses, LPCSTR prefix)
+{
+	DWORD total = 0;
+	if (!bytes || (group != 1 && group != 2 && group != 4))
+		return 0;
+	for (DWORD start = 0; start < count; start += 16) {
+		char line[256];
+		int length = 0;
+		if (prefix)
+			lstrcpynA(line, prefix, 64);
+		else
+			*line = 0;
+		length = lstrlenA(line);
+		if (addresses)
+			length += wsprintfA(line + length, "%p: ", bytes + start);
+		for (DWORD index = start; index < min(count, start + 16); index += group)
+			for (DWORD each = min(group, count - index); each--;)
+				length += wsprintfA(line + length, each ? "%02X" : "%02X ", bytes[index + each]);
+		lstrcpyA(line + length, "\r\n");
+		total += put(id, flags, line);
+	}
+	return total;
+}
+
+EXPORT DWORD WINAPI TraceDumpExW(DWORD id, DWORD flags, BYTE *bytes, DWORD count, DWORD group, BOOL addresses, LPCWSTR prefix)
+{
+	char narrow[64] = "";
+	if (prefix)
+		WideCharToMultiByte(CP_ACP, 0, prefix, -1, narrow, sizeof narrow, NULL, NULL);
+	return TraceDumpExA(id, flags, bytes, count, group, addresses, prefix ? narrow : NULL);
+}
+
+/* ---- The event log ---- */
+
+EXPORT HANDLE WINAPI RouterLogRegisterW(LPCWSTR source) { return RegisterEventSourceW(NULL, source); }
+EXPORT HANDLE WINAPI RouterLogRegisterA(LPCSTR source) { return RegisterEventSourceA(NULL, source); }
+EXPORT void WINAPI RouterLogDeregisterW(HANDLE log) { DeregisterEventSource(log); }
+EXPORT void WINAPI RouterLogDeregisterA(HANDLE log) { DeregisterEventSource(log); }
+
+/* An error with the event is said in words after the program's own strings. */
+#define REPORTER(suffix, character) \
+	EXPORT void WINAPI RouterLogEventData##suffix(HANDLE log, DWORD type, DWORD message, DWORD count, DWORD size, character **strings, BYTE *data) \
+	{ \
+		ReportEvent##suffix(log, (WORD)type, 0, message, NULL, (WORD)count, size, (const character **)strings, data); \
+	} \
+	EXPORT void WINAPI RouterLogEvent##suffix(HANDLE log, DWORD type, DWORD message, DWORD count, character **strings, DWORD error) \
+	{ \
+		const character *all[32]; \
+		character *said = NULL; \
+		if (count >= ARRAYSIZE(all) || (count && !strings)) \
+			return; \
+		for (DWORD index = 0; index < count; ++index) \
+			all[index] = strings[index]; \
+		if (error && FormatMessage##suffix(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0, \
+			(character *)&said, 0, NULL)) \
+			all[count++] = said; \
+		ReportEvent##suffix(log, (WORD)type, 0, message, NULL, (WORD)count, error ? sizeof error : 0, all, error ? &error : NULL); \
+		LocalFree(said); \
+	} \
+	EXPORT void WINAPI RouterLogEventString##suffix(HANDLE log, DWORD type, DWORD message, DWORD count, character **strings, DWORD error, DWORD index) \
+	{ \
+		RouterLogEvent##suffix(log, type, message, count, strings, error); \
+	} \
+	EXPORT void WINAPI LogEvent##suffix(DWORD type, DWORD message, DWORD count, character **strings) \
+	{ \
+		const HANDLE log = RegisterEventSource##suffix(NULL, SOURCE_##suffix); \
+		if (!log) \
+			return; \
+		RouterLogEvent##suffix(log, type, message, count, strings, 0); \
+		DeregisterEventSource(log); \
+	} \
+	EXPORT void WINAPI LogError##suffix(DWORD message, DWORD count, character **strings, DWORD error) \
+	{ \
+		const HANDLE log = RegisterEventSource##suffix(NULL, SOURCE_##suffix); \
+		if (!log) \
+			return; \
+		RouterLogEvent##suffix(log, EVENTLOG_ERROR_TYPE, message, count, strings, error); \
+		DeregisterEventSource(log); \
+	} \
+	EXPORT DWORD WINAPI RouterGetErrorString##suffix(DWORD error, character **text) \
+	{ \
+		if (!text) \
+			return ERROR_INVALID_PARAMETER; \
+		return FormatMessage##suffix(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0, \
+			(character *)text, 0, NULL) ? ERROR_SUCCESS : GetLastError(); \
+	}
+#define SOURCE_A "RemoteAccess"
+#define SOURCE_W L"RemoteAccess"
+REPORTER(A, char)
+REPORTER(W, WCHAR)
+
+/* ---- Work for later ---- */
