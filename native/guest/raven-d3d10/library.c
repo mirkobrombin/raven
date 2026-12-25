@@ -96,3 +96,43 @@ HRESULT WINAPI D3D10GetShaderDebugInfo(const void *code, SIZE_T size, ID3D10Blob
 }
 
 /* ---- profiles ---- */
+
+/* The best profile for a device: only one made as a device of 10.1 has another level than 10.0. */
+static D3D10_FEATURE_LEVEL1 level_of(ID3D10Device *device)
+{
+	ID3D10Device1 *newer = NULL;
+	D3D10_FEATURE_LEVEL1 level = D3D10_FEATURE_LEVEL_10_0;
+	if (device && SUCCEEDED(ID3D10Device_QueryInterface(device, &IID_ID3D10Device1, (void **)&newer))) {
+		level = ID3D10Device1_GetFeatureLevel(newer);
+		ID3D10Device1_Release(newer);
+	}
+	return level;
+}
+
+const char *WINAPI D3D10GetVertexShaderProfile(ID3D10Device *device)
+{
+	const D3D10_FEATURE_LEVEL1 level = level_of(device);
+	return level == D3D10_FEATURE_LEVEL_10_1 ? "vs_4_1" : level == D3D10_FEATURE_LEVEL_10_0 ? "vs_4_0" : level == D3D10_FEATURE_LEVEL_9_3 ? "vs_4_0_level_9_3" :
+		"vs_4_0_level_9_1";
+}
+
+const char *WINAPI D3D10GetGeometryShaderProfile(ID3D10Device *device)
+{
+	const D3D10_FEATURE_LEVEL1 level = level_of(device);
+	return level == D3D10_FEATURE_LEVEL_10_1 ? "gs_4_1" : level == D3D10_FEATURE_LEVEL_10_0 ? "gs_4_0" : NULL;
+}
+
+const char *WINAPI D3D10GetPixelShaderProfile(ID3D10Device *device)
+{
+	const D3D10_FEATURE_LEVEL1 level = level_of(device);
+	return level == D3D10_FEATURE_LEVEL_10_1 ? "ps_4_1" : level == D3D10_FEATURE_LEVEL_10_0 ? "ps_4_0" : level == D3D10_FEATURE_LEVEL_9_3 ? "ps_4_0_level_9_3" :
+		"ps_4_0_level_9_1";
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
