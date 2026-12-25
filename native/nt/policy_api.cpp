@@ -14,7 +14,8 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t error_file_not_found = 2, error_access_denied = 5, error_invalid_handle = 6, error_invalid_parameter = 87,
+constexpr uint32_t error_file_not_found = 2, error_path_not_found = 3, error_access_denied = 5, error_invalid_handle = 6, error_invalid_parameter = 87,
+	error_invalid_name = 123,
 	error_insufficient_buffer = 122, error_more_data = 234, error_no_more_items = 259, error_no_shutdown_in_progress = 1116, error_logon_failure = 1326,
 	error_no_such_privilege = 1313, error_service_does_not_exist = 1060, error_trace_not_found = 4201, error_not_encrypted = 6007;
 constexpr uint32_t status_access_denied = 0xc0000022, status_invalid_parameter = 0xc000000d, status_no_memory = 0xc0000017, status_not_found = 0xc0000034,
@@ -39,7 +40,7 @@ void answer_text(ApiCall &call, uint64_t buffer, uint64_t count, const std::u16s
 	if (wide)
 		call.put_wide(buffer, text, capacity);
 	else
-		call.put_narrow(buffer, to_ansi(text, 1252), capacity);
+		call.put_narrow(buffer, to_ansi(text, system_ansi_page()), capacity);
 	call.store<uint32_t>(count, uint32_t(text.size()));
 	call.ret(1);
 }
@@ -186,7 +187,7 @@ void register_crypto_providers(ApiRegistry &registry)
 			if (call[4] && wide)
 				call.put_wide(call[4], name, size / 2);
 			else if (call[4])
-				call.put_narrow(call[4], to_ansi(name, 1252), size);
+				call.put_narrow(call[4], to_ansi(name, system_ansi_page()), size);
 			call.ret(1);
 		};
 		registry.add("CryptEnumProviders" + letter, 6, [answer](ApiCall &call) {
@@ -273,7 +274,7 @@ void register_service_lists(ApiRegistry &registry, KernelContext &context, Nativ
 			call.ret(1);
 		});
 		registry.add("GetServiceKeyName" + letter, 4, [&hive, wide](ApiCall &call) {
-			const auto wanted = wide ? call.wide(call[1], 256) : from_ansi(call.narrow(call[1], 256), 1252);
+			const auto wanted = wide ? call.wide(call[1], 256) : from_ansi(call.narrow(call[1], 256), system_ansi_page());
 			uint64_t services = 0;
 			std::u16string name, found;
 			if (!hive.open(0x80000002, u"SYSTEM\\CurrentControlSet\\Services", services)) {
@@ -315,7 +316,7 @@ void register_service_lists(ApiRegistry &registry, KernelContext &context, Nativ
 	});
 }
 
-void register_refusals(ApiRegistry &registry)
+void register_refusals(ApiRegistry &registry, KernelContext &context)
 {
 	// The machine is the host's: a program does not turn it off.
 	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"InitiateSystemShutdownW", 5}, {"InitiateSystemShutdownA", 5}, {"InitiateSystemShutdownExW", 6},
@@ -340,6 +341,24 @@ void register_refusals(ApiRegistry &registry)
 	registry.add("EncryptionDisable", 2, [](ApiCall &call) { call.ret(1); });
 	registry.add("OpenEncryptedFileRawW", 3, [](ApiCall &call) { call.ret(error_not_encrypted); });
 	registry.add("CloseEncryptedFileRaw", 1, [](ApiCall &) {});
+	// No context to read or write such a file with was ever given.
+	for (const char *name : {"ReadEncryptedFileRaw", "WriteEncryptedFileRaw"})
+		registry.add(name, 3, [](ApiCall &call) { call.ret(error_invalid_handle); });
+	// The users and recovery agents of a file, and what copies them to another: a file that is there is not encrypted.
+	const auto unencrypted = [&context](ApiCall &call) {
+		const auto file = context.paths.resolve(call.wide(call[0]));
+		call.ret(!file ? error_invalid_name : file->exists ? error_not_encrypted : file->parent_exists ? error_file_not_found : error_path_not_found);
+	};
+	for (const char *name : {"QueryUsersOnEncryptedFile", "QueryRecoveryAgentsOnEncryptedFile"})
+		registry.add(name, 2, [unencrypted](ApiCall &call) {
+			if (call[1])
+				call.store_pointer(call[1], 0);
+			unencrypted(call);
+		});
+	for (const char *name : {"AddUsersToEncryptedFile", "RemoveUsersFromEncryptedFile"})
+		registry.add(name, 2, unencrypted);
+	registry.add("DuplicateEncryptionInfoFile", 5, unencrypted);
+	registry.add("FreeEncryptionCertificateHashList", 1, [](ApiCall &) {});
 }
 
 }
@@ -350,7 +369,7 @@ void register_policy_api(ApiRegistry &registry, KernelContext &context, NativeRe
 	register_tracing(registry);
 	register_crypto_providers(registry);
 	register_service_lists(registry, context, hive);
-	register_refusals(registry);
+	register_refusals(registry, context);
 	registry.add("LookupPrivilegeDisplayNameW", 5, [](ApiCall &call) {
 		static const std::pair<std::u16string_view, const char16_t *> texts[] = {
 			{u"SeAssignPrimaryTokenPrivilege", u"Replace a process level token"}, {u"SeLockMemoryPrivilege", u"Lock pages in memory"},
