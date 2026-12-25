@@ -238,3 +238,95 @@ static HRESULT describe(const WCHAR *category, LCID locale, WCHAR *out, DWORD ch
 	RegCloseKey(opened);
 	return failure ? CAT_E_NODESCRIPTION : S_OK;
 }
+
+static HRESULT STDMETHODCALLTYPE information_categories(ICatInformation *face, LCID locale, IEnumCATEGORYINFO **out)
+{
+	List *list;
+	HKEY key;
+	if (!out)
+		return E_POINTER;
+	if (!(list = make_list(category_faces, sizeof(CATEGORYINFO))))
+		return E_OUTOFMEMORY;
+	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, L"Component Categories", 0, KEY_READ, &key)) {
+		WCHAR name[GUID_ROOM + 1];
+		for (DWORD at = 0;; ++at) {
+			CATEGORYINFO found = {.lcid = locale};
+			DWORD length = ARRAYSIZE(name);
+			const LSTATUS failure = RegEnumKeyExW(key, at, name, &length, NULL, NULL, NULL, NULL);
+			if (failure == ERROR_MORE_DATA)
+				continue;
+			if (failure)
+				break;
+			if (FAILED(CLSIDFromString(name, &found.catid)))
+				continue;
+			describe(name, locale, found.szDescription, ARRAYSIZE(found.szDescription));
+			append(list, &found);
+		}
+		RegCloseKey(key);
+	}
+	return raven_hand_out(list, &IID_IEnumCATEGORYINFO, (void **)out);
+}
+
+static HRESULT STDMETHODCALLTYPE information_describe(ICatInformation *face, REFCATID category, LCID locale, LPWSTR *out)
+{
+	WCHAR name[GUID_ROOM], text[128];
+	HRESULT status;
+	if (!category || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	StringFromGUID2(category, name, GUID_ROOM);
+	if (FAILED(status = describe(name, locale, text, ARRAYSIZE(text))))
+		return status;
+	return (*out = raven_text(text)) ? S_OK : E_OUTOFMEMORY;
+}
+
+static BOOL has_category(REFCLSID class, const WCHAR *list, REFCATID category)
+{
+	WCHAR path[KEY_ROOM * 2];
+	HKEY key;
+	class_key(class, list, category, path);
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))
+		return FALSE;
+	RegCloseKey(key);
+	return TRUE;
+}
+
+static HRESULT read_categories(REFCLSID class, const WCHAR *which, IEnumGUID **out)
+{
+	WCHAR path[KEY_ROOM * 2], name[GUID_ROOM + 1];
+	List *const list = make_list(guid_faces, sizeof(GUID));
+	HKEY key;
+	if (!list)
+		return E_OUTOFMEMORY;
+	class_key(class, which, NULL, path);
+	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key)) {
+		DWORD length = ARRAYSIZE(name);
+		GUID found;
+		for (DWORD at = 0; !RegEnumKeyExW(key, at, name, &length, NULL, NULL, NULL, NULL); ++at, length = ARRAYSIZE(name))
+			if (SUCCEEDED(CLSIDFromString(name, &found)))
+				append(list, &found);
+		RegCloseKey(key);
+	}
+	return raven_hand_out(list, &IID_IEnumGUID, (void **)out);
+}
+
+/* A class is one of those asked for when it implements any of the first, or no matter which when the count is -1, and needs nothing the
+ * second leave out. */
+static BOOL fits(REFCLSID class, ULONG count, const CATID *implemented, ULONG allowed, const CATID *required)
+{
+	IEnumGUID *needs;
+	CATID need;
+	BOOL found = count == ~0U;
+	for (ULONG at = 0; at < count && !found; ++at)
+		found = has_category(class, IMPLEMENTED, &implemented[at]);
+	if (!found || allowed == ~0U || FAILED(read_categories(class, REQUIRED, &needs)))
+		return found;
+	while (found && IEnumGUID_Next(needs, 1, &need, NULL) == S_OK) {
+		BOOL given = FALSE;
+		for (ULONG at = 0; at < allowed && !given; ++at)
+			given = IsEqualGUID(&need, &required[at]);
+		found = given;
+	}
+	IEnumGUID_Release(needs);
+	return found;
+}
