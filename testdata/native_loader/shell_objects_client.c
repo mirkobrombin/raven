@@ -144,3 +144,91 @@ static int try_files(void)
 }
 
 /* ---- collections and jump lists ---- */
+
+static int try_lists(void)
+{
+	IObjectCollection *items;
+	IObjectArray *removed;
+	IEnumObjects *walk;
+	ICustomDestinationList *list;
+	IUnknown *item;
+	UINT count = 9;
+	ULONG given;
+	if (CoCreateInstance(&CLSID_EnumerableObjectCollection, NULL, CLSCTX_INPROC, &IID_IObjectCollection, (void **)&items))
+		return 120;
+	if (IObjectCollection_GetCount(items, &count) || count || IObjectCollection_AddObject(items, (IUnknown *)items) != S_OK)
+		return 121;
+	if (IObjectCollection_GetAt(items, 0, &IID_IObjectArray, (void **)&removed) || IObjectCollection_GetAt(items, 1, &IID_IUnknown, (void **)&item) != E_BOUNDS)
+		return 122;
+	if (IObjectCollection_QueryInterface(items, &IID_IEnumObjects, (void **)&walk) || IEnumObjects_Next(walk, 1, &IID_IUnknown, (void **)&item, &given) || given != 1 ||
+		IEnumObjects_Next(walk, 1, &IID_IUnknown, (void **)&item, &given) != S_FALSE || given)
+		return 123;
+	if (IObjectCollection_RemoveObjectAt(items, 0) || IObjectCollection_RemoveObjectAt(items, 0) != E_BOUNDS)
+		return 124;
+	if (CoCreateInstance(&CLSID_DestinationList, NULL, CLSCTX_INPROC, &IID_ICustomDestinationList, (void **)&list) || ICustomDestinationList_SetAppID(list, L"Raven.Test") ||
+		ICustomDestinationList_BeginList(list, &count, &IID_IObjectArray, (void **)&removed) || !count || IObjectArray_GetCount(removed, &count) || count)
+		return 125;
+	return ICustomDestinationList_AddUserTasks(list, (IObjectArray *)items) || ICustomDestinationList_CommitList(list) ? 126 : 0;
+}
+
+/* ---- the progress window ---- */
+
+/* The header leaves the methods of IUnknown out of this interface's table. */
+#define METHODS(dialog) ((const IProgressDialogVtbl *)((void **)(dialog)->lpVtbl + 3))
+
+static int try_progress(void)
+{
+	IProgressDialog *dialog;
+	IOleWindow *place;
+	HWND window;
+	WCHAR title[32];
+	if (CoCreateInstance(&CLSID_ProgressDialog, NULL, CLSCTX_INPROC, &IID_IProgressDialog, (void **)&dialog) || METHODS(dialog)->SetTitle(dialog, L"Raven at work") ||
+		METHODS(dialog)->StartProgressDialog(dialog, NULL, NULL, PROGDLG_NORMAL | PROGDLG_AUTOTIME, NULL) || METHODS(dialog)->SetLine(dialog, 1, L"one", FALSE, NULL) ||
+		METHODS(dialog)->SetProgress(dialog, 30, 100) || METHODS(dialog)->HasUserCancelled(dialog))
+		return 130;
+	if (IUnknown_QueryInterface((IUnknown *)dialog, &IID_IOleWindow, (void **)&place) || IOleWindow_GetWindow(place, &window) || !IsWindowVisible(window))
+		return 131;
+	if (!SendMessageW(window, WM_GETTEXT, ARRAYSIZE(title), (LPARAM)title) || lstrcmpW(title, L"Raven at work"))
+		return 132;
+	SendMessageW(window, WM_CLOSE, 0, 0);
+	if (!METHODS(dialog)->HasUserCancelled(dialog) || METHODS(dialog)->StopProgressDialog(dialog) || IsWindow(window))
+		return 133;
+	IOleWindow_Release(place);
+	IUnknown_Release((IUnknown *)dialog);
+	return 0;
+}
+
+/* ---- default programs ---- */
+
+static void set_text(HKEY root, const WCHAR *key, const WCHAR *name, const WCHAR *value)
+{
+	RegSetKeyValueW(root, key, name, REG_SZ, value, ((DWORD)lstrlenW(value) + 1) * sizeof(WCHAR));
+}
+
+static int try_defaults(void)
+{
+	IApplicationAssociationRegistration *defaults;
+	WCHAR *found;
+	WINBOOL chosen = TRUE;
+	set_text(HKEY_CURRENT_USER, L"Software\\Classes\\.ravenfirst", NULL, L"Raven.First");
+	set_text(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"Raven Second", L"Software\\RavenSecond\\Capabilities");
+	set_text(HKEY_CURRENT_USER, L"Software\\RavenSecond\\Capabilities\\FileAssociations", L".ravenfirst", L"Raven.Second");
+	if (CoCreateInstance(&CLSID_ApplicationAssociationRegistration, NULL, CLSCTX_INPROC, &IID_IApplicationAssociationRegistration, (void **)&defaults) ||
+		IApplicationAssociationRegistration_QueryCurrentDefault(defaults, L".ravenfirst", AT_FILEEXTENSION, AL_EFFECTIVE, &found) || lstrcmpW(found, L"Raven.First"))
+		return 140;
+	CoTaskMemFree(found);
+	if (IApplicationAssociationRegistration_QueryCurrentDefault(defaults, L"ravenfirst", AT_FILEEXTENSION, AL_EFFECTIVE, &found) != E_INVALIDARG ||
+		IApplicationAssociationRegistration_QueryAppIsDefault(defaults, L".ravenfirst", AT_FILEEXTENSION, AL_EFFECTIVE, L"Raven Second", &chosen) || chosen)
+		return 141;
+	if (IApplicationAssociationRegistration_SetAppAsDefaultAll(defaults, L"Raven Second") ||
+		IApplicationAssociationRegistration_QueryAppIsDefaultAll(defaults, AL_EFFECTIVE, L"Raven Second", &chosen) || !chosen)
+		return 142;
+	if (IApplicationAssociationRegistration_QueryCurrentDefault(defaults, L".ravenfirst", AT_FILEEXTENSION, AL_USER, &found) || lstrcmpW(found, L"Raven.Second"))
+		return 143;
+	return 0;
+}
+
+/* ---- categories ---- */
+
+static const CATID category = {0x178fc163, 0xf585, 0x4e24, {0x9c, 0x13, 0x4b, 0xb7, 0xfa, 0xf8, 0x01, 0x46}};
+static const CLSID member = {0x178fc164, 0xf585, 0x4e24, {0x9c, 0x13, 0x4b, 0xb7, 0xfa, 0xf8, 0x01, 0x46}};
