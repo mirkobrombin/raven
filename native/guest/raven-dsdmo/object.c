@@ -666,3 +666,84 @@ static const void *const object_table[] = {object_query, object_reference, objec
 	object_input, object_output, object_lock};
 
 static HRESULT make(const description *about, IUnknown *outer, object **out);
+
+static HRESULT WINAPI place_process(void *self, ULONG size, BYTE *data, REFERENCE_TIME time, DWORD flags)
+{
+	object *const mine = object_at(self, IN_PLACE);
+	(void)time;
+	if (flags & ~(DWORD)DMO_INPLACE_ZERO)
+		return E_INVALIDARG;
+	if (!data)
+		return E_POINTER;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&mine->lock);
+	if (!mine->ready) {
+		status = DMO_E_TYPE_NOT_SET;
+	} else if (size % mine->formats[0].nBlockAlign) {
+		status = E_INVALIDARG;
+	} else {
+		/* What comes in is silence, and what still sounds of it goes out. */
+		if (flags & DMO_INPLACE_ZERO)
+			memset(data, mine->formats[0].wBitsPerSample == 8 ? 0x80 : 0, size);
+		run(mine, data, size);
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT WINAPI place_clone(void *self, IMediaObjectInPlace **out)
+{
+	object *const mine = object_at(self, IN_PLACE), *made;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	HRESULT status = make(mine->about, NULL, &made);
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&mine->lock);
+	memcpy(made->values, mine->values, sizeof made->values);
+	memcpy(made->formats, mine->formats, sizeof made->formats);
+	memcpy(made->set, mine->set, sizeof made->set);
+	made->preset = mine->preset;
+	made->quality = mine->quality;
+	apply(made);
+	if (mine->ready)
+		made->ready = effect_start(&made->sound, made->formats[0].nSamplesPerSec, made->formats[0].nChannels);
+	if (made->ready != mine->ready)
+		status = E_OUTOFMEMORY;
+	LeaveCriticalSection(&mine->lock);
+	if (FAILED(status))
+		itself_release(made);
+	else
+		*out = (IMediaObjectInPlace *)&made->faces[IN_PLACE];
+	return status;
+}
+static HRESULT WINAPI place_latency(void *self, REFERENCE_TIME *latency) { return (void)self, latency ? (*latency = 0, S_OK) : E_POINTER; }
+static const void *const place_table[] = {place_query, place_reference, place_release, place_process, place_clone, place_latency};
+
+/* ---- the parameters in a stream, and the pages of the object, which has none ---- */
+
+static HRESULT WINAPI kept_class(void *self, CLSID *id) { return id ? (*id = *object_at(self, KEPT)->about->class_id, S_OK) : E_POINTER; }
+static HRESULT WINAPI kept_dirty(void *self) { return (void)self, S_FALSE; }
+static HRESULT WINAPI kept_load(void *self, IStream *stream)
+{
+	object *const mine = object_at(self, KEPT);
+	DWORD values[EFFECT_VALUES], read = 0;
+	const HRESULT status = IStream_Read(stream, values, mine->about->count * 4, &read);
+	return FAILED(status) ? status : read != mine->about->count * 4 ? E_FAIL : settings_set(&mine->faces[SETTINGS], values);
+}
+static HRESULT WINAPI kept_save(void *self, IStream *stream, BOOL clear)
+{
+	object *const mine = object_at(self, KEPT);
+	(void)clear;
+	return IStream_Write(stream, mine->values, mine->about->count * 4, NULL);
+}
+static HRESULT WINAPI kept_size(void *self, ULARGE_INTEGER *size) { return size ? (size->QuadPart = object_at(self, KEPT)->about->count * 4, S_OK) : E_POINTER; }
+static const void *const kept_table[] = {kept_query, kept_reference, kept_release, kept_class, kept_dirty, kept_load, kept_save, kept_size};
+
+static HRESULT WINAPI pages_get(void *self, CAUUID *pages) { return (void)self, pages ? (pages->cElems = 0, pages->pElems = NULL, S_OK) : E_POINTER; }
+static const void *const pages_table[] = {pages_query, pages_reference, pages_release, pages_get};
+
+/* ---- the classes ---- */
+
+static const void *const itself_table[] = {itself_query, itself_reference, itself_release};
