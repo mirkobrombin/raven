@@ -94,3 +94,100 @@ const BYTE *find_part(const void *data, SIZE_T size, const char *name, UINT *len
 	}
 	return NULL;
 }
+
+/* One entry of a signature, as compiled shaders hold them. */
+typedef struct {
+	UINT name, index, meaning, kind, place;
+	BYTE mask, used, unused[2];
+} signature_entry;
+
+static const char *text_in(const BYTE *part, UINT size, UINT at)
+{
+	return at < size && memchr(part + at, 0, size - at) ? (const char *)part + at : NULL;
+}
+
+static UINT signature_count(const shader *self, const char *part)
+{
+	UINT size, count = 0;
+	const BYTE *const at = self->code ? find_part(self->code, self->size, part, &size) : NULL;
+	if (at && size >= 8)
+		memcpy(&count, at, sizeof count);
+	return at && size >= 8 && count <= (size - 8) / sizeof(signature_entry) ? count : 0;
+}
+
+static HRESULT signature_desc(const variable *self, UINT which, const char *part, UINT index, D3D10_SIGNATURE_PARAMETER_DESC *out)
+{
+	signature_entry entry;
+	UINT size;
+	if (!self->effect)
+		return E_FAIL;
+	if (which >= things_of(self) || !self->at.shaders[which].code)
+		return D3DERR_INVALIDCALL;
+	const shader *const own = &self->at.shaders[which];
+	if (!out || index >= signature_count(own, part))
+		return E_INVALIDARG;
+	const BYTE *const at = find_part(own->code, own->size, part, &size);
+	memcpy(&entry, at + 8 + index * sizeof entry, sizeof entry);
+	out->SemanticName = text_in(at, size, entry.name);
+	out->SemanticIndex = entry.index;
+	out->Register = entry.place;
+	out->SystemValueType = entry.meaning;
+	out->ComponentType = entry.kind;
+	out->Mask = entry.mask;
+	out->ReadWriteMask = entry.used;
+	return S_OK;
+}
+
+static HRESULT WINAPI shader_input(ID3D10EffectShaderVariable *iface, UINT which, UINT index, D3D10_SIGNATURE_PARAMETER_DESC *out)
+{
+	return signature_desc((variable *)iface, which, "ISGN", index, out);
+}
+
+static HRESULT WINAPI shader_output(ID3D10EffectShaderVariable *iface, UINT which, UINT index, D3D10_SIGNATURE_PARAMETER_DESC *out)
+{
+	return signature_desc((variable *)iface, which, "OSGN", index, out);
+}
+
+static HRESULT WINAPI shader_desc(ID3D10EffectShaderVariable *iface, UINT index, D3D10_EFFECT_SHADER_DESC *out)
+{
+	const variable *const self = (variable *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (!out || index >= things_of(self))
+		return D3DERR_INVALIDCALL;
+	const shader *const own = &self->at.shaders[index];
+	memset(out, 0, sizeof *out);
+	/* Nothing is laid out for a pixel shader. */
+	out->pInputSignature = own->signature && self->type->kind != D3D10_SVT_PIXELSHADER ? CALL(own->signature, GetBufferPointer) : NULL;
+	out->IsInline = own->is_inline;
+	out->pBytecode = own->code;
+	out->BytecodeLength = own->size;
+	out->SODecl = own->outputs;
+	out->NumInputSignatureEntries = signature_count(own, "ISGN");
+	out->NumOutputSignatureEntries = signature_count(own, "OSGN");
+	return S_OK;
+}
+
+static HRESULT shader_get(const variable *self, UINT index, enum stage stage, IUnknown **out)
+{
+	if (out)
+		*out = NULL;
+	if (!self->effect)
+		return E_FAIL;
+	if (!out || index >= things_of(self) || self->at.shaders[index].stage != stage)
+		return D3DERR_INVALIDCALL;
+	*out = self->at.shaders[index].object;
+	if (*out)
+		CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI shader_vertex(ID3D10EffectShaderVariable *iface, UINT index, ID3D10VertexShader **out)
+{
+	return shader_get((variable *)iface, index, STAGE_VERTEX, (IUnknown **)out);
+}
+
+static HRESULT WINAPI shader_geometry(ID3D10EffectShaderVariable *iface, UINT index, ID3D10GeometryShader **out)
+{
+	return shader_get((variable *)iface, index, STAGE_GEOMETRY, (IUnknown **)out);
+}
