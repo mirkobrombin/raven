@@ -1466,6 +1466,7 @@
         "native/guest/raven-wbemdisp/lists.c",
         "native/guest/raven-wbemdisp/main.c",
         "native/guest/raven-wbemdisp/members.c",
+        "native/guest/raven-wbemdisp/moniker.c",
         "native/guest/raven-web/windows.web.http.h",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
