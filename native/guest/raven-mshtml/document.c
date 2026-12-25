@@ -536,3 +536,72 @@ static HRESULT put_base(object *self, VARIANT *value)
 	page_changed(of(self));
 	return S_OK;
 }
+
+/* The colours of the page are those of its body. */
+#define BODY_COLOR(name, attribute) \
+	static HRESULT get_##name(object *self, VARIANT *out) \
+	{ \
+		const node *const body = body_of(of(self)); \
+		return give_text(out, body && attribute_of(body, attribute) ? attribute_of(body, attribute) : L""); \
+	} \
+	static HRESULT put_##name(object *self, VARIANT *value) \
+	{ \
+		node *const body = body_of(of(self)); \
+		const BSTR text = text_of(value); \
+		if (body) \
+			set_attribute(body, attribute, text); \
+		SysFreeString(text); \
+		return S_OK; \
+	}
+
+BODY_COLOR(background, L"bgcolor")
+BODY_COLOR(foreground, L"text")
+BODY_COLOR(link_color, L"link")
+BODY_COLOR(active_color, L"alink")
+BODY_COLOR(visited_color, L"vlink")
+BODY_COLOR(direction, L"dir")
+
+/* ---- what it does ---- */
+
+static HRESULT take_focus(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	return object_call(&of(self)->view->base, MEMBER_focus, args, count, out);
+}
+
+static HRESULT has_focus(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const HWND focus = GetFocus();
+	return give_flag(out, of(self)->window && (focus == of(self)->window || IsChild(of(self)->window, focus)));
+}
+
+static HRESULT let_go(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	ReleaseCapture();
+	return S_OK;
+}
+
+static HRESULT lay_out(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	of(self)->stale = TRUE;
+	update_layout(of(self));
+	return S_OK;
+}
+
+static HRESULT word(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L"[object]"); }
+
+/* Commands on the text the user edits: a page that is only read knows few. */
+static const WCHAR *const known_commands[] = {L"Copy", L"Print", L"Refresh", L"SelectAll", L"Stop"};
+
+static BOOL knows_command(const VARIANT *args, int count)
+{
+	const BSTR name = count ? text_of(args) : NULL;
+	int index = 0;
+	while (name && index < ARRAYSIZE(known_commands) && lstrcmpiW(name, known_commands[index]))
+		++index;
+	SysFreeString(name);
+	return name && index < ARRAYSIZE(known_commands);
+}
+
+static HRESULT command_known(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, knows_command(args, count)); }
+static HRESULT command_state(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, FALSE); }
+static HRESULT command_text(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L""); }
