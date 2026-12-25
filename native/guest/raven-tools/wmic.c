@@ -225,3 +225,58 @@ static void create_process(WCHAR *line)
 	say_text(&text);
 	ExitProcess(0);
 }
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	const WCHAR *class = NULL, *condition = NULL, *format = NULL;
+	struct Text properties = {0};
+	DWORD at = 0;
+	start_tool();
+	read_arguments(&arguments);
+	while (at < arguments.count && arguments.items[at][0] == L'/')
+		++at;
+	if (at == arguments.count) {
+		say(L"[global switches] <command>\r\n\r\nWMIC ALIAS | PATH class [WHERE condition] [GET properties [/VALUE | /FORMAT:LIST | /FORMAT:CSV]]\r\n");
+		ExitProcess(0);
+	}
+	if (equal(arguments.items[at], L"PATH") && at + 1 < arguments.count) {
+		class = arguments.items[at + 1];
+		at += 2;
+	} else {
+		for (DWORD index = 0; index < sizeof aliases / sizeof aliases[0]; ++index)
+			if (equal(arguments.items[at], aliases[index].alias))
+				class = aliases[index].class;
+		if (!class) {
+			complain(arguments.items[at]);
+			fail(L" - Alias not found.");
+		}
+		++at;
+	}
+	if (equal(class, L"Win32_Process") && at + 2 < arguments.count && equal(arguments.items[at], L"CALL") && equal(arguments.items[at + 1], L"CREATE"))
+		create_process(arguments.items[at + 2]);
+	if (at + 1 < arguments.count && equal(arguments.items[at], L"WHERE")) {
+		condition = arguments.items[at + 1];
+		/* The condition may stand in brackets. */
+		if (condition[0] == L'(' && condition[length(condition) - 1] == L')')
+			condition = duplicate(condition + 1, length(condition) - 2);
+		at += 2;
+	}
+	if (at < arguments.count && equal(arguments.items[at], L"LIST"))
+		++at;
+	else if (at < arguments.count && equal(arguments.items[at], L"GET")) {
+		for (++at; at < arguments.count && arguments.items[at][0] != L'/'; ++at) {
+			text_put(&properties, arguments.items[at]);
+			text_char(&properties, L' ');
+		}
+	}
+	for (; at < arguments.count; ++at)
+		if (switch_is(arguments.items[at], L"/VALUE"))
+			format = L"VALUE";
+		else if (starts(arguments.items[at], L"/FORMAT:"))
+			format = arguments.items[at] + 8;
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	open_services();
+	get(class, condition, properties.size ? properties.data : NULL, format);
+	return 0;
+}
