@@ -1256,6 +1256,7 @@
         "native/guest/raven-msado15/ado.h",
         "native/guest/raven-msado15/collection.c",
         "native/guest/raven-msado15/error.c",
+        "native/guest/raven-msado15/event.c",
         "native/guest/raven-msado15/make_idl.py",
         "native/guest/raven-msado15/object.c",
         "native/guest/raven-msado15/resources.rc",
