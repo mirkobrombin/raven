@@ -4,6 +4,7 @@
  * into the structures of the commands as numbers, and what those answer back into text.
  */
 #include "mci.h"
+#include <digitalv.h>
 
 #define MAX_WORDS 64
 
@@ -24,7 +25,17 @@ enum kind {
 	KIND_ALIAS,
 	/* A number that follows and that nothing here has a use for. */
 	KIND_PASSED,
+	/* For films: four numbers, a window or `default`, a text, how a window is shown, a style, and a number for a place in `film_words`. */
+	KIND_RECT,
+	KIND_WINDOW,
+	KIND_TEXT,
+	KIND_STATE,
+	KIND_STYLE,
+	KIND_VALUE,
 };
+
+/* The numbers the words of films bring. */
+enum { WORD_VALUE, WORD_FRAMES, WORD_AT, WORD_EVERY, WORD_USER, WORD_COUNT };
 
 typedef struct keyword {
 	UINT message;
@@ -34,6 +45,10 @@ typedef struct keyword {
 	/* The value of an item or a format, or where in MCI_WAVE_SET_PARMS a number goes. */
 	DWORD value;
 } keyword;
+
+/* What "avivideo" has for the whole screen and for a window of its own; the public headers leave it out. */
+#define PLAY_WINDOW 0x01000000
+#define PLAY_WHOLE_SCREEN 0x02000000
 
 #define SET_AT(field) offsetof(MCI_WAVE_SET_PARMS, field)
 
@@ -45,6 +60,13 @@ static const keyword keywords[] = {
 	{MCI_OPEN, L"alias", MCI_OPEN_ALIAS, KIND_ALIAS},
 	{MCI_OPEN, L"shareable", MCI_OPEN_SHAREABLE, KIND_FLAG},
 	{MCI_OPEN, L"buffer", 0, KIND_PASSED},
+	{MCI_OPEN, L"parent", MCI_DGV_OPEN_PARENT, KIND_WINDOW},
+	{MCI_OPEN, L"style child", MCI_DGV_OPEN_WS, KIND_STATE, WS_CHILD},
+	{MCI_OPEN, L"style popup", MCI_DGV_OPEN_WS, KIND_STATE, WS_POPUP},
+	{MCI_OPEN, L"style overlapped", MCI_DGV_OPEN_WS, KIND_STATE, WS_OVERLAPPEDWINDOW},
+	{MCI_OPEN, L"style", MCI_DGV_OPEN_WS, KIND_STYLE},
+	{MCI_BREAK, L"on", 0, KIND_PASSED},
+	{MCI_BREAK, L"off", 0, KIND_FLAG},
 	{MCI_PLAY, L"from", MCI_FROM, KIND_FROM},
 	{MCI_PLAY, L"to", MCI_TO, KIND_TO},
 	{MCI_RECORD, L"from", MCI_FROM, KIND_FROM},
@@ -478,6 +500,54 @@ static MCIERROR run_capability(MCIDEVICEID id, const parsed *parsed, answer *ans
 	return 0;
 }
 
+static void wide_number(WCHAR *at, DWORD_PTR value)
+{
+	WCHAR digits[20];
+	int count = 0;
+	do
+		digits[count++] = (WCHAR)(L'0' + value % 10);
+	while (value /= 10);
+	while (count)
+		*at++ = digits[--count];
+	*at = 0;
+}
+
+/* A window's number has as many bits as a pointer; those of the status answers of films that are no numbers have words. */
+static void say_film_status(answer *answer, DWORD item, DWORD_PTR value, DWORD format)
+{
+	WCHAR text[24];
+	switch (item) {
+	case MCI_DGV_STATUS_HWND:
+	case MCI_DGV_STATUS_HPAL:
+		wide_number(text, value);
+		say(answer, text);
+		break;
+	case MCI_DGV_STATUS_AUDIO:
+	case MCI_DGV_STATUS_VIDEO:
+	case MCI_DGV_STATUS_SEEK_EXACTLY:
+		say(answer, value ? L"on" : L"off");
+		break;
+	case MCI_DGV_STATUS_FORWARD:
+	case MCI_DGV_STATUS_UNSAVED:
+	case MCI_DGV_STATUS_WINDOW_VISIBLE:
+	case MCI_DGV_STATUS_WINDOW_MINIMIZED:
+	case MCI_DGV_STATUS_WINDOW_MAXIMIZED:
+		say(answer, value ? L"true" : L"false");
+		break;
+	case MCI_DGV_STATUS_MONITOR:
+		say(answer, value == MCI_DGV_MONITOR_FILE ? L"file" : L"input");
+		break;
+	case MCI_DGV_STATUS_PAUSE_MODE:
+		item = MCI_STATUS_MODE;
+		/* fall through */
+	default:
+		if (item < MCI_DGV_STATUS_AUDIO_INPUT)
+			say_status(answer, item, (DWORD)value, format);
+		else
+			say_number(answer, (DWORD)value);
+		break;
+	}
+}
 static MCIERROR run_device(MCIDEVICEID id, parsed *parsed, DWORD_PTR window, answer *answer)
 {
 	switch (parsed->message) {
