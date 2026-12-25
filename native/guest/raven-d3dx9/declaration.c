@@ -232,3 +232,20 @@ HRESULT WINAPI D3DXFVFFromDeclarator(const D3DVERTEXELEMENT9 *list, DWORD *out)
 	*out = fvf;
 	return D3D_OK;
 }
+
+/* What the fixed pipeline makes of vertices of a declaration: the values it knows, in the order of a transformed vertex. */
+HRESULT WINAPI D3DXGenerateOutputDecl(D3DVERTEXELEMENT9 *out, const D3DVERTEXELEMENT9 *in)
+{
+	static const D3DVERTEXELEMENT9 end = D3DDECL_END();
+	UINT offset = 0;
+	if (!out || !in)
+		return D3DERR_INVALIDCALL;
+	if (!find_element(in, D3DDECLUSAGE_POSITION, 0) && !find_element(in, D3DDECLUSAGE_POSITIONT, 0))
+		return D3DERR_INVALIDCALL;
+	append(&out, &offset, D3DDECLTYPE_FLOAT4, D3DDECLUSAGE_POSITIONT, 0);
+	for (; in->Stream != 0xff; ++in)
+		if (in->Usage == D3DDECLUSAGE_PSIZE || in->Usage == D3DDECLUSAGE_COLOR || in->Usage == D3DDECLUSAGE_TEXCOORD)
+			append(&out, &offset, in->Type, in->Usage, in->UsageIndex);
+	*out = end;
+	return D3D_OK;
+}
