@@ -434,3 +434,62 @@ static BOOL has_callback(IBindCtx *context)
 	IUnknown_Release(callback);
 	return TRUE;
 }
+
+HRESULT load_moniker(document *page, IMoniker *moniker, IBindCtx *context)
+{
+	IBindCtx *own = NULL;
+	LPOLESTR name = NULL;
+	IStream *stream = NULL;
+	HRESULT status;
+	if (!context && FAILED(status = CreateBindCtx(0, &own)))
+		return status;
+	status = IMoniker_GetDisplayName(moniker, context ? context : own, NULL, &name);
+	if (page->moniker)
+		IMoniker_Release(page->moniker);
+	page->moniker = moniker;
+	IMoniker_AddRef(moniker);
+	/* A moniker of the program's own, such as one over memory, gives the bytes itself. */
+	if (SUCCEEDED(status) && name && !has_scheme(name))
+		status = E_FAIL;
+	if (SUCCEEDED(status) && name && StrCmpNIW(name, L"about:", 6) && StrCmpNIW(name, L"res:", 4)) {
+		CLSID clsid, url;
+		CLSIDFromString(L"{79EAC9E0-BAF9-11CE-8C82-00AA004BA90B}", &url);
+		if (FAILED(IMoniker_GetClassID(moniker, &clsid)) || !IsEqualGUID(&clsid, &url))
+			status = E_FAIL;
+	}
+	if (SUCCEEDED(status) && has_callback(context) &&
+		SUCCEEDED(IMoniker_BindToStorage(moniker, context, NULL, &IID_IStream, (void **)&stream)) && stream) {
+		release_memory(page->address);
+		page->address = copy_text(name);
+		status = load_stream(page, stream);
+		IStream_Release(stream);
+	} else if (SUCCEEDED(status)) {
+		status = load_address(page, name, context);
+	} else if (SUCCEEDED(status = IMoniker_BindToStorage(moniker, context ? context : own, NULL, &IID_IStream, (void **)&stream)) && stream) {
+		release_memory(page->address);
+		page->address = copy_text(name ? name : L"about:blank");
+		status = load_stream(page, stream);
+		IStream_Release(stream);
+	}
+	CoTaskMemFree(name);
+	if (own)
+		IBindCtx_Release(own);
+	return status;
+}
+
+/* ---- going elsewhere ---- */
+
+static document *find_frame(document *page, const WCHAR *name)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (one->type == NODE_ELEMENT && one->content) {
+			const WCHAR *const own = attribute_of(one, L"name"), *const id = attribute_of(one, L"id");
+			document *found;
+			if ((own && !lstrcmpiW(own, name)) || (id && !lstrcmpiW(id, name)))
+				return one->content;
+			if ((found = find_frame(one->content, name)))
+				return found;
+		}
+	return NULL;
+}
