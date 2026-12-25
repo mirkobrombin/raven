@@ -91,3 +91,34 @@ EXPORT BOOL WINAPI UpdateDriverForPlugAndPlayDevicesW(HWND parent, LPCWSTR hardw
 		return fail(ERROR_FILE_NOT_FOUND);
 	return present(hardware) ? store(inf) : fail(ERROR_NO_SUCH_DEVINST);
 }
+
+EXPORT BOOL WINAPI UpdateDriverForPlugAndPlayDevicesA(HWND parent, LPCSTR hardware, LPCSTR inf, DWORD flags, PBOOL restart)
+{
+	WCHAR wide_hardware[MAX_PATH], wide_inf[MAX_PATH];
+	return UpdateDriverForPlugAndPlayDevicesW(parent, widened(hardware, wide_hardware), widened(inf, wide_inf), flags, restart);
+}
+
+/* The device works with the host's driver already, so there is nothing to put in its place or take back. */
+EXPORT BOOL WINAPI DiInstallDevice(HWND parent, HDEVINFO devices, PSP_DEVINFO_DATA device, PSP_DRVINFO_DATA_W driver, DWORD flags, PBOOL restart)
+{
+	if (restart)
+		*restart = FALSE;
+	return devices && device ? TRUE : fail(ERROR_INVALID_PARAMETER);
+}
+EXPORT BOOL WINAPI DiUninstallDevice(HWND parent, HDEVINFO devices, PSP_DEVINFO_DATA device, DWORD flags, PBOOL restart)
+{
+	if (restart)
+		*restart = FALSE;
+	return devices && device ? SetupDiRemoveDevice(devices, device) : fail(ERROR_INVALID_PARAMETER);
+}
+EXPORT BOOL WINAPI DiShowUpdateDevice(HWND parent, HDEVINFO devices, PSP_DEVINFO_DATA device, DWORD flags, PBOOL restart) { return fail(ERROR_CANCELLED); }
+EXPORT BOOL WINAPI DiRollbackDriver(HDEVINFO devices, PSP_DEVINFO_DATA device, HWND parent, DWORD flags, PBOOL restart) { return fail(ERROR_NO_MORE_ITEMS); }
+EXPORT BOOL WINAPI InstallSelectedDriver(HWND parent, HDEVINFO devices, LPCWSTR reserved, BOOL backup, PDWORD restart)
+{
+	if (restart)
+		*restart = 0;
+	return devices ? TRUE : fail(ERROR_INVALID_PARAMETER);
+}
+EXPORT BOOL WINAPI InstallNewDevice(HWND parent, GUID *kind, PDWORD restart) { return fail(ERROR_CANCELLED); }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
