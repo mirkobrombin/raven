@@ -163,3 +163,101 @@ typedef struct {
 	named_value **items;
 	int count;
 } value_set;
+
+static int set_find(const value_set *self, const WCHAR *name)
+{
+	int index;
+	for (index = 0; index < self->count; ++index)
+		if (name && !lstrcmpiW(self->items[index]->name, name))
+			return index;
+	return -1;
+}
+
+static HRESULT WINAPI set_get_NewEnum(value_set *self, IUnknown **out)
+{
+	IDispatch **const items = allocate((self->count + 1) * sizeof *items);
+	int index;
+	if (!items)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < self->count; ++index) {
+		items[index] = (IDispatch *)self->items[index];
+		thing_AddRef(items[index]);
+	}
+	return list_objects(items, self->count, out);
+}
+
+static HRESULT WINAPI set_Item(value_set *self, BSTR name, LONG flags, named_value **out)
+{
+	const int at = set_find(self, name);
+	*out = at < 0 ? NULL : self->items[at];
+	if (!*out)
+		return tell(WBEM_E_NOT_FOUND);
+	thing_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI set_get_Count(value_set *self, LONG *out) { return *out = self->count, S_OK; }
+
+static HRESULT WINAPI set_Add(value_set *self, BSTR name, VARIANT *value, LONG flags, named_value **out)
+{
+	int at = set_find(self, name);
+	*out = NULL;
+	if (!name || !*name)
+		return tell(WBEM_E_INVALID_PARAMETER);
+	if (at < 0) {
+		named_value **const grown = allocate((self->count + 1) * sizeof *grown);
+		IDispatch *made = NULL;
+		if (!grown || FAILED(value_new(name, NULL, &made))) {
+			release_memory(grown);
+			return E_OUTOFMEMORY;
+		}
+		CopyMemory(grown, self->items, self->count * sizeof *grown);
+		release_memory(self->items);
+		self->items = grown;
+		self->items[at = self->count++] = (named_value *)made;
+	}
+	*out = self->items[at];
+	thing_AddRef(*out);
+	return VariantCopyInd(&self->items[at]->value, value);
+}
+
+static HRESULT WINAPI set_Remove(value_set *self, BSTR name, LONG flags)
+{
+	const int at = set_find(self, name);
+	if (at < 0)
+		return tell(WBEM_E_NOT_FOUND);
+	thing_Release(self->items[at]);
+	--self->count;
+	MoveMemory(self->items + at, self->items + at + 1, (self->count - at) * sizeof *self->items);
+	return S_OK;
+}
+
+static HRESULT WINAPI set_Clone(value_set *self, IDispatch **out)
+{
+	HRESULT status = value_set_create(out);
+	int index;
+	for (index = 0; SUCCEEDED(status) && index < self->count; ++index)
+		status = value_set_add(*out, self->items[index]->name, &self->items[index]->value);
+	return status;
+}
+
+static HRESULT WINAPI set_DeleteAll(value_set *self)
+{
+	while (self->count)
+		thing_Release(self->items[--self->count]);
+	return S_OK;
+}
+
+static const void *const set_methods[] = {BASE, set_get_NewEnum, set_Item, set_get_Count, set_Add, set_Remove, set_Clone, set_DeleteAll};
+static const member set_members[] = {{L"_NewEnum", 7, GET, "", 'u'}, {L"Item", 8, METHOD, "sl", 'u', 1, DISPID_VALUE}, {L"Count", 9, GET, "", 'l', 0, 1},
+	{L"Add", 10, METHOD, "spl", 'u', 1, 2}, {L"Remove", 11, METHOD, "sl", 0, 1, 3}, {L"Clone", 12, METHOD, "", 'u', 0, 4}, {L"DeleteAll", 13, METHOD, "", 0, 0, 5}};
+
+static void set_end(thing *face)
+{
+	set_DeleteAll((value_set *)face);
+	release_memory(((value_set *)face)->items);
+}
+
+static const thing_kind set_kind = KIND(SWbemNamedValueSet, set_members, set_end, NULL, NULL);
+
+HRESULT value_set_create(IDispatch **out) { return finish(thing_new(sizeof(value_set), set_methods, &set_kind), out); }
