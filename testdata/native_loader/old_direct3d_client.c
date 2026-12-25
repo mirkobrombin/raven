@@ -144,3 +144,68 @@ static void objects(void)
 }
 
 /* ---- states ---- */
+
+static void states(void)
+{
+	for (int state = 0; state < 155; ++state) {
+		DWORD value = 0xabcdef;
+		const HRESULT status = IDirect3DDevice7_GetRenderState(device, state, &value);
+		note("state %d %x %x\n", state, (int)status, (int)value);
+	}
+	for (int stage = 0; stage < 3; ++stage)
+		for (int state = 0; state < 26; ++state) {
+			DWORD value = 0xabcdef;
+			const HRESULT status = IDirect3DDevice7_GetTextureStageState(device, stage, state, &value);
+			note("stage %d %d %x %x\n", stage, state, (int)status, (int)value);
+		}
+	DWORD value = 0;
+	note("set odd %x", (int)IDirect3DDevice7_SetRenderState(device, 200, 1));
+	note(" stage %x", (int)IDirect3DDevice7_SetTextureStageState(device, 8, D3DTSS_COLOROP, 1));
+	note("\n");
+	IDirect3DDevice7_SetTextureStageState(device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+	IDirect3DDevice7_GetTextureStageState(device, 0, D3DTSS_ADDRESS, &value);
+	note("address %d", (int)value);
+	IDirect3DDevice7_SetTextureStageState(device, 0, D3DTSS_ADDRESS, D3DTADDRESS_MIRROR);
+	IDirect3DDevice7_GetTextureStageState(device, 0, D3DTSS_ADDRESSU, &value);
+	note(" %d", (int)value);
+	IDirect3DDevice7_GetTextureStageState(device, 0, D3DTSS_ADDRESSV, &value);
+	note(" %d\n", (int)value);
+	IDirect3DDevice7_SetTextureStageState(device, 0, D3DTSS_ADDRESS, D3DTADDRESS_WRAP);
+	D3DVIEWPORT7 view = {0};
+	note("view %x", (int)IDirect3DDevice7_GetViewport(device, &view));
+	note(" %d %d %d %d %d %d", (int)view.dwX, (int)view.dwY, (int)view.dwWidth, (int)view.dwHeight, thousand(view.dvMinZ), thousand(view.dvMaxZ));
+	view.dwX = 8;
+	note(" too wide %x", (int)IDirect3DDevice7_SetViewport(device, &view));
+	view = (D3DVIEWPORT7){4, 6, 20, 30, 0.25f, 0.5f};
+	note(" set %x", (int)IDirect3DDevice7_SetViewport(device, &view));
+	IDirect3DDevice7_GetViewport(device, &view);
+	note(" %d %d %d %d %d %d\n", (int)view.dwX, (int)view.dwY, (int)view.dwWidth, (int)view.dwHeight, thousand(view.dvMinZ), thousand(view.dvMaxZ));
+	view = (D3DVIEWPORT7){0, 0, SIDE, SIDE, 0, 1};
+	IDirect3DDevice7_SetViewport(device, &view);
+	D3DMATERIAL7 material;
+	note("material %x", (int)IDirect3DDevice7_GetMaterial(device, &material));
+	note(" %d %d %d %d\n", thousand(material.diffuse.r), thousand(material.ambient.a), thousand(material.specular.g), thousand(material.power));
+	D3DLIGHT7 light = {0};
+	WINBOOL on = 7;
+	note("light %x", (int)IDirect3DDevice7_GetLight(device, 3, &light));
+	note(" on %x", (int)IDirect3DDevice7_GetLightEnable(device, 3, &on));
+	note(" enable %x", (int)IDirect3DDevice7_LightEnable(device, 3, TRUE));
+	note(" on %x", (int)IDirect3DDevice7_GetLightEnable(device, 3, &on));
+	note(" %d get %x", on, (int)IDirect3DDevice7_GetLight(device, 3, &light));
+	note(" type %d %d %d %d", (int)light.dltType, thousand(light.dcvDiffuse.r), thousand(light.dcvDiffuse.a), thousand(light.dvDirection.z));
+	light.dltType = 9;
+	note(" odd %x\n", (int)IDirect3DDevice7_SetLight(device, 3, &light));
+	IDirect3DDevice7_LightEnable(device, 3, FALSE);
+	float plane[4] = {1, 2, 3, 4};
+	note("plane %x", (int)IDirect3DDevice7_SetClipPlane(device, 5, plane));
+	note(" sixth %x", (int)IDirect3DDevice7_SetClipPlane(device, 6, plane));
+	plane[1] = 0;
+	note(" get %x", (int)IDirect3DDevice7_GetClipPlane(device, 5, plane));
+	note(" %d\n", thousand(plane[1]));
+	D3DMATRIX matrix;
+	for (int state = 0; state < 26; ++state) {
+		memset(&matrix, 0, sizeof matrix);
+		note("transform %d %x", state, (int)IDirect3DDevice7_GetTransform(device, state, &matrix));
+		note(" %d %d\n", thousand(matrix._11), thousand(matrix._12));
+	}
+}
