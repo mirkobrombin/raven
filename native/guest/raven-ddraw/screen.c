@@ -81,3 +81,90 @@ static BOOL wanted_mode(const DDSURFACEDESC2 *mode, const DDSURFACEDESC2 *filter
 	return !filter || ((!(filter->dwFlags & DDSD_WIDTH) || filter->dwWidth == mode->dwWidth) && (!(filter->dwFlags & DDSD_HEIGHT) || filter->dwHeight == mode->dwHeight) &&
 		(!(filter->dwFlags & DDSD_PIXELFORMAT) || !filter->ddpfPixelFormat.dwRGBBitCount || filter->ddpfPixelFormat.dwRGBBitCount == mode->ddpfPixelFormat.dwRGBBitCount));
 }
+
+HRESULT each_mode(DWORD flags, const DDSURFACEDESC2 *filter, HRESULT (*tell)(void *context, DDSURFACEDESC2 *mode), void *context)
+{
+	DDSURFACEDESC2 mode;
+	DEVMODEW listed = {.dmSize = sizeof listed};
+	const DWORD rate = flags & DDEDM_REFRESHRATES ? screen_rate() : 0;
+	for (int at = 0; at < (int)ARRAYSIZE(small) * 3; ++at) {
+		describe_mode(&mode, small[at / 3].cx, small[at / 3].cy, at % 3 == 0 ? 8 : at % 3 == 1 ? 16 : 32, rate);
+		if (wanted_mode(&mode, filter) && tell(context, &mode) == DDENUMRET_CANCEL)
+			return DD_OK;
+	}
+	for (DWORD at = 0; EnumDisplaySettingsW(NULL, at, &listed); ++at) {
+		describe_mode(&mode, listed.dmPelsWidth, listed.dmPelsHeight, listed.dmBitsPerPel, rate);
+		if (wanted_mode(&mode, filter) && tell(context, &mode) == DDENUMRET_CANCEL)
+			return DD_OK;
+	}
+	return DD_OK;
+}
+
+/* ---- the window that fills the screen ---- */
+
+/* As Windows does to it, the window loses its frame, comes to the front and covers the screen. */
+static void fill_screen(draw *self)
+{
+	if (!self->window || self->level & DDSCL_NOWINDOWCHANGES)
+		return;
+	if (!self->filled) {
+		self->filled = TRUE;
+		self->style = GetWindowLongPtrW(self->window, GWL_STYLE);
+		self->more_style = GetWindowLongPtrW(self->window, GWL_EXSTYLE);
+		GetWindowRect(self->window, &self->place);
+		SetWindowLongPtrW(self->window, GWL_STYLE, (self->style & ~(LONG_PTR)(WS_CAPTION | WS_THICKFRAME)) | WS_VISIBLE);
+		SetWindowLongPtrW(self->window, GWL_EXSTYLE, self->more_style & ~(LONG_PTR)(WS_EX_CLIENTEDGE | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME));
+	}
+	SetWindowPos(self->window, HWND_TOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+}
+
+static void leave_screen(draw *self)
+{
+	if (!self->filled)
+		return;
+	self->filled = FALSE;
+	if (!IsWindow(self->window))
+		return;
+	/* What the program changed itself in the meantime stays. */
+	const LONG_PTR now = GetWindowLongPtrW(self->window, GWL_STYLE);
+	SetWindowLongPtrW(self->window, GWL_STYLE, now | (self->style & (WS_CAPTION | WS_THICKFRAME)));
+	SetWindowLongPtrW(self->window, GWL_EXSTYLE, self->more_style);
+	SetWindowPos(self->window, self->more_style & WS_EX_TOPMOST ? HWND_TOPMOST : HWND_NOTOPMOST, self->place.left, self->place.top, self->place.right - self->place.left,
+		self->place.bottom - self->place.top, SWP_FRAMECHANGED | SWP_NOACTIVATE);
+}
+
+HRESULT restore_mode(draw *self)
+{
+	if (self->changed) {
+		self->changed = FALSE;
+		self->depth = 32;
+		ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+		lose_primary(self);
+	}
+	return DD_OK;
+}
+
+HRESULT set_mode(draw *self, DWORD width, DWORD height, DWORD depth, DWORD rate, DWORD flags)
+{
+	DEVMODEW mode = {.dmSize = sizeof mode, .dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL, .dmPelsWidth = width, .dmPelsHeight = height, .dmBitsPerPel = depth == 24 ? 32 : depth == 15 ? 16 : depth};
+	if (!width || !height || !depth) {
+		DDSURFACEDESC2 now;
+		current_mode(self, &now);
+		if (!width && !height)
+			mode.dmPelsWidth = now.dwWidth, mode.dmPelsHeight = now.dwHeight;
+		else if (!width || !height)
+			return DDERR_INVALIDMODE;
+		if (!depth)
+			mode.dmBitsPerPel = self->depth;
+	}
+	if (ChangeDisplaySettingsExW(NULL, &mode, NULL, CDS_FULLSCREEN, NULL) != DISP_CHANGE_SUCCESSFUL)
+		return DDERR_UNSUPPORTED;
+	self->changed = TRUE;
+	self->depth = mode.dmBitsPerPel;
+	lose_primary(self);
+	if (self->level & DDSCL_EXCLUSIVE)
+		fill_screen(self);
+	return DD_OK;
+}
+
+static draw *exclusive;
