@@ -170,3 +170,78 @@ std::vector<uint8_t> widened(const std::vector<uint8_t> &data)
 	std::memcpy(bytes.data(), text.data(), bytes.size());
 	return bytes;
 }
+
+// What the spooler says of itself, to a handle opened with no name.
+std::optional<std::pair<uint32_t, std::vector<uint8_t>>> server_value(const std::u16string &name)
+{
+	const auto number = [](uint32_t value) {
+		std::vector<uint8_t> bytes(4);
+		std::memcpy(bytes.data(), &value, 4);
+		return std::pair(number_kind, bytes);
+	};
+	const auto text = [](const std::string &value) {
+		const auto wide = from_utf8(value);
+		std::vector<uint8_t> bytes((wide.size() + 1) * 2, 0);
+		std::memcpy(bytes.data(), wide.data(), wide.size() * 2);
+		return std::pair(text_kind, bytes);
+	};
+	if (equal_fold(name, u"MajorVersion"))
+		return number(3);
+	if (equal_fold(name, u"MinorVersion") || equal_fold(name, u"BeepEnabled") || equal_fold(name, u"EventLog"))
+		return number(0);
+	if (equal_fold(name, u"DefaultSpoolDirectory"))
+		return text("C:\\windows\\system32\\spool\\PRINTERS");
+	if (equal_fold(name, u"Architecture"))
+		return text("Windows x64");
+	return std::nullopt;
+}
+
+// GetPrinterData(printer, value, kind, data, size, needed), and with a key before the value; `at` is where the value is.
+void get_value(ApiCall &call, const Values &values, bool wide, size_t at)
+{
+	const auto name = text_of(call, call[at], wide);
+	uint32_t kind = 0;
+	std::vector<uint8_t> data;
+	if (opened_server(call[0])) {
+		const auto found = server_value(name);
+		if (!found)
+			return call.ret(error_invalid_parameter);
+		std::tie(kind, data) = *found;
+	} else {
+		const auto path = values.path(call, at == 1 ? driver_values : text_of(call, call[1], wide));
+		Key key(values.hive);
+		if (!path)
+			return call.ret(error_invalid_handle);
+		if (!key.open(*path) || values.hive.query(*key, name, kind, data))
+			return call.ret(error_file_not_found);
+	}
+	if (!wide && is_text(kind))
+		data = narrowed(data);
+	if (call[at + 1])
+		call.store<uint32_t>(call[at + 1], kind);
+	if (call[at + 4])
+		call.store<uint32_t>(call[at + 4], uint32_t(data.size()));
+	if (call.u32(at + 3) < data.size())
+		return call.ret(error_more_data);
+	if (call[at + 2])
+		call.write(call[at + 2], data);
+	call.ret(0);
+}
+
+// SetPrinterData(printer, value, kind, data, size), and with a key before the value.
+void set_value(ApiCall &call, const Values &values, bool wide, size_t at)
+{
+	const auto path = values.path(call, at == 1 ? driver_values : text_of(call, call[1], wide));
+	const uint32_t kind = call.u32(at + 1), size = call.u32(at + 3);
+	Key key(values.hive);
+	if (!path)
+		return call.ret(opened_server(call[0]) ? error_access_denied : error_invalid_handle);
+	if (size && !call[at + 2])
+		return call.ret(error_invalid_parameter);
+	auto data = size ? call.read(call[at + 2], size) : std::vector<uint8_t>();
+	if (!wide && is_text(kind))
+		data = widened(data);
+	if (!key.make(*path))
+		return call.ret(error_access_denied);
+	call.ret(values.hive.set(*key, text_of(call, call[at], wide), kind, data));
+}
