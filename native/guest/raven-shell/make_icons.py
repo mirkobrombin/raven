@@ -190,3 +190,82 @@ def help_book(pixels, size):
     box(pixels, size, LIGHT, 7.2, 6.8, 8.8, 10)
     box(pixels, size, LIGHT, 7.2, 11.2, 8.8, 12.8)
 
+
+def run(pixels, size):
+    program(pixels, size)
+    polygon(pixels, size, GREEN, (6, 6), (11, 9), (6, 12))
+
+
+def power(pixels, size):
+    round_shape(pixels, size, RED, 8, 8, 7)
+    round_shape(pixels, size, LIGHT, 8, 8.5, 4.4)
+    round_shape(pixels, size, RED, 8, 8.5, 3)
+    box(pixels, size, RED, 6, 3.5, 10, 6)
+    box(pixels, size, LIGHT, 7.3, 3, 8.7, 8)
+
+
+def hand(pixels, size):
+    polygon(pixels, size, BLUE, (0, 11), (5, 9), (11, 11), (15, 10), (15, 12), (10, 15), (3, 15), (0, 14))
+
+
+def arrow(pixels, size):
+    box(pixels, size, SHADE, 0, 8, 8, 16)
+    box(pixels, size, LIGHT, 0.5, 8.5, 7.5, 15.5)
+    polygon(pixels, size, BLUE, (3, 9.5), (6.5, 9.5), (6.5, 13), (5.4, 11.9), (2.6, 14.6), (1.6, 13.6), (4.2, 10.8))
+
+
+def bin_empty(pixels, size):
+    polygon(pixels, size, METAL_LINE, (3, 4), (13, 4), (12, 15), (4, 15))
+    polygon(pixels, size, METAL_TOP, (3.7, 4.6), (12.3, 4.6), (11.4, 14.4), (4.6, 14.4))
+    for place in (5.8, 7.6, 9.4):
+        box(pixels, size, METAL, place, 6, place + 0.8, 13)
+    box(pixels, size, METAL_LINE, 2.4, 3, 13.6, 4.6)
+
+
+def bin_full(pixels, size):
+    polygon(pixels, size, LIGHT, (4, 4), (6, 0.5), (9, 1.5), (11, 0.8), (12.5, 4))
+    polygon(pixels, size, INK, (7, 4), (8, 1.8), (10.5, 4))
+    bin_empty(pixels, size)
+
+
+def desk(pixels, size):
+    box(pixels, size, (50, 52, 60), 1, 2, 15, 14)
+    box(pixels, size, BLUE, 1.6, 2.6, 14.4, 12)
+    box(pixels, size, LIGHT, 3, 4, 5, 6)
+    box(pixels, size, YELLOW, 3, 7.5, 5, 9.5)
+
+
+def star(pixels, size):
+    polygon(pixels, size, (246, 190, 40), *((8 + radius * math.sin(turn * math.pi / 5), 8.4 - radius * math.cos(turn * math.pi / 5))
+            for turn in range(10) for radius in ((7.4, 3.0)[turn % 2],)))
+
+
+def lock(pixels, size):
+    round_shape(pixels, size, SHADE, 8, 6, 4.5)
+    round_shape(pixels, size, LIGHT, 8, 6, 3)
+    box(pixels, size, (246, 190, 40), 3, 7, 13, 15)
+    box(pixels, size, DARK, 7.3, 9.5, 8.7, 12.5)
+
+
+# The numbers Windows gives them. Those of which nothing more is known here show a page.
+ICONS = {
+    1: page, 2: written, 3: program, 4: folder, 5: open_folder, 6: floppy, 7: floppy, 8: removable, 9: drive, 10: network_drive, 11: lost_drive,
+    12: disc_drive, 13: memory, 14: world, 15: network, 16: screen, 17: printer, 18: network, 19: network, 20: on_folder(small_program),
+    21: on_folder(clock), 22: gear, 23: glass, 24: help_book, 25: run, 26: desk, 27: removable, 28: power, 29: hand, 30: arrow, 31: arrow,
+    32: bin_empty, 33: bin_full, 34: on_folder(network), 35: desk, 36: gear, 37: on_folder(small_program), 38: on_folder(printer), 39: on_folder(gear),
+    40: disc_drive, 41: page, 42: page, 43: page, 44: star, 45: page, 46: page, 47: page, 48: lock,
+}
+
+
+def main():
+    output = Path(sys.argv[1])
+    output.mkdir(parents=True, exist_ok=True)
+    script = []
+    for identifier, draw in ICONS.items():
+        write_icon(output / f"shell{identifier}.ico", draw)
+        script.append(f'{identifier} ICON "shell{identifier}.ico"')
+    (output / "shell.rc").write_text("\n".join(script) + "\n")
+
+
+if __name__ == "__main__":
+    main()
