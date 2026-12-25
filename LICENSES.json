@@ -1067,6 +1067,7 @@
         "native/guest/raven-wmi/hardware.c",
         "native/guest/raven-wmi/network.c",
         "native/guest/raven-wmi/registry.c",
+        "native/guest/raven-wmi/software.c",
         "native/guest/raven-wmi/wmi.c",
         "native/guest/raven-wshom/README.md",
         "native/guest/raven-wshom/exec.c",
