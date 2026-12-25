@@ -753,3 +753,52 @@ private:
 	}
 
 	// ---- places ----
+
+	Source register_index(const Expr &at, uint32_t step) override
+	{
+		const Source moved = made(one(at), Scalar::integer);
+		return step > 1 ? multiply(moved, literal_of(step, Scalar::integer)) : moved;
+	}
+
+	Source register_sum(const Source &a, const Source &b) override { return add(a, b); }
+
+	Source picked(const Source &at, const std::vector<Source> &from) override
+	{
+		const Source place = made(at, Scalar::integer);
+		Source value = from[0];
+		for (size_t i = 1; i < from.size(); ++i)
+			value = chosen(not_below(place, literal_of(double(i), Scalar::integer)), from[i], value);
+		return value;
+	}
+
+	// ---- functions ----
+
+	Source dot(const std::vector<Source> &a, const std::vector<Source> &b)
+	{
+		Source sum = multiply(a[0], b[0]);
+		for (size_t i = 1; i < a.size(); ++i)
+			sum = add(sum, multiply(a[i], b[i]));
+		return sum;
+	}
+
+	// A vector on the left is a row, and one on the right a column.
+	Value product(const Value &a, const Value &b, uint32_t line)
+	{
+		if (a.size() == 1 || b.size() == 1)
+			return each({a, b}, line, [&](const std::vector<Source> &in) { return multiply(in[0], in[1]); });
+		const size_t inner = a.size() / a.rows, rows = b.rows == 1 && a.rows > 1 ? b.size() : b.rows == 1 ? inner : b.rows, columns = b.size() / rows;
+		if (inner != rows)
+			fail(line, "mul takes matrices whose sizes agree");
+		Value result;
+		result.rows = a.rows > 1 && columns > 1 ? a.rows : 1;
+		for (size_t row = 0; row < a.rows; ++row)
+			for (size_t column = 0; column < columns; ++column) {
+				std::vector<Source> left, right;
+				for (size_t i = 0; i < inner; ++i) {
+					left.push_back(a[row * inner + i]);
+					right.push_back(b[i * columns + column]);
+				}
+				result.push_back(dot(left, right));
+			}
+		return result;
+	}
