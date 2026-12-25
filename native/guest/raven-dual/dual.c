@@ -82,3 +82,101 @@ HRESULT WINAPI thing_GetIDsOfNames(void *face, REFIID riid, LPOLESTR *names, UIN
 		}
 	return DISP_E_UNKNOWNNAME;
 }
+
+static const member *find_member(const thing_kind *kind, DISPID id, WORD flags)
+{
+	const WCHAR *name = id == DISPID_VALUE ? default_name(kind) : L"";
+	int at;
+	for (at = 0; at < kind->count; ++at)
+		if (number_of(kind, at) == id) {
+			name = kind->members[at].name;
+			break;
+		}
+	for (at = 0; at < kind->count; ++at)
+		if (kind->members[at].kind & flags && !lstrcmpW(kind->members[at].name, name))
+			return &kind->members[at];
+	/* Scripts say a method and a property with arguments alike. */
+	for (at = 0; !(flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) && at < kind->count; ++at)
+		if (kind->members[at].kind != DISPATCH_PROPERTYPUT && !lstrcmpW(kind->members[at].name, name))
+			return &kind->members[at];
+	return NULL;
+}
+
+/* As many as any member takes, with a place for what it gives. */
+enum { ARGUMENTS = 14 };
+
+HRESULT WINAPI thing_Invoke(void *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info, UINT *wrong)
+{
+	const member *const one = find_member(((thing *)face)->kind, id, flags & DISPATCH_PROPERTYPUTREF ? flags | DISPATCH_PROPERTYPUT : flags);
+	VARIANT given[ARGUMENTS], kept[ARGUMENTS], answer, *places[ARGUMENTS];
+	VARTYPE types[ARGUMENTS];
+	IErrorInfo *said = NULL;
+	HRESULT status = S_OK, called;
+	UINT count, index;
+	if (!one)
+		return DISP_E_MEMBERNOTFOUND;
+	count = (UINT)lstrlenA(one->takes);
+	if (params->cArgs > count || params->cArgs + (UINT)one->optional < count)
+		return DISP_E_BADPARAMCOUNT;
+	for (index = 0; index < ARGUMENTS; ++index) {
+		VariantInit(&given[index]);
+		VariantInit(&kept[index]);
+	}
+	for (index = 0; SUCCEEDED(status) && index < count; ++index) {
+		VARIANT missing = {{{VT_ERROR}}};
+		VARIANT *const argument = index < params->cArgs ? &params->rgvarg[params->cArgs - 1 - index] : &missing;
+		const char kind = one->takes[index];
+		if (argument == &missing)
+			missing.scode = DISP_E_PARAMNOTFOUND;
+		if (kind == 'p') {
+			types[index] = VT_BYREF | VT_VARIANT;
+			given[index].vt = VT_BYREF | VT_VARIANT;
+			if (argument->vt == (VT_BYREF | VT_VARIANT)) {
+				given[index].pvarVal = argument->pvarVal;
+			} else {
+				status = VariantCopyInd(&kept[index], argument);
+				given[index].pvarVal = &kept[index];
+			}
+		} else if (kind == 'v') {
+			status = VariantCopyInd(&kept[index], argument);
+			types[index] = VT_VARIANT;
+			given[index] = kept[index];
+		} else {
+			const BOOL left = argument->vt == VT_ERROR && argument->scode == DISP_E_PARAMNOTFOUND;
+			types[index] = kind == 's' ? VT_BSTR : kind == 'b' || kind == 'o' ? VT_BOOL : kind == 'c' ? VT_UI1 : kind == 'd' ? VT_DATE : kind == 'u' ? VT_DISPATCH : VT_I4;
+			if (left || (types[index] == VT_DISPATCH && (argument->vt == VT_EMPTY || argument->vt == VT_NULL)) || (types[index] == VT_BSTR && argument->vt == VT_NULL)) {
+				kept[index].vt = types[index];
+				kept[index].lVal = kind == 'm' || kind == 'o' ? -1 : 0;
+				if (types[index] == VT_BSTR || types[index] == VT_DISPATCH)
+					kept[index].byref = NULL;
+			} else {
+				status = VariantChangeType(&kept[index], argument, 0, types[index]);
+			}
+			given[index] = kept[index];
+		}
+		places[index] = &given[index];
+	}
+	if (FAILED(status)) {
+		if (wrong)
+			*wrong = params->cArgs - index;
+	} else {
+		VARIANT place, result;
+		VariantInit(&answer);
+		VariantInit(&result);
+		if (one->gives) {
+			place.vt = VT_BYREF;
+			place.byref = one->gives == 'v' ? (void *)&answer : (void *)&answer.byref;
+			types[count] = VT_BYREF | VT_VARIANT;
+			places[count] = &place;
+		}
+		SetErrorInfo(0, NULL);
+		status = DispCallFunc(face, one->place * sizeof(void *), CC_STDCALL, VT_ERROR, count + (one->gives != 0), types, places, &result);
+		called = SUCCEEDED(status) ? result.scode : status;
+		if (SUCCEEDED(called) && one->gives && one->gives != 'v')
+			answer.vt = one->gives == 's' ? VT_BSTR : one->gives == 'b' ? VT_BOOL : one->gives == 'u' ? VT_DISPATCH : one->gives == 'd' ? VT_DATE : VT_I4;
+		if (SUCCEEDED(called) && id == DISPID_NEWENUM)
+			answer.vt = VT_UNKNOWN;
+		if (out && SUCCEEDED(called))
+			*out = answer;
+		else
+			VariantClear(&answer);
