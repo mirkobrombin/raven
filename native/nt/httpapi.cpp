@@ -865,3 +865,49 @@ void register_httpapi(ApiRegistry &registry, KernelContext &context, NativeRegis
 	});
 	registry.add("HttpWaitForDemandStart", 2, [](ApiCall &call) { call.ret(error_not_supported); });
 	registry.add("HttpReceiveClientCertificate", 8, [](ApiCall &call) { call.ret(error_not_found); });
+
+	registry.add("HttpFlushResponseCache", 4, [server, &context](ApiCall &call) {
+		constexpr uint32_t with_below = 1;
+		const auto queue = queue_of(context, call[0]);
+		const auto name = call[1] ? call.wide(call[1]) : std::u16string();
+		if (!queue || name.empty())
+			return call.ret(queue ? error_invalid_parameter : error_invalid_handle);
+		std::erase_if(server->fragments, [&](const auto &one) { return one.first == name || ((call.u32(2) & with_below) && one.first.starts_with(name)); });
+		done(context, call, *queue, call[3], 0, {});
+	});
+	registry.add("HttpAddFragmentToCache", 5, [server, &context](ApiCall &call) {
+		const auto queue = queue_of(context, call[0]);
+		if (!queue || !call[1] || !call[2] || !call[3])
+			return call.ret(queue ? error_invalid_parameter : error_invalid_handle);
+		Request none;
+		Answer built(call, *server, none);
+		if (const auto error = built.chunks(1, call[2]))
+			return call.ret(error);
+		server->fragments[call.wide(call[1])] = std::move(built.body);
+		done(context, call, *queue, call[4], 0, {});
+	});
+	registry.add("HttpReadFragmentFromCache", 7, [server, &context](ApiCall &call) {
+		const auto queue = queue_of(context, call[0]);
+		if (!queue || !call[1])
+			return call.ret(queue ? error_invalid_parameter : error_invalid_handle);
+		const auto found = server->fragments.find(call.wide(call[1]));
+		if (found == server->fragments.end())
+			return call.ret(error_file_not_found);
+		const auto &bytes = found->second;
+		const uint64_t start = call[2] ? call.load<uint64_t>(call[2]) : 0, wanted = call[2] ? call.load<uint64_t>(call[2] + 8) : UINT64_MAX;
+		const auto size = start > bytes.size() ? 0 : std::min<uint64_t>(wanted, bytes.size() - start);
+		if (call.u32(4) < size) {
+			if (call[5])
+				call.store<uint32_t>(call[5], uint32_t(size));
+			return call.ret(error_insufficient_buffer);
+		}
+		if (size)
+			call.write(call[3], std::span<const uint8_t>(bytes.data() + start, size_t(size)));
+		done(context, call, *queue, call[6], call[5], {0, size});
+	});
+	registry.add("HttpSetServiceConfiguration", 5, [&hive](ApiCall &call) { change_setting(hive, call, false); });
+	registry.add("HttpDeleteServiceConfiguration", 5, [&hive](ApiCall &call) { change_setting(hive, call, true); });
+	registry.add("HttpQueryServiceConfiguration", 8, [&hive](ApiCall &call) { query_setting(hive, call); });
+}
+
+}
