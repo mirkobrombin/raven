@@ -182,3 +182,94 @@ static const char *file_name(module *one, const stream *names, const stream *che
 	const char **made = append(&one->files, sizeof *made);
 	return made ? *made = keep_text(&one->memory, text, length) : "";
 }
+
+static void read_lines(module *one, const sections *in, const stream *names, const BYTE *start, const BYTE *end)
+{
+	stream checksums = {0};
+	for (int pass = 0; pass < 2; ++pass)
+		for (const BYTE *at = start; end - at >= 8;) {
+			const DWORD kind = word_at(at), size = word_at(at + 4);
+			const BYTE *body = at + 8, *stop = body + size;
+			if (size > (size_t)(end - body))
+				break;
+			at = body + ((size + 3) & ~3U);
+			if (!pass) {
+				if (kind == FILES)
+					checksums = (stream){body, size};
+			} else if (kind == LINES && size >= 12) {
+				const DWORD base = place(in, half_at(body + 4), word_at(body)), covered = word_at(body + 8);
+				for (body += 12; stop - body >= 12;) {
+					const char *file = file_name(one, names, &checksums, word_at(body));
+					const DWORD count = word_at(body + 4), length = word_at(body + 8);
+					if (length < 12 || length > (size_t)(stop - body) || count > (length - 12) / 8)
+						break;
+					for (DWORD i = 0; i < count; ++i) {
+						line *made = append(&one->lines, sizeof *made);
+						if (made && base)
+							*made = (line){base + word_at(body + 12 + i * 8), word_at(body + 16 + i * 8) & 0xffffff, file};
+					}
+					body += length;
+				}
+				line *last = append(&one->lines, sizeof *last);
+				if (last && base)
+					*last = (line){base + covered, 0, ""};
+			}
+		}
+}
+
+/* The stream of the source file names, found by its name in the table of named streams: the text of the names, how many there are, two
+ * lists of bits and then pairs of where a name is and its stream. */
+static stream source_names(database *from)
+{
+	const stream none = {0}, information = read_stream(from, INFORMATION);
+	if (information.size < 36)
+		return none;
+	const BYTE *end = information.bytes + information.size, *text = information.bytes + 32, *at = text + word_at(information.bytes + 28);
+	if (at < text || end - at < 12)
+		return none;
+	const DWORD count = word_at(at);
+	at += 8;
+	for (int i = 0; i < 2; ++i) {
+		if (end - at < 4 || word_at(at) > (size_t)(end - at) / 4)
+			return none;
+		at += 4 + word_at(at) * 4;
+	}
+	for (DWORD i = 0; i < count && end - at >= 8; ++i, at += 8)
+		if (text + word_at(at) + 7 <= end && !memcmp(text + word_at(at), "/names", 7))
+			return read_stream(from, word_at(at + 4));
+	return none;
+}
+
+static int by_address(const void *left, const void *right)
+{
+	const symbol *a = left, *b = right;
+	/* At one address the function or the data comes before the name the linker published. */
+	return a->rva != b->rva ? a->rva < b->rva ? -1 : 1 : a->tag != b->tag ? a->tag < b->tag ? -1 : 1 : a->index < b->index ? -1 : a->index > b->index;
+}
+
+static int by_line(const void *left, const void *right)
+{
+	const line *a = left, *b = right;
+	return a->rva != b->rva ? a->rva < b->rva ? -1 : 1 : !a->number != !b->number ? a->number ? 1 : -1 : a->number < b->number ? -1 : a->number > b->number;
+}
+
+static void finish(module *one)
+{
+	symbol *symbols = one->symbols.items;
+	line *lines = one->lines.items;
+	DWORD kept = 0;
+	sort_items(symbols, one->symbols.count, sizeof *symbols, by_address);
+	for (DWORD i = 0; i < one->symbols.count; ++i)
+		if (!kept || symbols[i].rva != symbols[kept - 1].rva || (symbols[i].tag != 10 && !same_text(symbols[i].name, symbols[kept - 1].name, 1)))
+			symbols[kept++] = symbols[i];
+	one->symbols.count = kept;
+	for (DWORD i = 0; i < kept; ++i)
+		symbols[i].index = i + 1;
+	sort_items(lines, one->lines.count, sizeof *lines, by_line);
+	/* The end of one run is where the next starts. */
+	kept = 0;
+	for (DWORD i = 0; i < one->lines.count; ++i)
+		if (lines[i].rva && (lines[i].number || i + 1 == one->lines.count || lines[i + 1].rva != lines[i].rva))
+			lines[kept++] = lines[i];
+	one->lines.count = kept;
+}
