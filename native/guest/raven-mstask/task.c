@@ -742,3 +742,89 @@ static BOOL own_name(WCHAR *out)
 	out[0] = out[1] = '\\';
 	return GetComputerNameW(out + 2, &size);
 }
+
+static HRESULT WINAPI scheduler_set_computer(ITaskScheduler *face, LPCWSTR name)
+{
+	WCHAR own[MAX_COMPUTERNAME_LENGTH + 3];
+	if (!own_name(own))
+		return HRESULT_FROM_WIN32(GetLastError());
+	if (name && lstrcmpiW(name, name[0] == '\\' && name[1] == '\\' ? own : own + 2))
+		return HRESULT_FROM_WIN32(ERROR_BAD_NETPATH);
+	lstrcpynW(scheduler_of(face)->computer, own, ARRAYSIZE(own));
+	return S_OK;
+}
+static HRESULT WINAPI scheduler_get_computer(ITaskScheduler *face, LPWSTR *out) { return out ? copy_text(scheduler_of(face)->computer, out) : E_INVALIDARG; }
+static HRESULT WINAPI scheduler_enum(ITaskScheduler *face, IEnumWorkItems **out) { return out ? list_from(0, out) : E_INVALIDARG; }
+
+static HRESULT give(task *made, REFIID iid, IUnknown **out)
+{
+	void *face;
+	const HRESULT status = ITask_QueryInterface(&made->ITask_iface, iid, &face);
+	if (SUCCEEDED(status))
+		*out = face;
+	ITask_Release(&made->ITask_iface);
+	return status;
+}
+
+static HRESULT WINAPI scheduler_activate(ITaskScheduler *face, LPCWSTR name, REFIID iid, IUnknown **out)
+{
+	WCHAR path[MAX_PATH];
+	task *made;
+	HRESULT status = out ? path_of(name, path) : E_INVALIDARG;
+	if (FAILED(status) || FAILED(status = make_task(path, &made)))
+		return status;
+	if (FAILED(status = read_task(made, path))) {
+		ITask_Release(&made->ITask_iface);
+		return status;
+	}
+	return give(made, iid, out);
+}
+
+static HRESULT WINAPI scheduler_delete(ITaskScheduler *face, LPCWSTR name)
+{
+	WCHAR path[MAX_PATH];
+	const HRESULT status = path_of(name, path);
+	if (FAILED(status))
+		return status;
+	return DeleteFileW(path) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+static HRESULT WINAPI scheduler_new(ITaskScheduler *face, LPCWSTR name, REFCLSID clsid, REFIID iid, IUnknown **out)
+{
+	WCHAR path[MAX_PATH];
+	task *made;
+	HRESULT status;
+	if (!IsEqualGUID(clsid, &task_class))
+		return CLASS_E_CLASSNOTAVAILABLE;
+	if (FAILED(status = out ? path_of(name, path) : E_INVALIDARG))
+		return status;
+	if (FAILED(status = make_task(path, &made)))
+		return status;
+	return give(made, iid, out);
+}
+
+static HRESULT WINAPI scheduler_add_item(ITaskScheduler *face, LPCWSTR name, IScheduledWorkItem *item)
+{
+	WCHAR path[MAX_PATH];
+	IPersistFile *file;
+	HRESULT status = item ? path_of(name, path) : E_INVALIDARG;
+	if (FAILED(status) || FAILED(status = IScheduledWorkItem_QueryInterface(item, &IID_IPersistFile, (void **)&file)))
+		return status;
+	status = IPersistFile_Save(file, path, TRUE);
+	IPersistFile_Release(file);
+	return status;
+}
+
+static HRESULT WINAPI scheduler_is_type(ITaskScheduler *face, LPCWSTR name, REFIID iid)
+{
+	IUnknown *item;
+	const HRESULT status = scheduler_activate(face, name, iid, &item);
+	if (status == E_NOINTERFACE)
+		return S_FALSE;
+	if (SUCCEEDED(status))
+		IUnknown_Release(item);
+	return status;
+}
+
+static ITaskSchedulerVtbl scheduler_calls = {scheduler_query, scheduler_add, scheduler_release, scheduler_set_computer, scheduler_get_computer, scheduler_enum, scheduler_activate, scheduler_delete,
+	scheduler_new, scheduler_add_item, scheduler_is_type};
