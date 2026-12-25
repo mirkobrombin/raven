@@ -260,3 +260,92 @@ static int check_retrieval(void)
 	CHECK(!CryptRetrieveObjectByUrlW(address, NULL, 0, 0, (void **)&objects, NULL, NULL, NULL, NULL) && GetLastError() == ERROR_FILE_NOT_FOUND);
 	return 0;
 }
+
+/* The sessions of the machine, and the name of the user in the one of the program. */
+static int check_sessions(void)
+{
+	const HMODULE library = LoadLibraryW(L"wtsapi32.dll");
+	struct Session {
+		DWORD id;
+		WCHAR *station;
+		int state;
+	} *sessions = NULL;
+	FUNCTION(BOOL, WTSEnumerateSessionsW, HANDLE, DWORD, DWORD, void *, DWORD *);
+	FUNCTION(BOOL, WTSQuerySessionInformationW, HANDLE, DWORD, int, WCHAR **, DWORD *);
+	FUNCTION(BOOL, WTSQuerySessionInformationA, HANDLE, DWORD, int, char **, DWORD *);
+	FUNCTION(void, WTSFreeMemory, void *);
+	const int user_name = 5, active = 0;
+	DWORD count = 0, size = 0, own = 0, room = 64;
+	WCHAR *name = NULL, user[64];
+	char *narrow = NULL;
+	BOOL found = FALSE;
+	CHECK(ProcessIdToSessionId(GetCurrentProcessId(), &own));
+	CHECK(WTSEnumerateSessionsW(NULL, 0, 1, &sessions, &count) && count >= 1);
+	for (DWORD index = 0; index < count; ++index)
+		found |= sessions[index].id == own && sessions[index].state == active && sessions[index].station[0];
+	CHECK(found);
+	WTSFreeMemory(sessions);
+	CHECK(GetUserNameW(user, &room) && WTSQuerySessionInformationW(NULL, (DWORD)-1, user_name, &name, &size));
+	CHECK(!lstrcmpiW(name, user) && size == (lstrlenW(user) + 1) * sizeof *user);
+	CHECK(WTSQuerySessionInformationA(NULL, (DWORD)-1, user_name, &narrow, &size) && size == (DWORD)lstrlenA(narrow) + 1 && lstrlenA(narrow) == lstrlenW(name));
+	WTSFreeMemory(name);
+	WTSFreeMemory(narrow);
+	return 0;
+}
+
+/* The one plan of the machine with its settings, and the plans of the older calls. */
+static int check_power(void)
+{
+	const HMODULE library = LoadLibraryW(L"powrprof.dll");
+	static const GUID processor = {0x54533251, 0x82be, 0x4824, {0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00}};
+	static const GUID most = {0xbc5038f7, 0x23e0, 0x4960, {0x96, 0xda, 0x33, 0xab, 0xaf, 0x59, 0x35, 0xec}};
+	FUNCTION(DWORD, PowerGetActiveScheme, HKEY, GUID **);
+	FUNCTION(DWORD, PowerReadACValueIndex, HKEY, const GUID *, const GUID *, const GUID *, DWORD *);
+	FUNCTION(DWORD, PowerReadACValue, HKEY, const GUID *, const GUID *, const GUID *, DWORD *, BYTE *, DWORD *);
+	FUNCTION(DWORD, PowerEnumerate, HKEY, const GUID *, const GUID *, int, ULONG, UCHAR *, DWORD *);
+	FUNCTION(BOOLEAN, GetActivePwrScheme, UINT *);
+	FUNCTION(BOOLEAN, SetActivePwrScheme, UINT, void *, void *);
+	FUNCTION(BOOLEAN, DeletePwrScheme, UINT);
+	const int schemes = 16;
+	GUID *plan = NULL, listed;
+	DWORD value = 0, type = 0, size = 1;
+	UINT was = 0, now = 0;
+	CHECK(!PowerGetActiveScheme(NULL, &plan) && !PowerReadACValueIndex(NULL, plan, &processor, &most, &value) && value == 100);
+	CHECK(PowerReadACValue(NULL, plan, &processor, &most, &type, (BYTE *)&value, &size) == ERROR_MORE_DATA && size == 4 && type == REG_DWORD);
+	size = sizeof listed;
+	CHECK(!PowerEnumerate(NULL, NULL, NULL, schemes, 0, (UCHAR *)&listed, &size) && IsEqualGUID(&listed, plan));
+	CHECK(PowerEnumerate(NULL, NULL, NULL, schemes, 1, (UCHAR *)&listed, &size) == ERROR_NO_MORE_ITEMS);
+	LocalFree(plan);
+	CHECK(GetActivePwrScheme(&was) && SetActivePwrScheme(3, NULL, NULL) && GetActivePwrScheme(&now) && now == 3);
+	CHECK(!DeletePwrScheme(3) && !SetActivePwrScheme(4000, NULL, NULL) && SetActivePwrScheme(was, NULL, NULL));
+	return 0;
+}
+
+/* The hashes of a password as the published examples have them. */
+static int check_hashes(void)
+{
+	const HMODULE library = LoadLibraryW(L"advapi32.dll");
+	struct Counted {
+		DWORD length, room;
+		BYTE *bytes;
+	};
+	FUNCTION(LONG, SystemFunction004, const struct Counted *, const struct Counted *, struct Counted *);
+	FUNCTION(LONG, SystemFunction005, const struct Counted *, const struct Counted *, struct Counted *);
+	FUNCTION(LONG, SystemFunction006, const char *, BYTE *);
+	FUNCTION(LONG, SystemFunction032, struct Counted *, const struct Counted *);
+	static const BYTE expected[16] = {0xe5, 0x2c, 0xac, 0x67, 0x41, 0x9a, 0x9a, 0x22, 0x4a, 0x3b, 0x10, 0x8f, 0x3f, 0xa6, 0xcb, 0x6d};
+	static const BYTE stream[9] = {0xbb, 0xf3, 0x16, 0xe8, 0xd9, 0x40, 0xaf, 0x0a, 0xd3};
+	BYTE hash[16], sealed[24], opened[16], text[] = "Plaintext";
+	const struct Counted key = {3, 3, (BYTE *)"Key"}, in = {9, 9, text};
+	struct Counted out = {0, sizeof sealed, sealed}, back = {0, sizeof opened, opened}, data = {9, 9, text};
+	CHECK(!SystemFunction006("PASSWORD", hash));
+	for (int at = 0; at < 16; ++at)
+		CHECK(hash[at] == expected[at]);
+	CHECK(!SystemFunction004(&in, &key, &out) && out.length == 24 && !SystemFunction005(&out, &key, &back) && back.length == 9);
+	for (int at = 0; at < 9; ++at)
+		CHECK(opened[at] == text[at]);
+	CHECK(!SystemFunction032(&data, &key));
+	for (int at = 0; at < 9; ++at)
+		CHECK(text[at] == stream[at]);
+	return 0;
+}
