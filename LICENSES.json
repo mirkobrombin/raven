@@ -1308,6 +1308,7 @@
         "native/guest/raven-msctf/composition.c",
         "native/guest/raven-msctf/context.c",
         "native/guest/raven-msctf/document.h",
+        "native/guest/raven-msctf/documents.c",
         "native/guest/raven-msdasql/accessor.c",
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
