@@ -1,5 +1,6 @@
 #pragma once
 
+#include "drawn_memory.h"
 #include "objects.h"
 #include "nt/api.h"
 #include "nt/environment.h"
@@ -36,6 +37,10 @@ public:
 	// Metafiles, and the recording put in front of every drawing call registered so far for the contexts that make them.
 	void register_metafile_api(ApiRegistry &registry);
 	void register_metafile_records(ApiRegistry &registry);
+	// The drawing off the screen that uxtheme offers.
+	void register_buffered_paint(ApiRegistry &registry);
+	// The contexts Direct3D asks for to draw in the memory of a surface.
+	void register_memory_dc(ApiRegistry &registry);
 	// The contexts that print, and the documents made with them.
 	void register_printer_api(ApiRegistry &registry);
 	void set_host_files(std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read) { read_host_file=std::move(read); }
@@ -98,6 +103,8 @@ private:
 	uint64_t text_output(std::span<const uint64_t> arguments);
 #endif
 	uint64_t load_icon(std::span<const uint64_t> arguments);
+	// Where a module keeps the string of a number, and its length in characters.
+	std::optional<std::pair<uint64_t, uint16_t>> string_resource(uint64_t module, uint16_t id);
 	uint64_t load_string(std::span<const uint64_t> arguments);
 	bool menu_dispatch(std::string_view name);
 	bool color_dispatch(std::string_view name);
@@ -133,6 +140,9 @@ private:
 	uint64_t get_object(std::span<const uint64_t> arguments, bool ansi);
 	uint64_t create_font(uint64_t definition);
 	uint64_t get_bits(std::span<const uint64_t> arguments);
+	// The bitmaps that are copies of the program's memory, by handle.
+	std::map<uint64_t,DrawnMemory> drawn_memory;
+	void flush_drawn_memory();
 	uint64_t create_dc(uint64_t source);
 	bool delete_dc(uint64_t handle);
 	uint64_t open_device(ApiCall &call, bool wide);

@@ -376,7 +376,9 @@ uint64_t NativeDesktop::get_object(std::span<const uint64_t> args,bool ansi)
 	put(bytes, 12, bitmap->stride ? bitmap->stride : bitmap->address ? size_t(bitmap->width) * 4 : bitmap->bits.size() / bitmap->height);
 	put(bytes, 16, 1, 2);
 	put(bytes, 18, bitmap->depth, 2);
-	put(bytes, plain - pointer, bitmap->dib_section ? bitmap->address : 0, pointer);
+	// The bits of a context over the program's memory are that memory.
+	const auto drawn = drawn_memory.find(args[0]);
+	put(bytes, plain - pointer, drawn != drawn_memory.end() ? drawn->second.address : bitmap->dib_section ? bitmap->address : 0, pointer);
 	if (bytes.size() == extended) {
 		put(bytes, plain, 40);
 		put(bytes, plain + 4, bitmap->width);
@@ -416,41 +418,53 @@ uint64_t NativeDesktop::get_bits(std::span<const uint64_t> args)
 	return size;
 }
 
+std::optional<std::pair<uint64_t, uint16_t>> NativeDesktop::string_resource(uint64_t module, uint16_t id)
+{
+	// The lookup of the table says itself what the module lacks.
+	const auto table = resources.view(module, 6, (id >> 4) + 1);
+	if (!table)
+		return std::nullopt;
+	const auto missing = [this] {
+		environment.set_last_error(1814);
+		return std::nullopt;
+	};
+	size_t offset = 0;
+	for (unsigned index = 0;; ++index) {
+		if (offset > table->size || table->size - offset < 2)
+			return missing();
+		const auto word = process.read_memory(table->address + offset, 2);
+		const auto length = uint16_t(word[0] | uint16_t(word[1]) << 8);
+		offset += 2;
+		if (size_t(length) * 2 > table->size - offset)
+			return missing();
+		if (index == (id & 15U))
+			return std::make_pair(table->address + offset, length);
+		offset += size_t(length) * 2;
+	}
+}
+
 uint64_t NativeDesktop::load_string(std::span<const uint64_t> args)
 {
 	const auto capacity = int32_t(uint32_t(args[3]));
-	if (capacity < 0)
-		throw std::runtime_error("negative LoadStringW capacity is not qualified");
+	if (!args[2] || capacity < 0)
+		return 0;
 	const uint8_t zero[] = {0, 0};
 	if (capacity)
 		process.write_memory(args[2], zero);
-	const auto id = uint16_t(args[1]);
-	const auto table = resources.view(args[0], 6, (id >> 4) + 1);
-	if (!table)
+	const auto found = string_resource(args[0], uint16_t(args[1]));
+	if (!found)
 		return 0;
-	size_t offset = 0;
-	uint16_t length = 0;
-	for (unsigned index = 0; index <= (id & 15U); ++index) {
-		if (offset > table->size || table->size - offset < 2)
-			throw std::runtime_error("truncated string resource length");
-		const auto word = process.read_memory(table->address + offset, 2);
-		length = uint16_t(word[0] | uint16_t(word[1]) << 8);
-		offset += 2;
-		if (size_t(length) * 2 > table->size - offset)
-			throw std::runtime_error("string resource exceeds table payload");
-		if (index != (id & 15U))
-			offset += size_t(length) * 2;
-	}
+	const auto [address, length] = *found;
 	if (!capacity) {
 		// The buffer holds one pointer as wide as the program's; a wider write overruns the caller's stack.
 		std::array<uint8_t, 8> pointer{};
 		const size_t width = process.mode() == NativeMode::x86 ? 4 : 8;
-		put(pointer, 0, table->address + offset, width);
+		put(pointer, 0, address, width);
 		process.write_memory(args[2], std::span(pointer).first(width));
 		return length;
 	}
 	const size_t count = std::min(size_t(length), size_t(capacity - 1));
-	auto bytes = process.read_memory(table->address + offset, count * 2);
+	auto bytes = process.read_memory(address, count * 2);
 	bytes.insert(bytes.end(), {0, 0});
 	process.write_memory(args[2], bytes);
 	return count;
