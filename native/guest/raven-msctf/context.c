@@ -1054,3 +1054,71 @@ static ITfSourceSingleVtbl single_methods = {context_ITfSourceSingle_iface_query
 	single_listen, single_deafen};
 
 /* ---- its life ---- */
+
+HRESULT create_context(document *own, TfClientId client, IUnknown *source, ITfContext **out, TfEditCookie *cookie)
+{
+	*out = NULL;
+	context *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (context){{&context_methods}, 1, {&source_methods}, {&single_methods}, {&values_methods}, {&insert_methods}, {&composition_methods},
+		{&owner_methods}, {&mouse_methods}, {&sink_methods}, {&services_methods}, .client = client, .store_cookie = next_cookie()};
+	InterlockedIncrement(&objects);
+	HRESULT result = S_OK;
+	if (source) {
+		result = CALL(source, QueryInterface, &IID_ITextStoreACP, (void **)&self->store);
+		if (FAILED(result)) {
+			result = CALL(source, QueryInterface, &second_store, (void **)&self->store);
+			self->second_store = SUCCEEDED(result);
+		}
+		CALL(source, QueryInterface, &IID_ITfContextOwnerCompositionSink, (void **)&self->composer);
+		/* An owner of compositions may come without a text. */
+		if (FAILED(result) && self->composer)
+			result = S_OK;
+	}
+	if (SUCCEEDED(result) && !self->store) {
+		result = create_store(&self->store);
+		self->own_store = TRUE;
+	}
+	if (FAILED(result)) {
+		self->store = NULL;
+		CALL(&self->ITfContext_iface, Release);
+		return E_INVALIDARG;
+	}
+	*cookie = self->store_cookie;
+	*out = &self->ITfContext_iface;
+	return S_OK;
+}
+
+/* The context comes onto a document's stack, and from then on hears of its text. */
+HRESULT context_open(context *self, document *owner)
+{
+	const HRESULT result = CALL(self->store, AdviseSink, &IID_ITextStoreACPSink, (IUnknown *)&self->ITextStoreACPSink_iface,
+		TS_AS_ALL_SINKS);
+	if (FAILED(result))
+		return result;
+	CALL(&self->ITfContext_iface, AddRef);
+	self->document = owner;
+	return S_OK;
+}
+
+void context_close(context *self)
+{
+	const TfEditCookie cookie = self->cookie;
+	const DWORD lock = self->lock;
+	self->lock = TS_LF_READWRITE;
+	self->cookie = next_cookie();
+	while (self->compositions)
+		terminate_composition(self->compositions, self->cookie);
+	self->lock = lock;
+	self->cookie = cookie;
+	CALL(self->store, UnadviseSink, (IUnknown *)&self->ITextStoreACPSink_iface);
+	self->document = NULL;
+	for (session *one = self->sessions, *next; one; one = next) {
+		next = one->next;
+		remove_session(self, one);
+		if (!one->awaited)
+			free_session(one);
+	}
+	CALL(&self->ITfContext_iface, Release);
+}
