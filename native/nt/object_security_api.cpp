@@ -57,23 +57,47 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 	auto &objects = context.objects;
 	auto &allocator = context.allocator;
 	const auto known = [&objects](uint64_t handle) { return handle == current_process || handle == current_thread || objects.object(handle); };
-	for (const bool wide : {true, false})
-		registry.add(wide ? "GetFileSecurityW" : "GetFileSecurityA", 5, [&registry, &allocator, wide](ApiCall &call) {
-			constexpr uint32_t file_object = 1;
-			const auto name = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), 1252);
-			std::vector<uint8_t> text((name.size() + 1) * 2);
-			std::memcpy(text.data(), name.data(), name.size() * 2);
-			const auto block = call.lend(std::vector<uint8_t>(call.pointer_width()));
-			if (const auto status = serve(registry, call, "GetNamedSecurityInfoW", {call.lend(std::move(text)), file_object, 0xf, 0, 0, 0, 0, block})) {
-				call.fail(uint32_t(status));
+	auto &paths = context.paths;
+	// The security of what a handle stands for: a file's own, and the open one of the runtime's objects.
+	const auto security_of = [&objects, &paths](uint64_t handle) {
+		const auto file = objects.object_as<FileObject>(handle);
+		return file && !file->dos_path.empty() ? file_security(paths, file->dos_path, file->directory) : open_object();
+	};
+	const auto change_security = [&objects, &paths](uint64_t handle, uint32_t information, const SecurityDescriptor &given, bool inherits) -> uint32_t {
+		const auto file = objects.object_as<FileObject>(handle);
+		return file && !file->dos_path.empty() ? change_file_security(paths, file->dos_path, information, given, inherits) : 0;
+	};
+	// A file by its name: Windows answers with the error of the file that is not there.
+	const auto security_by_name = [&paths](std::u16string_view name, uint32_t &status) -> std::optional<SecurityDescriptor> {
+		const auto resolved = paths.resolve(name);
+		status = !resolved ? error_invalid_name : resolved->exists ? 0 : resolved->parent_exists ? error_file_not_found : error_path_not_found;
+		if (status)
+			return std::nullopt;
+		std::error_code error;
+		return file_security(paths, name, std::filesystem::is_directory(resolved->host, error));
+	};
+	const auto file_name = [](ApiCall &call, bool wide) { return wide ? call.wide(call[0], 32768) : from_ansi(call.narrow(call[0], 32768), system_ansi_page()); };
+	for (const bool wide : {true, false}) {
+		registry.add(wide ? "GetFileSecurityW" : "GetFileSecurityA", 5, [security_by_name, file_name, wide](ApiCall &call) {
+			uint32_t status;
+			const auto found = security_by_name(file_name(call, wide), status);
+			if (!found) {
+				call.fail(status);
 				return;
 			}
-			const auto found = descriptor_at(call, call.load_pointer(block));
-			allocator.release(call.load_pointer(block));
 			answer_descriptor(call, found->image(call.u32(1)), call[2], call.u32(3), call[4]);
 		});
-	registry.add("GetKernelObjectSecurity", 5, [&registry, &allocator, &objects, known](ApiCall &call) {
-		constexpr uint32_t file_object = 1;
+	}
+	registry.add("SetFileSecurityW", 3, [&paths, file_name](ApiCall &call) {
+		const auto given = security_descriptor_at(call, call[2]);
+		const auto status = given ? change_file_security(paths, file_name(call, true), call.u32(1), *given, false) : error_invalid_descriptor;
+		if (status) {
+			call.fail(status);
+			return;
+		}
+		call.ret(1);
+	});
+	registry.add("GetKernelObjectSecurity", 5, [known, security_of](ApiCall &call) {
 		if (!known(call[0])) {
 			call.fail(error_invalid_handle);
 			return;
