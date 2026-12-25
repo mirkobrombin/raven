@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Mirko Brombin
+// See LICENSES/MIT.txt.
+#include "registry.h"
+
+namespace raven {
+
+// The classes of the shell, of COM itself, of web addresses and of the older XAudio2. Those the runtime makes on its own are found without the registry, but
+// programs also look a class up there to know whether the system has it.
+void NativeRegistry::register_shell_classes(const value_store &store)
+{
+	if (holds(u"HKEY_CLASSES_ROOT\\CLSID\\{3AD05575-8857-4850-9277-11B85BDB8E09}\\InprocServer32"))
+		return;
+	seeding = true;
+	static constexpr struct {
+		const char16_t *clsid, *library, *title;
+	} classes[] = {
+		{u"{00000303-0000-0000-C000-000000000046}", u"ole32.dll", u"FileMoniker"},
+		{u"{00000304-0000-0000-C000-000000000046}", u"ole32.dll", u"ItemMoniker"},
+		{u"{00000305-0000-0000-C000-000000000046}", u"ole32.dll", u"AntiMoniker"},
+		{u"{00000306-0000-0000-C000-000000000046}", u"ole32.dll", u"PointerMoniker"},
+		{u"{00000309-0000-0000-C000-000000000046}", u"ole32.dll", u"CompositeMoniker"},
+		{u"{0000031A-0000-0000-C000-000000000046}", u"ole32.dll", u"ClassMoniker"},
+		{u"{00000323-0000-0000-C000-000000000046}", u"ole32.dll", u"StdGlobalInterfaceTable"},
+		{u"{0000034B-0000-0000-C000-000000000046}", u"ole32.dll", u"GlobalOptions"},
+		{u"{0002E005-0000-0000-C000-000000000046}", u"ole32.dll", u"Component Categories Manager"},
+		{u"{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}", u"comdlg32.dll", u"File Open Dialog"},
+		{u"{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}", u"comdlg32.dll", u"File Save Dialog"},
+		{u"{00021400-0000-0000-C000-000000000046}", u"shell32.dll", u"Desktop"},
+		{u"{00021401-0000-0000-C000-000000000046}", u"shell32.dll", u"Shortcut"},
+		{u"{0010890E-8789-413C-ADBC-48F5B511B3AF}", u"shell32.dll", u"User Notification"},
+		{u"{06622D85-6856-4460-8DE1-A81921B41C4B}", u"shell32.dll", u"Open Control Panel"},
+		{u"{13709620-C279-11CE-A49E-444553540000}", u"shell32.dll", u"Shell Automation Service"},
+		{u"{1968106D-F3B5-44CF-890E-116FCB9ECEF1}", u"shell32.dll", u"Application Association Registration UI"},
+		{u"{2D3468C1-36A7-43B6-AC24-D3F02FD9607A}", u"shell32.dll", u"Enumerable Object Collection"},
+		{u"{3AD05575-8857-4850-9277-11B85BDB8E09}", u"shell32.dll", u"Copy/Move/Rename/Delete/Link Object"},
+		{u"{4657278A-411B-11D2-839A-00C04FD918D0}", u"shell32.dll", u"Shell Drag and Drop helper"},
+		{u"{4DF0C730-DF9D-4AE3-9153-AA6B82E9795A}", u"shell32.dll", u"Known Folder Manager"},
+		{u"{56FDF344-FD6D-11D0-958A-006097C9A090}", u"shell32.dll", u"Taskbar Communication"},
+		{u"{591209C7-767B-42B2-9FBA-44EE4615F2C7}", u"shell32.dll", u"Application Registration"},
+		{u"{77F10CF0-3DB5-4966-B520-B7C54FD35ED6}", u"shell32.dll", u"Destination List"},
+		{u"{86BEC222-30F2-47E0-9F25-60D11CD75C28}", u"shell32.dll", u"Application Document Lists"},
+		{u"{86C14003-4D6B-4EF3-A7B4-0506663B2E68}", u"shell32.dll", u"Application Destinations"},
+		{u"{9BA05972-F6A8-11CF-A442-00A0C90A8F39}", u"shell32.dll", u"ShellWindows"},
+		{u"{AA509086-5CA9-4C25-8F95-589D3C07B48A}", u"shell32.dll", u"Virtual Desktop Manager"},
+		{u"{C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD}", u"shell32.dll", u"Desktop Wallpaper"},
+		{u"{F8383852-FCD3-11D1-A6B9-006097DF5BD4}", u"shell32.dll", u"Progress Dialog"},
+		{u"{79EAC9E0-BAF9-11CE-8C82-00AA004BA90B}", u"urlmon.dll", u"URL Moniker"},
+		{u"{79EAC9E2-BAF9-11CE-8C82-00AA004BA90B}", u"urlmon.dll", u"http: Asynchronous Pluggable Protocol Handler"},
+		{u"{79EAC9E3-BAF9-11CE-8C82-00AA004BA90B}", u"urlmon.dll", u"ftp: Asynchronous Pluggable Protocol Handler"},
+		{u"{79EAC9E5-BAF9-11CE-8C82-00AA004BA90B}", u"urlmon.dll", u"https: Asynchronous Pluggable Protocol Handler"},
+		{u"{79EAC9E6-BAF9-11CE-8C82-00AA004BA90B}", u"urlmon.dll", u"mk: Asynchronous Pluggable Protocol Handler"},
+		{u"{79EAC9E7-BAF9-11CE-8C82-00AA004BA90B}", u"urlmon.dll", u"file:, local: Asynchronous Pluggable Protocol Handler"},
+		{u"{7B8A2D94-0AC9-11D1-896C-00C04FB6BFC4}", u"urlmon.dll", u"Security Manager"},
+		{u"{7B8A2D95-0AC9-11D1-896C-00C04FB6BFC4}", u"urlmon.dll", u"URL Zone Manager"},
+		{u"{DF2FCE13-25EC-45BB-9D4C-CECD47C2430C}", u"urlmon.dll", u"CUri"},
+		{u"{FBF23B40-E3F0-101B-8488-00AA003E56F8}", u"ieframe.dll", u"Internet Shortcut"},
+		{u"{A65B8071-3BFE-4213-9A5B-491DA4461CA7}", u"dxdiagn.dll", u"DxDiagProvider"},
+		{u"{4516EC43-8F20-11D0-9B6D-0000C0781BC3}", u"d3dxof.dll", u"DirectX File"},
+		{u"{529A9E6B-6587-4F23-AB9E-9C7D683E3C50}", u"msctf.dll", u"TF_ThreadMgr"},
+		{u"{33C53A50-F456-4884-B049-85FD643ECFED}", u"msctf.dll", u"TF_InputProcessorProfiles"},
+		{u"{A4B544A1-438D-4B41-9325-869523E2D6C7}", u"msctf.dll", u"TF_CategoryMgr"},
+		{u"{3CE74DE4-53D3-4D74-8B83-431B3828BA53}", u"msctf.dll", u"TF_DisplayAttributeMgr"},
+		{u"{EBB08C45-6C4A-4FDC-AE53-4EB8C4C7DB8E}", u"msctf.dll", u"TF_LangBarMgr"},
+		{u"{B9931692-A2B3-4FAB-BF33-9EC6F9FB96AC}", u"msctf.dll", u"TF_LangBarItemMgr"},
+		{u"{FAC23F48-31F5-45A8-B49B-5225D61401AA}", u"xaudio2_0.dll", u"XAudio2"},
+		{u"{FAC23F48-31F5-45A8-B49B-5225D61401DB}", u"xaudio2_0.dll", u"XAudio2Debug"},
+		{u"{C0C56F46-29B1-44E9-9939-A32CE86867E2}", u"xaudio2_0.dll", u"AudioVolumeMeter"},
+		{u"{6F6EA3A9-2CF5-41CF-91C1-2170B1540063}", u"xaudio2_0.dll", u"AudioReverb"},
+		{u"{E21A7345-EB21-468E-BE50-804DB97CF708}", u"xaudio2_1.dll", u"XAudio2"},
+		{u"{F7A76C21-53D4-46BB-AC53-8B459CAE46BD}", u"xaudio2_1.dll", u"XAudio2Debug"},
+		{u"{C1E3F122-A2EA-442C-854F-20D98F8357A1}", u"xaudio2_1.dll", u"AudioVolumeMeter"},
+		{u"{F4769300-B949-4DF9-B333-00D33932E9A6}", u"xaudio2_1.dll", u"AudioReverb"},
+		{u"{B802058A-464A-42DB-BC10-B650D6F2586A}", u"xaudio2_2.dll", u"XAudio2"},
+		{u"{97DFB7E7-5161-4015-87A9-C79E6A1952CC}", u"xaudio2_2.dll", u"XAudio2Debug"},
+		{u"{F5CA7B34-8055-42C0-B836-216129EB7E30}", u"xaudio2_2.dll", u"AudioVolumeMeter"},
+		{u"{629CF0DE-3ECC-41E7-9926-F7E43EEBEC51}", u"xaudio2_2.dll", u"AudioReverb"},
+		{u"{4C5E637A-16C7-4DE3-9C46-5ED22181962D}", u"xaudio2_3.dll", u"XAudio2"},
+		{u"{EF0AA05D-8075-4E5D-BEAD-45BE0C3CCBB3}", u"xaudio2_3.dll", u"XAudio2Debug"},
+		{u"{E180344B-AC83-4483-959E-18A5C56A5E19}", u"xaudio2_3.dll", u"AudioVolumeMeter"},
+		{u"{9CAB402C-1D37-44B4-886D-FA4F36170A4C}", u"xaudio2_3.dll", u"AudioReverb"},
+		{u"{03219E78-5BC3-44D1-B92E-F63D89CC6526}", u"xaudio2_4.dll", u"XAudio2"},
+		{u"{4256535C-1EA4-4D4B-8AD5-F9DB762ECA9E}", u"xaudio2_4.dll", u"XAudio2Debug"},
+		{u"{C7338B95-52B8-4542-AA79-42EB016C8C1C}", u"xaudio2_4.dll", u"AudioVolumeMeter"},
+		{u"{8BB7778B-645B-4475-9A73-1DE3170BD3AF}", u"xaudio2_4.dll", u"AudioReverb"},
+		{u"{4C9B6DDE-6809-46E6-A278-9B6A97588670}", u"xaudio2_5.dll", u"XAudio2"},
+		{u"{715BDD1A-AA82-436B-B0FA-6ACEA39BD0A1}", u"xaudio2_5.dll", u"XAudio2Debug"},
+		{u"{2139E6DA-C341-4774-9AC3-B4E026347F64}", u"xaudio2_5.dll", u"AudioVolumeMeter"},
+		{u"{D06DF0D0-8518-441E-822F-5451D5C595B8}", u"xaudio2_5.dll", u"AudioReverb"},
+		{u"{3EDA9B49-2085-498B-9BB2-39A6778493DE}", u"xaudio2_6.dll", u"XAudio2"},
+		{u"{47199894-7CC2-444D-9873-CED2562CC60E}", u"xaudio2_6.dll", u"XAudio2Debug"},
+		{u"{E48C5A3F-93EF-43BB-A092-2C7CEB946F27}", u"xaudio2_6.dll", u"AudioVolumeMeter"},
+		{u"{CECEC95A-D894-491A-BEE3-5E106FB59F2D}", u"xaudio2_6.dll", u"AudioReverb"},
+		{u"{5A508685-A254-4FBA-9B82-9A24B00306AF}", u"xaudio2_7.dll", u"XAudio2"},
+		{u"{DB05EA35-0329-4D4B-A53A-6DEAD03D3852}", u"xaudio2_7.dll", u"XAudio2Debug"},
+		{u"{CAC1105F-619B-4D04-831A-44E1CBF12D57}", u"xaudio2_7.dll", u"AudioVolumeMeter"},
+		{u"{6A93130E-1D53-41D1-A9CF-E758800BB179}", u"xaudio2_7.dll", u"AudioReverb"},
+	};
