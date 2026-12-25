@@ -1796,6 +1796,72 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.store<int32_t>(call[3] + 8, box.advance - box.right);
 		}
 		call.ret(font ? 0 : call[3] ? 0x8000000aU : 0x80070057U);
+	});
+	// ScriptJustify(visual attributes, advances, glyphs, difference, least kashida, justified advances): the blanks take the difference, or
+	// every character when there are none, the last ones what does not divide. The end of the line gets no room after it.
+	registry.add("ScriptJustify", 6, [](ApiCall &call) {
+		const int32_t glyphs = call.i32(2), difference = call.i32(3);
+		if (!call[0] || !call[1] || !call[5] || glyphs <= 0 || glyphs > 0x100000) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const auto attributes = call.read(call[0], size_t(glyphs) * 2);
+		const auto taking = [&](uint8_t kind) {
+			std::vector<size_t> found;
+			for (size_t i = 0; i < size_t(glyphs) - (difference > 0); ++i)
+				if ((attributes[i * 2] & 15) == kind)
+					found.push_back(i);
+			return found;
+		};
+		std::vector<int32_t> widths(static_cast<size_t>(glyphs));
+		for (size_t i = 0; i < widths.size(); ++i)
+			widths[i] = call.load<int32_t>(call[1] + i * 4);
+		constexpr uint8_t justify_character = 2, justify_blank = 4;
+		auto places = taking(justify_blank);
+		if (places.empty())
+			places = taking(justify_character);
+		int32_t rest = difference;
+		for (size_t i = 0; i < places.size(); ++i) {
+			const int32_t left = int32_t(places.size() - i), share = rest / left;
+			const int32_t width = std::max(0, widths[places[i]] + share);
+			rest -= width - widths[places[i]];
+			widths[places[i]] = width;
+		}
+		for (size_t i = 0; i < widths.size(); ++i)
+			call.store<int32_t>(call[5] + i * 4, widths[i]);
+		call.ret(0);
+	});
+	// ScriptApplyLogicalWidth(character widths, characters, glyphs, clusters, visual attributes, advances, analysis, ABC, justified
+	// advances): the glyphs of a cluster get the width of its characters, the last one what the others leave of it.
+	registry.add("ScriptApplyLogicalWidth", 9, [](ApiCall &call) {
+		const int32_t characters = call.i32(1), glyphs = call.i32(2);
+		if (!call[0] || !call[3] || !call[5] || !call[8] || characters <= 0 || glyphs <= 0 || characters > 0x100000 || glyphs > 0x100000) {
+			call.ret(0x80070057U);
+			return;
+		}
+		std::vector<int32_t> widths(static_cast<size_t>(glyphs));
+		for (size_t i = 0; i < widths.size(); ++i)
+			widths[i] = call.load<int32_t>(call[5] + i * 4);
+		int64_t change = 0;
+		for (int32_t first = 0; first < characters;) {
+			const auto glyph = call.load<uint16_t>(call[3] + uint64_t(first) * 2);
+			int32_t last = first, wanted = 0;
+			for (; last < characters && call.load<uint16_t>(call[3] + uint64_t(last) * 2) == glyph; ++last)
+				wanted += call.load<int32_t>(call[0] + uint64_t(last) * 4);
+			const int32_t next = last < characters ? call.load<uint16_t>(call[3] + uint64_t(last) * 2) : glyphs;
+			first = last;
+			if (glyph >= next || next > glyphs)
+				continue;
+			int32_t given = 0;
+			for (int32_t i = glyph; i < next; ++i)
+				given += widths[size_t(i)];
+			widths[size_t(next) - 1] += wanted - given;
+			change += wanted - given;
+		}
+		for (size_t i = 0; i < widths.size(); ++i)
+			call.store<int32_t>(call[8] + i * 4, widths[i]);
+		if (call[7])
+			call.store<int32_t>(call[7] + 4, int32_t(call.load<int32_t>(call[7] + 4) + change));
 		call.ret(0);
 	});
 	// ScriptShape(dc, cache, text, count, glyph capacity, analysis, glyphs, clusters, visual attributes, glyph count).
