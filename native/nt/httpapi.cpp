@@ -660,3 +660,46 @@ void query_setting(NativeRegistry &registry, ApiCall &call)
 }
 
 }
+
+void register_httpapi(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
+{
+	const auto server = std::make_shared<Server>(context);
+	const auto version_fits = [](uint32_t version) { return version == 1 || version == 2; };
+	const auto make_queue = [server, &context](ApiCall &call, uint64_t handle_at, bool second) {
+		const auto made = context.objects.add_object(std::make_shared<Queue>(*server, second));
+		if (!made.status)
+			call.store_pointer(handle_at, made.value);
+		call.ret(made.status ? 8 : 0);
+	};
+	registry.add("HttpInitialize", 3, [version_fits](ApiCall &call) {
+		constexpr uint32_t server_or_settings = 3;
+		if (!version_fits(call.u32(0)))
+			return call.ret(error_revision_mismatch);
+		call.ret(call[2] || !call.u32(1) || (call.u32(1) & ~server_or_settings) ? error_invalid_parameter : 0);
+	});
+	registry.add("HttpTerminate", 2, [](ApiCall &call) { call.ret(0); });
+	registry.add("HttpCreateHttpHandle", 2, [make_queue](ApiCall &call) {
+		if (!call[0] || call.u32(1))
+			return call.ret(error_invalid_parameter);
+		make_queue(call, call[0], false);
+	});
+	registry.add("HttpCreateRequestQueue", 5, [make_queue, version_fits](ApiCall &call) {
+		constexpr uint32_t opens = 1;
+		if (!version_fits(call.u32(0)))
+			return call.ret(error_revision_mismatch);
+		// The queues of other processes are theirs alone.
+		if (!call[4] || (call.u32(3) & opens))
+			return call.ret(call[4] ? error_file_not_found : error_invalid_parameter);
+		make_queue(call, call[4], true);
+	});
+	const auto stop = [server, &context](ApiCall &call, bool close) {
+		const auto queue = queue_of(context, call[0]);
+		if (!queue)
+			return call.ret(error_invalid_handle);
+		server->stop(*queue);
+		if (close)
+			context.objects.close(call[0]);
+		call.ret(0);
+	};
+	registry.add("HttpCloseRequestQueue", 1, [stop](ApiCall &call) { stop(call, true); });
+	registry.add("HttpShutdownRequestQueue", 1, [stop](ApiCall &call) { stop(call, false); });
