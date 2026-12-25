@@ -177,3 +177,75 @@ LPSTR WINAPI PathFindNextComponentA(LPCSTR path)
 		++path;
 	return (LPSTR)path;
 }
+
+LPCWSTR WINAPI PathFindSuffixArrayW(LPCWSTR path, const LPCWSTR *suffixes, int count)
+{
+	const int length = path ? lstrlenW(path) : 0;
+	for (int at = 0; path && at < count; ++at) {
+		const int size = lstrlenW(suffixes[at]);
+		if (size < length && !StrCmpCW(path + length - size, suffixes[at]))
+			return suffixes[at];
+	}
+	return NULL;
+}
+
+LPCSTR WINAPI PathFindSuffixArrayA(LPCSTR path, const LPCSTR *suffixes, int count)
+{
+	const int length = path ? lstrlenA(path) : 0;
+	for (int at = 0; path && at < count; ++at) {
+		const int size = lstrlenA(suffixes[at]);
+		if (size < length && !StrCmpCA(path + length - size, suffixes[at]))
+			return suffixes[at];
+	}
+	return NULL;
+}
+
+BOOL WINAPI PathIsSameRootW(LPCWSTR one, LPCWSTR other)
+{
+	const WCHAR *const past = one && other ? PathSkipRootW(one) : NULL;
+	return past && past - one <= PathCommonPrefixW(one, other, NULL) + 1;
+}
+
+BOOL WINAPI PathIsSameRootA(LPCSTR one, LPCSTR other)
+{
+	const char *const past = one && other ? PathSkipRootA(one) : NULL;
+	return past && past - one <= PathCommonPrefixA(one, other, NULL) + 1;
+}
+
+void WINAPI PathRemoveBlanksW(LPWSTR path)
+{
+	WCHAR *from = path, *to = path;
+	if (!path)
+		return;
+	while (*from == ' ')
+		++from;
+	while (*from)
+		*to++ = *from++;
+	while (to > path && to[-1] == ' ')
+		--to;
+	*to = 0;
+}
+
+void WINAPI PathRemoveBlanksA(LPSTR path)
+{
+	char *from = path, *to = path;
+	if (!path)
+		return;
+	while (*from == ' ')
+		++from;
+	while (*from)
+		*to++ = *from++;
+	while (to > path && to[-1] == ' ')
+		--to;
+	*to = 0;
+}
+
+/* A file looked for by its name in the folders given and then in the system's and those of the search path. */
+static BOOL in_folder(const WCHAR *folder, WCHAR *file)
+{
+	WCHAR path[MAX_PATH];
+	if (!PathCombineW(path, folder, file) || !PathFileExistsW(path))
+		return FALSE;
+	lstrcpyW(file, path);
+	return TRUE;
+}
