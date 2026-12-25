@@ -521,3 +521,94 @@ static HRESULT read_wave_file(BYTE *data, UINT32 size, wave_source *out)
 	}
 	return out->data && packed_format(&format, &out->entry.format) ? S_OK : XACT_INVALID_DATA;
 }
+
+static HRESULT WINAPI engine_wave_of_file(xact_engine_face *face, DWORD flags, const char *path, WORD packet, DWORD alignment, DWORD offset, BYTE loops, xact_wave_face **out)
+{
+	xact_engine *const self = engine_of(face);
+	wave_source source;
+	LARGE_INTEGER size;
+	DWORD done;
+	if (!path || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->running)
+		return XACT_NOT_INITIALIZED;
+	const HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	BYTE *const data = GetFileSizeEx(file, &size) && size.QuadPart < MOST_FILE ? HeapAlloc(GetProcessHeap(), 0, size.LowPart) : NULL;
+	HRESULT status = !data ? E_OUTOFMEMORY : ReadFile(file, data, size.LowPart, &done, NULL) && done == size.LowPart ? S_OK : XACT_READ_FAILED;
+	CloseHandle(file);
+	if (SUCCEEDED(status))
+		status = read_wave_file(data, size.LowPart, &source);
+	if (SUCCEEDED(status))
+		status = make_loose_wave(self, &source, flags, offset, loops, data, out);
+	if (FAILED(status))
+		HeapFree(GetProcessHeap(), 0, data);
+	return status;
+}
+
+/* A wave of WMA comes with the bytes decoded after each of its packets, as many as those are. */
+static HRESULT WINAPI engine_wave_of_memory(xact_engine_face *face, DWORD flags, xact_entry entry, DWORD *seek_table, BYTE *data, DWORD offset, BYTE loops, xact_wave_face **out)
+{
+	xact_engine *const self = engine_of(face);
+	if (!data || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->running)
+		return XACT_NOT_INITIALIZED;
+	const wave_source source = {.entry = entry, .data = data + entry.play.offset, .seek_table = (const UINT32 *)seek_table, .seek_count = seek_table ? wma_packets(&entry) : 0};
+	return make_loose_wave(self, &source, flags, offset, loops, NULL, out);
+}
+
+static HRESULT WINAPI engine_wave_of_stream(xact_engine_face *face, DWORD flags, xact_entry entry, xact_streaming from, DWORD alignment, DWORD *seek_table, DWORD offset, BYTE loops, xact_wave_face **out)
+{
+	xact_engine *const self = engine_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->running)
+		return XACT_NOT_INITIALIZED;
+	const wave_source source = {.entry = entry, .file = from.file, .file_offset = from.offset + entry.play.offset, .seek_table = (const UINT32 *)seek_table, .seek_count = seek_table ? wma_packets(&entry) : 0};
+	return make_loose_wave(self, &source, flags, offset, loops, NULL, out);
+}
+
+/* ---- what the program asks to be told ---- */
+
+static BOOL is_wanted(const wanted_notice *of, const xact_wanted_notice *given)
+{
+	const xact_wanted_notice *const own = &of->wanted;
+	return own->type == given->type && own->flags == given->flags && own->sound_bank == given->sound_bank && own->wave_bank == given->wave_bank && own->cue == given->cue && own->wave == given->wave &&
+		own->cue_index == given->cue_index && own->wave_index == given->wave_index && own->context == given->context;
+}
+
+static void forget_wanted(xact_engine *self, const xact_wanted_notice *given)
+{
+	for (wanted_notice **at = &self->wanted; *at;) {
+		wanted_notice *const gone = *at;
+		if (given && !is_wanted(gone, given)) {
+			at = &gone->next;
+			continue;
+		}
+		*at = gone->next;
+		HeapFree(GetProcessHeap(), 0, gone);
+	}
+}
+
+static HRESULT WINAPI engine_want_notice(xact_engine_face *face, const xact_wanted_notice *given)
+{
+	if (!given)
+		return E_INVALIDARG;
+	BEGIN;
+	HRESULT status = !self->callback ? XACT_NO_CALLBACK : !given->type || given->type > NOTICE_WAVE_BANK_INVALID ? E_INVALIDARG : S_OK;
+	wanted_notice *const made = SUCCEEDED(status) ? HeapAlloc(GetProcessHeap(), 0, sizeof *made) : NULL;
+	if (made) {
+		forget_wanted(self, given);
+		made->wanted = *given;
+		made->next = self->wanted;
+		self->wanted = made;
+	} else if (SUCCEEDED(status))
+		status = E_OUTOFMEMORY;
+	END;
+	return status;
+}
