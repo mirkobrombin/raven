@@ -242,7 +242,15 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	registry.add("LockWindowUpdate", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("NotifyWinEvent", 4, [](ApiCall &) {});
 	registry.add("FlashWindowEx", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("GetDoubleClickTime", 0, [](ApiCall &call) { call.ret(500); });
+	registry.add("GetDoubleClickTime", 0, [this](ApiCall &call) { call.ret(double_click_time); });
+	// 0 stands for the usual time, and none is longer than five seconds.
+	registry.add("SetDoubleClickTime", 1, [this](ApiCall &call) {
+		constexpr uint32_t usual = 500, longest = 5000;
+		double_click_time = call.u32(0) ? std::min(call.u32(0), longest) : usual;
+		call.ret(1);
+	});
+	// The host swaps the buttons of its mouse before they get here, so a program finds them as they are and cannot swap them.
+	registry.add("SwapMouseButton", 1, [](ApiCall &call) { call.ret(0); });
 	registry.add("GetCaretBlinkTime", 0, [](ApiCall &call) { call.ret(530); });
 	registry.add("GetKeyboardLayout", 1, [](ApiCall &call) { call.ret(0x04090409); });
 	// The extra information of a thread's last message: what the thread itself set, since no input source attaches any.
@@ -422,6 +430,43 @@ void NativeWindows::register_api(ApiRegistry &registry)
 			raw_mouse.target = target;
 		}
 		call.ret(1);
+	});
+	// The devices registered, each a RAWINPUTDEVICE; without a buffer or with one too small their number alone.
+	registry.add("GetRegisteredRawInputDevices", 3, [this](ApiCall &call) {
+		constexpr uint32_t error_insufficient_buffer = 122, error_invalid_parameter = 87, no_legacy = 0x30;
+		const size_t width = call.pointer_width(), size = width == 4 ? 12 : 16;
+		if (call.u32(2) != size || !call[1]) {
+			call.fail(error_invalid_parameter, UINT32_MAX);
+			return;
+		}
+		struct Device {
+			uint16_t usage;
+			uint32_t flags;
+			uint64_t target;
+		};
+		std::vector<Device> devices;
+		if (raw_mouse.registered)
+			devices.push_back({2, raw_mouse.no_legacy ? no_legacy : 0, raw_mouse.target});
+		if (raw_keyboard.registered)
+			devices.push_back({6, raw_keyboard.no_legacy ? no_legacy : 0, raw_keyboard.target});
+		const uint32_t room = call.load<uint32_t>(call[1]);
+		if (!call[0] || room < devices.size()) {
+			call.store<uint32_t>(call[1], uint32_t(devices.size()));
+			if (call[0])
+				call.fail(error_insufficient_buffer, UINT32_MAX);
+			else
+				call.ret(0);
+			return;
+		}
+		uint64_t at = call[0];
+		for (const auto &device : devices) {
+			call.store<uint16_t>(at, 1);
+			call.store<uint16_t>(at + 2, device.usage);
+			call.store<uint32_t>(at + 4, device.flags);
+			call.store_pointer(at + 8, device.target);
+			at += size;
+		}
+		call.ret(devices.size());
 	});
 	registry.add("GetRawInputData", 5, [this](ApiCall &call) {
 		const size_t width = call.pointer_width(), header = width == 4 ? 16 : 24;
