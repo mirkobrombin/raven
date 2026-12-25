@@ -84,3 +84,90 @@ public:
 		std::memcpy(bytes.data(), words.data(), bytes.size());
 		return bytes;
 	}
+
+protected:
+	struct Used {
+		const Variable *variable;
+		uint32_t first, count;
+	};
+
+	const Program &program;
+	const FindParameter &parameter;
+	std::vector<double> literals;
+	std::vector<uint32_t> code;
+	uint32_t instructions = 0, temporaries = 0, registers = 0;
+	std::vector<Used> used;
+	int depth = 0;
+
+	static void comment(std::vector<uint32_t> &words, const char *tag, const std::vector<uint32_t> &content)
+	{
+		uint32_t name;
+		std::memcpy(&name, tag, 4);
+		words.push_back(0xfffe | uint32_t(content.size() + 1) << 16);
+		words.push_back(name);
+		words.insert(words.end(), content.begin(), content.end());
+	}
+
+	void operand(const Source &source)
+	{
+		code.push_back(source.index_table ? 1 : 0);
+		if (source.index_table)
+			code.insert(code.end(), {source.index_table, source.index_offset});
+		code.insert(code.end(), {source.table, source.offset});
+	}
+
+	void emit(Operation operation, const std::vector<Source> &inputs, const Source &to)
+	{
+		code.insert(code.end(), {uint32_t(operation) << 20 | 1, uint32_t(inputs.size())});
+		for (const auto &input : inputs)
+			operand(input);
+		operand(to);
+		++instructions;
+	}
+
+	Source compute(Operation operation, const std::vector<Source> &inputs)
+	{
+		const Source to{temporary, temporaries++};
+		emit(operation, inputs, to);
+		return to;
+	}
+
+	virtual Source number(double value)
+	{
+		for (uint32_t i = 0; i < literals.size(); ++i)
+			if (std::bit_cast<uint64_t>(literals[i]) == std::bit_cast<uint64_t>(value))
+				return {literal, i};
+		literals.push_back(value);
+		return {literal, uint32_t(literals.size() - 1)};
+	}
+
+	// ---- parameters ----
+
+	// Part of a parameter: the registers it starts at, and what of its type is left once arrays and rows are chosen.
+	struct Place {
+		uint32_t first = 0;
+		Type type;
+		Source index;
+	};
+
+	uint32_t place_of(const Variable &variable)
+	{
+		for (const auto &item : used)
+			if (item.variable == &variable)
+				return item.first;
+		uint32_t count = by_columns(variable.type) ? variable.type.columns : variable.type.rows;
+		for (const auto size : variable.type.array)
+			count *= size;
+		used.push_back({&variable, registers, count});
+		registers += count;
+		return used.back().first;
+	}
+
+	// Whether the registers of a matrix hold its columns.
+	virtual bool by_columns(const Type &) const { return false; }
+	virtual Source register_index(const Expr &at, uint32_t step)
+	{
+		const Source moved = whole(one(at));
+		return step > 1 ? compute(op_mul, {moved, number(step)}) : moved;
+	}
+	virtual Source register_sum(const Source &a, const Source &b) { return compute(op_add, {a, b}); }
