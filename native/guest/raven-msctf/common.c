@@ -179,3 +179,63 @@ DWORD next_cookie(void)
 	static LONG last;
 	return InterlockedIncrement(&last);
 }
+
+HRESULT add_listener(listeners *self, const IID *const *known, UINT known_count, REFIID iid, IUnknown *sink, DWORD *cookie)
+{
+	IUnknown *found = NULL;
+	UINT kind = 0;
+	if (cookie)
+		*cookie = MAXDWORD;
+	if (!iid || !sink || !cookie)
+		return E_INVALIDARG;
+	while (kind < known_count && !IsEqualIID(iid, known[kind]))
+		++kind;
+	if (kind == known_count)
+		return CONNECT_E_CANNOTCONNECT;
+	if (FAILED(CALL(sink, QueryInterface, iid, (void **)&found)))
+		return CONNECT_E_CANNOTCONNECT;
+	listener *const added = grow((void **)&self->all, &self->count, &self->room, sizeof *added);
+	if (!added) {
+		CALL(found, Release);
+		return E_OUTOFMEMORY;
+	}
+	*added = (listener){*iid, next_cookie(), found};
+	*cookie = added->cookie;
+	return S_OK;
+}
+
+HRESULT drop_listener(listeners *self, DWORD cookie)
+{
+	if (cookie == MAXDWORD)
+		return E_INVALIDARG;
+	for (ULONG index = 0; index < self->count; ++index)
+		if (self->all[index].cookie == cookie) {
+			IUnknown *const sink = self->all[index].sink;
+			--self->count;
+			MoveMemory(self->all + index, self->all + index + 1, (self->count - index) * sizeof *self->all);
+			CALL(sink, Release);
+			return S_OK;
+		}
+	return CONNECT_E_NOCONNECTION;
+}
+
+void drop_listeners(listeners *self)
+{
+	while (self->count)
+		drop_listener(self, self->all[self->count - 1].cookie);
+	FREE(self->all);
+	*self = (listeners){0};
+}
+
+void *next_listener(const listeners *self, REFIID iid, DWORD *cookie)
+{
+	for (ULONG index = 0; index < self->count; ++index) {
+		const listener *const one = &self->all[index];
+		if (one->cookie > *cookie && IsEqualIID(&one->iid, iid)) {
+			*cookie = one->cookie;
+			CALL(one->sink, AddRef);
+			return one->sink;
+		}
+	}
+	return NULL;
+}
