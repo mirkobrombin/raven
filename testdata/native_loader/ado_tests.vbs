@@ -183,3 +183,55 @@ Do Until rows.EOF
 	rows.MoveNext
 Loop
 Check text, "id name worth born note ", "its columns"
+
+' Rows that never saw a database, kept as XML and read again.
+Set rows = CreateObject("ADODB.Recordset")
+rows.Fields.Append "city", 202, 40
+rows.Fields.Append "people", 3, , 32
+rows.Open
+rows.AddNew Array("city", "people"), Array("Rome", 2800000)
+rows.AddNew
+rows("city") = "M<&>""x"
+rows.Update
+Set stream = CreateObject("ADODB.Stream")
+rows.Save stream, 1
+stream.Position = 0
+Set other = CreateObject("ADODB.Recordset")
+other.Open stream
+Check other.RecordCount & other("city") & other("people"), "2Rome2800000", "read again"
+other.MoveNext
+Check other("city"), "M<&>""x", "letters XML writes otherwise"
+Check IsNull(other("people").Value), True, "still not there"
+
+' Streams.
+Set stream = CreateObject("ADODB.Stream")
+stream.Type = 2
+stream.Charset = "utf-8"
+stream.Open
+stream.WriteText "one" & ChrW(233), 1
+stream.WriteText "two"
+stream.Position = 0
+Check stream.ReadText(-2), "one" & ChrW(233), "a line"
+Check stream.ReadText(-1), "two", "the rest"
+Check stream.Size, 13, "its bytes, with the mark"
+Set other = CreateObject("ADODB.Stream")
+other.Open
+stream.Position = 0
+stream.CopyTo other
+other.Position = 0
+Check Len(other.ReadText), 9, "a copy of all of it"
+other.Close
+stream.Position = 0
+stream.Type = 1
+Check LenB(stream.Read(3)), 3, "bytes"
+stream.Close
+
+base.Close
+Check base.State, 0, "closed again"
+
+If failures = 0 Then
+	WScript.Echo checks & " checks passed"
+	WScript.Quit 7
+End If
+WScript.Echo failures & " of " & checks & " checks failed"
+WScript.Quit 1
