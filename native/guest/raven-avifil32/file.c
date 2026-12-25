@@ -330,3 +330,101 @@ static HRESULT read_headers(file *self, ULONGLONG at, ULONGLONG end, BYTE **supe
 	}
 	return status;
 }
+
+static HRESULT read_avi(file *self, ULONGLONG size)
+{
+	BYTE *super[STREAMS + 1] = {0};
+	DWORD super_size[STREAMS + 1] = {0};
+	ULONGLONG at = 12, list = 0, list_end = 0;
+	HRESULT status = AVIERR_OK;
+	BOOL indexed = FALSE;
+	while (at + CHUNK <= size && status == AVIERR_OK) {
+		DWORD head[3];
+		if (!read_at(self, at, head, sizeof head))
+			break;
+		if (head[0] == FOURCC_RIFF) {
+			at += 12;
+			continue;
+		}
+		if (head[0] == FOURCC_LIST && head[2] == listtypeAVIHEADER) {
+			status = read_headers(self, at + 12, at + CHUNK + head[1], super, super_size);
+			for (UINT index = 0; index < self->count; ++index)
+				if (super[index]) {
+					read_super(self, self->streams[index], super[index], super_size[index]);
+					indexed |= self->streams[index]->count != 0;
+				}
+		} else if (head[0] == FOURCC_LIST && head[2] == listtypeAVIMOVIE) {
+			/* A recording that was cut off has no size there. */
+			const ULONGLONG end = head[1] ? min(size, at + CHUNK + head[1]) : size;
+			if (!list) {
+				list = at + CHUNK;
+				list_end = end;
+			}
+			if (!head[1])
+				break;
+		} else if (head[0] == ckidAVINEWINDEX && list && !indexed) {
+			BYTE *const bytes = load(self, at + CHUNK, (DWORD)min(head[1], size - at - CHUNK));
+			if (bytes) {
+				read_index(self, bytes, (DWORD)min(head[1], size - at - CHUNK), list);
+				indexed = TRUE;
+			}
+			drop(bytes);
+		} else if (head[0] != FOURCC_LIST && head[0] != FCC('J', 'U', 'N', 'K') && at < 0x7FFFFFFF && head[1] < 0x100000) {
+			BYTE *const bytes = load(self, at + CHUNK, head[1]);
+			if (bytes)
+				put_block(&self->extra, head[0], bytes, head[1]);
+			drop(bytes);
+		}
+		at += CHUNK + (ULONGLONG)head[1] + (head[1] & 1);
+	}
+	for (UINT index = 0; index < self->count; ++index)
+		drop(super[index]);
+	if (status != AVIERR_OK)
+		return status;
+	if (!self->count)
+		return AVIERR_BADFORMAT;
+	if (!indexed && list)
+		scan(self, list + 4, list_end);
+	/* More chunks go over the index, which is written again. */
+	self->data = list ? list - CHUNK : 0;
+	self->end = list ? list_end : 0;
+	return AVIERR_OK;
+}
+
+static HRESULT read_wave(file *self, ULONGLONG size)
+{
+	stream *const made = new_stream(self);
+	if (!made)
+		return AVIERR_MEMORY;
+	made->info.fccType = streamtypeAUDIO;
+	for (ULONGLONG at = 12; at + CHUNK <= size;) {
+		DWORD head[2];
+		if (!read_at(self, at, head, sizeof head))
+			break;
+		if (head[0] == FCC('f', 'm', 't', ' ') && !made->format && head[1] >= sizeof(PCMWAVEFORMAT) - 2) {
+			const WAVEFORMATEX *format;
+			if (!(made->format = load(self, at + CHUNK, head[1])))
+				return AVIERR_FILEREAD;
+			format = (const WAVEFORMATEX *)made->format;
+			made->format_size = head[1];
+			made->info.dwSampleSize = made->info.dwScale = format->nBlockAlign ? format->nBlockAlign : 1;
+			made->info.dwRate = format->nAvgBytesPerSec;
+		} else if (head[0] == FCC('d', 'a', 't', 'a') && made->format && !made->count) {
+			const DWORD length = (DWORD)min(head[1], size - at - CHUNK);
+			self->data = at;
+			self->end = at + CHUNK + length;
+			add_entry(made, at + CHUNK, length, AVIIF_KEYFRAME);
+			made->info.dwSuggestedBufferSize = made->info.dwRate;
+		}
+		at += CHUNK + (ULONGLONG)head[1] + (head[1] & 1);
+	}
+	return made->format && self->data ? AVIERR_OK : AVIERR_BADFORMAT;
+}
+
+/* ---- Writing the headers and the index ---- */
+
+typedef struct {
+	BYTE *bytes;
+	DWORD size, room;
+	BOOL failed;
+} text;
