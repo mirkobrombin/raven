@@ -91,3 +91,94 @@ API(BOOL) SymMatchStringW(PCWSTR text, PCWSTR mask, WINBOOL sensitive)
 }
 
 static WCHAR path_letter(WCHAR letter) { return letter == '/' ? '\\' : (WCHAR)(ULONG_PTR)CharUpperW((WCHAR *)(ULONG_PTR)letter); }
+
+/* Whether a path ends as another does; where the two stop being the same is told. */
+API(BOOL) SymMatchFileNameW(PCWSTR name, PCWSTR match, PWSTR *name_stop, PWSTR *match_stop)
+{
+	const WCHAR *left = name + lstrlenW(name) - 1, *right = match + lstrlenW(match) - 1;
+	while (left >= name && right >= match && path_letter(*left) == path_letter(*right)) {
+		--left;
+		--right;
+	}
+	if (name_stop)
+		*name_stop = (WCHAR *)left;
+	if (match_stop)
+		*match_stop = (WCHAR *)right;
+	return right < match;
+}
+
+API(BOOL) SymMatchFileName(PCSTR name, PCSTR match, PSTR *name_stop, PSTR *match_stop)
+{
+	const char *left = name + length_of(name) - 1, *right = match + length_of(match) - 1;
+	while (left >= name && right >= match && path_letter((BYTE)*left) == path_letter((BYTE)*right)) {
+		--left;
+		--right;
+	}
+	if (name_stop)
+		*name_stop = (char *)left;
+	if (match_stop)
+		*match_stop = (char *)right;
+	return right < match;
+}
+
+static size_t readable(const char *name, char *out, size_t size, DWORD flags)
+{
+	void *room = *name == '?' || (flags & UNDECORATE_TYPE_ONLY) ? HeapAlloc(GetProcessHeap(), 0, UNDECORATE_ROOM) : NULL;
+	size_t length = room ? undecorate(name, out, size, flags, room) : 0;
+	release(room);
+	if (!length) {
+		length = copy_text(out, size, name);
+		if (length >= size)
+			length = size - 1;
+	}
+	return length;
+}
+
+API(DWORD) UnDecorateSymbolName(PCSTR name, PSTR out, DWORD size, DWORD flags)
+{
+	if (!name || !out || !size) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return 0;
+	}
+	return (DWORD)readable(name, out, size, flags);
+}
+
+API(DWORD) UnDecorateSymbolNameW(PCWSTR name, PWSTR out, DWORD size, DWORD flags)
+{
+	DWORD length = 0;
+	if (!name || !out || !size) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return 0;
+	}
+	char *narrow = grab(8192 + 8192);
+	if (narrow) {
+		to_ansi(narrow, 8192, name);
+		readable(narrow, narrow + 8192, 8192, flags);
+		to_wide(out, (int)size, narrow + 8192);
+		length = (DWORD)lstrlenW(out);
+		release(narrow);
+	}
+	return length;
+}
+
+/* The name a symbol is shown with: names of the linker and exported ones lose what the compiler added. */
+static const char *shown(const symbol *one, char *room, size_t size)
+{
+	if (!(symbol_options & SYMOPT_UNDNAME) || one->tag != TAG_PUBLIC)
+		return one->name;
+	if (*one->name == '?') {
+		readable(one->name, room, size, UNDECORATE_NAME_ONLY);
+		return room;
+	}
+	return one->name + one->lead;
+}
+
+typedef struct found {
+	module *in;
+	const symbol *one;
+} found;
+
+static BOOL wanted_kind(const symbol *one)
+{
+	return !(one->tag == TAG_PUBLIC ? symbol_options & SYMOPT_NO_PUBLICS : symbol_options & SYMOPT_PUBLICS_ONLY);
+}
