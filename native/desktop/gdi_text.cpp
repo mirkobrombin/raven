@@ -691,19 +691,15 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		});
 	});
 	registry.add("TranslateCharsetInfo", 3, [](ApiCall &call) {
-		// In the order of the code page bits of a font signature; the last bit is the symbol set.
-		static constexpr struct { uint32_t charset, code_page; int bit; } sets[] = {
-			{0, 1252, 0}, {238, 1250, 1}, {204, 1251, 2}, {161, 1253, 3}, {162, 1254, 4}, {177, 1255, 5}, {178, 1256, 6}, {186, 1257, 7},
-			{163, 1258, 8}, {222, 874, 16}, {128, 932, 17}, {134, 936, 18}, {129, 949, 19}, {136, 950, 20}, {130, 1361, 21}, {2, 42, 31},
-		};
+
 		const uint32_t kind = call.u32(2);
 		const uint32_t mask = kind == 3 && call[0] ? call.load<uint32_t>(call[0]) : 0;
-		const auto found = std::find_if(std::begin(sets), std::end(sets), [&](const auto &set) {
+		const auto found = std::find_if(std::begin(character_sets), std::end(character_sets), [&](const auto &set) {
 			if (kind == 1) return set.charset == uint32_t(call[0]);
 			if (kind == 2) return set.code_page == uint32_t(call[0]);
 			return (mask >> set.bit & 1) != 0;
 		});
-		if (found == std::end(sets) || !call[1]) {
+		if (found == std::end(character_sets) || !call[1]) {
 			call.ret(0);
 			return;
 		}
@@ -736,10 +732,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			InstalledFamily family{face};
 			family.unicode_ranges[0] = 3;
 			family.code_pages[0] = 1;
-			const auto families = enumerable_families();
-			if (const auto found = std::find_if(families.begin(), families.end(), [&](const InstalledFamily &item) { return equal_fold(item.name, face); });
-				found != families.end())
-				family = *found;
+			if (auto found = family_named(face))
+				family = std::move(*found);
 			if (call[1]) {
 				std::vector<uint8_t> signature(24, 0);
 				std::memcpy(signature.data(), family.unicode_ranges, 16);
@@ -914,6 +908,49 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(count);
 		});
 	});
+	// No font is linked to another one for characters it lacks, and there are no characters of the user's own.
+	registry.add("FontIsLinked", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("EnableEUDC", 1, [](ApiCall &call) { call.ret(0); });
+	// GetKerningPairs(dc, count, KERNINGPAIR array): how many pairs the font has without an array. The single-byte form leaves out the
+	// characters the code page of the font lacks.
+	const auto kerning_pairs = [=, this](ApiCall &call, bool narrow) {
+		guarded(call, 0, [&] {
+			if (call[2] && !call.u32(1))
+				throw uint32_t(87);
+			const auto &definition = selected_font(require_dc(call, 0)).definition;
+			auto pairs = objects.text().logical_kerning(definition);
+			if (narrow) {
+				const auto set = std::find_if(std::begin(character_sets), std::end(character_sets), [&](const auto &own) { return own.charset == definition[23]; });
+				const uint32_t page = set == std::end(character_sets) || set->bit == 31 ? system_ansi_page() : set->code_page;
+				std::map<uint16_t, uint16_t> bytes;
+				for (uint32_t byte = 32; byte < 256; ++byte)
+					if (const auto wide = from_ansi(std::string(1, char(byte)), page); wide.size() == 1)
+						bytes.emplace(uint16_t(wide[0]), uint16_t(byte));
+				std::erase_if(pairs, [&](auto &pair) {
+					const auto first = bytes.find(pair.first), second = bytes.find(pair.second);
+					if (first == bytes.end() || second == bytes.end())
+						return true;
+					pair.first = first->second;
+					pair.second = second->second;
+					return false;
+				});
+			}
+			if (!call[2]) {
+				call.ret(pairs.size());
+				return;
+			}
+			const size_t count = std::min<size_t>(pairs.size(), call.u32(1));
+			for (size_t i = 0; i < count; ++i) {
+				call.store<uint16_t>(call[2] + i * 8, pairs[i].first);
+				call.store<uint16_t>(call[2] + i * 8 + 2, pairs[i].second);
+				call.store<int32_t>(call[2] + i * 8 + 4, pairs[i].amount);
+			}
+			call.ret(count);
+		});
+	};
+	registry.add("GetKerningPairsW", 3, [=](ApiCall &call) { kerning_pairs(call, false); });
+	for (const char *name : {"GetKerningPairsA", "GetKerningPairs"})
+		registry.add(name, 3, [=](ApiCall &call) { kerning_pairs(call, true); });
 	// GetOutlineTextMetricsW(dc, size, OUTLINETEXTMETRICW): the text metrics inside, the em square of the font's design units, the
 	// underline and strikeout lines in pixels, and the names after the structure, which its name fields locate.
 	registry.add("GetOutlineTextMetricsW", 3, [=, this](ApiCall &call) {
@@ -1163,6 +1200,9 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			throw uint32_t(8);
 		return handle;
 	};
+	// The structure of the extended forms begins with the font, and its design vector is for fonts of several masters alone.
+	for (const char *name : {"CreateFontIndirectExW", "CreateFontIndirectExA"})
+		registry.add(name, 1, [name, &registry](ApiCall &call) { registry.handler(name[20] == 'W' ? "CreateFontIndirectW" : "CreateFontIndirectA")(call); });
 	registry.add("CreateFontIndirectW", 1, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			const auto bytes = call.read(call[0], 92);
@@ -1228,7 +1268,6 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	registry.add("EnumFontFamiliesExW", 5, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			require_dc(call, 0);
-			const auto families = enumerable_families();
 			std::u16string wanted;
 			int charset = 1;
 			if (call[1]) {
@@ -1250,19 +1289,11 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				call.ret(1);
 				return;
 			}
-			const auto lower = [](std::u16string text) {
-				for (auto &c : text)
-					if (c >= 'A' && c <= 'Z')
-						c = char16_t(c + 32);
-				return text;
-			};
 			uint64_t result = 1;
 			const auto scratch_size = uint64_t(4096);
 			const auto scratch = process.map_memory(scratch_size, PROT_READ | PROT_WRITE);
 			try {
-				for (const auto &family : families) {
-					if (!wanted.empty() && lower(family.name) != lower(wanted))
-						continue;
+				for (const auto &family : enumerable_families(wanted)) {
 					for (const auto &script : enumerated_scripts(family, charset, call[4] == once_marker)) {
 						// ENUMLOGFONTEXW (LOGFONTW, full name, style, script) followed by NEWTEXTMETRICEXW.
 						std::vector<uint8_t> record(512, 0);
@@ -1338,7 +1369,6 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	registry.add("EnumFontFamiliesExA", 5, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			require_dc(call, 0);
-			const auto families = enumerable_families();
 			std::string wanted;
 			int charset = 1;
 			if (call[1]) {
@@ -1351,19 +1381,11 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				call.ret(0);
 				return;
 			}
-			const auto lower = [](std::string text) {
-				for (auto &c : text)
-					if (c >= 'A' && c <= 'Z')
-						c = char(c + 32);
-				return text;
-			};
 			uint64_t result = 1;
 			const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
 			try {
-				for (const auto &family : families) {
+				for (const auto &family : enumerable_families(from_ansi(wanted, system_ansi_page()))) {
 					const auto name = to_ansi(family.name, system_ansi_page());
-					if (!wanted.empty() && lower(name) != lower(wanted))
-						continue;
 					for (const auto &script : enumerated_scripts(family, charset, call[4] == once_marker)) {
 						// ENUMLOGFONTEXA (LOGFONTA, full name, style, script) followed by NEWTEXTMETRICEXA.
 						std::vector<uint8_t> record(512, 0);
