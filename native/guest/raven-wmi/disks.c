@@ -293,3 +293,75 @@ static void put_version(class_object *object, const WCHAR *path)
 	}
 	wmi_free(block);
 }
+
+static void fill_files(const class_schema *schema, instance_list *list)
+{
+	const BOOL folders = same_text(schema->name, L"Win32_Directory");
+	WIN32_FILE_ATTRIBUTE_DATA found;
+	WCHAR path[MAX_PATH], text[MAX_PATH], drive[3] = L"";
+	class_object *object;
+	ULARGE_INTEGER size;
+	if (!list->wanted || lstrlenW(list->wanted) >= MAX_PATH || !GetFileAttributesExW(list->wanted, GetFileExInfoStandard, &found) ||
+		folders != !!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(object = make_object(schema, TRUE)))
+		return;
+	/* A path is told in small letters, whatever the case of the one asked for. */
+	lstrcpyW(path, list->wanted);
+	CharLowerW(path);
+	put_text(object, L"Name", path);
+	put_text(object, L"Caption", path);
+	put_text(object, L"Description", path);
+	if (GetShortPathNameW(path, text, ARRAYSIZE(text)))
+		put_text(object, L"EightDotThreeFileName", text);
+	if (path[1] == ':') {
+		lstrcpynW(drive, path, ARRAYSIZE(drive));
+		put_text(object, L"Drive", drive);
+	}
+	WCHAR *name = path, *dot = NULL, *at;
+	for (at = path; *at; at++)
+		if (*at == '\\')
+			name = at + 1;
+	for (at = name; *at; at++)
+		if (*at == '.')
+			dot = at;
+	if (dot && !folders) {
+		put_text(object, L"Extension", dot + 1);
+		wsprintfW(text, L"%s File", dot + 1);
+		put_text(object, L"FileType", text);
+		*dot = 0;
+	} else
+		put_text(object, L"FileType", folders ? L"File Folder" : L"File");
+	put_text(object, L"FileName", name);
+	*name = 0;
+	if (path[0] && path[1] == ':')
+		put_text(object, L"Path", path + 2);
+	size.HighPart = found.nFileSizeHigh;
+	size.LowPart = found.nFileSizeLow;
+	if (!folders) {
+		put_number(object, L"FileSize", size.QuadPart);
+		put_version(object, list->wanted);
+	}
+	put_time(object, L"CreationDate", &found.ftCreationTime);
+	put_time(object, L"LastAccessed", &found.ftLastAccessTime);
+	put_time(object, L"LastModified", &found.ftLastWriteTime);
+	put_number(object, L"Archive", (found.dwFileAttributes & FILE_ATTRIBUTE_ARCHIVE) != 0);
+	put_number(object, L"Hidden", (found.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0);
+	put_number(object, L"System", (found.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) != 0);
+	put_number(object, L"Readable", 1);
+	put_number(object, L"Writeable", !(found.dwFileAttributes & FILE_ATTRIBUTE_READONLY));
+	put_number(object, L"AccessMask", found.dwFileAttributes & FILE_ATTRIBUTE_READONLY ? FILE_GENERIC_READ | FILE_GENERIC_EXECUTE : FILE_ALL_ACCESS);
+	add_instance(list, object);
+}
+
+static const class_schema schemas[] = {
+	{L"Win32_LogicalDisk", PROPERTIES(logical_disk), fill_logical_disks},
+	{L"Win32_Volume", PROPERTIES(volume), fill_volumes},
+	{L"Win32_DiskPartition", PROPERTIES(partition), fill_partitions},
+	{L"Win32_DiskDriveToDiskPartition", PROPERTIES(tie), fill_drive_partitions},
+	{L"Win32_LogicalDiskToPartition", PROPERTIES(drive_tie), fill_logical_partitions},
+	{L"Win32_PhysicalMedia", PROPERTIES(media), fill_media},
+	{L"Win32_CDROMDrive", PROPERTIES(optical), fill_optical},
+	{L"Win32_Directory", PROPERTIES(file), fill_files},
+	{L"CIM_DataFile", PROPERTIES(file), fill_files},
+	{L"MSFT_PhysicalDisk", PROPERTIES(storage_disk), fill_storage, .space = L"Microsoft\\Windows\\Storage"},
+};
+const schema_table disk_classes = {PROPERTIES(schemas)};
