@@ -502,3 +502,99 @@ static LRESULT notified(help_window *self, const NMHDR *about)
 	}
 	return 0;
 }
+
+static LRESULT CALLBACK help_proc(HWND handle, UINT message, WPARAM word, LPARAM value)
+{
+	help_window *const self = of(handle);
+	RECT box;
+	if (!self)
+		return DefWindowProcW(handle, message, word, value);
+	switch (message) {
+	case WM_SIZE:
+		if (handle == self->page && self->browser) {
+			GetClientRect(handle, &box);
+			move_browser(self->browser, &box);
+		} else if (handle == self->navigation) {
+			place_tab(self);
+		} else if (handle == self->handle && word != SIZE_MINIMIZED && self->page) {
+			place_parts(self);
+		}
+		return 0;
+	case WM_COMMAND:
+		if (LOWORD(word) == ID_INDEX_WORD && HIWORD(word) == EN_CHANGE)
+			follow_word(self);
+		else if (LOWORD(word) == ID_INDEX_LIST && HIWORD(word) == LBN_DBLCLK)
+			press(self, ID_INDEX_SHOW);
+		else if (LOWORD(word) == ID_SEARCH_LIST && HIWORD(word) == LBN_DBLCLK)
+			show_entry(self, &self->found, SendMessageW(self->search_list, LB_GETCURSEL, 0, 0));
+		else if (HIWORD(word) == BN_CLICKED)
+			press(self, LOWORD(word));
+		return 0;
+	case WM_NOTIFY: return notified(self, (const NMHDR *)value);
+	/* What lies between the lists and the page moves the edge of both. */
+	case WM_SETCURSOR:
+		if (handle == self->handle && LOWORD(value) == HTCLIENT && self->expanded) {
+			SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZEWE));
+			return TRUE;
+		}
+		break;
+	case WM_LBUTTONDOWN:
+		if (handle == self->handle && self->expanded)
+			SetCapture(handle);
+		return 0;
+	case WM_MOUSEMOVE:
+		if (handle == self->handle && GetCapture() == handle) {
+			self->navigation_width = (short)LOWORD(value) - GAP / 2;
+			place_parts(self);
+		}
+		return 0;
+	case WM_LBUTTONUP:
+		if (GetCapture() == handle)
+			ReleaseCapture();
+		return 0;
+	case WM_SETFOCUS:
+		if (handle == self->handle)
+			SetFocus(self->page);
+		else if (handle == self->page && GetWindow(handle, GW_CHILD))
+			SetFocus(GetWindow(handle, GW_CHILD));
+		return 0;
+	case WM_GETMINMAXINFO:
+		((MINMAXINFO *)value)->ptMinTrackSize.x = max(200, self->type->wide.rcMinSize.right);
+		((MINMAXINFO *)value)->ptMinTrackSize.y = max(150, self->type->wide.rcMinSize.bottom);
+		return 0;
+	case WM_DESTROY:
+		if (handle == self->handle)
+			destroyed(self);
+		return 0;
+	}
+	return DefWindowProcW(handle, message, word, value);
+}
+
+static void register_classes(void)
+{
+	static BOOL done;
+	WNDCLASSW kind = {0, help_proc, 0, 0, module, LoadIconW(NULL, (LPCWSTR)IDI_QUESTION), LoadCursorW(NULL, (LPCWSTR)IDC_ARROW), (HBRUSH)(COLOR_BTNFACE + 1), NULL, PARENT_CLASS};
+	INITCOMMONCONTROLSEX controls = {sizeof controls, ICC_TREEVIEW_CLASSES | ICC_TAB_CLASSES | ICC_BAR_CLASSES};
+	if (done)
+		return;
+	done = TRUE;
+	InitCommonControlsEx(&controls);
+	RegisterClassW(&kind);
+	kind.lpszClassName = CHILD_CLASS;
+	RegisterClassW(&kind);
+}
+
+static HWND part(help_window *self, const WCHAR *kind, const WCHAR *text, DWORD style, DWORD edge, int id)
+{
+	const HWND made = CreateWindowExW(edge, kind, text, WS_CHILD | WS_TABSTOP | style, 0, 0, 0, 0, self->navigation, (HMENU)(INT_PTR)id, module, NULL);
+	SendMessageW(made, WM_SETFONT, (WPARAM)self->font, FALSE);
+	return made;
+}
+
+static void add_tab(help_window *self, const WCHAR *text, int tab)
+{
+	TCITEMW made = {TCIF_TEXT | TCIF_PARAM};
+	made.pszText = (WCHAR *)text;
+	made.lParam = tab;
+	SendMessageW(self->tabs, TCM_INSERTITEMW, TabCtrl_GetItemCount(self->tabs), (LPARAM)&made);
+}
