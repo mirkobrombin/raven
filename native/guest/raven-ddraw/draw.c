@@ -255,3 +255,46 @@ static HRESULT WINAPI draw_caps(IDirectDraw7 *self, DDCAPS *card, DDCAPS *helper
 	}
 	return DD_OK;
 }
+
+static HRESULT WINAPI draw_mode(IDirectDraw7 *self, DDSURFACEDESC2 *out)
+{
+	DDSURFACEDESC2 mode;
+	if (!out || (out->dwSize != sizeof(DDSURFACEDESC) && out->dwSize != sizeof(DDSURFACEDESC2)))
+		return DDERR_INVALIDPARAMS;
+	current_mode(draw_of(self), &mode);
+	if (out->dwSize == sizeof(DDSURFACEDESC2))
+		*out = mode;
+	else
+		narrow_description(&mode, (DDSURFACEDESC *)out);
+	return DD_OK;
+}
+static HRESULT WINAPI draw_codes(IDirectDraw7 *self, DWORD *count, DWORD *codes)
+{
+	static const DWORD own[] = {MAKEFOURCC('D', 'X', 'T', '1'), MAKEFOURCC('D', 'X', 'T', '2'), MAKEFOURCC('D', 'X', 'T', '3'), MAKEFOURCC('D', 'X', 'T', '4'), MAKEFOURCC('D', 'X', 'T', '5')};
+	if (!count)
+		return DDERR_INVALIDPARAMS;
+	if (codes)
+		memcpy(codes, own, min(*count, ARRAYSIZE(own)) * sizeof *own);
+	*count = ARRAYSIZE(own);
+	return DD_OK;
+}
+static HRESULT WINAPI draw_gdi_surface(IDirectDraw7 *self, IDirectDrawSurface7 **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	*out = draw_of(self)->primary ? surface_face(draw_of(self)->primary, version_of(self)) : NULL;
+	ANSWER(*out ? DD_OK : DDERR_NOTFOUND);
+}
+static HRESULT WINAPI draw_frequency(IDirectDraw7 *self, DWORD *out)
+{
+	DDSURFACEDESC2 mode;
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	current_mode(draw_of(self), &mode);
+	*out = mode.dwRefreshRate;
+	return DD_OK;
+}
+
+/* A refresh draws the lines of the screen in most of its time and goes back to the first in the rest. */
+enum { DRAWN = 960 };
