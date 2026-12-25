@@ -1464,6 +1464,7 @@
         "native/guest/raven-small/fwpuclnt.c",
         "native/guest/raven-small/icmp.def",
         "native/guest/raven-small/ieframe.def",
+        "native/guest/raven-small/initpki.c",
         "native/guest/raven-small/logoncli.def",
         "native/guest/raven-small/lz32.c",
         "native/guest/raven-small/magnification.c",
