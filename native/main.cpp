@@ -546,18 +546,27 @@ int main(int argc, char **argv)
 							for (const char *program : {"cmd.exe", "msiexec.exe", "regsvr32.exe", "control.exe", "raven-picker.exe", "dism.exe", "fondue.exe", "regedit.exe", "mscoree.dll", "riched20.dll",
 									"msftedit.dll", "l_intl.nls", "find.exe", "findstr.exe", "more.com", "sort.exe", "where.exe", "xcopy.exe", "attrib.exe",
 									"timeout.exe", "choice.exe", "whoami.exe", "hostname.exe", "tasklist.exe", "taskkill.exe", "reg.exe", "rundll32.exe", "cscript.exe",
-									"wscript.exe"}) {
+									"wscript.exe", "hh.exe", "mshta.exe", "sc.exe", "net.exe", "net1.exe", "netsh.exe", "icacls.exe", "cacls.exe",
+									"schtasks.exe", "wmic.exe", "ping.exe", "ipconfig.exe", "shutdown.exe", "expand.exe",
+									"notepad.exe", "explorer.exe", "winver.exe", "systeminfo.exe", "wusa.exe"}) {
 								std::error_code error;
-								// The 64-bit Registry Editor lives in the Windows folder itself.
-								const bool windows_folder = std::string_view(program) == "regedit.exe" && std::string_view(folder) == "system32";
-								const auto source_file = from / program,
-									target = windows_folder ? prefix.root() / "drive_c" / "windows" / program : prefix.root() / "drive_c" / "windows" / folder / program;
+								// The 64-bit Registry Editor, help viewer and Explorer live in the Windows folder itself, and Notepad there as well.
+								const std::string_view name(program);
+								const bool notepad = name == "notepad.exe", wide = std::string_view(folder) == "system32";
+								const bool windows_folder = wide && (name == "regedit.exe" || name == "hh.exe" || name == "explorer.exe");
+								const auto source_file = from / program, windows = prefix.root() / "drive_c" / "windows";
 								if (!std::filesystem::exists(source_file, error))
 									continue;
-								if (std::filesystem::exists(target, error) && std::filesystem::file_size(target, error) == std::filesystem::file_size(source_file, error) &&
-									std::filesystem::last_write_time(target, error) >= std::filesystem::last_write_time(source_file, error))
-									continue;
-								std::filesystem::copy_file(source_file, target, std::filesystem::copy_options::overwrite_existing, error);
+								const auto put_back = [&](const std::filesystem::path &target) {
+									if (std::filesystem::exists(target, error) && std::filesystem::file_size(target, error) == std::filesystem::file_size(source_file, error) &&
+										std::filesystem::last_write_time(target, error) >= std::filesystem::last_write_time(source_file, error))
+										return;
+									std::filesystem::copy_file(source_file, target, std::filesystem::copy_options::overwrite_existing, error);
+								};
+								if (windows_folder || (notepad && wide))
+									put_back(windows / program);
+								if (!windows_folder)
+									put_back(windows / folder / program);
 							}
 						// The Linux programs the prefix exposes, each a bridge in C:\Program Files\Raven\Host; a bridge no longer exposed goes.
 						{
