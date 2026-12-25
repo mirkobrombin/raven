@@ -349,3 +349,101 @@ void set_material(device *self, const D3DMATERIAL7 *about)
 	if (drawing(self))
 		card_material(self->owner->card, about);
 }
+
+/* A plane there is no room for goes nowhere. */
+void set_plane(device *self, DWORD index, const float *plane)
+{
+	if (index >= CLIP_PLANES)
+		return;
+	settings *const to = self->recording ? &self->recording->values : &self->now;
+	memcpy(to->planes[index], plane, sizeof to->planes[index]);
+	if (self->recording)
+		self->recording->held.planes[index] = TRUE;
+	else if (drawing(self))
+		card_plane(self->owner->card, index, plane);
+}
+
+static BOOL more_lamps(settings *in, DWORD index)
+{
+	if (index < in->lamp_count)
+		return TRUE;
+	const DWORD room = max(index + 1, in->lamp_count * 2);
+	lamp *const more = room < 65536 ? grab(room * sizeof *more) : NULL;
+	if (!more)
+		return FALSE;
+	if (in->lamp_count)
+		memcpy(more, in->lamps, in->lamp_count * sizeof *more);
+	release(in->lamps);
+	in->lamps = more;
+	in->lamp_count = room;
+	return TRUE;
+}
+static BOOL more_marks(marks *in, DWORD index)
+{
+	if (index < in->lamp_count)
+		return TRUE;
+	const DWORD room = index + 8;
+	BYTE *const more = grab(room), *const more_on = grab(room);
+	if (!more || !more_on) {
+		release(more);
+		release(more_on);
+		return FALSE;
+	}
+	if (in->lamp_count) {
+		memcpy(more, in->lamps, in->lamp_count);
+		memcpy(more_on, in->lamps_on, in->lamp_count);
+	}
+	release(in->lamps);
+	release(in->lamps_on);
+	in->lamps = more;
+	in->lamps_on = more_on;
+	in->lamp_count = room;
+	return TRUE;
+}
+
+void set_lamp(device *self, DWORD index, const D3DLIGHT7 *about)
+{
+	settings *const to = self->recording ? &self->recording->values : &self->now;
+	if (!more_lamps(to, index) || (self->recording && !more_marks(&self->recording->held, index)))
+		return;
+	to->lamps[index].about = *about;
+	to->lamps[index].set = TRUE;
+	if (self->recording)
+		self->recording->held.lamps[index] = TRUE;
+	else if (drawing(self))
+		send_lamp(self, index);
+}
+void set_lamp_on(device *self, DWORD index, BOOL on)
+{
+	settings *const to = self->recording ? &self->recording->values : &self->now;
+	if (!more_lamps(to, index) || (self->recording && !more_marks(&self->recording->held, index)))
+		return;
+	/* One that nobody described shines white along the third axis. */
+	if (!to->lamps[index].set && !self->recording) {
+		to->lamps[index].about = (D3DLIGHT7){.dltType = D3DLIGHT_DIRECTIONAL, .dcvDiffuse = {{1}, {1}, {1}, {0}}, .dvDirection = {{0}, {0}, {1}}};
+		to->lamps[index].set = TRUE;
+	}
+	to->lamps[index].on = on;
+	if (self->recording)
+		self->recording->held.lamps_on[index] = TRUE;
+	else if (drawing(self))
+		send_lamp(self, index);
+}
+
+void multiply(D3DMATRIX *out, const D3DMATRIX *left, const D3DMATRIX *right)
+{
+	const float *const a = (const float *)left, *const b = (const float *)right;
+	float made[16];
+	for (int row = 0; row < 4; ++row)
+		for (int column = 0; column < 4; ++column)
+			made[row * 4 + column] = a[row * 4] * b[column] + a[row * 4 + 1] * b[4 + column] + a[row * 4 + 2] * b[8 + column] + a[row * 4 + 3] * b[12 + column];
+	memcpy(out, made, sizeof made);
+}
+
+/* ---- before drawing ---- */
+
+static BOOL has_alpha(const surface *what)
+{
+	const DDPIXELFORMAT *const format = &what->about.ddpfPixelFormat;
+	return (format->dwFlags & (DDPF_ALPHAPIXELS | DDPF_ALPHA)) != 0 || (format->dwFlags & DDPF_FOURCC && format->dwFourCC != MAKEFOURCC('D', 'X', 'T', '1'));
+}
