@@ -256,3 +256,79 @@ static HRESULT add_chain(surface *front, DWORD count)
 	before->back = front;
 	return DD_OK;
 }
+
+static HRESULT judge(const draw *owner, DDSURFACEDESC2 *about)
+{
+	DDSCAPS2 *const caps = &about->ddsCaps;
+	const DWORD places = caps->dwCaps & (DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY);
+	const BOOL primary = (caps->dwCaps & DDSCAPS_PRIMARYSURFACE) != 0, chain = (caps->dwCaps & DDSCAPS_FLIP) != 0;
+	if (!(about->dwFlags & DDSD_CAPS))
+		memset(caps, 0, sizeof *caps);
+	if (caps->dwCaps & DDSCAPS_OVERLAY)
+		return DDERR_NOOVERLAYHW;
+	if (caps->dwCaps & (DDSCAPS_BACKBUFFER | DDSCAPS_FRONTBUFFER) || places == (DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY))
+		return DDERR_INVALIDCAPS;
+	if (caps->dwCaps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE) && (places || !(caps->dwCaps & DDSCAPS_TEXTURE)))
+		return DDERR_INVALIDCAPS;
+	if (caps->dwCaps & DDSCAPS_MIPMAP && !(caps->dwCaps & DDSCAPS_TEXTURE))
+		return DDERR_INVALIDCAPS;
+	if (caps->dwCaps2 & DDSCAPS2_CUBEMAP && (!(caps->dwCaps & DDSCAPS_TEXTURE) || !(caps->dwCaps & DDSCAPS_COMPLEX)))
+		return DDERR_INVALIDCAPS;
+	if (primary ? about->dwFlags & (DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT) : (about->dwFlags & (DDSD_WIDTH | DDSD_HEIGHT)) != (DDSD_WIDTH | DDSD_HEIGHT) || !about->dwWidth || !about->dwHeight)
+		return DDERR_INVALIDPARAMS;
+	if (chain && (!(caps->dwCaps & DDSCAPS_COMPLEX) || !(about->dwFlags & DDSD_BACKBUFFERCOUNT) || !about->dwBackBufferCount))
+		return DDERR_INVALIDCAPS;
+	if (!chain && about->dwFlags & DDSD_BACKBUFFERCOUNT && about->dwBackBufferCount)
+		return DDERR_INVALIDCAPS;
+	if (primary && chain && !(owner->level & DDSCL_EXCLUSIVE))
+		return DDERR_NOEXCLUSIVEMODE;
+	if (primary && owner->primary)
+		return DDERR_PRIMARYSURFACEALREADYEXISTS;
+	if (caps->dwCaps & DDSCAPS_ZBUFFER && !(about->dwFlags & DDSD_PIXELFORMAT))
+		return DDERR_INVALIDPARAMS;
+	if (about->dwFlags & DDSD_PIXELFORMAT && !known_format(&about->ddpfPixelFormat))
+		return DDERR_INVALIDPIXELFORMAT;
+	return DD_OK;
+}
+
+static DWORD all_levels(DWORD width, DWORD height)
+{
+	DWORD count = 1;
+	for (; width > 1 || height > 1; width /= 2, height /= 2)
+		++count;
+	return count;
+}
+
+/* The caps as the surface has them: where it lies, and what it is among those made with it. */
+static void complete(const draw *owner, DDSURFACEDESC2 *about)
+{
+	DDSCAPS2 *const caps = &about->ddsCaps;
+	const BOOL managed = (caps->dwCaps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)) != 0;
+	about->dwSize = sizeof *about;
+	if (caps->dwCaps & DDSCAPS_PRIMARYSURFACE) {
+		DDSURFACEDESC2 mode;
+		current_mode(owner, &mode);
+		about->dwWidth = mode.dwWidth;
+		about->dwHeight = mode.dwHeight;
+		caps->dwCaps |= DDSCAPS_VISIBLE | (caps->dwCaps & DDSCAPS_FLIP ? DDSCAPS_FRONTBUFFER : 0);
+	}
+	if (!(about->dwFlags & DDSD_PIXELFORMAT))
+		screen_format(owner, &about->ddpfPixelFormat);
+	about->ddpfPixelFormat.dwSize = sizeof about->ddpfPixelFormat;
+	if (managed)
+		caps->dwCaps |= DDSCAPS_SYSTEMMEMORY;
+	else if (!(caps->dwCaps & DDSCAPS_SYSTEMMEMORY))
+		caps->dwCaps = (caps->dwCaps | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM) & ~(DWORD)DDSCAPS_NONLOCALVIDMEM;
+	if (caps->dwCaps & DDSCAPS_MIPMAP) {
+		const DWORD most = all_levels(about->dwWidth, about->dwHeight);
+		if (!(about->dwFlags & DDSD_MIPMAPCOUNT) || !about->dwMipMapCount)
+			about->dwMipMapCount = caps->dwCaps & DDSCAPS_COMPLEX ? most : 1;
+		about->dwMipMapCount = min(about->dwMipMapCount, most);
+		about->dwFlags |= DDSD_MIPMAPCOUNT;
+	} else {
+		about->dwFlags &= ~(DWORD)DDSD_MIPMAPCOUNT;
+		about->dwMipMapCount = 0;
+	}
+	if (!(about->dwFlags & DDSD_CKSRCBLT))
+		about->ddckCKSrcBlt = (DDCOLORKEY){0};
+}
