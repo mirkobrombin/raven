@@ -341,3 +341,100 @@ static HRESULT WINAPI list_get_Count(void *face, LONG *out)
 	let_go(all, *out);
 	return S_OK;
 }
+
+static HRESULT WINAPI list_get__NewEnum(void *face, IUnknown **out)
+{
+	exception **all;
+	const int count = list_all(face, &all);
+	return list_objects((IDispatch **)all, count, out);
+}
+
+static BOOL meant(const exception *each, const WCHAR *image, LONG port, LONG protocol)
+{
+	return image ? !lstrcmpiW(each->image, image) : each->port == port && each->protocol == protocol;
+}
+
+static HRESULT find(const exception_list *list, const WCHAR *image, LONG port, LONG protocol, void **out)
+{
+	exception **all;
+	const int count = list_all(list, &all);
+	int index;
+	*out = NULL;
+	for (index = 0; !*out && index < count; ++index)
+		if (meant(all[index], image, port, protocol)) {
+			*out = all[index];
+			all[index] = NULL;
+		}
+	let_go(all, count);
+	return *out ? S_OK : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+}
+
+static HRESULT take_out(int kind, const WCHAR *image, LONG port, LONG protocol)
+{
+	rule **all;
+	const int count = rules_read(RULES_KEY, &all);
+	HRESULT status = S_OK;
+	int index;
+	for (index = 0; SUCCEEDED(status) && index < count; ++index)
+		if (stands_for(all[index], kind, image, port, protocol))
+			status = rule_remove(all[index]);
+	rules_free(all, count);
+	return status;
+}
+
+static HRESULT WINAPI programs_Add(void *face, INetFwAuthorizedApplication *given)
+{
+	INetFwAuthorizedApplication *asked;
+	exception *own;
+	HRESULT status;
+	if (!given || FAILED(IUnknown_QueryInterface((IUnknown *)given, &IID_INetFwAuthorizedApplication, (void **)&asked)))
+		return E_INVALIDARG;
+	own = asked->lpVtbl == (const void *)program_methods ? (exception *)asked : NULL;
+	/* The name and the program are what it cannot do without. */
+	status = own && own->name && own->image ? store(own) : E_INVALIDARG;
+	INetFwAuthorizedApplication_Release(asked);
+	return status;
+}
+
+static HRESULT WINAPI programs_Remove(void *face, BSTR image) { return image && *image ? take_out(A_PROGRAM, image, 0, 0) : E_INVALIDARG; }
+
+static HRESULT WINAPI programs_Item(void *face, BSTR image, INetFwAuthorizedApplication **out)
+{
+	*out = NULL;
+	return image && *image ? find(face, image, 0, 0, (void **)out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI ports_Add(void *face, INetFwOpenPort *given)
+{
+	INetFwOpenPort *asked;
+	exception *own;
+	HRESULT status;
+	if (((exception_list *)face)->service >= 0)
+		return E_ACCESSDENIED;
+	if (!given || FAILED(IUnknown_QueryInterface((IUnknown *)given, &IID_INetFwOpenPort, (void **)&asked)))
+		return E_INVALIDARG;
+	own = asked->lpVtbl == (const void *)port_methods ? (exception *)asked : NULL;
+	status = own && own->name && own->port ? store(own) : E_INVALIDARG;
+	INetFwOpenPort_Release(asked);
+	return status;
+}
+
+static HRESULT WINAPI ports_Remove(void *face, LONG port, NET_FW_IP_PROTOCOL protocol)
+{
+	return ((exception_list *)face)->service >= 0 ? E_ACCESSDENIED : port > 0 && port < 65536 ? take_out(A_PORT, NULL, port, protocol) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI ports_Item(void *face, LONG port, NET_FW_IP_PROTOCOL protocol, INetFwOpenPort **out) { return find(face, NULL, port, protocol, (void **)out); }
+
+static HRESULT WINAPI services_Item(void *face, NET_FW_SERVICE_TYPE type, INetFwService **out)
+{
+	*out = NULL;
+	if (type < 0 || type > NET_FW_SERVICE_REMOTE_DESKTOP)
+		return E_INVALIDARG;
+	*out = (INetFwService *)service_new(type);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static void *const programs_methods[] = {BASE, (void *)list_get_Count, (void *)programs_Add, (void *)programs_Remove, (void *)programs_Item, (void *)list_get__NewEnum};
+static void *const ports_methods[] = {BASE, (void *)list_get_Count, (void *)ports_Add, (void *)ports_Remove, (void *)ports_Item, (void *)list_get__NewEnum};
+static void *const services_methods[] = {BASE, (void *)list_get_Count, (void *)services_Item, (void *)list_get__NewEnum};
