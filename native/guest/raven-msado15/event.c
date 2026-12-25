@@ -357,3 +357,92 @@ static int table_place(DISPID event)
 {
 	return 3 + (event >= FIRST_OF_RECORDSETS ? event - FIRST_OF_RECORDSETS : event == 2 ? 3 : event == 3 ? 2 : event);
 }
+
+BOOL tell(struct sinks *self, DISPID event, VARIANT *arguments, int count)
+{
+	LONG *status = NULL;
+	listener *all;
+	int index, each, amount;
+	if (!self || !(amount = self->count) || !(all = allocate(amount * sizeof *all)))
+		return TRUE;
+	for (each = 0; each < count; ++each)
+		/* The status is the last number the listeners may change. */
+		if (V_VT(arguments + each) == (VT_BYREF | VT_I4))
+			status = V_I4REF(arguments + each);
+	CopyMemory(all, self->listeners, amount * sizeof *all);
+	for (index = 0; index < amount; ++index)
+		IUnknown_AddRef(all[index].who);
+	for (index = 0; index < amount; ++index) {
+		VARIANT result;
+		VariantInit(&result);
+		if (all[index].direct) {
+			VARTYPE types[MOST_ARGUMENTS];
+			VARIANT *places[MOST_ARGUMENTS];
+			for (each = 0; each < count; ++each) {
+				types[each] = V_VT(arguments + each) == (VT_ARRAY | VT_VARIANT) ? VT_VARIANT : V_VT(arguments + each);
+				places[each] = arguments + each;
+			}
+			DispCallFunc(all[index].who, table_place(event) * sizeof(void *), CC_STDCALL, VT_HRESULT, count, types, places, &result);
+		} else {
+			VARIANT turned[MOST_ARGUMENTS];
+			DISPPARAMS parameters = {turned, NULL, count, 0};
+			for (each = 0; each < count; ++each)
+				turned[count - 1 - each] = arguments[each];
+			IDispatch_Invoke((IDispatch *)all[index].who, event, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &parameters, &result, NULL, NULL);
+		}
+		VariantClear(&result);
+		IUnknown_Release(all[index].who);
+	}
+	release_memory(all);
+	return !status || *status != adStatusCancel;
+}
+
+static void put_object(VARIANT *into, void *what)
+{
+	V_VT(into) = VT_DISPATCH;
+	V_DISPATCH(into) = what;
+}
+
+static void put_number(VARIANT *into, LONG number)
+{
+	V_VT(into) = VT_I4;
+	V_I4(into) = number;
+}
+
+static void put_place(VARIANT *into, LONG *place)
+{
+	V_VT(into) = VT_BYREF | VT_I4;
+	V_I4REF(into) = place;
+}
+
+BOOL connection_event(connection *self, DISPID event, LONG number, HRESULT status, object *command, recordset *rows)
+{
+	LONG state = FAILED(status) ? adStatusErrorsOccurred : adStatusOK;
+	VARIANT arguments[MOST_ARGUMENTS];
+	ADOError *problem = NULL;
+	int count = 0;
+	BOOL go_on;
+	if (!self || !self->listeners || !self->listeners->count)
+		return TRUE;
+	/* Those that tell of a transaction or an execution begin with a number. */
+	if (event == 1 || event == 5)
+		put_number(arguments + count++, number);
+	if (event != 8)
+		put_object(arguments + count++, problem = FAILED(status) || !event ? first_error(self) : NULL);
+	put_place(arguments + count++, &state);
+	if (event == 5) {
+		put_object(arguments + count++, command);
+		put_object(arguments + count++, rows);
+	}
+	put_object(arguments + count++, self);
+	go_on = tell(self->listeners, event, arguments, count);
+	if (problem)
+		object_drop(problem);
+	return go_on;
+}
+
+static void put_text(VARIANT *into, BSTR *place)
+{
+	V_VT(into) = VT_BYREF | VT_BSTR;
+	V_BSTRREF(into) = place;
+}
