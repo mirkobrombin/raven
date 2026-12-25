@@ -348,3 +348,73 @@ static HRESULT WINAPI context_writing(ITfContext *iface, TfClientId client, BOOL
 /* ---- what the program tells ---- */
 
 static context *of_sink(ITextStoreACPSink *iface) { return OWNER(context, ITextStoreACPSink_iface, iface); }
+
+static HRESULT WINAPI sink_query(ITextStoreACPSink *iface, REFIID riid, void **out)
+{
+	static const interface_place places[] = {
+		{&IID_IUnknown, offsetof(context, ITextStoreACPSink_iface)},
+		{&IID_ITextStoreACPSink, offsetof(context, ITextStoreACPSink_iface)},
+		{&IID_ITextStoreACPServices, offsetof(context, ITextStoreACPServices_iface)},
+	};
+	return find_interface(of_sink(iface), places, COUNT(places), riid, out);
+}
+
+static ULONG WINAPI sink_add(ITextStoreACPSink *iface) { return CALL(&of_sink(iface)->ITfContext_iface, AddRef); }
+static ULONG WINAPI sink_release(ITextStoreACPSink *iface) { return CALL(&of_sink(iface)->ITfContext_iface, Release); }
+
+/* Changes the program made are told once it gives a lock, unless it is in a session already. */
+static HRESULT tell_later(context *self)
+{
+	HRESULT granted;
+	if (!self->lock && self->document)
+		CALL(self->store, RequestLock, TS_LF_READ, &granted);
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_text(ITextStoreACPSink *iface, DWORD flags, const TS_TEXTCHANGE *change)
+{
+	context *const self = of_sink(iface);
+	if (!change || change->acpStart < 0 || change->acpOldEnd < change->acpStart || change->acpNewEnd < change->acpStart)
+		return E_INVALIDARG;
+	context_moved(self, change);
+	return tell_later(self);
+}
+
+static HRESULT WINAPI sink_selection(ITextStoreACPSink *iface)
+{
+	context *const self = of_sink(iface);
+	self->selection_changed = TRUE;
+	return tell_later(self);
+}
+
+static HRESULT get_view(context *self, ITfContextView **out);
+
+static HRESULT WINAPI sink_layout(ITextStoreACPSink *iface, TsLayoutCode code, TsViewCookie cookie)
+{
+	context *const self = of_sink(iface);
+	ITfContextView *view;
+	if (FAILED(get_view(self, &view)))
+		return S_OK;
+	FOR_LISTENERS(simple_sink, sink, &self->sinks, &layout_sink)
+		CALL(sink, OnLayoutChange, &self->ITfContext_iface, code, view);
+	CALL(view, Release);
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_status(ITextStoreACPSink *iface, DWORD flags)
+{
+	context *const self = of_sink(iface);
+	FOR_LISTENERS(simple_sink, sink, &self->sinks, &status_sink)
+		CALL(sink, OnStatusChange, &self->ITfContext_iface, flags);
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_attributes(ITextStoreACPSink *iface, LONG from, LONG to, ULONG count, const TS_ATTRID *names)
+{
+	context *const self = of_sink(iface);
+	if (count && !names)
+		return E_INVALIDARG;
+	for (ULONG index = 0; index < count; ++index)
+		context_changed(self, &names[index], from, to);
+	return tell_later(self);
+}
