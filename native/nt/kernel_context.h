@@ -119,6 +119,7 @@ class NativeRegistry;
 void register_registry_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_policy_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
+void register_safer_api(ApiRegistry &registry, KernelContext &context);
 void register_object_security_api(ApiRegistry &registry, KernelContext &context);
 void register_performance_api(ApiRegistry &registry, KernelContext &context);
 void register_dns_api(ApiRegistry &registry, KernelContext &context);
@@ -126,9 +127,8 @@ void register_network_accounts_api(ApiRegistry &registry, KernelContext &context
 void register_directory_service_api(ApiRegistry &registry, KernelContext &context);
 void register_logon_api(ApiRegistry &registry, KernelContext &context);
 void register_absent_services_api(ApiRegistry &registry);
-void register_device_tree_api(ApiRegistry &registry);
+void register_device_tree_api(ApiRegistry &registry, NativeRegistry &hive);
 void register_computer_settings_api(ApiRegistry &registry, KernelContext &context);
-void register_image_directory_api(ApiRegistry &registry, KernelContext &context);
 void register_shlwapi_settings_api(ApiRegistry &registry);
 void register_shlwapi_path_api(ApiRegistry &registry, KernelContext &context);
 void apply_registry_settings(NativeRegistry &hive);
@@ -152,6 +152,8 @@ void register_locale_format_api(ApiRegistry &registry, KernelContext &context);
 void register_resource_list_api(ApiRegistry &registry, KernelContext &context);
 // The calls of kernel32 that stand on other calls or name things this system does not have.
 void register_kernel_calls_api(ApiRegistry &registry, KernelContext &context);
+void register_rare_kernel_api(ApiRegistry &registry);
+void register_web_names_api(ApiRegistry &registry, KernelContext &context);
 // The console functions over the host terminal.
 void register_console_api(ApiRegistry &registry, KernelContext &context);
 // ReadFile on the console's input: a line, or typed characters, as ReadConsoleA reads them. False for any other handle.
@@ -223,8 +225,10 @@ struct InstalledFamily {
 };
 // The families of the fonts installed in the prefix, in name order; none without FreeType.
 std::vector<InstalledFamily> installed_font_families();
-// The number of faces in the bytes of a font file or collection; 0 for bytes that are not a font, and without FreeType.
-uint32_t font_face_count(std::span<const uint8_t> bytes);
+// The faces of one of those families, each weight and slant once.
+std::vector<InstalledFamily> installed_font_faces(std::u16string_view name);
+// The family text of that name is drawn with, one a program added and keeps out of the lists too.
+std::optional<InstalledFamily> find_font_family(std::u16string_view name);
 void register_canvas_service(ApiRegistry &registry, KernelContext &context);
 // Starts the program an application name or command line names, looked up the way Windows does; null with the Windows error otherwise.
 std::shared_ptr<class ProcessObject> start_program(KernelContext &context, const std::u16string &application, const std::u16string &line,

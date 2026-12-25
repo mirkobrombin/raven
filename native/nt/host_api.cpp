@@ -1462,8 +1462,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.put_wide(call[1], root, call.u32(2));
 		call.ret(1);
 	});
-	// Writing a crash dump is not provided.
-	registry.add("MiniDumpWriteDump", 7, [](ApiCall &call) { call.fail(120); });
 	// Window event hooks are accepted and never called: the host reports no accessibility events.
 	registry.add("SetWinEventHook", 7, [&objects](ApiCall &call) {
 		const auto made = objects.add_object(std::make_shared<DeviceInfoSet>());
@@ -1658,20 +1656,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(row.data() + 76, &forever, 4);
 		std::memcpy(row.data() + 80, &forever, 4);
 		call.write(call[5], row);
-		call.ret(0);
-	});
-	// Device interface notifications are accepted and never sent.
-	registry.add("CM_Register_Notification", 4, [&objects](ApiCall &call) {
-		const auto made = objects.add_object(std::make_shared<DeviceInfoSet>());
-		if (made.status || !call[2]) {
-			call.ret(made.status ? 0x3 : 0x1b);
-			return;
-		}
-		call.store_pointer(call[2], made.value);
-		call.ret(0);
-	});
-	registry.add("CM_Unregister_Notification", 1, [&objects](ApiCall &call) {
-		objects.close(call[0]);
 		call.ret(0);
 	});
 	// The scheduling class of the process, kept as the program sets it; the host does not change how the process is scheduled.
@@ -2084,11 +2068,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 			call.write(call[3], std::vector<uint8_t>(call.pointer_width()));
 		call.ret(0x80004001U);
 	});
-	// Binding writes the addresses of a program's imports into its file ahead of time, which only spares the loader work; the loader here
-	// resolves every import when it loads the image, so an image left unbound is as good as a bound one (Windows Installer binds the
-	// programs a package names in its BindImage table).
-	registry.add("BindImage", 3, [](ApiCall &call) { call.ret(1); });
-	registry.add("BindImageEx", 5, [](ApiCall &call) { call.ret(1); });
 	// The guest's threads take turns on one host thread, so every write is seen by all of them before the call returns.
 	registry.add("FlushProcessWriteBuffers", 0, [](ApiCall &) {});
 	// UI Automation: no assistive client is listening on this desktop, so providers are never asked for, events go nowhere and every

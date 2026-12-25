@@ -327,17 +327,40 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 			std::pair{"PssDuplicateSnapshot", 5U}, std::pair{"PssWalkMarkerCreate", 2U}, std::pair{"PssWalkMarkerFree", 1U}})
 		registry.add(name, arguments, [](ApiCall &call) { call.ret(error_invalid_handle); });
 	// The host keeps no page file for programs to list, and the pages of a working set are its own business.
-	for (const auto *name : {"K32EnumPageFilesW", "K32EnumPageFilesA"})
+	for (const auto *name : {"K32EnumPageFilesW", "K32EnumPageFilesA", "EnumPageFilesW", "EnumPageFilesA"})
 		registry.add(name, 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("K32EmptyWorkingSet", 1, [](ApiCall &call) { call.ret(1); });
-	registry.add("K32QueryWorkingSet", 3, [](ApiCall &call) {
-		if (call.u32(2) < call.pointer_width()) {
-			call.fail(24);
-			return;
-		}
-		call.store_pointer(call[1], 0);
-		call.ret(1);
-	});
+	for (const std::string prefix : {"K32", ""}) {
+		for (const char *name : {"EmptyWorkingSet", "InitializeProcessForWsWatch"})
+			registry.add(prefix + name, 1, [](ApiCall &call) { call.ret(1); });
+		registry.add(prefix + "QueryWorkingSet", 3, [](ApiCall &call) {
+			if (call.u32(2) < call.pointer_width()) {
+				call.fail(24);
+				return;
+			}
+			call.store_pointer(call[1], 0);
+			call.ret(1);
+		});
+		// No page fault of the program is told, as when none came since the last call.
+		registry.add(prefix + "GetWsChanges", 3, [](ApiCall &call) {
+			const auto width = call.pointer_width();
+			if (!call[1] || call.u32(2) < width * 2) {
+				call.fail(122);
+				return;
+			}
+			call.fail(259);
+		});
+		// EnumDeviceDrivers(addresses, size, needed): programs are not shown what the host's kernel loaded.
+		registry.add(prefix + "EnumDeviceDrivers", 3, [](ApiCall &call) {
+			if (!call[2]) {
+				call.fail(87);
+				return;
+			}
+			call.store<uint32_t>(call[2], 0);
+			call.ret(1);
+		});
+		for (const char *name : {"GetDeviceDriverBaseNameA", "GetDeviceDriverBaseNameW", "GetDeviceDriverFileNameA", "GetDeviceDriverFileNameW"})
+			registry.add(prefix + name, 3, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	}
 	registry.add("CheckTokenMembershipEx", 4, [&registry](ApiCall &call) {
 		auto inner = call.with({call[0], call[1], call[3]});
 		registry.handler("CheckTokenMembership")(inner);
