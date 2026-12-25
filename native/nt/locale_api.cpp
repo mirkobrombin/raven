@@ -390,3 +390,78 @@ std::u16string write_date(KernelContext &context, const Locale &locale, uint32_t
 	}
 	return text;
 }
+
+std::u16string write_time(KernelContext &context, const Locale &locale, uint32_t flags, std::optional<std::u16string> format, const Moment &moment)
+{
+	constexpr uint32_t no_minutes = 1, no_seconds = 2, no_marker = 4, whole_day = 8;
+	auto parts = picture_parts(format ? *format : locale_answer(context, locale, 0x1003, flags), u"hHmst");
+	if (flags & (no_minutes | no_seconds))
+		drop_fields(parts, flags & no_minutes ? u"ms" : u"s");
+	if (flags & no_marker || (flags & whole_day && !format))
+		drop_fields(parts, u"t");
+	std::u16string text;
+	for (const auto &part : parts)
+		switch (part.letter) {
+		case 0: text += part.text; break;
+		case u'h': case u'H': {
+			const bool whole = part.letter == u'H' || flags & whole_day;
+			text += digits(whole ? moment.hour : (moment.hour + 11) % 12 + 1, flags & whole_day && !format ? 2 : std::min<size_t>(part.count, 2));
+			break;
+		}
+		case u'm': text += digits(moment.minute, std::min<size_t>(part.count, 2)); break;
+		case u's': text += digits(moment.second, std::min<size_t>(part.count, 2)); break;
+		default: {
+			const auto marker = locale_answer(context, locale, moment.hour < 12 ? 0x28 : 0x29, flags);
+			text += part.count > 1 ? marker : marker.substr(0, 1);
+		}
+		}
+	return text;
+}
+
+// The pictures of LOCALE_SLONGDATE, LOCALE_SYEARMONTH, LOCALE_SMONTHDAY and LOCALE_SSHORTDATE by the flag that asks for each.
+uint32_t date_kind(uint32_t flags) { return flags & 2 ? 0x20 : flags & 8 ? 0x1006 : flags & 0x80 ? 0x78 : 0x1f; }
+
+// Function(locale, flags, moment, picture, buffer, capacity), which name the locale in the Ex form.
+void format_moment(KernelContext &context, ApiCall &call, bool date, bool by_name)
+{
+	const auto locale = locale_argument(call, 0, by_name);
+	const uint32_t flags = call.u32(1);
+	constexpr uint32_t date_pictures = 0x8b;
+	if (!locale || call.i32(5) < 0) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	if (date && flags & date_pictures && (call[3] || __builtin_popcount(flags & date_pictures) > 1)) {
+		call.fail(error_invalid_flags);
+		return;
+	}
+	Moment moment = moment_now();
+	if (call[2]) {
+		const auto bytes = call.read(call[2], sizeof moment);
+		std::memcpy(&moment, bytes.data(), sizeof moment);
+	}
+	if (date ? !settle_date(moment) : moment.hour > 23 || moment.minute > 59 || moment.second > 59 || moment.millisecond > 999) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	const auto format = call[3] ? std::optional(call.wide(call[3])) : std::nullopt;
+	answer_text(call, date ? write_date(context, *locale, flags, format ? *format : locale_answer(context, *locale, date_kind(flags), flags), moment)
+		: write_time(context, *locale, flags, format, moment), call[4], call.i32(5));
+}
+
+void register_dates(ApiRegistry &registry, KernelContext &context)
+{
+	registry.add("GetDateFormatW", 6, [&context](ApiCall &call) { format_moment(context, call, true, false); });
+	registry.add("GetDateFormatEx", 7, [&context](ApiCall &call) { format_moment(context, call, true, true); });
+	registry.add("GetTimeFormatW", 6, [&context](ApiCall &call) { format_moment(context, call, false, false); });
+	registry.add("GetTimeFormatEx", 6, [&context](ApiCall &call) { format_moment(context, call, false, true); });
+}
+
+// ---- the languages of the interface ----
+
+constexpr uint32_t language_by_name = 8, merge_system = 0x10, merge_user = 0x20, thread_only = 0x40;
+
+std::u16string language_text(const Locale &locale, bool by_name)
+{
+	return by_name ? locale.name : locale_text(locale, 0x1).value_or(u"");
+}
