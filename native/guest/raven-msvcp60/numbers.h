@@ -88,3 +88,52 @@ public:
 		operator delete(const_cast<E *>(false_));
 		operator delete(const_cast<E *>(true_));
 	}
+
+protected:
+	void _Init(const _Locinfo &from)
+	{
+		const lconv *const how = from._Getlconv();
+		grouping_ = raven_copy<char>(how->grouping);
+		raven_widen(&point_, how->decimal_point, 1);
+		raven_widen(&separator_, how->thousands_sep, 1);
+		false_ = raven_copy<E>(from._Getfalse());
+		true_ = raven_copy<E>(from._Gettrue());
+	}
+	virtual E do_decimal_point() const { return point_; }
+	virtual E do_thousands_sep() const { return separator_; }
+	virtual string do_grouping() const { return string(grouping_); }
+	virtual text do_falsename() const { return text(false_); }
+	virtual text do_truename() const { return text(true_); }
+
+private:
+	const char *grouping_;
+	E point_, separator_;
+	const E *false_, *true_;
+};
+
+enum { MOST_WHOLE = 32, MOST_DIGITS = 36, MOST_EXPONENT = 8, FLOAT_ROOM = MOST_DIGITS + MOST_EXPONENT + 16 };
+
+template <class E, class II = istreambuf_iterator<E>>
+class EXPORT num_get : public locale::facet {
+public:
+	static locale::id id;
+	explicit num_get(size_t references = 0) : facet(references) {}
+	num_get(const _Locinfo &from, size_t references = 0) : facet(references) { _Init(from); }
+#define READS(type) \
+	II get(II first, II last, ios_base &how, int &state, type &value) const { return do_get(first, last, how, state, value); }
+	READS(bool)
+	READS(unsigned short)
+	READS(unsigned int)
+	READS(long)
+	READS(unsigned long)
+#ifdef _WIN64
+	READS(__int64)
+	READS(unsigned __int64)
+#endif
+	READS(float)
+	READS(double)
+	READS(long double)
+	READS(void *)
+#undef READS
+	static size_t __cdecl _Getcat() { return locale::numeric; }
+	virtual ~num_get() {}
