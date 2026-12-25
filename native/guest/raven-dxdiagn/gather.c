@@ -92,3 +92,86 @@ static void gather_system(node *self)
 }
 
 /* ---- sound ---- */
+
+static BOOL CALLBACK add_sound(GUID *id, const WCHAR *description, const WCHAR *module, void *context)
+{
+	static const WCHAR *const known[] = {L"szHardwareID", L"szManufacturerID", L"szProductID", L"szType", L"szRegKey"};
+	WCHAR text[64] = L"";
+	node *made;
+	/* The entry without an identifier stands for whichever device is the default one. */
+	if (!id)
+		return TRUE;
+	made = node_numbered(context);
+	StringFromGUID2(id, text, ARRAYSIZE(text));
+	put_text(made, L"szDescription", description);
+	put_text(made, L"szGuidDeviceID", text);
+	put_text(made, L"szDriverName", module);
+	put_text(made, L"szDriverPath", module);
+	put_missing(made, known, ARRAYSIZE(known));
+	put_number(made, L"dwDevnode", 0);
+	return TRUE;
+}
+
+static void gather_sound(node *self)
+{
+	const HMODULE library = LoadLibraryW(L"dsound.dll");
+	HRESULT (WINAPI *const play)(LPDSENUMCALLBACKW, void *) = (void *)GetProcAddress(library, "DirectSoundEnumerateW");
+	HRESULT (WINAPI *const capture)(LPDSENUMCALLBACKW, void *) = (void *)GetProcAddress(library, "DirectSoundCaptureEnumerateW");
+	node *const played = node_child(self, L"DxDiag_SoundDevices"), *const recorded = node_child(self, L"DxDiag_SoundCaptureDevices");
+	if (play && played)
+		play(add_sound, played);
+	if (capture && recorded)
+		capture(add_sound, recorded);
+}
+
+/* ---- files ---- */
+
+static void put_version(node *self, const WCHAR *path)
+{
+	BYTE block[4096];
+	VS_FIXEDFILEINFO *fixed = NULL;
+	WCHAR text[64] = L"";
+	UINT size = 0;
+	if (GetFileVersionInfoSizeW(path, NULL) <= sizeof block && GetFileVersionInfoW(path, 0, sizeof block, block) && VerQueryValueW(block, L"\\", (void **)&fixed, &size) && fixed)
+		wsprintfW(text, L"%u.%02u.%04u.%04u", HIWORD(fixed->dwFileVersionMS), LOWORD(fixed->dwFileVersionMS), HIWORD(fixed->dwFileVersionLS), LOWORD(fixed->dwFileVersionLS));
+	put_text(self, L"szVersion", text);
+}
+
+static void gather_files(node *self)
+{
+	static const WCHAR *const files[] = {L"d3d8.dll", L"d3d9.dll", L"d3d10.dll", L"d3d11.dll", L"ddraw.dll", L"devenum.dll", L"dinput.dll", L"dinput8.dll", L"dmband.dll",
+		L"dmcompos.dll", L"dmime.dll", L"dmloader.dll", L"dmscript.dll", L"dmstyle.dll", L"dmsynth.dll", L"dmusic.dll", L"dplayx.dll", L"dpnet.dll", L"dsound.dll",
+		L"dswave.dll", L"dxdiagn.dll", L"dxgi.dll", L"quartz.dll"};
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(files); ++index) {
+		node *const made = node_numbered(self);
+		WIN32_FILE_ATTRIBUTE_DATA found = {0};
+		WCHAR path[MAX_PATH];
+		GetSystemDirectoryW(path, MAX_PATH - 16);
+		lstrcatW(path, L"\\");
+		lstrcatW(path, files[index]);
+		put_text(made, L"szName", files[index]);
+		put_text(made, L"szPath", path);
+		put_flag(made, L"bExists", GetFileAttributesExW(path, GetFileExInfoStandard, &found));
+		put_version(made, path);
+		put_flag(made, L"bBeta", FALSE);
+		put_flag(made, L"bDebug", FALSE);
+		put_flag(made, L"bObsolete", FALSE);
+		put_flag(made, L"bProblem", FALSE);
+		put_text(made, L"szAttributes", L"Final Retail");
+		put_both(made, L"szLanguageLocalized", L"szLanguageEnglish", L"English");
+		put_number(made, L"dwFileTimeLow", found.ftLastWriteTime.dwLowDateTime);
+		put_number(made, L"dwFileTimeHigh", found.ftLastWriteTime.dwHighDateTime);
+		put_number(made, L"lNumBytes", found.nFileSizeLow);
+	}
+}
+
+/* ---- filters ---- */
+
+static void put_from_bag(node *made, IPropertyBag *bag, const WCHAR *from, const WCHAR *name)
+{
+	VARIANT value;
+	VariantInit(&value);
+	put_text(made, name, SUCCEEDED(IPropertyBag_Read(bag, from, &value, NULL)) && value.vt == VT_BSTR ? value.bstrVal : L"");
+	VariantClear(&value);
+}
