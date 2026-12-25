@@ -286,3 +286,100 @@ EXPORT INT WINAPI GetExpandedNameA(LPSTR source, LPSTR out)
 		out[size - 1] = last;
 	return 1;
 }
+
+EXPORT INT WINAPI GetExpandedNameW(LPWSTR source, LPWSTR out)
+{
+	char last;
+	const INT status = expanded_name(CreateFileW(source, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL), &last);
+	int size;
+	if (status < 0)
+		return status;
+	lstrcpyW(out, source);
+	size = lstrlenW(out);
+	if (size && out[size - 1] == '_')
+		out[size - 1] = (unsigned char)last;
+	return 1;
+}
+
+/* A file goes by its own name or by the one COMPRESS gave it, with an underscore at its end. */
+static BOOL packed_name(const WCHAR *name, WCHAR *out)
+{
+	const int size = lstrlenW(name);
+	int dot = size;
+	if (size + 3 > MAX_PATH)
+		return FALSE;
+	lstrcpyW(out, name);
+	while (dot && name[dot - 1] != '.' && name[dot - 1] != '\\' && name[dot - 1] != '/' && name[dot - 1] != ':')
+		--dot;
+	if (!dot || name[dot - 1] != '.')
+		lstrcatW(out, L"._");
+	else if (size - dot >= 3)
+		out[size - 1] = '_';
+	else
+		lstrcatW(out, L"_");
+	return TRUE;
+}
+
+EXPORT INT WINAPI LZOpenFileW(LPWSTR name, LPOFSTRUCT about, WORD style)
+{
+	const DWORD mode = style & 3, sharing = style & 0x70;
+	const DWORD access = mode == OF_READ ? GENERIC_READ : mode == OF_WRITE ? GENERIC_WRITE : GENERIC_READ | GENERIC_WRITE;
+	const DWORD share = sharing == OF_SHARE_EXCLUSIVE ? 0 : sharing == OF_SHARE_DENY_WRITE ? FILE_SHARE_READ : sharing == OF_SHARE_DENY_READ ? FILE_SHARE_WRITE :
+		FILE_SHARE_READ | FILE_SHARE_WRITE;
+	const BOOL create = (style & OF_CREATE) != 0;
+	WCHAR other[MAX_PATH];
+	HANDLE file;
+	if (style & OF_DELETE)
+		return DeleteFileW(name) ? 1 : LZERROR_BADINHANDLE;
+	file = CreateFileW(name, create ? GENERIC_READ | GENERIC_WRITE : access, share, NULL, create ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE && !create && mode == OF_READ && GetLastError() == ERROR_FILE_NOT_FOUND && packed_name(name, other))
+		file = CreateFileW(other, access, share, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (about) {
+		WCHAR whole[MAX_PATH] = L"";
+		forget(about, sizeof *about);
+		about->cBytes = sizeof *about;
+		about->fFixedDisk = 1;
+		about->nErrCode = file == INVALID_HANDLE_VALUE ? (WORD)GetLastError() : 0;
+		if (GetFullPathNameW(name, MAX_PATH, whole, NULL) < MAX_PATH)
+			WideCharToMultiByte(CP_ACP, 0, whole, -1, about->szPathName, sizeof about->szPathName, NULL, NULL);
+	}
+	if (file == INVALID_HANDLE_VALUE)
+		return LZERROR_BADINHANDLE;
+	if (style & OF_EXIST) {
+		CloseHandle(file);
+		return 1;
+	}
+	if (!create && mode == OF_READ) {
+		const INT handle = LZInit((INT)(INT_PTR)file);
+		if (handle < 0)
+			CloseHandle(file);
+		return handle;
+	}
+	return (INT)(INT_PTR)file;
+}
+
+EXPORT INT WINAPI LZOpenFileA(LPSTR name, LPOFSTRUCT about, WORD style)
+{
+	WCHAR wide[MAX_PATH];
+	return MultiByteToWideChar(CP_ACP, 0, name, -1, wide, MAX_PATH) ? LZOpenFileW(wide, about, style) : LZERROR_BADINHANDLE;
+}
+
+/* Two names kernel32 calls by itself. */
+EXPORT INT WINAPI LZCreateFileW(LPWSTR name, DWORD access, DWORD share, DWORD creation, LPWSTR out)
+{
+	const HANDLE file = CreateFileW(name, access, share, NULL, creation, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return LZERROR_BADINHANDLE;
+	if (out)
+		lstrcpyW(out, name);
+	return LZInit((INT)(INT_PTR)file);
+}
+
+EXPORT void WINAPI LZCloseFile(INT handle) { LZClose(handle); }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
