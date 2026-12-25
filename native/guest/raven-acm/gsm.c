@@ -269,3 +269,100 @@ static void flatten(state *self, const int *areas, int *samples)
 		}
 	}
 }
+
+/* Where in what came before the sound is most like now, and how loud it was there. */
+static void find_lag(const state *self, const int *samples, part *out)
+{
+	const int most = loudest_of(samples, PART, 1), room = most ? room_above(most << 16) : 0, down = room > 6 ? 0 : 6 - room;
+	int best = 0, power = 0;
+	out->lag = PART;
+	for (int lag = PART; lag <= HISTORY; ++lag) {
+		int sum = 0;
+		for (int at = 0; at < PART; ++at)
+			sum += (samples[at] >> down) * self->history[HISTORY - lag + at];
+		if (sum > best)
+			best = sum, out->lag = lag;
+	}
+	best = best * 2 >> (6 - down);
+	for (int at = 0; at < PART; ++at) {
+		const int sample = self->history[HISTORY - out->lag + at] >> 3;
+		power += sample * sample;
+	}
+	power *= 2;
+	out->gain = 0;
+	if (best <= 0)
+		return;
+	out->gain = 3;
+	if (best >= power)
+		return;
+	const int up = room_above(power), like = best << up >> 16, loud = power << up >> 16;
+	for (int gain = 0; gain < 3; ++gain)
+		if (like <= loud * gain_steps[gain] >> 15) {
+			out->gain = gain;
+			return;
+		}
+}
+
+static void code_pulses(const int *samples, part *out)
+{
+	int smooth[PART], most = -1;
+	for (int at = 0; at < PART; ++at) {
+		int sum = 4096;
+		for (int index = 0; index < 11; ++index)
+			if (at + index >= 5 && at + index < PART + 5)
+				sum += samples[at + index - 5] * weights[index];
+		smooth[at] = limited(sum >> 13);
+	}
+	/* One of four combs of every third sample is kept, the one with the most in it. */
+	out->grid = 0;
+	for (int grid = 0; grid < 4; ++grid) {
+		int power = 0;
+		for (int index = 0; index < PULSES; ++index)
+			power += (smooth[grid + 3 * index] >> 2) * (smooth[grid + 3 * index] >> 2);
+		if (power > most)
+			most = power, out->grid = grid;
+	}
+	const int loudest = loudest_of(smooth + out->grid, PULSES, 3);
+	int up = 0, power, rest;
+	for (int left = loudest >> 9; left > 0 && up < 6; left >>= 1)
+		++up;
+	out->loudest = limited((loudest >> (up + 5)) + up * 8);
+	split_loudest(out->loudest, &power, &rest);
+	for (int index = 0; index < PULSES; ++index)
+		out->pulses[index] = ((SHORT)(smooth[out->grid + 3 * index] * (1 << (6 - power))) * pulse_scale[rest] >> 15 >> 12) + 4;
+}
+
+static void from_sound(state *self, const SHORT *in, frame *out)
+{
+	int samples[FRAME], like[ORDER + 1], bends[ORDER], areas[ORDER], foretold[PART], pulses[PART];
+	prepare(self, in, samples);
+	likeness(samples, like);
+	find_reflections(like, bends);
+	code_areas(bends, out->areas);
+	areas_back(out->areas, areas);
+	flatten(self, areas, samples);
+	memcpy(self->areas, areas, sizeof areas);
+	for (int index = 0; index < PARTS; ++index) {
+		int *const now = samples + index * PART;
+		part *const is = &out->parts[index];
+		find_lag(self, now, is);
+		for (int at = 0; at < PART; ++at) {
+			foretold[at] = times(gains[is->gain], self->history[HISTORY - is->lag + at]);
+			now[at] = limited(now[at] - foretold[at]);
+		}
+		code_pulses(now, is);
+		pulses_back(is, pulses);
+		for (int at = 0; at < PART; ++at)
+			pulses[at] = limited(pulses[at] + foretold[at]);
+		remember(self, pulses);
+	}
+}
+
+/* ---- the codec ---- */
+
+static void describe(WAVEFORMATEX *out, WORD tag, WORD channels, DWORD rate)
+{
+	out->wFormatTag = tag, out->nChannels = channels, out->nSamplesPerSec = rate, out->nBlockAlign = BLOCK_BYTES, out->wBitsPerSample = 0, out->cbSize = 2;
+	out->nAvgBytesPerSec = (DWORD)(UInt32x32To64(rate, BLOCK_BYTES) / (2 * FRAME));
+	((GSM610WAVEFORMAT *)out)->wSamplesPerBlock = 2 * FRAME;
+}
