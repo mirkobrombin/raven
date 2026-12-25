@@ -533,3 +533,70 @@ struct document {
 	int running;
 	BOOL finding;
 };
+
+struct window {
+	object base;
+	document *page;
+	object *location, *history, *navigator, *screen;
+	object *event_object;
+	WCHAR *name, *status;
+	struct timer *timers;
+	UINT_PTR next_timer;
+	VARIANT dialog_arguments, result;
+	BOOL closed;
+	HWND dialog;
+};
+
+document *document_create(document *outer, node *frame);
+HRESULT create_document(IUnknown *outer, REFIID riid, void **out);
+window *window_create(document *page);
+void run_timer(window *view, UINT_PTR id);
+void close_timers(window *view);
+/* A part of an address, by the name location has for it: href, protocol, host, hostname, port, pathname, search or hash. */
+HRESULT give_address_part(VARIANT *out, const WCHAR *address, const WCHAR *part);
+/* The object of a window's location, which documents give too. */
+HRESULT give_location(VARIANT *out, window *view);
+/* The page a node goes to when its own does not have it any more. */
+document *nowhere(void);
+/* Ends a dialog or an application, or asks the program to close. */
+void close_window(window *view);
+/* The interfaces a document has for the programs that show it. */
+extern const face face_ole_object, face_ole_document, face_ole_document_view, face_ole_window, face_ole_in_place, face_ole_active, face_command_target,
+	face_persist_moniker, face_persist_file, face_persist_stream, face_persist_history, face_view_object, face_ole_control, face_object_safety,
+	face_service_provider, face_ole_container, face_object_site, face_custom_doc;
+/* The program lets the page's window take the keys. */
+void ole_activate(document *page);
+void show_status(document *page, const WCHAR *text);
+void ole_ready(document *page);
+void ole_navigated(document *page);
+void close_ole(document *page);
+HRESULT site_service(document *page, REFGUID service, REFIID riid, void **out);
+/* Asks the program for a window.external. */
+HRESULT give_external(VARIANT *out, document *page);
+
+/* dialogs.c */
+/* Asks for a file; what is chosen is freed with release_memory. */
+WCHAR *ask_file(document *page);
+void show_message(document *page, const WCHAR *text);
+BOOL ask_question(document *page, const WCHAR *text);
+BSTR ask_text(document *page, const WCHAR *text, const WCHAR *otherwise);
+HRESULT show_dialog(HWND parent, const WCHAR *address, IMoniker *moniker, VARIANT *arguments, const WCHAR *options, VARIANT *result, BOOL modal, window **made);
+
+/* safety.c */
+/* A page of the machine itself, or of a program that vouches for it, may do what programs do. */
+BOOL is_trusted(document *page);
+/* Whether a page may have an object of a class, and then the object itself. */
+BOOL may_create(document *page, const CLSID *clsid);
+BOOL may_use(document *page, const CLSID *clsid, IUnknown *made);
+HRESULT host_manager_create(document *page, REFIID riid, void **out);
+
+/* Shows the page a command line names as a program of its own, until its window closes. */
+int run_application(const WCHAR *line, int show);
+
+/* protocol.c */
+HRESULT create_protocol(IUnknown *outer, REFIID riid, void **out);
+
+extern HINSTANCE module;
+extern LONG objects;
+
+#endif
