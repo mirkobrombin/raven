@@ -88,3 +88,97 @@ static void lists(void)
 	done = EnumPortsW((LPWSTR)L"\\\\no-such-host", 1, NULL, 0, &needed, &count);
 	note("other machine %d\n", done);
 }
+
+static void folders(void)
+{
+	WCHAR text[MAX_PATH] = L"";
+	char narrow[MAX_PATH] = "";
+	static const WCHAR *const kinds[] = {NULL, L"Windows x64", L"Windows NT x86", L"Windows 4.0", L"no such"};
+	DWORD needed = 0;
+	for (int index = 0; index < (int)ARRAYSIZE(kinds); ++index) {
+		*text = 0;
+		SetLastError(0);
+		BOOL done = GetPrinterDriverDirectoryW(NULL, (LPWSTR)kinds[index], 1, (BYTE *)text, sizeof text, &needed);
+		CharLowerW(text);
+		note("driver folder %d: %d %u", index, done, done ? 0 : GetLastError());
+		note(" [%S] %d", text, done ? (int)(needed - (lstrlenW(text) + 1) * 2) : 0);
+		*text = 0;
+		SetLastError(0);
+		done = GetPrintProcessorDirectoryW(NULL, (LPWSTR)kinds[index], 1, (BYTE *)text, sizeof text, &needed);
+		CharLowerW(text);
+		note(" processor %d %u", done, done ? 0 : GetLastError());
+		note(" [%S]\n", text);
+	}
+	SetLastError(0);
+	BOOL done = GetPrinterDriverDirectoryW(NULL, NULL, 1, (BYTE *)text, 4, &needed);
+	note("small %d %u", done, GetLastError());
+	done = GetPrinterDriverDirectoryA(NULL, NULL, 1, (BYTE *)narrow, sizeof narrow, &needed);
+	note(" narrow %d %d\n", done, (int)needed - lstrlenA(narrow));
+}
+
+/* ---- values of a printer ---- */
+
+static void values(void)
+{
+	static const WCHAR key[] = L"RavenTest";
+	BYTE bytes[256];
+	WCHAR name[64], text[128];
+	DWORD kind = 7, needed = 0, count = 7, number = 5;
+	note("set %u", SetPrinterDataW(printer, (LPWSTR)L"Raven number", REG_DWORD, (BYTE *)&number, 4));
+	note(" text %u", SetPrinterDataExW(printer, key, L"Words", REG_SZ, (BYTE *)L"some", 10));
+	note(" bytes %u\n", SetPrinterDataExW(printer, key, L"Bytes", REG_BINARY, (BYTE *)"abc", 3));
+	number = 0;
+	note("get %u", GetPrinterDataW(printer, (LPWSTR)L"Raven number", &kind, (BYTE *)&number, 4, &needed));
+	note(" %u %u %u", kind, number, needed);
+	note(" driver data %u", GetPrinterDataExW(printer, L"PrinterDriverData", L"Raven number", &kind, (BYTE *)&number, 4, &needed));
+	note(" small %u", GetPrinterDataExW(printer, key, L"Words", &kind, bytes, 2, &needed));
+	note(" %u %u", kind, needed);
+	note(" missing %u", GetPrinterDataExW(printer, key, L"Nothing", &kind, bytes, 2, &needed));
+	note(" no key %u\n", GetPrinterDataExW(printer, L"Raven none", L"Nothing", &kind, bytes, 2, &needed));
+	note("narrow %u", GetPrinterDataExA(printer, "RavenTest", "Words", &kind, bytes, sizeof bytes, &needed));
+	note(" [%s] %u\n", (char *)bytes, needed);
+	note("all %u", EnumPrinterDataExW(printer, key, NULL, 0, &needed, &count));
+	note(" %d %u", needed != 0, count);
+	PRINTER_ENUM_VALUESW *all = LocalAlloc(LPTR, needed);
+	note(" then %u", EnumPrinterDataExW(printer, key, (BYTE *)all, needed, &needed, &count));
+	note(" %u\n", count);
+	for (DWORD index = 0; index < count && index < 4; ++index)
+		note("  [%S] %u type %u data %u\n", all[index].pValueName, all[index].cbValueName, all[index].dwType, all[index].cbData);
+	number = 0;
+	kind = 7;
+	count = EnumPrinterDataW(printer, 0, NULL, 0, &needed, NULL, NULL, 0, &number);
+	note("one %u sizes %d %d", count, needed != 0, number != 0);
+	note(" past %u\n", EnumPrinterDataW(printer, 4000, name, sizeof name, &needed, &kind, bytes, sizeof bytes, &number));
+	note("keys %u", EnumPrinterKeyW(printer, L"", NULL, 0, &needed));
+	note(" %d", needed != 0);
+	WCHAR *keys = LocalAlloc(LPTR, needed + 2);
+	note(" then %u", EnumPrinterKeyW(printer, L"", keys, needed, &needed));
+	BOOL found = FALSE;
+	for (const WCHAR *at = keys; *at; at += lstrlenW(at) + 1)
+		found |= !lstrcmpW(at, key);
+	note(" found %d", found);
+	note(" below %u", EnumPrinterKeyW(printer, key, text, sizeof text, &needed));
+	note(" %u", needed);
+	note(" none %u\n", EnumPrinterKeyW(printer, L"Raven none", text, sizeof text, &needed));
+	note("drop %u", DeletePrinterDataExW(printer, key, L"Bytes"));
+	note(" again %u", DeletePrinterDataExW(printer, key, L"Bytes"));
+	note(" key %u", DeletePrinterKeyW(printer, key));
+	note(" again %u", DeletePrinterKeyW(printer, key));
+	note(" number %u", DeletePrinterDataW(printer, (LPWSTR)L"Raven number"));
+	note(" gone %u\n", GetPrinterDataW(printer, (LPWSTR)L"Raven number", &kind, (BYTE *)&number, 4, &needed));
+	/* What the spooler itself says, of no printer. */
+	HANDLE server = NULL;
+	note("server %d", OpenPrinterW(NULL, &server, NULL));
+	note(" %u", GetPrinterDataW(server, (LPWSTR)L"MajorVersion", &kind, (BYTE *)&number, 4, &needed));
+	note(" %u %u", kind, number);
+	note(" %u", GetPrinterDataW(server, (LPWSTR)L"DefaultSpoolDirectory", &kind, (BYTE *)text, sizeof text, &needed));
+	CharLowerW(text);
+	note(" %u [%S]", kind, text);
+	note(" %u", GetPrinterDataW(server, (LPWSTR)L"Architecture", &kind, (BYTE *)text, sizeof text, &needed));
+	note(" %u [%S]", kind, text);
+	note(" %u\n", GetPrinterDataW(server, (LPWSTR)L"Nothing", &kind, (BYTE *)text, sizeof text, &needed));
+	ClosePrinter(server);
+	note("wrong %u\n", GetPrinterDataW(NULL, (LPWSTR)L"MajorVersion", &kind, (BYTE *)&number, 4, &needed));
+}
+
+/* ---- forms ---- */
