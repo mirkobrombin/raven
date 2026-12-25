@@ -1101,6 +1101,7 @@
         "native/guest/raven-wmvcore/film.c",
         "native/guest/raven-wmvcore/info.c",
         "native/guest/raven-wmvcore/main.c",
+        "native/guest/raven-wmvcore/profile.c",
         "native/guest/raven-wshom/README.md",
         "native/guest/raven-wshom/exec.c",
         "native/guest/raven-wshom/exports.txt",
