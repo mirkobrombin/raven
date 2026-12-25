@@ -343,3 +343,93 @@ static BOOL WINAPI effect_uses(ID3DXEffect *iface, D3DXHANDLE handle, D3DXHANDLE
 		}
 	return FALSE;
 }
+
+/* What the technique is about to change is kept by a block of states made from the changes themselves. */
+static void keep_states(effect *self, DWORD flags)
+{
+	effect_technique *const own = self->technique;
+	const state_target to = {self->device, NULL};
+	flags &= D3DXFX_DONOTSAVESHADERSTATE | D3DXFX_DONOTSAVESAMPLERSTATE;
+	if (own->saved && own->saved_flags != flags) {
+		IDirect3DStateBlock9_Release(own->saved);
+		own->saved = NULL;
+	}
+	if (!own->saved) {
+		if (FAILED(IDirect3DDevice9_BeginStateBlock(self->device)))
+			return;
+		for (UINT index = 0; index < own->pass_count; ++index)
+			apply_pass(self, &to, &own->passes[index], flags, 0);
+		if (FAILED(IDirect3DDevice9_EndStateBlock(self->device, &own->saved)))
+			own->saved = NULL;
+		own->saved_flags = flags;
+	}
+	if (own->saved)
+		IDirect3DStateBlock9_Capture(own->saved);
+}
+
+static HRESULT WINAPI effect_begin(ID3DXEffect *iface, UINT *passes, DWORD flags)
+{
+	effect *const self = SELF(iface);
+	if (!self->technique)
+		return D3DERR_INVALIDCALL;
+	self->begin_flags = flags;
+	if (!self->manager && !(flags & D3DXFX_DONOTSAVESTATE))
+		keep_states(self, flags);
+	self->started = TRUE;
+	if (passes)
+		*passes = self->technique->pass_count;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_begin_pass(ID3DXEffect *iface, UINT index)
+{
+	effect *const self = SELF(iface);
+	const state_target to = {self->device, self->manager};
+	if (!self->started || !self->technique || index >= self->technique->pass_count || self->pass)
+		return D3DERR_INVALIDCALL;
+	self->pass = &self->technique->passes[index];
+	const HRESULT result = apply_pass(self, &to, self->pass, 0, 0);
+	self->pass->applied = next_change();
+	return result;
+}
+
+static HRESULT WINAPI effect_commit(ID3DXEffect *iface)
+{
+	effect *const self = SELF(iface);
+	const state_target to = {self->device, self->manager};
+	if (!self->pass)
+		return D3D_OK;
+	const HRESULT result = apply_pass(self, &to, self->pass, 0, self->pass->applied);
+	self->pass->applied = next_change();
+	return result;
+}
+
+static HRESULT WINAPI effect_end_pass(ID3DXEffect *iface)
+{
+	effect *const self = SELF(iface);
+	if (!self->pass)
+		return D3DERR_INVALIDCALL;
+	self->pass = NULL;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_end(ID3DXEffect *iface)
+{
+	effect *const self = SELF(iface);
+	if (!self->started)
+		return D3D_OK;
+	if (!self->manager && !(self->begin_flags & D3DXFX_DONOTSAVESTATE) && self->technique->saved)
+		IDirect3DStateBlock9_Apply(self->technique->saved);
+	self->started = FALSE;
+	self->pass = NULL;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_get_device(ID3DXEffect *iface, IDirect3DDevice9 **out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = SELF(iface)->device;
+	IDirect3DDevice9_AddRef(*out);
+	return D3D_OK;
+}
