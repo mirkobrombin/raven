@@ -1,0 +1,8 @@
+; The functions of netapi32.dll for its memory, under the library that newer programs import them from.
+LIBRARY netutils.dll
+EXPORTS
+	NetApiBufferAllocate = netapi32.NetApiBufferAllocate
+	NetApiBufferFree = netapi32.NetApiBufferFree
+	NetApiBufferReallocate = netapi32.NetApiBufferReallocate
+	NetApiBufferSize = netapi32.NetApiBufferSize
+	NetRemoteComputerSupports = netapi32.NetRemoteComputerSupports
