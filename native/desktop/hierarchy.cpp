@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "mapping.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -159,6 +160,31 @@ void NativeWindows::reject_tree(uint64_t handle)
 	for (const auto child:objects.child_windows(handle)) if (std::as_const(objects).window(child)) reject_tree(child);
 	if (std::as_const(objects).window(handle)) send(handle,0x82,0,0);
 	release_surface(handle);erase_window(handle);
+}
+
+void NativeWindows::print_children(uint64_t parent,uint64_t context,uint64_t flags)
+{
+	for (const auto child:objects.child_windows(parent)) {
+		const auto *owner=std::as_const(objects).window(parent),*record=std::as_const(objects).window(child);
+		const auto *device=std::as_const(objects).dc(context);
+		if (!owner || !device) return;
+		if (!record || !record->visible) continue;
+		const int32_t x=record->x-owner->x,y=record->y-owner->y,origin_x=device->window_org_x,origin_y=device->window_org_y;
+		const auto clip=device->application_clip;
+		DesktopRegion area;
+		area.add({x,y,x+int32_t(record->width),y+int32_t(record->height)});
+		if (device->mapped) area=DeviceMap(*device).region(area);
+		else area.offset(device->user_dx,device->user_dy);
+		if (clip) area.combine(area,*clip,1);
+		if (!objects.select_clip(context,std::move(area))) return;
+		const auto move=[&](int32_t to_x,int32_t to_y) {
+			if (auto *moved=objects.dc(context)) { moved->window_org_x=to_x;moved->window_org_y=to_y;settle_mapping(*moved); }
+		};
+		move(origin_x-x,origin_y-y);
+		send(child,0x317,context,flags);
+		move(origin_x,origin_y);
+		if (std::as_const(objects).dc(context)) objects.select_clip(context,clip);
+	}
 }
 
 uint64_t NativeWindows::pointer_child(uint64_t handle,int32_t x,int32_t y)
