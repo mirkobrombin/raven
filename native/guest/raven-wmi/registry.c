@@ -277,3 +277,101 @@ static HRESULT set_expanding(const class_object *target, const class_object *in,
 {
 	return write_text(in, out, REG_EXPAND_SZ);
 }
+
+static HRESULT set_number(const class_object *target, const class_object *in, class_object *out)
+{
+	/* The number the class gives when the caller leaves it out. */
+	const DWORD value = number_of(in, L"uValue", 3);
+	return write_value(in, out, REG_DWORD, &value, sizeof value);
+}
+
+static HRESULT set_long(const class_object *target, const class_object *in, class_object *out)
+{
+	const WCHAR *text = text_of(in, L"uValue");
+	ULONGLONG value = 0;
+	for (; text && *text >= '0' && *text <= '9'; text++)
+		value = value * 10 + *text - '0';
+	return write_value(in, out, REG_QWORD, &value, sizeof value);
+}
+
+static HRESULT set_texts(const class_object *target, const class_object *in, class_object *out)
+{
+	const VARIANT *value = value_of(in, L"sValue");
+	SAFEARRAY *array = value && V_VT(value) == (VT_ARRAY | VT_BSTR) ? V_ARRAY(value) : NULL;
+	BSTR *texts;
+	DWORD length = 1;
+	if (!array || FAILED(SafeArrayAccessData(array, (void **)&texts)))
+		return answer(out, ERROR_INVALID_PARAMETER);
+	const ULONG count = array->rgsabound[0].cElements;
+	for (ULONG i = 0; i < count; i++)
+		length += lstrlenW(texts[i]) + 1;
+	WCHAR *block = wmi_alloc(length * sizeof(*block)), *at = block;
+	if (block) {
+		for (ULONG i = 0; i < count; i++) {
+			lstrcpyW(at, texts[i] ? texts[i] : L"");
+			at += lstrlenW(at) + 1;
+		}
+		*at = 0;
+	}
+	SafeArrayUnaccessData(array);
+	const HRESULT status = write_value(in, out, REG_MULTI_SZ, block, length * sizeof(*block));
+	wmi_free(block);
+	return status;
+}
+
+static HRESULT set_bytes(const class_object *target, const class_object *in, class_object *out)
+{
+	const VARIANT *value = value_of(in, L"uValue");
+	SAFEARRAY *array = value && V_VT(value) == (VT_ARRAY | VT_UI1) ? V_ARRAY(value) : NULL;
+	void *bytes;
+	if (!array || FAILED(SafeArrayAccessData(array, &bytes)))
+		return answer(out, ERROR_INVALID_PARAMETER);
+	const HRESULT status = write_value(in, out, REG_BINARY, bytes, array->rgsabound[0].cElements);
+	SafeArrayUnaccessData(array);
+	return status;
+}
+
+static const class_method registry_methods[] = {
+	{L"CreateKey", &key_in_schema, &status_out_schema, TRUE, create_key}, {L"DeleteKey", &key_in_schema, &status_out_schema, TRUE, delete_key},
+	{L"EnumKey", &key_in_schema, &names_out_schema, TRUE, enum_key}, {L"EnumValues", &key_in_schema, &values_out_schema, TRUE, enum_values},
+	{L"DeleteValue", &value_in_schema, &status_out_schema, TRUE, delete_value}, {L"CheckAccess", &access_in_schema, &access_out_schema, TRUE, check_access},
+	{L"GetStringValue", &value_in_schema, &text_out_schema, TRUE, get_text}, {L"GetExpandedStringValue", &value_in_schema, &text_out_schema, TRUE, get_text},
+	{L"GetMultiStringValue", &value_in_schema, &texts_out_schema, TRUE, get_texts}, {L"GetDWORDValue", &value_in_schema, &number_out_schema, TRUE, get_number},
+	{L"GetQWORDValue", &value_in_schema, &long_out_schema, TRUE, get_long}, {L"GetBinaryValue", &value_in_schema, &bytes_out_schema, TRUE, get_bytes},
+	{L"SetStringValue", &text_in_schema, &status_out_schema, TRUE, set_text}, {L"SetExpandedStringValue", &text_in_schema, &status_out_schema, TRUE, set_expanding},
+	{L"SetMultiStringValue", &texts_in_schema, &status_out_schema, TRUE, set_texts}, {L"SetDWORDValue", &number_in_schema, &status_out_schema, TRUE, set_number},
+	{L"SetQWORDValue", &long_in_schema, &status_out_schema, TRUE, set_long}, {L"SetBinaryValue", &bytes_in_schema, &status_out_schema, TRUE, set_bytes},
+};
+
+/* ---- restore points ---- */
+
+static const class_property restore_point[] = {
+	{L"CreationTime", CIM_STRING}, {L"Description", CIM_STRING}, {L"EventType", CIM_UINT32}, {L"RestorePointType", CIM_UINT32}, {L"SequenceNumber", CIM_UINT32, TRUE},
+};
+static const class_property point_in[] = {{L"Description", CIM_STRING}, {L"EventType", CIM_UINT32}, {L"RestorePointType", CIM_UINT32}};
+static const class_property drive_in[] = {{L"Drive", CIM_STRING}, {L"WaitTillEnabled", CIM_BOOLEAN}};
+static const class_property off_in[] = {{L"Drive", CIM_STRING}};
+static const class_property sequence_in[] = {{L"SequenceNumber", CIM_UINT32}};
+PARAMETERS(point_in);
+PARAMETERS(drive_in);
+PARAMETERS(off_in);
+PARAMETERS(sequence_in);
+
+/* As on a machine whose protection is off: asking for a point or for the protection itself goes well and makes none. */
+static HRESULT accept_only(const class_object *target, const class_object *in, class_object *out)
+{
+	return answer(out, ERROR_SUCCESS);
+}
+
+static HRESULT no_point(const class_object *target, const class_object *in, class_object *out)
+{
+	return answer(out, ERROR_INVALID_DATA);
+}
+
+static const class_method restore_methods[] = {
+	{L"CreateRestorePoint", &point_in_schema, &status_out_schema, TRUE, accept_only}, {L"Enable", &drive_in_schema, &status_out_schema, TRUE, accept_only},
+	{L"Disable", &off_in_schema, &status_out_schema, TRUE, accept_only}, {L"GetLastRestoreStatus", NULL, &status_out_schema, TRUE, accept_only},
+	{L"Restore", &sequence_in_schema, &status_out_schema, TRUE, no_point},
+};
+
+/* ---- who may use the namespace ---- */
