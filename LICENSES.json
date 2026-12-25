@@ -1240,6 +1240,7 @@
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
         "native/guest/raven-dual/events.h",
+        "native/guest/raven-dual/type_name.h",
         "native/guest/raven-dxdiagn/display.c",
         "native/guest/raven-dxdiagn/dxdiagn.def",
         "native/guest/raven-dxdiagn/dxdiagn.h",
