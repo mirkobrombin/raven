@@ -92,3 +92,21 @@ static ITypeInfoVtbl type_name_vtbl = {type_name_QueryInterface, type_name_AddRe
 	type_name_GetFuncDesc, type_name_GetVarDesc, type_name_GetNames, type_name_GetRefTypeOfImplType, type_name_GetImplTypeFlags, type_name_GetIDsOfNames,
 	type_name_Invoke, type_name_GetDocumentation, type_name_GetDllEntry, type_name_GetRefTypeInfo, type_name_AddressOfMember, type_name_CreateInstance,
 	type_name_GetMops, type_name_GetContainingTypeLib, type_name_ReleaseTypeAttr, type_name_ReleaseFuncDesc, type_name_ReleaseVarDesc};
+
+/* The name is kept as it is given, so it is one that lasts as long as the library. */
+static HRESULT type_name_new(const WCHAR *name, UINT index, ITypeInfo **out)
+{
+	type_name *made;
+	*out = NULL;
+	if (index)
+		return DISP_E_BADINDEX;
+	if (!name)
+		return E_NOTIMPL;
+	if (!(made = HeapAlloc(GetProcessHeap(), 0, sizeof *made)))
+		return E_OUTOFMEMORY;
+	*made = (type_name){{&type_name_vtbl}, 1, name};
+	*out = &made->base;
+	return S_OK;
+}
+
+#endif
