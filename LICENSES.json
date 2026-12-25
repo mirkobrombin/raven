@@ -1314,6 +1314,7 @@
         "native/guest/raven-small/qwave.c",
         "native/guest/raven-small/rasdlg.c",
         "native/guest/raven-small/rtutils.c",
+        "native/guest/raven-small/samcli.def",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
