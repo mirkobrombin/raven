@@ -956,7 +956,11 @@ __asm__(".section .drectve\n"
 /* type_info: its decorated name, and the readable one made from it on demand. */
 typedef struct { const void *vtable; char *name; char mangled[1]; } type_info;
 
-void THISCALL raven_type_info_destroy(type_info *self) { free(self->name); }
+/* The names made are kept on a list, as a program made by the later compilers keeps those of its own types. */
+static SLIST_HEADER __attribute__((aligned(16))) type_names;
+const char *raven_crt___std_type_info_name(void *data, PSLIST_HEADER made);
+
+void THISCALL raven_type_info_destroy(type_info *self) {}
 
 /* The deleting destructor of type_info, the one entry of its table of virtual functions, which every type descriptor points to. */
 void *THISCALL raven_type_info_delete(type_info *self, unsigned flags)
@@ -969,7 +973,7 @@ void *THISCALL raven_type_info_delete(type_info *self, unsigned flags)
 
 const void *const raven_type_info_vtable[] = {(const void *)raven_type_info_delete};
 const char *THISCALL raven_type_info_raw_name(const type_info *self) { return self->mangled; }
-const char *THISCALL raven_type_info_name(type_info *self) { return self->mangled; }
+const char *THISCALL raven_type_info_name(type_info *self) { return raven_crt___std_type_info_name(self, &type_names); }
 int THISCALL raven_type_info_equal(const type_info *self, const type_info *other) { return !strcmp(self->mangled, other->mangled); }
 int THISCALL raven_type_info_unequal(const type_info *self, const type_info *other) { return strcmp(self->mangled, other->mangled) != 0; }
 int THISCALL raven_type_info_before(const type_info *self, const type_info *other) { return strcmp(self->mangled, other->mangled) < 0; }
@@ -979,7 +983,33 @@ typedef struct { const void *vtable; const char *message; int owned; } exception
 
 const char *THISCALL raven_exception_what(const exception_object *self) { return self->message ? self->message : "Unknown exception"; }
 void *THISCALL raven_exception_delete(exception_object *self, unsigned flags);
-const void *const raven_exception_vtable[] = {(const void *)raven_exception_delete, (const void *)raven_exception_what};
+
+/* The table of virtual functions of a class with the description of it that typeid and dynamic_cast read, as the compiler lays them out:
+ * the class itself and its bases, outermost last. `bases` names their descriptions. */
+#ifdef __i386__
+#define ASSEMBLED "_"
+#define POINTER ".long "
+#define REFERENCE(name) ".long _" name "\n\t"
+#define LOCATOR(own) ".long 0, 0, 0\n\t" REFERENCE("raven_type_" own) REFERENCE("raven_hierarchy_" own)
+#else
+#define ASSEMBLED
+#define POINTER ".quad "
+#define REFERENCE(name) ".rva " name "\n\t"
+#define LOCATOR(own) ".long 1, 0, 0\n\t" REFERENCE("raven_type_" own) REFERENCE("raven_hierarchy_" own) REFERENCE("raven_locator_" own)
+#endif
+#define CLASS_TABLE(own, name, count, contained, bases) \
+	extern const void *const raven_##own##_vtable[]; \
+	__asm__(".data\n\t.balign 8\n" ASSEMBLED "raven_type_" #own ":\n\t" POINTER ASSEMBLED "raven_type_info_vtable, 0\n\t" \
+		".asciz \".?AV" name "\"\n\t" \
+		".section .rdata,\"dr\"\n\t.balign 8\n" \
+		ASSEMBLED "raven_base_" #own ":\n\t" REFERENCE("raven_type_" #own) ".long " #contained ", 0, -1, 0, 64\n\t" REFERENCE("raven_hierarchy_" #own) "\n" \
+		ASSEMBLED "raven_bases_" #own ":\n\t" bases "\n" \
+		ASSEMBLED "raven_hierarchy_" #own ":\n\t.long 0, 0, " #count "\n\t" REFERENCE("raven_bases_" #own) "\n" \
+		ASSEMBLED "raven_locator_" #own ":\n\t" LOCATOR(#own) ".balign 8\n\t" \
+		POINTER ASSEMBLED "raven_locator_" #own "\n\t.globl " ASSEMBLED "raven_" #own "_vtable\n" \
+		ASSEMBLED "raven_" #own "_vtable:\n\t" POINTER ASSEMBLED "raven_exception_delete, " ASSEMBLED "raven_exception_what\n\t.text")
+
+CLASS_TABLE(exception, "exception@@", 1, 0, REFERENCE("raven_base_exception"));
 
 static void set_message(exception_object *self, const char *message)
 {
@@ -1039,8 +1069,10 @@ void THISCALL raven_exception_destroy(exception_object *self)
 exception_object *THISCALL raven_exception_assign(exception_object *self, const exception_object *other)
 {
 	if (self != other) {
+		const void *const own = self->vtable;
 		raven_exception_destroy(self);
 		raven_exception_copy(self, other);
+		self->vtable = own;
 	}
 	return self;
 }
