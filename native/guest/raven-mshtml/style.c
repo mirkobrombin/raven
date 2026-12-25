@@ -801,3 +801,100 @@ static HRESULT sheet_add_rule(object *self, VARIANT *args, int count, VARIANT *o
 	SysFreeString(body);
 	return status;
 }
+
+static HRESULT sheet_insert_rule(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = count ? text_of(args) : SysAllocString(L"");
+	const HRESULT status = place_rule(self, text, is_missing(args, count, 1) ? 0 : number_of(args + 1, 0), out);
+	SysFreeString(text);
+	return status;
+}
+
+static HRESULT sheet_remove_rule(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	WCHAR *const whole = sheet_text(of(self)->owner);
+	builder made = {0};
+	rule found;
+	const BOOL there = whole && find_rule(whole, count ? number_of(args, 0) : 0, &found);
+	if (there) {
+		add_part(&made, whole, found.selector);
+		add_text(&made, whole + found.end);
+		put_sheet_text(of(self)->owner, made.text ? made.text : L"");
+	}
+	release_memory(made.text);
+	release_memory(whole);
+	return there ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT sheet_add_import(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR address = count ? text_of(args) : SysAllocString(L"");
+	WCHAR *const whole = sheet_text(of(self)->owner);
+	builder made = {0};
+	add_text(&made, L"@import url(");
+	add_text(&made, address);
+	add_text(&made, L");\n");
+	add_text(&made, whole);
+	put_sheet_text(of(self)->owner, made.text);
+	release_memory(made.text);
+	release_memory(whole);
+	SysFreeString(address);
+	return give_number(out, 0);
+}
+
+static const member sheet_members[] = {
+	{L"title", sheet_title, put_sheet_title},
+	{L"media", sheet_media, put_sheet_media},
+	{L"id", sheet_id},
+	{L"type", sheet_type},
+	{L"href", sheet_address, put_sheet_address},
+	{L"disabled", sheet_disabled, put_sheet_disabled},
+	{L"readOnly", not_read_only},
+	{L"owningElement", sheet_owner},
+	{L"ownerNode", sheet_owner},
+	{L"parentStyleSheet", no_object},
+	{L"cssText", get_sheet_text, set_sheet_text},
+	{L"rules", sheet_rules},
+	{L"cssRules", sheet_rules},
+	{L"addRule", .call = sheet_add_rule},
+	{L"insertRule", .call = sheet_insert_rule},
+	{L"removeRule", .call = sheet_remove_rule},
+	{L"deleteRule", .call = sheet_remove_rule},
+	{L"addImport", .call = sheet_add_import},
+	{0}};
+static const face *const sheet_faces[] = {&face_IHTMLStyleSheet, &face_IHTMLStyleSheet4, NULL};
+static const member *const sheet_tables[] = {sheet_members, NULL};
+static class_info sheet_class = {sheet_faces, sheet_tables, destroy_style};
+
+HRESULT give_sheet(VARIANT *out, node *owner) { return is_sheet(owner) ? make_style(out, &sheet_class, owner, STYLE_RULE, 0) : give_object(out, NULL); }
+
+static node *sheet_at(document *page, int index)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (is_sheet(one) && !index--)
+			return one;
+	return NULL;
+}
+
+static int sheet_count(document *page)
+{
+	node *one;
+	int count = 0;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		count += is_sheet(one);
+	return count;
+}
+
+static HRESULT sheets_length(object *self, VARIANT *out) { return give_number(out, sheet_count((document *)of(self)->owner)); }
+
+static HRESULT sheets_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = (document *)of(self)->owner;
+	node *one = NULL;
+	if (count && args[0].vt == VT_BSTR)
+		one = find_by_id(page, args[0].bstrVal, FALSE);
+	else if (count)
+		one = sheet_at(page, number_of(args, -1));
+	return one && is_sheet(one) ? give_sheet(out, one) : E_INVALIDARG;
+}
