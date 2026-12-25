@@ -187,3 +187,88 @@ OWN(void, __ExceptionPtrSwap)(exception_pointer *a, exception_pointer *b)
 
 OWN(BYTE, __ExceptionPtrToBool)(const exception_pointer *self) { return self->kept != NULL; }
 OWN(BYTE, __ExceptionPtrCompare)(const exception_pointer *a, const exception_pointer *b) { return a->kept == b->kept; }
+
+/* The exception the catch block that runs on this thread handles; none leaves the pointer empty. */
+OWN(void, __ExceptionPtrCurrentException)(exception_pointer *self)
+{
+	void **const pair = exception_pair();
+	raven_crt___ExceptionPtrDestroy(self);
+	self->unused = NULL;
+	if (pair && pair[0])
+		self->kept = keep_exception(pair[0]);
+}
+
+/* An object thrown nowhere, with what the compiler says of its type. */
+OWN(void, __ExceptionPtrCopyException)(exception_pointer *self, const void *object, const void *info)
+{
+	EXCEPTION_RECORD record = {CXX_EXCEPTION, EXCEPTION_NONCONTINUABLE};
+	record.ExceptionInformation[0] = CXX_MAGIC_FIRST;
+	record.ExceptionInformation[1] = (ULONG_PTR)object;
+	record.ExceptionInformation[2] = (ULONG_PTR)info;
+#ifdef __i386__
+	record.NumberParameters = 3;
+#else
+	void *image = NULL;
+	RtlPcToFileHeader((void *)info, &image);
+	record.NumberParameters = 4;
+	record.ExceptionInformation[3] = (ULONG_PTR)image;
+#endif
+	raven_crt___ExceptionPtrDestroy(self);
+	self->unused = NULL;
+	self->kept = keep_exception(&record);
+}
+
+/* The object goes on as a copy on this stack: whoever catches it destroys it, and the kept one stays for the next throw. */
+OWN(void, __ExceptionPtrRethrow)(const exception_pointer *self)
+{
+	const kept_exception *const kept = self->kept;
+	if (!kept)
+		throw_standard(BAD_EXCEPTION, "bad exception");
+	ULONG_PTR parameters[EXCEPTION_MAXIMUM_PARAMETERS];
+	memcpy(parameters, kept->record.ExceptionInformation, sizeof parameters);
+	const cxx_catchable *const type = thrown_type(&kept->record);
+	if (type && parameters[1]) {
+		void *const copy = __builtin_alloca(type->size + 16);
+		copy_thrown(copy, (void *)parameters[1], type, THROWN_BASE(&kept->record));
+		parameters[1] = (ULONG_PTR)copy;
+		++thread_errors()->throwing;
+	}
+	RaiseException(kept->record.ExceptionCode, kept->record.ExceptionFlags & EXCEPTION_NONCONTINUABLE, kept->record.NumberParameters, parameters);
+}
+#define EXCEPTION_POINTER(name32, name64, own) DECORATED("?" #own "@@" name32, "?" #own "@@" name64, "raven_crt_" #own)
+EXCEPTION_POINTER("YAXPAX@Z", "YAXPEAX@Z", __ExceptionPtrCreate)
+EXCEPTION_POINTER("YAXPAX@Z", "YAXPEAX@Z", __ExceptionPtrDestroy)
+EXCEPTION_POINTER("YAXPAX@Z", "YAXPEAX@Z", __ExceptionPtrCurrentException)
+EXCEPTION_POINTER("YAXPAXPBX@Z", "YAXPEAXPEBX@Z", __ExceptionPtrCopy)
+EXCEPTION_POINTER("YAXPAXPBX@Z", "YAXPEAXPEBX@Z", __ExceptionPtrAssign)
+EXCEPTION_POINTER("YAXPAX0@Z", "YAXPEAX0@Z", __ExceptionPtrSwap)
+EXCEPTION_POINTER("YA_NPBX@Z", "YA_NPEBX@Z", __ExceptionPtrToBool)
+EXCEPTION_POINTER("YA_NPBX0@Z", "YA_NPEBX0@Z", __ExceptionPtrCompare)
+EXCEPTION_POINTER("YAXPAXPBX1@Z", "YAXPEAXPEBX1@Z", __ExceptionPtrCopyException)
+EXCEPTION_POINTER("YAXPBX@Z", "YAXPEBX@Z", __ExceptionPtrRethrow)
+
+OWN(int, __uncaught_exceptions)(void) { return thread_errors()->throwing; }
+
+/* Whether the exception a filter looks at can be caught as the type. */
+OWN(int, _is_exception_typeof)(const type_info *type, EXCEPTION_POINTERS *pointers)
+{
+	if (!pointers || !pointers->ExceptionRecord)
+		terminate();
+	const EXCEPTION_RECORD *const record = pointers->ExceptionRecord;
+	const cxx_throw_info *const info = thrown_info(record);
+	const char *const base __attribute__((unused)) = THROWN_BASE(record);
+	if (!info || !info->catchable)
+		return 0;
+	const cxx_catchables *const types = DESCRIBED(base, info->catchable);
+	for (int index = 0; index < types->count; ++index) {
+		const cxx_catchable *const one = DESCRIBED(base, types->types[index]);
+		const cxx_type *const described = DESCRIBED(base, one->type);
+		if (!strcmp(described->mangled, type->mangled))
+			return 1;
+	}
+	return 0;
+}
+DECORATED("?_is_exception_typeof@@YAHABVtype_info@@PAU_EXCEPTION_POINTERS@@@Z", "?_is_exception_typeof@@YAHAEBVtype_info@@PEAU_EXCEPTION_POINTERS@@@Z",
+	"raven_crt__is_exception_typeof")
+
+/* ---- C functions as C++ declares them ---- */
