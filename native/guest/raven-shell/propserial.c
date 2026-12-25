@@ -94,3 +94,77 @@ static void *read_bytes(Reader *reader, ULONG size)
 	reader->at += (size + 3) & ~3U;
 	return memory;
 }
+
+/* A text of the set as a BSTR, which is freed by oleaut32.dll and so comes from there. */
+static BSTR read_string(Reader *reader)
+{
+	BSTR (WINAPI *const make)(const WCHAR *, UINT) = (void *)automation("SysAllocStringLen");
+	const ULONG size = read_number(reader);
+	const char *const bytes = (const char *)reader->at;
+	BSTR text = NULL;
+	reader->at += (size + 3) & ~3U;
+	if (make && reader->page == UTF16_PAGE) {
+		text = make((const WCHAR *)bytes, size >= sizeof(WCHAR) ? size / sizeof(WCHAR) - 1 : 0);
+	} else if (make) {
+		const int length = size ? MultiByteToWideChar(reader->page, 0, bytes, (int)size, NULL, 0) : 1;
+		if (length > 0 && (text = make(NULL, (UINT)length - 1)) && size)
+			MultiByteToWideChar(reader->page, 0, bytes, (int)size, text, length);
+	}
+	if (!text)
+		reader->failed = TRUE;
+	return text;
+}
+
+/* A VT_LPSTR of a UTF-16 set comes back in the program's own page. */
+static char *read_narrow(Reader *reader)
+{
+	const ULONG size = read_number(reader);
+	const WCHAR *const wide = (const WCHAR *)reader->at;
+	char *text;
+	int length;
+	if (reader->page != UTF16_PAGE)
+		return read_bytes(reader, size);
+	reader->at += (size + 3) & ~3U;
+	length = WideCharToMultiByte(CP_ACP, 0, wide, (int)(size / sizeof(WCHAR)), NULL, 0, NULL, NULL);
+	if ((text = take_memory(reader, (SIZE_T)length + 1)))
+		WideCharToMultiByte(CP_ACP, 0, wide, (int)(size / sizeof(WCHAR)), text, length, NULL, NULL);
+	return text;
+}
+
+static void read_clip(Reader *reader, CLIPDATA *clip)
+{
+	clip->cbSize = read_number(reader);
+	clip->ulClipFmt = (LONG)read_number(reader);
+	clip->pClipData = read_bytes(reader, clip->cbSize > 4 ? clip->cbSize - 4 : 0);
+}
+
+static BOOL read_value(Reader *reader, PROPVARIANT *value);
+
+static BOOL read_vector(Reader *reader, VARTYPE kind, CAC *vector)
+{
+	const ULONG count = read_number(reader), size = plain_size(kind);
+	vector->cElems = count;
+	if (size) {
+		vector->pElems = read_bytes(reader, count * size);
+		return TRUE;
+	}
+	if (kind == VT_CLSID) {
+		vector->pElems = read_bytes(reader, count * sizeof(CLSID));
+		return TRUE;
+	}
+	if (!(vector->pElems = take_memory(reader, (SIZE_T)count * (kind == VT_VARIANT ? sizeof(PROPVARIANT) : kind == VT_CF ? sizeof(CLIPDATA) : sizeof(void *)))))
+		return TRUE;
+	for (ULONG at = 0; at < count && !reader->failed; ++at) {
+		if (kind == VT_BSTR)
+			((BSTR *)vector->pElems)[at] = read_string(reader);
+		else if (kind == VT_LPSTR)
+			((char **)vector->pElems)[at] = read_narrow(reader);
+		else if (kind == VT_LPWSTR)
+			((void **)vector->pElems)[at] = read_bytes(reader, read_number(reader) * sizeof(WCHAR));
+		else if (kind == VT_CF)
+			read_clip(reader, (CLIPDATA *)vector->pElems + at);
+		else if (kind != VT_VARIANT || !read_value(reader, (PROPVARIANT *)vector->pElems + at))
+			return FALSE;
+	}
+	return TRUE;
+}
