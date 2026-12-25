@@ -92,3 +92,101 @@ static HRESULT place_value(recordset *of, int column, VARIANT *fitted)
 	field_event(of, column, FALSE, S_OK);
 	return S_OK;
 }
+
+HRESULT field_set(recordset *of, int column, const VARIANT *value)
+{
+	VARIANT fitted;
+	record *row;
+	HRESULT status;
+	if (FAILED(status = row_of(of, &row)) || FAILED(status = fit_value(of->data->columns + column, value, &fitted)))
+		return status;
+	return place_value(of, column, &fitted);
+}
+
+HRESULT field_column(recordset *of, const VARIANT *index, int *column)
+{
+	if ((*column = collection_find(&of->fields, index)) >= 0)
+		return S_OK;
+	return fail(of->data ? adErrItemNotFound : adErrObjectClosed);
+}
+
+static BOOL is_binary(DataTypeEnum type) { return type == adBinary || type == adVarBinary || type == adLongVarBinary; }
+
+static HRESULT WINAPI field_get_Properties(ADOField *face, ADOProperties **out)
+{
+	field *const self = (field *)face;
+	const column *of;
+	if (!out)
+		return E_POINTER;
+	if (!self->properties.count && self->of && self->of->data) {
+		table_describe(self->of->data);
+		if ((of = column_of(self))) {
+			const struct {
+				const WCHAR *name, *text;
+			} texts[] = {{L"BASECATALOGNAME", of->base_catalog}, {L"BASESCHEMANAME", of->base_schema}, {L"BASETABLENAME", of->base_table},
+				{L"BASECOLUMNNAME", of->base_name}};
+			const struct {
+				const WCHAR *name;
+				BOOL is;
+			} marks[] = {{L"KEYCOLUMN", of->key}, {L"ISAUTOINCREMENT", of->automatic}, {L"OPTIMIZE", FALSE}};
+			VARIANT value;
+			int index;
+			for (index = 0; index < (int)ARRAYSIZE(texts); ++index) {
+				V_VT(&value) = texts[index].text ? VT_BSTR : VT_NULL;
+				if (texts[index].text)
+					V_BSTR(&value) = SysAllocString(texts[index].text);
+				properties_add(&self->properties, texts[index].name, DBTYPE_BSTR, adPropRead | adPropOptional, &value, NULL);
+				VariantClear(&value);
+			}
+			for (index = 0; index < (int)ARRAYSIZE(marks); ++index) {
+				V_VT(&value) = VT_BOOL;
+				V_BOOL(&value) = marks[index].is ? VARIANT_TRUE : VARIANT_FALSE;
+				properties_add(&self->properties, marks[index].name, DBTYPE_BOOL, adPropRead | adPropOptional | (index == 2 ? adPropWrite : 0), &value, NULL);
+			}
+		}
+	}
+	object_add(&self->properties);
+	*out = (ADOProperties *)&self->properties;
+	return S_OK;
+}
+
+static HRESULT WINAPI field_get_ActualSize(ADOField *face, ADO_LONGPTR *out)
+{
+	const field *const self = (field *)face;
+	const column *const of = column_of(self);
+	const VARIANT *value;
+	HRESULT status;
+	record *row;
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	if (FAILED(status = row_of(self->of, &row)))
+		return status;
+	value = row->now + self->column;
+	switch (V_VT(value)) {
+	case VT_EMPTY: case VT_NULL:
+		break;
+	case VT_BSTR:
+		*out = SysStringLen(V_BSTR(value));
+		if (of->type == adWChar || of->type == adVarWChar || of->type == adLongVarWChar || of->type == adBSTR)
+			*out *= sizeof(WCHAR);
+		break;
+	case VT_ARRAY | VT_UI1:
+		*out = V_ARRAY(value)->rgsabound[0].cElements;
+		break;
+	default:
+		*out = of->size;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI field_get_Attributes(ADOField *face, long *out)
+{
+	const column *const of = column_of((field *)face);
+	if (!out)
+		return E_POINTER;
+	if (!of)
+		return fail(adErrObjectNotSet);
+	*out = of->attributes | (of->key ? adFldKeyColumn : 0);
+	return S_OK;
+}
