@@ -93,3 +93,99 @@ static double wave_at(BOOL sine, double turn)
 		return sin(2 * PI * turn);
 	return turn < .5 ? 4 * turn - 1 : 3 - 4 * turn;
 }
+
+/* Both are late by a time that a wave moves, a chorus around 16 ms and a flanger around the delay it is given, where its own sound is
+ * late by two as well. What goes back does not move. One channel hears the mean of both sides. */
+static void chorus_run(effect *self, float *sounds, DWORD frames)
+{
+	static const float phases[5][2] = {{0, .5f}, {0, -.25f}, {0, 0}, {0, .25f}, {.5f, 0}};
+	const BOOL flanger = self->kind == EFFECT_FLANGER;
+	const float *const values = self->values;
+	const double thousandth = self->rate / 1000., middle = 2 + (flanger ? values[5] : 16) * thousandth;
+	const double reach = values[1] / 100 * values[5] / 2 * thousandth;
+	const float back = values[2] / 100, wet = values[0] / 100;
+	const float *const phase = phases[(DWORD)values[6] % 5];
+	sound_line *const line = self->lines;
+	for (DWORD frame = 0; frame < frames; ++frame, sounds += self->channels) {
+		const float in = self->channels == 2 ? (sounds[0] + sounds[1]) / 2 : sounds[0];
+		line_write(line, in + back * line_read(line, (DWORD)middle));
+		float made[2];
+		for (DWORD side = 0; side < 2; ++side) {
+			const double late = middle + reach * wave_at(values[4] != 0, self->turn + phase[side]);
+			const DWORD whole = (DWORD)late;
+			const float part = (float)(late - whole);
+			/* The sound just written is one back already. */
+			made[side] = line_read(line, whole + 1) * (1 - part) + line_read(line, whole + 2) * part;
+		}
+		if (self->channels == 1)
+			made[0] = (made[0] + made[1]) / 2;
+		for (DWORD channel = 0; channel < self->channels; ++channel) {
+			float own = sounds[channel];
+			if (flanger) {
+				line_write(&self->lines[1 + channel], own);
+				own = line_read(&self->lines[1 + channel], 3);
+			}
+			sounds[channel] = own * (1 - wet) + made[channel] * wet;
+		}
+		self->turn += values[3] / self->rate;
+		self->turn -= floor(self->turn);
+	}
+}
+
+/* ---- echo ---- */
+
+/* A line for each side, that hears the mean of its last two sounds again. With the delays panned the sides feed each other. */
+static void echo_run(effect *self, float *sounds, DWORD frames)
+{
+	const float wet = self->values[0] / 100, back = self->values[1] / 100, in = (float)sqrt(1 - back * back);
+	const DWORD across = self->values[4] != 0;
+	for (DWORD frame = 0; frame < frames; ++frame, sounds += self->channels) {
+		float late[2], again[2];
+		for (DWORD side = 0; side < 2; ++side) {
+			late[side] = line_read(&self->lines[side], self->lengths[side]);
+			again[side] = (late[side] + self->last[side]) / 2;
+			self->last[side] = late[side];
+		}
+		for (DWORD side = 0; side < 2; ++side)
+			line_write(&self->lines[side], sounds[side % self->channels] * in + back * again[side ^ across]);
+		if (self->channels == 2)
+			for (DWORD side = 0; side < 2; ++side)
+				sounds[side] = sounds[side] * (1 - wet) + late[side ^ across] * wet;
+		else
+			sounds[0] = sounds[0] * (1 - wet) + (late[0] + late[1]) / 2 * wet;
+	}
+}
+
+/* ---- distortion ---- */
+
+/* How much each doubling of a sound adds, by the doublings below full scale that are heard alike, from 3 to 32. */
+static const float doublings[] = {.75f, .5f, .4375f, .35f, .2925f, .25f, .235f, .22f, .1875f, .17f, .15625f, .14375f, .13375f, .125f, .12125f,
+	.11375f, .1075f, .101875f, .096875f, .0925f, .088125f, .084375f, .080625f, .0775f, .074375f, .071875f, .069375f, .066875f, .064375f, .0625f};
+
+/* Where a sound lies among the doublings, straight between them: nought at 1, one at 2. */
+static float doubling_of(float sound)
+{
+	union { float number; DWORD bits; } parts = {sound};
+	const int whole = (int)(parts.bits >> 23) - 127;
+	parts.bits = (parts.bits & 0x7fffff) | 0x3f800000;
+	return whole + (parts.number - 1);
+}
+
+static void distortion_run(effect *self, float *sounds, DWORD frames)
+{
+	const DWORD most = 3 + (DWORD)(self->values[1] * .29f);
+	const float each = doublings[most - 3] * 32768, least = 65536.f / (1u << (most - 1));
+	for (DWORD frame = 0; frame < frames; ++frame)
+		for (DWORD channel = 0; channel < self->channels; ++channel, ++sounds) {
+			self->low[channel] = self->low_in * *sounds + self->low_out * self->low[channel];
+			float size = size_of(self->low[channel]);
+			if (size < 1e-15f)
+				self->low[channel] = size = 0;
+			if (size > 65536)
+				size = 65536;
+			const float made = (size < least ? size / least : 1 + doubling_of(size / least)) * each;
+			*sounds = (float)filter_run(&self->peak, channel, self->low[channel] < 0 ? -made : made) * self->wet;
+		}
+}
+
+/* ---- compressor ---- */
