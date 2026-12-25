@@ -90,3 +90,93 @@ OWN(int, _get_osplatform)(unsigned *out)
 	*out = raven_crt__osplatform;
 	return 0;
 }
+
+TOLD_VARIABLE(int, _fileinfo, = -1)
+TOLD_VARIABLE(unsigned, _amblksiz, = 16)
+VARIABLE(double, _HUGE, = __builtin_inf())
+VARIABLE(char *, _pgmptr)
+VARIABLE(wchar_t *, _wpgmptr)
+TOLD_VARIABLE(const unsigned short *, _pctype, = raven_character_classes + 1)
+TOLD_VARIABLE(const unsigned short *, _pwctype, = raven_character_classes + 1)
+__asm__(".section .drectve\n\t.ascii \" -export:_ctype=raven_character_classes,DATA -export:_mbctype=raven_byte_classes,DATA"
+	" -export:_environ=environment,DATA -export:_wenviron=wide_environment,DATA\"\n\t.text");
+
+OWN(long *, __p__timezone)(void) { return &_timezone; }
+OWN(long *, __p__dstbias)(void) { return &_dstbias; }
+OWN(int *, __p__daylight)(void) { return &_daylight; }
+OWN(char **, __p__tzname)(void) { return _tzname; }
+OWN(wchar_t ***, __p___winitenv)(void) { return &__winitenv; }
+
+OWN(int, _get_environ)(char ***out)
+{
+	if (!out)
+		return set_errno(22), 22;
+	*out = environment;
+	return 0;
+}
+
+OWN(int, _get_wenviron)(wchar_t ***out)
+{
+	if (!out)
+		return set_errno(22), 22;
+	*out = wide_environment;
+	return 0;
+}
+
+/* The other case of each letter of one byte, by the code page. */
+OWN(unsigned char *, __p__mbcasemap)(void)
+{
+	static unsigned char table[256];
+	for (unsigned c = 0; c < 256; ++c) {
+		const char byte = (char)c;
+		char small = byte, capital = byte;
+		LCMapStringA(LOCALE_USER_DEFAULT, LCMAP_LOWERCASE, &byte, 1, &small, 1);
+		LCMapStringA(LOCALE_USER_DEFAULT, LCMAP_UPPERCASE, &byte, 1, &capital, 1);
+		table[c] = (unsigned char)(small != byte ? small : capital != byte ? capital : 0);
+	}
+	return table;
+}
+
+/* ---- the locale the older runtime keeps ---- */
+
+/* The C locale in every category, which nothing has to be locked for. */
+VARIABLE(LCID, __lc_handle, [6])
+VARIABLE(unsigned, __lc_collate_cp)
+VARIABLE(int, __setlc_active)
+VARIABLE(int, __unguarded_readlc_active)
+__asm__(".section .drectve\n\t.ascii \" -export:__lc_collate=raven_crt___lc_handle,DATA\"\n\t.text");
+OWN(LCID *, ___lc_handle_func)(void) { return raven_crt___lc_handle; }
+OWN(int, ___setlc_active_func)(void) { return raven_crt___setlc_active; }
+OWN(int *, ___unguarded_readlc_active_add_func)(void) { return &raven_crt___unguarded_readlc_active; }
+
+OWN(int, __crtCompareStringA)(LCID locale, DWORD flags, const char *a, int a_length, const char *b, int b_length)
+{
+	return CompareStringA(locale, flags, a, a_length, b, b_length);
+}
+OWN(int, __crtCompareStringW)(LCID locale, DWORD flags, const wchar_t *a, int a_length, const wchar_t *b, int b_length)
+{
+	return CompareStringW(locale, flags, a, a_length, b, b_length);
+}
+OWN(int, __crtGetLocaleInfoW)(LCID locale, LCTYPE type, wchar_t *out, int size) { return GetLocaleInfoW(locale, type, out, size); }
+OWN(BOOL, __crtGetStringTypeW)(DWORD kept, DWORD type, const wchar_t *text, int length, WORD *out) { return GetStringTypeW(type, text, length, out); }
+OWN(int, __crtLCMapStringW)(LCID locale, DWORD flags, const wchar_t *text, int length, wchar_t *out, int size, unsigned page, int errors)
+{
+	return LCMapStringW(locale, flags, text, length, out, size);
+}
+OWN(int, __crtLCMapStringA)(LCID locale, DWORD flags, const char *text, int length, char *out, int size, unsigned page, int errors)
+{
+	const int wide_length = MultiByteToWideChar(page, errors ? MB_ERR_INVALID_CHARS : 0, text, length, NULL, 0);
+	wchar_t *const wide = wide_length ? malloc((size_t)wide_length * 2 * sizeof *wide) : NULL;
+	int result = 0;
+	if (wide) {
+		MultiByteToWideChar(page, 0, text, length, wide, wide_length);
+		if (flags & LCMAP_SORTKEY)
+			result = LCMapStringW(locale, flags, wide, wide_length, (wchar_t *)out, size);
+		else if ((result = LCMapStringW(locale, flags, wide, wide_length, wide + wide_length, wide_length)))
+			result = WideCharToMultiByte(page, 0, wide + wide_length, result, out, size, NULL, NULL);
+		free(wide);
+	}
+	return result;
+}
+
+/* ---- single bytes of multibyte text ---- */
