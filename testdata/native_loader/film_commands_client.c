@@ -148,3 +148,83 @@ static void commands(const WCHAR *type)
 	tell(L"stop film");
 	turn(100);
 	note("told %d\n", told);
+	tell(L"status film mode");
+	tell(L"play film from 0 repeat");
+	turn(300);
+	tell(L"status film mode");
+	tell(L"stop film");
+	tell(L"play film from 1000 to 500");
+	tell(L"play film from 0 to 99999");
+	tell(L"stop film");
+	tell(L"play film reverse");
+	tell(L"stop film");
+	/* The structures of the commands. */
+	const MCIDEVICEID id = mciGetDeviceIDW(L"film");
+	MCI_DGV_STATUS_PARMSW status = {0};
+	status.dwItem = MCI_DGV_STATUS_HWND;
+	note("handle %d", (int)mciSendCommandW(id, MCI_STATUS, MCI_STATUS_ITEM, (DWORD_PTR)&status));
+	note(" %d\n", (HWND)status.dwReturn == stage);
+	MCI_DGV_RECT_PARMS rect = {0};
+	note("where %x", (int)mciSendCommandW(id, MCI_WHERE, MCI_DGV_WHERE_SOURCE, (DWORD_PTR)&rect));
+	note(" %d %d %d %d\n", rect.rc.left, rect.rc.top, rect.rc.right, rect.rc.bottom);
+	MCI_GETDEVCAPS_PARMS caps = {0, 0, MCI_GETDEVCAPS_DEVICE_TYPE};
+	note("type %d", (int)mciSendCommandW(id, MCI_GETDEVCAPS, MCI_GETDEVCAPS_ITEM, (DWORD_PTR)&caps));
+	note(" %d\n", caps.dwReturn);
+	tell(L"close film");
+	tell(L"status film mode");
+	/* In a window of its own, whose place and parent the program chooses. */
+	ReleaseDC(stage, screen);
+	wsprintfW(command, L"open film.avi type %s alias film parent %d style child", type, (int)(INT_PTR)stage);
+	note("child %d", (int)run(command));
+	note(" handle %d", (int)run(L"status film window handle"));
+	HWND own = (HWND)(INT_PTR)0;
+	for (const WCHAR *at = answer; *at; ++at)
+		own = (HWND)((INT_PTR)own * 10 + *at - L'0');
+	RECT place;
+	GetWindowRect(own, &place);
+	note(" parent %d style %x", GetParent(own) == stage, GetWindowLongW(own, GWL_STYLE));
+	note(" size %d %d visible %d\n", place.right - place.left, place.bottom - place.top, IsWindowVisible(own));
+	tell(L"play film from 0");
+	turn(200);
+	note("visible %d\n", IsWindowVisible(own));
+	tell(L"close film");
+	turn(50);
+	note("gone %d\n", !IsWindow(own));
+}
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	WNDCLASSW about = {0, procedure, 0, 0, GetModuleHandleW(NULL), NULL, NULL, GetStockObject(WHITE_BRUSH), NULL, L"Raven stage"};
+	RegisterClassW(&about);
+	stage = CreateWindowW(L"Raven stage", L"stage", WS_POPUP, 0, 0, 200, 160, NULL, NULL, about.hInstance, NULL);
+	WCHAR folder[MAX_PATH];
+	GetTempPathW(MAX_PATH, folder);
+	SetCurrentDirectoryW(folder);
+	AVIFileInit();
+	note("made %d\n", make_film(L"film.avi", 32, 24, 20));
+	AVIFileExit();
+	commands(L"avivideo");
+	commands(L"mpegvideo");
+	/* By its name alone, and by a command that opens it for itself. */
+	tell(L"open film.avi");
+	tell(L"sysinfo avivideo quantity open");
+	tell(L"close film.avi");
+	tell(L"open avivideo!film.avi alias b");
+	tell(L"capability b device type");
+	tell(L"close b");
+	tell(L"open nothing.avi type avivideo alias c");
+	tell(L"open nothing.avi type mpegvideo alias c");
+	tell(L"play film.avi from 15 wait");
+	tell(L"capability avivideo has video");
+	tell(L"capability mpegvideo device type");
+	tell(L"sysinfo all quantity");
+	tell(L"sysinfo all name 1");
+	tell(L"sysinfo all name 2");
+	DeleteFileW(L"film.avi");
+	measured_end();
+	return 0;
+}
