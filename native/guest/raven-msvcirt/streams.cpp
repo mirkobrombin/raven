@@ -451,3 +451,30 @@ private:
 		clog.tie(&cout);
 	}
 };
+
+extern "C" void raven_start_streams() { raven_streams::start(); }
+extern "C" void raven_end_streams()
+{
+	cout.flush();
+	clog.flush();
+}
+
+void ios::sync_with_stdio() { raven_streams::join_files(); }
+
+/* Each file of a program that includes the header has one of these. */
+Iostream_init::Iostream_init() {}
+Iostream_init::Iostream_init(ios &stream, int kind)
+{
+	stream.delbuf(1);
+	if (kind >= 0)
+		stream.tie(&cout);
+	if (kind > 0)
+		stream.setf(ios::unitbuf);
+}
+Iostream_init::~Iostream_init()
+{
+	cout.flush();
+	cerr.flush();
+	clog.flush();
+}
+Iostream_init &Iostream_init::operator=(const Iostream_init &) { return *this; }
