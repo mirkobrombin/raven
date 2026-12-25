@@ -184,3 +184,84 @@ static IAMFilterMiscFlagsVtbl flags_table = {flags_query, flags_reference, flags
 FACE_OF(hub, IMediaStreamFilter, face, query_hub, reference_hub, release_hub)
 
 hub *hub_of_face(IMediaStreamFilter *face) { return of_face(face); }
+
+/* The methods every filter has. */
+#define PLAIN(self) (&of_face(self)->filter.face)
+static HRESULT WINAPI face_class(IMediaStreamFilter *self, CLSID *out) { return IBaseFilter_GetClassID(PLAIN(self), out); }
+static HRESULT WINAPI face_stop(IMediaStreamFilter *self) { return IBaseFilter_Stop(PLAIN(self)); }
+static HRESULT WINAPI face_pause(IMediaStreamFilter *self) { return IBaseFilter_Pause(PLAIN(self)); }
+static HRESULT WINAPI face_run(IMediaStreamFilter *self, REFERENCE_TIME start) { return IBaseFilter_Run(PLAIN(self), start); }
+static HRESULT WINAPI face_state(IMediaStreamFilter *self, DWORD timeout, FILTER_STATE *out) { return IBaseFilter_GetState(PLAIN(self), timeout, out); }
+static HRESULT WINAPI face_set_clock(IMediaStreamFilter *self, IReferenceClock *clock) { return IBaseFilter_SetSyncSource(PLAIN(self), clock); }
+static HRESULT WINAPI face_clock(IMediaStreamFilter *self, IReferenceClock **out) { return IBaseFilter_GetSyncSource(PLAIN(self), out); }
+static HRESULT WINAPI face_pins(IMediaStreamFilter *self, IEnumPins **out) { return IBaseFilter_EnumPins(PLAIN(self), out); }
+static HRESULT WINAPI face_find(IMediaStreamFilter *self, const WCHAR *id, IPin **out) { return IBaseFilter_FindPin(PLAIN(self), id, out); }
+static HRESULT WINAPI face_info(IMediaStreamFilter *self, FILTER_INFO *out) { return IBaseFilter_QueryFilterInfo(PLAIN(self), out); }
+static HRESULT WINAPI face_join(IMediaStreamFilter *self, IFilterGraph *graph, const WCHAR *name) { return IBaseFilter_JoinFilterGraph(PLAIN(self), graph, name); }
+static HRESULT WINAPI face_vendor(IMediaStreamFilter *self, WCHAR **out) { return IBaseFilter_QueryVendorInfo(PLAIN(self), out); }
+
+channel *find_channel(hub *self, REFGUID purpose)
+{
+	ULONG index;
+	for (index = 0; index < self->count; ++index)
+		if (same(&self->channels[index]->purpose, purpose))
+			return self->channels[index];
+	return NULL;
+}
+
+HRESULT add_channel(hub *self, channel *added)
+{
+	WCHAR name[2 + 39];
+	hub_pin *made;
+	if (self->count == ARRAYSIZE(self->channels))
+		return E_OUTOFMEMORY;
+	if (find_channel(self, &added->purpose))
+		return MS_E_PURPOSEID;
+	name[0] = 'I';
+	StringFromGUID2(&added->purpose, name + 1, 39);
+	if (!(made = (hub_pin *)add_pin(&self->filter, sizeof *made, PINDIR_INPUT, name, &hub_pins)))
+		return E_OUTOFMEMORY;
+	made->channel = added;
+	added->pin = &made->pin;
+	added->hub = self;
+	reference_channel(added);
+	self->channels[self->count++] = added;
+	return S_OK;
+}
+
+/* A stream that the program made itself could only be served through its own pins. */
+static HRESULT WINAPI face_add(IMediaStreamFilter *self, IAMMediaStream *stream)
+{
+	channel *const added = own_channel((IUnknown *)stream);
+	return !stream ? E_POINTER : !added ? E_NOTIMPL : added->hub ? E_INVALIDARG : add_channel(of_face(self), added);
+}
+static HRESULT WINAPI face_stream(IMediaStreamFilter *self, REFMSPID purpose, IMediaStream **out)
+{
+	channel *const found = purpose ? find_channel(of_face(self), purpose) : NULL;
+	if (!out || !purpose)
+		return E_POINTER;
+	*out = NULL;
+	return found ? query_channel(found, &IID_IMediaStream, (void **)out) : MS_E_NOSTREAM;
+}
+static HRESULT WINAPI face_streams(IMediaStreamFilter *self, LONG index, IMediaStream **out)
+{
+	hub *const mine = of_face(self);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return index < 0 || (ULONG)index >= mine->count ? S_FALSE : query_channel(mine->channels[index], &IID_IMediaStream, (void **)out);
+}
+
+/* The filter seeks through the first of its pins that is connected. */
+static HRESULT WINAPI face_seeking(IMediaStreamFilter *self, WINBOOL renderer)
+{
+	hub *const mine = of_face(self);
+	ULONG index;
+	(void)renderer;
+	if (mine->seeking)
+		return S_OK;
+	for (index = 0; index < mine->count; ++index)
+		if (mine->channels[index]->pin->peer)
+			return make_pass_through((IUnknown *)&mine->filter.face, &mine->channels[index]->pin->face, &mine->seeking);
+	return MS_E_NOSEEKING;
+}
