@@ -76,3 +76,25 @@ EXPORT HRESULT WINAPI TranslateURLW(const WCHAR *address, DWORD flags, WCHAR **o
 	*out = NULL;
 	return scheme_of(address, out, flags);
 }
+
+EXPORT HRESULT WINAPI TranslateURLA(const char *address, DWORD flags, char **out)
+{
+	const int length = address ? MultiByteToWideChar(CP_ACP, 0, address, -1, NULL, 0) : 0;
+	WCHAR *wide = length ? LocalAlloc(LPTR, length * sizeof *wide) : NULL, *made = NULL;
+	HRESULT result = E_INVALIDARG;
+	if (out)
+		*out = NULL;
+	if (wide && out) {
+		MultiByteToWideChar(CP_ACP, 0, address, -1, wide, length);
+		if ((result = scheme_of(wide, &made, flags)) == S_OK) {
+			const int size = WideCharToMultiByte(CP_ACP, 0, made, -1, NULL, 0, NULL, NULL);
+			if ((*out = LocalAlloc(LPTR, size)))
+				WideCharToMultiByte(CP_ACP, 0, made, -1, *out, size, NULL, NULL);
+			else
+				result = E_OUTOFMEMORY;
+		}
+	}
+	LocalFree(made);
+	LocalFree(wide);
+	return result;
+}
