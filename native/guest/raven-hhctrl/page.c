@@ -96,3 +96,92 @@ static IOleInPlaceSiteVtbl place_methods = {place_QueryInterface, place_AddRef, 
 	place_OnInPlaceDeactivate, place_DiscardUndoState, place_DeactivateAndUndo, place_OnPosRectChange};
 
 static HRESULT WINAPI services_QueryService(IServiceProvider *face, REFGUID service, REFIID riid, void **out) { return *out = NULL, E_NOINTERFACE; }
+
+static IServiceProviderVtbl services_methods = {services_QueryInterface, services_AddRef, services_Release, services_QueryService};
+
+static HRESULT WINAPI events_GetTypeInfoCount(IDispatch *face, UINT *count) { return *count = 0, S_OK; }
+static HRESULT WINAPI events_GetTypeInfo(IDispatch *face, UINT index, LCID locale, ITypeInfo **out) { return *out = NULL, E_NOTIMPL; }
+static HRESULT WINAPI events_GetIDsOfNames(IDispatch *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids) { return DISP_E_UNKNOWNNAME; }
+
+static HRESULT WINAPI events_Invoke(IDispatch *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info,
+	UINT *wrong)
+{
+	site *const self = SITE(face, events);
+	if (id == DISPID_NAVIGATECOMPLETE2 && params->cArgs == 2 && self->owner && self->owner->browser) {
+		BSTR address = NULL;
+		if (SUCCEEDED(IWebBrowser2_get_LocationURL(self->owner->browser, &address)) && address)
+			went_to(self->owner, address);
+		SysFreeString(address);
+	}
+	return S_OK;
+}
+
+static IDispatchVtbl events_methods = {events_QueryInterface, events_AddRef, events_Release, events_GetTypeInfoCount, events_GetTypeInfo, events_GetIDsOfNames,
+	events_Invoke};
+
+IWebBrowser2 *create_browser(help_window *owner, HWND parent)
+{
+	site *const self = allocate(sizeof *self);
+	IWebBrowser2 *browser = NULL;
+	IConnectionPointContainer *points;
+	IOleObject *object;
+	RECT box;
+	if (!self)
+		return NULL;
+	self->client.lpVtbl = &client_methods;
+	self->place.lpVtbl = &place_methods;
+	self->services.lpVtbl = &services_methods;
+	self->events.lpVtbl = &events_methods;
+	self->references = 1;
+	self->owner = owner;
+	self->parent = parent;
+	if (SUCCEEDED(CoCreateInstance(&CLSID_WebBrowser, NULL, CLSCTX_INPROC_SERVER, &IID_IWebBrowser2, (void **)&browser))) {
+		if (SUCCEEDED(IWebBrowser2_QueryInterface(browser, &IID_IOleObject, (void **)&object))) {
+			GetClientRect(parent, &box);
+			IOleObject_SetClientSite(object, &self->client);
+			IOleObject_DoVerb(object, OLEIVERB_INPLACEACTIVATE, NULL, &self->client, 0, parent, &box);
+			IOleObject_Release(object);
+		}
+		if (SUCCEEDED(IWebBrowser2_QueryInterface(browser, &IID_IConnectionPointContainer, (void **)&points))) {
+			if (SUCCEEDED(IConnectionPointContainer_FindConnectionPoint(points, &DIID_DWebBrowserEvents2, &self->point)))
+				IConnectionPoint_Advise(self->point, (IUnknown *)&self->events, &self->cookie);
+			IConnectionPointContainer_Release(points);
+		}
+	} else {
+		browser = NULL;
+	}
+	drop(self);
+	return browser;
+}
+
+void move_browser(IWebBrowser2 *browser, const RECT *box)
+{
+	IOleInPlaceObject *object;
+	if (SUCCEEDED(IWebBrowser2_QueryInterface(browser, &IID_IOleInPlaceObject, (void **)&object))) {
+		IOleInPlaceObject_SetObjectRects(object, box, box);
+		IOleInPlaceObject_Release(object);
+	}
+}
+
+void close_browser(IWebBrowser2 *browser)
+{
+	IOleClientSite *client = NULL;
+	IOleObject *object;
+	if (FAILED(IWebBrowser2_QueryInterface(browser, &IID_IOleObject, (void **)&object)))
+		return;
+	if (SUCCEEDED(IOleObject_GetClientSite(object, &client)) && client) {
+		site *const self = SITE(client, client);
+		self->owner = NULL;
+		if (self->point) {
+			IConnectionPoint *const point = self->point;
+			self->point = NULL;
+			IConnectionPoint_Unadvise(point, self->cookie);
+			IConnectionPoint_Release(point);
+		}
+		IOleClientSite_Release(client);
+	}
+	IOleObject_Close(object, OLECLOSE_NOSAVE);
+	IOleObject_SetClientSite(object, NULL);
+	IOleObject_Release(object);
+	IWebBrowser2_Release(browser);
+}
