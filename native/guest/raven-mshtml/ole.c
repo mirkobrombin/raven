@@ -752,3 +752,90 @@ static const IPersistStreamInitVtbl stream_methods = {COMMON(IPersistStreamInit)
 const face face_persist_stream = {&IID_IPersistStreamInit, &stream_methods};
 
 /* ---- drawing without a window ---- */
+
+static HRESULT WINAPI draw_Draw(IViewObject2 *face, DWORD aspect, LONG index, void *more, DVTARGETDEVICE *device, HDC target, HDC dc, LPCRECTL box,
+	LPCRECTL window, BOOL (WINAPI *go_on)(ULONG_PTR), ULONG_PTR context)
+{
+	const RECT place = {box->left, box->top, box->right, box->bottom};
+	if (aspect != DVASPECT_CONTENT)
+		return DV_E_DVASPECT;
+	draw_page(of(face), dc, &place, &place);
+	return S_OK;
+}
+
+static HRESULT WINAPI draw_GetColorSet(IViewObject2 *face, DWORD aspect, LONG index, void *more, DVTARGETDEVICE *device, HDC target, LOGPALETTE **out)
+{
+	return *out = NULL, E_NOTIMPL;
+}
+
+static HRESULT WINAPI draw_Freeze(IViewObject2 *face, DWORD aspect, LONG index, void *more, DWORD *out) { return E_NOTIMPL; }
+static HRESULT WINAPI draw_Unfreeze(IViewObject2 *face, DWORD id) { return E_NOTIMPL; }
+
+static HRESULT WINAPI draw_SetAdvise(IViewObject2 *face, DWORD aspects, DWORD flags, IAdviseSink *sink)
+{
+	document *const page = of(face);
+	if (page->view_sink)
+		IAdviseSink_Release(page->view_sink);
+	if ((page->view_sink = sink))
+		IAdviseSink_AddRef(sink);
+	return S_OK;
+}
+
+static HRESULT WINAPI draw_GetAdvise(IViewObject2 *face, DWORD *aspects, DWORD *flags, IAdviseSink **out)
+{
+	if (aspects)
+		*aspects = DVASPECT_CONTENT;
+	if (flags)
+		*flags = 0;
+	if (out && (*out = of(face)->view_sink))
+		IAdviseSink_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI draw_GetExtent(IViewObject2 *face, DWORD aspect, LONG index, DVTARGETDEVICE *device, SIZEL *out)
+{
+	IOleObject *own;
+	HRESULT status = object_query(owner_of(face), &IID_IOleObject, (void **)&own);
+	if (SUCCEEDED(status)) {
+		status = IOleObject_GetExtent(own, aspect, out);
+		IOleObject_Release(own);
+	}
+	return status;
+}
+
+static const IViewObject2Vtbl draw_methods = {COMMON(IViewObject2), (void *)draw_Draw, draw_GetColorSet, draw_Freeze, draw_Unfreeze, draw_SetAdvise,
+	draw_GetAdvise, draw_GetExtent};
+const face face_view_object = {&IID_IViewObject2, &draw_methods};
+
+/* ---- the smaller ones ---- */
+
+static HRESULT WINAPI control_GetControlInfo(IOleControl *face, CONTROLINFO *out) { return E_NOTIMPL; }
+static HRESULT WINAPI control_OnMnemonic(IOleControl *face, MSG *message) { return E_NOTIMPL; }
+
+static HRESULT WINAPI control_OnAmbientPropertyChange(IOleControl *face, DISPID id)
+{
+	page_changed(of(face));
+	return S_OK;
+}
+
+static HRESULT WINAPI control_FreezeEvents(IOleControl *face, BOOL freeze) { return S_OK; }
+
+static const IOleControlVtbl control_methods = {COMMON(IOleControl), control_GetControlInfo, control_OnMnemonic, control_OnAmbientPropertyChange,
+	control_FreezeEvents};
+const face face_ole_control = {&IID_IOleControl, &control_methods};
+
+static HRESULT WINAPI safety_Get(IObjectSafety *face, REFIID riid, DWORD *supported, DWORD *enabled)
+{
+	*supported = INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA | INTERFACE_USES_SECURITY_MANAGER;
+	*enabled = of(face)->safety;
+	return S_OK;
+}
+
+static HRESULT WINAPI safety_Set(IObjectSafety *face, REFIID riid, DWORD mask, DWORD enabled)
+{
+	of(face)->safety = (of(face)->safety & ~mask) | (enabled & mask);
+	return S_OK;
+}
+
+static const IObjectSafetyVtbl safety_methods = {COMMON(IObjectSafety), safety_Get, safety_Set};
+const face face_object_safety = {&IID_IObjectSafety, &safety_methods};
