@@ -615,3 +615,46 @@ static HRESULT WINAPI point_EnumConnections(IConnectionPoint *face, IEnumConnect
 
 static IConnectionPointVtbl point_methods = {point_QueryInterface, point_AddRef, point_Release, point_GetConnectionInterface,
 	point_GetConnectionPointContainer, point_Advise, point_Unadvise, point_EnumConnections};
+
+static HRESULT make_connection(object *owner, const IID *iid, connection **out)
+{
+	connection *const made = allocate(sizeof *made);
+	if (!(*out = made))
+		return E_OUTOFMEMORY;
+	made->container.lpVtbl = &container_methods;
+	made->point.lpVtbl = &point_methods;
+	made->references = 1;
+	made->owner = owner;
+	object_add(owner);
+	if (iid)
+		made->iid = *iid;
+	return S_OK;
+}
+
+HRESULT connections_query(object *self, REFIID riid, void **out)
+{
+	connection *made;
+	HRESULT status;
+	*out = NULL;
+	if (!IsEqualGUID(riid, &IID_IConnectionPointContainer))
+		return E_NOINTERFACE;
+	if (SUCCEEDED(status = make_connection(self, NULL, &made)))
+		*out = &made->container;
+	return status;
+}
+
+void notify_property(object *self, DISPID id)
+{
+	IUnknown *calls[16];
+	sink *one;
+	int count = 0, index;
+	for (one = self->sinks; one && count < ARRAYSIZE(calls); one = one->next)
+		if (IsEqualGUID(&one->iid, &IID_IPropertyNotifySink)) {
+			calls[count++] = one->call;
+			IUnknown_AddRef(one->call);
+		}
+	for (index = 0; index < count; ++index) {
+		IPropertyNotifySink_OnChanged((IPropertyNotifySink *)calls[index], id);
+		IUnknown_Release(calls[index]);
+	}
+}
