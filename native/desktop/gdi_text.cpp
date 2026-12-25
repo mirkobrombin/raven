@@ -55,6 +55,35 @@ std::u16string widen(const ApiCall &call, uint64_t address, int32_t count, bool 
 	return from_ansi(std::string(bytes.begin(), bytes.end()), system_ansi_page());
 }
 
+// An outline as TTPOLYGONHEADERs, each with its TTPOLYCURVEs: sizes and kinds, and points whose numbers are 16.16.
+std::vector<uint8_t> glyph_polygons(const TextRenderer::GlyphOutline &outline)
+{
+	std::vector<uint8_t> bytes;
+	const auto put = [&](uint32_t value, size_t size) {
+		for (size_t index = 0; index < size; ++index)
+			bytes.push_back(uint8_t(value >> (index * 8)));
+	};
+	const auto put_point = [&](const TextRenderer::GlyphOutline::Point &point) {
+		put(uint32_t(int32_t(std::lround(point.x * 65536.0))), 4);
+		put(uint32_t(int32_t(std::lround(point.y * 65536.0))), 4);
+	};
+	for (const auto &contour : outline.contours) {
+		const size_t start = bytes.size();
+		put(0, 4);
+		put(24, 4);
+		put_point(contour.start);
+		for (const auto &part : contour.parts) {
+			put(part.kind, 2);
+			put(uint32_t(part.points.size()), 2);
+			for (const auto &point : part.points)
+				put_point(point);
+		}
+		const uint32_t size = uint32_t(bytes.size() - start);
+		std::memcpy(bytes.data() + start, &size, 4);
+	}
+	return bytes;
+}
+
 // The families GDI enumerates: the usual Windows faces the bundled fonts stand for, then every family installed in the prefix.
 std::vector<InstalledFamily> enumerable_families()
 {
@@ -724,22 +753,29 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	});
 	// GetGlyphOutlineW(dc, character or glyph, format, metrics, size, buffer, matrix): GLYPHMETRICS and, for the bitmap formats, the glyph's
 	// coverage over its black box (GGO_BITMAP rows of bits padded to 32, GGO_GRAY2, GRAY4 and GRAY8 rows of 4, 16 and 64 levels padded to
-	// four bytes). The box comes from the outline, so the very large fonts programs create to read design metrics measure too. Outlines
-	// and transforms other than the identity are not given: GDI_ERROR, as for a font that cannot give them.
+	// four bytes). The box comes from the outline, so the very large fonts programs create to read design metrics measure too. For
+	// GGO_NATIVE and GGO_BEZIER the outline itself, and with a matrix other than the identity whatever is asked of the turned glyph.
 	registry.add("GetGlyphOutlineW", 7, [=, this](ApiCall &call) {
 		guarded(call, 0xffffffffU, [&] {
 			auto &dc = require_dc(call, 0);
 			// GGO_GLYPH_INDEX: the second argument is a glyph identifier of the selected face instead of a character.
 			const bool glyph_index = (call.u32(2) & 0x80) != 0;
-			const uint32_t format = call.u32(2) & ~0x80U;
-			if (!call[3] || (format != 0 && format != 1 && format != 4 && format != 5 && format != 6))
+			const uint32_t format = call.u32(2) & ~0x180U;
+			if (!call[3] || format > 6)
 				throw uint32_t(87);
+			std::array<float, 4> transform{1, 0, 0, 1};
+			bool turned = false;
 			if (call[6]) {
 				const auto matrix = call.read(call[6], 16);
 				const std::array<uint8_t, 16> identity{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
-				if (!std::equal(identity.begin(), identity.end(), matrix.begin()))
-					throw uint32_t(120);
+				turned = !std::equal(identity.begin(), identity.end(), matrix.begin());
+				for (size_t index = 0; index < 4; ++index) {
+					int32_t value;
+					std::memcpy(&value, matrix.data() + index * 4, 4);
+					transform[index] = float(value) / 65536;
+				}
 			}
+			const bool outlined = format == 2 || format == 3;
 			const auto &font = selected_font(dc);
 			const uint16_t requested = uint16_t(call.u32(1));
 			uint16_t glyph = requested;
@@ -750,8 +786,25 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			std::vector<uint8_t> metrics(20, 0);
 			const auto put32 = [&](size_t at, int32_t value) { std::memcpy(metrics.data() + at, &value, 4); };
 			uint32_t box_width = 1, box_height = 1;
-			std::vector<uint8_t> coverage;
-			if (glyph_index || glyph) {
+			std::vector<uint8_t> coverage, polygons;
+			if (outlined || turned) {
+				auto shape = objects.text().glyph_outline(font.definition, requested, glyph_index, transform, format == 3, format && !outlined);
+				if (!shape)
+					throw uint32_t(120);
+				const auto &box = shape->box;
+				const bool empty = shape->contours.empty();
+				if (!empty) {
+					box_width = uint32_t(box.right - box.left);
+					box_height = uint32_t(box.bottom - box.top);
+				}
+				put32(0, int32_t(box_width)); put32(4, int32_t(box_height));
+				put32(8, box.left); put32(12, -box.top);
+				const int16_t increments[2] = {int16_t(std::clamp(box.advance, -32768, 32767)), int16_t(std::lround(shape->advance.y))};
+				std::memcpy(metrics.data() + 16, increments, 4);
+				coverage = std::move(shape->coverage);
+				if (outlined)
+					polygons = glyph_polygons(*shape);
+			} else if (glyph_index || glyph) {
 				const auto box = objects.text().logical_glyph_box(font.definition, glyph);
 				const bool empty = box.right <= box.left || box.bottom <= box.top;
 				if (!empty) {
@@ -797,6 +850,15 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.write(call[3], metrics);
 			if (format == 0) {
 				call.ret(1);
+				return;
+			}
+			if (outlined) {
+				if (call[5] && call.u32(4)) {
+					if (call.u32(4) < polygons.size())
+						throw uint32_t(122);
+					call.write(call[5], polygons);
+				}
+				call.ret(polygons.size());
 				return;
 			}
 			const uint32_t levels = format == 4 ? 4 : format == 5 ? 16 : 64;
