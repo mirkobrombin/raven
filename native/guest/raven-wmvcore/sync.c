@@ -229,3 +229,57 @@ static HRESULT most(const stream *item, BOOL stored, DWORD *out)
 }
 static HRESULT WINAPI sync_most(IWMSyncReader2 *face, DWORD number, DWORD *out) { WITH_FILM(most(output_numbered(&self->film, number), FALSE, out)); }
 static HRESULT WINAPI sync_most_stored(IWMSyncReader2 *face, WORD number, DWORD *out) { WITH_FILM(most(stream_numbered(&self->film, number), TRUE, out)); }
+
+static HRESULT set_allocator(stream *item, BOOL stored, IWMReaderAllocatorEx *allocator)
+{
+	if (!item)
+		return E_INVALIDARG;
+	if (allocator)
+		IWMReaderAllocatorEx_AddRef(allocator);
+	if (item->allocators[stored])
+		IWMReaderAllocatorEx_Release(item->allocators[stored]);
+	item->allocators[stored] = allocator;
+	return S_OK;
+}
+static HRESULT give_allocator(const stream *item, BOOL stored, IWMReaderAllocatorEx **out)
+{
+	if (!item || !out)
+		return E_INVALIDARG;
+	if ((*out = item->allocators[stored]))
+		IWMReaderAllocatorEx_AddRef(*out);
+	return S_OK;
+}
+static HRESULT WINAPI sync_set_allocator(IWMSyncReader2 *face, DWORD number, IWMReaderAllocatorEx *allocator)
+{
+	WITH_FILM(set_allocator(output_numbered(&self->film, number), FALSE, allocator));
+}
+static HRESULT WINAPI sync_allocator(IWMSyncReader2 *face, DWORD number, IWMReaderAllocatorEx **out)
+{
+	WITH_FILM(give_allocator(output_numbered(&self->film, number), FALSE, out));
+}
+static HRESULT WINAPI sync_set_stored_allocator(IWMSyncReader2 *face, DWORD number, IWMReaderAllocatorEx *allocator)
+{
+	WITH_FILM(set_allocator(stream_numbered(&self->film, (WORD)number), TRUE, allocator));
+}
+static HRESULT WINAPI sync_stored_allocator(IWMSyncReader2 *face, DWORD number, IWMReaderAllocatorEx **out)
+{
+	WITH_FILM(give_allocator(stream_numbered(&self->film, (WORD)number), TRUE, out));
+}
+
+static const IWMSyncReader2Vtbl sync_table = {sync_query, sync_reference, sync_release, sync_open, sync_close, sync_range, sync_frames, sync_next, sync_select,
+	sync_selected, sync_set_compressed, sync_compressed, sync_setting, sync_set_setting, sync_outputs, sync_output, sync_set_output, sync_formats, sync_format,
+	sync_output_of, sync_stream_of, sync_most, sync_most_stored, sync_open_stream, sync_timecodes, sync_frames_ex, sync_set_allocator, sync_allocator,
+	sync_set_stored_allocator, sync_stored_allocator};
+
+HRESULT make_sync_reader(IWMSyncReader **out)
+{
+	reader *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = (IWMSyncReader2Vtbl *)&sync_table;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	begin_film(&self->film, (IUnknown *)&self->face);
+	*out = (IWMSyncReader *)&self->face;
+	return S_OK;
+}
