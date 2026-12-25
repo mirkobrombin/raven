@@ -330,3 +330,59 @@ static BOOL fits(REFCLSID class, ULONG count, const CATID *implemented, ULONG al
 	IEnumGUID_Release(needs);
 	return found;
 }
+
+static HRESULT STDMETHODCALLTYPE information_classes(ICatInformation *face, ULONG count, const CATID implemented[], ULONG allowed,
+	const CATID required[], IEnumGUID **out)
+{
+	WCHAR name[GUID_ROOM + 1];
+	List *list;
+	HKEY key;
+	if (!out || !count || (count != ~0U && !implemented) || (allowed && allowed != ~0U && !required))
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!(list = make_list(guid_faces, sizeof(GUID))))
+		return E_OUTOFMEMORY;
+	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, L"CLSID", 0, KEY_READ, &key)) {
+		for (DWORD at = 0;; ++at) {
+			DWORD length = ARRAYSIZE(name);
+			const LSTATUS failure = RegEnumKeyExW(key, at, name, &length, NULL, NULL, NULL, NULL);
+			CLSID class;
+			if (failure && failure != ERROR_MORE_DATA)
+				break;
+			if (!failure && SUCCEEDED(CLSIDFromString(name, &class)) && fits(&class, count, implemented, allowed, required))
+				append(list, &class);
+		}
+		RegCloseKey(key);
+	}
+	return raven_hand_out(list, &IID_IEnumGUID, (void **)out);
+}
+
+static HRESULT STDMETHODCALLTYPE information_is(ICatInformation *face, REFCLSID class, ULONG count, const CATID implemented[], ULONG allowed,
+	const CATID required[])
+{
+	if ((count && count != ~0U && !implemented) || (allowed && allowed != ~0U && !required))
+		return E_POINTER;
+	return fits(class, count, implemented, allowed, required) ? S_OK : S_FALSE;
+}
+
+static HRESULT STDMETHODCALLTYPE information_implemented(ICatInformation *face, REFCLSID class, IEnumGUID **out)
+{
+	return class && out ? read_categories(class, IMPLEMENTED, out) : E_POINTER;
+}
+
+static HRESULT STDMETHODCALLTYPE information_required(ICatInformation *face, REFCLSID class, IEnumGUID **out)
+{
+	return class && out ? read_categories(class, REQUIRED, out) : E_POINTER;
+}
+
+static const ICatRegisterVtbl registrar_methods = {UNKNOWN_METHODS, registrar_add, registrar_remove, registrar_implements, registrar_implements_not,
+	registrar_needs, registrar_needs_not};
+static const ICatInformationVtbl information_methods = {UNKNOWN_METHODS, information_categories, information_describe, information_classes,
+	information_is, information_implemented, information_required};
+static const FaceEntry manager_faces[] = {FACE(Manager, registrar, IID_ICatRegister, registrar_methods),
+	FACE(Manager, information, IID_ICatInformation, information_methods), NO_FACE};
+
+HRESULT raven_make_category_manager(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(Manager), manager_faces, NULL), iid, out);
+}
