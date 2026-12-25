@@ -216,3 +216,82 @@ static HRESULT make_command(connection *on, const request *what, ICommandText **
 	}
 	return S_OK;
 }
+
+HRESULT run_request(connection *on, const request *what, LONG *affected, IUnknown **rows, execution **out)
+{
+	execution *const self = allocate(sizeof *self);
+	IAccessor *accessors = NULL;
+	HACCESSOR accessor = 0;
+	DBROWCOUNT count = DB_COUNTUNAVAILABLE;
+	ICommandText *command = NULL;
+	DBPARAMS parameters = {0};
+	HRESULT status;
+	int index;
+	*affected = -1;
+	*rows = NULL;
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->references = 1;
+	SetErrorInfo(0, NULL);
+	status = make_command(on, what, &command);
+	if (SUCCEEDED(status) && what->count) {
+		self->slots = allocate(what->count * sizeof *self->slots);
+		self->arguments = allocate(what->count * sizeof *self->arguments);
+		if (self->slots && self->arguments) {
+			CopyMemory(self->arguments, what->arguments, what->count * sizeof *self->arguments);
+			self->count = what->count;
+			for (index = 0; index < self->count; ++index)
+				if (self->arguments[index].keeper)
+					object_add(self->arguments[index].keeper);
+			status = bind_arguments(command, self, &accessor, &accessors);
+			parameters.pData = self->slots;
+			parameters.cParamSets = 1;
+			parameters.hAccessor = accessor;
+		} else {
+			status = E_OUTOFMEMORY;
+		}
+	}
+	if (SUCCEEDED(status)) {
+		DBPARAMS *const given = what->count ? &parameters : NULL;
+		if (what->no_rows) {
+			status = ICommandText_Execute(command, NULL, &IID_NULL, given, &count, NULL);
+		} else {
+			status = ICommandText_Execute(command, NULL, &IID_IMultipleResults, given, &count, (IUnknown **)&self->results);
+			if (status == E_NOINTERFACE || status == DB_E_MULTIPLESTORAGE)
+				status = ICommandText_Execute(command, NULL, &IID_IRowset, given, &count, rows);
+		}
+	}
+	if (accessors) {
+		if (accessor)
+			IAccessor_ReleaseAccessor(accessors, accessor, NULL);
+		IAccessor_Release(accessors);
+	}
+	self->command = (IUnknown *)command;
+	if (FAILED(status)) {
+		for (index = 0; index < self->count; ++index)
+			self->arguments[index].out = NULL;
+		execution_drop(self);
+		return provider_failed(on, status);
+	}
+	*affected = count == DB_COUNTUNAVAILABLE ? -1 : (LONG)count;
+	if (self->results && FAILED(status = execution_next(self, affected, rows))) {
+		execution_drop(self);
+		return provider_failed(on, status);
+	}
+	*out = self;
+	return S_OK;
+}
+
+HRESULT execution_next(execution *self, LONG *affected, IUnknown **rows)
+{
+	DBROWCOUNT count = DB_COUNTUNAVAILABLE;
+	HRESULT status;
+	*rows = NULL;
+	*affected = -1;
+	if (!self || !self->results)
+		return DB_S_NORESULT;
+	status = IMultipleResults_GetResult(self->results, NULL, DBRESULTFLAG_DEFAULT, &IID_IRowset, &count, rows);
+	*affected = count == DB_COUNTUNAVAILABLE ? -1 : (LONG)count;
+	return status;
+}
