@@ -502,3 +502,77 @@ static node *labelled(node *element)
 			return one;
 	return NULL;
 }
+
+void click_element(node *element, happening *what)
+{
+	document *const page = element->page;
+	node *link, *field = element, *target;
+	object_add(&page->base.base);
+	object_add(&element->base);
+	while (field && !(field->type == NODE_ELEMENT && field->tag->flags & TAG_FIELD))
+		field = field->parent;
+	if (!(field && is_disabled(field)) && fire(&element->base, what)) {
+		if (field) {
+			click_field(field);
+		} else if ((link = link_of(element, what->x + page->scroll_x, what->y + page->scroll_y))) {
+			const WCHAR *const target_name = attribute_of(link, L"target");
+			const node *base = target_name ? NULL : &page->base;
+			while (base && !(is_tag(base, L"base") && attribute_of(base, L"target")))
+				base = node_after((node *)base, &page->base);
+			navigate(page, attribute_of(link, L"href"), what->shift ? L"_blank" : base ? attribute_of(base, L"target") : target_name);
+		} else if ((target = labelled(element)) && target != element && !is_disabled(target)) {
+			happening again = {L"click"};
+			set_focus(page, target);
+			click_element(target, &again);
+		}
+	}
+	object_drop(&element->base);
+	object_drop(&page->base.base);
+}
+
+/* ---- the pointer ---- */
+
+static void set_keys(happening *what)
+{
+	what->shift = GetKeyState(VK_SHIFT) < 0;
+	what->control = GetKeyState(VK_CONTROL) < 0;
+	what->alt = GetKeyState(VK_MENU) < 0;
+}
+
+static BOOL send_pointer(node *to, const WCHAR *type, int x, int y, int button)
+{
+	happening what = {type, x, y, button};
+	set_keys(&what);
+	return fire(&to->base, &what);
+}
+
+static BOOL holds(node *outer, node *inner) { return outer && inner && node_within(inner, outer); }
+
+/* The words an element shows when the pointer rests on it. */
+static const WCHAR *hint_of(const node *one)
+{
+	for (; one && one->type == NODE_ELEMENT; one = one->parent) {
+		if (attribute_of(one, L"title"))
+			return attribute_of(one, L"title");
+		if (is_tag(one, L"img") && attribute_of(one, L"alt"))
+			return attribute_of(one, L"alt");
+	}
+	return NULL;
+}
+
+static void show_hint(document *page, const node *over)
+{
+	const WCHAR *const text = hint_of(over);
+	TTTOOLINFOW tool = {sizeof tool, TTF_IDISHWND | TTF_SUBCLASS, page->window, (UINT_PTR)page->window};
+	if (!page->tip) {
+		if (!text || !*text)
+			return;
+		page->tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, 0, 0, 0, 0, page->window, NULL, module, NULL);
+		tool.lpszText = (WCHAR *)L"";
+		SendMessageW(page->tip, TTM_ADDTOOLW, 0, (LPARAM)&tool);
+		SendMessageW(page->tip, TTM_SETMAXTIPWIDTH, 0, 400);
+	}
+	SendMessageW(page->tip, TTM_POP, 0, 0);
+	tool.lpszText = (WCHAR *)(text ? text : L"");
+	SendMessageW(page->tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&tool);
+}
