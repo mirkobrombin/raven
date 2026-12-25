@@ -349,3 +349,90 @@ typedef struct {
 	IUnknown face;
 	profile profile;
 } own_profile;
+
+static HRESULT WINAPI own_query(IUnknown *face, REFIID iid, void **out)
+{
+	own_profile *const self = (own_profile *)face;
+	*out = same(iid, &IID_IUnknown) ? (void *)face :
+		same(iid, &IID_IWMProfile) || same(iid, &IID_IWMProfile2) || same(iid, &IID_IWMProfile3) ? (void *)&self->profile.face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IUnknown_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI own_reference(IUnknown *self) { return (ULONG)InterlockedIncrement(&((own_profile *)self)->profile.references); }
+static ULONG WINAPI own_release(IUnknown *face)
+{
+	own_profile *const self = (own_profile *)face;
+	const LONG left = InterlockedDecrement(&self->profile.references);
+	if (!left) {
+		empty_profile(&self->profile);
+		LocalFree(self);
+	}
+	return (ULONG)left;
+}
+static const IUnknownVtbl own_table = {own_query, own_reference, own_release};
+
+typedef struct {
+	IWMProfileManager2 face;
+	IWMCodecInfo3 codecs;
+	LONG references;
+	WMT_VERSION version;
+} manager;
+
+static manager *of_codecs(IWMCodecInfo3 *self) { return CONTAINING_RECORD(self, manager, codecs); }
+
+static HRESULT WINAPI manager_query(IWMProfileManager2 *self, REFIID iid, void **out)
+{
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IWMProfileManager) || same(iid, &IID_IWMProfileManager2) ? (void *)self :
+		same(iid, &IID_IWMCodecInfo) || same(iid, &IID_IWMCodecInfo2) || same(iid, &IID_IWMCodecInfo3) ? (void *)&((manager *)self)->codecs : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IWMProfileManager2_AddRef(self);
+	return S_OK;
+}
+static ULONG WINAPI manager_reference(IWMProfileManager2 *self) { return (ULONG)InterlockedIncrement(&((manager *)self)->references); }
+static ULONG WINAPI manager_release(IWMProfileManager2 *self)
+{
+	const LONG left = InterlockedDecrement(&((manager *)self)->references);
+	if (!left)
+		LocalFree(self);
+	return (ULONG)left;
+}
+static HRESULT WINAPI manager_empty(IWMProfileManager2 *self, WMT_VERSION version, IWMProfile **out)
+{
+	own_profile *const made = out ? LocalAlloc(LPTR, sizeof *made) : NULL;
+	if (!made)
+		return out ? E_OUTOFMEMORY : E_INVALIDARG;
+	made->face.lpVtbl = (IUnknownVtbl *)&own_table;
+	begin_profile(&made->profile, &made->face);
+	made->profile.references = 1;
+	*out = (IWMProfile *)&made->profile.face;
+	return S_OK;
+}
+/* The profiles Windows brings are recipes for its encoders, which are not here. */
+static HRESULT WINAPI manager_by_id(IWMProfileManager2 *self, REFGUID id, IWMProfile **out) { return NS_E_INVALIDPROFILE; }
+static HRESULT WINAPI manager_by_data(IWMProfileManager2 *self, const WCHAR *data, IWMProfile **out) { return NS_E_INVALIDPROFILE; }
+static HRESULT WINAPI manager_save(IWMProfileManager2 *self, IWMProfile *from, WCHAR *to, DWORD *room) { return E_NOTIMPL; }
+static HRESULT WINAPI manager_count(IWMProfileManager2 *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return S_OK;
+}
+static HRESULT WINAPI manager_system(IWMProfileManager2 *self, DWORD index, IWMProfile **out) { return E_INVALIDARG; }
+static HRESULT WINAPI manager_version(IWMProfileManager2 *self, WMT_VERSION *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = ((manager *)self)->version;
+	return S_OK;
+}
+static HRESULT WINAPI manager_set_version(IWMProfileManager2 *self, WMT_VERSION version)
+{
+	((manager *)self)->version = version;
+	return S_OK;
+}
+static const IWMProfileManager2Vtbl manager_table = {manager_query, manager_reference, manager_release, manager_empty, manager_by_id, manager_by_data,
+	manager_save, manager_count, manager_system, manager_version, manager_set_version};
