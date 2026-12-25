@@ -185,3 +185,60 @@ static HRESULT WINAPI store_insert_object(ITextStoreACP *iface, DWORD flags, IDa
 
 static HRESULT WINAPI store_attributes(ITextStoreACP *iface, DWORD flags, ULONG count, const TS_ATTRID *names) { return S_OK; }
 static HRESULT WINAPI store_attributes_at(ITextStoreACP *iface, LONG at, ULONG count, const TS_ATTRID *names, DWORD flags) { return S_OK; }
+
+static HRESULT WINAPI store_transition(ITextStoreACP *iface, LONG from, LONG halt, ULONG count, const TS_ATTRID *names, DWORD flags, LONG *next, BOOL *found, LONG *offset)
+{
+	*next = halt;
+	*found = FALSE;
+	*offset = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_retrieve(ITextStoreACP *iface, ULONG count, TS_ATTRVAL *values, ULONG *fetched)
+{
+	*fetched = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_end(ITextStoreACP *iface, LONG *out)
+{
+	*out = ((store *)iface)->length;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_view(ITextStoreACP *iface, TsViewCookie *out)
+{
+	*out = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_point(ITextStoreACP *iface, TsViewCookie view, const POINT *point, DWORD flags, LONG *out) { return TS_E_NOLAYOUT; }
+static HRESULT WINAPI store_area(ITextStoreACP *iface, TsViewCookie view, LONG from, LONG to, RECT *out, BOOL *clipped) { return TS_E_NOLAYOUT; }
+
+static HRESULT WINAPI store_screen(ITextStoreACP *iface, TsViewCookie view, RECT *out)
+{
+	*out = (RECT){0};
+	return S_OK;
+}
+
+static HRESULT WINAPI store_window(ITextStoreACP *iface, TsViewCookie view, HWND *out)
+{
+	*out = NULL;
+	return S_OK;
+}
+
+HRESULT create_store(ITextStoreACP **out)
+{
+	static ITextStoreACPVtbl methods = {store_ITextStoreACP_iface_query, store_ITextStoreACP_iface_add, store_ITextStoreACP_iface_release, store_advise,
+		store_unadvise, store_lock, store_status, store_query, store_selection, store_select, store_text, store_set, store_formatted, store_embedded,
+		store_may_embed, store_embed, store_insert, store_insert_object, store_attributes, store_attributes_at, store_attributes_at, store_transition,
+		store_retrieve, store_end, store_view, store_point, store_area, store_screen, store_window};
+	store *const self = ALLOC(sizeof *self);
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (store){{&methods}, 1};
+	InterlockedIncrement(&objects);
+	*out = &self->ITextStoreACP_iface;
+	return S_OK;
+}
