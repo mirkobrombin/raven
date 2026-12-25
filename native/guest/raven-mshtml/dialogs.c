@@ -94,3 +94,54 @@ static WORD *put_words(WORD *at, const WCHAR *text)
 		;
 	return at;
 }
+
+static WORD *put_item(WORD *at, WORD id, WORD kind, DWORD style, short x, short y, short width, short height, const WCHAR *text)
+{
+	DLGITEMTEMPLATE *item;
+	at = (WORD *)(((ULONG_PTR)at + 3) & ~(ULONG_PTR)3);
+	item = (DLGITEMTEMPLATE *)at;
+	item->style = style | WS_CHILD | WS_VISIBLE;
+	item->dwExtendedStyle = 0;
+	item->x = x;
+	item->y = y;
+	item->cx = width;
+	item->cy = height;
+	item->id = id;
+	at = (WORD *)(item + 1);
+	*at++ = 0xffff;
+	*at++ = kind;
+	at = put_words(at, text);
+	*at++ = 0;
+	return at;
+}
+
+BSTR ask_text(document *page, const WCHAR *text, const WCHAR *otherwise)
+{
+	enum { BUTTON = 0x80, EDIT = 0x81, STATIC = 0x82 };
+	question asked = {text, otherwise};
+	DWORD room[256] = {0};
+	DLGTEMPLATE *const made = (DLGTEMPLATE *)room;
+	WORD *at = (WORD *)(made + 1);
+	made->style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT;
+	made->cdit = 4;
+	made->cx = 230;
+	made->cy = 80;
+	*at++ = 0;
+	*at++ = 0;
+	at = put_words(at, L"Explorer User Prompt");
+	*at++ = 8;
+	at = put_words(at, L"MS Shell Dlg");
+	at = put_item(at, WORDS, STATIC, SS_LEFT | SS_NOPREFIX, 7, 7, 160, 40, L"");
+	at = put_item(at, FIELD, EDIT, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 7, 58, 216, 14, L"");
+	at = put_item(at, IDOK, BUTTON, BS_DEFPUSHBUTTON | WS_TABSTOP, 173, 7, 50, 14, L"OK");
+	put_item(at, IDCANCEL, BUTTON, BS_PUSHBUTTON | WS_TABSTOP, 173, 25, 50, 14, L"Cancel");
+	return DialogBoxIndirectParamW(module, made, owner_of_page(page), question_proc, (LPARAM)&asked) == IDOK ? asked.answer : NULL;
+}
+
+/* ---- windows with a page within ---- */
+
+typedef struct {
+	document *page;
+	HWND owner;
+	BOOL modal, program, done;
+} frame;
