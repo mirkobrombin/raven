@@ -789,3 +789,97 @@ static HRESULT new_adjacency(const blend_work *own, const DWORD *adjacency, DWOR
 	FREE(joined);
 	return result;
 }
+
+static HRESULT convert(const skin *self, ID3DXMesh *in, DWORD options, BOOL indexed, DWORD palette, const DWORD *adjacency_in, DWORD *adjacency_out,
+	DWORD *face_remap, ID3DXBuffer **vertex_remap, DWORD *most, DWORD *combination_count, ID3DXBuffer **combinations, ID3DXMesh **out)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	blend_work own = {0};
+	IDirect3DDevice9 *device;
+	ID3DXMesh *made = NULL;
+	ID3DXBuffer *table = NULL;
+	DWORD *attributes;
+	if (vertex_remap)
+		*vertex_remap = NULL;
+	if (!in || !out || !combination_count || !combinations || (indexed && (!palette || palette > 256)) || in->lpVtbl->GetNumVertices(in) != self->vertices)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	*combinations = NULL;
+	own.faces = in->lpVtbl->GetNumFaces(in);
+	own.vertices = self->vertices;
+	own.indices = read_indices((ID3DXBaseMesh *)in);
+	own.attributes = ALLOC(own.faces * sizeof *own.attributes);
+	own.group_of = ALLOC(own.faces * sizeof *own.group_of);
+	own.order = ALLOC(own.faces * sizeof *own.order);
+	HRESULT result = own.indices && own.attributes && own.group_of && own.order ? list_influences(self, &own.all) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && SUCCEEDED(result = in->lpVtbl->LockAttributeBuffer(in, D3DLOCK_READONLY, &attributes))) {
+		memcpy(own.attributes, attributes, own.faces * sizeof *attributes);
+		in->lpVtbl->UnlockAttributeBuffer(in);
+	}
+	if (SUCCEEDED(result)) {
+		own.room = indexed ? palette : BLENDED;
+		if (!indexed) {
+			/* No group needs room for more bones than the face with the most of them. */
+			DWORD *const bones = ALLOC(MAX(own.all.most, 1) * 3 * sizeof *bones), widest = 1;
+			float *const weights = ALLOC(MAX(own.all.most, 1) * 3 * sizeof *weights);
+			for (DWORD face = 0; bones && weights && face < own.faces; ++face)
+				widest = MAX(widest, face_bones(&own.all, &own.indices[face * 3], bones, weights));
+			result = bones && weights ? D3D_OK : E_OUTOFMEMORY;
+			own.room = MIN(widest, BLENDED);
+			FREE(bones);
+			FREE(weights);
+		}
+		own.most = indexed ? MIN(MAX(own.all.most, 1), BLENDED) : own.room;
+	}
+	if (SUCCEEDED(result))
+		result = group_faces(&own, indexed);
+	if (SUCCEEDED(result))
+		result = order_groups(&own, options);
+	if (SUCCEEDED(result))
+		result = place_vertices(&own);
+	if (SUCCEEDED(result))
+		result = blended_declaration(in, own.most, indexed, declaration);
+	if (SUCCEEDED(result) && SUCCEEDED(result = in->lpVtbl->GetDevice(in, &device))) {
+		const DWORD kept = (options & 0x1ffff & ~(DWORD)D3DXMESH_VB_SHARE) | (own.new_vertices > 0xffff ? D3DXMESH_32BIT : 0);
+		result = D3DXCreateMesh(own.faces, own.new_vertices, kept, declaration, device, &made);
+		IDirect3DDevice9_Release(device);
+	}
+	if (SUCCEEDED(result))
+		result = fill_blended(&own, in, made, indexed, declaration);
+	if (SUCCEEDED(result))
+		result = make_table(&own, made, own.room, &table);
+	if (SUCCEEDED(result) && adjacency_out)
+		result = new_adjacency(&own, adjacency_in, adjacency_out);
+	if (SUCCEEDED(result) && vertex_remap && SUCCEEDED(result = D3DXCreateBuffer(own.new_vertices * sizeof(DWORD), vertex_remap)))
+		memcpy(ID3DXBuffer_GetBufferPointer(*vertex_remap), own.origins, own.new_vertices * sizeof(DWORD));
+	if (SUCCEEDED(result)) {
+		if (face_remap)
+			memcpy(face_remap, own.order, own.faces * sizeof *face_remap);
+		if (most)
+			*most = own.most;
+		*combination_count = own.group_count;
+		*combinations = table;
+		*out = made;
+	} else {
+		if (table)
+			ID3DXBuffer_Release(table);
+		if (made)
+			made->lpVtbl->Release(made);
+	}
+	end_blend(&own);
+	return result;
+}
+
+static HRESULT WINAPI skin_blended(ID3DXSkinInfo *iface, ID3DXMesh *in, DWORD options, const DWORD *adjacency_in, DWORD *adjacency_out, DWORD *face_remap,
+	ID3DXBuffer **vertex_remap, DWORD *most, DWORD *count, ID3DXBuffer **combinations, ID3DXMesh **out)
+{
+	return convert(SELF(iface), in, options, FALSE, 0, adjacency_in, adjacency_out, face_remap, vertex_remap, most, count, combinations, out);
+}
+
+static HRESULT WINAPI skin_indexed(ID3DXSkinInfo *iface, ID3DXMesh *in, DWORD options, DWORD palette, const DWORD *adjacency_in, DWORD *adjacency_out,
+	DWORD *face_remap, ID3DXBuffer **vertex_remap, DWORD *most, DWORD *count, ID3DXBuffer **combinations, ID3DXMesh **out)
+{
+	return convert(SELF(iface), in, options, TRUE, palette, adjacency_in, adjacency_out, face_remap, vertex_remap, most, count, combinations, out);
+}
+
+/* ---- making one ---- */
