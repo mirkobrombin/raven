@@ -296,6 +296,61 @@ static HRESULT WINAPI sink_stream(IMFMediaSink *self, DWORD index, IMFStreamSink
 	*out = index ? NULL : &stream_face;
 	return index ? MF_E_INVALIDINDEX : S_OK;
 }
+
+static HRESULT WINAPI sink_set_clock(IMFMediaSink *self, IMFPresentationClock *clock)
+{
+	if (clock)
+		IMFPresentationClock_AddRef(clock);
+	if (kept_clock)
+		IMFPresentationClock_Release(kept_clock);
+	kept_clock = clock;
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_clock(IMFMediaSink *self, IMFPresentationClock **out) { return E_NOTIMPL; }
+static HRESULT WINAPI sink_shutdown(IMFMediaSink *self) { return S_OK; }
+
+static IMFMediaSinkVtbl sink_table = {sink_query, sink_reference, sink_release, sink_characteristics, sink_add, sink_remove, sink_count, sink_stream,
+	sink_stream, sink_set_clock, sink_clock, sink_shutdown};
+static IMFMediaSink sink_face = {&sink_table};
+
+static int check_sink(void)
+{
+	MF_SINK_WRITER_STATISTICS seen = {sizeof seen};
+	MFCLOCK_STATE state;
+	IMFStreamDescriptor *descriptor;
+	IMFMediaType *type;
+	IMFSinkWriter *writer;
+	IMFSample *sample;
+	IMFMediaBuffer *buffer;
+	DWORD index;
+	CHECK(MFCreateMediaType(&type) == S_OK && IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio) == S_OK);
+	IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+	CHECK(MFCreateStreamDescriptor(0, 1, &type, &descriptor) == S_OK && IMFStreamDescriptor_GetMediaTypeHandler(descriptor, &kept_type) == S_OK);
+	CHECK(MFCreateSinkWriterFromMediaSink(NULL, NULL, &writer) == E_INVALIDARG);
+	CHECK(MFCreateSinkWriterFromMediaSink(&sink_face, NULL, &writer) == S_OK);
+	CHECK(IMFSinkWriter_AddStream(writer, type, &index) == MF_E_STREAMSINKS_FIXED);
+	CHECK(IMFSinkWriter_SetInputMediaType(writer, 0, type, NULL) == S_OK && IMFSinkWriter_SetInputMediaType(writer, 1, type, NULL) == MF_E_INVALIDSTREAMNUMBER);
+	CHECK(MFCreateSample(&sample) == S_OK && MFCreateMemoryBuffer(16, &buffer) == S_OK && IMFMediaBuffer_SetCurrentLength(buffer, 16) == S_OK);
+	CHECK(IMFSample_AddBuffer(sample, buffer) == S_OK);
+	CHECK(IMFSinkWriter_WriteSample(writer, 0, sample) == MF_E_INVALIDREQUEST);
+	CHECK(IMFSinkWriter_BeginWriting(writer) == S_OK && IMFSinkWriter_BeginWriting(writer) == MF_E_INVALIDREQUEST);
+	CHECK(kept_clock && IMFPresentationClock_GetState(kept_clock, 0, &state) == S_OK && state == MFCLOCK_STATE_RUNNING);
+	for (index = 0; index < 4; ++index)
+		CHECK(IMFSample_SetSampleTime(sample, (LONGLONG)index * TENTH) == S_OK && IMFSinkWriter_WriteSample(writer, 0, sample) == S_OK);
+	CHECK(samples == 4 && last_time == 3 * TENTH);
+	CHECK(IMFSinkWriter_SendStreamTick(writer, 0, 5 * TENTH) == S_OK && ticks == 1);
+	CHECK(IMFSinkWriter_GetStatistics(writer, 0, &seen) == S_OK && seen.qwNumSamplesProcessed == 4 && seen.qwByteCountProcessed == 64);
+	CHECK(IMFSinkWriter_Finalize(writer) == S_OK && segments == 1 && !kept_clock);
+	IMFSinkWriter_Release(writer);
+	IMFMediaBuffer_Release(buffer);
+	IMFSample_Release(sample);
+	IMFMediaTypeHandler_Release(kept_type);
+	IMFStreamDescriptor_Release(descriptor);
+	IMFMediaType_Release(type);
+	return 0;
+}
+
 int raven_entry(void)
 {
 	const WCHAR *line = GetCommandLineW(), *path = line;
@@ -314,6 +369,8 @@ int raven_entry(void)
 	lstrcpyW(name, path);
 	lstrcatW(name, L".mp4");
 	if ((failed = check_mp4(name)))
+		return failed;
+	if ((failed = check_sink()))
 		return failed;
 	CHECK(MFShutdown() == S_OK);
 	return 0;
