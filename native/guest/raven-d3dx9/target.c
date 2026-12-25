@@ -253,3 +253,98 @@ static HRESULT finish_face(to_around *self, DWORD filter)
 	self->face_begun = FALSE;
 	return ID3DXRenderToSurface_EndScene(self->renderer, filter);
 }
+
+static HRESULT WINAPI around_face(ID3DXRenderToEnvMap *iface, D3DCUBEMAP_FACES face, DWORD filter)
+{
+	to_around *const self = (to_around *)iface;
+	IDirect3DSurface9 *surface;
+	if (self->form == AROUND_NOTHING || (UINT)face > 5)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = finish_face(self, filter);
+	if (SUCCEEDED(result))
+		result = IDirect3DCubeTexture9_GetCubeMapSurface(self->cube, face, 0, &surface);
+	if (FAILED(result))
+		return result;
+	result = ID3DXRenderToSurface_BeginScene(self->renderer, surface, NULL);
+	self->face_begun = SUCCEEDED(result);
+	IDirect3DSurface9_Release(surface);
+	return result;
+}
+
+/* The direction a place of a round image shows, by the form of the image; no answer outside the circle. */
+static BOOL direction_at(enum around form, BOOL back, float u, float v, D3DXVECTOR3 *out)
+{
+	const float square = u * u + v * v;
+	if (square > 1)
+		return FALSE;
+	const float side = back ? -1 : 1;
+	if (form == AROUND_SPHERE) {
+		/* What a mirror ball seen from the front reflects. */
+		const float z = root(1 - square);
+		out->x = 2 * z * u;
+		out->y = 2 * z * v;
+		out->z = 1 - 2 * z * z;
+	} else if (form == AROUND_HALVES) {
+		out->x = u;
+		out->y = v;
+		out->z = side * root(1 - square);
+	} else {
+		out->x = 2 * u / (1 + square);
+		out->y = 2 * v / (1 + square);
+		out->z = side * (1 - square) / (1 + square);
+	}
+	return TRUE;
+}
+
+static UINT face_of(const D3DXVECTOR3 *d, float *u, float *v)
+{
+	const float x = d->x < 0 ? -d->x : d->x, y = d->y < 0 ? -d->y : d->y, z = d->z < 0 ? -d->z : d->z;
+	if (x >= y && x >= z) {
+		*u = (d->x > 0 ? -d->z : d->z) / x;
+		*v = -d->y / x;
+		return d->x > 0 ? 0 : 1;
+	}
+	if (y >= z) {
+		*u = d->x / y;
+		*v = (d->y > 0 ? d->z : -d->z) / y;
+		return d->y > 0 ? 2 : 3;
+	}
+	*u = (d->z > 0 ? d->x : -d->x) / z;
+	*v = -d->y / z;
+	return d->z > 0 ? 4 : 5;
+}
+
+static HRESULT make_round(to_around *self, IDirect3DTexture9 *texture, BOOL back, D3DXVECTOR4 *const faces[6])
+{
+	const UINT size = self->desc.Size;
+	IDirect3DSurface9 *surface;
+	D3DSURFACE_DESC desc;
+	HRESULT result = IDirect3DTexture9_GetSurfaceLevel(texture, 0, &surface);
+	if (FAILED(result))
+		return result;
+	IDirect3DSurface9_GetDesc(surface, &desc);
+	D3DXVECTOR4 *const pixels = ALLOC((size_t)desc.Width * desc.Height * sizeof *pixels);
+	for (UINT y = 0; pixels && y < desc.Height; ++y)
+		for (UINT x = 0; x < desc.Width; ++x) {
+			D3DXVECTOR3 direction;
+			float u, v;
+			if (!direction_at(self->form, back, (2 * x + 1.0f) / desc.Width - 1, 1 - (2 * y + 1.0f) / desc.Height, &direction))
+				continue;
+			const UINT face = face_of(&direction, &u, &v);
+			const float column = MIN(MAX((u + 1) * size / 2 - 0.5f, 0.0f), size - 1.0f), row = MIN(MAX((v + 1) * size / 2 - 0.5f, 0.0f), size - 1.0f);
+			const UINT left = (UINT)column, top = (UINT)row, right = MIN(left + 1, size - 1), bottom = MIN(top + 1, size - 1);
+			const float a = column - left, b = row - top, weights[4] = {(1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b};
+			const D3DXVECTOR4 *const corners[4] = {faces[face] + (size_t)top * size + left, faces[face] + (size_t)top * size + right,
+				faces[face] + (size_t)bottom * size + left, faces[face] + (size_t)bottom * size + right};
+			float *const value = (float *)(pixels + (size_t)y * desc.Width + x);
+			for (int corner = 0; corner < 4; ++corner)
+				for (int part = 0; part < 4; ++part)
+					value[part] += weights[corner] * ((const float *)corners[corner])[part];
+		}
+	const RECT whole = {0, 0, (LONG)desc.Width, (LONG)desc.Height};
+	result = pixels ? D3DXLoadSurfaceFromMemory(surface, NULL, NULL, pixels, D3DFMT_A32B32G32R32F, desc.Width * sizeof *pixels, NULL, &whole,
+		D3DX_FILTER_NONE, 0) : E_OUTOFMEMORY;
+	FREE(pixels);
+	IDirect3DSurface9_Release(surface);
+	return result;
+}
