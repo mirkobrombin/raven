@@ -62,3 +62,61 @@ void NativeDesktop::flush_drawn_memory()
 		if (const auto *bitmap = objects.bitmap(handle))
 			memory.give(process, *bitmap);
 }
+
+void NativeDesktop::register_memory_dc(ApiRegistry &registry)
+{
+	// The memory, its format, columns, rows and bytes from one row to the next, a context to be like, the colours of an indexed format, and
+	// the context and the bitmap that are made.
+	registry.add("D3DKMTCreateDCFromMemory", 1, [this](ApiCall &call) {
+		constexpr uint32_t colours = 256, most = 16384;
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const Fields at(call.pointer_width());
+		const auto word = [&](size_t index) { return call.load<uint32_t>(call[0] + at.width + index * 4); };
+		const uint64_t memory = call.load_pointer(call[0]), like = call.load_pointer(call[0] + at.context()), table = call.load_pointer(call[0] + at.colours());
+		const uint32_t width = word(1), height = word(2), pitch = word(3);
+		const auto format = std::find_if(std::begin(formats), std::end(formats), [&](const auto &one) { return one.format == word(0); });
+		if (!memory || memory % 4 || format == std::end(formats) || !width || !height || width > most || height > most || !objects.dc(like))
+			return call.ret(invalid_parameter);
+		const uint32_t row_bytes = width * format->bits / 8;
+		std::vector<uint32_t> palette;
+		if (format->bits == 8) {
+			palette.resize(colours);
+			// PALETTEENTRY has red first, as a COLORREF does.
+			for (uint32_t index = 0; table && index < colours; ++index)
+				palette[index] = call.load<uint32_t>(table + index * 4) & 0xffffff;
+		}
+		const auto context = create_dc(like);
+		const auto handle = context ? allocate_dib(width, height, format->bits, true, std::move(palette)) : 0;
+		if (!handle) {
+			if (context)
+				delete_dc(context);
+			return call.ret(no_memory);
+		}
+		auto &bitmap = *objects.bitmap(handle);
+		bitmap.masks = format->masks;
+		const DrawnMemory drawn{memory, pitch, row_bytes};
+		drawn.take(process, bitmap);
+		drawn_memory.insert_or_assign(handle, drawn);
+		select(context, handle);
+		call.store_pointer(call[0] + at.made_context(), context);
+		call.store_pointer(call[0] + at.made_bitmap(), handle);
+		call.ret(success);
+	});
+	registry.add("D3DKMTDestroyDCFromMemory", 1, [this](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const uint64_t context = call.load_pointer(call[0]), handle = call.load_pointer(call[0] + call.pointer_width());
+		const auto found = drawn_memory.find(handle);
+		const auto *bitmap = objects.bitmap(handle);
+		if (found == drawn_memory.end() || !bitmap || !objects.dc(context))
+			return call.ret(invalid_parameter);
+		found->second.give(process, *bitmap);
+		drawn_memory.erase(found);
+		delete_dc(context);
+		delete_bitmap(handle);
+		call.ret(success);
+	});
+}
+
+}
