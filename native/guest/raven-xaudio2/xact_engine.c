@@ -171,3 +171,88 @@ void tell_wave(xact_wave *wave, BYTE type)
 /* The parameters of a preset in their order in the file. */
 enum { REFLECTIONS_DELAY, REVERB_DELAY, POSITION_LEFT, POSITION_RIGHT, MATRIX_LEFT, MATRIX_RIGHT, EARLY_DIFFUSION, LATE_DIFFUSION, LOW_GAIN, LOW_CUTOFF, HIGH_GAIN, HIGH_CUTOFF, REAR_DELAY, ROOM_FREQUENCY,
 	ROOM_MAIN, ROOM_HF, REFLECTIONS_GAIN, REVERB_GAIN, DECAY_TIME, DENSITY, ROOM_SIZE, WET_DRY_MIX, REVERB_PARAMETERS };
+
+static void set_reverb(xact_engine *engine)
+{
+	const settings *const project = &engine->settings;
+	float value[REVERB_PARAMETERS];
+	if (!engine->reverb || project->presets[0].count < REVERB_PARAMETERS)
+		return;
+	const effect_parameter *const from = project->presets[0].parameters;
+	for (UINT32 at = 0; at < REVERB_PARAMETERS; ++at)
+		value[at] = from[at].value;
+	for (UINT32 at = 0; at < project->curve_count; ++at) {
+		const curve *const its = project->curves + at;
+		const UINT32 parameter = its->parameter - CURVE_EFFECT;
+		if (its->parameter >= CURVE_EFFECT && parameter < REVERB_PARAMETERS && !(project->variables[its->variable].flags & VARIABLE_OF_CUE))
+			value[parameter] = max(from[parameter].low, min(from[parameter].high, curve_at(its, project->variables[its->variable].value)));
+	}
+	if (!memcmp(value, engine->reverb_values, sizeof value))
+		return;
+	memcpy(engine->reverb_values, value, sizeof value);
+	const reverb_parameters set = {.wet_dry_mix = value[WET_DRY_MIX], .reflections_delay = (UINT32)value[REFLECTIONS_DELAY], .reverb_delay = (BYTE)value[REVERB_DELAY], .rear_delay = (BYTE)value[REAR_DELAY],
+		.side_delay = (BYTE)value[REAR_DELAY], .position_left = (BYTE)value[POSITION_LEFT], .position_right = (BYTE)value[POSITION_RIGHT], .matrix_left = (BYTE)value[MATRIX_LEFT],
+		.matrix_right = (BYTE)value[MATRIX_RIGHT], .early_diffusion = (BYTE)value[EARLY_DIFFUSION], .late_diffusion = (BYTE)value[LATE_DIFFUSION], .low_eq_gain = (BYTE)value[LOW_GAIN],
+		.low_eq_cutoff = (BYTE)value[LOW_CUTOFF], .high_eq_gain = (BYTE)value[HIGH_GAIN], .high_eq_cutoff = (BYTE)value[HIGH_CUTOFF], .room_filter_frequency = value[ROOM_FREQUENCY],
+		.room_filter_main = value[ROOM_MAIN], .room_filter_hf = value[ROOM_HF], .reflections_gain = value[REFLECTIONS_GAIN], .reverb_gain = value[REVERB_GAIN], .decay_time = value[DECAY_TIME],
+		.density = value[DENSITY], .room_size = value[ROOM_SIZE]};
+	effect_set_parameters((IXAudio2Voice *)engine->reverb, 0, &set, sizeof set, XAUDIO2_COMMIT_NOW);
+}
+
+/* One channel in, and out what the reverb makes of the speakers there are. */
+static HRESULT make_reverb(xact_engine *engine)
+{
+	IUnknown *effect;
+	HRESULT status = CreateAudioReverb(&effect);
+	if (FAILED(status))
+		return status;
+	XAUDIO2_EFFECT_DESCRIPTOR descriptor = {effect, TRUE, engine->mastering->channels == 6 ? 6 : 1};
+	const XAUDIO2_EFFECT_CHAIN chain = {1, &descriptor};
+	XAUDIO2_SEND_DESCRIPTOR to = {0, &engine->mastering->iface.voice};
+	const XAUDIO2_VOICE_SENDS sends = {1, &to};
+	status = IXAudio2_CreateSubmixVoice(&engine->audio->IXAudio2_iface, &engine->reverb, 1, engine->mastering->rate, 0, 0, &sends, &chain);
+	IUnknown_Release(effect);
+	return status;
+}
+
+/* ---- the clock ---- */
+
+/* What has ended goes only when the program has the engine do its work. */
+static void move_all(xact_engine *engine, BOOL clean)
+{
+	engine->moving = TRUE;
+	set_reverb(engine);
+	for (xact_sound_bank *bank = engine->sound_banks; bank; bank = bank->next)
+		for (xact_cue *each = bank->playing, *next; each; each = next) {
+			move_cue(each);
+			next = each->next;
+			if (clean && each->unowned && each->state & XACT_STOPPED)
+				destroy_cue(each);
+			else if (clean)
+				clean_cue(each);
+		}
+	for (xact_wave *each = engine->waves, *next; each; each = next) {
+		next = each->next;
+		if (each->cue)
+			continue;
+		move_wave(each);
+		if (clean && each->unowned && each->state & XACT_STOPPED)
+			destroy_wave(each);
+	}
+	engine->moving = FALSE;
+	deliver_pending(engine, NULL);
+}
+
+/* It leaves out a turn rather than wait for a program that is inside the engine, which may be ending this very thread. */
+static DWORD WINAPI keep_moving(void *context)
+{
+	xact_engine *const engine = context;
+	while (WaitForSingleObject(engine->quit, TICK) == WAIT_TIMEOUT)
+		if (TryEnterCriticalSection(&engine->lock)) {
+			move_all(engine, FALSE);
+			LeaveCriticalSection(&engine->lock);
+		}
+	return 0;
+}
+
+/* ---- beginning and ending ---- */
