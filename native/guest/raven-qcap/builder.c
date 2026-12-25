@@ -272,3 +272,99 @@ static HRESULT WINAPI builder_find_interface(ICaptureGraphBuilder2 *self, const 
 {
 	return filter && out ? find_interface(category, type, filter, iid, out) : E_POINTER;
 }
+
+/* The pins of a camera are named by what they are for: a program that asks for a preview gets the pin for captures when there is no other. */
+static HRESULT source_pin(IUnknown *source, const GUID *category, const GUID *type, IPin **out, BOOL *split)
+{
+	HRESULT status = find_pin(source, PINDIR_OUTPUT, category, type, TRUE, 0, out);
+	*split = FALSE;
+	if (FAILED(status) && category && (same(category, &PIN_CATEGORY_PREVIEW) || same(category, &PIN_CATEGORY_CAPTURE))) {
+		IPin *other = NULL;
+		/* A source that has no pin with a category is a film, whose pins do for either. */
+		for (int number = 0; SUCCEEDED(find_pin(source, PINDIR_OUTPUT, NULL, type, FALSE, number, &other)); ++number) {
+			const BOOL named = has_category(other, &PIN_CATEGORY_CAPTURE) || has_category(other, &PIN_CATEGORY_PREVIEW);
+			IPin_Release(other);
+			if (named) {
+				*split = same(category, &PIN_CATEGORY_PREVIEW);
+				return *split ? find_pin(source, PINDIR_OUTPUT, &PIN_CATEGORY_CAPTURE, type, TRUE, 0, out) : status;
+			}
+		}
+		status = find_pin(source, PINDIR_OUTPUT, NULL, type, TRUE, 0, out);
+	}
+	return status;
+}
+
+/* From one pin to the first free one of a filter. */
+static HRESULT join(builder *self, IPin *from, IBaseFilter *to)
+{
+	IPin *in = NULL;
+	HRESULT status = pin_of(to, PINDIR_INPUT, NULL, NULL, TRUE, 0, &in);
+	if (FAILED(status))
+		return VFW_E_NOT_FOUND;
+	status = IGraphBuilder_Connect(self->graph, from, in);
+	IPin_Release(in);
+	return status;
+}
+
+static HRESULT WINAPI builder_render(ICaptureGraphBuilder2 *self, const GUID *category, const GUID *type, IUnknown *source, IBaseFilter *between, IBaseFilter *renderer)
+{
+	builder *const with = builder_of(self);
+	IPin *from = NULL;
+	BOOL split;
+	if (!source)
+		return E_POINTER;
+	if (!with->graph)
+		return E_UNEXPECTED;
+	HRESULT status = source_pin(source, category, type, &from, &split);
+	if (FAILED(status))
+		return status;
+	if (between) {
+		status = join(with, from, between);
+		IPin_Release(from);
+		if (FAILED(status) || FAILED(status = pin_of(between, PINDIR_OUTPUT, NULL, NULL, TRUE, 0, &from)))
+			return FAILED(status) ? status : E_FAIL;
+	}
+	const HRESULT made = renderer ? join(with, from, renderer) : IGraphBuilder_Render(with->graph, from);
+	IPin_Release(from);
+	return made == S_OK && split ? VFW_S_NOPREVIEWPIN : made;
+}
+
+/* The times a stream begins and ends at, where its pin can wait for them. */
+static HRESULT WINAPI builder_control(ICaptureGraphBuilder2 *self, const GUID *category, const GUID *type, IBaseFilter *filter, REFERENCE_TIME *start, REFERENCE_TIME *stop, WORD start_cookie, WORD stop_cookie)
+{
+	builder *const with = builder_of(self);
+	IAMStreamControl *control = NULL;
+	if (!filter)
+		return with->graph ? E_NOTIMPL : E_UNEXPECTED;
+	HRESULT status = find_interface(category, type, filter, &IID_IAMStreamControl, (void **)&control);
+	if (FAILED(status))
+		return status;
+	if (start)
+		status = IAMStreamControl_StartAt(control, start, start_cookie);
+	if (SUCCEEDED(status) && stop)
+		status = IAMStreamControl_StopAt(control, stop, FALSE, stop_cookie);
+	IAMStreamControl_Release(control);
+	return status;
+}
+
+/* Room is made by writing a mark after the bytes asked for. */
+static HRESULT WINAPI builder_room(ICaptureGraphBuilder2 *self, LPCOLESTR file, DWORDLONG size)
+{
+	static const char mark[] = "Hello World";
+	LARGE_INTEGER end = {.QuadPart = (LONGLONG)size};
+	DWORD written;
+	if (!file)
+		return E_POINTER;
+	const HANDLE to = CreateFileW(file, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (to == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	const HRESULT status = SetFilePointerEx(to, end, NULL, FILE_BEGIN) && WriteFile(to, mark, sizeof mark - 1, &written, NULL) && SetEndOfFile(to) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	CloseHandle(to);
+	return status;
+}
+
+typedef struct {
+	IAMCopyCaptureFileProgress *tell;
+	int last;
+	BOOL may_leave;
+} copy_state;
