@@ -50,3 +50,93 @@ static WORD attribute_count(const header *self, WORD stream)
 static HRESULT WINAPI info_query(IWMHeaderInfo3 *self, REFIID iid, void **out) { return IUnknown_QueryInterface(of_header(self)->outer, iid, out); }
 static ULONG WINAPI info_reference(IWMHeaderInfo3 *self) { return IUnknown_AddRef(of_header(self)->outer); }
 static ULONG WINAPI info_release(IWMHeaderInfo3 *self) { return IUnknown_Release(of_header(self)->outer); }
+
+static HRESULT WINAPI info_count(IWMHeaderInfo3 *self, WORD stream, WORD *out)
+{
+	const film *const mine = of_header(self);
+	if (!out)
+		return E_INVALIDARG;
+	if (!mine->opened)
+		return NS_E_INVALID_REQUEST;
+	*out = attribute_count(&mine->header, stream);
+	return S_OK;
+}
+static HRESULT WINAPI info_at_ex(IWMHeaderInfo3 *self, WORD stream, WORD index, WCHAR *name, WORD *name_room, WMT_ATTR_DATATYPE *type, WORD *language,
+	BYTE *value, DWORD *length)
+{
+	const film *const mine = of_header(self);
+	const attribute *const item = attribute_at(&mine->header, stream, index);
+	HRESULT status;
+	if (!name_room || !length)
+		return E_INVALIDARG;
+	if (!mine->opened)
+		return NS_E_INVALID_REQUEST;
+	if (!item)
+		return E_INVALIDARG;
+	if (language)
+		*language = item->language;
+	status = short_text(item->name, name, name_room);
+	return FAILED(status) ? status : give_value(item, type, value, length);
+}
+static HRESULT WINAPI info_at(IWMHeaderInfo3 *self, WORD index, WORD *stream, WCHAR *name, WORD *name_room, WMT_ATTR_DATATYPE *type, BYTE *value, WORD *length)
+{
+	DWORD size = length ? *length : 0;
+	const HRESULT status = info_at_ex(self, stream ? *stream : 0, index, name, name_room, type, NULL, value, length ? &size : NULL);
+	if (length)
+		*length = (WORD)min(size, 0xffff);
+	return status;
+}
+static HRESULT WINAPI info_named(IWMHeaderInfo3 *self, WORD *stream, const WCHAR *name, WMT_ATTR_DATATYPE *type, BYTE *value, WORD *length)
+{
+	const film *const mine = of_header(self);
+	const attribute *item;
+	WORD index;
+	if (!name || !length)
+		return E_INVALIDARG;
+	if (!mine->opened)
+		return NS_E_INVALID_REQUEST;
+	for (index = 0; (item = attribute_at(&mine->header, stream ? *stream : 0, index)); ++index)
+		if (!lstrcmpiW(item->name, name)) {
+			DWORD size = *length;
+			const HRESULT status = give_value(item, type, value, &size);
+			*length = (WORD)min(size, 0xffff);
+			if (stream)
+				*stream = item->stream;
+			return status;
+		}
+	return ASF_NOT_FOUND;
+}
+static HRESULT WINAPI info_indices(IWMHeaderInfo3 *self, WORD stream, const WCHAR *name, WORD *language, WORD *indices, WORD *count)
+{
+	const film *const mine = of_header(self);
+	const attribute *item;
+	WORD index, found = 0;
+	if (!count)
+		return E_INVALIDARG;
+	if (!mine->opened)
+		return NS_E_INVALID_REQUEST;
+	for (index = 0; (item = attribute_at(&mine->header, stream, index)); ++index)
+		if ((!name || !lstrcmpiW(item->name, name)) && (!language || item->language == *language)) {
+			if (indices && found < *count)
+				indices[found] = index;
+			++found;
+		}
+	index = *count;
+	*count = found;
+	return indices && index < found ? ASF_BUFFER_TOO_SMALL : S_OK;
+}
+
+static HRESULT WINAPI info_set(IWMHeaderInfo3 *self, WORD stream, const WCHAR *name, WMT_ATTR_DATATYPE type, const BYTE *value, WORD length)
+{
+	return NS_E_ATTRIBUTE_READ_ONLY;
+}
+static HRESULT WINAPI info_modify(IWMHeaderInfo3 *self, WORD stream, WORD index, WMT_ATTR_DATATYPE type, WORD language, const BYTE *value, DWORD length)
+{
+	return NS_E_ATTRIBUTE_READ_ONLY;
+}
+static HRESULT WINAPI info_add(IWMHeaderInfo3 *self, WORD stream, const WCHAR *name, WORD *index, WMT_ATTR_DATATYPE type, WORD language, const BYTE *value,
+	DWORD length)
+{
+	return NS_E_ATTRIBUTE_READ_ONLY;
+}
+static HRESULT WINAPI info_delete(IWMHeaderInfo3 *self, WORD stream, WORD index) { return NS_E_ATTRIBUTE_READ_ONLY; }
