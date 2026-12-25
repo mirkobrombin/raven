@@ -279,3 +279,81 @@ static HRESULT WINAPI points_QueryInterface(IEnumConnectionPoints *face, REFIID 
 }
 
 static ULONG WINAPI points_AddRef(IEnumConnectionPoints *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, points_walker, face)->references); }
+
+static ULONG WINAPI points_Release(IEnumConnectionPoints *face)
+{
+	points_walker *const self = CONTAINING_RECORD(face, points_walker, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		IConnectionPointContainer_Release(self->of->owner);
+		release_memory(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI points_Next(IEnumConnectionPoints *face, ULONG count, IConnectionPoint **out, ULONG *given)
+{
+	points_walker *const self = CONTAINING_RECORD(face, points_walker, face);
+	ULONG got = 0;
+	if (!out)
+		return E_POINTER;
+	for (; got < count && self->next < 2; ++got) {
+		out[got] = &self->of->points[self->next++].face;
+		IConnectionPoint_AddRef(out[got]);
+	}
+	if (given)
+		*given = got;
+	return got == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI points_Skip(IEnumConnectionPoints *face, ULONG count)
+{
+	points_walker *const self = CONTAINING_RECORD(face, points_walker, face);
+	const ULONG left = 2 - self->next;
+	self->next += min(count, left);
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI points_Reset(IEnumConnectionPoints *face)
+{
+	CONTAINING_RECORD(face, points_walker, face)->next = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI points_Clone(IEnumConnectionPoints *face, IEnumConnectionPoints **out)
+{
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
+
+static IEnumConnectionPointsVtbl points_methods = {points_QueryInterface, points_AddRef, points_Release, points_Next, points_Skip, points_Reset, points_Clone};
+
+HRESULT sinks_points(struct sinks **self, IConnectionPointContainer *owner, int which, IEnumConnectionPoints **out)
+{
+	points_walker *made;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status = start(self, owner, which)))
+		return status;
+	if (!(made = allocate(sizeof *made)))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &points_methods;
+	made->references = 1;
+	made->of = *self;
+	IConnectionPointContainer_AddRef(owner);
+	*out = &made->face;
+	return S_OK;
+}
+
+/* telling */
+
+enum { MOST_ARGUMENTS = 8, FIRST_OF_RECORDSETS = 9 };
+
+/* The event's place in the table of functions, behind those of IUnknown. Commits stand before rollbacks there. */
+static int table_place(DISPID event)
+{
+	return 3 + (event >= FIRST_OF_RECORDSETS ? event - FIRST_OF_RECORDSETS : event == 2 ? 3 : event == 3 ? 2 : event);
+}
