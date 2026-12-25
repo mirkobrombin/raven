@@ -332,3 +332,90 @@ static void read_later_factors(bits *from, const layer3_frame *about, granule *t
 		}
 	}
 }
+
+/* The whole numbers of the spectrum; each stands for its power of four thirds. */
+static void read_values(bits *from, granule *to, int end)
+{
+	static const BYTE book_of[32] = {0, 0, 1, 2, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 12, 13, 13, 13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14}, more[32] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11, 13};
+	int at = 0;
+	memset(to->values, 0, sizeof to->values);
+	to->used = 0;
+	for (; at < to->pairs * 2 && from->at < end; at += 2) {
+		const int table = to->tables[at < to->parts[0] ? 0 : at < to->parts[1] ? 1 : 2];
+		if (!table || table == 4 || table == 14)
+			continue;
+		const int code = take_code(from, book_of[table]);
+		for (int index = 0; index < 2; ++index) {
+			int value = index ? code & 15 : code >> 4;
+			if (value == 15 && more[table])
+				value += take(from, more[table]);
+			if (!value)
+				continue;
+			to->values[at + index] = take(from, 1) ? -made.powers[value] : made.powers[value];
+			to->used = at + index + 1;
+		}
+	}
+	for (at = to->pairs * 2; at <= 572 && from->at < end; at += 4) {
+		const int code = to->last_table ? 15 - (int)take(from, 4) : take_code(from, BOOKS - 1);
+		float four[4] = {0};
+		for (int index = 0; index < 4; ++index)
+			if (code & 8 >> index)
+				four[index] = take(from, 1) ? -1.0f : 1.0f;
+		/* The last code may have ended behind the bits there are, and is none then. */
+		if (from->at > end)
+			break;
+		memcpy(to->values + at, four, sizeof four);
+		if (code)
+			to->used = at + 4;
+	}
+}
+
+static float two_to(int quarters)
+{
+	float out = made.quarters[quarters & 3];
+	int whole = quarters >> 2;
+	for (; whole > 0; --whole)
+		out *= 2;
+	for (; whole < 0; ++whole)
+		out *= 0.5f;
+	return out;
+}
+
+static void scale(const layer3_frame *about, granule *of)
+{
+	const WORD *const bands = long_bands[about->rate_index];
+	const BYTE *const shorts = short_bands[about->rate_index];
+	const int step = of->coarse ? 4 : 2, base = of->gain - 210 - (about->middle_side ? 2 : 0);
+	for (int band = 0; band < long_count(about, of); ++band) {
+		const float by = two_to(base - step * (of->long_factors[band] + (of->raise ? raised[band] : 0)));
+		for (int at = bands[band]; at < bands[band + 1]; ++at)
+			of->values[at] *= by;
+	}
+	for (int band = short_start(of); band < 13; ++band) {
+		const int wide = shorts[band + 1] - shorts[band];
+		for (int part = 0; part < 3; ++part) {
+			const float by = two_to(base - 8 * of->lower[part] - step * of->short_factors[band][part]);
+			for (int at = 0; at < wide; ++at)
+				of->values[shorts[band] * 3 + part * wide + at] *= by;
+		}
+	}
+}
+
+/* ---- two channels ---- */
+
+/* How loud a sound is on either side, by its place between them. */
+static void share(const layer3_frame *about, const granule *right, int place, float *out)
+{
+	/* The tangents of the steps of fifteen degrees, as parts of a whole. */
+	static const float parts[7] = {0, 0.211324865f, 0.366025404f, 0.5f, 0.633974596f, 0.788675135f, 1};
+	/* The middle and the side are already the smaller by a root of two. */
+	const float whole = about->middle_side ? made.quarters[2] : 1;
+	if (!about->halved) {
+		out[0] = parts[min(place, 6)] * whole;
+		out[1] = (1 - parts[min(place, 6)]) * whole;
+		return;
+	}
+	const float less = two_to(-((place + 1) / 2) * (right->factors & 1 ? 2 : 1));
+	out[0] = (place & 1 ? less : 1) * whole;
+	out[1] = (place & 1 ? 1 : less) * whole;
+}
