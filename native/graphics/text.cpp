@@ -136,9 +136,10 @@ struct TextRenderer::State {
 		const auto height=int32_t(field(definition,0)),weight=int32_t(field(definition,16));
 		const bool italic=definition[20]!=0;
 		const uint8_t quality=definition[26],pitch=definition[27];
-		std::string name;
+		std::string name; std::u16string full;
 		for (size_t i=0;i<32;++i) {
 			const auto c=field(definition,28+i*2,2); if (!c) break;
+			full.push_back(char16_t(c));
 			name.push_back(c<128 ? char(c>='A' && c<='Z' ? c+32 : c) : '?');
 		}
 		size_t family=0;
@@ -149,26 +150,29 @@ struct TextRenderer::State {
 		const size_t style=(weight>=600 ? 1U : 0U)|(italic ? 2U : 0U);
 		// Dialogs laid out for Tahoma get Raven Sans, which has its widths and heights, when it is bundled. Like Tahoma it has
 		// no italic, so an italic request keeps the upright face.
-		sk_sp<SkTypeface> face;
-		if (name=="tahoma" || name=="ms shell dlg 2" || name=="raven sans")
+		const auto own=library_face(full,name,weight>0 ? uint32_t(weight) : 400,italic);
+		sk_sp<SkTypeface> face=own.face;
+		if (!face && (name=="tahoma" || name=="ms shell dlg 2" || name=="raven sans"))
 			face=styled[3][style&1U];
 		if (!face) face=styled[family][style];
 		if (!face) face=styled[family][0];
 		if (!face) face=faces[family];
 		float size=height<0 ? float(-height) : height>0 ? float(height) : 12.0f;
-		SkFont probe(face,100.0f);
-		SkFontMetrics source; probe.getMetrics(&source);
+		const auto whole=cell(SkFont(face,100.0f));
 		if (height>0) {
 			// A positive height is the whole cell (ascent plus descent); scale so the rounded cell matches it.
-			const float cell=(-source.fAscent+source.fDescent)/100.0f;
-			size=float(height)/cell;
-			SkFont trial(face,size); SkFontMetrics measured; trial.getMetrics(&measured);
-			const float adjusted=float(height)/std::max(1.0f,float(std::lround(-measured.fAscent)+std::lround(measured.fDescent)))*size;
+			size=float(height)/((whole.ascent+whole.descent)/100.0f);
+			const auto measured=cell(SkFont(face,size));
+			const float adjusted=float(height)/std::max(1.0f,float(std::lround(measured.ascent)+std::lround(measured.descent)))*size;
 			if (std::fabs(adjusted-size)<size*0.15f) size=adjusted;
 		}
 		SkFont result(face,std::max(size,1.0f));
 		result.setHinting(SkFontHinting::kFull); result.setSubpixel(false); result.setLinearMetrics(false);
 		result.setEdging(quality==3 ? SkFont::Edging::kAlias : SkFont::Edging::kAntiAlias);
+		if (own.face) {
+			result.setEmbolden(own.embolden);
+			if (own.slant) result.setSkewX(-0.25f);
+		}
 		return result;
 	}
 
@@ -189,6 +193,8 @@ struct TextRenderer::State {
 		else if (name=="liberation mono" || name=="courier new") family=1;
 		else if (name=="liberation serif" || name=="times new roman") family=2;
 		else throw uint32_t(120);
+		// A font of that name the program brought is drawn as it is.
+		if (library_face(std::u16string(name.begin(),name.end()),name,400,false).face) throw uint32_t(120);
 		SkFont result(faces[family],SkScalar(-height));
 		result.setHinting(SkFontHinting::kFull); result.setSubpixel(false); result.setLinearMetrics(false);
 		result.setEdging(SkFont::Edging::kAntiAlias);
@@ -196,9 +202,10 @@ struct TextRenderer::State {
 	}
 };
 
-TextRenderer::TextRenderer(const std::string &directory) : state(std::make_unique<State>())
+TextRenderer::TextRenderer(const std::string &directory,FontLibrary fonts) : state(std::make_unique<State>())
 {
-	auto manager=SkFontMgr_New_Custom_Empty();
+	state->fonts=std::move(fonts);
+	const auto &manager=state->manager;
 	const std::array<const char *,3> files{"LiberationSans-Regular.ttf","LiberationMono-Regular.ttf","LiberationSerif-Regular.ttf"};
 	for (size_t i=0;i<files.size();++i) {
 		state->faces[i]=manager->makeFromFile((directory+"/"+files[i]).c_str());
@@ -313,6 +320,17 @@ struct Resolved {
 	int fallback=-1;
 };
 
+// The glyph of a character, or of a pair of surrogates. The characters of a symbol font lie in the private use area, at the byte that names each.
+static SkGlyphID glyph_of(const SkFont &font,const uint16_t *text,bool pair)
+{
+	SkGlyphID id=0;
+	font.textToGlyphs(text,pair ? 4 : 2,SkTextEncoding::kUTF16,{&id,1});
+	if (id || pair || *text<32 || *text>255) return id;
+	const auto symbol=uint16_t(0xf000|*text);
+	font.textToGlyphs(&symbol,2,SkTextEncoding::kUTF16,{&id,1});
+	return id;
+}
+
 static std::vector<Resolved> logical_glyphs(const SkFont &font,std::span<const uint16_t> text,const std::vector<sk_sp<SkTypeface>> &fallbacks)
 {
 	std::vector<Resolved> result(text.size());
@@ -324,8 +342,7 @@ static std::vector<Resolved> logical_glyphs(const SkFont &font,std::span<const u
 	// Surrogate pairs map to one glyph; the second unit keeps glyph 0 so positions stay unit-indexed.
 	printable.push_back(0);
 	for (size_t i=0;i+1<printable.size();++i) {
-		SkGlyphID id=0;
-		font.textToGlyphs(&printable[i],(printable[i]>=0xd800 && printable[i]<=0xdbff && printable[i+1]>=0xdc00 && printable[i+1]<=0xdfff) ? 4 : 2,SkTextEncoding::kUTF16,{&id,1});
+		SkGlyphID id=glyph_of(font,&printable[i],printable[i]>=0xd800 && printable[i]<=0xdbff && printable[i+1]>=0xdc00 && printable[i+1]<=0xdfff);
 		result[i].id=id;
 		if (id || text[i]<32 || (text[i]>=0xdc00 && text[i]<=0xdfff)) continue;
 		for (size_t index=0;index<fallbacks.size();++index) {
@@ -452,14 +469,13 @@ TextMetrics TextRenderer::logical_metrics(std::span<const uint8_t,92> definition
 	try { return metrics(definition); } catch (const uint32_t &) {}
 	auto font=state->logical(definition); SkFontMetrics source; font.getMetrics(&source);
 	const auto rounded=[](float value) { return int32_t(std::lround(value)); };
-	const auto ascent=rounded(-source.fAscent),descent=rounded(source.fDescent);
+	const auto cell=state->cell(font);
+	const auto ascent=rounded(cell.ascent),descent=rounded(cell.descent);
 	const auto average=source.fAvgCharWidth>0 ? source.fAvgCharWidth : font.getSize()*0.5f;
 	const auto maximum=source.fMaxCharWidth>0 ? source.fMaxCharWidth : font.getSize();
 	// Fixed-pitch faces report no variable-pitch flag.
-	const auto *face=font.getTypeface();
-	const bool fixed=face==state->styled[1][0].get() || face==state->styled[1][1].get() ||
-		face==state->styled[1][2].get() || face==state->styled[1][3].get();
-	return {ascent+descent,ascent,descent,std::max(0,rounded(-source.fAscent+source.fDescent-font.getSize())),rounded(source.fLeading),
+	const bool fixed=state->is_fixed(font.getTypeface());
+	return {ascent+descent,ascent,descent,std::max(0,rounded(cell.ascent+cell.descent-font.getSize())),rounded(cell.leading),
 		rounded(average),rounded(maximum),32,255,31,32,uint8_t(fixed ? 0x36 : 0x27)};
 }
 
