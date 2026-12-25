@@ -269,3 +269,83 @@ HRESULT object_write_name(object *self, const WCHAR *name, VARIANT *value)
 }
 
 /* ---- numbers ---- */
+
+/* The member an object has under a number, from the first interface that has it. */
+static int member_by_id(const object *self, DISPID id)
+{
+	int table, row;
+	for (table = 0; self->kind->faces[table]; ++table)
+		for (row = 0; row < self->kind->faces[table]->count; ++row)
+			if (self->kind->faces[table]->members[row].id == id)
+				return self->kind->faces[table]->members[row].member;
+	return -1;
+}
+
+/* Members no interface of the object has are numbered by their place in the table of names. */
+enum { MEMBER_IDS = 0x3000000 };
+
+static HRESULT find_id(object *self, const WCHAR *name, BOOL exact, BOOL make, DISPID *id)
+{
+	const int index = member_index(name, exact);
+	int own;
+	VARIANT value;
+	if (index >= 0 && has_member(self, index)) {
+		if (!id_by_member(self, index, id))
+			*id = MEMBER_IDS + index;
+		return S_OK;
+	}
+	if ((own = find_extra(self, name, exact)) >= 0) {
+		*id = EXTRA_IDS + own;
+		return S_OK;
+	}
+	VariantInit(&value);
+	if (self->kind->has ? self->kind->has(self, name) : self->kind->find && self->kind->find(self, name, &value)) {
+		VariantClear(&value);
+		own = add_extra(self, name, TRUE);
+	} else if (make) {
+		own = add_extra(self, name, FALSE);
+	} else {
+		*id = DISPID_UNKNOWN;
+		return DISP_E_UNKNOWNNAME;
+	}
+	if (own < 0)
+		return E_OUTOFMEMORY;
+	*id = EXTRA_IDS + own;
+	return S_OK;
+}
+
+/* Gives a value for a call that has arguments beyond it: an item of a list or the call of a function. */
+static HRESULT apply(VARIANT *value, VARIANT *args, int count, VARIANT *out)
+{
+	IDispatch *const to = dispatch_of(value);
+	DISPPARAMS params = {NULL, NULL, count, 0};
+	VARIANT *turned;
+	HRESULT status;
+	int index;
+	if (!to)
+		return DISP_E_MEMBERNOTFOUND;
+	if (!(turned = allocate((count + 1) * sizeof *turned)))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < count; ++index)
+		turned[count - 1 - index] = args[index];
+	params.rgvarg = turned;
+	status = IDispatch_Invoke(to, DISPID_VALUE, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD | DISPATCH_PROPERTYGET, &params, out, NULL, NULL);
+	release_memory(turned);
+	return status;
+}
+
+static HRESULT read_with(HRESULT status, VARIANT *value, VARIANT *args, int count, VARIANT *out)
+{
+	if (SUCCEEDED(status) && count) {
+		VARIANT result;
+		VariantInit(&result);
+		status = apply(value, args, count, &result);
+		VariantClear(value);
+		*value = result;
+	}
+	if (SUCCEEDED(status) && out)
+		*out = *value;
+	else
+		VariantClear(value);
+	return status;
+}
