@@ -481,3 +481,39 @@ static void fill_battery(const class_schema *schema, instance_list *list)
 	put_number(object, L"EstimatedRunTime", power.BatteryLifeTime == (DWORD)-1 ? 71582788 : power.BatteryLifeTime / 60);
 	add_instance(list, object);
 }
+
+static void fill_firmware(const class_schema *schema, instance_list *list)
+{
+	firmware_tables tables;
+	class_object *object;
+	read_firmware(&tables);
+	if (tables.raw && tables.size && (object = make_object(schema, TRUE))) {
+		put_text(object, L"InstanceName", L"SMBiosData");
+		put_number(object, L"Active", 1);
+		put_number(object, L"Used20CallingMethod", tables.raw[0]);
+		put_number(object, L"SmbiosMajorVersion", tables.raw[1]);
+		put_number(object, L"SmbiosMinorVersion", tables.raw[2]);
+		put_number(object, L"DmiRevision", tables.raw[3]);
+		put_number(object, L"Size", tables.size);
+		put_bytes(object, L"SMBiosData", tables.data, tables.size);
+		add_instance(list, object);
+	}
+	wmi_free(tables.raw);
+}
+
+static const class_schema schemas[] = {
+	{L"Win32_PhysicalMemory", PROPERTIES(memory), fill_memory},
+	{L"Win32_PhysicalMemoryArray", PROPERTIES(memory_array), fill_memory_array},
+	{L"Win32_SystemEnclosure", PROPERTIES(enclosure), fill_enclosure},
+	{L"Win32_ComputerSystemProduct", PROPERTIES(product), fill_product},
+	{L"Win32_CacheMemory", PROPERTIES(cache), fill_cache},
+	{L"Win32_SoundDevice", PROPERTIES(sound), fill_sound},
+	{L"Win32_DesktopMonitor", PROPERTIES(monitor), fill_monitors},
+	{L"Win32_DisplayControllerConfiguration", PROPERTIES(controller), fill_controller},
+	{L"Win32_PnPEntity", PROPERTIES(entity), fill_devices},
+	{L"Win32_Keyboard", PROPERTIES(keyboard), fill_devices},
+	{L"Win32_PointingDevice", PROPERTIES(pointer), fill_devices},
+	{L"Win32_Battery", PROPERTIES(battery), fill_battery},
+	{L"MSSmBios_RawSMBiosTables", PROPERTIES(firmware), fill_firmware, .space = L"wmi"},
+};
+const schema_table hardware_classes = {PROPERTIES(schemas)};
