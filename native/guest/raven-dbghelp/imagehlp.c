@@ -185,3 +185,89 @@ API(PLOADED_IMAGE) ImageLoad(PCSTR name, PCSTR path)
 	loaded.Blink = &made->Links;
 	return made;
 }
+
+API(BOOL) ImageUnload(PLOADED_IMAGE image)
+{
+	for (LIST_ENTRY *at = loaded.Flink; at != &loaded; at = at->Flink)
+		if (CONTAINING_RECORD(at, LOADED_IMAGE, Links) == image) {
+			at->Flink->Blink = at->Blink;
+			at->Blink->Flink = at->Flink;
+			const BOOL done = UnMapAndLoad(image);
+			release(image);
+			return done;
+		}
+	return set_error(ERROR_INVALID_HANDLE);
+}
+
+static BOOL read_at(HANDLE file, DWORD at, void *out, DWORD size)
+{
+	DWORD done = 0;
+	return SetFilePointer(file, (LONG)at, NULL, FILE_BEGIN) == at && ReadFile(file, out, size, &done, NULL) && done == size;
+}
+
+static BOOL write_at(HANDLE file, DWORD at, const void *bytes, DWORD size)
+{
+	DWORD done = 0;
+	return SetFilePointer(file, (LONG)at, NULL, FILE_BEGIN) == at && WriteFile(file, bytes, size, &done, NULL) && done == size;
+}
+
+/* The certificates stand after everything else in the file, and an entry of the header says where: not an address but an offset. */
+typedef struct security {
+	DWORD header, entry;
+	IMAGE_DATA_DIRECTORY table;
+} security;
+
+static BOOL find_security(HANDLE file, security *out)
+{
+	IMAGE_DOS_HEADER dos;
+	headers all;
+	if (!read_at(file, 0, &dos, sizeof dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || !read_at(file, (DWORD)dos.e_lfanew, &all, sizeof all) ||
+		all.narrow.Signature != IMAGE_NT_SIGNATURE)
+		return set_error(ERROR_BAD_EXE_FORMAT);
+	out->header = (DWORD)dos.e_lfanew;
+	out->entry = out->header + (DWORD)((BYTE *)directory_of(&all, IMAGE_DIRECTORY_ENTRY_SECURITY) - (BYTE *)&all);
+	out->table = *directory_of(&all, IMAGE_DIRECTORY_ENTRY_SECURITY);
+	return TRUE;
+}
+
+enum { CERTIFICATE_HEADER = 8 };
+
+/* The certificate of this number, its place in the file and its header. */
+static BOOL find_certificate(HANDLE file, DWORD index, security *all, DWORD *at, WIN_CERTIFICATE *header)
+{
+	if (!find_security(file, all))
+		return FALSE;
+	*at = all->table.VirtualAddress;
+	for (DWORD end = *at + all->table.Size; *at && *at + CERTIFICATE_HEADER <= end; --index) {
+		if (!read_at(file, *at, header, CERTIFICATE_HEADER) || header->dwLength < CERTIFICATE_HEADER)
+			break;
+		if (!index)
+			return TRUE;
+		*at += (header->dwLength + 7) & ~7U;
+	}
+	return set_error(ERROR_INVALID_PARAMETER);
+}
+
+API(BOOL) ImageEnumerateCertificates(HANDLE file, WORD type, PDWORD count, PDWORD indices, DWORD room)
+{
+	security all;
+	WIN_CERTIFICATE header;
+	DWORD at;
+	*count = 0;
+	if (!find_security(file, &all))
+		return FALSE;
+	for (DWORD i = 0; find_certificate(file, i, &all, &at, &header); ++i)
+		if (type == CERT_SECTION_TYPE_ANY || type == header.wCertificateType) {
+			if (indices && *count < room)
+				indices[*count] = i;
+			++*count;
+		}
+	return TRUE;
+}
+
+API(BOOL) ImageGetCertificateHeader(HANDLE file, DWORD index, LPWIN_CERTIFICATE header)
+{
+	security all;
+	DWORD at;
+	return find_certificate(file, index, &all, &at, header);
+}
