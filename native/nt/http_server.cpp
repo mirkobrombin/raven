@@ -185,3 +185,101 @@ uint32_t Server::remove(const Prefix &prefix, uint64_t group, const Queue *queue
 	listen(prefix.port);
 	return 0;
 }
+
+void Server::remove_group(uint64_t group)
+{
+	std::vector<uint16_t> ports;
+	for (const auto &one : addresses)
+		if (one.group == group)
+			ports.push_back(one.prefix.port);
+	std::erase_if(addresses, [group](const Address &one) { return one.group == group; });
+	for (const auto port : ports)
+		listen(port);
+	groups.erase(group);
+}
+
+void Server::close(Listener &listener)
+{
+	if (listener.open)
+		*listener.open = false;
+	for (const int descriptor : listener.descriptors)
+		::close(descriptor);
+	listener.descriptors.clear();
+}
+
+// Opens, widens or closes a port, as the addresses on it want: names of this computer alone are heard from it alone, and so is everything
+// where the program has no network.
+uint32_t Server::listen(uint16_t port)
+{
+	bool wanted = false, everywhere = false, secure = false;
+	for (const auto &one : addresses)
+		if (one.prefix.port == port) {
+			wanted = true;
+			secure = one.prefix.secure;
+			everywhere = everywhere || (sandbox().network() && !local_name(one.prefix.host));
+		}
+	auto &listener = listeners[port];
+	if (wanted && !listener.descriptors.empty() && listener.everywhere == everywhere)
+		return 0;
+	const bool had = !listener.descriptors.empty(), before = listener.everywhere;
+	close(listener);
+	if (!wanted) {
+		listeners.erase(port);
+		return 0;
+	}
+	const auto open = [&](bool wide) {
+		listener.everywhere = wide;
+		uint32_t error = 0;
+		for (const int family : {AF_INET6, AF_INET}) {
+			const int descriptor = ::socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), one = 1;
+			sockaddr_in6 six{};
+			sockaddr_in four{};
+			six.sin6_family = AF_INET6;
+			four.sin_family = AF_INET;
+			six.sin6_port = four.sin_port = htons(port);
+			six.sin6_addr = wide ? in6addr_any : in6addr_loopback;
+			four.sin_addr.s_addr = htonl(wide ? INADDR_ANY : INADDR_LOOPBACK);
+			if (descriptor < 0) {
+				error = family == AF_INET ? error_access_denied : 0;
+				continue;
+			}
+			::setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+			if (family == AF_INET6)
+				::setsockopt(descriptor, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+			const auto *const address = family == AF_INET6 ? reinterpret_cast<const sockaddr *>(&six) : reinterpret_cast<const sockaddr *>(&four);
+			if (::bind(descriptor, address, family == AF_INET6 ? sizeof six : sizeof four) || ::listen(descriptor, 128)) {
+				// A computer without IPv6 has only the other one.
+				error = errno == EADDRNOTAVAIL ? error : errno == EADDRINUSE ? error_sharing_violation : error_access_denied;
+				::close(descriptor);
+				continue;
+			}
+			listener.descriptors.push_back(descriptor);
+		}
+		if (error || listener.descriptors.empty()) {
+			close(listener);
+			return error ? error : error_access_denied;
+		}
+		listener.open = std::make_shared<bool>(true);
+		for (const int descriptor : listener.descriptors)
+			context.reactor->add([this, descriptor, secure, open = listener.open] { return !*open || accept(descriptor, secure); }, descriptor, short(POLLIN));
+		return uint32_t(0);
+	};
+	const auto error = open(everywhere);
+	if (error && (!had || open(before)))
+		listeners.erase(port);
+	return error;
+}
+
+// ---- connections ----
+
+Connection::~Connection()
+{
+	if (descriptor >= 0)
+		::close(descriptor);
+}
+
+std::shared_ptr<Connection> Server::connection(uint64_t id) const
+{
+	const auto found = connections.find(id);
+	return found == connections.end() ? nullptr : found->second;
+}
