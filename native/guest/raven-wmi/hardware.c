@@ -174,3 +174,70 @@ static void fill_memory_array(const class_schema *schema, instance_list *list)
 	wmi_free(tables.raw);
 	add_instance(list, object);
 }
+
+static void fill_enclosure(const class_schema *schema, instance_list *list)
+{
+	firmware_tables tables;
+	SYSTEM_POWER_STATUS power;
+	const BYTE *strings, *found;
+	class_object *object = make_object(schema, TRUE);
+	LONG kind;
+	if (!object)
+		return;
+	read_firmware(&tables);
+	found = firmware_structure(&tables, 3, &strings);
+	/* A machine with a battery is a notebook, any other a desktop, unless the firmware knows. */
+	kind = found ? field(found, 0x05, 1) & 0x7f : GetSystemPowerStatus(&power) && !(power.BatteryFlag & 128) ? 10 : 3;
+	put_names(object, L"System Enclosure");
+	put_text(object, L"Tag", L"System Enclosure 0");
+	put_numbers(object, L"ChassisTypes", &kind, 1);
+	put_number(object, L"LockPresent", found && field(found, 0x05, 1) & 0x80);
+	if (found) {
+		put_string(object, L"Manufacturer", &tables, found, strings, 0x04);
+		put_string(object, L"Version", &tables, found, strings, 0x06);
+		put_string(object, L"SerialNumber", &tables, found, strings, 0x07);
+		put_string(object, L"SMBIOSAssetTag", &tables, found, strings, 0x08);
+	}
+	wmi_free(tables.raw);
+	add_instance(list, object);
+}
+
+static void fill_product(const class_schema *schema, instance_list *list)
+{
+	static const WCHAR bios[] = L"HARDWARE\\DESCRIPTION\\System\\BIOS";
+	firmware_tables tables;
+	const BYTE *strings, *found;
+	class_object *object = make_object(schema, TRUE);
+	WCHAR text[128];
+	GUID id;
+	if (!object)
+		return;
+	read_firmware(&tables);
+	found = firmware_structure(&tables, 1, &strings);
+	put_text(object, L"Caption", L"Computer System Product");
+	put_text(object, L"Description", L"Computer System Product");
+	put_text(object, L"IdentifyingNumber", L"0");
+	put_text(object, L"Version", L"1.0");
+	registry_text(HKEY_LOCAL_MACHINE, bios, L"SystemManufacturer", text, ARRAYSIZE(text));
+	put_text(object, L"Vendor", text[0] ? text : L"Raven");
+	registry_text(HKEY_LOCAL_MACHINE, bios, L"SystemProductName", text, ARRAYSIZE(text));
+	put_text(object, L"Name", text[0] ? text : L"Raven");
+	if (found) {
+		put_string(object, L"Vendor", &tables, found, strings, 0x04);
+		put_string(object, L"Name", &tables, found, strings, 0x05);
+		put_string(object, L"Version", &tables, found, strings, 0x06);
+		put_string(object, L"IdentifyingNumber", &tables, found, strings, 0x07);
+		put_string(object, L"SKUNumber", &tables, found, strings, 0x19);
+	}
+	/* Without one of the firmware, the identifier of the installation stands for the machine's, so that it stays the same. */
+	registry_text(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", L"MachineGuid", text, ARRAYSIZE(text));
+	if (found && found[1] >= 0x18) {
+		CopyMemory(&id, found + 0x08, sizeof id);
+		wsprintfW(text, L"%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X", id.Data1, id.Data2, id.Data3, id.Data4[0], id.Data4[1], id.Data4[2], id.Data4[3],
+			id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]);
+	}
+	CharUpperW(text);
+	put_text(object, L"UUID", text);
+	wmi_free(tables.raw);
+	add_instance(list, object);
+}
