@@ -91,3 +91,99 @@ void answer(Parameters &given, const std::vector<uint8_t> &bytes, uint64_t room,
 		given.call.store_pointer(needed, bytes.size());
 	given.done(success);
 }
+
+// The binaries of a program, each at the address the program gives for it.
+void put_binaries(Parameters &given, uint64_t program, uint64_t room, uint64_t value, uint64_t needed)
+{
+	constexpr uint32_t binary_sizes = 0x1165, binaries = 0x1166;
+	int32_t error = 0;
+	const auto listed = host_value(given.state, "clGetProgramInfo", {program}, binary_sizes, error);
+	const size_t count = listed.size() / 8;
+	if (error || (value && room < count * given.width))
+		return given.done(error ? error : invalid_value);
+	if (needed)
+		given.call.store_pointer(needed, count * given.width);
+	if (!value)
+		return given.done(success);
+	std::vector<uint64_t> sizes(count);
+	std::memcpy(sizes.data(), listed.data(), count * 8);
+	std::vector<std::vector<uint8_t>> data;
+	std::vector<uint64_t> places;
+	for (const auto size : sizes) {
+		data.emplace_back(size);
+		places.push_back(at(data.back().data()));
+	}
+	error = given.state.library.status("clGetProgramInfo", program, binaries, count * 8, at(places.data()), 0);
+	for (size_t index = 0; !error && index < count; ++index)
+		if (const auto target = given.call.load_pointer(value + index * given.width); target && sizes[index])
+			given.call.write(target, data[index]);
+	given.done(error);
+}
+
+struct Question {
+	const char *name;
+	Kind kind;
+	// A second object the question is about, or the number of an argument.
+	bool device = false, index = false;
+};
+
+void ask(Parameters &given, const Question &question)
+{
+	constexpr uint32_t platform_extensions = 0x904, device_extensions = 0x1030, shared_memory = 0x1053, host_pointer = 0x1103, memory_flags = 0x1101,
+		program_binaries = 0x1166;
+	constexpr uint64_t use_host_pointer = 8, copy_host_pointer = 32;
+	const auto object = given.object(question.kind);
+	const auto second = question.device ? given.object(Kind::device) : question.index ? given.number() : 0;
+	const auto what = given.number();
+	const auto room = given.size(), value = given.pointer(), needed = given.pointer();
+	if (given.refused)
+		return given.done(given.refused);
+	if (question.kind == Kind::program && !question.device && what == program_binaries)
+		return put_binaries(given, object, room, value, needed);
+	int32_t error = 0;
+	auto bytes = question.device || question.index ? host_value(given.state, question.name, {object, second}, what, error)
+		: host_value(given.state, question.name, {object}, what, error);
+	if (error)
+		return given.done(error);
+	if (what == platform_extensions || what == device_extensions)
+		bytes = extensions(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+	else if (what == shared_memory)
+		std::fill(bytes.begin(), bytes.end(), uint8_t(0));
+	else if (question.kind == Kind::memory && (what == host_pointer || what == memory_flags)) {
+		// The object has the program's memory, which the host copied.
+		std::lock_guard guard(given.state.lock);
+		const auto found = given.state.host_pointers.find(object);
+		uint64_t number = found == given.state.host_pointers.end() ? 0 : found->second;
+		if (what == memory_flags) {
+			const bool own = number != 0;
+			std::memcpy(&number, bytes.data(), 8);
+			if (own)
+				number = (number & ~copy_host_pointer) | use_host_pointer;
+		}
+		bytes.resize(what == memory_flags ? 8 : given.width);
+		std::memcpy(bytes.data(), &number, bytes.size());
+	}
+	answer(given, for_program(given, what, std::move(bytes)), room, value, needed);
+}
+
+// Every value of a question about sub-groups, asked with or answered, is a size.
+void ask_sub_groups(Parameters &given)
+{
+	const auto kernel = given.object(Kind::kernel), device = given.object(Kind::device);
+	const auto what = given.number();
+	const auto given_size = given.size(), given_at = given.pointer(), room = given.size(), value = given.pointer(), needed = given.pointer();
+	std::vector<uint64_t> asked;
+	uint64_t answers[8]{}, size = 0;
+	for (uint64_t place = 0; given_at && place < std::min<uint64_t>(given_size, 8 * given.width); place += given.width)
+		asked.push_back(given.call.load_pointer(given_at + place));
+	if (given.refused)
+		return given.done(given.refused);
+	if (const auto error = given.state.library.status("clGetKernelSubGroupInfo", kernel, device, what, asked.size() * 8, asked.empty() ? 0 : at(asked.data()),
+		value ? std::min<uint64_t>(room / given.width, 8) * 8 : 0, value ? at(answers) : 0, at(&size)))
+		return given.done(error);
+	for (uint64_t index = 0; value && index < std::min<uint64_t>(size / 8, 8); ++index)
+		given.call.store_pointer(value + index * given.width, answers[index]);
+	if (needed)
+		given.call.store_pointer(needed, size / 8 * given.width);
+	given.done(success);
+}
