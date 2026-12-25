@@ -83,3 +83,91 @@ static ULONG WINAPI frames_release(IGetFrame *face)
 }
 
 static BYTE *picture(frames *self) { return (BYTE *)self->out + dib_header(self->out); }
+
+/* The bytes of a frame, in the room of the object. */
+static LONG fetch(frames *self, LONG position)
+{
+	LONG size = 0;
+	if (FAILED(self->stream->lpVtbl->Read(self->stream, position, 1, NULL, 0, &size, NULL)))
+		return -1;
+	if (size > self->room) {
+		void *const grown = regrab(self->data, size);
+		if (!grown)
+			return -1;
+		self->data = grown;
+		self->room = size;
+	}
+	return !size || SUCCEEDED(self->stream->lpVtbl->Read(self->stream, position, 1, self->data, self->room, &size, NULL)) ? size : -1;
+}
+
+/* Another number of bits is drawn, which every format of a DIB can be. */
+static BOOL draw(frames *self)
+{
+	const HDC screen = GetDC(NULL), context = CreateCompatibleDC(screen);
+	void *bits;
+	const HBITMAP bitmap = CreateDIBSection(context, (const BITMAPINFO *)self->out, DIB_RGB_COLORS, &bits, NULL, 0);
+	BOOL drawn = FALSE;
+	if (bitmap) {
+		const HGDIOBJ before = SelectObject(context, bitmap);
+		SetStretchBltMode(context, COLORONCOLOR);
+		drawn = StretchDIBits(context, 0, 0, self->out->biWidth, positive(self->out->biHeight), 0, 0, self->in->biWidth, positive(self->in->biHeight), self->data,
+			(const BITMAPINFO *)self->in, DIB_RGB_COLORS, SRCCOPY) != (int)GDI_ERROR;
+		GdiFlush();
+		CopyMemory(picture(self), bits, dib_bits(self->out));
+		SelectObject(context, before);
+		DeleteObject(bitmap);
+	}
+	DeleteDC(context);
+	ReleaseDC(NULL, screen);
+	return drawn;
+}
+
+static BOOL show(frames *self, LONG position, DWORD flags)
+{
+	const LONG size = fetch(self, position);
+	if (size < 0)
+		return FALSE;
+	/* A frame without bytes shows the one before it. */
+	if (!size)
+		return TRUE;
+	if (self->codec) {
+		self->in->biSizeImage = size;
+		return ICDecompress(self->codec, flags, self->in, self->data, self->out, picture(self)) >= ICERR_OK;
+	}
+	if (size < (LONG)dib_bits(self->in))
+		return FALSE;
+	if (self->in->biBitCount == self->out->biBitCount && self->in->biWidth == self->out->biWidth && self->in->biHeight == self->out->biHeight &&
+		self->in->biCompression == self->out->biCompression) {
+		CopyMemory(picture(self), self->data, dib_bits(self->out));
+		return TRUE;
+	}
+	return draw(self);
+}
+
+static void *WINAPI frames_get(IGetFrame *face, LONG position)
+{
+	frames *const self = FRAMES_OF(face);
+	LONG at = position;
+	if (!self->out || position < AVIStreamStart(self->stream) || position >= AVIStreamStart(self->stream) + AVIStreamLength(self->stream))
+		return NULL;
+	if (self->current == position)
+		return self->out;
+	/* From the key frame before it, unless the picture is already past that one. */
+	if (self->codec) {
+		at = AVIStreamFindSample(self->stream, position, FIND_PREV | FIND_KEY);
+		if (at < 0)
+			at = AVIStreamStart(self->stream);
+		if (self->current >= at && self->current < position)
+			at = self->current + 1;
+	}
+	for (; at <= position; ++at)
+		if (!show(self, at, at < position ? ICDECOMPRESS_PREROLL : 0)) {
+			self->current = -1;
+			return NULL;
+		}
+	self->current = position;
+	return self->out;
+}
+
+static HRESULT WINAPI frames_begin(IGetFrame *face, LONG start, LONG end, LONG rate) { return AVIERR_OK; }
+static HRESULT WINAPI frames_end(IGetFrame *face) { return AVIERR_OK; }
