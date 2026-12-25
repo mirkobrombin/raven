@@ -285,3 +285,99 @@ static WCHAR *whole_text(const connection *self, const WCHAR *text, const WCHAR 
 	lstrcpyW(at, text);
 	return made;
 }
+
+static void set_property(IDBInitialize *source, const GUID *group, DBPROPID id, VARTYPE type, LONG number, const WCHAR *text)
+{
+	DBPROP one = {id, DBPROPOPTIONS_OPTIONAL};
+	DBPROPSET set = {&one, 1, *group};
+	IDBProperties *properties;
+	if (FAILED(IDBInitialize_QueryInterface(source, &IID_IDBProperties, (void **)&properties)))
+		return;
+	V_VT(&one.vValue) = type;
+	if (type == VT_BSTR)
+		V_BSTR(&one.vValue) = SysAllocString(text);
+	else
+		V_I4(&one.vValue) = number;
+	IDBProperties_SetProperties(properties, 1, &set);
+	VariantClear(&one.vValue);
+	IDBProperties_Release(properties);
+}
+
+static HRESULT open_source(connection *self, const WCHAR *text)
+{
+	IDBCreateSession *maker;
+	IDataInitialize *initializer;
+	HRESULT status = CoCreateInstance(&initializer_class, NULL, CLSCTX_INPROC_SERVER, &initializer_iid, (void **)&initializer);
+	if (FAILED(status))
+		return fail(adErrProviderNotFound);
+	status = IDataInitialize_GetDataSource(initializer, NULL, CLSCTX_INPROC_SERVER, text, &IID_IDBInitialize, (IUnknown **)&self->source);
+	IDataInitialize_Release(initializer);
+	if (FAILED(status))
+		return status == REGDB_E_CLASSNOTREG || status == DB_E_ERRORSINCOMMAND ? fail(adErrProviderNotFound) : provider_failed(self, status);
+	set_property(self->source, &DBPROPSET_DBINIT, DBPROP_INIT_TIMEOUT, VT_I4, self->connect_timeout, NULL);
+	if (self->mode)
+		set_property(self->source, &DBPROPSET_DBINIT, DBPROP_INIT_MODE, VT_I4, self->mode, NULL);
+	properties_apply(&self->properties, (IUnknown *)self->source);
+	SetErrorInfo(0, NULL);
+	if (FAILED(status = IDBInitialize_Initialize(self->source)))
+		return provider_failed(self, status);
+	if (status != S_OK) {
+		provider_failed(self, status);
+		connection_event(self, 0, 0, S_OK, NULL, NULL);
+	}
+	if (FAILED(status = IDBInitialize_QueryInterface(self->source, &IID_IDBCreateSession, (void **)&maker)))
+		return status;
+	status = IDBCreateSession_CreateSession(maker, NULL, &IID_IUnknown, &self->session);
+	IDBCreateSession_Release(maker);
+	return FAILED(status) ? provider_failed(self, status) : S_OK;
+}
+
+HRESULT connection_open(connection *self, const WCHAR *text, const WCHAR *user, const WCHAR *password)
+{
+	IDBProperties *describer;
+	BSTR given, name, secret;
+	HRESULT status;
+	WCHAR *whole;
+	if (self->session)
+		return fail(adErrObjectOpen);
+	if (text && *text && FAILED(status = set_text(&self->text, text)))
+		return status;
+	collection_clear(&self->errors);
+	given = text_of(self->text);
+	name = text_of(user);
+	secret = text_of(password);
+	status = will_connect(self, &given, &name, &secret) ? S_OK : fail(adErrOperationCancelled);
+	whole = SUCCEEDED(status) ? whole_text(self, given ? given : L"", name, secret) : NULL;
+	SysFreeString(given);
+	SysFreeString(name);
+	SysFreeString(secret);
+	if (!whole)
+		return FAILED(status) ? status : E_OUTOFMEMORY;
+	status = open_source(self, whole);
+	SecureZeroMemory(whole, lstrlenW(whole) * sizeof(WCHAR));
+	release_memory(whole);
+	if (FAILED(status)) {
+		IErrorInfo *said = NULL;
+		GetErrorInfo(0, &said);
+		hang_up(self);
+		SetErrorInfo(0, said);
+		if (said)
+			IErrorInfo_Release(said);
+	} else {
+		if (self->database && *self->database)
+			set_property(self->source, &DBPROPSET_DATASOURCE, DBPROP_CURRENTCATALOG, VT_BSTR, 0, self->database);
+		collection_clear(&self->properties);
+		if (SUCCEEDED(IDBInitialize_QueryInterface(self->source, &IID_IDBProperties, (void **)&describer))) {
+			const DBPROPIDSET sets[] = {{NULL, 0, DBPROPSET_DBINITALL}, {NULL, 0, DBPROPSET_DATASOURCEALL}, {NULL, 0, DBPROPSET_DATASOURCEINFOALL}};
+			properties_fill(&self->properties, describer, (IUnknown *)describer, sets, ARRAYSIZE(sets));
+			IDBProperties_Release(describer);
+		}
+	}
+	connection_event(self, 7, 0, status, NULL, NULL);
+	return status;
+}
+
+static HRESULT WINAPI connection_Open(_ADOConnection *face, BSTR text, BSTR user, BSTR password, long options)
+{
+	return connection_open((connection *)face, text, user, password);
+}
