@@ -354,3 +354,79 @@ static HRESULT WINAPI squeezed_info(IAVIStream *face, AVISTREAMINFOW *info, LONG
 	CopyMemory(info, &SQUEEZED_OF(face)->info, at_most(size, sizeof *info));
 	return size < (LONG)sizeof *info ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
 }
+
+static LONG WINAPI squeezed_find(IAVIStream *face, LONG position, LONG flags)
+{
+	squeezed *const self = SQUEEZED_OF(face);
+	const LONG first = self->info.dwStart, end = first + self->info.dwLength, step = flags & FIND_NEXT ? 1 : -1;
+	if (flags & FIND_FROM_START)
+		position = first;
+	if (position >= end && step < 0)
+		position = end - 1;
+	if (position < first || position >= end)
+		return -1;
+	if (flags & FIND_FORMAT)
+		return step > 0 && position > first ? -1 : first;
+	if (!(flags & FIND_KEY))
+		return position;
+	/* Whether a frame became a key shows only once it is compressed. */
+	for (; position >= first && position < end; position += step)
+		if (squeeze(self, position) && (self->flags & AVIIF_KEYFRAME))
+			return position;
+	return -1;
+}
+
+static HRESULT WINAPI squeezed_read_format(IAVIStream *face, LONG position, void *format, LONG *size)
+{
+	squeezed *const self = SQUEEZED_OF(face);
+	const LONG needed = dib_header(self->out);
+	LONG room;
+	if (!size)
+		return AVIERR_BADPARAM;
+	room = *size;
+	*size = needed;
+	if (!format)
+		return AVIERR_OK;
+	CopyMemory(format, self->out, at_most(room, needed));
+	return room < needed ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
+}
+
+static HRESULT WINAPI squeezed_set_format(IAVIStream *face, LONG position, void *format, LONG size) { return AVIERR_UNSUPPORTED; }
+
+static HRESULT WINAPI squeezed_read(IAVIStream *face, LONG start, LONG samples, void *buffer, LONG room, LONG *bytes, LONG *count)
+{
+	squeezed *const self = SQUEEZED_OF(face);
+	if (bytes)
+		*bytes = 0;
+	if (count)
+		*count = 0;
+	if (start < (LONG)self->info.dwStart || start >= (LONG)(self->info.dwStart + self->info.dwLength))
+		return AVIERR_BADPARAM;
+	if (self->current != start && !squeeze(self, start))
+		return AVIERR_COMPRESSOR;
+	if (bytes)
+		*bytes = self->size;
+	if (buffer) {
+		if (room < self->size)
+			return AVIERR_BUFFERTOOSMALL;
+		CopyMemory(buffer, self->data, self->size);
+	}
+	if (count)
+		*count = 1;
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI squeezed_write(IAVIStream *face, LONG start, LONG samples, void *bytes, LONG size, DWORD flags, LONG *written, LONG *written_bytes)
+{
+	return AVIERR_READONLY;
+}
+static HRESULT WINAPI squeezed_delete(IAVIStream *face, LONG start, LONG samples) { return AVIERR_READONLY; }
+static HRESULT WINAPI squeezed_read_data(IAVIStream *face, DWORD id, void *bytes, LONG *size)
+{
+	return AVIStreamReadData(SQUEEZED_OF(face)->source, id, bytes, size);
+}
+static HRESULT WINAPI squeezed_write_data(IAVIStream *face, DWORD id, void *bytes, LONG size) { return AVIERR_READONLY; }
+static HRESULT WINAPI squeezed_set_info(IAVIStream *face, AVISTREAMINFOW *info, LONG size) { return AVIERR_READONLY; }
+
+static IAVIStreamVtbl squeezed_table = {squeezed_query, squeezed_reference, squeezed_release, squeezed_create, squeezed_info, squeezed_find, squeezed_read_format,
+	squeezed_set_format, squeezed_read, squeezed_write, squeezed_delete, squeezed_read_data, squeezed_write_data, squeezed_set_info};
