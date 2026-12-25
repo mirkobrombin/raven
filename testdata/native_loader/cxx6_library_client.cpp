@@ -439,3 +439,66 @@ static void places()
 
 static int events[4];
 static void __cdecl heard(ios_base::event what, ios_base &, int index) { events[what] += index; }
+
+static void states()
+{
+	ostringstream to;
+	const int slot = ios_base::xalloc(), next = ios_base::xalloc();
+	to.iword(next) = 5;
+	to.pword(slot) = &to;
+	to.register_callback(heard, 10);
+	note("words %d %ld %d", next - slot, to.iword(next), to.pword(slot) == &to);
+	ostringstream other;
+	other.copyfmt(to);
+	note("copied %ld %d %d %d", other.iword(next), events[0], events[1], events[2]);
+	other.imbue(locale::classic());
+	note("imbued %d", events[1]);
+	to.setf(ios_base::hex, ios_base::basefield);
+	note("flags %x %x", to.flags(), to.setf(ios_base::showpos));
+	to.exceptions(ios_base::failbit | ios_base::badbit);
+	try {
+		to.setstate(ios_base::failbit);
+	} catch (const ios_base::failure &error) {
+		note("failure %s %d", error.what(), to.rdstate());
+	}
+	try {
+		to.clear(ios_base::badbit);
+	} catch (const exception &error) {
+		note("failure %s %d", error.what(), to.rdstate());
+	}
+	try {
+		throw bad_alloc();
+	} catch (const exception &error) {
+		note("none left %s", error.what());
+	}
+	cout.flush();
+	note("standard %x %x %d %d", cout.flags(), cerr.flags() & ios_base::unitbuf, cin.tie() == &cout, int(cout.precision()));
+	ostringstream manipulated;
+	manipulated.fill('0');
+	manipulated << "";
+	note("fill %c %c", manipulated.fill(), manipulated.widen('w'));
+}
+
+extern "C" void __cdecl mainCRTStartup()
+{
+	{
+		const ios_base::Init start;
+		texts();
+		numbers();
+		reading();
+		memory();
+		files();
+		places();
+		states();
+	}
+	char text[64];
+#ifndef SHOW_LINES
+	if (line_number != sizeof answers / sizeof *answers)
+		write(text, _snprintf(text, sizeof text, "FAIL %u lines of %d\n", line_number, int(sizeof answers / sizeof *answers)));
+	else if (!bad)
+		write(text, _snprintf(text, sizeof text, "%u checks passed\n", good));
+#else
+	(void)text;
+#endif
+	ExitProcess(0);
+}
