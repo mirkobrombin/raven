@@ -216,3 +216,94 @@ static LRESULT put_number(DWORD *out, DWORD value)
 	*out = value;
 	return ICERR_OK;
 }
+
+__declspec(dllexport) LRESULT WINAPI DriverProc(DWORD_PTR id, HDRVR driver, UINT message, LPARAM first, LPARAM second)
+{
+	instance *const self = (instance *)id;
+	(void)driver;
+	switch (message) {
+	case DRV_LOAD:
+	case DRV_ENABLE:
+	case DRV_DISABLE:
+	case DRV_FREE:
+	case DRV_INSTALL:
+	case DRV_REMOVE:
+		return DRV_OK;
+	case DRV_QUERYCONFIGURE:
+		return 0;
+	case DRV_CONFIGURE:
+		return DRV_CANCEL;
+	case DRV_OPEN: {
+		ICOPEN *const how = (ICOPEN *)second;
+		if (how && how->fccType != ICTYPE_VIDEO)
+			return 0;
+		instance *const made = ALLOC(sizeof *made);
+		if (made) {
+			made->kind = &this_codec;
+			made->quality = this_codec.quality;
+		}
+		if (how)
+			how->dwError = made ? ICERR_OK : ICERR_MEMORY;
+		return (LRESULT)made;
+	}
+	}
+	if (!self)
+		return message < DRV_USER ? DefDriverProc(id, driver, message, first, second) : ICERR_UNSUPPORTED;
+	const codec *const kind = self->kind;
+	switch (message) {
+	case DRV_CLOSE:
+		if (self->memory)
+			FREE(self->memory);
+		FREE(self);
+		return DRV_OK;
+	case ICM_GETINFO:
+		return information(kind, (ICINFO *)first, (DWORD)second);
+	case ICM_GETDEFAULTQUALITY:
+		return put_number((DWORD *)first, kind->quality);
+	case ICM_GETDEFAULTKEYFRAMERATE:
+		return put_number((DWORD *)first, kind->key_rate);
+	case ICM_GETSTATE:
+		if (!first)
+			return sizeof self->quality;
+		if ((DWORD)second < sizeof self->quality)
+			return ICERR_BADSIZE;
+		memcpy((void *)first, &self->quality, sizeof self->quality);
+		return sizeof self->quality;
+	case ICM_SETSTATE:
+		if (first && (DWORD)second >= sizeof self->quality)
+			memcpy(&self->quality, (const void *)first, sizeof self->quality);
+		else
+			self->quality = kind->quality;
+		return sizeof self->quality;
+	case ICM_DECOMPRESS_QUERY:
+		return decompress_query(kind, (const BITMAPINFOHEADER *)first, (const BITMAPINFOHEADER *)second);
+	case ICM_DECOMPRESS_GET_FORMAT:
+		return decompress_format(kind, (const BITMAPINFOHEADER *)first, (BITMAPINFOHEADER *)second);
+	case ICM_DECOMPRESS_GET_PALETTE:
+		return decompress_palette(kind, (const BITMAPINFOHEADER *)first, (BITMAPINFOHEADER *)second);
+	case ICM_DECOMPRESS_BEGIN: {
+		const LRESULT fits = decompress_query(kind, (const BITMAPINFOHEADER *)first, (const BITMAPINFOHEADER *)second);
+		return fits || !kind->begin ? fits : kind->begin(self, (const BITMAPINFOHEADER *)first);
+	}
+	case ICM_DECOMPRESS:
+		return decompress(self, (const ICDECOMPRESS *)first);
+	case ICM_DECOMPRESS_END:
+		return ICERR_OK;
+	case ICM_COMPRESS_QUERY:
+		return compress_query(kind, (const BITMAPINFOHEADER *)first, (const BITMAPINFOHEADER *)second);
+	case ICM_COMPRESS_GET_FORMAT:
+		return compress_format(kind, (const BITMAPINFOHEADER *)first, (BITMAPINFOHEADER *)second);
+	case ICM_COMPRESS_GET_SIZE: {
+		const BITMAPINFOHEADER *const in = (const BITMAPINFOHEADER *)first;
+		const LRESULT fits = compress_query(kind, in, NULL);
+		return fits ? fits : (LRESULT)kind->most(cut(kind, in->biWidth), cut(kind, in->biHeight), kind->packs(in));
+	}
+	case ICM_COMPRESS_BEGIN:
+		return compress_query(kind, (const BITMAPINFOHEADER *)first, (const BITMAPINFOHEADER *)second);
+	case ICM_COMPRESS:
+		return compress(self, (const ICCOMPRESS *)first);
+	case ICM_COMPRESS_END:
+		return kind->pack ? ICERR_OK : ICERR_UNSUPPORTED;
+	}
+	return message < DRV_USER ? DefDriverProc(id, driver, message, first, second) : ICERR_UNSUPPORTED;
+}
