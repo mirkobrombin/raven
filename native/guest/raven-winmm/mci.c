@@ -517,14 +517,16 @@ static MCIERROR command_sysinfo(MCIDEVICEID id, DWORD_PTR flags, MCI_SYSINFO_PAR
 		name = asked->driver->name;
 	} else if (flags & MCI_SYSINFO_OPEN) {
 		for (mci_device *device = devices; device; device = device->next)
-			if (!device->closing && (!params->wDeviceType || params->wDeviceType == (UINT)MCI_ALL_DEVICE_ID || params->wDeviceType == device->driver->type) &&
-				++count == params->dwNumber)
+			if (!device->closing && (all || params->wDeviceType == device->driver->type) && ++count == params->dwNumber)
 				name = device->alias ? device->alias : device->path ? device->path : device->driver->name;
 	} else {
-		for (int index = 0; index < 2; ++index)
-			if ((!params->wDeviceType || params->wDeviceType == (UINT)MCI_ALL_DEVICE_ID || params->wDeviceType == drivers[index]->type) &&
-				++count == params->dwNumber)
-				name = drivers[index]->name;
+		for (DWORD index = 0; mci_type_name(index, type, 64); ++index) {
+			const mci_driver *const driver = all ? NULL : mci_driver_named(type);
+			if ((all || (driver && driver->type == params->wDeviceType)) && ++count == params->dwNumber && !(flags & MCI_SYSINFO_QUANTITY)) {
+				name = type;
+				break;
+			}
+		}
 	}
 	if (flags & MCI_SYSINFO_QUANTITY) {
 		if (params->dwRetSize * sizeof(WCHAR) < sizeof count)
@@ -582,6 +584,29 @@ static MCIERROR command_device(mci_device *device, UINT message, DWORD_PTR flags
 	}
 }
 
+static MCIERROR installed_command(mci_device *device, UINT message, DWORD_PTR flags, void *params)
+{
+	if (message != MCI_CLOSE)
+		return mci_installed_command(device, message, flags, params);
+	if (!device->installed)
+		return MCIERR_DEVICE_NOT_READY;
+	device->closing = TRUE;
+	mci_installed_close(device, flags, params);
+	unlink_device(device);
+	device_free(device);
+	return 0;
+}
+
+/* The device with the lowest number above another's, 0 when there is none. */
+static MCIDEVICEID next_id(MCIDEVICEID last)
+{
+	MCIDEVICEID next = 0;
+	for (const mci_device *device = devices; device; device = device->next)
+		if (!device->closing && device->id > last && (!next || device->id < next))
+			next = device->id;
+	return next;
+}
+
 /* Waits for what the command began, without the lock; the device may close meanwhile. */
 static void wait_idle(MCIDEVICEID id)
 {
@@ -600,6 +625,8 @@ static void wait_idle(MCIDEVICEID id)
 MCIERROR mci_command(MCIDEVICEID id, UINT message, DWORD_PTR flags, void *params)
 {
 	const BOOL plays = message == MCI_PLAY || message == MCI_RECORD;
+	/* A driver of its own waits and tells by itself. */
+	BOOL left = FALSE;
 	const HWND window = flags & MCI_NOTIFY && params ? (HWND)((MCI_GENERIC_PARMS *)params)->dwCallback : NULL;
 	MCIERROR result = 0;
 	EnterCriticalSection(&mci_lock);
@@ -607,23 +634,30 @@ MCIERROR mci_command(MCIDEVICEID id, UINT message, DWORD_PTR flags, void *params
 		result = params ? command_open(flags, params) : MCIERR_NULL_PARAMETER_BLOCK;
 		if (!result)
 			id = ((MCI_OPEN_PARMSW *)params)->wDeviceID;
+		const mci_device *device = result ? NULL : mci_find(id);
+		left = device && device->installed;
 	} else if (message == MCI_SYSINFO) {
-		result = command_sysinfo(flags, params);
+		result = command_sysinfo(id, flags, params);
 	} else if (id == MCI_ALL_DEVICE_ID) {
 		if (message == MCI_STATUS || message == MCI_INFO || message == MCI_GETDEVCAPS)
 			result = MCIERR_CANNOT_USE_ALL;
-		for (mci_device *device = devices, *next; device && !result; device = next) {
-			next = device->next;
-			if (!device->closing)
-				result = command_device(device, message, flags, params);
+		/* The list may change while a driver works. */
+		MCIDEVICEID last = 0, each;
+		while (!result && (each = next_id(last))) {
+			mci_device *const device = mci_find(each);
+			result = device->installed ? installed_command(device, message, flags & ~(DWORD_PTR)MCI_NOTIFY, params) : command_device(device, message, flags, params);
+			last = each;
 		}
 	} else {
 		mci_device *device = mci_find(id);
-		result = device ? command_device(device, message, flags, params) : MCIERR_INVALID_DEVICE_ID;
-		if (!result && plays && device->mode != MCI_MODE_STOP)
+		left = device && device->installed;
+		result = !device ? MCIERR_INVALID_DEVICE_ID : left ? installed_command(device, message, flags, params) : command_device(device, message, flags, params);
+		if (!left && !result && plays && device->mode != MCI_MODE_STOP)
 			device->notified = window;
 	}
 	LeaveCriticalSection(&mci_lock);
+	if (left)
+		return result;
 	if (!result && !plays)
 		notify_window(window, id, MCI_NOTIFY_SUCCESSFUL);
 	if (!result && plays && flags & MCI_WAIT)
@@ -647,11 +681,16 @@ static WCHAR *widened(const char *text)
 
 static MCIERROR open_ansi(DWORD_PTR flags, MCI_OPEN_PARMSA *params)
 {
-	MCI_OPEN_PARMSW wide = {params->dwCallback, 0, NULL, NULL, NULL};
+	MCI_DGV_OPEN_PARMSW wide = {params->dwCallback, 0, NULL, NULL, NULL, 0, NULL};
+	/* A film's window, whose words only a structure with room for them has. */
+	if (flags & MCI_DGV_OPEN_WS)
+		wide.dwStyle = ((const MCI_DGV_OPEN_PARMSA *)params)->dwStyle;
+	if (flags & MCI_DGV_OPEN_PARENT)
+		wide.hWndParent = ((const MCI_DGV_OPEN_PARMSA *)params)->hWndParent;
 	WCHAR *type = flags & MCI_OPEN_TYPE && !(flags & MCI_OPEN_TYPE_ID) ? widened(params->lpstrDeviceType) : NULL;
 	WCHAR *element = flags & MCI_OPEN_ELEMENT && !(flags & MCI_OPEN_ELEMENT_ID) ? widened(params->lpstrElementName) : NULL;
 	WCHAR *alias = flags & MCI_OPEN_ALIAS ? widened(params->lpstrAlias) : NULL;
-	wide.lpstrDeviceType = flags & MCI_OPEN_TYPE_ID ? (const WCHAR *)params->lpstrDeviceType : type;
+	wide.lpstrDeviceType = flags & MCI_OPEN_TYPE_ID ? (WCHAR *)params->lpstrDeviceType : type;
 	wide.lpstrElementName = element;
 	wide.lpstrAlias = alias;
 	const MCIERROR result = mci_command(0, MCI_OPEN, flags, &wide);
@@ -690,6 +729,16 @@ EXPORT MCIERROR WINAPI mciSendCommandA(MCIDEVICEID id, UINT message, DWORD_PTR f
 		if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, (int)wide.dwRetSize, NULL, NULL))
 			out[wide.dwRetSize - 1] = 0;
 		FREE(text);
+		return result;
+	}
+	case MCI_WINDOW: {
+		const MCI_DGV_WINDOW_PARMSA *const about = (const MCI_DGV_WINDOW_PARMSA *)params;
+		if (!(flags & MCI_DGV_WINDOW_TEXT))
+			return mci_command(id, message, flags, (void *)params);
+		MCI_DGV_WINDOW_PARMSW wide = {about->dwCallback, about->hWnd, about->nCmdShow, widened(about->lpstrText)};
+		const MCIERROR result = mci_command(id, message, flags, &wide);
+		if (wide.lpstrText)
+			FREE(wide.lpstrText);
 		return result;
 	}
 	case MCI_SAVE:
@@ -767,7 +816,7 @@ EXPORT YIELDPROC WINAPI mciGetYieldProc(MCIDEVICEID id, LPDWORD data)
 	return yield;
 }
 
-/* A program's own MCI drivers would keep these; the types here are not made of loaded drivers, but the numbers are kept all the same. */
+/* What a driver keeps with a device. */
 EXPORT DWORD_PTR WINAPI mciGetDriverData(MCIDEVICEID id)
 {
 	EnterCriticalSection(&mci_lock);

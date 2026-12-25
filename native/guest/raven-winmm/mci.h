@@ -34,6 +34,8 @@ typedef struct mci_driver {
 	/* Recording and saving, NULL for a type that only plays. */
 	MCIERROR (*record)(mci_device *device, DWORD_PTR flags, DWORD from, DWORD to);
 	MCIERROR (*save)(mci_device *device, const WCHAR *path);
+	/* The library that is the driver, for a type that has one: nothing above but the name and the type is there then. */
+	const WCHAR *library;
 } mci_driver;
 
 struct mci_device {
@@ -58,6 +60,9 @@ struct mci_device {
 	YIELDPROC yield;
 	DWORD yield_data;
 	DWORD_PTR driver_data;
+	/* The driver of a type with a library, and how many commands it is carrying out. */
+	HDRVR installed;
+	int users;
 };
 
 extern const mci_driver mci_wave, mci_sequencer;
@@ -78,3 +83,15 @@ const mci_driver *mci_driver_for(const WCHAR *path);
 WCHAR *mci_copy(const WCHAR *text);
 /* A whole file in memory of ALLOC, or NULL. */
 BYTE *mci_read(const WCHAR *path, DWORD *size);
+
+/* ----- Types that are drivers of their own; the lock is held at each call but the first three and the last. ----- */
+
+/* The name of a type the system has, counted from 0. */
+BOOL mci_type_name(DWORD index, WCHAR *name, DWORD count);
+const mci_driver *mci_installed_named(const WCHAR *name);
+const mci_driver *mci_installed_for(const WCHAR *extension);
+MCIERROR mci_installed_open(mci_device *device, DWORD_PTR flags, MCI_OPEN_PARMSW *params);
+MCIERROR mci_installed_command(mci_device *device, UINT message, DWORD_PTR flags, void *params);
+void mci_installed_close(mci_device *device, DWORD_PTR flags, void *params);
+/* Closes a device a command opened for itself, once it has stopped. */
+void mci_close_when_done(MCIDEVICEID id);
