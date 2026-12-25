@@ -128,3 +128,97 @@ std::optional<std::u16string> class_text(const SetupClass &setup, const Guid &gr
 		return setup.label;
 	return group == class_group && property == 3 ? std::optional(setup.name) : std::nullopt;
 }
+
+void register_classes(ApiRegistry &registry, NativeRegistry &hive, const Nodes &nodes, const std::string &end, uint32_t more)
+{
+	registry.add("CM_Enumerate_Classes" + end, 3 + more, [](ApiCall &call) {
+		if (!call[1] || call.u32(2) & ~1U) {
+			call.ret(call[1] ? invalid_flag : invalid_pointer);
+			return;
+		}
+		static constexpr std::array interfaces{hid_interface, display_interface, disk_interface};
+		const auto &classes = setup_classes();
+		const bool of_interfaces = call.u32(2) & 1;
+		const size_t index = call.u32(0);
+		if (index >= (of_interfaces ? interfaces.size() : classes.size())) {
+			call.ret(no_such_value);
+			return;
+		}
+		call.write(call[1], of_interfaces ? interfaces[index] : classes[index].guid);
+		call.ret(success);
+	});
+	registry.add("CM_Delete_Class_Key" + end, 2 + more, [](ApiCall &call) {
+		call.ret(!call[0] ? invalid_pointer : class_at(call, call[0]) ? access_denied : no_such_key);
+	});
+	registry.add("CM_Get_Class_Property_Keys" + end, 4 + more, [](ApiCall &call) {
+		if (!call[0] || !call[2]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		static constexpr std::array<std::pair<Guid, uint32_t>, 3> keys{{{name_group, 10}, {class_group, 2}, {class_group, 3}}};
+		const bool known = class_at(call, call[0]);
+		const auto room = call.load<uint32_t>(call[2]);
+		call.store<uint32_t>(call[2], known ? uint32_t(keys.size()) : 0);
+		if (!known || !call[1] || room < keys.size()) {
+			call.ret(known ? buffer_small : no_such_key);
+			return;
+		}
+		for (size_t index = 0; index < keys.size(); ++index) {
+			call.write(call[1] + index * 20, keys[index].first);
+			call.store<uint32_t>(call[1] + index * 20 + 16, keys[index].second);
+		}
+		call.ret(success);
+	});
+	registry.add("CM_Get_Class_Property" + (end.empty() ? "W" : end + "W"), 6 + more, [](ApiCall &call) {
+		if (!call[0] || !call[1] || !call[2] || !call[4]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		const auto *setup = class_at(call, call[0]);
+		const auto text = setup ? class_text(*setup, guid_at(call, call[1]), call.load<uint32_t>(call[1] + 16)) : std::nullopt;
+		if (!text) {
+			call.store<uint32_t>(call[4], 0);
+			call.ret(setup ? no_such_value : no_such_key);
+			return;
+		}
+		call.store<uint32_t>(call[2], text_type);
+		call.ret(give_bytes(call, characters(*text + u'\0', true), call[3], call[4]));
+	});
+	registry.add("CM_Set_Class_Property" + (end.empty() ? "W" : end + "W"), 6 + more, [](ApiCall &call) {
+		call.ret(!call[0] || !call[1] ? invalid_pointer : class_at(call, call[0]) ? access_denied : no_such_key);
+	});
+	for (const bool wide : {false, true}) {
+		const std::string name = end + (wide ? "W" : "A");
+		registry.add("CM_Get_Class_Name" + name, 4 + more, [wide](ApiCall &call) {
+			const auto *setup = class_at(call, call[0]);
+			call.ret(!call[0] || !call[2] ? invalid_pointer : setup ? give_sized(call, setup->name, wide, call[1], call[2]) : no_such_key);
+		});
+		registry.add("CM_Get_Class_Key_Name" + name, 4 + more, [wide](ApiCall &call) {
+			call.ret(!call[0] || !call[2] ? invalid_pointer : give_sized(call, guid_text(guid_at(call, call[0])), wide, call[1], call[2]));
+		});
+		registry.add("CM_Open_Class_Key" + name, 6 + more, [&hive](ApiCall &call) {
+			if (!call[4] || call.u32(3) > 1 || call.u32(5) > 1) {
+				if (call[4])
+					call.store_pointer(call[4], 0);
+				call.ret(!call[4] ? invalid_pointer : call.u32(3) > 1 ? invalid_data : invalid_flag);
+				return;
+			}
+			std::u16string path(call.u32(5) ? interface_root : class_root);
+			if (call[0])
+				path += u"\\" + guid_text(guid_at(call, call[0]));
+			call.ret(open_key(call, hive, path, call.u32(3), call[4]));
+		});
+		// The buses Windows knows of, whether something is on them or not, and those of the devices.
+		registry.add("CM_Enumerate_Enumerators" + name, 4 + more, [nodes, wide](ApiCall &call) {
+			if (!call[1] || !call[2]) {
+				call.ret(invalid_pointer);
+				return;
+			}
+			std::vector<std::u16string> buses{u"ACPI", u"DISPLAY", u"HID", u"HTREE", u"PCI", u"ROOT", u"SCSI", u"STORAGE", u"SW", u"SWD", u"USB"};
+			for (const auto &device : *nodes->devices())
+				if (const auto bus = device.instance.substr(0, device.instance.find(u'\\')); std::find(buses.begin(), buses.end(), bus) == buses.end())
+					buses.push_back(bus);
+			call.ret(call.u32(0) < buses.size() ? give_sized(call, buses[call.u32(0)], wide, call[1], call[2]) : no_such_value);
+		});
+	}
+}
