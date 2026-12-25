@@ -961,3 +961,79 @@ static HRESULT WINAPI stream_delete(IAVIStream *face, LONG start, LONG samples)
 	LeaveCriticalSection(&self->owner->guard);
 	return AVIERR_OK;
 }
+
+static HRESULT WINAPI stream_read_data(IAVIStream *face, DWORD id, void *bytes, LONG *size)
+{
+	return size ? get_block(&STREAM_OF(face)->extra, id, bytes, size) : AVIERR_BADPARAM;
+}
+
+static HRESULT WINAPI stream_write_data(IAVIStream *face, DWORD id, void *bytes, LONG size)
+{
+	stream *const self = STREAM_OF(face);
+	if (!self->owner->writable)
+		return AVIERR_READONLY;
+	self->owner->changed = TRUE;
+	return put_block(&self->extra, id, bytes, size);
+}
+
+static HRESULT WINAPI stream_set_info(IAVIStream *face, AVISTREAMINFOW *info, LONG size) { return E_FAIL; }
+
+static IAVIStreamVtbl stream_table = {stream_query, stream_reference, stream_release, stream_create, stream_info, stream_find, stream_read_format,
+	stream_set_format, stream_read, stream_write, stream_delete, stream_read_data, stream_write_data, stream_set_info};
+
+static stream *new_stream(file *self)
+{
+	stream *const made = self->count < STREAMS ? grab(sizeof *made) : NULL;
+	if (!made)
+		return NULL;
+	made->face.lpVtbl = &stream_table;
+	made->owner = self;
+	made->info.dwScale = made->info.dwRate = 1;
+	made->info.dwQuality = ICQUALITY_DEFAULT;
+	return self->streams[self->count++] = made;
+}
+
+static void drop_stream(stream *self)
+{
+	drop(self->format);
+	drop(self->entries);
+	drop_blocks(&self->extra);
+	drop(self);
+}
+
+/* ---- The file ---- */
+
+static HRESULT WINAPI file_query(IAVIFile *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IAVIFile))
+		*out = face;
+	else if (IsEqualIID(iid, &IID_IPersist) || IsEqualIID(iid, &IID_IPersistFile))
+		*out = &FILE_OF(face)->saved;
+	else
+		return E_NOINTERFACE;
+	IAVIFile_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI file_reference(IAVIFile *face) { return InterlockedIncrement(&FILE_OF(face)->references); }
+
+static ULONG WINAPI file_release(IAVIFile *face)
+{
+	file *const self = FILE_OF(face);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	if (self->handle != INVALID_HANDLE_VALUE) {
+		finish(self);
+		CloseHandle(self->handle);
+	}
+	for (UINT index = 0; index < self->count; ++index)
+		drop_stream(self->streams[index]);
+	drop_blocks(&self->extra);
+	DeleteCriticalSection(&self->guard);
+	drop(self);
+	return 0;
+}
