@@ -150,3 +150,78 @@ static void put_commas(struct Text *text, WCHAR ***rows, DWORD row_count, WCHAR 
 		text_put(text, L"\r\n");
 	}
 }
+
+static void get(const WCHAR *class, const WCHAR *condition, const WCHAR *properties, const WCHAR *format)
+{
+	struct Text query = {0}, text = {0};
+	IEnumWbemClassObject *all;
+	IWbemClassObject *one;
+	WCHAR ***rows = allocate(4096 * sizeof *rows), **names = NULL;
+	DWORD row_count = 0, count = 0;
+	ULONG got;
+	text_put(&query, L"SELECT * FROM ");
+	text_put(&query, class);
+	if (condition) {
+		text_put(&query, L" WHERE ");
+		text_put(&query, condition);
+	}
+	if (FAILED(IWbemServices_ExecQuery(services, SysAllocString(L"WQL"), SysAllocString(query.data), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, NULL, &all)))
+		fail(L"Node - \r\nERROR:\r\nDescription = Invalid query");
+	if (properties)
+		names = names_of(properties, &count);
+	while (row_count < 4096) {
+		const HRESULT status = IEnumWbemClassObject_Next(all, WBEM_INFINITE, 1, &one, &got);
+		if (FAILED(status))
+			fail(status == (HRESULT)WBEM_E_INVALID_CLASS ? L"Node - \r\nERROR:\r\nDescription = Invalid class " : L"Node - \r\nERROR:\r\nDescription = Invalid query");
+		if (status != S_OK || !got)
+			break;
+		if (!names)
+			names = all_names(one, &count);
+		rows[row_count] = allocate((count + 1) * sizeof **rows);
+		for (DWORD column = 0; column < count; ++column) {
+			struct Text cell = {0};
+			VARIANT value;
+			VariantInit(&value);
+			if (SUCCEEDED(IWbemClassObject_Get(one, names[column], 0, &value, NULL, NULL)))
+				put_value(&cell, &value);
+			else if (properties)
+				fail(L"Node - \r\nERROR:\r\nDescription = Invalid query");
+			VariantClear(&value);
+			rows[row_count][column] = text_take(&cell);
+		}
+		++row_count;
+		IWbemClassObject_Release(one);
+	}
+	if (!row_count) {
+		complain(L"No Instance(s) Available.\r\n");
+		ExitProcess(0);
+	}
+	if (format && starts(format, L"CSV"))
+		put_commas(&text, rows, row_count, names, count);
+	else if (format && (starts(format, L"LIST") || starts(format, L"VALUE")))
+		put_list(&text, rows, row_count, names, count);
+	else
+		put_table(&text, rows, row_count, names, count);
+	say_text(&text);
+	ExitProcess(0);
+}
+
+/* PROCESS CALL CREATE "line" and PROCESS ... DELETE, which are what batch files do with it. */
+static void create_process(WCHAR *line)
+{
+	STARTUPINFOW about = {sizeof about};
+	PROCESS_INFORMATION made;
+	struct Text text = {0};
+	const BOOL done = CreateProcessW(NULL, line, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &about, &made);
+	text_put(&text, L"Executing (Win32_Process)->Create()\r\nMethod execution successful.\r\nOut Parameters:\r\ninstance of __PARAMETERS\r\n{\r\n");
+	if (done) {
+		text_put(&text, L"\tProcessId = ");
+		put_number(&text, made.dwProcessId, FALSE);
+		text_put(&text, L";\r\n");
+	}
+	text_put(&text, L"\tReturnValue = ");
+	put_number(&text, done ? 0 : GetLastError() == ERROR_ACCESS_DENIED ? 2 : 9, FALSE);
+	text_put(&text, L";\r\n};\r\n\r\n");
+	say_text(&text);
+	ExitProcess(0);
+}
