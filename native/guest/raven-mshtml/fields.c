@@ -789,3 +789,100 @@ static void draw_list(node *list, HDC dc, RECT box, BOOL faded)
 		release_memory(text.text);
 	}
 }
+
+void draw_field(node *field, HDC dc, const RECT *place)
+{
+	const int saved = SaveDC(dc);
+	const BOOL faded = is_disabled(field);
+	RECT box = *place;
+	COLORREF color;
+	IntersectClipRect(dc, box.left, box.top, box.right, box.bottom);
+	SelectObject(dc, font_of(field, &color));
+	SetTextColor(dc, color);
+	SetBkMode(dc, TRANSPARENT);
+	if (is_tag(field, L"iframe")) {
+		if (field->content && !field->content->window)
+			draw_page(field->content, dc, &box, &box);
+	} else if (is_tag(field, L"object") || is_tag(field, L"embed") || is_tag(field, L"applet")) {
+		if (field->held)
+			OleDraw(field->held, DVASPECT_CONTENT, dc, &box);
+	} else if (is_check(field)) {
+		const int side = 13;
+		box.left += (box.right - box.left - side) / 2;
+		box.top += (box.bottom - box.top - side) / 2;
+		box.right = box.left + side;
+		box.bottom = box.top + side;
+		DrawFrameControl(dc, &box, DFC_BUTTON, (has_type(field, L"radio") ? DFCS_BUTTONRADIO : DFCS_BUTTONCHECK) | (field_checked(field) ? DFCS_CHECKED : 0) |
+			(faded ? DFCS_INACTIVE : 0));
+	} else if (has_type(field, L"image")) {
+		WCHAR *const address = attribute_of(field, L"src") ? join_address(field->page, attribute_of(field, L"src")) : NULL;
+		const picture *const drawn = address ? find_picture(field->page, address) : NULL;
+		if (drawn)
+			draw_picture(drawn, dc, &box);
+		release_memory(address);
+	} else if (is_push(field)) {
+		const BOOL down = field->page->pressed == field && field->page->hovered == field;
+		if (!has_own_border(field))
+			DrawFrameControl(dc, &box, DFC_BUTTON, DFCS_BUTTONPUSH | (down ? DFCS_PUSHED : 0));
+		if (down)
+			OffsetRect(&box, 1, 1);
+		draw_words(dc, push_label(field), box, DT_SINGLELINE | DT_CENTER | DT_VCENTER, faded);
+		if (field->page->active == field && GetFocus() == field->page->window) {
+			InflateRect(&box, -3, -3);
+			DrawFocusRect(dc, &box);
+		}
+	} else {
+		WCHAR *text;
+		if (!has_own_border(field)) {
+			DrawEdge(dc, &box, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
+		}
+		if (!has_background(field))
+			FillRect(dc, &box, GetSysColorBrush(faded ? COLOR_BTNFACE : COLOR_WINDOW));
+		if (is_tag(field, L"select")) {
+			draw_list(field, dc, box, faded);
+		} else if ((text = field_value(field))) {
+			if (has_type(field, L"password")) {
+				WCHAR *at;
+				for (at = text; *at; ++at)
+					*at = 0x25cf;
+			}
+			box.left += 1;
+			if (has_type(field, L"file")) {
+				RECT button = box;
+				button.left = button.right - 76;
+				box.right = button.left - 2;
+				DrawFrameControl(dc, &button, DFC_BUTTON, DFCS_BUTTONPUSH);
+				draw_words(dc, L"Browse...", button, DT_SINGLELINE | DT_CENTER | DT_VCENTER, faded);
+			}
+			draw_words(dc, text, box, is_tag(field, L"textarea") ? DT_WORDBREAK | DT_EDITCONTROL : DT_SINGLELINE | DT_VCENTER, faded);
+			release_memory(text);
+		}
+	}
+	RestoreDC(dc, saved);
+}
+
+/* ---- members ---- */
+
+static HRESULT get_value(object *self, VARIANT *out)
+{
+	WCHAR *const value = field_value(of(self));
+	const HRESULT status = give_text(out, value ? value : L"");
+	release_memory(value);
+	return status;
+}
+
+static HRESULT put_value(object *self, VARIANT *value)
+{
+	const BSTR text = value->vt == VT_NULL ? SysAllocString(L"") : text_of(value);
+	set_field_value(of(self), text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_default_value(object *self, VARIANT *out)
+{
+	WCHAR *const value = markup_value(of(self));
+	const HRESULT status = give_text(out, value ? value : L"");
+	release_memory(value);
+	return status;
+}
