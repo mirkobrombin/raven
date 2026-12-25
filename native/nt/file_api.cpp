@@ -5,12 +5,14 @@
 #include "mutex.h"
 #include "threads.h"
 #include "handle_channel.h"
+#include "file_names.h"
 #include "hid_device.h"
 #include "pipe.h"
 #include "section.h"
 #include "security_attributes.h"
 #include "kernel_context.h"
 #include "file_objects.h"
+#include "file_security.h"
 #include "restart.h"
 #include "confine.h"
 #include "sandbox.h"
@@ -722,7 +724,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	// CreateFileW and CreateFile2 open the same way; each reads its own arguments, the security attributes among them.
 	const auto create_file = [&, resolve, missing](ApiCall &call, const std::u16string &name, uint32_t access, uint32_t disposition, uint32_t flags,
 		uint64_t security) {
-		if (open_pipe_client(context, call, name, access, flags))
+		if (open_pipe_client(context, call, name, access, flags) || open_mailslot(context, call, name, access, flags))
 			return;
 		call.ret(invalid_handle);
 		if (disposition < 1 || disposition > 5) {
@@ -892,6 +894,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		call.set_last_error(exists && (disposition == 2 || disposition == 4) ? 183 : 0);
 		if (disposition == 2 && exists && !want_write)
 			::ftruncate(descriptor, 0);
+		if (!exists)
+			keep_created_security(call, paths, name, security);
 		const auto made = objects.add_object(std::make_shared<FileObject>(descriptor, access, false, resolved->host, paths.full(name), flags));
 		{ if (!made.status && inheritable_handle(call, security)) objects.set_inherit(made.value, true); call.ret(made.status ? invalid_handle : made.value); }
 	};
@@ -919,12 +923,40 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		create_file(call, file->dos_path, call.u32(1), 3, call.u32(3), 0);
 	});
+	// A file by its identifier on the volume a handle lies on. FILE_ID_DESCRIPTOR holds its size, the kind of identifier and, from its
+	// eighth byte, a FileId of 8 bytes or an ExtendedFileId of 16 whose high half is zero here; no file has an ObjectId.
+	registry.add("OpenFileById", 6, [&, create_file, file_of](ApiCall &call) {
+		const auto file = file_of(call[0]);
+		if (!file || !call[1]) {
+			call.fail(file ? 87 : 6, invalid_handle);
+			return;
+		}
+		const uint32_t kind = call.load<uint32_t>(call[1] + 4);
+		if (call.load<uint32_t>(call[1]) < 24 || (kind != 0 && kind != 2)) {
+			call.fail(kind == 1 ? 2 : 87, invalid_handle);
+			return;
+		}
+		const uint64_t identifier = call.load<uint64_t>(call[1] + 8);
+		struct stat about{};
+		const auto place = paths.full(file->dos_path);
+		if (place.size() < 2 || (kind == 2 && call.load<uint64_t>(call[1] + 16)) || ::fstat(file->descriptor, &about)) {
+			call.fail(87, invalid_handle);
+			return;
+		}
+		const auto names = names_of_file(paths, char16_t(place[0] & ~0x20), uint64_t(about.st_dev), identifier, false);
+		// STATUS_INVALID_PARAMETER is what NTFS answers for an identifier no file has.
+		if (names.empty()) {
+			call.fail(87, invalid_handle);
+			return;
+		}
+		create_file(call, paths.dos(names[0]), call.u32(2), 3, call.u32(5), call[4]);
+	});
 	registry.add("ReadFile", 5, [&, resolve, missing, file_of, read_serial](ApiCall &call) {
 		if (call.alone) {
 			read_beside(objects, call);
 			return;
 		}
-		if (transfer_pipe(context, call, true) || read_console_file(context, call))
+		if (transfer_pipe(context, call, true) || transfer_mailslot(context, call, true) || read_console_file(context, call))
 			return;
 		// The standard handles inherited from the host read straight from their descriptors. A pipe or a socket waits for its data with
 		// the runtime given up, as the program's other threads go on meanwhile.
@@ -993,7 +1025,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			write_beside(objects, call);
 			return;
 		}
-		if (transfer_pipe(context, call, false))
+		if (transfer_pipe(context, call, false) || transfer_mailslot(context, call, false))
 			return;
 		const auto file = file_of(call[0]);
 		if (!file || file->directory || !file->writable()) {
@@ -1042,6 +1074,40 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
+	// ReadFileScatter and WriteFileGather(file, segments, count, reserved, overlapped): whole pages of a file, each at the address its
+	// segment gives in eight bytes for both widths.
+	for (const bool reading : {true, false})
+		registry.add(reading ? "ReadFileScatter" : "WriteFileGather", 5, [&context, file_of, reading](ApiCall &call) {
+			constexpr uint32_t page = 4096, no_buffering = 0x20000000, overlapped_flag = 0x40000000, segment_size = 8;
+			constexpr uint32_t error_access_denied = 5, error_invalid_handle = 6, error_end_of_file = 38, error_invalid_parameter = 87, error_io_pending = 997;
+			const auto file = file_of(call[0]);
+			if (!file || file->directory || !(reading ? file->readable() : file->writable()))
+				return call.fail(file ? error_access_denied : error_invalid_handle);
+			if (!call[1] || !call[4] || !(file->flags & no_buffering) || !(file->flags & overlapped_flag))
+				return call.fail(error_invalid_parameter);
+			const size_t width = call.pointer_width();
+			auto offset = call.load<uint64_t>(call[4] + 2 * width);
+			uint64_t moved = 0;
+			for (uint32_t left = call.u32(2), index = 0; left; ++index) {
+				const auto address = call.load<uint64_t>(call[1] + uint64_t(index) * segment_size);
+				const uint32_t size = std::min(left, page);
+				std::vector<uint8_t> bytes = reading ? std::vector<uint8_t>(size) : call.read(address, size);
+				const auto count = reading ? ::pread(file->descriptor, bytes.data(), size, off_t(offset)) : ::pwrite(file->descriptor, bytes.data(), size, off_t(offset));
+				if (count < 0)
+					return call.fail(error_of(errno));
+				if (reading)
+					call.write(address, std::span<const uint8_t>(bytes.data(), size_t(count)));
+				moved += uint64_t(count);
+				offset += uint64_t(count);
+				left -= size;
+				if (uint64_t(count) < size)
+					break;
+			}
+			if (reading && call.u32(2) && !moved)
+				return call.fail(error_end_of_file);
+			complete_file_io(context, *file, call[4], width, 0, moved);
+			call.fail(error_io_pending);
+		});
 	// The completion forms: the transfer is done at once and the routine runs as an APC of the calling thread at its next alertable wait,
 	// with the error, the byte count and the OVERLAPPED. A transfer that fails at once queues nothing.
 	const auto transfer_ex = [&registry, &context](ApiCall &call, const char *name) {
@@ -1551,6 +1617,12 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		const auto file = file_of(call[0]);
 		if (!file) {
 			call.fail(6);
+			return;
+		}
+		// The device of mailslots is none of the kinds GetFileType names.
+		if (objects.object_as<MailslotObject>(call[0]) || objects.object_as<MailslotWriter>(call[0])) {
+			call.set_last_error(0);
+			call.ret(0);
 			return;
 		}
 		call.ret(objects.object_as<PipeObject>(call[0]) ? 3 : ::isatty(file->descriptor) ? 2 : 1);
@@ -2086,7 +2158,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(3);
 			return;
 		}
-		const auto narrow = wide ? std::string() : to_ansi(text, context.launch.ansi_code_page);
+		const auto narrow = wide ? std::string() : to_ansi(text, system_ansi_page());
 		const size_t length = wide ? text.size() : narrow.size(), capacity = call.u32(2);
 		if (!call[1] || capacity <= length) {
 			call.ret(length + 1);
@@ -2184,6 +2256,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_of(errno, !resolved->parent_exists));
 			return;
 		}
+		keep_created_security(call, paths, name, call[1]);
 		call.ret(1);
 	});
 	registry.add("RemoveDirectoryW", 1, [&, resolve, resolve_change, missing, file_of](ApiCall &call) {
@@ -3150,7 +3223,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	registry.add("FindClose", 1, [&, resolve, missing, file_of, copy_file, find_first](ApiCall &call) {
-		if (!objects.object_as<FindObject>(call[0])) {
+		if (!objects.object_as<FindObject>(call[0]) && !is_name_search(objects, call[0])) {
 			call.fail(6);
 			return;
 		}
@@ -3756,6 +3829,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	});
 	for (const char *name : {"CommitTransaction", "CommitTransactionAsync", "RollbackTransaction", "RollbackTransactionAsync"})
 		registry.add(name, 1, [](ApiCall &call) { call.ret(1); });
+	register_file_names_api(registry, context);
 	// Each transacted file call is its plain form without the transaction, and each file call of an app (fileapifromapp.h) its plain form
 	// under the app's access, which the sandbox decides here as for any program: (name, plain form, its arguments taken from the first ones).
 	struct Transacted {
@@ -3772,6 +3846,13 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		{"RemoveDirectoryTransactedW", "RemoveDirectoryW", 2, {0}},
 		{"GetFileAttributesTransactedW", "GetFileAttributesExW", 4, {0, 1, 2}},
 		{"SetFileAttributesTransactedW", "SetFileAttributesW", 3, {0, 1}},
+		{"GetFullPathNameTransactedW", "GetFullPathNameW", 5, {0, 1, 2, 3}},
+		{"GetLongPathNameTransactedW", "GetLongPathNameW", 4, {0, 1, 2}},
+		{"FindFirstFileTransactedW", "FindFirstFileExW", 7, {0, 1, 2, 3, 4, 5}},
+		{"FindFirstFileNameTransactedW", "FindFirstFileNameW", 5, {0, 1, 2, 3}},
+		{"FindFirstStreamTransactedW", "FindFirstStreamW", 5, {0, 1, 2, 3}},
+		{"CreateSymbolicLinkTransactedW", "CreateSymbolicLinkW", 4, {0, 1, 2}},
+		{"CreateHardLinkTransactedW", "CreateHardLinkW", 4, {0, 1, 2}},
 		{"CopyFileFromAppW", "CopyFileW", 3, {0, 1, 2}},
 		{"CreateDirectoryFromAppW", "CreateDirectoryW", 2, {0, 1}},
 		{"CreateFile2FromAppW", "CreateFile2", 5, {0, 1, 2, 3, 4}},
