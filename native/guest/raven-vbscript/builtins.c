@@ -598,6 +598,90 @@ static BOOL fn_ascb(builtin_call *c)
 	return any ? set_short(c, first) : vbs_raise(c->failure, VBS_E_ARGUMENT, NULL);
 }
 
+static BOOL fn_chrb(builtin_call *c)
+{
+	LONG code;
+	if (!long_arg(c, 0, &code))
+		return FALSE;
+	const BYTE one = (BYTE)code;
+	return code < 0 || code > 255 ? vbs_raise(c->failure, VBS_E_ARGUMENT, NULL) : set_bytes(c, &one, 1);
+}
+
+/* Escape leaves letters, digits and these signs alone; the rest is %xx, or %uxxxx past the first 256 characters. */
+static BOOL fn_escape(builtin_call *c)
+{
+	static const WCHAR digits[] = L"0123456789ABCDEF", alone[] = L"*+-./@_";
+	BSTR text, out;
+	UINT made = 0;
+	if (is_null_arg(c, 0))
+		return null_result(c);
+	if (!text_arg(c, 0, &text))
+		return FALSE;
+	const UINT length = SysStringLen(text);
+	if ((out = SysAllocStringLen(NULL, length * 6)))
+		for (UINT at = 0; at < length; ++at) {
+			const WCHAR one = text[at];
+			const BOOL plain = (one >= '0' && one <= '9') || (one >= 'A' && one <= 'Z') || (one >= 'a' && one <= 'z') || (one && wcschr(alone, one));
+			if (plain) {
+				out[made++] = one;
+				continue;
+			}
+			out[made++] = '%';
+			if (one > 0xff) {
+				out[made++] = 'u';
+				out[made++] = digits[one >> 12];
+				out[made++] = digits[one >> 8 & 15];
+			}
+			out[made++] = digits[one >> 4 & 15];
+			out[made++] = digits[one & 15];
+		}
+	SysFreeString(text);
+	const BOOL fine = out ? set_text(c, out, made) : set_bstr(c, NULL);
+	SysFreeString(out);
+	return fine;
+}
+
+/* The value of this many hexadecimal digits, or -1. */
+static int hexadecimal(const WCHAR *text, UINT digits)
+{
+	int value = 0;
+	for (; digits; --digits, ++text) {
+		const WCHAR letter = *text | 0x20;
+		if (*text >= '0' && *text <= '9')
+			value = value << 4 | (*text - '0');
+		else if (letter >= 'a' && letter <= 'f')
+			value = value << 4 | (letter - 'a' + 10);
+		else
+			return -1;
+	}
+	return value;
+}
+
+static BOOL fn_unescape(builtin_call *c)
+{
+	BSTR text;
+	UINT made = 0;
+	if (is_null_arg(c, 0))
+		return null_result(c);
+	if (!text_arg(c, 0, &text))
+		return FALSE;
+	const UINT length = SysStringLen(text);
+	for (UINT at = 0; at < length;) {
+		const UINT left = length - at;
+		int value = -1;
+		if (text[at] == '%' && left >= 6 && (text[at + 1] | 0x20) == 'u' && (value = hexadecimal(text + at + 2, 4)) >= 0)
+			at += 6;
+		else if (text[at] == '%' && left >= 3 && (value = hexadecimal(text + at + 1, 2)) >= 0)
+			at += 3;
+		else
+			value = text[at++];
+		text[made++] = (WCHAR)value;
+	}
+	const BOOL fine = set_text(c, text, made);
+	SysFreeString(text);
+	return fine;
+}
+
 /* Arrays. */
 
 static SAFEARRAY *array_arg(builtin_call *c, UINT i)
