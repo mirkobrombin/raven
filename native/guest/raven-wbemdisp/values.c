@@ -261,3 +261,14 @@ static void set_end(thing *face)
 static const thing_kind set_kind = KIND(SWbemNamedValueSet, set_members, set_end, NULL, NULL);
 
 HRESULT value_set_create(IDispatch **out) { return finish(thing_new(sizeof(value_set), set_methods, &set_kind), out); }
+
+HRESULT value_set_add(IDispatch *set, const WCHAR *name, const VARIANT *value)
+{
+	named_value *made = NULL;
+	const BSTR text = SysAllocString(name);
+	const HRESULT status = set_Add((value_set *)set, text, (VARIANT *)value, 0, &made);
+	SysFreeString(text);
+	if (made)
+		thing_Release(made);
+	return status;
+}
