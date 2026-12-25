@@ -166,3 +166,58 @@ static BOOL move_and(HANDLE file, DWORD at, void *data, DWORD size, BOOL write)
 	place.QuadPart = at;
 	return SetFilePointerEx(file, place, NULL, FILE_BEGIN) && (write ? WriteFile(file, data, size, &done, NULL) : ReadFile(file, data, size, &done, NULL)) && done == size;
 }
+
+/* Reads the end of the archive, which may have a comment after it, and its directory. */
+static HRESULT builder_open(builder *self, const WCHAR *path)
+{
+	LARGE_INTEGER whole;
+	BYTE *tail = NULL;
+	DWORD size, index;
+	HRESULT status = HRESULT_FROM_WIN32(ERROR_FILE_CORRUPT);
+	self->file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (self->file == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	/* Beyond four gigabytes the directory has another form, which this does not write. */
+	if (GetFileSizeEx(self->file, &whole) && whole.QuadPart >= 22 && !whole.HighPart) {
+		size = min(whole.LowPart, 22 + 0xffff);
+		tail = allocate(size);
+		if (tail && move_and(self->file, whole.LowPart - size, tail, size, FALSE))
+			for (index = size - 21; index-- > 0;) {
+				if (get32(tail + index) != 0x06054b50)
+					continue;
+				self->count = tail[index + 10] | tail[index + 11] << 8;
+				self->size = get32(tail + index + 12);
+				self->at = get32(tail + index + 16);
+				if (self->at > whole.LowPart || self->size > whole.LowPart - self->at)
+					break;
+				self->room = self->size + 65536;
+				if ((self->directory = allocate(self->room)) && (!self->size || move_and(self->file, self->at, self->directory, self->size, FALSE)))
+					status = S_OK;
+				break;
+			}
+		release_memory(tail);
+	}
+	return status;
+}
+
+static HRESULT builder_close(builder *self, HRESULT status)
+{
+	BYTE end[22] = {0};
+	if (SUCCEEDED(status)) {
+		put32(end, 0x06054b50);
+		put16(end + 8, self->count);
+		put16(end + 10, self->count);
+		put32(end + 12, self->size);
+		put32(end + 16, self->at);
+		if ((self->size && !move_and(self->file, self->at, self->directory, self->size, TRUE)) || !move_and(self->file, self->at + self->size, end, sizeof end, TRUE) ||
+			!SetEndOfFile(self->file))
+			status = HRESULT_FROM_WIN32(GetLastError());
+	}
+	if (self->file != INVALID_HANDLE_VALUE)
+		CloseHandle(self->file);
+	release_memory(self->directory);
+	return status;
+}
+
+static voidpf take_memory(voidpf opaque, uInt items, uInt size) { return allocate((SIZE_T)items * size); }
+static void leave_memory(voidpf opaque, voidpf address) { release_memory(address); }
