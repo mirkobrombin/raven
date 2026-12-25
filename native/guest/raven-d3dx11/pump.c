@@ -276,3 +276,29 @@ HRESULT WINAPI D3DX(CreateThreadPump)(UINT io_threads, UINT process_threads, thr
 	*out = &self->iface;
 	return S_OK;
 }
+
+HRESULT work(data_loader *loader, HRESULT made, data_processor *processor, thread_pump *pump, HRESULT *result, void **object)
+{
+	item now = {NULL, loader, processor, result, object};
+	if (FAILED(made)) {
+		if (loader)
+			CALL(loader, Destroy);
+		if (processor)
+			CALL(processor, Destroy);
+		return made;
+	}
+	if (pump) {
+		made = CALL(pump, AddWorkItem, loader, processor, result, object);
+		if (FAILED(made)) {
+			CALL(loader, Destroy);
+			CALL(processor, Destroy);
+		}
+		return made;
+	}
+	made = CALL(loader, Load);
+	if (SUCCEEDED(made))
+		made = process(&now);
+	if (SUCCEEDED(made))
+		made = CALL(processor, CreateDeviceObject, object);
+	return finish(&now, made);
+}
