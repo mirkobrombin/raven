@@ -265,3 +265,101 @@ bool __cdecl operator!=(const N &one, const complex<N> &two)
 {
 	return !operator==<N>(one, two);
 }
+
+/* The size as a number and a power of two that goes with it, so that large parts do not go out of range when they are squared. */
+template <class N>
+N __cdecl _Fabs(const complex<N> &value, int *power)
+{
+	typedef _Ctr<N> C;
+	N one = value.real(), two = value.imag();
+	*power = 0;
+	if (C::_Isnan(one))
+		return one;
+	if (C::_Isnan(two))
+		return two;
+	one = one < 0 ? -one : one;
+	two = two < 0 ? -two : two;
+	if (C::_Isinf(one))
+		return one;
+	if (C::_Isinf(two))
+		return two;
+	if (one < two) {
+		const N other = one;
+		one = two;
+		two = other;
+	}
+	if (!one)
+		return one;
+	if (one >= 1) {
+		*power = 2;
+		one = one * N(0.25);
+		two = two * N(0.25);
+	} else {
+		*power = -4;
+		one = one * 16;
+		two = two * 16;
+	}
+	const N part = two / one;
+	return one * C::sqrt(1 + part * part);
+}
+template <class N>
+N __cdecl abs(const complex<N> &value)
+{
+	int power;
+	const N size = _Fabs<N>(value, &power);
+	return _Ctr<N>::ldexp(size, power);
+}
+template <class N>
+N __cdecl arg(const complex<N> &value)
+{
+	return _Ctr<N>::atan2(value.imag(), value.real());
+}
+template <class N>
+N __cdecl norm(const complex<N> &value)
+{
+	return value.real() * value.real() + value.imag() * value.imag();
+}
+template <class N>
+N __cdecl real(const complex<N> &value)
+{
+	return value.real();
+}
+template <class N>
+N __cdecl imag(const complex<N> &value)
+{
+	return value.imag();
+}
+template <class N>
+complex<N> __cdecl conj(const complex<N> &value)
+{
+	return complex<N>(value.real(), -value.imag());
+}
+template <class N>
+complex<N> __cdecl polar(const N &size, const N &angle)
+{
+	return complex<N>(size * _Ctr<N>::cos(angle), size * _Ctr<N>::sin(angle));
+}
+template <class N>
+complex<N> __cdecl polar(const N &size)
+{
+	return complex<N>(size, 0);
+}
+template <class N>
+complex<N> __cdecl cos(const complex<N> &value)
+{
+	typedef _Ctr<N> C;
+	return complex<N>(C::_Cosh(value.imag(), C::cos(value.real())), -C::_Sinh(value.imag(), C::sin(value.real())));
+}
+template <class N>
+complex<N> __cdecl sin(const complex<N> &value)
+{
+	typedef _Ctr<N> C;
+	return complex<N>(C::_Cosh(value.imag(), C::sin(value.real())), C::_Sinh(value.imag(), C::cos(value.real())));
+}
+template <class N>
+complex<N> __cdecl cosh(const complex<N> &value)
+{
+	typedef _Ctr<N> C;
+	return complex<N>(C::_Cosh(value.real(), C::cos(value.imag())), C::_Sinh(value.real(), C::sin(value.imag())));
+}
+template <class N>
