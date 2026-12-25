@@ -368,3 +368,64 @@ typedef struct {
 	int last;
 	BOOL may_leave;
 } copy_state;
+
+static DWORD CALLBACK copied(LARGE_INTEGER all, LARGE_INTEGER done, LARGE_INTEGER part, LARGE_INTEGER part_done, DWORD stream, DWORD why, HANDLE from, HANDLE to, void *context)
+{
+	copy_state *const state = context;
+	const int percent = all.QuadPart ? (int)(done.QuadPart * 100 / all.QuadPart) : 100;
+	if (state->tell && percent != state->last) {
+		state->last = percent;
+		if (IAMCopyCaptureFileProgress_Progress(state->tell, percent) == S_FALSE)
+			return PROGRESS_CANCEL;
+	}
+	return state->may_leave && GetAsyncKeyState(VK_ESCAPE) & 0x8000 ? PROGRESS_CANCEL : PROGRESS_CONTINUE;
+}
+static HRESULT WINAPI builder_copy(ICaptureGraphBuilder2 *self, LPOLESTR from, LPOLESTR to, int may_leave, IAMCopyCaptureFileProgress *tell)
+{
+	copy_state state = {tell, -1, may_leave != 0};
+	if (!from || !to)
+		return E_POINTER;
+	if (CopyFileExW(from, to, copied, &state, NULL, 0))
+		return S_OK;
+	const DWORD error = GetLastError();
+	return error == ERROR_REQUEST_ABORTED ? S_FALSE : error == ERROR_FILE_NOT_FOUND ? VFW_E_NOT_FOUND : HRESULT_FROM_WIN32(error);
+}
+
+static HRESULT WINAPI builder_find_pin(ICaptureGraphBuilder2 *self, IUnknown *source, PIN_DIRECTION direction, const GUID *category, const GUID *type, WINBOOL unconnected, int number, IPin **out)
+{
+	return source && out ? find_pin(source, direction, category, type, unconnected, number, out) : E_POINTER;
+}
+
+static const ICaptureGraphBuilder2Vtbl builder_table = {builder_query, builder_reference, builder_release, builder_set_graph, builder_graph, builder_output_file, builder_find_interface, builder_render, builder_control,
+	builder_room, builder_copy, builder_find_pin};
+
+/* ---- the first version ---- */
+
+#define NEW(self) (&of_older(self)->face)
+static HRESULT WINAPI older_query(ICaptureGraphBuilder *self, REFIID iid, void **out) { return builder_query(NEW(self), iid, out); }
+static ULONG WINAPI older_reference(ICaptureGraphBuilder *self) { return builder_reference(NEW(self)); }
+static ULONG WINAPI older_release(ICaptureGraphBuilder *self) { return builder_release(NEW(self)); }
+static HRESULT WINAPI older_set_graph(ICaptureGraphBuilder *self, IGraphBuilder *graph) { return builder_set_graph(NEW(self), graph); }
+static HRESULT WINAPI older_graph(ICaptureGraphBuilder *self, IGraphBuilder **out) { return builder_graph(NEW(self), out); }
+static HRESULT WINAPI older_output_file(ICaptureGraphBuilder *self, const GUID *type, LPCOLESTR file, IBaseFilter **mixer, IFileSinkFilter **sink) { return builder_output_file(NEW(self), type, file, mixer, sink); }
+static HRESULT WINAPI older_find_interface(ICaptureGraphBuilder *self, const GUID *category, IBaseFilter *filter, REFIID iid, void **out) { return builder_find_interface(NEW(self), category, NULL, filter, iid, out); }
+static HRESULT WINAPI older_render(ICaptureGraphBuilder *self, const GUID *category, IUnknown *source, IBaseFilter *between, IBaseFilter *renderer) { return builder_render(NEW(self), category, NULL, source, between, renderer); }
+static HRESULT WINAPI older_control(ICaptureGraphBuilder *self, const GUID *category, IBaseFilter *filter, REFERENCE_TIME *start, REFERENCE_TIME *stop, WORD start_cookie, WORD stop_cookie)
+{
+	return builder_control(NEW(self), category, NULL, filter, start, stop, start_cookie, stop_cookie);
+}
+static HRESULT WINAPI older_room(ICaptureGraphBuilder *self, LPCOLESTR file, DWORDLONG size) { return builder_room(NEW(self), file, size); }
+static HRESULT WINAPI older_copy(ICaptureGraphBuilder *self, LPOLESTR from, LPOLESTR to, int may_leave, IAMCopyCaptureFileProgress *tell) { return builder_copy(NEW(self), from, to, may_leave, tell); }
+static const ICaptureGraphBuilderVtbl older_table = {older_query, older_reference, older_release, older_set_graph, older_graph, older_output_file, older_find_interface, older_render, older_control, older_room, older_copy};
+
+HRESULT new_builder(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	builder *const made = CoTaskMemAlloc(sizeof *made);
+	(void)outer;
+	if (!made)
+		return E_OUTOFMEMORY;
+	*made = (builder){{(void *)&builder_table}, {(void *)&older_table}, 1, same(identity, &CLSID_CaptureGraphBuilder)};
+	const HRESULT status = builder_query(&made->face, iid, out);
+	builder_release(&made->face);
+	return status;
+}
