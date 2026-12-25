@@ -255,3 +255,41 @@ static HRESULT tee_stop(filter *self)
 	}
 	return S_OK;
 }
+
+static HRESULT tee_pause(filter *self)
+{
+	self->pins[0]->ended = FALSE;
+	for (ULONG index = 0; index < outputs(self); ++index) {
+		output *const to = output_at(self, index);
+		if (!to->pin.peer)
+			continue;
+		to->leaving = to->refused = to->busy = FALSE;
+		if (to->shows && to->pin.allocator)
+			IMemAllocator_Commit(to->pin.allocator);
+		if (!(to->thread = CreateThread(NULL, 0, pass_on, to, 0, NULL))) {
+			tee_stop(self);
+			return E_OUTOFMEMORY;
+		}
+	}
+	return S_OK;
+}
+
+static void tee_destroy(filter *self)
+{
+	for (ULONG index = 0; index < outputs(self); ++index)
+		DeleteCriticalSection(&output_at(self, index)->lock);
+}
+
+static const filter_class tee_class = {.pause = tee_pause, .stop = tee_stop, .destroy = tee_destroy};
+
+HRESULT new_tee(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	tee *const made = (tee *)make_filter(sizeof *made, identity, &tee_class);
+	(void)outer;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->smart = same(identity, &CLSID_SmartTee);
+	if (add_pin(&made->filter, sizeof(pin), PINDIR_INPUT, L"Input", &input_class) && add_output(&made->filter) && made->smart)
+		add_output(&made->filter);
+	return hand_over(&made->filter, iid, out);
+}
