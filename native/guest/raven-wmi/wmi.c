@@ -3755,7 +3755,17 @@ static HRESULT start_call(IWbemServices *services, IWbemObjectSink *sink, int ki
 
 static HRESULT WINAPI services_cancel_async_call(IWbemServices *iface, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	ULONG stopped = 0;
+	if (!sink)
+		return WBEM_E_INVALID_PARAMETER;
+	AcquireSRWLockShared(&running_lock);
+	for (async_call *call = running; call; call = call->next)
+		if (call->sink == sink) {
+			SetEvent(call->stop);
+			stopped++;
+		}
+	ReleaseSRWLockShared(&running_lock);
+	return stopped ? S_OK : WBEM_E_NOT_FOUND;
 }
 
 static HRESULT WINAPI services_query_object_sink(IWbemServices *iface, LONG flags, IWbemObjectSink **out)
@@ -3765,56 +3775,24 @@ static HRESULT WINAPI services_query_object_sink(IWbemServices *iface, LONG flag
 	return WBEM_E_NOT_SUPPORTED;
 }
 
-/* A path names a class, or an instance by its class and key. */
 static HRESULT WINAPI services_get_object(IWbemServices *iface, const BSTR text, LONG flags, IWbemContext *context, IWbemClassObject **out,
 	IWbemCallResult **result)
 {
+	class_object *object;
 	if (!out)
 		return WBEM_E_INVALID_PARAMETER;
 	*out = NULL;
 	if (!text || !*text)
 		return WBEM_E_NOT_SUPPORTED;
-	object_path path = {0};
-	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL, text);
-	const class_schema *schema = SUCCEEDED(status) && path.class_name ? find_schema(path.class_name, -1) : NULL;
-	if (FAILED(status) || !path.class_name)
-		status = WBEM_E_INVALID_OBJECT_PATH;
-	else if (!schema)
-		status = WBEM_E_INVALID_CLASS;
-	else if (!path.key_count && !path.singleton) {
-		class_object *object = make_object(schema, FALSE);
-		*out = object ? &object->IWbemClassObject_iface : NULL;
-		status = object ? S_OK : E_OUTOFMEMORY;
-	} else {
-		instance_list all = {0};
-		schema->fill(schema, &all);
-		status = WBEM_E_NOT_FOUND;
-		for (ULONG i = 0; i < all.count; i++) {
-			class_object *row = all.objects[i];
-			BOOL matched = !path.singleton || all.count == 1;
-			for (ULONG k = 0; k < path.key_count && matched; k++) {
-				LONG index = -1;
-				for (ULONG p = 0; p < schema->count && index < 0; p++)
-					if (path.keys[k].name ? same_text(schema->properties[p].name, path.keys[k].name) : schema->properties[p].key)
-						index = (LONG)p;
-				matched = index >= 0 && compare(&row->values[index], L"=", &path.keys[k].value);
-			}
-			if (matched && status == WBEM_E_NOT_FOUND) {
-				*out = &row->IWbemClassObject_iface;
-				status = S_OK;
-			} else {
-				IWbemClassObject_Release(&row->IWbemClassObject_iface);
-			}
-		}
-		wmi_free(all.objects);
-	}
-	clear_path(&path);
+	const HRESULT status = object_by_path(services_from(iface)->space, text, &object);
+	if (object)
+		*out = &object->IWbemClassObject_iface;
 	return status;
 }
 
 static HRESULT WINAPI services_get_object_async(IWbemServices *iface, const BSTR path, LONG flags, IWbemContext *context, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	return start_call(iface, sink, ASYNC_OBJECT, path, NULL, NULL, NULL);
 }
 
 static HRESULT WINAPI services_put_class(IWbemServices *iface, IWbemClassObject *object, LONG flags, IWbemContext *context, IWbemCallResult **result)
@@ -3840,16 +3818,21 @@ static HRESULT WINAPI services_delete_class_async(IWbemServices *iface, const BS
 static HRESULT WINAPI services_create_class_enum(IWbemServices *iface, const BSTR superclass, LONG flags, IWbemContext *context,
 	IEnumWbemClassObject **out)
 {
+	const WCHAR *space = services_from(iface)->space;
+	const class_schema *schema;
+	ULONG position = 0;
 	if (!out)
 		return WBEM_E_INVALID_PARAMETER;
-	if (superclass && *superclass)
+	*out = NULL;
+	if (superclass && *superclass && !find_schema(space, superclass, -1))
 		return WBEM_E_INVALID_CLASS;
 	result_set *results = wmi_alloc(sizeof(*results));
 	if (!results)
 		return E_OUTOFMEMORY;
 	results->refs = 1;
-	for (ULONG i = 0; i < ARRAYSIZE(schemas); i++)
-		add_instance(&results->list, make_object(&schemas[i], FALSE));
+	/* No class here derives from another. */
+	while (!(superclass && *superclass) && (schema = next_schema(space, &position)))
+		add_instance(&results->list, make_object(schema, FALSE));
 	return make_enumerator(results, 0, out);
 }
 
@@ -3889,7 +3872,7 @@ static HRESULT WINAPI services_exec_query(IWbemServices *iface, const BSTR langu
 	if (!language || !same_text(language, L"WQL"))
 		return WBEM_E_INVALID_QUERY_TYPE;
 	result_set *results = NULL;
-	const HRESULT status = run_query(query, &results);
+	const HRESULT status = run_query(services_from(iface)->space, query, &results);
 	return FAILED(status) ? status : make_enumerator(results, 0, out);
 }
 
@@ -3910,13 +3893,34 @@ static HRESULT WINAPI services_create_instance_enum(IWbemServices *iface, const 
 
 static HRESULT WINAPI services_create_instance_enum_async(IWbemServices *iface, const BSTR name, LONG flags, IWbemContext *context, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	if (!name)
+		return WBEM_E_INVALID_PARAMETER;
+	text_builder builder = {0};
+	append(&builder, L"SELECT * FROM ", -1);
+	append(&builder, name, -1);
+	const HRESULT status = start_call(iface, sink, ASYNC_QUERY, L"WQL", built(&builder), NULL, NULL);
+	wmi_free(builder.text);
+	return status;
 }
 
 static HRESULT WINAPI services_exec_query_async(IWbemServices *iface, const BSTR language, const BSTR query, LONG flags, IWbemContext *context,
 	IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	if (!query)
+		return WBEM_E_INVALID_PARAMETER;
+	return start_call(iface, sink, ASYNC_QUERY, language, query, NULL, NULL);
+}
+
+static HRESULT open_events(IWbemServices *iface, const WCHAR *language, const WCHAR *text, event_watch **out)
+{
+	event_query query;
+	*out = NULL;
+	if (!text)
+		return WBEM_E_INVALID_PARAMETER;
+	if (!language || !same_text(language, L"WQL"))
+		return WBEM_E_INVALID_QUERY_TYPE;
+	const HRESULT status = parse_event_query(services_from(iface)->space, text, &query);
+	return status == S_OK ? watch_open(&query, out) : status;
 }
 
 static HRESULT WINAPI services_exec_notification_query(IWbemServices *iface, const BSTR language, const BSTR query, LONG flags, IWbemContext *context,
