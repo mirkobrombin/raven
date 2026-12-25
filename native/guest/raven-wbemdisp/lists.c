@@ -96,3 +96,98 @@ static HRESULT WINAPI set_get_Count(object_set *self, LONG *out)
 }
 
 static HRESULT WINAPI set_get_Security(object_set *self, void *out) { return security_of(&self->security, out); }
+
+static HRESULT WINAPI set_ItemIndex(object_set *self, LONG index, IDispatch **out)
+{
+	const HRESULT status = index < 0 ? WBEM_E_NOT_FOUND : read_to(self, index);
+	*out = SUCCEEDED(status) && index < self->count ? self->items[index] : NULL;
+	if (!*out)
+		return tell(FAILED(status) ? status : WBEM_E_NOT_FOUND);
+	IDispatch_AddRef(*out);
+	return S_OK;
+}
+
+IDispatch *set_at(IDispatch *set, int index)
+{
+	IDispatch *found;
+	return SUCCEEDED(set_ItemIndex((object_set *)set, index, &found)) ? found : NULL;
+}
+
+static const void *const set_methods[] = {BASE, set_get_NewEnum, set_Item, set_get_Count, set_get_Security, set_ItemIndex};
+static const member set_members[] = {{L"_NewEnum", 7, GET, "", 'u'}, {L"Item", 8, METHOD, "sl", 'u', 1, DISPID_VALUE}, {L"Count", 9, GET, "", 'l', 0, 1},
+	{L"Security_", 10, GET, "", 'u', 0, 4}, {L"ItemIndex", 11, METHOD, "l", 'u', 0, 5}};
+
+static void empty(object_set *self)
+{
+	while (self->count) {
+		IDispatch *const last = self->items[--self->count];
+		IDispatch_Release(last);
+	}
+	if (self->from)
+		IEnumWbemClassObject_Release(self->from);
+	self->from = NULL;
+}
+
+static void set_end(thing *face)
+{
+	object_set *const self = (object_set *)face;
+	empty(self);
+	release_memory(self->items);
+	release_memory(self->text);
+	if (self->security)
+		IDispatch_Release(self->security);
+	thing_Release(self->of);
+}
+
+static const thing_kind set_kind = KIND(SWbemObjectSet, set_members, set_end, NULL, NULL);
+
+HRESULT set_new(IEnumWbemClassObject *from, services *of, void *out)
+{
+	object_set *const made = thing_new(sizeof *made, set_methods, &set_kind);
+	*(void **)out = made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->of = of;
+	thing_AddRef(of);
+	made->from = from;
+	IEnumWbemClassObject_AddRef(from);
+	return S_OK;
+}
+
+static HRESULT ask(services *of, int source, const WCHAR *text, LONG flags, IEnumWbemClassObject **out)
+{
+	const BSTR words = SysAllocString(text ? text : L""), language = SysAllocString(L"WQL");
+	const LONG kept = (flags & (WBEM_FLAG_USE_AMENDED_QUALIFIERS | WBEM_FLAG_FORWARD_ONLY)) | WBEM_FLAG_RETURN_IMMEDIATELY;
+	HRESULT status;
+	*out = NULL;
+	if (source == FROM_QUERY)
+		status = IWbemServices_ExecQuery(of->real, language, words, kept, NULL, out);
+	else if (source == FROM_CLASS)
+		status = IWbemServices_CreateInstanceEnum(of->real, words, kept | (flags & WBEM_FLAG_SHALLOW), NULL, out);
+	else
+		status = IWbemServices_CreateClassEnum(of->real, words, kept | (flags & WBEM_FLAG_SHALLOW), NULL, out);
+	SysFreeString(words);
+	SysFreeString(language);
+	return status;
+}
+
+static HRESULT make(services *of, int source, const WCHAR *text, LONG flags, void *out)
+{
+	IEnumWbemClassObject *from;
+	HRESULT status = ask(of, source, text, flags, &from);
+	*(void **)out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	if (SUCCEEDED(status = set_new(from, of, out))) {
+		object_set *const made = *(object_set **)out;
+		made->source = source;
+		made->flags = flags;
+		made->text = copy_text(text);
+	}
+	IEnumWbemClassObject_Release(from);
+	return status;
+}
+
+HRESULT set_query(services *of, const WCHAR *text, LONG flags, void *out) { return make(of, FROM_QUERY, text, flags, out); }
+HRESULT set_instances(services *of, const WCHAR *name, LONG flags, void *out) { return make(of, FROM_CLASS, name, flags, out); }
+HRESULT set_classes(services *of, const WCHAR *name, LONG flags, void *out) { return make(of, FROM_SUBCLASSES, name, flags, out); }
