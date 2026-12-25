@@ -1881,6 +1881,91 @@ static HRESULT WINAPI target_status(IOleCommandTarget *iface, const GUID *group,
 		commands[i].cmdf = commands[i].cmdID == OLECMDID_REFRESH || commands[i].cmdID == OLECMDID_STOP ? OLECMDF_SUPPORTED | OLECMDF_ENABLED : 0;
 	return S_OK;
 }
+
+static HRESULT WINAPI target_exec(IOleCommandTarget *iface, const GUID *group, DWORD command, DWORD option, VARIANT *in, VARIANT *out)
+{
+	browser *control = from_target(iface);
+	IOleCommandTarget *page;
+	if (SUCCEEDED(page_query(control, &IID_IOleCommandTarget, (void **)&page))) {
+		const HRESULT status = IOleCommandTarget_Exec(page, group, command, option, in, out);
+		IOleCommandTarget_Release(page);
+		return status;
+	}
+	if (group)
+		return OLECMDERR_E_UNKNOWNGROUP;
+	if (command == OLECMDID_REFRESH)
+		return browser_refresh(&control->IWebBrowser2_iface);
+	return command == OLECMDID_STOP ? browser_stop(&control->IWebBrowser2_iface) : OLECMDERR_E_NOTSUPPORTED;
+}
+
+static const IOleCommandTargetVtbl target_vtbl = {
+	.QueryInterface = target_query,
+	.AddRef = target_add_ref,
+	.Release = target_release,
+	.QueryStatus = target_status,
+	.Exec = target_exec,
+};
+
+static HRESULT WINAPI services_query(IServiceProvider *iface, REFIID iid, void **out)
+{
+	return browser_query(&from_services(iface)->IWebBrowser2_iface, iid, out);
+}
+
+static ULONG WINAPI services_add_ref(IServiceProvider *iface)
+{
+	return browser_add_ref(&from_services(iface)->IWebBrowser2_iface);
+}
+
+static ULONG WINAPI services_release(IServiceProvider *iface)
+{
+	return browser_release(&from_services(iface)->IWebBrowser2_iface);
+}
+
+/* The browser itself is a service of its pages; any other comes from the host. */
+static HRESULT WINAPI services_service(IServiceProvider *iface, REFGUID service, REFIID iid, void **out)
+{
+	browser *control = from_services(iface);
+	IServiceProvider *host;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualGUID(service, &web_browser_app_iid) || IsEqualGUID(service, &web_browser2_iid))
+		return browser_query(&control->IWebBrowser2_iface, iid, out);
+	if (FAILED(host_interface(control, &IID_IServiceProvider, (void **)&host)))
+		return E_NOINTERFACE;
+	const HRESULT status = IServiceProvider_QueryService(host, service, iid, out);
+	IServiceProvider_Release(host);
+	return status;
+}
+
+static const IServiceProviderVtbl services_vtbl = {
+	.QueryInterface = services_query,
+	.AddRef = services_add_ref,
+	.Release = services_release,
+	.QueryService = services_service,
+};
+
+static HRESULT WINAPI class_info_query(IProvideClassInfo2 *iface, REFIID iid, void **out)
+{
+	return browser_query(&from_class_info(iface)->IWebBrowser2_iface, iid, out);
+}
+
+static ULONG WINAPI class_info_add_ref(IProvideClassInfo2 *iface)
+{
+	return browser_add_ref(&from_class_info(iface)->IWebBrowser2_iface);
+}
+
+static ULONG WINAPI class_info_release(IProvideClassInfo2 *iface)
+{
+	return browser_release(&from_class_info(iface)->IWebBrowser2_iface);
+}
+
+static HRESULT WINAPI class_info_info(IProvideClassInfo2 *iface, ITypeInfo **out)
+{
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
 static HRESULT create_browser(REFIID iid, void **out)
 {
 	browser *control = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*control));
