@@ -385,3 +385,95 @@ struct Form {
 	uint32_t flags;
 	std::array<uint32_t, 6> places;
 };
+
+class Forms {
+public:
+	explicit Forms(NativeRegistry &hive) : hive(hive) {}
+
+	std::vector<Form> own() const
+	{
+		std::vector<Form> all;
+		Key key(hive);
+		std::u16string name;
+		uint32_t kind = 0;
+		std::vector<uint8_t> data;
+		if (!key.open(path))
+			return all;
+		for (uint32_t index = 0; !hive.enum_value(*key, index, name, kind, data); ++index) {
+			Form form{to_utf8(name), 0, {}};
+			if (kind != binary_kind || data.size() < sizeof form.places)
+				continue;
+			std::memcpy(form.places.data(), data.data(), sizeof form.places);
+			all.push_back(std::move(form));
+		}
+		return all;
+	}
+	std::vector<Form> all() const
+	{
+		constexpr uint32_t built_in = 1;
+		std::vector<Form> forms;
+		for (const auto &paper : printer_papers()) {
+			const uint32_t across = uint32_t(paper.width) * 100, down = uint32_t(paper.height) * 100;
+			if (paper.number < first_own_paper)
+				forms.push_back({paper.name, built_in, {across, down, 0, 0, across, down}});
+		}
+		for (auto &form : own())
+			forms.push_back(std::move(form));
+		return forms;
+	}
+	std::optional<Form> find(std::u16string_view name) const
+	{
+		for (auto &form : all())
+			if (equal_fold(from_utf8(form.name), name))
+				return form;
+		return std::nullopt;
+	}
+	bool keep(const std::u16string &name, const std::array<uint32_t, 6> &places) const
+	{
+		Key key(hive);
+		std::vector<uint8_t> data(sizeof places);
+		std::memcpy(data.data(), places.data(), data.size());
+		return key.make(path) && !hive.set(*key, name, binary_kind, data);
+	}
+	bool drop(const std::u16string &name) const
+	{
+		Key key(hive);
+		return key.open(path) && !hive.remove_value(*key, name);
+	}
+
+private:
+	const std::u16string path = print_path + u"\\Forms";
+	NativeRegistry &hive;
+};
+
+void add_form(SpoolerRecords &records, const Form &form)
+{
+	records.number(form.flags).text(form.name);
+	for (const uint32_t place : form.places)
+		records.number(place);
+	records.end();
+}
+
+// AddForm(printer, level, form) and SetForm(printer, name, level, form): the size and the ink of FORM_INFO_1 at `at`.
+std::array<uint32_t, 6> places_at(ApiCall &call, uint64_t at)
+{
+	std::array<uint32_t, 6> places;
+	const size_t width = call.pointer_width();
+	for (size_t index = 0; index < places.size(); ++index)
+		places[index] = call.load<uint32_t>(at + width * 2 + index * 4);
+	return places;
+}
+
+bool fits(const std::array<uint32_t, 6> &places)
+{
+	const auto &[across, down, left, top, right, bottom] = places;
+	return int32_t(across) > 0 && int32_t(down) > 0 && left < right && top < bottom && right <= across && bottom <= down;
+}
+
+bool known(ApiCall &call)
+{
+	if (opened_printer(call[0]) || opened_server(call[0]))
+		return true;
+	call.fail(error_invalid_handle);
+	return false;
+}
