@@ -450,3 +450,80 @@ static DWORD count_drivers(DWORD support, BOOL local, BOOL disabled)
 		count += id->disabled == disabled && id->local == local && (!support || id->support & support);
 	return count;
 }
+
+static DWORD largest(driver_id *only, BOOL filters)
+{
+	DWORD size = 0;
+	for (driver_id *id = only ? only : first_driver(); id; id = only ? NULL : next_driver(id)) {
+		ACMFORMATTAGDETAILSW format;
+		ACMFILTERTAGDETAILSW filter;
+		memset(&format, 0, sizeof format);
+		memset(&filter, 0, sizeof filter);
+		format.cbStruct = sizeof format, filter.cbStruct = sizeof filter;
+		if (!filters && !ask_driver(id, ACMDM_FORMATTAG_DETAILS, &format, ACM_FORMATTAGDETAILSF_LARGESTSIZE))
+			size = max(size, format.cbFormatSize);
+		if (filters && !ask_driver(id, ACMDM_FILTERTAG_DETAILS, &filter, ACM_FILTERTAGDETAILSF_LARGESTSIZE))
+			size = max(size, filter.cbFilterSize);
+	}
+	return size;
+}
+
+EXPORT MMRESULT WINAPI acmMetrics(HACMOBJ object, UINT metric, LPVOID out)
+{
+	DWORD *const value = out;
+	driver_id *const id = object ? id_of_either((HACMDRIVER)object) : NULL;
+	const BOOL local = metric >= ACM_METRIC_COUNT_LOCAL_DRIVERS && metric <= ACM_METRIC_COUNT_LOCAL_DISABLED;
+	if (!out)
+		return MMSYSERR_INVALPARAM;
+	if (object && !id)
+		return MMSYSERR_INVALHANDLE;
+	switch (metric) {
+	case ACM_METRIC_COUNT_DRIVERS: case ACM_METRIC_COUNT_LOCAL_DRIVERS:
+		*value = count_drivers(0, local, FALSE);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_COUNT_CODECS: case ACM_METRIC_COUNT_LOCAL_CODECS:
+		*value = count_drivers(ACMDRIVERDETAILS_SUPPORTF_CODEC, local, FALSE);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_COUNT_CONVERTERS: case ACM_METRIC_COUNT_LOCAL_CONVERTERS:
+		*value = count_drivers(ACMDRIVERDETAILS_SUPPORTF_CONVERTER, local, FALSE);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_COUNT_FILTERS: case ACM_METRIC_COUNT_LOCAL_FILTERS:
+		*value = count_drivers(ACMDRIVERDETAILS_SUPPORTF_FILTER, local, FALSE);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_COUNT_DISABLED: case ACM_METRIC_COUNT_LOCAL_DISABLED:
+		*value = count_drivers(0, local, TRUE);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_COUNT_HARDWARE:
+		*value = count_drivers(ACMDRIVERDETAILS_SUPPORTF_HARDWARE, FALSE, FALSE);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_MAX_SIZE_FORMAT:
+		*value = largest(id, FALSE);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_MAX_SIZE_FILTER:
+		*value = largest(id, TRUE);
+		return *value ? MMSYSERR_NOERROR : ACMERR_NOTPOSSIBLE;
+	case ACM_METRIC_DRIVER_SUPPORT:
+		if (!id)
+			return MMSYSERR_INVALHANDLE;
+		*value = id->support | (id->local ? ACMDRIVERDETAILS_SUPPORTF_LOCAL : 0) | (id->disabled ? ACMDRIVERDETAILS_SUPPORTF_DISABLED : 0);
+		return MMSYSERR_NOERROR;
+	case ACM_METRIC_DRIVER_PRIORITY:
+		if (!id)
+			return MMSYSERR_INVALHANDLE;
+		*value = 1;
+		for (const driver_id *each = first_driver(); each && each != id; each = next_driver(each))
+			*value += !each->local;
+		return MMSYSERR_NOERROR;
+	}
+	return MMSYSERR_NOTSUPPORTED;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH) {
+		DisableThreadLibraryCalls(instance);
+		InitializeCriticalSection(&manager_lock);
+	}
+	return TRUE;
+}
