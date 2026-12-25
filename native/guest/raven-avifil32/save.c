@@ -538,3 +538,57 @@ EXPORT HRESULT WINAPI AVISaveOptionsFree(int count, LPAVICOMPRESSOPTIONS *option
 /* ---- The filter of a file dialog ---- */
 
 static const WCHAR filter[] = L"All multimedia files\0*.avi;*.wav\0AVI Files (*.avi)\0*.avi\0Waveform Audio (*.wav)\0*.wav\0All files (*.*)\0*.*\0";
+
+EXPORT HRESULT WINAPI AVIBuildFilterW(LPWSTR text, LONG size, WINBOOL saving)
+{
+	/* A file is saved as one kind. */
+	const LONG skipped = saving ? lstrlenW(filter) + 1 + lstrlenW(filter + lstrlenW(filter) + 1) + 1 : 0;
+	const LONG length = ARRAYSIZE(filter) - skipped;
+	if (!text || size < 2)
+		return AVIERR_BADPARAM;
+	if (size < length) {
+		text[0] = text[1] = 0;
+		return AVIERR_BUFFERTOOSMALL;
+	}
+	CopyMemory(text, filter + skipped, length * sizeof *text);
+	return AVIERR_OK;
+}
+
+EXPORT HRESULT WINAPI AVIBuildFilterA(LPSTR text, LONG size, WINBOOL saving)
+{
+	WCHAR wide[ARRAYSIZE(filter)];
+	HRESULT status;
+	if (!text || size < 2)
+		return AVIERR_BADPARAM;
+	if (SUCCEEDED(status = AVIBuildFilterW(wide, at_most(size, ARRAYSIZE(wide)), saving))) {
+		LONG index = 0;
+		do
+			text[index] = (char)wide[index];
+		while (wide[index++] || wide[index]);
+		text[index] = 0;
+	} else
+		text[0] = text[1] = 0;
+	return status;
+}
+
+#undef AVISave
+#undef AVISaveV
+#undef AVIBuildFilter
+EXPORT HRESULT WINAPI AVISaveV(LPCSTR path, CLSID *handler, AVISAVECALLBACK progress, int count, PAVISTREAM *streams, LPAVICOMPRESSOPTIONS *options)
+{
+	return AVISaveVA(path, handler, progress, count, streams, options);
+}
+EXPORT HRESULT WINAPI AVIBuildFilter(LPSTR text, LONG size, WINBOOL saving) { return AVIBuildFilterA(text, size, saving); }
+EXPORT HRESULT CDECL AVISave(LPCSTR path, CLSID *handler, AVISAVECALLBACK progress, int count, PAVISTREAM stream, LPAVICOMPRESSOPTIONS option, ...)
+{
+	__builtin_va_list rest;
+	PAVISTREAM *streams;
+	LPAVICOMPRESSOPTIONS *options;
+	HRESULT status;
+	__builtin_va_start(rest, option);
+	if ((status = gather(count, stream, option, rest, &streams, &options)) == AVIERR_OK)
+		status = AVISaveVA(path, handler, progress, count, streams, options);
+	__builtin_va_end(rest);
+	drop(streams);
+	return status;
+}
