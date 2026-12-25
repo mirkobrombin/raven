@@ -154,3 +154,65 @@ static int edit_movie(void)
 	AVIStreamRelease(video);
 	return 0;
 }
+
+static int check_wave(void)
+{
+	IAVIStream *audio, *copy, *smaller;
+	AVICOMPRESSOPTIONS options, *all[1] = {&options};
+	WAVEFORMATEX half = {WAVE_FORMAT_PCM, 1, RATE, RATE, 1, 8, 0};
+	DWORD head[3], done;
+	LONG size = 0, samples = 0;
+	HANDLE file;
+	ZeroMemory(&options, sizeof options);
+	CHECK(AVIStreamOpenFromFileW(&audio, movie, streamtypeAUDIO, 0, OF_READ, NULL) == AVIERR_OK);
+	CHECK(AVISaveVW(wave, NULL, NULL, 1, &audio, all) == AVIERR_OK);
+	file = CreateFileW(wave, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+	CHECK(file != INVALID_HANDLE_VALUE && ReadFile(file, head, sizeof head, &done, NULL) && head[2] == mmioFOURCC('W', 'A', 'V', 'E'));
+	CHECK(head[1] + 8 == GetFileSize(file, NULL) && CloseHandle(file));
+	CHECK(AVIStreamOpenFromFileW(&copy, wave, streamtypeAUDIO, 0, OF_READ, NULL) == AVIERR_OK && AVIStreamLength(copy) == RATE);
+	CHECK(AVIStreamRead(copy, 0, RATE, heard, sizeof heard, &size, &samples) == AVIERR_OK && samples == RATE && RtlEqualMemory(heard, sound, sizeof sound));
+	/* The same sound in bytes. */
+	options.fccType = streamtypeAUDIO;
+	options.lpFormat = &half;
+	options.cbFormat = sizeof half;
+	CHECK(AVIMakeCompressedStream(&smaller, copy, &options, NULL) == AVIERR_OK && AVIStreamLength(smaller) == RATE);
+	CHECK(AVIStreamRead(smaller, 100, 10, heard, sizeof heard, &size, &samples) == AVIERR_OK && size == 10 && samples == 10);
+	AVIStreamRelease(smaller);
+	AVIStreamRelease(copy);
+	AVIStreamRelease(audio);
+	return 0;
+}
+
+static int check_filter(void)
+{
+	WCHAR text[400];
+	char few[4];
+	int parts = 0;
+	CHECK(AVIBuildFilterW(text, ARRAYSIZE(text), FALSE) == AVIERR_OK);
+	for (const WCHAR *at = text; *at; at += lstrlenW(at) + 1)
+		++parts;
+	CHECK(parts >= 4 && !(parts & 1) && AVIBuildFilterA(few, sizeof few, FALSE) == AVIERR_BUFFERTOOSMALL);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	IAVIFile *file;
+	int failed;
+	AVIFileInit();
+	for (int index = 0; index < RATE; ++index)
+		sound[index] = (short)(index * 37);
+	GetTempPathW(MAX_PATH - 32, folder);
+	wsprintfW(movie, L"%sraven-%x.avi", folder, GetCurrentProcessId());
+	wsprintfW(other, L"%sraven-%x-cut.avi", folder, GetCurrentProcessId());
+	wsprintfW(wave, L"%sraven-%x.wav", folder, GetCurrentProcessId());
+	CHECK(AVIFileOpenW(&file, movie, OF_READ, NULL) == AVIERR_FILEOPEN && !file);
+	if ((failed = write_movie()) || (failed = read_movie(movie)) || (failed = edit_movie()) || (failed = check_wave()) || (failed = read_cut_off()) ||
+		(failed = check_filter()))
+		return failed;
+	DeleteFileW(movie);
+	DeleteFileW(other);
+	DeleteFileW(wave);
+	AVIFileExit();
+	return 0;
+}
