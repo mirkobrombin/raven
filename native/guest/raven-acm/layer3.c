@@ -87,3 +87,81 @@ static struct {
 	DWORD fractions[sizeof codes / sizeof *codes];
 	float powers[POWERS], quarters[4], slant[8], straight[8], windows[4][36], long_waves[18][18], short_waves[6][6], filter_waves[32][32], shape[512];
 } made;
+
+static double root_of_three(double value)
+{
+	double guess = value > 1 ? value / 3 + 1 : 1;
+	for (int step = 0; step < 40; ++step) {
+		const double next = (2 * guess + value / (guess * guess)) / 3;
+		if (next == guess)
+			break;
+		guess = next;
+	}
+	return guess;
+}
+static double root(double value)
+{
+	__asm__("fsqrt" : "+t"(value));
+	return value;
+}
+static double cosine(double value)
+{
+	__asm__("fcos" : "+t"(value));
+	return value;
+}
+#define PI 3.14159265358979323846
+static double sine(double value) { return cosine(value - PI / 2); }
+
+void layer3_prepare(void)
+{
+	if (made.ready)
+		return;
+	for (int book = 0; book < BOOKS; ++book) {
+		DWORD fraction = 0;
+		int next = 0;
+		for (int at = books[book]; at < books[book + 1]; ++at) {
+			made.fractions[at] = fraction;
+			while (next < 256 && (DWORD)next << 24 < fraction)
+				made.first[book][next++] = (WORD)(at - 1);
+			fraction += 1U << (32 - (codes[at] >> 8));
+		}
+		while (next < 256)
+			made.first[book][next++] = books[book + 1] - 1;
+	}
+	for (int value = 1; value < POWERS; ++value)
+		made.powers[value] = (float)(value * root_of_three(value));
+	made.quarters[0] = 1;
+	for (int part = 1; part < 4; ++part)
+		made.quarters[part] = (float)(part == 2 ? root(2) : part == 1 ? root(root(2)) : root(2) * root(root(2)));
+	for (int at = 0; at < 8; ++at) {
+		made.straight[at] = (float)(1 / root(1 + (double)drops[at] * drops[at]));
+		made.slant[at] = drops[at] * made.straight[at];
+	}
+	for (int at = 0; at < 36; ++at) {
+		const float whole = (float)sine(PI / 36 * (at + 0.5));
+		made.windows[0][at] = whole;
+		made.windows[1][at] = at < 18 ? whole : at < 24 ? 1 : at < 30 ? (float)sine(PI / 12 * (at - 18 + 0.5)) : 0;
+		made.windows[2][at] = at < 12 ? (float)sine(PI / 12 * (at + 0.5)) : 0;
+		made.windows[3][at] = at < 6 ? 0 : at < 12 ? (float)sine(PI / 12 * (at - 6 + 0.5)) : at < 18 ? 1 : whole;
+	}
+	/* Of the 36 values of a long block and the 12 of a short one half follow from the others: these are the second and third quarters. */
+	for (int at = 0; at < 18; ++at)
+		for (int wave = 0; wave < 18; ++wave)
+			made.long_waves[at][wave] = (float)cosine(PI / 72 * (2 * (at + 9) + 19) * (2 * wave + 1));
+	for (int at = 0; at < 6; ++at)
+		for (int wave = 0; wave < 6; ++wave)
+			made.short_waves[at][wave] = (float)cosine(PI / 24 * (2 * (at + 3) + 7) * (2 * wave + 1));
+	for (int at = 0; at < 32; ++at)
+		for (int wave = 0; wave < 32; ++wave)
+			made.filter_waves[at][wave] = (float)cosine(PI / 64 * at * (2 * wave + 1));
+	for (int at = 0; at < 512; ++at)
+		made.shape[at] = (float)((at & 64 ? -1.0 : 1.0) * window[at <= 256 ? at : 512 - at] / 2);
+	made.ready = TRUE;
+}
+
+/* ---- reading ---- */
+
+typedef struct {
+	const BYTE *bytes;
+	int at, end;
+} bits;
