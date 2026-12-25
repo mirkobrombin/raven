@@ -287,3 +287,41 @@ static UINT read_outputs(char *text, D3D10_SO_DECLARATION_ENTRY *out, UINT room)
 	}
 	return count;
 }
+
+static HRESULT make_streaming(ID3D10Device *device, shader *self)
+{
+	D3D10_SO_DECLARATION_ENTRY entries[D3D10_SO_SINGLE_BUFFER_COMPONENT_LIMIT];
+	const size_t length = strlen(self->outputs) + 1;
+	char *const text = ALLOC(length + 1);
+	UINT stride = 0;
+	if (!text)
+		return E_OUTOFMEMORY;
+	memcpy(text, self->outputs, length);
+	const UINT count = read_outputs(text, entries, COUNT(entries));
+	for (UINT index = 0; index < count; ++index)
+		stride += entries[index].OutputSlot ? 0 : entries[index].ComponentCount * 4;
+	for (UINT index = 0; index < count; ++index)
+		if (entries[index].OutputSlot)
+			stride = 0;
+	const HRESULT result = CALL(device, CreateGeometryShaderWithStreamOutput, self->code, self->size, entries, count, stride, (ID3D10GeometryShader **)&self->object);
+	FREE(text);
+	return result;
+}
+
+HRESULT shader_make(effect *of, shader *self)
+{
+	HRESULT result;
+	if (!self->code)
+		return S_OK;
+	if (self->stage == STAGE_VERTEX)
+		result = CALL(of->device, CreateVertexShader, self->code, self->size, (ID3D10VertexShader **)&self->object);
+	else if (self->stage == STAGE_PIXEL)
+		result = CALL(of->device, CreatePixelShader, self->code, self->size, (ID3D10PixelShader **)&self->object);
+	else if (self->outputs)
+		result = make_streaming(of->device, self);
+	else
+		result = CALL(of->device, CreateGeometryShader, self->code, self->size, (ID3D10GeometryShader **)&self->object);
+	if (SUCCEEDED(result))
+		D3DGetInputSignatureBlob(self->code, self->size, &self->signature);
+	return SUCCEEDED(result) ? read_bindings(of, self) : result;
+}
