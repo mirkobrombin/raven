@@ -250,3 +250,99 @@ static BOOL CALLBACK take_page(HPROPSHEETPAGE page, LPARAM value)
 {
 	return (value == 5 && (INT_PTR)page == 11) || (value == 6 && (INT_PTR)page == 13);
 }
+
+#ifndef SHOW_LINES
+/* Windows starts only the handlers of a library, so here is what the calls are for. */
+static BOOL pages(void)
+{
+	static const WCHAR path[] = L"Software\\Raven pages\\shellex\\PropertySheetHandlers\\{5a7c1c8e-91a3-4a63-9a4f-6d1f2f8b0c11}";
+	static const CLSID class = {0x5a7c1c8e, 0x91a3, 0x4a63, {0x9a, 0x4f, 0x6d, 0x1f, 0x2f, 0x8b, 0x0c, 0x11}};
+	static IClassFactoryVtbl table = {class_query, class_count, class_count, class_create, class_lock};
+	static IClassFactory factory = {&table};
+	HPSXA (WINAPI *const open)(HKEY, LPCWSTR, UINT) = call("SHCreatePropSheetExtArray");
+	UINT (WINAPI *const add)(HPSXA, LPFNADDPROPSHEETPAGE, LPARAM) = call("SHAddFromPropSheetExtArray");
+	UINT (WINAPI *const replace)(HPSXA, UINT, LPFNADDPROPSHEETPAGE, LPARAM) = call("SHReplaceFromPropSheetExtArray");
+	void (WINAPI *const close)(HPSXA) = call("SHDestroyPropSheetExtArray");
+	DWORD number = 0;
+	HKEY key;
+	if (!open || !add || !replace || !close)
+		return FALSE;
+	CoRegisterClassObject(&class, (IUnknown *)&factory, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &number);
+	RegCreateKeyW(HKEY_CURRENT_USER, path, &key);
+	RegCloseKey(key);
+	const HPSXA list = open(HKEY_CURRENT_USER, L"Software\\Raven pages", 4);
+	const UINT added = add(list, take_page, 5), instead = replace(list, 3, take_page, 6);
+	const BOOL held = objects > 0;
+	close(list);
+	SHDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Raven pages");
+	CoRevokeClassObject(number);
+	return added == 1 && instead == 1 && held && !objects;
+}
+#endif
+
+static void settings(void)
+{
+	void (WINAPI *const both)(LPSHELLSTATEW, DWORD, BOOL) = call("SHGetSetSettings");
+	static const WCHAR where[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+	SHELLSTATEW state = {0};
+	DWORD value = 0, size = sizeof value;
+	if (!both)
+		return;
+	both(&state, SSF_SHOWEXTENSIONS | SSF_SHOWALLOBJECTS, FALSE);
+	const SHELLSTATEW before = state;
+	state.fShowExtensions = state.fShowAllObjects = 1;
+	both(&state, SSF_SHOWEXTENSIONS | SSF_SHOWALLOBJECTS, TRUE);
+	SHGetValueW(HKEY_CURRENT_USER, where, L"HideFileExt", NULL, &value, &size);
+	note("settings hide %u", value);
+	size = sizeof value;
+	SHGetValueW(HKEY_CURRENT_USER, where, L"Hidden", NULL, &value, &size);
+	note(" shown %u", value);
+	state.fShowExtensions = state.fShowAllObjects = 0;
+	both(&state, SSF_SHOWEXTENSIONS | SSF_SHOWALLOBJECTS, FALSE);
+	note(" read %d %d", (int)state.fShowExtensions & 1, (int)state.fShowAllObjects & 1);
+	state.fShowExtensions = state.fShowAllObjects = 0;
+	both(&state, SSF_SHOWEXTENSIONS | SSF_SHOWALLOBJECTS, TRUE);
+	size = sizeof value;
+	SHGetValueW(HKEY_CURRENT_USER, where, L"Hidden", NULL, &value, &size);
+	note(" hidden %u\n", value);
+	state = before;
+	both(&state, SSF_SHOWEXTENSIONS | SSF_SHOWALLOBJECTS, TRUE);
+}
+
+/* ---- properties ---- */
+
+static void properties(void)
+{
+	static const FMTID format = {0x6b1c2f10, 0x2f77, 0x4d51, {0x8e, 0x21, 0x13, 0x0a, 0x5c, 0x77, 0x90, 0x02}};
+	HRESULT (WINAPI *const create)(IPropertySetStorage *, REFFMTID, const CLSID *, DWORD, DWORD, DWORD, IPropertyStorage **, UINT *) = call("SHPropStgCreate");
+	HRESULT (WINAPI *const read)(IPropertyStorage *, UINT, ULONG, const PROPSPEC *, PROPVARIANT *) = call("SHPropStgReadMultiple");
+	HRESULT (WINAPI *const write)(IPropertyStorage *, UINT *, ULONG, const PROPSPEC *, PROPVARIANT *, PROPID) = call("SHPropStgWriteMultiple");
+	static const DWORD ways[] = {OPEN_EXISTING, OPEN_ALWAYS, OPEN_EXISTING, CREATE_ALWAYS};
+	const DWORD mode = STGM_READWRITE | STGM_SHARE_EXCLUSIVE;
+	IStorage *storage = NULL;
+	IPropertySetStorage *sets = NULL;
+	if (!create || !read || !write)
+		return;
+	StgCreateStorageEx(NULL, mode | STGM_CREATE | STGM_DELETEONRELEASE, STGFMT_STORAGE, 0, NULL, NULL, &IID_IStorage, (void **)&storage);
+	IStorage_QueryInterface(storage, &IID_IPropertySetStorage, (void **)&sets);
+	for (int index = 0; index < (int)ARRAYSIZE(ways); ++index) {
+		IPropertyStorage *made = NULL;
+		UINT page = 7;
+		const PROPSPEC name = {PRSPEC_PROPID, {.propid = 5}};
+		PROPVARIANT value = {.vt = VT_LPSTR}, got = {0};
+		note("properties %d: %x", index, create(sets, &format, NULL, PROPSETFLAG_ANSI, mode, ways[index], &made, &page));
+		note(" page %u", page);
+		if (made) {
+			note(" read %x", read(made, page, 1, &name, &got));
+			note(" %u [%s]", got.vt, got.vt == VT_LPSTR ? got.pszVal : "");
+			PropVariantClear(&got);
+			value.pszVal = (char *)"caf\xe9";
+			note(" write %x", write(made, &page, 1, &name, &value, 2));
+			note(" page %u", page);
+			IPropertyStorage_Release(made);
+		}
+		note("\n");
+	}
+	IPropertySetStorage_Release(sets);
+	IStorage_Release(storage);
+}
