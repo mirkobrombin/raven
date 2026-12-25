@@ -76,3 +76,61 @@ uint64_t created()
 	const uint64_t began = ticks * 10000000 / uint64_t(std::max<long>(1, ::sysconf(_SC_CLK_TCK)));
 	return units(now) + 116444736000000000ULL - (units(up) - std::min(units(up), began));
 }
+
+std::vector<uint8_t> memory_of(size_t width, uint64_t size)
+{
+	const auto status = numbers_of("/proc/self/status");
+	const auto kilobytes = [&](const char *name) {
+		const auto found = status.find(name);
+		return (found == status.end() ? 0 : found->second) * 1024;
+	};
+	rusage usage{};
+	getrusage(RUSAGE_SELF, &usage);
+	const uint64_t own = kilobytes("RssAnon") + kilobytes("VmSwap");
+	Fields fields;
+	for (const uint64_t value : {kilobytes("VmPeak"), kilobytes("VmSize")})
+		fields.put(value, width);
+	fields.put(uint64_t(usage.ru_minflt + usage.ru_majflt), 4);
+	for (const uint64_t value : {kilobytes("VmHWM"), kilobytes("VmRSS"), uint64_t(0), uint64_t(0), uint64_t(0), uint64_t(0), own, own})
+		fields.put(value, width);
+	// The larger structure ends in what the process has to itself.
+	if (size >= fields.bytes.size() + width)
+		fields.put(own, width);
+	return fields.bytes;
+}
+
+// The headers of the program, as the loader read them.
+std::optional<std::vector<uint8_t>> image_of(KernelContext &context, size_t width)
+{
+	const auto load = [&](uint64_t address, size_t size) {
+		uint64_t value = 0;
+		const auto bytes = context.process.read_memory(address, size);
+		std::memcpy(&value, bytes.data(), std::min(size, bytes.size()));
+		return value;
+	};
+	const uint64_t base = load(context.environment.peb() + 2 * width, width), header = base + load(base + 0x3c, 4), optional = header + 24;
+	const bool wide = load(optional, 2) == 0x20b;
+	const size_t word = wide ? 8 : 4;
+	Fields fields;
+	fields.put(base + load(optional + 16, 4), width);
+	fields.put(0, 4);
+	// The stack's reserve and what is committed of it at first.
+	fields.put(load(optional + 72, word), width);
+	fields.put(load(optional + 72 + word, word), width);
+	fields.put(load(optional + 68, 2), 4);
+	fields.put(load(optional + 50, 2), 2);
+	fields.put(load(optional + 48, 2), 2);
+	fields.put(load(optional + 40, 2), 2);
+	fields.put(load(optional + 42, 2), 2);
+	fields.put(load(header + 22, 2), 2);
+	fields.put(load(optional + 70, 2), 2);
+	fields.put(load(header + 4, 2), 2);
+	fields.put(1, 1);
+	fields.put(0, 1);
+	fields.put(load(optional + (wide ? 104 : 88), 4), 4);
+	fields.put(load(optional + 56, 4), 4);
+	fields.put(load(optional + 64, 4), 4);
+	return fields.bytes;
+}
+
+}
