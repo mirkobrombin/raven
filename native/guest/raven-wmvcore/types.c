@@ -278,3 +278,83 @@ DWORD largest_sample(const WM_MEDIA_TYPE *type)
 		return ((const WAVEFORMATEX *)type->pbFormat)->nAvgBytesPerSec;
 	return ((const VIDEOINFOHEADER *)type->pbFormat)->bmiHeader.biSizeImage;
 }
+
+void copy_sample(const WM_MEDIA_TYPE *type, const BYTE *from, BYTE *to, DWORD size)
+{
+	const BITMAPINFOHEADER *const picture = &((const VIDEOINFOHEADER *)type->pbFormat)->bmiHeader;
+	const int index = same(&type->majortype, &MEDIATYPE_Video) ? picture_index(&type->subtype) : -1;
+	LONG stride, line;
+	if (index < 0 || picture->biHeight < 0 || (picture->biCompression != BI_RGB && picture->biCompression != BI_BITFIELDS)) {
+		memcpy(to, from, size);
+		return;
+	}
+	stride = stride_of(index, picture->biWidth);
+	for (line = 0; line < picture->biHeight && (DWORD)((line + 1) * stride) <= size; ++line)
+		memcpy(to + (picture->biHeight - 1 - line) * stride, from + line * stride, stride);
+}
+
+/* ---- a type as an object ---- */
+
+typedef struct {
+	IWMOutputMediaProps face;
+	LONG references;
+	WM_MEDIA_TYPE *type;
+} properties;
+
+static HRESULT WINAPI properties_query(IWMOutputMediaProps *self, REFIID iid, void **out)
+{
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IWMMediaProps) || same(iid, &IID_IWMOutputMediaProps) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IWMOutputMediaProps_AddRef(self);
+	return S_OK;
+}
+static ULONG WINAPI properties_reference(IWMOutputMediaProps *self) { return (ULONG)InterlockedIncrement(&((properties *)self)->references); }
+static ULONG WINAPI properties_release(IWMOutputMediaProps *self)
+{
+	const LONG left = InterlockedDecrement(&((properties *)self)->references);
+	if (!left) {
+		clear_type(((properties *)self)->type);
+		LocalFree(self);
+	}
+	return (ULONG)left;
+}
+static HRESULT WINAPI properties_kind(IWMOutputMediaProps *self, GUID *out)
+{
+	*out = ((properties *)self)->type->majortype;
+	return S_OK;
+}
+static HRESULT WINAPI properties_type(IWMOutputMediaProps *self, WM_MEDIA_TYPE *to, DWORD *size) { return give_type(((properties *)self)->type, to, size); }
+static HRESULT WINAPI properties_set_type(IWMOutputMediaProps *self, WM_MEDIA_TYPE *type)
+{
+	WM_MEDIA_TYPE *const made = type ? copy_type(type) : NULL;
+	if (!made)
+		return type ? E_OUTOFMEMORY : E_POINTER;
+	clear_type(((properties *)self)->type);
+	((properties *)self)->type = made;
+	return S_OK;
+}
+/* Neither name is ever anything but empty for a file that is read. */
+static HRESULT WINAPI properties_name(IWMOutputMediaProps *self, WCHAR *to, WORD *room)
+{
+	DWORD size = room ? *room : 0;
+	const HRESULT status = give_text(L"", to, room ? &size : NULL);
+	if (room)
+		*room = (WORD)size;
+	return (void)self, status;
+}
+static const IWMOutputMediaPropsVtbl properties_table = {properties_query, properties_reference, properties_release, properties_kind, properties_type,
+	properties_set_type, properties_name, properties_name};
+
+HRESULT make_properties(const WM_MEDIA_TYPE *type, IWMOutputMediaProps **out)
+{
+	properties *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self || !type || !(self->type = copy_type(type))) {
+		LocalFree(self);
+		return E_OUTOFMEMORY;
+	}
+	self->face.lpVtbl = (IWMOutputMediaPropsVtbl *)&properties_table;
+	self->references = 1;
+	*out = &self->face;
+	return S_OK;
+}
