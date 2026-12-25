@@ -351,3 +351,95 @@ static void images(void)
 	image("targa", targa, sizeof targa);
 	image("radiance", "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\nabcdefgh", 53);
 }
+
+/* Loading with wishes. */
+static void loads(void)
+{
+	static const image_load_info usual = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, NULL};
+	static const struct { const char *name; int place; UINT value, second; } wishes[] = {
+		{"as usual", 0, -1}, {"width 8", 0, 8}, {"width 3", 0, 3}, {"width file", 0, -3}, {"width 0", 0, 0}, {"height 8", 1, 8}, {"depth 2", 2, 2}, {"first 1", 3, 1}, {"levels 1", 4, 1}, {"levels 2", 4, 2},
+		{"levels 9", 4, 9}, {"levels file", 4, -3}, {"levels 0", 4, 0}, {"dynamic", 5, 2}, {"immutable", 5, 1}, {"staging", 5, 3}, {"usage 9", 5, 9}, {"target", 6, 0x28}, {"bind 0", 6, 0},
+		{"unordered", 6, 0x80}, {"depth", 6, 0x40}, {"cpu read", 7, 0x20000}, {"cpu write", 7, 0x10000}, {"misc generate", 8, 1}, {"misc cube", 8, 4}, {"format rgba", 9, 28}, {"format srgb", 9, 29}, {"format bgra", 9, 87},
+		{"format bc1", 9, 71}, {"format bc2", 9, 74}, {"format bc3", 9, 77}, {"format bc4", 9, 80}, {"format bc5", 9, 83}, {"format bc7", 9, 98}, {"format r8", 9, 61}, {"format a8", 9, 65}, {"format rg8", 9, 49}, {"format 565", 9, 85}, {"format half", 9, 10},
+		{"format float", 9, 2}, {"format snorm", 9, 31}, {"format uint", 9, 30}, {"format 11", 9, 26}, {"format shared", 9, 67}, {"format typeless", 9, 27}, {"format 10", 9, 24}, {"format r16", 9, 56}, {"format file", 9, -3},
+		{"filter none", 10, 1, 8}, {"filter point", 10, 2, 8}, {"filter linear", 10, 3, 8}, {"filter triangle", 10, 4, 8}, {"filter box", 10, 5, 8}, {"filter 9", 10, 9, 8}, {"filter 0", 10, 0, 8},
+		{"filter in", 10, 0x200004, 8}, {"filter out", 10, 0x400004, 8}, {"filter both", 10, 0x600004, 8}, {"filter mirror", 10, 0x70004, 8}, {"filter dither", 10, 0x80004, 8},
+		{"levels none", 11, 1}, {"levels point", 11, 2}, {"levels linear", 11, 3}, {"levels triangle", 11, 4}, {"levels box", 11, 5}, {"levels wrong", 11, 7}, {"levels srgb", 11, 0x600005}};
+	for (int index = 0; index < LENGTH(wishes); ++index) {
+		image_load_info load = usual;
+		image_info info;
+		resource_type *texture = NULL;
+		FillMemory(&info, sizeof info, 0xcc);
+		load.pSrcInfo = &info;
+		((UINT *)&load)[wishes[index].place] = wishes[index].value;
+		if (wishes[index].second)
+			load.Width = wishes[index].second;
+		if (wishes[index].place == 7)
+			load.Usage = wishes[index].value == 0x20000 ? 3 : 2, load.BindFlags = wishes[index].value == 0x20000 ? 0 : 8, load.MipLevels = 1;
+		if (wishes[index].place == 8 && wishes[index].value == 1)
+			load.BindFlags = 0x28;
+		if (wishes[index].place == 5 && wishes[index].value == 3)
+			load.BindFlags = 0;
+		const HRESULT result = D3DX(CreateTextureFromMemory)(device, png_alpha, sizeof png_alpha, &load, NULL, &texture, NULL);
+		note("load %s: %x info %d", wishes[index].name, result, info.Width);
+		if (texture) {
+			show_texture(texture, TRUE);
+			CALL(texture, Release);
+		}
+		note("\n");
+	}
+	view_type *view = NULL;
+	HRESULT extra = 0x1234;
+	HRESULT result = D3DX(CreateShaderResourceViewFromMemory)(device, file, dds(2, 2, 0, 1, 0xfe00, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 96), NULL, NULL,
+		&view, &extra);
+	note("view: %x %x", result, extra);
+	if (view) {
+		D3D(SHADER_RESOURCE_VIEW_DESC) shape;
+		CALL(view, GetDesc, &shape);
+		note(" format %d dimension %d first %d levels %d", shape.Format, shape.ViewDimension, shape.TextureCube.MostDetailedMip, shape.TextureCube.MipLevels);
+		CALL(view, Release);
+	}
+	image_load_info load = usual;
+	resource_type *texture = NULL;
+	load.BindFlags = 0x20;
+	result = D3DX(CreateShaderResourceViewFromMemory)(device, png_alpha, sizeof png_alpha, &load, NULL, &view, &extra);
+	note(" | target only %x %x\n", result, extra);
+	load = usual;
+	load.FirstMipLevel = 1;
+	result = D3DX(CreateTextureFromMemory)(device, file, dds(4, 4, 0, 3, 0, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000, 84), &load, NULL, &texture, &extra);
+	note("later level: %x", result);
+	if (texture)
+		show_texture(texture, TRUE);
+	note("\n");
+	load = usual;
+	load.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	load.MipLevels = 1;
+	result = D3DX(CreateTextureFromMemory)(device, file, dds(4, 4, 0, 1, 0, 4, 0x31545844, 0, 0, 0, 0, 0, 8), &load, NULL, &texture, &extra);
+	note("unpacked: %x", result);
+	if (SUCCEEDED(result))
+		show_texture(texture, TRUE);
+	note("\n");
+}
+
+static DEVICE_KIND(Texture2D) *flat_texture(UINT width, UINT height, UINT levels, UINT array, DXGI_FORMAT format, UINT usage, UINT bind, UINT misc)
+{
+	static BYTE bytes[1 << 16];
+	D3D(SUBRESOURCE_DATA) data[64];
+	UINT row, size, at = 0;
+	const D3D(TEXTURE2D_DESC) shape = {width, height, levels, array, format, {1, 0}, usage, bind, usage == 3 ? 0x30000 : usage == 2 ? 0x10000 : 0, misc};
+	DEVICE_KIND(Texture2D) *made = NULL;
+	for (UINT index = 0; index < sizeof bytes; ++index)
+		bytes[index] = (BYTE)(index * 37 + 11 + index / 7);
+	for (UINT element = 0; element < array; ++element)
+		for (UINT level = 0; level < levels; ++level) {
+			sizes_of(format, width >> level ? width >> level : 1, height >> level ? height >> level : 1, &row, &size);
+			data[element * levels + level].pSysMem = bytes + at;
+			data[element * levels + level].SysMemPitch = row;
+			data[element * levels + level].SysMemSlicePitch = size;
+			at += size;
+		}
+	const HRESULT result = CALL(device, CreateTexture2D, &shape, usage == 2 ? NULL : data, &made);
+	if (FAILED(result))
+		note("(texture %x)", result);
+	return made;
+}
