@@ -12,23 +12,69 @@
 #include <olectl.h>
 #include <exdisp.h>
 
-/* The shapes programs built with ATL 10 hand to this library. */
+/* The version this is built as: 0x0300 for the atl.dll of Windows, and 0x0800 to 0x0b00 for those that come with programs. */
+#ifndef ATL_VERSION
+#define ATL_VERSION 0x0a00
+#endif
+
+/* The number it gives as its version, and writes before the state of a control. */
+#if ATL_VERSION == 0x0300 && defined(_WIN64)
+#define ATL_NUMBER 0x0301
+#else
+#define ATL_NUMBER ATL_VERSION
+#endif
+
+/* The classes of the windows that host a control. */
+#if ATL_VERSION == 0x0300
+#define ATL_WINDOW L"AtlAxWin"
+#define ATL_WINDOW_LICENSED L"AtlAxWinLic"
+#elif ATL_VERSION == 0x0800
+#define ATL_WINDOW L"AtlAxWin80"
+#define ATL_WINDOW_LICENSED L"AtlAxWinLic80"
+#elif ATL_VERSION == 0x0900
+#define ATL_WINDOW L"AtlAxWin90"
+#define ATL_WINDOW_LICENSED L"AtlAxWinLic90"
+#elif ATL_VERSION == 0x0a00
+#define ATL_WINDOW L"AtlAxWin100"
+#define ATL_WINDOW_LICENSED L"AtlAxWinLic100"
+#else
+#define ATL_WINDOW L"AtlAxWin110"
+#define ATL_WINDOW_LICENSED L"AtlAxWinLic110"
+#endif
+
+/* The shapes programs hand to this library. */
 
 typedef HRESULT (WINAPI atl_creator)(void *, REFIID, void **);
 typedef HRESULT (WINAPI atl_creator_arg)(void *, REFIID, void **, DWORD_PTR);
 
 typedef struct
 {
+	IUnknown *factory;
+	DWORD registered;
+} atl_object_cache;
+
+/* From ATL 11 on the entries are constant, and what is known of an object at run time lies elsewhere. */
+typedef struct
+{
 	const CLSID *clsid;
 	HRESULT (WINAPI *update_registry)(BOOL);
 	atl_creator *get_class_object;
 	atl_creator *create_instance;
-	IUnknown *factory;
-	DWORD registered;
+#if ATL_VERSION >= 0x0b00
+	atl_object_cache *cache;
+#else
+	atl_object_cache cached;
+#endif
 	const WCHAR *(WINAPI *description)(void);
 	const void *(WINAPI *categories)(void);
 	void (WINAPI *object_main)(BOOL);
 } atl_object_entry;
+
+#if ATL_VERSION >= 0x0b00
+#define ATL_CACHE(entry) ((entry)->cache)
+#else
+#define ATL_CACHE(entry) (&(entry)->cached)
+#endif
 
 typedef struct
 {
