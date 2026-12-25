@@ -221,3 +221,94 @@ static HRESULT builder_close(builder *self, HRESULT status)
 
 static voidpf take_memory(voidpf opaque, uInt items, uInt size) { return allocate((SIZE_T)items * size); }
 static void leave_memory(voidpf opaque, voidpf address) { release_memory(address); }
+
+/* One entry: its header, its data deflated when that is shorter, and its line of the directory. */
+static HRESULT add_entry(builder *self, const WCHAR *name, const BYTE *data, DWORD size, const FILETIME *changed, BOOL folder)
+{
+	const int length = WideCharToMultiByte(CP_UTF8, 0, name, -1, NULL, 0, NULL, NULL) - 1;
+	BYTE *const line = allocate(46 + length + 1), *packed = NULL, header[30] = {0};
+	FILETIME local;
+	WORD date = 0x21, time = 0;
+	DWORD packed_size = size, check;
+	HRESULT status = E_OUTOFMEMORY;
+	z_stream stream = {.zalloc = take_memory, .zfree = leave_memory};
+	if (!line)
+		return status;
+	WideCharToMultiByte(CP_UTF8, 0, name, -1, (char *)line + 46, length + 1, NULL, NULL);
+	if (size && (packed = allocate(size)) && deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK) {
+		stream.next_in = (BYTE *)data;
+		stream.avail_in = size;
+		stream.next_out = packed;
+		stream.avail_out = size;
+		if (deflate(&stream, Z_FINISH) == Z_STREAM_END && stream.total_out < size)
+			packed_size = stream.total_out;
+		deflateEnd(&stream);
+	}
+	check = size ? crc32(0, data, size) : 0;
+	if (changed && FileTimeToLocalFileTime(changed, &local))
+		FileTimeToDosDateTime(&local, &date, &time);
+	/* The header and the line of the directory share what stands from the needed version to the size. */
+	put32(line, 0x02014b50);
+	put16(line + 4, 20);
+	put16(line + 6, 20);
+	put16(line + 8, 0x800);
+	put16(line + 10, packed_size < size ? 8 : 0);
+	put16(line + 12, time);
+	put16(line + 14, date);
+	put32(line + 16, check);
+	put32(line + 20, packed_size);
+	put32(line + 24, size);
+	put16(line + 28, (DWORD)length);
+	put32(line + 38, folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE);
+	put32(line + 42, self->at);
+	put32(header, 0x04034b50);
+	memcpy(header + 4, line + 6, 26);
+	if (self->size + 46 + length > self->room) {
+		BYTE *const grown = allocate(self->room = self->room * 2 + length + 46);
+		if (grown)
+			memcpy(grown, self->directory, self->size);
+		release_memory(self->directory);
+		self->directory = grown;
+	}
+	if (self->directory) {
+		if (self->at > 0xf0000000 - size || self->count == 0xffff)
+			status = HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+		else if (!move_and(self->file, self->at, header, sizeof header, TRUE) || !move_and(self->file, self->at + 30, line + 46, (DWORD)length, TRUE) ||
+			(packed_size && !move_and(self->file, self->at + 30 + length, packed_size < size ? packed : (BYTE *)data, packed_size, TRUE)))
+			status = HRESULT_FROM_WIN32(GetLastError());
+		else {
+			memcpy(self->directory + self->size, line, 46 + length);
+			self->size += 46 + length;
+			self->at += 30 + length + packed_size;
+			++self->count;
+			status = S_OK;
+		}
+	}
+	release_memory(packed);
+	release_memory(line);
+	return status;
+}
+
+static HRESULT add_file(builder *self, const WCHAR *name, const WCHAR *path)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	LARGE_INTEGER size;
+	FILETIME changed;
+	BYTE *data;
+	HRESULT status;
+	if (file == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	if (!GetFileSizeEx(file, &size) || !GetFileTime(file, NULL, NULL, &changed))
+		status = HRESULT_FROM_WIN32(GetLastError());
+	else if (size.HighPart)
+		status = HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+	else if (!(data = allocate(size.LowPart + 1)))
+		status = E_OUTOFMEMORY;
+	else {
+		DWORD done = 0;
+		status = ReadFile(file, data, size.LowPart, &done, NULL) && done == size.LowPart ? add_entry(self, name, data, size.LowPart, &changed, FALSE) : E_FAIL;
+		release_memory(data);
+	}
+	CloseHandle(file);
+	return status;
+}
