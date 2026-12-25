@@ -272,3 +272,99 @@ static ITypeInfoVtbl info_vtbl = {
 	info_GetRefTypeInfo, info_AddressOfMember, info_CreateInstance, info_GetMops, info_GetContainingTypeLib, info_ReleaseTypeAttr,
 	info_ReleaseFuncDesc, info_ReleaseVarDesc,
 };
+
+/* The library. */
+
+static HRESULT WINAPI library_QueryInterface(ITypeLib *iface, REFIID riid, void **out)
+{
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_ITypeLib) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	ITypeLib_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI library_AddRef(ITypeLib *iface) { return ITypeInfo_AddRef(&library_impl(iface)->ITypeInfo_iface); }
+static ULONG WINAPI library_Release(ITypeLib *iface) { return ITypeInfo_Release(&library_impl(iface)->ITypeInfo_iface); }
+static UINT WINAPI library_GetTypeInfoCount(ITypeLib *iface) { return 1; }
+
+static HRESULT WINAPI library_GetTypeInfo(ITypeLib *iface, UINT index, ITypeInfo **out)
+{
+	*out = index ? NULL : &library_impl(iface)->ITypeInfo_iface;
+	if (index)
+		return TYPE_E_ELEMENTNOTFOUND;
+	ITypeInfo_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI library_GetTypeInfoType(ITypeLib *iface, UINT index, TYPEKIND *kind)
+{
+	if (index)
+		return TYPE_E_ELEMENTNOTFOUND;
+	*kind = TKIND_DISPATCH;
+	return S_OK;
+}
+
+static HRESULT WINAPI library_GetTypeInfoOfGuid(ITypeLib *iface, REFGUID guid, ITypeInfo **out)
+{
+	return library_GetTypeInfo(iface, !IsEqualGUID(guid, &interface_id), out);
+}
+
+static HRESULT WINAPI library_GetLibAttr(ITypeLib *iface, TLIBATTR **out)
+{
+	TLIBATTR *const attributes = *out = zeroed(sizeof(TLIBATTR));
+	if (!attributes)
+		return E_OUTOFMEMORY;
+	attributes->guid = library_id;
+	attributes->lcid = LOCALE_USER_DEFAULT;
+	attributes->syskind = sizeof(void *) == 8 ? SYS_WIN64 : SYS_WIN32;
+	attributes->wMajorVerNum = library_impl(iface)->language->major;
+	attributes->wMinorVerNum = library_impl(iface)->language->minor;
+	return S_OK;
+}
+
+static HRESULT WINAPI library_GetTypeComp(ITypeLib *iface, ITypeComp **out)
+{
+	*out = NULL;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI library_GetDocumentation(ITypeLib *iface, INT index, BSTR *name, BSTR *text, DWORD *context, BSTR *file)
+{
+	script_info *const self = library_impl(iface);
+	if (index != -1)
+		return index ? TYPE_E_ELEMENTNOTFOUND : ITypeInfo_GetDocumentation(&self->ITypeInfo_iface, MEMBERID_NIL, name, text, context, file);
+	if (name)
+		*name = SysAllocString(self->language->library_name);
+	if (text)
+		*text = NULL;
+	if (context)
+		*context = 0;
+	if (file)
+		*file = NULL;
+	return S_OK;
+}
+
+/* A name found is given back as it was declared. */
+static BOOL declared(script_info *self, LPOLESTR name, MEMBERID *id)
+{
+	*id = MEMBERID_NIL;
+	if (!lstrcmpiW(name, self->language->interface_name)) {
+		memcpy(name, self->language->interface_name, lstrlenW(name) * sizeof(WCHAR));
+		return TRUE;
+	}
+	for (UINT index = 0; index < self->count; index++)
+		if (!lstrcmpiW(name, self->members[index].name)) {
+			memcpy(name, self->members[index].name, lstrlenW(name) * sizeof(WCHAR));
+			*id = self->members[index].id;
+			return TRUE;
+		}
+	return FALSE;
+}
+
+static HRESULT WINAPI library_IsName(ITypeLib *iface, LPOLESTR name, ULONG hash, BOOL *found)
+{
+	MEMBERID id;
+	*found = declared(library_impl(iface), name, &id);
+	return S_OK;
+}
