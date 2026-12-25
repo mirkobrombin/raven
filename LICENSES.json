@@ -1449,6 +1449,7 @@
         "native/guest/raven-small/cards.c",
         "native/guest/raven-small/clusapi.c",
         "native/guest/raven-small/coml2.def",
+        "native/guest/raven-small/cryptdll.def",
         "native/guest/raven-small/cryptnet.c",
         "native/guest/raven-small/cryptsp.def",
         "native/guest/raven-small/davclnt.c",

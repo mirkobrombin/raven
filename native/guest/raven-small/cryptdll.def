@@ -1,0 +1,6 @@
+; The first digests of cryptography, which are those of advapi32.dll.
+LIBRARY cryptdll.dll
+EXPORTS
+	MD5Final = advapi32.MD5Final
+	MD5Init = advapi32.MD5Init
+	MD5Update = advapi32.MD5Update
