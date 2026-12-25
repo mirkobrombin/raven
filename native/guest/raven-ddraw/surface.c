@@ -93,3 +93,93 @@ void drop_surface(surface *from)
 }
 
 surface *surface_of(void *from) { return from ? ((face *)from)->owner : NULL; }
+
+void *surface_face(surface *from, int version)
+{
+	face *const out = &from->faces[version];
+	if (!out->held++) {
+		keep_surface(from);
+		if (version >= FACE_4)
+			draw_face(from->owner, version);
+	}
+	return out;
+}
+
+LONG release_face(face *from)
+{
+	surface *const self = from->owner;
+	if (!from->held)
+		return 0;
+	const LONG left = --from->held;
+	if (!left) {
+		draw *const owner = self->owner;
+		/* The last versions keep the object they came from. */
+		const BOOL keeps = from->version >= FACE_4 && from != &self->gamma;
+		void *const owner_face = &owner->faces[keeps ? from->version : 0];
+		keep_draw(owner);
+		drop_surface(self);
+		if (keeps)
+			IUnknown_Release((IUnknown *)owner_face);
+		unkeep_draw(owner);
+	}
+	return left;
+}
+
+/* ---- making ---- */
+
+static surface *new_surface(draw *owner, const DDSURFACEDESC2 *about, int version)
+{
+	surface *const made = grab(sizeof *made);
+	if (!made)
+		return NULL;
+	set_faces(made);
+	made->owner = owner;
+	made->root = made;
+	made->version = version;
+	made->about = *about;
+	made->next = owner->surfaces;
+	if (made->next)
+		made->next->previous = made;
+	owner->surfaces = made;
+	keep_draw(owner);
+	return made;
+}
+
+/* Fills the description from the pixels there are. */
+static void describe_pixels(surface *self)
+{
+	DDSURFACEDESC2 *const about = &self->about;
+	about->dwFlags &= ~(DWORD)(DDSD_PITCH | DDSD_LINEARSIZE | DDSD_LPSURFACE);
+	about->dwFlags |= DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+	about->lpSurface = NULL;
+	if (block_bytes(&about->ddpfPixelFormat)) {
+		about->dwFlags |= DDSD_LINEARSIZE;
+		about->dwLinearSize = self->store.size;
+	} else {
+		about->dwFlags |= DDSD_PITCH;
+		about->lPitch = self->store.pitch;
+	}
+}
+
+static HRESULT add_pixels(surface *self)
+{
+	const HRESULT status = make_pixels(&self->store, &self->about.ddpfPixelFormat, self->about.dwWidth, self->about.dwHeight, !(self->about.ddsCaps.dwCaps & (DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER)));
+	if (SUCCEEDED(status))
+		describe_pixels(self);
+	return status;
+}
+
+HRESULT attach(surface *to, surface *what, int version, BOOL own)
+{
+	attachment *const made = grab(sizeof *made), **at = &to->attached;
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	*made = (attachment){NULL, what, version, own};
+	while (*at)
+		at = &(*at)->next;
+	*at = made;
+	surface_face(what, version);
+	if (own)
+		what->root = to->root;
+	return DD_OK;
+}
