@@ -822,3 +822,95 @@ static void created(player *self, HRESULT status, item *made, DWORD_PTR user)
 	said->created.dwUserData = user;
 	send_news(self, said);
 }
+
+static DWORD WINAPI create_later(void *context)
+{
+	request *const wanted = context;
+	item *made = NULL;
+	const HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED), status = make_item(wanted->owner, wanted->url, wanted->object, wanted->user, &made);
+	created(wanted->owner, status, made, wanted->user);
+	if (made)
+		IMFPMediaItem_Release(&made->face);
+	if (wanted->object)
+		IUnknown_Release(wanted->object);
+	leave_player(wanted->owner);
+	drop(wanted->url);
+	drop(wanted);
+	if (SUCCEEDED(com))
+		CoUninitialize();
+	return 0;
+}
+
+static HRESULT create(player *self, const WCHAR *url, IUnknown *object, BOOL now, DWORD_PTR user, IMFPMediaItem **out)
+{
+	request *wanted;
+	item *made;
+	HRESULT status;
+	if (out)
+		*out = NULL;
+	if ((!url && !object) || (now && !out))
+		return E_POINTER;
+	if (!now && (!self->callback || out))
+		return MF_E_INVALIDREQUEST;
+	if (self->state == MFP_MEDIAPLAYER_STATE_SHUTDOWN)
+		return MF_E_SHUTDOWN;
+	if (now) {
+		if (SUCCEEDED(status = make_item(self, url, object, user, &made)))
+			*out = &made->face;
+		return status;
+	}
+	if (!(wanted = grab(sizeof *wanted)) || (url && !(wanted->url = grab((lstrlenW(url) + 1) * sizeof *url)))) {
+		drop(wanted);
+		return E_OUTOFMEMORY;
+	}
+	if (url)
+		lstrcpyW(wanted->url, url);
+	if ((wanted->object = object))
+		IUnknown_AddRef(object);
+	wanted->user = user;
+	hold_player(wanted->owner = self);
+	if (QueueUserWorkItem(create_later, wanted, WT_EXECUTELONGFUNCTION))
+		return S_OK;
+	create_later(wanted);
+	return S_OK;
+}
+
+static HRESULT WINAPI player_item_of_url(IMFPMediaPlayer *face, LPCWSTR url, WINBOOL now, DWORD_PTR user, IMFPMediaItem **out)
+{
+	return create(PLAYER(face), url, NULL, now, user, out);
+}
+
+static HRESULT WINAPI player_item_of_object(IMFPMediaPlayer *face, IUnknown *object, WINBOOL now, DWORD_PTR user, IMFPMediaItem **out)
+{
+	return create(PLAYER(face), NULL, object, now, user, out);
+}
+
+static HRESULT WINAPI player_set_item(IMFPMediaPlayer *face, IMFPMediaItem *next)
+{
+	player *const self = PLAYER(face);
+	item *const wanted = own_item(next), *before;
+	HRESULT status;
+	if (!next)
+		return E_POINTER;
+	if (!wanted || wanted->owner != self)
+		return E_INVALIDARG;
+	if (FAILED(status = enter(self, FALSE)))
+		return status;
+	before = self->coming;
+	IMFPMediaItem_AddRef(next);
+	self->coming = wanted;
+	/* What played stops, and the new item is played from its start. */
+	if (self->state == MFP_MEDIAPLAYER_STATE_PLAYING || self->state == MFP_MEDIAPLAYER_STATE_PAUSED) {
+		halt(self, DO_STOP);
+		self->state = MFP_MEDIAPLAYER_STATE_STOPPED;
+	}
+	self->place = wanted->start;
+	if (FAILED(status = set_topology(self, wanted))) {
+		self->coming = NULL;
+		IMFPMediaItem_Release(next);
+	}
+	leave(self, S_OK);
+	if (before)
+		IMFPMediaItem_Release(&before->face);
+	return status;
+}
