@@ -281,3 +281,96 @@ static property *find_property(context *owner, REFGUID name)
 	}
 	return one;
 }
+
+HRESULT get_property(context *owner, REFGUID name, ITfProperty **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!name)
+		return E_INVALIDARG;
+	property *const found = find_property(owner, name);
+	if (!found)
+		return E_OUTOFMEMORY;
+	*out = &found->ITfProperty_iface;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+HRESULT list_properties(context *owner, IEnumTfProperties **out)
+{
+	ULONG count = 0;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	for (const property *one = owner->properties; one; one = one->next)
+		++count;
+	ITfProperty **const all = ALLOC((count + 1) * sizeof *all);
+	if (!all)
+		return E_OUTOFMEMORY;
+	count = 0;
+	for (property *one = owner->properties; one; one = one->next)
+		all[count++] = &one->ITfProperty_iface;
+	const HRESULT result = create_list(LIST_PROPERTIES, all, count, (void **)out);
+	FREE(all);
+	return result;
+}
+
+void properties_free(context *self)
+{
+	while (self->properties) {
+		property *const one = self->properties;
+		self->properties = one->next;
+		while (one->count)
+			drop_run(one, one->count - 1);
+		FREE(one->runs);
+		FREE(one);
+	}
+}
+
+/* ---- several at once, and what the program itself says about its text ---- */
+
+typedef struct {
+	ITfReadOnlyProperty ITfReadOnlyProperty_iface;
+	LONG references;
+	context *owner;
+	BOOL together;                  /* the values come as a list */
+	ULONG count, app_count;         /* the program's own names stand behind the others */
+	GUID names[1];
+} tracker;
+
+static void tracker_free(tracker *self)
+{
+	CALL(&self->owner->ITfContext_iface, Release);
+	FREE(self);
+}
+
+static const interface_place tracker_places[] = {{&IID_IUnknown, 0}, {&IID_ITfReadOnlyProperty, 0}};
+
+UNKNOWN(tracker, tracker, ITfReadOnlyProperty_iface, ITfReadOnlyProperty)
+
+static HRESULT WINAPI tracker_type(ITfReadOnlyProperty *iface, GUID *out)
+{
+	const tracker *const self = (tracker *)iface;
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->together ? (GUID){0} : self->names[0];
+	return S_OK;
+}
+
+/* What the program says the text looks like at a place. */
+static HRESULT app_value(context *owner, LONG at, REFGUID name, VARIANT *out)
+{
+	TS_ATTRVAL value = {.varValue.vt = VT_EMPTY};
+	ULONG fetched = 0;
+	VariantInit(out);
+	HRESULT result = CALL(owner->store, RequestAttrsAtPosition, at, 1, name, 0);
+	if (SUCCEEDED(result))
+		result = CALL(owner->store, RetrieveRequestedAttrs, 1, &value, &fetched);
+	if (FAILED(result))
+		return result;
+	if (!fetched || !IsEqualGUID(&value.idAttr, name))
+		return S_FALSE;
+	*out = value.varValue;
+	return S_OK;
+}
