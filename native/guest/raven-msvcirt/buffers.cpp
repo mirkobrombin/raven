@@ -354,3 +354,92 @@ filebuf *filebuf::close()
 	unlock();
 	return written == EOF || closed == raven_closed ? nullptr : this;
 }
+
+int filebuf::setmode(int mode)
+{
+	if (mode != TEXT && mode != BINARY)
+		return EOF;
+	lock();
+	const int before = sync() == EOF ? EOF : _setmode(file_, mode);
+	unlock();
+	return before;
+}
+
+streambuf *filebuf::setbuf(char *buffer, int length)
+{
+	if (file_ != raven_closed && base_)
+		return nullptr;
+	lock();
+	if (buffer && length > 0) {
+		unbuffered_ = 0;
+		setb(buffer, buffer + length, 0);
+	} else
+		unbuffered_ = 1;
+	unlock();
+	return this;
+}
+
+streampos filebuf::seekoff(streamoff by, ios::seek_dir from, int)
+{
+	lock();
+	const streampos place = sync() == EOF ? EOF : _lseek(file_, by, from);
+	unlock();
+	return place;
+}
+
+/* What was written goes to the file, and what was read ahead goes back to it: a line's end counts for two bytes in a file of text. */
+int filebuf::sync()
+{
+	if (file_ == raven_closed)
+		return EOF;
+	if (put_ > put_first_) {
+		const int waiting = int(put_ - put_first_);
+		if (_write(file_, put_first_, waiting) != waiting)
+			return EOF;
+	}
+	setp(nullptr, nullptr);
+	if (get_ < get_end_) {
+		long back = long(get_end_ - get_);
+		const int mode = _setmode(file_, TEXT);
+		if (mode != raven_closed && mode != TEXT)
+			_setmode(file_, mode);
+		if (mode & TEXT)
+			for (const char *at = get_; at < get_end_; ++at)
+				back += *at == '\n';
+		if (_lseek(file_, -back, ios::cur) == -1)
+			return EOF;
+	}
+	setg(nullptr, nullptr, nullptr);
+	return 0;
+}
+
+int filebuf::overflow(int letter)
+{
+	if (allocate() == EOF || sync() == EOF)
+		return EOF;
+	if (unbuffered_) {
+		const char one = char(letter);
+		return letter == EOF || _write(file_, &one, 1) == 1 ? 1 : EOF;
+	}
+	setp(base_, base_end_);
+	if (letter != EOF)
+		sputc(letter);
+	return 1;
+}
+
+int filebuf::underflow()
+{
+	if (get_ < get_end_)
+		return byte(*get_);
+	if (allocate() == EOF || sync() == EOF)
+		return EOF;
+	if (unbuffered_) {
+		char one;
+		return _read(file_, &one, 1) > 0 ? byte(one) : EOF;
+	}
+	const int count = _read(file_, base_, blen());
+	if (count <= 0)
+		return EOF;
+	setg(base_, base_, base_ + count);
+	return byte(*get_);
+}
