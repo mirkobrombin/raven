@@ -527,3 +527,97 @@ static HRESULT set_active(recordset *self, const VARIANT *from)
 	self->active = known;
 	return S_OK;
 }
+
+static HRESULT set_source(recordset *self, const VARIANT *source, IStream **stream)
+{
+	object *command;
+	*stream = NULL;
+	while (V_VT(source) == (VT_BYREF | VT_VARIANT))
+		source = V_VARIANTREF(source);
+	if (is_missing(source))
+		return S_OK;
+	if (V_VT(source) == VT_DISPATCH || V_VT(source) == VT_UNKNOWN || V_VT(source) == (VT_BYREF | VT_DISPATCH)) {
+		IUnknown *const what = V_VT(source) & VT_BYREF ? (IUnknown *)*V_DISPATCHREF(source) : V_UNKNOWN(source);
+		if (is_command(what, &command)) {
+			set_command(self, command);
+			return S_OK;
+		}
+		return what && SUCCEEDED(IUnknown_QueryInterface(what, &IID_IStream, (void **)stream)) ? S_OK : fail(adErrInvalidArgument);
+	}
+	if (V_VT(source) != VT_BSTR && V_VT(source) != (VT_BYREF | VT_BSTR))
+		return fail(adErrInvalidArgument);
+	set_command(self, NULL);
+	return set_text(&self->source, V_VT(source) == VT_BSTR ? V_BSTR(source) : *V_BSTRREF(source));
+}
+
+static HRESULT WINAPI recordset_Open(_ADORecordset *face, VARIANT source, VARIANT on, CursorTypeEnum cursor, LockTypeEnum lock, LONG options)
+{
+	recordset *const self = (recordset *)face;
+	IStream *stream = NULL;
+	HRESULT status;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	if (cursor != adOpenUnspecified)
+		self->cursor = cursor;
+	if (lock != adLockUnspecified)
+		self->lock = lock;
+	/* A recordset the program made the fields of has no source. */
+	if (self->fabricated && is_missing(&source)) {
+		self->open = TRUE;
+		if (lock == adLockUnspecified && self->lock == adLockReadOnly)
+			self->lock = adLockOptimistic;
+		if (self->cursor == adOpenForwardOnly)
+			self->cursor = adOpenStatic;
+		return recordset_rebuild(self);
+	}
+	self->options = options;
+	if (FAILED(status = set_source(self, &source, &stream)))
+		return status;
+	if (!is_missing(&on)) {
+		if (self->command && command_connection(self->command))
+			status = fail(adErrBoundToCommand);
+		else if (SUCCEEDED(status = set_active(self, &on)) && self->command) {
+			_ADOCommand *const with = (_ADOCommand *)self->command;
+			status = with->lpVtbl->putref_ActiveADOConnection(with, (_ADOConnection *)self->active);
+		}
+	}
+	recordset_reset(self);
+	if (SUCCEEDED(status))
+		status = stream ? load_recordset(self, stream) : open_again(self);
+	if (stream)
+		IStream_Release(stream);
+	/* What comes from a file waits with its changes until there is a connection for them. */
+	if (SUCCEEDED(status) && self->open && !self->data->rows && self->location == adUseClient && lock == adLockUnspecified && self->lock == adLockReadOnly &&
+		!self->active)
+		self->lock = adLockBatchOptimistic;
+	if (SUCCEEDED(status))
+		recordset_event(self, 16, adRsnMove, 0, S_OK);
+	return status;
+}
+
+static HRESULT WINAPI recordset_Close(_ADORecordset *face)
+{
+	recordset *const self = (recordset *)face;
+	const HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	if (self->edited && !waits(self))
+		return fail(adErrIllegalOperation);
+	recordset_event(self, 14, adRsnClose, 0, S_OK);
+	recordset_reset(self);
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_Requery(_ADORecordset *face, LONG options)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	if (self->edited || self->fabricated)
+		return fail(adErrIllegalOperation);
+	recordset_reset(self);
+	return open_again(self);
+}
+
+/* what it is like */
