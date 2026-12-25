@@ -531,3 +531,101 @@ static void surfaces(void)
 		CHECK(CALL(joined, GetBufferSize) == total * 12);
 		CALL(text, UnlockVertexBuffer);
 		CALL(text, UnlockIndexBuffer);
+		CALL(joined, Release);
+		CHECK(!CALL(text, Release));
+	}
+	DeleteDC(dc);
+	DeleteObject(font);
+}
+
+/* ---- scenes and animations ---- */
+
+static char *copied(const char *name)
+{
+	char *const out = name ? HeapAlloc(GetProcessHeap(), 0, lstrlenA(name) + 1) : NULL;
+	return out ? lstrcpyA(out, name) : NULL;
+}
+
+static HRESULT WINAPI make_frame(ID3DXAllocateHierarchy *iface, const char *name, D3DXFRAME **out)
+{
+	*out = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof **out);
+	(*out)->Name = copied(name);
+	return S_OK;
+}
+
+static UINT material_count, effect_count;
+
+static HRESULT WINAPI make_container(ID3DXAllocateHierarchy *iface, const char *name, const D3DXMESHDATA *mesh, const D3DXMATERIAL *materials,
+	const D3DXEFFECTINSTANCE *effects_of, DWORD count, const DWORD *adjacency, ID3DXSkinInfo *skin, D3DXMESHCONTAINER **out)
+{
+	D3DXMESHCONTAINER *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	made->Name = copied(name);
+	made->MeshData = *mesh;
+	CALL(mesh->pMesh, AddRef);
+	if ((made->pSkinInfo = skin))
+		CALL(skin, AddRef);
+	material_count += count;
+	effect_count += effects_of && effects_of[count - 1].NumDefaults == 6;
+	*out = made;
+	return S_OK;
+}
+
+static HRESULT WINAPI drop_frame(ID3DXAllocateHierarchy *iface, D3DXFRAME *frame)
+{
+	HeapFree(GetProcessHeap(), 0, frame->Name);
+	HeapFree(GetProcessHeap(), 0, frame);
+	return S_OK;
+}
+
+static HRESULT WINAPI drop_container(ID3DXAllocateHierarchy *iface, D3DXMESHCONTAINER *container)
+{
+	CALL(container->MeshData.pMesh, Release);
+	if (container->pSkinInfo)
+		CALL(container->pSkinInfo, Release);
+	HeapFree(GetProcessHeap(), 0, container->Name);
+	HeapFree(GetProcessHeap(), 0, container);
+	return S_OK;
+}
+
+static ID3DXAllocateHierarchyVtbl maker_methods = {make_frame, make_container, drop_frame, drop_container};
+static ID3DXAllocateHierarchy maker = {&maker_methods};
+
+static const char scene[] =
+	"xof 0303txt 0032\n"
+	"Frame Root { FrameTransformMatrix { 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 5.0,0.0,0.0,1.0;; }\n"
+	" Frame Arm { FrameTransformMatrix { 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,2.0,0.0,1.0;; } }\n"
+	" Mesh Body { 4; 0.0;0.0;0.0;, 1.0;0.0;0.0;, 1.0;1.0;0.0;, 0.0;1.0;0.0;; 2; 3;0,1,2;, 3;0,2,3;;\n"
+	"  MeshMaterialList { 2; 2; 0, 1;; Material Red { 1.0;0.0;0.0;1.0;; 8.0; 0.5;0.5;0.5;; 0.0;0.0;0.0;; }\n"
+	"   Material { 0.0;0.0;1.0;1.0;; 1.0; 0.0;0.0;0.0;; 0.0;0.0;0.0;; TextureFilename { \"wall.bmp\"; } } }\n"
+	"  MeshTextureCoords { 4; 0.0;0.0;, 1.0;0.0;, 1.0;1.0;, 0.0;1.0;; }\n"
+	"  XSkinMeshHeader { 2; 3; 2; }\n"
+	"  SkinWeights { \"Root\"; 4; 0,1,2,3; 1.0,1.0,0.5,0.0; 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0;; }\n"
+	"  SkinWeights { \"Arm\"; 2; 2,3; 0.5,1.0; 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0;; } } }\n"
+	"AnimationSet Wave { Animation { { Arm } AnimationKey { 2; 2; 0;3;0.0,2.0,0.0;;, 4800;3;4.0,2.0,0.0;;; }\n"
+	"  AnimationKey { 0; 2; 0;4;1.0,0.0,0.0,0.0;;, 4800;4;0.0,0.0,0.0,1.0;;; } } }\n"
+	"AnimationSet Rest { Animation { { Root } AnimationKey { 1; 1; 0;3;2.0,2.0,2.0;;; } } }\n";
+
+static void look_at_scene(D3DXFRAME *root, ID3DXAnimationController *controller, BOOL again)
+{
+	ID3DXAnimationSet *set, *playing;
+	D3DXTRACK_DESC track;
+	NEED(root && root->Name && !lstrcmpA(root->Name, "Root") && root->pFrameFirstChild && root->pMeshContainer);
+	D3DXFRAME *const arm = D3DXFrameFind(root, "Arm");
+	NEED(arm == root->pFrameFirstChild && near_to(root->TransformationMatrix._41, 5));
+	D3DXMESHCONTAINER *const body = root->pMeshContainer;
+	CHECK(!lstrcmpA(body->Name, "Body") && CALL(body->MeshData.pMesh, GetNumFaces) == 2 && body->pSkinInfo);
+	CHECK(CALL(body->pSkinInfo, GetNumBones) == 2 && !lstrcmpA(CALL(body->pSkinInfo, GetBoneName, 1), "Arm") && CALL(body->pSkinInfo, GetNumBoneInfluences, 0) == 4);
+	NEED(controller);
+	CHECK(CALL(controller, GetNumAnimationSets) == 2 && CALL(controller, GetMaxNumAnimationOutputs) == 2 && CALL(controller, GetMaxNumTracks) == 2);
+	CHECK(CALL(controller, GetMaxNumEvents) == 30 && CALL(controller, GetAnimationSet, 0, &set) == D3D_OK);
+	/* The sets come in the order opposite to the file's. */
+	CHECK(!lstrcmpA(CALL(set, GetName), again ? "Wave" : "Rest") && CALL(controller, GetTrackAnimationSet, 0, &playing) == D3D_OK && playing == set);
+	CALL(playing, Release);
+	CALL(set, Release);
+	CHECK(CALL(controller, GetTrackDesc, 0, &track) == D3D_OK && track.Enable && near_to(track.Weight, 1) && near_to(track.Speed, 1) && track.Priority == D3DXPRIORITY_LOW);
+	NEED(CALL(controller, GetAnimationSetByName, "Wave", &set) == D3D_OK);
+	CHECK(near_to((float)CALL(set, GetPeriod), 1) && CALL(set, GetNumAnimations) == 1);
+	CHECK(CALL(controller, SetTrackAnimationSet, 0, set) == D3D_OK && CALL(controller, AdvanceTime, 0.5, NULL) == D3D_OK);
+	CHECK(SAME(arm->TransformationMatrix, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 2, 2, 0, 1) || SAME(arm->TransformationMatrix, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 2, 2, 0, 1));
+	CALL(set, Release);
+}
