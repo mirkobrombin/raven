@@ -373,3 +373,98 @@ static HRESULT WINAPI task_get_status(ITask *face, HRESULT *out)
 	*out = task_of(face)->status;
 	return S_OK;
 }
+
+static HRESULT WINAPI task_exit_code(ITask *face, DWORD *out)
+{
+	const task *const self = task_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->last_run.wYear ? self->exit_code : 0;
+	return self->last_run.wYear ? S_OK : SCHED_S_TASK_HAS_NOT_RUN;
+}
+
+static HRESULT set_text(task *self, WCHAR **kept, const WCHAR *text)
+{
+	WCHAR *const made = text ? keep_text(text) : NULL;
+	if (text && !made)
+		return E_OUTOFMEMORY;
+	forget(*kept);
+	*kept = made;
+	self->changed = TRUE;
+	return S_OK;
+}
+static HRESULT get_text(const WCHAR *kept, WCHAR **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	return copy_text(kept ? kept : L"", out);
+}
+
+static HRESULT WINAPI task_set_comment(ITask *face, LPCWSTR text) { return text ? set_text(task_of(face), task_of(face)->texts + TEXT_COMMENT, text) : E_INVALIDARG; }
+static HRESULT WINAPI task_get_comment(ITask *face, LPWSTR *out) { return get_text(task_of(face)->texts[TEXT_COMMENT], out); }
+static HRESULT WINAPI task_set_creator(ITask *face, LPCWSTR text) { return text ? set_text(task_of(face), task_of(face)->texts + TEXT_CREATOR, text) : E_INVALIDARG; }
+static HRESULT WINAPI task_get_creator(ITask *face, LPWSTR *out) { return get_text(task_of(face)->texts[TEXT_CREATOR], out); }
+
+static HRESULT WINAPI task_set_data(ITask *face, WORD size, BYTE data[])
+{
+	task *const self = task_of(face);
+	if (!size != !data)
+		return E_INVALIDARG;
+	BYTE *const kept = size ? memory(size) : NULL;
+	if (size && !kept)
+		return E_OUTOFMEMORY;
+	if (size)
+		memcpy(kept, data, size);
+	forget(self->data);
+	self->data = kept;
+	self->data_size = size;
+	self->changed = TRUE;
+	return S_OK;
+}
+static HRESULT WINAPI task_get_data(ITask *face, WORD *size, BYTE **out)
+{
+	const task *const self = task_of(face);
+	if (!size || !out)
+		return E_INVALIDARG;
+	*size = 0;
+	*out = NULL;
+	if (!self->data_size)
+		return S_OK;
+	if (!(*out = CoTaskMemAlloc(self->data_size)))
+		return E_OUTOFMEMORY;
+	memcpy(*out, self->data, self->data_size);
+	*size = self->data_size;
+	return S_OK;
+}
+
+static HRESULT WINAPI task_set_retries(ITask *face, WORD count) { return E_NOTIMPL; }
+static HRESULT WINAPI task_get_retries(ITask *face, WORD *out) { return E_NOTIMPL; }
+static HRESULT WINAPI task_set_retry_interval(ITask *face, WORD minutes) { return E_NOTIMPL; }
+static HRESULT WINAPI task_get_retry_interval(ITask *face, WORD *out) { return E_NOTIMPL; }
+
+static HRESULT set_number(task *self, DWORD *kept, DWORD value)
+{
+	*kept = value;
+	self->changed = TRUE;
+	return S_OK;
+}
+static HRESULT get_number(DWORD kept, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = kept;
+	return S_OK;
+}
+
+static HRESULT WINAPI task_set_flags(ITask *face, DWORD flags) { return set_number(task_of(face), &task_of(face)->flags, flags & KNOWN_FLAGS); }
+static HRESULT WINAPI task_get_flags(ITask *face, DWORD *out) { return get_number(task_of(face)->flags, out); }
+
+/* Passwords are not kept, since whatever runs here runs as the one user there is. */
+static HRESULT WINAPI task_set_account(ITask *face, LPCWSTR account, LPCWSTR password) { return account ? set_text(task_of(face), &task_of(face)->account, account) : E_INVALIDARG; }
+static HRESULT WINAPI task_get_account(ITask *face, LPWSTR *out)
+{
+	const task *const self = task_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	return self->account ? copy_text(self->account, out) : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+}
