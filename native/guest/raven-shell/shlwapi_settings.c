@@ -188,3 +188,96 @@ static LONG remove_empty(HKEY parent, const WCHAR *name)
 	RegCloseKey(key);
 	return status ? status : keys ? ERROR_KEY_HAS_CHILDREN : RegDeleteKeyW(parent, name);
 }
+
+LONG WINAPI SHRegDeleteUSValueW(HUSKEY key, LPCWSTR name, SHREGDEL_FLAGS flags)
+{
+	return key ? remove_from(key, name, flags, remove_value) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegDeleteEmptyUSKeyW(HUSKEY key, LPCWSTR name, SHREGDEL_FLAGS flags)
+{
+	return key && name ? remove_from(key, name, flags, remove_empty) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegDeleteUSValueA(HUSKEY key, LPCSTR name, SHREGDEL_FLAGS flags)
+{
+	WCHAR text[MAX_PATH];
+	SHAnsiToUnicode(name, text, MAX_PATH);
+	return SHRegDeleteUSValueW(key, text, flags);
+}
+
+LONG WINAPI SHRegDeleteEmptyUSKeyA(HUSKEY key, LPCSTR name, SHREGDEL_FLAGS flags)
+{
+	WCHAR text[MAX_PATH];
+	SHAnsiToUnicode(name, text, MAX_PATH);
+	return SHRegDeleteEmptyUSKeyW(key, text, flags);
+}
+
+LONG WINAPI SHRegOpenUSKeyA(LPCSTR path, REGSAM access, HUSKEY parent, PHUSKEY out, BOOL no_user)
+{
+	WCHAR text[MAX_PATH] = L"";
+	SHAnsiToUnicode(path, text, MAX_PATH);
+	return SHRegOpenUSKeyW(text, access, parent, out, no_user);
+}
+
+LONG WINAPI SHRegCreateUSKeyA(LPCSTR path, REGSAM access, HUSKEY parent, PHUSKEY out, DWORD flags)
+{
+	WCHAR text[MAX_PATH] = L"";
+	SHAnsiToUnicode(path, text, MAX_PATH);
+	return SHRegCreateUSKeyW(text, access, parent, out, flags);
+}
+
+/* The side a listing goes over: by default the user's when there is one. */
+static HKEY listed(const SettingsKey *key, SHREGENUM_FLAGS flags)
+{
+	if (!key)
+		return NULL;
+	if (flags == SHREGENUM_HKLM)
+		return key->machine;
+	return flags == SHREGENUM_HKCU || key->user ? key->user : key->machine;
+}
+
+LONG WINAPI SHRegEnumUSKeyW(HUSKEY key, DWORD index, LPWSTR name, LPDWORD room, SHREGENUM_FLAGS flags)
+{
+	const HKEY side = listed(key, flags);
+	return side ? RegEnumKeyExW(side, index, name, room, NULL, NULL, NULL, NULL) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegEnumUSKeyA(HUSKEY key, DWORD index, LPSTR name, LPDWORD room, SHREGENUM_FLAGS flags)
+{
+	const HKEY side = listed(key, flags);
+	return side ? RegEnumKeyExA(side, index, name, room, NULL, NULL, NULL, NULL) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegEnumUSValueW(HUSKEY key, DWORD index, LPWSTR name, LPDWORD room, LPDWORD type, void *data, LPDWORD size, SHREGENUM_FLAGS flags)
+{
+	const HKEY side = listed(key, flags);
+	return side ? RegEnumValueW(side, index, name, room, NULL, type, data, size) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegEnumUSValueA(HUSKEY key, DWORD index, LPSTR name, LPDWORD room, LPDWORD type, void *data, LPDWORD size, SHREGENUM_FLAGS flags)
+{
+	const HKEY side = listed(key, flags);
+	return side ? RegEnumValueA(side, index, name, room, NULL, type, data, size) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegQueryInfoUSKeyW(HUSKEY key, LPDWORD keys, LPDWORD longest_key, LPDWORD values, LPDWORD longest_value, SHREGENUM_FLAGS flags)
+{
+	const HKEY side = listed(key, flags);
+	return side ? RegQueryInfoKeyW(side, NULL, NULL, NULL, keys, longest_key, NULL, values, longest_value, NULL, NULL, NULL) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegQueryInfoUSKeyA(HUSKEY key, LPDWORD keys, LPDWORD longest_key, LPDWORD values, LPDWORD longest_value, SHREGENUM_FLAGS flags)
+{
+	const HKEY side = listed(key, flags);
+	return side ? RegQueryInfoKeyA(side, NULL, NULL, NULL, keys, longest_key, NULL, values, longest_value, NULL, NULL, NULL) : ERROR_INVALID_PARAMETER;
+}
+
+/* ---- the registry ---- */
+
+HKEY WINAPI SHRegDuplicateHKey(HKEY key)
+{
+	HKEY copy = NULL;
+	RegOpenKeyExW(key, NULL, 0, MAXIMUM_ALLOWED, &copy);
+	return copy;
+}
