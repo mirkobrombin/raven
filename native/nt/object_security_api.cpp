@@ -179,18 +179,24 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 		}
 		answer_parts(call, *found);
 	});
-	// Objects keep no descriptor of their own, so a new one is accepted for any object that exists.
-	registry.add("SetKernelObjectSecurity", 3, [known](ApiCall &call) {
-		if (!known(call[0]))
-			call.fail(error_invalid_handle);
-		else if (!descriptor_at(call, call[2]))
-			call.fail(error_invalid_descriptor);
-		else
-			call.ret(1);
+	// The parts to set come apart: the owner, the group and the two lists.
+	const auto given_parts = [](ApiCall &call) {
+		SecurityDescriptor given;
+		given.owner = sid_at(call, call[3]);
+		given.group = sid_at(call, call[4]);
+		given.dacl = acl_at(call, call[5]);
+		given.sacl = acl_at(call, call[6]);
+		return given;
+	};
+	registry.add("SetSecurityInfo", 7, [given_parts, change_security](ApiCall &call) {
+		call.ret(call.u32(1) == file_object ? change_security(call[0], call.u32(2), given_parts(call), true) : 0);
+	});
+	registry.add("SetNamedSecurityInfoW", 7, [&paths, given_parts](ApiCall &call) {
+		call.ret(call.u32(1) == file_object ? change_file_security(paths, call.wide(call[0], 32768), call.u32(2), given_parts(call), true) : 0);
 	});
 	// MakeAbsoluteSD(relative, absolute, size, dacl, size, sacl, size, owner, size, group, size): each part goes to a buffer of its own.
 	registry.add("MakeAbsoluteSD", 11, [](ApiCall &call) {
-		const auto found = descriptor_at(call, call[0]);
+		const auto found = security_descriptor_at(call, call[0]);
 		if (!found || !(found->control & self_relative)) {
 			call.fail(error_invalid_descriptor);
 			return;
@@ -230,7 +236,7 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 	// The descriptor of an object a program keeps for itself: what its creator asks for, and what it leaves out as for the runtime's objects.
 	const auto create = [&allocator](ApiCall &call) {
 		auto made = open_object();
-		if (const auto asked = call[1] ? descriptor_at(call, call[1]) : std::nullopt) {
+		if (const auto asked = call[1] ? security_descriptor_at(call, call[1]) : std::nullopt) {
 			if (!asked->owner.empty())
 				made.owner = asked->owner;
 			if (!asked->group.empty())
@@ -261,7 +267,7 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	registry.add("GetPrivateObjectSecurity", 5, [](ApiCall &call) {
-		if (const auto found = descriptor_at(call, call[0]))
+		if (const auto found = security_descriptor_at(call, call[0]))
 			answer_descriptor(call, found->image(call.u32(1)), call[2], call.u32(3), call[4]);
 		else
 			call.fail(error_invalid_descriptor);
@@ -334,8 +340,8 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint16_t>(call[0] + 4, uint16_t(count + 1));
 		call.ret(1);
 	});
-	// GetEffectiveRightsFromAcl(list, trustee, rights): what the entries for the trustee and its groups allow, less what an earlier one denies.
-	registry.add("GetEffectiveRightsFromAclW", 3, [&registry](ApiCall &call) {
+	// The SIDs a TRUSTEE stands for, its own first and then those of its groups; none, with the call answered, when it names no account.
+	const auto trustee_sids = [&registry](ApiCall &call) -> std::vector<std::vector<uint8_t>> {
 		constexpr uint32_t by_sid = 0, by_name = 1;
 		const size_t width = call.pointer_width();
 		const uint32_t form = call.load<uint32_t>(call[1] + width + 4);
@@ -345,18 +351,25 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 				domain_size = call.lend({0, 1, 0, 0}), kind = call.lend(std::vector<uint8_t>(4));
 			if (!serve(registry, call, "LookupAccountNameW", {0, trustee, sid, sid_size, domain, domain_size, kind})) {
 				call.ret(error_none_mapped);
-				return;
+				return {};
 			}
 			trustee = sid;
 		} else if (form != by_sid) {
 			call.ret(error_invalid_parameter);
-			return;
+			return {};
 		}
 		const auto asked = sid_at(call, trustee);
 		std::vector<std::vector<uint8_t>> names{asked, make_sid(1, {0})};
 		if (asked == user_sid())
 			for (const auto &group : {make_sid(5, {11}), make_sid(5, {32, 545}), make_sid(5, {21, 1000, 1000, 1000, 513})})
 				names.push_back(group);
+		return names;
+	};
+	// GetEffectiveRightsFromAcl(list, trustee, rights): what the entries for the trustee and its groups allow, less what an earlier one denies.
+	registry.add("GetEffectiveRightsFromAclW", 3, [trustee_sids](ApiCall &call) {
+		const auto names = trustee_sids(call);
+		if (names.empty())
+			return;
 		uint32_t allowed = call[0] ? 0 : 0x1f01ff, denied = 0;
 		const uint16_t count = call[0] ? call.load<uint16_t>(call[0] + 4) : 0;
 		uint64_t at = call[0] + 8;
