@@ -423,3 +423,79 @@ protected:
 		--depth;
 		return value;
 	}
+
+	Value one_kind(const Expr &expr)
+	{
+		if (const auto own = place(expr))
+			return read(*own, expr.line);
+		switch (expr.kind) {
+		case Expr::Kind::literal: return {made(number(expr.number), kind_of(expr.literal_type))};
+		case Expr::Kind::name: {
+			if (const Variable *variable = constant_global(program, expr.text); variable && variable->initializer)
+				return converted(generate(*variable->initializer), variable->type, expr.line);
+			std::string text = expr.text;
+			for (auto &c : text)
+				c = char(std::tolower(uint8_t(c)));
+			if (text == "true" || text == "false")
+				return {made(number(text == "true"), kind_of(Type::make_scalar(Scalar::boolean)))};
+			fail(expr.line, "unknown name '" + expr.text + "'");
+		}
+		case Expr::Kind::member: {
+			const Value from = generate(*expr.operands[0]);
+			Value value;
+			for (const char c : expr.text) {
+				static const std::string names = "xyzwrgba";
+				const size_t at = names.find(c);
+				if (at == std::string::npos || at % 4 >= from.size() || value.size() == 4)
+					fail(expr.line, "invalid swizzle '" + expr.text + "'");
+				value.push_back(from[at % 4]);
+			}
+			return value;
+		}
+		case Expr::Kind::unary:
+			return each({generate(*expr.operands[0])}, expr.line, [&](const std::vector<Source> &in) { return unary(expr.text, in[0], expr.line); });
+		case Expr::Kind::binary:
+			return each({generate(*expr.operands[0]), generate(*expr.operands[1])}, expr.line,
+				[&](const std::vector<Source> &in) { return binary(expr.text, in[0], in[1], expr.line); });
+		case Expr::Kind::ternary:
+			return each({generate(*expr.operands[0]), generate(*expr.operands[1]), generate(*expr.operands[2])}, expr.line,
+				[&](const std::vector<Source> &in) { return chosen(in[0], in[1], in[2]); });
+		case Expr::Kind::cast: return converted(generate(*expr.operands[0]), expr.cast_type, expr.line);
+		case Expr::Kind::construct:
+		case Expr::Kind::initializer_list: {
+			Value value;
+			for (const auto &item : expr.operands) {
+				const Value part = generate(*item);
+				value.insert(value.end(), part.begin(), part.end());
+			}
+			if (value.empty() || value.size() > 16)
+				break;
+			return expr.kind == Expr::Kind::construct ? converted(value, expr.cast_type, expr.line) : value;
+		}
+		case Expr::Kind::call: return call(expr);
+		case Expr::Kind::index: {
+			// A component of a vector, or a row of a matrix.
+			const Value from = generate(*expr.operands[0]);
+			const Expr &at = *expr.operands[1];
+			const size_t width = from.rows > 1 ? from.size() / from.rows : 1, count = from.size() / width;
+			Value value;
+			if (at.kind == Expr::Kind::literal) {
+				if (at.number < 0 || at.number >= double(count))
+					fail(expr.line, "the index is outside the value");
+				const auto first = from.begin() + ptrdiff_t(size_t(at.number) * width);
+				value.assign(first, first + ptrdiff_t(width));
+				return value;
+			}
+			const Source place = one(at);
+			for (size_t part = 0; part < width; ++part) {
+				std::vector<Source> choices;
+				for (size_t i = 0; i < count; ++i)
+					choices.push_back(from[i * width + part]);
+				value.push_back(picked(place, choices));
+			}
+			return value;
+		}
+		default: break;
+		}
+		fail(expr.line, "the effect cannot compute this expression");
+	}
