@@ -1195,3 +1195,77 @@ static HRESULT picture_side(object *self, VARIANT *out, BOOL high, BOOL natural)
 	drawn = picture_of(one);
 	return give_number(out, !drawn ? 0 : high ? drawn->size.cy : drawn->size.cx);
 }
+
+static HRESULT picture_width(object *self, VARIANT *out) { return picture_side(self, out, FALSE, FALSE); }
+static HRESULT picture_height(object *self, VARIANT *out) { return picture_side(self, out, TRUE, FALSE); }
+static HRESULT natural_width(object *self, VARIANT *out) { return picture_side(self, out, FALSE, TRUE); }
+static HRESULT natural_height(object *self, VARIANT *out) { return picture_side(self, out, TRUE, TRUE); }
+
+static HRESULT put_side(object *self, VARIANT *value, const WCHAR *name)
+{
+	const BSTR text = text_of(value);
+	set_attribute(of(self), name, text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT put_width(object *self, VARIANT *value) { return put_side(self, value, L"width"); }
+static HRESULT put_height(object *self, VARIANT *value) { return put_side(self, value, L"height"); }
+
+/* Pictures load at once, and say so as if they had taken their time. */
+static HRESULT put_picture_source(object *self, VARIANT *value)
+{
+	put_side(self, value, L"src");
+	fire_simple(self, picture_of(of(self)) && !picture_of(of(self))->failed ? L"load" : L"error");
+	return S_OK;
+}
+
+static HRESULT picture_source(object *self, VARIANT *out)
+{
+	static const member how = {L"src", .attribute = L"src", .kind = AS_ADDRESS};
+	return reflect_get(of(self), &how, out);
+}
+
+static HRESULT picture_complete(object *self, VARIANT *out)
+{
+	const picture *const drawn = picture_of(of(self));
+	return give_flag(out, drawn && !drawn->failed);
+}
+
+static HRESULT picture_ready(object *self, VARIANT *out)
+{
+	const picture *const drawn = picture_of(of(self));
+	return give_text(out, drawn && !drawn->failed ? L"complete" : L"uninitialized");
+}
+
+static const member picture_members[] = {
+	{L"src", picture_source, put_picture_source},
+	{L"width", picture_width, put_width},
+	{L"height", picture_height, put_height},
+	{L"naturalWidth", natural_width},
+	{L"naturalHeight", natural_height},
+	{L"complete", picture_complete},
+	{L"readyState", picture_ready},
+	{L"alt", .attribute = L"alt", .kind = AS_TEXT},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"align", .attribute = L"align", .kind = AS_TEXT},
+	{L"border", .attribute = L"border", .kind = AS_VALUE},
+	{L"hspace", .attribute = L"hspace", .kind = AS_NUMBER},
+	{L"vspace", .attribute = L"vspace", .kind = AS_NUMBER},
+	{L"useMap", .attribute = L"usemap", .kind = AS_TEXT},
+	{L"isMap", .attribute = L"ismap", .kind = AS_FLAG},
+	{L"lowsrc", .attribute = L"lowsrc", .kind = AS_ADDRESS},
+	{L"dynsrc", .attribute = L"dynsrc", .kind = AS_ADDRESS},
+	{L"longDesc", .attribute = L"longdesc", .kind = AS_TEXT},
+	{0}};
+
+/* ---- tables ---- */
+
+static BOOL is_cell(const node *one, const WCHAR *what) { return is_tag(one, L"td") || is_tag(one, L"th"); }
+
+static node *table_of(node *one)
+{
+	while (one && !is_tag(one, L"table"))
+		one = one->parent;
+	return one;
+}
