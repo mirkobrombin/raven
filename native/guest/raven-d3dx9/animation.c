@@ -351,3 +351,98 @@ static event *running(controller *self, UINT index, D3DXEVENT_TYPE type)
 	}
 	return NULL;
 }
+
+/* The first event of a track, or of the blend of priorities, that has not begun; with `after`, the first that starts later than that one. */
+static event *upcoming(controller *self, UINT index, const event *after)
+{
+	event *found = NULL;
+	for (UINT at = 0; at < self->most_events; ++at) {
+		event *const own = &self->events[at];
+		if (own->handle && !own->begun && own != after && own->desc.Track == index && (!after || own->desc.StartTime > after->desc.StartTime) &&
+			(!found || own->desc.StartTime < found->desc.StartTime))
+			found = own;
+	}
+	return found;
+}
+
+static D3DXEVENTHANDLE WINAPI controller_current(ID3DXAnimationController *iface, UINT index, D3DXEVENT_TYPE type)
+{
+	const event *const own = track_of(iface, index) ? running(SELF(iface), index, type) : NULL;
+	return own ? own->handle : 0;
+}
+
+static D3DXEVENTHANDLE WINAPI controller_current_blend(ID3DXAnimationController *iface)
+{
+	const event *const own = running(SELF(iface), NOTHING, D3DXEVENT_PRIORITYBLEND);
+	return own ? own->handle : 0;
+}
+
+static D3DXEVENTHANDLE next_event(ID3DXAnimationController *iface, UINT index, D3DXEVENTHANDLE handle)
+{
+	const event *const after = event_of(iface, handle), *const own = handle && !after ? NULL : upcoming(SELF(iface), index, after);
+	return own ? own->handle : 0;
+}
+
+static D3DXEVENTHANDLE WINAPI controller_upcoming(ID3DXAnimationController *iface, UINT index, D3DXEVENTHANDLE handle)
+{
+	return track_of(iface, index) ? next_event(iface, index, handle) : 0;
+}
+
+static D3DXEVENTHANDLE WINAPI controller_upcoming_blend(ID3DXAnimationController *iface, D3DXEVENTHANDLE handle)
+{
+	return next_event(iface, NOTHING, handle);
+}
+
+static HRESULT WINAPI controller_validate(ID3DXAnimationController *iface, D3DXEVENTHANDLE handle)
+{
+	return event_of(iface, handle) ? D3D_OK : E_FAIL;
+}
+
+static HRESULT WINAPI controller_event_desc(ID3DXAnimationController *iface, D3DXEVENTHANDLE handle, D3DXEVENT_DESC *desc)
+{
+	const event *const own = event_of(iface, handle);
+	if (!own || !desc)
+		return D3DERR_INVALIDCALL;
+	*desc = own->desc;
+	return D3D_OK;
+}
+
+/* ---- time ---- */
+
+/* How far a change is after this part of its duration, and the sum of that since it began. */
+static double progress(const event *own, double part)
+{
+	return own->desc.Transition == D3DXTRANSITION_EASEINEASEOUT ? part * part * (3 - 2 * part) : part;
+}
+
+static double summed(const event *own, double part)
+{
+	return own->desc.Transition == D3DXTRANSITION_EASEINEASEOUT ? part * part * part * (1 - part / 2) : part * part / 2;
+}
+
+static double part_of(const event *own, double time)
+{
+	const double part = own->desc.Duration > 0 ? (time - own->desc.StartTime) / own->desc.Duration : 1;
+	return part < 0 ? 0 : part > 1 ? 1 : part;
+}
+
+/* Brings a value that an event changes to its state at a time; the event goes when it is over. */
+static void settle(event *own, double time, float *value)
+{
+	if (!own)
+		return;
+	const double part = part_of(own, time);
+	*value = part >= 1 ? own->to : own->from + (own->to - own->from) * (float)progress(own, part);
+	if (part >= 1)
+		own->handle = 0;
+}
+
+static void begin(event *own, event *before, double time, float *value)
+{
+	settle(before, time, value);
+	if (before)
+		before->handle = 0;
+	own->from = *value;
+	own->begun = TRUE;
+	settle(own, own->desc.StartTime, value);
+}
