@@ -68,3 +68,100 @@ static HRESULT write_rule(const exception *self, rule *into)
 	}
 	return SUCCEEDED(status) ? rule_store(into) : status;
 }
+
+/* The rules that stand for it are written again, or made where there are none. */
+static HRESULT store(exception *self)
+{
+	static const LONG protocols[] = {NET_FW_IP_PROTOCOL_TCP, NET_FW_IP_PROTOCOL_UDP};
+	rule **all;
+	int count, index, found = 0;
+	HRESULT status = S_OK;
+	if (self->kind == A_SERVICE || self->kind == REMOTE_ADMINISTRATION)
+		return set_profile_flag(CURRENT_PROFILE, part_of(self), L"Enabled", self->enabled);
+	count = rules_read(RULES_KEY, &all);
+	for (index = 0; SUCCEEDED(status) && index < count; ++index)
+		if (stands_for(all[index], self->kind, self->image, self->port, self->protocol)) {
+			status = write_rule(self, all[index]);
+			++found;
+		}
+	rules_free(all, count);
+	for (index = 0; SUCCEEDED(status) && !found && index < (self->kind == A_PROGRAM ? 2 : 1); ++index) {
+		rule *const made = rule_new();
+		if (!made)
+			return E_OUTOFMEMORY;
+		made->protocol = protocols[index];
+		status = write_rule(self, made);
+		thing_Release(made);
+	}
+	if (SUCCEEDED(status))
+		self->stored = TRUE;
+	return status;
+}
+
+static HRESULT changed(exception *self) { return self->stored ? store(self) : S_OK; }
+
+static HRESULT put_text(exception *self, BSTR *part, BSTR text)
+{
+	BSTR made;
+	if (!text || !*text || StrChrW(text, '|'))
+		return E_INVALIDARG;
+	if (!(made = SysAllocString(text)))
+		return E_OUTOFMEMORY;
+	SysFreeString(*part);
+	*part = made;
+	return changed(self);
+}
+
+#define SELF ((exception *)face)
+
+static HRESULT WINAPI exception_get_Name(void *face, BSTR *out) { return give_text(out, SELF->name); }
+static HRESULT WINAPI exception_put_Name(void *face, BSTR text) { return put_text(SELF, &SELF->name, text); }
+static HRESULT WINAPI exception_get_Image(void *face, BSTR *out) { return give_text(out, SELF->image); }
+
+/* Programs give the path with variables of the environment, or in its short form; it is kept whole. */
+static HRESULT WINAPI exception_put_Image(void *face, BSTR text)
+{
+	WCHAR expanded[MAX_PATH], whole[MAX_PATH];
+	BSTR made;
+	HRESULT status;
+	if (!text || !*text)
+		return E_INVALIDARG;
+	if (!ExpandEnvironmentStringsW(text, expanded, MAX_PATH) || !GetFullPathNameW(expanded, MAX_PATH, whole, NULL))
+		return HRESULT_FROM_WIN32(GetLastError());
+	if (!GetLongPathNameW(whole, expanded, MAX_PATH))
+		lstrcpyW(expanded, whole);
+	made = SysAllocString(expanded);
+	status = made ? put_text(SELF, &SELF->image, made) : E_OUTOFMEMORY;
+	SysFreeString(made);
+	return status;
+}
+
+static HRESULT WINAPI exception_get_IpVersion(void *face, NET_FW_IP_VERSION *out) { return *out = SELF->version, S_OK; }
+
+static HRESULT WINAPI exception_put_IpVersion(void *face, NET_FW_IP_VERSION version)
+{
+	if (version < NET_FW_IP_VERSION_V4 || version >= NET_FW_IP_VERSION_MAX)
+		return E_INVALIDARG;
+	SELF->version = version;
+	return S_OK;
+}
+
+static HRESULT WINAPI exception_get_Protocol(void *face, NET_FW_IP_PROTOCOL *out) { return *out = SELF->protocol, S_OK; }
+
+static HRESULT WINAPI exception_put_Protocol(void *face, NET_FW_IP_PROTOCOL protocol)
+{
+	if ((protocol != NET_FW_IP_PROTOCOL_TCP && protocol != NET_FW_IP_PROTOCOL_UDP) || SELF->stored)
+		return E_INVALIDARG;
+	SELF->protocol = protocol;
+	return S_OK;
+}
+
+static HRESULT WINAPI exception_get_Port(void *face, LONG *out) { return *out = SELF->port, S_OK; }
+
+static HRESULT WINAPI exception_put_Port(void *face, LONG port)
+{
+	if (port < 1 || port > 65535 || SELF->stored)
+		return E_INVALIDARG;
+	SELF->port = port;
+	return S_OK;
+}
