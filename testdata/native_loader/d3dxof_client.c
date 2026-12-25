@@ -208,3 +208,84 @@ typedef struct {
 	DWORD b;
 } holder_values;
 #pragma pack(pop)
+
+static void writing(IDirectXFile *file, DXFILEFORMAT format, const char *head)
+{
+	static const char path[] = "d3dxof-client.x";
+	item_values first = {2, 1.5f, {7, 8}, "hello"};
+	holder_values second = {5, 0, 2.5f, "in", 6};
+	const GUID *ids[] = {&item, &holder}, *none[] = {&given};
+	IDirectXFileSaveObject *save = NULL;
+	IDirectXFileEnumObject *all = NULL;
+	IDirectXFileData *one = NULL, *two = NULL, *kid = NULL, *data;
+	IDirectXFileDataReference *reference;
+	IDirectXFileObject *below;
+	char start[17] = "";
+	DWORD done;
+	NEED(CALL(file, CreateSaveObject, path, format, &save) == DXFILE_OK);
+	CHECK(CALL(save, SaveTemplates, 2, ids) == DXFILE_OK && CALL(save, SaveTemplates, 1, none) == E_FAIL);
+	NEED(CALL(save, CreateDataObject, &item, "one", NULL, sizeof first, &first, &one) == DXFILE_OK);
+	NEED(CALL(save, CreateDataObject, &holder, "two", &given, sizeof second, &second, &two) == DXFILE_OK);
+	NEED(CALL(save, CreateDataObject, &item, NULL, NULL, sizeof first, &first, &kid) == DXFILE_OK);
+	CHECK(CALL(save, CreateDataObject, &given, NULL, NULL, 4, &first, &data) == DXFILEERR_BADVALUE);
+	CHECK(CALL(two, AddDataObject, kid) == DXFILE_OK && CALL(two, AddDataReference, "one", NULL) == DXFILE_OK);
+	CHECK(CALL(two, AddDataReference, NULL, NULL) == DXFILEERR_BADVALUE);
+	CHECK(CALL(save, SaveData, one) == DXFILE_OK && CALL(save, SaveData, two) == DXFILE_OK);
+	CALL(one, Release);
+	CALL(two, Release);
+	CALL(kid, Release);
+	CHECK(!CALL(save, Release));
+	const HANDLE written = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	CHECK(written != INVALID_HANDLE_VALUE && ReadFile(written, start, 16, &done, NULL) && !lstrcmpA(start, head));
+	CloseHandle(written);
+	NEED(CALL(file, CreateEnumObject, (void *)path, DXFILELOAD_FROMFILE, &all) == DXFILE_OK);
+	NEED(CALL(all, GetNextDataObject, &one) == DXFILE_OK && CALL(all, GetNextDataObject, &two) == DXFILE_OK);
+	look_at_first(one, FALSE);
+	/* The library of Windows loses the value that follows a text in an inner structure; it is expected here. */
+	CHECK(has(two, "a", &(DWORD){5}, 4) && has(two, "b", &(DWORD){6}, 4));
+	NEED(CALL(two, GetNextObject, &below) == DXFILE_OK);
+	if ((data = data_named(below, ""))) {
+		look_at_first(data, FALSE);
+		CALL(data, Release);
+	}
+	CALL(below, Release);
+	NEED(CALL(two, GetNextObject, &below) == DXFILE_OK);
+	if (CHECK(CALL(below, QueryInterface, &IID_IDirectXFileDataReference, (void **)&reference) == S_OK)) {
+		CHECK(CALL(reference, Resolve, &data) == DXFILE_OK && has_text(data, "s", "hello"));
+		CALL(data, Release);
+		CALL(reference, Release);
+	}
+	CALL(below, Release);
+	CHECK(CALL(all, GetNextDataObject, &data) == DXFILEERR_NOMOREOBJECTS);
+	CALL(one, Release);
+	CALL(two, Release);
+	CALL(all, Release);
+	CHECK(DeleteFileA(path));
+}
+
+#ifdef __i386__
+#define ENTRY __attribute__((force_align_arg_pointer))
+#else
+#define ENTRY
+#endif
+
+ENTRY void raven_entry(void)
+{
+	char text[64];
+	IDirectXFile *file = NULL, *made = NULL;
+	CoInitialize(NULL);
+	if (CHECK(CoCreateInstance(&CLSID_CDirectXFile, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectXFile, (void **)&made) == S_OK))
+		CALL(made, Release);
+	if (CHECK(DirectXFileCreate(&file) == DXFILE_OK)) {
+		CHECK(CALL(file, RegisterTemplates, templates, sizeof templates - 1) == DXFILE_OK && CALL(file, RegisterTemplates, templates, sizeof templates - 1) == DXFILE_OK);
+		reading(file);
+		mistakes(file);
+		writing(file, DXFILEFORMAT_TEXT, "xof 0303txt 0032");
+		writing(file, DXFILEFORMAT_BINARY, "xof 0303bin 0032");
+		writing(file, DXFILEFORMAT_COMPRESSED, "xof 0303bzip0032");
+		CHECK(!CALL(file, Release));
+	}
+	wsprintfA(text, failures ? "FAIL: %d of %d\r\n" : "%d checks passed\r\n", failures ? failures : checks, checks);
+	say(text);
+	ExitProcess(failures != 0);
+}
