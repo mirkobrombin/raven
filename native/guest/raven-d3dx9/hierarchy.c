@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Whole scenes in files: frames, the meshes in them and the animations that move them. */
+#include "xof.h"
+
+/* What the library takes for the ticks of a second in every file, whatever AnimTicksPerSecond says, and the size of a loaded controller. */
+enum { FILE_TICKS = 4800, LOADED_TRACKS = 2, LOADED_EVENTS = 30 };
+
+typedef struct {
+	IDirect3DDevice9 *device;
+	DWORD flags;
+	ID3DXAllocateHierarchy *maker;
+	ID3DXLoadUserData *extra;
+} scene;
+
+/* ---- frames and meshes ---- */
+
+static void *buffer_of(ID3DXBuffer *own)
+{
+	return own ? ID3DXBuffer_GetBufferPointer(own) : NULL;
+}
+
+static BOOL is_of_mesh(const GUID *kind)
+{
+	const GUID *const known[] = {&X_MeshNormals, &X_MeshTextureCoords, &X_MeshVertexColors, &X_MeshMaterialList, &X_DeclData, &X_FVFData,
+		&X_VertexDuplicationIndices, &X_FaceAdjacency, &X_XSkinMeshHeader, &X_SkinWeights};
+	for (UINT index = 0; index < COUNT(known); ++index)
+		if (IsEqualGUID(kind, known[index]))
+			return TRUE;
+	return FALSE;
+}
+
+static HRESULT load_container(const scene *own, ID3DXFileData *of, D3DXMESHCONTAINER **out)
+{
+	loaded_mesh loaded;
+	SIZE_T children = 0;
+	HRESULT result = load_mesh_object(of, own->flags, own->device, TRUE, &loaded);
+	/* A mesh without anything in it makes no container. */
+	if (FAILED(result))
+		return result == D3DXERR_LOADEDMESHASNODATA ? D3D_OK : result;
+	const D3DXMESHDATA data = {.Type = D3DXMESHTYPE_MESH, .pMesh = loaded.mesh};
+	char *const name = object_name(of);
+	result = own->maker->lpVtbl->CreateMeshContainer(own->maker, name ? name : "", &data, buffer_of(loaded.materials), buffer_of(loaded.effects),
+		loaded.material_count, buffer_of(loaded.adjacency), loaded.skin, out);
+	FREE(name);
+	free_loaded(&loaded);
+	if (FAILED(result) || !own->extra || !*out)
+		return result;
+	of->lpVtbl->GetChildren(of, &children);
+	for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+		ID3DXFileData *child;
+		GUID kind;
+		if (FAILED(result = of->lpVtbl->GetChild(of, index, &child)))
+			break;
+		child->lpVtbl->GetType(child, &kind);
+		if (!is_of_mesh(&kind))
+			result = own->extra->lpVtbl->LoadMeshChildData(own->extra, *out, child);
+		child->lpVtbl->Release(child);
+	}
+	return result;
+}
+
+static HRESULT make_frame(const scene *own, const char *name, D3DXFRAME **out)
+{
+	const HRESULT result = own->maker->lpVtbl->CreateFrame(own->maker, name, out);
+	if (SUCCEEDED(result) && *out)
+		D3DXMatrixIdentity(&(*out)->TransformationMatrix);
+	return FAILED(result) || !*out ? E_FAIL : D3D_OK;
+}
