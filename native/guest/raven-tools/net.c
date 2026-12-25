@@ -263,3 +263,69 @@ static void show_user(const WCHAR *name)
 	say_text(&text);
 	succeed();
 }
+
+static void users(const struct Arguments *arguments)
+{
+	WCHAR *const name = plain_word(arguments, 0), *const password = plain_word(arguments, 1);
+	const WCHAR *const comment = found_switch(arguments, L"COMMENT"), *const full = found_switch(arguments, L"FULLNAME"), *const active = found_switch(arguments, L"ACTIVE");
+	NET_API_STATUS status = 0;
+	if (!name)
+		list_users();
+	if (found_switch(arguments, L"DELETE")) {
+		status = NetUserDel(NULL, name);
+	} else if (found_switch(arguments, L"ADD")) {
+		USER_INFO_1 made = {0};
+		made.usri1_name = name;
+		made.usri1_password = password ? password : (WCHAR *)L"";
+		made.usri1_priv = USER_PRIV_USER;
+		made.usri1_comment = (WCHAR *)comment;
+		made.usri1_flags = UF_SCRIPT | UF_NORMAL_ACCOUNT | (active && equal(active, L"NO") ? UF_ACCOUNTDISABLE : 0);
+		status = NetUserAdd(NULL, 1, (BYTE *)&made, NULL);
+	} else if (password) {
+		USER_INFO_1003 changed = {password};
+		status = NetUserSetInfo(NULL, name, 1003, (BYTE *)&changed, NULL);
+	} else if (!comment && !full && !active) {
+		show_user(name);
+	}
+	if (!status && full) {
+		USER_INFO_1011 changed = {(WCHAR *)full};
+		status = NetUserSetInfo(NULL, name, 1011, (BYTE *)&changed, NULL);
+	}
+	if (!status && comment) {
+		USER_INFO_1007 changed = {(WCHAR *)comment};
+		status = NetUserSetInfo(NULL, name, 1007, (BYTE *)&changed, NULL);
+	}
+	if (!status && active) {
+		USER_INFO_1008 changed = {UF_SCRIPT | UF_NORMAL_ACCOUNT | (equal(active, L"NO") ? UF_ACCOUNTDISABLE : 0)};
+		status = NetUserSetInfo(NULL, name, 1008, (BYTE *)&changed, NULL);
+	}
+	if (status)
+		fail(status);
+	succeed();
+}
+
+static void show_group(const WCHAR *name)
+{
+	LOCALGROUP_INFO_1 *group = NULL;
+	LOCALGROUP_MEMBERS_INFO_3 *members = NULL;
+	DWORD count = 0, all = 0;
+	struct Text text = {0};
+	const NET_API_STATUS status = NetLocalGroupGetInfo(NULL, name, 1, (BYTE **)&group);
+	if (status)
+		fail(status);
+	text_put(&text, L"Alias name     ");
+	text_put(&text, group->lgrpi1_name);
+	text_put(&text, L"\r\nComment        ");
+	text_put(&text, group->lgrpi1_comment);
+	text_put(&text, L"\r\n\r\nMembers\r\n\r\n");
+	for (int index = 0; index < 79; ++index)
+		text_char(&text, L'-');
+	text_put(&text, L"\r\n");
+	if (!NetLocalGroupGetMembers(NULL, name, 3, (BYTE **)&members, MAX_PREFERRED_LENGTH, &count, &all, NULL))
+		for (DWORD index = 0; index < count; ++index) {
+			text_put(&text, members[index].lgrmi3_domainandname);
+			text_put(&text, L"\r\n");
+		}
+	say_text(&text);
+	succeed();
+}
