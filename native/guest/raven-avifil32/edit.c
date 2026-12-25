@@ -608,3 +608,97 @@ static HRESULT stream_of_picture(const BITMAPINFOHEADER *picture, SIZE_T size, I
 	IAVIFile_Release(file);
 	return status;
 }
+
+EXPORT HRESULT WINAPI AVIMakeStreamFromClipboard(UINT format, HANDLE memory, PAVISTREAM *out)
+{
+	IAVIFile *file;
+	void *bytes;
+	HRESULT status;
+	if (!out || !memory)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (format != CF_DIB && format != CF_WAVE)
+		return AVIERR_UNSUPPORTED;
+	if (!(bytes = GlobalLock(memory)))
+		return AVIERR_BADHANDLE;
+	if (format == CF_DIB)
+		status = stream_of_picture(bytes, GlobalSize(memory), out);
+	else if (SUCCEEDED(status = file_of_bytes(bytes, GlobalSize(memory), &file))) {
+		status = file->lpVtbl->GetStream(file, out, streamtypeAUDIO, 0);
+		IAVIFile_Release(file);
+	}
+	GlobalUnlock(memory);
+	return status;
+}
+
+/* The bytes of a file of one stream as WAV or of any as AVI. */
+static HGLOBAL packed(IAVIFile *file, BOOL wave)
+{
+	IAVIStream *streams[32];
+	IAVIFile *copy = NULL;
+	HGLOBAL memory = NULL;
+	int count = 0;
+	while (count < (int)ARRAYSIZE(streams) && file->lpVtbl->GetStream(file, &streams[count], wave ? streamtypeAUDIO : 0, count) == AVIERR_OK)
+		++count;
+	if (count && !wave && SUCCEEDED(temporary_file(&copy)) && SUCCEEDED(copy_streams(copy, count, streams, NULL, NULL)))
+		memory = bytes_of_file(copy);
+	else if (count && wave) {
+		WCHAR folder[MAX_PATH], path[MAX_PATH];
+		if (GetTempPathW(MAX_PATH - 16, folder) && GetTempFileNameW(folder, L"avi", 0, path)) {
+			if (SUCCEEDED(open_file(path, OF_CREATE | OF_READWRITE, TRUE, &copy)) && SUCCEEDED(copy_streams(copy, 1, streams, NULL, NULL)))
+				memory = bytes_of_file(copy);
+			AVIFileRelease(copy);
+			copy = NULL;
+			DeleteFileW(path);
+		}
+	}
+	AVIFileRelease(copy);
+	while (count--)
+		IAVIStream_Release(streams[count]);
+	return memory;
+}
+
+static HGLOBAL first_picture(IAVIFile *file)
+{
+	IAVIStream *stream;
+	IGetFrame *frames;
+	const BITMAPINFOHEADER *frame;
+	HGLOBAL memory = NULL;
+	if (file->lpVtbl->GetStream(file, &stream, streamtypeVIDEO, 0) != AVIERR_OK)
+		return NULL;
+	if ((frames = AVIStreamGetFrameOpen(stream, NULL)) && (frame = AVIStreamGetFrame(frames, AVIStreamStart(stream)))) {
+		const DWORD size = dib_header(frame) + dib_bits(frame);
+		if ((memory = GlobalAlloc(GMEM_MOVEABLE, size))) {
+			CopyMemory(GlobalLock(memory), frame, size);
+			GlobalUnlock(memory);
+		}
+	}
+	AVIStreamGetFrameClose(frames);
+	IAVIStream_Release(stream);
+	return memory;
+}
+
+static void give(UINT format, HGLOBAL memory)
+{
+	if (memory && !SetClipboardData(format, memory))
+		GlobalFree(memory);
+}
+
+EXPORT HRESULT WINAPI AVIPutFileOnClipboard(PAVIFILE file)
+{
+	IAVIStream *stream = NULL;
+	BOOL sound;
+	if (!file)
+		return AVIERR_BADHANDLE;
+	if (!OpenClipboard(NULL))
+		return AVIERR_ERROR;
+	EmptyClipboard();
+	sound = file->lpVtbl->GetStream(file, &stream, streamtypeAUDIO, 0) == AVIERR_OK;
+	AVIStreamRelease(stream);
+	give(CF_RIFF, packed(file, FALSE));
+	give(CF_DIB, first_picture(file));
+	if (sound)
+		give(CF_WAVE, packed(file, TRUE));
+	CloseClipboard();
+	return AVIERR_OK;
+}
