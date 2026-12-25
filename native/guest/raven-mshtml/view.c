@@ -976,3 +976,99 @@ static LRESULT handle_message(document *page, UINT message, WPARAM word, LPARAM 
 	case WM_SETCURSOR:
 		if ((HWND)word != handle || LOWORD(value) != HTCLIENT)
 			break;
+		SetCursor(cursor_for(page));
+		return TRUE;
+	case WM_MOUSEACTIVATE:
+		ole_activate(page);
+		break;
+	case WM_SETFOCUS:
+		if (page->active && page->active->control)
+			SetFocus(page->active->control);
+		else
+			fire_simple(&page->view->base, L"focus");
+		refresh_view(page);
+		return 0;
+	case WM_KILLFOCUS:
+		if (!IsChild(handle, (HWND)word))
+			fire_simple(&page->view->base, L"blur");
+		refresh_view(page);
+		return 0;
+	case WM_GETDLGCODE:
+		return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTCHARS;
+	case WM_KEYDOWN:
+	case WM_KEYUP:
+	case WM_CHAR: {
+		MSG key = {handle, message, word, value};
+		if (translate_key(page, &key))
+			return 0;
+		break;
+	}
+	case WM_COMMAND:
+		if (value)
+			field_command(page, (HWND)value, HIWORD(word));
+		return 0;
+	case WM_CTLCOLOREDIT:
+	case WM_CTLCOLORLISTBOX:
+	case WM_CTLCOLORSTATIC:
+		SetTextColor((HDC)word, GetSysColor(COLOR_WINDOWTEXT));
+		SetBkColor((HDC)word, GetSysColor(COLOR_WINDOW));
+		return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+	}
+	return DefWindowProcW(handle, message, word, value);
+}
+
+/* A program that finds the window asks it for the page itself: the answer goes through oleacc.dll, which the program takes it back with. */
+static BOOL lend_document(document *page, WPARAM word, LRESULT *out)
+{
+	const HMODULE accessibility = LoadLibraryW(L"oleacc.dll");
+	LRESULT (WINAPI *const lend)(REFIID, WPARAM, IUnknown *) =
+		accessibility ? (LRESULT (WINAPI *)(REFIID, WPARAM, IUnknown *))(void *)GetProcAddress(accessibility, "LresultFromObject") : NULL;
+	IUnknown *own = NULL;
+	if (!lend || FAILED(object_query(&page->base.base, &IID_IUnknown, (void **)&own)))
+		return FALSE;
+	*out = lend(&IID_IUnknown, word, own);
+	IUnknown_Release(own);
+	return TRUE;
+}
+
+static LRESULT CALLBACK view_proc(HWND handle, UINT message, WPARAM word, LPARAM value)
+{
+	static UINT ask_document;
+	document *page = (document *)GetWindowLongPtrW(handle, GWLP_USERDATA);
+	LRESULT result;
+	if (!ask_document)
+		ask_document = RegisterWindowMessageW(L"WM_HTML_GETOBJECT");
+	if (message == WM_NCCREATE) {
+		page = ((const CREATESTRUCTW *)value)->lpCreateParams;
+		SetWindowLongPtrW(handle, GWLP_USERDATA, (LONG_PTR)page);
+		page->window = handle;
+	}
+	if (!page)
+		return DefWindowProcW(handle, message, word, value);
+	if (message == WM_NCDESTROY) {
+		SetWindowLongPtrW(handle, GWLP_USERDATA, 0);
+		page->window = page->tip = NULL;
+		return DefWindowProcW(handle, message, word, value);
+	}
+	if (message == ask_document && lend_document(page, word, &result))
+		return result;
+	object_add(&page->base.base);
+	result = handle_message(page, message, word, value);
+	object_drop(&page->base.base);
+	return result;
+}
+
+HRESULT show_view(document *page, HWND parent, const RECT *box)
+{
+	if (!page->window) {
+		const HWND made = CreateWindowExW(0, VIEW_CLASS, NULL, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, box->left, box->top, box->right - box->left,
+			box->bottom - box->top, parent, NULL, module, page);
+		if (!made)
+			return HRESULT_FROM_WIN32(GetLastError());
+	} else {
+		if (GetParent(page->window) != parent)
+			SetParent(page->window, parent);
+		SetWindowPos(page->window, NULL, box->left, box->top, box->right - box->left, box->bottom - box->top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+	}
+	return S_OK;
+}
