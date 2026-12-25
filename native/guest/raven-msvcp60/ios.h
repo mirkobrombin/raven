@@ -251,3 +251,101 @@ public:
 			uflow();
 	}
 	I sungetc() { return gptr() && eback() < gptr() ? T::to_int_type(*_Gndec()) : pbackfail(T::eof()); }
+
+protected:
+	basic_streambuf() { _Init(); }
+	explicit basic_streambuf(_Uninitialized) : locale_(_Noinit) {}
+	E *eback() const { return *read_first_; }
+	E *gptr() const { return *read_next_; }
+	E *egptr() const { return *read_next_ + *read_count_; }
+	E *pbase() const { return *write_first_; }
+	E *pptr() const { return *write_next_; }
+	E *epptr() const { return *write_next_ + *write_count_; }
+	void gbump(int count)
+	{
+		*read_count_ -= count;
+		*read_next_ += count;
+	}
+	void pbump(int count)
+	{
+		*write_count_ -= count;
+		*write_next_ += count;
+	}
+	void setg(E *first, E *next, E *last)
+	{
+		*read_first_ = first;
+		*read_next_ = next;
+		*read_count_ = int(last - next);
+	}
+	void setp(E *first, E *last) { setp(first, first, last); }
+	void setp(E *first, E *next, E *last)
+	{
+		*write_first_ = first;
+		*write_next_ = next;
+		*write_count_ = int(last - next);
+	}
+	E *_Gndec()
+	{
+		++*read_count_;
+		return --*read_next_;
+	}
+	E *_Gninc()
+	{
+		--*read_count_;
+		return (*read_next_)++;
+	}
+	E *_Pninc()
+	{
+		--*write_count_;
+		return (*write_next_)++;
+	}
+	void _Init()
+	{
+		_Init(&first_read_, &next_read_, &left_read_, &first_write_, &next_write_, &left_write_);
+		setp(nullptr, nullptr);
+		setg(nullptr, nullptr, nullptr);
+	}
+	void _Init(E **read_first, E **read_next, int *read_count, E **write_first, E **write_next, int *write_count)
+	{
+		read_first_ = read_first;
+		write_first_ = write_first;
+		read_next_ = read_next;
+		write_next_ = write_next;
+		read_count_ = read_count;
+		write_count_ = write_count;
+	}
+	virtual I overflow(I = T::eof()) { return T::eof(); }
+	virtual I pbackfail(I = T::eof()) { return T::eof(); }
+	virtual int showmanyc() { return 0; }
+	virtual I underflow() { return T::eof(); }
+	virtual I uflow() { return T::eq_int_type(T::eof(), underflow()) ? T::eof() : T::to_int_type(*_Gninc()); }
+	virtual streamsize xsgetn(E *to, streamsize count)
+	{
+		streamsize done = 0;
+		while (count > 0) {
+			streamsize some = raven_left();
+			if (some > 0) {
+				if (count < some)
+					some = count;
+				T::copy(to, gptr(), some);
+				gbump(int(some));
+			} else {
+				const I letter = uflow();
+				if (T::eq_int_type(T::eof(), letter))
+					break;
+				*to = T::to_char_type(letter);
+				some = 1;
+			}
+			to += some;
+			done += some;
+			count -= some;
+		}
+		return done;
+	}
+	virtual streamsize xsputn(const E *from, streamsize count)
+	{
+		streamsize done = 0;
+		while (count > 0) {
+			streamsize some = pptr() ? epptr() - pptr() : 0;
+			if (some > 0) {
+				if (count < some)
