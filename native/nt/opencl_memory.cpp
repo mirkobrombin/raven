@@ -174,3 +174,87 @@ void create_old_image(Parameters &given, bool deep)
 	const auto pointer = given.pointer(), error_at = given.pointer();
 	make_image(given, context, flags, format_at, about, pointer, error_at);
 }
+
+void create_sampler(Parameters &given)
+{
+	const auto context = given.object(Kind::context);
+	const auto normalized = given.number(), addressing = given.number(), filter = given.number();
+	const auto error_at = given.pointer();
+	int32_t error = given.refused;
+	const auto sampler = error ? 0 : given.state.library.make("clCreateSampler", error, context, normalized, addressing, filter);
+	given.made(sampler, Kind::sampler, error_at, error);
+}
+
+void create_sampler_with_properties(Parameters &given)
+{
+	const auto context = given.object(Kind::context);
+	const auto properties = given.pointer(), error_at = given.pointer();
+	std::vector<uint64_t> list;
+	for (uint64_t place = properties; place && list.size() < 32; place += 16) {
+		list.push_back(given.call.load<uint64_t>(place));
+		if (!list.back())
+			break;
+		list.push_back(given.call.load<uint64_t>(place + 8));
+	}
+	int32_t error = given.refused;
+	const auto sampler = error ? 0 : given.state.library.make("clCreateSamplerWithProperties", error, context, properties ? at(list.data()) : 0);
+	given.made(sampler, Kind::sampler, error_at, error);
+}
+
+void list_formats(Parameters &given)
+{
+	const auto context = given.object(Kind::context);
+	const auto flags = given.wide();
+	const auto type = given.number(), room = given.number();
+	const auto list = given.pointer(), count = given.pointer();
+	std::vector<ImageFormat> formats(list ? room : 0);
+	uint32_t found = 0;
+	if (given.refused)
+		return given.done(given.refused);
+	const auto error = given.state.library.status("clGetSupportedImageFormats", context, flags, type, formats.size(), formats.empty() ? 0 : at(formats.data()), at(&found));
+	if (!error && list)
+		given.call.write(list, std::span(reinterpret_cast<const uint8_t *>(formats.data()), std::min<size_t>(found, formats.size()) * sizeof(ImageFormat)));
+	if (!error && count)
+		given.call.store<uint32_t>(count, found);
+	given.done(error);
+}
+
+// ---- moving bytes ----
+
+// Ends a command that moves bytes: the copy stays until the event, and a call that blocks waits for it here.
+void follow(Parameters &given, uint64_t queue, Transfer transfer, bool blocking, uint64_t event_at)
+{
+	auto &state = given.state;
+	const auto event = transfer.event;
+	if (event_at) {
+		state.library.status("clRetainEvent", event);
+		given.store_object(event_at, event, Kind::event);
+	}
+	if (blocking)
+		state.library.status("clRetainEvent", event);
+	{
+		std::lock_guard guard(state.lock);
+		state.transfers.push_back(std::move(transfer));
+	}
+	int32_t error = success;
+	if (blocking) {
+		state.library.status("clFlush", queue);
+		error = state.wait(given.call, {event});
+		state.library.status("clReleaseEvent", event);
+	}
+	given.done(error);
+}
+
+struct Moving {
+	uint64_t queue = 0, memory = 0;
+	bool blocking = false;
+};
+
+Moving begin_moving(Parameters &given)
+{
+	Moving moving;
+	moving.queue = given.object(Kind::queue);
+	moving.memory = given.object(Kind::memory);
+	moving.blocking = given.number() != 0;
+	return moving;
+}
