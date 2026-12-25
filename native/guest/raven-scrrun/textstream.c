@@ -268,7 +268,7 @@ static void stream_destroy(sr_object *self)
 	sr_free(ts->text);
 }
 
-static const sr_class stream_class = { members, stream_invoke, stream_destroy };
+static const sr_class stream_class = { members, stream_invoke, stream_destroy, L"TextStream" };
 
 IDispatch *sr_text_stream_new(HANDLE file, BOOL owned, LONG mode, BOOL unicode)
 {

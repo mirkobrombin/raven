@@ -302,7 +302,7 @@ static void dictionary_destroy(sr_object *self)
 	sr_free(d->buckets);
 }
 
-static const sr_class dictionary_class = { members, dictionary_invoke, dictionary_destroy };
+static const sr_class dictionary_class = { members, dictionary_invoke, dictionary_destroy, L"Dictionary" };
 
 IDispatch *sr_dictionary_new(void)
 {

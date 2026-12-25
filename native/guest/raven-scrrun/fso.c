@@ -514,6 +514,6 @@ static HRESULT fso_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS *pa
 	return hr;
 }
 
-static const sr_class fso_class = { members, fso_invoke, NULL };
+static const sr_class fso_class = { members, fso_invoke, NULL, L"FileSystemObject" };
 
 IDispatch *sr_file_system_new(void) { return sr_dispatch(sr_object_new(&fso_class, sizeof(sr_object))); }

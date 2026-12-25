@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "object.h"
+#include "../raven-dual/type_name.h"
 
 /* The shared pieces of the libraries built on it: memory, the IDispatch every object uses, arguments and results, the enumerator of
  * collections, and the class factories. */
@@ -65,8 +66,7 @@ static HRESULT WINAPI object_GetTypeInfoCount(IDispatch *iface, UINT *count)
 
 static HRESULT WINAPI object_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info)
 {
-	*info = NULL;
-	return DISP_E_BADINDEX;
+	return type_name_new(impl(iface)->cls->type, index, info);
 }
 
 static HRESULT WINAPI object_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids)

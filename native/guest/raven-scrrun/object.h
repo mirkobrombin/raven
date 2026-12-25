@@ -28,6 +28,8 @@ typedef struct {
 	const sr_member *members;
 	HRESULT (*invoke)(sr_object *self, DISPID id, WORD flags, DISPPARAMS *params, VARIANT *result);
 	void (*destroy)(sr_object *self);
+	/* What scripts are told its type is. */
+	const WCHAR *type;
 } sr_class;
 
 struct sr_object {
