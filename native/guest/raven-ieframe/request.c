@@ -176,3 +176,54 @@ static const VARIANT *plain(const VARIANT *value)
 		value = V_VARIANTREF(value);
 	return value;
 }
+
+/* S_FALSE and no context when the program gives neither a body nor headers. */
+HRESULT request_context(const VARIANT *data, const VARIANT *headers, IBindCtx **out)
+{
+	SAFEARRAY *bytes = NULL;
+	const WCHAR *lines = NULL;
+	*out = NULL;
+	data = plain(data);
+	headers = plain(headers);
+	if (data && V_VT(data) == (VT_ARRAY | VT_UI1))
+		bytes = V_ARRAY(data);
+	else if (data && V_VT(data) == (VT_ARRAY | VT_UI1 | VT_BYREF))
+		bytes = *V_ARRAYREF(data);
+	if (headers && V_VT(headers) == VT_BSTR)
+		lines = V_BSTR(headers);
+	else if (headers && V_VT(headers) == (VT_BSTR | VT_BYREF))
+		lines = *V_BSTRREF(headers);
+	if (bytes && (SafeArrayGetDim(bytes) != 1 || !bytes->rgsabound[0].cElements))
+		bytes = NULL;
+	if (!bytes && (!lines || !*lines))
+		return S_FALSE;
+
+	request *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*self));
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->IBindStatusCallback_iface.lpVtbl = &callback_vtbl;
+	self->IHttpNegotiate_iface.lpVtbl = &negotiate_vtbl;
+	self->refs = 1;
+	HRESULT status = S_OK;
+	void *from = NULL;
+	if (bytes && SUCCEEDED(status = SafeArrayAccessData(bytes, &from))) {
+		self->size = bytes->rgsabound[0].cElements;
+		self->body = GlobalAlloc(GMEM_FIXED, self->size);
+		if (self->body)
+			CopyMemory(self->body, from, self->size);
+		else
+			status = E_OUTOFMEMORY;
+		SafeArrayUnaccessData(bytes);
+	}
+	if (SUCCEEDED(status) && lines && *lines) {
+		self->headers = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(lines) + 1) * sizeof(WCHAR));
+		if (self->headers)
+			lstrcpyW(self->headers, lines);
+		else
+			status = E_OUTOFMEMORY;
+	}
+	if (SUCCEEDED(status))
+		status = CreateAsyncBindCtx(0, &self->IBindStatusCallback_iface, NULL, out);
+	callback_release(&self->IBindStatusCallback_iface);
+	return status;
+}
