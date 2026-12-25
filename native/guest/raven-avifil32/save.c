@@ -95,3 +95,86 @@ done:
 }
 
 /* ---- Copying ---- */
+
+typedef struct {
+	IAVIStream *from, *to;
+	AVISTREAMINFOW info;
+	LONG next, end;
+	BYTE *buffer;
+	LONG room;
+} track;
+
+static HRESULT copy_one(track *self, LONG count)
+{
+	LONG bytes = 0, samples = 0;
+	DWORD flags = AVIIF_KEYFRAME;
+	HRESULT status = self->from->lpVtbl->Read(self->from, self->next, count, NULL, 0, &bytes, &samples);
+	if (FAILED(status))
+		return status;
+	if (bytes > self->room) {
+		BYTE *const grown = regrab(self->buffer, bytes);
+		if (!grown)
+			return AVIERR_MEMORY;
+		self->buffer = grown;
+		self->room = bytes;
+	}
+	if (bytes && FAILED(status = self->from->lpVtbl->Read(self->from, self->next, count, self->buffer, self->room, &bytes, &samples)))
+		return status;
+	if (samples <= 0)
+		return AVIERR_FILEREAD;
+	if (!self->info.dwSampleSize && self->from->lpVtbl->FindSample(self->from, self->next, FIND_PREV | FIND_KEY) != self->next)
+		flags = 0;
+	if (FAILED(status = self->to->lpVtbl->Write(self->to, self->next, samples, self->buffer, bytes, flags, NULL, NULL)))
+		return status;
+	self->next += samples;
+	return AVIERR_OK;
+}
+
+static HRESULT open_track(track *self, IAVIFile *to, IAVIStream *from, AVICOMPRESSOPTIONS *options)
+{
+	LONG size = 0;
+	void *format;
+	HRESULT status;
+	if (options)
+		status = AVIMakeCompressedStream(&self->from, from, options, NULL);
+	else
+		status = AVIStreamAddRef(self->from = from) ? AVIERR_OK : AVIERR_BADPARAM;
+	if (FAILED(status) || FAILED(status = self->from->lpVtbl->Info(self->from, &self->info, sizeof self->info)))
+		return status;
+	self->next = self->info.dwStart;
+	self->end = self->next + self->info.dwLength;
+	if (FAILED(status = to->lpVtbl->CreateStream(to, &self->to, &self->info)))
+		return status;
+	if (!(format = stream_format(self->from, self->next, &size)))
+		return AVIERR_BADFORMAT;
+	status = self->to->lpVtbl->SetFormat(self->to, 0, format, size);
+	drop(format);
+	size = 0;
+	if (status == AVIERR_OK && self->from->lpVtbl->ReadData(self->from, ckidSTREAMHANDLERDATA, NULL, &size) == AVIERR_OK && size > 0) {
+		if ((format = grab(size)) && self->from->lpVtbl->ReadData(self->from, ckidSTREAMHANDLERDATA, format, &size) == AVIERR_OK)
+			self->to->lpVtbl->WriteData(self->to, ckidSTREAMHANDLERDATA, format, size);
+		drop(format);
+	}
+	return status;
+}
+
+/* The track whose next sample is the earliest, sound being taken ahead of its pictures. */
+static track *earliest(track *tracks, int count)
+{
+	track *best = NULL;
+	LONGLONG first = 0;
+	for (int index = 0; index < count; ++index) {
+		track *const one = &tracks[index];
+		LONGLONG time;
+		if (one->next >= one->end)
+			continue;
+		time = (LONGLONG)one->next * one->info.dwScale * 1000 / one->info.dwRate;
+		if (one->info.fccType == streamtypeAUDIO)
+			time -= SOUND_AHEAD;
+		if (!best || time < first) {
+			best = one;
+			first = time;
+		}
+	}
+	return best;
+}
