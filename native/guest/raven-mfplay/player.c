@@ -914,3 +914,90 @@ static HRESULT WINAPI player_set_item(IMFPMediaPlayer *face, IMFPMediaItem *next
 		IMFPMediaItem_Release(&before->face);
 	return status;
 }
+
+static HRESULT WINAPI player_clear_item(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	item *before;
+	HRESULT status = enter(self, FALSE);
+	if (FAILED(status))
+		return status;
+	if (self->state == MFP_MEDIAPLAYER_STATE_PLAYING || self->state == MFP_MEDIAPLAYER_STATE_PAUSED)
+		halt(self, DO_NOTHING);
+	status = IMFMediaSession_ClearTopologies(self->session);
+	before = self->current;
+	self->current = NULL;
+	self->state = MFP_MEDIAPLAYER_STATE_EMPTY;
+	tell(self, MFP_EVENT_TYPE_MEDIAITEM_CLEARED, status, before);
+	leave(self, S_OK);
+	if (before)
+		IMFPMediaItem_Release(&before->face);
+	return status;
+}
+
+static HRESULT WINAPI player_item(IMFPMediaPlayer *face, IMFPMediaItem **out)
+{
+	player *const self = PLAYER(face);
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status = enter(self, FALSE)))
+		return status;
+	if (!self->current)
+		return leave(self, MF_E_NOT_FOUND);
+	*out = &self->current->face;
+	IMFPMediaItem_AddRef(*out);
+	return leave(self, S_OK);
+}
+
+/* ---- Sound ---- */
+
+#define ANSWER(field) \
+	player *const self = PLAYER(face); \
+	const HRESULT status = !out ? E_POINTER : enter(self, FALSE); \
+	if (FAILED(status)) \
+		return status; \
+	*out = self->field; \
+	return leave(self, S_OK)
+
+#define KEEP(field, value, apply) \
+	player *const self = PLAYER(face); \
+	const HRESULT status = enter(self, FALSE); \
+	if (FAILED(status)) \
+		return status; \
+	self->field = value; \
+	apply(self); \
+	return leave(self, S_OK)
+
+static HRESULT WINAPI player_volume(IMFPMediaPlayer *face, float *out) { ANSWER(volume); }
+static HRESULT WINAPI player_set_volume(IMFPMediaPlayer *face, float volume)
+{
+	if (volume < 0 || volume > 1)
+		return MF_E_OUT_OF_RANGE;
+	KEEP(volume, volume, apply_sound);
+}
+static HRESULT WINAPI player_balance(IMFPMediaPlayer *face, float *out) { ANSWER(balance); }
+static HRESULT WINAPI player_set_balance(IMFPMediaPlayer *face, float balance)
+{
+	if (balance < -1 || balance > 1)
+		return MF_E_OUT_OF_RANGE;
+	KEEP(balance, balance, apply_sound);
+}
+static HRESULT WINAPI player_mute(IMFPMediaPlayer *face, WINBOOL *out) { ANSWER(mute); }
+static HRESULT WINAPI player_set_mute(IMFPMediaPlayer *face, WINBOOL mute) { KEEP(mute, mute, apply_sound); }
+
+/* ---- Video ---- */
+
+static HRESULT sizes(player *self, BOOL ideal, SIZE *first, SIZE *second)
+{
+	IMFVideoDisplayControl *control;
+	HRESULT status = enter(self, TRUE);
+	if (FAILED(status))
+		return status;
+	if (!(control = display(self)))
+		return leave(self, MF_E_INVALIDREQUEST);
+	status = ideal ? IMFVideoDisplayControl_GetIdealVideoSize(control, first, second) : IMFVideoDisplayControl_GetNativeVideoSize(control, first, second);
+	IMFVideoDisplayControl_Release(control);
+	return leave(self, status);
+}
