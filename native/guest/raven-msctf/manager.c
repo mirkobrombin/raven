@@ -266,3 +266,100 @@ static HRESULT WINAPI ids_get(ITfClientId *iface, REFCLSID class, TfClientId *ou
 {
 	return class && out ? manager_client(OWNER(manager, ITfClientId_iface, iface), class, out) : E_INVALIDARG;
 }
+
+static HRESULT new_document(manager *self, ITfDocumentMgr **out)
+{
+	document **const place = grow((void **)&self->documents, &self->document_count, &self->document_room, sizeof *place);
+	if (!place)
+		return E_OUTOFMEMORY;
+	const HRESULT result = create_document(self, out);
+	if (SUCCEEDED(result))
+		*place = document_of(*out);
+	else
+		--self->document_count;
+	return result;
+}
+
+static HRESULT WINAPI thread_activate(ITfThreadMgrEx *iface, TfClientId *out, DWORD flags)
+{
+	manager *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	if (!self->activations++) {
+		self->flags = flags;
+		self->client = next_cookie();
+		bridge_start();
+		if (!(flags & TF_TMAE_NOACTIVATETIP))
+			start_default_service();
+	}
+	*out = self->client;
+	return S_OK;
+}
+
+static HRESULT WINAPI thread_activate_plain(ITfThreadMgrEx *iface, TfClientId *out) { return thread_activate(iface, out, 0); }
+
+static HRESULT WINAPI thread_deactivate(ITfThreadMgrEx *iface)
+{
+	manager *const self = self_of(iface);
+	if (!self->activations || --self->activations)
+		return S_OK;
+	set_focus(self, NULL);
+	stop_active_service();
+	return S_OK;
+}
+
+static HRESULT WINAPI thread_flags(ITfThreadMgrEx *iface, DWORD *out)
+{
+	const manager *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->activations ? self->flags | TF_TMF_ACTIVATED : 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI thread_document(ITfThreadMgrEx *iface, ITfDocumentMgr **out) { return out ? new_document(self_of(iface), out) : E_INVALIDARG; }
+
+static HRESULT WINAPI thread_documents(ITfThreadMgrEx *iface, IEnumTfDocumentMgrs **out)
+{
+	const manager *const self = self_of(iface);
+	ITfDocumentMgr **const all = ALLOC((self->document_count + 1) * sizeof *all);
+	if (!all)
+		return E_OUTOFMEMORY;
+	for (ULONG index = 0; index < self->document_count; ++index)
+		all[index] = document_interface(self->documents[index]);
+	const HRESULT result = create_list(LIST_DOCUMENTS, all, self->document_count, (void **)out);
+	FREE(all);
+	return result;
+}
+
+static HRESULT WINAPI thread_provider(ITfThreadMgrEx *iface, REFCLSID class, ITfFunctionProvider **out)
+{
+	const manager *const self = self_of(iface);
+	if (!class || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	for (ULONG index = 0; index < self->single_count; ++index) {
+		const client *const from = manager_known(self, self->singles[index].client);
+		if (from && IsEqualCLSID(&from->class, class) && IsEqualIID(&self->singles[index].iid, &IID_ITfFunctionProvider)) {
+			*out = (ITfFunctionProvider *)self->singles[index].sink;
+			CALL(*out, AddRef);
+			return S_OK;
+		}
+	}
+	return TF_E_NOPROVIDER;
+}
+
+static HRESULT WINAPI thread_providers(ITfThreadMgrEx *iface, IEnumTfFunctionProviders **out)
+{
+	const manager *const self = self_of(iface);
+	IUnknown **const all = ALLOC((self->single_count + 1) * sizeof *all);
+	ULONG count = 0;
+	if (!all)
+		return E_OUTOFMEMORY;
+	for (ULONG index = 0; index < self->single_count; ++index)
+		if (IsEqualIID(&self->singles[index].iid, &IID_ITfFunctionProvider))
+			all[count++] = self->singles[index].sink;
+	const HRESULT result = create_list(LIST_PROVIDERS, all, count, (void **)out);
+	FREE(all);
+	return result;
+}
