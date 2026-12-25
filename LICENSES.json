@@ -1446,6 +1446,7 @@
         "native/guest/raven-small/absent.h",
         "native/guest/raven-small/amsi.c",
         "native/guest/raven-small/browcli.def",
+        "native/guest/raven-small/cards.c",
         "native/guest/raven-small/clusapi.c",
         "native/guest/raven-small/cryptnet.c",
         "native/guest/raven-small/cryptsp.def",
