@@ -527,3 +527,98 @@ static void take_events(film *self)
 			finish(self, event == EC_COMPLETE ? MCI_NOTIFY_SUCCESSFUL : MCI_NOTIFY_FAILURE);
 	}
 }
+
+/* Backwards the graph cannot play: each frame is sought when its time comes. */
+static void step_back(film *self)
+{
+	const DWORD each = max((DWORD)(self->frame / 10 / (self->speed ? self->speed : 1000)), 1), now = GetTickCount(), steps = (now - self->last_step) / each;
+	if (!steps)
+		return;
+	self->last_step += steps * each;
+	self->position = self->position > self->until + steps ? self->position - steps : self->until;
+	if (self->position == self->until) {
+		if (self->repeats)
+			self->position = self->from;
+		else {
+			move_to(self, self->position, self->length * self->frame);
+			finish(self, MCI_NOTIFY_SUCCESSFUL);
+			return;
+		}
+	}
+	move_to(self, self->position, self->length * self->frame);
+}
+
+static void look(film *self)
+{
+	const DWORD now = film_position(self);
+	if (self->signals && self->mode == MCI_MODE_PLAY && now != self->signal_seen) {
+		const DWORD low = min(now, self->signal_seen), high = max(now, self->signal_seen);
+		BOOL due = self->signal_at > low && self->signal_at <= high;
+		if (self->signal_every)
+			due = low < self->signal_at ? due : (high - self->signal_at) / self->signal_every != (low - self->signal_at) / self->signal_every;
+		if (due)
+			PostMessageW(self->signalled, MM_MCISIGNAL, self->id, (LPARAM)self->signal_user);
+		self->signal_seen = now;
+	}
+	if (self->mode != MCI_MODE_PLAY)
+		return;
+	if (self->reverse)
+		step_back(self);
+	else if (self->until < self->length && now >= self->until) {
+		if (self->repeats)
+			run(self, self->from);
+		else
+			finish(self, MCI_NOTIFY_SUCCESSFUL);
+	}
+}
+
+static DWORD WINAPI stage(void *parameter)
+{
+	opening *const how = parameter;
+	film *const self = how->self;
+	HANDLE news = NULL;
+	MSG message;
+	const HRESULT joined = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	how->result = *self->path ? load(self) : 0;
+	if (!how->result)
+		how->result = make_windows(self, how->parent, how->style);
+	const BOOL good = !how->result;
+	SetEvent(self->ready);
+	if (good && self->events)
+		IMediaEventEx_GetEventHandle(self->events, (OAEVENT *)&news);
+	while (good) {
+		const BOOL watched = self->mode == MCI_MODE_PLAY && (self->reverse || self->signals || self->until < self->length);
+		const DWORD woken = MsgWaitForMultipleObjects(news != NULL, &news, FALSE, watched ? 5 : INFINITE, QS_ALLINPUT);
+		if (news && woken == WAIT_OBJECT_0)
+			take_events(self);
+		if (watched)
+			look(self);
+		BOOL leave = FALSE;
+		while (!leave && PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+			leave = message.message == WM_QUIT;
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+		if (leave)
+			break;
+	}
+	unload(self);
+	if (self->whole)
+		DestroyWindow(self->whole);
+	if (self->own)
+		DestroyWindow(self->own);
+	if (self->control)
+		DestroyWindow(self->control);
+	if (SUCCEEDED(joined))
+		CoUninitialize();
+	return 0;
+}
+
+/* Waits for the stage, whose windows may have to ask those of this thread. */
+static void wait_answering(HANDLE for_what)
+{
+	while (MsgWaitForMultipleObjects(1, &for_what, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
+		MSG message;
+		PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+	}
+}
