@@ -83,3 +83,91 @@ HRESULT program_player(player *self, IMFPMediaPlayer **out)
 }
 
 /* ---- Telling the program ---- */
+
+static void give(player *self, news *said)
+{
+	IMFPMediaPlayerCallback *callback;
+	EnterCriticalSection(&self->guard);
+	if ((callback = self->callback))
+		IMFPMediaPlayerCallback_AddRef(callback);
+	LeaveCriticalSection(&self->guard);
+	if (callback) {
+		IMFPMediaPlayerCallback_OnMediaPlayerEvent(callback, &said->header);
+		IMFPMediaPlayerCallback_Release(callback);
+	}
+	if (said->header.eEventType == MFP_EVENT_TYPE_MF) {
+		if (said->session.pMediaItem)
+			IMFPMediaItem_Release(said->session.pMediaItem);
+		IMFMediaEvent_Release(said->session.pMFMediaEvent);
+	} else if (said->header.eEventType != MFP_EVENT_TYPE_ERROR && said->plain.pMediaItem)
+		IMFPMediaItem_Release(said->plain.pMediaItem);
+	drop(said);
+	leave_player(self);
+}
+
+static void send_news(player *self, news *said)
+{
+	said->header.pMediaPlayer = &self->face;
+	hold_player(self);
+	if (self->free_threaded || !PostMessageW(self->messages, TELL, 0, (LPARAM)said))
+		give(self, said);
+}
+
+static news *make_news(player *self, MFP_EVENT_TYPE type, HRESULT status, item *about)
+{
+	news *const said = self->callback ? grab(sizeof *said) : NULL;
+	if (!said)
+		return NULL;
+	said->header.eEventType = type;
+	said->header.hrEvent = status;
+	said->header.eState = self->state;
+	if (type != MFP_EVENT_TYPE_ERROR && type != MFP_EVENT_TYPE_MF && about) {
+		said->plain.pMediaItem = &about->face;
+		IMFPMediaItem_AddRef(&about->face);
+	}
+	return said;
+}
+
+static void tell(player *self, MFP_EVENT_TYPE type, HRESULT status, item *about)
+{
+	news *const said = make_news(self, type, status, about);
+	if (said)
+		send_news(self, said);
+}
+
+static LRESULT CALLBACK window_message(HWND window, UINT message, WPARAM wide, LPARAM number)
+{
+	if (message != TELL)
+		return DefWindowProcW(window, message, wide, number);
+	give(PLAYER(((news *)number)->header.pMediaPlayer), (news *)number);
+	return 0;
+}
+
+/* ---- What the renderers offer ---- */
+
+static void *service(player *self, const GUID *name, const IID *iid)
+{
+	void *found = NULL;
+	return self->session && SUCCEEDED(MFGetService((IUnknown *)self->session, name, iid, &found)) ? found : NULL;
+}
+
+static IMFVideoDisplayControl *display(player *self) { return service(self, &MR_VIDEO_RENDER_SERVICE, &IID_IMFVideoDisplayControl); }
+
+static void apply_sound(player *self)
+{
+	IMFSimpleAudioVolume *const volume = service(self, &MR_POLICY_VOLUME_SERVICE, &IID_IMFSimpleAudioVolume);
+	IMFAudioStreamVolume *const levels = service(self, &MR_STREAM_VOLUME_SERVICE, &IID_IMFAudioStreamVolume);
+	UINT32 channels = 0;
+	if (volume) {
+		IMFSimpleAudioVolume_SetMasterVolume(volume, self->volume);
+		IMFSimpleAudioVolume_SetMute(volume, self->mute);
+		IMFSimpleAudioVolume_Release(volume);
+	}
+	if (!levels)
+		return;
+	if (SUCCEEDED(IMFAudioStreamVolume_GetChannelCount(levels, &channels)) && channels >= 2) {
+		IMFAudioStreamVolume_SetChannelVolume(levels, 0, self->balance > 0 ? 1 - self->balance : 1);
+		IMFAudioStreamVolume_SetChannelVolume(levels, 1, self->balance < 0 ? 1 + self->balance : 1);
+	}
+	IMFAudioStreamVolume_Release(levels);
+}
