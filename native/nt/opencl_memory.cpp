@@ -81,3 +81,96 @@ void create_buffer(Parameters &given, bool properties)
 	remember(state, flags, memory, pointer);
 	given.made(memory, Kind::memory, error_at, error);
 }
+
+void create_part(Parameters &given)
+{
+	constexpr uint32_t region = 0x1220;
+	auto &state = given.state;
+	const auto buffer = given.object(Kind::memory);
+	const auto flags = given.wide();
+	const auto kind = given.number();
+	const auto about = given.pointer(), error_at = given.pointer();
+	if (kind != region || !about)
+		given.refuse(invalid_value);
+	if (given.refused)
+		return given.made(0, Kind::memory, error_at, given.refused);
+	const uint64_t place[2] = {given.call.load_pointer(about), given.call.load_pointer(about + given.width)};
+	int32_t error = 0;
+	const auto memory = state.library.make("clCreateSubBuffer", error, buffer, flags, kind, at(place));
+	{
+		std::lock_guard guard(state.lock);
+		const auto whole = state.host_pointers.find(buffer);
+		if (memory && whole != state.host_pointers.end())
+			state.host_pointers[memory] = whole->second + place[0];
+	}
+	given.made(memory, Kind::memory, error_at, error);
+}
+
+void make_image(Parameters &given, uint64_t context, uint64_t flags, uint64_t format_at, ImageDescription about, uint64_t pointer, uint64_t error_at)
+{
+	auto &state = given.state;
+	if (!format_at)
+		given.refuse(-39);  // CL_INVALID_IMAGE_FORMAT_DESCRIPTOR
+	if (given.refused)
+		return given.made(0, Kind::memory, error_at, given.refused);
+	const auto format = given.call.load<ImageFormat>(format_at);
+	std::vector<uint8_t> bytes;
+	if (pointer && (flags & (use_host_pointer | copy_host_pointer))) {
+		Shape shape;
+		const bool lines = about.type == array_of_lines;
+		shape.row = about.width * pixel_size(format);
+		shape.rows = lines ? 1 : std::max<uint64_t>(1, about.height);
+		shape.slices = std::max({uint64_t(1), about.depth, about.array});
+		shape.row_pitch = about.row_pitch ? about.row_pitch : shape.row;
+		shape.slice_pitch = about.slice_pitch ? about.slice_pitch : shape.row_pitch * shape.rows;
+		bytes = state.gather(given.call, pointer, shape);
+		// The host reads whole rows and slices.
+		bytes.resize(shape.slice_pitch * shape.slices);
+	}
+	int32_t error = 0;
+	const auto memory = state.library.make("clCreateImage", error, context, host_flags(flags), at(&format), at(&about), bytes.empty() ? 0 : at(bytes.data()));
+	remember(state, flags, memory, pointer);
+	given.made(memory, Kind::memory, error_at, error);
+}
+
+void create_image(Parameters &given, bool properties)
+{
+	const auto context = given.object(Kind::context);
+	if (properties)
+		take_no_properties(given);
+	const auto flags = given.wide();
+	const auto format_at = given.pointer(), about_at = given.pointer(), pointer = given.pointer(), error_at = given.pointer();
+	ImageDescription about;
+	if (!about_at) {
+		given.refuse(-65);  // CL_INVALID_IMAGE_DESCRIPTOR
+	} else {
+		const auto field = [&](size_t index) { return given.call.load_pointer(about_at + given.width * index); };
+		about = {given.call.load<uint32_t>(about_at), field(1), field(2), field(3), field(4), field(5), field(6),
+			given.call.load<uint32_t>(about_at + given.width * 7), given.call.load<uint32_t>(about_at + given.width * 7 + 4), 0};
+		if (const auto buffer = given.call.load_pointer(about_at + given.width * 7 + 8)) {
+			const auto host = given.state.handles.take(buffer, Kind::memory);
+			if (!host)
+				given.refuse(invalid_memory);
+			about.buffer = host.value_or(0);
+		}
+	}
+	make_image(given, context, flags, format_at, about, pointer, error_at);
+}
+
+// clCreateImage2D and clCreateImage3D, of the versions before clCreateImage.
+void create_old_image(Parameters &given, bool deep)
+{
+	constexpr uint32_t plane = 0x10f1, volume = 0x10f2;
+	ImageDescription about;
+	const auto context = given.object(Kind::context);
+	const auto flags = given.wide();
+	const auto format_at = given.pointer();
+	about.type = deep ? volume : plane;
+	about.width = given.size();
+	about.height = given.size();
+	about.depth = deep ? given.size() : 0;
+	about.row_pitch = given.size();
+	about.slice_pitch = deep ? given.size() : 0;
+	const auto pointer = given.pointer(), error_at = given.pointer();
+	make_image(given, context, flags, format_at, about, pointer, error_at);
+}
