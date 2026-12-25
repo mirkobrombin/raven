@@ -151,3 +151,81 @@ static HRESULT WINAPI sync_select(IWMSyncReader2 *face, WORD count, WORD *number
 	WITH_FILM(film_select(&self->film, count, numbers, selections));
 }
 static HRESULT WINAPI sync_selected(IWMSyncReader2 *face, WORD number, WMT_STREAM_SELECTION *out) { WITH_FILM(film_selected(&self->film, number, out)); }
+
+static HRESULT set_compressed(film *self, WORD number, BOOL compressed)
+{
+	stream *const item = stream_numbered(self, number);
+	if (!item)
+		return NS_E_INVALID_REQUEST;
+	if (item->compressed != !!compressed)
+		self->running = FALSE;
+	item->compressed = !!compressed;
+	return S_OK;
+}
+static HRESULT WINAPI sync_set_compressed(IWMSyncReader2 *face, WORD number, WINBOOL compressed) { WITH_FILM(set_compressed(&self->film, number, compressed)); }
+static HRESULT is_compressed(film *self, WORD number, WINBOOL *out)
+{
+	const stream *const item = stream_numbered(self, number);
+	if (!item || !out)
+		return item ? E_INVALIDARG : NS_E_INVALID_REQUEST;
+	*out = item->compressed;
+	return S_OK;
+}
+static HRESULT WINAPI sync_compressed(IWMSyncReader2 *face, WORD number, WINBOOL *out) { WITH_FILM(is_compressed(&self->film, number, out)); }
+
+static HRESULT WINAPI sync_setting(IWMSyncReader2 *face, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE *type, BYTE *value, WORD *length)
+{
+	WITH_FILM(film_setting(&self->film, number, name, type, value, length));
+}
+static HRESULT WINAPI sync_set_setting(IWMSyncReader2 *face, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE type, const BYTE *value, WORD length)
+{
+	WITH_FILM(film_set_setting(&self->film, number, name, type, value, length));
+}
+
+static HRESULT output_count(film *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->count;
+	return S_OK;
+}
+static HRESULT WINAPI sync_outputs(IWMSyncReader2 *face, DWORD *out) { WITH_FILM(output_count(&self->film, out)); }
+static HRESULT WINAPI sync_output(IWMSyncReader2 *face, DWORD number, IWMOutputMediaProps **out) { WITH_FILM(film_output(&self->film, number, out)); }
+static HRESULT WINAPI sync_set_output(IWMSyncReader2 *face, DWORD number, IWMOutputMediaProps *properties)
+{
+	WITH_FILM(film_set_output(&self->film, number, properties));
+}
+static HRESULT WINAPI sync_formats(IWMSyncReader2 *face, DWORD number, DWORD *count) { WITH_FILM(film_output_formats(&self->film, number, count)); }
+static HRESULT WINAPI sync_format(IWMSyncReader2 *face, DWORD number, DWORD format, IWMOutputMediaProps **out)
+{
+	WITH_FILM(film_output_format(&self->film, number, format, out));
+}
+
+static HRESULT output_of(film *self, WORD number, DWORD *out)
+{
+	const stream *const item = stream_numbered(self, number);
+	if (!item || !out)
+		return item ? E_INVALIDARG : NS_E_INVALID_REQUEST;
+	*out = (DWORD)(item - self->streams);
+	return S_OK;
+}
+static HRESULT WINAPI sync_output_of(IWMSyncReader2 *face, WORD number, DWORD *out) { WITH_FILM(output_of(&self->film, number, out)); }
+static HRESULT stream_of(film *self, DWORD number, WORD *out)
+{
+	const stream *const item = output_numbered(self, number);
+	if (!item || !out)
+		return E_INVALIDARG;
+	*out = item->number;
+	return S_OK;
+}
+static HRESULT WINAPI sync_stream_of(IWMSyncReader2 *face, DWORD number, WORD *out) { WITH_FILM(stream_of(&self->film, number, out)); }
+
+static HRESULT most(const stream *item, BOOL stored, DWORD *out)
+{
+	if (!item || !out)
+		return E_INVALIDARG;
+	*out = stored && item->about.video ? item->about.width * item->about.height * 3 / 2 : largest_sample(item->output);
+	return S_OK;
+}
+static HRESULT WINAPI sync_most(IWMSyncReader2 *face, DWORD number, DWORD *out) { WITH_FILM(most(output_numbered(&self->film, number), FALSE, out)); }
+static HRESULT WINAPI sync_most_stored(IWMSyncReader2 *face, WORD number, DWORD *out) { WITH_FILM(most(stream_numbered(&self->film, number), TRUE, out)); }
