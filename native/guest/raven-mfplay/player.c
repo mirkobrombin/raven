@@ -547,3 +547,97 @@ static HRESULT WINAPI player_query(IMFPMediaPlayer *face, REFIID iid, void **out
 	IMFPMediaPlayer_AddRef(face);
 	return S_OK;
 }
+
+static ULONG WINAPI player_reference(IMFPMediaPlayer *face) { return InterlockedIncrement(&PLAYER(face)->references); }
+
+static HRESULT WINAPI player_shutdown(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	IMFMediaSession *session;
+	IMFPMediaPlayerCallback *callback;
+	item *current, *coming;
+	EnterCriticalSection(&self->guard);
+	session = self->session;
+	callback = self->callback;
+	current = self->current;
+	coming = self->coming;
+	self->session = NULL;
+	self->callback = NULL;
+	self->current = self->coming = NULL;
+	self->waiting = 0;
+	self->state = MFP_MEDIAPLAYER_STATE_SHUTDOWN;
+	LeaveCriticalSection(&self->guard);
+	if (session) {
+		IMFMediaSession_Close(session);
+		IMFMediaSession_Shutdown(session);
+		IMFMediaSession_Release(session);
+	}
+	if (callback)
+		IMFPMediaPlayerCallback_Release(callback);
+	if (current)
+		IMFPMediaItem_Release(&current->face);
+	if (coming)
+		IMFPMediaItem_Release(&coming->face);
+	for (int index = 0; index < EFFECTS; ++index)
+		if (self->effects[index].object) {
+			IUnknown_Release(self->effects[index].object);
+			self->effects[index].object = NULL;
+		}
+	if (self->messages) {
+		MSG left;
+		const HWND window = self->messages;
+		self->messages = NULL;
+		while (PeekMessageW(&left, window, TELL, TELL, PM_REMOVE))
+			give(self, (news *)left.lParam);
+		DestroyWindow(window);
+	}
+	if (self->started)
+		MFShutdown();
+	self->started = FALSE;
+	return S_OK;
+}
+
+static ULONG WINAPI player_release(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		player_shutdown(face);
+		leave_player(self);
+	}
+	return left;
+}
+
+/* Every method begins here: what the player cannot do in its state it says at once. */
+static HRESULT enter(player *self, BOOL needs_item)
+{
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->guard);
+	if (self->state == MFP_MEDIAPLAYER_STATE_SHUTDOWN)
+		status = MF_E_SHUTDOWN;
+	else if (needs_item && !self->current && !self->coming)
+		status = MF_E_INVALIDREQUEST;
+	if (FAILED(status))
+		LeaveCriticalSection(&self->guard);
+	return status;
+}
+
+static HRESULT leave(player *self, HRESULT status)
+{
+	LeaveCriticalSection(&self->guard);
+	return status;
+}
+
+static HRESULT WINAPI player_play(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	const HRESULT status = enter(self, TRUE);
+	return FAILED(status) ? status : leave(self, start(self, DO_PLAY));
+}
+
+static HRESULT WINAPI player_pause(IMFPMediaPlayer *face)
+{
+	player *const self = PLAYER(face);
+	const HRESULT status = enter(self, TRUE);
+	return FAILED(status) ? status : leave(self, halt(self, DO_PAUSE));
+}
