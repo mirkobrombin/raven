@@ -73,3 +73,91 @@ static PSID who_is(const WCHAR *name)
 	ExitProcess(ERROR_NONE_MAPPED);
 	return NULL;
 }
+
+/* "(OI)(CI)F" or "(IO)(RD,WD)": how it goes on to what is inside, then one of the simple rights or a list of single ones. */
+static DWORD rights_of(const WCHAR *text, DWORD *inherit)
+{
+	DWORD rights = 0;
+	BOOL found = FALSE;
+	*inherit = 0;
+	while (*text) {
+		if (*text == L'(' || *text == L')' || *text == L',') {
+			++text;
+			continue;
+		}
+		DWORD size = 0, index;
+		while (text[size] && text[size] != L')' && text[size] != L',' && text[size] != L'(')
+			++size;
+		WCHAR *const each = duplicate(text, size);
+		text += size;
+		if (equal(each, L"OI"))
+			*inherit |= OBJECT_INHERIT_ACE;
+		else if (equal(each, L"CI"))
+			*inherit |= CONTAINER_INHERIT_ACE;
+		else if (equal(each, L"IO"))
+			*inherit |= INHERIT_ONLY_ACE;
+		else if (equal(each, L"NP"))
+			*inherit |= NO_PROPAGATE_INHERIT_ACE;
+		else if (!equal(each, L"I")) {
+			for (index = 0; index < sizeof simple / sizeof simple[0] && !equal(each, simple[index].name); ++index)
+				;
+			if (index < sizeof simple / sizeof simple[0]) {
+				rights |= simple[index].rights;
+				found = TRUE;
+			} else {
+				for (index = 0; index < sizeof single / sizeof single[0] && !equal(each, single[index].name); ++index)
+					;
+				if (index == sizeof single / sizeof single[0])
+					refuse(each);
+				rights |= single[index].rights;
+				found = TRUE;
+			}
+		}
+		release(each);
+	}
+	if (!found)
+		refuse(text);
+	return rights;
+}
+
+static void add_change(int kind, WCHAR *argument, BOOL with_rights)
+{
+	change *const made = &changes[change_count];
+	DWORD colon = length(argument);
+	if (change_count == sizeof changes / sizeof changes[0])
+		refuse(argument);
+	made->kind = kind;
+	if (with_rights) {
+		while (colon && argument[colon] != L':')
+			--colon;
+		if (!colon)
+			refuse(argument);
+		made->rights = rights_of(argument + colon + 1, &made->inherit);
+	}
+	made->name = duplicate(argument, colon);
+	made->who = who_is(made->name);
+	++change_count;
+}
+
+/* ---- showing ---- */
+
+static void put_rights(struct Text *text, DWORD rights)
+{
+	for (DWORD index = 0; index < sizeof simple / sizeof simple[0]; ++index)
+		if (rights == simple[index].rights) {
+			text_char(text, L'(');
+			text_put(text, simple[index].name);
+			text_char(text, L')');
+			return;
+		}
+	text_char(text, L'(');
+	BOOL first = TRUE;
+	for (DWORD index = 0; index < sizeof single / sizeof single[0]; ++index)
+		if ((rights & single[index].rights) == single[index].rights) {
+			if (!first)
+				text_char(text, L',');
+			text_put(text, single[index].name);
+			first = FALSE;
+		}
+	text_char(text, L')');
+}
