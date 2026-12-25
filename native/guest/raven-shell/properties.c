@@ -176,3 +176,60 @@ static BOOL open_facts(facts *what)
 	CloseHandle(thread);
 	return TRUE;
 }
+
+/* A printer has no window of properties here. */
+BOOL WINAPI SHObjectProperties(HWND window, DWORD kind, PCWSTR name, PCWSTR page)
+{
+	facts *const what = name && kind & (SHOP_FILEPATH | SHOP_VOLUMEGUID) ? ALLOC(sizeof *what) : NULL;
+	if (!what)
+		return FALSE;
+	if (!learn(what, name)) {
+		FREE(what);
+		return FALSE;
+	}
+	return open_facts(what);
+}
+
+HRESULT WINAPI SHMultiFileProperties(IDataObject *data, DWORD flags)
+{
+	IShellItemArray *items = NULL;
+	ULONGLONG size = 0;
+	DWORD count = 0, files = 0, folders = 0;
+	WCHAR path[MAX_PATH];
+	HRESULT status = data ? SHCreateShellItemArrayFromDataObject(data, &IID_IShellItemArray, (void **)&items) : E_INVALIDARG;
+	if (FAILED(status))
+		return status;
+	facts *const what = ALLOC(sizeof *what);
+	if (what)
+		IShellItemArray_GetCount(items, &count);
+	for (DWORD index = 0; index < count; ++index) {
+		IShellItem *item = NULL;
+		WIN32_FILE_ATTRIBUTE_DATA found;
+		if (FAILED(IShellItemArray_GetItemAt(items, index, &item)))
+			continue;
+		if (SUCCEEDED(raven_item_path(item, path)) && GetFileAttributesExW(path, GetFileExInfoStandard, &found)) {
+			if (count == 1)
+				learn(what, path);
+			else if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				++folders;
+				walk(path, &size, &files, &folders);
+			} else {
+				++files;
+				size += (ULONGLONG)found.nFileSizeHigh << 32 | found.nFileSizeLow;
+			}
+		}
+		IShellItem_Release(item);
+	}
+	IShellItemArray_Release(items);
+	if (!what)
+		return E_OUTOFMEMORY;
+	if (count != 1) {
+		what->several = TRUE;
+		lstrcpyW(what->title, L"Properties");
+		add_contents(what, size, files, folders);
+	} else if (!*what->path) {
+		FREE(what);
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	}
+	return open_facts(what) ? S_OK : E_FAIL;
+}
