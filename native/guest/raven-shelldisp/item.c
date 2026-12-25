@@ -453,3 +453,24 @@ static const member item_members[] = {{L"Application", 7, DISPATCH_PROPERTYGET, 
 	{L"ModifyDate", 19, DISPATCH_PROPERTYPUT, "d", 0}, {L"Size", 20, DISPATCH_PROPERTYGET, "", 'l'}, {L"Type", 21, DISPATCH_PROPERTYGET, "", 's'},
 	{L"Verbs", 22, DISPATCH_METHOD, "", 'u'}, {L"InvokeVerb", 23, DISPATCH_METHOD, "v", 0, 1}, {L"InvokeVerbEx", 24, DISPATCH_METHOD, "vv", 0, 2},
 	{L"ExtendedProperty", 25, DISPATCH_METHOD, "s", 'v'}};
+
+static void item_end(thing *self) { place_free(((item *)self)->what); }
+
+static const thing_kind item_kind = {{&IID_FolderItem, &IID_FolderItem2}, item_members, ARRAYSIZE(item_members), item_end, NULL, L"Name", .type = L"FolderItem2"};
+
+HRESULT item_create(place *what, IDispatch **out)
+{
+	item *const made = what ? thing_new(sizeof *made, item_methods, &item_kind) : NULL;
+	*out = (IDispatch *)made;
+	if (!made) {
+		place_free(what);
+		return E_OUTOFMEMORY;
+	}
+	made->what = what;
+	return S_OK;
+}
+
+const place *item_place(IUnknown *object)
+{
+	return object && *(void *const *)object == (const void *)item_methods ? ((const item *)object)->what : NULL;
+}
