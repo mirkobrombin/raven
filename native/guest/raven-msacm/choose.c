@@ -159,3 +159,90 @@ static void empty_choices(HWND window)
 		FREE((void *)SendMessageW(choices, CB_GETITEMDATA, at, 0));
 	SendMessageW(choices, CB_RESETCONTENT, 0, 0);
 }
+
+static void fill_choices(HWND window, dialog *self)
+{
+	const HWND kinds = GetDlgItem(window, IDD_ACMFORMATCHOOSE_CMB_FORMATTAG), choices = GetDlgItem(window, IDD_ACMFORMATCHOOSE_CMB_FORMAT);
+	const int at = (int)SendMessageW(kinds, CB_GETCURSEL, 0, 0);
+	const filling to = {window, self};
+	empty_choices(window);
+	if (at < 0)
+		return;
+	self->tag = (DWORD)SendMessageW(kinds, CB_GETITEMDATA, at, 0);
+	SendMessageW(choices, WM_SETREDRAW, FALSE, 0);
+	if (self->filters) {
+		DWORD size = 0;
+		acmMetrics(NULL, ACM_METRIC_MAX_SIZE_FILTER, &size);
+		WAVEFILTER *const room = ALLOC(max(size, sizeof *room));
+		if (room) {
+			ACMFILTERDETAILSW about = {.cbStruct = sizeof about, .pwfltr = room, .cbwfltr = max(size, sizeof *room)};
+			room->cbStruct = sizeof *room, room->dwFilterTag = self->tag;
+			acmFilterEnumW(NULL, &about, one_filter, (DWORD_PTR)&to, ACM_FILTERENUMF_DWFILTERTAG);
+			FREE(room);
+		}
+	} else {
+		DWORD size = 0;
+		acmMetrics(NULL, ACM_METRIC_MAX_SIZE_FORMAT, &size);
+		size = max(size, self->like ? format_size(self->like) : 0);
+		WAVEFORMATEX *const room = ALLOC(size + sizeof *room);
+		if (room) {
+			ACMFORMATDETAILSW about = {.cbStruct = sizeof about, .dwFormatTag = self->tag, .pwfx = room, .cbwfx = size + sizeof *room};
+			if (self->like)
+				memcpy(room, self->like, format_size(self->like));
+			DWORD how = self->enumeration;
+			/* The kind chosen narrows the list by itself; a program's own format is still what the rest compares with. */
+			if (!(how & (ACM_FORMATENUMF_CONVERT | ACM_FORMATENUMF_SUGGEST)))
+				room->wFormatTag = (WORD)self->tag, how |= ACM_FORMATENUMF_WFORMATTAG;
+			acmFormatEnumW(NULL, &about, one_format, (DWORD_PTR)&to, how);
+			FREE(room);
+		}
+	}
+	SendMessageW(choices, WM_SETREDRAW, TRUE, 0);
+	if (SendMessageW(choices, CB_GETCURSEL, 0, 0) == CB_ERR)
+		SendMessageW(choices, CB_SETCURSEL, 0, 0);
+	EnableWindow(GetDlgItem(window, IDOK), SendMessageW(choices, CB_GETCOUNT, 0, 0) > 0);
+	InvalidateRect(choices, NULL, TRUE);
+}
+
+static void fill_kinds(HWND window, dialog *self)
+{
+	const HWND kinds = GetDlgItem(window, IDD_ACMFORMATCHOOSE_CMB_FORMATTAG);
+	const filling to = {window, self};
+	if (self->filters) {
+		ACMFILTERTAGDETAILSW about = {.cbStruct = sizeof about};
+		acmFilterTagEnumW(NULL, &about, one_filter_tag, (DWORD_PTR)&to, 0);
+	} else if (self->enumeration & ACM_FORMATENUMF_WFORMATTAG && self->like) {
+		ACMFORMATTAGDETAILSW about = {.cbStruct = sizeof about, .dwFormatTag = tag_of(self, self->like)};
+		if (!acmFormatTagDetailsW(NULL, &about, ACM_FORMATTAGDETAILSF_FORMATTAG))
+			one_format_tag(NULL, &about, (DWORD_PTR)&to, 0);
+	} else {
+		ACMFORMATTAGDETAILSW about = {.cbStruct = sizeof about};
+		acmFormatTagEnumW(NULL, &about, one_format_tag, (DWORD_PTR)&to, 0);
+	}
+	if (SendMessageW(kinds, CB_GETCURSEL, 0, 0) == CB_ERR)
+		SendMessageW(kinds, CB_SETCURSEL, 0, 0);
+	fill_choices(window, self);
+}
+
+/* ---- the dialog ---- */
+
+static void take_choice(HWND window, dialog *self)
+{
+	const HWND kinds = GetDlgItem(window, IDD_ACMFORMATCHOOSE_CMB_FORMATTAG), choices = GetDlgItem(window, IDD_ACMFORMATCHOOSE_CMB_FORMAT);
+	const int at = (int)SendMessageW(choices, CB_GETCURSEL, 0, 0);
+	const entry *const what = at < 0 ? NULL : (const entry *)SendMessageW(choices, CB_GETITEMDATA, at, 0);
+	if (!what)
+		return;
+	WCHAR name[ACMFORMATDETAILS_FORMAT_CHARS + 24];
+	SendMessageW(kinds, CB_GETLBTEXT, SendMessageW(kinds, CB_GETCURSEL, 0, 0), (LPARAM)self->kind);
+	SendMessageW(choices, CB_GETLBTEXT, at, (LPARAM)name);
+	lstrcpynW(self->choice, name, ARRAYSIZE(self->choice));
+	if (what->size > self->room)
+		self->result = ACMERR_NOTPOSSIBLE;
+	else {
+		memset(self->chosen, 0, self->room);
+		memcpy(self->chosen, what->bytes, what->size);
+		self->result = MMSYSERR_NOERROR;
+	}
+	EndDialog(window, TRUE);
+}
