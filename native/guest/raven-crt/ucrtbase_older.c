@@ -277,3 +277,98 @@ DECORATED("??0bad_cast@@AAE@PBQBD@Z", "??0bad_cast@@AEAA@PEBQEBD@Z", "raven_bad_
 DECORATED("??_Fbad_cast@@QAEXXZ", "??_Fbad_cast@@QEAAXXZ", "raven_bad_cast_default")
 DECORATED("??_Fbad_typeid@@QAEXXZ", "??_Fbad_typeid@@QEAAXXZ", "raven_bad_typeid_default")
 DECORATED("??_Gexception@@UAEPAXI@Z", "??_Gexception@@UEAAPEAXI@Z", "raven_exception_delete")
+
+void *raven_operator_new_debug(size_t size, int kind, const char *file, int line) { return raven_operator_new(size); }
+OWN(void, unexpected)(void)
+{
+	raven_crt__get_unexpected()();
+	terminate();
+}
+/* Programs can only take the handler away this way. */
+terminate_handler raven_set_new_handler_none(terminate_handler handler)
+{
+	_set_new_handler(NULL);
+	return NULL;
+}
+DECORATED("??2@YAPAXIHPBDH@Z", "??2@YAPEAX_KHPEBDH@Z", "raven_operator_new_debug")
+DECORATED("??_U@YAPAXIHPBDH@Z", "??_U@YAPEAX_KHPEBDH@Z", "raven_operator_new_debug")
+#ifdef __i386__
+DECORATED("??_U@YAPAXI@Z", "", "raven_operator_new")
+DECORATED("??_V@YAXPAX@Z", "", "raven_operator_delete")
+#endif
+DECORATED("?_query_new_handler@@YAP6AHI@ZXZ", "?_query_new_handler@@YAP6AH_K@ZXZ", "raven_crt__query_new_handler")
+DECORATED("?_query_new_mode@@YAHXZ", "?_query_new_mode@@YAHXZ", "_query_new_mode")
+DECORATED("?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z", "?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z",
+	"raven_crt__set_se_translator")
+DECORATED("?before@type_info@@QBEHABV1@@Z", "?before@type_info@@QEBAHAEBV1@@Z", "raven_type_info_before")
+DECORATED("?set_new_handler@@YAP6AXXZP6AXXZ@Z", "?set_new_handler@@YAP6AXXZP6AXXZ@Z", "raven_set_new_handler_none")
+DECORATED("?set_terminate@@YAP6AXXZP6AXXZ@Z", "?set_terminate@@YAP6AXXZP6AXXZ@Z", "set_terminate")
+DECORATED("?set_unexpected@@YAP6AXXZP6AXXZ@Z", "?set_unexpected@@YAP6AXXZP6AXXZ@Z", "raven_crt_set_unexpected")
+DECORATED("?unexpected@@YAXXZ", "?unexpected@@YAXXZ", "raven_crt_unexpected")
+#ifdef _WIN64
+DECORATED("", "?_set_new_handler@@YAP6AH_K@ZP6AH0@Z@Z", "_set_new_handler")
+#endif
+
+/* ---- C++ exceptions that a program catches as structured ones ---- */
+
+/* Whether the exception is the one being handled, thrown on. */
+OWN(int, __CxxDetectRethrow)(EXCEPTION_POINTERS *pointers)
+{
+	return pointers && cxx_record(pointers->ExceptionRecord) && !pointers->ExceptionRecord->ExceptionInformation[2];
+}
+
+/* The bookkeeping of one such handler: the object it holds. */
+typedef struct {
+	held_object held;
+	void *kept[5];
+} seh_catch;
+OWN(int, __CxxQueryExceptionSize)(void) { return sizeof(seh_catch); }
+
+OWN(int, __CxxRegisterExceptionObject)(EXCEPTION_POINTERS **pointers, seh_catch *place)
+{
+	const EXCEPTION_RECORD *const record = pointers && *pointers ? (*pointers)->ExceptionRecord : NULL;
+	raven_crt__CreateFrameInfo(&place->held, cxx_record(record) ? (void *)record->ExceptionInformation[1] : NULL);
+	place->kept[0] = cxx_record(record) ? (void *)record : NULL;
+	if (thread_errors()->throwing > 0)
+		--thread_errors()->throwing;
+	return 1;
+}
+
+OWN(void, __CxxUnregisterExceptionObject)(seh_catch *place, int thrown_on)
+{
+	raven_crt__FindAndUnlinkFrame(&place->held);
+	if (!thrown_on && place->kept[0] && raven_crt__IsExceptionObjectToBeDestroyed(place->held.object))
+		raven_crt___DestructExceptionObject(place->kept[0], 1);
+}
+
+/* Takes an exception of the wanted type, any when none is given, and a copy of its object. */
+OWN(int, __CxxExceptionFilter)(EXCEPTION_POINTERS *pointers, const cxx_type *wanted, unsigned flags, void *copy)
+{
+	const EXCEPTION_RECORD *const record = pointers ? pointers->ExceptionRecord : NULL;
+	if (!cxx_record(record) || !record->ExceptionInformation[2])
+		return EXCEPTION_CONTINUE_SEARCH;
+	const cxx_throw_info *const info = (const cxx_throw_info *)record->ExceptionInformation[2];
+	void *const object = (void *)record->ExceptionInformation[1];
+	if (wanted) {
+#ifdef __i386__
+		const cxx_catch block = {.flags = flags & ~CATCH_REFERENCE, .type = wanted, .offset = 0};
+		const cxx_catchable *const type = caught_type(info, &block);
+		cxx_frame *const frame = (cxx_frame *)((char *)copy - offsetof(cxx_frame, ebp));
+		if (type && copy)
+			copy_object(object, frame, &block, type);
+#else
+		const cxx_catch block = {.flags = flags & ~CATCH_REFERENCE};
+		const cxx_catchable *const type = caught_type(info, record->ExceptionInformation[3], wanted, flags);
+		if (type && copy)
+			copy_object(object, (ULONG64)copy, &block, type, record->ExceptionInformation[3]);
+#endif
+		if (!type)
+			return EXCEPTION_CONTINUE_SEARCH;
+	}
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/* ---- structured exceptions ---- */
+
+/* The compiler gives a __finally block the answer itself; only code written by hand asks this. */
+OWN(int, _abnormal_termination)(void) { return 0; }
