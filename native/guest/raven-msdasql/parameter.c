@@ -86,3 +86,92 @@ HRESULT declare_parameters(declaration_list *list, DB_UPARAMS count, const DB_UP
 	}
 	return S_OK;
 }
+
+HRESULT derive_parameters(declaration_list *list, statement *from)
+{
+	SQLSMALLINT count = 0;
+	int index;
+	if (!SQL_SUCCEEDED(SQLNumParams(from->handle, &count)))
+		return fail(SQL_HANDLE_STMT, from->handle, &IID_ICommandWithParameters);
+	if (!grow(list, count))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < count; ++index) {
+		declaration *const into = list->items + index;
+		SQLSMALLINT type, digits, nullable;
+		SQLULEN size;
+		if (into->known)
+			continue;
+		if (!SQL_SUCCEEDED(SQLDescribeParam(from->handle, (SQLUSMALLINT)(index + 1), &type, &size, &digits, &nullable)))
+			return fail(SQL_HANDLE_STMT, from->handle, &IID_ICommandWithParameters);
+		into->type = type_of_sql(type, FALSE);
+		into->flags = DBPARAMFLAGS_ISINPUT | (nullable == SQL_NO_NULLS ? 0 : DBPARAMFLAGS_ISNULLABLE) |
+			(type == SQL_LONGVARCHAR || type == SQL_WLONGVARCHAR || type == SQL_LONGVARBINARY ? DBPARAMFLAGS_ISLONG : 0);
+		into->size = size;
+		into->precision = into->type == DBTYPE_NUMERIC ? (BYTE)min(size, 38) : 0xff;
+		into->scale = into->type == DBTYPE_NUMERIC || into->type == DBTYPE_DBTIMESTAMP ? (BYTE)digits : 0xff;
+		into->known = TRUE;
+	}
+	return S_OK;
+}
+
+HRESULT describe_parameters(const declaration_list *list, DB_UPARAMS *count, DBPARAMINFO **out, OLECHAR **names)
+{
+	size_t letters = 0;
+	WCHAR *text = NULL;
+	int index;
+	*count = 0;
+	*out = NULL;
+	if (names)
+		*names = NULL;
+	if (!list->count)
+		return S_OK;
+	for (index = 0; index < list->count; ++index)
+		letters += list->items[index].name ? lstrlenW(list->items[index].name) + 1 : 0;
+	if (!(*out = CoTaskMemAlloc(list->count * sizeof **out)))
+		return E_OUTOFMEMORY;
+	if (names && letters && !(text = *names = CoTaskMemAlloc(letters * sizeof(WCHAR)))) {
+		CoTaskMemFree(*out);
+		*out = NULL;
+		return E_OUTOFMEMORY;
+	}
+	ZeroMemory(*out, list->count * sizeof **out);
+	for (index = 0; index < list->count; ++index) {
+		const declaration *const from = list->items + index;
+		DBPARAMINFO *const info = *out + index;
+		info->dwFlags = from->flags;
+		info->iOrdinal = index + 1;
+		if (text && from->name) {
+			info->pwszName = lstrcpyW(text, from->name);
+			text += lstrlenW(text) + 1;
+		}
+		info->ulParamSize = from->size;
+		info->wType = from->type;
+		info->bPrecision = from->precision;
+		info->bScale = from->scale;
+	}
+	*count = list->count;
+	return S_OK;
+}
+
+/* The type a value has in the buffer that goes to ODBC. */
+static DBTYPE stored_type(SQLSMALLINT c_type, DBTYPE type)
+{
+	return c_type == SQL_C_WCHAR ? DBTYPE_WSTR : c_type == SQL_C_TYPE_TIMESTAMP ? DBTYPE_DBTIMESTAMP : c_type == SQL_C_BIT ? DBTYPE_BOOL :
+		type == DBTYPE_ERROR ? DBTYPE_I4 : type;
+}
+
+/* The digits of a number in writing, and those after its point. */
+static void measure_number(const WCHAR *text, SQLULEN *size, SQLSMALLINT *digits)
+{
+	BOOL behind = FALSE;
+	*size = 0;
+	*digits = 0;
+	for (; *text; ++text) {
+		if (*text == '.')
+			behind = TRUE;
+		else if (*text >= '0' && *text <= '9') {
+			++*size;
+			*digits += behind;
+		}
+	}
+}
