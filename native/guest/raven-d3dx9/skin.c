@@ -641,3 +641,97 @@ static HRESULT place_vertices(blend_work *own)
 	FREE(place);
 	return D3D_OK;
 }
+
+/* The mesh's declaration with weights and, when wanted, indices right after the position. */
+static HRESULT blended_declaration(ID3DXMesh *mesh, DWORD most, BOOL indexed, D3DVERTEXELEMENT9 out[MAX_FVF_DECL_SIZE])
+{
+	static const D3DVERTEXELEMENT9 end = D3DDECL_END();
+	D3DVERTEXELEMENT9 old[MAX_FVF_DECL_SIZE], *to = out;
+	WORD offset = 0;
+	HRESULT result = mesh->lpVtbl->GetDeclaration(mesh, old);
+	if (FAILED(result))
+		return result;
+	if (!find_element(old, D3DDECLUSAGE_POSITION, 0) || D3DXGetDeclLength(old) + 3 > MAX_FVF_DECL_SIZE)
+		return D3DERR_INVALIDCALL;
+	for (const D3DVERTEXELEMENT9 *from = old; from->Stream != 0xff; ++from) {
+		if (from->Usage == D3DDECLUSAGE_BLENDWEIGHT || from->Usage == D3DDECLUSAGE_BLENDINDICES)
+			continue;
+		*to = *from;
+		to++->Offset = offset;
+		offset += (WORD)element_size(from->Type);
+		if (from->Usage != D3DDECLUSAGE_POSITION || from->UsageIndex)
+			continue;
+		if (most > 1) {
+			*to++ = (D3DVERTEXELEMENT9){0, offset, (BYTE)(D3DDECLTYPE_FLOAT1 + most - 2), D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_BLENDWEIGHT, 0};
+			offset += (WORD)((most - 1) * sizeof(float));
+		}
+		if (indexed) {
+			*to++ = (D3DVERTEXELEMENT9){0, offset, D3DDECLTYPE_UBYTE4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_BLENDINDICES, 0};
+			offset += 4;
+		}
+	}
+	*to = end;
+	return D3D_OK;
+}
+
+/* The weights of a vertex against the bones of its group: by their places there, or, with indices, one after the other. */
+static void put_weights(const blend_work *own, DWORD vertex, BOOL indexed, const D3DVERTEXELEMENT9 *declaration, BYTE *to)
+{
+	const bone_group *const group = &own->groups[own->origin_groups[vertex]];
+	const DWORD old = own->origins[vertex], first = own->all.start[old], count = own->all.start[old + 1] - first;
+	const D3DVERTEXELEMENT9 *const weight_element = find_element(declaration, D3DDECLUSAGE_BLENDWEIGHT, 0);
+	const D3DVERTEXELEMENT9 *const index_element = find_element(declaration, D3DDECLUSAGE_BLENDINDICES, 0);
+	float weights[BLENDED] = {0}, total = 0;
+	BYTE places[BLENDED] = {0};
+	DWORD used = 0, taken = 0;
+	for (DWORD turn = 0; turn < count && used < BLENDED; ++turn) {
+		/* The heaviest that is left, whose bone the group has. */
+		DWORD best = NOWHERE, place = 0;
+		for (DWORD entry = 0; entry < count && entry < 32; ++entry)
+			if (!(taken >> entry & 1) && (best == NOWHERE || own->all.weights[first + entry] > own->all.weights[first + best]))
+				best = entry;
+		if (best == NOWHERE)
+			break;
+		taken |= 1u << best;
+		while (place < group->count && group->bones[place] != own->all.bones[first + best])
+			++place;
+		if (place == group->count)
+			continue;
+		const DWORD at = indexed ? used : place;
+		weights[at] = own->all.weights[first + best];
+		places[used++] = (BYTE)place;
+		total += weights[at];
+	}
+	if (!total)
+		weights[0] = total = 1;
+	/* What the weights leave to one is the last bone's. */
+	for (DWORD index = 0; weight_element && index + 1 < own->most; ++index)
+		((float *)(to + weight_element->Offset))[index] = weights[index] / total;
+	if (index_element)
+		memcpy(to + index_element->Offset, places, sizeof places);
+}
+
+static HRESULT make_table(const blend_work *own, ID3DXMesh *mesh, DWORD room, ID3DXBuffer **out)
+{
+	const DWORD count = own->group_count;
+	D3DXATTRIBUTERANGE *const ranges = ALLOC(count * sizeof *ranges);
+	HRESULT result = ranges ? D3DXCreateBuffer(count * (sizeof(D3DXBONECOMBINATION) + room * sizeof(DWORD)), out) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result)) {
+		D3DXBONECOMBINATION *const table = ID3DXBuffer_GetBufferPointer(*out);
+		DWORD *bones = (DWORD *)(table + count), face = 0, vertex = 0;
+		for (DWORD group = 0; group < count; ++group, bones += room) {
+			const bone_group *const from = &own->groups[group];
+			const DWORD first = vertex;
+			while (vertex < own->new_vertices && own->origin_groups[vertex] == group)
+				++vertex;
+			table[group] = (D3DXBONECOMBINATION){from->attribute, face, from->faces, first, vertex - first, bones};
+			ranges[group] = (D3DXATTRIBUTERANGE){group, face, from->faces, first, vertex - first};
+			for (DWORD index = 0; index < room; ++index)
+				bones[index] = index < from->count ? from->bones[index] : NOWHERE;
+			face += from->faces;
+		}
+		result = mesh->lpVtbl->SetAttributeTable(mesh, ranges, count);
+	}
+	FREE(ranges);
+	return result;
+}
