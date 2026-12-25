@@ -297,13 +297,13 @@ CompileResult compile_source(const CompileRequest &request)
 				result.messages += generated.warnings;
 				return bytecode(generated, request.flags);
 			};
-			if (request.child_effect && request.target != "fx_4_0" && request.target != "fx_4_1")
-				throw GenerateError{0, "a child effect needs fx_4_0 or fx_4_1"};
+			// Pools of effects ended with version 4: a later effect is the same with the flag as without it.
+			const bool child = request.child_effect && (request.target == "fx_4_0" || request.target == "fx_4_1");
 			if (request.target == "fx_2_0") {
 				result.code = effect9_binary(parsed.program, request.flags, shader);
 				return result;
 			}
-			auto effect = effect_binary(parsed.program, request.target, request.flags, request.child_effect, shader);
+			auto effect = effect_binary(parsed.program, request.target, request.flags, child, shader);
 			// Direct3D 10 effects come in a container; the Direct3D 11 effect runtime reads fx_5_0 bytes as they are.
 			if (request.target == "fx_5_0")
 				result.code = std::move(effect);
