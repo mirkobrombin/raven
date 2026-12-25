@@ -92,3 +92,94 @@ static void set_text(HKEY key, const WCHAR *name, const WCHAR *text, ULONG lengt
 	RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)copy, (length + 1) * sizeof *copy);
 	FREE(copy);
 }
+
+static HRESULT WINAPI profiles_add_language(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile, const WCHAR *description,
+	ULONG description_length, const WCHAR *icon, ULONG icon_length, ULONG icon_index)
+{
+	HKEY key;
+	if (!class || !profile || !description)
+		return E_INVALIDARG;
+	if (open_profile(class, language, profile, TRUE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	set_text(key, L"Description", description, description_length);
+	if (icon) {
+		set_text(key, L"IconFile", icon, icon_length);
+		RegSetValueExW(key, L"IconIndex", 0, REG_DWORD, (const BYTE *)&icon_index, sizeof icon_index);
+	}
+	RegCloseKey(key);
+	return S_OK;
+}
+
+static HRESULT WINAPI profiles_remove_language(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile)
+{
+	WCHAR path[80];
+	HKEY key;
+	if (!class || !profile)
+		return E_INVALIDARG;
+	profile_path(language, profile, path);
+	if (open_service(class, NULL, TRUE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	const LSTATUS status = RegDeleteTreeW(key, path);
+	RegCloseKey(key);
+	return status == ERROR_SUCCESS ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI profiles_services(ITfInputProcessorProfiles *iface, IEnumGUID **out)
+{
+	GUID *all = NULL, class;
+	ULONG count = 0, room = 0;
+	HKEY key;
+	if (!out)
+		return E_INVALIDARG;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, user_services, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+		for (DWORD at = 0; next_guid(key, &at, &class);) {
+			GUID *const place = grow((void **)&all, &count, &room, sizeof *all);
+			if (place)
+				*place = class;
+		}
+		RegCloseKey(key);
+	}
+	const HRESULT result = create_list(LIST_GUIDS, all, count, (void **)out);
+	FREE(all);
+	return result;
+}
+
+/* Whether the user wants the profile: the user's choice stands before the one the service was registered with. */
+static BOOL enabled(REFCLSID class, LANGID language, REFGUID profile)
+{
+	WCHAR below[80], name[39], path[200];
+	DWORD value = TRUE, size = sizeof value;
+	HKEY key;
+	profile_path(language, profile, below);
+	guid_text(class, name);
+	wsprintfW(path, L"%s\\%s\\%s", user_services, name, below);
+	if (RegGetValueW(HKEY_CURRENT_USER, path, L"Enable", RRF_RT_REG_DWORD, NULL, &value, &size) == ERROR_SUCCESS)
+		return value != 0;
+	if (open_service(class, below, FALSE, &key) != ERROR_SUCCESS)
+		return FALSE;
+	size = sizeof value;
+	if (RegGetValueW(key, NULL, L"Enable", RRF_RT_REG_DWORD, NULL, &value, &size) != ERROR_SUCCESS)
+		value = TRUE;
+	RegCloseKey(key);
+	return value != 0;
+}
+
+static HRESULT WINAPI profiles_enable(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile, BOOL enable)
+{
+	WCHAR below[80], name[39], path[200];
+	const DWORD value = enable != 0;
+	if (!class || !profile)
+		return E_INVALIDARG;
+	profile_path(language, profile, below);
+	guid_text(class, name);
+	wsprintfW(path, L"%s\\%s\\%s", user_services, name, below);
+	return RegSetKeyValueW(HKEY_CURRENT_USER, path, L"Enable", REG_DWORD, &value, sizeof value) == ERROR_SUCCESS ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI profiles_enabled(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile, BOOL *out)
+{
+	if (!class || !profile || !out)
+		return E_INVALIDARG;
+	*out = enabled(class, language, profile);
+	return S_OK;
+}
