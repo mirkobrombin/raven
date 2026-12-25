@@ -622,3 +622,101 @@ static HRESULT WINAPI more_own_stored(advanced *face, WORD number, WINBOOL *out)
 {
 	WITH_FILM(of_advanced(face), own_flag(stream_numbered(&self->film, number), TRUE, out));
 }
+
+static HRESULT WINAPI more_statistics(advanced *face, WM_READER_STATISTICS *out)
+{
+	if (!out || out->cbSize != sizeof *out)
+		return E_INVALIDARG;
+	memset(out, 0, sizeof *out);
+	out->cbSize = sizeof *out;
+	out->wQuality = 100;
+	return S_OK;
+}
+static HRESULT WINAPI more_client(advanced *face, WM_READER_CLIENTINFO *about) { return about ? S_OK : E_INVALIDARG; }
+
+static HRESULT most(const stream *item, BOOL stored, DWORD *out)
+{
+	if (!item || !out)
+		return E_INVALIDARG;
+	*out = stored && item->about.video ? item->about.width * item->about.height * 3 / 2 : largest_sample(item->output);
+	return S_OK;
+}
+static HRESULT WINAPI more_most(advanced *face, DWORD number, DWORD *out) { WITH_FILM(of_advanced(face), most(output_numbered(&self->film, number), FALSE, out)); }
+static HRESULT WINAPI more_most_stored(advanced *face, WORD number, DWORD *out)
+{
+	WITH_FILM(of_advanced(face), most(stream_numbered(&self->film, number), TRUE, out));
+}
+static HRESULT WINAPI more_late(advanced *face, QWORD lateness) { WITH_FILM(of_advanced(face), S_OK); }
+
+static HRESULT WINAPI more_set_mode(advanced *face, WMT_PLAY_MODE mode)
+{
+	of_advanced(face)->mode = mode;
+	return S_OK;
+}
+static HRESULT WINAPI more_mode(advanced *face, WMT_PLAY_MODE *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = of_advanced(face)->mode;
+	return S_OK;
+}
+/* The whole file is there from the start. */
+static HRESULT WINAPI more_buffered(advanced *face, DWORD *percent, QWORD *time)
+{
+	if (percent)
+		*percent = 100;
+	if (time)
+		*time = 0;
+	return S_OK;
+}
+static HRESULT WINAPI more_downloaded(advanced *face, DWORD *percent, QWORD *bytes, QWORD *time)
+{
+	if (bytes)
+		*bytes = of_advanced(face)->film.source.size;
+	return more_buffered(face, percent, time);
+}
+static HRESULT WINAPI more_saved(advanced *face, DWORD *percent) { return more_buffered(face, percent, NULL); }
+
+static HRESULT save(const source *from, const WCHAR *name)
+{
+	enum { PART = 1 << 16 };
+	BYTE *const part = LocalAlloc(LMEM_FIXED, PART);
+	HANDLE file;
+	UINT64 done = 0;
+	HRESULT status = S_OK;
+	if (!name || !part) {
+		LocalFree(part);
+		return name ? E_OUTOFMEMORY : E_INVALIDARG;
+	}
+	file = CreateFileW(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		status = HRESULT_FROM_WIN32(GetLastError());
+	while (SUCCEEDED(status) && done < from->size) {
+		const DWORD size = read_source(from, done, part, PART);
+		DWORD wrote;
+		if (!size)
+			status = E_FAIL;
+		else if (!WriteFile(file, part, size, &wrote, NULL))
+			status = HRESULT_FROM_WIN32(GetLastError());
+		done += size;
+	}
+	if (file != INVALID_HANDLE_VALUE)
+		CloseHandle(file);
+	LocalFree(part);
+	return status;
+}
+static HRESULT WINAPI more_save(advanced *face, const WCHAR *name) { WITH_FILM(of_advanced(face), save(&self->film.source, name)); }
+static HRESULT WINAPI more_can_save(advanced *face, WINBOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = TRUE;
+	return S_OK;
+}
+static HRESULT WINAPI more_cancel(advanced *face) { return S_OK; }
+
+static HRESULT WINAPI more_protocol(advanced *face, WCHAR *to, DWORD *room)
+{
+	WITH_FILM(of_advanced(face), give_text(self->film.source.stream && self->name ? L"http" : L"file", to, room));
+}
+static HRESULT WINAPI more_address(advanced *face, WCHAR *to, DWORD *room) { WITH_FILM(of_advanced(face), give_text(self->name ? self->name : L"", to, room)); }
