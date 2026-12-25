@@ -1504,6 +1504,7 @@
         "native/guest/raven-small/winbrand.c",
         "native/guest/raven-small/wing32.c",
         "native/guest/raven-small/winnls32.c",
+        "native/guest/raven-small/winnls32.def",
         "native/guest/raven-small/wkscli.def",
         "native/guest/raven-small/wlanapi.c",
         "native/guest/raven-small/wldp.c",
