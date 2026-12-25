@@ -80,3 +80,96 @@ static void add_choice(choices *self, const place *what, const WCHAR *title, con
 	made->verb = text_of(verb);
 	self->all[self->count++] = (IDispatch *)made;
 }
+
+/* What the shell's own menu for the item offers, by its titles and the names of the verbs behind them. */
+static void read_menu(choices *self, const place *what)
+{
+	const HMENU menu = CreatePopupMenu();
+	IContextMenu *offers;
+	int index;
+	if (what->item && SUCCEEDED(IShellItem_BindToHandler(what->item, NULL, &BHID_SFUIObject, &IID_IContextMenu, (void **)&offers))) {
+		if (SUCCEEDED(IContextMenu_QueryContextMenu(offers, menu, 0, 1, 0x7fff, CMF_NORMAL)))
+			for (index = 0; index < GetMenuItemCount(menu); ++index) {
+				WCHAR title[128], verb[64] = L"";
+				const UINT number = GetMenuItemID(menu, index);
+				if (!number || number == ~0U || !GetMenuStringW(menu, (UINT)index, title, ARRAYSIZE(title), MF_BYPOSITION) ||
+					FAILED(IContextMenu_GetCommandString(offers, number - 1, GCS_VERBW, NULL, (char *)verb, ARRAYSIZE(verb))) || !*verb)
+					continue;
+				add_choice(self, what, title, verb);
+			}
+		IContextMenu_Release(offers);
+	}
+	DestroyMenu(menu);
+}
+
+static HRESULT WINAPI choices_Count(choices *self, LONG *out) { return out ? *out = self->count, S_OK : E_INVALIDARG; }
+
+static HRESULT WINAPI choices_Item(choices *self, VARIANT which, IDispatch **out)
+{
+	const LONG index = given_number(&which, -1);
+	if (!out)
+		return E_INVALIDARG;
+	*out = index >= 0 && index < self->count ? self->all[index] : NULL;
+	if (!*out)
+		return S_FALSE;
+	IDispatch_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI choices_NewEnum(choices *self, IUnknown **out)
+{
+	IDispatch **const all = allocate((SIZE_T)(self->count + 1) * sizeof *all);
+	int index;
+	if (!all)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < self->count; ++index) {
+		all[index] = self->all[index];
+		IDispatch_AddRef(all[index]);
+	}
+	return list_objects(all, index, out);
+}
+
+static void choices_end(thing *base)
+{
+	choices *const self = (choices *)base;
+	while (self->count) {
+		IDispatch *const last = self->all[--self->count];
+		IDispatch_Release(last);
+	}
+}
+
+static void *const choices_methods[] = {BASE, choices_Count, give_application, choice_Parent, choices_Item, choices_NewEnum};
+static const member choices_members[] = {{L"Count", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"Application", 8, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"Parent", 9, DISPATCH_PROPERTYGET, "", 'u'}, {L"Item", 10, DISPATCH_METHOD, "v", 'u', 1}, {L"_NewEnum", 11, DISPATCH_METHOD, "", 'u'}};
+static const thing_kind choices_kind = {{&IID_FolderItemVerbs}, choices_members, ARRAYSIZE(choices_members), choices_end, .type = L"FolderItemVerbs"};
+
+HRESULT verbs_create(const place *what, IDispatch **out)
+{
+	choices *const made = thing_new(sizeof *made, choices_methods, &choices_kind);
+	*out = (IDispatch *)made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	read_menu(made, what);
+	return S_OK;
+}
+
+/* ---- shortcuts ---- */
+
+typedef struct {
+	thing base;
+	IShellLinkW *link;
+	WCHAR *file;
+} shortcut;
+
+#define LINK_TEXT(name, method, size) \
+	static HRESULT WINAPI name(shortcut *self, BSTR *out) \
+	{ \
+		WCHAR text[size] = L""; \
+		const HRESULT status = method; \
+		return FAILED(status) ? status : give_text(out, text); \
+	}
+
+LINK_TEXT(link_Path, IShellLinkW_GetPath(self->link, text, ARRAYSIZE(text), NULL, 0), MAX_PATH)
+LINK_TEXT(link_Description, IShellLinkW_GetDescription(self->link, text, ARRAYSIZE(text)), 1024)
+LINK_TEXT(link_WorkingDirectory, IShellLinkW_GetWorkingDirectory(self->link, text, ARRAYSIZE(text)), MAX_PATH)
+LINK_TEXT(link_Arguments, IShellLinkW_GetArguments(self->link, text, ARRAYSIZE(text)), 1024)
