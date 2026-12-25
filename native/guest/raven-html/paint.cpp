@@ -388,3 +388,79 @@ static void draw_dashes(HDC dc, const RECT &strip, bool along, bool dotted, cons
 		fill(dc, along ? RECT{at, strip.top, end, strip.bottom} : RECT{strip.left, at, strip.right, end}, color);
 	}
 }
+
+void painter::draw_borders(uint_ptr dc, const borders &borders, const position &place, bool)
+{
+	const HDC to = reinterpret_cast<HDC>(dc);
+	const RECT outer = box_of(place);
+	const border *const sides[] = {&borders.top, &borders.right, &borders.bottom, &borders.left};
+	const auto shows = [](const border &one) { return one.width > 0 && one.style > border_style_hidden; };
+	const auto thick = [&](const border &one) { return shows(one) ? std::max(1L, std::lround(one.width)) : 0L; };
+	const RECT inner = {outer.left + thick(borders.left), outer.top + thick(borders.top), outer.right - thick(borders.right),
+		outer.bottom - thick(borders.bottom)};
+	if (is_empty(outer) || !borders.is_visible())
+		return;
+	if (is_round(borders.radius)) {
+		auto inside = borders.radius;
+		margins widths;
+		widths.left = pixel_t(thick(borders.left));
+		widths.right = pixel_t(thick(borders.right));
+		widths.top = pixel_t(thick(borders.top));
+		widths.bottom = pixel_t(thick(borders.bottom));
+		inside -= widths;
+		const HRGN ring = round_region(outer, borders.radius);
+		if (!is_empty(inner)) {
+			const HRGN hole = round_region(inner, inside);
+			CombineRgn(ring, ring, hole, RGN_DIFF);
+			DeleteObject(hole);
+		}
+		const int state = SaveDC(to);
+		ExtSelectClipRgn(to, ring, RGN_AND);
+		/* The strips reach the middle here, so that the curves are filled; the ring keeps them to the frame. */
+		const LONG half = std::min(outer.right - outer.left, outer.bottom - outer.top) / 2;
+		const RECT middle = {outer.left + half, outer.top + half, outer.right - half, outer.bottom - half};
+		for (int side = 0; side < 4; ++side)
+			if (shows(*sides[side]))
+				draw_strip(to, outer, middle, side, sides[side]->color);
+		RestoreDC(to, state);
+		DeleteObject(ring);
+		return;
+	}
+	for (int side = 0; side < 4; ++side) {
+		const border &one = *sides[side];
+		const bool far_side = side == 1 || side == 2, along = side == 0 || side == 2;
+		if (!shows(one))
+			continue;
+		const auto between = [&](LONG part, LONG whole) {
+			return RECT{outer.left + (inner.left - outer.left) * part / whole, outer.top + (inner.top - outer.top) * part / whole,
+				outer.right - (outer.right - inner.right) * part / whole, outer.bottom - (outer.bottom - inner.bottom) * part / whole};
+		};
+		switch (one.style) {
+		case border_style_dotted:
+		case border_style_dashed: {
+			const RECT strip = {side == 1 ? inner.right : outer.left, side == 2 ? inner.bottom : outer.top, side == 3 ? inner.left : outer.right,
+				side == 0 ? inner.top : outer.bottom};
+			draw_dashes(to, strip, along, one.style == border_style_dotted, one.color);
+			break;
+		}
+		case border_style_double:
+			draw_strip(to, outer, between(1, 3), side, one.color);
+			draw_strip(to, between(2, 3), inner, side, one.color);
+			break;
+		case border_style_groove:
+		case border_style_ridge: {
+			const bool sunken = one.style == border_style_groove;
+			draw_strip(to, outer, between(1, 2), side, shaded(one.color, far_side != sunken));
+			draw_strip(to, between(1, 2), inner, side, shaded(one.color, far_side == sunken));
+			break;
+		}
+		case border_style_inset:
+		case border_style_outset:
+			draw_strip(to, outer, inner, side, shaded(one.color, far_side == (one.style == border_style_outset)));
+			break;
+		default:
+			draw_strip(to, outer, inner, side, one.color);
+			break;
+		}
+	}
+}
