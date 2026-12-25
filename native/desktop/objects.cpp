@@ -36,7 +36,8 @@ static size_t object_size(const DesktopObjects::Object &object)
 	if (const auto *region=std::get_if<DesktopRegion>(&object)) return sizeof(DesktopRegion)+region->bytes();
 	if (const auto *metafile=std::get_if<DesktopMetafile>(&object)) return sizeof(DesktopMetafile)+metafile->bytes.size();
 	const auto &dc=std::get<DesktopDC>(object);
-	return sizeof(DesktopDC)+(dc.clip ? dc.clip->bytes() : 0)+(dc.application_clip ? dc.application_clip->bytes() : 0);
+	return sizeof(DesktopDC)+(dc.clip ? dc.clip->bytes() : 0)+(dc.application_clip ? dc.application_clip->bytes() : 0)+
+		(dc.meta_clip ? dc.meta_clip->bytes() : 0);
 }
 
 DesktopObjects::DesktopObjects(size_t limit, IconDisplay display,DesktopMetrics metrics,DesktopColors colors) : limit(limit), icon_display(display), window_metrics(metrics)
@@ -768,7 +769,8 @@ TextRenderer &DesktopObjects::text()
 {
 	if (!text_engine) {
 		const auto bundled=std::filesystem::read_symlink("/proc/self/exe").parent_path()/"fonts";
-		text_engine=std::make_unique<TextRenderer>(std::filesystem::is_directory(bundled) ? bundled.string() : RAVEN_FONT_DIRECTORY);
+		text_engine=std::make_unique<TextRenderer>(std::filesystem::is_directory(bundled) ? bundled.string() : RAVEN_FONT_DIRECTORY,
+			FontLibrary{find_font_source,font_library_state});
 	}
 	return *text_engine;
 }

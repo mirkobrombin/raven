@@ -132,7 +132,7 @@ struct DesktopSpacing {
 // Attributes SaveDC keeps and RestoreDC puts back.
 struct DesktopDCState {
 	uint64_t bitmap=0,font=0,brush=0,pen=0;
-	std::optional<DesktopRegion> clip{},application_clip{};
+	std::optional<DesktopRegion> clip{},application_clip{},meta_clip{};
 	uint32_t text_color=0,background_color=0,background_mode=0,rop2=13,text_align=0,poly_fill=1;
 	int32_t origin_x=0,origin_y=0,position_x=0,position_y=0;
 	std::optional<DesktopRect> bounds{};
@@ -162,6 +162,8 @@ struct DesktopDC {
 	std::optional<DesktopRect> bounds{};
 	// Application clipping is independent of BeginPaint's update region.
 	std::optional<DesktopRegion> application_clip{};
+	// What SetMetaRgn folded the application's clipping into: a limit of its own that only RestoreDC widens again.
+	std::optional<DesktopRegion> meta_clip{};
 	uint64_t pen=desktop_stock_pen+1;
 	int32_t position_x=0,position_y=0;
 	// R2_COPYPEN until SetROP2 changes how pens combine with the destination.
@@ -199,6 +201,25 @@ struct DesktopDC {
 	// The printer this context prints on, or whose sheets a memory context is compatible with.
 	std::shared_ptr<PrinterDevice> printer{};
 	bool printing=false;
+	// The rectangle SetBoundsRect and GetBoundsRect answer, in clip coordinates, and whether drawing widens it.
+	DesktopRect drawn{};
+	bool accumulates=false;
+	void touch(int64_t left,int64_t top,int64_t right,int64_t bottom)
+	{
+		if (!accumulates) return;
+		const int64_t dx=int64_t(origin_x)-user_dx,dy=int64_t(origin_y)-user_dy;
+		gather({int32_t(left-dx),int32_t(top-dy),int32_t(right-dx),int32_t(bottom-dy)});
+	}
+	void gather(const DesktopRect &area)
+	{
+		if (area.left>=area.right || area.top>=area.bottom) return;
+		if (drawn.left>=drawn.right || drawn.top>=drawn.bottom) { drawn=area; return; }
+		drawn={std::min(drawn.left,area.left),std::min(drawn.top,area.top),std::max(drawn.right,area.right),std::max(drawn.bottom,area.bottom)};
+	}
+	// COLORADJUSTMENT as the program set it: its size, the standard gammas and white, and nothing else.
+	std::array<uint16_t,12> color_adjustment{24,0,0,10000,10000,10000,0,10000,0,0,0,0};
+	// The pixels and millimetres SetVirtualResolution gives the metric mapping modes in place of the device's.
+	std::optional<std::array<int32_t,4>> resolution{};
 	// Clip coordinates belong to the DC, not its bitmap backing.
 	bool contains(int64_t x,int64_t y) const
 	{
@@ -207,6 +228,7 @@ struct DesktopDC {
 		if (x<INT32_MIN || x>INT32_MAX || y<INT32_MIN || y>INT32_MAX) return false;
 		return (!clip || clip->contains(int32_t(x),int32_t(y))) &&
 			(!application_clip || application_clip->contains(int32_t(x),int32_t(y))) &&
+			(!meta_clip || meta_clip->contains(int32_t(x),int32_t(y))) &&
 			(!visible || visible->contains(int32_t(x),int32_t(y)));
 	}
 	// The device pixels of [x0,x1) x [y0,y1) that pass contains(), as rectangles, so a caller can skip the per-pixel test.
@@ -223,7 +245,7 @@ struct DesktopDC {
 		if (x0>=x1 || y0>=y1) return {};
 		DesktopRegion area;
 		area.add({int32_t(x0),int32_t(y0),int32_t(x1),int32_t(y1)});
-		for (const auto *region : {&clip,&application_clip,&visible})
+		for (const auto *region : {&clip,&application_clip,&meta_clip,&visible})
 			if (*region) area.combine(area,**region,1);
 		auto result=area.rectangles();
 		for (auto &rect : result) {
@@ -371,6 +393,8 @@ public:
 	const DesktopRegion *region(uint64_t handle) const;
 	bool replace_region(uint64_t handle,DesktopRegion region);
 	bool select_clip(uint64_t dc,std::optional<DesktopRegion> region);
+	// Folds the clipping of a context into its meta region and leaves it without clipping of its own.
+	void fold_clip(DesktopDC &device);
 	const DesktopFont *font(uint64_t handle) const;
 	uint64_t select_font(uint64_t dc, uint64_t font);
 	// SetDCBrushColor and SetDCPenColor recolor the shared stock DC brush and pen; the previous color is returned.
