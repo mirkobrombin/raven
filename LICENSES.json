@@ -810,6 +810,7 @@
         "native/guest/raven-authz/audit.c",
         "native/guest/raven-authz/authz.h",
         "native/guest/raven-authz/context.c",
+        "native/guest/raven-avifil32/avi.h",
         "native/guest/raven-bcp47langs/bcp47langs.c",
         "native/guest/raven-bcp47mrm/bcp47mrm.c",
         "native/guest/raven-bluetooth/bluetooth.c",
