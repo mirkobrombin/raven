@@ -461,3 +461,99 @@ static HRESULT WINAPI pump_get_w(ITfMessagePump *iface, MSG *message, HWND windo
 static ITfMessagePumpVtbl pump_methods = {pump_query, pump_add, pump_release, pump_peek_a, pump_get_a, pump_peek_w, pump_get_w};
 
 /* ---- what input methods show ---- */
+
+static manager *of_elements(ITfUIElementMgr *iface) { return OWNER(manager, ITfUIElementMgr_iface, iface); }
+
+static shown_element *element_of(manager *self, DWORD id)
+{
+	for (ULONG index = 0; index < self->element_count; ++index)
+		if (self->elements[index].id == id)
+			return &self->elements[index];
+	return NULL;
+}
+
+/* The program may say that it shows the element itself. */
+static HRESULT WINAPI elements_begin(ITfUIElementMgr *iface, ITfUIElement *element, BOOL *show, DWORD *id)
+{
+	manager *const self = of_elements(iface);
+	if (!element || !show || !id)
+		return E_INVALIDARG;
+	shown_element *const place = grow((void **)&self->elements, &self->element_count, &self->element_room, sizeof *place);
+	if (!place)
+		return E_OUTOFMEMORY;
+	*place = (shown_element){*id = next_cookie(), element};
+	CALL(element, AddRef);
+	*show = TRUE;
+	FOR_LISTENERS(ITfUIElementSink, sink, &self->sinks, &IID_ITfUIElementSink) {
+		BOOL one = TRUE;
+		if (SUCCEEDED(CALL(sink, BeginUIElement, *id, &one)) && !one)
+			*show = FALSE;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI elements_update(ITfUIElementMgr *iface, DWORD id)
+{
+	manager *const self = of_elements(iface);
+	if (!element_of(self, id))
+		return E_INVALIDARG;
+	FOR_LISTENERS(ITfUIElementSink, sink, &self->sinks, &IID_ITfUIElementSink)
+		CALL(sink, UpdateUIElement, id);
+	return S_OK;
+}
+
+static HRESULT WINAPI elements_end(ITfUIElementMgr *iface, DWORD id)
+{
+	manager *const self = of_elements(iface);
+	if (!element_of(self, id))
+		return E_INVALIDARG;
+	FOR_LISTENERS(ITfUIElementSink, sink, &self->sinks, &IID_ITfUIElementSink)
+		CALL(sink, EndUIElement, id);
+	shown_element *const place = element_of(self, id);
+	if (place) {
+		ITfUIElement *const element = place->element;
+		*place = self->elements[--self->element_count];
+		CALL(element, Release);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI elements_get(ITfUIElementMgr *iface, DWORD id, ITfUIElement **out)
+{
+	const shown_element *const place = element_of(of_elements(iface), id);
+	if (!out)
+		return E_INVALIDARG;
+	*out = place ? place->element : NULL;
+	if (!place)
+		return E_INVALIDARG;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI elements_list(ITfUIElementMgr *iface, IEnumTfUIElements **out)
+{
+	const manager *const self = of_elements(iface);
+	ITfUIElement **const all = ALLOC((self->element_count + 1) * sizeof *all);
+	if (!all)
+		return E_OUTOFMEMORY;
+	for (ULONG index = 0; index < self->element_count; ++index)
+		all[index] = self->elements[index].element;
+	const HRESULT result = create_list(LIST_ELEMENTS, all, self->element_count, (void **)out);
+	FREE(all);
+	return result;
+}
+
+static ITfUIElementMgrVtbl elements_methods = {elements_query, elements_add, elements_release, elements_begin, elements_update, elements_end, elements_get,
+	elements_list};
+
+/* ---- its values ---- */
+
+static HRESULT WINAPI values_get(ITfCompartmentMgr *iface, REFGUID name, ITfCompartment **out)
+{
+	return compartments_get(&OWNER(manager, ITfCompartmentMgr_iface, iface)->values, (IUnknown *)iface, name, out);
+}
+
+static HRESULT WINAPI values_clear(ITfCompartmentMgr *iface, TfClientId from, REFGUID name)
+{
+	return compartments_clear(&OWNER(manager, ITfCompartmentMgr_iface, iface)->values, from, name);
+}
