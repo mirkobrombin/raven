@@ -317,3 +317,99 @@ static HRESULT WINAPI range_end_to(ITfRangeACP *iface, TfEditCookie cookie, ITfR
 	self->from = min(self->from, self->to);
 	return result;
 }
+
+/* Texts with regions mark each border with a character of its own. */
+static HRESULT shift_region(range *self, TfEditCookie cookie, LONG *at, TfShiftDir direction, BOOL *none)
+{
+	TS_STATUS status = {0, 0};
+	if (!none)
+		return E_INVALIDARG;
+	*none = TRUE;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	const HRESULT result = CALL(self->owner->store, GetStatus, &status);
+	if (FAILED(result) || !(status.dwStaticFlags & TS_SS_REGIONS))
+		return result;
+	LONG passed, place = *at;
+	chunk part;
+	const HRESULT walked = walk(self->owner, &place, direction == TF_SD_BACKWARD ? -MAXLONG : MAXLONG, NULL, &passed);
+	if (FAILED(walked))
+		return walked;
+	const LONG border = direction == TF_SD_BACKWARD ? place - 1 : place;
+	if (border >= 0 && SUCCEEDED(read_chunk(self->owner, border, border + 1, 1, &part)) && part.count && part.text[0] == TS_CHAR_REGION) {
+		*at = direction == TF_SD_BACKWARD ? border : border + 1;
+		*none = FALSE;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI range_start_region(ITfRangeACP *iface, TfEditCookie cookie, TfShiftDir direction, BOOL *none)
+{
+	range *const self = self_of(iface);
+	const HRESULT result = shift_region(self, cookie, &self->from, direction, none);
+	self->to = max(self->to, self->from);
+	return result;
+}
+
+static HRESULT WINAPI range_end_region(ITfRangeACP *iface, TfEditCookie cookie, TfShiftDir direction, BOOL *none)
+{
+	range *const self = self_of(iface);
+	const HRESULT result = shift_region(self, cookie, &self->to, direction, none);
+	self->from = min(self->from, self->to);
+	return result;
+}
+
+static HRESULT WINAPI range_empty(ITfRangeACP *iface, TfEditCookie cookie, BOOL *out)
+{
+	const range *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = FALSE;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	*out = self->from == self->to;
+	return S_OK;
+}
+
+static HRESULT WINAPI range_collapse(ITfRangeACP *iface, TfEditCookie cookie, TfAnchor anchor)
+{
+	range *const self = self_of(iface);
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	if (anchor == TF_ANCHOR_START)
+		self->to = self->from;
+	else
+		self->from = self->to;
+	return S_OK;
+}
+
+static HRESULT compare(const range *self, LONG own, TfEditCookie cookie, ITfRange *with, TfAnchor anchor, LONG *out)
+{
+	LONG other;
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	const HRESULT result = other_end(self, cookie, with, anchor, &other);
+	if (SUCCEEDED(result))
+		*out = (own > other) - (own < other);
+	return result;
+}
+
+static HRESULT WINAPI range_compare_start(ITfRangeACP *iface, TfEditCookie cookie, ITfRange *with, TfAnchor anchor, LONG *out)
+{
+	return compare(self_of(iface), self_of(iface)->from, cookie, with, anchor, out);
+}
+
+static HRESULT WINAPI range_compare_end(ITfRangeACP *iface, TfEditCookie cookie, ITfRange *with, TfAnchor anchor, LONG *out)
+{
+	return compare(self_of(iface), self_of(iface)->to, cookie, with, anchor, out);
+}
+
+static HRESULT WINAPI range_equal_start(ITfRangeACP *iface, TfEditCookie cookie, ITfRange *with, TfAnchor anchor, BOOL *out)
+{
+	LONG order = 1;
+	const HRESULT result = range_compare_start(iface, cookie, with, anchor, out ? &order : NULL);
+	if (out)
+		*out = SUCCEEDED(result) && !order;
+	return result;
+}
