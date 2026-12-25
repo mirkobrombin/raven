@@ -78,3 +78,98 @@ void each_name(Function function)
 			if (!function(name, id))
 				return;
 }
+
+// The region a language alone stands for: the one said here, the first of its numbers, or the first in the list.
+const LocaleRecord *spoken_in(std::u16string_view name, uint32_t id)
+{
+	static constexpr std::pair<std::u16string_view, uint32_t> chosen[] = {{u"zh", 0x804}, {u"zh-Hans", 0x804}, {u"zh-Hant", 0xc04}, {u"es", 0xc0a}, {u"no", 0x414},
+		{u"nb", 0x414}, {u"nn", 0x814}, {u"sr", 0x241a}, {u"sr-Latn", 0x241a}, {u"sr-Cyrl", 0x281a}, {u"bs", 0x141a}, {u"ga", 0x83c}, {u"pa", 0x446},
+		{u"dsb", 0x82e}, {u"smn", 0x243b}, {u"uz", 0x443}, {u"az", 0x42c}, {u"mn", 0x450}, {u"tg", 0x428}, {u"ha", 0x468}};
+	for (const auto &[language, region] : chosen)
+		if (equal_fold(language, name))
+			return record_of(region);
+	const auto speaks = [name](const LocaleRecord *record) {
+		const auto full = field(record, 0x5c).value_or(u"");
+		return full.size() > name.size() && full[name.size()] == u'-' && equal_fold(std::u16string_view(full).substr(0, name.size()), name);
+	};
+	if (const auto *first = record_of(0x400 | (id & 0x3ff)); first && speaks(first))
+		return first;
+	const auto found = std::find_if(std::begin(locale_records), std::end(locale_records), [&](const auto &record) { return speaks(&record); });
+	return found == std::end(locale_records) ? nullptr : found;
+}
+
+// A language without a region has no sublanguage, or one of those beyond the regions.
+bool is_neutral(uint32_t id) { return !(id & 0xfc00) || (id >> 10 & 0x3f) >= 0x19; }
+
+std::optional<Locale> locale_of(std::u16string_view name, uint32_t id)
+{
+	const bool neutral = is_neutral(id);
+	const auto *record = neutral ? spoken_in(name, id) : record_of(id);
+	// A locale without data of its own says what US English says, under its name.
+	return Locale{id, std::u16string(name), record ? record : record_of(en_us), neutral};
+}
+
+// ---- the locales of the host ----
+
+std::string first_of(std::initializer_list<const char *> variables)
+{
+	for (const char *variable : variables)
+		if (const char *value = std::getenv(variable); value && *value)
+			return value;
+	return {};
+}
+
+// "sr_RS.UTF-8@latin": a language, a region, an encoding of no interest and a variant that may name the script.
+Locale locale_of_host(const std::string &value)
+{
+	const Locale fallback = *locale_of(u"en-US", en_us);
+	const auto end = value.find_first_of(".@");
+	const auto place = value.substr(0, end), variant = value.find('@') == value.npos ? std::string() : value.substr(value.find('@') + 1);
+	if (place.empty() || place == "C" || place == "POSIX")
+		return fallback;
+	const auto line = place.find('_');
+	auto language = from_utf8(place.substr(0, line));
+	const auto region = line == place.npos ? std::u16string() : from_utf8(place.substr(line + 1));
+	if (language == u"no")
+		language = u"nb";
+	if (language == u"iw")
+		language = u"he";
+	if (region.empty())
+		return find_locale(language).value_or(fallback);
+	for (const auto *script : {variant == "latin" ? u"-Latn" : variant == "cyrillic" ? u"-Cyrl" : variant == "devanagari" ? u"-Deva" : u"", u"", u"-Latn", u"-Cyrl", u"-Arab"})
+		if (const auto found = find_locale(language + script + u'-' + region); found && record_of(found->id))
+			// Serbia writes its own script unless the variant says so, though Windows puts the Latin one first.
+			return language == u"sr" && !*script && variant != "latin" ? find_locale(u"sr-Cyrl-" + region).value_or(*found) : *found;
+	// English in a region Windows has no English for: the formats of most of the world, not those of the United States.
+	if (language == u"en")
+		return *locale_of(u"en-GB", 0x809);
+	const auto alone = find_locale(language);
+	return alone && alone->record ? *find_locale(alone->record->id) : fallback;
+}
+
+}
+
+std::optional<Locale> find_locale(uint32_t id)
+{
+	// The high word names an order of sorting, of which Windows has a few for some languages.
+	if (id >> 16 > 5)
+		return std::nullopt;
+	id &= 0xffff;
+	switch (id) {
+	case 0: case 0x400: case 0xc00:
+		return user_locale();
+	case 0x800:
+		return system_locale();
+	case 0x1400:
+		return interface_locale();
+	case invariant_id:
+		return Locale{invariant_id, u"", record_of(en_us), false};
+	}
+	std::optional<Locale> found;
+	each_name([&](std::u16string_view name, uint32_t known) {
+		if (known == id)
+			found = locale_of(name, id);
+		return !found;
+	});
+	return found;
+}
