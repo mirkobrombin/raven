@@ -285,3 +285,95 @@ public:
 		count_ = 0;
 		if (ipfx(true))
 			drain(to, true, end, state, &count_);
+		ios::setstate(count_ ? state : state | ios_base::failbit);
+		return *this;
+	}
+	own &getline(E *to, streamsize room) { return getline(to, room, ios::widen('\n')); }
+	own &getline(E *to, streamsize room, E end) { return line(to, room, end, true); }
+	own &ignore(streamsize most = 1, I end = T::eof())
+	{
+		int state = ios_base::goodbit;
+		count_ = 0;
+		if (ipfx(true) && most > 0)
+			try {
+				while (most == 0x7fffffff || --most >= 0) {
+					const I letter = ios::rdbuf()->sbumpc();
+					if (T::eq_int_type(T::eof(), letter)) {
+						state |= ios_base::eofbit;
+						break;
+					}
+					++count_;
+					if (T::eq_int_type(letter, end))
+						break;
+				}
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		ios::setstate(state);
+		return *this;
+	}
+	own &read(E *to, streamsize count)
+	{
+		int state = ios_base::goodbit;
+		count_ = 0;
+		if (ipfx(true))
+			try {
+				count_ = ios::rdbuf()->sgetn(to, count);
+				if (count_ != count)
+					state |= ios_base::eofbit | ios_base::failbit;
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		ios::setstate(state);
+		return *this;
+	}
+	streamsize readsome(E *to, streamsize count)
+	{
+		count_ = 0;
+		const streamsize ready = ios::rdbuf() ? ios::rdbuf()->in_avail() : -1;
+		if (ready < 0)
+			ios::setstate(ios_base::eofbit);
+		else if (ready > 0)
+			read(to, ready < count ? ready : count);
+		return gcount();
+	}
+	I peek()
+	{
+		count_ = 0;
+		return ipfx(true) ? ios::rdbuf()->sgetc() : T::eof();
+	}
+	own &putback(E letter)
+	{
+		if (ios::good() && T::eq_int_type(T::eof(), ios::rdbuf()->sputbackc(letter)))
+			ios::setstate(ios_base::badbit);
+		return *this;
+	}
+	own &unget()
+	{
+		if (ios::good() && T::eq_int_type(T::eof(), ios::rdbuf()->sungetc()))
+			ios::setstate(ios_base::badbit);
+		return *this;
+	}
+	streamsize gcount() const { return count_; }
+	int sync()
+	{
+		if (!ios::rdbuf())
+			return -1;
+		if (ios::rdbuf()->pubsync() != -1)
+			return 0;
+		ios::setstate(ios_base::badbit);
+		return -1;
+	}
+	own &seekg(streampos to)
+	{
+		if (!ios::fail())
+			ios::rdbuf()->pubseekpos(to, ios_base::in);
+		return *this;
+	}
+	own &seekg(streamoff to, ios_base::seekdir way)
+	{
+		if (!ios::fail())
+			ios::rdbuf()->pubseekoff(to, way, ios_base::in);
+		return *this;
+	}
+	streampos tellg() { return ios::fail() ? streampos(-1) : ios::rdbuf()->pubseekoff(0, ios_base::cur, ios_base::in); }
