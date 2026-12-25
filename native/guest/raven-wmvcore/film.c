@@ -360,3 +360,100 @@ HRESULT film_next(film *self, WORD number, const HANDLE *stop, stream **out)
 			return E_ABORT;
 	}
 }
+
+HRESULT film_take(film *self, stream *from, buffer_maker maker, void *context, sample *out)
+{
+	const RavenMediaSampleAbout about = from->next;
+	const DWORD index = (DWORD)(from - self->streams);
+	RavenMediaSampleAbout taken;
+	BYTE *const bytes = LocalAlloc(LMEM_FIXED, about.size + 1), *to;
+	DWORD room = 0;
+	HRESULT status;
+	if (!bytes)
+		return E_OUTOFMEMORY;
+	if (RavenMediaTake(self->media, index, &taken, bytes, about.size ? about.size : 1) != RAVEN_MEDIA_READY) {
+		LocalFree(bytes);
+		return E_FAIL;
+	}
+	from->waits = FALSE;
+	memset(out, 0, sizeof *out);
+	out->stream = from;
+	out->output = index;
+	out->time = about.time > 0 ? about.time : 0;
+	out->duration = about.duration > 0 ? about.duration : 0;
+	out->flags = (about.key || !from->compressed ? WM_SF_CLEANPOINT : 0) | (about.gap ? WM_SF_DISCONTINUITY : 0);
+	self->from = out->time;
+	++from->frame;
+	status = maker(context, from, index, about.size, &out->buffer);
+	if (SUCCEEDED(status) && SUCCEEDED(status = INSSBuffer_GetMaxLength(out->buffer, &room)))
+		status = room < about.size ? NS_E_SDK_BUFFERTOOSMALL : INSSBuffer_GetBuffer(out->buffer, &to);
+	if (SUCCEEDED(status)) {
+		if (from->compressed)
+			memcpy(to, bytes, about.size);
+		else
+			copy_sample(from->output, bytes, to, about.size);
+		status = INSSBuffer_SetLength(out->buffer, about.size);
+	}
+	if (FAILED(status) && out->buffer) {
+		INSSBuffer_Release(out->buffer);
+		out->buffer = NULL;
+	}
+	LocalFree(bytes);
+	return status;
+}
+
+/* ---- what comes out ---- */
+
+HRESULT film_output(film *self, DWORD number, IWMOutputMediaProps **out)
+{
+	stream *const item = output_numbered(self, number);
+	return !item || !out ? E_INVALIDARG : make_properties(item->output, out);
+}
+
+/* The type of `properties`, once it is one the stream can be decoded into. */
+static HRESULT accepted_type(const stream *item, IWMOutputMediaProps *properties, WM_MEDIA_TYPE **out)
+{
+	RavenMediaChoice choice;
+	WM_MEDIA_TYPE *type;
+	DWORD size = 0;
+	HRESULT status;
+	if (!item || !properties)
+		return E_INVALIDARG;
+	if (FAILED(status = IWMOutputMediaProps_GetMediaType(properties, NULL, &size)))
+		return status;
+	if (!(type = LocalAlloc(LPTR, size)))
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = IWMOutputMediaProps_GetMediaType(properties, type, &size))) {
+		if (!same(&type->majortype, item->about.video ? &MEDIATYPE_Video : &MEDIATYPE_Audio))
+			status = NS_E_INCOMPATIBLE_FORMAT;
+		else if (!choose_type(&item->about, type, &choice))
+			status = item->about.video ? NS_E_INVALID_OUTPUT_FORMAT : NS_E_AUDIO_CODEC_NOT_INSTALLED;
+	}
+	if (FAILED(status))
+		clear_type(type);
+	else
+		*out = type;
+	return status;
+}
+
+HRESULT film_set_output(film *self, DWORD number, IWMOutputMediaProps *properties)
+{
+	stream *const item = output_numbered(self, number);
+	WM_MEDIA_TYPE *type;
+	const HRESULT status = accepted_type(item, properties, &type);
+	if (SUCCEEDED(status)) {
+		clear_type(item->output);
+		item->output = type;
+		start_over(self);
+	}
+	return status;
+}
+
+HRESULT film_accepts(film *self, DWORD number, IWMOutputMediaProps *properties)
+{
+	WM_MEDIA_TYPE *type;
+	const HRESULT status = accepted_type(output_numbered(self, number), properties, &type);
+	if (SUCCEEDED(status))
+		clear_type(type);
+	return status;
+}
