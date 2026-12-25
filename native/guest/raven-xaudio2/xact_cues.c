@@ -317,3 +317,88 @@ static BOOL set_value(xact_cue *self, live_track *live, const event *of, live_ev
 	mine->time += max(of->value.every, 1);
 	return FALSE;
 }
+
+static void run_event(xact_cue *self, UINT32 track_at, UINT32 event_at, UINT32 since)
+{
+	live_sound *const live = self->sound;
+	const event *const of = live->of->tracks[track_at].events + event_at;
+	live_event *const mine = live->tracks[track_at].events + event_at;
+	switch (of->type) {
+	case EVENT_STOP:
+		mine->done = TRUE;
+		if (!of->stop.whole_cue)
+			stop_track(live->tracks + track_at, live->of->tracks[track_at].count, of->stop.at_once);
+		else if (of->stop.at_once)
+			for (UINT32 at = 0; at < live->of->track_count; ++at)
+				stop_track(live->tracks + at, live->of->tracks[at].count, TRUE);
+		else
+			stop_gently(self);
+		break;
+	case EVENT_PITCH:
+	case EVENT_PITCH_AGAIN:
+	case EVENT_VOLUME:
+	case EVENT_VOLUME_AGAIN:
+		mine->done = set_value(self, live->tracks + track_at, of, mine, since);
+		break;
+	case EVENT_MARKER:
+	case EVENT_MARKER_AGAIN:
+		tell_cue(self, NOTICE_MARKER, of->marker.marker);
+		if (!mine->times_left) {
+			mine->done = TRUE;
+			break;
+		}
+		if (mine->times_left != XACT_NONE)
+			--mine->times_left;
+		mine->time += max(of->marker.every, 1);
+		break;
+	default:
+		mine->done = TRUE;
+		if (mine->wave)
+			play_wave(mine->wave);
+	}
+}
+
+/* ---- how it sounds ---- */
+
+typedef struct moved {
+	float volume, pitch, reverb, frequency, q;
+} moved;
+
+static void move_by_curves(const xact_cue *self, const codes *list, moved *by)
+{
+	const settings *const project = &self->bank->engine->settings;
+	for (UINT32 number = 0; number < list->count; ++number)
+		for (UINT32 at = 0; at < project->curve_count; ++at) {
+			const curve *const its = project->curves + at;
+			if (its->code != list->codes[number])
+				continue;
+			const float y = curve_at(its, value_of(self, its->variable));
+			switch (its->parameter) {
+			case CURVE_VOLUME:
+				by->volume *= factor_of(y);
+				break;
+			case CURVE_PITCH:
+				by->pitch += y;
+				break;
+			case CURVE_REVERB:
+				by->reverb *= factor_of(y);
+				break;
+			case CURVE_FREQUENCY:
+				by->frequency = y;
+				break;
+			case CURVE_Q:
+				by->q = y;
+			}
+		}
+}
+
+static float fade_volume(const xact_cue *self)
+{
+	const live_sound *const live = self->sound;
+	const UINT32 since = self->elapsed - live->fade_start;
+	if (live->state == SOUND_FADES_IN)
+		return since < live->fade_length ? (float)since / live->fade_length : 1;
+	if (live->state == SOUND_FADES_OUT)
+		return since < live->fade_length ? 1 - (float)since / live->fade_length : 0;
+	return 1;
+}
