@@ -275,3 +275,101 @@ static HRESULT STDMETHODCALLTYPE set_GetCallback(ID3DXKeyframedAnimationSet *ifa
 		*data = call->pCallbackData;
 	return D3D_OK;
 }
+
+static D3DXPLAYBACK_TYPE STDMETHODCALLTYPE set_GetPlaybackType(ID3DXKeyframedAnimationSet *iface)
+{
+	return SELF(iface)->playback;
+}
+
+static double STDMETHODCALLTYPE set_GetSourceTicksPerSecond(ID3DXKeyframedAnimationSet *iface)
+{
+	return SELF(iface)->ticks;
+}
+
+/* ---- the keys ---- */
+
+static moments *part_of(ID3DXKeyframedAnimationSet *iface, UINT index, UINT part)
+{
+	return index < SELF(iface)->count ? &SELF(iface)->list[index].parts[part] : NULL;
+}
+
+/* A key as the program has it: a time and, after it, three values or four. */
+static HRESULT get_keys(const moments *list, UINT first, UINT count, UINT values, float *out)
+{
+	if (!list || !out || first > list->count || count > list->count - first)
+		return D3DERR_INVALIDCALL;
+	for (UINT index = 0; index < count; ++index, out += values + 1)
+		memcpy(out, &list->keys[first + index], (values + 1) * sizeof *out);
+	return D3D_OK;
+}
+
+static HRESULT set_key(ID3DXKeyframedAnimationSet *iface, UINT index, UINT part, UINT key, UINT values, const float *from)
+{
+	moments *const list = part_of(iface, index, part);
+	if (!list || !from || key >= list->count)
+		return D3DERR_INVALIDCALL;
+	memcpy(&list->keys[key], from, (values + 1) * sizeof *from);
+	find_period(SELF(iface));
+	return D3D_OK;
+}
+
+static HRESULT drop_key(ID3DXKeyframedAnimationSet *iface, UINT index, UINT part, UINT key)
+{
+	moments *const list = part_of(iface, index, part);
+	if (!list || key >= list->count)
+		return D3DERR_INVALIDCALL;
+	memmove(&list->keys[key], &list->keys[key + 1], (--list->count - key) * sizeof *list->keys);
+	find_period(SELF(iface));
+	return D3D_OK;
+}
+
+#define KEYS(name, part, type, values) \
+	static UINT STDMETHODCALLTYPE set_GetNum##name##Keys(ID3DXKeyframedAnimationSet *iface, UINT index) \
+	{ \
+		const moments *const list = part_of(iface, index, part); \
+		return list ? list->count : 0; \
+	} \
+	static HRESULT STDMETHODCALLTYPE set_Get##name##Keys(ID3DXKeyframedAnimationSet *iface, UINT index, type *out) \
+	{ \
+		const moments *const list = part_of(iface, index, part); \
+		return get_keys(list, 0, list ? list->count : 0, values, (float *)out); \
+	} \
+	static HRESULT STDMETHODCALLTYPE set_Get##name##Key(ID3DXKeyframedAnimationSet *iface, UINT index, UINT key, type *out) \
+	{ \
+		return get_keys(part_of(iface, index, part), key, 1, values, (float *)out); \
+	} \
+	static HRESULT STDMETHODCALLTYPE set_Set##name##Key(ID3DXKeyframedAnimationSet *iface, UINT index, UINT key, type *from) \
+	{ \
+		return set_key(iface, index, part, key, values, (const float *)from); \
+	} \
+	static HRESULT STDMETHODCALLTYPE set_Unregister##name##Key(ID3DXKeyframedAnimationSet *iface, UINT index, UINT key) \
+	{ \
+		return drop_key(iface, index, part, key); \
+	}
+
+KEYS(Scale, SCALE, D3DXKEY_VECTOR3, 3)
+KEYS(Rotation, ROTATION, D3DXKEY_QUATERNION, 4)
+KEYS(Translation, TRANSLATION, D3DXKEY_VECTOR3, 3)
+
+static UINT STDMETHODCALLTYPE set_GetNumCallbackKeys(ID3DXKeyframedAnimationSet *iface)
+{
+	return SELF(iface)->call_count;
+}
+
+static HRESULT STDMETHODCALLTYPE set_GetCallbackKeys(ID3DXKeyframedAnimationSet *iface, D3DXKEY_CALLBACK *out)
+{
+	const animation_set *const self = SELF(iface);
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	memcpy(out, self->calls, self->call_count * sizeof *out);
+	return D3D_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE set_GetCallbackKey(ID3DXKeyframedAnimationSet *iface, UINT key, D3DXKEY_CALLBACK *out)
+{
+	const animation_set *const self = SELF(iface);
+	if (!out || key >= self->call_count)
+		return D3DERR_INVALIDCALL;
+	*out = self->calls[key];
+	return D3D_OK;
+}
