@@ -356,3 +356,34 @@ static HRESULT make(void *data, SIZE_T size, ID3D10Device *device, pool_object *
 		effect_free(self);
 	return result;
 }
+
+HRESULT WINAPI D3D10CreateEffectPoolFromMemory(void *data, SIZE_T size, UINT flags, ID3D10Device *device, ID3D10EffectPool **out)
+{
+	(void)flags;
+	if (!data || !device || !out)
+		return E_INVALIDARG;
+	pool_object *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->iface.lpVtbl = (void *)&pool_methods;
+	self->references = 1;
+	const HRESULT result = make(data, size, device, NULL, TRUE, &self->effect);
+	if (FAILED(result)) {
+		FREE(self);
+		return result;
+	}
+	*out = &self->iface;
+	return S_OK;
+}
+
+HRESULT WINAPI D3D10CreateEffectFromMemory(void *data, SIZE_T size, UINT flags, ID3D10Device *device, ID3D10EffectPool *pool, ID3D10Effect **out)
+{
+	effect *own;
+	/* A child says that it is one and gives the pool, and nothing else does either. */
+	if (!data || !device || !out || !(flags & D3D10_EFFECT_COMPILE_CHILD_EFFECT) != !pool)
+		return E_INVALIDARG;
+	const HRESULT result = make(data, size, device, (pool_object *)pool, FALSE, &own);
+	if (SUCCEEDED(result))
+		*out = &own->iface;
+	return result;
+}
