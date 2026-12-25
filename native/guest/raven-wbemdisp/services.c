@@ -276,3 +276,31 @@ HRESULT services_new(IWbemServices *real, const WCHAR *server, const WCHAR *spac
 	made->space = copy_text(space);
 	return S_OK;
 }
+
+HRESULT services_connect(const WCHAR *server, const WCHAR *space, services **out)
+{
+	const WCHAR *const place = space && *space ? space : L"root\\cimv2", *const host = server && *server ? server : L".";
+	IWbemLocator *locator;
+	IWbemServices *real = NULL;
+	WCHAR *whole = joined(joined(joined(copy_text(L"\\\\"), host), L"\\"), place), *at;
+	BSTR path;
+	HRESULT status;
+	*out = NULL;
+	for (at = whole; at && *at; ++at)
+		if (*at == '/')
+			*at = '\\';
+	path = SysAllocString(whole);
+	release_memory(whole);
+	if (!path)
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = CoCreateInstance(&locator_class, NULL, CLSCTX_INPROC_SERVER, &IID_IWbemLocator, (void **)&locator))) {
+		status = IWbemLocator_ConnectServer(locator, path, NULL, NULL, NULL, 0, NULL, NULL, &real);
+		IWbemLocator_Release(locator);
+	}
+	if (SUCCEEDED(status)) {
+		status = services_new(real, server, place, out);
+		IWbemServices_Release(real);
+	}
+	SysFreeString(path);
+	return status;
+}
