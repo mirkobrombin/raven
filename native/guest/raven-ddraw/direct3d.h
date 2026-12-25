@@ -88,3 +88,95 @@ struct device {
 		BOOL open, indexed;
 	} loose;
 };
+
+extern const void *const space_tables[DEVICE_COUNT];
+HRESULT space_query(draw *from, REFIID iid, void **out);
+BOOL known_device(REFIID id);
+BOOL is_hardware(REFIID id);
+HRESULT make_device(draw *owner, REFIID kind, surface *target, int version, void **out);
+void describe_device(draw *owner, REFIID kind, D3DDEVICEDESC7 *out);
+/* The description in the size the program's version of the structure has. */
+HRESULT clear_device(device *self, DWORD count, const D3DRECT *parts, DWORD flags, D3DCOLOR color, float z, DWORD stencil);
+void apply_light_state(device *self, DWORD state, DWORD value);
+/* Gives the devices drawing with a material what it now is. */
+void material_changed(DWORD name);
+HRESULT describe_old_device(draw *owner, REFIID kind, D3DDEVICEDESC *out);
+HRESULT each_texture_format(BOOL hardware, BOOL (*tell)(void *context, DDPIXELFORMAT *format), void *context);
+
+/* ---- states ---- */
+
+/* Whether a state has a value to tell. Those of the versions before are refused by the seventh; of the numbers that name none all bits are told. */
+typedef enum { STATE_KNOWN, STATE_REFUSED, STATE_UNKNOWN } state_answer;
+state_answer state_kind(const device *self, DWORD state);
+void first_settings(device *self);
+void drop_settings(settings *from);
+void set_render(device *self, DWORD state, DWORD value);
+void set_stage(device *self, DWORD stage, DWORD state, DWORD value);
+void set_texture(device *self, DWORD stage, surface *texture);
+void set_transform(device *self, DWORD state, const D3DMATRIX *matrix);
+void set_view(device *self, const D3DVIEWPORT7 *about);
+void set_material(device *self, const D3DMATERIAL7 *about);
+void set_plane(device *self, DWORD index, const float *plane);
+void set_lamp(device *self, DWORD index, const D3DLIGHT7 *about);
+void set_lamp_on(device *self, DWORD index, BOOL on);
+void multiply(D3DMATRIX *out, const D3DMATRIX *left, const D3DMATRIX *right);
+/* Makes the card draw as this device is set. */
+BOOL use_device(device *self, BOOL lit);
+
+HRESULT begin_block(device *self);
+HRESULT end_block(device *self, DWORD *name);
+HRESULT make_block(device *self, DWORD kind, DWORD *name);
+HRESULT apply_block(device *self, DWORD name);
+HRESULT capture_block(device *self, DWORD name);
+HRESULT delete_block(device *self, DWORD name);
+void drop_blocks(device *self);
+
+/* ---- vertices ---- */
+
+DWORD vertex_size(DWORD format);
+HRESULT draw_vertices(device *self, DWORD kind, DWORD format, const void *vertices, DWORD count, const WORD *indices, DWORD index_count, BOOL lit);
+void *gather_vertices(DWORD format, const D3DDRAWPRIMITIVESTRIDEDDATA *from, DWORD count);
+
+/* A buffer of vertices: memory of the program's, which is handed to the card when it is drawn. */
+typedef struct {
+	face faces[2];
+	LONG held;
+	draw *owner;
+	D3DVERTEXBUFFERDESC about;
+	DWORD size;
+	BYTE *bytes;
+	LONG locked;
+} vertex_buffer;
+
+vertex_buffer *buffer_of(void *face);
+HRESULT make_buffer(draw *owner, const D3DVERTEXBUFFERDESC *about, int version, void **out);
+
+/* A vertex after the matrices: its place before the division, and the colours the lights give it. */
+typedef struct {
+	float x, y, z, w;
+	DWORD diffuse, specular;
+	float u, v;
+} lit_vertex;
+
+/* The sides of the view a vertex lies beyond. */
+DWORD clip_flags(const lit_vertex *from);
+enum { WORK_TRANSFORM = 1, WORK_LIGHT = 2 };
+void work_vertices(device *self, int what, DWORD format, const BYTE *from, DWORD count, lit_vertex *out);
+/* The place on the screen, as pretransformed vertices have it. */
+void place_vertex(const device *self, const lit_vertex *from, float *out);
+
+/* ---- objects of the versions before the seventh ---- */
+
+typedef struct {
+	face faces[3];
+	LONG held;
+	D3DMATERIAL about;
+	DWORD name;
+} material;
+
+typedef struct light {
+	face face;
+	D3DLIGHT2 about;
+	view *on;
+	struct light *next;
+} light;
