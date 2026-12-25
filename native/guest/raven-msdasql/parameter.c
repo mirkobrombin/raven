@@ -175,3 +175,46 @@ static void measure_number(const WCHAR *text, SQLULEN *size, SQLSMALLINT *digits
 		}
 	}
 }
+
+/* Puts the value the consumer gives into the buffer of a parameter. */
+static HRESULT store_value(parameter *into, const DBBINDING *binding, const BYTE *base)
+{
+	const DBTYPE from = binding->wType;
+	const void *value = base + binding->obValue;
+	const DBTYPE plain = from & ~DBTYPE_BYREF;
+	const DBLENGTH length = binding->dwPart & DBPART_LENGTH ? *(const DBLENGTH *)(base + binding->obLength) :
+		plain == DBTYPE_WSTR ? (DBLENGTH)lstrlenW(from & DBTYPE_BYREF ? *(WCHAR *const *)value : value) * sizeof(WCHAR) :
+		plain == DBTYPE_STR ? (DBLENGTH)lstrlenA(from & DBTYPE_BYREF ? *(char *const *)value : value) : binding->cbMaxLen;
+	const DBSTATUS given = binding->dwPart & DBPART_STATUS ? *(const DBSTATUS *)(base + binding->obStatus) : DBSTATUS_S_OK;
+	DBLENGTH size = 0;
+	DBSTATUS status;
+	void *data = NULL;
+	if (given == DBSTATUS_S_ISNULL || given == DBSTATUS_S_DEFAULT || ((plain == DBTYPE_VARIANT) && !(from & DBTYPE_BYREF) &&
+		(V_VT((const VARIANT *)value) == VT_NULL || V_VT((const VARIANT *)value) == VT_EMPTY))) {
+		into->length = given == DBSTATUS_S_DEFAULT ? SQL_DEFAULT_PARAM : SQL_NULL_DATA;
+		return S_OK;
+	}
+	if (into->c_type == SQL_C_WCHAR || into->c_type == SQL_C_BINARY) {
+		status = convert_value(from, (into->c_type == SQL_C_WCHAR ? DBTYPE_WSTR : DBTYPE_BYTES) | DBTYPE_BYREF, length, &size, value, &data, sizeof data, 0, 0);
+		if (status != DBSTATUS_S_OK || !data)
+			return DB_E_CANTCONVERTVALUE;
+		if (size + sizeof(WCHAR) > (DBLENGTH)into->room) {
+			release_memory(into->data);
+			into->room = (SQLLEN)size + sizeof(WCHAR);
+			if (!(into->data = allocate(into->room))) {
+				CoTaskMemFree(data);
+				return E_OUTOFMEMORY;
+			}
+		}
+		CopyMemory(into->data, data, size);
+		CoTaskMemFree(data);
+	} else {
+		status = convert_value(from, into->type, length, &size, value, into->data, into->room, 0, 0);
+		if (status != DBSTATUS_S_OK && status != DBSTATUS_S_TRUNCATED)
+			return DB_E_CANTCONVERTVALUE;
+		if (into->type == DBTYPE_BOOL)
+			*(BYTE *)into->data = *(VARIANT_BOOL *)into->data ? 1 : 0;
+	}
+	into->length = (SQLLEN)size;
+	return S_OK;
+}
