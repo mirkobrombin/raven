@@ -383,3 +383,101 @@ private:
 		*to = '\0';
 		return base;
 	}
+
+	static int __cdecl _Getffld(char *to, II &first, II &last, const locale &where)
+	{
+		const ctype<E> &letters = use_facet<ctype<E>>(where);
+		const numpunct<E> &marks = use_facet<numpunct<E>>(where);
+		const string rule = marks.grouping();
+		const E separator = rule.size() ? marks.thousands_sep() : E(0), point = marks.decimal_point();
+		char *const begin = to;
+		char letter;
+		if (first != last && ((letter = plain(letters, *first)) == '+' || letter == '-')) {
+			*to++ = letter;
+			++first;
+		}
+		bool any = false;
+		int significant = 0, scale = 0;
+		string groups(1, '\0');
+		for (; first != last; ++first) {
+			letter = plain(letters, *first);
+			if (letter >= '0' && letter <= '9') {
+				any = true;
+				if (significant >= MOST_DIGITS)
+					++scale;
+				else if (letter != '0' || significant) {
+					*to++ = letter;
+					++significant;
+				}
+				char &group = groups[groups.size() - 1];
+				if (group != 127)
+					++group;
+			} else if (separator && groups[groups.size() - 1] && *first == separator)
+				groups.append(1, '\0');
+			else
+				break;
+		}
+		if (groups.size() > 1 && !grouped(rule, groups))
+			any = false;
+		if (first != last && *first == point) {
+			++first;
+			*to++ = localeconv()->decimal_point[0];
+			for (; first != last && (letter = plain(letters, *first)) >= '0' && letter <= '9'; ++first) {
+				any = true;
+				if (!significant && letter == '0')
+					--scale;
+				else if (significant < MOST_DIGITS) {
+					*to++ = letter;
+					++significant;
+				}
+			}
+		}
+		if (any && !significant)
+			*to++ = '0';
+		int exponent = 0;
+		if (any && first != last && ((letter = plain(letters, *first)) == 'e' || letter == 'E')) {
+			++first;
+			bool negative = false;
+			any = false;
+			if (first != last && ((letter = plain(letters, *first)) == '+' || letter == '-')) {
+				negative = letter == '-';
+				++first;
+			}
+			for (; first != last && (letter = plain(letters, *first)) >= '0' && letter <= '9'; ++first) {
+				any = true;
+				if (exponent < 100000)
+					exponent = exponent * 10 + letter - '0';
+			}
+			if (negative)
+				exponent = -exponent;
+		}
+		if (!any)
+			to = begin;
+		else if (significant && (exponent += scale))
+			to += _snprintf(to, MOST_EXPONENT, "e%d", exponent);
+		*to = '\0';
+		return 0;
+	}
+};
+
+template <class E, class OI = ostreambuf_iterator<E>>
+class EXPORT num_put : public locale::facet {
+public:
+	static locale::id id;
+	explicit num_put(size_t references = 0) : facet(references) {}
+	num_put(const _Locinfo &from, size_t references = 0) : facet(references) { _Init(from); }
+#define WRITES(type) \
+	OI put(OI to, ios_base &how, E fill, type value) const { return do_put(to, how, fill, value); }
+	WRITES(bool)
+	WRITES(long)
+	WRITES(unsigned long)
+#ifdef _WIN64
+	WRITES(__int64)
+	WRITES(unsigned __int64)
+#endif
+	WRITES(double)
+	WRITES(long double)
+	WRITES(const void *)
+#undef WRITES
+	static size_t __cdecl _Getcat() { return locale::numeric; }
+	virtual ~num_put() {}
