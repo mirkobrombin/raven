@@ -330,3 +330,16 @@ static void run_instruction(expression *self, const instruction *own)
 	for (UINT lane = 0; lane < lanes && lane < room; ++lane)
 		to[lane] = result[lane].bits;
 }
+
+HRESULT expression_run(expression *self, UINT *out, UINT count, enum number kind)
+{
+	for (UINT index = 0; index < self->input_count; ++index) {
+		const input *const own = &self->inputs[index];
+		memcpy(self->values + own->at, own->variable->bytes, MIN(own->count * sizeof(UINT), own->variable->type->unpacked));
+	}
+	for (UINT index = 0; index < self->instruction_count; ++index)
+		run_instruction(self, &self->instructions[index]);
+	for (UINT index = 0; index < count; ++index)
+		out[index] = index < OUTPUTS ? convert_number(self->output[index], self->kinds[index], kind) : 0;
+	return S_OK;
+}
