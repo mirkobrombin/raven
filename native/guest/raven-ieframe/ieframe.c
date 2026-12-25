@@ -1966,6 +1966,98 @@ static HRESULT WINAPI class_info_info(IProvideClassInfo2 *iface, ITypeInfo **out
 		*out = NULL;
 	return E_NOTIMPL;
 }
+
+static HRESULT WINAPI class_info_guid(IProvideClassInfo2 *iface, DWORD kind, GUID *out)
+{
+	if (!out)
+		return E_POINTER;
+	if (kind != GUIDKIND_DEFAULT_SOURCE_DISP_IID)
+		return E_INVALIDARG;
+	*out = events2_iid;
+	return S_OK;
+}
+
+static const IProvideClassInfo2Vtbl class_info_vtbl = {
+	.QueryInterface = class_info_query,
+	.AddRef = class_info_add_ref,
+	.Release = class_info_release,
+	.GetClassInfo = class_info_info,
+	.GetGUID = class_info_guid,
+};
+
+static HRESULT WINAPI view_query(IViewObject2 *iface, REFIID iid, void **out)
+{
+	return browser_query(&from_view(iface)->IWebBrowser2_iface, iid, out);
+}
+
+static ULONG WINAPI view_add_ref(IViewObject2 *iface)
+{
+	return browser_add_ref(&from_view(iface)->IWebBrowser2_iface);
+}
+
+static ULONG WINAPI view_release(IViewObject2 *iface)
+{
+	return browser_release(&from_view(iface)->IWebBrowser2_iface);
+}
+
+static HRESULT WINAPI view_draw(IViewObject2 *iface, DWORD aspect, LONG index, void *hint, DVTARGETDEVICE *target, HDC reference, HDC dc, LPCRECTL bounds,
+	LPCRECTL window, BOOL(CALLBACK *go_on)(ULONG_PTR), ULONG_PTR value)
+{
+	IViewObject *page;
+	if (FAILED(page_query(from_view(iface), &IID_IViewObject, (void **)&page)))
+		return OLE_E_BLANK;
+	const HRESULT status = IViewObject_Draw(page, aspect, index, hint, target, reference, dc, bounds, window, go_on, value);
+	IViewObject_Release(page);
+	return status;
+}
+
+static HRESULT WINAPI view_colors(IViewObject2 *iface, DWORD aspect, LONG index, void *hint, DVTARGETDEVICE *target, HDC reference, LOGPALETTE **out)
+{
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI view_freeze(IViewObject2 *iface, DWORD aspect, LONG index, void *hint, DWORD *cookie)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI view_unfreeze(IViewObject2 *iface, DWORD cookie)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI view_set_advise(IViewObject2 *iface, DWORD aspects, DWORD flags, IAdviseSink *sink)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI view_get_advise(IViewObject2 *iface, DWORD *aspects, DWORD *flags, IAdviseSink **sink)
+{
+	if (sink)
+		*sink = NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI view_extent(IViewObject2 *iface, DWORD aspect, LONG index, DVTARGETDEVICE *target, SIZEL *size)
+{
+	return object_get_extent(&from_view(iface)->IOleObject_iface, aspect, size);
+}
+
+static const IViewObject2Vtbl view_vtbl = {
+	.QueryInterface = view_query,
+	.AddRef = view_add_ref,
+	.Release = view_release,
+	.Draw = view_draw,
+	.GetColorSet = view_colors,
+	.Freeze = view_freeze,
+	.Unfreeze = view_unfreeze,
+	.SetAdvise = view_set_advise,
+	.GetAdvise = view_get_advise,
+	.GetExtent = view_extent,
+};
+
 static HRESULT create_browser(REFIID iid, void **out)
 {
 	browser *control = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*control));
