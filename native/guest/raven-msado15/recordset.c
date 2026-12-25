@@ -181,3 +181,95 @@ static BOOL is_connected(const recordset *self) { return self->active && connect
 static BOOL waits(const recordset *self) { return self->lock == adLockBatchOptimistic || self->fabricated || !is_connected(self); }
 
 /* changes */
+
+HRESULT recordset_begin_edit(recordset *self)
+{
+	record *const row = recordset_current(self);
+	if (self->edited == row)
+		return S_OK;
+	if (!recordset_event(self, 11, adRsnFirstChange, 1, S_OK))
+		return fail(adErrOperationCancelled);
+	if (!(self->kept = copy_values(row->now, self->data->column_count)))
+		return E_OUTOFMEMORY;
+	self->edited = row;
+	self->adding = FALSE;
+	recordset_event(self, 12, adRsnFirstChange, 1, S_OK);
+	return S_OK;
+}
+
+static void end_edit(recordset *self)
+{
+	free_values(self->kept, self->data->column_count);
+	self->kept = NULL;
+	self->edited = NULL;
+	self->adding = FALSE;
+}
+
+static void now_unchanged(recordset *self, record *row)
+{
+	free_values(row->before, self->data->column_count);
+	row->before = NULL;
+	row->status = adRecUnmodified;
+}
+
+static HRESULT finish_edit(recordset *self)
+{
+	const EventReasonEnum reason = self->adding ? adRsnAddNew : adRsnUpdate;
+	record *const row = self->edited;
+	HRESULT status = S_OK;
+	if (!row)
+		return S_OK;
+	if (!recordset_event(self, 11, reason, 1, S_OK))
+		return fail(adErrOperationCancelled);
+	if (waits(self)) {
+		if (self->adding) {
+			row->status = adRecNew;
+		} else if (row->status != adRecNew) {
+			row->status = adRecModified;
+			if (!row->before) {
+				row->before = self->kept;
+				self->kept = NULL;
+			}
+		}
+	} else if (SUCCEEDED(status = write_record(self, row, self->adding ? adRecNew : adRecModified, self->kept))) {
+		now_unchanged(self, row);
+	}
+	if (SUCCEEDED(status))
+		end_edit(self);
+	recordset_event(self, 12, reason, 1, status);
+	return status;
+}
+
+static void take_out(recordset *self, record *row, LONG as)
+{
+	row->removed = TRUE;
+	row->status = as;
+	++self->data->removals;
+}
+
+static HRESULT undo_edit(recordset *self)
+{
+	const EventReasonEnum reason = self->adding ? adRsnUndoAddNew : adRsnUndoUpdate;
+	record *const row = self->edited;
+	if (!row)
+		return S_OK;
+	if (!recordset_event(self, 11, reason, 1, S_OK))
+		return fail(adErrOperationCancelled);
+	if (self->adding) {
+		const int from = self->from;
+		end_edit(self);
+		take_out(self, row, adRecCanceled);
+		leave_out_removed(self);
+		self->position = from;
+		self->gone = FALSE;
+	} else {
+		free_values(row->now, self->data->column_count);
+		row->now = self->kept;
+		self->kept = NULL;
+		end_edit(self);
+	}
+	recordset_event(self, 12, reason, 1, S_OK);
+	return S_OK;
+}
+
+/* moving */
