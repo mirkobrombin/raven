@@ -2,7 +2,10 @@
 #include "text.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <fstream>
+#include <optional>
 
 // The calls of dbghelp.dll on loaded images: their data directories and what is known of a module without symbol files.
 
@@ -128,7 +131,7 @@ void describe_module(const ApiRegistry &registry, ApiCall &call, bool wide)
 		if (wide)
 			call.put_wide(result + at, text, capacity);
 		else
-			call.put_narrow(result + at, to_ansi(text, 1252), capacity);
+			call.put_narrow(result + at, to_ansi(text, system_ansi_page()), capacity);
 	};
 	put(name_at, name, 32);
 	put(image_at, path, 256);
@@ -136,9 +139,26 @@ void describe_module(const ApiRegistry &registry, ApiCall &call, bool wide)
 	call.ret(1);
 }
 
+// What a symbol server files a program or its symbols under.
+struct FileIndex {
+	uint32_t stamp = 0, size = 0;
+	std::array<uint8_t, 16> guid{};
+	uint32_t signature = 0, age = 0;
+	std::string symbols;
+	bool stripped = false;
+};
+
+std::vector<uint8_t> part_of(std::ifstream &file, uint64_t at, size_t size)
+{
+	std::vector<uint8_t> bytes(size);
+	file.clear();
+	file.seekg(std::streamoff(at));
+	file.read(reinterpret_cast<char *>(bytes.data()), std::streamsize(size));
+	bytes.resize(size_t(std::max<std::streamsize>(0, file.gcount())));
+	return bytes;
 }
 
-void register_image_directory_api(ApiRegistry &registry)
+uint32_t word_at(const std::vector<uint8_t> &bytes, size_t at)
 {
 	// ImageDirectoryEntryToData(base, loaded as an image, entry, size), and the section it is in.
 	registry.add("ImageDirectoryEntryToData", 4, [](ApiCall &call) { directory_data(call, 0); });
