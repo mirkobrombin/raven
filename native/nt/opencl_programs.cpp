@@ -183,3 +183,86 @@ void build(Parameters &given, bool compile)
 	given.done(error);
 	tell_built(given, function, guest_program, user);
 }
+
+void link(Parameters &given)
+{
+	const auto context = given.object(Kind::context);
+	const auto count = given.number();
+	const auto devices = given.objects(count, Kind::device, invalid_value);
+	const auto options = given.pointer();
+	const auto parts_count = given.number();
+	const auto parts = given.objects(parts_count, Kind::program, invalid_value);
+	const auto function = given.pointer(), user = given.pointer(), error_at = given.pointer();
+	const auto text = options ? given.call.narrow(options) : std::string();
+	int32_t error = given.refused;
+	uint64_t program = 0;
+	if (!error)
+		given.state.aside([&] {
+			program = given.state.library.make("clLinkProgram", error, context, count, devices.empty() ? 0 : at(devices.data()), options ? at(text.c_str()) : 0, parts_count,
+				at(parts.data()), 0, 0);
+			return 0;
+		});
+	// A program that could not be linked is given all the same, for its log.
+	const auto number = given.state.handles.give(program, Kind::program);
+	given.store_error(error_at, error);
+	given.call.ret(number);
+	if (number)
+		tell_built(given, function, number, user);
+}
+
+void create_kernel(Parameters &given)
+{
+	const auto program = given.object(Kind::program);
+	const auto name = given.pointer(), error_at = given.pointer();
+	if (!name)
+		given.refuse(invalid_value);
+	const auto text = name ? given.call.narrow(name) : std::string();
+	int32_t error = given.refused;
+	const auto kernel = error ? 0 : given.state.library.make("clCreateKernel", error, program, at(text.c_str()));
+	given.made(kernel, Kind::kernel, error_at, error);
+}
+
+void create_kernels(Parameters &given)
+{
+	const auto program = given.object(Kind::program);
+	const auto room = given.number();
+	const auto list = given.pointer(), count = given.pointer();
+	std::vector<uint64_t> kernels(list ? room : 0);
+	uint32_t found = 0;
+	if (given.refused)
+		return given.done(given.refused);
+	const auto error = given.state.library.status("clCreateKernelsInProgram", program, kernels.size(), kernels.empty() ? 0 : at(kernels.data()), at(&found));
+	for (size_t index = 0; !error && index < std::min<size_t>(found, kernels.size()); ++index)
+		given.store_object(list + index * given.width, kernels[index], Kind::kernel);
+	if (!error && count)
+		given.call.store<uint32_t>(count, found);
+	given.done(error);
+}
+
+// A value goes as it is, unless it is as wide as a pointer and the number of an object kernels take.
+void set_argument(Parameters &given)
+{
+	const auto kernel = given.object(Kind::kernel);
+	const auto index = given.number();
+	const auto size = given.size(), value = given.pointer();
+	const auto &library = given.state.library;
+	if (given.refused)
+		return given.done(given.refused);
+	if (!value)
+		return given.done(library.status("clSetKernelArg", kernel, index, size, 0));
+	const auto bytes = given.call.read(value, size);
+	if (size == given.width) {
+		uint64_t number = 0;
+		std::copy(bytes.begin(), bytes.end(), reinterpret_cast<uint8_t *>(&number));
+		if (const auto object = given.state.handles.take_argument(number))
+			return given.done(library.status("clSetKernelArg", kernel, index, sizeof *object, at(&*object)));
+	}
+	auto error = library.status("clSetKernelArg", kernel, index, size, at(bytes.data()));
+	// No object at all is as wide as a pointer of the host.
+	const uint64_t nothing = 0;
+	if (error == invalid_argument_size && size == given.width && std::all_of(bytes.begin(), bytes.end(), [](uint8_t byte) { return !byte; }))
+		error = library.status("clSetKernelArg", kernel, index, sizeof nothing, at(&nothing));
+	given.done(error);
+}
+
+}
