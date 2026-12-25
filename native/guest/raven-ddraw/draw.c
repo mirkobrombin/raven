@@ -298,3 +298,77 @@ static HRESULT WINAPI draw_frequency(IDirectDraw7 *self, DWORD *out)
 
 /* A refresh draws the lines of the screen in most of its time and goes back to the first in the rest. */
 enum { DRAWN = 960 };
+
+static HRESULT WINAPI draw_line(IDirectDraw7 *self, DWORD *out)
+{
+	int gone;
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	refreshes(&gone);
+	*out = (DWORD)(gone * GetSystemMetrics(SM_CYSCREEN) / DRAWN);
+	return gone < DRAWN ? DD_OK : DDERR_VERTICALBLANKINPROGRESS;
+}
+static HRESULT WINAPI draw_blank(IDirectDraw7 *self, WINBOOL *out)
+{
+	int gone;
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	refreshes(&gone);
+	*out = gone >= DRAWN;
+	return DD_OK;
+}
+static HRESULT WINAPI draw_wait(IDirectDraw7 *self, DWORD flags, HANDLE event)
+{
+	if (flags & DDWAITVB_BLOCKBEGINEVENT)
+		return DDERR_UNSUPPORTED;
+	if (flags != DDWAITVB_BLOCKBEGIN && flags != DDWAITVB_BLOCKEND)
+		return DDERR_INVALIDPARAMS;
+	wait_refresh(refreshes(NULL));
+	return DD_OK;
+}
+static HRESULT WINAPI draw_initialize(IDirectDraw7 *self, GUID *id) { return DDERR_ALREADYINITIALIZED; }
+static HRESULT WINAPI draw_restore_mode(IDirectDraw7 *self)
+{
+	ENTER;
+	ANSWER(restore_mode(draw_of(self)));
+}
+static HRESULT WINAPI draw_level(IDirectDraw7 *self, HWND window, DWORD flags)
+{
+	ENTER;
+	ANSWER(set_level(draw_of(self), window, flags));
+}
+static HRESULT WINAPI draw_set_mode(IDirectDraw7 *self, DWORD width, DWORD height, DWORD depth, DWORD rate, DWORD flags)
+{
+	ENTER;
+	ANSWER(set_mode(draw_of(self), width, height, depth, rate, flags));
+}
+static HRESULT WINAPI draw_set_mode_1(IDirectDraw *self, DWORD width, DWORD height, DWORD depth) { return draw_set_mode((IDirectDraw7 *)self, width, height, depth, 0, 0); }
+static HRESULT WINAPI draw_memory(IDirectDraw7 *self, DDSCAPS2 *caps, DWORD *all, DWORD *unused)
+{
+	if (!caps || (!all && !unused))
+		return DDERR_INVALIDPARAMS;
+	if (all)
+		*all = video_memory;
+	if (unused)
+		*unused = video_memory;
+	return DD_OK;
+}
+static HRESULT WINAPI draw_of_dc(IDirectDraw7 *self, HDC dc, IDirectDrawSurface7 **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	surface *const found = surface_of_dc(draw_of(self), dc);
+	*out = found ? surface_face(found, version_of(self)) : NULL;
+	ANSWER(*out ? DD_OK : DDERR_NOTFOUND);
+}
+static HRESULT WINAPI draw_restore(IDirectDraw7 *self)
+{
+	HRESULT status = DD_OK;
+	ENTER;
+	for (surface *at = draw_of(self)->surfaces; at; at = at->next)
+		if (at->lost && FAILED(restore_surface(at)))
+			status = DDERR_WRONGMODE;
+	ANSWER(status);
+}
+static HRESULT WINAPI draw_test(IDirectDraw7 *self) { return DD_OK; }
