@@ -185,3 +185,85 @@ void register_ranges(ApiRegistry &registry)
 			give(call, *ranges, size_t(element - list), list, call[1], call[2], call[0]);
 		else
 			call.ret(invalid_list);
+	});
+	registry.add("CM_Find_Range", 10, [lists](ApiCall &call) {
+		// CM_Find_Range(first, start, length, alignment, end, list, flags): the first free place of that length.
+		const bool wide = call.pointer_width() == 8;
+		const auto start = number_at(call, 1), alignment = number_at(call, wide ? 3 : 4), end = number_at(call, wide ? 4 : 6);
+		const uint64_t length = call.u32(wide ? 2 : 3);
+		const auto ranges = lists->get(call[wide ? 5 : 8]);
+		if (!call[0] || !ranges || !length) {
+			call.ret(!call[0] ? invalid_pointer : ranges ? invalid_range : invalid_list);
+			return;
+		}
+		// The alignment is a mask: the bits that are clear must be clear in the start.
+		const uint64_t unit = ~alignment + 1 ? ~alignment + 1 : 1;
+		for (uint64_t at = (start + unit - 1) / unit * unit; at >= start && at + length - 1 >= at && at + length - 1 <= end;) {
+			const Range wanted{at, at + length - 1};
+			const auto taken = std::find_if(ranges->begin(), ranges->end(), [&](const auto &range) { return range.first <= wanted.last && wanted.first <= range.last; });
+			if (taken == ranges->end()) {
+				call.store<uint64_t>(call[0], at);
+				call.ret(success);
+				return;
+			}
+			if (taken->last >= end)
+				break;
+			at = (taken->last + unit) / unit * unit;
+		}
+		call.ret(failure);
+	});
+	registry.add("CM_Dup_Range_List", 3, [lists](ApiCall &call) {
+		const auto from = lists->get(call[0]);
+		call.ret(from && lists->set(call[1], *from) ? success : invalid_list);
+	});
+	registry.add("CM_Invert_Range_List", 5, [lists](ApiCall &call) {
+		const auto from = lists->get(call[0]);
+		std::vector<Range> rest{{0, number_at(call, 2)}};
+		for (size_t index = 0; from && index < from->size(); ++index)
+			rest = without_range(rest, (*from)[index]);
+		call.ret(from && lists->set(call[1], std::move(rest)) ? success : invalid_list);
+	});
+	for (const bool both : {false, true})
+		registry.add(both ? "CM_Intersect_Range_List" : "CM_Merge_Range_List", 4, [lists, both](ApiCall &call) {
+			const auto one = lists->get(call[0]), other = lists->get(call[1]);
+			if (!one || !other || !lists->get(call[2])) {
+				call.ret(invalid_list);
+				return;
+			}
+			// The result goes to a list of its own.
+			if (call.u32(2) == call.u32(0) || call.u32(2) == call.u32(1)) {
+				call.ret(failure);
+				return;
+			}
+			std::vector<Range> made = both ? std::vector<Range>() : *one;
+			for (const auto &range : *other) {
+				if (!both)
+					made = with_range(std::move(made), range);
+				for (size_t index = 0; both && index < one->size(); ++index)
+					if (const Range shared{std::max((*one)[index].first, range.first), std::min((*one)[index].last, range.last)}; shared.first <= shared.last)
+						made = with_range(std::move(made), shared);
+			}
+			lists->set(call[2], std::move(made));
+			call.ret(success);
+		});
+}
+
+}
+
+void register_device_resources_api(ApiRegistry &registry, const Nodes &nodes)
+{
+	register_sets(registry, nodes, "", 0);
+	register_sets(registry, nodes, "_Ex", 1);
+	registry.add("CM_Free_Log_Conf_Handle", 1, [](ApiCall &call) { call.ret(invalid_set); });
+	registry.add("CM_Free_Res_Des_Handle", 1, [](ApiCall &call) { call.ret(invalid_resource); });
+	registry.add("CM_Free_Resource_Conflict_Handle", 1, [](ApiCall &call) { call.ret(invalid_conflicts); });
+	registry.add("CM_Get_Resource_Conflict_Count", 2, [](ApiCall &call) { call.ret(invalid_conflicts); });
+	for (const char *name : {"CM_Get_Resource_Conflict_DetailsA", "CM_Get_Resource_Conflict_DetailsW"})
+		registry.add(name, 3, [](ApiCall &call) { call.ret(invalid_conflicts); });
+	registry.add("CM_Query_Resource_Conflict_List", 7, [nodes](ApiCall &call) {
+		call.ret(!call[0] ? invalid_pointer : nodes->find(*nodes->devices(), call.u32(1)) ? not_there : invalid_node);
+	});
+	register_ranges(registry);
+}
+
+}
