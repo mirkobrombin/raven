@@ -278,3 +278,99 @@ static void take_threads(dump *to)
 			CloseHandle(threads[i].handle);
 		}
 	release(found.items);
+	put_list(to, ThreadListStream, &to->threads, sizeof(MINIDUMP_THREAD));
+}
+
+/* The fixed part of a module's version, from its resources: type 16, name 1, any language. */
+static void read_version(const image *from, VS_FIXEDFILEINFO *out)
+{
+	const IMAGE_DATA_DIRECTORY *where = &from->directories[IMAGE_DIRECTORY_ENTRY_RESOURCE];
+	DWORD at = 0;
+	for (int level = 0; level < 3; ++level) {
+		IMAGE_RESOURCE_DIRECTORY folder;
+		IMAGE_RESOURCE_DIRECTORY_ENTRY entry;
+		if (!where->VirtualAddress || !image_read(from, where->VirtualAddress + at, &folder, sizeof folder))
+			return;
+		const DWORD count = folder.NumberOfNamedEntries + folder.NumberOfIdEntries;
+		DWORD next = 0;
+		for (DWORD i = 0; i < count && !next; ++i)
+			if (image_read(from, where->VirtualAddress + at + sizeof folder + i * sizeof entry, &entry, sizeof entry) && (level || entry.Name == 16))
+				next = entry.OffsetToData;
+		if (!next || !(next & 0x80000000) != (level == 2))
+			return;
+		at = next & 0x7fffffff;
+	}
+	IMAGE_RESOURCE_DATA_ENTRY data;
+	BYTE start[128];
+	if (!image_read(from, where->VirtualAddress + at, &data, sizeof data) || data.Size < 92)
+		return;
+	const DWORD size = data.Size < sizeof start ? data.Size : sizeof start;
+	if (!image_read(from, data.OffsetToData, start, size))
+		return;
+	for (DWORD i = 0; i + sizeof *out <= size; i += 4) {
+		DWORD signature;
+		memcpy(&signature, start + i, 4);
+		if (signature == 0xfeef04bd) {
+			memcpy(out, start + i, sizeof *out);
+			return;
+		}
+	}
+}
+
+static void take_modules(dump *to)
+{
+	HMODULE handles[1024];
+	DWORD needed = 0;
+	if (!K32EnumProcessModulesEx(to->process, handles, sizeof handles, &needed, LIST_MODULES_ALL))
+		needed = 0;
+	for (DWORD i = 0; i < needed / sizeof *handles && i < ARRAYSIZE(handles); ++i) {
+		WCHAR path[MAX_PATH] = L"";
+		MINIDUMP_MODULE one = {.BaseOfImage = (ULONG_PTR)handles[i]};
+		MINIDUMP_CALLBACK_INPUT in = {0};
+		MINIDUMP_CALLBACK_OUTPUT out = {.ModuleWriteFlags = 0x7f};
+		image from = {.process = to->process, .base = one.BaseOfImage};
+		BYTE record[24 + MAX_PATH];
+		DWORD record_size = 0;
+		in.IncludeModule.BaseOfImage = one.BaseOfImage;
+		if (to->callback && !(ask(to, IncludeModuleCallback, &in, &out) || out.ModuleWriteFlags == 0x7f))
+			continue;
+		K32GetModuleFileNameExW(to->process, handles[i], path, MAX_PATH);
+		if (image_open(&from)) {
+			const IMAGE_DATA_DIRECTORY *where = &from.directories[IMAGE_DIRECTORY_ENTRY_DEBUG];
+			IMAGE_DEBUG_DIRECTORY entry;
+			one.SizeOfImage = from.size;
+			one.CheckSum = from.checksum;
+			one.TimeDateStamp = from.stamp;
+			read_version(&from, &one.VersionInfo);
+			for (DWORD at = 0; at + sizeof entry <= where->Size && image_read(&from, where->VirtualAddress + at, &entry, sizeof entry); at += sizeof entry)
+				if (entry.Type == IMAGE_DEBUG_TYPE_CODEVIEW && entry.AddressOfRawData && !record_size) {
+					const DWORD size = entry.SizeOfData < sizeof record ? entry.SizeOfData : sizeof record;
+					if (image_read(&from, entry.AddressOfRawData, record, size))
+						record_size = size;
+				}
+		}
+		in.Module = (MINIDUMP_MODULE_CALLBACK){.FullPath = path, .BaseOfImage = one.BaseOfImage, .SizeOfImage = one.SizeOfImage, .CheckSum = one.CheckSum,
+			.TimeDateStamp = one.TimeDateStamp, .VersionInfo = one.VersionInfo, .CvRecord = record_size ? record : NULL, .SizeOfCvRecord = record_size};
+		out.ModuleWriteFlags = ModuleWriteModule | ModuleWriteMiscRecord | ModuleWriteCvRecord | (to->type & MiniDumpWithDataSegs ? ModuleWriteDataSeg : 0) |
+			(to->type & MiniDumpWithCodeSegs ? ModuleWriteCodeSegs : 0);
+		if (to->callback && !ask(to, ModuleCallback, &in, &out))
+			out.ModuleWriteFlags = 0;
+		if (!(out.ModuleWriteFlags & ModuleWriteModule))
+			continue;
+		one.ModuleNameRva = put_text(to, to->type & MiniDumpFilterModulePaths ? file_part(path) : path);
+		if (record_size && (out.ModuleWriteFlags & ModuleWriteCvRecord))
+			one.CvRecord = (MINIDUMP_LOCATION_DESCRIPTOR){record_size, put(to, record, record_size)};
+		for (WORD part = 0; part < from.section_count; ++part) {
+			IMAGE_SECTION_HEADER section;
+			if (!image_read(&from, from.sections + part * (DWORD)sizeof section, &section, sizeof section))
+				break;
+			if ((section.Characteristics & IMAGE_SCN_MEM_WRITE && out.ModuleWriteFlags & ModuleWriteDataSeg) ||
+				(section.Characteristics & IMAGE_SCN_MEM_EXECUTE && out.ModuleWriteFlags & ModuleWriteCodeSegs))
+				add_memory(to, one.BaseOfImage + section.VirtualAddress, section.Misc.VirtualSize);
+		}
+		MINIDUMP_MODULE *made = append(&to->modules, sizeof *made);
+		if (made)
+			*made = one;
+	}
+	put_list(to, ModuleListStream, &to->modules, sizeof(MINIDUMP_MODULE));
+}
