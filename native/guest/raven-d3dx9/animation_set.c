@@ -556,3 +556,80 @@ static HRESULT STDMETHODCALLTYPE set_GetCompressedData(ID3DXCompressedAnimationS
 	ID3DXBuffer_AddRef(*out);
 	return D3D_OK;
 }
+
+static ID3DXKeyframedAnimationSetVtbl keyframed_methods = {
+	set_QueryInterface, set_AddRef, set_Release, set_GetName, set_GetPeriod, set_GetPeriodicPosition, set_GetNumAnimations, set_GetAnimationNameByIndex,
+	set_GetAnimationIndexByName, set_GetSRT, set_GetCallback, set_GetPlaybackType, set_GetSourceTicksPerSecond, set_GetNumScaleKeys, set_GetScaleKeys,
+	set_GetScaleKey, set_SetScaleKey, set_GetNumRotationKeys, set_GetRotationKeys, set_GetRotationKey, set_SetRotationKey, set_GetNumTranslationKeys,
+	set_GetTranslationKeys, set_GetTranslationKey, set_SetTranslationKey, set_GetNumCallbackKeys, set_GetCallbackKeys, set_GetCallbackKey,
+	set_SetCallbackKey, set_UnregisterScaleKey, set_UnregisterRotationKey, set_UnregisterTranslationKey, set_RegisterAnimationSRTKeys, set_Compress,
+	set_UnregisterAnimation,
+};
+
+#define SAME(name) (void *)set_##name
+
+static ID3DXCompressedAnimationSetVtbl compressed_methods = {
+	SAME(QueryInterface), SAME(AddRef), SAME(Release), SAME(GetName), SAME(GetPeriod), SAME(GetPeriodicPosition), SAME(GetNumAnimations),
+	SAME(GetAnimationNameByIndex), SAME(GetAnimationIndexByName), SAME(GetSRT), SAME(GetCallback), SAME(GetPlaybackType), SAME(GetSourceTicksPerSecond),
+	set_GetCompressedData, SAME(GetNumCallbackKeys), SAME(GetCallbackKeys),
+};
+
+static animation_set *make_set(const char *name, double ticks, D3DXPLAYBACK_TYPE playback, UINT room, UINT calls, const D3DXKEY_CALLBACK *list)
+{
+	animation_set *const made = ALLOC(sizeof *made);
+	if (!made)
+		return NULL;
+	made->references = 1;
+	made->name = copy_text(name);
+	made->ticks = ticks;
+	made->playback = playback;
+	made->room = room;
+	made->call_count = calls;
+	made->calls = copy_block(list, calls * sizeof *list);
+	made->list = room ? ALLOC(room * sizeof *made->list) : NULL;
+	if ((name && !made->name) || !made->calls || (room && !made->list)) {
+		FREE(made->name);
+		FREE(made->calls);
+		FREE(made->list);
+		FREE(made);
+		return NULL;
+	}
+	return made;
+}
+
+HRESULT WINAPI D3DXCreateKeyframedAnimationSet(const char *name, double ticks, D3DXPLAYBACK_TYPE playback, UINT animations, UINT calls,
+	const D3DXKEY_CALLBACK *list, ID3DXKeyframedAnimationSet **out)
+{
+	if (!out || !animations || ticks <= 0 || playback > D3DXPLAY_PINGPONG || (calls && !list))
+		return D3DERR_INVALIDCALL;
+	animation_set *const made = make_set(name, ticks, playback, animations, calls, list);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->keyframed.lpVtbl = &keyframed_methods;
+	find_period(made);
+	*out = &made->keyframed;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXCreateCompressedAnimationSet(const char *name, double ticks, D3DXPLAYBACK_TYPE playback, ID3DXBuffer *data, UINT calls,
+	const D3DXKEY_CALLBACK *list, ID3DXCompressedAnimationSet **out)
+{
+	if (!out || !data || ticks <= 0 || playback > D3DXPLAY_PINGPONG || (calls && !list))
+		return D3DERR_INVALIDCALL;
+	animation_set *const made = make_set(name, ticks, playback, 0, calls, list);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->compressed.lpVtbl = &compressed_methods;
+	made->data = data;
+	ID3DXBuffer_AddRef(data);
+	const HRESULT result = read_block(made);
+	if (FAILED(result)) {
+		/* The half-read animation past the count goes too. */
+		made->count = MIN(made->count + 1, made->room);
+		set_Release(&made->keyframed);
+		return result;
+	}
+	find_period(made);
+	*out = &made->compressed;
+	return D3D_OK;
+}
