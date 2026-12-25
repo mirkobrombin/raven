@@ -596,3 +596,97 @@ static void view_free(view *self)
 static const interface_place view_places[] = {{&IID_IUnknown, 0}, {&IID_ITfContextView, 0}};
 
 UNKNOWN(view, view, ITfContextView_iface, ITfContextView)
+
+static HRESULT WINAPI view_from_point(ITfContextView *iface, TfEditCookie cookie, const POINT *point, DWORD flags, ITfRange **out)
+{
+	const view *const self = (view *)iface;
+	LONG at;
+	if (!point || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	const HRESULT result = CALL(self->owner->store, GetACPFromPoint, self->cookie, point, flags, &at);
+	return FAILED(result) ? result : make_range(self->owner, at, at, (ITfRangeACP **)out);
+}
+
+static HRESULT WINAPI view_area(ITfContextView *iface, TfEditCookie cookie, ITfRange *part, RECT *out, BOOL *clipped)
+{
+	const view *const self = (view *)iface;
+	const range *const place = range_of(self->owner, part);
+	if (!place || !out || !clipped)
+		return E_INVALIDARG;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	return CALL(self->owner->store, GetTextExt, self->cookie, place->from, place->to, out, clipped);
+}
+
+static HRESULT WINAPI view_screen(ITfContextView *iface, RECT *out)
+{
+	const view *const self = (view *)iface;
+	if (!out)
+		return E_INVALIDARG;
+	return CALL(self->owner->store, GetScreenExt, self->cookie, out);
+}
+
+static HRESULT WINAPI view_window(ITfContextView *iface, HWND *out)
+{
+	const view *const self = (view *)iface;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return self->owner->second_store ? E_NOTIMPL : CALL(self->owner->store, GetWnd, self->cookie, out);
+}
+
+static HRESULT get_view(context *self, ITfContextView **out)
+{
+	static ITfContextViewVtbl methods = {view_ITfContextView_iface_query, view_ITfContextView_iface_add, view_ITfContextView_iface_release,
+		view_from_point, view_area, view_screen, view_window};
+	TsViewCookie cookie;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->document)
+		return TF_E_DISCONNECTED;
+	const HRESULT result = CALL(self->store, GetActiveView, &cookie);
+	if (FAILED(result))
+		return result;
+	view *const made = ALLOC(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	*made = (view){{&methods}, 1, self, cookie};
+	CALL(&self->ITfContext_iface, AddRef);
+	InterlockedIncrement(&objects);
+	*out = &made->ITfContextView_iface;
+	return S_OK;
+}
+
+static HRESULT WINAPI context_view(ITfContext *iface, ITfContextView **out) { return get_view(self_of(iface), out); }
+
+static HRESULT WINAPI context_views(ITfContext *iface, IEnumTfContextViews **out)
+{
+	ITfContextView *only;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	HRESULT result = get_view(self_of(iface), &only);
+	if (FAILED(result))
+		return result;
+	result = create_list(LIST_VIEWS, &only, 1, (void **)out);
+	CALL(only, Release);
+	return result;
+}
+
+/* ---- the rest of the context ---- */
+
+static HRESULT WINAPI context_status(ITfContext *iface, TF_STATUS *out)
+{
+	context *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = (TF_STATUS){0};
+	return self->document ? CALL(self->store, GetStatus, out) : TF_E_DISCONNECTED;
+}
+
+static HRESULT WINAPI context_property(ITfContext *iface, REFGUID name, ITfProperty **out) { return get_property(self_of(iface), name, out); }
+static HRESULT WINAPI context_app_property(ITfContext *iface, REFGUID name, ITfReadOnlyProperty **out) { return get_app_property(self_of(iface), name, out); }
