@@ -606,3 +606,95 @@ x_result x_make_reference(x_file *file, const char *name, const GUID *id, x_obje
 	*out = own;
 	return X_FINE;
 }
+
+static x_result read_reference(reader *in, x_object *parent)
+{
+	char *name = NULL;
+	GUID id;
+	const GUID *given = NULL;
+	x_object *own;
+	if (is_name(in, next_value(in))) {
+		if (!(name = take_name(in)))
+			return X_NO_MEMORY;
+		next_value(in);
+	}
+	if (in->kind == T_GUID) {
+		id = in->id;
+		given = &id;
+		next_value(in);
+	}
+	if (in->kind != T_CLOSE || (!name && !given))
+		return X_BAD_REFERENCE;
+	const x_result result = x_make_reference(in->file, name, given, &own);
+	return result == X_FINE ? x_add_child(in->file, parent, own) : result;
+}
+
+/* The reader has just passed the name of the object's template. */
+static x_result read_object(reader *in, x_object *parent)
+{
+	value_buffer values = {0};
+	x_object *const own = x_alloc(in->file, sizeof *own);
+	char *const type = take_name(in);
+	if (!own || !type)
+		return X_NO_MEMORY;
+	if (!(own->of = x_template_by_name(in->file, type)))
+		return X_NO_TEMPLATE;
+	if (in->depth == DEEPEST)
+		return X_BAD_FILE;
+	if (is_name(in, next(in))) {
+		if (!(own->name = take_name(in)))
+			return X_NO_MEMORY;
+		next(in);
+	}
+	if (in->kind != T_OPEN)
+		return X_PARSE_ERROR;
+	if (next(in) == T_GUID) {
+		own->id = in->id;
+		own->has_id = TRUE;
+	} else {
+		back(in);
+	}
+	x_result result = read_values(in, own->of, &values);
+	if (result == X_FINE && values.size) {
+		if (!(own->data = x_alloc(in->file, values.size)))
+			result = X_NO_MEMORY;
+		else
+			memcpy(own->data, values.data, own->size = values.size);
+	}
+	HeapFree(GetProcessHeap(), 0, values.data);
+	++in->depth;
+	while (result == X_FINE && next_value(in) != T_CLOSE)
+		result = in->kind == T_NAME ? read_object(in, own) : in->kind == T_OPEN ? read_reference(in, own) : in->kind == T_END ? X_BAD_FILE : X_PARSE_ERROR;
+	--in->depth;
+	return result == X_FINE ? x_add_child(in->file, parent, own) : result;
+}
+
+x_object *x_find(x_object *in, const char *name, const GUID *id)
+{
+	for (UINT index = 0; index < in->count; ++index) {
+		x_object *const own = in->children[index];
+		if (own->is_reference)
+			continue;
+		if ((!name || (own->name && !strcmp(own->name, name))) && (!id || (own->has_id && IsEqualGUID(&own->id, id))))
+			return own;
+		x_object *const below = x_find(own, name, id);
+		if (below)
+			return below;
+	}
+	return NULL;
+}
+
+static x_result resolve(x_object *top, x_object *in)
+{
+	x_result result = X_FINE;
+	for (UINT index = 0; index < in->count; ++index) {
+		x_object *const own = in->children[index];
+		if (!own->is_reference) {
+			const x_result below = resolve(top, own);
+			result = result == X_FINE ? below : result;
+		} else if (!(own->target = x_find(top, own->name, own->has_id ? &own->id : NULL))) {
+			result = X_BAD_REFERENCE;
+		}
+	}
+	return result;
+}
