@@ -86,3 +86,101 @@ void WINAPI D3DXQuaternionToAxisAngle(const D3DXQUATERNION *q, D3DXVECTOR3 *axis
 	if (angle)
 		*angle = (float)(2 * acos(q->w));
 }
+
+D3DXQUATERNION *WINAPI D3DXQuaternionRotationMatrix(D3DXQUATERNION *out, const D3DXMATRIX *matrix)
+{
+	const float trace = matrix->m[0][0] + matrix->m[1][1] + matrix->m[2][2] + 1;
+	float parts[4];
+	if (trace > 1) {
+		const float s = 2 * root(trace);
+		parts[0] = (matrix->m[1][2] - matrix->m[2][1]) / s;
+		parts[1] = (matrix->m[2][0] - matrix->m[0][2]) / s;
+		parts[2] = (matrix->m[0][1] - matrix->m[1][0]) / s;
+		parts[3] = s / 4;
+	} else {
+		/* From the longest part of the diagonal, so that the division is by a large number. */
+		int a = 0;
+		for (int axis = 1; axis < 3; ++axis)
+			if (matrix->m[axis][axis] > matrix->m[a][a])
+				a = axis;
+		const int b = (a + 1) % 3, c = (a + 2) % 3;
+		const float s = 2 * root(1 + matrix->m[a][a] - matrix->m[b][b] - matrix->m[c][c]);
+		parts[a] = s / 4;
+		parts[b] = (matrix->m[a][b] + matrix->m[b][a]) / s;
+		parts[c] = (matrix->m[a][c] + matrix->m[c][a]) / s;
+		parts[3] = (matrix->m[b][c] - matrix->m[c][b]) / s;
+	}
+	memcpy(out, parts, sizeof parts);
+	return out;
+}
+
+D3DXQUATERNION *WINAPI D3DXQuaternionRotationYawPitchRoll(D3DXQUATERNION *out, FLOAT yaw, FLOAT pitch, FLOAT roll)
+{
+	const float sy = sine(yaw / 2), cy = cosine(yaw / 2), sp = sine(pitch / 2), cp = cosine(pitch / 2), sr = sine(roll / 2), cr = cosine(roll / 2);
+	out->x = sy * cp * sr + cy * sp * cr;
+	out->y = sy * cp * cr - cy * sp * sr;
+	out->z = cy * cp * sr - sy * sp * cr;
+	out->w = cy * cp * cr + sy * sp * sr;
+	return out;
+}
+
+/* The shorter way round; two that are nearly the same are interpolated in a line. */
+D3DXQUATERNION *WINAPI D3DXQuaternionSlerp(D3DXQUATERNION *out, const D3DXQUATERNION *a, const D3DXQUATERNION *b, FLOAT t)
+{
+	float cosine_between = dot(a, b), from = 1 - t, to = t, sign = 1;
+	if (cosine_between < 0) {
+		cosine_between = -cosine_between;
+		sign = -1;
+	}
+	if (1 - cosine_between > 0.001f) {
+		const double angle = acos(cosine_between), by = 1 / sin(angle);
+		from = (float)(sin(angle * from) * by);
+		to = (float)(sin(angle * to) * by);
+	}
+	const D3DXQUATERNION first = scaled(a, from), second = scaled(b, sign * to);
+	*out = sum(&first, &second);
+	return out;
+}
+
+D3DXQUATERNION *WINAPI D3DXQuaternionBaryCentric(D3DXQUATERNION *out, const D3DXQUATERNION *a, const D3DXQUATERNION *b, const D3DXQUATERNION *c,
+	FLOAT f, FLOAT g)
+{
+	const float both = f + g;
+	if (!both) {
+		*out = *a;
+		return out;
+	}
+	D3DXQUATERNION first, second;
+	D3DXQuaternionSlerp(&first, a, b, both);
+	D3DXQuaternionSlerp(&second, a, c, both);
+	return D3DXQuaternionSlerp(out, &first, &second, g / both);
+}
+
+D3DXQUATERNION *WINAPI D3DXQuaternionSquad(D3DXQUATERNION *out, const D3DXQUATERNION *from, const D3DXQUATERNION *a, const D3DXQUATERNION *b,
+	const D3DXQUATERNION *to, FLOAT t)
+{
+	D3DXQUATERNION ends, inner;
+	D3DXQuaternionSlerp(&ends, from, to, t);
+	D3DXQuaternionSlerp(&inner, a, b, t);
+	return D3DXQuaternionSlerp(out, &ends, &inner, 2 * t * (1 - t));
+}
+
+/* The one of a quaternion and its opposite, which turn the same way, that is nearer to another. */
+static D3DXQUATERNION nearer(const D3DXQUATERNION *q, const D3DXQUATERNION *to)
+{
+	return scaled(q, dot(q, to) < 0 ? -1 : 1);
+}
+
+/* The control point between a rotation's two neighbours. */
+static D3DXQUATERNION control(const D3DXQUATERNION *at, const D3DXQUATERNION *before, const D3DXQUATERNION *after)
+{
+	D3DXQUATERNION back, one, two;
+	D3DXQuaternionInverse(&back, at);
+	D3DXQuaternionLn(&one, D3DXQuaternionMultiply(&one, &back, before));
+	D3DXQuaternionLn(&two, D3DXQuaternionMultiply(&two, &back, after));
+	one = sum(&one, &two);
+	one = scaled(&one, -0.25f);
+	D3DXQuaternionExp(&one, &one);
+	D3DXQuaternionMultiply(&one, at, &one);
+	return one;
+}
