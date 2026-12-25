@@ -177,3 +177,22 @@ composition *composition_of(const context *owner, ITfCompositionView *iface)
 		one = one->next;
 	return one;
 }
+
+HRESULT list_compositions(context *owner, const range *within, IEnumITfCompositionView **out)
+{
+	ITfCompositionView **all = NULL;
+	ULONG count = 0, room = 0;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	for (composition *one = owner->compositions; one; one = one->next) {
+		if (within && (one->extent->from > within->to || one->extent->to < within->from))
+			continue;
+		ITfCompositionView **const place = grow((void **)&all, &count, &room, sizeof *all);
+		if (place)
+			*place = &one->ITfCompositionView_iface;
+	}
+	const HRESULT result = create_list(LIST_COMPOSITIONS, all, count, (void **)out);
+	FREE(all);
+	return result;
+}
