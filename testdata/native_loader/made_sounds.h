@@ -294,3 +294,101 @@ static void put_whole_cue(made *to, UINT32 flags, UINT32 code, UINT32 limit, UIN
 	put(to, fade_out, 2);
 	put(to, behaviour << 3, 1);
 }
+
+static void make_sounds(made *to, UINT32 version)
+{
+	static const BYTE turns[] = {WAVE_MONO, WAVE_BYTES, WAVE_PACKED};
+	UINT32 sounds[SOUNDS], tracks[2], tables[CUES];
+	BYTE places[CUES];
+	to->size = 0;
+	put(to, 0x4b424453, 4);
+	put(to, version, 2);
+	put(to, 43, 2);
+	put(to, 0, 2);
+	put(to, 0x0bb752a2, 4);
+	put(to, 0x01dc0b0c, 4);
+	put(to, 1, 1);
+	put(to, 1, 2);
+	put(to, CUES - 1, 2);
+	put(to, 0, 2);
+	put(to, PLACES, 2);
+	put(to, 1, 1);
+	put(to, SOUNDS, 2);
+	put(to, CUES * 3, 2);
+	put(to, 0, 2);
+	const UINT32 offsets = to->size;
+	for (int at = 0; at < 10; ++at)
+		put(to, NOWHERE, 4);
+	put_text(to, "sb", 64);
+	set(to, offsets + 24, to->size);
+	put_text(to, "wb", 64);
+	set(to, offsets + 36, to->size);
+	sounds[SOUND_PLAIN] = put_sound(to, 1, 180, 0, 0, 0, WAVE_MONO);
+	sounds[SOUND_TRACKS] = put_sound(to, 1, 0x58, 66, 3, 2, 0);
+	tracks[0] = put_track(to, 0xa8);
+	tracks[1] = put_track(to, 200);
+	begin_track(to, tracks[0], 2);
+	put_wave_event(to, 0, WAVE_MONO, 0);
+	put_wave_event(to, 150, WAVE_BYTES, 0);
+	begin_track(to, tracks[1], 1);
+	put_wave_event(to, 0, WAVE_STEREO, 1);
+	end_sound(to, sounds[SOUND_TRACKS]);
+	sounds[SOUND_LOOP] = put_sound(to, 2, 0xe9, -8, 7, 1, 0);
+	tracks[0] = put_track(to, 180);
+	begin_track(to, tracks[0], 1);
+	put_wave_event(to, 0, WAVE_MONO, 0xff);
+	end_sound(to, sounds[SOUND_LOOP]);
+	sounds[SOUND_STOPS] = put_sound(to, 2, 180, 0, 0, 1, 0);
+	tracks[0] = put_track(to, 180);
+	begin_track(to, tracks[0], 2);
+	put_wave_event(to, 0, WAVE_MONO, 0xff);
+	put_event(to, 0, 100);
+	put(to, 3, 1);
+	end_sound(to, sounds[SOUND_STOPS]);
+	sounds[SOUND_MARKS] = put_sound(to, 1, 180, 0, 0, 1, 0);
+	tracks[0] = put_track(to, 180);
+	begin_track(to, tracks[0], 3);
+	put_wave_event(to, 0, WAVE_BYTES, 0);
+	put_event(to, 9, 50);
+	put(to, 77, 4);
+	put_event(to, 9, 100);
+	put(to, 78, 4);
+	end_sound(to, sounds[SOUND_MARKS]);
+	sounds[SOUND_TURNS] = put_sound(to, 1, 180, 0, 0, 1, 0);
+	tracks[0] = put_track(to, 180);
+	begin_track(to, tracks[0], 1);
+	put_waves_event(to, 0, 1, turns, ARRAYSIZE(turns));
+	end_sound(to, sounds[SOUND_TURNS]);
+	set(to, offsets, to->size);
+	put(to, 4, 1);
+	put(to, sounds[SOUND_PLAIN], 4);
+	const UINT32 whole = to->size;
+	set(to, offsets + 4, whole);
+	for (int cue = 1; cue < CUES; ++cue)
+		switch (cue) {
+		case CUE_TRACKS: put_whole_cue(to, 5, sounds[SOUND_TRACKS], 0xff, 0, 0, 0); break;
+		case CUE_LOOP: put_whole_cue(to, 5, sounds[SOUND_LOOP], 0xff, 0, 50, 0); break;
+		case CUE_FAILS: put_whole_cue(to, 5, sounds[SOUND_LOOP], 1, 0, 0, 0); break;
+		case CUE_REPLACES: put_whole_cue(to, 5, sounds[SOUND_LOOP], 1, 0, 0, 2); break;
+		case CUE_MARKS: put_whole_cue(to, 5, sounds[SOUND_MARKS], 0xff, 0, 0, 0); break;
+		case CUE_STOPS: put_whole_cue(to, 5, sounds[SOUND_STOPS], 0xff, 0, 0, 0); break;
+		case CUE_BY_VALUE: put_whole_cue(to, 3, 0, 0xff, 0, 0, 0); break;
+		default: put_whole_cue(to, 1, 0, 0xff, 0, 0, 0);
+		}
+	set(to, offsets + 16, to->size);
+	tables[CUE_ORDERED] = to->size;
+	put(to, 3 | 1 << 19, 4);
+	put(to, 0xffff, 2);
+	put(to, 0xffff, 2);
+	for (int at = 0; at < 3; ++at) {
+		static const BYTE which[] = {SOUND_PLAIN, SOUND_TURNS, SOUND_TRACKS}, high[] = {20, 60, 100};
+		put(to, sounds[which[at]], 4);
+		put(to, at ? high[at - 1] : 0, 1);
+		put(to, high[at], 1);
+	}
+	tables[CUE_BY_VALUE] = to->size;
+	put(to, 2 | 3 << 16 | 3 << 19, 4);
+	put(to, 0xffff, 2);
+	/* The variable of the cue, v2. */
+	put(to, 8, 2);
+	for (int at = 0; at < 2; ++at) {
