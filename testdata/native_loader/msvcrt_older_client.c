@@ -95,3 +95,81 @@ static void writing(void)
 	CHECK(_scprintf("%05d", 3) == 5 && _scwprintf_l(L"%s", NULL, L"four") == 4);
 	CHECK(_swprintf(wide, L"%s%d", L"n", 5) == 2 && !lstrcmpW(wide, L"n5"));
 }
+
+static void widths(void)
+{
+	struct moment { int second, minute, hour, day, month, year, weekday, yearday, summer; };
+	typedef LONG_PTR moment_number;
+	struct {
+		unsigned attributes;
+		moment_number created, accessed, written;
+		unsigned long size;
+		char name[260];
+	} found;
+	FROM(moment_number, time, (moment_number *));
+	FROM(struct moment *, localtime, (const moment_number *));
+	FROM(moment_number, mktime, (struct moment *));
+	FROM(double, difftime, (moment_number, moment_number));
+	FROM(intptr_t, _findfirst, (const char *, void *));
+	FROM(int, _findnext, (intptr_t, void *));
+	FROM(int, _findclose, (intptr_t));
+	const moment_number now = time(NULL);
+	struct moment fields;
+	CHECK(localtime(&now));
+	fields = *localtime(&now);
+	CHECK(fields.year > 120 && mktime(&fields) == now && difftime(now, now - 60) == 60);
+	const intptr_t search = _findfirst("C:\\Windows\\System32\\*.dll", &found);
+	CHECK(search != -1 && lstrlenA(found.name) > 4 && same(found.name + lstrlenA(found.name) - 4, ".dll") && found.written > 0);
+	_findnext(search, &found);
+	CHECK(!_findclose(search));
+}
+
+static void variables(void)
+{
+	char ***const environment = (void *)GetProcAddress(runtime, "_environ");
+	const unsigned short **const classes = (void *)GetProcAddress(runtime, "_pctype");
+	const unsigned *const major = (void *)GetProcAddress(runtime, "_winmajor"), *const version = (void *)GetProcAddress(runtime, "_winver");
+	char **const program = (void *)GetProcAddress(runtime, "_pgmptr");
+	const double *const huge = (void *)GetProcAddress(runtime, "_HUGE");
+	CHECK(*environment && **environment && ((*classes)['a'] & 2) && !((*classes)['1'] & 0x100));
+	CHECK(*major == LOBYTE(GetVersion()) && *version >> 8 == *major && *program && lstrlenA(*program) > 4 && *huge > 1e300);
+}
+
+#ifdef __i386__
+static void oldest(void)
+{
+	static const char *const names[] = {"crtdll.dll", "msvcrt20.dll", "msvcrt40.dll"};
+	int count = 0;
+	char **words = NULL, **environment = NULL;
+	for (int at = 0; at < 3; ++at) {
+		runtime = LoadLibraryA(names[at]);
+		CHECK(runtime && GetProcAddress(runtime, "printf") && GetProcAddress(runtime, "_except_handler2"));
+	}
+	runtime = LoadLibraryA("crtdll.dll");
+	FROM(void, __GetMainArgs, (int *, char ***, char ***, int));
+	FROM(char *, _strinc, (const char *));
+	int *const told = (void *)GetProcAddress(runtime, "__argc_dll");
+	__GetMainArgs(&count, &words, &environment, 0);
+	CHECK(count >= 1 && words && words[0] && environment && told && *told == count && *_strinc("ab") == 'b');
+}
+#endif
+
+void raven_entry(void)
+{
+	runtime = LoadLibraryW(L"msvcrt.dll");
+	CHECK(runtime);
+	for (unsigned at = 0; at < sizeof every / sizeof *every; ++at)
+		if (!GetProcAddress(runtime, every[at])) {
+			DWORD written;
+			WriteFile(GetStdHandle(STD_ERROR_HANDLE), every[at], (DWORD)lstrlenA(every[at]), &written, NULL);
+			ExitProcess(1);
+		}
+	reading();
+	writing();
+	widths();
+	variables();
+#ifdef __i386__
+	oldest();
+#endif
+	ExitProcess(0);
+}
