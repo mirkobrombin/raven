@@ -1204,6 +1204,7 @@
         "native/guest/raven-html/paint.h",
         "native/guest/raven-html/raven-html.def",
         "native/guest/raven-html/walk.c",
+        "native/guest/raven-ieframe/browser.h",
         "native/guest/raven-mshtml/collection.c",
         "native/guest/raven-mshtml/dialogs.c",
         "native/guest/raven-mshtml/document.c",
