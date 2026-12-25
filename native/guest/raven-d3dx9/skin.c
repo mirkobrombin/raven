@@ -981,3 +981,18 @@ HRESULT WINAPI D3DXCreateSkinInfoFromBlendedMesh(ID3DXBaseMesh *mesh, DWORD bone
 		for (DWORD entry = 0; entry < count; ++entry)
 			if (own_bones[entry] == index) {
 				some_vertices[some] = own_vertices[entry];
+				some_weights[some++] = own_weights[entry];
+			}
+		result = skin_set_influence(*out, index, some, some_vertices, some_weights);
+	}
+	FREE(some_vertices);
+	FREE(some_weights);
+	FREE(own_vertices);
+	FREE(own_weights);
+	FREE(own_bones);
+	if (FAILED(result) && *out) {
+		skin_release(*out);
+		*out = NULL;
+	}
+	return result;
+}
