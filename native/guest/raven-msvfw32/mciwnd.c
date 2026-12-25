@@ -407,6 +407,97 @@ static LRESULT open_device(mci_view *view, const WCHAR *name, BOOL fresh)
 	view->alias = number;
 	return 0;
 }
+
+static LRESULT open_named(mci_view *view, const WCHAR *name, BOOL fresh)
+{
+	const LRESULT error = open_device(view, name, fresh);
+	if (error)
+		return error;
+	view->plays = able(view, MCI_GETDEVCAPS_CAN_PLAY);
+	view->records = able(view, MCI_GETDEVCAPS_CAN_RECORD);
+	view->saves = able(view, MCI_GETDEVCAPS_CAN_SAVE);
+	view->ejects = able(view, MCI_GETDEVCAPS_CAN_EJECT);
+	take_picture(view);
+	view->configures = view->device && !send(view, MCI_CONFIGURE, MCI_TEST, NULL);
+	view->error = 0;
+	view->told_mode = ~0u;
+	view->told_position = position_of(view);
+	fit(view);
+	set_range(view);
+	set_title(view);
+	SetTimer(view->window, TIMER, view->inactive, NULL);
+	tell_media(view);
+	return 0;
+}
+
+static void shut(mci_view *view)
+{
+	if (!view->device)
+		return;
+	close_device(view);
+	KillTimer(view->window, TIMER);
+	view->told_mode = ~0u;
+	set_range(view);
+	set_title(view);
+	fit(view);
+	tell_media(view);
+}
+
+static LRESULT ask_file(mci_view *view)
+{
+	OPENFILENAMEW ask = {sizeof(ask)};
+	WCHAR name[MAX_PATH] = L"";
+	ask.hwndOwner = view->window;
+	ask.lpstrFilter = L"*.avi;*.mpg;*.wav;*.mid\0*.avi;*.mpg;*.mpeg;*.wmv;*.wav;*.mid;*.rmi;*.mp3\0*.*\0*.*\0";
+	ask.lpstrFile = name;
+	ask.nMaxFile = ARRAYSIZE(name);
+	ask.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+	return GetOpenFileNameW(&ask) ? open_named(view, name, FALSE) : -1;
+}
+
+/* ---- commands ---- */
+
+static LRESULT play(mci_view *view, DWORD_PTR flags, DWORD from, DWORD to)
+{
+	MCI_DGV_PLAY_PARMS params = {0, from, to};
+	const LRESULT result = outcome(view, send(view, MCI_PLAY, flags | (view->repeats && !(flags & MCI_TO) ? MCI_DGV_PLAY_REPEAT : 0), &params));
+	look(view);
+	return result;
+}
+
+static LRESULT simple(mci_view *view, UINT message)
+{
+	const LRESULT result = outcome(view, send(view, message, 0, NULL));
+	look(view);
+	return result;
+}
+
+static LRESULT moved(mci_view *view, MCIERROR error)
+{
+	if (view->slider && !view->dragging)
+		SendMessageW(view->slider, TBM_SETPOS, TRUE, position_of(view));
+	set_title(view);
+	return outcome(view, error);
+}
+
+static LRESULT seek(mci_view *view, LONG place)
+{
+	MCI_SEEK_PARMS params = {0, (DWORD)place};
+	return moved(view, send(view, MCI_SEEK, place == MCIWND_START ? MCI_SEEK_TO_START : place == MCIWND_END ? MCI_SEEK_TO_END : MCI_TO, &params));
+}
+
+static LRESULT step(mci_view *view, LONG frames)
+{
+	MCI_DGV_STEP_PARMS params = {0, (DWORD)(frames < 0 ? -frames : frames)};
+	return moved(view, send(view, MCI_STEP, MCI_DGV_STEP_FRAMES | (frames < 0 ? MCI_DGV_STEP_REVERSE : 0), &params));
+}
+
+static LRESULT set_speed(mci_view *view, DWORD speed)
+{
+	MCI_DGV_SET_PARMS params = {0};
+	params.dwSpeed = speed;
+	return outcome(view, send(view, MCI_SET, MCI_DGV_SET_SPEED, &params));
+}
 		else
 		{
 			if (position_of(view) >= start_of(view) + status(view, MCI_STATUS_LENGTH, 0, 0))
