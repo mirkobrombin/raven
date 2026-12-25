@@ -790,3 +790,78 @@ HRESULT WINAPI D3DXSaveSurfaceToFileInMemory(ID3DXBuffer **buffer, D3DXIMAGE_FIL
 	close_opened(&from);
 	return result;
 }
+
+HRESULT WINAPI D3DXSaveVolumeToFileInMemory(ID3DXBuffer **buffer, D3DXIMAGE_FILEFORMAT kind, IDirect3DVolume9 *volume, const PALETTEENTRY *palette,
+	const D3DBOX *box)
+{
+	opened from;
+	if (!buffer || !volume)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_volume(volume, box, FALSE, &from);
+	if (FAILED(result))
+		return result;
+	from.view.palette = palette;
+	result = save_pictures(buffer, kind, &from.view, 1, D3DRTYPE_VOLUMETEXTURE);
+	close_opened(&from);
+	return result;
+}
+
+HRESULT WINAPI D3DXSaveTextureToFileInMemory(ID3DXBuffer **buffer, D3DXIMAGE_FILEFORMAT kind, IDirect3DBaseTexture9 *texture,
+	const PALETTEENTRY *palette)
+{
+	if (!buffer || !texture)
+		return D3DERR_INVALIDCALL;
+	/* Only DDS holds more than the first image. */
+	const D3DRESOURCETYPE type = IDirect3DBaseTexture9_GetType(texture);
+	const UINT levels = kind == D3DXIFF_DDS ? IDirect3DBaseTexture9_GetLevelCount(texture) : 1, count = levels * (kind == D3DXIFF_DDS ? face_count(texture) : 1);
+	opened *const all = ALLOC(count * sizeof *all);
+	picture *const views = ALLOC(count * sizeof *views);
+	HRESULT result = all && views ? D3D_OK : E_OUTOFMEMORY;
+	UINT ready = 0;
+	for (; SUCCEEDED(result) && ready < count; ++ready) {
+		result = open_level(texture, ready / levels, ready % levels, FALSE, &all[ready]);
+		if (FAILED(result))
+			break;
+		views[ready] = all[ready].view;
+		views[ready].palette = palette;
+	}
+	if (SUCCEEDED(result))
+		result = save_pictures(buffer, kind, views, levels, kind == D3DXIFF_DDS ? type : D3DRTYPE_TEXTURE);
+	while (ready)
+		close_opened(&all[--ready]);
+	FREE(all);
+	FREE(views);
+	return result;
+}
+
+#define TO_FILES(name, parameters, names) \
+	HRESULT WINAPI name##ToFileW(const WCHAR *path, D3DXIMAGE_FILEFORMAT kind, parameters) \
+	{ \
+		ID3DXBuffer *buffer; \
+		if (!path) \
+			return D3DERR_INVALIDCALL; \
+		HRESULT result = name##ToFileInMemory(&buffer, kind, names); \
+		if (FAILED(result)) \
+			return result; \
+		result = write_file(path, buffer); \
+		ID3DXBuffer_Release(buffer); \
+		return result; \
+	} \
+	HRESULT WINAPI name##ToFileA(const char *path, D3DXIMAGE_FILEFORMAT kind, parameters) \
+	{ \
+		WCHAR *const wide = path ? wide_text(path) : NULL; \
+		const HRESULT result = name##ToFileW(wide, kind, names); \
+		FREE(wide); \
+		return result; \
+	}
+TO_FILES(D3DXSaveSurface, LIST(IDirect3DSurface9 *surface, const PALETTEENTRY *palette, const RECT *rect), LIST(surface, palette, rect))
+TO_FILES(D3DXSaveVolume, LIST(IDirect3DVolume9 *volume, const PALETTEENTRY *palette, const D3DBOX *box), LIST(volume, palette, box))
+TO_FILES(D3DXSaveTexture, LIST(IDirect3DBaseTexture9 *texture, const PALETTEENTRY *palette), LIST(texture, palette))
+
+/* Textures filled by the program's function, texel by texel. */
+
+typedef struct {
+	LPD3DXFILL2D flat;
+	LPD3DXFILL3D deep;
+	void *data;
+} filler;
