@@ -563,3 +563,50 @@ static BOOL fits(const node *one, const WCHAR *text, const WCHAR *end)
 	}
 	return TRUE;
 }
+
+/* Reads a selector from its end: the last part is the element's own. */
+static BOOL fits_chain(const node *one, const WCHAR *from, const WCHAR *end)
+{
+	const WCHAR *start;
+	WCHAR join = 0;
+	int inside = 0;
+	while (end > from && StrChrW(L" \t\r\n", end[-1]))
+		--end;
+	for (start = end; start > from; --start) {
+		if (start[-1] == ']')
+			++inside;
+		else if (start[-1] == '[')
+			--inside;
+		else if (!inside && StrChrW(L" \t\r\n>+~", start[-1]))
+			break;
+	}
+	if (start == end || one->type != NODE_ELEMENT || !fits(one, start, end))
+		return FALSE;
+	for (end = start; end > from && StrChrW(L" \t\r\n>+~", end[-1]); --end)
+		if (StrChrW(L">+~", end[-1]))
+			join = end[-1];
+	if (end == from)
+		return !join;
+	if (join == '>')
+		return one->parent && fits_chain(one->parent, from, end);
+	if (join == '+')
+		return before_element(one) && fits_chain(before_element(one), from, end);
+	for (one = join ? before_element(one) : one->parent; one; one = join ? before_element(one) : one->parent)
+		if (fits_chain(one, from, end))
+			return TRUE;
+	return FALSE;
+}
+
+BOOL match_selector(const node *one, const WCHAR *what)
+{
+	while (*what) {
+		int length = 0, inside = 0;
+		what += StrSpnW(what, L" \t\r\n");
+		for (; what[length] && (inside || what[length] != ','); ++length)
+			inside += what[length] == '[' ? 1 : what[length] == ']' ? -1 : 0;
+		if (length && fits_chain(one, what, what + length))
+			return TRUE;
+		what += length + (what[length] == ',');
+	}
+	return FALSE;
+}
