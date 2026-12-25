@@ -18,8 +18,8 @@ import downloads
 
 
 # Libraries taken from their own releases: zlib, which cabinet.dll, msxml3.dll, the image libraries and raven-appx.dll compress and
-# inflate with, the Independent JPEG Group's library the codecs read and write JPEG through, and Wuffs, whose decoders the codecs read
-# PNG with. Each is kept beside the components as NAME-VERSION-source.tar.gz with the notices listed here, and unpacked to NAME-source.
+# inflate with, the Independent JPEG Group's library the codecs read and write JPEG through, Wuffs, whose decoders the codecs read
+# PNG with, and litehtml with its parser Gumbo, which lay out the pages of mshtml.dll. Each is kept beside the components as NAME-VERSION-source.tar.gz with the notices listed here, and unpacked to NAME-source.
 UPSTREAM = {
     "zlib": dict(version="1.3.1", sha256="9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
                  urls=("https://zlib.net/fossils/zlib-{version}.tar.gz",
@@ -35,6 +35,8 @@ UPSTREAM = {
                     urls=("https://download.gnome.org/sources/libxslt/1.1/libxslt-{version}.tar.xz",), notices=("Copyright", "README.md")),
     "wuffs": dict(version="0.4.0-alpha.12", sha256="0c1c84aa93fcaeda523ed517848b1555e72e679c37780aaa2db8d7e5b8ff78f1",
                   urls=("https://github.com/google/wuffs/archive/refs/tags/v{version}.tar.gz",), notices=("LICENSE", "LICENSE-APACHE", "LICENSE-MIT")),
+    "litehtml": dict(version="0.10", sha256="7700eced92847d34ad9846b138cf195a9c974b519be70de58797880ae9da649e",
+                     urls=("https://github.com/litehtml/litehtml/archive/refs/tags/v{version}.tar.gz",), notices=("LICENSE", "src/gumbo/LICENSE")),
 }
 # The parts of libxml2 msxml3.dll is built with, and the features its configuration turns on for them.
 XML_SOURCES = ("buf.c", "catalog.c", "chvalid.c", "debugXML.c", "dict.c", "encoding.c", "entities.c", "error.c", "globals.c", "hash.c",
@@ -56,7 +58,8 @@ TIFF_SOURCES = ("tif_aux.c", "tif_close.c", "tif_codec.c", "tif_color.c", "tif_c
 ZLIB = ("adler32.c", "crc32.c", "deflate.c", "inflate.c", "inffast.c", "inftrees.c", "trees.c", "zutil.c")
 COMPONENTS = ("cabinet.dll", "sxs.dll", "rpcrt4.dll", "msi.dll", "raven-storage.dll", "msiexec.exe", "msxml3.dll", "atl100.dll", "oleaut32.dll", "libjpeg.dll",
               "libtiff.dll", "propsys.dll", "mlang.dll", "windowscodecs.dll", "gdiplus.dll", "urlmon.dll", "riched20.dll", "msftedit.dll", "msvfw32.dll", "advpack.dll", "raven-setupapi.dll", "xmllite.dll",
-              "raven-appx.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "jscript.dll")
+              "raven-appx.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "jscript.dll", "msado15.dll",
+              "raven-html.dll", "mshtml.dll")
 
 
 # The export list of a library from its specification file: the subset of the format the specifications here use, one export per line,
@@ -135,7 +138,7 @@ def main():
     xml_root, xslt_root = upstream_sources["libxml2"], upstream_sources["libxslt"]
     # The library's own configuration for Windows compilers, which keeps boolean an unsigned char as the platform headers have it.
     shutil.copyfile(jpeg_source / "jconfig.vc", jpeg_source / "jconfig.h")
-    for tool in (triple + "-gcc", triple + "-dlltool", "widl", "bison"):
+    for tool in (triple + "-gcc", triple + "-g++", triple + "-dlltool", "widl", "bison"):
         if not shutil.which(tool):
             raise RuntimeError(f"required installer build tool is missing: {tool}")
     # The headers of MinGW-w64 12 lack declarations the components use, such as MIDL_STUB_MESSAGE.CorrDespIncrement.
@@ -648,7 +651,7 @@ def main():
         f" {name}@{defined[name]} PRIVATE\n" if x86 and defined[name] is not None else f" {name} PRIVATE\n" for name in (own_vbscript / "exports.txt").read_text().split()))
     next_base[0] -= 0x400000 if x86 else 0x4000000
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{next_base[0]:#x},--no-insert-timestamp", *link_extra,
-         "-o", output / "vbscript.dll", *vbscript_objects, output / "vbscript.def", "-lole32", "-loleaut32", "-luser32", "-luuid", "-lmsvcrt",
+         "-o", output / "vbscript.dll", *vbscript_objects, output / "vbscript.def", "-lole32", "-loleaut32", "-luser32", "-lgdi32", "-luuid", "-lmsvcrt",
          "-lkernel32", "-lgcc"])
     # scrrun.dll: Raven's own scripting runtime, the Dictionary and FileSystemObject classes.
     own_scrrun = repo / "native/guest/raven-scrrun"
@@ -690,8 +693,62 @@ def main():
         f" {name}@{defined[name]} PRIVATE\n" if x86 and defined[name] is not None else f" {name} PRIVATE\n" for name in (own_jscript / "exports.txt").read_text().split()))
     next_base[0] -= 0x400000 if x86 else 0x4000000
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{next_base[0]:#x},--no-insert-timestamp", *link_extra,
-         "-o", output / "jscript.dll", *jscript_objects, output / "jscript.def", "-lole32", "-loleaut32", "-luser32", "-luuid", "-lmsvcrt",
+         "-o", output / "jscript.dll", *jscript_objects, output / "jscript.def", "-lole32", "-loleaut32", "-luser32", "-lgdi32", "-luuid", "-lmsvcrt",
          "-lkernel32", "-lgcc"])
+    # msado15.dll: ActiveX Data Objects, with the type library scripts call its objects by, which comes from the public headers.
+    own_ado = repo / "native/guest/raven-msado15"
+    headers = mingw_include("adoint_backcompat.h")
+    run([sys.executable, own_ado / "make_idl.py", headers / "adoint_backcompat.h", "32" if x86 else "64", generated / "msado15.idl"])
+    run([*widl, "-I", headers, "-I", idl_include(), "-L", generated, "-t", "-o", generated / "msado15.tlb", generated / "msado15.idl"])
+    ado_objects = [objects / "msado15_resources.o"]
+    run([triple + "-windres", "-O", "coff", "-I", generated, "-i", own_ado / "resources.rc", "-o", ado_objects[0]])
+    for path in [*sorted(own_ado.glob("*.c")), repo / "native/guest/raven-dwrite/crt.c"]:
+        target = objects / ("msado15_" + path.stem + ".o")
+        run([triple + "-gcc", "-c", "-O2", "-ffreestanding", "-fno-builtin", path, "-o", target])
+        ado_objects.append(target)
+    next_base[0] -= 0x400000 if x86 else 0x4000000
+    run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{entry_point},--image-base,{next_base[0]:#x},--no-insert-timestamp,--enable-stdcall-fixup",
+         *link_extra, "-o", output / "msado15.dll", *ado_objects, own_ado / "msado15.def", "-lxmllite", "-lshlwapi", "-lole32", "-loleaut32", "-ladvapi32",
+         "-luser32", "-lkernel32", "-luuid", "-lgcc"])
+    # raven-html.dll: litehtml and Raven's painting for it. The library has the C++ runtime within; its own functions are plain C.
+    own_html, litehtml = repo / "native/guest/raven-html", upstream_sources["litehtml"]
+    html_includes = ["-I" + str(litehtml / "include"), "-I" + str(litehtml / "include/litehtml"), "-I" + str(litehtml / "src/gumbo/include"),
+                     "-I" + str(litehtml / "src/gumbo/include/gumbo")]
+    html_sources = [*sorted((litehtml / "src").glob("*.cpp")), *sorted((litehtml / "src/gumbo").glob("*.c")), *sorted(own_html.glob("*.c")),
+                    *sorted(own_html.glob("*.cpp"))]
+
+    def html_object(path):
+        cxx, target = path.suffix == ".cpp", objects / ("html_" + path.parent.name + "_" + path.stem + ".o")
+        run([triple + ("-g++" if cxx else "-gcc"), "-c", "-O2", "-std=c++17" if cxx else "-std=c99", "-DNDEBUG", "-DHTML_BUILD", "-D_WIN32_WINNT=0x601",
+             "-DNOMINMAX", *html_includes, path, "-o", target])
+        return target
+    with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+        html_objects = list(pool.map(html_object, html_sources))
+    next_base[0] -= 0x400000 if x86 else 0x4000000
+    run([triple + "-g++", "-shared", "-static", "-s", f"-Wl,--image-base,{next_base[0]:#x},--no-insert-timestamp", "-o", output / "raven-html.dll",
+         *html_objects, own_html / "raven-html.def", "-lgdi32", "-lmsimg32", "-luser32", "-lkernel32"])
+    # mshtml.dll: the document of a page over raven-html. The tables of its interfaces come from the tool chain's own headers.
+    own_mshtml, mshtml_made = repo / "native/guest/raven-mshtml", objects / "mshtml"
+    mshtml_made.mkdir(exist_ok=True)
+    mshtml_sources = sorted(own_mshtml.glob("*.c"))
+    include = next(Path(line.strip()) for line in subprocess.run([triple + "-gcc", "-E", "-v", "-x", "c", os.devnull], capture_output=True, text=True,
+                   check=True).stderr.splitlines() if line.startswith(" /") and (Path(line.strip()) / "mshtml.h").exists())
+    run([sys.executable, own_mshtml / "make_faces.py", include, mshtml_made, *mshtml_sources])
+    run([triple + "-dlltool", "-d", own_html / "raven-html.def", "-l", objects / "libraven-html.a"])
+
+    def mshtml_object(path):
+        target = objects / ("mshtml_" + path.stem + ".o")
+        run([triple + "-gcc", "-c", "-O2", "-std=c11", "-fno-builtin", "-D_WIN32_WINNT=0x0601", "-I" + str(mshtml_made), "-I" + str(own_mshtml), path, "-o", target])
+        return target
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+        mshtml_objects = list(pool.map(mshtml_object, [*mshtml_sources, mshtml_made / "faces.c"]))
+    next_base[0] -= 0x400000 if x86 else 0x4000000
+    run([triple + "-gcc", "-shared", "-nostdlib", "-s", "-Wl,--entry," + ("_DllMain@12" if x86 else "DllMain"),
+         f"-Wl,--image-base,{next_base[0]:#x},--no-insert-timestamp", *(["-Wl,--kill-at,--enable-stdcall-fixup"] if x86 else []), "-o", output / "mshtml.dll",
+         *mshtml_objects, own_mshtml / "mshtml.def", objects / "libraven-html.a",
+         *(f"-l{library}" for library in ("urlmon", "wininet", "shlwapi", "shell32", "comdlg32", "comctl32", "ole32", "oleaut32", "gdi32", "user32",
+                                          "advapi32", "uuid", "msvcrt", "kernel32", "gcc"))])
     notices = {}
     for name, release in UPSTREAM.items():
         for notice in release["notices"]:
