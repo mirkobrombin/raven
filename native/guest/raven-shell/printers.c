@@ -173,3 +173,91 @@ BOOL device_choose(Device *device, const WCHAR *printer)
 		FREE(about);
 	return done;
 }
+
+BOOL device_open(Device *device, HGLOBAL mode, HGLOBAL names, BOOL wide)
+{
+	const Spooler *by = spooler();
+	WCHAR name[MAX_PATH] = L"";
+	DWORD size = ARRAYSIZE(name);
+	ZeroMemory(device, sizeof *device);
+	if (!by)
+		return dialog_failure(PDERR_LOADDRVFAILURE);
+	device->mode = read_mode(mode, wide);
+	if (!read_names(names, wide, name) && device->mode) {
+		lstrcpynW(name, device->mode->dmDeviceName, CCHDEVICENAME);
+		if (!find_shortened(name))
+			*name = 0;
+	}
+	if (*name && device_choose(device, name))
+		return TRUE;
+	if (by->default_printer(name, &size) && device_choose(device, name))
+		return TRUE;
+	device_close(device);
+	return dialog_failure(PDERR_NODEFAULTPRN);
+}
+
+void device_close(Device *device)
+{
+	if (device->mode)
+		FREE(device->mode);
+	device->mode = NULL;
+}
+
+static void *again(HGLOBAL *handle, SIZE_T size)
+{
+	HGLOBAL made = *handle ? GlobalReAlloc(*handle, size, GMEM_MOVEABLE | GMEM_ZEROINIT) : NULL;
+	if (!made && (made = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size)) && *handle)
+		GlobalFree(*handle);
+	if (!made)
+		return NULL;
+	*handle = made;
+	return GlobalLock(made);
+}
+
+BOOL device_give(const Device *device, HGLOBAL *mode, HGLOBAL *names, BOOL wide, BOOL to_file)
+{
+	const Spooler *by = spooler();
+	const WCHAR *const texts[] = {L"winspool", device->printer, to_file ? L"FILE:" : device->port};
+	WCHAR standard[MAX_PATH] = L"";
+	DWORD room = ARRAYSIZE(standard);
+	SIZE_T total = 0;
+	int lengths[3];
+	for (int index = 0; index < 3; ++index)
+		total += lengths[index] = wide ? lstrlenW(texts[index]) + 1 : WideCharToMultiByte(CP_ACP, 0, texts[index], -1, NULL, 0, NULL, NULL);
+	const SIZE_T unit = wide ? sizeof(WCHAR) : 1;
+	void *settings = again(mode, (wide ? sizeof(DEVMODEW) : sizeof(DEVMODEA)) + device->mode->dmDriverExtra);
+	DEVNAMES *said = again(names, sizeof *said + total * unit);
+	if (settings && wide)
+		CopyMemory(settings, device->mode, (SIZE_T)device->mode->dmSize + device->mode->dmDriverExtra);
+	else if (settings)
+		narrow_mode(settings, device->mode);
+	if (said) {
+		WORD at = (WORD)(sizeof *said / unit);
+		WORD *const offsets[] = {&said->wDriverOffset, &said->wDeviceOffset, &said->wOutputOffset};
+		for (int index = 0; index < 3; at += (WORD)lengths[index++]) {
+			*offsets[index] = at;
+			if (wide)
+				CopyMemory((WCHAR *)said + at, texts[index], (SIZE_T)lengths[index] * sizeof(WCHAR));
+			else
+				WideCharToMultiByte(CP_ACP, 0, texts[index], -1, (char *)said + at, lengths[index], NULL, NULL);
+		}
+		said->wDefault = by->default_printer(standard, &room) && !lstrcmpiW(standard, device->printer) ? DN_DEFAULTPRN : 0;
+		GlobalUnlock(*names);
+	}
+	if (settings)
+		GlobalUnlock(*mode);
+	return settings && said ? TRUE : dialog_failure(CDERR_MEMALLOCFAILURE);
+}
+
+HDC device_context(const Device *device, BOOL information)
+{
+	return information ? CreateICW(L"WINSPOOL", device->printer, NULL, device->mode) : CreateDCW(L"WINSPOOL", device->printer, NULL, device->mode);
+}
+
+int device_asks(const Device *device, WORD capability, void *out)
+{
+	const int count = spooler()->capabilities(device->printer, device->port, capability, out, device->mode);
+	return count < 0 ? 0 : count;
+}
+
+/* ---- the lists of a printer's papers and trays ---- */
