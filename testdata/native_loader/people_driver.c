@@ -85,3 +85,95 @@ static void bring_back(void)
 	if (kept_any)
 		CopyMemory(people, kept, sizeof people);
 }
+
+SQLRETURN SQL_API SQLSetConnectAttrW(SQLHDBC dbc, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length)
+{
+	if (attribute == SQL_ATTR_AUTOCOMMIT) {
+		kept_any = !value;
+		CopyMemory(kept, people, sizeof people);
+	}
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLGetConnectAttrW(SQLHDBC dbc, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	SQLSMALLINT size = 0;
+	if (attribute != SQL_ATTR_CURRENT_CATALOG) {
+		*(SQLUINTEGER *)out = attribute == SQL_ATTR_AUTOCOMMIT ? !kept_any : 0;
+		return SQL_SUCCESS;
+	}
+	say(L"village", out, room / 2, &size);
+	if (length)
+		*length = size * 2;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLEndTran(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT how)
+{
+	if (how == SQL_ROLLBACK)
+		bring_back();
+	CopyMemory(kept, people, sizeof people);
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLGetDiagRecW(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLWCHAR *state, SQLINTEGER *native, SQLWCHAR *text, SQLSMALLINT room,
+	SQLSMALLINT *length)
+{
+	const thing *const self = given;
+	if (number != 1 || !self->state[0])
+		return SQL_NO_DATA;
+	lstrcpyW(state, self->state);
+	if (native)
+		*native = 77;
+	return say(self->text, text, room, length);
+}
+SQLRETURN SQL_API SQLGetDiagFieldW(SQLSMALLINT kind, SQLHANDLE given, SQLSMALLINT number, SQLSMALLINT field, SQLPOINTER out, SQLSMALLINT room,
+	SQLSMALLINT *length)
+{
+	return SQL_NO_DATA;
+}
+
+SQLRETURN SQL_API SQLDriverConnectW(SQLHDBC dbc, SQLHWND window, WCHAR *text, SQLSMALLINT text_length, WCHAR *out, SQLSMALLINT room, SQLSMALLINT *length,
+	SQLUSMALLINT completion)
+{
+	WCHAR whole[400];
+	lstrcpynW(whole, text, text_length == SQL_NTS ? 400 : min(text_length + 1, 400));
+	if (!last) {
+		CopyMemory(people, first, sizeof first);
+		last = 3;
+	}
+	CharLowerW(whole);
+	for (text = whole; *text; ++text)
+		if (starts(text, L"pwd=wrong"))
+			return complain(dbc, L"28000", L"[People] who are you");
+	return say(whole, out, room, length);
+}
+SQLRETURN SQL_API SQLDisconnect(SQLHDBC dbc) { return SQL_SUCCESS; }
+
+SQLRETURN SQL_API SQLGetInfoW(SQLHDBC dbc, SQLUSMALLINT what, SQLPOINTER out, SQLSMALLINT room, SQLSMALLINT *length)
+{
+	const WCHAR *text = NULL;
+	int number = 0;
+	SQLRETURN result;
+	switch (what) {
+	case SQL_IDENTIFIER_QUOTE_CHAR: text = L"\""; break;
+	case SQL_DBMS_NAME: text = L"People"; break;
+	case SQL_DBMS_VER: case SQL_DRIVER_VER: text = L"01.02.0003"; break;
+	case SQL_DRIVER_ODBC_VER: text = L"03.51"; break;
+	case SQL_DRIVER_NAME: text = L"PEOPLE.DLL"; break;
+	case SQL_CATALOG_NAME_SEPARATOR: text = L"."; break;
+	case SQL_DATA_SOURCE_READ_ONLY: text = L"N"; break;
+	case SQL_TXN_CAPABLE: number = SQL_TC_ALL; break;
+	case SQL_TXN_ISOLATION_OPTION: number = SQL_TXN_READ_COMMITTED; break;
+	case SQL_MAX_TABLE_NAME_LEN: case SQL_MAX_COLUMN_NAME_LEN: number = 30; break;
+	}
+	if (!text && room <= 4) {
+		*(SQLUSMALLINT *)out = (SQLUSMALLINT)number;
+		if (room == 4 || what == SQL_TXN_ISOLATION_OPTION)
+			*(SQLUINTEGER *)out = number;
+		if (length)
+			*length = room == 4 ? 4 : 2;
+		return SQL_SUCCESS;
+	}
+	result = say(text ? text : L"", out, room / 2, length);
+	if (length)
+		*length *= 2;
+	return result;
+}
