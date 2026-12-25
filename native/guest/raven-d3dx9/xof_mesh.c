@@ -517,3 +517,93 @@ static HRESULT split_vertices(loading *own)
 	FREE(next);
 	return D3D_OK;
 }
+
+static HRESULT fill_mesh(const loading *own, ID3DXMesh *mesh, const D3DVERTEXELEMENT9 *declaration)
+{
+	const DWORD size = mesh->lpVtbl->GetNumBytesPerVertex(mesh);
+	DWORD *attributes;
+	BYTE *to;
+	HRESULT result = write_indices((ID3DXBaseMesh *)mesh, own->indices);
+	if (FAILED(result) || FAILED(result = mesh->lpVtbl->LockAttributeBuffer(mesh, 0, &attributes)))
+		return result;
+	memcpy(attributes, own->attributes, own->triangles * sizeof *attributes);
+	mesh->lpVtbl->UnlockAttributeBuffer(mesh);
+	if (FAILED(result = mesh->lpVtbl->LockVertexBuffer(mesh, 0, (void **)&to)))
+		return result;
+	const D3DVERTEXELEMENT9 *const first = declaration + (own->normals ? 2 : 1);
+	for (DWORD vertex = 0; vertex < own->new_vertices; ++vertex, to += size) {
+		static const D3DXVECTOR3 none;
+		const DWORD from = own->origins[vertex], normal = own->origin_normals[vertex];
+		memcpy(to, &own->places[from], sizeof *own->places);
+		if (own->normals)
+			memcpy(to + declaration[1].Offset, normal == NOWHERE ? &none : &own->normals[normal], sizeof none);
+		for (UINT index = 0; index < own->column_count; ++index)
+			memcpy(to + first[index].Offset, own->columns[index].data + (size_t)from * own->columns[index].stride, element_size(first[index].Type));
+	}
+	return mesh->lpVtbl->UnlockVertexBuffer(mesh);
+}
+
+/* Edges join by the vertices of the file, not by the copies made of them. */
+static HRESULT give_adjacency(const loading *own, loaded_mesh *out)
+{
+	DWORD *const points = ALLOC(own->new_vertices * sizeof *points);
+	HRESULT result = points ? D3DXCreateBuffer(own->triangles * 3 * sizeof(DWORD), &out->adjacency) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && own->adjacency) {
+		memcpy(ID3DXBuffer_GetBufferPointer(out->adjacency), own->adjacency, own->triangles * 3 * sizeof(DWORD));
+	} else if (SUCCEEDED(result)) {
+		for (DWORD vertex = 0; vertex < own->new_vertices; ++vertex) {
+			const DWORD from = own->origins[vertex];
+			points[vertex] = own->points && own->points[from] < own->vertices ? own->points[from] : from;
+		}
+		result = join_faces(own->indices, own->triangles, MAX(own->new_vertices, own->vertices), points, ID3DXBuffer_GetBufferPointer(out->adjacency));
+	}
+	FREE(points);
+	return result;
+}
+
+void free_loaded(loaded_mesh *own)
+{
+	if (own->adjacency)
+		ID3DXBuffer_Release(own->adjacency);
+	if (own->materials)
+		ID3DXBuffer_Release(own->materials);
+	if (own->effects)
+		ID3DXBuffer_Release(own->effects);
+	if (own->skin)
+		own->skin->lpVtbl->Release(own->skin);
+	if (own->mesh)
+		own->mesh->lpVtbl->Release(own->mesh);
+	memset(own, 0, sizeof *own);
+}
+
+static HRESULT read_part(loading *own, ID3DXFileData *child, loaded_mesh *out)
+{
+	GUID kind;
+	x_values *values;
+	child->lpVtbl->GetType(child, &kind);
+	if (IsEqualGUID(&kind, &X_MeshNormals))
+		return read_normals(own, child);
+	if (IsEqualGUID(&kind, &X_MeshTextureCoords))
+		return read_texture(own, child);
+	if (IsEqualGUID(&kind, &X_MeshVertexColors))
+		return read_colors(own, child);
+	if (IsEqualGUID(&kind, &X_MeshMaterialList))
+		return read_materials(own, child, out);
+	if (IsEqualGUID(&kind, &X_DeclData))
+		return read_declared(own, child, FALSE);
+	if (IsEqualGUID(&kind, &X_FVFData))
+		return read_declared(own, child, TRUE);
+	if (IsEqualGUID(&kind, &X_VertexDuplicationIndices)) {
+		if (!(values = open_kept(own, child)))
+			return D3DXFERR_BADOBJECT;
+		const DWORD count = take_dword(values);
+		take_dword(values);
+		own->points = count == own->vertices ? take_block(values, count, sizeof(DWORD)) : NULL;
+	} else if (IsEqualGUID(&kind, &X_FaceAdjacency)) {
+		if (!(values = open_kept(own, child)))
+			return D3DXFERR_BADOBJECT;
+		const DWORD count = take_dword(values);
+		own->adjacency = own->triangles == own->faces && count == own->faces * 3 ? take_block(values, count, sizeof(DWORD)) : NULL;
+	}
+	return D3D_OK;
+}
