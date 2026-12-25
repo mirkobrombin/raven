@@ -53,9 +53,9 @@ def runtime_paths(build):
     files = [native / "raven", native / "raven-runtime", native / "raven-bootstrap"]
     names = """comctl32.dll raven-user32.dll raven-shell.dll raven-dwrite.dll raven-d2d1.dll
         raven-uianimation.dll ucrtbase.dll raven-rtl.dll raven-storage.dll
-        msi.dll cabinet.dll sxs.dll rpcrt4.dll msxml3.dll atl100.dll oleaut32.dll
+        msi.dll cabinet.dll sxs.dll rpcrt4.dll msxml3.dll atl100.dll atl.dll atl80.dll atl90.dll atl110.dll oleaut32.dll
         libjpeg.dll libtiff.dll propsys.dll mlang.dll windowscodecs.dll gdiplus.dll
-        urlmon.dll riched20.dll msftedit.dll msvfw32.dll advpack.dll mspatcha.dll vbscript.dll scrrun.dll wshom.ocx jscript.dll msado15.dll raven-html.dll mshtml.dll raven-setupapi.dll xmllite.dll winsqlite3.dll raven-web.dll raven-appx.dll raven-wmi.dll raven-ieframe.dll raven-webengine.dll raven-twinapi.dll dcomp.dll
+        urlmon.dll riched20.dll msftedit.dll msvfw32.dll advpack.dll mspatcha.dll vbscript.dll scrrun.dll wshom.ocx msscript.ocx jscript.dll msado15.dll raven-html.dll mshtml.dll raven-setupapi.dll xmllite.dll winsqlite3.dll raven-web.dll raven-appx.dll raven-wmi.dll raven-ieframe.dll raven-webengine.dll raven-twinapi.dll dcomp.dll
         coremessaging.dll icu.dll icuuc.dll icuin.dll bcp47langs.dll bcp47mrm.dll ninput.dll
         cmd.exe control.exe regedit.exe dism.exe fondue.exe msiexec.exe regsvr32.exe
         find.exe findstr.exe more.com sort.exe where.exe xcopy.exe attrib.exe cscript.exe wscript.exe hh.exe mshta.exe
@@ -72,14 +72,14 @@ def runtime_paths(build):
                   if line and not line.startswith("..") and (native / line).exists()]
     files += sorted((native / "WinMetadata").glob("*.winmd"))
     paths = {path.relative_to(native).as_posix(): path for path in files}
-    # Microsoft's code signing roots are not distributed: the runtime downloads them the first time it checks a signature. The 64-bit
-    # Direct3D libraries of DXVK and vkd3d-proton go beside the runtime, where it finds them for 64-bit programs.
+    # Microsoft's code signing roots are not distributed: the runtime downloads them the first time it checks a signature. The Direct3D
+    # libraries of DXVK and vkd3d-proton go beside the runtime, where it finds them, those for 32-bit programs in x86.
     cache = cache_values(build)
-    for key, names in (("RAVEN_DXVK_PE64_DIR", ("d3d8.dll", "d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll")),
-                       ("RAVEN_VKD3D_PE64_DIR", ("d3d12.dll", "d3d12core.dll"))):
-        directory = cache.get(key)
-        if directory and not directory.endswith("-NOTFOUND"):
-            paths.update({name: Path(directory) / name for name in names})
+    for kind, names in (("DXVK", ("d3d8.dll", "d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll")), ("VKD3D", ("d3d12.dll", "d3d12core.dll"))):
+        for width, folder in (("64", ""), ("32", "x86/")):
+            directory = cache.get(f"RAVEN_{kind}_PE{width}_DIR")
+            if directory and not directory.endswith("-NOTFOUND"):
+                paths.update({folder + name: Path(directory) / name for name in names})
     font_directory = cache.get("RAVEN_FONT_DIRECTORY")
     if font_directory and not font_directory.endswith("-NOTFOUND"):
         fonts = Path(font_directory)

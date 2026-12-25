@@ -61,7 +61,7 @@ std::optional<std::filesystem::path> configured_d3d_library(std::string_view nam
 			rest = colon == rest.npos ? std::string_view() : rest.substr(colon + 1);
 		}
 	const auto runtime_directory = std::filesystem::read_symlink("/proc/self/exe").parent_path();
-	const auto candidate = runtime_directory / name;
+	const auto candidate = runtime_directory / (is_64 ? "" : "x86") / name;
 	if (std::filesystem::is_regular_file(candidate))
 		return candidate;
 	// A private D3D 10.1 build can supply the bridge to the selected d3d10core.dll.
