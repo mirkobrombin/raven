@@ -184,3 +184,78 @@ static IDirectDrawStreamSampleVtbl shot_table = {shot_query, shot_reference, sho
 	shot_surface, shot_set_part};
 
 static void drop_shot(sample *self) { IDirectDrawSurface_Release(((picture_sample *)self)->surface); }
+
+static HRESULT need_directdraw(pictures *self)
+{
+	HRESULT (WINAPI *create)(GUID *, IDirectDraw **, IUnknown *);
+	HMODULE library;
+	HRESULT status;
+	if (self->directdraw)
+		return S_OK;
+	if (!(library = LoadLibraryW(L"ddraw.dll")) || !(create = (void *)GetProcAddress(library, "DirectDrawCreate")))
+		return E_FAIL;
+	if (SUCCEEDED(status = create(NULL, &self->directdraw, NULL)))
+		status = IDirectDraw_SetCooperativeLevel(self->directdraw, NULL, DDSCL_NORMAL);
+	return status;
+}
+
+/* What a surface for the stream looks like. */
+static HRESULT describe(const pictures *self, DDSURFACEDESC *out)
+{
+	const BITMAPINFOHEADER *const header = self->channel.pin && self->channel.pin->peer ? picture_of(&self->channel.pin->type) : NULL;
+	if (!header)
+		return MS_E_NOSTREAM;
+	memset(out, 0, sizeof *out);
+	out->dwSize = sizeof *out;
+	out->dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+	out->dwWidth = header->biWidth;
+	out->dwHeight = magnitude(header->biHeight);
+	out->ddpfPixelFormat = self->format.dwSize ? self->format : usual;
+	out->ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
+	return S_OK;
+}
+
+static HRESULT make_surface(pictures *self, IDirectDrawSurface **out)
+{
+	DDSURFACEDESC about;
+	HRESULT status = describe(self, &about);
+	if (FAILED(status) || FAILED(status = need_directdraw(self)))
+		return status;
+	if (SUCCEEDED(status = IDirectDraw_CreateSurface(self->directdraw, &about, out, NULL)) && self->palette)
+		IDirectDrawSurface_SetPalette(*out, self->palette);
+	return status;
+}
+
+static HRESULT make_shot(pictures *self, IDirectDrawSurface *surface, const RECT *part, IDirectDrawStreamSample **out)
+{
+	picture_sample *made;
+	DDSURFACEDESC about = {.dwSize = sizeof about};
+	HRESULT status = S_OK;
+	*out = NULL;
+	if (surface)
+		IDirectDrawSurface_AddRef(surface);
+	else if (part)
+		return E_INVALIDARG;
+	else if (FAILED(status = make_surface(self, &surface)))
+		return status;
+	if (FAILED(status = IDirectDrawSurface_GetSurfaceDesc(surface, &about)) || !(made = LocalAlloc(LPTR, sizeof *made))) {
+		IDirectDrawSurface_Release(surface);
+		return FAILED(status) ? status : E_OUTOFMEMORY;
+	}
+	begin_sample(&made->sample, &shot_table, &self->channel, drop_shot);
+	made->surface = surface;
+	SetRect(&made->part, 0, 0, about.dwWidth, about.dwHeight);
+	if (part && FAILED(status = shot_set_part((IDirectDrawStreamSample *)made, part)))
+		release_sample(&made->sample);
+	else
+		*out = (IDirectDrawStreamSample *)made;
+	return status;
+}
+
+static HRESULT make_sample(channel *self, DWORD flags, IStreamSample **out)
+{
+	(void)flags;
+	return make_shot((pictures *)self, NULL, NULL, (IDirectDrawStreamSample **)out);
+}
+
+/* ---- IDirectDrawMediaStream ---- */
