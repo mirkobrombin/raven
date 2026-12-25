@@ -234,3 +234,86 @@ std::vector<uint8_t> system_file(std::string_view library, bool is_64)
 	const uint32_t exports_size = numbered.empty() ? 0 : uint32_t(sections.back().bytes.size()), resources_at = address;
 	add(".rsrc", resource_table(library, address), 0x40000040);
 	const uint32_t resources_size = uint32_t(sections.back().bytes.size());
+
+	std::vector<uint8_t> file(64, 0);
+	file[0] = 'M';
+	file[1] = 'Z';
+	file[0x18] = 0x40;
+	file[0x3c] = 64;
+	put32(file, 0x4550);
+	put16(file, is_64 ? 0x8664 : 0x14c);
+	put16(file, uint16_t(sections.size()));
+	put32(file, 0x5e000000);
+	put32(file, 0);
+	put32(file, 0);
+	put16(file, is_64 ? 240 : 224);
+	put16(file, is_64 ? 0x2022 : 0x2102);
+	const auto put_size = [&](uint64_t value) {
+		put32(file, uint32_t(value));
+		if (is_64)
+			put32(file, uint32_t(value >> 32));
+	};
+	const uint32_t headers = rounded(uint32_t(file.size() + (is_64 ? 240 : 224) + sections.size() * 40), file_unit);
+	uint32_t offset = headers, code_size = 0, data_size = 0;
+	for (auto &section : sections) {
+		section.offset = offset;
+		const uint32_t size = rounded(uint32_t(section.bytes.size()), file_unit);
+		offset += size;
+		(section.flags & 0x20 ? code_size : data_size) += size;
+	}
+	put16(file, is_64 ? 0x20b : 0x10b);
+	put16(file, 14);
+	put32(file, code_size);
+	put32(file, data_size);
+	put32(file, 0);
+	put32(file, 0);
+	put32(file, page);
+	if (!is_64)
+		put32(file, exports_at);
+	put_size(is_64 ? 0x180000000ULL : 0x10000000ULL);
+	put32(file, page);
+	put32(file, file_unit);
+	for (const uint16_t version : {10, 0, 10, 0, 10, 0})
+		put16(file, version);
+	put32(file, 0);
+	put32(file, address);
+	put32(file, headers);
+	put32(file, 0);
+	put16(file, 2);
+	put16(file, 0x140);
+	put_size(0x40000);
+	put_size(0x1000);
+	put_size(0x100000);
+	put_size(0x1000);
+	put32(file, 0);
+	put32(file, 16);
+	put32(file, exports_size ? exports_at : 0);
+	put32(file, exports_size);
+	put32(file, 0);
+	put32(file, 0);
+	put32(file, resources_at);
+	put32(file, resources_size);
+	for (int directory = 3; directory < 16; ++directory) {
+		put32(file, 0);
+		put32(file, 0);
+	}
+	for (const auto &section : sections) {
+		std::string name(section.name);
+		name.resize(8, 0);
+		file.insert(file.end(), name.begin(), name.end());
+		put32(file, uint32_t(section.bytes.size()));
+		put32(file, section.address);
+		put32(file, rounded(uint32_t(section.bytes.size()), file_unit));
+		put32(file, section.offset);
+		put32(file, 0);
+		put32(file, 0);
+		put32(file, 0);
+		put32(file, section.flags);
+	}
+	for (const auto &section : sections) {
+		file.resize(section.offset, 0);
+		file.insert(file.end(), section.bytes.begin(), section.bytes.end());
+	}
+	file.resize(offset, 0);
+	return file;
+}
