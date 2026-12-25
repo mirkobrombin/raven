@@ -86,3 +86,100 @@ static WCHAR *quoted(const WCHAR **from)
 	release_memory(made);
 	return NULL;
 }
+
+/* NAME=VALUE;... where "==" in a name is an equals sign. A name that comes twice counts the last time. */
+static HRESULT parse(const WCHAR *text, assignments *out)
+{
+	ZeroMemory(out, sizeof *out);
+	while (text && *text) {
+		const WCHAR *start;
+		WCHAR name[256];
+		pair *grown, made;
+		int length = 0, index;
+		while (blank(*text) || *text == ';')
+			++text;
+		if (!*text)
+			break;
+		for (; *text && (*text != '=' || text[1] == '='); ++text) {
+			text += *text == '=';
+			if (length < (int)ARRAYSIZE(name) - 1)
+				name[length++] = *text;
+		}
+		if (!*text) {
+			free_assignments(out);
+			return DB_E_BADINITSTRING;
+		}
+		for (++text; blank(*text);)
+			++text;
+		made.name = trimmed(name, length);
+		if (*text == '"' || *text == '\'') {
+			made.value = quoted(&text);
+			while (blank(*text))
+				++text;
+		} else {
+			for (start = text; *text && *text != ';';)
+				++text;
+			made.value = trimmed(start, (int)(text - start));
+		}
+		if (!made.name || !made.value || (*text && *text != ';')) {
+			release_memory(made.name);
+			release_memory(made.value);
+			free_assignments(out);
+			return DB_E_BADINITSTRING;
+		}
+		for (index = 0; index < out->count; ++index)
+			if (!lstrcmpiW(out->pairs[index].name, made.name))
+				break;
+		if (index < out->count) {
+			release_memory(out->pairs[index].name);
+			release_memory(out->pairs[index].value);
+			out->pairs[index] = made;
+			continue;
+		}
+		if (!(grown = allocate((out->count + 1) * sizeof *grown))) {
+			release_memory(made.name);
+			release_memory(made.value);
+			free_assignments(out);
+			return E_OUTOFMEMORY;
+		}
+		CopyMemory(grown, out->pairs, out->count * sizeof *grown);
+		grown[out->count++] = made;
+		release_memory(out->pairs);
+		out->pairs = grown;
+	}
+	return S_OK;
+}
+
+static const WCHAR *find_value(const assignments *list, const WCHAR *name)
+{
+	int index;
+	for (index = 0; index < list->count; ++index)
+		if (!lstrcmpiW(list->pairs[index].name, name))
+			return list->pairs[index].value;
+	return NULL;
+}
+
+static HRESULT find_provider(const WCHAR *name, CLSID *out)
+{
+	WCHAR plain[128];
+	int length = 0;
+	if (!name || !*name) {
+		*out = CLSID_MSDASQL;
+		return S_OK;
+	}
+	if (*name == '{')
+		return FAILED(CLSIDFromString(name, out)) ? REGDB_E_CLASSNOTREG : S_OK;
+	if (SUCCEEDED(CLSIDFromProgID(name, out)))
+		return S_OK;
+	/* A version may follow the name of what is there without one. */
+	lstrcpynW(plain, name, ARRAYSIZE(plain));
+	length = lstrlenW(plain);
+	while (length && plain[length - 1] != '.')
+		--length;
+	if (length) {
+		plain[length - 1] = 0;
+		if (SUCCEEDED(CLSIDFromProgID(plain, out)))
+			return S_OK;
+	}
+	return REGDB_E_CLASSNOTREG;
+}
