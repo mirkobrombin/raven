@@ -95,3 +95,86 @@ BOOL WINAPI GetFileNameFromBrowse(HWND window, PWSTR path, UINT room, PCWSTR fol
 		.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR};
 	return GetOpenFileNameW(&request);
 }
+
+/* ---- unread mail ---- */
+
+#define MAIL_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\UnreadMail"
+
+static LONG mail_account(HKEY user, LPCWSTR address, BOOL make, HKEY *out)
+{
+	WCHAR path[512] = MAIL_KEY L"\\";
+	if (lstrlenW(path) + lstrlenW(address) >= (int)ARRAYSIZE(path))
+		return ERROR_INVALID_PARAMETER;
+	lstrcatW(path, address);
+	return make ? RegCreateKeyExW(user, path, 0, NULL, 0, KEY_WRITE, NULL, out, NULL) : RegOpenKeyExW(user, path, 0, KEY_READ, out);
+}
+
+HRESULT WINAPI SHSetUnreadMailCountW(LPCWSTR address, DWORD count, LPCWSTR program)
+{
+	HKEY key;
+	FILETIME now;
+	if (!address || !program)
+		return E_INVALIDARG;
+	LONG status = mail_account(HKEY_CURRENT_USER, address, TRUE, &key);
+	if (status)
+		return HRESULT_FROM_WIN32(status);
+	GetSystemTimeAsFileTime(&now);
+	status = RegSetValueExW(key, L"MessageCount", 0, REG_DWORD, (const BYTE *)&count, sizeof count);
+	if (!status)
+		status = RegSetValueExW(key, L"TimeStamp", 0, REG_BINARY, (const BYTE *)&now, sizeof now);
+	if (!status)
+		status = RegSetValueExW(key, L"Application", 0, REG_SZ, (const BYTE *)program, (lstrlenW(program) + 1) * sizeof(WCHAR));
+	RegCloseKey(key);
+	return HRESULT_FROM_WIN32(status);
+}
+
+/* Without an address the counts of all accounts are added up; a time asked for leaves out what came before it. */
+HRESULT WINAPI SHGetUnreadMailCountW(HKEY user, LPCWSTR address, DWORD *count, FILETIME *time, LPWSTR program, int room)
+{
+	HKEY key;
+	DWORD total = 0;
+	if (!user)
+		user = HKEY_CURRENT_USER;
+	if (!address) {
+		WCHAR name[256];
+		if (program)
+			return E_INVALIDARG;
+		for (DWORD index = 0; SUCCEEDED(SHEnumerateUnreadMailAccountsW(user, index, name, ARRAYSIZE(name))); ++index) {
+			DWORD one = 0;
+			FILETIME written = {0};
+			if (SUCCEEDED(SHGetUnreadMailCountW(user, name, &one, &written, NULL, 0)) && (!time || CompareFileTime(&written, time) >= 0))
+				total += one;
+		}
+		if (count)
+			*count = total;
+		return S_OK;
+	}
+	LONG status = mail_account(user, address, FALSE, &key);
+	if (status)
+		return HRESULT_FROM_WIN32(status);
+	DWORD size = sizeof total;
+	if (count && !(status = RegQueryValueExW(key, L"MessageCount", NULL, NULL, (BYTE *)&total, &size)))
+		*count = total;
+	size = sizeof *time;
+	if (!status && time)
+		status = RegQueryValueExW(key, L"TimeStamp", NULL, NULL, (BYTE *)time, &size);
+	size = room * sizeof(WCHAR);
+	if (!status && program)
+		status = RegQueryValueExW(key, L"Application", NULL, NULL, (BYTE *)program, &size);
+	RegCloseKey(key);
+	return HRESULT_FROM_WIN32(status == ERROR_MORE_DATA ? ERROR_INSUFFICIENT_BUFFER : status);
+}
+
+HRESULT WINAPI SHEnumerateUnreadMailAccountsW(HKEY user, DWORD index, LPWSTR address, int room)
+{
+	HKEY key;
+	DWORD length = room;
+	LONG status = RegOpenKeyExW(user ? user : HKEY_CURRENT_USER, MAIL_KEY, 0, KEY_READ, &key);
+	if (status)
+		return HRESULT_FROM_WIN32(status);
+	status = RegEnumKeyExW(key, index, address, &length, NULL, NULL, NULL, NULL);
+	RegCloseKey(key);
+	return HRESULT_FROM_WIN32(status);
+}
+
+/* ---- folders and lists ---- */
