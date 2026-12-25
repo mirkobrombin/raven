@@ -91,3 +91,85 @@ static DEVMODEW *read_mode(HGLOBAL given, BOOL wide)
 }
 
 /* ---- the printer itself ---- */
+
+static BOOL read_names(HGLOBAL given, BOOL wide, WCHAR *printer)
+{
+	const DEVNAMES *names = given ? GlobalLock(given) : NULL;
+	if (!names)
+		return FALSE;
+	if (wide)
+		lstrcpynW(printer, (const WCHAR *)names + names->wDeviceOffset, MAX_PATH);
+	else if (!MultiByteToWideChar(CP_ACP, 0, (const char *)names + names->wDeviceOffset, -1, printer, MAX_PATH))
+		*printer = 0;
+	GlobalUnlock(given);
+	return *printer != 0;
+}
+
+/* All the printers there are, for the caller to free. */
+static PRINTER_INFO_2W *all_printers(DWORD *count)
+{
+	const Spooler *by = spooler();
+	DWORD size = 0;
+	*count = 0;
+	if (!by)
+		return NULL;
+	by->list(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, 2, NULL, 0, &size, count);
+	PRINTER_INFO_2W *made = size ? ALLOC(size) : NULL;
+	if (made && by->list(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, 2, (BYTE *)made, size, &size, count))
+		return made;
+	if (made)
+		FREE(made);
+	*count = 0;
+	return NULL;
+}
+
+/* The settings alone keep only the first letters of a long name. */
+static BOOL find_shortened(WCHAR *printer)
+{
+	DWORD count;
+	PRINTER_INFO_2W *all = all_printers(&count);
+	BOOL found = FALSE;
+	for (DWORD index = 0; !found && index < count; ++index) {
+		WCHAR start[CCHDEVICENAME];
+		lstrcpynW(start, all[index].pPrinterName, CCHDEVICENAME);
+		if ((found = !lstrcmpiW(start, printer)))
+			lstrcpynW(printer, all[index].pPrinterName, MAX_PATH);
+	}
+	if (all)
+		FREE(all);
+	return found;
+}
+
+static void text_into(WCHAR *out, int capacity, const WCHAR *text) { lstrcpynW(out, text ? text : L"", capacity); }
+
+BOOL device_choose(Device *device, const WCHAR *printer)
+{
+	const Spooler *by = spooler();
+	HANDLE opened;
+	WCHAR name[MAX_PATH];
+	DWORD size = 0;
+	lstrcpynW(name, printer, MAX_PATH);
+	if (!by || !by->open(name, &opened, NULL))
+		return FALSE;
+	by->about(opened, 2, NULL, 0, &size);
+	PRINTER_INFO_2W *about = size ? ALLOC(size) : NULL;
+	const LONG room = by->properties(NULL, opened, name, NULL, NULL, 0);
+	DEVMODEW *mode = room > 0 ? ALLOC(room) : NULL;
+	const BOOL done = about && mode && by->about(opened, 2, (BYTE *)about, size, &size) &&
+		by->properties(NULL, opened, name, mode, device->mode, DM_OUT_BUFFER | (device->mode ? DM_IN_BUFFER : 0)) >= 0;
+	by->close(opened);
+	if (done) {
+		lstrcpyW(device->printer, name);
+		text_into(device->driver, ARRAYSIZE(device->driver), about->pDriverName);
+		text_into(device->port, ARRAYSIZE(device->port), about->pPortName);
+		text_into(device->comment, ARRAYSIZE(device->comment), about->pComment);
+		if (device->mode)
+			FREE(device->mode);
+		device->mode = mode;
+	} else if (mode) {
+		FREE(mode);
+	}
+	if (about)
+		FREE(about);
+	return done;
+}
