@@ -865,3 +865,90 @@ typedef struct {
 	LPD3DXFILL3D deep;
 	void *data;
 } filler;
+
+static HRESULT fill_texture(IDirect3DBaseTexture9 *texture, const filler *with)
+{
+	const UINT levels = IDirect3DBaseTexture9_GetLevelCount(texture), faces = face_count(texture);
+	const BOOL cube = faces == 6;
+	for (UINT face = 0; face < faces; ++face)
+		for (UINT level = 0; level < levels; ++level) {
+			opened to;
+			HRESULT result = open_level(texture, face, level, TRUE, &to);
+			if (FAILED(result))
+				return result;
+			picture from = {format_of(D3DFMT_A32B32G32R32F)};
+			from.width = from.whole_width = to.view.width;
+			from.height = from.whole_height = to.view.height;
+			from.depth = to.view.depth;
+			from.row_pitch = from.width * sizeof(D3DXVECTOR4);
+			from.slice_pitch = from.row_pitch * from.height;
+			D3DXVECTOR4 *const values = ALLOC((size_t)from.slice_pitch * from.depth);
+			from.bits = (BYTE *)values;
+			if (!values) {
+				close_opened(&to);
+				return E_OUTOFMEMORY;
+			}
+			const D3DXVECTOR3 texel = {(cube ? 2.0f : 1.0f) / from.width, (cube ? 2.0f : 1.0f) / from.height, (cube ? 2.0f : 1.0f) / (cube ? from.width : from.depth)};
+			for (UINT z = 0; z < from.depth; ++z)
+				for (UINT y = 0; y < from.height; ++y)
+					for (UINT x = 0; x < from.width; ++x) {
+						D3DXVECTOR3 place = {(x + 0.5f) / from.width, (y + 0.5f) / from.height, (z + 0.5f) / from.depth};
+						D3DXVECTOR4 *const value = values + ((size_t)z * from.height + y) * from.width + x;
+						if (cube)
+							face_direction(face, place.x * 2 - 1, place.y * 2 - 1, &place);
+						if (with->flat)
+							with->flat(value, (const D3DXVECTOR2 *)&place, (const D3DXVECTOR2 *)&texel, with->data);
+						else
+							with->deep(value, &place, &texel, with->data);
+					}
+			result = fill(&to, &from, NULL, D3DX_FILTER_NONE, 0);
+			FREE(values);
+			if (FAILED(result))
+				return result;
+		}
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXFillTexture(IDirect3DTexture9 *texture, LPD3DXFILL2D function, void *data)
+{
+	const filler with = {function, NULL, data};
+	return texture && function ? fill_texture((IDirect3DBaseTexture9 *)texture, &with) : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXFillCubeTexture(IDirect3DCubeTexture9 *texture, LPD3DXFILL3D function, void *data)
+{
+	const filler with = {NULL, function, data};
+	return texture && function ? fill_texture((IDirect3DBaseTexture9 *)texture, &with) : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXFillVolumeTexture(IDirect3DVolumeTexture9 *texture, LPD3DXFILL3D function, void *data)
+{
+	const filler with = {NULL, function, data};
+	return texture && function ? fill_texture((IDirect3DBaseTexture9 *)texture, &with) : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXComputeNormalMap(IDirect3DTexture9 *texture, IDirect3DTexture9 *source, const PALETTEENTRY *palette, DWORD flags, DWORD channel,
+	FLOAT amplitude)
+{
+	opened from, to;
+	picture made;
+	if (!texture || !source)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_level((IDirect3DBaseTexture9 *)source, 0, 0, FALSE, &from);
+	if (FAILED(result))
+		return result;
+	from.view.palette = palette;
+	result = open_level((IDirect3DBaseTexture9 *)texture, 0, 0, TRUE, &to);
+	if (SUCCEEDED(result)) {
+		result = make_normals(&from.view, flags, channel, amplitude, to.view.format, &made);
+		if (SUCCEEDED(result))
+			result = fill(&to, &made, NULL, D3DX_DEFAULT, 0);
+		else
+			close_opened(&to);
+		if (SUCCEEDED(result))
+			result = D3DXFilterTexture((IDirect3DBaseTexture9 *)texture, NULL, 0, D3DX_DEFAULT);
+		FREE(made.bits);
+	}
+	close_opened(&from);
+	return result;
+}
