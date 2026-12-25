@@ -250,3 +250,101 @@ static void run_session(context *self, session *one)
 	self->cookie = cookie;
 	self->writer = writer;
 }
+
+static void free_session(session *one)
+{
+	CALL(one->work, Release);
+	FREE(one);
+}
+
+static void remove_session(context *self, session *one)
+{
+	session **place = &self->sessions;
+	while (*place && *place != one)
+		place = &(*place)->next;
+	if (*place)
+		*place = one->next;
+}
+
+static HRESULT WINAPI context_session(ITfContext *iface, TfClientId client, ITfEditSession *work, DWORD flags, HRESULT *out)
+{
+	context *const self = self_of(iface);
+	TS_STATUS status = {0, 0};
+	HRESULT granted = E_FAIL;
+	if (!out)
+		return E_INVALIDARG;
+	*out = E_FAIL;
+	if (!work || !(flags & TF_ES_READ) || (flags & (TF_ES_SYNC | TF_ES_ASYNC)) == (TF_ES_SYNC | TF_ES_ASYNC))
+		return E_INVALIDARG;
+	if (!self->document)
+		return TF_E_DISCONNECTED;
+	const BOOL inside = self->lock && covers(self->lock, flags);
+	if (self->lock && !inside && (flags & TF_ES_SYNC)) {
+		*out = TF_E_SYNCHRONOUS;
+		return S_OK;
+	}
+	if ((flags & TF_ES_READWRITE) == TF_ES_READWRITE && SUCCEEDED(CALL(self->store, GetStatus, &status)) && (status.dwDynamicFlags & TS_SD_READONLY)) {
+		*out = TS_E_READONLY;
+		return S_OK;
+	}
+	session *const own = ALLOC(sizeof *own);
+	if (!own)
+		return E_OUTOFMEMORY;
+	*own = (session){NULL, client, work, flags, E_FAIL};
+	CALL(work, AddRef);
+	CALL(iface, AddRef);
+	if (inside && !(flags & TF_ES_ASYNC)) {
+		run_session(self, own);
+		*out = own->result;
+		free_session(own);
+		CALL(iface, Release);
+		return S_OK;
+	}
+	session **place = &self->sessions;
+	while (*place)
+		place = &(*place)->next;
+	*place = own;
+	if (flags & TF_ES_ASYNC) {
+		*out = TF_S_ASYNC;
+		manager_later(document_manager(self->document), self);
+		CALL(iface, Release);
+		return S_OK;
+	}
+	own->awaited = TRUE;
+	const HRESULT result = CALL(self->store, RequestLock, (flags & TF_ES_READWRITE) | (flags & TF_ES_SYNC ? TS_LF_SYNC : 0), &granted);
+	const BOOL done = own->ran || (flags & TF_ES_SYNC) || FAILED(result) || FAILED(granted);
+	*out = FAILED(result) || !own->ran || !(flags & TF_ES_SYNC) ? granted : own->result;
+	if (done) {
+		remove_session(self, own);
+		free_session(own);
+	} else {
+		own->awaited = FALSE;
+	}
+	CALL(iface, Release);
+	return result;
+}
+
+/* Asks for the lock that what waits needs. */
+void context_later(context *self)
+{
+	DWORD wanted = 0;
+	HRESULT granted;
+	for (const session *one = self->sessions; one; one = one->next)
+		if (!one->awaited)
+			wanted |= one->flags & TF_ES_READWRITE;
+	if (wanted && self->document)
+		CALL(self->store, RequestLock, wanted, &granted);
+}
+
+static HRESULT WINAPI context_writing(ITfContext *iface, TfClientId client, BOOL *out)
+{
+	const context *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->lock == TS_LF_READWRITE && self->writer == client;
+	return S_OK;
+}
+
+/* ---- what the program tells ---- */
+
+static context *of_sink(ITextStoreACPSink *iface) { return OWNER(context, ITextStoreACPSink_iface, iface); }
