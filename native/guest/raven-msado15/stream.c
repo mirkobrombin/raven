@@ -92,3 +92,98 @@ static void skip_mark(stream *self)
 	if (!self->position && count && self->size >= count && !memcmp(self->data, mark, count))
 		self->position = count;
 }
+
+/* How many bytes the character at a place takes. */
+static ULONG width_at(const stream *self, ULONG place)
+{
+	const BYTE first = self->data[place];
+	ULONG width = 1;
+	if (self->page == PAGE_WIDE || self->page == PAGE_WIDE_SWAPPED)
+		width = 2;
+	else if (self->page == CP_UTF8)
+		width = first < 0xc0 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+	else if (IsDBCSLeadByteEx(self->page, first))
+		width = 2;
+	return min(width, self->size - place);
+}
+
+static int decode(const stream *self, ULONG place, ULONG count, WCHAR *out, int room)
+{
+	ULONG index;
+	if (self->page != PAGE_WIDE && self->page != PAGE_WIDE_SWAPPED)
+		return MultiByteToWideChar(self->page, 0, (const char *)self->data + place, count, out, room);
+	for (index = 0; out && index < count / 2; ++index)
+		out[index] = self->page == PAGE_WIDE ? self->data[place + 2 * index] | self->data[place + 2 * index + 1] << 8 :
+			self->data[place + 2 * index] << 8 | self->data[place + 2 * index + 1];
+	return count / 2;
+}
+
+static HRESULT text_between(const stream *self, ULONG from, ULONG to, BSTR *out)
+{
+	const int length = to > from ? decode(self, from, to - from, NULL, 0) : 0;
+	if (!(*out = SysAllocStringLen(NULL, length)))
+		return E_OUTOFMEMORY;
+	if (length)
+		decode(self, from, to - from, *out, length);
+	return S_OK;
+}
+
+static const WCHAR *line_end(const stream *self) { return self->separator == adLF ? L"\n" : self->separator == adCR ? L"\r" : L"\r\n"; }
+
+/* The end of the line that begins at the position; `after` is where the next one begins. */
+static ULONG find_line(const stream *self, ULONG *after)
+{
+	const WCHAR *const end = line_end(self);
+	const int length = lstrlenW(end);
+	ULONG place = self->position, start = place;
+	int matched = 0;
+	while (place < self->size) {
+		const ULONG width = width_at(self, place);
+		WCHAR units[4];
+		const int count = decode(self, place, width, units, ARRAYSIZE(units));
+		if (count == 1 && units[0] == end[matched]) {
+			if (!matched++)
+				start = place;
+		} else {
+			matched = count == 1 && units[0] == end[0];
+			start = place;
+		}
+		place += width;
+		if (matched == length) {
+			*after = place;
+			return start;
+		}
+	}
+	return *after = self->size;
+}
+
+static HRESULT put_text(stream *self, const WCHAR *text, UINT length)
+{
+	HRESULT status = S_OK;
+	if (!self->size) {
+		BYTE mark[3];
+		const ULONG count = mark_of(self, mark);
+		status = put_bytes(self, mark, count);
+	}
+	if (!length || FAILED(status))
+		return status;
+	if (self->page == PAGE_WIDE)
+		return put_bytes(self, text, length * sizeof(WCHAR));
+	if (self->page == PAGE_WIDE_SWAPPED) {
+		for (; length && SUCCEEDED(status); --length, ++text) {
+			const BYTE pair[2] = {(BYTE)(*text >> 8), (BYTE)*text};
+			status = put_bytes(self, pair, 2);
+		}
+		return status;
+	}
+	{
+		const int count = WideCharToMultiByte(self->page, 0, text, length, NULL, 0, NULL, NULL);
+		char *const bytes = allocate(max(count, 1));
+		if (!bytes)
+			return E_OUTOFMEMORY;
+		WideCharToMultiByte(self->page, 0, text, length, bytes, count, NULL, NULL);
+		status = put_bytes(self, bytes, count);
+		release_memory(bytes);
+	}
+	return status;
+}
