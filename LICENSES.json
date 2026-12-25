@@ -1482,6 +1482,7 @@
         "native/guest/raven-winhttpcom/main.c",
         "native/guest/raven-winhttpcom/request.c",
         "native/guest/raven-winhttpcom/winhttpcom.def",
+        "native/guest/raven-winhttpcom/winhttpcom.h",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
       ],
