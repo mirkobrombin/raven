@@ -1316,6 +1316,7 @@
         "native/guest/raven-msctf/msctf.def",
         "native/guest/raven-msctf/msctf.h",
         "native/guest/raven-msctf/profile.c",
+        "native/guest/raven-msctf/property.c",
         "native/guest/raven-msdasql/accessor.c",
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
