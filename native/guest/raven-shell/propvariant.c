@@ -88,3 +88,98 @@ static BSTR make_string(const WCHAR *text)
 	BSTR (WINAPI *const call)(const WCHAR *) = (void *)automation("SysAllocString");
 	return call ? call(text) : NULL;
 }
+
+/* A copy of memory from the task allocator; NULL stays NULL. */
+static BOOL task_copy(void *place, const void *source, SIZE_T size)
+{
+	void *copy = NULL;
+	if (source && (copy = CoTaskMemAlloc(size ? size : 1)))
+		memcpy(copy, source, size);
+	memcpy(place, &copy, sizeof copy);
+	return copy || !source;
+}
+
+/* ---- the end of a value ---- */
+
+static void drop_element(VARTYPE kind, void *element)
+{
+	switch (kind) {
+	case VT_BSTR:
+		free_string(*(BSTR *)element);
+		break;
+	case VT_LPSTR:
+	case VT_LPWSTR:
+		CoTaskMemFree(*(void **)element);
+		break;
+	case VT_CF:
+		CoTaskMemFree(((CLIPDATA *)element)->pClipData);
+		break;
+	case VT_VARIANT:
+		PropVariantClear(element);
+		break;
+	default:
+		break;
+	}
+}
+
+static void drop_vector(VARTYPE kind, CAC *vector)
+{
+	const SIZE_T size = element_size(kind);
+	if (!vector->pElems)
+		return;
+	for (ULONG at = 0; at < vector->cElems; ++at)
+		drop_element(kind, vector->pElems + at * size);
+	CoTaskMemFree(vector->pElems);
+}
+
+/* Frees what a value owns and empties it, also when its kind is none there is. */
+HRESULT WINAPI PropVariantClear(PROPVARIANT *value)
+{
+	HRESULT status = S_OK;
+	if (!value)
+		return S_OK;
+	if (!is_kind(value->vt)) {
+		status = STG_E_INVALIDPARAMETER;
+	} else if (value->vt & VT_BYREF) {
+		/* What a pointer leads to belongs to somebody else. */
+	} else if (value->vt & VT_ARRAY) {
+		HRESULT (WINAPI *const destroy)(SAFEARRAY *) = value->parray ? (void *)automation("SafeArrayDestroy") : NULL;
+		if (destroy)
+			destroy(value->parray);
+	} else if (value->vt & VT_VECTOR) {
+		drop_vector(value->vt & VT_TYPEMASK, &value->cac);
+	} else {
+		switch (value->vt) {
+		case VT_BSTR:
+			free_string(value->bstrVal);
+			break;
+		case VT_LPSTR:
+		case VT_LPWSTR:
+		case VT_CLSID:
+			CoTaskMemFree(value->pwszVal);
+			break;
+		case VT_BLOB:
+		case VT_BLOB_OBJECT:
+			CoTaskMemFree(value->blob.pBlobData);
+			break;
+		case VT_CF:
+			if (value->pclipdata)
+				CoTaskMemFree(value->pclipdata->pClipData);
+			CoTaskMemFree(value->pclipdata);
+			break;
+		case VT_UNKNOWN:
+		case VT_DISPATCH:
+		case VT_STREAM:
+		case VT_STREAMED_OBJECT:
+		case VT_STORAGE:
+		case VT_STORED_OBJECT:
+			if (value->punkVal)
+				IUnknown_Release(value->punkVal);
+			break;
+		default:
+			break;
+		}
+	}
+	memset(value, 0, sizeof *value);
+	return status;
+}
