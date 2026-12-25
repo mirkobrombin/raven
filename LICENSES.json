@@ -1205,6 +1205,7 @@
         "native/guest/raven-html/walk.c",
         "native/guest/raven-mshtml/collection.c",
         "native/guest/raven-mshtml/dom.c",
+        "native/guest/raven-mshtml/element.c",
         "native/guest/raven-mshtml/guids.c",
         "native/guest/raven-mshtml/make_faces.py",
         "native/guest/raven-mshtml/mshtml.def",
