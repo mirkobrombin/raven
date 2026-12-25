@@ -175,3 +175,100 @@ static HRESULT WINAPI info_GetImplTypeFlags(ITypeInfo *iface, UINT index, INT *f
 	*flags = 0;
 	return S_OK;
 }
+
+/* The first name is a member's, the others its parameters'. */
+static HRESULT WINAPI info_GetIDsOfNames(ITypeInfo *iface, LPOLESTR *names, UINT count, MEMBERID *ids)
+{
+	script_info *const self = info_impl(iface);
+	HRESULT result = S_OK;
+	if (!names || !count || !ids)
+		return E_INVALIDARG;
+	for (UINT which = 0; which < count; which++)
+		ids[which] = MEMBERID_NIL;
+	for (UINT index = 0; index < self->count; index++) {
+		const script_member *const member = &self->members[index];
+		if (lstrcmpiW(member->name, names[0]))
+			continue;
+		ids[0] = member->id;
+		for (UINT which = 1; which < count; which++) {
+			for (UINT place = 0; place < member->param_count && ids[which] == MEMBERID_NIL; place++)
+				if (!lstrcmpiW(member->params[place], names[which]))
+					ids[which] = (MEMBERID)place;
+			if (ids[which] == MEMBERID_NIL)
+				result = DISP_E_UNKNOWNNAME;
+		}
+		return result;
+	}
+	return DISP_E_UNKNOWNNAME;
+}
+
+/* The members have no place in a table to be called through; the script's own dispatch calls them. */
+static HRESULT WINAPI info_Invoke(ITypeInfo *iface, PVOID object, MEMBERID id, WORD flags, DISPPARAMS *params, VARIANT *result, EXCEPINFO *problem, UINT *wrong)
+{
+	return DISP_E_MEMBERNOTFOUND;
+}
+
+static HRESULT WINAPI info_GetDocumentation(ITypeInfo *iface, MEMBERID id, BSTR *name, BSTR *text, DWORD *context, BSTR *file)
+{
+	const script_member *const member = member_of(info_impl(iface), id);
+	if (name)
+		*name = NULL;
+	if (text)
+		*text = NULL;
+	if (context)
+		*context = 0;
+	if (file)
+		*file = NULL;
+	if (id != MEMBERID_NIL && !member)
+		return TYPE_E_ELEMENTNOTFOUND;
+	if (name)
+		*name = SysAllocString(member ? member->name : info_impl(iface)->language->interface_name);
+	return S_OK;
+}
+
+static HRESULT WINAPI info_GetDllEntry(ITypeInfo *iface, MEMBERID id, INVOKEKIND kind, BSTR *library, BSTR *name, WORD *ordinal) { return TYPE_E_BADMODULEKIND; }
+
+static HRESULT WINAPI info_GetRefTypeInfo(ITypeInfo *iface, HREFTYPE reference, ITypeInfo **out)
+{
+	ITypeLib *automation;
+	*out = NULL;
+	if (reference != BASE_REFERENCE)
+		return TYPE_E_ELEMENTNOTFOUND;
+	HRESULT hr = LoadTypeLib(L"stdole2.tlb", &automation);
+	if (FAILED(hr))
+		return hr;
+	hr = ITypeLib_GetTypeInfoOfGuid(automation, &IID_IDispatch, out);
+	ITypeLib_Release(automation);
+	return hr;
+}
+
+static HRESULT WINAPI info_AddressOfMember(ITypeInfo *iface, MEMBERID id, INVOKEKIND kind, PVOID *out) { return TYPE_E_BADMODULEKIND; }
+static HRESULT WINAPI info_CreateInstance(ITypeInfo *iface, IUnknown *outer, REFIID riid, PVOID *out) { return TYPE_E_BADMODULEKIND; }
+
+static HRESULT WINAPI info_GetMops(ITypeInfo *iface, MEMBERID id, BSTR *out)
+{
+	*out = NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI info_GetContainingTypeLib(ITypeInfo *iface, ITypeLib **out, UINT *index)
+{
+	if (index)
+		*index = 0;
+	if (out) {
+		*out = &info_impl(iface)->ITypeLib_iface;
+		ITypeInfo_AddRef(iface);
+	}
+	return S_OK;
+}
+
+static void WINAPI info_ReleaseTypeAttr(ITypeInfo *iface, TYPEATTR *attributes) { freed(attributes); }
+static void WINAPI info_ReleaseFuncDesc(ITypeInfo *iface, FUNCDESC *function) { freed(function); }
+static void WINAPI info_ReleaseVarDesc(ITypeInfo *iface, VARDESC *variable) { freed(variable); }
+
+static ITypeInfoVtbl info_vtbl = {
+	info_QueryInterface, info_AddRef, info_Release, info_GetTypeAttr, info_GetTypeComp, info_GetFuncDesc, info_GetVarDesc, info_GetNames,
+	info_GetRefTypeOfImplType, info_GetImplTypeFlags, info_GetIDsOfNames, info_Invoke, info_GetDocumentation, info_GetDllEntry,
+	info_GetRefTypeInfo, info_AddressOfMember, info_CreateInstance, info_GetMops, info_GetContainingTypeLib, info_ReleaseTypeAttr,
+	info_ReleaseFuncDesc, info_ReleaseVarDesc,
+};
