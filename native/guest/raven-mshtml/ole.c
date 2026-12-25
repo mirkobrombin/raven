@@ -926,3 +926,77 @@ static HRESULT WINAPI list_Reset(IEnumUnknown *face)
 static HRESULT WINAPI list_Clone(IEnumUnknown *face, IEnumUnknown **out) { return *out = NULL, E_NOTIMPL; }
 
 static IEnumUnknownVtbl list_methods = {list_QueryInterface, list_AddRef, list_Release, list_Next, list_Skip, list_Reset, list_Clone};
+
+static HRESULT WINAPI container_EnumObjects(IOleContainer *face, DWORD flags, IEnumUnknown **out)
+{
+	document *const page = of(face);
+	held_list *const made = allocate(sizeof *made);
+	node *one;
+	*out = NULL;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &list_methods;
+	made->references = 1;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (one->held) {
+			IUnknown **const grown = resize(made->list, (made->count + 1) * sizeof *grown);
+			if (!grown)
+				break;
+			made->list = grown;
+			IUnknown_AddRef(one->held);
+			grown[made->count++] = one->held;
+		}
+	*out = &made->face;
+	return S_OK;
+}
+
+static HRESULT WINAPI container_LockContainer(IOleContainer *face, BOOL lock)
+{
+	if (lock)
+		object_add(owner_of(face));
+	else
+		object_drop(owner_of(face));
+	return S_OK;
+}
+
+static const IOleContainerVtbl container_methods = {COMMON(IOleContainer), container_ParseDisplayName, container_EnumObjects, container_LockContainer};
+const face face_ole_container = {&IID_IOleContainer, &container_methods};
+
+static HRESULT WINAPI site_SetSite(IObjectWithSite *face, IUnknown *site)
+{
+	IOleClientSite *client = NULL;
+	IOleObject *own;
+	HRESULT status = object_query(owner_of(face), &IID_IOleObject, (void **)&own);
+	if (FAILED(status))
+		return status;
+	if (site)
+		IUnknown_QueryInterface(site, &IID_IOleClientSite, (void **)&client);
+	if (client || !site)
+		status = IOleObject_SetClientSite(own, client);
+	if (client)
+		IOleClientSite_Release(client);
+	IOleObject_Release(own);
+	return status;
+}
+
+static HRESULT WINAPI site_GetSite(IObjectWithSite *face, REFIID riid, void **out)
+{
+	*out = NULL;
+	return of(face)->site ? IOleClientSite_QueryInterface(of(face)->site, riid, out) : E_FAIL;
+}
+
+static const IObjectWithSiteVtbl site_methods = {COMMON(IObjectWithSite), site_SetSite, site_GetSite};
+const face face_object_site = {&IID_IObjectWithSite, &site_methods};
+
+static HRESULT WINAPI custom_SetUIHandler(ICustomDoc *face, IDocHostUIHandler *handler)
+{
+	document *const page = of(face);
+	if (page->host_ui)
+		IDocHostUIHandler_Release(page->host_ui);
+	if ((page->host_ui = handler))
+		IDocHostUIHandler_AddRef(handler);
+	return S_OK;
+}
+
+static const ICustomDocVtbl custom_methods = {COMMON(ICustomDoc), custom_SetUIHandler};
+const face face_custom_doc = {&IID_ICustomDoc, &custom_methods};
