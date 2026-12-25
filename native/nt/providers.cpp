@@ -3188,6 +3188,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					return NativeResult{NativeStop::timeout,0,result.instruction,0};
 				result=process.resume(budget);
 				continue;
+			} catch (const std::exception &failure) {
+				const auto error = call_failure(failure, api_name);
+				if (!error)
+					throw;
+				environment.set_last_error(*error);
+				process.return_api(0);
+				dispatched = true;
 			}
 			// A surface released through the desktop's other handlers is unmapped as the call ends too (see NativeWindows::finish_call).
 			if (desktop_scope)
@@ -4141,6 +4148,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_locale_format_api(api_registry, kernel);
 	register_resource_list_api(api_registry, kernel);
 	register_kernel_calls_api(api_registry, kernel);
+	register_rare_kernel_api(api_registry);
 	register_credential_api(api_registry, kernel);
 	register_pipe_api(api_registry, kernel);
 	register_mailslot_api(api_registry, kernel);
@@ -4195,23 +4203,27 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	desktop.register_metafile_api(desktop_api);
 	desktop.register_printer_api(desktop_api);
 	register_spooler_api(desktop_api);
+	register_spooler_lists(desktop_api, hive);
 	desktop.register_metafile_records(desktop_api);
+	desktop.register_buffered_paint(desktop_api);
+	desktop.register_memory_dc(desktop_api);
 	apply_registry_settings(hive);
 	__atomic_store_n(&served_block[theme_state / 8], classic_theme() ? 1 : 2, __ATOMIC_RELEASE);
 	paths.set_package_roots([&hive] { return virtual_package_roots(hive); });
 	register_registry_api(api_registry, kernel, hive);
 	register_registry_tree_api(api_registry, kernel, hive);
 	register_policy_api(api_registry, kernel, hive);
+	register_safer_api(api_registry, kernel);
 	register_object_security_api(api_registry, kernel);
 	register_performance_api(api_registry, kernel);
+	register_web_names_api(api_registry, kernel);
 	register_dns_api(api_registry, kernel);
 	register_network_accounts_api(api_registry, kernel);
 	register_directory_service_api(api_registry, kernel);
 	register_logon_api(api_registry, kernel);
 	register_absent_services_api(api_registry);
-	register_device_tree_api(api_registry);
+	register_device_tree_api(api_registry, hive);
 	register_computer_settings_api(api_registry, kernel);
-	register_image_directory_api(api_registry, kernel);
 	register_shlwapi_settings_api(api_registry);
 	register_shlwapi_path_api(api_registry, kernel);
 	register_service_api(api_registry, kernel, hive);
