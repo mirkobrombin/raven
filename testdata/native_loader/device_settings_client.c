@@ -163,3 +163,74 @@ static void classes(void)
 	size = 2048;
 	note(" narrow %x", call4("CM_Get_Class_Key_NameA", (word)&display, (word)narrow, (word)&size, 0));
 	note(" [%s]\n", narrow);
+
+	key = NULL;
+	note("key %x", call6("CM_Open_Class_KeyW", (word)&display, 0, KEY_READ, 1, (word)&key, 0));
+	DWORD type = 0, bytes = sizeof text;
+	note(" %d", key != NULL);
+	note(" %d", RegQueryValueExW(key, L"Class", NULL, &type, (BYTE *)text, &bytes));
+	note(" %d [%S]\n", type, text);
+	RegCloseKey(key);
+	key = NULL;
+	note("key by name %x", call6("CM_Open_Class_KeyW", (word)&display, (word)L"Display", KEY_READ, 1, (word)&key, 0));
+	RegCloseKey(key);
+	key = NULL;
+	note(" all %x", call6("CM_Open_Class_KeyW", 0, 0, KEY_READ, 1, (word)&key, 0));
+	RegCloseKey(key);
+	note(" nobody %x", call6("CM_Open_Class_KeyW", (word)&nothing, 0, KEY_READ, 1, (word)&key, 0));
+	note(" none %x", call6("CM_Open_Class_KeyW", (word)&display, 0, KEY_READ, 1, 0, 0));
+	key = NULL;
+	note(" interface %x", call6("CM_Open_Class_KeyW", (word)&disk_interface, 0, KEY_READ, 1, (word)&key, 1));
+	note(" %d how %x\n", key != NULL, call6("CM_Open_Class_KeyW", (word)&display, 0, KEY_READ, 9, (word)&key, 0));
+	RegCloseKey(key);
+	note("delete nobody %x", call2("CM_Delete_Class_Key", (word)&nothing, 0));
+	note(" none %x\n", call2("CM_Delete_Class_Key", 0, 0));
+}
+
+static void properties(void)
+{
+	property_key keys[64];
+	ULONG size = sizeof text, type = 0, count = 0;
+	note("property %x", call6("CM_Get_Class_PropertyW", (word)&display, (word)&class_name, (word)&type, (word)text, (word)&size, 0));
+	note(" %x [%S] %d", type, text, size);
+	size = sizeof text;
+	note(" label %x", call6("CM_Get_Class_PropertyW", (word)&display, (word)&class_label, (word)&type, (word)text, (word)&size, 0));
+	note(" %x", type);
+	size = sizeof text;
+	note(" name %x", call6("CM_Get_Class_PropertyW", (word)&display, (word)&shown_name, (word)&type, (word)text, (word)&size, 0));
+	note(" %x", type);
+	size = 2;
+	note(" small %x", call6("CM_Get_Class_PropertyW", (word)&display, (word)&class_name, (word)&type, (word)text, (word)&size, 0));
+	note(" %d", size);
+	size = sizeof text;
+	note(" nobody %x", call6("CM_Get_Class_PropertyW", (word)&nothing, (word)&class_name, (word)&type, (word)text, (word)&size, 0));
+	property_key odd = {nothing, 5};
+	size = sizeof text;
+	note(" odd %x", call6("CM_Get_Class_PropertyW", (word)&display, (word)&odd, (word)&type, (word)text, (word)&size, 0));
+	note(" %x %d\n", type, size);
+	note("properties %x", call4("CM_Get_Class_Property_Keys", (word)&display, 0, (word)&count, 0));
+	note(" %d", count > 2);
+	count = 64;
+	note(" all %x", call4("CM_Get_Class_Property_Keys", (word)&display, (word)keys, (word)&count, 0));
+	UINT found = 0;
+	for (UINT index = 0; index < count; ++index)
+		found += !memcmp(keys + index, &class_name, sizeof class_name);
+	note(" %d", found);
+	count = 0;
+	note(" nobody %x", call4("CM_Get_Class_Property_Keys", (word)&nothing, 0, (word)&count, 0));
+	note(" %d\n", count);
+	/* What the registry holds of a class: who may use its devices, and how. */
+	for (UINT index = 0x18; index < 0x1d; ++index) {
+		size = sizeof text;
+		type = 99;
+		note("class value %x %x", index, call7("CM_Get_Class_Registry_PropertyW", (word)&display, index, (word)&type, (word)text, (word)&size, 0, 0));
+		note(" %x\n", type);
+	}
+	size = 0;
+	note("interface keys %x", call4("CM_Get_Device_Interface_Property_KeysW", (word)L"\\\\?\\nothing", 0, (word)&size, 0));
+	note(" alias %x", call5("CM_Get_Device_Interface_AliasW", (word)L"\\\\?\\nothing", (word)&disk_interface, (word)text, (word)&size, 0));
+	HKEY key;
+	note(" key %x", call5("CM_Open_Device_Interface_KeyW", (word)L"\\\\?\\nothing", KEY_READ, 1, (word)&key, 0));
+	note(" delete %x", call2("CM_Delete_Device_Interface_KeyW", (word)L"\\\\?\\nothing", 0));
+	note(" unregister %x\n", call2("CM_Unregister_Device_InterfaceW", (word)L"\\\\?\\nothing", 0));
+}
