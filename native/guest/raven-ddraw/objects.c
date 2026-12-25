@@ -256,3 +256,93 @@ void leave_view(view *from)
 	from->on = NULL;
 	view_release(&from->face);
 }
+
+static HRESULT place_view(view *to)
+{
+	const device *const on = to->on;
+	if (on && (to->about.dwX + (ULONGLONG)to->about.dwWidth > on->target->about.dwWidth || to->about.dwY + (ULONGLONG)to->about.dwHeight > on->target->about.dwHeight))
+		return DDERR_INVALIDPARAMS;
+	return D3D_OK;
+}
+static HRESULT WINAPI view_set(void *self, D3DVIEWPORT *about)
+{
+	view *const to = view_of(self);
+	if (!about || about->dwSize != sizeof *about)
+		return DDERR_INVALIDPARAMS;
+	if (!to->on)
+		return D3DERR_VIEWPORTHASNODEVICE;
+	ENTER;
+	const D3DVIEWPORT2 before = to->about;
+	const float wide = about->dvScaleX ? about->dwWidth / about->dvScaleX : 2, high = about->dvScaleY ? about->dwHeight / about->dvScaleY : 2;
+	/* The scale says how many pixels one unit has, around the middle. */
+	to->about = (D3DVIEWPORT2){sizeof to->about, about->dwX, about->dwY, about->dwWidth, about->dwHeight, -wide / 2, high / 2, wide, high, about->dvMinZ, about->dvMaxZ};
+	if (FAILED(place_view(to))) {
+		to->about = before;
+		ANSWER(DDERR_INVALIDPARAMS);
+	}
+	to->first = *about;
+	to->old = to->set = TRUE;
+	if (to->on->current == to)
+		use_view(to->on, to);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI view_get(void *self, D3DVIEWPORT *out)
+{
+	const view *const from = view_of(self);
+	if (!out || out->dwSize != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	if (!from->on)
+		return D3DERR_VIEWPORTHASNODEVICE;
+	if (!from->set)
+		return D3DERR_VIEWPORTDATANOTSET;
+	const D3DVIEWPORT2 *const about = &from->about;
+	*out = from->old ? from->first : (D3DVIEWPORT){sizeof *out, about->dwX, about->dwY, about->dwWidth, about->dwHeight, about->dvClipWidth ? about->dwWidth / about->dvClipWidth : 0,
+		about->dvClipHeight ? about->dwHeight / about->dvClipHeight : 0, about->dvClipX + about->dvClipWidth, about->dvClipY, about->dvMinZ, about->dvMaxZ};
+	return D3D_OK;
+}
+static HRESULT WINAPI view_set_2(void *self, D3DVIEWPORT2 *about)
+{
+	view *const to = view_of(self);
+	if (!about || about->dwSize != sizeof *about)
+		return DDERR_INVALIDPARAMS;
+	if (!to->on)
+		return D3DERR_VIEWPORTHASNODEVICE;
+	ENTER;
+	const D3DVIEWPORT2 before = to->about;
+	to->about = *about;
+	if (FAILED(place_view(to))) {
+		to->about = before;
+		ANSWER(DDERR_INVALIDPARAMS);
+	}
+	to->old = FALSE;
+	to->set = TRUE;
+	if (to->on->current == to)
+		use_view(to->on, to);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI view_get_2(void *self, D3DVIEWPORT2 *out)
+{
+	const view *const from = view_of(self);
+	if (!out || out->dwSize != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	if (!from->on)
+		return D3DERR_VIEWPORTHASNODEVICE;
+	if (!from->set)
+		return D3DERR_VIEWPORTDATANOTSET;
+	*out = from->about;
+	return D3D_OK;
+}
+
+/* The device as it is while something is done in this viewport, which may not be the current one. */
+static view *borrow_device(view *with)
+{
+	view *const before = with->on->current;
+	if (before != with)
+		use_view(with->on, with);
+	return before;
+}
+static void give_back(view *with, view *before)
+{
+	if (before != with)
+		use_view(with->on, before);
+}
