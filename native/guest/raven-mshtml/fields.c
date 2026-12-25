@@ -979,3 +979,89 @@ const member input_members[] = {
 	{L"setSelectionRange", .call = set_selection},
 	{L"createTextRange", .call = field_range},
 	{0}};
+
+const member textarea_members[] = {
+	{L"type", get_type},
+	{L"value", get_value, put_value},
+	{L"defaultValue", get_default_value, put_default_value},
+	{L"form", get_form},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"rows", .attribute = L"rows", .kind = AS_NUMBER, .otherwise = 2},
+	{L"cols", .attribute = L"cols", .kind = AS_NUMBER, .otherwise = 20},
+	{L"wrap", .attribute = L"wrap", .kind = AS_TEXT},
+	{L"readOnly", .attribute = L"readonly", .kind = AS_FLAG},
+	{L"select", .call = select_text},
+	{L"selectionStart", get_selection_start},
+	{L"selectionEnd", get_selection_end},
+	{L"setSelectionRange", .call = set_selection},
+	{L"createTextRange", .call = field_range},
+	{0}};
+
+const member button_members[] = {
+	{L"type", get_type, put_type},
+	{L"value", .attribute = L"value", .kind = AS_TEXT},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"form", get_form},
+	{L"createTextRange", .call = field_range},
+	{0}};
+
+static HRESULT label_form(object *self, VARIANT *out)
+{
+	node *const field = find_by_id(of(self)->page, attribute_of(of(self), L"for"), FALSE);
+	return give_node(out, field ? form_of(field) : NULL);
+}
+
+const member label_members[] = {{L"htmlFor", .attribute = L"for", .kind = AS_TEXT}, {L"form", label_form}, {0}};
+
+/* ---- lists as objects ---- */
+
+static HRESULT get_options(object *self, VARIANT *out) { return give_shared(out, self); }
+static HRESULT get_index(object *self, VARIANT *out) { return give_number(out, select_index(of(self))); }
+
+static HRESULT put_index(object *self, VARIANT *value)
+{
+	set_select_index(of(self), number_of(value, -1));
+	return S_OK;
+}
+
+static HRESULT get_select_length(object *self, VARIANT *out) { return give_number(out, select_length(of(self))); }
+
+static HRESULT put_select_length(object *self, VARIANT *value)
+{
+	int length = select_length(of(self));
+	const int wanted = number_of(value, length);
+	while (length > wanted && length > 0)
+		node_remove(select_option(of(self), --length));
+	for (; length < wanted && length < 10000; ++length) {
+		node *const made = node_create(of(self)->page, NODE_ELEMENT, L"option");
+		if (!made)
+			break;
+		node_insert(of(self), made, NULL);
+		object_drop(&made->base);
+	}
+	return S_OK;
+}
+
+static HRESULT add_option(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const option = count ? node_of(args) : NULL;
+	node *before = NULL;
+	if (!is_tag(option, L"option") && !is_tag(option, L"optgroup"))
+		return E_INVALIDARG;
+	if (!is_missing(args, count, 1) && args[1].vt != VT_NULL)
+		before = node_of(args + 1) ? node_of(args + 1) : select_option(of(self), number_of(args + 1, -1));
+	node_insert(before ? before->parent : of(self), option, before);
+	return S_OK;
+}
+
+static HRESULT remove_option(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const option = is_missing(args, count, 0) ? NULL : select_option(of(self), number_of(args, -1));
+	if (option) {
+		const int chosen = select_index(of(self)), index = number_of(args, -1);
+		node_remove(option);
+		if (of(self)->changed && index <= chosen)
+			of(self)->chosen = index == chosen ? -1 : chosen - 1;
+	}
+	return S_OK;
+}
