@@ -36,6 +36,7 @@
         "native/guest/raven-advpack/files.c",
         "native/guest/raven-advpack/install.c",
         "native/guest/raven-advpack/misc.c",
+        "native/guest/raven-amstream/amstream.h",
         "native/guest/raven-appx/appx.h",
         "native/guest/raven-appx/archive.c",
         "native/guest/raven-appx/blockmap.c",
