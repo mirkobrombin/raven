@@ -273,7 +273,7 @@ static BOOL fire_before(browser *control, BSTR address, const VARIANT *flags, co
 	V_I4(&number) = V_VT(given(flags)) == VT_I4 ? V_I4(given(flags)) : 0;
 	V_VT(&arguments[0]) = VT_BYREF | VT_BOOL;
 	V_BOOLREF(&arguments[0]) = &cancel;
-	VARIANT *by_reference[5] = {&headers, &data, &frame, &flags, &url};
+	VARIANT *by_reference[5] = {&values[0], &values[1], &values[2], &number, &url};
 	for (int i = 0; i < 5; i++) {
 		V_VT(&arguments[i + 1]) = VT_BYREF | VT_VARIANT;
 		V_VARIANTREF(&arguments[i + 1]) = by_reference[i];
@@ -281,7 +281,66 @@ static BOOL fire_before(browser *control, BSTR address, const VARIANT *flags, co
 	V_VT(&arguments[6]) = VT_DISPATCH;
 	V_DISPATCH(&arguments[6]) = (IDispatch *)&control->IWebBrowser2_iface;
 	fire(control, DISPID_BEFORENAVIGATE2, arguments, 7);
+	/* The older set takes the address, the flags, the frame, the body, the headers and the answer, by value. */
+	VARIANT older[6] = {values[0], arguments[0], values[1], values[2], number, url};
+	fire_at(control, POINT_EVENTS, DISPID_BEFORENAVIGATE, older, 6);
 	return cancel != VARIANT_FALSE;
+}
+
+static void fire_failed(browser *control, HRESULT status)
+{
+	VARIANT url, frame, code, arguments[5];
+	VARIANT_BOOL cancel = VARIANT_FALSE;
+	V_VT(&url) = VT_BSTR;
+	V_BSTR(&url) = control->location;
+	V_VT(&frame) = VT_EMPTY;
+	V_VT(&code) = VT_I4;
+	V_I4(&code) = status;
+	V_VT(&arguments[0]) = VT_BYREF | VT_BOOL;
+	V_BOOLREF(&arguments[0]) = &cancel;
+	VARIANT *by_reference[3] = {&code, &frame, &url};
+	for (int i = 0; i < 3; i++) {
+		V_VT(&arguments[i + 1]) = VT_BYREF | VT_VARIANT;
+		V_VARIANTREF(&arguments[i + 1]) = by_reference[i];
+	}
+	V_VT(&arguments[4]) = VT_DISPATCH;
+	V_DISPATCH(&arguments[4]) = (IDispatch *)&control->IWebBrowser2_iface;
+	fire(control, DISPID_NAVIGATEERROR, arguments, 5);
+}
+
+/* A page asks for a window of its own: the host gives a browser for it or refuses, and otherwise the system's browser opens it. */
+static HRESULT open_window(browser *control, BSTR address)
+{
+	VARIANT arguments[5];
+	VARIANT_BOOL cancel = VARIANT_FALSE;
+	IDispatch *made = NULL;
+	IWebBrowser2 *other;
+	V_VT(&arguments[0]) = VT_BSTR;
+	V_BSTR(&arguments[0]) = address;
+	V_VT(&arguments[1]) = VT_BSTR;
+	V_BSTR(&arguments[1]) = control->location;
+	V_VT(&arguments[2]) = VT_I4;
+	V_I4(&arguments[2]) = 0;
+	V_VT(&arguments[3]) = VT_BYREF | VT_BOOL;
+	V_BOOLREF(&arguments[3]) = &cancel;
+	V_VT(&arguments[4]) = VT_BYREF | VT_DISPATCH;
+	V_DISPATCHREF(&arguments[4]) = &made;
+	fire(control, DISPID_NEWWINDOW3, arguments, 5);
+	if (!cancel && !made)
+		fire(control, DISPID_NEWWINDOW2, arguments + 3, 2);
+	HRESULT status = S_OK;
+	if (!cancel && made && SUCCEEDED(IDispatch_QueryInterface(made, &web_browser2_iid, (void **)&other))) {
+		VARIANT url;
+		V_VT(&url) = VT_BSTR;
+		V_BSTR(&url) = address;
+		status = IWebBrowser2_Navigate2(other, &url, NULL, NULL, NULL, NULL);
+		IWebBrowser2_Release(other);
+	} else if (!cancel) {
+		status = (INT_PTR)ShellExecuteW(control->window, L"open", address, NULL, NULL, SW_SHOWNORMAL) > 32 ? S_OK : E_FAIL;
+	}
+	if (made)
+		IDispatch_Release(made);
+	return status;
 }
 
 static void set_location(browser *control, BSTR text)
@@ -289,9 +348,11 @@ static void set_location(browser *control, BSTR text)
 	SysFreeString(control->location);
 	control->location = text;
 	control->pending = TRUE;
+	control->announced = FALSE;
 }
 
-static HRESULT navigate(browser *control, const WCHAR *address)
+/* The address joins those gone through after the one the control is at, and those that came after are forgotten. */
+static void visit(browser *control, const WCHAR *address)
 {
 	BSTR text = SysAllocString(address && *address ? address : L"about:blank");
 	if (!text)
