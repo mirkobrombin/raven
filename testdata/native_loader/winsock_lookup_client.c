@@ -88,6 +88,24 @@ static int connections(void)
 		return 27;
 	closesocket(shared);
 	closesocket(caller);
+	/* The second address of the list is the one that listens. */
+	struct sockaddr_in6 both[2] = {{AF_INET6}, {AF_INET6}};
+	for (int index = 0; index < 2; ++index) {
+		both[index].sin6_port = index ? name.sin_port : htons(1);
+		both[index].sin6_addr.s6_addr[10] = both[index].sin6_addr.s6_addr[11] = 0xff;
+		*(ULONG *)(both[index].sin6_addr.s6_addr + 12) = loopback;
+	}
+	struct {
+		INT count;
+		SOCKET_ADDRESS list[2];
+	} addresses = {2, {{(struct sockaddr *)&both[0], sizeof(both[0])}, {(struct sockaddr *)&both[1], sizeof(both[1])}}};
+	struct sockaddr_in6 reached = {0};
+	DWORD reached_size = sizeof(reached), off = 0;
+	const SOCKET lister = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+	if (lister != INVALID_SOCKET && !setsockopt(lister, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof(off)) &&
+		(!WSAConnectByList(lister, (SOCKET_ADDRESS_LIST *)&addresses, NULL, NULL, &reached_size, (struct sockaddr *)&reached, NULL, NULL) || reached.sin6_port != name.sin_port))
+		return 28;
+	closesocket(lister);
 	closesocket(listener);
 	return 0;
 }

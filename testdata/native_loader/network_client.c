@@ -37,6 +37,12 @@ int raven_entry(void)
 	const MIB_IPADDRTABLE *addresses = (const MIB_IPADDRTABLE *)buffer;
 	if (GetIpAddrTable((MIB_IPADDRTABLE *)buffer, &size, TRUE) != NO_ERROR || size != 4 + addresses->dwNumEntries * sizeof(MIB_IPADDRROW))
 		return 2;
+	MIB_IPADDRTABLE *given = NULL;
+	DWORD(WINAPI *from_stack)(MIB_IPADDRTABLE **, BOOL, HANDLE, DWORD) =
+		(void *)GetProcAddress(GetModuleHandleW(L"iphlpapi.dll"), "AllocateAndGetIpAddrTableFromStack");
+	if (!from_stack || from_stack(&given, TRUE, GetProcessHeap(), 0) || !given || given->dwNumEntries != addresses->dwNumEntries ||
+		given->table[0].dwAddr != addresses->table[0].dwAddr || !HeapFree(GetProcessHeap(), 0, given))
+		return 90;
 	DWORD index = 0;
 	for (DWORD at = 0; at < addresses->dwNumEntries; ++at)
 		if (addresses->table[at].dwAddr == loopback && addresses->table[at].dwMask == 0xff)

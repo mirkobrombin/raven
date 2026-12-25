@@ -10,7 +10,7 @@ foreach(name kernel32.dll!CreateFileW kernel32.dll!CreateFileA kernel32.dll!GetS
 		message(FATAL_ERROR "${name} is not listed as answered")
 	endif()
 endforeach()
-if("kernel32.dll!BaseFlushAppcompatCache" IN_LIST served)
+if("kernel32.dll!BaseDumpAppcompatCacheWorker" IN_LIST served)
 	message(FATAL_ERROR "a function nothing answers is listed")
 endif()
 list(LENGTH served count)

@@ -100,11 +100,11 @@ unsigned int raven_entry(void)
 	if (!same_wide(wide, L"   9|9  |xy|1  "))
 		return 10;
 	wsprintfW(wide, L"%hd|%hu|%s", 0x18001, 0x18001, (WCHAR *)NULL);
-	if (!same_wide(wide, L"-32767|32769|(null)"))
+	if (!same_wide(wide, L"-32767|98305|(null)"))
 		return 11;
-	/* A conversion it does not know ends the text. */
+	/* Of a conversion it does not know the letter is written. */
 	length = wsprintfW(wide, L"100%% %q tail", 1);
-	if (!same_wide(wide, L"100% ") || length != 5)
+	if (!same_wide(wide, L"100% q tail") || length != 11)
 		return 12;
 	/* wsprintf writes 1024 characters at most, with the terminator. */
 	for (int at = 0; at < 2000; ++at)

@@ -109,11 +109,14 @@ static int temp_names(void)
 extern int __stdio_common_vsprintf(unsigned long long, char *, size_t, const char *, void *, __builtin_va_list);
 extern int __stdio_common_vsscanf(unsigned long long, const char *, size_t, const char *, void *, __builtin_va_list);
 
+/* Exact halves go to the even digit only when the caller asks for it, as programs built with a current Windows SDK do. */
+#define PRINT_EVEN_HALVES 0x20
+
 static int print_float(char *buffer, const char *text, ...)
 {
 	__builtin_va_list arguments;
 	__builtin_va_start(arguments, text);
-	int result = __stdio_common_vsprintf(0, buffer, 128, text, 0, arguments);
+	int result = __stdio_common_vsprintf(PRINT_EVEN_HALVES, buffer, 128, text, 0, arguments);
 	__builtin_va_end(arguments);
 	return result;
 }
