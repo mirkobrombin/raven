@@ -90,3 +90,45 @@ typedef struct image {
 } image;
 
 extern DWORD symbol_options;
+
+/* memory.c */
+void *grab(SIZE_T size);
+void release(void *pointer);
+void *append(table *list, size_t size);
+void *keep(block **memory, size_t size);
+char *keep_text(block **memory, const char *text, size_t length);
+void drop_blocks(block **memory);
+BOOL set_error(DWORD error);
+size_t length_of(const char *text);
+int same_text(const char *left, const char *right, int sensitive);
+size_t copy_text(char *to, size_t room, const char *from);
+void copy_wide(WCHAR *to, size_t room, const WCHAR *from);
+void to_wide(WCHAR *to, int room, const char *from);
+void to_ansi(char *to, int room, const WCHAR *from);
+WCHAR *wide_copy(const char *text);
+const WCHAR *file_part(const WCHAR *path);
+BYTE *map_file(const WCHAR *path, HANDLE file, DWORD *size);
+void sort_items(void *items, size_t count, size_t size, int (*compare)(const void *, const void *));
+
+/* image.c */
+BOOL image_open(image *from);
+BOOL image_read(const image *from, DWORD rva, void *out, DWORD size);
+BOOL image_text(const image *from, DWORD rva, char *out, DWORD size);
+
+/* module.c */
+session *session_of(HANDLE process);
+void lock_symbols(void);
+void unlock_symbols(void);
+module *module_at(session *of, DWORD64 address);
+module *module_named(session *of, const char *name, size_t length);
+void load_symbols(session *of, module *one);
+
+/* pdb.c */
+BOOL load_pdb(module *one, const WCHAR *path);
+BOOL pdb_identity(const BYTE *view, DWORD size, GUID *guid, DWORD *signature, DWORD *age);
+
+/* files.c */
+BOOL find_pdb(const session *of, const module *one, WCHAR *found);
+
+/* query.c */
+BOOL match_text(const char *text, const char *mask, int sensitive);
