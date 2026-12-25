@@ -186,3 +186,100 @@ typedef struct event {
 		} marker;
 	};
 } event;
+
+enum { NO_FILTER = 0xff };
+typedef struct track {
+	float volume;
+	BYTE filter, q;
+	WORD frequency;
+	codes curves;
+	BYTE count;
+	event *events;
+} track;
+
+typedef struct sound {
+	UINT32 code;
+	WORD category;
+	float volume;
+	SHORT pitch;
+	BYTE priority, track_count;
+	codes curves, presets;
+	track *tracks;
+} sound;
+
+typedef struct cue_choice {
+	odds odds;
+	sound *sound;
+	float low, high;
+	UINT32 linger;
+} cue_choice;
+
+enum { LIMIT_FAILS, LIMIT_QUEUES, LIMIT_REPLACES_OLDEST, LIMIT_REPLACES_QUIETEST, LIMIT_REPLACES_LOWEST };
+typedef struct cue_data {
+	const char *name;
+	BYTE limit, behaviour, order, instances;
+	WORD fade_in, fade_out;
+	BOOL interactive;
+	WORD variable, count, last;
+	cue_choice *choices;
+} cue_data;
+
+struct xact_sound_bank {
+	xact_sound_bank_face face;
+	xact_engine *engine;
+	xact_sound_bank *next;
+	arena *memory;
+	void *managed;
+	WORD cue_count, sound_count;
+	BYTE wave_bank_count;
+	const char **wave_banks;
+	cue_data *cues;
+	sound *sounds;
+	xact_cue *playing;
+};
+
+HRESULT read_sound_bank(xact_sound_bank *out, const void *data, UINT32 size);
+HRESULT make_sound_bank(xact_engine *engine, const void *data, UINT32 size, UINT32 flags, xact_sound_bank_face **out);
+void destroy_sound_bank(xact_sound_bank *gone);
+
+/* ---- wave banks ---- */
+
+struct xact_wave_bank {
+	xact_wave_bank_face face;
+	xact_engine *engine;
+	xact_wave_bank *next;
+	void *managed;
+	/* The whole bank in memory, or the file it is read from. */
+	const BYTE *data;
+	UINT32 size;
+	HANDLE file;
+	UINT32 file_offset;
+	DWORD flags, count;
+	char name[WAVE_NAME + 1];
+	xact_entry *entries;
+	char *names;
+	/* For each wave the bytes decoded after each of its packets. */
+	UINT32 **seek_tables, *seek_counts;
+};
+
+HRESULT make_memory_bank(xact_engine *engine, const void *data, UINT32 size, UINT32 flags, xact_wave_bank_face **out);
+HRESULT make_streaming_bank(xact_engine *engine, const xact_streaming *from, xact_wave_bank_face **out);
+void destroy_wave_bank(xact_wave_bank *gone);
+xact_wave_bank *bank_named(xact_engine *engine, const char *name);
+
+/* ---- waves ---- */
+
+/* The samples a wave plays: in memory, or in a file from which they are read a piece at a time. */
+typedef struct wave_source {
+	xact_entry entry;
+	const BYTE *data;
+	HANDLE file;
+	UINT32 file_offset;
+	const UINT32 *seek_table;
+	UINT32 seek_count;
+} wave_source;
+
+enum { PIECES = 3 };
+typedef struct wave_piece {
+	BYTE *memory;
+} wave_piece;
