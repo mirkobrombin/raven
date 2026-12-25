@@ -83,3 +83,66 @@ static void counts(const char *what)
 	note("%s: modes %d sizes %d media %d errors %d last %d [%S]\n", what, modes, sizes, media, errors, last_mode, shown_media);
 	modes = positions = sizes = media = errors = playing = 0;
 }
+
+static void state(HWND window)
+{
+	WCHAR text[300];
+	static const struct { const char *name; UINT message; } numbers[] = {{"id", MCIWNDM_GETDEVICEID}, {"start", MCIWNDM_GETSTART}, {"length", MCIWNDM_GETLENGTH}, {"end", MCIWNDM_GETEND}, {"zoom", MCIWNDM_GETZOOM},
+		{"volume", MCIWNDM_GETVOLUME}, {"speed", MCIWNDM_GETSPEED}, {"repeat", MCIWNDM_GETREPEAT}, {"active", MCIWNDM_GETACTIVETIMER}, {"inactive", MCIWNDM_GETINACTIVETIMER}, {"styles", MCIWNDM_GETSTYLES},
+		{"play", MCIWNDM_CAN_PLAY}, {"window", MCIWNDM_CAN_WINDOW}, {"record", MCIWNDM_CAN_RECORD}, {"save", MCIWNDM_CAN_SAVE}, {"eject", MCIWNDM_CAN_EJECT}, {"config", MCIWNDM_CAN_CONFIG}, {"palette", MCIWNDM_PALETTEKICK}};
+	for (int index = 0; index < (int)ARRAYSIZE(numbers); ++index)
+		{
+			note("%s", numbers[index].name);
+			note(" %d", (int)SendMessageW(window, numbers[index].message, 0, 0));
+			note(" ");
+		}
+	note("\n");
+	static const struct { const char *name; UINT message; } texts[] = {{"position", MCIWNDM_GETPOSITIONW}, {"mode", MCIWNDM_GETMODEW}, {"format", MCIWNDM_GETTIMEFORMATW}, {"file", MCIWNDM_GETFILENAMEW}, {"device", MCIWNDM_GETDEVICEW}, {"error", MCIWNDM_GETERRORW}};
+	for (int index = 0; index < (int)ARRAYSIZE(texts); ++index) {
+		text[0] = L'?', text[1] = 0;
+		note("%s", texts[index].name);
+		note(" %d", (int)SendMessageW(window, texts[index].message, ARRAYSIZE(text), (LPARAM)text));
+		/* The words for an error are Raven's own. */
+		note(" [%S]\n", texts[index].message == MCIWNDM_GETERRORW && text[0] ? L"words" : text);
+	}
+	static const struct { const char *name; UINT message; } places[] = {{"source", MCIWNDM_GET_SOURCE}, {"destination", MCIWNDM_GET_DEST}};
+	for (int index = 0; index < (int)ARRAYSIZE(places); ++index) {
+		RECT place = {-1, -1, -1, -1};
+		note("%s", places[index].name);
+		note(" %d", (int)SendMessageW(window, places[index].message, 0, (LPARAM)&place));
+		note(" %d %d %d %d\n", place.left, place.top, place.right, place.bottom);
+	}
+}
+
+static void ask(HWND window, const char *name, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	note("%s", name);
+	note(": %d", (int)SendMessageW(window, message, wide, lengthy));
+	note("\n");
+}
+
+static void words(HWND window, const WCHAR *command)
+{
+	WCHAR text[200] = L"?";
+	note("%S", command);
+	note(": %d", (int)SendMessageW(window, MCIWNDM_SENDSTRINGW, 0, (LPARAM)command));
+	note(" %d", (int)SendMessageW(window, MCIWNDM_RETURNSTRINGW, ARRAYSIZE(text), (LPARAM)text));
+	note(" [%S]\n", text);
+}
+
+static void empty(const char *what, DWORD style, const WCHAR *name)
+{
+	const HWND window = MCIWndCreateW(stage, NULL, style, name);
+	note("%s", what);
+	note(" made %d", window != NULL);
+	note(" style %x", (UINT)GetWindowLongW(window, GWL_STYLE));
+	note(" more %x", (UINT)GetWindowLongW(window, GWL_EXSTYLE));
+	note(" id %d", GetDlgCtrlID(window));
+	note("\n");
+	sides(what, window);
+	EnumChildWindows(window, child, (LPARAM)window);
+	counts(what);
+	state(window);
+	counts(what);
+	DestroyWindow(window);
+}
