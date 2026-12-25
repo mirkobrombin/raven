@@ -243,3 +243,77 @@ static HRESULT WINAPI range_embedded(ITfRangeACP *iface, TfEditCookie cookie, RE
 	*out = NULL;
 	return may_read(self->owner, cookie) ? CALL(self->owner->store, GetEmbedded, self->from, service, riid, out) : TF_E_NOLOCK;
 }
+
+static HRESULT WINAPI range_embed(ITfRangeACP *iface, TfEditCookie cookie, DWORD flags, IDataObject *object)
+{
+	range *const self = self_of(iface);
+	TS_TEXTCHANGE change;
+	if (!object)
+		return E_INVALIDARG;
+	if (!may_write(self->owner, cookie))
+		return TF_E_NOLOCK;
+	const HRESULT result = CALL(self->owner->store, InsertEmbedded, flags, self->from, self->to, object, &change);
+	if (SUCCEEDED(result)) {
+		context_moved(self->owner, &change);
+		self->from = change.acpStart;
+		self->to = change.acpNewEnd;
+	}
+	return result;
+}
+
+/* ---- its two ends ---- */
+
+static HRESULT WINAPI range_shift_start(ITfRangeACP *iface, TfEditCookie cookie, LONG wanted, LONG *passed, const TF_HALTCOND *halt)
+{
+	range *const self = self_of(iface);
+	if (!passed)
+		return E_INVALIDARG;
+	*passed = 0;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	const HRESULT result = walk(self->owner, &self->from, wanted, halt, passed);
+	self->to = max(self->to, self->from);
+	return result;
+}
+
+static HRESULT WINAPI range_shift_end(ITfRangeACP *iface, TfEditCookie cookie, LONG wanted, LONG *passed, const TF_HALTCOND *halt)
+{
+	range *const self = self_of(iface);
+	if (!passed)
+		return E_INVALIDARG;
+	*passed = 0;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	const HRESULT result = walk(self->owner, &self->to, wanted, halt, passed);
+	self->from = min(self->from, self->to);
+	return result;
+}
+
+static HRESULT other_end(const range *self, TfEditCookie cookie, ITfRange *with, TfAnchor anchor, LONG *out)
+{
+	const range *const other = range_of(self->owner, with);
+	if (!with)
+		return E_INVALIDARG;
+	if (!other)
+		return TF_E_NOTOWNEDRANGE;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	*out = anchor == TF_ANCHOR_START ? other->from : other->to;
+	return S_OK;
+}
+
+static HRESULT WINAPI range_start_to(ITfRangeACP *iface, TfEditCookie cookie, ITfRange *with, TfAnchor anchor)
+{
+	range *const self = self_of(iface);
+	const HRESULT result = other_end(self, cookie, with, anchor, &self->from);
+	self->to = max(self->to, self->from);
+	return result;
+}
+
+static HRESULT WINAPI range_end_to(ITfRangeACP *iface, TfEditCookie cookie, ITfRange *with, TfAnchor anchor)
+{
+	range *const self = self_of(iface);
+	const HRESULT result = other_end(self, cookie, with, anchor, &self->to);
+	self->from = min(self->from, self->to);
+	return result;
+}
