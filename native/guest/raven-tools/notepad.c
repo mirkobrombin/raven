@@ -710,3 +710,101 @@ static DWORD setting(const WCHAR *name, DWORD otherwise)
 	DWORD value, size = sizeof value;
 	return RegGetValueW(HKEY_CURRENT_USER, settings, name, RRF_RT_REG_DWORD, NULL, &value, &size) ? otherwise : value;
 }
+
+/* What follows the switches is the name as it stands, with blanks and all; ".txt" is added where nothing else is there. */
+static WCHAR *named_file(const WCHAR *line)
+{
+	DWORD size = length(line);
+	WCHAR *name;
+	while (size && blank(line[size - 1]))
+		--size;
+	if (*line == L'"') {
+		++line;
+		for (size = 0; line[size] && line[size] != L'"'; ++size)
+			;
+	}
+	if (!size)
+		return NULL;
+	name = duplicate(line, size);
+	if (GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES) {
+		const WCHAR *const last = last_part(name);
+		DWORD dot = 0;
+		while (last[dot] && last[dot] != L'.')
+			++dot;
+		if (!last[dot]) {
+			WCHAR *const longer = allocate((size + 5) * sizeof(WCHAR));
+			lstrcpyW(longer, name);
+			lstrcatW(longer, L".txt");
+			release(name);
+			name = longer;
+		}
+	}
+	return full_path(name);
+}
+
+int raven_tool_entry(void)
+{
+	const INITCOMMONCONTROLSEX controls = {sizeof controls, ICC_BAR_CLASSES};
+	const WCHAR *line = GetCommandLineW();
+	STARTUPINFOW about = {sizeof about};
+	WNDCLASSEXW kind = {sizeof kind};
+	BOOL print = FALSE, quoted = FALSE, printer = FALSE;
+	DWORD room = sizeof font_look.lfFaceName;
+	MSG message;
+	module = GetModuleHandleW(NULL);
+	start_tool();
+	InitCommonControlsEx(&controls);
+	for (; *line && (quoted || !blank(*line)); ++line)
+		if (*line == L'"')
+			quoted = !quoted;
+	for (;;) {
+		while (blank(*line))
+			++line;
+		if (*line != L'/' || !line[1])
+			break;
+		if (folded(line[1]) == L'P') {
+			print = TRUE;
+			printer = folded(line[2]) == L'T';
+		} else if (folded(line[1]) != L'A' && folded(line[1]) != L'W') {
+			break;
+		}
+		while (*line && !blank(*line))
+			++line;
+	}
+	font_look.lfHeight = (LONG)setting(L"lfHeight", (DWORD)-15);
+	font_look.lfWeight = FW_NORMAL;
+	font_look.lfCharSet = DEFAULT_CHARSET;
+	font_look.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
+	if (RegGetValueW(HKEY_CURRENT_USER, settings, L"lfFaceName", RRF_RT_REG_SZ, NULL, font_look.lfFaceName, &room))
+		lstrcpyW(font_look.lfFaceName, L"Consolas");
+	font = CreateFontIndirectW(&font_look);
+	wrap = setting(L"fWrap", FALSE) != 0;
+	search_message = RegisterWindowMessageW(FINDMSGSTRINGW);
+	kind.lpfnWndProc = window_proc;
+	kind.hInstance = module;
+	kind.hIcon = LoadIconW(NULL, (const WCHAR *)IDI_APPLICATION);
+	kind.hCursor = LoadCursorW(NULL, (const WCHAR *)IDC_ARROW);
+	kind.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+	kind.lpszClassName = L"Notepad";
+	RegisterClassExW(&kind);
+	if (!CreateWindowExW(0, L"Notepad", L"Untitled - Notepad", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 760, 520, NULL, make_menu(), module, NULL))
+		ExitProcess(1);
+	make_status(setting(L"StatusBar", TRUE) != 0);
+	WCHAR *const name = named_file(line);
+	if (print) {
+		/* "/pt file printer" names where it goes. */
+		struct Arguments arguments;
+		read_arguments(&arguments);
+		if (name && read_document(printer && arguments.count > 1 ? full_path(arguments.items[1]) : name))
+			print_document(FALSE, printer && arguments.count > 2 ? arguments.items[2] : NULL);
+		ExitProcess(0);
+	}
+	GetStartupInfoW(&about);
+	ShowWindow(window, about.dwFlags & STARTF_USESHOWWINDOW ? about.wShowWindow : SW_SHOWNORMAL);
+	UpdateWindow(window);
+	SetFocus(edit);
+	if (name)
+		open_or_make(name);
+	while (GetMessageW(&message, NULL, 0, 0) > 0) {
+		const UINT command = command_of(&message);
+		if (search && IsDialogMessageW(search, &message))
