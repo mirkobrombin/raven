@@ -575,3 +575,32 @@ static HRESULT load_nodes(loader *self, IXmlReader *from)
 	}
 	return FAILED(status) ? fail(adErrReadFile) : S_OK;
 }
+
+HRESULT load_recordset(recordset *self, IStream *from)
+{
+	loader load = {0};
+	IXmlReader *reader;
+	HRESULT status = CreateXmlReader(&reader_iid, (void **)&reader, NULL);
+	int index;
+	if (FAILED(status))
+		return status;
+	load.state = adRecUnmodified;
+	if (!(load.into = table_new()))
+		status = E_OUTOFMEMORY;
+	else if (SUCCEEDED(status = IXmlReader_SetInput(reader, (IUnknown *)from)))
+		status = load_nodes(&load, reader);
+	IXmlReader_Release(reader);
+	for (index = 0; index < load.name_count; ++index)
+		release_memory(load.names[index]);
+	release_memory(load.names);
+	if (SUCCEEDED(status) && !load.into->column_count)
+		status = fail(adErrReadFile);
+	if (FAILED(status)) {
+		table_drop(load.into);
+		return status;
+	}
+	load.into->described = TRUE;
+	self->cursor = adOpenStatic;
+	self->location = adUseClient;
+	return recordset_hold(self, load.into);
+}
