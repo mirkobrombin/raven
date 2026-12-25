@@ -153,3 +153,84 @@ std::u16string host_name(bool netbios)
 	}
 	return name;
 }
+
+// DsGetSpn(type, class, service, port, count, instances, ports, names, array): "class/instance[:port][/service]" for each instance, or for the
+// computer itself when none is given.
+void service_names(ApiCall &call, GuestAllocator &allocator, bool wide)
+{
+	constexpr uint32_t dns_host = 0, distinguished_host = 1, netbios_host = 2, domain = 3, netbios_domain = 4, service = 5;
+	const uint32_t type = call.u32(0);
+	const auto service_class = text_at(call, call[1], wide), service_name = text_at(call, call[2], wide);
+	const uint32_t count = uint16_t(call[4]);
+	if (type > service || service_class.empty() || !call[7] || !call[8] || (count && !call[5]) ||
+		(service_name.empty() && (type == domain || type == netbios_domain || type == service))) {
+		call.ret(error_invalid_parameter);
+		return;
+	}
+	call.store<uint32_t>(call[7], 0);
+	call.store_pointer(call[8], 0);
+	if (type == distinguished_host && !count) {
+		call.ret(error_no_such_domain);
+		return;
+	}
+	const size_t width = call.pointer_width();
+	const uint32_t names = std::max(1U, count);
+	RecordBlock block(width);
+	for (uint32_t index = 0; index < names; ++index) {
+		uint16_t port = uint16_t(call[3]);
+		auto instance = count ? text_at(call, call.load_pointer(call[5] + index * width), wide) : host_name(type == netbios_host);
+		if (count && call[6])
+			if (const auto own = call.load<uint16_t>(call[6] + index * 2))
+				port = own;
+		auto name = service_class + u"/" + instance;
+		if (port)
+			name += u":" + from_utf8(std::to_string(port));
+		if (type >= domain)
+			name += u"/" + service_name;
+		put_text(block, name, wide);
+	}
+	block.end();
+	const auto address = block.place(call, allocator);
+	call.store_pointer(call[8], address);
+	call.store<uint32_t>(call[7], address ? names : 0);
+	call.ret(address ? 0 : error_out_of_memory);
+}
+
+}
+
+void register_directory_service_api(ApiRegistry &registry, KernelContext &context)
+{
+	auto &allocator = context.allocator;
+	// A controller that is named does not answer; without one there is no domain to find it in. The binding is the last argument.
+	for (const auto &[stem, words] : {std::pair{"DsBind", 3}, std::pair{"DsBindWithCred", 4}, std::pair{"DsBindWithSpn", 5}, std::pair{"DsBindWithSpnEx", 6}})
+		for (const char *suffix : {"W", "A"})
+			registry.add(std::string(stem) + suffix, size_t(words), [words = size_t(words)](ApiCall &call) {
+				if (!call[words - 1]) {
+					call.ret(error_invalid_parameter);
+					return;
+				}
+				call.store_pointer(call[words - 1], 0);
+				call.ret(call[0] ? error_server_unavailable : error_no_such_domain);
+			});
+	// What works on a binding, of which there is none to give.
+	for (const auto &[stem, words] : {std::pair{"DsUnBind", 1}, std::pair{"DsListSites", 2}, std::pair{"DsListServersInSite", 3}, std::pair{"DsListDomainsInSite", 3},
+			std::pair{"DsListServersForDomainInSite", 4}, std::pair{"DsListInfoForServer", 3}, std::pair{"DsListRoles", 2}, std::pair{"DsWriteAccountSpn", 5},
+			std::pair{"DsGetDomainControllerInfo", 5}, std::pair{"DsMapSchemaGuids", 4}, std::pair{"DsReplicaSync", 4}, std::pair{"DsRemoveDsDomain", 2}})
+		for (const char *suffix : {"W", "A"})
+			registry.add(std::string(stem) + suffix, size_t(words), [](ApiCall &call) { call.ret(error_invalid_handle); });
+	registry.add("DsReplicaGetInfoW", 5, [](ApiCall &call) { call.ret(error_invalid_handle); });
+	for (const bool wide : {true, false}) {
+		registry.add(wide ? "DsCrackNamesW" : "DsCrackNamesA", 7, [&allocator, wide](ApiCall &call) { crack_names(call, allocator, wide); });
+		registry.add(wide ? "DsGetSpnW" : "DsGetSpnA", 9, [&allocator, wide](ApiCall &call) { service_names(call, allocator, wide); });
+		registry.add(wide ? "DsFreeNameResultW" : "DsFreeNameResultA", 1, [&allocator](ApiCall &call) {
+			if (call[0])
+				allocator.release(call[0]);
+		});
+		registry.add(wide ? "DsFreeSpnArrayW" : "DsFreeSpnArrayA", 2, [&allocator](ApiCall &call) {
+			if (call[1])
+				allocator.release(call[1]);
+		});
+	}
+}
+
+}
