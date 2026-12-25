@@ -156,3 +156,78 @@ static LRESULT CALLBACK answer_box(int code, WPARAM wparam, LPARAM lparam)
 	EndDialog(window, IDOK);
 	return 0;
 }
+
+static void boxes(void)
+{
+	int (WINAPIV *const wide)(HINSTANCE, HWND, LPCWSTR, LPCWSTR, UINT, ...) = call("ShellMessageBoxW", 182);
+	int (WINAPIV *const narrow)(HINSTANCE, HWND, LPCSTR, LPCSTR, UINT, ...) = call("ShellMessageBoxA", 183);
+	const HWND owner = CreateWindowExW(0, L"STATIC", L"Owner", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, NULL, NULL);
+	const HHOOK hook = SetWindowsHookExW(WH_CBT, answer_box, NULL, GetCurrentThreadId());
+	if (!wide || !narrow)
+		return;
+	note(" answer %d\n", wide(NULL, NULL, L"%1 has %2!d! files", L"Title", MB_OK, L"The folder", 7));
+	note(" answer %d\n", narrow(NULL, owner, "%1 has %2!d! files", "Title", MB_OK, "The folder", 7));
+	note(" answer %d\n", wide(NULL, owner, L"plain", NULL, MB_OK));
+	note(" answer %d\n", wide(NULL, NULL, L"plain", NULL, MB_OK));
+	note(" answer %d\n", narrow(NULL, owner, "plain", NULL, MB_OK));
+	note(" answer %d\n", wide(NULL, NULL, MAKEINTRESOURCEW(1), L"Title", MB_OK));
+	UnhookWindowsHookEx(hook);
+	DestroyWindow(owner);
+}
+
+static void show_icon(const char *what, HICON icon)
+{
+	ICONINFO info = {0};
+	BITMAP image = {0};
+	const BOOL real = (UINT_PTR)icon > 1 && GetIconInfo(icon, &info);
+	if (real) {
+		GetObjectW(info.hbmMask, sizeof image, &image);
+		DeleteObject(info.hbmMask);
+		if (info.hbmColor)
+			DeleteObject(info.hbmColor);
+	}
+	note("%s %d", what, real ? (int)image.bmWidth : -(int)(UINT_PTR)icon);
+	if (real)
+		DestroyIcon(icon);
+}
+
+static void icons(void)
+{
+	HICON (WINAPI *const extract)(HINSTANCE, LPCSTR, UINT) = call("ExtractIconA", 0);
+	HRESULT (WINAPI *const by_default)(LPCSTR, int, UINT, HICON *, HICON *, UINT) = call("SHDefExtractIconA", 0);
+	UINT (WINAPI *const several)(LPCWSTR, int, int, int, HICON *, UINT *, UINT, UINT) = call("SHExtractIconsW", 0);
+	HICON (WINAPI *const copied)(HINSTANCE, HICON) = call("DuplicateIcon", 0);
+	HICON (WINAPI *const associated)(HINSTANCE, LPWSTR, WORD *) = call("ExtractAssociatedIconW", 0);
+	WCHAR file[MAX_PATH];
+	HICON large = NULL, small = NULL, got[2] = {NULL};
+	UINT ids[2] = {0};
+	WORD index = 0;
+	if (!extract || !by_default || !several || !copied || !associated)
+		return;
+	note("text file %d missing %d\n", -(int)(UINT_PTR)extract(NULL, "C:\\Windows\\win.ini", 0), -(int)(UINT_PTR)extract(NULL, "C:\\no such file", 0));
+	show_icon("first", extract(NULL, "shell32.dll", 0));
+	note(" some %d\n", (int)(UINT_PTR)extract(NULL, "shell32.dll", (UINT)-1) > 1);
+	const HRESULT result = by_default("shell32.dll", 0, 0, &large, &small, MAKELONG(48, 24));
+	note("default %x", result);
+	show_icon(" large", large);
+	show_icon(" small", small);
+	note(" missing %x\n", by_default("C:\\no such file", 0, 0, &large, &small, MAKELONG(48, 24)));
+	const UINT count = several(L"shell32.dll", 0, 32, 32, got, ids, 1, 0);
+	note("several %u", count);
+	show_icon(" one", got[0]);
+	note("\n");
+	show_icon("copy", copied(NULL, LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION)));
+	note("\n");
+	GetModuleFileNameW(NULL, file, MAX_PATH);
+	index = 0;
+	const HICON own = associated(NULL, file, &index);
+	show_icon("own", own);
+	note(" index %d\n", index);
+	lstrcpyW(file, L"C:\\no such file.zzz");
+	index = 0;
+	const HICON none = associated(NULL, file, &index);
+	show_icon("missing", none);
+	note(" index %d [%S]\n", index, file);
+}
+
+/* ---- the older names ---- */
