@@ -642,3 +642,101 @@ public:
 		_Init(nullptr, _Closefl);
 		return this;
 	}
+
+protected:
+	enum _Initfl { _Newfl, _Openfl, _Closefl };
+	void _Init(FILE *file, _Initfl why)
+	{
+		static mbstate_t _Stinit;
+		if (why == _Newfl) {
+			new (&local_) locale;
+			pending_ = nullptr;
+		}
+		closes_ = why == _Openfl;
+		base::_Init();
+		delete pending_;
+		pending_ = nullptr;
+		file_ = file;
+		codes_ = nullptr;
+		first_state_ = state_ = _Stinit;
+	}
+	void _Initcvt()
+	{
+		codes_ = &use_facet<codes>(base::getloc());
+		local_ = base::getloc();
+		if (codes_->always_noconv())
+			codes_ = nullptr;
+		else if (!pending_)
+			pending_ = new string;
+	}
+	virtual I overflow(I letter = T::eof())
+	{
+		if (T::eq_int_type(T::eof(), letter))
+			return T::not_eof(letter);
+		if (!file_)
+			return T::eof();
+		const E value = T::to_char_type(letter);
+		if (!codes_)
+			return raven_write(file_, value) ? letter : T::eof();
+		char bytes[16], *end;
+		const E *next;
+		switch (codes_->out(state_, &value, &value + 1, next, bytes, bytes + sizeof bytes, end)) {
+		case codecvt_base::noconv: return raven_write(file_, value) ? letter : T::eof();
+		case codecvt_base::error: return T::eof();
+		default:
+			for (const char *at = bytes; at != end; ++at)
+				if (!raven_write(file_, *at))
+					return T::eof();
+			return letter;
+		}
+	}
+	virtual I pbackfail(I letter = T::eof())
+	{
+		E *const next = base::gptr();
+		if (next && base::eback() < next && (T::eq_int_type(T::eof(), letter) || T::eq_int_type(T::to_int_type(next[-1]), letter))) {
+			base::_Gndec();
+			return T::not_eof(letter);
+		}
+		if (!file_ || T::eq_int_type(T::eof(), letter))
+			return T::eof();
+		if (!codes_)
+			return raven_unread(file_, T::to_char_type(letter)) ? letter : T::eof();
+		if (!pending_->size())
+			return T::eof();
+		for (size_t at = pending_->size(); at--;)
+			raven_unread(file_, (*static_cast<const string *>(pending_))[at]);
+		pending_->erase();
+		state_ = first_state_;
+		return letter;
+	}
+	virtual I underflow()
+	{
+		if (base::gptr() && base::gptr() < base::egptr())
+			return T::to_int_type(*base::gptr());
+		const I letter = uflow();
+		if (!T::eq_int_type(T::eof(), letter))
+			own::pbackfail(letter);
+		return letter;
+	}
+	virtual I uflow()
+	{
+		if (base::gptr() && base::gptr() < base::egptr())
+			return T::to_int_type(*base::_Gninc());
+		if (!file_)
+			return T::eof();
+		E value;
+		if (!codes_)
+			return raven_read(file_, value) ? T::to_int_type(value) : T::eof();
+		first_state_ = state_;
+		pending_->erase();
+		for (char byte; raven_read(file_, byte);) {
+			pending_->append(1, byte);
+			const string &bytes = *pending_;
+			const char *next;
+			E *end;
+			state_ = first_state_;
+			switch (codes_->in(state_, bytes.c_str(), bytes.c_str() + bytes.size(), next, &value, &value + 1, end)) {
+			case codecvt_base::noconv: return T::to_int_type(E(static_cast<unsigned char>(byte)));
+			case codecvt_base::error: return T::eof();
+			default:
+				if (end != &value)
