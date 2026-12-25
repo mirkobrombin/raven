@@ -345,3 +345,62 @@ static HWND run_commands(const request *asked)
 	case HH_DISPLAY_TEXT_POPUP:
 	case HH_TP_HELP_CONTEXTMENU:
 	case HH_TP_HELP_WM_HELP:
+		result = run_popup(asked, one, topic);
+		break;
+	}
+	close_book(one);
+	release_memory(file);
+	release_memory(topic);
+	release_memory(window);
+	return result;
+}
+
+/* ---- the thread of the windows ---- */
+
+static LRESULT CALLBACK desk_proc(HWND handle, UINT message, WPARAM word, LPARAM value)
+{
+	if (message == RUN_REQUEST) {
+		request *const asked = (request *)value;
+		asked->result = run_commands(asked);
+		return 0;
+	}
+	return DefWindowProcW(handle, message, word, value);
+}
+
+static DWORD WINAPI run_windows(void *ready)
+{
+	WNDCLASSW kind = {0, desk_proc, 0, 0, module, NULL, NULL, NULL, NULL, L"RavenHelpDesk"};
+	const HRESULT started = OleInitialize(NULL);
+	MSG message;
+	RegisterClassW(&kind);
+	desk = CreateWindowExW(0, kind.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, module, NULL);
+	SetEvent((HANDLE)ready);
+	while (desk && GetMessageW(&message, NULL, 0, 0) > 0)
+		if (!window_key(&message)) {
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+	if (SUCCEEDED(started))
+		OleUninitialize();
+	return 0;
+}
+
+static BOOL start_thread(void)
+{
+	static SRWLOCK lock = SRWLOCK_INIT;
+	AcquireSRWLockExclusive(&lock);
+	if (!desk) {
+		const HANDLE ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+		HMODULE kept;
+		HANDLE made;
+		/* The library stays as long as its thread runs, whatever the program unloads. */
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (const WCHAR *)run_windows, &kept);
+		if ((made = CreateThread(NULL, 0, run_windows, ready, 0, &thread))) {
+			WaitForSingleObject(ready, INFINITE);
+			CloseHandle(made);
+		}
+		CloseHandle(ready);
+	}
+	ReleaseSRWLockExclusive(&lock);
+	return desk != NULL;
+}
