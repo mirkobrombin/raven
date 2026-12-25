@@ -387,6 +387,96 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint32_t>(call[2], allowed);
 		call.ret(0);
 	});
+	// GetAuditedPermissionsFromAcl(list, trustee, audited when granted, audited when refused), from the audit entries of a system list.
+	registry.add("GetAuditedPermissionsFromAclW", 4, [trustee_sids](ApiCall &call) {
+		constexpr uint8_t audit_entry = 2, inherit_only = 8, successful = 0x40, failed = 0x80;
+		if (!call[0] || !call[2] || !call[3]) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto names = trustee_sids(call);
+		if (names.empty())
+			return;
+		uint32_t granted = 0, refused = 0;
+		uint64_t at = call[0] + 8;
+		for (uint16_t left = call.load<uint16_t>(call[0] + 4); left; --left) {
+			const auto head = call.read(at, 8);
+			uint16_t size = 0;
+			uint32_t mask = 0;
+			std::memcpy(&size, head.data() + 2, 2);
+			std::memcpy(&mask, head.data() + 4, 4);
+			if (head[0] == audit_entry && !(head[1] & inherit_only) && std::find(names.begin(), names.end(), sid_at(call, at + 8)) != names.end()) {
+				granted |= head[1] & successful ? mask : 0;
+				refused |= head[1] & failed ? mask : 0;
+			}
+			at += size;
+		}
+		call.store<uint32_t>(call[2], granted);
+		call.store<uint32_t>(call[3], refused);
+		call.ret(0);
+	});
+	// AdjustTokenGroups(token, reset, new state, size, previous state, needed): every group of the user's token is mandatory, so none can be
+	// turned off, and turning on what is on changes nothing. The previous state holds the groups changed, none.
+	registry.add("AdjustTokenGroups", 6, [&registry, &objects](ApiCall &call) {
+		constexpr uint32_t adjust_groups = 0x40, token_groups = 2, enabled = 4, not_all_assigned = 1300, cannot_disable_mandatory = 1310;
+		if (!objects.object_as<AccessToken>(call[0])) {
+			call.fail(error_invalid_handle);
+			return;
+		}
+		if (!(objects.access_of(call[0]) & adjust_groups)) {
+			call.fail(error_access_denied);
+			return;
+		}
+		const size_t width = call.pointer_width(), entry_size = 2 * width;
+		uint32_t outcome = 0;
+		if (!call.u32(1) && call[2]) {
+			const auto needed = call.lend(std::vector<uint8_t>(4));
+			serve(registry, call, "GetTokenInformation", {call[0], token_groups, 0, 0, needed});
+			const uint32_t size = call.load<uint32_t>(needed);
+			const auto held = call.lend(std::vector<uint8_t>(size));
+			std::vector<std::vector<uint8_t>> groups;
+			if (serve(registry, call, "GetTokenInformation", {call[0], token_groups, held, size, needed}))
+				for (uint32_t index = 0; index < call.load<uint32_t>(held); ++index)
+					groups.push_back(sid_at(call, call.load_pointer(held + width + index * entry_size)));
+			const uint32_t count = call.load<uint32_t>(call[2]);
+			for (uint32_t index = 0; index < count; ++index) {
+				const uint64_t entry = call[2] + width + index * entry_size;
+				if (std::find(groups.begin(), groups.end(), sid_at(call, call.load_pointer(entry))) == groups.end())
+					outcome = not_all_assigned;
+				else if (!(call.load<uint32_t>(entry + width) & enabled)) {
+					call.fail(cannot_disable_mandatory);
+					return;
+				}
+			}
+		}
+		if (call[4]) {
+			const uint32_t needed = uint32_t(width);
+			if (call[5])
+				call.store<uint32_t>(call[5], needed);
+			if (call.u32(3) < needed) {
+				call.fail(error_insufficient_buffer);
+				return;
+			}
+			call.store<uint32_t>(call[4], 0);
+		}
+		call.set_last_error(outcome);
+		call.ret(1);
+	});
+	// Window stations and desktops: a descriptor as those of the objects without one of their own. The information asked for is behind a pointer.
+	registry.add("GetUserObjectSecurity", 5, [&registry](ApiCall &call) {
+		if (!call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.ret(serve(registry, call, "GetKernelObjectSecurity", {call[0], call.load<uint32_t>(call[1]), call[2], call.u32(3), call[4]}));
+	});
+	registry.add("SetUserObjectSecurity", 3, [&registry](ApiCall &call) {
+		if (!call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.ret(serve(registry, call, "SetKernelObjectSecurity", {call[0], call.load<uint32_t>(call[1]), call[2]}));
+	});
 }
 
 }
