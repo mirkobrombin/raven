@@ -1581,6 +1581,7 @@
         "native/guest/raven-msvcp60/plain.cpp",
         "native/guest/raven-msvcp60/streams.h",
         "native/guest/raven-msvcp60/string.h",
+        "native/guest/raven-msvcp60/strstream.cpp",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
