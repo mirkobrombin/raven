@@ -7844,6 +7844,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${accprop_source}/accprop.c VERBATIM)
                 add_custom_target(accprop_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-accprop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-accprop.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-accprop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-accprop.dll)
+                # ddraw.dll, the surfaces that programs before Direct3D 8 draw on, for each width.
+                set(ddraw_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ddraw)
+                set(ddraw_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part card clippers commands convert device draw draw_on faces main mirror names objects palettes pixels screen show space states surface textures vertices)
+                    list(APPEND ddraw_sources ${ddraw_source}/${part}.c)
+                endforeach()
+                set(ddraw_libraries -ldxguid -luuid -lgdi32 -luser32 -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -fno-strict-aliasing -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${ddraw_sources} ${ddraw_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -fno-strict-aliasing -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll ${ddraw_sources} ${ddraw_libraries}
+                    DEPENDS ${ddraw_sources} ${ddraw_source}/directdraw.h ${ddraw_source}/direct3d.h ${ddraw_source}/card.h VERBATIM)
+                add_custom_target(ddraw_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll)
                 # icu.dll with icuuc.dll and icuin.dll forwarding to it, for each width: Raven code on the public documentation and the system's text functions.
                 # The 32-bit forwarders have no relocations, and the linker's default base for icuin.dll falls where images cannot be placed: both bases are fixed.
                 set(icu_source ${PROJECT_SOURCE_DIR}/native/guest/raven-icu)
@@ -9263,6 +9278,58 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ieframe_x${width} COMMAND raven --run-process --execution=native ${ieframe_client})
                     set_tests_properties(native_ieframe_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
+                # dbghelp.dll, which names a program's functions and source lines, walks its stack and writes dumps of it; imagehlp.dll, which
+                # changes image files; and dbgcore.dll, the dumps under the library that newer programs import them from.
+                set(symbols_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dbghelp)
+                set(symbols_sources ${symbols_source}/memory.c ${symbols_source}/image.c ${symbols_source}/module.c ${symbols_source}/pdb.c ${symbols_source}/query.c
+                    ${symbols_source}/walk.c ${symbols_source}/files.c ${symbols_source}/dump.c ${symbols_source}/extras.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/undecorate.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(symbols_components)
+                foreach(width 64 32)
+                    set(symbols_folder ${CMAKE_CURRENT_BINARY_DIR})
+                    set(symbols_compiler ${RAVEN_MINGW64})
+                    set(symbols_entry DllMain,--no-insert-timestamp)
+                    set(symbols_static_entry 0,--no-insert-timestamp)
+                    if(width EQUAL 32)
+                        set(symbols_folder ${CMAKE_CURRENT_BINARY_DIR}/x86)
+                        set(symbols_compiler ${RAVEN_MINGW32})
+                        set(symbols_entry _DllMain@12,--kill-at,--no-insert-timestamp)
+                        set(symbols_static_entry 0,--kill-at,--no-insert-timestamp)
+                    endif()
+                    add_custom_command(OUTPUT ${symbols_folder}/dbghelp.dll ${symbols_folder}/imagehlp.dll ${symbols_folder}/dbgcore.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${symbols_folder}
+                        COMMAND ${symbols_compiler} ${accprop_flags} -Wl,--entry,${symbols_entry} -o ${symbols_folder}/dbghelp.dll
+                            ${symbols_sources} -lntdll -luser32 -lkernel32 -lgcc
+                        COMMAND ${symbols_compiler} ${accprop_flags} -Wl,--entry,${symbols_static_entry} -o ${symbols_folder}/imagehlp.dll
+                            ${symbols_source}/imagehlp.c ${symbols_source}/memory.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${symbols_source}/imagehlp.def
+                            -lkernel32 -lgcc
+                        COMMAND ${symbols_compiler} ${accprop_flags} -Wl,--entry,${symbols_static_entry} -o ${symbols_folder}/dbgcore.dll ${symbols_source}/dbgcore.def
+                        DEPENDS ${symbols_sources} ${symbols_source}/imagehlp.c ${symbols_source}/imagehlp.def ${symbols_source}/dbgcore.def ${symbols_source}/dbghelp.h
+                            ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/undecorate.h VERBATIM)
+                    list(APPEND symbols_components ${symbols_folder}/dbghelp.dll ${symbols_folder}/imagehlp.dll ${symbols_folder}/dbgcore.dll)
+                endforeach()
+                add_custom_target(symbols_component ALL DEPENDS ${symbols_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${symbols_components})
+                # The library over a program with a database of its own: names, lines, the calls that led here, dumps and certificates of images. The
+                # functions it asks about are a file apart, the only one described in the database.
+                foreach(width 64 32)
+                    set(symbols_compiler ${RAVEN_MINGW${width}})
+                    set(symbols_entry $<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>)
+                    set(symbols_fixture ${CMAKE_CURRENT_BINARY_DIR}/symbol-files${width})
+                    set(symbols_flags -fno-omit-frame-pointer -nostdlib -fno-builtin -fno-stack-protector)
+                    add_custom_command(OUTPUT ${symbols_fixture}/client.exe
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${symbols_fixture}
+                        COMMAND ${symbols_compiler} -O1 -g -gcodeview -Wall ${symbols_flags} -c -o ${symbols_fixture}/functions.o
+                            ${LOADER_SOURCES}/symbol_files_functions.c
+                        COMMAND ${symbols_compiler} -O1 -Wall ${symbols_flags} -Wl,--pdb=${symbols_fixture}/client.pdb -Wl,--entry,${symbols_entry}
+                            -o ${symbols_fixture}/client.exe ${LOADER_SOURCES}/symbol_files_client.c ${symbols_fixture}/functions.o
+                            ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -limagehlp -ldbghelp -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/symbol_files_client.c ${LOADER_SOURCES}/symbol_files_functions.c VERBATIM)
+                    add_custom_target(symbol_files_fixture${width} ALL DEPENDS ${symbols_fixture}/client.exe)
+                    add_test(NAME native_symbol_files_x${width} COMMAND raven --run-process --execution=native ${symbols_fixture}/client.exe)
+                    set_tests_properties(native_symbol_files_x${width} PROPERTIES TIMEOUT 60 WORKING_DIRECTORY ${symbols_fixture}
+                        PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
                 # avrt.dll and mfplat.dll: the multimedia scheduler a media library registers its threads with, and the Media Foundation
                 # factories it makes its samples, types and buffers with, for each width; mmdevapi.dll, the audio endpoints and the
                 # streams programs play sound with.
@@ -9270,6 +9337,30 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(mfplat_sources ${media_source}/mfplat.c ${media_source}/mfqueue.c ${media_source}/mfevents.c ${media_source}/mfdescriptors.c
                     ${media_source}/mfdevice.c ${media_source}/mfimage.c ${media_source}/mftypes.c ${media_source}/mfbytes.c ${media_source}/mfclock.c
                     ${media_source}/mfactivate.c ${media_source}/mftransforms.c ${media_source}/mfformats.c ${media_source}/mfsource.c ${media_source}/mfresolver.c)
+                # The audio compression manager, and the codecs it comes with, each a driver in a library of its own.
+                set(msacm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-msacm)
+                set(msacm_sources ${msacm_source}/manager.c ${msacm_source}/formats.c ${msacm_source}/filters.c ${msacm_source}/streams.c ${msacm_source}/choose.c ${msacm_source}/pcm.c)
+                set(acm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-acm)
+                set(acm_codecs)
+                foreach(codec imaadp32=ima msadp32=adpcm msg711=g711 msgsm32=gsm l3codeca=mpeg)
+                    string(REPLACE "=" ";" codec ${codec})
+                    list(GET codec 0 codec_library)
+                    list(GET codec 1 codec_part)
+                    set(codec_files ${acm_source}/driver.c ${acm_source}/${codec_part}.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    if(codec_part STREQUAL "mpeg")
+                        list(APPEND codec_files ${acm_source}/layer3.c)
+                    endif()
+                    set(codec_outputs ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.acm ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.acm)
+                    add_custom_command(OUTPUT ${codec_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.acm
+                            ${codec_files} -lwinmm -luser32 -lkernel32 -lgcc
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.acm
+                            ${codec_files} -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${codec_files} ${acm_source}/codec.h ${acm_source}/layer3.h ${msacm_source}/driver.h VERBATIM)
+                    list(APPEND acm_codecs ${codec_outputs})
+                endforeach()
+                set(layer3_object_sources ${media_source}/mp3dmod.c ${PROJECT_SOURCE_DIR}/native/guest/raven-acm/layer3.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 set(media_components ${CMAKE_CURRENT_BINARY_DIR}/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/x86/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
