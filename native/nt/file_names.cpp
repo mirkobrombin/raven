@@ -188,3 +188,5 @@ void register_file_names_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("FindNextVolumeMountPointW", 3, [](ApiCall &call) { call.fail(error_invalid_handle); });
 	registry.add("FindVolumeMountPointClose", 1, [](ApiCall &call) { call.fail(error_invalid_handle); });
 }
+
+}
