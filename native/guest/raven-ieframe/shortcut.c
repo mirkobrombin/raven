@@ -92,3 +92,95 @@ static HRESULT WINAPI shortcut_query(IUniformResourceLocatorW *iface, REFIID rii
 	InterlockedIncrement(&self->references);
 	return S_OK;
 }
+
+static ULONG WINAPI shortcut_add_ref(IUniformResourceLocatorW *iface)
+{
+	return (ULONG)InterlockedIncrement(&from_wide(iface)->references);
+}
+
+static ULONG WINAPI shortcut_release(IUniformResourceLocatorW *iface)
+{
+	shortcut *const self = from_wide(iface);
+	const ULONG left = (ULONG)InterlockedDecrement(&self->references);
+	if (!left) {
+		IPropertySetStorage_Release(self->sets);
+		CoTaskMemFree(self->file);
+		HeapFree(GetProcessHeap(), 0, self);
+		InterlockedDecrement(&locks);
+	}
+	return left;
+}
+
+/* An address without a scheme gets one when the caller lets it be guessed; one that stays without is refused. */
+static HRESULT WINAPI shortcut_set_url(IUniformResourceLocatorW *iface, const WCHAR *url, DWORD flags)
+{
+	shortcut *const self = from_wide(iface);
+	WCHAR whole[INTERNET_MAX_URL_LENGTH];
+	DWORD size = ARRAYSIZE(whole);
+	HRESULT result;
+	if (url && !PathIsURLW(url)) {
+		DWORD apply = 0;
+		if (flags & IURL_SETURL_FL_GUESS_PROTOCOL)
+			apply |= URL_APPLY_GUESSSCHEME;
+		if (flags & IURL_SETURL_FL_USE_DEFAULT_PROTOCOL)
+			apply |= URL_APPLY_DEFAULT;
+		if (!apply || UrlApplySchemeW(url, whole, &size, apply) != S_OK)
+			return URL_E_INVALID_SYNTAX;
+		url = whole;
+	}
+	if (SUCCEEDED(result = property_put_text(self, PID_IS_URL, url)))
+		self->changed = TRUE;
+	return result;
+}
+
+static HRESULT WINAPI shortcut_get_url(IUniformResourceLocatorW *iface, WCHAR **url)
+{
+	PROPVARIANT value;
+	HRESULT result;
+	if (!url)
+		return E_POINTER;
+	*url = NULL;
+	if (FAILED(result = property_get(from_wide(iface), PID_IS_URL, &value)))
+		return result;
+	if (value.vt == VT_LPWSTR && value.pwszVal) {
+		*url = value.pwszVal;
+		return S_OK;
+	}
+	PropVariantClear(&value);
+	return S_FALSE;
+}
+
+static HRESULT invoke(shortcut *self, HWND parent, const WCHAR *verb, DWORD flags)
+{
+	SHELLEXECUTEINFOW run = {.cbSize = sizeof run, .hwnd = parent, .nShow = SW_SHOWNORMAL};
+	WCHAR *url;
+	HRESULT result = shortcut_get_url(&self->IUniformResourceLocatorW_iface, &url);
+	if (result != S_OK)
+		return FAILED(result) ? result : E_FAIL;
+	run.lpFile = url;
+	run.lpVerb = flags & IURL_INVOKECOMMAND_FL_USE_DEFAULT_VERB ? NULL : verb;
+	if (!(flags & IURL_INVOKECOMMAND_FL_ALLOW_UI))
+		run.fMask |= SEE_MASK_FLAG_NO_UI;
+	if (flags & IURL_INVOKECOMMAND_FL_DDEWAIT)
+		run.fMask |= SEE_MASK_FLAG_DDEWAIT;
+	result = ShellExecuteExW(&run) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	CoTaskMemFree(url);
+	return result;
+}
+
+static HRESULT WINAPI shortcut_invoke(IUniformResourceLocatorW *iface, URLINVOKECOMMANDINFOW *command)
+{
+	if (!command || command->dwcbSize < sizeof *command)
+		return E_INVALIDARG;
+	return invoke(from_wide(iface), command->hwndParent, command->pcszVerb, command->dwFlags);
+}
+
+static const IUniformResourceLocatorWVtbl wide_methods = {shortcut_query, shortcut_add_ref, shortcut_release, shortcut_set_url, shortcut_get_url, shortcut_invoke};
+
+static HRESULT WINAPI narrow_query(IUniformResourceLocatorA *iface, REFIID riid, void **out)
+{
+	return shortcut_query(&from_narrow(iface)->IUniformResourceLocatorW_iface, riid, out);
+}
+
+static ULONG WINAPI narrow_add_ref(IUniformResourceLocatorA *iface) { return shortcut_add_ref(&from_narrow(iface)->IUniformResourceLocatorW_iface); }
+static ULONG WINAPI narrow_release(IUniformResourceLocatorA *iface) { return shortcut_release(&from_narrow(iface)->IUniformResourceLocatorW_iface); }
