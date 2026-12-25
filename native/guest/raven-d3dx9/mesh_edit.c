@@ -273,3 +273,98 @@ HRESULT WINAPI D3DXWeldVertices(ID3DXMesh *mesh, DWORD flags, const D3DXWELDEPSI
 	FREE(points);
 	FREE(next);
 	FREE(adjacency);
+	FREE(same);
+	return result;
+}
+
+/* ---- whole meshes ---- */
+
+HRESULT WINAPI D3DXConcatenateMeshes(ID3DXMesh **meshes, UINT count, DWORD options, const D3DXMATRIX *places, const D3DXMATRIX *textures,
+	const D3DVERTEXELEMENT9 *declaration, IDirect3DDevice9 *device, ID3DXMesh **out)
+{
+	D3DVERTEXELEMENT9 own[MAX_FVF_DECL_SIZE];
+	DWORD faces = 0, vertices = 0, face_at = 0, vertex_at = 0, attribute_at = 0, *to_attributes = NULL;
+	BYTE *to = NULL;
+	if (!meshes || !count || !device || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	if (!declaration) {
+		meshes[0]->lpVtbl->GetDeclaration(meshes[0], own);
+		declaration = own;
+	}
+	for (UINT index = 0; index < count; ++index) {
+		faces += meshes[index]->lpVtbl->GetNumFaces(meshes[index]);
+		vertices += meshes[index]->lpVtbl->GetNumVertices(meshes[index]);
+	}
+	if (vertices > 0xffff)
+		options |= D3DXMESH_32BIT;
+	HRESULT result = D3DXCreateMesh(faces, vertices, options, declaration, device, out);
+	if (FAILED(result))
+		return result;
+	const DWORD size = (*out)->lpVtbl->GetNumBytesPerVertex(*out);
+	DWORD *const indices = ALLOC(faces * 3 * sizeof *indices);
+	result = indices ? (*out)->lpVtbl->LockVertexBuffer(*out, 0, (void **)&to) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result))
+		result = (*out)->lpVtbl->LockAttributeBuffer(*out, 0, &to_attributes);
+	for (UINT index = 0; SUCCEEDED(result) && index < count; ++index) {
+		/* A copy with the new declaration has the values where they go. */
+		ID3DXMesh *copy;
+		DWORD *attributes, highest = 0;
+		BYTE *from;
+		result = meshes[index]->lpVtbl->CloneMesh(meshes[index], D3DXMESH_SYSTEMMEM | D3DXMESH_32BIT, declaration, device, &copy);
+		if (FAILED(result))
+			break;
+		const DWORD own_faces = copy->lpVtbl->GetNumFaces(copy), own_vertices = copy->lpVtbl->GetNumVertices(copy);
+		DWORD *const own_indices = read_indices((ID3DXBaseMesh *)copy);
+		result = own_indices ? copy->lpVtbl->LockVertexBuffer(copy, D3DLOCK_READONLY, (void **)&from) : E_OUTOFMEMORY;
+		if (SUCCEEDED(result)) {
+			BYTE *const start = to + (size_t)vertex_at * size;
+			memcpy(start, from, (size_t)own_vertices * size);
+			copy->lpVtbl->UnlockVertexBuffer(copy);
+			for (const D3DVERTEXELEMENT9 *element = declaration; element->Stream != 0xff; ++element) {
+				const BOOL place = element->Usage == D3DDECLUSAGE_POSITION, texture = element->Usage == D3DDECLUSAGE_TEXCOORD;
+				const BOOL direction = element->Usage == D3DDECLUSAGE_NORMAL || element->Usage == D3DDECLUSAGE_TANGENT || element->Usage == D3DDECLUSAGE_BINORMAL;
+				const D3DXMATRIX *const by = texture ? textures : place || direction ? places : NULL;
+				for (DWORD vertex = 0; by && vertex < own_vertices; ++vertex) {
+					D3DXVECTOR4 value;
+					D3DXVECTOR3 three;
+					BYTE *const at = start + (size_t)vertex * size + element->Offset;
+					read_element(at, element->Type, &value);
+					three = (D3DXVECTOR3){value.x, value.y, value.z};
+					if (direction)
+						D3DXVec3Normalize(&three, D3DXVec3TransformNormal(&three, &three, &by[index]));
+					else
+						D3DXVec3TransformCoord(&three, &three, &by[index]);
+					value = (D3DXVECTOR4){three.x, three.y, three.z, value.w};
+					write_element(at, element->Type, &value);
+				}
+			}
+			for (DWORD corner = 0; corner < own_faces * 3; ++corner)
+				indices[face_at * 3 + corner] = own_indices[corner] + vertex_at;
+			if (SUCCEEDED(result = copy->lpVtbl->LockAttributeBuffer(copy, D3DLOCK_READONLY, &attributes))) {
+				for (DWORD face = 0; face < own_faces; ++face) {
+					highest = MAX(highest, attributes[face]);
+					to_attributes[face_at + face] = attributes[face] + attribute_at;
+				}
+				copy->lpVtbl->UnlockAttributeBuffer(copy);
+			}
+			face_at += own_faces;
+			vertex_at += own_vertices;
+			attribute_at += highest + 1;
+		}
+		FREE(own_indices);
+		copy->lpVtbl->Release(copy);
+	}
+	if (to)
+		(*out)->lpVtbl->UnlockVertexBuffer(*out);
+	if (to_attributes)
+		(*out)->lpVtbl->UnlockAttributeBuffer(*out);
+	if (SUCCEEDED(result))
+		result = write_indices((ID3DXBaseMesh *)*out, indices);
+	FREE(indices);
+	if (FAILED(result)) {
+		(*out)->lpVtbl->Release(*out);
+		*out = NULL;
+	}
+	return result;
+}
