@@ -549,3 +549,50 @@ void write_layout(document *page, builder *into)
 	for (child = page->base.first; child; child = child->next)
 		write_part(page, child, into);
 }
+
+/* The text a reader sees, with the breaks of lines. */
+static void write_words(const node *one, builder *into, BOOL kept)
+{
+	const node *child;
+	const WCHAR *text;
+	if (one->type == NODE_TEXT) {
+		for (text = one->text; *text; ++text) {
+			const BOOL blank = *text == ' ' || *text == '\t' || *text == '\r' || *text == '\n';
+			if (kept || !blank)
+				add_char(into, *text == 0xa0 ? ' ' : *text);
+			else if (into->length && into->text[into->length - 1] != ' ' && into->text[into->length - 1] != '\n')
+				add_char(into, ' ');
+		}
+		return;
+	}
+	if (one->type == NODE_COMMENT || one->type == NODE_DOCUMENT_TYPE || is_tag(one, L"script") || is_tag(one, L"style") || is_tag(one, L"head"))
+		return;
+	if (is_tag(one, L"br")) {
+		add_text(into, L"\r\n");
+		return;
+	}
+	if (is_tag(one, L"textarea")) {
+		WCHAR *const value = field_value((node *)one);
+		add_text(into, value);
+		release_memory(value);
+		return;
+	}
+	for (child = one->first; child; child = child->next) {
+		const BOOL block = child->type == NODE_ELEMENT && child->tag->flags & TAG_BLOCK && !is_tag(child, L"td") && !is_tag(child, L"th");
+		if (block && into->length && into->text[into->length - 1] != '\n')
+			add_text(into, L"\r\n");
+		if ((is_tag(child, L"td") || is_tag(child, L"th")) && child->previous)
+			add_char(into, ' ');
+		write_words(child, into, kept || is_tag(child, L"pre"));
+		if (block && child->next && into->length && into->text[into->length - 1] != '\n')
+			add_text(into, L"\r\n");
+	}
+}
+
+void write_text(const node *one, builder *into)
+{
+	const int from = into->length;
+	write_words(one, into, is_tag(one, L"pre"));
+	while (into->length > from && (into->text[into->length - 1] == ' ' || into->text[into->length - 1] == '\n' || into->text[into->length - 1] == '\r'))
+		into->text[--into->length] = 0;
+}
