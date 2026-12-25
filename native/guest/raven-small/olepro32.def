@@ -1,0 +1,14 @@
+; The pictures, fonts and property pages of oleaut32.dll, under the library older programs import them from.
+LIBRARY olepro32.dll
+EXPORTS
+	OleCreateFontIndirect = oleaut32.OleCreateFontIndirect
+	OleCreatePictureIndirect = oleaut32.OleCreatePictureIndirect
+	OleCreatePropertyFrame = oleaut32.OleCreatePropertyFrame
+	OleCreatePropertyFrameIndirect = oleaut32.OleCreatePropertyFrameIndirect
+	OleIconToCursor = oleaut32.OleIconToCursor
+	OleLoadPicture = oleaut32.OleLoadPicture
+	OleLoadPictureEx = oleaut32.OleLoadPictureEx
+	OleLoadPictureFile = oleaut32.OleLoadPictureFile
+	OleLoadPictureFileEx = oleaut32.OleLoadPictureFileEx
+	OleLoadPicturePath = oleaut32.OleLoadPicturePath
+	OleTranslateColor = oleaut32.OleTranslateColor
