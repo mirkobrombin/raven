@@ -63,6 +63,8 @@ public:
 		record.path = path.string();
 		return true;
 	}
+	// Ends the operations on the object that wait, or the one of an OVERLAPPED; whether there were any.
+	virtual bool cancel(uint64_t) { return false; }
 	bool readable() const { return access & (0x80000000U | 0x10000000U | 0x1U); }
 	// The completion port the handle is associated with, and the key its packets carry. FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: a
 	// transfer that finishes inside the call does not also queue a completion; the event one does not set the event either.

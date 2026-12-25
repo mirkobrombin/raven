@@ -195,7 +195,6 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("FreeLibraryWhenCallbackReturns", 2, [](ApiCall &call) { call.ret(0); });
 	registry.add("GetProcessVersion", 1, [](ApiCall &call) { call.ret(0x0006000a); });
 	registry.add("FreeResource", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("FindFirstStreamW", 4, [](ApiCall &call) { call.fail(38, UINT64_MAX); });
 	const auto directory = [](ApiCall &call, bool wide, const std::string &path) {
 		const size_t capacity = call.u32(1);
 		if (wide) {
@@ -318,6 +317,7 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 		switch (error) {
 		case 0: call.ret(0); break;
 		case 1300: call.ret(0x106); break;
+		case 1310: call.ret(0xc000005dU); break;
 		case 1: call.ret(0xc0000003U); break;
 		case 5: call.ret(0xc0000022U); break;
 		case 6: call.ret(0xc0000008U); break;
@@ -327,19 +327,8 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 		}
 	};
 	registry.add("NtAdjustPrivilegesToken", 6, [native_token_call](ApiCall &call) { native_token_call(call, "AdjustTokenPrivileges", 6); });
+	registry.add("NtAdjustGroupsToken", 6, [native_token_call](ApiCall &call) { native_token_call(call, "AdjustTokenGroups", 6); });
 	registry.add("NtQueryInformationToken", 5, [native_token_call](ApiCall &call) { native_token_call(call, "GetTokenInformation", 5); });
-	registry.add("SetFileSecurityW", 3, [&context](ApiCall &call) {
-		const auto resolved = context.paths.resolve(call.wide(call[0]));
-		if (!resolved) {
-			call.fail(123);
-			return;
-		}
-		if (!resolved->exists) {
-			call.fail(resolved->parent_exists ? 2 : 3);
-			return;
-		}
-		call.ret(1);
-	});
 	// Mitigation policies are all off; asking for one reads zeros and setting one is accepted.
 	registry.add("GetProcessMitigationPolicy", 4, [](ApiCall &call) {
 		if (!call[2]) {
@@ -546,7 +535,7 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 	// A lead byte of a double-byte page; the single-byte pages have none. IsDBCSLeadByte asks about the ANSI page.
 	const auto lead_byte = [&context](uint32_t page, uint32_t byte) {
 		if (page == 0 || page == 3)
-			page = context.launch.ansi_code_page;
+			page = system_ansi_page();
 		const auto *dbcs = native_double_byte_page(page);
 		return dbcs && byte < 256 && dbcs->slots[byte] != 0;
 	};

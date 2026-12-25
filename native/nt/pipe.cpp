@@ -5,6 +5,7 @@
 #include "host_names.h"
 #include "local_socket.h"
 #include "kernel_context.h"
+#include "mailslot.h"
 #include "security_attributes.h"
 #include "text.h"
 
@@ -934,7 +935,7 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		if (!pipe) {
 			// Transfers of a file end inside their calls, so only those of a controller can still wait.
 			const auto file = context.objects.object_as<FileObject>(handle);
-			const bool found = file && file->hid && file->hid->cancel(overlapped);
+			const bool found = cancel_mailslot(context, handle, overlapped).value_or(false) || (file && file->hid && file->hid->cancel(overlapped)) || (file && file->cancel(overlapped));
 			if (found)
 				context.reactor->poll();
 			if (!file || (!found && required))
@@ -978,7 +979,12 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		const auto pipe = pipe_of(handle);
 		if (!pipe) {
 			// An AFD endpoint's polls end as cancelled, with their completions.
-			if (const auto found = afd_cancel(context, handle, status_block)) {
+			auto found = cancel_mailslot(context, handle, status_block);
+			if (!found)
+				found = afd_cancel(context, handle, status_block);
+			if (const auto file = context.objects.object_as<FileObject>(handle); !found && file && file->cancel(status_block))
+				found = true;
+			if (found) {
 				if (outcome) {
 					put_word(context.process, outcome, 0, call.pointer_width());
 					put_word(context.process, outcome + call.pointer_width(), 0, call.pointer_width());
