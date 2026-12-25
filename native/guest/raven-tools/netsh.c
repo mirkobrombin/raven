@@ -317,3 +317,80 @@ static void add_rule(const struct Arguments *arguments, DWORD from)
 	check(INetFwRules_Add(rules, rule));
 	leave(L"Ok.\r\n", 0);
 }
+
+static void work_on_rules(const struct Arguments *arguments, const WCHAR *verb, DWORD from)
+{
+	DWORD found, until = arguments->count;
+	struct setting what = {arguments, 0};
+	struct Text text = {0};
+	if (!equal(verb, L"SET") && !value_of(arguments, from, L"NAME"))
+		leave(L"\r\nOne or more essential parameters were not entered.\r\nVerify the required parameters, and reenter them.\r\n", 1);
+	if (equal(verb, L"SHOW")) {
+		const BOOL verbose = equal(arguments->items[arguments->count - 1], L"VERBOSE");
+		found = each_rule(arguments, from, until, show_rule, verbose ? &what : NULL);
+	} else if (equal(verb, L"DELETE")) {
+		found = each_rule(arguments, from, until, delete_rule, NULL);
+	} else {
+		/* SET RULE names the rules, then after NEW what they are to be. */
+		for (until = from; until < arguments->count && !equal(arguments->items[until], L"NEW"); ++until)
+			;
+		if (until == arguments->count)
+			refuse();
+		what.from = until + 1;
+		const struct Arguments first = {arguments->items, until};
+		const WCHAR *const group = value_of(&first, from, L"GROUP"), *const enable = value_of(arguments, what.from, L"ENABLE");
+		if (group && enable) {
+			const HRESULT status = INetFwPolicy2_EnableRuleGroup(policy, NET_FW_PROFILE2_ALL, SysAllocString(group), yes(enable));
+			found = status != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+			if (found)
+				check(status);
+		} else {
+			found = each_rule(arguments, from, until, set_rule, &what);
+		}
+	}
+	if (!found)
+		leave(L"\r\nNo rules match the specified criteria.\r\n", 1);
+	if (!equal(verb, L"SHOW")) {
+		text_put(&text, equal(verb, L"SET") ? L"\r\nUpdated " : L"\r\nDeleted ");
+		put_number(&text, found, FALSE);
+		text_put(&text, L" rule(s).\r\n");
+		say_text(&text);
+	}
+	leave(L"Ok.\r\n", 0);
+}
+
+static LONG named_profiles(const WCHAR *name)
+{
+	LONG current = NET_FW_PROFILE2_PRIVATE;
+	INetFwPolicy2_get_CurrentProfileTypes(policy, &current);
+	return equal(name, L"ALLPROFILES") ? 7 : equal(name, L"CURRENTPROFILE") ? current : equal(name, L"DOMAINPROFILE") ? NET_FW_PROFILE2_DOMAIN :
+		equal(name, L"PRIVATEPROFILE") ? NET_FW_PROFILE2_PRIVATE : equal(name, L"PUBLICPROFILE") ? NET_FW_PROFILE2_PUBLIC : 0;
+}
+
+static void set_profile(const struct Arguments *arguments, LONG profiles)
+{
+	const WCHAR *const what = arguments->count > 3 ? arguments->items[3] : L"", *const value = arguments->count > 4 ? arguments->items[4] : L"",
+		*const second = arguments->count > 5 ? arguments->items[5] : L"";
+	for (LONG each = NET_FW_PROFILE2_DOMAIN; each <= NET_FW_PROFILE2_PUBLIC; each <<= 1) {
+		if (!(profiles & each))
+			continue;
+		if (equal(what, L"STATE")) {
+			check(INetFwPolicy2_put_FirewallEnabled(policy, each, equal(value, L"NOTCONFIGURED") ? VARIANT_TRUE : yes(value)));
+		} else if (equal(what, L"FIREWALLPOLICY")) {
+			if (!starts(value, L"BLOCKINBOUND") && !starts(value, L"ALLOWINBOUND"))
+				refuse();
+			DWORD comma = 0;
+			while (value[comma] && value[comma] != L',')
+				++comma;
+			const WCHAR *const out = value[comma] ? value + comma + 1 : L"ALLOWOUTBOUND";
+			check(INetFwPolicy2_put_DefaultInboundAction(policy, each, starts(value, L"BLOCK") ? NET_FW_ACTION_BLOCK : NET_FW_ACTION_ALLOW));
+			check(INetFwPolicy2_put_BlockAllInboundTraffic(policy, each, starts(value, L"BLOCKINBOUNDALWAYS") ? VARIANT_TRUE : VARIANT_FALSE));
+			check(INetFwPolicy2_put_DefaultOutboundAction(policy, each, equal(out, L"BLOCKOUTBOUND") ? NET_FW_ACTION_BLOCK : NET_FW_ACTION_ALLOW));
+		} else if (equal(what, L"SETTINGS") && equal(value, L"INBOUNDUSERNOTIFICATION")) {
+			check(INetFwPolicy2_put_NotificationsDisabled(policy, each, yes(second) ? VARIANT_FALSE : VARIANT_TRUE));
+		} else {
+			refuse();
+		}
+	}
+	leave(L"Ok.\r\n", 0);
+}
