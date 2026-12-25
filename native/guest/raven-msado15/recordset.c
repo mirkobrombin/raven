@@ -710,3 +710,99 @@ static HRESULT WINAPI recordset_get_ActiveConnection(_ADORecordset *face, VARIAN
 		object_add(self->active);
 	return S_OK;
 }
+
+static HRESULT WINAPI recordset_get_BOF(_ADORecordset *face, VARIANT_BOOL *out)
+{
+	recordset *const self = (recordset *)face;
+	const HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	leave_out_removed(self);
+	return give_truth(!self->gone && (self->position < 0 || !self->view.count), out);
+}
+
+static HRESULT WINAPI recordset_get_EOF(_ADORecordset *face, VARIANT_BOOL *out)
+{
+	recordset *const self = (recordset *)face;
+	const HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	leave_out_removed(self);
+	return give_truth(!self->gone && (self->position >= self->view.count || !self->view.count), out);
+}
+
+static HRESULT WINAPI recordset_get_Bookmark(_ADORecordset *face, VARIANT *out)
+{
+	const recordset *const self = (recordset *)face;
+	HRESULT status;
+	record *row;
+	if (!out)
+		return E_POINTER;
+	VariantInit(out);
+	if (FAILED(status = need_row(self, &row)))
+		return status;
+	if (is_forward_only(self))
+		return fail(adErrFeatureNotAvailable);
+	/* The number of the row in the table; its type tells it from a place such as the first. */
+	V_VT(out) = VT_R8;
+	V_R8(out) = self->view.order[self->position] + 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_put_Bookmark(_ADORecordset *face, VARIANT mark)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = leave_row(self);
+	int place;
+	if (FAILED(status) || FAILED(status = start_place(self, &mark, &place)))
+		return status;
+	return go_to(self, place, adRsnMove);
+}
+
+static HRESULT WINAPI recordset_get_CacheSize(_ADORecordset *face, long *out) { return give_number(((recordset *)face)->cache, out); }
+
+static HRESULT WINAPI recordset_put_CacheSize(_ADORecordset *face, long size)
+{
+	if (size < 1)
+		return fail(adErrInvalidArgument);
+	((recordset *)face)->cache = size;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_CursorType(_ADORecordset *face, CursorTypeEnum *out) { return give_number(((recordset *)face)->cursor, (LONG *)out); }
+
+static HRESULT WINAPI recordset_put_CursorType(_ADORecordset *face, CursorTypeEnum cursor)
+{
+	recordset *const self = (recordset *)face;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	if (cursor < adOpenUnspecified || cursor > adOpenStatic)
+		return fail(adErrInvalidArgument);
+	self->cursor = cursor;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_Fields(_ADORecordset *face, ADOFields **out)
+{
+	recordset *const self = (recordset *)face;
+	if (!out)
+		return E_POINTER;
+	object_add(&self->fields);
+	*out = (ADOFields *)&self->fields;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_LockType(_ADORecordset *face, LockTypeEnum *out) { return give_number(((recordset *)face)->lock, (LONG *)out); }
+
+static HRESULT WINAPI recordset_put_LockType(_ADORecordset *face, LockTypeEnum lock)
+{
+	recordset *const self = (recordset *)face;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	if (lock < adLockUnspecified || lock > adLockBatchOptimistic || !lock)
+		return fail(adErrInvalidArgument);
+	self->lock = lock;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_MaxRecords(_ADORecordset *face, ADO_LONGPTR *out) { return give_size(((recordset *)face)->most, out); }
