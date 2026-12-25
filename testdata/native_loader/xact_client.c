@@ -74,3 +74,98 @@ static void work(xact_engine_face *engine, DWORD time)
 	} while (GetTickCount() - begun < time);
 	CALL(engine, do_work);
 }
+
+static DWORD state_of_cue(xact_cue_face *cue)
+{
+	DWORD state = 0xbad;
+	CALL(cue, get_state, &state);
+	return state;
+}
+static DWORD state_of_wave(xact_wave_face *wave)
+{
+	DWORD state = 0xbad;
+	CALL(wave, get_state, &state);
+	return state;
+}
+static DWORD wait_for_cue(xact_engine_face *engine, xact_cue_face *cue, DWORD state)
+{
+	for (int turn = 0; turn < 600 && !(state_of_cue(cue) & state); ++turn)
+		work(engine, 10);
+	return state_of_cue(cue);
+}
+static DWORD wait_for_wave(xact_engine_face *engine, xact_wave_face *wave, DWORD state)
+{
+	for (int turn = 0; turn < 600 && !(state_of_wave(wave) & state); ++turn)
+		work(engine, 10);
+	return state_of_wave(wave);
+}
+
+/* ---- every version ---- */
+
+static void test_versions(void)
+{
+	static const WCHAR *const versions[] = {L"{0AA000AA-F404-11D9-BD7A-0010DC4F8F81}{0AA000A0-F404-11D9-BD7A-0010DC4F8F81}", L"{1F1B577E-5E5A-4E8A-BA73-C657EA8E8598}{7CDD1894-643B-4168-836F-D19D59D0CE53}",
+		L"{C60FAE90-4183-4A3F-B2F7-AC1DC49B0E5C}{9C454686-B827-4E5E-88D9-5B99D66B022F}", L"{1138472B-D187-44E9-81F2-AE1B0E7785F1}{B28629F1-0CB0-47BC-B46A-A2A1A7296F02}",
+		L"{BC3E0FC6-2E0D-4C45-BC61-D9C328319BD8}{43A0D4A8-9387-4E06-9433-65418FE70A67}", L"{54B68BC7-3A45-416B-A8C9-19BF19EC1DF5}{F9DF94AD-6960-4307-BFAD-4E97AC1894C6}",
+		L"{3A2495CE-31D0-435B-8CCF-E9F0843FD960}{5A5D41D0-2161-4A39-AADC-114930147EAA}", L"{CD0D66EC-8057-43F5-ACBD-66DFB36FD78C}{C2F0AF68-1F6D-40ED-964F-26256842EDC4}",
+		L"{77C56BF4-18A1-42B0-88AF-5072CE814949}{F1FFF4F0-EC75-45CB-986D-E637F7E7CDD5}", L"{343E68E6-8F82-4A8D-A2DA-6E9A944B378C}{893FF2E4-8D03-4D5F-B0AA-363A9CBBF437}",
+		L"{65D822A4-4799-42C6-9B18-D26CF66DD320}{5AC3994B-AC77-4C40-B9FD-7D5AFBE964C5}", L"{3B80EE2A-B0F5-4780-9E30-90CB39685B03}{9E33F661-2D07-43EC-9704-BBCB71A54972}",
+		L"{962F5027-99BE-4692-A468-85802CF8DE61}{E72C1B9A-D717-41C0-81A6-50EB56E80649}", L"{D3332F02-3DD0-4DE9-9AEC-20D85C4111B6}{E72C1B9A-D717-41C0-81A6-50EB56E80649}",
+		L"{94C1AFFA-66E7-4961-9521-CFDEF3128D4F}{E72C1B9A-D717-41C0-81A6-50EB56E80649}", L"{0977D092-2D95-4E43-8D42-9DDCC2545ED5}{E72C1B9A-D717-41C0-81A6-50EB56E80649}",
+		L"{074B110F-7F58-4743-AEA5-12F15B5074ED}{B1EE676A-D9CD-4D2A-89A8-FA53EB9E480B}", L"{248D8A3B-6256-44D3-A018-2AC96C459F47}{B1EE676A-D9CD-4D2A-89A8-FA53EB9E480B}",
+		L"{BCC782BC-6492-4C22-8C35-F5D72FE73C6E}{B1EE676A-D9CD-4D2A-89A8-FA53EB9E480B}"};
+	/* Where the later calls of an engine begin when it lacks some of the first ones: a format after the renderers, and three calls for loose waves. */
+	enum { FIRST_WITH_WAVES = 5, FIRST_WITH_FORMAT = 7, INITIALIZE = 5, SHUT_DOWN = 6, DO_WORK = 7, CATEGORY = 13, STOP = 14, SET_VOLUME = 15 };
+	for (int version = 0; version < (int)ARRAYSIZE(versions); ++version) {
+		WCHAR text[39];
+		GUID id, face;
+		void **engine = NULL;
+		lstrcpynW(text, versions[version], ARRAYSIZE(text));
+		CLSIDFromString(text, &id);
+		CLSIDFromString(versions[version] + 38, &face);
+		HRESULT status = CoCreateInstance(&id, NULL, CLSCTX_INPROC_SERVER, &face, (void **)&engine);
+		note("version %d: %08x", version, status);
+		/* The first one of Windows does not begin in a program of 64 bits. */
+		if (FAILED(status) || (!version && sizeof(void *) == 8)) {
+			note("\n");
+			if (engine)
+				((ULONG (WINAPI *)(void *))(*(void *const **)engine)[2])(engine);
+			continue;
+		}
+		void *const *const calls = *(void *const **)engine;
+		const int later = version >= FIRST_WITH_FORMAT, last = later + (version >= FIRST_WITH_WAVES ? 3 : 0);
+		/* What the older ones had after these is nothing. */
+		const struct { xact_parameters its; void *more[16]; } parameters = {{.look_ahead = 250}};
+		note(" work %08x", ((HRESULT (WINAPI *)(void *))calls[DO_WORK + later])(engine));
+		note(" begin %08x", ((HRESULT (WINAPI *)(void *, const void *))calls[INITIALIZE + later])(engine, &parameters));
+		note(" work %08x", ((HRESULT (WINAPI *)(void *))calls[DO_WORK + later])(engine));
+		for (int name = 0; name < 4; ++name) {
+			static const char *const names[] = {"Global", "Default", "Music", "music"};
+			note(" %s %d", names[name], ((WORD (WINAPI *)(void *, const char *))calls[CATEGORY + last])(engine, names[name]));
+		}
+		note(" stop %08x %08x", ((HRESULT (WINAPI *)(void *, WORD, DWORD))calls[STOP + last])(engine, 0, 0), ((HRESULT (WINAPI *)(void *, WORD, DWORD))calls[STOP + last])(engine, 9, 0));
+		note(" volume %08x", ((HRESULT (WINAPI *)(void *, WORD, float))calls[SET_VOLUME + last])(engine, 1, 0.5f));
+		note(" end %08x", ((HRESULT (WINAPI *)(void *))calls[SHUT_DOWN + later])(engine));
+		note(" left %d\n", ((ULONG (WINAPI *)(void *))calls[2])(engine));
+	}
+}
+
+/* ---- beginning ---- */
+
+static xact_engine_face *new_engine(void)
+{
+	xact_engine_face *engine = NULL;
+	CoCreateInstance(&engine_id, NULL, CLSCTX_INPROC_SERVER, &engine_face, (void **)&engine);
+	return engine;
+}
+
+static xact_engine_face *begin(void)
+{
+	xact_engine_face *const engine = new_engine();
+	const xact_parameters parameters = {.look_ahead = 250, .settings = project.data, .settings_size = project.size, .callback = hear};
+	if (engine && FAILED(CALL(engine, initialize, &parameters))) {
+		CALL(engine, release);
+		return NULL;
+	}
+	return engine;
+}
