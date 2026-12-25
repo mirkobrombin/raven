@@ -165,3 +165,67 @@ HRESULT module_code_object(module *self, IDispatch **out)
 	*out = NULL;
 	return self->script ? IActiveScript_GetScriptDispatch(self->script, NULL, out) : E_FAIL;
 }
+
+HRESULT module_procedures(module *self, IDispatch **out)
+{
+	IDispatch *code;
+	ITypeInfo *info;
+	*out = NULL;
+	HRESULT hr = module_code_object(self, &code);
+	if (FAILED(hr))
+		return hr;
+	hr = IDispatch_GetTypeInfo(code, 0, LOCALE_USER_DEFAULT, &info);
+	IDispatch_Release(code);
+	if (FAILED(hr))
+		return hr;
+	hr = procedures_new(info, out);
+	ITypeInfo_Release(info);
+	return hr;
+}
+
+/* An engine that has not started keeps code for later; the control's runs it at once. */
+static HRESULT started(module *self)
+{
+	SCRIPTSTATE state;
+	const HRESULT hr = IActiveScript_GetScriptState(self->script, &state);
+	if (FAILED(hr) || state == SCRIPTSTATE_STARTED || state == SCRIPTSTATE_CONNECTED)
+		return hr;
+	return IActiveScript_SetScriptState(self->script, SCRIPTSTATE_STARTED);
+}
+
+/* The control and the module stay while a script runs: it may let go of both, or have the control reset. */
+static control *entered(module *self)
+{
+	control *const owner = self->owner;
+	IDispatch_AddRef(module_dispatch(self));
+	IDispatch_AddRef(sr_dispatch(owner));
+	control_enter(owner);
+	return owner;
+}
+
+static HRESULT left(module *self, control *owner, HRESULT hr)
+{
+	control_leave(owner);
+	if (FAILED(hr))
+		hr = control_failure(owner, hr);
+	IDispatch_Release(module_dispatch(self));
+	IDispatch_Release(sr_dispatch(owner));
+	return hr;
+}
+
+HRESULT module_parse(module *self, BSTR code, DWORD flags, VARIANT *out)
+{
+	EXCEPINFO info = {0};
+	if (out)
+		VariantInit(out);
+	if (!self->owner)
+		return E_FAIL;
+	control *const owner = entered(self);
+	HRESULT hr = started(self);
+	if (SUCCEEDED(hr))
+		hr = self->parse->lpVtbl->ParseScriptText(self->parse, code ? code : L"", NULL, NULL, NULL, 0, 0, flags, out, &info);
+	SysFreeString(info.bstrSource);
+	SysFreeString(info.bstrDescription);
+	SysFreeString(info.bstrHelpFile);
+	return left(self, owner, hr);
+}
