@@ -91,3 +91,23 @@ BOOL WINAPI D3DXIntersectTri(const D3DXVECTOR3 *a, const D3DXVECTOR3 *b, const D
 }
 
 /* How a patch with this many segments on each side is cut. */
+
+HRESULT WINAPI D3DXRectPatchSize(const FLOAT *segments, DWORD *triangles, DWORD *vertices)
+{
+	if (!segments || !triangles || !vertices)
+		return D3DERR_INVALIDCALL;
+	const UINT across = (UINT)ceil(MAX(segments[0], segments[2])), down = (UINT)ceil(MAX(segments[1], segments[3]));
+	*triangles = across * down * 2;
+	*vertices = (across + 1) * (down + 1);
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXTriPatchSize(const FLOAT *segments, DWORD *triangles, DWORD *vertices)
+{
+	if (!segments || !triangles || !vertices)
+		return D3DERR_INVALIDCALL;
+	const UINT side = (UINT)ceil(MAX(segments[0], MAX(segments[1], segments[2])));
+	*triangles = side * side;
+	*vertices = (side + 1) * (side + 2) / 2;
+	return D3D_OK;
+}
