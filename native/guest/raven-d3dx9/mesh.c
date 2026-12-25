@@ -443,3 +443,96 @@ static HRESULT WINAPI mesh_generate_adjacency(ID3DXMesh *iface, float epsilon, D
 }
 
 /* ---- copies ---- */
+
+static HRESULT WINAPI mesh_clone(ID3DXMesh *iface, DWORD options, const D3DVERTEXELEMENT9 *declaration, IDirect3DDevice9 *device, ID3DXMesh **out)
+{
+	const mesh *const self = SELF(iface);
+	ID3DXMesh *made;
+	BYTE *from, *to;
+	if (!out || !declaration || !device)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	HRESULT result = D3DXCreateMesh(self->faces, self->vertices, options & ~D3DXMESH_VB_SHARE, declaration, device, &made);
+	if (FAILED(result))
+		return result;
+	mesh *const own = SELF(made);
+	DWORD *const indices = read_indices((ID3DXBaseMesh *)iface);
+	result = indices ? write_indices((ID3DXBaseMesh *)made, indices) : E_OUTOFMEMORY;
+	FREE(indices);
+	const BOOL same = D3DXGetDeclLength(self->declaration) == D3DXGetDeclLength(own->declaration) &&
+		!memcmp(self->declaration, own->declaration, D3DXGetDeclLength(own->declaration) * sizeof *declaration);
+	if (SUCCEEDED(result) && same && options & D3DXMESH_VB_SHARE) {
+		IDirect3DVertexBuffer9_Release(own->vertex_buffer);
+		own->vertex_buffer = self->vertex_buffer;
+		IDirect3DVertexBuffer9_AddRef(own->vertex_buffer);
+	} else if (SUCCEEDED(result) && SUCCEEDED(result = mesh_lock_vertices(iface, D3DLOCK_READONLY, (void **)&from))) {
+		result = mesh_lock_vertices(made, 0, (void **)&to);
+		if (SUCCEEDED(result) && same) {
+			memcpy(to, from, (size_t)self->vertices * self->vertex_size);
+		} else if (SUCCEEDED(result)) {
+			memset(to, 0, (size_t)own->vertices * own->vertex_size);
+			for (const D3DVERTEXELEMENT9 *into = own->declaration; into->Stream != 0xff; ++into) {
+				const D3DVERTEXELEMENT9 *const source = find_element(self->declaration, into->Usage, into->UsageIndex);
+				for (DWORD index = 0; source && index < self->vertices; ++index) {
+					const BYTE *const old = from + (size_t)index * self->vertex_size + source->Offset;
+					BYTE *const new = to + (size_t)index * own->vertex_size + into->Offset;
+					D3DXVECTOR4 value;
+					if (source->Type == into->Type) {
+						memcpy(new, old, element_size(into->Type));
+						continue;
+					}
+					read_element(old, source->Type, &value);
+					write_element(new, into->Type, &value);
+				}
+			}
+		}
+		if (SUCCEEDED(result))
+			mesh_unlock_vertices(made);
+		mesh_unlock_vertices(iface);
+	}
+	memcpy(own->attributes, self->attributes, self->faces * sizeof *own->attributes);
+	if (SUCCEEDED(result))
+		result = mesh_set_table(made, self->table, self->table_size);
+	if (FAILED(result)) {
+		mesh_release(made);
+		return result;
+	}
+	*out = made;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI mesh_clone_fvf(ID3DXMesh *iface, DWORD options, DWORD fvf, IDirect3DDevice9 *device, ID3DXMesh **out)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	const HRESULT result = D3DXDeclaratorFromFVF(fvf, declaration);
+	return FAILED(result) ? result : mesh_clone(iface, options, declaration, device, out);
+}
+
+/* The values keep their places and sizes: only what they are for changes. */
+static HRESULT WINAPI mesh_update_semantics(ID3DXMesh *iface, D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE])
+{
+	mesh *const self = SELF(iface);
+	IDirect3DVertexDeclaration9 *made;
+	if (!declaration)
+		return D3DERR_INVALIDCALL;
+	const UINT count = D3DXGetDeclLength(declaration);
+	if (count >= MAX_FVF_DECL_SIZE || D3DXGetDeclVertexSize(declaration, 0) != self->vertex_size)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = IDirect3DDevice9_CreateVertexDeclaration(self->device, declaration, &made);
+	if (FAILED(result))
+		return result;
+	IDirect3DVertexDeclaration9_Release(self->vertex_declaration);
+	self->vertex_declaration = made;
+	memcpy(self->declaration, declaration, (count + 1) * sizeof *declaration);
+	if (FAILED(D3DXFVFFromDeclarator(declaration, &self->fvf)))
+		self->fvf = 0;
+	return D3D_OK;
+}
+
+/* ---- order ---- */
+
+/* What Optimize makes: which face and vertex of the old mesh each of the new one is. */
+typedef struct {
+	DWORD *faces, *vertices, *indices;
+	DWORD vertex_count;
+} new_order;
