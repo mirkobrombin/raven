@@ -792,3 +792,89 @@ static BOOL press_enter(document *page)
 		submit_form(form, NULL);
 	return TRUE;
 }
+
+static BOOL key_effect(document *page, WPARAM key)
+{
+	node *const now = page->active;
+	const BOOL typing = now && now->control;
+	happening click = {L"click"};
+	switch (key) {
+	case VK_TAB:
+		if (GetKeyState(VK_CONTROL) < 0)
+			return FALSE;
+		{
+			node *const next = next_focus(page, GetKeyState(VK_SHIFT) < 0);
+			set_focus(page, next);
+			if (next && next->control && !is_tag(next, L"select"))
+				SendMessageW(next->control, EM_SETSEL, 0, -1);
+		}
+		return TRUE;
+	case VK_SPACE:
+		if (!now || typing)
+			return FALSE;
+		if (now->tag->flags & TAG_FIELD) {
+			click_element(now, &click);
+			return TRUE;
+		}
+		break;
+	}
+	if (typing)
+		return FALSE;
+	switch (key) {
+	case VK_UP: scroll_by_bar(page, SB_VERT, SB_LINEUP); return TRUE;
+	case VK_DOWN: scroll_by_bar(page, SB_VERT, SB_LINEDOWN); return TRUE;
+	case VK_LEFT: scroll_by_bar(page, SB_HORZ, SB_LINEUP); return TRUE;
+	case VK_RIGHT: scroll_by_bar(page, SB_HORZ, SB_LINEDOWN); return TRUE;
+	case VK_PRIOR: scroll_by_bar(page, SB_VERT, SB_PAGEUP); return TRUE;
+	case VK_SPACE:
+	case VK_NEXT: scroll_by_bar(page, SB_VERT, SB_PAGEDOWN); return TRUE;
+	case VK_HOME: scroll_by_bar(page, SB_VERT, SB_TOP); return TRUE;
+	case VK_END: scroll_by_bar(page, SB_VERT, SB_BOTTOM); return TRUE;
+	}
+	return FALSE;
+}
+
+BOOL translate_key(document *page, MSG *message)
+{
+	happening what = {message->message == WM_CHAR ? L"keypress" : message->message == WM_KEYUP || message->message == WM_SYSKEYUP ? L"keyup" : L"keydown"};
+	BOOL done;
+	what.key = (int)message->wParam;
+	set_keys(&what);
+	object_add(&page->base.base);
+	done = !fire(&keyed(page)->base, &what);
+	/* A handler that leaves no key takes it away. */
+	if (!done && message->message != WM_KEYUP && !what.key)
+		done = TRUE;
+	message->wParam = what.key;
+	if (!done && message->message == WM_KEYDOWN)
+		done = key_effect(page, message->wParam);
+	else if (!done && message->message == WM_CHAR && message->wParam == '\r')
+		done = press_enter(page);
+	else if (!done && message->message == WM_CHAR && message->wParam == '\t')
+		done = TRUE;
+	object_drop(&page->base.base);
+	return done;
+}
+
+/* ---- painting ---- */
+
+void draw_page(document *page, HDC dc, const RECT *box, const RECT *clip)
+{
+	const int saved = SaveDC(dc);
+	RECT part;
+	if (!page->window) {
+		/* Without a window the page takes the shape of what it is drawn into. */
+		if (page->box.right - page->box.left != box->right - box->left || page->box.bottom - page->box.top != box->bottom - box->top) {
+			page->box = *box;
+			page->laid_width = -1;
+			html_free(page->layout);
+			page->layout = NULL;
+		}
+	}
+	IntersectRect(&part, box, clip);
+	IntersectClipRect(dc, part.left, part.top, part.right, part.bottom);
+	FillRect(dc, &part, GetSysColorBrush(COLOR_WINDOW));
+	if (update_layout(page))
+		html_draw(page->layout, dc, box->left - page->scroll_x, box->top - page->scroll_y, &part);
+	RestoreDC(dc, saved);
+}
