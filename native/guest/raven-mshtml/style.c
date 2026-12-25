@@ -704,3 +704,100 @@ static HRESULT put_sheet_attribute(object *self, VARIANT *value, const WCHAR *na
 	SysFreeString(text);
 	return S_OK;
 }
+
+static HRESULT sheet_title(object *self, VARIANT *out) { return sheet_attribute(self, out, L"title"); }
+static HRESULT put_sheet_title(object *self, VARIANT *value) { return put_sheet_attribute(self, value, L"title"); }
+static HRESULT sheet_media(object *self, VARIANT *out) { return sheet_attribute(self, out, L"media"); }
+static HRESULT put_sheet_media(object *self, VARIANT *value) { return put_sheet_attribute(self, value, L"media"); }
+static HRESULT sheet_id(object *self, VARIANT *out) { return sheet_attribute(self, out, L"id"); }
+static HRESULT sheet_type(object *self, VARIANT *out) { return give_text(out, L"text/css"); }
+static HRESULT sheet_owner(object *self, VARIANT *out) { return give_node(out, of(self)->owner); }
+static HRESULT no_object(object *self, VARIANT *out) { return give_object(out, NULL); }
+static HRESULT sheet_disabled(object *self, VARIANT *out) { return give_flag(out, attribute_of(of(self)->owner, L"disabled") != NULL); }
+
+static HRESULT put_sheet_disabled(object *self, VARIANT *value)
+{
+	if (flag_of(value))
+		set_attribute(of(self)->owner, L"disabled", L"disabled");
+	else
+		drop_attribute(of(self)->owner, L"disabled");
+	return S_OK;
+}
+
+static HRESULT put_sheet_address(object *self, VARIANT *value)
+{
+	node *const owner = of(self)->owner;
+	release_memory(owner->value);
+	owner->value = NULL;
+	return put_sheet_attribute(self, value, L"href");
+}
+
+static HRESULT sheet_address(object *self, VARIANT *out) { return sheet_attribute(self, out, L"href"); }
+
+static HRESULT get_sheet_text(object *self, VARIANT *out)
+{
+	WCHAR *const text = sheet_text(of(self)->owner);
+	const HRESULT status = give_text(out, text);
+	release_memory(text);
+	return status;
+}
+
+static HRESULT set_sheet_text(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	put_sheet_text(of(self)->owner, text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT sheet_rules(object *self, VARIANT *out) { return make_style(out, &rules_class, of(self)->owner, STYLE_RULE, 0); }
+
+/* Puts a rule in its place among those of a sheet; the place it got comes back. */
+static HRESULT place_rule(object *self, const WCHAR *text, int index, VARIANT *out)
+{
+	WCHAR *const whole = sheet_text(of(self)->owner);
+	const int count = rule_count(of(self)->owner);
+	builder made = {0};
+	rule found;
+	if (!whole)
+		return E_OUTOFMEMORY;
+	if (index < 0 || index > count)
+		index = count;
+	if (index < count && find_rule(whole, index, &found)) {
+		add_part(&made, whole, found.selector);
+		add_text(&made, text);
+		add_char(&made, '\n');
+		add_text(&made, whole + found.selector);
+	} else {
+		add_text(&made, whole);
+		add_char(&made, '\n');
+		add_text(&made, text);
+	}
+	put_sheet_text(of(self)->owner, made.text);
+	release_memory(made.text);
+	release_memory(whole);
+	return give_number(out, index);
+}
+
+static HRESULT sheet_add_rule(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	BSTR selector, body;
+	builder text = {0};
+	HRESULT status;
+	if (count < 2)
+		return DISP_E_BADPARAMCOUNT;
+	selector = text_of(args);
+	body = text_of(args + 1);
+	status = E_INVALIDARG;
+	if (*selector) {
+		add_text(&text, selector);
+		add_text(&text, L" { ");
+		add_text(&text, body);
+		add_text(&text, L" }");
+		status = place_rule(self, text.text, is_missing(args, count, 2) ? -1 : number_of(args + 2, -1), out);
+	}
+	release_memory(text.text);
+	SysFreeString(selector);
+	SysFreeString(body);
+	return status;
+}
