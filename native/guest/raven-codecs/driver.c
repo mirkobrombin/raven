@@ -174,3 +174,45 @@ static LRESULT compress_format(const codec *kind, const BITMAPINFOHEADER *in, BI
 		memcpy(out + 1, (const BYTE *)in + in->biSize, colour_count(in) * sizeof(RGBQUAD));
 	return ICERR_OK;
 }
+
+static LRESULT compress(instance *self, const ICCOMPRESS *about)
+{
+	const LRESULT fits = compress_query(self->kind, about->lpbiInput, about->lpbiOutput);
+	if (fits)
+		return fits;
+	const BOOL whole = about->dwFlags & ICCOMPRESS_KEYFRAME || !about->lpPrev || !about->lpbiPrev;
+	about->lpbiOutput->biSizeImage = self->kind->pack(self, about->lpbiInput, about->lpInput, whole ? NULL : about->lpPrev, about->lpbiOutput->biBitCount, about->lpOutput);
+	if (about->lpckid)
+		*about->lpckid = cktypeDIBcompressed;
+	if (about->lpdwFlags)
+		*about->lpdwFlags = whole ? AVIIF_KEYFRAME : 0;
+	return ICERR_OK;
+}
+
+/* ---- the driver ---- */
+
+static LRESULT information(const codec *kind, ICINFO *out, DWORD size)
+{
+	if (!out)
+		return sizeof *out;
+	if (size < sizeof *out)
+		return 0;
+	memset(out, 0, sizeof *out);
+	out->dwSize = sizeof *out;
+	out->fccType = ICTYPE_VIDEO;
+	out->fccHandler = kind->handler;
+	out->dwFlags = kind->flags;
+	out->dwVersion = kind->version;
+	out->dwVersionICM = ICVERSION;
+	lstrcpynW(out->szName, kind->name, ARRAYSIZE(out->szName));
+	lstrcpynW(out->szDescription, kind->description, ARRAYSIZE(out->szDescription));
+	return sizeof *out;
+}
+
+static LRESULT put_number(DWORD *out, DWORD value)
+{
+	if (!out)
+		return ICERR_BADPARAM;
+	*out = value;
+	return ICERR_OK;
+}
