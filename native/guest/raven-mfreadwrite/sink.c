@@ -278,3 +278,89 @@ static HRESULT WINAPI through_invoke(IMFAsyncCallback *face, IMFAsyncResult *res
 }
 
 static IMFAsyncCallbackVtbl through_table = {through_query, through_reference, through_release, through_parameters, through_invoke};
+
+static HRESULT finalize_sink(IMFFinalizableMediaSink *sink)
+{
+	through_call *const call = LocalAlloc(LPTR, sizeof *call);
+	HRESULT status;
+	if (!call)
+		return E_OUTOFMEMORY;
+	call->face.lpVtbl = &through_table;
+	call->references = 1;
+	if (!(call->through = CreateEventW(NULL, TRUE, FALSE, NULL))) {
+		LocalFree(call);
+		return E_OUTOFMEMORY;
+	}
+	if (SUCCEEDED(status = IMFFinalizableMediaSink_BeginFinalize(sink, &call->face, NULL))) {
+		WaitForSingleObject(call->through, INFINITE);
+		status = IMFFinalizableMediaSink_EndFinalize(sink, call->result);
+	}
+	IMFAsyncCallback_Release(&call->face);
+	return status;
+}
+
+static HRESULT finish(sink_writer *self)
+{
+	IMFFinalizableMediaSink *finalizable;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(IMFMediaSink_QueryInterface(self->sink, &IID_IMFFinalizableMediaSink, (void **)&finalizable))) {
+		status = finalize_sink(finalizable);
+		IMFFinalizableMediaSink_Release(finalizable);
+	}
+	IMFPresentationClock_Stop(self->clock);
+	/* The sink stays the program's, which shuts it down. */
+	IMFMediaSink_SetPresentationClock(self->sink, NULL);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static DWORD WINAPI finish_later(void *argument)
+{
+	sink_writer *const self = argument;
+	IMFSinkWriterCallback_OnFinalize(self->callback, finish(self));
+	sink_release(&self->face);
+	return 0;
+}
+
+static HRESULT WINAPI sink_finalize(IMFSinkWriterEx *face)
+{
+	sink_writer *const self = (sink_writer *)face;
+	HRESULT status = for_streams(self, every_stream, FALSE);
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&self->lock);
+	status = self->finished ? MF_E_INVALIDREQUEST : self->any_sample ? S_OK : MF_E_SINK_NO_SAMPLES_PROCESSED;
+	self->finished = TRUE;
+	LeaveCriticalSection(&self->lock);
+	if (FAILED(status) || !self->callback)
+		return FAILED(status) ? status : finish(self);
+	sink_reference(face);
+	if (QueueUserWorkItem(finish_later, self, WT_EXECUTELONGFUNCTION))
+		return S_OK;
+	sink_release(face);
+	return HRESULT_FROM_WIN32(GetLastError());
+}
+
+/* ---- questions ---- */
+
+static HRESULT WINAPI sink_service(IMFSinkWriterEx *face, DWORD index, REFGUID service, REFIID iid, LPVOID *out)
+{
+	sink_writer *const self = (sink_writer *)face;
+	IMFGetService *services;
+	IUnknown *whom;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (index != (DWORD)MF_SINK_WRITER_MEDIASINK && index >= self->count)
+		return MF_E_INVALIDSTREAMNUMBER;
+	whom = index < self->count ? (IUnknown *)self->streams[index].sink : (IUnknown *)self->sink;
+	if (guid_equal(service, &GUID_NULL))
+		return IUnknown_QueryInterface(whom, iid, out);
+	if (FAILED(IUnknown_QueryInterface(whom, &IID_IMFGetService, (void **)&services)))
+		return MF_E_UNSUPPORTED_SERVICE;
+	status = IMFGetService_GetService(services, service, iid, out);
+	IMFGetService_Release(services);
+	return status;
+}
