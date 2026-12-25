@@ -1282,6 +1282,7 @@
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/data.h",
+        "native/guest/raven-oledb32/numeric.c",
         "native/guest/raven-shell/application_identity.c",
         "native/guest/raven-shell/association.c",
         "native/guest/raven-shell/association.h",
