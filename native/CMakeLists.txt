@@ -9854,6 +9854,56 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_avi_x${width} COMMAND raven --run-process --execution=native ${avi_client})
                     set_tests_properties(native_avi_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
+                # The codecs of Video for Windows that every program expects: runs of 256 colours, Video 1, Cinepak and the pictures in light and colour.
+                set(codecs_source ${PROJECT_SOURCE_DIR}/native/guest/raven-codecs)
+                set(codecs_libraries -lwinmm -luser32 -lkernel32 -lgcc)
+                foreach(codec msrle32:rle: msvidc32:video1: iccvid:cinepak: msyuv:yuv:-DCODEC_PACKED iyuv_32:yuv:-DCODEC_PLANES tsbyuv:yuv:)
+                    string(REPLACE ":" ";" codec_parts "${codec}")
+                    list(GET codec_parts 0 codec_library)
+                    list(GET codec_parts 1 codec_file)
+                    list(GET codec_parts 2 codec_flag)
+                    set(codec_sources ${codecs_source}/${codec_file}.c ${codecs_source}/driver.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} ${codec_flag} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll
+                            ${codec_sources} ${codecs_libraries}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} ${codec_flag} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll ${codec_sources} ${codecs_libraries}
+                        DEPENDS ${codec_sources} ${codecs_source}/codec.h VERBATIM)
+                    add_custom_target(${codec_library}_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll)
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll)
+                endforeach()
+                foreach(width 64 32)
+                    set(video_codecs_client ${CMAKE_CURRENT_BINARY_DIR}/video-codecs-client${width}.exe)
+                    add_custom_command(OUTPUT ${video_codecs_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O1 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${video_codecs_client} ${LOADER_SOURCES}/video_codecs_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lvfw32 -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/video_codecs_client.c ${LOADER_SOURCES}/video_codecs_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(video_codecs_fixture${width} ALL DEPENDS ${video_codecs_client})
+                    add_test(NAME native_video_codecs_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=30000 ${video_codecs_client})
+                    set_tests_properties(native_video_codecs_x${width} PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The MCI's drivers for films, "avivideo" and "mpegvideo", over the filter graphs of quartz.dll.
+                set(films_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mcifilm)
+                set(films_files ${films_source}/commands.c ${films_source}/stage.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(films_libraries -lstrmiids -lole32 -luuid -lwinmm -lgdi32 -luser32 -lkernel32 -lgcc)
+                foreach(library mciavi32 mciqtz32)
+                    set(films_flag)
+                    if(library STREQUAL "mciavi32")
+                        set(films_flag -DFILM_AVI)
+                    endif()
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} ${films_flag} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
+                            ${films_files} ${films_libraries}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} ${films_flag} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${films_files} ${films_libraries}
+                        DEPENDS ${films_files} ${films_source}/film.h VERBATIM)
+                    add_custom_target(${library}_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                endforeach()
                 # credui.dll, the questions for a user name and a password, for each width.
                 set(credui_source ${PROJECT_SOURCE_DIR}/native/guest/raven-credui)
                 set(credui_sources ${credui_source}/dialog.c ${credui_source}/prompt.c ${credui_source}/pack.c ${credui_source}/console.c)
@@ -10005,10 +10055,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS media_component ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfformats.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfplat.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
                 add_custom_target(mfreadwrite_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
+                # wmvcore.dll, which reads Windows Media files, for each width.
+                set(wmvcore_source ${PROJECT_SOURCE_DIR}/native/guest/raven-wmvcore)
+                set(wmvcore_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part asf buffer editor film info main profile reader sync types)
+                    list(APPEND wmvcore_sources ${wmvcore_source}/${part}.c)
+                endforeach()
+                set(wmvcore_libraries -lshlwapi -lole32 -luuid -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll
+                        ${wmvcore_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a ${wmvcore_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll ${wmvcore_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a ${wmvcore_libraries}
+                    DEPENDS media_component ${wmvcore_source}/wmvcore.h ${wmvcore_sources} ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h VERBATIM)
+                add_custom_target(wmvcore_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll)
                 # quartz.dll, the filters and the filter graph of DirectShow, devenum.dll, which lists them, and qedit.dll, which hands out samples, for each width.
                 set(quartz_source ${PROJECT_SOURCE_DIR}/native/guest/raven-quartz)
                 set(quartz_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
-                foreach(part audio classes clock control devices events filter forward graph main mapper pace pass pin plain position reader sample seek split types video window)
+                foreach(part audio classes clock control devices events filter forward frame graph main mapper pace pass pin plain position reader sample seek split types video window)
                     list(APPEND quartz_sources ${quartz_source}/${part}.c)
                 endforeach()
                 set(devenum_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-devenum/devenum.c ${quartz_source}/classes.c ${quartz_source}/devices.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
@@ -10018,7 +10084,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     list(APPEND qedit_sources ${quartz_source}/${part}.c)
                 endforeach()
                 set(quartz_libraries -lole32 -loleaut32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
-                set(quartz_headers ${quartz_source}/quartz.h ${quartz_source}/classes.h ${quartz_source}/devices.h ${quartz_source}/graph.h ${quartz_source}/video.h ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.h
+                set(quartz_headers ${quartz_source}/quartz.h ${quartz_source}/classes.h ${quartz_source}/devices.h ${quartz_source}/frame.h ${quartz_source}/graph.h ${quartz_source}/video.h ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.h
                     ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll
                         ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll
