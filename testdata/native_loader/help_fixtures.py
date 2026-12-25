@@ -236,3 +236,35 @@ def sitemap(items):
     lines += ["</UL>"] * (lines.count("<UL>") - lines.count("</UL>")) + ["</BODY></HTML>"]
     return "\r\n".join(lines).encode("cp1252")
 
+
+def book():
+    page = "<html><head><title>{0}</title><link rel=stylesheet href='{1}book.css'></head><body><h1>{0}</h1>{2}</body></html>"
+    numbers = "".join(f"line {line} of the numbers, {line * line % 9973}\r\n" for line in range(6000))
+    keywords = '<object type="application/x-oleobject" classid="clsid:1e2a7bd0-dab9-11d0-b93a-00c04fc99f9e">' \
+               '<param name="ALink Name" value="ends; last page"></object>'
+    return {
+        "/#SYSTEM": settings("Raven Test Book", "start.htm"),
+        "/start.htm": page.format("Start", "", "<p>Read <a href='pages/second.htm#end'>the second page</a>.</p>").encode(),
+        "/book.css": b"h1 { color: #804020; }\r\n",
+        "/pages/second.htm": page.format("Second", "../", "<p>Back to <a href='../start.htm'>the start</a>.</p><a name=end>" + keywords).encode(),
+        "/pages/with space.htm": page.format("Space", "../", "").encode(),
+        "/data/numbers.txt": numbers.encode(),
+        "/cshelp.txt": b".topic 7\r\nThe seventh line of help.\r\n\r\n.topic 0x10\r\nThe sixteenth.\r\n",
+        **compiled([(1001, "start.htm"), (1002, "pages/second.htm")]),
+        "/book.hhc": sitemap([(0, "Start", "start.htm"), (0, "More pages", None), (1, "Second", "pages/second.htm")]),
+        "/book.hhk": sitemap([(0, "start", "start.htm"), (0, "second", "pages/second.htm")]),
+    }
+
+
+def main():
+    output = Path(sys.argv[1])
+    if len(sys.argv) < 3:
+        output.write_bytes(compile_help(book()))
+        return
+    folder = Path(sys.argv[2])
+    files = {"/" + path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    output.write_bytes(compile_help(files))
+
+
+if __name__ == "__main__":
+    main()
