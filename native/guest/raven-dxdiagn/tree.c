@@ -95,3 +95,79 @@ void put_number(node *self, const WCHAR *name, DWORD number)
 	if (value)
 		value->ulVal = number;
 }
+
+void put_flag(node *self, const WCHAR *name, BOOL flag)
+{
+	VARIANT *const value = put(self, name, VT_BOOL);
+	if (value)
+		value->boolVal = flag ? VARIANT_TRUE : VARIANT_FALSE;
+}
+
+/* Numbers of 64 bits are told as text, as automation of the time had no type for them. */
+void put_large(node *self, const WCHAR *name, ULONGLONG number)
+{
+	WCHAR text[24], *at = text + ARRAYSIZE(text) - 1;
+	*at = 0;
+	do
+		*--at = (WCHAR)('0' + number % 10);
+	while (number /= 10);
+	put_text(self, name, at);
+}
+
+/* ---- IDxDiagContainer ---- */
+
+static node *from_container(IDxDiagContainer *iface) { return (node *)iface; }
+
+static ULONG WINAPI container_add(IDxDiagContainer *iface)
+{
+	InterlockedIncrement(&from_container(iface)->root->holds);
+	return (ULONG)InterlockedIncrement(&from_container(iface)->references);
+}
+
+static HRESULT WINAPI container_query(IDxDiagContainer *iface, REFIID riid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDxDiagContainer) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	container_add(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI container_release(IDxDiagContainer *iface)
+{
+	node *const root = from_container(iface)->root;
+	const ULONG left = (ULONG)InterlockedDecrement(&from_container(iface)->references);
+	if (!InterlockedDecrement(&root->holds))
+		node_free(root);
+	return left;
+}
+
+static HRESULT WINAPI container_children(IDxDiagContainer *iface, DWORD *out)
+{
+	const node *child;
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	for (child = from_container(iface)->children; child; child = child->next)
+		++*out;
+	return S_OK;
+}
+
+static HRESULT copy_name(const WCHAR *name, WCHAR *out, DWORD size)
+{
+	lstrcpynW(out, name, (int)size);
+	return (DWORD)lstrlenW(name) < size ? S_OK : DXDIAG_E_INSUFFICIENT_BUFFER;
+}
+
+static HRESULT WINAPI container_child_name(IDxDiagContainer *iface, DWORD index, WCHAR *out, DWORD size)
+{
+	const node *child = from_container(iface)->children;
+	if (!out || !size)
+		return E_INVALIDARG;
+	*out = 0;
+	while (child && index--)
+		child = child->next;
+	return child ? copy_name(child->name, out, size) : E_INVALIDARG;
+}
