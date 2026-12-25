@@ -248,3 +248,97 @@ void rules_free(rule **all, int count)
 /* ---- the members of a rule ---- */
 
 static HRESULT changed(rule *self) { return *self->key ? rule_store(self) : S_OK; }
+
+HRESULT rule_set_text(rule *self, int which, const WCHAR *text)
+{
+	const BSTR made = text ? SysAllocString(text) : NULL;
+	if (text && !made)
+		return E_OUTOFMEMORY;
+	/* The bar parts the fields of a stored rule. */
+	if (text && StrChrW(text, '|')) {
+		SysFreeString(made);
+		return E_INVALIDARG;
+	}
+	SysFreeString(self->texts[which]);
+	self->texts[which] = made;
+	return changed(self);
+}
+
+#define TEXT_MEMBER(name, which) \
+	static HRESULT WINAPI rule_get_##name(INetFwRule3 *face, BSTR *out) { return give_text(out, ((rule *)face)->texts[which]); } \
+	static HRESULT WINAPI rule_put_##name(INetFwRule3 *face, BSTR text) { return rule_set_text((rule *)face, which, text); }
+
+#define NUMBER_MEMBER(name, type, part, valid) \
+	static HRESULT WINAPI rule_get_##name(INetFwRule3 *face, type *out) \
+	{ \
+		if (!out) \
+			return E_POINTER; \
+		*out = (type)((rule *)face)->part; \
+		return S_OK; \
+	} \
+	static HRESULT WINAPI rule_put_##name(INetFwRule3 *face, type value) \
+	{ \
+		if (!(valid)) \
+			return E_INVALIDARG; \
+		((rule *)face)->part = value; \
+		return changed((rule *)face); \
+	}
+
+TEXT_MEMBER(Description, RULE_DESCRIPTION)
+TEXT_MEMBER(ApplicationName, RULE_APPLICATION)
+TEXT_MEMBER(ServiceName, RULE_SERVICE)
+TEXT_MEMBER(IcmpTypesAndCodes, RULE_ICMP)
+TEXT_MEMBER(Grouping, RULE_GROUPING)
+TEXT_MEMBER(LocalAppPackageId, RULE_PACKAGE)
+TEXT_MEMBER(LocalUserOwner, RULE_OWNER)
+TEXT_MEMBER(LocalUserAuthorizedList, RULE_USERS)
+TEXT_MEMBER(RemoteUserAuthorizedList, RULE_REMOTE_USERS)
+TEXT_MEMBER(RemoteMachineAuthorizedList, RULE_REMOTE_MACHINES)
+NUMBER_MEMBER(Protocol, LONG, protocol, value >= 0 && value <= 256)
+NUMBER_MEMBER(Direction, NET_FW_RULE_DIRECTION, direction, value == NET_FW_RULE_DIR_IN || value == NET_FW_RULE_DIR_OUT)
+NUMBER_MEMBER(Profiles, LONG, profiles, value != 0)
+NUMBER_MEMBER(Action, NET_FW_ACTION, action, value == NET_FW_ACTION_BLOCK || value == NET_FW_ACTION_ALLOW)
+NUMBER_MEMBER(EdgeTraversalOptions, LONG, edge, value >= 0 && value <= 3)
+NUMBER_MEMBER(SecureFlags, LONG, secure, value >= 0 && value <= 4)
+
+static HRESULT WINAPI rule_get_Name(INetFwRule3 *face, BSTR *out) { return give_text(out, ((rule *)face)->texts[RULE_NAME]); }
+
+static HRESULT WINAPI rule_put_Name(INetFwRule3 *face, BSTR text)
+{
+	return !text || !*text || !lstrcmpiW(text, L"all") ? E_INVALIDARG : rule_set_text((rule *)face, RULE_NAME, text);
+}
+
+/* Ports go with the protocols that have them. */
+static BOOL has_ports(const rule *self) { return self->protocol == NET_FW_IP_PROTOCOL_TCP || self->protocol == NET_FW_IP_PROTOCOL_UDP; }
+
+static HRESULT get_ports(const rule *self, int which, BSTR *out)
+{
+	const WCHAR *const own = self->texts[which];
+	return give_text(out, own && *own ? own : has_ports(self) ? L"*" : NULL);
+}
+
+static HRESULT put_ports(rule *self, int which, BSTR text)
+{
+	const WCHAR *at;
+	if (text && *text && !has_ports(self))
+		return E_INVALIDARG;
+	for (at = text; at && *at; ++at)
+		if (!(*at >= '0' && *at <= '9') && !StrChrW(L",- *", *at) && !IsCharAlphaW(*at))
+			return E_INVALIDARG;
+	return rule_set_text(self, which, text);
+}
+
+static HRESULT WINAPI rule_get_LocalPorts(INetFwRule3 *face, BSTR *out) { return get_ports((rule *)face, RULE_LOCAL_PORTS, out); }
+static HRESULT WINAPI rule_put_LocalPorts(INetFwRule3 *face, BSTR text) { return put_ports((rule *)face, RULE_LOCAL_PORTS, text); }
+static HRESULT WINAPI rule_get_RemotePorts(INetFwRule3 *face, BSTR *out) { return get_ports((rule *)face, RULE_REMOTE_PORTS, out); }
+static HRESULT WINAPI rule_put_RemotePorts(INetFwRule3 *face, BSTR text) { return put_ports((rule *)face, RULE_REMOTE_PORTS, text); }
+
+static HRESULT get_addresses(const rule *self, int which, BSTR *out)
+{
+	return give_text(out, self->texts[which] && *self->texts[which] ? self->texts[which] : L"*");
+}
+
+static HRESULT WINAPI rule_get_LocalAddresses(INetFwRule3 *face, BSTR *out) { return get_addresses((rule *)face, RULE_LOCAL_ADDRESSES, out); }
+static HRESULT WINAPI rule_put_LocalAddresses(INetFwRule3 *face, BSTR text) { return rule_set_text((rule *)face, RULE_LOCAL_ADDRESSES, text); }
+static HRESULT WINAPI rule_get_RemoteAddresses(INetFwRule3 *face, BSTR *out) { return get_addresses((rule *)face, RULE_REMOTE_ADDRESSES, out); }
+static HRESULT WINAPI rule_put_RemoteAddresses(INetFwRule3 *face, BSTR text) { return rule_set_text((rule *)face, RULE_REMOTE_ADDRESSES, text); }
