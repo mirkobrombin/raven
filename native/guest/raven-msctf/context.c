@@ -152,3 +152,101 @@ static HRESULT WINAPI record_selection(ITfEditRecord *iface, BOOL *out)
 	*out = ((record *)iface)->selection;
 	return S_OK;
 }
+
+static HRESULT WINAPI record_updates(ITfEditRecord *iface, DWORD flags, const GUID **names, ULONG count, IEnumTfRanges **out)
+{
+	const record *const self = (record *)iface;
+	LONG from[64], to[64];
+	range *made[64];
+	ULONG found = 0, created = 0;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if ((flags & ~TF_GTP_INCL_TEXT) || (count && !names))
+		return E_INVALIDARG;
+	for (ULONG index = 0; index < self->count; ++index) {
+		const changed_part *const part = &self->parts[index];
+		BOOL wanted = (flags & TF_GTP_INCL_TEXT) && IsEqualGUID(&part->name, &(GUID){0});
+		for (ULONG name = 0; name < count && !wanted; ++name)
+			wanted = IsEqualGUID(&part->name, names[name]);
+		if (!wanted)
+			continue;
+		LONG first = part->from, last = part->to;
+		/* What touches is one part. */
+		for (ULONG at = 0; at < found;)
+			if (from[at] <= last && to[at] >= first) {
+				first = min(first, from[at]);
+				last = max(last, to[at]);
+				--found;
+				from[at] = from[found];
+				to[at] = to[found];
+				at = 0;
+			} else {
+				++at;
+			}
+		if (found == COUNT(from)) {
+			first = min(first, from[--found]);
+			last = max(last, to[found]);
+		}
+		from[found] = first;
+		to[found++] = last;
+	}
+	HRESULT result = S_OK;
+	for (; created < found && SUCCEEDED(result); created += SUCCEEDED(result))
+		result = create_range(self->owner, from[created], to[created], &made[created]);
+	if (SUCCEEDED(result))
+		result = create_list(LIST_RANGES, made, created, (void **)out);
+	for (ULONG index = 0; index < created; ++index)
+		CALL(&made[index]->ITfRangeACP_iface, Release);
+	return result;
+}
+
+/* Tells who listens to the edits what this one did. */
+static void tell_edit(context *self)
+{
+	static ITfEditRecordVtbl methods = {record_ITfEditRecord_iface_query, record_ITfEditRecord_iface_add, record_ITfEditRecord_iface_release,
+		record_selection, record_updates};
+	if (!self->changed_count && !self->selection_changed)
+		return;
+	record *const made = ALLOC(sizeof *made + self->changed_count * sizeof *made->parts);
+	if (made) {
+		*made = (record){{&methods}, 1, self, self->selection_changed, self->changed_count};
+		CopyMemory(made->parts, self->changed, self->changed_count * sizeof *made->parts);
+		CALL(&self->ITfContext_iface, AddRef);
+		InterlockedIncrement(&objects);
+	}
+	self->changed_count = 0;
+	self->selection_changed = FALSE;
+	if (!made)
+		return;
+	/* Whoever listens may read, and write only in a session of its own. */
+	const DWORD lock = self->lock;
+	const TfEditCookie cookie = self->cookie;
+	self->lock = TS_LF_READ;
+	self->cookie = next_cookie();
+	FOR_LISTENERS(ITfTextEditSink, sink, &self->sinks, &IID_ITfTextEditSink)
+		CALL(sink, OnEndEdit, &self->ITfContext_iface, self->cookie, &made->ITfEditRecord_iface);
+	self->lock = lock;
+	self->cookie = cookie;
+	CALL(&made->ITfEditRecord_iface, Release);
+}
+
+/* ---- sessions ---- */
+
+static BOOL covers(DWORD lock, DWORD flags) { return !(flags & TF_ES_READWRITE & ~lock); }
+
+static void run_session(context *self, session *one)
+{
+	const TfEditCookie cookie = self->cookie;
+	const TfClientId writer = self->writer;
+	const DWORD lock = self->lock;
+	self->lock = one->flags & TF_ES_READWRITE;
+	self->cookie = next_cookie();
+	self->writer = self->lock == TS_LF_READWRITE ? one->client : writer;
+	one->ran = TRUE;
+	one->result = CALL(one->work, DoEditSession, self->cookie);
+	tell_edit(self);
+	self->lock = lock;
+	self->cookie = cookie;
+	self->writer = writer;
+}
