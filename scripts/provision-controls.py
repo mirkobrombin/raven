@@ -183,7 +183,8 @@ def main():
                    "oleclass", "oleadvise", "olemenu", "comcalls", "moniker", "monikerbind",
                    "olepicture", "olecache", "olehandler", "olecontain", "oleicon", "olewire", "association", "itemmenu", "iconsource",
                    "shlwapi_text", "shlwapi_names", "shlwapi_settings", "shlwapi_threads",
-                   "application_identity"):
+                   "application_identity", "propvariant", "propserial", "object", "ownclasses", "fileoperation", "destinations", "progressdialog",
+                   "defaultprograms", "categories", "desktopobjects"):
         shell_objects.append(objects / f"shell_{source}.o")
         try:
             run([triple + "-gcc", "-c", *shell_flags, shell_support / f"{source}.c", "-o", shell_objects[-1]])
@@ -210,7 +211,7 @@ def main():
                    "SHCreateShellItemArray", "SHCreateShellItemArrayFromIDLists", "SHCreateShellItemArrayFromShellItem", "SHCreateShellItemArrayFromDataObject",
                    "SHSimpleIDListFromPath", "ILRemoveLastID", "ILAppendID", "ILIsParent", "ILFindChild", "SHGetPathFromIDListA", "SHGetFolderLocation", "SHGetNameFromIDList", "SHGetIDListFromObject",
                    "SHCreateItemWithParent", "SHCreateItemFromRelativeName", "SHCreateItemInKnownFolder", "SHGetKnownFolderItem", "SHGetItemFromDataObject", "SHGetItemFromObject", "SHBindToObject",
-                   "SHCLSIDFromString", "SHAlloc", "SHFree", "SHCreateDataObject", "SetCurrentProcessExplicitAppUserModelID", "GetCurrentProcessExplicitAppUserModelID", "DragQueryFileW", "DragQueryFileA", "DragQueryPoint", "DragFinish", "DragAcceptFiles", "SHBrowseForFolderW", "SHBrowseForFolderA",
+                   "SHCLSIDFromString", "SHAlloc", "SHFree", "SHCreateDataObject", "SetCurrentProcessExplicitAppUserModelID", "DllGetClassObject", "GetCurrentProcessExplicitAppUserModelID", "DragQueryFileW", "DragQueryFileA", "DragQueryPoint", "DragFinish", "DragAcceptFiles", "SHBrowseForFolderW", "SHBrowseForFolderA",
                    "FindExecutableW", "FindExecutableA", "ShellExecuteExA", "SHOpenFolderAndSelectItems", "SHOpenWithDialog", "SHGetInstanceExplorer", "SHSetInstanceExplorer", "ExtractIconExA", "SHGetImageList",
                    "SHQueryRecycleBinW", "SHQueryRecycleBinA", "SHEmptyRecycleBinW", "SHEmptyRecycleBinA", "SHFreeNameMappings",
                    "ProgIDFromCLSID", "CLSIDFromProgIDEx", "OleRegGetUserType", "OleRegGetMiscStatus", "OleRegEnumVerbs", "OleRegEnumFormatEtc", "CoTreatAsClass",
@@ -219,7 +220,7 @@ def main():
                    "CoBuildVersion", "OleBuildVersion", "CoGetCurrentProcess", "CoGetCurrentLogicalThreadId", "CoGetCallerTID", "CoGetState", "CoSetState",
                    "CoEnableCallCancellation", "CoDisableCallCancellation", "CoRegisterChannelHook", "CoAllowSetForegroundWindow", "CoQueryProxyBlanket", "CoCopyProxy",
                    "CoIsHandlerConnected", "IsValidInterface", "CoCreateInstanceFromApp", "CoLoadLibrary", "CoFreeLibrary", "CoFreeAllLibraries", "CoFileTimeNow",
-                   "CoFileTimeToDosDateTime", "CoDosDateTimeToFileTime", "FreePropVariantArray",
+                   "CoFileTimeToDosDateTime", "CoDosDateTimeToFileTime", "FreePropVariantArray", "StgConvertPropertyToVariant", "StgConvertVariantToProperty",
                    "CreateAntiMoniker", "CreatePointerMoniker", "CreateClassMoniker", "CreateGenericComposite", "MonikerCommonPrefixWith", "MonikerRelativePathTo",
                    "MkParseDisplayName", "CoGetObject",
                    "CreateDataCache", "OleCreateDefaultHandler", "OleCreateEmbeddingHelper", "OleCreate", "OleCreateEx", "OleCreateFromData",
@@ -256,7 +257,7 @@ def main():
                          for call in ("_UserSize", "_UserMarshal", "_UserUnmarshal", "_UserFree"))
     (output / "raven-shell.def").write_text("NAME raven-shell.dll\nEXPORTS\n" + "".join(definition_line(name, shell_defined.get(name)) for name in shell_names))
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{entry_point},--image-base,{bases['shell']:#x},--no-insert-timestamp", *link_extra,
-         "-o", output / "raven-shell.dll", *shell_objects, output / "raven-shell.def", "-luser32", "-lgdi32", "-ladvapi32", "-lkernel32", "-lole32", "-loleaut32", "-lshlwapi", "-luuid", "-lruntimeobject", "-lgcc"])
+         "-o", output / "raven-shell.dll", *shell_objects, output / "raven-shell.def", "-lshell32", "-luser32", "-lgdi32", "-ladvapi32", "-lkernel32", "-lole32", "-loleaut32", "-lshlwapi", "-luuid", "-lruntimeobject", "-lgcc"])
     # raven-picker.exe: the file dialog of every program, run apart from it so that the runtime can trust it with the host's files.
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "picker.c", "-o", objects / "picker.o"])
     run([triple + "-gcc", "-nostdlib", "-mwindows", f"-Wl,--entry,{'_raven_program_entry@0' if x86 else 'raven_program_entry'},--no-insert-timestamp", *link_extra,

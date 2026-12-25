@@ -58,7 +58,7 @@ TIFF_SOURCES = ("tif_aux.c", "tif_close.c", "tif_codec.c", "tif_color.c", "tif_c
 ZLIB = ("adler32.c", "crc32.c", "deflate.c", "inflate.c", "inffast.c", "inftrees.c", "trees.c", "zutil.c")
 COMPONENTS = ("cabinet.dll", "sxs.dll", "rpcrt4.dll", "msi.dll", "raven-storage.dll", "msiexec.exe", "msxml3.dll", "atl100.dll", "oleaut32.dll", "libjpeg.dll",
               "libtiff.dll", "propsys.dll", "mlang.dll", "windowscodecs.dll", "gdiplus.dll", "urlmon.dll", "riched20.dll", "msftedit.dll", "msvfw32.dll", "advpack.dll", "raven-setupapi.dll", "xmllite.dll",
-              "raven-appx.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "jscript.dll", "msado15.dll",
+              "raven-appx.dll", "raven-shelldisp.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "jscript.dll", "msado15.dll",
               "raven-html.dll", "mshtml.dll")
 
 
@@ -593,6 +593,19 @@ def main():
     next_base[0] -= 0x400000 if x86 else 0x4000000
     link("raven-appx.dll", next_base[0], [*appx, *zlib], output / "raven-appx.def",
          ["-L" + str(output), *[f"-l{library}" for library in ("xmllite", "urlmon", "ole32", "bcrypt", "msvcrt", "kernel32", "uuid", "gcc")]])
+    # raven-shelldisp.dll: the shell's objects for scripts (Shell.Application), whose folders may be ZIP archives, which the packaging
+    # component's reader opens.
+    automation_root = repo / "native/guest/raven-shelldisp"
+    automation = []
+    for path in (*sorted(automation_root.glob("*.c")), appx_root / "archive.c", repo / "native/guest/raven-dual/dual.c"):
+        target = objects / ("shelldisp_" + path.parent.name + "_" + path.stem + ".o")
+        run([triple + "-gcc", "-c", "-O2", "-Wall", "-Wno-unused-parameter", f"-ffile-prefix-map={repo}=raven",
+             "-I" + str(appx_root), "-I" + str(zlib_include), path, "-o", target])
+        automation.append(target)
+    next_base[0] -= 0x400000 if x86 else 0x4000000
+    link("raven-shelldisp.dll", next_base[0], [*automation, *zlib], automation_root / "shelldisp.def",
+         ["-L" + str(output), "-l:liboleaut32.a", *[f"-l{library}" for library in ("propsys", "shlwapi", "shell32", "ole32", "bcrypt", "advapi32", "gdi32", "user32", "uuid",
+                                                                "msvcrt", "kernel32", "gcc")]])
     # raven-setupapi.dll: Raven's own setup API, which the runtime's setupapi.dll hands those exports to.
     own_setup = repo / "native/guest/raven-setupapi"
     setup_objects = []
