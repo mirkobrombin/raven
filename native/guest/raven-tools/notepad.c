@@ -446,3 +446,98 @@ static WORD *put_item(WORD *at, DWORD style, short x, short y, short width, shor
 	*at++ = 0;
 	return at;
 }
+
+static void ask_line(void)
+{
+	static const WCHAR title[] = L"Go To Line", face[] = L"MS Shell Dlg";
+	DWORD room[128] = {0};
+	DLGTEMPLATE *const about = (DLGTEMPLATE *)room;
+	WORD *at = (WORD *)(about + 1);
+	about->style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER;
+	about->cdit = 4;
+	about->cx = 150;
+	about->cy = 56;
+	at += 2;
+	for (DWORD index = 0; index < sizeof title / sizeof title[0]; ++index)
+		*at++ = title[index];
+	*at++ = 8;
+	for (DWORD index = 0; index < sizeof face / sizeof face[0]; ++index)
+		*at++ = face[index];
+	at = put_item(at, 0, 7, 7, 80, 9, 0xffff, 0x82, L"&Line number:");
+	at = put_item(at, WS_BORDER | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL, 7, 17, 136, 12, LINE_ID, 0x81, L"");
+	at = put_item(at, WS_TABSTOP | BS_DEFPUSHBUTTON, 39, 36, 50, 14, IDOK, 0x80, L"Go To");
+	put_item(at, WS_TABSTOP, 93, 36, 50, 14, IDCANCEL, 0x80, L"Cancel");
+	DialogBoxIndirectParamW(module, about, window, line_proc, 0);
+}
+
+/* ---- the window ---- */
+
+static void place_children(void)
+{
+	RECT area, bar = {0};
+	GetClientRect(window, &area);
+	if (status) {
+		SendMessageW(status, WM_SIZE, 0, 0);
+		GetWindowRect(status, &bar);
+		const int parts[] = {area.right - 260, area.right - 130, -1};
+		SendMessageW(status, SB_SETPARTS, 3, (LPARAM)parts);
+		show_place();
+	}
+	MoveWindow(edit, 0, 0, area.right, area.bottom - (bar.bottom - bar.top), TRUE);
+}
+
+/* Whether lines are broken is settled as the control is made. */
+static void make_edit(void)
+{
+	const HWND old = edit;
+	const DWORD style = WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL | (wrap ? 0 : WS_HSCROLL | ES_AUTOHSCROLL);
+	DWORD size = 0;
+	WCHAR *const text = old ? edited(&size) : NULL;
+	const BOOL changed = old && SendMessageW(old, EM_GETMODIFY, 0, 0);
+	edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"Edit", NULL, style, 0, 0, 0, 0, window, (HMENU)(INT_PTR)EDIT_ID, module, NULL);
+	SendMessageW(edit, EM_SETLIMITTEXT, 0x7ffffffe, 0);
+	SendMessageW(edit, WM_SETFONT, (WPARAM)font, FALSE);
+	if (old) {
+		SetWindowTextW(edit, text);
+		SendMessageW(edit, EM_SETMODIFY, changed, 0);
+		release(text);
+		DestroyWindow(old);
+		SetFocus(edit);
+	}
+	place_children();
+}
+
+static void make_status(BOOL shown)
+{
+	if (shown && !status)
+		status = CreateWindowExW(0, STATUSCLASSNAMEW, NULL, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 0, 0, window, (HMENU)(INT_PTR)STATUS_ID, module, NULL);
+	else if (!shown && status) {
+		DestroyWindow(status);
+		status = NULL;
+	}
+	place_children();
+}
+
+static HMENU make_menu(void)
+{
+	static const struct {
+		const WCHAR *title;
+		struct {
+			UINT id;
+			const WCHAR *text;
+		} items[14];
+	} menus[] = {{L"&File", {{TEXT_NEW, L"&New\tCtrl+N"}, {TEXT_OPEN, L"&Open...\tCtrl+O"}, {TEXT_SAVE, L"&Save\tCtrl+S"}, {TEXT_SAVE_AS, L"Save &As...\tCtrl+Shift+S"}, {0, L""},
+			{TEXT_PRINT, L"&Print...\tCtrl+P"}, {0, L""}, {TEXT_EXIT, L"E&xit"}}},
+		{L"&Edit", {{EDIT_UNDO, L"&Undo\tCtrl+Z"}, {0, L""}, {EDIT_CUT, L"Cu&t\tCtrl+X"}, {EDIT_COPY, L"&Copy\tCtrl+C"}, {EDIT_PASTE, L"&Paste\tCtrl+V"}, {EDIT_DELETE, L"De&lete\tDel"},
+			{0, L""}, {EDIT_FIND, L"&Find...\tCtrl+F"}, {EDIT_NEXT, L"Find &Next\tF3"}, {EDIT_REPLACE, L"&Replace...\tCtrl+H"}, {EDIT_GO_TO, L"&Go To...\tCtrl+G"},
+			{EDIT_ALL, L"Select &All\tCtrl+A"}, {EDIT_TIME, L"Time/&Date\tF5"}}},
+		{L"F&ormat", {{FORMAT_WRAP, L"&Word Wrap"}, {FORMAT_FONT, L"&Font..."}}}, {L"&View", {{VIEW_STATUS, L"&Status Bar"}}}, {L"&Help", {{HELP_ABOUT, L"&About Notepad"}}}};
+	const HMENU bar = CreateMenu();
+	for (DWORD menu = 0; menu < sizeof menus / sizeof menus[0]; ++menu) {
+		const HMENU popup = CreatePopupMenu();
+		for (DWORD item = 0; item < 14 && menus[menu].items[item].text; ++item)
+			AppendMenuW(popup, menus[menu].items[item].id ? MF_STRING : MF_SEPARATOR, menus[menu].items[item].id, menus[menu].items[item].text);
+		AppendMenuW(bar, MF_POPUP, (UINT_PTR)popup, menus[menu].title);
+	}
+	return bar;
+}
