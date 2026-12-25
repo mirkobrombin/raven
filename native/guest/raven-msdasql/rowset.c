@@ -270,3 +270,99 @@ static HRESULT WINAPI rows_AddRefRows(IRowset *face, DBCOUNTITEM count, const HR
 	LeaveCriticalSection(&self->lock);
 	return good == count ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
 }
+
+static HRESULT WINAPI rows_GetData(IRowset *face, HROW handle, HACCESSOR which, void *data)
+{
+	rowset *const self = CONTAINING_RECORD(face, rowset, rows);
+	const accessor *const wanted = accessor_find(&self->bindings, which);
+	const row *const from = find_row(self, handle);
+	DBCOUNTITEM index, good = 0;
+	if (!wanted)
+		return DB_E_BADACCESSORHANDLE;
+	if (!(wanted->flags & DBACCESSOR_ROWDATA))
+		return DB_E_BADACCESSORTYPE;
+	if (!from)
+		return DB_E_BADROWHANDLE;
+	if (!data && wanted->count)
+		return E_INVALIDARG;
+	for (index = 0; index < wanted->count; ++index) {
+		const DBBINDING *const binding = wanted->bindings + index;
+		DBSTATUS status;
+		if (!binding->iOrdinal || binding->iOrdinal > (DBORDINAL)self->column_count) {
+			status = bind_status(binding, data, DBSTATUS_E_UNAVAILABLE);
+		} else {
+			const column *const own = self->columns + binding->iOrdinal - 1;
+			const value *const found = from->values + binding->iOrdinal - 1;
+			/* Texts are kept in UTF-16 whatever the column says of itself. */
+			status = bind_value(binding, data, own->type == DBTYPE_STR ? DBTYPE_WSTR : own->type, found->data, found->length, found->null || !found->data);
+		}
+		good += status == DBSTATUS_S_OK || status == DBSTATUS_S_ISNULL || status == DBSTATUS_S_TRUNCATED;
+	}
+	return good == wanted->count ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
+
+static HRESULT WINAPI rows_GetNextRows(IRowset *face, HCHAPTER chapter, DBROWOFFSET offset, DBROWCOUNT count, DBCOUNTITEM *obtained, HROW **out)
+{
+	rowset *const self = CONTAINING_RECORD(face, rowset, rows);
+	const BOOL own = out && !*out;
+	HRESULT status = S_OK;
+	DBROWCOUNT got = 0;
+	if (!obtained || !out)
+		return E_INVALIDARG;
+	*obtained = 0;
+	if (count < 0)
+		return DB_E_CANTFETCHBACKWARDS;
+	if (offset < 0)
+		return DB_E_CANTSCROLLBACKWARDS;
+	if (!count && !offset)
+		return S_OK;
+	if (own && count && !(*out = CoTaskMemAlloc((SIZE_T)count * sizeof **out)))
+		return E_OUTOFMEMORY;
+	EnterCriticalSection(&self->lock);
+	if (self->from) {
+		HROW unused;
+		while (offset-- && status == S_OK)
+			status = fetch_row(self, &unused, TRUE);
+		while (got < count && status == S_OK)
+			if ((status = fetch_row(self, *out + got, FALSE)) == S_OK)
+				++got;
+	} else {
+		self->next += (int)min(offset, (DBROWOFFSET)(self->held_count - self->next));
+		while (got < count && self->next < self->held_count) {
+			++self->held[self->next]->references;
+			(*out)[got++] = ++self->next;
+		}
+		status = got < count ? DB_S_ENDOFROWSET : S_OK;
+	}
+	LeaveCriticalSection(&self->lock);
+	*obtained = got;
+	if (own && !got) {
+		CoTaskMemFree(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+static HRESULT WINAPI rows_ReleaseRows(IRowset *face, DBCOUNTITEM count, const HROW *handles, DBROWOPTIONS *options, DBREFCOUNT *counts, DBROWSTATUS *states)
+{
+	rowset *const self = CONTAINING_RECORD(face, rowset, rows);
+	DBCOUNTITEM index, good = 0;
+	if (count && !handles)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < count; ++index) {
+		row *const found = find_row(self, handles[index]);
+		const LONG left = found ? --found->references : 0;
+		if (found && !left && self->from) {
+			free_row(self, found);
+			self->held[handles[index] - 1] = NULL;
+		}
+		good += found != NULL;
+		if (counts)
+			counts[index] = left;
+		if (states)
+			states[index] = found ? DBROWSTATUS_S_OK : DBROWSTATUS_E_INVALID;
+	}
+	LeaveCriticalSection(&self->lock);
+	return good == count ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
