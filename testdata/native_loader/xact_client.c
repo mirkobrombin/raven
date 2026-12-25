@@ -428,3 +428,101 @@ static void test_banks(xact_engine_face *engine)
 }
 
 /* ---- waves ---- */
+
+static void test_waves(xact_engine_face *engine)
+{
+	static const float matrix[8] = {1, 0, 0, 1, 1, 1, 1, 1};
+	xact_wave_bank_face *bank = NULL;
+	xact_wave_face *wave = NULL, *second = NULL;
+	xact_wave_instance_properties about;
+	DWORD state = 0;
+	WAVEFORMATEXTENSIBLE format = {0};
+	CALL(engine, mix_format, &format);
+	CALL(engine, memory_wave_bank, waves.data, waves.size, 0, 0, &bank);
+	work(engine, 0);
+	want_all(engine);
+	note("past the end: %08x", CALL(bank, prepare, WAVES, 0, 0, 0, &wave));
+	note(" %08x", CALL(bank, play, WAVES, 0, 0, 0, &wave));
+	note(" %08x", CALL(bank, stop, WAVES, 0));
+	note("\n");
+	note("prepare: %08x", CALL(bank, prepare, WAVE_MONO, 0, 0, 2, &wave));
+	note(" %x", state_of_wave(wave));
+	memset(&about, 0xcc, sizeof about);
+	note(" about %08x", CALL(wave, properties, &about));
+	note(" '%s' %08x %d %d+%d %d %d", about.wave.name, about.wave.format, about.wave.duration, about.wave.loop.offset, about.wave.loop.length, about.wave.streaming, about.background);
+	CALL(bank, get_state, &state);
+	note(" bank %x\n", state);
+	note("pause: %08x", CALL(wave, pause, TRUE));
+	note(" %x", state_of_wave(wave));
+	note(" play %08x", CALL(wave, play));
+	note(" %x", state_of_wave(wave));
+	note(" again %08x", CALL(wave, play));
+	note(" go on %08x", CALL(wave, pause, FALSE));
+	note(" %x\n", state_of_wave(wave));
+	note("set: pitch %08x", CALL(wave, set_pitch, 100));
+	note(" %08x", CALL(wave, set_pitch, 0));
+	note(" volume %08x", CALL(wave, set_volume, 0.5f));
+	note(" %08x", CALL(wave, set_volume, -1));
+	note(" matrix %08x", CALL(wave, set_matrix, 1, 9, matrix));
+	note(" %08x", CALL(wave, set_matrix, 9, 2, matrix));
+	note(" %08x", CALL(wave, set_matrix, 0, 2, matrix));
+	note("\n");
+	CALL(wave, destroy);
+	CALL(bank, prepare, WAVE_MONO, 0, 0, 2, &wave);
+	CALL(wave, play);
+	note("ends: %x", wait_for_wave(engine, wave, XACT_STOPPED));
+	note(" play %08x", CALL(wave, play));
+	note(" pause %08x", CALL(wave, pause, TRUE));
+	note(" stop %08x", CALL(wave, stop, 0));
+	note(" %x", state_of_wave(wave));
+	note(" gone %08x", CALL(wave, destroy));
+	note("\n");
+	work(engine, 0);
+	show_heard("looped wave");
+	CALL(bank, get_state, &state);
+	note("bank after: %x\n", state);
+	for (int way = 0; way < 2; ++way) {
+		note("without end: %08x", CALL(bank, play, WAVE_MONO, 0, 0, XACT_FOREVER, &wave));
+		work(engine, 700);
+		note(" %x", state_of_wave(wave));
+		note(" stop %08x", CALL(wave, stop, way));
+		note(" %x", wait_for_wave(engine, wave, XACT_STOPPED));
+		note(" gone %08x\n", CALL(wave, destroy));
+		heard_count = 0;
+	}
+	note("by index: %08x", CALL(bank, play, WAVE_BYTES, 0, 0, XACT_FOREVER, &wave));
+	note(" %08x", CALL(bank, play, WAVE_STEREO, 0, 0, XACT_FOREVER, &second));
+	work(engine, 50);
+	note(" stop %08x", CALL(bank, stop, WAVE_BYTES, 1));
+	note(" %x", wait_for_wave(engine, wave, XACT_STOPPED));
+	note(" %x\n", state_of_wave(second));
+	CALL(wave, destroy);
+	CALL(second, destroy);
+	work(engine, 0);
+	heard_count = 0;
+	note("left alone: %08x", CALL(bank, play, WAVE_PACKED, 0, 0, 0, NULL));
+	for (int turn = 0; turn < 300; ++turn) {
+		CALL(bank, get_state, &state);
+		if (!(state & XACT_IN_USE))
+			break;
+		work(engine, 10);
+	}
+	note(" bank %x\n", state);
+	show_heard("left alone");
+	for (int offset = 0; offset < 4; ++offset) {
+		static const struct { DWORD flags, at; } places[] = {{0, 1200}, {XACT_UNITS_MS, 100}, {0, 5000}, {XACT_UNITS_MS, 5000}};
+		wave = NULL;
+		note("from %d", places[offset].at);
+		note("%s", places[offset].flags ? " ms" : "");
+		note(": %08x", CALL(bank, prepare, WAVE_MONO, places[offset].flags, places[offset].at, 0, &wave));
+		if (wave) {
+			note(" %x", state_of_wave(wave));
+			CALL(wave, play);
+			note(" %x", wait_for_wave(engine, wave, XACT_STOPPED));
+			CALL(wave, destroy);
+		}
+		note("\n");
+	}
+	/* A wave without a bank. */
+	const xact_entry entry = {2400 << 4, wave_formats[WAVE_MONO], {0, 4800}, {0, 0}};
+	spare.size = 0;
