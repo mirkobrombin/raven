@@ -78,3 +78,56 @@ static void draw(make_call make, unmake_call unmake)
 	}
 	DeleteDC(like);
 }
+
+static void refusals(make_call make, unmake_call unmake)
+{
+	const HDC like = CreateCompatibleDC(NULL);
+	const struct made usual = {.memory = memory, .format = 21, .width = 9, .height = 5, .pitch = 36, .like = like};
+	for (int index = 0; index < 11; ++index) {
+		struct made made = usual;
+		switch (index) {
+		case 1: made.memory = NULL; break;
+		case 2: made.width = 0; break;
+		case 3: made.height = 0; break;
+		case 4: made.pitch = 35; break;
+		case 5: made.pitch = 32; break;
+		case 6: made.pitch = 38; break;
+		case 7: made.like = NULL; break;
+		case 8: made.like = (HDC)0x1234; break;
+		case 9: made.format = 41; made.pitch = 12; break;
+		case 10: made.memory = memory + 2; break;
+		}
+		made.dc = (HDC)5;
+		made.bitmap = (HANDLE)5;
+		const LONG status = make(&made);
+		note("refusal %d: %x", index, status);
+		note(" %d\n", made.dc == (HDC)5);
+		if (!status) {
+			const struct unmade unmade = {made.dc, made.bitmap};
+			unmake(&unmade);
+		}
+	}
+	const struct unmade none = {NULL, NULL}, other = {like, GetStockObject(SYSTEM_FONT)};
+	note("nothing %x", unmake(&none));
+	note(" other %x\n", unmake(&other));
+	DeleteDC(like);
+}
+
+int raven_entry(void)
+{
+	const HMODULE gdi = LoadLibraryW(L"gdi32.dll");
+	const make_call make = (make_call)(void *)GetProcAddress(gdi, "D3DKMTCreateDCFromMemory");
+	const unmake_call unmake = (unmake_call)(void *)GetProcAddress(gdi, "D3DKMTDestroyDCFromMemory");
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	if (make && unmake) {
+		draw(make, unmake);
+		refusals(make, unmake);
+	} else {
+		note("no contexts over memory\n");
+	}
+	measured_end();
+	return 0;
+}
