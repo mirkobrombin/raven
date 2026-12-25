@@ -505,3 +505,17 @@ private:
 };
 
 }
+
+Assembled assemble(const std::vector<Token> &tokens)
+{
+	Assembled result;
+	try {
+		result.tokens = Assembler(tokens).run();
+	} catch (const Problem &problem) {
+		result.line = problem.line;
+		result.error = problem.message;
+	}
+	return result;
+}
+
+}
