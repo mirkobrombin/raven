@@ -21,6 +21,7 @@
       "name": "Raven guest adapters",
       "paths": [
         "native/guest/raven-accprop/accprop.c",
+        "native/guest/raven-acm/adpcm.c",
         "native/guest/raven-advpack/README.md",
         "native/guest/raven-advpack/advpack.h",
         "native/guest/raven-advpack/exports.txt",
@@ -384,7 +385,6 @@
         "native/guest/raven-media/endpoint_path.h",
         "native/guest/raven-media/mmdevapi32.def",
         "native/guest/raven-media/mmdevapi64.def",
-        "native/guest/raven-media/msacm32.c",
         "native/guest/raven-media/resampledmo.c",
         "native/guest/raven-mscoree/mscoree.c",
         "native/guest/raven-mscoree/mscoree32.def",
