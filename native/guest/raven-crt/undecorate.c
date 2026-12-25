@@ -461,3 +461,101 @@ static const char *read_type(reader *r, const char *inner)
 			text = read_function(r, inner, "", 0, 1);
 		else if (take_text(r, "$A8@@")) {
 			const char *self = read_pointer_kind(r);
+			const char *cv = cv_text(*r->at++);
+			text = read_function(r, inner, JOIN(r, cv, self), 0, 1);
+		} else if (take_text(r, "$BY"))
+			text = read_array(r, inner);
+		else if (take_text(r, "$C")) {
+			read_pointer_kind(r);
+			const char *cv = cv_text(*r->at);
+			if (*r->at)
+				++r->at;
+			text = read_type(r, *cv ? JOIN(r, cv, " ", inner) : inner);
+		} else if (take_text(r, "$T"))
+			text = spaced(r, "std::nullptr_t", inner);
+		else if (take(r, 'D'))
+			text = spaced(r, JOIN(r, "`template-parameter", read_number_text(r), "'"), inner);
+		else
+			return fail(r);
+		break;
+	default:
+		if (code < 'C' || code > 'O' || !plain[code - 'C'])
+			return fail(r);
+		text = spaced(r, plain[code - 'C'], inner);
+	}
+	--r->depth;
+	return text;
+}
+
+/* A name of the compiler's own: operators, constructors and the tables it makes. The scopes are read by the caller, except for the ones
+ * that say more after them. */
+enum { NAME_PLAIN, NAME_CONSTRUCTOR, NAME_DESTRUCTOR, NAME_CONVERSION, NAME_STRING, NAME_WHOLE, NAME_TYPE };
+
+static const char *read_operator(reader *r, int *kind)
+{
+	static const char *const first[] = {"operator new", "operator delete", "operator=", "operator>>", "operator<<", "operator!", "operator==", "operator!="};
+	static const char *const second[] = {"operator[]", NULL, "operator->", "operator*", "operator++", "operator--", "operator-", "operator+", "operator&",
+		"operator->*", "operator/", "operator%", "operator<", "operator<=", "operator>", "operator>=", "operator,", "operator()", "operator~", "operator^", "operator|",
+		"operator&&", "operator||", "operator*=", "operator+=", "operator-="};
+	static const char *const assigned[] = {"operator/=", "operator%=", "operator>>=", "operator<<=", "operator&=", "operator|=", "operator^=", "`vftable'", "`vbtable'",
+		"`vcall'"};
+	static const char *const made[] = {"`typeof'", "`local static guard'", NULL, "`vbase destructor'", "`vector deleting destructor'",
+		"`default constructor closure'", "`scalar deleting destructor'", "`vector constructor iterator'", "`vector destructor iterator'",
+		"`vector vbase constructor iterator'", "`virtual displacement map'", "`eh vector constructor iterator'", "`eh vector destructor iterator'",
+		"`eh vector vbase constructor iterator'", "`copy constructor closure'", NULL, NULL, NULL, "`local vftable'", "`local vftable constructor closure'",
+		"operator new[]", "operator delete[]", NULL, "`placement delete closure'", "`placement delete[] closure'"};
+	static const char *const later[] = {"`managed vector constructor iterator'", "`managed vector destructor iterator'", "`eh vector copy constructor iterator'",
+		"`eh vector vbase copy constructor iterator'", NULL, NULL, "`vector copy constructor iterator'", "`vector vbase copy constructor iterator'",
+		"`managed vector vbase copy constructor iterator'", "`local static thread guard'", NULL, "operator co_await", "operator<=>"};
+	char code = *r->at;
+	const char *text = NULL;
+	if (!code)
+		return fail(r);
+	++r->at;
+	*kind = NAME_PLAIN;
+	if (code == '0' || code == '1') {
+		*kind = code == '0' ? NAME_CONSTRUCTOR : NAME_DESTRUCTOR;
+		return "";
+	}
+	if (code >= '2' && code <= '9')
+		return first[code - '2'];
+	if (code == 'B') {
+		*kind = NAME_CONVERSION;
+		return "operator ";
+	}
+	if (code >= 'A' && code <= 'Z')
+		return second[code - 'A'];
+	if (code != '_')
+		return fail(r);
+	code = *r->at;
+	if (!code)
+		return fail(r);
+	++r->at;
+	if (code >= '0' && code <= '9')
+		return assigned[code - '0'];
+	if (code == 'C') {
+		*kind = NAME_STRING;
+		return "`string'";
+	}
+	if (code == 'P')
+		return JOIN(r, "`udt returning'", read_operator(r, kind));
+	if (code == 'R') {
+		code = *r->at;
+		if (code < '0' || code > '4')
+			return fail(r);
+		++r->at;
+		if (code == '0') {
+			*kind = NAME_TYPE;
+			return JOIN(r, read_type(r, ""), " `RTTI Type Descriptor'");
+		}
+		if (code == '1') {
+			const char *numbers = read_number_text(r);
+			for (int i = 0; i < 3; ++i)
+				numbers = JOIN(r, numbers, ",", read_number_text(r));
+			return JOIN(r, "`RTTI Base Class Descriptor at (", numbers, ")'");
+		}
+		return code == '2' ? "`RTTI Base Class Array'" : code == '3' ? "`RTTI Class Hierarchy Descriptor'" : "`RTTI Complete Object Locator'";
+	}
+	if (code == '_') {
+		code = *r->at;
+		if (code < 'A' || code > 'M')
