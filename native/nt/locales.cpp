@@ -595,3 +595,101 @@ std::optional<std::u16string> LocaleSettings::text(const Locale &locale, uint32_
 		return found != changes.end() ? found->second : field(locale.record, kind);
 	});
 }
+
+bool LocaleSettings::change(uint32_t type, const std::u16string &text)
+{
+	const char16_t *name = setting_name(type);
+	if (!name || std::find(std::begin(fixed_types), std::end(fixed_types), type) != std::end(fixed_types))
+		return false;
+	std::map<uint32_t, std::u16string> written{{type, text}};
+	const auto now = [&](uint32_t kind) { return this->text(user_locale(), kind).value_or(u""); };
+	// The marks between numbers are part of the pictures, and a new picture may bring its own.
+	if (type == 0x1d) {
+		written[0x1f] = with_separator(now(0x1f), now(0x1d), text);
+	} else if (type == 0x1e) {
+		written[0x1003] = with_separator(now(0x1003), now(0x1e), text);
+		written[0x79] = with_separator(now(0x79), now(0x1e), text);
+	} else if (type == 0x1f || type == 0x1003) {
+		const auto letters = pattern_letters(text);
+		const auto first = letters.find_first_of(u"dMyHhm"), mark = first == letters.npos ? first : letters.find_first_not_of(letters[first], first);
+		const auto next = mark == letters.npos ? mark : letters.find_first_of(u"dMyHhms", mark);
+		if (next != letters.npos)
+			written[type == 0x1f ? 0x1d : 0x1e] = text.substr(mark, next - mark);
+	}
+	const std::lock_guard lock(guard);
+	load();
+	const OpenKey key(hive, current_user, settings_place);
+	for (const auto &[kind, value] : written) {
+		changes[kind] = value;
+		if (key.key)
+			write_text(hive, key.key, setting_name(kind), value);
+	}
+	return true;
+}
+
+uint32_t LocaleSettings::region()
+{
+	uint64_t key = 0;
+	std::optional<std::u16string> nation;
+	if (!hive.open(current_user, std::u16string(settings_place) + u"\\Geo", key)) {
+		nation = read_text(hive, key, u"Nation");
+		hive.close(key);
+	}
+	const uint32_t number = locale_number(nation.value_or(u""));
+	return number ? number : locale_number(locale_text(user_locale(), 0x5b).value_or(u"244"));
+}
+
+void LocaleSettings::set_region(uint32_t number)
+{
+	const OpenKey key(hive, current_user, std::u16string(settings_place) + u"\\Geo");
+	if (key.key)
+		write_text(hive, key.key, u"Nation", widen_ascii(std::to_string(number)));
+}
+
+uint32_t LocaleSettings::last_short_year()
+{
+	uint64_t key = 0;
+	uint32_t year = 0;
+	if (!hive.open(current_user, std::u16string(settings_place) + u"\\Calendars\\TwoDigitYearMax", key)) {
+		year = locale_number(read_text(hive, key, u"1").value_or(u""));
+		hive.close(key);
+	}
+	return year ? year : 2049;
+}
+
+void LocaleSettings::set_last_short_year(uint32_t year)
+{
+	const OpenKey key(hive, current_user, std::u16string(settings_place) + u"\\Calendars\\TwoDigitYearMax");
+	if (key.key)
+		write_text(hive, key.key, u"1", widen_ascii(std::to_string(year)));
+}
+
+// ---- the languages of the interface ----
+
+void InterfaceLanguages::set_thread(uint32_t thread, std::vector<Locale> languages)
+{
+	const std::lock_guard lock(guard);
+	if (languages.empty())
+		threads.erase(thread);
+	else
+		threads[thread] = std::move(languages);
+}
+
+void InterfaceLanguages::set_process(std::vector<Locale> languages)
+{
+	const std::lock_guard lock(guard);
+	process = std::move(languages);
+}
+
+std::vector<Locale> InterfaceLanguages::of_thread(uint32_t thread)
+{
+	const std::lock_guard lock(guard);
+	const auto found = threads.find(thread);
+	return found == threads.end() ? std::vector<Locale>() : found->second;
+}
+
+std::vector<Locale> InterfaceLanguages::of_process()
+{
+	const std::lock_guard lock(guard);
+	return process;
+}
