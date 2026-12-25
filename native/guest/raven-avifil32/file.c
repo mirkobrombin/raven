@@ -1037,3 +1037,97 @@ static ULONG WINAPI file_release(IAVIFile *face)
 	drop(self);
 	return 0;
 }
+
+static void describe(file *self, AVIFILEINFOW *info)
+{
+	ZeroMemory(info, sizeof *info);
+	info->dwFlags = self->wave ? AVIFILEINFO_ISINTERLEAVED | AVIFILEINFO_HASINDEX : self->flags | AVIFILEINFO_HASINDEX;
+	info->dwCaps = AVIFILECAPS_CANREAD | AVIFILECAPS_CANWRITE | (self->wave ? AVIFILECAPS_ALLKEYFRAMES | AVIFILECAPS_NOCOMPRESSION : 0);
+	info->dwStreams = self->count;
+	info->dwScale = info->dwRate = 1;
+	for (UINT index = 0; index < self->count; ++index) {
+		const stream *const one = self->streams[index];
+		const LONG time = MulDiv(one->samples, one->info.dwScale, one->info.dwRate);
+		ULONGLONG bytes = 0;
+		info->dwSuggestedBufferSize = max(info->dwSuggestedBufferSize, one->info.dwSuggestedBufferSize);
+		for (UINT each = 0; each < one->count; ++each)
+			bytes += one->entries[each].size;
+		info->dwMaxBytesPerSec += (DWORD)(time ? bytes / time : bytes);
+		if (one->info.fccType == streamtypeVIDEO) {
+			info->dwWidth = max(info->dwWidth, (DWORD)(one->info.rcFrame.right - one->info.rcFrame.left));
+			info->dwHeight = max(info->dwHeight, (DWORD)(one->info.rcFrame.bottom - one->info.rcFrame.top));
+		}
+		/* The file counts in the units of its first stream. */
+		if (!index) {
+			info->dwScale = one->info.dwScale;
+			info->dwRate = one->info.dwRate;
+		}
+		info->dwLength = max(info->dwLength, (DWORD)((ULONGLONG)(one->samples + one->info.dwStart) * one->info.dwScale * info->dwRate /
+			((ULONGLONG)one->info.dwRate * info->dwScale)));
+	}
+	lstrcpyW(info->szFileType, self->wave ? L"Waveform Audio" : L"Audio Video Interleave");
+}
+
+static HRESULT WINAPI file_info(IAVIFile *face, AVIFILEINFOW *info, LONG size)
+{
+	AVIFILEINFOW all;
+	if (!info || size < 0)
+		return AVIERR_BADPARAM;
+	describe(FILE_OF(face), &all);
+	CopyMemory(info, &all, at_most(size, sizeof all));
+	return size < (LONG)sizeof all ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
+}
+
+/* The place of a stream among all of them, by its number among those of a type. */
+static int number_of(const file *self, DWORD type, LONG number)
+{
+	if (number < 0)
+		number = 0;
+	for (UINT index = 0; index < self->count; ++index)
+		if ((!type || self->streams[index]->info.fccType == type) && !number--)
+			return index;
+	return -1;
+}
+
+static HRESULT WINAPI file_stream(IAVIFile *face, IAVIStream **out, DWORD type, LONG number)
+{
+	file *const self = FILE_OF(face);
+	const int index = number_of(self, type, number);
+	if (!out)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (index < 0)
+		return AVIERR_NODATA;
+	*out = &self->streams[index]->face;
+	IAVIStream_AddRef(*out);
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI file_create_stream(IAVIFile *face, IAVIStream **out, AVISTREAMINFOW *info)
+{
+	file *const self = FILE_OF(face);
+	stream *made;
+	if (!out || !info)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (!self->writable)
+		return AVIERR_READONLY;
+	if (self->wave && (self->count || info->fccType != streamtypeAUDIO))
+		return AVIERR_UNSUPPORTED;
+	EnterCriticalSection(&self->guard);
+	if ((made = new_stream(self))) {
+		made->info = *info;
+		made->info.dwLength = made->info.dwEditCount = made->info.dwFormatChangeCount = 0;
+		made->info.dwCaps = AVIFILECAPS_CANREAD | AVIFILECAPS_CANWRITE;
+		made->info.dwScale = info->dwScale ? info->dwScale : 1;
+		made->info.dwRate = info->dwRate ? info->dwRate : 1;
+		made->info.dwSuggestedBufferSize = 0;
+		if (info->fccType == streamtypeVIDEO)
+			made->info.dwSampleSize = 0;
+		self->changed = TRUE;
+		*out = &made->face;
+		IAVIStream_AddRef(*out);
+	}
+	LeaveCriticalSection(&self->guard);
+	return made ? AVIERR_OK : AVIERR_MEMORY;
+}
