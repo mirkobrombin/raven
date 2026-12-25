@@ -236,3 +236,97 @@ bool open_mailslot(KernelContext &context, ApiCall &call, std::u16string_view pa
 	call.ret(made.value);
 	return true;
 }
+
+bool transfer_mailslot(KernelContext &context, ApiCall &call, bool reading)
+{
+	if (!context.objects.object_as<MailslotObject>(call[0]) && !context.objects.object_as<MailslotWriter>(call[0]))
+		return false;
+	if (reading)
+		read_message(context, call);
+	else
+		write_message(context, call);
+	return true;
+}
+
+std::optional<bool> cancel_mailslot(KernelContext &context, uint64_t handle, uint64_t overlapped)
+{
+	const auto slot = context.objects.object_as<MailslotObject>(handle);
+	if (!slot)
+		return std::nullopt;
+	bool found = false;
+	for (const auto &waiting : context.mailslots->waiting)
+		if (waiting->slot.lock() == slot && (!overlapped || waiting->overlapped == overlapped))
+			waiting->cancelled = found = true;
+	context.reactor->poll();
+	return found;
+}
+
+void register_mailslot_api(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	registry.add("CreateMailslotW", 4, [&context, &objects](ApiCall &call) {
+		const auto name = mailslot_name(call.wide(call[0], 260));
+		if (!name) {
+			call.fail(error_invalid_name, invalid_handle);
+			return;
+		}
+		const auto address = mailslot_address(*name);
+		auto &known = context.mailslots->slots[address];
+		if (!known.expired()) {
+			call.fail(error_already_exists, invalid_handle);
+			return;
+		}
+		const int descriptor = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+		if (descriptor < 0 || bind_local_socket(descriptor, address)) {
+			const uint32_t error = descriptor >= 0 && errno == EADDRINUSE ? error_already_exists : error_not_enough_memory;
+			if (descriptor >= 0)
+				::close(descriptor);
+			call.fail(error, invalid_handle);
+			return;
+		}
+		// A mailslot takes overlapped reads whatever it was made with: CreateMailslot has no flags to say it.
+		const auto slot = std::make_shared<MailslotObject>(descriptor, call.u32(1), call.u32(2), 0x40000000U);
+		const auto made = objects.add_object(slot);
+		if (made.status) {
+			call.fail(error_not_enough_memory, invalid_handle);
+			return;
+		}
+		known = slot;
+		// What other processes send is taken while the mailslot is there, as they would wait once the socket holds enough.
+		context.reactor->add([held = std::weak_ptr<MailslotObject>(slot)] {
+			const auto slot = held.lock();
+			if (slot)
+				slot->collect();
+			return !slot;
+		}, descriptor, short(POLLIN));
+		if (inheritable_handle(call, call[3]))
+			objects.set_inherit(made.value, true);
+		call.set_last_error(0);
+		call.ret(made.value);
+	});
+	registry.add("GetMailslotInfo", 5, [&objects](ApiCall &call) {
+		const auto slot = objects.object_as<MailslotObject>(call[0]);
+		if (!slot) {
+			call.fail(error_invalid_handle);
+			return;
+		}
+		slot->collect();
+		const uint32_t values[] = {slot->largest, slot->messages.empty() ? no_message : uint32_t(slot->messages.front().size()), uint32_t(slot->messages.size()),
+			slot->timeout};
+		for (size_t index = 0; index < 4; ++index)
+			if (call[index + 1])
+				call.store<uint32_t>(call[index + 1], values[index]);
+		call.ret(1);
+	});
+	registry.add("SetMailslotInfo", 2, [&objects](ApiCall &call) {
+		const auto slot = objects.object_as<MailslotObject>(call[0]);
+		if (!slot) {
+			call.fail(error_invalid_handle);
+			return;
+		}
+		slot->timeout = call.u32(1);
+		call.ret(1);
+	});
+}
+
+}
