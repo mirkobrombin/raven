@@ -17,16 +17,16 @@ import sys
 
 LIBRARIES = """advapi32 bcrypt comctl32 comdlg32 crypt32 dbghelp dwmapi gdi32 imm32 kernel32 ole32 oleaut32 psapi
 sensapi setupapi shell32 shlwapi user32 uxtheme version winmm wintrust ws2_32 wsock32
-bcryptprimitives cfgmgr32 dnsapi imagehlp iphlpapi ntdll ktmw32 msimg32 mswsock netapi32 opengl32 glu32 powrprof pdh runtimeobject winspool ravenhost secur32 shcore userenv wevtapi winhttp wtsapi32
-atlthunk usp10 sfc dsound combase wer uiautomationcore lz32 loadperf mpr shfolder oledlg normaliz slc sppc rstrtmgr wintypes
-security sspicli ntdsapi activeds httpapi msacm32 mscms rasapi32 xinput1_1 xinput1_2 xinput1_3 xinput1_4 xinput9_1_0 xinputuap win32u""".split()
+bcryptprimitives cfgmgr32 dnsapi imagehlp iphlpapi ntdll ktmw32 msimg32 mswsock netapi32 opengl32 glu32 pdh runtimeobject winspool ravenhost secur32 shcore userenv wevtapi winhttp
+atlthunk usp10 sfc dsound combase wer uiautomationcore loadperf mpr shfolder oledlg normaliz slc sppc rstrtmgr wintypes
+security sspicli ntdsapi activeds httpapi msacm32 mscms rasapi32 xinput1_1 xinput1_2 xinput1_3 xinput1_4 xinput9_1_0 xinputuap win32u opencl""".split()
 # Real exports whose names begin with an underscore, which the generic filter drops.
 # The interlocked functions are compiler intrinsics in the import libraries, yet kernel32 exports them and programs import them by name.
 # The address waits live in kernelbase on Windows and in no kernel32 import library; Raven publishes them from kernel32 as its 32-bit side does.
 INTERLOCKED = {"InterlockedIncrement": 1, "InterlockedDecrement": 1, "InterlockedExchange": 2, "InterlockedExchangeAdd": 2,
                "InterlockedCompareExchange": 3, "InterlockedCompareExchange64": 5}
 EXTRA = {"runtimeobject": ["RoActivateInstance", "RoGetActivationFactory", "RoInitialize", "RoUninitialize", "RoOriginateError", "RoOriginateErrorW",
-                           "RoGetAgileReference", "RoRegisterActivationFactories", "RoRevokeActivationFactories", "RoGetApartmentIdentifier"], "ws2_32": ["__WSAFDIsSet", "AcceptEx", "ConnectEx", "DisconnectEx", "GetAcceptExSockaddrs", "WSARecvMsg"], "wsock32": ["__WSAFDIsSet"], "comctl32": ["_TrackMouseEvent"], "kernel32": ["QueryUnbiasedInterruptTimePrecise", "QueryInterruptTimePrecise", "_hread", "_hwrite", "_lclose", "_lcreat", "_llseek", "_lopen", "_lread", "_lwrite", "FlsGetValue2", "__C_specific_handler", "_local_unwind", "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll", *INTERLOCKED]}
+                           "RoGetAgileReference", "RoRegisterActivationFactories", "RoRevokeActivationFactories", "RoGetApartmentIdentifier"], "ws2_32": ["__WSAFDIsSet", "AcceptEx", "ConnectEx", "DisconnectEx", "GetAcceptExSockaddrs", "TransmitFile", "TransmitPackets", "WSARecvMsg"], "wsock32": ["__WSAFDIsSet"], "comctl32": ["_TrackMouseEvent"], "kernel32": ["QueryUnbiasedInterruptTimePrecise", "QueryInterruptTimePrecise", "_hread", "_hwrite", "_lclose", "_lcreat", "_llseek", "_lopen", "_lread", "_lwrite", "FlsGetValue2", "__C_specific_handler", "_local_unwind", "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll", *INTERLOCKED]}
 # The file functions of fileapifromapp.h, which kernel32 publishes for apps of the Windows Runtime; no import library has them.
 FROM_APP = {"CopyFileFromAppW": 3, "CreateDirectoryFromAppW": 2, "CreateFile2FromAppW": 5, "CreateFileFromAppW": 7, "DeleteFileFromAppW": 1,
             "FindFirstFileExFromAppW": 6, "GetFileAttributesExFromAppW": 3, "MoveFileFromAppW": 2, "RemoveDirectoryFromAppW": 1,
@@ -39,7 +39,7 @@ KERNELBASE = {"IsDeveloperModeEnabled": 1, "TerminateProcessOnMemoryExhaustion":
               "PathAllocCombine": 4, "PathCchAddBackslash": 2, "PathCchAddBackslashEx": 4, "PathCchRemoveBackslash": 2, "PathCchRemoveBackslashEx": 4,
               "PathCchRemoveExtension": 2, "PathCchRenameExtension": 3, "PathCchAppend": 3, "PathCchCombine": 4, "PathCchRemoveFileSpec": 2,
               "CompareObjectHandles": 2, "IsApiSetImplemented": 1, "GetEffectivePackageStatusForUserSid": 3, "GetSystemMetadataPathForPackage": 3}
-EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, **APP_MEMORY, **KERNELBASE, "FlsGetValue2": 1, "WaitOnAddress": 4, "WakeByAddressSingle": 1, "WakeByAddressAll": 1, "QueryUnbiasedInterruptTimePrecise": 1, "QueryInterruptTimePrecise": 1}, "ws2_32": {"__WSAFDIsSet": 2, "AcceptEx": 8, "ConnectEx": 7, "DisconnectEx": 4, "GetAcceptExSockaddrs": 8, "WSARecvMsg": 5}, "wsock32": {"__WSAFDIsSet": 2}}
+EXTRA_WORDS = {"kernel32": {**INTERLOCKED, **FROM_APP, **APP_MEMORY, **KERNELBASE, "FlsGetValue2": 1, "WaitOnAddress": 4, "WakeByAddressSingle": 1, "WakeByAddressAll": 1, "QueryUnbiasedInterruptTimePrecise": 1, "QueryInterruptTimePrecise": 1}, "ws2_32": {"__WSAFDIsSet": 2, "AcceptEx": 8, "ConnectEx": 7, "DisconnectEx": 4, "GetAcceptExSockaddrs": 8, "TransmitFile": 7, "TransmitPackets": 6, "WSARecvMsg": 5}, "wsock32": {"__WSAFDIsSet": 2}}
 # sfc.dll has no 32-bit import library in mingw-w64: its argument words are listed here, with the catalog functions it publishes by number
 # only.
 EXTRA["kernel32"] = sorted({*EXTRA["kernel32"], *FROM_APP, *APP_MEMORY, *KERNELBASE})
@@ -82,9 +82,9 @@ NAMES_ONLY = {"ravenhost": ["RavenFontClose", "RavenFontGlyphs", "RavenFontInfo"
                             "RavenFontOutline", "RavenFontRender", "RavenFontScan", "RavenFontTable", "RavenTrace", "RavenCanvasBatch", "RavenCanvasBounds", "RavenCanvasChanged", "RavenCanvasCreate",
                             "RavenCanvasDestroy", "RavenCanvasDraw", "RavenCanvasPixels", "RavenCanvasSize", "RavenPathCombine", "RavenPathWiden",
                             "RavenShaderRequest", "RavenShaderResult", "RavenShaderRelease",
-                            "RavenGrantPath", "RavenInputContext", "RavenInputMethodOpen", "RavenInputPlace", "RavenInputRestart", "RavenComposeMail", "RavenSandboxRead", "RavenSandboxWrite", "RavenSandboxLog", "RavenSnapshotList", "RavenSnapshotTake", "RavenSnapshotRestore", "RavenSnapshotDelete", "RavenHostOpen", "RavenHostApps", "RavenAppList", "RavenAppDiscard",
+                            "RavenGrantPath", "RavenInputContext", "RavenInputMethodOpen", "RavenInputPlace", "RavenInputRestart", "RavenComposeMail", "RavenComputeEvent", "RavenSandboxRead", "RavenSandboxWrite", "RavenSandboxLog", "RavenSnapshotList", "RavenSnapshotTake", "RavenSnapshotRestore", "RavenSnapshotDelete", "RavenHostOpen", "RavenHostApps", "RavenAppList", "RavenAppDiscard",
                             "RavenAudioOpen", "RavenAudioSetEvent", "RavenAudioStart", "RavenAudioStop", "RavenAudioReset", "RavenAudioClose", "RavenLinkMap", "RavenLinkWait", "RavenLinkWake", "RavenMetafileClose", "RavenMetafileCreate", "RavenEmbedWindow", "RavenNotify", "RavenInputRead", "RavenGamepadRead", "RavenGamepadRumble", "RavenWmaDecode",
-                            "RavenActivationUri", "RavenCreateSharedVisual", "RavenPublishPackage", "RavenReadKeyFile", "RavenVerifyPackageSignature", "RavenWinRTClassLibrary", "RavenWriteKeyFile"]}
+                            "RavenActivationUri", "RavenCreateSharedVisual", "RavenPublishPackage", "RavenReadKeyFile", "RavenVerifyPackageSignature", "RavenWebSocketWork", "RavenWinRTClassLibrary", "RavenWriteKeyFile"]}
 # win32u.dll, the calls into the window manager's kernel side, has no import library in mingw-w64: the private calls programs look up.
 NAMES_ONLY["win32u"] = ["NtCreateCompositionInputSink"]
 # atlthunk.dll, the window procedure thunks of Windows 10, has no import library in mingw-w64; its four functions are listed here.
@@ -139,14 +139,46 @@ NAMES_ONLY["sppc"] = sorted([*SPPC_WORDS, "SLDepositMigrationBlob", "SLPersistRT
 WINTYPES_WORDS = {"RoGetMetaDataFile": 5, "RoIsApiContractMajorVersionPresent": 3, "RoIsApiContractPresent": 4, "RoParseTypeName": 3,
                   "RoResolveNamespace": 8}
 NAMES_ONLY["wintypes"] = sorted(WINTYPES_WORDS)
-NAMES_ONLY_WORDS = {**COMBASE_WORDS, **WINTYPES_WORDS, **SLC_WORDS, **SPPC_WORDS, "NtCreateCompositionInputSink": 2, "AtlThunk_AllocateData": 0, "AtlThunk_DataToCode": 1, "AtlThunk_FreeData": 1, "AtlThunk_InitData": 3, "RavenFontClose": 1, "RavenFontGlyphs": 4, "RavenFontInfo": 2, "RavenFontMetrics": 3, "RavenFontName": 4, "RavenFontOpen": 3,
+# opencl.dll, which the driver of a graphics card brings on Windows, with the words of its 32-bit callers: a value of 64 bits takes two.
+OPENCL_WORDS = {"clBuildProgram": 6, "clCloneKernel": 2, "clCompileProgram": 9, "clCreateBuffer": 6, "clCreateBufferWithProperties": 7,
+                "clCreateCommandQueue": 5, "clCreateCommandQueueWithProperties": 4, "clCreateContext": 6, "clCreateContextFromType": 6,
+                "clCreateFromGLBuffer": 5, "clCreateFromGLRenderbuffer": 5, "clCreateFromGLTexture": 7, "clCreateFromGLTexture2D": 7,
+                "clCreateFromGLTexture3D": 7, "clCreateImage": 7, "clCreateImage2D": 9, "clCreateImage3D": 11,
+                "clCreateImageWithProperties": 8, "clCreateKernel": 3, "clCreateKernelsInProgram": 4, "clCreatePipe": 7,
+                "clCreateProgramWithBinary": 7, "clCreateProgramWithBuiltInKernels": 5, "clCreateProgramWithIL": 4,
+                "clCreateProgramWithSource": 5, "clCreateSampler": 5, "clCreateSamplerWithProperties": 3, "clCreateSubBuffer": 6,
+                "clCreateSubDevices": 5, "clCreateUserEvent": 2, "clEnqueueAcquireGLObjects": 6, "clEnqueueBarrier": 1,
+                "clEnqueueBarrierWithWaitList": 4, "clEnqueueCopyBuffer": 9, "clEnqueueCopyBufferRect": 13,
+                "clEnqueueCopyBufferToImage": 9, "clEnqueueCopyImage": 9, "clEnqueueCopyImageToBuffer": 9, "clEnqueueFillBuffer": 9,
+                "clEnqueueFillImage": 8, "clEnqueueMapBuffer": 11, "clEnqueueMapImage": 13, "clEnqueueMarker": 2,
+                "clEnqueueMarkerWithWaitList": 4, "clEnqueueMigrateMemObjects": 8, "clEnqueueNDRangeKernel": 9,
+                "clEnqueueNativeKernel": 10, "clEnqueueReadBuffer": 9, "clEnqueueReadBufferRect": 14, "clEnqueueReadImage": 11,
+                "clEnqueueReleaseGLObjects": 6, "clEnqueueSVMFree": 8, "clEnqueueSVMMap": 9, "clEnqueueSVMMemFill": 8,
+                "clEnqueueSVMMemcpy": 8, "clEnqueueSVMMigrateMem": 9, "clEnqueueSVMUnmap": 5, "clEnqueueTask": 5,
+                "clEnqueueUnmapMemObject": 6, "clEnqueueWaitForEvents": 3, "clEnqueueWriteBuffer": 9, "clEnqueueWriteBufferRect": 14,
+                "clEnqueueWriteImage": 11, "clFinish": 1, "clFlush": 1, "clGetCommandQueueInfo": 5, "clGetContextInfo": 5,
+                "clGetDeviceAndHostTimer": 3, "clGetDeviceIDs": 6, "clGetDeviceInfo": 5, "clGetEventInfo": 5, "clGetEventProfilingInfo": 5,
+                "clGetExtensionFunctionAddress": 1, "clGetExtensionFunctionAddressForPlatform": 2, "clGetGLObjectInfo": 3,
+                "clGetGLTextureInfo": 5, "clGetHostTimer": 2, "clGetImageInfo": 5, "clGetKernelArgInfo": 6, "clGetKernelInfo": 5,
+                "clGetKernelSubGroupInfo": 8, "clGetKernelWorkGroupInfo": 6, "clGetMemObjectInfo": 5, "clGetPipeInfo": 5,
+                "clGetPlatformIDs": 3, "clGetPlatformInfo": 5, "clGetProgramBuildInfo": 6, "clGetProgramInfo": 5, "clGetSamplerInfo": 5,
+                "clGetSupportedImageFormats": 7, "clLinkProgram": 9, "clReleaseCommandQueue": 1, "clReleaseContext": 1,
+                "clReleaseDevice": 1, "clReleaseEvent": 1, "clReleaseKernel": 1, "clReleaseMemObject": 1, "clReleaseProgram": 1,
+                "clReleaseSampler": 1, "clRetainCommandQueue": 1, "clRetainContext": 1, "clRetainDevice": 1, "clRetainEvent": 1,
+                "clRetainKernel": 1, "clRetainMemObject": 1, "clRetainProgram": 1, "clRetainSampler": 1, "clSVMAlloc": 5, "clSVMFree": 2,
+                "clSetCommandQueueProperty": 5, "clSetContextDestructorCallback": 3, "clSetDefaultDeviceCommandQueue": 3,
+                "clSetEventCallback": 4, "clSetKernelArg": 4, "clSetKernelArgSVMPointer": 3, "clSetKernelExecInfo": 4,
+                "clSetMemObjectDestructorCallback": 3, "clSetProgramReleaseCallback": 3, "clSetProgramSpecializationConstant": 4,
+                "clSetUserEventStatus": 2, "clUnloadCompiler": 0, "clUnloadPlatformCompiler": 1, "clWaitForEvents": 2}
+NAMES_ONLY["opencl"] = sorted(OPENCL_WORDS)
+NAMES_ONLY_WORDS = {**OPENCL_WORDS, **COMBASE_WORDS, **WINTYPES_WORDS, **SLC_WORDS, **SPPC_WORDS, "NtCreateCompositionInputSink": 2, "AtlThunk_AllocateData": 0, "AtlThunk_DataToCode": 1, "AtlThunk_FreeData": 1, "AtlThunk_InitData": 3, "RavenFontClose": 1, "RavenFontGlyphs": 4, "RavenFontInfo": 2, "RavenFontMetrics": 3, "RavenFontName": 4, "RavenFontOpen": 3,
                     "RavenFontOutline": 4, "RavenFontRender": 10, "RavenFontScan": 2, "RavenFontTable": 5, "RavenTrace": 1,
                     "RavenCanvasBatch": 2, "RavenCanvasBounds": 2, "RavenCanvasChanged": 3, "RavenCanvasCreate": 2, "RavenCanvasDestroy": 1, "RavenCanvasDraw": 4, "RavenCanvasPixels": 8, "RavenCanvasSize": 2, "RavenPathCombine": 8, "RavenPathWiden": 7,
                     "RavenShaderRequest": 2, "RavenShaderResult": 4, "RavenShaderRelease": 1, "RavenNotify": 3,
-                    "RavenGrantPath": 2, "RavenInputContext": 3, "RavenInputMethodOpen": 2, "RavenInputPlace": 2, "RavenInputRestart": 0, "RavenComposeMail": 2, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2, "RavenSnapshotList": 2, "RavenSnapshotTake": 1, "RavenSnapshotRestore": 1, "RavenSnapshotDelete": 1, "RavenHostOpen": 1, "RavenHostApps": 2, "RavenAppList": 2, "RavenAppDiscard": 1,
+                    "RavenGrantPath": 2, "RavenInputContext": 3, "RavenInputMethodOpen": 2, "RavenInputPlace": 2, "RavenInputRestart": 0, "RavenComposeMail": 2, "RavenComputeEvent": 1, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2, "RavenSnapshotList": 2, "RavenSnapshotTake": 1, "RavenSnapshotRestore": 1, "RavenSnapshotDelete": 1, "RavenHostOpen": 1, "RavenHostApps": 2, "RavenAppList": 2, "RavenAppDiscard": 1,
                     "RavenAudioOpen": 6, "RavenAudioSetEvent": 2, "RavenAudioStart": 1, "RavenAudioStop": 1, "RavenAudioReset": 1, "RavenAudioClose": 1,
                     "RavenLinkMap": 1, "RavenLinkWait": 3, "RavenLinkWake": 1, "RavenMetafileClose": 3, "RavenMetafileCreate": 5, "RavenEmbedWindow": 2, "RavenInputRead": 4, "RavenGamepadRead": 2, "RavenGamepadRumble": 3, "RavenWmaDecode": 5,
-                    "RavenActivationUri": 2, "RavenCreateSharedVisual": 1, "RavenPublishPackage": 2, "RavenReadKeyFile": 5, "RavenVerifyPackageSignature": 5, "RavenWinRTClassLibrary": 3, "RavenWriteKeyFile": 9}
+                    "RavenActivationUri": 2, "RavenCreateSharedVisual": 1, "RavenPublishPackage": 2, "RavenReadKeyFile": 5, "RavenVerifyPackageSignature": 5, "RavenWebSocketWork": 1, "RavenWinRTClassLibrary": 3, "RavenWriteKeyFile": 9}
 
 
 def exports(library):
