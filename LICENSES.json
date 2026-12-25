@@ -1508,6 +1508,7 @@
         "native/guest/raven-small/wmi.def",
         "native/guest/raven-small/wofutil.c",
         "native/guest/raven-small/wtsapi32.c",
+        "native/guest/raven-small/xolehlp.c",
         "native/guest/raven-tools/expand.c",
         "native/guest/raven-tools/explorer.c",
         "native/guest/raven-tools/icacls.c",
