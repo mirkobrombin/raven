@@ -173,3 +173,100 @@ std::optional<Locale> find_locale(uint32_t id)
 	});
 	return found;
 }
+
+std::optional<Locale> find_locale(std::u16string_view name)
+{
+	if (name.empty())
+		return find_locale(invariant_id);
+	if (name == u"!x-sys-default-locale")
+		return system_locale();
+	std::optional<Locale> found;
+	// The name as Windows writes it, which is the first one its identifier has.
+	each_name([&](std::u16string_view known, uint32_t id) {
+		if (equal_fold(known, name))
+			found = find_locale(id);
+		return !found;
+	});
+	if (!found) {
+		// A sort order of its own after an underscore: de-DE_phoneb.
+		const auto line = name.find(u'_');
+		if (line != name.npos && name.size() - line <= 7)
+			return find_locale(name.substr(0, line));
+	}
+	return found;
+}
+
+uint32_t region_of(const Locale &locale) { return locale.record->id; }
+
+namespace {
+
+// Whether the program's manifest asks for UTF-8 as its ANSI code page.
+std::atomic<bool> unicode_ansi_page{false};
+
+}
+
+void use_unicode_ansi_page() { unicode_ansi_page = true; }
+
+const Locale &user_locale()
+{
+	static const Locale chosen = locale_of_host(first_of({"LC_ALL", "LC_TIME", "LANG"}));
+	return chosen;
+}
+
+const Locale &system_locale()
+{
+	static const Locale chosen = locale_of_host(first_of({"LC_ALL", "LC_CTYPE", "LANG"}));
+	return chosen;
+}
+
+const Locale &interface_locale()
+{
+	static const Locale chosen = locale_of_host(first_of({"LC_ALL", "LC_MESSAGES", "LANG"}));
+	return chosen;
+}
+
+uint32_t system_ansi_page()
+{
+	// A language from after the code pages gets UTF-8 for its old programs.
+	static const uint32_t page = [] {
+		const auto number = locale_number(field(system_locale().record, 0x1004).value_or(u""));
+		return number ? number : 65001;
+	}();
+	return unicode_ansi_page ? 65001 : page;
+}
+
+uint32_t system_oem_page()
+{
+	static const uint32_t page = [] {
+		const auto number = locale_number(field(system_locale().record, 0xb).value_or(u""));
+		return number > 1 ? number : 65001;
+	}();
+	return unicode_ansi_page ? 65001 : page;
+}
+
+std::vector<Locale> known_locales_list(bool neutral)
+{
+	std::map<uint32_t, Locale> found;
+	each_name([&](std::u16string_view name, uint32_t id) {
+		if (is_neutral(id) == neutral && !found.contains(id) && (neutral ? spoken_in(name, id) : record_of(id)))
+			found.emplace(id, *locale_of(name, id));
+		return true;
+	});
+	std::vector<Locale> locales;
+	for (const auto &[id, locale] : found)
+		locales.push_back(locale);
+	return locales;
+}
+
+uint32_t locale_number(const std::u16string &text)
+{
+	uint32_t value = 0;
+	for (const auto character : text)
+		if (character >= u'0' && character <= u'9')
+			value = value * 10 + (character - u'0');
+		else if (character == u';')
+			break;
+	return value;
+}
+
+namespace {
