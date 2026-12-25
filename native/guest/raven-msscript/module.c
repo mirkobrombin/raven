@@ -229,3 +229,97 @@ HRESULT module_parse(module *self, BSTR code, DWORD flags, VARIANT *out)
 	SysFreeString(info.bstrHelpFile);
 	return left(self, owner, hr);
 }
+
+HRESULT module_run(module *self, BSTR procedure, SAFEARRAY **arguments, VARIANT *out)
+{
+	SAFEARRAY *const array = arguments ? *arguments : NULL;
+	DISPPARAMS params = {0};
+	EXCEPINFO info = {0};
+	IDispatch *code;
+	DISPID id;
+	VARIANT *given = NULL;
+	LONG low = 0, high = -1;
+	if (out)
+		VariantInit(out);
+	if (!self->owner)
+		return E_FAIL;
+	if (array) {
+		VARTYPE type;
+		if (SafeArrayGetDim(array) != 1 || FAILED(SafeArrayGetVartype(array, &type)) || type != VT_VARIANT)
+			return DISP_E_TYPEMISMATCH;
+		SafeArrayGetLBound(array, 1, &low);
+		SafeArrayGetUBound(array, 1, &high);
+	}
+	control *const owner = entered(self);
+	HRESULT hr = started(self);
+	if (SUCCEEDED(hr))
+		hr = module_code_object(self, &code);
+	if (FAILED(hr))
+		return left(self, owner, hr);
+	LPOLESTR name = procedure ? procedure : L"";
+	hr = IDispatch_GetIDsOfNames(code, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id);
+	if (SUCCEEDED(hr) && high >= low && SUCCEEDED(hr = SafeArrayAccessData(array, (void **)&given))) {
+		/* The last argument goes first. Each refers to the program's own, which a procedure may change. */
+		params.cArgs = (UINT)(high - low + 1);
+		params.rgvarg = sr_alloc(params.cArgs * sizeof(VARIANT));
+		for (UINT place = 0; place < params.cArgs; place++) {
+			VARIANT *const argument = &params.rgvarg[params.cArgs - 1 - place];
+			if (V_VT(&given[place]) == VT_ERROR || (V_VT(&given[place]) & VT_BYREF))
+				*argument = given[place];
+			else {
+				V_VT(argument) = VT_BYREF | VT_VARIANT;
+				V_VARIANTREF(argument) = &given[place];
+			}
+		}
+	}
+	if (SUCCEEDED(hr)) {
+		hr = IDispatch_Invoke(code, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, out, &info, NULL);
+		if (hr == DISP_E_EXCEPTION) {
+			hr = info.scode ? info.scode : sr_error(info.wCode);
+			/* A wrong count of arguments is the caller's fault and not an error of the script, nor is the end of an engine's time. */
+			if (hr != sr_error(450) && hr != E_ABORT)
+				control_record(owner, &info, NULL, 0, 0);
+		}
+	}
+	if (given)
+		SafeArrayUnaccessData(array);
+	sr_free(params.rgvarg);
+	SysFreeString(info.bstrSource);
+	SysFreeString(info.bstrDescription);
+	SysFreeString(info.bstrHelpFile);
+	IDispatch_Release(code);
+	return left(self, owner, hr);
+}
+
+void module_close(module *self)
+{
+	self->owner = NULL;
+	if (self->parse)
+		self->parse->lpVtbl->Release(self->parse);
+	self->parse = NULL;
+	if (self->script) {
+		IActiveScript *const script = self->script;
+		self->script = NULL;
+		IActiveScript_Close(script);
+		IActiveScript_Release(script);
+	}
+	if (self->object)
+		IDispatch_Release(self->object);
+	self->object = NULL;
+}
+
+/* IScriptModule. */
+
+static HRESULT WINAPI module_get_Name(IDispatch *iface, BSTR *out) { return msc_text(module_impl(iface)->name, out); }
+static HRESULT WINAPI module_get_CodeObject(IDispatch *iface, IDispatch **out) { return module_code_object(module_impl(iface), out); }
+static HRESULT WINAPI module_get_Procedures(IDispatch *iface, IDispatch **out) { return module_procedures(module_impl(iface), out); }
+
+static HRESULT WINAPI module_AddCode(IDispatch *iface, BSTR code)
+{
+	return module_parse(module_impl(iface), code, SCRIPTTEXT_ISVISIBLE, NULL);
+}
+
+static HRESULT WINAPI module_Eval(IDispatch *iface, BSTR expression, VARIANT *out)
+{
+	return module_parse(module_impl(iface), expression, SCRIPTTEXT_ISEXPRESSION, out);
+}
