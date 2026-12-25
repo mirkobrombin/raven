@@ -1,0 +1,7 @@
+LIBRARY d3dxof.dll
+EXPORTS
+	DirectXFileCreate
+	DllCanUnloadNow PRIVATE
+	DllGetClassObject PRIVATE
+	DllRegisterServer PRIVATE
+	DllUnregisterServer PRIVATE
