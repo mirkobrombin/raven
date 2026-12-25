@@ -10416,7 +10416,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # over the same streams.
                 set(winmm_files ${winmm_source}/main.c ${winmm_source}/timer.c ${winmm_source}/wave.c ${winmm_source}/mixer.c
                     ${winmm_source}/sound.c ${winmm_source}/joystick.c ${winmm_source}/synth.c ${winmm_source}/midi.c ${winmm_source}/midi_in.c
-                    ${winmm_source}/mci.c ${winmm_source}/mci_string.c ${winmm_source}/mci_wave.c ${winmm_source}/mci_sequencer.c
+                    ${winmm_source}/mci.c ${winmm_source}/mci_installed.c ${winmm_source}/mci_string.c ${winmm_source}/mci_wave.c ${winmm_source}/mci_sequencer.c
                     ${winmm_source}/driver.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll
@@ -10454,15 +10454,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll)
                 # dsound.dll for each width: DirectSound's devices, buffers and capture, mixed by a guest thread into one stream of the engine.
                 set(dsound_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dsound)
-                set(dsound_files ${dsound_source}/device.c ${dsound_source}/buffer.c ${dsound_source}/mixer.c ${dsound_source}/capture.c)
+                set(dsound_files ${dsound_source}/device.c ${dsound_source}/buffer.c ${dsound_source}/mixer.c ${dsound_source}/effects.c ${dsound_source}/capture.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll
                         ${dsound_source}/dsound.def ${dsound_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a -luuid -lkernel32 -lgcc
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a -lole32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll
                         ${dsound_source}/dsound.def ${dsound_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -luuid -lkernel32 -lgcc
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -lole32 -luuid -lkernel32 -lgcc
                     DEPENDS ${dsound_files} ${dsound_source}/dsound_private.h ${dsound_source}/dsound.def ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/samples.h
                         ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h audio_imports
                     VERBATIM)
@@ -11066,7 +11066,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
                     ${xaudio2_source}/stream.c ${xaudio2_source}/effects.c ${xaudio2_source}/xapo.c ${xaudio2_source}/meter.c
-                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c ${xaudio2_source}/x3daudio.c ${xaudio2_source}/older.c)
+                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c ${xaudio2_source}/x3daudio.c ${xaudio2_source}/older.c
+                    ${xaudio2_source}/xact_engine.c ${xaudio2_source}/xact_settings.c ${xaudio2_source}/xact_sounds.c ${xaudio2_source}/xact_banks.c
+                    ${xaudio2_source}/xact_waves.c ${xaudio2_source}/xact_cues.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
@@ -11075,7 +11077,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
                         ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -luuid -lole32 -lucrtbase -lkernel32 -lgcc
-                    DEPENDS ${xaudio2_files} ${xaudio2_source}/xaudio2_private.h ${xaudio2_source}/xaudio2_9.def
+                    DEPENDS ${xaudio2_files} ${xaudio2_source}/xaudio2_private.h ${xaudio2_source}/xact_private.h ${xaudio2_source}/xact_types.h ${xaudio2_source}/xaudio2_9.def
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/samples.h ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h audio_imports
                     VERBATIM)
                 add_custom_target(xaudio2_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll)
@@ -11085,6 +11087,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(directx_names)
                 foreach(version RANGE 0 7)
                     list(APPEND directx_names "xaudio2_${version}:xaudio2_9 DllGetClassObject=raven_older_class_object DllCanUnloadNow=raven_can_unload DllRegisterServer=raven_registered DllUnregisterServer=raven_registered")
+                endforeach()
+                foreach(version 2_0 2_1 2_2 2_3 2_4 2_5 2_6 2_7 2_8 2_9 2_10 3_0 3_1 3_2 3_3 3_4 3_5 3_6 3_7)
+                    list(APPEND directx_names "xactengine${version}:xaudio2_9 DllGetClassObject=raven_xact_class_object DllCanUnloadNow=raven_can_unload DllRegisterServer=raven_registered DllUnregisterServer=raven_registered")
                 endforeach()
                 list(APPEND directx_names "xaudio2_8:xaudio2_9 XAudio2Create CreateAudioReverb CreateAudioVolumeMeter CreateFX X3DAudioCalculate X3DAudioInitialize XAudio2CreateWithVersionInfo")
                 foreach(version RANGE 3 7)
@@ -12166,6 +12171,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 endif()
                 # Direct3D 12 through vkd3d-proton: device creation only (dependency path); needs its own DLL directory.
                 set(RAVEN_VKD3D_PE64_DIR "" CACHE PATH "Directory holding vkd3d-proton d3d12.dll and d3d12core.dll for 64-bit programs")
+                set(RAVEN_VKD3D_PE32_DIR "" CACHE PATH "Directory holding vkd3d-proton d3d12.dll and d3d12core.dll for 32-bit programs")
                 if(RAVEN_VKD3D_PE64_DIR AND EXISTS ${RAVEN_VKD3D_PE64_DIR}/d3d12core.dll)
                     add_test(NAME native_d3d12_device COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-d3d12.py
                         $<TARGET_FILE:raven> ${RAVEN_TESTDATA_DIR}/d3d12/device.exe ${RAVEN_VKD3D_PE64_DIR} ${RAVEN_DXVK_PE64_DIR}
@@ -12579,6 +12585,79 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         /out:${CXX_FIXTURES}/cxx-exceptions32.exe ${CXX_FIXTURES}/client32.obj ${CXX_FIXTURES}/msvcrt32.lib ${RAVEN_KERNEL32_IMPORT32}
                     DEPENDS ${LOADER_SOURCES}/cxx_exceptions_client.cpp ${LOADER_SOURCES}/cxx_msvcrt32.def VERBATIM)
                 add_custom_target(cxx_exception_fixtures ALL DEPENDS ${CXX_FIXTURES}/cxx-exceptions64.exe ${CXX_FIXTURES}/cxx-exceptions32.exe)
+                # The C++ libraries of Visual C++ 6: msvcp60.dll, and msvcirt.dll with the streams from before the standard. Their names and tables
+                # are those that compiler gave, so clang makes them for its target; each is then called through what it exports, by a program
+                # compiled without optimization so that no member of a class stays inside it.
+                find_program(RAVEN_DLLTOOL x86_64-w64-mingw32-dlltool)
+                set(old_cxx_flags -std=c++20 -fno-builtin -Xclang -fno-wchar -fexceptions -fcxx-exceptions -fno-threadsafe-statics -Wall -Wno-microsoft
+                    -Wno-inconsistent-dllimport -Wno-overloaded-virtual -Wno-undefined-var-template -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
+                set(old_cxx_throw ${PROJECT_SOURCE_DIR}/native/guest/raven-msvcp60/imports32.def)
+                foreach(library msvcp60 msvcirt)
+                    set(old_cxx_source ${PROJECT_SOURCE_DIR}/native/guest/raven-${library})
+                    file(GLOB old_cxx_files CONFIGURE_DEPENDS ${old_cxx_source}/*.cpp)
+                    file(GLOB old_cxx_headers CONFIGURE_DEPENDS ${old_cxx_source}/*.h ${old_cxx_source}/*.def)
+                    foreach(width 64 32)
+                        set(old_cxx_objects ${CMAKE_CURRENT_BINARY_DIR}/${library}-objects${width})
+                        set(old_cxx_links ${old_cxx_objects}/msvcrt.lib)
+                        set(old_cxx_names)
+                        if(EXISTS ${old_cxx_source}/exports${width}.def)
+                            set(old_cxx_names /def:${old_cxx_source}/exports${width}.def)
+                        endif()
+                        if(width EQUAL 64)
+                            set(old_cxx_target x86_64-pc-windows-msvc)
+                            set(old_cxx_library ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll)
+                            set(old_cxx_tool ${RAVEN_DLLTOOL})
+                            set(old_cxx_options)
+                            set(old_cxx_kernel ${RAVEN_KERNEL32_IMPORT})
+                        else()
+                            set(old_cxx_target i686-pc-windows-msvc)
+                            set(old_cxx_library ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                            set(old_cxx_tool ${RAVEN_DLLTOOL32})
+                            set(old_cxx_options /safeseh:no)
+                            list(APPEND old_cxx_links ${old_cxx_objects}/throw.lib)
+                            set(old_cxx_kernel ${RAVEN_KERNEL32_IMPORT32})
+                        endif()
+                        set(old_cxx_parts)
+                        foreach(file IN LISTS old_cxx_files)
+                            get_filename_component(part ${file} NAME_WE)
+                            add_custom_command(OUTPUT ${old_cxx_objects}/${part}.obj
+                                COMMAND ${CMAKE_COMMAND} -E make_directory ${old_cxx_objects}
+                                COMMAND ${RAVEN_CLANG} --target=${old_cxx_target} ${old_cxx_flags} -O2 -c ${file} -o ${old_cxx_objects}/${part}.obj
+                                DEPENDS ${old_cxx_files} ${old_cxx_headers} VERBATIM)
+                            list(APPEND old_cxx_parts ${old_cxx_objects}/${part}.obj)
+                        endforeach()
+                        set(old_cxx_program ${CXX_FIXTURES}/${library}-client${width}.exe)
+                        if(library STREQUAL "msvcp60")
+                            set(old_cxx_client ${LOADER_SOURCES}/cxx6_library)
+                        else()
+                            set(old_cxx_client ${LOADER_SOURCES}/old_streams)
+                        endif()
+                        add_custom_command(OUTPUT ${old_cxx_library}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                            COMMAND ${old_cxx_tool} -d ${old_cxx_source}/imports.def -l ${old_cxx_objects}/msvcrt.lib
+                            COMMAND ${RAVEN_DLLTOOL32} -k -d ${old_cxx_throw} -l ${old_cxx_objects}/throw.lib
+                            COMMAND ${RAVEN_LLD_LINK} /dll /nologo /entry:raven_main /nodefaultlib /subsystem:windows ${old_cxx_options} ${old_cxx_names}
+                                /out:${old_cxx_library} /implib:${old_cxx_objects}/${library}.lib ${old_cxx_parts} ${old_cxx_links} ${old_cxx_kernel}
+                            DEPENDS ${old_cxx_parts} ${old_cxx_headers} ${old_cxx_throw} VERBATIM)
+                        add_custom_target(${library}_component_${width} ALL DEPENDS ${old_cxx_library})
+                        set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${old_cxx_library})
+                        add_custom_command(OUTPUT ${old_cxx_program}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${CXX_FIXTURES}
+                            COMMAND ${RAVEN_CLANG} --target=${old_cxx_target} ${old_cxx_flags} -O0 -I${old_cxx_source} -c ${old_cxx_client}_client.cpp
+                                -o ${old_cxx_objects}/client.object
+                            COMMAND ${old_cxx_tool} -d ${old_cxx_client}_imports.def -l ${old_cxx_objects}/client.lib
+                            COMMAND ${RAVEN_LLD_LINK} /nologo /entry:mainCRTStartup /nodefaultlib /subsystem:console ${old_cxx_options}
+                                /out:${old_cxx_program} ${old_cxx_objects}/client.object ${old_cxx_objects}/${library}.lib ${old_cxx_objects}/client.lib
+                                ${old_cxx_links} ${old_cxx_kernel}
+                            DEPENDS ${old_cxx_library} ${old_cxx_client}_client.cpp ${old_cxx_client}_answers.inc ${old_cxx_client}_imports.def VERBATIM)
+                        add_custom_target(${library}_client_${width} ALL DEPENDS ${old_cxx_program})
+                        add_dependencies(${library}_client_${width} ${library}_component_${width})
+                        add_test(NAME native_${library}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=50000
+                            ${old_cxx_program})
+                        set_tests_properties(native_${library}_x${width} PROPERTIES TIMEOUT 70 PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                    endforeach()
+                endforeach()
                 # The runtime libraries of Visual C++ for a program that brings none, and the packed exception tables of its later versions.
                 add_custom_command(OUTPUT ${CXX_FIXTURES}/visual-runtime64.exe ${CXX_FIXTURES}/visual-runtime32.exe
                     COMMAND ${RAVEN_CLANG} --target=x86_64-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -c
