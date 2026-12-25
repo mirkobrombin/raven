@@ -814,6 +814,7 @@
         "native/guest/raven-avifil32/edit.c",
         "native/guest/raven-avifil32/file.c",
         "native/guest/raven-avifil32/frames.c",
+        "native/guest/raven-avifil32/save.c",
         "native/guest/raven-avifil32/stream.c",
         "native/guest/raven-bcp47langs/bcp47langs.c",
         "native/guest/raven-bcp47mrm/bcp47mrm.c",

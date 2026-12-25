@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Saving streams into a file, and the choice of how. */
+#include "avi.h"
+
+#define SOUND_AHEAD 750
+
+/* ---- Sound in another format ---- */
+
+HRESULT convert_sound(IAVIStream **out, IAVIStream *source, const AVISTREAMINFOW *info, const AVICOMPRESSOPTIONS *options)
+{
+	WAVEFORMATEX *const wanted = options->lpFormat;
+	const LONG end = info->dwStart + info->dwLength;
+	LONG size, position = info->dwStart;
+	WAVEFORMATEX *const have = stream_format(source, position, &size);
+	AVISTREAMINFOW made = *info;
+	ACMSTREAMHEADER header;
+	HACMSTREAM converter = NULL;
+	IAVIFile *file = NULL;
+	IAVIStream *to = NULL;
+	DWORD in, room = 0;
+	HRESULT status = AVIERR_NOCOMPRESSOR;
+	*out = NULL;
+	if (!have || !have->nBlockAlign) {
+		drop(have);
+		return AVIERR_BADFORMAT;
+	}
+	if ((LONG)options->cbFormat == size && RtlEqualMemory(have, wanted, size)) {
+		drop(have);
+		*out = source;
+		IAVIStream_AddRef(*out);
+		return AVIERR_OK;
+	}
+	ZeroMemory(&header, sizeof header);
+	in = max(have->nAvgBytesPerSec / have->nBlockAlign, 1) * have->nBlockAlign;
+	if (acmStreamOpen(&converter, NULL, have, wanted, NULL, 0, 0, ACM_STREAMOPENF_NONREALTIME) || acmStreamSize(converter, in, &room, ACM_STREAMSIZEF_SOURCE))
+		goto done;
+	status = AVIERR_MEMORY;
+	header.cbStruct = sizeof header;
+	header.cbSrcLength = in;
+	header.cbDstLength = room;
+	if (!(header.pbSrc = grab(in)) || !(header.pbDst = grab(room)))
+		goto done;
+	made.dwSampleSize = made.dwScale = wanted->nBlockAlign ? wanted->nBlockAlign : 1;
+	made.dwRate = wanted->nAvgBytesPerSec;
+	made.dwStart = 0;
+	if (FAILED(status = temporary_file(&file)) || FAILED(status = file->lpVtbl->CreateStream(file, &to, &made)) ||
+		FAILED(status = to->lpVtbl->SetFormat(to, 0, wanted, options->cbFormat)))
+		goto done;
+	if (acmStreamPrepareHeader(converter, &header, 0)) {
+		status = AVIERR_COMPRESSOR;
+		goto done;
+	}
+	/* What the converter leaves of a piece goes in front of the next one. */
+	for (DWORD kept = 0, flags = ACM_STREAMCONVERTF_START | ACM_STREAMCONVERTF_BLOCKALIGN; status == AVIERR_OK;
+		flags = ACM_STREAMCONVERTF_BLOCKALIGN) {
+		LONG bytes = 0, samples = 0;
+		const BOOL last = position >= end;
+		if (!last && FAILED(status = source->lpVtbl->Read(source, position, (in - kept) / have->nBlockAlign, header.pbSrc + kept, in - kept, &bytes, &samples)))
+			break;
+		position += samples;
+		header.cbSrcLength = kept + bytes;
+		header.cbSrcLengthUsed = header.cbDstLengthUsed = 0;
+		if (acmStreamConvert(converter, &header, last || !samples ? ACM_STREAMCONVERTF_END : flags)) {
+			status = AVIERR_COMPRESSOR;
+			break;
+		}
+		if (header.cbDstLengthUsed)
+			status = to->lpVtbl->Write(to, -1, header.cbDstLengthUsed / made.dwSampleSize, header.pbDst, header.cbDstLengthUsed / made.dwSampleSize *
+				made.dwSampleSize, AVIIF_KEYFRAME, NULL, NULL);
+		if (last || !samples)
+			break;
+		kept = header.cbSrcLength - header.cbSrcLengthUsed;
+		if (kept == in && !header.cbDstLengthUsed)
+			status = AVIERR_COMPRESSOR;
+		MoveMemory(header.pbSrc, header.pbSrc + header.cbSrcLengthUsed, kept);
+	}
+	header.cbSrcLength = in;
+	acmStreamUnprepareHeader(converter, &header, 0);
+	if (status == AVIERR_OK) {
+		*out = to;
+		IAVIStream_AddRef(to);
+	}
+done:
+	if (converter)
+		acmStreamClose(converter, 0);
+	drop(header.pbSrc);
+	drop(header.pbDst);
+	drop(have);
+	AVIStreamRelease(to);
+	AVIFileRelease(file);
+	return status;
+}
+
+/* ---- Copying ---- */
