@@ -229,3 +229,54 @@ void forget_card(surface *what);
 #endif
 
 /* ---- the object itself ---- */
+
+struct draw {
+	face faces[FACE_COUNT];
+	/* The versions of Direct3D's object, and the device the card is set for. */
+	face spaces[4];
+	struct device *drawing;
+	/* The versions held, whose end gives the screen back, and those with the surfaces, which keep the block. */
+	LONG held, kept;
+	HWND window, own_window;
+	DWORD level;
+	BOOL leveled;
+	/* The mode this object gave the screen, and what its window was before it filled the screen. */
+	BOOL changed;
+	DWORD depth;
+	BOOL filled;
+	LONG_PTR style, more_style;
+	RECT place;
+	surface *surfaces, *primary;
+	/* When the last picture was shown, in refreshes of the screen. */
+	LONGLONG shown;
+	/* The graphics card, once Direct3D is asked for, and whether the window shows its pictures. */
+	card *card;
+	BOOL by_card;
+	draw *next;
+	/* Made by the function that knows the seventh version alone, whose object has no older Direct3D. */
+	BOOL modern;
+};
+
+HRESULT make_draw(int version, void **out);
+draw *draw_of(void *face);
+void *draw_face(draw *from, int version);
+void *hold_draw_face(draw *from, face *out);
+LONG release_draw_face(face *from);
+void keep_draw(draw *from);
+void unkeep_draw(draw *from);
+/* The surface a device context is of, looked for in every object of the program. */
+surface *surface_of_dc(draw *only, HDC dc);
+HRESULT draw_as(draw *from, REFIID iid, void **out);
+
+/* Enough for every program of that time, and few enough to count in a signed number. */
+enum { video_memory = 256 << 20 };
+
+void screen_format(const draw *from, DDPIXELFORMAT *out);
+HRESULT current_mode(const draw *from, DDSURFACEDESC2 *out);
+HRESULT each_mode(DWORD flags, const DDSURFACEDESC2 *filter, HRESULT (*tell)(void *context, DDSURFACEDESC2 *mode), void *context);
+HRESULT set_mode(draw *self, DWORD width, DWORD height, DWORD depth, DWORD rate, DWORD flags);
+HRESULT restore_mode(draw *self);
+HRESULT set_level(draw *self, HWND window, DWORD flags);
+void leave_level(draw *self);
+LONGLONG refreshes(int *gone);
+void wait_refresh(LONGLONG after);
