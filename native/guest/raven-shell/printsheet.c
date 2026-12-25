@@ -90,3 +90,91 @@ static INT_PTR CALLBACK lower_proc(HWND window, UINT message, WPARAM wparam, LPA
 		SetWindowLongPtrW(window, DWLP_MSGRESULT, result);
 	return message == WM_INITDIALOG ? !done || result : done;
 }
+
+/* The program's dialog takes the place of the pages and the copies. */
+static void put_lower(HWND window, Sheet *sheet)
+{
+	static const int replaced[] = {grp1, rad1, rad2, rad3, rad4, edt1, grp2, stc5, edt3, chx2};
+	RECT place;
+	for (int index = 0; index < ARRAYSIZE(replaced); ++index)
+		DestroyWindow(GetDlgItem(window, replaced[index]));
+	GetWindowRect(GetDlgItem(window, grp4), &place);
+	MapWindowPoints(NULL, window, (POINT *)&place, 2);
+	const HWND lower = CreateDialogIndirectParamW(GetModuleHandleW(NULL), sheet->lower, window, lower_proc, (LPARAM)sheet);
+	if (lower)
+		SetWindowPos(lower, NULL, 0, place.bottom, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+}
+
+static void start(HWND window, Sheet *sheet)
+{
+	const HWND frame = GetParent(window);
+	LRESULT result;
+	sheet->page = window;
+	/* A program without a dialog of its own hears of the page before anything is in it, and has the services once it is filled. */
+	if (!sheet->lower)
+		told(sheet, window, WM_INITDIALOG, 0, (LPARAM)sheet->request, &result);
+	job_show(window, &sheet->job);
+	if (sheet->lower)
+		put_lower(window, sheet);
+	SetDlgItemTextW(frame, IDOK, L"&Print");
+	SendMessageW(frame, PSM_CHANGED, (WPARAM)window, 0);
+	if (sheet->sited)
+		IObjectWithSite_SetSite(sheet->sited, (IUnknown *)sheet);
+	if (sheet->callback) {
+		sheet->callback->lpVtbl->SelectionChange(sheet->callback);
+		sheet->callback->lpVtbl->InitDone(sheet->callback);
+	}
+}
+
+static BOOL notified(HWND window, Sheet *sheet, const PSHNOTIFY *what)
+{
+	switch (what->hdr.code) {
+	case PSN_KILLACTIVE:
+		SetWindowLongPtrW(window, DWLP_MSGRESULT, sheet->lower || job_take(window, &sheet->job) ? FALSE : TRUE);
+		return TRUE;
+	case PSN_APPLY:
+		/* Apply keeps the choice and the dialog; the print button keeps it and ends it. */
+		*(what->lParam ? &sheet->accepted : &sheet->applied) = TRUE;
+		SetWindowLongPtrW(window, DWLP_MSGRESULT, PSNRET_NOERROR);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static INT_PTR CALLBACK general_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	Sheet *sheet = GetPropW(window, L"RavenPrintSheet");
+	LRESULT result;
+	BOOL changed;
+	if (message == WM_INITDIALOG) {
+		sheet = (Sheet *)((const PROPSHEETPAGEW *)lparam)->lParam;
+		SetPropW(window, L"RavenPrintSheet", sheet);
+		start(window, sheet);
+		return TRUE;
+	}
+	if (!sheet)
+		return FALSE;
+	if (!sheet->lower && told(sheet, window, message, wparam, lparam, &result)) {
+		SetWindowLongPtrW(window, DWLP_MSGRESULT, result);
+		return TRUE;
+	}
+	if (message == WM_DESTROY)
+		RemovePropW(window, L"RavenPrintSheet");
+	if (message == WM_NOTIFY)
+		return notified(window, sheet, (const PSHNOTIFY *)lparam);
+	if (message != WM_COMMAND || !job_command(window, &sheet->job, wparam, &changed))
+		return FALSE;
+	if (changed && sheet->callback)
+		sheet->callback->lpVtbl->SelectionChange(sheet->callback);
+	return TRUE;
+}
+
+/* ---- the sheet ---- */
+
+static void lay_out(Template *made)
+{
+	DLGTEMPLATE *frame = (DLGTEMPLATE *)made->words;
+	template_begin(made, L"General", 288, 160);
+	frame->style = DS_SETFONT | DS_3DLOOK | DS_CONTROL | WS_CHILD | WS_CAPTION | WS_DISABLED;
+	job_layout(made, TRUE);
+}
