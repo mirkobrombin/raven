@@ -269,3 +269,80 @@ static HRESULT WINAPI stream_get_Position(_ADOStream *face, ADO_LONGPTR *out)
 	*out = self->position;
 	return status;
 }
+
+static HRESULT WINAPI stream_put_Position(_ADOStream *face, ADO_LONGPTR position)
+{
+	stream *const self = (stream *)face;
+	const HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	if (position < 0 || position > 0x7fffffff)
+		return fail(adErrInvalidArgument);
+	if ((ULONG)position > self->size) {
+		if (FAILED(make_room(self, (ULONG)position)))
+			return E_OUTOFMEMORY;
+		ZeroMemory(self->data + self->size, (ULONG)position - self->size);
+		self->size = (ULONG)position;
+	}
+	self->position = (ULONG)position;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_get_Type(_ADOStream *face, StreamTypeEnum *out) { return give_number(((stream *)face)->type, (LONG *)out); }
+
+static HRESULT WINAPI stream_put_Type(_ADOStream *face, StreamTypeEnum type)
+{
+	stream *const self = (stream *)face;
+	if (type != adTypeBinary && type != adTypeText)
+		return fail(adErrInvalidArgument);
+	if (self->open && self->position)
+		return fail(adErrIllegalOperation);
+	self->type = type;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_get_LineSeparator(_ADOStream *face, LineSeparatorEnum *out) { return give_number(((stream *)face)->separator, (LONG *)out); }
+
+static HRESULT WINAPI stream_put_LineSeparator(_ADOStream *face, LineSeparatorEnum separator)
+{
+	if (separator != adCRLF && separator != adLF && separator != adCR)
+		return fail(adErrInvalidArgument);
+	((stream *)face)->separator = separator;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_get_State(_ADOStream *face, ObjectStateEnum *out)
+{
+	return give_number(((stream *)face)->open ? adStateOpen : adStateClosed, (LONG *)out);
+}
+
+static HRESULT WINAPI stream_get_Mode(_ADOStream *face, ConnectModeEnum *out) { return give_number(((stream *)face)->mode, (LONG *)out); }
+
+static HRESULT WINAPI stream_put_Mode(_ADOStream *face, ConnectModeEnum mode)
+{
+	stream *const self = (stream *)face;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	self->mode = mode;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_get_Charset(_ADOStream *face, BSTR *out)
+{
+	return !out ? E_POINTER : (*out = text_of(((stream *)face)->charset)) ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI stream_put_Charset(_ADOStream *face, BSTR name)
+{
+	stream *const self = (stream *)face;
+	const UINT page = page_of(name ? name : L"");
+	WCHAR *made;
+	if (self->open && self->position)
+		return fail(adErrIllegalOperation);
+	if (!page || !(made = copy_text(name)))
+		return fail(adErrInvalidArgument);
+	release_memory(self->charset);
+	self->charset = made;
+	self->page = page;
+	return S_OK;
+}
