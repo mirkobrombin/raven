@@ -80,3 +80,99 @@ static void normalize(float *out, const float *value, int count)
 	for (int part = 0; part < count; ++part)
 		out[part] = length ? value[part] / length : 0;
 }
+
+#define VECTOR_FUNCTIONS(size) \
+	D3DXVECTOR##size *WINAPI D3DXVec##size##BaryCentric(D3DXVECTOR##size *out, const D3DXVECTOR##size *a, const D3DXVECTOR##size *b, \
+		const D3DXVECTOR##size *c, FLOAT f, FLOAT g) \
+	{ \
+		barycentric((float *)out, size, a, b, c, f, g); \
+		return out; \
+	} \
+	D3DXVECTOR##size *WINAPI D3DXVec##size##CatmullRom(D3DXVECTOR##size *out, const D3DXVECTOR##size *a, const D3DXVECTOR##size *b, \
+		const D3DXVECTOR##size *c, const D3DXVECTOR##size *d, FLOAT s) \
+	{ \
+		catmull_rom((float *)out, size, a, b, c, d, s); \
+		return out; \
+	} \
+	D3DXVECTOR##size *WINAPI D3DXVec##size##Hermite(D3DXVECTOR##size *out, const D3DXVECTOR##size *v1, const D3DXVECTOR##size *t1, \
+		const D3DXVECTOR##size *v2, const D3DXVECTOR##size *t2, FLOAT s) \
+	{ \
+		hermite((float *)out, size, v1, t1, v2, t2, s); \
+		return out; \
+	} \
+	D3DXVECTOR##size *WINAPI D3DXVec##size##Normalize(D3DXVECTOR##size *out, const D3DXVECTOR##size *value) \
+	{ \
+		normalize((float *)out, (const float *)value, size); \
+		return out; \
+	}
+VECTOR_FUNCTIONS(2)
+VECTOR_FUNCTIONS(3)
+VECTOR_FUNCTIONS(4)
+
+/* One function for a vector and one for an array of them, where both strides are the program's. */
+#define ARRAY_OF(name, to, from) \
+	to *WINAPI name##Array(to *out, UINT out_stride, const from *in, UINT in_stride, const D3DXMATRIX *matrix, UINT count) \
+	{ \
+		for (UINT index = 0; index < count; ++index) \
+			name((to *)((char *)out + (size_t)index * out_stride), (const from *)((const char *)in + (size_t)index * in_stride), matrix); \
+		return out; \
+	}
+
+D3DXVECTOR4 *WINAPI D3DXVec2Transform(D3DXVECTOR4 *out, const D3DXVECTOR2 *in, const D3DXMATRIX *matrix)
+{
+	*out = row_times(in->x, in->y, 0, 1, matrix);
+	return out;
+}
+ARRAY_OF(D3DXVec2Transform, D3DXVECTOR4, D3DXVECTOR2)
+
+D3DXVECTOR2 *WINAPI D3DXVec2TransformCoord(D3DXVECTOR2 *out, const D3DXVECTOR2 *in, const D3DXMATRIX *matrix)
+{
+	const D3DXVECTOR4 moved = row_times(in->x, in->y, 0, 1, matrix);
+	out->x = moved.x / moved.w;
+	out->y = moved.y / moved.w;
+	return out;
+}
+ARRAY_OF(D3DXVec2TransformCoord, D3DXVECTOR2, D3DXVECTOR2)
+
+D3DXVECTOR2 *WINAPI D3DXVec2TransformNormal(D3DXVECTOR2 *out, const D3DXVECTOR2 *in, const D3DXMATRIX *matrix)
+{
+	const D3DXVECTOR4 moved = row_times(in->x, in->y, 0, 0, matrix);
+	out->x = moved.x;
+	out->y = moved.y;
+	return out;
+}
+ARRAY_OF(D3DXVec2TransformNormal, D3DXVECTOR2, D3DXVECTOR2)
+
+D3DXVECTOR4 *WINAPI D3DXVec3Transform(D3DXVECTOR4 *out, const D3DXVECTOR3 *in, const D3DXMATRIX *matrix)
+{
+	*out = row_times(in->x, in->y, in->z, 1, matrix);
+	return out;
+}
+ARRAY_OF(D3DXVec3Transform, D3DXVECTOR4, D3DXVECTOR3)
+
+D3DXVECTOR3 *WINAPI D3DXVec3TransformCoord(D3DXVECTOR3 *out, const D3DXVECTOR3 *in, const D3DXMATRIX *matrix)
+{
+	const D3DXVECTOR4 moved = row_times(in->x, in->y, in->z, 1, matrix);
+	out->x = moved.x / moved.w;
+	out->y = moved.y / moved.w;
+	out->z = moved.z / moved.w;
+	return out;
+}
+ARRAY_OF(D3DXVec3TransformCoord, D3DXVECTOR3, D3DXVECTOR3)
+
+D3DXVECTOR3 *WINAPI D3DXVec3TransformNormal(D3DXVECTOR3 *out, const D3DXVECTOR3 *in, const D3DXMATRIX *matrix)
+{
+	const D3DXVECTOR4 moved = row_times(in->x, in->y, in->z, 0, matrix);
+	out->x = moved.x;
+	out->y = moved.y;
+	out->z = moved.z;
+	return out;
+}
+ARRAY_OF(D3DXVec3TransformNormal, D3DXVECTOR3, D3DXVECTOR3)
+
+D3DXVECTOR4 *WINAPI D3DXVec4Transform(D3DXVECTOR4 *out, const D3DXVECTOR4 *in, const D3DXMATRIX *matrix)
+{
+	*out = row_times(in->x, in->y, in->z, in->w, matrix);
+	return out;
+}
+ARRAY_OF(D3DXVec4Transform, D3DXVECTOR4, D3DXVECTOR4)
