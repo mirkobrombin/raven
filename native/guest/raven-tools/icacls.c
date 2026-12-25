@@ -332,3 +332,63 @@ static DWORD walk(const WCHAR *folder, const WCHAR *pattern, BOOL deeper)
 	FindClose(search);
 	return found;
 }
+
+static void read_switches(const struct Arguments *arguments)
+{
+	int kind = -1;
+	BOOL with_rights = FALSE;
+	for (DWORD index = 1; index < arguments->count; ++index) {
+		WCHAR *const one = arguments->items[index];
+		if (one[0] != L'/') {
+			if (kind < 0)
+				refuse(one);
+			add_change(kind, one, with_rights);
+			continue;
+		}
+		kind = -1;
+		with_rights = TRUE;
+		if (switch_is(one, L"/T"))
+			below = TRUE;
+		else if (switch_is(one, L"/C"))
+			go_on = TRUE;
+#ifdef RAVEN_CACLS
+		else if (switch_is(one, L"/E"))
+			fresh = FALSE;
+		else if (switch_is(one, L"/G"))
+			kind = GRANT;
+		else if (switch_is(one, L"/P"))
+			kind = REPLACE;
+		else if (switch_is(one, L"/R"))
+			kind = REMOVE, with_rights = FALSE;
+		else if (switch_is(one, L"/D") && index + 1 < arguments->count) {
+			add_change(DENY, arguments->items[index + 1], FALSE);
+			changes[change_count - 1].rights = FILE_ALL_ACCESS;
+			++index;
+		}
+#else
+		else if (switch_is(one, L"/Q"))
+			quiet = TRUE;
+		else if (switch_is(one, L"/L"))
+			continue;
+		else if (switch_is(one, L"/RESET"))
+			reset = TRUE;
+		else if (switch_is(one, L"/GRANT"))
+			kind = GRANT;
+		else if (switch_is(one, L"/GRANT:R"))
+			kind = REPLACE;
+		else if (switch_is(one, L"/DENY"))
+			kind = DENY;
+		else if (switch_is(one, L"/REMOVE") || switch_is(one, L"/REMOVE:G") || switch_is(one, L"/REMOVE:D")) {
+			kind = !one[7] ? REMOVE : folded(one[8]) == L'G' ? REMOVE_GRANTS : REMOVE_DENIALS;
+			with_rights = FALSE;
+		} else if (starts(one, L"/INHERITANCE:") && one[13] && !one[14]) {
+			inheritance = folded(one[13]);
+			if (inheritance != L'E' && inheritance != L'D' && inheritance != L'R')
+				refuse(one);
+		} else if (switch_is(one, L"/SETOWNER") && index + 1 < arguments->count)
+			owner = who_is(arguments->items[++index]);
+#endif
+		else
+			refuse(one);
+	}
+}
