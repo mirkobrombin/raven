@@ -530,6 +530,87 @@ static HRESULT WINAPI listener_Invoke(IDispatch *iface, DISPID id, REFIID riid, 
 static IDispatchVtbl listener_vtbl = {
 	listener_QueryInterface, listener_AddRef, listener_Release, object_GetTypeInfoCount, object_GetTypeInfo, listener_GetIDsOfNames, listener_Invoke,
 };
+
+/* The description of the events a class tells by default. */
+static HRESULT source_events(ITypeInfo *class, ITypeInfo **out)
+{
+	TYPEATTR *attributes;
+	HRESULT hr = ITypeInfo_GetTypeAttr(class, &attributes);
+	*out = NULL;
+	if (FAILED(hr))
+		return hr;
+	UINT count = attributes->cImplTypes;
+	ITypeInfo_ReleaseTypeAttr(class, attributes);
+	int found = -1;
+	for (UINT i = 0; i < count; i++) {
+		INT flags = 0;
+		ITypeInfo_GetImplTypeFlags(class, i, &flags);
+		if (flags & IMPLTYPEFLAG_FSOURCE && (found < 0 || flags & IMPLTYPEFLAG_FDEFAULT))
+			found = (int)i;
+	}
+	/* A class that describes its events alone may not say that they are. */
+	if (found < 0 && count == 1)
+		found = 0;
+	if (found < 0)
+		return CONNECT_E_NOCONNECTION;
+	HREFTYPE reference;
+	hr = ITypeInfo_GetRefTypeOfImplType(class, found, &reference);
+	return SUCCEEDED(hr) ? ITypeInfo_GetRefTypeInfo(class, reference, out) : hr;
+}
+
+static HRESULT connect_object(IDispatch *object, const WCHAR *prefix)
+{
+	IProvideClassInfo *provider;
+	IProvideClassInfo2 *identified;
+	IConnectionPointContainer *container = NULL;
+	ITypeInfo *class = NULL;
+	listener *self = allocate(sizeof(listener));
+	self->IDispatch_iface.lpVtbl = &listener_vtbl;
+	self->refs = 1;
+	HRESULT hr = IDispatch_QueryInterface(object, &IID_IProvideClassInfo, (void **)&provider);
+	if (SUCCEEDED(hr)) {
+		hr = IProvideClassInfo_GetClassInfo(provider, &class);
+		IProvideClassInfo_Release(provider);
+	}
+	if (SUCCEEDED(hr)) {
+		hr = source_events(class, &self->names);
+		ITypeInfo_Release(class);
+	}
+	if (FAILED(hr)) {
+		release(self);
+		return hr;
+	}
+	BOOL named = FALSE;
+	if (SUCCEEDED(IDispatch_QueryInterface(object, &IID_IProvideClassInfo2, (void **)&identified))) {
+		named = SUCCEEDED(IProvideClassInfo2_GetGUID(identified, GUIDKIND_DEFAULT_SOURCE_DISP_IID, &self->events));
+		IProvideClassInfo2_Release(identified);
+	}
+	TYPEATTR *attributes;
+	if (!named && SUCCEEDED(ITypeInfo_GetTypeAttr(self->names, &attributes))) {
+		self->events = attributes->guid;
+		ITypeInfo_ReleaseTypeAttr(self->names, attributes);
+	}
+	struct Text text = { 0 };
+	text_put(&text, prefix);
+	self->prefix = text_take(&text);
+	hr = IDispatch_QueryInterface(object, &IID_IConnectionPointContainer, (void **)&container);
+	if (SUCCEEDED(hr)) {
+		hr = IConnectionPointContainer_FindConnectionPoint(container, &self->events, &self->point);
+		IConnectionPointContainer_Release(container);
+	}
+	if (SUCCEEDED(hr) && FAILED(hr = IConnectionPoint_Advise(self->point, (IUnknown *)&self->IDispatch_iface, &self->cookie))) {
+		IConnectionPoint_Release(self->point);
+		self->point = NULL;
+	}
+	if (FAILED(hr)) {
+		IDispatch_Release(&self->IDispatch_iface);
+		return hr;
+	}
+	IDispatch_QueryInterface(object, &IID_IUnknown, (void **)&self->source);
+	self->next = listeners;
+	listeners = self;
+	return S_OK;
+}
 }
 
 /* The standard streams, as the scripting runtime's text streams. */
