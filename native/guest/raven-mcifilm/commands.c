@@ -262,3 +262,87 @@ static MCIERROR set_picture(film *self, DWORD_PTR flags)
 
 /* The rectangles of these commands are a corner and a size. */
 static void tell_place(MCI_DGV_RECT_PARMS *params, LONG left, LONG top, LONG width, LONG height) { SetRect(&params->rc, left, top, width, height); }
+
+static MCIERROR where(film *self, DWORD_PTR flags, MCI_DGV_RECT_PARMS *params)
+{
+	RECT place;
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (flags & (MCI_DGV_WHERE_FRAME | MCI_DGV_WHERE_VIDEO))
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	if (flags & MCI_DGV_WHERE_SOURCE) {
+		if (flags & MCI_DGV_WHERE_MAX)
+			tell_place(params, 0, 0, self->size.cx, self->size.cy);
+		else
+			params->rc = self->source;
+	} else if (flags & MCI_DGV_WHERE_DESTINATION) {
+		params->rc = self->target;
+		if (flags & MCI_DGV_WHERE_MAX)
+			GetClientRect(self->shown, &params->rc);
+	} else if (flags & MCI_DGV_WHERE_WINDOW) {
+		if (flags & MCI_DGV_WHERE_MAX) {
+			tell_place(params, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+			return 0;
+		}
+		GetWindowRect(self->shown, &place);
+		const HWND parent = GetWindowLongW(self->shown, GWL_STYLE) & WS_CHILD ? GetParent(self->shown) : NULL;
+		if (parent)
+			MapWindowPoints(NULL, parent, (POINT *)&place, 2);
+		tell_place(params, place.left, place.top, place.right - place.left, place.bottom - place.top);
+	} else {
+		return MCIERR_MISSING_PARAMETER;
+	}
+	return 0;
+}
+
+static MCIERROR put(film *self, DWORD_PTR flags, const MCI_DGV_RECT_PARMS *params)
+{
+	RECT place = {0, 0, 0, 0};
+	const BOOL given = (flags & MCI_DGV_RECT) != 0;
+	if (flags & (MCI_DGV_PUT_FRAME | MCI_DGV_PUT_VIDEO))
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	if (given && !params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (given)
+		place = params->rc;
+	if (flags & MCI_DGV_PUT_SOURCE) {
+		if (!given)
+			SetRect(&place, 0, 0, self->size.cx, self->size.cy);
+		else if (place.left < 0 || place.top < 0 || place.right <= 0 || place.bottom <= 0 || place.right > self->size.cx - place.left || place.bottom > self->size.cy - place.top)
+			return MCIERR_OUTOFRANGE;
+		self->source = place;
+	} else if (flags & MCI_DGV_PUT_DESTINATION) {
+		if (!given)
+			GetClientRect(self->shown, &place);
+		self->target = place;
+	} else if (flags & (MCI_DGV_PUT_WINDOW | MCI_DGV_PUT_CLIENT)) {
+		const DWORD style = GetWindowLongW(self->shown, GWL_STYLE);
+		if (!given || flags & MCI_DGV_PUT_CLIENT) {
+			RECT frame = {0, 0, given ? place.right : self->size.cx, given ? place.bottom : self->size.cy};
+			AdjustWindowRectEx(&frame, style, !(style & WS_CHILD) && GetMenu(self->shown), GetWindowLongW(self->shown, GWL_EXSTYLE));
+			place.right = frame.right - frame.left, place.bottom = frame.bottom - frame.top;
+		}
+		SetWindowPos(self->shown, NULL, place.left, place.top, place.right, place.bottom, SWP_NOZORDER | SWP_NOACTIVATE | (given ? 0 : SWP_NOMOVE));
+		return 0;
+	} else {
+		return MCIERR_MISSING_PARAMETER;
+	}
+	film_place(self);
+	return 0;
+}
+
+static MCIERROR window(film *self, DWORD_PTR flags, const MCI_DGV_WINDOW_PARMSW *params)
+{
+	if (flags & (MCI_DGV_WINDOW_HWND | MCI_DGV_WINDOW_STATE | MCI_DGV_WINDOW_TEXT) && !params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (flags & MCI_DGV_WINDOW_HWND) {
+		if (params->hWnd && !IsWindow(params->hWnd))
+			return MCIERR_NO_WINDOW;
+		film_set_window(self, params->hWnd);
+	}
+	if (flags & MCI_DGV_WINDOW_STATE)
+		ShowWindow(self->shown, (int)params->nCmdShow);
+	if (flags & MCI_DGV_WINDOW_TEXT && IS_AVI)
+		SetWindowTextW(self->shown, params->lpstrText);
+	return 0;
+}
