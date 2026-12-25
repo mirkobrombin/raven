@@ -190,3 +190,19 @@ void pack_dword(x_pack *to, DWORD value)
 {
 	pack(to, &value, sizeof value);
 }
+
+HRESULT add_object(ID3DXFileSaveObject *file, ID3DXFileSaveData *parent, const GUID *kind, const char *name, x_pack *values, ID3DXFileSaveData **out)
+{
+	ID3DXFileSaveData *made = NULL;
+	HRESULT result = E_OUTOFMEMORY;
+	if (!values->failed)
+		result = parent ? parent->lpVtbl->AddDataObject(parent, kind, name, NULL, values->size, values->data, &made) :
+			file->lpVtbl->AddDataObject(file, kind, name, NULL, values->size, values->data, &made);
+	FREE(values->data);
+	memset(values, 0, sizeof *values);
+	if (SUCCEEDED(result) && out)
+		*out = made;
+	else if (made)
+		made->lpVtbl->Release(made);
+	return result;
+}
