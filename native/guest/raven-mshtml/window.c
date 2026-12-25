@@ -827,3 +827,98 @@ static HRESULT get_page_y(object *self, VARIANT *out) { return give_number(out, 
 static HRESULT get_arguments(object *self, VARIANT *out) { return VariantCopy(out, &of(self)->dialog_arguments); }
 static HRESULT get_result(object *self, VARIANT *out) { return VariantCopy(out, &of(self)->result); }
 static HRESULT put_result(object *self, VARIANT *value) { return VariantCopyInd(&of(self)->result, value); }
+
+static HRESULT say(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = is_missing(args, count, 0) ? SysAllocString(L"") : text_of(args);
+	show_message(of(self)->page, text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT ask(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = is_missing(args, count, 0) ? SysAllocString(L"") : text_of(args);
+	const BOOL agreed = ask_question(of(self)->page, text);
+	SysFreeString(text);
+	return give_flag(out, agreed);
+}
+
+static HRESULT ask_words(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = is_missing(args, count, 0) ? SysAllocString(L"") : text_of(args);
+	const BSTR otherwise = is_missing(args, count, 1) ? SysAllocString(L"undefined") : text_of(args + 1);
+	out->bstrVal = ask_text(of(self)->page, text, otherwise);
+	out->vt = out->bstrVal ? VT_BSTR : VT_NULL;
+	SysFreeString(text);
+	SysFreeString(otherwise);
+	return S_OK;
+}
+
+static HRESULT open_dialog(object *self, VARIANT *args, int count, VARIANT *out, BOOL modal)
+{
+	document *const page = of(self)->page;
+	const BSTR address = count ? text_of(args) : NULL, options = is_missing(args, count, 2) ? NULL : text_of(args + 2);
+	WCHAR *const whole = address ? join_address(page, address) : NULL;
+	window *made = NULL;
+	HRESULT status = E_INVALIDARG;
+	if (whole)
+		status = show_dialog(page->window, whole, NULL, is_missing(args, count, 1) ? NULL : args + 1, options, modal ? out : NULL, modal, modal ? NULL : &made);
+	if (SUCCEEDED(status) && !modal)
+		status = give_object(out, made ? &made->base : NULL);
+	release_memory(whole);
+	SysFreeString(address);
+	SysFreeString(options);
+	return status;
+}
+
+static HRESULT modal_dialog(object *self, VARIANT *args, int count, VARIANT *out) { return open_dialog(self, args, count, out, TRUE); }
+static HRESULT modeless_dialog(object *self, VARIANT *args, int count, VARIANT *out) { return open_dialog(self, args, count, out, FALSE); }
+
+static HRESULT open_window(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	const BSTR address = is_missing(args, count, 0) ? SysAllocString(L"") : text_of(args), name = is_missing(args, count, 1) ? NULL : text_of(args + 1);
+	const document *top = page;
+	node *frame = NULL;
+	IWebBrowser2 *browser;
+	HRESULT status = give_object(out, NULL);
+	while (top->outer)
+		top = top->outer;
+	if (name && *name && *name != '_')
+		frame = frame_named((document *)top, name);
+	if (frame || (name && (!lstrcmpiW(name, L"_self") || !lstrcmpiW(name, L"_top") || !lstrcmpiW(name, L"_parent")))) {
+		navigate(page, address, name);
+		status = give_shared(out, frame ? &frame->content->view->base : self);
+	} else if ((browser = browser_of(of(self)))) {
+		navigate(page, *address ? address : L"about:blank", L"_blank");
+		IWebBrowser2_Release(browser);
+	} else {
+		WCHAR *const whole = join_address(page, *address ? address : L"about:blank");
+		const BSTR options = is_missing(args, count, 2) ? NULL : text_of(args + 2);
+		window *made = NULL;
+		if (whole && SUCCEEDED(status = show_dialog(page->window, whole, NULL, NULL, options, NULL, FALSE, &made)))
+			status = give_object(out, made ? &made->base : NULL);
+		SysFreeString(options);
+		release_memory(whole);
+	}
+	SysFreeString(address);
+	SysFreeString(name);
+	return status;
+}
+
+static void close_later(document *page, WCHAR *text)
+{
+	window *const view = page->view;
+	IOleCommandTarget *program;
+	IWebBrowser2 *browser;
+	if (view->dialog) {
+		PostMessageW(view->dialog, WM_CLOSE, 0, 0);
+	} else if ((browser = browser_of(view))) {
+		IWebBrowser2_Quit(browser);
+		IWebBrowser2_Release(browser);
+	} else if (page->site && SUCCEEDED(IOleClientSite_QueryInterface(page->site, &IID_IOleCommandTarget, (void **)&program))) {
+		IOleCommandTarget_Exec(program, NULL, OLECMDID_CLOSE, OLECMDEXECOPT_DONTPROMPTUSER, NULL, NULL);
+		IOleCommandTarget_Release(program);
+	}
+}
