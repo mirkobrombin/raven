@@ -11,6 +11,8 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace raven {
 
@@ -79,6 +81,19 @@ public:
 	// Binds the imports of every image, or only of the images `which` picks: a library loaded later leaves the import tables of the
 	// images already bound as they are, with whatever the program wrote into them since, as Windows does.
 	size_t bind_imports(const std::function<bool(const PEModule &)> &which = {});
+	// An import of a function its library does not have, of a library the runtime answers for: the program starts, and the loader puts at
+	// the import what tells it so if it ever calls the function (see place_absent_imports).
+	struct AbsentImport {
+		const PEModule *importer;
+		uint32_t iat_address;
+		std::string library;
+		std::string name;
+	};
+	// Tells the libraries the runtime answers for by name. Without it, as for a library of the program's own, a missing function is an error.
+	void set_answered_libraries(std::function<bool(const std::string &)> which) { answered = std::move(which); }
+	// Throws what resolve throws, except for a function whose import will be bound as absent.
+	void require(const PEImport &symbol) const;
+	std::vector<AbsentImport> take_absent_imports() { return std::exchange(absent, {}); }
 	// Lets imports that name an API set contract resolve through the module that implements it.
 	void add_alias(std::string name, std::string target);
 	// Lets the exports a runtime library lacks come from another, as forwarders it does not list would: a library of the runtime's that
@@ -92,6 +107,8 @@ private:
 	std::map<std::string, std::pair<std::string, std::string>> export_fallbacks;
 	std::set<std::string> data_names;
 	std::set<std::string> movable_names;
+	std::function<bool(const std::string &)> answered;
+	std::vector<AbsentImport> absent;
 	bool adding_data = false;
 	bool bound_any = false;
 	uint64_t resolve(std::string module, std::string name, uint32_t ordinal, bool by_ordinal,

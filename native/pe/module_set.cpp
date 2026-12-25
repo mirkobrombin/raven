@@ -11,6 +11,13 @@
 
 namespace raven {
 
+// A library that is there and lacks the function asked for.
+struct MissingExport : std::runtime_error {
+	MissingExport(std::string library, const std::string &symbol)
+		: std::runtime_error("missing PE export: " + library + "!" + symbol), library(std::move(library)) {}
+	std::string library;
+};
+
 static std::string module_name(std::string name)
 {
 	// An import may name its library by a path relative to the folders searched, as a protected game imports Core/Activation64.dll; the
@@ -237,7 +244,13 @@ std::vector<const PEModule *> ModuleSet::resolution_path(const PEImport &symbol)
 {
 	std::set<std::pair<std::string, uint32_t>> chain;
 	std::vector<const PEModule *> path;
-	resolve(symbol.module, symbol.name, symbol.ordinal, symbol.by_ordinal, chain, &path);
+	// An import bound as absent still depends on the library that lacks the function.
+	try {
+		resolve(symbol.module, symbol.name, symbol.ordinal, symbol.by_ordinal, chain, &path);
+	} catch (const MissingExport &missing) {
+		if (!answered || !answered(missing.library))
+			throw;
+	}
 	return path;
 }
 
@@ -273,7 +286,7 @@ uint64_t ModuleSet::resolve(std::string module, std::string name, uint32_t ordin
 		if (const auto fallback = export_fallbacks.find(module); fallback != export_fallbacks.end() &&
 			(target.file.empty() || module_name(target.file.filename().string()) == fallback->second.second))
 			return resolve(fallback->second.first, std::move(name), ordinal, by_ordinal, chain, path);
-		throw std::runtime_error("missing PE export: " + module + "!" + (by_ordinal ? "#" + std::to_string(ordinal) : name));
+		throw MissingExport(module, by_ordinal ? "#" + std::to_string(ordinal) : name);
 	}
 	if (!chain.emplace(module, exported->ordinal).second || chain.size() > 256)
 		throw std::runtime_error("cyclic or excessive PE forwarder chain");
@@ -296,12 +309,23 @@ uint64_t ModuleSet::resolve(std::string module, std::string name, uint32_t ordin
 		forwarded_ordinal, forwarded_by_ordinal, chain, path);
 }
 
+void ModuleSet::require(const PEImport &symbol) const
+{
+	try {
+		resolve(symbol);
+	} catch (const MissingExport &missing) {
+		if (!answered || !answered(missing.library))
+			throw;
+	}
+}
+
 size_t ModuleSet::bind_imports(const std::function<bool(const PEModule &)> &which)
 {
 	struct Binding { PEModule *module; uint32_t address; size_t width; uint64_t value; };
 	std::vector<Binding> bindings;
 	// Every import that cannot be resolved is reported at once, the first one leading, so that a graph is fixed in one pass.
 	std::vector<std::string> unresolved, labels;
+	std::vector<AbsentImport> lacking;
 	for (const auto &[name, module] : modules) {
 		if (which && !which(*module))
 			continue;
@@ -312,8 +336,13 @@ size_t ModuleSet::bind_imports(const std::function<bool(const PEModule &)> &whic
 				value = resolve(symbol);
 			} catch (const std::runtime_error &failure) {
 				if (std::string_view(failure.what()).starts_with("missing PE ")) {
+					const auto label = symbol.by_ordinal ? "#" + std::to_string(symbol.ordinal) : symbol.name;
+					if (const auto *missing = dynamic_cast<const MissingExport *>(&failure); missing && answered && answered(missing->library)) {
+						lacking.push_back({module.get(), symbol.iat_address, symbol.module, label});
+						continue;
+					}
 					unresolved.emplace_back(failure.what());
-					labels.push_back(symbol.module + "!" + (symbol.by_ordinal ? "#" + std::to_string(symbol.ordinal) : symbol.name));
+					labels.push_back(symbol.module + "!" + label);
 					continue;
 				}
 				throw;
@@ -346,6 +375,7 @@ size_t ModuleSet::bind_imports(const std::function<bool(const PEModule &)> &whic
 	}
 	// Commit only after every import resolves; failed binding leaves all images unchanged.
 	bound_any = true;
+	absent.insert(absent.end(), std::make_move_iterator(lacking.begin()), std::make_move_iterator(lacking.end()));
 	for (const auto &binding : bindings) {
 		auto data = binding.module->loaded.data();
 		for (size_t byte = 0; byte < binding.width; ++byte)
