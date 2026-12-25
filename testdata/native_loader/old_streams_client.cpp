@@ -751,3 +751,23 @@ static void states()
 		note("caught %s", error.what());
 	}
 }
+
+extern "C" void __cdecl mainCRTStartup()
+{
+	writing();
+	reading();
+	buffers();
+	memory();
+	files();
+	states();
+	char text[64];
+#ifndef SHOW_LINES
+	if (line_number != sizeof answers / sizeof *answers)
+		write(text, _snprintf(text, sizeof text, "FAIL %u lines of %d\n", line_number, int(sizeof answers / sizeof *answers)));
+	else if (!bad)
+		write(text, _snprintf(text, sizeof text, "%u checks passed\n", good));
+#else
+	(void)text;
+#endif
+	ExitProcess(0);
+}
