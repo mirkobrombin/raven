@@ -419,3 +419,48 @@ static void connections(const struct Arguments *arguments)
 		fail(status);
 	succeed();
 }
+
+static void explain(const WCHAR *number)
+{
+	ULONGLONG value;
+	WCHAR *said = NULL;
+	if (!number || !read_number(number, &value) ||
+		!FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)value, 0, (WCHAR *)&said, 0, NULL)) {
+		complain(L"The message number is not known.\r\n\r\n");
+		ExitProcess(2);
+	}
+	say(L"\r\n");
+	say(said);
+	say(L"\r\n");
+	ExitProcess(0);
+}
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	start_tool();
+	read_arguments(&arguments);
+	const WCHAR *const command = arguments.count ? arguments.items[0] : L"";
+	WCHAR *const name = plain_word(&arguments, 0);
+	if (equal(command, L"START"))
+		start_service(name, arguments.items + 2, arguments.count > 2 ? arguments.count - 2 : 0);
+	if (equal(command, L"STOP") && name)
+		control_service(name, SERVICE_CONTROL_STOP);
+	if (equal(command, L"PAUSE") && name)
+		control_service(name, SERVICE_CONTROL_PAUSE);
+	if (equal(command, L"CONTINUE") && name)
+		control_service(name, SERVICE_CONTROL_CONTINUE);
+	if (equal(command, L"USER") || equal(command, L"USERS"))
+		users(&arguments);
+	if (equal(command, L"LOCALGROUP"))
+		groups(&arguments);
+	if (equal(command, L"SHARE") && !name)
+		shares();
+	if (equal(command, L"USE"))
+		connections(&arguments);
+	if (equal(command, L"HELPMSG"))
+		explain(name);
+	complain(L"The syntax of this command is:\r\n\r\nNET\r\n    [ CONTINUE | HELPMSG | LOCALGROUP | PAUSE | SHARE | START | STOP | USE | USER ]\r\n\r\n");
+	ExitProcess(1);
+	return 0;
+}
