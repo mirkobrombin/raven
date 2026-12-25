@@ -92,3 +92,73 @@ static DWORD state_value(const current_value *from, BOOL floating)
 		return values->truth != 0;
 	return convert_scalar(*values, shape->type, floating ? D3DXPT_FLOAT : D3DXPT_INT).bits;
 }
+
+static void read_floats(const current_value *from, float *out, UINT count)
+{
+	for (UINT index = 0; index < MIN(count, from->shape->bytes / 4); ++index)
+		out[index] = convert_scalar(((const scalar *)from->data)[index], from->shape->type, D3DXPT_FLOAT).number;
+}
+
+static HRESULT apply_sampler(const state_target *to, const parameter *sampler, UINT stage, ULONG64 since)
+{
+	HRESULT result = D3D_OK;
+	for (UINT index = 0; sampler->sampler && index < sampler->sampler->count; ++index) {
+		const effect_state *const state = &sampler->sampler->states[index];
+		current_value value;
+		HRESULT own = resolve(state, since, &value);
+		if (SUCCEEDED(own) && value.changed && state->operation == OP_TEXTURE)
+			own = SET(to, SetTexture, stage, *(IDirect3DBaseTexture9 *const *)value.data);
+		else if (SUCCEEDED(own) && value.changed && state->operation > OP_TEXTURE && state->operation < OP_SAMPLER)
+			own = SET(to, SetSamplerState, stage, (D3DSAMPLERSTATETYPE)(state->operation - OP_TEXTURE),
+				state_value(&value, state->operation - OP_TEXTURE == D3DSAMP_MIPMAPLODBIAS));
+		if (FAILED(own))
+			result = own;
+	}
+	return result;
+}
+
+static HRESULT apply_shader(const effect *self, const state_target *to, const current_value *value, DWORD flags, ULONG64 since)
+{
+	const BOOL pixel = value->shape->type == D3DXPT_PIXELSHADER;
+	struct program *const program = value->shape->object < self->object_count ? self->objects[value->shape->object].program : NULL;
+	void *const shader = *(void *const *)value->data;
+	const parameter *sampler;
+	HRESULT result = D3D_OK;
+	UINT stage;
+	if (value->changed && !(flags & D3DXFX_DONOTSAVESHADERSTATE)) {
+		since = 0;
+		result = pixel ? SET(to, SetPixelShader, shader) : SET(to, SetVertexShader, shader);
+	}
+	if (shader && SUCCEEDED(result) && !(flags & D3DXFX_DONOTSAVESHADERSTATE))
+		result = apply_constants(program, to, pixel, since);
+	for (UINT index = 0; shader && !(flags & D3DXFX_DONOTSAVESAMPLERSTATE) && (sampler = program_sampler(program, index, &stage)); ++index) {
+		const HRESULT own = apply_sampler(to, sampler, stage, since);
+		if (FAILED(own))
+			result = own;
+	}
+	return result;
+}
+
+/* The registers a state sets by itself: how many follow from its value, or from its name. */
+static HRESULT apply_state_constants(const state_target *to, UINT operation, UINT first, const current_value *value)
+{
+	const BOOL pixel = operation >= OP_PIXEL_CONSTANTS;
+	const UINT form = operation - (pixel ? OP_PIXEL_CONSTANTS : OP_VERTEX_CONSTANTS);
+	const D3DXREGISTER_SET set = form == 1 ? D3DXRS_BOOL : form == 2 ? D3DXRS_INT4 : D3DXRS_FLOAT4;
+	const UINT width = form == 1 ? 1 : 4, numbers = value->shape->bytes / 4;
+	const UINT count = form > 3 ? form - 3 : (numbers + width - 1) / width;
+	register_run run;
+	run.target = *to;
+	run.pixel = pixel;
+	run.count = 0;
+	run.result = D3D_OK;
+	for (UINT line = 0; line < count; ++line) {
+		DWORD values[4] = {0};
+		for (UINT part = 0; part < width && line * width + part < numbers; ++part)
+			values[part] = convert_scalar(((const scalar *)value->data)[line * width + part], value->shape->type,
+				form == 1 ? D3DXPT_BOOL : form == 2 ? D3DXPT_INT : D3DXPT_FLOAT).bits;
+		put_register(&run, set, first + line, values);
+	}
+	send_registers(&run);
+	return run.result;
+}
