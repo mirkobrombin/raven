@@ -13,3 +13,4 @@ EXPORTS
 	raven_older_x3daudio_calculate
 	raven_can_unload
 	raven_registered
+	raven_xact_class_object

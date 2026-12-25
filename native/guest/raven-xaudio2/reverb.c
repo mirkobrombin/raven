@@ -12,17 +12,6 @@
 #include <math.h>
 #include <stddef.h>
 
-#pragma pack(push, 1)
-typedef struct reverb_parameters {
-	float wet_dry_mix;
-	UINT32 reflections_delay;
-	BYTE reverb_delay, rear_delay, side_delay, position_left, position_right, matrix_left, matrix_right, early_diffusion, late_diffusion,
-		low_eq_gain, low_eq_cutoff, high_eq_gain, high_eq_cutoff;
-	float room_filter_frequency, room_filter_main, room_filter_hf, reflections_gain, reverb_gain, decay_time, density, room_size;
-	BOOL disable_late_field;
-} reverb_parameters;
-#pragma pack(pop)
-
 /* {c2633b16-471b-4498-b8c5-4f0959e2ec09}, the class the reverb registers. */
 static const GUID clsid_reverb = {0xc2633b16, 0x471b, 0x4498, {0xb8, 0xc5, 0x4f, 0x09, 0x59, 0xe2, 0xec, 0x09}};
 

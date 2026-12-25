@@ -183,6 +183,17 @@ HRESULT builtin_create(const builtin_class *class, const void *defaults, IUnknow
 HRESULT __cdecl CreateFX(REFCLSID clsid, IUnknown **out, const void *initial, UINT32 size);
 HRESULT WINAPI CreateAudioVolumeMeter(IUnknown **out);
 HRESULT WINAPI CreateAudioReverb(IUnknown **out);
+/* reverb.c: the parameters of the reverb of 2.9. */
+#pragma pack(push, 1)
+typedef struct reverb_parameters {
+	float wet_dry_mix;
+	UINT32 reflections_delay;
+	BYTE reverb_delay, rear_delay, side_delay, position_left, position_right, matrix_left, matrix_right, early_diffusion, late_diffusion,
+		low_eq_gain, low_eq_cutoff, high_eq_gain, high_eq_cutoff;
+	float room_filter_frequency, room_filter_main, room_filter_hf, reflections_gain, reverb_gain, decay_time, density, room_size;
+	BOOL disable_late_field;
+} reverb_parameters;
+#pragma pack(pop)
 /* reverb.c: xapofx.h's reverb, which CreateFX makes. */
 HRESULT fx_reverb_create(IUnknown **out);
 /* voice.c: the methods of a source voice, which those of every voice begin. */
@@ -212,9 +223,16 @@ BOOL is_xapo(REFIID iid);
 BOOL is_xapo_parameters(REFIID iid);
 extern const GUID older_xapo, older_xapo_parameters;
 const void *older_voice(enum voice_kind kind, UINT32 version);
+/* older.c: whether there is an output, with its identifier, its name and its format where they are asked for; and the engine behind an
+ * interface of any version that this library made, or NULL. */
+enum { OUTPUT_TEXT = 256 };
+BOOL default_output(WCHAR *id, WCHAR *name, WAVEFORMATEXTENSIBLE *format);
+engine *engine_given(void *iface);
 HRESULT WINAPI raven_older_class_object(REFCLSID clsid, REFIID iid, void **out);
 /* mix.c: one processing pass of the engine into frames of the mastering voice's channels, and the callbacks of a source voice's queue. */
 void mix_pass(engine *engine, float *out);
+/* engine.c: the methods of the engine. */
+extern const IXAudio2Vtbl engine_vtbl;
 /* stream.c: the engine's stream of the mastering voice's format and the thread that fills it. */
 HRESULT stream_open(engine *engine);
 void stream_close(engine *engine);

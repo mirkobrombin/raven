@@ -197,7 +197,7 @@ static void WINAPI engine_performance(IXAudio2 *iface, XAUDIO2_PERFORMANCE_DATA 
 
 static void WINAPI engine_debug(IXAudio2 *iface, const XAUDIO2_DEBUG_CONFIGURATION *configuration, void *reserved) {}
 
-static const IXAudio2Vtbl engine_vtbl = {engine_query, engine_add, engine_release, engine_register, engine_unregister, engine_source,
+const IXAudio2Vtbl engine_vtbl = {engine_query, engine_add, engine_release, engine_register, engine_unregister, engine_source,
 	engine_submix, engine_mastering, engine_start, engine_stop, engine_commit, engine_performance, engine_debug};
 
 /* IXAudio2Extension: the quantum of a processing pass, and the processor the engine runs on. */
