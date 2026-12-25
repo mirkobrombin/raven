@@ -475,3 +475,95 @@ private:
 	static E *__cdecl _Psum(E *text, size_t count) { return text ? text + count : text; }
 	static unsigned char counter(const E *text) { return reinterpret_cast<const unsigned char *>(text)[-1]; }
 	unsigned char &_Refcnt(const E *text) { return reinterpret_cast<unsigned char *>(const_cast<E *>(text))[-1]; }
+	void _Split()
+	{
+		if (!shared())
+			return;
+		const own copy(text_, length_);
+		E *const text = copy.text_;
+		const size_t length = copy.length_;
+		_Tidy(true);
+		if (length && _Grow(length, true)) {
+			T::copy(text_, text, length);
+			_Eos(length);
+		}
+	}
+	void _Tidy(bool built = false)
+	{
+		if (built && text_) {
+			if (shared())
+				--_Refcnt(text_);
+			else
+				allocator_.deallocate(text_ - 1, room_ + 2);
+		}
+		text_ = nullptr;
+		length_ = room_ = 0;
+	}
+
+	A allocator_;
+	E *text_;
+	size_t length_, room_;
+};
+
+template <class E, class T, class A>
+const size_t basic_string<E, T, A>::npos = size_t(-1);
+
+typedef basic_string<char> string;
+typedef basic_string<wchar_t> wstring;
+
+}
+
+namespace std {
+
+/* The operators on texts, which programs import both as functions and as templates. */
+#define COMPARES(sign) \
+	template <class E, class T, class A> \
+	EXPORT_BODY bool __cdecl operator sign(const basic_string<E, T, A> &one, const basic_string<E, T, A> &two) \
+	{ \
+		return one.compare(two) sign 0; \
+	} \
+	template <class E, class T, class A> \
+	EXPORT_BODY bool __cdecl operator sign(const E *one, const basic_string<E, T, A> &two) \
+	{ \
+		return 0 sign two.compare(one); \
+	} \
+	template <class E, class T, class A> \
+	EXPORT_BODY bool __cdecl operator sign(const basic_string<E, T, A> &one, const E *two) \
+	{ \
+		return one.compare(two) sign 0; \
+	}
+COMPARES(==)
+COMPARES(!=)
+COMPARES(<)
+COMPARES(>)
+COMPARES(<=)
+COMPARES(>=)
+#undef COMPARES
+
+template <class E, class T, class A>
+EXPORT_BODY basic_string<E, T, A> __cdecl operator+(const basic_string<E, T, A> &one, const basic_string<E, T, A> &two)
+{
+	return basic_string<E, T, A>(one) += two;
+}
+template <class E, class T, class A>
+EXPORT_BODY basic_string<E, T, A> __cdecl operator+(const E *one, const basic_string<E, T, A> &two)
+{
+	return basic_string<E, T, A>(one) += two;
+}
+template <class E, class T, class A>
+EXPORT_BODY basic_string<E, T, A> __cdecl operator+(E one, const basic_string<E, T, A> &two)
+{
+	return basic_string<E, T, A>(1, one) += two;
+}
+template <class E, class T, class A>
+EXPORT_BODY basic_string<E, T, A> __cdecl operator+(const basic_string<E, T, A> &one, const E *two)
+{
+	return basic_string<E, T, A>(one) += two;
+}
+template <class E, class T, class A>
+EXPORT_BODY basic_string<E, T, A> __cdecl operator+(const basic_string<E, T, A> &one, E two)
+{
+	return basic_string<E, T, A>(one) += two;
+}
+
+}
