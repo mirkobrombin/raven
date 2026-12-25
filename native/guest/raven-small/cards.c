@@ -85,3 +85,100 @@ static void draw_text(const canvas *to, const char *text, int x, int y, int size
 	TextOutA(to->dc, place.x - (down ? -wide.cx : wide.cx) / 2, place.y - (down ? -wide.cy : wide.cy) / 2, text, lstrlenA(text));
 	DeleteObject(SelectObject(to->dc, before));
 }
+
+static void draw_face(const canvas *to, int card)
+{
+	/* Where the signs of a card lie, by its value: the column and the row in tenths of the space for them. */
+	static const char *const places[] = {"", "55", "5059", "505559", "20802989", "2080552989", "208025852989", "20802585522989", "2080258552572989",
+		"208023832686298955", "20802383268629895158"};
+	static const char *const names[] = {"A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"};
+	const int value = card / 4 + 1;
+	const enum suit suit = card % 4;
+	const COLORREF color = suit == DIAMONDS || suit == HEARTS ? RGB(200, 0, 0) : RGB(0, 0, 0);
+	const HGDIOBJ brush = SelectObject(to->dc, CreateSolidBrush(color)), pen = SelectObject(to->dc, CreatePen(PS_SOLID, 1, color));
+	SetTextColor(to->dc, color);
+	draw_text(to, names[value - 1], 105, 90, 150, FALSE);
+	draw_text(to, names[value - 1], 895, 910, 150, TRUE);
+	draw_suit(to, suit, 105, 205, 60, FALSE);
+	draw_suit(to, suit, 895, 795, 60, TRUE);
+	if (value > 10) {
+		const POINT from = at(to, 220, 100), end = at(to, 780, 900);
+		const HGDIOBJ filled = SelectObject(to->dc, GetStockObject(NULL_BRUSH));
+		Rectangle(to->dc, from.x, from.y, end.x, end.y);
+		SelectObject(to->dc, filled);
+		draw_text(to, names[value - 1], 500, 500, 480, FALSE);
+		draw_suit(to, suit, 320, 200, 90, FALSE);
+		draw_suit(to, suit, 680, 800, 90, TRUE);
+	} else {
+		for (const char *place = places[value]; *place; place += 2) {
+			const int row = place[1] - '0';
+			draw_suit(to, suit, 290 + (place[0] - '2') * 70, 150 + row * 700 / 9 + (value == 1 || row == 5 ? 350 - 5 * 700 / 9 : 0), value == 1 ? 180 : 95, row > 5);
+		}
+	}
+	DeleteObject(SelectObject(to->dc, brush));
+	DeleteObject(SelectObject(to->dc, pen));
+}
+
+/* The backs differ in their colour and in how they are hatched. */
+static void draw_back(const canvas *to, int back)
+{
+	static const COLORREF colors[] = {RGB(0, 0, 160), RGB(160, 0, 0), RGB(0, 110, 40), RGB(110, 0, 110), RGB(0, 100, 120), RGB(130, 80, 0), RGB(60, 60, 60)};
+	static const int hatches[] = {HS_DIAGCROSS, HS_CROSS, HS_BDIAGONAL, HS_FDIAGONAL, HS_VERTICAL, HS_HORIZONTAL};
+	const POINT from = at(to, 60, 45), end = at(to, 940, 955);
+	const COLORREF color = colors[back % 7];
+	const HGDIOBJ brush = SelectObject(to->dc, CreateHatchBrush(hatches[back % 6], color)), pen = SelectObject(to->dc, CreatePen(PS_SOLID, 1, color));
+	Rectangle(to->dc, from.x, from.y, end.x, end.y);
+	DeleteObject(SelectObject(to->dc, brush));
+	DeleteObject(SelectObject(to->dc, pen));
+}
+
+EXPORT BOOL WINAPI cdtDrawExt(HDC dc, int x, int y, int width, int height, int card, int mode, DWORD color)
+{
+	const canvas to = {dc, x, y, width, height};
+	const int corner = MulDiv(8, width, WIDTH);
+	/* The highest bit leaves the corners as they are, which they are here anyway. */
+	const enum mode kind = mode & 0x7fffffff;
+	if (width <= 0 || height <= 0 || kind > MODE_CIRCLE || ((kind == MODE_FACE || kind == MODE_HIGHLIGHT) && (card < 0 || card > 51)))
+		return FALSE;
+	const int saved = SaveDC(dc);
+	if (!saved)
+		return FALSE;
+	SetBkMode(dc, kind == MODE_BACK ? OPAQUE : TRANSPARENT);
+	SetBkColor(dc, RGB(255, 255, 255));
+	if (kind == MODE_REMOVE || kind == MODE_GHOST) {
+		const RECT whole = {x, y, x + width, y + height};
+		const HBRUSH ground = CreateSolidBrush(color);
+		FillRect(dc, &whole, ground);
+		DeleteObject(ground);
+	}
+	if (kind != MODE_REMOVE) {
+		SelectObject(dc, GetStockObject(BLACK_PEN));
+		SelectObject(dc, GetStockObject(kind == MODE_GHOST || kind == MODE_INVISIBLE_GHOST || kind >= MODE_CROSS ? NULL_BRUSH : WHITE_BRUSH));
+		RoundRect(dc, x, y, x + width, y + height, corner, corner);
+	}
+	switch (kind) {
+	case MODE_FACE:
+	case MODE_HIGHLIGHT:
+		draw_face(&to, card);
+		break;
+	case MODE_BACK:
+		draw_back(&to, card >= FIRST_BACK ? card - FIRST_BACK : 0);
+		break;
+	case MODE_CROSS:
+	case MODE_CIRCLE:
+		SetTextColor(dc, kind == MODE_CROSS ? RGB(200, 0, 0) : RGB(0, 128, 0));
+		draw_text(&to, kind == MODE_CROSS ? "X" : "O", 500, 500, 500, FALSE);
+		break;
+	default:
+		break;
+	}
+	RestoreDC(dc, saved);
+	if (kind == MODE_HIGHLIGHT)
+		PatBlt(dc, x + 1, y + 1, width - 2, height - 2, DSTINVERT);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI cdtDraw(HDC dc, int x, int y, int card, int mode, DWORD color)
+{
+	return cdtDrawExt(dc, x, y, WIDTH, HEIGHT, card, mode, color);
+}
