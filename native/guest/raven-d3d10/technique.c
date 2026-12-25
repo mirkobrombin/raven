@@ -353,3 +353,7 @@ static HRESULT WINAPI technique_mask(ID3D10EffectTechnique *iface, D3D10_STATE_B
 	}
 	return S_OK;
 }
+
+const ID3D10EffectTechniqueVtbl technique_methods = {.IsValid = technique_valid, .GetDesc = technique_desc, .GetAnnotationByIndex = technique_annotation,
+	.GetAnnotationByName = technique_annotation_named, .GetPassByIndex = technique_pass, .GetPassByName = technique_pass_named,
+	.ComputeStateBlockMask = technique_mask};
