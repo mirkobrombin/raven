@@ -90,3 +90,99 @@ static HRESULT WINAPI services_InstancesOfAsync(services *self, IDispatch *sink,
 }
 
 static HRESULT WINAPI services_SubclassesOf(services *self, BSTR name, LONG flags, IDispatch *values, void *out) { return set_classes(self, name, flags, out); }
+
+static HRESULT WINAPI services_SubclassesOfAsync(services *self, IDispatch *sink, BSTR name, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = set_classes(self, name, flags, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static BOOL is_language(BSTR language) { return !text_or_null(language) || !lstrcmpiW(language, L"WQL"); }
+
+static HRESULT WINAPI services_ExecQuery(services *self, BSTR text, BSTR language, LONG flags, IDispatch *values, void *out)
+{
+	*(void **)out = NULL;
+	return is_language(language) ? set_query(self, text, flags, out) : tell(WBEM_E_INVALID_QUERY_TYPE);
+}
+
+static HRESULT WINAPI services_ExecQueryAsync(services *self, IDispatch *sink, BSTR text, BSTR language, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = services_ExecQuery(self, text, language, flags, values, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static HRESULT WINAPI services_AssociatorsOf(services *self, BSTR path, BSTR tie, BSTR result, BSTR result_role, BSTR role, VARIANT_BOOL classes, VARIANT_BOOL schema,
+	BSTR tie_qualifier, BSTR qualifier, LONG flags, IDispatch *values, void *out)
+{
+	WCHAR *const text = ties_query(path, FALSE, tie, result, result_role, role, classes, schema, tie_qualifier, qualifier);
+	const HRESULT status = set_query(self, text, flags, out);
+	release_memory(text);
+	return status;
+}
+
+static HRESULT WINAPI services_AssociatorsOfAsync(services *self, IDispatch *sink, BSTR path, BSTR tie, BSTR result, BSTR result_role, BSTR role, VARIANT_BOOL classes,
+	VARIANT_BOOL schema, BSTR tie_qualifier, BSTR qualifier, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = services_AssociatorsOf(self, path, tie, result, result_role, role, classes, schema, tie_qualifier, qualifier, flags, values, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static HRESULT WINAPI services_ReferencesTo(services *self, BSTR path, BSTR result, BSTR role, VARIANT_BOOL classes, VARIANT_BOOL schema, BSTR qualifier, LONG flags,
+	IDispatch *values, void *out)
+{
+	WCHAR *const text = ties_query(path, TRUE, NULL, result, NULL, role, classes, schema, NULL, qualifier);
+	const HRESULT status = set_query(self, text, flags, out);
+	release_memory(text);
+	return status;
+}
+
+static HRESULT WINAPI services_ReferencesToAsync(services *self, IDispatch *sink, BSTR path, BSTR result, BSTR role, VARIANT_BOOL classes, VARIANT_BOOL schema,
+	BSTR qualifier, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *set;
+	const HRESULT status = services_ReferencesTo(self, path, result, role, classes, schema, qualifier, flags, values, &set);
+	return sink_list(sink, status, set, context);
+}
+
+static HRESULT WINAPI services_ExecNotificationQuery(services *self, BSTR text, BSTR language, LONG flags, IDispatch *values, void *out)
+{
+	*(void **)out = NULL;
+	return is_language(language) ? events_new(self, text, flags, out) : tell(WBEM_E_INVALID_QUERY_TYPE);
+}
+
+static HRESULT WINAPI services_ExecNotificationQueryAsync(services *self, IDispatch *sink, BSTR text, BSTR language, LONG flags, IDispatch *values, IDispatch *context)
+{
+	IDispatch *events;
+	HRESULT status = services_ExecNotificationQuery(self, text, language, flags, values, &events);
+	if (FAILED(status))
+		return status;
+	status = sink_events(sink, events, context);
+	IDispatch_Release(events);
+	return status;
+}
+
+HRESULT run_method(services *of, const WCHAR *path, const WCHAR *method, IDispatch *parameters, LONG flags, void *out)
+{
+	IWbemClassObject *const in = parameters ? object_behind((IUnknown *)parameters) : NULL;
+	IWbemClassObject *result = NULL;
+	const BSTR place = SysAllocString(path), name = SysAllocString(method);
+	HRESULT status = IWbemServices_ExecMethod(of->real, place, name, 0, NULL, in, &result, NULL);
+	*(void **)out = NULL;
+	SysFreeString(place);
+	SysFreeString(name);
+	if (in)
+		IWbemClassObject_Release(in);
+	if (SUCCEEDED(status) && result)
+		status = object_new(result, of, out);
+	if (result)
+		IWbemClassObject_Release(result);
+	return tell(status);
+}
+
+static HRESULT WINAPI services_ExecMethod(services *self, BSTR path, BSTR method, IDispatch *parameters, LONG flags, IDispatch *values, void *out)
+{
+	return run_method(self, path, method, parameters, flags, out);
+}
