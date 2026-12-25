@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* A context: the text of a program as input methods see it. They read and write it in sessions, for which the program gives a lock. */
+#include "document.h"
+
+static const GUID status_sink = {0x6b7d8d73, 0xb267, 0x4f69, {0xb3, 0x2e, 0x1c, 0xa3, 0x21, 0xce, 0x4f, 0x45}};
+static const GUID layout_sink = {0x2af2d06a, 0xdd5b, 0x4927, {0xa0, 0xb4, 0x54, 0xf1, 0x9c, 0x91, 0xfa, 0xde}};
+static const GUID transaction_sink = {0x708fbf70, 0xb520, 0x416b, {0xb0, 0x6c, 0x2c, 0x41, 0xab, 0x44, 0xf8, 0xba}};
+static const GUID second_store = {0xf86ad89f, 0x5fe4, 0x4b8d, {0xbb, 0x9f, 0xef, 0x37, 0x97, 0xa8, 0x4f, 0x1f}};
+
+/* Methods the headers lack; both interfaces begin alike and have one or two of them. */
+typedef struct simple_sink simple_sink;
+
+typedef struct {
+	HRESULT (WINAPI *QueryInterface)(simple_sink *self, REFIID riid, void **out);
+	ULONG (WINAPI *AddRef)(simple_sink *self);
+	ULONG (WINAPI *Release)(simple_sink *self);
+	union {
+		HRESULT (WINAPI *OnStatusChange)(simple_sink *self, ITfContext *which, DWORD flags);
+		HRESULT (WINAPI *OnLayoutChange)(simple_sink *self, ITfContext *which, DWORD code, ITfContextView *view);
+		HRESULT (WINAPI *OnStartEditTransaction)(simple_sink *self, ITfContext *which);
+	};
+	HRESULT (WINAPI *OnEndEditTransaction)(simple_sink *self, ITfContext *which);
+} simple_sink_methods;
+
+struct simple_sink {
+	const simple_sink_methods *lpVtbl;
+};
+
+struct session {
+	session *next;
+	TfClientId client;
+	ITfEditSession *work;
+	DWORD flags;
+	HRESULT result;
+	BOOL ran, awaited;              /* whoever asked looks at the result and frees it */
+};
+
+static void context_free(context *self)
+{
+	properties_free(self);
+	compartments_free(&self->values);
+	drop_listeners(&self->sinks);
+	bridge_forget(self);
+	if (self->composer)
+		CALL(self->composer, Release);
+	if (self->store)
+		CALL(self->store, Release);
+	FREE(self->changed);
+	FREE(self);
+}
+
+static const interface_place context_places[] = {
+	{&IID_IUnknown, offsetof(context, ITfContext_iface)},
+	{&IID_ITfContext, offsetof(context, ITfContext_iface)},
+	{&IID_ITfSource, offsetof(context, ITfSource_iface)},
+	{&IID_ITfSourceSingle, offsetof(context, ITfSourceSingle_iface)},
+	{&IID_ITfCompartmentMgr, offsetof(context, ITfCompartmentMgr_iface)},
+	{&IID_ITfInsertAtSelection, offsetof(context, ITfInsertAtSelection_iface)},
+	{&IID_ITfContextComposition, offsetof(context, ITfContextOwnerCompositionServices_iface)},
+	{&IID_ITfContextOwnerCompositionServices, offsetof(context, ITfContextOwnerCompositionServices_iface)},
+	{&IID_ITfContextOwnerServices, offsetof(context, ITfContextOwnerServices_iface)},
+	{&IID_ITfMouseTracker, offsetof(context, ITfMouseTracker_iface)},
+};
+
+UNKNOWN(context, context, ITfContext_iface, ITfContext)
+UNKNOWN(context, context, ITfSource_iface, ITfSource)
+UNKNOWN(context, context, ITfSourceSingle_iface, ITfSourceSingle)
+UNKNOWN(context, context, ITfCompartmentMgr_iface, ITfCompartmentMgr)
+UNKNOWN(context, context, ITfInsertAtSelection_iface, ITfInsertAtSelection)
+UNKNOWN(context, context, ITfContextOwnerCompositionServices_iface, ITfContextOwnerCompositionServices)
+UNKNOWN(context, context, ITfContextOwnerServices_iface, ITfContextOwnerServices)
+UNKNOWN(context, context, ITfMouseTracker_iface, ITfMouseTracker)
+
+static context *self_of(ITfContext *iface) { return OWNER(context, ITfContext_iface, iface); }
+
+BOOL may_read(const context *self, TfEditCookie cookie)
+{
+	return self->document && ((self->lock && cookie == self->cookie) || cookie == self->store_cookie);
+}
+
+BOOL may_write(const context *self, TfEditCookie cookie)
+{
+	return may_read(self, cookie) && (cookie == self->store_cookie || self->lock == TS_LF_READWRITE);
+}
