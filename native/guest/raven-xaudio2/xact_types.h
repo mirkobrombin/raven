@@ -265,3 +265,44 @@ CALLS(xact_sound_bank_face) {
 	HRESULT (WINAPI *destroy)(xact_sound_bank_face *self);
 	HRESULT (WINAPI *get_state)(xact_sound_bank_face *self, DWORD *state);
 };
+
+CALLS(xact_wave_bank_face) {
+	HRESULT (WINAPI *destroy)(xact_wave_bank_face *self);
+	HRESULT (WINAPI *wave_count)(xact_wave_bank_face *self, WORD *count);
+	WORD (WINAPI *wave_index)(xact_wave_bank_face *self, const char *name);
+	HRESULT (WINAPI *wave_properties)(xact_wave_bank_face *self, WORD index, xact_wave_properties *out);
+	HRESULT (WINAPI *prepare)(xact_wave_bank_face *self, WORD index, DWORD flags, DWORD offset, BYTE loops, xact_wave_face **out);
+	HRESULT (WINAPI *play)(xact_wave_bank_face *self, WORD index, DWORD flags, DWORD offset, BYTE loops, xact_wave_face **out);
+	HRESULT (WINAPI *stop)(xact_wave_bank_face *self, WORD index, DWORD flags);
+	HRESULT (WINAPI *get_state)(xact_wave_bank_face *self, DWORD *state);
+};
+
+CALLS(xact_engine_face) {
+	HRESULT (WINAPI *query)(xact_engine_face *self, REFIID iid, void **out);
+	ULONG (WINAPI *reference)(xact_engine_face *self);
+	ULONG (WINAPI *release)(xact_engine_face *self);
+	HRESULT (WINAPI *renderer_count)(xact_engine_face *self, WORD *count);
+	HRESULT (WINAPI *renderer_details)(xact_engine_face *self, WORD index, xact_renderer *out);
+	HRESULT (WINAPI *mix_format)(xact_engine_face *self, WAVEFORMATEXTENSIBLE *out);
+	HRESULT (WINAPI *initialize)(xact_engine_face *self, const xact_parameters *parameters);
+	HRESULT (WINAPI *shut_down)(xact_engine_face *self);
+	HRESULT (WINAPI *do_work)(xact_engine_face *self);
+	HRESULT (WINAPI *sound_bank)(xact_engine_face *self, const void *data, DWORD size, DWORD flags, DWORD attributes, xact_sound_bank_face **out);
+	HRESULT (WINAPI *memory_wave_bank)(xact_engine_face *self, const void *data, DWORD size, DWORD flags, DWORD attributes, xact_wave_bank_face **out);
+	HRESULT (WINAPI *streaming_wave_bank)(xact_engine_face *self, const xact_streaming *parameters, xact_wave_bank_face **out);
+	HRESULT (WINAPI *wave_of_file)(xact_engine_face *self, DWORD flags, const char *path, WORD packet, DWORD alignment, DWORD offset, BYTE loops, xact_wave_face **out);
+	HRESULT (WINAPI *wave_of_memory)(xact_engine_face *self, DWORD flags, xact_entry entry, DWORD *seek_table, BYTE *data, DWORD offset, BYTE loops, xact_wave_face **out);
+	HRESULT (WINAPI *wave_of_stream)(xact_engine_face *self, DWORD flags, xact_entry entry, xact_streaming parameters, DWORD alignment, DWORD *seek_table, DWORD offset, BYTE loops, xact_wave_face **out);
+	HRESULT (WINAPI *want_notice)(xact_engine_face *self, const xact_wanted_notice *notice);
+	HRESULT (WINAPI *unwant_notice)(xact_engine_face *self, const xact_wanted_notice *notice);
+	WORD (WINAPI *category)(xact_engine_face *self, const char *name);
+	HRESULT (WINAPI *stop)(xact_engine_face *self, WORD category, DWORD flags);
+	HRESULT (WINAPI *set_volume)(xact_engine_face *self, WORD category, float volume);
+	HRESULT (WINAPI *pause)(xact_engine_face *self, WORD category, BOOL pause);
+	WORD (WINAPI *variable_index)(xact_engine_face *self, const char *name);
+	HRESULT (WINAPI *set_variable)(xact_engine_face *self, WORD index, float value);
+	HRESULT (WINAPI *get_variable)(xact_engine_face *self, WORD index, float *value);
+};
+#undef CALLS
+
+#endif
