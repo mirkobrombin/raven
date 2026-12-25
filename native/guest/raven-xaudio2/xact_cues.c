@@ -658,3 +658,100 @@ void pause_cue(xact_cue *self, BOOL pause)
 			if (live->tracks[at].events[number].wave)
 				pause_wave(live->tracks[at].events[number].wave, pause);
 }
+
+/* One that still plays ends here, and tells of its end after that of its waves. */
+void destroy_cue(xact_cue *gone)
+{
+	xact_cue **at = &gone->bank->playing;
+	const BOOL sounds = gone->sound || gone->leaving, plays = gone->counted;
+	if (plays) {
+		gone->counted = FALSE;
+		--gone->data->instances;
+		tell_instances(gone, FALSE);
+	}
+	end_sound(gone, &gone->leaving);
+	end_sound(gone, &gone->sound);
+	gone->state = XACT_STOPPED;
+	if (plays && sounds)
+		tell_cue(gone, NOTICE_CUE_STOP, 0);
+	tell(gone->bank->engine, &(xact_notice){.type = NOTICE_CUE_DESTROYED, .cue = {gone->index, &gone->bank->face, &gone->face}});
+	while (*at && *at != gone)
+		at = &(*at)->next;
+	if (*at)
+		*at = gone->next;
+	HeapFree(GetProcessHeap(), 0, gone->variables);
+	HeapFree(GetProcessHeap(), 0, gone->matrix);
+	HeapFree(GetProcessHeap(), 0, gone->sends);
+	HeapFree(GetProcessHeap(), 0, gone);
+}
+
+HRESULT make_cue(xact_sound_bank *bank, UINT32 index, UINT32 flags, LONG offset, xact_cue **out)
+{
+	xact_engine *const engine = bank->engine;
+	const settings *const project = &engine->settings;
+	HRESULT status = S_OK;
+	(void)flags;
+	if (index >= bank->cue_count)
+		return XACT_INVALID_CUE;
+	xact_cue *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made || !(made->variables = HeapAlloc(GetProcessHeap(), 0, (project->variable_count + 1) * sizeof *made->variables))) {
+		HeapFree(GetProcessHeap(), 0, made);
+		return E_OUTOFMEMORY;
+	}
+	made->face.calls = calls_of_cue(engine->is_second);
+	made->bank = bank;
+	made->index = (WORD)index;
+	made->data = bank->cues + index;
+	made->elapsed = max(offset, 0);
+	made->state = XACT_PREPARING;
+	made->chosen = XACT_NONE;
+	for (UINT32 at = 0; at < project->variable_count; ++at)
+		made->variables[at] = project->variables[at].initial;
+	if (!made->data->interactive) {
+		cue_data *const data = made->data;
+		data->last = data->count > 1 ? pick(engine, data->order, data->count, data->last, &data->choices->odds, sizeof(cue_choice)) : 0;
+		status = make_sound(made, data->last);
+	}
+	if (FAILED(status)) {
+		tell_cue(made, NOTICE_CUE_DESTROYED, 0);
+		HeapFree(GetProcessHeap(), 0, made->variables);
+		HeapFree(GetProcessHeap(), 0, made);
+		return status;
+	}
+	made->next = bank->playing;
+	bank->playing = made;
+	*out = made;
+	move_cue(made);
+	return S_OK;
+}
+
+/* ---- the calls of a cue ---- */
+
+#define BEGIN xact_cue *const self = cue_of(face); xact_engine *const engine = self->bank->engine; EnterCriticalSection(&engine->lock)
+#define END LeaveCriticalSection(&engine->lock)
+
+static HRESULT WINAPI cue_play(xact_cue_face *face)
+{
+	BEGIN;
+	const HRESULT status = play_cue(self);
+	END;
+	return status;
+}
+
+static HRESULT WINAPI cue_stop(xact_cue_face *face, DWORD flags)
+{
+	BEGIN;
+	stop_cue(self, flags & XACT_STOP_IMMEDIATE);
+	END;
+	return S_OK;
+}
+
+static HRESULT WINAPI cue_state(xact_cue_face *face, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	BEGIN;
+	*out = self->state;
+	END;
+	return S_OK;
+}
