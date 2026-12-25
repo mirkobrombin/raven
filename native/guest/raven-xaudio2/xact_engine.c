@@ -351,3 +351,99 @@ static HRESULT WINAPI engine_initialize(xact_engine_face *face, const xact_param
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT WINAPI engine_shut_down(xact_engine_face *face)
+{
+	xact_engine *const self = engine_of(face);
+	if (!self->running)
+		return XACT_NOT_INITIALIZED;
+	SetEvent(self->quit);
+	WaitForSingleObject(self->thread, INFINITE);
+	EnterCriticalSection(&self->lock);
+	CloseHandle(self->thread);
+	CloseHandle(self->quit);
+	self->thread = self->quit = NULL;
+	deliver_pending(self, NULL);
+	while (self->sound_banks)
+		destroy_sound_bank(self->sound_banks);
+	while (self->wave_banks)
+		destroy_wave_bank(self->wave_banks);
+	while (self->waves)
+		destroy_wave(self->waves);
+	clean(self);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI engine_do_work(xact_engine_face *face)
+{
+	xact_engine *const self = engine_of(face);
+	if (!self->running)
+		return XACT_NOT_INITIALIZED;
+	EnterCriticalSection(&self->lock);
+	move_all(self, TRUE);
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+/* ---- the devices ---- */
+
+static HRESULT WINAPI engine_renderer_count(xact_engine_face *face, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = default_output(NULL, NULL, NULL);
+	return S_OK;
+}
+
+static HRESULT WINAPI engine_renderer_details(xact_engine_face *face, WORD index, xact_renderer *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	memset(out, 0, sizeof *out);
+	WCHAR id[OUTPUT_TEXT], name[OUTPUT_TEXT];
+	if (index || !default_output(id, name, NULL))
+		return XAUDIO2_E_INVALID_CALL;
+	lstrcpynW(out->id, id, XACT_NAME);
+	lstrcpynW(out->name, name, XACT_NAME);
+	out->is_default = TRUE;
+	return S_OK;
+}
+
+static HRESULT WINAPI engine_mix_format(xact_engine_face *face, WAVEFORMATEXTENSIBLE *out)
+{
+	const xact_engine *const self = engine_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	if (!self->running)
+		return XACT_NOT_INITIALIZED;
+	memset(out, 0, sizeof *out);
+	return default_output(NULL, NULL, out) ? S_OK : E_FAIL;
+}
+
+/* ---- banks and waves ---- */
+
+#define BEGIN xact_engine *const self = engine_of(face); if (!self->running) return XACT_NOT_INITIALIZED; EnterCriticalSection(&self->lock)
+#define END LeaveCriticalSection(&self->lock)
+
+static HRESULT WINAPI engine_sound_bank(xact_engine_face *face, const void *data, DWORD size, DWORD flags, DWORD attributes, xact_sound_bank_face **out)
+{
+	if (!data || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	BEGIN;
+	const HRESULT status = make_sound_bank(self, data, size, flags, out);
+	END;
+	return status;
+}
+
+static HRESULT WINAPI engine_memory_bank(xact_engine_face *face, const void *data, DWORD size, DWORD flags, DWORD attributes, xact_wave_bank_face **out)
+{
+	if (!data || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	BEGIN;
+	const HRESULT status = make_memory_bank(self, data, size, flags, out);
+	END;
+	return status;
+}
