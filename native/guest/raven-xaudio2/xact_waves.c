@@ -63,3 +63,90 @@ UINT32 wma_packets(const xact_entry *entry)
 	const UINT32 block = FORMAT_BLOCK(entry->format) & 0x1f;
 	return FORMAT_KIND(entry->format) == WAVE_WMA && block < ARRAYSIZE(wma_blocks) ? entry->play.length / wma_blocks[block] : 0;
 }
+
+static HRESULT give_format(xact_wave_format from, adpcm_format *out)
+{
+	static const short pairs[COEFFICIENTS][2] = {{256, 0}, {512, -256}, {0, 0}, {192, 64}, {240, 0}, {460, -208}, {392, -232}};
+	WAVEFORMATEX *const made = &out->format;
+	const UINT32 block = FORMAT_BLOCK(from);
+	memset(out, 0, sizeof *out);
+	made->nChannels = FORMAT_CHANNELS(from);
+	made->nSamplesPerSec = FORMAT_RATE(from);
+	made->nBlockAlign = (WORD)block_bytes(from);
+	switch (FORMAT_KIND(from)) {
+	case WAVE_PCM:
+		made->wFormatTag = WAVE_FORMAT_PCM;
+		made->wBitsPerSample = 8 << FORMAT_WIDE(from);
+		made->nAvgBytesPerSec = made->nBlockAlign * made->nSamplesPerSec;
+		return S_OK;
+	case WAVE_ADPCM:
+		made->wFormatTag = WAVE_FORMAT_ADPCM;
+		made->wBitsPerSample = 4;
+		made->cbSize = sizeof *out - sizeof *made;
+		out->samples = (WORD)block_samples(from);
+		out->count = COEFFICIENTS;
+		memcpy(out->pairs, pairs, sizeof pairs);
+		made->nAvgBytesPerSec = made->nSamplesPerSec / out->samples * made->nBlockAlign;
+		return S_OK;
+	case WAVE_WMA:
+		if ((block & 0x1f) >= ARRAYSIZE(wma_blocks) || block >> 5 >= ARRAYSIZE(wma_rates))
+			return XACT_INVALID_DATA;
+		made->wFormatTag = FORMAT_WIDE(from) ? WAVE_FORMAT_WMAUDIO3 : WAVE_FORMAT_WMAUDIO2;
+		made->wBitsPerSample = 16;
+		made->nBlockAlign = wma_blocks[block & 0x1f];
+		made->nAvgBytesPerSec = wma_rates[block >> 5];
+		return S_OK;
+	default:
+		/* The format of the console's own decoder. */
+		return E_NOTIMPL;
+	}
+}
+
+/* ---- marks of the audio thread ---- */
+
+static void WINAPI told_pass(IXAudio2VoiceCallback *callback, UINT32 bytes) {}
+static void WINAPI told_nothing(IXAudio2VoiceCallback *callback) {}
+static void WINAPI told_end(IXAudio2VoiceCallback *callback) { InterlockedExchange(&of_callback(callback)->ended, TRUE); }
+static void WINAPI told_buffer(IXAudio2VoiceCallback *callback, void *context) {}
+static void WINAPI told_done(IXAudio2VoiceCallback *callback, void *context) { InterlockedIncrement(&of_callback(callback)->pieces_done); }
+static void WINAPI told_loop(IXAudio2VoiceCallback *callback, void *context) { InterlockedIncrement(&of_callback(callback)->looped); }
+static void WINAPI told_error(IXAudio2VoiceCallback *callback, void *context, HRESULT error) { InterlockedExchange(&of_callback(callback)->ended, TRUE); }
+static IXAudio2VoiceCallbackVtbl callback_calls = {told_pass, told_nothing, told_end, told_buffer, told_done, told_loop, told_error};
+
+/* ---- the samples ---- */
+
+static void loop_of(const xact_entry *entry, UINT32 *start, UINT32 *end)
+{
+	const UINT32 length = wave_length(entry);
+	*start = entry->loop.length && entry->loop.offset < length ? entry->loop.offset : 0;
+	*end = entry->loop.length && entry->loop.length < length - *start ? *start + entry->loop.length : length;
+}
+
+/* All of the wave as one buffer. */
+static HRESULT submit_whole(xact_wave *self, const BYTE *data, UINT32 offset)
+{
+	const xact_entry *const entry = &self->source.entry;
+	const BOOL wma = FORMAT_KIND(entry->format) == WAVE_WMA;
+	const UINT32 block = wma ? 1 : block_bytes(entry->format);
+	XAUDIO2_BUFFER buffer = {.Flags = XAUDIO2_END_OF_STREAM, .pAudioData = data, .AudioBytes = entry->play.length / block * block};
+	const XAUDIO2_BUFFER_WMA packets = {self->source.seek_table, self->source.seek_count};
+	UINT32 length = wma && self->source.seek_count ? self->source.seek_table[self->source.seek_count - 1] / (2 * FORMAT_CHANNELS(entry->format)) :
+		buffer.AudioBytes / block * block_samples(entry->format), start, end;
+	if (wave_length(entry) && wave_length(entry) < length)
+		length = wave_length(entry);
+	if (offset >= length)
+		return XACT_PAST_THE_END;
+	buffer.PlayBegin = offset;
+	buffer.PlayLength = length - offset;
+	if (self->loops) {
+		loop_of(entry, &start, &end);
+		if (end > length)
+			end = length;
+		if (offset < end) {
+			buffer.LoopBegin = start;
+			buffer.LoopLength = end - start;
+			buffer.LoopCount = self->loops == XACT_FOREVER ? XAUDIO2_LOOP_INFINITE : self->loops;
+		}
+	}
+	return VOICE(self, SubmitSourceBuffer, &buffer, wma ? &packets : NULL);
+}
