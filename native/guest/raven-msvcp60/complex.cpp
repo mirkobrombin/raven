@@ -81,3 +81,72 @@ public:
 
 template <class N>
 class complex;
+
+template <class N>
+class EXPORT _Complex_base : public _Ctr<N> {
+public:
+	_Complex_base(const N &real, const N &imaginary) : real_(real), imaginary_(imaginary) {}
+	_Complex_base(const _Complex_base &) = default;
+	_Complex_base &operator=(const _Complex_base &) = default;
+	_Complex_base &operator=(_Complex_base &&) = default;
+	_Complex_base &operator+=(const N &other)
+	{
+		real_ = real_ + other;
+		return *this;
+	}
+	_Complex_base &operator-=(const N &other)
+	{
+		real_ = real_ - other;
+		return *this;
+	}
+	_Complex_base &operator*=(const N &other)
+	{
+		real_ = real_ * other;
+		imaginary_ = imaginary_ * other;
+		return *this;
+	}
+	_Complex_base &operator/=(const N &other)
+	{
+		real_ = real_ / other;
+		imaginary_ = imaginary_ / other;
+		return *this;
+	}
+	N real(const N &value) { return real_ = value; }
+	N imag(const N &value) { return imaginary_ = value; }
+	N real() const { return real_; }
+	N imag() const { return imaginary_; }
+
+protected:
+	N real_, imaginary_;
+};
+
+#define COMPLEX(N, One, Two) \
+	template <> \
+	class EXPORT complex<N> : public _Complex_base<N> { \
+	public: \
+		complex(const N &real = 0, const N &imaginary = 0) : _Complex_base<N>(real, imaginary) {} \
+		explicit complex(const complex<One> &); \
+		explicit complex(const complex<Two> &); \
+		complex(const complex &) = default; \
+		complex &operator=(const complex &) = default; \
+		complex &operator=(complex &&) = default; \
+		complex &operator=(const N &value) \
+		{ \
+			real_ = value; \
+			imaginary_ = 0; \
+			return *this; \
+		} \
+	};
+COMPLEX(float, double, long double)
+COMPLEX(double, float, long double)
+COMPLEX(long double, float, double)
+#undef COMPLEX
+#define CONVERTS(N, M) \
+	complex<N>::complex(const complex<M> &other) : _Complex_base<N>(static_cast<N>(other.real()), static_cast<N>(other.imag())) {}
+CONVERTS(float, double)
+CONVERTS(float, long double)
+CONVERTS(double, float)
+CONVERTS(double, long double)
+CONVERTS(long double, float)
+CONVERTS(long double, double)
+#undef CONVERTS
