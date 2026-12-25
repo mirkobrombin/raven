@@ -7824,6 +7824,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(sandbox_fixture${width} ALL DEPENDS ${sandbox_client})
                     add_test(NAME native_sandbox_x${width} COMMAND raven --run-process --execution=native ${sandbox_client})
                     set_tests_properties(native_sandbox_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Host bridges: the pipe names a prefix declares (native-bridge.py, after this loop).
+                    set(bridge_client ${CMAKE_CURRENT_BINARY_DIR}/bridge-client${width}.exe)
+                    add_custom_command(OUTPUT ${bridge_client}
+                        COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -mno-stack-arg-probe
+                            -Wl,--entry,${accprop_entry},--no-insert-timestamp -o ${bridge_client} ${LOADER_SOURCES}/bridge_client.c -lshell32 -lntdll -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/bridge_client.c VERBATIM)
+                    add_custom_target(bridge_fixture${width} ALL DEPENDS ${bridge_client})
+                    list(APPEND BRIDGE_CLIENTS ${bridge_client})
                     # A prefix with the network taken away.
                     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/offline-prefix${width}/sandbox.conf "network off\n")
                     add_test(NAME native_network_off_x${width} COMMAND raven --run-process --execution=native ${sandbox_client} -- network-off)
@@ -7928,6 +7936,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         set_tests_properties(native_restart_manager_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     endif()
                 endforeach()
+                # A synthetic helper the test installs as root of a user namespace, where bridge manifests may name it.
+                add_executable(bridge_echo_helper ${PROJECT_SOURCE_DIR}/testdata/bridge/echo_helper.c)
+                add_test(NAME native_host_bridges COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-bridge.py
+                    $<TARGET_FILE:raven> $<TARGET_FILE:bridge_echo_helper> ${BRIDGE_CLIENTS})
+                set_tests_properties(native_host_bridges PROPERTIES TIMEOUT 600 PASS_REGULAR_EXPRESSION "PASS: host bridges" SKIP_RETURN_CODE 77)
                 # raven-deployment.dll, the PackageManager class of the Windows Runtime for each width: Raven code on the public headers.
                 set(deployment_source ${PROJECT_SOURCE_DIR}/native/guest/raven-deployment)
                 set(winrt_source ${PROJECT_SOURCE_DIR}/native/guest/raven-winrt)

@@ -1,11 +1,13 @@
 #include "pipe.h"
 
 #include "child_process.h"
+#include "confine.h"
 #include "hid_device.h"
 #include "host_names.h"
 #include "local_socket.h"
 #include "kernel_context.h"
 #include "mailslot.h"
+#include "sandbox.h"
 #include "security_attributes.h"
 #include "text.h"
 
@@ -282,9 +284,23 @@ std::shared_ptr<PipeObject> make_client(int descriptor, uint32_t access, uint32_
 	return pipe;
 }
 
+// The Windows error for the errno of a bridge that did not answer (see brokered_bridge).
+uint32_t bridge_error()
+{
+	return errno == EACCES ? error_access_denied : error_file_not_found;
+}
+
 // The pipe's socket to a server, or the Windows error that Connect would have reported.
 int connect_to(const std::u16string &name, int &type, uint32_t &error)
 {
+	// A bridge's pipe leads to its helper alone, never to a server of the prefix.
+	if (const auto bridge = sandbox().bridge(name); !bridge.empty()) {
+		type = SOCK_STREAM;
+		const int descriptor = brokered_bridge(bridge, true);
+		if (descriptor < 0)
+			error = bridge_error();
+		return descriptor;
+	}
 	sockaddr_un storage;
 	const auto length = local_socket_address(pipe_address(name), storage);
 	for (const int candidate : {SOCK_STREAM, SOCK_SEQPACKET}) {
@@ -554,6 +570,8 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 	// Makes a server end of a pipe with CreateNamedPipe's modes; the handle, or an error.
 	const auto create_pipe = [&context, &objects](const std::u16string &name, uint32_t mode, uint32_t type, uint32_t limit, bool inherit) {
 		const auto failed = [](uint32_t error) { return std::pair<uint64_t, uint32_t>{invalid_handle, error}; };
+		if (!sandbox().bridge(name).empty())
+			return failed(error_access_denied);
 		const bool message = type & pipe_type_message;
 		const auto address = pipe_address(name);
 		std::shared_ptr<PipeListener> listener;
@@ -707,6 +725,13 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		const auto name = pipe_name_of(call.wide(call[0], 260));
 		if (!name) {
 			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (const auto bridge = sandbox().bridge(*name); !bridge.empty()) {
+			if (brokered_bridge(bridge, false) < 0)
+				call.fail(bridge_error());
+			else
+				call.ret(1);
 			return;
 		}
 		if (!pipe_exists(context, *name)) {

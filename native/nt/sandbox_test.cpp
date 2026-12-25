@@ -139,7 +139,8 @@ int main()
 				return file.path();
 		return std::filesystem::path();
 	};
-	std::ofstream(root / "prefix/sandbox.conf", std::ios::trunc) << "link NXM\nlink ../x\nlink ravtest\n";
+	std::ofstream(root / "prefix/sandbox.conf", std::ios::trunc) << "link NXM\nlink ../x\nlink ravtest\nbridge raven.echo-1\nbridge ../x\n";
+	check(other.bridge(u"Raven.ECHO-1") == "raven.echo-1" && other.bridge(u"raven.echo-12").empty() && other.bridge(u"../x").empty(), "the host bridges differ");
 	check(other.links() == std::vector<std::string>{"nxm", "ravtest"}, "the kinds of address the desktop may hand in differ");
 	other.publish_links();
 	check(entry().empty(), "an entry is written for a kind no program registered");

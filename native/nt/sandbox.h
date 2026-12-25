@@ -33,7 +33,7 @@ public:
 	// Reads the prefix's sandbox.conf, and again whenever it changes. A line "read PATH" or "write PATH" grants a path to every program,
 	// "app-read PROGRAM<tab>PATH" and "app-write PROGRAM<tab>PATH" to one program and the programs it starts, "network off" takes the
 	// network away from every program and "app-network-off PROGRAM" from one program and the programs it starts. A line "link SCHEME" lets
-	// the Linux desktop hand the prefix SCHEME: addresses (see publish_links).
+	// the Linux desktop hand the prefix SCHEME: addresses (see publish_links). A line "bridge NAME" gives a pipe name to a host bridge.
 	void load(const std::filesystem::path &prefix);
 	// The program this runtime runs, by the Windows path of its executable, which the grants of one program are matched against.
 	void set_program(std::u16string program);
@@ -92,6 +92,8 @@ public:
 	// The serial ports the prefix shows its programs: a line "serial COM1<tab>/dev/ttyUSB0" opens that Linux device for COM1. Empty when
 	// no line names the port.
 	std::string serial_device(std::u16string_view port) const;
+	// The host bridge that has a pipe name, as its "bridge" line spells it (see brokered_bridge). Empty for every other pipe.
+	std::string bridge(std::u16string_view pipe) const;
 	// A desktop entry (x-scheme-handler/SCHEME) for each kind of address the prefix lets the desktop hand it that a program of the prefix
 	// registered (HKEY_CLASSES_ROOT\SCHEME with a "URL Protocol" value), and none for the others. Its command opens the address in the
 	// prefix with rundll32's ShellExec_RunDLL, as ShellExecute opens it there, with this runtime's window system.
@@ -125,6 +127,7 @@ private:
 	mutable std::vector<HostApp> exposed;
 	mutable std::vector<std::pair<std::string, std::string>> handlers;
 	mutable std::vector<std::string> schemes;
+	mutable std::vector<std::string> bridge_names;
 	mutable std::vector<Printer> printer_lines;
 	mutable std::vector<std::pair<std::string, std::string>> serial_lines;
 	mutable timespec configuration_time{};
