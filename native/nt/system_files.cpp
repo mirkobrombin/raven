@@ -162,3 +162,75 @@ std::vector<uint8_t> resource_table(std::string_view library, uint32_t address)
 }
 
 }
+
+// Version resource that Windows system libraries carry; the numbers describe Windows 10 build 19041.
+std::vector<uint8_t> system_version(std::u16string_view name)
+{
+	std::vector<uint8_t> bytes;
+	const auto root = begin_block(bytes, u"VS_VERSION_INFO", 52, 0);
+	put32(bytes, 0xfeef04bd);
+	put32(bytes, 0x10000);
+	put32(bytes, 10U << 16);
+	put32(bytes, (19041U << 16) | 1);
+	put32(bytes, 10U << 16);
+	put32(bytes, (19041U << 16) | 1);
+	put32(bytes, 0x3f);
+	put32(bytes, 0);
+	put32(bytes, 0x40004);
+	put32(bytes, name.ends_with(u".exe") ? 1 : 2);
+	put32(bytes, 0);
+	put32(bytes, 0);
+	put32(bytes, 0);
+	const auto strings = begin_block(bytes, u"StringFileInfo", 0, 1);
+	const auto table = begin_block(bytes, u"040904b0", 0, 1);
+	string_entry(bytes, u"CompanyName", u"Microsoft Corporation");
+	string_entry(bytes, u"FileDescription", name);
+	string_entry(bytes, u"FileVersion", u"10.0.19041.1 (WinBuild.160101.0800)");
+	string_entry(bytes, u"InternalName", name);
+	string_entry(bytes, u"OriginalFilename", name);
+	string_entry(bytes, u"ProductName", u"Microsoft® Windows® Operating System");
+	string_entry(bytes, u"ProductVersion", u"10.0.19041.1");
+	end_block(bytes, table);
+	end_block(bytes, strings);
+	const auto variables = begin_block(bytes, u"VarFileInfo", 0, 1);
+	const auto translation = begin_block(bytes, u"Translation", 4, 0);
+	put16(bytes, 0x0409);
+	put16(bytes, 0x04b0);
+	end_block(bytes, translation);
+	end_block(bytes, variables);
+	end_block(bytes, root);
+	return bytes;
+}
+
+std::vector<uint8_t> system_file(std::string_view library, bool is_64)
+{
+	const auto numbered = numbered_exports(library);
+	std::vector<Section> sections;
+	std::vector<uint8_t> code;
+	for (const auto &[ordinal, name] : numbered) {
+		// xor eax, eax and a return, which on x86 takes the arguments away.
+		const uint32_t words = is_64 ? 0 : system_export_words(library, name);
+		std::vector<uint8_t> stub{0x31, 0xc0};
+		if (words && words != UINT32_MAX) {
+			stub.push_back(0xc2);
+			put16(stub, uint16_t(words * 4));
+		} else {
+			stub.push_back(0xc3);
+		}
+		stub.resize(stub_size, 0xcc);
+		code.insert(code.end(), stub.begin(), stub.end());
+	}
+	if (code.empty())
+		code.push_back(0xc3);
+	uint32_t address = page;
+	const auto add = [&](std::string_view name, std::vector<uint8_t> bytes, uint32_t flags) {
+		sections.push_back({name, std::move(bytes), flags, address});
+		address += rounded(uint32_t(sections.back().bytes.size()), page);
+	};
+	add(".text", std::move(code), 0x60000020);
+	const uint32_t exports_at = address;
+	if (!numbered.empty())
+		add(".rdata", export_table(library, numbered, address, page), 0x40000040);
+	const uint32_t exports_size = numbered.empty() ? 0 : uint32_t(sections.back().bytes.size()), resources_at = address;
+	add(".rsrc", resource_table(library, address), 0x40000040);
+	const uint32_t resources_size = uint32_t(sections.back().bytes.size());
