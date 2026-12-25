@@ -96,3 +96,97 @@ DWORD largest_sample(const WM_MEDIA_TYPE *type);
 void copy_sample(const WM_MEDIA_TYPE *type, const BYTE *from, BYTE *to, DWORD size);
 HRESULT make_properties(const WM_MEDIA_TYPE *type, IWMOutputMediaProps **out);
 HRESULT give_type(const WM_MEDIA_TYPE *type, WM_MEDIA_TYPE *to, DWORD *size);
+
+/* buffer.c */
+HRESULT make_buffer(DWORD size, INSSBuffer **out);
+
+/* profile.c: the streams of a file, or those a program puts together. */
+typedef struct {
+	IWMProfile3 face;
+	IUnknown *outer;
+	LONG references;
+	WCHAR *name, *description;
+	DWORD count;
+	WMT_STORAGE_FORMAT storage;
+	IWMStreamConfig *streams[MOST_STREAMS];
+} profile;
+
+void begin_profile(profile *self, IUnknown *outer);
+void empty_profile(profile *self);
+HRESULT add_stream(profile *self, WORD number, const WM_MEDIA_TYPE *type, DWORD bits_per_second);
+HRESULT make_profile_manager(IWMProfileManager **out);
+
+/* film.c: an open file and the streams that come out of it. */
+typedef struct {
+	RavenMediaStreamAbout about;
+	RavenMediaChoice choice;
+	WORD number;
+	WMT_STREAM_SELECTION selection;
+	/* Whether the program wants the samples as they are stored, and has buffers of its own for them. */
+	BOOL compressed, own_buffers[2];
+	WM_MEDIA_TYPE *stored, *output;
+	IWMReaderAllocatorEx *allocators[2];
+	BOOL waits, ended;
+	RavenMediaSampleAbout next;
+	QWORD frame;
+} stream;
+
+typedef struct {
+	IUnknown *outer;
+	IWMHeaderInfo3 header_face;
+	IWMLanguageList language_face;
+	IWMPacketSize2 packet_face;
+	IWMReaderTimecode timecode_face;
+	profile profile;
+	source source;
+	header header;
+	HANDLE media, news;
+	BYTE *buffer;
+	BOOL opened, running;
+	QWORD from, until, duration;
+	DWORD count;
+	stream *streams;
+} film;
+
+/* A sample on its way to the program. */
+typedef struct {
+	stream *stream;
+	DWORD output;
+	QWORD time, duration;
+	DWORD flags;
+	INSSBuffer *buffer;
+} sample;
+
+typedef HRESULT (*buffer_maker)(void *context, stream *stream, DWORD output, DWORD size, INSSBuffer **out);
+
+void begin_film(film *self, IUnknown *outer);
+HRESULT open_film(film *self, const WCHAR *name, IStream *from);
+void close_film(film *self);
+void *film_face(film *self, REFIID iid);
+stream *stream_numbered(film *self, WORD number);
+stream *output_numbered(film *self, DWORD number);
+void film_range(film *self, QWORD from, LONGLONG duration);
+/* The time of the next sample of a stream, or of the first of all of them for number 0. */
+HRESULT film_next(film *self, WORD number, const HANDLE *stop, stream **out);
+HRESULT film_take(film *self, stream *from, buffer_maker maker, void *context, sample *out);
+
+HRESULT film_output(film *self, DWORD number, IWMOutputMediaProps **out);
+HRESULT film_set_output(film *self, DWORD number, IWMOutputMediaProps *properties);
+HRESULT film_accepts(film *self, DWORD number, IWMOutputMediaProps *properties);
+HRESULT film_output_formats(film *self, DWORD number, DWORD *count);
+HRESULT film_output_format(film *self, DWORD number, DWORD format, IWMOutputMediaProps **out);
+HRESULT film_select(film *self, WORD count, const WORD *numbers, const WMT_STREAM_SELECTION *selections);
+HRESULT film_selected(film *self, WORD number, WMT_STREAM_SELECTION *out);
+HRESULT film_setting(film *self, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE *type, BYTE *value, WORD *length);
+HRESULT film_set_setting(film *self, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE type, const BYTE *value, WORD length);
+
+/* info.c: the faces of a film that tell of its header. */
+extern const IWMHeaderInfo3Vtbl header_table;
+extern const IWMLanguageListVtbl language_table;
+extern const IWMPacketSize2Vtbl packet_table;
+extern const IWMReaderTimecodeVtbl timecode_table;
+
+/* sync.c, reader.c, editor.c */
+HRESULT make_sync_reader(IWMSyncReader **out);
+HRESULT make_reader(IWMReader **out);
+HRESULT make_editor(IWMMetadataEditor **out);
