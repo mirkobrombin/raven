@@ -93,3 +93,92 @@ static ULONG WINAPI skin_add(ID3DXSkinInfo *iface)
 {
 	return InterlockedIncrement(&SELF(iface)->references);
 }
+
+static HRESULT WINAPI skin_query(ID3DXSkinInfo *iface, REFIID riid, void **out)
+{
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_ID3DXSkinInfo) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	skin_add(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI skin_release(ID3DXSkinInfo *iface)
+{
+	skin *const self = SELF(iface);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		for (DWORD index = 0; index < self->bone_count; ++index)
+			free_bone(&self->bones[index]);
+		FREE(self->bones);
+		FREE(self);
+	}
+	return left;
+}
+
+static bone *bone_of(ID3DXSkinInfo *iface, DWORD index)
+{
+	return index < SELF(iface)->bone_count ? &SELF(iface)->bones[index] : NULL;
+}
+
+static HRESULT WINAPI skin_set_influence(ID3DXSkinInfo *iface, DWORD index, DWORD count, const DWORD *vertices, const FLOAT *weights)
+{
+	bone *const own = bone_of(iface, index);
+	if (!own || (count && (!vertices || !weights)))
+		return D3DERR_INVALIDCALL;
+	DWORD *const new_vertices = count ? ALLOC(count * sizeof *vertices) : NULL;
+	float *const new_weights = count ? ALLOC(count * sizeof *weights) : NULL;
+	if (count && (!new_vertices || !new_weights)) {
+		FREE(new_vertices);
+		FREE(new_weights);
+		return E_OUTOFMEMORY;
+	}
+	if (count) {
+		memcpy(new_vertices, vertices, count * sizeof *vertices);
+		memcpy(new_weights, weights, count * sizeof *weights);
+	}
+	FREE(own->vertices);
+	FREE(own->weights);
+	own->vertices = new_vertices;
+	own->weights = new_weights;
+	own->count = count;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI skin_set_vertex_influence(ID3DXSkinInfo *iface, DWORD index, DWORD entry, float weight)
+{
+	bone *const own = bone_of(iface, index);
+	if (!own || entry >= own->count)
+		return D3DERR_INVALIDCALL;
+	own->weights[entry] = weight;
+	return D3D_OK;
+}
+
+static DWORD WINAPI skin_influence_count(ID3DXSkinInfo *iface, DWORD index)
+{
+	const bone *const own = bone_of(iface, index);
+	return own ? own->count : 0;
+}
+
+static HRESULT WINAPI skin_influence(ID3DXSkinInfo *iface, DWORD index, DWORD *vertices, FLOAT *weights)
+{
+	const bone *const own = bone_of(iface, index);
+	if (!own || !vertices)
+		return D3DERR_INVALIDCALL;
+	memcpy(vertices, own->vertices, own->count * sizeof *vertices);
+	if (weights)
+		memcpy(weights, own->weights, own->count * sizeof *weights);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI skin_vertex_influence(ID3DXSkinInfo *iface, DWORD index, DWORD entry, float *weight, DWORD *vertex)
+{
+	const bone *const own = bone_of(iface, index);
+	if (!own || entry >= own->count)
+		return D3DERR_INVALIDCALL;
+	if (weight)
+		*weight = own->weights[entry];
+	if (vertex)
+		*vertex = own->vertices[entry];
+	return D3D_OK;
+}
