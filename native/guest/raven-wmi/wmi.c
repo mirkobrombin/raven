@@ -985,7 +985,8 @@ static const class_property processor_properties[] = {
 };
 
 static const class_property computer_system_properties[] = {
-	{L"Caption", CIM_STRING}, {L"Description", CIM_STRING}, {L"Domain", CIM_STRING}, {L"Manufacturer", CIM_STRING}, {L"Model", CIM_STRING},
+	{L"Caption", CIM_STRING}, {L"Description", CIM_STRING}, {L"DNSHostName", CIM_STRING}, {L"Domain", CIM_STRING}, {L"DomainRole", CIM_UINT16},
+	{L"HypervisorPresent", CIM_BOOLEAN}, {L"Manufacturer", CIM_STRING}, {L"Model", CIM_STRING},
 	{L"Name", CIM_STRING, TRUE}, {L"NumberOfLogicalProcessors", CIM_UINT32}, {L"NumberOfProcessors", CIM_UINT32}, {L"PartOfDomain", CIM_BOOLEAN},
 	{L"PCSystemType", CIM_UINT16}, {L"Status", CIM_STRING}, {L"SystemType", CIM_STRING}, {L"TotalPhysicalMemory", CIM_UINT64},
 	{L"UserName", CIM_STRING}, {L"Workgroup", CIM_STRING},
@@ -1025,7 +1026,8 @@ static const class_property video_controller_properties[] = {
 static const class_property disk_drive_properties[] = {
 	{L"BytesPerSector", CIM_UINT32}, {L"Caption", CIM_STRING}, {L"Description", CIM_STRING}, {L"DeviceID", CIM_STRING, TRUE},
 	{L"Index", CIM_UINT32}, {L"InterfaceType", CIM_STRING}, {L"MediaType", CIM_STRING}, {L"Model", CIM_STRING}, {L"Name", CIM_STRING},
-	{L"Partitions", CIM_UINT32}, {L"SerialNumber", CIM_STRING}, {L"Size", CIM_UINT64}, {L"Status", CIM_STRING},
+	{L"Partitions", CIM_UINT32}, {L"SerialNumber", CIM_STRING}, {L"Signature", CIM_UINT32}, {L"Size", CIM_UINT64}, {L"Status", CIM_STRING}, {L"PNPDeviceID", CIM_STRING},
+	{L"Manufacturer", CIM_STRING}, {L"SectorsPerTrack", CIM_UINT32}, {L"TotalHeads", CIM_UINT32}, {L"FirmwareRevision", CIM_STRING},
 };
 
 static void fill_operating_system(const class_schema *schema, instance_list *list);
@@ -1041,18 +1043,55 @@ static const class_schema schemas[] = {
 	{L"Win32_OperatingSystem", operating_system_properties, ARRAYSIZE(operating_system_properties), fill_operating_system},
 	{L"Win32_Processor", processor_properties, ARRAYSIZE(processor_properties), fill_processor},
 	{L"Win32_ComputerSystem", computer_system_properties, ARRAYSIZE(computer_system_properties), fill_computer_system},
-	{L"Win32_Process", process_properties, ARRAYSIZE(process_properties), fill_process},
+	{L"Win32_Process", process_properties, ARRAYSIZE(process_properties), fill_process, process_methods, PROCESS_METHODS},
 	{L"Win32_BIOS", bios_properties, ARRAYSIZE(bios_properties), fill_bios},
 	{L"Win32_BaseBoard", base_board_properties, ARRAYSIZE(base_board_properties), fill_base_board},
 	{L"Win32_VideoController", video_controller_properties, ARRAYSIZE(video_controller_properties), fill_video_controller},
 	{L"Win32_DiskDrive", disk_drive_properties, ARRAYSIZE(disk_drive_properties), fill_disk_drive},
 };
 
-static const class_schema *find_schema(const WCHAR *name, int length)
+static const schema_table system_classes = {PROPERTIES(schemas)};
+static const schema_table *const tables[] = {&system_classes, &disk_classes, &network_classes, &hardware_classes, &software_classes, &method_classes, &event_classes};
+
+/* The namespaces below root, the first the one most classes are in. */
+static const WCHAR *const spaces[] = {NULL, L"default", L"wmi", L"SecurityCenter", L"SecurityCenter2", L"StandardCimv2", L"Microsoft\\Windows\\Storage"};
+
+static BOOL same_space(const WCHAR *left, const WCHAR *right)
 {
-	for (ULONG i = 0; i < ARRAYSIZE(schemas); i++)
-		if (CompareStringOrdinal(schemas[i].name, -1, name, length, TRUE) == CSTR_EQUAL)
-			return &schemas[i];
+	return left == right || same_text(left, right);
+}
+
+/* The classes of a namespace, one after another. */
+static const class_schema *next_schema(const WCHAR *space, ULONG *position)
+{
+	ULONG at = (*position)++;
+	for (ULONG t = 0; t < ARRAYSIZE(tables); t++) {
+		if (at >= tables[t]->count) {
+			at -= tables[t]->count;
+			continue;
+		}
+		if (same_space(tables[t]->schemas[at].space, space))
+			return &tables[t]->schemas[at];
+		return next_schema(space, position);
+	}
+	return NULL;
+}
+
+const class_schema *find_schema(const WCHAR *space, const WCHAR *name, int length)
+{
+	const class_schema *schema;
+	ULONG position = 0;
+	if (length < 0)
+		length = lstrlenW(name);
+	while ((schema = next_schema(space, &position)))
+		if (CompareStringOrdinal(schema->name, -1, name, length, TRUE) == CSTR_EQUAL)
+			return schema;
+	/* A class of the common model stands for the one of Windows that derives from it. */
+	if (length > 4 && CompareStringOrdinal(name, 4, L"CIM_", 4, TRUE) == CSTR_EQUAL)
+		for (position = 0; (schema = next_schema(space, &position));)
+			if (CompareStringOrdinal(schema->name, 6, L"Win32_", 6, TRUE) == CSTR_EQUAL &&
+				CompareStringOrdinal(schema->name + 6, -1, name + 4, length - 4, TRUE) == CSTR_EQUAL)
+				return schema;
 	return NULL;
 }
 
@@ -1074,7 +1113,7 @@ static LONG system_index(const WCHAR *name)
 
 static const IWbemClassObjectVtbl object_vtbl;
 
-static class_object *make_object(const class_schema *schema, BOOL instance)
+class_object *make_object(const class_schema *schema, BOOL instance)
 {
 	class_object *object = wmi_alloc(sizeof(*object));
 	if (!object)
@@ -1101,7 +1140,7 @@ static class_object *object_from(IWbemClassObject *iface)
 }
 
 /* Values in the conventions WMI hands them to automation in. */
-static void put_text(class_object *object, const WCHAR *name, const WCHAR *text)
+void put_text(class_object *object, const WCHAR *name, const WCHAR *text)
 {
 	const LONG index = property_index(object->schema, name);
 	if (index < 0 || !text)
@@ -1111,7 +1150,7 @@ static void put_text(class_object *object, const WCHAR *name, const WCHAR *text)
 	V_BSTR(&object->values[index]) = SysAllocString(text);
 }
 
-static void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
+void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
 {
 	const LONG index = property_index(object->schema, name);
 	if (index < 0)
@@ -1141,6 +1180,10 @@ static void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
 		V_VT(slot) = VT_BOOL;
 		V_BOOL(slot) = value ? VARIANT_TRUE : VARIANT_FALSE;
 		break;
+	case CIM_REAL32:
+		V_VT(slot) = VT_R4;
+		V_R4(slot) = (FLOAT)(LONG)value;
+		break;
 	default:
 		V_VT(slot) = VT_I4;
 		V_I4(slot) = (LONG)value;
@@ -1149,7 +1192,7 @@ static void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
 }
 
 /* yyyymmddHHMMSS.mmmmmm+UUU, the DMTF form of a moment, with the offset in minutes from UTC. */
-static void put_time(class_object *object, const WCHAR *name, const FILETIME *moment)
+void put_time(class_object *object, const WCHAR *name, const FILETIME *moment)
 {
 	FILETIME local;
 	SYSTEMTIME time;
@@ -1164,7 +1207,7 @@ static void put_time(class_object *object, const WCHAR *name, const FILETIME *mo
 	put_text(object, name, text);
 }
 
-static void add_instance(instance_list *list, class_object *object)
+void add_instance(instance_list *list, class_object *object)
 {
 	if (!object)
 		return;
@@ -1177,13 +1220,13 @@ static void add_instance(instance_list *list, class_object *object)
 	list->objects[list->count++] = object;
 }
 
-static void computer_name(WCHAR *name, DWORD size)
+void computer_name(WCHAR *name, DWORD size)
 {
 	if (!GetComputerNameW(name, &size))
 		lstrcpyW(name, L"RAVEN");
 }
 
-static void registry_text(HKEY root, const WCHAR *key, const WCHAR *value, WCHAR *out, DWORD size)
+void registry_text(HKEY root, const WCHAR *key, const WCHAR *value, WCHAR *out, DWORD size)
 {
 	DWORD bytes = size * sizeof(WCHAR);
 	if (RegGetValueW(root, key, value, RRF_RT_REG_SZ, NULL, out, &bytes))
