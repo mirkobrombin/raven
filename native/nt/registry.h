@@ -111,6 +111,15 @@ private:
 	void register_runtime_classes();
 	void register_media_transforms(const std::function<void(uint64_t, const char16_t *, std::u16string_view)> &store);
 	void register_animation_classes();
+	using value_store = std::function<void(uint64_t, const char16_t *, std::u16string_view)>;
+	using text_values = std::initializer_list<std::pair<const char16_t *, std::u16string_view>>;
+	void register_data_access(const value_store &store);
+	void register_web_classes(const value_store &store);
+	void register_network_classes(const value_store &store);
+	// Writes a key with its values unless it is there: one of the machine when the path begins with SOFTWARE, one of the classes otherwise.
+	void describe(const value_store &store, const std::u16string &path, const text_values &values);
+	// Whether there is a key at this path below its root's name.
+	bool holds(const std::u16string &path) const;
 	void register_event_logs();
 	void register_system_environment();
 	bool seeding = false;

@@ -3,10 +3,12 @@
 #include "api.h"
 #include "access_token.h"
 #include "guest_allocator.h"
+#include "locales.h"
 #include "memory.h"
 #include "objects.h"
 #include "paths.h"
 #include "completion_port.h"
+#include "mailslot.h"
 #include "pipe.h"
 #include "session.h"
 #include "threads.h"
@@ -89,10 +91,15 @@ struct KernelContext {
 	// A certificate context for the first of these encoded certificates, its store a new memory store holding them all, as Schannel
 	// returns the chain a TLS peer sent; zero when it cannot be made (set by the crypt32 handlers).
 	std::function<uint64_t(ApiCall &, const std::vector<std::vector<uint8_t>> &)> certificate_with_store;
+	// The user's own formats, and what happens when the program changes them (see locale_api.cpp).
+	std::shared_ptr<LocaleSettings> locale_settings;
+	std::function<void()> locale_changed;
 	// Started operations that finish later, such as overlapped socket transfers.
 	std::shared_ptr<Reactor> reactor = std::make_shared<Reactor>();
 	// Named pipes served by this process and the pipe operations that have not finished.
 	std::shared_ptr<PipeState> pipes = std::make_shared<PipeState>();
+	// The mailslots this process reads, and the reads that wait for a message.
+	std::shared_ptr<MailslotState> mailslots = std::make_shared<MailslotState>();
 	std::shared_ptr<AccessToken> process_token = std::make_shared<AccessToken>();
 	// The libraries the process unloaded last (RtlGetUnloadEventTraceEx).
 	std::shared_ptr<UnloadTrace> unloads = std::make_shared<UnloadTrace>();
@@ -116,14 +123,16 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 void register_performance_api(ApiRegistry &registry, KernelContext &context);
 void register_dns_api(ApiRegistry &registry, KernelContext &context);
 void register_network_accounts_api(ApiRegistry &registry, KernelContext &context);
+void register_directory_service_api(ApiRegistry &registry, KernelContext &context);
 void register_logon_api(ApiRegistry &registry, KernelContext &context);
 void register_absent_services_api(ApiRegistry &registry);
 void register_device_tree_api(ApiRegistry &registry);
 void register_computer_settings_api(ApiRegistry &registry, KernelContext &context);
-void register_image_directory_api(ApiRegistry &registry);
+void register_image_directory_api(ApiRegistry &registry, KernelContext &context);
 void register_shlwapi_settings_api(ApiRegistry &registry);
 void register_shlwapi_path_api(ApiRegistry &registry, KernelContext &context);
 void apply_registry_settings(NativeRegistry &hive);
+void register_httpapi(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_service_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_platform_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
@@ -135,6 +144,8 @@ void register_sync_api(ApiRegistry &registry, KernelContext &context);
 void register_thread_api(ApiRegistry &registry, KernelContext &context);
 void register_memory_api(ApiRegistry &registry, KernelContext &context);
 void register_text_api(ApiRegistry &registry, KernelContext &context);
+// The locales, dates and times, the languages of the interface and the regions.
+void register_locale_api(ApiRegistry &registry, KernelContext &context);
 // Numbers, amounts of money and the lists of the locale's calendars, formats and languages.
 void register_locale_format_api(ApiRegistry &registry, KernelContext &context);
 // EnumResourceTypes, EnumResourceNames and EnumResourceLanguages.
@@ -160,6 +171,7 @@ void register_alpc_api(ApiRegistry &registry, KernelContext &context);
 void register_d3dkmt_api(ApiRegistry &registry, KernelContext &context);
 // WinINet's synchronous HTTP client over host sockets and the host's OpenSSL.
 void register_wininet_api(ApiRegistry &registry, KernelContext &context);
+void register_opencl_api(ApiRegistry &registry, KernelContext &context);
 // SetFileCompletionNotificationModes for a socket handle or an AFD endpoint; false when the handle is neither.
 bool set_socket_completion_modes(NativeObjects &objects, uint64_t handle, uint32_t modes);
 // AFD, the socket driver's device (winsock_api.cpp): an endpoint opened as \Device\Afd\<name>, which reports socket readiness

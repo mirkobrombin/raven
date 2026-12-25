@@ -274,6 +274,9 @@ void NativeRegistry::register_runtime_classes()
 		}
 	}
 	register_media_transforms(store);
+	register_data_access(store);
+	register_web_classes(store);
+	register_network_classes(store);
 	// Scripts create the scheduler, programs the MSXML 6.0 classes and script hosts the VBScript and JScript engines, by name.
 	static constexpr std::pair<const char16_t *, const char16_t *> names[] = {{u"Schedule.Service", u"{0F87369F-A4E5-4CFC-BD3E-73E6154572DD}"},
 		{u"VBScript", u"{B54F3741-5B07-11CF-A4B0-00AA004A55E8}"}, {u"VBScript.RegExp", u"{3F4DACA4-160D-11D2-A8E9-00104B365C9F}"},
@@ -476,6 +479,22 @@ void NativeRegistry::register_event_logs()
 		set(key, u"File", 2, data);
 		close(key);
 	}
+}
+
+bool NativeRegistry::holds(const std::u16string &path) const { return keys.contains(fold(path)); }
+
+void NativeRegistry::describe(const value_store &store, const std::u16string &path, const text_values &values)
+{
+	const bool classes = !path.starts_with(u"SOFTWARE\\");
+	if (holds((classes ? u"HKEY_CLASSES_ROOT\\" : u"HKEY_LOCAL_MACHINE\\") + path))
+		return;
+	uint64_t key = 0;
+	uint32_t disposition = 0;
+	if (create(classes ? 0x80000000ULL : 0x80000002ULL, path, key, disposition))
+		return;
+	for (const auto &[name, value] : values)
+		store(key, name, value);
+	close(key);
 }
 
 // The Windows Animation classes of UIAnimation.dll (the manager, the transition library, the transition factory and the timer), which the runtime's own component
