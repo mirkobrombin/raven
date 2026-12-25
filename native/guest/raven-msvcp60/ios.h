@@ -438,3 +438,87 @@ public:
 	}
 	char narrow(E letter, char other = '\0') const { return use_facet<ctype<E>>(getloc()).narrow(letter, other); }
 	E widen(char letter) const { return use_facet<ctype<E>>(getloc()).widen(letter); }
+
+protected:
+	basic_ios() {}
+	void init(buffer *with = nullptr, bool standard = false)
+	{
+		_Init();
+		buffer_ = with;
+		tied_ = nullptr;
+		fill_ = widen(' ');
+		if (!buffer_)
+			setstate(badbit);
+		if (standard)
+			_Addstd();
+	}
+
+private:
+	buffer *buffer_;
+	basic_ostream<E, T> *tied_;
+	E fill_;
+};
+
+template <class E, class T = char_traits<E>>
+class istreambuf_iterator : public iterator<input_iterator_tag, E, typename T::int_type> {
+public:
+	typedef basic_streambuf<E, T> buffer;
+	istreambuf_iterator(buffer *from = nullptr) : buffer_(from), got_(!from) {}
+	E operator*() const
+	{
+		peek();
+		return value_;
+	}
+	istreambuf_iterator &operator++()
+	{
+		if (!buffer_ || T::eq_int_type(T::eof(), buffer_->sbumpc())) {
+			buffer_ = nullptr;
+			got_ = true;
+		} else
+			got_ = false;
+		return *this;
+	}
+	bool equal(const istreambuf_iterator &other) const
+	{
+		peek();
+		other.peek();
+		return !buffer_ == !other.buffer_;
+	}
+	friend bool operator==(const istreambuf_iterator &one, const istreambuf_iterator &two) { return one.equal(two); }
+	friend bool operator!=(const istreambuf_iterator &one, const istreambuf_iterator &two) { return !one.equal(two); }
+
+private:
+	void peek() const
+	{
+		if (got_)
+			return;
+		const typename T::int_type letter = buffer_ ? buffer_->sgetc() : T::eof();
+		if (T::eq_int_type(T::eof(), letter))
+			buffer_ = nullptr;
+		else
+			value_ = T::to_char_type(letter);
+		got_ = true;
+	}
+	mutable buffer *buffer_;
+	mutable bool got_;
+	mutable E value_;
+};
+
+template <class E, class T = char_traits<E>>
+class ostreambuf_iterator : public iterator<output_iterator_tag, void, void> {
+public:
+	typedef basic_streambuf<E, T> buffer;
+	ostreambuf_iterator(buffer *to) : failed_(false), buffer_(to) {}
+	void put(E letter)
+	{
+		if (!buffer_ || T::eq_int_type(T::eof(), buffer_->sputc(letter)))
+			failed_ = true;
+	}
+	bool failed() const { return failed_; }
+
+private:
+	bool failed_;
+	buffer *buffer_;
+};
+
+}
