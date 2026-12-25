@@ -434,3 +434,94 @@ static HRESULT WINAPI device_get_texture(void *self, DWORD stage, void **out)
 		texture_query(found, &IID_IDirect3DTexture2, out);
 	ANSWER(D3D_OK);
 }
+
+/* The states of light of the versions before the seventh became states of drawing. */
+static HRESULT WINAPI device_set_light_state(void *self, D3DLIGHTSTATETYPE state, DWORD value)
+{
+	static const BYTE as[] = {0, 0, D3DRENDERSTATE_AMBIENT, 0, D3DRENDERSTATE_FOGVERTEXMODE, D3DRENDERSTATE_FOGTABLESTART, D3DRENDERSTATE_FOGTABLEEND, D3DRENDERSTATE_FOGTABLEDENSITY, D3DRENDERSTATE_COLORVERTEX};
+	device *const on = device_of(self);
+	if (!state || state >= ARRAYSIZE(as))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	on->light_states[state] = value;
+	if (state == D3DLIGHTSTATE_MATERIAL)
+		use_material(on, value);
+	else if (as[state])
+		set_render(on, as[state], value);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_light_state(void *self, D3DLIGHTSTATETYPE state, DWORD *out)
+{
+	const device *const from = device_of(self);
+	if (!out || !state || state >= ARRAYSIZE(from->light_states))
+		return DDERR_INVALIDPARAMS;
+	*out = state == D3DLIGHTSTATE_MATERIAL ? from->material : from->light_states[state];
+	return D3D_OK;
+}
+
+void apply_light_state(device *self, DWORD state, DWORD value) { device_set_light_state(&self->faces[DEVICE_3], state, value); }
+
+/* ---- blocks ---- */
+
+static HRESULT WINAPI device_begin_block(IDirect3DDevice7 *self) { return begin_block(device_of(self)); }
+static HRESULT WINAPI device_end_block(IDirect3DDevice7 *self, DWORD *out) { return end_block(device_of(self), out); }
+static HRESULT WINAPI device_apply_block(IDirect3DDevice7 *self, DWORD name)
+{
+	ENTER;
+	ANSWER(apply_block(device_of(self), name));
+}
+static HRESULT WINAPI device_capture_block(IDirect3DDevice7 *self, DWORD name)
+{
+	ENTER;
+	ANSWER(capture_block(device_of(self), name));
+}
+static HRESULT WINAPI device_delete_block(IDirect3DDevice7 *self, DWORD name)
+{
+	ENTER;
+	ANSWER(delete_block(device_of(self), name));
+}
+static HRESULT WINAPI device_make_block(IDirect3DDevice7 *self, D3DSTATEBLOCKTYPE kind, DWORD *out)
+{
+	ENTER;
+	ANSWER(make_block(device_of(self), kind, out));
+}
+
+/* ---- drawing ---- */
+
+/* Before the third version the vertices are of three kinds. */
+static DWORD format_of(void *self, DWORD format) { return version_of(self) > DEVICE_2 ? format : format == D3DVT_VERTEX ? D3DFVF_VERTEX : format == D3DVT_LVERTEX ? D3DFVF_LVERTEX : format == D3DVT_TLVERTEX ? D3DFVF_TLVERTEX : 0; }
+static BOOL lights(const device *self, DWORD flags)
+{
+	/* Before the seventh version there is nothing the lights could fall on without a material. */
+	return self->version == DEVICE_7 ? self->now.render[D3DRENDERSTATE_LIGHTING] : self->material && !(flags & D3DDP_DONOTLIGHT);
+}
+
+static HRESULT WINAPI device_draw(void *self, D3DPRIMITIVETYPE kind, DWORD format, void *vertices, DWORD count, DWORD flags)
+{
+	device *const on = device_of(self);
+	ENTER;
+	ANSWER(draw_vertices(on, kind, format_of(self, format), vertices, count, NULL, 0, lights(on, flags)));
+}
+static HRESULT WINAPI device_draw_indexed(void *self, D3DPRIMITIVETYPE kind, DWORD format, void *vertices, DWORD count, WORD *indices, DWORD index_count, DWORD flags)
+{
+	device *const on = device_of(self);
+	if (!indices)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	ANSWER(draw_vertices(on, kind, format_of(self, format), vertices, count, indices, index_count, lights(on, flags)));
+}
+static HRESULT WINAPI device_draw_indexed_strided(void *self, D3DPRIMITIVETYPE kind, DWORD format, D3DDRAWPRIMITIVESTRIDEDDATA *from, DWORD count, WORD *indices, DWORD index_count, DWORD flags)
+{
+	device *const on = device_of(self);
+	void *const gathered = from ? gather_vertices(format, from, count) : NULL;
+	if (!gathered)
+		return from ? DDERR_OUTOFMEMORY : DDERR_INVALIDPARAMS;
+	ENTER;
+	const HRESULT status = draw_vertices(on, kind, format, gathered, count, indices, index_count, lights(on, flags));
+	release(gathered);
+	ANSWER(status);
+}
+static HRESULT WINAPI device_draw_strided(void *self, D3DPRIMITIVETYPE kind, DWORD format, D3DDRAWPRIMITIVESTRIDEDDATA *from, DWORD count, DWORD flags)
+{
+	return device_draw_indexed_strided(self, kind, format, from, count, NULL, 0, flags);
+}
