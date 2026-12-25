@@ -150,3 +150,84 @@ static UINT span_count(const D3DRECTPATCH_INFO *info, UINT width)
 		return (width - 1) % degree || width <= degree ? 0 : (width - 1) / degree;
 	return width > degree ? width - degree : 0;
 }
+
+HRESULT WINAPI D3DXTessellateRectPatch(IDirect3DVertexBuffer9 *buffer, const float *segments, const D3DVERTEXELEMENT9 *declaration,
+	const D3DRECTPATCH_INFO *info, ID3DXMesh *mesh)
+{
+	DWORD faces, vertices, *indices;
+	patch own;
+	if (!buffer || !segments || !declaration || !info || !mesh)
+		return D3DERR_INVALIDCALL;
+	if (!is_degree(info->Degree) || (UINT)info->Basis > D3DBASIS_INTERPOLATE || (info->Basis == D3DBASIS_INTERPOLATE && info->Degree != D3DDEGREE_CUBIC))
+		return E_INVALIDARG;
+	const UINT wide_spans = span_count(info, info->Width), high_spans = span_count(info, info->Height), step = info->Basis == D3DBASIS_BEZIER ? info->Degree : 1;
+	if (!wide_spans || !high_spans || FAILED(D3DXRectPatchSize(segments, &faces, &vertices)) || !faces)
+		return D3DERR_INVALIDCALL;
+	const float most_across = MAX(segments[0], segments[2]), most_down = MAX(segments[1], segments[3]);
+	const UINT across = (UINT)ceil(most_across), down = (UINT)ceil(most_down);
+	const UINT last = (info->StartVertexOffsetHeight + info->Height - 1) * info->Stride + info->StartVertexOffsetWidth + info->Width - 1;
+	HRESULT result = open_patch(&own, buffer, declaration, mesh, last, faces, vertices);
+	if (FAILED(result))
+		return result;
+	for (UINT row = 0; row <= down; ++row) {
+		for (UINT column = 0; column <= across; ++column) {
+			float wide[MOST_DEGREE + 1], wide_slope[MOST_DEGREE + 1], high[MOST_DEGREE + 1], high_slope[MOST_DEGREE + 1];
+			blend place = {.u = MIN(column / most_across, 1), .v = MIN(row / most_down, 1)};
+			if (!row || row == down)
+				place.u = on_edge(column, across, segments[row ? 2 : 0]);
+			if (!column || column == across)
+				place.v = on_edge(row, down, segments[column ? 3 : 1]);
+			const UINT wide_span = MIN((UINT)(place.u * wide_spans), wide_spans - 1), high_span = MIN((UINT)(place.v * high_spans), high_spans - 1);
+			curve_weights(info->Basis, info->Degree, place.u * wide_spans - wide_span, wide, wide_slope);
+			curve_weights(info->Basis, info->Degree, place.v * high_spans - high_span, high, high_slope);
+			for (UINT y = 0; y <= (UINT)info->Degree; ++y)
+				for (UINT x = 0; x <= (UINT)info->Degree; ++x) {
+					place.points[place.count] = (info->StartVertexOffsetHeight + high_span * step + y) * info->Stride + info->StartVertexOffsetWidth + wide_span * step + x;
+					place.value[place.count] = wide[x] * high[y];
+					place.across[place.count] = wide_slope[x] * high[y];
+					place.down[place.count++] = wide[x] * high_slope[y];
+				}
+			put_place(&own, row * (across + 1) + column, &place);
+		}
+	}
+	close_patch(&own);
+	/* What the mesh has more than the patch fills stays as it is. */
+	if (!(indices = read_indices((ID3DXBaseMesh *)mesh)))
+		return E_OUTOFMEMORY;
+	DWORD *to = indices;
+	for (UINT column = 0; column < across; ++column)
+		for (UINT row = 0; row < down; ++row, to += 6) {
+			const DWORD first = row * (across + 1) + column, below = first + across + 1;
+			const DWORD corners[] = {first, first + 1, below, first + 1, below + 1, below};
+			memcpy(to, corners, sizeof corners);
+		}
+	result = write_indices((ID3DXBaseMesh *)mesh, indices);
+	FREE(indices);
+	return result;
+}
+
+static float power(float base, UINT times)
+{
+	float out = 1;
+	while (times--)
+		out *= base;
+	return out;
+}
+
+/* The points of a triangle lie in rows from its top, C, to its base from A to B. */
+static void triangle_weights(UINT degree, float a, float b, float c, blend *out)
+{
+	static const float factorials[] = {1, 1, 2, 6, 24, 120};
+	for (UINT row = 0; row <= degree; ++row)
+		for (UINT place = 0; place <= row; ++place) {
+			const UINT of_a = row - place, of_b = place, of_c = degree - row;
+			const float ways = factorials[degree] / (factorials[of_a] * factorials[of_b] * factorials[of_c]);
+			const float pa = power(a, of_a), pb = power(b, of_b), pc = power(c, of_c);
+			const float by_a = of_a ? of_a * power(a, of_a - 1) * pb * pc : 0, by_b = of_b ? of_b * power(b, of_b - 1) * pa * pc : 0;
+			const float by_c = of_c ? of_c * power(c, of_c - 1) * pa * pb : 0;
+			out->value[out->count] = ways * pa * pb * pc;
+			out->across[out->count] = ways * (by_b - by_a);
+			out->down[out->count] = ways * (by_a - by_c);
+			++out->count;
+		}
+}
