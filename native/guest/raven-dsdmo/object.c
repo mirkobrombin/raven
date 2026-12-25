@@ -574,3 +574,95 @@ static HRESULT WINAPI object_input_status(void *self, DWORD stream, DWORD *flags
 	*flags = object_at(self, WHOLE_OBJECT)->given ? 0 : DMO_INPUT_STATUSF_ACCEPT_DATA;
 	return S_OK;
 }
+
+static HRESULT WINAPI object_input(void *self, DWORD stream, IMediaBuffer *buffer, DWORD flags, REFERENCE_TIME time, REFERENCE_TIME length)
+{
+	object *const mine = object_at(self, WHOLE_OBJECT);
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!buffer)
+		return E_POINTER;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&mine->lock);
+	if (!mine->ready) {
+		status = DMO_E_TYPE_NOT_SET;
+	} else if (mine->given) {
+		status = DMO_E_NOTACCEPTING;
+	} else {
+		IMediaBuffer_AddRef(buffer);
+		mine->given = buffer;
+		mine->given_flags = flags;
+		mine->time = time;
+		mine->length = length;
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static HRESULT output(object *self, DMO_OUTPUT_DATA_BUFFER *out)
+{
+	BYTE *from, *to;
+	DWORD held, used, room;
+	HRESULT status = IMediaBuffer_GetBufferAndLength(self->given, &from, &held);
+	if (SUCCEEDED(status))
+		status = IMediaBuffer_GetBufferAndLength(out->pBuffer, &to, &used);
+	if (SUCCEEDED(status))
+		status = IMediaBuffer_GetMaxLength(out->pBuffer, &room);
+	if (FAILED(status))
+		return status;
+	const DWORD block = self->formats[0].nBlockAlign;
+	DWORD size = held - self->read;
+	if (size > room)
+		size = room;
+	size -= size % block;
+	memcpy(to, from + self->read, size);
+	run(self, to, size);
+	if (!self->read) {
+		out->dwStatus |= self->given_flags & (DMO_INPUT_DATA_BUFFERF_SYNCPOINT | DMO_INPUT_DATA_BUFFERF_TIME | DMO_INPUT_DATA_BUFFERF_TIMELENGTH);
+		out->rtTimestamp = self->time;
+		out->rtTimelength = self->length;
+	}
+	self->read += size;
+	if (held - self->read < block)
+		drop_buffer(self);
+	else
+		out->dwStatus |= DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE;
+	return IMediaBuffer_SetLength(out->pBuffer, size);
+}
+
+static HRESULT WINAPI object_output(void *self, DWORD flags, DWORD count, DMO_OUTPUT_DATA_BUFFER *buffers, DWORD *status)
+{
+	object *const mine = object_at(self, WHOLE_OBJECT);
+	(void)flags;
+	if (!status || (count && !buffers))
+		return E_POINTER;
+	*status = 0;
+	if (count != 1)
+		return E_INVALIDARG;
+	buffers->dwStatus = 0;
+	EnterCriticalSection(&mine->lock);
+	HRESULT result = S_FALSE;
+	if (!mine->ready)
+		result = DMO_E_TYPE_NOT_SET;
+	else if (mine->given && buffers->pBuffer)
+		result = output(mine, buffers);
+	LeaveCriticalSection(&mine->lock);
+	return result;
+}
+
+static HRESULT WINAPI object_lock(void *self, LONG lock)
+{
+	object *const mine = object_at(self, WHOLE_OBJECT);
+	if (lock)
+		EnterCriticalSection(&mine->lock);
+	else
+		LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static const void *const object_table[] = {object_query, object_reference, object_release, object_streams, object_stream_about, object_stream_about,
+	object_type, object_type, object_set_input, object_set_output, object_input_now, object_output_now, object_input_size, object_output_size,
+	object_latency, object_set_latency, object_flush, object_discontinuity, object_resources, object_resources, object_input_status,
+	object_input, object_output, object_lock};
+
+static HRESULT make(const description *about, IUnknown *outer, object **out);
