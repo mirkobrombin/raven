@@ -87,3 +87,95 @@ static HRESULT read_entries(xact_wave_bank *self, const xact_bank_data *about, c
 	}
 	return status;
 }
+
+/* A table begins with the places of the tables of its waves, counted from its own end; ~0 is a wave without one. */
+static HRESULT read_seek_tables(xact_wave_bank *self, const xact_region *from)
+{
+	HRESULT status = S_OK;
+	if (!(self->seek_tables = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, self->count * sizeof *self->seek_tables)) ||
+		!(self->seek_counts = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, self->count * sizeof *self->seek_counts)))
+		return E_OUTOFMEMORY;
+	for (UINT32 at = 0; at < self->count && SUCCEEDED(status); ++at) {
+		UINT32 place, count = 0;
+		status = read_bank(self, from->offset + at * 4, &place, 4);
+		if (FAILED(status) || place == ~0u)
+			continue;
+		place += from->offset + self->count * 4;
+		status = read_bank(self, place, &count, 4);
+		if (FAILED(status) || !count)
+			continue;
+		if (count > from->length / 4)
+			return XACT_INVALID_DATA;
+		if (!(self->seek_tables[at] = HeapAlloc(GetProcessHeap(), 0, count * 4)))
+			return E_OUTOFMEMORY;
+		self->seek_counts[at] = count;
+		status = read_bank(self, place + 4, self->seek_tables[at], count * 4);
+	}
+	return status;
+}
+
+static HRESULT open_bank(xact_wave_bank *self)
+{
+	xact_bank_header header = {0};
+	xact_bank_data about;
+	HRESULT status = read_bank(self, 0, &header, 8);
+	if (FAILED(status))
+		return status;
+	if (header.magic != WAVE_BANK_MAGIC)
+		return XACT_INVALID_DATA;
+	/* The first of them had no version of the header: what is in its place is where the data after the header begins. */
+	UINT32 next = 0;
+	status = read_bank(self, 8, &next, sizeof next);
+	if (FAILED(status))
+		return status;
+	status = read_bank(self, next == 8 + sizeof header.segments ? 8 : 12, header.segments, sizeof header.segments);
+	if (SUCCEEDED(status))
+		status = read_bank(self, header.segments[BANK_DATA].offset, &about, sizeof about);
+	if (FAILED(status))
+		return status;
+	if (about.count > MOST_WAVES)
+		return XACT_INVALID_DATA;
+	self->flags = about.flags;
+	self->count = about.count;
+	memcpy(self->name, about.name, WAVE_NAME);
+	if (self->data && self->flags & BANK_STREAMING)
+		return XACT_INVALID_USAGE;
+	if (!(self->entries = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (self->count + 1) * sizeof *self->entries)))
+		return E_OUTOFMEMORY;
+	const xact_region *const waves = header.segments + BANK_WAVES;
+	status = read_entries(self, &about, header.segments + BANK_ENTRIES, waves);
+	for (UINT32 at = 0; at < self->count && SUCCEEDED(status); ++at) {
+		xact_region *const play = &self->entries[at].play;
+		play->offset += waves->offset;
+		if (self->data && (play->offset > self->size || play->length > self->size - play->offset))
+			status = XACT_INVALID_DATA;
+	}
+	if (SUCCEEDED(status) && self->flags & BANK_HAS_SEEK_TABLES && header.segments[BANK_SEEK_TABLES].length)
+		status = read_seek_tables(self, header.segments + BANK_SEEK_TABLES);
+	if (SUCCEEDED(status) && self->flags & BANK_HAS_NAMES) {
+		if (!(self->names = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, self->count * WAVE_NAME + 1)))
+			return E_OUTOFMEMORY;
+		status = read_bank(self, header.segments[BANK_NAMES].offset, self->names, self->count * WAVE_NAME);
+	}
+	return status;
+}
+
+/* ---- its calls ---- */
+
+static HRESULT WINAPI bank_destroy(xact_wave_bank_face *face)
+{
+	xact_wave_bank *const self = bank_of(face);
+	xact_engine *const engine = self->engine;
+	EnterCriticalSection(&engine->lock);
+	destroy_wave_bank(self);
+	LeaveCriticalSection(&engine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI bank_count(xact_wave_bank_face *face, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = (WORD)bank_of(face)->count;
+	return S_OK;
+}
