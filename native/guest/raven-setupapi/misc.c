@@ -1246,13 +1246,3 @@ BOOL WINAPI pSetupStringTableSetExtraData(string_table_handle table, DWORD id, v
 	return TRUE;
 }
 
-/* The device version answer callers use to tell the plug and play manager's generation. */
-WORD WINAPI CM_Get_Version(void)
-{
-	return 0x0400;
-}
-
-WORD WINAPI CM_Get_Version_Ex(HANDLE machine)
-{
-	return 0x0400;
-}

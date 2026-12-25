@@ -24,9 +24,6 @@
 #define ARGS_13 ARGS_12, UINT_PTR m
 #define ARGS_14 ARGS_13, UINT_PTR n
 
-#define CR_CALL_NOT_IMPLEMENTED 0x00000078
-
-#define CM(name, words) DWORD WINAPI name(ARGS_##words) { return CR_CALL_NOT_IMPLEMENTED; }
 #define FAIL(name, words) UINT_PTR WINAPI name(ARGS_##words) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
 
 #include "stubs.inc"
