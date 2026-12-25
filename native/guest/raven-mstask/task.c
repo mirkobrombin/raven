@@ -552,3 +552,101 @@ static ULONG WINAPI pages_add(IProvideTaskPage *face) { return ITask_AddRef(&tas
 static ULONG WINAPI pages_release(IProvideTaskPage *face) { return ITask_Release(&task_of_pages(face)->ITask_iface); }
 static HRESULT WINAPI pages_page(IProvideTaskPage *face, TASKPAGE which, BOOL persist, HPROPSHEETPAGE *out) { return E_NOTIMPL; }
 static IProvideTaskPageVtbl pages_calls = {pages_query, pages_add, pages_release, pages_page};
+
+HRESULT make_task(const WCHAR *path, task **out)
+{
+	task *const made = memory(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->ITask_iface.lpVtbl = &task_calls;
+	made->IPersistFile_iface.lpVtbl = &file_calls;
+	made->IProvideTaskPage_iface.lpVtbl = &pages_calls;
+	made->held = 1;
+	lstrcpynW(made->path, path, MAX_PATH);
+	CoCreateGuid(&made->id);
+	made->idle_wait = IDLE_WAIT;
+	made->idle_deadline = IDLE_DEADLINE;
+	made->priority = NORMAL_PRIORITY_CLASS;
+	made->longest = THREE_DAYS;
+	made->status = SCHED_S_TASK_NOT_SCHEDULED;
+	*out = made;
+	return S_OK;
+}
+
+/* ---- the list of tasks ---- */
+
+static BOOL task_folder(WCHAR *out)
+{
+	return GetWindowsDirectoryW(out, MAX_PATH - 8) && lstrcatW(out, L"\\Tasks");
+}
+
+/* The file of a name, which has no extension but the one of tasks. A name that says where it is stays there, if there is such a folder. */
+static HRESULT path_of(const WCHAR *name, WCHAR *out)
+{
+	const WCHAR *extension = NULL, *last = NULL;
+	BOOL has_drive = FALSE;
+	if (!name || !*name || !task_folder(out))
+		return E_INVALIDARG;
+	for (const WCHAR *at = name; *at; ++at) {
+		if (*at == '*' || *at == '?')
+			return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+		if (*at == '\\' || *at == '/') {
+			last = at;
+			extension = NULL;
+		} else if (*at == '.')
+			extension = at;
+		has_drive |= *at == ':';
+	}
+	if ((extension && lstrcmpiW(extension, L".job")) || lstrlenW(out) + 1 + lstrlenW(name) + 5 > MAX_PATH)
+		return E_INVALIDARG;
+	if (last) {
+		lstrcpynW(out, name, (int)(last - name) + 1);
+		const DWORD attributes = GetFileAttributesW(out);
+		if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+			return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+	}
+	if (last || has_drive)
+		*out = 0;
+	else
+		lstrcatW(out, L"\\");
+	lstrcatW(out, name);
+	if (!extension)
+		lstrcatW(out, L".job");
+	return S_OK;
+}
+
+static task_list *list_of(IEnumWorkItems *face) { return CONTAINING_RECORD(face, task_list, IEnumWorkItems_iface); }
+
+static HRESULT WINAPI list_query(IEnumWorkItems *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IEnumWorkItems) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumWorkItems_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI list_add(IEnumWorkItems *face) { return InterlockedIncrement(&list_of(face)->held); }
+
+static HRESULT WINAPI list_reset(IEnumWorkItems *face)
+{
+	task_list *const self = list_of(face);
+	if (self->found != INVALID_HANDLE_VALUE)
+		FindClose(self->found);
+	self->found = INVALID_HANDLE_VALUE;
+	self->ended = FALSE;
+	self->passed = 0;
+	return S_OK;
+}
+
+static ULONG WINAPI list_release(IEnumWorkItems *face)
+{
+	task_list *const self = list_of(face);
+	const ULONG left = InterlockedDecrement(&self->held);
+	if (left)
+		return left;
+	list_reset(face);
+	forget(self);
+	return 0;
+}
