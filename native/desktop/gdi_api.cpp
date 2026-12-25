@@ -56,8 +56,10 @@ struct DibImage {
 };
 
 // Reads BITMAPINFO plus the pixel data and converts any supported depth to 32-bit pixels (0xAARRGGBB), rows top to bottom.
-// Fewer rows than the image height may be supplied; they are the first rows in storage order and the others stay zero.
-DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t usage, uint32_t rows_available = 0, int32_t *source_height_out = nullptr)
+// Fewer rows than the image height may be supplied; they follow each other in storage order from the first one given, and the others stay
+// zero.
+DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t usage, uint32_t rows_available = 0, int32_t *source_height_out = nullptr,
+	uint32_t first_row = 0)
 {
 	const auto header_size = call.load<uint32_t>(info);
 	if (header_size < 40)
@@ -92,13 +94,15 @@ DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t 
 		for (uint32_t i = 0; i < colors_used; ++i)
 			table[i] = call.load<uint32_t>(palette + i * 4) & 0xffffff;
 	const size_t stride = ((size_t(width) * bit_count + 31) / 32) * 4;
-	const uint32_t take = rows_available ? std::min(rows_available, rows) : rows;
+	if (first_row >= rows)
+		throw uint32_t(87);
+	const uint32_t take = std::min(rows_available ? rows_available : rows, rows - first_row);
 	image.width = width;
 	image.height = int32_t(rows);
 	image.pixels.assign(size_t(width) * rows, 0);
 	const auto payload = call.read(bits, stride * take);
 	for (uint32_t stored = 0; stored < take; ++stored) {
-		const uint32_t row = top_down ? stored : rows - 1 - stored;
+		const uint32_t row = top_down ? first_row + stored : rows - 1 - first_row - stored;
 		const uint8_t *line = payload.data() + size_t(stored) * stride;
 		for (int32_t x = 0; x < width; ++x) {
 			uint32_t value = 0;
@@ -108,10 +112,8 @@ DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t 
 			case 8: value = table[line[x]]; break;
 			case 16: {
 				const uint32_t word = line[x * 2] | (uint32_t(line[x * 2 + 1]) << 8);
-				if (compression == 3 && masks[1] == 0x7e0)
-					value = (((word >> 11) & 31) * 255 / 31) << 16 | (((word >> 5) & 63) * 255 / 63) << 8 | ((word & 31) * 255 / 31);
-				else
-					value = (((word >> 10) & 31) * 255 / 31) << 16 | (((word >> 5) & 31) * 255 / 31) << 8 | ((word & 31) * 255 / 31);
+				const uint32_t color = color_of_word(word, compression == 3 && masks[1] == green_of_six);
+				value = color_red(color) << 16 | color_green(color) << 8 | color_blue(color);
 				break;
 			}
 			case 24: value = line[x * 3 + 2] << 16 | line[x * 3 + 1] << 8 | line[x * 3]; break;
@@ -148,7 +150,8 @@ public:
 	bool known(uint64_t handle)
 	{
 		std::lock_guard guard(lock);
-		return table.contains(handle);
+		const auto found = table.find(handle);
+		return found != table.end() && !found->second.printer.name.empty();
 	}
 	uint32_t start(uint64_t handle)
 	{
@@ -217,7 +220,14 @@ public:
 	{
 		std::lock_guard guard(lock);
 		const auto found = table.find(handle);
-		return found == table.end() ? std::nullopt : std::optional(found->second.printer);
+		return found == table.end() || found->second.printer.name.empty() ? std::nullopt : std::optional(found->second.printer);
+	}
+	// The spooler itself has a handle with no printer's name.
+	bool server(uint64_t handle)
+	{
+		std::lock_guard guard(lock);
+		const auto found = table.find(handle);
+		return found != table.end() && found->second.printer.name.empty();
 	}
 	uint32_t print(const Sandbox::Printer &printer, std::vector<uint8_t> document, int copies)
 	{
@@ -296,6 +306,8 @@ PrinterJobs &printer_jobs()
 
 std::optional<Sandbox::Printer> opened_printer(uint64_t handle) { return printer_jobs().printer(handle); }
 
+bool opened_server(uint64_t handle) { return printer_jobs().server(handle); }
+
 uint32_t print_document(const Sandbox::Printer &printer, std::vector<uint8_t> document, int copies)
 {
 	return printer_jobs().print(printer, std::move(document), copies);
@@ -332,7 +344,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			auto &dc = require_dc(call, 0);
 			DesktopDCState state;
 			state.bitmap = dc.bitmap; state.font = dc.font; state.brush = dc.brush; state.pen = dc.pen;
-			state.clip = dc.clip; state.application_clip = dc.application_clip; state.bounds = dc.bounds;
+			state.clip = dc.clip; state.application_clip = dc.application_clip; state.meta_clip = dc.meta_clip; state.bounds = dc.bounds;
 			state.text_color = dc.text_color; state.background_color = dc.background_color; state.background_mode = dc.background_mode;
 			state.rop2 = dc.rop2; state.text_align = dc.text_align; state.poly_fill = dc.poly_fill;
 			state.origin_x = dc.origin_x; state.origin_y = dc.origin_y; state.position_x = dc.position_x; state.position_y = dc.position_y;
@@ -358,7 +370,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			if (objects.font(state.font)) objects.select_font(call[0], state.font);
 			if (objects.brush(state.brush)) objects.select_brush(call[0], state.brush);
 			if (objects.pen(state.pen)) objects.select_pen(call[0], state.pen);
-			dc.clip = state.clip; dc.application_clip = state.application_clip; dc.bounds = state.bounds;
+			dc.clip = state.clip; dc.application_clip = state.application_clip; dc.meta_clip = state.meta_clip; dc.bounds = state.bounds;
 			dc.text_color = state.text_color; dc.background_color = state.background_color; dc.background_mode = state.background_mode;
 			dc.rop2 = state.rop2; dc.text_align = state.text_align; dc.poly_fill = state.poly_fill;
 			dc.origin_x = state.origin_x; dc.origin_y = state.origin_y; dc.position_x = state.position_x; dc.position_y = state.position_y;
@@ -542,6 +554,19 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			Painter painter(objects, dc);
 			const int64_t x = int64_t(call.i32(1)) + dc.origin_x, y = int64_t(call.i32(2)) + dc.origin_y;
 			call.ret(painter.visible(x, y) ? painter.read(x, y) : clr_invalid);
+		});
+	});
+	registry.add("SetPixel", 4, [=, this](ApiCall &call) {
+		guarded(call, clr_invalid, [&] {
+			auto &dc = require_dc(call, 0);
+			const auto at = DeviceMap(dc).point(call.i32(1), call.i32(2));
+			const int64_t x = int64_t(at[0]) + dc.origin_x, y = int64_t(at[1]) + dc.origin_y;
+			Painter painter(objects, dc);
+			if (!painter.plot(x, y, call.u32(3) & 0xffffff))
+				throw uint32_t(87);
+			touched(dc);
+			// The colour the surface could hold of the one asked for.
+			call.ret(painter.read(x, y));
 		});
 	});
 
@@ -730,7 +755,8 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 						case 24: blue = line[x * 3]; green = line[x * 3 + 1]; red = line[x * 3 + 2]; break;
 						case 16: {
 							const uint32_t word = line[x * 2] | (uint32_t(line[x * 2 + 1]) << 8);
-							red = uint8_t(((word >> 10) & 31) * 255 / 31); green = uint8_t(((word >> 5) & 31) * 255 / 31); blue = uint8_t((word & 31) * 255 / 31);
+							const uint32_t color = color_of_word(word, false);
+							red = uint8_t(color_red(color)); green = uint8_t(color_green(color)); blue = uint8_t(color_blue(color));
 							break;
 						}
 						default: {
@@ -1469,7 +1495,8 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			const uint32_t blend = call.u32(10);
 			const uint32_t constant = (blend >> 16) & 0xff, format = (blend >> 24) & 0xff;
 			const int32_t dx = call.i32(1), dy = call.i32(2), dw = call.i32(3), dh = call.i32(4);
-			const int32_t sx = call.i32(6), sy = call.i32(7), sw = call.i32(8), sh = call.i32(9);
+			const int64_t sx = int64_t(call.i32(6)) + source_dc.origin_x, sy = int64_t(call.i32(7)) + source_dc.origin_y;
+			const int32_t sw = call.i32(8), sh = call.i32(9);
 			if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0)
 				throw uint32_t(87);
 			const auto pixels = source->pixels();
@@ -1501,17 +1528,18 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 									to[0] = uint8_t(std::min(p[0] * constant / 255 + to[0] * keep / 255, 255u));
 									to[1] = uint8_t(std::min(p[1] * constant / 255 + to[1] * keep / 255, 255u));
 									to[2] = uint8_t(std::min(p[2] * constant / 255 + to[2] * keep / 255, 255u));
+									to[3] = uint8_t(std::min(p[3] * constant / 255 + to[3] * keep / 255, 255u));
 								} else {
 									to[0] = uint8_t((p[0] * constant + to[0] * (255 - constant)) / 255);
 									to[1] = uint8_t((p[1] * constant + to[1] * (255 - constant)) / 255);
 									to[2] = uint8_t((p[2] * constant + to[2] * (255 - constant)) / 255);
+									to[3] = uint8_t((p[3] * constant + to[3] * (255 - constant)) / 255);
 								}
-								to[3] = 0;
 								drawn = true;
 							}
 						}
 				if (drawn) {
-					painter.mark();
+					painter.mark(x0, y0, x1, y1);
 					touched(destination);
 				}
 				call.ret(1);
