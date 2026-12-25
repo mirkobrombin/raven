@@ -112,3 +112,101 @@ void locale_info(KernelContext &context, ApiCall &call, const std::optional<Loca
 		call.put_narrow(buffer, narrow, size_t(capacity));
 	call.ret(narrow.size() + 1);
 }
+
+void register_names(ApiRegistry &registry, KernelContext &context)
+{
+	registry.add("GetUserDefaultLCID", 0, [](ApiCall &call) { call.ret(user_locale().id); });
+	registry.add("GetSystemDefaultLCID", 0, [](ApiCall &call) { call.ret(system_locale().id); });
+	registry.add("GetUserDefaultLangID", 0, [](ApiCall &call) { call.ret(user_locale().id); });
+	registry.add("GetSystemDefaultLangID", 0, [](ApiCall &call) { call.ret(system_locale().id); });
+	registry.add("GetThreadLocale", 0, [&context](ApiCall &call) { call.ret(context.environment.thread_locale()); });
+	registry.add("SetThreadLocale", 1, [&context](ApiCall &call) {
+		const auto locale = find_locale(call.u32(0));
+		if (!locale) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		context.environment.set_thread_locale(with_region(*locale).id | (call.u32(0) & 0xf0000));
+		call.ret(1);
+	});
+	// The numbers that stand for a default give that locale, a language alone its region, and any other number itself.
+	registry.add("ConvertDefaultLocale", 1, [](ApiCall &call) {
+		const uint32_t number = call.u32(0);
+		const auto locale = find_locale(number);
+		call.ret(locale ? with_region(*locale).id | (number & 0xf0000) : number);
+	});
+	registry.add("IsValidLocale", 2, [](ApiCall &call) {
+		const uint32_t number = call.u32(0);
+		call.ret(number && number != 0x400 && number != 0x800 && find_locale(number));
+	});
+	registry.add("IsValidLocaleName", 1, [](ApiCall &call) {
+		const auto name = call[0] ? call.wide(call[0], 86) : std::u16string(u"!");
+		call.ret(!name.starts_with(u'!') && find_locale(name));
+	});
+	// The closest locale to a name: itself, or what is left of it without its last parts; an empty text when nothing is close.
+	registry.add("ResolveLocaleName", 3, [](ApiCall &call) {
+		auto name = call[0] ? call.wide(call[0], 86) : user_locale().name;
+		std::optional<Locale> found;
+		while (!(found = find_locale(name))) {
+			const auto part = name.find_last_of(u"-_");
+			if (part == name.npos)
+				break;
+			name.resize(part);
+		}
+		answer_text(call, found ? with_region(*found).name : u"", call[1], call[1] ? call.i32(2) : 0);
+	});
+	registry.add("GetUserDefaultLocaleName", 2, [](ApiCall &call) { answer_text(call, user_locale().name, call[0], call.i32(1)); });
+	registry.add("GetSystemDefaultLocaleName", 2, [](ApiCall &call) { answer_text(call, system_locale().name, call[0], call.i32(1)); });
+	// A name the tables do not have, as the culture-neutral "x-none" programs use, is not a locale. No name is the user's, the empty one
+	// the invariant locale; a language alone stands for its region unless the flags say it may be itself.
+	registry.add("LocaleNameToLCID", 2, [](ApiCall &call) {
+		const auto locale = locale_argument(call, 0, true);
+		if (!locale) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.ret(call.u32(1) & allow_neutral ? locale->id : with_region(*locale).id);
+	});
+	registry.add("LCIDToLocaleName", 4, [](ApiCall &call) {
+		const auto locale = find_locale(call.u32(0));
+		if (!locale) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		answer_text(call, call.u32(3) & allow_neutral ? locale->name : with_region(*locale).name, call[1], call.i32(2));
+	});
+	registry.add("GetLocaleInfoW", 4, [&context](ApiCall &call) { locale_info(context, call, locale_argument(call, 0, false), true); });
+	registry.add("GetLocaleInfoA", 4, [&context](ApiCall &call) { locale_info(context, call, locale_argument(call, 0, false), false); });
+	registry.add("GetLocaleInfoEx", 4, [&context](ApiCall &call) { locale_info(context, call, locale_argument(call, 0, true), true); });
+	// The user's own settings, which are kept for the locale of the user alone.
+	registry.add("SetLocaleInfoW", 3, [&context](ApiCall &call) {
+		const uint32_t kind = call.u32(1) & 0xffff;
+		if (!call[2] || !find_locale(call.u32(0))) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (!context.locale_settings->change(kind, call.wide(call[2], 80))) {
+			call.fail(error_invalid_flags);
+			return;
+		}
+		if (context.locale_changed)
+			context.locale_changed();
+		call.ret(1);
+	});
+	// VerLanguageName(language, buffer, characters): the English name of a language, as version resources name the language of their
+	// strings. The count leaves out the terminator.
+	const auto language_name = [](ApiCall &call, bool wide) {
+		const uint32_t number = call.u32(0) & 0xffff;
+		const auto locale = number ? find_locale(number) : std::nullopt;
+		const auto name = locale ? locale_text(*locale, 0x72).value_or(u"") : std::u16string(u"Language Neutral");
+		const size_t capacity = call.u32(2);
+		const auto narrow = wide ? std::string() : to_ansi(name, system_ansi_page());
+		const size_t length = wide ? name.size() : narrow.size();
+		const bool written = call[1] && capacity;
+		if (written && wide)
+			call.put_wide(call[1], name, capacity);
+		else if (written)
+			call.put_narrow(call[1], narrow, capacity);
+		call.ret(written ? std::min(length, capacity - 1) : length);
+	};
+	registry.add("VerLanguageNameW", 3, [language_name](ApiCall &call) { language_name(call, true); });
