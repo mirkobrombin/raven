@@ -570,3 +570,86 @@ static void keys(ITfThreadMgr *manager)
 	CALL(pump, Release);
 	CALL(own, Release);
 }
+
+static void documents(ITfThreadMgr *manager)
+{
+	ITfDocumentMgr *document = NULL, *second = NULL, *found = NULL, *before = (void *)1;
+	ITfContext *context = NULL, *upper = NULL, *third = NULL, *top = NULL;
+	IEnumTfContexts *all = NULL;
+	IEnumTfDocumentMgrs *documents = NULL;
+	ITfCompartmentMgr *compartments = NULL;
+	ITfContextOwnerCompositionServices *ending = NULL;
+	ITfContextView *view = NULL;
+	TfEditCookie cookie = 0;
+	TF_STATUS status = {9, 9};
+	ULONG count = 0;
+	RECT place;
+	BOOL clipped = 9;
+	HWND shown = NULL;
+	const DWORD cookie_events = attend(manager, &IID_ITfThreadMgrEventSink, &events);
+	note("document:");
+	HRESULT result = CALL(manager, CreateDocumentMgr, &document);
+	note(" %x", result);
+	result = CALL(document, GetTop, &top);
+	note(" | %x %d", result, top != NULL);
+	result = CALL(document, GetBase, &top);
+	note(" | %x %d", result, top != NULL);
+	result = CALL(manager, GetFocus, &found);
+	note(" | %x %d\n", result, found != NULL);
+	interfaces("document", document);
+	note("context:");
+	result = CALL(document, CreateContext, client, 0, (IUnknown *)&store, &context, &cookie);
+	note(" %x %d\n", result, cookie != 0);
+	interfaces("context", context);
+	note("push:");
+	result = CALL(document, Push, context);
+	note(" = %x", result);
+	result = CALL(document, GetTop, &top);
+	note(" | %x %d", result, top == context);
+	CALL(top, Release);
+	result = CALL(document, CreateContext, client, 0, NULL, &upper, &cookie);
+	note(" | %x", result);
+	result = CALL(document, CreateContext, client, 0, NULL, &third, &cookie);
+	note(" %x", result);
+	result = CALL(document, Push, upper);
+	note(" = %x", result);
+	result = CALL(document, Push, third);
+	note(" = %x", result);
+	result = CALL(document, EnumContexts, &all);
+	while (all && CALL(all, Next, 1, &top, &count) == S_OK) {
+		note(" %s", top == context ? "lower" : "upper");
+		CALL(top, Release);
+	}
+	if (all)
+		CALL(all, Release);
+	result = CALL(document, Pop, 0);
+	note(" | pop %x", result);
+	result = CALL(document, Pop, 0);
+	note(" pop %x\n", result);
+	CALL(upper, Release);
+	CALL(third, Release);
+
+	note("focus:");
+	result = CALL(manager, SetFocus, document);
+	note(" = %x", result);
+	result = CALL(manager, GetFocus, &found);
+	note(" | %x %d", result, found == document);
+	if (found)
+		CALL(found, Release);
+	result = CALL(manager, SetFocus, document);
+	note(" again = %x", result);
+	CALL(manager, CreateDocumentMgr, &second);
+	result = CALL(manager, AssociateFocus, window, second, &before);
+	note(" | associate = %x %d", result, before != NULL);
+	result = CALL(manager, AssociateFocus, window, NULL, &before);
+	note(" | %x %d", result, before == second);
+	result = CALL(manager, EnumDocumentMgrs, &documents);
+	note(" | %x", result);
+	count = 0;
+	while (documents && CALL(documents, Next, 1, &found, NULL) == S_OK) {
+		++count;
+		CALL(found, Release);
+	}
+	if (documents)
+		CALL(documents, Release);
+	note(" %d\n", count);
