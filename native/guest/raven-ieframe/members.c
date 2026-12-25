@@ -94,3 +94,89 @@ HRESULT member_ids(LPOLESTR *names, UINT count, DISPID *ids)
 			ids[0] = methods[i].id;
 	return ids[0] == DISPID_UNKNOWN || count > 1 ? DISP_E_UNKNOWNNAME : S_OK;
 }
+
+static HRESULT put_property(IWebBrowser2 *iface, VARTYPE type, void *put, VARIANT *given)
+{
+	VARIANT value;
+	VariantInit(&value);
+	HRESULT status = VariantChangeType(&value, given, 0, type);
+	if (FAILED(status))
+		return status;
+	if (type == VT_BOOL)
+		status = ((flag_putter)put)(iface, V_BOOL(&value));
+	else if (type == VT_BSTR)
+		status = ((text_putter)put)(iface, V_BSTR(&value));
+	else
+		status = ((number_putter)put)(iface, V_I4(&value));
+	VariantClear(&value);
+	return status;
+}
+
+static HRESULT call_method(IWebBrowser2 *iface, DISPID member, DISPPARAMS *parameters, VARIANT *result)
+{
+	VARIANT *given[5] = {0}, text, number;
+	HRESULT status = S_OK;
+	const UINT count = parameters->cArgs;
+	for (UINT i = 0; i < count; i++) {
+		given[i] = &parameters->rgvarg[count - 1 - i];
+		if (V_VT(given[i]) == VT_ERROR)
+			given[i] = NULL;
+	}
+	VariantInit(&text);
+	VariantInit(&number);
+	switch (member) {
+	case 100:
+		return IWebBrowser2_GoBack(iface);
+	case 101:
+		return IWebBrowser2_GoForward(iface);
+	case 102:
+		return IWebBrowser2_GoHome(iface);
+	case 103:
+		return IWebBrowser2_GoSearch(iface);
+	case 105:
+		return IWebBrowser2_Refresh2(iface, given[0]);
+	case 106:
+		return IWebBrowser2_Stop(iface);
+	case 300:
+		return IWebBrowser2_Quit(iface);
+	case DISPID_REFRESH:
+		return IWebBrowser2_Refresh(iface);
+	case 500:
+		return given[0] ? IWebBrowser2_Navigate2(iface, given[0], given[1], given[2], given[3], given[4]) : E_INVALIDARG;
+	case 503:
+		return IWebBrowser2_ShowBrowserBar(iface, given[0], given[1], given[2]);
+	case 104:
+	case 302:
+	case 303:
+		if (!given[0] || FAILED(status = VariantChangeType(&text, given[0], 0, VT_BSTR)))
+			return given[0] ? status : E_INVALIDARG;
+		if (member == 104)
+			status = IWebBrowser2_Navigate(iface, V_BSTR(&text), given[1], given[2], given[3], given[4]);
+		else if (member == 302)
+			status = given[1] ? IWebBrowser2_PutProperty(iface, V_BSTR(&text), *given[1]) : E_INVALIDARG;
+		else
+			status = IWebBrowser2_GetProperty(iface, V_BSTR(&text), result ? result : &number);
+		VariantClear(&text);
+		VariantClear(&number);
+		return status;
+	case 501:
+	case 502: {
+		OLECMDF state = 0;
+		if (!given[0] || FAILED(status = VariantChangeType(&number, given[0], 0, VT_I4)))
+			return given[0] ? status : E_INVALIDARG;
+		const OLECMDID command = V_I4(&number);
+		if (member == 501) {
+			status = IWebBrowser2_QueryStatusWB(iface, command, &state);
+			if (result) {
+				V_VT(result) = VT_I4;
+				V_I4(result) = state;
+			}
+			return status;
+		}
+		if (given[1] && FAILED(status = VariantChangeType(&number, given[1], 0, VT_I4)))
+			return status;
+		return IWebBrowser2_ExecWB(iface, command, given[1] ? V_I4(&number) : OLECMDEXECOPT_DODEFAULT, given[2], given[3]);
+	}
+	}
+	return DISP_E_MEMBERNOTFOUND;
+}
