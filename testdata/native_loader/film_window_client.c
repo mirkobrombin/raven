@@ -244,3 +244,94 @@ static void film(void)
 	turn(3000);
 	ask(window, "mode", MCIWNDM_GETMODEW, ARRAYSIZE(text), (LPARAM)text);
 	ask(window, "position", MCIWNDM_GETPOSITIONW, 0, 0);
+	ask(window, "play reverse", MCIWNDM_PLAYREVERSE, 0, 0);
+	ask(window, "stop", MCI_STOP, 0, 0);
+	ask(window, "home", MCI_SEEK, 0, MCIWND_START);
+	turn(400);
+	HDC screen = GetDC(window);
+	const COLORREF first = GetPixel(screen, 60, 50);
+	ReleaseDC(window, screen);
+	note("shown %d", GetRValue(first) > 180);
+	note(" %d", GetGValue(first) < 20);
+	note(" %d", GetBValue(first) < 20);
+	note("\n");
+	positions = modes = 0;
+	/* Styles that change. */
+	note("styles %x\n", (UINT)SendMessageW(window, MCIWNDM_GETSTYLES, 0, 0));
+	ask(window, "no bar", MCIWNDM_CHANGESTYLES, MCIWNDF_NOPLAYBAR, MCIWNDF_NOPLAYBAR);
+	sides("no bar", window);
+	EnumChildWindows(window, child, (LPARAM)window);
+	ask(window, "no name", MCIWNDM_CHANGESTYLES, MCIWNDF_SHOWNAME | MCIWNDF_SHOWMODE, 0);
+	GetWindowTextW(window, text, ARRAYSIZE(text));
+	note("title [%S]\n", text);
+	ask(window, "bar", MCIWNDM_CHANGESTYLES, MCIWNDF_NOPLAYBAR, 0);
+	sides("bar", window);
+	note("styles %x\n", (UINT)SendMessageW(window, MCIWNDM_GETSTYLES, 0, 0));
+	/* Closed, open again, and what is not there. */
+	turn(20);
+	counts("before close");
+	ask(window, "close", MCI_CLOSE, 0, 0);
+	turn(20);
+	counts("closed");
+	sides("closed", window);
+	state(window);
+	ask(window, "play", MCI_PLAY, 0, 0);
+	ask(window, "open", MCIWNDM_OPENA, 0, (LPARAM)"film.avi");
+	ask(window, "open missing", MCIWNDM_OPENW, 0, (LPARAM)L"missing.avi");
+	state(window);
+	ask(window, "open", MCIWNDM_OPENW, 0, (LPARAM)L"film.avi");
+	ask(window, "new", MCIWNDM_NEWW, 0, (LPARAM)L"waveaudio");
+	state(window);
+	turn(20);
+	counts("new");
+	DestroyWindow(window);
+	turn(20);
+	counts("gone");
+	/* Without the changes of size it makes by itself, and without anything around it. */
+	window = MCIWndCreateW(stage, NULL, quiet | WS_CHILD | WS_VISIBLE | MCIWNDF_NOPLAYBAR | MCIWNDF_NOAUTOSIZEWINDOW, L"film.avi");
+	sides("bare", window);
+	SetWindowPos(window, NULL, 0, 0, 150, 120, SWP_NOMOVE | SWP_NOZORDER);
+	state(window);
+	DestroyWindow(window);
+	window = MCIWndCreateW(stage, NULL, quiet | WS_CHILD | WS_VISIBLE | MCIWNDF_NOAUTOSIZEMOVIE | MCIWNDF_SHOWNAME, L"film.avi");
+	sides("fixed film", window);
+	SetWindowPos(window, NULL, 0, 0, 150, 120, SWP_NOMOVE | SWP_NOZORDER);
+	state(window);
+	EnumChildWindows(window, child, (LPARAM)window);
+	DestroyWindow(window);
+	window = MCIWndCreateW(NULL, NULL, MCIWNDF_NOERRORDLG | MCIWNDF_SHOWNAME, L"film.avi");
+	GetWindowTextW(window, text, ARRAYSIZE(text));
+	note("alone %d", window != NULL);
+	note(" style %x", (UINT)GetWindowLongW(window, GWL_STYLE));
+	note(" title [%S", text);
+	note("]\n");
+	sides("alone", window);
+	DestroyWindow(window);
+}
+
+/* Which windows can show a name at all, and what is left of the wish in the others. */
+static void frames(void)
+{
+	static const struct { const char *name; DWORD style; } made[] = {{"plain", WS_CHILD}, {"border", WS_CHILD | WS_BORDER}, {"frame", WS_CHILD | WS_DLGFRAME},
+		{"caption", WS_CHILD | WS_CAPTION}, {"thick", WS_CHILD | WS_THICKFRAME}, {"popup", WS_POPUP}, {"popup caption", WS_POPUP | WS_CAPTION}, {"default", 0}};
+	for (int index = 0; index < (int)ARRAYSIZE(made); ++index)
+		for (int with_film = 0; with_film < 2; ++with_film) {
+			const HWND window = MCIWndCreateW(stage, NULL, MCIWNDF_NOERRORDLG | MCIWNDF_SHOWALL | made[index].style, with_film ? L"film.avi" : NULL);
+			WCHAR text[200] = L"";
+			GetWindowTextW(window, text, ARRAYSIZE(text));
+			note("%s", made[index].name);
+			note(" film %d", with_film);
+			note(" style %x", (UINT)GetWindowLongW(window, GWL_STYLE));
+			note(" title [%S", text);
+			note("]");
+			note(" told %x", (UINT)SendMessageW(window, MCIWNDM_GETSTYLES, 0, 0));
+			SetWindowPos(window, NULL, 0, 0, 150, 120, SWP_NOMOVE | SWP_NOZORDER);
+			note(" sized %x", (UINT)GetWindowLongW(window, GWL_STYLE));
+			SendMessageW(window, MCIWNDM_CHANGESTYLES, MCIWNDF_SHOWALL, MCIWNDF_SHOWALL);
+			GetWindowTextW(window, text, ARRAYSIZE(text));
+			note(" asked again %x", (UINT)GetWindowLongW(window, GWL_STYLE));
+			note(" [%S", text);
+			note("] told %x\n", (UINT)SendMessageW(window, MCIWNDM_GETSTYLES, 0, 0));
+			DestroyWindow(window);
+		}
+}
