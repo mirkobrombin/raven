@@ -836,7 +836,8 @@ struct OpenGLBridge::State {
 		const auto selected = this->selected(call);
 		const auto found = contexts.find(selected.context);
 		const auto window = dc_window(selected.dc);
-		if (found == contexts.end() || !window) throw std::runtime_error("OpenGL call has no current rendering context");
+		// Windows ignores a drawing call without a current context.
+		if (found == contexts.end() || !window) throw uint32_t(6);
 		const auto draw = surface(window);
 		if (eglGetCurrentContext() != found->second.host || eglGetCurrentSurface(EGL_DRAW) != draw) {
 			if (!eglMakeCurrent(display, draw, draw, found->second.host)) throw std::runtime_error("cannot bind OpenGL rendering context");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "font_library.h"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -23,7 +25,7 @@ struct TextExtent {
 // Immutable typefaces and transient glyph masks; no Windows resource identities.
 class TextRenderer {
 public:
-	explicit TextRenderer(const std::string &directory);
+	explicit TextRenderer(const std::string &directory,FontLibrary fonts={});
 	~TextRenderer();
 	TextRenderer(const TextRenderer &) = delete;
 	TextRenderer &operator=(const TextRenderer &) = delete;
@@ -45,6 +47,14 @@ public:
 	// The whole font file of that face, as GetFontData hands it out for table 0, or for 'ttcf' when the file is a TrueType collection
 	// (collection is then set); empty when the face has no file to give.
 	std::vector<uint8_t> logical_file(std::span<const uint8_t,92> definition,bool &collection);
+	// The pairs of characters the face's kern table moves closer or apart, and by how many pixels at the size of the font.
+	struct KerningPair {
+		uint16_t first,second;
+		int32_t amount;
+	};
+	// The characters of the first plane the face has a glyph for, in order, each with its glyph.
+	std::vector<std::pair<uint16_t,uint16_t>> logical_characters(std::span<const uint8_t,92> definition);
+	std::vector<KerningPair> logical_kerning(std::span<const uint8_t,92> definition);
 	// The design units per em of that face, from its head table; 0 for the symbol face that has none.
 	uint32_t logical_units_per_em(std::span<const uint8_t,92> definition);
 	// Cumulative pixel advance after each UTF-16 unit; control characters advance by zero.
