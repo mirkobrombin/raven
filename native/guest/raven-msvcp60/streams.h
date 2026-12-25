@@ -994,3 +994,81 @@ public:
 	explicit strstreambuf(char *text, int room, char *end) { _Init(room, text, end); }
 	virtual ~strstreambuf();
 	void freeze(bool frozen = true);
+
+protected:
+	virtual int overflow(int letter = -1);
+	virtual int pbackfail(int letter = -1);
+	virtual int underflow();
+	virtual streampos seekoff(streamoff offset, ios_base::seekdir way, int which = ios_base::in | ios_base::out);
+	virtual streampos seekpos(streampos to, int which = ios_base::in | ios_base::out);
+	void _Init(int room = 0, char *text = nullptr, char *end = nullptr, int mode = 0);
+	void _Tidy();
+
+private:
+	char *saved_, *high_;
+	int least_, mode_;
+	void *(__cdecl *allocate_)(size_t);
+	void(__cdecl *release_)(void *);
+};
+
+class istrstream : public basic_istream<char> {
+public:
+	EXPORT virtual ~istrstream();
+
+private:
+	strstreambuf buffer_;
+};
+
+class ostrstream : public basic_ostream<char> {
+public:
+	EXPORT ostrstream(char *text, streamsize room, int mode = ios_base::out);
+	EXPORT virtual ~ostrstream();
+
+private:
+	strstreambuf buffer_;
+};
+
+class strstream : public basic_iostream<char> {
+public:
+	EXPORT strstream(char *text, streamsize room, int mode = ios_base::in | ios_base::out);
+	EXPORT virtual ~strstream();
+
+private:
+	strstreambuf buffer_;
+};
+
+typedef basic_ios<char> ios;
+typedef basic_ios<wchar_t> wios;
+typedef basic_istream<char> istream;
+typedef basic_istream<wchar_t> wistream;
+typedef basic_ostream<char> ostream;
+typedef basic_ostream<wchar_t> wostream;
+typedef basic_iostream<char> iostream;
+typedef basic_iostream<wchar_t> wiostream;
+typedef basic_streambuf<char> streambuf;
+typedef basic_streambuf<wchar_t> wstreambuf;
+typedef basic_filebuf<char> filebuf;
+typedef basic_filebuf<wchar_t> wfilebuf;
+typedef basic_ifstream<char> ifstream;
+typedef basic_ifstream<wchar_t> wifstream;
+typedef basic_ofstream<char> ofstream;
+typedef basic_ofstream<wchar_t> wofstream;
+typedef basic_fstream<char> fstream;
+typedef basic_fstream<wchar_t> wfstream;
+typedef basic_stringbuf<char> stringbuf;
+typedef basic_stringbuf<wchar_t> wstringbuf;
+typedef basic_istringstream<char> istringstream;
+typedef basic_istringstream<wchar_t> wistringstream;
+typedef basic_ostringstream<char> ostringstream;
+typedef basic_ostringstream<wchar_t> wostringstream;
+typedef basic_stringstream<char> stringstream;
+typedef basic_stringstream<wchar_t> wstringstream;
+
+extern EXPORT istream cin;
+extern EXPORT ostream cout, cerr, clog;
+extern EXPORT wistream wcin;
+extern EXPORT wostream wcout, wcerr, wclog;
+
+}
+
+#pragma vtordisp(pop)
