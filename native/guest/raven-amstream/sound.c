@@ -179,3 +179,89 @@ static IAudioStreamSampleVtbl sound_table = {sound_query, sound_reference, sound
 	sound_status, sound_data};
 
 static void drop_sound(sample *self) { IAudioData_Release(((sound_sample *)self)->data); }
+
+static HRESULT make_sound(channel *self, IAudioData *data, IAudioStreamSample **out)
+{
+	sound_sample *const made = LocalAlloc(LPTR, sizeof *made);
+	*out = NULL;
+	if (!made)
+		return E_OUTOFMEMORY;
+	begin_sample(&made->sample, &sound_table, self, drop_sound);
+	made->data = data;
+	IAudioData_AddRef(data);
+	*out = (IAudioStreamSample *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI face_format(IAudioMediaStream *self, WAVEFORMATEX *out)
+{
+	const pin *const input = of_face(self)->channel.pin;
+	if (!out)
+		return E_POINTER;
+	if (!input || !input->peer)
+		return MS_E_NOSTREAM;
+	memset(out, 0, sizeof *out);
+	memcpy(out, input->type.pbFormat, min(input->type.cbFormat, sizeof *out));
+	out->cbSize = 0;
+	return S_OK;
+}
+static HRESULT WINAPI face_set_format(IAudioMediaStream *self, const WAVEFORMATEX *format)
+{
+	WAVEFORMATEX now;
+	if (!format)
+		return E_POINTER;
+	if (format->wFormatTag != WAVE_FORMAT_PCM || !format->nChannels || (SUCCEEDED(face_format(self, &now)) && !same_format(&now, format)))
+		return E_INVALIDARG;
+	of_face(self)->format = *format;
+	of_face(self)->format.cbSize = 0;
+	return S_OK;
+}
+static HRESULT WINAPI face_sample(IAudioMediaStream *self, IAudioData *data, DWORD flags, IAudioStreamSample **out)
+{
+	if (!out || !data)
+		return E_POINTER;
+	return flags ? E_INVALIDARG : make_sound(&of_face(self)->channel, data, out);
+}
+static IAudioMediaStreamVtbl face_table = {face_query, face_reference, face_release, face_film, face_about, face_same, face_allocate, face_share, face_end,
+	face_format, face_set_format, face_sample};
+
+/* A sample without a buffer of the program holds a second of sound. */
+static HRESULT make_sample(channel *self, DWORD flags, IStreamSample **out)
+{
+	WAVEFORMATEX format;
+	IAudioData *data;
+	HRESULT status = face_format(&((sounds *)self)->face, &format);
+	(void)flags;
+	*out = NULL;
+	if (FAILED(status) || FAILED(status = make_audio_data(&IID_IAudioData, (void **)&data)))
+		return status;
+	IAudioData_SetFormat(data, &format);
+	if (SUCCEEDED(status = IAudioData_SetBuffer(data, format.nAvgBytesPerSec, NULL, 0)))
+		status = make_sound(self, data, (IAudioStreamSample **)out);
+	IAudioData_Release(data);
+	return status;
+}
+
+static HRESULT query(channel *self, REFIID iid, void **out)
+{
+	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IMediaStream) && !same(iid, &IID_IAudioMediaStream))
+		return E_NOINTERFACE;
+	*out = &((sounds *)self)->face;
+	reference_channel(self);
+	return S_OK;
+}
+
+static void destroy(channel *self) { (void)self; }
+
+static const channel_class sound_class = {accepts, offer, fill, finish, make_sample, query, destroy};
+
+HRESULT make_sound_channel(REFGUID purpose, STREAM_TYPE type, channel **out)
+{
+	sounds *const made = LocalAlloc(LPTR, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	begin_channel(&made->channel, &sound_class, purpose, type);
+	made->face.lpVtbl = &face_table;
+	*out = &made->channel;
+	return S_OK;
+}
