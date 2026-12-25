@@ -436,3 +436,49 @@ static HRESULT WINAPI manager_set_version(IWMProfileManager2 *self, WMT_VERSION 
 }
 static const IWMProfileManager2Vtbl manager_table = {manager_query, manager_reference, manager_release, manager_empty, manager_by_id, manager_by_data,
 	manager_save, manager_count, manager_system, manager_version, manager_set_version};
+
+static HRESULT WINAPI codecs_query(IWMCodecInfo3 *self, REFIID iid, void **out) { return manager_query(&of_codecs(self)->face, iid, out); }
+static ULONG WINAPI codecs_reference(IWMCodecInfo3 *self) { return manager_reference(&of_codecs(self)->face); }
+static ULONG WINAPI codecs_release(IWMCodecInfo3 *self) { return manager_release(&of_codecs(self)->face); }
+static HRESULT WINAPI codecs_count(IWMCodecInfo3 *self, REFGUID kind, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return S_OK;
+}
+static HRESULT WINAPI codecs_formats(IWMCodecInfo3 *self, REFGUID kind, DWORD codec, DWORD *out) { return E_INVALIDARG; }
+static HRESULT WINAPI codecs_format(IWMCodecInfo3 *self, REFGUID kind, DWORD codec, DWORD format, IWMStreamConfig **out) { return E_INVALIDARG; }
+static HRESULT WINAPI codecs_name(IWMCodecInfo3 *self, REFGUID kind, DWORD codec, WCHAR *to, DWORD *room) { return E_INVALIDARG; }
+static HRESULT WINAPI codecs_description(IWMCodecInfo3 *self, REFGUID kind, DWORD codec, DWORD format, IWMStreamConfig **out, WCHAR *to, DWORD *room)
+{
+	return E_INVALIDARG;
+}
+static HRESULT WINAPI codecs_format_property(IWMCodecInfo3 *self, REFGUID kind, DWORD codec, DWORD format, const WCHAR *name, WMT_ATTR_DATATYPE *type,
+	BYTE *value, DWORD *size)
+{
+	return E_INVALIDARG;
+}
+static HRESULT WINAPI codecs_property(IWMCodecInfo3 *self, REFGUID kind, DWORD codec, const WCHAR *name, WMT_ATTR_DATATYPE *type, BYTE *value, DWORD *size)
+{
+	return E_INVALIDARG;
+}
+static HRESULT WINAPI codecs_set(IWMCodecInfo3 *self, REFGUID kind, DWORD codec, const WCHAR *name, WMT_ATTR_DATATYPE type, const BYTE *value, DWORD size)
+{
+	return E_INVALIDARG;
+}
+static const IWMCodecInfo3Vtbl codecs_table = {codecs_query, codecs_reference, codecs_release, codecs_count, codecs_formats, codecs_format, codecs_name,
+	codecs_description, codecs_format_property, codecs_property, codecs_set, codecs_property};
+
+HRESULT make_profile_manager(IWMProfileManager **out)
+{
+	manager *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = (IWMProfileManager2Vtbl *)&manager_table;
+	self->codecs.lpVtbl = (IWMCodecInfo3Vtbl *)&codecs_table;
+	self->references = 1;
+	self->version = WMT_VER_9_0;
+	*out = (IWMProfileManager *)&self->face;
+	return S_OK;
+}
