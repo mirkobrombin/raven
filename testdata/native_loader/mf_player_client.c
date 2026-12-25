@@ -95,3 +95,62 @@ static int check_item(const WCHAR *path)
 	CHECK(IMFPMediaPlayer_CreateMediaItemFromURL(player, L"C:\\missing\\film.mp4", TRUE, 0, &other) != S_OK && !other);
 	return 0;
 }
+
+static int check_playing(HWND window)
+{
+	MFP_MEDIAPLAYER_STATE state;
+	IMFPMediaItem *current;
+	PROPVARIANT to;
+	SIZE size = {0}, aspect;
+	WINBOOL mute = TRUE;
+	float number = 0;
+	HWND shown = NULL;
+	CHECK(IMFPMediaPlayer_Play(player) == MF_E_INVALIDREQUEST);
+	CHECK(IMFPMediaPlayer_GetMediaItem(player, &current) == MF_E_NOT_FOUND);
+	CHECK(IMFPMediaPlayer_SetVolume(player, 0.5f) == S_OK && IMFPMediaPlayer_GetVolume(player, &number) == S_OK && number == 0.5f);
+	CHECK(IMFPMediaPlayer_SetVolume(player, 1.5f) == MF_E_OUT_OF_RANGE);
+	CHECK(IMFPMediaPlayer_SetMediaItem(player, made) == S_OK && wait_for(MFP_EVENT_TYPE_MEDIAITEM_SET));
+	CHECK(IMFPMediaPlayer_GetMediaItem(player, &current) == S_OK && current == made);
+	IMFPMediaItem_Release(current);
+	CHECK(IMFPMediaPlayer_GetState(player, &state) == S_OK && state == MFP_MEDIAPLAYER_STATE_STOPPED);
+	CHECK(IMFPMediaPlayer_GetNativeVideoSize(player, &size, &aspect) == S_OK && size.cx == 64 && size.cy == 48);
+	CHECK(IMFPMediaPlayer_GetVideoWindow(player, &shown) == S_OK && shown == window);
+	CHECK(IMFPMediaPlayer_GetMute(player, &mute) == S_OK && !mute);
+	CHECK(IMFPMediaPlayer_Play(player) == S_OK && wait_for(MFP_EVENT_TYPE_PLAY) && states[MFP_EVENT_TYPE_PLAY] == MFP_MEDIAPLAYER_STATE_PLAYING);
+	CHECK(IMFPMediaPlayer_Pause(player) == S_OK && wait_for(MFP_EVENT_TYPE_PAUSE) && states[MFP_EVENT_TYPE_PAUSE] == MFP_MEDIAPLAYER_STATE_PAUSED);
+	to.vt = VT_I8;
+	to.hVal.QuadPart = 5 * TENTH;
+	CHECK(IMFPMediaPlayer_SetPosition(player, &MFP_POSITIONTYPE_100NS, &to) == S_OK && wait_for(MFP_EVENT_TYPE_POSITION_SET));
+	CHECK(IMFPMediaPlayer_GetState(player, &state) == S_OK && state == MFP_MEDIAPLAYER_STATE_PAUSED);
+	CHECK(position() >= 5 * TENTH);
+	to.hVal.QuadPart = 5000 * (LONGLONG)TENTH;
+	CHECK(IMFPMediaPlayer_SetPosition(player, &MFP_POSITIONTYPE_100NS, &to) == MF_E_OUT_OF_RANGE);
+	CHECK(IMFPMediaPlayer_Play(player) == S_OK && wait_for(MFP_EVENT_TYPE_PLAY) && wait_for(MFP_EVENT_TYPE_PLAYBACK_ENDED));
+	CHECK(IMFPMediaPlayer_GetState(player, &state) == S_OK && state == MFP_MEDIAPLAYER_STATE_STOPPED);
+	CHECK(IMFPMediaPlayer_Play(player) == S_OK && wait_for(MFP_EVENT_TYPE_PLAY));
+	CHECK(IMFPMediaPlayer_Stop(player) == S_OK && wait_for(MFP_EVENT_TYPE_STOP) && !position());
+	CHECK(IMFPMediaPlayer_ClearMediaItem(player) == S_OK && wait_for(MFP_EVENT_TYPE_MEDIAITEM_CLEARED));
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const WCHAR *line = GetCommandLineW(), *path = line;
+	HWND window;
+	int failed;
+	for (; *line; ++line)
+		if (*line == L' ')
+			path = line + 1;
+	thread = GetCurrentThreadId();
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)));
+	CHECK((window = CreateWindowExW(0, L"static", L"Film", WS_POPUP | WS_VISIBLE, 0, 0, 160, 120, NULL, NULL, NULL, NULL)));
+	CHECK(MFPCreateMediaPlayer(NULL, FALSE, 0, &callback, window, &player) == S_OK && player);
+	if ((failed = check_item(path)) || (failed = check_playing(window)))
+		return failed;
+	IMFPMediaItem_Release(made);
+	CHECK(IMFPMediaPlayer_Shutdown(player) == S_OK && IMFPMediaPlayer_Play(player) == MF_E_SHUTDOWN && !elsewhere);
+	IMFPMediaPlayer_Release(player);
+	DestroyWindow(window);
+	CoUninitialize();
+	return 0;
+}
