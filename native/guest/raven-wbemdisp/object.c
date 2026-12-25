@@ -185,3 +185,100 @@ static HRESULT WINAPI object_ExecMethodAsync(object *self, IDispatch *sink, BSTR
 	}
 	return sink_done(sink, status, context);
 }
+
+/* Gives an object the instrumentation has just made. */
+static HRESULT pass_on(object *self, HRESULT status, IWbemClassObject *made, void *out)
+{
+	*(void **)out = NULL;
+	if (SUCCEEDED(status))
+		status = object_new(made, self->of, out);
+	if (made)
+		IWbemClassObject_Release(made);
+	return tell(status);
+}
+
+static HRESULT WINAPI object_Clone(object *self, void *out)
+{
+	IWbemClassObject *made = NULL;
+	const HRESULT status = IWbemClassObject_Clone(self->real, &made);
+	return pass_on(self, status, made, out);
+}
+
+static HRESULT WINAPI object_GetObjectText(object *self, LONG flags, BSTR *out) { return *out = NULL, tell(IWbemClassObject_GetObjectText(self->real, 0, out)); }
+
+static HRESULT WINAPI object_SpawnDerivedClass(object *self, LONG flags, void *out)
+{
+	IWbemClassObject *made = NULL;
+	const HRESULT status = IWbemClassObject_SpawnDerivedClass(self->real, 0, &made);
+	return pass_on(self, status, made, out);
+}
+
+static HRESULT WINAPI object_SpawnInstance(object *self, LONG flags, void *out)
+{
+	IWbemClassObject *made = NULL;
+	const HRESULT status = IWbemClassObject_SpawnInstance(self->real, 0, &made);
+	return pass_on(self, status, made, out);
+}
+
+static HRESULT WINAPI object_CompareTo(object *self, IDispatch *other, LONG flags, VARIANT_BOOL *out)
+{
+	IWbemClassObject *const real = other ? object_behind((IUnknown *)other) : NULL;
+	HRESULT status;
+	*out = VARIANT_FALSE;
+	if (!real)
+		return tell(WBEM_E_INVALID_PARAMETER);
+	status = IWbemClassObject_CompareTo(self->real, flags, real);
+	*out = status == WBEM_S_SAME ? VARIANT_TRUE : VARIANT_FALSE;
+	IWbemClassObject_Release(real);
+	return FAILED(status) ? tell(status) : S_OK;
+}
+
+static HRESULT WINAPI object_get_Qualifiers(object *self, void *out)
+{
+	IWbemQualifierSet *set = NULL;
+	HRESULT status = IWbemClassObject_GetQualifierSet(self->real, &set);
+	*(void **)out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	status = qualifiers_new(set, out);
+	IWbemQualifierSet_Release(set);
+	return status;
+}
+
+static HRESULT WINAPI object_get_Properties(object *self, void *out) { return properties_new(self->real, self->of, FALSE, out); }
+static HRESULT WINAPI object_get_Methods(object *self, void *out) { return methods_new(self->real, self->of, out); }
+
+static HRESULT WINAPI object_get_Derivation(object *self, VARIANT *out)
+{
+	HRESULT status;
+	VariantInit(out);
+	status = IWbemClassObject_Get(self->real, L"__DERIVATION", 0, out, NULL, NULL);
+	return SUCCEEDED(status) ? to_script(out, self->of) : tell(status);
+}
+
+static HRESULT WINAPI object_get_Path(object *self, void *out)
+{
+	BSTR path = path_text(self->real, TRUE);
+	HRESULT status;
+	/* An instance that has no key yet is known by its class. */
+	if (!path)
+		path = class_name(self);
+	status = path_new(path, out);
+	SysFreeString(path);
+	return status;
+}
+
+static HRESULT WINAPI object_get_Security(object *self, void *out) { return security_of(&self->security, out); }
+
+static HRESULT WINAPI object_Refresh(object *self, LONG flags, IDispatch *values)
+{
+	const BSTR path = path_text(self->real, FALSE);
+	IWbemClassObject *made = NULL;
+	const HRESULT status = path ? IWbemServices_GetObject(self->of->real, path, 0, NULL, &made, NULL) : WBEM_E_INVALID_OBJECT_PATH;
+	SysFreeString(path);
+	if (FAILED(status))
+		return tell(status);
+	IWbemClassObject_Release(self->real);
+	self->real = made;
+	return S_OK;
+}
