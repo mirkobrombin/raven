@@ -87,3 +87,18 @@ void statement_outputs(statement *self)
 		}
 	}
 }
+
+BOOL statement_more(statement *self)
+{
+	const SQLRETURN result = self->finished ? SQL_NO_DATA : SQLMoreResults(self->handle);
+	self->repeatable = FALSE;
+	self->broken = result != SQL_NO_DATA && !SQL_SUCCEEDED(result);
+	if (SQL_SUCCEEDED(result))
+		return TRUE;
+	if (!self->finished) {
+		self->finished = TRUE;
+		statement_outputs(self);
+		self->caller_data = NULL;
+	}
+	return FALSE;
+}
