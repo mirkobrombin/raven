@@ -76,3 +76,82 @@ static WCHAR *side_of(const WCHAR *value, int side)
 	}
 	return count ? copy_part(value + starts[(int)order[count - 1][side]], lengths[(int)order[count - 1][side]]) : NULL;
 }
+
+/* The width, the style or the color among the words of a border, which come in any order. */
+static WCHAR *border_word(const WCHAR *value, const WCHAR *what)
+{
+	static const WCHAR *const widths[] = {L"thin", L"medium", L"thick"};
+	static const WCHAR *const styles[] = {L"none", L"hidden", L"dotted", L"dashed", L"solid", L"double", L"groove", L"ridge", L"inset", L"outset"};
+	const WCHAR *at = value;
+	while (*(at += StrSpnW(at, L" \t\r\n"))) {
+		const WCHAR *kind = L"color";
+		const int length = word_length(at);
+		int index;
+		if (StrChrW(L"0123456789.", *at))
+			kind = L"width";
+		for (index = 0; index < ARRAYSIZE(widths); ++index)
+			if (length == lstrlenW(widths[index]) && !StrCmpNIW(at, widths[index], length))
+				kind = L"width";
+		for (index = 0; index < ARRAYSIZE(styles); ++index)
+			if (length == lstrlenW(styles[index]) && !StrCmpNIW(at, styles[index], length))
+				kind = L"style";
+		if (!lstrcmpW(kind, what))
+			return copy_part(at, length);
+		at += length;
+	}
+	return NULL;
+}
+
+/* What a declaration that stands for several properties, such as "border: 2px solid", says of one of them. */
+static WCHAR *share_of(const WCHAR *declarations, const declaration *one, const WCHAR *property)
+{
+	static const WCHAR *const sides[] = {L"top", L"right", L"bottom", L"left"};
+	const WCHAR *const rest = StrChrW(property, '-');
+	const int length = rest ? (int)(rest - property) : 0;
+	WCHAR family[8], group[32], *value, *made = NULL;
+	const WCHAR *word = rest ? rest + 1 : NULL;
+	int side;
+	if (!rest || length >= ARRAYSIZE(family) || one->name_length < length)
+		return NULL;
+	lstrcpynW(family, property, length + 1);
+	if (lstrcmpW(family, L"margin") && lstrcmpW(family, L"padding") && lstrcmpW(family, L"border"))
+		return NULL;
+	for (side = 0; side < 4 && StrCmpNW(word, sides[side], lstrlenW(sides[side])); ++side)
+		;
+	if (!(value = copy_part(declarations + one->value, one->value_length)))
+		return NULL;
+	if (lstrcmpW(family, L"border")) {
+		if (side < 4 && !lstrcmpW(word, sides[side]) && is_named(declarations, one, family))
+			made = side_of(value, side);
+	} else if (side < 4) {
+		const WCHAR *const what = word[lstrlenW(sides[side])] ? word + lstrlenW(sides[side]) + 1 : NULL;
+		wsprintfW(group, L"border-%s", sides[side]);
+		if (is_named(declarations, one, L"border"))
+			made = what ? border_word(value, what) : copy_text(value);
+		else if (what && is_named(declarations, one, group))
+			made = border_word(value, what);
+		else if (what && lstrlenW(what) < 16 && (wsprintfW(group, L"border-%s", what), is_named(declarations, one, group)))
+			made = side_of(value, side);
+	} else if (is_named(declarations, one, L"border")) {
+		made = border_word(value, word);
+	}
+	release_memory(value);
+	return made;
+}
+
+/* The last of several counts, whether it names the property or a group that has it. */
+WCHAR *style_value(const WCHAR *declarations, const WCHAR *property)
+{
+	declaration one;
+	WCHAR *found = NULL;
+	int at = 0;
+	while (declarations && next_declaration(declarations, &at, &one)) {
+		WCHAR *const value = is_named(declarations, &one, property) ? copy_part(declarations + one.value, one.value_length) :
+			share_of(declarations, &one, property);
+		if (value) {
+			release_memory(found);
+			found = value;
+		}
+	}
+	return found;
+}
