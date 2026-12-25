@@ -1348,6 +1348,10 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		data.dword();
 		data.dword();
 		const auto choice_at = data.dword(), union_at = data.pointer(), action_at = data.dword(), state_at = data.pointer();
+		data.pointer();
+		data.dword();
+		data.dword();
+		const auto settings_at = data.pointer();
 		const uint32_t action = call.load<uint32_t>(call[2] + action_at);
 		if (action == action_close) {
 			const auto handle = call.load_pointer(call[2] + state_at);
@@ -1375,8 +1379,17 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 			return;
 		}
 		const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-		auto result = verify_authenticode(bytes);
+		// WINTRUST_SIGNATURE_SETTINGS, which only a WINTRUST_DATA long enough to name it has: its size, the index of the signature to
+		// check, the flags, then the number of secondary signatures and the index of the one checked, for the program to read.
+		const auto settings = call.load<uint32_t>(call[2]) >= settings_at + width ? call.load_pointer(call[2] + settings_at) : 0;
+		constexpr uint32_t verify_specific = 1, count_secondary = 2;
+		const uint32_t flags = settings ? call.load<uint32_t>(settings + 8) : 0, index = flags & verify_specific ? call.load<uint32_t>(settings + 4) : 0;
+		auto result = verify_authenticode(bytes, index);
 		const uint32_t status = result.status;
+		if (flags & count_secondary)
+			call.store<uint32_t>(settings + 12, result.secondary);
+		if (settings && !status)
+			call.store<uint32_t>(settings + 16, index);
 		if (action == action_verify) {
 			auto state = std::make_shared<TrustState>();
 			state->result = std::move(result);
