@@ -169,3 +169,100 @@ static xact_engine_face *begin(void)
 	}
 	return engine;
 }
+
+static void want(xact_engine_face *engine, BYTE type, BYTE flags, int context, xact_wanted_notice *out)
+{
+	xact_wanted_notice wanted = {.type = type, .flags = flags, .cue_index = XACT_NONE, .wave_index = XACT_NONE, .context = (void *)(INT_PTR)context};
+	if (out)
+		*out = wanted;
+	CALL(engine, want_notice, &wanted);
+}
+static void want_all(xact_engine_face *engine)
+{
+	for (BYTE type = 1; type <= NOTICE_WAVE_BANK_INVALID; ++type)
+		if (type != 10 && type != 11)
+			want(engine, type, NOTICE_PERSISTS, 0, NULL);
+}
+
+static void test_begin(void)
+{
+	xact_engine_face *engine = new_engine();
+	xact_parameters parameters = {.look_ahead = 250};
+	xact_renderer renderer;
+	WAVEFORMATEXTENSIBLE format;
+	xact_sound_bank_face *bank = NULL;
+	xact_wave_bank_face *wave_bank = NULL;
+	xact_wanted_notice wanted = {.type = 1};
+	IUnknown *other;
+	WORD count = 0;
+	float value = -1;
+	note("faces: %08x", CALL(engine, query, &IID_IUnknown, (void **)&other));
+	note(" %08x", CALL(engine, query, &IID_IClassFactory, (void **)&other));
+	note("\n");
+	CALL(engine, release);
+	note("renderers: %08x", CALL(engine, renderer_count, &count));
+	note(" %d", count > 0);
+	note(" first %08x", CALL(engine, renderer_details, 0, &renderer));
+	note(" %d", renderer.is_default);
+	note(" past %08x\n", CALL(engine, renderer_details, count, &renderer));
+	note("before: format %08x", CALL(engine, mix_format, &format));
+	note(" sounds %08x", CALL(engine, sound_bank, sounds.data, sounds.size, 0, 0, &bank));
+	note(" waves %08x", CALL(engine, memory_wave_bank, waves.data, waves.size, 0, 0, &wave_bank));
+	note(" want %08x", CALL(engine, want_notice, &wanted));
+	note(" %08x", CALL(engine, unwant_notice, &wanted));
+	note(" category %d", CALL(engine, category, "Global"));
+	note(" variable %d", CALL(engine, variable_index, "v1"));
+	note(" value %08x", CALL(engine, set_variable, 0, 1));
+	note(" %08x", CALL(engine, get_variable, 0, &value));
+	note(" stop %08x", CALL(engine, stop, 0, 0));
+	note(" pause %08x", CALL(engine, pause, 0, TRUE));
+	note(" volume %08x", CALL(engine, set_volume, 0, 1));
+	note(" end %08x\n", CALL(engine, shut_down));
+	note("left %d\n", CALL(engine, release));
+	for (int trouble = 0; trouble < 8; ++trouble) {
+		static const char *const names[] = {"right", "magic", "version 47", "version 42", "tool", "sum", "platform", "cut"};
+		/* Those of Windows cannot begin again once something was wrong. */
+		engine = new_engine();
+		CopyMemory(&spare, &project, sizeof spare);
+		switch (trouble) {
+		case 1: spare.data[0] ^= 1; break;
+		case 2: spare.data[4] = 47; break;
+		case 3: spare.data[4] = 42; break;
+		case 4: spare.data[6] = 41; break;
+		case 5: spare.data[8] ^= 1; break;
+		case 6: spare.data[18] = 1; seal(&spare); break;
+		case 7: spare.size = 100;
+		}
+		parameters.settings = spare.data;
+		parameters.settings_size = spare.size;
+		const HRESULT status = CALL(engine, initialize, &parameters);
+		note("settings with %s: %08x", names[trouble], status);
+		if (SUCCEEDED(status)) {
+			note(" again %08x", CALL(engine, initialize, &parameters));
+			note(" end %08x", CALL(engine, shut_down));
+		}
+		note(" left %d\n", CALL(engine, release));
+	}
+}
+
+/* The engine and the voice of the program's own XAudio2 2.7. */
+static void test_own_audio(void)
+{
+	void **audio = NULL, *mastering = NULL;
+	xact_engine_face *const engine = new_engine();
+	HRESULT status = CoCreateInstance(&old_audio_id, NULL, CLSCTX_INPROC_SERVER, &old_audio_face, (void **)&audio);
+	note("own audio: %08x", status);
+	if (SUCCEEDED(status)) {
+		enum { INITIALIZE = 5, MASTERING = 10 };
+		void *const *const calls = *(void *const **)audio;
+		((HRESULT (WINAPI *)(void *, UINT32, UINT32))calls[INITIALIZE])(audio, 0, 0xffffffff);
+		note(" voice %08x", ((HRESULT (WINAPI *)(void *, void **, UINT32, UINT32, UINT32, UINT32, void *))calls[MASTERING])(audio, &mastering, 0, 0, 0, 0, NULL));
+		const xact_parameters parameters = {.look_ahead = 250, .audio = audio, .mastering = mastering};
+		note(" begin %08x", CALL(engine, initialize, &parameters));
+		note(" end %08x", CALL(engine, shut_down));
+		note(" left %d", CALL(engine, release));
+	}
+	note("\n");
+}
+
+/* ---- names and values ---- */
