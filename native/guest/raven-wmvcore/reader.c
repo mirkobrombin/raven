@@ -720,3 +720,80 @@ static HRESULT WINAPI more_protocol(advanced *face, WCHAR *to, DWORD *room)
 	WITH_FILM(of_advanced(face), give_text(self->film.source.stream && self->name ? L"http" : L"file", to, room));
 }
 static HRESULT WINAPI more_address(advanced *face, WCHAR *to, DWORD *room) { WITH_FILM(of_advanced(face), give_text(self->name ? self->name : L"", to, room)); }
+
+static HRESULT WINAPI more_start_marker(advanced *face, WORD index, QWORD duration, float rate, void *context)
+{
+	reader *const self = of_advanced(face);
+	const HRESULT status = entered(self);
+	QWORD time = 0;
+	BOOL found;
+	if (FAILED(status))
+		return status;
+	if ((found = index < self->film.header.marker_count))
+		time = self->film.header.markers[index].time;
+	LeaveCriticalSection(&self->lock);
+	return found ? reader_start(&self->face, time, duration, rate, context) : E_INVALIDARG;
+}
+static HRESULT WINAPI more_start_place(advanced *face, WORD number, void *from, void *duration, WMT_OFFSET_FORMAT format, float rate, void *context)
+{
+	if (!from)
+		return E_INVALIDARG;
+	if (format != WMT_OFFSET_FORMAT_100NS && format != WMT_OFFSET_FORMAT_100NS_APPROXIMATE)
+		return NS_E_INVALID_REQUEST;
+	return reader_start(&of_advanced(face)->face, *(const QWORD *)from, duration ? *(const QWORD *)duration : 0, rate, context);
+}
+
+static HRESULT WINAPI more_setting(advanced *face, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE *type, BYTE *value, WORD *length)
+{
+	WITH_FILM(of_advanced(face), film_setting(&self->film, number, name, type, value, length));
+}
+static HRESULT WINAPI more_set_setting(advanced *face, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE type, const BYTE *value, WORD length)
+{
+	WITH_FILM(of_advanced(face), film_set_setting(&self->film, number, name, type, value, length));
+}
+static HRESULT WINAPI more_preroll(advanced *face, QWORD from, QWORD duration, float rate) { WITH_FILM(of_advanced(face), S_OK); }
+static HRESULT WINAPI more_set_log(advanced *face, WINBOOL wanted) { return set_flag(&of_advanced(face)->log_id, wanted); }
+static HRESULT WINAPI more_log(advanced *face, WINBOOL *out) { return give_flag(&of_advanced(face)->log_id, out); }
+static HRESULT WINAPI more_nothing(advanced *face) { return S_OK; }
+static HRESULT WINAPI more_open(advanced *face, IStream *from, IWMReaderCallback *callback, void *context)
+{
+	return open(of_advanced(face), NULL, from, callback, context);
+}
+
+static HRESULT WINAPI more_languages(advanced *face, DWORD number, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 1;
+	return S_OK;
+}
+static HRESULT WINAPI more_language(advanced *face, DWORD number, WORD index, WCHAR *to, WORD *room)
+{
+	return IWMLanguageList_GetLanguageDetails(&of_advanced(face)->film.language_face, index, to, room);
+}
+static HRESULT WINAPI more_speed(advanced *face, double *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 1;
+	return S_OK;
+}
+static HRESULT WINAPI more_fast(advanced *face, WINBOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = FALSE;
+	return S_OK;
+}
+static HRESULT WINAPI more_log_word(advanced *face, const WCHAR *space, const WCHAR *name, const WCHAR *value) { return S_OK; }
+static HRESULT WINAPI more_hook(advanced *face, DWORD number, IWMPlayerHook *hook) { return S_OK; }
+static HRESULT WINAPI more_protect(advanced *face, BYTE *certificate, DWORD size, DWORD type, DWORD flags, BYTE *vector, DWORD *vector_size) { return E_NOTIMPL; }
+
+static const IWMReaderAdvanced6Vtbl advanced_table = {more_query, more_reference, more_release, more_set_clock, more_clock, more_time, more_set_manual,
+	more_manual, more_select, more_selected, more_set_calls, more_calls, more_set_stored, more_stored, more_set_own, more_own, more_set_own_stored,
+	more_own_stored, more_statistics, more_client, more_most, more_most_stored, more_late, more_set_mode, more_mode, more_buffered, more_downloaded,
+	more_saved, more_save, more_protocol, more_start_marker, more_setting, more_set_setting, more_preroll, more_set_log, more_log, more_nothing, more_open,
+	more_nothing, more_start_place, more_languages, more_language, more_speed, more_fast, more_log_word, more_nothing, more_can_save, more_cancel,
+	more_address, more_hook, more_protect};
+
+/* ---- the clock and the trial of a type ---- */
