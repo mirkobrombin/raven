@@ -555,3 +555,84 @@ static void add_lines(node *parent, node *before, const WCHAR *text)
 		}
 	}
 }
+
+static HRESULT put_inner_text(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	if (of(self)->tag->flags & TAG_VOID) {
+		SysFreeString(text);
+		return E_FAIL;
+	}
+	if (of(self)->tag->flags & TAG_RAW) {
+		put_text_content(self, value);
+	} else {
+		empty_node(of(self));
+		add_lines(of(self), NULL, text);
+	}
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT put_outer(object *self, VARIANT *value, BOOL markup)
+{
+	node *const one = of(self), *const parent = one->parent;
+	BSTR text;
+	if (!parent)
+		return E_FAIL;
+	text = text_of(value);
+	if (markup)
+		add_quietly(parent, one, text);
+	else
+		add_lines(parent, one, text);
+	node_remove(one);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT put_outer_markup(object *self, VARIANT *value) { return put_outer(self, value, TRUE); }
+static HRESULT put_outer_text(object *self, VARIANT *value) { return put_outer(self, value, FALSE); }
+
+static BOOL adjacent(node *one, const WCHAR *where, node **parent, node **before)
+{
+	const BOOL outside = !lstrcmpiW(where, L"beforeBegin") || !lstrcmpiW(where, L"afterEnd");
+	*parent = outside ? one->parent : one;
+	*before = !lstrcmpiW(where, L"beforeBegin") ? one : !lstrcmpiW(where, L"afterBegin") ? one->first : outside ? one->next : NULL;
+	return *parent && (outside || !lstrcmpiW(where, L"afterBegin") || !lstrcmpiW(where, L"beforeEnd"));
+}
+
+static HRESULT insert_adjacent(object *self, VARIANT *args, int count, VARIANT *out, int what)
+{
+	node *parent, *before;
+	BSTR where, text;
+	HRESULT status = E_INVALIDARG;
+	if (count < 2)
+		return DISP_E_BADPARAMCOUNT;
+	where = text_of(args);
+	if (adjacent(of(self), where, &parent, &before)) {
+		status = S_OK;
+		if (what == 2) {
+			node *const child = node_of(args + 1);
+			if (may_hold(parent, child)) {
+				give_node(out, child);
+				insert_and_run(parent, child, before);
+			} else {
+				status = E_INVALIDARG;
+			}
+		} else {
+			text = text_of(args + 1);
+			if (what)
+				add_lines(parent, before, text);
+			else
+				add_quietly(parent, before, text);
+			SysFreeString(text);
+		}
+	}
+	SysFreeString(where);
+	return status;
+}
+
+static HRESULT insert_markup(object *self, VARIANT *args, int count, VARIANT *out) { return insert_adjacent(self, args, count, out, 0); }
+static HRESULT insert_text(object *self, VARIANT *args, int count, VARIANT *out) { return insert_adjacent(self, args, count, out, 1); }
+static HRESULT insert_element(object *self, VARIANT *args, int count, VARIANT *out) { return insert_adjacent(self, args, count, out, 2); }
+
+/* ---- attributes by name ---- */
