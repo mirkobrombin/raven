@@ -90,3 +90,79 @@ static void add_number(writer *into, const WCHAR *name, LONG value)
 	wsprintfW(text, L"%d", value);
 	add_attribute(into, name, text);
 }
+
+/* A field whose name is none of XML gets another, and keeps its own beside it. */
+static BOOL is_plain(const WCHAR *name)
+{
+	const WCHAR *at;
+	if (!IsCharAlphaW(*name) && *name != '_')
+		return FALSE;
+	for (at = name; *at; ++at)
+		if (*at > 0x7e || (!IsCharAlphaNumericW(*at) && *at != '_' && *at != '-' && *at != '.'))
+			return FALSE;
+	return TRUE;
+}
+
+static void name_column(const column *of, int index, WCHAR *out, int room)
+{
+	if (is_plain(of->name) && lstrlenW(of->name) < room)
+		lstrcpyW(out, of->name);
+	else
+		wsprintfW(out, L"c%d", index);
+}
+
+static DataTypeEnum plain_type(DataTypeEnum type)
+{
+	switch ((int)type) {
+	case adChar: case adLongVarChar:
+		return adVarChar;
+	case adWChar: case adLongVarWChar: case adBSTR:
+		return adVarWChar;
+	case adBinary: case adLongVarBinary:
+		return adVarBinary;
+	}
+	return type;
+}
+
+static void add_column(writer *into, const column *of, int index)
+{
+	WCHAR name[64];
+	int each;
+	name_column(of, index, name, ARRAYSIZE(name));
+	add(into, L"\t\t<s:AttributeType");
+	add_attribute(into, L"name", name);
+	if (lstrcmpW(name, of->name))
+		add_attribute(into, L"rs:name", of->name);
+	add_number(into, L"rs:number", index + 1);
+	if (of->attributes & (adFldIsNullable | adFldMayBeNull))
+		add_attribute(into, L"rs:nullable", L"true");
+	if (of->attributes & adFldMayDefer)
+		add_attribute(into, L"rs:maydefer", L"true");
+	if (of->attributes & adFldUpdatable)
+		add_attribute(into, L"rs:write", L"true");
+	if (of->attributes & adFldUnknownUpdatable)
+		add_attribute(into, L"rs:writeunknown", L"true");
+	add_attribute(into, L"rs:basecatalog", of->base_catalog);
+	add_attribute(into, L"rs:baseschema", of->base_schema);
+	add_attribute(into, L"rs:basetable", of->base_table);
+	add_attribute(into, L"rs:basecolumn", of->base_name);
+	if (of->key)
+		add_attribute(into, L"rs:keycolumn", L"true");
+	if (of->automatic)
+		add_attribute(into, L"rs:autoincrement", L"true");
+	add(into, L">\r\n\t\t\t<s:datatype");
+	for (each = 0; each < (int)ARRAYSIZE(types) - 1 && types[each].type != plain_type(of->type); ++each)
+		;
+	add_attribute(into, L"dt:type", types[each].kind);
+	add_attribute(into, L"rs:dbtype", types[each].detail);
+	add_number(into, L"dt:maxLength", (LONG)of->size);
+	if (of->type == adNumeric || of->type == adDecimal || of->type == adVarNumeric)
+		add_number(into, L"rs:scale", of->scale);
+	if (of->precision && of->precision != 255)
+		add_number(into, L"rs:precision", of->precision);
+	if (of->attributes & adFldLong || of->type == adLongVarChar || of->type == adLongVarWChar || of->type == adLongVarBinary)
+		add_attribute(into, L"rs:long", L"true");
+	if (of->attributes & adFldFixed || of->type == adChar || of->type == adWChar || of->type == adBinary)
+		add_attribute(into, L"rs:fixedlength", L"true");
+	add(into, L"/>\r\n\t\t</s:AttributeType>\r\n");
+}
