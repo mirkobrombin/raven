@@ -878,3 +878,101 @@ void draw_page(document *page, HDC dc, const RECT *box, const RECT *clip)
 		html_draw(page->layout, dc, box->left - page->scroll_x, box->top - page->scroll_y, &part);
 	RestoreDC(dc, saved);
 }
+
+static void paint(document *page)
+{
+	PAINTSTRUCT paint;
+	RECT client, clip;
+	HDC dc, memory;
+	HBITMAP bitmap;
+	/* The layout comes first: it may show a scroll bar, which changes what is to be painted. */
+	update_layout(page);
+	dc = BeginPaint(page->window, &paint);
+	GetClientRect(page->window, &client);
+	clip = paint.rcPaint;
+	memory = CreateCompatibleDC(dc);
+	bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
+	if (memory && bitmap && !IsRectEmpty(&clip)) {
+		const HGDIOBJ old = SelectObject(memory, bitmap);
+		draw_page(page, memory, &client, &clip);
+		BitBlt(dc, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top, memory, clip.left, clip.top, SRCCOPY);
+		SelectObject(memory, old);
+	}
+	if (bitmap)
+		DeleteObject(bitmap);
+	if (memory)
+		DeleteDC(memory);
+	EndPaint(page->window, &paint);
+}
+
+/* ---- the window ---- */
+
+static LRESULT handle_message(document *page, UINT message, WPARAM word, LPARAM value)
+{
+	const HWND handle = page->window;
+	switch (message) {
+	case WM_PAINT:
+		paint(page);
+		return 0;
+	case WM_PRINTCLIENT: {
+		RECT client;
+		GetClientRect(handle, &client);
+		draw_page(page, (HDC)word, &client, &client);
+		return 0;
+	}
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_SIZE:
+		if (page->laying)
+			return 0;
+		refresh_view(page);
+		fire_simple(&page->view->base, L"resize");
+		return 0;
+	case WM_VSCROLL:
+	case WM_HSCROLL:
+		scroll_by_bar(page, message == WM_VSCROLL ? SB_VERT : SB_HORZ, LOWORD(word));
+		return 0;
+	case WM_MOUSEWHEEL: {
+		UINT lines = 3;
+		const int before = page->scroll_y;
+		SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+		scroll_view_to(page, page->scroll_x, page->scroll_y - MulDiv(GET_WHEEL_DELTA_WPARAM(word), lines == WHEEL_PAGESCROLL ? page->laid_height : (int)lines * LINE,
+			WHEEL_DELTA));
+		/* A frame that has nothing more to show lets the page around it move. */
+		if (page->scroll_y == before && page->outer && page->outer->window)
+			return SendMessageW(page->outer->window, message, word, value);
+		return 0;
+	}
+	case WM_MOUSEMOVE: {
+		TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE, handle};
+		TrackMouseEvent(&track);
+		if (update_layout(page) && html_hover(page->layout, (short)LOWORD(value) + page->scroll_x, (short)HIWORD(value) + page->scroll_y))
+			refresh_view(page);
+		hear_pointer(page, message, (short)LOWORD(value), (short)HIWORD(value), word);
+		return 0;
+	}
+	case WM_MOUSELEAVE:
+		if (page->layout && html_hover(page->layout, -1, -1))
+			refresh_view(page);
+		move_over(page, NULL, -1, -1);
+		return 0;
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONDBLCLK:
+		SetCapture(handle);
+		if (GetFocus() != handle)
+			SetFocus(handle);
+		/* fall through */
+	case WM_RBUTTONDOWN:
+	case WM_RBUTTONUP:
+	case WM_MBUTTONDOWN:
+	case WM_MBUTTONUP:
+		hear_pointer(page, message, (short)LOWORD(value), (short)HIWORD(value), word);
+		return 0;
+	case WM_LBUTTONUP:
+		if (GetCapture() == handle)
+			ReleaseCapture();
+		hear_pointer(page, message, (short)LOWORD(value), (short)HIWORD(value), word);
+		return 0;
+	case WM_SETCURSOR:
+		if ((HWND)word != handle || LOWORD(value) != HTCLIENT)
+			break;
