@@ -249,3 +249,94 @@ static BOOL in_folder(const WCHAR *folder, WCHAR *file)
 	lstrcpyW(file, path);
 	return TRUE;
 }
+
+BOOL WINAPI PathFindOnPathW(LPWSTR file, LPCWSTR *folders)
+{
+	WCHAR folder[MAX_PATH];
+	if (!file || !PathIsFileSpecW(file))
+		return FALSE;
+	for (; folders && *folders && **folders; ++folders)
+		if (in_folder(*folders, file))
+			return TRUE;
+	if ((GetSystemDirectoryW(folder, MAX_PATH) && in_folder(folder, file)) || (GetWindowsDirectoryW(folder, MAX_PATH) && in_folder(folder, file)))
+		return TRUE;
+	const DWORD size = GetEnvironmentVariableW(L"PATH", NULL, 0);
+	WCHAR *const all = size ? HeapAlloc(GetProcessHeap(), 0, size * sizeof *all) : NULL;
+	BOOL found = FALSE;
+	if (all && GetEnvironmentVariableW(L"PATH", all, size))
+		for (WCHAR *at = all; *at && !found;) {
+			WCHAR *end = at;
+			while (*end && *end != ';')
+				++end;
+			const BOOL last = !*end;
+			*end = 0;
+			if (end - at < MAX_PATH) {
+				lstrcpyW(folder, at);
+				PathUnquoteSpacesW(folder);
+				found = *folder && in_folder(folder, file);
+			}
+			at = last ? end : end + 1;
+		}
+	HeapFree(GetProcessHeap(), 0, all);
+	return found;
+}
+
+BOOL WINAPI PathFindOnPathA(LPSTR file, LPCSTR *folders)
+{
+	WCHAR text[MAX_PATH], (*const wide)[MAX_PATH] = HeapAlloc(GetProcessHeap(), 0, 32 * sizeof *wide);
+	const WCHAR *list[33];
+	int count = 0;
+	if (!file || !wide || !SHAnsiToUnicode(file, text, MAX_PATH)) {
+		HeapFree(GetProcessHeap(), 0, wide);
+		return FALSE;
+	}
+	for (; folders && folders[count] && *folders[count] && count < 32; ++count) {
+		SHAnsiToUnicode(folders[count], wide[count], MAX_PATH);
+		list[count] = wide[count];
+	}
+	list[count] = NULL;
+	const BOOL found = PathFindOnPathW(text, list);
+	HeapFree(GetProcessHeap(), 0, wide);
+	if (found)
+		SHUnicodeToAnsi(text, file, MAX_PATH);
+	return found;
+}
+
+/* ---- patterns ---- */
+
+static BOOL matches(const WCHAR *name, const WCHAR *pattern, const WCHAR *end)
+{
+	for (; pattern < end; ++pattern, ++name) {
+		if (*pattern == '*') {
+			while (pattern < end && *pattern == '*')
+				++pattern;
+			if (pattern == end)
+				return TRUE;
+			for (; *name; ++name)
+				if (matches(name, pattern, end))
+					return TRUE;
+			return matches(name, pattern, end);
+		}
+		if (!*name || (*pattern != '?' && CharUpperW((LPWSTR)(ULONG_PTR)*name) != CharUpperW((LPWSTR)(ULONG_PTR)*pattern)))
+			return FALSE;
+	}
+	return !*name;
+}
+
+HRESULT WINAPI PathMatchSpecExW(LPCWSTR name, LPCWSTR patterns, DWORD flags)
+{
+	if (!lstrcmpW(patterns, L"*.*"))
+		return S_OK;
+	do {
+		const WCHAR *end = patterns;
+		if (!(flags & PMSF_DONT_STRIP_SPACES))
+			while (*patterns == ' ')
+				++patterns;
+		while (*end && !(flags & PMSF_MULTIPLE && *end == ';'))
+			++end;
+		if (matches(name, patterns, end))
+			return S_OK;
+		patterns = *end ? end + 1 : end;
+	} while (*patterns);
+	return S_FALSE;
+}
