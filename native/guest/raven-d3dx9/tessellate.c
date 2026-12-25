@@ -325,3 +325,75 @@ static D3DXVECTOR3 toward(D3DXVECTOR3 from, D3DXVECTOR3 to, D3DXVECTOR3 normal)
 	const float height = (to.x - from.x) * normal.x + (to.y - from.y) * normal.y + (to.z - from.z) * normal.z;
 	return (D3DXVECTOR3){(2 * from.x + to.x - height * normal.x) / 3, (2 * from.y + to.y - height * normal.y) / 3, (2 * from.z + to.z - height * normal.z) / 3};
 }
+
+static void bend(const bender *own, const DWORD corners[3], bent_face *out)
+{
+	const D3DVERTEXELEMENT9 *const place = find_element(own->elements, D3DDECLUSAGE_POSITION, 0), *const normal = find_element(own->elements, D3DDECLUSAGE_NORMAL, 0);
+	for (UINT index = 0; index < 3; ++index) {
+		D3DXVECTOR4 value;
+		out->corners[index] = own->from + (size_t)corners[index] * own->size;
+		read_element(out->corners[index] + place->Offset, place->Type, &value);
+		out->place[index] = (D3DXVECTOR3){value.x, value.y, value.z};
+		read_element(out->corners[index] + normal->Offset, normal->Type, &value);
+		out->normal[index] = (D3DXVECTOR3){value.x, value.y, value.z};
+	}
+	const D3DXVECTOR3 *all[9];
+	for (UINT index = 0; index < 3; ++index) {
+		const UINT next = (index + 1) % 3;
+		const D3DXVECTOR3 a = out->place[index], b = out->place[next], n = out->normal[index], m = out->normal[next];
+		const D3DXVECTOR3 along = {b.x - a.x, b.y - a.y, b.z - a.z}, sum = {n.x + m.x, n.y + m.y, n.z + m.z};
+		const float square = D3DXVec3Dot(&along, &along), part = square > 0 ? 2 * D3DXVec3Dot(&along, &sum) / square : 0;
+		out->edges[index][0] = toward(a, b, n);
+		out->edges[index][1] = toward(b, a, m);
+		out->between[index] = (D3DXVECTOR3){(sum.x - part * along.x) / 2, (sum.y - part * along.y) / 2, (sum.z - part * along.z) / 2};
+		all[index * 2] = &out->edges[index][0];
+		all[index * 2 + 1] = &out->edges[index][1];
+		all[6 + index] = &out->place[index];
+	}
+	/* The middle lies half as far beyond the mean of the edges' points as that is from the mean of the corners. */
+	static const float weights[] = {0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, -1.0f / 6, -1.0f / 6, -1.0f / 6};
+	out->middle = weighted(all, weights, 9);
+}
+
+/* One more vertex at a place of a face, given by the share each corner has in it. */
+static DWORD put_bent(bender *own, const bent_face *of, const float share[3])
+{
+	const DWORD made = own->count++;
+	BYTE *const to = own->to + (size_t)made * own->size;
+	const float a = share[0], b = share[1], c = share[2];
+	for (const D3DVERTEXELEMENT9 *element = own->elements; element->Stream != 0xff; ++element) {
+		D3DXVECTOR4 value = {0, 0, 0, 0};
+		for (UINT index = 0; index < 3; ++index) {
+			D3DXVECTOR4 one;
+			read_element(of->corners[index] + element->Offset, element->Type, &one);
+			value = (D3DXVECTOR4){value.x + one.x * share[index], value.y + one.y * share[index], value.z + one.z * share[index], value.w + one.w * share[index]};
+		}
+		if (!element->UsageIndex && element->Usage == D3DDECLUSAGE_POSITION) {
+			const D3DXVECTOR3 *const points[] = {&of->place[0], &of->place[1], &of->place[2], &of->edges[0][0], &of->edges[0][1], &of->edges[1][0],
+				&of->edges[1][1], &of->edges[2][0], &of->edges[2][1], &of->middle};
+			const float weights[] = {a * a * a, b * b * b, c * c * c, 3 * a * a * b, 3 * a * b * b, 3 * b * b * c, 3 * b * c * c, 3 * c * c * a, 3 * c * a * a, 6 * a * b * c};
+			const D3DXVECTOR3 place = weighted(points, weights, 10);
+			value = (D3DXVECTOR4){place.x, place.y, place.z, 1};
+		} else if (own->quadratic && !element->UsageIndex && element->Usage == D3DDECLUSAGE_NORMAL) {
+			const D3DXVECTOR3 *const points[] = {&of->normal[0], &of->normal[1], &of->normal[2], &of->between[0], &of->between[1], &of->between[2]};
+			const float weights[] = {a * a, b * b, c * c, 2 * a * b, 2 * b * c, 2 * c * a};
+			const D3DXVECTOR3 normal = weighted(points, weights, 6);
+			value = (D3DXVECTOR4){normal.x, normal.y, normal.z, value.w};
+		}
+		write_element(to + element->Offset, element->Type, &value);
+	}
+	own->points[made] = made;
+	return made;
+}
+
+/* The vertices of a face lie in rows, from its first corner to the edge between the others. */
+static UINT row_place(UINT row, UINT column)
+{
+	return row * (row + 1) / 2 + column;
+}
+
+/* The vertex a number of steps from the first corner of an edge. */
+static UINT edge_place(UINT most, UINT edge, UINT step)
+{
+	return edge == 0 ? row_place(step, 0) : edge == 1 ? row_place(most, step) : row_place(most - step, most - step);
+}
