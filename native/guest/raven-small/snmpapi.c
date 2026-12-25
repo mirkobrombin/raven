@@ -168,3 +168,72 @@ EXPORT SNMPAPI WINAPI SnmpUtilOctetsCpy(AsnOctetString *to, AsnOctetString *from
 	to->dynamic = TRUE;
 	return SNMPAPI_NOERROR;
 }
+
+EXPORT SNMPAPI WINAPI SnmpUtilOctetsNCmp(AsnOctetString *one, AsnOctetString *other, UINT count)
+{
+	if (!one || !other)
+		return 0;
+	for (UINT index = 0; index < count && index < min(one->length, other->length); ++index)
+		if (one->stream[index] != other->stream[index])
+			return one->stream[index] - other->stream[index];
+	return 0;
+}
+
+EXPORT SNMPAPI WINAPI SnmpUtilOctetsCmp(AsnOctetString *one, AsnOctetString *other)
+{
+	INT order;
+	if (!one || !other)
+		return 0;
+	order = SnmpUtilOctetsNCmp(one, other, min(one->length, other->length));
+	return order ? order : one->length < other->length ? -1 : one->length > other->length;
+}
+
+EXPORT VOID WINAPI SnmpUtilOctetsFree(AsnOctetString *octets)
+{
+	if (!octets)
+		return;
+	if (octets->dynamic)
+		SnmpUtilMemFree(octets->stream);
+	octets->stream = NULL;
+	octets->length = 0;
+	octets->dynamic = FALSE;
+}
+
+/* ---- Values and bindings ---- */
+
+EXPORT SNMPAPI WINAPI SnmpUtilAsnAnyCpy(AsnAny *to, AsnAny *from)
+{
+	if (!to || !from)
+		return SNMPAPI_ERROR;
+	*to = *from;
+	switch (from->asnType) {
+	case ASN_OBJECTIDENTIFIER:
+		return SnmpUtilOidCpy(&to->asnValue.object, &from->asnValue.object);
+	case ASN_OCTETSTRING:
+	case ASN_BITS:
+	case ASN_SEQUENCE:
+	case ASN_IPADDRESS:
+	case ASN_OPAQUE:
+		return SnmpUtilOctetsCpy(&to->asnValue.string, &from->asnValue.string);
+	}
+	return SNMPAPI_NOERROR;
+}
+
+EXPORT VOID WINAPI SnmpUtilAsnAnyFree(AsnAny *any)
+{
+	if (!any)
+		return;
+	switch (any->asnType) {
+	case ASN_OBJECTIDENTIFIER:
+		SnmpUtilOidFree(&any->asnValue.object);
+		break;
+	case ASN_OCTETSTRING:
+	case ASN_BITS:
+	case ASN_SEQUENCE:
+	case ASN_IPADDRESS:
+	case ASN_OPAQUE:
+		SnmpUtilOctetsFree(&any->asnValue.string);
+		break;
+	}
+	any->asnType = ASN_NULL;
+}
