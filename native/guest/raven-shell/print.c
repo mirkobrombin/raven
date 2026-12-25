@@ -90,3 +90,95 @@ static void enable(HWND window, int id, BOOL enabled)
 	if (GetDlgItem(window, id))
 		EnableWindow(GetDlgItem(window, id), enabled);
 }
+
+void job_show(HWND window, Job *job)
+{
+	const DWORD flags = job->flags;
+	fill_printers(GetDlgItem(window, PRINTERS), &job->device);
+	show_device(window, job);
+	CheckDlgButton(window, TO_FILE, (flags & PD_PRINTTOFILE) != 0);
+	enable(window, TO_FILE, !(flags & PD_DISABLEPRINTTOFILE));
+	if (flags & PD_HIDEPRINTTOFILE && GetDlgItem(window, TO_FILE))
+		ShowWindow(GetDlgItem(window, TO_FILE), SW_HIDE);
+	enable(window, SELECTION, !(flags & PD_NOSELECTION));
+	enable(window, CURRENT_PAGE, !(flags & PD_NOCURRENTPAGE));
+	static const int pages[] = {PAGES, FROM, TO, stc2, stc3};
+	for (int index = 0; index < 5; ++index)
+		enable(window, pages[index], !(flags & PD_NOPAGENUMS));
+	if (!(flags & PD_NOPAGENUMS))
+		show_pages(window, job);
+	CheckRadioButton(window, ALL_PAGES, CURRENT_PAGE, flags & PD_PAGENUMS && !(flags & PD_NOPAGENUMS) ? PAGES :
+		flags & PD_SELECTION && !(flags & PD_NOSELECTION) ? SELECTION : flags & PD_CURRENTPAGE && !(flags & PD_NOCURRENTPAGE) ? CURRENT_PAGE : ALL_PAGES);
+	SetDlgItemInt(window, COPIES, job->copies ? job->copies : 1, FALSE);
+	CheckDlgButton(window, COLLATE, (flags & PD_COLLATE) != 0);
+	show_collated(window);
+}
+
+static BOOL wrong(HWND window, int id, const WCHAR *text)
+{
+	WCHAR title[64];
+	GetWindowTextW(GetAncestor(window, GA_ROOT), title, ARRAYSIZE(title));
+	MessageBoxW(window, text, title, MB_OK | MB_ICONEXCLAMATION);
+	SetFocus(GetDlgItem(window, id));
+	SendDlgItemMessageW(window, id, EM_SETSEL, 0, -1);
+	return FALSE;
+}
+
+static BOOL out_of_pages(HWND window, const Job *job)
+{
+	WCHAR text[160];
+	wsprintfW(text, L"This page number is not valid. Enter a number between %u and %u.", job->lowest, job->highest);
+	return wrong(window, FROM, text);
+}
+
+static BOOL within(const Job *job, const PRINTPAGERANGE *range)
+{
+	return range->nFromPage >= job->lowest && range->nFromPage <= job->highest && range->nToPage >= job->lowest && range->nToPage <= job->highest;
+}
+
+/* A number out of the text; the largest there is for one that is too large. */
+static BOOL read_number(const WCHAR **at, DWORD *value)
+{
+	const WCHAR *text = *at;
+	ULONGLONG number = 0;
+	while (*text == L' ')
+		++text;
+	if (*text < L'0' || *text > L'9')
+		return FALSE;
+	for (; *text >= L'0' && *text <= L'9'; ++text)
+		if (number <= 0xffffffff)
+			number = number * 10 + (*text - L'0');
+	while (*text == L' ')
+		++text;
+	*value = number > 0xffffffff ? 0xffffffff : (DWORD)number;
+	*at = text;
+	return TRUE;
+}
+
+/* Pages and ranges of them with commas in between, as in 1,3,5-12. */
+static BOOL take_ranges(HWND window, Job *job)
+{
+	WCHAR text[1024];
+	const WCHAR *at = text;
+	DWORD count = 0;
+	GetDlgItemTextW(window, FROM, text, ARRAYSIZE(text));
+	for (;; ++at) {
+		PRINTPAGERANGE one;
+		if (!read_number(&at, &one.nFromPage))
+			break;
+		one.nToPage = one.nFromPage;
+		if (*at == L'-' && (++at, !read_number(&at, &one.nToPage)))
+			break;
+		if (!within(job, &one))
+			return out_of_pages(window, job);
+		if (count == job->room)
+			return wrong(window, FROM, L"There are too many page ranges.");
+		job->ranges[count++] = one;
+		if (*at != L',' && *at != L';')
+			break;
+	}
+	if (*at || !count)
+		return wrong(window, FROM, L"Enter page numbers and/or page ranges separated by commas, such as 1,3,5-12.");
+	job->count = count;
+	return TRUE;
+}
