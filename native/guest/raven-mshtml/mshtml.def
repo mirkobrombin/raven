@@ -1,0 +1,14 @@
+LIBRARY mshtml.dll
+EXPORTS
+ CreateHTMLPropertyPage
+ DllCanUnloadNow PRIVATE
+ DllEnumClassObjects PRIVATE
+ DllGetClassObject PRIVATE
+ DllInstall PRIVATE
+ DllRegisterServer PRIVATE
+ DllUnregisterServer PRIVATE
+ MatchExactGetIDsOfNames
+ RunHTMLApplication
+ ShowHTMLDialog
+ ShowHTMLDialogEx
+ ShowModelessHTMLDialog
