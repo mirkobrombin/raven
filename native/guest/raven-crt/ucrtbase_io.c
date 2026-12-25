@@ -1097,64 +1097,32 @@ static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_fo
 			time_letter(to, letter);
 			continue;
 		}
-		switch (*++format) {
-		case 'Y': used = append_number(to, used, capacity, time->year + 1900, 4); break;
-		case 'y': used = append_number(to, used, capacity, (time->year + 1900) % 100, 2); break;
-		case 'm': used = append_number(to, used, capacity, time->mon + 1, 2); break;
-		case 'd': used = append_number(to, used, capacity, time->mday, 2); break;
-		case 'e': used = append_number(to, used, capacity, time->mday, time->mday < 10 ? 1 : 2); break;
-		case 'H': used = append_number(to, used, capacity, time->hour, 2); break;
-		case 'I': used = append_number(to, used, capacity, time->hour % 12 ? time->hour % 12 : 12, 2); break;
-		case 'M': used = append_number(to, used, capacity, time->min, 2); break;
-		case 'S': used = append_number(to, used, capacity, time->sec, 2); break;
-		case 'j': used = append_number(to, used, capacity, time->yday + 1, 3); break;
-		case 'p': used = append_text(to, used, capacity, time->hour < 12 ? "AM" : "PM", 2); break;
-		case 'a': used = append_text(to, used, capacity, day_names[time->wday % 7], 3); break;
-		case 'A': used = append_text(to, used, capacity, day_names[time->wday % 7], 32); break;
-		case 'b': case 'h': used = append_text(to, used, capacity, month_names[time->mon % 12], 3); break;
-		case 'B': used = append_text(to, used, capacity, month_names[time->mon % 12], 32); break;
-		case 'Z': used = append_text(to, used, capacity, "UTC", 3); break;
-		case 'z': used = append_text(to, used, capacity, "+0000", 5); break;
-		case 'F': used = format_time(to + used, capacity - used, "%Y-%m-%d", time) + used; break;
-		case 'T': used = format_time(to + used, capacity - used, "%H:%M:%S", time) + used; break;
-		case 'D': used = format_time(to + used, capacity - used, "%m/%d/%y", time) + used; break;
-		case 'c': used = format_time(to + used, capacity - used, "%a %b %e %H:%M:%S %Y", time) + used; break;
-		case 'x': used = format_time(to + used, capacity - used, "%m/%d/%y", time) + used; break;
-		case 'X': used = format_time(to + used, capacity - used, "%H:%M:%S", time) + used; break;
-		case '%': to[used++] = '%'; break;
-		default: to[used++] = '%'; if (used < capacity) to[used++] = *format; break;
-		}
+		letter = format ? (unsigned char)format[++at] : wide_format[++at];
+		const BOOL brief = letter == '#';
+		if (brief || letter == 'E' || letter == 'O')
+			letter = format ? (unsigned char)format[++at] : wide_format[++at];
+		if (!letter)
+			break;
+		time_part(to, letter, brief, time, older);
 	}
-	return used;
+	const size_t length = to->used < to->capacity ? to->used : 0;
+	if (to->wide)
+		to->wide[length] = 0;
+	else
+		to->bytes[length] = 0;
+	return length;
 }
 
 CRT size_t strftime(char *to, size_t capacity, const char *format, const void *time)
 {
-	size_t used;
-	if (!capacity)
-		return 0;
-	used = format_time(to, capacity, format, time);
-	if (used >= capacity) {
-		to[0] = 0;
-		return 0;
-	}
-	to[used] = 0;
-	return used;
+	TimeText text = {to, NULL, 0, capacity};
+	return time_text(&text, format, NULL, time, FALSE);
 }
 
 CRT size_t wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time)
 {
-	char narrow_format[256], narrow[512];
-	size_t length = wcsnlen(format, sizeof narrow_format - 1), used;
-	for (size_t at = 0; at < length; ++at)
-		narrow_format[at] = format[at] < 128 ? (char)format[at] : '?';
-	narrow_format[length] = 0;
-	used = strftime(narrow, sizeof narrow < capacity ? sizeof narrow : capacity, narrow_format, time);
-	if (!used && narrow[0] == 0 && length)
-		return 0;
-	for (size_t at = 0; at <= used && at < capacity; ++at)
-		to[at] = (unsigned char)narrow[at];
-	return used;
+	TimeText text = {NULL, to, 0, capacity};
+	return time_text(&text, NULL, format, time, FALSE);
 }
 
 /* ---- floating point ---- */
