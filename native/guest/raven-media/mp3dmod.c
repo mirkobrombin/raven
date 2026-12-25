@@ -259,3 +259,90 @@ static HRESULT WINAPI object_latency(IMediaObject *self, DWORD stream, REFERENCE
 static HRESULT WINAPI object_set_latency(IMediaObject *self, DWORD stream, REFERENCE_TIME most) { return (void)self, (void)stream, (void)most, E_NOTIMPL; }
 
 /* ---- the sounds ---- */
+
+static HRESULT WINAPI object_flush(IMediaObject *self)
+{
+	object *const mine = object_of(self);
+	EnterCriticalSection(&mine->lock);
+	restart(mine);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+static HRESULT WINAPI object_gap(IMediaObject *self, DWORD stream) { return stream ? DMO_E_INVALIDSTREAMINDEX : !ready(object_of(self)) ? DMO_E_TYPE_NOT_SET : S_OK; }
+static HRESULT WINAPI object_resources(IMediaObject *self) { return (void)self, S_OK; }
+static HRESULT WINAPI object_input_status(IMediaObject *self, DWORD stream, DWORD *flags)
+{
+	const object *const mine = object_of(self);
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!flags)
+		return E_POINTER;
+	if (!ready(mine))
+		return DMO_E_TYPE_NOT_SET;
+	*flags = mine->given ? 0 : DMO_INPUT_STATUSF_ACCEPT_DATA;
+	return S_OK;
+}
+
+static HRESULT WINAPI object_input(IMediaObject *self, DWORD stream, IMediaBuffer *buffer, DWORD flags, REFERENCE_TIME start, REFERENCE_TIME length)
+{
+	object *const mine = object_of(self);
+	HRESULT status = S_OK;
+	(void)length;
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!buffer)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	if (!ready(mine))
+		status = DMO_E_TYPE_NOT_SET;
+	else if (mine->given)
+		status = DMO_E_NOTACCEPTING;
+	else {
+		IMediaBuffer_AddRef(buffer);
+		mine->given = buffer;
+		mine->read = 0;
+		if (flags & DMO_INPUT_DATA_BUFFERF_TIME) {
+			mine->since = start;
+			mine->gone = 0;
+		}
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
+
+static BOOL hold(object *self, const BYTE *from, DWORD count)
+{
+	if (count > self->held_room - self->held_size) {
+		const DWORD room = self->held_size + count;
+		BYTE *const more = room < count ? NULL : self->held ? HeapReAlloc(GetProcessHeap(), 0, self->held, room) : HeapAlloc(GetProcessHeap(), 0, room);
+		if (!more)
+			return FALSE;
+		self->held = more;
+		self->held_room = room;
+	}
+	memcpy(self->held + self->held_size, from, count);
+	self->held_size += count;
+	return TRUE;
+}
+
+/* The sounds of the frame from the first one on, as the program wants them. */
+static BYTE *write_sounds(const object *self, const layer3_frame *frame, DWORD first, DWORD count, BYTE *out)
+{
+	const int wide = self->out.nChannels;
+	for (DWORD index = first; index < count; ++index)
+		for (int channel = 0; channel < wide; ++channel) {
+			const SHORT *const at = self->sounds + index * frame->channels;
+			const int value = wide < frame->channels ? (at[0] + at[1]) / 2 : at[min(channel, frame->channels - 1)];
+			if (self->out.wBitsPerSample == 32) {
+				const float real = value / 32768.0f;
+				memcpy(out, &real, sizeof real);
+			} else if (self->out.wBitsPerSample == 16)
+				memcpy(out, &(SHORT){(SHORT)value}, sizeof(SHORT));
+			else
+				*out = (BYTE)((value >> 8) + 128);
+			out += self->out.wBitsPerSample / 8;
+		}
+	return out;
+}
+
+static REFERENCE_TIME time_of(const object *self, ULONGLONG sounds) { return (REFERENCE_TIME)((sounds * 10000000 + self->out.nSamplesPerSec / 2) / self->out.nSamplesPerSec); }
