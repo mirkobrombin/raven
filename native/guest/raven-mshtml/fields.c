@@ -89,3 +89,97 @@ WCHAR *field_value(node *field)
 		return option_value(field);
 	return field->changed && field->value ? copy_text(field->value) : markup_value(field);
 }
+
+void set_field_value(node *field, const WCHAR *value)
+{
+	if (is_tag(field, L"select")) {
+		const int length = select_length(field);
+		int index;
+		for (index = 0; index < length; ++index) {
+			WCHAR *const own = option_value(select_option(field, index));
+			const BOOL same = own && !lstrcmpW(own, value);
+			release_memory(own);
+			if (same)
+				break;
+		}
+		set_select_index(field, index < length ? index : -1);
+		return;
+	}
+	if (is_check(field) || is_push(field) || has_type(field, L"hidden") || is_tag(field, L"button") || is_tag(field, L"option")) {
+		set_attribute(field, L"value", value);
+		return;
+	}
+	release_memory(field->value);
+	field->value = copy_text(value);
+	field->changed = TRUE;
+	if (field->control && !field->page->finding)
+		SetWindowTextW(field->control, value);
+	refresh_view(field->page);
+}
+
+BOOL field_checked(node *field) { return is_check(field) && (field->checked_set ? field->checked : attribute_of(field, L"checked") != NULL); }
+
+node *form_of(node *field)
+{
+	while (field && !is_tag(field, L"form"))
+		field = field->parent;
+	return field;
+}
+
+static node *top_of(node *one)
+{
+	while (one->parent)
+		one = one->parent;
+	return one;
+}
+
+void set_field_checked(node *field, BOOL checked)
+{
+	/* One radio button of a name is on within a form. */
+	if (checked && has_type(field, L"radio") && attribute_of(field, L"name")) {
+		node *const form = form_of(field), *const top = form ? form : top_of(field);
+		node *one;
+		for (one = top; one; one = node_after(one, top))
+			if (one != field && has_type(one, L"radio") && form_of(one) == form && attribute_of(one, L"name") &&
+				!lstrcmpiW(attribute_of(one, L"name"), attribute_of(field, L"name"))) {
+				one->checked = FALSE;
+				one->checked_set = TRUE;
+			}
+	}
+	field->checked = checked;
+	field->checked_set = TRUE;
+	refresh_view(field->page);
+}
+
+/* ---- lists ---- */
+
+node *select_option(const node *list, int index)
+{
+	node *one;
+	for (one = list->first; one && index >= 0; one = node_after(one, list))
+		if (is_tag(one, L"option") && !index--)
+			return one;
+	return NULL;
+}
+
+int select_length(const node *list)
+{
+	node *one;
+	int count = 0;
+	for (one = list->first; one; one = node_after(one, list))
+		count += is_tag(one, L"option");
+	return count;
+}
+
+static node *list_of(node *option)
+{
+	while (option && !is_tag(option, L"select"))
+		option = option->parent;
+	return option;
+}
+
+static int list_rows(const node *list)
+{
+	const WCHAR *const size = attribute_of(list, L"size");
+	return size && StrToIntW(size) > 0 ? StrToIntW(size) : attribute_of(list, L"multiple") ? 4 : 1;
+}
