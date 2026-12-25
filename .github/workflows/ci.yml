@@ -370,7 +370,8 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  # Windows.UI.Xaml starts from microsoft-ui-xaml, whose build needs Visual Studio: the only job on a Windows runner.
+  # Windows.UI.Xaml starts from microsoft-ui-xaml, and msvcp140.dll is Microsoft's public C++ library: both builds need Visual Studio, so
+  # this is the only job on a Windows runner.
   xaml:
     name: Provision ${{ matrix.component }}
     needs: [commits, files, licenses, scripts]
@@ -382,11 +383,22 @@ jobs:
         include:
           - component: xaml
             arch: x64
+            recipe: scripts/provision-xaml.py
+            patches: native/guest/raven-xaml/mux
           - component: xaml32
             arch: x86
+            recipe: scripts/provision-xaml.py
+            patches: native/guest/raven-xaml/mux
+          - component: cxx
+            arch: x64
+            recipe: scripts/provision-cxx.py
+          - component: cxx32
+            arch: x86
+            recipe: scripts/provision-cxx.py
     env:
       COMPONENT: ${{ matrix.component }}
       ARCH: ${{ matrix.arch }}
+      RECIPE: ${{ matrix.recipe }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -398,14 +410,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:\ci\components\${{ matrix.component }}
-          key: component-${{ matrix.component }}-${{ hashFiles('scripts/provision-xaml.py', 'native/guest/raven-xaml/mux/*.patch') }}
+          key: component-${{ matrix.component }}-${{ matrix.patches && hashFiles(matrix.recipe, format('{0}/*.patch', matrix.patches)) || hashFiles(matrix.recipe, 'testdata/native_loader/cxx_library_client.cpp') }}
 
       - name: Provision ${{ matrix.component }}
         if: steps.cache.outputs.cache-hit != 'true'
-        run: python scripts/provision-xaml.py --arch "$env:ARCH" --output "C:\ci\components\$env:COMPONENT"
+        run: python "$env:RECIPE" --arch "$env:ARCH" --output "C:\ci\components\$env:COMPONENT"
 
       # What a release ships beside the libraries: the source they were built from, at the pinned commit and with the same patches.
       - name: Keep the component's source
+        if: matrix.patches
         shell: bash
         run: python .github/scripts/xaml_source.py https://github.com/microsoft/microsoft-ui-xaml.git native/guest/raven-xaml/mux "C:/ci/components/$COMPONENT"
 
