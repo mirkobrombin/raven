@@ -267,3 +267,100 @@ static void finish(ITfContext *context, TfEditCookie cookie)
 	CALL(composition, Release);
 	composition = NULL;
 }
+
+static void properties(ITfContext *context, TfEditCookie cookie)
+{
+	ITfProperty *property = NULL;
+	ITfRange *range = NULL, *found = NULL;
+	IEnumTfRanges *all = NULL;
+	VARIANT value = {.vt = VT_ERROR};
+	GUID type;
+	ULONG count = 99;
+	LONG moved;
+	ITfCategoryMgr *categories = NULL;
+	TfGuidAtom atom = 0;
+	CoCreateInstance(&CLSID_TF_CategoryMgr, NULL, CLSCTX_INPROC_SERVER, &IID_ITfCategoryMgr, (void **)&categories);
+	CALL(categories, RegisterGUID, &own_attribute, &atom);
+	HRESULT result = CALL(context, GetProperty, &GUID_PROP_ATTRIBUTE, &property);
+	note(" | %x", result);
+	result = CALL(property, GetType, &type);
+	note(" %x %d", result, !!IsEqualGUID(&type, &GUID_PROP_ATTRIBUTE));
+	CALL(context, GetStart, cookie, &range);
+	result = CALL(property, GetValue, cookie, range, &value);
+	note(" | %x %d", result, value.vt);
+	value.vt = VT_I4;
+	value.lVal = (LONG)atom;
+	result = CALL(property, SetValue, cookie, range, &value);
+	note(" | empty %x", result);
+	CALL(range, ShiftEnd, cookie, 6, &moved, NULL);
+	result = CALL(property, SetValue, cookie, range, &value);
+	note(" | %x", result);
+	CALL(range, ShiftEnd, cookie, -3, &moved, NULL);
+	value.vt = VT_ERROR;
+	result = CALL(property, GetValue, cookie, range, &value);
+	note(" | %x %d %d", result, value.vt, value.lVal == (LONG)atom);
+	result = CALL(property, FindRange, cookie, range, &found, TF_ANCHOR_START);
+	note(" | %x", result);
+	extent("found", found);
+	if (found)
+		CALL(found, Release);
+	result = CALL(property, Clear, cookie, range);
+	note(" | %x", result);
+	result = CALL(property, EnumRanges, cookie, &all, NULL);
+	note(" | %x", result);
+	if (all) {
+		while (CALL(all, Next, 1, &found, &count) == S_OK) {
+			extent("part", found);
+			value.vt = VT_ERROR;
+			CALL(property, GetValue, cookie, found, &value);
+			note("=%d", value.vt);
+			CALL(found, Release);
+		}
+		CALL(all, Release);
+	}
+	CALL(range, Release);
+	CALL(property, Release);
+	CALL(categories, Release);
+}
+
+/* What several properties say along the text. */
+static void tracked(ITfContext *context, TfEditCookie cookie)
+{
+	const GUID *names[] = {&composing_property, &GUID_PROP_ATTRIBUTE};
+	ITfReadOnlyProperty *property = NULL;
+	IEnumTfRanges *all = NULL;
+	ITfRange *found = NULL, *whole = NULL;
+	LONG moved;
+	HRESULT result = CALL(context, TrackProperties, names, 2, NULL, 0, &property);
+	note(" | %x", result);
+	if (!property)
+		return;
+	result = CALL(property, EnumRanges, cookie, &all, NULL);
+	note(" | %x", result);
+	CALL(context, GetStart, cookie, &whole);
+	CALL(whole, ShiftEnd, cookie, 99, &moved, NULL);
+	result = CALL(property, EnumRanges, cookie, &all, whole);
+	note(" | %x", result);
+	CALL(whole, Release);
+	while (all && CALL(all, Next, 1, &found, NULL) == S_OK) {
+		VARIANT value = {.vt = VT_ERROR};
+		IEnumTfPropertyValue *list = NULL;
+		TF_PROPERTYVAL one;
+		extent("part", found);
+		result = CALL(property, GetValue, cookie, found, &value);
+		note("=%x %d", result, value.vt);
+		if (value.vt == VT_UNKNOWN && CALL(value.punkVal, QueryInterface, &IID_IEnumTfPropertyValue, (void **)&list) == S_OK) {
+			while (CALL(list, Next, 1, &one, NULL) == S_OK)
+				note(" %s%d", IsEqualGUID(&one.guidId, names[0]) ? "c" : "a", one.varValue.vt);
+			CALL(list, Release);
+		}
+		if (value.vt == VT_UNKNOWN)
+			CALL(value.punkVal, Release);
+		CALL(found, Release);
+	}
+	if (all)
+		CALL(all, Release);
+	CALL(property, Release);
+}
+
+/* ---- the services themselves ---- */
