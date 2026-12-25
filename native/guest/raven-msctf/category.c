@@ -273,3 +273,59 @@ static HRESULT WINAPI category_describe(ITfCategoryMgr *iface, REFCLSID class, R
 }
 
 static HRESULT WINAPI category_undescribe(ITfCategoryMgr *iface, REFCLSID class, REFGUID guid) { return drop_meaning(class, guid, L"Description"); }
+
+static HRESULT WINAPI category_description(ITfCategoryMgr *iface, REFGUID guid, BSTR *out)
+{
+	void *text;
+	DWORD size = 0;
+	if (!guid || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!get_meaning(guid, L"Description", REG_SZ, &text, &size))
+		return E_FAIL;
+	*out = SysAllocString(text);
+	FREE(text);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI category_set_number(ITfCategoryMgr *iface, REFCLSID class, REFGUID guid, DWORD number)
+{
+	return set_meaning(class, guid, L"DWORD", REG_DWORD, &number, sizeof number);
+}
+
+static HRESULT WINAPI category_drop_number(ITfCategoryMgr *iface, REFCLSID class, REFGUID guid) { return drop_meaning(class, guid, L"DWORD"); }
+
+static HRESULT WINAPI category_number(ITfCategoryMgr *iface, REFGUID guid, DWORD *out)
+{
+	void *data;
+	DWORD size = 0;
+	if (!guid || !out)
+		return E_INVALIDARG;
+	*out = 0;
+	if (!get_meaning(guid, L"DWORD", REG_DWORD, &data, &size))
+		return E_FAIL;
+	if (size == sizeof *out)
+		CopyMemory(out, data, sizeof *out);
+	FREE(data);
+	return S_OK;
+}
+
+/* ---- the object, which has no state ---- */
+
+static HRESULT WINAPI category_query(ITfCategoryMgr *iface, REFIID riid, void **out)
+{
+	static const interface_place places[] = {{&IID_IUnknown, 0}, {&IID_ITfCategoryMgr, 0}};
+	return find_interface(iface, places, COUNT(places), riid, out);
+}
+
+static ULONG WINAPI category_add(ITfCategoryMgr *iface) { return InterlockedIncrement(&objects) + 1; }
+static ULONG WINAPI category_release(ITfCategoryMgr *iface) { return InterlockedDecrement(&objects); }
+
+HRESULT create_categories(IUnknown *outer, REFIID riid, void **out)
+{
+	static ITfCategoryMgrVtbl methods = {category_query, category_add, category_release, category_register, category_unregister, category_of_item,
+		category_items, category_closest, category_describe, category_undescribe, category_description, category_set_number, category_drop_number,
+		category_number, category_atom, category_guid, category_same};
+	static ITfCategoryMgr own = {&methods};
+	return outer ? CLASS_E_NOAGGREGATION : category_query(&own, riid, out);
+}
