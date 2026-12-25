@@ -257,3 +257,45 @@ static PIDLIST_ABSOLUTE item_list(UINT kind, const void *item, const void *other
 		return NULL;
 	}
 }
+
+void WINAPI SHChangeNotify(LONG event, UINT flags, LPCVOID first, LPCVOID second)
+{
+	const UINT kind = flags & SHCNF_TYPE;
+	WCHAR paths[2][MAX_PATH];
+	BOOL named[2];
+	watched *places = NULL;
+	int count = 0;
+	/* Most of the time nobody has asked. */
+	if (!enter_table(FALSE))
+		return;
+	for (int index = 0; index < ROOM; ++index)
+		count += table_view->places[index].id && table_view->places[index].events & event;
+	if (count && (places = LocalAlloc(LMEM_FIXED, count * sizeof *places))) {
+		count = 0;
+		for (int index = 0; index < ROOM; ++index)
+			if (table_view->places[index].id && table_view->places[index].events & event)
+				places[count++] = table_view->places[index];
+	}
+	ReleaseMutex(table_guard);
+	if (!places)
+		return;
+	PIDLIST_ABSOLUTE lists[2] = {item_list(kind, first, second, FALSE), item_list(kind, second, NULL, TRUE)};
+	for (int index = 0; index < 2; ++index)
+		named[index] = kind != SHCNF_DWORD && lists[index] && raven_path_of_list(lists[index], paths[index]) && *paths[index];
+	for (int index = 0; index < count; ++index) {
+		BOOL told = FALSE;
+		/* A registration is told once, however many of its places the change is in. */
+		for (int before = 0; before < index; ++before)
+			told |= places[before].id == places[index].id;
+		if (told || !(places[index].sources & SHCNRF_ShellLevel))
+			continue;
+		for (int own = index; own < count && !told; ++own)
+			if (places[own].id == places[index].id && ((!named[0] && !named[1]) || (named[0] && looks_at(&places[own], paths[0])) || (named[1] && looks_at(&places[own], paths[1])))) {
+				tell(&places[own], event, (PCIDLIST_ABSOLUTE const *)lists, flags);
+				told = TRUE;
+			}
+	}
+	ILFree(lists[0]);
+	ILFree(lists[1]);
+	LocalFree(places);
+}
