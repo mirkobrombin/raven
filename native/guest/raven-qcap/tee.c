@@ -71,3 +71,99 @@ static void drop_all(output *self)
 	}
 	self->last = &self->first;
 }
+
+static DWORD WINAPI pass_on(void *argument)
+{
+	output *const self = argument;
+	const pin *const input = self->pin.owner->pins[0];
+	EnterCriticalSection(&self->lock);
+	for (;;) {
+		entry *const now = self->first;
+		HRESULT status = S_OK;
+		if (self->leaving)
+			break;
+		if (!now) {
+			SleepConditionVariableCS(&self->changed, &self->lock, INFINITE);
+			continue;
+		}
+		if (!(self->first = now->next))
+			self->last = &self->first;
+		self->busy = TRUE;
+		const BOOL refused = self->refused;
+		LeaveCriticalSection(&self->lock);
+		if (now->what == ENDED)
+			deliver_end(&self->pin);
+		else if (now->what == SEGMENT)
+			deliver_segment(&self->pin, input->start, input->stop, input->rate);
+		else if (!refused)
+			status = self->shows ? show(self, now->sample) : deliver(&self->pin, now->sample);
+		free_entry(now);
+		EnterCriticalSection(&self->lock);
+		self->busy = FALSE;
+		if (status != S_OK)
+			self->refused = TRUE;
+		WakeAllConditionVariable(&self->changed);
+	}
+	LeaveCriticalSection(&self->lock);
+	return 0;
+}
+
+static HRESULT hand(output *self, what kind, IMediaSample *sample)
+{
+	HRESULT status = S_FALSE;
+	entry *const made = LocalAlloc(LPTR, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->what = kind;
+	EnterCriticalSection(&self->lock);
+	if (self->thread && !self->leaving && !(self->refused && kind == SAMPLE)) {
+		if ((made->sample = sample))
+			IMediaSample_AddRef(sample);
+		*self->last = made;
+		self->last = &made->next;
+		WakeAllConditionVariable(&self->changed);
+		status = S_OK;
+	}
+	LeaveCriticalSection(&self->lock);
+	if (status != S_OK)
+		LocalFree(made);
+	return status;
+}
+
+/* ---- the input ---- */
+
+static BOOL input_accepts(pin *self, const AM_MEDIA_TYPE *type) { return (void)self, !same(&type->majortype, &GUID_NULL); }
+
+/* The stream goes on while one output takes it. */
+static HRESULT hand_all(filter *self, what kind, IMediaSample *sample)
+{
+	HRESULT status = S_FALSE;
+	for (ULONG index = 0; index < outputs(self); ++index)
+		if (output_at(self, index)->pin.peer && hand(output_at(self, index), kind, sample) == S_OK)
+			status = S_OK;
+	return status;
+}
+
+static HRESULT input_receive(pin *self, IMediaSample *sample) { return hand_all(self->owner, SAMPLE, sample); }
+static HRESULT input_ended(pin *self) { return hand_all(self->owner, ENDED, NULL), S_OK; }
+static void input_segment(pin *self) { hand_all(self->owner, SEGMENT, NULL); }
+
+static void input_flush(pin *self, BOOL begins)
+{
+	for (ULONG index = 0; index < outputs(self->owner); ++index) {
+		output *const to = output_at(self->owner, index);
+		if (!begins) {
+			EnterCriticalSection(&to->lock);
+			while (to->busy)
+				SleepConditionVariableCS(&to->changed, &to->lock, INFINITE);
+			to->refused = FALSE;
+			LeaveCriticalSection(&to->lock);
+		}
+		deliver_flush(&to->pin, begins);
+		if (begins) {
+			EnterCriticalSection(&to->lock);
+			drop_all(to);
+			LeaveCriticalSection(&to->lock);
+		}
+	}
+}
