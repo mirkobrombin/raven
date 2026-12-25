@@ -493,3 +493,101 @@ static document *find_frame(document *page, const WCHAR *name)
 		}
 	return NULL;
 }
+
+static void go(document *page, WCHAR *address)
+{
+	const WCHAR *const hash = StrChrW(address, '#');
+	const int length = hash ? (int)(hash - address) : 0;
+	IWebBrowser2 *browser = NULL;
+	if (!StrCmpNIW(address, L"javascript:", 11)) {
+		WCHAR *const text = copy_text(address + 11);
+		VARIANT value;
+		if (text) {
+			UrlUnescapeW(text, NULL, NULL, URL_UNESCAPE_INPLACE);
+			/* A script that gives text gives the next page. */
+			if (SUCCEEDED(evaluate(page, L"JScript", text, &value))) {
+				if (value.vt == VT_BSTR)
+					load_text(page, value.bstrVal, NULL);
+				VariantClear(&value);
+			} else {
+				run_script(page, L"JScript", text, 0);
+			}
+		}
+		release_memory(text);
+		return;
+	}
+	if (hash && page->address && StrCSpnW(page->address, L"#") == length && !StrCmpNIW(page->address, address, length)) {
+		node *const place = find_by_id(page, hash + 1, TRUE);
+		release_memory(page->address);
+		page->address = copy_text(address);
+		if (place)
+			scroll_into_view(place, TRUE);
+		else if (!hash[1])
+			scroll_view_to(page, 0, 0);
+		fire_simple(&page->view->base, L"hashchange");
+		return;
+	}
+	if (page->outer) {
+		load_now(page, address);
+		return;
+	}
+	if (SUCCEEDED(site_service(page, &IID_IWebBrowserApp, &IID_IWebBrowser2, (void **)&browser))) {
+		VARIANT where, none;
+		VariantInit(&none);
+		give_text(&where, address);
+		IWebBrowser2_Navigate2(browser, &where, &none, &none, &none, &none);
+		VariantClear(&where);
+		IWebBrowser2_Release(browser);
+		return;
+	}
+	/* A program that shows a page but is no browser has its links opened by one, unless it says otherwise. */
+	if (page->site) {
+		DOCHOSTUIINFO info = {sizeof info};
+		if (!page->host_ui || FAILED(IDocHostUIHandler_GetHostInfo(page->host_ui, &info)) || !(info.dwFlags & DOCHOSTUIFLAG_ENABLE_INPLACE_NAVIGATION)) {
+			ShellExecuteW(page->window, L"open", address, NULL, NULL, SW_SHOWNORMAL);
+			return;
+		}
+	}
+	load_now(page, address);
+}
+
+void navigate(document *page, const WCHAR *address, const WCHAR *target)
+{
+	WCHAR *whole = join_address(page, address);
+	document *top = page, *where = page;
+	if (!whole)
+		return;
+	while (top->outer)
+		top = top->outer;
+	if (top->host_ui && StrCmpNIW(whole, L"javascript:", 11)) {
+		LPWSTR other = NULL;
+		if (IDocHostUIHandler_TranslateUrl(top->host_ui, 0, whole, &other) == S_OK && other) {
+			release_memory(whole);
+			whole = copy_text(other);
+		}
+		CoTaskMemFree(other);
+	}
+	if (target && *target && lstrcmpiW(target, L"_self")) {
+		if (!lstrcmpiW(target, L"_top"))
+			where = top;
+		else if (!lstrcmpiW(target, L"_parent"))
+			where = page->outer ? page->outer : page;
+		else if (*target == '_' || !(where = find_frame(top, target))) {
+			IWebBrowser2 *browser = NULL;
+			if (SUCCEEDED(site_service(top, &IID_IWebBrowserApp, &IID_IWebBrowser2, (void **)&browser))) {
+				VARIANT text, none, flags;
+				VariantInit(&none);
+				give_text(&text, whole);
+				give_number(&flags, navOpenInNewWindow);
+				IWebBrowser2_Navigate2(browser, &text, &flags, &none, &none, &none);
+				VariantClear(&text);
+				IWebBrowser2_Release(browser);
+			} else {
+				ShellExecuteW(top->window, L"open", whole, NULL, NULL, SW_SHOWNORMAL);
+			}
+			release_memory(whole);
+			return;
+		}
+	}
+	do_later(where, go, whole);
+}
