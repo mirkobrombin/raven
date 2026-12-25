@@ -332,3 +332,97 @@ static void complete(const draw *owner, DDSURFACEDESC2 *about)
 	if (!(about->dwFlags & DDSD_CKSRCBLT))
 		about->ddckCKSrcBlt = (DDCOLORKEY){0};
 }
+
+HRESULT create_surface(draw *owner, const DDSURFACEDESC2 *wanted, int version, void **out)
+{
+	DDSURFACEDESC2 about = *wanted;
+	const HRESULT judged = judge(owner, &about);
+	if (FAILED(judged))
+		return judged;
+	complete(owner, &about);
+	DWORD sides = 0;
+	if (about.ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP) {
+		sides = about.ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP_ALLFACES;
+		about.ddsCaps.dwCaps2 = (about.ddsCaps.dwCaps2 & ~(DWORD)DDSCAPS2_CUBEMAP_ALLFACES) | DDSCAPS2_CUBEMAP_POSITIVEX;
+	}
+	surface *const made = new_surface(owner, &about, version);
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	made->sides = sides;
+	keep_surface(made);
+	HRESULT status;
+	if (about.dwFlags & DDSD_LPSURFACE && about.lpSurface && about.ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY) {
+		made->store.bits = about.lpSurface;
+		made->store.pitch = about.lPitch;
+		made->store.size = block_bytes(&about.ddpfPixelFormat) ? (int)about.dwLinearSize : about.lPitch * (int)about.dwHeight;
+		describe_pixels(made);
+		status = DD_OK;
+	} else {
+		status = add_pixels(made);
+	}
+	if (SUCCEEDED(status))
+		status = add_levels(made);
+	if (SUCCEEDED(status))
+		status = add_sides(made);
+	if (SUCCEEDED(status) && about.ddsCaps.dwCaps & DDSCAPS_FLIP)
+		status = add_chain(made, about.dwBackBufferCount);
+	if (SUCCEEDED(status)) {
+		if (about.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
+			owner->primary = made;
+		*out = surface_face(made, version);
+	}
+	drop_surface(made);
+	return status;
+}
+
+/* Another surface of the same memory. */
+HRESULT duplicate_surface(surface *from, int version, void **out)
+{
+	*out = NULL;
+	if (from->about.ddsCaps.dwCaps & (DDSCAPS_PRIMARYSURFACE | DDSCAPS_FLIP | DDSCAPS_COMPLEX) || from->root != from)
+		return DDERR_CANTDUPLICATE;
+	surface *const made = new_surface(from->owner, &from->about, version);
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	HRESULT status = share_pixels(&made->store, &from->store);
+	if (SUCCEEDED(status)) {
+		*out = surface_face(made, version);
+	} else {
+		keep_surface(made);
+		drop_surface(made);
+	}
+	return status;
+}
+
+/* ---- the screen's mode ---- */
+
+void lose_primary(draw *owner)
+{
+	if (!owner->primary)
+		return;
+	owner->primary->lost = TRUE;
+	for (surface *at = owner->primary->back; at && at != owner->primary; at = at->back)
+		at->lost = TRUE;
+}
+
+/* Gives a surface of the former mode the size and the format of the present one. */
+HRESULT restore_surface(surface *self)
+{
+	DDSURFACEDESC2 mode;
+	if (!self->lost)
+		return DD_OK;
+	current_mode(self->owner, &mode);
+	if (mode.dwWidth != self->about.dwWidth || mode.dwHeight != self->about.dwHeight || mode.ddpfPixelFormat.dwRGBBitCount != self->about.ddpfPixelFormat.dwRGBBitCount)
+		return DDERR_WRONGMODE;
+	self->lost = FALSE;
+	return DD_OK;
+}
+
+/* ---- lists ---- */
+
+static BOOL alike(const DDSURFACEDESC2 *a, const DDSURFACEDESC2 *like)
+{
+	return (!(like->dwFlags & DDSD_WIDTH) || a->dwWidth == like->dwWidth) && (!(like->dwFlags & DDSD_HEIGHT) || a->dwHeight == like->dwHeight) &&
+		(!(like->dwFlags & DDSD_CAPS) || (a->ddsCaps.dwCaps & like->ddsCaps.dwCaps) == like->ddsCaps.dwCaps) &&
+		(!(like->dwFlags & DDSD_PIXELFORMAT) || same_format(&a->ddpfPixelFormat, &like->ddpfPixelFormat));
+}
