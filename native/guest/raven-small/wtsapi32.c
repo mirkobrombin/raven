@@ -347,3 +347,99 @@ static BOOL query(HANDLE server, DWORD session, WTS_INFO_CLASS kind, void **out,
 		if (wide) {
 			const WTSCLIENTW client = {{0}};
 			return give(out, size, &client, sizeof client, FALSE, wide);
+		} else {
+			const WTSCLIENTA client = {{0}};
+			return give(out, size, &client, sizeof client, FALSE, wide);
+		}
+	case WTSConfigInfo:
+		if (wide) {
+			WTSCONFIGINFOW info = {1};
+			COPY_NAME(info.LogonUserName, user);
+			COPY_NAME(info.LogonDomain, domain);
+			return give(out, size, &info, sizeof info, FALSE, wide);
+		} else {
+			WTSCONFIGINFOA info = {1};
+			COPY_NAME(info.LogonUserName, user);
+			COPY_NAME(info.LogonDomain, domain);
+			return give(out, size, &info, sizeof info, FALSE, wide);
+		}
+	case WTSIdleTime: case WTSLogonTime: case WTSIncomingBytes: case WTSOutgoingBytes: case WTSIncomingFrames: case WTSOutgoingFrames:
+	case WTSValidationInfo: case WTSSessionAddressV4:
+		return fail(ERROR_NOT_SUPPORTED);
+	default:
+		return fail(ERROR_INVALID_PARAMETER);
+	}
+}
+
+EXPORT BOOL WINAPI WTSQuerySessionInformationW(HANDLE server, DWORD session, WTS_INFO_CLASS kind, LPWSTR *out, DWORD *size)
+{
+	return query(server, session, kind, (void **)out, size, TRUE);
+}
+
+EXPORT BOOL WINAPI WTSQuerySessionInformationA(HANDLE server, DWORD session, WTS_INFO_CLASS kind, LPSTR *out, DWORD *size)
+{
+	return query(server, session, kind, (void **)out, size, FALSE);
+}
+
+EXPORT BOOL WINAPI WTSQueryUserToken(ULONG session, HANDLE *token)
+{
+	HANDLE own;
+	if (!token)
+		return fail(ERROR_INVALID_PARAMETER);
+	*token = NULL;
+	if (session != active())
+		return fail(session ? ERROR_CTX_WINSTATION_NOT_FOUND : ERROR_NO_TOKEN);
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &own))
+		return FALSE;
+	const BOOL made = DuplicateTokenEx(own, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenPrimary, token);
+	CloseHandle(own);
+	return made;
+}
+
+EXPORT BOOL WINAPI WTSLogoffSession(HANDLE server, DWORD session, BOOL wait)
+{
+	return here(server) && (session == WTS_CURRENT_SESSION || session == own_session() ? ExitWindowsEx(EWX_LOGOFF, 0) : fail(ERROR_FILE_NOT_FOUND));
+}
+
+EXPORT BOOL WINAPI WTSShutdownSystem(HANDLE server, DWORD how)
+{
+	const UINT kinds[] = {EWX_LOGOFF, EWX_SHUTDOWN, EWX_REBOOT, EWX_POWEROFF};
+	for (int at = 3; here(server) && at >= 0; --at)
+		if (how & 1 << at)
+			return ExitWindowsEx(kinds[at], 0);
+	return !how;
+}
+
+/* The console's session is not one that can be left or taken from elsewhere. */
+EXPORT BOOL WINAPI WTSDisconnectSession(HANDLE server, DWORD session, BOOL wait) { return fail(ERROR_NOT_SUPPORTED); }
+EXPORT BOOL WINAPI WTSConnectSessionW(ULONG session, ULONG target, PWSTR password, BOOL wait) { return fail(ERROR_CTX_WINSTATION_NOT_FOUND); }
+EXPORT BOOL WINAPI WTSConnectSessionA(ULONG session, ULONG target, PSTR password, BOOL wait) { return fail(ERROR_CTX_WINSTATION_NOT_FOUND); }
+EXPORT BOOL WINAPI WTSStartRemoteControlSessionW(LPWSTR server, ULONG session, BYTE key, USHORT modifiers) { return fail(ERROR_NOT_SUPPORTED); }
+EXPORT BOOL WINAPI WTSStartRemoteControlSessionA(LPSTR server, ULONG session, BYTE key, USHORT modifiers) { return fail(ERROR_NOT_SUPPORTED); }
+EXPORT BOOL WINAPI WTSStopRemoteControlSession(ULONG session) { return fail(ERROR_NOT_SUPPORTED); }
+EXPORT BOOL WINAPI WTSEnableChildSessions(BOOL enable) { return !enable || fail(ERROR_NOT_SUPPORTED); }
+
+EXPORT BOOL WINAPI WTSIsChildSessionsEnabled(BOOL *enabled)
+{
+	if (!enabled)
+		return fail(ERROR_INVALID_PARAMETER);
+	*enabled = FALSE;
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI WTSGetChildSessionId(ULONG *session) { return fail(ERROR_NOT_FOUND); }
+
+/* Sessions stay as they are: the wait ends only when it is called off, which this thread cannot do to itself. */
+EXPORT BOOL WINAPI WTSWaitSystemEvent(HANDLE server, DWORD mask, DWORD *events)
+{
+	if (!events)
+		return fail(ERROR_INVALID_PARAMETER);
+	*events = WTS_EVENT_NONE;
+	if (!here(server))
+		return FALSE;
+	if (mask & WTS_EVENT_FLUSH)
+		return TRUE;
+	while (SleepEx(INFINITE, TRUE) == WAIT_IO_COMPLETION)
+		;
+	return FALSE;
+}
