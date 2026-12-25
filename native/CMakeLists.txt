@@ -5081,7 +5081,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(vulkan_bridge_test vulkan_pe_fixture raven-bootstrap)
             add_test(NAME native_vulkan_contract COMMAND vulkan_bridge_test
                 $<TARGET_FILE:raven-bootstrap> ${VULKAN_FIXTURES}/client.exe)
-            set_tests_properties(native_vulkan_contract PROPERTIES TIMEOUT 20 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+            set_tests_properties(native_vulkan_contract PROPERTIES TIMEOUT 40 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
                 ENVIRONMENT RAVEN_VULKAN_INPROCESS=0)
             add_test(NAME native_vulkan_cli COMMAND raven --run-process --execution=native ${VULKAN_FIXTURES}/client.exe)
             set_tests_properties(native_vulkan_cli PROPERTIES TIMEOUT 20

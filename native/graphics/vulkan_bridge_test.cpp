@@ -26,7 +26,8 @@ int main(int argc, char **argv)
 		raven::ModuleSet modules;
 		const auto base = raven::PEImage(bytes).image_base;
 		auto &entry = modules.add("client.exe", std::move(bytes), base);
-		const auto executed = raven::run_native_process(modules, entry, argv[1], std::chrono::seconds(5));
+		// The first use of a graphics driver on a machine reads some hundreds of megabytes from its disk.
+		const auto executed = raven::run_native_process(modules, entry, argv[1], std::chrono::seconds(30));
 		check(executed.stop == raven::NativeStop::returned && executed.value == 0, "compiled Vulkan workflow failed");
 		const auto field = [&]<typename T>(const std::string &name) {
 			T value{};
