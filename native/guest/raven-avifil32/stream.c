@@ -276,3 +276,83 @@ void *stream_format(IAVIStream *stream, LONG position, LONG *size)
 	drop(format);
 	return NULL;
 }
+
+/* ---- Streams that can be edited ---- */
+
+static IAVIEditStream *editing(IAVIStream *stream)
+{
+	IAVIEditStream *edit = NULL;
+	if (stream)
+		IAVIStream_QueryInterface(stream, &IID_IAVIEditStream, (void **)&edit);
+	return edit;
+}
+
+#define EDIT(call) \
+	IAVIEditStream *const edit = editing(stream); \
+	HRESULT status; \
+	if (!edit) \
+		return stream ? AVIERR_UNSUPPORTED : AVIERR_BADHANDLE; \
+	status = edit->lpVtbl->call; \
+	edit->lpVtbl->Release(edit); \
+	return status
+
+EXPORT HRESULT WINAPI EditStreamCut(PAVISTREAM stream, LONG *start, LONG *length, PAVISTREAM *out) { EDIT(Cut(edit, start, length, out)); }
+EXPORT HRESULT WINAPI EditStreamCopy(PAVISTREAM stream, LONG *start, LONG *length, PAVISTREAM *out) { EDIT(Copy(edit, start, length, out)); }
+EXPORT HRESULT WINAPI EditStreamPaste(PAVISTREAM stream, LONG *position, LONG *length, PAVISTREAM from, LONG start, LONG end)
+{
+	EDIT(Paste(edit, position, length, from, start, end));
+}
+EXPORT HRESULT WINAPI EditStreamClone(PAVISTREAM stream, PAVISTREAM *out) { EDIT(Clone(edit, out)); }
+EXPORT HRESULT WINAPI EditStreamSetInfoW(PAVISTREAM stream, LPAVISTREAMINFOW info, LONG size) { EDIT(SetInfo(edit, info, size)); }
+
+EXPORT HRESULT WINAPI EditStreamSetInfoA(PAVISTREAM stream, LPAVISTREAMINFOA info, LONG size)
+{
+	AVISTREAMINFOW wide;
+	if (!info || size < (LONG)sizeof *info)
+		return AVIERR_BADSIZE;
+	widen_info(info, &wide);
+	return EditStreamSetInfoW(stream, &wide, sizeof wide);
+}
+
+EXPORT HRESULT WINAPI EditStreamSetNameW(PAVISTREAM stream, LPCWSTR name)
+{
+	AVISTREAMINFOW info;
+	HRESULT status;
+	if (!name)
+		return AVIERR_BADPARAM;
+	if (FAILED(status = AVIStreamInfoW(stream, &info, sizeof info)))
+		return status;
+	lstrcpynW(info.szName, name, ARRAYSIZE(info.szName));
+	return EditStreamSetInfoW(stream, &info, sizeof info);
+}
+
+EXPORT HRESULT WINAPI EditStreamSetNameA(PAVISTREAM stream, LPCSTR name)
+{
+	WCHAR wide[64];
+	if (!name)
+		return AVIERR_BADPARAM;
+	wide[63] = 0;
+	MultiByteToWideChar(CP_ACP, 0, name, -1, wide, 63);
+	return EditStreamSetNameW(stream, wide);
+}
+
+/* The names of older programs, which are the ANSI ones. */
+#undef AVIFileOpen
+#undef AVIFileInfo
+#undef AVIFileCreateStream
+#undef AVIStreamInfo
+#undef AVIStreamOpenFromFile
+#undef EditStreamSetInfo
+#undef EditStreamSetName
+EXPORT HRESULT WINAPI AVIFileOpen(PAVIFILE *out, LPCSTR path, UINT mode, LPCLSID handler) { return AVIFileOpenA(out, path, mode, handler); }
+EXPORT HRESULT WINAPI AVIFileInfo(PAVIFILE file, LPAVIFILEINFOA info, LONG size) { return AVIFileInfoA(file, info, size); }
+EXPORT HRESULT WINAPI AVIFileCreateStream(PAVIFILE file, PAVISTREAM *out, AVISTREAMINFOA *info) { return AVIFileCreateStreamA(file, out, info); }
+EXPORT HRESULT WINAPI AVIStreamInfo(PAVISTREAM stream, LPAVISTREAMINFOA info, LONG size) { return AVIStreamInfoA(stream, info, size); }
+EXPORT HRESULT WINAPI AVIStreamOpenFromFile(PAVISTREAM *out, LPCSTR path, DWORD type, LONG number, UINT mode, CLSID *handler)
+{
+	return AVIStreamOpenFromFileA(out, path, type, number, mode, handler);
+}
+EXPORT HRESULT WINAPI EditStreamSetInfo(PAVISTREAM stream, LPAVISTREAMINFOA info, LONG size) { return EditStreamSetInfoA(stream, info, size); }
+EXPORT HRESULT WINAPI EditStreamSetName(PAVISTREAM stream, LPCSTR name) { return EditStreamSetNameA(stream, name); }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
