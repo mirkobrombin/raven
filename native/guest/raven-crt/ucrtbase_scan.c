@@ -95,3 +95,100 @@ typedef struct {
 	/* The first byte of a character of two, while its second is awaited. */
 	int lead;
 } scan_target;
+
+/* Stores a character in the width of the target; false when there is no room for it and for what must follow. */
+static int scan_store(scan_target *to, const scan_source *from, int c, size_t after)
+{
+	char bytes[2] = {(char)c};
+	wchar_t wide = (wchar_t)c;
+	int length = 1;
+	if (to->narrow) {
+		if (from->wide && c >= 0x80 && (length = WideCharToMultiByte(CP_ACP, 0, &wide, 1, bytes, 2, NULL, NULL)) <= 0) {
+			bytes[0] = '?';
+			length = 1;
+		}
+		if (to->written + (size_t)length + after > to->room)
+			return 0;
+		for (int at = 0; at < length; ++at)
+			to->narrow[to->written++] = bytes[at];
+	} else if (to->wide) {
+		if (!from->wide && (to->lead || c >= 0x80)) {
+			if (!to->lead && IsDBCSLeadByte((BYTE)c)) {
+				to->lead = c;
+				return 1;
+			}
+			if (to->lead) {
+				bytes[0] = (char)to->lead;
+				bytes[1] = (char)c;
+				length = 2;
+				to->lead = 0;
+			}
+			if (MultiByteToWideChar(CP_ACP, 0, bytes, length, &wide, 1) != 1)
+				wide = L'?';
+		}
+		if (to->written + 1 + after > to->room)
+			return 0;
+		to->wide[to->written++] = wide;
+	}
+	return 1;
+}
+
+static void scan_finish(scan_target *to)
+{
+	if (to->narrow)
+		to->narrow[to->written] = 0;
+	else if (to->wide)
+		to->wide[to->written] = 0;
+}
+
+/* A text that does not fit leaves an empty one. */
+static void scan_empty(scan_target *to)
+{
+	to->written = 0;
+	if (to->room)
+		scan_finish(to);
+}
+
+static void store_integer(void *to, int bytes, unsigned long long value)
+{
+	switch (bytes) {
+	case 1: *(char *)to = (char)value; break;
+	case 2: *(short *)to = (short)value; break;
+	case 8: *(long long *)to = (long long)value; break;
+	default: *(int *)to = (int)value; break;
+	}
+}
+
+/* ---- numbers ---- */
+
+static int read_integer(scan_source *from, int base, int width, unsigned long long *out)
+{
+	unsigned long long value = 0;
+	int negative = 0, digits = 0, digit;
+	const int sign = scan_look(from);
+	if (width && (sign == '-' || sign == '+')) {
+		negative = sign == '-';
+		scan_take(from);
+		--width;
+	}
+	if ((base == 0 || base == 16) && width && scan_look(from) == '0') {
+		scan_take(from);
+		--width;
+		++digits;
+		if (width && (scan_look(from) == 'x' || scan_look(from) == 'X')) {
+			scan_take(from);
+			--width;
+			digits = 0;
+			base = 16;
+		} else if (!base)
+			base = 8;
+	}
+	if (!base)
+		base = 10;
+	for (; width && (digit = scan_digit(scan_look(from), base)) >= 0; --width, ++digits) {
+		value = value * (unsigned)base + (unsigned)digit;
+		scan_take(from);
+	}
+	*out = negative ? 0 - value : value;
+	return digits;
+}
