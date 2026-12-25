@@ -607,3 +607,101 @@ static HRESULT read_part(loading *own, ID3DXFileData *child, loaded_mesh *out)
 	}
 	return D3D_OK;
 }
+
+HRESULT load_mesh_object(ID3DXFileData *of, DWORD flags, IDirect3DDevice9 *device, BOOL skins, loaded_mesh *out)
+{
+	static const D3DVERTEXELEMENT9 end = D3DDECL_END();
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE] = {{0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0}};
+	loading own = {0};
+	SIZE_T children = 0;
+	UINT count = 1;
+	WORD offset = 12;
+	GUID kind;
+	memset(out, 0, sizeof *out);
+	if (!of || !device)
+		return D3DERR_INVALIDCALL;
+	of->lpVtbl->GetType(of, &kind);
+	if (!IsEqualGUID(&kind, &X_Mesh))
+		return E_FAIL;
+	HRESULT result = read_places(&own, of);
+	of->lpVtbl->GetChildren(of, &children);
+	for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+		ID3DXFileData *child;
+		if (FAILED(result = of->lpVtbl->GetChild(of, index, &child)))
+			break;
+		result = read_part(&own, child, out);
+		child->lpVtbl->Release(child);
+	}
+	if (SUCCEEDED(result) && skins)
+		result = read_bones(of, own.vertices, &out->skin);
+	if (SUCCEEDED(result))
+		result = split_vertices(&own);
+	if (SUCCEEDED(result)) {
+		if (own.normals) {
+			UINT kept = 0;
+			declaration[count++] = (D3DVERTEXELEMENT9){0, offset, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0};
+			offset += 12;
+			/* The normals of the faces count before those of the declared data. */
+			for (UINT index = 0; index < own.column_count; ++index)
+				if (own.columns[index].element.Usage != D3DDECLUSAGE_NORMAL || own.columns[index].element.UsageIndex)
+					own.columns[kept++] = own.columns[index];
+			own.column_count = kept;
+		}
+		for (UINT index = 0; index < own.column_count; ++index) {
+			declaration[count] = own.columns[index].element;
+			declaration[count++].Offset = offset;
+			offset += (WORD)element_size(own.columns[index].element.Type);
+		}
+		declaration[count] = end;
+		result = D3DXCreateMesh(own.triangles, own.new_vertices, (flags & 0x1ffff) | (own.new_vertices > 0xffff ? D3DXMESH_32BIT : 0), declaration, device,
+			&out->mesh);
+	}
+	if (SUCCEEDED(result))
+		result = fill_mesh(&own, out->mesh, declaration);
+	if (SUCCEEDED(result))
+		result = give_adjacency(&own, out);
+	if (SUCCEEDED(result) && out->skin) {
+		result = out->skin->lpVtbl->SetDeclaration(out->skin, declaration);
+		if (SUCCEEDED(result) && own.new_vertices != own.vertices)
+			result = out->skin->lpVtbl->Remap(out->skin, own.new_vertices, own.origins);
+	}
+	end_loading(&own);
+	if (FAILED(result))
+		free_loaded(out);
+	return result;
+}
+
+/* Hands over what the caller wants; the rest goes. */
+static HRESULT hand_over(loaded_mesh *own, ID3DXBuffer **adjacency, ID3DXBuffer **materials, ID3DXBuffer **effects, DWORD *count, ID3DXSkinInfo **skin,
+	ID3DXMesh **mesh)
+{
+#define HAND(to, field) do { if (to) { *(to) = own->field; own->field = NULL; } } while (0)
+	if (count)
+		*count = own->material_count;
+	HAND(adjacency, adjacency);
+	HAND(materials, materials);
+	HAND(effects, effects);
+	HAND(skin, skin);
+	HAND(mesh, mesh);
+#undef HAND
+	free_loaded(own);
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXLoadSkinMeshFromXof(ID3DXFileData *of, DWORD flags, IDirect3DDevice9 *device, ID3DXBuffer **adjacency, ID3DXBuffer **materials,
+	ID3DXBuffer **effects, DWORD *count, ID3DXSkinInfo **skin, ID3DXMesh **mesh)
+{
+	loaded_mesh own;
+	if (!mesh)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = load_mesh_object(of, flags, device, skin != NULL, &own);
+	return FAILED(result) ? result : hand_over(&own, adjacency, materials, effects, count, skin, mesh);
+}
+
+HRESULT WINAPI D3DXLoadMeshFromXof(ID3DXFileData *of, DWORD flags, IDirect3DDevice9 *device, ID3DXBuffer **adjacency, ID3DXBuffer **materials,
+	ID3DXBuffer **effects, DWORD *count, ID3DXMesh **mesh)
+{
+	return D3DXLoadSkinMeshFromXof(of, flags, device, adjacency, materials, effects, count, NULL, mesh);
+}
+
+/* ---- all the meshes of a file as one ---- */
