@@ -298,8 +298,73 @@ std::vector<InstalledFamily> installed_font_families()
 std::vector<InstalledFamily> installed_font_faces(std::u16string_view name)
 {
 	std::lock_guard lock(font_mutex);
-	FT_Face face = nullptr;
-	if (bytes.empty() || !freetype() || FT_New_Memory_Face(library, bytes.data(), FT_Long(bytes.size()), 0, &face))
+	scan_fonts();
+	std::vector<InstalledFamily> faces;
+	for_each_enumerated([&](const InstalledFamily &face) {
+		if (equal_fold(face.name, name) && std::none_of(faces.begin(), faces.end(), [&](const auto &other) { return other.weight == face.weight && other.italic == face.italic; }))
+			faces.push_back(face);
+	});
+	return faces;
+}
+
+namespace {
+
+// With the fonts held: they keep the face alive.
+const LibraryFace *find_face(std::u16string_view name, uint32_t weight, bool italic, bool added_only)
+{
+	// The name of a face for vertical text begins with an at sign, and a LOGFONT holds the first characters of a long name alone.
+	if (name.starts_with(u'@'))
+		name.remove_prefix(1);
+	if (name.empty())
+		return nullptr;
+	const LibraryFace *best = nullptr;
+	int best_distance = 0;
+	const auto consider = [&](const LibraryFace &face) {
+		const auto is = [name](std::u16string_view own) { return equal_fold(own.substr(0, 31), name.substr(0, 31)); };
+		const bool family = is(face.family.name);
+		if (!family && !is(face.full))
+			return;
+		const int distance = (family ? 0 : 5000) + (face.source.italic != italic ? 1000 : 0) + std::abs(int(face.source.weight) - int(weight ? weight : 400));
+		if (!best || distance < best_distance) {
+			best = &face;
+			best_distance = distance;
+		}
+	};
+	for (const auto &font : added_fonts)
+		for (const auto &face : font.faces)
+			consider(face);
+	if (!best && !added_only) {
+		scan_fonts();
+		for (const auto &face : scanned_faces)
+			consider(face);
+	}
+	return best;
+}
+
+}
+
+std::optional<FontSource> find_font_source(std::u16string_view name, uint32_t weight, bool italic, bool added_only)
+{
+	std::lock_guard lock(font_mutex);
+	const auto *face = find_face(name, weight, italic, added_only);
+	return face ? std::optional(face->source) : std::nullopt;
+}
+
+std::optional<InstalledFamily> find_font_family(std::u16string_view name)
+{
+	std::lock_guard lock(font_mutex);
+	const auto *face = find_face(name, 400, false, false);
+	return face ? std::optional(face->family) : std::nullopt;
+}
+
+uint32_t font_library_state() { return library_state.load(std::memory_order_acquire); }
+
+namespace {
+
+// The faces of a font file or of its bytes, with how many there are; those of fixed sizes are counted and never drawn.
+uint32_t open_faces(const FontSource &source, std::vector<LibraryFace> &faces)
+{
+	if (!freetype())
 		return 0;
 	const auto faces = uint32_t(face->num_faces);
 	FT_Done_Face(face);
