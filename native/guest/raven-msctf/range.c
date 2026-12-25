@@ -509,3 +509,27 @@ static ITfRangeACPVtbl range_methods = {range_ITfRangeACP_iface_query, range_ITf
 	range_set_text, range_formatted, range_embedded, range_embed, range_shift_start, range_shift_end, range_start_to, range_end_to, range_start_region,
 	range_end_region, range_empty, range_collapse, range_equal_start, range_equal_end, range_compare_start, range_compare_end, range_may_insert,
 	range_gravity, range_set_gravity, range_clone, range_context, range_extent, range_set_extent};
+
+HRESULT create_range(context *owner, LONG from, LONG to, range **out)
+{
+	*out = NULL;
+	range *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (range){{&range_methods}, 1, owner, from, to, TF_GRAVITY_BACKWARD, TF_GRAVITY_FORWARD, owner->ranges, &owner->ranges};
+	if (owner->ranges)
+		owner->ranges->place = &self->next;
+	owner->ranges = self;
+	CALL(&owner->ITfContext_iface, AddRef);
+	InterlockedIncrement(&objects);
+	*out = self;
+	return S_OK;
+}
+
+range *range_of(const context *owner, ITfRange *iface)
+{
+	if (!iface || (const void *)iface->lpVtbl != (const void *)&range_methods)
+		return NULL;
+	range *const self = self_of((ITfRangeACP *)iface);
+	return self->owner == owner ? self : NULL;
+}
