@@ -186,3 +186,73 @@ HRESULT make_light(void **out)
 /* ---- viewports ---- */
 
 view *view_of(void *from) { return from ? ((face *)from)->owner : NULL; }
+
+static HRESULT WINAPI view_query(void *self, REFIID iid, void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	/* The versions only add functions at the end, so one table serves them all. */
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDirect3DViewport) || IsEqualIID(iid, &IID_IDirect3DViewport2) || IsEqualIID(iid, &IID_IDirect3DViewport3) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&((face *)self)->held);
+	return S_OK;
+}
+static ULONG WINAPI view_reference(void *self) { return InterlockedIncrement(&((face *)self)->held); }
+static void drop_light(view *from, light **at)
+{
+	light *const gone = *at;
+	*at = gone->next;
+	gone->next = NULL;
+	gone->on = NULL;
+	light_release(&gone->face);
+}
+static ULONG WINAPI view_release(void *self)
+{
+	view *const gone = view_of(self);
+	const LONG left = InterlockedDecrement(&gone->face.held);
+	if (left)
+		return left;
+	ENTER;
+	while (gone->lights)
+		drop_light(gone, &gone->lights);
+	if (gone->depth)
+		drop_surface(gone->depth);
+	LEAVE;
+	release(gone);
+	return 0;
+}
+static HRESULT WINAPI view_initialize(void *self, IDirect3D *space) { return DDERR_ALREADYINITIALIZED; }
+
+/* The program sees what it asks for in the volume of the structure it gave, whose depths become the whole range of the depth buffer. */
+void view_volume(const view *from, D3DMATRIX *out)
+{
+	const D3DVIEWPORT2 *const about = &from->about;
+	const float near_z = from->old ? 0 : about->dvMinZ, deep = from->old ? 1 : about->dvMaxZ - about->dvMinZ;
+	const float wide = about->dvClipWidth ? about->dvClipWidth : 2, high = about->dvClipHeight ? about->dvClipHeight : 2, thick = deep ? deep : 1;
+	const float values[16] = {2 / wide, 0, 0, 0, 0, 2 / high, 0, 0, 0, 0, 1 / thick, 0, -(about->dvClipX * 2 / wide + 1), 1 - about->dvClipY * 2 / high, -near_z / thick, 1};
+	memcpy(out, values, sizeof values);
+}
+
+void use_view(device *self, view *with)
+{
+	self->current = with;
+	if (!with)
+		return;
+	set_view(self, &(D3DVIEWPORT7){with->about.dwX, with->about.dwY, with->about.dwWidth, with->about.dwHeight, 0, 1});
+	send_lights(with);
+}
+void leave_view(view *from)
+{
+	device *const on = from->on;
+	view **at = &on->views;
+	while (*at && *at != from)
+		at = &(*at)->next;
+	if (*at)
+		*at = from->next;
+	if (on->current == from)
+		on->current = NULL;
+	from->next = NULL;
+	from->on = NULL;
+	view_release(&from->face);
+}
