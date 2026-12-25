@@ -247,3 +247,80 @@ static void add_record(writer *into, const table *of, const record *row)
 		add_row(into, of, row->now, NULL);
 	}
 }
+
+HRESULT save_recordset(recordset *self, IStream *into)
+{
+	const table *const of = self->data;
+	writer out = {0};
+	HRESULT status;
+	BOOL there;
+	int index;
+	if (FAILED(status = recordset_reach(self, 0x7fffffff, &there)))
+		return status;
+	table_describe(self->data);
+	add(&out, L"<xml xmlns:s='uuid:BDC6E3F0-6DA3-11d1-A2A3-00AA00C14882'\r\n\txmlns:dt='uuid:C2F41010-65B3-11d1-A29F-00AA00C14882'\r\n"
+		L"\txmlns:rs='urn:schemas-microsoft-com:rowset'\r\n\txmlns:z='#RowsetSchema'>\r\n<s:Schema id='RowsetSchema'>\r\n"
+		L"\t<s:ElementType name='row' content='eltOnly' rs:updatable='true'>\r\n");
+	for (index = 0; index < of->column_count; ++index)
+		add_column(&out, of->columns + index, index);
+	add(&out, L"\t\t<s:extends type='rs:rowbase'/>\r\n\t</s:ElementType>\r\n</s:Schema>\r\n<rs:data>\r\n");
+	for (index = 0; index < self->view.count; ++index)
+		add_record(&out, of, of->records[self->view.order[index]]);
+	/* Those that wait to be deleted are in no view. */
+	for (index = 0; index < of->count; ++index)
+		if (of->records[index]->removed && of->records[index]->status == adRecDeleted)
+			add_record(&out, of, of->records[index]);
+	add(&out, L"</rs:data>\r\n</xml>\r\n");
+	status = out.failed ? E_OUTOFMEMORY : S_OK;
+	if (SUCCEEDED(status) && !stream_take_text(into, out.text, (UINT)out.length)) {
+		const int length = WideCharToMultiByte(CP_UTF8, 0, out.text, (int)out.length, NULL, 0, NULL, NULL);
+		char *const bytes = allocate(max(length, 1));
+		ULONG written = 0;
+		if (bytes) {
+			WideCharToMultiByte(CP_UTF8, 0, out.text, (int)out.length, bytes, length, NULL, NULL);
+			status = IStream_Write(into, bytes, length, &written);
+			if (SUCCEEDED(status) && written != (ULONG)length)
+				status = fail(adErrWriteFile);
+			release_memory(bytes);
+		} else {
+			status = E_OUTOFMEMORY;
+		}
+	}
+	release_memory(out.text);
+	return status;
+}
+
+/* reading */
+
+typedef struct {
+	table *into;
+	/* What each column is called in the rows. */
+	WCHAR **names;
+	int name_count;
+	/* What the rows that come are: new, deleted, changed, or what a changed one was. */
+	LONG state;
+	BOOL original;
+	record *changed;
+} loader;
+
+static BOOL is_true(const WCHAR *text) { return !lstrcmpiW(text, L"true") || !lstrcmpW(text, L"1"); }
+
+static void set_copy(WCHAR **into, const WCHAR *text)
+{
+	release_memory(*into);
+	*into = copy_text(text);
+}
+
+static HRESULT begin_column(loader *self, const WCHAR *name)
+{
+	WCHAR **const grown = allocate((self->name_count + 1) * sizeof *grown);
+	HRESULT status;
+	if (!grown)
+		return E_OUTOFMEMORY;
+	CopyMemory(grown, self->names, self->name_count * sizeof *grown);
+	release_memory(self->names);
+	self->names = grown;
+	if (FAILED(status = table_column(self->into, name, adVarWChar, 0, 0)))
+		return status;
+	return (grown[self->name_count++] = copy_text(name)) ? S_OK : E_OUTOFMEMORY;
+}
