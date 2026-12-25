@@ -149,3 +149,99 @@ void criteria_free(criteria *self)
 }
 
 static criteria *read_either(reader *from);
+
+static criteria *read_test(reader *from)
+{
+	criteria *made;
+	skip_spaces(&from->at);
+	if (*from->at == '(') {
+		if (from->depth > 64)
+			return NULL;
+		++from->at;
+		++from->depth;
+		made = read_either(from);
+		--from->depth;
+		skip_spaces(&from->at);
+		if (made && *from->at == ')') {
+			++from->at;
+			return made;
+		}
+		criteria_free(made);
+		return NULL;
+	}
+	if (!(made = allocate(sizeof *made)))
+		return NULL;
+	if ((made->column = read_column(from->over, &from->at)) >= 0 && read_operation(&from->at, &made->what) && read_value(&from->at, &made->value)) {
+		column as = from->over->columns[made->column];
+		VARIANT fitted;
+		if (made->what == TEST_LIKE)
+			return V_VT(&made->value) == VT_BSTR || SUCCEEDED(VariantChangeType(&made->value, &made->value, 0, VT_BSTR)) ? made : (criteria_free(made), NULL);
+		as.size = 0;
+		if (SUCCEEDED(fit_value(&as, &made->value, &fitted))) {
+			VariantClear(&made->value);
+			made->value = fitted;
+			return made;
+		}
+	}
+	criteria_free(made);
+	return NULL;
+}
+
+static criteria *join(operation what, criteria *left, criteria *right)
+{
+	criteria *const made = left && right ? allocate(sizeof *made) : NULL;
+	if (!made) {
+		criteria_free(left);
+		criteria_free(right);
+		return NULL;
+	}
+	made->what = what;
+	made->left = left;
+	made->right = right;
+	return made;
+}
+
+static criteria *read_both(reader *from)
+{
+	criteria *made = read_test(from);
+	while (made && read_word(&from->at, L"AND"))
+		made = join(BOTH, made, read_test(from));
+	return made;
+}
+
+static criteria *read_either(reader *from)
+{
+	criteria *made = read_both(from);
+	while (made && read_word(&from->at, L"OR"))
+		made = join(EITHER, made, read_both(from));
+	return made;
+}
+
+HRESULT criteria_parse(const table *over, const WCHAR *text, criteria **out)
+{
+	reader from = {over, text, 0};
+	*out = read_either(&from);
+	skip_spaces(&from.at);
+	if (*out && !*from.at)
+		return S_OK;
+	criteria_free(*out);
+	*out = NULL;
+	return fail(adErrInvalidArgument);
+}
+
+int compare_values(const VARIANT *one, const VARIANT *other)
+{
+	const BOOL none = V_VT(one) == VT_NULL || V_VT(one) == VT_EMPTY, neither = V_VT(other) == VT_NULL || V_VT(other) == VT_EMPTY;
+	HRESULT found;
+	if (none || neither)
+		return neither - none;
+	if (V_VT(one) == VT_BSTR && V_VT(other) == VT_BSTR)
+		return CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, V_BSTR(one), SysStringLen(V_BSTR(one)), V_BSTR(other), SysStringLen(V_BSTR(other))) - CSTR_EQUAL;
+	if (V_VT(one) == (VT_ARRAY | VT_UI1) && V_VT(other) == (VT_ARRAY | VT_UI1)) {
+		const ULONG first = V_ARRAY(one)->rgsabound[0].cElements, second = V_ARRAY(other)->rgsabound[0].cElements;
+		const int order = memcmp(V_ARRAY(one)->pvData, V_ARRAY(other)->pvData, min(first, second));
+		return order ? order : first < second ? -1 : first > second;
+	}
+	found = VarCmp((VARIANT *)one, (VARIANT *)other, LOCALE_USER_DEFAULT, 0);
+	return found == (HRESULT)VARCMP_LT ? -1 : found == (HRESULT)VARCMP_GT ? 1 : 0;
+}
