@@ -93,3 +93,31 @@ static BOOL write_looks(const SHFOLDERCUSTOMSETTINGS *looks, const WCHAR *file, 
 	}
 	return done;
 }
+
+/* A folder whose file counts is marked read-only, and the file is hidden from users. */
+HRESULT WINAPI SHGetSetFolderCustomSettings(LPSHFOLDERCUSTOMSETTINGS looks, PCWSTR folder, DWORD how)
+{
+	WCHAR file[MAX_PATH];
+	if (!looks || !folder || lstrlenW(folder) + 13 > MAX_PATH)
+		return E_INVALIDARG;
+	const DWORD attributes = GetFileAttributesW(folder);
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+		return HRESULT_FROM_WIN32(GetLastError());
+	join_path(file, ARRAYSIZE(file), folder, L"desktop.ini");
+	const BOOL there = GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES;
+	if (how == FCS_READ) {
+		looks->dwMask = there ? read_looks(looks, file) : 0;
+		return there ? S_OK : E_FAIL;
+	}
+	if (looks->dwMask) {
+		if (!write_looks(looks, file, how == FCS_FORCEWRITE))
+			return HRESULT_FROM_WIN32(GetLastError());
+		const DWORD made = GetFileAttributesW(file);
+		if (made != INVALID_FILE_ATTRIBUTES)
+			SetFileAttributesW(file, (made & ~FILE_ATTRIBUTE_NORMAL) | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+	}
+	if (!(attributes & FILE_ATTRIBUTE_READONLY))
+		SetFileAttributesW(folder, attributes | FILE_ATTRIBUTE_READONLY);
+	SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, folder, NULL);
+	return S_OK;
+}
