@@ -349,3 +349,44 @@ window_type *store_type(const HH_WINTYPE *given, BOOL plain)
 	one->plain.fUniCodeStrings = FALSE;
 	return one;
 }
+
+/* The book keeps its windows as the structure of 32-bit programs, with the places of the strings instead of the strings. */
+void load_types(const book *one)
+{
+	DWORD size, count, length, index;
+	char *const table = read_part(one, L"#WINDOWS", &size);
+	if (table && size >= 8) {
+		count = number_at(table, 0);
+		length = number_at(table, 4);
+		for (index = 0; length >= 0x98 && index < count && 8 + (index + 1) * length <= size; ++index) {
+			const char *const row = table + 8 + index * length;
+			const char *const name = string_at(one, number_at(row, 0x08));
+			HH_WINTYPE made = {0};
+			WCHAR *const wide = name ? widen(name, -1, one->code_page) : NULL;
+			made.cbStruct = sizeof made;
+			made.pszType = (LPCTSTR)name;
+			made.fsValidMembers = number_at(row, 0x0c);
+			made.fsWinProperties = number_at(row, 0x10);
+			made.pszCaption = (LPCTSTR)string_at(one, number_at(row, 0x14));
+			made.dwStyles = number_at(row, 0x18);
+			made.dwExStyles = number_at(row, 0x1c);
+			CopyMemory(&made.rcWindowPos, row + 0x20, sizeof(RECT));
+			made.nShowState = number_at(row, 0x30);
+			made.iNavWidth = number_at(row, 0x4c);
+			made.pszToc = (LPCTSTR)string_at(one, number_at(row, 0x60));
+			made.pszIndex = (LPCTSTR)string_at(one, number_at(row, 0x64));
+			made.pszFile = (LPCTSTR)string_at(one, number_at(row, 0x68));
+			made.pszHome = (LPCTSTR)string_at(one, number_at(row, 0x6c));
+			made.fsToolBarFlags = number_at(row, 0x70);
+			made.fNotExpanded = number_at(row, 0x74);
+			made.curNavType = number_at(row, 0x78);
+			made.tabpos = number_at(row, 0x7c);
+			made.idNotify = number_at(row, 0x80);
+			/* What the program has set itself stays. */
+			if (wide && *wide && !find_type(wide))
+				store_type(&made, TRUE);
+			release_memory(wide);
+		}
+	}
+	release_memory(table);
+}
