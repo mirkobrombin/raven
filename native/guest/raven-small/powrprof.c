@@ -255,3 +255,101 @@ EXPORT BOOLEAN WINAPI WriteProcessorPwrScheme(UINT plan, PMACHINE_PROCESSOR_POWE
 
 /* GUID_TYPICAL_POWER_SAVINGS */
 static const GUID balanced = {0x381b4222, 0xf694, 0x41f0, {0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e}};
+
+/* The groups of settings with those that programs read, and what each is with mains power and with batteries. */
+static const struct {
+	GUID group, setting;
+	const WCHAR *group_name, *name;
+	DWORD mains, battery;
+} settings[] = {
+	{{0x7516b95f, 0xf776, 0x4464, {0x8c, 0x53, 0x06, 0x16, 0x7f, 0x40, 0xcc, 0x99}}, {0x3c0bc021, 0xc8a8, 0x4e07, {0xa9, 0x73, 0x6b, 0x14, 0xcb, 0xcb, 0x2b, 0x7e}},
+		L"Display", L"Turn off display after", 600, 300},
+	{{0x238c9fa8, 0x0aad, 0x41ed, {0x83, 0xf4, 0x97, 0xbe, 0x24, 0x2c, 0x8f, 0x20}}, {0x29f6c1db, 0x86da, 0x48c5, {0x9f, 0xdb, 0xf2, 0xb6, 0x7b, 0x1f, 0x44, 0xda}},
+		L"Sleep", L"Sleep after", 0, 0},
+	{{0x0012ee47, 0x9041, 0x4b5d, {0x9b, 0x77, 0x53, 0x5f, 0xba, 0x8b, 0x14, 0x42}}, {0x6738e2c4, 0xe8a5, 0x4a42, {0xb1, 0x6a, 0xe0, 0x40, 0xe7, 0x69, 0x75, 0x6e}},
+		L"Hard disk", L"Turn off hard disk after", 1200, 600},
+	{{0x54533251, 0x82be, 0x4824, {0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00}}, {0x893dee8e, 0x2bef, 0x41e0, {0x89, 0xc6, 0xb5, 0x5d, 0x09, 0x29, 0x96, 0x4c}},
+		L"Processor power management", L"Minimum processor state", 5, 5},
+	{{0x54533251, 0x82be, 0x4824, {0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00}}, {0xbc5038f7, 0x23e0, 0x4960, {0x96, 0xda, 0x33, 0xab, 0xaf, 0x59, 0x35, 0xec}},
+		L"Processor power management", L"Maximum processor state", 100, 100},
+};
+
+static int find_setting(const GUID *plan, const GUID *group, const GUID *setting)
+{
+	if (plan && !IsEqualGUID(plan, &balanced))
+		return -1;
+	for (int at = 0; setting && at < ARRAYSIZE(settings); ++at)
+		if (IsEqualGUID(setting, &settings[at].setting) && (!group || IsEqualGUID(group, &settings[at].group)))
+			return at;
+	return -1;
+}
+
+EXPORT DWORD WINAPI PowerGetActiveScheme(HKEY root, GUID **out)
+{
+	if (!out)
+		return ERROR_INVALID_PARAMETER;
+	if (!(*out = LocalAlloc(LMEM_FIXED, sizeof **out)))
+		return ERROR_NOT_ENOUGH_MEMORY;
+	**out = balanced;
+	return ERROR_SUCCESS;
+}
+
+EXPORT DWORD WINAPI PowerSetActiveScheme(HKEY root, const GUID *plan)
+{
+	return !plan ? ERROR_INVALID_PARAMETER : IsEqualGUID(plan, &balanced) ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
+}
+
+static DWORD give(const void *data, DWORD size, void *out, DWORD *room)
+{
+	if (!room)
+		return ERROR_INVALID_PARAMETER;
+	const DWORD had = *room;
+	*room = size;
+	if (!out)
+		return ERROR_SUCCESS;
+	if (had < size)
+		return ERROR_MORE_DATA;
+	CopyMemory(out, data, size);
+	return ERROR_SUCCESS;
+}
+
+EXPORT DWORD WINAPI PowerReadFriendlyName(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, UCHAR *out, DWORD *size)
+{
+	const WCHAR *name = NULL;
+	if (setting) {
+		const int at = find_setting(plan, group, setting);
+		name = at < 0 ? NULL : settings[at].name;
+	} else if (group) {
+		for (int at = 0; !name && at < ARRAYSIZE(settings); ++at)
+			if (IsEqualGUID(group, &settings[at].group))
+				name = settings[at].group_name;
+	} else if (plan && IsEqualGUID(plan, &balanced)) {
+		name = L"Balanced";
+	}
+	return name ? give(name, (lstrlenW(name) + 1) * sizeof *name, out, size) : ERROR_FILE_NOT_FOUND;
+}
+
+EXPORT DWORD WINAPI PowerReadDescription(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, UCHAR *out, DWORD *size)
+{
+	return PowerReadFriendlyName(root, plan, group, setting, out, size);
+}
+
+static DWORD read_setting(const GUID *plan, const GUID *group, const GUID *setting, BOOL battery, DWORD *type, void *out, DWORD *size)
+{
+	const int at = find_setting(plan, group, setting);
+	if (at < 0)
+		return ERROR_FILE_NOT_FOUND;
+	if (type)
+		*type = REG_DWORD;
+	return give(battery ? &settings[at].battery : &settings[at].mains, sizeof(DWORD), out, size);
+}
+
+EXPORT DWORD WINAPI PowerReadACValue(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, DWORD *type, BYTE *out, DWORD *size)
+{
+	return read_setting(plan, group, setting, FALSE, type, out, size);
+}
+
+EXPORT DWORD WINAPI PowerReadDCValue(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, DWORD *type, BYTE *out, DWORD *size)
+{
+	return read_setting(plan, group, setting, TRUE, type, out, size);
+}
