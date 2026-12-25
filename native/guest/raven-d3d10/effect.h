@@ -188,3 +188,92 @@ HRESULT variable_build(variable *self, effect *of, type *type, BYTE *bytes);
 extern const ID3D10EffectPassVtbl pass_methods;
 extern const ID3D10EffectTechniqueVtbl technique_methods;
 extern technique *const no_technique;
+
+extern const ID3D10EffectConstantBufferVtbl buffer_methods;
+extern const ID3D10EffectScalarVariableVtbl scalar_methods;
+extern const ID3D10EffectVectorVariableVtbl vector_methods;
+extern const ID3D10EffectMatrixVariableVtbl matrix_methods;
+extern const ID3D10EffectStringVariableVtbl string_methods;
+extern const ID3D10EffectShaderResourceVariableVtbl resource_methods;
+extern const ID3D10EffectRenderTargetViewVariableVtbl target_methods;
+extern const ID3D10EffectDepthStencilViewVariableVtbl depth_target_methods;
+extern const ID3D10EffectShaderVariableVtbl shader_methods;
+extern const ID3D10EffectBlendVariableVtbl blend_methods;
+extern const ID3D10EffectDepthStencilVariableVtbl depth_methods;
+extern const ID3D10EffectRasterizerVariableVtbl raster_methods;
+extern const ID3D10EffectSamplerVariableVtbl sampler_methods;
+
+/* The methods every kind of variable has. */
+#define VARIABLE_METHODS \
+	.IsValid = (void *)variable_valid, .GetType = (void *)variable_type, .GetDesc = (void *)variable_desc, \
+	.GetAnnotationByIndex = (void *)variable_annotation, .GetAnnotationByName = (void *)variable_annotation_named, \
+	.GetMemberByIndex = (void *)variable_member, .GetMemberByName = (void *)variable_member_named, \
+	.GetMemberBySemantic = (void *)variable_member_meant, .GetElement = (void *)variable_element, \
+	.GetParentConstantBuffer = (void *)variable_parent, .AsScalar = (void *)as_scalar, .AsVector = (void *)as_vector, .AsMatrix = (void *)as_matrix, \
+	.AsString = (void *)as_string, .AsShaderResource = (void *)as_resource, .AsRenderTargetView = (void *)as_target, \
+	.AsDepthStencilView = (void *)as_depth_target, .AsConstantBuffer = (void *)as_buffer, .AsShader = (void *)as_shader, .AsBlend = (void *)as_blend, \
+	.AsDepthStencil = (void *)as_depth, .AsRasterizer = (void *)as_raster, .AsSampler = (void *)as_sampler, \
+	.SetRawValue = (void *)variable_set_raw, .GetRawValue = (void *)variable_get_raw
+
+BOOL WINAPI variable_valid(variable *self);
+type *WINAPI variable_type(variable *self);
+HRESULT WINAPI variable_desc(variable *self, D3D10_EFFECT_VARIABLE_DESC *out);
+variable *WINAPI variable_annotation(variable *self, UINT index);
+variable *WINAPI variable_annotation_named(variable *self, const char *name);
+variable *WINAPI variable_member(variable *self, UINT index);
+variable *WINAPI variable_member_named(variable *self, const char *name);
+variable *WINAPI variable_member_meant(variable *self, const char *semantic);
+variable *WINAPI variable_element(variable *self, UINT index);
+variable *WINAPI variable_parent(variable *self);
+variable *WINAPI as_scalar(variable *self);
+variable *WINAPI as_vector(variable *self);
+variable *WINAPI as_matrix(variable *self);
+variable *WINAPI as_string(variable *self);
+variable *WINAPI as_resource(variable *self);
+variable *WINAPI as_target(variable *self);
+variable *WINAPI as_depth_target(variable *self);
+variable *WINAPI as_buffer(variable *self);
+variable *WINAPI as_shader(variable *self);
+variable *WINAPI as_blend(variable *self);
+variable *WINAPI as_depth(variable *self);
+variable *WINAPI as_raster(variable *self);
+variable *WINAPI as_sampler(variable *self);
+HRESULT WINAPI variable_set_raw(variable *self, void *data, UINT offset, UINT count);
+HRESULT WINAPI variable_get_raw(variable *self, void *data, UINT offset, UINT count);
+
+static inline UINT things_of(const variable *self)
+{
+	return MAX(self->type->elements, 1);
+}
+
+/* The kinds of numbers. */
+enum number { NUMBER_FLOAT, NUMBER_INT, NUMBER_UINT, NUMBER_BOOL };
+UINT convert_number(UINT value, enum number from, enum number to);
+enum number number_of(D3D10_SHADER_VARIABLE_TYPE kind);
+void variable_changed(variable *self);
+
+/* Which object of the device each state belongs to, and what it holds. */
+enum owner { OWNER_PASS, OWNER_RASTER, OWNER_DEPTH, OWNER_BLEND, OWNER_SAMPLER };
+enum pass_state {
+	PASS_RASTER, PASS_DEPTH, PASS_BLEND, PASS_TARGET, PASS_DEPTH_TARGET, PASS_MIPS, PASS_VERTEX, PASS_PIXEL, PASS_GEOMETRY, PASS_REFERENCE, PASS_FACTOR, PASS_MASK,
+	PASS_STATES
+};
+void state_defaults(enum variable_kind kind, state_desc *out);
+BOOL state_takes_object(UINT state);
+
+/* Whether a state is one of a pass or of a kind of state object, and has a place of that number. */
+BOOL state_fits(UINT state, UINT index, enum owner owner);
+HRESULT assignment_values(const assignment *from, enum number kind, UINT *out, UINT count);
+UINT assignment_element(const assignment *from);
+HRESULT state_make(variable *of, state_block *self);
+HRESULT buffer_flush(variable *self);
+HRESULT shader_make(effect *of, shader *self);
+
+/* A block of a compiled shader or effect, found by its four letters. */
+const BYTE *find_part(const void *data, SIZE_T size, const char *name, UINT *length);
+
+/* Expressions, compiled into the same machine the older effects' ones run on. */
+expression *expression_open(effect *of, const BYTE *code, UINT size);
+HRESULT expression_run(expression *self, UINT *out, UINT count, enum number kind);
+
+HRESULT effect_read(effect *self, const BYTE *data, SIZE_T size);
