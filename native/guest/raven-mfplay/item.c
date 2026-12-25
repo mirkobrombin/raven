@@ -190,3 +190,101 @@ static HRESULT WINAPI item_protected(IMFPMediaItem *face, WINBOOL *out)
 	*out = MFRequireProtectedEnvironment(ITEM(face)->streams) == S_OK;
 	return S_OK;
 }
+
+static HRESULT WINAPI item_duration(IMFPMediaItem *face, REFGUID kind, PROPVARIANT *out)
+{
+	const item *const self = ITEM(face);
+	UINT64 length;
+	if (!out || !kind)
+		return E_POINTER;
+	if (!IsEqualGUID(kind, &no_kind))
+		return E_INVALIDARG;
+	PropVariantInit(out);
+	if (FAILED(IMFPresentationDescriptor_GetUINT64(self->streams, &MF_PD_DURATION, &length)))
+		return MF_E_NOT_AVAILABLE;
+	if (self->stop)
+		length = self->stop;
+	out->vt = VT_UI8;
+	out->uhVal.QuadPart = length - self->start;
+	return S_OK;
+}
+
+static HRESULT WINAPI item_streams(IMFPMediaItem *face, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ITEM(face)->count;
+	return S_OK;
+}
+
+static HRESULT WINAPI item_selection(IMFPMediaItem *face, DWORD index, WINBOOL *out)
+{
+	GUID major;
+	if (!out)
+		return E_POINTER;
+	return index >= ITEM(face)->count ? E_INVALIDARG : stream_kind(ITEM(face), index, &major, out) ? S_OK : MF_E_INVALIDSTREAMNUMBER;
+}
+
+static HRESULT WINAPI item_select(IMFPMediaItem *face, DWORD index, WINBOOL enabled)
+{
+	return index >= ITEM(face)->count ? E_INVALIDARG : enabled ? IMFPresentationDescriptor_SelectStream(ITEM(face)->streams, index) :
+		IMFPresentationDescriptor_DeselectStream(ITEM(face)->streams, index);
+}
+
+/* What a stream says of itself, or the current format of it does. */
+static HRESULT WINAPI item_stream_attribute(IMFPMediaItem *face, DWORD index, REFGUID name, PROPVARIANT *out)
+{
+	IMFStreamDescriptor *stream;
+	IMFMediaTypeHandler *handler;
+	IMFMediaType *type;
+	WINBOOL selected;
+	HRESULT status;
+	if (!name || !out)
+		return E_POINTER;
+	if (FAILED(status = IMFPresentationDescriptor_GetStreamDescriptorByIndex(ITEM(face)->streams, index, &selected, &stream)))
+		return status;
+	status = IMFStreamDescriptor_GetItem(stream, name, out);
+	if (FAILED(status) && SUCCEEDED(IMFStreamDescriptor_GetMediaTypeHandler(stream, &handler))) {
+		if (SUCCEEDED(IMFMediaTypeHandler_GetCurrentMediaType(handler, &type))) {
+			status = IMFMediaType_GetItem(type, name, out);
+			IMFMediaType_Release(type);
+		}
+		IMFMediaTypeHandler_Release(handler);
+	}
+	IMFStreamDescriptor_Release(stream);
+	return status;
+}
+
+static HRESULT WINAPI item_attribute(IMFPMediaItem *face, REFGUID name, PROPVARIANT *out)
+{
+	return !name || !out ? E_POINTER : IMFPresentationDescriptor_GetItem(ITEM(face)->streams, name, out);
+}
+
+static HRESULT WINAPI item_characteristics(IMFPMediaItem *face, MFP_MEDIAITEM_CHARACTERISTICS *out)
+{
+	static const DWORD pairs[][2] = {{MFMEDIASOURCE_IS_LIVE, MFP_MEDIAITEM_IS_LIVE}, {MFMEDIASOURCE_CAN_SEEK, MFP_MEDIAITEM_CAN_SEEK},
+		{MFMEDIASOURCE_CAN_PAUSE, MFP_MEDIAITEM_CAN_PAUSE}, {MFMEDIASOURCE_HAS_SLOW_SEEK, MFP_MEDIAITEM_HAS_SLOW_SEEK}};
+	DWORD all = 0;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	status = IMFMediaSource_GetCharacteristics(ITEM(face)->source, &all);
+	for (int index = 0; index < (int)ARRAYSIZE(pairs); ++index)
+		if (all & pairs[index][0])
+			*out |= pairs[index][1];
+	return status;
+}
+
+static HRESULT WINAPI item_sink(IMFPMediaItem *face, DWORD index, IUnknown *sink)
+{
+	item *const self = ITEM(face);
+	if (index >= self->count)
+		return E_INVALIDARG;
+	if (sink)
+		IUnknown_AddRef(sink);
+	if (self->sinks[index])
+		IUnknown_Release(self->sinks[index]);
+	self->sinks[index] = sink;
+	return S_OK;
+}
