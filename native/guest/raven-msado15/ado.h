@@ -164,3 +164,94 @@ typedef struct {
 } argument;
 
 typedef struct execution execution;
+
+typedef struct {
+	const WCHAR *text;
+	argument *arguments;
+	int count;
+	LONG timeout, most;
+	BOOL prepared, no_rows;
+	/* What was set for the command of OLE DB before there was one. */
+	collection *properties;
+	/* A command of OLE DB to reuse, and where it is left for the next time. */
+	ICommandText **command;
+} request;
+
+void execution_add(execution *self);
+void execution_drop(execution *self);
+/* Runs a text. `rows` is the first rowset, or NULL. */
+HRESULT run_request(connection *on, const request *what, LONG *affected, IUnknown **rows, execution **out);
+/* The next result: S_OK, or DB_S_NORESULT after the last. */
+HRESULT execution_next(execution *self, LONG *affected, IUnknown **rows);
+DBTYPE bound_type(DataTypeEnum type);
+/* The text of a statement for what a user calls a table, a procedure or a text. */
+WCHAR *statement_text(const WCHAR *text, LONG options, BOOL table_first, BOOL returns, int count);
+
+/* table.c: rows with their columns, which a recordset and its clones share. */
+typedef struct column_data {
+	WCHAR *name, *base_name, *base_table, *base_schema, *base_catalog;
+	DataTypeEnum type;
+	ADO_LONGPTR size;
+	LONG attributes;
+	BYTE precision, scale;
+	BOOL key, automatic;
+} column;
+
+typedef struct {
+	VARIANT *now;
+	/* What the values were before changes that are still pending. */
+	VARIANT *before;
+	LONG status;
+	/* Not among the rows any more, or only waiting to be deleted from the database. */
+	BOOL removed;
+	/* Part of the last batch that was written, taken back or read again. */
+	BOOL touched;
+} record;
+
+typedef struct {
+	LONG references;
+	column *columns;
+	int column_count;
+	record **records;
+	int count, room;
+	IUnknown *rows;
+	IRowset *reader;
+	IAccessor *accessors;
+	HACCESSOR accessor;
+	BYTE *buffer;
+	execution *from;
+	BOOL whole, described;
+	LONG most, removals;
+} table;
+
+table *table_new(void);
+HRESULT table_from_rows(IUnknown *rows, execution *from, LONG most, table **out);
+void table_add(table *self);
+void table_drop(table *self);
+HRESULT table_column(table *self, const WCHAR *name, DataTypeEnum type, ADO_LONGPTR size, LONG attributes);
+/* Reads until there are more than `index` rows; FALSE when there are not so many. */
+BOOL table_reach(table *self, int index, HRESULT *status);
+/* Lets go of the provider's rows; those that were read stay. */
+void table_close(table *self);
+/* Finds out which table and column each column comes from. */
+void table_describe(table *self);
+record *table_append(table *self);
+VARIANT *copy_values(const VARIANT *from, int count);
+void free_values(VARIANT *values, int count);
+/* A value as a column of the type holds it. */
+HRESULT fit_value(const column *into, const VARIANT *from, VARIANT *out);
+
+/* recordset.c */
+typedef struct field field;
+
+typedef struct {
+	int *order;
+	int count, room;
+} rows_view;
+
+typedef struct {
+	int column;
+	BOOL down;
+} sort_key;
+
+typedef struct criteria criteria;
