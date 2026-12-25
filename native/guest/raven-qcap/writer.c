@@ -278,3 +278,53 @@ static HRESULT writer_pause(filter *self)
 
 static HRESULT writer_run(filter *self, REFERENCE_TIME start) { return (void)start, set_told((writer *)self, &((writer *)self)->running, TRUE), S_OK; }
 static HRESULT writer_hold(filter *self) { return set_told((writer *)self, &((writer *)self)->running, FALSE), S_OK; }
+
+static HRESULT writer_stop(filter *self)
+{
+	writer *const mine = (writer *)self;
+	EnterCriticalSection(&mine->lock);
+	mine->running = FALSE;
+	if (mine->file)
+		CloseHandle(mine->file);
+	mine->file = NULL;
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+static HRESULT writer_query(filter *self, REFIID iid, void **out)
+{
+	writer *const mine = (writer *)self;
+	if (same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition))
+		return IUnknown_QueryInterface(mine->seeking, iid, out);
+	*out = same(iid, &IID_IFileSinkFilter) || same(iid, &IID_IFileSinkFilter2) ? (void *)&mine->sink : same(iid, &IID_IAMFilterMiscFlags) ? (void *)&mine->flags : NULL;
+	return *out ? reference_filter(self), S_OK : E_NOINTERFACE;
+}
+
+static void writer_destroy(filter *self)
+{
+	writer *const mine = (writer *)self;
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	if (mine->file)
+		CloseHandle(mine->file);
+	CoTaskMemFree(mine->path);
+	clear_type(&mine->type);
+	DeleteCriticalSection(&mine->lock);
+}
+
+static const filter_class writer_class = {.pause = writer_pause, .run = writer_run, .hold = writer_hold, .stop = writer_stop, .query = writer_query, .destroy = writer_destroy};
+
+HRESULT new_writer(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	writer *const made = (writer *)make_filter(sizeof *made, identity, &writer_class);
+	pin *input;
+	(void)outer;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->sink.lpVtbl = &sink_table;
+	made->flags.lpVtbl = &flags_table;
+	InitializeCriticalSection(&made->lock);
+	if ((input = add_pin(&made->filter, sizeof *input, PINDIR_INPUT, L"in", &input_class)))
+		make_pass_through((IUnknown *)&made->filter.face, &input->face, &made->seeking);
+	return hand_over(&made->filter, iid, out);
+}
