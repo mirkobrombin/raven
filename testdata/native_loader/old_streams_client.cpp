@@ -600,3 +600,61 @@ static void files()
 		filebuf attached;
 		note("attach %d", attached.attach(file.fd()) != nullptr);
 		note("attach %d", attached.attach(1) != nullptr);
+		note("attached %d %d", attached.is_open(), attached.fd() == file.fd());
+		filebuf bare;
+		bare.setbuf(nullptr, 0);
+		bare.open(file_name, ios::in);
+		note("bare %d %d %d", bare.sgetc(), bare.in_avail(), bare.sbumpc());
+		note("bare %d %d", bare.sbumpc(), bare.seekoff(0, ios::cur, ios::in));
+		note("nothing %d", filebuf().close() != nullptr);
+		note("nothing %d %d %d", filebuf().sync(), filebuf().underflow(), filebuf().overflow('a'));
+	}
+	show_file("small");
+	fill_file("standard\r\nfile text", 19);
+	{
+		FILE *const file = fopen(file_name, "r+");
+		stdiobuf buffer(file);
+		note("std %d %d %d", buffer.sgetc(), buffer.sbumpc(), buffer.stdiofile() == file);
+		note("std %d", buffer.setrwbuf(6, 4));
+		note("std %d %d", buffer.sbumpc(), buffer.in_avail());
+		note("std back %d %d", buffer.sputbackc('q'), buffer.sbumpc());
+		note("std sync %d %d", buffer.sync(), buffer.in_avail());
+		note("std seek %d %d", buffer.seekoff(4, ios::beg, ios::in), buffer.sgetc());
+		buffer.seekoff(0, ios::beg, ios::in);
+		note("std put %d %d", buffer.sputn("STAND", 5), buffer.out_waiting());
+		note("std none %d", buffer.setrwbuf(0, 0));
+		note("std put %d", buffer.sputc('!'));
+		buffer.sync();
+		fclose(file);
+	}
+	show_file("standard");
+	{
+		FILE *const file = fopen(file_name, "r");
+		stdiostream stream(file);
+		char text[20];
+		stream >> text;
+		note("stream %s %d %d", text, stream.rdstate(), stream.gcount());
+		stream.getline(text, sizeof text);
+		stream.getline(text, sizeof text);
+		note("stream %s %d", text, stream.rdstate());
+	}
+	DeleteFileA(file_name);
+}
+
+/* What only the streams' own children see. */
+class inner : public iostream {
+public:
+	inner() {}
+	explicit inner(streambuf *buffer) : ios(buffer), iostream(buffer) {}
+	void start(streambuf *buffer) { init(buffer); }
+	void plain() { assign_default(); }
+	void take(iostream &other) { iostream::operator=(static_cast<inner &>(other)); }
+	void take(streambuf *buffer) { iostream::operator=(buffer); }
+	void copy(const inner &other) { ios::operator=(other); }
+};
+
+static void show(const char *what, inner &stream)
+{
+	note("%s: state %d flags %x width %d precision %d fill %d owned %d tie %d buffer %d count %d", what, stream.rdstate(), stream.flags(), stream.width(),
+		stream.precision(), stream.fill(), stream.delbuf(), stream.tie() != nullptr, stream.rdbuf() != nullptr, stream.gcount());
+}
