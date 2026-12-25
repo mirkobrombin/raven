@@ -15,7 +15,7 @@ static const IID iid_region_statics = {0x29e28974, 0x7ad9, 0x4ef4, {0x87, 0x99, 
 struct geo_region {
 	const WCHAR *two, *three, *number, *name, *currency, *symbol;
 };
-#define GEO_REGION(two, three, number, name, currency, symbol) {L##two, L##three, L##number, L##name, L##currency, L##symbol},
+#define GEO_REGION(two, three, number, name, currency, symbol, id) {L##two, L##three, L##number, L##name, L##currency, L##symbol},
 static const struct geo_region geo_regions[] = {
 #include "../../nt/geo_regions.inc"
 };

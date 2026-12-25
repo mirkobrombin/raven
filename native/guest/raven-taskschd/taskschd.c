@@ -1849,9 +1849,7 @@ static HRESULT STDMETHODCALLTYPE folder_CreateFolder(void *iface, BSTR name, VAR
 		return E_OUTOFMEMORY;
 	}
 	redirection = store_open();
-	lstrcatW(file, L"\\");
 	make_parents(file);
-	file[lstrlenW(file) - 1] = 0;
 	made = CreateDirectoryW(file, NULL);
 	error = GetLastError();
 	store_close(redirection);
