@@ -83,3 +83,77 @@ static BOOL truth(const VARIANT *value, BOOL otherwise)
 		return otherwise;
 	return turned.boolVal != VARIANT_FALSE;
 }
+
+static HRESULT WINAPI request_Open(http *self, BSTR method, BSTR url, VARIANT asynchronous)
+{
+	static const WCHAR *any[] = {L"*/*", NULL};
+	URL_COMPONENTS parts = {.dwStructSize = sizeof parts, .dwSchemeLength = ~0U, .dwHostNameLength = ~0U, .dwUrlPathLength = ~0U, .dwExtraInfoLength = ~0U};
+	WCHAR *host, *verb, *at;
+	HRESULT status;
+	if (!method || !url)
+		return E_INVALIDARG;
+	if (!WinHttpCrackUrl(url, 0, 0, &parts))
+		return refused(GetLastError());
+	/* A request that is still going on is given up. */
+	exchange_end(self);
+	close_handles(self);
+	if (FAILED(status = open_session(self)))
+		return status;
+	if (!(host = allocate(((SIZE_T)parts.dwHostNameLength + 1) * sizeof(WCHAR))) || !(verb = copy_text(method))) {
+		release_memory(host);
+		return E_OUTOFMEMORY;
+	}
+	memcpy(host, parts.lpszHostName, parts.dwHostNameLength * sizeof(WCHAR));
+	for (at = verb; *at; ++at)
+		if (*at >= L'a' && *at <= L'z')
+			*at -= 32;
+	replace_text(&self->url, url);
+	self->asynchronous = truth(&asynchronous, FALSE);
+	self->aborted = FALSE;
+	/* The path goes on into the query, which ends where a fragment starts. */
+	at = copy_text(parts.dwUrlPathLength || parts.dwExtraInfoLength ? parts.lpszUrlPath : L"/");
+	if (at && StrChrW(at, L'#'))
+		*StrChrW(at, L'#') = 0;
+	if (!at)
+		status = E_OUTOFMEMORY;
+	else if (!(self->connection = WinHttpConnect(self->session, host, parts.nPort, 0)) ||
+		!(self->request = WinHttpOpenRequest(self->connection, verb, at, NULL, WINHTTP_NO_REFERER, any,
+			(parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) | (self->options[WinHttpRequestOption_EscapePercentInURL] ? WINHTTP_FLAG_ESCAPE_PERCENT : 0) |
+				(self->options[WinHttpRequestOption_UrlEscapeDisable] ? WINHTTP_FLAG_ESCAPE_DISABLE : 0) |
+				(self->options[WinHttpRequestOption_UrlEscapeDisableQuery] ? WINHTTP_FLAG_ESCAPE_DISABLE_QUERY : 0))))
+		status = refused(GetLastError());
+	release_memory(at);
+	release_memory(host);
+	release_memory(verb);
+	if (FAILED(status)) {
+		close_handles(self);
+		return status;
+	}
+	self->state = STATE_OPEN;
+	return S_OK;
+}
+
+static HRESULT WINAPI request_SetRequestHeader(http *self, BSTR name, BSTR value)
+{
+	WCHAR *line;
+	BOOL done;
+	if (!name || !*name)
+		return E_INVALIDARG;
+	if (self->state < STATE_OPEN)
+		return refused(ERROR_WINHTTP_CANNOT_CALL_BEFORE_OPEN);
+	if (self->state >= STATE_SENT)
+		return refused(ERROR_WINHTTP_CANNOT_CALL_AFTER_SEND);
+	if (!(line = allocate(((SIZE_T)lstrlenW(name) + (value ? lstrlenW(value) : 0) + 5) * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	lstrcpyW(line, name);
+	lstrcatW(line, L": ");
+	if (value)
+		lstrcatW(line, value);
+	lstrcatW(line, L"\r\n");
+	/* A header without a value is taken away. */
+	done = WinHttpAddRequestHeaders(self->request, line, ~0U, value && *value ? WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE : WINHTTP_ADDREQ_FLAG_REPLACE);
+	release_memory(line);
+	return done || !value || !*value ? S_OK : refused(GetLastError());
+}
+
+/* ---- sending ---- */
