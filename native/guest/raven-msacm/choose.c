@@ -246,3 +246,98 @@ static void take_choice(HWND window, dialog *self)
 	}
 	EndDialog(window, TRUE);
 }
+
+static INT_PTR CALLBACK on_message(HWND window, UINT message, WPARAM first, LPARAM second)
+{
+	dialog *self = (dialog *)GetWindowLongPtrW(window, DWLP_USER);
+	if (message == WM_INITDIALOG) {
+		self = (dialog *)second;
+		SetWindowLongPtrW(window, DWLP_USER, second);
+		if (self->title)
+			SetWindowTextW(window, self->title);
+		fill_kinds(window, self);
+		return self->hook ? (INT_PTR)self->hook(window, message, first, (LPARAM)self->about) : TRUE;
+	}
+	if (!self)
+		return FALSE;
+	if (self->hook) {
+		const UINT answer = self->hook(window, message, first, second);
+		if (answer)
+			return answer;
+	}
+	if (message == WM_DESTROY)
+		empty_choices(window);
+	if (message != WM_COMMAND)
+		return FALSE;
+	switch (LOWORD(first)) {
+	case IDD_ACMFORMATCHOOSE_CMB_FORMATTAG:
+		if (HIWORD(first) == CBN_SELCHANGE)
+			fill_choices(window, self);
+		return TRUE;
+	case IDOK:
+		take_choice(window, self);
+		return TRUE;
+	case IDCANCEL:
+		self->result = ACMERR_CANCELED;
+		EndDialog(window, FALSE);
+		return TRUE;
+	case IDD_ACMFORMATCHOOSE_BTN_HELP: {
+		const HWND owner = GetParent(window);
+		if (owner)
+			PostMessageW(owner, RegisterWindowMessageW(ACMHELPMSGSTRINGW), (WPARAM)window, 0);
+		return TRUE;
+	}
+	}
+	return FALSE;
+}
+
+static MMRESULT run(dialog *self, HWND owner, HINSTANCE module, const void *template_name)
+{
+	WORD room[1024] __attribute__((aligned(4)));
+	INT_PTR ended;
+	self->result = MMSYSERR_ERROR;
+	if (self->style & ACMFORMATCHOOSE_STYLEF_INITTOWFXSTRUCT)
+		self->tag = tag_of(self, self->chosen);
+	else
+		self->tag = self->filters ? 0 : WAVE_FORMAT_PCM;
+	if (self->style & ACMFORMATCHOOSE_STYLEF_ENABLETEMPLATEHANDLE)
+		ended = DialogBoxIndirectParamW(module, (const DLGTEMPLATE *)LockResource((HGLOBAL)module), owner, on_message, (LPARAM)self);
+	else if (self->style & ACMFORMATCHOOSE_STYLEF_ENABLETEMPLATE)
+		ended = self->narrow ? DialogBoxParamA(module, template_name, owner, on_message, (LPARAM)self) : DialogBoxParamW(module, template_name, owner, on_message, (LPARAM)self);
+	else
+		ended = DialogBoxIndirectParamW(GetModuleHandleW(NULL), own_template(self, room), owner, on_message, (LPARAM)self);
+	return ended == -1 ? MMSYSERR_ERROR : self->result;
+}
+
+/* The four functions differ in the kind of the choice and of the texts; their structures have the same fields under other names. */
+#define KNOWN_STYLES (ACMFORMATCHOOSE_STYLEF_SHOWHELP | ACMFORMATCHOOSE_STYLEF_ENABLEHOOK | ACMFORMATCHOOSE_STYLEF_ENABLETEMPLATE | ACMFORMATCHOOSE_STYLEF_ENABLETEMPLATEHANDLE | \
+	ACMFORMATCHOOSE_STYLEF_INITTOWFXSTRUCT | ACMFORMATCHOOSE_STYLEF_CONTEXTHELP)
+
+#define DEFINE_CHOOSE(name, type, of_filters, in_code_page, what, room_field, like_field, kind_field, choice_field, put, title_from) \
+EXPORT MMRESULT WINAPI name(type *about) \
+{ \
+	if (!about || about->cbStruct < sizeof *about || !about->what || about->room_field < (of_filters ? sizeof(WAVEFILTER) : sizeof(PCMWAVEFORMAT))) \
+		return MMSYSERR_INVALPARAM; \
+	if (about->fdwStyle & ~KNOWN_STYLES) \
+		return MMSYSERR_INVALFLAG; \
+	if (about->fdwStyle & ACMFORMATCHOOSE_STYLEF_ENABLEHOOK && !about->pfnHook) \
+		return MMSYSERR_INVALPARAM; \
+	WCHAR title[256]; \
+	dialog self = {.filters = of_filters, .narrow = in_code_page, .about = about, .style = about->fdwStyle, .enumeration = about->fdwEnum, .room = about->room_field, .chosen = (BYTE *)about->what, \
+		.like = about->like_field, .hook = about->fdwStyle & ACMFORMATCHOOSE_STYLEF_ENABLEHOOK ? (void *)about->pfnHook : NULL}; \
+	self.title = title_from(about->pszTitle, title); \
+	const MMRESULT result = run(&self, about->hwndOwner, about->hInstance, about->pszTemplateName); \
+	if (!result) { \
+		put(about->kind_field, ARRAYSIZE(about->kind_field), self.kind); \
+		put(about->choice_field, ARRAYSIZE(about->choice_field), self.choice); \
+		if (about->pszName && about->cchName) \
+			about->pszName[0] = 0; \
+	} \
+	return result; \
+}
+
+static void put_narrow(char *out, int count, const WCHAR *text)
+{
+	if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, count, NULL, NULL))
+		out[count - 1] = 0;
+}
