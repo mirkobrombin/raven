@@ -92,3 +92,101 @@ static HRESULT WINAPI path_put_Namespace(object_path *self, BSTR text)
 	release_memory(kept);
 	return tell(status);
 }
+
+/* A new path of the same place with another object. */
+static HRESULT WINAPI path_put_RelPath(object_path *self, BSTR text)
+{
+	BSTR server = NULL, space = NULL;
+	HRESULT status;
+	path_get_Server(self, &server);
+	path_get_Namespace(self, &space);
+	if (SUCCEEDED(status = set_text(self, text))) {
+		if (server && *server)
+			IWbemPath_SetServer(self->real, server);
+		if (space && *space)
+			status = path_put_Namespace(self, space);
+	}
+	SysFreeString(server);
+	SysFreeString(space);
+	return status;
+}
+
+static HRESULT WINAPI path_get_DisplayName(object_path *self, BSTR *out)
+{
+	BSTR path;
+	WCHAR *text;
+	int prefix;
+	HRESULT status = path_get_Path(self, &path);
+	if (FAILED(status))
+		return status;
+	if (!(text = allocate((lstrlenW(path) + lstrlenW(self->locale) + lstrlenW(self->authority) + 80) * sizeof *text))) {
+		SysFreeString(path);
+		return E_OUTOFMEMORY;
+	}
+	lstrcpyW(text, L"WINMGMTS:{");
+	if (self->authority[0]) {
+		lstrcatW(text, L"authority=");
+		lstrcatW(text, self->authority);
+		lstrcatW(text, L",");
+	}
+	lstrcatW(text, L"authenticationLevel=pktPrivacy,impersonationLevel=impersonate}");
+	prefix = lstrlenW(text);
+	if (self->locale[0]) {
+		lstrcpyW(text + prefix, L"[locale=");
+		lstrcatW(text, self->locale);
+		lstrcatW(text, L"]");
+	}
+	if (path[0]) {
+		lstrcatW(text, L"!");
+		lstrcatW(text, path);
+	}
+	SysFreeString(path);
+	status = give_text(out, text);
+	release_memory(text);
+	return status;
+}
+
+static HRESULT WINAPI path_put_DisplayName(object_path *self, BSTR text)
+{
+	const WCHAR *at = text ? text : L"";
+	if (StrCmpNIW(at, L"winmgmts:", 9))
+		return tell(WBEM_E_INVALID_PARAMETER);
+	at += 9;
+	if (*at == '{' && (at = StrChrW(at, '}')))
+		++at;
+	if (at && *at == '[' && (at = StrChrW(at, ']')))
+		++at;
+	if (!at)
+		return tell(WBEM_E_INVALID_PARAMETER);
+	return set_text(self, *at == '!' ? at + 1 : at);
+}
+
+static HRESULT WINAPI path_get_Class(object_path *self, BSTR *out)
+{
+	WCHAR name[300];
+	ULONG length = ARRAYSIZE(name);
+	return give_text(out, SUCCEEDED(IWbemPath_GetClassName(self->real, &length, name)) ? name : L"");
+}
+
+static HRESULT WINAPI path_put_Class(object_path *self, BSTR name) { return tell(IWbemPath_SetClassName(self->real, name)); }
+
+static HRESULT kind_of(object_path *self, ULONGLONG wanted, VARIANT_BOOL *out)
+{
+	ULONGLONG kind = 0;
+	IWbemPath_GetInfo(self->real, 0, &kind);
+	*out = kind & wanted ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT set_keys(object_path *self, BOOL single)
+{
+	IWbemPathKeyList *keys;
+	HRESULT status = IWbemPath_GetKeyList(self->real, &keys);
+	if (FAILED(status))
+		return tell(status);
+	status = IWbemPathKeyList_RemoveAllKeys(keys, 0);
+	if (SUCCEEDED(status) && single)
+		status = IWbemPathKeyList_MakeSingleton(keys, TRUE);
+	IWbemPathKeyList_Release(keys);
+	return tell(status);
+}
