@@ -327,3 +327,96 @@ static WCHAR *declarations_of(const style *self)
 	}
 	return copy_text(attribute_of(self->owner, L"style") ? attribute_of(self->owner, L"style") : L"");
 }
+
+static HRESULT put_declarations(const style *self, const WCHAR *text)
+{
+	if (self->kind == STYLE_CURRENT)
+		return E_ACCESSDENIED;
+	if (self->kind == STYLE_RULE) {
+		WCHAR *const whole = sheet_text(self->owner);
+		rule found;
+		builder made = {0};
+		if (!whole || !find_rule(whole, self->index, &found)) {
+			release_memory(whole);
+			return E_FAIL;
+		}
+		add_part(&made, whole, found.body);
+		add_text(&made, text);
+		add_text(&made, whole + found.body + found.body_length);
+		put_sheet_text(self->owner, made.text);
+		release_memory(made.text);
+		release_memory(whole);
+		return S_OK;
+	}
+	set_attribute(self->owner, L"style", text);
+	return S_OK;
+}
+
+/* A property by the name scripts have for it: "marginTop" is "margin-top". */
+static void css_name(const WCHAR *name, WCHAR *out, int room)
+{
+	int length = 0;
+	if (!lstrcmpiW(name, L"styleFloat") || !lstrcmpiW(name, L"cssFloat"))
+		name = L"float";
+	if (!StrCmpNW(name, L"ms", 2) && name[2] >= 'A' && name[2] <= 'Z')
+		out[length++] = '-';
+	for (; *name && length < room - 2; ++name) {
+		if (*name >= 'A' && *name <= 'Z')
+			out[length++] = '-';
+		out[length++] = *name >= 'A' && *name <= 'Z' ? *name + 'a' - 'A' : *name;
+	}
+	out[length] = 0;
+}
+
+static WCHAR *current_value(const style *self, const WCHAR *property)
+{
+	char *const name = narrow(property, -1), text[512];
+	WCHAR *made = NULL;
+	if (name && update_layout(self->owner->page) && self->owner->number >= 0 &&
+		html_computed(self->owner->page->layout, self->owner->number, name, text, sizeof text))
+		made = widen(text, -1, CP_UTF8);
+	release_memory(name);
+	return made ? made : style_value(attribute_of(self->owner, L"style"), property);
+}
+
+static HRESULT read_style(object *self, const WCHAR *name, VARIANT *out)
+{
+	WCHAR property[64], *value, *list;
+	HRESULT status;
+	css_name(name, property, ARRAYSIZE(property));
+	if (of(self)->kind == STYLE_CURRENT) {
+		value = current_value(of(self), property);
+	} else {
+		list = declarations_of(of(self));
+		value = style_value(list, property);
+		release_memory(list);
+	}
+	if (value && !lstrcmpW(property, L"z-index") && *value && !value[StrSpnW(value, L"-0123456789")])
+		status = give_number(out, StrToIntW(value));
+	else
+		status = give_text(out, value ? value : L"");
+	release_memory(value);
+	return status;
+}
+
+/* Whether a bare number is a length in pixels for a property. */
+static BOOL takes_length(const WCHAR *property)
+{
+	static const WCHAR *const names[] = {L"left", L"top", L"right", L"bottom", L"width", L"height", L"font-size", L"letter-spacing", L"word-spacing",
+		L"text-indent", L"min-width", L"min-height", L"max-width", L"max-height", L"border-spacing"};
+	int index;
+	for (index = 0; index < ARRAYSIZE(names); ++index)
+		if (!lstrcmpW(names[index], property))
+			return TRUE;
+	return !StrCmpNW(property, L"margin", 6) || !StrCmpNW(property, L"padding", 7) || (!StrCmpNW(property, L"border", 6) && StrStrW(property, L"width"));
+}
+
+static HRESULT change_style(object *self, const WCHAR *property, const WCHAR *value)
+{
+	WCHAR *const list = declarations_of(of(self));
+	const BSTR made = style_changed(list, property, value);
+	const HRESULT status = made ? put_declarations(of(self), made) : E_OUTOFMEMORY;
+	SysFreeString(made);
+	release_memory(list);
+	return status;
+}
