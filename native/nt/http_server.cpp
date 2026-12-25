@@ -283,3 +283,98 @@ std::shared_ptr<Connection> Server::connection(uint64_t id) const
 	const auto found = connections.find(id);
 	return found == connections.end() ? nullptr : found->second;
 }
+
+// Takes the connections that wait at a port; the port is watched on.
+bool Server::accept(int descriptor, bool secure)
+{
+	for (;;) {
+		const auto connection = std::make_shared<Connection>();
+		socklen_t size = sizeof connection->peer;
+		connection->descriptor = ::accept4(descriptor, reinterpret_cast<sockaddr *>(&connection->peer), &size, SOCK_NONBLOCK | SOCK_CLOEXEC);
+		if (connection->descriptor < 0)
+			return false;
+		// No certificate is bound to a port, and without one a server ends the connection.
+		if (secure)
+			continue;
+		size = sizeof connection->local;
+		::getsockname(connection->descriptor, reinterpret_cast<sockaddr *>(&connection->local), &size);
+		const int one = 1;
+		::setsockopt(connection->descriptor, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+		connection->id = ++last_id;
+		connections.emplace(connection->id, connection);
+		watch(connection);
+	}
+}
+
+// Watches a connection for what it can go on with. One whose program is behind with what it has is not read, so that its peer waits.
+void Server::watch(const std::shared_ptr<Connection> &connection)
+{
+	const bool full = connection->input.size() >= largest_head || (connection->request && connection->request->body.size() >= largest_waiting_body);
+	if (!connection->reading && !connection->ended && !connection->broken && !full) {
+		connection->reading = true;
+		context.reactor->add([this, connection] {
+			if (!connection->broken) {
+				char byte;
+				if (::recv(connection->descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+					return false;
+			}
+			connection->reading = false;
+			read(connection);
+			return true;
+		}, connection->descriptor, short(POLLIN));
+	}
+	if (!connection->writing && !connection->broken && !connection->output.empty()) {
+		connection->writing = true;
+		context.reactor->add([this, connection] {
+			pollfd ready{connection->descriptor, POLLOUT, 0};
+			if (!connection->broken && ::poll(&ready, 1, 0) <= 0)
+				return false;
+			connection->writing = false;
+			write(connection);
+			return true;
+		}, connection->descriptor, short(POLLOUT));
+	}
+}
+
+void Server::read(const std::shared_ptr<Connection> &connection)
+{
+	uint8_t bytes[16384];
+	while (!connection->broken && connection->input.size() < largest_head) {
+		const auto size = ::recv(connection->descriptor, bytes, sizeof bytes, MSG_DONTWAIT);
+		if (size > 0) {
+			connection->input.insert(connection->input.end(), bytes, bytes + size);
+			continue;
+		}
+		if (!size)
+			connection->ended = true;
+		else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+			return drop(connection);
+		break;
+	}
+	if (!connection->broken)
+		advance(connection);
+}
+
+void Server::write(const std::shared_ptr<Connection> &connection)
+{
+	size_t sent = 0;
+	while (!connection->broken && sent < connection->output.size()) {
+		const auto size = ::send(connection->descriptor, connection->output.data() + sent, connection->output.size() - sent, MSG_DONTWAIT | MSG_NOSIGNAL);
+		if (size < 0 && errno == EINTR)
+			continue;
+		if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			break;
+		if (size < 0)
+			return drop(connection);
+		sent += size_t(size);
+	}
+	connection->output.erase(connection->output.begin(), connection->output.begin() + ptrdiff_t(sent));
+	if (!connection->output.empty())
+		return watch(connection);
+	for (const auto &waiting : std::exchange(connection->draining, {}))
+		finish(waiting, {0, waiting.size});
+	if (connection->closing) {
+		::shutdown(connection->descriptor, SHUT_WR);
+		drop(connection);
+	}
+}
