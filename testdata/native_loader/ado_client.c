@@ -147,3 +147,38 @@ static int check_provider(void)
 	IDataInitialize_Release(maker);
 	return 0;
 }
+
+/* Runs the script and gives its exit code. */
+static DWORD run_script(void)
+{
+	WCHAR line[2 * MAX_PATH + 40];
+	STARTUPINFOW start = {.cb = sizeof start};
+	PROCESS_INFORMATION process;
+	DWORD code = 0;
+	wsprintfW(line, L"cscript.exe //nologo \"%s\\ado_tests.vbs\"", folder);
+	if (!CreateProcessW(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &start, &process))
+		return GetLastError();
+	WaitForSingleObject(process.hProcess, INFINITE);
+	GetExitCodeProcess(process.hProcess, &code);
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	return code;
+}
+
+int raven_entry(void)
+{
+	char text[64];
+	DWORD written, script = 0;
+	int line;
+	GetModuleFileNameW(NULL, folder, MAX_PATH);
+	folder[lstrlenW(folder) - lstrlenW(L"\\ado-client.exe")] = 0;
+	CoInitialize(NULL);
+	if (!(line = install_driver()) && !(line = check_conversions()) && !(line = check_provider()))
+		script = run_script();
+	if (line || script != 7) {
+		wsprintfA(text, "FAIL line %d, script %u\r\n", line, script);
+		WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, lstrlenA(text), &written, NULL);
+	}
+	CoUninitialize();
+	ExitProcess(line || script != 7);
+}
