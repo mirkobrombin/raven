@@ -1020,24 +1020,33 @@ print:
 				if (size == -1)
 					value &= one_byte ? 0xff : 0xffff;
 			}
-			do {
+			const int with_sign = spec == 'd' || spec == 'i', marked = alternate && radix == 16 && (spec == 'p' ? (sink->options & PRINT_OLDER_DIGITS) != 0 : value != 0);
+			const int filled = value || precision;
+			if (precision >= 0)
+				zero = 0;
+			if (!with_sign)
+				plus = space = 0;
+			while (value) {
 				digits[count++] = alphabet[value % (unsigned)radix];
 				value /= (unsigned)radix;
-			} while (value);
-			while (precision > count && count < 70)
+			}
+			if (!count && filled)
 				digits[count++] = '0';
-			total = count + (negative || plus || space ? 1 : 0) + (alternate && radix == 16 && spec != 'p' ? 2 : 0);
+			const int nought = alternate && radix == 8 && (!count || (digits[count - 1] != '0' && precision <= count));
+			const int leading = (precision > count ? precision - count : 0) + nought;
+			total = leading + count + (negative || plus || space ? 1 : 0) + (marked ? 2 : 0);
 			if (!left && !zero)
 				pad(sink, width - total, ' ');
 			if (negative) sink_put(sink, '-');
 			else if (plus) sink_put(sink, '+');
 			else if (space) sink_put(sink, ' ');
-			if (alternate && radix == 16 && spec != 'p') {
+			if (marked) {
 				sink_put(sink, '0');
-				sink_put(sink, spec);
+				sink_put(sink, spec == 'x' ? 'x' : 'X');
 			}
 			if (!left && zero)
 				pad(sink, width - total, '0');
+			pad(sink, leading, '0');
 			while (count)
 				sink_put(sink, (wchar_t)digits[--count]);
 			if (left)
@@ -1046,6 +1055,8 @@ print:
 			void *const out = (void *)operand.pointer;
 			if (size >= 2)
 				*(long long *)out = (long long)sink->length;
+			else if (size == -1 && one_byte)
+				*(char *)out = (char)sink->length;
 			else if (size == -1)
 				*(short *)out = (short)sink->length;
 			else
@@ -1059,14 +1070,22 @@ print:
 			int count, total;
 			if (negative)
 				value = -value;
-			if (finite)
-				count = float_text(text, value, spec, precision, alternate);
+			if (finite || sink->options & PRINT_OLDER_DIGITS)
+				count = float_text(text, finite ? value : operand.real, spec, precision, alternate, sink->options);
 			else {
 				/* The Universal CRT's names for infinity and nan, and the quiet nan with its sign bit is the indefinite one. */
-				const char *name = parts.bits & 0xfffffffffffffULL ? (negative && (parts.bits & 0x8000000000000ULL) ? "nan(ind)" :
+				const char *name = parts.bits & 0xfffffffffffffULL ? (negative && !(parts.bits & 0x7ffffffffffffULL) ? "nan(ind)" :
 					(parts.bits & 0x8000000000000ULL) ? "nan" : "nan(snan)") : "inf";
-				for (count = 0; name[count]; ++count)
-					text[count] = upper && name[count] >= 'a' ? (char)(name[count] - 32) : name[count];
+				for (count = 0; *name; ++name) {
+					text[count++] = upper && *name >= 'a' ? (char)(*name - 32) : *name;
+				}
+				/* The point a format asks for goes behind the first character, whatever that is, and be it the sign. */
+				if (alternate && !precision && spec != 'g' && spec != 'G') {
+					const int at = negative ? 0 : 1;
+					for (int from = count++; from > at; --from)
+						text[from] = text[from - 1];
+					text[at] = '.';
+				}
 				zero = 0;
 			}
 			total = count + (negative || plus || space ? 1 : 0);
@@ -1204,3 +1223,4 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_older.c"
 #include "ucrtbase_visual.c"
 #include "ucrtbase_names.c"
+#include "ucrtbase_undecorate.c"

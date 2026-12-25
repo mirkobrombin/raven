@@ -16,9 +16,6 @@
 		return result; \
 	}
 
-/* msvcrt's wide functions read %s as a wide string. */
-#define WIDE_STRINGS 4
-
 /* ---- output to text ---- */
 
 /* At most `room` characters; text that does not fit, with its end or without it as `ended` asks, gives -1. */
@@ -44,16 +41,16 @@ static int print_wide(wchar_t *buffer, size_t room, int ended, const wchar_t *te
 
 static int print_checked(char *buffer, size_t size, const char *text, va_list list)
 {
-	return __stdio_common_vsprintf_s(0, buffer, size, text, NULL, list);
+	return __stdio_common_vsprintf_s(PRINT_OLDER, buffer, size, text, NULL, list);
 }
 
 static int print_wide_checked(wchar_t *buffer, size_t size, const wchar_t *text, va_list list)
 {
-	return __stdio_common_vswprintf_s(WIDE_STRINGS, buffer, size, text, NULL, list);
+	return __stdio_common_vswprintf_s(PRINT_OLDER_WIDE, buffer, size, text, NULL, list);
 }
 
-static int measure_narrow(const char *text, va_list list) { return __stdio_common_vsprintf(0, NULL, 0, text, NULL, list); }
-static int measure_wide(const wchar_t *text, va_list list) { return __stdio_common_vswprintf(WIDE_STRINGS, NULL, 0, text, NULL, list); }
+static int measure_narrow(const char *text, va_list list) { return __stdio_common_vsprintf(PRINT_OLDER, NULL, 0, text, NULL, list); }
+static int measure_wide(const wchar_t *text, va_list list) { return __stdio_common_vswprintf(PRINT_OLDER_WIDE, NULL, 0, text, NULL, list); }
 #define ENDLESS ((size_t)-1 / sizeof(wchar_t))
 
 OWN(int, vsnprintf)(char *buffer, size_t count, const char *text, va_list list) { return _vsnprintf(buffer, count, text, list); }
@@ -132,15 +129,15 @@ LISTED(_scwprintf_p_l, (const wchar_t *text, void *locale, ...), locale, measure
 
 /* ---- output to streams and to the console ---- */
 
-static int print_to(void *stream, const char *text, va_list list) { return __stdio_common_vfprintf(0, stream, text, NULL, list); }
-static int print_wide_to(void *stream, const wchar_t *text, va_list list) { return __stdio_common_vfwprintf(WIDE_STRINGS, stream, text, NULL, list); }
-static int print_checked_to(void *stream, const char *text, va_list list) { return __stdio_common_vfprintf_s(0, stream, text, NULL, list); }
+static int print_to(void *stream, const char *text, va_list list) { return __stdio_common_vfprintf(PRINT_OLDER, stream, text, NULL, list); }
+static int print_wide_to(void *stream, const wchar_t *text, va_list list) { return __stdio_common_vfwprintf(PRINT_OLDER_WIDE, stream, text, NULL, list); }
+static int print_checked_to(void *stream, const char *text, va_list list) { return __stdio_common_vfprintf_s(PRINT_OLDER, stream, text, NULL, list); }
 static int print_wide_checked_to(void *stream, const wchar_t *text, va_list list)
 {
-	return __stdio_common_vfwprintf_s(WIDE_STRINGS, stream, text, NULL, list);
+	return __stdio_common_vfwprintf_s(PRINT_OLDER_WIDE, stream, text, NULL, list);
 }
-static int print_on_console(const char *text, va_list list) { return raven_crt___conio_common_vcprintf(0, text, NULL, list); }
-static int print_wide_on_console(const wchar_t *text, va_list list) { return raven_crt___conio_common_vcwprintf(WIDE_STRINGS, text, NULL, list); }
+static int print_on_console(const char *text, va_list list) { return raven_crt___conio_common_vcprintf(PRINT_OLDER, text, NULL, list); }
+static int print_wide_on_console(const wchar_t *text, va_list list) { return raven_crt___conio_common_vcwprintf(PRINT_OLDER_WIDE, text, NULL, list); }
 #define OUTPUT __acrt_iob_func(1)
 
 /* The six ways of one function: to a stream or to the standard output, with arguments or a list of them, with a locale or without. */
