@@ -209,3 +209,78 @@ static void states(void)
 		note(" %d %d\n", thousand(matrix._11), thousand(matrix._12));
 	}
 }
+
+static void blocks(void)
+{
+	DWORD name = 0, other = 0, value = 0;
+	note("begin %x", (int)IDirect3DDevice7_BeginStateBlock(device));
+	note(" again %x", (int)IDirect3DDevice7_BeginStateBlock(device));
+	note(" set %x", (int)IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_AMBIENT, 0x123456));
+	IDirect3DDevice7_GetRenderState(device, D3DRENDERSTATE_AMBIENT, &value);
+	note(" now %x", (int)value);
+	note(" apply inside %x", (int)IDirect3DDevice7_ApplyStateBlock(device, 1));
+	note(" create inside %x", (int)IDirect3DDevice7_CreateStateBlock(device, D3DSBT_ALL, &other));
+	note(" end %x", (int)IDirect3DDevice7_EndStateBlock(device, &name));
+	note(" named %d again %x\n", name != 0, (int)IDirect3DDevice7_EndStateBlock(device, &other));
+	IDirect3DDevice7_GetRenderState(device, D3DRENDERSTATE_AMBIENT, &value);
+	note("before %x", (int)value);
+	note(" apply %x", (int)IDirect3DDevice7_ApplyStateBlock(device, name));
+	IDirect3DDevice7_GetRenderState(device, D3DRENDERSTATE_AMBIENT, &value);
+	note(" now %x", (int)value);
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_AMBIENT, 0x777);
+	note(" capture %x", (int)IDirect3DDevice7_CaptureStateBlock(device, name));
+	IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_AMBIENT, 0);
+	IDirect3DDevice7_ApplyStateBlock(device, name);
+	IDirect3DDevice7_GetRenderState(device, D3DRENDERSTATE_AMBIENT, &value);
+	note(" now %x", (int)value);
+	note(" delete %x", (int)IDirect3DDevice7_DeleteStateBlock(device, name));
+	note(" again %x", (int)IDirect3DDevice7_DeleteStateBlock(device, name));
+	note(" apply %x\n", (int)IDirect3DDevice7_ApplyStateBlock(device, name));
+	for (int kind = 0; kind < 5; ++kind) {
+		name = 0;
+		const HRESULT status = IDirect3DDevice7_CreateStateBlock(device, kind, &name);
+		note("block %d %x", kind, (int)status);
+		if (SUCCEEDED(status)) {
+			/* Which kinds of states each of them holds. */
+			IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_AMBIENT, 1);
+			IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHAREF, 1);
+			IDirect3DDevice7_SetTextureStageState(device, 1, D3DTSS_COLOROP, D3DTOP_ADD);
+			IDirect3DDevice7_SetTextureStageState(device, 1, D3DTSS_TEXCOORDINDEX, 3);
+			IDirect3DDevice7_ApplyStateBlock(device, name);
+			IDirect3DDevice7_GetRenderState(device, D3DRENDERSTATE_AMBIENT, &value);
+			note(" %x", (int)value);
+			IDirect3DDevice7_GetRenderState(device, D3DRENDERSTATE_ALPHAREF, &value);
+			note(" %x", (int)value);
+			IDirect3DDevice7_GetTextureStageState(device, 1, D3DTSS_COLOROP, &value);
+			note(" %x", (int)value);
+			IDirect3DDevice7_GetTextureStageState(device, 1, D3DTSS_TEXCOORDINDEX, &value);
+			note(" %x", (int)value);
+			IDirect3DDevice7_DeleteStateBlock(device, name);
+		}
+		note("\n");
+		IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_AMBIENT, 0);
+		IDirect3DDevice7_SetRenderState(device, D3DRENDERSTATE_ALPHAREF, 0);
+		IDirect3DDevice7_SetTextureStageState(device, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		IDirect3DDevice7_SetTextureStageState(device, 1, D3DTSS_TEXCOORDINDEX, 1);
+	}
+}
+
+/* ---- drawing with the seventh version ---- */
+
+typedef struct { float x, y, z, w; DWORD color, special; float u, v; } placed;
+typedef struct { float x, y, z; DWORD color; } colored;
+typedef struct { float x, y, z, nx, ny, nz; } facing;
+
+static void corners(placed *out, float z, DWORD color)
+{
+	static const float at[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+	for (int corner = 0; corner < 4; ++corner)
+		out[corner] = (placed){8 + 48 * at[corner][0], 8 + 48 * at[corner][1], z, 1, color, 0, at[corner][0], at[corner][1]};
+}
+static HRESULT square(float z, DWORD color)
+{
+	placed all[4];
+	corners(all, z, color);
+	return IDirect3DDevice7_DrawPrimitive(device, D3DPT_TRIANGLESTRIP, D3DFVF_TLVERTEX, all, 4, 0);
+}
+static void fresh(void) { IDirect3DDevice7_Clear(device, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xff000000, 1, 0); }
