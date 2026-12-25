@@ -703,3 +703,81 @@ void register_httpapi(ApiRegistry &registry, KernelContext &context, NativeRegis
 	};
 	registry.add("HttpCloseRequestQueue", 1, [stop](ApiCall &call) { stop(call, true); });
 	registry.add("HttpShutdownRequestQueue", 1, [stop](ApiCall &call) { stop(call, false); });
+
+	registry.add("HttpCreateServerSession", 3, [server, version_fits](ApiCall &call) {
+		if (!version_fits(call.u32(0)) || !call[1])
+			return call.ret(call[1] ? error_revision_mismatch : error_invalid_parameter);
+		server->sessions[++server->last_id] = true;
+		call.store<uint64_t>(call[1], server->last_id);
+		call.ret(0);
+	});
+	registry.add("HttpCloseServerSession", 2, [server](ApiCall &call) {
+		const auto session = ArgumentCursor(call).wide();
+		if (!server->sessions.erase(session))
+			return call.ret(error_invalid_parameter);
+		std::vector<uint64_t> groups;
+		for (const auto &[id, group] : server->groups)
+			if (group.session == session)
+				groups.push_back(id);
+		for (const auto id : groups)
+			server->remove_group(id);
+		call.ret(0);
+	});
+	registry.add("HttpCreateUrlGroup", 4, [server](ApiCall &call) {
+		ArgumentCursor given(call);
+		const auto session = given.wide(), group_at = given.word();
+		if (!server->sessions.contains(session) || !group_at)
+			return call.ret(error_invalid_parameter);
+		server->groups[++server->last_id].session = session;
+		call.store<uint64_t>(group_at, server->last_id);
+		call.ret(0);
+	});
+	registry.add("HttpCloseUrlGroup", 2, [server](ApiCall &call) {
+		const auto group = ArgumentCursor(call).wide();
+		if (!server->groups.contains(group))
+			return call.ret(error_invalid_parameter);
+		server->remove_group(group);
+		call.ret(0);
+	});
+	registry.add("HttpAddUrlToUrlGroup", 6, [server](ApiCall &call) {
+		ArgumentCursor given(call);
+		Server::Address address;
+		address.group = given.wide();
+		const auto url = given.word();
+		address.url_context = given.wide();
+		const auto prefix = url ? Prefix::parse(call.wide(url)) : std::nullopt;
+		if (!server->groups.contains(address.group) || !prefix)
+			return call.ret(error_invalid_parameter);
+		address.prefix = *prefix;
+		call.ret(server->add(std::move(address)));
+	});
+	registry.add("HttpRemoveUrlFromUrlGroup", 4, [server](ApiCall &call) {
+		constexpr uint32_t all = 1;
+		ArgumentCursor given(call);
+		const auto group = given.wide(), url = given.word();
+		const auto found = server->groups.find(group);
+		if (found == server->groups.end())
+			return call.ret(error_invalid_parameter);
+		if (given.number() & all) {
+			const auto kept = found->second;
+			server->remove_group(group);
+			server->groups[group] = kept;
+			return call.ret(0);
+		}
+		const auto prefix = url ? Prefix::parse(call.wide(url)) : std::nullopt;
+		call.ret(prefix ? server->remove(*prefix, group, nullptr) : error_invalid_parameter);
+	});
+	registry.add("HttpAddUrl", 3, [server, &context](ApiCall &call) {
+		const auto queue = queue_of(context, call[0]);
+		const auto prefix = call[1] ? Prefix::parse(call.wide(call[1])) : std::nullopt;
+		if (!queue || !prefix)
+			return call.ret(queue ? error_invalid_parameter : error_invalid_handle);
+		call.ret(server->add({*prefix, 0, 0, queue}));
+	});
+	registry.add("HttpRemoveUrl", 2, [server, &context](ApiCall &call) {
+		const auto queue = queue_of(context, call[0]);
+		const auto prefix = call[1] ? Prefix::parse(call.wide(call[1])) : std::nullopt;
+		if (!queue || !prefix)
+			return call.ret(queue ? error_invalid_parameter : error_invalid_handle);
+		call.ret(server->remove(*prefix, 0, queue.get()));
+	});
