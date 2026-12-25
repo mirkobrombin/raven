@@ -85,3 +85,100 @@ static BOOL open_database(database *from)
 	from->streams = from->directory ? from->directory[0] : 0;
 	return from->directory && from->streams < from->directory_words;
 }
+
+static stream read_stream(database *from, DWORD index)
+{
+	stream result = {0};
+	if (index >= from->streams)
+		return result;
+	size_t at = 1 + (size_t)from->streams;
+	for (DWORD i = 0; i < index; ++i)
+		if (from->directory[1 + i] != 0xffffffff)
+			at += (from->directory[1 + i] + from->block - 1) / from->block;
+	const DWORD size = from->directory[1 + index];
+	if (size == 0xffffffff || size > from->size || at + (size + from->block - 1) / from->block > from->directory_words)
+		return result;
+	result.bytes = gathered(from, from->directory + at, size);
+	result.size = result.bytes ? size : 0;
+	return result;
+}
+
+BOOL pdb_identity(const BYTE *view, DWORD size, GUID *guid, DWORD *signature, DWORD *age)
+{
+	database from = {.view = view, .size = size};
+	stream information = {0};
+	if (open_database(&from))
+		information = read_stream(&from, INFORMATION);
+	if (information.size >= 28) {
+		*signature = word_at(information.bytes + 4);
+		*age = word_at(information.bytes + 8);
+		memcpy(guid, information.bytes + 12, 16);
+	}
+	drop_blocks(&from.memory);
+	return information.size >= 28;
+}
+
+typedef struct sections {
+	const IMAGE_SECTION_HEADER *items;
+	DWORD count;
+} sections;
+
+/* The address of a place in a section, both counted from 1 and from its start. */
+static DWORD place(const sections *in, WORD section, DWORD offset)
+{
+	return section && section <= in->count ? in->items[section - 1].VirtualAddress + offset : 0;
+}
+
+static void add_symbol(module *one, DWORD rva, DWORD size, DWORD flags, DWORD tag, DWORD type, const BYTE *name, const BYTE *end)
+{
+	size_t length = 0;
+	while (name + length < end && name[length])
+		++length;
+	if (!rva || !length || name + length >= end)
+		return;
+	symbol *made = append(&one->symbols, sizeof *made);
+	if (made)
+		*made = (symbol){.rva = rva, .size = size, .flags = flags, .tag = tag, .type = type, .index = one->symbols.count,
+			.lead = tag == TAG_PUBLIC && length > 1 && (*name == '.' || (*name == '_' && one->machine == IMAGE_FILE_MACHINE_I386)),
+			.name = keep_text(&one->memory, (const char *)name, length)};
+}
+
+static void read_symbols(module *one, const sections *in, const BYTE *at, const BYTE *end)
+{
+	enum { CODE = 1 };
+	while (end - at >= 4) {
+		const DWORD length = half_at(at), kind = half_at(at + 2);
+		const BYTE *body = at + 4, *next = at + 2 + length;
+		if (length < 2 || next > end)
+			return;
+		if (kind == PUBLIC && next - body > 10)
+			add_symbol(one, place(in, half_at(body + 8), word_at(body + 4)), 0, word_at(body) & CODE || word_at(body) & 2 ? SYMFLAG_PUBLIC_CODE : 0x800, TAG_PUBLIC, 0,
+				body + 10, next);
+		else if ((kind == GLOBAL_FUNCTION || kind == LOCAL_FUNCTION || kind == GLOBAL_FUNCTION_ID || kind == LOCAL_FUNCTION_ID) && next - body > 35)
+			add_symbol(one, place(in, half_at(body + 32), word_at(body + 28)), word_at(body + 12), 0, TAG_FUNCTION, word_at(body + 24), body + 35, next);
+		else if ((kind == GLOBAL_DATA || kind == LOCAL_DATA) && next - body > 10)
+			add_symbol(one, place(in, half_at(body + 8), word_at(body + 4)), plain_size(word_at(body)), kind == GLOBAL_DATA ? 0x2000000 : 0, TAG_DATA, word_at(body), body + 10, next);
+		at = next;
+	}
+}
+
+static const char *file_name(module *one, const stream *names, const stream *checksums, DWORD entry)
+{
+	if ((ULONGLONG)entry + 4 > checksums->size)
+		return "";
+	/* The names' stream starts with a signature, a version and the size of the text. */
+	const ULONGLONG at = 12ULL + word_at(checksums->bytes + entry);
+	size_t length = 0;
+	if (at >= names->size)
+		return "";
+	const char *text = (const char *)names->bytes + at;
+	while (at + length < names->size && text[length])
+		++length;
+	for (DWORD i = one->files.count; i--;) {
+		const char *known = ((const char **)one->files.items)[i];
+		if (length_of(known) == length && !memcmp(known, text, length))
+			return known;
+	}
+	const char **made = append(&one->files, sizeof *made);
+	return made ? *made = keep_text(&one->memory, text, length) : "";
+}
