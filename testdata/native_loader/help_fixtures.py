@@ -152,3 +152,87 @@ def directory(entries):
     head += store + struct.pack("<Iiii", 0x54, -1, -1, -1)
     return head + b"".join(out)
 
+
+def compile_help(files):
+    """The bytes of a help file with these files, whose names start with a slash."""
+    plain, packed, entries = bytearray(), bytearray(), []
+
+    def add_plain(name, data):
+        entries.append((name, 0, len(plain), len(data)))
+        plain.extend(data)
+
+    folders = {"/"}
+    for name in sorted(files):
+        folders.update(name[:at + 1] for at in range(len(name)) if name[at] == "/")
+        if name[1] in "#$":
+            add_plain(name, files[name])
+        else:
+            entries.append((name, 1, len(packed), len(files[name])))
+            packed.extend(files[name])
+    entries.extend((folder, 0, 0, 0) for folder in folders)
+    stream, starts = compress(bytes(packed))
+    section = "::DataSpace/Storage/MSCompressed/"
+    names = ["Uncompressed", "MSCompressed"]
+    table = b"".join(struct.pack("<H", len(name)) + (name + "\0").encode("utf-16-le") for name in names)
+    add_plain("::DataSpace/NameList", struct.pack("<HH", (len(table) + 4) // 2, len(names)) + table)
+    add_plain(section + "Content", stream)
+    add_plain(section + "ControlData", struct.pack("<I4s5I", 6, b"LZXC", 2, RESET, 2, 1, 0))
+    add_plain(section + "SpanInfo", struct.pack("<Q", len(packed)))
+    transform = "{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}"
+    add_plain(section + "Transform/List", (transform[:19]).encode("utf-16-le"))
+    reset = struct.pack("<IIIIQQQ", 2, len(starts), 8, 0x28, len(packed), len(stream), FRAME)
+    add_plain(section + "Transform/" + transform + "/InstanceData/ResetTable", reset + b"".join(struct.pack("<Q", start) for start in starts))
+    listing = directory(entries)
+    head = struct.pack("<4s5I", b"ITSF", 3, 0x60, 1, 0x20240229, 0x409)
+    head += bytes.fromhex("10FD017CAA7BD0119E0C00A0C922E6EC11FD017CAA7BD0119E0C00A0C922E6EC")
+    head += struct.pack("<5Q", 0x60, 0x18, 0x78, len(listing), 0x78 + len(listing))
+    head += struct.pack("<IIQII", 0x1FE, 0, 0x78 + len(listing) + len(plain), 0, 0)
+    return head + listing + bytes(plain)
+
+
+def settings(title, topic):
+    """The compiler's #SYSTEM: numbered values, among them the first page and the title of the window."""
+    values = [(10, struct.pack("<I", 0x20240229)), (9, b"HHA Version 4.74.8702\0"), (0, b"book.hhc\0"), (1, b"book.hhk\0"),
+              (2, topic.encode() + b"\0"), (3, title.encode("cp1252") + b"\0"), (5, b"book\0"), (6, b"book\0")]
+    return struct.pack("<I", 3) + b"".join(struct.pack("<HH", code, len(value)) + value for code, value in values)
+
+
+def windows(strings):
+    """The compiler's #WINDOWS: one window of three panes, whose texts are places in #STRINGS."""
+    properties = 0x20 | 0x100 | 0x40000
+    row = struct.pack("<8I", 0xC4, 0, strings("book"), 0x2 | 0x10 | 0x20 | 0x100, properties, strings("Book of Tests"), 0, 0)
+    row += struct.pack("<4iI", 40, 30, 740, 530, 0) + b"\0" * 24 + struct.pack("<I", 220) + b"\0" * 16
+    row += struct.pack("<4I", strings("book.hhc"), strings("book.hhk"), strings("start.htm"), strings("start.htm"))
+    row += struct.pack("<I", 0x2 | 0x4 | 0x8 | 0x40)
+    row += b"\0" * (0xC4 - len(row))
+    return struct.pack("<II", 1, len(row)) + row
+
+
+def compiled(numbers):
+    """The files the compiler adds of itself: the window, the numbers of pages and the texts both point at."""
+    texts = bytearray(b"\0")
+
+    def strings(text):
+        place = texts.find(b"\0" + text.encode() + b"\0")
+        if place >= 0:
+            return place + 1
+        texts.extend(text.encode() + b"\0")
+        return len(texts) - len(text) - 1
+
+    window = windows(strings)
+    table = b"".join(struct.pack("<II", number, strings(page)) for number, page in numbers)
+    return {"/#WINDOWS": window, "/#IVB": struct.pack("<I", len(table)) + table, "/#STRINGS": bytes(texts)}
+
+
+def sitemap(items):
+    lines = ['<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">', "<HTML><HEAD></HEAD><BODY>", "<UL>"]
+    for depth, name, page in items:
+        while depth > lines.count("<UL>") - lines.count("</UL>") - 1:
+            lines.append("<UL>")
+        while depth < lines.count("<UL>") - lines.count("</UL>") - 1:
+            lines.append("</UL>")
+        local = f'<param name="Local" value="{page}">' if page else ""
+        lines.append(f'<LI> <OBJECT type="text/sitemap"><param name="Name" value="{name}">{local}</OBJECT>')
+    lines += ["</UL>"] * (lines.count("<UL>") - lines.count("</UL>")) + ["</BODY></HTML>"]
+    return "\r\n".join(lines).encode("cp1252")
+
