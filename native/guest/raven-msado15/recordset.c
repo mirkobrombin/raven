@@ -1169,3 +1169,91 @@ typedef struct {
 	size_t length, room;
 	BOOL failed;
 } writer;
+
+static void write_text(writer *into, const WCHAR *text, size_t length)
+{
+	if (into->length + length > into->room && !into->failed) {
+		const size_t room = (into->length + length) * 2 + 256;
+		WCHAR *const grown = allocate(room * sizeof *grown);
+		if (grown) {
+			CopyMemory(grown, into->text, into->length * sizeof *grown);
+			release_memory(into->text);
+			into->text = grown;
+			into->room = room;
+		} else {
+			into->failed = TRUE;
+		}
+	}
+	if (into->failed)
+		return;
+	CopyMemory(into->text + into->length, text, length * sizeof *text);
+	into->length += length;
+}
+
+static HRESULT WINAPI recordset_GetString(_ADORecordset *face, StringFormatEnum format, long rows, BSTR between_columns, BSTR after_rows, BSTR nothing, BSTR *out)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = leave_row(self);
+	writer into = {0};
+	BOOL there = TRUE;
+	int place;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	if (!recordset_current(self))
+		return fail(adErrNoCurrentRecord);
+	for (place = self->position; (rows < 0 || rows-- > 0) && SUCCEEDED(status = recordset_reach(self, place, &there)) && there; ++place) {
+		const record *const row = self->data->records[self->view.order[place]];
+		int index;
+		for (index = 0; index < self->data->column_count; ++index) {
+			VARIANT text;
+			VariantInit(&text);
+			if (index)
+				write_text(&into, between_columns ? between_columns : L"\t", between_columns ? SysStringLen(between_columns) : 1);
+			if (V_VT(row->now + index) == VT_NULL)
+				write_text(&into, nothing ? nothing : L"", SysStringLen(nothing));
+			else if (SUCCEEDED(VariantChangeType(&text, row->now + index, 0, VT_BSTR)))
+				write_text(&into, V_BSTR(&text), SysStringLen(V_BSTR(&text)));
+			VariantClear(&text);
+		}
+		write_text(&into, after_rows ? after_rows : L"\r", after_rows ? SysStringLen(after_rows) : 1);
+	}
+	if (SUCCEEDED(status))
+		status = go_to(self, place, adRsnMove);
+	if (SUCCEEDED(status) && (into.failed || !(*out = SysAllocStringLen(into.text, (UINT)into.length))))
+		status = E_OUTOFMEMORY;
+	release_memory(into.text);
+	return status;
+}
+
+/* moving about */
+
+static HRESULT WINAPI recordset_Move(_ADORecordset *face, ADO_LONGPTR rows, VARIANT start)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = leave_row(self);
+	ADO_LONGPTR to;
+	int place;
+	if (FAILED(status) || FAILED(status = start_place(self, &start, &place)))
+		return status;
+	if (rows < 0 && is_forward_only(self))
+		return fail(DB_E_CANTFETCHBACKWARDS);
+	if (!self->gone && ((rows > 0 && place >= self->view.count && self->data->whole) || (rows < 0 && place < 0)))
+		return fail(adErrNoCurrentRecord);
+	/* The row that was deleted lay between the one before and the one it now stands for. */
+	to = place + rows - (self->gone && rows > 0);
+	return go_to(self, (int)max(min(to, WHOLE), BEFORE_FIRST), adRsnMove);
+}
+
+static HRESULT WINAPI recordset_MoveNext(_ADORecordset *face)
+{
+	recordset *const self = (recordset *)face;
+	const HRESULT status = leave_row(self);
+	if (FAILED(status))
+		return status;
+	if (!self->gone && self->position >= self->view.count)
+		return fail(adErrNoCurrentRecord);
+	return go_to(self, self->position + !self->gone, adRsnMoveNext);
+}
