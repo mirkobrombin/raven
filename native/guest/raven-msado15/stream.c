@@ -346,3 +346,100 @@ static HRESULT WINAPI stream_put_Charset(_ADOStream *face, BSTR name)
 	self->page = page;
 	return S_OK;
 }
+
+static HRESULT WINAPI stream_Read(_ADOStream *face, long count, VARIANT *out)
+{
+	stream *const self = (stream *)face;
+	const HRESULT status = need_type(self, adTypeBinary);
+	ULONG left;
+	if (!out)
+		return E_POINTER;
+	VariantInit(out);
+	if (FAILED(status))
+		return status;
+	if (count < adReadAll)
+		return fail(adErrInvalidArgument);
+	left = self->size - min(self->position, self->size);
+	if (count >= 0 && (ULONG)count < left)
+		left = count;
+	if (!left) {
+		V_VT(out) = VT_NULL;
+		return S_OK;
+	}
+	if (!(V_ARRAY(out) = SafeArrayCreateVector(VT_UI1, 0, left)))
+		return E_OUTOFMEMORY;
+	V_VT(out) = VT_ARRAY | VT_UI1;
+	CopyMemory(V_ARRAY(out)->pvData, self->data + self->position, left);
+	self->position += left;
+	return S_OK;
+}
+
+static void empty(stream *self)
+{
+	release_memory(self->data);
+	self->data = NULL;
+	self->size = self->room = self->position = 0;
+}
+
+static HRESULT WINAPI stream_Open(_ADOStream *face, VARIANT source, ConnectModeEnum mode, StreamOpenOptionsEnum options, BSTR user, BSTR password)
+{
+	stream *const self = (stream *)face;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	/* The other sources are of providers for documents on the net, and there is none. */
+	if (!is_missing(&source) && !(V_VT(&source) == VT_BSTR && !SysStringLen(V_BSTR(&source))))
+		return fail(adErrFeatureNotAvailable);
+	if (mode != adModeUnknown)
+		self->mode = mode;
+	empty(self);
+	self->open = TRUE;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_Close(_ADOStream *face)
+{
+	stream *const self = (stream *)face;
+	const HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	empty(self);
+	self->open = FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_SkipLine(_ADOStream *face)
+{
+	stream *const self = (stream *)face;
+	const HRESULT status = need_type(self, adTypeText);
+	if (SUCCEEDED(status))
+		find_line(self, &self->position);
+	return status;
+}
+
+static HRESULT WINAPI stream_Write(_ADOStream *face, VARIANT buffer)
+{
+	stream *const self = (stream *)face;
+	const SAFEARRAY *from;
+	VARIANT given;
+	HRESULT status = need_type(self, adTypeBinary);
+	if (FAILED(status))
+		return status;
+	VariantInit(&given);
+	if (FAILED(status = VariantCopyInd(&given, &buffer)))
+		return status;
+	from = V_VT(&given) == (VT_ARRAY | VT_UI1) ? V_ARRAY(&given) : NULL;
+	status = from && from->cDims == 1 ? put_bytes(self, from->pvData, from->rgsabound[0].cElements) : fail(adErrInvalidArgument);
+	VariantClear(&given);
+	return status;
+}
+
+static HRESULT WINAPI stream_SetEOS(_ADOStream *face)
+{
+	stream *const self = (stream *)face;
+	const HRESULT status = need_open(self);
+	if (SUCCEEDED(status))
+		self->size = self->position;
+	return status;
+}
+
+static _StreamVtbl stream_methods;
