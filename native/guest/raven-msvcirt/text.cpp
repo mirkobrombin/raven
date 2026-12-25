@@ -724,3 +724,66 @@ ostream &ostream::operator<<(float value)
 	raven_fraction(value, 6);
 	return *this;
 }
+
+ostream &ostream::operator<<(streambuf *from)
+{
+	if (opfx()) {
+		for (int letter; (letter = from->sbumpc()) != EOF;)
+			if (rdbuf()->sputc(letter) == EOF) {
+				state_ |= failbit;
+				break;
+			}
+		osfx();
+	}
+	return *this;
+}
+
+ostream &ostream::put(char letter)
+{
+	if (opfx()) {
+		if (rdbuf()->sputc(static_cast<unsigned char>(letter)) == EOF)
+			state_ |= failbit | badbit;
+		osfx();
+	}
+	return *this;
+}
+ostream &ostream::put(unsigned char letter) { return put(char(letter)); }
+ostream &ostream::put(signed char letter) { return put(char(letter)); }
+
+ostream &ostream::write(const char *text, int size)
+{
+	if (opfx()) {
+		if (rdbuf()->sputn(text, size) != size)
+			state_ |= failbit | badbit;
+		osfx();
+	}
+	return *this;
+}
+ostream &ostream::write(const unsigned char *text, int size) { return write(reinterpret_cast<const char *>(text), size); }
+ostream &ostream::write(const signed char *text, int size) { return write(reinterpret_cast<const char *>(text), size); }
+
+ostream &ostream::seekp(streampos place)
+{
+	lockbuf();
+	if (rdbuf()->seekpos(place, out) == EOF)
+		clear(state_ | failbit);
+	unlockbuf();
+	return *this;
+}
+ostream &ostream::seekp(streamoff by, ios::seek_dir from)
+{
+	lockbuf();
+	if (rdbuf()->seekoff(by, from, out) == EOF)
+		clear(state_ | failbit);
+	unlockbuf();
+	return *this;
+}
+streampos ostream::tellp()
+{
+	lockbuf();
+	const streampos place = rdbuf()->seekoff(0, cur, out);
+	unlockbuf();
+	if (place == EOF)
+		clear(state_ | failbit);
+	return place;
+}
