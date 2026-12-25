@@ -616,3 +616,93 @@ static HRESULT WINAPI mgr_list(ITfInputProcessorProfileMgr *iface, LANGID langua
 	FREE(all);
 	return result;
 }
+
+static HRESULT WINAPI mgr_release_service(ITfInputProcessorProfileMgr *iface, REFCLSID class, DWORD flags)
+{
+	active_profile *const now = active();
+	if (!class)
+		return E_INVALIDARG;
+	if (now && IsEqualGUID(&now->class, class))
+		stop_service(now);
+	return S_OK;
+}
+
+static HRESULT WINAPI mgr_register(ITfInputProcessorProfileMgr *iface, REFCLSID class, LANGID language, REFGUID profile, const WCHAR *description, ULONG description_length,
+	const WCHAR *icon, ULONG icon_length, ULONG icon_index, HKL substitute, DWORD preferred, BOOL enable, DWORD flags)
+{
+	ITfInputProcessorProfiles *const older = &OWNER(profiles, ITfInputProcessorProfileMgr_iface, iface)->ITfInputProcessorProfiles_iface;
+	HRESULT result = profiles_add_language(older, class, language, profile, description, description_length, icon, icon_length, icon_index);
+	if (SUCCEEDED(result) && substitute)
+		result = profiles_substitute(older, class, language, profile, substitute);
+	return SUCCEEDED(result) ? profiles_enable_default(older, class, language, profile, enable) : result;
+}
+
+static HRESULT WINAPI mgr_unregister(ITfInputProcessorProfileMgr *iface, REFCLSID class, LANGID language, REFGUID profile, DWORD flags)
+{
+	return profiles_remove_language(&OWNER(profiles, ITfInputProcessorProfileMgr_iface, iface)->ITfInputProcessorProfiles_iface, class, language, profile);
+}
+
+static HRESULT WINAPI mgr_active(ITfInputProcessorProfileMgr *iface, REFGUID category, TF_INPUTPROCESSORPROFILE *out)
+{
+	const active_profile *const now = active();
+	if (!category || !out)
+		return E_INVALIDARG;
+	*out = (TF_INPUTPROCESSORPROFILE){0};
+	if (!IsEqualGUID(category, &keyboard_category))
+		return S_FALSE;
+	*out = now && now->service ? of_service(&(TF_LANGUAGEPROFILE){now->class, now->language, keyboard_category, TRUE, now->profile}) :
+		of_layout(GetKeyboardLayout(0));
+	return S_OK;
+}
+
+static HRESULT WINAPI profiles_listen(ITfSource *iface, REFIID iid, IUnknown *sink, DWORD *cookie)
+{
+	static const IID *const known[] = {&IID_ITfLanguageProfileNotifySink, &IID_ITfActiveLanguageProfileNotifySink, &IID_ITfInputProcessorProfileActivationSink};
+	return add_listener(&OWNER(profiles, ITfSource_iface, iface)->sinks, known, COUNT(known), iid, sink, cookie);
+}
+
+static HRESULT WINAPI profiles_deafen(ITfSource *iface, DWORD cookie)
+{
+	return drop_listener(&OWNER(profiles, ITfSource_iface, iface)->sinks, cookie);
+}
+
+HRESULT create_profiles(IUnknown *outer, REFIID riid, void **out)
+{
+	static ITfInputProcessorProfilesVtbl methods = {profiles_ITfInputProcessorProfiles_iface_query, profiles_ITfInputProcessorProfiles_iface_add,
+		profiles_ITfInputProcessorProfiles_iface_release, profiles_register, profiles_unregister, profiles_add_language, profiles_remove_language,
+		profiles_services, profiles_default, profiles_set_default, profiles_activate_language, profiles_active, profiles_description, profiles_language,
+		profiles_change_language, profiles_languages, profiles_of_language, profiles_enable, profiles_enabled, profiles_enable_default, profiles_substitute};
+	static ITfInputProcessorProfileMgrVtbl newer = {profiles_ITfInputProcessorProfileMgr_iface_query, profiles_ITfInputProcessorProfileMgr_iface_add,
+		profiles_ITfInputProcessorProfileMgr_iface_release, mgr_activate, mgr_deactivate, mgr_get, mgr_list, mgr_release_service, mgr_register,
+		mgr_unregister, mgr_active};
+	static ITfSourceVtbl source = {profiles_ITfSource_iface_query, profiles_ITfSource_iface_add, profiles_ITfSource_iface_release, profiles_listen,
+		profiles_deafen};
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	profiles *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (profiles){{&methods}, 1, {&newer}, {&source}};
+	InterlockedIncrement(&objects);
+	const HRESULT result = CALL(&self->ITfInputProcessorProfiles_iface, QueryInterface, riid, out);
+	CALL(&self->ITfInputProcessorProfiles_iface, Release);
+	return result;
+}
+
+/* A thread that begins with the text services starts the service the user chose for its language, and one that ends stops it. */
+void start_default_service(void)
+{
+	WCHAR path[128];
+	CLSID class;
+	GUID profile;
+	active_profile *const now = active();
+	const LANGID language = current_language();
+	default_path(language, &keyboard_category, path);
+	if (!now || now->service || !read_guid(HKEY_CURRENT_USER, path, L"Default", &class) || !read_guid(HKEY_CURRENT_USER, path, L"Profile", &profile) ||
+		IsEqualGUID(&class, &(GUID){0}) || !enabled(&class, language, &profile) || FAILED(start_service(now, &class)))
+		return;
+	now->language = language;
+	now->class = class;
+	now->profile = profile;
+}
