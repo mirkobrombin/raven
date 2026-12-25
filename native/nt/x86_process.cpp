@@ -575,7 +575,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			for (auto &symbol : provider.exports) {
 				if (symbol.names.empty() || std::find(host_crt.begin(), host_crt.end(), symbol.names.front()) != host_crt.end())
 					continue;
-				if (const auto wanted = service_name(library, symbol.names.front()); served.contains(wanted))
+				const auto wanted = service_name(library, symbol.names.front());
+				// What msvcrt.dll answers unlike the Universal CRT has a function of its own in the component.
+				const auto own = library == "msvcrt.dll" ? "raven_msvcrt_" + wanted : std::string();
+				if (!own.empty() && served.contains(own))
+					symbol.forwarder = rule.prefix + own;
+				else if (served.contains(wanted))
 					symbol.forwarder = rule.prefix + wanted;
 			}
 		}
@@ -757,8 +762,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	static constexpr std::array<std::string_view, 4> winmm_exports{"PlaySoundW", "timeBeginPeriod", "timeEndPeriod", "timeGetTime"};
 	static constexpr std::array<std::string_view, 1> shell_exports{"ShellAboutW"};
 	// File version resources are read by the shared handlers; the names are in byte order.
-	static constexpr std::array<std::string_view, 8> version_exports{"GetFileVersionInfoA", "GetFileVersionInfoExW", "GetFileVersionInfoSizeA",
-		"GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueA", "VerQueryValueW"};
+	static constexpr std::array<std::string_view, 14> version_exports{"GetFileVersionInfoA", "GetFileVersionInfoExA", "GetFileVersionInfoExW",
+		"GetFileVersionInfoSizeA", "GetFileVersionInfoSizeExA", "GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerFindFileA",
+		"VerFindFileW", "VerInstallFileA", "VerInstallFileW", "VerQueryValueA", "VerQueryValueW"};
 	static constexpr std::array<std::string_view, 1> controls_exports{"InitCommonControlsEx"};
 	const auto malloc_names = com_names(malloc_methods);
 	add_library("raven-com.dll", malloc_names, {}, [](std::string_view name) { return com_words(malloc_methods, name); });
@@ -766,8 +772,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	const auto dsound_methods = NativeX86DirectSound::method_names();
 	add_library("dsound.dll", NativeX86DirectSound::entry_names(), {}, [](std::string_view name) { return NativeX86DirectSound::entry_words(name); });
 	add_library("raven-dsound.dll", dsound_methods, {}, [](std::string_view name) { return NativeX86DirectSound::method_words(name); });
-	// A Direct3D 9 library that ships beside the program is the program's choice (DXVK, for one); the built-in one answers otherwise.
-	const bool d3d9_beside = program_libraries.contains("d3d9.dll");
+	// A Direct3D 9 library that ships beside the program is the program's choice, and the runtime's (DXVK) comes next; the built-in one
+	// answers without either.
+	const bool d3d9_beside = program_libraries.contains("d3d9.dll") || configured_d3d_library("d3d9.dll", false);
 	const auto d3d9_methods = NativeX86D3D9::method_names();
 	if (!d3d9_beside) {
 		add_library("d3d9.dll", NativeX86D3D9::entry_names(), {}, [](std::string_view) { return uint32_t(1); });
@@ -1025,7 +1032,10 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	desktop.register_metafile_api(shared_api);
 	desktop.register_printer_api(shared_api);
 	register_spooler_api(shared_api);
+	register_spooler_lists(shared_api, registry);
 	desktop.register_metafile_records(shared_api);
+	desktop.register_buffered_paint(shared_api);
+	desktop.register_memory_dc(shared_api);
 	NativeX86Compat compat(process, environment, windows);
 	compat.set_traps(&traps);
 	// Shared handlers whose arguments are 32-bit words and whose structures carry no pointers.
@@ -1494,15 +1504,27 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				process.abandon_call();
 				throw ProcessExit{code, result.instruction};
 			}
-			if (!environment.dispatch(api) && !thread_api.dispatch(api) && !system_api.dispatch(api) && !compat.dispatch(api) && !direct3d9.dispatch(api) && !directsound.dispatch(api) &&
-				!malloc_dispatch(api) &&
+			const auto answered = [&] {
+				try {
+					return environment.dispatch(api) || thread_api.dispatch(api) || system_api.dispatch(api) || compat.dispatch(api) || direct3d9.dispatch(api) || directsound.dispatch(api) ||
+						malloc_dispatch(api) ||
 #ifdef RAVEN_VULKAN_THUNK32
-				!vulkan32.dispatch(api) &&
+						vulkan32.dispatch(api) ||
 #endif
-				 !object_api.dispatch(api) && !module_api.dispatch(api) && !resources.dispatch(api) &&
-				!memory.dispatch(api) && !kernel_string_api(process, environment, entry, *launch, api) &&
-				!shared_api.dispatch(process, environment, api, true) && !desktop_dispatch(api) && !profile.dispatch(api) &&
-				!crt.dispatch(api) && !unsupported_library(process, environment, api)) {
+						object_api.dispatch(api) || module_api.dispatch(api) || resources.dispatch(api) ||
+						memory.dispatch(api) || kernel_string_api(process, environment, entry, *launch, api) ||
+						shared_api.dispatch(process, environment, api, true) || desktop_dispatch(api) || profile.dispatch(api) ||
+						crt.dispatch(api) || unsupported_library(process, environment, api);
+				} catch (const std::exception &failure) {
+					const auto error = call_failure(failure, api);
+					if (!error)
+						throw;
+					environment.set_last_error(*error);
+					process.return_api(0);
+					return true;
+				}
+			};
+			if (!answered()) {
 				std::cerr << "raven: unimplemented native x86 API " << api << '\n';
 				if (api.starts_with("InitCommonControls") || api.starts_with("ImageList_"))
 					std::cerr << "raven: 32-bit programs take the common controls from the component built by scripts/provision-controls.py --arch x86;"
@@ -1611,16 +1633,17 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_registry_api(shared_api, kernel, registry);
 	register_registry_tree_api(shared_api, kernel, registry);
 	register_policy_api(shared_api, kernel, registry);
+	register_safer_api(shared_api, kernel);
 	register_object_security_api(shared_api, kernel);
 	register_performance_api(shared_api, kernel);
+	register_web_names_api(shared_api, kernel);
 	register_dns_api(shared_api, kernel);
 	register_network_accounts_api(shared_api, kernel);
 	register_directory_service_api(shared_api, kernel);
 	register_logon_api(shared_api, kernel);
 	register_absent_services_api(shared_api);
-	register_device_tree_api(shared_api);
+	register_device_tree_api(shared_api, registry);
 	register_computer_settings_api(shared_api, kernel);
-	register_image_directory_api(shared_api, kernel);
 	register_shlwapi_settings_api(shared_api);
 	register_shlwapi_path_api(shared_api, kernel);
 	register_service_api(shared_api, kernel, registry);
@@ -1658,6 +1681,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_locale_format_api(shared_api, kernel);
 	register_resource_list_api(shared_api, kernel);
 	register_kernel_calls_api(shared_api, kernel);
+	register_rare_kernel_api(shared_api);
 	NativeObjectAPI::register_handles(shared_api, kernel.objects);
 	register_credential_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
