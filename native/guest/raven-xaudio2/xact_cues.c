@@ -945,3 +945,95 @@ static HRESULT WINAPI cue_output_matrix(xact_cue_face *face, void *voice, UINT32
 	END;
 	return status;
 }
+
+/* The second version could also send each channel of a cue where the program liked, which nothing did. */
+static HRESULT WINAPI cue_get_map(xact_cue_face *face, void *map, DWORD size, DWORD *needed) { return E_NOTIMPL; }
+static HRESULT WINAPI cue_set_map(xact_cue_face *face, void *map) { return E_NOTIMPL; }
+static HRESULT WINAPI cue_get_volumes(xact_cue_face *face, void *volumes) { return E_NOTIMPL; }
+static HRESULT WINAPI cue_set_volumes(xact_cue_face *face, void *volumes) { return E_NOTIMPL; }
+
+static const struct xact_cue_face_calls cue_calls = {cue_play, cue_stop, cue_state, cue_destroy, cue_matrix, cue_variable_index, cue_set_variable, cue_get_variable, cue_pause, cue_properties, cue_outputs,
+	cue_output_matrix};
+static const void *const second_cue_calls[] = {cue_play, cue_stop, cue_state, cue_destroy, cue_get_map, cue_set_map, cue_get_volumes, cue_set_volumes, cue_matrix, cue_variable_index, cue_set_variable,
+	cue_get_variable, cue_pause, cue_properties};
+const void *calls_of_cue(BOOL second) { return second ? (const void *)second_cue_calls : &cue_calls; }
+
+/* ---- the calls of a sound bank ---- */
+
+static WORD WINAPI sounds_index(xact_sound_bank_face *face, const char *name)
+{
+	const xact_sound_bank *const self = sounds_of(face);
+	for (UINT32 at = 0; name && at < self->cue_count; ++at)
+		if (self->cues[at].name && !strcmp(self->cues[at].name, name))
+			return (WORD)at;
+	return XACT_NONE;
+}
+
+static HRESULT WINAPI sounds_count(xact_sound_bank_face *face, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = sounds_of(face)->cue_count;
+	return S_OK;
+}
+
+static HRESULT WINAPI sounds_properties(xact_sound_bank_face *face, WORD index, xact_cue_properties *out)
+{
+	xact_sound_bank *const self = sounds_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	if (index >= self->cue_count)
+		return XACT_INVALID_CUE;
+	EnterCriticalSection(&self->engine->lock);
+	tell_properties(self->cues + index, out);
+	LeaveCriticalSection(&self->engine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI sounds_prepare(xact_sound_bank_face *face, WORD index, DWORD flags, LONG offset, xact_cue_face **out)
+{
+	xact_sound_bank *const self = sounds_of(face);
+	xact_cue *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	EnterCriticalSection(&self->engine->lock);
+	const HRESULT status = make_cue(self, index, flags, offset, &made);
+	if (SUCCEEDED(status))
+		*out = &made->face;
+	LeaveCriticalSection(&self->engine->lock);
+	return status;
+}
+
+/* A cue the program does not ask for goes when it has played. */
+static HRESULT WINAPI sounds_play(xact_sound_bank_face *face, WORD index, DWORD flags, LONG offset, xact_cue_face **out)
+{
+	xact_sound_bank *const self = sounds_of(face);
+	xact_cue *made;
+	if (out)
+		*out = NULL;
+	EnterCriticalSection(&self->engine->lock);
+	HRESULT status = make_cue(self, index, flags, offset, &made);
+	if (SUCCEEDED(status)) {
+		made->unowned = !out;
+		if (FAILED(status = play_cue(made)))
+			destroy_cue(made);
+		else if (out)
+			*out = &made->face;
+	}
+	LeaveCriticalSection(&self->engine->lock);
+	return status;
+}
+
+static HRESULT WINAPI sounds_stop(xact_sound_bank_face *face, WORD index, DWORD flags)
+{
+	xact_sound_bank *const self = sounds_of(face);
+	if (index >= self->cue_count)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->engine->lock);
+	for (xact_cue *each = self->playing; each; each = each->next)
+		if (each->index == index)
+			stop_cue(each, flags & XACT_STOP_IMMEDIATE);
+	LeaveCriticalSection(&self->engine->lock);
+	return S_OK;
+}
