@@ -304,3 +304,97 @@ static HRESULT load_compressed(ID3DXFileData *of, ID3DXAnimationSet **out)
 		*out = (ID3DXAnimationSet *)made;
 	return result;
 }
+
+/* The sets of the file, the last first, on a controller that moves the frames; its first track plays the first of them. */
+static HRESULT load_animations(ID3DXFileEnumObject *all, SIZE_T children, UINT sets, D3DXFRAME *root, ID3DXAnimationController **out)
+{
+	ID3DXAnimationController *made = NULL;
+	HRESULT result = D3DXCreateAnimationController(D3DXFrameNumNamedMatrices(root), sets, LOADED_TRACKS, LOADED_EVENTS, &made);
+	if (FAILED(result) || !made)
+		return result;
+	result = D3DXFrameRegisterNamedMatrices(root, made);
+	while (SUCCEEDED(result) && children--) {
+		ID3DXAnimationSet *set = NULL;
+		ID3DXFileData *child;
+		GUID kind;
+		if (FAILED(result = all->lpVtbl->GetChild(all, children, &child)))
+			break;
+		child->lpVtbl->GetType(child, &kind);
+		if (IsEqualGUID(&kind, &X_AnimationSet))
+			result = load_set(child, &set);
+		else if (IsEqualGUID(&kind, &X_CompressedAnimationSet))
+			result = load_compressed(child, &set);
+		child->lpVtbl->Release(child);
+		if (set) {
+			result = made->lpVtbl->RegisterAnimationSet(made, set);
+			set->lpVtbl->Release(set);
+		}
+	}
+	if (SUCCEEDED(result)) {
+		D3DXTRACK_DESC playing = {D3DXPRIORITY_LOW, 1, 1, 0, TRUE};
+		ID3DXAnimationSet *first;
+		if (SUCCEEDED(result = made->lpVtbl->GetAnimationSet(made, 0, &first))) {
+			made->lpVtbl->SetTrackAnimationSet(made, 0, first);
+			made->lpVtbl->SetTrackDesc(made, 0, &playing);
+			first->lpVtbl->Release(first);
+		}
+	}
+	if (FAILED(result))
+		made->lpVtbl->Release(made);
+	else
+		*out = made;
+	return result;
+}
+
+static HRESULT load_scene(const void *source, D3DXF_FILELOADOPTIONS kind, const scene *own, D3DXFRAME **out, ID3DXAnimationController **controller)
+{
+	D3DXFRAME *root = NULL, **last = &root;
+	ID3DXFileEnumObject *all;
+	SIZE_T children = 0;
+	UINT sets = 0;
+	if (!source || !own->device || !own->maker || !out)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_mesh_file(source, kind, &all);
+	if (FAILED(result))
+		return result;
+	if (controller)
+		*controller = NULL;
+	all->lpVtbl->GetChildren(all, &children);
+	for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+		ID3DXFileData *child;
+		GUID type;
+		if (FAILED(result = all->lpVtbl->GetChild(all, index, &child)))
+			break;
+		child->lpVtbl->GetType(child, &type);
+		if (IsEqualGUID(&type, &X_Mesh)) {
+			if (SUCCEEDED(result = make_frame(own, NULL, last)))
+				result = load_container(own, child, &(*last)->pMeshContainer);
+		} else if (IsEqualGUID(&type, &X_Frame)) {
+			result = load_frame(own, child, 0, last);
+		} else if (IsEqualGUID(&type, &X_AnimationSet) || IsEqualGUID(&type, &X_CompressedAnimationSet)) {
+			++sets;
+		} else if (own->extra && !IsEqualGUID(&type, &X_AnimTicksPerSecond)) {
+			result = own->extra->lpVtbl->LoadTopLevelData(own->extra, child);
+		}
+		while (*last)
+			last = &(*last)->pFrameSibling;
+		child->lpVtbl->Release(child);
+	}
+	if (SUCCEEDED(result) && !root)
+		result = E_FAIL;
+	if (SUCCEEDED(result) && root->pFrameSibling) {
+		D3DXFRAME *above = NULL;
+		if (SUCCEEDED(result = make_frame(own, NULL, &above))) {
+			above->pFrameFirstChild = root;
+			root = above;
+		}
+	}
+	if (SUCCEEDED(result) && controller && sets)
+		result = load_animations(all, children, sets, root, controller);
+	all->lpVtbl->Release(all);
+	if (SUCCEEDED(result))
+		*out = root;
+	else if (root)
+		D3DXFrameDestroy(root, own->maker);
+	return result;
+}
