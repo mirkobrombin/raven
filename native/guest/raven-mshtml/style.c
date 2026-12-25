@@ -518,3 +518,100 @@ static HRESULT put_decoration(object *self, VARIANT *value, const WCHAR *word)
 	release_memory(list);
 	return status;
 }
+
+#define DECORATION(name, word) \
+	static HRESULT get_##name(object *self, VARIANT *out) { return get_decoration(self, out, word); } \
+	static HRESULT put_##name(object *self, VARIANT *value) { return put_decoration(self, value, word); }
+DECORATION(no_line, L"none")
+DECORATION(underline, L"underline")
+DECORATION(overline, L"overline")
+DECORATION(line_through, L"line-through")
+DECORATION(blink, L"blink")
+
+static HRESULT get_style_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : SysAllocString(L"");
+	const HRESULT status = object_read_name(self, name, out);
+	SysFreeString(name);
+	return status == DISP_E_UNKNOWNNAME ? read_style(self, L"", out) : status;
+}
+
+static HRESULT put_style_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	BSTR name;
+	HRESULT status;
+	if (count < 2)
+		return DISP_E_BADPARAMCOUNT;
+	name = text_of(args);
+	status = write_style(self, name, args + 1);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT remove_style_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : SysAllocString(L"");
+	WCHAR property[64], *list = declarations_of(of(self)), *old;
+	css_name(name, property, ARRAYSIZE(property));
+	old = style_value(list, property);
+	give_flag(out, old != NULL);
+	release_memory(old);
+	release_memory(list);
+	SysFreeString(name);
+	return change_style(self, property, NULL);
+}
+
+static HRESULT style_to_string(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L"[object]"); }
+
+/* A name of a property no interface lists, such as one with a dash. */
+static BOOL find_style(object *self, const WCHAR *name, VARIANT *out)
+{
+	return SUCCEEDED(read_style(self, name, out)) && (out->vt != VT_BSTR || SysStringLen(out->bstrVal) || (VariantClear(out), FALSE));
+}
+
+static const member style_members[] = {
+	{L"cssText", get_css_text, put_css_text},
+	{L"pixelLeft", get_pixel_left, put_pixel_left},
+	{L"pixelTop", get_pixel_top, put_pixel_top},
+	{L"pixelWidth", get_pixel_width, put_pixel_width},
+	{L"pixelHeight", get_pixel_height, put_pixel_height},
+	{L"pixelRight", get_pixel_right, put_pixel_right},
+	{L"pixelBottom", get_pixel_bottom, put_pixel_bottom},
+	{L"posLeft", get_pixel_left, put_pixel_left},
+	{L"posTop", get_pixel_top, put_pixel_top},
+	{L"posWidth", get_pixel_width, put_pixel_width},
+	{L"posHeight", get_pixel_height, put_pixel_height},
+	{L"posRight", get_pixel_right, put_pixel_right},
+	{L"posBottom", get_pixel_bottom, put_pixel_bottom},
+	{L"textDecorationNone", get_no_line, put_no_line},
+	{L"textDecorationUnderline", get_underline, put_underline},
+	{L"textDecorationOverline", get_overline, put_overline},
+	{L"textDecorationLineThrough", get_line_through, put_line_through},
+	{L"textDecorationBlink", get_blink, put_blink},
+	{L"getAttribute", .call = get_style_attribute},
+	{L"setAttribute", .call = put_style_attribute},
+	{L"removeAttribute", .call = remove_style_attribute},
+	{L"toString", .call = style_to_string},
+	{0}};
+static const member *const style_tables[] = {style_members, NULL};
+static const face *const style_faces[] = {&face_IHTMLStyle, &face_IHTMLStyle2, &face_IHTMLStyle3, &face_IHTMLStyle4, NULL};
+static const face *const current_faces[] = {&face_IHTMLCurrentStyle, &face_IHTMLCurrentStyle2, &face_IHTMLCurrentStyle3, &face_IHTMLCurrentStyle4, NULL};
+static const face *const rule_style_faces[] = {&face_IHTMLRuleStyle, &face_IHTMLRuleStyle2, &face_IHTMLRuleStyle3, &face_IHTMLRuleStyle4, NULL};
+static class_info style_class = {style_faces, style_tables, destroy_style, find_style, .read_any = read_style, .write_any = write_style};
+static class_info current_class = {current_faces, style_tables, destroy_style, find_style, .read_any = read_style, .write_any = write_style};
+static class_info rule_style_class = {rule_style_faces, style_tables, destroy_style, find_style, .read_any = read_style, .write_any = write_style};
+
+static HRESULT make_style(VARIANT *out, class_info *class, node *owner, int kind, int index)
+{
+	style *const made = object_create(class, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	object_add(&owner->base);
+	made->owner = owner;
+	made->kind = kind;
+	made->index = index;
+	return give_object(out, &made->base);
+}
+
+HRESULT give_style(VARIANT *out, node *element) { return make_style(out, &style_class, element, STYLE_OWN, 0); }
+HRESULT give_current_style(VARIANT *out, node *element) { return make_style(out, &current_class, element, STYLE_CURRENT, 0); }
