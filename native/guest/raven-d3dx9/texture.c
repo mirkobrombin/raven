@@ -952,3 +952,20 @@ HRESULT WINAPI D3DXComputeNormalMap(IDirect3DTexture9 *texture, IDirect3DTexture
 	close_opened(&from);
 	return result;
 }
+
+HRESULT WINAPI D3DXSHProjectCubeMap(UINT order, IDirect3DCubeTexture9 *texture, FLOAT *red, FLOAT *green, FLOAT *blue)
+{
+	opened faces[6];
+	picture views[6];
+	UINT ready = 0;
+	HRESULT result = D3D_OK;
+	if (!texture || !red || order < SH_LOWEST || order > SH_HIGHEST)
+		return D3DERR_INVALIDCALL;
+	for (; ready < 6 && SUCCEEDED(result = open_level((IDirect3DBaseTexture9 *)texture, ready, 0, FALSE, &faces[ready])); ++ready)
+		views[ready] = faces[ready].view;
+	if (SUCCEEDED(result))
+		result = project_cube(order, views, red, green, blue);
+	while (ready)
+		close_opened(&faces[--ready]);
+	return result;
+}
