@@ -761,3 +761,91 @@ static HRESULT WINAPI command_get_State(_ADOCommand *face, LONG *out) { return g
 static HRESULT WINAPI command_Cancel(_ADOCommand *face) { return S_OK; }
 
 static HRESULT WINAPI command_putref_CommandStream(_ADOCommand *face, IUnknown *stream) { return fail(adErrFeatureNotAvailable); }
+
+static HRESULT WINAPI command_get_CommandStream(_ADOCommand *face, VARIANT *out)
+{
+	if (!out)
+		return E_POINTER;
+	V_VT(out) = VT_EMPTY;
+	return S_OK;
+}
+
+static HRESULT WINAPI command_put_Dialect(_ADOCommand *face, BSTR dialect) { return set_text(&((command *)face)->dialect, dialect); }
+
+static HRESULT WINAPI command_get_Dialect(_ADOCommand *face, BSTR *out)
+{
+	const command *const self = (command *)face;
+	return give_text(self->dialect ? self->dialect : L"{C8B521FB-5CF3-11CE-ADE5-00AA0044773D}", out);
+}
+
+static HRESULT WINAPI command_put_NamedParameters(_ADOCommand *face, VARIANT_BOOL by_name)
+{
+	((command *)face)->by_name = by_name != VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI command_get_NamedParameters(_ADOCommand *face, VARIANT_BOOL *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((command *)face)->by_name ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
+
+static _CommandVtbl command_methods = {OBJECT_METHODS, command_get_Properties, command_get_ActiveConnection, command_putref_ActiveConnection,
+	command_put_ActiveConnection, command_get_CommandText, command_put_CommandText, command_get_CommandTimeout, command_put_CommandTimeout,
+	command_get_Prepared, command_put_Prepared, command_Execute, command_CreateParameter, command_get_Parameters, command_put_CommandType,
+	command_get_CommandType, command_get_Name, command_put_Name, command_get_State, command_Cancel, command_putref_CommandStream,
+	command_get_CommandStream, command_put_Dialect, command_get_Dialect, command_put_NamedParameters, command_get_NamedParameters};
+
+OTHER_FACE(command, construction, ADOCommandConstruction)
+
+static HRESULT WINAPI construction_get_OLEDBCommand(ADOCommandConstruction *face, IUnknown **out)
+{
+	command *const self = CONTAINING_RECORD(face, command, construction);
+	if (!out)
+		return E_POINTER;
+	if ((*out = (IUnknown *)self->ready))
+		IUnknown_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI construction_put_OLEDBCommand(ADOCommandConstruction *face, IUnknown *what)
+{
+	command *const self = CONTAINING_RECORD(face, command, construction);
+	ICommandText *known;
+	OLECHAR *text = NULL;
+	HRESULT status;
+	if (!what || FAILED(IUnknown_QueryInterface(what, &IID_ICommandText, (void **)&known)))
+		return fail(adErrInvalidArgument);
+	status = ICommandText_GetCommandText(known, NULL, &text);
+	ICommandText_Release(known);
+	if (SUCCEEDED(status))
+		status = command_put_CommandText((_ADOCommand *)self, text);
+	CoTaskMemFree(text);
+	return status;
+}
+
+static ADOCommandConstructionVtbl construction_methods = {construction_QueryInterface, construction_AddRef, construction_Release,
+	construction_get_OLEDBCommand, construction_put_OLEDBCommand};
+
+HRESULT command_create(IUnknown *outer, REFIID riid, void **out)
+{
+	command *const self = allocate(sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	object_start(&self->base, &command_methods, &command_kind, NULL);
+	self->construction.lpVtbl = &construction_methods;
+	object_start(&self->parameters.base, &parameters_methods, &parameters_kind, &self->base);
+	properties_start(&self->properties, &self->base);
+	self->timeout = 30;
+	self->type = adCmdUnknown;
+	status = object_query(self, riid, out);
+	object_drop(self);
+	return status;
+}
+
+connection *command_connection(const object *base) { return ((const command *)base)->active; }
+
+const WCHAR *command_words(const object *base) { return ((const command *)base)->text; }
