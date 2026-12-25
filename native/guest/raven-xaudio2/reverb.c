@@ -10,6 +10,7 @@
  */
 #include "xaudio2_private.h"
 #include <math.h>
+#include <stddef.h>
 
 #pragma pack(push, 1)
 typedef struct reverb_parameters {
@@ -26,6 +27,27 @@ typedef struct reverb_parameters {
 static const GUID clsid_reverb = {0xc2633b16, 0x471b, 0x4498, {0xb8, 0xc5, 0x4f, 0x09, 0x59, 0xe2, 0xec, 0x09}};
 
 static const reverb_parameters defaults = {100, 5, 5, 5, 5, 6, 6, 27, 27, 8, 8, 8, 4, 8, 4, 5000, 0, 0, 0, 0, 1, 100, 100, FALSE};
+
+/* The parameters before 2.9 have no delay for the side channels, and those before 2.8 no switch for the late field either. */
+#define BEFORE_SIDE offsetof(reverb_parameters, side_delay)
+#define AFTER_SIDE (sizeof(reverb_parameters) - offsetof(reverb_parameters, position_left))
+
+static BOOL reverb_convert(void *own, void *earlier, UINT32 size, BOOL back)
+{
+	reverb_parameters *into = own;
+	BYTE *given = earlier;
+	if (size != BEFORE_SIDE + AFTER_SIDE && size != BEFORE_SIDE + AFTER_SIDE - sizeof(BOOL))
+		return FALSE;
+	if (back) {
+		memcpy(given, into, BEFORE_SIDE);
+		memcpy(given + BEFORE_SIDE, &into->position_left, size - BEFORE_SIDE);
+		return TRUE;
+	}
+	*into = defaults;
+	memcpy(into, given, BEFORE_SIDE);
+	memcpy(&into->position_left, given + BEFORE_SIDE, size - BEFORE_SIDE);
+	return TRUE;
+}
 
 /* The ranges xaudio2fx.h gives for each parameter. */
 static BOOL reverb_valid(const builtin *self, const void *data)
@@ -229,7 +251,7 @@ static void reverb_reset(builtin *self)
 
 static const builtin_class reverb = {&clsid_reverb, XAPO_FLAG_FRAMERATE_MUST_MATCH | XAPO_FLAG_BITSPERSAMPLE_MUST_MATCH |
 	XAPO_FLAG_BUFFERCOUNT_MUST_MATCH | XAPO_FLAG_INPLACE_SUPPORTED, sizeof(reverb_parameters), TRUE, reverb_formats, reverb_lock,
-	reverb_process, NULL, reverb_reset, reverb_valid, reverb_changed, NULL};
+	reverb_process, NULL, reverb_reset, reverb_valid, reverb_changed, NULL, reverb_convert};
 
 HRESULT WINAPI CreateAudioReverb(IUnknown **out)
 {

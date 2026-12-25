@@ -223,12 +223,22 @@ static void echo_reset(builtin *self)
 static const builtin_class echo = {&clsid_echo, FX_FLAGS, sizeof(echo_parameters), TRUE, fx_formats, echo_lock, echo_process,
 	echo_initialize, echo_reset, echo_valid, NULL, NULL};
 
-HRESULT WINAPI CreateFX(REFCLSID clsid, IUnknown **out, const void *initial, UINT32 size)
+/* The classes xapofx1_1.dll to xapofx1_5.dll know the same effects by: one whose last byte counts them. */
+static const GUID *current_class(REFCLSID clsid)
 {
+	static const GUID first = {0xa90bc001, 0xe897, 0xe897, {0x74, 0x39, 0x43, 0x55, 0x00, 0x00, 0x00, 0x00}};
+	static const GUID *const classes[] = {&clsid_eq, &clsid_limiter, &clsid_fx_reverb_class, &clsid_echo};
+	return !memcmp(clsid, &first, sizeof first - 1) && clsid->Data4[7] < ARRAYSIZE(classes) ? classes[clsid->Data4[7]] : clsid;
+}
+
+HRESULT __cdecl CreateFX(REFCLSID asked, IUnknown **out, const void *initial, UINT32 size)
+{
+	const GUID *clsid;
 	HRESULT result;
-	if (!out || !clsid)
+	if (!out || !asked)
 		return E_POINTER;
 	*out = NULL;
+	clsid = current_class(asked);
 	if (IsEqualGUID(clsid, &clsid_eq))
 		result = builtin_create(&equaliser, &eq_defaults, out);
 	else if (IsEqualGUID(clsid, &clsid_limiter))

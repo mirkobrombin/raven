@@ -24,7 +24,8 @@ static HRESULT lock_effect(effect *slot, const XAUDIO2_EFFECT_DESCRIPTOR *descri
 {
 	XAPO_REGISTRATION_PROPERTIES *properties = NULL;
 	if (!descriptor->pEffect || !descriptor->OutputChannels || descriptor->OutputChannels > XAUDIO2_MAX_AUDIO_CHANNELS ||
-		FAILED(IUnknown_QueryInterface(descriptor->pEffect, &IID_IXAPO, (void **)&slot->xapo)))
+		(FAILED(IUnknown_QueryInterface(descriptor->pEffect, &IID_IXAPO, (void **)&slot->xapo)) &&
+			FAILED(IUnknown_QueryInterface(descriptor->pEffect, &older_xapo, (void **)&slot->xapo))))
 		return XAUDIO2_E_INVALID_CALL;
 	HRESULT result = IXAPO_GetRegistrationProperties(slot->xapo, &properties);
 	const UINT32 flags = SUCCEEDED(result) ? properties->Flags : 0;
@@ -47,7 +48,8 @@ static HRESULT lock_effect(effect *slot, const XAUDIO2_EFFECT_DESCRIPTOR *descri
 		IXAPO_Release(slot->xapo);
 		return result;
 	}
-	if (FAILED(IXAPO_QueryInterface(slot->xapo, &IID_IXAPOParameters, (void **)&slot->parameters)))
+	if (FAILED(IXAPO_QueryInterface(slot->xapo, &IID_IXAPOParameters, (void **)&slot->parameters)) &&
+		FAILED(IXAPO_QueryInterface(slot->xapo, &older_xapo_parameters, (void **)&slot->parameters)))
 		slot->parameters = NULL;
 	return S_OK;
 }

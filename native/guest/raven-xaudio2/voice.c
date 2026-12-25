@@ -308,7 +308,7 @@ HRESULT voice_create(engine *owner, enum voice_kind kind, UINT32 channels, UINT3
 	voice *self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
 	if (!self)
 		return E_OUTOFMEMORY;
-	self->iface.voice.lpVtbl = kind == SOURCE_VOICE ? (void *)&source_voice_vtbl : kind == SUBMIX_VOICE ? (void *)&submix_vtbl :
+	self->iface.voice.lpVtbl = owner->older ? (void *)older_voice(kind, owner->version) : kind == SOURCE_VOICE ? (void *)&source_voice_vtbl : kind == SUBMIX_VOICE ? (void *)&submix_vtbl :
 		(void *)&mastering_vtbl;
 	self->kind = kind;
 	self->engine = owner;
