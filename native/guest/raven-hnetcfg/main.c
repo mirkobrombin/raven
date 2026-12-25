@@ -92,3 +92,10 @@ HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
 /* The classes are in the registry of every prefix. */
 HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
 HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
