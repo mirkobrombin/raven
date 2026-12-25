@@ -398,3 +398,91 @@ static HRESULT load_scene(const void *source, D3DXF_FILELOADOPTIONS kind, const 
 		D3DXFrameDestroy(root, own->maker);
 	return result;
 }
+
+HRESULT WINAPI D3DXLoadMeshHierarchyFromXA(const char *path, DWORD flags, IDirect3DDevice9 *device, ID3DXAllocateHierarchy *maker,
+	ID3DXLoadUserData *extra, D3DXFRAME **root, ID3DXAnimationController **controller)
+{
+	const scene own = {device, flags, maker, extra};
+	return load_scene(path, D3DXF_FILELOAD_FROMFILE, &own, root, controller);
+}
+
+HRESULT WINAPI D3DXLoadMeshHierarchyFromXW(const WCHAR *path, DWORD flags, IDirect3DDevice9 *device, ID3DXAllocateHierarchy *maker,
+	ID3DXLoadUserData *extra, D3DXFRAME **root, ID3DXAnimationController **controller)
+{
+	const scene own = {device, flags, maker, extra};
+	return load_scene(path, D3DXF_FILELOAD_FROMWFILE, &own, root, controller);
+}
+
+HRESULT WINAPI D3DXLoadMeshHierarchyFromXInMemory(const void *data, DWORD size, DWORD flags, IDirect3DDevice9 *device, ID3DXAllocateHierarchy *maker,
+	ID3DXLoadUserData *extra, D3DXFRAME **root, ID3DXAnimationController **controller)
+{
+	const scene own = {device, flags, maker, extra};
+	const D3DXF_FILELOADMEMORY from = {data, size};
+	return data && size ? load_scene(&from, D3DXF_FILELOAD_FROMMEMORY, &own, root, controller) : D3DERR_INVALIDCALL;
+}
+
+/* ---- saving ---- */
+
+static HRESULT save_frame(ID3DXFileSaveObject *file, ID3DXFileSaveData *parent, const D3DXFRAME *frame, ID3DXSaveUserData *extra)
+{
+	HRESULT result = D3D_OK;
+	for (; SUCCEEDED(result) && frame; frame = frame->pFrameSibling) {
+		ID3DXFileSaveData *made, *mesh;
+		x_pack values = {0};
+		if (FAILED(result = add_object(file, parent, &X_Frame, frame->Name, &values, &made)))
+			break;
+		pack(&values, &frame->TransformationMatrix, sizeof frame->TransformationMatrix);
+		result = add_object(NULL, made, &X_FrameTransformMatrix, NULL, &values, NULL);
+		for (const D3DXMESHCONTAINER *own = frame->pMeshContainer; SUCCEEDED(result) && own; own = own->pNextMeshContainer) {
+			if (own->MeshData.Type != D3DXMESHTYPE_MESH || !own->MeshData.pMesh)
+				continue;
+			result = save_mesh_object(NULL, made, own->Name, own->MeshData.pMesh, own->pAdjacency, own->pSkinInfo, own->pMaterials, own->pEffects,
+				own->NumMaterials, &mesh);
+			if (SUCCEEDED(result) && extra)
+				result = extra->lpVtbl->AddMeshChildData(extra, own, file, mesh);
+			if (SUCCEEDED(result))
+				mesh->lpVtbl->Release(mesh);
+		}
+		if (SUCCEEDED(result) && extra)
+			result = extra->lpVtbl->AddFrameChildData(extra, frame, file, made);
+		if (SUCCEEDED(result))
+			result = save_frame(file, made, frame->pFrameFirstChild, extra);
+		made->lpVtbl->Release(made);
+	}
+	return result;
+}
+
+static void pack_key(x_pack *to, float time, double rate, const float *values, UINT count)
+{
+	pack_dword(to, (DWORD)(time * rate + 0.5));
+	pack_dword(to, count);
+	pack(to, values, count * sizeof *values);
+}
+
+static HRESULT add_keys(ID3DXFileSaveData *parent, ID3DXKeyframedAnimationSet *set, UINT index, DWORD kind)
+{
+	const UINT count = kind == KEY_ROTATION ? set->lpVtbl->GetNumRotationKeys(set, index) :
+		kind == KEY_SCALE ? set->lpVtbl->GetNumScaleKeys(set, index) : set->lpVtbl->GetNumTranslationKeys(set, index);
+	const double rate = FILE_TICKS / set->lpVtbl->GetSourceTicksPerSecond(set);
+	x_pack values = {0};
+	if (!count)
+		return D3D_OK;
+	pack_dword(&values, kind);
+	pack_dword(&values, count);
+	for (UINT key = 0; key < count; ++key) {
+		if (kind == KEY_ROTATION) {
+			D3DXKEY_QUATERNION one;
+			set->lpVtbl->GetRotationKey(set, index, key, &one);
+			const float turned[] = {one.Value.w, one.Value.x, one.Value.y, one.Value.z};
+			pack_key(&values, one.Time, rate, turned, 4);
+		} else {
+			D3DXKEY_VECTOR3 one;
+			if (kind == KEY_SCALE)
+				set->lpVtbl->GetScaleKey(set, index, key, &one);
+			else
+				set->lpVtbl->GetTranslationKey(set, index, key, &one);
+			pack_key(&values, one.Time, rate, &one.Value.x, 3);
+		}
+	}
+	return add_object(NULL, parent, &X_AnimationKey, NULL, &values, NULL);
+}
