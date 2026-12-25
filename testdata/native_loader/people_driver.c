@@ -348,3 +348,72 @@ static SQLRETURN run(thing *self, const WCHAR *text)
 	}
 	return self->gives || self->affected ? SQL_SUCCESS : SQL_NO_DATA;
 }
+
+SQLRETURN SQL_API SQLPrepareW(SQLHSTMT stmt, WCHAR *text, SQLINTEGER length)
+{
+	thing *const self = stmt;
+	lstrcpynW(self->statement, text, length == SQL_NTS ? 400 : min(length + 1, 400));
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLExecute(SQLHSTMT stmt) { return run(stmt, ((thing *)stmt)->statement); }
+SQLRETURN SQL_API SQLExecDirectW(SQLHSTMT stmt, WCHAR *text, SQLINTEGER length)
+{
+	SQLPrepareW(stmt, text, length);
+	return SQLExecute(stmt);
+}
+SQLRETURN SQL_API SQLMoreResults(SQLHSTMT stmt)
+{
+	thing *const self = stmt;
+	return self->rest ? run(self, self->rest) : SQL_NO_DATA;
+}
+SQLRETURN SQL_API SQLBindParameter(SQLHSTMT stmt, SQLUSMALLINT number, SQLSMALLINT direction, SQLSMALLINT c_type, SQLSMALLINT type, SQLULEN size,
+	SQLSMALLINT digits, SQLPOINTER data, SQLLEN room, SQLLEN *length)
+{
+	const parameter given = {c_type, data, length};
+	if (!number || number > PARAMETERS)
+		return complain(stmt, L"07009", L"[People] too many");
+	((thing *)stmt)->parameters[number - 1] = given;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLNumParams(SQLHSTMT stmt, SQLSMALLINT *count)
+{
+	const WCHAR *at = ((thing *)stmt)->statement;
+	for (*count = 0; *at; ++at)
+		*count += *at == '?';
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLRowCount(SQLHSTMT stmt, SQLLEN *count)
+{
+	*count = ((thing *)stmt)->affected;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLCancel(SQLHSTMT stmt) { return SQL_SUCCESS; }
+SQLRETURN SQL_API SQLCloseCursor(SQLHSTMT stmt)
+{
+	((thing *)stmt)->gives = NO_ROWS;
+	return SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLFreeStmt(SQLHSTMT stmt, SQLUSMALLINT option)
+{
+	if (option == SQL_DROP)
+		return SQLFreeHandle(SQL_HANDLE_STMT, stmt);
+	if (option == SQL_RESET_PARAMS)
+		ZeroMemory(((thing *)stmt)->parameters, sizeof ((thing *)stmt)->parameters);
+	return option == SQL_CLOSE ? SQLCloseCursor(stmt) : SQL_SUCCESS;
+}
+SQLRETURN SQL_API SQLSetStmtAttrW(SQLHSTMT stmt, SQLINTEGER attribute, SQLPOINTER value, SQLINTEGER length) { return SQL_SUCCESS; }
+SQLRETURN SQL_API SQLGetStmtAttrW(SQLHSTMT stmt, SQLINTEGER attribute, SQLPOINTER out, SQLINTEGER room, SQLINTEGER *length)
+{
+	/* The statement stands in for its own descriptors. */
+	*(SQLHANDLE *)out = stmt;
+	return SQL_SUCCESS;
+}
+
+/* The columns of the lists about the table, as far as ODBC lays them down. */
+static const WCHAR *const lists[][12] = {
+	{L"TABLE_CAT", L"TABLE_SCHEM", L"TABLE_NAME", L"TABLE_TYPE", L"REMARKS"},
+	{L"TABLE_CAT", L"TABLE_SCHEM", L"TABLE_NAME", L"COLUMN_NAME", L"DATA_TYPE", L"TYPE_NAME", L"COLUMN_SIZE", L"BUFFER_LENGTH", L"DECIMAL_DIGITS",
+		L"NUM_PREC_RADIX", L"NULLABLE", L"REMARKS"},
+	{L"TABLE_CAT", L"TABLE_SCHEM", L"TABLE_NAME", L"COLUMN_NAME", L"KEY_SEQ", L"PK_NAME"},
+};
+static const int widths[] = {5, 12, 6};
