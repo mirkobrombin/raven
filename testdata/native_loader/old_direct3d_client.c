@@ -837,3 +837,97 @@ static void first(void)
 	look("left", 24, 32);
 	look("right", 48, 32);
 	note("\n");
+	data.dwSize = sizeof data;
+	note("after %x", (int)IDirect3DExecuteBuffer_GetExecuteData(buffer, &data));
+	note(" status %x %x extent %d %d %d %d\n", (int)data.dsStatus.dwFlags, (int)data.dsStatus.dwStatus, (int)data.dsStatus.drExtent.x1, (int)data.dsStatus.drExtent.y1, (int)data.dsStatus.drExtent.x2,
+		(int)data.dsStatus.drExtent.y2);
+	/* A texture by its number. */
+	IDirectDrawSurface7 *const seven = surface(DDSCAPS_TEXTURE, 16, 16, 0, 16, 0xf800, 0x7e0, 0x1f, 0), *const other = surface(DDSCAPS_TEXTURE, 16, 16, 0, 16, 0xf800, 0x7e0, 0x1f, 0);
+	IDirect3DTexture *texture = NULL, *loaded = NULL;
+	D3DTEXTUREHANDLE number = 0;
+	paint(seven, 0xffe0);
+	paint(other, 0);
+	note("texture %x", (int)IDirectDrawSurface7_QueryInterface(seven, &IID_IDirect3DTexture, (void **)&texture));
+	note(" from four %x", (int)IDirectDrawSurface7_QueryInterface(other, &IID_IDirect3DTexture, (void **)&loaded));
+	if (texture && loaded) {
+		note(" name %x", (int)IDirect3DTexture_GetHandle(texture, on, &number));
+		note(" %d load %x", number != 0, (int)IDirect3DTexture_Load(loaded, texture));
+		DDSURFACEDESC2 seen_pixels = {.dwSize = sizeof seen_pixels};
+		IDirectDrawSurface7_Lock(other, NULL, &seen_pixels, DDLOCK_WAIT, NULL);
+		note(" %x", *(WORD *)seen_pixels.lpSurface);
+		IDirectDrawSurface7_Unlock(other, NULL);
+	}
+	left(texture);
+	left(loaded);
+	left(seven);
+	left(other);
+	note("\n");
+	note("left buffer %d", left(buffer));
+	note(" delete %x", (int)IDirect3DDevice_DeleteMatrix(on, moved));
+	note(" again %x", (int)IDirect3DDevice_DeleteMatrix(on, moved));
+	IDirect3DDevice_DeleteViewport(on, view);
+	note(" view %d", left(view));
+	note(" material %d", left(material));
+	note(" device %d\n", left(on));
+	left(one);
+	left(old);
+}
+
+static DWORD WINAPI run_part(void *part)
+{
+	((void (*)(void))part)();
+	return 0;
+}
+
+#ifdef SHOW_LINES
+static LONG WINAPI crashed(EXCEPTION_POINTERS *about)
+{
+	note(" CRASH %x\n", (int)about->ExceptionRecord->ExceptionCode);
+	ExitThread(1);
+}
+#endif
+
+static void run(void (*const *parts)(void), int count)
+{
+	for (int part = 0; part < count; ++part) {
+#ifdef SHOW_LINES
+		/* A call the library does not survive ends its part alone. */
+		const HANDLE thread = CreateThread(NULL, 0, run_part, (void *)parts[part], 0, NULL);
+		if (WaitForSingleObject(thread, 20000) != WAIT_OBJECT_0)
+			note("part %d hangs\n", part);
+#else
+		run_part((void *)parts[part]);
+#endif
+	}
+}
+
+int raven_entry(void)
+{
+	static void (*const parts[])(void) = {objects, states, blocks, drawing, textures, buffers}, (*const old_parts[])(void) = {old_objects, third, first};
+#ifdef SHOW_LINES
+	SetUnhandledExceptionFilter(crashed);
+#else
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	window = CreateWindowExA(0, "STATIC", "direct3d", WS_POPUP, 20, 20, 64, 48, NULL, NULL, NULL, NULL);
+	note("draw %x", (int)DirectDrawCreateEx(NULL, (void **)&draw, &IID_IDirectDraw7, NULL));
+	note(" level %x", (int)IDirectDraw7_SetCooperativeLevel(draw, window, DDSCL_NORMAL));
+	note(" space %x", (int)IDirectDraw7_QueryInterface(draw, &IID_IDirect3D7, (void **)&space));
+	target = surface(DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE, SIDE, SIDE, 0, 32, 0xff0000, 0xff00, 0xff, 0);
+	depth = surface(DDSCAPS_ZBUFFER, SIDE, SIDE, 0, 16, 0, 0xffff, 0, 0);
+	note(" depth %x", (int)IDirectDrawSurface7_AddAttachedSurface(target, depth));
+	note(" device %x\n", (int)IDirect3D7_CreateDevice(space, &IID_IDirect3DRGBDevice, target, &device));
+	if (device)
+		run(parts, ARRAYSIZE(parts));
+	note("left device %d", left(device));
+	note(" depth %d", left(depth));
+	note(" target %d", left(target));
+	note(" space %d", left(space));
+	note(" draw %d\n", left(draw));
+	if (make_older())
+		run(old_parts, ARRAYSIZE(old_parts));
+	drop_older();
+	measured_end();
+	return 0;
+}
