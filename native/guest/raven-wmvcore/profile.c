@@ -96,3 +96,48 @@ static HRESULT WINAPI config_window(IWMStreamConfig *self, DWORD *out)
 {
 	if (!out)
 		return E_INVALIDARG;
+	*out = ((config *)self)->window;
+	return S_OK;
+}
+static HRESULT WINAPI config_set_window(IWMStreamConfig *self, DWORD window)
+{
+	((config *)self)->window = window;
+	return S_OK;
+}
+static const IWMStreamConfigVtbl config_table = {config_query, config_reference, config_release, config_kind, config_number, config_set_number, config_name,
+	config_set_name, config_connection, config_set_connection, config_rate, config_set_rate, config_window, config_set_window};
+
+static HRESULT WINAPI types_query(IWMMediaProps *self, REFIID iid, void **out) { return config_query(&of_types(self)->face, iid, out); }
+static ULONG WINAPI types_reference(IWMMediaProps *self) { return config_reference(&of_types(self)->face); }
+static ULONG WINAPI types_release(IWMMediaProps *self) { return config_release(&of_types(self)->face); }
+static HRESULT WINAPI types_kind(IWMMediaProps *self, GUID *out) { return config_kind(&of_types(self)->face, out); }
+static HRESULT WINAPI types_type(IWMMediaProps *self, WM_MEDIA_TYPE *to, DWORD *size) { return give_type(of_types(self)->type, to, size); }
+static HRESULT WINAPI types_set_type(IWMMediaProps *self, WM_MEDIA_TYPE *type)
+{
+	WM_MEDIA_TYPE *const made = type ? copy_type(type) : NULL;
+	if (!made)
+		return type ? E_OUTOFMEMORY : E_POINTER;
+	clear_type(of_types(self)->type);
+	of_types(self)->type = made;
+	return S_OK;
+}
+static const IWMMediaPropsVtbl types_table = {types_query, types_reference, types_release, types_kind, types_type, types_set_type};
+
+static HRESULT make_config(WORD number, const WM_MEDIA_TYPE *type, DWORD bits_per_second, IWMStreamConfig **out)
+{
+	config *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self || !type || !(self->type = copy_type(type))) {
+		LocalFree(self);
+		return E_OUTOFMEMORY;
+	}
+	self->face.lpVtbl = (IWMStreamConfigVtbl *)&config_table;
+	self->types.lpVtbl = (IWMMediaPropsVtbl *)&types_table;
+	self->references = 1;
+	self->number = number;
+	self->bits_per_second = bits_per_second;
+	self->window = 3000;
+	*out = &self->face;
+	return S_OK;
+}
+
+/* ---- the profile ---- */
