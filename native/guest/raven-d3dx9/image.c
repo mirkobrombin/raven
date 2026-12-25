@@ -158,3 +158,97 @@ static UINT little(const BYTE *at)
 {
 	return at[0] | at[1] << 8;
 }
+
+static HRESULT open_targa(const BYTE *data, UINT size, BOOL pixels, image_file *out)
+{
+	if (size < 18)
+		return D3DXERR_INVALIDDATA;
+	const UINT kind = data[2] & 7, map_first = little(data + 3), map_length = little(data + 5), map_bits = data[7], depth = data[16], how = data[17];
+	const UINT width = little(data + 12), height = little(data + 14), bytes = depth / 8, map_bytes = (map_bits + 7) / 8;
+	const BOOL mapped = data[1] == 1, runs = (data[2] & 8) != 0;
+	D3DFORMAT format = D3DFMT_UNKNOWN;
+	if (data[1] > 1 || data[2] & 0xf0 || !width || !height || how & 0xc0)
+		return D3DXERR_INVALIDDATA;
+	if (kind == 1 && mapped && depth == 8 && (map_bits == 15 || map_bits == 16 || map_bits == 24 || map_bits == 32) && map_first + map_length <= 256)
+		format = D3DFMT_P8;
+	else if (kind == 2)
+		format = depth == 32 ? how & 15 ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8 : depth == 24 ? D3DFMT_R8G8B8 :
+			depth == 16 && how & 15 ? D3DFMT_A1R5G5B5 : depth == 15 || depth == 16 ? D3DFMT_X1R5G5B5 : D3DFMT_UNKNOWN;
+	else if (kind == 3)
+		format = depth == 8 ? D3DFMT_L8 : depth == 16 ? how & 15 ? D3DFMT_A8L8 : D3DFMT_L16 : D3DFMT_UNKNOWN;
+	if (format == D3DFMT_UNKNOWN)
+		return D3DXERR_INVALIDDATA;
+	const UINT unit = depth == 15 ? 2 : bytes;
+	if (!make_room(out, format, width, height, D3DXIFF_TGA, pixels))
+		return pixels && out->format ? E_OUTOFMEMORY : D3DXERR_INVALIDDATA;
+	const BYTE *at = data + 18 + data[0], *const end = data + size;
+	if (at > end || (size_t)(end - at) < (mapped ? (size_t)map_length * map_bytes : 0))
+		return D3DXERR_INVALIDDATA;
+	if (format == D3DFMT_P8) {
+		out->indexed = TRUE;
+		for (UINT index = 0; index < map_length; ++index) {
+			const BYTE *const entry = at + index * map_bytes;
+			PALETTEENTRY *const own = &out->palette[map_first + index];
+			if (map_bytes == 2) {
+				const UINT value = little(entry);
+				own->peRed = (BYTE)((value >> 10 & 31) * 255 / 31);
+				own->peGreen = (BYTE)((value >> 5 & 31) * 255 / 31);
+				own->peBlue = (BYTE)((value & 31) * 255 / 31);
+				own->peFlags = 255;
+			} else {
+				own->peRed = entry[2];
+				own->peGreen = entry[1];
+				own->peBlue = entry[0];
+				own->peFlags = map_bytes == 4 ? entry[3] : 255;
+			}
+		}
+	}
+	if (!pixels)
+		return D3D_OK;
+	at += mapped ? (size_t)map_length * map_bytes : 0;
+	UINT left = 0;
+	BOOL same = FALSE;
+	const BYTE *value = NULL;
+	for (UINT y = 0; y < height; ++y)
+		for (UINT x = 0; x < width; ++x) {
+			if (runs && !left) {
+				if (at >= end)
+					return D3DXERR_INVALIDDATA;
+				same = *at & 0x80;
+				left = (*at++ & 0x7f) + 1;
+				value = NULL;
+			}
+			if (!runs || !same || !value) {
+				if ((size_t)(end - at) < unit)
+					return D3DXERR_INVALIDDATA;
+				value = at;
+				at += unit;
+			}
+			left -= runs;
+			const UINT row = how & 0x20 ? y : height - 1 - y, column = how & 0x10 ? width - 1 - x : x;
+			memcpy(out->made + (size_t)row * out->row_pitch + (size_t)column * unit, value, unit);
+		}
+	return D3D_OK;
+}
+
+/* The portable maps, whose headers are words, and Radiance. */
+
+typedef struct {
+	const BYTE *at, *end;
+} reader;
+
+static BOOL next_word(reader *from, char *out, UINT room)
+{
+	UINT length = 0;
+	while (from->at < from->end && (*from->at <= ' ' || *from->at == '#'))
+		if (*from->at++ == '#')
+			while (from->at < from->end && *from->at != '\n')
+				++from->at;
+	while (from->at < from->end && *from->at > ' ') {
+		if (length + 1 < room)
+			out[length++] = (char)*from->at;
+		++from->at;
+	}
+	out[length] = 0;
+	return length != 0;
+}
