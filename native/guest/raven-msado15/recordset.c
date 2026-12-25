@@ -621,3 +621,92 @@ static HRESULT WINAPI recordset_Requery(_ADORecordset *face, LONG options)
 }
 
 /* what it is like */
+
+static HRESULT WINAPI recordset_get_Properties(_ADORecordset *face, ADOProperties **out)
+{
+	/* These are of ADO itself, and tell how changes are written. */
+	static const struct {
+		const WCHAR *name;
+		LONG value;
+	} own[] = {{L"Update Criteria", 2}, {L"Update Resync", 1}, {L"Batch Size", 15}};
+	recordset *const self = (recordset *)face;
+	IDBProperties *describer;
+	VARIANT value;
+	int index;
+	if (!out)
+		return E_POINTER;
+	if (!self->properties.count) {
+		if (is_connected(self) && SUCCEEDED(IDBInitialize_QueryInterface(self->active->source, &IID_IDBProperties, (void **)&describer))) {
+			const DBPROPIDSET sets[] = {{NULL, 0, DBPROPSET_ROWSETALL}};
+			properties_fill(&self->properties, describer, self->data ? self->data->rows : NULL, sets, ARRAYSIZE(sets));
+			IDBProperties_Release(describer);
+		}
+		V_VT(&value) = VT_I4;
+		for (index = 0; index < (int)ARRAYSIZE(own); ++index) {
+			V_I4(&value) = own[index].value;
+			properties_add(&self->properties, own[index].name, DBTYPE_I4, adPropRead | adPropWrite | adPropOptional, &value, NULL);
+		}
+		V_VT(&value) = VT_BSTR;
+		V_BSTR(&value) = NULL;
+		properties_add(&self->properties, L"Unique Table", DBTYPE_BSTR, adPropRead | adPropWrite | adPropOptional, &value, NULL);
+		properties_add(&self->properties, L"Resync Command", DBTYPE_BSTR, adPropRead | adPropWrite | adPropOptional, &value, NULL);
+	}
+	object_add(&self->properties);
+	*out = (ADOProperties *)&self->properties;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_AbsolutePosition(_ADORecordset *face, PositionEnum_Param *out)
+{
+	const recordset *const self = (recordset *)face;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(status = need_open(self)))
+		return status;
+	*out = is_forward_only(self) || self->gone ? adPosUnknown : self->position < 0 || !self->view.count ? adPosBOF :
+		self->position >= self->view.count ? adPosEOF : self->position + 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_put_AbsolutePosition(_ADORecordset *face, PositionEnum_Param position)
+{
+	recordset *const self = (recordset *)face;
+	const HRESULT status = leave_row(self);
+	if (FAILED(status))
+		return status;
+	if (is_forward_only(self))
+		return fail(adErrFeatureNotAvailable);
+	if (position == adPosBOF)
+		return go_to(self, BEFORE_FIRST, adRsnMove);
+	if (position == adPosEOF)
+		return go_to(self, WHOLE, adRsnMove);
+	return position < 1 ? fail(adErrInvalidArgument) : go_to(self, (int)min(position, WHOLE) - 1, adRsnMove);
+}
+
+static HRESULT WINAPI recordset_put_ActiveConnection(_ADORecordset *face, VARIANT what)
+{
+	recordset *const self = (recordset *)face;
+	if (self->open && self->command && V_VT(&what) == VT_DISPATCH && V_DISPATCH(&what))
+		return fail(adErrBoundToCommand);
+	return set_active(self, &what);
+}
+
+static HRESULT WINAPI recordset_putref_ActiveConnection(_ADORecordset *face, IDispatch *what)
+{
+	VARIANT from;
+	V_VT(&from) = VT_DISPATCH;
+	V_DISPATCH(&from) = what;
+	return recordset_put_ActiveConnection(face, from);
+}
+
+static HRESULT WINAPI recordset_get_ActiveConnection(_ADORecordset *face, VARIANT *out)
+{
+	const recordset *const self = (recordset *)face;
+	if (!out)
+		return E_POINTER;
+	V_VT(out) = VT_DISPATCH;
+	if ((V_DISPATCH(out) = (IDispatch *)self->active))
+		object_add(self->active);
+	return S_OK;
+}
