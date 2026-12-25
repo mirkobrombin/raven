@@ -196,3 +196,58 @@ static BOOL WINAPI add_length(DIGEST_HANDLE context, PBYTE bytes, DWORD size)
 	*(DWORD *)context += size;
 	return TRUE;
 }
+
+static int images(void)
+{
+	static struct {
+		WIN_CERTIFICATE header;
+		BYTE rest[20];
+	} certificate = {{8 + 16, WIN_CERT_REVISION_2_0, WIN_CERT_TYPE_PKCS_SIGNED_DATA}}, back;
+	static const char copy[] = "symbol-files-copy.exe";
+	char path[MAX_PATH];
+	LOADED_IMAGE image;
+	DWORD stored = 0, computed = 0, count = 9, index = 9, size = sizeof back, covered = 0;
+	ULONG old_size, new_size;
+	ULONG64 old_base, base = 0x30000000;
+	GetModuleFileNameA(NULL, path, MAX_PATH);
+	CHECK(CopyFileA(path, copy, FALSE));
+	CHECK(MapAndLoad(copy, NULL, &image, FALSE, TRUE) && image.FileHeader->Signature == IMAGE_NT_SIGNATURE && image.NumberOfSections);
+	CHECK(image.fReadOnly && image.Sections[0].VirtualAddress && UnMapAndLoad(&image));
+	CHECK(MapFileAndCheckSumA(copy, &stored, &computed) == CHECKSUM_SUCCESS && stored == computed && computed);
+	HANDLE file = CreateFileA(copy, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	const DWORD before = GetFileSize(file, NULL);
+	CHECK(ImageEnumerateCertificates(file, CERT_SECTION_TYPE_ANY, &count, NULL, 0) && !count);
+	BYTE *const signature = (BYTE *)&certificate + FIELD_OFFSET(WIN_CERTIFICATE, bCertificate);
+	for (int i = 0; i < 16; ++i)
+		signature[i] = (BYTE)(i + 1);
+	CHECK(ImageAddCertificate(file, &certificate.header, &index) && !index);
+	CHECK(ImageEnumerateCertificates(file, CERT_SECTION_TYPE_ANY, &count, NULL, 0) && count == 1);
+	CHECK(ImageGetCertificateData(file, 0, &back.header, &size) && size == sizeof back && back.header.dwLength == 24 && ((BYTE *)&back)[23] == 16);
+	CHECK(ImageGetDigestStream(file, 0, add_length, &covered) && covered && covered < before);
+	CHECK(ImageRemoveCertificate(file, 0) && ImageEnumerateCertificates(file, CERT_SECTION_TYPE_ANY, &count, NULL, 0) && !count);
+	CloseHandle(file);
+	CHECK(MapFileAndCheckSumA(copy, &stored, &computed) == CHECKSUM_SUCCESS && stored == computed);
+	/* The toolchain has no import of it for 32 bits. */
+	BOOL (WINAPI *const rebase)(PCSTR, PCSTR, BOOL, BOOL, BOOL, ULONG, ULONG *, ULONG64 *, ULONG *, ULONG64 *, ULONG) =
+		(void *)GetProcAddress(GetModuleHandleA("imagehlp"), "ReBaseImage64");
+	CHECK(rebase && rebase(copy, NULL, FALSE, FALSE, FALSE, 0, &old_size, &old_base, &new_size, &base, 0) && new_size == (old_size + 0xffff) / 0x10000 * 0x10000);
+	CHECK(DeleteFileA(copy));
+	CHECK(!ImageLoad("no-such-library.dll", NULL) && GetLastError() == ERROR_FILE_NOT_FOUND);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	process = GetCurrentProcess();
+	SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES);
+	if (!SymInitialize(process, NULL, TRUE))
+		return __LINE__;
+	int line = exports();
+	if (!line) line = database();
+	if (!line) line = outer();
+	if (!line) line = names();
+	if (!line) line = dumps();
+	if (!line) line = images();
+	SymCleanup(process);
+	return line;
+}
