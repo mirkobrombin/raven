@@ -89,3 +89,98 @@ static BOOL find_called(object *self, const WCHAR *name, int which, VARIANT *out
 	release_memory(found);
 	return count != 0;
 }
+
+static BOOL find_item(object *self, const WCHAR *name, VARIANT *out)
+{
+	if (*name && !name[StrSpnW(name, L"0123456789")]) {
+		node *const one = collection_item(self, StrToIntW(name));
+		return one && SUCCEEDED(give_node(out, one));
+	}
+	return find_called(self, name, -1, out);
+}
+
+static HRESULT get_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	out->vt = VT_NULL;
+	if (is_missing(args, count, 0))
+		return give_shared(out, self);
+	if (args[0].vt == VT_BSTR) {
+		if (args[0].bstrVal && !find_item(self, args[0].bstrVal, out))
+			out->vt = VT_NULL;
+		else if (!is_missing(args, count, 1)) {
+			VariantClear(out);
+			find_called(self, args[0].bstrVal, number_of(args + 1, 0), out);
+		}
+		return S_OK;
+	}
+	return number_of(args, 0) < 0 ? E_INVALIDARG : give_node(out, collection_item(self, number_of(args, 0)));
+}
+
+static HRESULT get_named(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : SysAllocString(L"");
+	if (!find_called(self, name, 0, out))
+		give_object(out, NULL);
+	SysFreeString(name);
+	return S_OK;
+}
+
+static HRESULT get_tags(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : SysAllocString(L"");
+	const int length = collection_length(self);
+	node **const found = allocate((length + 1) * sizeof *found);
+	int index, got = 0;
+	HRESULT status = E_OUTOFMEMORY;
+	for (index = 0; found && index < length; ++index) {
+		node *const one = collection_item(self, index);
+		if (one && match_tag(one, name))
+			found[got++] = one;
+	}
+	if (found)
+		status = give_nodes(out, found, got);
+	release_memory(found);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT enumerate(object *self, VARIANT *out)
+{
+	const int length = collection_length(self);
+	VARIANT *const values = allocate((length + 1) * sizeof *values);
+	int index;
+	if (!values)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < length; ++index)
+		give_node(values + index, collection_item(self, index));
+	return give_enumerator(out, values, length);
+}
+
+static HRESULT list_to_string(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L"[object]"); }
+
+static const member collection_members[] = {
+	{L"length", get_length, put_length},
+	{L"item", .call = get_item},
+	{L"namedItem", .call = get_named},
+	{L"tags", .call = get_tags},
+	{L"_newEnum", enumerate},
+	{L"toString", .call = list_to_string},
+	{0}};
+static const member *const collection_tables[] = {collection_members, NULL};
+static const face *const collection_faces[] = {&face_IHTMLElementCollection, &face_IHTMLElementCollection3, NULL};
+static const face *const children_faces[] = {&face_IHTMLDOMChildrenCollection, NULL};
+static class_info collection_class = {collection_faces, collection_tables, destroy_collection, find_item};
+static class_info children_class = {children_faces, collection_tables, destroy_collection, find_item};
+
+static HRESULT give_list(VARIANT *out, class_info *kind, node *top, matches test, const WCHAR *what, BOOL deep)
+{
+	collection *const made = object_create(kind, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	object_add(&top->base);
+	made->top = top;
+	made->test = test;
+	made->what = copy_text(what);
+	made->deep = deep;
+	return give_object(out, &made->base);
+}
