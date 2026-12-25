@@ -256,3 +256,94 @@ static SC_HANDLE open_service(const WCHAR *name, DWORD access, SC_HANDLE *manage
 		CloseServiceHandle(*manager);
 	return service;
 }
+
+static HRESULT change_service(BSTR name, const VARIANT *lasting, BOOL start, VARIANT *out)
+{
+	SC_HANDLE manager;
+	const SC_HANDLE service = open_service(name, SERVICE_START | SERVICE_STOP | SERVICE_CHANGE_CONFIG, &manager);
+	SERVICE_STATUS status;
+	BOOL done = FALSE;
+	if (service) {
+		done = start ? StartServiceW(service, 0, NULL) : ControlService(service, SERVICE_CONTROL_STOP, &status);
+		if (done && given_number(lasting, 0))
+			ChangeServiceConfigW(service, SERVICE_NO_CHANGE, start ? SERVICE_AUTO_START : SERVICE_DEMAND_START, SERVICE_NO_CHANGE, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+		CloseServiceHandle(service);
+		CloseServiceHandle(manager);
+	}
+	return give_boolean(out, done);
+}
+
+static HRESULT WINAPI shell_ServiceStart(shell *self, BSTR name, VARIANT lasting, VARIANT *out) { return change_service(name, &lasting, TRUE, out); }
+static HRESULT WINAPI shell_ServiceStop(shell *self, BSTR name, VARIANT lasting, VARIANT *out) { return change_service(name, &lasting, FALSE, out); }
+
+static HRESULT WINAPI shell_IsServiceRunning(shell *self, BSTR name, VARIANT *out)
+{
+	SC_HANDLE manager;
+	const SC_HANDLE service = open_service(name, SERVICE_QUERY_STATUS, &manager);
+	SERVICE_STATUS status = {0};
+	if (service) {
+		QueryServiceStatus(service, &status);
+		CloseServiceHandle(service);
+		CloseServiceHandle(manager);
+	}
+	return give_boolean(out, status.dwCurrentState == SERVICE_RUNNING);
+}
+
+static HRESULT WINAPI shell_CanStartStopService(shell *self, BSTR name, VARIANT *out)
+{
+	SC_HANDLE manager;
+	const SC_HANDLE service = open_service(name, SERVICE_START | SERVICE_STOP, &manager);
+	if (service) {
+		CloseServiceHandle(service);
+		CloseServiceHandle(manager);
+	}
+	return give_boolean(out, service != NULL);
+}
+
+static HRESULT WINAPI shell_ShowBrowserBar(shell *self, BSTR clsid, VARIANT show, VARIANT *out) { return give_boolean(out, FALSE); }
+
+/* ---- the object ---- */
+
+static void *const shell_methods[] = {BASE, shell_Application, shell_Application, shell_NameSpace, shell_BrowseForFolder, shell_Windows, shell_Open, shell_Explore,
+	shell_MinimizeAll, shell_UndoMinimizeAll, /* FileRun, CascadeWindows, TileVertically, TileHorizontally, ShutdownWindows, Suspend, EjectPC, SetTime,
+	TrayProperties, Help, FindFiles, FindComputer, RefreshMenu */ shell_desktop_matter, shell_desktop_matter, shell_desktop_matter, shell_desktop_matter,
+	shell_desktop_matter, shell_desktop_matter, shell_desktop_matter, shell_desktop_matter, shell_desktop_matter, shell_desktop_matter, shell_desktop_matter,
+	shell_desktop_matter, shell_desktop_matter, shell_ControlPanelItem, shell_IsRestricted, shell_ShellExecute, shell_FindPrinter, shell_GetSystemInformation,
+	shell_ServiceStart, shell_ServiceStop, shell_IsServiceRunning, shell_CanStartStopService, shell_ShowBrowserBar, shell_AddToRecent, shell_desktop_matter,
+	shell_ToggleDesktop, shell_ExplorerPolicy, shell_GetSetting, shell_desktop_matter, shell_desktop_matter};
+
+static const member shell_members[] = {{L"Application", 7, DISPATCH_PROPERTYGET, "", 'u'}, {L"Parent", 8, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"NameSpace", 9, DISPATCH_METHOD, "v", 'u'}, {L"BrowseForFolder", 10, DISPATCH_METHOD, "lslv", 'u', 1}, {L"Windows", 11, DISPATCH_METHOD, "", 'u'},
+	{L"Open", 12, DISPATCH_METHOD, "v", 0}, {L"Explore", 13, DISPATCH_METHOD, "v", 0}, {L"MinimizeAll", 14, DISPATCH_METHOD, "", 0},
+	{L"UndoMinimizeALL", 15, DISPATCH_METHOD, "", 0}, {L"FileRun", 16, DISPATCH_METHOD, "", 0}, {L"CascadeWindows", 17, DISPATCH_METHOD, "", 0},
+	{L"TileVertically", 18, DISPATCH_METHOD, "", 0}, {L"TileHorizontally", 19, DISPATCH_METHOD, "", 0}, {L"ShutdownWindows", 20, DISPATCH_METHOD, "", 0},
+	{L"Suspend", 21, DISPATCH_METHOD, "", 0}, {L"EjectPC", 22, DISPATCH_METHOD, "", 0}, {L"SetTime", 23, DISPATCH_METHOD, "", 0},
+	{L"TrayProperties", 24, DISPATCH_METHOD, "", 0}, {L"Help", 25, DISPATCH_METHOD, "", 0}, {L"FindFiles", 26, DISPATCH_METHOD, "", 0},
+	{L"FindComputer", 27, DISPATCH_METHOD, "", 0}, {L"RefreshMenu", 28, DISPATCH_METHOD, "", 0}, {L"ControlPanelItem", 29, DISPATCH_METHOD, "s", 0},
+	{L"IsRestricted", 30, DISPATCH_METHOD, "ss", 'l'}, {L"ShellExecute", 31, DISPATCH_METHOD, "svvvv", 0, 4}, {L"FindPrinter", 32, DISPATCH_METHOD, "sss", 0},
+	{L"GetSystemInformation", 33, DISPATCH_METHOD, "s", 'v'}, {L"ServiceStart", 34, DISPATCH_METHOD, "sv", 'v'}, {L"ServiceStop", 35, DISPATCH_METHOD, "sv", 'v'},
+	{L"IsServiceRunning", 36, DISPATCH_METHOD, "s", 'v'}, {L"CanStartStopService", 37, DISPATCH_METHOD, "s", 'v'}, {L"ShowBrowserBar", 38, DISPATCH_METHOD, "sv", 'v'},
+	{L"AddToRecent", 39, DISPATCH_METHOD, "vs", 0}, {L"WindowsSecurity", 40, DISPATCH_METHOD, "", 0}, {L"ToggleDesktop", 41, DISPATCH_METHOD, "", 0},
+	{L"ExplorerPolicy", 42, DISPATCH_METHOD, "s", 'v'}, {L"GetSetting", 43, DISPATCH_METHOD, "l", 'b'}, {L"WindowSwitcher", 44, DISPATCH_METHOD, "", 0},
+	{L"SearchCommand", 45, DISPATCH_METHOD, "", 0}};
+
+static HRESULT shell_more(thing *self, REFIID riid, void **out)
+{
+	static const IID *const older[] = {&IID_IShellDispatch, &IID_IShellDispatch2, &IID_IShellDispatch3, &IID_IShellDispatch4, &IID_IShellDispatch5};
+	UINT index;
+	for (index = 0; index < ARRAYSIZE(older); ++index)
+		if (IsEqualGUID(riid, older[index])) {
+			*out = self;
+			thing_AddRef(self);
+			return S_OK;
+		}
+	return E_NOINTERFACE;
+}
+
+static const thing_kind shell_kind = {{&IID_IShellDispatch6}, shell_members, ARRAYSIZE(shell_members), NULL, shell_more, .type = L"IShellDispatch6"};
+
+HRESULT shell_create(IDispatch **out)
+{
+	*out = thing_new(sizeof(shell), shell_methods, &shell_kind);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
