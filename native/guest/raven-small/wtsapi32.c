@@ -610,3 +610,73 @@ static DWORD WINAPI show(void *data)
 	LocalFree(message);
 	return answer;
 }
+
+/* The words given are counted in bytes. A caller that does not wait learns only that the message was sent. */
+static BOOL tell(HANDLE server, DWORD session, WCHAR *title, WCHAR *text, DWORD style, DWORD seconds, DWORD *answer, BOOL wait)
+{
+	Message *const message = LocalAlloc(LMEM_ZEROINIT, sizeof *message);
+	if (session == WTS_CURRENT_SESSION)
+		session = own_session();
+	if (!message || !title || !text || !answer || !here(server) || session != active()) {
+		if (!answer)
+			SetLastError(ERROR_INVALID_PARAMETER);
+		else if (session != active())
+			SetLastError(ERROR_FILE_NOT_FOUND);
+		LocalFree(title);
+		LocalFree(text);
+		LocalFree(message);
+		return FALSE;
+	}
+	message->title = title;
+	message->text = text;
+	message->style = style;
+	message->seconds = seconds;
+	if (wait) {
+		*answer = show(message);
+		return TRUE;
+	}
+	const HANDLE thread = CreateThread(NULL, 0, show, message, 0, NULL);
+	*answer = IDASYNC;
+	if (thread)
+		CloseHandle(thread);
+	return thread != NULL;
+}
+
+static WCHAR *counted(const WCHAR *text, DWORD bytes)
+{
+	WCHAR *const copy = text ? LocalAlloc(LMEM_ZEROINIT, bytes + 2 * sizeof *copy) : NULL;
+	if (copy)
+		CopyMemory(copy, text, bytes);
+	return copy;
+}
+
+EXPORT BOOL WINAPI WTSSendMessageW(HANDLE server, DWORD session, LPWSTR title, DWORD title_size, LPWSTR text, DWORD size, DWORD style, DWORD seconds, DWORD *answer, BOOL wait)
+{
+	return tell(server, session, counted(title, title_size), counted(text, size), style, seconds, answer, wait);
+}
+
+EXPORT BOOL WINAPI WTSSendMessageA(HANDLE server, DWORD session, LPSTR title, DWORD title_size, LPSTR text, DWORD size, DWORD style, DWORD seconds, DWORD *answer, BOOL wait)
+{
+	return tell(server, session, title ? widened(title, title_size) : NULL, text ? widened(text, size) : NULL, style, seconds, answer, wait);
+}
+
+/* ---- what only a remote session has ---- */
+
+EXPORT BOOL WINAPI WTSQueryUserConfigW(LPWSTR server, LPWSTR user, WTS_CONFIG_CLASS kind, LPWSTR *out, DWORD *size) { return fail(ERROR_NOT_SUPPORTED); }
+EXPORT BOOL WINAPI WTSQueryUserConfigA(LPSTR server, LPSTR user, WTS_CONFIG_CLASS kind, LPSTR *out, DWORD *size) { return fail(ERROR_NOT_SUPPORTED); }
+EXPORT BOOL WINAPI WTSSetUserConfigW(LPWSTR server, LPWSTR user, WTS_CONFIG_CLASS kind, LPWSTR data, DWORD size) { return fail(ERROR_NOT_SUPPORTED); }
+EXPORT BOOL WINAPI WTSSetUserConfigA(LPSTR server, LPSTR user, WTS_CONFIG_CLASS kind, LPSTR data, DWORD size) { return fail(ERROR_NOT_SUPPORTED); }
+
+EXPORT HANDLE WINAPI WTSVirtualChannelOpen(HANDLE server, DWORD session, LPSTR name)
+{
+	fail(name ? ERROR_INVALID_FUNCTION : ERROR_INVALID_PARAMETER);
+	return NULL;
+}
+
+EXPORT HANDLE WINAPI WTSVirtualChannelOpenEx(DWORD session, LPSTR name, DWORD flags) { return WTSVirtualChannelOpen(NULL, session, name); }
+EXPORT BOOL WINAPI WTSVirtualChannelClose(HANDLE channel) { return fail(ERROR_INVALID_HANDLE); }
+EXPORT BOOL WINAPI WTSVirtualChannelRead(HANDLE channel, ULONG wait, PCHAR data, ULONG size, PULONG got) { return fail(ERROR_INVALID_HANDLE); }
+EXPORT BOOL WINAPI WTSVirtualChannelWrite(HANDLE channel, PCHAR data, ULONG size, PULONG written) { return fail(ERROR_INVALID_HANDLE); }
+EXPORT BOOL WINAPI WTSVirtualChannelPurgeInput(HANDLE channel) { return fail(ERROR_INVALID_HANDLE); }
+EXPORT BOOL WINAPI WTSVirtualChannelPurgeOutput(HANDLE channel) { return fail(ERROR_INVALID_HANDLE); }
+EXPORT BOOL WINAPI WTSVirtualChannelQuery(HANDLE channel, WTS_VIRTUAL_CLASS kind, void **out, DWORD *size) { return fail(ERROR_INVALID_HANDLE); }
