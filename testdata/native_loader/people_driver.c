@@ -272,3 +272,79 @@ static void assign(person *to, const assignment *from, int count)
 		lstrcpyW(to->text[from[index].column], from[index].there ? from[index].text : L"");
 	}
 }
+
+static SQLRETURN run(thing *self, const WCHAR *text)
+{
+	assignment changes[COLUMNS], wanted[COLUMNS * 2];
+	int change_count = 0, wanted_count = 0, used = 0, index;
+	const WCHAR *at = text;
+	self->gives = NO_ROWS;
+	self->count = self->at = self->offset = self->affected = 0;
+	self->rest = NULL;
+	self->state[0] = 0;
+	if (starts(text, L"{")) {
+		LONG *const out = self->parameters[1].data;
+		if (!self->parameters[0].data || !out)
+			return complain(self, L"07002", L"[People] double what");
+		*out = *(const LONG *)self->parameters[0].data * 2;
+		if (self->parameters[1].length)
+			*self->parameters[1].length = sizeof *out;
+		return SQL_SUCCESS;
+	}
+	if (starts(text, L"SELECT @@IDENTITY")) {
+		self->gives = IDENTITY;
+		self->count = 1;
+		return SQL_SUCCESS;
+	}
+	if (starts(text, L"INSERT INTO \"people\" (")) {
+		person *one = NULL;
+		at += 22;
+		change_count = read_assignments(self, &at, &used, changes);
+		for (index = 0; index < PEOPLE && !one; ++index)
+			one = people[index].used ? NULL : people + index;
+		if (!one)
+			return complain(self, L"HY001", L"[People] the village is full");
+		ZeroMemory(one, sizeof *one);
+		assign(one, changes, change_count);
+		if (!one->there[1])
+			return complain(self, L"23000", L"[People] everyone has a name");
+		one->used = one->there[0] = TRUE;
+		wsprintfW(one->text[0], L"%d", ++last);
+		self->affected = 1;
+		return SQL_SUCCESS;
+	}
+	if (starts(text, L"UPDATE \"people\" SET ")) {
+		at += 20;
+		change_count = read_assignments(self, &at, &used, changes);
+	} else if (starts(text, L"DELETE FROM \"people\"")) {
+		at += 20;
+	} else if (starts(text, L"SELECT ")) {
+		self->gives = TABLE;
+		for (; *at && *at != ';' && !starts(at, L"WHERE "); ++at)
+			;
+	} else {
+		return complain(self, L"42000", L"[People] that is no statement");
+	}
+	at += *at == ' ';
+	if (starts(at, L"WHERE ")) {
+		at += 6;
+		wanted_count = read_assignments(self, &at, &used, wanted);
+	}
+	for (index = 0; index < PEOPLE; ++index) {
+		if (!fits(people + index, wanted, wanted_count))
+			continue;
+		if (self->gives == TABLE)
+			self->rows[self->count++] = index;
+		else if (change_count)
+			assign(people + index, changes, change_count);
+		else
+			people[index].used = FALSE;
+		++self->affected;
+	}
+	if (*at == ';') {
+		for (++at; *at == ' '; ++at)
+			;
+		self->rest = *at ? at : NULL;
+	}
+	return self->gives || self->affected ? SQL_SUCCESS : SQL_NO_DATA;
+}
