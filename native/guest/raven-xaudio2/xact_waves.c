@@ -494,3 +494,43 @@ static HRESULT WINAPI wave_pitch(xact_wave_face *face, SHORT pitch)
 	END;
 	return S_OK;
 }
+
+static HRESULT WINAPI wave_volume(xact_wave_face *face, float volume)
+{
+	BEGIN;
+	self->volume = max(0, min(XAUDIO2_MAX_VOLUME_LEVEL, volume));
+	set_wave_sound(self, self->volume, self->pitch);
+	END;
+	return S_OK;
+}
+
+static HRESULT WINAPI wave_matrix(xact_wave_face *face, UINT32 from, UINT32 to, const float *matrix)
+{
+	if (!matrix)
+		return E_INVALIDARG;
+	if (!from || from > 8)
+		return E_FAIL;
+	BEGIN;
+	const HRESULT status = to == engine->mastering->channels ? set_wave_matrix(self, from, to, matrix) : E_INVALIDARG;
+	END;
+	return status;
+}
+
+static HRESULT WINAPI wave_properties(xact_wave_face *face, xact_wave_instance_properties *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	BEGIN;
+	memset(out, 0, sizeof *out);
+	if (self->bank && self->bank->names)
+		memcpy(out->wave.name, self->bank->names + self->index * WAVE_NAME, WAVE_NAME);
+	out->wave.format = self->source.entry.format;
+	out->wave.duration = wave_length(&self->source.entry);
+	out->wave.loop = self->source.entry.loop;
+	out->wave.streaming = self->reading != NULL;
+	out->background = (self->flags & XACT_BACKGROUND_MUSIC) != 0;
+	END;
+	return S_OK;
+}
+
+const struct xact_wave_face_calls wave_calls = {wave_destroy, wave_play, wave_stop, wave_pause, wave_state, wave_pitch, wave_volume, wave_matrix, wave_properties};
