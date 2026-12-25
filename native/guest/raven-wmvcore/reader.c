@@ -239,3 +239,89 @@ static void finish(reader *self, HRESULT status)
 		tell_unlocked(self, WMT_END_OF_STREAMING, S_OK, 0, NULL);
 	tell_unlocked(self, WMT_EOF, S_OK, 0, NULL);
 }
+
+/* The timer that is due first, or none. */
+static timer *next_timer(reader *self)
+{
+	timer *first = NULL;
+	DWORD index;
+	for (index = 0; index < MOST_TIMERS; ++index)
+		if (self->timers[index].id && (!first || self->timers[index].when < first->when))
+			first = &self->timers[index];
+	return first;
+}
+static void ring(reader *self, timer *due)
+{
+	IWMReaderCallback *const callback = self->callback;
+	void *const context = due->context;
+	DWORD zero = 0;
+	due->id = 0;
+	IWMReaderCallback_AddRef(callback);
+	LeaveCriticalSection(&self->lock);
+	IWMReaderCallback_OnStatus(callback, WMT_TIMER, S_OK, WMT_TYPE_DWORD, (BYTE *)&zero, context);
+	IWMReaderCallback_Release(callback);
+	EnterCriticalSection(&self->lock);
+}
+
+/* Everything before the time the program's clock shows has been delivered. */
+static void answer_time(reader *self)
+{
+	IWMReaderCallbackAdvanced *const more = self->more;
+	void *const context = self->context;
+	const QWORD time = self->user_time;
+	self->told_time = TRUE;
+	if (!more)
+		return;
+	IWMReaderCallbackAdvanced_AddRef(more);
+	LeaveCriticalSection(&self->lock);
+	IWMReaderCallbackAdvanced_OnTime(more, time, context);
+	IWMReaderCallbackAdvanced_Release(more);
+	EnterCriticalSection(&self->lock);
+}
+
+/* One step of playing; how long to wait before the next one, in milliseconds. */
+static DWORD step(reader *self)
+{
+	timer *const due = next_timer(self);
+	stream *from = NULL;
+	sample item;
+	HRESULT status;
+	DWORD wait = INFINITE;
+	if (!self->playing || self->paused)
+		return INFINITE;
+	if (due) {
+		if (due->when <= clock_now(self)) {
+			ring(self, due);
+			return 0;
+		}
+		wait = wait_until(self, due->when);
+	}
+	if (!self->finished) {
+		status = film_next(&self->film, 0, &self->commanded, &from);
+		if (status == E_ABORT) {
+			LeaveCriticalSection(&self->lock);
+			Sleep(1);
+			EnterCriticalSection(&self->lock);
+			return 0;
+		}
+		if (FAILED(status)) {
+			finish(self, status == NS_E_NO_MORE_SAMPLES ? S_OK : status);
+			return 0;
+		}
+		if (from->next.time <= 0 || (QWORD)from->next.time <= clock_now(self)) {
+			if (FAILED(status = film_take(&self->film, from, plain_buffer, NULL, &item)))
+				finish(self, status);
+			else
+				deliver(self, &item);
+			return 0;
+		}
+		wait = min(wait, wait_until(self, from->next.time));
+	}
+	if (self->user_clock && !self->told_time) {
+		answer_time(self);
+		return 0;
+	}
+	return wait;
+}
+
+static void free_reader(reader *self);
