@@ -806,3 +806,101 @@ static const char *const expected[] = {
 	"deafen 0 80040200",
 	"deactivate 0 0",
 };
+
+/* Compares what was written down with what Windows answers. */
+static void check(void)
+{
+	const char *at = lines;
+	int failures = 0;
+	char message[2048];
+	*end = 0;
+	for (int index = 0; index < LENGTH(expected); ++index) {
+		const char *wanted = expected[index], *last = at;
+		while (*last && *last != '\n')
+			++last;
+		const char *from = at;
+		while (from < last && *wanted == *from) {
+			++wanted;
+			++from;
+		}
+		if (from < last || *wanted) {
+			++failures;
+			say(message, wsprintfA(message, "FAIL line %d at %d, wanted:\n", index + 1, (int)(from - at)));
+			say(expected[index], lstrlenA(expected[index]));
+			say("\n", 1);
+			say(at, (int)(last - at));
+			say("\n", 1);
+		}
+		at = *last ? last + 1 : last;
+	}
+	if (*at)
+		++failures;
+	if (!failures)
+		say(message, wsprintfA(message, "%d checks passed\n", LENGTH(expected)));
+}
+
+#ifdef __i386__
+#define ENTRY __attribute__((force_align_arg_pointer))
+#else
+#define ENTRY
+#endif
+
+ENTRY void raven_entry(void)
+{
+	ITfThreadMgr *manager = NULL, *same = NULL;
+	ITfThreadMgrEx *newer = NULL;
+	ITfCompartmentMgr *global = NULL, *own = NULL;
+	ITfClientId *ids = NULL;
+	TfClientId again = 0;
+	DWORD flags = 9;
+	BOOL focused = 9;
+	CoInitialize(NULL);
+	window = CreateWindowExW(0, L"Static", L"own", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 200, 100, NULL, NULL, NULL, NULL);
+	SetForegroundWindow(window);
+	SetFocus(window);
+	HRESULT result = CoCreateInstance(&CLSID_TF_ThreadMgr, NULL, CLSCTX_INPROC_SERVER, &IID_ITfThreadMgr, (void **)&manager);
+	note("manager %x\n", result);
+	if (!manager)
+		goto done;
+	interfaces("manager", manager);
+	HRESULT (WINAPI *existing)(ITfThreadMgr **) = (void *)GetProcAddress(LoadLibraryW(L"msctf.dll"), "TF_GetThreadMgr");
+	result = existing(&same);
+	note("existing %x %d", result, same == manager);
+	if (same)
+		CALL(same, Release);
+	result = CALL(manager, IsThreadFocus, &focused);
+	note(" | %x", result);
+	result = CALL(manager, Activate, &client);
+	note(" | %x %d", result, client != 0);
+	result = CALL(manager, Activate, &again);
+	note(" | %x %d", result, client == again);
+	result = CALL(manager, Deactivate);
+	note(" | %x", result);
+	CALL(manager, QueryInterface, &IID_ITfThreadMgrEx, (void **)&newer);
+	result = CALL(newer, GetActiveFlags, &flags);
+	note(" | %x %x", result, flags);
+	CALL(manager, QueryInterface, &IID_ITfClientId, (void **)&ids);
+	again = 0;
+	result = CALL(ids, GetClientId, &own_value, &again);
+	note(" | %x %d %d", result, again != 0, again == client);
+	result = CALL(manager, GetGlobalCompartment, &global);
+	note(" | %x\n", result);
+	CALL(ids, Release);
+	CALL(newer, Release);
+	categories();
+	profiles();
+	keys(manager);
+	values(global, "global");
+	CALL(global, Release);
+	CALL(manager, QueryInterface, &IID_ITfCompartmentMgr, (void **)&own);
+	values(own, "thread");
+	CALL(own, Release);
+	documents(manager);
+	result = CALL(manager, Deactivate);
+	note("deactivate %x", result);
+	result = CALL(manager, Deactivate);
+	note(" %x\n", result);
+	CALL(manager, Release);
+done:
+	check();
+	ExitProcess(0);
