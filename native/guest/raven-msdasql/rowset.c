@@ -613,3 +613,47 @@ HRESULT create_rowset(session *owner, IUnknown *maker, statement *from, column *
 	*out = self;
 	return S_OK;
 }
+
+HRESULT rowset_append(rowset *self, const cell *cells)
+{
+	row *const made = new_row(self);
+	int index;
+	if (!made)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < self->column_count; ++index) {
+		value *const into = made->values + index;
+		const cell *const from = cells + index;
+		const VARIANT_BOOL truth = from->number ? VARIANT_TRUE : VARIANT_FALSE;
+		if ((into->null = from->null || (from->type == DBTYPE_WSTR && !from->text)))
+			continue;
+		into->length = from->type == DBTYPE_WSTR ? lstrlenW(from->text) * sizeof(WCHAR) : self->columns[index].size;
+		if (!(into->data = allocate((size_t)into->length + sizeof(LONG)))) {
+			free_row(self, made);
+			return E_OUTOFMEMORY;
+		}
+		CopyMemory(into->data, from->type == DBTYPE_WSTR ? (const void *)from->text : from->type == DBTYPE_BOOL ? (const void *)&truth :
+			(const void *)&from->number, (size_t)into->length);
+	}
+	if (place_row(self, made) < 0) {
+		free_row(self, made);
+		return E_OUTOFMEMORY;
+	}
+	return S_OK;
+}
+
+/* The result a statement stands at, or nothing when it has no rows. */
+HRESULT statement_rowset(session *owner, IUnknown *maker, statement *from, const bag *values, REFIID riid, IUnknown **out)
+{
+	column *columns;
+	rowset *made;
+	int count;
+	HRESULT status = read_columns(from, &columns, &count);
+	*out = NULL;
+	if (FAILED(status) || !count)
+		return status;
+	if (FAILED(status = create_rowset(owner, maker, from, columns, count, values, &made)))
+		return status;
+	status = rowset_query(made, riid, (void **)out);
+	rowset_drop(made);
+	return status;
+}
