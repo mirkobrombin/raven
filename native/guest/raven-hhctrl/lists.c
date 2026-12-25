@@ -91,3 +91,75 @@ static void unescape(WCHAR *text)
 	}
 	*to = 0;
 }
+
+static WCHAR *attribute(const reader *self, const WCHAR *name)
+{
+	const WCHAR *at = self->attributes;
+	const int own = lstrlenW(name);
+	while (at < self->end) {
+		const WCHAR *start, *value;
+		int length;
+		at += StrSpnW(at, L" \t\r\n/");
+		start = at;
+		at += StrCSpnW(at, L" \t\r\n=>");
+		length = at - start;
+		at += StrSpnW(at, L" \t\r\n");
+		if (at >= self->end || (!length && *at != '='))
+			break;
+		if (*at != '=')
+			continue;
+		at += 1 + StrSpnW(at + 1, L" \t\r\n");
+		value = at;
+		if (*at == '"' || *at == '\'') {
+			const WCHAR *const over = StrChrW(at + 1, *at);
+			value = at + 1;
+			at = over && over <= self->end ? over : self->end;
+		} else {
+			at += StrCSpnW(at, L" \t\r\n>");
+		}
+		if (length == own && !StrCmpNIW(start, name, own)) {
+			WCHAR *const made = copy_part(value, at - value);
+			if (made)
+				unescape(made);
+			return made;
+		}
+		at += *at == '"' || *at == '\'';
+	}
+	return NULL;
+}
+
+/* One more text at the end of a row of them. */
+static WCHAR *append(WCHAR *row, const WCHAR *text)
+{
+	const WCHAR *end = row;
+	SIZE_T used;
+	WCHAR *grown;
+	while (end && *end)
+		end += lstrlenW(end) + 1;
+	used = end - row;
+	if (!(grown = resize(row, (used + lstrlenW(text) + 2) * sizeof *grown)))
+		return row;
+	lstrcpyW(grown + used, *text ? text : L" ");
+	grown[used + lstrlenW(grown + used) + 1] = 0;
+	return grown;
+}
+
+static BOOL add_entry(listing *out, const entry *one)
+{
+	entry *grown;
+	if (!(out->count & 63)) {
+		if (!(grown = resize(out->entries, (out->count + 64) * sizeof *grown)))
+			return FALSE;
+		out->entries = grown;
+	}
+	out->entries[out->count++] = *one;
+	return TRUE;
+}
+
+static void drop_entry(entry *one)
+{
+	release_memory(one->name);
+	release_memory(one->pages);
+	release_memory(one->titles);
+	ZeroMemory(one, sizeof *one);
+}
