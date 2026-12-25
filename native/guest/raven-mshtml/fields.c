@@ -673,3 +673,79 @@ static const WCHAR *push_label(const node *field)
 	const WCHAR *const value = attribute_of(field, L"value");
 	return value ? value : has_type(field, L"submit") ? L"Submit" : has_type(field, L"reset") ? L"Reset" : L"";
 }
+
+void field_size(node *field, SIZE *size)
+{
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HGDIOBJ old = SelectObject(dc, font_of(field, NULL));
+	const WCHAR *const width = attribute_of(field, L"size"), *const rows = attribute_of(field, L"rows"), *const columns = attribute_of(field, L"cols");
+	TEXTMETRICW metrics;
+	GetTextMetricsW(dc, &metrics);
+	size->cx = 150;
+	size->cy = metrics.tmHeight + 6;
+	if (is_tag(field, L"iframe") || is_tag(field, L"object") || is_tag(field, L"embed") || is_tag(field, L"applet")) {
+		size->cx = is_tag(field, L"iframe") ? 300 : 0;
+		size->cy = is_tag(field, L"iframe") ? 150 : 0;
+		if (field->held) {
+			IOleObject *shown;
+			SIZEL extent;
+			if (SUCCEEDED(IUnknown_QueryInterface(field->held, &IID_IOleObject, (void **)&shown))) {
+				if (SUCCEEDED(IOleObject_GetExtent(shown, DVASPECT_CONTENT, &extent))) {
+					size->cx = MulDiv(extent.cx, GetDeviceCaps(dc, LOGPIXELSX), 2540);
+					size->cy = MulDiv(extent.cy, GetDeviceCaps(dc, LOGPIXELSY), 2540);
+				}
+				IOleObject_Release(shown);
+			}
+		}
+	} else if (is_tag(field, L"textarea")) {
+		size->cx = metrics.tmAveCharWidth * (columns && StrToIntW(columns) > 0 ? StrToIntW(columns) : 20) + GetSystemMetrics(SM_CXVSCROLL) + 6;
+		size->cy = metrics.tmHeight * (rows && StrToIntW(rows) > 0 ? StrToIntW(rows) : 2) + 6;
+	} else if (is_tag(field, L"select")) {
+		const int length = select_length(field), shown = list_rows(field);
+		int index;
+		size->cx = 0;
+		for (index = 0; index < length; ++index) {
+			builder text = {0};
+			SIZE own = {0};
+			option_text(select_option(field, index), &text);
+			if (text.text)
+				GetTextExtentPoint32W(dc, text.text, text.length, &own);
+			release_memory(text.text);
+			if (own.cx > size->cx)
+				size->cx = own.cx;
+		}
+		size->cx += GetSystemMetrics(SM_CXVSCROLL) + 10;
+		size->cy = metrics.tmHeight * shown + 6;
+	} else if (is_check(field)) {
+		size->cx = size->cy = 13;
+	} else if (is_push(field)) {
+		SIZE own = {0};
+		const WCHAR *const label = push_label(field);
+		GetTextExtentPoint32W(dc, label, lstrlenW(label), &own);
+		size->cx = own.cx + 16;
+		size->cy = metrics.tmHeight + 8;
+	} else if (has_type(field, L"image")) {
+		WCHAR *const address = attribute_of(field, L"src") ? join_address(field->page, attribute_of(field, L"src")) : NULL;
+		const picture *const drawn = address ? find_picture(field->page, address) : NULL;
+		size->cx = drawn ? drawn->size.cx : 0;
+		size->cy = drawn ? drawn->size.cy : 0;
+		release_memory(address);
+	} else {
+		size->cx = metrics.tmAveCharWidth * (width && StrToIntW(width) > 0 ? StrToIntW(width) : 20) + 6 + (has_type(field, L"file") ? 80 : 0);
+	}
+	SelectObject(dc, old);
+	DeleteDC(dc);
+}
+
+static void draw_words(HDC dc, const WCHAR *text, RECT box, UINT how, BOOL faded)
+{
+	if (faded)
+		SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+	DrawTextW(dc, text, -1, &box, how | DT_NOPREFIX);
+}
+
+static BOOL has_background(node *field)
+{
+	char text[32];
+	return html_computed(field->page->layout, field->number, "background-color", text, sizeof text) && lstrcmpA(text, "transparent");
+}
