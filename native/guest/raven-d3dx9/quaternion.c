@@ -279,3 +279,42 @@ static HRESULT WINAPI stack_multiply(ID3DXMatrixStack *iface, const D3DXMATRIX *
 	D3DXMatrixMultiply(top, top, matrix);
 	return D3D_OK;
 }
+
+static HRESULT WINAPI stack_multiply_local(ID3DXMatrixStack *iface, const D3DXMATRIX *matrix)
+{
+	D3DXMATRIX *const top = stack_get_top(iface);
+	D3DXMatrixMultiply(top, matrix, top);
+	return D3D_OK;
+}
+
+/* Each step after what the top matrix does, and the local form before it. */
+#define STACK_STEP(name, parameters, make) \
+	static HRESULT WINAPI stack_##name parameters { D3DXMATRIX step; return stack_multiply(iface, make); } \
+	static HRESULT WINAPI stack_##name##_local parameters { D3DXMATRIX step; return stack_multiply_local(iface, make); }
+STACK_STEP(axis, (ID3DXMatrixStack *iface, const D3DXVECTOR3 *axis, FLOAT angle), D3DXMatrixRotationAxis(&step, axis, angle))
+STACK_STEP(turn, (ID3DXMatrixStack *iface, FLOAT yaw, FLOAT pitch, FLOAT roll), D3DXMatrixRotationYawPitchRoll(&step, yaw, pitch, roll))
+STACK_STEP(scale, (ID3DXMatrixStack *iface, FLOAT x, FLOAT y, FLOAT z), D3DXMatrixScaling(&step, x, y, z))
+STACK_STEP(move, (ID3DXMatrixStack *iface, FLOAT x, FLOAT y, FLOAT z), D3DXMatrixTranslation(&step, x, y, z))
+
+static ID3DXMatrixStackVtbl stack_methods = {stack_query, stack_add, stack_release, stack_pop, stack_push, stack_identity, stack_load,
+	stack_multiply, stack_multiply_local, stack_axis, stack_axis_local, stack_turn, stack_turn_local, stack_scale, stack_scale_local, stack_move,
+	stack_move_local, stack_get_top};
+
+HRESULT WINAPI D3DXCreateMatrixStack(DWORD flags, ID3DXMatrixStack **out)
+{
+	(void)flags;
+	matrix_stack *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->room = 32;
+	self->matrices = ALLOC(self->room * sizeof *self->matrices);
+	if (!self->matrices) {
+		FREE(self);
+		return E_OUTOFMEMORY;
+	}
+	self->ID3DXMatrixStack_iface.lpVtbl = &stack_methods;
+	self->references = 1;
+	D3DXMatrixIdentity(self->matrices);
+	*out = &self->ID3DXMatrixStack_iface;
+	return D3D_OK;
+}
