@@ -332,3 +332,51 @@ static DWORD needed(BYTE operation)
 	static const BYTE sizes[] = {0, 4, 4, 8, 8, 12, 8, 8, 8, 16, 8, 0, 16, 4, 24};
 	return operation < ARRAYSIZE(sizes) ? sizes[operation] : 0;
 }
+
+HRESULT run_commands(device *self, void *buffer, view *with)
+{
+	commands *const from = commands_of(buffer);
+	if (from->locked)
+		return D3DERR_EXECUTE_LOCKED;
+	run now = {.on = self, .from = from, .count = 65536};
+	/* Vertices may be put beyond those the program counted, up to what a number of 16 bits reaches. */
+	if (!(now.vertices = grab((SIZE_T)now.count * sizeof *now.vertices)))
+		return DDERR_OUTOFMEMORY;
+	view *const before = self->current;
+	if (before != with)
+		use_view(self, with);
+	DWORD at = min(from->about.dwInstructionOffset, from->size);
+	const DWORD end = from->about.dwInstructionLength ? min(from->size, at + (ULONGLONG)from->about.dwInstructionLength) : from->size;
+	HRESULT status = D3D_OK;
+	while (at + sizeof(D3DINSTRUCTION) <= end) {
+		const D3DINSTRUCTION *const instruction = (const D3DINSTRUCTION *)(from->bytes + at);
+		const DWORD start = at, size = instruction->bSize, count = instruction->wCount;
+		const BYTE operation = instruction->bOpcode, *argument = from->bytes + at + sizeof *instruction;
+		at += sizeof *instruction;
+		if (operation == D3DOP_EXIT || size * (ULONGLONG)count > end - at || size < needed(operation))
+			break;
+		at += size * count;
+		if (operation >= D3DOP_POINT && operation <= D3DOP_TRIANGLE) {
+			const HRESULT drawn_status = figure(&now, operation == D3DOP_TRIANGLE ? D3DPT_TRIANGLELIST : operation, argument, size, count);
+			if (FAILED(drawn_status))
+				status = drawn_status;
+		} else if (operation == D3DOP_BRANCHFORWARD) {
+			for (DWORD index = 0; index < count; ++index) {
+				const D3DBRANCH *const branch = (const D3DBRANCH *)(argument + index * size);
+				if (((from->about.dsStatus.dwStatus & branch->dwMask) == branch->dwValue) == !branch->bNegate) {
+					/* Always forward, so that the commands come to an end; none means leaving. */
+					at = branch->dwOffset >= sizeof *instruction && branch->dwOffset < end - start ? start + branch->dwOffset : end;
+					break;
+				}
+			}
+		} else {
+			for (DWORD index = 0; index < count; ++index)
+				one(&now, &from->about.dsStatus, operation, argument + index * size);
+		}
+	}
+	if (before && before != with)
+		use_view(self, before);
+	release(now.vertices);
+	release(now.out);
+	return status;
+}
