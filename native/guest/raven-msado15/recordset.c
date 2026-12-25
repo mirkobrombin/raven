@@ -446,3 +446,84 @@ static HRESULT open_command(recordset *self, LONG options)
 	execution_drop(from);
 	return status;
 }
+
+static HRESULT open_text(recordset *self, LONG options)
+{
+	request what = {0};
+	execution *from = NULL;
+	IUnknown *rows = NULL;
+	LONG affected;
+	HRESULT status;
+	WCHAR *words;
+	if (options != -1 && options & adCmdFile)
+		return load_file(self, self->source);
+	if (!self->active)
+		return GetFileAttributesW(self->source) != INVALID_FILE_ATTRIBUTES ? load_file(self, self->source) : fail(adErrInvalidConnection);
+	if (!connection_is_open(self->active))
+		return fail(adErrInvalidConnection);
+	if (!(words = statement_text(self->source, options, TRUE, FALSE, 0)))
+		return E_OUTOFMEMORY;
+	what.text = words;
+	what.timeout = self->active->timeout;
+	what.most = (LONG)self->most;
+	collection_clear(&self->active->errors);
+	status = run_request(self->active, &what, &affected, &rows, &from);
+	release_memory(words);
+	if (SUCCEEDED(status))
+		status = recordset_take(self, rows, from);
+	if (rows)
+		IUnknown_Release(rows);
+	execution_drop(from);
+	return status;
+}
+
+static HRESULT open_again(recordset *self)
+{
+	if (self->command)
+		return open_command(self, self->options);
+	if (self->source && *self->source)
+		return open_text(self, self->options);
+	if (self->path)
+		return load_file(self, self->path);
+	return fail(DB_E_NOCOMMAND);
+}
+
+static void set_command(recordset *self, object *command)
+{
+	if (self->command)
+		object_drop(self->command);
+	self->command = command;
+	if (command) {
+		release_memory(self->source);
+		self->source = NULL;
+	}
+}
+
+static HRESULT set_active(recordset *self, const VARIANT *from)
+{
+	connection *known = NULL;
+	HRESULT status;
+	while (V_VT(from) == (VT_BYREF | VT_VARIANT))
+		from = V_VARIANTREF(from);
+	if (V_VT(from) != VT_EMPTY && V_VT(from) != VT_NULL) {
+		/* This provider reads files a recordset was saved to, and nothing else. */
+		if (V_VT(from) == VT_BSTR && V_BSTR(from) && StrStrIW(V_BSTR(from), L"MSPersist"))
+			self->options = adCmdFile;
+		else if (FAILED(status = connection_of(from, &known)))
+			return status;
+	}
+	if (self->open && !known) {
+		/* It lives on without its connection. */
+		BOOL there;
+		if (self->location != adUseClient)
+			return fail(adErrIllegalOperation);
+		if (FAILED(status = recordset_reach(self, WHOLE, &there)))
+			return status;
+		table_describe(self->data);
+		table_close(self->data);
+	}
+	if (self->active)
+		object_drop(self->active);
+	self->active = known;
+	return S_OK;
+}
