@@ -1569,6 +1569,7 @@
         "native/guest/raven-msvcp60/imports.def",
         "native/guest/raven-msvcp60/imports32.def",
         "native/guest/raven-msvcp60/instances.h",
+        "native/guest/raven-msvcp60/ios.h",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
