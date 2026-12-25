@@ -185,3 +185,48 @@ static int run(IGraphBuilder *graph, HRESULT *end)
 	IMediaEvent_Release(events);
 	return FAILED(status) ? (int)status : (int)code;
 }
+
+static void show_film(const WCHAR *path)
+{
+	static BYTE picture[64 * 48 * 3];
+	IAVIFile *file;
+	IAVIStream *stream;
+	AVIFILEINFOW about;
+	AVISTREAMINFOW info;
+	BITMAPINFOHEADER format = {0};
+	LONG size = sizeof format, read = 0, samples = 0;
+	const HRESULT status = AVIFileOpenW(&file, path, OF_READ, NULL);
+	note("read %x", (int)status);
+	if (status)
+		return;
+	memset(&about, 0, sizeof about);
+	AVIFileInfoW(file, &about, sizeof about);
+	note(" streams %d %dx%d frames %d", (int)about.dwStreams, (int)about.dwWidth, (int)about.dwHeight, (int)about.dwLength);
+	if (AVIFileGetStream(file, &stream, streamtypeVIDEO, 0)) {
+		note(" none\n");
+		return;
+	}
+	AVIStreamInfoW(stream, &info, sizeof info);
+	note(" start %d length %d", (int)info.dwStart, (int)info.dwLength);
+	note(" speed %d", (int)((ULONGLONG)info.dwRate * 1000 / max(info.dwScale, 1)));
+	note(" handler %x size %d", (int)info.fccHandler, (int)info.dwSampleSize);
+	AVIStreamReadFormat(stream, 0, &format, &size);
+	note(" format %d %dx%d %d\n", (int)size, (int)format.biWidth, (int)format.biHeight, format.biBitCount);
+	for (int frame = 0; frame < (int)info.dwLength; ++frame) {
+		memset(picture, 0, sizeof picture);
+		note(" %x", (int)AVIStreamRead(stream, frame, 1, picture, sizeof picture, &read, &samples));
+		note(" %d %d:%d.%d", (int)read, picture[0], picture[1], picture[2]);
+	}
+	note("\n");
+	AVIStreamRelease(stream);
+	AVIFileRelease(file);
+}
+
+static IGraphBuilder *graph_with(ICaptureGraphBuilder2 *builder, const WCHAR *path, IBaseFilter **source)
+{
+	IGraphBuilder *graph = NULL;
+	CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IGraphBuilder, (void **)&graph);
+	note("graph %x", (int)ICaptureGraphBuilder2_SetFiltergraph(builder, graph));
+	note(" source %x\n", (int)IGraphBuilder_AddSourceFilter(graph, path, L"film", source));
+	return graph;
+}
