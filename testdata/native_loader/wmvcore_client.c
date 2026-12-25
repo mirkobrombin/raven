@@ -81,3 +81,100 @@ static int look_at_outputs(IWMSyncReader *reader, DWORD *picture)
 	IWMOutputMediaProps_Release(output);
 	return 0;
 }
+
+/* Everything that comes, in the order of its times. */
+static int read_all(IWMSyncReader *reader, DWORD picture, DWORD *pictures, DWORD *sound, QWORD *first)
+{
+	QWORD last = 0, time, duration;
+	HRESULT status;
+	INSSBuffer *buffer;
+	DWORD flags, output, length;
+	WORD number;
+	BYTE *bytes;
+	*pictures = *sound = 0;
+	*first = ~(QWORD)0;
+	while ((status = IWMSyncReader_GetNextSample(reader, 0, &buffer, &time, &duration, &flags, &output, &number)) == S_OK) {
+		CHECK(output < 2 && number && time >= last);
+		CHECK(INSSBuffer_GetBufferAndLength(buffer, &bytes, &length) == S_OK && length);
+		last = time;
+		*first = min(*first, time);
+		if (output == picture) {
+			CHECK(length == BYTES);
+			CHECK(looks_right(bytes));
+			++*pictures;
+		} else
+			*sound += length;
+		CHECK(INSSBuffer_Release(buffer) == 0);
+	}
+	CHECK(status == NS_E_NO_MORE_SAMPLES);
+	return 0;
+}
+
+static int look_at_header(IWMSyncReader *reader)
+{
+	IWMHeaderInfo3 *info;
+	IWMProfile3 *profile;
+	IWMStreamConfig *stream;
+	WMT_ATTR_DATATYPE type;
+	QWORD duration = 0;
+	WINBOOL truth = FALSE;
+	WCHAR name[64];
+	WORD size = sizeof duration, any = 0, count, length;
+	DWORD streams;
+	GUID kind;
+	CHECK(IWMSyncReader_QueryInterface(reader, &IID_IWMHeaderInfo3, (void **)&info) == S_OK);
+	CHECK(IWMHeaderInfo3_GetAttributeByName(info, &any, L"Duration", &type, (BYTE *)&duration, &size) == S_OK);
+	CHECK(type == WMT_TYPE_QWORD && size == sizeof duration);
+	if (duration <= SECOND * 8 / 10 || duration >= SECOND * 13 / 10)
+		return 10000 + (int)(duration / (SECOND / 1000));
+	size = sizeof truth;
+	CHECK(IWMHeaderInfo3_GetAttributeByName(info, &any, L"HasVideo", &type, (BYTE *)&truth, &size) == S_OK && type == WMT_TYPE_BOOL && truth);
+	CHECK(IWMHeaderInfo3_GetAttributeByName(info, &any, L"NoSuchThing", &type, NULL, &size) == (HRESULT)0xc00d07f0);
+	CHECK(IWMHeaderInfo3_GetAttributeCount(info, 0, &count) == S_OK && count >= 10);
+	length = ARRAYSIZE(name);
+	size = 0;
+	CHECK(IWMHeaderInfo3_GetAttributeByIndex(info, count - 1, &any, name, &length, &type, NULL, &size) == S_OK && length == lstrlenW(name) + 1);
+	CHECK(IWMHeaderInfo3_SetAttribute(info, 0, L"Title", WMT_TYPE_STRING, (const BYTE *)L"a", 4) == NS_E_ATTRIBUTE_READ_ONLY);
+	IWMHeaderInfo3_Release(info);
+	CHECK(IWMSyncReader_QueryInterface(reader, &IID_IWMProfile3, (void **)&profile) == S_OK);
+	CHECK(IWMProfile3_GetStreamCount(profile, &streams) == S_OK && streams == 2);
+	CHECK(IWMProfile3_GetStream(profile, 0, &stream) == S_OK && IWMStreamConfig_GetStreamType(stream, &kind) == S_OK);
+	CHECK(IsEqualGUID(&kind, &MEDIATYPE_Video) || IsEqualGUID(&kind, &MEDIATYPE_Audio));
+	IWMStreamConfig_Release(stream);
+	CHECK(IWMProfile3_GetStream(profile, 2, &stream) == E_INVALIDARG);
+	IWMProfile3_Release(profile);
+	return 0;
+}
+
+static int read_samples(const WCHAR *path)
+{
+	WMT_STREAM_SELECTION selection = WMT_OFF;
+	IWMSyncReader *reader;
+	DWORD picture, pictures, sound, flags, length;
+	QWORD first, time, duration;
+	INSSBuffer *buffer;
+	WCHAR self[MAX_PATH];
+	WORD sound_number, picture_number;
+	int line;
+	CHECK(create_sync_reader(NULL, 0, &reader) == S_OK);
+	CHECK(IWMSyncReader_Close(reader) == NS_E_INVALID_REQUEST);
+	GetModuleFileNameW(NULL, self, ARRAYSIZE(self));
+	CHECK(IWMSyncReader_Open(reader, self) == NS_E_INVALID_INPUT_FORMAT && IWMSyncReader_Open(reader, L"C:\\no-such-film.wmv") == NS_E_FILE_NOT_FOUND);
+	CHECK(IWMSyncReader_Open(reader, path) == S_OK && IWMSyncReader_Open(reader, path) == NS_E_INVALID_REQUEST);
+	if ((line = look_at_header(reader)) || (line = look_at_outputs(reader, &picture)) || (line = read_all(reader, picture, &pictures, &sound, &first)))
+		return line;
+	CHECK(pictures == 10 && sound > 44100 * 2 * 8 / 10 && sound < 44100 * 2 * 13 / 10 && first < TENTH);
+	CHECK(IWMSyncReader_GetStreamNumberForOutput(reader, !picture, &sound_number) == S_OK);
+	CHECK(IWMSyncReader_GetStreamNumberForOutput(reader, picture, &picture_number) == S_OK && picture_number != sound_number);
+	CHECK(IWMSyncReader_SetStreamsSelected(reader, 1, &sound_number, &selection) == S_OK && IWMSyncReader_SetRange(reader, 0, 5 * TENTH) == S_OK);
+	if ((line = read_all(reader, picture, &pictures, &sound, &first)))
+		return line;
+	CHECK(pictures >= 4 && pictures <= 6 && !sound);
+	/* As the file has them they are far smaller, and only the first one stands alone. */
+	CHECK(IWMSyncReader_SetReadStreamSamples(reader, picture_number, TRUE) == S_OK && IWMSyncReader_SetRange(reader, 0, 0) == S_OK);
+	CHECK(IWMSyncReader_GetNextSample(reader, picture_number, &buffer, &time, &duration, &flags, NULL, NULL) == S_OK);
+	CHECK(INSSBuffer_GetLength(buffer, &length) == S_OK && length && length < BYTES && (flags & WM_SF_CLEANPOINT));
+	INSSBuffer_Release(buffer);
+	CHECK(IWMSyncReader_Close(reader) == S_OK && IWMSyncReader_Release(reader) == 0);
+	return 0;
+}
