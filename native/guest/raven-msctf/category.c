@@ -179,3 +179,97 @@ static HRESULT collect(const WCHAR *kind, REFGUID outer, IEnumGUID **out)
 
 static HRESULT WINAPI category_of_item(ITfCategoryMgr *iface, REFGUID item, IEnumGUID **out) { return collect(L"Item", item, out); }
 static HRESULT WINAPI category_items(ITfCategoryMgr *iface, REFGUID category, IEnumGUID **out) { return collect(L"Category", category, out); }
+
+static HRESULT WINAPI category_closest(ITfCategoryMgr *iface, REFGUID item, GUID *out, const GUID **wanted, ULONG count)
+{
+	IEnumGUID *all;
+	GUID one;
+	if (!item || !out || (count && !wanted))
+		return E_INVALIDARG;
+	*out = (GUID){0};
+	HRESULT result = collect(L"Item", item, &all);
+	if (FAILED(result))
+		return result;
+	result = S_FALSE;
+	while (result == S_FALSE && CALL(all, Next, 1, &one, NULL) == S_OK)
+		for (ULONG index = 0; index < max(count, 1) && result == S_FALSE; ++index)
+			if (!count || IsEqualGUID(wanted[index], &one)) {
+				*out = one;
+				result = S_OK;
+			}
+	CALL(all, Release);
+	return result;
+}
+
+/* ---- what an identifier says ---- */
+
+static LSTATUS open_meaning(REFCLSID class, REFGUID guid, BOOL create, HKEY *out)
+{
+	WCHAR name[39], path[64];
+	guid_text(guid, name);
+	const WCHAR *const parts[] = {L"Description", name};
+	join(path, COUNT(path), parts, 2);
+	return open_service(class, path, create, out);
+}
+
+static HRESULT set_meaning(REFCLSID class, REFGUID guid, const WCHAR *value, DWORD type, const void *data, DWORD size)
+{
+	HKEY key;
+	if (!class || !guid || (!data && size))
+		return E_INVALIDARG;
+	if (open_meaning(class, guid, TRUE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	const LSTATUS status = RegSetValueExW(key, value, 0, type, data, size);
+	RegCloseKey(key);
+	return status == ERROR_SUCCESS ? S_OK : E_FAIL;
+}
+
+static HRESULT drop_meaning(REFCLSID class, REFGUID guid, const WCHAR *value)
+{
+	HKEY key;
+	if (!class || !guid)
+		return E_INVALIDARG;
+	if (open_meaning(class, guid, TRUE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	RegDeleteValueW(key, value);
+	RegCloseKey(key);
+	return S_OK;
+}
+
+/* Asks every text service for the value; the text, if that is what is wanted, is the caller's to free. */
+static BOOL get_meaning(REFGUID guid, const WCHAR *value, DWORD wanted, void **out, DWORD *size)
+{
+	GUID class;
+	HKEY services, key;
+	BOOL found = FALSE;
+	if (FAILED(open_services(&services)))
+		return FALSE;
+	for (DWORD at = 0; !found && next_guid(services, &at, &class);) {
+		DWORD type;
+		if (open_meaning(&class, guid, FALSE, &key) != ERROR_SUCCESS)
+			continue;
+		if (RegQueryValueExW(key, value, NULL, &type, NULL, size) == ERROR_SUCCESS && type == wanted) {
+			*out = ALLOC(*size + sizeof (WCHAR));
+			found = *out && RegQueryValueExW(key, value, NULL, &type, *out, size) == ERROR_SUCCESS;
+			if (!found)
+				FREE(*out);
+		}
+		RegCloseKey(key);
+	}
+	RegCloseKey(services);
+	return found;
+}
+
+static HRESULT WINAPI category_describe(ITfCategoryMgr *iface, REFCLSID class, REFGUID guid, const WCHAR *text, ULONG length)
+{
+	WCHAR *const copy = ALLOC((length + 1) * sizeof *copy);
+	if (!copy)
+		return E_OUTOFMEMORY;
+	if (text)
+		CopyMemory(copy, text, length * sizeof *copy);
+	const HRESULT result = set_meaning(class, guid, L"Description", REG_SZ, copy, (length + 1) * sizeof *copy);
+	FREE(copy);
+	return result;
+}
+
+static HRESULT WINAPI category_undescribe(ITfCategoryMgr *iface, REFCLSID class, REFGUID guid) { return drop_meaning(class, guid, L"Description"); }
