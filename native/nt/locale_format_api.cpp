@@ -1,73 +1,88 @@
 #include "kernel_context.h"
+#include "locale_arguments.h"
 #include "locale_format.h"
+#include "nls.h"
 #include "text.h"
 
-#include <cstring>
+#include <algorithm>
+#include <cstdio>
 #include <string>
 #include <utility>
 #include <vector>
 
-// The numbers, amounts of money and lists of the one locale, en-US: GetNumberFormat, GetCurrencyFormat and the Enum functions.
+// The numbers and amounts of money of a locale and the lists of what there is: GetNumberFormat, GetCurrencyFormat and the Enum functions.
 
 namespace raven {
 
 namespace {
 
-constexpr uint32_t ansi_page = 1252;
-
 // NUMBERFMT and CURRENCYFMT: whole numbers, then the separators as pointers, the orders, and in the second the currency's symbol.
 struct FormatFields {
 	NumberFormat number;
-	uint32_t negative_order, positive_order = 0;
-	std::u16string symbol = u"$";
+	uint32_t negative_order = 0, positive_order = 0;
+	std::u16string symbol;
 };
 
-std::u16string text_at(ApiCall &call, uint64_t address, bool wide, size_t limit = 32768)
+// The narrow forms take and give text in a code page; zero stands for the wide ones.
+std::u16string text_at(ApiCall &call, uint64_t address, uint32_t page, size_t limit = 32768)
 {
-	return wide ? call.wide(address, limit) : from_ansi(call.narrow(address, limit), ansi_page);
+	return page ? from_ansi(call.narrow(address, limit), page) : call.wide(address, limit);
 }
 
-FormatFields read_fields(ApiCall &call, uint64_t address, bool wide, bool currency)
+// The way the locale writes them.
+FormatFields fields_of(KernelContext &context, const Locale &locale, uint32_t flags, bool currency)
+{
+	const auto of = [&](uint32_t kind) { return locale_answer(context, locale, kind, flags); };
+	const auto number = [&](uint32_t kind) { return locale_number(of(kind)); };
+	FormatFields fields;
+	fields.number = {number(currency ? 0x19 : 0x11), number(0x12), grouping_of(of(currency ? 0x18 : 0x10)), of(currency ? 0x16 : 0xe), of(currency ? 0x17 : 0xf)};
+	fields.negative_order = number(currency ? 0x1c : 0x1010);
+	fields.positive_order = number(0x1b);
+	fields.symbol = of(0x14);
+	return fields;
+}
+
+FormatFields read_fields(ApiCall &call, uint64_t address, uint32_t page, bool currency)
 {
 	FormatFields fields;
 	const size_t width = call.pointer_width(), strings = width == 8 ? 16 : 12, orders = strings + 2 * width;
 	fields.number.digits = call.load<uint32_t>(address);
 	fields.number.leading_zero = call.load<uint32_t>(address + 4);
 	fields.number.grouping = call.load<uint32_t>(address + 8);
-	fields.number.decimal = text_at(call, call.load_pointer(address + strings), wide, 4);
-	fields.number.thousand = text_at(call, call.load_pointer(address + strings + width), wide, 4);
+	fields.number.decimal = text_at(call, call.load_pointer(address + strings), page, 4);
+	fields.number.thousand = text_at(call, call.load_pointer(address + strings + width), page, 4);
 	fields.negative_order = call.load<uint32_t>(address + orders);
 	if (currency) {
 		fields.positive_order = call.load<uint32_t>(address + orders + 4);
-		fields.symbol = text_at(call, call.load_pointer(address + orders + 8), wide, 13);
+		fields.symbol = text_at(call, call.load_pointer(address + orders + 8), page, 13);
 	}
 	return fields;
 }
 
-// Function(locale, flags, value, format, buffer, capacity): the characters written with the null, or the ones needed without a capacity.
-void write_formatted(ApiCall &call, bool wide, bool currency)
+// Function(locale, flags, value, format, buffer, capacity): the characters written with the null, or the ones needed without a capacity. The
+// Ex form names the locale.
+void write_formatted(KernelContext &context, ApiCall &call, bool wide, bool by_name, bool currency)
 {
-	FormatFields fields{.number = {}, .negative_order = currency ? 0U : 1U};
+	const auto locale = locale_argument(call, 0, by_name);
+	const uint32_t flags = call.u32(1);
 	const int32_t capacity = call.i32(5);
-	if (capacity < 0 || !call[2] || (capacity && !call[4])) {
+	if (!locale || capacity < 0 || !call[2] || (capacity && !call[4])) {
 		call.fail(87);
 		return;
 	}
-	if (call[3]) {
-		// A format of the caller's takes no flags, but the narrow forms may name the code page.
-		constexpr uint32_t use_ansi_page = 0x40000000;
-		if (call.u32(1) & ~(wide ? 0 : use_ansi_page)) {
-			call.fail(1004);
-			return;
-		}
-		fields = read_fields(call, call[3], wide, currency);
-		if (fields.number.digits > 9 || fields.number.leading_zero > 1 || (fields.number.grouping > 9 && fields.number.grouping != 32) ||
-			fields.negative_order > (currency ? 15U : 4U) || fields.positive_order > 3) {
-			call.fail(87);
-			return;
-		}
+	const uint32_t page = wide ? 0 : narrow_page(*locale, flags);
+	// A format of the caller's takes no flags, but the narrow forms may name the code page.
+	if (flags & ~((wide ? 0 : locale_use_system_page) | (call[3] ? 0 : locale_no_user_override))) {
+		call.fail(1004);
+		return;
 	}
-	const auto amount = format_number(text_at(call, call[2], wide), fields.number);
+	const auto fields = call[3] ? read_fields(call, call[3], page, currency) : fields_of(context, *locale, flags, currency);
+	if (fields.number.digits > 9 || fields.number.leading_zero > 1 || (fields.number.grouping > 9 && fields.number.grouping != 32) ||
+		fields.negative_order > (currency ? 15U : 4U) || fields.positive_order > 3) {
+		call.fail(87);
+		return;
+	}
+	const auto amount = format_number(text_at(call, call[2], page), fields.number);
 	if (!amount) {
 		call.fail(87);
 		return;
@@ -82,7 +97,7 @@ void write_formatted(ApiCall &call, bool wide, bool currency)
 		static constexpr std::u16string_view before[] = {u"(", u"-", u"- ", u"", u""}, after[] = {u")", u"", u"", u"-", u" -"};
 		text = std::u16string(before[fields.negative_order]) + amount->text + std::u16string(after[fields.negative_order]);
 	}
-	const auto narrow = wide ? std::string() : to_ansi(text, ansi_page);
+	const auto narrow = wide ? std::string() : to_ansi(text, page);
 	const size_t needed = (wide ? text.size() : narrow.size()) + 1;
 	if (!capacity) {
 		call.ret(needed);
@@ -99,11 +114,7 @@ void write_formatted(ApiCall &call, bool wide, bool currency)
 	call.ret(needed);
 }
 
-// The arguments an enumeration routine hears around each string: those after it.
-using Extra = std::vector<uint64_t>;
-
-// Hands each string to the program's routine until it answers FALSE.
-void enumerate(KernelContext &context, ApiCall &call, uint64_t routine, const std::vector<std::u16string> &values, bool wide, const Extra &extra)
+std::vector<EnumeratedText> with_extra(const std::vector<std::u16string> &values, const std::vector<uint64_t> &extra)
 {
 	if (!routine) {
 		call.fail(87);
