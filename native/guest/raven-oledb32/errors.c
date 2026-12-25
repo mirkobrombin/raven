@@ -256,3 +256,100 @@ static HRESULT WINAPI errors_QueryInterface(IErrorInfo *face, REFIID riid, void 
 }
 
 static ULONG WINAPI errors_AddRef(IErrorInfo *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, errors, face)->references); }
+
+static ULONG WINAPI errors_Release(IErrorInfo *face)
+{
+	errors *const self = CONTAINING_RECORD(face, errors, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	ULONG index;
+	if (left)
+		return left;
+	for (index = 0; index < self->count; ++index) {
+		record *const each = self->records + index;
+		if (each->dynamic) {
+			IErrorLookup *const lookup = find_lookup(&each->info.clsid);
+			if (lookup) {
+				IErrorLookup_ReleaseErrors(lookup, each->dynamic);
+				IErrorLookup_Release(lookup);
+			}
+		}
+		if (each->custom)
+			IUnknown_Release(each->custom);
+		free_parameters(&each->parameters);
+	}
+	release_memory(self->records);
+	release_memory(self);
+	InterlockedDecrement(&objects);
+	return 0;
+}
+
+static HRESULT WINAPI errors_GetGUID(IErrorInfo *face, GUID *out)
+{
+	const errors *const self = CONTAINING_RECORD(face, errors, face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->count ? self->records[0].info.iid : GUID_NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI errors_GetSource(IErrorInfo *face, BSTR *out)
+{
+	return get_text(CONTAINING_RECORD(face, errors, face), 0, LOCALE_USER_DEFAULT, TRUE, out);
+}
+
+static HRESULT WINAPI errors_GetDescription(IErrorInfo *face, BSTR *out)
+{
+	return get_text(CONTAINING_RECORD(face, errors, face), 0, LOCALE_USER_DEFAULT, FALSE, out);
+}
+
+static HRESULT WINAPI errors_GetHelpFile(IErrorInfo *face, BSTR *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return get_help(CONTAINING_RECORD(face, errors, face), 0, LOCALE_USER_DEFAULT, out, NULL);
+}
+
+static HRESULT WINAPI errors_GetHelpContext(IErrorInfo *face, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return get_help(CONTAINING_RECORD(face, errors, face), 0, LOCALE_USER_DEFAULT, NULL, out);
+}
+
+static IErrorInfoVtbl errors_methods = {errors_QueryInterface, errors_AddRef, errors_Release, errors_GetGUID, errors_GetSource,
+	errors_GetDescription, errors_GetHelpFile, errors_GetHelpContext};
+
+static HRESULT WINAPI list_QueryInterface(IErrorRecords *face, REFIID riid, void **out)
+{
+	return errors_QueryInterface(&CONTAINING_RECORD(face, errors, list)->face, riid, out);
+}
+
+static ULONG WINAPI list_AddRef(IErrorRecords *face) { return errors_AddRef(&CONTAINING_RECORD(face, errors, list)->face); }
+
+static ULONG WINAPI list_Release(IErrorRecords *face) { return errors_Release(&CONTAINING_RECORD(face, errors, list)->face); }
+
+static HRESULT WINAPI list_AddErrorRecord(IErrorRecords *face, ERRORINFO *info, DWORD lookup, DISPPARAMS *parameters, IUnknown *custom, DWORD dynamic)
+{
+	errors *const self = CONTAINING_RECORD(face, errors, list);
+	record *grown, made = {.lookup = lookup, .dynamic = dynamic, .custom = custom};
+	HRESULT status;
+	if (!info)
+		return E_INVALIDARG;
+	made.info = *info;
+	if (FAILED(status = copy_parameters(parameters, &made.parameters)))
+		return status;
+	if (!(grown = allocate((self->count + 1) * sizeof *grown))) {
+		free_parameters(&made.parameters);
+		return E_OUTOFMEMORY;
+	}
+	if (custom)
+		IUnknown_AddRef(custom);
+	*grown = made;
+	CopyMemory(grown + 1, self->records, self->count * sizeof *grown);
+	release_memory(self->records);
+	self->records = grown;
+	++self->count;
+	return S_OK;
+}
