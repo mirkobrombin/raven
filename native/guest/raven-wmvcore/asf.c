@@ -173,3 +173,89 @@ static header_stream *stream_row(header *self, WORD number)
 	}
 	return &self->streams[index];
 }
+
+static void read_stream(header *self, walk *at)
+{
+	const GUID *const kind = (const GUID *)pass(at, sizeof(GUID));
+	header_stream *row;
+	const BYTE *format;
+	DWORD size;
+	WORD flags;
+	pass(at, sizeof(GUID) + sizeof(QWORD));
+	size = (DWORD)number(at, 4);
+	pass(at, 4);
+	flags = (WORD)number(at, 2);
+	pass(at, 4);
+	format = pass(at, size);
+	if (!kind || !format || (!same(kind, &asf_audio) && !same(kind, &asf_video)))
+		return;
+	if (flags & 0x8000)
+		self->protected_content = TRUE;
+	if (!(row = stream_row(self, flags & 0x7f)) || row->format)
+		return;
+	row->video = same(kind, &asf_video);
+	/* A picture's format comes after the size of its window. */
+	if (row->video) {
+		if (size < 11 + sizeof(BITMAPINFOHEADER))
+			return;
+		format += 11;
+		size -= 11;
+	} else if (size < sizeof(WAVEFORMATEX))
+		return;
+	if ((row->format = LocalAlloc(LMEM_FIXED, size))) {
+		memcpy(row->format, format, size);
+		row->size = size;
+	}
+}
+
+static void read_objects(header *self, walk *at);
+
+static void read_more_stream(header *self, walk *at)
+{
+	header_stream *row;
+	DWORD rate;
+	WORD names, extensions;
+	pass(at, 16);
+	rate = (DWORD)number(at, 4);
+	pass(at, 28);
+	if ((row = stream_row(self, (WORD)number(at, 2) & 0x7f)))
+		row->bits_per_second = rate;
+	pass(at, 10);
+	names = (WORD)number(at, 2);
+	extensions = (WORD)number(at, 2);
+	for (; names && !at->left; --names) {
+		pass(at, 2);
+		pass(at, (WORD)number(at, 2));
+	}
+	for (; extensions && !at->left; --extensions) {
+		pass(at, 18);
+		pass(at, (DWORD)number(at, 4));
+	}
+	if (!at->left)
+		read_objects(self, at);
+}
+
+static void read_codecs(header *self, walk *at)
+{
+	DWORD count;
+	pass(at, 16);
+	for (count = (DWORD)number(at, 4); count && !at->left; --count) {
+		const WORD kind = (WORD)number(at, 2);
+		WCHAR *const name = text(at, (WORD)number(at, 2) * 2), *const description = text(at, (WORD)number(at, 2) * 2);
+		const WORD size = (WORD)number(at, 2);
+		const BYTE *const data = pass(at, size);
+		codec *const row = name && description && data ? one_more(&self->codecs, &self->codec_count, sizeof *row) : NULL;
+		if (row && (row->data = LocalAlloc(LMEM_FIXED, size + 1))) {
+			memcpy(row->data, data, size);
+			row->size = size;
+			row->type = kind == 1 ? WMT_CODECINFO_VIDEO : kind == 2 ? WMT_CODECINFO_AUDIO : WMT_CODECINFO_UNKNOWN;
+			row->name = name;
+			row->description = description;
+			continue;
+		}
+		if (row)
+			--self->codec_count;
+		LocalFree(name);
+		LocalFree(description);
+	}
+}
