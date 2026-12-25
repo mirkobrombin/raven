@@ -91,3 +91,32 @@ typedef struct {
 	Face face;
 	CLSID clsid;
 } Factory;
+
+static HRESULT STDMETHODCALLTYPE factory_create(IClassFactory *face, IUnknown *outer, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : raven_make_own(&OBJECT_OF(Factory, face)->clsid, iid, out);
+}
+
+static HRESULT STDMETHODCALLTYPE factory_lock(IClassFactory *face, WINBOOL lock) { return S_OK; }
+
+static const IClassFactoryVtbl factory_methods = {UNKNOWN_METHODS, factory_create, factory_lock};
+static const FaceEntry factory_faces[] = {FACE(Factory, face, IID_IClassFactory, factory_methods), NO_FACE};
+
+HRESULT raven_own_class_object(REFCLSID clsid, REFIID iid, void **out)
+{
+	Factory *const self = raven_new_object(sizeof *self, factory_faces, NULL);
+	if (self)
+		self->clsid = *clsid;
+	return raven_hand_out(self, iid, out);
+}
+
+HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return raven_own_class(clsid) ? raven_own_class_object(clsid, iid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
