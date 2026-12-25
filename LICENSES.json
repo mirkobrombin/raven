@@ -1377,6 +1377,7 @@
         "native/guest/raven-shell/defaultprograms.c",
         "native/guest/raven-shell/desktopobjects.c",
         "native/guest/raven-shell/destinations.c",
+        "native/guest/raven-shell/fileoperation.c",
         "native/guest/raven-shell/iconsource.c",
         "native/guest/raven-shell/itemmenu.c",
         "native/guest/raven-shell/shlwapi_names.c",
