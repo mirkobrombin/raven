@@ -430,10 +430,10 @@ CRT int __stdio_common_vswprintf_s(unsigned long long options, wchar_t *buffer, 
 	return __stdio_common_vswprintf(options, buffer, size, text, locale, arguments);
 }
 
-/* msvcrt's secure wide formats and the length of a wide format: %s is a wide string there, the legacy option (4) of the formatter. */
+/* msvcrt's secure wide formats and the length of a wide format: %s is a wide string there. */
 CRT int _vsnwprintf_s(wchar_t *buffer, size_t size, size_t count, const wchar_t *text, va_list arguments)
 {
-	return __stdio_common_vsnwprintf_s(4, buffer, size, count, text, NULL, arguments);
+	return __stdio_common_vsnwprintf_s(PRINT_OLDER_WIDE, buffer, size, count, text, NULL, arguments);
 }
 
 CRT int _snwprintf_s(wchar_t *buffer, size_t size, size_t count, const wchar_t *text, ...)
@@ -449,12 +449,12 @@ CRT int swprintf_s(wchar_t *buffer, size_t size, const wchar_t *text, ...)
 {
 	va_list arguments;
 	va_start(arguments, text);
-	const int result = __stdio_common_vswprintf_s(4, buffer, size, text, NULL, arguments);
+	const int result = __stdio_common_vswprintf_s(PRINT_OLDER_WIDE, buffer, size, text, NULL, arguments);
 	va_end(arguments);
 	return result;
 }
 
-CRT int _vscwprintf(const wchar_t *text, va_list arguments) { return text ? __stdio_common_vswprintf(4, NULL, 0, text, NULL, arguments) : -1; }
+CRT int _vscwprintf(const wchar_t *text, va_list arguments) { return text ? __stdio_common_vswprintf(PRINT_OLDER_WIDE, NULL, 0, text, NULL, arguments) : -1; }
 
 /* The headers define strtof inline; the export takes it from a name of its own, as strtod does. */
 __asm__(".section .drectve\n\t.ascii \" -export:strtof=raven_strtof\"\n\t.text");
@@ -666,8 +666,6 @@ CRT int _get_stream_buffer_pointers(void *stream, char ***base, char ***pointer,
 		*count = &no_count;
 	return 0;
 }
-CRT void *_fsopen(const char *path, const char *mode, int share) { return fopen(path, mode); }
-CRT void *_wfsopen(const wchar_t *path, const wchar_t *mode, int share) { return _wfopen(path, mode); }
 
 /* Wide names of files and directories. */
 static int windows_result(BOOL done)

@@ -474,8 +474,8 @@ void __stdcall raven_raise_exception(DWORD code, DWORD flags, DWORD count, const
 	dispatch(&record, &context);
 }
 
-/* RtlCaptureContext for 32-bit programs: the caller's registers as they are when the call returns, its four bytes of argument taken off
- * the stack. */
+/* RtlCaptureContext for 32-bit programs: the general registers as they are, and the instruction, the stack and the frame its caller goes back
+ * to, which are read through the caller's frame pointer as Windows does. */
 __asm__(".globl _raven_capture_context@4\n"
 	"_raven_capture_context@4:\n\t"
 	"pushl %eax\n\t"
@@ -487,12 +487,13 @@ __asm__(".globl _raven_capture_context@4\n"
 	"movl %edx, 0xa8(%eax)\n\t"
 	"movl %ecx, 0xac(%eax)\n\t"
 	"popl 0xb0(%eax)\n\t"
-	"movl %ebp, 0xb4(%eax)\n\t"
-	"movl (%esp), %ecx\n\t"
+	"movl 0(%ebp), %ecx\n\t"
+	"movl %ecx, 0xb4(%eax)\n\t"
+	"movl 4(%ebp), %ecx\n\t"
 	"movl %ecx, 0xb8(%eax)\n\t"
 	"pushfl\n\t"
 	"popl 0xc0(%eax)\n\t"
-	"leal 8(%esp), %ecx\n\t"
+	"leal 8(%ebp), %ecx\n\t"
 	"movl %ecx, 0xc4(%eax)\n\t"
 	"movl %gs, %ecx\n\t"
 	"movl %ecx, 0x8c(%eax)\n\t"

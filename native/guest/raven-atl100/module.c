@@ -492,6 +492,42 @@ HRESULT WINAPI AtlLoadTypeLib(HINSTANCE module, const WCHAR *index, BSTR *path, 
 	return status;
 }
 
+HRESULT atl_register_library(HINSTANCE module, const WCHAR *index)
+{
+	WCHAR folder[MAX_PATH];
+	ITypeLib *library;
+	BSTR path;
+	HRESULT status = AtlLoadTypeLib(module, index, &path, &library);
+	if (FAILED(status))
+		return status;
+	/* The help lies beside the library. */
+	lstrcpynW(folder, path, ARRAYSIZE(folder));
+	if (wcsrchr(folder, L'\\'))
+		*wcsrchr(folder, L'\\') = 0;
+	status = RegisterTypeLib(library, path, folder);
+	SysFreeString(path);
+	ITypeLib_Release(library);
+	return status;
+}
+
+HRESULT atl_unregister_library(HINSTANCE module, const WCHAR *index)
+{
+	TLIBATTR *attributes;
+	ITypeLib *library;
+	BSTR path;
+	HRESULT status = AtlLoadTypeLib(module, index, &path, &library);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(status = ITypeLib_GetLibAttr(library, &attributes)))
+	{
+		status = UnRegisterTypeLib(&attributes->guid, attributes->wMajorVerNum, attributes->wMinorVerNum, attributes->lcid, attributes->syskind);
+		ITypeLib_ReleaseTLibAttr(library, attributes);
+	}
+	SysFreeString(path);
+	ITypeLib_Release(library);
+	return status;
+}
+
 HRESULT WINAPI AtlModuleAddTermFunc(atl_module *module, void (WINAPI *function)(DWORD_PTR), DWORD_PTR argument)
 {
 	atl_term_entry *entry = atl_alloc(sizeof(*entry));
