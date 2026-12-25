@@ -806,6 +806,94 @@ static void say_film_status(answer *answer, DWORD item, DWORD_PTR value, DWORD f
 		break;
 	}
 }
+
+/* The commands of films whose structures no other type has; FALSE for the others. */
+static BOOL run_film(MCIDEVICEID id, const parsed *parsed, DWORD_PTR window, answer *answer, MCIERROR *result)
+{
+	union {
+		MCI_DGV_RECT_PARMS place;
+		MCI_DGV_UPDATE_PARMS update;
+		MCI_DGV_WINDOW_PARMSW window;
+		MCI_DGV_STEP_PARMS step;
+		MCI_DGV_CUE_PARMS cue;
+		MCI_DGV_SET_PARMS set;
+		MCI_DGV_SETAUDIO_PARMSW sound;
+		MCI_DGV_SETVIDEO_PARMSW picture;
+		MCI_DGV_SIGNAL_PARMS signal;
+		MCI_DGV_STATUS_PARMSW status;
+		MCI_DGV_INFO_PARMSW info;
+	} with;
+	WCHAR text[MAX_PATH] = L"";
+	memset(&with, 0, sizeof with);
+	/* Every structure begins with the window to tell. */
+	with.place.dwCallback = window;
+	switch (parsed->message) {
+	case MCI_WHERE:
+	case MCI_PUT:
+		with.place.rc = parsed->place;
+		break;
+	case MCI_UPDATE:
+		with.update.rc = parsed->place;
+		with.update.hDC = (HDC)parsed->window;
+		break;
+	case MCI_WINDOW:
+		with.window.hWnd = (HWND)parsed->window;
+		with.window.nCmdShow = parsed->state;
+		with.window.lpstrText = (WCHAR *)parsed->text;
+		break;
+	case MCI_STEP: with.step.dwFrames = parsed->words[WORD_FRAMES]; break;
+	case MCI_CUE: with.cue.dwTo = parsed->to; break;
+	case MCI_SET:
+		with.set.dwTimeFormat = parsed->set.dwTimeFormat;
+		with.set.dwAudio = parsed->set.dwAudio;
+		with.set.dwSpeed = parsed->words[WORD_VALUE];
+		break;
+	case MCI_SETAUDIO:
+		with.sound.dwItem = MCI_DGV_SETAUDIO_VOLUME;
+		with.sound.dwValue = parsed->words[WORD_VALUE];
+		break;
+	case MCI_SETVIDEO: with.picture.dwValue = parsed->words[WORD_VALUE]; break;
+	case MCI_SIGNAL:
+		with.signal.dwPosition = parsed->words[WORD_AT];
+		with.signal.dwPeriod = parsed->words[WORD_EVERY];
+		with.signal.dwUserParm = parsed->words[WORD_USER];
+		break;
+	case MCI_STATUS:
+		with.status.dwItem = parsed->item;
+		with.status.dwTrack = parsed->track;
+		break;
+	case MCI_INFO:
+		with.info.lpstrReturn = text;
+		with.info.dwRetSize = MAX_PATH;
+		with.info.dwItem = parsed->item;
+		break;
+	default:
+		return FALSE;
+	}
+	*result = mci_command(id, parsed->message, parsed->flags, &with);
+	if (*result)
+		return TRUE;
+	if (parsed->message == MCI_WHERE) {
+		const LONG parts[4] = {with.place.rc.left, with.place.rc.top, with.place.rc.right, with.place.rc.bottom};
+		WCHAR *at = text;
+		for (int each = 0; each < 4; ++each) {
+			if (each)
+				*at++ = L' ';
+			if (parts[each] < 0)
+				*at++ = L'-';
+			at = put_number(at, parts[each] < 0 ? 0u - (DWORD)parts[each] : (DWORD)parts[each], 1);
+		}
+		say(answer, text);
+	} else if (parsed->message == MCI_STATUS) {
+		MCI_STATUS_PARMS format = {0, 0, MCI_STATUS_TIME_FORMAT, 0};
+		if (!mci_command(id, MCI_STATUS, MCI_STATUS_ITEM, &format))
+			say_film_status(answer, parsed->item, with.status.dwReturn, (DWORD)format.dwReturn);
+	} else if (parsed->message == MCI_INFO) {
+		say(answer, text);
+	}
+	return TRUE;
+}
+
 static MCIERROR run_device(MCIDEVICEID id, parsed *parsed, DWORD_PTR window, answer *answer)
 {
 	MCIERROR of_film;
