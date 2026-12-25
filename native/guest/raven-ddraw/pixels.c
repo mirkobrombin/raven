@@ -146,3 +146,73 @@ static BOOL in_key(const DDCOLORKEY *key, DWORD value) { return value >= key->dw
 /* Copies the part of `target` inside `part` from the pixels of `source` that fall on it, each the nearest one. */
 /* Where a row of `to` pixels starts in one of `from`, in halves of a step. */
 static ULONGLONG nearest(int from, int to, int bytes) { return bytes == 3 || from == to ? 0 : from < to ? from : 2 * (ULONGLONG)((from + to) / 2 - 1); }
+
+void copy_pixels(const picture *to, const RECT *target, const picture *from, const RECT *source, const RECT *part, const copy_rule *rule)
+{
+	const int block = block_bytes(to->format), bytes = block ? block : format_bits(to->format) / 8, side = block ? 4 : 1;
+	const int wide = target->right - target->left, high = target->bottom - target->top, from_wide = source->right - source->left, from_high = source->bottom - source->top;
+	/* A pixel comes from the one whose middle is nearest when it grows. The ways to shrink it, and to copy pixels of three bytes, are Windows' own. */
+	const ULONGLONG start_wide = nearest(from_wide, wide, bytes), start_high = nearest(from_high, high, bytes);
+	const BOOL plain = !rule->by_source && !rule->by_target && !rule->mirror && from_wide == wide;
+	const int left = part->left / side, right = (part->right + side - 1) / side;
+	const int height = part->bottom - part->top;
+	/* A surface over itself is copied from the far end when the source lies above the target. */
+	const BOOL same = to->bits == from->bits, upwards = same && target->top > source->top;
+	/* A row over itself, or one that is stretched from itself, is read whole first. */
+	BYTE *const line = same && !plain ? grab((SIZE_T)from->width * bytes) : NULL;
+	for (int row = 0; row < height; row += side) {
+		const int y = part->top + (upwards ? height - 1 - row : row);
+		int at = (int)(((ULONGLONG)(y - target->top) * 2 * from_high + start_high) / (2 * (ULONGLONG)high));
+		if (rule->flip)
+			at = from_high - 1 - at;
+		BYTE *const out = (BYTE *)to->bits + y / side * to->pitch;
+		const BYTE *in = from->bits + (source->top + at) / side * from->pitch;
+		if (plain) {
+			memmove(out + left * bytes, in + ((source->left - target->left) / side + left) * bytes, (SIZE_T)(right - left) * bytes);
+			continue;
+		}
+		if (line)
+			in = memcpy(line, in, (SIZE_T)from->width * bytes);
+		/* Counted on without a division for each. */
+		const ULONGLONG twice_wide = 2 * (ULONGLONG)wide, first = (ULONGLONG)(part->left - target->left) * 2 * from_wide + start_wide;
+		int next = (int)(first / twice_wide);
+		ULONGLONG rest = first % twice_wide;
+		for (int x = part->left; x < part->right; ++x) {
+			int column = next;
+			for (rest += 2 * (ULONGLONG)from_wide; rest >= twice_wide; rest -= twice_wide)
+				++next;
+			if (rule->mirror)
+				column = from_wide - 1 - column;
+			const DWORD value = load(in + (source->left + column) * bytes, bytes);
+			if (rule->by_source && in_key(&rule->source, value))
+				continue;
+			if (rule->by_target && !in_key(&rule->target, load(out + x * bytes, bytes)))
+				continue;
+			store(out + x * bytes, bytes, value);
+		}
+	}
+	release(line);
+}
+
+/* Sets the bits of `mask` of every pixel of the part. */
+void fill_pixels(const picture *to, const RECT *part, DWORD value, DWORD mask)
+{
+	const int bytes = format_bits(to->format) / 8;
+	const DWORD all = bytes == 4 ? ~0U : (1U << bytes * 8) - 1;
+	const int count = part->right - part->left;
+	if (part->bottom <= part->top || count <= 0)
+		return;
+	BYTE *const first = (BYTE *)to->bits + part->top * to->pitch + part->left * bytes;
+	if ((mask & all) != all) {
+		for (int y = part->top; y < part->bottom; ++y)
+			for (int x = 0; x < count; ++x) {
+				BYTE *const at = (BYTE *)to->bits + y * to->pitch + (part->left + x) * bytes;
+				store(at, bytes, (load(at, bytes) & ~mask) | (value & mask));
+			}
+		return;
+	}
+	for (int x = 0; x < count; ++x)
+		store(first + x * bytes, bytes, value);
+	for (int y = part->top + 1; y < part->bottom; ++y)
+		memcpy(first + (y - part->top) * to->pitch, first, (SIZE_T)count * bytes);
+}
