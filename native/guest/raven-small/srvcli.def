@@ -1,0 +1,32 @@
+; The functions of netapi32.dll about shares, sessions, open files and servers, under the library that newer programs import them from.
+LIBRARY srvcli.dll
+EXPORTS
+	NetConnectionEnum = netapi32.NetConnectionEnum
+	NetFileClose = netapi32.NetFileClose
+	NetFileEnum = netapi32.NetFileEnum
+	NetFileGetInfo = netapi32.NetFileGetInfo
+	NetRemoteTOD = netapi32.NetRemoteTOD
+	NetServerAliasAdd = netapi32.NetServerAliasAdd
+	NetServerAliasDel = netapi32.NetServerAliasDel
+	NetServerAliasEnum = netapi32.NetServerAliasEnum
+	NetServerComputerNameAdd = netapi32.NetServerComputerNameAdd
+	NetServerComputerNameDel = netapi32.NetServerComputerNameDel
+	NetServerDiskEnum = netapi32.NetServerDiskEnum
+	NetServerGetInfo = netapi32.NetServerGetInfo
+	NetServerSetInfo = netapi32.NetServerSetInfo
+	NetServerTransportAdd = netapi32.NetServerTransportAdd
+	NetServerTransportAddEx = netapi32.NetServerTransportAddEx
+	NetServerTransportDel = netapi32.NetServerTransportDel
+	NetServerTransportEnum = netapi32.NetServerTransportEnum
+	NetSessionDel = netapi32.NetSessionDel
+	NetSessionEnum = netapi32.NetSessionEnum
+	NetSessionGetInfo = netapi32.NetSessionGetInfo
+	NetShareAdd = netapi32.NetShareAdd
+	NetShareCheck = netapi32.NetShareCheck
+	NetShareDel = netapi32.NetShareDel
+	NetShareDelEx = netapi32.NetShareDelEx
+	NetShareDelSticky = netapi32.NetShareDelSticky
+	NetShareEnum = netapi32.NetShareEnum
+	NetShareEnumSticky = netapi32.NetShareEnumSticky
+	NetShareGetInfo = netapi32.NetShareGetInfo
+	NetShareSetInfo = netapi32.NetShareSetInfo
