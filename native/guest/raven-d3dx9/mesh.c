@@ -178,3 +178,100 @@ static HRESULT WINAPI mesh_declaration(ID3DXMesh *iface, D3DVERTEXELEMENT9 out[M
 	memcpy(out, self->declaration, (D3DXGetDeclLength(self->declaration) + 1) * sizeof *out);
 	return D3D_OK;
 }
+
+static DWORD WINAPI mesh_vertex_size(ID3DXMesh *iface)
+{
+	return SELF(iface)->vertex_size;
+}
+
+static DWORD WINAPI mesh_options(ID3DXMesh *iface)
+{
+	return SELF(iface)->options;
+}
+
+static HRESULT WINAPI mesh_device(ID3DXMesh *iface, IDirect3DDevice9 **out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = SELF(iface)->device;
+	IDirect3DDevice9_AddRef(*out);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI mesh_vertex_buffer(ID3DXMesh *iface, IDirect3DVertexBuffer9 **out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = SELF(iface)->vertex_buffer;
+	IDirect3DVertexBuffer9_AddRef(*out);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI mesh_index_buffer(ID3DXMesh *iface, IDirect3DIndexBuffer9 **out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = SELF(iface)->index_buffer;
+	IDirect3DIndexBuffer9_AddRef(*out);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI mesh_lock_vertices(ID3DXMesh *iface, DWORD flags, void **data)
+{
+	return IDirect3DVertexBuffer9_Lock(SELF(iface)->vertex_buffer, 0, 0, data, flags);
+}
+
+static HRESULT WINAPI mesh_unlock_vertices(ID3DXMesh *iface)
+{
+	return IDirect3DVertexBuffer9_Unlock(SELF(iface)->vertex_buffer);
+}
+
+static HRESULT WINAPI mesh_lock_indices(ID3DXMesh *iface, DWORD flags, void **data)
+{
+	return IDirect3DIndexBuffer9_Lock(SELF(iface)->index_buffer, 0, 0, data, flags);
+}
+
+static HRESULT WINAPI mesh_unlock_indices(ID3DXMesh *iface)
+{
+	return IDirect3DIndexBuffer9_Unlock(SELF(iface)->index_buffer);
+}
+
+static HRESULT WINAPI mesh_table(ID3DXMesh *iface, D3DXATTRIBUTERANGE *out, DWORD *size)
+{
+	const mesh *const self = SELF(iface);
+	if (!size)
+		return D3DERR_INVALIDCALL;
+	if (out)
+		memcpy(out, self->table, MIN(*size, self->table_size) * sizeof *out);
+	*size = self->table_size;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI mesh_set_table(ID3DXMesh *iface, const D3DXATTRIBUTERANGE *table, DWORD size)
+{
+	mesh *const self = SELF(iface);
+	if (size && !table)
+		return D3DERR_INVALIDCALL;
+	D3DXATTRIBUTERANGE *const own = size ? ALLOC(size * sizeof *own) : NULL;
+	if (size && !own)
+		return E_OUTOFMEMORY;
+	if (size)
+		memcpy(own, table, size * sizeof *own);
+	FREE(self->table);
+	self->table = own;
+	self->table_size = size;
+	return D3D_OK;
+}
+
+/* Changing what subset a face is of makes the table untrue. */
+static HRESULT WINAPI mesh_lock_attributes(ID3DXMesh *iface, DWORD flags, DWORD **data)
+{
+	mesh *const self = SELF(iface);
+	if (!data)
+		return D3DERR_INVALIDCALL;
+	InterlockedIncrement(&self->attribute_locks);
+	if (!(flags & D3DLOCK_READONLY))
+		mesh_set_table(iface, NULL, 0);
+	*data = self->attributes;
+	return D3D_OK;
+}
