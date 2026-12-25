@@ -1798,49 +1798,27 @@ CRT int wcstombs_s(size_t *converted, char *to, size_t size, const wchar_t *text
 	return narrow_bounded(converted, to, size, text, count, &taken);
 }
 
-/* The restartable forms convert as mbstowcs_s and wcstombs_s do, then move the source past what they converted, to NULL when they
- * converted its terminator too; a count that ends the conversion leaves the source at what is left. The source moves one unit for each
- * unit stored, as those two convert one byte for each character.
- * shortcut: with a multibyte code page (UTF-8, double-byte), mbstowcs_s and wcstombs_s, and so these, fail with EILSEQ on a multibyte
- * character; count source units apart when Raven uses such a code page. */
-CRT int mbsrtowcs_s(size_t *converted, wchar_t *to, size_t size, const char **from, size_t count, void *state)
-{
-	size_t done = 0;
-	if (converted)
-		*converted = 0;
-	if (!from) {
-		if (to && size)
-			to[0] = 0;
-		set_errno(22);
-		return 22;
+/* The restartable forms convert as those do, then move the source past what they converted, to NULL when they converted its terminator
+ * too; a count that ends the conversion leaves the source at what is left. */
+#define CONVERT_ON(name, unit_to, unit_from, convert) \
+	CRT int name(size_t *converted, unit_to *to, size_t size, const unit_from **from, size_t count, void *state) \
+	{ \
+		size_t done = 0, taken = 0; \
+		if (converted) \
+			*converted = 0; \
+		if (!from) { \
+			if (to && size) \
+				to[0] = 0; \
+			set_errno(22); \
+			return 22; \
+		} \
+		const int result = convert(&done, to, size, *from, count, &taken); \
+		if (converted) \
+			*converted = result == 42 ? (size_t)-1 : done; \
+		if ((!result || result == 80) && to && done) \
+			*from = count > done - 1 && !(*from)[taken] ? NULL : *from + taken; \
+		return result; \
 	}
-	const int result = mbstowcs_s(&done, to, size, *from, count);
-	if (converted)
-		*converted = result == 42 ? (size_t)-1 : done;
-	if ((!result || result == 80) && to && done) {
-		const size_t kept = done - 1;
-		*from = count > kept && !(*from)[kept] ? NULL : *from + kept;
-	}
-	return result;
-}
 
-CRT int wcsrtombs_s(size_t *converted, char *to, size_t size, const wchar_t **from, size_t count, void *state)
-{
-	size_t done = 0;
-	if (converted)
-		*converted = 0;
-	if (!from) {
-		if (to && size)
-			to[0] = 0;
-		set_errno(22);
-		return 22;
-	}
-	const int result = wcstombs_s(&done, to, size, *from, count);
-	if (converted)
-		*converted = result == 42 ? (size_t)-1 : done;
-	if ((!result || result == 80) && to && done) {
-		const size_t kept = done - 1;
-		*from = count > kept && !(*from)[kept] ? NULL : *from + kept;
-	}
-	return result;
-}
+CONVERT_ON(mbsrtowcs_s, wchar_t, char, widen_bounded)
+CONVERT_ON(wcsrtombs_s, char, wchar_t, narrow_bounded)
