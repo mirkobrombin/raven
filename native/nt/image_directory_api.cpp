@@ -160,6 +160,84 @@ std::vector<uint8_t> part_of(std::ifstream &file, uint64_t at, size_t size)
 
 uint32_t word_at(const std::vector<uint8_t> &bytes, size_t at)
 {
+	uint32_t word = 0;
+	if (at + sizeof word <= bytes.size())
+		std::memcpy(&word, bytes.data() + at, sizeof word);
+	return word;
+}
+
+// The program database of the CodeView record a program carries: the identity of its symbols and the file they were written to.
+void index_code_view(std::ifstream &file, uint32_t at, uint32_t size, FileIndex &index)
+{
+	constexpr uint32_t rsds = 0x53445352, largest = 4096;
+	const auto record = part_of(file, at, std::min(size, largest));
+	if (record.size() < 24 || word_at(record, 0) != rsds)
+		return;
+	std::copy_n(record.begin() + 4, 16, index.guid.begin());
+	index.age = word_at(record, 20);
+	index.symbols.assign(reinterpret_cast<const char *>(record.data()) + 24, record.size() - 24);
+	index.symbols.resize(std::strlen(index.symbols.c_str()));
+}
+
+std::optional<FileIndex> index_program(std::ifstream &file)
+{
+	constexpr uint32_t portable = 0x4550, debug_directory = 6, code_view = 2, entry_size = 28, section_size = 40;
+	const auto start = part_of(file, 0, 0x40);
+	const uint32_t header_at = word_at(start, 0x3c);
+	const auto header = part_of(file, header_at, 24 + 240);
+	if (word_at(header, 0) != portable || header.size() < 24 + 96)
+		return std::nullopt;
+	FileIndex index;
+	index.stamp = word_at(header, 8);
+	index.size = word_at(header, 24 + 56);
+	index.stripped = (word_at(header, 20) >> 16) & 0x200;
+	const bool wide = (word_at(header, 24) & 0xffff) == 0x20b;
+	const size_t count_at = 24 + (wide ? 108 : 92);
+	const uint32_t address = word_at(header, count_at + 4 + debug_directory * 8), size = word_at(header, count_at + 8 + debug_directory * 8);
+	if (word_at(header, count_at) <= debug_directory || !address)
+		return index;
+	const uint32_t sections = word_at(header, 4) >> 16;
+	const auto table = part_of(file, header_at + 24 + (word_at(header, 20) & 0xffff), size_t(sections) * section_size);
+	for (uint32_t section = 0; section < sections; ++section) {
+		const uint32_t first = word_at(table, section * section_size + 12), length = word_at(table, section * section_size + 16);
+		if (address < first || address - first >= length)
+			continue;
+		const auto entries = part_of(file, word_at(table, section * section_size + 20) + (address - first), std::min(size, 64 * entry_size));
+		for (size_t entry = 0; entry + entry_size <= entries.size(); entry += entry_size)
+			if (word_at(entries, entry + 12) == code_view)
+				index_code_view(file, word_at(entries, entry + 24), word_at(entries, entry + 16), index);
+	}
+	return index;
+}
+
+// A program database is a file of streams in blocks: the first block tells where the list of streams is, and the second stream starts
+// with the version, the signature, the age and the identity.
+std::optional<FileIndex> index_database(std::ifstream &file)
+{
+	constexpr std::string_view magic = "Microsoft C/C++ MSF 7.00\r\n\x1a" "DS";
+	const auto start = part_of(file, 0, 56);
+	const uint32_t block = word_at(start, 32), directory_size = word_at(start, 44);
+	if (start.size() < 56 || std::memcmp(start.data(), magic.data(), magic.size()) || block < 512 || block > 65536 || directory_size < 12)
+		return std::nullopt;
+	const auto blocks = part_of(file, uint64_t(word_at(start, 52)) * block, std::min<uint64_t>(block, (directory_size + block - 1) / block * 4ULL));
+	std::vector<uint8_t> directory;
+	for (size_t at = 0; at + 4 <= blocks.size(); at += 4) {
+		const auto bytes = part_of(file, uint64_t(word_at(blocks, at)) * block, block);
+		directory.insert(directory.end(), bytes.begin(), bytes.end());
+	}
+	const uint32_t streams = word_at(directory, 0), first = word_at(directory, 4);
+	if (streams < 2)
+		return std::nullopt;
+	const uint64_t first_blocks = first == UINT32_MAX ? 0 : (uint64_t(first) + block - 1) / block;
+	const auto information = part_of(file, uint64_t(word_at(directory, size_t(4 + 4ULL * streams + 4 * first_blocks))) * block, 28);
+	if (information.size() < 28)
+		return std::nullopt;
+	FileIndex index;
+	index.signature = word_at(information, 4);
+	index.age = word_at(information, 8);
+	std::copy_n(information.begin() + 12, 16, index.guid.begin());
+	return index;
+}
 	// ImageDirectoryEntryToData(base, loaded as an image, entry, size), and the section it is in.
 	registry.add("ImageDirectoryEntryToData", 4, [](ApiCall &call) { directory_data(call, 0); });
 	registry.add("ImageDirectoryEntryToDataEx", 5, [](ApiCall &call) { directory_data(call, call[4]); });
