@@ -91,3 +91,59 @@ void *gather_vertices(DWORD format, const D3DDRAWPRIMITIVESTRIDEDDATA *from, DWO
 /* ---- matrices and lights ---- */
 
 typedef struct { float x, y, z; } vector;
+
+static float dot(vector a, vector b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static vector minus(vector a, vector b) { return (vector){a.x - b.x, a.y - b.y, a.z - b.z}; }
+static float root(float value)
+{
+	__asm__("fsqrt" : "+t"(value));
+	return value;
+}
+static vector unit(vector a)
+{
+	const float length = root(dot(a, a));
+	return length > 0 ? (vector){a.x / length, a.y / length, a.z / length} : a;
+}
+static vector turn(const D3DMATRIX *by, vector a)
+{
+	const float *const m = (const float *)by;
+	return (vector){a.x * m[0] + a.y * m[4] + a.z * m[8], a.x * m[1] + a.y * m[5] + a.z * m[9], a.x * m[2] + a.y * m[6] + a.z * m[10]};
+}
+static vector move(const D3DMATRIX *by, vector a)
+{
+	const float *const m = (const float *)by;
+	const vector turned = turn(by, a);
+	return (vector){turned.x + m[12], turned.y + m[13], turned.z + m[14]};
+}
+/* A base to a power, by squares for the whole part and roots for the rest. */
+static float power(float base, float exponent)
+{
+	float out = 1;
+	int whole_part = (int)exponent;
+	float rest = exponent - whole_part;
+	if (base <= 0)
+		return exponent > 0 ? 0 : 1;
+	for (float square = base; whole_part > 0; whole_part >>= 1, square *= square)
+		if (whole_part & 1)
+			out *= square;
+	float half = root(base);
+	for (int step = 0; step < 12 && rest > 0; ++step, half = root(half)) {
+		rest *= 2;
+		if (rest >= 1)
+			out *= half, rest -= 1;
+	}
+	return out;
+}
+
+typedef struct { float red, green, blue, alpha; } paint;
+
+static paint paint_of(const D3DCOLORVALUE *from) { return *(const paint *)from; }
+static paint paint_of_number(DWORD color) { return (paint){(color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, (color >> 24) / 255.0f}; }
+static void add(paint *to, paint what, paint with, float much)
+{
+	to->red += what.red * with.red * much;
+	to->green += what.green * with.green * much;
+	to->blue += what.blue * with.blue * much;
+}
+static DWORD byte_of(float value) { return value <= 0 ? 0 : value >= 1 ? 255 : (DWORD)(value * 255 + 0.5f); }
+static DWORD number_of(paint from) { return byte_of(from.alpha) << 24 | byte_of(from.red) << 16 | byte_of(from.green) << 8 | byte_of(from.blue); }
