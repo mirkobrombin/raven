@@ -1131,3 +1131,77 @@ static HRESULT WINAPI file_create_stream(IAVIFile *face, IAVIStream **out, AVIST
 	LeaveCriticalSection(&self->guard);
 	return made ? AVIERR_OK : AVIERR_MEMORY;
 }
+
+static HRESULT WINAPI file_write_data(IAVIFile *face, DWORD id, void *bytes, LONG size)
+{
+	file *const self = FILE_OF(face);
+	if (!self->writable)
+		return AVIERR_READONLY;
+	self->changed = TRUE;
+	return put_block(&self->extra, id, bytes, size);
+}
+
+static HRESULT WINAPI file_read_data(IAVIFile *face, DWORD id, void *bytes, LONG *size)
+{
+	return size ? get_block(&FILE_OF(face)->extra, id, bytes, size) : AVIERR_BADPARAM;
+}
+
+/* Chunks lie in the order they are written in, with no records around them. */
+static HRESULT WINAPI file_end_record(IAVIFile *face)
+{
+	FILE_OF(face)->flags |= AVIF_ISINTERLEAVED;
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI file_delete_stream(IAVIFile *face, DWORD type, LONG number)
+{
+	file *const self = FILE_OF(face);
+	const int index = number_of(self, type, number);
+	if (index < 0)
+		return AVIERR_NODATA;
+	/* The chunks carry the numbers of their streams, so only the last one can go once there are any. */
+	if (!self->writable || self->streams[index]->references || (self->data && (UINT)index + 1 != self->count))
+		return AVIERR_UNSUPPORTED;
+	drop_stream(self->streams[index]);
+	MoveMemory(self->streams + index, self->streams + index + 1, (self->count - index - 1) * sizeof *self->streams);
+	--self->count;
+	self->changed = TRUE;
+	return AVIERR_OK;
+}
+
+static IAVIFileVtbl file_table = {file_query, file_reference, file_release, file_info, file_stream, file_create_stream, file_write_data, file_read_data,
+	file_end_record, file_delete_stream};
+
+/* ---- The file by its name ---- */
+
+static HRESULT open_named(file *self, const WCHAR *path, UINT mode, DWORD attributes)
+{
+	const BOOL create = (mode & OF_CREATE) != 0;
+	const UINT access = mode & (OF_WRITE | OF_READWRITE), sharing = mode & 0x70;
+	DWORD head[3];
+	LARGE_INTEGER size;
+	HRESULT status;
+	self->writable = create || access;
+	self->handle = CreateFileW(path, GENERIC_READ | (self->writable ? GENERIC_WRITE : 0),
+		sharing == OF_SHARE_EXCLUSIVE ? 0 : sharing == OF_SHARE_DENY_WRITE ? FILE_SHARE_READ : sharing == OF_SHARE_DENY_READ ? FILE_SHARE_WRITE :
+		FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, create ? CREATE_ALWAYS : OPEN_EXISTING, attributes, NULL);
+	if (self->handle == INVALID_HANDLE_VALUE)
+		return AVIERR_FILEOPEN;
+	lstrcpynW(self->path, path, MAX_PATH);
+	if (create) {
+		self->changed = TRUE;
+		return AVIERR_OK;
+	}
+	if (!GetFileSizeEx(self->handle, &size) || !read_at(self, 0, head, sizeof head))
+		return AVIERR_FILEREAD;
+	if (head[0] != FOURCC_RIFF)
+		return AVIERR_BADFORMAT;
+	self->wave = head[2] == FCC('W', 'A', 'V', 'E');
+	if (!self->wave && head[2] != formtypeAVI)
+		return AVIERR_BADFORMAT;
+	status = self->wave ? read_wave(self, size.QuadPart) : read_avi(self, size.QuadPart);
+	/* Files with places past four bytes are only read. */
+	if (size.QuadPart > 0xFF000000)
+		self->writable = FALSE;
+	return status;
+}
