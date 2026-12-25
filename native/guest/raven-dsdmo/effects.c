@@ -364,3 +364,100 @@ void effect_apply(effect *self)
 		break;
 	}
 }
+
+/* The room every line needs at its longest, in one block. */
+BOOL effect_start(effect *self, DWORD rate, DWORD channels)
+{
+	sound_line *lines[EFFECT_LINES + 8];
+	DWORD sizes[EFFECT_LINES + 8], count = 0;
+	effect_stop(self);
+	self->rate = rate;
+	self->channels = channels;
+#define LINE(which, frames) (lines[count] = (which), sizes[count++] = (DWORD)(frames) + 4)
+	switch (self->kind) {
+	case EFFECT_CHORUS:
+	case EFFECT_FLANGER:
+		LINE(&self->lines[0], 27. * rate / 1000 + 4);
+		LINE(&self->lines[1], 2);
+		LINE(&self->lines[2], 2);
+		break;
+	case EFFECT_ECHO:
+		LINE(&self->lines[0], 2. * rate);
+		LINE(&self->lines[1], 2. * rate);
+		break;
+	case EFFECT_COMPRESSOR:
+		LINE(&self->lines[0], 2);
+		LINE(&self->lines[1], 2);
+		break;
+	case EFFECT_ROOM:
+		LINE(&self->lines[0], .42 * rate);
+		LINE(&self->lines[1], .42 * rate);
+		/* fall through */
+	case EFFECT_WAVES:
+		for (int each = 0; each < 2; ++each) {
+			tank *const round = &self->tanks[each];
+			round->turn_delay = nearest(turns[each], rate);
+			for (int side = 0; side < 2; ++side) {
+				round->delay[side] = nearest(rounds[each][side], rate) - round->turn_delay;
+				LINE(&round->line[side], round->delay[side]);
+				LINE(&round->turn[side], round->turn_delay);
+			}
+		}
+		break;
+	default:
+		break;
+	}
+#undef LINE
+	SIZE_T whole = 0;
+	for (DWORD each = 0; each < count; ++each)
+		whole += sizes[each] * sizeof(float);
+	self->memory = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, whole + 1);
+	if (!self->memory)
+		return FALSE;
+	float *next = (float *)self->memory;
+	for (DWORD each = 0; each < count; ++each) {
+		*lines[each] = (sound_line){next, sizes[each], 0};
+		next += sizes[each];
+	}
+	effect_silence(self);
+	effect_apply(self);
+	return TRUE;
+}
+
+void effect_stop(effect *self)
+{
+	if (self->memory)
+		HeapFree(GetProcessHeap(), 0, self->memory);
+	self->memory = NULL;
+}
+
+static void line_silence(sound_line *line)
+{
+	if (line->sounds)
+		memset(line->sounds, 0, line->size * sizeof(float));
+}
+
+void effect_silence(effect *self)
+{
+	if (!self->memory)
+		return;
+	const BOOL room = self->kind == EFFECT_ROOM;
+	if (self->kind == EFFECT_ECHO || self->kind == EFFECT_COMPRESSOR || self->kind == EFFECT_CHORUS || self->kind == EFFECT_FLANGER || room)
+		for (int each = 0; each < (self->kind == EFFECT_CHORUS || self->kind == EFFECT_FLANGER ? 3 : 2); ++each)
+			line_silence(&self->lines[each]);
+	if (self->kind == EFFECT_WAVES || room)
+		for (int each = 0; each < 2; ++each)
+			for (int side = 0; side < 2; ++side) {
+				line_silence(&self->tanks[each].line[side]);
+				line_silence(&self->tanks[each].turn[side]);
+				self->tanks[each].last[side] = 0;
+			}
+	memset(self->peak.in, 0, sizeof self->peak.in);
+	memset(self->peak.out, 0, sizeof self->peak.out);
+	memset(self->low, 0, sizeof self->low);
+	if (!room) {
+		memset(self->last, 0, sizeof self->last);
+		self->place = 0;
+	}
+	self->turn = self->level = 0;
+}
