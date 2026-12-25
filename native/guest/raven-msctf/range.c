@@ -413,3 +413,99 @@ static HRESULT WINAPI range_equal_start(ITfRangeACP *iface, TfEditCookie cookie,
 		*out = SUCCEEDED(result) && !order;
 	return result;
 }
+
+static HRESULT WINAPI range_equal_end(ITfRangeACP *iface, TfEditCookie cookie, ITfRange *with, TfAnchor anchor, BOOL *out)
+{
+	LONG order = 1;
+	const HRESULT result = range_compare_end(iface, cookie, with, anchor, out ? &order : NULL);
+	if (out)
+		*out = SUCCEEDED(result) && !order;
+	return result;
+}
+
+static HRESULT WINAPI range_may_insert(ITfRangeACP *iface, TfEditCookie cookie, ULONG count, BOOL *fine)
+{
+	range *const self = self_of(iface);
+	LONG from, to;
+	if (!fine)
+		return E_INVALIDARG;
+	*fine = FALSE;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	if (SUCCEEDED(CALL(self->owner->store, QueryInsert, self->from, self->to, count, &from, &to)) && from >= 0 && to >= from) {
+		self->from = from;
+		self->to = to;
+		*fine = TRUE;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI range_gravity(ITfRangeACP *iface, TfGravity *start, TfGravity *end)
+{
+	const range *const self = self_of(iface);
+	if (!start || !end)
+		return E_INVALIDARG;
+	*start = self->start;
+	*end = self->end;
+	return S_OK;
+}
+
+static HRESULT WINAPI range_set_gravity(ITfRangeACP *iface, TfEditCookie cookie, TfGravity start, TfGravity end)
+{
+	range *const self = self_of(iface);
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	self->start = start;
+	self->end = end;
+	return S_OK;
+}
+
+static HRESULT WINAPI range_clone(ITfRangeACP *iface, ITfRange **out)
+{
+	const range *const self = self_of(iface);
+	range *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	const HRESULT result = create_range(self->owner, self->from, self->to, &made);
+	if (FAILED(result))
+		return result;
+	made->start = self->start;
+	made->end = self->end;
+	*out = (ITfRange *)&made->ITfRangeACP_iface;
+	return S_OK;
+}
+
+static HRESULT WINAPI range_context(ITfRangeACP *iface, ITfContext **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = &self_of(iface)->owner->ITfContext_iface;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI range_extent(ITfRangeACP *iface, LONG *from, LONG *count)
+{
+	const range *const self = self_of(iface);
+	if (!from || !count)
+		return E_INVALIDARG;
+	*from = self->from;
+	*count = self->to - self->from;
+	return S_OK;
+}
+
+static HRESULT WINAPI range_set_extent(ITfRangeACP *iface, LONG from, LONG count)
+{
+	range *const self = self_of(iface);
+	if (from < 0 || count < 0)
+		return E_INVALIDARG;
+	self->from = from;
+	self->to = from + count;
+	return S_OK;
+}
+
+static ITfRangeACPVtbl range_methods = {range_ITfRangeACP_iface_query, range_ITfRangeACP_iface_add, range_ITfRangeACP_iface_release, range_text,
+	range_set_text, range_formatted, range_embedded, range_embed, range_shift_start, range_shift_end, range_start_to, range_end_to, range_start_region,
+	range_end_region, range_empty, range_collapse, range_equal_start, range_equal_end, range_compare_start, range_compare_end, range_may_insert,
+	range_gravity, range_set_gravity, range_clone, range_context, range_extent, range_set_extent};
