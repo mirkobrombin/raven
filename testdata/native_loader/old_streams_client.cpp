@@ -344,3 +344,78 @@ public:
 	int reserve() { return allocate(); }
 	int last = 0, next = 0;
 };
+
+static void buffers()
+{
+	{
+		told buffer;
+		buffer.areas("new");
+		note("reserve %d", buffer.reserve());
+		note("again %d", buffer.reserve());
+		buffer.areas("reserved");
+		char own[10];
+		note("setbuf %d", buffer.setbuf(own, 10) != nullptr);
+		buffer.areas("after setbuf");
+		note("sync %d", buffer.sync());
+	}
+	char memory[16] = "0123456789abcde";
+	told buffer(memory, 16);
+	buffer.areas("own");
+	buffer.put_area(8, 12);
+	note("sync %d", buffer.sync());
+	note("put %d %d", buffer.sputc('A'), buffer.sputc(0x141));
+	note("sync %d", buffer.sync());
+	note("text %d", buffer.sputn("wxyz!no", 7));
+	buffer.areas("written");
+	buffer.get_area(0, 2, 6);
+	note("sync %d", buffer.sync());
+	note("get %d %d %d %d", buffer.sgetc(), buffer.sbumpc(), buffer.snextc(), buffer.sgetc());
+	buffer.stossc();
+	buffer.areas("read");
+	note("back %d", buffer.sputbackc('Z'));
+	note("next %d", buffer.snextc());
+	note("next %d", buffer.snextc());
+	note("next %d", buffer.snextc());
+	buffer.areas("past");
+	char into[16] = "";
+	note("many %d [%s]", buffer.sgetn(into, 8), into);
+	buffer.get_area(2, 2, 6);
+	note("back %d", buffer.sputbackc('Z'));
+	buffer.get_area(2, 1, 6);
+	note("back %d", buffer.sputbackc('Z'));
+	note("fail %d", buffer.pbackfail('Y'));
+	buffer.get_area(0, 3, 6);
+	note("fail %d %s", buffer.pbackfail('Y'), memory);
+	note("pos %d", buffer.seekpos(7, ios::in));
+	note("plain %d", buffer.streambuf::seekoff(1, ios::beg));
+	told bare(nullptr, 0);
+	bare.areas("bare");
+	note("bare %d %d %d %d", bare.sgetc(), bare.sgetc(), bare.sbumpc(), bare.snextc());
+	bare.stossc();
+	note("bare %d", bare.sgetc());
+	note("bare %d", bare.sputc('k'));
+	bare.next = 0;
+	note("bare many %d", bare.sgetn(into, 3));
+	bare.none(0);
+	bare.next = 0;
+	note("open many %d", bare.sgetn(into, 3));
+	told turned(memory, 16);
+	note("turned %d", turned.setbuf(nullptr, 0) != nullptr);
+	turned.areas("turned");
+	told plain;
+	note("turned %d", plain.setbuf(nullptr, 5) != nullptr);
+	plain.areas("turned plain");
+	note("turned %d", plain.setbuf(memory, 5) != nullptr);
+	plain.areas("turned back");
+}
+
+static void *__cdecl taken(long size)
+{
+	note(" take %d", size);
+	return malloc(size);
+}
+static void __cdecl given(void *memory)
+{
+	note(" give %d", memory != nullptr);
+	free(memory);
+}
