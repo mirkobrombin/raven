@@ -94,3 +94,91 @@ static HRESULT WINAPI properties_GetProperties(ISessionProperties *face, ULONG c
 {
 	return bag_get(&CONTAINING_RECORD(face, session, properties)->values, count, sets, out_count, out, NULL, NULL);
 }
+
+static LONG isolation_of(LONG level)
+{
+	return level & DBPROPVAL_TI_SERIALIZABLE ? SQL_TXN_SERIALIZABLE : level & DBPROPVAL_TI_REPEATABLEREAD ? SQL_TXN_REPEATABLE_READ :
+		level & DBPROPVAL_TI_READCOMMITTED ? SQL_TXN_READ_COMMITTED : level & DBPROPVAL_TI_READUNCOMMITTED ? SQL_TXN_READ_UNCOMMITTED : 0;
+}
+
+static HRESULT WINAPI properties_SetProperties(ISessionProperties *face, ULONG count, DBPROPSET *sets)
+{
+	session *const self = CONTAINING_RECORD(face, session, properties);
+	const HRESULT status = bag_set(&self->values, count, sets);
+	const LONG level = isolation_of(bag_number(&self->values, &DBPROPSET_SESSION, DBPROP_SESS_AUTOCOMMITISOLEVELS, 0));
+	if (SUCCEEDED(status) && level && !self->level)
+		SQLSetConnectAttrW(self->owner->connection, SQL_ATTR_TXN_ISOLATION, (SQLPOINTER)(LONG_PTR)level, 0);
+	return status;
+}
+
+static ISessionPropertiesVtbl properties_methods = {properties_QueryInterface, properties_AddRef, properties_Release, properties_GetProperties,
+	properties_SetProperties};
+
+static HRESULT WINAPI commands_CreateCommand(IDBCreateCommand *face, IUnknown *outer, REFIID riid, IUnknown **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return outer ? DB_E_NOAGGREGATION : create_command(CONTAINING_RECORD(face, session, commands), riid, out);
+}
+
+static IDBCreateCommandVtbl commands_methods = {commands_QueryInterface, commands_AddRef, commands_Release, commands_CreateCommand};
+
+static HRESULT WINAPI schemas_GetRowset(IDBSchemaRowset *face, IUnknown *outer, REFGUID schema, ULONG count, const VARIANT *restrictions, REFIID riid,
+	ULONG set_count, DBPROPSET *sets, IUnknown **out)
+{
+	if (!out || (count && !restrictions))
+		return E_INVALIDARG;
+	*out = NULL;
+	return outer ? DB_E_NOAGGREGATION : open_schema(CONTAINING_RECORD(face, session, schemas), schema, count, restrictions, riid, out);
+}
+
+static HRESULT WINAPI schemas_GetSchemas(IDBSchemaRowset *face, ULONG *count, GUID **out, ULONG **restrictions)
+{
+	return count && out ? list_schemas(count, out, restrictions) : E_INVALIDARG;
+}
+
+static IDBSchemaRowsetVtbl schemas_methods = {schemas_QueryInterface, schemas_AddRef, schemas_Release, schemas_GetRowset, schemas_GetSchemas};
+
+/* Transactions do not nest: ODBC has one for each connection. */
+static HRESULT end_transaction(session *self, BOOL commit, BOOL again)
+{
+	if (!self->level)
+		return XACT_E_NOTRANSACTION;
+	if (!SQL_SUCCEEDED(SQLEndTran(SQL_HANDLE_DBC, self->owner->connection, commit ? SQL_COMMIT : SQL_ROLLBACK)))
+		return fail(SQL_HANDLE_DBC, self->owner->connection, &IID_ITransactionLocal);
+	if (!again) {
+		self->level = 0;
+		SQLSetConnectAttrW(self->owner->connection, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI transaction_Commit(ITransactionLocal *face, WINBOOL again, DWORD how, DWORD reserved)
+{
+	return end_transaction(CONTAINING_RECORD(face, session, transaction), TRUE, again);
+}
+
+static HRESULT WINAPI transaction_Abort(ITransactionLocal *face, BOID *reason, WINBOOL again, WINBOOL asynchronous)
+{
+	return end_transaction(CONTAINING_RECORD(face, session, transaction), FALSE, again);
+}
+
+static HRESULT WINAPI transaction_GetTransactionInfo(ITransactionLocal *face, XACTTRANSINFO *out)
+{
+	session *const self = CONTAINING_RECORD(face, session, transaction);
+	if (!out)
+		return E_INVALIDARG;
+	if (!self->level)
+		return XACT_E_NOTRANSACTION;
+	ZeroMemory(out, sizeof *out);
+	out->isoLevel = bag_number(&self->values, &DBPROPSET_SESSION, DBPROP_SESS_AUTOCOMMITISOLEVELS, 0);
+	return S_OK;
+}
+
+static HRESULT WINAPI transaction_GetOptionsObject(ITransactionLocal *face, ITransactionOptions **out)
+{
+	if (out)
+		*out = NULL;
+	return DB_E_NOTSUPPORTED;
+}
