@@ -61,6 +61,22 @@ int raven_entry(void)
 	if (MultiByteToWideChar(936, 0, "\xd6\xd0", -1, wide, 16) != 2 || wide[0] != 0x4e2d || wide[1])
 		return 12;
 
+	// A text too long for the buffer fails, and leaves the characters that fit whole in it.
+	static const struct { UINT page; int room; const char *left; } cut[] = {
+		{932, 1, "####"}, {932, 3, "\x82\xa0" "A#"}, {932, 4, "\x82\xa0" "A\xb1"}, {932, 5, "\x82\xa0" "A\xb1"},
+		{CP_UTF8, 2, "####"}, {CP_UTF8, 4, "\xe3\x81\x82" "A"}, {CP_UTF8, 5, "\xe3\x81\x82" "A"}, {1252, 2, "?A##"}};
+	for (int index = 0; index < 8; ++index) {
+		for (int at = 0; at < 16; ++at)
+			narrow[at] = '#';
+		SetLastError(0);
+		if (WideCharToMultiByte(cut[index].page, 0, japanese, 4, narrow, cut[index].room, NULL, NULL) ||
+			GetLastError() != ERROR_INSUFFICIENT_BUFFER || !same_bytes(narrow, cut[index].left, 4) || narrow[4] != '#')
+			return 30 + index;
+	}
+	static const WCHAR letters[] = {'i', 'n', 'f', 'o', 0};
+	if (WideCharToMultiByte(932, 0, letters, -1, narrow, 4, NULL, NULL) || !same_bytes(narrow, "info", 4))
+		return 38;
+
 	CPINFO info;
 	if (!GetCPInfo(932, &info) || info.MaxCharSize != 2 || info.DefaultChar[0] != '?' || info.LeadByte[0] != 0x81 ||
 		info.LeadByte[1] != 0x9f || info.LeadByte[2] != 0xe0 || info.LeadByte[3] != 0xfc || info.LeadByte[4] || info.LeadByte[5])

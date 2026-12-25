@@ -639,9 +639,13 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		}
 		const auto source = counted_wide(call, call[2], count);
 		std::string encoded;
+		// How much of a text too long for the caller's buffer goes into it: the characters that fit whole.
+		size_t fits = size_t(capacity);
 		bool replaced = false;
 		if (page == 65001) {
 			encoded = encode_utf8(source, true);
+			while (fits && fits < encoded.size() && (uint8_t(encoded[fits]) & 0xc0) == 0x80)
+				--fits;
 		} else if (const auto *single = native_single_byte_page(page)) {
 			// WC_NO_BEST_FIT_CHARS keeps only characters the page has a byte of their own for.
 			const bool exact = call.u32(1) & 0x400;
@@ -660,6 +664,7 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 					fallback.push_back(char(call.read(call[6] + 1, 1)[0]));
 			}
 			const bool exact = call.u32(1) & 0x400;
+			fits = 0;
 			for (const auto character : source) {
 				const auto bytes = encode_double_byte(*dbcs, character, exact);
 				if (bytes < 0) {
@@ -670,6 +675,8 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 						encoded.push_back(char(bytes >> 8));
 					encoded.push_back(char(bytes));
 				}
+				if (encoded.size() <= size_t(capacity))
+					fits = encoded.size();
 			}
 		} else if (page == 1252 || page == 28591 || page == 20127) {
 			encoded = encode_ansi(source, 1252);
@@ -688,6 +695,7 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		if (size_t(capacity) < encoded.size()) {
+			call.write(call[4], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(encoded.data()), fits));
 			call.fail(122);
 			return;
 		}
