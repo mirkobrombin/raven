@@ -87,3 +87,100 @@ static LRESULT CALLBACK relay_window(HWND window, UINT message, WPARAM wparam, L
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
+
+static HWND make_relay(HWND target, UINT message)
+{
+	static const WCHAR name[] = L"RavenShellChange";
+	const WNDCLASSW class = {.lpfnWndProc = relay_window, .hInstance = GetModuleHandleW(L"shell32.dll"), .lpszClassName = name};
+	relay *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self)
+		return NULL;
+	*self = (relay){0, target, message};
+	RegisterClassW(&class);
+	const HWND window = CreateWindowExW(0, name, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, class.hInstance, NULL);
+	if (window)
+		SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)self);
+	else
+		LocalFree(self);
+	return window;
+}
+
+ULONG WINAPI SHChangeNotifyRegister(HWND window, int sources, LONG events, UINT message, int count, const SHChangeNotifyEntry *entries)
+{
+	DWORD id = 0;
+	int left = count;
+	if (!IsWindow(window) || count <= 0 || !entries)
+		return 0;
+	const HWND told = sources & SHCNRF_NewDelivery ? window : make_relay(window, message);
+	if (!told)
+		return 0;
+	if (enter_table(TRUE)) {
+		int free_places = 0;
+		for (int index = 0; index < ROOM; ++index) {
+			watched *const place = &table_view->places[index];
+			/* What programs that ended without a word left behind. */
+			if (place->id && !IsWindow((HWND)(UINT_PTR)place->window))
+				place->id = 0;
+			free_places += !place->id;
+		}
+		if (free_places >= count) {
+			while (!(id = ++table_view->last))
+				;
+			for (int index = 0; index < ROOM && left; ++index) {
+				watched *const place = &table_view->places[index];
+				if (place->id)
+					continue;
+				const SHChangeNotifyEntry *const entry = &entries[--left];
+				*place = (watched){id, GetCurrentProcessId(), told == window ? message : PRIVATE_MESSAGE, (DWORD)sources, events, entry->fRecursive, (UINT_PTR)told, L""};
+				if (entry->pidl && !raven_path_of_list(entry->pidl, place->path))
+					*place->path = 0;
+			}
+		}
+		ReleaseMutex(table_guard);
+	}
+	if (!id && told != window)
+		DestroyWindow(told);
+	return id;
+}
+
+BOOL WINAPI SHChangeNotifyDeregister(ULONG id)
+{
+	HWND relayed = NULL;
+	if (!id || !enter_table(FALSE))
+		return FALSE;
+	/* One that is gone already is as good as one that goes now. */
+	const BOOL known = id <= table_view->last;
+	for (int index = 0; index < ROOM; ++index) {
+		watched *const place = &table_view->places[index];
+		if (place->id != id || place->process != GetCurrentProcessId())
+			continue;
+		if (!(place->sources & SHCNRF_NewDelivery))
+			relayed = (HWND)(UINT_PTR)place->window;
+		place->id = 0;
+	}
+	ReleaseMutex(table_guard);
+	if (relayed)
+		PostMessageW(relayed, WM_CLOSE, 0, 0);
+	return known;
+}
+
+HANDLE WINAPI SHChangeNotification_Lock(HANDLE handle, DWORD process, PIDLIST_ABSOLUTE **lists, LONG *event)
+{
+	change_lock *const lock = LocalAlloc(LPTR, sizeof *lock);
+	if (lock)
+		lock->data = SHLockShared(handle, process);
+	if (!lock || !lock->data) {
+		LocalFree(lock);
+		return NULL;
+	}
+	BYTE *const bytes = (BYTE *)(lock->data + 1);
+	lock->lists[0] = lock->data->first ? (PIDLIST_ABSOLUTE)bytes : NULL;
+	lock->lists[1] = lock->data->second ? (PIDLIST_ABSOLUTE)(bytes + lock->data->first) : NULL;
+	if (lists)
+		*lists = lock->lists;
+	if (event)
+		*event = lock->data->event;
+	/* The window that is told is the only one who has it: it goes with the lock. */
+	SHFreeShared(handle, process);
+	return lock;
+}
