@@ -346,3 +346,48 @@ static void properties(void)
 	IPropertySetStorage_Release(sets);
 	IStorage_Release(storage);
 }
+
+int raven_entry(void)
+{
+	static const WCHAR *const files[] = {L"a.txt", L"a (1).txt", L"tool.exe", L"old.lnk", L"page.url", L"in\\b.txt", L"in\\tool.bat"};
+	WCHAR path[MAX_PATH], before[MAX_PATH];
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	shell = LoadLibraryW(L"shell32.dll");
+	GetTempPathW(MAX_PATH, path);
+	GetLongPathNameW(path, folder, MAX_PATH);
+	lstrcatW(folder, L"raven parts\\");
+	CreateDirectoryW(folder, NULL);
+	lstrcpyW(path, folder);
+	lstrcatW(path, L"in");
+	CreateDirectoryW(path, NULL);
+	for (int index = 0; index < (int)ARRAYSIZE(files); ++index)
+		put(files[index]);
+	GetCurrentDirectoryW(MAX_PATH, before);
+#ifndef SHOW_LINES
+	if (!texts())
+		note("the old names are not right\n");
+#endif
+	paths();
+	links();
+	localized();
+	menus();
+#ifndef SHOW_LINES
+	if (!pages())
+		note("the added pages are not right\n");
+#endif
+	settings();
+	properties();
+	SetCurrentDirectoryW(before);
+	for (int index = 0; index < (int)ARRAYSIZE(files); ++index)
+		take(files[index]);
+	take(L"desktop.ini");
+	take(L"in\\desktop.ini");
+	take(L"in");
+	take(L"");
+	measured_end();
+	return 0;
+}
