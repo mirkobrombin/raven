@@ -547,3 +547,86 @@ static void said(ULONG error)
 	say_text(&text);
 	ExitProcess(1);
 }
+
+/* What a user may do with an address, as a security descriptor: to listen is GX, to hand rights on is GW. */
+static WCHAR *rights_of(const WCHAR *user, BOOL listens, BOOL delegates)
+{
+	struct Text text = {0};
+	DWORD size = 0, domain_size = 0;
+	SID_NAME_USE kind;
+	WCHAR *name = NULL;
+	LookupAccountNameW(NULL, user, NULL, &size, NULL, &domain_size, &kind);
+	PSID const sid = allocate(size);
+	WCHAR *const domain = allocate((domain_size + 1) * sizeof(WCHAR));
+	if (!size || !LookupAccountNameW(NULL, user, sid, &size, domain, &domain_size, &kind) || !ConvertSidToStringSidW(sid, &name))
+		said(GetLastError());
+	text_put(&text, L"D:(A;;");
+	text_put(&text, listens ? L"GX" : L"");
+	text_put(&text, delegates ? L"GW" : L"");
+	text_put(&text, L";;;");
+	text_put(&text, name);
+	text_put(&text, L")");
+	return text_take(&text);
+}
+
+static void show_reservations(const WCHAR *url)
+{
+	HTTP_SERVICE_CONFIG_URLACL_QUERY query = {url ? HttpServiceConfigQueryExact : HttpServiceConfigQueryNext, {(WCHAR *)url}, 0};
+	struct Text text = {0};
+	DWORD found = 0;
+	text_put(&text, L"\r\nURL Reservations: \r\n----------------- \r\n");
+	for (;; ++query.dwToken) {
+		ULONG size = 0;
+		ULONG error = HttpQueryServiceConfiguration(NULL, HttpServiceConfigUrlAclInfo, &query, sizeof query, NULL, 0, &size, NULL);
+		if (error != ERROR_INSUFFICIENT_BUFFER)
+			break;
+		HTTP_SERVICE_CONFIG_URLACL_SET *const one = allocate(size);
+		if (HttpQueryServiceConfiguration(NULL, HttpServiceConfigUrlAclInfo, &query, sizeof query, one, size, &size, NULL))
+			break;
+		++found;
+		text_put(&text, L"\r\n    Reserved URL            : ");
+		text_put(&text, one->KeyDesc.pUrlPrefix);
+		text_put(&text, L" \r\n            SDDL: ");
+		text_put(&text, one->ParamDesc.pStringSecurityDescriptor);
+		text_put(&text, L" \r\n");
+		release(one);
+		if (url)
+			break;
+	}
+	if (url && !found)
+		leave(L"\r\nThe system cannot find the file specified.\r\n", 1);
+	say_text(&text);
+	leave(L"", 0);
+}
+
+static void server(const struct Arguments *arguments)
+{
+	const WCHAR *const verb = arguments->count > 1 ? arguments->items[1] : L"";
+	const BOOL settled = arguments->count > 2 && equal(arguments->items[2], L"URLACL");
+	const HTTPAPI_VERSION version = HTTPAPI_VERSION_1;
+	HTTP_SERVICE_CONFIG_URLACL_SET what = {{(WCHAR *)value_of(arguments, 3, L"URL")}, {NULL}};
+	if (!settled)
+		leave(L"The following command was not found.", 1);
+	/* The address may also be given alone. */
+	if (!what.KeyDesc.pUrlPrefix && arguments->count > 3 && starts(arguments->items[3], L"HTTP"))
+		what.KeyDesc.pUrlPrefix = arguments->items[3];
+	said(HttpInitialize(version, HTTP_INITIALIZE_CONFIG, NULL));
+	if (equal(verb, L"SHOW"))
+		show_reservations(what.KeyDesc.pUrlPrefix);
+	if (!what.KeyDesc.pUrlPrefix)
+		leave(L"\r\nOne or more essential parameters were not entered.\r\nVerify the required parameters, and reenter them.\r\n", 1);
+	if (equal(verb, L"DELETE")) {
+		said(HttpDeleteServiceConfiguration(NULL, HttpServiceConfigUrlAclInfo, &what, sizeof what, NULL));
+		leave(L"\r\nURL reservation successfully deleted\r\n", 0);
+	}
+	if (equal(verb, L"ADD")) {
+		const WCHAR *const user = value_of(arguments, 3, L"USER"), *const listen = value_of(arguments, 3, L"LISTEN"), *const delegate = value_of(arguments, 3, L"DELEGATE"),
+			*const given = value_of(arguments, 3, L"SDDL");
+		if (!user && !given)
+			leave(L"\r\nOne or more essential parameters were not entered.\r\nVerify the required parameters, and reenter them.\r\n", 1);
+		what.ParamDesc.pStringSecurityDescriptor = given ? (WCHAR *)given : rights_of(user, !listen || yes(listen), delegate && yes(delegate));
+		said(HttpSetServiceConfiguration(NULL, HttpServiceConfigUrlAclInfo, &what, sizeof what, NULL));
+		leave(L"\r\nURL reservation successfully added\r\n", 0);
+	}
+	leave(L"The following command was not found.", 1);
+}
