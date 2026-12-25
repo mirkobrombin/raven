@@ -704,3 +704,74 @@ static HRESULT WINAPI device_swap_textures(void *self, void *first, void *second
 }
 
 /* ---- the viewports of the old versions ---- */
+
+static HRESULT WINAPI device_add_view(void *self, void *added)
+{
+	device *const on = device_of(self);
+	view *const with = view_of(added);
+	if (!with || with->on)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	view **at = &on->views;
+	while (*at)
+		at = &(*at)->next;
+	*at = with;
+	with->on = on;
+	IUnknown_AddRef((IUnknown *)&with->face);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_delete_view(void *self, void *gone)
+{
+	view *const with = view_of(gone);
+	if (!with || with->on != device_of(self))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	leave_view(with);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_next_view(void *self, void *reference, void **out, DWORD flags)
+{
+	const device *const from = device_of(self);
+	view *found = from->views;
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	if (flags == D3DNEXT_NEXT) {
+		if (!reference || view_of(reference)->on != from)
+			return DDERR_INVALIDPARAMS;
+		found = view_of(reference)->next;
+	} else if (flags == D3DNEXT_TAIL) {
+		while (found && found->next)
+			found = found->next;
+	} else if (flags != D3DNEXT_HEAD) {
+		return DDERR_INVALIDPARAMS;
+	}
+	if (!found)
+		return D3DERR_NOVIEWPORTS;
+	IUnknown_AddRef((IUnknown *)&found->face);
+	*out = &found->face;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_use_view(void *self, void *with)
+{
+	device *const on = device_of(self);
+	if (!with || view_of(with)->on != on)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	use_view(on, view_of(with));
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_current_view(void *self, void **out)
+{
+	view *const found = device_of(self)->current;
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	if (!found)
+		return D3DERR_NOCURRENTVIEWPORT;
+	IUnknown_AddRef((IUnknown *)&found->face);
+	*out = &found->face;
+	return D3D_OK;
+}
+
+/* ---- the first version, which draws from buffers of commands ---- */
