@@ -541,3 +541,93 @@ static HMENU make_menu(void)
 	}
 	return bar;
 }
+
+static void prepare_menu(HMENU menu)
+{
+	DWORD start = 0, end = 0;
+	SendMessageW(edit, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+	const UINT chosen = start != end ? MF_ENABLED : MF_GRAYED;
+	EnableMenuItem(menu, EDIT_UNDO, SendMessageW(edit, EM_CANUNDO, 0, 0) ? MF_ENABLED : MF_GRAYED);
+	EnableMenuItem(menu, EDIT_CUT, chosen);
+	EnableMenuItem(menu, EDIT_COPY, chosen);
+	EnableMenuItem(menu, EDIT_DELETE, chosen);
+	EnableMenuItem(menu, EDIT_PASTE, IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED);
+	EnableMenuItem(menu, EDIT_GO_TO, wrap ? MF_GRAYED : MF_ENABLED);
+	CheckMenuItem(menu, FORMAT_WRAP, wrap ? MF_CHECKED : MF_UNCHECKED);
+	CheckMenuItem(menu, VIEW_STATUS, status ? MF_CHECKED : MF_UNCHECKED);
+}
+
+static void choose_font(void)
+{
+	CHOOSEFONTW about = {sizeof about};
+	LOGFONTW look = font_look;
+	about.hwndOwner = window;
+	about.lpLogFont = &look;
+	about.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS;
+	if (!ChooseFontW(&about))
+		return;
+	const HFONT old = font;
+	font_look = look;
+	font = CreateFontIndirectW(&look);
+	SendMessageW(edit, WM_SETFONT, (WPARAM)font, TRUE);
+	DeleteObject(old);
+}
+
+static void on_command(UINT command)
+{
+	WCHAR path[MAX_PATH] = L"";
+	switch (command) {
+	case TEXT_NEW:
+		if (may_go()) {
+			*file_name = 0;
+			encoding = ENCODING_UTF8;
+			unix_lines = FALSE;
+			SetWindowTextW(edit, L"");
+			SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
+			show_title();
+			show_place();
+		}
+		break;
+	case TEXT_OPEN:
+		if (may_go() && ask_name(path, FALSE))
+			open_or_make(path);
+		break;
+	case TEXT_SAVE: save_document(FALSE); break;
+	case TEXT_SAVE_AS: save_document(TRUE); break;
+	case TEXT_PRINT: print_document(TRUE, NULL); break;
+	case TEXT_EXIT: SendMessageW(window, WM_CLOSE, 0, 0); break;
+	case EDIT_UNDO: SendMessageW(edit, EM_UNDO, 0, 0); break;
+	case EDIT_CUT: SendMessageW(edit, WM_CUT, 0, 0); break;
+	case EDIT_COPY: SendMessageW(edit, WM_COPY, 0, 0); break;
+	case EDIT_PASTE: SendMessageW(edit, WM_PASTE, 0, 0); break;
+	case EDIT_DELETE: SendMessageW(edit, WM_CLEAR, 0, 0); break;
+	case EDIT_FIND: ask_search(FALSE); break;
+	case EDIT_REPLACE: ask_search(TRUE); break;
+	case EDIT_NEXT:
+		if (*sought)
+			find_next(TRUE);
+		else
+			ask_search(FALSE);
+		break;
+	case EDIT_GO_TO:
+		if (!wrap)
+			ask_line();
+		break;
+	case EDIT_ALL: SendMessageW(edit, EM_SETSEL, 0, -1); break;
+	case EDIT_TIME: {
+		WCHAR now[128];
+		GetTimeFormatW(LOCALE_USER_DEFAULT, TIME_NOSECONDS, NULL, NULL, now, 60);
+		lstrcatW(now, L" ");
+		GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, NULL, NULL, now + length(now), 60);
+		SendMessageW(edit, EM_REPLACESEL, TRUE, (LPARAM)now);
+		break;
+	}
+	case FORMAT_WRAP:
+		wrap = !wrap;
+		make_edit();
+		break;
+	case FORMAT_FONT: choose_font(); break;
+	case VIEW_STATUS: make_status(!status); break;
+	case HELP_ABOUT: ShellAboutW(window, L"Notepad", L"Raven's editor of plain texts.", NULL); break;
+	}
+}
