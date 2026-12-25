@@ -76,3 +76,101 @@ static void show_names(void)
 	status = ITaskScheduler_SetTargetComputer(scheduler, NULL);
 	note("computer %08lx\n", status);
 }
+
+static void show_faces(void)
+{
+	static const GUID *const faces[] = {&IID_IUnknown, &IID_ITask, &IID_IScheduledWorkItem, &IID_IPersist, &IID_IPersistFile, &IID_IPersistStream, &IID_IProvideTaskPage, &IID_ITaskTrigger, &IID_ITaskScheduler};
+	ITask *const task = new_task(NAME);
+	ITask *loose = NULL;
+	IUnknown *face;
+	HRESULT status;
+	for (int at = 0; at < ARRAYSIZE(faces); ++at) {
+		face = NULL;
+		status = ITask_QueryInterface(task, faces[at], (void **)&face);
+		note("face %d %08lx\n", at, status);
+		if (face)
+			IUnknown_Release(face);
+	}
+	ITask_Release(task);
+	status = CoCreateInstance(&task_id, NULL, CLSCTX_INPROC_SERVER, &IID_ITask, (void **)&loose);
+	note("made alone %08lx\n", status);
+	if (loose) {
+		IPersistFile *file;
+		WCHAR *path = NULL;
+		ITask_QueryInterface(loose, &IID_IPersistFile, (void **)&file);
+		status = IPersistFile_GetCurFile(file, &path);
+		show_text(" its file", status, &path);
+		status = IPersistFile_Save(file, NULL, FALSE);
+		note(" saved %08lx\n", status);
+		IPersistFile_Release(file);
+		ITask_Release(loose);
+	}
+}
+
+static void show_values(void)
+{
+	static const DWORD priorities[] = {NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, REALTIME_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS, 0, 3};
+	static const WCHAR *const programs[] = {L"notepad", L"notepad.exe", L"C:\\Windows\\System32\\notepad.exe", L"NOTEPAD.EXE", L"no such program.exe", L"\"C:\\Windows\\System32\\notepad.exe\"", L""};
+	static BYTE data[] = {1, 2, 3, 4, 5};
+	ITask *const task = new_task(NAME);
+	WCHAR *text = NULL;
+	WORD first = 77, second = 77;
+	DWORD value = 77;
+	HRESULT status, inner = 0;
+	SYSTEMTIME time;
+	BYTE *kept = NULL;
+	status = ITask_GetApplicationName(task, &text);
+	show_text("application", status, &text);
+	status = ITask_GetParameters(task, &text);
+	show_text("parameters", status, &text);
+	status = ITask_GetWorkingDirectory(task, &text);
+	show_text("folder", status, &text);
+	status = ITask_GetComment(task, &text);
+	show_text("comment", status, &text);
+	status = ITask_GetCreator(task, &text);
+	note("creator %08lx\n", status);
+	status = ITask_GetAccountInformation(task, &text);
+	note("account %08lx\n", status);
+	status = ITask_GetIdleWait(task, &first, &second);
+	note("idle %08lx %u %u\n", status, first, second);
+	status = ITask_GetErrorRetryCount(task, &first);
+	note("retries %08lx\n", status);
+	status = ITask_SetErrorRetryCount(task, 3);
+	note("set retries %08lx\n", status);
+	status = ITask_GetErrorRetryInterval(task, &first);
+	note("retry interval %08lx\n", status);
+	status = ITask_SetErrorRetryInterval(task, 3);
+	note("set retry interval %08lx\n", status);
+	status = ITask_GetPriority(task, &value);
+	note("priority %08lx %lx\n", status, value);
+	status = ITask_GetFlags(task, &value);
+	note("flags %08lx %lx\n", status, value);
+	status = ITask_GetTaskFlags(task, &value);
+	note("task flags %08lx %lx\n", status, value);
+	status = ITask_GetMaxRunTime(task, &value);
+	note("longest %08lx %lu\n", status, value);
+	status = ITask_GetExitCode(task, &value);
+	note("exit %08lx %lx\n", status, value);
+	status = ITask_GetStatus(task, &inner);
+	note("status %08lx %08lx\n", status, inner);
+	memset(&time, 0x11, sizeof time);
+	status = ITask_GetMostRecentRunTime(task, &time);
+	show_time("last", status, &time);
+	memset(&time, 0x11, sizeof time);
+	status = ITask_GetNextRunTime(task, &time);
+	show_time("next", status, &time);
+	status = ITask_Run(task);
+	note("run %08lx\n", status);
+	status = ITask_Terminate(task);
+	note("terminate %08lx\n", status);
+	for (int at = 0; at < ARRAYSIZE(priorities); ++at) {
+		status = ITask_SetPriority(task, priorities[at]);
+		value = 77;
+		ITask_GetPriority(task, &value);
+		note("priority %lx: %08lx %lx\n", priorities[at], status, value);
+	}
+	for (int at = 0; at < ARRAYSIZE(programs); ++at) {
+		status = ITask_SetApplicationName(task, programs[at]);
+		note("program %d %08lx\n", at, status);
+		status = ITask_GetApplicationName(task, &text);
+		show_text(" is", status, &text);
