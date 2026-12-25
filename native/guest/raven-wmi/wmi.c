@@ -1879,26 +1879,50 @@ WCHAR *relative_path(const class_object *object)
 {
 	text_builder builder = {0};
 	append(&builder, object->schema->name, -1);
-	if (object->instance)
-		for (ULONG i = 0; i < object->schema->count; i++) {
-			if (!object->schema->properties[i].key)
-				continue;
-			append(&builder, L".", 1);
-			append(&builder, object->schema->properties[i].name, -1);
-			append(&builder, L"=", 1);
-			path_key key = {NULL, object->values[i], object->schema->properties[i].type};
-			if (V_VT(&key.value) == VT_NULL)
-				append(&builder, L"\"\"", 2);
-			else
-				append_key_value(&builder, &key);
-			break;
-		}
+	BOOL first = TRUE;
+	for (ULONG i = 0; object->instance && i < object->schema->count; i++) {
+		if (!object->schema->properties[i].key)
+			continue;
+		append(&builder, first ? L"." : L",", 1);
+		append(&builder, object->schema->properties[i].name, -1);
+		append(&builder, L"=", 1);
+		path_key key = {NULL, object->values[i], object->schema->properties[i].type};
+		if (V_VT(&key.value) == VT_NULL)
+			append(&builder, L"\"\"", 2);
+		else
+			append_key_value(&builder, &key);
+		first = FALSE;
+	}
+	/* The one instance of a class without a key. */
+	if (object->instance && first)
+		append(&builder, L"=@", 2);
+	return builder.text;
+}
+
+static void append_space(text_builder *builder, const WCHAR *space)
+{
+	append(builder, L"ROOT\\", 5);
+	append(builder, space ? space : L"CIMV2", -1);
+}
+
+static WCHAR *full_path(const WCHAR *space, const WCHAR *relative)
+{
+	WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+	text_builder builder = {0};
+	computer_name(computer, ARRAYSIZE(computer));
+	append(&builder, L"\\\\", 2);
+	append(&builder, computer, -1);
+	append(&builder, L"\\", 1);
+	append_space(&builder, space);
+	append(&builder, L":", 1);
+	append(&builder, relative ? relative : L"", -1);
 	return builder.text;
 }
 
 static HRESULT system_value(const class_object *object, LONG index, VARIANT *value, CIMTYPE *type)
 {
 	WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+	text_builder space = {0};
 	CIMTYPE kind = CIM_STRING;
 	VariantInit(value);
 	V_VT(value) = VT_BSTR;
@@ -1938,19 +1962,15 @@ static HRESULT system_value(const class_object *object, LONG index, VARIANT *val
 		V_BSTR(value) = SysAllocString(computer);
 		break;
 	case 8:
-		V_BSTR(value) = SysAllocString(L"ROOT\\CIMV2");
+		append_space(&space, object->schema->space);
+		V_BSTR(value) = SysAllocString(built(&space));
+		wmi_free(space.text);
 		break;
 	default: {
-		computer_name(computer, ARRAYSIZE(computer));
-		WCHAR *path = relative_path(object);
-		text_builder builder = {0};
-		append(&builder, L"\\\\", 2);
-		append(&builder, computer, -1);
-		append(&builder, L"\\ROOT\\CIMV2:", -1);
-		append(&builder, path ? path : L"", -1);
-		V_BSTR(value) = SysAllocString(built(&builder));
-		wmi_free(builder.text);
+		WCHAR *relative = relative_path(object), *path = full_path(object->schema->space, relative);
+		V_BSTR(value) = SysAllocString(path ? path : L"");
 		wmi_free(path);
+		wmi_free(relative);
 	}
 	}
 	if (type)
@@ -1988,6 +2008,9 @@ static ULONG WINAPI object_release(IWbemClassObject *iface)
 	}
 	return refs;
 }
+
+/* The qualifiers of a property by its index, of the class itself, or of a method by its index below the last of these. */
+enum { QUALIFIES_CLASS = -1, QUALIFIES_METHOD = -2 };
 
 static HRESULT create_qualifiers(const class_object *object, LONG property, IWbemQualifierSet **out);
 
