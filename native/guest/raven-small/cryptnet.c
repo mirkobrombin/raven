@@ -244,3 +244,93 @@ static DWORD find_addresses(piece from, piece *found, DWORD count, int depth)
 	}
 	return count;
 }
+
+/* Where the certificate of the issuer is: the addresses beside 1.3.6.1.5.5.7.48.2. */
+static DWORD find_issuers(piece from, piece *found)
+{
+	static const BYTE issuers[] = {0x2B, 6, 1, 5, 5, 7, 0x30, 2};
+	BYTE tag;
+	piece list, one, method;
+	DWORD count = 0;
+	if (!element(&from, &tag, &list) || tag != 0x30)
+		return 0;
+	while (element(&list, &tag, &one)) {
+		if (!element(&one, &tag, &method) || tag != 6 || method.size != sizeof issuers)
+			continue;
+		DWORD equal = 0;
+		while (equal < sizeof issuers && method.bytes[equal] == issuers[equal])
+			++equal;
+		if (equal == sizeof issuers)
+			count = find_addresses(one, found, count, 0);
+	}
+	return count;
+}
+
+EXPORT WINBOOL WINAPI CryptGetObjectUrl(LPCSTR kind, LPVOID object, DWORD flags, PCRYPT_URL_ARRAY urls, DWORD *size, PCRYPT_URL_INFO information,
+	DWORD *information_size, LPVOID reserved)
+{
+	const BOOL issuer = kind == URL_OID_CERTIFICATE_ISSUER;
+	const CERT_CONTEXT *const certificate = object;
+	const CERT_EXTENSION *extension;
+	piece all, found[ADDRESSES];
+	DWORD count, needed, room;
+	WCHAR *text;
+	if ((ULONG_PTR)kind >> 16 || !size || !object)
+		return refuse(ERROR_INVALID_PARAMETER);
+	if (!issuer && kind != URL_OID_CERTIFICATE_CRL_DIST_POINT)
+		return refuse(ERROR_FILE_NOT_FOUND);
+	extension = CertFindExtension(issuer ? szOID_AUTHORITY_INFO_ACCESS : szOID_CRL_DIST_POINTS, certificate->pCertInfo->cExtension, certificate->pCertInfo->rgExtension);
+	if (!extension)
+		return refuse(CRYPT_E_NOT_FOUND);
+	all.bytes = extension->Value.pbData;
+	all.size = extension->Value.cbData;
+	if (!(count = issuer ? find_issuers(all, found) : find_addresses(all, found, 0, 0)))
+		return refuse(CRYPT_E_NOT_FOUND);
+	needed = sizeof *urls + count * sizeof *urls->rgwszUrl;
+	for (DWORD index = 0; index < count; ++index)
+		needed += (found[index].size + 1) * sizeof(WCHAR);
+	room = *size;
+	*size = needed;
+	if (information_size) {
+		const DWORD whole = sizeof *information + sizeof(DWORD);
+		const DWORD given = *information_size;
+		*information_size = whole;
+		if (information) {
+			if (given < whole)
+				return refuse(ERROR_MORE_DATA);
+			information->cbSize = sizeof *information;
+			information->dwSyncDeltaTime = 0;
+			information->cGroup = 1;
+			information->rgcGroupEntry = (DWORD *)(information + 1);
+			*information->rgcGroupEntry = count;
+		}
+	}
+	if (!urls)
+		return TRUE;
+	if (room < needed)
+		return refuse(ERROR_MORE_DATA);
+	urls->cUrl = count;
+	urls->rgwszUrl = (LPWSTR *)(urls + 1);
+	text = (WCHAR *)(urls->rgwszUrl + count);
+	for (DWORD index = 0; index < count; ++index) {
+		urls->rgwszUrl[index] = text;
+		for (DWORD at = 0; at < found[index].size; ++at)
+			*text++ = found[index].bytes[at];
+		*text++ = 0;
+	}
+	return TRUE;
+}
+
+/* ---- Whether a certificate was revoked ---- */
+
+static CRYPT_URL_ARRAY *lists_of(const CERT_CONTEXT *certificate)
+{
+	DWORD size = 0;
+	CRYPT_URL_ARRAY *urls = NULL;
+	if (!CryptGetObjectUrl(URL_OID_CERTIFICATE_CRL_DIST_POINT, (void *)certificate, 0, NULL, &size, NULL, NULL, NULL) || !(urls = grab(size)))
+		return NULL;
+	if (CryptGetObjectUrl(URL_OID_CERTIFICATE_CRL_DIST_POINT, (void *)certificate, 0, urls, &size, NULL, NULL, NULL))
+		return urls;
+	drop(urls);
+	return NULL;
+}
