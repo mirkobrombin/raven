@@ -180,3 +180,31 @@ typedef struct light {
 	view *on;
 	struct light *next;
 } light;
+
+struct view {
+	face face;
+	device *on;
+	view *next;
+	light *lights;
+	D3DVIEWPORT2 about;
+	/* Set by the first structure, whose scale stands for the volume of the second. */
+	BOOL old, set;
+	D3DVIEWPORT first;
+	DWORD background;
+	surface *depth;
+};
+
+HRESULT make_material(int version, void **out);
+HRESULT make_light(void **out);
+HRESULT make_view(void **out);
+view *view_of(void *face);
+void use_view(device *self, view *with);
+void leave_view(view *from);
+/* The volume a viewport of the old versions shows, as a matrix after the projection. */
+void view_volume(const view *from, D3DMATRIX *out);
+void use_material(device *self, DWORD name);
+HRESULT make_commands(device *self, D3DEXECUTEBUFFERDESC *about, void **out);
+HRESULT run_commands(device *self, void *buffer, view *with);
+HRESULT texture_query(surface *from, REFIID iid, void **out);
+HRESULT load_texture(surface *to, surface *from);
+HRESULT load_part(surface *to, const POINT *place, surface *from, const RECT *part);
