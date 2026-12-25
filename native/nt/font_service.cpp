@@ -223,30 +223,10 @@ std::vector<uint8_t> scan_fonts()
 						stretch = os2->usWidthClass;
 					const uint32_t style = (face->style_flags & FT_STYLE_FLAG_ITALIC) ? 2 : 0;
 					const uint32_t flags = (FT_IS_FIXED_WIDTH(face) ? 2U : 0U);
-					const auto named = [&](uint32_t id, uint32_t fallback, const char *last) {
-						auto text = sfnt_name(face, id);
-						if (text.empty())
-							text = sfnt_name(face, fallback);
-						return text.empty() ? std::string(last ? last : "") : text;
-					};
-					const auto win32_family = named(1, 1, face->family_name), win32_face = named(2, 2, face->style_name);
-					const auto family = named(21, 1, face->family_name), style_name = named(22, 2, face->style_name);
-					const auto typographic_family = named(16, 1, face->family_name), typographic_face = named(17, 2, face->style_name);
-					InstalledFamily found{from_utf8(win32_family), weight, style != 0, (flags & 2) != 0};
-					if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
-						found.unicode_ranges[0] = uint32_t(os2->ulUnicodeRange1);
-						found.unicode_ranges[1] = uint32_t(os2->ulUnicodeRange2);
-						found.unicode_ranges[2] = uint32_t(os2->ulUnicodeRange3);
-						found.unicode_ranges[3] = uint32_t(os2->ulUnicodeRange4);
-						found.code_pages[0] = uint32_t(os2->ulCodePageRange1);
-						found.code_pages[1] = uint32_t(os2->ulCodePageRange2);
-					}
-					// A font that claims no script still draws Latin text.
-					if (!found.code_pages[0] && !found.code_pages[1]) {
-						found.unicode_ranges[0] |= 3;
-						found.code_pages[0] = 1;
-					}
-					scanned_faces.push_back(std::move(found));
+					const auto win32_family = named(face, 1, 1, face->family_name);
+					const auto family = named(face, 21, 1, face->family_name), style_name = named(face, 22, 2, face->style_name);
+					const auto typographic_family = named(face, 16, 1, face->family_name), typographic_face = named(face, 17, 2, face->style_name);
+					scanned_faces.push_back(library_face(face, {.path = walk->path().string(), .index = int(index)}));
 					std::vector<uint8_t> record;
 					put32(record, 0);
 					put32(record, uint32_t(index));
@@ -257,8 +237,7 @@ std::vector<uint8_t> scan_fonts()
 					put_text(record, walk->path().c_str());
 					put_text(record, family.c_str());
 					put_text(record, style_name.c_str());
-					const auto full = named(4, 4, (win32_family + (win32_face.empty() ? "" : " " + win32_face)).c_str());
-					put_text(record, full.c_str());
+					put_text(record, full_name(face).c_str());
 					put_text(record, FT_Get_Postscript_Name(face));
 					put_text(record, win32_family.c_str());
 					put_text(record, typographic_family.c_str());
@@ -276,6 +255,22 @@ std::vector<uint8_t> scan_fonts()
 
 }
 
+namespace {
+
+// The faces GDI lists: the installed ones, and the added ones that are neither bytes nor kept out of the lists.
+template<typename Each>
+void for_each_enumerated(const Each &each)
+{
+	for (const auto &font : added_fonts)
+		if (!font.handle && !(font.flags & FONT_NOT_ENUMERATED))
+			for (const auto &face : font.faces)
+				each(face.family);
+	for (const auto &face : scanned_faces)
+		each(face.family);
+}
+
+}
+
 std::vector<InstalledFamily> installed_font_families()
 {
 	std::lock_guard lock(font_mutex);
@@ -283,9 +278,9 @@ std::vector<InstalledFamily> installed_font_families()
 	// One entry per family: the upright face whose weight is nearest to regular.
 	std::map<std::u16string, InstalledFamily> chosen;
 	const auto distance = [](const InstalledFamily &face) { return (face.italic ? 1000 : 0) + std::abs(int(face.weight) - 400); };
-	for (const auto &face : scanned_faces) {
+	for_each_enumerated([&](const InstalledFamily &face) {
 		if (face.name.empty())
-			continue;
+			return;
 		auto key = face.name;
 		for (auto &c : key)
 			if (c >= u'A' && c <= u'Z')
@@ -293,14 +288,14 @@ std::vector<InstalledFamily> installed_font_families()
 		const auto found = chosen.find(key);
 		if (found == chosen.end() || distance(face) < distance(found->second))
 			chosen[key] = face;
-	}
+	});
 	std::vector<InstalledFamily> families;
 	for (auto &[key, face] : chosen)
 		families.push_back(std::move(face));
 	return families;
 }
 
-uint32_t font_face_count(std::span<const uint8_t> bytes)
+std::vector<InstalledFamily> installed_font_faces(std::u16string_view name)
 {
 	std::lock_guard lock(font_mutex);
 	FT_Face face = nullptr;
