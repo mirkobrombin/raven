@@ -358,3 +358,96 @@ protected:
 private:
 	_Cvtvec how_;
 };
+
+template <>
+class EXPORT ctype<wchar_t> : public ctype_base {
+public:
+	static locale::id id;
+	explicit ctype(size_t references = 0) : ctype_base(references)
+	{
+		how_ = ::_Getctype();
+		codes_ = ::_Getcvt();
+	}
+	ctype(const _Locinfo &from, size_t references = 0) : ctype_base(references) { _Init(from); }
+	bool is(short mask, wchar_t letter) const { return do_is(mask, letter); }
+	const wchar_t *is(const wchar_t *first, const wchar_t *last, short *masks) const { return do_is(first, last, masks); }
+	const wchar_t *scan_is(short mask, const wchar_t *first, const wchar_t *last) const { return do_scan_is(mask, first, last); }
+	const wchar_t *scan_not(short mask, const wchar_t *first, const wchar_t *last) const { return do_scan_not(mask, first, last); }
+	wchar_t tolower(wchar_t letter) const { return do_tolower(letter); }
+	const wchar_t *tolower(wchar_t *first, const wchar_t *last) const { return do_tolower(first, last); }
+	wchar_t toupper(wchar_t letter) const { return do_toupper(letter); }
+	const wchar_t *toupper(wchar_t *first, const wchar_t *last) const { return do_toupper(first, last); }
+	wchar_t widen(char letter) const { return do_widen(letter); }
+	const char *widen(const char *first, const char *last, wchar_t *to) const { return do_widen(first, last, to); }
+	char narrow(wchar_t letter, char other = 0) const { return do_narrow(letter, other); }
+	const wchar_t *narrow(const wchar_t *first, const wchar_t *last, char other, char *to) const { return do_narrow(first, last, other, to); }
+	static size_t __cdecl _Getcat() { return locale::ctype; }
+	virtual ~ctype();
+
+protected:
+	void _Init(const _Locinfo &from)
+	{
+		how_ = from._Getctype();
+		codes_ = from._Getcvt();
+	}
+	virtual bool do_is(short mask, wchar_t letter) const;
+	virtual const wchar_t *do_is(const wchar_t *first, const wchar_t *last, short *masks) const;
+	virtual const wchar_t *do_scan_is(short mask, const wchar_t *first, const wchar_t *last) const
+	{
+		while (first != last && !is(mask, *first))
+			++first;
+		return first;
+	}
+	virtual const wchar_t *do_scan_not(short mask, const wchar_t *first, const wchar_t *last) const
+	{
+		while (first != last && is(mask, *first))
+			++first;
+		return first;
+	}
+	virtual wchar_t do_tolower(wchar_t letter) const;
+	virtual const wchar_t *do_tolower(wchar_t *first, const wchar_t *last) const;
+	virtual wchar_t do_toupper(wchar_t letter) const;
+	virtual const wchar_t *do_toupper(wchar_t *first, const wchar_t *last) const;
+	virtual wchar_t do_widen(char letter) const
+	{
+		mbstate_t state = 0;
+		wchar_t wide;
+		return _Mbrtowc(&wide, &letter, 1, &state, &codes_) < 0 ? static_cast<unsigned char>(letter) : wide;
+	}
+	virtual const char *do_widen(const char *first, const char *last, wchar_t *to) const
+	{
+		for (; first != last; ++first)
+			*to++ = do_widen(*first);
+		return first;
+	}
+	virtual char do_narrow(wchar_t letter, char other) const
+	{
+		mbstate_t state = 0;
+		char bytes[8];
+		return _Wcrtomb(bytes, letter, &state, &codes_) == 1 ? bytes[0] : other;
+	}
+	virtual const wchar_t *do_narrow(const wchar_t *first, const wchar_t *last, char other, char *to) const
+	{
+		for (; first != last; ++first)
+			*to++ = do_narrow(*first, other);
+		return first;
+	}
+
+private:
+	_Ctypevec how_;
+	_Cvtvec codes_;
+};
+
+inline int raven_order(const char *first, const char *last, const char *other, const char *other_last, const _Collvec *how)
+{
+	return _Strcoll(first, last, other, other_last, how);
+}
+inline int raven_order(const wchar_t *first, const wchar_t *last, const wchar_t *other, const wchar_t *other_last, const _Collvec *)
+{
+	return raven_wide_order(first, last, other, other_last);
+}
+inline size_t raven_key(char *to, char *to_last, const char *first, const char *last, const _Collvec *how) { return _Strxfrm(to, to_last, first, last, how); }
+inline size_t raven_key(wchar_t *to, wchar_t *to_last, const wchar_t *first, const wchar_t *last, const _Collvec *)
+{
+	return raven_wide_key(to, to_last, first, last);
+}
