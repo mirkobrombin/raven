@@ -157,3 +157,62 @@ static void number(const char *name, N value, int flags, int precision, int widt
 	to << value;
 	note("%s %x %d %d [%s] %d %d", name, flags, precision, width, to.str().c_str(), int(to.width()), to.rdstate());
 }
+
+static void numbers()
+{
+	static const int kinds[] = { ios_base::dec, ios_base::hex | ios_base::showbase, ios_base::oct | ios_base::showbase | ios_base::uppercase,
+		ios_base::hex | ios_base::uppercase | ios_base::showbase | ios_base::internal, ios_base::dec | ios_base::showpos | ios_base::left,
+		ios_base::dec | ios_base::showpos | ios_base::internal, 0 };
+	for (const int kind : kinds) {
+		number("int", 12345, kind, 6, 10, '*');
+		number("minus", -77, kind, 6, 8, '.');
+		number("zero", 0, kind, 6, 0, ' ');
+		number("unsigned", 4000000000u, kind, 6, 14, '_');
+		number("short", short(-3), kind, 6, 0, ' ');
+		number("long", -2147483647L - 1, kind, 6, 13, ' ');
+		number("bool", true, kind | ios_base::boolalpha, 6, 6, '~');
+	}
+	static const double values[] = { 0, 1, -1.5, 3.14159265358979, 1234567.891, 1e-7, 6.02e23, 1e100, -0.000123456, 100, 0.5 };
+	static const int forms[] = { 0, ios_base::fixed, ios_base::scientific, ios_base::showpoint, ios_base::scientific | ios_base::uppercase,
+		ios_base::fixed | ios_base::showpos | ios_base::internal, ios_base::uppercase | ios_base::left };
+	for (const int form : forms)
+		for (const double value : values) {
+			number("double", value, form, 6, 0, ' ');
+			number("double", value, form, 0, 12, '#');
+			number("double", value, form, 12, 5, '#');
+		}
+	number("many", 1.0 / 3, ios_base::fixed, 40, 0, ' ');
+	number("many", 1.0 / 3, 0, 40, 0, ' ');
+	number("float", 0.1f, 0, 9, 0, ' ');
+	const double zero = 0;
+	number("infinite", 1 / zero, 0, 6, 0, ' ');
+	number("infinite", -1 / zero, ios_base::fixed, 6, 12, ' ');
+	number("text", "abc", ios_base::left, 6, 6, '.');
+	number("text", "abc", 0, 6, 6, '.');
+	number("text", "abcdef", 0, 6, 3, '.');
+	number("letter", 'c', 0, 6, 4, '.');
+	number("string", string("str"), ios_base::internal, 6, 6, '.');
+	wostringstream wide;
+	wide.width(9);
+	wide.fill(L'.');
+	wide << -1234;
+	wide << L" and " << 2.5;
+	string narrow;
+	for (size_t at = 0; at < wide.str().size(); ++at)
+		narrow += char(wide.str()[at]);
+	note("wide %s", narrow.c_str());
+}
+
+template <class N>
+static void reads(const char *name, const char *text, int flags, const char *format)
+{
+	istringstream from((string(text)));
+	from.flags(flags);
+	N value = N(99);
+	from >> value;
+	char shown[64];
+	_snprintf(shown, sizeof shown, format, value);
+	const int state = from.rdstate();
+	from.clear();
+	note("%s %x [%s] %s state %d next %d", name, flags, text, shown, state, from.get());
+}
