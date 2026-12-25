@@ -190,3 +190,27 @@ extern const IWMReaderTimecodeVtbl timecode_table;
 HRESULT make_sync_reader(IWMSyncReader **out);
 HRESULT make_reader(IWMReader **out);
 HRESULT make_editor(IWMMetadataEditor **out);
+
+/* Copies a text to the program: its length with the zero goes to `room` either way. */
+static inline HRESULT give_text(const WCHAR *text, WCHAR *to, DWORD *room)
+{
+	const DWORD size = lstrlenW(text) + 1, given = room ? *room : 0;
+	if (!room)
+		return E_INVALIDARG;
+	*room = size;
+	if (!to)
+		return S_OK;
+	if (given < size)
+		return NS_E_SDK_BUFFERTOOSMALL;
+	memcpy(to, text, size * sizeof *text);
+	return S_OK;
+}
+
+static inline WCHAR *copy_text(const WCHAR *text)
+{
+	const SIZE_T size = (lstrlenW(text) + 1) * sizeof *text;
+	WCHAR *const made = LocalAlloc(LMEM_FIXED, size);
+	if (made)
+		memcpy(made, text, size);
+	return made;
+}
