@@ -443,3 +443,71 @@ MCIERROR film_command(film *self, UINT message, DWORD_PTR flags, void *params)
 		mciDriverNotify((HWND)((const MCI_GENERIC_PARMS *)params)->dwCallback, self->id, MCI_NOTIFY_SUCCESSFUL);
 	return result;
 }
+
+static MCIERROR open_element(film *self, DWORD_PTR flags, const MCI_DGV_OPEN_PARMSW *params)
+{
+	const WCHAR *const path = flags & MCI_OPEN_ELEMENT && params ? params->lpstrElementName : NULL;
+	const HWND parent = flags & MCI_DGV_OPEN_PARENT ? params->hWndParent : NULL;
+	if (flags & MCI_OPEN_ELEMENT_ID)
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	const MCIERROR result = film_open(self, path && *path ? path : NULL, parent, flags & MCI_DGV_OPEN_WS ? params->dwStyle : WS_OVERLAPPEDWINDOW);
+	if (!result && flags & MCI_NOTIFY)
+		mciDriverNotify((HWND)params->dwCallback, self->id, MCI_NOTIFY_SUCCESSFUL);
+	return result;
+}
+
+__declspec(dllexport) LRESULT WINAPI DriverProc(DWORD_PTR id, HDRVR driver, UINT message, LPARAM first, LPARAM second)
+{
+	film *const self = (film *)id;
+	switch (message) {
+	case DRV_LOAD:
+	case DRV_FREE:
+	case DRV_ENABLE:
+	case DRV_DISABLE:
+		return 1;
+	case DRV_OPEN: {
+		MCI_OPEN_DRIVER_PARMS *const about = (MCI_OPEN_DRIVER_PARMS *)second;
+		film *const made = LocalAlloc(LPTR, sizeof *made);
+		if (made && about) {
+			made->id = about->wDeviceID;
+			about->wCustomCommandTable = MCI_NO_COMMAND_TABLE;
+			about->wType = MCI_DEVTYPE_DIGITAL_VIDEO;
+		}
+		return (LRESULT)made;
+	}
+	case DRV_CLOSE:
+		if (self) {
+			film_close(self);
+			LocalFree(self);
+		}
+		return 1;
+	case DRV_QUERYCONFIGURE:
+	case DRV_CONFIGURE:
+		return 0;
+	case MCI_OPEN_DRIVER:
+		return self ? open_element(self, (DWORD_PTR)first, (const MCI_DGV_OPEN_PARMSW *)second) : MCIERR_INVALID_DEVICE_ID;
+	case MCI_CLOSE_DRIVER: {
+		if (!self)
+			return MCIERR_INVALID_DEVICE_ID;
+		const MCIDEVICEID was = self->id;
+		if (self->control)
+			film_send(self, MCI_CLOSE_DRIVER, 0, NULL);
+		film_close(self);
+		self->id = was;
+		if (first & MCI_NOTIFY && second)
+			mciDriverNotify((HWND)((const MCI_GENERIC_PARMS *)second)->dwCallback, was, MCI_NOTIFY_SUCCESSFUL);
+		return 0;
+	}
+	}
+	if (message >= DRV_MCI_FIRST && message <= DRV_MCI_LAST)
+		return self ? film_send(self, message, (DWORD_PTR)first, (void *)second) : MCIERR_INVALID_DEVICE_ID;
+	return DefDriverProc(id, driver, message, first, second);
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
