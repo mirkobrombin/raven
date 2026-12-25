@@ -381,3 +381,98 @@ static HRESULT WINAPI connection_Open(_ADOConnection *face, BSTR text, BSTR user
 {
 	return connection_open((connection *)face, text, user, password);
 }
+
+static HRESULT WINAPI connection_get_Errors(_ADOConnection *face, ADOErrors **out)
+{
+	connection *const self = (connection *)face;
+	if (!out)
+		return E_POINTER;
+	object_add(&self->errors);
+	*out = (ADOErrors *)&self->errors;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_get_DefaultDatabase(_ADOConnection *face, BSTR *out)
+{
+	connection *const self = (connection *)face;
+	DBPROPID id = DBPROP_CURRENTCATALOG;
+	const DBPROPIDSET wanted = {&id, 1, DBPROPSET_DATASOURCE};
+	IDBProperties *properties;
+	DBPROPSET *sets = NULL;
+	ULONG count = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->source && SUCCEEDED(IDBInitialize_QueryInterface(self->source, &IID_IDBProperties, (void **)&properties))) {
+		IDBProperties_GetProperties(properties, 1, &wanted, &count, &sets);
+		IDBProperties_Release(properties);
+		if (count && sets->cProperties) {
+			if (V_VT(&sets->rgProperties->vValue) == VT_BSTR)
+				*out = text_of(V_BSTR(&sets->rgProperties->vValue));
+			VariantClear(&sets->rgProperties->vValue);
+			CoTaskMemFree(sets->rgProperties);
+		}
+		CoTaskMemFree(sets);
+	}
+	return *out ? S_OK : give_text(self->database, out);
+}
+
+static HRESULT WINAPI connection_put_DefaultDatabase(_ADOConnection *face, BSTR name)
+{
+	connection *const self = (connection *)face;
+	const HRESULT status = set_text(&self->database, name);
+	if (SUCCEEDED(status) && self->source)
+		set_property(self->source, &DBPROPSET_DATASOURCE, DBPROP_CURRENTCATALOG, VT_BSTR, 0, self->database);
+	return status;
+}
+
+static HRESULT WINAPI connection_get_IsolationLevel(_ADOConnection *face, IsolationLevelEnum *out)
+{
+	return give_number(((connection *)face)->isolation, (LONG *)out);
+}
+
+static HRESULT WINAPI connection_put_IsolationLevel(_ADOConnection *face, IsolationLevelEnum level)
+{
+	((connection *)face)->isolation = level;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_get_Attributes(_ADOConnection *face, long *out) { return give_number(((connection *)face)->attributes, out); }
+
+static HRESULT WINAPI connection_put_Attributes(_ADOConnection *face, long attributes)
+{
+	if (attributes & ~(adXactCommitRetaining | adXactAbortRetaining))
+		return fail(adErrInvalidArgument);
+	((connection *)face)->attributes = attributes;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_get_CursorLocation(_ADOConnection *face, CursorLocationEnum *out)
+{
+	return give_number(((connection *)face)->location, (LONG *)out);
+}
+
+static HRESULT WINAPI connection_put_CursorLocation(_ADOConnection *face, CursorLocationEnum location)
+{
+	if (location < adUseNone || location > adUseClient)
+		return fail(adErrInvalidArgument);
+	((connection *)face)->location = location;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_get_Mode(_ADOConnection *face, ConnectModeEnum *out) { return give_number(((connection *)face)->mode, (LONG *)out); }
+
+static HRESULT WINAPI connection_put_Mode(_ADOConnection *face, ConnectModeEnum mode)
+{
+	connection *const self = (connection *)face;
+	if (self->session)
+		return fail(adErrObjectOpen);
+	self->mode = mode;
+	return S_OK;
+}
+
+static HRESULT WINAPI connection_get_Provider(_ADOConnection *face, BSTR *out)
+{
+	const connection *const self = (connection *)face;
+	return give_text(self->provider ? self->provider : L"MSDASQL", out);
+}
