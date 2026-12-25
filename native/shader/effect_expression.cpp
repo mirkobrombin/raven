@@ -566,3 +566,95 @@ public:
 		const std::vector<Chunk> chunks{chunk("CTAB", constant_table(0x46580400, "tx")), chunk("CLI4", numbers), chunk("FXLC", code)};
 		return container(chunks);
 	}
+
+private:
+	std::vector<uint32_t> literal_words;
+	bool pack_rows;
+
+	static Chunk chunk(const char *tag, const std::vector<uint32_t> &words)
+	{
+		Chunk result;
+		std::memcpy(result.tag.data(), tag, 4);
+		result.data.resize(words.size() * 4);
+		std::memcpy(result.data.data(), words.data(), result.data.size());
+		return result;
+	}
+
+	// What a program gives is known by the operation that makes it, so a whole number comes from one that makes whole numbers.
+	void give(const Source &from, const Source &to)
+	{
+		if (from.kind == Scalar::integer)
+			emit(op_iadd, {from, literal_of(0, Scalar::integer)}, to);
+		else if (from.kind == Scalar::unsigned_integer)
+			emit(op_udiv, {from, literal_of(1, Scalar::unsigned_integer)}, to);
+		else
+			emit(op_mov, {made(from, Scalar::floating)}, to);
+	}
+
+	bool by_columns(const Type &type) const override { return type.shape == Type::Shape::matrix && !type.row_major && !pack_rows; }
+
+	Scalar kind_of(const Type &type) const override
+	{
+		return type.scalar == Scalar::boolean || type.scalar == Scalar::integer || type.scalar == Scalar::unsigned_integer ? type.scalar : Scalar::floating;
+	}
+
+	// ---- numbers ----
+
+	Source literal_of(double value, Scalar kind)
+	{
+		const uint32_t bits = kind == Scalar::floating ? std::bit_cast<uint32_t>(float(value)) : uint32_t(int64_t(value));
+		uint32_t at = 0;
+		while (at < literal_words.size() && literal_words[at] != bits)
+			++at;
+		if (at == literal_words.size())
+			literal_words.push_back(bits);
+		return {literal, at, none, 0, kind, value};
+	}
+
+	Source number(double value) override { return literal_of(value, Scalar::floating); }
+
+	Source typed(Operation operation, const std::vector<Source> &inputs, Scalar kind)
+	{
+		Source result = compute(operation, inputs);
+		result.kind = kind;
+		return result;
+	}
+
+	Source made(const Source &part, Scalar wanted) override
+	{
+		const Scalar kind = kind_of(Type::make_scalar(wanted));
+		if (part.kind == kind)
+			return part;
+		if (part.table == literal)
+			return literal_of(kind == Scalar::boolean ? part.value != 0 : kind == Scalar::floating ? part.value : std::trunc(part.value), kind);
+		const bool from_float = part.kind == Scalar::floating, from_bool = part.kind == Scalar::boolean;
+		if (kind == Scalar::floating)
+			return typed(from_bool ? op_btof : part.kind == Scalar::integer ? op_itof : op_utof, {part}, kind);
+		if (kind == Scalar::boolean)
+			return typed(from_float ? op_ftob : op_itob, {part}, kind);
+		if (from_float || from_bool)
+			return typed(from_bool ? op_btoi : kind == Scalar::integer ? op_ftoi : op_ftou, {part}, kind);
+		Source same = part;
+		same.kind = kind;
+		return same;
+	}
+
+	static Scalar common(const std::vector<Source> &values)
+	{
+		const auto any = [&](Scalar kind) { return std::any_of(values.begin(), values.end(), [&](const Source &value) { return value.kind == kind; }); };
+		return any(Scalar::floating) ? Scalar::floating : any(Scalar::unsigned_integer) ? Scalar::unsigned_integer : Scalar::integer;
+	}
+
+	std::vector<Source> all_made(std::vector<Source> values, Scalar kind)
+	{
+		for (auto &value : values)
+			value = made(value, kind);
+		return values;
+	}
+
+	// An operation on numbers of one kind: the kind they have in common chooses it.
+	Source alike(const std::vector<Source> &values, Operation floating, Operation integer, Operation natural)
+	{
+		const Scalar kind = common(values);
+		return typed(kind == Scalar::floating ? floating : kind == Scalar::integer ? integer : natural, all_made(values, kind), kind);
+	}
