@@ -1065,3 +1065,94 @@ static HRESULT remove_option(object *self, VARIANT *args, int count, VARIANT *ou
 	}
 	return S_OK;
 }
+
+static HRESULT select_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	if (is_missing(args, count, 0))
+		return E_INVALIDARG;
+	if (args[0].vt == VT_BSTR) {
+		node *one;
+		for (one = of(self)->first; one; one = node_after(one, of(self)))
+			if (is_tag(one, L"option") && ((attribute_of(one, L"id") && !lstrcmpiW(attribute_of(one, L"id"), args[0].bstrVal)) ||
+				(attribute_of(one, L"name") && !lstrcmpiW(attribute_of(one, L"name"), args[0].bstrVal))))
+				return give_node(out, one);
+		return give_object(out, NULL);
+	}
+	return give_node(out, select_option(of(self), number_of(args, -1)));
+}
+
+static HRESULT select_tags(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : SysAllocString(L"");
+	const HRESULT status = give_matches(out, of(self), match_tag, name, TRUE);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT select_enumerate(object *self, VARIANT *out)
+{
+	const int length = select_length(of(self));
+	VARIANT *const values = allocate((length + 1) * sizeof *values);
+	int index;
+	if (!values)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < length; ++index)
+		give_node(values + index, select_option(of(self), index));
+	return give_enumerator(out, values, length);
+}
+
+const member select_members[] = {
+	{L"type", get_type},
+	{L"value", get_value, put_value},
+	{L"options", get_options},
+	{L"selectedIndex", get_index, put_index},
+	{L"length", get_select_length, put_select_length},
+	{L"add", .call = add_option},
+	{L"remove", .call = remove_option},
+	{L"item", .call = select_item},
+	{L"tags", .call = select_tags},
+	{L"_newEnum", select_enumerate},
+	{L"form", get_form},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"size", .attribute = L"size", .kind = AS_NUMBER},
+	{L"multiple", .attribute = L"multiple", .kind = AS_FLAG},
+	{0}};
+
+static HRESULT get_option_text(object *self, VARIANT *out)
+{
+	builder text = {0};
+	option_text(of(self), &text);
+	out->vt = VT_BSTR;
+	out->bstrVal = take_string(&text);
+	return S_OK;
+}
+
+static HRESULT put_option_text(object *self, VARIANT *value) { return object_write_name(self, L"textContent", value); }
+static HRESULT get_selected(object *self, VARIANT *out) { return give_flag(out, option_chosen(of(self))); }
+
+static HRESULT put_selected(object *self, VARIANT *value)
+{
+	choose_option(of(self), flag_of(value));
+	return S_OK;
+}
+
+static HRESULT get_option_index(object *self, VARIANT *out) { return give_number(out, option_index(of(self))); }
+
+const member option_members[] = {
+	{L"text", get_option_text, put_option_text},
+	{L"value", get_value, put_value},
+	{L"selected", get_selected, put_selected},
+	{L"defaultSelected", .attribute = L"selected", .kind = AS_FLAG},
+	{L"index", get_option_index},
+	{L"form", get_form},
+	{L"label", .attribute = L"label", .kind = AS_TEXT},
+	{0}};
+
+/* ---- forms as objects ---- */
+
+static BOOL match_field(const node *one, const WCHAR *what)
+{
+	return one->type == NODE_ELEMENT && ((one->tag->flags & TAG_FIELD && !has_type(one, L"image")) || is_tag(one, L"fieldset") || is_tag(one, L"object"));
+}
+
+static HRESULT form_elements(object *self, VARIANT *out) { return give_matches(out, of(self), match_field, NULL, TRUE); }
