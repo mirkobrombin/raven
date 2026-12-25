@@ -231,3 +231,85 @@ static HRESULT save_coded(writer *out, const picture *from, D3DXIMAGE_FILEFORMAT
 	FREE(rows);
 	return result;
 }
+
+/* DDS holds every level of every kind of texture in its own format. */
+static void put_dds_header(writer *out, const picture *first, UINT levels, D3DRESOURCETYPE kind)
+{
+	const pixel_format *const format = first->format;
+	DWORD header[32] = {0x20534444, 124, 0x1007, first->height, first->width};
+	const BOOL block = format->kind == PIXEL_BLOCK, cube = kind == D3DRTYPE_CUBETEXTURE, volume = kind == D3DRTYPE_VOLUMETEXTURE;
+	const UINT pitch = row_bytes(format, first->width);
+	header[2] |= block ? 0x80000 : 8;
+	header[5] = block ? pitch * row_count(format, first->height) : pitch;
+	header[19] = 32;
+	header[27] = 0x1000;
+	if (levels > 1) {
+		header[2] |= 0x20000;
+		header[7] = levels;
+		header[27] |= 0x400008;
+	}
+	if (volume) {
+		header[2] |= 0x800000;
+		header[6] = first->depth;
+		header[28] = 0x200000;
+		header[27] |= 8;
+	}
+	if (cube) {
+		header[28] = 0xfe00;
+		header[27] |= 8;
+	}
+	const BOOL wide = format->bytes > 4 || format->id == D3DFMT_Q16W16V16U16;
+	if (format->kind == PIXEL_INDEXED) {
+		header[20] = 0x20;
+		header[22] = 8;
+	} else if ((format->kind == PIXEL_PLAIN || format->kind == PIXEL_GRAY) && !wide) {
+		const BOOL only_alpha = format->id == D3DFMT_A8;
+		header[20] = only_alpha ? 2 : (format->is_signed ? 0x80000 : format->kind == PIXEL_GRAY ? 0x20000 : 0x40) | (format->bits[0] ? 1 : 0);
+		header[22] = format->bytes * 8;
+		static const BYTE places[4] = {26, 23, 24, 25};
+		for (int channel = 0; channel < 4; ++channel)
+			if (format->bits[channel])
+				header[places[channel]] = ((1u << format->bits[channel]) - 1) << format->shifts[channel];
+	} else {
+		header[20] = 4;
+		header[21] = format->id;
+	}
+	put(out, header, sizeof header);
+	if (format->kind == PIXEL_INDEXED) {
+		static const PALETTEENTRY none[256];
+		put(out, first->palette ? first->palette : none, sizeof none);
+	}
+}
+
+static void put_level(writer *out, const picture *from)
+{
+	const UINT unit = from->format->kind == PIXEL_BLOCK ? 4 : 1, bytes = row_bytes(from->format, from->width);
+	for (UINT z = 0; z < from->depth; ++z)
+		for (UINT row = 0; row < row_count(from->format, from->height); ++row)
+			put(out, from->bits + (size_t)(from->z + z) * from->slice_pitch + (size_t)(from->y / unit + row) * from->row_pitch +
+				row_bytes(from->format, from->x), bytes);
+}
+
+HRESULT save_pictures(ID3DXBuffer **buffer, D3DXIMAGE_FILEFORMAT kind, const picture *pictures, UINT levels, D3DRESOURCETYPE type)
+{
+	writer out = {NULL};
+	HRESULT result = D3DERR_INVALIDCALL;
+	if (kind == D3DXIFF_DDS) {
+		put_dds_header(&out, pictures, levels, type);
+		for (UINT index = 0; index < levels * (type == D3DRTYPE_CUBETEXTURE ? 6 : 1); ++index)
+			put_level(&out, pictures + index);
+		result = S_OK;
+	} else if (kind == D3DXIFF_BMP || kind == D3DXIFF_DIB)
+		result = save_bitmap(&out, pictures, kind == D3DXIFF_DIB);
+	else if (kind == D3DXIFF_TGA)
+		result = save_targa(&out, pictures);
+	else if (kind == D3DXIFF_PPM || kind == D3DXIFF_PFM || kind == D3DXIFF_HDR)
+		result = save_floats(&out, pictures, kind);
+	else if (kind == D3DXIFF_JPG || kind == D3DXIFF_PNG)
+		result = save_coded(&out, pictures, kind);
+	if (FAILED(result)) {
+		FREE(out.data);
+		return result;
+	}
+	return finish(&out, buffer);
+}
