@@ -275,3 +275,101 @@ void short_name(ApiCall &call, bool wide)
 	call.store<uint32_t>(call[4], parts && letters);
 	call.ret(1);
 }
+
+void register_texts(const Rare &rare)
+{
+	rare.registry.add("FoldStringA", 5, [rare](ApiCall &call) {
+		const int32_t length = call.i32(2), room = call.i32(4);
+		if (!call[1] || !length || length < -1 || room < 0 || (room && !call[3])) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const auto bytes = length < 0 ? std::vector<uint8_t>() : call.read(call[1], uint32_t(length));
+		auto text = from_ansi(length < 0 ? call.narrow(call[1]) : std::string(bytes.begin(), bytes.end()), system_ansi_page());
+		if (length < 0)
+			text += u'\0';
+		const size_t most = text.size() * 4 + 4;
+		auto inner = call.with({0});
+		std::vector<uint8_t> source(text.size() * 2);
+		std::memcpy(source.data(), text.data(), source.size());
+		const uint64_t from = inner.lend(std::move(source)), to = inner.lend(std::vector<uint8_t>(most * 2));
+		auto fold = inner.with({call[0], from, text.size(), to, most});
+		rare.registry.handler("FoldStringW")(fold);
+		if (!fold.result)
+			return call.ret(0);
+		std::u16string folded(size_t(fold.result), u'\0');
+		std::memcpy(folded.data(), fold.lent(to).data(), folded.size() * 2);
+		const auto narrow = to_ansi(folded, system_ansi_page());
+		if (room && size_t(room) < narrow.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		if (room)
+			call.write(call[3], {reinterpret_cast<const uint8_t *>(narrow.data()), narrow.size()});
+		call.ret(narrow.size());
+	});
+	// IdnToNameprepUnicode(flags, name, length, output, room): the letters names of machines are compared by.
+	rare.registry.add("IdnToNameprepUnicode", 5, [](ApiCall &call) {
+		const int32_t length = call.i32(2), room = call.i32(4);
+		if (!call[1] || !length || length < -1 || room < 0 || (room && !call[3])) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		std::u16string text;
+		if (length < 0) {
+			text = call.wide(call[1]) + u'\0';
+		} else {
+			const auto bytes = call.read(call[1], size_t(length) * 2);
+			text.resize(size_t(length));
+			std::memcpy(text.data(), bytes.data(), bytes.size());
+		}
+		// A name of plain letters stays as it is, capitals too.
+		const bool plain = std::all_of(text.begin(), text.end(), [](char16_t letter) { return letter < 0x80; });
+		if (!plain)
+			for (auto &letter : text)
+				letter = fold_case(letter);
+		const auto made = plain ? std::optional(text) : normalize_unicode(text, true, true);
+		if (!made) {
+			call.fail(123);  // ERROR_INVALID_NAME
+			return;
+		}
+		if (room && size_t(room) < made->size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		if (room)
+			call.write(call[3], {reinterpret_cast<const uint8_t *>(made->data()), made->size() * 2});
+		call.ret(made->size());
+	});
+	for (const bool wide : {true, false}) {
+		rare.registry.add(wide ? "DnsHostnameToComputerNameW" : "DnsHostnameToComputerNameA", 3, [wide](ApiCall &call) { computer_name(call, wide); });
+		rare.registry.add(wide ? "CheckNameLegalDOS8Dot3W" : "CheckNameLegalDOS8Dot3A", 5, [wide](ApiCall &call) { short_name(call, wide); });
+		rare.registry.add(wide ? "SetEnvironmentStringsW" : "SetEnvironmentStringsA", 1, [rare, wide](ApiCall &call) { set_environment(rare, call, wide); });
+	}
+	// The name of the machine is the host's.
+	for (const auto &[name, words] : {std::pair{"SetComputerNameA", 1U}, std::pair{"SetComputerNameW", 1U}, std::pair{"SetComputerNameExA", 2U}})
+		rare.refuse(name, words, error_access_denied);
+	rare.registry.add("GetVolumePathNamesForVolumeNameA", 4, [rare](ApiCall &call) {
+		constexpr uint32_t most = 512;
+		const auto name = from_ansi(call.narrow(call[0]), system_ansi_page());
+		auto inner = call.with({0});
+		std::vector<uint8_t> text((name.size() + 1) * 2, 0);
+		std::memcpy(text.data(), name.data(), name.size() * 2);
+		const uint64_t from = inner.lend(std::move(text)), to = inner.lend(std::vector<uint8_t>(most * 2)), size = inner.lend(std::vector<uint8_t>(4));
+		auto ask = inner.with({from, to, most, size});
+		rare.registry.handler("GetVolumePathNamesForVolumeNameW")(ask);
+		if (!ask.result)
+			return call.ret(0);
+		uint32_t length;
+		std::memcpy(&length, ask.lent(size).data(), 4);
+		std::u16string paths(std::min(length, most), u'\0');
+		std::memcpy(paths.data(), ask.lent(to).data(), paths.size() * 2);
+		const auto narrow = to_ansi(paths, system_ansi_page());
+		if (call[3])
+			call.store<uint32_t>(call[3], uint32_t(narrow.size()));
+		if (call.u32(2) < narrow.size()) {
+			call.fail(234);
+			return;
+		}
+		call.write(call[1], {reinterpret_cast<const uint8_t *>(narrow.data()), narrow.size()});
+		call.ret(1);
