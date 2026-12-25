@@ -1439,6 +1439,7 @@
         "native/guest/raven-itss/protocol.c",
         "native/guest/raven-itss/storage.c",
         "native/guest/raven-jscript/host_safety.h",
+        "native/guest/raven-mcifilm/commands.c",
         "native/guest/raven-mfplay/item.c",
         "native/guest/raven-mfplay/mfplay.h",
         "native/guest/raven-mfplay/player.c",
