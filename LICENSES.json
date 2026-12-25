@@ -1459,6 +1459,7 @@
         "native/guest/raven-small/dhcpcsvc6.c",
         "native/guest/raven-small/dsrole.def",
         "native/guest/raven-small/empty.c",
+        "native/guest/raven-small/faultrep.c",
         "native/guest/raven-small/fltlib.c",
         "native/guest/raven-small/fwpuclnt.c",
         "native/guest/raven-small/logoncli.def",
