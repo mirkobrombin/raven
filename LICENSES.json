@@ -1305,6 +1305,7 @@
         "native/guest/raven-msctf/category.c",
         "native/guest/raven-msctf/common.c",
         "native/guest/raven-msctf/compartment.c",
+        "native/guest/raven-msctf/composition.c",
         "native/guest/raven-msdasql/accessor.c",
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
