@@ -150,3 +150,78 @@ static HRESULT submit_whole(xact_wave *self, const BYTE *data, UINT32 offset)
 	}
 	return VOICE(self, SubmitSourceBuffer, &buffer, wma ? &packets : NULL);
 }
+
+static void end_wave(xact_wave *self)
+{
+	const BOOL played = self->state & (XACT_PLAYING | XACT_STOPPING);
+	if (self->state & XACT_STOPPED)
+		return;
+	self->state = XACT_STOPPED | (self->state & XACT_PAUSED);
+	VOICE(self, Stop, 0, XAUDIO2_COMMIT_NOW);
+	VOICE(self, FlushSourceBuffers);
+	if (played)
+		tell_wave(self, NOTICE_WAVE_STOP);
+}
+
+/* The sectors of the file that hold the next piece. Where the wave is counts samples, and a piece whole blocks of them. */
+static void begin_reading(xact_wave *self)
+{
+	wave_reading *const reading = self->reading;
+	const xact_entry *const entry = &self->source.entry;
+	wave_piece *const piece = reading->pieces + reading->next % PIECES;
+	UINT32 from = 0, bytes = entry->play.length;
+	if (!reading->whole) {
+		const UINT32 block = block_bytes(entry->format);
+		from = reading->at / block_samples(entry->format) * block;
+		bytes = min(reading->piece_size, entry->play.length - min(from, entry->play.length));
+		bytes -= bytes % block;
+	}
+	const UINT64 place = (UINT64)self->source.file_offset + from;
+	reading->lead = (UINT32)(place % SECTOR);
+	reading->wanted = bytes;
+	const UINT32 size = (reading->lead + bytes + SECTOR - 1) / SECTOR * SECTOR;
+	const HANDLE told = reading->state.hEvent;
+	if (!bytes || (!piece->memory && !(piece->memory = VirtualAlloc(NULL, (reading->whole ? bytes : reading->piece_size) + 2 * SECTOR, MEM_COMMIT, PAGE_READWRITE)))) {
+		reading->finished = TRUE;
+		InterlockedExchange(&self->ended, TRUE);
+		return;
+	}
+	reading->state = (OVERLAPPED){.Offset = (DWORD)(place - reading->lead), .OffsetHigh = (DWORD)((place - reading->lead) >> 32), .hEvent = told};
+	ResetEvent(told);
+	DWORD done;
+	if (self->engine->read_file(self->source.file, piece->memory, size, &done, &reading->state) || GetLastError() == ERROR_IO_PENDING)
+		reading->under_way = TRUE;
+	else {
+		reading->finished = TRUE;
+		InterlockedExchange(&self->ended, TRUE);
+	}
+}
+
+static HRESULT submit_piece(xact_wave *self, const BYTE *data)
+{
+	wave_reading *const reading = self->reading;
+	const xact_entry *const entry = &self->source.entry;
+	const UINT32 each = block_samples(entry->format), first = reading->at / each * each, length = wave_length(entry);
+	UINT32 start, end, last = first + reading->wanted / block_bytes(entry->format) * each;
+	loop_of(entry, &start, &end);
+	if (!self->loops_left || reading->at >= end)
+		end = length;
+	XAUDIO2_BUFFER buffer = {.pAudioData = data, .AudioBytes = reading->wanted, .PlayBegin = reading->at - first};
+	if (last > end)
+		last = end;
+	/* A file that ends before the wave should does end it. */
+	const BOOL short_file = reading->wanted < reading->piece_size && last < end;
+	buffer.PlayLength = last - reading->at;
+	reading->at = last;
+	if (last == end || short_file) {
+		if (self->loops_left) {
+			reading->at = start;
+			if (self->loops_left != XACT_FOREVER)
+				--self->loops_left;
+		} else {
+			reading->finished = TRUE;
+			buffer.Flags = XAUDIO2_END_OF_STREAM;
+		}
+	}
+	return VOICE(self, SubmitSourceBuffer, &buffer, NULL);
+}
