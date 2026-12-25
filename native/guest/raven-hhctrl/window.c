@@ -344,3 +344,63 @@ static void place_parts(help_window *self)
 }
 
 /* ---- the buttons ---- */
+
+static const struct {
+	int id;
+	DWORD flag;
+	const WCHAR *text;
+	int action;
+} buttons[] = {{IDTB_EXPAND, HHWIN_BUTTON_EXPAND, L"Show", HHACT_EXPAND}, {IDTB_CONTRACT, HHWIN_BUTTON_EXPAND, L"Hide", HHACT_CONTRACT},
+	{IDTB_BACK, HHWIN_BUTTON_BACK, L"Back", HHACT_BACK}, {IDTB_FORWARD, HHWIN_BUTTON_FORWARD, L"Forward", HHACT_FORWARD},
+	{IDTB_STOP, HHWIN_BUTTON_STOP, L"Stop", HHACT_STOP}, {IDTB_REFRESH, HHWIN_BUTTON_REFRESH, L"Refresh", HHACT_REFRESH},
+	{IDTB_HOME, HHWIN_BUTTON_HOME, L"Home", HHACT_HOME}, {IDTB_SYNC, HHWIN_BUTTON_SYNC, L"Locate", HHACT_SYNC},
+	{IDTB_TOC_PREV, HHWIN_BUTTON_TOC_PREV, L"Previous", HHACT_TOC_PREV}, {IDTB_TOC_NEXT, HHWIN_BUTTON_TOC_NEXT, L"Next", HHACT_TOC_NEXT},
+	{IDTB_PRINT, HHWIN_BUTTON_PRINT, L"Print", HHACT_PRINT}, {IDTB_JUMP1, HHWIN_BUTTON_JUMP1, NULL, HHACT_JUMP1},
+	{IDTB_JUMP2, HHWIN_BUTTON_JUMP2, NULL, HHACT_JUMP2}};
+
+static void update_buttons(help_window *self)
+{
+	if (!self->bar)
+		return;
+	SendMessageW(self->bar, TB_HIDEBUTTON, IDTB_EXPAND, self->expanded || !self->navigation);
+	SendMessageW(self->bar, TB_HIDEBUTTON, IDTB_CONTRACT, !self->expanded || !self->navigation);
+	SendMessageW(self->bar, TB_AUTOSIZE, 0, 0);
+}
+
+static void create_bar(help_window *self)
+{
+	const HH_WINTYPE *const type = &self->type->wide;
+	const DWORD flags = type->fsValidMembers & HHWIN_PARAM_TB_FLAGS ? type->fsToolBarFlags : HHWIN_DEF_BUTTONS | HHWIN_BUTTON_FORWARD | HHWIN_BUTTON_HOME;
+	int index;
+	if (type->fsWinProperties & HHWIN_PROP_NO_TOOLBAR || !flags)
+		return;
+	self->bar = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL, WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_TOP, 0, 0, 0, 0, self->handle, NULL, module, NULL);
+	if (!self->bar)
+		return;
+	SendMessageW(self->bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+	SendMessageW(self->bar, WM_SETFONT, (WPARAM)self->font, FALSE);
+	for (index = 0; index < ARRAYSIZE(buttons); ++index) {
+		const WCHAR *const text = buttons[index].id == IDTB_JUMP1 ? type->pszJump1 : buttons[index].id == IDTB_JUMP2 ? type->pszJump2 : buttons[index].text;
+		TBBUTTON made = {I_IMAGENONE, buttons[index].id, TBSTATE_ENABLED, BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT};
+		if (!(flags & buttons[index].flag) || !text)
+			continue;
+		made.iString = (INT_PTR)text;
+		SendMessageW(self->bar, TB_ADDBUTTONSW, 1, (LPARAM)&made);
+	}
+	self->type->wide.hwndToolBar = self->type->plain.hwndToolBar = self->bar;
+}
+
+/* The next or the last page in the order of the contents. */
+static void step_contents(help_window *self, int by)
+{
+	const HTREEITEM item = TreeView_GetSelection(self->tree);
+	TVITEMW about = {TVIF_PARAM | TVIF_HANDLE, item};
+	LPARAM index;
+	if (!item || !TreeView_GetItem(self->tree, &about))
+		return;
+	for (index = about.lParam + by; index >= 0 && index < self->contents.count; index += by)
+		if (self->contents.entries[index].pages) {
+			go(self, self->contents.entries[index].pages);
+			return;
+		}
+}
