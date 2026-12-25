@@ -269,3 +269,88 @@ static BOOL show(driver_id *id, const search *about)
 	name_format(about->out);
 	return about->callback((HACMDRIVERID)id, about->out, about->instance, id->support);
 }
+
+/* The formats of a tag that a driver has; FALSE when the program has seen enough. */
+static BOOL list_tag(driver_id *id, const search *about, const ACMFORMATTAGDETAILSW *tag)
+{
+	if (about->flags & ACM_FORMATENUMF_SUGGEST) {
+		/* Only the one the driver would take itself. */
+		begin_format(about, 0, tag->dwFormatTag);
+		about->out->pwfx->wFormatTag = (WORD)tag->dwFormatTag;
+		const acm_suggestion ask = {sizeof ask, ACM_FORMATSUGGESTF_WFORMATTAG, (WAVEFORMATEX *)about->like, format_size(about->like), about->out->pwfx, about->out->cbwfx};
+		if (ask_driver(id, ACMDM_FORMAT_SUGGEST, &ask, 0) || ask_driver(id, ACMDM_FORMAT_DETAILS, about->out, ACM_FORMATDETAILSF_FORMAT))
+			return TRUE;
+		return !wanted(id, about) || show(id, about);
+	}
+	for (DWORD index = 0; index < tag->cStandardFormats; ++index) {
+		begin_format(about, index, tag->dwFormatTag);
+		if (!ask_driver(id, ACMDM_FORMAT_DETAILS, about->out, ACM_FORMATDETAILSF_INDEX) && wanted(id, about) && !show(id, about))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The driver that has the most formats of a tag, which is the one asked for the tag's when a program names none. */
+static driver_id *richest(DWORD tag)
+{
+	driver_id *best = NULL;
+	DWORD most = 0;
+	for (driver_id *id = first_driver(); id; id = next_driver(id)) {
+		ACMFORMATTAGDETAILSW about;
+		memset(&about, 0, sizeof about);
+		about.cbStruct = sizeof about, about.dwFormatTag = tag;
+		if (!id->disabled && !ask_driver(id, ACMDM_FORMATTAG_DETAILS, &about, ACM_FORMATTAGDETAILSF_FORMATTAG) && about.cStandardFormats > most)
+			most = about.cStandardFormats, best = id;
+	}
+	return best;
+}
+
+EXPORT MMRESULT WINAPI acmFormatEnumW(HACMDRIVER handle, LPACMFORMATDETAILSW out, ACMFORMATENUMCBW callback, DWORD_PTR instance, DWORD flags)
+{
+	const DWORD looks = ACM_FORMATENUMF_WFORMATTAG | ACM_FORMATENUMF_NCHANNELS | ACM_FORMATENUMF_NSAMPLESPERSEC | ACM_FORMATENUMF_WBITSPERSAMPLE | ACM_FORMATENUMF_CONVERT | ACM_FORMATENUMF_SUGGEST;
+	const DWORD ways = ACM_FORMATENUMF_INPUT | ACM_FORMATENUMF_OUTPUT;
+	if (!out || out->cbStruct < sizeof *out || !out->pwfx || out->cbwfx < sizeof(PCMWAVEFORMAT) || !callback)
+		return MMSYSERR_INVALPARAM;
+	/* A list of a device's own formats says whether those are for recording or for playing. */
+	if (flags & ~(looks | ways | ACM_FORMATENUMF_HARDWARE) || (flags & ACM_FORMATENUMF_HARDWARE && !(flags & ways)))
+		return MMSYSERR_INVALFLAG;
+	walk at = {.only = handle ? id_of_either(handle) : NULL};
+	if (handle && !at.only)
+		return MMSYSERR_INVALHANDLE;
+	const DWORD tag_wanted = out->pwfx->wFormatTag;
+	if (!handle && flags & ACM_FORMATENUMF_WFORMATTAG && !(at.only = richest(tag_wanted)))
+		return MMSYSERR_NOERROR;
+	WAVEFORMATEX *const like = ALLOC(out->cbwfx + sizeof(WAVEFORMATEX));
+	if (!like)
+		return MMSYSERR_NOMEM;
+	memcpy(like, out->pwfx, out->cbwfx);
+	const search about = {like, out, callback, instance, flags};
+	BOOL more = TRUE;
+	for (driver_id *id; more && (id = step(&at));)
+		for (DWORD index = 0; more && index < id->tags; ++index) {
+			ACMFORMATTAGDETAILSW tag;
+			memset(&tag, 0, sizeof tag);
+			tag.cbStruct = sizeof tag, tag.dwFormatTagIndex = index;
+			if (!ask_driver(id, ACMDM_FORMATTAG_DETAILS, &tag, ACM_FORMATTAGDETAILSF_INDEX) && tag.cbFormatSize <= out->cbwfx && (!(flags & ACM_FORMATENUMF_WFORMATTAG) || tag.dwFormatTag == tag_wanted))
+				more = list_tag(id, &about, &tag);
+		}
+	FREE(like);
+	return MMSYSERR_NOERROR;
+}
+
+static BOOL CALLBACK pass_format(HACMDRIVERID id, ACMFORMATDETAILSW *about, DWORD_PTR context, DWORD support)
+{
+	const narrow_call *const call = (const narrow_call *)context;
+	narrow_format(call->out, about);
+	return ((ACMFORMATENUMCBA)call->callback)(id, call->out, call->instance, support);
+}
+
+EXPORT MMRESULT WINAPI acmFormatEnumA(HACMDRIVER handle, LPACMFORMATDETAILSA out, ACMFORMATENUMCBA callback, DWORD_PTR instance, DWORD flags)
+{
+	ACMFORMATDETAILSW wide;
+	if (!out || out->cbStruct < sizeof *out || !callback)
+		return MMSYSERR_INVALPARAM;
+	narrow_call call = {(void *)callback, out, instance};
+	wide_format(&wide, out);
+	return acmFormatEnumW(handle, &wide, pass_format, (DWORD_PTR)&call, flags);
+}
