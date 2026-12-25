@@ -140,3 +140,96 @@ static HRESULT WINAPI editable_read_format(IAVIStream *face, LONG position, void
 }
 
 static HRESULT WINAPI editable_set_format(IAVIStream *face, LONG position, void *format, LONG size) { return AVIERR_UNSUPPORTED; }
+
+static HRESULT WINAPI editable_read(IAVIStream *face, LONG start, LONG samples, void *buffer, LONG room, LONG *bytes, LONG *count)
+{
+	editable *const self = EDITABLE_OF(face);
+	const LONG each = self->info.dwSampleSize;
+	LONG done = 0, inside = start;
+	piece *one = piece_at(self, &inside);
+	HRESULT status = AVIERR_OK;
+	if (bytes)
+		*bytes = 0;
+	if (count)
+		*count = 0;
+	if (!one)
+		return start == (LONG)(self->info.dwStart + self->info.dwLength) ? AVIERR_OK : AVIERR_BADPARAM;
+	if (self->pictures) {
+		const BITMAPINFOHEADER *const frame = picture_at(one, inside);
+		LONG size;
+		if (!frame)
+			return AVIERR_NOCOMPRESSOR;
+		size = dib_bits(frame);
+		if (bytes)
+			*bytes = size;
+		if (buffer && room < size)
+			return AVIERR_BUFFERTOOSMALL;
+		if (buffer)
+			CopyMemory(buffer, (const BYTE *)frame + dib_header(frame), size);
+		if (count)
+			*count = 1;
+		return AVIERR_OK;
+	}
+	if (!each)
+		return one->from->lpVtbl->Read(one->from, inside, 1, buffer, room, bytes, count);
+	if (samples == AVISTREAMREAD_CONVENIENT)
+		samples = at_most(one->start + one->length - inside, room ? room / each : self->info.dwLength);
+	if (!samples)
+		samples = room / each;
+	while (one && done < samples && status == AVIERR_OK) {
+		const LONG part = at_most(samples - done, one->start + one->length - inside);
+		LONG got = 0;
+		if (buffer && room < (done + 1) * each)
+			break;
+		status = one->from->lpVtbl->Read(one->from, inside, part, buffer ? (BYTE *)buffer + done * each : NULL, room - done * each, NULL, &got);
+		if (!got)
+			break;
+		done += got;
+		inside = start + done;
+		one = piece_at(self, &inside);
+	}
+	if (done)
+		status = AVIERR_OK;
+	if (bytes)
+		*bytes = done * each;
+	if (count)
+		*count = done;
+	return status;
+}
+
+static HRESULT WINAPI editable_write(IAVIStream *face, LONG start, LONG samples, void *bytes, LONG size, DWORD flags, LONG *written, LONG *written_bytes)
+{
+	return AVIERR_UNSUPPORTED;
+}
+
+static HRESULT WINAPI editable_read_data(IAVIStream *face, DWORD id, void *bytes, LONG *size)
+{
+	editable *const self = EDITABLE_OF(face);
+	return self->count ? AVIStreamReadData(self->pieces[0].from, id, bytes, size) : AVIERR_NODATA;
+}
+static HRESULT WINAPI editable_write_data(IAVIStream *face, DWORD id, void *bytes, LONG size) { return AVIERR_UNSUPPORTED; }
+
+/* Makes a piece begin at a place counted from the start, and says which. */
+static BOOL split(editable *self, LONG at, UINT *which)
+{
+	piece *pieces, *one;
+	UINT index = 0;
+	while (index < self->count && at >= self->pieces[index].length)
+		at -= self->pieces[index++].length;
+	*which = index;
+	if (!at || index == self->count)
+		return !at;
+	if (!(pieces = regrab(self->pieces, (self->count + 1) * sizeof *pieces)))
+		return FALSE;
+	self->pieces = pieces;
+	MoveMemory(pieces + index + 1, pieces + index, (self->count - index) * sizeof *pieces);
+	++self->count;
+	one = &pieces[index];
+	one[1].start += at;
+	one[1].length -= at;
+	one[1].frames = NULL;
+	one->length = at;
+	AVIStreamAddRef(one->from);
+	*which = index + 1;
+	return TRUE;
+}
