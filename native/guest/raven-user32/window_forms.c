@@ -374,3 +374,38 @@ int WINAPI GetWindowDpiHostingBehavior(HWND window) { return IsWindow(window) ? 
 
 /* The context of a system aware program, as every one is taken for. */
 DPI_AWARENESS_CONTEXT WINAPI GetDpiAwarenessContextForProcess(HANDLE process) { return (DPI_AWARENESS_CONTEXT)(LONG_PTR)-2; }
+
+BOOL WINAPI GetDpiForMonitorInternal(HMONITOR monitor, UINT kind, UINT *across, UINT *down)
+{
+	if (!across || !down) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	*across = *down = GetDpiForSystem();
+	return TRUE;
+}
+
+/* No attribute of a window's composition is told. */
+BOOL WINAPI GetWindowCompositionAttribute(HWND window, void *asked)
+{
+	SetLastError(ERROR_INVALID_PARAMETER);
+	return FALSE;
+}
+
+/* Every gesture is wanted unless a program says otherwise. */
+BOOL WINAPI GetGestureConfig(HWND window, DWORD reserved, DWORD flags, UINT *count, GESTURECONFIG *settings, UINT size)
+{
+	if (reserved || !count || !*count || !settings || size != sizeof *settings) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	for (UINT index = 0; index < *count; ++index) {
+		settings[index].dwWant = GC_ALLGESTURES;
+		settings[index].dwBlock = 0;
+	}
+	return TRUE;
+}
+
+BOOL WINAPI IsWow64Message(VOID) { return FALSE; }
+VOID WINAPI RegisterSystemThread(DWORD flags, DWORD reserved) {}
+UINT WINAPI UserRealizePalette(HDC dc) { return RealizePalette(dc); }
