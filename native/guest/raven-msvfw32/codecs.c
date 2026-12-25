@@ -3,8 +3,8 @@
 #include <wchar.h>
 
 /* The codec manager. A codec is a driver procedure, either handed in by the program or the DriverProc of a DLL named in the
- * registry or in system.ini under a key made of its type and handler; the manager opens it and passes messages along. Which
- * codecs exist is up to the prefix: none is built in. */
+ * registry or in system.ini under a key made of its type and handler; the manager opens it and passes messages along. The
+ * codecs every Windows has are libraries of their own, and a prefix may hold more. */
 
 typedef LRESULT (CALLBACK *driver_procedure)(DWORD_PTR, HDRVR, UINT, LPARAM, LPARAM);
 

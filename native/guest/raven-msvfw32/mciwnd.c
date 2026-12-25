@@ -1,30 +1,68 @@
 /* SPDX-License-Identifier: MIT */
 #include "vf.h"
+#include <commctrl.h>
 #include <commdlg.h>
-#include <wchar.h>
+#include <digitalv.h>
 
-/* The MCI window keeps its creation rules and its messages but plays nothing: there are no MCI devices behind it to play with,
- * and a command that needs one says so. The file dialogs of the preview family show no preview. */
+/* The MCI window: a device of the Media Control Interface with a window around it, which has a bar of controls, sizes itself after the film and tells its
+ * owner what goes on. The file dialogs of the preview family show no preview. */
 
 static const WCHAR class_name[] = L"MCIWndClass";
 static DWORD creating_wide;
+static LONG last_alias = 1000;
+
+enum
+{
+	BAR_HEIGHT = 26,
+	BUTTON_WIDTH = 24,
+	/* As narrow as a window with a bar makes itself. */
+	LEAST_WIDTH = 120,
+	BAR_ID = 747,
+	COMMAND_PLAY = 1,
+	COMMAND_MENU,
+	COMMAND_RECORD,
+	COMMAND_OPEN,
+	COMMAND_CLOSE,
+	COMMAND_CONFIGURE,
+	COMMAND_HALF,
+	COMMAND_SAME,
+	COMMAND_TWICE,
+	ACTIVE_PERIOD = 500,
+	INACTIVE_PERIOD = 2000,
+	TIMER = 1,
+};
 
 typedef struct
 {
+	HWND window, owner, slider, buttons;
+	/* The lower half of its styles, without the wish to show a name where the frame has no room for one. */
+	DWORD styles;
+	HBITMAP pictures;
+	MCIDEVICEID device;
+	/* The number that is the device's name in commands of words. */
+	UINT alias;
 	LRESULT error;
-	BOOL opened;
-} window_data;
+	/* What the device can do, which stays as it was when it closes. */
+	BOOL plays, shows, records, saves, ejects, configures;
+	BOOL repeats, dragging;
+	/* The size of the picture at a zoom of 100. */
+	SIZE natural;
+	UINT zoom, active, inactive;
+	DWORD told_mode, told_position;
+	WCHAR name[MAX_PATH];
+	/* What the last command sent as words answered. */
+	WCHAR answer[256];
+} mci_view;
 
-static LRESULT open_named(HWND window, const WCHAR *name)
+static DWORD styles_of(const mci_view *view) { return view->styles; }
+
+static void tell(const mci_view *view, DWORD style, UINT message, LPARAM what)
 {
-	window_data *data = (window_data *)GetWindowLongPtrW(window, 0);
-	DWORD attributes = name ? GetFileAttributesW(name) : INVALID_FILE_ATTRIBUTES;
-	data->error = attributes == INVALID_FILE_ATTRIBUTES ? MCIERR_FILE_NOT_FOUND : 0;
-	data->opened = !data->error;
-	return data->error;
+	if (view->owner && styles_of(view) & style)
+		SendMessageW(view->owner, message, (WPARAM)view->window, what);
 }
 
-static LRESULT error_text(window_data *data, WPARAM size, void *text, BOOL wide)
+static void tell_media(const mci_view *view)
 {
 	if (size && text)
 	{
