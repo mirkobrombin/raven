@@ -178,3 +178,96 @@ static track *earliest(track *tracks, int count)
 	}
 	return best;
 }
+
+HRESULT copy_streams(IAVIFile *to, int count, IAVIStream **from, AVICOMPRESSOPTIONS *const *options, AVISAVECALLBACK progress)
+{
+	const AVICOMPRESSOPTIONS *const first = options ? options[0] : NULL;
+	const LONG every = first && (first->dwFlags & AVICOMPRESSF_INTERLEAVE) ? max((LONG)first->dwInterleaveEvery, 1) : 1;
+	track *const tracks = grab(count * sizeof *tracks);
+	LONGLONG total = 0, done = 0;
+	HRESULT status = tracks ? AVIERR_OK : AVIERR_MEMORY;
+	int said = -1;
+	for (int index = 0; index < count && status == AVIERR_OK; ++index) {
+		status = open_track(&tracks[index], to, from[index], options ? options[index] : NULL);
+		total += tracks[index].info.dwLength;
+	}
+	while (status == AVIERR_OK) {
+		track *const one = earliest(tracks, count);
+		int now;
+		if (!one)
+			break;
+		if (one->info.dwSampleSize) {
+			/* As much sound as the frames of one turn last, half a second without any. */
+			const LONG second = max(one->info.dwRate / one->info.dwScale, 1);
+			const LONG before = one->next, left = one->end - one->next;
+			const track *picture = NULL;
+			for (int index = 0; index < count && !picture; ++index)
+				if (tracks[index].info.fccType == streamtypeVIDEO)
+					picture = &tracks[index];
+			status = copy_one(one, at_most(left, picture ? max((LONG)((LONGLONG)second * every * picture->info.dwScale / picture->info.dwRate), 1) : max(second / 2, 1)));
+			done += one->next - before;
+		} else
+			for (LONG turn = 0; turn < every && one->next < one->end && status == AVIERR_OK; ++turn, ++done)
+				status = copy_one(one, 1);
+		if (progress && status == AVIERR_OK && (now = total ? (int)(done * 100 / total) : 100) != said && progress(said = now))
+			status = AVIERR_USERABORT;
+	}
+	if (status == AVIERR_OK && first && (first->dwFlags & AVICOMPRESSF_INTERLEAVE))
+		to->lpVtbl->EndRecord(to);
+	for (int index = 0; tracks && index < count; ++index) {
+		AVIStreamRelease(tracks[index].from);
+		AVIStreamRelease(tracks[index].to);
+		drop(tracks[index].buffer);
+	}
+	drop(tracks);
+	return status;
+}
+
+EXPORT HRESULT WINAPI AVISaveVW(LPCWSTR path, CLSID *handler, AVISAVECALLBACK progress, int count, PAVISTREAM *streams, LPAVICOMPRESSOPTIONS *options)
+{
+	IAVIFile *file;
+	HRESULT status;
+	if (!path || !streams || count <= 0)
+		return AVIERR_BADPARAM;
+	if (FAILED(status = AVIFileOpenW(&file, path, OF_CREATE | OF_WRITE, handler)))
+		return status;
+	status = copy_streams(file, count, streams, options, progress);
+	IAVIFile_Release(file);
+	return status;
+}
+
+EXPORT HRESULT WINAPI AVISaveVA(LPCSTR path, CLSID *handler, AVISAVECALLBACK progress, int count, PAVISTREAM *streams, LPAVICOMPRESSOPTIONS *options)
+{
+	WCHAR wide[MAX_PATH];
+	if (!path || !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH))
+		return AVIERR_BADPARAM;
+	return AVISaveVW(wide, handler, progress, count, streams, options);
+}
+
+/* A stream and its options follow each other for as many as there are. */
+static HRESULT gather(int count, PAVISTREAM stream, LPAVICOMPRESSOPTIONS option, __builtin_va_list rest, PAVISTREAM **streams, LPAVICOMPRESSOPTIONS **options)
+{
+	*streams = count > 0 ? grab(count * (sizeof **streams + sizeof **options)) : NULL;
+	if (!*streams)
+		return count > 0 ? AVIERR_MEMORY : AVIERR_BADPARAM;
+	*options = (LPAVICOMPRESSOPTIONS *)(*streams + count);
+	for (int index = 0; index < count; ++index) {
+		(*streams)[index] = index ? __builtin_va_arg(rest, PAVISTREAM) : stream;
+		(*options)[index] = index ? __builtin_va_arg(rest, LPAVICOMPRESSOPTIONS) : option;
+	}
+	return AVIERR_OK;
+}
+
+EXPORT HRESULT CDECL AVISaveW(LPCWSTR path, CLSID *handler, AVISAVECALLBACK progress, int count, PAVISTREAM stream, LPAVICOMPRESSOPTIONS option, ...)
+{
+	__builtin_va_list rest;
+	PAVISTREAM *streams;
+	LPAVICOMPRESSOPTIONS *options;
+	HRESULT status;
+	__builtin_va_start(rest, option);
+	if ((status = gather(count, stream, option, rest, &streams, &options)) == AVIERR_OK)
+		status = AVISaveVW(path, handler, progress, count, streams, options);
+	__builtin_va_end(rest);
+	drop(streams);
+	return status;
+}
