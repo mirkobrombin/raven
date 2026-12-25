@@ -631,3 +631,82 @@ static void on_command(UINT command)
 	case HELP_ABOUT: ShellAboutW(window, L"Notepad", L"Raven's editor of plain texts.", NULL); break;
 	}
 }
+
+static void keep_settings(void)
+{
+	HKEY key;
+	const DWORD wrapped = wrap, bar = status != NULL;
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, settings, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL))
+		return;
+	RegSetValueExW(key, L"fWrap", 0, REG_DWORD, (const BYTE *)&wrapped, sizeof wrapped);
+	RegSetValueExW(key, L"StatusBar", 0, REG_DWORD, (const BYTE *)&bar, sizeof bar);
+	RegSetValueExW(key, L"lfFaceName", 0, REG_SZ, (const BYTE *)font_look.lfFaceName, (length(font_look.lfFaceName) + 1) * sizeof(WCHAR));
+	RegSetValueExW(key, L"lfHeight", 0, REG_DWORD, (const BYTE *)&font_look.lfHeight, sizeof(DWORD));
+	RegCloseKey(key);
+}
+
+static LRESULT CALLBACK window_proc(HWND self, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == search_message && search_message) {
+		on_search((const FINDREPLACEW *)lparam);
+		return 0;
+	}
+	switch (message) {
+	case WM_CREATE:
+		window = self;
+		make_edit();
+		DragAcceptFiles(self, TRUE);
+		return 0;
+	case WM_SIZE: place_children(); return 0;
+	case WM_SETFOCUS: SetFocus(edit); return 0;
+	case WM_INITMENU: prepare_menu((HMENU)wparam); return 0;
+	case WM_COMMAND:
+		if (LOWORD(wparam) != EDIT_ID)
+			on_command(LOWORD(wparam));
+		else if (HIWORD(wparam) == EN_CHANGE)
+			show_title();
+		else if (HIWORD(wparam) == EN_ERRSPACE)
+			MessageBoxW(self, L"There is not enough memory for this text.", L"Notepad", MB_ICONEXCLAMATION);
+		return 0;
+	case WM_DROPFILES: {
+		WCHAR path[MAX_PATH];
+		if (DragQueryFileW((HDROP)wparam, 0, path, MAX_PATH) && may_go())
+			open_or_make(path);
+		DragFinish((HDROP)wparam);
+		return 0;
+	}
+	case WM_QUERYENDSESSION: return may_go();
+	case WM_CLOSE:
+		if (may_go()) {
+			keep_settings();
+			DestroyWindow(self);
+		}
+		return 0;
+	case WM_DESTROY: PostQuitMessage(0); return 0;
+	}
+	return DefWindowProcW(self, message, wparam, lparam);
+}
+
+/* The keys the menu names; the control has those of the clipboard itself. */
+static UINT command_of(const MSG *message)
+{
+	static const struct {
+		WORD key;
+		BOOL control, shift;
+		UINT command;
+	} keys[] = {{'N', TRUE, FALSE, TEXT_NEW}, {'O', TRUE, FALSE, TEXT_OPEN}, {'S', TRUE, FALSE, TEXT_SAVE}, {'S', TRUE, TRUE, TEXT_SAVE_AS}, {'P', TRUE, FALSE, TEXT_PRINT},
+		{'F', TRUE, FALSE, EDIT_FIND}, {'H', TRUE, FALSE, EDIT_REPLACE}, {'G', TRUE, FALSE, EDIT_GO_TO}, {'A', TRUE, FALSE, EDIT_ALL}, {VK_F3, FALSE, FALSE, EDIT_NEXT},
+		{VK_F5, FALSE, FALSE, EDIT_TIME}};
+	if (message->message != WM_KEYDOWN || (message->hwnd != edit && message->hwnd != window) || GetKeyState(VK_MENU) < 0)
+		return 0;
+	for (DWORD index = 0; index < sizeof keys / sizeof keys[0]; ++index)
+		if (message->wParam == keys[index].key && (GetKeyState(VK_CONTROL) < 0) == keys[index].control && (GetKeyState(VK_SHIFT) < 0) == keys[index].shift)
+			return keys[index].command;
+	return 0;
+}
+
+static DWORD setting(const WCHAR *name, DWORD otherwise)
+{
+	DWORD value, size = sizeof value;
+	return RegGetValueW(HKEY_CURRENT_USER, settings, name, RRF_RT_REG_DWORD, NULL, &value, &size) ? otherwise : value;
+}
