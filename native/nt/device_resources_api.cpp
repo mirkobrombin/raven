@@ -87,3 +87,101 @@ bool meets(const std::vector<Range> &ranges, Range wanted)
 {
 	return std::any_of(ranges.begin(), ranges.end(), [&](const auto &range) { return range.first <= wanted.last && wanted.first <= range.last; });
 }
+
+// The ranges that touch the new one become one with it.
+std::vector<Range> with_range(std::vector<Range> ranges, Range added)
+{
+	std::erase_if(ranges, [&](const auto &range) {
+		if (range.first > added.last || added.first > range.last)
+			return false;
+		added = {std::min(range.first, added.first), std::max(range.last, added.last)};
+		return true;
+	});
+	ranges.push_back(added);
+	std::sort(ranges.begin(), ranges.end(), [](const auto &one, const auto &other) { return one.first < other.first; });
+	return ranges;
+}
+
+std::vector<Range> without_range(const std::vector<Range> &ranges, Range taken)
+{
+	std::vector<Range> left;
+	for (const auto &range : ranges) {
+		if (range.first > taken.last || taken.first > range.last) {
+			left.push_back(range);
+			continue;
+		}
+		if (range.first < taken.first)
+			left.push_back({range.first, taken.first - 1});
+		if (range.last > taken.last)
+			left.push_back({taken.last + 1, range.last});
+	}
+	return left;
+}
+
+// The numbers of a range take two words each in a 32-bit program; what comes after them starts at another word.
+uint64_t number_at(ApiCall &call, size_t word)
+{
+	return call.pointer_width() == 8 ? call[word] : call.u32(word) | uint64_t(call.u32(word + 1)) << 32;
+}
+
+void register_ranges(ApiRegistry &registry)
+{
+	const auto lists = std::make_shared<RangeLists>();
+	registry.add("CM_Create_Range_List", 2, [lists](ApiCall &call) {
+		if (!call[0] || call.u32(1)) {
+			call.ret(call[0] ? invalid_flag : invalid_pointer);
+			return;
+		}
+		call.store_pointer(call[0], lists->make());
+		call.ret(success);
+	});
+	registry.add("CM_Free_Range_List", 2, [lists](ApiCall &call) { call.ret(lists->drop(call[0]) ? success : invalid_list); });
+	enum class Work { add, remove, test };
+	for (const auto &[name, work] : {std::pair("CM_Add_Range", Work::add), std::pair("CM_Delete_Range", Work::remove), std::pair("CM_Test_Range_Available", Work::test)})
+		registry.add(name, 6, [lists, work](ApiCall &call) {
+			const bool wide = call.pointer_width() == 8;
+			const Range range{number_at(call, 0), number_at(call, wide ? 1 : 2)};
+			const auto list = call[wide ? 2 : 4];
+			const auto ranges = lists->get(list);
+			if (!ranges || range.first > range.last) {
+				call.ret(ranges ? invalid_range : invalid_list);
+				return;
+			}
+			// A range may be added on the condition that it is free.
+			const bool ask = work == Work::test || (work == Work::add && call.u32(wide ? 3 : 5) & 1);
+			if (ask && meets(*ranges, range)) {
+				call.ret(failure);
+				return;
+			}
+			if (work != Work::test)
+				lists->set(list, work == Work::add ? with_range(*ranges, range) : without_range(*ranges, range));
+			call.ret(success);
+		});
+	const auto give = [](ApiCall &call, const std::vector<Range> &ranges, size_t place, uint64_t list, uint64_t first, uint64_t last, uint64_t element) {
+		if (place >= ranges.size()) {
+			call.ret(failure);
+			return;
+		}
+		call.store<uint64_t>(first, ranges[place].first);
+		call.store<uint64_t>(last, ranges[place].last);
+		call.store_pointer(element, list + place + 1);
+		call.ret(success);
+	};
+	registry.add("CM_First_Range", 5, [lists, give](ApiCall &call) {
+		const auto ranges = lists->get(call[0]);
+		if (!ranges || !call[1] || !call[2] || !call[3])
+			call.ret(ranges ? invalid_pointer : invalid_list);
+		else
+			give(call, *ranges, 0, call[0], call[1], call[2], call[3]);
+	});
+	registry.add("CM_Next_Range", 4, [lists, give](ApiCall &call) {
+		if (!call[0] || !call[1] || !call[2]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		const auto element = call.load_pointer(call[0]);
+		const auto list = element & ~uint64_t(RangeLists::step - 1);
+		if (const auto ranges = lists->get(list))
+			give(call, *ranges, size_t(element - list), list, call[1], call[2], call[0]);
+		else
+			call.ret(invalid_list);
