@@ -71,3 +71,88 @@ static HTREEITEM next_item(HWND tree, HTREEITEM item)
 	}
 	return next;
 }
+
+BOOL sync_contents(help_window *self, const WCHAR *address)
+{
+	const int plain = StrCSpnW(address, L"#");
+	HTREEITEM item, loose = NULL;
+	for (item = TreeView_GetRoot(self->tree); item; item = next_item(self->tree, item)) {
+		TVITEMW about = {TVIF_PARAM | TVIF_HANDLE, item};
+		WCHAR *whole;
+		TreeView_GetItem(self->tree, &about);
+		if (about.lParam >= self->contents.count || !self->contents.entries[about.lParam].pages)
+			continue;
+		whole = topic_address(self->book, self->contents.entries[about.lParam].pages);
+		if (whole && !lstrcmpiW(whole, address)) {
+			release_memory(whole);
+			loose = item;
+			break;
+		}
+		if (whole && !loose && StrCSpnW(whole, L"#") == plain && !StrCmpNIW(whole, address, plain))
+			loose = item;
+		release_memory(whole);
+	}
+	if (!loose)
+		return FALSE;
+	self->quiet = TRUE;
+	TreeView_SelectItem(self->tree, loose);
+	TreeView_EnsureVisible(self->tree, loose);
+	self->quiet = FALSE;
+	return TRUE;
+}
+
+void went_to(help_window *self, const WCHAR *address)
+{
+	WCHAR *plain;
+	if (self->type->wide.fsWinProperties & HHWIN_PROP_AUTO_SYNC || !(self->type->wide.fsValidMembers & HHWIN_PARAM_PROPERTIES))
+		sync_contents(self, address);
+	if (self->type->wide.fsWinProperties & HHWIN_PROP_CHANGE_TITLE) {
+		BSTR name = NULL;
+		if (SUCCEEDED(IWebBrowser2_get_LocationName(self->browser, &name)) && name && *name)
+			SetWindowTextW(self->handle, name);
+		SysFreeString(name);
+	}
+	if ((plain = copy_text(address)))
+		tell(self, HHN_NAVCOMPLETE, plain, 0);
+	release_memory(plain);
+}
+
+typedef struct {
+	const WCHAR *pages, *titles, *chosen;
+} choice;
+
+static INT_PTR CALLBACK choice_proc(HWND dialog, UINT message, WPARAM word, LPARAM value)
+{
+	choice *const self = (choice *)GetWindowLongPtrW(dialog, DWLP_USER);
+	const HWND list = GetDlgItem(dialog, 100);
+	if (message == WM_INITDIALOG) {
+		const WCHAR *title = ((choice *)value)->titles;
+		SetWindowLongPtrW(dialog, DWLP_USER, value);
+		for (; title && *title; title += lstrlenW(title) + 1)
+			SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)title);
+		SendMessageW(list, LB_SETCURSEL, 0, 0);
+		return TRUE;
+	}
+	if (message != WM_COMMAND)
+		return FALSE;
+	if (LOWORD(word) == IDOK || (LOWORD(word) == 100 && HIWORD(word) == LBN_DBLCLK)) {
+		LRESULT index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+		const WCHAR *page = self->pages;
+		if (index < 0)
+			return TRUE;
+		while (index-- && *page)
+			page += lstrlenW(page) + 1;
+		self->chosen = *page ? page : NULL;
+		EndDialog(dialog, IDOK);
+	} else if (LOWORD(word) == IDCANCEL) {
+		EndDialog(dialog, IDCANCEL);
+	}
+	return TRUE;
+}
+
+static WORD *put_words(WORD *at, const WCHAR *text)
+{
+	while ((*at++ = *text++))
+		;
+	return at;
+}
