@@ -171,3 +171,94 @@ static MCIERROR capability(DWORD_PTR flags, MCI_GETDEVCAPS_PARMS *params)
 	}
 	return MCIERR_UNSUPPORTED_FUNCTION;
 }
+
+static MCIERROR information(const film *self, DWORD_PTR flags, MCI_INFO_PARMSW *params)
+{
+	WCHAR text[MAX_PATH];
+	if (!params || !params->lpstrReturn || !params->dwRetSize)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (flags & MCI_INFO_PRODUCT)
+		lstrcpynW(text, IS_AVI ? L"Video for Windows" : L"DirectShow", MAX_PATH);
+	else if (flags & MCI_INFO_FILE)
+		lstrcpynW(text, self->path, MAX_PATH);
+	else if (flags & MCI_INFO_VERSION)
+		lstrcpynW(text, IS_AVI ? L"1.1" : L"6.04.2600.0", MAX_PATH);
+	else if (flags & MCI_DGV_INFO_TEXT)
+		GetWindowTextW(self->shown, text, MAX_PATH);
+	else
+		return flags & (MCI_DGV_INFO_ITEM | MCI_INFO_NAME | MCI_INFO_COPYRIGHT | MCI_INFO_MEDIA_UPC | MCI_INFO_MEDIA_IDENTITY) ? MCIERR_UNSUPPORTED_FUNCTION : MCIERR_MISSING_PARAMETER;
+	lstrcpynW(params->lpstrReturn, text, (int)params->dwRetSize);
+	return (DWORD)lstrlenW(text) < params->dwRetSize ? 0 : MCIERR_PARAM_OVERFLOW;
+}
+
+/* ---- setting ---- */
+
+static MCIERROR set(film *self, DWORD_PTR flags, const MCI_DGV_SET_PARMS *params)
+{
+	if (!params)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	if (flags & (MCI_SET_DOOR_OPEN | MCI_SET_DOOR_CLOSED | MCI_DGV_SET_STILL | MCI_DGV_SET_FILEFORMAT))
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	if (flags & MCI_SET_TIME_FORMAT) {
+		if (params->dwTimeFormat != MCI_FORMAT_MILLISECONDS && (params->dwTimeFormat != MCI_FORMAT_FRAMES || !self->picture))
+			return MCIERR_BAD_TIME_FORMAT;
+		self->format = params->dwTimeFormat;
+	}
+	if (flags & (MCI_SET_AUDIO | MCI_SET_VIDEO) && !(flags & (MCI_SET_ON | MCI_SET_OFF)))
+		return MCIERR_MISSING_PARAMETER;
+	if (flags & MCI_SET_AUDIO) {
+		/* A film without sound still knows what it was told. */
+		self->muted = (flags & MCI_SET_OFF) != 0;
+		if (!IS_AVI && !self->sound)
+			return MCIERR_INTERNAL;
+		film_set_volume(self);
+	}
+	if (flags & MCI_SET_VIDEO && IS_AVI)
+		self->dark = (flags & MCI_SET_OFF) != 0;
+	if (flags & MCI_DGV_SET_SEEK_EXACTLY)
+		self->exact = !(flags & MCI_SET_OFF);
+	if (flags & MCI_DGV_SET_SPEED)
+		film_set_speed(self, params->dwSpeed);
+	return 0;
+}
+
+static MCIERROR set_sound(film *self, DWORD_PTR flags, const MCI_DGV_SETAUDIO_PARMSW *params)
+{
+	if (IS_AVI && !self->sound)
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	if (flags & MCI_DGV_SETAUDIO_ITEM) {
+		if (!params)
+			return MCIERR_NULL_PARAMETER_BLOCK;
+		if (params->dwItem != MCI_DGV_SETAUDIO_VOLUME)
+			return MCIERR_UNSUPPORTED_FUNCTION;
+		if (!(flags & MCI_DGV_SETAUDIO_VALUE))
+			return MCIERR_MISSING_PARAMETER;
+		if (params->dwValue > 1000)
+			return MCIERR_OUTOFRANGE;
+		self->volume = params->dwValue;
+	} else if (flags & (MCI_SET_ON | MCI_SET_OFF)) {
+		if (!self->sound)
+			return MCIERR_INTERNAL;
+		self->muted = (flags & MCI_SET_OFF) != 0;
+	} else {
+		return MCIERR_MISSING_PARAMETER;
+	}
+	film_set_volume(self);
+	return 0;
+}
+
+static MCIERROR set_picture(film *self, DWORD_PTR flags)
+{
+	if (flags & (MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE))
+		return MCIERR_UNSUPPORTED_FUNCTION;
+	if (!(flags & (MCI_SET_ON | MCI_SET_OFF)))
+		return MCIERR_MISSING_PARAMETER;
+	if (IS_AVI)
+		self->dark = (flags & MCI_SET_OFF) != 0;
+	return 0;
+}
+
+/* ---- where it is shown ---- */
+
+/* The rectangles of these commands are a corner and a size. */
+static void tell_place(MCI_DGV_RECT_PARMS *params, LONG left, LONG top, LONG width, LONG height) { SetRect(&params->rc, left, top, width, height); }
