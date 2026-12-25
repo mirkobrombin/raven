@@ -89,3 +89,51 @@ ITfDocumentMgr *document_interface(document *self);
 context *document_top(document *self);
 void document_forget_manager(document *self);
 document *document_of(ITfDocumentMgr *iface);
+
+HRESULT context_open(context *self, document *owner);
+void context_close(context *self);
+context *context_of(ITfContext *iface);
+BOOL may_read(const context *self, TfEditCookie cookie);
+BOOL may_write(const context *self, TfEditCookie cookie);
+/* The text changed: everything that has a place in it moves. */
+void context_moved(context *self, const TS_TEXTCHANGE *change);
+void context_changed(context *self, REFGUID name, LONG from, LONG to);
+/* A lock came free for work that waited for a later moment. */
+void context_later(context *self);
+HRESULT context_end(context *self, LONG *out);
+
+HRESULT create_range(context *owner, LONG from, LONG to, range **out);
+/* The range behind an interface, when it is one of this context. */
+range *range_of(const context *owner, ITfRange *iface);
+void ranges_moved(context *self, const TS_TEXTCHANGE *change);
+
+HRESULT get_property(context *owner, REFGUID name, ITfProperty **out);
+HRESULT get_app_property(context *owner, REFGUID name, ITfReadOnlyProperty **out);
+HRESULT track_properties(context *owner, const GUID **names, ULONG count, const GUID **app_names, ULONG app_count, ITfReadOnlyProperty **out);
+HRESULT list_properties(context *owner, IEnumTfProperties **out);
+void properties_moved(context *self, const TS_TEXTCHANGE *change);
+void properties_free(context *self);
+extern const GUID composing_property;
+
+HRESULT start_composition(context *owner, range *extent, ITfCompositionSink *sink, composition **out);
+void end_composition(composition *self);
+/* Ends it for someone else, who is told. */
+void terminate_composition(composition *self, TfEditCookie cookie);
+void tell_composer(composition *self, range *moved);
+composition *composition_around(const context *owner, LONG from, LONG to);
+composition *composition_of(const context *owner, ITfCompositionView *iface);
+HRESULT list_compositions(context *owner, const range *within, IEnumITfCompositionView **out);
+
+HRESULT create_store(ITextStoreACP **out);
+
+/* What stands between the program and the input method of the desktop, bridge.c. */
+void bridge_start(void);
+void bridge_forget(const context *self);
+HRESULT bridge_attribute(REFGUID name, ITfDisplayAttributeInfo **out);
+HRESULT bridge_attributes(ITfDisplayAttributeInfo *out[3]);
+
+document *manager_focus(manager *self);
+void manager_later(manager *self, context *which);
+void manager_tell_document(manager *self, document *which, BOOL begins);
+void manager_tell_context(manager *self, context *which, BOOL pushed);
+void manager_forget(manager *self, document *which);
