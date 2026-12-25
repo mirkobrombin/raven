@@ -165,3 +165,74 @@ static int effects(const audio *one)
 }
 
 /* ---- X3DAudio ---- */
+
+static int positions(void)
+{
+	HMODULE const first = LoadLibraryW(L"x3daudio1_1.dll"), last = LoadLibraryW(L"x3daudio1_7.dll");
+	/* The first versions' functions took their arguments off the stack, which their names say in 32-bit programs. */
+	void (WINAPI *older)(UINT32, float, BYTE *) = (void *)GetProcAddress(first, sizeof(void *) == 4 ? "_X3DAudioInitialize@12" : "X3DAudioInitialize");
+	void (__cdecl *newer)(UINT32, float, BYTE *) = (void *)GetProcAddress(last, "X3DAudioInitialize");
+	BYTE one[20] = {0}, other[20] = {0};
+	int index;
+	CHECK(older && newer && GetProcAddress(last, "X3DAudioCalculate"));
+	older(3, 343.5f, one);
+	newer(3, 343.5f, other);
+	CHECK(*(UINT32 *)one == 3);
+	for (index = 0; index < 20; ++index)
+		CHECK(one[index] == other[index]);
+	return 0;
+}
+
+/* ---- the shader compilers ---- */
+
+typedef HRESULT (WINAPI *compile_function)(const void *, SIZE_T, const char *, const void *, void *, const char *, const char *, UINT, UINT, ID3DBlob **, ID3DBlob **);
+
+static int compilers(void)
+{
+	static const char shader[] = "float4 main(float4 at : POSITION, float2 way : TEXCOORD0) : SV_Position { return at + way.xyxy; }";
+	static const GUID reflection = {0x0a233719, 0x3960, 0x4578, {0x9d, 0x7c, 0x20, 0x3b, 0x8b, 0x1d, 0x9c, 0xc1}};
+	HMODULE const last = LoadLibraryW(L"d3dcompiler_43.dll"), first = LoadLibraryW(L"d3dcompiler_33.dll");
+	const compile_function compile = (void *)GetProcAddress(last, "D3DCompile"), older = (void *)GetProcAddress(first, "D3DCompileFromMemory");
+	HRESULT (WINAPI *reflect)(const void *, SIZE_T, REFIID, void **) = (void *)GetProcAddress(last, "D3DReflect");
+	struct { const char *name; UINT index, place, system, type; BYTE mask, read; UINT stream, guard; } input = {.guard = 0x5a5a5a5a};
+	ID3DBlob *code;
+	void *seen;
+	CHECK(compile && older && reflect);
+	CHECK(!older(shader, sizeof shader - 1, NULL, NULL, NULL, "main", "vs_4_0", 0, 0, &code, NULL) && code);
+	ID3D10Blob_Release(code);
+	CHECK(!compile(shader, sizeof shader - 1, NULL, NULL, NULL, "main", "vs_4_0", 0, 0, &code, NULL) && code);
+	CHECK(!reflect(ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), &reflection, &seen));
+	CHECK(!METHOD(seen, 7, HRESULT, (void *, UINT, void *), 1, &input));
+	CHECK(!lstrcmpA(input.name, "TEXCOORD") && input.mask == 3 && input.guard == 0x5a5a5a5a);
+	METHOD(seen, 2, ULONG, (void *));
+	ID3D10Blob_Release(code);
+	return 0;
+}
+
+static int run(void)
+{
+	static const audio versions[] = {
+		{L"{fac23f48-31f5-45a8-b49b-5225d61401aa}", L"{c0c56f46-29b1-44e9-9939-a32ce86867e2}", L"{6f6ea3a9-2cf5-41cf-91c1-2170b1540063}", 0},
+		{L"{4c5e637a-16c7-4de3-9c46-5ed22181962d}", L"{e180344b-ac83-4483-959e-18a5c56a5e19}", L"{9cab402c-1d37-44b4-886d-fa4f36170a4c}", 3},
+		{L"{5a508685-a254-4fba-9b82-9a24b00306af}", L"{cac1105f-619b-4d04-831a-44e1cbf12d57}", L"{6a93130e-1d53-41d1-a9cf-e758800bb179}", 7},
+	};
+	int index, failed;
+	ended = CreateEventW(NULL, FALSE, FALSE, NULL);
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	for (index = 0; index < (int)ARRAYSIZE(versions); ++index)
+		if ((failed = play(&versions[index])) || (failed = effects(&versions[index])))
+			return failed;
+	if ((failed = positions()) || (failed = compilers()))
+		return failed;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	char said[64];
+	DWORD written;
+	const int failed = run();
+	wsprintfA(said, failed ? "FAIL at line %d\n" : "%d checks passed\n", failed ? failed : checks);
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), said, (DWORD)lstrlenA(said), &written, NULL);
+	ExitProcess(failed != 0);
+}
