@@ -502,3 +502,101 @@ static void show_file(const char *what)
 	text[at] = '\0';
 	note("%s: %d %s", what, count, text);
 }
+
+static void files()
+{
+	for (int there = 0; there < 2; ++there)
+		for (int mode = 0; mode < 256; ++mode) {
+			if (there)
+				fill_file("a\r\nb", 4);
+			else
+				DeleteFileA(file_name);
+			int opened, place = -2, letter = -2;
+			{
+				filebuf file;
+				opened = file.open(file_name, mode) != nullptr;
+				if (opened) {
+					place = file.seekoff(0, ios::cur, ios::in);
+					letter = file.sputc('Z');
+					file.close();
+				}
+			}
+			note("mode %x there %d: opened %d at %d put %d", mode, there, opened, place, letter);
+			show_file("then");
+		}
+	static const int sharings[] = { filebuf::sh_none, filebuf::sh_read, filebuf::sh_write, filebuf::sh_read | filebuf::sh_write, 0 };
+	fill_file("shared", 6);
+	for (const int &first : sharings) {
+		filebuf one, reader, writer;
+		note("share %d", one.open(file_name, ios::in | ios::out, first) != nullptr);
+		note("reader %d writer %d", reader.open(file_name, ios::in) != nullptr, writer.open(file_name, ios::out | ios::ate) != nullptr);
+	}
+	fill_file("line one\r\nline two\r\n\r\nlast", 25);
+	{
+		ifstream file(file_name);
+		char text[40];
+		note("open %d %d %d %d", file.is_open(), file.rdstate(), file.flags(), file.delbuf());
+		file.getline(text, sizeof text);
+		note("line [%s] %d tell %d", text, file.gcount(), file.tellg());
+		file.getline(text, sizeof text);
+		note("line [%s] %d tell %d", text, file.gcount(), file.tellg());
+		file.seekg(5);
+		file >> text;
+		note("word [%s] waits %d", text, file.rdbuf()->in_avail());
+		note("mode %x", file.setmode(filebuf::binary));
+		note("mode %x", file.setmode(5));
+		file.getline(text, sizeof text);
+		note("line %d %d tell %d", int(strlen(text)), file.gcount(), file.tellg());
+		note("setbuf %d %d", file.setbuf(text, 10) != nullptr, file.rdstate());
+		file.clear();
+		file.open(file_name, ios::in);
+		note("twice %d", file.rdstate());
+		file.close();
+		note("closed %d %d %d", file.rdstate(), file.is_open(), file.fd());
+		file.close();
+		note("again %d", file.rdstate());
+		file.clear();
+		note("no file %d %d", file.get(), file.rdstate());
+	}
+	{
+		ofstream file;
+		note("new %d %d %d", file.is_open(), file.rdstate(), file.fd());
+		file.open(file_name, 0);
+		file << "written " << 42 << endl << "more";
+		note("tell %d", file.tellp());
+		file.seekp(-2, ios::cur);
+		file << "XY and";
+		note("state %d", file.rdstate());
+	}
+	show_file("written");
+	{
+		ofstream file(file_name, ios::app);
+		file << "\nadded";
+		note("tell %d", file.tellp());
+	}
+	show_file("added");
+	{
+		fstream file(file_name, ios::in | ios::out);
+		char text[40];
+		file >> text;
+		note("both %s %d", text, file.rdstate());
+		file.seekp(0);
+		file << "WRITTEN";
+		file.seekg(0);
+		file >> text;
+		note("both %s %d", text, file.rdstate());
+	}
+	{
+		ifstream missing("no such file here.txt", ios::nocreate);
+		note("missing %d %d", missing.rdstate(), missing.is_open());
+		char text[4];
+		filebuf file;
+		file.setbuf(text, 4);
+		file.open(file_name, ios::in | ios::out | ios::binary);
+		note("small %d %d %d", file.sgetc(), file.in_avail(), file.sputn("0123456789", 10));
+		note("small %d %d", file.out_waiting(), file.seekoff(0, ios::cur, ios::in));
+		note("small %d %d", file.sbumpc(), file.sync());
+		note("small %d", file.sbumpc());
+		filebuf attached;
+		note("attach %d", attached.attach(file.fd()) != nullptr);
+		note("attach %d", attached.attach(1) != nullptr);
