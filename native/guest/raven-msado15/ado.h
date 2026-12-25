@@ -255,3 +255,94 @@ typedef struct {
 } sort_key;
 
 typedef struct criteria criteria;
+
+typedef struct {
+	object base;
+	ADORecordsetConstruction construction;
+	IConnectionPointContainer points;
+	collection fields, properties;
+	table *data;
+	connection *active;
+	object *command;
+	WCHAR *source;
+	/* The rows in the order and choice of this recordset, how many of the table's were looked at for it, and where it stands. */
+	rows_view view;
+	int seen, position;
+	CursorTypeEnum cursor;
+	LockTypeEnum lock;
+	CursorLocationEnum location;
+	ADO_LONGPTR most;
+	LONG page, cache, options;
+	MarshalOptionsEnum marshal;
+	BOOL stay, fabricated, open;
+	/* The row it stands on was deleted: `position` is that of the row after it. */
+	BOOL gone;
+	LONG removals;
+	execution *results;
+	VARIANT filter;
+	criteria *chosen;
+	WCHAR *sorting, *path, *member;
+	sort_key keys[16];
+	int key_count;
+	/* The row that is being changed, what it was, and where the recordset stood before it was added. */
+	record *edited;
+	VARIANT *kept;
+	BOOL adding;
+	int from;
+	struct sinks *listeners;
+} recordset;
+
+HRESULT recordset_new(connection *on, recordset **out);
+/* Opens a recordset on rows of a provider. */
+HRESULT recordset_take(recordset *self, IUnknown *rows, execution *from);
+HRESULT recordset_open_command(recordset *self, object *command, LONG options);
+void recordset_reset(recordset *self);
+record *recordset_current(const recordset *self);
+HRESULT recordset_reach(recordset *self, int index, BOOL *there);
+HRESULT recordset_begin_edit(recordset *self);
+/* Chooses and sorts the rows anew. */
+HRESULT recordset_rebuild(recordset *self);
+/* Opens a recordset on rows that are all in memory. */
+HRESULT recordset_hold(recordset *self, table *data);
+BOOL is_recordset(IUnknown *what, recordset **out);
+HRESULT recordset_create(IUnknown *outer, REFIID riid, void **out);
+
+/* field.c */
+struct field {
+	object base;
+	recordset *of;
+	int column;
+	/* How much of the value of `chunked` was given in pieces, and whether pieces are being added to it. */
+	LONG given;
+	BOOL adding;
+	const record *chunked;
+	collection properties;
+};
+
+HRESULT field_set(recordset *of, int column, const VARIANT *value);
+HRESULT field_get(recordset *of, int column, VARIANT *out);
+/* The column a name, a number or a field stands for, or an error. */
+HRESULT field_column(recordset *of, const VARIANT *index, int *column);
+
+void fields_start(collection *self, object *owner);
+HRESULT fields_fill(recordset *of);
+void fields_empty(recordset *of);
+
+/* find.c: conditions such as "City = 'Rome' AND Age > 30". */
+HRESULT criteria_parse(const table *over, const WCHAR *text, criteria **out);
+void criteria_free(criteria *self);
+BOOL criteria_match(const criteria *self, const record *row);
+/* Below 0, 0 or above; a value that is not there comes first. */
+int compare_values(const VARIANT *one, const VARIANT *other);
+int find_column(const table *in, const WCHAR *name, int length);
+HRESULT parse_sorting(const table *over, const WCHAR *text, sort_key *keys, int most, int *count);
+void sort_rows(const table *in, int *order, int count, const sort_key *keys, int key_count);
+
+/* update.c */
+/* Writes a row as new, changed or deleted, which `as` tells. `before` are the values the database has. */
+HRESULT write_record(recordset *self, record *row, RecordStatusEnum as, const VARIANT *before);
+HRESULT read_record(recordset *self, record *row);
+
+/* persist.c */
+HRESULT save_recordset(recordset *self, IStream *into);
+HRESULT load_recordset(recordset *self, IStream *from);
