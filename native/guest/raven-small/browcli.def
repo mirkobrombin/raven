@@ -1,0 +1,6 @@
+; The functions of netapi32.dll that list the computers of a network, under the library that newer programs import them from.
+LIBRARY browcli.dll
+EXPORTS
+	I_BrowserServerEnum = netapi32.I_BrowserServerEnum
+	NetServerEnum = netapi32.NetServerEnum
+	NetServerEnumEx = netapi32.NetServerEnumEx
