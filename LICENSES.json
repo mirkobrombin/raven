@@ -1470,6 +1470,7 @@
         "native/guest/raven-small/magnification.c",
         "native/guest/raven-small/mapistub.def",
         "native/guest/raven-small/mprapi.c",
+        "native/guest/raven-small/mscat32.def",
         "native/guest/raven-small/msdmo.c",
         "native/guest/raven-small/mssip32.def",
         "native/guest/raven-small/netutils.def",
