@@ -85,3 +85,62 @@ WORD WINAPI CascadeWindows(HWND parent, UINT how, const RECT *given, UINT count,
 	HeapFree(GetProcessHeap(), 0, list.windows);
 	return (WORD)list.count;
 }
+
+/* Columns of as many windows each, the last ones with one more; few columns of wide windows for a horizontal tiling. */
+WORD WINAPI TileWindows(HWND parent, UINT how, const RECT *given, UINT count, const HWND *named)
+{
+	const RECT area = area_of(parent, given);
+	const int across = area.right - area.left, down = area.bottom - area.top;
+	window_list list = windows_to_arrange(parent, how, count, named);
+	UINT root = 1, index = 0;
+	if (list.count) {
+		while ((root + 1) * (root + 1) <= list.count)
+			++root;
+		const UINT columns = how & MDITILE_HORIZONTAL ? root : (list.count + root - 1) / root;
+		const UINT least = list.count / columns, longer = list.count % columns;
+		for (UINT column = 0; column < columns; ++column) {
+			const UINT rows = least + (column >= columns - longer);
+			const int left = area.left + (int)(column * across / columns), right = area.left + (int)((column + 1) * across / columns);
+			for (UINT row = 0; row < rows; ++row) {
+				const int top = area.top + (int)(row * down / rows), bottom = area.top + (int)((row + 1) * down / rows);
+				place(list.windows[index++], left, top, right - left, bottom - top);
+			}
+		}
+	}
+	HeapFree(GetProcessHeap(), 0, list.windows);
+	return (WORD)list.count;
+}
+
+WORD WINAPI CascadeChildWindows(HWND parent, UINT how) { return CascadeWindows(parent, how, NULL, 0, NULL); }
+WORD WINAPI TileChildWindows(HWND parent, UINT how) { return TileWindows(parent, how, NULL, 0, NULL); }
+
+/* The minimized children in rows from the bottom left corner. The answer is the height of a row, or 0 when there is none. */
+UINT WINAPI ArrangeIconicWindows(HWND parent)
+{
+	RECT area, icon;
+	int left = 0, row = 0, height = 0;
+	GetClientRect(parent, &area);
+	for (HWND window = GetWindow(parent, GW_CHILD); window; window = GetWindow(window, GW_HWNDNEXT)) {
+		if (!IsIconic(window) || !IsWindowVisible(window))
+			continue;
+		GetWindowRect(window, &icon);
+		const int width = icon.right - icon.left;
+		height = icon.bottom - icon.top;
+		if (left && left + width > area.right) {
+			left = 0;
+			++row;
+		}
+		SetWindowPos(window, NULL, left, area.bottom - (row + 1) * height, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+		left += width;
+	}
+	return height;
+}
+
+/* Whether a pop-up that belongs to another window shows anywhere. */
+BOOL WINAPI AnyPopup(VOID)
+{
+	for (HWND window = GetWindow(GetDesktopWindow(), GW_CHILD); window; window = GetWindow(window, GW_HWNDNEXT))
+		if (GetWindow(window, GW_OWNER) && IsWindowVisible(window))
+			return TRUE;
+	return FALSE;
+}
