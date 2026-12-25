@@ -450,3 +450,55 @@ complex<N> __cdecl sqrt(const complex<N> &value)
 	const N imaginary = value.imag() < 0 ? -value.imag() : value.imag();
 	return complex<N>(imaginary / (2 * root), value.imag() < 0 ? -root : root);
 }
+
+/* Read as (real, imaginary), (real) or real. */
+template <class E, class T, class N>
+basic_istream<E, T> &__cdecl operator>>(basic_istream<E, T> &from, complex<N> &value)
+{
+	E letter = E(0);
+	long double real, imaginary = 0;
+	if (operator>><E, T>(from, letter) && letter != E('(')) {
+		from.putback(letter);
+		from >> real;
+	} else if (from >> real && operator>><E, T>(from, letter) && letter != E(',')) {
+		if (letter != E(')')) {
+			from.putback(letter);
+			from.clear(ios_base::failbit);
+		}
+	} else if (from >> imaginary && operator>><E, T>(from, letter) && letter != E(')')) {
+		from.putback(letter);
+		from.clear(ios_base::failbit);
+	}
+	if (!from.fail())
+		value = complex<N>(N(real), N(imaginary));
+	return from;
+}
+template <class E, class T, class N>
+basic_ostream<E, T> &__cdecl operator<<(basic_ostream<E, T> &to, const complex<N> &value)
+{
+	basic_ostringstream<E, T, allocator<E>> made;
+	made.flags(to.flags());
+	made.imbue(to.getloc());
+	made.precision(int(to.precision()));
+	operator<<<E, T>(made, E('('));
+	made << value.real();
+	operator<<<E, T>(made, E(','));
+	made << value.imag();
+	operator<<<E, T>(made, E(')'));
+	const basic_string<E, T, allocator<E>> text = made.str();
+	return operator<<<E, T>(to, text.c_str());
+}
+
+template class EXPORT _Ctr<float>;
+template class EXPORT _Ctr<double>;
+template class EXPORT _Ctr<long double>;
+template class EXPORT _Complex_base<float>;
+template class EXPORT _Complex_base<double>;
+template class EXPORT _Complex_base<long double>;
+
+typedef basic_istream<char> input;
+typedef basic_ostream<char> output;
+typedef basic_istream<wchar_t> wide_input;
+typedef basic_ostream<wchar_t> wide_output;
+typedef char_traits<char> R;
+typedef char_traits<wchar_t> W;
