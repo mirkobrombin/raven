@@ -366,3 +366,100 @@ static HRESULT data_edit(object *self, int from, int length, const VARIANT *valu
 	SysFreeString(text);
 	return status;
 }
+
+static HRESULT data_append(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	return data_edit(self, lstrlenW(of(self)->text), 0, count ? args : NULL);
+}
+
+static HRESULT data_insert(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	return count < 2 ? DISP_E_BADPARAMCOUNT : data_edit(self, number_of(args, 0), 0, args + 1);
+}
+
+static HRESULT data_delete(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	return count < 2 ? DISP_E_BADPARAMCOUNT : data_edit(self, number_of(args, 0), number_of(args + 1, 0), NULL);
+}
+
+static HRESULT data_replace(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	return count < 3 ? DISP_E_BADPARAMCOUNT : data_edit(self, number_of(args, 0), number_of(args + 1, 0), args + 2);
+}
+
+static HRESULT data_substring(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const int whole = lstrlenW(of(self)->text), from = count ? number_of(args, 0) : 0, length = count > 1 ? number_of(args + 1, whole) : whole;
+	if (from < 0 || from > whole || length < 0)
+		return E_INVALIDARG;
+	out->vt = VT_BSTR;
+	out->bstrVal = SysAllocStringLen(of(self)->text + from, length < whole - from ? length : whole - from);
+	return S_OK;
+}
+
+static HRESULT text_split(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self);
+	const int whole = lstrlenW(one->text), from = count ? number_of(args, 0) : 0;
+	node *made;
+	if (from < 0 || from > whole)
+		return E_INVALIDARG;
+	if (!(made = node_create(one->page, NODE_TEXT, one->text + from)))
+		return E_OUTOFMEMORY;
+	splice(one, from, whole, NULL);
+	if (one->parent)
+		node_insert(one->parent, made, one->next);
+	return give_object(out, &made->base);
+}
+
+static HRESULT comment_markup(object *self, VARIANT *out)
+{
+	builder text = {0};
+	write_markup(of(self), TRUE, &text);
+	out->vt = VT_BSTR;
+	out->bstrVal = take_string(&text);
+	return S_OK;
+}
+
+static HRESULT data_to_string(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, of(self)->text); }
+
+static const member data_members[] = {
+	{L"data", data_text, put_node_value},
+	{L"length", data_length},
+	{L"appendData", .call = data_append},
+	{L"insertData", .call = data_insert},
+	{L"deleteData", .call = data_delete},
+	{L"replaceData", .call = data_replace},
+	{L"substringData", .call = data_substring},
+	{L"toString", .call = data_to_string},
+	{0}};
+
+static const member text_members[] = {{L"splitText", .call = text_split}, {0}};
+
+static const face *const text_faces[] = {&face_IHTMLDOMNode, &face_IHTMLDOMTextNode, &face_IHTMLDOMTextNode2, &face_IHTMLDOMNode2, NULL};
+static const member *const text_tables[] = {node_members, data_members, text_members, NULL};
+class_info text_class = {text_faces, text_tables, destroy_node};
+
+static const face *const fragment_faces[] = {&face_IHTMLDOMNode, &face_IHTMLDOMNode2, NULL};
+static const member *const fragment_tables[] = {node_members, NULL};
+class_info fragment_class = {fragment_faces, fragment_tables, destroy_node};
+
+/* ---- elements ---- */
+
+static HRESULT tag_name(object *self, VARIANT *out) { return node_name(self, out); }
+
+static HRESULT parent_element(object *self, VARIANT *out)
+{
+	node *const parent = of(self)->parent;
+	return give_node(out, parent && parent->type == NODE_ELEMENT ? parent : NULL);
+}
+
+static HRESULT element_style(object *self, VARIANT *out) { return give_style(out, of(self)); }
+
+static HRESULT put_element_style(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	set_attribute(of(self), L"style", text);
+	SysFreeString(text);
+	return S_OK;
+}
