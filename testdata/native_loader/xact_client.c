@@ -266,3 +266,81 @@ static void test_own_audio(void)
 }
 
 /* ---- names and values ---- */
+
+static void test_values(xact_engine_face *engine)
+{
+	static const char *const names[] = {"NumCueInstances", "SpeedOfSound", "speedofsound", "v1", "V1", "v2", "v3", "v4", "none"};
+	static const float tries[] = {11, 101, -5};
+	float value;
+	note("categories: %d", CALL(engine, category, "Global"));
+	note(" %d", CALL(engine, category, "Default"));
+	note(" %d", CALL(engine, category, "Music"));
+	note(" %d", CALL(engine, category, "default"));
+	note(" %d", CALL(engine, category, ""));
+	note("\n");
+	for (int at = 0; at < (int)ARRAYSIZE(names); ++at) {
+		note("%s", names[at]);
+		note(" %d", CALL(engine, variable_index, names[at]));
+		note(" ");
+	}
+	note("\n");
+	for (WORD at = 0; at < 13; ++at) {
+		value = -1;
+		note("value %d", at);
+		note(": %08x", CALL(engine, get_variable, at, &value));
+		note(" %08x", *(UINT32 *)&value);
+		for (int each = 0; each < 3; ++each) {
+			note(" %08x", CALL(engine, set_variable, at, tries[each]));
+			CALL(engine, get_variable, at, &value);
+			note(" %08x", *(UINT32 *)&value);
+		}
+		note("\n");
+	}
+	note("category calls: %08x", CALL(engine, stop, 3, 0));
+	note(" %08x", CALL(engine, pause, 3, TRUE));
+	note(" %08x", CALL(engine, set_volume, 3, 1));
+	note(" %08x", CALL(engine, set_volume, 1, 2));
+	note(" %08x", CALL(engine, set_volume, 1, -1));
+	note(" %08x", CALL(engine, set_volume, 1, 1));
+	note("\n");
+}
+
+/* ---- banks ---- */
+
+static void show_wave_bank(const char *what, xact_wave_bank_face *bank)
+{
+	static const char *const names[] = {"mono", "packed", "MONO", "none"};
+	DWORD state = 0xbad;
+	WORD count = 0;
+	note("%s", what);
+	note(": %08x", CALL(bank, get_state, &state));
+	note(" %x", state);
+	note(" count %08x", CALL(bank, wave_count, &count));
+	note(" %d", count);
+	for (int at = 0; at < (int)ARRAYSIZE(names); ++at) {
+		note(" %s", names[at]);
+		note(" %d", CALL(bank, wave_index, names[at]));
+	}
+	note("\n");
+	for (WORD at = 0; at <= count; ++at) {
+		xact_wave_properties properties;
+		memset(&properties, 0xcc, sizeof properties);
+		note("wave %d", at);
+		note(": %08x", CALL(bank, wave_properties, at, &properties));
+		if (at < count)
+			note(" '%s' %08x %d %d+%d %d", properties.name, properties.format, properties.duration, properties.loop.offset, properties.loop.length, properties.streaming);
+		note("\n");
+	}
+}
+
+static WCHAR file_name[MAX_PATH];
+static HANDLE stream_file(void)
+{
+	DWORD done;
+	GetTempPathW(MAX_PATH - 20, file_name);
+	lstrcatW(file_name, L"xact-waves.xwb");
+	HANDLE file = CreateFileW(file_name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(file, streamed.data, streamed.size, &done, NULL);
+	CloseHandle(file);
+	return CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, NULL);
+}
