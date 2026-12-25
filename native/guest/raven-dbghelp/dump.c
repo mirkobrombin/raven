@@ -465,3 +465,101 @@ static void take_regions(dump *to, table *described, table *whole)
 			add_memory(to, (ULONG_PTR)about.BaseAddress, about.RegionSize);
 	}
 }
+
+static void put_regions(dump *to)
+{
+	table described = {0};
+	take_regions(to, &described, NULL);
+	const MINIDUMP_MEMORY_INFO_LIST header = {sizeof header, sizeof(MINIDUMP_MEMORY_INFO), described.count};
+	const DWORD size = described.count * sizeof(MINIDUMP_MEMORY_INFO);
+	BYTE *bytes = grab(sizeof header + size);
+	if (bytes) {
+		memcpy(bytes, &header, sizeof header);
+		if (size)
+			memcpy(bytes + sizeof header, described.items, size);
+		put_stream(to, MemoryInfoListStream, bytes, sizeof header + size);
+	}
+	release(bytes);
+	release(described.items);
+}
+
+/* All the memory, with one place in the file for the start of it: the parts follow each other. */
+static void put_everything(dump *to)
+{
+	table whole = {0};
+	take_regions(to, NULL, &whole);
+	const DWORD size = whole.count * sizeof(MINIDUMP_MEMORY_DESCRIPTOR64);
+	ULONG64 header[2] = {whole.count, to->at + ((16 + size + 7) & ~7U)};
+	BYTE *bytes = grab(sizeof header + size);
+	if (bytes) {
+		memcpy(bytes, header, sizeof header);
+		if (size)
+			memcpy(bytes + sizeof header, whole.items, size);
+		put_stream(to, Memory64ListStream, bytes, sizeof header + size);
+		const MINIDUMP_MEMORY_DESCRIPTOR64 *ranges = whole.items;
+		for (DWORD i = 0; i < whole.count; ++i)
+			copy_memory(to, ranges[i].StartOfMemoryRange, ranges[i].DataSize);
+	}
+	release(bytes);
+	release(whole.items);
+}
+
+API(BOOL) MiniDumpWriteDump(HANDLE process, DWORD id, HANDLE file, MINIDUMP_TYPE type, const PMINIDUMP_EXCEPTION_INFORMATION exception,
+	const PMINIDUMP_USER_STREAM_INFORMATION streams, const PMINIDUMP_CALLBACK_INFORMATION callback)
+{
+	CONTEXT own;
+	if (type & ~MiniDumpValidTypeFlags)
+		return set_error(ERROR_INVALID_PARAMETER);
+	dump *to = grab(sizeof *to);
+	if (!to)
+		return set_error(ERROR_NOT_ENOUGH_MEMORY);
+	RtlCaptureContext(&own);
+	*to = (dump){.process = process, .file = file, .id = id, .type = type, .callback = callback, .writer = GetCurrentThreadId(), .own = &own};
+	/* A program that answers with S_FALSE wants the pieces instead of having them written. */
+	MINIDUMP_CALLBACK_INPUT in = {0};
+	MINIDUMP_CALLBACK_OUTPUT out = {.Status = E_NOTIMPL};
+	if (ask(to, IoStartCallback, &in, &out) && out.Status == S_FALSE)
+		to->by_program = TRUE;
+	/* The header and the list of streams stand at the start and are written last, when they are known. */
+	const DWORD given = streams ? streams->UserStreamCount : 0, room = 10 + given;
+	to->at = (sizeof(MINIDUMP_HEADER) + room * sizeof(MINIDUMP_DIRECTORY) + 7) & ~7ULL;
+	if (room > ARRAYSIZE(to->streams)) {
+		release(to);
+		return set_error(ERROR_INVALID_PARAMETER);
+	}
+	put_system(to);
+	put_process(to);
+	take_threads(to);
+	take_modules(to);
+	if (exception)
+		put_exception(to, exception);
+	for (DWORD i = 0; i < given; ++i)
+		put_stream(to, streams->UserStreamArray[i].Type, streams->UserStreamArray[i].Buffer, streams->UserStreamArray[i].BufferSize);
+	if (type & MiniDumpWithPrivateReadWriteMemory)
+		take_regions(to, NULL, NULL);
+	for (;;) {
+		out = (MINIDUMP_CALLBACK_OUTPUT){0};
+		if (!ask(to, MemoryCallback, &in, &out) || !out.MemorySize)
+			break;
+		add_memory(to, out.MemoryBase, out.MemorySize);
+	}
+	if (type & MiniDumpWithFullMemoryInfo)
+		put_regions(to);
+	if (type & MiniDumpWithFullMemory)
+		put_everything(to);
+	else
+		put_list(to, MemoryListStream, &to->memory, sizeof(MINIDUMP_MEMORY_DESCRIPTOR));
+	FILETIME now;
+	GetSystemTimeAsFileTime(&now);
+	const MINIDUMP_HEADER header = {.Signature = MINIDUMP_SIGNATURE, .Version = MINIDUMP_VERSION, .NumberOfStreams = room, .StreamDirectoryRva = sizeof header,
+		.TimeDateStamp = seconds(now, TRUE), .Flags = type};
+	write_at(to, 0, &header, sizeof header);
+	write_at(to, sizeof header, to->streams, room * sizeof *to->streams);
+	const BOOL done = !to->failed;
+	const DWORD error = GetLastError();
+	if (to->by_program)
+		ask(to, IoFinishCallback, &in, &out);
+	release(to->threads.items);
+	release(to->modules.items);
+	release(to->memory.items);
+	release(to);
