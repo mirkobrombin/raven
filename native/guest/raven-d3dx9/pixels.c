@@ -95,3 +95,99 @@ static UINT64 bytes_at(const BYTE *at, UINT count)
 		value |= (UINT64)at[byte] << (8 * byte);
 	return value;
 }
+
+static void put_bytes(BYTE *at, UINT count, UINT64 value)
+{
+	for (UINT byte = 0; byte < count; ++byte)
+		at[byte] = (BYTE)(value >> (8 * byte));
+}
+
+/* The whole number nearest to a value. Between two, the libraries of Direct3D 10 and 11 take the even one and that of Direct3D 9 the next. */
+static double nearest(double value)
+{
+#ifdef DIRECT3D
+	const double low = floor(value), rest = value - low;
+	return rest > 0.5 || (rest == 0.5 && fmod(low, 2) != 0) ? low + 1 : low;
+#else
+	return floor(value + 0.5);
+#endif
+}
+
+static float channel_from(UINT64 pixel, UINT bits, UINT shift, BOOL is_signed)
+{
+	const UINT value = (UINT)(pixel >> shift) & ((1u << bits) - 1);
+	if (!is_signed)
+#ifdef DIRECT3D
+		return (float)value * (1.0f / ((1u << bits) - 1));
+#else
+		return (float)value / ((1u << bits) - 1);
+#endif
+	const int whole = (int)(value << (32 - bits)) >> (32 - bits);
+	return MAX((float)whole / ((1 << (bits - 1)) - 1), -1.0f);
+}
+
+/* A part of a format's range as a number of its steps. */
+static double level_of(float value, UINT most)
+{
+#ifdef DIRECT3D
+	return value * (float)most;
+#else
+	return (double)value * most;
+#endif
+}
+
+static UINT64 channel_to(float value, UINT bits, UINT shift, BOOL is_signed, float dither)
+{
+	UINT made;
+	if (is_signed)
+		made = (UINT)(int)nearest(limited(value, -1, 1) * ((1 << (bits - 1)) - 1)) & ((1u << bits) - 1);
+	else {
+		const UINT most = (1u << bits) - 1;
+		made = (UINT)limited((float)nearest(level_of(limited(value, 0, 1), most) + dither), 0, (float)most);
+	}
+	return (UINT64)made << shift;
+}
+
+static float gray_of(const D3DXVECTOR4 *color)
+{
+	return 0.2125f * color->x + 0.7154f * color->y + 0.0721f * color->z;
+}
+
+/* Brightness and two differences of video, on their studio ranges. */
+static void from_video(float y, float u, float v, D3DXVECTOR4 *out)
+{
+	const float bright = 1.164384f * (y - 16 / 255.0f), blue = u - 128 / 255.0f, red = v - 128 / 255.0f;
+	out->x = limited(bright + 1.596027f * red, 0, 1);
+	out->y = limited(bright - 0.391762f * blue - 0.812968f * red, 0, 1);
+	out->z = limited(bright + 2.017232f * blue, 0, 1);
+	out->w = 1;
+}
+
+/* Where a pair's four bytes lie: both first values, then the two the pixels share. */
+static const BYTE *pair_places(D3DFORMAT id)
+{
+	static const BYTE first[4] = {0, 2, 1, 3}, second[4] = {1, 3, 0, 2};
+	return id == D3DFMT_YUY2 || id == D3DFMT_G8R8_G8B8 ? first : second;
+}
+
+/* Floats of a few bits: five for the power of two, the others after the point, and no sign. */
+static float small_float(UINT value, UINT after)
+{
+	const UINT power = value >> after, rest = value & ((1u << after) - 1);
+	return power ? (float)ldexp(1 + (double)rest / (1u << after), (int)power - 15) : (float)ldexp((double)rest / (1u << after), -14);
+}
+
+static void from_packed(const pixel_format *format, UINT value, D3DXVECTOR4 *out)
+{
+	if (format->kind == PIXEL_SMALL_FLOATS) {
+		out->x = small_float(value & 0x7ff, 6);
+		out->y = small_float(value >> 11 & 0x7ff, 6);
+		out->z = small_float(value >> 22, 5);
+	} else {
+		const double unit = ldexp(1, (int)(value >> 27) - 24);
+		out->x = (float)((value & 0x1ff) * unit);
+		out->y = (float)((value >> 9 & 0x1ff) * unit);
+		out->z = (float)((value >> 18 & 0x1ff) * unit);
+	}
+	out->w = 1;
+}
