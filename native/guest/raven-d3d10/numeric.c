@@ -175,3 +175,100 @@ static UINT matrix_bytes(const type *type)
 {
 	return type->elements ? type->element->unpacked : type->unpacked;
 }
+
+/* Matrices of the program have four rows of four, turned or not; a variable's registers hold its rows or its columns. A single
+ * matrix whose registers are those of the variable is copied as it is, with what the program has beside a smaller one, and so is a turned one
+ * that goes into columns; arrays take the values of each matrix alone. */
+static HRESULT set_matrices(variable *self, const float *data, BOOL turned, BOOL single, UINT first, UINT count)
+{
+	const HRESULT result = may_change(self);
+	if (FAILED(result))
+		return result;
+	if (!data)
+		return E_INVALIDARG;
+	const type *const type = self->type;
+	const BOOL columns = type->form == D3D10_SVC_MATRIX_COLUMNS;
+	const UINT values = matrix_bytes(type) / sizeof(float), lanes = columns ? type->rows : type->columns;
+	const BOOL all = single && columns == turned;
+	for (UINT index = first; count-- && index < things_of(self); ++index, data += LANES * LANES) {
+		UINT *const to = (UINT *)(self->bytes + index * type->stride);
+		for (UINT value = 0; value < values; ++value) {
+			const UINT place = value / LANES, lane = value % LANES;
+			if (all || lane < lanes)
+				to[value] = ((const UINT *)data)[columns == turned ? value : lane * LANES + place];
+		}
+	}
+	variable_changed(self);
+	return S_OK;
+}
+
+static HRESULT get_matrices(const variable *self, float *data, BOOL turned, UINT first, UINT count)
+{
+	if (!self->effect)
+		return E_FAIL;
+	if (!data)
+		return E_INVALIDARG;
+	const type *const type = self->type;
+	const BOOL columns = type->form == D3D10_SVC_MATRIX_COLUMNS;
+	const UINT values = matrix_bytes(type) / sizeof(float), registers = columns ? type->columns : type->rows, lanes = columns ? type->rows : type->columns;
+	for (UINT index = first; count-- && index < things_of(self); ++index, data += LANES * LANES) {
+		const UINT *const from = (const UINT *)(self->bytes + index * type->stride);
+		if (columns == turned) {
+			for (UINT value = 0; value < values; ++value)
+				((UINT *)data)[value] = from[value];
+		} else {
+			for (UINT place = 0; place < registers; ++place)
+				for (UINT lane = 0; lane < lanes; ++lane)
+					((UINT *)data)[lane * LANES + place] = from[place * LANES + lane];
+		}
+	}
+	return S_OK;
+}
+
+#define MATRIX_METHODS(name, turned) \
+	static HRESULT WINAPI matrix_set##name(ID3D10EffectMatrixVariable *iface, float *data) \
+	{ \
+		return set_matrices((variable *)iface, data, turned, TRUE, 0, 1); \
+	} \
+	static HRESULT WINAPI matrix_get##name(ID3D10EffectMatrixVariable *iface, float *data) \
+	{ \
+		return get_matrices((variable *)iface, data, turned, 0, 1); \
+	} \
+	static HRESULT WINAPI matrix_set_all##name(ID3D10EffectMatrixVariable *iface, float *data, UINT first, UINT count) \
+	{ \
+		return set_matrices((variable *)iface, data, turned, FALSE, first, count); \
+	} \
+	static HRESULT WINAPI matrix_get_all##name(ID3D10EffectMatrixVariable *iface, float *data, UINT first, UINT count) \
+	{ \
+		return get_matrices((variable *)iface, data, turned, first, count); \
+	}
+MATRIX_METHODS(_plain, FALSE)
+MATRIX_METHODS(_turned, TRUE)
+
+const ID3D10EffectMatrixVariableVtbl matrix_methods = {VARIABLE_METHODS,
+	.SetMatrix = matrix_set_plain, .GetMatrix = matrix_get_plain, .SetMatrixArray = matrix_set_all_plain, .GetMatrixArray = matrix_get_all_plain,
+	.SetMatrixTranspose = matrix_set_turned, .GetMatrixTranspose = matrix_get_turned, .SetMatrixTransposeArray = matrix_set_all_turned,
+	.GetMatrixTransposeArray = matrix_get_all_turned};
+
+/* ---- texts ---- */
+
+static HRESULT WINAPI string_get_all(ID3D10EffectStringVariable *iface, const char **out, UINT first, UINT count)
+{
+	const variable *const self = (variable *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (!out)
+		return E_INVALIDARG;
+	for (UINT index = first; count-- && index < things_of(self); ++index)
+		*out++ = self->at.texts[index];
+	return S_OK;
+}
+
+static HRESULT WINAPI string_get(ID3D10EffectStringVariable *iface, const char **out)
+{
+	return string_get_all(iface, out, 0, 1);
+}
+
+const ID3D10EffectStringVariableVtbl string_methods = {VARIABLE_METHODS, .GetString = string_get, .GetStringArray = string_get_all};
+
+/* ---- buffers ---- */
