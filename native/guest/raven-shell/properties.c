@@ -79,3 +79,100 @@ static void add_contents(facts *what, ULONGLONG size, DWORD files, DWORD folders
 	wsprintfW(text, L"%u files, %u folders", files, folders);
 	add_fact(what, L"Contains:", text);
 }
+
+static BOOL learn(facts *what, const WCHAR *path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	ULARGE_INTEGER available, total;
+	SHFILEINFOW shown;
+	if (lstrlenW(path) >= MAX_PATH || !GetFileAttributesExW(path, GetFileExInfoStandard, &data))
+		return FALSE;
+	lstrcpyW(what->path, path);
+	what->attributes = data.dwFileAttributes;
+	const BOOL named = SHGetFileInfoW(path, 0, &shown, sizeof shown, SHGFI_DISPLAYNAME | SHGFI_TYPENAME) != 0;
+	wsprintfW(what->title, L"%s Properties", named ? shown.szDisplayName : file_part(path));
+	add_fact(what, L"Name:", named ? shown.szDisplayName : file_part(path));
+	if (named)
+		add_fact(what, L"Type:", shown.szTypeName);
+	if (PathIsRootW(path)) {
+		if (GetDiskFreeSpaceExW(path, &available, &total, NULL)) {
+			add_size(what, L"Used space:", total.QuadPart - available.QuadPart);
+			add_size(what, L"Free space:", available.QuadPart);
+			add_size(what, L"Capacity:", total.QuadPart);
+		}
+		return TRUE;
+	}
+	WCHAR folder[MAX_PATH];
+	lstrcpyW(folder, path);
+	PathRemoveFileSpecW(folder);
+	add_fact(what, L"Location:", folder);
+	if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+		ULONGLONG size = 0;
+		DWORD files = 0, folders = 0;
+		walk(path, &size, &files, &folders);
+		add_contents(what, size, files, folders);
+	} else
+		add_size(what, L"Size:", (ULONGLONG)data.nFileSizeHigh << 32 | data.nFileSizeLow);
+	add_time(what, L"Created:", &data.ftCreationTime);
+	add_time(what, L"Modified:", &data.ftLastWriteTime);
+	add_time(what, L"Accessed:", &data.ftLastAccessTime);
+	return TRUE;
+}
+
+static INT_PTR CALLBACK facts_proc(HWND dialog, UINT message, WPARAM first, LPARAM second)
+{
+	const facts *what = (const facts *)GetWindowLongPtrW(dialog, DWLP_USER);
+	if (message == WM_INITDIALOG) {
+		what = (const facts *)second;
+		SetWindowLongPtrW(dialog, DWLP_USER, second);
+		CheckDlgButton(dialog, ID_READ_ONLY, what->attributes & FILE_ATTRIBUTE_READONLY ? BST_CHECKED : BST_UNCHECKED);
+		CheckDlgButton(dialog, ID_HIDDEN, what->attributes & FILE_ATTRIBUTE_HIDDEN ? BST_CHECKED : BST_UNCHECKED);
+		return TRUE;
+	}
+	if (message != WM_COMMAND || (LOWORD(first) != IDOK && LOWORD(first) != IDCANCEL))
+		return FALSE;
+	if (LOWORD(first) == IDOK && !what->several && !PathIsRootW(what->path)) {
+		DWORD wanted = what->attributes & ~(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN);
+		wanted |= IsDlgButtonChecked(dialog, ID_READ_ONLY) ? FILE_ATTRIBUTE_READONLY : 0;
+		wanted |= IsDlgButtonChecked(dialog, ID_HIDDEN) ? FILE_ATTRIBUTE_HIDDEN : 0;
+		if (wanted != what->attributes && !SetFileAttributesW(what->path, wanted)) {
+			MessageBoxW(dialog, L"The attributes of this item could not be changed.", what->title, MB_OK | MB_ICONERROR);
+			return TRUE;
+		}
+	}
+	EndDialog(dialog, LOWORD(first));
+	return TRUE;
+}
+
+/* The window lives on a thread of its own, since the calls return while it is open. */
+static DWORD WINAPI show_facts(void *parameter)
+{
+	facts *what = parameter;
+	Template *const made = ALLOC(sizeof *made);
+	if (made) {
+		template_begin(made, what->title, 230, 168);
+		template_item(made, CLASS_STATIC, what->names, 100, SS_LEFT | SS_NOPREFIX, 7, 9, 52, 110);
+		template_item(made, CLASS_STATIC, what->values, 100, SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 62, 9, 161, 110);
+		if (!what->several && !PathIsRootW(what->path)) {
+			template_item(made, CLASS_BUTTON, L"&Read-only", ID_READ_ONLY, BS_AUTOCHECKBOX | WS_TABSTOP, 62, 126, 60, 10);
+			template_item(made, CLASS_BUTTON, L"&Hidden", ID_HIDDEN, BS_AUTOCHECKBOX | WS_TABSTOP, 130, 126, 60, 10);
+		}
+		template_item(made, CLASS_BUTTON, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP, 119, 147, 50, 14);
+		template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, WS_TABSTOP, 173, 147, 50, 14);
+		DialogBoxIndirectParamW(GetModuleHandleW(NULL), (const DLGTEMPLATE *)made->words, NULL, facts_proc, (LPARAM)what);
+		FREE(made);
+	}
+	FREE(what);
+	return 0;
+}
+
+static BOOL open_facts(facts *what)
+{
+	const HANDLE thread = CreateThread(NULL, 0, show_facts, what, 0, NULL);
+	if (!thread) {
+		FREE(what);
+		return FALSE;
+	}
+	CloseHandle(thread);
+	return TRUE;
+}
