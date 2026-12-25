@@ -254,3 +254,99 @@ void close_scripts(document *page)
 	}
 	page->running = 0;
 }
+
+BOOL run_script(document *page, const WCHAR *language, const WCHAR *text, ULONG line)
+{
+	script_engine *const one = find_engine(page, language, TRUE);
+	EXCEPINFO info = {0};
+	VARIANT ignored;
+	VariantInit(&ignored);
+	return one && SUCCEEDED(one->parser->lpVtbl->ParseScriptText(one->parser, text, L"window", NULL, L"</SCRIPT>", 0, line,
+		SCRIPTTEXT_ISVISIBLE | SCRIPTTEXT_HOSTMANAGESSOURCE, &ignored, &info));
+}
+
+HRESULT evaluate(document *page, const WCHAR *language, const WCHAR *text, VARIANT *out)
+{
+	script_engine *const one = find_engine(page, language, TRUE);
+	EXCEPINFO info = {0};
+	VariantInit(out);
+	return one ? one->parser->lpVtbl->ParseScriptText(one->parser, text, L"window", NULL, NULL, 0, 0, SCRIPTTEXT_ISEXPRESSION, out, &info) : E_FAIL;
+}
+
+/* ---- names the scripts define ---- */
+
+static IDispatch *names_of(script_engine *one)
+{
+	IDispatch *made = NULL;
+	return SUCCEEDED(IActiveScript_GetScriptDispatch(one->engine, NULL, &made)) ? made : NULL;
+}
+
+/* The engine that has a name, with its dispatch; the engines may ask the window in turn, which then does not ask them again. */
+static IDispatch *who_has(document *page, const WCHAR *name, DISPID *id, BOOL *visual)
+{
+	script_engine *one;
+	IDispatch *found = NULL;
+	LPOLESTR names = (LPOLESTR)name;
+	if (page->finding)
+		return NULL;
+	page->finding = TRUE;
+	for (one = page->engines; one && !found; one = one->next) {
+		IDispatch *const own = names_of(one);
+		if (own && SUCCEEDED(IDispatch_GetIDsOfNames(own, &IID_NULL, &names, 1, LOCALE_USER_DEFAULT, id))) {
+			found = own;
+			*visual = one->visual;
+		} else if (own) {
+			IDispatch_Release(own);
+		}
+	}
+	page->finding = FALSE;
+	return found;
+}
+
+BOOL script_has(document *page, const WCHAR *name)
+{
+	DISPID id;
+	BOOL visual;
+	IDispatch *const own = who_has(page, name, &id, &visual);
+	if (own)
+		IDispatch_Release(own);
+	return own != NULL;
+}
+
+/* The functions of JScript are objects, which are called with the window as theirs; the procedures of VBScript are only called by name. */
+HRESULT script_call(document *page, const WCHAR *name, WORD flags, VARIANT *args, int count, VARIANT *out)
+{
+	DISPID id;
+	BOOL visual = FALSE;
+	DISPPARAMS params = {NULL, NULL, count, 0};
+	IDispatch *const own = who_has(page, name, &id, &visual);
+	HRESULT status = S_FALSE;
+	int index;
+	if (own && visual) {
+		status = E_OUTOFMEMORY;
+		if ((params.rgvarg = allocate((count + 1) * sizeof *params.rgvarg))) {
+			for (index = 0; index < count; ++index)
+				params.rgvarg[count - 1 - index] = args[index];
+			status = IDispatch_Invoke(own, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &params, out, NULL, NULL);
+			release_memory(params.rgvarg);
+		}
+		status = status == S_FALSE ? S_OK : status;
+	}
+	if (own)
+		IDispatch_Release(own);
+	return status;
+}
+
+BOOL script_find(document *page, const WCHAR *name, VARIANT *out)
+{
+	DISPID id;
+	BOOL visual;
+	DISPPARAMS none = {0};
+	IDispatch *const own = who_has(page, name, &id, &visual);
+	HRESULT status;
+	if (!own)
+		return FALSE;
+	status = IDispatch_Invoke(own, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &none, out, NULL, NULL);
+	IDispatch_Release(own);
+	return SUCCEEDED(status);
+}
