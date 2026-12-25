@@ -90,3 +90,82 @@ void describe_device(draw *owner, REFIID kind, D3DDEVICEDESC7 *out)
 	out->dwMaxActiveLights = ~0U;
 	out->dwVertexProcessingCaps = 0x3f;
 }
+
+HRESULT describe_old_device(draw *owner, REFIID kind, D3DDEVICEDESC *out)
+{
+	D3DDEVICEDESC7 last;
+	const DWORD size = out->dwSize;
+	/* The structure grew with the versions: its first 172 bytes are the oldest. */
+	if (size != 172 && size != 204 && size != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	describe_device(owner, kind, &last);
+	const D3DDEVICEDESC all = {.dwSize = size, .dwFlags = D3DDD_COLORMODEL | D3DDD_DEVCAPS | D3DDD_TRANSFORMCAPS | D3DDD_LIGHTINGCAPS | D3DDD_BCLIPPING | D3DDD_LINECAPS | D3DDD_TRICAPS |
+			D3DDD_DEVICERENDERBITDEPTH | D3DDD_DEVICEZBUFFERBITDEPTH | D3DDD_MAXBUFFERSIZE | D3DDD_MAXVERTEXCOUNT, .dcmColorModel = D3DCOLOR_RGB, .dwDevCaps = last.dwDevCaps & 0xffff,
+		.dtcTransformCaps = {sizeof(D3DTRANSFORMCAPS), D3DTRANSFORMCAPS_CLIP}, .bClipping = TRUE, .dlcLightingCaps = {sizeof(D3DLIGHTINGCAPS), D3DLIGHTCAPS_POINT | D3DLIGHTCAPS_SPOT |
+			D3DLIGHTCAPS_DIRECTIONAL | D3DLIGHTCAPS_PARALLELPOINT, D3DLIGHTINGMODEL_RGB, last.dwMaxActiveLights}, .dpcLineCaps = last.dpcLineCaps, .dpcTriCaps = last.dpcTriCaps,
+		.dwDeviceRenderBitDepth = last.dwDeviceRenderBitDepth, .dwDeviceZBufferBitDepth = last.dwDeviceZBufferBitDepth, .dwMaxBufferSize = 0, .dwMaxVertexCount = 65536,
+		.dwMinTextureWidth = 1, .dwMinTextureHeight = 1, .dwMaxTextureWidth = last.dwMaxTextureWidth, .dwMaxTextureHeight = last.dwMaxTextureHeight, .dwMinStippleWidth = 1, .dwMaxStippleWidth = 32,
+		.dwMinStippleHeight = 1, .dwMaxStippleHeight = 32, .dwMaxTextureRepeat = last.dwMaxTextureRepeat, .dwMaxTextureAspectRatio = last.dwMaxTextureAspectRatio, .dwMaxAnisotropy = last.dwMaxAnisotropy,
+		.dvGuardBandLeft = last.dvGuardBandLeft, .dvGuardBandTop = last.dvGuardBandTop, .dvGuardBandRight = last.dvGuardBandRight, .dvGuardBandBottom = last.dvGuardBandBottom,
+		.dwStencilCaps = last.dwStencilCaps, .dwFVFCaps = last.dwFVFCaps, .dwTextureOpCaps = last.dwTextureOpCaps, .wMaxTextureBlendStages = last.wMaxTextureBlendStages,
+		.wMaxSimultaneousTextures = last.wMaxSimultaneousTextures};
+	memcpy(out, &all, size);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI space_devices(IDirect3D7 *self, LPD3DENUMDEVICESCALLBACK7 tell, void *context)
+{
+	if (!tell)
+		return DDERR_INVALIDPARAMS;
+	for (int at = 0; at < (int)ARRAYSIZE(names); ++at) {
+		D3DDEVICEDESC7 about;
+		char description[96], name[32];
+		describe_device(draw_of(self), names[at].kind, &about);
+		lstrcpynA(description, names[at].about, sizeof description);
+		lstrcpynA(name, names[at].name, sizeof name);
+		if (tell(description, name, &about, context) == D3DENUMRET_CANCEL)
+			break;
+	}
+	return D3D_OK;
+}
+static HRESULT WINAPI space_old_devices(IDirect3D7 *self, LPD3DENUMDEVICESCALLBACK tell, void *context)
+{
+	if (!tell)
+		return DDERR_INVALIDPARAMS;
+	for (int at = 0; at < (int)ARRAYSIZE(names); ++at) {
+		if (!names[at].before)
+			continue;
+		D3DDEVICEDESC about = {.dwSize = sizeof about}, other = {.dwSize = sizeof other};
+		GUID kind = *names[at].kind;
+		char description[96], name[32];
+		describe_old_device(draw_of(self), names[at].kind, &about);
+		/* The other description, of the way the device does not draw, has its size and little else. */
+		lstrcpynA(description, names[at].about, sizeof description);
+		lstrcpynA(name, names[at].name, sizeof name);
+		if (tell(&kind, description, name, names[at].hardware ? &about : &other, names[at].hardware ? &other : &about, context) == D3DENUMRET_CANCEL)
+			break;
+	}
+	return D3D_OK;
+}
+
+static HRESULT WINAPI space_find(IDirect3D7 *self, D3DFINDDEVICESEARCH *search, D3DFINDDEVICERESULT *out)
+{
+	if (!search || !out || search->dwSize != sizeof *search)
+		return DDERR_INVALIDPARAMS;
+	if (search->dwFlags & D3DFDS_COLORMODEL && search->dcmColorModel != D3DCOLOR_RGB)
+		return DDERR_NOTFOUND;
+	for (int at = (int)ARRAYSIZE(names) - 1; at >= 0; --at) {
+		if (!names[at].before || (search->dwFlags & D3DFDS_GUID && !IsEqualGUID(&search->guid, names[at].kind)) || (search->dwFlags & D3DFDS_HARDWARE && (search->bHardware != 0) != names[at].hardware))
+			continue;
+		D3DDEVICEDESC about = {.dwSize = sizeof about}, other = {.dwSize = sizeof other};
+		describe_old_device(draw_of(self), names[at].kind, &about);
+		const D3DFINDDEVICERESULT found = {sizeof found, *names[at].kind, names[at].hardware ? about : other, names[at].hardware ? other : about};
+		const DWORD size = min(out->dwSize, sizeof found);
+		memcpy(out, &found, size);
+		out->dwSize = size;
+		return D3D_OK;
+	}
+	return DDERR_NOTFOUND;
+}
+
+/* ---- making ---- */
