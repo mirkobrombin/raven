@@ -620,13 +620,13 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		else
 			call.ret(uint32_t(compare()));
 	};
-	registry.add("lstrcmpW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0]), call.wide(call[1]), 0); }); });
-	registry.add("lstrcmpiW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0]), call.wide(call[1]), 1); }); });
+	registry.add("lstrcmpW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0], 1 << 24), call.wide(call[1], 1 << 24), 0); }); });
+	registry.add("lstrcmpiW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0], 1 << 24), call.wide(call[1], 1 << 24), 1); }); });
 	registry.add("lstrcmpiA", 2, [ordered](ApiCall &call) {
-		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0]), system_ansi_page()), decode_ansi(call.narrow(call[1]), system_ansi_page()), 1); });
+		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0], 1 << 24), system_ansi_page()), decode_ansi(call.narrow(call[1], 1 << 24), system_ansi_page()), 1); });
 	});
 	registry.add("lstrcmpA", 2, [ordered](ApiCall &call) {
-		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0]), system_ansi_page()), decode_ansi(call.narrow(call[1]), system_ansi_page()), 0); });
+		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0], 1 << 24), system_ansi_page()), decode_ansi(call.narrow(call[1], 1 << 24), system_ansi_page()), 0); });
 	});
 
 	registry.add("WideCharToMultiByte", 8, [&, ansi_page](ApiCall &call) {
