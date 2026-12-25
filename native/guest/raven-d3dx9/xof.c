@@ -189,3 +189,100 @@ static HRESULT WINAPI enum_children(ID3DXFileEnumObject *iface, SIZE_T *out)
 	*out = ((enum_object *)iface)->file->top.count;
 	return S_OK;
 }
+
+static HRESULT WINAPI enum_child(ID3DXFileEnumObject *iface, SIZE_T index, ID3DXFileData **out)
+{
+	const x_object *const top = &((enum_object *)iface)->file->top;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return index < top->count ? create_data(iface, top->children[index], out) : D3DXFERR_NOMOREOBJECTS;
+}
+
+static HRESULT find(ID3DXFileEnumObject *iface, const char *name, const GUID *id, ID3DXFileData **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	x_object *const own = x_find(&((enum_object *)iface)->file->top, name, id);
+	return own ? create_data(iface, own, out) : D3DXFERR_NOTFOUND;
+}
+
+static HRESULT WINAPI enum_by_id(ID3DXFileEnumObject *iface, REFGUID id, ID3DXFileData **out)
+{
+	return find(iface, NULL, id, out);
+}
+
+static HRESULT WINAPI enum_by_name(ID3DXFileEnumObject *iface, const char *name, ID3DXFileData **out)
+{
+	return name ? find(iface, name, NULL, out) : E_POINTER;
+}
+
+/* ---- a file to write ---- */
+
+static HRESULT create_save_data(save_object *owner, x_object *own, ID3DXFileSaveData **out);
+
+static void save_free(save_object *self)
+{
+	x_release(self->file);
+	self->owner->lpVtbl->Release(self->owner);
+	FREE(self->path);
+	FREE(self);
+}
+
+COUNTED(save_object, save, ID3DXFileSaveObject)
+
+static HRESULT WINAPI save_file(ID3DXFileSaveObject *iface, ID3DXFile **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((save_object *)iface)->owner;
+	(*out)->lpVtbl->AddRef(*out);
+	return S_OK;
+}
+
+/* A new object for `parent`, or for the file. */
+static HRESULT make_object(save_object *self, x_object *parent, const GUID *kind, const char *name, const GUID *id, SIZE_T size, const void *data,
+	ID3DXFileSaveData **out)
+{
+	x_object *made;
+	if (!kind)
+		return D3DXFERR_BADVALUE;
+	const x_template *const of = x_template_by_id(self->file, kind);
+	if (!of)
+		return D3DXFERR_BADOBJECT;
+	x_result result = x_make(self->file, of, name, id, data, size, &made);
+	if (result == X_FINE)
+		result = x_add_child(self->file, parent, made);
+	return result != X_FINE ? code_of(result) : out ? create_save_data(self, made, out) : S_OK;
+}
+
+static HRESULT WINAPI save_add_object(ID3DXFileSaveObject *iface, REFGUID kind, const char *name, const GUID *id, SIZE_T size, const void *data,
+	ID3DXFileSaveData **out)
+{
+	save_object *const self = (save_object *)iface;
+	return make_object(self, &self->file->top, kind, name, id, size, data, out);
+}
+
+static HRESULT WINAPI save_save(ID3DXFileSaveObject *iface)
+{
+	const save_object *const self = (save_object *)iface;
+	const x_template **const templates = ALLOC(MAX(self->file->template_count, 1) * sizeof *templates);
+	UINT count = 0;
+	size_t size;
+	DWORD written;
+	if (!templates)
+		return E_OUTOFMEMORY;
+	for (UINT index = 0; index < self->file->top.count; ++index)
+		x_list_templates(self->file->top.children[index], templates, &count, self->file->template_count);
+	BYTE *const data = x_write(templates, count, self->file->top.children, self->file->top.count, self->format, &size);
+	FREE(templates);
+	if (!data)
+		return E_OUTOFMEMORY;
+	const HANDLE file = CreateFileW(self->path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	const BOOL fine = file != INVALID_HANDLE_VALUE && WriteFile(file, data, (DWORD)size, &written, NULL) && written == size;
+	if (file != INVALID_HANDLE_VALUE)
+		CloseHandle(file);
+	FREE(data);
+	return fine ? S_OK : D3DXFERR_BADFILE;
+}
