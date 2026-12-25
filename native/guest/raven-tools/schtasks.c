@@ -238,3 +238,72 @@ static void split_command(const WCHAR *line, BSTR *path, BSTR *rest)
 		++line;
 	*rest = *line ? SysAllocString(line) : NULL;
 }
+
+static void create(const struct Arguments *arguments)
+{
+	const WCHAR *const name = option(arguments, L"/TN"), *const run = option(arguments, L"/TR"), *const file = option(arguments, L"/XML"),
+		*const user = option(arguments, L"/RU"), *const password = option(arguments, L"/RP"), *const level = option(arguments, L"/RL");
+	const WCHAR *task;
+	const BOOL system = user && (!*user || equal(user, L"SYSTEM") || equal(user, L"NT AUTHORITY\\SYSTEM"));
+	ITaskDefinition *made;
+	IRegisteredTask *kept = NULL;
+	IPrincipal *principal;
+	struct Text text = {0};
+	if (!name || !*name)
+		fail(L"Invalid syntax. Mandatory option 'tn' is missing.\r\nType \"SCHTASKS /CREATE /?\" for usage.");
+	ITaskFolder *const folder = folder_of(name, &task, TRUE);
+	check(ITaskService_NewTask(scheduler, 0, &made));
+	if (file) {
+		DWORD size;
+		WCHAR *const definition = read_file_text(file, &size);
+		if (!definition)
+			fail(L"The system cannot find the file specified.");
+		check(ITaskDefinition_put_XmlText(made, SysAllocStringLen(definition, size)));
+	} else {
+		IActionCollection *actions;
+		IAction *action;
+		IExecAction *program;
+		BSTR path, rest;
+		if (!run || !*run)
+			fail(L"Invalid syntax. Mandatory option 'tr' is missing.\r\nType \"SCHTASKS /CREATE /?\" for usage.");
+		split_command(run, &path, &rest);
+		check(ITaskDefinition_get_Actions(made, &actions));
+		check(IActionCollection_Create(actions, TASK_ACTION_EXEC, &action));
+		check(IAction_QueryInterface(action, &IID_IExecAction, (void **)&program));
+		IExecAction_put_Path(program, path);
+		if (rest)
+			IExecAction_put_Arguments(program, rest);
+		add_trigger(made, arguments);
+	}
+	if (level && equal(level, L"HIGHEST") && SUCCEEDED(ITaskDefinition_get_Principal(made, &principal)))
+		IPrincipal_put_RunLevel(principal, TASK_RUNLEVEL_HIGHEST);
+	check(ITaskFolder_RegisterTaskDefinition(folder, SysAllocString(task), made, option(arguments, L"/F") ? TASK_CREATE_OR_UPDATE : TASK_CREATE,
+		text_value(system ? L"SYSTEM" : user), text_value(system ? NULL : password),
+		system ? TASK_LOGON_SERVICE_ACCOUNT : password ? TASK_LOGON_PASSWORD : TASK_LOGON_INTERACTIVE_TOKEN, nothing(), &kept));
+	text_put(&text, L"SUCCESS: The scheduled task \"");
+	text_put(&text, name);
+	text_put(&text, L"\" has successfully been created.\r\n");
+	say_text(&text);
+	ExitProcess(0);
+}
+
+/* ---- showing ---- */
+
+static const WCHAR *state_of(IRegisteredTask *task)
+{
+	TASK_STATE state = TASK_STATE_UNKNOWN;
+	IRegisteredTask_get_State(task, &state);
+	return state == TASK_STATE_RUNNING ? L"Running" : state == TASK_STATE_DISABLED ? L"Disabled" : state == TASK_STATE_QUEUED ? L"Queued" : L"Ready";
+}
+
+static void next_run(IRegisteredTask *task, WCHAR *out)
+{
+	DATE next = 0;
+	SYSTEMTIME time;
+	lstrcpyW(out, L"N/A");
+	if (SUCCEEDED(IRegisteredTask_get_NextRunTime(task, &next)) && next && VariantTimeToSystemTime(next, &time)) {
+		GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &time, NULL, out, 40);
+		lstrcatW(out, L" ");
+		GetTimeFormatW(LOCALE_USER_DEFAULT, 0, &time, NULL, out + length(out), 40);
+	}
+}
