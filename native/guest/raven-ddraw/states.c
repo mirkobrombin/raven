@@ -540,3 +540,99 @@ static DWORD add_block(device *self, block *made)
 	self->blocks = made;
 	return made->name;
 }
+
+HRESULT begin_block(device *self)
+{
+	if (self->recording)
+		return D3DERR_INBEGINSTATEBLOCK;
+	if (!(self->recording = grab(sizeof *self->recording)))
+		return DDERR_OUTOFMEMORY;
+	self->recording->values.by_face = self->now.by_face;
+	return D3D_OK;
+}
+HRESULT end_block(device *self, DWORD *name)
+{
+	block *const made = self->recording;
+	if (!name)
+		return DDERR_INVALIDPARAMS;
+	if (!made)
+		return D3DERR_NOTINBEGINSTATEBLOCK;
+	self->recording = NULL;
+	*name = add_block(self, made);
+	return D3D_OK;
+}
+
+static BOOL for_vertices(DWORD state)
+{
+	static const BYTE states[] = {D3DRENDERSTATE_SHADEMODE, D3DRENDERSTATE_CULLMODE, D3DRENDERSTATE_SPECULARENABLE, D3DRENDERSTATE_FOGENABLE, D3DRENDERSTATE_FOGCOLOR, D3DRENDERSTATE_FOGTABLEMODE, D3DRENDERSTATE_FOGTABLESTART,
+		D3DRENDERSTATE_FOGTABLEEND, D3DRENDERSTATE_FOGTABLEDENSITY, D3DRENDERSTATE_RANGEFOGENABLE, D3DRENDERSTATE_CLIPPING, D3DRENDERSTATE_LIGHTING, D3DRENDERSTATE_AMBIENT, D3DRENDERSTATE_FOGVERTEXMODE,
+		D3DRENDERSTATE_COLORVERTEX, D3DRENDERSTATE_LOCALVIEWER, D3DRENDERSTATE_NORMALIZENORMALS, D3DRENDERSTATE_DIFFUSEMATERIALSOURCE, D3DRENDERSTATE_SPECULARMATERIALSOURCE, D3DRENDERSTATE_AMBIENTMATERIALSOURCE,
+		D3DRENDERSTATE_EMISSIVEMATERIALSOURCE, D3DRENDERSTATE_VERTEXBLEND, D3DRENDERSTATE_CLIPPLANEENABLE, D3DRENDERSTATE_EXTENTS};
+	for (int at = 0; at < (int)ARRAYSIZE(states); ++at)
+		if (states[at] == state)
+			return TRUE;
+	return FALSE;
+}
+
+HRESULT make_block(device *self, DWORD kind, DWORD *name)
+{
+	const BOOL all = kind == D3DSBT_ALL, vertex = all || kind == D3DSBT_VERTEXSTATE, pixel = all || kind == D3DSBT_PIXELSTATE;
+	/* No kind at all makes a block that holds nothing. */
+	if (!name || kind > D3DSBT_VERTEXSTATE)
+		return DDERR_INVALIDPARAMS;
+	if (self->recording)
+		return D3DERR_INBEGINSTATEBLOCK;
+	block *const made = grab(sizeof *made);
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	made->values.by_face = self->now.by_face;
+	for (DWORD state = 1; state < STATES; ++state)
+		made->held.render[state] = for_vertices(state) ? vertex : pixel;
+	for (DWORD stage = 0; stage < STAGES; ++stage) {
+		made->held.textures[stage] = all;
+		for (DWORD state = 1; state < STAGE_STATES; ++state)
+			made->held.stage[stage][state] = state == D3DTSS_TEXCOORDINDEX || state == D3DTSS_TEXTURETRANSFORMFLAGS ? vertex || pixel : pixel;
+	}
+	memset(made->held.transforms, all, sizeof made->held.transforms);
+	memset(made->held.planes, all, sizeof made->held.planes);
+	made->held.view = made->held.material = all;
+	if (vertex && self->now.lamp_count && more_marks(&made->held, self->now.lamp_count - 1))
+		for (DWORD index = 0; index < self->now.lamp_count; ++index)
+			made->held.lamps[index] = made->held.lamps_on[index] = self->now.lamps[index].set;
+	*name = add_block(self, made);
+	return capture_block(self, *name);
+}
+
+HRESULT capture_block(device *self, DWORD name)
+{
+	block *const to = block_named(self, name);
+	const settings *const now = &self->now;
+	if (self->recording)
+		return D3DERR_INBEGINSTATEBLOCK;
+	if (!to)
+		return D3DERR_INVALIDSTATEBLOCK;
+	for (DWORD state = 0; state < STATES; ++state)
+		if (to->held.render[state])
+			to->values.render[state] = now->render[state];
+	for (DWORD stage = 0; stage < STAGES; ++stage) {
+		if (to->held.textures[stage])
+			replace_texture(&to->values, stage, now->textures[stage]);
+		for (DWORD state = 0; state < STAGE_STATES; ++state)
+			if (to->held.stage[stage][state])
+				to->values.stage[stage][state] = now->stage[stage][state];
+	}
+	for (DWORD state = 0; state < TRANSFORMS; ++state)
+		if (to->held.transforms[state])
+			to->values.transforms[state] = now->transforms[state];
+	if (to->held.view)
+		to->values.view = now->view;
+	if (to->held.material)
+		to->values.material = now->material;
+	for (DWORD index = 0; index < CLIP_PLANES; ++index)
+		if (to->held.planes[index])
+			memcpy(to->values.planes[index], now->planes[index], sizeof now->planes[index]);
+	for (DWORD index = 0; index < to->held.lamp_count && index < now->lamp_count; ++index)
+		if ((to->held.lamps[index] || to->held.lamps_on[index]) && more_lamps(&to->values, index))
+			to->values.lamps[index] = now->lamps[index];
+	return D3D_OK;
+}
