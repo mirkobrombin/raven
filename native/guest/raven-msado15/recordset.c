@@ -1257,3 +1257,73 @@ static HRESULT WINAPI recordset_MoveNext(_ADORecordset *face)
 		return fail(adErrNoCurrentRecord);
 	return go_to(self, self->position + !self->gone, adRsnMoveNext);
 }
+
+static HRESULT WINAPI recordset_MovePrevious(_ADORecordset *face)
+{
+	recordset *const self = (recordset *)face;
+	const HRESULT status = leave_row(self);
+	if (FAILED(status))
+		return status;
+	if (is_forward_only(self))
+		return fail(DB_E_CANTFETCHBACKWARDS);
+	if (self->position < 0 || !self->view.count)
+		return fail(adErrNoCurrentRecord);
+	return go_to(self, self->position - 1, adRsnMovePrevious);
+}
+
+static HRESULT WINAPI recordset_MoveFirst(_ADORecordset *face)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = leave_row(self);
+	BOOL there;
+	if (FAILED(status) || FAILED(status = recordset_reach(self, 0, &there)))
+		return status;
+	return there ? go_to(self, 0, adRsnMoveFirst) : fail(adErrNoCurrentRecord);
+}
+
+static HRESULT WINAPI recordset_MoveLast(_ADORecordset *face)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = leave_row(self);
+	BOOL there;
+	if (FAILED(status) || FAILED(status = recordset_reach(self, WHOLE, &there)))
+		return status;
+	return self->view.count ? go_to(self, self->view.count - 1, adRsnMoveLast) : fail(adErrNoCurrentRecord);
+}
+
+static HRESULT WINAPI recordset_get_AbsolutePage(_ADORecordset *face, PositionEnum_Param *out)
+{
+	const HRESULT status = recordset_get_AbsolutePosition(face, out);
+	if (SUCCEEDED(status) && *out > 0)
+		*out = (*out - 1) / ((recordset *)face)->page + 1;
+	return status;
+}
+
+static HRESULT WINAPI recordset_put_AbsolutePage(_ADORecordset *face, PositionEnum_Param page)
+{
+	return recordset_put_AbsolutePosition(face, page > 0 ? (page - 1) * ((recordset *)face)->page + 1 : page);
+}
+
+static HRESULT WINAPI recordset_get_EditMode(_ADORecordset *face, EditModeEnum *out)
+{
+	const recordset *const self = (recordset *)face;
+	const HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	return give_number(self->gone ? adEditDelete : !self->edited ? adEditNone : self->adding ? adEditAdd : adEditInProgress, (LONG *)out);
+}
+
+/* choosing and sorting */
+
+static HRESULT WINAPI recordset_get_Filter(_ADORecordset *face, VARIANT *out)
+{
+	const recordset *const self = (recordset *)face;
+	if (!out)
+		return E_POINTER;
+	VariantInit(out);
+	if (V_VT(&self->filter) != VT_EMPTY)
+		return VariantCopy(out, (VARIANT *)&self->filter);
+	V_VT(out) = VT_I4;
+	V_I4(out) = adFilterNone;
+	return S_OK;
+}
