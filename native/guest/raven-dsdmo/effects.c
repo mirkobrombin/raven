@@ -189,3 +189,93 @@ static void distortion_run(effect *self, float *sounds, DWORD frames)
 }
 
 /* ---- compressor ---- */
+
+/* Above the threshold the level, which follows the sound at the speeds of attack and release, takes back its part of the doublings. */
+static void compressor_run(effect *self, float *sounds, DWORD frames)
+{
+	const float *const values = self->values;
+	const double attack = 1 - pow(10, -1000. / (self->rate * values[1])), release = 1 - pow(10, -1000. / (self->rate * values[2]));
+	const double threshold = 16 + values[3] / (20 * log10(2)), part = 1 - 1 / values[4];
+	for (DWORD frame = 0; frame < frames; ++frame, sounds += self->channels) {
+		float size = size_of(sounds[0]);
+		if (self->channels == 2)
+			size = (size + size_of(sounds[1])) / 2;
+		const double level = size < 1 ? 0 : doubling_of(size);
+		self->level += (level - self->level) * (level > self->level ? attack : release);
+		double gain = self->wet;
+		if (self->level > threshold) {
+			const double less = -part * (self->level - threshold), whole = floor(less);
+			gain *= (1 + less - whole) / (1u << (int)-whole);
+		}
+		for (DWORD channel = 0; channel < self->channels; ++channel) {
+			line_write(&self->lines[channel], sounds[channel]);
+			sounds[channel] = (float)(line_read(&self->lines[channel], 3) * gain);
+		}
+	}
+}
+
+/* ---- reverbs ---- */
+
+#define TURNED .6180339887498949f
+
+/* Each round loses what makes `seconds` fall by 60 dB, and its high sounds what makes them fall `high` times as fast. */
+static double tank_apply(tank *self, DWORD rate, double seconds, double high)
+{
+	double power = 0;
+	const double loss = -3 / (rate * seconds);
+	self->turn_gain = (float)pow(10, loss * self->turn_delay);
+	for (int side = 0; side < 2; ++side) {
+		const DWORD round = self->delay[side] + self->turn_delay;
+		const double kept = pow(10, loss * round);
+		self->gain[side] = (float)pow(10, loss * self->delay[side]);
+		self->damp[side] = (float)((1 - pow(10, loss * round * (1 / high - 1))) / 2);
+		const double all = 1 + kept + kept * kept + kept * kept * kept + kept * kept * kept * kept;
+		power += all * all;
+	}
+	return power;
+}
+
+static void tank_run(tank *self, float left, float right, float out[2])
+{
+	const float from_right = self->turn_gain * line_read(&self->turn[1], self->turn_delay);
+	const float from_left = -self->turn_gain * line_read(&self->turn[0], self->turn_delay);
+	const float in_right = line_read(&self->line[0], self->delay[0]) + TURNED * from_left;
+	const float in_left = -line_read(&self->line[1], self->delay[1]) + TURNED * from_right;
+	line_write(&self->turn[0], in_left);
+	line_write(&self->turn[1], in_right);
+	const float made[2] = {from_right - TURNED * in_left, from_left - TURNED * in_right}, given[2] = {left, right};
+	for (int side = 0; side < 2; ++side) {
+		line_write(&self->line[side], given[side] + self->gain[side] * (made[side] * (1 - self->damp[side]) + self->last[side] * self->damp[side]));
+		self->last[side] = made[side];
+		out[side] += made[side];
+	}
+}
+
+/* The two tanks of a reverb, the second hearing the sides turned. */
+static void tanks_run(effect *self, float left, float right, float out[2])
+{
+	out[0] = out[1] = 0;
+	tank_run(&self->tanks[0], left, right, out);
+	tank_run(&self->tanks[1], -right, left, out);
+}
+
+static float tanks_apply(effect *self, double seconds, double high)
+{
+	const double power = tank_apply(&self->tanks[0], self->rate, seconds, high) + tank_apply(&self->tanks[1], self->rate, seconds, high);
+	return (float)(2 / sqrt(power / 4));
+}
+
+static void waves_run(effect *self, float *sounds, DWORD frames)
+{
+	for (DWORD frame = 0; frame < frames; ++frame, sounds += self->channels) {
+		const float left = sounds[0] * self->into, right = sounds[self->channels - 1] * self->into;
+		float made[2];
+		tanks_run(self, left * self->wet, right * self->wet, made);
+		if (self->channels == 2) {
+			sounds[0] = left * self->dry + made[0];
+			sounds[1] = right * self->dry + made[1];
+		} else {
+			sounds[0] = left * self->dry + (made[0] + made[1]) / 2;
+		}
+	}
+}
