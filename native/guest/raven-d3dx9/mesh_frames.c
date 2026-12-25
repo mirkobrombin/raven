@@ -95,3 +95,97 @@ static float corner_weight(const D3DXVECTOR3 *const places[3], UINT corner, floa
 	D3DXVec3Normalize(&second, &second);
 	return (float)acos(MIN(MAX(D3DXVec3Dot(&first, &second), -1.0f), 1.0f));
 }
+
+static void add_scaled(D3DXVECTOR3 *to, const D3DXVECTOR3 *value, float scale)
+{
+	to->x += value->x * scale;
+	to->y += value->y * scale;
+	to->z += value->z * scale;
+}
+
+static void sum_normals(frame_work *own, DWORD flags)
+{
+	for (DWORD face = 0; face < own->faces; ++face) {
+		const DWORD *const corners = &own->indices[face * 3];
+		const D3DXVECTOR3 *const places[3] = {&own->places[corners[0]], &own->places[corners[1]], &own->places[corners[2]]};
+		D3DXVECTOR3 first, second, normal;
+		D3DXVec3Subtract(&first, places[1], places[0]);
+		D3DXVec3Subtract(&second, places[2], places[0]);
+		if (flags & D3DXTANGENT_WIND_CW)
+			D3DXVec3Cross(&normal, &second, &first);
+		else
+			D3DXVec3Cross(&normal, &first, &second);
+		const float area = D3DXVec3Length(&normal);
+		D3DXVec3Normalize(&normal, &normal);
+		for (UINT corner = 0; corner < 3; ++corner)
+			add_scaled(&own->normals[own->points[corners[corner]]], &normal, corner_weight(places, corner, area, flags));
+	}
+	for (DWORD vertex = 0; vertex < own->vertices; ++vertex)
+		if (own->points[vertex] == vertex)
+			D3DXVec3Normalize(&own->normals[vertex], &own->normals[vertex]);
+}
+
+/* The shorter way between two places of a texture that repeats. */
+static float step(float from, float to, BOOL wraps)
+{
+	const float way = to - from;
+	return wraps ? way - (float)floor(way + 0.5) : way;
+}
+
+static void sum_directions(frame_work *own, const D3DXVECTOR4 *texture, DWORD flags)
+{
+	for (DWORD face = 0; face < own->faces; ++face) {
+		const DWORD *const corners = &own->indices[face * 3];
+		const D3DXVECTOR3 *const places[3] = {&own->places[corners[0]], &own->places[corners[1]], &own->places[corners[2]]};
+		const D3DXVECTOR4 *const at = &texture[corners[0]];
+		const BOOL wraps_u = (flags & D3DXTANGENT_WRAP_U) != 0, wraps_v = (flags & D3DXTANGENT_WRAP_V) != 0;
+		const float u1 = step(at->x, texture[corners[1]].x, wraps_u), u2 = step(at->x, texture[corners[2]].x, wraps_u);
+		const float v1 = step(at->y, texture[corners[1]].y, wraps_v), v2 = step(at->y, texture[corners[2]].y, wraps_v);
+		const float size = u1 * v2 - u2 * v1;
+		D3DXVECTOR3 first, second, u = {0, 0, 0}, v = {0, 0, 0}, across;
+		if (!size)
+			continue;
+		D3DXVec3Subtract(&first, places[1], places[0]);
+		D3DXVec3Subtract(&second, places[2], places[0]);
+		add_scaled(&u, &first, v2 / size);
+		add_scaled(&u, &second, -v1 / size);
+		add_scaled(&v, &second, u1 / size);
+		add_scaled(&v, &first, -u2 / size);
+		if (!(flags & D3DXTANGENT_DONT_NORMALIZE_PARTIALS)) {
+			D3DXVec3Normalize(&u, &u);
+			D3DXVec3Normalize(&v, &v);
+		}
+		const float area = D3DXVec3Length(D3DXVec3Cross(&across, &first, &second));
+		for (UINT corner = 0; corner < 3; ++corner) {
+			const float weight = corner_weight(places, corner, area, flags);
+			add_scaled(&own->along_u[own->points[corners[corner]]], &u, weight);
+			add_scaled(&own->along_v[own->points[corners[corner]]], &v, weight);
+		}
+	}
+}
+
+/* The directions lie across the normal; one of them may follow from the other two. */
+static void settle_directions(frame_work *own, DWORD flags)
+{
+	const BOOL scales = !(flags & D3DXTANGENT_DONT_NORMALIZE_PARTIALS);
+	for (DWORD vertex = 0; vertex < own->vertices; ++vertex) {
+		D3DXVECTOR3 *const u = &own->along_u[vertex], *const v = &own->along_v[vertex];
+		const D3DXVECTOR3 *const normal = &own->normals[vertex];
+		D3DXVECTOR3 turned;
+		if (own->points[vertex] != vertex)
+			continue;
+		if (!(flags & D3DXTANGENT_DONT_ORTHOGONALIZE)) {
+			const float side = D3DXVec3Dot(D3DXVec3Cross(&turned, normal, u), v) < 0 ? -1.0f : 1.0f;
+			add_scaled(u, normal, -D3DXVec3Dot(u, normal));
+			add_scaled(v, normal, -D3DXVec3Dot(v, normal));
+			if (flags & D3DXTANGENT_ORTHOGONALIZE_FROM_V)
+				D3DXVec3Scale(u, D3DXVec3Cross(&turned, v, normal), side);
+			else if (flags & D3DXTANGENT_ORTHOGONALIZE_FROM_U)
+				D3DXVec3Scale(v, D3DXVec3Cross(&turned, normal, u), side);
+		}
+		if (scales) {
+			D3DXVec3Normalize(u, u);
+			D3DXVec3Normalize(v, v);
+		}
+	}
+}
