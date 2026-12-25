@@ -239,3 +239,101 @@ static HRESULT WINAPI object_SetClientSite(IOleObject *face, IOleClientSite *cli
 	self->client = client;
 	return S_OK;
 }
+
+static HRESULT WINAPI object_GetClientSite(IOleObject *face, IOleClientSite **out)
+{
+	if ((*out = OWN(face, object)->client))
+		IOleClientSite_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI object_SetHostNames(IOleObject *face, LPCOLESTR program, LPCOLESTR document) { return S_OK; }
+
+static HRESULT WINAPI object_Close(IOleObject *face, DWORD option)
+{
+	leave_place(OWN(face, object));
+	return S_OK;
+}
+
+static HRESULT WINAPI object_SetMoniker(IOleObject *face, DWORD which, IMoniker *moniker) { return E_NOTIMPL; }
+static HRESULT WINAPI object_GetMoniker(IOleObject *face, DWORD assign, DWORD which, IMoniker **out) { return *out = NULL, E_NOTIMPL; }
+static HRESULT WINAPI object_InitFromData(IOleObject *face, IDataObject *data, BOOL creation, DWORD reserved) { return E_NOTIMPL; }
+static HRESULT WINAPI object_GetClipboardData(IOleObject *face, DWORD reserved, IDataObject **out) { return *out = NULL, E_NOTIMPL; }
+
+static HRESULT WINAPI object_DoVerb(IOleObject *face, LONG verb, LPMSG message, IOleClientSite *client, LONG index, HWND parent, LPCRECT box)
+{
+	button *const self = OWN(face, object);
+	const BOOL hidden = !self->command || (self->flags && !lstrcmpiW(self->flags, L"hidden"));
+	if (verb == OLEIVERB_HIDE) {
+		if (self->window)
+			ShowWindow(self->window, SW_HIDE);
+		return S_OK;
+	}
+	if (self->window || hidden)
+		return S_OK;
+	if (!self->client || !box || FAILED(IOleClientSite_QueryInterface(self->client, &IID_IOleInPlaceSite, (void **)&self->held)))
+		return E_FAIL;
+	IOleInPlaceSite_OnInPlaceActivate(self->held);
+	self->window = CreateWindowExW(0, L"Button", self->text ? self->text : L"Related Topics", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, box->left, box->top,
+		box->right - box->left, box->bottom - box->top, parent, NULL, module, NULL);
+	if (!self->window)
+		return E_FAIL;
+	SendMessageW(self->window, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), FALSE);
+	SetWindowLongPtrW(self->window, GWLP_USERDATA, (LONG_PTR)self);
+	button_before = (WNDPROC)SetWindowLongPtrW(self->window, GWLP_WNDPROC, (LONG_PTR)holder_proc);
+	return S_OK;
+}
+
+static HRESULT WINAPI object_EnumVerbs(IOleObject *face, IEnumOLEVERB **out) { return *out = NULL, E_NOTIMPL; }
+static HRESULT WINAPI object_Update(IOleObject *face) { return S_OK; }
+static HRESULT WINAPI object_IsUpToDate(IOleObject *face) { return S_OK; }
+
+static const CLSID own_class = {0xadb880a6, 0xd8ff, 0x11cf, {0x93, 0x77, 0x00, 0xaa, 0x00, 0x3b, 0x7a, 0x11}};
+
+static HRESULT WINAPI object_GetUserClassID(IOleObject *face, CLSID *out) { return *out = own_class, S_OK; }
+static HRESULT WINAPI object_GetUserType(IOleObject *face, DWORD form, LPOLESTR *out) { return OLE_S_USEREG; }
+static HRESULT WINAPI object_SetExtent(IOleObject *face, DWORD aspect, SIZEL *size) { return OWN(face, object)->extent = *size, S_OK; }
+static HRESULT WINAPI object_GetExtent(IOleObject *face, DWORD aspect, SIZEL *size) { return *size = OWN(face, object)->extent, S_OK; }
+static HRESULT WINAPI object_Advise(IOleObject *face, IAdviseSink *sink, DWORD *cookie) { return *cookie = 0, OLE_E_ADVISENOTSUPPORTED; }
+static HRESULT WINAPI object_Unadvise(IOleObject *face, DWORD cookie) { return OLE_E_NOCONNECTION; }
+static HRESULT WINAPI object_EnumAdvise(IOleObject *face, IEnumSTATDATA **out) { return *out = NULL, E_NOTIMPL; }
+static HRESULT WINAPI object_GetMiscStatus(IOleObject *face, DWORD aspect, DWORD *out) { return *out = OLEMISC_SETCLIENTSITEFIRST | OLEMISC_INSIDEOUT | OLEMISC_ACTIVATEWHENVISIBLE, S_OK; }
+static HRESULT WINAPI object_SetColorScheme(IOleObject *face, LOGPALETTE *palette) { return E_NOTIMPL; }
+
+static IOleObjectVtbl object_methods = {object_QueryInterface, object_AddRef, object_Release, object_SetClientSite, object_GetClientSite, object_SetHostNames,
+	object_Close, object_SetMoniker, object_GetMoniker, object_InitFromData, object_GetClipboardData, object_DoVerb, object_EnumVerbs, object_Update,
+	object_IsUpToDate, object_GetUserClassID, object_GetUserType, object_SetExtent, object_GetExtent, object_Advise, object_Unadvise, object_EnumAdvise,
+	object_GetMiscStatus, object_SetColorScheme};
+
+static HRESULT WINAPI place_GetWindow(IOleInPlaceObject *face, HWND *out) { return (*out = OWN(face, place)->window) ? S_OK : E_FAIL; }
+static HRESULT WINAPI place_ContextSensitiveHelp(IOleInPlaceObject *face, BOOL enter) { return E_NOTIMPL; }
+static HRESULT WINAPI place_InPlaceDeactivate(IOleInPlaceObject *face) { return leave_place(OWN(face, place)), S_OK; }
+static HRESULT WINAPI place_UIDeactivate(IOleInPlaceObject *face) { return S_OK; }
+
+static HRESULT WINAPI place_SetObjectRects(IOleInPlaceObject *face, LPCRECT box, LPCRECT clip)
+{
+	const HWND window = OWN(face, place)->window;
+	if (window)
+		MoveWindow(window, box->left, box->top, box->right - box->left, box->bottom - box->top, TRUE);
+	return S_OK;
+}
+
+static HRESULT WINAPI place_ReactivateAndUndo(IOleInPlaceObject *face) { return E_NOTIMPL; }
+
+static IOleInPlaceObjectVtbl place_methods = {place_QueryInterface, place_AddRef, place_Release, place_GetWindow, place_ContextSensitiveHelp,
+	place_InPlaceDeactivate, place_UIDeactivate, place_SetObjectRects, place_ReactivateAndUndo};
+
+static HRESULT WINAPI bag_GetClassID(IPersistPropertyBag *face, CLSID *out) { return *out = own_class, S_OK; }
+static HRESULT WINAPI bag_InitNew(IPersistPropertyBag *face) { return S_OK; }
+
+static WCHAR *read_value(IPropertyBag *bag, const WCHAR *name)
+{
+	VARIANT value;
+	WCHAR *made = NULL;
+	value.vt = VT_BSTR;
+	value.bstrVal = NULL;
+	if (SUCCEEDED(IPropertyBag_Read(bag, name, &value, NULL)) && value.vt == VT_BSTR && value.bstrVal)
+		made = copy_text(value.bstrVal);
+	VariantClear(&value);
+	return made;
+}
