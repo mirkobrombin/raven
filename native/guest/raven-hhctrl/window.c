@@ -156,3 +156,97 @@ static WORD *put_words(WORD *at, const WCHAR *text)
 		;
 	return at;
 }
+
+static WORD *put_item(WORD *at, WORD id, WORD kind, DWORD style, short x, short y, short width, short height, const WCHAR *text)
+{
+	DLGITEMTEMPLATE *item;
+	at = (WORD *)(((ULONG_PTR)at + 3) & ~(ULONG_PTR)3);
+	item = (DLGITEMTEMPLATE *)at;
+	item->style = style | WS_CHILD | WS_VISIBLE;
+	item->dwExtendedStyle = 0;
+	item->x = x;
+	item->y = y;
+	item->cx = width;
+	item->cy = height;
+	item->id = id;
+	at = (WORD *)(item + 1);
+	*at++ = 0xffff;
+	*at++ = kind;
+	at = put_words(at, text);
+	*at++ = 0;
+	return at;
+}
+
+const WCHAR *choose_page(HWND owner, const WCHAR *pages, const WCHAR *titles)
+{
+	enum { BUTTON = 0x80, LISTBOX = 0x83 };
+	choice made = {pages, titles};
+	DWORD room[256] = {0};
+	DLGTEMPLATE *const about = (DLGTEMPLATE *)room;
+	WORD *at = (WORD *)(about + 1);
+	/* One page needs no question. */
+	if (pages && *pages && !pages[lstrlenW(pages) + 1])
+		return pages;
+	about->style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT;
+	about->cdit = 3;
+	about->cx = 220;
+	about->cy = 130;
+	*at++ = 0;
+	*at++ = 0;
+	at = put_words(at, L"Topics Found");
+	*at++ = 8;
+	at = put_words(at, L"MS Shell Dlg");
+	at = put_item(at, 100, LISTBOX, WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 7, 7, 206, 96, L"");
+	at = put_item(at, IDOK, BUTTON, BS_DEFPUSHBUTTON | WS_TABSTOP, 109, 110, 50, 14, L"Display");
+	put_item(at, IDCANCEL, BUTTON, BS_PUSHBUTTON | WS_TABSTOP, 163, 110, 50, 14, L"Cancel");
+	DialogBoxIndirectParamW(module, about, owner, choice_proc, (LPARAM)&made);
+	return made.chosen;
+}
+
+static void show_entry(help_window *self, const listing *from, LRESULT index)
+{
+	const WCHAR *page;
+	if (index < 0 || index >= from->count || !from->entries[index].pages)
+		return;
+	page = from->entries[index].titles ? choose_page(self->handle, from->entries[index].pages, from->entries[index].titles) : from->entries[index].pages;
+	if (page)
+		go(self, page);
+}
+
+/* ---- the lists beside the page ---- */
+
+static void fill_tree(help_window *self)
+{
+	HTREEITEM parents[32] = {TVI_ROOT};
+	int index;
+	SendMessageW(self->tree, WM_SETREDRAW, FALSE, 0);
+	TreeView_DeleteAllItems(self->tree);
+	for (index = 0; index < self->contents.count; ++index) {
+		const entry *const one = &self->contents.entries[index];
+		const int depth = min(one->depth, (int)ARRAYSIZE(parents) - 2);
+		TVINSERTSTRUCTW made = {0};
+		made.hParent = parents[depth] ? parents[depth] : TVI_ROOT;
+		made.hInsertAfter = TVI_LAST;
+		made.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+		made.item.pszText = one->name;
+		made.item.lParam = index;
+		made.item.cChildren = index + 1 < self->contents.count && self->contents.entries[index + 1].depth > one->depth;
+		parents[depth + 1] = TreeView_InsertItem(self->tree, &made);
+	}
+	SendMessageW(self->tree, WM_SETREDRAW, TRUE, 0);
+}
+
+static void fill_list(HWND list, const listing *from, BOOL nested)
+{
+	int index;
+	SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+	SendMessageW(list, LB_RESETCONTENT, 0, 0);
+	for (index = 0; index < from->count; ++index) {
+		WCHAR line[300];
+		const int depth = nested ? min(from->entries[index].depth, 10) : 0;
+		wnsprintfW(line, ARRAYSIZE(line), L"%*s%s", depth * 3, L"", from->entries[index].name);
+		SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)line);
+	}
+	SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+	InvalidateRect(list, NULL, TRUE);
+}
