@@ -115,7 +115,7 @@ CRT int *__p___mb_cur_max(void) { return &raven_mb_cur_max; }
 /* A runtime error the startup code reports: the program ends with the code msvcrt gives it. */
 CRT void _amsg_exit(int code) { _exit(255); }
 
-CRT int vfprintf(void *stream, const char *text, va_list arguments) { return __stdio_common_vfprintf(0, stream, text, NULL, arguments); }
+CRT int vfprintf(void *stream, const char *text, va_list arguments) { return __stdio_common_vfprintf(PRINT_OLDER, stream, text, NULL, arguments); }
 CRT int vprintf(const char *text, va_list arguments) { return vfprintf(__acrt_iob_func(1), text, arguments); }
 
 CRT int fprintf(void *stream, const char *text, ...)
@@ -233,3 +233,95 @@ CRT unsigned long _getdrives(void) { return GetLogicalDrives(); }
 
 /* Whether a byte begins a double-byte character in the program's code page. */
 CRT int _ismbblead(unsigned int character) { return IsDBCSLeadByte((BYTE)character); }
+
+/* ---- what msvcrt.dll answers unlike the Universal CRT ---- */
+/* The loader gives a program that asks msvcrt.dll for `name` the function raven_msvcrt_name. */
+
+/* Its reader of floating point numbers takes no hexadecimal digits and no names, and gives a number too small to keep without its sign. */
+static BOOL older_number(const wchar_t *text)
+{
+	while (*text == ' ' || (*text >= 9 && *text <= 13))
+		++text;
+	if (*text == '-' || *text == '+')
+		++text;
+	return (*text >= '0' && *text <= '9') || *text == '.';
+}
+
+CRT double raven_msvcrt_wcstod(const wchar_t *text, wchar_t **end)
+{
+	const wchar_t *at = text;
+	while (*at == ' ' || (*at >= 9 && *at <= 13) || *at == '-' || *at == '+')
+		++at;
+	if (!older_number(text) || (at[0] == '0' && (at[1] | 32) == 'x')) {
+		if (end)
+			*end = (wchar_t *)(older_number(text) ? at + 1 : text);
+		return 0;
+	}
+	wchar_t *stop;
+	const double value = raven_wcstod(text, &stop);
+	if (end)
+		*end = stop;
+	if (value != 0)
+		return value;
+	for (; at < stop && (*at == '.' || (*at >= '0' && *at <= '9')); ++at)
+		if (*at != '0' && *at != '.')
+			return 0;
+	return value;
+}
+
+CRT double raven_msvcrt_strtod(const char *text, char **end)
+{
+	wchar_t wide[1024], *stop;
+	size_t length = 0;
+	for (; text[length] && length < ARRAYSIZE(wide) - 1; ++length)
+		wide[length] = (unsigned char)text[length];
+	wide[length] = 0;
+	const double value = raven_msvcrt_wcstod(wide, &stop);
+	if (end)
+		*end = (char *)text + (stop - wide);
+	return value;
+}
+
+CRT double raven_msvcrt_atof(const char *text) { return raven_msvcrt_strtod(text, NULL); }
+CRT double raven_msvcrt__wtof(const wchar_t *text) { return raven_msvcrt_wcstod(text, NULL); }
+CRT double raven_msvcrt__strtod_l(const char *text, char **end, _locale_t locale) { return raven_msvcrt_strtod(text, end); }
+CRT double raven_msvcrt__wcstod_l(const wchar_t *text, wchar_t **end, _locale_t locale) { return raven_msvcrt_wcstod(text, end); }
+CRT double raven_msvcrt__atof_l(const char *text, _locale_t locale) { return raven_msvcrt_strtod(text, NULL); }
+
+/* Whole numbers without a sign: a negative one that is too large is the largest one negated. Those that answer no error keep the low bits. */
+#define OLDER_WHOLE(name, character, type, reader, most) \
+	CRT type raven_msvcrt_##name(const character *text, character **end, int base) \
+	{ \
+		int *const error = _errno(); \
+		const int before = *error; \
+		*error = 0; \
+		const type value = (type)reader(text, end, base, most, 0); \
+		const BOOL over = *error == 34; \
+		if (!*error) \
+			*error = before; \
+		while (*text == ' ' || (*text >= 9 && *text <= 13)) \
+			++text; \
+		return over && *text == '-' ? 0 - value : value; \
+	}
+OLDER_WHOLE(strtoul, char, unsigned long, whole_number, 0xffffffff)
+OLDER_WHOLE(wcstoul, wchar_t, unsigned long, whole_wide_number, 0xffffffff)
+OLDER_WHOLE(_strtoui64, char, unsigned long long, whole_number, ~0ULL)
+OLDER_WHOLE(_wcstoui64, wchar_t, unsigned long long, whole_wide_number, ~0ULL)
+
+#define OLDER_DIGITS(name, character, type) \
+	CRT type raven_msvcrt_##name(const character *text) \
+	{ \
+		unsigned long value = 0; \
+		while (*text == ' ' || (*text >= 9 && *text <= 13)) \
+			++text; \
+		const BOOL negative = *text == '-'; \
+		if (*text == '-' || *text == '+') \
+			++text; \
+		for (; *text >= '0' && *text <= '9'; ++text) \
+			value = value * 10 + (unsigned long)(*text - '0'); \
+		return (type)(negative ? 0 - value : value); \
+	}
+OLDER_DIGITS(atoi, char, int)
+OLDER_DIGITS(atol, char, long)
+OLDER_DIGITS(_wtoi, wchar_t, int)
+OLDER_DIGITS(_wtol, wchar_t, long)
