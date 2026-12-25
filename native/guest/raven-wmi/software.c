@@ -718,3 +718,92 @@ static void read_startup_folder(const class_schema *schema, instance_list *list,
 	} while (FindNextFileW(search, &found));
 	FindClose(search);
 }
+
+static void fill_startup(const class_schema *schema, instance_list *list)
+{
+	static const WCHAR run[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+	WCHAR user[260];
+	SYSTEM_INFO info;
+	own_name(user);
+	GetNativeSystemInfo(&info);
+	read_texts(HKEY_LOCAL_MACHINE, run, KEY_WOW64_64KEY, add_startup, schema, list, L"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", L"Public");
+	if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64)
+		read_texts(HKEY_LOCAL_MACHINE, run, KEY_WOW64_32KEY, add_startup, schema, list, L"HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", L"Public");
+	read_texts(HKEY_CURRENT_USER, run, 0, add_startup, schema, list, L"HKU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", user);
+	read_startup_folder(schema, list, HKEY_LOCAL_MACHINE, L"Common Startup", L"Common Startup", L"Public");
+	read_startup_folder(schema, list, HKEY_CURRENT_USER, L"Startup", L"Startup", user);
+}
+
+/* ---- installed products ---- */
+
+/* The installer is loaded by the queries that ask for it alone, as it is large and most never do. */
+typedef struct installer {
+	HMODULE library;
+	UINT (WINAPI *list)(DWORD, WCHAR *);
+	UINT (WINAPI *ask)(const WCHAR *, const WCHAR *, WCHAR *, DWORD *);
+	INSTALLSTATE (WINAPI *state)(const WCHAR *);
+	UINT (WINAPI *configure)(const WCHAR *, int, INSTALLSTATE, const WCHAR *);
+	INSTALLUILEVEL (WINAPI *quiet)(INSTALLUILEVEL, HWND *);
+} installer;
+
+static BOOL load_installer(installer *msi)
+{
+	msi->library = LoadLibraryW(L"msi.dll");
+	if (!msi->library)
+		return FALSE;
+	msi->list = (void *)GetProcAddress(msi->library, "MsiEnumProductsW");
+	msi->ask = (void *)GetProcAddress(msi->library, "MsiGetProductInfoW");
+	msi->state = (void *)GetProcAddress(msi->library, "MsiQueryProductStateW");
+	msi->configure = (void *)GetProcAddress(msi->library, "MsiConfigureProductExW");
+	msi->quiet = (void *)GetProcAddress(msi->library, "MsiSetInternalUI");
+	if (msi->list && msi->ask && msi->state && msi->configure && msi->quiet)
+		return TRUE;
+	FreeLibrary(msi->library);
+	return FALSE;
+}
+
+static void fill_products(const class_schema *schema, instance_list *list)
+{
+	static const struct { const WCHAR *name, *asked; } texts[] = {
+		{L"Name", L"" INSTALLPROPERTY_INSTALLEDPRODUCTNAME}, {L"Caption", L"" INSTALLPROPERTY_INSTALLEDPRODUCTNAME}, {L"Description", L"" INSTALLPROPERTY_INSTALLEDPRODUCTNAME},
+		{L"Version", L"" INSTALLPROPERTY_VERSIONSTRING}, {L"Vendor", L"" INSTALLPROPERTY_PUBLISHER}, {L"InstallDate", L"" INSTALLPROPERTY_INSTALLDATE},
+		{L"InstallLocation", L"" INSTALLPROPERTY_INSTALLLOCATION}, {L"InstallSource", L"" INSTALLPROPERTY_INSTALLSOURCE}, {L"LocalPackage", L"" INSTALLPROPERTY_LOCALPACKAGE},
+		{L"PackageCode", L"" INSTALLPROPERTY_PACKAGECODE}, {L"PackageName", L"" INSTALLPROPERTY_PACKAGENAME}, {L"Language", L"" INSTALLPROPERTY_LANGUAGE},
+		{L"ProductID", L"" INSTALLPROPERTY_PRODUCTID}, {L"RegCompany", L"" INSTALLPROPERTY_REGCOMPANY}, {L"RegOwner", L"" INSTALLPROPERTY_REGOWNER},
+		{L"HelpLink", L"" INSTALLPROPERTY_HELPLINK}, {L"URLInfoAbout", L"" INSTALLPROPERTY_URLINFOABOUT}, {L"URLUpdateInfo", L"" INSTALLPROPERTY_URLUPDATEINFO},
+	};
+	installer msi;
+	WCHAR code[39], text[1024];
+	if (!load_installer(&msi))
+		return;
+	for (DWORD i = 0; !msi.list(i, code); i++) {
+		class_object *object;
+		if ((list->wanted && !same_text(list->wanted, code)) || !(object = make_object(schema, TRUE)))
+			continue;
+		put_text(object, L"IdentifyingNumber", code);
+		put_number(object, L"InstallState", (ULONGLONG)(LONGLONG)msi.state(code));
+		for (ULONG t = 0; t < ARRAYSIZE(texts); t++) {
+			DWORD size = ARRAYSIZE(text);
+			if (!msi.ask(code, texts[t].asked, text, &size))
+				put_text(object, texts[t].name, text);
+		}
+		add_instance(list, object);
+	}
+	FreeLibrary(msi.library);
+}
+
+static HRESULT uninstall_product(const class_object *target, const class_object *in, class_object *out)
+{
+	const WCHAR *code = text_of(target, L"IdentifyingNumber");
+	installer msi;
+	if (!code || !load_installer(&msi))
+		return answer(out, ERROR_INSTALL_SERVICE_FAILURE);
+	/* Nobody may be there to answer a window. */
+	const INSTALLUILEVEL before = msi.quiet(INSTALLUILEVEL_NONE, NULL);
+	const UINT status = msi.configure(code, INSTALLLEVEL_DEFAULT, INSTALLSTATE_ABSENT, NULL);
+	msi.quiet(before, NULL);
+	FreeLibrary(msi.library);
+	return answer(out, status);
+}
+
+static const class_method product_methods[] = {{L"Uninstall", NULL, &result, FALSE, uninstall_product}};
