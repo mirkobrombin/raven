@@ -88,3 +88,101 @@ static HRESULT WINAPI restriction_RestrictService(INetFwServiceRestriction *face
 	RegCloseKey(key);
 	return HRESULT_FROM_WIN32(status);
 }
+
+static HRESULT WINAPI restriction_ServiceRestricted(INetFwServiceRestriction *face, BSTR service, BSTR program, VARIANT_BOOL *out)
+{
+	WCHAR name[600];
+	HKEY key;
+	if (!out)
+		return E_POINTER;
+	*out = VARIANT_FALSE;
+	if (FAILED(service_value(service, program, name, ARRAYSIZE(name))))
+		return E_INVALIDARG;
+	if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, SERVICES_KEY, 0, KEY_QUERY_VALUE, &key)) {
+		if (!RegQueryValueExW(key, name, NULL, NULL, NULL, NULL))
+			*out = VARIANT_TRUE;
+		RegCloseKey(key);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI restriction_get_Rules(INetFwServiceRestriction *face, INetFwRules **out) { return rules_create(SERVICE_RULES_KEY, out); }
+
+static const INetFwServiceRestrictionVtbl restriction_methods = {BASE, restriction_RestrictService, restriction_ServiceRestricted, restriction_get_Rules};
+static const thing_kind restriction_kind = {{&IID_INetFwServiceRestriction}, servicerestriction_members, ARRAYSIZE(servicerestriction_members), NULL};
+
+/* ---- INetFwPolicy2 ---- */
+
+static BOOL one_profile(LONG profile) { return profile == NET_FW_PROFILE2_DOMAIN || profile == NET_FW_PROFILE2_PRIVATE || profile == NET_FW_PROFILE2_PUBLIC; }
+
+static HRESULT WINAPI policy_get_CurrentProfileTypes(INetFwPolicy2 *face, LONG *out) { return out ? *out = CURRENT_PROFILE, S_OK : E_POINTER; }
+
+#define FLAG_MEMBER(member, value, otherwise) \
+	static HRESULT WINAPI policy_get_##member(INetFwPolicy2 *face, NET_FW_PROFILE_TYPE2 profile, VARIANT_BOOL *out) \
+	{ \
+		if (!out || !one_profile(profile)) \
+			return out ? E_INVALIDARG : E_POINTER; \
+		*out = profile_flag(profile, NULL, value, otherwise) ? VARIANT_TRUE : VARIANT_FALSE; \
+		return S_OK; \
+	} \
+	static HRESULT WINAPI policy_put_##member(INetFwPolicy2 *face, NET_FW_PROFILE_TYPE2 profile, VARIANT_BOOL set) \
+	{ \
+		return profile & 7 ? set_profile_flag(profile, NULL, value, set != VARIANT_FALSE) : E_INVALIDARG; \
+	}
+
+FLAG_MEMBER(FirewallEnabled, L"EnableFirewall", TRUE)
+FLAG_MEMBER(BlockAllInboundTraffic, L"DoNotAllowExceptions", FALSE)
+FLAG_MEMBER(NotificationsDisabled, L"DisableNotifications", FALSE)
+FLAG_MEMBER(UnicastResponsesToMulticastBroadcastDisabled, L"DisableUnicastResponsesToMulticastBroadcast", FALSE)
+
+/* The registry has 1 for what is blocked. */
+#define ACTION_MEMBER(member, blocked) \
+	static HRESULT WINAPI policy_get_##member(INetFwPolicy2 *face, NET_FW_PROFILE_TYPE2 profile, NET_FW_ACTION *out) \
+	{ \
+		if (!out || !one_profile(profile)) \
+			return out ? E_INVALIDARG : E_POINTER; \
+		*out = profile_flag(profile, NULL, L"" #member, blocked) ? NET_FW_ACTION_BLOCK : NET_FW_ACTION_ALLOW; \
+		return S_OK; \
+	} \
+	static HRESULT WINAPI policy_put_##member(INetFwPolicy2 *face, NET_FW_PROFILE_TYPE2 profile, NET_FW_ACTION action) \
+	{ \
+		if (!(profile & 7) || (action != NET_FW_ACTION_BLOCK && action != NET_FW_ACTION_ALLOW)) \
+			return E_INVALIDARG; \
+		return set_profile_flag(profile, NULL, L"" #member, action == NET_FW_ACTION_BLOCK); \
+	}
+
+ACTION_MEMBER(DefaultInboundAction, TRUE)
+ACTION_MEMBER(DefaultOutboundAction, FALSE)
+
+/* The connections the firewall leaves alone, by their names, as an array of texts; the registry has them in one value of several strings. */
+static HRESULT WINAPI policy_get_ExcludedInterfaces(INetFwPolicy2 *face, NET_FW_PROFILE_TYPE2 profile, VARIANT *out)
+{
+	WCHAR *text = NULL;
+	const WCHAR *at;
+	DWORD size = 0, type;
+	LONG count = 0;
+	HKEY key;
+	if (!out || !one_profile(profile))
+		return out ? E_INVALIDARG : E_POINTER;
+	VariantInit(out);
+	if (!(key = profile_key(profile, NULL, FALSE)))
+		return S_OK;
+	if (!RegQueryValueExW(key, L"DisabledInterfaces", NULL, &type, NULL, &size) && type == REG_MULTI_SZ && (text = allocate(size + 2 * sizeof *text)))
+		RegQueryValueExW(key, L"DisabledInterfaces", NULL, &type, (BYTE *)text, &size);
+	RegCloseKey(key);
+	for (at = text; at && *at; at += lstrlenW(at) + 1)
+		++count;
+	if (count && (out->parray = SafeArrayCreateVector(VT_VARIANT, 0, count))) {
+		LONG index = 0;
+		out->vt = VT_ARRAY | VT_VARIANT;
+		for (at = text; *at; at += lstrlenW(at) + 1, ++index) {
+			VARIANT one;
+			one.vt = VT_BSTR;
+			one.bstrVal = SysAllocString(at);
+			SafeArrayPutElement(out->parray, &index, &one);
+			VariantClear(&one);
+		}
+	}
+	release_memory(text);
+	return S_OK;
+}
