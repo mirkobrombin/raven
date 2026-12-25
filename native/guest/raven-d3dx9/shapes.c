@@ -167,3 +167,91 @@ HRESULT WINAPI D3DXCreateTorus(IDirect3DDevice9 *device, float inner, float oute
 	}
 	return end_shape(&own, out, adjacency);
 }
+
+HRESULT WINAPI D3DXCreatePolygon(IDirect3DDevice9 *device, float length, UINT sides, ID3DXMesh **out, ID3DXBuffer **adjacency)
+{
+	shape own;
+	if (!device || !out || length < 0 || sides < 3 || sides > 0xfffe)
+		return D3DERR_INVALIDCALL;
+	if (start_shape(&own, device, sides, sides + 1)) {
+		const float radius = length / (2 * sine(D3DX_PI / sides));
+		WORD *face = own.faces;
+		own.vertices[0] = (shape_vertex){{0, 0, 0}, {0, 0, 1}};
+		for (UINT side = 0; side < sides; ++side) {
+			const double around = 2 * D3DX_PI * side / sides;
+			own.vertices[side + 1] = (shape_vertex){{radius * cosine(around), radius * sine(around), 0}, {0, 0, 1}};
+			put_face(&face, 0, side + 1, side + 1 < sides ? side + 2 : 1);
+		}
+	}
+	return end_shape(&own, out, adjacency);
+}
+
+/* A teapot turned about its axis from the outline of its body and lid, with a spout and a handle that follow a line. */
+
+typedef struct {
+	float across, up;
+} outline_point;
+
+static void tube(shape *own, WORD **face, UINT first, const D3DXVECTOR3 *line, const float *radius, UINT count, UINT sides)
+{
+	for (UINT at = 0; at < count; ++at) {
+		D3DXVECTOR3 way = {0, 0, 0}, side;
+		const D3DXVECTOR3 out = {0, 0, 1};
+		D3DXVec3Subtract(&way, &line[MIN(at + 1, count - 1)], &line[at ? at - 1 : 0]);
+		D3DXVec3Cross(&side, &way, &out);
+		D3DXVec3Normalize(&side, &side);
+		for (UINT part = 0; part < sides; ++part) {
+			const double around = 2 * D3DX_PI * part / sides;
+			shape_vertex *const vertex = &own->vertices[first + at * sides + part];
+			vertex->normal = (D3DXVECTOR3){side.x * cosine(around), side.y * cosine(around), sine(around)};
+			D3DXVec3Scale(&vertex->place, &vertex->normal, radius[at]);
+			D3DXVec3Add(&vertex->place, &vertex->place, &line[at]);
+			if (at + 1 == count)
+				continue;
+			const UINT a = first + at * sides + part, b = first + at * sides + (part + 1) % sides;
+			put_face(face, a, a + sides, b);
+			put_face(face, b, a + sides, b + sides);
+		}
+	}
+}
+
+HRESULT WINAPI D3DXCreateTeapot(IDirect3DDevice9 *device, ID3DXMesh **out, ID3DXBuffer **adjacency)
+{
+	enum { SLICES = 32, SIDES = 12, BEND = 9 };
+	static const outline_point outline[] = {{0, -0.70f}, {0.50f, -0.70f}, {0.70f, -0.62f}, {0.86f, -0.42f}, {0.95f, -0.18f}, {0.96f, 0.02f}, {0.90f, 0.24f},
+		{0.78f, 0.44f}, {0.68f, 0.52f}, {0.62f, 0.56f}, {0.40f, 0.64f}, {0.18f, 0.70f}, {0.08f, 0.74f}, {0.07f, 0.79f}, {0.13f, 0.86f}, {0.10f, 0.92f}, {0, 0.94f}};
+	static const D3DXVECTOR3 spout[BEND] = {{0.80f, -0.28f, 0}, {0.98f, -0.24f, 0}, {1.10f, -0.14f, 0}, {1.18f, 0, 0}, {1.24f, 0.14f, 0}, {1.31f, 0.28f, 0},
+		{1.39f, 0.40f, 0}, {1.48f, 0.48f, 0}, {1.55f, 0.52f, 0}},
+		handle[BEND] = {{-0.76f, 0.42f, 0}, {-1.02f, 0.44f, 0}, {-1.24f, 0.40f, 0}, {-1.36f, 0.28f, 0}, {-1.38f, 0.12f, 0}, {-1.32f, -0.04f, 0},
+		{-1.20f, -0.18f, 0}, {-1.04f, -0.28f, 0}, {-0.86f, -0.34f, 0}};
+	static const float narrowing[BEND] = {0.24f, 0.22f, 0.19f, 0.16f, 0.14f, 0.12f, 0.11f, 0.10f, 0.10f},
+		even[BEND] = {0.07f, 0.07f, 0.07f, 0.07f, 0.07f, 0.07f, 0.07f, 0.07f, 0.07f};
+	const UINT levels = COUNT(outline), body = levels * SLICES, bend = BEND * SIDES;
+	shape own;
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	if (start_shape(&own, device, (levels - 2) * SLICES * 2 + 4 * (BEND - 1) * SIDES, body + 2 * bend)) {
+		WORD *face = own.faces;
+		for (UINT level = 0; level < levels; ++level) {
+			const outline_point *const before = &outline[level ? level - 1 : 0], *const after = &outline[MIN(level + 1, levels - 1)];
+			const float out_x = after->up - before->up, out_y = before->across - after->across, size = root(out_x * out_x + out_y * out_y);
+			for (UINT slice = 0; slice < SLICES; ++slice) {
+				const double around = 2 * D3DX_PI * slice / SLICES;
+				const float x = cosine(around), z = sine(around);
+				own.vertices[level * SLICES + slice] = (shape_vertex){{outline[level].across * x, outline[level].up, outline[level].across * z},
+					{x * out_x / size, out_y / size, z * out_x / size}};
+				if (level + 1 == levels)
+					continue;
+				const UINT a = level * SLICES + slice, b = level * SLICES + (slice + 1) % SLICES;
+				/* The ends of the outline are points: only one triangle of each pair has a surface there. */
+				if (level)
+					put_face(&face, a, a + SLICES, b);
+				if (level + 2 < levels)
+					put_face(&face, b, a + SLICES, b + SLICES);
+			}
+		}
+		tube(&own, &face, body, spout, narrowing, BEND, SIDES);
+		tube(&own, &face, body + bend, handle, even, BEND, SIDES);
+	}
+	return end_shape(&own, out, adjacency);
+}
