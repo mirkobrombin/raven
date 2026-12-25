@@ -240,3 +240,47 @@ static HRESULT WINAPI info_QueryInterface(IInternetProtocolInfo *face, REFIID ri
 static ULONG WINAPI info_AddRef(IInternetProtocolInfo *face) { return IUnknown_AddRef(CONTAINING_RECORD(face, protocol, info)->outer); }
 
 static ULONG WINAPI info_Release(IInternetProtocolInfo *face) { return IUnknown_Release(CONTAINING_RECORD(face, protocol, info)->outer); }
+
+static HRESULT give_text(const WCHAR *text, WCHAR *out, DWORD size, DWORD *used)
+{
+	const DWORD needed = lstrlenW(text) + 1;
+	if (used)
+		*used = needed;
+	if (needed > size)
+		return S_FALSE;
+	lstrcpyW(out, text);
+	return S_OK;
+}
+
+static HRESULT WINAPI info_ParseUrl(IInternetProtocolInfo *face, LPCWSTR address, PARSEACTION action, DWORD flags, LPWSTR out, DWORD size, DWORD *used,
+	DWORD reserved)
+{
+	switch (action) {
+	case PARSE_CANONICALIZE:
+		return give_text(address, out, size, used);
+	case PARSE_SECURITY_URL: {
+		/* A page is trusted as much as the file it lies in. */
+		const WCHAR *const rest = after_scheme(address), *const inside = rest ? page_of(rest) : NULL;
+		WCHAR path[MAX_PATH], full[MAX_PATH], whole[MAX_PATH + 16], *part;
+		DWORD length = ARRAYSIZE(whole);
+		if (!inside || inside - rest > MAX_PATH)
+			return E_INVALIDARG;
+		lstrcpynW(path, rest, (int)(inside - 1 - rest));
+		UrlUnescapeW(path, NULL, NULL, URL_UNESCAPE_INPLACE | URL_UNESCAPE_AS_UTF8);
+		if (!GetFullPathNameW(path, MAX_PATH, full, &part) || FAILED(UrlCreateFromPathW(full, whole, &length, 0)))
+			return E_INVALIDARG;
+		return give_text(whole, out, size, used);
+	}
+	default:
+		return INET_E_DEFAULT_ACTION;
+	}
+}
+
+static BOOL has_scheme(const WCHAR *address)
+{
+	const WCHAR *at = address;
+	while (IsCharAlphaNumericW(*at) || *at == '-' || *at == '+' || *at == '.')
+		++at;
+	/* One letter is a drive. */
+	return *at == ':' && at - address > 1;
+}
