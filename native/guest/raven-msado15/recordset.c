@@ -94,3 +94,90 @@ HRESULT recordset_reach(recordset *self, int index, BOOL *there)
 	*there = index < self->view.count;
 	return FAILED(status) ? provider_failed(self->active, status) : S_OK;
 }
+
+/* Rows another recordset of the same table deleted leave this one as well. */
+static void leave_out_removed(recordset *self)
+{
+	int from, into = 0, position = self->position;
+	if (!self->data || self->removals == self->data->removals)
+		return;
+	self->removals = self->data->removals;
+	if (filter_group(self) != adFilterNone)
+		return;
+	for (from = 0; from < self->view.count; ++from) {
+		if (!self->data->records[self->view.order[from]]->removed) {
+			self->view.order[into++] = self->view.order[from];
+		} else if (from < self->position) {
+			--position;
+		} else if (from == self->position) {
+			self->gone = TRUE;
+		}
+	}
+	self->view.count = into;
+	self->position = position;
+}
+
+static HRESULT place_bookmarks(recordset *self)
+{
+	const SAFEARRAY *const marks = V_ARRAY(&self->filter);
+	const VARIANT *const values = marks->pvData;
+	HRESULT status = S_OK;
+	ULONG index;
+	for (index = 0; index < marks->rgsabound[0].cElements && SUCCEEDED(status); ++index) {
+		const int place = V_VT(values + index) == VT_R8 ? (int)V_R8(values + index) - 1 : -1;
+		if (place < 0 || !table_reach(self->data, place, &status))
+			return fail(adErrInvalidArgument);
+		if (!self->data->records[place]->removed)
+			status = view_add(self, place);
+	}
+	return status;
+}
+
+static HRESULT to_first(recordset *self)
+{
+	BOOL there;
+	self->position = 0;
+	self->gone = FALSE;
+	return recordset_reach(self, 0, &there);
+}
+
+HRESULT recordset_rebuild(recordset *self)
+{
+	HRESULT status = S_OK;
+	BOOL there;
+	self->view.count = 0;
+	self->seen = 0;
+	self->removals = self->data->removals;
+	if (by_bookmarks(self))
+		status = place_bookmarks(self);
+	if (SUCCEEDED(status) && self->key_count && SUCCEEDED(status = recordset_reach(self, WHOLE, &there)))
+		sort_rows(self->data, self->view.order, self->view.count, self->keys, self->key_count);
+	return FAILED(status) ? status : to_first(self);
+}
+
+record *recordset_current(const recordset *self)
+{
+	if (!self->open || self->gone || self->position < 0 || self->position >= self->view.count)
+		return NULL;
+	return self->data->records[self->view.order[self->position]];
+}
+
+static HRESULT need_open(const recordset *self) { return self->open ? S_OK : fail(adErrObjectClosed); }
+
+static HRESULT need_row(const recordset *self, record **out)
+{
+	const HRESULT status = need_open(self);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	return (*out = recordset_current(self)) ? S_OK : fail(self->gone ? DB_E_DELETEDROW : adErrNoCurrentRecord);
+}
+
+static BOOL is_forward_only(const recordset *self) { return self->cursor == adOpenForwardOnly && !self->fabricated && self->location != adUseClient; }
+
+static BOOL is_connected(const recordset *self) { return self->active && connection_is_open(self->active); }
+
+/* Whether changes wait for UpdateBatch. */
+static BOOL waits(const recordset *self) { return self->lock == adLockBatchOptimistic || self->fabricated || !is_connected(self); }
+
+/* changes */
