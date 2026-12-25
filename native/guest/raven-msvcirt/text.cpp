@@ -282,3 +282,89 @@ istream &istream::operator>>(char &to)
 }
 istream &istream::operator>>(unsigned char &to) { return *this >> reinterpret_cast<char &>(to); }
 istream &istream::operator>>(signed char &to) { return *this >> reinterpret_cast<char &>(to); }
+
+/* A word, as long as the width leaves room for with its end. */
+istream &istream::operator>>(char *to)
+{
+	if (ipfx(0)) {
+		int count = 0;
+		if (!to)
+			state_ |= failbit;
+		else {
+			for (int letter; !width_ || count < width_ - 1; ++count) {
+				letter = rdbuf()->sgetc();
+				if (letter == EOF)
+					state_ |= eofbit;
+				if (letter == EOF || isspace(letter))
+					break;
+				to[count] = char(letter);
+				rdbuf()->stossc();
+			}
+			if (count)
+				to[count] = '\0';
+			else
+				state_ |= failbit;
+		}
+		width_ = 0;
+		isfx();
+	}
+	return *this;
+}
+istream &istream::operator>>(unsigned char *to) { return *this >> reinterpret_cast<char *>(to); }
+istream &istream::operator>>(signed char *to) { return *this >> reinterpret_cast<char *>(to); }
+
+istream &istream::operator>>(streambuf *to)
+{
+	if (ipfx(0)) {
+		bool some = false;
+		for (int letter; (letter = rdbuf()->sbumpc()) != EOF; some = true)
+			if (to->sputc(letter) == EOF)
+				break;
+		if (!some)
+			state_ |= failbit;
+		isfx();
+	}
+	return *this;
+}
+
+/* The letters of a whole number, and what it counts by: zero when the number itself says. */
+int istream::getint(char *text)
+{
+	int base = flags_ & dec ? 10 : flags_ & hex ? 16 : flags_ & oct ? 8 : 0;
+	int count = 0, digits = 0;
+	int letter = rdbuf()->sgetc();
+	if (letter == '+' || letter == '-') {
+		text[count++] = char(letter);
+		letter = rdbuf()->snextc();
+	}
+	if (letter == '0' && (!base || base == 16)) {
+		text[count++] = '0';
+		++digits;
+		letter = rdbuf()->snextc();
+		if (letter == 'x' || letter == 'X') {
+			text[count++] = char(letter);
+			letter = rdbuf()->snextc();
+			base = 16;
+			digits = 0;
+		} else if (!base)
+			base = 8;
+	}
+	const int limit = base == 8 ? '8' : '9' + 1;
+	while (count < NUMBER_SIZE - 1 && ((letter >= '0' && letter < limit) || (base == 16 && ((letter | 32) >= 'a' && (letter | 32) <= 'f')))) {
+		text[count++] = char(letter);
+		++digits;
+		letter = rdbuf()->snextc();
+	}
+	if (digits) {
+		if (letter == EOF)
+			state_ |= eofbit;
+	} else {
+		/* What only looked like a number goes back. */
+		state_ |= count || letter != EOF ? failbit : failbit | eofbit;
+		while (count)
+			if (rdbuf()->sputbackc(text[--count]) == EOF)
+				state_ |= badbit;
+	}
+	text[count] = '\0';
+	return base;
+}
