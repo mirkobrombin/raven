@@ -92,3 +92,64 @@ static void find_verbs(item_menu *self)
 	add_verb(self, L"delete");
 	add_verb(self, L"rename");
 }
+
+static void verb_label(const item_menu *self, UINT index, WCHAR *out)
+{
+	static const struct { const WCHAR *verb, *label; } known[] = {
+		{L"open", L"&Open"}, {L"edit", L"&Edit"}, {L"print", L"&Print"}, {L"explore", L"E&xplore"}, {L"runas", L"Run as &administrator"},
+		{L"play", L"&Play"}, {L"copy", L"&Copy"}, {L"delete", L"&Delete"}, {L"rename", L"Rena&me"},
+	};
+	const WCHAR *const verb = self->verbs[index];
+	WCHAR path[VERB_LENGTH + 8] = L"shell\\";
+	DWORD size = 128 * sizeof(WCHAR);
+	lstrcatW(path, verb);
+	out[0] = 0;
+	if (index < self->registered && self->class && ((!RegGetValueW(self->class, path, L"MUIVerb", RRF_RT_REG_SZ, NULL, out, &size) && *out) ||
+		(size = 128 * sizeof(WCHAR), !RegGetValueW(self->class, path, NULL, RRF_RT_REG_SZ, NULL, out, &size) && *out))) {
+		WCHAR text[128];
+		if (*out == L'@' && SUCCEEDED(SHLoadIndirectString(out, text, ARRAYSIZE(text), NULL)))
+			lstrcpyW(out, text);
+		return;
+	}
+	for (UINT at = 0; at < ARRAYSIZE(known); ++at)
+		if (!lstrcmpiW(verb, known[at].verb)) {
+			lstrcpyW(out, known[at].label);
+			return;
+		}
+	lstrcpyW(out, verb);
+}
+
+static HRESULT WINAPI menu_fill(IContextMenu *face, HMENU menu, UINT at, UINT first, UINT last, UINT flags)
+{
+	item_menu *const self = (item_menu *)face;
+	WCHAR label[128];
+	UINT used = 0;
+	if (!menu || first > last)
+		return E_INVALIDARG;
+	for (UINT index = 0; index < self->verb_count && first + index <= last; ++index) {
+		if ((flags & CMF_DEFAULTONLY) && index)
+			break;
+		if ((flags & CMF_NOVERBS) && index < self->registered)
+			continue;
+		if ((flags & CMF_VERBSONLY) && index >= self->registered)
+			break;
+		if (!(flags & CMF_CANRENAME) && !lstrcmpiW(self->verbs[index], L"rename"))
+			continue;
+		if (index == self->registered && index)
+			InsertMenuW(menu, at++, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+		verb_label(self, index, label);
+		InsertMenuW(menu, at++, MF_BYPOSITION | MF_STRING, first + index, label);
+		if (!index && !(flags & CMF_NODEFAULT))
+			SetMenuDefaultItem(menu, first, FALSE);
+		used = index + 1;
+	}
+	if (self->callback && !(flags & (CMF_DEFAULTONLY | CMF_VERBSONLY)) && first + self->verb_count <= last) {
+		QCMINFO more = {menu, at, first + self->verb_count, last, NULL};
+		if (SUCCEEDED(IContextMenuCB_CallBack(self->callback, self->folder, self->window, self->data, DFM_MERGECONTEXTMENU, flags, (LPARAM)&more)) &&
+			more.idCmdFirst > first + self->verb_count) {
+			self->added = more.idCmdFirst - first - self->verb_count;
+			used = self->verb_count + self->added;
+		}
+	}
+	return MAKE_HRESULT(SEVERITY_SUCCESS, 0, used);
+}
