@@ -505,6 +505,99 @@ static BOOL fn_chr(builtin_call *c, BOOL wide)
 static BOOL fn_chra(builtin_call *c) { return fn_chr(c, FALSE); }
 static BOOL fn_chrw(builtin_call *c) { return fn_chr(c, TRUE); }
 
+/* The functions whose names end in B take a string as bytes: its length, places and counts are of bytes, not of characters. */
+
+static BOOL set_bytes(builtin_call *c, const BYTE *bytes, UINT length)
+{
+	return set_bstr(c, SysAllocStringByteLen((const char *)bytes, length));
+}
+
+static BOOL fn_lenb(builtin_call *c)
+{
+	BSTR text;
+	if (is_null_arg(c, 0))
+		return null_result(c);
+	if (!text_arg(c, 0, &text))
+		return FALSE;
+	set_long(c, SysStringByteLen(text));
+	SysFreeString(text);
+	return TRUE;
+}
+
+/* Bytes from `start` (the first is 1) on, or the last ones when `start` is 0. */
+static BOOL part_of_bytes(builtin_call *c, LONG start, LONG count)
+{
+	BSTR text;
+	if (!text_arg(c, 0, &text))
+		return FALSE;
+	const UINT length = SysStringByteLen(text);
+	const UINT from = !start ? length - min((UINT)count, length) : min((UINT)start - 1, length);
+	const BOOL fine = set_bytes(c, (const BYTE *)text + from, min((UINT)count, length - from));
+	SysFreeString(text);
+	return fine;
+}
+
+static BOOL edge_bytes(builtin_call *c, BOOL right)
+{
+	LONG count;
+	if (is_null_arg(c, 0))
+		return null_result(c);
+	if (!long_arg(c, 1, &count))
+		return FALSE;
+	return count < 0 ? vbs_raise(c->failure, VBS_E_ARGUMENT, NULL) : part_of_bytes(c, right ? 0 : 1, count);
+}
+
+static BOOL fn_leftb(builtin_call *c) { return edge_bytes(c, FALSE); }
+static BOOL fn_rightb(builtin_call *c) { return edge_bytes(c, TRUE); }
+
+static BOOL fn_midb(builtin_call *c)
+{
+	LONG start, count;
+	if (is_null_arg(c, 0))
+		return null_result(c);
+	if (!long_arg(c, 1, &start) || !long_or(c, 2, 0x7fffffff, &count))
+		return FALSE;
+	return start < 1 || count < 0 ? vbs_raise(c->failure, VBS_E_ARGUMENT, NULL) : part_of_bytes(c, start, count);
+}
+
+/* InStrB([start,] text, find[, compare]): the bytes are compared as they are. */
+static BOOL fn_instrb(builtin_call *c)
+{
+	const UINT first = c->count >= 3;
+	LONG start = 1, found = 0;
+	BSTR text, find;
+	if (first && !long_arg(c, 0, &start))
+		return FALSE;
+	if (start < 1)
+		return vbs_raise(c->failure, VBS_E_ARGUMENT, NULL);
+	if (is_null_arg(c, first) || is_null_arg(c, first + 1))
+		return null_result(c);
+	if (!text_arg(c, first, &text))
+		return FALSE;
+	if (!text_arg(c, first + 1, &find)) {
+		SysFreeString(text);
+		return FALSE;
+	}
+	const UINT length = SysStringByteLen(text), wanted = SysStringByteLen(find);
+	for (UINT at = (UINT)start - 1; !found && at < length && at + wanted <= length; ++at)
+		if (!memcmp((const BYTE *)text + at, find, wanted))
+			found = (LONG)at + 1;
+	SysFreeString(text);
+	SysFreeString(find);
+	return set_long(c, found);
+}
+
+static BOOL fn_ascb(builtin_call *c)
+{
+	BSTR text;
+	if (!text_arg(c, 0, &text))
+		return FALSE;
+	const BOOL any = SysStringByteLen(text) != 0;
+	const BYTE first = any ? *(const BYTE *)text : 0;
+	SysFreeString(text);
+	return any ? set_short(c, first) : vbs_raise(c->failure, VBS_E_ARGUMENT, NULL);
+}
+
 /* Arrays. */
 
 static SAFEARRAY *array_arg(builtin_call *c, UINT i)
