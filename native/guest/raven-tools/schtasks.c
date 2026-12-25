@@ -404,3 +404,55 @@ static void query(const struct Arguments *arguments)
 }
 
 /* ---- the rest ---- */
+
+static void told(const WCHAR *before, const WCHAR *name, const WCHAR *after)
+{
+	struct Text text = {0};
+	text_put(&text, before);
+	text_put(&text, name);
+	text_put(&text, after);
+	say_text(&text);
+	ExitProcess(0);
+}
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	start_tool();
+	read_arguments(&arguments);
+	const WCHAR *const command = arguments.count ? arguments.items[0] : L"/QUERY", *const name = option(&arguments, L"/TN"), *task;
+	if (switch_is(command, L"/?") || !is_switch(command)) {
+		say(L"SCHTASKS /parameter [arguments]\r\n\r\nParameter List:\r\n    /Create         Creates a new scheduled task.\r\n    /Delete         Deletes the scheduled task(s).\r\n"
+			L"    /Query          Displays all scheduled tasks.\r\n    /Change         Changes the properties of scheduled task.\r\n"
+			L"    /Run            Runs the scheduled task on demand.\r\n    /End            Stops the currently running scheduled task.\r\n");
+		ExitProcess(!switch_is(command, L"/?"));
+	}
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	check(CoCreateInstance(&CLSID_TaskScheduler, NULL, CLSCTX_INPROC_SERVER, &IID_ITaskService, (void **)&scheduler));
+	check(ITaskService_Connect(scheduler, nothing(), nothing(), nothing(), nothing()));
+	if (switch_is(command, L"/CREATE"))
+		create(&arguments);
+	if (switch_is(command, L"/QUERY"))
+		query(&arguments);
+	if (switch_is(command, L"/DELETE")) {
+		task_of(name);
+		ITaskFolder *const folder = folder_of(name, &task, FALSE);
+		check(ITaskFolder_DeleteTask(folder, SysAllocString(task), 0));
+		told(L"SUCCESS: The scheduled task \"", name, L"\" was successfully deleted.\r\n");
+	}
+	if (switch_is(command, L"/RUN")) {
+		IRunningTask *running = NULL;
+		check(IRegisteredTask_Run(task_of(name), nothing(), &running));
+		told(L"SUCCESS: Attempted to run the scheduled task \"", name, L"\".\r\n");
+	}
+	if (switch_is(command, L"/END")) {
+		check(IRegisteredTask_Stop(task_of(name), 0));
+		told(L"SUCCESS: The scheduled task \"", name, L"\" has been terminated successfully.\r\n");
+	}
+	if (switch_is(command, L"/CHANGE") && (option(&arguments, L"/ENABLE") || option(&arguments, L"/DISABLE"))) {
+		check(IRegisteredTask_put_Enabled(task_of(name), option(&arguments, L"/ENABLE") ? VARIANT_TRUE : VARIANT_FALSE));
+		told(L"SUCCESS: The parameters of scheduled task \"", name, L"\" have been changed.\r\n");
+	}
+	fail(L"Invalid syntax.\r\nType \"SCHTASKS /?\" for usage.");
+	return 0;
+}
