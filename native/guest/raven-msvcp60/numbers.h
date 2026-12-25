@@ -137,3 +137,101 @@ public:
 #undef READS
 	static size_t __cdecl _Getcat() { return locale::numeric; }
 	virtual ~num_get() {}
+
+protected:
+	void _Init(const _Locinfo &) {}
+	virtual II do_get(II first, II last, ios_base &how, int &state, bool &value) const
+	{
+		if (how.flags() & ios_base::boolalpha) {
+			const numpunct<E> &names = use_facet<numpunct<E>>(how.getloc());
+			basic_string<E> list(1, E(1));
+			list += names.falsename();
+			list += E(1);
+			list += names.truename();
+			const int found = raven_choose<E>(first, last, list.c_str());
+			finish(first, last, state, found >= 0);
+			if (found >= 0)
+				value = found != 0;
+			return first;
+		}
+		unsigned long read;
+		if (whole(first, last, how, how.flags() & ios_base::basefield, state, read)) {
+			if (read > 1)
+				state |= ios_base::failbit;
+			else
+				value = read != 0;
+		}
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, unsigned short &value) const
+	{
+		unsigned long read;
+		if (whole(first, last, how, how.flags() & ios_base::basefield, state, read)) {
+			/* A minus turns the number around only after its size was looked at. */
+			if (read > 0xffff && 0 - read > 0xffff)
+				state |= ios_base::failbit;
+			else
+				value = static_cast<unsigned short>(read);
+		}
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, unsigned int &value) const
+	{
+		unsigned long read;
+		if (whole(first, last, how, how.flags() & ios_base::basefield, state, read))
+			value = read;
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, long &value) const
+	{
+		char field[MOST_WHOLE], *end;
+		*_errno() = 0;
+		const int base = _Getifld(field, first, last, how.flags() & ios_base::basefield, how.getloc());
+		const long read = strtol(field, &end, base);
+		const bool good = end != field && !*_errno();
+		finish(first, last, state, good);
+		if (good)
+			value = read;
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, unsigned long &value) const
+	{
+		unsigned long read;
+		if (whole(first, last, how, how.flags() & ios_base::basefield, state, read))
+			value = read;
+		return first;
+	}
+#ifdef _WIN64
+	virtual II do_get(II first, II last, ios_base &how, int &state, __int64 &value) const
+	{
+		unsigned __int64 read;
+		bool negative;
+		if (longer(first, last, how, how.flags() & ios_base::basefield, state, read, negative)) {
+			if (read > 0x7fffffffffffffffull + negative)
+				state |= ios_base::failbit;
+			else
+				value = __int64(negative ? 0 - read : read);
+		}
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, unsigned __int64 &value) const
+	{
+		unsigned __int64 read;
+		bool negative;
+		if (longer(first, last, how, how.flags() & ios_base::basefield, state, read, negative))
+			value = negative ? 0 - read : read;
+		return first;
+	}
+#endif
+	virtual II do_get(II first, II last, ios_base &how, int &state, float &value) const
+	{
+		double read;
+		if (real(first, last, how, state, read)) {
+			if ((read < 0 ? -read : read) > 3.402823466e+38)
+				state |= ios_base::failbit;
+			else
+				value = float(read);
+		}
+		return first;
+	}
+	virtual II do_get(II first, II last, ios_base &how, int &state, double &value) const
