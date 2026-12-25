@@ -91,3 +91,19 @@ HRESULT path_new(const WCHAR *text, void *out);
 HRESULT datetime_create(IDispatch **out);
 HRESULT sink_create(IDispatch **out);
 HRESULT refresher_create(IDispatch **out);
+
+/* What a sink hears: one object or, without one, the end. */
+HRESULT sink_object(IDispatch *sink, IDispatch *object, IDispatch *context);
+HRESULT sink_path(IDispatch *sink, IDispatch *path, IDispatch *context);
+HRESULT sink_done(IDispatch *sink, HRESULT status, IDispatch *context);
+/* Gives a sink all of a list, then its end. */
+HRESULT sink_list(IDispatch *sink, HRESULT status, IDispatch *set, IDispatch *context);
+/* Lets a sink hear of events until it is cancelled. */
+HRESULT sink_events(IDispatch *sink, IDispatch *events, IDispatch *context);
+/* Walks the objects of a list. */
+IDispatch *set_at(IDispatch *set, int index);
+
+/* moniker.c */
+HRESULT moniker_class(REFIID riid, void **out);
+
+#endif
