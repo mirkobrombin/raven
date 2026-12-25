@@ -95,3 +95,82 @@ static HRESULT WINAPI commands_get(void *self, D3DEXECUTEDATA *out)
 }
 static HRESULT WINAPI commands_validate(void *self, DWORD *offset, LPD3DVALIDATECALLBACK tell, void *context, DWORD reserved) { return DDERR_UNSUPPORTED; }
 static HRESULT WINAPI commands_optimize(void *self, DWORD flags) { return DDERR_UNSUPPORTED; }
+
+#define ANY (void *)
+static const IDirect3DExecuteBufferVtbl commands_table = {ANY commands_query, ANY commands_reference, ANY commands_release, ANY commands_initialize, ANY commands_lock, ANY commands_unlock, ANY commands_set, ANY commands_get,
+	ANY commands_validate, ANY commands_optimize};
+
+HRESULT make_commands(device *self, D3DEXECUTEBUFFERDESC *about, void **out)
+{
+	if (!about || !out || about->dwSize != sizeof *about || !(about->dwFlags & D3DDEB_BUFSIZE) || !about->dwBufferSize)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	commands *const made = grab(sizeof *made);
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	made->owned = !(about->dwFlags & D3DDEB_LPDATA) || !about->lpData;
+	made->bytes = made->owned ? grab(about->dwBufferSize) : about->lpData;
+	if (!made->bytes) {
+		release(made);
+		return DDERR_OUTOFMEMORY;
+	}
+	made->face = (face){&commands_table, made, 1, 0};
+	made->on = self;
+	made->size = about->dwBufferSize;
+	made->caps = about->dwFlags & D3DDEB_CAPS ? about->dwCaps : 0;
+	made->about.dwSize = sizeof made->about;
+	*out = &made->face;
+	return D3D_OK;
+}
+
+/* ---- cutting off what lies before the eye or too far ---- */
+
+static DWORD between(DWORD a, DWORD b, float much)
+{
+	DWORD out = 0;
+	for (int shift = 0; shift < 32; shift += 8) {
+		const float from = (float)(a >> shift & 255), to = (float)(b >> shift & 255);
+		out |= (DWORD)(from + (to - from) * much + 0.5f) << shift;
+	}
+	return out;
+}
+static lit_vertex cross(const lit_vertex *a, const lit_vertex *b, float much)
+{
+	return (lit_vertex){a->x + (b->x - a->x) * much, a->y + (b->y - a->y) * much, a->z + (b->z - a->z) * much, a->w + (b->w - a->w) * much, between(a->diffuse, b->diffuse, much),
+		between(a->specular, b->specular, much), a->u + (b->u - a->u) * much, a->v + (b->v - a->v) * much};
+}
+static float beside(const lit_vertex *from, BOOL far_side) { return far_side ? from->w - from->z : from->z; }
+
+/* Cuts a figure with one plane; a closed one goes back to its first corner. */
+static int cut(const lit_vertex *in, int count, BOOL closed, BOOL far_side, lit_vertex *out)
+{
+	int made = 0;
+	for (int at = 0; at < count; ++at) {
+		const lit_vertex *const here = in + at, *const next = in + (at + 1) % count;
+		const float a = beside(here, far_side), b = beside(next, far_side);
+		if (a >= 0)
+			out[made++] = *here;
+		if ((closed || at + 1 < count) && (a >= 0) != (b >= 0))
+			out[made++] = cross(here, next, a / (a - b));
+	}
+	return made;
+}
+
+static void put(run *self, const lit_vertex *from, BOOL placed)
+{
+	if (self->made == self->room) {
+		const DWORD room = self->room ? self->room * 2 : 1024;
+		placed_vertex *const more = grab(room * sizeof *more);
+		if (!more)
+			return;
+		if (self->made)
+			memcpy(more, self->out, self->made * sizeof *more);
+		release(self->out);
+		self->out = more;
+		self->room = room;
+	}
+	placed_vertex *const to = self->out + self->made++;
+	*to = (placed_vertex){from->x, from->y, from->z, from->w, from->diffuse, from->specular, from->u, from->v};
+	if (!placed)
+		place_vertex(self->on, from, &to->x);
+}
