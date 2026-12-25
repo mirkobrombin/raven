@@ -196,3 +196,74 @@ static void writes(ITfContext *context, TfEditCookie cookie)
 	CALL(after, Release);
 	CALL(before, Release);
 }
+
+static void compose(ITfContext *context, TfEditCookie cookie)
+{
+	ITfContextComposition *starter;
+	ITfRange *range = NULL, *found = NULL;
+	ITfCompositionView *view = NULL;
+	IEnumITfCompositionView *all = NULL;
+	ITfProperty *composing = NULL;
+	VARIANT value = {.vt = VT_ERROR};
+	ULONG count = 99;
+	LONG moved;
+	CALL(context, GetStart, cookie, &range);
+	CALL(range, ShiftEnd, cookie, 3, &moved, NULL);
+	CALL(context, QueryInterface, &IID_ITfContextComposition, (void **)&starter);
+	HRESULT result = CALL(starter, StartComposition, cookie, range, &composition_sink, &composition);
+	note(" | %x %d", result, composition != NULL);
+	result = CALL(starter, EnumCompositions, &all);
+	note(" | %x", result);
+	if (all) {
+		result = CALL(all, Next, 1, &view, &count);
+		note(" %x %d %d", result, count, (void *)view == (void *)composition);
+		CALL(all, Release);
+	}
+	if (!composition)
+		return;
+	result = CALL(composition, GetRange, &found);
+	note(" | %x", result);
+	extent("composed", found);
+	result = CALL(context, GetProperty, &composing_property, &composing);
+	note(" | %x", result);
+	if (composing) {
+		result = CALL(composing, GetValue, cookie, found, &value);
+		note(" %x %d %d", result, value.vt, value.lVal);
+		CALL(composing, Release);
+	}
+	result = CALL(found, SetText, cookie, 0, L"Mine", 4);
+	note(" | %x", result);
+	CALL(found, Release);
+	CALL(composition, GetRange, &found);
+	extent("composed", found);
+	CALL(range, Collapse, cookie, TF_ANCHOR_START);
+	CALL(range, ShiftEnd, cookie, 2, &moved, NULL);
+	CALL(range, Collapse, cookie, TF_ANCHOR_END);
+	result = CALL(composition, ShiftEnd, cookie, range);
+	note(" | %x", result);
+	CALL(found, Release);
+	CALL(composition, GetRange, &found);
+	extent("composed", found);
+	CALL(range, ShiftEnd, cookie, 1, &moved, NULL);
+	result = CALL(composition, ShiftEnd, cookie, range);
+	note(" | %x", result);
+	CALL(found, Release);
+	CALL(composition, GetRange, &found);
+	extent("composed", found);
+	CALL(found, Release);
+	CALL(range, Release);
+	CALL(starter, Release);
+}
+
+static void finish(ITfContext *context, TfEditCookie cookie)
+{
+	ITfRange *found = NULL;
+	HRESULT result = CALL(composition, EndComposition, cookie);
+	note(" | %x", result);
+	result = CALL(composition, GetRange, &found);
+	note(" | %x %d", result, found != NULL);
+	result = CALL(composition, EndComposition, cookie);
+	note(" | %x", result);
+	CALL(composition, Release);
+	composition = NULL;
+}
