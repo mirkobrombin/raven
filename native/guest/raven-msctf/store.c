@@ -87,3 +87,101 @@ static HRESULT WINAPI store_query(ITextStoreACP *iface, LONG from, LONG to, ULON
 	*out_to = to;
 	return S_OK;
 }
+
+static HRESULT WINAPI store_selection(ITextStoreACP *iface, ULONG index, ULONG count, TS_SELECTION_ACP *out, ULONG *fetched)
+{
+	const store *const self = (store *)iface;
+	*fetched = 0;
+	if (!count || (index && index != TS_DEFAULT_SELECTION))
+		return index ? TS_E_NOSELECTION : S_OK;
+	*out = (TS_SELECTION_ACP){self->from, self->to, {TS_AE_END, FALSE}};
+	*fetched = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_select(ITextStoreACP *iface, ULONG count, const TS_SELECTION_ACP *given)
+{
+	store *const self = (store *)iface;
+	if (count != 1 || given->acpStart < 0 || given->acpStart > given->acpEnd || given->acpEnd > self->length)
+		return E_INVALIDARG;
+	self->from = given->acpStart;
+	self->to = given->acpEnd;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_text(ITextStoreACP *iface, LONG from, LONG to, WCHAR *plain, ULONG room, ULONG *copied, TS_RUNINFO *runs, ULONG run_room,
+	ULONG *run_count, LONG *next)
+{
+	const store *const self = (store *)iface;
+	const LONG end = to < 0 ? self->length : to;
+	*copied = *run_count = 0;
+	*next = from;
+	if (from < 0 || from > end || end > self->length)
+		return TS_E_INVALIDPOS;
+	const ULONG count = room ? min((ULONG)(end - from), room) : (ULONG)(end - from);
+	if (room) {
+		CopyMemory(plain, self->text + from, count * sizeof *plain);
+		*copied = count;
+	}
+	if (run_room && count) {
+		runs[0] = (TS_RUNINFO){count, TS_RT_PLAIN};
+		*run_count = 1;
+	}
+	*next = from + count;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_set(ITextStoreACP *iface, DWORD flags, LONG from, LONG to, const WCHAR *text, ULONG count, TS_TEXTCHANGE *change)
+{
+	store *const self = (store *)iface;
+	if (from < 0 || from > to || to > self->length)
+		return TS_E_INVALIDPOS;
+	const LONG length = self->length - (to - from) + count;
+	if (length > self->room) {
+		const LONG room = length + 256;
+		WCHAR *const larger = self->text ? HeapReAlloc(GetProcessHeap(), 0, self->text, room * sizeof *larger) : ALLOC(room * sizeof *larger);
+		if (!larger)
+			return E_OUTOFMEMORY;
+		self->text = larger;
+		self->room = room;
+	}
+	MoveMemory(self->text + from + count, self->text + to, (self->length - to) * sizeof *self->text);
+	CopyMemory(self->text + from, text, count * sizeof *text);
+	self->length = length;
+	self->from = self->to = from + count;
+	*change = (TS_TEXTCHANGE){from, to, from + count};
+	return S_OK;
+}
+
+static HRESULT WINAPI store_formatted(ITextStoreACP *iface, LONG from, LONG to, IDataObject **out) { return E_NOTIMPL; }
+static HRESULT WINAPI store_embedded(ITextStoreACP *iface, LONG at, REFGUID service, REFIID riid, IUnknown **out) { return TS_E_NOOBJECT; }
+
+static HRESULT WINAPI store_may_embed(ITextStoreACP *iface, const GUID *service, const FORMATETC *format, BOOL *fine)
+{
+	*fine = FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_embed(ITextStoreACP *iface, DWORD flags, LONG from, LONG to, IDataObject *object, TS_TEXTCHANGE *change) { return TS_E_FORMAT; }
+
+static HRESULT WINAPI store_insert(ITextStoreACP *iface, DWORD flags, const WCHAR *text, ULONG count, LONG *from, LONG *to, TS_TEXTCHANGE *change)
+{
+	const store *const self = (store *)iface;
+	const LONG start = self->from, end = self->to;
+	HRESULT result = S_OK;
+	if (!(flags & TS_IAS_QUERYONLY))
+		result = store_set(iface, 0, start, end, text, count, change);
+	if (SUCCEEDED(result) && !(flags & TS_IAS_NOQUERY) && from && to) {
+		*from = start;
+		*to = (flags & TS_IAS_QUERYONLY) ? end : start + (LONG)count;
+	}
+	return result;
+}
+
+static HRESULT WINAPI store_insert_object(ITextStoreACP *iface, DWORD flags, IDataObject *object, LONG *from, LONG *to, TS_TEXTCHANGE *change)
+{
+	return TS_E_FORMAT;
+}
+
+static HRESULT WINAPI store_attributes(ITextStoreACP *iface, DWORD flags, ULONG count, const TS_ATTRID *names) { return S_OK; }
+static HRESULT WINAPI store_attributes_at(ITextStoreACP *iface, LONG at, ULONG count, const TS_ATTRID *names, DWORD flags) { return S_OK; }
