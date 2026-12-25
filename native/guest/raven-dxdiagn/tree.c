@@ -258,3 +258,98 @@ static HRESULT WINAPI provider_query(IDxDiagProvider *iface, REFIID riid, void *
 }
 
 static ULONG WINAPI provider_add(IDxDiagProvider *iface) { return (ULONG)InterlockedIncrement(&((provider *)iface)->references); }
+
+static ULONG WINAPI provider_release(IDxDiagProvider *iface)
+{
+	provider *const self = (provider *)iface;
+	const ULONG left = (ULONG)InterlockedDecrement(&self->references);
+	if (!left) {
+		if (self->root)
+			IDxDiagContainer_Release(&self->root->iface);
+		HeapFree(GetProcessHeap(), 0, self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+static HRESULT WINAPI provider_initialize(IDxDiagProvider *iface, DXDIAG_INIT_PARAMS *parameters)
+{
+	provider *const self = (provider *)iface;
+	if (!parameters)
+		return E_POINTER;
+	if (parameters->dwSize != sizeof *parameters || parameters->dwDxDiagHeaderVersion != DXDIAG_DX9_SDK_VERSION)
+		return E_INVALIDARG;
+	if (self->root)
+		return S_OK;
+	if (!(self->root = node_create()))
+		return E_OUTOFMEMORY;
+	IDxDiagContainer_AddRef(&self->root->iface);
+	gather(self->root);
+	return S_OK;
+}
+
+static HRESULT WINAPI provider_root(IDxDiagProvider *iface, IDxDiagContainer **out)
+{
+	provider *const self = (provider *)iface;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->root)
+		return CO_E_NOTINITIALIZED;
+	*out = &self->root->iface;
+	IDxDiagContainer_AddRef(*out);
+	return S_OK;
+}
+
+static IDxDiagProviderVtbl provider_methods = {provider_query, provider_add, provider_release, provider_initialize, provider_root};
+
+/* ---- the class ---- */
+
+static HRESULT WINAPI class_query(IClassFactory *iface, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IClassFactory) ? iface : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI class_add(IClassFactory *iface) { return 2; }
+static ULONG WINAPI class_release(IClassFactory *iface) { return 1; }
+
+static HRESULT WINAPI class_create(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
+{
+	provider *made;
+	HRESULT result;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (!(made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made)))
+		return E_OUTOFMEMORY;
+	InterlockedIncrement(&objects);
+	made->iface.lpVtbl = &provider_methods;
+	made->references = 1;
+	result = provider_query(&made->iface, riid, out);
+	provider_release(&made->iface);
+	return result;
+}
+
+static HRESULT WINAPI class_lock(IClassFactory *iface, BOOL lock) { return S_OK; }
+
+static IClassFactoryVtbl class_methods = {class_query, class_add, class_release, class_create, class_lock};
+static IClassFactory class_object = {&class_methods};
+
+HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
+{
+	*out = NULL;
+	return IsEqualGUID(clsid, &CLSID_DxDiagProvider) ? class_query(&class_object, riid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
+/* The class is registered with the system. */
+HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
