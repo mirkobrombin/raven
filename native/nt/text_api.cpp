@@ -1,5 +1,4 @@
 #include "kernel_context.h"
-#include "locale_format.h"
 #include "nls.h"
 #include "text.h"
 #include "pe/resources.h"
@@ -16,95 +15,6 @@
 namespace raven {
 
 namespace {
-
-constexpr uint32_t locale_return_number = 0x20000000;
-
-// Locale names and their identifiers, as the public locale identifier reference lists them: the languages programs ship translations
-// for, and the neutral names of the most common. Formats and texts stay US English whatever locale a program names.
-constexpr std::pair<std::u16string_view, uint32_t> known_locales[]{{u"ar", 0x01}, {u"de", 0x07}, {u"en", 0x09}, {u"es", 0x0a}, {u"fr", 0x0c},
-	{u"it", 0x10}, {u"ja", 0x11}, {u"ko", 0x12}, {u"nl", 0x13}, {u"pl", 0x15}, {u"pt", 0x16}, {u"ru", 0x19}, {u"sv", 0x1d}, {u"tr", 0x1f},
-	{u"zh-Hans", 0x04}, {u"zh-Hant", 0x7c04}, {u"ar-SA", 0x401}, {u"bg-BG", 0x402}, {u"ca-ES", 0x403}, {u"zh-TW", 0x404}, {u"cs-CZ", 0x405},
-	{u"da-DK", 0x406}, {u"de-DE", 0x407}, {u"el-GR", 0x408}, {u"en-US", 0x409}, {u"fi-FI", 0x40b}, {u"fr-FR", 0x40c}, {u"he-IL", 0x40d},
-	{u"hu-HU", 0x40e}, {u"is-IS", 0x40f}, {u"it-IT", 0x410}, {u"ja-JP", 0x411}, {u"ko-KR", 0x412}, {u"nl-NL", 0x413}, {u"nb-NO", 0x414},
-	{u"pl-PL", 0x415}, {u"pt-BR", 0x416}, {u"ro-RO", 0x418}, {u"ru-RU", 0x419}, {u"hr-HR", 0x41a}, {u"sk-SK", 0x41b}, {u"sq-AL", 0x41c},
-	{u"sv-SE", 0x41d}, {u"th-TH", 0x41e}, {u"tr-TR", 0x41f}, {u"ur-PK", 0x420}, {u"id-ID", 0x421}, {u"uk-UA", 0x422}, {u"be-BY", 0x423},
-	{u"sl-SI", 0x424}, {u"et-EE", 0x425}, {u"lv-LV", 0x426}, {u"lt-LT", 0x427}, {u"fa-IR", 0x429}, {u"vi-VN", 0x42a}, {u"hy-AM", 0x42b},
-	{u"eu-ES", 0x42d}, {u"mk-MK", 0x42f}, {u"af-ZA", 0x436}, {u"ka-GE", 0x437}, {u"hi-IN", 0x439}, {u"ms-MY", 0x43e}, {u"kk-KZ", 0x43f},
-	{u"sw-KE", 0x441}, {u"bn-IN", 0x445}, {u"pa-IN", 0x446}, {u"gu-IN", 0x447}, {u"ta-IN", 0x449}, {u"te-IN", 0x44a}, {u"kn-IN", 0x44b},
-	{u"ml-IN", 0x44c}, {u"mr-IN", 0x44e}, {u"gl-ES", 0x456}, {u"rm-CH", 0x417}, {u"az-Latn-AZ", 0x42c}, {u"hsb-DE", 0x42e},
-	{u"tn-ZA", 0x432}, {u"xh-ZA", 0x434}, {u"zu-ZA", 0x435}, {u"fo-FO", 0x438}, {u"mt-MT", 0x43a}, {u"se-NO", 0x43b}, {u"ky-KG", 0x440},
-	{u"tk-TM", 0x442}, {u"uz-Latn-UZ", 0x443}, {u"tt-RU", 0x444}, {u"or-IN", 0x448}, {u"as-IN", 0x44d}, {u"sa-IN", 0x44f},
-	{u"mn-MN", 0x450}, {u"bo-CN", 0x451}, {u"cy-GB", 0x452}, {u"km-KH", 0x453}, {u"lo-LA", 0x454}, {u"my-MM", 0x455}, {u"kok-IN", 0x457},
-	{u"sd-Deva-IN", 0x459}, {u"syr-SY", 0x45a}, {u"si-LK", 0x45b}, {u"am-ET", 0x45e}, {u"ne-NP", 0x461}, {u"fy-NL", 0x462},
-	{u"ps-AF", 0x463}, {u"dv-MV", 0x465}, {u"yo-NG", 0x46a}, {u"ba-RU", 0x46d}, {u"lb-LU", 0x46e}, {u"kl-GL", 0x46f}, {u"ig-NG", 0x470},
-	{u"ii-CN", 0x478}, {u"br-FR", 0x47e}, {u"ug-CN", 0x480}, {u"mi-NZ", 0x481}, {u"oc-FR", 0x482}, {u"co-FR", 0x483}, {u"sah-RU", 0x485},
-	{u"rw-RW", 0x487}, {u"wo-SN", 0x488}, {u"prs-AF", 0x48c}, {u"ku-Arab-IQ", 0x492}, {u"ar-IQ", 0x801}, {u"zh-CN", 0x804},
-	{u"bn-BD", 0x845}, {u"pa-Arab-PK", 0x846}, {u"sd-Arab-PK", 0x859}, {u"ar-EG", 0xc01}, {u"ar-LY", 0x1001}, {u"zh-SG", 0x1004},
-	{u"ar-DZ", 0x1401}, {u"zh-MO", 0x1404}, {u"ar-MA", 0x1801}, {u"ar-TN", 0x1c01}, {u"ar-OM", 0x2001}, {u"ar-YE", 0x2401},
-	{u"ar-SY", 0x2801}, {u"ar-JO", 0x2c01}, {u"ar-LB", 0x3001}, {u"ar-KW", 0x3401}, {u"ar-AE", 0x3801}, {u"ar-BH", 0x3c01},
-	{u"ar-QA", 0x4001}, {u"de-CH", 0x807}, {u"en-GB", 0x809}, {u"es-MX", 0x80a},
-	{u"fr-BE", 0x80c}, {u"it-CH", 0x810}, {u"nl-BE", 0x813}, {u"nn-NO", 0x814}, {u"pt-PT", 0x816}, {u"zh-HK", 0xc04}, {u"de-AT", 0xc07},
-	{u"en-AU", 0xc09}, {u"es-ES", 0xc0a}, {u"fr-CA", 0xc0c}, {u"en-CA", 0x1009}, {u"fr-CH", 0x100c}, {u"en-IE", 0x1809}, {u"sr-Latn-RS", 0x241a},
-	{u"sr-Cyrl-RS", 0x281a}, {u"en-IN", 0x4009}, {u"es-US", 0x540a}};
-// Every other locale identifier Windows defines, with the name it gives it; the list above wins where both name one.
-#include "locale_identifiers.inc"
-
-// The identifier of a locale name, or of the name of an identifier, in the list above first and then in the generated one.
-std::optional<uint32_t> identifier_of(std::u16string_view name)
-{
-	for (const auto &list : {std::span<const std::pair<std::u16string_view, uint32_t>>(known_locales), std::span<const std::pair<std::u16string_view, uint32_t>>(generated_locales)})
-		for (const auto &[known, locale] : list)
-			if (!compare_fold(name, known))
-				return locale;
-	return std::nullopt;
-}
-
-std::optional<std::u16string_view> name_of(uint32_t locale)
-{
-	for (const auto &list : {std::span<const std::pair<std::u16string_view, uint32_t>>(known_locales), std::span<const std::pair<std::u16string_view, uint32_t>>(generated_locales)})
-		for (const auto &[known, identifier] : list)
-			if (identifier == locale)
-				return known;
-	return std::nullopt;
-}
-
-const std::map<uint32_t, std::u16string> &locale_strings()
-{
-	static const std::map<uint32_t, std::u16string> table = [] {
-		std::map<uint32_t, std::u16string> t{
-			{0x1, u"0409"}, {0x2, u"English (United States)"}, {0x3, u"English (United States)"}, {0x4, u"English"}, {0x5, u"United States"},
-			{0x6, u"United States"}, {0x7, u"English"}, {0x8, u"USA"}, {0x9, u"0409"}, {0xa, u"1"}, {0xb, u"437"},
-			{0xc, u","}, {0xd, u"0"}, {0xe, u"."}, {0xf, u","}, {0x10, u"3;0"}, {0x11, u"2"}, {0x12, u"1"}, {0x13, u"0123456789"},
-			{0x14, u"$"}, {0x15, u"USD"}, {0x16, u"."}, {0x17, u","}, {0x18, u"3;0"}, {0x19, u"2"}, {0x1a, u"2"},
-			{0x1b, u"0"}, {0x1c, u"0"}, {0x1d, u"/"}, {0x1e, u":"}, {0x1f, u"M/d/yyyy"}, {0x20, u"dddd, MMMM d, yyyy"},
-			{0x21, u"0"}, {0x22, u"0"}, {0x23, u"0"}, {0x24, u"1"}, {0x25, u"0"}, {0x26, u"0"}, {0x27, u"0"}, {0x28, u"AM"},
-			{0x29, u"PM"}, {0x1001, u"English"}, {0x1002, u"United States"}, {0x1003, u"h:mm:ss tt"}, {0x1004, u"1252"},
-			{0x1005, u"0"}, {0x1006, u"MMMM yyyy"}, {0x1007, u"US Dollar"}, {0x1008, u"US Dollar"}, {0x1009, u"1"}, {0x100b, u"0"}, {0x100c, u"6"},
-			{0x100d, u"0"}, {0x100a, u"1"}, {0x1010, u"1"}, {0x1011, u"10000"}, {0x1012, u"037"}, {0x1014, u"1"}, {0x59, u"en"}, {0x5a, u"US"}, {0x5b, u"ENU"}, {0x5c, u"en-US"}, {0x5d, u"USA"}, {0x60, u"Mo"}, {0x61, u"Tu"}, {0x62, u"We"}, {0x63, u"Th"}, {0x64, u"Fr"}, {0x65, u"Sa"}, {0x66, u"Su"},
-			{0x6e, u"."}, {0x74, u"0"}, {0x75, u"0"}, {0x1000, u"0409"}, {0x4a, u"+"}, {0x4b, u"-"}, {0x50, u""}, {0x51, u"-"},
-			{0x52, u"3"}, {0x53, u"0"}, {0x54, u"1"}, {0x55, u"0"}, {0x56, u"1"}, {0x57, u"0"},
-		};
-		static constexpr const char16_t *days[] = {u"Monday", u"Tuesday", u"Wednesday", u"Thursday", u"Friday", u"Saturday", u"Sunday"};
-		static constexpr const char16_t *months[] = {u"January", u"February", u"March", u"April", u"May", u"June", u"July", u"August",
-			u"September", u"October", u"November", u"December"};
-		for (uint32_t index = 0; index < 7; ++index) {
-			t[0x2a + index] = days[index];
-			t[0x31 + index] = std::u16string(days[index]).substr(0, 3);
-		}
-		for (uint32_t index = 0; index < 12; ++index) {
-			t[0x38 + index] = months[index];
-			t[0x44 + index] = std::u16string(months[index]).substr(0, 3);
-		}
-		// The fields Windows Vista and later added, which the .NET runtime reads for its cultures: not-a-number and the infinities, the
-		// scripts, the parent culture, reading order, percent signs, the month-day and short time patterns, the OpenType tag and the sort.
-		for (const auto &[type, text] : std::initializer_list<std::pair<uint32_t, const char16_t *>>{{0x69, u"NaN"}, {0x6a, u"\u221e"},
-			{0x6b, u"-\u221e"}, {0x6c, u"Latn;"}, {0x6d, u"en"}, {0x70, u"0"}, {0x71, u"0"}, {0x76, u"%"}, {0x77, u"\u2030"},
-			{0x78, u"MMMM d"}, {0x79, u"h:mm tt"}, {0x7a, u"ENG "}, {0x7b, u"en-US"}})
-			t.emplace(type, text);
-		return t;
-	}();
-	return table;
-}
 
 std::optional<std::u16string> locale_text(uint32_t type)
 {
