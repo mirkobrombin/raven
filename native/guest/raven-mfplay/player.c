@@ -262,3 +262,94 @@ static HRESULT sink_of(player *self, IUnknown *chosen, BOOL video, IUnknown **ou
 	IMFMediaSink_Release(sink);
 	return status;
 }
+
+/* What an effect works on shows from its category, or from the formats it takes. */
+static BOOL suits(IUnknown *object, BOOL video)
+{
+	IMFAttributes *attributes;
+	IMFTransform *transform;
+	IMFMediaType *type;
+	GUID kind = GUID_NULL;
+	BOOL suited = video;
+	if (SUCCEEDED(IUnknown_QueryInterface(object, &IID_IMFActivate, (void **)&attributes))) {
+		if (SUCCEEDED(IMFAttributes_GetGUID(attributes, &MF_TRANSFORM_CATEGORY_Attribute, &kind)))
+			suited = IsEqualGUID(&kind, &MFT_CATEGORY_AUDIO_EFFECT) ? !video : video;
+		IMFAttributes_Release(attributes);
+	} else if (SUCCEEDED(IUnknown_QueryInterface(object, &IID_IMFTransform, (void **)&transform))) {
+		if (SUCCEEDED(IMFTransform_GetInputAvailableType(transform, 0, 0, &type))) {
+			if (SUCCEEDED(IMFMediaType_GetMajorType(type, &kind)))
+				suited = IsEqualGUID(&kind, video ? &MFMediaType_Video : &MFMediaType_Audio);
+			IMFMediaType_Release(type);
+		}
+		IMFTransform_Release(transform);
+	}
+	return suited;
+}
+
+static HRESULT add_effects(player *self, BOOL video, IMFTopology *to, IMFTopologyNode **last)
+{
+	HRESULT status = S_OK;
+	for (int index = 0; index < EFFECTS && SUCCEEDED(status) && self->effects[index].object; ++index) {
+		IMFTopologyNode *node;
+		if (!suits(self->effects[index].object, video) || FAILED(status = MFCreateTopologyNode(MF_TOPOLOGY_TRANSFORM_NODE, &node)))
+			continue;
+		if (self->effects[index].optional)
+			IMFTopologyNode_SetUINT32(node, &MF_TOPONODE_CONNECT_METHOD, MF_CONNECT_AS_OPTIONAL);
+		if (SUCCEEDED(status = IMFTopologyNode_SetObject(node, self->effects[index].object)) && SUCCEEDED(status = IMFTopology_AddNode(to, node)))
+			status = IMFTopologyNode_ConnectOutput(*last, 0, node, 0);
+		IMFTopologyNode_Release(*last);
+		*last = node;
+	}
+	return status;
+}
+
+static HRESULT add_stream(player *self, item *from, DWORD index, IMFTopology *to)
+{
+	IMFStreamDescriptor *stream = NULL;
+	IMFTopologyNode *last = NULL, *end = NULL;
+	IUnknown *sink = NULL;
+	GUID major;
+	BOOL selected, video;
+	HRESULT status;
+	if (!stream_kind(from, index, &major, &selected) || !selected)
+		return S_FALSE;
+	video = IsEqualGUID(&major, &MFMediaType_Video);
+	/* Without a window there is no video, and words and the like are not shown. */
+	if (!from->sinks[index] && ((video && !self->video) || (!video && !IsEqualGUID(&major, &MFMediaType_Audio)))) {
+		IMFPresentationDescriptor_DeselectStream(from->streams, index);
+		return S_FALSE;
+	}
+	if (FAILED(status = IMFPresentationDescriptor_GetStreamDescriptorByIndex(from->streams, index, &selected, &stream)))
+		return status;
+	if (SUCCEEDED(status = add_source(from, stream, to, &last)) && SUCCEEDED(status = add_effects(self, video, to, &last)) &&
+		SUCCEEDED(status = sink_of(self, from->sinks[index], video, &sink)) && SUCCEEDED(status = MFCreateTopologyNode(MF_TOPOLOGY_OUTPUT_NODE, &end)) &&
+		SUCCEEDED(status = IMFTopologyNode_SetObject(end, sink)) && SUCCEEDED(status = IMFTopology_AddNode(to, end)))
+		status = IMFTopologyNode_ConnectOutput(last, 0, end, 0);
+	if (sink)
+		IUnknown_Release(sink);
+	if (end)
+		IMFTopologyNode_Release(end);
+	if (last)
+		IMFTopologyNode_Release(last);
+	IMFStreamDescriptor_Release(stream);
+	return status;
+}
+
+static HRESULT set_topology(player *self, item *next)
+{
+	IMFTopology *topology;
+	BOOL any = FALSE;
+	HRESULT status = MFCreateTopology(&topology);
+	if (FAILED(status))
+		return status;
+	for (DWORD index = 0; SUCCEEDED(status) && index < next->count; ++index) {
+		status = add_stream(self, next, index, topology);
+		any |= status == S_OK;
+	}
+	if (SUCCEEDED(status))
+		status = any ? IMFMediaSession_SetTopology(self->session, MFSESSION_SETTOPOLOGY_IMMEDIATE, topology) : MF_E_TOPO_UNSUPPORTED;
+	IMFTopology_Release(topology);
+	return status;
+}
+
+/* ---- What the session says ---- */
