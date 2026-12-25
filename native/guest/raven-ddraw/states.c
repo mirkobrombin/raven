@@ -636,3 +636,54 @@ HRESULT capture_block(device *self, DWORD name)
 			to->values.lamps[index] = now->lamps[index];
 	return D3D_OK;
 }
+
+HRESULT apply_block(device *self, DWORD name)
+{
+	const block *const from = block_named(self, name);
+	if (self->recording)
+		return D3DERR_INBEGINSTATEBLOCK;
+	/* One that is gone changes nothing, and Windows says no word of it. */
+	if (!from)
+		return D3D_OK;
+	for (DWORD state = 0; state < STATES; ++state)
+		if (from->held.render[state] && self->now.render[state] != from->values.render[state])
+			set_render(self, state, from->values.render[state]);
+	for (DWORD stage = 0; stage < STAGES; ++stage) {
+		if (from->held.textures[stage])
+			set_texture(self, stage, from->values.textures[stage]);
+		for (DWORD state = 0; state < STAGE_STATES; ++state)
+			if (state != D3DTSS_ADDRESS && from->held.stage[stage][state] && self->now.stage[stage][state] != from->values.stage[stage][state])
+				set_stage(self, stage, state, from->values.stage[stage][state]);
+	}
+	for (DWORD state = 0; state < TRANSFORMS; ++state)
+		if (from->held.transforms[state])
+			set_transform(self, state, &from->values.transforms[state]);
+	if (from->held.view)
+		set_view(self, &from->values.view);
+	if (from->held.material)
+		set_material(self, &from->values.material);
+	for (DWORD index = 0; index < CLIP_PLANES; ++index)
+		if (from->held.planes[index])
+			set_plane(self, index, from->values.planes[index]);
+	for (DWORD index = 0; index < from->held.lamp_count && index < from->values.lamp_count; ++index) {
+		if (from->held.lamps[index])
+			set_lamp(self, index, &from->values.lamps[index].about);
+		if (from->held.lamps_on[index])
+			set_lamp_on(self, index, from->values.lamps[index].on);
+	}
+	return D3D_OK;
+}
+
+HRESULT delete_block(device *self, DWORD name)
+{
+	if (self->recording)
+		return D3DERR_INBEGINSTATEBLOCK;
+	for (block **at = &self->blocks; *at; at = &(*at)->next)
+		if ((*at)->name == name) {
+			block *const gone = *at;
+			*at = gone->next;
+			drop_block(gone);
+			return D3D_OK;
+		}
+	return D3DERR_INVALIDSTATEBLOCK;
+}
