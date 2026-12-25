@@ -157,3 +157,33 @@ static BOOL shares_name(const WCHAR *one, int one_size, const WCHAR *other)
 	}
 	return FALSE;
 }
+
+/* A page names what it is linked by in the values of an object: <param name="ALink Name" value="one;two">. */
+static BOOL has_link(const WCHAR *markup, const WCHAR *title, void *context)
+{
+	const wanted *const asked = context;
+	const int length = lstrlenW(asked->kind);
+	const WCHAR *at = markup;
+	while ((at = StrStrIW(at, asked->kind))) {
+		const WCHAR *const end = StrChrW(at, '>'), *value = StrStrIW(at, L"value");
+		at += length;
+		if (!end || !value || value > end || !(value = StrChrW(value, '"')) || value > end)
+			continue;
+		++value;
+		if (shares_name(value, StrCSpnW(value, L"\">"), asked->words))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void find_words(const book *one, const WCHAR *words, BOOL titles_only, listing *out)
+{
+	wanted asked = {words, NULL, titles_only};
+	look_through(one, one->storage, L"", has_words, &asked, out);
+}
+
+void find_links(const book *one, const WCHAR *kind, const WCHAR *keywords, listing *out)
+{
+	wanted asked = {keywords, kind, FALSE};
+	look_through(one, one->storage, L"", has_link, &asked, out);
+}
