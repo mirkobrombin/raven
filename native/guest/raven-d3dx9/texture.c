@@ -459,3 +459,83 @@ static HRESULT requirements(IDirect3DDevice9 *device, D3DRESOURCETYPE type, UINT
 	}
 	return D3D_OK;
 }
+
+HRESULT WINAPI D3DXCheckTextureRequirements(IDirect3DDevice9 *device, UINT *width, UINT *height, UINT *levels, DWORD usage, D3DFORMAT *format,
+	D3DPOOL pool)
+{
+	return requirements(device, D3DRTYPE_TEXTURE, width, height, NULL, levels, usage, format, pool);
+}
+
+HRESULT WINAPI D3DXCheckCubeTextureRequirements(IDirect3DDevice9 *device, UINT *size, UINT *levels, DWORD usage, D3DFORMAT *format, D3DPOOL pool)
+{
+	UINT height = size ? *size : D3DX_DEFAULT;
+	return requirements(device, D3DRTYPE_CUBETEXTURE, size, &height, NULL, levels, usage, format, pool);
+}
+
+HRESULT WINAPI D3DXCheckVolumeTextureRequirements(IDirect3DDevice9 *device, UINT *width, UINT *height, UINT *depth, UINT *levels, DWORD usage,
+	D3DFORMAT *format, D3DPOOL pool)
+{
+	return requirements(device, D3DRTYPE_VOLUMETEXTURE, width, height, depth, levels, usage, format, pool);
+}
+
+static HRESULT make_texture(IDirect3DDevice9 *device, D3DRESOURCETYPE type, UINT width, UINT height, UINT depth, UINT levels, DWORD usage,
+	D3DFORMAT format, D3DPOOL pool, void *out)
+{
+	if (type == D3DRTYPE_TEXTURE)
+		return IDirect3DDevice9_CreateTexture(device, width, height, levels, usage, format, pool, out, NULL);
+	if (type == D3DRTYPE_CUBETEXTURE)
+		return IDirect3DDevice9_CreateCubeTexture(device, width, levels, usage, format, pool, out, NULL);
+	return IDirect3DDevice9_CreateVolumeTexture(device, width, height, depth, levels, usage, format, pool, out, NULL);
+}
+
+HRESULT WINAPI D3DXCreateTexture(IDirect3DDevice9 *device, UINT width, UINT height, UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL pool,
+	IDirect3DTexture9 **out)
+{
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = requirements(device, D3DRTYPE_TEXTURE, &width, &height, NULL, &levels, usage, &format, pool);
+	return FAILED(result) ? result : make_texture(device, D3DRTYPE_TEXTURE, width, height, 1, levels, usage, format, pool, out);
+}
+
+HRESULT WINAPI D3DXCreateCubeTexture(IDirect3DDevice9 *device, UINT size, UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL pool,
+	IDirect3DCubeTexture9 **out)
+{
+	UINT height = size;
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = requirements(device, D3DRTYPE_CUBETEXTURE, &size, &height, NULL, &levels, usage, &format, pool);
+	return FAILED(result) ? result : make_texture(device, D3DRTYPE_CUBETEXTURE, size, size, 1, levels, usage, format, pool, out);
+}
+
+HRESULT WINAPI D3DXCreateVolumeTexture(IDirect3DDevice9 *device, UINT width, UINT height, UINT depth, UINT levels, DWORD usage, D3DFORMAT format,
+	D3DPOOL pool, IDirect3DVolumeTexture9 **out)
+{
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = requirements(device, D3DRTYPE_VOLUMETEXTURE, &width, &height, &depth, &levels, usage, &format, pool);
+	return FAILED(result) ? result : make_texture(device, D3DRTYPE_VOLUMETEXTURE, width, height, depth, levels, usage, format, pool, out);
+}
+
+/* Each level made smaller from the one before it. */
+
+static UINT face_count(IDirect3DBaseTexture9 *texture)
+{
+	return IDirect3DBaseTexture9_GetType(texture) == D3DRTYPE_CUBETEXTURE ? 6 : 1;
+}
+
+static HRESULT filter_on_device(IDirect3DBaseTexture9 *texture, UINT face, UINT level, DWORD filter)
+{
+	IDirect3DSurface9 *surfaces[2] = {NULL};
+	for (UINT index = 0; index < 2; ++index) {
+		if (IDirect3DBaseTexture9_GetType(texture) == D3DRTYPE_TEXTURE)
+			IDirect3DTexture9_GetSurfaceLevel((IDirect3DTexture9 *)texture, level + index, &surfaces[index]);
+		else if (IDirect3DBaseTexture9_GetType(texture) == D3DRTYPE_CUBETEXTURE)
+			IDirect3DCubeTexture9_GetCubeMapSurface((IDirect3DCubeTexture9 *)texture, (D3DCUBEMAP_FACES)face, level + index, &surfaces[index]);
+	}
+	const HRESULT result = surfaces[0] && surfaces[1] ? D3DXLoadSurfaceFromSurface(surfaces[1], NULL, NULL, surfaces[0], NULL, NULL, filter, 0) :
+		D3DERR_INVALIDCALL;
+	for (UINT index = 0; index < 2; ++index)
+		if (surfaces[index])
+			IDirect3DSurface9_Release(surfaces[index]);
+	return result;
+}
