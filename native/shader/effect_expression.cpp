@@ -247,3 +247,96 @@ protected:
 	}
 
 	Source inverted(const Source &from) { return compute(op_add, {number(1), compute(op_neg, {from})}); }
+
+	virtual Source binary(const std::string &operation, const Source &a, const Source &b, uint32_t line)
+	{
+		if (operation == "+")
+			return compute(op_add, {a, b});
+		if (operation == "-")
+			return compute(op_add, {a, compute(op_neg, {b})});
+		if (operation == "*")
+			return compute(op_mul, {a, b});
+		if (operation == "/")
+			return compute(op_mul, {a, compute(op_rcp, {b})});
+		if (operation == "%") {
+			const Source count = whole(compute(op_mul, {a, compute(op_rcp, {b})}));
+			return compute(op_add, {a, compute(op_neg, {compute(op_mul, {count, b})})});
+		}
+		if (operation == "<")
+			return compute(op_lt, {a, b});
+		if (operation == ">")
+			return compute(op_lt, {b, a});
+		if (operation == ">=")
+			return compute(op_ge, {a, b});
+		if (operation == "<=")
+			return compute(op_ge, {b, a});
+		if (operation == "==" || operation == "!=") {
+			const Source same = compute(op_mul, {compute(op_ge, {a, b}), compute(op_ge, {b, a})});
+			return operation == "==" ? same : inverted(same);
+		}
+		if (operation == "&&")
+			return compute(op_mul, {truth(a), truth(b)});
+		if (operation == "||")
+			return compute(op_max, {truth(a), truth(b)});
+		fail(line, "operator '" + operation + "' has no place in an expression that the effect computes");
+	}
+
+	virtual Source unary(const std::string &operation, const Source &a, uint32_t line)
+	{
+		if (operation == "+")
+			return a;
+		if (operation == "-")
+			return compute(op_neg, {a});
+		if (operation == "!")
+			return inverted(truth(a));
+		fail(line, "operator '" + operation + "' has no place in an expression that the effect computes");
+	}
+
+	virtual Source chosen(const Source &condition, const Source &yes, const Source &no)
+	{
+		return compute(op_cmp, {compute(op_neg, {truth(condition)}), no, yes});
+	}
+
+	// The one of several numbers that a computed place says, and the last one when it is past them.
+	virtual Source picked(const Source &at, const std::vector<Source> &from)
+	{
+		const Source place = whole(at);
+		Source value = from[0];
+		for (size_t i = 1; i < from.size(); ++i)
+			value = compute(op_cmp, {compute(op_add, {place, number(-double(i))}), from[i], value});
+		return value;
+	}
+
+	template <typename Function> Value each(std::vector<Value> values, uint32_t line, Function function)
+	{
+		size_t width = 1;
+		uint32_t rows = 1;
+		for (const auto &value : values)
+			if (value.size() > width) {
+				width = value.size();
+				rows = value.rows;
+			}
+		for (auto &value : values) {
+			if (value.size() == 1)
+				value.assign(width, value[0]);
+			if (value.size() != width)
+				fail(line, "the values are of different sizes");
+		}
+		Value result;
+		result.rows = rows;
+		for (size_t i = 0; i < width; ++i) {
+			std::vector<Source> parts;
+			for (const auto &value : values)
+				parts.push_back(value[i]);
+			result.push_back(function(parts));
+		}
+		return result;
+	}
+
+	Source total(const Value &values)
+	{
+		Source sum = values[0];
+		for (size_t i = 1; i < values.size(); ++i)
+			sum = compute(op_add, {sum, values[i]});
+		return sum;
+	}
