@@ -672,3 +672,53 @@ static void post_now(document *page, WCHAR *text)
 	release_memory(kind);
 	release_memory(body);
 }
+
+void post(document *page, const WCHAR *address, const WCHAR *target, const char *body)
+{
+	WCHAR *const whole = join_address(page, address), *const own = widen(body, -1, CP_UTF8);
+	builder text = {0};
+	document *where = page;
+	if (target && *target && *target != '_') {
+		document *top = page, *found;
+		while (top->outer)
+			top = top->outer;
+		if ((found = find_frame(top, target)))
+			where = found;
+	} else if (target && (!lstrcmpiW(target, L"_top") || !lstrcmpiW(target, L"_parent"))) {
+		while (where->outer && (where == page || !lstrcmpiW(target, L"_top")))
+			where = where->outer;
+	}
+	add_text(&text, whole);
+	add_char(&text, '\n');
+	add_text(&text, own);
+	release_memory(whole);
+	release_memory(own);
+	do_later(where, post_now, text.text);
+}
+
+/* ---- frames ---- */
+
+void start_parts(document *page, node *top)
+{
+	node *one = top;
+	int depth = 0;
+	const document *outer;
+	for (outer = page; outer; outer = outer->outer)
+		++depth;
+	while (one) {
+		if (one->type == NODE_ELEMENT && !one->content && !one->ready && (is_tag(one, L"iframe") || is_tag(one, L"frame")) && depth < 8) {
+			const WCHAR *const source = attribute_of(one, L"src");
+			one->ready = TRUE;
+			if ((one->content = document_create(page, one))) {
+				WCHAR *const whole = source && *source ? join_address(page, source) : NULL;
+				if (whole)
+					load_address(one->content, whole, NULL);
+				release_memory(whole);
+			}
+		} else if (one->type == NODE_ELEMENT && !one->held && !one->ready && (is_tag(one, L"object") || is_tag(one, L"embed"))) {
+			one->ready = TRUE;
+			start_object(one);
+		}
+		one = node_after(one, top);
+	}
+}
