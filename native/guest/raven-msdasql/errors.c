@@ -179,3 +179,9 @@ static IErrorLookupVtbl lookup_methods = {lookup_QueryInterface, lookup_AddRef, 
 	lookup_ReleaseErrors};
 
 static IErrorLookup lookup = {&lookup_methods};
+
+HRESULT create_lookup(IUnknown *outer, REFIID riid, void **out)
+{
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : lookup_QueryInterface(&lookup, riid, out);
+}
