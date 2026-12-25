@@ -420,3 +420,100 @@ static HRESULT read_materials(loading *own, ID3DXFileData *of, loaded_mesh *out)
 }
 
 /* ---- bones ---- */
+
+static HRESULT read_bone(ID3DXFileData *of, DWORD index, DWORD vertices, ID3DXSkinInfo *skin)
+{
+	x_values values;
+	HRESULT result = open_values(of, &values);
+	if (FAILED(result))
+		return result;
+	const char *const name = take_name(&values);
+	const DWORD count = take_dword(&values);
+	const DWORD *const list = take_block(&values, count, sizeof *list);
+	const float *const weights = take_block(&values, count, sizeof *weights);
+	const D3DXMATRIX *const offset = take_block(&values, 1, sizeof *offset);
+	result = offset ? D3D_OK : D3DXFERR_BADVALUE;
+	for (DWORD entry = 0; SUCCEEDED(result) && entry < count; ++entry)
+		if (list[entry] >= vertices)
+			result = D3DXFERR_BADVALUE;
+	if (SUCCEEDED(result))
+		result = skin->lpVtbl->SetBoneName(skin, index, name);
+	if (SUCCEEDED(result))
+		result = skin->lpVtbl->SetBoneInfluence(skin, index, count, list, weights);
+	if (SUCCEEDED(result)) {
+		D3DXMATRIX own;
+		memcpy(&own, offset, sizeof own);
+		result = skin->lpVtbl->SetBoneOffsetMatrix(skin, index, &own);
+	}
+	close_values(&values);
+	return result;
+}
+
+static HRESULT read_bones(ID3DXFileData *of, DWORD vertices, ID3DXSkinInfo **out)
+{
+	SIZE_T children = 0;
+	HRESULT result = D3D_OK;
+	of->lpVtbl->GetChildren(of, &children);
+	/* Counting the bones needs no word of the header, which some files get wrong. */
+	for (UINT pass = 0; SUCCEEDED(result) && pass < 2; ++pass) {
+		DWORD bones = 0;
+		for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+			ID3DXFileData *child;
+			GUID kind;
+			if (FAILED(result = of->lpVtbl->GetChild(of, index, &child)))
+				break;
+			child->lpVtbl->GetType(child, &kind);
+			if (IsEqualGUID(&kind, &X_SkinWeights)) {
+				if (pass)
+					result = read_bone(child, bones, vertices, *out);
+				++bones;
+			}
+			child->lpVtbl->Release(child);
+		}
+		if (SUCCEEDED(result) && !pass && !bones)
+			return D3D_OK;
+		if (SUCCEEDED(result) && !pass)
+			result = D3DXCreateSkinInfoFVF(vertices, D3DFVF_XYZ, bones, out);
+	}
+	return result;
+}
+
+/* ---- putting it together ---- */
+
+/* Vertices whose corners have different normals part into one for each. */
+static HRESULT split_vertices(loading *own)
+{
+	const DWORD corners = own->triangles * 3;
+	DWORD *const next = ALLOC((size_t)(own->vertices + corners) * sizeof *next);
+	own->origins = ALLOC((size_t)(own->vertices + corners) * sizeof *own->origins);
+	own->origin_normals = ALLOC((size_t)(own->vertices + corners) * sizeof *own->origin_normals);
+	if (!next || !own->origins || !own->origin_normals) {
+		FREE(next);
+		return E_OUTOFMEMORY;
+	}
+	own->new_vertices = own->vertices;
+	for (DWORD vertex = 0; vertex < own->vertices; ++vertex) {
+		own->origins[vertex] = vertex;
+		own->origin_normals[vertex] = next[vertex] = NOWHERE;
+	}
+	for (DWORD corner = 0; own->normal_of && corner < corners; ++corner) {
+		const DWORD normal = own->normal_of[corner];
+		DWORD at = own->indices[corner], last = at;
+		while (at != NOWHERE && own->origin_normals[at] != NOWHERE && own->origin_normals[at] != normal &&
+			memcmp(&own->normals[own->origin_normals[at]], &own->normals[normal], sizeof *own->normals)) {
+			last = at;
+			at = next[at];
+		}
+		if (at == NOWHERE) {
+			at = next[last] = own->new_vertices++;
+			own->origins[at] = own->indices[corner];
+			own->origin_normals[at] = NOWHERE;
+			next[at] = NOWHERE;
+		}
+		if (own->origin_normals[at] == NOWHERE)
+			own->origin_normals[at] = normal;
+		own->indices[corner] = at;
+	}
+	FREE(next);
+	return D3D_OK;
+}
