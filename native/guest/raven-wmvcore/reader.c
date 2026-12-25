@@ -158,3 +158,84 @@ static HRESULT into_own_buffer(IWMReaderCallbackAdvanced *more, sample *item, BO
 	item->buffer = own;
 	return S_OK;
 }
+
+/* Hands over a sample; the lock is held before and after, but not during the call. */
+static void deliver(reader *self, sample *item)
+{
+	const BOOL stored = item->stream->compressed, own = item->stream->own_buffers[stored];
+	IWMReaderCallback *const callback = self->callback;
+	IWMReaderCallbackAdvanced *const more = self->more;
+	void *const context = self->context;
+	const WORD number = item->stream->number;
+	IWMReaderCallback_AddRef(callback);
+	if (more)
+		IWMReaderCallbackAdvanced_AddRef(more);
+	LeaveCriticalSection(&self->lock);
+	if (!more || !own || SUCCEEDED(into_own_buffer(more, item, stored, context))) {
+		if (stored && more)
+			IWMReaderCallbackAdvanced_OnStreamSample(more, number, item->time, item->duration, item->flags, item->buffer, context);
+		else if (!stored)
+			IWMReaderCallback_OnSample(callback, item->output, item->time, item->duration, item->flags, item->buffer, context);
+	}
+	INSSBuffer_Release(item->buffer);
+	if (more)
+		IWMReaderCallbackAdvanced_Release(more);
+	IWMReaderCallback_Release(callback);
+	EnterCriticalSection(&self->lock);
+}
+
+/* All of these are called with the lock held, leave it for what they tell the program, and answer with it held again. */
+static void tell_unlocked(reader *self, WMT_STATUS what, HRESULT status, WMT_ATTR_DATATYPE type, void *value)
+{
+	LeaveCriticalSection(&self->lock);
+	tell(self, what, status, type, value);
+	EnterCriticalSection(&self->lock);
+}
+
+static void obey(reader *self, const command *order)
+{
+	switch (order->action) {
+	case DO_START:
+		film_range(&self->film, order->from, order->duration);
+		self->context = order->context;
+		self->rate = order->rate;
+		self->bounded = order->duration > 0;
+		self->user_time = order->from;
+		self->told_time = TRUE;
+		self->playing = TRUE;
+		self->paused = self->finished = FALSE;
+		set_clock(self, order->from);
+		tell_unlocked(self, WMT_STARTED, S_OK, 0, NULL);
+		break;
+	case DO_STOP:
+		set_clock(self, 0);
+		self->playing = self->paused = FALSE;
+		tell_unlocked(self, WMT_STOPPED, S_OK, 0, NULL);
+		break;
+	case DO_PAUSE:
+		set_clock(self, clock_now(self));
+		self->paused = TRUE;
+		break;
+	case DO_RESUME:
+		self->ticks = ticks_now();
+		self->paused = FALSE;
+		break;
+	default:
+		break;
+	}
+}
+
+static void finish(reader *self, HRESULT status)
+{
+	QWORD until = self->film.until;
+	self->finished = TRUE;
+	if (FAILED(status)) {
+		tell_unlocked(self, WMT_ERROR, status, 0, NULL);
+		return;
+	}
+	if (self->bounded)
+		tell_unlocked(self, WMT_END_OF_SEGMENT, S_OK, WMT_TYPE_QWORD, &until);
+	else
+		tell_unlocked(self, WMT_END_OF_STREAMING, S_OK, 0, NULL);
+	tell_unlocked(self, WMT_EOF, S_OK, 0, NULL);
+}
