@@ -80,3 +80,75 @@ static HWND part(HWND window, const WCHAR *kind, const WCHAR *text)
 
 /* The title of the document that was seen last, for the report of a failure. */
 static WCHAR shown[64];
+
+/* The document a window shows, as other programs ask it for. */
+static BOOL shows(HWND window, const WCHAR *title)
+{
+	const DWORD start = GetTickCount();
+	const HMODULE accessibility = LoadLibraryW(L"oleacc.dll");
+	HRESULT (WINAPI *const take)(LRESULT, REFIID, WPARAM, void **) = (void *)GetProcAddress(accessibility, "ObjectFromLresult");
+	BOOL same = FALSE;
+	while (!same && GetTickCount() - start < 20000) {
+		const HWND page = part(window, L"Internet Explorer_Server", NULL);
+		IHTMLDocument2 *document;
+		DWORD_PTR answer = 0;
+		if (page && SendMessageTimeoutW(page, RegisterWindowMessageW(L"WM_HTML_GETOBJECT"), 0, 0, SMTO_NORMAL, 5000, &answer) && answer &&
+			SUCCEEDED(take(answer, &IID_IHTMLDocument2, 0, (void **)&document))) {
+			BSTR own = NULL;
+			IHTMLDocument2_get_title(document, &own);
+			same = own && !lstrcmpW(own, title);
+			lstrcpynW(shown, own ? own : L"", ARRAYSIZE(shown));
+			SysFreeString(own);
+			IHTMLDocument2_Release(document);
+		}
+		if (!same)
+			pump(20);
+	}
+	return same;
+}
+
+static int check_window(void)
+{
+	HH_WINTYPE *type = NULL;
+	WCHAR name[MAX_PATH + 40], text[80];
+	char plain[MAX_PATH];
+	HWND window, tree;
+	RECT box;
+	lstrcpyW(name, book);
+	lstrcatW(name, L"::/start.htm>book");
+	window = help(desk, name, HH_DISPLAY_TOPIC, 0);
+	CHECK(IsWindow(window) && IsWindowVisible(window));
+	GetClassNameW(window, text, ARRAYSIZE(text));
+	CHECK(!lstrcmpW(text, L"HH Parent"));
+	GetWindowTextW(window, text, ARRAYSIZE(text));
+	CHECK(!lstrcmpW(text, L"Book of Tests"));
+	GetWindowRect(window, &box);
+	CHECK(box.right - box.left == 700 && box.bottom - box.top == 500);
+	CHECK(shows(window, L"Start"));
+	CHECK(help(desk, L">book", HH_GET_WIN_HANDLE, 0) == window);
+	CHECK(help(desk, L">book", HH_GET_WIN_TYPE, (DWORD_PTR)&type) == window && type && type->hwndHelp == window);
+	CHECK(type->iNavWidth == 220 && !lstrcmpW((const WCHAR *)type->pszToc, L"book.hhc") && IsWindow(type->hwndHTML) && IsWindow(type->hwndToolBar));
+	/* What it got the program gives back, with itself to be told of pages. */
+	type->idNotify = NOTIFY;
+	type->hwndCaller = desk;
+	CHECK(help(desk, NULL, HH_SET_WIN_TYPE, (DWORD_PTR)type) != NULL);
+	CHECK(!lstrcmpW((const WCHAR *)type->pszToc, L"book.hhc"));
+
+	/* The contents, and pages by number, with the contents going along. */
+	tree = part(window, WC_TREEVIEWW, NULL);
+	CHECK(tree && SendMessageW(tree, TVM_GETCOUNT, 0, 0) == 3);
+	CHECK(help(desk, book, HH_HELP_CONTEXT, 1002) == window && arrives("::/pages/second.htm"));
+	CHECK(shows(window, L"Second"));
+	CHECK(SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) != 0);
+	SendMessageW(window, WM_COMMAND, IDTB_BACK, 0);
+	CHECK(arrives("::/start.htm"));
+	SendMessageW(window, WM_COMMAND, IDTB_CONTRACT, 0);
+	CHECK(!IsWindowVisible(tree) && !IsWindowVisible(type->hwndNavigation));
+	SendMessageW(window, WM_COMMAND, IDTB_EXPAND, 0);
+	CHECK(IsWindowVisible(tree));
+
+	/* The other kind of program. */
+	WideCharToMultiByte(CP_ACP, 0, book, -1, plain, sizeof plain, NULL, NULL);
+	CHECK(plain_help(desk, plain, HH_DISPLAY_TOPIC, (DWORD_PTR)"pages/second.htm#end") == window && arrives("::/pages/second.htm#end"));
+	return 0;
+}
