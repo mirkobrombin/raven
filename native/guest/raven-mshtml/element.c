@@ -88,3 +88,91 @@ static HRESULT node_value(object *self, VARIANT *out)
 	out->vt = VT_NULL;
 	return one->type == NODE_TEXT || one->type == NODE_COMMENT ? give_text(out, one->text) : S_OK;
 }
+
+static void set_node_text(node *one, const WCHAR *text)
+{
+	WCHAR *const own = copy_text(text);
+	if (!own)
+		return;
+	release_memory(one->text);
+	one->text = own;
+	page_changed(one->page);
+}
+
+static HRESULT put_node_value(object *self, VARIANT *value)
+{
+	if (of(self)->type == NODE_TEXT || of(self)->type == NODE_COMMENT) {
+		const BSTR text = text_of(value);
+		set_node_text(of(self), text);
+		SysFreeString(text);
+	}
+	return S_OK;
+}
+
+static HRESULT node_parent(object *self, VARIANT *out) { return give_node(out, of(self)->parent); }
+static HRESULT node_first(object *self, VARIANT *out) { return give_node(out, of(self)->first); }
+static HRESULT node_last(object *self, VARIANT *out) { return give_node(out, of(self)->last); }
+static HRESULT node_next(object *self, VARIANT *out) { return give_node(out, of(self)->next); }
+static HRESULT node_previous(object *self, VARIANT *out) { return give_node(out, of(self)->previous); }
+static HRESULT node_children(object *self, VARIANT *out) { return give_children(out, of(self)); }
+static HRESULT node_document(object *self, VARIANT *out) { return give_node(out, &of(self)->page->base); }
+static HRESULT node_has_children(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, of(self)->first != NULL); }
+
+static HRESULT node_attributes(object *self, VARIANT *out)
+{
+	return of(self)->type == NODE_ELEMENT ? give_attributes(out, of(self)) : give_object(out, NULL);
+}
+
+/* A node cannot go into itself or into what holds no nodes. */
+static BOOL may_hold(const node *parent, const node *child)
+{
+	return child && parent->type != NODE_TEXT && parent->type != NODE_COMMENT && !node_within(parent, child) && child->type != NODE_DOCUMENT;
+}
+
+static BOOL in_page(const node *one) { return node_within(one, &one->page->base); }
+
+static HRESULT insert_and_run(node *parent, node *child, node *before)
+{
+	node *const last = parent->last;
+	node *one;
+	const BOOL several = child->type == NODE_DOCUMENT_FRAGMENT;
+	object_add(&child->base);
+	node_insert(parent, child, before);
+	if (in_page(parent)) {
+		if (!several)
+			run_scripts(parent->page, child);
+		else
+			for (one = before ? parent->first : last ? last->next : parent->first; one && one != before; one = one->next)
+				run_scripts(parent->page, one);
+	}
+	object_drop(&child->base);
+	return S_OK;
+}
+
+static HRESULT node_append(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const child = count ? node_of(args) : NULL;
+	if (!may_hold(of(self), child))
+		return E_INVALIDARG;
+	give_node(out, child);
+	return insert_and_run(of(self), child, NULL);
+}
+
+static HRESULT node_insert_before(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const child = count ? node_of(args) : NULL, *const before = count > 1 ? node_of(args + 1) : NULL;
+	if (!may_hold(of(self), child) || (before && before->parent != of(self)))
+		return E_INVALIDARG;
+	give_node(out, child);
+	return child == before ? S_OK : insert_and_run(of(self), child, before);
+}
+
+static HRESULT node_remove_child(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const child = count ? node_of(args) : NULL;
+	if (!child || child->parent != of(self))
+		return E_INVALIDARG;
+	give_node(out, child);
+	node_remove(child);
+	return S_OK;
+}
