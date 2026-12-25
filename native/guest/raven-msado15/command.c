@@ -178,3 +178,96 @@ static HRESULT WINAPI parameter_get_Size(_ADOParameter *face, ADO_LONGPTR *out)
 	*out = ((parameter *)face)->size;
 	return S_OK;
 }
+
+HRESULT append_piece(VARIANT *into, const VARIANT *piece, BOOL bytes)
+{
+	VARIANT given, joined;
+	HRESULT status;
+	VariantInit(&given);
+	VariantInit(&joined);
+	if (FAILED(status = VariantCopyInd(&given, (VARIANT *)piece)))
+		return status;
+	if (V_VT(&given) != (bytes ? VT_ARRAY | VT_UI1 : VT_BSTR) && FAILED(VariantChangeType(&given, &given, 0, bytes ? VT_ARRAY | VT_UI1 : VT_BSTR))) {
+		VariantClear(&given);
+		return fail(adErrDataConversion);
+	}
+	if (V_VT(into) == VT_NULL || V_VT(into) == VT_EMPTY) {
+		VariantClear(into);
+		*into = given;
+		return S_OK;
+	}
+	if (bytes) {
+		const ULONG before = V_ARRAY(into)->rgsabound[0].cElements, more = V_ARRAY(&given)->rgsabound[0].cElements;
+		V_VT(&joined) = VT_ARRAY | VT_UI1;
+		if ((V_ARRAY(&joined) = SafeArrayCreateVector(VT_UI1, 0, before + more))) {
+			CopyMemory(V_ARRAY(&joined)->pvData, V_ARRAY(into)->pvData, before);
+			CopyMemory((BYTE *)V_ARRAY(&joined)->pvData + before, V_ARRAY(&given)->pvData, more);
+		}
+	} else {
+		const UINT before = SysStringLen(V_BSTR(into)), more = SysStringLen(V_BSTR(&given));
+		V_VT(&joined) = VT_BSTR;
+		if ((V_BSTR(&joined) = SysAllocStringLen(NULL, before + more))) {
+			CopyMemory(V_BSTR(&joined), V_BSTR(into), before * sizeof(WCHAR));
+			CopyMemory(V_BSTR(&joined) + before, V_BSTR(&given), more * sizeof(WCHAR));
+		}
+	}
+	VariantClear(&given);
+	if (!V_BYREF(&joined))
+		return E_OUTOFMEMORY;
+	VariantClear(into);
+	*into = joined;
+	return S_OK;
+}
+
+static HRESULT WINAPI parameter_AppendChunk(_ADOParameter *face, VARIANT piece)
+{
+	parameter *const self = (parameter *)face;
+	const BOOL bytes = self->type == adLongVarBinary || self->type == adVarBinary || self->type == adBinary;
+	if (!self->adding)
+		VariantClear(&self->value);
+	self->adding = TRUE;
+	return append_piece(&self->value, &piece, bytes);
+}
+
+static HRESULT WINAPI parameter_get_Attributes(_ADOParameter *face, LONG *out) { return give_number(((parameter *)face)->attributes, out); }
+
+static HRESULT WINAPI parameter_put_Attributes(_ADOParameter *face, LONG attributes)
+{
+	((parameter *)face)->attributes = attributes;
+	return S_OK;
+}
+
+static _ParameterVtbl parameter_methods = {OBJECT_METHODS, parameter_get_Properties, parameter_get_Name, parameter_put_Name, parameter_get_Value,
+	parameter_put_Value, parameter_get_Type, parameter_put_Type, parameter_put_Direction, parameter_get_Direction, parameter_put_Precision,
+	parameter_get_Precision, parameter_put_NumericScale, parameter_get_NumericScale, parameter_put_Size, parameter_get_Size, parameter_AppendChunk,
+	parameter_get_Attributes, parameter_put_Attributes};
+
+static parameter *parameter_new(const WCHAR *name, DataTypeEnum type, ParameterDirectionEnum direction, ADO_LONGPTR size)
+{
+	parameter *const self = allocate(sizeof *self);
+	if (!self)
+		return NULL;
+	object_start(&self->base, &parameter_methods, &parameter_kind, NULL);
+	properties_start(&self->properties, &self->base);
+	self->type = type;
+	self->direction = direction;
+	self->size = size;
+	self->attributes = adParamSigned;
+	if (set_text(&self->name, name) == S_OK)
+		return self;
+	object_drop(self);
+	return NULL;
+}
+
+HRESULT parameter_create(IUnknown *outer, REFIID riid, void **out)
+{
+	parameter *const self = parameter_new(NULL, adEmpty, adParamInput, 0);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	status = object_query(self, riid, out);
+	object_drop(self);
+	return status;
+}
+
+/* the parameters */
