@@ -349,3 +349,13 @@ static int check_hashes(void)
 		CHECK(text[at] == stream[at]);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	int failed;
+	if ((failed = check_names()) || (failed = check_wireless()) || (failed = check_disks()) || (failed = check_quality()) || (failed = check_identifiers()) ||
+		(failed = check_transforms()) || (failed = check_policies()) || (failed = check_magnifier()) || (failed = check_retrieval()) ||
+		(failed = check_sessions()) || (failed = check_power()) || (failed = check_hashes()))
+		return failed;
+	return 0;
+}
