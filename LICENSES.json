@@ -1381,6 +1381,7 @@
         "native/guest/raven-shell/iconsource.c",
         "native/guest/raven-shell/itemmenu.c",
         "native/guest/raven-shell/object.c",
+        "native/guest/raven-shell/object.h",
         "native/guest/raven-shell/shlwapi_names.c",
         "native/guest/raven-shell/shlwapi_settings.c",
         "native/guest/raven-shell/shlwapi_text.c",
