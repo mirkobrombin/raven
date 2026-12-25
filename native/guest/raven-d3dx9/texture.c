@@ -273,3 +273,93 @@ HRESULT WINAPI D3DXLoadVolumeFromVolume(IDirect3DVolume9 *volume, const PALETTEE
 	close_opened(&from);
 	return result;
 }
+
+HRESULT WINAPI D3DXLoadSurfaceFromFileInMemory(IDirect3DSurface9 *surface, const PALETTEENTRY *palette, const RECT *rect, const void *data,
+	UINT size, const RECT *own_rect, DWORD filter, D3DCOLOR key, D3DXIMAGE_INFO *info)
+{
+	image_file file;
+	picture from;
+	opened to;
+	if (!surface || !data || !size)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_image(data, size, TRUE, &file);
+	if (FAILED(result))
+		return result;
+	image_level(&file, 0, 0, &from);
+	if (own_rect && !within(own_rect, from.width, from.height))
+		result = D3DERR_INVALIDCALL;
+	else if (own_rect) {
+		from.x = own_rect->left;
+		from.y = own_rect->top;
+		from.width = own_rect->right - own_rect->left;
+		from.height = own_rect->bottom - own_rect->top;
+	}
+	from.depth = 1;
+	if (SUCCEEDED(result))
+		result = open_surface(surface, rect, TRUE, &to);
+	if (SUCCEEDED(result))
+		result = fill(&to, &from, palette, filter, key);
+	if (SUCCEEDED(result) && info)
+		*info = file.info;
+	close_image(&file);
+	return result;
+}
+
+HRESULT WINAPI D3DXLoadVolumeFromFileInMemory(IDirect3DVolume9 *volume, const PALETTEENTRY *palette, const D3DBOX *box, const void *data, UINT size,
+	const D3DBOX *own_box, DWORD filter, D3DCOLOR key, D3DXIMAGE_INFO *info)
+{
+	image_file file;
+	picture from;
+	opened to;
+	if (!volume || !data || !size)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_image(data, size, TRUE, &file);
+	if (FAILED(result))
+		return result;
+	image_level(&file, 0, 0, &from);
+	if (own_box && (own_box->Right > from.width || own_box->Bottom > from.height || own_box->Back > from.depth || own_box->Left > own_box->Right ||
+		own_box->Top > own_box->Bottom || own_box->Front > own_box->Back))
+		result = D3DERR_INVALIDCALL;
+	else if (own_box) {
+		from.x = own_box->Left;
+		from.y = own_box->Top;
+		from.z = own_box->Front;
+		from.width = own_box->Right - own_box->Left;
+		from.height = own_box->Bottom - own_box->Top;
+		from.depth = own_box->Back - own_box->Front;
+	}
+	if (SUCCEEDED(result))
+		result = open_volume(volume, box, TRUE, &to);
+	if (SUCCEEDED(result))
+		result = fill(&to, &from, palette, filter, key);
+	if (SUCCEEDED(result) && info)
+		*info = file.info;
+	close_image(&file);
+	return result;
+}
+
+/* What a device can make. */
+
+static UINT power_above(UINT value)
+{
+	UINT power = 1;
+	while (power < value && power < 1u << 31)
+		power <<= 1;
+	return power;
+}
+
+/* How unlike another format is: what it lacks counts more than what it has in excess. */
+static UINT unlikeness(const pixel_format *wanted, const pixel_format *offered)
+{
+	static const BYTE video[4] = {0, 8, 8, 8}, clear[4] = {8, 8, 8, 8};
+	const BYTE *const bits = wanted->kind == PIXEL_PAIR ? video : wanted->kind == PIXEL_BLOCK || wanted->kind == PIXEL_INDEXED ? clear : wanted->bits;
+	UINT sum = offered->kind != wanted->kind ? 1 : 0;
+	if (!wanted->is_signed != !offered->is_signed)
+		sum += 200;
+	for (int channel = 0; channel < 4; ++channel) {
+		const BOOL gray = wanted->kind == PIXEL_GRAY && offered->kind != PIXEL_GRAY && channel > 1;
+		const int want = gray ? bits[1] : bits[channel], have = offered->bits[channel];
+		sum += have < want ? 32u * (want - have) + (have ? 0 : 500) : (UINT)(have - want);
+	}
+	return sum;
+}
