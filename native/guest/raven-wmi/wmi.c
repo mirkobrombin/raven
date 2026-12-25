@@ -3926,29 +3926,67 @@ static HRESULT open_events(IWbemServices *iface, const WCHAR *language, const WC
 static HRESULT WINAPI services_exec_notification_query(IWbemServices *iface, const BSTR language, const BSTR query, LONG flags, IWbemContext *context,
 	IEnumWbemClassObject **out)
 {
-	if (out)
-		*out = NULL;
-	return WBEM_E_NOT_SUPPORTED;
+	event_watch *watch;
+	if (!out)
+		return WBEM_E_INVALID_PARAMETER;
+	*out = NULL;
+	/* Events are only given as they come, so the call must ask for that. */
+	if ((flags & (WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY)) != (WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY))
+		return WBEM_E_INVALID_PARAMETER;
+	HRESULT status = open_events(iface, language, query, &watch);
+	if (status != S_OK)
+		return status;
+	status = make_enumerator(NULL, 0, out);
+	if (FAILED(status))
+		watch_close(watch);
+	else
+		enumerator_from(*out)->watch = watch;
+	return status;
 }
 
 static HRESULT WINAPI services_exec_notification_query_async(IWbemServices *iface, const BSTR language, const BSTR query, LONG flags,
 	IWbemContext *context, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	event_watch *watch;
+	const HRESULT status = sink ? open_events(iface, language, query, &watch) : WBEM_E_INVALID_PARAMETER;
+	return status == S_OK ? start_call(iface, sink, ASYNC_EVENTS, language, query, NULL, watch) : status;
 }
 
 static HRESULT WINAPI services_exec_method(IWbemServices *iface, const BSTR path, const BSTR method, LONG flags, IWbemContext *context,
 	IWbemClassObject *in, IWbemClassObject **out, IWbemCallResult **result)
 {
+	class_object *target, *answer = NULL;
 	if (out)
 		*out = NULL;
-	return WBEM_E_NOT_SUPPORTED;
+	if (!path || !method)
+		return WBEM_E_INVALID_PARAMETER;
+	HRESULT status = object_by_path(services_from(iface)->space, path, &target);
+	if (status != S_OK)
+		return status;
+	const class_method *called = find_method(target->schema, method);
+	/* A method of the class goes for its instances too, but not the other way round. */
+	if (!called)
+		status = WBEM_E_INVALID_METHOD;
+	else if (!target->instance && !called->fixed)
+		status = WBEM_E_INVALID_METHOD_PARAMETERS;
+	else if (in && in->lpVtbl != &object_vtbl)
+		status = WBEM_E_INVALID_PARAMETER;
+	else if (called->out && !(answer = make_object(called->out, TRUE)))
+		status = E_OUTOFMEMORY;
+	else
+		status = called->call(target, in ? object_from(in) : NULL, answer);
+	IWbemClassObject_Release(&target->IWbemClassObject_iface);
+	if (status == S_OK && out && answer)
+		*out = &answer->IWbemClassObject_iface;
+	else if (answer)
+		IWbemClassObject_Release(&answer->IWbemClassObject_iface);
+	return status;
 }
 
 static HRESULT WINAPI services_exec_method_async(IWbemServices *iface, const BSTR path, const BSTR method, LONG flags, IWbemContext *context,
 	IWbemClassObject *in, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	return start_call(iface, sink, ASYNC_METHOD, path, method, in, NULL);
 }
 
 static const IWbemServicesVtbl services_vtbl = {
@@ -3960,7 +3998,7 @@ static const IWbemServicesVtbl services_vtbl = {
 	services_exec_notification_query_async, services_exec_method, services_exec_method_async,
 };
 
-/* The locator connects to root\cimv2 of this machine, named with or without the machine before it. */
+/* The locator connects to a namespace of this machine, named with or without the machine before it. */
 typedef struct locator {
 	IWbemLocator IWbemLocator_iface;
 	LONG refs;
@@ -4004,26 +4042,7 @@ static HRESULT WINAPI locator_connect_server(IWbemLocator *iface, const BSTR res
 {
 	if (!out || !resource)
 		return WBEM_E_INVALID_PARAMETER;
-	*out = NULL;
-	object_path path = {0};
-	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL | WBEMPATH_TREAT_SINGLE_IDENT_AS_NS, resource);
-	const BOOL cimv2 = SUCCEEDED(status) && !path.class_name && path.namespace_count == 2 && same_text(path.namespaces[0], L"root") &&
-		same_text(path.namespaces[1], L"cimv2");
-	const BOOL local = SUCCEEDED(status) && local_machine(path.server);
-	clear_path(&path);
-	if (!local)
-		return WBEM_E_TRANSPORT_FAILURE;
-	if (!cimv2)
-		return WBEM_E_INVALID_NAMESPACE;
-	namespace_services *services = wmi_alloc(sizeof(*services));
-	if (!services)
-		return E_OUTOFMEMORY;
-	services->IWbemServices_iface.lpVtbl = &services_vtbl;
-	init_security(&services->security, (IUnknown *)&services->IWbemServices_iface);
-	services->refs = 1;
-	InterlockedIncrement(&locks);
-	*out = &services->IWbemServices_iface;
-	return S_OK;
+	return open_space(NULL, resource, out);
 }
 
 static const IWbemLocatorVtbl locator_vtbl = {locator_query, locator_add_ref, locator_release, locator_connect_server};
