@@ -116,3 +116,72 @@ static void formats(HACMDRIVER open)
 	}
 	note("\n");
 }
+
+/* What the sizes follow from. */
+static void sizes(HACMDRIVER open)
+{
+	for (int kind = 0; kind < 4; ++kind) {
+		MPEGLAYER3WAVEFORMAT in;
+		WAVEFORMATEX out = pcm(kind == 3 ? 22050 : 44100, 2, 16);
+		HACMSTREAM stream = NULL;
+		describe(&in, 44100, 2, 128000);
+		if (kind == 1)
+			in.nBlockSize = 100;
+		if (kind == 2)
+			in.wfx.nAvgBytesPerSec = 1000;
+		acmStreamOpen(&stream, open, &in.wfx, &out, NULL, 0, 0, 0);
+		static const DWORD asked[] = {0, 1, 100, 416, 417, 418, 834, 835, 4607, 4608, 4609, 9216, 10000};
+		note("sizes %d", kind);
+		for (int at = 0; at < (int)ARRAYSIZE(asked); ++at) {
+			DWORD there = 7, back = 7;
+			const MMRESULT first = acmStreamSize(stream, asked[at], &there, ACM_STREAMSIZEF_SOURCE), second = acmStreamSize(stream, asked[at], &back, ACM_STREAMSIZEF_DESTINATION);
+			note(" [%d: %x %d %x %d]", (int)asked[at], (int)first, (int)there, (int)second, (int)back);
+		}
+		note("\n");
+		acmStreamClose(stream, 0);
+	}
+}
+
+/* Turns of a stream with little room, without an end, begun again, and with something else before the sound. */
+static void turns(HACMDRIVER open, const BYTE *sound)
+{
+	static const struct { DWORD at, size, room, how; } steps[] = {{0, 1254, 13824, 0}, {1254, 418, 13824, 0}, {1672, 418, 4000, 0}, {2090, 418, 4608, 0}, {2508, 2000, 4608, 0}, {4508, 400, 20000, 0},
+		{0, 1000, 20000, ACM_STREAMCONVERTF_START}, {1000, 400, 20000, ACM_STREAMCONVERTF_END}, {0, 1000, 20000, 0}, {0, 1000, 20000, ACM_STREAMCONVERTF_START | ACM_STREAMCONVERTF_BLOCKALIGN},
+		{1000, 3, 20000, ACM_STREAMCONVERTF_BLOCKALIGN}, {1003, 0, 20000, ACM_STREAMCONVERTF_END}};
+	static BYTE given[8192], got[1 << 16];
+	for (int kind = 0; kind < 2; ++kind) {
+		MPEGLAYER3WAVEFORMAT in;
+		WAVEFORMATEX out = pcm(44100, 2, 16);
+		HACMSTREAM stream = NULL;
+		describe(&in, 44100, 2, 128000);
+		acmStreamOpen(&stream, open, &in.wfx, &out, NULL, 0, 0, 0);
+		note("turns %d", kind);
+		for (int at = 0; at < (int)ARRAYSIZE(steps); ++at) {
+			const DWORD before = kind && !steps[at].at ? 50 : 0;
+			for (DWORD byte = 0; byte < before; ++byte)
+				given[byte] = (BYTE)(byte * 5);
+			memcpy(given + before, sound + steps[at].at, steps[at].size);
+			ACMSTREAMHEADER header = {.cbStruct = sizeof header, .pbSrc = given, .cbSrcLength = max(steps[at].size + before, 1), .pbDst = got, .cbDstLength = steps[at].room};
+			acmStreamPrepareHeader(stream, &header, 0);
+			header.cbSrcLength = steps[at].size + before;
+			note(" [%x", (int)acmStreamConvert(stream, &header, steps[at].how));
+			note(" %d %d]", (int)header.cbSrcLengthUsed, (int)header.cbDstLengthUsed);
+			header.cbSrcLength = max(steps[at].size + before, 1);
+			acmStreamUnprepareHeader(stream, &header, 0);
+		}
+		note("\n");
+		acmStreamClose(stream, 0);
+	}
+}
+
+/* The sum of the squares of what a piece differs from silence, coarse enough for two decoders that round differently. */
+static int loudness(const SHORT *at, int count)
+{
+	ULONGLONG all = 0;
+	for (int index = 0; index < count; ++index)
+		all += (LONGLONG)at[index] * at[index];
+	int half = 0;
+	for (all /= max(count, 1); all > 1; all >>= 1)
+		++half;
+	return half;
+}
