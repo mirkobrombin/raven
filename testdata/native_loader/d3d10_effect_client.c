@@ -670,3 +670,97 @@ static void show_pass(ID3D10Effect *effect, UINT index)
 	if (depth)
 		CALL(depth, Release);
 }
+
+/* The expressions of passes are worked out each time one is applied. */
+static void expressions(void)
+{
+	static const char start[] = "float a = 1; float4 v = {1, 2, 3, 4}; int i = 2; uint u = 3; bool b = true; float4x4 m = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}; float f[3] = {5, 6, 7}; Texture2D t[3];\n"
+		"technique10 T { pass P { SetBlendState(NULL, ";
+	static const char *const middles[] = {"v * a", "float4(a + 1, a - i, a / 2, -a)", "float4(sin(a), cos(a), exp2(a), log2(a))",
+		"float4(min(a, v.y), max(a, 3), saturate(a), abs(a))", "float4(i + 1, i * 3, i / 2, i % 3)", "float4(u + 1, u / 2, u % 2, u >> 1)",
+		"mul(v, m)", "float4(sqrt(a), rsqrt(a), 1 / a, pow(a, 3))", "float4(i & 3, i | 4, i ^ 1, ~i)",
+		"float4(atan2(a, 2), asin(a), acos(a), tan(a))", "dot(v, v)", "normalize(v)", "lerp(v, v.yzwx, a)", "float4(i << 2, -i, abs(i), min(i, 5))", "v.x",
+		"float4(max(u, 2), u, (float)u, 1)", "float4((int)a, (uint)a, (bool)a, 1)"};
+	for (int index = 0; index < LENGTH(middles); ++index) {
+		char text[1024];
+		ID3D10Blob *code = NULL, *errors = NULL;
+		wsprintfA(text, "%s%s, 1); } }\n", start, middles[index]);
+		const HRESULT result = D3D10CompileEffectFromMemory(text, lstrlenA(text), "x", NULL, NULL, 0, 0, &code, &errors);
+		note("%s: %x", middles[index], result);
+		ID3D10Effect *effect = NULL;
+		if (SUCCEEDED(result))
+			D3D10CreateEffectFromMemory(CALL(code, GetBufferPointer), CALL(code, GetBufferSize), 0, device, NULL, &effect);
+		if (effect) {
+			show_pass(effect, 0);
+			CALL(CALL(CALL(effect, GetVariableByName, "a"), AsScalar), SetFloat, 2.5f);
+			CALL(CALL(CALL(effect, GetVariableByName, "i"), AsScalar), SetInt, 1);
+			CALL(CALL(CALL(effect, GetVariableByName, "b"), AsScalar), SetBool, FALSE);
+			show_pass(effect, 0);
+			CALL(effect, Release);
+		}
+		note("\n");
+	}
+	static const char index_text[] = "int i = 0; int j = 1; uint u = 1; float w = 3; Texture2D t[3]; SamplerState s[2] { { Filter = MIN_MAG_MIP_POINT; }, { Filter = ANISOTROPIC; MaxAnisotropy = 3; } };\n"
+		"float4 P() : SV_Target { return 1; } float4 Q() : SV_Target { return 2; }\n"
+		"PixelShader p[2] = {CompileShader(ps_4_0, P()), CompileShader(ps_4_0, Q())};\n"
+		"technique10 T { pass A { SetPixelShader(p[i]); } pass B { SetPixelShader(p[i + j]); } pass C { SetPixelShader(p[1]); SetDepthStencilState(NULL, i + 1); } pass D { SetPixelShader(p[u]); SetDepthStencilState(NULL, u * 2); SetBlendState(NULL, float4(1, 2, 3, w), w); SetRasterizerState(NULL); } }\n";
+	ID3D10Blob *code = NULL, *errors = NULL;
+	const HRESULT result = D3D10CompileEffectFromMemory((void *)index_text, sizeof index_text - 1, "x", NULL, NULL, 0, 0, &code, &errors);
+	note("indexed: %x", result);
+	ID3D10Effect *effect = NULL;
+	if (SUCCEEDED(result))
+		D3D10CreateEffectFromMemory(CALL(code, GetBufferPointer), CALL(code, GetBufferSize), 0, device, NULL, &effect);
+	for (UINT index = 0; effect && index < 4; ++index) {
+		show_pass(effect, index);
+		ID3D10PixelShader *shader = NULL;
+		D3D10_PASS_SHADER_DESC of = {0};
+		CALL(device, PSGetShader, &shader);
+		CALL(CALL(CALL(effect, GetTechniqueByIndex, 0), GetPassByIndex, index), GetPixelShaderDesc, &of);
+		note(" shader %d index %d |", shader != NULL, of.ShaderIndex);
+		if (shader)
+			CALL(shader, Release);
+	}
+	if (effect)
+		CALL(effect, Release);
+	note("\n");
+}
+
+/* What is left of an effect that needs its names no more. */
+static void optimized(void)
+{
+	static const char text[] = "cbuffer Own { float4 Tint = {1, 2, 3, 4}; float2x3 Turned = {1, 2, 3, 4, 5, 6}; row_major float2x3 Straight = {1, 2, 3, 4, 5, 6};\n"
+		"	float3 Rows[2] = {1, 2, 3, 4, 5, 6}; bool Yes = true; float2x2 Twice[2] = {1, 2, 3, 4, 5, 6, 7, 8}; }; float4 Paint() : SV_Target { return Tint; }\n"
+		"technique10 T { pass P { SetPixelShader(CompileShader(ps_4_0, Paint())); } }\n";
+	ID3D10Blob *code = NULL, *errors = NULL;
+	ID3D10Effect *effect = NULL;
+	HRESULT result = D3D10CompileEffectFromMemory((void *)text, sizeof text - 1, "small", NULL, NULL, 0, 0, &code, &errors);
+	if (SUCCEEDED(result))
+		result = D3D10CreateEffectFromMemory(CALL(code, GetBufferPointer), CALL(code, GetBufferSize), 0, device, NULL, &effect);
+	note("optimize: %x", result);
+	if (!effect)
+		return;
+	ID3D10EffectTechnique *const technique = CALL(effect, GetTechniqueByIndex, 0);
+	ID3D10EffectVariable *const tint = CALL(effect, GetVariableByName, "Tint");
+	static const char *const filled[] = {"Turned", "Straight", "Rows", "Yes", "Twice"};
+	static const BYTE sizes[] = {11, 7, 7, 1, 14};
+	for (int index = 0; index < LENGTH(filled); ++index) {
+		float read[16] = {0};
+		UINT bits;
+		CALL(CALL(effect, GetVariableByName, filled[index]), GetRawValue, read, 0, sizes[index] * sizeof(float));
+		note(" %s", filled[index]);
+		memcpy(&bits, read, sizeof bits);
+		if (index == 3)
+			note(" %x", bits);
+		else
+			floats(read, sizes[index]);
+	}
+	result = CALL(effect, Optimize);
+	note(" %x %d", result, CALL(effect, IsOptimized));
+	D3D10_EFFECT_VARIABLE_DESC named = {0};
+	result = CALL(tint, GetDesc, &named);
+	note(" %x %s", result, named.Name ? named.Name : "(null)");
+	note(" valid %d %d", CALL(tint, IsValid), CALL(CALL(effect, GetVariableByName, "Tint"), IsValid));
+	result = CALL(CALL(technique, GetPassByIndex, 0), Apply, 0);
+	note(" %x\n", result);
+	CALL(effect, Release);
+}
