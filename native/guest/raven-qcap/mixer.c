@@ -141,3 +141,60 @@ typedef struct {
 	BYTE bytes[HEADER_BYTES];
 	DWORD used;
 } header;
+
+/* What does not fit is counted and left out. */
+static void add(header *to, const void *from, DWORD size)
+{
+	if (to->used + size <= sizeof to->bytes)
+		memcpy(to->bytes + to->used, from, size);
+	to->used += size;
+}
+static void add_word(header *to, DWORD value) { add(to, &value, sizeof value); }
+static DWORD open_chunk(header *to, DWORD id) { return add_word(to, id), add_word(to, 0), to->used; }
+static DWORD open_list(header *to, DWORD kind)
+{
+	const DWORD at = open_chunk(to, FOURCC_LIST);
+	add_word(to, kind);
+	return at;
+}
+static void close_chunk(header *to, DWORD at)
+{
+	const DWORD size = to->used - at;
+	if (at <= sizeof to->bytes)
+		memcpy(to->bytes + at - 4, &size, 4);
+	if (size & 1)
+		add(to, "", 1);
+}
+
+static const VIDEOINFOHEADER *video_of(const input *self) { return same(&self->pin.type.majortype, &MEDIATYPE_Video) ? (const VIDEOINFOHEADER *)self->pin.type.pbFormat : NULL; }
+static REFERENCE_TIME frame_time(const VIDEOINFOHEADER *video) { return video->AvgTimePerFrame > 0 ? video->AvgTimePerFrame : 333333; }
+
+static void add_stream(header *to, const input *from)
+{
+	const VIDEOINFOHEADER *const video = video_of(from);
+	const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)from->pin.type.pbFormat;
+	AVIStreamHeader about = {.fccType = video ? streamtypeVIDEO : streamtypeAUDIO, .dwStart = from->start, .dwSuggestedBufferSize = from->largest, .dwQuality = (DWORD)-1};
+	const DWORD list = open_list(to, listtypeSTREAMHEADER);
+	if (video) {
+		about.fccHandler = video->bmiHeader.biCompression == BI_RGB ? mmioFOURCC('D', 'I', 'B', ' ') : video->bmiHeader.biCompression;
+		about.dwScale = (DWORD)frame_time(video);
+		about.dwRate = 10000000;
+		about.dwLength = from->chunks;
+		about.rcFrame.right = (SHORT)video->bmiHeader.biWidth;
+		about.rcFrame.bottom = (SHORT)magnitude(video->bmiHeader.biHeight);
+	} else {
+		about.dwScale = about.dwSampleSize = max(wave->nBlockAlign, 1);
+		about.dwRate = wave->nAvgBytesPerSec;
+		about.dwLength = (DWORD)(from->bytes / about.dwSampleSize);
+	}
+	DWORD at = open_chunk(to, ckidSTREAMHEADER);
+	add(to, &about, sizeof about);
+	close_chunk(to, at);
+	at = open_chunk(to, ckidSTREAMFORMAT);
+	if (video)
+		add(to, &video->bmiHeader, from->pin.type.cbFormat - offsetof(VIDEOINFOHEADER, bmiHeader));
+	else
+		add(to, wave, from->pin.type.cbFormat);
+	close_chunk(to, at);
+	close_chunk(to, list);
+}
