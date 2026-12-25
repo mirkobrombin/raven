@@ -718,14 +718,11 @@ static MCIERROR run_sysinfo(const WCHAR *name, const parsed *parsed, answer *ans
 	WCHAR text[MAX_PATH] = L"";
 	MCI_SYSINFO_PARMSW info = {0, text, MAX_PATH, parsed->track, 0};
 	if (lstrcmpiW(name, L"all")) {
-		const mci_driver *driver = mci_driver_named(name);
-		if (!driver && parsed->flags & MCI_SYSINFO_QUANTITY) {
-			say_number(answer, 0);
-			return 0;
-		}
-		if (!driver)
-			return MCIERR_INVALID_DEVICE_NAME;
-		info.wDeviceType = driver->type;
+		for (size_t each = 0; each < sizeof type_names / sizeof *type_names; ++each)
+			if (!lstrcmpiW(name, type_names[each].name))
+				info.wDeviceType = type_names[each].type;
+		if (!info.wDeviceType)
+			return MCIERR_DEVICE_TYPE_REQUIRED;
 	}
 	const MCIERROR result = mci_command(0, MCI_SYSINFO, parsed->flags & ~(DWORD_PTR)MCI_NOTIFY, &info);
 	if (!result && parsed->flags & MCI_SYSINFO_QUANTITY) {
@@ -745,7 +742,15 @@ static MCIERROR run_capability(MCIDEVICEID id, const parsed *parsed, answer *ans
 	if (result)
 		return result;
 	if (parsed->item == MCI_GETDEVCAPS_DEVICE_TYPE)
-		say(answer, caps.dwReturn == MCI_DEVTYPE_SEQUENCER ? L"sequencer" : L"waveaudio");
+		for (size_t each = 0; each < sizeof type_names / sizeof *type_names; ++each) {
+			if (caps.dwReturn == type_names[each].type)
+				say(answer, type_names[each].name);
+		}
+	else if (parsed->film && (parsed->item == MCI_DGV_GETDEVCAPS_MAX_WINDOWS || parsed->item == MCI_DGV_GETDEVCAPS_MAXIMUM_RATE ||
+		parsed->item == MCI_DGV_GETDEVCAPS_MINIMUM_RATE))
+		say_number(answer, caps.dwReturn);
+	else if (parsed->film)
+		say(answer, caps.dwReturn ? L"true" : L"false");
 	else if (parsed->item == MCI_WAVE_GETDEVCAPS_INPUTS || parsed->item == MCI_WAVE_GETDEVCAPS_OUTPUTS)
 		say_number(answer, caps.dwReturn);
 	else
@@ -803,6 +808,9 @@ static void say_film_status(answer *answer, DWORD item, DWORD_PTR value, DWORD f
 }
 static MCIERROR run_device(MCIDEVICEID id, parsed *parsed, DWORD_PTR window, answer *answer)
 {
+	MCIERROR of_film;
+	if (parsed->film && run_film(id, parsed, window, answer, &of_film))
+		return of_film;
 	switch (parsed->message) {
 	case MCI_PLAY:
 	case MCI_RECORD: {
@@ -853,11 +861,32 @@ static MCIERROR run_words(const words *words, HWND window, answer *answer)
 	for (size_t each = 0; each < sizeof commands / sizeof *commands; ++each)
 		if (!lstrcmpiW(words->word[0], commands[each].text))
 			parsed.message = commands[each].message;
+	const WCHAR *const name = words->count > 1 ? words->word[1] : NULL;
+	MCIDEVICEID id = 0;
+	const mci_driver *type = NULL;
+	if (name && parsed.message != MCI_OPEN && parsed.message != MCI_SYSINFO) {
+		/* What the words mean depends on the type of the device. */
+		if ((id = mciGetDeviceIDW(name)) && id != MCI_ALL_DEVICE_ID) {
+			EnterCriticalSection(&mci_lock);
+			const mci_device *const device = mci_find(id);
+			type = device ? device->driver : NULL;
+			LeaveCriticalSection(&mci_lock);
+		} else if (!id && !(type = mci_driver_named(name))) {
+			type = mci_driver_for(name);
+		}
+		parsed.film = type && type->type == MCI_DEVTYPE_DIGITAL_VIDEO;
+		for (size_t each = 0; parsed.film && each < sizeof film_commands / sizeof *film_commands; ++each)
+			if (!lstrcmpiW(words->word[0], film_commands[each].text))
+				parsed.message = film_commands[each].message;
+	}
 	if (!parsed.message)
 		return MCIERR_UNRECOGNIZED_COMMAND;
-	if (words->count < 2)
+	if (!name)
 		return MCIERR_MISSING_DEVICE_NAME;
-	const WCHAR *name = words->word[1];
+	if (parsed.film && unread(parsed.message)) {
+		MCI_GENERIC_PARMS generic = {(DWORD_PTR)window};
+		return id ? mci_command(id, parsed.message, 0, &generic) : MCIERR_ILLEGAL_FOR_AUTO_OPEN;
+	}
 	const MCIERROR read = parse(words, 2, &parsed);
 	if (read)
 		return read;
@@ -865,9 +894,16 @@ static MCIERROR run_words(const words *words, HWND window, answer *answer)
 		return run_open(name, &parsed, (DWORD_PTR)window, answer);
 	if (parsed.message == MCI_SYSINFO)
 		return run_sysinfo(name, &parsed, answer);
-	MCIDEVICEID id = mciGetDeviceIDW(name);
 	BOOL automatic = FALSE;
-	if (!id) {
+	if (!id && parsed.message == MCI_GETDEVCAPS && mci_driver_named(name)) {
+		/* What a type can do is asked of a device that is open for no longer than that. */
+		MCI_OPEN_PARMSW open = {0, 0, name, NULL, NULL};
+		const MCIERROR opened = mci_command(0, MCI_OPEN, MCI_OPEN_TYPE, &open);
+		if (opened)
+			return opened;
+		id = open.wDeviceID;
+		automatic = TRUE;
+	} else if (!id) {
 		/* A command that names a file nobody opened opens it for itself; the ones that need it open before cannot. */
 		if (!mci_driver_for(name) || parsed.message == MCI_CLOSE)
 			return mci_driver_named(name) && parsed.message != MCI_CLOSE ? MCIERR_ILLEGAL_FOR_AUTO_OPEN : MCIERR_INVALID_DEVICE_NAME;
@@ -884,6 +920,8 @@ static MCIERROR run_words(const words *words, HWND window, answer *answer)
 	/* One that plays closes by itself at the end. */
 	if (automatic && (result || (parsed.message != MCI_PLAY && parsed.message != MCI_RECORD)))
 		mci_command(id, MCI_CLOSE, 0, NULL);
+	else if (automatic && type && type->library)
+		mci_close_when_done(id);
 	return result;
 }
 
