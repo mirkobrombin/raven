@@ -85,3 +85,92 @@ static HRESULT WINAPI face_join_filter(IAMMediaStream *self, IMediaStreamFilter 
 static HRESULT WINAPI face_join_graph(IAMMediaStream *self, IFilterGraph *graph) { return (void)self, (void)graph, S_OK; }
 static IAMMediaStreamVtbl face_table = {face_query, face_reference, face_release, face_film, face_about, face_same, face_allocate, face_share, face_end,
 	face_initialize, face_state, face_join_film, face_join_filter, face_join_graph};
+
+channel *own_channel(IUnknown *stream)
+{
+	IAMMediaStream *face;
+	channel *found = NULL;
+	if (!stream || FAILED(IUnknown_QueryInterface(stream, &IID_IAMMediaStream, (void **)&face)))
+		return NULL;
+	if (face->lpVtbl == &face_table)
+		found = of_face(face);
+	IAMMediaStream_Release(face);
+	return found;
+}
+
+void begin_channel(channel *self, const channel_class *class, REFGUID purpose, STREAM_TYPE type)
+{
+	self->face.lpVtbl = &face_table;
+	self->references = 1;
+	self->class = class;
+	self->purpose = *purpose;
+	self->type = type;
+}
+
+HRESULT channel_end(channel *self)
+{
+	hub *const owner = self->hub;
+	sample *item;
+	if (!owner)
+		return S_OK;
+	EnterCriticalSection(&owner->waiting);
+	self->ended = TRUE;
+	while ((item = self->first)) {
+		/* Sound that does not fill a whole buffer still counts. */
+		const HRESULT status = self->class->finish(item);
+		item->again = FALSE;
+		complete_sample(item, status == S_FALSE ? MS_S_ENDOFSTREAM : status);
+	}
+	LeaveCriticalSection(&owner->waiting);
+	return S_OK;
+}
+
+/* ---- samples ---- */
+
+void begin_sample(sample *self, void *table, channel *owner, void (*destroy)(sample *self))
+{
+	self->table = table;
+	self->references = 1;
+	self->channel = owner;
+	self->done = CreateEventW(NULL, TRUE, TRUE, NULL);
+	self->destroy = destroy;
+	reference_channel(owner);
+}
+
+ULONG reference_sample(sample *self) { return InterlockedIncrement(&self->references); }
+
+ULONG release_sample(sample *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	self->destroy(self);
+	CloseHandle(self->done);
+	release_channel(self->channel);
+	LocalFree(self);
+	return 0;
+}
+
+HRESULT sample_times(sample *self, STREAM_TIME *start, STREAM_TIME *end, STREAM_TIME *now)
+{
+	if (start)
+		*start = self->start;
+	if (end)
+		*end = self->end;
+	if (now) {
+		*now = 0;
+		if (self->channel->hub)
+			hub_time(self->channel->hub, now);
+	}
+	return S_OK;
+}
+
+static void take_from_list(sample *self)
+{
+	sample **at = &self->channel->first;
+	while (*at && *at != self)
+		at = &(*at)->next;
+	if (*at)
+		*at = self->next;
+	self->next = NULL;
+}
