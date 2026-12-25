@@ -181,3 +181,79 @@ static HRESULT apply_shader(const pass *self, UINT state, enum stage stage)
 		CALL(device, PSSetShader, (ID3D10PixelShader *)object);
 	return result;
 }
+
+/* A state object made with what its values are now, or none when the pass asks for none. */
+static HRESULT object_for(const assignment *from, IUnknown **out)
+{
+	UINT element;
+	variable *const of = object_of(from, &element);
+	HRESULT result = S_OK;
+	*out = NULL;
+	if (of) {
+		result = state_make(of, &of->at.states[element]);
+		*out = of->at.states[element].object;
+	}
+	return result;
+}
+
+static HRESULT apply_states(const pass *self)
+{
+	ID3D10Device *const device = self->effect->device;
+	UINT reference = 0, mask = ~0u;
+	float factor[4] = {0};
+	IUnknown *object;
+	HRESULT result = S_OK;
+	pass_numbers(self, &reference, &mask, factor);
+	const assignment *own = assigned(self, PASS_BLEND);
+	if (own && SUCCEEDED(result = object_for(own, &object)))
+		CALL(device, OMSetBlendState, (ID3D10BlendState *)object, factor, mask);
+	own = assigned(self, PASS_DEPTH);
+	if (own && SUCCEEDED(result) && SUCCEEDED(result = object_for(own, &object)))
+		CALL(device, OMSetDepthStencilState, (ID3D10DepthStencilState *)object, reference);
+	own = assigned(self, PASS_RASTER);
+	if (own && SUCCEEDED(result) && SUCCEEDED(result = object_for(own, &object)))
+		CALL(device, RSSetState, (ID3D10RasterizerState *)object);
+	return result;
+}
+
+static void apply_targets(const pass *self)
+{
+	ID3D10Device *const device = self->effect->device;
+	ID3D10RenderTargetView *targets[D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT] = {NULL};
+	ID3D10DepthStencilView *depth = NULL;
+	UINT count = 0, element;
+	BOOL any = FALSE;
+	for (UINT index = 0; index < self->assignment_count; ++index) {
+		const assignment *const own = &self->assignments[index];
+		const variable *const from = object_of(own, &element);
+		if (own->state == PASS_TARGET && own->index < COUNT(targets)) {
+			targets[own->index] = from ? (ID3D10RenderTargetView *)from->at.objects[element] : NULL;
+			count = MAX(count, own->index + 1);
+			any = TRUE;
+		} else if (own->state == PASS_DEPTH_TARGET) {
+			depth = from ? (ID3D10DepthStencilView *)from->at.objects[element] : NULL;
+			any = TRUE;
+		} else if (own->state == PASS_MIPS && from && from->kind == KIND_RESOURCE && from->at.objects[element]) {
+			CALL(device, GenerateMips, (ID3D10ShaderResourceView *)from->at.objects[element]);
+		}
+	}
+	if (any)
+		CALL(device, OMSetRenderTargets, count, targets, depth);
+}
+
+static HRESULT WINAPI pass_apply(ID3D10EffectPass *iface, UINT flags)
+{
+	const pass *const self = (pass *)iface;
+	(void)flags;
+	if (!self->effect)
+		return E_FAIL;
+	apply_targets(self);
+	HRESULT result = apply_states(self);
+	if (SUCCEEDED(result))
+		result = apply_shader(self, PASS_VERTEX, STAGE_VERTEX);
+	if (SUCCEEDED(result))
+		result = apply_shader(self, PASS_GEOMETRY, STAGE_GEOMETRY);
+	if (SUCCEEDED(result))
+		result = apply_shader(self, PASS_PIXEL, STAGE_PIXEL);
+	return result;
+}
