@@ -158,6 +158,94 @@ static void arrange(mci_view *view)
 	const int top = inner.bottom - bar_height(view);
 	if (view->buttons)
 	{
+		SetWindowPos(view->buttons, NULL, 0, top, inner.right, BAR_HEIGHT, SWP_NOZORDER | SWP_NOACTIVATE);
+		const int left = (int)SendMessageW(view->buttons, TB_BUTTONCOUNT, 0, 0) * BUTTON_WIDTH;
+		SetWindowPos(view->slider, NULL, left, top + 2, max(inner.right - left, 0), BAR_HEIGHT, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	if (view->shows && view->device && !(styles_of(view) & MCIWNDF_NOAUTOSIZEMOVIE) && top > 0 && inner.right > 0)
+	{
+		MCI_DGV_PUT_PARMS params = {0};
+		SetRect(&place, 0, 0, inner.right, top);
+		params.rc = place;
+		send(view, MCI_PUT, MCI_DGV_RECT | MCI_DGV_PUT_DESTINATION, &params);
+	}
+	InvalidateRect(view->window, NULL, TRUE);
+}
+
+/* The window as large as its picture at the zoom it has. */
+static void fit(mci_view *view)
+{
+	RECT place = {0, 0, 0, 0};
+	if (view->shows && view->device)
+	{
+		place.right = MulDiv(view->natural.cx, view->zoom, 100);
+		place.bottom = MulDiv(view->natural.cy, view->zoom, 100);
+		if (styles_of(view) & MCIWNDF_NOAUTOSIZEMOVIE)
+			put(view, MCI_DGV_PUT_DESTINATION, &place);
+	}
+	else
+	{
+		GetClientRect(view->window, &place);
+		place.bottom = 0;
+	}
+	if (styles_of(view) & MCIWNDF_NOAUTOSIZEWINDOW)
+	{
+		arrange(view);
+		return;
+	}
+	place.bottom += bar_height(view);
+	AdjustWindowRectEx(&place, GetWindowLongW(view->window, GWL_STYLE), FALSE, GetWindowLongW(view->window, GWL_EXSTYLE));
+	SetWindowPos(view->window, NULL, 0, 0, place.right - place.left, place.bottom - place.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+/* ---- the bar ---- */
+
+static void draw_picture(HDC dc, int index, COLORREF colour)
+{
+	const int left = index * 16;
+	const POINT play[] = {{left + 5, 3}, {left + 5, 12}, {left + 10, 8}}, menu[] = {{left + 4, 6}, {left + 11, 6}, {left + 7, 10}};
+	const HGDIOBJ brush = SelectObject(dc, GetStockObject(DC_BRUSH)), pen = SelectObject(dc, GetStockObject(DC_PEN));
+	SetDCBrushColor(dc, colour);
+	SetDCPenColor(dc, colour);
+	switch (index)
+	{
+	case 0: Polygon(dc, play, ARRAYSIZE(play)); break;
+	case 1: Rectangle(dc, left + 4, 4, left + 12, 12); break;
+	case 2: Polygon(dc, menu, ARRAYSIZE(menu)); break;
+	default:
+		SetDCBrushColor(dc, RGB(192, 0, 0));
+		SetDCPenColor(dc, RGB(192, 0, 0));
+		Ellipse(dc, left + 4, 4, left + 12, 12);
+		break;
+	}
+	SelectObject(dc, brush);
+	SelectObject(dc, pen);
+}
+
+static HBITMAP make_pictures(HWND window)
+{
+	const HDC screen = GetDC(window), dc = CreateCompatibleDC(screen);
+	const HBITMAP pictures = CreateCompatibleBitmap(screen, 64, 16);
+	const HGDIOBJ old = SelectObject(dc, pictures);
+	const RECT whole = {0, 0, 64, 16};
+	FillRect(dc, &whole, GetSysColorBrush(COLOR_BTNFACE));
+	for (int index = 0; index < 4; ++index)
+		draw_picture(dc, index, GetSysColor(COLOR_BTNTEXT));
+	SelectObject(dc, old);
+	DeleteDC(dc);
+	ReleaseDC(window, screen);
+	return pictures;
+}
+
+static void add_button(const mci_view *view, int picture, int command)
+{
+	TBBUTTON button;
+	memset(&button, 0, sizeof(button));
+	button.iBitmap = picture;
+	button.idCommand = command;
+	button.fsState = TBSTATE_ENABLED;
+	SendMessageW(view->buttons, TB_ADDBUTTONSW, 1, (LPARAM)&button);
+}
 		else
 			*(char *)text = 0;
 	}
