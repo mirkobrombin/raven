@@ -173,3 +173,98 @@ void html_layout(html_page *page, int width, int height, SIZE *size)
 		return true;
 	});
 }
+
+void html_draw(html_page *page, HDC dc, int x, int y, const RECT *clip)
+{
+	guarded(false, [&] {
+		const position seen(pixel_t(clip->left), pixel_t(clip->top), pixel_t(clip->right - clip->left), pixel_t(clip->bottom - clip->top));
+		page->view.target = dc;
+		page->document->draw(reinterpret_cast<uint_ptr>(dc), pixel_t(x), pixel_t(y), &seen);
+		page->view.target = nullptr;
+		return true;
+	});
+}
+
+int html_at(html_page *page, int x, int y)
+{
+	return guarded(-1, [&] {
+		const auto top = page->document->root_render();
+		auto one = top ? top->get_element_by_point(pixel_t(x), pixel_t(y), pixel_t(x), pixel_t(y), nullptr) : nullptr;
+		while (one && number_of(one.get()) < 0)
+			one = one->parent();
+		return one ? number_of(one.get()) : -1;
+	});
+}
+
+static void join(position &whole, bool &found, const position &one)
+{
+	if (!found) {
+		whole = one;
+	} else {
+		const auto left = std::min(whole.x, one.x), top = std::min(whole.y, one.y);
+		whole = position(left, top, std::max(whole.right(), one.right()) - left, std::max(whole.bottom(), one.bottom()) - top);
+	}
+	found = true;
+}
+
+static bool place_of(const element::ptr &one, bool inner, position &place)
+{
+	bool found = false;
+	one->run_on_renderers([&](const std::shared_ptr<render_item> &item) {
+		position own = item->get_placement();
+		if (one->css().get_display() == display_inline && !one->is_replaced()) {
+			/* The lines of an inline element are kept from its parent's place. */
+			position::vector lines;
+			item->get_inline_boxes(lines);
+			const auto parent = item->parent();
+			const position from = parent ? parent->get_placement() : position();
+			for (auto line : lines) {
+				line.x += from.x;
+				line.y += from.y;
+				join(place, found, line);
+			}
+		} else {
+			if (!inner) {
+				own += item->get_paddings();
+				own += item->get_borders();
+			}
+			join(place, found, own);
+		}
+		return true;
+	});
+	return found;
+}
+
+BOOL html_box(html_page *page, int node, BOOL inner, RECT *box)
+{
+	return guarded(FALSE, [&]() -> BOOL {
+		const auto one = find(page, node);
+		position place;
+		if (!one || !place_of(one, inner, place))
+			return FALSE;
+		*box = box_of(place);
+		return TRUE;
+	});
+}
+
+BOOL html_hover(html_page *page, int x, int y)
+{
+	return guarded(FALSE, [&]() -> BOOL {
+		position::vector changed;
+		return x < 0 && y < 0 ? page->document->on_mouse_leave(changed)
+							  : page->document->on_mouse_over(pixel_t(x), pixel_t(y), pixel_t(x), pixel_t(y), changed);
+	});
+}
+
+HFONT html_font(html_page *page, int node, COLORREF *color)
+{
+	const auto one = find(page, node);
+	if (!one || !one->css().get_font())
+		return nullptr;
+	const auto &ink = one->css().get_color();
+	if (color)
+		*color = RGB(ink.red, ink.green, ink.blue);
+	return reinterpret_cast<page_font *>(one->css().get_font())->handle;
+}
+
+/* ---- computed styles ---- */
