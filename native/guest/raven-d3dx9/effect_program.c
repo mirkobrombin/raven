@@ -432,3 +432,64 @@ static void run_program(struct program *own)
 	}
 	own->evaluated = next_change();
 }
+
+void evaluate_program(struct program *own, D3DXPARAMETER_TYPE type, UINT count, scalar *out)
+{
+	run_program(own);
+	const UINT table = own->sizes[TABLE_FLOATS] ? TABLE_FLOATS : own->sizes[TABLE_INTEGERS] ? TABLE_INTEGERS : TABLE_BOOLS;
+	for (UINT index = 0; index < count; ++index) {
+		scalar value = {0};
+		if (index < own->sizes[table] * 4)
+			value.number = (float)own->tables[table][table == TABLE_BOOLS ? index * 4 % (own->sizes[table] * 4) : index];
+		out[index] = convert_scalar(value, D3DXPT_FLOAT, type);
+	}
+}
+
+HRESULT apply_constants(struct program *own, const state_target *target, BOOL pixel, ULONG64 since)
+{
+	register_run run;
+	DWORD values[4];
+	if (!own)
+		return D3D_OK;
+	run.target = *target;
+	run.pixel = pixel;
+	run.count = 0;
+	run.result = D3D_OK;
+	for (UINT index = 0; index < own->upload_count; ++index) {
+		const upload *const each = &own->uploads[index];
+		const D3DXPARAMETER_TYPE as = each->set == D3DXRS_FLOAT4 ? D3DXPT_FLOAT : each->set == D3DXRS_BOOL ? D3DXPT_BOOL : D3DXPT_INT;
+		const UINT width = each->set == D3DXRS_BOOL ? 1 : 4;
+		if (since && each->source->top->block->changed <= since)
+			continue;
+		for (UINT line = 0; line < each->count; ++line) {
+			for (UINT part = 0; part < width; ++part) {
+				const UINT place = each->map[line * width + part];
+				values[part] = place ? number_of(each->source, place - 1, as).bits : 0;
+			}
+			put_register(&run, each->set, each->first + line, values);
+		}
+	}
+	if (own->code_count && (!since || program_changed(own, since))) {
+		run_program(own);
+		for (UINT index = 0; index < own->output_count; ++index) {
+			const D3DXREGISTER_SET set = own->outputs[index].set;
+			const UINT table = set == D3DXRS_FLOAT4 ? TABLE_FLOATS : set == D3DXRS_BOOL ? TABLE_BOOLS : TABLE_INTEGERS;
+			for (UINT part = 0; part < 4; ++part) {
+				scalar value;
+				value.number = (float)own->tables[table][own->outputs[index].index * 4 + part];
+				values[part] = convert_scalar(value, D3DXPT_FLOAT, set == D3DXRS_FLOAT4 ? D3DXPT_FLOAT : set == D3DXRS_BOOL ? D3DXPT_BOOL : D3DXPT_INT).bits;
+			}
+			put_register(&run, set, own->outputs[index].index, values);
+		}
+	}
+	send_registers(&run);
+	return run.result;
+}
+
+const parameter *program_sampler(const struct program *own, UINT index, UINT *stage)
+{
+	if (!own || index >= own->sampler_count)
+		return NULL;
+	*stage = own->samplers[index].stage;
+	return own->samplers[index].source;
+}
