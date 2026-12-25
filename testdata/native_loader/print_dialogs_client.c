@@ -274,3 +274,16 @@ static int page(void)
 	request.lStructSize = 4;
 	return PageSetupDlgW(&request) || CommDlgExtendedError() != CDERR_STRUCTSIZE ? 36 : 0;
 }
+
+int raven_entry(void)
+{
+	const HWND owner = CreateWindowExW(0, L"STATIC", L"Owner", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, NULL, NULL);
+	int failed = defaults();
+	if (!failed)
+		failed = job();
+	if (!failed)
+		failed = sheet(owner);
+	if (!failed)
+		failed = page();
+	return failed;
+}
