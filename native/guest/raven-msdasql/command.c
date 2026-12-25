@@ -190,3 +190,95 @@ static HRESULT WINAPI text_GetDBSession(ICommandText *face, REFIID riid, IUnknow
 {
 	return session_query(CONTAINING_RECORD(face, command, text)->owner, riid, (void **)out);
 }
+
+static HRESULT WINAPI text_GetCommandText(ICommandText *face, GUID *dialect, LPOLESTR *out)
+{
+	const command *const self = CONTAINING_RECORD(face, command, text);
+	const BOOL other = dialect && !IsEqualGUID(dialect, &DBGUID_DEFAULT) && !IsEqualGUID(dialect, &DBGUID_SQL);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->words)
+		return DB_E_NOCOMMAND;
+	if (!(*out = CoTaskMemAlloc((lstrlenW(self->words) + 1) * sizeof(WCHAR))))
+		return E_OUTOFMEMORY;
+	lstrcpyW(*out, self->words);
+	if (dialect)
+		*dialect = DBGUID_DEFAULT;
+	return other ? DB_S_DIALECTIGNORED : S_OK;
+}
+
+static HRESULT WINAPI preparer_Unprepare(ICommandPrepare *face)
+{
+	command *const self = CONTAINING_RECORD(face, command, preparer);
+	statement_drop(self->prepared);
+	self->prepared = NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI text_SetCommandText(ICommandText *face, REFGUID dialect, LPCOLESTR text)
+{
+	command *const self = CONTAINING_RECORD(face, command, text);
+	if (!IsEqualGUID(dialect, &DBGUID_DEFAULT) && !IsEqualGUID(dialect, &DBGUID_SQL))
+		return DB_E_DIALECTNOTSUPPORTED;
+	preparer_Unprepare(&self->preparer);
+	release_memory(self->words);
+	self->words = text && *text ? copy_text(text) : NULL;
+	return text && *text && !self->words ? E_OUTOFMEMORY : S_OK;
+}
+
+static ICommandTextVtbl text_methods = {text_QueryInterface, text_AddRef, text_Release, text_Cancel, text_Execute, text_GetDBSession, text_GetCommandText,
+	text_SetCommandText};
+
+static HRESULT WINAPI properties_GetProperties(ICommandProperties *face, const ULONG count, const DBPROPIDSET *sets, ULONG *out_count, DBPROPSET **out)
+{
+	return bag_get(&CONTAINING_RECORD(face, command, properties)->values, count, sets, out_count, out, NULL, NULL);
+}
+
+static HRESULT WINAPI properties_SetProperties(ICommandProperties *face, ULONG count, DBPROPSET *sets)
+{
+	return bag_set(&CONTAINING_RECORD(face, command, properties)->values, count, sets);
+}
+
+static ICommandPropertiesVtbl properties_methods = {properties_QueryInterface, properties_AddRef, properties_Release, properties_GetProperties,
+	properties_SetProperties};
+
+static HRESULT WINAPI preparer_Prepare(ICommandPrepare *face, ULONG expected)
+{
+	command *const self = CONTAINING_RECORD(face, command, preparer);
+	statement *made;
+	HRESULT status;
+	if (!self->words)
+		return DB_E_NOCOMMAND;
+	if (self->prepared)
+		return S_OK;
+	if (FAILED(status = create_statement(self->owner, &made)))
+		return status;
+	set_attributes(self, made);
+	if (SQL_SUCCEEDED(SQLPrepareW(made->handle, self->words, SQL_NTS))) {
+		self->prepared = made;
+		return S_OK;
+	}
+	status = fail(SQL_HANDLE_STMT, made->handle, &IID_ICommandPrepare);
+	statement_drop(made);
+	return status;
+}
+
+static ICommandPrepareVtbl preparer_methods = {preparer_QueryInterface, preparer_AddRef, preparer_Release, preparer_Prepare, preparer_Unprepare};
+
+static HRESULT WINAPI parameters_GetParameterInfo(ICommandWithParameters *face, DB_UPARAMS *count, DBPARAMINFO **out, OLECHAR **names)
+{
+	command *const self = CONTAINING_RECORD(face, command, parameters);
+	HRESULT status;
+	if (!count || !out)
+		return E_INVALIDARG;
+	*count = 0;
+	*out = NULL;
+	if (names)
+		*names = NULL;
+	if (self->prepared && FAILED(status = derive_parameters(&self->declared, self->prepared)))
+		return status;
+	if (!self->declared.count && !self->prepared)
+		return self->words ? DB_E_NOTPREPARED : DB_E_NOCOMMAND;
+	return describe_parameters(&self->declared, count, out, names);
+}
