@@ -5,8 +5,11 @@
 
 #define COBJMACROS
 #include "tool.h"
+#include "../raven-jscript/host_safety.h"
 #include <oleauto.h>
 #include <activscp.h>
+#include <ocidl.h>
+#include <olectl.h>
 
 /* IsEqualIID compares through memcmp, which tool.h does not give. */
 int memcmp(const void *left, const void *right, size_t size)
@@ -433,7 +436,7 @@ enum {
 
 static const member wscript_members[] = {
 	{ L"Name", WS_NAME, 0 }, { L"Echo", WS_ECHO, 255 }, { L"Quit", WS_QUIT, 1 }, { L"Sleep", WS_SLEEP, 1 }, { L"CreateObject", WS_CREATEOBJECT, 2 },
-	{ L"GetObject", WS_GETOBJECT, 2 }, { L"Arguments", WS_ARGUMENTS, 0 }, { L"ScriptName", WS_SCRIPTNAME, 0 }, { L"ScriptFullName", WS_SCRIPTFULLNAME, 0 },
+	{ L"GetObject", WS_GETOBJECT, 3 }, { L"Arguments", WS_ARGUMENTS, 0 }, { L"ScriptName", WS_SCRIPTNAME, 0 }, { L"ScriptFullName", WS_SCRIPTFULLNAME, 0 },
 	{ L"Path", WS_PATH, 0 }, { L"FullName", WS_FULLNAME, 0 }, { L"Version", WS_VERSION, 0 }, { L"BuildVersion", WS_BUILDVERSION, 0 },
 	{ L"Interactive", WS_INTERACTIVE, 0 }, { L"Timeout", WS_TIMEOUT, 0 }, { L"StdIn", WS_STDIN, 0 }, { L"StdOut", WS_STDOUT, 0 }, { L"StdErr", WS_STDERR, 0 },
 	{ L"ConnectObject", WS_CONNECTOBJECT, 2 }, { L"DisconnectObject", WS_DISCONNECTOBJECT, 1 }, { NULL },
@@ -446,6 +449,87 @@ static HRESULT create_object(const WCHAR *name, IDispatch **out)
 	if (SUCCEEDED(hr))
 		hr = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER, &IID_IDispatch, (void **)out);
 	return hr;
+}
+
+/* ---- the events of objects, which go to the script's procedures named by a prefix and the event ---- */
+
+static IActiveScript *active;
+
+typedef struct listener listener;
+struct listener {
+	IDispatch IDispatch_iface;
+	LONG refs;
+	IID events;
+	ITypeInfo *names;
+	WCHAR *prefix;
+	/* What it listens to, until it is told to stop. */
+	IUnknown *source;
+	IConnectionPoint *point;
+	DWORD cookie;
+	listener *next;
+};
+
+static listener *listeners;
+
+static listener *listener_of(IDispatch *iface) { return (listener *)iface; }
+
+static HRESULT WINAPI listener_QueryInterface(IDispatch *iface, REFIID riid, void **out)
+{
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDispatch) || IsEqualIID(riid, &listener_of(iface)->events) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IDispatch_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI listener_AddRef(IDispatch *iface) { return InterlockedIncrement(&listener_of(iface)->refs); }
+
+static ULONG WINAPI listener_Release(IDispatch *iface)
+{
+	listener *self = listener_of(iface);
+	LONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		ITypeInfo_Release(self->names);
+		release(self->prefix);
+		release(self);
+	}
+	return refs;
+}
+
+static HRESULT WINAPI listener_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids)
+{
+	return ITypeInfo_GetIDsOfNames(listener_of(iface)->names, names, count, ids);
+}
+
+static HRESULT WINAPI listener_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags, DISPPARAMS *params, VARIANT *result,
+	EXCEPINFO *info, UINT *bad)
+{
+	listener *self = listener_of(iface);
+	BSTR event = NULL;
+	UINT count = 0;
+	if (!self->point || FAILED(ITypeInfo_GetNames(self->names, id, &event, 1, &count)) || !count)
+		return DISP_E_MEMBERNOTFOUND;
+	struct Text text = { 0 };
+	text_put(&text, self->prefix);
+	text_put(&text, event);
+	SysFreeString(event);
+	WCHAR *name = text_take(&text);
+	IDispatch *script = NULL;
+	DISPID handler;
+	HRESULT hr = IActiveScript_GetScriptDispatch(active, NULL, &script);
+	if (SUCCEEDED(hr)) {
+		/* Events the script has no procedure for go by. */
+		if (SUCCEEDED(IDispatch_GetIDsOfNames(script, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &handler)))
+			hr = IDispatch_Invoke(script, handler, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, params, result, NULL, NULL);
+		IDispatch_Release(script);
+	}
+	release(name);
+	return hr;
+}
+
+static IDispatchVtbl listener_vtbl = {
+	listener_QueryInterface, listener_AddRef, listener_Release, object_GetTypeInfoCount, object_GetTypeInfo, listener_GetIDsOfNames, listener_Invoke,
+};
 }
 
 /* The standard streams, as the scripting runtime's text streams. */
