@@ -263,3 +263,66 @@ static HRESULT WINAPI ambient_Invoke(IDispatch *face, DISPID id, REFIID riid, LC
 	}
 	return DISP_E_MEMBERNOTFOUND;
 }
+
+static IDispatchVtbl ambient_methods = {ambient_QueryInterface, ambient_AddRef, ambient_Release, ambient_GetTypeInfoCount, ambient_GetTypeInfo,
+	ambient_GetIDsOfNames, ambient_Invoke};
+
+/* ---- making it ---- */
+
+static BOOL class_of(node *holder, CLSID *out)
+{
+	static const WCHAR kinds[] = L"MIME\\Database\\Content Type\\";
+	const WCHAR *const id = attribute_of(holder, L"classid"), *const type = attribute_of(holder, L"type");
+	WCHAR text[64], key[200];
+	DWORD size = sizeof text;
+	if (id) {
+		if (StrCmpNIW(id, L"clsid:", 6))
+			return SUCCEEDED(CLSIDFromProgID(id, out));
+		wnsprintfW(text, ARRAYSIZE(text), id[6] == '{' ? L"%s" : L"{%s}", id + 6);
+		return SUCCEEDED(CLSIDFromString(text, out));
+	}
+	if (!type || lstrlenW(type) > 120)
+		return FALSE;
+	wsprintfW(key, L"%s%s", kinds, type);
+	return !RegGetValueW(HKEY_CLASSES_ROOT, key, L"CLSID", RRF_RT_REG_SZ, NULL, text, &size) && SUCCEEDED(CLSIDFromString(text, out));
+}
+
+static BOOL give_values(node *holder, IUnknown *made)
+{
+	IPersistPropertyBag *bag;
+	IPersistStreamInit *stream;
+	HRESULT status = E_FAIL;
+	if (SUCCEEDED(IUnknown_QueryInterface(made, &IID_IPersistPropertyBag, (void **)&bag))) {
+		values *const own = allocate(sizeof *own);
+		if (own) {
+			own->face.lpVtbl = &bag_methods;
+			own->references = 1;
+			own->holder = holder;
+			object_add(&holder->base);
+			status = IPersistPropertyBag_Load(bag, &own->face, NULL);
+			IPropertyBag_Release(&own->face);
+		}
+		IPersistPropertyBag_Release(bag);
+	} else if (SUCCEEDED(IUnknown_QueryInterface(made, &IID_IPersistStreamInit, (void **)&stream))) {
+		IDispatch *names;
+		const node *one;
+		status = IPersistStreamInit_InitNew(stream);
+		IPersistStreamInit_Release(stream);
+		/* An object without a way to be given values takes them as properties. */
+		if (SUCCEEDED(IUnknown_QueryInterface(made, &IID_IDispatch, (void **)&names))) {
+			for (one = holder->first; one; one = node_after((node *)one, holder)) {
+				LPOLESTR name = (LPOLESTR)(is_tag(one, L"param") ? attribute_of(one, L"name") : NULL);
+				DISPID id, put = DISPID_PROPERTYPUT;
+				VARIANT value;
+				DISPPARAMS params = {&value, &put, 1, 1};
+				if (!name || FAILED(IDispatch_GetIDsOfNames(names, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id)))
+					continue;
+				give_text(&value, attribute_of(one, L"value") ? attribute_of(one, L"value") : L"");
+				IDispatch_Invoke(names, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &params, NULL, NULL, NULL);
+				VariantClear(&value);
+			}
+			IDispatch_Release(names);
+		}
+	}
+	return SUCCEEDED(status);
+}
