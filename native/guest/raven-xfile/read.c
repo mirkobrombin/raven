@@ -179,3 +179,85 @@ static BOOL take_text(reader *in)
 	in->at += length;
 	return TRUE;
 }
+
+static token_kind token_of(reader *in)
+{
+	static const char *const words[] = {"WORD", "DWORD", "FLOAT", "DOUBLE", "CHAR", "UCHAR", "SWORD", "SDWORD", "VOID", "LPSTR", "UNICODE", "CSTRING", "array"};
+	WORD token;
+	float single;
+	DWORD count;
+	if (in->listed) {
+		--in->listed;
+		if (!in->floats) {
+			if (!take(in, &in->whole, 4))
+				return T_END;
+			in->number = in->whole;
+			return T_NUMBER;
+		}
+		if (in->wide ? !take(in, &in->number, 8) : !take(in, &single, 4))
+			return T_END;
+		if (!in->wide)
+			in->number = single;
+		in->whole = in->number >= 0 && in->number < 4294967296.0 ? (DWORD)in->number : 0;
+		return T_NUMBER;
+	}
+	if (!take(in, &token, 2))
+		return T_END;
+	switch (token) {
+	case 1: return take_text(in) ? T_NAME : T_OTHER;
+	case 2: return take_text(in) ? T_TEXT : T_OTHER;
+	case 3:
+		in->listed = 1;
+		in->floats = FALSE;
+		return token_of(in);
+	case 5: return take(in, &in->id, 16) ? T_GUID : T_OTHER;
+	case 6:
+	case 7:
+		if (!take(in, &count, 4))
+			return T_OTHER;
+		in->listed = count;
+		in->floats = token == 7;
+		return token_of(in);
+	case 10: return T_OPEN;
+	case 11: return T_CLOSE;
+	case 14: return T_BRACKET;
+	case 15: return T_BRACKET_END;
+	case 18: return T_DOT;
+	case 19: return T_COMMA;
+	case 20: return T_SEMICOLON;
+	case 31:
+		in->text = "template";
+		in->length = 8;
+		return T_NAME;
+	}
+	if (token < 40 || token - 40u >= ARRAYSIZE(words))
+		return T_OTHER;
+	in->text = words[token - 40];
+	in->length = strlen(in->text);
+	return T_NAME;
+}
+
+static BOOL read_guid(const char *text, size_t length, GUID *out)
+{
+	BYTE digits[32];
+	UINT count = 0;
+	for (size_t at = 0; at < length; ++at) {
+		const char c = text[at];
+		if (c == '-' || c == ' ' || c == '\t')
+			continue;
+		const int value = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+		if (value < 0 || count == 32)
+			return FALSE;
+		digits[count++] = (BYTE)value;
+	}
+	if (count != 32)
+		return FALSE;
+	BYTE bytes[16];
+	for (UINT index = 0; index < 16; ++index)
+		bytes[index] = (BYTE)(digits[index * 2] << 4 | digits[index * 2 + 1]);
+	out->Data1 = (DWORD)bytes[0] << 24 | (DWORD)bytes[1] << 16 | (DWORD)bytes[2] << 8 | bytes[3];
+	out->Data2 = (WORD)(bytes[4] << 8 | bytes[5]);
+	out->Data3 = (WORD)(bytes[6] << 8 | bytes[7]);
+	memcpy(out->Data4, bytes + 8, 8);
+	return TRUE;
+}
