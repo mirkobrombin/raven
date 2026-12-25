@@ -189,3 +189,57 @@ static void packed_offer(const EXCEPTION_RECORD *record, DISPATCHER_CONTEXT *dis
 		enter_catch(record, dispatch, frame, base + choice.handler, block->start, go_on);
 	}
 }
+
+EXCEPTION_DISPOSITION raven_cxx_frame_handler4(EXCEPTION_RECORD *record, ULONG64 frame, CONTEXT *context, DISPATCHER_CONTEXT *dispatch)
+{
+	const ULONG64 base = dispatch->ImageBase;
+	const unsigned start = dispatch->FunctionEntry->BeginAddress;
+	const packed_function function = packed_read((const BYTE *)base + *(const unsigned *)dispatch->HandlerData, base, start);
+	int state = packed_state(function.map, dispatch->ControlPc - base - start);
+	const BOOL running = (function.flags & PACKED_CATCH) != 0;
+	/* A catch block keeps the frame of its function in its own. */
+	if (running)
+		frame = *(const ULONG64 *)(frame + function.frame);
+	const cxx_active *const active = running ? NULL : active_catch(frame);
+	if (active)
+		state = active->state;
+	const BYTE *at = function.tries;
+	const unsigned count = at ? packed_number(&at) : 0;
+	if (record->ExceptionFlags & UNWINDING) {
+		int target = running ? state : unwind_target(record);
+		/* What a catch block built are the states after those of its try block, up to the level of its catches; the innermost such block is it. */
+		const BYTE *entry = at;
+		for (unsigned index = 0; running && index < count; ++index) {
+			const packed_try block = packed_read_try(&entry, base);
+			if (state > block.end && state <= block.catch_level) {
+				target = block.end;
+				break;
+			}
+		}
+		packed_unwind(frame, base, function.unwind, state, target);
+		return ExceptionContinueSearch;
+	}
+	/* The catch blocks of a function whose own catch block is running were offered to the exception from that block's frame. */
+	if (active)
+		return ExceptionContinueSearch;
+	const BOOL cxx = record->ExceptionCode == CXX_EXCEPTION && record->NumberParameters >= 4 &&
+		record->ExceptionInformation[0] >= CXX_MAGIC_FIRST && record->ExceptionInformation[0] <= CXX_MAGIC_LAST;
+	if (!cxx && (function.flags & PACKED_SYNCHRONOUS))
+		return ExceptionContinueSearch;
+	BOOL translated = cxx;
+	for (unsigned index = 0; index < count; ++index) {
+		const packed_try block = packed_read_try(&at, base);
+		if (state < block.start || state > block.end)
+			continue;
+		translate_exception(record, context, &translated);
+		packed_offer(record, dispatch, frame, &block, cxx);
+	}
+	/* Nothing leaves a function that says it throws nothing. */
+	if (cxx && (function.flags & PACKED_NO_EXCEPT))
+		terminate();
+	return ExceptionContinueSearch;
+}
+
+__asm__(".section .drectve\n\t.ascii \" -export:__CxxFrameHandler4=raven_cxx_frame_handler4\"\n\t.text");
+
+#endif
