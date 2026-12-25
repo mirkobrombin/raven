@@ -700,3 +700,80 @@ static HRESULT WINAPI key_reached(ID3DXAnimationCallbackHandler *iface, UINT tra
 
 static ID3DXAnimationCallbackHandlerVtbl handler_methods = {key_reached};
 static ID3DXAnimationCallbackHandler handler = {&handler_methods};
+
+static void animations(void)
+{
+	static const D3DXKEY_VECTOR3 moves[] = {{0, {0, 0, 0}}, {10, {10, 0, 0}}}, away[] = {{0, {0, 8, 0}}, {10, {0, 8, 0}}};
+	static const D3DXKEY_CALLBACK callbacks[] = {{5, (void *)5}};
+	ID3DXKeyframedAnimationSet *first, *second;
+	ID3DXCompressedAnimationSet *small;
+	ID3DXAnimationController *controller = NULL, *clone;
+	D3DXVECTOR3 scale, move, place = {-1, -1, -1};
+	D3DXQUATERNION turn;
+	D3DXMATRIX whole;
+	D3DXTRACK_DESC track;
+	D3DXEVENT_DESC event;
+	ID3DXBuffer *packed = NULL;
+	DWORD place_of = 9;
+	UINT index = 9;
+	NEED(D3DXCreateKeyframedAnimationSet("first", 10, D3DXPLAY_LOOP, 1, 1, callbacks, &first) == D3D_OK);
+	NEED(D3DXCreateKeyframedAnimationSet("second", 10, D3DXPLAY_ONCE, 1, 0, NULL, &second) == D3D_OK);
+	CHECK(CALL(first, RegisterAnimationSRTKeys, "bone", 0, 0, 2, NULL, NULL, moves, &place_of) == D3D_OK && !place_of);
+	CHECK(CALL(first, RegisterAnimationSRTKeys, "bone", 0, 0, 2, NULL, NULL, moves, NULL) == D3DERR_INVALIDCALL);
+	CHECK(CALL(second, RegisterAnimationSRTKeys, "bone", 0, 0, 2, NULL, NULL, away, NULL) == D3D_OK);
+	CHECK(near_to((float)CALL(first, GetPeriod), 1) && near_to((float)CALL(first, GetPeriodicPosition, 2.25), 0.25f) && near_to((float)CALL(second, GetPeriodicPosition, 2.25), 1));
+	CHECK(CALL(first, GetSRT, 0.25, 0, &scale, &turn, &move) == D3D_OK && SAME(scale, 1, 1, 1) && SAME(turn, 0, 0, 0, 1) && SAME(move, 2.5f, 0, 0));
+	CHECK(CALL(first, GetAnimationIndexByName, "none", &index) == D3DERR_NOTFOUND);
+	if (CHECK(CALL(first, Compress, D3DXCOMPRESSION_DEFAULT, 0, NULL, &packed) == D3D_OK)) {
+		CHECK(D3DXCreateCompressedAnimationSet("small", 10, D3DXPLAY_LOOP, packed, 0, NULL, &small) == D3D_OK);
+		CHECK(CALL(small, GetSRT, 0.25, 0, &scale, &turn, &move) == D3D_OK && move.x > 2.4f && move.x < 2.6f && near_to((float)CALL(small, GetPeriod), 1));
+		CALL(small, Release);
+		CALL(packed, Release);
+	}
+	NEED(D3DXCreateAnimationController(1, 2, 2, 4, &controller) == D3D_OK && controller);
+	CHECK(CALL(controller, RegisterAnimationOutput, "bone", &whole, NULL, NULL, &place) == D3D_OK);
+	CHECK(CALL(controller, SetTrackAnimationSet, 0, (ID3DXAnimationSet *)first) == D3DERR_INVALIDCALL);
+	CHECK(CALL(controller, RegisterAnimationSet, (ID3DXAnimationSet *)first) == D3D_OK && CALL(controller, RegisterAnimationSet, (ID3DXAnimationSet *)second) == D3D_OK);
+	CHECK(CALL(controller, SetTrackAnimationSet, 0, (ID3DXAnimationSet *)first) == D3D_OK && CALL(controller, SetTrackAnimationSet, 1, (ID3DXAnimationSet *)second) == D3D_OK);
+	CHECK(CALL(controller, GetTrackDesc, 0, &track) == D3D_OK && !track.Enable && !track.Weight && !track.Speed && !track.Position);
+	track = (D3DXTRACK_DESC){D3DXPRIORITY_LOW, 1, 1, 0, TRUE};
+	CHECK(CALL(controller, SetTrackDesc, 0, &track) == D3D_OK && CALL(controller, AdvanceTime, 0.25, &handler) == D3D_OK && SAME(place, 2.5f, 0, 0) && !called_count);
+	CHECK(CALL(controller, AdvanceTime, 0.35, &handler) == D3D_OK && SAME(place, 6, 0, 0) && !called_count);
+	CHECK(CALL(controller, AdvanceTime, 0, &handler) == D3D_OK && called_count == 1 && !called_track && called_data == (void *)5);
+	/* Two tracks of one priority by their weights, and of both by the blend between them. */
+	track.Weight = 3;
+	CHECK(CALL(controller, SetTrackDesc, 1, &track) == D3D_OK && CALL(controller, AdvanceTime, 0, NULL) == D3D_OK && SAME(place, 1.5f, 6, 0));
+	CHECK(CALL(controller, SetTrackPriority, 1, D3DXPRIORITY_HIGH) == D3D_OK && CALL(controller, SetPriorityBlend, 0.25f) == D3D_OK);
+	CHECK(CALL(controller, AdvanceTime, 0, NULL) == D3D_OK && SAME(place, 4.5f, 2, 0) && near_to(CALL(controller, GetPriorityBlend), 0.25f));
+	CHECK(CALL(controller, SetTrackEnable, 1, FALSE) == D3D_OK && CALL(controller, ResetTime) == D3D_OK && !CALL(controller, GetTime));
+	/* A speed that falls to nothing in a second, from half a second on. */
+	const D3DXEVENTHANDLE slower = CALL(controller, KeyTrackSpeed, 0, 0, 0.5, 1, D3DXTRANSITION_LINEAR);
+	CHECK(slower && CALL(controller, ValidateEvent, slower) == D3D_OK && CALL(controller, GetUpcomingTrackEvent, 0, 0) == slower);
+	CHECK(CALL(controller, GetEventDesc, slower, &event) == D3D_OK && event.Type == D3DXEVENT_TRACKSPEED && near_to((float)event.StartTime, 0.5f));
+	CHECK(CALL(controller, SetTrackPosition, 0, 0) == D3D_OK && CALL(controller, AdvanceTime, 1, NULL) == D3D_OK && SAME(place, 8.75f, 0, 0));
+	CHECK(CALL(controller, GetCurrentTrackEvent, 0, D3DXEVENT_TRACKSPEED) == slower && CALL(controller, GetTrackDesc, 0, &track) == D3D_OK && near_to(track.Speed, 0.5f));
+	CHECK(CALL(controller, CloneAnimationController, 1, 2, 2, 4, &clone) == D3D_OK && CALL(clone, GetNumAnimationSets) == 2);
+	CALL(clone, Release);
+	CHECK(CALL(controller, AdvanceTime, 5, NULL) == D3D_OK && SAME(place, 0, 0, 0) && CALL(controller, ValidateEvent, slower) == E_FAIL);
+	CHECK(CALL(controller, UnregisterAnimationSet, (ID3DXAnimationSet *)second) == D3D_OK && CALL(controller, GetNumAnimationSets) == 1);
+	CHECK(!CALL(controller, Release) && !CALL(first, Release) && !CALL(second, Release));
+}
+
+#ifdef __i386__
+#define ENTRY __attribute__((force_align_arg_pointer))
+#else
+#define ENTRY
+#endif
+
+/* Where a crash happened, counted from the start of its module. */
+static LONG WINAPI crashed(EXCEPTION_POINTERS *what)
+{
+	char name[MAX_PATH] = "", text[MAX_PATH + 64];
+	HMODULE module = NULL;
+	BYTE *const at = what->ExceptionRecord->ExceptionAddress;
+	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const char *)at, &module);
+	GetModuleFileNameA(module, name, sizeof name);
+	wsprintfA(text, "FAIL: exception %x at %x of %s\r\n", what->ExceptionRecord->ExceptionCode, (UINT)(at - (BYTE *)module), name);
+	say(text);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
