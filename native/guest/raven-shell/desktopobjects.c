@@ -189,3 +189,101 @@ static HRESULT STDMETHODCALLTYPE wallpaper_set_position(IDesktopWallpaper *face,
 		failure = RegSetKeyValueW(HKEY_CURRENT_USER, DESKTOP_KEY, L"TileWallpaper", REG_SZ, position == DWPOS_TILE ? L"1" : L"0", 2 * sizeof(WCHAR));
 	return HRESULT_FROM_WIN32(failure);
 }
+
+static HRESULT STDMETHODCALLTYPE wallpaper_position(IDesktopWallpaper *face, DESKTOP_WALLPAPER_POSITION *position)
+{
+	WCHAR text[8] = L"";
+	DWORD size = sizeof text;
+	if (!position)
+		return E_POINTER;
+	*position = DWPOS_FILL;
+	if (!RegGetValueW(HKEY_CURRENT_USER, DESKTOP_KEY, L"TileWallpaper", RRF_RT_REG_SZ, NULL, text, &size) && text[0] == L'1') {
+		*position = DWPOS_TILE;
+		return S_OK;
+	}
+	size = sizeof text;
+	if (!RegGetValueW(HKEY_CURRENT_USER, DESKTOP_KEY, L"WallpaperStyle", RRF_RT_REG_SZ, NULL, text, &size))
+		for (UINT at = 0; at < ARRAYSIZE(styles); ++at)
+			if (at != DWPOS_TILE && !lstrcmpW(text, styles[at]))
+				*position = (DESKTOP_WALLPAPER_POSITION)at;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE wallpaper_set_show(IDesktopWallpaper *face, IShellItemArray *items) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE wallpaper_show(IDesktopWallpaper *face, IShellItemArray **items) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE wallpaper_set_options(IDesktopWallpaper *face, DESKTOP_SLIDESHOW_OPTIONS options, UINT tick) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE wallpaper_options(IDesktopWallpaper *face, DESKTOP_SLIDESHOW_OPTIONS *options, UINT *tick) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE wallpaper_advance(IDesktopWallpaper *face, LPCWSTR monitor, DESKTOP_SLIDESHOW_DIRECTION direction) { return E_NOTIMPL; }
+
+static HRESULT STDMETHODCALLTYPE wallpaper_state(IDesktopWallpaper *face, DESKTOP_SLIDESHOW_STATE *state)
+{
+	if (!state)
+		return E_POINTER;
+	*state = DSS_ENABLED;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE wallpaper_enable(IDesktopWallpaper *face, WINBOOL enable) { return enable ? S_OK : wallpaper_set(face, NULL, L""); }
+
+static const IDesktopWallpaperVtbl wallpaper_methods = {UNKNOWN_METHODS, wallpaper_set, wallpaper_get, wallpaper_monitor, wallpaper_monitors,
+	wallpaper_place, wallpaper_set_color, wallpaper_color, wallpaper_set_position, wallpaper_position, wallpaper_set_show, wallpaper_show,
+	wallpaper_set_options, wallpaper_options, wallpaper_advance, wallpaper_state, wallpaper_enable};
+static const FaceEntry wallpaper_faces[] = {FACE(Small, first, IID_IDesktopWallpaper, wallpaper_methods), NO_FACE};
+
+HRESULT raven_make_wallpaper(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(Small), wallpaper_faces, NULL), iid, out);
+}
+
+/* ---- the Control Panel ---- */
+
+static HRESULT STDMETHODCALLTYPE panel_open(IOpenControlPanel *face, LPCWSTR name, LPCWSTR page, IUnknown *site)
+{
+	WCHAR parameters[MAX_PATH] = L"";
+	if (name && *name && wnsprintfW(parameters, MAX_PATH, page && *page ? L"/name %ls /page %ls" : L"/name %ls", name, page) < 0)
+		return E_INVALIDARG;
+	return (INT_PTR)ShellExecuteW(NULL, NULL, L"control.exe", parameters, NULL, SW_SHOWNORMAL) > 32 ? S_OK : E_FAIL;
+}
+
+static HRESULT STDMETHODCALLTYPE panel_path(IOpenControlPanel *face, LPCWSTR name, LPWSTR path, UINT capacity)
+{
+	static const WCHAR all[] = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0";
+	if (!path || capacity < ARRAYSIZE(all))
+		return E_INVALIDARG;
+	/* A single page has no folder of its own to name. */
+	if (name && *name)
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	lstrcpyW(path, all);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE panel_view(IOpenControlPanel *face, CPVIEW *view)
+{
+	if (!view)
+		return E_POINTER;
+	*view = CPVIEW_CATEGORY;
+	return S_OK;
+}
+
+static const IOpenControlPanelVtbl panel_methods = {UNKNOWN_METHODS, panel_open, panel_path, panel_view};
+static const FaceEntry panel_faces[] = {FACE(Small, first, IID_IOpenControlPanel, panel_methods), NO_FACE};
+
+HRESULT raven_make_open_control_panel(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(Small), panel_faces, NULL), iid, out);
+}
+
+/* ---- a notification with a call that lasts as long as it ---- */
+
+#define WM_NOTICE (WM_APP + 1)
+
+typedef struct {
+	Object object;
+	Face face;
+	NOTIFYICONDATAW icon;
+	DWORD shown_for, pause;
+	UINT again;
+	IUserNotificationCallback *listener;
+	HRESULT result;
+	BOOL over;
+} Notice;
