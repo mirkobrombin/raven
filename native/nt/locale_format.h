@@ -25,8 +25,14 @@ std::optional<FormattedNumber> format_number(std::u16string_view value, const Nu
 // Puts a laid out amount and the symbol of its currency together in one of the orders of LOCALE_INEGCURR or LOCALE_ICURRENCY.
 std::u16string format_currency(const FormattedNumber &amount, std::u16string_view symbol, uint32_t negative_order, uint32_t positive_order);
 
-// The Gregorian calendar of en-US, the one calendar the locale has: each kind of calendar data with every value Windows lists for
-// it, the preferred one first. The flags above the kind (no user override, ANSI code page, number, genitive names) are set aside.
-std::vector<std::u16string> calendar_values(uint32_t type);
+// The groups of digits LOCALE_SGROUPING names, as NUMBERFMT counts them: "3;0" is 3 and "3;2;0" is 32.
+uint32_t grouping_of(std::u16string_view text);
+
+struct KernelContext;
+struct Locale;
+// Each kind of calendar data with every value there is for it, the preferred one first; nothing for a calendar the locale does not have or
+// for an unknown kind. A calendar of UINT32_MAX is any, the locale's own; the flags above the kind (no user override, ANSI code page,
+// number, genitive names) are set aside but for the first.
+std::vector<std::u16string> calendar_values(KernelContext &context, const Locale &locale, uint32_t calendar, uint32_t type);
 
 }

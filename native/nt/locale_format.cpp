@@ -1,5 +1,9 @@
 #include "locale_format.h"
 
+#include "kernel_context.h"
+#include "locale_arguments.h"
+#include "text.h"
+
 #include <algorithm>
 #include <iterator>
 
@@ -78,34 +82,70 @@ std::u16string format_currency(const FormattedNumber &amount, std::u16string_vie
 	return text;
 }
 
-std::vector<std::u16string> calendar_values(uint32_t type)
+uint32_t grouping_of(std::u16string_view text)
 {
-	static constexpr const char16_t *days[] = {u"Monday", u"Tuesday", u"Wednesday", u"Thursday", u"Friday", u"Saturday", u"Sunday"};
-	static constexpr const char16_t *months[] = {u"January", u"February", u"March", u"April", u"May", u"June", u"July", u"August",
-		u"September", u"October", u"November", u"December"};
-	type &= 0x0fffffff;
+	uint32_t groups = 0;
+	for (const auto character : text)
+		if (character >= u'1' && character <= u'9')
+			groups = groups * 10 + (character - u'0');
+	return groups;
+}
+
+namespace {
+
+// The text and the ones after it that are not the same.
+std::vector<std::u16string> with_others(std::u16string first, std::initializer_list<std::u16string_view> others)
+{
+	std::vector<std::u16string> values{std::move(first)};
+	for (const auto other : others)
+		if (std::find(values.begin(), values.end(), other) == values.end())
+			values.emplace_back(other);
+	return values;
+}
+
+constexpr uint32_t gregorian = 1, thai = 7;
+
+// The calendars that count the Gregorian months and days: the localized one, the US English one and those for French, English and French
+// in the Middle East and in Arabic letters, and the Buddhist one, whose years alone differ.
+bool is_gregorian(uint32_t calendar) { return calendar == gregorian || calendar == 2 || (calendar >= 9 && calendar <= 12); }
+
+}
+
+std::vector<std::u16string> calendar_values(KernelContext &context, const Locale &locale, uint32_t calendar, uint32_t type)
+{
+	const auto of = [&](uint32_t kind) { return locale_answer(context, locale, kind, type); };
+	const uint32_t own = locale_number(of(0x1009));
+	if (calendar == UINT32_MAX)
+		calendar = own;
+	if (!is_gregorian(calendar) && !(calendar == thai && own == thai))
+		return {};
+	const bool english = (locale.id & 0x3ff) == 9 || locale.id == 0x7f;
+	type &= 0xffff;
+	// The names of the days start with Monday, as the locale's do.
 	if (type >= 7 && type <= 13)
-		return {days[type - 7]};
+		return {of(0x2a + type - 7)};
 	if (type >= 14 && type <= 20)
-		return {std::u16string(days[type - 14]).substr(0, 3)};
-	if (type >= 21 && type <= 33)
-		return {type == 33 ? u"" : months[type - 21]};
-	if (type >= 34 && type <= 46)
-		return {type == 46 ? u"" : std::u16string(months[type - 34]).substr(0, 3)};
+		return {of(0x31 + type - 14)};
 	if (type >= 0x31 && type <= 0x37)
-		return {std::u16string(days[type - 0x31]).substr(0, 2)};
+		return {of(0x60 + type - 0x31)};
+	// The thirteenth month only other calendars have.
+	if (type >= 21 && type <= 33)
+		return {type == 33 ? u"" : of(0x38 + type - 21)};
+	if (type >= 34 && type <= 46)
+		return {type == 46 ? u"" : of(0x44 + type - 34)};
 	switch (type) {
-	case 1: return {u"1"};
-	case 2: return {u"Gregorian Calendar"};
-	case 3: return {u"0"};
-	case 4: case 0x3b: return {u"A.D."};
-	case 5: return {u"M/d/yyyy", u"M/d/yy", u"MM/dd/yy", u"MM/dd/yyyy", u"yy/MM/dd", u"yyyy-MM-dd", u"dd-MMM-yy"};
-	case 6: return {u"dddd, MMMM d, yyyy", u"MMMM d, yyyy", u"dddd, d MMMM, yyyy", u"d MMMM, yyyy"};
-	case 0x2f: return {u"MMMM yyyy"};
-	case 0x30: return {u"2049"};
-	case 0x38: return {u"MMMM d"};
-	case 0x39: case 0x3c: return {u"AD"};
-	case 0x3a: return {u"dddd, MMMM d"};
+	case 1: return {widen_ascii(std::to_string(calendar))};
+	case 2: return {calendar == thai ? u"\u0e1e\u0e38\u0e17\u0e18\u0e28\u0e31\u0e01\u0e23\u0e32\u0e0a" : locale_calendar_name(locale)};
+	case 3: return {calendar == thai ? u"543" : u"0"};
+	case 4: case 0x3b: return {calendar == thai ? u"\u0e1e.\u0e28." : locale_era(locale)};
+	case 5: return english ? with_others(of(0x1f), {u"M/d/yyyy", u"M/d/yy", u"MM/dd/yy", u"MM/dd/yyyy", u"yy/MM/dd", u"yyyy-MM-dd", u"dd-MMM-yy"}) :
+		with_others(of(0x1f), {u"yyyy-MM-dd"});
+	case 6: return english ? with_others(of(0x20), {u"dddd, MMMM d, yyyy", u"MMMM d, yyyy", u"dddd, d MMMM, yyyy", u"d MMMM, yyyy"}) : with_others(of(0x20), {});
+	case 0x2f: return {of(0x1006)};
+	case 0x30: return {widen_ascii(std::to_string(context.locale_settings->last_short_year() + (calendar == thai ? 543 : 0)))};
+	case 0x38: return {of(0x78)};
+	case 0x39: case 0x3c: return {english ? u"AD" : locale_era(locale)};
+	case 0x3a: return {(english ? u"dddd, " : u"dddd ") + of(0x78)};
 	default: return {};
 	}
 }
