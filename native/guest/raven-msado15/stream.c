@@ -187,3 +187,85 @@ static HRESULT put_text(stream *self, const WCHAR *text, UINT length)
 	}
 	return status;
 }
+
+static UINT page_of(const WCHAR *charset)
+{
+	static const struct {
+		const WCHAR *name;
+		UINT page;
+	} known[] = {{L"Unicode", PAGE_WIDE}, {L"utf-16", PAGE_WIDE}, {L"unicodeFFFE", PAGE_WIDE_SWAPPED}, {L"utf-8", CP_UTF8}, {L"ascii", 20127}, {L"us-ascii", 20127},
+		{L"windows-1252", 1252}, {L"iso-8859-1", 28591}, {L"_autodetect_all", CP_UTF8}, {L"x-ansi", CP_ACP}};
+	IMultiLanguage *languages;
+	MIMECSETINFO info;
+	UINT page = 0;
+	BSTR name;
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(known); ++index)
+		if (!lstrcmpiW(charset, known[index].name))
+			return known[index].page ? known[index].page : GetACP();
+	if (SUCCEEDED(CoCreateInstance(&language_class, NULL, CLSCTX_INPROC_SERVER, &language_iid, (void **)&languages))) {
+		if ((name = SysAllocString(charset)) && SUCCEEDED(languages->lpVtbl->GetCharsetInfo(languages, name, &info)))
+			page = info.uiInternetEncoding;
+		SysFreeString(name);
+		languages->lpVtbl->Release(languages);
+	}
+	return page;
+}
+
+/* the members */
+
+static void stream_end(object *base)
+{
+	stream *const self = (stream *)base;
+	release_memory(self->data);
+	release_memory(self->charset);
+	release_memory(self);
+}
+
+static HRESULT stream_more(object *base, REFIID riid, void **out)
+{
+	stream *const self = (stream *)base;
+	*out = IsEqualGUID(riid, &IID_IStream) || IsEqualGUID(riid, &IID_ISequentialStream) ? (void *)&self->bytes :
+		IsEqualGUID(riid, &IID_ADOStreamConstruction) ? (void *)&self->construction : NULL;
+	return S_OK;
+}
+
+static const kind stream_kind = {"Stream", {&IID__Stream}, stream_end, stream_more, -1, NULL, 0xf};
+
+static HRESULT give_number(LONG number, LONG *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = number;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_get_Size(_ADOStream *face, ADO_LONGPTR *out)
+{
+	const stream *const self = (stream *)face;
+	const HRESULT status = need_open(self);
+	if (!out)
+		return E_POINTER;
+	*out = self->size;
+	return status;
+}
+
+static HRESULT WINAPI stream_get_EOS(_ADOStream *face, VARIANT_BOOL *out)
+{
+	const stream *const self = (stream *)face;
+	const HRESULT status = need_open(self);
+	if (!out)
+		return E_POINTER;
+	*out = self->position >= self->size ? VARIANT_TRUE : VARIANT_FALSE;
+	return status;
+}
+
+static HRESULT WINAPI stream_get_Position(_ADOStream *face, ADO_LONGPTR *out)
+{
+	const stream *const self = (stream *)face;
+	const HRESULT status = need_open(self);
+	if (!out)
+		return E_POINTER;
+	*out = self->position;
+	return status;
+}
