@@ -178,3 +178,95 @@ static void query(const struct Arguments *arguments, const WCHAR *name, BOOL ext
 	say_text(&text);
 	ExitProcess(0);
 }
+
+static void query_configuration(const WCHAR *name)
+{
+	const SC_HANDLE service = open_service(name, SERVICE_QUERY_CONFIG);
+	struct Text text = {0};
+	DWORD size = 0;
+	QueryServiceConfigW(service, NULL, 0, &size);
+	const DWORD room = size + 1024;
+	QUERY_SERVICE_CONFIGW *const own = allocate(room);
+	if (!QueryServiceConfigW(service, own, room, &size))
+		leave(L"QueryServiceConfig", GetLastError());
+	text_put(&text, L"[SC] QueryServiceConfig SUCCESS\r\n\r\nSERVICE_NAME: ");
+	text_put(&text, name);
+	text_put(&text, L"\r\n");
+	put_number_row(&text, L"TYPE", own->dwServiceType, 16, name_of(kinds, own->dwServiceType));
+	put_number_row(&text, L"START_TYPE", own->dwStartType, 10, name_of(beginnings, own->dwStartType));
+	put_number_row(&text, L"ERROR_CONTROL", own->dwErrorControl, 10, name_of(severities, own->dwErrorControl));
+	put_row(&text, L"BINARY_PATH_NAME", own->lpBinaryPathName);
+	put_row(&text, L"LOAD_ORDER_GROUP", own->lpLoadOrderGroup);
+	put_number_row(&text, L"TAG", own->dwTagId, 10, NULL);
+	put_row(&text, L"DISPLAY_NAME", own->lpDisplayName);
+	const WCHAR *each = own->lpDependencies ? own->lpDependencies : L"";
+	put_row(&text, L"DEPENDENCIES", each);
+	while (*each && *(each += length(each) + 1))
+		put_row(&text, L"", each);
+	put_row(&text, L"SERVICE_START_NAME", own->lpServiceStartName);
+	say_text(&text);
+	ExitProcess(0);
+}
+
+/* A word of a table's options, SERVICE_NO_CHANGE when it is not given. */
+static DWORD chosen(const struct Arguments *arguments, const WCHAR *name, const word *table)
+{
+	const WCHAR *const given = option(arguments, name);
+	struct Text text = {0};
+	if (!given)
+		return SERVICE_NO_CHANGE;
+	for (; table->name; ++table)
+		if (equal(given, table->option))
+			return table->value;
+	text_put(&text, L"ERROR:  Invalid ");
+	text_put(&text, name);
+	text_put(&text, L"= field\r\n");
+	say_text(&text);
+	ExitProcess(ERROR_INVALID_PARAMETER);
+	return 0;
+}
+
+/* Names parted by slashes as the list the system takes, with one zero more at its end. */
+static WCHAR *dependencies(const struct Arguments *arguments)
+{
+	const WCHAR *const given = option(arguments, L"depend");
+	if (!given)
+		return NULL;
+	WCHAR *const made = allocate((length(given) + 2) * sizeof(WCHAR));
+	for (DWORD index = 0; given[index]; ++index)
+		made[index] = given[index] == L'/' ? 0 : given[index];
+	return made;
+}
+
+static void create_or_change(const struct Arguments *arguments, const WCHAR *name, BOOL create)
+{
+	DWORD type = chosen(arguments, L"type", kinds), start = chosen(arguments, L"start", beginnings), severity = chosen(arguments, L"error", severities), tag = 0;
+	const WCHAR *const path = option(arguments, L"binPath"), *const group = option(arguments, L"group"), *const account = option(arguments, L"obj"),
+		*const shown = option(arguments, L"DisplayName"), *const password = option(arguments, L"password"), *const mark = option(arguments, L"tag"),
+		*const begins = option(arguments, L"start");
+	DWORD *const wanted = mark && equal(mark, L"yes") ? &tag : NULL;
+	WCHAR *const needs = dependencies(arguments);
+	SC_HANDLE service;
+	if (create && !path) {
+		say(L"DESCRIPTION:\r\n        Creates a service entry in the registry and Service Database.\r\n"
+			L"USAGE:\r\n        sc <server> create [service name] [binPath= ] <option1> <option2>...\r\n");
+		ExitProcess(ERROR_INVALID_COMMAND_LINE);
+	}
+	if (create) {
+		service = CreateServiceW(manager, name, shown, SERVICE_ALL_ACCESS, type == SERVICE_NO_CHANGE ? SERVICE_WIN32_OWN_PROCESS : type,
+			start == SERVICE_NO_CHANGE ? SERVICE_DEMAND_START : start, severity == SERVICE_NO_CHANGE ? SERVICE_ERROR_NORMAL : severity, path, group, wanted, needs,
+			account, password);
+		if (!service)
+			leave(L"CreateService", GetLastError());
+	} else {
+		service = open_service(name, SERVICE_CHANGE_CONFIG);
+		if (!ChangeServiceConfigW(service, type, start, severity, path, group, wanted, needs, account, password, shown))
+			leave(L"ChangeServiceConfig", GetLastError());
+	}
+	if (begins && start == SERVICE_AUTO_START) {
+		SERVICE_DELAYED_AUTO_START_INFO later = {equal(begins, L"delayed-auto")};
+		if (later.fDelayedAutostart || !create)
+			ChangeServiceConfig2W(service, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, &later);
+	}
+	leave(create ? L"CreateService" : L"ChangeServiceConfig", 0);
+}
