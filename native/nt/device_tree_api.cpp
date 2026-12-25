@@ -144,31 +144,6 @@ uint32_t give(ApiCall &call, const std::vector<uint8_t> &bytes, uint64_t buffer,
 	return success;
 }
 
-std::vector<uint8_t> characters(std::u16string_view value, bool wide)
-{
-	if (!wide) {
-		const auto narrow = to_utf8(value);
-		return {narrow.begin(), narrow.end()};
-	}
-	std::vector<uint8_t> bytes(value.size() * 2);
-	std::memcpy(bytes.data(), value.data(), bytes.size());
-	return bytes;
-}
-
-// Gives characters, the ends of texts among them, to a buffer of so many characters.
-uint32_t give_text(ApiCall &call, std::u16string_view value, bool wide, uint64_t buffer, uint32_t room)
-{
-	const auto bytes = characters(value, wide);
-	if (!buffer)
-		return invalid_pointer;
-	if (bytes.size() / (wide ? 2 : 1) > room)
-		return buffer_small;
-	call.write(buffer, bytes);
-	return success;
-}
-
-using Nodes = std::shared_ptr<DeviceNodes>;
-
 void register_nodes(ApiRegistry &registry, const Nodes &nodes, const std::string &end, uint32_t more, bool wide)
 {
 	registry.add("CM_Locate_DevNode" + end, 3 + more, [nodes, wide](ApiCall &call) {
@@ -310,7 +285,7 @@ void register_relations(ApiRegistry &registry, const Nodes &nodes, const std::st
 		const auto *device = nodes->find(*tree, call.u32(1));
 		if (call[0])
 			call.store<uint32_t>(call[0], device ? uint32_t(device->instance.size()) : 0);
-		call.ret(!call[0] ? invalid_pointer : device ? success : no_such_node);
+		call.ret(!device ? invalid_node : call[0] ? success : invalid_pointer);
 	});
 	registry.add("CM_Get_DevNode_Status" + end, 4 + more, [nodes](ApiCall &call) {
 		const auto tree = nodes->devices();
@@ -390,9 +365,11 @@ void register_properties(ApiRegistry &registry, const Nodes &nodes, const std::s
 
 }
 
-void register_device_tree_api(ApiRegistry &registry)
+void register_device_tree_api(ApiRegistry &registry, NativeRegistry &hive)
 {
 	const auto nodes = std::make_shared<DeviceNodes>();
+	register_device_settings_api(registry, hive, nodes);
+	register_device_resources_api(registry, nodes);
 	// The Ex forms name a computer in their last argument, which can only be this one.
 	for (const bool extended : {false, true}) {
 		const std::string end = extended ? "_Ex" : "";
