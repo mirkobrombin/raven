@@ -102,6 +102,53 @@ typedef struct
 	int atom_room;
 } atl_win_module;
 
+/* The start of the module that knows the program's instance. */
+typedef struct
+{
+	UINT size;
+	HINSTANCE instance;
+	HINSTANCE resources;
+} atl_base_module;
+
+/* A class of windows, over the one named by `base` when there is that. */
+typedef struct
+{
+	WNDCLASSEXW about;
+	const WCHAR *base;
+	WNDPROC under;
+	const WCHAR *cursor;
+	BOOL system_cursor;
+	ATOM atom;
+	WCHAR made_name[5 + 2 * sizeof(void *)];
+} atl_class_w;
+typedef struct
+{
+	WNDCLASSEXA about;
+	const char *base;
+	WNDPROC under;
+	const char *cursor;
+	BOOL system_cursor;
+	ATOM atom;
+	char made_name[5 + 2 * sizeof(void *)];
+} atl_class_a;
+
+/* A property of a control: one asked for by number, or with a size one that lies in the object itself. */
+typedef struct
+{
+	const WCHAR *name;
+	DISPID id;
+	const CLSID *page;
+	const IID *interface_id;
+	/* The atl.dll of Windows has a wide one. */
+#if ATL_VERSION == 0x0300
+	DWORD_PTR offset;
+#else
+	DWORD offset;
+#endif
+	DWORD size;
+	VARTYPE type;
+} atl_property;
+
 typedef struct atl_term_entry
 {
 	void (WINAPI *function)(DWORD_PTR);
@@ -116,6 +163,25 @@ typedef struct
 	atl_term_entry *terms;
 	CRITICAL_SECTION lock;
 } atl_module;
+
+/* The whole module of ATL 3. */
+typedef struct
+{
+	UINT size;
+	HINSTANCE instance, resources, type_library_module;
+	atl_object_entry *objects;
+	LONG locks;
+	HANDLE heap;
+	CRITICAL_SECTION static_lock, window_lock, object_lock;
+	DWORD build;
+	atl_create_data *windows;
+	BOOL destroy_heap;
+	GUID *version;
+	DWORD heap_mask;
+	HANDLE *heaps;
+	int heap_count;
+	atl_term_entry *terms;
+} atl_old_module;
 
 typedef struct
 {
@@ -167,6 +233,13 @@ extern const CLSID CLSID_Registrar;
 
 HRESULT atl_registrar_create(REFIID riid, void **out);
 HRESULT atl_delete_tree(HKEY parent, const WCHAR *name);
+ATOM atl_register_W(atl_class_w *info, HINSTANCE module, WNDPROC *over);
+ATOM atl_register_A(atl_class_a *info, HINSTANCE module, WNDPROC *over);
+HRESULT atl_register_library(HINSTANCE module, const WCHAR *index);
+HRESULT atl_unregister_library(HINSTANCE module, const WCHAR *index);
+HRESULT WINAPI AtlLoadTypeLib(HINSTANCE module, const WCHAR *index, BSTR *path, ITypeLib **out);
+HRESULT WINAPI AtlRegisterClassCategoriesHelper(REFCLSID clsid, const atl_category_entry *map, BOOL registering);
+HRESULT WINAPI AtlUpdateRegistryFromResourceD(HINSTANCE instance, const WCHAR *name, BOOL registering, const atl_replacement *map, atl_registrar *given);
 void *atl_alloc(SIZE_T size);
 void atl_free(void *block);
 
