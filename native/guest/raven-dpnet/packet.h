@@ -62,7 +62,3 @@ BOOL is_signed_well(line *self, BYTE sequence, const BYTE *bytes, DWORD size, DW
 /* The secrets change whenever the numbers begin again, by the first reliable payload of each round. */
 void remember_payload(secrets *self, BYTE sequence, const BYTE *bytes, DWORD size);
 void change_secret(secrets *self);
-
-/* ---- line.c ---- */
-
-void finish_line(line *self, HRESULT status);

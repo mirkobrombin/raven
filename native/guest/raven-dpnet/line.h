@@ -50,7 +50,8 @@ typedef struct {
 	BOOL modified;
 } secrets;
 
-typedef enum { LINE_CALLS, LINE_ANSWERS, LINE_OPEN, LINE_CUTS, LINE_ENDED } line_state;
+/* A line waits while an earlier one to the same machine still ends. */
+typedef enum { LINE_WAITS, LINE_CALLS, LINE_ANSWERS, LINE_OPEN, LINE_CUTS, LINE_ENDED } line_state;
 
 typedef struct line {
 	struct line *next;
@@ -86,8 +87,11 @@ typedef struct {
 
 /* ---- what the owner calls ---- */
 
-line *call_line(void *owner, const SOCKADDR_IN *there, DWORD signs, void *context);
+line *make_call(void *owner, const SOCKADDR_IN *there, DWORD signs, void *context);
+void begin_call(line *self);
 void drop_line(line *self);
+/* Ends it here, without a word to the other side. */
+void finish_line(line *self, HRESULT status);
 /* Takes over the message, whose bytes the owner frees after line_sent. */
 void send_on_line(line *self, sending *message, DWORD priority);
 /* Takes a message back that has not begun to leave; line_sent hears of it. */

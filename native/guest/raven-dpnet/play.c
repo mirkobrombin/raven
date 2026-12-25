@@ -372,7 +372,7 @@ HRESULT session_connect(session *self, const DPN_APPLICATION_DESC *about, IDirec
 		*handle = waits ? 0 : what->handle;
 	self->joins = what;
 	self->state = JOINS;
-	if (!new_link(self, &there, TO_HOST, 0))
+	if (!(self->joins_by = new_link(self, &there, TO_HOST, 0)))
 		join_failed(self, DPNERR_OUTOFMEMORY, NULL, 0);
 	return leave_operation(self, waits ? what : NULL);
 }

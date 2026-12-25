@@ -239,6 +239,7 @@ struct session {
 	DWORD moves_by;
 	/* Joining. */
 	operation *joins;
+	line *joins_by;
 	WCHAR *password;
 	BYTE *hello;
 	DWORD hello_size;
@@ -365,6 +366,8 @@ void hear_hello(session *self, line *from, const view *what);
 void hear_welcome(session *self, line *from, const view *what);
 void hear_thanks(session *self, line *from);
 void refuse(session *self, line *who, HRESULT why, const void *reply, DWORD size);
+/* FALSE for the line of an earlier try, which may still be there. */
+BOOL is_joining_by(const session *self, const line *by);
 /* The end of joining a session, one way or the other. */
 void join_failed(session *self, HRESULT why, const void *reply, DWORD size);
 void call_player(session *self, entry *one);
