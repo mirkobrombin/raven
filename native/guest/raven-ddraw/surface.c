@@ -426,3 +426,26 @@ static BOOL alike(const DDSURFACEDESC2 *a, const DDSURFACEDESC2 *like)
 		(!(like->dwFlags & DDSD_CAPS) || (a->ddsCaps.dwCaps & like->ddsCaps.dwCaps) == like->ddsCaps.dwCaps) &&
 		(!(like->dwFlags & DDSD_PIXELFORMAT) || same_format(&a->ddpfPixelFormat, &like->ddpfPixelFormat));
 }
+
+/* Hands a surface to a program's function, with a reference that is the program's from then on. */
+HRESULT tell_surface(surface *what, int version, void *context, LPDDENUMSURFACESCALLBACK7 tell)
+{
+	DDSURFACEDESC2 wide = what->about;
+	DDSURFACEDESC narrow = {0};
+	if (version >= FACE_4)
+		return tell(surface_face(what, version), &wide, context);
+	narrow_description(&wide, &narrow);
+	return tell(surface_face(what, version), (DDSURFACEDESC2 *)&narrow, context);
+}
+
+HRESULT each_surface(draw *owner, int version, DWORD flags, const DDSURFACEDESC2 *like, void *context, LPDDENUMSURFACESCALLBACK7 tell)
+{
+	surface *next;
+	for (surface *at = owner->surfaces; at; at = next) {
+		const BOOL match = flags & DDENUMSURFACES_ALL || (like && alike(&at->about, like) == !(flags & DDENUMSURFACES_NOMATCH));
+		next = at->next;
+		if (match && tell_surface(at, version, context, tell) == DDENUMRET_CANCEL)
+			break;
+	}
+	return DD_OK;
+}
