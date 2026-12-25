@@ -184,3 +184,79 @@ static D3DXHANDLE WINAPI base_parameter(ID3DXBaseEffect *iface, D3DXHANDLE handl
 		return index < self->parameter_count ? HANDLE(&self->parameters[index]) : NULL;
 	return parent && !parent->elements && index < parent->members ? HANDLE(&parent->children[index]) : NULL;
 }
+
+static D3DXHANDLE WINAPI base_parameter_by_name(ID3DXBaseEffect *iface, D3DXHANDLE handle, const char *name)
+{
+	const effect *const self = SELF(iface);
+	const parameter *const parent = find_parameter(self, handle);
+	if (!name)
+		return HANDLE(parent);
+	if (!handle)
+		return HANDLE(child_named(self->parameters, self->parameter_count, name));
+	return parent && !parent->elements ? HANDLE(child_named(parent->children, parent->members, name)) : NULL;
+}
+
+static D3DXHANDLE WINAPI base_parameter_by_semantic(ID3DXBaseEffect *iface, D3DXHANDLE handle, const char *semantic)
+{
+	const effect *const self = SELF(iface);
+	const parameter *const parent = find_parameter(self, handle);
+	const parameter *const list = handle ? parent && !parent->elements ? parent->children : NULL : self->parameters;
+	const UINT count = handle ? parent ? parent->members : 0 : self->parameter_count;
+	for (UINT index = 0; list && index < count; ++index)
+		if (semantic ? list[index].semantic && !lstrcmpiA(list[index].semantic, semantic) : !list[index].semantic)
+			return HANDLE(&list[index]);
+	return NULL;
+}
+
+static D3DXHANDLE WINAPI base_element(ID3DXBaseEffect *iface, D3DXHANDLE handle, UINT index)
+{
+	const effect *const self = SELF(iface);
+	const parameter *const own = find_parameter(self, handle);
+	if (!handle)
+		return index < self->parameter_count ? HANDLE(&self->parameters[index]) : NULL;
+	if (!own)
+		return NULL;
+	return own->elements ? index < own->elements ? HANDLE(&own->children[index]) : NULL : index ? NULL : HANDLE(own);
+}
+
+static D3DXHANDLE WINAPI base_technique(ID3DXBaseEffect *iface, UINT index)
+{
+	const effect *const self = SELF(iface);
+	return index < self->technique_count ? HANDLE(&self->techniques[index]) : NULL;
+}
+
+static D3DXHANDLE WINAPI base_technique_by_name(ID3DXBaseEffect *iface, const char *name)
+{
+	return HANDLE(find_technique(SELF(iface), name));
+}
+
+static D3DXHANDLE WINAPI base_pass(ID3DXBaseEffect *iface, D3DXHANDLE handle, UINT index)
+{
+	const effect_technique *const own = find_technique(SELF(iface), handle);
+	return own && index < own->pass_count ? HANDLE(&own->passes[index]) : NULL;
+}
+
+static D3DXHANDLE WINAPI base_pass_by_name(ID3DXBaseEffect *iface, D3DXHANDLE handle, const char *name)
+{
+	const effect_technique *const own = find_technique(SELF(iface), handle);
+	for (UINT index = 0; own && name && index < own->pass_count; ++index)
+		if (own->passes[index].name && !strcmp(own->passes[index].name, name))
+			return HANDLE(&own->passes[index]);
+	return NULL;
+}
+
+static D3DXHANDLE WINAPI base_annotation(ID3DXBaseEffect *iface, D3DXHANDLE handle, UINT index)
+{
+	parameter *list;
+	UINT count;
+	return annotations_of(SELF(iface), handle, &list, &count) && index < count ? HANDLE(&list[index]) : NULL;
+}
+
+static D3DXHANDLE WINAPI base_annotation_by_name(ID3DXBaseEffect *iface, D3DXHANDLE handle, const char *name)
+{
+	parameter *list;
+	UINT count;
+	return name && annotations_of(SELF(iface), handle, &list, &count) ? HANDLE(child_named(list, count, name)) : NULL;
+}
+
+/* ---- values ---- */
