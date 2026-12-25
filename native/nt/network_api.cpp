@@ -368,6 +368,99 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("IcmpSendEcho2", 11, [echo_later](ApiCall &call) { echo_later(call, 4); });
 	registry.add("IcmpSendEcho2Ex", 12, [echo_later](ApiCall &call) { echo_later(call, 5); });
+	// Icmp6SendEcho2(handle, event, routine, context, source, destination, data, size, options, reply, its size, time-out). The reply is an
+	// ICMPV6_ECHO_REPLY: the port, flow, address and scope of who answered, a status and the time, then the data.
+	const auto echo6 = [&context](ApiCall &call) {
+		constexpr size_t record = 36, status_at = 28, time_at = 32;
+		constexpr uint32_t address_family = 23, buffer_too_small = 11001, timed_out = 11010, unreachable = 11003, failure = 11050;
+		constexpr uint8_t request = 128, answer = 129;
+		const size_t size = uint16_t(call[7]), room = call.u32(10);
+		if (!context.objects.object_as<EchoFile>(call[0]))
+			return call.fail(6);
+		if (!call[5] || !call[9] || call.load<uint16_t>(call[5]) != address_family)
+			return call.fail(error_invalid_parameter);
+		if (room < record + size)
+			return call.fail(buffer_too_small);
+		// The two address structures differ only in the number of their family.
+		const auto given = call.read(call[5], sizeof(sockaddr_in6));
+		sockaddr_in6 target{};
+		std::memcpy(&target, given.data(), sizeof target);
+		target.sin6_family = AF_INET6;
+		target.sin6_port = 0;
+		if (!sandbox().network() && !IN6_IS_ADDR_LOOPBACK(&target.sin6_addr))
+			return call.fail(1231);  // ERROR_NETWORK_UNREACHABLE
+		const int descriptor = ::socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMPV6);
+		if (descriptor < 0)
+			return call.fail(5);
+		const std::unique_ptr<const int, void (*)(const int *)> closer(&descriptor, [](const int *open) { ::close(*open); });
+		const int hops = call[8] ? call.load<uint8_t>(call[8]) : 128;
+		if (hops)
+			::setsockopt(descriptor, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &hops, sizeof hops);
+		std::vector<uint8_t> packet{request, 0, 0, 0, 0, 0, 0, 1};
+		if (size) {
+			const auto data = call.read(call[6], size);
+			packet.insert(packet.end(), data.begin(), data.end());
+		}
+		uint32_t status = timed_out;
+		std::vector<uint8_t> data;
+		const auto begin = std::chrono::steady_clock::now(), end = begin + std::chrono::milliseconds(call.u32(11));
+		if (::sendto(descriptor, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr *>(&target), sizeof target) < 0)
+			status = errno == EHOSTUNREACH || errno == ENETUNREACH ? unreachable : failure;
+		while (status == timed_out) {
+			HostWait waiting;
+			if (!context.threads.wait_descriptor(descriptor, POLLIN, end))
+				break;
+			std::vector<uint8_t> received(65536);
+			socklen_t length = sizeof target;
+			const auto count = ::recvfrom(descriptor, received.data(), received.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&target), &length);
+			if (count >= 8 && received[0] == answer) {
+				status = 0;
+				data.assign(received.begin() + 8, received.begin() + count);
+			} else if (count < 0 && errno != EAGAIN) {
+				status = unreachable;
+			}
+		}
+		if (status)
+			return call.fail(status);
+		data.resize(std::min(data.size(), room - record));
+		const uint32_t elapsed = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count());
+		std::vector<uint8_t> bytes(record, 0);
+		std::memcpy(bytes.data() + 6, &target.sin6_addr, 16);
+		std::memcpy(bytes.data() + 22, &target.sin6_scope_id, 4);
+		std::memcpy(bytes.data() + status_at, &status, 4);
+		std::memcpy(bytes.data() + time_at, &elapsed, 4);
+		bytes.insert(bytes.end(), data.begin(), data.end());
+		call.write(call[9], bytes);
+		call.ret(1);
+	};
+	registry.add("Icmp6CreateFile", 0, [&registry](ApiCall &call) { registry.handler("IcmpCreateFile")(call); });
+	registry.add("Icmp6SendEcho2", 12, [&context, echo6, status_block](ApiCall &call) {
+		constexpr uint32_t first_echo_error = 11000, status_at = 28, error_io_pending = 997;
+		echo6(call);
+		const auto replies = call.result;
+		if ((!call[1] && !call[2]) || (!replies && call.last_error() < first_echo_error))
+			return;
+		if (!replies)
+			call.store<uint32_t>(call[9] + status_at, call.last_error());
+		if (!*status_block)
+			*status_block = context.allocator.allocate(16, true);
+		if (call[2])
+			context.threads.queue_apc(context.threads.current(), {call[2], 0, {call[3], *status_block, 0}});
+		else
+			context.objects.set_event(call[1], true);
+		call.fail(error_io_pending);
+	});
+	registry.add("Icmp6ParseReplies", 2, [](ApiCall &call) {
+		constexpr uint32_t record = 36, status_at = 28;
+		if (!call[0] || call.u32(1) < record) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (const auto status = call.load<uint32_t>(call[0] + status_at))
+			call.fail(status);
+		else
+			call.ret(1);
+	});
 	registry.add("IcmpParseReplies", 2, [](ApiCall &call) {
 		if (!call[0] || call.u32(1) < 28) {
 			call.fail(error_invalid_parameter);
