@@ -286,3 +286,68 @@ static void persistence(void)
 	note("get %x\n", get(&bag, NULL, properties, &shown, self));
 	note("%d %d %d %d %d\n", shown.number, shown.small, V_VT(kept), V_VT(kept + 1), V_VT(kept + 2));
 }
+
+static HRESULT WINAPI chained(void *self, REFIID iid, void **out, DWORD_PTR data)
+{
+	(void)self, (void)iid, (void)out;
+	note("chained %d\n", (int)data);
+	return data == 8 ? E_ACCESSDENIED : E_NOINTERFACE;
+}
+
+static void others(void)
+{
+	static const interface_entry faces[] = {{&IID_IDispatch, 0, (void *)1}, {NULL, 7, chained}, {&IID_IStream, 8, chained}, {&IID_IStorage, 9, chained}, {NULL, 0, NULL}};
+	HRESULT (WINAPI *const ask)(void *, const void *, REFIID, void **) = FIND("AtlInternalQueryInterface");
+	HRESULT (WINAPI *const error)(REFCLSID, const WCHAR *, DWORD, const WCHAR *, REFIID, HRESULT, HINSTANCE) = FIND("AtlSetErrorInfo");
+	DEVMODEA *(WINAPI *const narrow)(DEVMODEA *, const DEVMODEW *) = FIND("AtlDevModeW2A");
+	void *out = (void *)5;
+	note("unknown %x\n", ask(&shown, faces, &IID_IUnknown, &out));
+	note("same %d dispatch %x\n", out == &shown, ask(&shown, faces, &IID_IDispatch, &out));
+	note("stream %x\n", ask(&shown, faces, &IID_IStream, &out));
+	note("null %d storage %x\n", out == NULL, ask(&shown, faces, &IID_IStorage, &out));
+	note("moniker %x nowhere %x\n", ask(&shown, faces, &IID_IMoniker, &out), ask(&shown, faces, &IID_IUnknown, NULL));
+
+	IErrorInfo *info = NULL;
+	BSTR text = NULL;
+	DWORD help = 0;
+	GUID from;
+	note("error %x", error(&one, L"It went wrong", 12, L"C:\\help.hlp", &IID_IDispatch, 0, NULL));
+	note(" kept %x", GetErrorInfo(0, &info));
+	if (info) {
+		IErrorInfo_GetDescription(info, &text);
+		note(" [%S]", text ? text : L"none");
+		IErrorInfo_GetHelpContext(info, &help);
+		IErrorInfo_GetGUID(info, &from);
+		note(" %d %d", help, IsEqualGUID(&from, &IID_IDispatch));
+		IErrorInfo_GetSource(info, &text);
+		note(" [%S]", text ? text : L"none");
+		IErrorInfo_Release(info);
+	}
+	note(" given %x number %x\n", error(&one, L"No", 0, NULL, &IID_IDispatch, E_ACCESSDENIED, NULL), error(&one, (WCHAR *)77, 0, NULL, &IID_IDispatch, 0, GetModuleHandleW(NULL)));
+
+	static struct { DEVMODEW mode; BYTE extra[4]; } printer = {{L"A printer", 1, 2, sizeof(DEVMODEW), 4, DM_ORIENTATION}, {9, 8, 7, 6}};
+	static struct { DEVMODEA mode; BYTE extra[4]; } made;
+	printer.mode.dmOrientation = DMORIENT_LANDSCAPE;
+	lstrcpyW(printer.mode.dmFormName, L"A4");
+	printer.mode.dmPelsWidth = 1234;
+	note("mode %d", narrow(&made.mode, &printer.mode) == &made.mode);
+	note(" [%s] [%s] %d %d %d", (char *)made.mode.dmDeviceName, (char *)made.mode.dmFormName, made.mode.dmSize == sizeof(DEVMODEA), made.mode.dmDriverExtra, made.mode.dmOrientation);
+	note(" %d extra %d %d\n", made.mode.dmPelsWidth, made.extra[0], made.extra[3]);
+}
+
+int raven_entry(void)
+{
+	CoInitialize(NULL);
+	library = LoadLibraryW(L"atl.dll");
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	note("library %d\n", library != NULL);
+	modules();
+	windows();
+	persistence();
+	others();
+	measured_end();
+	return 0;
+}
