@@ -451,3 +451,86 @@ inline size_t raven_key(wchar_t *to, wchar_t *to_last, const wchar_t *first, con
 {
 	return raven_wide_key(to, to_last, first, last);
 }
+
+template <class E>
+class EXPORT collate : public locale::facet {
+public:
+	typedef basic_string<E> text;
+	static locale::id id;
+	explicit collate(size_t references = 0) : facet(references) { how_ = ::_Getcoll(); }
+	collate(const _Locinfo &from, size_t references = 0) : facet(references) { _Init(from); }
+	int compare(const E *first, const E *last, const E *other, const E *other_last) const { return do_compare(first, last, other, other_last); }
+	text transform(const E *first, const E *last) const { return do_transform(first, last); }
+	long hash(const E *first, const E *last) const { return do_hash(first, last); }
+	static size_t __cdecl _Getcat() { return locale::collate; }
+	virtual ~collate() {}
+
+protected:
+	void _Init(const _Locinfo &from) { how_ = from._Getcoll(); }
+	virtual int do_compare(const E *first, const E *last, const E *other, const E *other_last) const
+	{
+		const int order = raven_order(first, last, other, other_last, &how_);
+		return order < 0 ? -1 : order != 0;
+	}
+	virtual text do_transform(const E *first, const E *last) const
+	{
+		text made;
+		for (size_t count = last - first; count;) {
+			made.resize(count);
+			E *const to = made.begin();
+			count = raven_key(to, to + made.size(), first, last, &how_);
+			if (count <= made.size()) {
+				made.erase(count);
+				break;
+			}
+		}
+		return made;
+	}
+	virtual long do_hash(const E *first, const E *last) const
+	{
+		unsigned long value = 0;
+		for (; first != last; ++first)
+			value = (value << 8 | value >> 24) + *first;
+		return long(value);
+	}
+
+private:
+	_Collvec how_;
+};
+
+class EXPORT messages_base : public locale::facet {
+public:
+	typedef int catalog;
+	explicit messages_base(size_t references = 0) : facet(references) {}
+	~messages_base() {}
+};
+
+template <class E>
+class EXPORT messages : public messages_base {
+public:
+	typedef basic_string<E> text;
+	static locale::id id;
+	explicit messages(size_t references = 0) : messages_base(references) { raven_name("no", "yes"); }
+	messages(const _Locinfo &from, size_t references = 0) : messages_base(references) { _Init(from); }
+	int open(const string &name, const locale &where) const { return do_open(name, where); }
+	text get(int catalog, int set, int message, const text &other) const { return do_get(catalog, set, message, other); }
+	void close(int catalog) const { do_close(catalog); }
+	static size_t __cdecl _Getcat() { return locale::messages; }
+	virtual ~messages()
+	{
+		operator delete(no_);
+		operator delete(yes_);
+	}
+
+protected:
+	void _Init(const _Locinfo &from) { raven_name(from._Getno(), from._Getyes()); }
+	virtual int do_open(const string &, const locale &) const { return -1; }
+	virtual text do_get(int, int, int, const text &other) const { return other; }
+	virtual void do_close(int) const {}
+
+private:
+	void raven_name(const char *no, const char *yes);
+	E *no_, *yes_;
+};
+
+}
