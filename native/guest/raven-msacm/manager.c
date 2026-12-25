@@ -91,3 +91,91 @@ open_driver *driver_of(HACMDRIVER handle)
 				return each;
 	return NULL;
 }
+
+driver_id *id_of_either(HACMDRIVER handle)
+{
+	const open_driver *const driver = driver_of(handle);
+	return driver ? driver->id : id_of((HACMDRIVERID)handle);
+}
+
+static LRESULT call(driver_id *id, DWORD_PTR instance, UINT message, LPARAM first, LPARAM second)
+{
+	return id->function(instance, (HDRVR)id, message, first, second);
+}
+
+LRESULT ask_driver(driver_id *id, UINT message, const void *first, LPARAM second)
+{
+	return id->function ? call(id, id->own, message, (LPARAM)first, second) : MMSYSERR_NOTSUPPORTED;
+}
+
+static DWORD_PTR open_with(driver_id *id, DWORD_PTR own)
+{
+	acm_open_descriptor about = {sizeof about, ACMDRIVERDETAILS_FCCTYPE_AUDIOCODEC, 0, acmGetVersion(), 0, 0, L"Drivers32", id->library, 0};
+	return (DWORD_PTR)call(id, own, DRV_OPEN, 0, (LPARAM)&about);
+}
+
+/* Loads a driver when it is needed first, and keeps what it says of itself. */
+BOOL driver_ready(driver_id *id)
+{
+	ACMDRIVERDETAILSW details;
+	if (id->loaded)
+		return TRUE;
+	if (id->failed)
+		return FALSE;
+	id->failed = TRUE;
+	if (!id->function) {
+		if (id->window)
+			return FALSE;
+		id->module = LoadLibraryW(id->library);
+		id->function = id->module ? (driver_function)(void *)GetProcAddress(id->module, "DriverProc") : NULL;
+	}
+	if (!id->function || !call(id, 0, DRV_LOAD, 0, 0))
+		return FALSE;
+	call(id, 0, DRV_ENABLE, 0, 0);
+	if (!(id->own = open_with(id, 0)))
+		return FALSE;
+	memset(&details, 0, sizeof details);
+	details.cbStruct = sizeof details;
+	if (ask_driver(id, ACMDM_DRIVER_DETAILS, &details, 0))
+		return FALSE;
+	/* A driver has to know the formats it says it has. */
+	for (DWORD index = 0; index < details.cFormatTags; ++index) {
+		ACMFORMATTAGDETAILSW about;
+		memset(&about, 0, sizeof about);
+		about.cbStruct = sizeof about, about.dwFormatTagIndex = index;
+		if (ask_driver(id, ACMDM_FORMATTAG_DETAILS, &about, ACM_FORMATTAGDETAILSF_INDEX))
+			return FALSE;
+	}
+	id->support = details.fdwSupport & ~(ACMDRIVERDETAILS_SUPPORTF_LOCAL | ACMDRIVERDETAILS_SUPPORTF_DISABLED);
+	id->tags = details.cFormatTags;
+	id->filters = details.cFilterTags;
+	id->failed = FALSE;
+	id->loaded = TRUE;
+	return TRUE;
+}
+
+BOOL knows_tag(driver_id *id, DWORD tag)
+{
+	ACMFORMATTAGDETAILSW about;
+	memset(&about, 0, sizeof about);
+	about.cbStruct = sizeof about, about.dwFormatTag = tag;
+	return !ask_driver(id, ACMDM_FORMATTAG_DETAILS, &about, ACM_FORMATTAGDETAILSF_FORMATTAG);
+}
+
+MMRESULT open_instance(driver_id *id, open_driver **out)
+{
+	open_driver *const made = ALLOC(sizeof *made);
+	*out = NULL;
+	if (!made)
+		return MMSYSERR_NOMEM;
+	made->kind = KIND_DRIVER;
+	made->id = id;
+	if (!(made->instance = open_with(id, id->own))) {
+		FREE(made);
+		return MMSYSERR_ERROR;
+	}
+	made->next = id->opened;
+	id->opened = made;
+	*out = made;
+	return MMSYSERR_NOERROR;
+}
