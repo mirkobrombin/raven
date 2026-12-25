@@ -187,3 +187,58 @@ typedef struct {
 	/* A column of a rowset about columns or schemas has an identity of OLE DB's own. */
 	const DBID *id;
 } column;
+
+DBTYPE type_of_sql(SQLSMALLINT type, BOOL unsigned_value);
+void sql_of_type(DBTYPE type, SQLSMALLINT *c_type, SQLSMALLINT *sql_type);
+HRESULT read_columns(statement *from, column **out, int *count);
+void free_columns(column *columns, int count);
+WCHAR *copy_text(const WCHAR *text);
+HRESULT column_info(const column *columns, int count, DBORDINAL *out_count, DBCOLUMNINFO **out, OLECHAR **texts);
+HRESULT map_columns(const column *columns, int count, DBORDINAL id_count, const DBID *ids, DBORDINAL *out);
+
+/* rowset.c */
+typedef struct {
+	DBTYPE type;
+	const WCHAR *text;
+	LONG number;
+	BOOL null;
+} cell;
+
+typedef struct rowset rowset;
+
+/* A rowset takes over the columns. It reads the rows of `from`, or has those that are added to it when there is no statement. */
+HRESULT create_rowset(session *owner, IUnknown *maker, statement *from, column *columns, int count, const bag *values, rowset **out);
+HRESULT rowset_append(rowset *self, const cell *cells);
+HRESULT rowset_query(rowset *self, REFIID riid, void **out);
+ULONG rowset_drop(rowset *self);
+HRESULT statement_rowset(session *owner, IUnknown *maker, statement *from, const bag *values, REFIID riid, IUnknown **out);
+
+/* parameter.c: what a consumer or the driver says of the parameters of a command, and the values that go into them. */
+typedef struct {
+	WCHAR *name;
+	DBTYPE type;
+	DBPARAMFLAGS flags;
+	DBLENGTH size;
+	BYTE precision, scale;
+	BOOL known;
+} declaration;
+
+typedef struct {
+	declaration *items;
+	int count;
+} declaration_list;
+
+void clear_declarations(declaration_list *list);
+HRESULT declare_parameters(declaration_list *list, DB_UPARAMS count, const DB_UPARAMS *ordinals, const DBPARAMBINDINFO *infos);
+/* Asks the driver for the parameters of a prepared statement. */
+HRESULT derive_parameters(declaration_list *list, statement *from);
+HRESULT describe_parameters(const declaration_list *list, DB_UPARAMS *count, DBPARAMINFO **out, OLECHAR **names);
+HRESULT bind_parameters(statement *self, const declaration_list *list, const accessor *wanted, void *data);
+
+/* command.c, results.c, schema.c */
+HRESULT create_command(session *owner, REFIID riid, IUnknown **out);
+HRESULT create_results(session *owner, IUnknown *maker, statement *from, const bag *values, REFIID riid, IUnknown **out);
+HRESULT open_schema(session *owner, REFGUID schema, ULONG count, const VARIANT *restrictions, REFIID riid, IUnknown **out);
+HRESULT list_schemas(ULONG *count, GUID **schemas, ULONG **restrictions);
+
+#endif
