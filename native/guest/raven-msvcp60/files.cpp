@@ -180,3 +180,69 @@ bool __cdecl ios_base::sync_with_stdio(bool with)
 	_Sync = with;
 	return before;
 }
+
+/* The standard streams, in the order they start in: each file before the streams on it. */
+template <class E>
+struct raven_files {
+	basic_filebuf<E> input, output, errors, log;
+	raven_files() : input(standard<E>(0)), output(standard<E>(1)), errors(standard<E>(2)), log(standard<E>(2)) {}
+};
+static raven_files<char> files;
+static raven_files<wchar_t> wide_files;
+
+basic_istream<char> cin(&files.input, true);
+basic_ostream<char> cout(&files.output, true), cerr(&files.errors, true), clog(&files.log, true);
+basic_istream<wchar_t> wcin(&wide_files.input, true);
+basic_ostream<wchar_t> wcout(&wide_files.output, true), wcerr(&wide_files.errors, true), wclog(&wide_files.log, true);
+
+int ios_base::Init::_Init_cnt = -1;
+
+/* Each part of a program that uses the streams has one of these. */
+ios_base::Init::Init()
+{
+	_Lockit lock;
+	if (_Init_cnt++ >= 0)
+		return;
+	cin.tie(&cout);
+	cerr.setf(ios_base::unitbuf);
+	++_Init_cnt;
+}
+
+ios_base::Init::~Init()
+{
+	_Lockit lock;
+	if (--_Init_cnt)
+		return;
+	cout.flush();
+	cerr.flush();
+	clog.flush();
+}
+
+class EXPORT _Winit {
+public:
+	_Winit()
+	{
+		_Lockit lock;
+		if (_Init_cnt++ >= 0)
+			return;
+		wcin.tie(&wcout);
+		wcerr.setf(ios_base::unitbuf);
+		++_Init_cnt;
+	}
+	~_Winit()
+	{
+		_Lockit lock;
+		if (--_Init_cnt)
+			return;
+		wcout.flush();
+		wcerr.flush();
+		wclog.flush();
+	}
+	_Winit &operator=(const _Winit &) = default;
+
+private:
+	static int _Init_cnt;
+};
+int _Winit::_Init_cnt = -1;
+
+}
