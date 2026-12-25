@@ -353,3 +353,100 @@ static HRESULT WINAPI list_AddErrorRecord(IErrorRecords *face, ERRORINFO *info, 
 	++self->count;
 	return S_OK;
 }
+
+static HRESULT WINAPI list_GetBasicErrorInfo(IErrorRecords *face, ULONG index, ERRORINFO *out)
+{
+	const errors *const self = CONTAINING_RECORD(face, errors, list);
+	if (!out)
+		return E_INVALIDARG;
+	if (index >= self->count)
+		return DB_E_BADRECORDNUM;
+	*out = self->records[index].info;
+	return S_OK;
+}
+
+static HRESULT WINAPI list_GetCustomErrorObject(IErrorRecords *face, ULONG index, REFIID riid, IUnknown **out)
+{
+	const errors *const self = CONTAINING_RECORD(face, errors, list);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (index >= self->count)
+		return DB_E_BADRECORDNUM;
+	return self->records[index].custom ? IUnknown_QueryInterface(self->records[index].custom, riid, (void **)out) : S_OK;
+}
+
+static HRESULT WINAPI list_GetErrorInfo(IErrorRecords *face, ULONG index, LCID locale, IErrorInfo **out)
+{
+	errors *const self = CONTAINING_RECORD(face, errors, list);
+	single *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (index >= self->count)
+		return DB_E_BADRECORDNUM;
+	if (!(made = allocate(sizeof *made)))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &single_methods;
+	made->references = 1;
+	made->owner = self;
+	made->index = index;
+	made->locale = locale;
+	IErrorInfo_AddRef(&self->face);
+	*out = &made->face;
+	return S_OK;
+}
+
+static HRESULT WINAPI list_GetErrorParameters(IErrorRecords *face, ULONG index, DISPPARAMS *out)
+{
+	const errors *const self = CONTAINING_RECORD(face, errors, list);
+	if (!out)
+		return E_INVALIDARG;
+	return index < self->count ? copy_parameters(&self->records[index].parameters, out) : DB_E_BADRECORDNUM;
+}
+
+static HRESULT WINAPI list_GetRecordCount(IErrorRecords *face, ULONG *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = CONTAINING_RECORD(face, errors, list)->count;
+	return S_OK;
+}
+
+static IErrorRecordsVtbl list_methods = {list_QueryInterface, list_AddRef, list_Release, list_AddErrorRecord, list_GetBasicErrorInfo,
+	list_GetCustomErrorObject, list_GetErrorInfo, list_GetErrorParameters, list_GetRecordCount};
+
+HRESULT create_errors(IUnknown *outer, REFIID riid, void **out)
+{
+	errors *self;
+	HRESULT status;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (!(self = allocate(sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &errors_methods;
+	self->list.lpVtbl = &list_methods;
+	self->references = 1;
+	InterlockedIncrement(&objects);
+	status = errors_QueryInterface(&self->face, riid, out);
+	errors_Release(&self->face);
+	return status;
+}
+
+HRESULT report(HRESULT status, REFIID iid, const WCHAR *text)
+{
+	ICreateErrorInfo *made;
+	IErrorInfo *info;
+	if (SUCCEEDED(CreateErrorInfo(&made))) {
+		ICreateErrorInfo_SetGUID(made, iid);
+		ICreateErrorInfo_SetSource(made, (WCHAR *)L"Microsoft Data Link Library");
+		ICreateErrorInfo_SetDescription(made, (WCHAR *)(text ? text : describe(status) ? describe(status) : L""));
+		if (SUCCEEDED(ICreateErrorInfo_QueryInterface(made, &IID_IErrorInfo, (void **)&info))) {
+			SetErrorInfo(0, info);
+			IErrorInfo_Release(info);
+		}
+		ICreateErrorInfo_Release(made);
+	}
+	return status;
+}
