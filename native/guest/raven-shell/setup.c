@@ -92,3 +92,39 @@ static INT_PTR CALLBACK setup_proc(HWND window, UINT message, WPARAM wparam, LPA
 	}
 	return FALSE;
 }
+
+static void lay_out(Template *made)
+{
+	const DWORD list = CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP | WS_GROUP;
+	template_begin(made, L"Print Setup", 288, 178);
+	template_item(made, CLASS_BUTTON, L"Printer", grp1, BS_GROUPBOX | WS_GROUP, 8, 4, 272, 72);
+	template_item(made, CLASS_STATIC, L"&Name:", stc6, SS_LEFT, 16, 20, 36, 8);
+	template_item(made, CLASS_COMBOBOX, L"", PRINTERS, list | CBS_SORT, 52, 18, 220, 120);
+	template_item(made, CLASS_STATIC, L"Type:", stc7, SS_LEFT, 16, 38, 36, 8);
+	template_item(made, CLASS_STATIC, L"", stc11, SS_LEFTNOWORDWRAP | SS_NOPREFIX, 52, 38, 220, 8);
+	template_item(made, CLASS_STATIC, L"Where:", stc8, SS_LEFT, 16, 50, 36, 8);
+	template_item(made, CLASS_STATIC, L"", stc14, SS_LEFTNOWORDWRAP | SS_NOPREFIX, 52, 50, 220, 8);
+	template_item(made, CLASS_STATIC, L"Comment:", stc9, SS_LEFT, 16, 62, 36, 8);
+	template_item(made, CLASS_STATIC, L"", stc13, SS_LEFTNOWORDWRAP | SS_NOPREFIX, 52, 62, 220, 8);
+	template_item(made, CLASS_BUTTON, L"Paper", grp2, BS_GROUPBOX | WS_GROUP, 8, 82, 164, 68);
+	template_item(made, CLASS_STATIC, L"Si&ze:", stc2, SS_LEFT, 16, 98, 32, 8);
+	template_item(made, CLASS_COMBOBOX, L"", PAPERS, list, 52, 96, 112, 120);
+	template_item(made, CLASS_STATIC, L"&Source:", stc3, SS_LEFT, 16, 116, 32, 8);
+	template_item(made, CLASS_COMBOBOX, L"", TRAYS, list, 52, 114, 112, 120);
+	template_item(made, CLASS_BUTTON, L"On &both sides", BOTH_SIDES, BS_AUTOCHECKBOX | WS_TABSTOP | WS_GROUP, 16, 134, 68, 10);
+	template_item(made, CLASS_BUTTON, L"In &color", IN_COLOR, BS_AUTOCHECKBOX | WS_TABSTOP, 92, 134, 72, 10);
+	template_item(made, CLASS_BUTTON, L"Orientation", grp3, BS_GROUPBOX | WS_GROUP, 180, 82, 100, 68);
+	template_item(made, CLASS_BUTTON, L"P&ortrait", PORTRAIT, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 190, 100, 80, 10);
+	template_item(made, CLASS_BUTTON, L"L&andscape", LANDSCAPE, BS_AUTORADIOBUTTON, 190, 118, 80, 10);
+	template_item(made, CLASS_BUTTON, L"&Help", pshHelp, BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 8, 158, 50, 14);
+	template_item(made, CLASS_BUTTON, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 176, 158, 50, 14);
+	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 230, 158, 50, 14);
+}
+
+INT_PTR show_setup(Setup *setup, HWND parent)
+{
+	Template made;
+	if (!setup->shown)
+		lay_out(&made);
+	return DialogBoxIndirectParamW(GetModuleHandleW(NULL), setup->shown ? setup->shown : (const DLGTEMPLATE *)made.words, parent, setup_proc, (LPARAM)setup);
+}
