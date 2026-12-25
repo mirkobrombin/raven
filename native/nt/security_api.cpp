@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -20,6 +21,15 @@ namespace raven {
 
 namespace {
 
+constexpr uint32_t maximum_allowed = 0x02000000;
+
+// A node of the tree of object types an access check goes over, with what the entries met so far said of it.
+struct TypeNode {
+	uint16_t level = 0;
+	std::vector<uint8_t> type;
+	uint32_t granted = 0, denied = 0;
+};
+
 constexpr uint16_t owner_defaulted = 0x1, group_defaulted = 0x2, dacl_present = 0x4, dacl_defaulted = 0x8, sacl_present = 0x10, sacl_defaulted = 0x20;
 constexpr size_t acl_header = 8;
 
@@ -28,6 +38,17 @@ constexpr size_t acl_header = 8;
 struct Layout {
 	size_t size, owner, group, sacl, dacl;
 };
+
+// A TRUSTEE of one party: no multiple trustee, the form, the type nobody told, then what names it.
+void write_trustee(ApiCall &call, uint64_t address, uint32_t form, uint64_t name, uint32_t type = 0)
+{
+	const size_t width = call.pointer_width();
+	std::vector<uint8_t> trustee(width == 4 ? 20 : 32);
+	std::memcpy(trustee.data() + width + 4, &form, 4);
+	std::memcpy(trustee.data() + width + 8, &type, 4);
+	std::memcpy(trustee.data() + (width == 4 ? 16 : 24), &name, width);
+	call.write(address, trustee);
+}
 
 Layout layout_of(const ApiCall &call)
 {
@@ -653,23 +674,20 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		mask &= ~0xf0000000U;
 		call.store<uint32_t>(call[0], mask);
 	});
+	// The rights a mask of generic ones stands for.
+	const auto specific_rights = [](ApiCall &call, uint32_t wanted, uint64_t mapping_at) {
+		uint32_t mapping[4];
+		std::memcpy(mapping, call.read(mapping_at, sizeof(mapping)).data(), sizeof(mapping));
+		for (size_t index = 0; index < 4; ++index)
+			if (wanted & (0x80000000U >> index))
+				wanted |= mapping[index];
+		return wanted & ~0xf0000000U;
+	};
 	// The access a descriptor grants to the token's account: the entries of its list in order, allow entries adding rights and deny entries
-	// refusing them, for the account, its group, the users of the machine and everyone.
-	registry.add("AccessCheck", 8, [&objects](ApiCall &call) {
-		if (!objects.object_as<AccessToken>(call[1]) || !call[0] || !call[6] || !call[7]) {
-			call.fail(call[0] && call[6] && call[7] ? 6 : 87);
-			return;
-		}
-		uint32_t wanted = call.u32(2);
-		const auto mapping = call.read(call[3], 16);
-		uint32_t specific[4];
-		std::memcpy(specific, mapping.data(), 16);
-		if (wanted & 0x80000000U) wanted |= specific[0];
-		if (wanted & 0x40000000U) wanted |= specific[1];
-		if (wanted & 0x20000000U) wanted |= specific[2];
-		if (wanted & 0x10000000U) wanted |= specific[3];
-		wanted &= ~0xf0000000U;
-		const uint64_t descriptor = call[0];
+	// refusing them, for the account, its group, the users of the machine and everyone. An entry for a type of object counts for that node
+	// of the tree of types and those below it; a right refused below is refused above, and one granted to all of a node's children is
+	// granted to the node.
+	const auto access_to = [](ApiCall &call, uint64_t descriptor, uint32_t wanted, std::vector<TypeNode> nodes) {
 		const uint16_t control = call.load<uint16_t>(descriptor + 2);
 		uint64_t acl = 0;
 		if (control & dacl_present) {
