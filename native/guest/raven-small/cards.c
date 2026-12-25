@@ -182,3 +182,22 @@ EXPORT BOOL WINAPI cdtDraw(HDC dc, int x, int y, int card, int mode, DWORD color
 {
 	return cdtDrawExt(dc, x, y, WIDTH, HEIGHT, card, mode, color);
 }
+
+/* The backs here do not move. */
+EXPORT BOOL WINAPI cdtAnimate(HDC dc, int back, int x, int y, int frame) { return FALSE; }
+
+EXPORT BOOL WINAPI cdtInit(int *width, int *height)
+{
+	*width = WIDTH;
+	*height = HEIGHT;
+	return TRUE;
+}
+
+EXPORT void WINAPI cdtTerm(void) {}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
