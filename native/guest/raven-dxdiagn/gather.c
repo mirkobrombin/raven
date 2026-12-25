@@ -175,3 +175,94 @@ static void put_from_bag(node *made, IPropertyBag *bag, const WCHAR *from, const
 	put_text(made, name, SUCCEEDED(IPropertyBag_Read(bag, from, &value, NULL)) && value.vt == VT_BSTR ? value.bstrVal : L"");
 	VariantClear(&value);
 }
+
+static void gather_category(node *self, ICreateDevEnum *devices, const GUID *category, const WCHAR *title)
+{
+	IEnumMoniker *all;
+	IMoniker *one;
+	WCHAR text[64];
+	StringFromGUID2(category, text, ARRAYSIZE(text));
+	if (ICreateDevEnum_CreateClassEnumerator(devices, category, &all, 0) != S_OK)
+		return;
+	while (IEnumMoniker_Next(all, 1, &one, NULL) == S_OK) {
+		IPropertyBag *bag;
+		if (SUCCEEDED(IMoniker_BindToStorage(one, NULL, NULL, &IID_IPropertyBag, (void **)&bag))) {
+			node *const made = node_numbered(self);
+			put_from_bag(made, bag, L"FriendlyName", L"szName");
+			put_from_bag(made, bag, L"CLSID", L"ClsidFilter");
+			put_text(made, L"szCatName", title);
+			put_text(made, L"ClsidCat", text);
+			put_number(made, L"dwInputs", 0);
+			put_number(made, L"dwOutputs", 0);
+			put_number(made, L"dwMerit", MERIT_NORMAL);
+			put_text(made, L"szFileName", L"quartz.dll");
+			put_text(made, L"szFileVersion", L"");
+			IPropertyBag_Release(bag);
+		}
+		IMoniker_Release(one);
+	}
+	IEnumMoniker_Release(all);
+}
+
+static void gather_filters(node *self)
+{
+	ICreateDevEnum *devices;
+	if (FAILED(CoCreateInstance(&CLSID_SystemDeviceEnum, NULL, CLSCTX_INPROC_SERVER, &IID_ICreateDevEnum, (void **)&devices)))
+		return;
+	gather_category(self, devices, &CLSID_LegacyAmFilterCategory, L"DirectShow Filters");
+	gather_category(self, devices, &CLSID_AudioRendererCategory, L"Audio Renderers");
+	gather_category(self, devices, &CLSID_AudioInputDeviceCategory, L"Audio Capture Sources");
+	gather_category(self, devices, &CLSID_VideoInputDeviceCategory, L"Video Capture Sources");
+	ICreateDevEnum_Release(devices);
+}
+
+/* ---- drives ---- */
+
+static void gather_drives(node *self)
+{
+	const DWORD drives = GetLogicalDrives();
+	int letter;
+	for (letter = 0; letter < 26; ++letter) {
+		WCHAR path[] = {(WCHAR)('A' + letter), ':', '\\', 0}, name[] = {(WCHAR)('A' + letter), ':', 0}, system[32] = L"", text[64];
+		ULARGE_INTEGER left = {.QuadPart = 0}, whole = {.QuadPart = 0};
+		node *made;
+		if (!(drives >> letter & 1))
+			continue;
+		made = node_numbered(self);
+		GetDiskFreeSpaceExW(path, NULL, &whole, &left);
+		GetVolumeInformationW(path, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system));
+		put_text(made, L"szDriveLetter", name);
+		put_text(made, L"szFileSystem", system);
+		wsprintfW(text, L"%lu.%lu GB", (DWORD)(left.QuadPart / MEGABYTE / 1024), (DWORD)(left.QuadPart / MEGABYTE % 1024 * 10 / 1024));
+		put_text(made, L"szFreeSpace", text);
+		wsprintfW(text, L"%lu.%lu GB", (DWORD)(whole.QuadPart / MEGABYTE / 1024), (DWORD)(whole.QuadPart / MEGABYTE % 1024 * 10 / 1024));
+		put_text(made, L"szMaxSpace", text);
+		put_number(made, L"dwFreeSpaceLow", left.LowPart);
+		put_number(made, L"dwFreeSpaceHigh", left.HighPart);
+		put_number(made, L"dwMaxSpaceLow", whole.LowPart);
+		put_number(made, L"dwMaxSpaceHigh", whole.HighPart);
+		put_text(made, L"szPNPDeviceID", L"");
+		put_number(made, L"dwHardDriveIndex", 0);
+		put_text(made, L"szModel", L"");
+	}
+}
+
+/* DirectMusic, DirectInput, DirectPlay and the system's devices have branches of their own without anything told below them. */
+static void gather_nothing(node *self) {}
+
+void gather(node *root)
+{
+	static const struct {
+		const WCHAR *name;
+		void (*fill)(node *self);
+	} branches[] = {{L"DxDiag_SystemInfo", gather_system}, {L"DxDiag_DisplayDevices", gather_displays}, {L"DxDiag_DirectSound", gather_sound},
+		{L"DxDiag_DirectMusic", gather_nothing}, {L"DxDiag_DirectInput", gather_nothing}, {L"DxDiag_DirectPlay", gather_nothing},
+		{L"DxDiag_SystemDevices", gather_nothing}, {L"DxDiag_DirectXFiles", gather_files}, {L"DxDiag_DirectShowFilters", gather_filters},
+		{L"DxDiag_LogicalDisks", gather_drives}};
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(branches); ++index) {
+		node *const made = node_child(root, branches[index].name);
+		if (made)
+			branches[index].fill(made);
+	}
+}
