@@ -93,3 +93,101 @@ EXPORT HRESULT WINAPI MoCreateMediaType(DMO_MEDIA_TYPE **out, DWORD format)
 	}
 	return status;
 }
+
+EXPORT HRESULT WINAPI MoDeleteMediaType(DMO_MEDIA_TYPE *type)
+{
+	if (!type)
+		return E_POINTER;
+	MoFreeMediaType(type);
+	CoTaskMemFree(type);
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI MoDuplicateMediaType(DMO_MEDIA_TYPE **out, const DMO_MEDIA_TYPE *from)
+{
+	HRESULT status;
+	if (!out || !from)
+		return E_POINTER;
+	if (!(*out = CoTaskMemAlloc(sizeof **out)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = MoCopyMediaType(*out, from))) {
+		CoTaskMemFree(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+static LSTATUS put_types(HKEY key, const WCHAR *name, const DMO_PARTIAL_MEDIATYPE *types, DWORD count)
+{
+	return count && types ? RegSetValueExW(key, name, 0, REG_BINARY, (const BYTE *)types, count * sizeof *types) : ERROR_SUCCESS;
+}
+
+EXPORT HRESULT WINAPI DMORegister(LPCWSTR name, REFCLSID object, REFGUID category, DWORD flags, DWORD inputs, const DMO_PARTIAL_MEDIATYPE *input,
+	DWORD outputs, const DMO_PARTIAL_MEDIATYPE *output)
+{
+	WCHAR path[192] = OBJECTS L"\\", text[GUID_TEXT];
+	HKEY key;
+	LSTATUS status;
+	if (!name || !object || !category || IsEqualGUID(category, &GUID_NULL))
+		return E_INVALIDARG;
+	text_of(object, text);
+	lstrcatW(path, text);
+	if ((status = RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL)))
+		return HRESULT_FROM_WIN32(status);
+	status = RegSetValueExW(key, NULL, 0, REG_SZ, (const BYTE *)name, (lstrlenW(name) + 1) * sizeof(WCHAR));
+	if (!status && (flags & DMO_REGISTERF_IS_KEYED))
+		status = RegSetValueExW(key, L"Keyed", 0, REG_SZ, (const BYTE *)L"", sizeof(WCHAR));
+	if (!status)
+		status = put_types(key, L"InputTypes", input, inputs);
+	if (!status)
+		status = put_types(key, L"OutputTypes", output, outputs);
+	RegCloseKey(key);
+	if (status)
+		return HRESULT_FROM_WIN32(status);
+	lstrcpyW(path, CATEGORIES L"\\");
+	{
+		WCHAR group[GUID_TEXT];
+		text_of(category, group);
+		lstrcatW(path, group);
+	}
+	lstrcatW(path, L"\\");
+	lstrcatW(path, text);
+	if (!(status = RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL)))
+		RegCloseKey(key);
+	return HRESULT_FROM_WIN32(status);
+}
+
+EXPORT HRESULT WINAPI DMOUnregister(REFCLSID object, REFGUID category)
+{
+	WCHAR text[GUID_TEXT], path[192], group[GUID_TEXT];
+	BOOL listed = FALSE, removed = FALSE;
+	HKEY groups;
+	if (!object || !category)
+		return E_POINTER;
+	text_of(object, text);
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, CATEGORIES, 0, KEY_READ, &groups))
+		return S_FALSE;
+	/* Out of the category, or out of all; the object itself goes when no category has it any more. */
+	for (DWORD index = 0, size = GUID_TEXT; !RegEnumKeyExW(groups, index, group, &size, NULL, NULL, NULL, NULL); ++index, size = GUID_TEXT) {
+		GUID id;
+		HKEY member;
+		if (!guid_of(group, &id))
+			continue;
+		lstrcpyW(path, group);
+		lstrcatW(path, L"\\");
+		lstrcatW(path, text);
+		if (IsEqualGUID(category, &GUID_NULL) || IsEqualGUID(category, &id))
+			removed |= !RegDeleteKeyW(groups, path);
+		else if (!RegOpenKeyExW(groups, path, 0, KEY_READ, &member)) {
+			listed = TRUE;
+			RegCloseKey(member);
+		}
+	}
+	RegCloseKey(groups);
+	if (!listed) {
+		lstrcpyW(path, OBJECTS L"\\");
+		lstrcatW(path, text);
+		removed |= !RegDeleteKeyW(HKEY_CLASSES_ROOT, path);
+	}
+	return removed ? S_OK : S_FALSE;
+}
