@@ -280,3 +280,56 @@ static HRESULT WINAPI items_InvokeVerbEx(items *self, VARIANT verb, VARIANT argu
 		run_verb(self->list.all[index], given_text(&verb), given_text(&arguments));
 	return S_OK;
 }
+
+/* Keeps folders, others or what is hidden, and of those the names that fit. */
+static HRESULT WINAPI items_Filter(items *self, LONG flags, BSTR names)
+{
+	int index, kept = 0;
+	for (index = 0; index < self->list.count; ++index) {
+		place *const one = self->list.all[index];
+		WCHAR *const name = place_name(one, FALSE);
+		const BOOL stays = (one->folder ? flags & SHCONTF_FOLDERS : flags & SHCONTF_NONFOLDERS) && (!names || !*names || (name && PathMatchSpecW(name, names)));
+		release_memory(name);
+		if (stays)
+			self->list.all[kept++] = one;
+		else
+			place_free(one);
+	}
+	self->list.count = kept;
+	return S_OK;
+}
+
+static HRESULT WINAPI items_Verbs(items *self, IDispatch **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return self->list.count ? verbs_create(self->list.all[0], out) : S_FALSE;
+}
+
+static void *const items_methods[] = {BASE, items_Count, give_application, give_no_parent, items_Item, items_NewEnum, items_InvokeVerbEx, items_Filter, items_Verbs};
+
+static const member items_members[] = {{L"Count", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"Application", 8, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"Parent", 9, DISPATCH_PROPERTYGET, "", 'u'}, {L"Item", 10, DISPATCH_METHOD, "v", 'u', 1}, {L"_NewEnum", 11, DISPATCH_METHOD, "", 'u'},
+	{L"InvokeVerbEx", 12, DISPATCH_METHOD, "vv", 0, 2}, {L"Filter", 13, DISPATCH_METHOD, "ls", 0}, {L"Verbs", 14, DISPATCH_PROPERTYGET, "", 'u'}};
+
+static void items_end(thing *self) { places_free(&((items *)self)->list); }
+
+static const thing_kind items_kind = {{&IID_FolderItems, &IID_FolderItems2, &IID_FolderItems3}, items_members, ARRAYSIZE(items_members), items_end, .type = L"FolderItems3"};
+
+HRESULT items_create(places *list, IDispatch **out)
+{
+	items *const made = thing_new(sizeof *made, items_methods, &items_kind);
+	*out = (IDispatch *)made;
+	if (!made) {
+		places_free(list);
+		return E_OUTOFMEMORY;
+	}
+	made->list = *list;
+	return S_OK;
+}
+
+const places *items_places(IUnknown *object)
+{
+	return object && *(void *const *)object == (const void *)items_methods ? &((const items *)object)->list : NULL;
+}
