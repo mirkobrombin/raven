@@ -178,3 +178,62 @@ static int read_samples(const WCHAR *path)
 	CHECK(IWMSyncReader_Close(reader) == S_OK && IWMSyncReader_Release(reader) == 0);
 	return 0;
 }
+
+/* ---- played ---- */
+
+typedef struct {
+	IWMReaderCallback face;
+	IWMReaderCallbackAdvanced more;
+	HANDLE opened, stopped, ended, closed, told;
+	DWORD picture;
+	LONG started, pictures, sound, wrong, own;
+	QWORD last, told_time;
+	DWORD first_tick, last_tick;
+} listener;
+
+static listener *of_more(IWMReaderCallbackAdvanced *face) { return CONTAINING_RECORD(face, listener, more); }
+
+static HRESULT WINAPI heard_query(IWMReaderCallback *face, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IWMReaderCallback) ? (void *)face :
+		IsEqualGUID(iid, &IID_IWMReaderCallbackAdvanced) ? (void *)&((listener *)face)->more : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI heard_reference(IWMReaderCallback *face) { return (void)face, 2; }
+static HRESULT WINAPI heard_status(IWMReaderCallback *face, WMT_STATUS status, HRESULT result, WMT_ATTR_DATATYPE type, BYTE *value, void *context)
+{
+	listener *const self = (listener *)face;
+	(void)type;
+	self->wrong += FAILED(result) || !value || context != self;
+	if (status == WMT_OPENED)
+		SetEvent(self->opened);
+	else if (status == WMT_STARTED)
+		++self->started;
+	else if (status == WMT_STOPPED)
+		SetEvent(self->stopped);
+	else if (status == WMT_EOF)
+		SetEvent(self->ended);
+	else if (status == WMT_CLOSED)
+		SetEvent(self->closed);
+	return S_OK;
+}
+static HRESULT WINAPI heard_sample(IWMReaderCallback *face, DWORD output, QWORD time, QWORD duration, DWORD flags, INSSBuffer *sample, void *context)
+{
+	listener *const self = (listener *)face;
+	DWORD length;
+	BYTE *bytes;
+	(void)duration, (void)flags;
+	self->wrong += context != self || time < self->last;
+	self->last = time;
+	INSSBuffer_GetBufferAndLength(sample, &bytes, &length);
+	if (output != self->picture) {
+		self->sound += length;
+		return S_OK;
+	}
+	self->wrong += length != BYTES || !looks_right(bytes);
+	self->last_tick = GetTickCount();
+	if (!self->pictures++)
+		self->first_tick = self->last_tick;
+	return S_OK;
+}
+static IWMReaderCallbackVtbl heard_table = {heard_query, heard_reference, heard_reference, heard_status, heard_sample};
