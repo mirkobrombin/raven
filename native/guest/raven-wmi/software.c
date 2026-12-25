@@ -181,3 +181,90 @@ static void fill_services(const class_schema *schema, instance_list *list)
 	wmi_free(all);
 	CloseServiceHandle(manager);
 }
+
+/* The number the methods of a service answer with for what went wrong. */
+static DWORD service_answer(DWORD error)
+{
+	switch (error) {
+	case ERROR_SUCCESS: return 0;
+	case ERROR_CALL_NOT_IMPLEMENTED: return 1;
+	case ERROR_ACCESS_DENIED: return 2;
+	case ERROR_DEPENDENT_SERVICES_RUNNING: return 3;
+	case ERROR_INVALID_SERVICE_CONTROL: return 4;
+	case ERROR_SERVICE_CANNOT_ACCEPT_CTRL: return 5;
+	case ERROR_SERVICE_NOT_ACTIVE: return 6;
+	case ERROR_SERVICE_REQUEST_TIMEOUT: return 7;
+	case ERROR_PATH_NOT_FOUND:
+	case ERROR_FILE_NOT_FOUND: return 9;
+	case ERROR_SERVICE_ALREADY_RUNNING: return 10;
+	case ERROR_SERVICE_DATABASE_LOCKED: return 11;
+	case ERROR_SERVICE_DEPENDENCY_DELETED: return 12;
+	case ERROR_SERVICE_DEPENDENCY_FAIL: return 13;
+	case ERROR_SERVICE_DISABLED: return 14;
+	case ERROR_SERVICE_LOGON_FAILED: return 15;
+	case ERROR_SERVICE_MARKED_FOR_DELETE: return 16;
+	case ERROR_SERVICE_NO_THREAD: return 17;
+	case ERROR_CIRCULAR_DEPENDENCY: return 18;
+	case ERROR_INVALID_PARAMETER: return 21;
+	default: return 8;
+	}
+}
+
+static SC_HANDLE open_service(const class_object *target, DWORD access)
+{
+	const WCHAR *name = text_of(target, L"Name");
+	const SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+	const SC_HANDLE handle = manager && name ? OpenServiceW(manager, name, access) : NULL;
+	const DWORD error = GetLastError();
+	if (manager)
+		CloseServiceHandle(manager);
+	SetLastError(error);
+	return handle;
+}
+
+static HRESULT close_service(SC_HANDLE handle, BOOL done, class_object *out)
+{
+	const DWORD error = done ? ERROR_SUCCESS : GetLastError();
+	if (handle)
+		CloseServiceHandle(handle);
+	return answer(out, service_answer(error));
+}
+
+static HRESULT start_service(const class_object *target, const class_object *in, class_object *out)
+{
+	const SC_HANDLE handle = open_service(target, SERVICE_START);
+	return close_service(handle, handle && StartServiceW(handle, 0, NULL), out);
+}
+
+static HRESULT control_service(const class_object *target, DWORD access, DWORD control, class_object *out)
+{
+	const SC_HANDLE handle = open_service(target, access);
+	SERVICE_STATUS status;
+	return close_service(handle, handle && ControlService(handle, control, &status), out);
+}
+
+static HRESULT stop_service(const class_object *target, const class_object *in, class_object *out)
+{
+	return control_service(target, SERVICE_STOP, SERVICE_CONTROL_STOP, out);
+}
+
+static HRESULT pause_service(const class_object *target, const class_object *in, class_object *out)
+{
+	return control_service(target, SERVICE_PAUSE_CONTINUE, SERVICE_CONTROL_PAUSE, out);
+}
+
+static HRESULT resume_service(const class_object *target, const class_object *in, class_object *out)
+{
+	return control_service(target, SERVICE_PAUSE_CONTINUE, SERVICE_CONTROL_CONTINUE, out);
+}
+
+static HRESULT interrogate_service(const class_object *target, const class_object *in, class_object *out)
+{
+	return control_service(target, SERVICE_INTERROGATE, SERVICE_CONTROL_INTERROGATE, out);
+}
+
+static HRESULT delete_service(const class_object *target, const class_object *in, class_object *out)
+{
+	const SC_HANDLE handle = open_service(target, DELETE);
+	return close_service(handle, handle && DeleteService(handle), out);
+}
