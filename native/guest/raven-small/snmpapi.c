@@ -77,3 +77,94 @@ EXPORT SNMPAPI WINAPI SnmpUtilOidCpy(AsnObjectIdentifier *to, AsnObjectIdentifie
 	to->idLength = from->idLength;
 	return SNMPAPI_NOERROR;
 }
+
+EXPORT SNMPAPI WINAPI SnmpUtilOidAppend(AsnObjectIdentifier *to, AsnObjectIdentifier *from)
+{
+	UINT *ids;
+	if (!to)
+		return SNMPAPI_ERROR;
+	if (!from || !from->idLength)
+		return SNMPAPI_NOERROR;
+	if (to->idLength + from->idLength > SNMP_MAX_OID_LEN) {
+		SetLastError(SNMP_BERAPI_OVERFLOW);
+		return SNMPAPI_ERROR;
+	}
+	if (!(ids = SnmpUtilMemReAlloc(to->ids, (to->idLength + from->idLength) * sizeof *ids))) {
+		SetLastError(SNMP_MEM_ALLOC_ERROR);
+		return SNMPAPI_ERROR;
+	}
+	CopyMemory(ids + to->idLength, from->ids, from->idLength * sizeof *ids);
+	to->ids = ids;
+	to->idLength += from->idLength;
+	return SNMPAPI_NOERROR;
+}
+
+EXPORT SNMPAPI WINAPI SnmpUtilOidNCmp(AsnObjectIdentifier *one, AsnObjectIdentifier *other, UINT count)
+{
+	if (!one || !other)
+		return 0;
+	for (UINT index = 0; index < count && index < min(one->idLength, other->idLength); ++index)
+		if (one->ids[index] != other->ids[index])
+			return one->ids[index] < other->ids[index] ? -1 : 1;
+	if (min(count, one->idLength) == min(count, other->idLength))
+		return 0;
+	return one->idLength < other->idLength ? -1 : 1;
+}
+
+EXPORT SNMPAPI WINAPI SnmpUtilOidCmp(AsnObjectIdentifier *one, AsnObjectIdentifier *other)
+{
+	return one && other ? SnmpUtilOidNCmp(one, other, max(one->idLength, other->idLength)) : 0;
+}
+
+EXPORT VOID WINAPI SnmpUtilOidFree(AsnObjectIdentifier *oid)
+{
+	if (!oid)
+		return;
+	SnmpUtilMemFree(oid->ids);
+	oid->ids = NULL;
+	oid->idLength = 0;
+}
+
+/* The text is the library's own, until the next one. */
+EXPORT LPSTR WINAPI SnmpUtilIdsToA(UINT *ids, UINT count)
+{
+	static char text[1024];
+	int length = 0;
+	if (!ids || !count)
+		return lstrcpyA(text, "<null oid>");
+	for (UINT index = 0; index < count; ++index) {
+		if (length > (int)sizeof text - 20)
+			break;
+		length += wsprintfA(text + length, index ? ".%u" : "%u", ids[index]);
+	}
+	return text;
+}
+
+EXPORT LPSTR WINAPI SnmpUtilOidToA(AsnObjectIdentifier *oid) { return oid ? SnmpUtilIdsToA(oid->ids, oid->idLength) : SnmpUtilIdsToA(NULL, 0); }
+
+static void print(const char *text)
+{
+	DWORD done;
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, lstrlenA(text), &done, NULL);
+}
+
+EXPORT VOID WINAPI SnmpUtilPrintOid(AsnObjectIdentifier *oid) { print(SnmpUtilOidToA(oid)); }
+
+/* ---- Octet strings ---- */
+
+EXPORT SNMPAPI WINAPI SnmpUtilOctetsCpy(AsnOctetString *to, AsnOctetString *from)
+{
+	if (!to)
+		return SNMPAPI_ERROR;
+	to->stream = NULL;
+	to->length = 0;
+	to->dynamic = FALSE;
+	if (!from || !from->stream || !from->length)
+		return SNMPAPI_NOERROR;
+	if (!(to->stream = SnmpUtilMemAlloc(from->length)))
+		return SNMPAPI_ERROR;
+	CopyMemory(to->stream, from->stream, from->length);
+	to->length = from->length;
+	to->dynamic = TRUE;
+	return SNMPAPI_NOERROR;
+}
