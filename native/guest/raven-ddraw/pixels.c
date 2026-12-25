@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ *
+ * The memory of surfaces, and copies between two blocks of pixels of the same format. */
+#include "directdraw.h"
+
+int format_bits(const DDPIXELFORMAT *format)
+{
+	if (format->dwFlags & DDPF_FOURCC)
+		return format->dwFourCC == MAKEFOURCC('D', 'X', 'T', '1') ? 4 : 8;
+	return (int)(format->dwFlags & DDPF_ZBUFFER ? format->dwZBufferBitDepth : format->dwRGBBitCount);
+}
+
+/* The bytes of a block of four by four pixels, or none for a format of single pixels. */
+int block_bytes(const DDPIXELFORMAT *format) { return format->dwFlags & DDPF_FOURCC ? format_bits(format) * 2 : 0; }
+
+static BOOL is(const DDPIXELFORMAT *format, DWORD bits, DWORD red, DWORD green, DWORD blue)
+{
+	return format->dwRGBBitCount == bits && format->dwRBitMask == red && format->dwGBitMask == green && format->dwBBitMask == blue;
+}
+
+BOOL known_format(const DDPIXELFORMAT *format)
+{
+	const DWORD alpha = format->dwFlags & DDPF_ALPHAPIXELS ? format->dwRGBAlphaBitMask : 0;
+	if (format->dwFlags & DDPF_FOURCC)
+		return (format->dwFourCC & 0xffffff) == (MAKEFOURCC('D', 'X', 'T', 0)) && format->dwFourCC >> 24 >= '1' && format->dwFourCC >> 24 <= '5';
+	if (format->dwFlags & DDPF_ZBUFFER)
+		return format->dwZBufferBitDepth == 16 || format->dwZBufferBitDepth == 24 || format->dwZBufferBitDepth == 32;
+	if (format->dwFlags & (DDPF_LUMINANCE | DDPF_ALPHA | DDPF_BUMPDUDV))
+		return format->dwRGBBitCount == 8 || format->dwRGBBitCount == 16 || format->dwRGBBitCount == 32;
+	if (!(format->dwFlags & DDPF_RGB))
+		return FALSE;
+	if (format->dwFlags & (DDPF_PALETTEINDEXED1 | DDPF_PALETTEINDEXED2 | DDPF_PALETTEINDEXED4))
+		return FALSE;
+	if (format->dwFlags & DDPF_PALETTEINDEXED8)
+		return format->dwRGBBitCount == 8 || format->dwRGBBitCount == 16;
+	return is(format, 32, 0xff0000, 0xff00, 0xff) || is(format, 32, 0xff, 0xff00, 0xff0000) || is(format, 24, 0xff0000, 0xff00, 0xff) || is(format, 16, 0xf800, 0x7e0, 0x1f) ||
+		is(format, 16, 0x7c00, 0x3e0, 0x1f) || (is(format, 16, 0xf00, 0xf0, 0xf) && alpha) || is(format, 16, 0xe0, 0x1c, 3) || is(format, 8, 0xe0, 0x1c, 3);
+}
+
+BOOL same_format(const DDPIXELFORMAT *a, const DDPIXELFORMAT *b)
+{
+	const DWORD kind = DDPF_FOURCC | DDPF_ZBUFFER | DDPF_PALETTEINDEXED8 | DDPF_PALETTEINDEXED4 | DDPF_PALETTEINDEXED2 | DDPF_PALETTEINDEXED1 | DDPF_LUMINANCE | DDPF_ALPHA | DDPF_BUMPDUDV;
+	if ((a->dwFlags & kind) != (b->dwFlags & kind))
+		return FALSE;
+	if (a->dwFlags & DDPF_FOURCC)
+		return a->dwFourCC == b->dwFourCC;
+	if ((a->dwFlags & DDPF_ALPHAPIXELS ? a->dwRGBAlphaBitMask : 0) != (b->dwFlags & DDPF_ALPHAPIXELS ? b->dwRGBAlphaBitMask : 0))
+		return FALSE;
+	return a->dwRGBBitCount == b->dwRGBBitCount && (a->dwFlags & kind || (a->dwRBitMask == b->dwRBitMask && a->dwGBitMask == b->dwGBitMask && a->dwBBitMask == b->dwBBitMask));
+}
+
+HRESULT make_pixels(pixels *out, const DDPIXELFORMAT *format, int width, int height, BOOL drawable)
+{
+	const int bits = format_bits(format), align = sizeof(void *) == 8 ? 4 : 8;
+	memset(out, 0, sizeof *out);
+	if (block_bytes(format)) {
+		out->pitch = (width + 3) / 4 * block_bytes(format);
+		out->size = (height + 3) / 4 * out->pitch;
+	} else {
+		if (width > (INT_MAX / 8 - 64) / bits)
+			return DDERR_OUTOFMEMORY;
+		out->pitch = ((width * bits + 7) / 8 + align - 1) & -align;
+		if (height > INT_MAX / out->pitch)
+			return DDERR_OUTOFMEMORY;
+		out->size = height * out->pitch;
+	}
+	if (drawable && !(format->dwFlags & (DDPF_FOURCC | DDPF_ZBUFFER)) && bits >= 8) {
+		struct {
+			BITMAPINFOHEADER header;
+			union { RGBQUAD colors[256]; DWORD masks[3]; };
+		} about = {{sizeof about.header, out->pitch * 8 / bits, -height, 1, (WORD)bits}};
+		/* GDI's rows end at four bytes: a row is as wide as the pitch lets it, which a three byte pixel may not fill. */
+		if (((about.header.biWidth * bits + 31) / 32) * 4 == out->pitch) {
+			if (bits == 16) {
+				about.header.biCompression = BI_BITFIELDS;
+				about.masks[0] = format->dwRBitMask;
+				about.masks[1] = format->dwGBitMask;
+				about.masks[2] = format->dwBBitMask;
+			}
+			void *bytes = NULL;
+			out->bitmap = CreateDIBSection(NULL, (BITMAPINFO *)&about, DIB_RGB_COLORS, &bytes, NULL, 0);
+			out->bits = bytes;
+			if (out->bitmap)
+				return DD_OK;
+		}
+	}
+	out->owned = TRUE;
+	return (out->bits = grab(out->size + 16)) ? DD_OK : DDERR_OUTOFMEMORY;
+}
