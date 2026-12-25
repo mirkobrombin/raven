@@ -332,3 +332,71 @@ static void set_values(ID3D10Effect *effect)
 	show_variable(CALL(CALL(nested, GetMemberByIndex, 1), GetElement, 1), FALSE);
 	note(" | %d %d\n", CALL(CALL(nested, GetMemberByIndex, 2), IsValid), CALL(CALL(nested, GetMemberBySemantic, "a"), IsValid));
 }
+
+/* What the places given to arrays of values do. */
+static void show_arrays(ID3D10Effect *effect)
+{
+	float read[48];
+	int whole[8] = {0};
+	ID3D10EffectScalarVariable *const levels = CALL(NAMED("Levels"), AsScalar);
+	ID3D10EffectVectorVariable *const many = CALL(NAMED("Many"), AsVector), *const pairs = CALL(CALL(NAMED("Nested"), GetMemberByName, "b"), AsVector);
+	ID3D10EffectVectorVariable *const flags = CALL(NAMED("Flags"), AsVector);
+	ID3D10EffectMatrixVariable *const turns = CALL(NAMED("Turns"), AsMatrix), *const flat = CALL(NAMED("Flat"), AsMatrix), *const steps = CALL(NAMED("Steps"), AsMatrix);
+	ID3D10EffectMatrixVariable *const matrices[] = {turns, flat, steps};
+	float values[48];
+	for (int index = 0; index < 48; ++index)
+		values[index] = (float)index + 1;
+	CALL(levels, SetFloatArray, values, 0, 3);
+	HRESULT result = CALL(levels, GetFloatArray, read, 1, 2);
+	note("arrays: scalars %x", result);
+	floats(read, 2);
+	result = CALL(levels, GetIntArray, whole, 2, 1);
+	note(" %x %d", result, whole[0]);
+	result = CALL(CALL(CALL(levels, GetElement, 2), AsScalar), GetFloat, read);
+	note(" %x", result);
+	floats(read, 1);
+	CALL(many, SetFloatVectorArray, values, 0, 2);
+	result = CALL(many, SetFloatVectorArray, values + 3, 0, 1);
+	CALL(many, GetFloatVectorArray, read, 0, 2);
+	note(" vectors %x", result);
+	floats(read, 8);
+	result = CALL(many, GetFloatVectorArray, read, 1, 1);
+	note(" %x", result);
+	floats(read, 4);
+	result = CALL(pairs, SetFloatVectorArray, values, 0, 2);
+	CALL(pairs, GetRawValue, read, 0, 28);
+	note(" threes %x", result);
+	floats(read, 7);
+	ZeroMemory(read, sizeof read);
+	CALL(pairs, GetFloatVectorArray, read, 0, 2);
+	note(" read");
+	floats(read, 8);
+	CALL(flags, SetRawValue, (int[]){1, 0, 5, -1}, 0, 16);
+	CALL(flags, GetFloatVector, read);
+	floats(read, 4);
+	CALL(flags, GetIntVector, whole);
+	words(whole, 4);
+	CALL(flags, GetBoolVector, whole);
+	words(whole, 4);
+	for (int index = 0; index < 3; ++index) {
+		static const BYTE sizes[] = {60, 64, 28};
+		note("\nmatrices %d", index);
+		result = CALL(matrices[index], SetMatrixArray, values, 0, index == 2 ? 1 : 2);
+		note(" %x", result);
+		CALL(matrices[index], GetRawValue, read, 0, sizes[index]);
+		floats(read, sizes[index] / 4);
+		result = CALL(matrices[index], SetMatrixArray, values + 7, index != 2, 1);
+		CALL(matrices[index], GetRawValue, read, 0, sizes[index]);
+		note(" | %x", result);
+		floats(read, sizes[index] / 4);
+		ZeroMemory(read, sizeof read);
+		result = CALL(matrices[index], GetMatrixArray, read, 0, index == 2 ? 1 : 2);
+		note(" | %x", result);
+		floats(read, 32);
+		ZeroMemory(read, sizeof read);
+		result = CALL(matrices[index], GetMatrixTransposeArray, read, index != 2, 1);
+		note(" | %x", result);
+		floats(read, 16);
+	}
+	note("\n");
+}
