@@ -377,3 +377,101 @@ public:
 		return *this;
 	}
 	streampos tellg() { return ios::fail() ? streampos(-1) : ios::rdbuf()->pubseekoff(0, ios_base::cur, ios_base::in); }
+
+private:
+	template <class, class>
+	friend struct raven_reading;
+
+	/* Passes over spaces, and marks the stream with a state when nothing follows them. */
+	void spaces(int at_end)
+	{
+		int state = ios_base::goodbit;
+		try {
+			const ctype<E> &letters = use_facet<ctype<E>>(ios::getloc());
+			for (I letter = ios::rdbuf()->sgetc();; letter = ios::rdbuf()->snextc())
+				if (T::eq_int_type(T::eof(), letter)) {
+					state |= at_end;
+					break;
+				} else if (!letters.is(ctype_base::space, T::to_char_type(letter)))
+					break;
+		} catch (...) {
+			ios::setstate(ios_base::badbit, true);
+		}
+		ios::setstate(state);
+	}
+	bool drain(basic_streambuf<E, T> &to, bool stops, E end, int &state, streamsize *count)
+	{
+		bool copied = false;
+		try {
+			for (I letter = ios::rdbuf()->sgetc();; letter = ios::rdbuf()->snextc()) {
+				if (T::eq_int_type(T::eof(), letter)) {
+					state |= ios_base::eofbit;
+					break;
+				}
+				if (stops && T::eq(T::to_char_type(letter), end))
+					break;
+				if (T::eq_int_type(T::eof(), to.sputc(T::to_char_type(letter))))
+					break;
+				copied = true;
+				if (count)
+					++*count;
+			}
+		} catch (...) {
+			ios::setstate(ios_base::badbit, true);
+		}
+		return copied;
+	}
+	own &line(E *to, streamsize room, E end, bool takes_end)
+	{
+		int state = ios_base::goodbit;
+		count_ = 0;
+		if (ipfx(true) && room > 0)
+			try {
+				for (I letter = ios::rdbuf()->sgetc();; letter = ios::rdbuf()->snextc()) {
+					if (T::eq_int_type(T::eof(), letter)) {
+						state |= ios_base::eofbit;
+						break;
+					}
+					if (T::eq(T::to_char_type(letter), end)) {
+						if (takes_end) {
+							++count_;
+							ios::rdbuf()->sbumpc();
+						}
+						break;
+					}
+					if (--room <= 0) {
+						if (takes_end)
+							state |= ios_base::failbit;
+						break;
+					}
+					*to++ = T::to_char_type(letter);
+					++count_;
+				}
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		*to = E(0);
+		ios::setstate(count_ ? state : state | ios_base::failbit);
+		return *this;
+	}
+	template <class N>
+	own &number(N &value)
+	{
+		int state = ios_base::goodbit;
+		if (ipfx())
+			try {
+				use_facet<reader>(ios::getloc()).get(place(ios::rdbuf()), place(nullptr), *this, state, value);
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		ios::setstate(state);
+		return *this;
+	}
+	template <class N>
+	own &small(N &value, long least, long most)
+	{
+		int state = ios_base::goodbit;
+		long read = 0;
+		if (ipfx())
+			try {
+				use_facet<reader>(ios::getloc()).get(place(ios::rdbuf()), place(nullptr), *this, state, read);
