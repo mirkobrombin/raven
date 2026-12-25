@@ -183,3 +183,95 @@ static int list_rows(const node *list)
 	const WCHAR *const size = attribute_of(list, L"size");
 	return size && StrToIntW(size) > 0 ? StrToIntW(size) : attribute_of(list, L"multiple") ? 4 : 1;
 }
+
+int select_index(node *list)
+{
+	node *one;
+	int index = 0, found = -1;
+	if (list->changed && !attribute_of(list, L"multiple"))
+		return list->chosen < select_length(list) ? list->chosen : -1;
+	for (one = list->first; one; one = node_after(one, list))
+		if (is_tag(one, L"option")) {
+			if (one->checked_set ? one->checked : attribute_of(one, L"selected") != NULL) {
+				found = index;
+				if (attribute_of(list, L"multiple"))
+					break;
+			}
+			++index;
+		}
+	return found < 0 && index && list_rows(list) == 1 ? 0 : found;
+}
+
+void set_select_index(node *list, int index)
+{
+	node *one;
+	int at = 0;
+	for (one = list->first; one; one = node_after(one, list))
+		if (is_tag(one, L"option")) {
+			one->checked = at++ == index;
+			one->checked_set = TRUE;
+		}
+	list->chosen = index;
+	list->changed = TRUE;
+	if (list->control && !list->page->finding)
+		SendMessageW(list->control, list_rows(list) > 1 ? LB_SETCURSEL : CB_SETCURSEL, index, 0);
+	refresh_view(list->page);
+}
+
+BOOL option_chosen(node *option)
+{
+	node *const list = list_of(option);
+	if (!list)
+		return option->checked_set ? option->checked : attribute_of(option, L"selected") != NULL;
+	if (attribute_of(list, L"multiple"))
+		return option->checked_set ? option->checked : attribute_of(option, L"selected") != NULL;
+	return select_option(list, select_index(list)) == option;
+}
+
+static int option_index(const node *option)
+{
+	node *const list = list_of((node *)option);
+	node *one;
+	int index = 0;
+	for (one = list ? list->first : NULL; one; one = node_after(one, list))
+		if (one == option)
+			return index;
+		else
+			index += is_tag(one, L"option");
+	return 0;
+}
+
+void choose_option(node *option, BOOL chosen)
+{
+	node *const list = list_of(option);
+	if (list && !attribute_of(list, L"multiple")) {
+		if (chosen)
+			set_select_index(list, option_index(option));
+		else if (option_chosen(option))
+			set_select_index(list, list_rows(list) == 1 ? 0 : -1);
+		return;
+	}
+	option->checked = chosen;
+	option->checked_set = TRUE;
+	refresh_view(option->page);
+}
+
+/* ---- forms ---- */
+
+void reset_form(node *form)
+{
+	node *one;
+	if (!fire_simple(&form->base, L"reset"))
+		return;
+	for (one = form; one; one = node_after(one, form)) {
+		one->changed = one->checked_set = FALSE;
+		release_memory(one->value);
+		one->value = NULL;
+		if (one->control && one->type == NODE_ELEMENT && is_typed(one)) {
+			WCHAR *const text = field_value(one);
+			SetWindowTextW(one->control, text);
+			release_memory(text);
+		}
+	}
+	refresh_view(form->page);
+}
