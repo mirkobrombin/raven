@@ -74,3 +74,101 @@ typedef struct {
 	int count;
 } face;
 #include "faces.h"
+
+typedef struct class_info {
+	/* The faces an object shows; the first is its IDispatch. */
+	const face *const *faces;
+	/* Tables of members, each ended by a row without a name; what an earlier one has hides the same in a later one. */
+	const member *const *members;
+	void (*destroy)(object *self);
+	/* Names that come from the page, such as the elements of a form; TRUE with the value when there is one. */
+	BOOL (*find)(object *self, const WCHAR *name, VARIANT *out);
+	/* An assignment to a name no table has; S_FALSE leaves it to the object's own list. */
+	HRESULT (*store)(object *self, const WCHAR *name, VARIANT *value);
+	/* The interfaces programs may listen on, ended by NULL; without them the object fires nothing. */
+	const IID *const *events;
+	BOOL hears;
+	/* Members of the interfaces that are no rows of a table but one of many alike, such as the properties of a style. */
+	HRESULT (*read_any)(object *self, const WCHAR *name, VARIANT *out);
+	HRESULT (*write_any)(object *self, const WCHAR *name, VARIANT *value);
+	/* Called before a member is used, so that the page may catch up with what was written into it. */
+	void (*prepare)(object *self, int index);
+	/* Whether find would have a name and what a call of one does, for names that must not be read for that, such as the functions of a script.
+	 * S_FALSE from the call leaves it to the value. */
+	BOOL (*has)(object *self, const WCHAR *name);
+	HRESULT (*call)(object *self, const WCHAR *name, WORD flags, VARIANT *args, int count, VARIANT *out);
+	const member **map;
+} class_info;
+
+typedef struct {
+	const void *methods;
+	object *owner;
+} slot;
+
+typedef struct {
+	WCHAR *name;
+	VARIANT value;
+	/* A name the page answers for; the value is asked each time. */
+	BOOL found;
+} extra;
+
+typedef struct listener {
+	struct listener *next;
+	WCHAR *type;
+	IDispatch *call;
+	/* The one an "on" property holds, as opposed to those attached. */
+	BOOL property;
+} listener;
+
+typedef struct sink {
+	struct sink *next;
+	IID iid;
+	IUnknown *call;
+	DWORD cookie;
+} sink;
+
+struct object {
+	class_info *kind;
+	LONG references;
+	slot *slots;
+	extra *extras;
+	int extra_count;
+	listener *listeners;
+	sink *sinks;
+};
+
+/* The object behind any of its interfaces. */
+static inline object *owner_of(const void *face) { return ((const slot *)face)->owner; }
+
+void *object_create(class_info *kind, size_t size);
+void object_add(object *self);
+void object_drop(object *self);
+HRESULT object_query(object *self, REFIID riid, void **out);
+/* The first interface of an object, without another reference. */
+IDispatch *object_dispatch(object *self);
+/* The object of this library behind an interface of any caller, or NULL. */
+object *object_from(IUnknown *any);
+HRESULT object_read(object *self, int index, VARIANT *out);
+HRESULT object_write(object *self, int index, VARIANT *value);
+HRESULT object_call(object *self, int index, VARIANT *args, int count, VARIANT *out);
+/* The member of this name, or -1. */
+int member_index(const WCHAR *name, BOOL exact);
+HRESULT object_read_name(object *self, const WCHAR *name, VARIANT *out);
+HRESULT object_write_name(object *self, const WCHAR *name, VARIANT *value);
+/* A name only this object has, given to it by a script. */
+BOOL object_own(object *self, const WCHAR *name, VARIANT *out);
+extern const WCHAR *const member_names[];
+
+/* What the generated interfaces call. */
+HRESULT WINAPI face_QueryInterface(void *face, REFIID riid, void **out);
+ULONG WINAPI face_AddRef(void *face);
+ULONG WINAPI face_Release(void *face);
+HRESULT WINAPI face_GetTypeInfoCount(void *face, UINT *count);
+HRESULT WINAPI face_GetTypeInfo(void *face, UINT index, LCID locale, ITypeInfo **out);
+HRESULT WINAPI face_GetIDsOfNames(void *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids);
+HRESULT WINAPI face_Invoke(void *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info, UINT *wrong);
+HRESULT face_get(void *face, int member, VARTYPE type, const IID *iid, void *out);
+HRESULT face_put(void *face, int member, VARIANT *values);
+HRESULT face_call(void *face, int member, VARIANT *values, int count, VARTYPE type, const IID *iid, void *out);
+
+extern const face face_dispatch;
