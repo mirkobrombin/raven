@@ -95,3 +95,95 @@ static HRESULT WINAPI site_moniker(IOleClientSite *iface, DWORD assign, DWORD wh
 	*out = NULL;
 	return E_NOTIMPL;
 }
+
+static HRESULT WINAPI site_container(IOleClientSite *iface, IOleContainer **out)
+{
+	const page *self = from_site(iface);
+	*out = NULL;
+	return self->control && self->control->site ? IOleClientSite_GetContainer(self->control->site, out) : E_NOINTERFACE;
+}
+
+static HRESULT WINAPI site_show(IOleClientSite *iface)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI site_shown(IOleClientSite *iface, BOOL show)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI site_layout(IOleClientSite *iface)
+{
+	return E_NOTIMPL;
+}
+
+static const IOleClientSiteVtbl site_vtbl = {
+	.QueryInterface = site_query,
+	.AddRef = site_add_ref,
+	.Release = site_release,
+	.SaveObject = site_save,
+	.GetMoniker = site_moniker,
+	.GetContainer = site_container,
+	.ShowObject = site_show,
+	.OnShowWindow = site_shown,
+	.RequestNewObjectLayout = site_layout,
+};
+
+static HRESULT control_window(const page *self, HWND *out)
+{
+	*out = self->control ? self->control->window : NULL;
+	return *out ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI place_window(IOleInPlaceSite *iface, HWND *out)
+{
+	return control_window(from_place(iface), out);
+}
+
+static HRESULT WINAPI place_help(IOleInPlaceSite *iface, BOOL enter)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI place_can_activate(IOleInPlaceSite *iface)
+{
+	HWND window;
+	return SUCCEEDED(control_window(from_place(iface), &window)) ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI place_on_activate(IOleInPlaceSite *iface)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI place_on_keys(IOleInPlaceSite *iface)
+{
+	const page *self = from_place(iface);
+	return self->control ? take_keys(self->control) : S_OK;
+}
+
+static HRESULT WINAPI place_context(IOleInPlaceSite *iface, IOleInPlaceFrame **frame, IOleInPlaceUIWindow **document, LPRECT position, LPRECT clip,
+	LPOLEINPLACEFRAMEINFO info)
+{
+	page *self = from_place(iface);
+	HWND window;
+	*frame = NULL;
+	*document = NULL;
+	if (FAILED(control_window(self, &window)))
+		return E_FAIL;
+	GetClientRect(window, position);
+	*clip = *position;
+	*frame = &self->IOleInPlaceFrame_iface;
+	InterlockedIncrement(&self->refs);
+	info->fMDIApp = FALSE;
+	info->hwndFrame = GetAncestor(window, GA_ROOT);
+	info->haccel = NULL;
+	info->cAccelEntries = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI place_scroll(IOleInPlaceSite *iface, SIZE by)
+{
+	return E_NOTIMPL;
+}
