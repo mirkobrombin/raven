@@ -238,3 +238,89 @@ HRESULT WINAPI AtlIPersistStreamInit_Save(IStream *stream, BOOL clear, const atl
 	done_asking(&from);
 	return status;
 }
+
+/* A bag gives what it has: a property it lacks stays as it is. */
+HRESULT WINAPI AtlIPersistPropertyBag_Load(IPropertyBag *bag, IErrorLog *log, const atl_property *map, void *object, IUnknown *control)
+{
+	asked from = {NULL, NULL};
+	HRESULT status = S_OK;
+	if (!bag || !map || !object || !control)
+		return E_INVALIDARG;
+	for (; map->page && SUCCEEDED(status); map++)
+	{
+		VARIANT value;
+		VariantInit(&value);
+		if (!map->name)
+			continue;
+		if (map->size)
+		{
+			void *const place = (BYTE *)object + map->offset;
+			const DWORD size = plain_size(map->type);
+			V_VT(&value) = map->type;
+			if (map->type == VT_BSTR)
+				V_BSTR(&value) = NULL;
+			if (SUCCEEDED(IPropertyBag_Read(bag, map->name, &value, log)) && SUCCEEDED(VariantChangeType(&value, &value, 0, map->type)))
+			{
+				if (map->type == VT_BSTR)
+				{
+					SysFreeString(*(BSTR *)place);
+					*(BSTR *)place = V_BSTR(&value);
+					V_VT(&value) = VT_EMPTY;
+				}
+				else
+					memcpy(place, &V_I1(&value), min(size, map->size));
+			}
+		}
+		else if (SUCCEEDED(status = ask(&from, control, map->interface_id)))
+		{
+			/* What it is now says of which type it is to be. */
+			if (FAILED(get_property(from.object, map->id, &value)))
+			{
+				status = E_FAIL;
+				break;
+			}
+			if (V_VT(&value) == VT_UNKNOWN || V_VT(&value) == VT_DISPATCH)
+			{
+				const VARTYPE type = V_VT(&value);
+				VariantClear(&value);
+				V_VT(&value) = type;
+				V_UNKNOWN(&value) = NULL;
+			}
+			if (SUCCEEDED(IPropertyBag_Read(bag, map->name, &value, log)))
+				status = put_property(from.object, map->id, &value);
+		}
+		VariantClear(&value);
+	}
+	done_asking(&from);
+	return status;
+}
+
+HRESULT WINAPI AtlIPersistPropertyBag_Save(IPropertyBag *bag, BOOL clear, BOOL all, const atl_property *map, void *object, IUnknown *control)
+{
+	asked from = {NULL, NULL};
+	HRESULT status = S_OK;
+	if (!bag || !map || !object || !control)
+		return E_INVALIDARG;
+	for (; map->page && SUCCEEDED(status); map++)
+	{
+		VARIANT value;
+		VariantInit(&value);
+		if (!map->name)
+			continue;
+		if (map->size)
+		{
+			const void *const place = (const BYTE *)object + map->offset;
+			V_VT(&value) = map->type;
+			if (map->type == VT_BSTR)
+				V_BSTR(&value) = SysAllocString(*(const BSTR *)place);
+			else
+				memcpy(&V_I1(&value), place, min(plain_size(map->type), map->size));
+			status = IPropertyBag_Write(bag, map->name, &value);
+		}
+		else if (SUCCEEDED(status = ask(&from, control, map->interface_id)) && SUCCEEDED(status = get_property(from.object, map->id, &value)))
+			status = IPropertyBag_Write(bag, map->name, &value);
+		VariantClear(&value);
+	}
+	done_asking(&from);
+	return status;
+}
