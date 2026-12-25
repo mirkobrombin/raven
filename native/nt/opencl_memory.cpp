@@ -430,3 +430,69 @@ void map_image(Parameters &given)
 	const auto place = origin[2] * shape.slice_pitch + origin[1] * shape.row_pitch + (region[0] ? origin[0] * (shape.row / region[0]) : 0);
 	hand_mapping(given, moving, flags, reinterpret_cast<void *>(mapped), shape, place, event, event_at, error_at);
 }
+
+void unmap(Parameters &given)
+{
+	auto &state = given.state;
+	const auto queue = given.object(Kind::queue), memory = given.object(Kind::memory);
+	const auto pointer = given.pointer();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	if (given.refused)
+		return given.done(given.refused);
+	state.settle_range(given.call, pointer, pointer + 1);
+	std::optional<Mapping> mapping;
+	{
+		std::lock_guard guard(state.lock);
+		const auto found = std::find_if(state.mappings.begin(), state.mappings.end(), [&](const Mapping &one) { return one.memory == memory && one.guest == pointer; });
+		if (found != state.mappings.end()) {
+			mapping = *found;
+			state.mappings.erase(found);
+		}
+	}
+	if (!mapping)
+		return given.done(invalid_value);
+	if (mapping->written) {
+		const auto bytes = state.gather(given.call, pointer, mapping->shape);
+		const auto &shape = mapping->shape;
+		for (uint64_t slice = 0; slice < shape.slices; ++slice)
+			for (uint64_t row = 0; row < shape.rows; ++row) {
+				const auto place = shape.offset + slice * shape.slice_pitch + row * shape.row_pitch;
+				std::memcpy(mapping->host + place, bytes.data() + place, shape.row);
+			}
+	}
+	uint64_t event = 0;
+	const auto error = state.library.status("clEnqueueUnmapMemObject", queue, memory, at(mapping->host), list.size(), list.empty() ? 0 : at(list.data()),
+		event_at ? at(&event) : 0);
+	if (!error)
+		given.store_object(event_at, event, Kind::event);
+	if (mapping->own)
+		state.context.allocator.release(pointer);
+	given.done(error);
+}
+
+}
+
+void add_memory(const Adder &add)
+{
+	add("clCreateBuffer", 5, 1, [](Parameters &given) { create_buffer(given, false); });
+	add("clCreateBufferWithProperties", 6, 1, [](Parameters &given) { create_buffer(given, true); });
+	add("clCreateSubBuffer", 5, 1, create_part);
+	add("clCreateImage", 6, 1, [](Parameters &given) { create_image(given, false); });
+	add("clCreateImageWithProperties", 7, 1, [](Parameters &given) { create_image(given, true); });
+	add("clCreateImage2D", 8, 1, [](Parameters &given) { create_old_image(given, false); });
+	add("clCreateImage3D", 10, 1, [](Parameters &given) { create_old_image(given, true); });
+	add("clCreateSampler", 5, 0, create_sampler);
+	add("clCreateSamplerWithProperties", 3, 0, create_sampler_with_properties);
+	add("clGetSupportedImageFormats", 6, 1, list_formats);
+	for (const bool reading : {true, false}) {
+		add(reading ? "clEnqueueReadBuffer" : "clEnqueueWriteBuffer", 9, 0, [reading](Parameters &given) { move_buffer(given, reading); });
+		add(reading ? "clEnqueueReadBufferRect" : "clEnqueueWriteBufferRect", 14, 0, [reading](Parameters &given) { move_box(given, reading); });
+		add(reading ? "clEnqueueReadImage" : "clEnqueueWriteImage", 11, 0, [reading](Parameters &given) { move_image(given, reading); });
+	}
+	add("clEnqueueMapBuffer", 10, 1, map_buffer);
+	add("clEnqueueMapImage", 12, 1, map_image);
+	add("clEnqueueUnmapMemObject", 6, 0, unmap);
+}
+
+}
