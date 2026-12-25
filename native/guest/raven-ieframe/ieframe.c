@@ -354,20 +354,89 @@ static void set_location(browser *control, BSTR text)
 /* The address joins those gone through after the one the control is at, and those that came after are forgotten. */
 static void visit(browser *control, const WCHAR *address)
 {
-	BSTR text = SysAllocString(address && *address ? address : L"about:blank");
+	if (control->visited_count && !lstrcmpW(control->visited[control->visited_at], address))
+		return;
+	const int at = control->visited_count ? control->visited_at + 1 : 0;
+	while (control->visited_count > at)
+		SysFreeString(control->visited[--control->visited_count]);
+	const SIZE_T size = (at + 1) * sizeof(BSTR);
+	BSTR *grown = control->visited ? HeapReAlloc(GetProcessHeap(), 0, control->visited, size) : HeapAlloc(GetProcessHeap(), 0, size);
+	if (!grown)
+		return;
+	control->visited = grown;
+	if (!(grown[at] = SysAllocString(address)))
+		return;
+	control->visited_at = at;
+	control->visited_count = at + 1;
+}
+
+/* An address as the user may write it: a file by its path, a host by its name. */
+static BSTR whole_address(const WCHAR *text)
+{
+	WCHAR made[2084];
+	DWORD size = ARRAYSIZE(made);
+	while (text && *text == ' ')
+		text++;
+	if (!text || !*text)
+		return SysAllocString(L"about:blank");
+	if (((text[0] | 0x20) >= 'a' && (text[0] | 0x20) <= 'z' && text[1] == ':') || (text[0] == '\\' && text[1] == '\\'))
+		return SysAllocString(SUCCEEDED(UrlCreateFromPathW(text, made, &size, 0)) ? made : text);
+	for (const WCHAR *at = text; *at && *at != '/' && *at != '?' && *at != '#'; at++)
+		if (*at == ':' && !(at[1] >= '0' && at[1] <= '9'))
+			return SysAllocString(text);
+	if (lstrlenW(text) + 8 > (int)ARRAYSIZE(made))
+		return SysAllocString(text);
+	lstrcpyW(made, L"http://");
+	lstrcatW(made, text);
+	return SysAllocString(made);
+}
+
+static BOOL starts_with(const WCHAR *text, const WCHAR *start)
+{
+	return !StrCmpNIW(text, start, lstrlenW(start));
+}
+
+/* The same page, another place in it. */
+static BOOL within_page(const browser *control, const WCHAR *address)
+{
+	const WCHAR *hash = StrChrW(address, '#');
+	const int length = hash ? (int)(hash - address) : 0;
+	return hash && control->shown && !control->pending && control->location && StrCSpnW(control->location, L"#") == length &&
+		!StrCmpNIW(control->location, address, length);
+}
+
+static HRESULT navigate_with(browser *control, const WCHAR *address, const VARIANT *flags, const VARIANT *frame, const VARIANT *data,
+	const VARIANT *headers, BOOL visiting)
+{
+	BSTR text = whole_address(address);
 	if (!text)
 		return E_OUTOFMEMORY;
 	char line[160] = "ieframe: navigate ";
 	WideCharToMultiByte(CP_UTF8, 0, text, -1, line + 18, sizeof(line) - 19, NULL, NULL);
 	RavenTrace(line);
-	if (fire_before(control, text)) {
+	HRESULT status = S_OK;
+	if (V_VT(given(flags)) == VT_I4 && (V_I4(given(flags)) & (navOpenInNewWindow | navOpenInNewTab | navOpenInBackgroundTab))) {
+		status = open_window(control, text);
+		SysFreeString(text);
+		return status;
+	}
+	if (starts_with(text, L"javascript:")) {
+		status = page_run(control, text + 11) ? S_OK : E_FAIL;
+		SysFreeString(text);
+		return status;
+	}
+	if (fire_before(control, text, flags, frame, data, headers)) {
 		SysFreeString(text);
 		return S_OK;
 	}
+	const BOOL within = within_page(control, text);
 	set_location(control, text);
-	// A page engine finishes the navigation when its page has loaded; without one the rest arrives from the message loop, and a control
-	// not yet in a window finishes at once.
-	if (control->window && engine_navigate(control->window, text))
+	if (visiting)
+		visit(control, text);
+	if (within) {
+		page_go(control, text);
+		if (!control->window || !PostMessageW(control->window, NAVIGATED, 0, 0))
+			complete(control);
 		return S_OK;
 	if (!control->window || !PostMessageW(control->window, NAVIGATED, 0, 0))
 		complete(control);
