@@ -1259,6 +1259,7 @@
         "native/guest/raven-msdasql/parameter.c",
         "native/guest/raven-msdasql/properties.c",
         "native/guest/raven-msdasql/provider.h",
+        "native/guest/raven-msdasql/statement.c",
         "native/guest/raven-mshta/mshta.c",
         "native/guest/raven-mshtml/collection.c",
         "native/guest/raven-mshtml/dialogs.c",
