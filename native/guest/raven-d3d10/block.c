@@ -90,3 +90,93 @@ static ULONG WINAPI block_release(ID3D10StateBlock *iface)
 	for (UINT place = 0; place < (count); ++place) \
 		if (mask->field[place / 8] & 1 << place % 8) \
 			action;
+
+/* The three stages say the same with other methods: what is Get in one direction is Set in the other. */
+#define STAGE(prefix, stage, direction, shader) \
+	if (mask->prefix) \
+		CALL(device, prefix##direction##Shader, shader); \
+	FOR_PLACES(prefix##Samplers, SAMPLERS, CALL(device, prefix##direction##Samplers, place, 1, &kept->objects.stages[stage].samplers[place])) \
+	FOR_PLACES(prefix##ShaderResources, VIEWS, CALL(device, prefix##direction##ShaderResources, place, 1, &kept->objects.stages[stage].views[place])) \
+	FOR_PLACES(prefix##ConstantBuffers, BUFFERS, CALL(device, prefix##direction##ConstantBuffers, place, 1, &kept->objects.stages[stage].buffers[place]))
+
+static HRESULT WINAPI block_capture(ID3D10StateBlock *iface)
+{
+	state_block_object *const self = (state_block_object *)iface;
+	const D3D10_STATE_BLOCK_MASK *const mask = &self->mask;
+	kept_state *const kept = &self->kept;
+	ID3D10Device *const device = self->device;
+	let_go(self);
+	STAGE(VS, STAGE_VERTEX, Get, &kept->objects.vertex)
+	STAGE(GS, STAGE_GEOMETRY, Get, &kept->objects.geometry)
+	STAGE(PS, STAGE_PIXEL, Get, &kept->objects.pixel)
+	FOR_PLACES(IAVertexBuffers, INPUTS, CALL(device, IAGetVertexBuffers, place, 1, &kept->objects.inputs[place], &kept->strides[place], &kept->offsets[place]))
+	if (mask->IAIndexBuffer)
+		CALL(device, IAGetIndexBuffer, &kept->objects.indices, &kept->index_format, &kept->index_offset);
+	if (mask->IAInputLayout)
+		CALL(device, IAGetInputLayout, &kept->objects.layout);
+	if (mask->IAPrimitiveTopology)
+		CALL(device, IAGetPrimitiveTopology, &kept->topology);
+	if (mask->OMRenderTargets)
+		CALL(device, OMGetRenderTargets, TARGETS, kept->objects.targets, &kept->objects.depth_target);
+	if (mask->OMDepthStencilState)
+		CALL(device, OMGetDepthStencilState, &kept->objects.depth, &kept->reference);
+	if (mask->OMBlendState)
+		CALL(device, OMGetBlendState, &kept->objects.blend, kept->factor, &kept->sample_mask);
+	if (mask->RSViewports) {
+		kept->viewport_count = PORTS;
+		CALL(device, RSGetViewports, &kept->viewport_count, kept->viewports);
+	}
+	if (mask->RSScissorRects) {
+		kept->scissor_count = PORTS;
+		CALL(device, RSGetScissorRects, &kept->scissor_count, kept->scissors);
+	}
+	if (mask->RSRasterizerState)
+		CALL(device, RSGetState, &kept->objects.raster);
+	if (mask->SOBuffers)
+		CALL(device, SOGetTargets, D3D10_SO_BUFFER_SLOT_COUNT, kept->objects.outputs, kept->output_offsets);
+	if (mask->Predication)
+		CALL(device, GetPredication, &kept->objects.predicate, &kept->predicate_value);
+	return S_OK;
+}
+
+static HRESULT WINAPI block_apply(ID3D10StateBlock *iface)
+{
+	state_block_object *const self = (state_block_object *)iface;
+	const D3D10_STATE_BLOCK_MASK *const mask = &self->mask;
+	const kept_state *const kept = &self->kept;
+	ID3D10Device *const device = self->device;
+	/* What was drawn to may be read from next, and the other way around: the targets go first. */
+	if (mask->OMRenderTargets)
+		CALL(device, OMSetRenderTargets, TARGETS, kept->objects.targets, kept->objects.depth_target);
+	if (mask->SOBuffers)
+		CALL(device, SOSetTargets, D3D10_SO_BUFFER_SLOT_COUNT, kept->objects.outputs, kept->output_offsets);
+	STAGE(VS, STAGE_VERTEX, Set, kept->objects.vertex)
+	STAGE(GS, STAGE_GEOMETRY, Set, kept->objects.geometry)
+	STAGE(PS, STAGE_PIXEL, Set, kept->objects.pixel)
+	FOR_PLACES(IAVertexBuffers, INPUTS, CALL(device, IASetVertexBuffers, place, 1, &kept->objects.inputs[place], &kept->strides[place], &kept->offsets[place]))
+	if (mask->IAIndexBuffer)
+		CALL(device, IASetIndexBuffer, kept->objects.indices, kept->index_format, kept->index_offset);
+	if (mask->IAInputLayout)
+		CALL(device, IASetInputLayout, kept->objects.layout);
+	if (mask->IAPrimitiveTopology)
+		CALL(device, IASetPrimitiveTopology, kept->topology);
+	if (mask->OMDepthStencilState)
+		CALL(device, OMSetDepthStencilState, kept->objects.depth, kept->reference);
+	if (mask->OMBlendState)
+		CALL(device, OMSetBlendState, kept->objects.blend, kept->factor, kept->sample_mask);
+	if (mask->RSViewports)
+		CALL(device, RSSetViewports, kept->viewport_count, kept->viewports);
+	if (mask->RSScissorRects)
+		CALL(device, RSSetScissorRects, kept->scissor_count, kept->scissors);
+	if (mask->RSRasterizerState)
+		CALL(device, RSSetState, kept->objects.raster);
+	if (mask->Predication)
+		CALL(device, SetPredication, kept->objects.predicate, kept->predicate_value);
+	return S_OK;
+}
+
+static HRESULT WINAPI block_let_go(ID3D10StateBlock *iface)
+{
+	let_go((state_block_object *)iface);
+	return S_OK;
+}
