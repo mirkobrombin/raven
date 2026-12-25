@@ -644,13 +644,15 @@ struct WaylandPresentation::State {
 		zxdg_output_v1_add_listener(output.logical,&listener,&output);
 	}
 
+	// The output at the origin, as on Windows. Where none is there, the largest: Wayland does not tell which one is the main one.
 	std::optional<std::pair<int32_t,int32_t>> screen_size() const {
 		const Output *selected=nullptr;
+		const auto area=[](const Output &output) { return int64_t(output.current.width)*output.current.height; };
 		for (const auto &[name,output] : outputs) {
 			(void)name;
 			if (output->current.width<=0 || output->current.height<=0) continue;
-			if (!selected) selected=output.get();
 			if (!output->current.x && !output->current.y) { selected=output.get(); break; }
+			if (!selected || area(*output)>area(*selected)) selected=output.get();
 		}
 		if (!selected) return std::nullopt;
 		return std::pair{selected->current.width,selected->current.height};
