@@ -146,6 +146,17 @@ void NativeWindows::register_pointer_api(ApiRegistry &registry)
 		call.store<uint32_t>(call[2], 1);
 		call.ret(1);
 	});
+	// INPUT_TRANSFORM, a matrix of four by four floats: the mouse's points are not transformed.
+	registry.add("GetPointerInputTransform", 3, [](ApiCall &call) {
+		if (call.u32(0) != mouse_pointer || !call[2]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		for (uint32_t matrix = 0; matrix < std::max(1U, call.u32(1)); ++matrix)
+			for (uint32_t place = 0; place < 16; ++place)
+				call.store<float>(call[2] + (matrix * 16 + place) * sizeof(float), place % 5 ? 0.0F : 1.0F);
+		call.ret(1);
+	});
 	registry.add("SkipPointerFrameMessages", 1, [](ApiCall &call) {
 		if (call.u32(0) == mouse_pointer)
 			call.ret(1);
