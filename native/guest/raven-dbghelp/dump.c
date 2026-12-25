@@ -85,3 +85,98 @@ static void write_at(dump *to, ULONG64 at, const void *bytes, DWORD size)
 	LARGE_INTEGER place = {.QuadPart = (LONGLONG)at};
 	to->failed = !SetFilePointerEx(to->file, place, NULL, FILE_BEGIN) || !WriteFile(to->file, bytes, size, &done, NULL) || done != size;
 }
+
+static RVA put(dump *to, const void *bytes, DWORD size)
+{
+	const RVA at = (RVA)to->at;
+	write_at(to, at, bytes, size);
+	/* Every piece starts at a multiple of eight, with zeros in between. */
+	static const BYTE zeros[8];
+	to->at += size;
+	const DWORD rest = (DWORD)(-(LONG64)to->at & 7);
+	write_at(to, to->at, zeros, rest);
+	to->at += rest;
+	return at;
+}
+
+static RVA put_text(dump *to, const WCHAR *text)
+{
+	struct {
+		ULONG32 size;
+		WCHAR text[MAX_PATH];
+	} string;
+	copy_wide(string.text, MAX_PATH, text);
+	string.size = (ULONG32)lstrlenW(string.text) * 2;
+	return put(to, &string, 4 + string.size + 2);
+}
+
+static void put_stream(dump *to, DWORD type, const void *bytes, DWORD size)
+{
+	if (to->stream_count < ARRAYSIZE(to->streams)) {
+		const RVA at = put(to, bytes, size);
+		to->streams[to->stream_count++] = (MINIDUMP_DIRECTORY){type, {size, at}};
+	}
+}
+
+/* A count and then the items, without a gap. */
+static void put_list(dump *to, DWORD type, const table *list, DWORD size)
+{
+	const DWORD total = 4 + list->count * size;
+	BYTE *bytes = grab(total);
+	if (!bytes)
+		return;
+	memcpy(bytes, &list->count, 4);
+	if (list->count)
+		memcpy(bytes + 4, list->items, list->count * size);
+	put_stream(to, type, bytes, total);
+	release(bytes);
+}
+
+/* Copies memory of the process a page at a time, since some of a range may be out of reach; that part is left zero. */
+static MINIDUMP_LOCATION_DESCRIPTOR copy_memory(dump *to, ULONG64 from, ULONG64 size)
+{
+	enum { PAGE = 4096, PART = 65536 };
+	const MINIDUMP_LOCATION_DESCRIPTOR where = {(ULONG32)size, (RVA)to->at};
+	BYTE *part = grab(PART);
+	for (ULONG64 done = 0; part && done < size && !to->failed;) {
+		DWORD wanted = size - done < PART ? (DWORD)(size - done) : PART;
+		SIZE_T read = 0;
+		if (!ReadProcessMemory(to->process, (const void *)(ULONG_PTR)(from + done), part, wanted, &read) || read != wanted) {
+			memset(part, 0, wanted);
+			for (DWORD at = 0; at < wanted;) {
+				const DWORD piece = PAGE - (DWORD)((from + done + at) & (PAGE - 1)), length = piece < wanted - at ? piece : wanted - at;
+				ReadProcessMemory(to->process, (const void *)(ULONG_PTR)(from + done + at), part + at, length, &read);
+				at += length;
+			}
+		}
+		write_at(to, to->at, part, wanted);
+		to->at += wanted;
+		done += wanted;
+	}
+	release(part);
+	return where;
+}
+
+static MINIDUMP_LOCATION_DESCRIPTOR add_memory(dump *to, ULONG64 from, ULONG64 size)
+{
+	const MINIDUMP_LOCATION_DESCRIPTOR none = {0};
+	/* All memory is written once, after everything else. */
+	if (!size || size > 0x10000000 || (to->type & MiniDumpWithFullMemory))
+		return none;
+	const MINIDUMP_LOCATION_DESCRIPTOR where = copy_memory(to, from, size);
+	MINIDUMP_MEMORY_DESCRIPTOR *made = append(&to->memory, sizeof *made);
+	if (made)
+		*made = (MINIDUMP_MEMORY_DESCRIPTOR){from, where};
+	return where;
+}
+
+/* The start of the block of readable memory an address is in, and its end. */
+static BOOL readable_region(const dump *of, ULONG64 address, ULONG64 *start, ULONG64 *end)
+{
+	MEMORY_BASIC_INFORMATION about;
+	if (!VirtualQueryEx(of->process, (const void *)(ULONG_PTR)address, &about, sizeof about) || about.State != MEM_COMMIT || (about.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+		return FALSE;
+	*start = (ULONG_PTR)about.BaseAddress;
+	*end = *start + about.RegionSize;
+	return TRUE;
+}
