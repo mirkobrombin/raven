@@ -185,3 +185,88 @@ static row *new_row(const rowset *self)
 {
 	return allocate(FIELD_OFFSET(row, values) + max(self->column_count, 1) * sizeof(value));
 }
+
+/* Finds a place for a row; handles of rows that were let go are used again. */
+static int place_row(rowset *self, row *which)
+{
+	int index;
+	for (index = 0; self->from && index < self->held_count; ++index)
+		if (!self->held[index]) {
+			self->held[index] = which;
+			return index;
+		}
+	if (self->held_count == self->held_room) {
+		const int room = self->held_room * 2 + 16;
+		row **const grown = allocate(room * sizeof *grown);
+		if (!grown)
+			return -1;
+		CopyMemory(grown, self->held, self->held_count * sizeof *grown);
+		release_memory(self->held);
+		self->held = grown;
+		self->held_room = room;
+	}
+	self->held[self->held_count] = which;
+	return self->held_count++;
+}
+
+/* The next row of the statement: S_OK with its handle, or DB_S_ENDOFROWSET. */
+static HRESULT fetch_row(rowset *self, HROW *out, BOOL skipped)
+{
+	SQLRETURN result;
+	row *made;
+	int index;
+	if (self->ended || (self->most && self->read >= self->most))
+		return DB_S_ENDOFROWSET;
+	result = SQLFetch(self->from->handle);
+	if (result == SQL_NO_DATA) {
+		self->ended = TRUE;
+		return DB_S_ENDOFROWSET;
+	}
+	if (!SQL_SUCCEEDED(result))
+		return fail(SQL_HANDLE_STMT, self->from->handle, &IID_IRowset);
+	++self->read;
+	if (skipped)
+		return S_OK;
+	if (!(made = new_row(self)))
+		return E_OUTOFMEMORY;
+	made->references = 1;
+	for (index = 0; index < self->column_count; ++index)
+		if (!SQL_SUCCEEDED(read_value(self, index, made->values + index)) && !made->values[index].null) {
+			const HRESULT status = fail(SQL_HANDLE_STMT, self->from->handle, &IID_IRowset);
+			free_row(self, made);
+			return status;
+		}
+	if ((index = place_row(self, made)) < 0) {
+		free_row(self, made);
+		return E_OUTOFMEMORY;
+	}
+	*out = index + 1;
+	return S_OK;
+}
+
+static row *find_row(const rowset *self, HROW handle)
+{
+	row *const found = handle && handle <= (HROW)self->held_count ? self->held[handle - 1] : NULL;
+	return found && found->references ? found : NULL;
+}
+
+static HRESULT WINAPI rows_AddRefRows(IRowset *face, DBCOUNTITEM count, const HROW *handles, DBREFCOUNT *counts, DBROWSTATUS *states)
+{
+	rowset *const self = CONTAINING_RECORD(face, rowset, rows);
+	DBCOUNTITEM index, good = 0;
+	if (count && !handles)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	for (index = 0; index < count; ++index) {
+		row *const found = find_row(self, handles[index]);
+		if (found)
+			++found->references;
+		good += found != NULL;
+		if (counts)
+			counts[index] = found ? found->references : 0;
+		if (states)
+			states[index] = found ? DBROWSTATUS_S_OK : DBROWSTATUS_E_INVALID;
+	}
+	LeaveCriticalSection(&self->lock);
+	return good == count ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
