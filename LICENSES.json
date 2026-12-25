@@ -1215,6 +1215,7 @@
         "native/guest/raven-hnetcfg/hnetcfg.h",
         "native/guest/raven-hnetcfg/members.h",
         "native/guest/raven-hnetcfg/object.c",
+        "native/guest/raven-hnetcfg/rule.c",
         "native/guest/raven-html/html.h",
         "native/guest/raven-html/page.cpp",
         "native/guest/raven-html/paint.cpp",
