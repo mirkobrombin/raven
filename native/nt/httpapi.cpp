@@ -167,3 +167,98 @@ Block describe(const Request &request, uint64_t address, size_t width, bool seco
 }
 
 }
+
+std::optional<http::Outcome> http::Server::receive(Queue &queue, const Waiting &into)
+{
+	std::shared_ptr<Request> request;
+	if (into.request) {
+		const auto found = queue.given.find(into.request);
+		if (found == queue.given.end())
+			return Outcome{error_connection_invalid, 0};
+		request = found->second;
+	} else {
+		if (queue.arrived.empty())
+			return std::nullopt;
+		request = queue.arrived.front();
+		queue.arrived.pop_front();
+		queue.given.emplace(request->id, request);
+	}
+	auto block = describe(*request, into.buffer, into.width, queue.second);
+	if (block.bytes.size() > into.size) {
+		// Only what names the request is there, for the next try with the room it asks for.
+		Block head(into.buffer, into.width, request_size(into.width, queue.second));
+		head.put(uint32_t(0));
+		head.put(request->connection->id);
+		head.put(request->id);
+		context.process.write_memory(into.buffer, head.bytes);
+		return Outcome{error_more_data, block.bytes.size()};
+	}
+	constexpr size_t chunk_size = 32;
+	const auto start = (block.bytes.size() + 7) / 8 * 8;
+	uint64_t chunk = 0;
+	if ((into.flags & receive_copies_body) && !request->body.empty() && into.size > start + chunk_size) {
+		const auto size = std::min<size_t>(request->body.size(), into.size - start - chunk_size);
+		Block about(into.buffer + start, into.width, chunk_size);
+		about.put(uint32_t(0));
+		about.at = 8;
+		about.pointer(into.buffer + start + chunk_size);
+		about.put(uint32_t(size));
+		chunk = block.data(about.bytes.data(), about.bytes.size(), 8);
+		block.data(request->body.data(), size);
+		request->body.erase(request->body.begin(), request->body.begin() + ptrdiff_t(size));
+		const uint32_t flags = request->body.empty() && request->complete ? 0 : more_body;
+		std::memcpy(block.bytes.data(), &flags, sizeof flags);
+	}
+	block.put(uint16_t(chunk ? 1 : 0));
+	block.pointer(chunk);
+	context.process.write_memory(into.buffer, block.bytes);
+	return Outcome{0, block.bytes.size()};
+}
+
+namespace {
+
+// An answer of a program as it goes over the wire.
+class Answer {
+public:
+	Answer(ApiCall &call, Server &server, Request &request) : call(call), server(server), request(request), width(call.pointer_width()) {}
+	// The error of what the program gave, zero when it was fine.
+	uint32_t head(uint64_t address, uint32_t flags, bool second);
+	uint32_t chunks(uint32_t count, uint64_t list);
+
+	std::vector<uint8_t> bytes, body;
+
+private:
+	uint32_t from_file(uint64_t record);
+
+	ApiCall &call;
+	Server &server;
+	Request &request;
+	const size_t width;
+};
+
+uint32_t Answer::from_file(uint64_t record)
+{
+	constexpr uint64_t to_end = UINT64_MAX, largest = uint64_t(1) << 31;
+	const auto file = server.context.objects.object_as<FileObject>(call.load_pointer(record + 24));
+	auto start = call.load<uint64_t>(record + 8), size = call.load<uint64_t>(record + 16);
+	if (!file || file->descriptor < 0)
+		return error_invalid_handle;
+	const auto end = uint64_t(::lseek(file->descriptor, 0, SEEK_CUR));
+	const auto whole = ::lseek(file->descriptor, 0, SEEK_END);
+	::lseek(file->descriptor, off_t(end), SEEK_SET);
+	if (whole < 0 || start > uint64_t(whole))
+		return error_invalid_parameter;
+	if (size == to_end || size > uint64_t(whole) - start)
+		size = uint64_t(whole) - start;
+	if (size > largest)
+		return error_not_supported;
+	const auto before = body.size();
+	body.resize(before + size);
+	for (uint64_t done = 0; done < size;) {
+		const auto got = ::pread(file->descriptor, body.data() + before + done, size - done, off_t(start + done));
+		if (got <= 0)
+			return error_netname_deleted;
+		done += uint64_t(got);
+	}
+	return 0;
+}
