@@ -276,3 +276,101 @@ UINT WINAPI PrivateExtractIconsA(LPCSTR file, int index, int width, int height, 
 	WCHAR wide[MAX_PATH];
 	return MultiByteToWideChar(CP_ACP, 0, file, -1, wide, MAX_PATH) ? PrivateExtractIconsW(wide, index, width, height, icons, ids, count, flags) : 0;
 }
+
+/* The large and the small form of icons of a file; an index of -1 with no place for them counts them. */
+UINT WINAPI PrivateExtractIconExW(LPCWSTR file, int index, HICON *large, HICON *small, UINT count)
+{
+	UINT first = 0, second = 0;
+	if (index == -1 && !large && !small)
+		return PrivateExtractIconsW(file, 0, 0, 0, NULL, NULL, 0, 0);
+	if (large)
+		first = PrivateExtractIconsW(file, index, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), large, NULL, count, 0);
+	if (small)
+		second = PrivateExtractIconsW(file, index, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), small, NULL, count, 0);
+	return max(first, second);
+}
+
+UINT WINAPI PrivateExtractIconExA(LPCSTR file, int index, HICON *large, HICON *small, UINT count)
+{
+	WCHAR wide[MAX_PATH];
+	return MultiByteToWideChar(CP_ACP, 0, file, -1, wide, MAX_PATH) ? PrivateExtractIconExW(wide, index, large, small, count) : 0;
+}
+
+UINT WINAPI GetKBCodePage(VOID) { return GetOEMCP(); }
+
+/* The scan code of the key that types a character, with the keys held for it in the high word; all ones when no key does. */
+DWORD WINAPI OemKeyScan(WORD character)
+{
+	const char narrow = (char)character;
+	WCHAR wide;
+	if (HIBYTE(character) || !OemToCharBuffW(&narrow, &wide, 1))
+		return (DWORD)-1;
+	const SHORT key = VkKeyScanW(wide);
+	const UINT code = key == -1 ? 0 : MapVirtualKeyW(LOBYTE(key), MAPVK_VK_TO_VSC);
+	return code ? MAKELONG(code, HIBYTE(key)) : (DWORD)-1;
+}
+
+/* The formats on the clipboard now, as many as there is room for. */
+BOOL WINAPI GetUpdatedClipboardFormats(UINT *formats, UINT room, UINT *count)
+{
+	UINT held = 0, format = 0;
+	if (!count) {
+		SetLastError(ERROR_NOACCESS);
+		return FALSE;
+	}
+	*count = CountClipboardFormats();
+	if (*count > room) {
+		SetLastError(ERROR_INSUFFICIENT_BUFFER);
+		return FALSE;
+	}
+	if (!*count)
+		return TRUE;
+	if (!OpenClipboard(NULL))
+		return FALSE;
+	while (held < room && (format = EnumClipboardFormats(format)))
+		formats[held++] = format;
+	CloseClipboard();
+	*count = held;
+	return TRUE;
+}
+
+/* The calls that came before ImmGetContext: no input method answers to them on any recent Windows. */
+BOOL WINAPI IMPGetIMEA(HWND window, void *about) { return FALSE; }
+BOOL WINAPI IMPGetIMEW(HWND window, void *about) { return FALSE; }
+BOOL WINAPI IMPQueryIMEA(void *about) { return FALSE; }
+BOOL WINAPI IMPQueryIMEW(void *about) { return FALSE; }
+BOOL WINAPI IMPSetIMEA(HWND window, void *about) { return FALSE; }
+BOOL WINAPI IMPSetIMEW(HWND window, void *about) { return FALSE; }
+BOOL WINAPI WINNLSEnableIME(HWND window, BOOL enable) { return FALSE; }
+BOOL WINAPI WINNLSGetEnableStatus(HWND window) { return FALSE; }
+UINT WINAPI WINNLSGetIMEHotkey(HWND window) { return 0; }
+
+/* A document's window: the class may be an atom, which goes on as it is. */
+HWND WINAPI CreateMDIWindowA(LPCSTR class_name, LPCSTR title, DWORD style, int x, int y, int width, int height, HWND client, HINSTANCE instance,
+	LPARAM parameter)
+{
+	MDICREATESTRUCTA request = {class_name, title, instance, x, y, width, height, style, parameter};
+	return (HWND)SendMessageA(client, WM_MDICREATE, 0, (LPARAM)&request);
+}
+
+/* Every display has one scale, so no dialog changes with it; what a program asks for is kept and read back. */
+static const WCHAR dialog_behavior[] = L"RavenDialogDpiBehavior", control_behavior[] = L"RavenControlDpiBehavior";
+
+static BOOL change_behavior(HWND window, const WCHAR *name, UINT mask, UINT values)
+{
+	const UINT before = (UINT)(UINT_PTR)GetPropW(window, name);
+	if (!IsWindow(window)) {
+		SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+		return FALSE;
+	}
+	return SetPropW(window, name, (HANDLE)(UINT_PTR)((before & ~mask) | (values & mask)));
+}
+
+BOOL WINAPI SetDialogDpiChangeBehavior(HWND dialog, UINT mask, UINT values) { return change_behavior(dialog, dialog_behavior, mask, values); }
+UINT WINAPI GetDialogDpiChangeBehavior(HWND dialog) { return (UINT)(UINT_PTR)GetPropW(dialog, dialog_behavior); }
+BOOL WINAPI SetDialogControlDpiChangeBehavior(HWND control, UINT mask, UINT values) { return change_behavior(control, control_behavior, mask, values); }
+UINT WINAPI GetDialogControlDpiChangeBehavior(HWND control) { return (UINT)(UINT_PTR)GetPropW(control, control_behavior); }
+int WINAPI GetWindowDpiHostingBehavior(HWND window) { return IsWindow(window) ? 0 : -1; }
+
+/* The context of a system aware program, as every one is taken for. */
+DPI_AWARENESS_CONTEXT WINAPI GetDpiAwarenessContextForProcess(HANDLE process) { return (DPI_AWARENESS_CONTEXT)(LONG_PTR)-2; }
