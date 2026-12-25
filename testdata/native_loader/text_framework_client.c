@@ -364,3 +364,97 @@ static void tracked(ITfContext *context, TfEditCookie cookie)
 }
 
 /* ---- the services themselves ---- */
+
+static DWORD attend(void *object, const GUID *iid, void *sink)
+{
+	ITfSource *source = NULL;
+	DWORD cookie = 0;
+	const HRESULT found = CALL((IUnknown *)object, QueryInterface, &IID_ITfSource, (void **)&source);
+	const HRESULT result = source ? CALL(source, AdviseSink, iid, sink, &cookie) : E_FAIL;
+	note("listen %x %x %d\n", found, result, cookie != 0);
+	if (source)
+		CALL(source, Release);
+	return cookie;
+}
+
+static void deafen(void *object, DWORD cookie)
+{
+	ITfSource *source = NULL;
+	CALL((IUnknown *)object, QueryInterface, &IID_ITfSource, (void **)&source);
+	const HRESULT first = CALL(source, UnadviseSink, cookie), second = CALL(source, UnadviseSink, cookie);
+	note("deafen %x %x\n", first, second);
+	CALL(source, Release);
+}
+
+static void interfaces(const char *name, void *object)
+{
+	static const struct {
+		const char *name;
+		const GUID *iid;
+	} known[] = {{"ThreadMgr", &IID_ITfThreadMgr}, {"ThreadMgrEx", &IID_ITfThreadMgrEx}, {"Source", &IID_ITfSource}, {"SourceSingle", &IID_ITfSourceSingle},
+		{"KeystrokeMgr", &IID_ITfKeystrokeMgr}, {"MessagePump", &IID_ITfMessagePump}, {"ClientId", &IID_ITfClientId}, {"UIElementMgr", &IID_ITfUIElementMgr},
+		{"CompartmentMgr", &IID_ITfCompartmentMgr}, {"EventSink", &IID_ITfThreadMgrEventSink}, {"DocumentMgr", &IID_ITfDocumentMgr}, {"Context", &IID_ITfContext},
+		{"InsertAtSelection", &IID_ITfInsertAtSelection}, {"ContextComposition", &IID_ITfContextComposition},
+		{"OwnerCompositionServices", &IID_ITfContextOwnerCompositionServices}, {"OwnerServices", &IID_ITfContextOwnerServices},
+		{"MouseTracker", &IID_ITfMouseTracker}, {"ACPServices", &IID_ITextStoreACPServices}, {"Profiles", &IID_ITfInputProcessorProfiles},
+		{"ProfileMgr", &IID_ITfInputProcessorProfileMgr}, {"CategoryMgr", &IID_ITfCategoryMgr}};
+	note("%s:", name);
+	for (int index = 0; index < LENGTH(known); ++index) {
+		IUnknown *found = NULL;
+		if (CALL((IUnknown *)object, QueryInterface, known[index].iid, (void **)&found) == S_OK) {
+			note(" %s", known[index].name);
+			CALL(found, Release);
+		}
+	}
+	note("\n");
+}
+
+static void values(ITfCompartmentMgr *manager, const char *name)
+{
+	ITfCompartment *place = NULL, *open = NULL;
+	IEnumGUID *all = NULL;
+	VARIANT value = {.vt = VT_I4, .lVal = 5}, back = {.vt = VT_ERROR};
+	GUID found;
+	ULONG count = 0;
+	HRESULT result = CALL(manager, GetCompartment, &own_value, &place);
+	note("%s values: %x", name, result);
+	result = CALL(place, GetValue, &back);
+	note(" %x %d\n", result, back.vt);
+	const DWORD cookie = attend(place, &IID_ITfCompartmentEventSink, &value_sink);
+	note("set:");
+	result = CALL(place, SetValue, client, &value);
+	note(" %x", result);
+	result = CALL(place, SetValue, client, &value);
+	note(" again %x", result);
+	value.vt = VT_UI1;
+	result = CALL(place, SetValue, client, &value);
+	note(" byte %x", result);
+	value.vt = VT_I4;
+	result = CALL(place, SetValue, 0, &value);
+	note(" nobody %x", result);
+	result = CALL(place, GetValue, &back);
+	note(" | %x %d %d", result, back.vt, back.lVal);
+	result = CALL(manager, EnumCompartments, &all);
+	note(" | %x", result);
+	BOOL listed = FALSE;
+	while (all && CALL(all, Next, 1, &found, &count) == S_OK)
+		listed = listed || IsEqualGUID(&found, &own_value);
+	note(" %d\n", listed);
+	if (all)
+		CALL(all, Release);
+	deafen(place, cookie);
+	result = CALL(manager, ClearCompartment, client, &own_value);
+	note("cleared %x", result);
+	back.vt = VT_ERROR;
+	result = CALL(place, GetValue, &back);
+	note(" %x %d", result, back.vt);
+	result = CALL(manager, ClearCompartment, client, &own_attribute);
+	note(" none %x", result);
+	result = CALL(manager, GetCompartment, &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &open);
+	note(" | %x", result);
+	back.vt = VT_ERROR;
+	result = CALL(open, GetValue, &back);
+	note(" %x %d\n", result, back.vt);
+	CALL(open, Release);
+	CALL(place, Release);
+}
