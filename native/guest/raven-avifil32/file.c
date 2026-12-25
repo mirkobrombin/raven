@@ -863,3 +863,101 @@ static HRESULT WINAPI stream_read(IAVIStream *face, LONG start, LONG samples, vo
 		*count = done;
 	return status;
 }
+
+static HRESULT append_chunk(stream *self, const void *bytes, LONG size, DWORD flags)
+{
+	file *const owner = self->owner;
+	const DWORD head[2] = {chunk_id(self), (DWORD)size};
+	/* The old index has four bytes for a place. */
+	if (owner->end + size + CHUNK > 0xFF000000)
+		return AVIERR_FILEWRITE;
+	if (owner->wave) {
+		if (!write_at(owner, owner->end, bytes, size))
+			return AVIERR_FILEWRITE;
+		if (self->count) {
+			self->entries[0].size += size;
+			self->samples += size / self->info.dwSampleSize;
+			self->info.dwLength = self->samples;
+		} else if (!add_entry(self, owner->end, size, AVIIF_KEYFRAME))
+			return AVIERR_MEMORY;
+		owner->end += size;
+		return AVIERR_OK;
+	}
+	owner->end += owner->end & 1;
+	if (!write_at(owner, owner->end, head, sizeof head) || (size && !write_at(owner, owner->end + CHUNK, bytes, size)) ||
+		((size & 1) && !write_at(owner, owner->end + CHUNK + size, "", 1)))
+		return AVIERR_FILEWRITE;
+	if (!add_entry(self, owner->end + CHUNK, size, flags & (AVIIF_KEYFRAME | AVIIF_COMPUSE | AVIIF_NOTIME)))
+		return AVIERR_MEMORY;
+	owner->end += CHUNK + size + (size & 1);
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI stream_write(IAVIStream *face, LONG start, LONG samples, void *bytes, LONG size, DWORD flags, LONG *written, LONG *written_bytes)
+{
+	stream *const self = STREAM_OF(face);
+	file *const owner = self->owner;
+	const LONG each = self->info.dwSampleSize;
+	LONG sample = start < 0 ? self->samples : start - (LONG)self->info.dwStart;
+	HRESULT status;
+	if (written)
+		*written = 0;
+	if (written_bytes)
+		*written_bytes = 0;
+	if ((!bytes && size) || size < 0 || sample < 0 || (each && size % each))
+		return AVIERR_BADPARAM;
+	if (!owner->writable)
+		return AVIERR_READONLY;
+	if (!self->format)
+		return AVIERR_ERROR;
+	EnterCriticalSection(&owner->guard);
+	owner->changed = TRUE;
+	status = begin_data(owner);
+	if (status == AVIERR_OK && sample < self->samples) {
+		/* Over what is there, when it fits. */
+		const UINT index = chunk_of(self, sample);
+		const LONG inside = each ? (sample - self->entries[index].first) * each : 0;
+		if (inside + size > (LONG)self->entries[index].size)
+			status = AVIERR_UNSUPPORTED;
+		else if (!write_at(owner, self->entries[index].offset + inside, bytes, size))
+			status = AVIERR_FILEWRITE;
+	} else if (status == AVIERR_OK) {
+		/* Frames passed over show the one before them. */
+		if (each && sample > self->samples)
+			status = AVIERR_UNSUPPORTED;
+		while (status == AVIERR_OK && self->samples < sample)
+			status = append_chunk(self, NULL, 0, 0);
+		if (status == AVIERR_OK)
+			status = append_chunk(self, bytes, size, flags);
+	}
+	LeaveCriticalSection(&owner->guard);
+	if (status != AVIERR_OK)
+		return status;
+	if (written)
+		*written = each ? size / each : 1;
+	if (written_bytes)
+		*written_bytes = size;
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI stream_delete(IAVIStream *face, LONG start, LONG samples)
+{
+	stream *const self = STREAM_OF(face);
+	const LONG sample = start - (LONG)self->info.dwStart;
+	if (sample < 0 || samples < 0 || sample + samples > self->samples)
+		return AVIERR_BADPARAM;
+	if (!self->owner->writable)
+		return AVIERR_READONLY;
+	if (self->info.dwSampleSize)
+		return AVIERR_UNSUPPORTED;
+	EnterCriticalSection(&self->owner->guard);
+	MoveMemory(self->entries + sample, self->entries + sample + samples, (self->count - sample - samples) * sizeof *self->entries);
+	self->count -= samples;
+	self->samples -= samples;
+	self->info.dwLength = self->samples;
+	for (UINT index = sample; index < self->count; ++index)
+		self->entries[index].first = index;
+	self->owner->changed = TRUE;
+	LeaveCriticalSection(&self->owner->guard);
+	return AVIERR_OK;
+}
