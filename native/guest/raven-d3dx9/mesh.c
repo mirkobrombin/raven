@@ -347,3 +347,99 @@ static DWORD lowest(DWORD *points, DWORD at)
 		at = points[at] = points[points[at]];
 	return at;
 }
+
+static HRESULT WINAPI mesh_adjacency_to_points(ID3DXMesh *iface, const DWORD *adjacency, DWORD *points)
+{
+	const mesh *const self = SELF(iface);
+	if (!adjacency || !points)
+		return D3DERR_INVALIDCALL;
+	DWORD *const indices = read_indices((ID3DXBaseMesh *)iface);
+	if (!indices)
+		return E_OUTOFMEMORY;
+	for (DWORD index = 0; index < self->vertices; ++index)
+		points[index] = index;
+	for (DWORD face = 0; face < self->faces; ++face)
+		for (UINT corner = 0; corner < 3; ++corner) {
+			const DWORD other = adjacency[face * 3 + corner];
+			UINT back = 0;
+			if (other >= self->faces)
+				continue;
+			while (back < 3 && adjacency[other * 3 + back] != face)
+				++back;
+			if (back == 3)
+				continue;
+			/* The two edges run opposite ways. */
+			const DWORD pairs[2][2] = {{indices[face * 3 + corner], indices[other * 3 + (back + 1) % 3]},
+				{indices[face * 3 + (corner + 1) % 3], indices[other * 3 + back]}};
+			for (UINT pair = 0; pair < 2; ++pair) {
+				const DWORD a = lowest(points, pairs[pair][0]), b = lowest(points, pairs[pair][1]);
+				points[MAX(a, b)] = MIN(a, b);
+			}
+		}
+	for (DWORD index = 0; index < self->vertices; ++index)
+		points[index] = lowest(points, index);
+	FREE(indices);
+	return D3D_OK;
+}
+
+typedef struct {
+	D3DXVECTOR3 place;
+	DWORD index;
+} sorted_point;
+
+static void sort_points(sorted_point *list, UINT count)
+{
+	/* Heaps need no more memory and no recursion. */
+#define SINK(from, end) \
+	for (UINT at = (from), child; (child = 2 * at + 1) < (end); at = child) { \
+		if (child + 1 < (end) && list[child + 1].place.x > list[child].place.x) \
+			++child; \
+		if (list[at].place.x >= list[child].place.x) \
+			break; \
+		const sorted_point kept = list[at]; \
+		list[at] = list[child]; \
+		list[child] = kept; \
+	}
+	for (UINT index = count / 2; index--;)
+		SINK(index, count)
+	for (UINT end = count; end-- > 1;) {
+		const sorted_point kept = list[0];
+		list[0] = list[end];
+		list[end] = kept;
+		SINK(0, end)
+	}
+#undef SINK
+}
+
+static HRESULT WINAPI mesh_generate_adjacency(ID3DXMesh *iface, float epsilon, DWORD *adjacency)
+{
+	const mesh *const self = SELF(iface);
+	if (!adjacency)
+		return D3DERR_INVALIDCALL;
+	D3DXVECTOR3 *const places = read_positions((ID3DXBaseMesh *)iface);
+	sorted_point *const sorted = ALLOC(self->vertices * sizeof *sorted);
+	DWORD *const points = ALLOC(self->vertices * sizeof *points);
+	HRESULT result = places && sorted && points ? D3D_OK : E_OUTOFMEMORY;
+	if (SUCCEEDED(result)) {
+		for (DWORD index = 0; index < self->vertices; ++index) {
+			sorted[index].place = places[index];
+			sorted[index].index = points[index] = index;
+		}
+		sort_points(sorted, self->vertices);
+		for (DWORD index = 0; index < self->vertices; ++index)
+			for (DWORD other = index + 1; other < self->vertices && sorted[other].place.x - sorted[index].place.x <= epsilon; ++other)
+				if (fabs(sorted[other].place.y - sorted[index].place.y) <= epsilon && fabs(sorted[other].place.z - sorted[index].place.z) <= epsilon) {
+					const DWORD a = lowest(points, sorted[index].index), b = lowest(points, sorted[other].index);
+					points[MAX(a, b)] = MIN(a, b);
+				}
+		for (DWORD index = 0; index < self->vertices; ++index)
+			points[index] = lowest(points, index);
+		result = mesh_points_to_adjacency(iface, points, adjacency);
+	}
+	FREE(places);
+	FREE(sorted);
+	FREE(points);
+	return result;
+}
+
+/* ---- copies ---- */
