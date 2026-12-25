@@ -93,3 +93,86 @@ state_answer state_kind(const device *self, DWORD state)
 			return STATE_REFUSED;
 	return state >= 64 && state < 96 ? STATE_REFUSED : STATE_KNOWN;
 }
+
+void drop_settings(settings *from)
+{
+	for (int stage = 0; stage < STAGES; ++stage)
+		replace_texture(from, stage, NULL);
+	release(from->lamps);
+	memset(from, 0, sizeof *from);
+}
+
+/* ---- giving them to the card ---- */
+
+static BOOL shared(DWORD state)
+{
+	static const BYTE same[] = {7, 8, 9, 14, 15, 16, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 34, 35, 36, 37, 38, 48, 52, 53, 54, 55, 56, 57, 58, 59, 60, 128, 129, 130, 131, 132, 133, 134, 135, 136, 139, 140, 141, 142,
+		143, 145, 146, 147, 148, 151, 152};
+	for (int at = 0; at < (int)ARRAYSIZE(same); ++at)
+		if (same[at] == state)
+			return TRUE;
+	return FALSE;
+}
+
+static void send_render(device *self, DWORD state)
+{
+	card *const on = self->owner->card;
+	DWORD value = self->now.render[state];
+	if (state == D3DRENDERSTATE_ZBIAS) {
+		card_state(on, CARD_DEPTH_BIAS, bits(-(float)(int)value / 60000.0f));
+	} else if (shared(state)) {
+		if (state == D3DRENDERSTATE_SHADEMODE && value == D3DSHADE_PHONG)
+			value = D3DSHADE_GOURAUD;
+		if (state == D3DRENDERSTATE_ZENABLE && !self->depth)
+			value = FALSE;
+		card_state(on, state, value);
+	}
+}
+
+static void send_stage(device *self, DWORD stage, DWORD state)
+{
+	card *const on = self->owner->card;
+	const DWORD value = self->now.stage[stage][state];
+	switch (state) {
+	case D3DTSS_ADDRESS: case D3DTSS_ADDRESSU: case D3DTSS_ADDRESSV:
+		card_sampler(on, stage, SAMPLER_U, self->now.around[stage][0]);
+		card_sampler(on, stage, SAMPLER_V, self->now.around[stage][1]);
+		card_sampler(on, stage, SAMPLER_W, self->now.around[stage][1]);
+		break;
+	case D3DTSS_BORDERCOLOR: card_sampler(on, stage, SAMPLER_BORDER, value); break;
+	case D3DTSS_MAGFILTER: card_sampler(on, stage, SAMPLER_MAG, value == D3DTFG_POINT ? 1 : value == D3DTFG_ANISOTROPIC ? 3 : 2); break;
+	case D3DTSS_MINFILTER: card_sampler(on, stage, SAMPLER_MIN, value); break;
+	case D3DTSS_MIPFILTER: card_sampler(on, stage, SAMPLER_MIP, value ? value - 1 : 0); break;
+	case D3DTSS_MIPMAPLODBIAS: card_sampler(on, stage, SAMPLER_BIAS, value); break;
+	case D3DTSS_MAXMIPLEVEL: card_sampler(on, stage, SAMPLER_MOST, value); break;
+	case D3DTSS_MAXANISOTROPY: card_sampler(on, stage, SAMPLER_ANISOTROPY, value); break;
+	default: card_stage(on, stage, state, value); break;
+	}
+}
+
+static void send_transform(device *self, DWORD state)
+{
+	card *const on = self->owner->card;
+	const D3DMATRIX *const matrix = &self->now.transforms[state];
+	if (state == D3DTRANSFORMSTATE_WORLD) {
+		card_transform(on, CARD_WORLD, (const float *)matrix);
+	} else if (state >= D3DTRANSFORMSTATE_WORLD1 && state <= D3DTRANSFORMSTATE_WORLD3) {
+		card_transform(on, CARD_WORLD + 1 + state - D3DTRANSFORMSTATE_WORLD1, (const float *)matrix);
+	} else if (state == D3DTRANSFORMSTATE_PROJECTION && self->current) {
+		D3DMATRIX volume, both;
+		view_volume(self->current, &volume);
+		multiply(&both, matrix, &volume);
+		card_transform(on, state, (const float *)&both);
+	} else if (state == D3DTRANSFORMSTATE_VIEW || state == D3DTRANSFORMSTATE_PROJECTION || state >= D3DTRANSFORMSTATE_TEXTURE0) {
+		card_transform(on, state, (const float *)matrix);
+	}
+}
+
+/* The card wants the part of the viewport that lies on the target. */
+static void send_view(device *self)
+{
+	const D3DVIEWPORT7 *const now = &self->now.view;
+	const DWORD width = self->target->about.dwWidth, height = self->target->about.dwHeight;
+	if (now->dwX < width && now->dwY < height)
+		card_viewport(self->owner->card, now->dwX, now->dwY, min(now->dwWidth, width - now->dwX), min(now->dwHeight, height - now->dwY), now->dvMinZ, now->dvMaxZ);
+}
