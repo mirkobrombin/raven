@@ -316,3 +316,94 @@ static HRESULT collect_paths(item_menu *self, UINT count, PCUITEMID_CHILD_ARRAY 
 	self->path_count = list.count;
 	return S_OK;
 }
+
+static HKEY class_of(item_menu *self, const DEFCONTEXTMENU *given)
+{
+	IQueryAssociations *found;
+	HKEY key = NULL;
+	if (given->cKeys && given->aKeys && given->aKeys[0])
+		return RegOpenKeyExW(given->aKeys[0], NULL, 0, KEY_READ, &key) ? NULL : key;
+	if (given->punkAssociationInfo && SUCCEEDED(IUnknown_QueryInterface(given->punkAssociationInfo, &IID_IQueryAssociations, (void **)&found))) {
+		found->lpVtbl->GetKey(found, 0, ASSOCKEY_CLASS, NULL, &key);
+		found->lpVtbl->Release(found);
+	} else if (self->path_count && SUCCEEDED(raven_association(&IID_IQueryAssociations, (void **)&found))) {
+		if (SUCCEEDED(found->lpVtbl->Init(found, self->directory ? 0 : ASSOCF_INIT_DEFAULTTOSTAR, self->directory ? L"Folder" : self->paths, NULL, NULL)))
+			found->lpVtbl->GetKey(found, 0, ASSOCKEY_CLASS, NULL, &key);
+		found->lpVtbl->Release(found);
+	}
+	return key;
+}
+
+HRESULT WINAPI SHCreateDefaultContextMenu(const DEFCONTEXTMENU *given, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!given || (given->cidl && (!given->apidl || !given->psf)))
+		return E_INVALIDARG;
+	item_menu *const self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = (IContextMenuVtbl *)&menu_table;
+	self->references = 1;
+	self->window = given->hwnd;
+	if ((self->folder = given->psf))
+		IShellFolder_AddRef(self->folder);
+	if ((self->callback = given->pcmcb))
+		IContextMenuCB_AddRef(self->callback);
+	HRESULT status = collect_paths(self, given->cidl, given->apidl);
+	if (SUCCEEDED(status)) {
+		if (self->path_count) {
+			const DWORD attributes = GetFileAttributesW(self->paths);
+			self->directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+			IShellFolder_GetUIObjectOf(self->folder, self->window, given->cidl, given->apidl, &IID_IDataObject, NULL, (void **)&self->data);
+		}
+		self->class = class_of(self, given);
+		find_verbs(self);
+		status = menu_query(&self->face, iid, out);
+	}
+	menu_release(&self->face);
+	return status;
+}
+
+HRESULT raven_items_menu(HWND window, IShellFolder *folder, UINT count, PCUITEMID_CHILD_ARRAY items, REFIID iid, void **out)
+{
+	const DEFCONTEXTMENU given = {window, NULL, NULL, folder, count, items};
+	return SHCreateDefaultContextMenu(&given, iid, out);
+}
+
+/* The callback of the older call is a function; this makes it the interface of the newer one. */
+typedef struct {
+	IContextMenuCB face;
+	LONG references;
+	LPFNDFMCALLBACK function;
+} menu_callback;
+
+static HRESULT WINAPI callback_query(IContextMenuCB *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IContextMenuCB))
+		return E_NOINTERFACE;
+	*out = face;
+	InterlockedIncrement(&((menu_callback *)face)->references);
+	return S_OK;
+}
+
+static ULONG WINAPI callback_reference(IContextMenuCB *face) { return InterlockedIncrement(&((menu_callback *)face)->references); }
+
+static ULONG WINAPI callback_release(IContextMenuCB *face)
+{
+	const LONG left = InterlockedDecrement(&((menu_callback *)face)->references);
+	if (!left)
+		HeapFree(GetProcessHeap(), 0, face);
+	return left;
+}
+
+static HRESULT WINAPI callback_call(IContextMenuCB *face, IShellFolder *folder, HWND window, IDataObject *data, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	return ((menu_callback *)face)->function(folder, window, data, message, wparam, lparam);
+}
+
+static const IContextMenuCBVtbl callback_table = {callback_query, callback_reference, callback_release, callback_call};
