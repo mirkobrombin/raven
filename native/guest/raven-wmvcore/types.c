@@ -86,3 +86,101 @@ static DWORD video_code(DWORD format)
 	}
 	return 0;
 }
+
+static WORD audio_tag(DWORD format)
+{
+	switch (format) {
+	case RAVEN_MEDIA_PCM: return WAVE_FORMAT_PCM;
+	case RAVEN_MEDIA_FLOAT: return WAVE_FORMAT_IEEE_FLOAT;
+	case RAVEN_MEDIA_MP3: return WAVE_FORMAT_MPEGLAYER3;
+	case RAVEN_MEDIA_WMA2: return WAVE_FORMAT_WMAUDIO2;
+	case RAVEN_MEDIA_WMA3: return WAVE_FORMAT_WMAUDIO3;
+	case RAVEN_MEDIA_WMA_LOSSLESS: return WAVE_FORMAT_WMAUDIO_LOSSLESS;
+	}
+	return 0;
+}
+
+static void describe_picture(VIDEOINFOHEADER *info, const RavenMediaStreamAbout *about)
+{
+	info->rcSource.right = info->rcTarget.right = about->width;
+	info->rcSource.bottom = info->rcTarget.bottom = about->height;
+	if (about->rate_numerator)
+		info->AvgTimePerFrame = (REFERENCE_TIME)about->rate_denominator * 10000000 / about->rate_numerator;
+}
+
+static WM_MEDIA_TYPE *stored_video(const RavenMediaStreamAbout *about, const header_stream *stream)
+{
+	const DWORD size = stream && stream->format ? stream->size : sizeof(BITMAPINFOHEADER);
+	WM_MEDIA_TYPE *const made = make_type(FIELD_OFFSET(VIDEOINFOHEADER, bmiHeader) + size);
+	VIDEOINFOHEADER *info;
+	if (!made)
+		return NULL;
+	info = (VIDEOINFOHEADER *)made->pbFormat;
+	describe_picture(info, about);
+	info->dwBitRate = stream && stream->bits_per_second ? stream->bits_per_second : about->bits_per_second;
+	if (stream && stream->format)
+		memcpy(&info->bmiHeader, stream->format, size);
+	else {
+		info->bmiHeader.biSize = sizeof info->bmiHeader;
+		info->bmiHeader.biWidth = about->width;
+		info->bmiHeader.biHeight = about->height;
+		info->bmiHeader.biPlanes = 1;
+		info->bmiHeader.biBitCount = 24;
+		info->bmiHeader.biCompression = video_code(about->format);
+		info->bmiHeader.biSizeImage = about->width * about->height * 3;
+	}
+	made->majortype = MEDIATYPE_Video;
+	made->subtype = numbered(info->bmiHeader.biCompression);
+	made->bTemporalCompression = TRUE;
+	made->formattype = FORMAT_VideoInfo;
+	return made;
+}
+
+WM_MEDIA_TYPE *stored_type(const RavenMediaStreamAbout *about, const header_stream *stream)
+{
+	WM_MEDIA_TYPE *made;
+	WAVEFORMATEX *format;
+	if (about->video)
+		return stored_video(about, stream);
+	if (!(made = make_type(stream && stream->format ? stream->size : sizeof *format)))
+		return NULL;
+	format = (WAVEFORMATEX *)made->pbFormat;
+	if (stream && stream->format)
+		memcpy(format, stream->format, stream->size);
+	else {
+		format->wFormatTag = audio_tag(about->format);
+		format->nChannels = (WORD)about->channels;
+		format->nSamplesPerSec = about->rate;
+		format->nAvgBytesPerSec = about->bits_per_second / 8;
+		format->nBlockAlign = (WORD)(about->block ? about->block : 1);
+		format->wBitsPerSample = (WORD)about->bits;
+	}
+	made->majortype = MEDIATYPE_Audio;
+	made->subtype = numbered(format->wFormatTag);
+	made->bFixedSizeSamples = TRUE;
+	made->lSampleSize = format->nBlockAlign;
+	made->formattype = FORMAT_WaveFormatEx;
+	return made;
+}
+
+/* ---- what streams are decoded into ---- */
+
+static LONG height_of(const BITMAPINFOHEADER *picture) { return picture->biHeight < 0 ? -picture->biHeight : picture->biHeight; }
+
+static int picture_index(const GUID *subtype)
+{
+	int index;
+	if (same(subtype, &WMMEDIASUBTYPE_I420))
+		subtype = &MEDIASUBTYPE_IYUV;
+	for (index = 0; index < ARRAYSIZE(pictures) && !same(pictures[index].subtype, subtype); ++index)
+		;
+	return index < ARRAYSIZE(pictures) ? index : -1;
+}
+
+/* The distance between two lines, which are whole double words, and what the whole picture takes. */
+static LONG stride_of(int index, LONG width) { return pictures[index].bits == 12 ? (width + 3) & ~3 : (width * pictures[index].bits + 31) / 32 * 4; }
+static DWORD picture_bytes(int index, LONG width, LONG height)
+{
+	const DWORD plane = stride_of(index, width) * (pictures[index].bits == 12 ? (height + 1) & ~1 : height);
+	return pictures[index].bits == 12 ? plane / 2 * 3 : plane;
+}
