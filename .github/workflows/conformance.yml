@@ -90,3 +90,71 @@ jobs:
         with:
           name: wine
           path: /opt/ci
+
+      - name: Download Raven
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /opt/ci/raven
+          if [ -n "${RUN}" ]; then
+            gh run download "${RUN}" --repo "${GITHUB_REPOSITORY}" --name build --dir /opt/ci/archive
+            zstd -d -q -c /opt/ci/archive/build.tar.zst | tar -C /opt/ci -xf -
+            gh run download "${RUN}" --repo "${GITHUB_REPOSITORY}" --pattern "component-*" --dir /opt/ci/parts
+            mkdir /opt/ci/archives
+            find /opt/ci/parts -type f -exec mv {} /opt/ci/archives/ \;
+            .github/scripts/components.sh unpack
+            ln -s /opt/ci/build/native/raven /opt/ci/raven/raven
+            rm -rf /opt/ci/archive /opt/ci/parts
+          else
+            gh release download nightly --repo "${GITHUB_REPOSITORY}" --pattern raven-nightly-linux-x86_64.tar.gz --dir /opt/ci
+            tar -xzf /opt/ci/raven-nightly-linux-x86_64.tar.gz -C /opt/ci/raven
+          fi
+          zstd -d -q -c /opt/ci/wine.tar.zst | tar -C /opt/ci -xf -
+          install -d -m 0700 "${XDG_RUNTIME_DIR}"
+
+      - name: Run the tests
+        env:
+          MODULES: ${{ inputs.modules }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          raven=$(readlink -f "$(find /opt/ci/raven -name raven -not -type d | head -1)")
+          if [ -n "${MODULES}" ] && [ "${SHARD}" != 1 ]; then exit 0; fi
+          read -r -a modules <<< "${MODULES}"
+          python3 scripts/conformance-score.py run /opt/ci/local "${raven}" /opt/ci/score "${SHARD}" 8 "${modules[@]}"
+
+      - name: Upload the figures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: score-${{ matrix.shard }}
+          path: |
+            /opt/ci/score/score.json
+            /opt/ci/score/logs
+          retention-days: 30
+          if-no-files-found: ignore
+
+  report:
+    name: Report
+    needs: score
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the figures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: score-*
+          path: ${{ runner.temp }}/scores
+
+      - name: Add them up
+        run: python3 scripts/conformance-score.py report "${RUNNER_TEMP}/scores" | tee -a "${GITHUB_STEP_SUMMARY}"
