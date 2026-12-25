@@ -89,3 +89,94 @@ void ios_base::clear(int state, bool again)
 		throw;
 	throw failure(string(refused & badbit ? "ios::badbit set" : refused & failbit ? "ios::failbit set" : "ios::eofbit set"));
 }
+
+locale ios_base::imbue(const locale &next)
+{
+	const locale before = locale_;
+	locale_ = next;
+	_Callfns(imbue_event);
+	return before;
+}
+
+int __cdecl ios_base::xalloc()
+{
+	_Lockit lock;
+	return _Index++;
+}
+
+void ios_base::register_callback(event_callback told, int index)
+{
+	raven_listener *const made = new raven_listener;
+	made->next = listeners_;
+	made->index = index;
+	made->told = told;
+	listeners_ = made;
+}
+
+void ios_base::_Callfns(event what)
+{
+	for (raven_listener *one = listeners_; one; one = one->next)
+		one->told(what, *this, one->index);
+}
+
+ios_base::_Iosarray &ios_base::_Findarr(int index)
+{
+	_Iosarray *unused = nullptr;
+	for (_Iosarray *one = words_; one; one = one->next)
+		if (one->index == index)
+			return *one;
+		else if (!unused && !one->number && !one->pointer)
+			unused = one;
+	if (!unused) {
+		unused = new _Iosarray;
+		unused->next = words_;
+		words_ = unused;
+	}
+	unused->index = index;
+	unused->number = 0;
+	unused->pointer = nullptr;
+	return *unused;
+}
+
+void ios_base::_Tidy()
+{
+	_Callfns(erase_event);
+	while (words_) {
+		_Iosarray *const next = words_->next;
+		delete words_;
+		words_ = next;
+	}
+	while (listeners_) {
+		raven_listener *const next = listeners_->next;
+		delete listeners_;
+		listeners_ = next;
+	}
+}
+
+ios_base &ios_base::copyfmt(const ios_base &other)
+{
+	if (this != &other) {
+		_Tidy();
+		for (const _Iosarray *one = other.words_; one; one = one->next)
+			if (one->number || one->pointer) {
+				_Iosarray &copy = _Findarr(one->index);
+				copy.number = one->number;
+				copy.pointer = one->pointer;
+			}
+		locale_ = other.locale_;
+		format_ = other.format_;
+		precision_ = other.precision_;
+		width_ = other.width_;
+		_Callfns(copyfmt_event);
+	}
+	exceptions(other.except_);
+	return *this;
+}
+
+/* Every character goes to the C library at once, so the two are always in step. */
+bool __cdecl ios_base::sync_with_stdio(bool with)
+{
+	const bool before = _Sync;
+	_Sync = with;
+	return before;
+}
