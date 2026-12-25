@@ -92,3 +92,88 @@ static ULONG WINAPI object_release(IMediaObject *self)
 }
 
 /* ---- the streams and their types ---- */
+
+static HRESULT WINAPI object_streams(IMediaObject *self, DWORD *ins, DWORD *outs)
+{
+	(void)self;
+	if (!ins || !outs)
+		return E_POINTER;
+	*ins = *outs = 1;
+	return S_OK;
+}
+static HRESULT WINAPI object_stream_about(IMediaObject *self, DWORD stream, DWORD *flags)
+{
+	(void)self;
+	return stream ? DMO_E_INVALIDSTREAMINDEX : flags ? (*flags = 0, S_OK) : E_POINTER;
+}
+
+static GUID subtype_of(DWORD tag)
+{
+	GUID made = MEDIASUBTYPE_PCM;
+	made.Data1 = tag;
+	return made;
+}
+
+static HRESULT WINAPI object_input_type(IMediaObject *self, DWORD stream, DWORD index, DMO_MEDIA_TYPE *out)
+{
+	(void)self;
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (index)
+		return DMO_E_NO_MORE_ITEMS;
+	if (out)
+		*out = (DMO_MEDIA_TYPE){.majortype = MEDIATYPE_Audio, .subtype = subtype_of(WAVE_FORMAT_MPEGLAYER3)};
+	return S_OK;
+}
+
+/* Both channels before one, and whole sounds before short ones. */
+static HRESULT WINAPI object_output_type(IMediaObject *self, DWORD stream, DWORD index, DMO_MEDIA_TYPE *out)
+{
+	object *const mine = object_of(self);
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!mine->set[0])
+		return DMO_E_TYPE_NOT_SET;
+	if (index >= 2u * mine->in.nChannels)
+		return DMO_E_NO_MORE_ITEMS;
+	if (!out)
+		return S_OK;
+	const HRESULT status = MoInitMediaType(out, sizeof(WAVEFORMATEXTENSIBLE));
+	if (FAILED(status))
+		return status;
+	WAVEFORMATEX *const wave = (WAVEFORMATEX *)out->pbFormat;
+	memset(wave, 0, sizeof(WAVEFORMATEXTENSIBLE));
+	wave->wFormatTag = WAVE_FORMAT_PCM;
+	wave->nChannels = (WORD)(mine->in.nChannels - index / 2);
+	wave->nSamplesPerSec = mine->in.nSamplesPerSec;
+	wave->wBitsPerSample = index % 2 ? 8 : 16;
+	wave->nBlockAlign = (WORD)(wave->nChannels * wave->wBitsPerSample / 8);
+	wave->nAvgBytesPerSec = wave->nSamplesPerSec * wave->nBlockAlign;
+	out->majortype = MEDIATYPE_Audio;
+	out->subtype = MEDIASUBTYPE_PCM;
+	out->bFixedSizeSamples = out->bTemporalCompression = FALSE;
+	out->lSampleSize = 0;
+	out->formattype = FORMAT_WaveFormatEx;
+	out->pUnk = NULL;
+	return S_OK;
+}
+
+static BOOL has_wave(const DMO_MEDIA_TYPE *type)
+{
+	return IsEqualGUID(&type->majortype, &MEDIATYPE_Audio) && IsEqualGUID(&type->formattype, &FORMAT_WaveFormatEx) && type->cbFormat >= sizeof(WAVEFORMATEX) && type->pbFormat;
+}
+static BOOL takes(const DMO_MEDIA_TYPE *type)
+{
+	const GUID wanted = subtype_of(WAVE_FORMAT_MPEGLAYER3);
+	const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)type->pbFormat;
+	return has_wave(type) && IsEqualGUID(&type->subtype, &wanted) && wave->nSamplesPerSec && (wave->nChannels == 1 || wave->nChannels == 2);
+}
+/* The rate or its half or quarter, as many channels or one, in 8 or 16 bits or as floating point. */
+static BOOL gives(const object *self, const DMO_MEDIA_TYPE *type)
+{
+	const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)type->pbFormat;
+	const DWORD rate = self->in.nSamplesPerSec;
+	if (!has_wave(type) || !wave->nChannels || wave->nChannels > self->in.nChannels || (wave->nSamplesPerSec != rate && wave->nSamplesPerSec != rate / 2 && wave->nSamplesPerSec != rate / 4))
+		return FALSE;
+	return IsEqualGUID(&type->subtype, &MEDIASUBTYPE_IEEE_FLOAT) ? wave->wBitsPerSample == 32 : IsEqualGUID(&type->subtype, &MEDIASUBTYPE_PCM) && (wave->wBitsPerSample == 8 || wave->wBitsPerSample == 16);
+}
