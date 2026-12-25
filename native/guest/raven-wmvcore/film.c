@@ -280,3 +280,83 @@ stream *output_numbered(film *self, DWORD number) { return number < self->count 
 
 /* The host starts over at the next reading. */
 static void start_over(film *self) { self->running = FALSE; }
+
+void film_range(film *self, QWORD from, LONGLONG duration)
+{
+	self->from = from;
+	self->until = duration > 0 ? from + duration : ~(QWORD)0;
+	start_over(self);
+}
+
+static HRESULT start(film *self)
+{
+	const INT64 time = (INT64)self->from;
+	RavenMediaChoice choices[MOST_STREAMS] = {{0}};
+	DWORD index;
+	for (index = 0; index < self->count; ++index) {
+		stream *const item = &self->streams[index];
+		item->waits = FALSE;
+		item->ended = item->selection == WMT_OFF;
+		if (item->ended)
+			continue;
+		if (item->compressed)
+			choices[index].kind = RAVEN_MEDIA_STORED;
+		else if (!choose_type(&item->about, item->output, &choices[index]))
+			return NS_E_INVALID_OUTPUT_FORMAT;
+	}
+	if (!RavenMediaStart(self->media, &time, choices, self->count))
+		return E_FAIL;
+	self->running = TRUE;
+	return S_OK;
+}
+
+/* Looks at the next sample of a stream without taking it. A decoded one that ends before the place that was sought only leads up to it. */
+static HRESULT look(film *self, stream *item)
+{
+	const DWORD index = (DWORD)(item - self->streams), state = RavenMediaTake(self->media, index, &item->next, NULL, 0);
+	if (state == RAVEN_MEDIA_FAILED)
+		return NS_E_INVALID_DATA;
+	item->ended = state == RAVEN_MEDIA_ENDED || (state == RAVEN_MEDIA_READY && item->next.time >= 0 && (QWORD)item->next.time >= self->until);
+	item->waits = state == RAVEN_MEDIA_READY && !item->ended;
+	return item->waits || item->ended ? S_OK : S_FALSE;
+}
+
+/* S_FALSE while some stream may still have an earlier sample. */
+static HRESULT first_of_all(film *self, stream **out)
+{
+	HRESULT status = S_OK;
+	DWORD index;
+	*out = NULL;
+	for (index = 0; index < self->count; ++index) {
+		stream *const item = &self->streams[index];
+		if (!item->ended && !item->waits) {
+			const HRESULT seen = look(self, item);
+			if (FAILED(seen))
+				return seen;
+			if (seen == S_FALSE)
+				status = S_FALSE;
+		}
+		if (item->waits && (!*out || item->next.time < (*out)->next.time))
+			*out = item;
+	}
+	return status;
+}
+
+HRESULT film_next(film *self, WORD number, const HANDLE *stop, stream **out)
+{
+	stream *const wanted = number ? stream_numbered(self, number) : NULL;
+	HRESULT status = self->running ? S_OK : start(self);
+	if (FAILED(status))
+		return status;
+	for (;;) {
+		if (wanted) {
+			status = wanted->ended || wanted->waits ? S_OK : look(self, wanted);
+			*out = wanted->waits ? wanted : NULL;
+		} else
+			status = first_of_all(self, out);
+		if (status != S_FALSE)
+			return FAILED(status) ? status : *out ? S_OK : NS_E_NO_MORE_SAMPLES;
+		if (!wait_for_news(self, stop))
+			return E_ABORT;
+	}
+}
