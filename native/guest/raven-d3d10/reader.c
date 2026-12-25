@@ -274,3 +274,101 @@ static void read_shader(reader *self, shader *own, enum stage stage, UINT code, 
 	if (SUCCEEDED(self->result))
 		self->result = shader_make(self->of, own);
 }
+
+/* A shader written where it is set is a variable without a name of its own. */
+static variable *read_inline(reader *self, UINT state, UINT code, UINT outputs)
+{
+	static const struct {
+		const char *name;
+		D3D10_SHADER_VARIABLE_TYPE kind;
+	} kinds[STAGES] = {{"vertexshader", D3D10_SVT_VERTEXSHADER}, {"geometryshader", D3D10_SVT_GEOMETRYSHADER}, {"pixelshader", D3D10_SVT_PIXELSHADER}};
+	const enum stage stage = state == PASS_VERTEX ? STAGE_VERTEX : state == PASS_GEOMETRY ? STAGE_GEOMETRY : STAGE_PIXEL;
+	variable *const own = reserve(self, 1, sizeof *own);
+	type *const type = reserve(self, 1, sizeof *type);
+	if (!own || !type)
+		return NULL;
+	type->iface.lpVtbl = (void *)&type_methods;
+	type->valid = TRUE;
+	type->name = kinds[stage].name;
+	type->form = D3D10_SVC_OBJECT;
+	type->kind = kinds[stage].kind;
+	own->name = "$Anonymous";
+	build(self, own, type, NULL);
+	shader *const shader = reserve_things(self, own, sizeof *shader);
+	if (!shader)
+		return NULL;
+	shader->is_inline = TRUE;
+	read_shader(self, shader, stage, code, outputs);
+	return own;
+}
+
+/* Whether a state takes what a variable is: numbers for most, and one kind of object for the others. */
+static BOOL suits(const variable *own, UINT state)
+{
+	static const BYTE kinds[] = {[PASS_RASTER] = KIND_RASTER, [PASS_DEPTH] = KIND_DEPTH, [PASS_BLEND] = KIND_BLEND, [PASS_TARGET] = KIND_TARGET,
+		[PASS_DEPTH_TARGET] = KIND_DEPTH_TARGET, [PASS_MIPS] = KIND_RESOURCE, [PASS_VERTEX] = KIND_SHADER, [PASS_PIXEL] = KIND_SHADER, [PASS_GEOMETRY] = KIND_SHADER};
+	if (!state_takes_object(state))
+		return own->bytes && (own->kind == KIND_SCALAR || own->kind == KIND_VECTOR);
+	return state >= COUNT(kinds) ? own->kind == KIND_RESOURCE : own->kind == kinds[state];
+}
+
+static void read_assignment(reader *self, assignment *own, enum owner owner)
+{
+	enum { CONSTANT = 1, VARIABLE, ELEMENT, CHOSEN_ELEMENT, COMPUTED_ELEMENT, COMPUTED, INLINE_SHADER };
+	own->state = next(self);
+	own->index = next(self);
+	const UINT kind = next(self), at = next(self);
+	if (FAILED(self->result) || !state_fits(own->state, own->index, owner)) {
+		self->result = E_FAIL;
+		return;
+	}
+	const BOOL takes_shader = own->state == PASS_VERTEX || own->state == PASS_GEOMETRY || own->state == PASS_PIXEL;
+	own->source = FROM_VARIABLE;
+	switch (kind) {
+	case CONSTANT: {
+		const UINT count = data_word(self, at, 0);
+		own->source = FROM_CONSTANT;
+		own->constant = count < self->data_size / 8 ? (const UINT *)data_at(self, at, (1 + 2 * count) * sizeof(UINT)) : NULL;
+		if (!own->constant)
+			self->result = E_FAIL;
+		else if (takes_shader) {
+			own->source = FROM_VARIABLE;
+			own->variable = read_inline(self, own->state, 0, 0);
+		}
+		return;
+	}
+	case VARIABLE:
+		own->variable = variable_named(self, at);
+		break;
+	case ELEMENT:
+		own->source = FROM_ELEMENT;
+		own->variable = variable_named(self, data_word(self, at, 0));
+		own->element = data_word(self, at, 1);
+		if (SUCCEEDED(self->result) && own->element >= things_of(own->variable))
+			self->result = E_FAIL;
+		break;
+	case CHOSEN_ELEMENT:
+		own->source = FROM_ELEMENT;
+		own->variable = variable_named(self, data_word(self, at, 0));
+		own->chooser = variable_named(self, data_word(self, at, 1));
+		if (SUCCEEDED(self->result) && own->chooser->kind != KIND_SCALAR)
+			self->result = E_FAIL;
+		break;
+	case COMPUTED_ELEMENT:
+		own->source = FROM_ELEMENT;
+		own->variable = variable_named(self, data_word(self, at, 0));
+		own->expression = expression_at(self, data_word(self, at, 1));
+		break;
+	case COMPUTED:
+		own->source = FROM_EXPRESSION;
+		own->expression = expression_at(self, at);
+		if (state_takes_object(own->state))
+			self->result = E_FAIL;
+		return;
+	case INLINE_SHADER:
+		own->variable = takes_shader ? read_inline(self, own->state, data_word(self, at, 0), data_word(self, at, 1)) : NULL;
+		break;
+	default:
+		self->result = E_FAIL;
+	}
+	if (SUCCEEDED(self->result) && (!own->variable || !suits(own->variable, own->state)))
