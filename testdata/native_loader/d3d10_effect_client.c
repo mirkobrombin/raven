@@ -91,3 +91,98 @@ static void show_type(ID3D10EffectType *type)
 		note("]");
 	}
 }
+
+static void show_variable(ID3D10EffectVariable *variable, BOOL annotations)
+{
+	D3D10_EFFECT_VARIABLE_DESC desc = {0};
+	const HRESULT result = CALL(variable, GetDesc, &desc);
+	note(" %d %x", CALL(variable, IsValid), result);
+	if (FAILED(result))
+		return;
+	note(" %s:%s flags %x annotations %d offset %d bind %d", desc.Name ? desc.Name : "(null)", desc.Semantic ? desc.Semantic : "(null)", desc.Flags, desc.Annotations,
+		desc.BufferOffset, desc.ExplicitBindPoint);
+	show_type(CALL(variable, GetType));
+	note(" as %d%d%d%d%d%d%d%d%d%d%d%d%d", CALL(CALL(variable, AsScalar), IsValid), CALL(CALL(variable, AsVector), IsValid), CALL(CALL(variable, AsMatrix), IsValid),
+		CALL(CALL(variable, AsString), IsValid), CALL(CALL(variable, AsShaderResource), IsValid), CALL(CALL(variable, AsRenderTargetView), IsValid),
+		CALL(CALL(variable, AsDepthStencilView), IsValid), CALL(CALL(variable, AsConstantBuffer), IsValid), CALL(CALL(variable, AsShader), IsValid),
+		CALL(CALL(variable, AsBlend), IsValid), CALL(CALL(variable, AsDepthStencil), IsValid), CALL(CALL(variable, AsRasterizer), IsValid),
+		CALL(CALL(variable, AsSampler), IsValid));
+	D3D10_EFFECT_VARIABLE_DESC parent = {0};
+	ID3D10EffectConstantBuffer *const buffer = CALL(variable, GetParentConstantBuffer);
+	if (CALL(buffer, GetDesc, &parent) == S_OK)
+		note(" in %s", parent.Name);
+	for (UINT index = 0; annotations && index < desc.Annotations; ++index) {
+		note(" <");
+		show_variable(CALL(variable, GetAnnotationByIndex, index), FALSE);
+		note(">");
+	}
+	if (desc.Name && annotations) {
+		ID3D10EffectVariable *const element = CALL(variable, GetElement, 1);
+		if (CALL(element, IsValid) && CALL(element, GetDesc, &desc) == S_OK) {
+			note(" [1] %s offset %d", desc.Name, desc.BufferOffset);
+			show_type(CALL(element, GetType));
+		}
+	}
+}
+
+static void describe(ID3D10Effect *effect)
+{
+	D3D10_EFFECT_DESC desc = {0};
+	HRESULT result = CALL(effect, GetDesc, &desc);
+	note("effect: valid %d pool %d %x child %d buffers %d shared %d variables %d shared %d techniques %d optimized %d\n", CALL(effect, IsValid), CALL(effect, IsPool), result,
+		desc.IsChildEffect, desc.ConstantBuffers, desc.SharedConstantBuffers, desc.GlobalVariables, desc.SharedGlobalVariables, desc.Techniques, CALL(effect, IsOptimized));
+	for (UINT index = 0; index < desc.ConstantBuffers + 1; ++index) {
+		note("buffer %d:", index);
+		show_variable((ID3D10EffectVariable *)CALL(effect, GetConstantBufferByIndex, index), TRUE);
+		note("\n");
+	}
+	for (UINT index = 0; index < desc.GlobalVariables + 1; ++index) {
+		note("variable %d:", index);
+		show_variable(CALL(effect, GetVariableByIndex, index), TRUE);
+		note("\n");
+	}
+	note("names: %d %d %d %d %d %d\n", CALL(CALL(effect, GetVariableByName, "Tint"), IsValid), CALL(CALL(effect, GetVariableByName, "tint"), IsValid),
+		CALL(CALL(effect, GetVariableByName, "Shared"), IsValid), CALL(CALL(effect, GetVariableBySemantic, "WORLD"), IsValid),
+		CALL(CALL(effect, GetVariableBySemantic, "world"), IsValid), CALL(CALL(effect, GetConstantBufferByName, "Numbers"), IsValid));
+	for (UINT index = 0; index < desc.Techniques + 1; ++index) {
+		D3D10_TECHNIQUE_DESC own = {0};
+		ID3D10EffectTechnique *const technique = CALL(effect, GetTechniqueByIndex, index);
+		result = CALL(technique, GetDesc, &own);
+		note("technique %d: %d %x %s passes %d annotations %d", index, CALL(technique, IsValid), result, own.Name ? own.Name : "(null)", own.Passes, own.Annotations);
+		for (UINT which = 0; which < own.Annotations; ++which)
+			show_variable(CALL(technique, GetAnnotationByIndex, which), FALSE);
+		note("\n");
+		for (UINT which = 0; which < own.Passes + 1; ++which) {
+			D3D10_PASS_DESC part = {0};
+			D3D10_PASS_SHADER_DESC shader;
+			ID3D10EffectPass *const pass = CALL(technique, GetPassByIndex, which);
+			result = CALL(pass, GetDesc, &part);
+			note(" pass %d: %d %x %s annotations %d signature %d %d ref %d mask %x factor %d,%d", which, CALL(pass, IsValid), result, part.Name ? part.Name : "(null)",
+				part.Annotations, part.pIAInputSignature != NULL, (int)part.IAInputSignatureSize, part.StencilRef, part.SampleMask, (int)(part.BlendFactor[0] * 10),
+				(int)(part.BlendFactor[3] * 10));
+			for (int stage = 0; stage < 3; ++stage) {
+				D3D10_EFFECT_VARIABLE_DESC named = {0};
+				D3D10_EFFECT_SHADER_DESC code = {0};
+				ZeroMemory(&shader, sizeof shader);
+				result = stage == 0 ? CALL(pass, GetVertexShaderDesc, &shader) : stage == 1 ? CALL(pass, GetGeometryShaderDesc, &shader) : CALL(pass, GetPixelShaderDesc, &shader);
+				note(" | %x index %d", result, shader.ShaderIndex);
+				if (FAILED(result) || !shader.pShaderVariable)
+					continue;
+				result = CALL(shader.pShaderVariable, GetDesc, &named);
+				note(" valid %d %x %s", CALL(shader.pShaderVariable, IsValid), result, named.Name ? named.Name : "(null)");
+				result = CALL(shader.pShaderVariable, GetShaderDesc, shader.ShaderIndex, &code);
+				note(" %x inline %d code %d signature %d out %s in %d out %d", result, code.IsInline, code.pBytecode != NULL && code.BytecodeLength > 0, code.pInputSignature != NULL,
+					code.SODecl ? code.SODecl : "(null)", code.NumInputSignatureEntries, code.NumOutputSignatureEntries);
+				for (UINT entry = 0; SUCCEEDED(result) && entry < code.NumInputSignatureEntries + 1; ++entry) {
+					D3D10_SIGNATURE_PARAMETER_DESC parameter = {0};
+					result = CALL(shader.pShaderVariable, GetInputSignatureElementDesc, shader.ShaderIndex, entry, &parameter);
+					note(" (%x %s %d %d %d %x %x)", result, parameter.SemanticName ? parameter.SemanticName : "(null)", parameter.SemanticIndex, parameter.Register,
+						parameter.ComponentType, parameter.Mask, parameter.ReadWriteMask);
+				}
+			}
+			note("\n");
+		}
+	}
+	note("by name: %d %d %d\n", CALL(CALL(effect, GetTechniqueByName, "Second"), IsValid), CALL(CALL(effect, GetTechniqueByName, "second"), IsValid),
+		CALL(CALL(CALL(effect, GetTechniqueByName, "First"), GetPassByName, "Inline"), IsValid));
+}
