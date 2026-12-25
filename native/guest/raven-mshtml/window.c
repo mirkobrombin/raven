@@ -273,3 +273,101 @@ static const member navigator_members[] = {{L"appCodeName", app_code}, {L"appNam
 static const face *const navigator_faces[] = {&face_IOmNavigator, NULL};
 static const member *const navigator_tables[] = {navigator_members, NULL};
 static class_info navigator_class = {navigator_faces, navigator_tables, destroy_aspect};
+
+/* ---- the screen ---- */
+
+static HRESULT device(VARIANT *out, int which)
+{
+	const HDC dc = GetDC(NULL);
+	const int value = GetDeviceCaps(dc, which);
+	ReleaseDC(NULL, dc);
+	return give_number(out, value);
+}
+
+static HRESULT work_area(VARIANT *out, BOOL wide)
+{
+	RECT area = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+	SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+	return give_number(out, wide ? area.right - area.left : area.bottom - area.top);
+}
+
+static HRESULT screen_width(object *self, VARIANT *out) { return give_number(out, GetSystemMetrics(SM_CXSCREEN)); }
+static HRESULT screen_height(object *self, VARIANT *out) { return give_number(out, GetSystemMetrics(SM_CYSCREEN)); }
+static HRESULT avail_width(object *self, VARIANT *out) { return work_area(out, TRUE); }
+static HRESULT avail_height(object *self, VARIANT *out) { return work_area(out, FALSE); }
+static HRESULT color_depth(object *self, VARIANT *out) { return device(out, BITSPIXEL); }
+static HRESULT dots_x(object *self, VARIANT *out) { return device(out, LOGPIXELSX); }
+static HRESULT dots_y(object *self, VARIANT *out) { return device(out, LOGPIXELSY); }
+static HRESULT zero(object *self, VARIANT *out) { return give_number(out, 0); }
+static HRESULT ignore(object *self, VARIANT *value) { return S_OK; }
+static HRESULT smooth_fonts(object *self, VARIANT *out) { return give_flag(out, TRUE); }
+
+static const member screen_members[] = {{L"width", screen_width}, {L"height", screen_height}, {L"availWidth", avail_width}, {L"availHeight", avail_height},
+	{L"colorDepth", color_depth}, {L"pixelDepth", color_depth}, {L"bufferDepth", zero, ignore}, {L"updateInterval", zero, ignore},
+	{L"fontSmoothingEnabled", smooth_fonts}, {L"logicalXDPI", dots_x}, {L"logicalYDPI", dots_y}, {L"deviceXDPI", dots_x}, {L"deviceYDPI", dots_y}, {0}};
+static const face *const screen_faces[] = {&face_IHTMLScreen, &face_IHTMLScreen2, NULL};
+static const member *const screen_tables[] = {screen_members, NULL};
+static class_info screen_class = {screen_faces, screen_tables, destroy_aspect};
+
+/* ---- the clipboard ---- */
+
+static BOOL is_text_kind(const VARIANT *args, int count)
+{
+	const BSTR kind = count ? text_of(args) : NULL;
+	const BOOL right = kind && !lstrcmpiW(kind, L"Text");
+	SysFreeString(kind);
+	return right;
+}
+
+static HRESULT set_clip(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = count > 1 ? text_of(args + 1) : NULL;
+	const SIZE_T size = text ? (SysStringLen(text) + 1) * sizeof(WCHAR) : 0;
+	const HGLOBAL kept = text && is_text_kind(args, count) ? GlobalAlloc(GMEM_MOVEABLE, size) : NULL;
+	BOOL done = FALSE;
+	if (kept) {
+		CopyMemory(GlobalLock(kept), text, size);
+		GlobalUnlock(kept);
+		if (OpenClipboard(view_of(self)->page->window)) {
+			EmptyClipboard();
+			done = SetClipboardData(CF_UNICODETEXT, kept) != NULL;
+			CloseClipboard();
+		}
+		if (!done)
+			GlobalFree(kept);
+	}
+	SysFreeString(text);
+	return give_flag(out, done);
+}
+
+static HRESULT get_clip(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	HGLOBAL kept;
+	HRESULT status = give_object(out, NULL);
+	/* What the user copied is not for a page from elsewhere. */
+	if (!is_text_kind(args, count) || !is_trusted(view_of(self)->page) || !OpenClipboard(view_of(self)->page->window))
+		return status;
+	if ((kept = GetClipboardData(CF_UNICODETEXT))) {
+		const WCHAR *const text = GlobalLock(kept);
+		if (text)
+			status = give_text(out, text);
+		GlobalUnlock(kept);
+	}
+	CloseClipboard();
+	return status;
+}
+
+static HRESULT clear_clip(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BOOL opened = OpenClipboard(view_of(self)->page->window);
+	if (opened) {
+		EmptyClipboard();
+		CloseClipboard();
+	}
+	return give_flag(out, opened);
+}
+
+static const member clip_members[] = {{L"setData", .call = set_clip}, {L"getData", .call = get_clip}, {L"clearData", .call = clear_clip}, {0}};
+static const face *const clip_faces[] = {&face_IHTMLDataTransfer, NULL};
+static const member *const clip_tables[] = {clip_members, NULL};
+static class_info clip_class = {clip_faces, clip_tables, destroy_aspect};
