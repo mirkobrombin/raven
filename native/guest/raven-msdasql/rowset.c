@@ -462,3 +462,59 @@ static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { 
 static ISupportErrorInfoVtbl support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
 
 /* columns as rows: where each comes from, and which of them tell a row from the others */
+
+static const struct {
+	const DBID *id;
+	const WCHAR *name;
+	DBTYPE type;
+} described[] = {
+	{&DBCOLUMN_IDNAME, L"DBCOLUMN_IDNAME", DBTYPE_WSTR}, {&DBCOLUMN_NAME, L"DBCOLUMN_NAME", DBTYPE_WSTR}, {&DBCOLUMN_NUMBER, L"DBCOLUMN_NUMBER", DBTYPE_UI4},
+	{&DBCOLUMN_TYPE, L"DBCOLUMN_TYPE", DBTYPE_UI2}, {&DBCOLUMN_COLUMNSIZE, L"DBCOLUMN_COLUMNSIZE", DBTYPE_UI4},
+	{&DBCOLUMN_PRECISION, L"DBCOLUMN_PRECISION", DBTYPE_UI2}, {&DBCOLUMN_SCALE, L"DBCOLUMN_SCALE", DBTYPE_I2},
+	{&DBCOLUMN_FLAGS, L"DBCOLUMN_FLAGS", DBTYPE_UI4}, {&DBCOLUMN_BASECATALOGNAME, L"DBCOLUMN_BASECATALOGNAME", DBTYPE_WSTR},
+	{&DBCOLUMN_BASECOLUMNNAME, L"DBCOLUMN_BASECOLUMNNAME", DBTYPE_WSTR}, {&DBCOLUMN_BASESCHEMANAME, L"DBCOLUMN_BASESCHEMANAME", DBTYPE_WSTR},
+	{&DBCOLUMN_BASETABLENAME, L"DBCOLUMN_BASETABLENAME", DBTYPE_WSTR}, {&DBCOLUMN_ISAUTOINCREMENT, L"DBCOLUMN_ISAUTOINCREMENT", DBTYPE_BOOL},
+	{&DBCOLUMN_KEYCOLUMN, L"DBCOLUMN_KEYCOLUMN", DBTYPE_BOOL},
+};
+enum { NEEDED_DESCRIPTIONS = 8 };
+
+/* Marks the columns of the primary key of each table the rows come from. */
+static void find_keys(rowset *self)
+{
+	int index, other;
+	for (index = 0; index < self->column_count; ++index) {
+		const column *const from = self->columns + index;
+		WCHAR name[260];
+		SQLLEN length = 0;
+		SQLHSTMT keys;
+		BOOL seen = FALSE;
+		for (other = 0; other < index && !seen; ++other)
+			seen = self->columns[other].base_table && from->base_table && !lstrcmpW(self->columns[other].base_table, from->base_table);
+		if (!from->base_table || seen || !SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_STMT, self->owner->owner->connection, &keys)))
+			continue;
+		if (SQL_SUCCEEDED(SQLPrimaryKeysW(keys, from->base_catalog, SQL_NTS, from->base_schema, SQL_NTS, from->base_table, SQL_NTS)))
+			while (SQL_SUCCEEDED(SQLFetch(keys)))
+				if (SQL_SUCCEEDED(SQLGetData(keys, 4, SQL_C_WCHAR, name, sizeof name, &length)) && length > 0)
+					for (other = 0; other < self->column_count; ++other) {
+						column *const each = self->columns + other;
+						if (each->base_table && !lstrcmpW(each->base_table, from->base_table) &&
+							!lstrcmpiW(each->base_name ? each->base_name : each->name, name))
+							each->key = TRUE;
+					}
+		SQLFreeHandle(SQL_HANDLE_STMT, keys);
+	}
+}
+
+static HRESULT WINAPI columns_rowset_GetAvailableColumns(IColumnsRowset *face, DBORDINAL *count, DBID **out)
+{
+	int index;
+	if (!count || !out)
+		return E_INVALIDARG;
+	*count = 0;
+	if (!(*out = CoTaskMemAlloc((ARRAYSIZE(described) - NEEDED_DESCRIPTIONS) * sizeof **out)))
+		return E_OUTOFMEMORY;
+	for (index = NEEDED_DESCRIPTIONS; index < (int)ARRAYSIZE(described); ++index)
+		(*out)[index - NEEDED_DESCRIPTIONS] = *described[index].id;
+	*count = ARRAYSIZE(described) - NEEDED_DESCRIPTIONS;
+	return S_OK;
+}
