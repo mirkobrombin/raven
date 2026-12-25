@@ -95,3 +95,94 @@ typedef struct curve {
 	BYTE count;
 	curve_point *points;
 } curve;
+
+typedef struct effect_parameter {
+	float value, low, high;
+} effect_parameter;
+typedef struct preset {
+	UINT32 code;
+	WORD count;
+	effect_parameter *parameters;
+} preset;
+
+typedef struct settings {
+	arena *memory;
+	WORD category_count, variable_count, curve_count, preset_count;
+	category *categories;
+	variable *variables;
+	curve *curves;
+	preset *presets;
+} settings;
+
+HRESULT read_settings(settings *out, const void *data, UINT32 size);
+/* The settings and the sound banks hold a sum of what follows it. */
+BOOL has_right_sum(const BYTE *data, UINT32 size);
+/* What a byte of volume stands for, as a factor: 255 is 6 decibels. */
+float volume_of(UINT32 byte);
+float curve_at(const curve *self, float x);
+
+/* ---- sound banks ---- */
+
+typedef struct codes {
+	BYTE count;
+	UINT32 *codes;
+} codes;
+
+enum { EVENT_STOP = 0, EVENT_WAVE = 1, EVENT_WAVES = 3, EVENT_WAVE_VARIED = 4, EVENT_WAVES_VARIED = 6, EVENT_PITCH = 7, EVENT_VOLUME = 8, EVENT_MARKER = 9, EVENT_PITCH_AGAIN = 16, EVENT_VOLUME_AGAIN = 17,
+	EVENT_MARKER_AGAIN = 18 };
+enum { ORDER_FROM_FIRST, ORDER_FROM_ANY, ANY, ANY_BUT_LAST, SHUFFLED };
+
+/* How likely a choice of a table is, and whether this round of a shuffled one had it. */
+typedef struct odds {
+	BYTE low, weight;
+	BOOL taken;
+} odds;
+typedef struct choice {
+	odds odds;
+	WORD wave;
+	BYTE bank;
+} choice;
+
+enum {
+	VARIES_VOLUME_BY = 0x0001,
+	VARIES_PITCH_BY = 0x0004,
+	VARIES_FREQUENCY_BY = 0x0010,
+	VARIES_Q_BY = 0x0040,
+	VARIES_PITCH_AGAIN = 0x0100,
+	VARIES_VOLUME_AGAIN = 0x0200,
+	VARIES_FILTER_AGAIN = 0x0c00,
+	VARIES_PITCH = 0x1000,
+	VARIES_VOLUME = 0x2000,
+	VARIES_FILTER = 0xc000,
+};
+
+typedef struct event {
+	BYTE type;
+	UINT32 time;
+	WORD random_time;
+	union {
+		struct {
+			BYTE loops, order;
+			WORD count;
+			choice *choices;
+			/* Taken last, or XACT_NONE; every cue of the bank goes on from it. */
+			WORD last;
+			BOOL another_on_loop;
+			SHORT low_pitch, high_pitch;
+			float low_volume, high_volume, low_frequency, high_frequency, low_q, high_q;
+			WORD varies;
+		} wave;
+		struct {
+			BOOL is_ramp, adds, is_random;
+			float first, second, slope;
+			WORD duration, times, every;
+		} value;
+		struct {
+			BOOL at_once, whole_cue;
+		} stop;
+		struct {
+			DWORD marker;
+			WORD times, every;
+		} marker;
+	};
+} event;
