@@ -355,3 +355,101 @@ static HRESULT WINAPI item_ModifyDate(item *self, DATE *out)
 		SystemTimeToVariantTime(&parts, out);
 	return S_OK;
 }
+
+static HRESULT WINAPI item_set_ModifyDate(item *self, DATE when)
+{
+	WCHAR *const path = place_path(self->what);
+	FILETIME local, changed;
+	SYSTEMTIME parts;
+	HRESULT status = E_INVALIDARG;
+	HANDLE file;
+	if (path && self->what->item && VariantTimeToSystemTime(when, &parts) && SystemTimeToFileTime(&parts, &local) && LocalFileTimeToFileTime(&local, &changed)) {
+		file = CreateFileW(path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		status = file != INVALID_HANDLE_VALUE && SetFileTime(file, NULL, NULL, &changed) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+		if (file != INVALID_HANDLE_VALUE)
+			CloseHandle(file);
+	}
+	release_memory(path);
+	return status;
+}
+
+static HRESULT WINAPI item_Size(item *self, LONG *out)
+{
+	WIN32_FILE_ATTRIBUTE_DATA details;
+	if (!out)
+		return E_INVALIDARG;
+	*out = !self->what->folder && place_details(self->what, &details) ? (LONG)details.nFileSizeLow : 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI item_Type(item *self, BSTR *out)
+{
+	WCHAR text[80];
+	place_kind(self->what, text, ARRAYSIZE(text));
+	return give_text(out, text);
+}
+
+static HRESULT WINAPI item_Verbs(item *self, IDispatch **out) { return out ? verbs_create(self->what, out) : E_INVALIDARG; }
+
+static HRESULT WINAPI item_InvokeVerbEx(item *self, VARIANT verb, VARIANT arguments)
+{
+	const WCHAR *const name = given_text(&verb);
+	IDispatch *offers;
+	int index;
+	/* A script may say the title of the menu as well as the name behind it. */
+	if (name && *name && SUCCEEDED(verbs_create(self->what, &offers))) {
+		const choices *const all = (const choices *)offers;
+		HRESULT status = S_FALSE;
+		for (index = 0; index < all->count && status == S_FALSE; ++index) {
+			const choice *const one = (const choice *)all->all[index];
+			if (one->title && !lstrcmpiW(one->title, name))
+				status = run_verb(one->what, one->verb, given_text(&arguments));
+		}
+		IDispatch_Release(offers);
+		if (status != S_FALSE)
+			return S_OK;
+	}
+	run_verb(self->what, name, given_text(&arguments));
+	return S_OK;
+}
+
+static HRESULT WINAPI item_InvokeVerb(item *self, VARIANT verb)
+{
+	VARIANT none;
+	none.vt = VT_EMPTY;
+	return item_InvokeVerbEx(self, verb, none);
+}
+
+static HRESULT WINAPI item_ExtendedProperty(item *self, BSTR name, VARIANT *out)
+{
+	WCHAR *const path = place_path(self->what);
+	IPropertyStore *store;
+	PROPERTYKEY key;
+	PROPVARIANT value;
+	HRESULT status;
+	if (!out)
+		return E_INVALIDARG;
+	out->vt = VT_EMPTY;
+	PropVariantInit(&value);
+	status = !path ? E_OUTOFMEMORY : !name ? E_INVALIDARG : PSGetPropertyKeyFromName(name, &key);
+	if (SUCCEEDED(status) && SUCCEEDED(status = SHGetPropertyStoreFromParsingName(path, NULL, GPS_DEFAULT, &IID_IPropertyStore, (void **)&store))) {
+		if (SUCCEEDED(status = IPropertyStore_GetValue(store, &key, &value))) {
+			status = PropVariantToVariant(&value, out);
+			PropVariantClear(&value);
+		}
+		IPropertyStore_Release(store);
+	}
+	release_memory(path);
+	/* A property it does not have is empty. */
+	return status == E_OUTOFMEMORY || status == E_INVALIDARG ? status : S_OK;
+}
+
+static void *const item_methods[] = {BASE, give_application, item_Parent, item_Name, item_set_Name, item_Path, item_GetLink, item_GetFolder, item_IsLink, item_IsFolder,
+	item_IsFileSystem, item_IsBrowsable, item_ModifyDate, item_set_ModifyDate, item_Size, item_Type, item_Verbs, item_InvokeVerb, item_InvokeVerbEx, item_ExtendedProperty};
+static const member item_members[] = {{L"Application", 7, DISPATCH_PROPERTYGET, "", 'u'}, {L"Parent", 8, DISPATCH_PROPERTYGET, "", 'u'}, {L"Name", 9, DISPATCH_PROPERTYGET, "", 's'},
+	{L"Name", 10, DISPATCH_PROPERTYPUT, "s", 0}, {L"Path", 11, DISPATCH_PROPERTYGET, "", 's'}, {L"GetLink", 12, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"GetFolder", 13, DISPATCH_PROPERTYGET, "", 'u'}, {L"IsLink", 14, DISPATCH_PROPERTYGET, "", 'b'}, {L"IsFolder", 15, DISPATCH_PROPERTYGET, "", 'b'},
+	{L"IsFileSystem", 16, DISPATCH_PROPERTYGET, "", 'b'}, {L"IsBrowsable", 17, DISPATCH_PROPERTYGET, "", 'b'}, {L"ModifyDate", 18, DISPATCH_PROPERTYGET, "", 'd'},
+	{L"ModifyDate", 19, DISPATCH_PROPERTYPUT, "d", 0}, {L"Size", 20, DISPATCH_PROPERTYGET, "", 'l'}, {L"Type", 21, DISPATCH_PROPERTYGET, "", 's'},
+	{L"Verbs", 22, DISPATCH_METHOD, "", 'u'}, {L"InvokeVerb", 23, DISPATCH_METHOD, "v", 0, 1}, {L"InvokeVerbEx", 24, DISPATCH_METHOD, "vv", 0, 2},
+	{L"ExtendedProperty", 25, DISPATCH_METHOD, "s", 'v'}};
