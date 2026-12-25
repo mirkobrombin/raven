@@ -237,3 +237,96 @@ static HRESULT WINAPI heard_sample(IWMReaderCallback *face, DWORD output, QWORD 
 	return S_OK;
 }
 static IWMReaderCallbackVtbl heard_table = {heard_query, heard_reference, heard_reference, heard_status, heard_sample};
+
+static HRESULT WINAPI more_query(IWMReaderCallbackAdvanced *face, REFIID iid, void **out) { return heard_query(&of_more(face)->face, iid, out); }
+static ULONG WINAPI more_reference(IWMReaderCallbackAdvanced *face) { return (void)face, 2; }
+static HRESULT WINAPI more_sample(IWMReaderCallbackAdvanced *face, WORD number, QWORD time, QWORD duration, DWORD flags, INSSBuffer *sample, void *context)
+{
+	(void)number, (void)time, (void)duration, (void)flags, (void)sample, (void)context;
+	++of_more(face)->wrong;
+	return S_OK;
+}
+static HRESULT WINAPI more_time(IWMReaderCallbackAdvanced *face, QWORD time, void *context)
+{
+	(void)context;
+	of_more(face)->told_time = time;
+	SetEvent(of_more(face)->told);
+	return S_OK;
+}
+static HRESULT WINAPI more_selection(IWMReaderCallbackAdvanced *face, WORD count, WORD *numbers, WMT_STREAM_SELECTION *selections, void *context)
+{
+	(void)face, (void)count, (void)numbers, (void)selections, (void)context;
+	return S_OK;
+}
+static HRESULT WINAPI more_changed(IWMReaderCallbackAdvanced *face, DWORD output, WM_MEDIA_TYPE *type, void *context)
+{
+	(void)face, (void)output, (void)type, (void)context;
+	return S_OK;
+}
+static HRESULT WINAPI more_stream_buffer(IWMReaderCallbackAdvanced *face, WORD number, DWORD size, INSSBuffer **out, void *context)
+{
+	(void)face, (void)number, (void)size, (void)out, (void)context;
+	return E_NOTIMPL;
+}
+/* Refusing the first buffer loses its sample and nothing else. */
+static HRESULT WINAPI more_buffer(IWMReaderCallbackAdvanced *face, DWORD output, DWORD size, INSSBuffer **out, void *context)
+{
+	(void)output, (void)size, (void)out, (void)context;
+	++of_more(face)->own;
+	return E_OUTOFMEMORY;
+}
+static IWMReaderCallbackAdvancedVtbl more_table = {more_query, more_reference, more_reference, more_sample, more_time, more_selection, more_changed,
+	more_stream_buffer, more_buffer};
+
+static BOOL came(HANDLE event) { return WaitForSingleObject(event, 20000) == WAIT_OBJECT_0; }
+
+static int play(const WCHAR *path)
+{
+	static listener self;
+	IWMReaderAdvanced2 *advanced;
+	IWMOutputMediaProps *output;
+	IWMReader *reader;
+	DWORD count;
+	GUID kind;
+	self.face.lpVtbl = &heard_table;
+	self.more.lpVtbl = &more_table;
+	self.opened = CreateEventW(NULL, FALSE, FALSE, NULL);
+	self.stopped = CreateEventW(NULL, FALSE, FALSE, NULL);
+	self.ended = CreateEventW(NULL, FALSE, FALSE, NULL);
+	self.closed = CreateEventW(NULL, FALSE, FALSE, NULL);
+	self.told = CreateEventW(NULL, FALSE, FALSE, NULL);
+	CHECK(create_reader(NULL, 0, &reader) == S_OK && IWMReader_Start(reader, 0, 0, 1, NULL) == NS_E_INVALID_REQUEST);
+	CHECK(IWMReader_Open(reader, path, &self.face, &self) == S_OK && came(self.opened));
+	CHECK(IWMReader_GetOutputCount(reader, &count) == S_OK && count == 2 && IWMReader_GetOutputProps(reader, 0, &output) == S_OK);
+	CHECK(IWMOutputMediaProps_GetType(output, &kind) == S_OK);
+	IWMOutputMediaProps_Release(output);
+	self.picture = !IsEqualGUID(&kind, &MEDIATYPE_Video);
+	/* In real time: nine tenths of a second lie between the first picture and the last. */
+	CHECK(IWMReader_Start(reader, 0, 0, 1, &self) == S_OK && came(self.ended));
+	CHECK(self.started == 1 && self.pictures == 10 && self.sound > 44100 && !self.wrong);
+	CHECK(self.last_tick - self.first_tick > 500);
+	CHECK(IWMReader_Stop(reader) == S_OK && came(self.stopped));
+	/* By the program's own clock: what lies before the time it tells comes at once, and nothing after it. */
+	CHECK(IWMReader_QueryInterface(reader, &IID_IWMReaderAdvanced2, (void **)&advanced) == S_OK);
+	CHECK(IWMReaderAdvanced2_DeliverTime(advanced, 0) == E_UNEXPECTED && IWMReaderAdvanced2_SetUserProvidedClock(advanced, TRUE) == S_OK);
+	self.pictures = self.sound = 0;
+	self.last = 0;
+	CHECK(IWMReader_Start(reader, 0, 0, 1, &self) == S_OK && IWMReaderAdvanced2_DeliverTime(advanced, 0) == S_OK);
+	while (self.started != 2)
+		Sleep(1);
+	CHECK(IWMReaderAdvanced2_DeliverTime(advanced, 45 * TENTH / 10) == S_OK);
+	do
+		CHECK(came(self.told));
+	while (self.told_time != 45 * TENTH / 10);
+	CHECK(self.pictures >= 4 && self.pictures <= 6 && self.last <= 45 * TENTH / 10 && !self.wrong);
+	/* With buffers of the program's own, none of which it gives. */
+	CHECK(IWMReaderAdvanced2_SetAllocateForOutput(advanced, self.picture, TRUE) == S_OK);
+	count = self.pictures;
+	CHECK(IWMReaderAdvanced2_DeliverTime(advanced, 20 * TENTH) == S_OK && came(self.ended));
+	CHECK((DWORD)self.pictures == count && self.own == 10 - (LONG)count && !self.wrong);
+	IWMReaderAdvanced2_Release(advanced);
+	CHECK(IWMReader_Close(reader) == S_OK && came(self.closed) && IWMReader_Release(reader) == 0);
+	return 0;
+}
+
+/* ---- the rest ---- */
