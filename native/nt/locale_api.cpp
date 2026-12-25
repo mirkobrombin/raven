@@ -465,3 +465,53 @@ std::u16string language_text(const Locale &locale, bool by_name)
 {
 	return by_name ? locale.name : locale_text(locale, 0x1).value_or(u"");
 }
+
+// A list of languages as names or numbers, each with its terminator and one more at the end; the size counts characters.
+void answer_languages(ApiCall &call, const std::vector<Locale> &languages)
+{
+	if (!call[1] || !call[3]) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	std::u16string list;
+	for (const auto &language : languages)
+		list += language_text(language, call.u32(0) & language_by_name) + u'\0';
+	if (languages.empty())
+		list.push_back(u'\0');
+	list.push_back(u'\0');
+	const uint32_t capacity = call.load<uint32_t>(call[3]);
+	call.store<uint32_t>(call[3], uint32_t(list.size()));
+	call.store<uint32_t>(call[1], uint32_t(languages.size()));
+	if (call[2]) {
+		if (capacity < list.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		call.write(call[2], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(list.data()), list.size() * 2));
+	}
+	call.ret(1);
+}
+
+// The languages of such a list a program gives, those Windows does not have left out.
+std::vector<Locale> languages_at(ApiCall &call, uint64_t address, bool by_name)
+{
+	std::vector<Locale> languages;
+	while (address && languages.size() < 5) {
+		const auto text = call.wide(address, 86);
+		if (text.empty())
+			break;
+		address += (text.size() + 1) * 2;
+		uint32_t number = 0;
+		for (const auto digit : by_name ? std::u16string() : text)
+			number = number * 16 + (digit <= u'9' ? digit - u'0' : (digit | 0x20) - u'a' + 10);
+		if (const auto language = by_name ? find_locale(text) : find_locale(number); language && language->id != 0x7f)
+			languages.push_back(*language);
+	}
+	return languages;
+}
+
+void add_language(std::vector<Locale> &languages, const Locale &language)
+{
+	if (std::none_of(languages.begin(), languages.end(), [&](const auto &known) { return known.id == language.id; }))
+		languages.push_back(language);
+}
