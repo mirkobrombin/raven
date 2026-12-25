@@ -96,3 +96,49 @@ void NativeRegistry::register_shell_classes(const value_store &store)
 		{u"{CAC1105F-619B-4D04-831A-44E1CBF12D57}", u"xaudio2_7.dll", u"AudioVolumeMeter"},
 		{u"{6A93130E-1D53-41D1-A9CF-E758800BB179}", u"xaudio2_7.dll", u"AudioReverb"},
 	};
+	for (const auto &[clsid, library, title] : classes)
+		for (const std::u16string view : {u"", u"Wow6432Node\\"}) {
+			const auto path = view + u"CLSID\\" + clsid;
+			describe(store, path, {{u"", title}});
+			describe(store, path + u"\\InprocServer32", {{u"", (view.empty() ? u"C:\\Windows\\System32\\" : u"C:\\Windows\\SysWOW64\\") + std::u16string(library)},
+				{u"ThreadingModel", u"Both"}});
+		}
+	// What scripts create by name: the shell and an HTTP client.
+	for (const char16_t *name : {u"Shell.Application", u"Shell.Application.1"}) {
+		describe(store, name, {{u"", u"Shell Automation Service"}});
+		describe(store, std::u16string(name) + u"\\CLSID", {{u"", u"{13709620-C279-11CE-A49E-444553540000}"}});
+	}
+	// The files of Internet shortcuts, which the browser's library opens.
+	describe(store, u".url", {{u"", u"InternetShortcut"}});
+	describe(store, u"InternetShortcut", {{u"", u"Internet Shortcut"}, {u"IsShortcut", u""}, {u"NeverShowExt", u""}});
+	describe(store, u"InternetShortcut\\CLSID", {{u"", u"{FBF23B40-E3F0-101B-8488-00AA003E56F8}"}});
+	describe(store, u"InternetShortcut\\shell\\open\\command", {{u"", u"\"C:\\Windows\\System32\\rundll32.exe\" \"C:\\Windows\\System32\\ieframe.dll\",OpenURL %l"}});
+	for (const std::u16string view : {u"", u"Wow6432Node\\"}) {
+		const auto path = view + u"CLSID\\{2087C2F4-2CEF-4953-A8AB-66779B670495}";
+		describe(store, path, {{u"", u"WinHttpRequest Component version 5.1"}});
+		describe(store, path + u"\\InprocServer32", {{u"", view.empty() ? u"C:\\Windows\\System32\\winhttpcom.dll" : u"C:\\Windows\\SysWOW64\\winhttpcom.dll"},
+			{u"ThreadingModel", u"Apartment"}});
+		describe(store, path + u"\\ProgID", {{u"", u"WinHttp.WinHttpRequest.5.1"}});
+	}
+	describe(store, u"WinHttp.WinHttpRequest.5.1", {{u"", u"WinHttpRequest Component version 5.1"}});
+	describe(store, u"WinHttp.WinHttpRequest.5.1\\CLSID", {{u"", u"{2087C2F4-2CEF-4953-A8AB-66779B670495}"}});
+	static constexpr std::pair<const char16_t *, const char16_t *> schemes[] = {{u"http", u"{79EAC9E2-BAF9-11CE-8C82-00AA004BA90B}"},
+		{u"ftp", u"{79EAC9E3-BAF9-11CE-8C82-00AA004BA90B}"}, {u"https", u"{79EAC9E5-BAF9-11CE-8C82-00AA004BA90B}"},
+		{u"mk", u"{79EAC9E6-BAF9-11CE-8C82-00AA004BA90B}"}, {u"file", u"{79EAC9E7-BAF9-11CE-8C82-00AA004BA90B}"},
+		{u"local", u"{79EAC9E7-BAF9-11CE-8C82-00AA004BA90B}"}};
+	for (const auto &[scheme, clsid] : schemes)
+		describe(store, std::u16string(u"PROTOCOLS\\Handler\\") + scheme, {{u"", std::u16string(scheme) + u": Asynchronous Pluggable Protocol Handler"},
+			{u"CLSID", clsid}});
+	// The categories every system has, by the languages their names are in.
+	static constexpr std::pair<const char16_t *, const char16_t *> categories[] = {{u"{00021490-0000-0000-C000-000000000046}", u"Desktop Bands"},
+		{u"{00021492-0000-0000-C000-000000000046}", u"Desk Bands"}, {u"{00021493-0000-0000-C000-000000000046}", u"Internet Explorer Bars"},
+		{u"{00021494-0000-0000-C000-000000000046}", u"Communication Bands"}, {u"{40FC6ED4-2438-11CF-A3DB-080036F12502}", u"Controls"},
+		{u"{40FC6ED5-2438-11CF-A3DB-080036F12502}", u"Automation Objects"}, {u"{7DD95801-9882-11CF-9FA9-00AA006C42C4}", u"Controls that are safely scriptable"},
+		{u"{7DD95802-9882-11CF-9FA9-00AA006C42C4}", u"Controls safely initializable from persistent data"}};
+	for (const auto &[category, title] : categories)
+		describe(store, std::u16string(u"Component Categories\\") + category, {{u"409", title}});
+	seeding = false;
+	save();
+}
+
+}
