@@ -626,3 +626,5 @@ API(BOOL) SymRegisterFunctionEntryCallback(HANDLE process, PSYMBOL_FUNCENTRY_CAL
 	unlock_symbols();
 	return of != NULL;
 }
+
+API(BOOL) SymSetParentWindow(HWND window) { return TRUE; }
