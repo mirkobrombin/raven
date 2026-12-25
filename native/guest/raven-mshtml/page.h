@@ -346,3 +346,99 @@ typedef struct {
 } event_number;
 
 extern const event_number event_numbers[];
+
+typedef struct {
+	const WCHAR *type;
+	/* The place of the pointer in the window, the button, the key and the keys held down. */
+	int x, y, button, key;
+	BOOL shift, control, alt;
+	node *from, *to;
+	/* What became of it. */
+	BOOL cancelled;
+} happening;
+
+/* Sends an event through its handlers; FALSE when one of them kept its usual effect from happening. */
+BOOL fire(object *target, happening *what);
+BOOL fire_simple(object *target, const WCHAR *type);
+HRESULT event_get(object *self, const WCHAR *name, VARIANT *out);
+HRESULT event_put(object *self, const WCHAR *name, VARIANT *value);
+HRESULT attach_event(object *self, VARIANT *args, int count, VARIANT *out);
+HRESULT detach_event(object *self, VARIANT *args, int count, VARIANT *out);
+void drop_listeners(object *self);
+HRESULT connections_query(object *self, REFIID riid, void **out);
+/* Tells those who watch the object's properties that one changed. */
+void notify_property(object *self, DISPID id);
+HRESULT current_event(window *view, VARIANT *out);
+HRESULT blank_event(window *view, VARIANT *out);
+/* Has a function called for an event, as attachEvent does. */
+void add_listener(object *self, const WCHAR *type, IDispatch *call);
+/* The function an attribute of a node held is made anew after the attribute changed. */
+void forget_handler(object *self, const WCHAR *name);
+
+/* script.c */
+struct script_engine {
+	script_engine *next;
+	WCHAR *language;
+	IActiveScript *engine;
+	IActiveScriptParse *parser;
+	struct script_site *site;
+	BOOL visual;
+	int handlers;
+};
+
+BOOL run_script(document *page, const WCHAR *language, const WCHAR *text, ULONG line);
+HRESULT evaluate(document *page, const WCHAR *language, const WCHAR *text, VARIANT *out);
+/* Makes a function of the text of a handler. */
+IDispatch *compile_handler(document *page, node *element, const WCHAR *language, const WCHAR *text);
+BOOL script_find(document *page, const WCHAR *name, VARIANT *out);
+BOOL script_has(document *page, const WCHAR *name);
+/* Calls a procedure of VBScript; S_FALSE when the name is none. */
+HRESULT script_call(document *page, const WCHAR *name, WORD flags, VARIANT *args, int count, VARIANT *out);
+HRESULT script_store(document *page, const WCHAR *name, VARIANT *value);
+/* Calls the procedure VBScript binds to an event by its name, such as button_onclick; FALSE when there is none. */
+BOOL call_named(document *page, const WCHAR *owner, const WCHAR *event, VARIANT *out);
+HRESULT call_function(IDispatch *function, IDispatch *self, VARIANT *args, int count, VARIANT *out);
+void close_scripts(document *page);
+/* Binds the scripts that name an element and an event, which may come before the element. */
+void bind_scripts(document *page);
+/* Runs the scripts of a subtree that did not run yet, in their order. */
+void run_scripts(document *page, node *top);
+
+/* load.c */
+HRESULT load_address(document *page, const WCHAR *address, IBindCtx *context);
+HRESULT load_moniker(document *page, IMoniker *moniker, IBindCtx *context);
+HRESULT load_stream(document *page, IStream *stream);
+/* Has the page start anew from text, as after document.open. */
+void load_text(document *page, const WCHAR *markup, const WCHAR *address);
+WCHAR *join_address(document *page, const WCHAR *address);
+/* The bytes at an address, or NULL; freed with release_memory. */
+BYTE *fetch(const WCHAR *address, DWORD *size, WCHAR **kind);
+WCHAR *decode_text(const BYTE *bytes, DWORD size, const WCHAR *kind, UINT *page);
+/* Makes the documents of frames and the objects of a subtree that have none yet. */
+void start_parts(document *page, node *top);
+/* Goes to an address as a click on a link does: through the program, where one shows the page. */
+void navigate(document *page, const WCHAR *address, const WCHAR *target);
+/* The same with the body of a request that posts it. */
+void post(document *page, const WCHAR *address, const WCHAR *target, const char *body);
+void finish_loading(document *page);
+void set_ready_state(document *page, int state);
+/* Empties a page; its scripts stay when they are what empties it. */
+void clear_page(document *page, BOOL keep_scripts);
+/* Reads into the page what programs wrote into it since. */
+void settle(document *page);
+/* Has work done from the thread's message loop. The page stays until then, and the text is freed after it. */
+typedef void (*later)(document *page, WCHAR *text);
+void do_later(document *page, later work, WCHAR *text);
+
+/* picture.c */
+typedef struct picture {
+	struct picture *next;
+	WCHAR *address;
+	HBITMAP bitmap;
+	SIZE size;
+	BOOL has_alpha, failed;
+} picture;
+
+picture *find_picture(document *page, const WCHAR *address);
+void draw_picture(const picture *one, HDC dc, const RECT *box);
+void close_pictures(document *page);
