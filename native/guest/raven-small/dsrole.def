@@ -1,0 +1,17 @@
+; The functions of netapi32.dll about the part a computer has in a domain, under the library that newer programs import them from.
+LIBRARY dsrole.dll
+EXPORTS
+	DsRoleAbortDownlevelServerUpgrade = netapi32.DsRoleAbortDownlevelServerUpgrade
+	DsRoleCancel = netapi32.DsRoleCancel
+	DsRoleDcAsDc = netapi32.DsRoleDcAsDc
+	DsRoleDcAsReplica = netapi32.DsRoleDcAsReplica
+	DsRoleDemoteDc = netapi32.DsRoleDemoteDc
+	DsRoleDnsNameToFlatName = netapi32.DsRoleDnsNameToFlatName
+	DsRoleFreeMemory = netapi32.DsRoleFreeMemory
+	DsRoleGetDatabaseFacts = netapi32.DsRoleGetDatabaseFacts
+	DsRoleGetDcOperationProgress = netapi32.DsRoleGetDcOperationProgress
+	DsRoleGetDcOperationResults = netapi32.DsRoleGetDcOperationResults
+	DsRoleGetPrimaryDomainInformation = netapi32.DsRoleGetPrimaryDomainInformation
+	DsRoleIfmHandleFree = netapi32.DsRoleIfmHandleFree
+	DsRoleServerSaveStateForUpgrade = netapi32.DsRoleServerSaveStateForUpgrade
+	DsRoleUpgradeDownlevelServer = netapi32.DsRoleUpgradeDownlevelServer
