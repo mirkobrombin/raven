@@ -337,3 +337,97 @@ static WCHAR *read_value(IPropertyBag *bag, const WCHAR *name)
 	VariantClear(&value);
 	return made;
 }
+
+static HRESULT WINAPI bag_Load(IPersistPropertyBag *face, IPropertyBag *bag, IErrorLog *log)
+{
+	button *const self = OWN(face, bag);
+	WCHAR name[16], *text;
+	int index;
+	release_memory(self->command);
+	release_memory(self->flags);
+	self->command = read_value(bag, L"Command");
+	self->flags = read_value(bag, L"Flags");
+	/* "Text:Related Topics", or a picture, which the words stand for here. */
+	if ((text = read_value(bag, L"Button"))) {
+		release_memory(self->text);
+		self->text = copy_text(!StrCmpNIW(text, L"Text:", 5) ? text + 5 : L"Related Topics");
+	}
+	release_memory(text);
+	if (!StrCmpNIW(self->command ? self->command : L"", L"Close", 5) && !self->text)
+		self->text = copy_text(L"Close");
+	for (index = 0; index < ARRAYSIZE(self->items); ++index) {
+		wsprintfW(name, L"Item%d", index + 1);
+		release_memory(self->items[index]);
+		self->items[index] = read_value(bag, name);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI bag_Save(IPersistPropertyBag *face, IPropertyBag *bag, BOOL clear, BOOL all) { return S_OK; }
+
+static IPersistPropertyBagVtbl bag_methods = {bag_QueryInterface, bag_AddRef, bag_Release, bag_GetClassID, bag_InitNew, bag_Load, bag_Save};
+
+static HRESULT WINAPI names_GetTypeInfoCount(IDispatch *face, UINT *count) { return *count = 0, S_OK; }
+static HRESULT WINAPI names_GetTypeInfo(IDispatch *face, UINT index, LCID locale, ITypeInfo **out) { return *out = NULL, DISP_E_BADINDEX; }
+
+static HRESULT WINAPI names_GetIDsOfNames(IDispatch *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids)
+{
+	if (count != 1)
+		return DISP_E_UNKNOWNNAME;
+	*ids = !lstrcmpiW(*names, L"HHClick") || !lstrcmpiW(*names, L"Click") ? ID_CLICK : !lstrcmpiW(*names, L"Text") ? ID_TEXT : DISPID_UNKNOWN;
+	return *ids == DISPID_UNKNOWN ? DISP_E_UNKNOWNNAME : S_OK;
+}
+
+static HRESULT WINAPI names_Invoke(IDispatch *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info,
+	UINT *wrong)
+{
+	button *const self = OWN(face, names);
+	if (out)
+		VariantInit(out);
+	if (id == ID_CLICK && flags & DISPATCH_METHOD) {
+		InterlockedIncrement(&self->references);
+		press(self);
+		drop(self);
+		return S_OK;
+	}
+	if (id == ID_TEXT && flags & DISPATCH_PROPERTYGET && out) {
+		out->vt = VT_BSTR;
+		out->bstrVal = SysAllocString(self->text ? self->text : L"");
+		return S_OK;
+	}
+	return DISP_E_MEMBERNOTFOUND;
+}
+
+static IDispatchVtbl names_methods = {names_QueryInterface, names_AddRef, names_Release, names_GetTypeInfoCount, names_GetTypeInfo, names_GetIDsOfNames, names_Invoke};
+
+static HRESULT WINAPI safety_Get(IObjectSafety *face, REFIID riid, DWORD *supported, DWORD *enabled)
+{
+	*supported = *enabled = INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA;
+	return S_OK;
+}
+
+static HRESULT WINAPI safety_Set(IObjectSafety *face, REFIID riid, DWORD mask, DWORD enabled)
+{
+	return mask & ~(DWORD)(INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA) ? E_FAIL : S_OK;
+}
+
+static IObjectSafetyVtbl safety_methods = {safety_QueryInterface, safety_AddRef, safety_Release, safety_Get, safety_Set};
+
+HRESULT create_button(IUnknown *outer, REFIID riid, void **out)
+{
+	button *const made = outer ? NULL : allocate(sizeof *made);
+	HRESULT status;
+	*out = NULL;
+	if (!made)
+		return outer ? CLASS_E_NOAGGREGATION : E_OUTOFMEMORY;
+	made->object.lpVtbl = &object_methods;
+	made->place.lpVtbl = &place_methods;
+	made->bag.lpVtbl = &bag_methods;
+	made->names.lpVtbl = &names_methods;
+	made->safety.lpVtbl = &safety_methods;
+	made->references = 1;
+	InterlockedIncrement(&objects);
+	status = query(made, riid, out);
+	drop(made);
+	return status;
+}
