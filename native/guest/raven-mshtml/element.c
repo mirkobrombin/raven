@@ -636,3 +636,101 @@ static HRESULT insert_text(object *self, VARIANT *args, int count, VARIANT *out)
 static HRESULT insert_element(object *self, VARIANT *args, int count, VARIANT *out) { return insert_adjacent(self, args, count, out, 2); }
 
 /* ---- attributes by name ---- */
+
+static HRESULT get_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self);
+	const BSTR name = text_argument(args, count, 0);
+	const WCHAR *const value = attribute_of(one, lstrcmpiW(name, L"className") ? name : L"class");
+	const int flags = count > 1 ? number_of(args + 1, 0) : 0;
+	HRESULT status = S_OK;
+	out->vt = VT_NULL;
+	if (one->tag->flags & TAG_FIELD && !lstrcmpiW(name, L"value"))
+		status = object_read_name(self, name, out);
+	else if (one->tag->flags & TAG_FIELD && !lstrcmpiW(name, L"checked"))
+		status = give_flag(out, field_checked(one));
+	else if (value && !(flags & 2) && (!lstrcmpiW(name, L"href") || !lstrcmpiW(name, L"src")))
+		status = object_read_name(self, name, out);
+	else if (value)
+		status = give_text(out, value);
+	else
+		object_own(self, name, out);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT put_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self);
+	BSTR name, value;
+	if (count < 2)
+		return DISP_E_BADPARAMCOUNT;
+	name = text_of(args);
+	value = text_of(args + 1);
+	if (args[1].vt == VT_DISPATCH)
+		object_write_name(self, name, args + 1);
+	else if (one->tag->flags & TAG_FIELD && (!lstrcmpiW(name, L"value") || !lstrcmpiW(name, L"checked")))
+		object_write_name(self, name, args + 1);
+	else if (args[1].vt == VT_BOOL && !args[1].boolVal)
+		drop_attribute(one, name);
+	else
+		set_attribute(one, lstrcmpiW(name, L"className") ? name : L"class", value);
+	SysFreeString(name);
+	SysFreeString(value);
+	return S_OK;
+}
+
+static HRESULT remove_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = text_argument(args, count, 0);
+	const BOOL there = attribute_of(of(self), name) != NULL;
+	drop_attribute(of(self), name);
+	SysFreeString(name);
+	return give_flag(out, there);
+}
+
+static HRESULT has_attribute(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = text_argument(args, count, 0);
+	const BOOL there = attribute_of(of(self), name) != NULL;
+	SysFreeString(name);
+	return give_flag(out, there);
+}
+
+static HRESULT clear_attributes(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self);
+	int index;
+	for (index = one->attribute_count - 1; index >= 0; --index)
+		if (lstrcmpW(one->attributes[index].name, L"id") && lstrcmpW(one->attributes[index].name, L"name"))
+			drop_attribute(one, one->attributes[index].name);
+	return S_OK;
+}
+
+static HRESULT merge_attributes(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const node *const from = count ? node_of(args) : NULL;
+	int index;
+	if (!from)
+		return E_INVALIDARG;
+	for (index = 0; index < from->attribute_count; ++index)
+		if (lstrcmpW(from->attributes[index].name, L"id") && lstrcmpW(from->attributes[index].name, L"name"))
+			set_attribute(of(self), from->attributes[index].name, from->attributes[index].value);
+	return S_OK;
+}
+
+static HRESULT by_tag(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = text_argument(args, count, 0);
+	const HRESULT status = give_matches(out, of(self), lstrcmpW(name, L"*") ? match_tag : match_all, name, TRUE);
+	SysFreeString(name);
+	return status;
+}
+
+static HRESULT by_class(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = text_argument(args, count, 0);
+	const HRESULT status = give_matches(out, of(self), match_class, name, TRUE);
+	SysFreeString(name);
+	return status;
+}
