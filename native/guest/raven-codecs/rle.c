@@ -75,3 +75,57 @@ static LONG run_at(const BYTE *now, LONG at, LONG width)
 		++count;
 	return count;
 }
+
+static DWORD pack(instance *self, const BITMAPINFOHEADER *in, const BYTE *bits, const BYTE *before, WORD bits_out, BYTE *out)
+{
+	const LONG pitch = pitch_of(in->biWidth, 8), width = in->biWidth;
+	BYTE *at = out;
+	LONG below = 0;
+	(void)self, (void)bits_out;
+	for (LONG y = 0; y < in->biHeight; ++y) {
+		const BYTE *const now = bits + (LONG_PTR)y * pitch, *const old = before ? before + (LONG_PTR)y * pitch : NULL;
+		LONG x = 0;
+		if (kept(now, old, 0, width) == width) {
+			++below;
+			continue;
+		}
+		for (; below > 0; below -= min(below, 255), at += 4)
+			at[0] = 0, at[1] = 2, at[2] = 0, at[3] = (BYTE)min(below, 255);
+		while (x < width) {
+			LONG same = kept(now, old, x, width);
+			if (x + same == width)
+				break;
+			if (same > 4) {
+				for (x += same; same > 0; same -= min(same, 255), at += 4)
+					at[0] = 0, at[1] = 2, at[2] = (BYTE)min(same, 255), at[3] = 0;
+				continue;
+			}
+			LONG count = run_at(now, x, width);
+			if (count < 4) {
+				/* Different ones, until a run or what stays is worth a word of its own. */
+				count = 0;
+				while (x + count < width && count < 255 && run_at(now, x + count, width) < 4 && kept(now, old, x + count, width) <= 4)
+					++count;
+			}
+			if (count >= 3 && run_at(now, x, width) < count) {
+				at[0] = 0, at[1] = (BYTE)count;
+				memcpy(at + 2, now + x, count);
+				if (count & 1)
+					at[2 + count] = 0;
+				at += 2 + ((count + 1) & ~1);
+				x += count;
+				continue;
+			}
+			count = run_at(now, x, width);
+			*at++ = (BYTE)count;
+			*at++ = now[x];
+			x += count;
+		}
+		*at++ = 0, *at++ = 0;
+	}
+	*at++ = 0, *at++ = 1;
+	return (DWORD)(at - out);
+}
+
+const codec this_codec = {mmioFOURCC('M', 'R', 'L', 'E'), VIDCF_QUALITY | VIDCF_CRUNCH | VIDCF_TEMPORAL, 0x104, L"MS-RLE", L"Microsoft RLE", 8500, 15, reads, draws, depth, 1, FALSE, NULL,
+	draw, takes, depth, BI_RLE8, most, pack};
