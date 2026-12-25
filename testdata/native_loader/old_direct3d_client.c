@@ -470,3 +470,83 @@ static void textures(void)
 	note(" %d", left(texture));
 	note(" %d\n", left(five));
 }
+
+static void buffers(void)
+{
+	D3DVERTEXBUFFERDESC about = {.dwSize = sizeof about, .dwCaps = D3DVBCAPS_SYSTEMMEMORY, .dwFVF = D3DFVF_XYZ | D3DFVF_DIFFUSE, .dwNumVertices = 4}, seen;
+	IDirect3DVertexBuffer7 *from = NULL, *to = NULL;
+	colored *all = NULL;
+	DWORD size = 0;
+	note("buffer %x", (int)IDirect3D7_CreateVertexBuffer(space, &about, &from, 0));
+	note(" lock %x", (int)IDirect3DVertexBuffer7_Lock(from, DDLOCK_WAIT, (void **)&all, &size));
+	note(" size %d", (int)size);
+	const colored world[] = {{-0.5f, -0.5f, 0.5f, 0xffff0000}, {-0.5f, 0.5f, 0.5f, 0xffff0000}, {0.5f, 0.5f, 0.5f, 0xffff0000}, {0.5f, -0.5f, 0.5f, 0xffff0000}};
+	memcpy(all, world, sizeof world);
+	note(" draw locked %x", (int)IDirect3DDevice7_DrawPrimitiveVB(device, D3DPT_TRIANGLEFAN, from, 0, 4, 0));
+	note(" unlock %x", (int)IDirect3DVertexBuffer7_Unlock(from));
+	note(" again %x\n", (int)IDirect3DVertexBuffer7_Unlock(from));
+	seen.dwSize = sizeof seen;
+	note("about %x", (int)IDirect3DVertexBuffer7_GetVertexBufferDesc(from, &seen));
+	note(" %x %x %d\n", (int)seen.dwCaps, (int)seen.dwFVF, (int)seen.dwNumVertices);
+	IDirect3DDevice7_BeginScene(device);
+	fresh();
+	note("draw %x", (int)IDirect3DDevice7_DrawPrimitiveVB(device, D3DPT_TRIANGLEFAN, from, 0, 4, 0));
+	look("inside", 32, 32);
+	look("outside", 10, 10);
+	WORD indices[] = {0, 1, 2};
+	fresh();
+	note(" indexed %x", (int)IDirect3DDevice7_DrawIndexedPrimitiveVB(device, D3DPT_TRIANGLELIST, from, 0, 4, indices, 3, 0));
+	look("upper", 24, 24);
+	look("lower", 40, 40);
+	note(" beyond %x\n", (int)IDirect3DDevice7_DrawPrimitiveVB(device, D3DPT_TRIANGLEFAN, from, 2, 4, 0));
+	IDirect3DDevice7_EndScene(device);
+	about.dwFVF = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
+	note("placed %x", (int)IDirect3D7_CreateVertexBuffer(space, &about, &to, 0));
+	note(" work %x", (int)IDirect3DVertexBuffer7_ProcessVertices(to, D3DVOP_TRANSFORM, 0, 4, from, 0, device, 0));
+	float *places = NULL;
+	IDirect3DVertexBuffer7_Lock(to, DDLOCK_WAIT | DDLOCK_READONLY, (void **)&places, NULL);
+	for (int vertex = 0; vertex < 4 && places; ++vertex, places += 5)
+		note(" [%d %d %d %d %x]", thousand(places[0]), thousand(places[1]), thousand(places[2]), thousand(places[3]), (int)*(DWORD *)&places[4]);
+	IDirect3DVertexBuffer7_Unlock(to);
+	note(" no work %x", (int)IDirect3DVertexBuffer7_ProcessVertices(to, 0, 0, 4, from, 0, device, 0));
+	note(" to world %x\n", (int)IDirect3DVertexBuffer7_ProcessVertices(from, D3DVOP_TRANSFORM, 0, 4, from, 0, device, 0));
+	note("optimize %x", (int)IDirect3DVertexBuffer7_Optimize(from, device, 0));
+	note(" again %x", (int)IDirect3DVertexBuffer7_Optimize(from, device, 0));
+	note(" lock %x\n", (int)IDirect3DVertexBuffer7_Lock(from, DDLOCK_WAIT, (void **)&all, &size));
+	about.dwNumVertices = 0;
+	note("empty %x", (int)IDirect3D7_CreateVertexBuffer(space, &about, &from, 0));
+	about.dwNumVertices = 4;
+	about.dwFVF = D3DFVF_DIFFUSE;
+	note(" no place %x\n", (int)IDirect3D7_CreateVertexBuffer(space, &about, &from, 0));
+	note("left %d\n", left(to));
+	D3DVECTOR centers[] = {{{0}, {0}, {0.5f}}, {{5}, {0}, {0.5f}}, {{1}, {0}, {0.5f}}, {{0}, {0}, {-3}}};
+	float radii[] = {0.25f, 0.25f, 0.25f, 0.25f};
+	DWORD seen_balls[4] = {0};
+	note("balls %x", (int)IDirect3DDevice7_ComputeSphereVisibility(device, centers, radii, 4, 0, seen_balls));
+	note(" %x %x %x %x\n", (int)seen_balls[0], (int)seen_balls[1], (int)seen_balls[2], (int)seen_balls[3]);
+}
+
+/* ---- the third version, with viewports, lights and materials ---- */
+
+static IDirectDraw *older;
+
+/* The versions before the seventh hang on an object of the first function that makes one. */
+static BOOL make_older(void)
+{
+	IDirectDraw7 *seven = NULL;
+	note("older %x", (int)DirectDrawCreate(NULL, &older, NULL));
+	note(" seven %x", (int)IDirectDraw_QueryInterface(older, &IID_IDirectDraw7, (void **)&seven));
+	note(" level %x", (int)IDirectDraw_SetCooperativeLevel(older, window, DDSCL_NORMAL));
+	draw = seven;
+	target = surface(DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE, SIDE, SIDE, 0, 32, 0xff0000, 0xff00, 0xff, 0);
+	depth = surface(DDSCAPS_ZBUFFER, SIDE, SIDE, 0, 16, 0, 0xffff, 0, 0);
+	note(" depth %x\n", (int)IDirectDrawSurface7_AddAttachedSurface(target, depth));
+	return target && depth;
+}
+static void drop_older(void)
+{
+	note("older depth %d", left(depth));
+	note(" target %d", left(target));
+	note(" seven %d", left(draw));
+	note(" one %d\n", left(older));
+}
