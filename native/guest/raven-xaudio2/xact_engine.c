@@ -612,3 +612,99 @@ static HRESULT WINAPI engine_want_notice(xact_engine_face *face, const xact_want
 	END;
 	return status;
 }
+
+/* Nothing given is everything asked for. */
+static HRESULT WINAPI engine_unwant_notice(xact_engine_face *face, const xact_wanted_notice *given)
+{
+	BEGIN;
+	const HRESULT status = self->callback ? S_OK : XACT_NO_CALLBACK;
+	if (SUCCEEDED(status))
+		forget_wanted(self, given);
+	END;
+	return status;
+}
+
+/* ---- categories and variables ---- */
+
+static WORD WINAPI engine_category(xact_engine_face *face, const char *name)
+{
+	const settings *const project = &engine_of(face)->settings;
+	for (UINT32 at = 0; name && at < project->category_count; ++at)
+		if (!strcmp(project->categories[at].name, name))
+			return (WORD)at;
+	return XACT_NONE;
+}
+
+/* The first engine took any category when it had no settings. */
+static HRESULT check_category(const xact_engine *self, UINT32 index)
+{
+	if (!self->settings.category_count)
+		return self->is_oldest ? S_OK : XACT_NO_SETTINGS;
+	return index < self->settings.category_count ? S_OK : XACT_INVALID_CATEGORY;
+}
+
+static HRESULT WINAPI engine_stop(xact_engine_face *face, WORD index, DWORD flags)
+{
+	BEGIN;
+	const HRESULT status = check_category(self, index);
+	for (xact_sound_bank *bank = SUCCEEDED(status) ? self->sound_banks : NULL; bank; bank = bank->next)
+		for (xact_cue *each = bank->playing; each; each = each->next)
+			if (each->sound && category_within(&self->settings, each->sound->of->category, index))
+				stop_cue(each, flags & XACT_STOP_IMMEDIATE);
+	END;
+	return status;
+}
+
+static HRESULT WINAPI engine_pause(xact_engine_face *face, WORD index, BOOL pause)
+{
+	BEGIN;
+	const HRESULT status = check_category(self, index);
+	for (xact_sound_bank *bank = SUCCEEDED(status) ? self->sound_banks : NULL; bank; bank = bank->next)
+		for (xact_cue *each = bank->playing; each; each = each->next)
+			if (each->sound && category_within(&self->settings, each->sound->of->category, index))
+				pause_cue(each, pause);
+	END;
+	return status;
+}
+
+static HRESULT WINAPI engine_set_volume(xact_engine_face *face, WORD index, float volume)
+{
+	if (!(volume >= 0) && engine_of(face)->running && SUCCEEDED(check_category(engine_of(face), index)))
+		return E_INVALIDARG;
+	BEGIN;
+	const HRESULT status = check_category(self, index);
+	if (SUCCEEDED(status) && index < self->settings.category_count)
+		self->settings.categories[index].wanted = min(XAUDIO2_MAX_VOLUME_LEVEL, volume);
+	END;
+	return status;
+}
+
+static BOOL has_variable(const xact_engine *self, UINT32 index, BOOL writes)
+{
+	const UINT32 flags = index < self->settings.variable_count ? self->settings.variables[index].flags : 0;
+	return flags & VARIABLE_PUBLIC && !(flags & VARIABLE_OF_CUE) && !(writes && flags & VARIABLE_READ_ONLY);
+}
+
+static WORD WINAPI engine_variable_index(xact_engine_face *face, const char *name)
+{
+	const xact_engine *const self = engine_of(face);
+	for (UINT32 at = 0; name && at < self->settings.variable_count; ++at)
+		if (has_variable(self, at, FALSE) && !strcmp(self->settings.variables[at].name, name))
+			return (WORD)at;
+	return XACT_NONE;
+}
+
+/* The variables of an engine that has not begun are those of one without settings. */
+static HRESULT WINAPI engine_set_variable(xact_engine_face *face, WORD index, float value)
+{
+	xact_engine *const self = engine_of(face);
+	EnterCriticalSection(&self->lock);
+	const BOOL right = has_variable(self, index, TRUE);
+	if (right) {
+		variable *const of = self->settings.variables + index;
+		of->value = max(of->low, min(of->high, value));
+		tell(self, &(xact_notice){.type = NOTICE_GLOBAL_VARIABLE, .variable = {XACT_NONE, NULL, NULL, index, of->value, FALSE}});
+	}
+	END;
+	return right ? S_OK : XACT_INVALID_VARIABLE;
+}
