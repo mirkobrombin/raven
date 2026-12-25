@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace raven {
 
@@ -18,6 +19,12 @@ struct NativeSingleBytePage {
 };
 
 const NativeSingleBytePage *native_single_byte_page(uint32_t code_page);
+// Every code page there is, in the order of their numbers: its longest character in bytes and its name.
+struct NativeCodePage {
+	uint32_t id,maximum;
+	const char *name;
+};
+const std::vector<NativeCodePage> &native_code_pages();
 std::u16string decode_single_byte(const NativeSingleBytePage &page,std::string_view text);
 // The page's byte for a character, best fit unless exact is asked for; nothing when the page has no byte for it.
 int encode_single_byte(const NativeSingleBytePage &page,char16_t character,bool exact);

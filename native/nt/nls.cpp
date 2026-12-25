@@ -2,16 +2,72 @@
 #include "nls-cp1252.h"
 #include "nls-sbcs.h"
 #include "nls-dbcs.h"
+#include "text.h"
 
 #include <algorithm>
 #include <stdexcept>
 
 namespace raven {
 
+namespace {
+
+struct SingleByteText {
+	uint32_t id;
+	const char *name;
+	char16_t characters[257];
+};
+#include "single_byte_pages.inc"
+
+// The tables of a page known by its characters alone: a character it has goes to its first byte and no other fits.
+struct BuiltPage {
+	std::array<uint16_t,256> bytes;
+	std::vector<std::array<uint16_t,2>> best_fit;
+	NativeSingleBytePage page;
+};
+
+const std::vector<BuiltPage> &built_pages()
+{
+	static const std::vector<BuiltPage> pages=[] {
+		std::vector<BuiltPage> made(std::size(single_byte_texts));
+		for (size_t index=0;index<made.size();++index) {
+			auto &item=made[index];
+			for (unsigned byte=0;byte<256;++byte) {
+				item.bytes[byte]=single_byte_texts[index].characters[byte];
+				item.best_fit.push_back({item.bytes[byte],uint16_t(byte)});
+			}
+			std::sort(item.best_fit.begin(),item.best_fit.end());
+			item.best_fit.erase(std::unique(item.best_fit.begin(),item.best_fit.end(),[](const auto &one,const auto &other) { return one[0]==other[0]; }),
+				item.best_fit.end());
+			item.page={single_byte_texts[index].id,item.bytes.data(),item.best_fit.data(),item.best_fit.size()};
+		}
+		return made;
+	}();
+	return pages;
+}
+
+}
+
+const std::vector<NativeCodePage> &native_code_pages()
+{
+	static const std::vector<NativeCodePage> pages=[] {
+		std::vector<NativeCodePage> all{{437,1,"OEM - United States"},{850,1,"OEM - Multilingual Latin I"},{932,2,"ANSI/OEM - Japanese Shift-JIS"},
+			{936,2,"ANSI/OEM - Simplified Chinese GBK"},{949,2,"ANSI/OEM - Korean"},{950,2,"ANSI/OEM - Traditional Chinese Big5"},{1250,1,"ANSI - Central Europe"},
+			{1251,1,"ANSI - Cyrillic"},{1252,1,"ANSI - Latin I"},{1253,1,"ANSI - Greek"},{1254,1,"ANSI - Turkish"},{1255,1,"ANSI - Hebrew"},{1256,1,"ANSI - Arabic"},
+			{1257,1,"ANSI - Baltic"},{1258,1,"ANSI/OEM - Viet Nam"},{20127,1,"US-ASCII"},{28591,1,"ISO 8859-1 Latin I"},{65001,4,"UTF-8"}};
+		for (const auto &text : single_byte_texts) all.push_back({text.id,1,text.name});
+		std::sort(all.begin(),all.end(),[](const auto &one,const auto &other) { return one.id<other.id; });
+		return all;
+	}();
+	return pages;
+}
+
 const NativeSingleBytePage *native_single_byte_page(uint32_t code_page)
 {
 	for (const auto &page : native_single_byte_pages)
 		if (page.id==code_page) return &page;
+	if (code_page==0 || code_page==1252 || code_page==65001) return nullptr;
+	for (const auto &item : built_pages())
+		if (item.page.id==code_page) return &item.page;
 	return nullptr;
 }
 
@@ -92,6 +148,7 @@ std::string encode_ansi(std::u16string_view text,uint32_t code_page)
 		}
 		return result;
 	}
+	if (code_page==65001) return to_utf8(text);
 	if (code_page!=1252) throw std::runtime_error("unsupported native ANSI code page");
 	for (const auto character : text) result.push_back(static_cast<char>(native_cp1252[character]));
 	return result;
