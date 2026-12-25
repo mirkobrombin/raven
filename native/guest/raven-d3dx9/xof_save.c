@@ -96,3 +96,96 @@ static HRESULT add_materials(const saved *own, ID3DXFileSaveData *parent, ID3DXM
 	list->lpVtbl->Release(list);
 	return result;
 }
+
+/* The values that have no object of their own kind go together, described by their declaration. */
+static HRESULT add_declared(const saved *own, ID3DXFileSaveData *parent, const BOOL *done)
+{
+	x_pack values = {0};
+	DWORD count = 0, size = 0;
+	for (UINT index = 0; own->list[index].Stream != 0xff; ++index)
+		if (!done[index]) {
+			++count;
+			size += element_size(own->list[index].Type);
+		}
+	if (!count)
+		return D3D_OK;
+	pack_dword(&values, count);
+	for (UINT index = 0; own->list[index].Stream != 0xff; ++index)
+		if (!done[index]) {
+			const DWORD described[] = {own->list[index].Type, own->list[index].Method, own->list[index].Usage, own->list[index].UsageIndex};
+			pack(&values, described, sizeof described);
+		}
+	pack_dword(&values, size / 4 * own->vertex_count);
+	for (DWORD vertex = 0; vertex < own->vertex_count; ++vertex)
+		for (UINT index = 0; own->list[index].Stream != 0xff; ++index)
+			if (!done[index])
+				pack(&values, value_of(own, &own->list[index], vertex), element_size(own->list[index].Type));
+	return add_object(NULL, parent, &X_DeclData, NULL, &values, NULL);
+}
+
+/* Which vertices lie at the same place, for faces that share only those to be neighbours again. */
+static HRESULT add_duplicates(ID3DXFileSaveData *parent, ID3DXMesh *mesh, const saved *own, const DWORD *adjacency)
+{
+	x_pack values = {0};
+	DWORD *const points = ALLOC(MAX(own->vertex_count, 1) * sizeof *points), originals = 0;
+	HRESULT result = points ? mesh->lpVtbl->ConvertAdjacencyToPointReps(mesh, adjacency, points) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result)) {
+		for (DWORD vertex = 0; vertex < own->vertex_count; ++vertex)
+			originals += points[vertex] == vertex;
+		pack_dword(&values, own->vertex_count);
+		pack_dword(&values, originals);
+		pack(&values, points, own->vertex_count * sizeof *points);
+		result = add_object(NULL, parent, &X_VertexDuplicationIndices, NULL, &values, NULL);
+	}
+	FREE(points);
+	return result;
+}
+
+static HRESULT add_skin(ID3DXFileSaveData *parent, ID3DXMesh *mesh, ID3DXSkinInfo *skin)
+{
+	const DWORD bones = skin->lpVtbl->GetNumBones(skin);
+	DWORD by_vertex = 0, by_face = 0;
+	IDirect3DIndexBuffer9 *indices;
+	x_pack values = {0};
+	HRESULT result = skin->lpVtbl->GetMaxVertexInfluences(skin, &by_vertex);
+	if (SUCCEEDED(result) && SUCCEEDED(result = mesh->lpVtbl->GetIndexBuffer(mesh, &indices))) {
+		result = skin->lpVtbl->GetMaxFaceInfluences(skin, indices, mesh->lpVtbl->GetNumFaces(mesh), &by_face);
+		IDirect3DIndexBuffer9_Release(indices);
+	}
+	if (FAILED(result))
+		return result;
+	const WORD header[] = {(WORD)by_vertex, (WORD)by_face, (WORD)bones};
+	pack(&values, header, sizeof header);
+	result = add_object(NULL, parent, &X_XSkinMeshHeader, NULL, &values, NULL);
+	for (DWORD bone = 0; SUCCEEDED(result) && bone < bones; ++bone) {
+		const DWORD count = skin->lpVtbl->GetNumBoneInfluences(skin, bone);
+		const char *given = skin->lpVtbl->GetBoneName(skin, bone), *const name = given ? given : "";
+		DWORD *const vertices = ALLOC(MAX(count, 1) * sizeof *vertices);
+		float *const weights = ALLOC(MAX(count, 1) * sizeof *weights);
+		result = !vertices || !weights ? E_OUTOFMEMORY : count ? skin->lpVtbl->GetBoneInfluence(skin, bone, vertices, weights) : D3D_OK;
+		if (SUCCEEDED(result)) {
+			pack(&values, &name, sizeof name);
+			pack_dword(&values, count);
+			pack(&values, vertices, count * sizeof *vertices);
+			pack(&values, weights, count * sizeof *weights);
+			pack(&values, skin->lpVtbl->GetBoneOffsetMatrix(skin, bone), sizeof(D3DXMATRIX));
+			result = add_object(NULL, parent, &X_SkinWeights, NULL, &values, NULL);
+		}
+		FREE(vertices);
+		FREE(weights);
+	}
+	return result;
+}
+
+static HRESULT add_colors(const saved *own, ID3DXFileSaveData *parent, const D3DVERTEXELEMENT9 *element)
+{
+	x_pack values = {0};
+	pack_dword(&values, own->vertex_count);
+	for (DWORD vertex = 0; vertex < own->vertex_count; ++vertex) {
+		D3DXVECTOR4 color;
+		read_element(value_of(own, element, vertex), element->Type, &color);
+		pack_dword(&values, vertex);
+		pack(&values, &color, sizeof color);
+	}
+	return add_object(NULL, parent, &X_MeshVertexColors, NULL, &values, NULL);
+}
