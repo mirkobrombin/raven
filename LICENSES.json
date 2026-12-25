@@ -1083,6 +1083,7 @@
         "native/guest/raven-xaudio2/older.c",
         "native/guest/raven-xfile/mszip.c",
         "native/guest/raven-xfile/read.c",
+        "native/guest/raven-xfile/write.c",
         "native/guest/raven-xmllite/README.md",
         "native/guest/raven-xmllite/guid.c",
         "native/guest/raven-xmllite/reader.c",
