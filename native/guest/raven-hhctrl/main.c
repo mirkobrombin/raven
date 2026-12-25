@@ -404,3 +404,79 @@ static BOOL start_thread(void)
 	ReleaseSRWLockExclusive(&lock);
 	return desk != NULL;
 }
+
+static HWND run_help(request *asked)
+{
+	switch (asked->command) {
+	case HH_INITIALIZE:
+		own_loop = TRUE;
+		if (asked->data)
+			*(DWORD *)asked->data = 1;
+		return (HWND)(LONG_PTR)1;
+	case HH_UNINITIALIZE:
+		close_windows();
+		own_loop = FALSE;
+		return NULL;
+	case HH_PRETRANSLATEMESSAGE: return (HWND)(LONG_PTR)(asked->data && window_key((MSG *)asked->data));
+	case HH_GET_LAST_ERROR:
+		if (asked->data) {
+			struct {
+				int size;
+				HRESULT status;
+				BSTR text;
+			} *const about = (void *)asked->data;
+			about->status = last_error;
+			about->text = NULL;
+			return (HWND)(LONG_PTR)1;
+		}
+		return NULL;
+	}
+	if (own_loop || GetCurrentThreadId() == thread)
+		return run_commands(asked);
+	/* Nothing to close, and no thread to start for it. */
+	if (asked->command == HH_CLOSE_ALL && !desk)
+		return NULL;
+	if (!start_thread())
+		return NULL;
+	/* Closing waits for no one: the program may be on its way out with the lock of its libraries held. */
+	if (asked->command == HH_CLOSE_ALL) {
+		SendMessageTimeoutW(desk, RUN_REQUEST, 0, (LPARAM)asked, SMTO_NORMAL, 5000, NULL);
+		return NULL;
+	}
+	AllowSetForegroundWindow(GetCurrentProcessId());
+	SendMessageW(desk, RUN_REQUEST, 0, (LPARAM)asked);
+	return asked->result;
+}
+
+HWND WINAPI HtmlHelpW(HWND caller, LPCWSTR file, UINT command, DWORD_PTR data)
+{
+	request asked = {caller, file, command, data, FALSE};
+	return run_help(&asked);
+}
+
+HWND WINAPI HtmlHelpA(HWND caller, LPCSTR file, UINT command, DWORD_PTR data)
+{
+	WCHAR *const wide = file ? widen(file, -1, CP_ACP) : NULL;
+	request asked = {caller, wide, command, data, TRUE};
+	const HWND result = run_help(&asked);
+	release_memory(wide);
+	return result;
+}
+
+/* ---- hh.exe ---- */
+
+static BOOL save_part(IStorage *folder, const WCHAR *name, const WCHAR *path)
+{
+	IStream *from, *to;
+	ULARGE_INTEGER all;
+	HRESULT status;
+	if (FAILED(IStorage_OpenStream(folder, name, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, 0, &from)))
+		return FALSE;
+	all.QuadPart = ~(ULONGLONG)0 >> 1;
+	if (SUCCEEDED(status = SHCreateStreamOnFileW(path, STGM_CREATE | STGM_WRITE, &to))) {
+		status = IStream_CopyTo(from, to, all, NULL, NULL);
+		IStream_Release(to);
+	}
+	IStream_Release(from);
+	return SUCCEEDED(status);
+}
