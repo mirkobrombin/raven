@@ -138,3 +138,17 @@ int raven_tool_entry(void)
 	put_number(&text, sent - received, FALSE);
 	text_put(&text, L" (");
 	put_number(&text, sent ? (sent - received) * 100 / sent : 0, FALSE);
+	text_put(&text, L"% loss),\r\n");
+	if (received) {
+		text_put(&text, L"Approximate round trip times in milli-seconds:\r\n    Minimum = ");
+		put_number(&text, shortest, FALSE);
+		text_put(&text, L"ms, Maximum = ");
+		put_number(&text, longest, FALSE);
+		text_put(&text, L"ms, Average = ");
+		put_number(&text, all / received, FALSE);
+		text_put(&text, L"ms\r\n");
+	}
+	say_text(&text);
+	ExitProcess(!received);
+	return 0;
+}
