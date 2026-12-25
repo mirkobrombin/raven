@@ -350,3 +350,76 @@ BOOL script_find(document *page, const WCHAR *name, VARIANT *out)
 	IDispatch_Release(own);
 	return SUCCEEDED(status);
 }
+
+HRESULT script_store(document *page, const WCHAR *name, VARIANT *value)
+{
+	DISPID id, put = DISPID_PROPERTYPUT;
+	BOOL visual;
+	DISPPARAMS params = {value, &put, 1, 1};
+	IDispatch *const own = who_has(page, name, &id, &visual);
+	HRESULT status;
+	if (!own)
+		return S_FALSE;
+	status = IDispatch_Invoke(own, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &params, NULL, NULL, NULL);
+	IDispatch_Release(own);
+	return status;
+}
+
+BOOL call_named(document *page, const WCHAR *owner, const WCHAR *event, VARIANT *out)
+{
+	script_engine *one;
+	WCHAR name[256];
+	LPOLESTR names = name;
+	BOOL called = FALSE;
+	if (lstrlenW(owner) + lstrlenW(event) > 250)
+		return FALSE;
+	wsprintfW(name, L"%s_on%s", owner, event);
+	for (one = page->engines; one && !called; one = one->next) {
+		IDispatch *own;
+		DISPID id;
+		DISPPARAMS none = {0};
+		if (!one->visual || !(own = names_of(one)))
+			continue;
+		if (SUCCEEDED(IDispatch_GetIDsOfNames(own, &IID_NULL, &names, 1, LOCALE_USER_DEFAULT, &id)))
+			called = SUCCEEDED(IDispatch_Invoke(own, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &none, out, NULL, NULL));
+		IDispatch_Release(own);
+	}
+	return called;
+}
+
+/* ---- functions ---- */
+
+HRESULT call_function(IDispatch *function, IDispatch *self, VARIANT *args, int count, VARIANT *out)
+{
+	VARIANT few[6], *turned = count < ARRAYSIZE(few) ? few : allocate((count + 1) * sizeof *turned);
+	DISPID named = DISPID_THIS;
+	DISPPARAMS params = {turned, &named, count + 1, 1};
+	IDispatchEx *ex;
+	EXCEPINFO info = {0};
+	HRESULT status;
+	int index;
+	if (!turned)
+		return E_OUTOFMEMORY;
+	turned[0].vt = VT_DISPATCH;
+	turned[0].pdispVal = self;
+	for (index = 0; index < count; ++index)
+		turned[count - index] = args[index];
+	if (self && SUCCEEDED(IDispatch_QueryInterface(function, &IID_IDispatchEx, (void **)&ex))) {
+		status = IDispatchEx_InvokeEx(ex, DISPID_VALUE, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, out, &info, NULL);
+		IDispatchEx_Release(ex);
+	} else {
+		DISPPARAMS plain = {turned + 1, NULL, count, 0};
+		status = IDispatch_Invoke(function, DISPID_VALUE, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &plain, out, &info, NULL);
+		/* A procedure that takes no event is called without it. */
+		if (status == DISP_E_BADPARAMCOUNT && count) {
+			plain.cArgs = 0;
+			status = IDispatch_Invoke(function, DISPID_VALUE, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &plain, out, &info, NULL);
+		}
+	}
+	SysFreeString(info.bstrSource);
+	SysFreeString(info.bstrDescription);
+	SysFreeString(info.bstrHelpFile);
+	if (turned != few)
+		release_memory(turned);
+	return status;
+}
