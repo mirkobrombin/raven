@@ -216,36 +216,6 @@ BOOL WINAPI GetTextExtentExPointI(HDC dc, LPWORD glyphs, int count, int most, LP
 BOOL WINAPI GetTextExtentPointI(HDC dc, LPWORD glyphs, int count, LPSIZE size)
 {
 	return GetTextExtentExPointI(dc, glyphs, count, 0, NULL, NULL, size);
-
-DWORD WINAPI GetKerningPairsA(HDC dc, DWORD count, LPKERNINGPAIR pairs)
-{
-	/* Only the pairs whose characters the code page of the font has. */
-	CHARSETINFO charset;
-	DWORD total = GetKerningPairsW(dc, 0, NULL), found = 0;
-	if (!total || (pairs && !count))
-		return 0;
-	if (!TranslateCharsetInfo((DWORD *)(ULONG_PTR)GetTextCharset(dc), &charset, TCI_SRCCHARSET))
-		charset.ciACP = CP_ACP;
-	KERNINGPAIR *wide = gdi_allocate((SIZE_T)total * sizeof(KERNINGPAIR));
-	total = wide ? GetKerningPairsW(dc, total, wide) : 0;
-	for (DWORD i = 0; i < total; ++i) {
-		BYTE first[2] = {0}, second[2] = {0};
-		BOOL lost = FALSE, missing = FALSE;
-		BOOL *used = charset.ciACP == CP_UTF8 ? NULL : &lost, *used_too = charset.ciACP == CP_UTF8 ? NULL : &missing;
-		if (WideCharToMultiByte(charset.ciACP, 0, &wide[i].wFirst, 1, (char *)first, 2, NULL, used) != 1 ||
-			WideCharToMultiByte(charset.ciACP, 0, &wide[i].wSecond, 1, (char *)second, 2, NULL, used_too) != 1 || lost || missing)
-			continue;
-		if (pairs) {
-			if (found >= count)
-				break;
-			pairs[found].wFirst = first[0];
-			pairs[found].wSecond = second[0];
-			pairs[found].iKernAmount = wide[i].iKernAmount;
-		}
-		++found;
-	}
-	gdi_free(wide);
-	return found;
 }
 
 int WINAPI GetTextFaceA(HDC dc, int count, LPSTR name)
