@@ -599,3 +599,68 @@ static HRESULT collect_arguments(command *self, SAFEARRAY *given, argument **out
 	}
 	return S_OK;
 }
+
+static HRESULT run(command *self, SAFEARRAY *given, LONG options, LONG most, BOOL no_rows, LONG *affected, IUnknown **rows, execution **from)
+{
+	const LONG type = options == -1 || !(options & (adCmdText | adCmdTable | adCmdStoredProc | adCmdUnknown | adCmdFile | adCmdTableDirect)) ? self->type : options;
+	request what = {0};
+	VARIANT *loose = NULL;
+	WCHAR *words = NULL;
+	BOOL returns, back = FALSE;
+	HRESULT status;
+	int index;
+	*rows = NULL;
+	*from = NULL;
+	*affected = -1;
+	if (!self->active)
+		return fail(adErrInvalidConnection);
+	if (!connection_is_open(self->active))
+		return fail(adErrObjectClosed);
+	if (!self->text || !*self->text)
+		return provider_failed(self->active, fail(DB_E_NOCOMMAND));
+	if (SUCCEEDED(status = collect_arguments(self, given, &what.arguments, &what.count, &loose))) {
+		returns = what.count && what.arguments[0].direction == adParamReturnValue;
+		if (!(words = statement_text(self->text, type, FALSE, returns, what.count)))
+			status = E_OUTOFMEMORY;
+	}
+	for (index = 0; index < what.count && what.arguments; ++index)
+		back |= what.arguments[index].direction != adParamInput && what.arguments[index].direction != adParamUnknown;
+	if (SUCCEEDED(status)) {
+		what.text = words;
+		what.timeout = self->timeout;
+		what.most = most;
+		what.prepared = self->prepared;
+		what.properties = &self->properties;
+		what.no_rows = no_rows && !back;
+		if (self->ready && self->ready_count != what.count)
+			forget_ready(self);
+		self->ready_count = what.count;
+		if (self->prepared)
+			what.command = &self->ready;
+		collection_clear(&self->active->errors);
+		status = run_request(self->active, &what, affected, rows, from);
+		if (status == DB_E_OBJECTOPEN && self->ready) {
+			/* Rows of the last time are still open on the command that is kept. */
+			forget_ready(self);
+			status = run_request(self->active, &what, affected, rows, from);
+		}
+	}
+	/* What a procedure gives back is there once all its results were passed. */
+	while (SUCCEEDED(status) && back && !*rows) {
+		LONG count;
+		if (execution_next(*from, &count, rows) != S_OK) {
+			execution_drop(*from);
+			*from = NULL;
+			break;
+		}
+	}
+	free_values(loose, what.count);
+	release_memory(what.arguments);
+	release_memory(words);
+	return status;
+}
+
+HRESULT command_run(object *base, LONG options, LONG most, BOOL no_rows, LONG *affected, IUnknown **rows, execution **from)
+{
+	return run((command *)base, NULL, options, most, no_rows, affected, rows, from);
+}
