@@ -189,3 +189,100 @@ EXPORT void WINAPI LZClose(INT handle)
 	CloseHandle(self->file);
 	HeapFree(GetProcessHeap(), 0, self);
 }
+
+EXPORT INT WINAPI LZRead(INT handle, LPSTR buffer, INT count)
+{
+	packed *const self = packed_of(handle);
+	DWORD got = 0;
+	BYTE byte;
+	INT done = 0;
+	if (count < 0)
+		return LZERROR_BADVALUE;
+	if (!self)
+		return ReadFile((HANDLE)(INT_PTR)handle, buffer, (DWORD)count, &got, NULL) ? (INT)got : LZERROR_BADINHANDLE;
+	if ((DWORD)self->place < self->done && !rewind(self))
+		return LZERROR_READ;
+	while (self->done < (DWORD)self->place)
+		if (!next_byte(self, &byte))
+			return LZERROR_READ;
+	while (done < count && self->done < self->size && next_byte(self, &byte))
+		buffer[done++] = (char)byte;
+	self->place += done;
+	return done;
+}
+
+EXPORT LONG WINAPI LZSeek(INT handle, LONG by, INT from)
+{
+	packed *const self = packed_of(handle);
+	LONG wanted;
+	if (!self) {
+		const DWORD place = SetFilePointer((HANDLE)(INT_PTR)handle, by, NULL, (DWORD)from);
+		return place == INVALID_SET_FILE_POINTER ? LZERROR_BADINHANDLE : (LONG)place;
+	}
+	wanted = by + (from == 1 ? self->place : from == 2 ? (LONG)self->size : 0);
+	if (wanted < 0 || (DWORD)wanted > self->size)
+		return LZERROR_BADVALUE;
+	return self->place = wanted;
+}
+
+EXPORT LONG WINAPI LZCopy(INT from, INT to)
+{
+	packed *const self = packed_of(to);
+	const HANDLE out = self ? self->file : (HANDLE)(INT_PTR)to;
+	INT source = packed_of(from) ? from : LZInit(from);
+	char block[BLOCK];
+	LONG all = 0;
+	INT got;
+	FILETIME time;
+	if (source < 0)
+		return source;
+	while ((got = LZRead(source, block, sizeof block)) > 0) {
+		DWORD put = 0;
+		if (!WriteFile(out, block, (DWORD)got, &put, NULL) || put != (DWORD)got) {
+			all = LZERROR_WRITE;
+			break;
+		}
+		all += got;
+	}
+	if (got < 0)
+		all = got;
+	if (GetFileTime(packed_of(source) ? packed_of(source)->file : (HANDLE)(INT_PTR)source, NULL, NULL, &time))
+		SetFileTime(out, NULL, NULL, &time);
+	/* The handle made here goes; the program's own file stays open. */
+	if (source != from) {
+		packed *const own = packed_of(source);
+		files[source - LZ_FIRST] = NULL;
+		HeapFree(GetProcessHeap(), 0, own);
+	}
+	return all;
+}
+
+EXPORT LONG WINAPI CopyLZFile(INT from, INT to) { return LZCopy(from, to); }
+
+/* COMPRESS puts an underscore for the last letter of the kind of a file; the header keeps the letter. */
+static INT expanded_name(HANDLE file, char *last)
+{
+	packed about;
+	INT status;
+	forget(&about, sizeof about);
+	*last = 0;
+	if (file == INVALID_HANDLE_VALUE)
+		return LZERROR_BADVALUE;
+	status = describe(file, &about, last);
+	CloseHandle(file);
+	return status < 0 ? status : 1;
+}
+
+EXPORT INT WINAPI GetExpandedNameA(LPSTR source, LPSTR out)
+{
+	char last;
+	const INT status = expanded_name(CreateFileA(source, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL), &last);
+	int size;
+	if (status < 0)
+		return status;
+	lstrcpyA(out, source);
+	size = lstrlenA(out);
+	if (size && out[size - 1] == '_')
+		out[size - 1] = last;
+	return 1;
+}
