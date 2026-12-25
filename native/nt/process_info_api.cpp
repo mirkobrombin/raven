@@ -4,6 +4,7 @@
 #include "file_objects.h"
 #include "host_statistics.h"
 #include "kernel_context.h"
+#include "process_details.h"
 #include "sandbox.h"
 #include "security_attributes.h"
 #include "text.h"
@@ -123,7 +124,7 @@ static uint32_t granted_access(std::u16string_view type, uint32_t requested)
 	return granted;
 }
 
-static InheritedHandle local_process_information(KernelContext &context, uint32_t information, size_t width)
+static InheritedHandle local_process_information(KernelContext &context, uint32_t information, size_t width, uint64_t size)
 {
 	InheritedHandle answer;
 	if (width != 4 && width != 8) {
@@ -168,6 +169,19 @@ static InheritedHandle local_process_information(KernelContext &context, uint32_
 		break;
 	}
 	default:
+		try {
+			if (const auto text = process_text(context, information, width)) {
+				answer.path.assign(reinterpret_cast<const char *>(text->data()), text->size() * sizeof(char16_t));
+				return answer;
+			}
+			if (auto details = process_details(context, information, width, size)) {
+				data = std::move(*details);
+				break;
+			}
+		} catch (const std::runtime_error &) {
+			answer.access = 0xc0000005U;
+			return answer;
+		}
 		answer.access = 0xc0000003U;
 		return answer;
 	}
@@ -291,7 +305,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			return answer;
 		}
 		if (request.kind == "process:query")
-			return local_process_information(context, uint32_t(request.handle), request.flags);
+			return local_process_information(context, uint32_t(request.handle), request.flags, request.size);
 		InheritedHandle answer;
 		try {
 			if (request.kind == "process:allocate" || request.kind == "process:free" || request.kind == "process:protect") {
@@ -399,6 +413,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		request.kind = "process:query";
 		request.handle = call.u32(1);
 		request.flags = uint32_t(call.pointer_width());
+		request.size = call.u32(3);
 		// A child that has ended can no longer answer; its basic information (class 0) stays with its object: the exit status, its id
 		// and this process as its parent.
 		std::optional<InheritedHandle> answer;
@@ -413,11 +428,31 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			answer.emplace();
 			answer->path = std::move(data);
 		} else {
-			answer = own ? std::optional(local_process_information(context, call.u32(1), call.pointer_width())) : request_process(call[0], request);
+			answer = own ? std::optional(local_process_information(context, call.u32(1), call.pointer_width(), call.u32(3))) : request_process(call[0], request);
+		}
+		// Nobody debugs a program here, so there is no object to give.
+		if (call.u32(1) == 30) {
+			if (call.u32(3) != call.pointer_width()) {
+				call.ret(0xc0000004U);
+				return;
+			}
+			call.write(call[2], std::vector<uint8_t>(call.pointer_width()));
+			call.ret(0xc0000353U);
+			return;
 		}
 		if (!answer || answer->access) {
 			call.ret(answer ? answer->access : 0xc0000001U);
 			return;
+		}
+		// A text comes with its lengths and its address in the caller's buffer in front of it.
+		if (const uint32_t kind = call.u32(1); kind == 27 || kind == 43 || kind == 60) {
+			const uint64_t width = call.pointer_width(), length = std::min<size_t>(answer->path.size(), 0xfffc);
+			std::string described(2 * width, '\0');
+			const uint16_t lengths[2] = {uint16_t(length), uint16_t(length + 2)};
+			const uint64_t text = call[2] + 2 * width;
+			std::memcpy(described.data(), lengths, sizeof lengths);
+			std::memcpy(described.data() + width, &text, width);
+			answer->path = described + answer->path.substr(0, length) + std::string(2, '\0');
 		}
 		try {
 			// ProcessHandleTable returns the handle values that fit, in 32-bit entries even for a 64-bit caller.
@@ -1147,31 +1182,34 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	// PROCESS_MEMORY_COUNTERS from the host's accounting of this process.
-	registry.add("GetProcessMemoryInfo", 3, [is_self](ApiCall &call) {
-		if (!is_self(call[0]) || !call[1]) {
-			call.fail(call[1] ? 6 : 87);
+	// PROCESS_MEMORY_COUNTERS, or the larger one: its size, then what the memory counters of the process hold after its virtual sizes.
+	registry.add("GetProcessMemoryInfo", 3, [&registry](ApiCall &call) {
+		const size_t width = call.pointer_width(), plain = width == 4 ? 40 : 72, size = call.u32(2) >= plain + width ? plain + width : plain;
+		if (!call[1] || call.u32(2) < plain) {
+			call.fail(call[1] ? 24 : 998);
 			return;
 		}
-		uint64_t pages = 0, resident = 0;
-		std::ifstream statm("/proc/self/statm");
-		statm >> pages >> resident;
-		const size_t width = call.pointer_width(), size = width == 4 ? 40 : 72;
-		std::vector<uint8_t> counters(std::min<size_t>(call.u32(2), size));
-		if (counters.size() < size) {
-			call.fail(24);
+		const auto query = registry.find("NtQueryInformationProcess");
+		const size_t room = size + 2 * width;
+		std::vector<uint8_t> empty(room, 0);
+		const uint64_t held = call.lend(std::move(empty));
+		ApiCall inner = call.with({call[0], 3, held, room, 0});
+		query->second(inner);
+		if (const uint32_t status = uint32_t(inner.result)) {
+			call.fail(status == 0xc0000008U ? 6 : status == 0xc0000022U ? 5 : 31);
 			return;
 		}
-		const uint32_t cb = uint32_t(size);
-		std::memcpy(counters.data(), &cb, 4);
-		const uint64_t working = resident * 4096, committed = pages * 4096;
-		const auto put = [&](size_t index, uint64_t value) { std::memcpy(counters.data() + 8 + (width == 4 ? 0 : 0) + index * width, &value, width); };
-		put(0, working);
-		put(1, working);
-		put(6, committed);
-		put(7, committed);
+		// The page faults follow the size directly; the counters after them stand one word later in the larger structure.
+		const auto found = call.lent(held);
+		std::vector<uint8_t> counters(size, 0);
+		const uint32_t written = uint32_t(size);
+		std::memcpy(counters.data(), &written, 4);
+		std::memcpy(counters.data() + 4, found.data() + 2 * width, 4);
+		std::memcpy(counters.data() + 8, found.data() + 3 * width, size - 8);
 		call.write(call[1], counters);
 		call.ret(1);
 	});
+
 
 	const auto enum_processes = [](ApiCall &call) {
 		const size_t capacity = call.u32(1) / sizeof(uint32_t);
