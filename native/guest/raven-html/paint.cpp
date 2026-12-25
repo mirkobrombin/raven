@@ -134,3 +134,97 @@ pixel_t painter::text_width(const char *text, uint_ptr font)
 	SelectObject(measure, old);
 	return pixel_t(size.cx);
 }
+
+void painter::draw_text(uint_ptr dc, const char *text, uint_ptr font, web_color color, const position &place)
+{
+	const HDC to = reinterpret_cast<HDC>(dc);
+	const auto wide = widen(text);
+	const RECT box = box_of(place);
+	const HGDIOBJ old = SelectObject(to, reinterpret_cast<page_font *>(font)->handle);
+	const COLORREF was = SetTextColor(to, plain(color));
+	const int mode = SetBkMode(to, TRANSPARENT);
+	const UINT align = SetTextAlign(to, TA_LEFT | TA_TOP);
+	if (color.alpha)
+		ExtTextOutW(to, box.left, box.top, 0, nullptr, wide.c_str(), UINT(wide.size()), nullptr);
+	SetTextAlign(to, align);
+	SetBkMode(to, mode);
+	SetTextColor(to, was);
+	SelectObject(to, old);
+}
+
+pixel_t painter::pt_to_px(float points) const { return points * 96 / 72; }
+
+pixel_t painter::get_default_font_size() const { return 16; }
+
+const char *painter::get_default_font_name() const { return "Times New Roman"; }
+
+void painter::transform_text(string &text, text_transform how)
+{
+	auto wide = widen(text.c_str());
+	if (wide.empty())
+		return;
+	if (how == text_transform_uppercase)
+		CharUpperBuffW(wide.data(), DWORD(wide.size()));
+	else if (how == text_transform_lowercase)
+		CharLowerBuffW(wide.data(), DWORD(wide.size()));
+	else if (how == text_transform_capitalize)
+		CharUpperBuffW(wide.data(), 1);
+	else
+		return;
+	text = narrow(wide);
+}
+
+/* ---- boxes ---- */
+
+static bool is_round(const border_radiuses &radius)
+{
+	return radius.top_left_x > 0 || radius.top_right_x > 0 || radius.bottom_left_x > 0 || radius.bottom_right_x > 0;
+}
+
+/* A box with its corners cut to quarters of ellipses. */
+static HRGN round_region(const RECT &box, const border_radiuses &radius)
+{
+	const HRGN whole = CreateRectRgnIndirect(&box);
+	const auto cut = [&](pixel_t across, pixel_t down, bool right, bool bottom) {
+		const int x = int(std::lround(across)), y = int(std::lround(down));
+		if (x <= 0 || y <= 0)
+			return;
+		const int left = right ? box.right - x : box.left, top = bottom ? box.bottom - y : box.top;
+		const HRGN corner = CreateRectRgn(left, top, left + x, top + y);
+		const int round_left = right ? box.right - 2 * x : box.left, round_top = bottom ? box.bottom - 2 * y : box.top;
+		const HRGN curve = CreateEllipticRgn(round_left, round_top, round_left + 2 * x + 1, round_top + 2 * y + 1);
+		CombineRgn(corner, corner, curve, RGN_DIFF);
+		CombineRgn(whole, whole, corner, RGN_DIFF);
+		DeleteObject(curve);
+		DeleteObject(corner);
+	};
+	cut(radius.top_left_x, radius.top_left_y, false, false);
+	cut(radius.top_right_x, radius.top_right_y, true, false);
+	cut(radius.bottom_left_x, radius.bottom_left_y, false, true);
+	cut(radius.bottom_right_x, radius.bottom_right_y, true, true);
+	return whole;
+}
+
+/* Keeps what is drawn within a layer's boxes until it goes. */
+class layer_clip {
+public:
+	layer_clip(HDC dc, const background_layer &layer) : dc(dc), state(SaveDC(dc))
+	{
+		const RECT clip = box_of(layer.clip_box), border = box_of(layer.border_box);
+		IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+		if (is_round(layer.border_radius)) {
+			const HRGN region = round_region(border, layer.border_radius);
+			ExtSelectClipRgn(dc, region, RGN_AND);
+			DeleteObject(region);
+		} else {
+			IntersectClipRect(dc, border.left, border.top, border.right, border.bottom);
+		}
+	}
+	~layer_clip() { RestoreDC(dc, state); }
+	layer_clip(const layer_clip &) = delete;
+	layer_clip &operator=(const layer_clip &) = delete;
+
+private:
+	const HDC dc;
+	const int state;
+};
