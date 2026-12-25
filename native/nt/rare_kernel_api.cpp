@@ -373,3 +373,45 @@ void register_texts(const Rare &rare)
 		}
 		call.write(call[1], {reinterpret_cast<const uint8_t *>(narrow.data()), narrow.size()});
 		call.ret(1);
+	});
+}
+
+/* ---- the rules texts are sorted by ---- */
+
+constexpr uint32_t sorting_version = 0x60502, compare_strings = 1, error_invalid_flags = 1004;
+
+// NLSVERSIONINFO: its size and two versions; the longer form also has the place the rules are of and the identity of a sorting of its own.
+void sorting_rules(ApiCall &call, uint64_t to, const Locale &place)
+{
+	constexpr uint32_t size = 12, long_size = 32;
+	const uint32_t given = to ? call.load<uint32_t>(to) : 0;
+	if (given != size && given != long_size) {
+		call.fail(error_insufficient_buffer);
+		return;
+	}
+	call.store<uint32_t>(to + 4, sorting_version);
+	call.store<uint32_t>(to + 8, sorting_version);
+	if (given == long_size) {
+		constexpr std::array<uint8_t, 16> identity{1, 0, 0, 0, 0xee, 0x57, 0x5c, 0x1e, 0, 0xb4, 0xd0, 0, 0x0b, 0xb1, 0xe1, 0x1e};
+		call.store<uint32_t>(to + 12, place.id);
+		call.write(to + 16, identity);
+	}
+	call.ret(1);
+}
+
+// The place a name stands for; a language alone stands for its usual region, and no name for the user's.
+std::optional<Locale> sorting_place(ApiCall &call, uint64_t name)
+{
+	if (!name)
+		return user_locale();
+	const auto found = find_locale(call.wide(name));
+	if (!found || !found->neutral)
+		return found;
+	return find_locale(region_of(*found));
+}
+
+bool defined_letter(char32_t letter)
+{
+	const bool own_use = (letter >= 0xe000 && letter <= 0xf8ff) || letter >= 0xf0000, no_letter = (letter & 0xfffe) == 0xfffe || (letter >= 0xfdd0 && letter <= 0xfdef);
+	return !own_use && !no_letter && (letter < 0xa0 || letter == 0xad || std::iswprint(wint_t(letter)));
+}
