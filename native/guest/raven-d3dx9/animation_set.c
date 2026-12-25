@@ -459,3 +459,100 @@ static void put(block *to, const void *from, size_t size)
 	memcpy(to->data + to->size, from, size);
 	to->size += whole;
 }
+
+/* Whether all keys between two lie, but for `error`, where the two alone would put them. */
+static BOOL spare(const moments *list, UINT from, UINT to, BOOL turns, float error)
+{
+	moment ends[] = {list->keys[from], list->keys[to]};
+	const moments alone = {2, ends};
+	for (UINT key = from + 1; key < to; ++key) {
+		float value[4];
+		value_at(&alone, list->keys[key].time, turns, value);
+		for (UINT index = 0; index < 4; ++index)
+			if (fabs(value[index] - list->keys[key].value[index]) > error)
+				return FALSE;
+	}
+	return TRUE;
+}
+
+static void put_keys(block *to, const moments *list, UINT part, float error)
+{
+	const size_t counted = to->size;
+	const UINT values = part == ROTATION ? 4 : 3;
+	DWORD kept = 0;
+	put(to, &kept, sizeof kept);
+	for (UINT key = 0; key < list->count; ++kept) {
+		UINT next = key + 1;
+		put(to, &list->keys[key], (values + 1) * sizeof(float));
+		while (next + 1 < list->count && next - key < 64 && spare(list, key, next + 1, part == ROTATION, error))
+			++next;
+		key = next;
+	}
+	if (!to->failed)
+		memcpy(to->data + counted, &kept, sizeof kept);
+}
+
+static HRESULT STDMETHODCALLTYPE set_Compress(ID3DXKeyframedAnimationSet *iface, DWORD flags, float loss, D3DXFRAME *hierarchy, ID3DXBuffer **out)
+{
+	const animation_set *const self = SELF(iface);
+	const DWORD start[] = {BLOCK_MARK, self->count};
+	block made = {0};
+	if (!out || loss < 0 || loss > 1)
+		return D3DERR_INVALIDCALL;
+	put(&made, start, sizeof start);
+	for (UINT index = 0; index < self->count; ++index) {
+		put(&made, self->list[index].name, strlen(self->list[index].name) + 1);
+		for (UINT part = 0; part < PARTS; ++part)
+			put_keys(&made, &self->list[index].parts[part], part, 1e-5f + loss * 0.1f);
+	}
+	const HRESULT result = made.failed ? E_OUTOFMEMORY : D3DXCreateBuffer((DWORD)made.size, out);
+	if (SUCCEEDED(result))
+		memcpy(ID3DXBuffer_GetBufferPointer(*out), made.data, made.size);
+	FREE(made.data);
+	return result;
+}
+
+static HRESULT read_block(animation_set *own)
+{
+	const BYTE *const data = ID3DXBuffer_GetBufferPointer(own->data);
+	const size_t size = ID3DXBuffer_GetBufferSize(own->data);
+	const DWORD *const start = (const DWORD *)data;
+	size_t at = 2 * sizeof(DWORD);
+	/* An animation takes at least its name and three counts. */
+	if (size < at || start[0] != BLOCK_MARK || start[1] > (size - at) / 16)
+		return D3DXERR_INVALIDDATA;
+	own->room = start[1];
+	if (!(own->list = ALLOC(MAX(own->room, 1) * sizeof *own->list)))
+		return E_OUTOFMEMORY;
+	for (; own->count < own->room; ++own->count) {
+		animation *const one = &own->list[own->count];
+		const char *const name = (const char *)data + at;
+		const BYTE *const end = at < size ? memchr(name, 0, size - at) : NULL;
+		if (!end || !(one->name = copy_text(name)))
+			return D3DXERR_INVALIDDATA;
+		at = ((size_t)(end - data) + 4) & ~(size_t)3;
+		for (UINT part = 0; part < PARTS; ++part) {
+			const UINT values = part == ROTATION ? 4 : 3;
+			DWORD count;
+			if (at + sizeof count > size)
+				return D3DXERR_INVALIDDATA;
+			memcpy(&count, data + at, sizeof count);
+			at += sizeof count;
+			if (count > (size - at) / ((values + 1) * sizeof(float)))
+				return D3DXERR_INVALIDDATA;
+			if (!take_keys(&one->parts[part], data + at, count, values))
+				return E_OUTOFMEMORY;
+			at += count * (values + 1) * sizeof(float);
+		}
+	}
+	return D3D_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE set_GetCompressedData(ID3DXCompressedAnimationSet *iface, ID3DXBuffer **out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = SELF(iface)->data;
+	ID3DXBuffer_AddRef(*out);
+	return D3D_OK;
+}
