@@ -498,3 +498,37 @@ static HRESULT WINAPI rules_Remove(INetFwRules *face, BSTR name)
 	rules_free(all, count);
 	return name ? status : E_INVALIDARG;
 }
+
+static HRESULT WINAPI rules_Item(INetFwRules *face, BSTR name, INetFwRule **out)
+{
+	rule **all;
+	const int count = rules_read(((rule_list *)face)->place, &all);
+	int index;
+	*out = NULL;
+	for (index = 0; name && !*out && index < count; ++index)
+		if (all[index]->texts[RULE_NAME] && !lstrcmpiW(all[index]->texts[RULE_NAME], name)) {
+			*out = (INetFwRule *)all[index];
+			all[index] = NULL;
+		}
+	rules_free(all, count);
+	return *out ? S_OK : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+}
+
+static HRESULT WINAPI rules_get__NewEnum(INetFwRules *face, IUnknown **out)
+{
+	rule **all;
+	const int count = rules_read(((rule_list *)face)->place, &all);
+	return list_objects((IDispatch **)all, count, out);
+}
+
+static const INetFwRulesVtbl rules_methods = {BASE, rules_get_Count, rules_Add, rules_Remove, rules_Item, rules_get__NewEnum};
+static const thing_kind rules_kind = {{&IID_INetFwRules}, rules_members, ARRAYSIZE(rules_members), NULL};
+
+HRESULT rules_create(const WCHAR *place, INetFwRules **out)
+{
+	rule_list *const made = thing_new(sizeof *made, &rules_methods, &rules_kind);
+	if (made)
+		made->place = place;
+	*out = (INetFwRules *)made;
+	return made ? S_OK : E_OUTOFMEMORY;
+}
