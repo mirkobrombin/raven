@@ -185,3 +185,97 @@ static int loudness(const SHORT *at, int count)
 		++half;
 	return half;
 }
+
+static void convert(HACMDRIVER open, int number, const BYTE *from, DWORD size, DWORD rate, WORD channels, DWORD bitrate, DWORD out_rate, WORD out_channels, WORD bits, DWORD step)
+{
+	MPEGLAYER3WAVEFORMAT in;
+	WAVEFORMATEX out = pcm(out_rate, out_channels, bits);
+	HACMSTREAM stream = NULL;
+	describe(&in, rate, channels, bitrate);
+	note("sound %d to %d %d %d by %d", number, (int)out_rate, out_channels, bits, (int)step);
+	note(" open %x", (int)acmStreamOpen(&stream, open, &in.wfx, &out, NULL, 0, 0, 0));
+	if (!stream) {
+		note("\n");
+		return;
+	}
+	DWORD room = 0, back = 0;
+	note(" size %x", (int)acmStreamSize(stream, step, &room, ACM_STREAMSIZEF_SOURCE));
+	note(" %d", (int)room);
+	note(" back %x", (int)acmStreamSize(stream, room, &back, ACM_STREAMSIZEF_DESTINATION));
+	note(" %d\n", (int)back);
+	DWORD at = 0, made = 0;
+	for (int turn = 0; turn < 60 && at < size; ++turn) {
+		static BYTE given[16384], got[1 << 17];
+		const DWORD there = min(step, size - at);
+		memcpy(given, from + at, there);
+		ACMSTREAMHEADER header = {.cbStruct = sizeof header, .pbSrc = given, .cbSrcLength = there, .pbDst = got, .cbDstLength = min(room, sizeof got)};
+		const MMRESULT prepared = acmStreamPrepareHeader(stream, &header, 0), status = acmStreamConvert(stream, &header, at + there == size ? ACM_STREAMCONVERTF_END : ACM_STREAMCONVERTF_BLOCKALIGN);
+		note(" [%x %x used %d made %d]", (int)prepared, (int)status, (int)header.cbSrcLengthUsed, (int)header.cbDstLengthUsed);
+		memcpy(plain + made, got, header.cbDstLengthUsed);
+		made += header.cbDstLengthUsed;
+		at += header.cbSrcLengthUsed;
+		header.cbSrcLength = there;
+		header.cbDstLength = min(room, sizeof got);
+		acmStreamUnprepareHeader(stream, &header, 0);
+		if (status || (!header.cbSrcLengthUsed && !header.cbDstLengthUsed))
+			break;
+	}
+	note("\n made %d", (int)made);
+	if (bits == 16)
+		for (DWORD part = 0; part + 8192 <= made; part += 8192)
+			note(" %d", loudness((const SHORT *)(plain + part), 4096));
+	note(" close %x\n", (int)acmStreamClose(stream, 0));
+#ifdef SHOW_LINES
+	char name[64];
+	DWORD written;
+	wsprintfA(name, "sound%d-%d-%d-%d-%d.pcm", number, (int)out_rate, out_channels, bits, (int)step);
+	const HANDLE file = CreateFileA(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(file, plain, made, &written, NULL);
+	CloseHandle(file);
+#endif
+}
+
+int raven_entry(void)
+{
+	HACMDRIVER open = NULL;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	acmDriverEnum(seen_driver, 0, 0);
+	if (!driver) {
+		note("no driver\n");
+		measured_end();
+	}
+	note("open %x\n", (int)acmDriverOpen(&open, driver, 0));
+	formats(open);
+	const BYTE *at = sounds, *parts[4];
+	DWORD lengths[4];
+	for (int number = 0; number < 4; ++number) {
+		memcpy(&lengths[number], at, 4);
+		parts[number] = at + 4;
+		at += 4 + lengths[number];
+	}
+	sizes(open);
+	turns(open, parts[0]);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 44100, 2, 16, lengths[0]);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 44100, 2, 16, 417);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 44100, 2, 16, 1000);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 44100, 2, 16, 100);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 44100, 1, 16, lengths[0]);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 22050, 2, 16, lengths[0]);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 44100, 2, 8, lengths[0]);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 11025, 2, 16, lengths[0]);
+	convert(open, 0, parts[0], lengths[0], 44100, 2, 128000, 11025, 1, 8, lengths[0]);
+	convert(open, 2, parts[2], lengths[2], 48000, 2, 192000, 24000, 2, 16, lengths[2]);
+	/* From the middle of a frame. */
+	convert(open, 4, parts[0] + 500, lengths[0] - 500, 44100, 2, 128000, 44100, 2, 16, 2000);
+	convert(open, 1, parts[1], lengths[1], 22050, 1, 40000, 22050, 1, 16, lengths[1]);
+	convert(open, 2, parts[2], lengths[2], 48000, 2, 192000, 48000, 2, 16, lengths[2]);
+	convert(open, 3, parts[3], lengths[3], 11025, 1, 16000, 11025, 1, 16, lengths[3]);
+	/* A format that does not say what the sound is. */
+	convert(open, 1, parts[1], lengths[1], 44100, 2, 128000, 44100, 2, 16, lengths[1]);
+	acmDriverClose(open, 0);
+	measured_end();
+	return 0;
+}
