@@ -578,3 +578,44 @@ static HRESULT WINAPI factory_QueryInterface(IClassFactory *face, REFIID riid, v
 	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IClassFactory) ? face : NULL;
 	return *out ? S_OK : E_NOINTERFACE;
 }
+
+static ULONG WINAPI factory_AddRef(IClassFactory *face) { return 2; }
+static ULONG WINAPI factory_Release(IClassFactory *face) { return 1; }
+static HRESULT WINAPI factory_CreateInstance(IClassFactory *face, IUnknown *outer, REFIID riid, void **out) { return create_button(outer, riid, out); }
+
+static HRESULT WINAPI factory_LockServer(IClassFactory *face, BOOL lock)
+{
+	if (lock)
+		InterlockedIncrement(&objects);
+	else
+		InterlockedDecrement(&objects);
+	return S_OK;
+}
+
+static IClassFactoryVtbl factory_methods = {factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateInstance, factory_LockServer};
+static IClassFactory factory = {&factory_methods};
+
+static const CLSID button_class = {0xadb880a6, 0xd8ff, 0x11cf, {0x93, 0x77, 0x00, 0xaa, 0x00, 0x3b, 0x7a, 0x11}};
+/* The control under its later number, which pages made by newer tools name. */
+static const CLSID later_class = {0x52a2aaae, 0x085d, 0x4187, {0x97, 0xea, 0x8c, 0x30, 0xdb, 0x99, 0x04, 0x36}};
+
+HRESULT WINAPI DllGetClassObject(REFCLSID id, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return IsEqualGUID(id, &button_class) || IsEqualGUID(id, &later_class) ? IClassFactory_QueryInterface(&factory, riid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) { return objects || desk ? S_FALSE : S_OK; }
+HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		module = instance;
+		DisableThreadLibraryCalls(instance);
+	}
+	return TRUE;
+}
