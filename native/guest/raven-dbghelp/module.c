@@ -166,3 +166,97 @@ void load_symbols(session *of, module *one)
 	if (from.view)
 		UnmapViewOfFile(from.view);
 }
+
+static DWORD64 take_module(session *of, HANDLE file, const WCHAR *path, const WCHAR *name, DWORD64 base, DWORD size, DWORD flags)
+{
+	image from = {0};
+	module *one;
+	for (one = of->modules; one; one = one->next)
+		if (base && one->base == base) {
+			SetLastError(ERROR_SUCCESS);
+			return 0;
+		}
+	if (!path && !name && !base) {
+		SetLastError(ERROR_SUCCESS);
+		return 0;
+	}
+	if (!(one = grab(sizeof *one))) {
+		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+		return 0;
+	}
+	one->base = base;
+	one->virtual = (flags & SLMFLAG_VIRTUAL) != 0;
+	copy_wide(one->image, MAX_PATH, path ? path : L"");
+	copy_wide(one->name, 64, file_part(path ? path : L""));
+	if (path)
+		for (int i = lstrlenW(one->name); i--;)
+			if (one->name[i] == '.') {
+				one->name[i] = 0;
+				break;
+			}
+	if (!one->virtual) {
+		if (!open_module(of, one, file, &from)) {
+			release(one);
+			SetLastError(ERROR_NO_MORE_FILES);
+			return 0;
+		}
+		one->base = base ? base : from.preferred;
+		one->stamp = from.stamp;
+		one->checksum = from.checksum;
+		one->machine = from.machine;
+		read_code_view(one, &from);
+		if (from.view)
+			UnmapViewOfFile(from.view);
+	}
+	one->size = size ? size : from.size;
+	module **end = &of->modules;
+	while (*end)
+		end = &(*end)->next;
+	*end = one;
+	if (!(symbol_options & SYMOPT_DEFERRED_LOADS))
+		load_symbols(of, one);
+	SetLastError(ERROR_SUCCESS);
+	return one->base;
+}
+
+/* The modules the process has now; returns how many. */
+static DWORD take_modules(session *of)
+{
+	DWORD needed = 0, count = 0;
+	HMODULE *list = NULL;
+	for (int attempt = 0; attempt < 4; ++attempt) {
+		const DWORD size = needed + 64 * sizeof *list;
+		release(list);
+		if (!(list = grab(size)) || !K32EnumProcessModulesEx(of->process, list, size, &needed, LIST_MODULES_ALL)) {
+			needed = 0;
+			break;
+		}
+		if (needed <= size)
+			break;
+	}
+	for (; count < needed / sizeof *list; ++count) {
+		WCHAR path[MAX_PATH] = L"";
+		MODULEINFO about = {0};
+		K32GetModuleFileNameExW(of->process, list[count], path, MAX_PATH);
+		K32GetModuleInformation(of->process, list[count], &about, sizeof about);
+		take_module(of, NULL, path, NULL, (ULONG_PTR)list[count], about.SizeOfImage, 0);
+	}
+	release(list);
+	return count;
+}
+
+static void set_path(session *of, WCHAR *path)
+{
+	release(of->path);
+	of->path = path;
+}
+
+static WCHAR *path_copy(const WCHAR *path)
+{
+	path = path ? path : L".";
+	const SIZE_T size = ((SIZE_T)lstrlenW(path) + 1) * 2;
+	WCHAR *copy = grab(size);
+	if (copy)
+		memcpy(copy, path, size);
+	return copy;
+}
