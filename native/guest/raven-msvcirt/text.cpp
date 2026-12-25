@@ -368,3 +368,80 @@ int istream::getint(char *text)
 	text[count] = '\0';
 	return base;
 }
+
+istream &istream::operator>>(long &to)
+{
+	char text[NUMBER_SIZE];
+	if (ipfx(0)) {
+		const int base = getint(text);
+		*_errno() = 0;
+		char *end;
+		to = strtol(text, &end, base);
+		if (*_errno() == RANGE_ERROR)
+			state_ |= failbit;
+		isfx();
+	}
+	return *this;
+}
+istream &istream::operator>>(unsigned long &to)
+{
+	char text[NUMBER_SIZE];
+	if (ipfx(0)) {
+		const int base = getint(text);
+		*_errno() = 0;
+		char *end;
+		to = strtoul(text, &end, base);
+		/* One with a minus before it comes out as another number. */
+		if (to == ~0ul && *_errno() == RANGE_ERROR)
+			state_ |= failbit;
+		isfx();
+	}
+	return *this;
+}
+/* Unlike a long, one that is too large only becomes the largest there is. */
+istream &istream::operator>>(int &to)
+{
+	char text[NUMBER_SIZE];
+	if (ipfx(0)) {
+		const int base = getint(text);
+		char *end;
+		to = strtol(text, &end, base);
+		isfx();
+	}
+	return *this;
+}
+istream &istream::operator>>(unsigned int &to) { return *this >> reinterpret_cast<unsigned long &>(to); }
+
+istream &istream::operator>>(short &to)
+{
+	char text[NUMBER_SIZE];
+	if (ipfx(0)) {
+		const int base = getint(text);
+		char *end;
+		const long value = strtol(text, &end, base);
+		if (value > 32767 || value < -32768) {
+			state_ |= failbit;
+			to = value > 0 ? 32767 : -32768;
+		} else
+			to = short(value);
+		isfx();
+	}
+	return *this;
+}
+istream &istream::operator>>(unsigned short &to)
+{
+	char text[NUMBER_SIZE];
+	if (ipfx(0)) {
+		const int base = getint(text);
+		*_errno() = 0;
+		char *end;
+		const unsigned long value = strtoul(text, &end, base);
+		if ((value > 65535 && value < static_cast<unsigned long>(-32768)) || (value == ~0ul && *_errno() == RANGE_ERROR)) {
+			state_ |= failbit;
+			to = 65535;
+		} else
+			to = static_cast<unsigned short>(value);
+		isfx();
+	}
+	return *this;
+}
