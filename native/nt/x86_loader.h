@@ -36,6 +36,8 @@ public:
 	void set_tls(NativeX86Tls *value) { tls = value; }
 	// Called with each library once it is mapped, so memory services know its pages.
 	void set_mapped(std::function<void(PEModule &)> hook) { mapped_hook = std::move(hook); }
+	// Called once the images of a load are bound and mapped, before any of them starts.
+	void set_bound(std::function<void()> hook) { bound_hook = std::move(hook); }
 	void set_unmapped(std::function<void(PEModule &)> hook) { unmapped_hook = std::move(hook); }
 	void set_application_directory(std::u16string directory) { application_directory = std::move(directory); }
 	// Called when a library has started (true) and when it is told its process is done with it (false): only a library in between hears
@@ -80,6 +82,7 @@ private:
 	std::u16string application_directory;
 	NativeX86Tls *tls = nullptr;
 	std::function<void(PEModule &)> mapped_hook, unmapped_hook;
+	std::function<void()> bound_hook;
 	std::function<void(PEModule &, bool)> started_hook;
 	PEModule *bring(const std::string &name);
 	struct LoaderLock;

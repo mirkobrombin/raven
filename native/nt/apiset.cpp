@@ -41,6 +41,11 @@ std::string_view declared_host(std::string_view name)
 
 }
 
+std::string_view older_runtime_host(std::string_view name)
+{
+	return name == "crtdll.dll" || name == "msvcrt20.dll" || name == "msvcrt40.dll" ? "msvcrt.dll" : "";
+}
+
 bool apiset_implemented(std::string_view name)
 {
 	// The loader's compatibility fallbacks do not establish that a contract is available.

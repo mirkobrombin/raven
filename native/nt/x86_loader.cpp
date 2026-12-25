@@ -155,6 +155,11 @@ PEModule *NativeX86Loader::bring(const std::string &requested)
 	if (!bytes) {
 		if (const auto fallback = modules.all().find("system32-" + name); fallback != modules.all().end())
 			return fallback->second.get();
+		if (const auto host = older_runtime_host(name); !host.empty())
+			if (auto *runtime = bring(std::string(host))) {
+				modules.add_alias(name, std::string(host));
+				return runtime;
+			}
 		if (trace())
 			std::cerr << "raven: library file not found: " << requested << '\n';
 		environment.set_last_error(126);
@@ -207,7 +212,7 @@ PEModule *NativeX86Loader::bring(const std::string &requested)
 		std::set<std::string> brought;
 		for (;;) {
 			try {
-				modules.resolve(symbol);
+				modules.require(symbol);
 			} catch (const std::runtime_error &error) {
 				const std::string_view message = error.what();
 				if (message.starts_with("missing PE module: ")) {
@@ -439,6 +444,8 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 			if (tls)
 				tls->add(**item);
 		}
+		if (bound_hook)
+			bound_hook();
 		// The new images start in dependency order, from the walk the 64-bit loader and a 32-bit program's first start use. The reversed
 		// order the imports were followed in is not one: when the library imports A and then B, and B imports A too, A was found first
 		// and B would start before it. Images loaded earlier have started already and are left out.
