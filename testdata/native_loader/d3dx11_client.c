@@ -96,3 +96,98 @@ static ID3D11DeviceContext *context;
 #else
 #define WITH_CONTEXT
 #endif
+
+/* A copy of a texture's level the processor can read. */
+static BOOL read_level(resource_type *resource, UINT level, UINT element, BYTE *out, UINT *row, UINT *size)
+{
+	D3D(RESOURCE_DIMENSION) kind;
+	D3D(TEXTURE2D_DESC) flat;
+	D3D(TEXTURE3D_DESC) deep;
+	resource_type *copy = NULL;
+	UINT levels, slices = 1;
+	CALL(resource, GetType, &kind);
+	if (kind == 3) {
+		CALL((DEVICE_KIND(Texture2D) *)resource, GetDesc, &flat);
+		levels = flat.MipLevels;
+		flat.Usage = 3;
+		flat.BindFlags = flat.MiscFlags = 0;
+		flat.CPUAccessFlags = 0x20000;
+		CALL(device, CreateTexture2D, &flat, NULL, (DEVICE_KIND(Texture2D) **)&copy);
+	} else {
+		CALL((DEVICE_KIND(Texture3D) *)resource, GetDesc, &deep);
+		levels = deep.MipLevels;
+		slices = deep.Depth >> level ? deep.Depth >> level : 1;
+		deep.Usage = 3;
+		deep.BindFlags = deep.MiscFlags = 0;
+		deep.CPUAccessFlags = 0x20000;
+		CALL(device, CreateTexture3D, &deep, NULL, (DEVICE_KIND(Texture3D) **)&copy);
+	}
+	if (!copy)
+		return FALSE;
+	const UINT which = level + element * levels;
+#if DIRECT3D == 11
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	CALL(context, CopyResource, copy, resource);
+	if (FAILED(CALL(context, Map, copy, which, D3D11_MAP_READ, 0, &mapped)))
+		return FALSE;
+	const BYTE *const from = mapped.pData;
+	const UINT pitch = mapped.RowPitch, slice = mapped.DepthPitch;
+#else
+	const BYTE *from;
+	UINT pitch, slice = 0;
+	CALL(device, CopyResource, copy, resource);
+	if (kind == 3) {
+		D3D10_MAPPED_TEXTURE2D mapped;
+		if (FAILED(CALL((ID3D10Texture2D *)copy, Map, which, D3D10_MAP_READ, 0, &mapped)))
+			return FALSE;
+		from = mapped.pData;
+		pitch = mapped.RowPitch;
+	} else {
+		D3D10_MAPPED_TEXTURE3D mapped;
+		if (FAILED(CALL((ID3D10Texture3D *)copy, Map, which, D3D10_MAP_READ, 0, &mapped)))
+			return FALSE;
+		from = mapped.pData;
+		pitch = mapped.RowPitch;
+		slice = mapped.DepthPitch;
+	}
+#endif
+	const UINT rows = *size / *row;
+	*size = 0;
+	for (UINT z = 0; z < slices; ++z)
+		for (UINT y = 0; y < rows; ++y, *size += *row)
+			CopyMemory(out + *size, from + z * slice + y * pitch, *row);
+	CALL(copy, Release);
+	return TRUE;
+}
+
+/* How many bytes a row takes and how many rows there are. */
+static void sizes_of(DXGI_FORMAT format, UINT width, UINT height, UINT *row, UINT *size)
+{
+	UINT bytes = 4, rows = height;
+	switch (format) {
+	case DXGI_FORMAT_R32G32B32A32_FLOAT: bytes = 16; break;
+	case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_SNORM: case DXGI_FORMAT_R32G32_FLOAT: bytes = 8; break;
+	case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_A8_UNORM: case DXGI_FORMAT_R8_UINT: bytes = 1; break;
+	case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R16_UNORM: case DXGI_FORMAT_B5G6R5_UNORM: case DXGI_FORMAT_B5G5R5A1_UNORM: case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R8G8_SNORM: bytes = 2; break;
+	default: break;
+	}
+	*row = width * bytes;
+	if (format >= DXGI_FORMAT_BC1_TYPELESS && format <= DXGI_FORMAT_BC5_SNORM) {
+		*row = (width + 3) / 4 * (format <= DXGI_FORMAT_BC1_UNORM_SRGB || (format >= DXGI_FORMAT_BC4_TYPELESS && format <= DXGI_FORMAT_BC4_SNORM) ? 8 : 16);
+		rows = (height + 3) / 4;
+	}
+	*size = *row * rows;
+}
+
+static void show_bytes(const BYTE *bytes, UINT row, UINT size)
+{
+	if (size > 256) {
+		UINT sum = 0;
+		for (UINT index = 0; index < size; ++index)
+			sum = sum * 31 + bytes[index];
+		note(" sum %x", sum);
+		size = 32;
+	}
+	for (UINT index = 0; index < size; ++index)
+		note("%s%02x", index % row ? "" : " ", bytes[index]);
+}
