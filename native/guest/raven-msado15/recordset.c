@@ -892,3 +892,93 @@ static HRESULT set_values(recordset *self, const VARIANT *fields, const VARIANT 
 			status = field_set(self, place, (const VARIANT *)given->pvData + index);
 	return status;
 }
+
+static HRESULT WINAPI recordset_AddNew(_ADORecordset *face, VARIANT fields, VARIANT values)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = leave_row(self);
+	record *made;
+	BOOL there;
+	if (FAILED(status))
+		return status;
+	if (self->lock == adLockReadOnly && !self->fabricated)
+		return fail(adErrFeatureNotAvailable);
+	if (!recordset_event(self, 11, adRsnAddNew, 1, S_OK))
+		return fail(adErrOperationCancelled);
+	/* The new row comes after all those that were read, also after the ones not in view yet. */
+	while (self->seen < self->data->count && SUCCEEDED(status) && !by_bookmarks(self))
+		status = recordset_reach(self, self->view.count, &there);
+	if (FAILED(status))
+		return status;
+	if (!(made = table_append(self->data)) || !(self->kept = copy_values(made->now, self->data->column_count)) ||
+		FAILED(view_add(self, self->data->count - 1)))
+		return E_OUTOFMEMORY;
+	self->seen = self->data->count;
+	made->status = adRecNew;
+	self->from = self->position;
+	self->position = self->view.count - 1;
+	self->gone = FALSE;
+	self->edited = made;
+	self->adding = TRUE;
+	recordset_event(self, 12, adRsnAddNew, 1, S_OK);
+	if (is_missing(&fields))
+		return S_OK;
+	if (SUCCEEDED(status = set_values(self, &fields, &values)))
+		status = finish_edit(self);
+	return status;
+}
+
+static HRESULT WINAPI recordset_CancelUpdate(_ADORecordset *face)
+{
+	const HRESULT status = need_open((recordset *)face);
+	return FAILED(status) ? status : undo_edit((recordset *)face);
+}
+
+static HRESULT WINAPI recordset_Update(_ADORecordset *face, VARIANT fields, VARIANT values)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = need_open(self);
+	if (SUCCEEDED(status) && !is_missing(&fields))
+		status = set_values(self, &fields, &values);
+	return FAILED(status) ? status : finish_edit(self);
+}
+
+static HRESULT delete_row(recordset *self, record *row)
+{
+	HRESULT status = S_OK;
+	if (self->edited == row)
+		undo_edit(self);
+	if (row->removed)
+		return S_OK;
+	if (waits(self)) {
+		/* One that was never written only goes away; the others wait for the batch. */
+		take_out(self, row, row->status == adRecNew ? adRecCanceled : adRecDeleted);
+		return S_OK;
+	}
+	if (SUCCEEDED(status = write_record(self, row, adRecDeleted, row->before ? row->before : row->now)))
+		take_out(self, row, adRecDBDeleted);
+	return status;
+}
+
+/* The rows a method is for: that it stands on, those in view, or all there are. */
+static HRESULT for_rows(recordset *self, AffectEnum which, HRESULT (*what)(recordset *self, record *row))
+{
+	HRESULT status = S_OK, worst = S_OK;
+	int index, count;
+	BOOL there;
+	if (which == adAffectCurrent) {
+		record *const row = recordset_current(self);
+		return row ? what(self, row) : fail(adErrNoCurrentRecord);
+	}
+	if (which != adAffectGroup && which != adAffectAll && which != adAffectAllChapters)
+		return fail(adErrInvalidArgument);
+	if (which == adAffectGroup && FAILED(status = recordset_reach(self, WHOLE, &there)))
+		return status;
+	count = which == adAffectGroup ? self->view.count : self->data->count;
+	for (index = 0; index < count; ++index) {
+		status = what(self, self->data->records[which == adAffectGroup ? self->view.order[index] : index]);
+		if (FAILED(status))
+			worst = status;
+	}
+	return worst;
+}
