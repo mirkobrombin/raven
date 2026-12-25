@@ -73,6 +73,19 @@ static void translate_exception(EXCEPTION_RECORD *record, CONTEXT *context, BOOL
 	translator(record->ExceptionCode, &pointers);
 }
 
+/* The record and context of the exception being handled on this thread, as __current_exception gives them. */
+static void **exception_pair(void);
+
+/* Makes the exception the one that is being handled; what it takes the place of comes back. */
+static void *tell_current(void *record)
+{
+	void **const pair = exception_pair();
+	void *const before = pair ? pair[0] : NULL;
+	if (pair)
+		pair[0] = record;
+	return before;
+}
+
 #ifdef __i386__
 
 /* The tables the compiler emits, as 32-bit programs lay them out. */
@@ -257,9 +270,11 @@ static void run_catch(EXCEPTION_RECORD *record, cxx_frame *frame, const cxx_func
 		--thread_errors()->throwing;
 	cxx_active active = {frame, stack, record, outer};
 	set_current_catch(&active);
+	tell_current(record);
 	void *resume = raven_call_with_frame(block->handler, &frame->ebp);
 	((void **)frame)[-1] = stack;
 	set_current_catch(outer);
+	tell_current(outer ? outer->record : NULL);
 	if (info && info->destructor && object)
 		((void (THISCALL *)(void *))info->destructor)(object);
 	raven_resume_function(frame, resume);
@@ -666,8 +681,10 @@ typedef struct { unsigned magic; int unwind_count; unsigned unwind; unsigned try
 #define STATUS_UNWIND_CONSOLIDATE 0x80000029
 
 /* What a catch is entered with, in the parameters of the consolidating unwind: the callback, the function's frame, the catch block, the
- * state the function is unwound to, and the exception: its object, its type's description and the base of the image that describes it. */
-enum { CATCH_CALLBACK, CATCH_FRAME, CATCH_BLOCK, CATCH_STATE, CATCH_OBJECT, CATCH_INFO, CATCH_BASE, CATCH_PARAMETERS };
+ * state the function is unwound to, and the exception: its object, its type's description, the base of the image that describes it and its
+ * code. Then the addresses the function may go on at, for a catch block that names one by its number. */
+enum { CATCH_CALLBACK, CATCH_FRAME, CATCH_BLOCK, CATCH_STATE, CATCH_OBJECT, CATCH_INFO, CATCH_BASE, CATCH_CODE, CATCH_GO_ON, CATCH_GO_ON_OTHER,
+	CATCH_PARAMETERS };
 
 /* The catch blocks running on each thread, innermost first: the frame of the function each belongs to, the state that function was
  * unwound to, and the exception, which a rethrow sends on. While its catch block runs, the function's frame is reached only through the
@@ -679,6 +696,7 @@ typedef struct cxx_active {
 	const cxx_throw_info *info;
 	ULONG_PTR base;
 	struct cxx_active *outer;
+	EXCEPTION_RECORD record;
 } cxx_active;
 static DWORD current_slot = TLS_OUT_OF_INDEXES;
 
@@ -776,15 +794,58 @@ static ULONG64 run_catch(EXCEPTION_RECORD *record)
 	while (outer && outer->frame <= parameters[CATCH_FRAME])
 		outer = outer->outer;
 	cxx_active exception = {parameters[CATCH_FRAME], (int)parameters[CATCH_STATE], (void *)parameters[CATCH_OBJECT],
-		(const cxx_throw_info *)parameters[CATCH_INFO], parameters[CATCH_BASE], outer};
+		(const cxx_throw_info *)parameters[CATCH_INFO], parameters[CATCH_BASE], outer, {(DWORD)parameters[CATCH_CODE]}};
+	if (exception.info) {
+		exception.record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+		exception.record.NumberParameters = 4;
+		exception.record.ExceptionInformation[0] = CXX_MAGIC_FIRST;
+		exception.record.ExceptionInformation[1] = parameters[CATCH_OBJECT];
+		exception.record.ExceptionInformation[2] = parameters[CATCH_INFO];
+		exception.record.ExceptionInformation[3] = parameters[CATCH_BASE];
+	}
 	set_current_exception(&exception);
+	tell_current(&exception.record);
 	if (exception.info && thread_errors()->throwing)
 		--thread_errors()->throwing;
 	void *resume = ((funclet)parameters[CATCH_BLOCK])(0, parameters[CATCH_FRAME]);
+	if ((ULONG_PTR)resume <= 1 && parameters[CATCH_GO_ON + (ULONG_PTR)resume])
+		resume = (void *)parameters[CATCH_GO_ON + (ULONG_PTR)resume];
 	set_current_exception(exception.outer);
+	tell_current(outer ? &outer->record : NULL);
 	if (exception.info && exception.info->destructor && exception.object)
 		((void (*)(void *))(exception.base + exception.info->destructor))(exception.object);
 	return (ULONG64)resume;
+}
+
+/* The frames above the function go, its own actions back to the try block run, and the catch block runs on its stack. */
+static void enter_catch(const EXCEPTION_RECORD *record, DISPATCHER_CONTEXT *dispatch, ULONG64 frame, ULONG64 block, int state, const ULONG64 *go_on)
+{
+	const BOOL cxx = record->ExceptionCode == CXX_EXCEPTION && record->NumberParameters >= 4;
+	EXCEPTION_RECORD consolidate = {0};
+	consolidate.ExceptionCode = STATUS_UNWIND_CONSOLIDATE;
+	consolidate.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+	consolidate.NumberParameters = CATCH_PARAMETERS;
+	consolidate.ExceptionInformation[CATCH_CALLBACK] = (ULONG_PTR)run_catch;
+	consolidate.ExceptionInformation[CATCH_FRAME] = frame;
+	consolidate.ExceptionInformation[CATCH_BLOCK] = block;
+	consolidate.ExceptionInformation[CATCH_STATE] = (ULONG_PTR)(LONG_PTR)state;
+	consolidate.ExceptionInformation[CATCH_CODE] = record->ExceptionCode;
+	if (cxx)
+		for (int at = 0; at < 3; ++at)
+			consolidate.ExceptionInformation[CATCH_OBJECT + at] = record->ExceptionInformation[1 + at];
+	if (go_on)
+		for (int at = 0; at < 2; ++at)
+			consolidate.ExceptionInformation[CATCH_GO_ON + at] = go_on[at];
+	RtlUnwindEx((void *)frame, (void *)dispatch->ControlPc, &consolidate, NULL, dispatch->ContextRecord, dispatch->HistoryTable);
+}
+
+/* The state the function is unwound to when the unwinding is on its way to one of its catch blocks, or -1. */
+static int unwind_target(const EXCEPTION_RECORD *record)
+{
+	if ((record->ExceptionFlags & EXCEPTION_TARGET_UNWIND) && record->ExceptionCode == STATUS_UNWIND_CONSOLIDATE &&
+		record->NumberParameters >= CATCH_PARAMETERS && record->ExceptionInformation[CATCH_CALLBACK] == (ULONG_PTR)run_catch)
+		return (int)record->ExceptionInformation[CATCH_STATE];
+	return -1;
 }
 
 EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 frame, CONTEXT *context, DISPATCHER_CONTEXT *dispatch)
@@ -814,11 +875,7 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 
 	if (record->ExceptionFlags & UNWINDING) {
 		/* The catching function keeps what it built before the try block; every other function loses all it built, and a catch block
 		 * what it built itself. */
-		int target = running ? running->end : -1;
-		if (!running && (record->ExceptionFlags & EXCEPTION_TARGET_UNWIND) && record->ExceptionCode == STATUS_UNWIND_CONSOLIDATE &&
-			record->NumberParameters >= CATCH_PARAMETERS && record->ExceptionInformation[CATCH_CALLBACK] == (ULONG_PTR)run_catch)
-			target = (int)record->ExceptionInformation[CATCH_STATE];
-		unwind_function(frame, base, function, state, target);
+		unwind_function(frame, base, function, state, running ? running->end : unwind_target(record));
 		return ExceptionContinueSearch;
 	}
 	/* The catch blocks of a function whose own catch block is running were offered to the exception from that block's frame. */
@@ -849,19 +906,7 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 
 				if (block->offset)
 					copy_object(object, frame, block, type, thrown_base);
 			}
-			/* The frames above go, the function's own actions back to the try block run, and the catch block runs on its stack. */
-			EXCEPTION_RECORD consolidate = {0};
-			consolidate.ExceptionCode = STATUS_UNWIND_CONSOLIDATE;
-			consolidate.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
-			consolidate.NumberParameters = CATCH_PARAMETERS;
-			consolidate.ExceptionInformation[CATCH_CALLBACK] = (ULONG_PTR)run_catch;
-			consolidate.ExceptionInformation[CATCH_FRAME] = frame;
-			consolidate.ExceptionInformation[CATCH_BLOCK] = base + block->handler;
-			consolidate.ExceptionInformation[CATCH_STATE] = (ULONG_PTR)(LONG_PTR)try_block->start;
-			consolidate.ExceptionInformation[CATCH_OBJECT] = (ULONG_PTR)object;
-			consolidate.ExceptionInformation[CATCH_INFO] = (ULONG_PTR)info;
-			consolidate.ExceptionInformation[CATCH_BASE] = thrown_base;
-			RtlUnwindEx((void *)frame, (void *)dispatch->ControlPc, &consolidate, NULL, dispatch->ContextRecord, dispatch->HistoryTable);
+			enter_catch(record, dispatch, frame, base + block->handler, try_block->start, NULL);
 		}
 	}
 	return ExceptionContinueSearch;
@@ -876,6 +921,8 @@ void raven_cxx_throw(void *object, const cxx_throw_info *info)
 		const cxx_active *current = current_exception();
 		if (!current)
 			abort();
+		if (!current->info)
+			RaiseException(current->record.ExceptionCode, EXCEPTION_NONCONTINUABLE, 0, NULL);
 		parameters[1] = (ULONG_PTR)current->object;
 		parameters[2] = (ULONG_PTR)current->info;
 		parameters[3] = current->base;
