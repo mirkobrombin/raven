@@ -1542,6 +1542,7 @@
         "native/guest/raven-msscript/exports.txt",
         "native/guest/raven-msscript/main.c",
         "native/guest/raven-msscript/module.c",
+        "native/guest/raven-msscript/msscript.h",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
