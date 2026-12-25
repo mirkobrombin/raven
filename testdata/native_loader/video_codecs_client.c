@@ -329,3 +329,27 @@ static void round_trip(const char *code, int bits)
 	note("back %d first %d then %d\n", fits, good >= width * height * 9 / 10, late >= width * height * 9 / 10);
 	ICClose(codec);
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	runs();
+	squares(8);
+	squares(16);
+	light_and_colours("yuy2", "YUY2", 16, 64 * 32 * 2);
+	light_and_colours("uyvy", "UYVY", 16, 64 * 32 * 2);
+	light_and_colours("yvyu", "YVYU", 16, 64 * 32 * 2);
+	light_and_colours("iyuv", "IYUV", 12, 64 * 32 * 3 / 2);
+	light_and_colours("yvu9", "YVU9", 9, 64 * 32 * 9 / 8);
+	round_trip("mrle", 8);
+	round_trip("msvc", 8);
+	round_trip("msvc", 16);
+	round_trip("msvc", 24);
+	round_trip("msvc", 32);
+	cinepak();
+	measured_end();
+	return 0;
+}
