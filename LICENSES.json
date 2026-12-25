@@ -1302,6 +1302,7 @@
         "native/guest/raven-msctf/attribute.c",
         "native/guest/raven-msctf/bar.c",
         "native/guest/raven-msctf/bridge.c",
+        "native/guest/raven-msctf/category.c",
         "native/guest/raven-msdasql/accessor.c",
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
