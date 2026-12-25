@@ -256,3 +256,56 @@ EXPORT WINBOOL WINAPI MagGetFullscreenTransform(float *level, int *x, int *y)
 	*y = screen.y;
 	return TRUE;
 }
+
+EXPORT WINBOOL WINAPI MagSetFullscreenColorEffect(PMAGCOLOREFFECT colors)
+{
+	if (!colors)
+		return refuse(ERROR_INVALID_PARAMETER);
+	screen.colors = *colors;
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagGetFullscreenColorEffect(PMAGCOLOREFFECT colors)
+{
+	if (!colors)
+		return refuse(ERROR_INVALID_PARAMETER);
+	*colors = screen.colors;
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagSetInputTransform(WINBOOL enabled, const RECT *from, const RECT *to)
+{
+	if (enabled && (!from || !to))
+		return refuse(ERROR_INVALID_PARAMETER);
+	screen.input = enabled;
+	if (from && to) {
+		screen.from = *from;
+		screen.to = *to;
+	}
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagGetInputTransform(WINBOOL *enabled, RECT *from, RECT *to)
+{
+	if (!enabled || !from || !to)
+		return refuse(ERROR_INVALID_PARAMETER);
+	*enabled = screen.input;
+	*from = screen.from;
+	*to = screen.to;
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagShowSystemCursor(WINBOOL shown)
+{
+	if (screen.cursor != !!shown)
+		ShowCursor(shown);
+	screen.cursor = !!shown;
+	return TRUE;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		module = instance;
+	return TRUE;
+}
