@@ -1,6 +1,7 @@
 #include "kernel_context.h"
 #include "prefix.h"
 #include "text.h"
+#include "graphics/font_library.h"
 
 #ifdef RAVEN_FREETYPE
 #include <ft2build.h>
@@ -13,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -42,8 +44,26 @@ struct HostFont {
 std::mutex font_mutex;
 FT_Library library = nullptr;
 std::map<uint32_t, std::unique_ptr<HostFont>> fonts;
-// Every scanned face, kept for GDI's family enumeration.
-std::vector<InstalledFamily> scanned_faces;
+// A face with the names GDI finds it by and the place of its bytes.
+struct LibraryFace {
+	InstalledFamily family;
+	std::u16string full;
+	FontSource source;
+};
+// Every scanned face, for GDI's enumeration and for the text it draws.
+std::vector<LibraryFace> scanned_faces;
+// A font a program added, as often as it did: a file by its host path and the flags given, or bytes by the handle returned.
+struct AddedFont {
+	std::string path;
+	uint32_t flags = 0;
+	uint64_t handle = 0;
+	uint32_t times = 1;
+	std::vector<LibraryFace> faces;
+};
+std::vector<AddedFont> added_fonts;
+enum : uint32_t { FONT_PRIVATE = 0x10, FONT_NOT_ENUMERATED = 0x20 };
+uint64_t next_added = 0x6d660000;
+std::atomic<uint32_t> library_state{1};
 uint32_t next_font = 1;
 
 FT_Library freetype()
@@ -94,6 +114,50 @@ std::string sfnt_name(FT_Face face, uint32_t id)
 		}
 	}
 	return result;
+}
+
+std::string named(FT_Face face, uint32_t id, uint32_t fallback, const char *last)
+{
+	auto text = sfnt_name(face, id);
+	if (text.empty())
+		text = sfnt_name(face, fallback);
+	return text.empty() ? std::string(last ? last : "") : text;
+}
+
+uint32_t weight_of(FT_Face face)
+{
+	const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
+	if (os2 && os2->usWeightClass >= 1 && os2->usWeightClass <= 1000)
+		return os2->usWeightClass;
+	return (face->style_flags & FT_STYLE_FLAG_BOLD) ? 700 : 400;
+}
+
+std::string full_name(FT_Face face)
+{
+	const auto family = named(face, 1, 1, face->family_name), style = named(face, 2, 2, face->style_name);
+	return named(face, 4, 4, (family + (style.empty() ? "" : " " + style)).c_str());
+}
+
+LibraryFace library_face(FT_Face face, FontSource source)
+{
+	source.weight = weight_of(face);
+	source.italic = (face->style_flags & FT_STYLE_FLAG_ITALIC) != 0;
+	source.fixed = FT_IS_FIXED_WIDTH(face) != 0;
+	InstalledFamily family{from_utf8(named(face, 1, 1, face->family_name)), source.weight, source.italic, source.fixed};
+	if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
+		family.unicode_ranges[0] = uint32_t(os2->ulUnicodeRange1);
+		family.unicode_ranges[1] = uint32_t(os2->ulUnicodeRange2);
+		family.unicode_ranges[2] = uint32_t(os2->ulUnicodeRange3);
+		family.unicode_ranges[3] = uint32_t(os2->ulUnicodeRange4);
+		family.code_pages[0] = uint32_t(os2->ulCodePageRange1);
+		family.code_pages[1] = uint32_t(os2->ulCodePageRange2);
+	}
+	// A font that claims no script still draws Latin text.
+	if (!family.code_pages[0] && !family.code_pages[1]) {
+		family.unicode_ranges[0] |= 3;
+		family.code_pages[0] = 1;
+	}
+	return {std::move(family), from_utf8(full_name(face)), std::move(source)};
 }
 
 // The system fonts, as records the guest reads: sizes, weight, style, width, flags, then path, family, face, full and PostScript names,
@@ -153,14 +217,10 @@ std::vector<uint8_t> scan_fonts()
 				if (FT_New_Face(library, walk->path().c_str(), index, &face))
 					continue;
 				if (face->family_name && FT_IS_SCALABLE(face)) {
-					uint32_t weight = (face->style_flags & FT_STYLE_FLAG_BOLD) ? 700 : 400;
+					const uint32_t weight = weight_of(face);
 					uint32_t stretch = 5;
-					if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
-						if (os2->usWeightClass >= 1 && os2->usWeightClass <= 1000)
-							weight = os2->usWeightClass;
-						if (os2->usWidthClass >= 1 && os2->usWidthClass <= 9)
-							stretch = os2->usWidthClass;
-					}
+					if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2)); os2 && os2->usWidthClass >= 1 && os2->usWidthClass <= 9)
+						stretch = os2->usWidthClass;
 					const uint32_t style = (face->style_flags & FT_STYLE_FLAG_ITALIC) ? 2 : 0;
 					const uint32_t flags = (FT_IS_FIXED_WIDTH(face) ? 2U : 0U);
 					const auto named = [&](uint32_t id, uint32_t fallback, const char *last) {
