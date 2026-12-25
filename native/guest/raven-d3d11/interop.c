@@ -91,3 +91,99 @@ static HRESULT no_interfaces(ULONG *count, IID **iids)
 	*iids = NULL;
 	return S_OK;
 }
+
+static HRESULT class_name(const runtime_object *self, HSTRING *name)
+{
+	static const WCHAR device[] = L"Windows.Graphics.DirectX.Direct3D11.IDirect3DDevice", surface[] = L"Windows.Graphics.DirectX.Direct3D11.IDirect3DSurface";
+	HRESULT (WINAPI *const create)(const WCHAR *, UINT32, HSTRING *) = (void *)GetProcAddress(LoadLibraryW(L"combase.dll"), "WindowsCreateString");
+	return create ? self->surface ? create(surface, ARRAYSIZE(surface) - 1, name) : create(device, ARRAYSIZE(device) - 1, name) : E_FAIL;
+}
+
+static HRESULT STDMETHODCALLTYPE main_query(runtime_device *face, REFIID iid, void **out) { return query((runtime_object *)face, iid, out); }
+static ULONG STDMETHODCALLTYPE main_reference(runtime_device *face) { return InterlockedIncrement(&((runtime_object *)face)->references); }
+static ULONG STDMETHODCALLTYPE main_release(runtime_device *face) { return release((runtime_object *)face); }
+static HRESULT STDMETHODCALLTYPE main_interfaces(runtime_device *face, ULONG *count, IID **iids) { return no_interfaces(count, iids); }
+static HRESULT STDMETHODCALLTYPE main_class(runtime_device *face, HSTRING *name) { return class_name((runtime_object *)face, name); }
+
+static HRESULT STDMETHODCALLTYPE main_trust(runtime_device *face, TrustLevel *level)
+{
+	*level = BaseTrust;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE device_trim(runtime_device *face)
+{
+	/* IDXGIDevice3, whose Trim lets go of memory the driver keeps for later. */
+	static const IID third = {0x6007896c, 0x3244, 0x4afd, {0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23}};
+	IUnknown *const held = ((runtime_object *)face)->held;
+	IDXGIDevice3 *device;
+	if (!held)
+		return RO_E_CLOSED;
+	if (SUCCEEDED(IUnknown_QueryInterface(held, &third, (void **)&device))) {
+		IDXGIDevice3_Trim(device);
+		IDXGIDevice3_Release(device);
+	}
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE surface_description(runtime_device *face, struct __x_ABI_CWindows_CGraphics_CDirectX_CDirect3D11_CDirect3DSurfaceDescription *out)
+{
+	IDXGISurface *const surface = (IDXGISurface *)((runtime_object *)face)->held;
+	DXGI_SURFACE_DESC about;
+	if (!out)
+		return E_POINTER;
+	if (!surface)
+		return RO_E_CLOSED;
+	const HRESULT status = IDXGISurface_GetDesc(surface, &about);
+	if (FAILED(status))
+		return status;
+	out->Width = (INT32)about.Width;
+	out->Height = (INT32)about.Height;
+	/* The two enumerations have the same numbers. */
+	*(INT32 *)&out->Format = (INT32)about.Format;
+	out->MultisampleDescription.Count = (INT32)about.SampleDesc.Count;
+	out->MultisampleDescription.Quality = (INT32)about.SampleDesc.Quality;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE closing_query(closable *face, REFIID iid, void **out) { return query(FROM(face, closing), iid, out); }
+static ULONG STDMETHODCALLTYPE closing_reference(closable *face) { return InterlockedIncrement(&FROM(face, closing)->references); }
+static ULONG STDMETHODCALLTYPE closing_release(closable *face) { return release(FROM(face, closing)); }
+static HRESULT STDMETHODCALLTYPE closing_interfaces(closable *face, ULONG *count, IID **iids) { return no_interfaces(count, iids); }
+static HRESULT STDMETHODCALLTYPE closing_class(closable *face, HSTRING *name) { return class_name(FROM(face, closing), name); }
+
+static HRESULT STDMETHODCALLTYPE closing_trust(closable *face, TrustLevel *level)
+{
+	*level = BaseTrust;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE closing_close(closable *face)
+{
+	IUnknown *const held = InterlockedExchangePointer((void **)&FROM(face, closing)->held, NULL);
+	if (held)
+		IUnknown_Release(held);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE access_query(access *face, REFIID iid, void **out) { return query(FROM(face, opening), iid, out); }
+static ULONG STDMETHODCALLTYPE access_reference(access *face) { return InterlockedIncrement(&FROM(face, opening)->references); }
+static ULONG STDMETHODCALLTYPE access_release(access *face) { return release(FROM(face, opening)); }
+
+static HRESULT STDMETHODCALLTYPE access_interface(access *face, REFIID iid, void **out)
+{
+	IUnknown *const held = FROM(face, opening)->held;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return held ? IUnknown_QueryInterface(held, iid, out) : RO_E_CLOSED;
+}
+
+static const runtime_device_table device_table = {main_query, main_reference, main_release, main_interfaces, main_class, main_trust, device_trim};
+/* The methods of the surface take it under the type of its first face, as they are the same but for the last. */
+static const struct {
+	void *methods[7];
+} surface_table = {{(void *)main_query, (void *)main_reference, (void *)main_release, (void *)main_interfaces, (void *)main_class, (void *)main_trust,
+	(void *)surface_description}};
+static closable_table_type closing_table = {closing_query, closing_reference, closing_release, closing_interfaces, closing_class, closing_trust, closing_close};
+static const access_table_type access_table = {access_query, access_reference, access_release, access_interface};
