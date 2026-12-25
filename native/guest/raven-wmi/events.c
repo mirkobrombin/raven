@@ -155,3 +155,47 @@ HRESULT watch_open(const event_query *query, event_watch **out)
 	watch->looked = GetTickCount64();
 	return S_OK;
 }
+
+HRESULT watch_next(event_watch *watch, LONG timeout, HANDLE stop, class_object **out)
+{
+	const ULONGLONG start = GetTickCount64();
+	*out = NULL;
+	for (;;) {
+		const ULONGLONG now = GetTickCount64();
+		DWORD wait = INFINITE;
+		/* One who asks often without waiting sees what is new as often as the query says too. */
+		if (watch->target && now - watch->looked >= watch->interval) {
+			look(watch, FALSE);
+			watch->looked = now;
+		}
+		if (watch->given < watch->ready.count) {
+			*out = watch->ready.objects[watch->given++];
+			if (watch->given == watch->ready.count) {
+				clear_list(&watch->ready, watch->given);
+				watch->given = 0;
+			}
+			return S_OK;
+		}
+		if (watch->target)
+			wait = (DWORD)(watch->interval - (now - watch->looked));
+		if (timeout != WBEM_INFINITE) {
+			if (now - start >= (ULONGLONG)timeout)
+				return WBEM_S_TIMEDOUT;
+			wait = min(wait, (DWORD)(timeout - (now - start)));
+		}
+		if (!stop)
+			Sleep(wait);
+		else if (WaitForSingleObject(stop, wait) == WAIT_OBJECT_0)
+			return WBEM_E_CALL_CANCELLED;
+	}
+}
+
+void watch_close(event_watch *watch)
+{
+	if (!watch)
+		return;
+	clear_list(&watch->seen, 0);
+	clear_list(&watch->ready, watch->given);
+	wmi_free(watch->condition);
+	wmi_free(watch);
+}
