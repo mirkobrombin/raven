@@ -801,3 +801,74 @@ API(BOOL) SymSetScopeFromIndex(HANDLE process, ULONG64 base, DWORD index)
 	unlock_symbols();
 	return done && SymSetScopeFromAddr(process, address);
 }
+
+/* Source lines. The key of a line is its place in the module's list. */
+static BOOL find_line(HANDLE process, DWORD64 address, module **in, const line **at)
+{
+	session *of = session_of(process);
+	if (!of || !(*in = module_at(of, address)))
+		return FALSE;
+	load_symbols(of, *in);
+	const line *lines = (*in)->lines.items;
+	const DWORD rva = (DWORD)(address - (*in)->base);
+	DWORD low = 0, high = (*in)->lines.count;
+	while (low < high) {
+		const DWORD middle = low + (high - low) / 2;
+		if (lines[middle].rva <= rva)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	while (low > 1 && lines[low - 2].rva == lines[low - 1].rva)
+		--low;
+	if (!low || !lines[low - 1].number)
+		return set_error(ERROR_INVALID_ADDRESS);
+	*at = &lines[low - 1];
+	return TRUE;
+}
+
+static WCHAR *wide_file(module *in, const char *name)
+{
+	WCHAR text[1024];
+	to_wide(text, ARRAYSIZE(text), name);
+	WCHAR *copy = keep(&in->memory, ((size_t)lstrlenW(text) + 1) * 2);
+	return copy ? lstrcpyW(copy, text) : L"";
+}
+
+typedef struct placed {
+	const module *in;
+	const line *at;
+	WCHAR *wide;
+} placed;
+
+static BOOL step_line(HANDLE process, DWORD64 address, int by, module **in, const line **at)
+{
+	if (!find_line(process, address, in, at))
+		return FALSE;
+	const line *first = (*in)->lines.items, *next = *at + by;
+	while (next >= first && next < first + (*in)->lines.count && (!next->number || next->rva == (*at)->rva))
+		next += by;
+	if (next < first || next >= first + (*in)->lines.count)
+		return set_error(ERROR_NO_MORE_ITEMS);
+	*at = next;
+	return TRUE;
+}
+
+/* A line by the name of its file and its number, or the next that has code. */
+static BOOL find_source(HANDLE process, const char *module_name, const char *file, DWORD number, module **in, const line **at)
+{
+	session *of = session_of(process);
+	*at = NULL;
+	for (module *one = of ? of->modules : NULL; one; one = one->next) {
+		if (module_name && one != module_named(of, module_name, length_of(module_name)))
+			continue;
+		load_symbols(of, one);
+		const line *lines = one->lines.items;
+		for (DWORD i = 0; i < one->lines.count; ++i)
+			if (lines[i].number >= number && lines[i].number && (!*at || lines[i].number < (*at)->number) && SymMatchFileName(lines[i].file, file, NULL, NULL)) {
+				*at = &lines[i];
+				*in = one;
+			}
+	}
+	return *at ? TRUE : of ? set_error(ERROR_NOT_FOUND) : FALSE;
+}
