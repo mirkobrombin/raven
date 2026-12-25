@@ -1213,6 +1213,7 @@
         "native/guest/raven-itss/chm.h",
         "native/guest/raven-itss/itss.def",
         "native/guest/raven-itss/library.c",
+        "native/guest/raven-itss/main.c",
         "native/guest/raven-itss/name.c",
         "native/guest/raven-itss/protocol.c",
         "native/guest/raven-itss/storage.c",
