@@ -187,3 +187,97 @@ static HRESULT WINAPI property_ranges(ITfProperty *iface, TfEditCookie cookie, I
 	FREE(places);
 	return result;
 }
+
+static HRESULT WINAPI property_value(ITfProperty *iface, TfEditCookie cookie, ITfRange *part, VARIANT *out)
+{
+	property *const self = self_of(iface);
+	const range *const place = range_of(self->owner, part);
+	if (!place || !out)
+		return E_INVALIDARG;
+	VariantInit(out);
+	return may_read(self->owner, cookie) ? value_at(self, place->from, place->to, out) : TF_E_NOLOCK;
+}
+
+static HRESULT WINAPI property_context(ITfProperty *iface, ITfContext **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = &self_of(iface)->owner->ITfContext_iface;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI property_find(ITfProperty *iface, TfEditCookie cookie, ITfRange *part, ITfRange **out, TfAnchor anchor)
+{
+	property *const self = self_of(iface);
+	const range *const place = range_of(self->owner, part);
+	range *made;
+	if (!place || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	const LONG at = anchor == TF_ANCHOR_START ? place->from : max(place->to - 1, place->from);
+	const run *const found = covering(self, at, at);
+	if (!found)
+		return S_FALSE;
+	const HRESULT result = create_range(self->owner, found->from, found->to, &made);
+	if (SUCCEEDED(result))
+		*out = (ITfRange *)&made->ITfRangeACP_iface;
+	return result;
+}
+
+/* Values that are read from a program's file later: nothing here keeps files. */
+static HRESULT WINAPI property_set_store(ITfProperty *iface, TfEditCookie cookie, ITfRange *part, ITfPropertyStore *store) { return E_NOTIMPL; }
+
+static HRESULT change_part(property *self, TfEditCookie cookie, LONG from, LONG to, const VARIANT *value)
+{
+	if (IsEqualGUID(&self->name, &composing_property))
+		return TF_E_READONLY;
+	if (!may_write(self->owner, cookie))
+		return TF_E_NOLOCK;
+	HRESULT result = cut(self, from, to);
+	if (SUCCEEDED(result) && value) {
+		run made = {from, to, {.vt = VT_EMPTY}};
+		result = copy_value(&made.value, value);
+		run *const place = SUCCEEDED(result) ? grow((void **)&self->runs, &self->count, &self->room, sizeof *place) : NULL;
+		if (place)
+			*place = made;
+		else if (SUCCEEDED(result))
+			result = E_OUTOFMEMORY;
+	}
+	context_changed(self->owner, &self->name, from, to);
+	return result;
+}
+
+static HRESULT WINAPI property_set(ITfProperty *iface, TfEditCookie cookie, ITfRange *part, const VARIANT *value)
+{
+	property *const self = self_of(iface);
+	const range *const place = range_of(self->owner, part);
+	if (!place || !value || value->vt == VT_EMPTY || place->from == place->to)
+		return E_INVALIDARG;
+	return change_part(self, cookie, place->from, place->to, value);
+}
+
+static HRESULT WINAPI property_clear(ITfProperty *iface, TfEditCookie cookie, ITfRange *part)
+{
+	property *const self = self_of(iface);
+	const range *const place = range_of(self->owner, part);
+	if (part && !place)
+		return E_INVALIDARG;
+	return change_part(self, cookie, place ? place->from : 0, place ? place->to : MAXLONG, NULL);
+}
+
+static property *find_property(context *owner, REFGUID name)
+{
+	static ITfPropertyVtbl methods = {property_query, property_add, property_release, property_type, property_ranges, property_value, property_context,
+		property_find, property_set_store, property_set, property_clear};
+	property *one = owner->properties;
+	while (one && !IsEqualGUID(&one->name, name))
+		one = one->next;
+	if (!one && (one = ALLOC(sizeof *one))) {
+		*one = (property){{&methods}, owner, *name, .next = owner->properties};
+		owner->properties = one;
+	}
+	return one;
+}
