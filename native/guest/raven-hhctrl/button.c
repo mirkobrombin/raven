@@ -93,3 +93,55 @@ UNKNOWN(IDispatch, names)
 UNKNOWN(IObjectSafety, safety)
 
 /* ---- what it does ---- */
+
+static help_window *window_of(const button *self)
+{
+	HWND at = self->window;
+	IOleInPlaceSite *place;
+	/* A button no one sees still knows the window of its page. */
+	if (!at && self->client && SUCCEEDED(IOleClientSite_QueryInterface(self->client, &IID_IOleInPlaceSite, (void **)&place))) {
+		if (FAILED(IOleInPlaceSite_GetWindow(place, &at)))
+			at = NULL;
+		IOleInPlaceSite_Release(place);
+	}
+	at = at ? GetAncestor(at, GA_ROOT) : NULL;
+	return at ? (help_window *)GetPropW(at, L"RavenHelp") : NULL;
+}
+
+static void show_pages(button *self, help_window *owner)
+{
+	WCHAR *pages = NULL, *titles = NULL;
+	SIZE_T pages_size = 1, titles_size = 1;
+	const WCHAR *chosen;
+	int index, count = 0;
+	for (index = 0; index < ARRAYSIZE(self->items); ++index)
+		if (self->items[index]) {
+			pages_size += lstrlenW(self->items[index]) + 2;
+			titles_size += lstrlenW(self->items[index]) + 2;
+		}
+	pages = allocate(pages_size * sizeof *pages);
+	titles = allocate(titles_size * sizeof *titles);
+	if (pages && titles) {
+		WCHAR *page = pages, *title = titles;
+		for (index = 0; index < ARRAYSIZE(self->items); ++index) {
+			const WCHAR *const item = self->items[index], *const parted = item ? StrChrW(item, ';') : NULL;
+			if (!parted)
+				continue;
+			lstrcpynW(title, item, parted - item + 1);
+			lstrcpynW(page, parted + 1, StrCSpnW(parted + 1, L";") + 1);
+			title += lstrlenW(title) + 1;
+			page += lstrlenW(page) + 1;
+			++count;
+		}
+		chosen = !count ? NULL : count == 1 ? pages : choose_page(owner ? owner->handle : NULL, pages, titles);
+		if (chosen && owner && owner->browser) {
+			WCHAR *const whole = topic_address(owner->book, chosen);
+			const BSTR address = SysAllocString(whole);
+			IWebBrowser2_Navigate(owner->browser, address, NULL, NULL, NULL, NULL);
+			SysFreeString(address);
+			release_memory(whole);
+		}
+	}
+	release_memory(pages);
+	release_memory(titles);
+}
