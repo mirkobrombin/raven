@@ -188,3 +188,43 @@ def clock(times, width):
     own, plain = (picture(text_of(times.get(key, ""))) for key in (width, width + "-alt-ascii"))
     return plain if plain and ("H" in plain) == ("H" in own) else own
 
+
+def pages_of(name):
+    if name in WESTERN:
+        return WESTERN[name]
+    parts = name.split("-")
+    for form in (name, "-".join(parts[:2]), parts[0]):
+        for pages, languages in PAGES.items():
+            if form in languages.split():
+                return pages
+    return 850, 1252, 10000, 500
+
+
+def money_orders(pattern):
+    """LOCALE_ICURRENCY and LOCALE_INEGCURR of a currency pattern."""
+    positive, _, negative = MARKS.sub("", pattern).replace("\xa0", " ").replace("\u202f", " ").partition(";")
+    shape = lambda text: re.sub(r"[#,0.]+", "n", text).replace("¤", "$")
+    plain = shape(positive)
+    order = {"$n": 0, "n$": 1, "$ n": 2, "n $": 3}.get(plain, 0)
+    orders = ["($n)", "-$n", "$-n", "$n-", "(n$)", "-n$", "n-$", "n$-", "-n $", "-$ n", "n $-", "$ n-", "$ -n", "n- $", "($ n)", "(n $)"]
+    asked = shape(negative) if negative else "-" + plain
+    return order, orders.index(asked) if asked in orders else {0: 1, 1: 5, 2: 9, 3: 8}[order]
+
+
+def grouping(pattern):
+    groups = [len(part) for part in re.sub(r"[^#0,.]", "", pattern.split(";")[0]).split(".")[0].split(",")]
+    if len(groups) < 2:
+        return "0"
+    return f"{groups[-1]};0" if len(groups) == 2 or groups[-1] == groups[-2] else f"{groups[-1]};{groups[-2]};0"
+
+
+def currency_of(data, region):
+    """The money a region uses now, and how many digits it shows."""
+    money = data.supplemental("currencyData")["currencyData"]
+    code = "USD"
+    for entry in money["region"].get(region, []):
+        for name, use in entry.items():
+            if "_to" not in use and use.get("_tender") != "false":
+                code = name
+    return code, money["fractions"].get(code, money["fractions"]["DEFAULT"])["_digits"]
+
