@@ -158,3 +158,48 @@ NATIVE(NTSTATUS) NtSetVolumeInformationFile(HANDLE file, IO_STATUS_BLOCK *result
 {
 	return finished(result, STATUS_ACCESS_DENIED);
 }
+
+/* Quotas are kept by the host's file system, for which no user of the prefix has any. */
+NATIVE(NTSTATUS) NtQueryQuotaInformationFile(HANDLE file, IO_STATUS_BLOCK *result, void *buffer, ULONG size, BOOLEAN single, void *list, ULONG list_size, SID *first,
+	BOOLEAN restart)
+{
+	return finished(result, GetFileType(file) == FILE_TYPE_UNKNOWN ? STATUS_INVALID_HANDLE : STATUS_INVALID_DEVICE_REQUEST);
+}
+
+NATIVE(NTSTATUS) NtSetQuotaInformationFile(HANDLE file, IO_STATUS_BLOCK *result, void *buffer, ULONG size)
+{
+	return finished(result, GetFileType(file) == FILE_TYPE_UNKNOWN ? STATUS_INVALID_HANDLE : STATUS_INVALID_DEVICE_REQUEST);
+}
+
+/* A mailslot by its native name, \??\mailslot\name or \Device\Mailslot\name. A timeout is in 100 nanosecond steps from now, below zero. */
+NATIVE(NTSTATUS) NtCreateMailslotFile(HANDLE *handle, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attributes, IO_STATUS_BLOCK *result, ULONG options, ULONG quota,
+	ULONG largest, const LARGE_INTEGER *timeout)
+{
+	static const WCHAR *const prefixes[] = {L"\\??\\mailslot\\", L"\\Device\\Mailslot\\", L"\\DosDevices\\mailslot\\"};
+	static const WCHAR local[] = L"\\\\.\\mailslot\\";
+	if (!handle || !result || !attributes || attributes->Length != sizeof *attributes || !attributes->ObjectName)
+		return STATUS_INVALID_PARAMETER;
+	WCHAR *const name = copy_counted(attributes->ObjectName);
+	if (!name)
+		return STATUS_NO_MEMORY;
+	const WCHAR *rest = NULL;
+	for (SIZE_T index = 0; index < ARRAYSIZE(prefixes) && !rest; ++index)
+		if (CompareStringOrdinal(name, lstrlenW(prefixes[index]), prefixes[index], -1, TRUE) == CSTR_EQUAL)
+			rest = name + lstrlenW(prefixes[index]);
+	WCHAR *const path = rest ? allocate(sizeof local + lstrlenW(rest) * sizeof(WCHAR)) : NULL;
+	if (!path) {
+		release(name);
+		return rest ? STATUS_NO_MEMORY : STATUS_OBJECT_NAME_INVALID;
+	}
+	lstrcpyW(path, local);
+	lstrcatW(path, rest);
+	release(name);
+	SECURITY_ATTRIBUTES security = {sizeof security, attributes->SecurityDescriptor, (attributes->Attributes & 2) != 0};
+	const DWORD wait = !timeout || timeout->QuadPart == -1 || timeout->QuadPart == MINLONGLONG ? MAILSLOT_WAIT_FOREVER : (DWORD)(-timeout->QuadPart / 10000);
+	const HANDLE made = CreateMailslotW(path, largest, wait, &security);
+	const NTSTATUS status = made == INVALID_HANDLE_VALUE ? last_status() : STATUS_SUCCESS;
+	release(path);
+	if (NT_SUCCESS(status))
+		*handle = made;
+	return finished(result, status);
+}
