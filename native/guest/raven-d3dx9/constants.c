@@ -467,3 +467,48 @@ static UINT count_nodes(const table *self, DWORD offset, UINT depth, BOOL elemen
 	}
 	return total;
 }
+
+/* Fills a node and those below it, which are taken from `next`; the registers go from `index` on, up to `end`. */
+static void fill_node(const table *self, constant *own, constant **next, const char *name, DWORD offset, D3DXREGISTER_SET set, UINT *index, UINT end, BOOL element)
+{
+	const D3DXSHADER_TYPEINFO *const type = type_at(self, offset);
+	D3DXCONSTANT_DESC *const desc = &own->desc;
+	const UINT start = *index;
+	desc->Name = name;
+	desc->RegisterSet = set;
+	desc->RegisterIndex = start;
+	desc->Class = type->Class;
+	desc->Type = type->Type;
+	desc->Rows = type->Rows;
+	desc->Columns = type->Columns;
+	desc->Elements = element ? 1 : MAX(type->Elements, 1);
+	desc->StructMembers = type->StructMembers;
+	if (type->Elements > 1 && !element) {
+		own->elements = *next;
+		*next += type->Elements;
+		for (UINT each = 0; each < type->Elements; ++each) {
+			fill_node(self, &own->elements[each], next, name, offset, set, index, end, TRUE);
+			desc->Bytes += own->elements[each].desc.Bytes;
+		}
+		own->members = own->elements->members;
+	} else if (type->Class == D3DXPC_STRUCT) {
+		const D3DXSHADER_STRUCTMEMBERINFO *const members = (const void *)(self->data + type->StructMemberInfo);
+		own->members = *next;
+		*next += type->StructMembers;
+		for (UINT each = 0; each < type->StructMembers; ++each) {
+			fill_node(self, &own->members[each], next, text_at(self, members[each].Name), members[each].TypeInfo, set, index, end, FALSE);
+			desc->Bytes += own->members[each].desc.Bytes;
+		}
+	} else {
+		UINT registers = 1;
+		if (type->Class != D3DXPC_OBJECT && set == D3DXRS_BOOL)
+			registers = type->Rows * type->Columns;
+		else if (type->Class == D3DXPC_MATRIX_ROWS)
+			registers = type->Rows;
+		else if (type->Class == D3DXPC_MATRIX_COLUMNS)
+			registers = type->Columns;
+		desc->Bytes = 4 * type->Rows * type->Columns;
+		*index = MIN(start + registers, end);
+	}
+	desc->RegisterCount = *index - start;
+}
