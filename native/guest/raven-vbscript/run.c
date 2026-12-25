@@ -57,7 +57,7 @@ void vbs_failure_clear(script_failure *failure)
 }
 
 /* An HRESULT a call returned, as the script error it raises. */
-static BOOL raise_result(script_failure *failure, HRESULT hr)
+BOOL vbs_raise_result(script_failure *failure, HRESULT hr)
 {
 	switch (hr) {
 	case DISP_E_TYPEMISMATCH: return vbs_raise(failure, VBS_E_TYPE_MISMATCH, NULL);
@@ -70,10 +70,34 @@ static BOOL raise_result(script_failure *failure, HRESULT hr)
 	case DISP_E_PARAMNOTOPTIONAL: return vbs_raise(failure, VBS_E_WRONG_ARGUMENTS, NULL);
 	case E_OUTOFMEMORY: return vbs_raise(failure, VBS_E_OUT_OF_MEMORY, NULL);
 	}
-	/* Errors of the control facility carry a script error number; others raise themselves. */
-	if (HRESULT_FACILITY(hr) == FACILITY_CONTROL)
-		return vbs_raise(failure, HRESULT_CODE(hr), NULL);
-	return vbs_raise(failure, (LONG)hr, NULL);
+	/* Errors of the control facility carry a script error number; others raise themselves. What the object said of it goes along. */
+	IErrorInfo *about = NULL;
+	BSTR text = NULL;
+	if (GetErrorInfo(0, &about) == S_OK) {
+		IErrorInfo_GetDescription(about, &text);
+		IErrorInfo_Release(about);
+	}
+	vbs_raise(failure, HRESULT_FACILITY(hr) == FACILITY_CONTROL ? HRESULT_CODE(hr) : (LONG)hr, text);
+	SysFreeString(text);
+	return FALSE;
+}
+
+/* Keeps what an exception says where vbs_raise_result finds it, and answers its code. */
+static HRESULT keep_exception(EXCEPINFO *info)
+{
+	ICreateErrorInfo *made;
+	IErrorInfo *about;
+	if (info->pfnDeferredFillIn)
+		info->pfnDeferredFillIn(info);
+	if (info->bstrDescription && SUCCEEDED(CreateErrorInfo(&made))) {
+		ICreateErrorInfo_SetDescription(made, info->bstrDescription);
+		if (SUCCEEDED(ICreateErrorInfo_QueryInterface(made, &IID_IErrorInfo, (void **)&about))) {
+			SetErrorInfo(0, about);
+			IErrorInfo_Release(about);
+		}
+		ICreateErrorInfo_Release(made);
+	}
+	return FAILED(info->scode) ? info->scode : info->wCode ? MAKE_HRESULT(SEVERITY_ERROR, FACILITY_CONTROL, info->wCode) : DISP_E_EXCEPTION;
 }
 
 static VARIANT *slot(variable *v)
@@ -169,8 +193,11 @@ HRESULT vbs_value_of(const VARIANT *in, VARIANT *out)
 		/* An object used as a value is its default property. */
 		DISPPARAMS none = { 0 };
 		EXCEPINFO info = { 0 };
+		SetErrorInfo(0, NULL);
 		HRESULT hr = IDispatch_Invoke(V_DISPATCH(in), DISPID_VALUE, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET | DISPATCH_METHOD,
 			&none, out, &info, NULL);
+		if (hr == DISP_E_EXCEPTION)
+			hr = keep_exception(&info);
 		SysFreeString(info.bstrSource);
 		SysFreeString(info.bstrDescription);
 		SysFreeString(info.bstrHelpFile);
@@ -199,7 +226,7 @@ static BOOL plain(frame *f, VARIANT *v)
 	HRESULT hr = vbs_value_of(v, &value);
 	VariantClear(v);
 	*v = value;
-	return SUCCEEDED(hr) || raise_result(f->failure, hr);
+	return SUCCEEDED(hr) || vbs_raise_result(f->failure, hr);
 }
 
 HRESULT vbs_to_text(const VARIANT *in, BSTR *out)
@@ -215,7 +242,9 @@ HRESULT vbs_to_text(const VARIANT *in, BSTR *out)
 	}
 	if (V_VT(&value) == VT_NULL)
 		return DISP_E_TYPEMISMATCH;
-	hr = VariantChangeType(&text, &value, VARIANT_ALPHABOOL, VT_BSTR);
+	/* Bytes, as the streams of ADO give them, are a string made of just those bytes. */
+	hr = V_VT(&value) == (VT_ARRAY | VT_UI1) ? BstrFromVector(V_ARRAY(&value), &V_BSTR(&text)) :
+		VariantChangeType(&text, &value, VARIANT_ALPHABOOL, VT_BSTR);
 	VariantClear(&value);
 	if (FAILED(hr))
 		return hr;
@@ -282,7 +311,7 @@ HRESULT vbs_invoke(IDispatch *object, const WCHAR *name, WORD flags, VARIANT *ar
 		LPOLESTR names[] = { (LPOLESTR)name };
 		hr = IDispatch_GetIDsOfNames(object, &IID_NULL, names, 1, LOCALE_USER_DEFAULT, &id);
 		if (FAILED(hr))
-			return raise_result(failure, DISP_E_UNKNOWNNAME), hr;
+			return vbs_raise_result(failure, DISP_E_UNKNOWNNAME), hr;
 	}
 	/* DISPPARAMS lists the arguments last first. */
 	VARIANT *reversed = count ? vbs_alloc(count * sizeof(VARIANT)) : NULL;
@@ -316,7 +345,7 @@ HRESULT vbs_invoke(IDispatch *object, const WCHAR *name, WORD flags, VARIANT *ar
 	SysFreeString(info.bstrSource);
 	SysFreeString(info.bstrHelpFile);
 	if (FAILED(hr))
-		raise_result(failure, hr);
+		vbs_raise_result(failure, hr);
 	return hr;
 }
 
@@ -354,7 +383,7 @@ static BOOL bounds_of(frame *f, expr **bounds, UINT count, LONG *upper)
 		HRESULT hr = vbs_to_long(&v, &upper[i]);
 		VariantClear(&v);
 		if (FAILED(hr))
-			return raise_result(f->failure, hr);
+			return vbs_raise_result(f->failure, hr);
 	}
 	return TRUE;
 }
@@ -368,7 +397,7 @@ static VARIANT *element(frame *f, SAFEARRAY *array, VARIANT *args, UINT count)
 	for (UINT i = 0; i < count; i++) {
 		HRESULT hr = vbs_to_long(&args[i], &indices[i]);
 		if (FAILED(hr))
-			return raise_result(f->failure, hr), NULL;
+			return vbs_raise_result(f->failure, hr), NULL;
 	}
 	/* SafeArrayPtrOfIndex takes the indices first dimension first too. */
 	VARIANT *at = NULL;
@@ -634,7 +663,7 @@ static BOOL call_value(frame *f, expr *target, expr **args, UINT count, BOOL has
 		if (!object_of(f, target->target, &object))
 			return FALSE;
 		VARIANT *values = count ? vbs_alloc(count * sizeof(VARIANT)) : NULL;
-		BOOL fine = arguments(f, args, count, values, FALSE) && member_call(f, object, target->name, flags, values, count, out);
+		BOOL fine = arguments(f, args, count, values, TRUE) && member_call(f, object, target->name, flags, values, count, out);
 		free_arguments(values, count);
 		vbs_free(values);
 		IDispatch_Release(object);
@@ -692,7 +721,7 @@ static BOOL compare(frame *f, VARIANT *a, VARIANT *b, const WCHAR *op, VARIANT *
 	else
 		order = VarCmp(a, b, LOCALE_USER_DEFAULT, 0);
 	if (FAILED(order))
-		return raise_result(f->failure, order);
+		return vbs_raise_result(f->failure, order);
 	BOOL truth;
 	if (!lstrcmpW(op, L"="))
 		truth = order == VARCMP_EQ;
@@ -769,7 +798,7 @@ static BOOL binary(frame *f, expr *e, VARIANT *out)
 			else
 				hr = VarImp(&a, &b, out);
 		}
-		fine = SUCCEEDED(hr) || raise_result(f->failure, hr);
+		fine = SUCCEEDED(hr) || vbs_raise_result(f->failure, hr);
 	}
 	VariantClear(&a);
 	VariantClear(&b);
@@ -862,7 +891,7 @@ static BOOL evaluate(frame *f, expr *e, VARIANT *out)
 		}
 		HRESULT hr = e->op[0] == L'-' ? VarNeg(&v, out) : VarNot(&v, out);
 		VariantClear(&v);
-		return SUCCEEDED(hr) || raise_result(f->failure, hr);
+		return SUCCEEDED(hr) || vbs_raise_result(f->failure, hr);
 	}
 	case E_BINARY:
 		return binary(f, e, out);
@@ -1016,7 +1045,7 @@ static BOOL condition(frame *f, expr *e, BOOL *out)
 		return FALSE;
 	HRESULT hr = vbs_to_bool(&v, out);
 	VariantClear(&v);
-	return SUCCEEDED(hr) || raise_result(f->failure, hr);
+	return SUCCEEDED(hr) || vbs_raise_result(f->failure, hr);
 }
 
 static BOOL declare(frame *f, stmt *s)
@@ -1082,7 +1111,7 @@ static BOOL redim(frame *f, stmt *s)
 			SAFEARRAYBOUND last = { (ULONG)(upper[dims - 1] + 1), 0 };
 			HRESULT hr = SafeArrayRedim(old, &last);
 			if (FAILED(hr))
-				return raise_result(f->failure, hr);
+				return vbs_raise_result(f->failure, hr);
 			continue;
 		}
 		SAFEARRAY *array = new_array(f, upper, dims);
@@ -1230,7 +1259,7 @@ static flow for_loop(frame *f, stmt *s)
 		place = find_variable(f, s->name);
 		HRESULT order = VarCmp(place, &end, LOCALE_USER_DEFAULT, 0);
 		if (FAILED(order)) {
-			result = (raise_result(f->failure, order), F_ERROR);
+			result = (vbs_raise_result(f->failure, order), F_ERROR);
 			break;
 		}
 		if ((direction >= 0 && order == VARCMP_GT) || (direction < 0 && order == VARCMP_LT))
@@ -1246,7 +1275,7 @@ static flow for_loop(frame *f, stmt *s)
 		VARIANT next;
 		HRESULT hr = VarAdd(place, &step, &next);
 		if (FAILED(hr)) {
-			result = (raise_result(f->failure, hr), F_ERROR);
+			result = (vbs_raise_result(f->failure, hr), F_ERROR);
 			break;
 		}
 		VariantClear(place);
@@ -1411,7 +1440,7 @@ static flow run_statement(frame *f, stmt *s)
 			HRESULT hr = vbs_to_number(&v, &seed);
 			VariantClear(&v);
 			if (FAILED(hr))
-				return raise_result(f->failure, hr), F_ERROR;
+				return vbs_raise_result(f->failure, hr), F_ERROR;
 		}
 		f->en->random_seed = (ULONG)(LONGLONG)(seed * 1000) ^ 0x50000;
 		return F_NORMAL;
@@ -1473,7 +1502,7 @@ static BOOL call_procedure(engine *en, procedure *proc, instance *self, VARIANT 
 				VariantCopyInd(&param->value, &args[i]);
 			if (FAILED(hr)) {
 				free_variables(f.locals);
-				return raise_result(failure, hr);
+				return vbs_raise_result(failure, hr);
 			}
 		}
 	}

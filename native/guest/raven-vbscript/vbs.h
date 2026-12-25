@@ -209,6 +209,8 @@ struct engine {
 	UINT depth;
 	DWORD thread;
 	ULONG random_seed;
+	/* What SetLocale was last given, or the user's own. */
+	LCID locale;
 };
 
 void vbs_failure_clear(script_failure *failure);
@@ -247,6 +249,7 @@ BOOL vbs_raise(script_failure *failure, LONG number, const WCHAR *description);
 const WCHAR *vbs_error_text(LONG number);
 /* The value of a variant: the default property of an object, what a reference points at. */
 HRESULT vbs_value_of(const VARIANT *in, VARIANT *out);
+BOOL vbs_raise_result(script_failure *failure, HRESULT hr);
 HRESULT vbs_to_text(const VARIANT *in, BSTR *out);
 HRESULT vbs_to_number(const VARIANT *in, double *out);
 HRESULT vbs_to_long(const VARIANT *in, LONG *out);
