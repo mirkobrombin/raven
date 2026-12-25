@@ -339,3 +339,95 @@ static void take_answer(event_object *event, VARIANT *answer)
 	}
 	VariantClear(answer);
 }
+
+static void call_listeners(object *at, event_object *event, IDispatch *whose)
+{
+	VARIANT given, answer;
+	listener *one;
+	IDispatch *own, **calls;
+	int count = 0, index;
+	give_shared(&given, &event->base);
+	VariantInit(&answer);
+	if ((own = property_call(at, event->type))) {
+		IDispatch_AddRef(own);
+		call_function(own, object_dispatch(at), &given, 1, &answer);
+		take_answer(event, &answer);
+		IDispatch_Release(own);
+	}
+	/* The attached ones as they are now, whatever they attach or detach. */
+	for (one = at->listeners; one; one = one->next)
+		count += !one->property && one->call && !lstrcmpiW(one->type, event->type);
+	if (count && (calls = allocate(count * sizeof *calls))) {
+		index = 0;
+		for (one = at->listeners; one; one = one->next)
+			if (!one->property && one->call && !lstrcmpiW(one->type, event->type)) {
+				calls[index++] = one->call;
+				IDispatch_AddRef(one->call);
+			}
+		for (index = 0; index < count; ++index) {
+			call_function(calls[index], whose, &given, 1, &answer);
+			take_answer(event, &answer);
+			IDispatch_Release(calls[index]);
+		}
+		release_memory(calls);
+	}
+	VariantClear(&given);
+}
+
+static void call_sinks(object *at, event_object *event)
+{
+	const event_number *number = event_numbers;
+	sink *one;
+	struct {
+		IUnknown *call;
+		BOOL takes_event;
+	} calls[16];
+	int count = 0, index;
+	while (number->type && lstrcmpiW(number->type, event->type))
+		++number;
+	if (!number->type)
+		return;
+	for (one = at->sinks; one && count < ARRAYSIZE(calls); one = one->next)
+		if (!IsEqualGUID(&one->iid, &IID_IPropertyNotifySink)) {
+			calls[count].call = one->call;
+			IUnknown_AddRef(one->call);
+			/* The newer sets of events hand the event over. */
+			calls[count++].takes_event = at->kind->events && !IsEqualGUID(&one->iid, &DIID_HTMLElementEvents) && !IsEqualGUID(&one->iid, &DIID_HTMLDocumentEvents) &&
+				!IsEqualGUID(&one->iid, &DIID_HTMLWindowEvents) && !IsEqualGUID(&one->iid, &IID_IDispatch);
+		}
+	for (index = 0; index < count; ++index) {
+		VARIANT given, answer;
+		DISPPARAMS params = {&given, NULL, calls[index].takes_event, 0};
+		VariantInit(&answer);
+		give_shared(&given, &event->base);
+		IDispatch_Invoke((IDispatch *)calls[index].call, number->id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, &answer, NULL, NULL);
+		take_answer(event, &answer);
+		VariantClear(&given);
+		IUnknown_Release(calls[index].call);
+	}
+}
+
+static void call_procedures(object *at, event_object *event)
+{
+	document *const page = page_of(at);
+	const WCHAR *owner = NULL;
+	VARIANT answer;
+	VariantInit(&answer);
+	if (!page->engines)
+		return;
+	if (!is_node(at))
+		owner = L"window";
+	else if (((node *)at)->type == NODE_DOCUMENT)
+		owner = L"document";
+	else if (((node *)at)->type == NODE_ELEMENT && !(owner = attribute_of((node *)at, L"id")))
+		owner = attribute_of((node *)at, L"name");
+	if (owner && *owner && call_named(page, owner, event->type, &answer))
+		take_answer(event, &answer);
+}
+
+static void send_to(object *at, event_object *event)
+{
+	call_listeners(at, event, object_dispatch(&page_of(at)->view->base));
+	call_procedures(at, event);
+	call_sinks(at, event);
+}
