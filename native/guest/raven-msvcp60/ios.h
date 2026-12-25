@@ -172,3 +172,82 @@ public:
 	void register_callback(event_callback told, int index);
 	ios_base &copyfmt(const ios_base &other);
 	static bool __cdecl sync_with_stdio(bool with);
+
+protected:
+	ios_base() : stdstr_(0) {}
+	void _Init();
+	void _Addstd();
+
+private:
+	struct _Iosarray {
+		_Iosarray *next;
+		int index;
+		long number;
+		void *pointer;
+	};
+	struct raven_listener {
+		raven_listener *next;
+		int index;
+		event_callback told;
+	};
+	friend struct raven_streams;
+	void _Callfns(event what);
+	_Iosarray &_Findarr(int index);
+	void _Tidy();
+
+	int state_, except_, format_, precision_;
+	streamsize width_;
+	_Iosarray *words_;
+	raven_listener *listeners_;
+	locale locale_;
+	size_t stdstr_;
+	static int _Index;
+	static bool _Sync;
+};
+
+template <class E, class T = char_traits<E>>
+class EXPORT basic_streambuf {
+public:
+	typedef typename T::int_type I;
+	typedef basic_streambuf<E, T> own;
+
+	basic_streambuf(const own &other) = default;
+	own &operator=(const own &other) = default;
+	virtual ~basic_streambuf() {}
+	streampos pubseekoff(streamoff offset, ios_base::seekdir way, int which = ios_base::in | ios_base::out) { return seekoff(offset, way, which); }
+	streampos pubseekoff(streamoff offset, short way, short which) { return seekoff(offset, ios_base::seekdir(way), which); }
+	streampos pubseekpos(streampos place, int which = ios_base::in | ios_base::out) { return seekpos(place, which); }
+	streampos pubseekpos(streampos place, short which) { return seekpos(place, int(which)); }
+	own *pubsetbuf(E *buffer, streamsize count) { return setbuf(buffer, count); }
+	locale pubimbue(const locale &next)
+	{
+		const locale before = locale_;
+		imbue(next);
+		locale_ = next;
+		return before;
+	}
+	locale getloc() { return locale_; }
+	streamsize in_avail()
+	{
+		const streamsize left = raven_left();
+		return left ? left : showmanyc();
+	}
+	int pubsync() { return sync(); }
+	I sbumpc() { return raven_left() ? T::to_int_type(*_Gninc()) : uflow(); }
+	I sgetc() { return raven_left() ? T::to_int_type(*gptr()) : underflow(); }
+	streamsize sgetn(E *to, streamsize count) { return xsgetn(to, count); }
+	I snextc() { return T::eq_int_type(T::eof(), sbumpc()) ? T::eof() : sgetc(); }
+	I sputbackc(E letter)
+	{
+		return gptr() && eback() < gptr() && T::eq(letter, gptr()[-1]) ? T::to_int_type(*_Gndec()) : pbackfail(T::to_int_type(letter));
+	}
+	I sputc(E letter) { return pptr() && pptr() < epptr() ? T::to_int_type(*_Pninc() = letter) : overflow(T::to_int_type(letter)); }
+	streamsize sputn(const E *from, streamsize count) { return xsputn(from, count); }
+	void stossc()
+	{
+		if (raven_left())
+			_Gninc();
+		else
+			uflow();
+	}
+	I sungetc() { return gptr() && eback() < gptr() ? T::to_int_type(*_Gndec()) : pbackfail(T::eof()); }
