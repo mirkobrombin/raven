@@ -89,3 +89,23 @@ static inline x_object *x_actual(x_object *object)
 {
 	return object && object->is_reference ? object->target : object;
 }
+
+/* A new object from values packed as above. */
+x_result x_make(x_file *file, const x_template *of, const char *name, const GUID *id, const void *data, size_t size, x_object **out);
+x_result x_make_reference(x_file *file, const char *name, const GUID *id, x_object **out);
+x_result x_add_child(x_file *file, x_object *to, x_object *child);
+size_t x_template_size(const x_template *of, const BYTE *data, size_t left);
+size_t x_type_size(x_type type);
+/* Where among the values the ones of a member lie. */
+BOOL x_member_place(const x_template *of, const BYTE *data, size_t size, const char *name, size_t *start, size_t *length);
+
+enum { X_BINARY, X_TEXT, X_COMPRESSED };
+
+/* A file with these templates, then these objects; NULL without memory. The caller frees it from the process heap. */
+BYTE *x_write(const x_template *const *templates, UINT template_count, x_object *const *objects, UINT object_count, DWORD format, size_t *size);
+/* The templates that an object needs, each after the ones it uses itself, added to a list of all of them. */
+void x_list_templates(const x_object *object, const x_template **list, UINT *count, UINT room);
+
+/* Blocks of the MSZIP kind, each at most 32 KiB, whose matches reach back into the blocks before. */
+BOOL mszip_inflate(const BYTE *from, size_t size, BYTE *out, size_t start, size_t end);
+size_t mszip_deflate(const BYTE *all, size_t start, size_t end, BYTE *out);
