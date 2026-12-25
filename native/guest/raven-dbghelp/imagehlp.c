@@ -271,3 +271,101 @@ API(BOOL) ImageGetCertificateHeader(HANDLE file, DWORD index, LPWIN_CERTIFICATE 
 	DWORD at;
 	return find_certificate(file, index, &all, &at, header);
 }
+
+API(BOOL) ImageGetCertificateData(HANDLE file, DWORD index, LPWIN_CERTIFICATE out, PDWORD size)
+{
+	security all;
+	WIN_CERTIFICATE header;
+	DWORD at;
+	if (!size)
+		return set_error(ERROR_INVALID_PARAMETER);
+	if (!find_certificate(file, index, &all, &at, &header))
+		return FALSE;
+	if (*size < header.dwLength) {
+		*size = header.dwLength;
+		return set_error(ERROR_INSUFFICIENT_BUFFER);
+	}
+	return out ? read_at(file, at, out, header.dwLength) : set_error(ERROR_INVALID_PARAMETER);
+}
+
+/* The checksum of the file as it is now goes into its header. */
+static BOOL refresh_checksum(HANDLE file, DWORD header)
+{
+	DWORD stored = 0, computed = 0;
+	const DWORD size = GetFileSize(file, NULL);
+	const HANDLE map = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+	void *view = map ? MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) : NULL;
+	const BOOL done = view && CheckSumMappedFile(view, size, &stored, &computed);
+	if (view)
+		UnmapViewOfFile(view);
+	if (map)
+		CloseHandle(map);
+	return done && write_at(file, header + offsetof(IMAGE_NT_HEADERS32, OptionalHeader.CheckSum), &computed, 4);
+}
+
+API(BOOL) ImageAddCertificate(HANDLE file, LPWIN_CERTIFICATE certificate, PDWORD index)
+{
+	static const BYTE zeros[8];
+	security all;
+	DWORD count = 0;
+	if (!find_security(file, &all) || !ImageEnumerateCertificates(file, CERT_SECTION_TYPE_ANY, &count, NULL, 0))
+		return FALSE;
+	if (certificate->wRevision != WIN_CERT_REVISION_1_0 && certificate->wRevision != WIN_CERT_REVISION_2_0)
+		return set_error(ERROR_INVALID_PARAMETER);
+	const DWORD size = GetFileSize(file, NULL), padded = (certificate->dwLength + 7) & ~7U;
+	DWORD at = all.table.VirtualAddress + all.table.Size;
+	if (!all.table.VirtualAddress) {
+		at = (size + 7) & ~7U;
+		if (!write_at(file, size, zeros, at - size))
+			return FALSE;
+		all.table = (IMAGE_DATA_DIRECTORY){at, 0};
+	}
+	all.table.Size += padded;
+	if (!write_at(file, at, certificate, certificate->dwLength) || !write_at(file, at + certificate->dwLength, zeros, padded - certificate->dwLength) ||
+		!write_at(file, all.entry, &all.table, sizeof all.table) || !refresh_checksum(file, all.header))
+		return FALSE;
+	if (index)
+		*index = count;
+	return TRUE;
+}
+
+API(BOOL) ImageRemoveCertificate(HANDLE file, DWORD index)
+{
+	security all;
+	WIN_CERTIFICATE header;
+	DWORD at;
+	if (!find_certificate(file, index, &all, &at, &header))
+		return FALSE;
+	const DWORD padded = (header.dwLength + 7) & ~7U, end = all.table.VirtualAddress + all.table.Size, after = at + padded < end ? end - at - padded : 0,
+		size = GetFileSize(file, NULL);
+	void *rest = grab(after + 1);
+	if (!rest || !read_at(file, at + padded, rest, after) || !write_at(file, at, rest, after)) {
+		release(rest);
+		return FALSE;
+	}
+	release(rest);
+	/* A file somebody has mapped keeps its length, which takes nothing from the answer. */
+	if (end == size && SetFilePointer(file, (LONG)(at + after), NULL, FILE_BEGIN) == at + after)
+		SetEndOfFile(file);
+	all.table.Size = at + after - all.table.VirtualAddress;
+	if (!all.table.Size)
+		all.table.VirtualAddress = 0;
+	return write_at(file, all.entry, &all.table, sizeof all.table) && refresh_checksum(file, all.header);
+}
+
+/* An image whose digest is taken, and what of it stays out of that. */
+typedef struct digested {
+	headers *of;
+	BYTE *view;
+	DWORD size, level;
+} digested;
+
+typedef struct gap {
+	DWORD at, end;
+} gap;
+
+static void nearer(gap *found, DWORD at, DWORD start, DWORD length)
+{
+	if (length && start + length > at && start < found->at)
+		*found = (gap){start, start + length};
+}
