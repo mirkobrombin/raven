@@ -349,3 +349,67 @@ static HRESULT read_with(HRESULT status, VARIANT *value, VARIANT *args, int coun
 		VariantClear(value);
 	return status;
 }
+
+static HRESULT invoke_member(object *self, int index, WORD flags, VARIANT *args, int count, VARIANT *out)
+{
+	const member *const row = member_row(self->kind, index);
+	if (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) {
+		VARIANT list;
+		IDispatchEx *to;
+		HRESULT status;
+		if (count == 1)
+			return object_write(self, index, args);
+		/* An item of a list the member gives: the new value comes last. */
+		if (count != 2 || FAILED(status = object_read(self, index, &list)))
+			return DISP_E_BADPARAMCOUNT;
+		status = DISP_E_MEMBERNOTFOUND;
+		if (dispatch_of(&list) && SUCCEEDED(IDispatch_QueryInterface(dispatch_of(&list), &IID_IDispatchEx, (void **)&to))) {
+			BSTR name = text_of(args);
+			DISPID id;
+			if (SUCCEEDED(status = IDispatchEx_GetDispID(to, name, fdexNameEnsure, &id))) {
+				DISPID put = DISPID_PROPERTYPUT;
+				DISPPARAMS params = {args + 1, &put, 1, 1};
+				status = IDispatchEx_InvokeEx(to, id, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &params, NULL, NULL, NULL);
+			}
+			SysFreeString(name);
+			IDispatchEx_Release(to);
+		}
+		VariantClear(&list);
+		return status;
+	}
+	if (row && row->call && (flags & (DISPATCH_METHOD | DISPATCH_CONSTRUCT) || count))
+		return object_call(self, index, args, count, out);
+	{
+		VARIANT value;
+		const HRESULT status = object_read(self, index, &value);
+		/* A function kept in a property, such as a handler, is called with its arguments. */
+		if (SUCCEEDED(status) && flags == DISPATCH_METHOD && is_event(self, index) && dispatch_of(&value)) {
+			const HRESULT called = call_function(dispatch_of(&value), object_dispatch(self), args, count, out);
+			VariantClear(&value);
+			return called;
+		}
+		return read_with(status, &value, args, count, out);
+	}
+}
+
+static HRESULT invoke_extra(object *self, int index, WORD flags, VARIANT *args, int count, VARIANT *out)
+{
+	VARIANT value;
+	HRESULT status;
+	if (index >= self->extra_count)
+		return DISP_E_MEMBERNOTFOUND;
+	if (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF))
+		return count == 1 ? write_extra(self, index, args) : DISP_E_BADPARAMCOUNT;
+	if (self->extras[index].found && self->kind->call && flags & DISPATCH_METHOD &&
+		(status = self->kind->call(self, self->extras[index].name, flags, args, count, out)) != S_FALSE)
+		return status;
+	VariantInit(&value);
+	if (FAILED(status = read_extra(self, index, &value)))
+		return status;
+	if (flags == DISPATCH_METHOD || (flags & DISPATCH_METHOD && dispatch_of(&value) && !object_from((IUnknown *)dispatch_of(&value)))) {
+		status = dispatch_of(&value) ? call_function(dispatch_of(&value), object_dispatch(self), args, count, out) : DISP_E_MEMBERNOTFOUND;
+		VariantClear(&value);
+		return status;
+	}
+	return read_with(S_OK, &value, args, count, out);
+}
