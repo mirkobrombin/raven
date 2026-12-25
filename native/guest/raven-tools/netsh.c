@@ -458,3 +458,92 @@ static const WCHAR *older_value(const struct Arguments *arguments, const WCHAR *
 			return NULL;
 	return arguments->items[3 + place];
 }
+
+static void older(const struct Arguments *arguments)
+{
+	const WCHAR *const verb = arguments->count > 1 ? arguments->items[1] : L"", *const what = arguments->count > 2 ? arguments->items[2] : L"";
+	INetFwMgr *manager;
+	INetFwPolicy *local;
+	INetFwProfile *profile;
+	HRESULT status = E_INVALIDARG;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	check(CoCreateInstance(&CLSID_NetFwMgr, NULL, CLSCTX_INPROC_SERVER, &IID_INetFwMgr, (void **)&manager));
+	check(INetFwMgr_get_LocalPolicy(manager, &local));
+	check(INetFwPolicy_get_CurrentProfile(local, &profile));
+	if (equal(what, L"ALLOWEDPROGRAM")) {
+		const WCHAR *const program = older_value(arguments, L"PROGRAM", 0), *const name = older_value(arguments, L"NAME", 1), *const mode = older_value(arguments, L"MODE", 2);
+		INetFwAuthorizedApplications *all;
+		check(INetFwProfile_get_AuthorizedApplications(profile, &all));
+		if (!program)
+			refuse();
+		if (equal(verb, L"DELETE")) {
+			status = INetFwAuthorizedApplications_Remove(all, SysAllocString(program));
+		} else if (equal(verb, L"ADD") || equal(verb, L"SET")) {
+			INetFwAuthorizedApplication *one;
+			check(CoCreateInstance(&CLSID_NetFwAuthorizedApplication, NULL, CLSCTX_INPROC_SERVER, &IID_INetFwAuthorizedApplication, (void **)&one));
+			check(INetFwAuthorizedApplication_put_ProcessImageFileName(one, SysAllocString(program)));
+			check(INetFwAuthorizedApplication_put_Name(one, SysAllocString(name ? name : program)));
+			if (mode)
+				check(INetFwAuthorizedApplication_put_Enabled(one, yes(mode)));
+			status = INetFwAuthorizedApplications_Add(all, one);
+		}
+	} else if (equal(what, L"PORTOPENING")) {
+		const WCHAR *const protocol = older_value(arguments, L"PROTOCOL", 0), *const port = older_value(arguments, L"PORT", 1), *const name = older_value(arguments, L"NAME", 2),
+			*const mode = older_value(arguments, L"MODE", 3);
+		INetFwOpenPorts *all;
+		ULONGLONG number;
+		check(INetFwProfile_get_GloballyOpenPorts(profile, &all));
+		if (!protocol || !port || !read_number(port, &number) || !number || number > 65535)
+			refuse();
+		for (int each = 0; each < 2; ++each) {
+			const NET_FW_IP_PROTOCOL one = each ? NET_FW_IP_PROTOCOL_UDP : NET_FW_IP_PROTOCOL_TCP;
+			if (!equal(protocol, L"ALL") && !equal(protocol, each ? L"UDP" : L"TCP"))
+				continue;
+			if (equal(verb, L"DELETE")) {
+				status = INetFwOpenPorts_Remove(all, (LONG)number, one);
+			} else if (equal(verb, L"ADD") || equal(verb, L"SET")) {
+				INetFwOpenPort *made;
+				check(CoCreateInstance(&CLSID_NetFwOpenPort, NULL, CLSCTX_INPROC_SERVER, &IID_INetFwOpenPort, (void **)&made));
+				check(INetFwOpenPort_put_Protocol(made, one));
+				check(INetFwOpenPort_put_Port(made, (LONG)number));
+				check(INetFwOpenPort_put_Name(made, SysAllocString(name ? name : port)));
+				if (mode)
+					check(INetFwOpenPort_put_Enabled(made, yes(mode)));
+				status = INetFwOpenPorts_Add(all, made);
+			}
+			check(status);
+		}
+	} else if (equal(what, L"OPMODE")) {
+		const WCHAR *const mode = older_value(arguments, L"MODE", 0);
+		if (equal(verb, L"SET") && mode)
+			status = INetFwProfile_put_FirewallEnabled(profile, yes(mode));
+		if (equal(verb, L"SHOW")) {
+			VARIANT_BOOL enabled = VARIANT_FALSE;
+			INetFwProfile_get_FirewallEnabled(profile, &enabled);
+			say(enabled ? L"\r\nStandard profile configuration (current):\r\n" L"Operational mode                  = Enable\r\n" :
+				L"\r\nStandard profile configuration (current):\r\n" L"Operational mode                  = Disable\r\n");
+			status = S_OK;
+		}
+	} else {
+		leave(L"The following command was not found.", 1);
+	}
+	check(status);
+	leave(L"Ok.\r\n", 0);
+}
+
+/* ---- HTTP ---- */
+
+static void said(ULONG error)
+{
+	struct Text text = {0};
+	WCHAR *message = NULL;
+	if (!error)
+		return;
+	FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0, (WCHAR *)&message, 0, NULL);
+	text_put(&text, L"\r\nUrl reservation failed, Error: ");
+	put_number(&text, error, FALSE);
+	text_put(&text, L"\r\n");
+	text_put(&text, message);
+	say_text(&text);
+	ExitProcess(1);
+}
