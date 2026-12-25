@@ -739,3 +739,101 @@ static void third(void)
 }
 
 /* ---- the first version, whose device is asked of the surface ---- */
+
+static BYTE *instruction(BYTE *at, BYTE operation, BYTE size, WORD count, const void *arguments)
+{
+	*(D3DINSTRUCTION *)at = (D3DINSTRUCTION){operation, size, count};
+	if (size * count)
+		memcpy(at + sizeof(D3DINSTRUCTION), arguments, size * count);
+	return at + sizeof(D3DINSTRUCTION) + size * count;
+}
+
+static void first(void)
+{
+	IDirect3D *old = NULL;
+	IDirect3DDevice *on = NULL;
+	IDirectDrawSurface *one = NULL;
+	IDirect3DViewport *view = NULL;
+	IDirect3DMaterial *material = NULL;
+	IDirect3DExecuteBuffer *buffer = NULL;
+	IDirectDraw_QueryInterface(older, &IID_IDirect3D, (void **)&old);
+	IDirectDrawSurface7_QueryInterface(target, &IID_IDirectDrawSurface, (void **)&one);
+	note("one %x", (int)IDirectDrawSurface_QueryInterface(one, &IID_IDirect3DRGBDevice, (void **)&on));
+	if (!on) {
+		note("\n");
+		return;
+	}
+	IDirect3D_CreateViewport(old, &view, NULL);
+	note(" view %x", (int)IDirect3DDevice_AddViewport(on, view));
+	D3DVIEWPORT about = {sizeof about, 0, 0, SIDE, SIDE, SIDE / 2, SIDE / 2, 1, 1, 0, 1};
+	note(" set %x\n", (int)IDirect3DViewport_SetViewport(view, &about));
+	D3DMATERIAL colors = {.dwSize = sizeof colors, .diffuse = {{0}, {1}, {0}, {1}}, .ambient = {{0}, {1}, {0}, {1}}};
+	D3DMATERIALHANDLE name = 0;
+	IDirect3D_CreateMaterial(old, &material, NULL);
+	IDirect3DMaterial_SetMaterial(material, &colors);
+	IDirect3DMaterial_GetHandle(material, on, &name);
+	D3DMATRIXHANDLE identity = 0, moved = 0;
+	D3DMATRIX matrix = {._11 = 1, ._22 = 1, ._33 = 1, ._44 = 1}, seen = {0};
+	note("matrix %x", (int)IDirect3DDevice_CreateMatrix(on, &identity));
+	note(" set %x", (int)IDirect3DDevice_SetMatrix(on, identity, &matrix));
+	matrix._41 = 1;
+	IDirect3DDevice_CreateMatrix(on, &moved);
+	IDirect3DDevice_SetMatrix(on, moved, &matrix);
+	note(" get %x", (int)IDirect3DDevice_GetMatrix(on, moved, &seen));
+	note(" %d\n", thousand(seen._41));
+	IDirect3DDevice2 *two = NULL;
+	IDirect3D2 *space_two = NULL;
+	IDirect3D_QueryInterface(old, &IID_IDirect3D2, (void **)&space_two);
+	note("two %x", (int)IDirect3D2_CreateDevice(space_two, &IID_IDirect3DRGBDevice, one, &two));
+	for (int state = 0; two && state < 55; ++state) {
+		DWORD value = 0xabcdef;
+		const HRESULT status = IDirect3DDevice2_GetRenderState(two, state, &value);
+		note(" %d %x %x", state, (int)status, (int)value);
+	}
+	left(two);
+	left(space_two);
+	note("\n");
+	D3DEXECUTEBUFFERDESC size = {.dwSize = sizeof size, .dwFlags = D3DDEB_BUFSIZE, .dwBufferSize = 1024};
+	note("buffer %x", (int)IDirect3DDevice_CreateExecuteBuffer(on, &size, &buffer, NULL));
+	size = (D3DEXECUTEBUFFERDESC){.dwSize = sizeof size};
+	note(" lock %x", (int)IDirect3DExecuteBuffer_Lock(buffer, &size));
+	note(" flags %x size %d", (int)size.dwFlags, (int)size.dwBufferSize);
+	D3DEXECUTEBUFFERDESC second = {.dwSize = sizeof second};
+	note(" again %x\n", (int)IDirect3DExecuteBuffer_Lock(buffer, &second));
+	const D3DVERTEX world[] = {{{-1}, {-1}, {0.5f}, {0}, {0}, {-1}, {0}, {0}}, {{-1}, {1}, {0.5f}, {0}, {0}, {-1}, {0}, {1}}, {{1}, {1}, {0.5f}, {0}, {0}, {-1}, {1}, {1}}, {{1}, {-1}, {0.5f}, {0}, {0}, {-1}, {1}, {0}}};
+	const D3DTLVERTEX placed[] = {{{4}, {4}, {0.25f}, {1}, {0xffff0000}, {0}, {0}, {0}}, {{20}, {4}, {0.25f}, {1}, {0xffff0000}, {0}, {0}, {0}}, {{4}, {20}, {0.25f}, {1}, {0xffff0000}, {0}, {0}, {0}}};
+	BYTE *const bytes = size.lpData;
+	memcpy(bytes, world, sizeof world);
+	memcpy(bytes + sizeof world, placed, sizeof placed);
+	const DWORD start = sizeof world + sizeof placed;
+	BYTE *at = bytes + start;
+	const D3DSTATE render[] = {{{.drstRenderStateType = D3DRENDERSTATE_CULLMODE}, {{D3DCULL_NONE}}}};
+	const D3DSTATE light[] = {{{.dlstLightStateType = D3DLIGHTSTATE_MATERIAL}, {{name}}}, {{.dlstLightStateType = D3DLIGHTSTATE_AMBIENT}, {{0xffffff}}}};
+	const D3DSTATE transform[] = {{{.dtstTransformStateType = D3DTRANSFORMSTATE_WORLD}, {{moved}}}, {{.dtstTransformStateType = D3DTRANSFORMSTATE_VIEW}, {{identity}}},
+		{{.dtstTransformStateType = D3DTRANSFORMSTATE_PROJECTION}, {{identity}}}};
+	const D3DPROCESSVERTICES work[] = {{D3DPROCESSVERTICES_TRANSFORMLIGHT | D3DPROCESSVERTICES_UPDATEEXTENTS, 0, 0, 4, 0}, {D3DPROCESSVERTICES_COPY, 4, 4, 3, 0}};
+	const D3DTRIANGLE triangles[] = {{{0}, {1}, {2}, D3DTRIFLAG_EDGEENABLETRIANGLE}, {{0}, {2}, {3}, D3DTRIFLAG_EDGEENABLETRIANGLE}, {{4}, {5}, {6}, D3DTRIFLAG_EDGEENABLETRIANGLE}};
+	const D3DSTATUS status = {D3DSETSTATUS_ALL, D3DSTATUS_DEFAULT, {{2048}, {2048}, {0}, {0}}};
+	at = instruction(at, D3DOP_SETSTATUS, sizeof status, 1, &status);
+	at = instruction(at, D3DOP_STATERENDER, sizeof *render, ARRAYSIZE(render), render);
+	at = instruction(at, D3DOP_STATELIGHT, sizeof *light, ARRAYSIZE(light), light);
+	at = instruction(at, D3DOP_STATETRANSFORM, sizeof *transform, ARRAYSIZE(transform), transform);
+	at = instruction(at, D3DOP_PROCESSVERTICES, sizeof *work, ARRAYSIZE(work), work);
+	/* What is drawn lies on a boundary of eight bytes. */
+	if ((at - bytes) & 7)
+		*(D3DINSTRUCTION *)at = (D3DINSTRUCTION){D3DOP_TRIANGLE, sizeof(D3DTRIANGLE), 0}, at += sizeof(D3DINSTRUCTION);
+	at = instruction(at, D3DOP_TRIANGLE, sizeof *triangles, ARRAYSIZE(triangles), triangles);
+	at = instruction(at, D3DOP_EXIT, 0, 0, NULL);
+	D3DEXECUTEDATA data = {.dwSize = sizeof data, .dwVertexCount = 7, .dwInstructionOffset = start, .dwInstructionLength = (DWORD)(at - bytes) - start};
+	note("unlock %x", (int)IDirect3DExecuteBuffer_Unlock(buffer));
+	note(" again %x", (int)IDirect3DExecuteBuffer_Unlock(buffer));
+	note(" data %x\n", (int)IDirect3DExecuteBuffer_SetExecuteData(buffer, &data));
+	D3DRECT all = {{0}, {0}, {SIDE}, {SIDE}};
+	IDirect3DViewport_Clear(view, 1, &all, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER);
+	note("scene %x", (int)IDirect3DDevice_BeginScene(on));
+	note(" run %x", (int)IDirect3DDevice_Execute(on, buffer, view, D3DEXECUTE_CLIPPED));
+	note(" end %x", (int)IDirect3DDevice_EndScene(on));
+	look("placed", 8, 8);
+	look("left", 24, 32);
+	look("right", 48, 32);
+	note("\n");
