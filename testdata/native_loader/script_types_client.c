@@ -79,3 +79,101 @@ static void functions(ITypeInfo *info, IDispatch *script, const TYPEATTR *attrib
 		ITypeInfo_ReleaseVarDesc(info, variable);
 	}
 }
+
+static void engine(const WCHAR *language, const WCHAR *code)
+{
+	CLSID class;
+	IActiveScript *script = NULL;
+	IActiveScriptParse *parse = NULL;
+	IDispatch *globals = NULL;
+	ITypeInfo *info = NULL, *again = NULL;
+	TYPEATTR *attributes = NULL;
+	UINT count = 77;
+	CLSIDFromProgID(language, &class);
+	note("%S %x\n", language, CoCreateInstance(&class, NULL, CLSCTX_INPROC_SERVER, &IID_IActiveScript, (void **)&script));
+	if (!script)
+		return;
+	IActiveScript_QueryInterface(script, &IID_IActiveScriptParse, (void **)&parse);
+	parse->lpVtbl->InitNew(parse);
+	IActiveScript_SetScriptSite(script, &site);
+	note("parse %x", parse->lpVtbl->ParseScriptText(parse, code, NULL, NULL, NULL, 0, 0, 0, NULL, NULL));
+	IActiveScript_SetScriptState(script, SCRIPTSTATE_STARTED);
+	note(" dispatch %x", IActiveScript_GetScriptDispatch(script, NULL, &globals));
+	note(" count %x", IDispatch_GetTypeInfoCount(globals, &count));
+	note(" %u", count);
+	note(" other %x", IDispatch_GetTypeInfo(globals, 1, 0x409, &info));
+	note(" info %x", IDispatch_GetTypeInfo(globals, 0, 0x409, &info));
+	note(" %d", info != NULL);
+	if (info) {
+		BSTR name = NULL;
+		static WCHAR *twice[] = {(WCHAR *)L"twice", (WCHAR *)L"n"}, *nothing[] = {(WCHAR *)L"nothing"};
+		MEMBERID ids[2] = {77, 77};
+		ITypeLib *library = NULL;
+		UINT place = 77;
+		HREFTYPE reference = 77;
+		IDispatch_GetTypeInfo(globals, 0, 0x409, &again);
+		note(" same %d\n", again == info);
+		ITypeInfo_GetTypeAttr(info, &attributes);
+		note("kind %d", attributes->typekind);
+		note(" functions %d variables %d", attributes->cFuncs, attributes->cVars);
+		note(" bases %d flags %x", attributes->cImplTypes, attributes->wTypeFlags);
+		note(" version %d.%d", attributes->wMajorVerNum, attributes->wMinorVerNum);
+		note(" size %d vft %d", attributes->cbSizeInstance > 0, attributes->cbSizeVft > 0);
+		WCHAR guid[40];
+		StringFromGUID2(&attributes->guid, guid, ARRAYSIZE(guid));
+		note(" guid %S", guid);
+		note(" name %x", ITypeInfo_GetDocumentation(info, MEMBERID_NIL, &name, NULL, NULL, NULL));
+		note(" [%S]\n", name ? name : L"none");
+		functions(info, globals, attributes);
+		note("ids %x", ITypeInfo_GetIDsOfNames(info, twice, 2, ids));
+		note(" %d", ids[1]);
+		note(" %x", ITypeInfo_GetIDsOfNames(info, nothing, 1, ids));
+		note(" library %x", ITypeInfo_GetContainingTypeLib(info, &library, &place));
+		note(" %u", place);
+		if (library) {
+			ITypeInfo *held = NULL;
+			TLIBATTR *about = NULL;
+			BSTR title = NULL;
+			note(" holds %u", ITypeLib_GetTypeInfoCount(library));
+			note(" %x", ITypeLib_GetTypeInfo(library, 0, &held));
+			note(" %x", ITypeLib_GetDocumentation(library, -1, &title, NULL, NULL, NULL));
+			note(" [%S]", title ? title : L"none");
+			if (SUCCEEDED(ITypeLib_GetLibAttr(library, &about))) {
+				StringFromGUID2(&about->guid, guid, ARRAYSIZE(guid));
+				note(" %S", guid);
+				note(" %d.%d", about->wMajorVerNum, about->wMinorVerNum);
+				note(" %x", about->wLibFlags);
+				ITypeLib_ReleaseTLibAttr(library, about);
+			}
+			if (held)
+				ITypeInfo_Release(held);
+			ITypeLib_Release(library);
+		}
+		note(" base %x", ITypeInfo_GetRefTypeOfImplType(info, 0, &reference));
+		ITypeInfo *base = NULL;
+		note(" %x", ITypeInfo_GetRefTypeInfo(info, reference, &base));
+		if (base) {
+			ITypeInfo_GetDocumentation(base, MEMBERID_NIL, &name, NULL, NULL, NULL);
+			note(" [%S]", name ? name : L"none");
+			ITypeInfo_Release(base);
+		}
+		VARIANT argument = {.vt = VT_I4}, result = {0};
+		argument.lVal = 21;
+		DISPPARAMS parameters = {&argument, NULL, 1, 0};
+		ITypeInfo_GetIDsOfNames(info, twice, 1, ids);
+		note(" call %x", ITypeInfo_Invoke(info, globals, ids[0], DISPATCH_METHOD, &parameters, &result, NULL, NULL));
+		note(" %d %d\n", result.vt, result.vt == VT_I4 ? (int)result.lVal : 0);
+		ITypeInfo_ReleaseTypeAttr(info, attributes);
+		/* What comes in later is not in what was handed out before. */
+		parse->lpVtbl->ParseScriptText(parse, language[0] == 'V' ? L"Sub late\nEnd Sub" : L"function late() {}", NULL, NULL, NULL, 0, 0, 0, NULL, NULL);
+		ITypeInfo_GetTypeAttr(info, &attributes);
+		note("later %d", attributes->cFuncs);
+		ITypeInfo_ReleaseTypeAttr(info, attributes);
+		ITypeInfo_Release(again);
+		ITypeInfo_Release(info);
+		if (SUCCEEDED(IDispatch_GetTypeInfo(globals, 0, 0x409, &info))) {
+			ITypeInfo_GetTypeAttr(info, &attributes);
+			note(" %d", attributes->cFuncs);
+			ITypeInfo_ReleaseTypeAttr(info, attributes);
+			ITypeInfo_Release(info);
+		}
