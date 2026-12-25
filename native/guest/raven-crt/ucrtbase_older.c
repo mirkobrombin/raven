@@ -180,3 +180,100 @@ OWN(int, __crtLCMapStringA)(LCID locale, DWORD flags, const char *text, int leng
 }
 
 /* ---- single bytes of multibyte text ---- */
+
+static int byte_kana(unsigned c) { return mb_japanese() && c >= 0xa6 && c <= 0xdf; }
+static int byte_kana_mark(unsigned c) { return mb_japanese() && c >= 0xa1 && c <= 0xa5; }
+#define BYTE_CLASS(name, answer) \
+	OWN(int, name)(unsigned value) { const unsigned c = value & 0xff; return answer; } \
+	OWN(int, name##_l)(unsigned value, void *locale) { return raven_crt_##name(value); }
+#define ONE_BYTE(classes) (c < 0x80 && (raven_character_classes[c + 1] & (classes)))
+BYTE_CLASS(_ismbbalnum, ONE_BYTE(0x107) || byte_kana(c))
+BYTE_CLASS(_ismbbalpha, ONE_BYTE(0x103) || byte_kana(c))
+BYTE_CLASS(_ismbbgraph, ONE_BYTE(0x117) || byte_kana(c) || byte_kana_mark(c))
+BYTE_CLASS(_ismbbprint, ONE_BYTE(0x117) || c == ' ' || byte_kana(c) || byte_kana_mark(c))
+BYTE_CLASS(_ismbbpunct, ONE_BYTE(0x10) || byte_kana_mark(c))
+BYTE_CLASS(_ismbbblank, c == ' ' || c == '\t')
+BYTE_CLASS(_ismbbkalnum, byte_kana(c))
+BYTE_CLASS(_ismbbkprint, byte_kana(c) || byte_kana_mark(c))
+BYTE_CLASS(_ismbbkpunct, byte_kana_mark(c))
+
+/* ---- memory and settings of the heap that programs no longer have a say in ---- */
+
+OWN(int, _heapadd)(void *block, size_t size) { set_errno(40); return -1; }
+OWN(int, _heapset)(unsigned fill) { return _heapchk(); }
+OWN(size_t, _heapused)(size_t *used, size_t *committed) { set_errno(40); return 0; }
+OWN(size_t, _get_sbh_threshold)(void) { return 0; }
+OWN(int, _set_sbh_threshold)(size_t threshold) { return !threshold; }
+
+/* Whether the exponent of a number has two digits when it can. */
+static unsigned output_format;
+OWN(unsigned, _get_output_format)(void) { return output_format; }
+OWN(unsigned, _set_output_format)(unsigned format)
+{
+	const unsigned previous = output_format;
+	output_format = format;
+	return previous;
+}
+
+OWN(void, _invalid_parameter)(const wchar_t *expression, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t kept)
+{
+	if (current_invalid_parameter_handler)
+		current_invalid_parameter_handler(expression, function, file, line, kept);
+}
+
+OWN(float, frexpf)(float value, int *exponent) { return (float)frexp(value, exponent); }
+
+/* A number in the format of the processor's registers. */
+OWN(int, __STRINGTOLD)(unsigned char *out, char **end, const char *text, int many)
+{
+	const double value = raven_strtod(text, end);
+	__asm__ volatile("fldl %1\n\tfstpt %0" : "=m"(*(unsigned char(*)[10])out) : "m"(value));
+	return 0;
+}
+
+/* The handler of an arithmetic exception is asked only by programs that turn those exceptions on; the exception stays with the others. */
+OWN(int, _fpieee_flt)(unsigned long code, EXCEPTION_POINTERS *pointers, void *handler) { return EXCEPTION_CONTINUE_SEARCH; }
+
+/* ---- the exceptions of the C++ runtime before namespaces ---- */
+
+#ifdef __i386__
+#define DECORATED(name32, name64, target) __asm__(".section .drectve\n\t.ascii \" -export:" name32 "=" target "\"\n\t.text");
+#else
+#define DECORATED(name32, name64, target) __asm__(".section .drectve\n\t.ascii \" -export:" name64 "=" target "\"\n\t.text");
+#endif
+
+/* An exception derived from exception with nothing of its own but its table of virtual functions. */
+#define DERIVED(own, name, defaults) \
+	const void *const raven_##own##_vtable[] = {(const void *)raven_exception_delete, (const void *)raven_exception_what}; \
+	exception_object *THISCALL raven_##own##_construct(exception_object *self, const char *message) \
+	{ \
+		set_message(self, message); \
+		self->vtable = raven_##own##_vtable; \
+		return self; \
+	} \
+	exception_object *THISCALL raven_##own##_construct_from(exception_object *self, const char *const *message) \
+	{ \
+		return raven_##own##_construct(self, *message); \
+	} \
+	exception_object *THISCALL raven_##own##_copy(exception_object *self, const exception_object *other) \
+	{ \
+		raven_exception_copy(self, other); \
+		self->vtable = raven_##own##_vtable; \
+		return self; \
+	} \
+	void THISCALL raven_##own##_default(exception_object *self) { raven_##own##_construct(self, defaults); } \
+	DECORATED("??0" name "@@QAE@PBD@Z", "??0" name "@@QEAA@PEBD@Z", "raven_" #own "_construct") \
+	DECORATED("??0" name "@@QAE@ABV0@@Z", "??0" name "@@QEAA@AEBV0@@Z", "raven_" #own "_copy") \
+	DECORATED("??1" name "@@UAE@XZ", "??1" name "@@UEAA@XZ", "raven_exception_destroy") \
+	DECORATED("??4" name "@@QAEAAV0@ABV0@@Z", "??4" name "@@QEAAAEAV0@AEBV0@@Z", "raven_exception_assign") \
+	DECORATED("??_7" name "@@6B@", "??_7" name "@@6B@", "raven_" #own "_vtable,DATA") \
+	DECORATED("??_E" name "@@UAEPAXI@Z", "??_E" name "@@UEAAPEAXI@Z", "raven_exception_delete") \
+	DECORATED("??_G" name "@@UAEPAXI@Z", "??_G" name "@@UEAAPEAXI@Z", "raven_exception_delete")
+DERIVED(bad_cast, "bad_cast", "bad cast")
+DERIVED(bad_typeid, "bad_typeid", "bad typeid")
+DERIVED(non_rtti_object, "__non_rtti_object", "no RTTI data")
+DECORATED("??0bad_cast@@QAE@ABQBD@Z", "??0bad_cast@@QEAA@AEBQEBD@Z", "raven_bad_cast_construct_from")
+DECORATED("??0bad_cast@@AAE@PBQBD@Z", "??0bad_cast@@AEAA@PEBQEBD@Z", "raven_bad_cast_construct_from")
+DECORATED("??_Fbad_cast@@QAEXXZ", "??_Fbad_cast@@QEAAXXZ", "raven_bad_cast_default")
+DECORATED("??_Fbad_typeid@@QAEXXZ", "??_Fbad_typeid@@QEAAXXZ", "raven_bad_typeid_default")
+DECORATED("??_Gexception@@UAEPAXI@Z", "??_Gexception@@UEAAPEAXI@Z", "raven_exception_delete")
