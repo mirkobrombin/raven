@@ -339,3 +339,89 @@ static HRESULT WINAPI literals_GetKeywords(IDBInfo *face, LPOLESTR *out)
 	SQLGetInfoW(self->connection, SQL_KEYWORDS, *out, 8192 * sizeof(WCHAR), &length);
 	return S_OK;
 }
+
+/* The marks and the longest names of the driver's language. */
+static HRESULT WINAPI literals_GetLiteralInfo(IDBInfo *face, ULONG count, const DBLITERAL *wanted, ULONG *out_count, DBLITERALINFO **out, OLECHAR **texts)
+{
+	static const struct {
+		DBLITERAL literal;
+		SQLUSMALLINT info;
+		BOOL is_text;
+		const WCHAR *invalid;
+	} known[] = {
+		{DBLITERAL_CATALOG_NAME, SQL_MAX_CATALOG_NAME_LEN, FALSE, L"."}, {DBLITERAL_CATALOG_SEPARATOR, SQL_CATALOG_NAME_SEPARATOR, TRUE, NULL},
+		{DBLITERAL_CHAR_LITERAL, SQL_MAX_CHAR_LITERAL_LEN, FALSE, L"'"}, {DBLITERAL_COLUMN_NAME, SQL_MAX_COLUMN_NAME_LEN, FALSE, L"."},
+		{DBLITERAL_CURSOR_NAME, SQL_MAX_CURSOR_NAME_LEN, FALSE, L"."}, {DBLITERAL_ESCAPE_PERCENT_PREFIX, SQL_SEARCH_PATTERN_ESCAPE, TRUE, NULL},
+		{DBLITERAL_LIKE_PERCENT, 0, TRUE, L"%"}, {DBLITERAL_LIKE_UNDERSCORE, 0, TRUE, L"_"},
+		{DBLITERAL_PROCEDURE_NAME, SQL_MAX_PROCEDURE_NAME_LEN, FALSE, L"."}, {DBLITERAL_QUOTE_PREFIX, SQL_IDENTIFIER_QUOTE_CHAR, TRUE, NULL},
+		{DBLITERAL_QUOTE_SUFFIX, SQL_IDENTIFIER_QUOTE_CHAR, TRUE, NULL}, {DBLITERAL_SCHEMA_NAME, SQL_MAX_SCHEMA_NAME_LEN, FALSE, L"."},
+		{DBLITERAL_SCHEMA_SEPARATOR, 0, TRUE, L"."}, {DBLITERAL_TABLE_NAME, SQL_MAX_TABLE_NAME_LEN, FALSE, L"."},
+		{DBLITERAL_USER_NAME, SQL_MAX_USER_NAME_LEN, FALSE, L"."},
+	};
+	source *const self = CONTAINING_RECORD(face, source, literals);
+	const ULONG amount = count ? count : ARRAYSIZE(known);
+	ULONG index, good = 0;
+	WCHAR *text;
+	if (!out_count || !out || !texts || (count && !wanted))
+		return E_INVALIDARG;
+	*out_count = 0;
+	*out = CoTaskMemAlloc(amount * sizeof **out);
+	text = *texts = CoTaskMemAlloc(amount * 16 * sizeof(WCHAR));
+	if (!*out || !text) {
+		CoTaskMemFree(*out);
+		CoTaskMemFree(text);
+		*out = NULL;
+		*texts = NULL;
+		return E_OUTOFMEMORY;
+	}
+	ZeroMemory(*out, amount * sizeof **out);
+	for (index = 0; index < amount; ++index, text += 16) {
+		DBLITERALINFO *const made = *out + index;
+		SQLSMALLINT length = 0;
+		SQLUSMALLINT number = 0;
+		int each;
+		made->lt = count ? wanted[index] : known[index].literal;
+		for (each = 0; each < (int)ARRAYSIZE(known) && known[each].literal != made->lt; ++each)
+			;
+		if (each == ARRAYSIZE(known))
+			continue;
+		*text = 0;
+		if (known[each].is_text) {
+			made->pwszLiteralValue = text;
+			if (known[each].info)
+				SQLGetInfoW(self->connection, known[each].info, text, 16 * sizeof(WCHAR), &length);
+			else
+				lstrcpyW(text, known[each].invalid);
+			made->cchMaxLen = lstrlenW(text);
+			/* A driver without quotes says so with a blank. */
+			made->fSupported = *text && *text != ' ';
+		} else {
+			made->pwszInvalidChars = text;
+			lstrcpyW(text, known[each].invalid);
+			SQLGetInfoW(self->connection, known[each].info, &number, sizeof number, &length);
+			made->cchMaxLen = number ? number : ~0u;
+			made->fSupported = TRUE;
+		}
+		++good;
+	}
+	*out_count = amount;
+	return good == amount ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
+
+static IDBInfoVtbl literals_methods = {literals_QueryInterface, literals_AddRef, literals_Release, literals_GetKeywords, literals_GetLiteralInfo};
+
+static HRESULT WINAPI persist_GetClassID(IPersist *face, CLSID *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = CLSID_MSDASQL;
+	return S_OK;
+}
+
+static IPersistVtbl persist_methods = {persist_QueryInterface, persist_AddRef, persist_Release, persist_GetClassID};
+
+FACE(source, support, ISupportErrorInfo)
+
+static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { return S_OK; }
+
+static ISupportErrorInfoVtbl source_support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
