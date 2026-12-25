@@ -356,3 +356,98 @@ ostrstream::~ostrstream() {}
 int ostrstream::pcount() const { return rdbuf()->out_waiting(); }
 strstreambuf *ostrstream::rdbuf() const { return static_cast<strstreambuf *>(ios::rdbuf()); }
 char *ostrstream::str() { return rdbuf()->str(); }
+
+strstream::strstream() : ios(new strstreambuf), iostream(ios::rdbuf()) { delbuf(1); }
+strstream::strstream(char *buffer, int length, int mode)
+	: ios(on_memory(buffer, length, mode)), iostream(ios::rdbuf())
+{
+	delbuf(1);
+}
+strstream::strstream(const strstream &other) : ios(other), iostream(other) {}
+strstream &strstream::operator=(strstream &other)
+{
+	iostream::operator=(other);
+	return *this;
+}
+strstream::~strstream() {}
+int strstream::pcount() const { return rdbuf()->out_waiting(); }
+strstreambuf *strstream::rdbuf() const { return static_cast<strstreambuf *>(ios::rdbuf()); }
+char *strstream::str() { return rdbuf()->str(); }
+
+stdiostream::stdiostream(FILE *stream) : ios(new stdiobuf(stream)), iostream(ios::rdbuf()) { delbuf(1); }
+stdiostream::stdiostream(const stdiostream &other) : ios(other), iostream(other) {}
+stdiostream &stdiostream::operator=(stdiostream &other)
+{
+	iostream::operator=(other);
+	return *this;
+}
+stdiostream::~stdiostream() {}
+stdiobuf *stdiostream::rdbuf() const { return static_cast<stdiobuf *>(ios::rdbuf()); }
+
+/* The standard streams. They are made in memory of their own when the library starts, and never destroyed: a program's last objects may
+ * still write to them. */
+extern "C" void raven_start_streams();
+extern "C" void raven_end_streams();
+inline void *operator new(size_t, void *place) { return place; }
+
+/* The objects are there from the first moment; their constructors run here and not among the starters, so that the order is known. */
+struct raven_place_in {
+	alignas(istream_withassign) char bytes[sizeof(istream_withassign)];
+};
+struct raven_place_out {
+	alignas(ostream_withassign) char bytes[sizeof(ostream_withassign)];
+};
+EXPORT raven_place_in raven_cin __asm__("?cin@@3Vistream_withassign@@A");
+EXPORT raven_place_out raven_cout __asm__("?cout@@3Vostream_withassign@@A"), raven_cerr __asm__("?cerr@@3Vostream_withassign@@A"),
+	raven_clog __asm__("?clog@@3Vostream_withassign@@A");
+
+class raven_streams : public ios {
+public:
+	static void start()
+	{
+		InitializeCriticalSection(&x_lockc);
+		streambuf *files[4];
+		for (int index = 0; index < 4; ++index)
+			files[index] = new (standard_files[index]) filebuf(index < 3 ? index : 2);
+		new (&raven_cin) istream_withassign(files[0]);
+		new (&raven_cout) ostream_withassign(files[1]);
+		new (&raven_cerr) ostream_withassign(files[2]);
+		new (&raven_clog) ostream_withassign(files[3]);
+		tie_all();
+		cerr.setf(unitbuf);
+		cin.delbuf(1);
+		cout.delbuf(1);
+		cerr.delbuf(1);
+		clog.delbuf(1);
+	}
+	/* The three standard files of the C library take over, each byte as it comes. */
+	static void join_files()
+	{
+		if (sunk_with_stdio)
+			return;
+		sunk_with_stdio = 1;
+		FILE *const files = __iob_func();
+		const size_t stride = sizeof(void *) == 8 ? 48 : 32;
+		const auto file = [&](int index) { return reinterpret_cast<FILE *>(reinterpret_cast<char *>(files) + index * stride); };
+		cin = new stdiobuf(file(0));
+		cin.delbuf(1);
+		stdiobuf *const output = new stdiobuf(file(1)), *const errors = new stdiobuf(file(2));
+		cout = output;
+		cout.delbuf(1);
+		cout.setf(unitbuf | stdio);
+		output->setrwbuf(0, 80);
+		cerr = errors;
+		cerr.delbuf(1);
+		cerr.setf(unitbuf | stdio);
+		errors->setrwbuf(0, 80);
+		tie_all();
+	}
+
+private:
+	static void tie_all()
+	{
+		cin.tie(&cout);
+		cerr.tie(&cout);
+		clog.tie(&cout);
+	}
+};
