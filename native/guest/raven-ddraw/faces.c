@@ -281,3 +281,101 @@ typedef struct {
 	DWORD which, described;
 	size_t place;
 } key_place;
+
+static const key_place *key_of(DWORD flags)
+{
+	static const key_place places[] = {{DDCKEY_SRCBLT, DDSD_CKSRCBLT, offsetof(DDSURFACEDESC2, ddckCKSrcBlt)}, {DDCKEY_DESTBLT, DDSD_CKDESTBLT, offsetof(DDSURFACEDESC2, ddckCKDestBlt)},
+		{DDCKEY_SRCOVERLAY, DDSD_CKSRCOVERLAY, offsetof(DDSURFACEDESC2, ddckCKSrcOverlay)}, {DDCKEY_DESTOVERLAY, DDSD_CKDESTOVERLAY, offsetof(DDSURFACEDESC2, ddckCKDestOverlay)}};
+	for (int at = 0; at < (int)ARRAYSIZE(places); ++at)
+		if ((flags & ~(DWORD)DDCKEY_COLORSPACE) == places[at].which)
+			return &places[at];
+	return NULL;
+}
+static HRESULT WINAPI surface_get_key(face7 *self, DWORD flags, DDCOLORKEY *out)
+{
+	const surface *const from = surface_of(self);
+	const key_place *const place = key_of(flags);
+	if (!place || !out)
+		return DDERR_INVALIDPARAMS;
+	if (!(from->about.dwFlags & place->described))
+		return DDERR_NOCOLORKEY;
+	memcpy(out, (const BYTE *)&from->about + place->place, sizeof *out);
+	return DD_OK;
+}
+static HRESULT WINAPI surface_set_key(face7 *self, DWORD flags, DDCOLORKEY *key)
+{
+	surface *const to = surface_of(self);
+	const key_place *const place = key_of(flags);
+	if (!place)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	if (key) {
+		DDCOLORKEY kept = *key;
+		/* Without the flag of a range the one colour counts. */
+		if (!(flags & DDCKEY_COLORSPACE))
+			kept.dwColorSpaceHighValue = kept.dwColorSpaceLowValue;
+		memcpy((BYTE *)&to->about + place->place, &kept, sizeof kept);
+		to->about.dwFlags |= place->described;
+	} else {
+		to->about.dwFlags &= ~place->described;
+	}
+	++to->changes;
+	ANSWER(DD_OK);
+}
+static HRESULT WINAPI surface_get_clipper(face7 *self, IDirectDrawClipper **out)
+{
+	const surface *const from = surface_of(self);
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = from->clip ? &from->clip->face : NULL;
+	if (!*out)
+		return DDERR_NOCLIPPERATTACHED;
+	IDirectDrawClipper_AddRef(*out);
+	return DD_OK;
+}
+static HRESULT WINAPI surface_set_clipper(face7 *self, IDirectDrawClipper *with)
+{
+	surface *const to = surface_of(self);
+	ENTER;
+	clipper *const before = to->clip;
+	if (!with && !before)
+		ANSWER(DDERR_NOCLIPPERATTACHED);
+	if (with)
+		IDirectDrawClipper_AddRef(with);
+	to->clip = with ? clipper_of(with) : NULL;
+	if (before)
+		IDirectDrawClipper_Release(&before->face);
+	ANSWER(DD_OK);
+}
+static HRESULT WINAPI surface_get_palette(face7 *self, IDirectDrawPalette **out)
+{
+	const surface *const from = surface_of(self);
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = from->colors ? &from->colors->face : NULL;
+	if (!*out)
+		return DDERR_NOPALETTEATTACHED;
+	IDirectDrawPalette_AddRef(*out);
+	return DD_OK;
+}
+static HRESULT WINAPI surface_set_palette(face7 *self, IDirectDrawPalette *with)
+{
+	surface *const to = surface_of(self);
+	ENTER;
+	palette *const before = to->colors;
+	if (with && !(to->about.ddpfPixelFormat.dwFlags & DDPF_PALETTEINDEXED8))
+		ANSWER(DDERR_INVALIDPIXELFORMAT);
+	if (!with && !before)
+		ANSWER(DDERR_NOPALETTEATTACHED);
+	if (with)
+		IDirectDrawPalette_AddRef(with);
+	to->colors = with ? palette_of(with) : NULL;
+	if (before) {
+		if (before->screen == to)
+			before->screen = NULL;
+		IDirectDrawPalette_Release(&before->face);
+	}
+	if (to == to->owner->primary) {
+		if (with)
+			to->colors->screen = to;
+		show_surface(to, NULL);
