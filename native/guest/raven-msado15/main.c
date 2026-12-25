@@ -93,3 +93,58 @@ static HRESULT WINAPI factory_QueryInterface(IClassFactory *face, REFIID riid, v
 static ULONG WINAPI factory_AddRef(IClassFactory *face) { return 2; }
 
 static ULONG WINAPI factory_Release(IClassFactory *face) { return 1; }
+
+static HRESULT WINAPI factory_CreateInstance(IClassFactory *face, IUnknown *outer, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : classes[face - factories].make(outer, riid, out);
+}
+
+static HRESULT WINAPI factory_LockServer(IClassFactory *face, WINBOOL lock)
+{
+	if (lock)
+		InterlockedIncrement(&objects);
+	else
+		InterlockedDecrement(&objects);
+	return S_OK;
+}
+
+static IClassFactoryVtbl factory_methods = {factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateInstance, factory_LockServer};
+
+HRESULT WINAPI DllGetClassObject(REFCLSID id, REFIID riid, void **out)
+{
+	int index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	for (index = 0; index < (int)ARRAYSIZE(classes); ++index)
+		if (IsEqualGUID(id, classes[index].id)) {
+			factories[index].lpVtbl = &factory_methods;
+			return factory_QueryInterface(factories + index, riid, out);
+		}
+	return CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void)
+{
+	if (objects)
+		return S_FALSE;
+	release_types();
+	return S_OK;
+}
+
+/* The classes are registered with the rest of the system's. */
+HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+
+HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		module = instance;
+		DisableThreadLibraryCalls(instance);
+	}
+	return TRUE;
+}
