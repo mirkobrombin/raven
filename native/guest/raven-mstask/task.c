@@ -650,3 +650,95 @@ static ULONG WINAPI list_release(IEnumWorkItems *face)
 	forget(self);
 	return 0;
 }
+
+/* The next name, which is in self->next. */
+static BOOL step(task_list *self)
+{
+	WCHAR pattern[MAX_PATH];
+	if (self->ended)
+		return FALSE;
+	if (self->found != INVALID_HANDLE_VALUE)
+		self->ended = !FindNextFileW(self->found, &self->next);
+	else {
+		self->ended = !task_folder(pattern) || !lstrcatW(pattern, L"\\*.job") || (self->found = FindFirstFileW(pattern, &self->next)) == INVALID_HANDLE_VALUE;
+	}
+	self->passed += !self->ended;
+	return !self->ended;
+}
+
+static HRESULT WINAPI list_next(IEnumWorkItems *face, ULONG wanted, LPWSTR **names, ULONG *fetched)
+{
+	task_list *const self = list_of(face);
+	ULONG count = 0;
+	if (!wanted || !names || (wanted > 1 && !fetched))
+		return E_INVALIDARG;
+	*names = NULL;
+	if (fetched)
+		*fetched = 0;
+	WCHAR **const made = CoTaskMemAlloc(wanted * sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	while (count < wanted && step(self) && SUCCEEDED(copy_text(self->next.cFileName, made + count)))
+		++count;
+	if (count)
+		*names = made;
+	else
+		CoTaskMemFree(made);
+	if (fetched)
+		*fetched = count;
+	return count == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_skip(IEnumWorkItems *face, ULONG count)
+{
+	for (; count; --count)
+		if (!step(list_of(face)))
+			return S_FALSE;
+	return S_OK;
+}
+static HRESULT WINAPI list_clone(IEnumWorkItems *face, IEnumWorkItems **out) { return out ? list_from(list_of(face)->passed, out) : E_INVALIDARG; }
+static IEnumWorkItemsVtbl list_calls = {list_query, list_add, list_release, list_next, list_skip, list_reset, list_clone};
+
+static HRESULT list_from(ULONG passed, IEnumWorkItems **out)
+{
+	task_list *const made = memory(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->IEnumWorkItems_iface.lpVtbl = &list_calls;
+	made->held = 1;
+	made->found = INVALID_HANDLE_VALUE;
+	list_skip(&made->IEnumWorkItems_iface, passed);
+	*out = &made->IEnumWorkItems_iface;
+	return S_OK;
+}
+
+/* ---- the scheduler ---- */
+
+static scheduler *scheduler_of(ITaskScheduler *face) { return CONTAINING_RECORD(face, scheduler, ITaskScheduler_iface); }
+
+static HRESULT WINAPI scheduler_query(ITaskScheduler *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_ITaskScheduler) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	ITaskScheduler_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI scheduler_add(ITaskScheduler *face) { return InterlockedIncrement(&scheduler_of(face)->held); }
+static ULONG WINAPI scheduler_release(ITaskScheduler *face)
+{
+	const ULONG left = InterlockedDecrement(&scheduler_of(face)->held);
+	if (!left)
+		forget(scheduler_of(face));
+	return left;
+}
+
+/* Two backslashes and the name of this computer. */
+static BOOL own_name(WCHAR *out)
+{
+	DWORD size = MAX_COMPUTERNAME_LENGTH + 1;
+	out[0] = out[1] = '\\';
+	return GetComputerNameW(out + 2, &size);
+}
