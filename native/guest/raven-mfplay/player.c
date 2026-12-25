@@ -729,3 +729,96 @@ static HRESULT WINAPI player_set_position(IMFPMediaPlayer *face, REFGUID kind, c
 		return leave(self, MF_E_OUT_OF_RANGE);
 	return leave(self, move_to(self, value->hVal.QuadPart, DO_SEEK));
 }
+
+static HRESULT WINAPI player_position(IMFPMediaPlayer *face, REFGUID kind, PROPVARIANT *out)
+{
+	player *const self = PLAYER(face);
+	HRESULT status;
+	if (!kind || !out)
+		return E_POINTER;
+	PropVariantInit(out);
+	if (!IsEqualGUID(kind, &GUID_NULL))
+		return E_INVALIDARG;
+	if (FAILED(status = enter(self, TRUE)))
+		return status;
+	out->vt = VT_UI8;
+	out->hVal.QuadPart = now_at(self);
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI player_duration(IMFPMediaPlayer *face, REFGUID kind, PROPVARIANT *out)
+{
+	player *const self = PLAYER(face);
+	const HRESULT status = enter(self, TRUE);
+	return FAILED(status) ? status : leave(self, IMFPMediaItem_GetDuration(&(self->current ? self->current : self->coming)->face, kind, out));
+}
+
+static HRESULT WINAPI player_set_rate(IMFPMediaPlayer *face, float rate)
+{
+	player *const self = PLAYER(face);
+	IMFRateControl *control;
+	HRESULT status;
+	if (rate == 0)
+		return MF_E_OUT_OF_RANGE;
+	if (FAILED(status = enter(self, FALSE)))
+		return status;
+	if (!(control = service(self, &MF_RATE_CONTROL_SERVICE, &IID_IMFRateControl)))
+		return leave(self, MF_E_UNSUPPORTED_RATE);
+	status = IMFRateControl_SetRate(control, FALSE, rate);
+	IMFRateControl_Release(control);
+	return leave(self, status);
+}
+
+static HRESULT WINAPI player_rate(IMFPMediaPlayer *face, float *out)
+{
+	player *const self = PLAYER(face);
+	const HRESULT status = !out ? E_POINTER : enter(self, FALSE);
+	if (FAILED(status))
+		return status;
+	*out = self->rate;
+	return leave(self, S_OK);
+}
+
+static HRESULT WINAPI player_rates(IMFPMediaPlayer *face, WINBOOL forward, float *slowest, float *fastest)
+{
+	player *const self = PLAYER(face);
+	const MFRATE_DIRECTION direction = forward ? MFRATE_FORWARD : MFRATE_REVERSE;
+	IMFRateSupport *support;
+	HRESULT status = enter(self, TRUE);
+	if (FAILED(status))
+		return status;
+	if (!(support = service(self, &MF_RATE_CONTROL_SERVICE, &IID_IMFRateSupport)))
+		return leave(self, MF_E_UNSUPPORTED_RATE);
+	if (slowest)
+		status = IMFRateSupport_GetSlowestRate(support, direction, FALSE, slowest);
+	if (SUCCEEDED(status) && fastest)
+		status = IMFRateSupport_GetFastestRate(support, direction, FALSE, fastest);
+	IMFRateSupport_Release(support);
+	return leave(self, status);
+}
+
+static HRESULT WINAPI player_state(IMFPMediaPlayer *face, MFP_MEDIAPLAYER_STATE *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = PLAYER(face)->state;
+	return S_OK;
+}
+
+/* ---- Items ---- */
+
+typedef struct {
+	player *owner;
+	WCHAR *url;
+	IUnknown *object;
+	DWORD_PTR user;
+} request;
+
+static void created(player *self, HRESULT status, item *made, DWORD_PTR user)
+{
+	news *const said = make_news(self, MFP_EVENT_TYPE_MEDIAITEM_CREATED, status, made);
+	if (!said)
+		return;
+	said->created.dwUserData = user;
+	send_news(self, said);
+}
