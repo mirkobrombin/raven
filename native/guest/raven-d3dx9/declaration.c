@@ -148,3 +148,87 @@ UINT WINAPI D3DXGetFVFVertexSize(DWORD fvf)
 	}
 	return size;
 }
+
+static void append(D3DVERTEXELEMENT9 **at, UINT *offset, BYTE type, BYTE usage, BYTE index)
+{
+	*(*at)++ = (D3DVERTEXELEMENT9){0, (WORD)*offset, type, D3DDECLMETHOD_DEFAULT, usage, index};
+	*offset += element_size(type);
+}
+
+HRESULT WINAPI D3DXDeclaratorFromFVF(DWORD fvf, D3DVERTEXELEMENT9 out[MAX_FVF_DECL_SIZE])
+{
+	static const D3DVERTEXELEMENT9 end = D3DDECL_END();
+	const DWORD position = fvf & D3DFVF_POSITION_MASK;
+	const UINT coordinates = (fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
+	const BOOL indexed = (fvf & (D3DFVF_LASTBETA_UBYTE4 | D3DFVF_LASTBETA_D3DCOLOR)) != 0;
+	UINT weights = weight_count(fvf), offset = 0;
+	D3DVERTEXELEMENT9 *at = out;
+	if (!out || fvf & (D3DFVF_RESERVED0 | D3DFVF_RESERVED2) || coordinates > 8 || (weights == 5 && !indexed))
+		return D3DERR_INVALIDCALL;
+	if (position)
+		append(&at, &offset, position == D3DFVF_XYZRHW || position == D3DFVF_XYZW ? D3DDECLTYPE_FLOAT4 : D3DDECLTYPE_FLOAT3,
+			position == D3DFVF_XYZRHW ? D3DDECLUSAGE_POSITIONT : D3DDECLUSAGE_POSITION, 0);
+	if (weights && indexed)
+		--weights;
+	if (weights)
+		append(&at, &offset, (BYTE)(D3DDECLTYPE_FLOAT1 + weights - 1), D3DDECLUSAGE_BLENDWEIGHT, 0);
+	if (weight_count(fvf) && indexed)
+		append(&at, &offset, fvf & D3DFVF_LASTBETA_UBYTE4 ? D3DDECLTYPE_UBYTE4 : D3DDECLTYPE_D3DCOLOR, D3DDECLUSAGE_BLENDINDICES, 0);
+	if (fvf & D3DFVF_NORMAL)
+		append(&at, &offset, D3DDECLTYPE_FLOAT3, D3DDECLUSAGE_NORMAL, 0);
+	if (fvf & D3DFVF_PSIZE)
+		append(&at, &offset, D3DDECLTYPE_FLOAT1, D3DDECLUSAGE_PSIZE, 0);
+	if (fvf & D3DFVF_DIFFUSE)
+		append(&at, &offset, D3DDECLTYPE_D3DCOLOR, D3DDECLUSAGE_COLOR, 0);
+	if (fvf & D3DFVF_SPECULAR)
+		append(&at, &offset, D3DDECLTYPE_D3DCOLOR, D3DDECLUSAGE_COLOR, 1);
+	for (UINT index = 0; index < coordinates; ++index) {
+		static const BYTE types[] = {D3DDECLTYPE_FLOAT2, D3DDECLTYPE_FLOAT3, D3DDECLTYPE_FLOAT4, D3DDECLTYPE_FLOAT1};
+		append(&at, &offset, types[fvf >> (16 + 2 * index) & 3], D3DDECLUSAGE_TEXCOORD, (BYTE)index);
+	}
+	*at = end;
+	return D3D_OK;
+}
+
+/* The code that has the values of a declaration, when its own declaration is the same one. */
+HRESULT WINAPI D3DXFVFFromDeclarator(const D3DVERTEXELEMENT9 *list, DWORD *out)
+{
+	static const BYTE coordinates[] = {3, 0, 1, 2};
+	D3DVERTEXELEMENT9 again[MAX_FVF_DECL_SIZE];
+	DWORD fvf = 0;
+	if (!list || !out)
+		return D3DERR_INVALIDCALL;
+	*out = 0;
+	const UINT count = D3DXGetDeclLength(list);
+	const D3DVERTEXELEMENT9 *const weights = find_element(list, D3DDECLUSAGE_BLENDWEIGHT, 0), *const indices = find_element(list, D3DDECLUSAGE_BLENDINDICES, 0);
+	const UINT weighted = (weights && weights->Type <= D3DDECLTYPE_FLOAT4 ? weights->Type + 1u : 0) + (indices ? 1 : 0);
+	if (indices)
+		fvf |= indices->Type == D3DDECLTYPE_UBYTE4 ? D3DFVF_LASTBETA_UBYTE4 : D3DFVF_LASTBETA_D3DCOLOR;
+	for (UINT index = 0; index < count; ++index) {
+		const D3DVERTEXELEMENT9 *const own = &list[index];
+		switch (own->Usage) {
+		case D3DDECLUSAGE_POSITION:
+			if (own->Type != D3DDECLTYPE_FLOAT3)
+				return D3DERR_INVALIDCALL;
+			fvf |= weighted ? D3DFVF_XYZB1 + 2 * (weighted - 1) : D3DFVF_XYZ;
+			break;
+		case D3DDECLUSAGE_POSITIONT: fvf |= D3DFVF_XYZRHW; break;
+		case D3DDECLUSAGE_BLENDWEIGHT:
+		case D3DDECLUSAGE_BLENDINDICES: break;
+		case D3DDECLUSAGE_NORMAL: fvf |= D3DFVF_NORMAL; break;
+		case D3DDECLUSAGE_PSIZE: fvf |= D3DFVF_PSIZE; break;
+		case D3DDECLUSAGE_COLOR: fvf |= own->UsageIndex ? D3DFVF_SPECULAR : D3DFVF_DIFFUSE; break;
+		case D3DDECLUSAGE_TEXCOORD:
+			if (own->UsageIndex > 7 || own->Type > D3DDECLTYPE_FLOAT4)
+				return D3DERR_INVALIDCALL;
+			fvf = (fvf & ~(DWORD)D3DFVF_TEXCOUNT_MASK) | MAX((fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT, own->UsageIndex + 1u) << D3DFVF_TEXCOUNT_SHIFT |
+				(DWORD)coordinates[own->Type] << (16 + 2 * own->UsageIndex);
+			break;
+		default: return D3DERR_INVALIDCALL;
+		}
+	}
+	if (count >= MAX_FVF_DECL_SIZE || FAILED(D3DXDeclaratorFromFVF(fvf, again)) || D3DXGetDeclLength(again) != count || memcmp(again, list, count * sizeof *list))
+		return D3DERR_INVALIDCALL;
+	*out = fvf;
+	return D3D_OK;
+}
