@@ -232,3 +232,97 @@ static int try_defaults(void)
 
 static const CATID category = {0x178fc163, 0xf585, 0x4e24, {0x9c, 0x13, 0x4b, 0xb7, 0xfa, 0xf8, 0x01, 0x46}};
 static const CLSID member = {0x178fc164, 0xf585, 0x4e24, {0x9c, 0x13, 0x4b, 0xb7, 0xfa, 0xf8, 0x01, 0x46}};
+
+static int try_categories(void)
+{
+	ICatRegister *registrar;
+	ICatInformation *information;
+	IEnumGUID *classes;
+	CATEGORYINFO info = {category, 0x409, L"Raven things"};
+	CATID wanted = category;
+	CLSID found;
+	WCHAR *text;
+	ULONG given;
+	if (CoCreateInstance(&CLSID_StdComponentCategoriesMgr, NULL, CLSCTX_INPROC, &IID_ICatRegister, (void **)&registrar) ||
+		ICatRegister_QueryInterface(registrar, &IID_ICatInformation, (void **)&information))
+		return 150;
+	if (ICatInformation_GetCategoryDesc(information, &category, 0x409, &text) != CAT_E_CATIDNOEXIST || ICatRegister_RegisterCategories(registrar, 1, &info) ||
+		ICatInformation_GetCategoryDesc(information, &category, 0x410, &text) || lstrcmpW(text, L"Raven things"))
+		return 151;
+	if (ICatInformation_IsClassOfCategories(information, &member, 1, &wanted, ~0U, NULL) != S_FALSE || ICatRegister_RegisterClassImplCategories(registrar, &member, 1, &wanted) ||
+		ICatInformation_IsClassOfCategories(information, &member, 1, &wanted, ~0U, NULL))
+		return 152;
+	if (ICatInformation_EnumClassesOfCategories(information, 1, &wanted, ~0U, NULL, &classes) || IEnumGUID_Next(classes, 1, &found, &given) || !IsEqualCLSID(&found, &member) ||
+		IEnumGUID_Next(classes, 1, &found, &given) != S_FALSE)
+		return 153;
+	return ICatRegister_UnRegisterClassImplCategories(registrar, &member, 1, &wanted) || ICatInformation_IsClassOfCategories(information, &member, 1, &wanted, ~0U, NULL) != S_FALSE ||
+		ICatRegister_UnRegisterCategories(registrar, 1, &wanted) || ICatInformation_GetCategoryDesc(information, &category, 0x409, &text) != CAT_E_CATIDNOEXIST ? 154 : 0;
+}
+
+/* ---- the desktop ---- */
+
+static int try_desktop(void)
+{
+	IVirtualDesktopManager *desktops;
+	IDesktopWallpaper *wallpaper;
+	const HWND window = CreateWindowExW(0, L"Static", L"", WS_OVERLAPPED, 0, 0, 50, 50, NULL, NULL, NULL, NULL);
+	WINBOOL current = FALSE;
+	GUID desktop;
+	WCHAR *monitor;
+	RECT place;
+	UINT count = 0;
+	if (CoCreateInstance(&CLSID_VirtualDesktopManager, NULL, CLSCTX_INPROC, &IID_IVirtualDesktopManager, (void **)&desktops) ||
+		IVirtualDesktopManager_IsWindowOnCurrentVirtualDesktop(desktops, window, &current) || !current || IVirtualDesktopManager_GetWindowDesktopId(desktops, window, &desktop) ||
+		IsEqualGUID(&desktop, &GUID_NULL) || IVirtualDesktopManager_MoveWindowToDesktop(desktops, window, &desktop))
+		return 160;
+	if (CoCreateInstance(&CLSID_DesktopWallpaper, NULL, CLSCTX_ALL, &IID_IDesktopWallpaper, (void **)&wallpaper) ||
+		IDesktopWallpaper_GetMonitorDevicePathCount(wallpaper, &count) || !count || IDesktopWallpaper_GetMonitorDevicePathAt(wallpaper, 0, &monitor) ||
+		IDesktopWallpaper_GetMonitorRECT(wallpaper, monitor, &place) || place.right <= place.left)
+		return 161;
+	return 0;
+}
+
+/* ---- property values ---- */
+
+/* The memory for values is an object of C++, whose methods take it in a register where programs are 32 bits wide. */
+#ifdef __i386__
+#define METHOD __attribute__((thiscall))
+#else
+#define METHOD
+#endif
+
+static void *METHOD give(void *self, ULONG size) { return CoTaskMemAlloc(size); }
+static void METHOD take(void *self, void *memory) { CoTaskMemFree(memory); }
+
+BOOLEAN WINAPI StgConvertPropertyToVariant(const SERIALIZEDPROPERTYVALUE *property, USHORT page, PROPVARIANT *value, void *memory);
+
+static int try_values(void)
+{
+	PROPVARIANT value = {0}, copy = {0}, back = {0};
+	void *const methods[] = {(void *)give, (void *)take}, *const memory = (void *)methods;
+	SERIALIZEDPROPERTYVALUE *stored;
+	ULONG size = 0;
+	value.vt = VT_VECTOR | VT_LPWSTR;
+	value.calpwstr.cElems = 2;
+	value.calpwstr.pElems = CoTaskMemAlloc(2 * sizeof(WCHAR *));
+	SHStrDupW(L"one", &value.calpwstr.pElems[0]);
+	SHStrDupW(L"second", &value.calpwstr.pElems[1]);
+	if (PropVariantCopy(&copy, &value) || copy.calpwstr.pElems == value.calpwstr.pElems || lstrcmpW(copy.calpwstr.pElems[1], L"second"))
+		return 170;
+	StgConvertVariantToProperty(&value, CP_WINUNICODE, NULL, &size, 2, FALSE, NULL);
+	/* The kind, the count, and two texts with their lengths, each filled to four bytes. */
+	if (size != 4 + 4 + 4 + 8 + 4 + 16)
+		return 171;
+	stored = CoTaskMemAlloc(size);
+	if (!StgConvertVariantToProperty(&value, CP_WINUNICODE, stored, &size, 2, FALSE, NULL) || stored->dwType != (VT_VECTOR | VT_LPWSTR))
+		return 172;
+	StgConvertPropertyToVariant(stored, CP_WINUNICODE, &back, (void *)&memory);
+	if (back.vt != value.vt || back.calpwstr.cElems != 2 || lstrcmpW(back.calpwstr.pElems[0], L"one"))
+		return 173;
+	if (PropVariantClear(&value) || value.vt || PropVariantClear(&copy) || copy.vt)
+		return 174;
+	value.vt = 0x7ff;
+	return PropVariantClear(&value) == STG_E_INVALIDPARAMETER ? 0 : 175;
+}
+
+/* ---- the table of running objects ---- */
