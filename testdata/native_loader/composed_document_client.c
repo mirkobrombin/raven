@@ -73,3 +73,32 @@ static LRESULT CALLBACK procedure(HWND handle, UINT message, WPARAM wparam, LPAR
 #else
 #define ENTRY
 #endif
+
+ENTRY void raven_entry(void)
+{
+	const WNDCLASSW definition = {.lpfnWndProc = procedure, .hInstance = GetModuleHandleW(NULL), .hbrBackground = (HBRUSH)(COLOR_WINDOW + 1),
+		.lpszClassName = L"ComposedDocument"};
+	ITfThreadMgr *manager;
+	ITfDocumentMgr *document;
+	ITfContext *context;
+	ITfSource *source;
+	TfClientId client;
+	TfEditCookie cookie;
+	DWORD listening;
+	MSG message;
+	silent = TRUE;
+	CHECK(SUCCEEDED(CoInitialize(NULL)) && RegisterClassW(&definition));
+	CHECK(CoCreateInstance(&CLSID_TF_ThreadMgr, NULL, CLSCTX_INPROC_SERVER, &IID_ITfThreadMgr, (void **)&manager) == S_OK);
+	CHECK(CALL(manager, Activate, &client) == S_OK && CALL(manager, CreateDocumentMgr, &document) == S_OK);
+	CHECK(CALL(document, CreateContext, client, 0, (IUnknown *)&store, &context, &cookie) == S_OK && CALL(document, Push, context) == S_OK);
+	CHECK(CALL(context, QueryInterface, &IID_ITfSource, (void **)&source) == S_OK);
+	CHECK(CALL(source, AdviseSink, &IID_ITfTextEditSink, (IUnknown *)&edit_sink, &listening) == S_OK);
+	window = CreateWindowExW(0, definition.lpszClassName, L"Document", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 500, 300, NULL, NULL, definition.hInstance, NULL);
+	CHECK(window && CALL(manager, SetFocus, document) == S_OK);
+	SetFocus(window);
+	while (GetMessageW(&message, NULL, 0, 0) > 0) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	ExitProcess(0);
+}
