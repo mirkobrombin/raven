@@ -249,3 +249,85 @@ static HRESULT STDMETHODCALLTYPE progress_title(IProgressDialog *face, PCWSTR ti
 {
 	return keep(SELF(face), SELF(face)->title, ARRAYSIZE(SELF(face)->title), title);
 }
+
+/* Windows shows no animation either since Vista. */
+static HRESULT STDMETHODCALLTYPE progress_animation(IProgressDialog *face, HINSTANCE module, UINT identifier) { return S_OK; }
+static WINBOOL STDMETHODCALLTYPE progress_cancelled(IProgressDialog *face) { return SELF(face)->cancelled; }
+
+static HRESULT STDMETHODCALLTYPE progress_set_wide(IProgressDialog *face, ULONGLONG done, ULONGLONG total)
+{
+	Progress *const self = SELF(face);
+	AcquireSRWLockExclusive(&self->lock);
+	self->done = done;
+	self->total = total;
+	ReleaseSRWLockExclusive(&self->lock);
+	refresh(self);
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE progress_set(IProgressDialog *face, DWORD done, DWORD total) { return progress_set_wide(face, done, total); }
+
+static HRESULT STDMETHODCALLTYPE progress_line(IProgressDialog *face, DWORD line, PCWSTR text, WINBOOL compact, LPCVOID reserved)
+{
+	Progress *const self = SELF(face);
+	if (line < 1 || line > LINES)
+		return E_INVALIDARG;
+	/* The last line is the window's own when it tells the time. */
+	if (line == LINES && (self->flags & PROGDLG_AUTOTIME))
+		return S_OK;
+	self->compact[line - 1] = compact;
+	return keep(self, self->lines[line - 1], MAX_PATH, text);
+}
+
+static HRESULT STDMETHODCALLTYPE progress_refusal(IProgressDialog *face, PCWSTR text, LPCVOID reserved)
+{
+	return keep(SELF(face), SELF(face)->refusal, MAX_PATH, text);
+}
+
+static HRESULT STDMETHODCALLTYPE progress_timer(IProgressDialog *face, DWORD action, LPCVOID reserved)
+{
+	Progress *const self = SELF(face);
+	const ULONGLONG now = GetTickCount64();
+	AcquireSRWLockExclusive(&self->lock);
+	if (action == PDTIMER_RESET) {
+		self->started = now;
+		self->paused = self->waited = 0;
+	} else if (action == PDTIMER_PAUSE && !self->paused) {
+		self->paused = now;
+	} else if (action == PDTIMER_RESUME && self->paused) {
+		self->waited += now - self->paused;
+		self->paused = 0;
+	}
+	ReleaseSRWLockExclusive(&self->lock);
+	return action >= PDTIMER_RESET && action <= PDTIMER_RESUME ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE place_window(IOleWindow *face, HWND *window)
+{
+	if (!window)
+		return E_POINTER;
+	*window = SELF(face)->window;
+	return *window ? S_OK : E_FAIL;
+}
+
+static HRESULT STDMETHODCALLTYPE place_help(IOleWindow *face, WINBOOL enter) { return E_NOTIMPL; }
+
+/* The header leaves the methods of IUnknown out of this table. */
+static const struct {
+	void *unknown[3];
+	IProgressDialogVtbl own;
+} progress_methods = {{UNKNOWN_METHODS}, {progress_start, progress_stop, progress_title, progress_animation,
+	progress_cancelled, progress_set, progress_set_wide, progress_line, progress_refusal, progress_timer}};
+static const IOleWindowVtbl place_methods = {UNKNOWN_METHODS, place_window, place_help};
+static const FaceEntry progress_faces[] = {FACE(Progress, face, IID_IProgressDialog, progress_methods),
+	FACE(Progress, place, IID_IOleWindow, place_methods), NO_FACE};
+
+static void progress_end(Object *object)
+{
+	progress_stop((IProgressDialog *)&((Progress *)object)->face);
+}
+
+HRESULT raven_make_progress_dialog(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(Progress), progress_faces, progress_end), iid, out);
+}
