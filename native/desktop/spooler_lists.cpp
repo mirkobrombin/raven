@@ -477,3 +477,72 @@ bool known(ApiCall &call)
 	call.fail(error_invalid_handle);
 	return false;
 }
+
+void register_forms(ApiRegistry &registry, const std::shared_ptr<Forms> &forms, bool wide)
+{
+	const std::string letter = wide ? "W" : "A";
+	// EnumForms(printer, level, buffer, size, needed, count) and GetForm(printer, name, level, buffer, size, needed).
+	registry.add("EnumForms" + letter, 6, [forms, wide](ApiCall &call) {
+		if (!known(call))
+			return;
+		list(call, wide, 1, [&](SpoolerRecords &records, uint32_t level) {
+			const auto all = level == 1 ? forms->all() : std::vector<Form>();
+			for (const auto &form : all)
+				add_form(records, form);
+			return uint32_t(all.size());
+		});
+	});
+	registry.add("GetForm" + letter, 6, [forms, wide](ApiCall &call) {
+		if (!known(call))
+			return;
+		const auto form = forms->find(text_of(call, call[1], wide));
+		if (!form || call.u32(2) != 1) {
+			call.fail(form ? error_invalid_level : error_invalid_form);
+			return;
+		}
+		SpoolerRecords records(call, wide);
+		add_form(records, *form);
+		records.store(call[3], call.u32(4), call[5]);
+	});
+	registry.add("AddForm" + letter, 3, [forms, wide](ApiCall &call) {
+		if (!known(call))
+			return;
+		const auto name = call[2] ? text_of(call, call.load_pointer(call[2] + call.pointer_width()), wide) : std::u16string();
+		if (call.u32(1) != 1 || name.empty()) {
+			call.fail(call.u32(1) != 1 ? error_invalid_level : error_invalid_form);
+			return;
+		}
+		const auto places = places_at(call, call[2]);
+		if (forms->find(name))
+			call.fail(error_file_exists);
+		else if (!fits(places))
+			call.fail(error_invalid_parameter);
+		else if (forms->keep(name, places))
+			call.ret(1);
+		else
+			call.fail(error_access_denied);
+	});
+	registry.add("SetForm" + letter, 4, [forms, wide](ApiCall &call) {
+		if (!known(call))
+			return;
+		const auto name = text_of(call, call[1], wide);
+		const auto form = forms->find(name);
+		if (!form || form->flags || !call[3] || !fits(places_at(call, call[3])))
+			call.fail(!form ? error_invalid_form : error_invalid_parameter);
+		else if (forms->keep(from_utf8(form->name), places_at(call, call[3])))
+			call.ret(1);
+		else
+			call.fail(error_access_denied);
+	});
+	registry.add("DeleteForm" + letter, 2, [forms, wide](ApiCall &call) {
+		if (!known(call))
+			return;
+		const auto form = forms->find(text_of(call, call[1], wide));
+		if (form && form->flags)
+			call.fail(error_invalid_parameter);
+		else if (form && forms->drop(from_utf8(form->name)))
+			call.ret(1);
+		else
+			call.fail(error_invalid_form);
+	});
+}
