@@ -91,3 +91,19 @@ bool share_file(int descriptor, FileUse use, FileUse others, int &holder)
 		::nanosleep(&pause, nullptr);
 	}
 }
+
+bool file_refuses(const std::filesystem::path &host, FileUse use)
+{
+	struct stat about{};
+	if (::lstat(host.c_str(), &about) || !S_ISREG(about.st_mode))
+		return false;
+	const int descriptor = ::open(host.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (descriptor < 0)
+		return false;
+	const bool uses[kinds] = {use.read, use.write, use.remove}, refuses[kinds] = {};
+	const bool refused = conflicts(descriptor, uses, refuses);
+	::close(descriptor);
+	return refused;
+}
+
+}
