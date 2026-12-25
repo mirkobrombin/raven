@@ -180,3 +180,41 @@ static HRESULT call_method(IWebBrowser2 *iface, DISPID member, DISPPARAMS *param
 	}
 	return DISP_E_MEMBERNOTFOUND;
 }
+
+HRESULT member_call(browser *control, DISPID member, WORD flags, DISPPARAMS *parameters, VARIANT *result, UINT *argument)
+{
+	IWebBrowser2 *iface = &control->IWebBrowser2_iface;
+	const BYTE *functions = (const BYTE *)iface->lpVtbl;
+	if (result)
+		VariantInit(result);
+	for (UINT i = 0; i < ARRAYSIZE(properties); i++) {
+		if (properties[i].id != member)
+			continue;
+		if (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) {
+			if (!properties[i].put || parameters->cArgs != 1)
+				return properties[i].put ? DISP_E_BADPARAMCOUNT : DISP_E_MEMBERNOTFOUND;
+			return put_property(iface, properties[i].type, *(void *const *)(functions + properties[i].put), &parameters->rgvarg[0]);
+		}
+		if (parameters->cArgs)
+			return DISP_E_BADPARAMCOUNT;
+		VARIANT value;
+		VariantInit(&value);
+		V_I8(&value) = 0;
+		const HRESULT status = (*(const getter *)(functions + properties[i].get))(iface, &V_I8(&value));
+		if (FAILED(status))
+			return status;
+		V_VT(&value) = properties[i].type;
+		if (result)
+			*result = value;
+		else
+			VariantClear(&value);
+		return S_OK;
+	}
+	for (UINT i = 0; i < ARRAYSIZE(methods); i++)
+		if (methods[i].id == member) {
+			if (parameters->cArgs < methods[i].least || parameters->cArgs > methods[i].most)
+				return DISP_E_BADPARAMCOUNT;
+			return call_method(iface, member, parameters, result);
+		}
+	return DISP_E_MEMBERNOTFOUND;
+}
