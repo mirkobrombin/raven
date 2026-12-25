@@ -458,3 +458,73 @@ static void values(ITfCompartmentMgr *manager, const char *name)
 	CALL(open, Release);
 	CALL(place, Release);
 }
+
+static void categories(void)
+{
+	ITfCategoryMgr *manager = NULL;
+	GUID back;
+	TfGuidAtom first = 0, second = 0;
+	BOOL equal = 9;
+	DWORD number = 9;
+	IEnumGUID *all = NULL;
+	HRESULT result = CoCreateInstance(&CLSID_TF_CategoryMgr, NULL, CLSCTX_INPROC_SERVER, &IID_ITfCategoryMgr, (void **)&manager);
+	note("categories %x", result);
+	result = CALL(manager, RegisterGUID, &own_value, &first);
+	note(" | %x %d", result, first != 0);
+	result = CALL(manager, RegisterGUID, &own_value, &second);
+	note(" %x %d", result, first == second);
+	result = CALL(manager, GetGUID, first, &back);
+	note(" | %x %d", result, !!IsEqualGUID(&back, &own_value));
+	result = CALL(manager, GetGUID, 0xdead, &back);
+	note(" | %x %d", result, !!IsEqualGUID(&back, &nothing));
+	result = CALL(manager, IsEqualTfGuidAtom, first, &own_value, &equal);
+	note(" | %x %d", result, equal);
+	result = CALL(manager, GetGUIDDWORD, &own_value, &number);
+	note(" | %x %d", result, number);
+	result = CALL(manager, EnumItemsInCategory, &own_value, &all);
+	note(" | %x\n", result);
+	if (all)
+		CALL(all, Release);
+	CALL(manager, Release);
+}
+
+static void profiles(void)
+{
+	ITfInputProcessorProfiles *own = NULL;
+	ITfInputProcessorProfileMgr *manager = NULL;
+	IEnumGUID *all = NULL;
+	IEnumTfLanguageProfiles *of_language = NULL;
+	IEnumTfInputProcessorProfiles *every = NULL;
+	TF_INPUTPROCESSORPROFILE active = {0};
+	LANGID language = 0, *languages = NULL;
+	ULONG count = 0;
+	CLSID class;
+	GUID profile;
+	HRESULT result = CoCreateInstance(&CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_INPROC_SERVER, &IID_ITfInputProcessorProfiles, (void **)&own);
+	note("profiles %x", result);
+	result = CALL(own, GetCurrentLanguage, &language);
+	note(" | %x %d", result, language == LOWORD(GetKeyboardLayout(0)));
+	result = CALL(own, GetLanguageList, &languages, &count);
+	note(" | %x %d", result, count > 0 && languages);
+	CoTaskMemFree(languages);
+	result = CALL(own, EnumInputProcessorInfo, &all);
+	note(" | %x", result);
+	if (all)
+		CALL(all, Release);
+	result = CALL(own, EnumLanguageProfiles, language, &of_language);
+	note(" | %x", result);
+	if (of_language)
+		CALL(of_language, Release);
+	result = CALL(own, GetDefaultLanguageProfile, language, &GUID_TFCAT_TIP_KEYBOARD, &class, &profile);
+	note(" | %x %d", result, !!IsEqualGUID(&class, &nothing));
+	result = CALL(own, QueryInterface, &IID_ITfInputProcessorProfileMgr, (void **)&manager);
+	note(" | %x", result);
+	result = CALL(manager, GetActiveProfile, &GUID_TFCAT_TIP_KEYBOARD, &active);
+	note(" | %x %d %d %d", result, active.dwProfileType, active.langid == language, active.dwFlags);
+	result = CALL(manager, EnumProfiles, 0, &every);
+	note(" | %x\n", result);
+	if (every)
+		CALL(every, Release);
+	CALL(manager, Release);
+	CALL(own, Release);
+}
