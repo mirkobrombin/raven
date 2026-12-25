@@ -29,4 +29,31 @@ void NativeRegistry::register_network_classes(const value_store &store)
 	save();
 }
 
+// What the scripting side of the management instrumentation registers, and the name winmgmts its monikers begin with.
+void NativeRegistry::register_management_classes(const value_store &store)
+{
+	if (holds(u"HKEY_CLASSES_ROOT\\WbemScripting.SWbemLocator\\CLSID"))
+		return;
+	seeding = true;
+	static constexpr std::pair<const char16_t *, const char16_t *> classes[] = {{u"WbemScripting.SWbemLocator", u"{76A64158-CB41-11D1-8B02-00600806D9B6}"},
+		{u"WbemScripting.SWbemNamedValueSet", u"{9AED384E-CE8B-11D1-8B05-00600806D9B6}"}, {u"WbemScripting.SWbemObjectPath", u"{5791BC26-CE9C-11D1-97BF-0000F81E849C}"},
+		{u"WbemScripting.SWbemLastError", u"{C2FEEEAC-CFCD-11D1-8B05-00600806D9B6}"}, {u"WbemScripting.SWbemSink", u"{75718C9A-F029-11D1-A1AC-00C04FB6C223}"},
+		{u"WbemScripting.SWbemDateTime", u"{47DFBE54-CF76-11D3-B38F-00105A1F473A}"}, {u"WbemScripting.SWbemRefresher", u"{D269BF5C-D9C1-11D3-B38F-00105A1F473A}"},
+		{u"WINMGMTS", u"{172BDDF8-CEEA-11D1-8B05-00600806D9B6}"}};
+	for (const auto &[name, clsid] : classes) {
+		for (const std::u16string view : {u"", u"Wow6432Node\\"}) {
+			const auto path = view + u"CLSID\\" + clsid;
+			describe(store, path, {{u"", name}});
+			describe(store, path + u"\\InprocServer32", {{u"", view.empty() ? u"C:\\Windows\\System32\\wbemdisp.dll" : u"C:\\Windows\\SysWOW64\\wbemdisp.dll"},
+				{u"ThreadingModel", u"Apartment"}});
+			describe(store, path + u"\\ProgID", {{u"", std::u16string(name) + u".1"}});
+			describe(store, path + u"\\VersionIndependentProgID", {{u"", name}});
+		}
+		for (const std::u16string version : {u"", u".1"})
+			describe(store, name + version + u"\\CLSID", {{u"", clsid}});
+	}
+	seeding = false;
+	save();
+}
+
 }

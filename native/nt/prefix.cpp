@@ -1,6 +1,7 @@
 #include "prefix.h"
 #include "apps.h"
 #include "system_exports.h"
+#include "system_files.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -57,6 +58,8 @@ void NativePrefix::place_runtime_components(const std::filesystem::path &runtime
 			if (std::filesystem::is_regular_file(from, error))
 				std::filesystem::copy_file(from, windows / folder / name, std::filesystem::copy_options::update_existing, error);
 		}
+	// The libraries the runtime answers for itself stand there as files too.
+	place_system_files(directory);
 	// The Windows Runtime metadata stands in each system directory's WinMetadata folder, where the type resolution of the Windows Runtime
 	// looks for it.
 	for (const auto folder : {"system32", "syswow64"}) {
