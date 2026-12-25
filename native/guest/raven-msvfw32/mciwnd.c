@@ -246,6 +246,94 @@ static void add_button(const mci_view *view, int picture, int command)
 	button.fsState = TBSTATE_ENABLED;
 	SendMessageW(view->buttons, TB_ADDBUTTONSW, 1, (LPARAM)&button);
 }
+
+/* comctl32 is loaded when a window has a bar, so that programs that only draw films do without it. */
+static BOOL load_controls(void)
+{
+	const HMODULE library = LoadLibraryW(L"comctl32.dll");
+	BOOL (WINAPI *begin)(const INITCOMMONCONTROLSEX *) = library ? (void *)GetProcAddress(library, "InitCommonControlsEx") : NULL;
+	const INITCOMMONCONTROLSEX classes = {sizeof(classes), ICC_BAR_CLASSES};
+	return begin && begin(&classes);
+}
+
+static void show_bar(mci_view *view)
+{
+	const DWORD style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+	const HINSTANCE module = (HINSTANCE)GetWindowLongPtrW(view->window, GWLP_HINSTANCE);
+	TBADDBITMAP pictures;
+	if (styles_of(view) & MCIWNDF_NOPLAYBAR)
+	{
+		if (view->buttons)
+		{
+			DestroyWindow(view->slider);
+			DestroyWindow(view->buttons);
+			DeleteObject(view->pictures);
+			view->slider = view->buttons = NULL;
+			view->pictures = NULL;
+		}
+		return;
+	}
+	if (!view->buttons)
+	{
+		if (!load_controls())
+			return;
+		view->buttons = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL, style | TBSTYLE_TOOLTIPS | CCS_NOPARENTALIGN | CCS_NORESIZE | CCS_TOP, 0, 0, 0, 0, view->window, (HMENU)BAR_ID, module, NULL);
+		if (!view->buttons)
+			return;
+		view->pictures = make_pictures(view->window);
+		SendMessageW(view->buttons, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+		SendMessageW(view->buttons, TB_SETBITMAPSIZE, 0, MAKELPARAM(16, 16));
+		SendMessageW(view->buttons, TB_SETBUTTONSIZE, 0, MAKELPARAM(BUTTON_WIDTH, 22));
+		pictures.hInst = NULL;
+		pictures.nID = (UINT_PTR)view->pictures;
+		SendMessageW(view->buttons, TB_ADDBITMAP, 4, (LPARAM)&pictures);
+		view->slider = CreateWindowExW(0, TRACKBAR_CLASSW, NULL, style, 0, 0, 0, 0, view->window, NULL, module, NULL);
+		SetWindowPos(view->slider, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+	}
+	while (SendMessageW(view->buttons, TB_DELETEBUTTON, 0, 0))
+		;
+	add_button(view, 0, COMMAND_PLAY);
+	if (!(styles_of(view) & MCIWNDF_NOMENU))
+		add_button(view, 2, COMMAND_MENU);
+	if (styles_of(view) & MCIWNDF_RECORD)
+		add_button(view, 3, COMMAND_RECORD);
+}
+
+static void set_range(const mci_view *view)
+{
+	const DWORD first = start_of(view);
+	if (!view->slider)
+		return;
+	SendMessageW(view->slider, TBM_SETRANGEMIN, FALSE, first);
+	SendMessageW(view->slider, TBM_SETRANGEMAX, TRUE, first + status(view, MCI_STATUS_LENGTH, 0, 0));
+	SendMessageW(view->slider, TBM_SETPOS, TRUE, position_of(view));
+}
+
+/* The name of the file, the position and what the device does, whichever the window is to show. */
+static void set_title(const mci_view *view)
+{
+	const DWORD style = styles_of(view);
+	WCHAR title[MAX_PATH + 100], position[60] = L"", mode[60] = L"";
+	const WCHAR *name = view->name;
+	if (!(style & MCIWNDF_SHOWALL))
+		return;
+	if (!view->device)
+	{
+		SetWindowTextW(view->window, L"No Device");
+		return;
+	}
+	for (const WCHAR *at = name; *at; ++at)
+		if (*at == L'\\' || *at == L'/')
+			name = at + 1;
+	if (style & MCIWNDF_SHOWPOS)
+		say(view, L"status position", position, ARRAYSIZE(position));
+	if (style & MCIWNDF_SHOWMODE)
+		say(view, L"status mode", mode, ARRAYSIZE(mode));
+	lstrcpynW(title, style & MCIWNDF_SHOWNAME ? name : L"", MAX_PATH);
+	if (style & (MCIWNDF_SHOWPOS | MCIWNDF_SHOWMODE))
+		wsprintfW(title + lstrlenW(title), L" (%s%s%s)", position, *position && *mode ? L" - " : L"", mode);
+	SetWindowTextW(view->window, title);
+}
 		else
 			*(char *)text = 0;
 	}
