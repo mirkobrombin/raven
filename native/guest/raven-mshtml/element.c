@@ -818,3 +818,91 @@ static int border_of(node *one, const char *side)
 
 /* The element that stands for the window: its sizes are those of the view, and its scrolling is the view's. */
 static BOOL is_viewport(const node *one) { return is_tag(one, one->page->quirks ? L"body" : L"html"); }
+
+static HRESULT client(object *self, VARIANT *out, int side)
+{
+	node *const one = of(self);
+	RECT box = {0};
+	if (is_viewport(one) && side >= 2) {
+		update_layout(one->page);
+		return give_number(out, side == 2 ? one->page->laid_width : one->page->laid_height);
+	}
+	if (!element_box(one, FALSE, &box))
+		return give_number(out, 0);
+	switch (side) {
+	case 0: return give_number(out, border_of(one, "border-left-width"));
+	case 1: return give_number(out, border_of(one, "border-top-width"));
+	case 2: return give_number(out, box.right - box.left - border_of(one, "border-left-width") - border_of(one, "border-right-width"));
+	default: return give_number(out, box.bottom - box.top - border_of(one, "border-top-width") - border_of(one, "border-bottom-width"));
+	}
+}
+
+static HRESULT client_left(object *self, VARIANT *out) { return client(self, out, 0); }
+static HRESULT client_top(object *self, VARIANT *out) { return client(self, out, 1); }
+static HRESULT client_width(object *self, VARIANT *out) { return client(self, out, 2); }
+static HRESULT client_height(object *self, VARIANT *out) { return client(self, out, 3); }
+
+static HRESULT scroll_width(object *self, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	if (!is_viewport(of(self)) && !is_tag(of(self), L"body"))
+		return client(self, out, 2);
+	update_layout(page);
+	return give_number(out, page->extent.cx > page->laid_width ? page->extent.cx : page->laid_width);
+}
+
+static HRESULT scroll_height(object *self, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	if (!is_viewport(of(self)) && !is_tag(of(self), L"body"))
+		return client(self, out, 3);
+	update_layout(page);
+	return give_number(out, page->extent.cy > page->laid_height ? page->extent.cy : page->laid_height);
+}
+
+static HRESULT scroll_left(object *self, VARIANT *out) { return give_number(out, is_viewport(of(self)) ? of(self)->page->scroll_x : 0); }
+static HRESULT scroll_top(object *self, VARIANT *out) { return give_number(out, is_viewport(of(self)) ? of(self)->page->scroll_y : 0); }
+
+static HRESULT put_scroll_left(object *self, VARIANT *value)
+{
+	if (is_viewport(of(self)))
+		scroll_view_to(of(self)->page, number_of(value, 0), of(self)->page->scroll_y);
+	return S_OK;
+}
+
+static HRESULT put_scroll_top(object *self, VARIANT *value)
+{
+	if (is_viewport(of(self)))
+		scroll_view_to(of(self)->page, of(self)->page->scroll_x, number_of(value, 0));
+	return S_OK;
+}
+
+static HRESULT scroll_here(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	scroll_into_view(of(self), is_missing(args, count, 0) || flag_of(args));
+	return S_OK;
+}
+
+typedef struct {
+	object base;
+	RECT box;
+} rectangle;
+
+static HRESULT box_left(object *self, VARIANT *out) { return give_number(out, ((rectangle *)self)->box.left); }
+static HRESULT box_top(object *self, VARIANT *out) { return give_number(out, ((rectangle *)self)->box.top); }
+static HRESULT box_right(object *self, VARIANT *out) { return give_number(out, ((rectangle *)self)->box.right); }
+static HRESULT box_bottom(object *self, VARIANT *out) { return give_number(out, ((rectangle *)self)->box.bottom); }
+static HRESULT box_width(object *self, VARIANT *out) { return give_number(out, ((rectangle *)self)->box.right - ((rectangle *)self)->box.left); }
+static HRESULT box_height(object *self, VARIANT *out) { return give_number(out, ((rectangle *)self)->box.bottom - ((rectangle *)self)->box.top); }
+
+static const member rectangle_members[] = {
+	{L"left", box_left},
+	{L"top", box_top},
+	{L"right", box_right},
+	{L"bottom", box_bottom},
+	{L"width", box_width},
+	{L"height", box_height},
+	{0}};
+static const face *const rectangle_faces[] = {&face_IHTMLRect, &face_IHTMLRect2, NULL};
+static const member *const rectangle_tables[] = {rectangle_members, NULL};
+static class_info rectangle_class = {rectangle_faces, rectangle_tables};
