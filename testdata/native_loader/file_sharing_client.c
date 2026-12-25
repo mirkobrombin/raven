@@ -59,3 +59,82 @@ static void show_pairs(void)
 			CloseHandle(file);
 		}
 }
+
+static void show_changes(void)
+{
+	for (DWORD share = 0; share < 8; ++share) {
+		BOOL good;
+		fill(path);
+		DeleteFileW(other);
+		HANDLE file = open_as(path, GENERIC_READ, share, OPEN_EXISTING, 0);
+		note("shared %lu:", share);
+		SetLastError(0);
+		good = CopyFileW(path, other, FALSE);
+		note(" copy %d", good);
+		note(" %lu", GetLastError());
+		SetLastError(0);
+		good = CopyFileW(other, path, FALSE);
+		note(" onto %d", good);
+		note(" %lu", GetLastError());
+		note(" emptied %lu", try_open(path, GENERIC_WRITE, 7, TRUNCATE_EXISTING));
+		note(" %lu", size_of(path));
+		note(" anew %lu", try_open(path, GENERIC_WRITE, 7, CREATE_ALWAYS));
+		note(" %lu", size_of(path));
+		DeleteFileW(other);
+		SetLastError(0);
+		good = MoveFileW(path, other);
+		note(" moved %d", good);
+		note(" %lu", GetLastError());
+		if (good)
+			MoveFileW(other, path);
+		SetLastError(0);
+		good = SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+		note(" attributes %d", good);
+		SetLastError(0);
+		good = DeleteFileW(path);
+		note(" deleted %d", good);
+		note(" %lu", GetLastError());
+		note("\n");
+		CloseHandle(file);
+		note("after %d\n", GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
+	}
+	fill(path);
+}
+
+static void show_copies(void)
+{
+	HANDLE file = open_as(path, GENERIC_READ | GENERIC_WRITE, 0, OPEN_EXISTING, 0), copy = NULL;
+	OVERLAPPED place = {0};
+	DuplicateHandle(GetCurrentProcess(), file, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS);
+	CloseHandle(file);
+	note("held by a copy %lu\n", try_open(path, GENERIC_READ, 7, OPEN_EXISTING));
+	CloseHandle(copy);
+	note("let go %lu\n", try_open(path, GENERIC_READ, 7, OPEN_EXISTING));
+	/* A lock on all of the file, and its end, leave the sharing as it is. */
+	file = open_as(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING, 0);
+	BOOL good = LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &place);
+	note("lock %d", good);
+	note(" read %lu", try_open(path, GENERIC_READ, 7, OPEN_EXISTING));
+	note(" write %lu", try_open(path, GENERIC_WRITE, 7, OPEN_EXISTING));
+	good = UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &place);
+	note(" unlock %d", good);
+	note(" read %lu", try_open(path, GENERIC_READ, 7, OPEN_EXISTING));
+	note(" write %lu\n", try_open(path, GENERIC_WRITE, 7, OPEN_EXISTING));
+	SetLastError(0);
+	copy = ReOpenFile(file, GENERIC_READ, FILE_SHARE_READ, 0);
+	note("again %d", copy != INVALID_HANDLE_VALUE);
+	note(" %lu", GetLastError());
+	SetLastError(0);
+	copy = ReOpenFile(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
+	note(" sharing more %d", copy != INVALID_HANDLE_VALUE);
+	note(" %lu\n", GetLastError());
+	CloseHandle(copy);
+	CloseHandle(file);
+	/* A file that goes with its handle. */
+	file = open_as(path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_DELETE_ON_CLOSE);
+	note("goes when closed: read %lu", try_open(path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING));
+	note(" sharing that %lu", try_open(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, OPEN_EXISTING));
+	CloseHandle(file);
+	note(" then %d\n", GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
+	fill(path);
+}
