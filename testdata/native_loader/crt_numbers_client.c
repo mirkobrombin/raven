@@ -151,3 +151,23 @@ static __attribute__((noinline, optimize("no-omit-frame-pointer"))) void capture
 	note(" flags %x\n", (int)context.ContextFlags);
 	(void)frame;
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	older = (void *)GetProcAddress(LoadLibraryA("msvcrt.dll"), "vsprintf");
+	universal = (void *)GetProcAddress(LoadLibraryA("ucrtbase.dll"), "__stdio_common_vsprintf");
+	if (!older || !universal)
+		return 1;
+	written();
+	read_from("msvcrt.dll");
+	read_from("ucrtbase.dll");
+	dates("msvcrt.dll");
+	dates("ucrtbase.dll");
+	captured();
+	measured_end();
+	return 0;
+}
