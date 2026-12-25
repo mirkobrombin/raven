@@ -9364,8 +9364,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(media_components ${CMAKE_CURRENT_BINARY_DIR}/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/x86/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
-                    ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll
-                    ${CMAKE_CURRENT_BINARY_DIR}/resampledmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll)
+                    ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll ${acm_codecs}
+                    ${CMAKE_CURRENT_BINARY_DIR}/resampledmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/mp3dmod.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mp3dmod.dll)
                 add_custom_command(OUTPUT ${media_components}
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_DLLTOOL} -d ${media_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a
@@ -9383,14 +9384,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
                         ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${media_source}/mmdevapi32.def -lole32 -lwinmm -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll
-                        ${media_source}/msacm32.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32
+                        ${msacm_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -luser32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll
-                        ${media_source}/msacm32.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32
+                        ${msacm_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -luser32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/resampledmo.dll
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
-                    DEPENDS ${media_source}/avrt.c ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/msacm32.c ${media_source}/resampledmo.c
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mp3dmod.dll
+                        ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mp3dmod.dll
+                        ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
+                    DEPENDS ${layer3_object_sources} ${media_source}/avrt.c ${msacm_sources} ${msacm_source}/manager.h ${msacm_source}/driver.h ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/resampledmo.c
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                 add_custom_target(media_component ALL DEPENDS ${media_components})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components})
@@ -9442,6 +9447,34 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(acm_fixture${width} ALL DEPENDS ${acm_client} media_component)
                     add_test(NAME native_acm_x${width} COMMAND raven --run-process --execution=native ${acm_client})
                     set_tests_properties(native_acm_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # The manager's lists, the codecs' bits, drivers of a program's own and what is refused, as measured on Windows.
+                    set(audio_codecs_client ${CMAKE_CURRENT_BINARY_DIR}/audio-codecs${width}.exe)
+                    add_custom_command(OUTPUT ${audio_codecs_client}
+                        COMMAND ${media_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${media_entry},--no-insert-timestamp
+                            -o ${audio_codecs_client} ${LOADER_SOURCES}/audio_codecs_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmsacm32 -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/audio_codecs_client.c ${LOADER_SOURCES}/audio_codecs_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(audio_codecs_fixture${width} ALL DEPENDS ${audio_codecs_client} media_component)
+                    add_test(NAME native_audio_codecs_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${audio_codecs_client})
+                    set_tests_properties(native_audio_codecs_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    set(layer3_codec_client ${CMAKE_CURRENT_BINARY_DIR}/layer3-codec${width}.exe)
+                    add_custom_command(OUTPUT ${layer3_codec_client}
+                        COMMAND ${media_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${media_entry},--no-insert-timestamp
+                            "-DLAYER3_SOUNDS=\"${LOADER_SOURCES}/layer3_sounds.bin\"" -o ${layer3_codec_client} ${LOADER_SOURCES}/layer3_codec_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmsacm32 -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/layer3_codec_client.c ${LOADER_SOURCES}/layer3_codec_answers.inc ${LOADER_SOURCES}/layer3_sounds.bin ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(layer3_codec_fixture${width} ALL DEPENDS ${layer3_codec_client} media_component)
+                    add_test(NAME native_layer3_codec_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=30000 ${layer3_codec_client})
+                    set_tests_properties(native_layer3_codec_x${width} PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    set(layer3_object_client ${CMAKE_CURRENT_BINARY_DIR}/layer3-object${width}.exe)
+                    add_custom_command(OUTPUT ${layer3_object_client}
+                        COMMAND ${media_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${media_entry},--no-insert-timestamp
+                            "-DLAYER3_SOUNDS=\"${LOADER_SOURCES}/layer3_sounds.bin\"" -o ${layer3_object_client} ${LOADER_SOURCES}/layer3_object_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmsdmo -lole32 -luuid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/layer3_object_client.c ${LOADER_SOURCES}/layer3_object_answers.inc ${LOADER_SOURCES}/layer3_sounds.bin ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(layer3_object_fixture${width} ALL DEPENDS ${layer3_object_client} media_component)
+                    add_test(NAME native_layer3_object_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=30000 ${layer3_object_client})
+                    set_tests_properties(native_layer3_object_x${width} PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
                 endforeach()
                 # What mmdevapi.dll answers to calls out of order and arguments out of range. COM finds its class through raven-shell.dll,
                 # which comes with the controls, and a 32-bit program has no wave output for a stream to play through yet.
