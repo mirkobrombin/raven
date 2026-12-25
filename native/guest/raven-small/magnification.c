@@ -159,3 +159,100 @@ EXPORT WINBOOL WINAPI MagGetWindowSource(HWND window, RECT *source)
 	*source = self->source;
 	return TRUE;
 }
+
+EXPORT WINBOOL WINAPI MagSetWindowTransform(HWND window, PMAGTRANSFORM transform)
+{
+	lens *const self = lens_of(window);
+	if (!self || !transform)
+		return self ? refuse(ERROR_INVALID_PARAMETER) : FALSE;
+	self->transform = *transform;
+	return InvalidateRect(window, NULL, FALSE);
+}
+
+EXPORT WINBOOL WINAPI MagGetWindowTransform(HWND window, PMAGTRANSFORM transform)
+{
+	const lens *const self = lens_of(window);
+	if (!self || !transform)
+		return self ? refuse(ERROR_INVALID_PARAMETER) : FALSE;
+	*transform = self->transform;
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagSetColorEffect(HWND window, PMAGCOLOREFFECT colors)
+{
+	lens *const self = lens_of(window);
+	if (!self)
+		return FALSE;
+	self->colors = colors ? *colors : same_colors;
+	return InvalidateRect(window, NULL, FALSE);
+}
+
+EXPORT WINBOOL WINAPI MagGetColorEffect(HWND window, PMAGCOLOREFFECT colors)
+{
+	const lens *const self = lens_of(window);
+	if (!self || !colors)
+		return self ? refuse(ERROR_INVALID_PARAMETER) : FALSE;
+	*colors = self->colors;
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagSetWindowFilterList(HWND window, DWORD mode, int count, HWND *windows)
+{
+	lens *const self = lens_of(window);
+	if (!self)
+		return FALSE;
+	if (mode != EXCLUDE || count < 0 || count > WINDOWS_KEPT || (count && !windows))
+		return refuse(ERROR_INVALID_PARAMETER);
+	self->mode = mode;
+	self->count = count;
+	CopyMemory(self->windows, windows, count * sizeof *windows);
+	return TRUE;
+}
+
+EXPORT int WINAPI MagGetWindowFilterList(HWND window, DWORD *mode, int count, HWND *windows)
+{
+	const lens *const self = lens_of(window);
+	if (!self)
+		return -1;
+	if (mode)
+		*mode = self->mode;
+	if (windows && count > 0)
+		CopyMemory(windows, self->windows, (count < self->count ? count : self->count) * sizeof *windows);
+	return self->count;
+}
+
+/* Kept for the program that asks for it; the picture is drawn without it. */
+EXPORT WINBOOL WINAPI MagSetImageScalingCallback(HWND window, scaling callback)
+{
+	lens *const self = lens_of(window);
+	if (!self)
+		return FALSE;
+	self->callback = callback;
+	return TRUE;
+}
+
+EXPORT scaling WINAPI MagGetImageScalingCallback(HWND window)
+{
+	const lens *const self = lens_of(window);
+	return self ? self->callback : NULL;
+}
+
+EXPORT WINBOOL WINAPI MagSetFullscreenTransform(float level, int x, int y)
+{
+	if (level < 1 || level > 4096)
+		return refuse(ERROR_INVALID_PARAMETER);
+	screen.level = level;
+	screen.x = x;
+	screen.y = y;
+	return TRUE;
+}
+
+EXPORT WINBOOL WINAPI MagGetFullscreenTransform(float *level, int *x, int *y)
+{
+	if (!level || !x || !y)
+		return refuse(ERROR_INVALID_PARAMETER);
+	*level = screen.level;
+	*x = screen.x;
+	*y = screen.y;
+	return TRUE;
+}
