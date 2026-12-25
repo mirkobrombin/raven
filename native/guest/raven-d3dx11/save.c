@@ -81,3 +81,94 @@ static size_t dds_header(const texture *self, DWORD header[37])
 	header[35] = elements;
 	return 37 * sizeof *header;
 }
+
+static HRESULT save_dds(const texture *self, ID3D10Blob **out)
+{
+	DWORD header[37];
+	const size_t start = dds_header(self, header);
+	const UINT count = self->levels * self->elements;
+	picture *const parts = ALLOC(count * sizeof *parts);
+	size_t size = start;
+	HRESULT result = parts ? S_OK : E_OUTOFMEMORY;
+	for (UINT index = 0; SUCCEEDED(result) && index < count; ++index) {
+		result = texture_read(self, index / self->levels, index % self->levels, &parts[index]);
+		size += (size_t)parts[index].slice_pitch * parts[index].depth;
+	}
+	if (SUCCEEDED(result))
+		result = D3DCreateBlob(size, out);
+	if (SUCCEEDED(result)) {
+		BYTE *at = CALL(*out, GetBufferPointer);
+		memcpy(at, header, start);
+		at += start;
+		for (UINT index = 0; index < count; ++index) {
+			const size_t own = (size_t)parts[index].slice_pitch * parts[index].depth;
+			memcpy(at, parts[index].bits, own);
+			at += own;
+		}
+	}
+	for (UINT index = 0; parts && index < count; ++index)
+		FREE(parts[index].bits);
+	FREE(parts);
+	return result;
+}
+
+/* The pixels the system's codecs know by the names of the few formats saved so. */
+static const GUID *codec_pixels(DXGI_FORMAT format)
+{
+	switch (format) {
+	case DXGI_FORMAT_R32G32B32A32_FLOAT: return &GUID_WICPixelFormat128bppRGBAFloat;
+	case DXGI_FORMAT_R16G16B16A16_FLOAT: return &GUID_WICPixelFormat64bppRGBAHalf;
+	case DXGI_FORMAT_R8G8B8A8_UNORM: return &GUID_WICPixelFormat32bppRGBA;
+	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return DIRECT3D == 11 ? &GUID_WICPixelFormat32bppRGBA : NULL;
+	case DXGI_FORMAT_R16_UNORM: return &GUID_WICPixelFormat16bppGray;
+	default: return NULL;
+	}
+}
+
+static HRESULT encode(IWICImagingFactory *factory, const GUID *container, const GUID *pixels, const picture *from, IStream *stream)
+{
+	IWICBitmapEncoder *encoder = NULL;
+	IWICBitmapFrameEncode *frame = NULL;
+	IWICBitmap *bitmap = NULL;
+	IWICFormatConverter *converter = NULL;
+	WICPixelFormatGUID kept = *pixels;
+	HRESULT result = CALL(factory, CreateEncoder, container, NULL, &encoder);
+	if (SUCCEEDED(result))
+		result = CALL(encoder, Initialize, stream, WICBitmapEncoderNoCache);
+	if (SUCCEEDED(result))
+		result = CALL(encoder, CreateNewFrame, &frame, NULL);
+	if (SUCCEEDED(result))
+		result = CALL(frame, Initialize, NULL);
+	if (SUCCEEDED(result))
+		result = CALL(frame, SetSize, from->width, from->height);
+	/* The dots to an inch that files say they have. */
+	if (SUCCEEDED(result))
+		result = CALL(frame, SetResolution, 72, 72);
+	if (SUCCEEDED(result))
+		result = CALL(frame, SetPixelFormat, &kept);
+	if (SUCCEEDED(result))
+		result = CALL(factory, CreateBitmapFromMemory, from->width, from->height, pixels, from->row_pitch, from->slice_pitch, from->bits, &bitmap);
+	IWICBitmapSource *source = (IWICBitmapSource *)bitmap;
+	/* The file's kind may only hold other pixels than these. */
+	if (SUCCEEDED(result) && !IsEqualGUID(&kept, pixels)) {
+		result = CALL(factory, CreateFormatConverter, &converter);
+		if (SUCCEEDED(result))
+			result = CALL(converter, Initialize, source, &kept, WICBitmapDitherTypeNone, NULL, 0, WICBitmapPaletteTypeCustom);
+		source = (IWICBitmapSource *)converter;
+	}
+	if (SUCCEEDED(result))
+		result = CALL(frame, WriteSource, source, NULL);
+	if (SUCCEEDED(result))
+		result = CALL(frame, Commit);
+	if (SUCCEEDED(result))
+		result = CALL(encoder, Commit);
+	if (converter)
+		CALL(converter, Release);
+	if (bitmap)
+		CALL(bitmap, Release);
+	if (frame)
+		CALL(frame, Release);
+	if (encoder)
+		CALL(encoder, Release);
+	return result;
+}
