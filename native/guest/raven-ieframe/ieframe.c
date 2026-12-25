@@ -128,7 +128,47 @@ static void fire_at(browser *control, int which, DISPID event, VARIANT *argument
 	IWebBrowser2_Release(&control->IWebBrowser2_iface);
 }
 
-/* NavigateComplete2 and DocumentComplete both take the control and the address it reached. */
+void fire(browser *control, DISPID event, VARIANT *arguments, UINT count)
+{
+	fire_at(control, POINT_EVENTS2, event, arguments, count);
+}
+
+/* The events both sets have, by the same number and with the same arguments. */
+static void fire_both(browser *control, DISPID event, VARIANT *arguments, UINT count)
+{
+	fire_at(control, POINT_EVENTS2, event, arguments, count);
+	fire_at(control, POINT_EVENTS, event, arguments, count);
+}
+
+void property_changed(browser *control, DISPID property)
+{
+	IWebBrowser2_AddRef(&control->IWebBrowser2_iface);
+	for (int i = 0; i < SINKS; i++) {
+		IPropertyNotifySink *sink = (IPropertyNotifySink *)control->points[POINT_PROPERTIES].sinks[i];
+		if (!sink)
+			continue;
+		IPropertyNotifySink_AddRef(sink);
+		IPropertyNotifySink_OnChanged(sink, property);
+		IPropertyNotifySink_Release(sink);
+	}
+	IWebBrowser2_Release(&control->IWebBrowser2_iface);
+}
+
+HRESULT host_interface(browser *control, REFIID iid, void **out)
+{
+	*out = NULL;
+	return control->site ? IOleClientSite_QueryInterface(control->site, iid, out) : E_NOINTERFACE;
+}
+
+static void fire_text(browser *control, DISPID event, BSTR text)
+{
+	VARIANT argument;
+	V_VT(&argument) = VT_BSTR;
+	V_BSTR(&argument) = text;
+	fire_both(control, event, &argument, 1);
+}
+
+/* NavigateComplete2 and DocumentComplete both take the control and the address it reached; the older set knows only the first. */
 static void fire_reached(browser *control, DISPID event)
 {
 	VARIANT address, arguments[2];
@@ -139,6 +179,8 @@ static void fire_reached(browser *control, DISPID event)
 	V_VT(&arguments[1]) = VT_DISPATCH;
 	V_DISPATCH(&arguments[1]) = (IDispatch *)&control->IWebBrowser2_iface;
 	fire(control, event, arguments, 2);
+	if (event == DISPID_NAVIGATECOMPLETE2)
+		fire_at(control, POINT_EVENTS, DISPID_NAVIGATECOMPLETE, &address, 1);
 }
 
 static void complete(browser *control)
