@@ -1442,6 +1442,7 @@
         "native/guest/raven-mcifilm/commands.c",
         "native/guest/raven-mcifilm/film.h",
         "native/guest/raven-mcifilm/stage.c",
+        "native/guest/raven-media/mp3dmod.c",
         "native/guest/raven-mfplay/item.c",
         "native/guest/raven-mfplay/mfplay.h",
         "native/guest/raven-mfplay/player.c",
