@@ -1706,6 +1706,98 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.store<int32_t>(call[5], 1);
 		call.ret(0);
 	});
+	// No layout feature of the font is applied, so none is offered, and a glyph has no form but its own.
+	registry.add("ScriptGetFontFeatureTags", 8, [](ApiCall &call) {
+		if (!call[6] || !call[7] || call.i32(5) < 1) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<int32_t>(call[7], 0);
+		call.ret(0);
+	});
+	registry.add("ScriptGetFontAlternateGlyphs", 10, [](ApiCall &call) {
+		if (!call[8] || !call[9] || call.i32(7) < 1) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint16_t>(call[8], uint16_t(call.u32(6)));
+		call.store<int32_t>(call[9], 1);
+		call.ret(0);
+	});
+	registry.add("ScriptSubstituteSingleGlyph", 9, [](ApiCall &call) {
+		if (!call[8]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint16_t>(call[8], uint16_t(call.u32(7)));
+		call.ret(0);
+	});
+	// ScriptShapeOpenType(dc, cache, analysis, script, language, range lengths, range properties, ranges, text, count, glyph capacity,
+	// clusters, character properties, glyphs, glyph properties, glyph count): ScriptShape with four bytes of properties for each glyph.
+	registry.add("ScriptShapeOpenType", 16, [&registry](ApiCall &call) {
+		if (!call[12]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		auto run = call.with({call[0], call[1], call[8], call[9], call[10], call[2], call[13], call[11], call[14], call[15]});
+		registry.handler("ScriptShape")(run);
+		if (!run.result) {
+			const auto glyphs = size_t(call.load<int32_t>(call[15]));
+			const auto attributes = call.read(call[14], glyphs * 2);
+			std::vector<uint8_t> properties(glyphs * 4, 0);
+			for (size_t i = 0; i < glyphs; ++i)
+				std::copy_n(&attributes[i * 2], 2, &properties[i * 4]);
+			call.write(call[14], properties);
+			// Of plain text, Uniscribe names the blanks alone as characters to shape without their neighbours.
+			for (size_t i = 0; i < size_t(call.i32(9)); ++i)
+				call.store<uint16_t>(call[12] + i * 2, call.load<uint16_t>(call[8] + i * 2) == u' ');
+		}
+		call.ret(run.result);
+	});
+	// ScriptPlaceOpenType(dc, cache, analysis, script, language, range lengths, range properties, ranges, text, clusters, character
+	// properties, count, glyphs, glyph properties, glyph count, advances, offsets, ABC).
+	registry.add("ScriptPlaceOpenType", 18, [&registry](ApiCall &call) {
+		auto run = call.with({call[0], call[1], call[12], call[14], call[13], call[2], call[15], call[16], call[17]});
+		registry.handler("ScriptPlace")(run);
+		call.ret(run.result);
+	});
+	// ScriptGetCMap(dc, cache, text, count, flags, glyphs): S_FALSE when the font lacks a character, whose glyph is then the missing one.
+	registry.add("ScriptGetCMap", 6, [=, this](ApiCall &call) {
+		const int32_t count = call.i32(3);
+		if (!call[2] || !call[5] || count <= 0 || count > 0x100000) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const auto *font = cached_font(call, call[0], call[1]);
+		if (!font) {
+			call.ret(0x8000000aU);
+			return;
+		}
+		const auto text = call.read(call[2], size_t(count) * 2);
+		std::vector<uint16_t> units(static_cast<size_t>(count));
+		std::memcpy(units.data(), text.data(), text.size());
+		const auto glyphs = objects.text().logical_glyph_ids(font->definition, units);
+		for (size_t i = 0; i < glyphs.size(); ++i)
+			call.store<uint16_t>(call[5] + i * 2, glyphs[i]);
+		call.ret(std::find(glyphs.begin(), glyphs.end(), 0) == glyphs.end() ? 0 : 1);
+	});
+	registry.add("ScriptCacheGetHeight", 3, [=, this](ApiCall &call) {
+		const auto *font = call[2] ? cached_font(call, call[0], call[1]) : nullptr;
+		if (font)
+			call.store<int32_t>(call[2], objects.text().logical_metrics(font->definition).height);
+		call.ret(font ? 0 : call[2] ? 0x8000000aU : 0x80070057U);
+	});
+	registry.add("ScriptGetGlyphABCWidth", 4, [=, this](ApiCall &call) {
+		const auto *font = call[3] ? cached_font(call, call[0], call[1]) : nullptr;
+		if (font) {
+			const auto box = objects.text().logical_glyph_box(font->definition, uint16_t(call.u32(2)));
+			call.store<int32_t>(call[3], box.left);
+			call.store<int32_t>(call[3] + 4, box.right - box.left);
+			call.store<int32_t>(call[3] + 8, box.advance - box.right);
+		}
+		call.ret(font ? 0 : call[3] ? 0x8000000aU : 0x80070057U);
+		call.ret(0);
+	});
 	// ScriptShape(dc, cache, text, count, glyph capacity, analysis, glyphs, clusters, visual attributes, glyph count).
 	registry.add("ScriptShape", 10, [=, this](ApiCall &call) {
 		const int32_t count = call.i32(3), capacity = call.i32(4);
