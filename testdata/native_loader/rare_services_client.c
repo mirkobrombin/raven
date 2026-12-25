@@ -165,3 +165,49 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM first, LPARA
 	}
 	return DefWindowProcW(window, message, first, second);
 }
+
+static void broadcast(const char *name, DWORD flags, DWORD recipients, WPARAM first)
+{
+	MSG message;
+	DWORD left = recipients;
+	SetLastError(77);
+	note("%s:\n", name);
+	const long answer = BroadcastSystemMessageW(flags, &left, asked, first, 2);
+	note(" %d", (int)answer);
+	note(" error %d\n", answer ? 0 : (int)GetLastError());
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+		DispatchMessageW(&message);
+}
+
+static void broadcasts(void)
+{
+	WNDCLASSW class = {.lpfnWndProc = procedure, .lpszClassName = L"RareServices"};
+	RegisterClassW(&class);
+	HWND const window = CreateWindowExW(0, L"RareServices", L"", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+	asked = RegisterWindowMessageW(L"RareServicesBroadcast");
+	broadcast("no such component", BSF_POSTMESSAGE, 0x40, 1);
+	broadcast("no such flag", 0x80000000, BSM_APPLICATIONS, 1);
+	broadcast("posted", BSF_POSTMESSAGE, BSM_APPLICATIONS, 1);
+	broadcast("sent", BSF_NOHANG | BSF_FORCEIFHUNG, BSM_APPLICATIONS, 3);
+	broadcast("not to us", BSF_NOHANG | BSF_FORCEIFHUNG | BSF_IGNORECURRENTTASK, BSM_APPLICATIONS, 4);
+	broadcast("denied", BSF_QUERY | BSF_NOHANG | BSF_FORCEIFHUNG, BSM_APPLICATIONS, 9);
+	broadcast("drivers", BSF_POSTMESSAGE, BSM_NETDRIVER, 5);
+	DestroyWindow(window);
+}
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	WSADATA data;
+	WSAStartup(MAKEWORD(2, 2), &data);
+	trustees();
+	checks();
+	names();
+	CoInitialize(NULL);
+	broadcasts();
+	measured_end();
+	return 0;
+}
