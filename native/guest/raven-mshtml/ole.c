@@ -96,3 +96,89 @@ void ole_ready(document *page)
 	if (page->advise)
 		IOleAdviseHolder_SendOnRename(page->advise, page->moniker);
 }
+
+/* ---- in place ---- */
+
+static void release_place(document *page)
+{
+	if (page->place_frame)
+		IOleInPlaceFrame_Release(page->place_frame);
+	if (page->place_window)
+		IOleInPlaceUIWindow_Release(page->place_window);
+	page->place_frame = NULL;
+	page->place_window = NULL;
+}
+
+static IOleInPlaceActiveObject *active_face(document *page)
+{
+	IOleInPlaceActiveObject *active = NULL;
+	object_query(&page->base.base, &IID_IOleInPlaceActiveObject, (void **)&active);
+	return active;
+}
+
+static void set_active(document *page, BOOL active)
+{
+	IOleInPlaceActiveObject *const own = active ? active_face(page) : NULL;
+	if (page->place_frame)
+		IOleInPlaceFrame_SetActiveObject(page->place_frame, own, NULL);
+	if (page->place_window)
+		IOleInPlaceUIWindow_SetActiveObject(page->place_window, own, NULL);
+	if (own)
+		IOleInPlaceActiveObject_Release(own);
+}
+
+static HRESULT activate_in_place(document *page, const RECT *box)
+{
+	OLEINPLACEFRAMEINFO info = {sizeof info};
+	RECT place = {0}, clip = {0};
+	HWND parent = NULL;
+	HRESULT status;
+	if (page->in_place)
+		return S_OK;
+	if (!page->place && page->site)
+		IOleClientSite_QueryInterface(page->site, &IID_IOleInPlaceSite, (void **)&page->place);
+	if (!page->place)
+		return E_FAIL;
+	if (IOleInPlaceSite_CanInPlaceActivate(page->place) != S_OK)
+		return E_FAIL;
+	if (FAILED(status = IOleInPlaceSite_GetWindow(page->place, &parent)))
+		return status;
+	page->in_place = TRUE;
+	IOleInPlaceSite_OnInPlaceActivate(page->place);
+	release_place(page);
+	if (FAILED(status = IOleInPlaceSite_GetWindowContext(page->place, &page->place_frame, &page->place_window, &place, &clip, &info))) {
+		page->in_place = FALSE;
+		return status;
+	}
+	return show_view(page, parent, box && !IsRectEmpty(box) ? box : &place);
+}
+
+static HRESULT activate_keys(document *page)
+{
+	HRESULT status = activate_in_place(page, NULL);
+	IOleInPlaceActiveObject *own;
+	IOleCommandTarget *commands = NULL;
+	if (FAILED(status) || page->ui_active)
+		return status;
+	page->ui_active = TRUE;
+	IOleInPlaceSite_OnUIActivate(page->place);
+	if (page->window && GetFocus() != page->window && !IsChild(page->window, GetFocus()))
+		SetFocus(page->window);
+	set_active(page, TRUE);
+	if (page->host_ui && (own = active_face(page))) {
+		object_query(&page->base.base, &IID_IOleCommandTarget, (void **)&commands);
+		IDocHostUIHandler_ShowUI(page->host_ui, DOCHOSTUITYPE_BROWSE, own, commands, page->place_frame, page->place_window);
+		if (commands)
+			IOleCommandTarget_Release(commands);
+		IOleInPlaceActiveObject_Release(own);
+	}
+	return S_OK;
+}
+
+void ole_activate(document *page)
+{
+	while (page->outer)
+		page = page->outer;
+	if (page->in_place)
+		activate_keys(page);
+}
