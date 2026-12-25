@@ -96,3 +96,78 @@ EXPORT DWORD WINAPI TraceDeregisterExW(DWORD id, DWORD flags)
 	LeaveCriticalSection(&guard);
 	return status;
 }
+
+EXPORT DWORD WINAPI TraceDeregisterExA(DWORD id, DWORD flags) { return TraceDeregisterExW(id, flags); }
+EXPORT DWORD WINAPI TraceDeregisterW(DWORD id) { return TraceDeregisterExW(id, 0); }
+EXPORT DWORD WINAPI TraceDeregisterA(DWORD id) { return TraceDeregisterExW(id, 0); }
+
+EXPORT DWORD WINAPI TraceGetConsoleW(DWORD id, HANDLE *console)
+{
+	if (!console || id >= TRACERS || !tracers[id].used)
+		return ERROR_INVALID_PARAMETER;
+	*console = tracers[id].console;
+	return ERROR_SUCCESS;
+}
+
+EXPORT DWORD WINAPI TraceGetConsoleA(DWORD id, HANDLE *console) { return TraceGetConsoleW(id, console); }
+
+/* Writes a line where the program's traces go; gives the characters of it. */
+static DWORD put(DWORD id, DWORD flags, const char *text)
+{
+	char line[LINE + 64];
+	int length = 0;
+	DWORD done;
+	if (id >= TRACERS || !tracers[id].used || (!tracers[id].file && !tracers[id].console))
+		return 0;
+	if (!(flags & NO_STAMP)) {
+		SYSTEMTIME now;
+		GetLocalTime(&now);
+		length = wsprintfA(line, "[%lu] %02u-%02u %02u:%02u:%02u:%03u: ", GetCurrentThreadId(), now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+			now.wMilliseconds);
+	}
+	lstrcpynA(line + length, text, LINE);
+	length = lstrlenA(line);
+	if (tracers[id].file)
+		WriteFile(tracers[id].file, line, length, &done, NULL);
+	if (tracers[id].console)
+		WriteFile(tracers[id].console, line, length, &done, NULL);
+	return length;
+}
+
+static DWORD put_wide(DWORD id, DWORD flags, const WCHAR *text)
+{
+	char narrow[LINE];
+	narrow[LINE - 1] = 0;
+	return WideCharToMultiByte(CP_ACP, 0, text, -1, narrow, LINE - 1, NULL, NULL) ? put(id, flags, narrow) : 0;
+}
+
+EXPORT DWORD WINAPI TracePutsExA(DWORD id, DWORD flags, LPCSTR text) { return text ? put(id, flags, text) : 0; }
+EXPORT DWORD WINAPI TracePutsExW(DWORD id, DWORD flags, LPCWSTR text) { return text ? put_wide(id, flags, text) : 0; }
+
+EXPORT DWORD WINAPI TraceVprintfExA(DWORD id, DWORD flags, LPCSTR format, va_list list)
+{
+	char text[LINE];
+	return wvsprintfA(text, format, list) < 0 ? 0 : put(id, flags, text);
+}
+
+EXPORT DWORD WINAPI TraceVprintfExW(DWORD id, DWORD flags, LPCWSTR format, va_list list)
+{
+	WCHAR text[LINE];
+	return wvsprintfW(text, format, list) < 0 ? 0 : put_wide(id, flags, text);
+}
+
+#define PRINTER(name, type, vary, has_flags, flags_argument) \
+	EXPORT DWORD WINAPIV name(DWORD id, has_flags type format, ...) \
+	{ \
+		va_list list; \
+		DWORD length; \
+		va_start(list, format); \
+		length = vary(id, flags_argument, format, list); \
+		va_end(list); \
+		return length; \
+	}
+#define FLAGS DWORD flags,
+PRINTER(TracePrintfA, LPCSTR, TraceVprintfExA, , 0)
+PRINTER(TracePrintfW, LPCWSTR, TraceVprintfExW, , 0)
+PRINTER(TracePrintfExA, LPCSTR, TraceVprintfExA, FLAGS, flags)
+PRINTER(TracePrintfExW, LPCWSTR, TraceVprintfExW, FLAGS, flags)
