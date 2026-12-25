@@ -93,3 +93,72 @@ std::map<uint32_t, std::string_view> numbered_exports(std::string_view library)
 			numbered.emplace(next++, name);
 	return numbered;
 }
+
+std::vector<uint8_t> export_table(std::string_view library, const std::map<uint32_t, std::string_view> &numbered, uint32_t address, uint32_t code)
+{
+	const uint32_t first = numbered.begin()->first, places = numbered.rbegin()->first - first + 1;
+	std::map<std::string_view, uint32_t> names;
+	for (const auto &[ordinal, name] : numbered)
+		names.emplace(name, ordinal - first);
+	const uint32_t functions = 40, name_list = functions + places * 4, number_list = name_list + uint32_t(names.size()) * 4,
+		text = number_list + uint32_t(names.size()) * 2;
+	std::vector<uint8_t> table;
+	put32(table, 0);
+	put32(table, 0);
+	put32(table, 0);
+	put32(table, address + text);
+	put32(table, first);
+	put32(table, places);
+	put32(table, uint32_t(names.size()));
+	put32(table, address + functions);
+	put32(table, address + name_list);
+	put32(table, address + number_list);
+	uint32_t stub = code;
+	for (uint32_t place = 0; place < places; ++place) {
+		const bool taken = numbered.contains(first + place);
+		put32(table, taken ? stub : 0);
+		stub += taken ? stub_size : 0;
+	}
+	uint32_t at = address + text + uint32_t(library.size()) + 1;
+	for (const auto &[name, place] : names) {
+		put32(table, at);
+		at += uint32_t(name.size()) + 1;
+	}
+	for (const auto &[name, place] : names)
+		put16(table, uint16_t(place));
+	const auto write = [&](std::string_view value) {
+		table.insert(table.end(), value.begin(), value.end());
+		table.push_back(0);
+	};
+	write(library);
+	for (const auto &[name, place] : names)
+		write(name);
+	return table;
+}
+
+// The version as resource 1 of its type, in English.
+std::vector<uint8_t> resource_table(std::string_view library, uint32_t address)
+{
+	const auto version = system_version(widen_ascii(std::string(library)));
+	std::vector<uint8_t> table;
+	const auto directory = [&](uint32_t id, uint32_t target) {
+		put32(table, 0);
+		put32(table, 0);
+		put32(table, 0);
+		put16(table, 0);
+		put16(table, 1);
+		put32(table, id);
+		put32(table, target);
+	};
+	directory(16, 0x80000000 | 24);
+	directory(1, 0x80000000 | 48);
+	directory(0x409, 72);
+	put32(table, address + 88);
+	put32(table, uint32_t(version.size()));
+	put32(table, 0);
+	put32(table, 0);
+	table.insert(table.end(), version.begin(), version.end());
+	return table;
+}
+
+}
