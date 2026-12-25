@@ -96,3 +96,97 @@ HRESULT create_mesh_file(ID3DXFile **out)
 	}
 	return result;
 }
+
+HRESULT open_mesh_file(const void *source, D3DXF_FILELOADOPTIONS kind, ID3DXFileEnumObject **out)
+{
+	ID3DXFile *file;
+	HRESULT result = create_mesh_file(&file);
+	if (FAILED(result))
+		return result;
+	result = file->lpVtbl->CreateEnumObject(file, source, kind, out);
+	file->lpVtbl->Release(file);
+	return result;
+}
+
+/* ---- values ---- */
+
+/* The object stays as long as its values are read, also when the one who found it lets it go. */
+
+HRESULT open_values(ID3DXFileData *of, x_values *out)
+{
+	const void *data;
+	SIZE_T size;
+	const HRESULT result = of->lpVtbl->Lock(of, &size, &data);
+	*out = (x_values){of, data, (const BYTE *)data + size, FALSE};
+	if (FAILED(result))
+		out->of = NULL;
+	else
+		of->lpVtbl->AddRef(of);
+	return result;
+}
+
+void close_values(x_values *values)
+{
+	if (values->of) {
+		values->of->lpVtbl->Unlock(values->of);
+		values->of->lpVtbl->Release(values->of);
+	}
+	values->of = NULL;
+}
+
+const void *take_block(x_values *values, DWORD count, size_t size)
+{
+	const void *const block = values->at;
+	if (count > (size_t)(values->end - values->at) / size) {
+		values->short_of = TRUE;
+		return NULL;
+	}
+	values->at += count * size;
+	return block;
+}
+
+DWORD take_dword(x_values *values)
+{
+	const DWORD *const value = take_block(values, 1, sizeof *value);
+	return value ? *value : 0;
+}
+
+const char *take_name(x_values *values)
+{
+	const char *const *const value = take_block(values, 1, sizeof *value);
+	return value && *value ? *value : "";
+}
+
+char *object_name(ID3DXFileData *of)
+{
+	SIZE_T size = 0;
+	if (FAILED(of->lpVtbl->GetName(of, NULL, &size)) || !size)
+		return NULL;
+	char *const name = ALLOC(size + 1);
+	if (name && SUCCEEDED(of->lpVtbl->GetName(of, name, &size)) && *name)
+		return name;
+	FREE(name);
+	return NULL;
+}
+
+void pack(x_pack *to, const void *data, size_t size)
+{
+	if (to->room - to->size < size) {
+		const size_t wanted = MAX(to->room * 2, to->size + size + 256);
+		BYTE *const more = grow(to->data, wanted);
+		if (!more) {
+			to->failed = TRUE;
+			return;
+		}
+		to->data = more;
+		to->room = wanted;
+	}
+	if (size)
+		memcpy(to->data + to->size, data, size);
+	to->size += size;
+}
+
+void pack_dword(x_pack *to, DWORD value)
+{
+	pack(to, &value, sizeof value);
+}
