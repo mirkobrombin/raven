@@ -1738,6 +1738,7 @@
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
         "native/guest/raven-vbscript/typeinfo.c",
+        "native/guest/raven-vbscript/typeinfo.h",
         "native/guest/raven-vcomp/atomic.c",
         "native/guest/raven-vcomp/loops.c",
         "native/guest/raven-vcomp/team.c",
