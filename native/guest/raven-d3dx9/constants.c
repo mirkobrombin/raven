@@ -276,3 +276,97 @@ static void set_node(register_run *run, const constant *own, const given_values 
 		set_leaf(run, own, from, flat, element);
 	}
 }
+
+static HRESULT set_values(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, enum values_kind kind, const void *data,
+	const D3DXMATRIX *const *pointers, UINT count)
+{
+	const table *const self = (table *)iface;
+	const constant *const own = known(self, handle);
+	UINT flat = 0;
+	if (!own || !device || (!data && !pointers))
+		return D3DERR_INVALIDCALL;
+	register_run *const run = ALLOC(sizeof *run);
+	if (!run)
+		return E_OUTOFMEMORY;
+	const given_values from = {kind, data, pointers, count};
+	run->target.device = device;
+	run->pixel = self->pixel;
+	set_node(run, own, &from, &flat, 0);
+	send_registers(run);
+	const HRESULT result = run->result;
+	FREE(run);
+	return result;
+}
+
+static void map_node(const constant *own, UINT first, UINT *map, UINT *flat)
+{
+	const D3DXCONSTANT_DESC *const desc = &own->desc;
+	if (own->elements) {
+		for (UINT index = 0; index < desc->Elements; ++index)
+			map_node(&own->elements[index], first, map, flat);
+	} else if (desc->Class == D3DXPC_STRUCT) {
+		for (UINT index = 0; index < desc->StructMembers; ++index)
+			map_node(&own->members[index], first, map, flat);
+	} else if (desc->Class != D3DXPC_OBJECT) {
+		const BOOL by_columns = desc->Class == D3DXPC_MATRIX_COLUMNS, truths = desc->RegisterSet == D3DXRS_BOOL;
+		for (UINT row = 0; row < desc->Rows; ++row)
+			for (UINT column = 0; column < desc->Columns; ++column) {
+				const UINT line = truths ? row * desc->Columns + column : by_columns ? column : row, part = by_columns ? row : column;
+				if (line < desc->RegisterCount && part < 4)
+					map[truths ? desc->RegisterIndex - first + line : (desc->RegisterIndex - first + line) * 4 + part] = 1 + *flat + row * desc->Columns + column;
+			}
+		*flat += desc->Rows * desc->Columns;
+	}
+}
+
+void map_constant(ID3DXConstantTable *iface, D3DXHANDLE handle, UINT *map)
+{
+	const constant *const own = known((table *)iface, handle);
+	UINT flat = 0;
+	if (own)
+		map_node(own, own->desc.RegisterIndex, map, &flat);
+}
+
+static HRESULT WINAPI table_defaults(ID3DXConstantTable *iface, IDirect3DDevice9 *device)
+{
+	const table *const self = (table *)iface;
+	if (!device)
+		return D3DERR_INVALIDCALL;
+	register_run *const run = ALLOC(sizeof *run);
+	if (!run)
+		return E_OUTOFMEMORY;
+	run->target.device = device;
+	run->pixel = self->pixel;
+	for (UINT index = 0; index < self->desc.Constants; ++index) {
+		/* The defaults lie as the registers do. */
+		const D3DXCONSTANT_DESC *const desc = &self->nodes[index].desc;
+		const DWORD *const values = desc->DefaultValue;
+		if (values && desc->RegisterSet != D3DXRS_SAMPLER)
+			for (UINT each = 0; each < desc->RegisterCount; ++each)
+				put_register(run, desc->RegisterSet, desc->RegisterIndex + each, values + (desc->RegisterSet == D3DXRS_BOOL ? each : each * 4));
+	}
+	send_registers(run);
+	const HRESULT result = run->result;
+	FREE(run);
+	return result;
+}
+
+static HRESULT WINAPI table_set_value(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const void *data, UINT size)
+{
+	const constant *const own = known((table *)iface, handle);
+	if (!own || !data)
+		return D3DERR_INVALIDCALL;
+	if (own->desc.RegisterSet == D3DXRS_SAMPLER)
+		return D3D_OK;
+	return size < own->desc.Bytes ? D3DERR_INVALIDCALL : set_values(iface, device, handle, VALUES_OWN, data, NULL, size / 4);
+}
+
+static HRESULT WINAPI table_set_bool(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, BOOL value)
+{
+	return set_values(iface, device, handle, VALUES_BOOL, &value, NULL, 1);
+}
+
+static HRESULT WINAPI table_set_bools(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const BOOL *values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_BOOL, values, NULL, count);
+}
