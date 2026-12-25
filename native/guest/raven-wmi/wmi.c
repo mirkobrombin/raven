@@ -2818,7 +2818,17 @@ static HRESULT WINAPI enumerator_next(IEnumWbemClassObject *iface, LONG timeout,
 	if (!objects || !returned)
 		return WBEM_E_INVALID_PARAMETER;
 	ULONG given = 0;
-	while (given < count && enumerator->position < enumerator->results->list.count) {
+	while (enumerator->watch && given < count) {
+		class_object *event;
+		/* Once there is one, only those that are there already go with it. */
+		const HRESULT status = watch_next(enumerator->watch, given ? 0 : timeout, NULL, &event);
+		if (!event) {
+			*returned = given;
+			return given ? WBEM_S_FALSE : status;
+		}
+		objects[given++] = &event->IWbemClassObject_iface;
+	}
+	while (!enumerator->watch && given < count && enumerator->position < enumerator->results->list.count) {
 		objects[given] = &enumerator->results->list.objects[enumerator->position++]->IWbemClassObject_iface;
 		IWbemClassObject_AddRef(objects[given]);
 		given++;
@@ -2839,6 +2849,8 @@ static HRESULT WINAPI enumerator_clone(IEnumWbemClassObject *iface, IEnumWbemCla
 	object_enumerator *enumerator = enumerator_from(iface);
 	if (!out)
 		return WBEM_E_INVALID_PARAMETER;
+	if (enumerator->watch)
+		return WBEM_E_INVALID_OPERATION;
 	InterlockedIncrement(&enumerator->results->refs);
 	return make_enumerator(enumerator->results, enumerator->position, out);
 }
@@ -2846,6 +2858,8 @@ static HRESULT WINAPI enumerator_clone(IEnumWbemClassObject *iface, IEnumWbemCla
 static HRESULT WINAPI enumerator_skip(IEnumWbemClassObject *iface, LONG timeout, ULONG count)
 {
 	object_enumerator *enumerator = enumerator_from(iface);
+	if (enumerator->watch)
+		return WBEM_E_INVALID_OPERATION;
 	const ULONG left = enumerator->results->list.count - enumerator->position;
 	enumerator->position += count < left ? count : left;
 	return count <= left ? S_OK : WBEM_S_FALSE;
@@ -2861,7 +2875,8 @@ static HRESULT make_enumerator(result_set *results, ULONG position, IEnumWbemCla
 {
 	object_enumerator *enumerator = wmi_alloc(sizeof(*enumerator));
 	if (!enumerator) {
-		release_results(results);
+		if (results)
+			release_results(results);
 		return E_OUTOFMEMORY;
 	}
 	enumerator->IEnumWbemClassObject_iface.lpVtbl = &enumerator_vtbl;
@@ -2901,7 +2916,8 @@ static void next_token(query_parser *parser)
 		current->kind = token_end;
 		current->length = 0;
 	} else if (is_name_character(*at) && !(*at >= '0' && *at <= '9')) {
-		while (is_name_character(*at))
+		/* A property of an object within an event is named with a dot. */
+		while (is_name_character(*at) || (*at == '.' && is_name_character(at[1])))
 			at++;
 		current->kind = token_name;
 	} else if ((*at >= '0' && *at <= '9') || (*at == '-' && at[1] >= '0' && at[1] <= '9')) {
@@ -3035,10 +3051,25 @@ static BOOL compare(const VARIANT *property, const WCHAR *operation, const VARIA
 	return FALSE;
 }
 
+static class_object *object_within(const VARIANT *value)
+{
+	IUnknown *held = value && (V_VT(value) == VT_UNKNOWN || V_VT(value) == VT_DISPATCH) ? V_UNKNOWN(value) : NULL;
+	return held && ((IWbemClassObject *)held)->lpVtbl == &object_vtbl ? object_from((IWbemClassObject *)held) : NULL;
+}
+
 static BOOL row_value(query_parser *parser, const token *name, VARIANT *value)
 {
-	WCHAR *text = wmi_copy(name->start, name->length);
-	const HRESULT status = text ? object_get((IWbemClassObject *)&parser->row->IWbemClassObject_iface, text, 0, value, NULL, NULL) : E_OUTOFMEMORY;
+	const class_object *row = parser->row;
+	WCHAR *text = wmi_copy(name->start, name->length), *at = text;
+	HRESULT status = text ? S_OK : E_OUTOFMEMORY;
+	for (WCHAR *dot = text; dot && *dot && row; dot++)
+		if (*dot == '.') {
+			*dot = 0;
+			row = object_within(value_of(row, at));
+			at = dot + 1;
+		}
+	if (SUCCEEDED(status))
+		status = row ? object_get((IWbemClassObject *)&row->IWbemClassObject_iface, at, 0, value, NULL, NULL) : WBEM_E_NOT_FOUND;
 	wmi_free(text);
 	return SUCCEEDED(status);
 }
@@ -3077,6 +3108,23 @@ static BOOL parse_comparison(query_parser *parser)
 		const BOOL null = V_VT(&value) == VT_NULL;
 		VariantClear(&value);
 		return negated ? !null : null;
+	}
+	/* Whether the object within an event is of a class. */
+	if (left.kind == token_name && token_is(&parser->current, L"ISA")) {
+		VARIANT held, wanted;
+		BOOL result = FALSE;
+		next_token(parser);
+		if (parser->current.kind != token_text || !literal_value(&parser->current, &wanted) || !row_value(parser, &left, &held)) {
+			parser->failed = TRUE;
+			return FALSE;
+		}
+		next_token(parser);
+		const class_object *object = object_within(&held);
+		if (object)
+			result = find_schema(object->schema->space, V_BSTR(&wanted), -1) == object->schema;
+		VariantClear(&held);
+		VariantClear(&wanted);
+		return result;
 	}
 	WCHAR operation[8] = {0};
 	if (parser->current.kind != token_symbol && !token_is(&parser->current, L"LIKE")) {
@@ -3136,8 +3184,7 @@ static BOOL parse_or(query_parser *parser)
 	return result;
 }
 
-/* Runs a query: the class's instances now, those its condition keeps. */
-static HRESULT run_query(const WCHAR *query, result_set **out)
+HRESULT condition_holds(const class_object *row, const WCHAR *condition, BOOL *kept)
 {
 	query_parser parser = {query};
 	next_token(&parser);
