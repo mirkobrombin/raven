@@ -156,3 +156,97 @@ static void localized(void)
 }
 
 /* ---- menus ---- */
+
+static void show_menu(HMENU menu, int deep)
+{
+	for (int index = 0; index < GetMenuItemCount(menu); ++index) {
+		WCHAR text[32] = L"";
+		MENUITEMINFOW item = {.cbSize = sizeof item, .fMask = MIIM_ID | MIIM_FTYPE | MIIM_SUBMENU | MIIM_STATE | MIIM_STRING, .dwTypeData = text, .cch = 32};
+		GetMenuItemInfoW(menu, (UINT)index, TRUE, &item);
+		if (item.fType & MFT_SEPARATOR)
+			note(" -");
+		else if (item.hSubMenu) {
+			note(" %S:{", text);
+			show_menu(item.hSubMenu, deep + 1);
+			note(" }");
+		} else
+			note(" %S:%d%s", text, (int)item.wID, item.fState & MFS_CHECKED ? "+" : "");
+	}
+}
+
+static void menus(void)
+{
+	UINT (WINAPI *const merge)(HMENU, HMENU, UINT, UINT, UINT, ULONG) = call("Shell_MergeMenus");
+	if (!merge)
+		return;
+	for (ULONG flags = 0; flags < 8; ++flags)
+		for (int place = -1; place < 4; ++place) {
+			const HMENU to = CreatePopupMenu(), from = CreatePopupMenu(), below = CreatePopupMenu();
+			AppendMenuW(to, 0, 1, L"A");
+			AppendMenuW(to, MF_SEPARATOR, 0, NULL);
+			AppendMenuW(to, 0, 2, L"B");
+			AppendMenuW(below, 0, 5, L"in");
+			AppendMenuW(below, MF_SEPARATOR, 0, NULL);
+			AppendMenuW(below, 0, 9, L"far");
+			AppendMenuW(from, MF_SEPARATOR, 0, NULL);
+			AppendMenuW(from, MF_CHECKED, 3, L"x");
+			AppendMenuW(from, MF_SEPARATOR, 0, NULL);
+			AppendMenuW(from, MF_SEPARATOR, 0, NULL);
+			AppendMenuW(from, MF_POPUP, (UINT_PTR)below, L"sub");
+			AppendMenuW(from, 0, 40, L"high");
+			AppendMenuW(from, 0, 4, L"y");
+			AppendMenuW(from, MF_SEPARATOR, 0, NULL);
+			note("merge %x at %d: %u", flags, place, merge(to, from, (UINT)place, 100, 130, flags));
+			show_menu(to, 0);
+			note("\n");
+			DestroyMenu(to);
+			DestroyMenu(from);
+		}
+}
+
+/* ---- pages ---- */
+
+static int objects;
+
+static HRESULT STDMETHODCALLTYPE page_query(IShellPropSheetExt *self, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IShellPropSheetExt) ? self : NULL;
+	objects += *out != NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE page_more(IShellPropSheetExt *self) { return (ULONG)++objects; }
+static ULONG STDMETHODCALLTYPE page_less(IShellPropSheetExt *self) { return (ULONG)--objects; }
+
+static HRESULT STDMETHODCALLTYPE page_add(IShellPropSheetExt *self, LPFNADDPROPSHEETPAGE add, LPARAM value)
+{
+	const BOOL first = add((HPROPSHEETPAGE)11, value), second = add((HPROPSHEETPAGE)12, value);
+	return first && !second ? S_OK : E_FAIL;
+}
+
+static HRESULT STDMETHODCALLTYPE page_replace(IShellPropSheetExt *self, EXPPS page, LPFNADDPROPSHEETPAGE add, LPARAM value)
+{
+	return page == 3 && add((HPROPSHEETPAGE)13, value) ? S_OK : E_FAIL;
+}
+
+static HRESULT STDMETHODCALLTYPE class_query(IClassFactory *self, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IClassFactory) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE class_count(IClassFactory *self) { return 1; }
+
+static HRESULT STDMETHODCALLTYPE class_create(IClassFactory *self, IUnknown *outer, REFIID iid, void **out)
+{
+	static IShellPropSheetExtVtbl table = {page_query, page_more, page_less, page_add, page_replace};
+	static IShellPropSheetExt page = {&table};
+	return page_query(&page, iid, out);
+}
+
+static HRESULT STDMETHODCALLTYPE class_lock(IClassFactory *self, BOOL locked) { return S_OK; }
+
+static BOOL CALLBACK take_page(HPROPSHEETPAGE page, LPARAM value)
+{
+	return (value == 5 && (INT_PTR)page == 11) || (value == 6 && (INT_PTR)page == 13);
+}
