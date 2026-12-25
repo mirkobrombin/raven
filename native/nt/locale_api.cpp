@@ -59,3 +59,56 @@ uint32_t number_of(const std::u16string &text, uint32_t kind)
 }
 
 constexpr uint32_t font_signature = 0x58;
+
+void locale_info(KernelContext &context, ApiCall &call, const std::optional<Locale> &locale, bool wide)
+{
+	const uint32_t flags = call.u32(1), kind = flags & 0xffff;
+	const uint64_t buffer = call[2];
+	const int32_t capacity = call.i32(3);
+	const auto known = locale ? locale_text(*locale, kind, flags & return_genitive) : std::nullopt;
+	if (!known || capacity < 0 || (capacity && !buffer)) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	const auto text = flags & return_genitive ? *known : locale_answer(context, *locale, kind, flags);
+	if (flags & return_number) {
+		if (!is_number(kind)) {
+			call.fail(error_invalid_flags);
+			return;
+		}
+		// The capacity counts characters: two wide ones hold the number.
+		const int32_t needed = wide ? 2 : 4;
+		if (capacity && capacity < needed) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		if (capacity)
+			call.store<uint32_t>(buffer, number_of(text, kind));
+		call.ret(uint32_t(needed));
+		return;
+	}
+	if (kind == font_signature) {
+		// A structure rather than a text: it has no terminator.
+		const size_t units = wide ? text.size() : text.size() * 2;
+		if (capacity && size_t(capacity) < units) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		if (capacity)
+			call.write(buffer, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(text.data()), text.size() * 2));
+		call.ret(units);
+		return;
+	}
+	if (wide) {
+		answer_text(call, text, buffer, capacity);
+		return;
+	}
+	const auto narrow = to_ansi(text, narrow_page(*locale, flags));
+	if (capacity && size_t(capacity) <= narrow.size()) {
+		call.fail(error_insufficient_buffer);
+		return;
+	}
+	if (capacity)
+		call.put_narrow(buffer, narrow, size_t(capacity));
+	call.ret(narrow.size() + 1);
+}
