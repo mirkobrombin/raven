@@ -525,3 +525,67 @@ HRESULT WINAPI AssocQueryStringByKeyA(ASSOCF flags, ASSOCSTR which, HKEY key, LP
 {
 	return query_narrow(flags, which, NULL, key, extra, out, room);
 }
+
+HRESULT WINAPI AssocQueryKeyW(ASSOCF flags, ASSOCKEY which, LPCWSTR name, LPCWSTR extra, HKEY *out)
+{
+	IQueryAssociations *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	HRESULT status = raven_association(&IID_IQueryAssociations, (void **)&made);
+	if (FAILED(status))
+		return status;
+	status = association_init(made, flags, name, NULL, NULL);
+	if (SUCCEEDED(status))
+		status = association_key(made, flags, which, extra, out);
+	made->lpVtbl->Release(made);
+	return status;
+}
+
+HRESULT WINAPI AssocQueryKeyA(ASSOCF flags, ASSOCKEY which, LPCSTR name, LPCSTR extra, HKEY *out)
+{
+	WCHAR wide_name[MAX_PATH], wide_extra[MAX_PATH];
+	if ((name && !MultiByteToWideChar(CP_ACP, 0, name, -1, wide_name, MAX_PATH)) || (extra && !MultiByteToWideChar(CP_ACP, 0, extra, -1, wide_extra, MAX_PATH)))
+		return E_INVALIDARG;
+	return AssocQueryKeyW(flags, which, name ? wide_name : NULL, extra ? wide_extra : NULL, out);
+}
+
+/* Kinds of file --------------------------------------------------------------------------------------------- */
+
+static const struct {
+	PERCEIVED type;
+	const WCHAR *name;
+	/* The extensions, each between two dots. */
+	const WCHAR *extensions;
+} perceived[] = {
+	{PERCEIVED_TYPE_TEXT, L"text", L".asm.asmx.asp.aspx.c.cc.cpp.css.cxx.def.diz.h.hpp.hta.htm.html.htt.hxx.inc.ini.js.log.php.py.rtf.sql.txt.xhtml.xml.xsl."},
+	{PERCEIVED_TYPE_IMAGE, L"image", L".bmp.dib.emf.gif.ico.jfif.jpe.jpeg.jpg.png.svg.tif.tiff.webp.wmf."},
+	{PERCEIVED_TYPE_AUDIO, L"audio", L".aac.aif.aifc.aiff.au.flac.m3u.m4a.mid.midi.mp2.mp3.ogg.opus.rmi.snd.wav.wma.wpl."},
+	{PERCEIVED_TYPE_VIDEO, L"video", L".3gp.asf.asx.avi.flv.m1v.m2ts.m4v.mkv.mov.mp4.mpe.mpeg.mpg.mts.ts.webm.wmv.wvx."},
+	{PERCEIVED_TYPE_COMPRESSED, L"compressed", L".cab.gz.rar.tar.tgz.zip.7z."},
+	{PERCEIVED_TYPE_DOCUMENT, L"document", L".doc.docm.docx.dot.dotx.mht.mhtml.pdf.pot.ppt.pptx.xls.xlsm.xlsx.xps."},
+	{PERCEIVED_TYPE_SYSTEM, L"system", L".cpl.cur.dll.drv.fon.fot.ocx.sys.ttc.ttf.vxd."},
+	{PERCEIVED_TYPE_APPLICATION, L"application", L".bat.cmd.com.exe.msc.msi.pif.scr."},
+	{PERCEIVED_TYPE_CONTACTS, L"contact", L".contact.group.vcf."},
+};
+
+/* Whether a list holds an extension between two of its dots. */
+static BOOL listed(const WCHAR *list, const WCHAR *extension)
+{
+	const int length = lstrlenW(extension);
+	if (length < 2)
+		return FALSE;
+	for (; *list; ++list)
+		if (*list == L'.' && list[length] == L'.' && CompareStringOrdinal(list, length, extension, length, TRUE) == CSTR_EQUAL)
+			return TRUE;
+	return FALSE;
+}
+
+static const WCHAR *extension_of(const WCHAR *name)
+{
+	const WCHAR *extension = NULL;
+	for (const WCHAR *at = file_part(name); *at; ++at)
+		if (*at == L'.')
+			extension = at;
+	return extension;
+}
