@@ -510,3 +510,89 @@ static HRESULT WINAPI services_range(ITextStoreACPServices *iface, LONG from, LO
 static ITextStoreACPServicesVtbl services_methods = {services_query, services_add, services_release, services_save, services_load, services_load_now, services_range};
 
 /* ---- the selection and the ends of the text ---- */
+
+static HRESULT WINAPI context_selection(ITfContext *iface, TfEditCookie cookie, ULONG index, ULONG count, TF_SELECTION *out, ULONG *fetched)
+{
+	context *const self = self_of(iface);
+	HRESULT result = S_OK;
+	if (!out || !fetched)
+		return E_INVALIDARG;
+	*fetched = 0;
+	if (!may_read(self, cookie))
+		return TF_E_NOLOCK;
+	const ULONG first = index == TF_DEFAULT_SELECTION ? 0 : index;
+	for (ULONG at = 0; at < count && SUCCEEDED(result); ++at) {
+		TS_SELECTION_ACP one;
+		ULONG found = 0;
+		range *made;
+		result = CALL(self->store, GetSelection, index == TF_DEFAULT_SELECTION ? TS_DEFAULT_SELECTION : first + at, 1, &one, &found);
+		if (FAILED(result) || !found)
+			break;
+		result = create_range(self, one.acpStart, one.acpEnd, &made);
+		if (FAILED(result))
+			break;
+		out[at] = (TF_SELECTION){(ITfRange *)&made->ITfRangeACP_iface, {(TfActiveSelEnd)one.style.ase, one.style.fInterimChar}};
+		++*fetched;
+		if (index == TF_DEFAULT_SELECTION)
+			break;
+	}
+	return *fetched && result == TS_E_NOSELECTION ? S_OK : result;
+}
+
+static HRESULT WINAPI context_select(ITfContext *iface, TfEditCookie cookie, ULONG count, const TF_SELECTION *given)
+{
+	context *const self = self_of(iface);
+	if (!count || !given)
+		return E_INVALIDARG;
+	if (!may_write(self, cookie))
+		return TF_E_NOLOCK;
+	TS_SELECTION_ACP *const all = ALLOC(count * sizeof *all);
+	HRESULT result = all ? S_OK : E_OUTOFMEMORY;
+	for (ULONG index = 0; index < count && SUCCEEDED(result); ++index) {
+		const range *const part = range_of(self, given[index].range);
+		if (part)
+			all[index] = (TS_SELECTION_ACP){part->from, part->to, {(TsActiveSelEnd)given[index].style.ase, given[index].style.fInterimChar}};
+		else
+			result = E_INVALIDARG;
+	}
+	if (SUCCEEDED(result))
+		result = CALL(self->store, SetSelection, count, all);
+	if (SUCCEEDED(result))
+		self->selection_changed = TRUE;
+	FREE(all);
+	return result;
+}
+
+static HRESULT edge(context *self, TfEditCookie cookie, BOOL end, ITfRange **out)
+{
+	LONG at = 0;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!may_read(self, cookie))
+		return TF_E_NOLOCK;
+	const HRESULT result = end ? context_end(self, &at) : S_OK;
+	return FAILED(result) ? result : make_range(self, at, at, (ITfRangeACP **)out);
+}
+
+static HRESULT WINAPI context_start(ITfContext *iface, TfEditCookie cookie, ITfRange **out) { return edge(self_of(iface), cookie, FALSE, out); }
+static HRESULT WINAPI context_last(ITfContext *iface, TfEditCookie cookie, ITfRange **out) { return edge(self_of(iface), cookie, TRUE, out); }
+
+/* ---- where the text is seen ---- */
+
+typedef struct {
+	ITfContextView ITfContextView_iface;
+	LONG references;
+	context *owner;
+	TsViewCookie cookie;
+} view;
+
+static void view_free(view *self)
+{
+	CALL(&self->owner->ITfContext_iface, Release);
+	FREE(self);
+}
+
+static const interface_place view_places[] = {{&IID_IUnknown, 0}, {&IID_ITfContextView, 0}};
+
+UNKNOWN(view, view, ITfContextView_iface, ITfContextView)
