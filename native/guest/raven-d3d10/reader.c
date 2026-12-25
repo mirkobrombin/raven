@@ -84,3 +84,96 @@ static const D3D10_SHADER_VARIABLE_TYPE object_kinds[] = {
 	D3D10_SVT_TEXTURE2DMS, D3D10_SVT_TEXTURE2DMSARRAY, D3D10_SVT_TEXTURE3D, D3D10_SVT_TEXTURECUBE, [19] = D3D10_SVT_RENDERTARGETVIEW, D3D10_SVT_DEPTHSTENCILVIEW,
 	D3D10_SVT_SAMPLER, D3D10_SVT_BUFFER, D3D10_SVT_TEXTURECUBEARRAY
 };
+
+static type *read_type(reader *self, UINT at, UINT depth)
+{
+	enum { NAME, CLASS, ELEMENTS, UNPACKED, STRIDE, PACKED, REST };
+	enum { NUMERIC = 1, OBJECT, STRUCTURE };
+	static const D3D10_SHADER_VARIABLE_CLASS forms[] = {[1] = D3D10_SVC_SCALAR, D3D10_SVC_VECTOR, D3D10_SVC_MATRIX_ROWS};
+	static const D3D10_SHADER_VARIABLE_TYPE scalars[] = {[1] = D3D10_SVT_FLOAT, D3D10_SVT_INT, D3D10_SVT_UINT, D3D10_SVT_BOOL};
+	type *const own = reserve(self, 1, sizeof *own);
+	if (!own || depth > DEEPEST_TYPE) {
+		self->result = own ? E_FAIL : self->result;
+		return &no_type;
+	}
+	const UINT class = data_word(self, at, CLASS), rest = data_word(self, at, REST);
+	own->iface.lpVtbl = (void *)&type_methods;
+	own->valid = TRUE;
+	own->name = text_at(self, data_word(self, at, NAME));
+	own->elements = data_word(self, at, ELEMENTS);
+	own->unpacked = data_word(self, at, UNPACKED);
+	own->stride = data_word(self, at, STRIDE);
+	own->packed = data_word(self, at, PACKED);
+	if (class == NUMERIC) {
+		const UINT form = rest & 7, scalar = rest >> 3 & 31;
+		if (form && form < COUNT(forms) && scalar && scalar < COUNT(scalars)) {
+			own->form = form == 3 && rest >> 14 & 1 ? D3D10_SVC_MATRIX_COLUMNS : forms[form];
+			own->kind = scalars[scalar];
+			own->rows = rest >> 8 & 7;
+			own->columns = rest >> 11 & 7;
+		}
+		if (!own->rows || own->rows > 4 || !own->columns || own->columns > 4)
+			self->result = E_FAIL;
+	} else if (class == OBJECT) {
+		own->form = D3D10_SVC_OBJECT;
+		if (rest < COUNT(object_kinds))
+			own->kind = object_kinds[rest];
+		if (!own->kind)
+			self->result = E_FAIL;
+	} else if (class == STRUCTURE) {
+		own->form = D3D10_SVC_STRUCT;
+		own->members = reserve(self, rest, sizeof *own->members);
+		for (UINT index = 0; SUCCEEDED(self->result) && index < rest; ++index) {
+			member *const part = &own->members[index];
+			part->name = text_at(self, data_word(self, at, REST + 1 + index * 4));
+			part->semantic = text_at(self, data_word(self, at, REST + 2 + index * 4));
+			part->offset = data_word(self, at, REST + 3 + index * 4);
+			part->type = read_type(self, data_word(self, at, REST + 4 + index * 4), depth + 1);
+			own->member_count = index + 1;
+		}
+	} else {
+		self->result = E_FAIL;
+	}
+	if (own->elements > MAX(self->data_size, LARGEST_BUFFER))
+		self->result = E_FAIL;
+	if (FAILED(self->result))
+		return own;
+	/* Every register of what the type says it is has to be in its size. */
+	const UINT count = MAX(own->elements, 1), one = own->unpacked - (UINT)MIN((UINT64)own->unpacked, (UINT64)own->stride * (count - 1));
+	const UINT registers = own->form == D3D10_SVC_MATRIX_COLUMNS ? own->columns : own->form == D3D10_SVC_MATRIX_ROWS ? own->rows : 1;
+	const UINT lanes = own->form == D3D10_SVC_MATRIX_COLUMNS ? own->rows : own->columns;
+	if (own->unpacked > LARGEST_BUFFER || (class != OBJECT && !own->stride) || (class == NUMERIC && one < (registers - 1) * 16 + lanes * 4))
+		self->result = E_FAIL;
+	for (UINT index = 0; index < own->member_count; ++index)
+		if (own->members[index].offset > one || own->members[index].type->unpacked > one - own->members[index].offset)
+			self->result = E_FAIL;
+	own->element = own;
+	if (own->elements) {
+		own->element = reserve(self, 1, sizeof *own->element);
+		if (!own->element)
+			return own;
+		*own->element = *own;
+		own->element->elements = 0;
+		own->element->unpacked = one;
+		own->element->packed = own->packed / count;
+		own->element->element = own->element;
+	}
+	return own;
+}
+
+/* Values are kept without gaps, and matrices by rows. */
+static const BYTE *unpack(const type *type, const BYTE *from, BYTE *to)
+{
+	if (type->elements) {
+		for (UINT index = 0; index < type->elements; ++index)
+			from = unpack(type->element, from, to + index * type->stride);
+		return from;
+	}
+	for (UINT index = 0; index < type->member_count; ++index)
+		from = unpack(type->members[index].type, from, to + type->members[index].offset);
+	const BOOL columns = type->form == D3D10_SVC_MATRIX_COLUMNS;
+	for (UINT row = 0; row < type->rows; ++row)
+		for (UINT column = 0; column < type->columns; ++column, from += sizeof(UINT))
+			memcpy(to + (columns ? column * 16 + row * 4 : row * 16 + column * 4), from, sizeof(UINT));
+	return from;
+}
