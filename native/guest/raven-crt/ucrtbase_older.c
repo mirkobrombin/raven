@@ -206,7 +206,6 @@ OWN(size_t, _get_sbh_threshold)(void) { return 0; }
 OWN(int, _set_sbh_threshold)(size_t threshold) { return !threshold; }
 
 /* Whether the exponent of a number has two digits when it can. */
-static unsigned output_format;
 OWN(unsigned, _get_output_format)(void) { return output_format; }
 OWN(unsigned, _set_output_format)(unsigned format)
 {

@@ -324,7 +324,7 @@ CRT int _dup(int fd)
 		set_errno(9);
 		return -1;
 	}
-	const int made = allocate_descriptor(copy, entry->text);
+	const int made = allocate_descriptor(copy, (entry->text ? MODE_TEXT : 0) | (entry->append ? MODE_APPEND : 0));
 	if (made < 0)
 		CloseHandle(copy);
 	return made;
@@ -344,6 +344,7 @@ CRT int _dup2(int from, int to)
 	descriptors[to].handle = copy;
 	descriptors[to].open = 1;
 	descriptors[to].text = entry->text;
+	descriptors[to].append = entry->append;
 	if (to <= 2) {
 		static const DWORD ids[3] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
 		SetStdHandle(ids[to], copy);
@@ -371,26 +372,15 @@ CRT int _pipe(int *descriptors_out, unsigned size, int flags)
 	return 0;
 }
 
-CRT int _wopen(const wchar_t *path, int flags, ...)
-{
-	int text;
-	HANDLE handle = open_file(path, flags, &text);
-	if (handle == INVALID_HANDLE_VALUE)
-		return -1;
-	const int fd = allocate_descriptor(handle, text);
-	if (fd < 0)
-		CloseHandle(handle);
-	return fd;
-}
-
-CRT int _wsopen(const wchar_t *path, int flags, int share, ...) { return _wopen(path, flags); }
-CRT int _sopen(const char *path, int flags, int share, ...) { return _open(path, flags); }
+CRT int _wopen(const wchar_t *path, int flags, ...) { return open_shared_wide(path, flags, SHARE_ALL); }
+CRT int _wsopen(const wchar_t *path, int flags, int share, ...) { return open_shared_wide(path, flags, share); }
+CRT int _sopen(const char *path, int flags, int share, ...) { return open_shared(path, flags, share); }
 
 CRT int _wsopen_dispatch(const wchar_t *path, int flags, int share, int permission, int *fd, int secure)
 {
 	if (!fd)
 		return 22;
-	*fd = _wopen(path, flags, permission);
+	*fd = open_shared_wide(path, flags, share);
 	return *fd < 0 ? *_errno() : 0;
 }
 
@@ -398,7 +388,7 @@ CRT int _sopen_dispatch(const char *path, int flags, int share, int permission, 
 {
 	if (!fd)
 		return 22;
-	*fd = _open(path, flags, permission);
+	*fd = open_shared(path, flags, share);
 	return *fd < 0 ? *_errno() : 0;
 }
 
@@ -702,7 +692,7 @@ CRT int fopen_s(void **stream, const char *path, const char *mode)
 {
 	if (!stream)
 		return 22;
-	*stream = fopen(path, mode);
+	*stream = _fsopen(path, mode, SHARE_SECURE);
 	return *stream ? 0 : *_errno() ? *_errno() : 2;
 }
 
@@ -710,7 +700,7 @@ CRT int _wfopen_s(void **stream, const wchar_t *path, const wchar_t *mode)
 {
 	if (!stream)
 		return 22;
-	*stream = _wfopen(path, mode);
+	*stream = _wfsopen(path, mode, SHARE_SECURE);
 	return *stream ? 0 : *_errno() ? *_errno() : 2;
 }
 
@@ -1228,21 +1218,7 @@ CRT double _wcstod_l(const wchar_t *text, wchar_t **end, _locale_t locale) { ret
 /* ---- strings and conversions ---- */
 
 /* The unsigned 64-bit form reads the whole range through the narrow conversion, as the digits are ASCII. */
-CRT unsigned long long wcstoull(const wchar_t *text, wchar_t **end, int base)
-{
-	char narrow[80];
-	size_t index = 0;
-	char *narrow_end;
-	unsigned long long value;
-	while (text[index] && text[index] < 128 && index < sizeof(narrow) - 1)
-		narrow[index] = (char)text[index], ++index;
-	narrow[index] = 0;
-	value = strtoull(narrow, &narrow_end, base);
-	if (end)
-		*end = (wchar_t *)text + (narrow_end - narrow);
-	return value;
-}
-
+CRT unsigned long long wcstoull(const wchar_t *text, wchar_t **end, int base) { return whole_wide_number(text, end, base, ~0ULL, 0); }
 CRT unsigned long long _wcstoui64(const wchar_t *text, wchar_t **end, int base) { return wcstoull(text, end, base); }
 CRT long long wcstoll(const wchar_t *text, wchar_t **end, int base) { return _wcstoi64(text, end, base); }
 CRT long long _wcstoll_l(const wchar_t *text, wchar_t **end, int base, _locale_t locale) { return _wcstoi64(text, end, base); }

@@ -274,7 +274,7 @@ CRT double _strtod_l(const char *text, char **end, _locale_t locale) { return ra
 static int decimal_digits(double value, int count, char *digits)
 {
 	int point;
-	int used = float_digits(value, count, digits, &point);
+	int used = float_digits(value, count, FALSE, digits, &point);
 	while (used < count)
 		digits[used++] = '0';
 	digits[count] = 0;
@@ -1114,9 +1114,6 @@ CRT wchar_t *_wsetlocale(int category, const wchar_t *name)
 
 CRT int __uncaught_exception(void) { return thread_errors()->throwing != 0; }
 
-/* Undecorated names are not produced; callers fall back to the decorated one. */
-CRT char *__unDName(char *out, const char *name, int size, void *allocate, void *release, unsigned short flags) { return NULL; }
-CRT char *__unDNameEx(char *out, const char *name, int size, void *allocate, void *release, void *arguments, unsigned flags) { return NULL; }
 
 /* ---- searching and sorting with a context ---- */
 static void swap_elements(unsigned char *a, unsigned char *b, size_t size)
