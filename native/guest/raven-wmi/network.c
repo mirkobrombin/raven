@@ -233,3 +233,48 @@ static void fill_routes(const class_schema *schema, instance_list *list)
 		}
 	wmi_free(table);
 }
+
+/* Asks the one machine a query names whether it answers. */
+static void fill_ping(const class_schema *schema, instance_list *list)
+{
+	enum { TIMEOUT = 4000, PAYLOAD = 32 };
+	ADDRINFOW hints = {.ai_family = AF_INET}, *found = NULL;
+	BYTE sent[PAYLOAD] = {0}, answer[sizeof(ICMP_ECHO_REPLY) + PAYLOAD + 8];
+	WSADATA started;
+	class_object *object = list->wanted ? make_object(schema, TRUE) : NULL;
+	if (!object)
+		return;
+	put_text(object, L"Address", list->wanted);
+	put_number(object, L"BufferSize", PAYLOAD);
+	put_number(object, L"Timeout", TIMEOUT);
+	put_number(object, L"TimeToLive", 80);
+	const int ready = WSAStartup(MAKEWORD(2, 2), &started);
+	if (!ready && !GetAddrInfoW(list->wanted, NULL, &hints, &found) && found) {
+		const DWORD address = ((SOCKADDR_IN *)found->ai_addr)->sin_addr.s_addr;
+		const HANDLE port = IcmpCreateFile();
+		const ICMP_ECHO_REPLY *reply = (const ICMP_ECHO_REPLY *)answer;
+		put_address(object, L"ProtocolAddress", address);
+		if (port != INVALID_HANDLE_VALUE) {
+			if (IcmpSendEcho(port, address, sent, PAYLOAD, NULL, answer, sizeof answer, TIMEOUT)) {
+				put_number(object, L"StatusCode", reply->Status);
+				put_number(object, L"ResponseTime", reply->RoundTripTime);
+				put_number(object, L"ResponseTimeToLive", reply->Options.Ttl);
+			} else
+				put_number(object, L"StatusCode", GetLastError());
+			IcmpCloseHandle(port);
+		}
+	}
+	if (found)
+		FreeAddrInfoW(found);
+	if (!ready)
+		WSACleanup();
+	add_instance(list, object);
+}
+
+static const class_schema schemas[] = {
+	{L"Win32_NetworkAdapter", PROPERTIES(adapter), fill_adapters},
+	{L"Win32_NetworkAdapterConfiguration", PROPERTIES(settings), fill_settings},
+	{L"Win32_IP4RouteTable", PROPERTIES(route), fill_routes},
+	{L"Win32_PingStatus", PROPERTIES(ping), fill_ping},
+};
+const schema_table network_classes = {PROPERTIES(schemas)};
