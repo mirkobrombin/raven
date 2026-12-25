@@ -261,3 +261,101 @@ static BOOL read_guid(const char *text, size_t length, GUID *out)
 	memcpy(out->Data4, bytes + 8, 8);
 	return TRUE;
 }
+
+/* What the word is: a number, also one that is none ("1.#QNAN0"), or else a name. */
+static token_kind word_kind(reader *in)
+{
+	char word[64], *end;
+	const char first = *in->text;
+	if (!((first >= '0' && first <= '9') || first == '-' || first == '+' || first == '.') || in->length >= sizeof word)
+		return T_NAME;
+	memcpy(word, in->text, in->length);
+	word[in->length] = 0;
+	in->number = strtod(word, &end);
+	if (*end == '#')
+		in->number = 0;
+	else if (*end || end == word)
+		return T_NAME;
+	in->whole = strchr(word, '.') || strchr(word, 'e') || strchr(word, 'E') ? (DWORD)(LONGLONG)in->number : first == '-' ? (DWORD)strtol(word, NULL, 10) :
+		strtoul(word, NULL, 10);
+	return T_NUMBER;
+}
+
+static token_kind text_token(reader *in)
+{
+	for (; in->at < in->end; ++in->at) {
+		const BYTE c = *in->at;
+		if (c == '#' || (c == '/' && in->end - in->at > 1 && in->at[1] == '/')) {
+			while (in->at + 1 < in->end && *in->at != '\n')
+				++in->at;
+			continue;
+		}
+		if (c > ' ')
+			break;
+	}
+	if (in->at == in->end)
+		return T_END;
+	const BYTE c = *in->at;
+	in->text = (const char *)in->at;
+	if (c == '"' || c == '<') {
+		const BYTE last = c == '"' ? '"' : '>';
+		const BYTE *end = ++in->at;
+		while (end < in->end && *end != last)
+			end += *end == '\\' && c == '"' && end + 1 < in->end ? 2 : 1;
+		if (end >= in->end)
+			return T_OTHER;
+		in->text = (const char *)in->at;
+		in->length = (size_t)(end - in->at);
+		in->at = end + 1;
+		return c == '"' ? T_TEXT : read_guid(in->text, in->length, &in->id) ? T_GUID : T_OTHER;
+	}
+	switch (c) {
+	case '{': ++in->at; return T_OPEN;
+	case '}': ++in->at; return T_CLOSE;
+	case '[': ++in->at; return T_BRACKET;
+	case ']': ++in->at; return T_BRACKET_END;
+	case ',': ++in->at; return T_COMMA;
+	case ';': ++in->at; return T_SEMICOLON;
+	}
+	if (c == '.' && (in->end - in->at < 2 || in->at[1] < '0' || in->at[1] > '9')) {
+		++in->at;
+		return T_DOT;
+	}
+	while (in->at < in->end && *in->at > ' ' && !strchr("{}[],;<>\"", *in->at))
+		++in->at;
+	in->length = (size_t)(in->at - (const BYTE *)in->text);
+	if (!in->length) {
+		++in->at;
+		return T_OTHER;
+	}
+	return word_kind(in);
+}
+
+static token_kind next(reader *in)
+{
+	if (in->kept)
+		in->kept = FALSE;
+	else
+		in->kind = in->binary ? token_of(in) : text_token(in);
+	return in->kind;
+}
+
+static void back(reader *in)
+{
+	in->kept = TRUE;
+}
+
+/* The next token that is no separator. */
+static token_kind next_value(reader *in)
+{
+	token_kind kind;
+	do
+		kind = next(in);
+	while (kind == T_COMMA || kind == T_SEMICOLON);
+	return kind;
+}
+
+static BOOL word_is(const reader *in, const char *word)
+{
+	return strlen(word) == in->length && CompareStringA(LOCALE_INVARIANT, NORM_IGNORECASE, in->text, (int)in->length, word, (int)in->length) == CSTR_EQUAL;
+}
