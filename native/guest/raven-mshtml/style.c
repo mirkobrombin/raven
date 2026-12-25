@@ -155,3 +155,93 @@ WCHAR *style_value(const WCHAR *declarations, const WCHAR *property)
 	}
 	return found;
 }
+
+/* The list with a property changed, added, or, without a value, taken out. */
+static BSTR style_changed(const WCHAR *declarations, const WCHAR *property, const WCHAR *value)
+{
+	builder made = {0};
+	declaration one;
+	int at = 0;
+	BOOL done = !value || !*value;
+	while (next_declaration(declarations, &at, &one)) {
+		const BOOL same = is_named(declarations, &one, property);
+		if (same && done)
+			continue;
+		if (made.length)
+			add_text(&made, L"; ");
+		add_part(&made, declarations + one.name, one.name_length);
+		add_text(&made, L": ");
+		if (same)
+			add_text(&made, value);
+		else
+			add_part(&made, declarations + one.value, one.value_length);
+		done = done || same;
+	}
+	if (!done) {
+		if (made.length)
+			add_text(&made, L"; ");
+		add_text(&made, property);
+		add_text(&made, L": ");
+		add_text(&made, value);
+	}
+	return take_string(&made);
+}
+
+/* ---- sheets ---- */
+
+BOOL is_sheet(const node *one)
+{
+	return is_tag(one, L"style") || (is_tag(one, L"link") && attribute_of(one, L"rel") && StrStrIW(attribute_of(one, L"rel"), L"stylesheet") &&
+		!StrStrIW(attribute_of(one, L"rel"), L"alternate"));
+}
+
+/* The text of a sheet: that of its element, or of the address it is at. */
+static WCHAR *sheet_text(const node *owner)
+{
+	builder text = {0};
+	const node *child;
+	if (owner->value)
+		return copy_text(owner->value);
+	if (is_tag(owner, L"link")) {
+		WCHAR *const address = join_address(owner->page, attribute_of(owner, L"href") ? attribute_of(owner, L"href") : L"");
+		WCHAR *kind = NULL, *made = NULL;
+		DWORD size = 0;
+		BYTE *const bytes = address ? fetch(address, &size, &kind) : NULL;
+		if (bytes)
+			made = decode_text(bytes, size, kind, NULL);
+		release_memory(bytes);
+		release_memory(kind);
+		release_memory(address);
+		return made ? made : copy_text(L"");
+	}
+	for (child = owner->first; child; child = child->next)
+		if (child->type == NODE_TEXT)
+			add_text(&text, child->text);
+	return text.text ? text.text : copy_text(L"");
+}
+
+static void put_sheet_text(node *owner, const WCHAR *text)
+{
+	if (is_tag(owner, L"link")) {
+		release_memory(owner->value);
+		owner->value = copy_text(text);
+		page_changed(owner->page);
+	} else {
+		VARIANT value;
+		VariantInit(&value);
+		value.vt = VT_BSTR;
+		value.bstrVal = SysAllocString(text);
+		object_write_name(&owner->base, L"textContent", &value);
+		VariantClear(&value);
+	}
+}
+
+typedef struct {
+	int selector, selector_length, body, body_length, end;
+} rule;
+
+static int skip_comment(const WCHAR *text, int at)
+{
+	const WCHAR *const end = StrStrW(text + at + 2, L"*/");
+	return end ? (int)(end - text) + 2 : at + lstrlenW(text + at);
+}
