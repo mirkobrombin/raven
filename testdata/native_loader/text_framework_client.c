@@ -653,3 +653,84 @@ static void documents(ITfThreadMgr *manager)
 	if (documents)
 		CALL(documents, Release);
 	note(" %d\n", count);
+
+	const DWORD cookie_edit = attend(context, &IID_ITfTextEditSink, &edit_sink);
+	/* These three are not in the headers: the status, the layout and the transactions of a text. */
+	static const GUID more[] = {{0x6b7d8d73, 0xb267, 0x4f69, {0xb3, 0x2e, 0x1c, 0xa3, 0x21, 0xce, 0x4f, 0x45}},
+		{0x2af2d06a, 0xdd5b, 0x4927, {0xa0, 0xb4, 0x54, 0xf1, 0x9c, 0x91, 0xfa, 0xde}}, {0x708fbf70, 0xb520, 0x416b, {0xb0, 0x6c, 0x2c, 0x41, 0xab, 0x44, 0xf8, 0xba}},
+		{0x7b1ab6a1, 0x31c9, 0x4d9b, {0x9b, 1, 2, 3, 4, 5, 6, 7}}};
+	for (int index = 0; index < LENGTH(more); ++index)
+		deafen(context, attend(context, &more[index], &edit_sink));
+	result = CALL(context, GetStatus, &status);
+	note("status %x %x %x", result, status.dwDynamicFlags, status.dwStaticFlags);
+	result = CALL(context, GetDocumentMgr, &found);
+	note(" | %x %d\n", result, found == document);
+	if (found)
+		CALL(found, Release);
+	result = CALL(context, GetActiveView, &view);
+	note("view %x", result);
+	if (view) {
+		result = CALL(view, GetWnd, &shown);
+		note(" %x %d", result, shown == window);
+		result = CALL(view, GetScreenExt, &place);
+		note(" %x %d", result, place.right);
+		CALL(view, Release);
+	}
+	note(" %d\n", clipped);
+
+	change("ranges", context, TF_ES_SYNC | TF_ES_READ, ranges);
+	change("write", context, TF_ES_SYNC | TF_ES_READWRITE, writes);
+	change("later", context, TF_ES_ASYNCDONTCARE | TF_ES_READ, ranges);
+	refuse = TRUE;
+	change("refused", context, TF_ES_SYNC | TF_ES_READ, ranges);
+	refuse = FALSE;
+	change("compose", context, TF_ES_SYNC | TF_ES_READWRITE, compose);
+	change("finish", context, TF_ES_SYNC | TF_ES_READWRITE, finish);
+	change("compose", context, TF_ES_SYNC | TF_ES_READWRITE, compose);
+	result = CALL(context, QueryInterface, &IID_ITfContextOwnerCompositionServices, (void **)&ending);
+	note("end others' %x", result);
+	if (ending) {
+		result = CALL(ending, TerminateComposition, NULL);
+		note(" = %x\n", result);
+		CALL(ending, Release);
+	}
+	composition = NULL;
+	change("properties", context, TF_ES_SYNC | TF_ES_READWRITE, properties);
+	change("compose", context, TF_ES_SYNC | TF_ES_READWRITE, compose);
+	change("tracked", context, TF_ES_SYNC | TF_ES_READ, tracked);
+	change("finish", context, TF_ES_SYNC | TF_ES_READWRITE, finish);
+	change("tracked", context, TF_ES_SYNC | TF_ES_READ, tracked);
+	note("text %d %d %d", length, selected_from, selected_to);
+	for (LONG index = 0; index < length; ++index)
+		note(index ? "%c" : " %c", text[index]);
+	note("\nthe program writes:");
+	if (services) {
+		const TS_TEXTCHANGE typed = {0, 0, 1};
+		result = CALL(services, OnTextChange, 0, &typed);
+		note(" %x", result);
+		result = CALL(services, OnSelectionChange);
+		note(" %x", result);
+		silent = TRUE;
+		result = CALL(services, OnLayoutChange, TS_LC_CHANGE, 7);
+		silent = FALSE;
+		note(" %x\n", result);
+	}
+	CALL(document, QueryInterface, &IID_ITfCompartmentMgr, (void **)&compartments);
+	if (compartments) {
+		values(compartments, "document");
+		CALL(compartments, Release);
+	}
+	deafen(context, cookie_edit);
+	note("leave:");
+	result = CALL(manager, SetFocus, NULL);
+	note(" = %x", result);
+	result = CALL(document, Pop, TF_POPF_ALL);
+	note(" = %x", result);
+	result = CALL(document, Pop, TF_POPF_ALL);
+	note(" = %x", result);
+	CALL(second, Release);
+	CALL(context, Release);
+	CALL(document, Release);
+	note("\n");
+	deafen(manager, cookie_events);
+}
