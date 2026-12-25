@@ -10192,17 +10192,93 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${help_sources}/raven-dual/dual.h ${dual_sources} VERBATIM)
                 add_custom_target(firewall_component ALL DEPENDS ${firewall_outputs})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${firewall_outputs})
+                # winhttpcom.dll for each width: the HTTP client of scripts.
+                file(GLOB http_request_files CONFIGURE_DEPENDS ${help_sources}/raven-winhttpcom/*.c)
+                set(http_request_inputs ${http_request_files} ${dual_sources} ${help_sources}/raven-winhttpcom/winhttpcom.def -lwinhttp -lshlwapi -lole32
+                    -loleaut32 -luser32 -luuid -lkernel32 -lgcc)
+                set(http_request_outputs ${CMAKE_CURRENT_BINARY_DIR}/winhttpcom.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/winhttpcom.dll)
+                add_custom_command(OUTPUT ${http_request_outputs}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/winhttpcom.dll ${http_request_inputs}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/winhttpcom.dll ${http_request_inputs}
+                    DEPENDS ${http_request_files} ${help_sources}/raven-winhttpcom/winhttpcom.h ${help_sources}/raven-winhttpcom/winhttpcom.def
+                        ${help_sources}/raven-dual/dual.h ${dual_sources} VERBATIM)
+                add_custom_target(http_request_component ALL DEPENDS ${http_request_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${http_request_outputs})
+                # Libraries of one folder each, for both widths: every source of raven-NAME, with what it links against.
+                set(folder_components dxdiagn wbemdisp d3dx9_43 d3dx10_43 d3dx11_43 d3dxof d3d10 vcomp140 msctf)
+                set(dxdiagn_libraries -lole32 -loleaut32 -lversion -luser32 -ladvapi32 -lstrmiids -luuid -ldxguid)
+                set(wbemdisp_sources ${help_sources}/raven-dual/dual.c ${help_sources}/raven-dual/events.c)
+                set(wbemdisp_libraries -lole32 -loleaut32 -lshlwapi -luser32 -ladvapi32 -lwbemuuid -luuid)
+                # The helper library of Direct3D 9, whose older versions are names for this one; it reads and writes .x files itself.
+                set(d3dx9_43_folder ${help_sources}/raven-d3dx9)
+                file(GLOB d3dx9_43_sources CONFIGURE_DEPENDS ${help_sources}/raven-xfile/*.c)
+                set(d3dx9_43_libraries -lwindowscodecs -lole32 -lgdi32 -luser32 -luuid -ldxguid -lucrtbase)
+                # The functions of the C runtime come from the universal one itself, not from the toolchain's own versions of them.
+                set(d3dx9_43_flags -D_UCRT -D__USE_MINGW_ANSI_STDIO=0)
+                set(d3dxof_sources ${d3dx9_43_sources})
+                set(d3dxof_libraries -luser32 -lole32 -luuid -lucrtbase)
+                set(d3dxof_flags ${d3dx9_43_flags})
+                # The helper libraries of Direct3D 10 and 11 are one source for both, over what they share with that of Direct3D 9.
+                foreach(version 10 11)
+                    set(d3dx${version}_43_folder ${help_sources}/raven-d3dx11)
+                    set(d3dx${version}_43_sources)
+                    foreach(part pixels blocks image math relief harmonics quaternion geometry)
+                        list(APPEND d3dx${version}_43_sources ${help_sources}/raven-d3dx9/${part}.c)
+                    endforeach()
+                    set(d3dx${version}_43_libraries -lwindowscodecs -ld3dcompiler_43 -lole32 -lgdi32 -luser32 -luuid -ldxguid -lucrtbase)
+                    set(d3dx${version}_43_flags ${d3dx9_43_flags} -DDIRECT3D=${version})
+                endforeach()
+                # Direct3D 10: effects, state blocks and the compiler's functions under their first names. d3d10_1.dll is a library of its own.
+                set(d3d10_excluded ${help_sources}/raven-d3d10/d3d10_1.c)
+                set(d3d10_libraries -ld3dcompiler_47 -luser32 -luuid -ldxguid -lucrtbase)
+                set(d3d10_flags ${d3dx9_43_flags})
+                # The text services, which write what one composes on the desktop into the documents of programs.
+                set(msctf_libraries -lole32 -loleaut32 -limm32 -luser32 -ladvapi32 -luuid)
+                set(vcomp140_folder ${help_sources}/raven-vcomp)
+                set(vcomp140_libraries -lsynchronization)
+                file(GLOB dual_headers CONFIGURE_DEPENDS ${help_sources}/raven-dual/*.h ${help_sources}/raven-xfile/*.h ${help_sources}/raven-d3dx9/*.h)
+                foreach(library ${folder_components})
+                    set(folder ${help_sources}/raven-${library})
+                    if(${library}_folder)
+                        set(folder ${${library}_folder})
+                    endif()
+                    file(GLOB folder_files CONFIGURE_DEPENDS ${folder}/*.c)
+                    if(${library}_excluded)
+                        list(REMOVE_ITEM folder_files ${${library}_excluded})
+                    endif()
+                    file(GLOB folder_headers CONFIGURE_DEPENDS ${folder}/*.h)
+                    set(folder_inputs ${folder}/${library}.def ${folder_files} ${${library}_sources} ${help_sources}/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc)
+                    set(folder_outputs ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                    add_custom_command(OUTPUT ${folder_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} ${${library}_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${folder_inputs}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} ${${library}_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${folder_inputs}
+                        DEPENDS ${folder_files} ${folder_headers} ${dual_headers} ${${library}_sources} ${folder}/${library}.def VERBATIM)
+                    add_custom_target(${library}_component ALL DEPENDS ${folder_outputs})
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${folder_outputs})
+                endforeach()
                 # Calls of the system few programs make, the functions of user32 few call, what the shell says of kinds of files, and OpenCL.
                 foreach(width 64 32)
-                    foreach(client system_calls window_functions association compute http_server)
+                    foreach(client system_calls window_functions association compute http_server http_request shell_automation directx_names dxdiag internet_shortcut system_files d3dxof openmp text_framework)
                         set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client}-client${width}.exe)
+                        # The toolchain has no import library of the OpenMP runtime; the linker takes the library itself.
+                        set(client_library)
+                        if(client STREQUAL openmp)
+                            set(client_library ${CMAKE_CURRENT_BINARY_DIR}/$<$<EQUAL:${width},32>:x86/>vcomp140.dll)
+                        endif()
                         add_custom_command(OUTPUT ${client_program}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
                                 -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${client_program}
-                                ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c -lntdsapi -lshlwapi -lshell32 -lole32
-                                -lhttpapi -lmswsock -lws2_32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc
-                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c COMMAND_EXPAND_LISTS VERBATIM)
+                                ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c ${client_library} -lntdsapi -lshlwapi -lshell32 -loleaut32 -lole32
+                                -ld3dxof -lhttpapi -lmswsock -lws2_32 -lversion -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/text_document.h ${help_sources}/raven-dwrite/crt.c ${client_library} COMMAND_EXPAND_LISTS VERBATIM)
                         add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                        if(client_library)
+                            add_dependencies(${client}_fixture${width} vcomp140_component)
+                        endif()
                         add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${client_program})
                         set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
                             SKIP_REGULAR_EXPRESSION "no OpenCL on this host"
