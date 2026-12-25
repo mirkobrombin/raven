@@ -490,6 +490,49 @@ std::vector<uint8_t> TextRenderer::logical_table(std::span<const uint8_t,92> def
 	return bytes;
 }
 
+std::vector<std::pair<uint16_t,uint16_t>> TextRenderer::logical_characters(std::span<const uint8_t,92> definition)
+{
+	std::vector<std::pair<uint16_t,uint16_t>> result;
+	if (is_marlett(definition)) {
+		for (uint16_t c=32;c<127;++c) result.emplace_back(c,c);
+		return result;
+	}
+	std::vector<uint16_t> characters;
+	for (uint32_t c=32;c<0xfffe;++c) if (c<0xd800 || c>0xdfff) characters.push_back(uint16_t(c));
+	std::vector<SkGlyphID> glyphs(characters.size());
+	state->logical(definition).textToGlyphs(characters.data(),characters.size()*2,SkTextEncoding::kUTF16,{glyphs.data(),glyphs.size()});
+	for (size_t i=0;i<glyphs.size();++i) if (glyphs[i]) result.emplace_back(characters[i],glyphs[i]);
+	return result;
+}
+
+std::vector<TextRenderer::KerningPair> TextRenderer::logical_kerning(std::span<const uint8_t,92> definition)
+{
+	const auto table=logical_table(definition,0x6b65726e);
+	const auto word=[&](size_t at) { return at+2<=table.size() ? uint16_t(table[at]<<8|table[at+1]) : uint16_t(0); };
+	if (table.size()<4 || word(0)) return {};
+	const auto font=state->logical(definition);
+	const double scale=double(font.getSize())/std::max(font.getTypeface()->getUnitsPerEm(),1);
+	// A glyph is named by the first character that leads to it.
+	std::map<uint16_t,uint16_t> drawn;
+	for (const auto &[character,glyph] : logical_characters(definition)) drawn.emplace(glyph,character);
+	std::vector<KerningPair> result;
+	size_t at=4;
+	for (uint32_t index=0;index<word(2) && at+14<=table.size();++index) {
+		const size_t length=word(at+2); const uint32_t coverage=word(at+4);
+		// Pairs of horizontal text with their amounts, and not the least ones or those across the line.
+		if ((coverage & 0xff07)==1)
+			for (uint32_t pair=0;pair<word(at+6) && at+14+pair*6+6<=table.size();++pair) {
+				const size_t entry=at+14+pair*6;
+				const auto amount=int32_t(std::lround(int16_t(word(entry+4))*scale));
+				const auto first=drawn.find(word(entry)),second=drawn.find(word(entry+2));
+				if (first!=drawn.end() && second!=drawn.end()) result.push_back({first->second,second->second,amount});
+			}
+		if (length<14) break;
+		at+=length;
+	}
+	return result;
+}
+
 std::vector<uint8_t> TextRenderer::logical_file(std::span<const uint8_t,92> definition,bool &collection)
 {
 	collection=false;
@@ -555,8 +598,7 @@ std::vector<uint8_t> TextRenderer::render(std::span<const uint8_t,92> definition
 	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(width),int(height)),alpha.data(),width)) throw std::bad_alloc();
 	SkCanvas canvas(bitmap); canvas.clear(SK_ColorTRANSPARENT);
 	SkPaint paint; paint.setColor(SK_ColorBLACK); paint.setAntiAlias(font.getEdging()!=SkFont::Edging::kAlias);
-	SkFontMetrics source; font.getMetrics(&source);
-	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(-source.fAscent));
+	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font).ascent));
 	const auto widths=resolved_widths(font,ids,state->fallbacks);
 	std::vector<SkGlyphID> drawn; std::vector<SkPoint> points;
 	SkScalar cursor=0;
@@ -588,9 +630,7 @@ std::vector<uint16_t> TextRenderer::logical_glyph_ids(std::span<const uint8_t,92
 	for (size_t i=0;i<text.size();++i) {
 		// A surrogate pair names one glyph, which the leading unit carries; the trailing unit maps to none of its own.
 		const bool pair=text[i]>=0xd800 && text[i]<=0xdbff && i+1<text.size() && text[i+1]>=0xdc00 && text[i+1]<=0xdfff;
-		SkGlyphID id=0;
-		font.textToGlyphs(&text[i],pair ? 4 : 2,SkTextEncoding::kUTF16,{&id,1});
-		result[i]=id;
+		result[i]=glyph_of(font,&text[i],pair);
 		if (pair) ++i;
 	}
 	return result;
@@ -787,8 +827,7 @@ std::vector<uint8_t> TextRenderer::render_glyphs(std::span<const uint8_t,92> def
 	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(width),int(height)),alpha.data(),width)) throw std::bad_alloc();
 	SkCanvas canvas(bitmap); canvas.clear(SK_ColorTRANSPARENT);
 	SkPaint paint; paint.setColor(SK_ColorBLACK); paint.setAntiAlias(font.getEdging()!=SkFont::Edging::kAlias);
-	SkFontMetrics source; font.getMetrics(&source);
-	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(-source.fAscent));
+	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font).ascent));
 	std::vector<SkGlyphID> ids(glyphs.begin(),glyphs.end());
 	std::vector<SkScalar> widths(ids.size());
 	font.getWidths(ids,widths);
