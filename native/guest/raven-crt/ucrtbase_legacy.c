@@ -5,8 +5,6 @@
 /* The older msvcrt.dll entry points that programs import next to the Universal CRT ones: bounded formatting with the
  * historic truncation rules, wide scanning, wide character classes and the C++ allocation operators. Included by ucrtbase.c. */
 
-#define SCAN_END (-1)
-
 CRT int iswalnum(wint_t c) { return iswdigit(c) || iswalpha(c); }
 CRT int iswcntrl(wint_t c) { return c < 32 || (c >= 0x7f && c < 0xa0); }
 CRT int iswupper(wint_t c) { return towlower(c) != c; }

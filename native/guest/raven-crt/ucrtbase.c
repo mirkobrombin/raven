@@ -439,7 +439,7 @@ typedef int (__cdecl *initializer_checked)(void);
 static int argument_count;
 static char **argument_vector;
 static wchar_t **wide_argument_vector;
-static char **environment;
+char **environment;
 static int commode, fmode;
 
 CRT int *__p___argc(void) { return &argument_count; }
@@ -1201,6 +1201,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 }
 
 #include "ucrtbase_io.c"
+#include "ucrtbase_scan.c"
 #include "ucrtbase_legacy.c"
 #include "ucrtbase_msvcrt.c"
 #include "ucrtbase_cpp.c"
@@ -1214,4 +1215,6 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_math.c"
 #include "ucrtbase_text.c"
 #include "ucrtbase_rtti.c"
+#include "ucrtbase_formats.c"
+#include "ucrtbase_older.c"
 #include "ucrtbase_names.c"
