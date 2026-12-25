@@ -959,3 +959,98 @@ static ITfContextOwnerCompositionServicesVtbl composition_methods = {context_ITf
 /* ---- its owner's services ---- */
 
 static context *of_owner(ITfContextOwnerServices *iface) { return OWNER(context, ITfContextOwnerServices_iface, iface); }
+
+static HRESULT WINAPI owner_layout(ITfContextOwnerServices *iface) { return sink_layout(&of_owner(iface)->ITextStoreACPSink_iface, TS_LC_CHANGE, 0); }
+
+static HRESULT WINAPI owner_status(ITfContextOwnerServices *iface, DWORD flags) { return sink_status(&of_owner(iface)->ITextStoreACPSink_iface, flags); }
+
+static HRESULT WINAPI owner_attribute(ITfContextOwnerServices *iface, REFGUID name)
+{
+	return name ? sink_attributes(&of_owner(iface)->ITextStoreACPSink_iface, 0, MAXLONG, 1, name) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI owner_save(ITfContextOwnerServices *iface, ITfProperty *property, ITfRange *part, TF_PERSISTENT_PROPERTY_HEADER_ACP *header, IStream *stream)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI owner_load(ITfContextOwnerServices *iface, ITfProperty *property, const TF_PERSISTENT_PROPERTY_HEADER_ACP *header, IStream *stream,
+	ITfPersistentPropertyLoaderACP *loader)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI owner_load_now(ITfContextOwnerServices *iface, ITfProperty *property) { return S_OK; }
+static HRESULT WINAPI owner_range(ITfContextOwnerServices *iface, LONG from, LONG to, ITfRangeACP **out) { return make_range(of_owner(iface), from, to, out); }
+
+static ITfContextOwnerServicesVtbl owner_methods = {context_ITfContextOwnerServices_iface_query, context_ITfContextOwnerServices_iface_add,
+	context_ITfContextOwnerServices_iface_release, owner_layout, owner_status, owner_attribute, owner_save, owner_load, owner_load_now, owner_range};
+
+/* A program that follows the mouse itself does so for input methods; without one nobody tells where it is. */
+static HRESULT mouse_tracker(const context *self, ITfMouseTrackerACP **out) { return CALL(self->store, QueryInterface, &IID_ITfMouseTrackerACP, (void **)out); }
+
+static HRESULT WINAPI mouse_listen(ITfMouseTracker *iface, ITfRange *part, ITfMouseSink *sink, DWORD *cookie)
+{
+	context *const self = OWNER(context, ITfMouseTracker_iface, iface);
+	range *const place = range_of(self, part);
+	ITfMouseTrackerACP *tracker;
+	if (!place || !sink || !cookie)
+		return E_INVALIDARG;
+	if (FAILED(mouse_tracker(self, &tracker)))
+		return E_NOTIMPL;
+	const HRESULT result = CALL(tracker, AdviseMouseSink, &place->ITfRangeACP_iface, sink, cookie);
+	CALL(tracker, Release);
+	return result;
+}
+
+static HRESULT WINAPI mouse_deafen(ITfMouseTracker *iface, DWORD cookie)
+{
+	ITfMouseTrackerACP *tracker;
+	if (FAILED(mouse_tracker(OWNER(context, ITfMouseTracker_iface, iface), &tracker)))
+		return CONNECT_E_NOCONNECTION;
+	const HRESULT result = CALL(tracker, UnadviseMouseSink, cookie);
+	CALL(tracker, Release);
+	return result;
+}
+
+static ITfMouseTrackerVtbl mouse_methods = {context_ITfMouseTracker_iface_query, context_ITfMouseTracker_iface_add, context_ITfMouseTracker_iface_release,
+	mouse_listen, mouse_deafen};
+
+/* ---- its values and who listens ---- */
+
+static HRESULT WINAPI values_get(ITfCompartmentMgr *iface, REFGUID name, ITfCompartment **out)
+{
+	return compartments_get(&OWNER(context, ITfCompartmentMgr_iface, iface)->values, (IUnknown *)iface, name, out);
+}
+
+static HRESULT WINAPI values_clear(ITfCompartmentMgr *iface, TfClientId client, REFGUID name)
+{
+	return compartments_clear(&OWNER(context, ITfCompartmentMgr_iface, iface)->values, client, name);
+}
+
+static HRESULT WINAPI values_list(ITfCompartmentMgr *iface, IEnumGUID **out)
+{
+	return compartments_list(&OWNER(context, ITfCompartmentMgr_iface, iface)->values, out);
+}
+
+static ITfCompartmentMgrVtbl values_methods = {context_ITfCompartmentMgr_iface_query, context_ITfCompartmentMgr_iface_add,
+	context_ITfCompartmentMgr_iface_release, values_get, values_clear, values_list};
+
+static HRESULT WINAPI source_listen(ITfSource *iface, REFIID iid, IUnknown *sink, DWORD *cookie)
+{
+	static const IID *const known[] = {&IID_ITfTextEditSink, &status_sink, &layout_sink, &transaction_sink};
+	return add_listener(&OWNER(context, ITfSource_iface, iface)->sinks, known, COUNT(known), iid, sink, cookie);
+}
+
+static HRESULT WINAPI source_deafen(ITfSource *iface, DWORD cookie) { return drop_listener(&OWNER(context, ITfSource_iface, iface)->sinks, cookie); }
+
+static ITfSourceVtbl source_methods = {context_ITfSource_iface_query, context_ITfSource_iface_add, context_ITfSource_iface_release, source_listen, source_deafen};
+
+/* Of the sinks that a service may have one of, there are none that anything here would call. */
+static HRESULT WINAPI single_listen(ITfSourceSingle *iface, TfClientId client, REFIID iid, IUnknown *sink) { return iid && sink ? S_OK : E_INVALIDARG; }
+static HRESULT WINAPI single_deafen(ITfSourceSingle *iface, TfClientId client, REFIID iid) { return iid ? S_OK : E_INVALIDARG; }
+
+static ITfSourceSingleVtbl single_methods = {context_ITfSourceSingle_iface_query, context_ITfSourceSingle_iface_add, context_ITfSourceSingle_iface_release,
+	single_listen, single_deafen};
+
+/* ---- its life ---- */
