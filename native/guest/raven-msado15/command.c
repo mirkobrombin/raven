@@ -271,3 +271,101 @@ HRESULT parameter_create(IUnknown *outer, REFIID riid, void **out)
 }
 
 /* the parameters */
+
+static void forget_ready(command *self)
+{
+	if (self->ready)
+		ICommandText_Release(self->ready);
+	self->ready = NULL;
+}
+
+/* Asks the provider which parameters the command has. */
+static HRESULT ask_parameters(command *self)
+{
+	const BOOL called = self->type == adCmdStoredProc;
+	ICommandWithParameters *describer = NULL;
+	IDBCreateCommand *maker = NULL;
+	ICommandPrepare *preparer;
+	ICommandText *asked = NULL;
+	DBPARAMINFO *infos = NULL;
+	OLECHAR *names = NULL;
+	DB_UPARAMS count = 0, index;
+	WCHAR *words;
+	HRESULT status;
+	if (!self->active || !connection_is_open(self->active))
+		return fail(adErrInvalidConnection);
+	if (!(words = statement_text(self->text ? self->text : L"", self->type, FALSE, FALSE, 0)))
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = IUnknown_QueryInterface(self->active->session, &IID_IDBCreateCommand, (void **)&maker))) {
+		status = IDBCreateCommand_CreateCommand(maker, NULL, &IID_ICommandText, (IUnknown **)&asked);
+		IDBCreateCommand_Release(maker);
+	}
+	if (SUCCEEDED(status) && SUCCEEDED(status = ICommandText_SetCommandText(asked, &DBGUID_DEFAULT, words)) &&
+		SUCCEEDED(ICommandText_QueryInterface(asked, &IID_ICommandPrepare, (void **)&preparer))) {
+		status = ICommandPrepare_Prepare(preparer, 1);
+		ICommandPrepare_Release(preparer);
+	}
+	if (SUCCEEDED(status) && SUCCEEDED(status = ICommandText_QueryInterface(asked, &IID_ICommandWithParameters, (void **)&describer))) {
+		status = ICommandWithParameters_GetParameterInfo(describer, &count, &infos, &names);
+		ICommandWithParameters_Release(describer);
+	}
+	if (asked)
+		ICommandText_Release(asked);
+	release_memory(words);
+	if (FAILED(status))
+		return provider_failed(self->active, status);
+	collection_clear(&self->parameters);
+	for (index = 0; index < count; ++index) {
+		const DBPARAMINFO *const info = infos + index;
+		const BOOL in = (info->dwFlags & DBPARAMFLAGS_ISINPUT) != 0, back = (info->dwFlags & DBPARAMFLAGS_ISOUTPUT) != 0;
+		WCHAR numbered[24];
+		parameter *made;
+		wsprintfW(numbered, L"Param%u", (unsigned)index + 1);
+		made = parameter_new(info->pwszName ? info->pwszName : numbered, (DataTypeEnum)info->wType,
+			back ? in ? adParamInputOutput : called && !index && info->pwszName && !lstrcmpiW(info->pwszName, L"RETURN_VALUE") ? adParamReturnValue : adParamOutput :
+				adParamInput, (ADO_LONGPTR)info->ulParamSize);
+		if (!made || FAILED(collection_add(&self->parameters, &made->base))) {
+			if (made)
+				object_drop(made);
+			status = E_OUTOFMEMORY;
+			break;
+		}
+		if (info->wType == DBTYPE_STR)
+			made->type = adVarChar;
+		else if (info->wType == DBTYPE_WSTR)
+			made->type = adVarWChar;
+		else if (info->wType == DBTYPE_BYTES)
+			made->type = adVarBinary;
+		made->precision = info->bPrecision;
+		made->scale = info->bScale;
+	}
+	CoTaskMemFree(infos);
+	CoTaskMemFree(names);
+	return status;
+}
+
+/* The parameters of a procedure that nobody described are those the provider knows. */
+static command *with_parameters(void *face)
+{
+	command *const self = CONTAINING_RECORD(face, command, parameters);
+	if (!self->parameters.count && !self->asked && self->type == adCmdStoredProc && self->active && connection_is_open(self->active)) {
+		self->asked = TRUE;
+		if (FAILED(ask_parameters(self)))
+			SetErrorInfo(0, NULL);
+	}
+	return self;
+}
+
+static const kind parameters_kind = {"Parameters", {&IID_Parameters, &IID__ADODynaCollection, &IID__ADOCollection}, NULL, NULL, 1};
+
+static HRESULT WINAPI parameters_get_Count(ADOParameters *face, long *out)
+{
+	with_parameters(face);
+	return collection_get_Count(face, out);
+}
+
+static HRESULT WINAPI parameters_NewEnum(ADOParameters *face, IUnknown **out)
+{
+	with_parameters(face);
+	return collection_NewEnum(face, out);
+}
