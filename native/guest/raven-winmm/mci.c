@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "mci.h"
+#include <digitalv.h>
 
 CRITICAL_SECTION mci_lock;
 static mci_device *devices;
-static MCIDEVICEID last_id;
 
 void mci_init(void) { InitializeCriticalSection(&mci_lock); }
 
@@ -37,7 +37,7 @@ const mci_driver *mci_driver_named(const WCHAR *name)
 	for (int index = 0; index < 2; ++index)
 		if (!lstrcmpiW(name, drivers[index]->name))
 			return drivers[index];
-	return NULL;
+	return mci_installed_named(name);
 }
 
 const mci_driver *mci_driver_for(const WCHAR *path)
@@ -54,7 +54,7 @@ const mci_driver *mci_driver_for(const WCHAR *path)
 		return &mci_wave;
 	if (!lstrcmpiW(extension, L"mid") || !lstrcmpiW(extension, L"midi") || !lstrcmpiW(extension, L"rmi"))
 		return &mci_sequencer;
-	return NULL;
+	return mci_installed_for(extension);
 }
 
 mci_device *mci_find(MCIDEVICEID id)
@@ -162,7 +162,44 @@ static DWORD WINAPI watch(void *parameter)
 	return 0;
 }
 
-static MCIERROR device_open(const mci_driver *driver, const WCHAR *path, const WCHAR *alias, BOOL automatic, MCIDEVICEID *id)
+static void device_link(mci_device *made)
+{
+	/* The lowest number that no device has, those that are closing included. */
+	const mci_device *other;
+	made->id = 0;
+	do {
+		++made->id;
+		for (other = devices; other && other->id != made->id; other = other->next)
+			;
+	} while (other);
+	made->next = devices;
+	devices = made;
+}
+
+/* A device whose type has a driver of its own is in the list before it is open: the driver may ask about it. */
+static MCIERROR installed_open(mci_device *made, DWORD_PTR flags, MCI_OPEN_PARMSW *params)
+{
+	MCI_OPEN_PARMSW plain = {0, 0, made->driver->name, made->path, made->alias};
+	device_link(made);
+	made->creator = GetCurrentThreadId();
+	/* The file may have come in the place of the type. */
+	const WCHAR *const element = params ? params->lpstrElementName : NULL;
+	if (params && made->path) {
+		params->lpstrElementName = made->path;
+		flags |= MCI_OPEN_ELEMENT;
+	}
+	const MCIERROR result = mci_installed_open(made, params ? flags : made->path ? MCI_OPEN_TYPE | MCI_OPEN_ELEMENT : MCI_OPEN_TYPE, params ? params : &plain);
+	if (params)
+		params->lpstrElementName = element;
+	if (result) {
+		unlink_device(made);
+		device_free(made);
+	}
+	return result;
+}
+
+static MCIERROR device_open(const mci_driver *driver, const WCHAR *path, const WCHAR *alias, BOOL automatic, MCIDEVICEID *id, DWORD_PTR flags,
+	MCI_OPEN_PARMSW *params)
 {
 	const WCHAR *name = alias ? alias : path ? path : driver->name;
 	if (mci_named(name))
@@ -174,11 +211,17 @@ static MCIERROR device_open(const mci_driver *driver, const WCHAR *path, const W
 	made->mode = MCI_MODE_STOP;
 	made->format = driver->format;
 	made->automatic = automatic;
+	made->path = path ? mci_copy(path) : NULL;
+	made->alias = alias ? mci_copy(alias) : NULL;
+	if (driver->library && !path == !made->path && !alias == !made->alias) {
+		const MCIERROR opened = installed_open(made, flags, params);
+		if (!opened)
+			*id = made->id;
+		return opened;
+	}
 	made->creator = GetCurrentThreadId();
 	made->progress = CreateEventW(NULL, FALSE, FALSE, NULL);
 	made->idle = CreateEventW(NULL, TRUE, TRUE, NULL);
-	made->path = path ? mci_copy(path) : NULL;
-	made->alias = alias ? mci_copy(alias) : NULL;
 	MCIERROR result = made->progress && made->idle && !path == !made->path && !alias == !made->alias ? 0 : MCIERR_OUT_OF_MEMORY;
 	if (!result)
 		result = driver->open(made);
@@ -188,11 +231,7 @@ static MCIERROR device_open(const mci_driver *driver, const WCHAR *path, const W
 		device_free(made);
 		return result;
 	}
-	do
-		made->id = ++last_id & 0xffff ? last_id & 0xffff : 1;
-	while (mci_find(made->id));
-	made->next = devices;
-	devices = made;
+	device_link(made);
 	*id = made->id;
 	ResumeThread(made->watcher);
 	return 0;
@@ -208,7 +247,13 @@ static void device_close(mci_device *device)
 MCIERROR mci_open_automatic(const WCHAR *path, MCIDEVICEID *id)
 {
 	const mci_driver *driver = mci_driver_for(path);
-	return driver ? device_open(driver, path, NULL, TRUE, id) : MCIERR_EXTENSION_NOT_FOUND;
+	MCIERROR result = MCIERR_EXTENSION_NOT_FOUND;
+	if (driver) {
+		EnterCriticalSection(&mci_lock);
+		result = device_open(driver, path, NULL, TRUE, id, 0, NULL);
+		LeaveCriticalSection(&mci_lock);
+	}
+	return result;
 }
 
 /* ----- The commands ----- */
@@ -223,7 +268,13 @@ static MCIERROR command_open(DWORD_PTR flags, MCI_OPEN_PARMSW *params)
 		const UINT number = LOWORD((DWORD_PTR)params->lpstrDeviceType);
 		if (number < MCI_DEVTYPE_FIRST || number > MCI_DEVTYPE_LAST)
 			return MCIERR_INVALID_DEVICE_NAME;
+		WCHAR name[64];
 		driver = number == mci_wave.type ? &mci_wave : number == mci_sequencer.type ? &mci_sequencer : NULL;
+		for (DWORD index = 0; !driver && mci_type_name(index, name, 64); ++index) {
+			driver = mci_driver_named(name);
+			if (driver && driver->type != number)
+				driver = NULL;
+		}
 		if (!driver)
 			return MCIERR_DEVICE_NOT_INSTALLED;
 	} else if (flags & MCI_OPEN_TYPE) {
@@ -234,7 +285,7 @@ static MCIERROR command_open(DWORD_PTR flags, MCI_OPEN_PARMSW *params)
 		if (!driver && !path && (driver = mci_driver_for(type)))
 			path = type;
 		if (!driver)
-			return !lstrcmpiW(type, L"cdaudio") || !lstrcmpiW(type, L"videodisc") ? MCIERR_DEVICE_NOT_INSTALLED : MCIERR_INVALID_DEVICE_NAME;
+			return !lstrcmpiW(type, L"videodisc") ? MCIERR_DEVICE_NOT_INSTALLED : MCIERR_INVALID_DEVICE_NAME;
 	} else if (!path) {
 		return MCIERR_MISSING_PARAMETER;
 	} else if (!(driver = mci_driver_for(path))) {
@@ -244,7 +295,9 @@ static MCIERROR command_open(DWORD_PTR flags, MCI_OPEN_PARMSW *params)
 	if ((flags & MCI_OPEN_ALIAS && !alias) || (flags & MCI_OPEN_ELEMENT && !path))
 		return MCIERR_NULL_PARAMETER_BLOCK;
 	/* A new wave has an empty name for its element. */
-	return device_open(driver, path && *path ? path : NULL, alias, FALSE, &params->wDeviceID);
+	const MCIERROR result = device_open(driver, path && *path ? path : NULL, alias, FALSE, &params->wDeviceID, flags, params);
+	/* No driver plays compact discs. */
+	return result == MCIERR_CANNOT_LOAD_DRIVER && driver->type == MCI_DEVTYPE_CD_AUDIO ? MCIERR_DEVICE_NOT_INSTALLED : result;
 }
 
 /* Plays between the times given, from where the device stands to its end without them. */
@@ -450,14 +503,19 @@ static MCIERROR command_capability(mci_device *device, DWORD_PTR flags, MCI_GETD
 }
 
 /* The types there are, or the devices open, of one type or of all: how many, or the name of one, counted from 1. */
-static MCIERROR command_sysinfo(DWORD_PTR flags, MCI_SYSINFO_PARMSW *params)
+static MCIERROR command_sysinfo(MCIDEVICEID id, DWORD_PTR flags, MCI_SYSINFO_PARMSW *params)
 {
-	static const mci_driver *const drivers[] = {&mci_sequencer, &mci_wave};
+	WCHAR type[64];
 	if (!params || !params->lpstrReturn)
 		return MCIERR_NULL_PARAMETER_BLOCK;
 	const WCHAR *name = NULL;
+	const BOOL all = !params->wDeviceType || params->wDeviceType == (UINT)MCI_ALL_DEVICE_ID;
 	DWORD count = 0;
-	if (flags & MCI_SYSINFO_OPEN) {
+	const mci_device *const asked = flags & MCI_SYSINFO_INSTALLNAME && id != MCI_ALL_DEVICE_ID ? mci_find(id) : NULL;
+	if (asked) {
+		/* The name its type goes by. */
+		name = asked->driver->name;
+	} else if (flags & MCI_SYSINFO_OPEN) {
 		for (mci_device *device = devices; device; device = device->next)
 			if (!device->closing && (!params->wDeviceType || params->wDeviceType == (UINT)MCI_ALL_DEVICE_ID || params->wDeviceType == device->driver->type) &&
 				++count == params->dwNumber)
