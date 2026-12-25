@@ -95,3 +95,58 @@ static HRESULT add_entries(chm *self, const BYTE *chunk, DWORD size)
 	}
 	return S_OK;
 }
+
+static int compare_names(const WCHAR *left, const WCHAR *right)
+{
+	return CompareStringOrdinal(left, -1, right, -1, TRUE) - CSTR_EQUAL;
+}
+
+/* A heap in the order of the names, which the file sorts by rules of its own. */
+static void sort_entries(chm *self)
+{
+	int start = self->count / 2, end = self->count;
+	while (end > 1) {
+		int root, child;
+		entry held;
+		if (start) {
+			held = self->entries[--start];
+		} else {
+			held = self->entries[--end];
+			self->entries[end] = self->entries[0];
+		}
+		for (root = start; (child = root * 2 + 1) < end; root = child) {
+			if (child + 1 < end && compare_names(self->entries[child].name, self->entries[child + 1].name) < 0)
+				++child;
+			if (compare_names(held.name, self->entries[child].name) >= 0)
+				break;
+			self->entries[root] = self->entries[child];
+		}
+		self->entries[root] = held;
+	}
+}
+
+static HRESULT read_directory(chm *self, ULONGLONG at, ULONGLONG size)
+{
+	BYTE header[DIRECTORY_HEADER], *chunk;
+	DWORD start, length, count, index;
+	HRESULT status = S_OK;
+	if (size < sizeof header || !read_at(self->file, self->bytes, at, header, sizeof header) || get_32(header) != 0x50535449)
+		return STG_E_DOCFILECORRUPT;
+	start = get_32(header + 8);
+	length = get_32(header + 0x10);
+	count = get_32(header + 0x2c);
+	if (length < 0x20 || length > LARGEST_CHUNK || start > size || (size - start) / length < count)
+		return STG_E_DOCFILECORRUPT;
+	if (!(chunk = allocate(length)))
+		return E_OUTOFMEMORY;
+	/* The chunks that list names; the others only lead to them. */
+	for (index = 0; index < count && SUCCEEDED(status); ++index)
+		if (!read_at(self->file, self->bytes, at + start + (ULONGLONG)index * length, chunk, length))
+			status = STG_E_READFAULT;
+		else if (get_32(chunk) == 0x4c474d50)
+			status = add_entries(self, chunk, length);
+	release_memory(chunk);
+	if (SUCCEEDED(status))
+		sort_entries(self);
+	return status;
+}
