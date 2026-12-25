@@ -74,3 +74,89 @@ void each_entry(const std::vector<uint8_t> &acl, Work work)
 }
 
 std::vector<uint8_t> users_group() { return make_sid(5, {21, 1000, 1000, 1000, 513}); }
+
+// The entry as it applies to what is made in the folder: CREATOR OWNER and CREATOR GROUP stand for its owner and group, and the generic
+// rights are those of a file.
+std::vector<uint8_t> applied(std::span<const uint8_t> entry, const SecurityDescriptor &made)
+{
+	std::vector<uint8_t> result(entry.begin(), entry.end());
+	if (entry[0] > 1 || entry.size() < ace_sid + 8)
+		return result;
+	const std::vector<uint8_t> sid(entry.begin() + ace_sid, entry.end());
+	const auto &stands_for = sid == make_sid(3, {0}) ? made.owner : sid == make_sid(3, {1}) ? made.group : sid;
+	uint32_t mask;
+	std::memcpy(&mask, entry.data() + 4, 4);
+	constexpr std::pair<uint32_t, uint32_t> file_rights[] = {{0x80000000U, 0x120089U}, {0x40000000U, 0x120116U}, {0x20000000U, 0x1200a0U}, {generic_all, full_access}};
+	for (const auto &[generic, rights] : file_rights)
+		if (mask & generic)
+			mask = (mask & ~generic) | rights;
+	result.resize(ace_sid);
+	result.insert(result.end(), stands_for.begin(), stands_for.end());
+	const auto size = uint16_t(result.size());
+	std::memcpy(result.data() + 2, &size, 2);
+	std::memcpy(result.data() + 4, &mask, 4);
+	return result;
+}
+
+// What the entries of a folder become on something in it.
+void inherit(const std::vector<uint8_t> &folder, const SecurityDescriptor &made, bool directory, AccessList &list)
+{
+	each_entry(folder, [&](std::span<const uint8_t> entry) {
+		const uint8_t flags = entry[1];
+		if (!(flags & (directory ? to_files | to_folders : to_files)))
+			return;
+		const bool applies = !directory || (flags & to_folders), passes = directory && !(flags & stops_there);
+		const uint8_t below = passes ? flags & (to_files | to_folders) : 0;
+		const auto own = applied(entry, made);
+		if (applies && std::equal(own.begin(), own.end(), entry.begin(), entry.end())) {
+			list.add(entry, came_from_folder | below);
+			return;
+		}
+		if (applies)
+			list.add(own, came_from_folder);
+		if (passes)
+			list.add(entry, came_from_folder | below | only_below);
+	});
+}
+
+// A file or directory carries the list Windows gives it. The drive's root, Windows and the Program Files folders belong to
+// TrustedInstaller; what an installer creates in them inherits their list and belongs to the administrators. Only those, SYSTEM and
+// TrustedInstaller may change them, the users may read and run them, and programs such as installers check that before they trust a
+// folder. Everywhere else the account owns what it has, with SYSTEM and the administrators.
+SecurityDescriptor usual_security(std::u16string path, bool directory)
+{
+	for (auto &character : path)
+		character = character >= u'a' && character <= u'z' ? char16_t(character - 32) : character;
+	const auto system = make_sid(5, {18}), administrators = make_sid(5, {32, 544}), users = make_sid(5, {32, 545});
+	const auto installer = make_sid(5, {80, 956008885, 3418522649U, 1831038044, 1853292631, 2271478464U});
+	// Entries of a directory pass to what is made in it; an entry only for those does not apply to the folder.
+	const uint8_t passed = directory ? to_files | to_folders : 0, below = to_files | to_folders | only_below;
+	AccessList list;
+	if (path.size() == 2 && path[1] == u':') {
+		list.add(passed, full_access, administrators);
+		list.add(passed, full_access, system);
+		list.add(passed, read_run, users);
+		list.add(0, 0x4, make_sid(5, {11}));
+		list.add(below, modify, make_sid(5, {11}));
+		return {dacl_present | dacl_protected, installer, system, {}, list.take()};
+	}
+	std::u16string_view top;
+	for (const std::u16string_view folder : {u"C:\\WINDOWS", u"C:\\PROGRAM FILES", u"C:\\PROGRAM FILES (X86)"})
+		if (path.starts_with(folder) && (path.size() == folder.size() || path[folder.size()] == u'\\'))
+			top = folder;
+	if (!top.empty()) {
+		const bool own = path.size() == top.size();
+		const uint8_t flags = uint8_t(passed | (own ? 0 : came_from_folder));
+		list.add(flags, full_access, installer);
+		list.add(flags, full_access, system);
+		list.add(flags, full_access, administrators);
+		list.add(flags, read_run, users);
+		list.add(flags, read_run, make_sid(15, {2, 1}));
+		if (directory)
+			list.add(uint8_t(below | (own ? 0 : came_from_folder)), generic_all, make_sid(3, {0}));
+		return {uint16_t(dacl_present | dacl_inherited | (own ? dacl_protected : 0)), own ? installer : administrators, system, {}, list.take()};
+	}
+	for (const auto &sid : {system, administrators, user_sid()})
+		list.add(uint8_t(passed | came_from_folder), full_access, sid);
+	return {dacl_present | dacl_inherited, user_sid(), users_group(), {}, list.take()};
+}
