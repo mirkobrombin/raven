@@ -177,3 +177,91 @@ typedef struct xact_wanted_notice {
 	WORD cue_index, wave_index;
 	void *context;
 } xact_wanted_notice;
+
+typedef struct xact_notice {
+	BYTE type;
+	LONG time;
+	void *context;
+	union {
+		struct {
+			WORD index;
+			xact_sound_bank_face *bank;
+			xact_cue_face *cue;
+			DWORD marker;
+		} cue;
+		xact_sound_bank_face *sound_bank;
+		xact_wave_bank_face *wave_bank;
+		struct {
+			WORD cue_index;
+			xact_sound_bank_face *bank;
+			xact_cue_face *cue;
+			WORD index;
+			float value;
+			BOOL local;
+		} variable;
+		struct {
+			xact_wave_bank_face *bank;
+			WORD index, cue_index;
+			xact_sound_bank_face *sound_bank;
+			xact_cue_face *cue;
+			xact_wave_face *wave;
+		} wave;
+	};
+} xact_notice;
+#pragma pack(pop)
+
+typedef void (WINAPI *xact_notice_callback)(const xact_notice *notice);
+
+typedef struct xact_parameters {
+	DWORD look_ahead;
+	void *settings;
+	DWORD settings_size, settings_flags, settings_attributes;
+	xact_read_file read_file;
+	xact_read_result read_result;
+	xact_notice_callback callback;
+	const WCHAR *renderer;
+	/* Only the engines of the third version have these two. */
+	void *audio, *mastering;
+} xact_parameters;
+
+/* ---- the calls ---- */
+
+#define CALLS(name) struct name { const struct name##_calls *calls; }; struct name##_calls
+
+CALLS(xact_cue_face) {
+	HRESULT (WINAPI *play)(xact_cue_face *self);
+	HRESULT (WINAPI *stop)(xact_cue_face *self, DWORD flags);
+	HRESULT (WINAPI *get_state)(xact_cue_face *self, DWORD *state);
+	HRESULT (WINAPI *destroy)(xact_cue_face *self);
+	HRESULT (WINAPI *set_matrix)(xact_cue_face *self, UINT32 from, UINT32 to, const float *matrix);
+	WORD (WINAPI *variable_index)(xact_cue_face *self, const char *name);
+	HRESULT (WINAPI *set_variable)(xact_cue_face *self, WORD index, float value);
+	HRESULT (WINAPI *get_variable)(xact_cue_face *self, WORD index, float *value);
+	HRESULT (WINAPI *pause)(xact_cue_face *self, BOOL pause);
+	HRESULT (WINAPI *properties)(xact_cue_face *self, xact_cue_instance_properties **out);
+	HRESULT (WINAPI *set_outputs)(xact_cue_face *self, const void *sends);
+	HRESULT (WINAPI *set_output_matrix)(xact_cue_face *self, void *voice, UINT32 from, UINT32 to, const float *matrix);
+};
+
+CALLS(xact_wave_face) {
+	HRESULT (WINAPI *destroy)(xact_wave_face *self);
+	HRESULT (WINAPI *play)(xact_wave_face *self);
+	HRESULT (WINAPI *stop)(xact_wave_face *self, DWORD flags);
+	HRESULT (WINAPI *pause)(xact_wave_face *self, BOOL pause);
+	HRESULT (WINAPI *get_state)(xact_wave_face *self, DWORD *state);
+	HRESULT (WINAPI *set_pitch)(xact_wave_face *self, SHORT pitch);
+	HRESULT (WINAPI *set_volume)(xact_wave_face *self, float volume);
+	HRESULT (WINAPI *set_matrix)(xact_wave_face *self, UINT32 from, UINT32 to, const float *matrix);
+	HRESULT (WINAPI *properties)(xact_wave_face *self, xact_wave_instance_properties *out);
+};
+
+CALLS(xact_sound_bank_face) {
+	WORD (WINAPI *cue_index)(xact_sound_bank_face *self, const char *name);
+	HRESULT (WINAPI *cue_count)(xact_sound_bank_face *self, WORD *count);
+	HRESULT (WINAPI *cue_properties)(xact_sound_bank_face *self, WORD index, xact_cue_properties *out);
+	HRESULT (WINAPI *prepare)(xact_sound_bank_face *self, WORD index, DWORD flags, LONG offset, xact_cue_face **out);
+	HRESULT (WINAPI *play)(xact_sound_bank_face *self, WORD index, DWORD flags, LONG offset, xact_cue_face **out);
+	HRESULT (WINAPI *stop)(xact_sound_bank_face *self, WORD index, DWORD flags);
+	HRESULT (WINAPI *destroy)(xact_sound_bank_face *self);
+	HRESULT (WINAPI *get_state)(xact_sound_bank_face *self, DWORD *state);
+};
