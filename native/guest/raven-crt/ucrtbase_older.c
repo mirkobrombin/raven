@@ -244,7 +244,6 @@ OWN(int, _fpieee_flt)(unsigned long code, EXCEPTION_POINTERS *pointers, void *ha
 
 /* An exception derived from exception with nothing of its own but its table of virtual functions. */
 #define DERIVED(own, name, defaults) \
-	const void *const raven_##own##_vtable[] = {(const void *)raven_exception_delete, (const void *)raven_exception_what}; \
 	exception_object *THISCALL raven_##own##_construct(exception_object *self, const char *message) \
 	{ \
 		set_message(self, message); \
@@ -269,6 +268,10 @@ OWN(int, _fpieee_flt)(unsigned long code, EXCEPTION_POINTERS *pointers, void *ha
 	DECORATED("??_7" name "@@6B@", "??_7" name "@@6B@", "raven_" #own "_vtable,DATA") \
 	DECORATED("??_E" name "@@UAEPAXI@Z", "??_E" name "@@UEAAPEAXI@Z", "raven_exception_delete") \
 	DECORATED("??_G" name "@@UAEPAXI@Z", "??_G" name "@@UEAAPEAXI@Z", "raven_exception_delete")
+CLASS_TABLE(bad_cast, "bad_cast@@", 2, 1, REFERENCE("raven_base_bad_cast") REFERENCE("raven_base_exception"));
+CLASS_TABLE(bad_typeid, "bad_typeid@@", 2, 1, REFERENCE("raven_base_bad_typeid") REFERENCE("raven_base_exception"));
+CLASS_TABLE(non_rtti_object, "__non_rtti_object@@", 3, 2,
+	REFERENCE("raven_base_non_rtti_object") REFERENCE("raven_base_bad_typeid") REFERENCE("raven_base_exception"));
 DERIVED(bad_cast, "bad_cast", "bad cast")
 DERIVED(bad_typeid, "bad_typeid", "bad typeid")
 DERIVED(non_rtti_object, "__non_rtti_object", "no RTTI data")

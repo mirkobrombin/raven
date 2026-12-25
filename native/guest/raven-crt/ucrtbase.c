@@ -693,8 +693,14 @@ static ErrorState *thread_errors(void)
 
 CRT int *_errno(void) { return &thread_errors()->error; }
 CRT unsigned long *__doserrno(void) { return &thread_errors()->dos_error; }
-CRT void _invalid_parameter_noinfo(void) {}
-CRT void _invalid_parameter_noinfo_noreturn(void) { ExitProcess(3); }
+/* A function called with what it cannot take tells the program's handler; without one the call only fails. */
+CRT void _invalid_parameter(const wchar_t *what, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t reserved);
+CRT void _invalid_parameter_noinfo(void) { _invalid_parameter(NULL, NULL, NULL, 0, 0); }
+CRT void _invalid_parameter_noinfo_noreturn(void)
+{
+	_invalid_parameter(NULL, NULL, NULL, 0, 0);
+	ExitProcess(3);
+}
 
 /* ---- streams ---- */
 /* The record is the size of msvcrt's FILE on x64 (48 bytes), so the table of standard streams is also the array that msvcrt
@@ -1206,6 +1212,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_msvcrt.c"
 #include "ucrtbase_cpp.c"
 #include "ucrtbase_cxx.c"
+#include "ucrtbase_compressed.c"
 #include "ucrtbase_more.c"
 #include "ucrtbase_fiber.c"
 #include "ucrtbase_office.c"
@@ -1217,4 +1224,5 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_rtti.c"
 #include "ucrtbase_formats.c"
 #include "ucrtbase_older.c"
+#include "ucrtbase_visual.c"
 #include "ucrtbase_names.c"

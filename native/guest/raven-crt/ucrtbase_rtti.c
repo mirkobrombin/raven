@@ -58,15 +58,15 @@ static char *whole_object(const void *object, const type_locator *locator)
 /* ---- the exceptions of the casts ---- */
 
 /* The older runtime's names for them come after the standard library's: a program built for either catches what is thrown. */
-enum { BAD_TYPEID, BAD_CAST, EXCEPTION, OLDER, STANDARD_TYPES = 2 * OLDER };
+enum { BAD_TYPEID, BAD_CAST, BAD_EXCEPTION, EXCEPTION, OLDER, STANDARD_TYPES = 2 * OLDER };
 
 /* Throws an exception of the standard library derived from std::exception, described here as the compiler would. Each has a description of
  * its own, as one may be thrown while the other is being handled. */
 static void __attribute__((noreturn)) throw_standard(int kind, const char *message)
 {
-	static struct { const void *vtable; char *readable; char mangled[24]; } types[STANDARD_TYPES] = {
-		{0, 0, ".?AVbad_typeid@std@@"}, {0, 0, ".?AVbad_cast@std@@"}, {0, 0, ".?AVexception@std@@"},
-		{0, 0, ".?AVbad_typeid@@"}, {0, 0, ".?AVbad_cast@@"}, {0, 0, ".?AVexception@@"}};
+	static struct { const void *vtable; char *readable; char mangled[28]; } types[STANDARD_TYPES] = {
+		{0, 0, ".?AVbad_typeid@std@@"}, {0, 0, ".?AVbad_cast@std@@"}, {0, 0, ".?AVbad_exception@std@@"}, {0, 0, ".?AVexception@std@@"},
+		{0, 0, ".?AVbad_typeid@@"}, {0, 0, ".?AVbad_cast@@"}, {0, 0, ".?AVbad_exception@@"}, {0, 0, ".?AVexception@@"}};
 	static cxx_catchable catchable[STANDARD_TYPES];
 	static struct { int count; type_reference types[4]; } lists[EXCEPTION];
 	static cxx_throw_info infos[EXCEPTION];
@@ -198,8 +198,9 @@ static size_t readable_name(const char *mangled, char *out, size_t room)
 	return put_word(out, room, *mangled == '.' ? mangled + 1 : mangled);
 }
 
-OWN(const char *, __std_type_info_name)(type_data *data, PSLIST_HEADER made)
+OWN(const char *, __std_type_info_name)(void *described, PSLIST_HEADER made)
 {
+	type_data *const data = described;
 	if (data->readable)
 		return data->readable;
 	/* Each part takes at most one character more than in the decorated name, and the word before them seven. */

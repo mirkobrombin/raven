@@ -1083,6 +1083,11 @@ CRT invalid_parameter_handler _set_invalid_parameter_handler(invalid_parameter_h
 }
 
 CRT invalid_parameter_handler _get_invalid_parameter_handler(void) { return current_invalid_parameter_handler; }
+CRT void _invalid_parameter(const wchar_t *what, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t reserved)
+{
+	if (current_invalid_parameter_handler)
+		current_invalid_parameter_handler(what, function, file, line, reserved);
+}
 
 CRT int _get_pgmptr(char **out)
 {
