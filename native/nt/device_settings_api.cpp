@@ -442,3 +442,94 @@ void register_changes(ApiRegistry &registry, const Nodes &nodes, const std::stri
 		});
 	}
 }
+
+// Notices of interfaces and devices that come and go. They are taken, and none is ever sent.
+void register_notices(ApiRegistry &registry)
+{
+	struct Notices {
+		std::mutex guard;
+		std::set<uint64_t> known;
+		uint64_t last = 0x100;
+	};
+	const auto notices = std::make_shared<Notices>();
+	registry.add("CM_Register_Notification", 4, [notices](ApiCall &call) {
+		constexpr uint32_t filter_size = 416, about_interface = 0, about_handle = 1, about_device = 2;
+		if (!call[0] || !call[2] || call.load<uint32_t>(call[0]) != filter_size) {
+			call.ret(invalid_data);
+			return;
+		}
+		const auto kind = call.load<uint32_t>(call[0] + 8);
+		if (kind != about_interface && kind != about_handle && kind != about_device) {
+			call.ret(invalid_data);
+			return;
+		}
+		const bool every = call.load<uint32_t>(call[0] + 4) != 0;
+		if (!call[3] || (kind == about_device && !every && !call.load<uint16_t>(call[0] + 16))) {
+			call.ret(failure);
+			return;
+		}
+		const std::lock_guard hold(notices->guard);
+		notices->known.insert(notices->last += 0x10);
+		call.store_pointer(call[3], notices->last);
+		call.ret(success);
+	});
+	registry.add("CM_Unregister_Notification", 1, [notices](ApiCall &call) {
+		const std::lock_guard hold(notices->guard);
+		call.ret(notices->known.erase(call[0]) ? success : invalid_data);
+	});
+}
+
+// The codes as Windows errors, and as those of the setup API.
+void register_codes(ApiRegistry &registry)
+{
+	static constexpr std::pair<uint32_t, uint32_t> windows_errors[]{{0, 0}, {2, 8}, {3, 1784}, {4, 1004}, {5, 13}, {0xd, 1168}, {0x10, 183}, {0x1a, 122}, {0x1c, 6},
+		{0x1d, 1015}, {0x1e, 13}, {0x25, 1168}, {0x2e, 2}, {0x2f, 13}, {0x30, 1062}, {0x31, 1062}, {0x32, 1062}, {0x33, 5}, {0x34, 120}, {0x35, 13}, {0x37, 1168}, {0x38, 13}};
+	static constexpr std::pair<uint32_t, uint32_t> setup_errors[]{{0, 0}, {2, 8}, {3, 1784}, {4, 1004}, {5, 0xe000020b}, {0xd, 0xe000020b}, {0x10, 0xe0000207}, {0x1a, 122},
+		{0x1c, 6}, {0x1d, 0xe000023a}, {0x1e, 0xe0000205}, {0x25, 1168}, {0x28, 0xe0000231}, {0x2e, 0xe0000204}, {0x2f, 0xe0000220}, {0x30, 0xe0000221}, {0x31, 0xe0000222},
+		{0x32, 0xe0000223}, {0x33, 5}, {0x34, 120}, {0x35, 0xe0000209}, {0x37, 0xe0000225}, {0x38, 0xe000021f}};
+	const auto add = [&registry](const char *name, std::span<const std::pair<uint32_t, uint32_t>> table) {
+		registry.add(name, 2, [table](ApiCall &call) {
+			const auto found = std::find_if(table.begin(), table.end(), [&](const auto &entry) { return entry.first == call.u32(0); });
+			call.ret(found == table.end() ? call.u32(1) : found->second);
+		});
+	};
+	add("CM_MapCrToWin32Err", windows_errors);
+	add("CM_MapCrToSpErr", setup_errors);
+}
+
+}
+
+void register_device_settings_api(ApiRegistry &registry, NativeRegistry &hive, const Nodes &nodes)
+{
+	for (const bool extended : {false, true}) {
+		const std::string end = extended ? "_Ex" : "";
+		register_machine(registry, end, extended);
+		register_classes(registry, hive, nodes, end, extended);
+		register_interfaces(registry, hive, nodes, end, extended);
+		register_device_keys(registry, hive, nodes, end, extended);
+		register_changes(registry, nodes, end, extended);
+	}
+	register_class_values(registry);
+	register_notices(registry);
+	register_codes(registry);
+	// Another machine cannot be reached; without a name it is this one.
+	for (const bool wide : {false, true})
+		registry.add(wide ? "CM_Connect_MachineW" : "CM_Connect_MachineA", 2, [wide](ApiCall &call) {
+			if (!call[1]) {
+				call.ret(invalid_pointer);
+				return;
+			}
+			const bool here = text_at(call, call[0], wide).empty();
+			call.store_pointer(call[1], here ? 0x10 : 0);
+			call.ret(here ? success : no_services);
+		});
+	registry.add("CM_Disconnect_Machine", 1, [](ApiCall &call) { call.ret(call[0] ? success : invalid_pointer); });
+	registry.add("CMP_Init_Detection", 1, [](ApiCall &call) { call.ret(invalid_data); });
+	registry.add("CMP_Report_LogOn", 2, [](ApiCall &call) { call.ret(invalid_data); });
+	registry.add("CMP_GetBlockedDriverInfo", 4, [](ApiCall &call) { call.ret(no_services); });
+	// Nothing is being installed, and the services are there.
+	registry.add("CMP_WaitNoPendingInstallEvents", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("CMP_WaitServicesAvailable", 1, [](ApiCall &call) { call.ret(success); });
+}
+
+}
