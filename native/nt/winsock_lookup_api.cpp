@@ -204,9 +204,17 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 	});
 
 	// ---- connecting by name ----
+	// The names of both ends of a new connection, for a program that gave room for them: the size and the address of each.
+	const auto tell_names = [&registry](ApiCall &call, size_t first) {
+		for (const auto &[name, at] : {std::pair{"getsockname", first}, std::pair{"getpeername", first + 2}})
+			if (call[at] && call[at + 1]) {
+				auto ask = call.with({call[0], call[at + 1], call[at]});
+				registry.handler(name)(ask);
+			}
+	};
 	// WSAConnectByName(socket, node, service, local size, local, remote size, remote, time-out, reserved): each address of the name is
 	// tried until one answers. A socket of IPv6 takes the addresses of IPv4 in their mapped form.
-	const auto connect_by_name = [&registry, &objects](ApiCall &call, bool wide) {
+	const auto connect_by_name = [&registry, &objects, tell_names](ApiCall &call, bool wide) {
 		const auto socket = objects.object_as<SocketObject>(call[0]);
 		if (!socket || !call[1] || !call[2]) {
 			call.fail(socket ? wsaeinval : wsaenotsock);
@@ -244,15 +252,34 @@ void register_winsock_lookup_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error);
 			return;
 		}
-		for (const auto &[name, length_at, address_at] : {std::tuple{"getsockname", 3, 4}, std::tuple{"getpeername", 5, 6}})
-			if (call[size_t(length_at)] && call[size_t(address_at)]) {
-				auto ask = call.with({call[0], call[size_t(address_at)], call[size_t(length_at)]});
-				registry.handler(name)(ask);
-			}
+		tell_names(call, 3);
 		call.ret(1);
 	};
 	registry.add("WSAConnectByNameW", 9, [connect_by_name](ApiCall &call) { connect_by_name(call, true); });
 	registry.add("WSAConnectByNameA", 9, [connect_by_name](ApiCall &call) { connect_by_name(call, false); });
+	// WSAConnectByList(socket, addresses, local size, local, remote size, remote, time-out, reserved): the first address of the list that
+	// answers.
+	registry.add("WSAConnectByList", 8, [&registry, &objects, tell_names](ApiCall &call) {
+		if (!objects.object_as<SocketObject>(call[0]) || !call[1]) {
+			call.fail(call[1] ? wsaenotsock : wsaeinval);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const uint32_t count = std::min<uint32_t>(call.load<uint32_t>(call[1]), 1024);
+		uint32_t error = wsaeinval;
+		for (uint32_t index = 0; index < count && error; ++index) {
+			const uint64_t entry = call[1] + width * (1 + 2 * index);
+			auto attempt = call.with({call[0], call.load_pointer(entry), call.load<uint32_t>(entry + width)});
+			registry.handler("connect")(attempt);
+			error = attempt.result ? call.last_error() : 0;
+		}
+		if (error) {
+			call.fail(error);
+			return;
+		}
+		tell_names(call, 2);
+		call.ret(1);
+	});
 
 	// WSAJoinLeaf(socket, address, size, caller data, callee data, two qualities of service, flags) makes a datagram socket a member of a
 	// multicast group; the socket itself stands for the leaf.
