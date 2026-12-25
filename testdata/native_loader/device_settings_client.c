@@ -234,3 +234,78 @@ static void properties(void)
 	note(" delete %x", call2("CM_Delete_Device_Interface_KeyW", (word)L"\\\\?\\nothing", 0));
 	note(" unregister %x\n", call2("CM_Unregister_Device_InterfaceW", (word)L"\\\\?\\nothing", 0));
 }
+
+static void devices(void)
+{
+	DWORD root = 0, other = 0, value = 0, type = 0, size = 4;
+	HKEY key = NULL;
+	call3("CM_Locate_DevNodeW", (word)&root, 0, 0);
+	for (UINT where = 0; where < 5; ++where) {
+		static const UINT kinds[] = {0, 1, 0x100, 0x200, 0x10};
+		key = NULL;
+		note("device key %x %x", kinds[where], call6("CM_Open_DevNode_Key", root, KEY_READ, 0, 1, (word)&key, kinds[where]));
+		note(" %d", key != NULL);
+		if (key)
+			RegCloseKey(key);
+		note(" nobody %x\n", call6("CM_Open_DevNode_Key", 0x7fffffff, KEY_READ, 0, 1, (word)&key, kinds[where]));
+	}
+	note("none %x", call6("CM_Open_DevNode_Key", root, KEY_READ, 0, 1, 0, 0));
+	note(" delete %x %x\n", call3("CM_Delete_DevNode_Key", root, 0, 0), call3("CM_Delete_DevNode_Key", 0x7fffffff, 0, 0));
+	note("custom %x", call6("CM_Get_DevNode_Custom_PropertyW", root, (word)L"Nothing", (word)&type, (word)&value, (word)&size, 0));
+	note(" %d nobody %x", size, call6("CM_Get_DevNode_Custom_PropertyW", 0x7fffffff, (word)L"Nothing", (word)&type, (word)&value, (word)&size, 0));
+	note(" none %x\n", call6("CM_Get_DevNode_Custom_PropertyW", root, 0, (word)&type, (word)&value, (word)&size, 0));
+	note("set %x", call5("CM_Set_DevNode_Registry_PropertyW", 0x7fffffff, 1, (word)L"x", 4, 0));
+	note(" property %x", call6("CM_Set_DevNode_PropertyW", 0x7fffffff, (word)&shown_name, 0x12, (word)L"x", 4, 0));
+	note(" problem %x\n", call3("CM_Set_DevNode_Problem", 0x7fffffff, 1, 0));
+	note("disable root %x nobody %x", call2("CM_Disable_DevNode", root, 0), call2("CM_Disable_DevNode", 0x7fffffff, 0));
+	note(" enable %x %x\n", call2("CM_Enable_DevNode", root, 0), call2("CM_Enable_DevNode", 0x7fffffff, 0));
+	note("setup %x again %x", call2("CM_Setup_DevNode", 0x7fffffff, 0), call2("CM_Reenumerate_DevNode", 0x7fffffff, 0));
+	note(" root %x flag %x\n", call2("CM_Reenumerate_DevNode", root, 0), call2("CM_Reenumerate_DevNode", root, 0x100));
+	note("uninstall %x", call2("CM_Uninstall_DevNode", 0x7fffffff, 0));
+	note(" remove %x\n", call2("CM_Remove_SubTree", 0x7fffffff, 0));
+	UINT veto = 77;
+	text[0] = 0;
+	note("take away root %x", call5("CM_Query_And_Remove_SubTreeW", root, (word)&veto, (word)text, 260, 0));
+	note(" %d [%S]", veto, text);
+	note(" nobody %x\n", call5("CM_Query_And_Remove_SubTreeW", 0x7fffffff, (word)&veto, (word)text, 260, 0));
+	veto = 77;
+	text[0] = 0;
+	note("eject root %x", call5("CM_Request_Device_EjectW", root, (word)&veto, (word)text, 260, 0));
+	note(" %d [%S]", veto, text);
+	note(" nobody %x", call5("CM_Request_Device_EjectW", 0x7fffffff, (word)&veto, (word)text, 260, 0));
+	note(" ask %x\n", call2("CM_Query_Remove_SubTree", 0x7fffffff, 0));
+	note("make %x", call4("CM_Create_DevNodeW", (word)&other, (word)L"nothing", root, 0));
+	note(" none %x move %x", call4("CM_Create_DevNodeW", 0, (word)L"ROOT\\NOTHING\\0000", root, 0), call3("CM_Move_DevNode", 0x7fffffff, root, 0));
+	note(" name %x driver %x\n", call3("CM_Add_IDW", 0x7fffffff, (word)L"x", 0), call2("CM_Register_Device_Driver", 0x7fffffff, 0));
+	note("install %x", call8("CM_Install_DevNodeW", 0x7fffffff, 0, 0, 0, 0, 0, 0, 0));
+	note(" detect %x profile %x", call1("CM_Run_Detection", 0), call2("CM_Set_HW_Prof", 0, 0));
+	note(" register %x\n", call6("CM_Register_Device_InterfaceW", 0x7fffffff, (word)&disk_interface, 0, (word)text, (word)&size, 0));
+}
+
+static void resources(void)
+{
+	DWORD root = 0, value = 77, type = 0;
+	word first = 0, next = 0;
+	call3("CM_Locate_DevNodeW", (word)&root, 0, 0);
+	for (UINT kind = 0; kind < 7; ++kind) {
+		first = 0;
+		note("set %d of root %x", kind, call3("CM_Get_First_Log_Conf", (word)&first, root, kind));
+		note(" %d nobody %x\n", first != 0, call3("CM_Get_First_Log_Conf", (word)&first, 0x7fffffff, kind));
+	}
+	note("without place %x", call3("CM_Get_First_Log_Conf", 0, root, 2));
+	note(" next %x", call3("CM_Get_Next_Log_Conf", (word)&next, 0, 0));
+	note(" priority %x free %x", call3("CM_Get_Log_Conf_Priority", 0, (word)&value, 0), call2("CM_Free_Log_Conf", 0, 0));
+	note(" handle %x\n", call1("CM_Free_Log_Conf_Handle", 0));
+	note("resource %x", call5("CM_Get_Next_Res_Des", (word)&next, 0, 0, (word)&type, 0));
+	note(" size %x data %x", call3("CM_Get_Res_Des_Data_Size", (word)&value, 0, 0), call4("CM_Get_Res_Des_Data", 0, (word)text, 100, 0));
+	note(" free %x handle %x\n", call3("CM_Free_Res_Des", 0, 0, 0), call1("CM_Free_Res_Des_Handle", 0));
+	note("add %x nobody %x", call4("CM_Add_Empty_Log_Conf", (word)&first, root, 0x2000, 0), call4("CM_Add_Empty_Log_Conf", (word)&first, 0x7fffffff, 0x2000, 0));
+	note(" resource %x", call6("CM_Add_Res_Des", (word)&next, 0, 1, (word)text, 32, 0));
+	note(" other %x\n", call6("CM_Modify_Res_Des", (word)&next, 0, 1, (word)text, 32, 0));
+	note("detect %x", call6("CM_Detect_Resource_Conflict", root, 1, (word)text, 32, (word)&value, 0));
+	note(" list %x", call7("CM_Query_Resource_Conflict_List", (word)&next, 0x7fffffff, 1, (word)text, 32, 0, 0));
+	note(" count %x details %x free %x\n", call2("CM_Get_Resource_Conflict_Count", 0, (word)&value), call3("CM_Get_Resource_Conflict_DetailsW", 0, 0, (word)text),
+		call1("CM_Free_Resource_Conflict_Handle", 0));
+	note("arbiter %x", call5("CM_Query_Arbitrator_Free_Data", (word)text, 100, root, 1, 0));
+	note(" size %x\n", call4("CM_Query_Arbitrator_Free_Size", (word)&value, root, 1, 0));
+}
