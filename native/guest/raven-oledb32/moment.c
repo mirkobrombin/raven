@@ -67,3 +67,71 @@ static BOOL take_time(const WCHAR **text, DBTIMESTAMP *out)
 			out->fraction += (**text - '0') * unit;
 	return TRUE;
 }
+
+/* "2026-12-24", "18:30:00", both with a blank or a T between them, or the same with the marks of ODBC around: {ts '...'}. */
+static BOOL take_moment(const WCHAR *text, DBTIMESTAMP *out)
+{
+	const BOOL marked = *text == '{';
+	USHORT year;
+	if (marked) {
+		while (*text && *text != '\'')
+			++text;
+		if (*text)
+			++text;
+	}
+	ZeroMemory(out, sizeof *out);
+	if (lstrlenW(text) >= 10 && text[4] == '-') {
+		if (!take_number(&text, 4, &year) || *text++ != '-' || !take_number(&text, 2, &out->month) || *text++ != '-' || !take_number(&text, 2, &out->day))
+			return FALSE;
+		out->year = (SHORT)year;
+		if ((*text == ' ' || *text == 'T') && !take_time((++text, &text), out))
+			return FALSE;
+	} else {
+		SYSTEMTIME today;
+		GetLocalTime(&today);
+		if (!take_time(&text, out))
+			return FALSE;
+		out->year = (SHORT)today.wYear;
+		out->month = today.wMonth;
+		out->day = today.wDay;
+	}
+	if (marked && *text == '\'')
+		++text;
+	if (marked && *text == '}')
+		++text;
+	while (*text == ' ')
+		++text;
+	return !*text && out->month >= 1 && out->month <= 12 && out->day >= 1 && out->day <= 31 && out->hour < 24 && out->minute < 60 && out->second < 60;
+}
+
+BOOL text_to_moment(const WCHAR *text, DBTIMESTAMP *out)
+{
+	DATE date;
+	while (*text == ' ')
+		++text;
+	if (take_moment(text, out))
+		return TRUE;
+	return SUCCEEDED(VarDateFromStr(text, LOCALE_USER_DEFAULT, 0, &date)) && date_to_moment(date, out);
+}
+
+BOOL date_to_moment(DATE date, DBTIMESTAMP *out)
+{
+	SYSTEMTIME time;
+	const double day = date < 0 ? -date : date;
+	/* The part of a day behind the point counts forward for dates before 1900, too. */
+	const double part = (day - (double)(LONGLONG)day) * 86400000.0;
+	const DWORD thousandths = (DWORD)(part + 0.5) % 1000;
+	if (!VariantTimeToSystemTime(date - (date < 0 ? -1 : 1) * (thousandths / 86400000.0), &time))
+		return FALSE;
+	*out = (DBTIMESTAMP){(SHORT)time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, thousandths * 1000000};
+	return TRUE;
+}
+
+BOOL moment_to_date(const DBTIMESTAMP *value, DATE *out)
+{
+	SYSTEMTIME time = {(WORD)value->year, value->month, 0, value->day, value->hour, value->minute, value->second, 0};
+	if (!SystemTimeToVariantTime(&time, out))
+		return FALSE;
+	*out += (*out < 0 ? -1 : 1) * (value->fraction / 1000000) / 86400000.0;
+	return TRUE;
+}
