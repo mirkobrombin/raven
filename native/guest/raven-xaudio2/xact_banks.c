@@ -179,3 +179,100 @@ static HRESULT WINAPI bank_count(xact_wave_bank_face *face, WORD *out)
 	*out = (WORD)bank_of(face)->count;
 	return S_OK;
 }
+
+static WORD WINAPI bank_index(xact_wave_bank_face *face, const char *name)
+{
+	const xact_wave_bank *const self = bank_of(face);
+	for (UINT32 at = 0; name && self->names && at < self->count; ++at)
+		if (!strncmp(self->names + at * WAVE_NAME, name, WAVE_NAME))
+			return (WORD)at;
+	return XACT_NONE;
+}
+
+static HRESULT WINAPI bank_properties(xact_wave_bank_face *face, WORD index, xact_wave_properties *out)
+{
+	const xact_wave_bank *const self = bank_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	if (index >= self->count)
+		return XACT_INVALID_WAVE;
+	const xact_entry *const entry = self->entries + index;
+	memset(out, 0, sizeof *out);
+	if (self->names)
+		memcpy(out->name, self->names + index * WAVE_NAME, WAVE_NAME);
+	out->format = entry->format;
+	out->duration = entry->duration >> 4;
+	out->loop = entry->loop;
+	out->streaming = (self->flags & BANK_STREAMING) != 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI bank_prepare(xact_wave_bank_face *face, WORD index, DWORD flags, DWORD offset, BYTE loops, xact_wave_face **out)
+{
+	xact_wave_bank *const self = bank_of(face);
+	xact_wave *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	EnterCriticalSection(&self->engine->lock);
+	const HRESULT status = wave_of_bank(self, index, flags, offset, loops, FALSE, FALSE, &made);
+	if (SUCCEEDED(status)) {
+		*out = &made->face;
+		if (made->state & XACT_PREPARED)
+			tell_wave(made, NOTICE_WAVE_PREPARED);
+	}
+	LeaveCriticalSection(&self->engine->lock);
+	return status;
+}
+
+/* A program that does not ask for the wave leaves it to the engine. */
+static HRESULT WINAPI bank_play(xact_wave_bank_face *face, WORD index, DWORD flags, DWORD offset, BYTE loops, xact_wave_face **out)
+{
+	xact_wave_bank *const self = bank_of(face);
+	xact_wave *made;
+	if (out)
+		*out = NULL;
+	EnterCriticalSection(&self->engine->lock);
+	const HRESULT status = wave_of_bank(self, index, flags, offset, loops, FALSE, FALSE, &made);
+	if (SUCCEEDED(status)) {
+		made->unowned = !out;
+		if (out)
+			*out = &made->face;
+		if (made->state & XACT_PREPARED)
+			tell_wave(made, NOTICE_WAVE_PREPARED);
+		play_wave(made);
+	}
+	LeaveCriticalSection(&self->engine->lock);
+	return status;
+}
+
+static HRESULT WINAPI bank_stop(xact_wave_bank_face *face, WORD index, DWORD flags)
+{
+	xact_wave_bank *const self = bank_of(face);
+	if (index >= self->count)
+		return XACT_INVALID_WAVE;
+	EnterCriticalSection(&self->engine->lock);
+	for (xact_wave *each = self->engine->waves; each; each = each->next)
+		if (each->bank == self && each->index == index && !each->cue)
+			stop_wave(each, flags & XACT_STOP_IMMEDIATE);
+	LeaveCriticalSection(&self->engine->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI bank_state(xact_wave_bank_face *face, DWORD *out)
+{
+	xact_wave_bank *const self = bank_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = XACT_PREPARED;
+	EnterCriticalSection(&self->engine->lock);
+	for (const xact_wave *each = self->engine->waves; each; each = each->next)
+		if (each->bank == self)
+			*out |= XACT_IN_USE;
+	LeaveCriticalSection(&self->engine->lock);
+	return S_OK;
+}
+
+static const struct xact_wave_bank_face_calls bank_calls = {bank_destroy, bank_count, bank_index, bank_properties, bank_prepare, bank_play, bank_stop, bank_state};
+static const void *const first_bank_calls[] = {bank_destroy, bank_state};
+const void *calls_of_wave_bank(BOOL first) { return first ? (const void *)first_bank_calls : &bank_calls; }
