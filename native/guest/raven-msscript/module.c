@@ -83,3 +83,85 @@ static HRESULT WINAPI site_GetItemInfo(IActiveScriptSite *iface, LPCOLESTR name,
 static HRESULT WINAPI site_GetDocVersionString(IActiveScriptSite *iface, BSTR *version) { return E_NOTIMPL; }
 static HRESULT WINAPI site_OnScriptTerminate(IActiveScriptSite *iface, const VARIANT *result, const EXCEPINFO *info) { return S_OK; }
 static HRESULT WINAPI site_OnStateChange(IActiveScriptSite *iface, SCRIPTSTATE state) { return S_OK; }
+
+static HRESULT WINAPI site_OnScriptError(IActiveScriptSite *iface, IActiveScriptError *error)
+{
+	module *const self = site_impl(iface);
+	EXCEPINFO info = {0};
+	DWORD context;
+	ULONG line = 0;
+	LONG column = 0;
+	BSTR text = NULL;
+	if (!self->owner || FAILED(IActiveScriptError_GetExceptionInfo(error, &info)))
+		return S_OK;
+	IActiveScriptError_GetSourcePosition(error, &context, &line, &column);
+	/* Only an error of the text itself comes with a line of it. */
+	if (FAILED(IActiveScriptError_GetSourceLineText(error, &text)))
+		text = NULL;
+	if (info.pfnDeferredFillIn)
+		info.pfnDeferredFillIn(&info);
+	control_record(self->owner, &info, text, (LONG)line + 1, column);
+	SysFreeString(text);
+	SysFreeString(info.bstrSource);
+	SysFreeString(info.bstrDescription);
+	SysFreeString(info.bstrHelpFile);
+	return S_OK;
+}
+
+static HRESULT WINAPI site_OnEnterScript(IActiveScriptSite *iface) { return S_OK; }
+static HRESULT WINAPI site_OnLeaveScript(IActiveScriptSite *iface) { return S_OK; }
+
+static IActiveScriptSiteVtbl site_vtbl = {
+	site_QueryInterface, site_AddRef, site_Release, site_GetLCID, site_GetItemInfo, site_GetDocVersionString, site_OnScriptTerminate,
+	site_OnStateChange, site_OnScriptError, site_OnEnterScript, site_OnLeaveScript,
+};
+
+static HRESULT WINAPI window_QueryInterface(IActiveScriptSiteWindow *iface, REFIID riid, void **out)
+{
+	return site_QueryInterface(&window_impl(iface)->IActiveScriptSite_iface, riid, out);
+}
+
+static ULONG WINAPI window_AddRef(IActiveScriptSiteWindow *iface) { return IDispatch_AddRef(module_dispatch(window_impl(iface))); }
+static ULONG WINAPI window_Release(IActiveScriptSiteWindow *iface) { return IDispatch_Release(module_dispatch(window_impl(iface))); }
+
+static HRESULT WINAPI window_GetWindow(IActiveScriptSiteWindow *iface, HWND *window)
+{
+	module *const self = window_impl(iface);
+	*window = NULL;
+	return self->owner && control_window(self->owner, window) ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI window_EnableModeless(IActiveScriptSiteWindow *iface, BOOL enable)
+{
+	module *const self = window_impl(iface);
+	HWND window;
+	return self->owner && control_window(self->owner, &window) ? S_OK : E_FAIL;
+}
+
+static IActiveScriptSiteWindowVtbl window_vtbl = {
+	window_QueryInterface, window_AddRef, window_Release, window_GetWindow, window_EnableModeless,
+};
+
+/* What the control does with it. */
+
+const WCHAR *module_name(const module *self) { return self->name; }
+IDispatch *module_dispatch(module *self) { return sr_dispatch(self); }
+
+HRESULT module_add_item(module *self, const WCHAR *name, DWORD flags) { return IActiveScript_AddNamedItem(self->script, name, flags); }
+HRESULT module_set_state(module *self, SCRIPTSTATE state) { return IActiveScript_SetScriptState(self->script, state); }
+
+void module_interrupt(module *self)
+{
+	EXCEPINFO info = {.scode = E_FAIL};
+	info.bstrSource = SysAllocString(L"ScriptControl");
+	info.bstrDescription = SysAllocString(L"The script was aborted because execution exceeded the specified timeout period.");
+	IActiveScript_InterruptScriptThread(self->script, SCRIPTTHREADID_ALL, &info, SCRIPTINTERRUPT_RAISEEXCEPTION);
+	SysFreeString(info.bstrSource);
+	SysFreeString(info.bstrDescription);
+}
+
+HRESULT module_code_object(module *self, IDispatch **out)
+{
+	*out = NULL;
+	return self->script ? IActiveScript_GetScriptDispatch(self->script, NULL, out) : E_FAIL;
+}
