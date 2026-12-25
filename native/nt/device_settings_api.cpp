@@ -280,3 +280,78 @@ std::pair<FoundInterface, uint32_t> interface_of(const std::vector<HostDevice> &
 				return {{&device, &item}, success};
 	return {{}, wanted.starts_with(u"\\\\?\\") && wanted.find(u"#{") != wanted.npos ? no_such_interface : invalid_data};
 }
+
+void register_interfaces(ApiRegistry &registry, NativeRegistry &hive, const Nodes &nodes, const std::string &end, uint32_t more)
+{
+	registry.add("CM_Get_Device_Interface_Property_Keys" + end + "W", 4 + more, [nodes](ApiCall &call) {
+		if (!call[0] || !call[2]) {
+			call.ret(invalid_pointer);
+			return;
+		}
+		static constexpr Guid identity_group{0xc8, 0x4f, 0xc3, 0x78, 0x4a, 0x10, 0xca, 0x4a, 0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57};
+		static constexpr Guid interface_group{0x6e, 0x51, 0x6e, 0x02, 0x14, 0xb8, 0x4b, 0x41, 0x83, 0xcd, 0x85, 0x6d, 0x6f, 0xef, 0x48, 0x22};
+		static constexpr std::array<std::pair<Guid, uint32_t>, 4> keys{{{identity_group, 256}, {interface_group, 2}, {interface_group, 3}, {interface_group, 4}}};
+		const auto tree = nodes->devices();
+		const auto [found, status] = interface_of(*tree, call.wide(call[0], 1024));
+		const auto room = call.load<uint32_t>(call[2]);
+		call.store<uint32_t>(call[2], status ? 0 : uint32_t(keys.size()));
+		if (status || !call[1] || room < keys.size()) {
+			call.ret(status ? status : uint32_t(buffer_small));
+			return;
+		}
+		for (size_t index = 0; index < keys.size(); ++index) {
+			call.write(call[1] + index * 20, keys[index].first);
+			call.store<uint32_t>(call[1] + index * 20 + 16, keys[index].second);
+		}
+		call.ret(success);
+	});
+	registry.add("CM_Set_Device_Interface_Property" + end + "W", 6 + more, [nodes](ApiCall &call) {
+		const auto tree = nodes->devices();
+		const auto status = call[0] ? interface_of(*tree, call.wide(call[0], 1024)).second : uint32_t(invalid_pointer);
+		call.ret(status ? status : uint32_t(access_denied));
+	});
+	for (const bool wide : {false, true}) {
+		const std::string name = end + (wide ? "W" : "A");
+		// The path under which the same device is there for another class.
+		registry.add("CM_Get_Device_Interface_Alias" + name, 5 + more, [nodes, wide](ApiCall &call) {
+			if (!call[0] || !call[1] || !call[3]) {
+				call.ret(invalid_pointer);
+				return;
+			}
+			const auto tree = nodes->devices();
+			const auto [found, status] = interface_of(*tree, text_at(call, call[0], wide));
+			const auto wanted = guid_at(call, call[1]);
+			if (!status)
+				for (const auto &item : found.device->interfaces)
+					if (item.guid == wanted) {
+						call.ret(give_sized(call, item.path, wide, call[2], call[3]));
+						return;
+					}
+			call.ret(status ? status : uint32_t(no_such_interface));
+		});
+		registry.add("CM_Open_Device_Interface_Key" + name, 5 + more, [&hive, nodes, wide](ApiCall &call) {
+			if (!call[0] || !call[3]) {
+				call.ret(invalid_pointer);
+				return;
+			}
+			const auto tree = nodes->devices();
+			auto path = text_at(call, call[0], wide);
+			if (const auto status = interface_of(*tree, path).second) {
+				call.ret(status);
+				return;
+			}
+			const auto group = guid_text(interface_of(*tree, path).first.item->guid);
+			std::replace(path.begin(), path.end(), u'\\', u'#');
+			call.ret(open_key(call, hive, std::u16string(interface_root) + u"\\" + group + u"\\" + path + u"\\#\\Device Parameters", call.u32(2), call[3]));
+		});
+		for (const bool whole : {false, true})
+			registry.add((whole ? "CM_Unregister_Device_Interface" : "CM_Delete_Device_Interface_Key") + name, 2 + more, [nodes, wide, whole](ApiCall &call) {
+				const auto tree = nodes->devices();
+				const auto status = call[0] ? interface_of(*tree, text_at(call, call[0], wide)).second : uint32_t(invalid_pointer);
+				call.ret(!status ? uint32_t(access_denied) : whole && status == invalid_data ? uint32_t(no_such_interface) : status);
+			});
+		registry.add("CM_Register_Device_Interface" + name, 6 + more, [nodes](ApiCall &call) {
+			call.ret(!nodes->find(*nodes->devices(), call.u32(0)) ? invalid_node : call[1] && call[4] ? access_denied : invalid_pointer);
+		});
+	}
+}
