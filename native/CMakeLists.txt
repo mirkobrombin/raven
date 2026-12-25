@@ -9274,7 +9274,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(small_source ${PROJECT_SOURCE_DIR}/native/guest/raven-small)
                 set(dhcpcsvc_libraries -liphlpapi -lws2_32)
                 set(avicap32_libraries -luser32)
-                foreach(library fontsub dhcpcsvc avicap32 ndfapi tdh)
+                set(msdmo_libraries -lole32 -ladvapi32 -luuid)
+                set(rtutils_libraries -ladvapi32 -luser32)
+                set(snmpapi_libraries -luser32)
+                set(qwave_libraries -lws2_32)
+                set(newdev_libraries -lsetupapi)
+                set(fwpuclnt_libraries -luser32)
+                set(winbrand_libraries -ladvapi32)
+                set(magnification_libraries -lgdi32 -luser32)
+                set(cryptnet_libraries -lcrypt32 -lwininet)
+                set(wtsapi32_libraries -luser32 -ladvapi32)
+                set(powrprof_libraries -lntdll -ladvapi32 -luser32)
+                set(small_programs fontsub lz32 dhcpcsvc dhcpcsvc6 avicap32 ndfapi tdh msdmo rtutils snmpapi wlanapi qwave virtdisk newdev fltlib
+                    clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof)
+                # Libraries whose functions are those of another one.
+                set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel)
+                foreach(library ${small_programs})
                     set(library_source ${small_source}/${library}.c)
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
@@ -9282,15 +9297,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
                         COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
                             -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
-                        DEPENDS ${library_source} VERBATIM)
+                        DEPENDS ${library_source} ${small_source}/absent.h VERBATIM)
                 endforeach()
-                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/cryptbase.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptbase.dll
-                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
-                    COMMAND ${RAVEN_MINGW64} -shared -nostdlib -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/cryptbase.dll ${small_source}/cryptbase.def
-                    COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/cryptbase.dll ${small_source}/cryptbase.def
-                    DEPENDS ${small_source}/cryptbase.def VERBATIM)
+                foreach(library ${small_names})
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} -shared -nostdlib -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${small_source}/${library}.def
+                        COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${small_source}/${library}.def
+                        DEPENDS ${small_source}/${library}.def VERBATIM)
+                endforeach()
                 set(small_components)
-                foreach(library fontsub dhcpcsvc avicap32 ndfapi tdh cryptbase)
+                foreach(library ${small_programs} ${small_names})
                     list(APPEND small_components ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
                 endforeach()
                 add_custom_target(small_components ALL DEPENDS ${small_components})
@@ -9308,10 +9325,41 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
                             -o ${small_libraries_client} ${LOADER_SOURCES}/small_libraries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -liphlpapi -luser32 -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/small_libraries_client.c VERBATIM)
-                    add_custom_target(small_fixtures${width} ALL DEPENDS ${fontsub_client} ${small_libraries_client})
+                    set(system_libraries_client ${CMAKE_CURRENT_BINARY_DIR}/system-libraries-client${width}.exe)
+                    add_custom_command(OUTPUT ${system_libraries_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${system_libraries_client} ${LOADER_SOURCES}/system_libraries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lws2_32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/system_libraries_client.c VERBATIM)
+                    add_custom_target(small_fixtures${width} ALL DEPENDS ${fontsub_client} ${small_libraries_client} ${system_libraries_client})
                     add_test(NAME native_fontsub_x${width} COMMAND raven --run-process --execution=native ${fontsub_client})
                     add_test(NAME native_small_libraries_x${width} COMMAND raven --run-process --execution=native ${small_libraries_client})
-                    set_tests_properties(native_fontsub_x${width} native_small_libraries_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    add_test(NAME native_system_libraries_x${width} COMMAND raven --run-process --execution=native ${system_libraries_client})
+                    set_tests_properties(native_fontsub_x${width} native_small_libraries_x${width} native_system_libraries_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
+                # avifil32.dll, AVI and WAV files and the streams in them, for each width.
+                set(avifil32_source ${PROJECT_SOURCE_DIR}/native/guest/raven-avifil32)
+                set(avifil32_sources ${avifil32_source}/file.c ${avifil32_source}/stream.c ${avifil32_source}/frames.c ${avifil32_source}/save.c ${avifil32_source}/edit.c)
+                set(avifil32_libraries -lmsvfw32 -lmsacm32 -lole32 -lgdi32 -ladvapi32 -luser32 -luuid -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/avifil32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/avifil32.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/avifil32.dll
+                        ${avifil32_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${avifil32_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/avifil32.dll ${avifil32_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${avifil32_libraries}
+                    DEPENDS ${avifil32_source}/avi.h ${avifil32_sources} VERBATIM)
+                add_custom_target(avifil32_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/avifil32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/avifil32.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/avifil32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/avifil32.dll)
+                foreach(width 64 32)
+                    set(avi_client ${CMAKE_CURRENT_BINARY_DIR}/avi-client${width}.exe)
+                    add_custom_command(OUTPUT ${avi_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${avi_client} ${LOADER_SOURCES}/avi_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lavifil32 -lole32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/avi_client.c VERBATIM)
+                    add_custom_target(avi_fixture${width} ALL DEPENDS ${avi_client})
+                    add_test(NAME native_avi_x${width} COMMAND raven --run-process --execution=native ${avi_client})
+                    set_tests_properties(native_avi_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
                 # credui.dll, the questions for a user name and a password, for each width.
                 set(credui_source ${PROJECT_SOURCE_DIR}/native/guest/raven-credui)
@@ -9399,6 +9447,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${mf_sources} ${mf_source}/mf.def ${mf_source}/mf.h ${mf_source}/mailbox.h ${mf_source}/paced.h ${mf_source}/presentation.h ${mf_source}/sink.h ${mf_source}/sound.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfplat.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfactivate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfclock.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfattributes.h VERBATIM)
                 add_custom_target(mf_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mf.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mf.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mf.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mf.dll)
+                # mfplay.dll, a player of media in a few calls, for each width.
+                set(mfplay_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mfplay)
+                set(mfplay_sources ${mfplay_source}/item.c ${mfplay_source}/player.c)
+                set(mfplay_libraries -lmf -lmfplat -lole32 -luser32 -luuid -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mfplay.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplay.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfplay.dll
+                        ${mfplay_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${mfplay_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplay.dll ${mfplay_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${mfplay_libraries}
+                    DEPENDS ${mfplay_source}/mfplay.h ${mfplay_sources} VERBATIM)
+                add_custom_target(mfplay_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfplay.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplay.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfplay.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplay.dll)
                 foreach(part clock topology device audio)
                     foreach(width 64 32)
                         set(mf_client ${CMAKE_CURRENT_BINARY_DIR}/mf-${part}-client${width}.exe)
@@ -9440,13 +9501,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 endforeach()
                 # mfreadwrite.dll, which reads the samples of media files and makes files of samples, for each width.
                 set(mfreadwrite_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mfreadwrite/reader.c ${PROJECT_SOURCE_DIR}/native/guest/raven-mfreadwrite/writer.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-mfreadwrite/sink.c
                     ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfformats.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll
-                        ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                        ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a -lmf -lmfplat -lole32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
-                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a -lmf -lmfplat -lole32 -luuid -lkernel32 -lgcc
                     DEPENDS media_component ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfformats.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfplat.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
                 add_custom_target(mfreadwrite_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
