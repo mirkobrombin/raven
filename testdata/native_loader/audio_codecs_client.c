@@ -86,3 +86,101 @@ static BOOL CALLBACK on_tag(HACMDRIVERID id, LPACMFORMATTAGDETAILSW about, DWORD
 	note("  tag %d %x size %d support %x of %x formats %d [%S]\n", about->dwFormatTagIndex, about->dwFormatTag, about->cbFormatSize, support, about->fdwSupport, about->cStandardFormats, about->szFormatTag);
 	return TRUE;
 }
+
+static int each;
+static BOOL CALLBACK on_format(HACMDRIVERID id, LPACMFORMATDETAILSW about, DWORD_PTR instance, DWORD support)
+{
+	(void)id, (void)instance;
+	note("  format %d support %x ", about->dwFormatIndex, support);
+	note_format(about->pwfx);
+	note(" [%S]\n", about->szFormat);
+	++each;
+	return TRUE;
+}
+
+static void what_there_is(void)
+{
+	static const struct { const char *name; UINT metric; } metrics[] = {{"drivers", ACM_METRIC_COUNT_DRIVERS}, {"codecs", ACM_METRIC_COUNT_CODECS}, {"converters", ACM_METRIC_COUNT_CONVERTERS}, {"filters", ACM_METRIC_COUNT_FILTERS},
+		{"disabled", ACM_METRIC_COUNT_DISABLED}, {"hardware", ACM_METRIC_COUNT_HARDWARE}, {"local", ACM_METRIC_COUNT_LOCAL_DRIVERS}, {"format", ACM_METRIC_MAX_SIZE_FORMAT}, {"filter", ACM_METRIC_MAX_SIZE_FILTER}, {"nothing", 999}};
+	note("version %x\n", acmGetVersion() >> 24);
+	for (int index = 0; index < (int)ARRAYSIZE(metrics); ++index) {
+		DWORD value = 0xdead;
+		const MMRESULT result = acmMetrics(NULL, metrics[index].metric, &value);
+		note("%s %d %d\n", metrics[index].name, result, value);
+	}
+	note("enumerated %d\n", acmDriverEnum(on_driver, 0, 0));
+	for (int index = 0; index < count; ++index) {
+		HACMDRIVER driver;
+		HACMDRIVERID same = NULL;
+		static format room;
+		ACMFORMATTAGDETAILSW tag = {sizeof tag};
+		ACMFORMATDETAILSW about = {sizeof about};
+		note("open %d", acmDriverOpen(&driver, ids[index], 0));
+		note(" id %d", acmDriverID((HACMOBJ)driver, &same, 0));
+		note(" %d", same == ids[index]);
+		DWORD value = 0;
+		note(" size %d", acmMetrics((HACMOBJ)driver, ACM_METRIC_MAX_SIZE_FORMAT, &value));
+		note(" %d", value);
+		note(" priority %d", acmMetrics((HACMOBJ)ids[index], ACM_METRIC_DRIVER_PRIORITY, &value));
+		note(" support %d", acmMetrics((HACMOBJ)ids[index], ACM_METRIC_DRIVER_SUPPORT, &value));
+		note(" %x\n", value);
+		note("tags %d\n", acmFormatTagEnumW(driver, &tag, on_tag, 0, 0));
+		memset(&room, 0, sizeof room);
+		about.pwfx = &room.plain, about.cbwfx = sizeof room, about.dwFormatTag = WAVE_FORMAT_UNKNOWN;
+		each = 0;
+		note("formats %d", acmFormatEnumW(driver, &about, on_format, 0, 0));
+		note(" of %d\n", each);
+		note("close %d\n", acmDriverClose(driver, 0));
+	}
+}
+
+/* ---- sounds ---- */
+
+static BYTE sound[96000], packed[96000], back[200000];
+
+/* A loud tone that slides, with noise over it. */
+static void make_sound(const WAVEFORMATEX *is, DWORD frames)
+{
+	int step = 700, place = 0;
+	seed = 5;
+	for (DWORD frame = 0; frame < frames; ++frame)
+		for (int channel = 0; channel < is->nChannels; ++channel) {
+			place = (place + step + channel * 13) & 0xffff;
+			step += !(frame & 63);
+			int value = (place < 0x8000 ? place : 0xffff - place) * 2 - 0x8000;
+			value = value * (int)(frame % 2000) / 2200 + (chance() - 0x4000) / 32;
+			const DWORD at = frame * is->nChannels + channel;
+			if (is->wBitsPerSample == 16)
+				((SHORT *)sound)[at] = (SHORT)value;
+			else
+				sound[at] = (BYTE)((value >> 8) + 128);
+		}
+}
+
+static DWORD turn(const char *what, const WAVEFORMATEX *from, const WAVEFORMATEX *to, const BYTE *in, DWORD size, BYTE *out, DWORD room, DWORD how)
+{
+	HACMSTREAM stream = NULL;
+	ACMSTREAMHEADER header;
+	DWORD wide = 0, needed = 0;
+	const MMRESULT opened = acmStreamOpen(&stream, NULL, (WAVEFORMATEX *)from, (WAVEFORMATEX *)to, NULL, 0, 0, how);
+	note("%s: open %d", what, opened);
+	if (opened) {
+		note("\n");
+		return 0;
+	}
+	note(" sizes %d", acmStreamSize(stream, size, &wide, ACM_STREAMSIZEF_SOURCE));
+	note(" %d", wide);
+	note(" %d", acmStreamSize(stream, 10000, &needed, ACM_STREAMSIZEF_DESTINATION));
+	note(" %d", needed);
+	memset(&header, 0, sizeof header);
+	header.cbStruct = sizeof header, header.pbSrc = (BYTE *)in, header.cbSrcLength = size, header.pbDst = out, header.cbDstLength = min(wide ? wide : room, room);
+	memset(out, 0, room);
+	note(" prepare %d", acmStreamPrepareHeader(stream, &header, 0));
+	note(" %x", header.fdwStatus);
+	note(" convert %d", acmStreamConvert(stream, &header, ACM_STREAMCONVERTF_BLOCKALIGN | ACM_STREAMCONVERTF_START));
+	note(" used %d made %d %x sum %x", header.cbSrcLengthUsed, header.cbDstLengthUsed, header.fdwStatus, sum_of(out, header.cbDstLengthUsed));
+	header.cbSrcLength = size;
+	note(" away %d", acmStreamUnprepareHeader(stream, &header, 0));
+	note(" close %d\n", acmStreamClose(stream, 0));
+	return header.cbDstLengthUsed;
+}
