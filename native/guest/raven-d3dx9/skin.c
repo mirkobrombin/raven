@@ -328,3 +328,100 @@ static D3DXMATRIX *WINAPI skin_offset(ID3DXSkinInfo *iface, DWORD index)
 	bone *const own = bone_of(iface, index);
 	return own ? &own->offset : NULL;
 }
+
+static HRESULT WINAPI skin_clone(ID3DXSkinInfo *iface, ID3DXSkinInfo **out)
+{
+	const skin *const self = SELF(iface);
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = D3DXCreateSkinInfo(self->vertices, self->declaration, self->bone_count, out);
+	for (DWORD index = 0; SUCCEEDED(result) && index < self->bone_count; ++index) {
+		const bone *const own = &self->bones[index];
+		result = skin_set_influence(*out, index, own->count, own->vertices, own->weights);
+		if (SUCCEEDED(result) && own->name)
+			result = skin_set_name(*out, index, own->name);
+		if (SUCCEEDED(result))
+			result = skin_set_offset(*out, index, &own->offset);
+		if (FAILED(result)) {
+			skin_release(*out);
+			*out = NULL;
+		}
+	}
+	if (SUCCEEDED(result))
+		SELF(*out)->lowest = self->lowest;
+	return result;
+}
+
+/* `remap` has for each new vertex the old one it is, so an old one may have become more. */
+static HRESULT WINAPI skin_remap(ID3DXSkinInfo *iface, DWORD vertices, DWORD *remap)
+{
+	skin *const self = SELF(iface);
+	if (!remap)
+		return D3DERR_INVALIDCALL;
+	float *const by_vertex = ALLOC(MAX(self->vertices, 1) * sizeof *by_vertex);
+	HRESULT result = by_vertex ? D3D_OK : E_OUTOFMEMORY;
+	for (DWORD index = 0; SUCCEEDED(result) && index < self->bone_count; ++index) {
+		bone *const own = &self->bones[index];
+		DWORD count = 0;
+		memset(by_vertex, 0, self->vertices * sizeof *by_vertex);
+		for (DWORD entry = 0; entry < own->count; ++entry)
+			if (own->vertices[entry] < self->vertices)
+				by_vertex[own->vertices[entry]] = own->weights[entry];
+		for (DWORD vertex = 0; vertex < vertices; ++vertex)
+			count += remap[vertex] < self->vertices && by_vertex[remap[vertex]];
+		DWORD *const new_vertices = ALLOC(MAX(count, 1) * sizeof *new_vertices);
+		float *const new_weights = ALLOC(MAX(count, 1) * sizeof *new_weights);
+		if (new_vertices && new_weights) {
+			count = 0;
+			for (DWORD vertex = 0; vertex < vertices; ++vertex)
+				if (remap[vertex] < self->vertices && by_vertex[remap[vertex]]) {
+					new_vertices[count] = vertex;
+					new_weights[count++] = by_vertex[remap[vertex]];
+				}
+			result = skin_set_influence(iface, index, count, new_vertices, new_weights);
+		} else {
+			result = E_OUTOFMEMORY;
+		}
+		FREE(new_vertices);
+		FREE(new_weights);
+	}
+	FREE(by_vertex);
+	if (SUCCEEDED(result))
+		self->vertices = vertices;
+	return result;
+}
+
+static HRESULT WINAPI skin_set_declaration(ID3DXSkinInfo *iface, const D3DVERTEXELEMENT9 *declaration)
+{
+	skin *const self = SELF(iface);
+	if (!declaration)
+		return D3DERR_INVALIDCALL;
+	const UINT count = D3DXGetDeclLength(declaration);
+	if (count >= MAX_FVF_DECL_SIZE)
+		return D3DERR_INVALIDCALL;
+	memmove(self->declaration, declaration, (count + 1) * sizeof *declaration);
+	if (FAILED(D3DXFVFFromDeclarator(self->declaration, &self->fvf)))
+		self->fvf = 0;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI skin_set_fvf(ID3DXSkinInfo *iface, DWORD fvf)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	const HRESULT result = D3DXDeclaratorFromFVF(fvf, declaration);
+	return FAILED(result) ? result : skin_set_declaration(iface, declaration);
+}
+
+static DWORD WINAPI skin_fvf(ID3DXSkinInfo *iface)
+{
+	return SELF(iface)->fvf;
+}
+
+static HRESULT WINAPI skin_declaration(ID3DXSkinInfo *iface, D3DVERTEXELEMENT9 out[MAX_FVF_DECL_SIZE])
+{
+	const skin *const self = SELF(iface);
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	memcpy(out, self->declaration, (D3DXGetDeclLength(self->declaration) + 1) * sizeof *out);
+	return D3D_OK;
+}
