@@ -96,3 +96,94 @@ public:
 			} catch (...) {
 				ios::setstate(ios_base::badbit, true);
 			}
+		ios::width(0);
+		ios::setstate(!from ? int(ios_base::badbit) : copied ? state : state | ios_base::failbit);
+		osfx();
+		return *this;
+	}
+	own &put(E letter) { return write(&letter, 1); }
+	own &write(const E *text, streamsize count)
+	{
+		int state = ios_base::goodbit;
+		if (!opfx())
+			state |= ios_base::badbit;
+		else
+			try {
+				if (ios::rdbuf()->sputn(text, count) != count)
+					state |= ios_base::badbit;
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		ios::setstate(state);
+		osfx();
+		return *this;
+	}
+	own &flush()
+	{
+		if (!ios::fail() && ios::rdbuf()->pubsync() == -1)
+			ios::setstate(ios_base::badbit);
+		return *this;
+	}
+	own &seekp(streampos to)
+	{
+		if (!ios::fail())
+			ios::rdbuf()->pubseekpos(to, ios_base::out);
+		return *this;
+	}
+	own &seekp(streamoff to, ios_base::seekdir way)
+	{
+		if (!ios::fail())
+			ios::rdbuf()->pubseekoff(to, way, ios_base::out);
+		return *this;
+	}
+	streampos tellp() { return ios::fail() ? streampos(-1) : ios::rdbuf()->pubseekoff(0, ios_base::cur, ios_base::out); }
+
+private:
+	template <class N>
+	own &number(N value)
+	{
+		int state = ios_base::goodbit;
+		if (opfx())
+			try {
+				if (use_facet<writer>(ios::getloc()).put(place(ios::rdbuf()), *this, ios::fill(), value).failed())
+					state |= ios_base::badbit;
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		ios::setstate(state);
+		osfx();
+		return *this;
+	}
+};
+
+/* Writes a text filled up to the width. */
+template <class E, class T, class C>
+basic_ostream<E, T> &raven_put(basic_ostream<E, T> &to, const C *text, size_t count, E (*letter)(basic_ostream<E, T> &, C))
+{
+	int state = ios_base::goodbit;
+	size_t room = to.width() <= 0 || size_t(to.width()) <= count ? 0 : to.width() - count;
+	if (!to.opfx())
+		state |= ios_base::badbit;
+	else
+		try {
+			bool good = true;
+			const bool left = (to.flags() & ios_base::adjustfield) == ios_base::left;
+			for (; !left && good && room; --room)
+				good = !T::eq_int_type(T::eof(), to.rdbuf()->sputc(to.fill()));
+			if (sizeof(C) == sizeof(E))
+				good = good && to.rdbuf()->sputn(reinterpret_cast<const E *>(text), count) == streamsize(count);
+			else
+				for (size_t at = 0; good && at < count; ++at)
+					good = !T::eq_int_type(T::eof(), to.rdbuf()->sputc(letter(to, text[at])));
+			for (; good && room; --room)
+				good = !T::eq_int_type(T::eof(), to.rdbuf()->sputc(to.fill()));
+			to.width(0);
+			if (!good)
+				state |= ios_base::badbit;
+		} catch (...) {
+			to.setstate(ios_base::badbit, true);
+		}
+	to.setstate(state);
+	to.osfx();
+	return to;
+}
