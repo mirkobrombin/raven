@@ -115,7 +115,9 @@ private:
 	using text_values = std::initializer_list<std::pair<const char16_t *, std::u16string_view>>;
 	void register_data_access(const value_store &store);
 	void register_web_classes(const value_store &store);
+	void register_shell_classes(const value_store &store);
 	void register_network_classes(const value_store &store);
+	void register_management_classes(const value_store &store);
 	// Writes a key with its values unless it is there: one of the machine when the path begins with SOFTWARE, one of the classes otherwise.
 	void describe(const value_store &store, const std::u16string &path, const text_values &values);
 	// Whether there is a key at this path below its root's name.

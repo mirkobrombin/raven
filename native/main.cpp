@@ -857,6 +857,10 @@ int main(int argc, char **argv)
 								if (!selected)
 									selected = find_file(folder, name);
 						}
+						if (!selected && std::find(std::begin(raven::versioned_components), std::end(raven::versioned_components), name) !=
+							std::end(raven::versioned_components))
+							if (const auto component = component_directory / name; std::filesystem::exists(component))
+								return read_module(component.c_str());
 						if (!selected)
 							return std::nullopt;
 						return read_module(selected->c_str());
