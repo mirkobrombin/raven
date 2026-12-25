@@ -512,3 +512,74 @@ static void fill_node(const table *self, constant *own, constant **next, const c
 	}
 	desc->RegisterCount = *index - start;
 }
+
+HRESULT read_table(const void *data, UINT size, ID3DXConstantTable **out)
+{
+	static ID3DXConstantTableVtbl methods = {table_query, table_add, table_release, table_pointer, table_size, table_desc, table_constant_desc,
+		table_sampler, table_constant, table_constant_by_name, table_element, table_defaults, table_set_value, table_set_bool, table_set_bools,
+		table_set_int, table_set_ints, table_set_float, table_set_floats, table_set_vector, table_set_vectors, table_set_matrix, table_set_matrices,
+		table_set_matrix_pointers, table_set_transposed, table_set_transposed_array, table_set_transposed_pointers};
+	HRESULT result;
+	*out = NULL;
+	if (size < sizeof(D3DXSHADER_CONSTANTTABLE))
+		return D3DXERR_INVALIDDATA;
+	table *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->data = ALLOC(size);
+	if (self->data)
+		memcpy(self->data, data, size);
+	self->size = size;
+	const D3DXSHADER_CONSTANTTABLE *const head = (const void *)self->data;
+	const D3DXSHADER_CONSTANTINFO *const constants = (const void *)(self->data + (head ? head->ConstantInfo : 0));
+	result = self->data ? D3D_OK : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && (head->Size != sizeof *head || head->Constants > size / sizeof *constants ||
+		head->ConstantInfo + head->Constants * sizeof *constants > size || !text_at(self, head->Creator)))
+		result = D3DXERR_INVALIDDATA;
+	for (UINT index = 0; SUCCEEDED(result) && index < head->Constants; ++index) {
+		const UINT below = count_nodes(self, constants[index].TypeInfo, 0, FALSE);
+		if (!below || !text_at(self, constants[index].Name))
+			result = D3DXERR_INVALIDDATA;
+		self->node_count += below;
+	}
+	if (SUCCEEDED(result) && !(self->nodes = ALLOC(MAX(self->node_count, 1) * sizeof *self->nodes)))
+		result = E_OUTOFMEMORY;
+	if (FAILED(result)) {
+		table_free(self);
+		return result;
+	}
+	constant *next = self->nodes + head->Constants;
+	for (UINT index = 0; index < head->Constants; ++index) {
+		const D3DXSHADER_CONSTANTINFO *const info = &constants[index];
+		UINT place = info->RegisterIndex;
+		fill_node(self, &self->nodes[index], &next, text_at(self, info->Name), info->TypeInfo, info->RegisterSet, &place,
+			info->RegisterIndex + info->RegisterCount, FALSE);
+		self->nodes[index].desc.RegisterCount = info->RegisterCount;
+		if (info->DefaultValue && info->DefaultValue + info->RegisterCount * (info->RegisterSet == D3DXRS_BOOL ? 4u : 16u) <= size)
+			self->nodes[index].desc.DefaultValue = self->data + info->DefaultValue;
+	}
+	self->desc.Creator = text_at(self, head->Creator);
+	self->desc.Version = head->Version;
+	self->desc.Constants = head->Constants;
+	self->pixel = head->Version >> 16 == 0xffff;
+	self->ID3DXConstantTable_iface.lpVtbl = &methods;
+	self->references = 1;
+	*out = &self->ID3DXConstantTable_iface;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXGetShaderConstantTableEx(const DWORD *code, DWORD flags, ID3DXConstantTable **out)
+{
+	const void *data;
+	UINT size;
+	(void)flags;
+	if (!code || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	return D3DXFindShaderComment(code, TABLE_TAG, &data, &size) == D3D_OK ? read_table(data, size, out) : D3DXERR_INVALIDDATA;
+}
+
+HRESULT WINAPI D3DXGetShaderConstantTable(const DWORD *code, ID3DXConstantTable **out)
+{
+	return D3DXGetShaderConstantTableEx(code, 0, out);
+}
