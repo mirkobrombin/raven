@@ -29,14 +29,16 @@ bool NativeDesktop::extract_dispatch(std::string_view name)
 			path.push_back(value);
 		}
 		if (path.starts_with(u".\\") || path.starts_with(u"./")) path.erase(0,2);
-		if (path.find_first_of(u"/\\:")!=path.npos || path==u"." || path==u"..") throw uint32_t(120);
 		if (path.empty()) throw uint32_t(87);
 		auto filename=encode_utf8(path);
 		for (auto &value:filename) if (value>='A' && value<='Z') value=char(value-'A'+'a');
-		if (!source) throw uint32_t(120);
-		const auto bytes=source(filename);
-		if (!bytes) throw uint32_t(2);
-		const auto data=std::span<const uint8_t>(*bytes);
+		// A name alone is a module of the program or a file of its folder first; otherwise, and with a path, it is a file.
+		const auto module=source && path.find_first_of(u"/\\:")==path.npos ? source(filename) : std::nullopt;
+		std::optional<std::vector<uint8_t>> contents;
+		if (!module && read_host_file) contents=read_host_file(path);
+		if (!module && !contents && read_host_file && path.find_first_of(u"/\\:")==path.npos) contents=read_host_file(u"C:\\Windows\\System32\\"+path);
+		if (!module && !contents) throw uint32_t(2);
+		const auto data=module ? std::span<const uint8_t>(*module) : std::span<const uint8_t>(*contents);
 		if (data.empty()) throw uint32_t(1006);
 		if (data.size()>128*1024*1024) throw uint32_t(120);
 		std::optional<IconFile> file;
@@ -78,11 +80,12 @@ bool NativeDesktop::extract_dispatch(std::string_view name)
 						staged.push_back(icon);ids.push_back(image->id);
 					}
 				}
-				if (!staged.empty()) process.validate_write_memory(args[4],staged.size()*8);
+				const size_t width=process.mode()==NativeMode::x86 ? 4 : 8;
+				if (!staged.empty()) process.validate_write_memory(args[4],staged.size()*width);
 				if (args[5] && !ids.empty()) process.validate_write_memory(args[5],ids.size()*4);
-				std::vector<uint8_t> handles(staged.size()*8),identifiers(ids.size()*4);
+				std::vector<uint8_t> handles(staged.size()*width),identifiers(ids.size()*4);
 				for (size_t i=0;i<staged.size();++i) {
-					for (unsigned j=0;j<8;++j) handles[i*8+j]=uint8_t(staged[i]>>(j*8));
+					for (unsigned j=0;j<width;++j) handles[i*width+j]=uint8_t(staged[i]>>(j*8));
 					for (unsigned j=0;j<4;++j) identifiers[i*4+j]=uint8_t(ids[i]>>(j*8));
 				}
 				if (!handles.empty()) process.write_memory(args[4],handles);
