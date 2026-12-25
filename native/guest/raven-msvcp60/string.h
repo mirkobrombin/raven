@@ -143,3 +143,98 @@ public:
 		return *this;
 	}
 	own &assign(const E *first, const E *last) { return replace(begin(), end(), first, last); }
+
+	own &insert(size_t at, const own &other) { return insert(at, other, 0, npos); }
+	own &insert(size_t at, const own &other, size_t from, size_t count)
+	{
+		if (length_ < at || other.length_ < from)
+			_Xran();
+		count = least(count, other.length_ - from);
+		if (npos - length_ <= count)
+			_Xlen();
+		if (this == &other) {
+			const own copy(other, from, count);
+			return replace(at, 0, copy);
+		}
+		if (count && open(at, 0, count))
+			T::copy(text_ + at, other.text_ + from, count);
+		return *this;
+	}
+	own &insert(size_t at, const E *text, size_t count) { return replace(at, 0, text, count); }
+	own &insert(size_t at, const E *text) { return insert(at, text, T::length(text)); }
+	own &insert(size_t at, size_t count, E letter) { return replace(at, 0, count, letter); }
+	E *insert(E *at, E letter)
+	{
+		const size_t place = _Pdif(at, begin());
+		insert(place, 1, letter);
+		return begin() + place;
+	}
+	void insert(E *at, size_t count, E letter) { insert(_Pdif(at, begin()), count, letter); }
+	void insert(E *at, const E *first, const E *last) { replace(at, at, first, last); }
+
+	own &erase(size_t at = 0, size_t count = npos)
+	{
+		if (length_ < at)
+			_Xran();
+		_Split();
+		count = least(count, length_ - at);
+		if (count) {
+			T::move(text_ + at, text_ + at + count, length_ - at - count);
+			const size_t left = length_ - count;
+			if (_Grow(left))
+				_Eos(left);
+		}
+		return *this;
+	}
+	E *erase(E *at)
+	{
+		const size_t place = _Pdif(at, begin());
+		erase(place, 1);
+		return _Psum(text_, place);
+	}
+	E *erase(E *first, E *last)
+	{
+		const size_t place = _Pdif(first, begin());
+		erase(place, _Pdif(last, first));
+		return _Psum(text_, place);
+	}
+
+	own &replace(size_t at, size_t count, const own &other) { return replace(at, count, other, 0, npos); }
+	own &replace(size_t at, size_t count, const own &other, size_t from, size_t added)
+	{
+		if (other.length_ < from)
+			_Xran();
+		return replace(at, count, _Psum(other.text_, from), least(added, other.length_ - from));
+	}
+	own &replace(size_t at, size_t count, const E *text, size_t added)
+	{
+		if (length_ < at)
+			_Xran();
+		count = least(count, length_ - at);
+		if (npos - added <= length_ - count)
+			_Xlen();
+		if (within(text)) {
+			const own copy(text, added);
+			if (open(at, count, added))
+				T::copy(text_ + at, copy.text_, added);
+		} else if (open(at, count, added))
+			T::copy(text_ + at, text, added);
+		return *this;
+	}
+	own &replace(size_t at, size_t count, const E *text) { return replace(at, count, text, T::length(text)); }
+	own &replace(size_t at, size_t count, size_t added, E letter)
+	{
+		if (length_ < at)
+			_Xran();
+		count = least(count, length_ - at);
+		if (npos - added <= length_ - count)
+			_Xlen();
+		if (open(at, count, added))
+			T::assign(text_ + at, added, letter);
+		return *this;
+	}
+	own &replace(E *first, E *last, const own &other) { return replace(_Pdif(first, begin()), _Pdif(last, first), other); }
+	own &replace(E *first, E *last, const E *text, size_t added) { return replace(_Pdif(first, begin()), _Pdif(last, first), text, added); }
+	own &replace(E *first, E *last, const E *text) { return replace(_Pdif(first, begin()), _Pdif(last, first), text); }
+	own &replace(E *first, E *last, size_t added, E letter) { return replace(_Pdif(first, begin()), _Pdif(last, first), added, letter); }
+	own &replace(E *first, E *last, const E *from, const E *to) { return replace(_Pdif(first, begin()), _Pdif(last, first), from, _Pdif(to, from)); }
