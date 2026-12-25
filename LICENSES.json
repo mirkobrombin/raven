@@ -1391,6 +1391,7 @@
         "native/guest/raven-dual/type_name.h",
         "native/guest/raven-dxcore/dxcore.c",
         "native/guest/raven-dxcore/dxcore.def",
+        "native/guest/raven-dxcore/dxcore_types.h",
         "native/guest/raven-dxdiagn/display.c",
         "native/guest/raven-dxdiagn/dxdiagn.def",
         "native/guest/raven-dxdiagn/dxdiagn.h",
