@@ -178,3 +178,48 @@ static HRESULT WINAPI keys_drop(ITfKeystrokeMgr *iface, REFGUID command, const T
 	*found = self->kept[--self->kept_count];
 	return S_OK;
 }
+
+static HRESULT WINAPI keys_describe(ITfKeystrokeMgr *iface, REFGUID command, const WCHAR *description, ULONG length)
+{
+	if (!command || (!description && length))
+		return E_INVALIDARG;
+	kept_key *const found = kept_of(self_of(iface), command, NULL);
+	if (!found)
+		return E_INVALIDARG;
+	SysFreeString(found->description);
+	found->description = SysAllocStringLen(description, length);
+	return S_OK;
+}
+
+static HRESULT WINAPI keys_description(ITfKeystrokeMgr *iface, REFGUID command, BSTR *out)
+{
+	if (!command || !out)
+		return E_INVALIDARG;
+	const kept_key *const found = kept_of(self_of(iface), command, NULL);
+	*out = found ? SysAllocStringLen(found->description, SysStringLen(found->description)) : NULL;
+	return found ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT WINAPI keys_simulate(ITfKeystrokeMgr *iface, ITfContext *where, REFGUID command, BOOL *eaten)
+{
+	manager *const self = self_of(iface);
+	if (!where || !command || !eaten)
+		return E_INVALIDARG;
+	*eaten = FALSE;
+	const kept_key *const found = kept_of(self, command, NULL);
+	const key_sink *const keeper = found ? sink_of(self, found->client) : NULL;
+	return keeper ? CALL(keeper->sink, OnPreservedKey, where, command, eaten) : S_FALSE;
+}
+
+ITfKeystrokeMgrVtbl keys_methods = {keys_query, keys_add, keys_release, keys_listen, keys_deafen, keys_foreground, keys_test_down, keys_test_up, keys_down,
+	keys_up, keys_command, keys_is_kept, keys_keep, keys_drop, keys_describe, keys_description, keys_simulate};
+
+void keys_free(manager *self)
+{
+	for (ULONG index = 0; index < self->key_sink_count; ++index)
+		CALL(self->key_sinks[index].sink, Release);
+	for (ULONG index = 0; index < self->kept_count; ++index)
+		SysFreeString(self->kept[index].description);
+	FREE(self->key_sinks);
+	FREE(self->kept);
+}
