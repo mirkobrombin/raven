@@ -82,3 +82,45 @@ HRESULT WINAPI D3DX(CreateAsyncMemoryLoader)(const void *data, SIZE_T size, data
 	self->size = size;
 	return S_OK;
 }
+
+HRESULT WINAPI D3DX(CreateAsyncFileLoaderW)(const WCHAR *path, data_loader **out)
+{
+	if (!path || !out)
+		return E_FAIL;
+	const size_t size = ((size_t)lstrlenW(path) + 1) * sizeof *path;
+	WCHAR *const own = ALLOC(size);
+	source *const self = own ? new_source(out) : NULL;
+	if (!self) {
+		FREE(own);
+		return E_OUTOFMEMORY;
+	}
+	memcpy(own, path, size);
+	self->path = own;
+	return S_OK;
+}
+
+HRESULT WINAPI D3DX(CreateAsyncFileLoaderA)(const char *path, data_loader **out)
+{
+	WCHAR *const wide = path ? wide_text(path) : NULL;
+	const HRESULT result = path && !wide ? E_OUTOFMEMORY : D3DX(CreateAsyncFileLoaderW)(wide, out);
+	FREE(wide);
+	return result;
+}
+
+/* Images are kept as raw data, and bitmaps as the system keeps them, without the header of their files. */
+static HRESULT load_resource(HMODULE module, HRSRC found, data_loader **out)
+{
+	const HGLOBAL block = found ? LoadResource(module, found) : NULL;
+	const void *const data = block ? LockResource(block) : NULL;
+	return data && out ? D3DX(CreateAsyncMemoryLoader)(data, SizeofResource(module, found), out) : D3DXERR_INVALIDDATA;
+}
+
+HRESULT WINAPI D3DX(CreateAsyncResourceLoaderA)(HMODULE module, const char *name, data_loader **out)
+{
+	return load_resource(module, name ? FindResourceA(module, name, (const char *)RT_RCDATA) : NULL, out);
+}
+
+HRESULT WINAPI D3DX(CreateAsyncResourceLoaderW)(HMODULE module, const WCHAR *name, data_loader **out)
+{
+	return load_resource(module, name ? FindResourceW(module, name, (const WCHAR *)RT_RCDATA) : NULL, out);
+}
