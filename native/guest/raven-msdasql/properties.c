@@ -178,3 +178,69 @@ static ULONG list_sets(const bag *self, ULONG count, const DBPROPIDSET *sets, DB
 			out[made++] = (DBPROPIDSET){NULL, 0, *self->known[each].set};
 	return made;
 }
+
+/* How many properties a set asks for: those it names, or all of its group. */
+static ULONG count_wanted(const bag *self, const DBPROPIDSET *set)
+{
+	ULONG count = 0;
+	int index;
+	if (set->cPropertyIDs)
+		return set->cPropertyIDs;
+	for (index = 0; index < self->count; ++index)
+		count += IsEqualGUID(self->known[index].set, &set->guidPropertySet) != 0;
+	return count;
+}
+
+/* The index of the property a set asks for in a place, or -1. */
+static int find_wanted(const bag *self, const DBPROPIDSET *set, ULONG place)
+{
+	int index;
+	for (index = 0; index < self->count; ++index)
+		if (IsEqualGUID(self->known[index].set, &set->guidPropertySet) &&
+			(set->cPropertyIDs ? self->known[index].id == set->rgPropertyIDs[place] : !place--))
+			return index;
+	return -1;
+}
+
+HRESULT bag_get(const bag *self, ULONG set_count, const DBPROPIDSET *sets, ULONG *out_count, DBPROPSET **out, property_reader reader, void *owner)
+{
+	const ULONG most = max(set_count, 4);
+	ULONG set, place, good = 0, bad = 0, count;
+	DBPROPIDSET *wanted;
+	if (!out_count || !out || (set_count && !sets))
+		return E_INVALIDARG;
+	*out_count = 0;
+	*out = NULL;
+	if (!(wanted = allocate(most * sizeof *wanted)))
+		return E_OUTOFMEMORY;
+	count = list_sets(self, set_count, sets, wanted);
+	if (!(*out = CoTaskMemAlloc(max(count, 1) * sizeof **out))) {
+		release_memory(wanted);
+		return E_OUTOFMEMORY;
+	}
+	for (set = 0; set < count; ++set) {
+		const ULONG amount = count_wanted(self, wanted + set);
+		DBPROPSET *const made = *out + set;
+		made->guidPropertySet = wanted[set].guidPropertySet;
+		made->rgProperties = CoTaskMemAlloc(max(amount, 1) * sizeof(DBPROP));
+		made->cProperties = made->rgProperties ? amount : 0;
+		for (place = 0; place < made->cProperties; ++place) {
+			DBPROP *const property = made->rgProperties + place;
+			const int index = find_wanted(self, wanted + set, place);
+			ZeroMemory(property, sizeof *property);
+			VariantInit(&property->vValue);
+			property->dwPropertyID = index < 0 ? wanted[set].rgPropertyIDs[place] : self->known[index].id;
+			if (index < 0) {
+				property->dwStatus = DBPROPSTATUS_NOTSUPPORTED;
+				++bad;
+				continue;
+			}
+			if (!reader || !reader(owner, self->known + index, &property->vValue))
+				VariantCopy(&property->vValue, self->values + index);
+			++good;
+		}
+	}
+	*out_count = count;
+	release_memory(wanted);
+	return !bad ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
