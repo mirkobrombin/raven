@@ -398,3 +398,86 @@ static void device_title(HDEVINFO set, SP_DEVINFO_DATA *device, WCHAR *text, DWO
 	if (!device_text(set, device, SPDRP_FRIENDLYNAME, text, size) && !device_text(set, device, SPDRP_DEVICEDESC, text, size))
 		lstrcpynW(text, L"Unknown Device", size);
 }
+
+static void fill_devices(const class_schema *schema, instance_list *list)
+{
+	const BOOL keys = same_text(schema->name, L"Win32_Keyboard"), mice = same_text(schema->name, L"Win32_PointingDevice");
+	const HDEVINFO set = SetupDiGetClassDevsW(NULL, NULL, NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+	SP_DEVINFO_DATA device = {sizeof device};
+	if (set != INVALID_HANDLE_VALUE) {
+		for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &device); i++) {
+			WCHAR id[256], title[256], kind[64], guid[40];
+			class_object *object;
+			device_text(set, &device, SPDRP_CLASS, kind, ARRAYSIZE(kind));
+			if ((keys && !same_text(kind, L"Keyboard")) || (mice && !same_text(kind, L"Mouse")) || !SetupDiGetDeviceInstanceIdW(set, &device, id, ARRAYSIZE(id), NULL) ||
+				!(object = make_object(schema, TRUE)))
+				continue;
+			device_title(set, &device, title, ARRAYSIZE(title));
+			put_names(object, title);
+			put_text(object, L"DeviceID", id);
+			put_text(object, L"PNPDeviceID", id);
+			put_text(object, L"Status", L"OK");
+			if (keys) {
+				put_text(object, L"Layout", L"00000409");
+				put_number(object, L"NumberOfFunctionKeys", 12);
+			} else if (mice) {
+				put_text(object, L"HardwareType", title);
+				put_device_text(object, L"Manufacturer", set, &device, SPDRP_MFG);
+				put_number(object, L"NumberOfButtons", GetSystemMetrics(SM_CMOUSEBUTTONS));
+				put_number(object, L"PointingType", 2);
+			} else {
+				if (StringFromGUID2(&device.ClassGuid, guid, ARRAYSIZE(guid)))
+					put_text(object, L"ClassGuid", guid);
+				if (kind[0])
+					put_text(object, L"PNPClass", kind);
+				put_device_text(object, L"Manufacturer", set, &device, SPDRP_MFG);
+				put_device_text(object, L"Service", set, &device, SPDRP_SERVICE);
+				put_device_list(object, L"HardwareID", set, &device, SPDRP_HARDWAREID);
+				put_device_list(object, L"CompatibleID", set, &device, SPDRP_COMPATIBLEIDS);
+				put_number(object, L"ConfigManagerErrorCode", 0);
+				put_number(object, L"Present", 1);
+			}
+			add_instance(list, object);
+		}
+		SetupDiDestroyDeviceInfoList(set);
+	}
+	/* The keyboard and the mouse of the desktop are always there, also when no device of the tree stands for them. */
+	if (!list->count && (keys || mice)) {
+		class_object *object = make_object(schema, TRUE);
+		const WCHAR *id = keys ? L"ACPI\\PNP0303\\0" : L"ACPI\\PNP0F03\\0";
+		if (!object)
+			return;
+		put_names(object, keys ? L"Enhanced (101- or 102-key)" : L"HID-compliant mouse");
+		put_text(object, L"DeviceID", id);
+		put_text(object, L"PNPDeviceID", id);
+		put_text(object, L"Status", L"OK");
+		if (keys) {
+			put_text(object, L"Layout", L"00000409");
+			put_number(object, L"NumberOfFunctionKeys", 12);
+		} else {
+			put_number(object, L"NumberOfButtons", GetSystemMetrics(SM_CMOUSEBUTTONS));
+			put_number(object, L"PointingType", 2);
+		}
+		add_instance(list, object);
+	}
+}
+
+static void fill_battery(const class_schema *schema, instance_list *list)
+{
+	SYSTEM_POWER_STATUS power;
+	class_object *object;
+	if (!GetSystemPowerStatus(&power) || power.BatteryFlag == 255 || power.BatteryFlag & 128 || !(object = make_object(schema, TRUE)))
+		return;
+	put_names(object, L"Internal Battery");
+	put_text(object, L"DeviceID", L"Raven Battery");
+	put_text(object, L"Status", L"OK");
+	put_number(object, L"Availability", power.ACLineStatus == 1 ? 2 : 3);
+	/* Being charged, on the mains, critical, low, or running down. */
+	put_number(object, L"BatteryStatus", power.BatteryFlag & 8 ? 6 : power.ACLineStatus == 1 ? 2 : power.BatteryFlag & 4 ? 5 : power.BatteryFlag & 2 ? 4 : 1);
+	put_number(object, L"Chemistry", 6);
+	if (power.BatteryLifePercent <= 100)
+		put_number(object, L"EstimatedChargeRemaining", power.BatteryLifePercent);
+	/* The number Windows gives while the mains feed the machine. */
+	put_number(object, L"EstimatedRunTime", power.BatteryLifeTime == (DWORD)-1 ? 71582788 : power.BatteryLifeTime / 60);
+	add_instance(list, object);
+}
