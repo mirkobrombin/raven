@@ -367,3 +367,77 @@ static HRESULT get_plugins(object *self, VARIANT *out)
 static HRESULT get_selection(object *self, VARIANT *out) { return give_selection(out, of(self)); }
 static HRESULT call_selection(object *self, VARIANT *args, int count, VARIANT *out) { return give_selection(out, of(self)); }
 static HRESULT get_referrer(object *self, VARIANT *out) { return give_text(out, L""); }
+
+static HRESULT get_protocol(object *self, VARIANT *out)
+{
+	const WCHAR *const address = address_of(self);
+	return give_text(out, !StrCmpNIW(address, L"http:", 5) ? L"HyperText Transfer Protocol" : !StrCmpNIW(address, L"https:", 6) ?
+		L"HyperText Transfer Protocol with Privacy" : !StrCmpNIW(address, L"file:", 5) ? L"File Protocol" : L"Unknown Protocol");
+}
+
+static HRESULT get_name_part(object *self, VARIANT *out)
+{
+	VARIANT title;
+	const WCHAR *slash;
+	get_title(self, &title);
+	if (*title.bstrVal) {
+		*out = title;
+		return S_OK;
+	}
+	VariantClear(&title);
+	slash = StrRChrW(address_of(self), NULL, '/');
+	return give_text(out, slash ? slash + 1 : address_of(self));
+}
+
+static HRESULT get_modified(object *self, VARIANT *out)
+{
+	SYSTEMTIME now;
+	WCHAR text[64];
+	GetLocalTime(&now);
+	wsprintfW(text, L"%02d/%02d/%04d %02d:%02d:%02d", now.wMonth, now.wDay, now.wYear, now.wHour, now.wMinute, now.wSecond);
+	return give_text(out, text);
+}
+
+static HRESULT get_mime(object *self, VARIANT *out) { return give_text(out, L"HTML Document"); }
+
+static HRESULT get_domain(object *self, VARIANT *out)
+{
+	return of(self)->domain ? give_text(out, of(self)->domain) : give_address_part(out, address_of(self), L"hostname");
+}
+
+/* A page may widen its domain to one its own is within. */
+static HRESULT put_domain(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	VARIANT now;
+	int length, whole;
+	HRESULT status = E_INVALIDARG;
+	get_domain(self, &now);
+	length = lstrlenW(text);
+	whole = lstrlenW(now.bstrVal);
+	if (length && length <= whole && !lstrcmpiW(now.bstrVal + whole - length, text) &&
+		(length == whole || (now.bstrVal[whole - length - 1] == '.' && StrChrW(text, '.')))) {
+		release_memory(of(self)->domain);
+		of(self)->domain = copy_text(text);
+		status = S_OK;
+	}
+	VariantClear(&now);
+	SysFreeString(text);
+	return status;
+}
+
+static BOOL is_of_web(object *self) { return !StrCmpNIW(address_of(self), L"http", 4); }
+
+static HRESULT get_cookie(object *self, VARIANT *out)
+{
+	DWORD size = 0;
+	WCHAR *text;
+	HRESULT status;
+	if (!is_of_web(self))
+		return give_text(out, of(self)->cookie ? of(self)->cookie : L"");
+	if (!InternetGetCookieW(address_of(self), NULL, NULL, &size) || !(text = allocate((size + 1) * sizeof *text)))
+		return give_text(out, L"");
+	status = give_text(out, InternetGetCookieW(address_of(self), NULL, text, &size) ? text : L"");
+	release_memory(text);
+	return status;
+}
