@@ -614,3 +614,86 @@ void Server::route(const std::shared_ptr<Request> &request)
 	if (const auto outcome = receive(*queue, one))
 		finish(one, *outcome);
 }
+
+std::optional<Outcome> Server::read_body(Request &request, const Waiting &into)
+{
+	const auto &connection = request.connection;
+	if (request.body.empty()) {
+		if (request.complete)
+			return Outcome{error_handle_eof, 0};
+		if (connection->broken)
+			return Outcome{error_connection_invalid, 0};
+		if (std::exchange(request.expects, false) && !request.received && !request.answered) {
+			static constexpr std::string_view go_on = "HTTP/1.1 100 Continue\r\n\r\n";
+			connection->output.insert(connection->output.end(), go_on.begin(), go_on.end());
+			write(connection);
+		}
+		return std::nullopt;
+	}
+	const auto size = std::min<size_t>(request.body.size(), into.size);
+	context.process.write_memory(into.buffer, std::span<const uint8_t>(request.body.data(), size));
+	request.body.erase(request.body.begin(), request.body.begin() + ptrdiff_t(size));
+	return Outcome{0, size};
+}
+
+void Server::answer_readers(Request &request)
+{
+	while (!request.readers.empty()) {
+		const auto waiting = request.readers.front();
+		const auto outcome = read_body(request, waiting);
+		if (!outcome)
+			return;
+		request.readers.erase(request.readers.begin());
+		finish(waiting, *outcome);
+	}
+}
+
+uint32_t Server::send(Request &request, std::span<const uint8_t> bytes, bool last, bool disconnect)
+{
+	const auto connection = request.connection;
+	if (connection->broken)
+		return error_connection_invalid;
+	connection->output.insert(connection->output.end(), bytes.begin(), bytes.end());
+	if (last) {
+		request.finished = true;
+		request.keep = request.keep && !disconnect && !request.raw;
+		request.body.clear();
+		// The rest of a body the program did not ask for is not waited for when the peer was told not to send it.
+		if (request.expects || request.raw)
+			request.complete = true, request.keep = false;
+	}
+	write(connection);
+	if (last && !connection->broken)
+		advance(connection);
+	return 0;
+}
+
+// ---- operations ----
+
+void Server::finish(const Waiting &waiting, Outcome outcome)
+{
+	const auto queue = waiting.queue.lock();
+	finish_pending_io(context, queue ? queue->port : nullptr, queue ? queue->key : 0, waiting.overlapped, waiting.width, outcome.error, outcome.bytes);
+}
+
+void Server::stop(Queue &queue)
+{
+	queue.stopped = true;
+	for (const auto &waiting : std::exchange(queue.readers, {}))
+		finish(waiting, {error_operation_aborted, 0});
+	for (const auto &request : std::exchange(queue.arrived, {})) {
+		request->connection->request.reset();
+		refuse(*request->connection, 503, "Service Unavailable", "The service is unavailable.");
+		write(request->connection);
+	}
+	for (const auto &[id, request] : std::exchange(queue.given, {}))
+		if (!request->finished)
+			drop(request->connection);
+	std::erase_if(addresses, [&queue](const Address &one) { return !one.group && one.queue.lock().get() == &queue; });
+}
+
+void Queue::last_handle_closed()
+{
+	if (!stopped)
+		server.stop(*this);
+}
