@@ -165,3 +165,100 @@ static BOOL read_document(const WCHAR *path)
 	show_place();
 	return TRUE;
 }
+
+static BOOL write_document(const WCHAR *path)
+{
+	static const BYTE marks[][3] = {{0}, {0xff, 0xfe}, {0xfe, 0xff}, {0}, {0xef, 0xbb, 0xbf}};
+	static const DWORD mark_sizes[] = {0, 2, 2, 0, 3};
+	DWORD size, kept = 0, bytes, done = 0;
+	WCHAR *const text = edited(&size);
+	BYTE *out;
+	for (DWORD index = 0; index < size; ++index)
+		if (!unix_lines || text[index] != L'\r' || text[index + 1] != L'\n')
+			text[kept++] = text[index];
+	if (encoding == ENCODING_UTF16 || encoding == ENCODING_UTF16_BIG) {
+		bytes = kept * 2;
+		out = allocate(bytes);
+		for (DWORD index = 0; index < kept; ++index) {
+			out[index * 2 + (encoding == ENCODING_UTF16_BIG)] = (BYTE)text[index];
+			out[index * 2 + (encoding == ENCODING_UTF16)] = (BYTE)(text[index] >> 8);
+		}
+	} else {
+		BOOL lost = FALSE;
+		/* What the old encoding cannot say is not thrown away. */
+		if (encoding == ENCODING_ANSI && kept && (WideCharToMultiByte(CP_ACP, 0, text, (int)kept, NULL, 0, NULL, &lost), lost))
+			encoding = ENCODING_UTF8;
+		const UINT page = encoding == ENCODING_ANSI ? CP_ACP : CP_UTF8;
+		bytes = kept ? (DWORD)WideCharToMultiByte(page, 0, text, (int)kept, NULL, 0, NULL, NULL) : 0;
+		out = allocate(bytes);
+		WideCharToMultiByte(page, 0, text, (int)kept, (char *)out, (int)bytes, NULL, NULL);
+	}
+	release(text);
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	BOOL written = file != INVALID_HANDLE_VALUE;
+	if (written) {
+		written = (!mark_sizes[encoding] || WriteFile(file, marks[encoding], mark_sizes[encoding], &done, NULL)) && (!bytes || WriteFile(file, out, bytes, &done, NULL)) &&
+			SetEndOfFile(file);
+		CloseHandle(file);
+	}
+	release(out);
+	if (!written) {
+		tell(L"Cannot save the file ", path, L".\r\n\r\nMake sure that the path and the file name are correct.", MB_ICONEXCLAMATION);
+		return FALSE;
+	}
+	if (path != file_name)
+		lstrcpynW(file_name, path, MAX_PATH);
+	SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
+	show_title();
+	show_place();
+	return TRUE;
+}
+
+static BOOL ask_name(WCHAR *path, BOOL to_save)
+{
+	OPENFILENAMEW about = {sizeof about};
+	about.hwndOwner = window;
+	about.lpstrFilter = filter;
+	about.lpstrFile = path;
+	about.nMaxFile = MAX_PATH;
+	about.lpstrDefExt = L"txt";
+	about.Flags = OFN_HIDEREADONLY | OFN_PATHMUSTEXIST | (to_save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+	return to_save ? GetSaveFileNameW(&about) : GetOpenFileNameW(&about);
+}
+
+static BOOL save_document(BOOL ask)
+{
+	WCHAR path[MAX_PATH] = L"*.txt";
+	if (*file_name && !ask)
+		return write_document(file_name);
+	if (*file_name)
+		lstrcpyW(path, file_name);
+	return ask_name(path, TRUE) && write_document(path);
+}
+
+/* What was changed and not kept is asked about before it goes. */
+static BOOL may_go(void)
+{
+	if (!SendMessageW(edit, EM_GETMODIFY, 0, 0) || (!*file_name && !GetWindowTextLengthW(edit)))
+		return TRUE;
+	const int answer = tell(L"Do you want to save changes to ", *file_name ? file_name : L"Untitled", L"?", MB_YESNOCANCEL | MB_ICONQUESTION);
+	return answer == IDNO || (answer == IDYES && save_document(FALSE));
+}
+
+static void open_or_make(const WCHAR *path)
+{
+	if (read_document(path))
+		return;
+	if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+		if (tell(L"Cannot find the ", path, L" file.\r\n\r\nDo you want to create a new file?", MB_YESNOCANCEL | MB_ICONEXCLAMATION) == IDYES) {
+			SetWindowTextW(edit, L"");
+			encoding = ENCODING_UTF8;
+			unix_lines = FALSE;
+			write_document(path);
+		}
+		return;
+	}
+	tell(L"Cannot open the file ", path, L".", MB_ICONEXCLAMATION);
+}
+
+/* ---- printing ---- */
