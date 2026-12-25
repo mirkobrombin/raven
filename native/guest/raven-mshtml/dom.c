@@ -270,3 +270,97 @@ void drop_attribute(node *one, const WCHAR *name)
 	MoveMemory(one->attributes + index, one->attributes + index + 1, (one->attribute_count - index) * sizeof *one->attributes);
 	page_changed(one->page);
 }
+
+node *find_by_id(document *page, const WCHAR *id, BOOL names_too)
+{
+	node *one;
+	if (!id || !*id)
+		return NULL;
+	for (one = &page->base; one; one = node_after(one, &page->base)) {
+		const WCHAR *own;
+		if (one->type != NODE_ELEMENT)
+			continue;
+		if ((own = attribute_of(one, L"id")) && !lstrcmpW(own, id))
+			return one;
+		if (names_too && (own = attribute_of(one, L"name")) && !lstrcmpiW(own, id))
+			return one;
+	}
+	return NULL;
+}
+
+/* ---- markup in ---- */
+
+typedef struct {
+	node *top, *at, *before;
+} growth;
+
+static void grow(growth *into, node *made)
+{
+	node_insert(into->at, made, into->at == into->top ? into->before : NULL);
+	object_drop(&made->base);
+}
+
+static void open_tag(void *context, const char *tag, int count, const char *const *names, const char *const *values)
+{
+	growth *const into = context;
+	WCHAR *const name = widen(tag, -1, CP_UTF8);
+	node *const made = name ? node_create(into->at->page, NODE_ELEMENT, name) : NULL;
+	int index;
+	release_memory(name);
+	if (!made)
+		return;
+	for (index = 0; index < count; ++index) {
+		WCHAR *const own = widen(names[index], -1, CP_UTF8), *const value = widen(values[index] ? values[index] : "", -1, CP_UTF8);
+		/* The first of two attributes with one name counts. */
+		if (own && value && !attribute_of(made, own))
+			set_attribute(made, own, value);
+		release_memory(own);
+		release_memory(value);
+	}
+	grow(into, made);
+	into->at = made;
+}
+
+static void close_tag(void *context)
+{
+	growth *const into = context;
+	if (into->at != into->top)
+		into->at = into->at->parent;
+}
+
+static BOOL is_blank(const char *text)
+{
+	return !text[strspn(text, " \t\r\n\f")];
+}
+
+/* White space between blocks shows nowhere, and this browser never made nodes of it. */
+static BOOL is_padding(const growth *into, const char *text)
+{
+	const node *const previous = into->at == into->top && into->before ? into->before->previous : into->at->last;
+	const node *one;
+	if (!is_blank(text))
+		return FALSE;
+	for (one = into->at; one; one = one->parent)
+		if (is_tag(one, L"pre") || is_tag(one, L"textarea") || is_tag(one, L"xmp"))
+			return FALSE;
+	if (previous)
+		return previous->type != NODE_TEXT && (previous->type != NODE_ELEMENT || previous->tag->flags & TAG_BLOCK);
+	return into->at->type != NODE_ELEMENT || (into->at->tag->flags & TAG_BLOCK) != 0;
+}
+
+static void add_node(growth *into, int type, const char *text)
+{
+	WCHAR *const own = widen(text, -1, CP_UTF8);
+	node *const made = own ? node_create(into->at->page, type, own) : NULL;
+	release_memory(own);
+	if (made)
+		grow(into, made);
+}
+
+static void take_text(void *context, const char *text)
+{
+	if (!is_padding(context, text))
+		add_node(context, NODE_TEXT, text);
+}
+
+static void take_comment(void *context, const char *text) { add_node(context, NODE_COMMENT, text); }
