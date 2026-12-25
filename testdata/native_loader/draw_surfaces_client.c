@@ -266,3 +266,101 @@ static void surfaces(void)
 }
 
 /* ---- faces of a surface ---- */
+
+static HRESULT WINAPI counted(IDirectDrawSurface7 *surface, DDSURFACEDESC2 *about, void *context)
+{
+	note(" [%d %x]", (int)about->dwWidth, (int)about->ddsCaps.dwCaps);
+	++*(int *)context;
+	IDirectDrawSurface7_Release(surface);
+	return DDENUMRET_OK;
+}
+
+static void surface_faces(void)
+{
+	static const struct { const char *name; const IID *iid; } faces[] = {{"unknown", &IID_IUnknown}, {"one", &IID_IDirectDrawSurface}, {"two", &IID_IDirectDrawSurface2}, {"three", &IID_IDirectDrawSurface3},
+		{"four", &IID_IDirectDrawSurface4}, {"seven", &IID_IDirectDrawSurface7}, {"gamma", &IID_IDirectDrawGammaControl}, {"color", &IID_IDirectDrawColorControl}, {"draw", &IID_IDirectDraw7}};
+	static const GUID tag = {0x11223344, 5, 6, {7, 8, 9, 10, 11, 12, 13, 14}};
+	IDirectDrawSurface7 *surface = memory(16, 9, &solid, 0), *back = NULL, *copy = NULL;
+	IUnknown *owner = NULL;
+	DWORD value = 0, size;
+	char data[8] = "";
+	int count = 0;
+	for (int face = 0; face < (int)ARRAYSIZE(faces); ++face) {
+		void *other = NULL;
+		note("surface face %s", faces[face].name);
+		note(" %x", (int)IDirectDrawSurface7_QueryInterface(surface, faces[face].iid, &other));
+		note(" same %d", other == surface);
+		if (other)
+			{
+				note(" held %d", held(other));
+				note(" first %d", held(surface));
+				note(" left %d", left(other));
+			}
+		note("\n");
+	}
+	IDirectDrawSurface *old = NULL;
+	IDirectDrawSurface7_QueryInterface(surface, &IID_IDirectDrawSurface, (void **)&old);
+	DDSURFACEDESC small = {.dwSize = sizeof small};
+	note("old desc %x", (int)IDirectDrawSurface_GetSurfaceDesc(old, &small));
+	note(" flags %x", (int)small.dwFlags);
+	note(" caps %x", (int)small.ddsCaps.dwCaps);
+	note("\n");
+	small.dwSize = sizeof(DDSURFACEDESC2);
+	note("old desc long %x\n", (int)IDirectDrawSurface_GetSurfaceDesc(old, &small));
+	IDirectDrawSurface_Release(old);
+	note("owner %x", (int)IDirectDrawSurface7_GetDDInterface(surface, (void **)&owner));
+	note(" same %d", owner == (IUnknown *)seven);
+	note(" left %d", left(owner));
+	note("\n");
+	note("lost %x", (int)IDirectDrawSurface7_IsLost(surface));
+	note(" restore %x", (int)IDirectDrawSurface7_Restore(surface));
+	note(" flip %x", (int)IDirectDrawSurface7_Flip(surface, NULL, DDFLIP_WAIT));
+	note("\n");
+	note("status %x", (int)IDirectDrawSurface7_GetBltStatus(surface, DDGBS_CANBLT));
+	note(" %x", (int)IDirectDrawSurface7_GetFlipStatus(surface, DDGFS_CANFLIP));
+	note(" %x", (int)IDirectDrawSurface7_GetBltStatus(surface, 0));
+	note("\n");
+	note("overlay %x", (int)IDirectDrawSurface7_SetOverlayPosition(surface, 0, 0));
+	note(" %x", (int)IDirectDrawSurface7_UpdateOverlayDisplay(surface, 0));
+	note(" %x", (int)IDirectDrawSurface7_AddOverlayDirtyRect(surface, NULL));
+	note("\n");
+	note("batch %x", (int)IDirectDrawSurface7_BltBatch(surface, NULL, 0, 0));
+	note(" lock pages %x", (int)IDirectDrawSurface7_PageLock(surface, 0));
+	note(" %x", (int)IDirectDrawSurface7_PageUnlock(surface, 0));
+	note("\n");
+	note("unique %x", (int)IDirectDrawSurface7_GetUniquenessValue(surface, &value));
+	const DWORD before = value;
+	note(" change %x", (int)IDirectDrawSurface7_ChangeUniquenessValue(surface));
+	IDirectDrawSurface7_GetUniquenessValue(surface, &value);
+	note(" moved %d\n", (int)(value - before));
+	size = 0;
+	note("data missing %x", (int)IDirectDrawSurface7_GetPrivateData(surface, &tag, data, &size));
+	note(" set %x", (int)IDirectDrawSurface7_SetPrivateData(surface, &tag, "raven", 6, 0));
+	note(" small %x", (int)IDirectDrawSurface7_GetPrivateData(surface, &tag, data, &size));
+	note(" size %d", (int)size);
+	size = 8;
+	note(" get %x", (int)IDirectDrawSurface7_GetPrivateData(surface, &tag, data, &size));
+	note(" size %d", (int)size);
+	note(" %s", data);
+	note(" free %x", (int)IDirectDrawSurface7_FreePrivateData(surface, &tag));
+	note(" again %x", (int)IDirectDrawSurface7_FreePrivateData(surface, &tag));
+	note("\n");
+	note("face data %x", (int)IDirectDrawSurface7_SetPrivateData(surface, &tag, window ? (void *)one : NULL, sizeof(void *), DDSPD_IUNKNOWNPOINTER));
+	note(" held %d", held(one));
+	IDirectDrawSurface7_FreePrivateData(surface, &tag);
+	note(" then %d\n", held(one));
+	note("volatile data %x", (int)IDirectDrawSurface7_SetPrivateData(surface, &tag, "raven", 6, DDSPD_VOLATILE));
+	IDirectDrawSurface7_ChangeUniquenessValue(surface);
+	size = 8;
+	note(" get %x\n", (int)IDirectDrawSurface7_GetPrivateData(surface, &tag, data, &size));
+	DDSURFACEDESC2 managed = {.dwSize = sizeof managed, .dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT, .dwWidth = 16, .dwHeight = 16, .ddpfPixelFormat = five,
+		.ddsCaps = {.dwCaps = DDSCAPS_TEXTURE, .dwCaps2 = DDSCAPS2_TEXTUREMANAGE}};
+	IDirectDrawSurface7 *texture = NULL;
+	IDirectDraw7_CreateSurface(seven, &managed, &texture, NULL);
+	if (texture) {
+		note("priority %x", (int)IDirectDrawSurface7_SetPriority(texture, 3));
+		note(" %x", (int)IDirectDrawSurface7_GetPriority(texture, &value));
+		note(" %d", (int)value);
+		note(" detail %x", (int)IDirectDrawSurface7_SetLOD(texture, 1));
+		note(" %x", (int)IDirectDrawSurface7_GetLOD(texture, &value));
+		note(" %d\n", (int)value);
