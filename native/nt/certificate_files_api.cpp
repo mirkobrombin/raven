@@ -276,7 +276,7 @@ bool commit(const ApiRegistry &registry, ApiCall &call, CertificateStore &store,
 	return true;
 }
 
-std::u16string narrow_path(ApiCall &call, uint64_t address) { return from_ansi(call.narrow(address), 1252); }
+std::u16string narrow_path(ApiCall &call, uint64_t address) { return from_ansi(call.narrow(address), system_ansi_page()); }
 
 // The number of a store provider named by its text, zero for none.
 uint32_t provider_number(std::string name)

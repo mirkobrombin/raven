@@ -1,5 +1,6 @@
 #include "advapi_api.h"
 #include "nls.h"
+#include "text.h"
 
 #include <algorithm>
 #include <array>
@@ -118,7 +119,7 @@ bool NativeAdvapi::dispatch(std::string_view name)
 					std::u16string text;
 					for (size_t index = 0; index + 1 < data.size(); index += 2)
 						text.push_back(char16_t(data[index] | data[index + 1] << 8));
-					auto ansi = encode_ansi(text, 1252);
+					auto ansi = encode_ansi(text, system_ansi_page());
 					if (ansi.empty() || ansi.back() != '\0')
 						ansi.push_back('\0');
 					data.assign(ansi.begin(), ansi.end());

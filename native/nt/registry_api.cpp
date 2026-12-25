@@ -27,7 +27,7 @@ std::vector<uint8_t> to_ansi_bytes(const std::vector<uint8_t> &wide, uint32_t co
 	std::u16string text;
 	for (size_t index = 0; index + 1 < wide.size(); index += 2)
 		text.push_back(char16_t(wide[index] | wide[index + 1] << 8));
-	auto ansi = encode_ansi(text, code_page == 1252 ? 1252 : 1252);
+	auto ansi = encode_ansi(text, code_page);
 	if (ansi.empty() || ansi.back() != '\0')
 		ansi.push_back('\0');
 	return std::vector<uint8_t>(ansi.begin(), ansi.end());
@@ -114,7 +114,7 @@ void apply_registry_settings(NativeRegistry &hive)
 
 void register_registry_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
 {
-	const uint32_t ansi_page = context.launch.ansi_code_page;
+	const uint32_t ansi_page = system_ansi_page();
 	// Key handles come from the same space as every other handle, so CloseHandle and NtClose close them too.
 	hive.set_allocator([&objects = context.objects, &hive] { return objects.reserve([&hive](uint64_t key) { hive.close(key); }); },
 		[&objects = context.objects](uint64_t key) { objects.release_reserved(key); });
@@ -140,7 +140,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 	const auto text_of = [](ApiCall &call, uint64_t address, bool wide) {
 		if (!address)
 			return std::u16string();
-		return wide ? call.wide(address, 16384) : from_ansi(call.narrow(address, 16384), 1252);
+		return wide ? call.wide(address, 16384) : from_ansi(call.narrow(address, 16384), system_ansi_page());
 	};
 	const auto put_handle = [handle_width](ApiCall &call, uint64_t address, uint64_t value) {
 		std::vector<uint8_t> bytes(handle_width);
@@ -272,7 +272,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 				return;
 			}
 			const uint32_t capacity = call.u32(3);
-			const auto narrow = wide ? std::string() : encode_ansi(name, 1252);
+			const auto narrow = wide ? std::string() : encode_ansi(name, system_ansi_page());
 			const size_t length = wide ? name.size() : narrow.size();
 			if (!call[2] || capacity <= length) {
 				call.ret(call[2] ? error_more_data : error_invalid_parameter);
@@ -290,7 +290,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 				return;
 			}
 			const uint32_t capacity = call.load<uint32_t>(call[3]);
-			const auto narrow = wide ? std::string() : encode_ansi(name, 1252);
+			const auto narrow = wide ? std::string() : encode_ansi(name, system_ansi_page());
 			const size_t length = wide ? name.size() : narrow.size();
 			if (capacity <= length) {
 				call.ret(error_more_data);
@@ -319,7 +319,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 			if (!wide && is_text(type))
 				data = to_ansi_bytes(data, ansi_page);
 			const uint32_t name_capacity = call.load<uint32_t>(call[3]);
-			const auto narrow = wide ? std::string() : encode_ansi(name, 1252);
+			const auto narrow = wide ? std::string() : encode_ansi(name, system_ansi_page());
 			const size_t length = wide ? name.size() : narrow.size();
 			if (name_capacity <= length) {
 				call.ret(error_more_data);

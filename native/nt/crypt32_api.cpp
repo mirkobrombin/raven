@@ -1538,7 +1538,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 					: X509_get_issuer_name(certificate.get()));
 			} else if ((type == find_subject_string || type == find_issuer_string || type == find_subject_string_a || type == find_issuer_string_a) && call[4]) {
 				const auto narrow = type == find_subject_string_a || type == find_issuer_string_a ? call.narrow(call[4], 1024) : std::string();
-				const auto wanted = lowered(narrow.empty() ? call.wide(call[4], 1024) : from_ansi(narrow, 1252));
+				const auto wanted = lowered(narrow.empty() ? call.wide(call[4], 1024) : from_ansi(narrow, system_ansi_page()));
 				const auto text = lowered(from_utf8(name_text(type == find_subject_string || type == find_subject_string_a ? X509_get_subject_name(certificate.get())
 					: X509_get_issuer_name(certificate.get()), 3)));
 				match = text.find(wanted) != text.npos;
@@ -1642,7 +1642,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 				call.ret(kept.size() + 1);
 				return;
 			}
-			const auto converted = to_ansi(from_utf8(text), context.launch.ansi_code_page);
+			const auto converted = to_ansi(from_utf8(text), system_ansi_page());
 			if (!call[3] || !call.u32(4)) {
 				call.ret(converted.size() + 1);
 				return;

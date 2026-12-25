@@ -21,7 +21,7 @@ ResourceKey key_of(ApiCall &call, uint64_t value, bool wide)
 {
 	if (value < 0x10000)
 		return uint32_t(value);
-	auto text = wide ? call.wide(value, 256) : from_ansi(call.narrow(value, 256), 1252);
+	auto text = wide ? call.wide(value, 256) : from_ansi(call.narrow(value, 256), system_ansi_page());
 	if (text.size() > 1 && text[0] == u'#' && text.find_first_not_of(u"0123456789", 1) == std::u16string::npos) {
 		uint32_t number = 0;
 		for (const auto digit : text.substr(1, 6))
@@ -67,7 +67,7 @@ bool hand_over(KernelContext &context, ApiCall &call, uint64_t routine, std::vec
 		if (wide) {
 			std::memcpy(bytes.data(), string.data(), string.size() * 2);
 		} else {
-			const auto narrow = to_ansi(string, 1252);
+			const auto narrow = to_ansi(string, system_ansi_page());
 			bytes.assign(narrow.begin(), narrow.end());
 			bytes.push_back(0);
 		}

@@ -172,7 +172,7 @@ Bytes encode_name(const ParsedName &name, bool backwards)
 
 void text_to_name(ApiCall &call, KernelContext &context, bool wide)
 {
-	const uint32_t code_page = context.launch.ansi_code_page;
+	const uint32_t code_page = system_ansi_page();
 	const auto text = wide ? call.wide(call[1], 32768) : from_ansi(call.narrow(call[1], 32768), code_page);
 	const auto parsed = parse_name(text, call.u32(2));
 	if (call[6])
@@ -188,7 +188,7 @@ void text_to_name(ApiCall &call, KernelContext &context, bool wide)
 // CertRDNValueToStr(type, value, text, size): the text of a value, whose length with its end is the answer.
 void value_to_text(ApiCall &call, KernelContext &context, bool wide)
 {
-	const uint32_t type = call.u32(0) & 0xff, code_page = context.launch.ansi_code_page;
+	const uint32_t type = call.u32(0) & 0xff, code_page = system_ansi_page();
 	const auto bytes = blob_bytes(call, call[1]);
 	std::u16string text;
 	if (type == bmp_value || type == utf8_value) {

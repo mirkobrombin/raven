@@ -794,7 +794,7 @@ void register_schannel_api(ApiRegistry &registry, KernelContext &context)
 		}
 		case attribute_names: {
 			const std::u16string name = session.ntlm->domain() + u"\\" + session.ntlm->user();
-			const auto narrow = wide ? std::string() : to_ansi(name, context.launch.ansi_code_page);
+			const auto narrow = wide ? std::string() : to_ansi(name, system_ansi_page());
 			const uint64_t text = context.allocator.allocate(wide ? (name.size() + 1) * 2 : narrow.size() + 1, true);
 			if (!text)
 				return sec_insufficient_memory;

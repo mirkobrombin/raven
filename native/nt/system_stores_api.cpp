@@ -245,7 +245,7 @@ void register_opening(ApiRegistry &registry, KernelContext &context, NativeRegis
 				previous(call);
 				return;
 			}
-			const auto name = wide ? call.wide(call[1], 512) : from_ansi(call.narrow(call[1], 512), 1252);
+			const auto name = wide ? call.wide(call[1], 512) : from_ansi(call.narrow(call[1], 512), system_ansi_page());
 			call.ret(serve(registry, call, "CertOpenStore", {10, 0, 0, 1 << 16, call.lend(wide_bytes(name))}));
 		});
 	for (const bool wide : {false, true})

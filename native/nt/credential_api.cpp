@@ -201,7 +201,7 @@ public:
 			return;
 		if (wide)
 			return point(field, value.c_str(), value.size() * 2 + 2);
-		const auto narrow = to_ansi(value, context.launch.ansi_code_page);
+		const auto narrow = to_ansi(value, system_ansi_page());
 		point(field, narrow.c_str(), narrow.size() + 1);
 	}
 	void refer(size_t field, size_t at) { pointers.push_back({field, at}); }
@@ -259,7 +259,7 @@ private:
 void register_credential_api(ApiRegistry &registry, KernelContext &context)
 {
 	const auto text_at = [&context](const ApiCall &call, uint64_t address, bool wide) {
-		return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), context.launch.ansi_code_page);
+		return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), system_ansi_page());
 	};
 	const auto guarded = [](ApiCall &call, const std::function<void()> &body) {
 		try {

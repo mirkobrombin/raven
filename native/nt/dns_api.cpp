@@ -26,7 +26,7 @@ std::string read_name(ApiCall &call, uint64_t address, Text text)
 	if (text == Text::wide)
 		return to_utf8(call.wide(address, 256));
 	const auto name = call.narrow(address, 256);
-	return text == Text::utf8 ? name : to_utf8(from_ansi(name, 1252));
+	return text == Text::utf8 ? name : to_utf8(from_ansi(name, system_ansi_page()));
 }
 
 // The records of an answer as a list of DNS_RECORD in one block, which DnsRecordListFree gives back.
@@ -80,7 +80,7 @@ private:
 			const auto *data = reinterpret_cast<const uint8_t *>(wide.data());
 			bytes.insert(bytes.end(), data, data + wide.size() * 2);
 		} else {
-			const auto narrow = (text == Text::utf8 ? value : to_ansi(from_utf8(value), 1252)) + '\0';
+			const auto narrow = (text == Text::utf8 ? value : to_ansi(from_utf8(value), system_ansi_page())) + '\0';
 			bytes.insert(bytes.end(), narrow.begin(), narrow.end());
 		}
 	}

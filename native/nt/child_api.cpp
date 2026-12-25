@@ -524,7 +524,7 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 	// WinExec(command line, show command): a number above 31 once the program runs, or the error, one of the few such numbers that say why.
 	registry.add("WinExec", 2, [&registry, &context](ApiCall &call) {
 		constexpr uint32_t started = 33, out_of_memory = 0, not_found = 2, bad_format = 11, use_show_window = 1;
-		const auto line = from_ansi(call.narrow(call[0], 32768), context.launch.ansi_code_page);
+		const auto line = from_ansi(call.narrow(call[0], 32768), system_ansi_page());
 		// The startup information, the process information and the command line, one after the other.
 		const size_t width = call.pointer_width(), startup = width == 8 ? 104 : 68, flags = width == 8 ? 60 : 44, process = startup, text = process + 2 * width + 8;
 		const auto memory = context.allocator.allocate(text + (line.size() + 1) * 2, true);

@@ -382,7 +382,7 @@ uint32_t give(ApiCall &call, uint64_t buffer, uint64_t size, const std::u16strin
 	if (wide) {
 		call.write(buffer, std::span(reinterpret_cast<const uint8_t *>(text.data()), text.size() * 2));
 	} else {
-		const auto narrow = to_ansi(text, 1252);
+		const auto narrow = to_ansi(text, system_ansi_page());
 		call.write(buffer, std::span(reinterpret_cast<const uint8_t *>(narrow.data()), narrow.size()));
 	}
 	return 0;
@@ -458,7 +458,7 @@ void register_queries(ApiRegistry &registry, KernelContext &context)
 					call.ret(query ? invalid_argument : invalid_handle);
 					return;
 				}
-				const auto path = parse_path(wide ? call.wide(call[1], 2048) : from_ansi(call.narrow(call[1], 2048), 1252));
+				const auto path = parse_path(wide ? call.wide(call[1], 2048) : from_ansi(call.narrow(call[1], 2048), system_ansi_page()));
 				auto counter = std::make_shared<PerformanceCounter>();
 				uint32_t status = invalid_path;
 				if (path && !here(registry, call, path->machine))
@@ -607,7 +607,7 @@ void register_values(ApiRegistry &registry, KernelContext &context)
 				std::memcpy(bytes.data() + index * item + 8, &status, 4);
 				std::memcpy(bytes.data() + index * item + 16, &bits, 8);
 				const auto text = names[index] + u'\0';
-				const auto narrow = to_ansi(text, 1252);
+				const auto narrow = to_ansi(text, system_ansi_page());
 				const auto *data = wide ? reinterpret_cast<const uint8_t *>(text.data()) : reinterpret_cast<const uint8_t *>(narrow.data());
 				bytes.insert(bytes.end(), data, data + (wide ? text.size() * 2 : narrow.size()));
 			}
@@ -628,7 +628,7 @@ void register_paths(ApiRegistry &registry)
 	for (const bool wide : {true, false}) {
 		const std::string letter = wide ? "W" : "A";
 		const auto text = [wide](ApiCall &call, uint64_t address) {
-			return !address ? std::u16string() : wide ? call.wide(address, 2048) : from_ansi(call.narrow(address, 2048), 1252);
+			return !address ? std::u16string() : wide ? call.wide(address, 2048) : from_ansi(call.narrow(address, 2048), system_ansi_page());
 		};
 		registry.add("PdhValidatePath" + letter, 1, [&registry, text](ApiCall &call) {
 			const auto path = parse_path(text(call, call[0]));
@@ -689,7 +689,7 @@ void register_paths(ApiRegistry &registry)
 				const uint64_t at = call[1] + bytes.size();
 				std::memcpy(bytes.data() + index * width, &at, width);
 				const auto ended = value + u'\0';
-				const auto narrow = to_ansi(ended, 1252);
+				const auto narrow = to_ansi(ended, system_ansi_page());
 				const auto *data = wide ? reinterpret_cast<const uint8_t *>(ended.data()) : reinterpret_cast<const uint8_t *>(narrow.data());
 				bytes.insert(bytes.end(), data, data + (wide ? ended.size() * 2 : narrow.size()));
 			}
@@ -721,7 +721,7 @@ void register_lists(ApiRegistry &registry)
 	for (const bool wide : {true, false}) {
 		const std::string letter = wide ? "W" : "A";
 		const auto text = [wide](ApiCall &call, uint64_t address) {
-			return !address ? std::u16string() : wide ? call.wide(address, 1024) : from_ansi(call.narrow(address, 1024), 1252);
+			return !address ? std::u16string() : wide ? call.wide(address, 1024) : from_ansi(call.narrow(address, 1024), system_ansi_page());
 		};
 		registry.add("PdhConnectMachine" + letter, 1, [&registry, text](ApiCall &call) { call.ret(here(registry, call, text(call, call[0])) ? 0 : no_machine); });
 		registry.add("PdhEnumObjects" + letter, 6, [&registry, text, wide](ApiCall &call) {

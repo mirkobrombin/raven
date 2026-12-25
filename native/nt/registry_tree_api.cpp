@@ -130,7 +130,7 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 	for (const bool wide : {true, false}) {
 		const std::string letter = wide ? "W" : "A";
 		const auto text = [wide](ApiCall &call, size_t index) {
-			return !call[index] ? std::u16string() : wide ? call.wide(call[index], 16384) : from_ansi(call.narrow(call[index], 16384), 1252);
+			return !call[index] ? std::u16string() : wide ? call.wide(call[index], 16384) : from_ansi(call.narrow(call[index], 16384), system_ansi_page());
 		};
 		const auto subkey = [wow64, text](ApiCall &call, size_t index) { return registry_view(wow64, call[0], text(call, index), 0); };
 		// RegSetValue(key, subkey, type, text, size) keeps a text as the subkey's default value, whatever size the caller tells.
@@ -289,7 +289,7 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 					return;
 				}
 			}
-			const std::string narrow = wide ? std::string() : to_ansi(value, 1252);
+			const std::string narrow = wide ? std::string() : to_ansi(value, system_ansi_page());
 			const uint32_t unit = wide ? 2 : 1, needed = uint32_t((wide ? value.size() : narrow.size()) + 1) * unit, size = call.u32(3);
 			if (call[4])
 				call.store<uint32_t>(call[4], needed);

@@ -279,7 +279,7 @@ void register_version_api(ApiRegistry &registry, KernelContext &context)
 				if (!c) break;
 				text.push_back(c);
 			}
-			const auto encoded = encode_ansi(text, context.launch.ansi_code_page);
+			const auto encoded = encode_ansi(text, system_ansi_page());
 			std::vector<uint8_t> narrow(encoded.begin(), encoded.end());
 			narrow.push_back(0);
 			const uint64_t target = call[0] + total + 4 + node->value_offset;
