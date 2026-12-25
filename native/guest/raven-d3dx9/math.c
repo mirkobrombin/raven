@@ -532,3 +532,97 @@ D3DXMATRIX *WINAPI D3DXMatrixRotationZ(D3DXMATRIX *out, FLOAT angle)
 {
 	return turn_about(out, 0, 1, angle);
 }
+
+D3DXMATRIX *WINAPI D3DXMatrixRotationQuaternion(D3DXMATRIX *out, const D3DXQUATERNION *q)
+{
+	const float x = q->x, y = q->y, z = q->z, w = q->w;
+	fill(out, 1 - 2 * (y * y + z * z), 1 - 2 * (x * x + z * z), 1 - 2 * (x * x + y * y), 1);
+	out->m[0][1] = 2 * (x * y + z * w);
+	out->m[0][2] = 2 * (x * z - y * w);
+	out->m[1][0] = 2 * (x * y - z * w);
+	out->m[1][2] = 2 * (y * z + x * w);
+	out->m[2][0] = 2 * (x * z + y * w);
+	out->m[2][1] = 2 * (y * z - x * w);
+	return out;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixRotationAxis(D3DXMATRIX *out, const D3DXVECTOR3 *axis, FLOAT angle)
+{
+	D3DXVECTOR3 n;
+	D3DXVec3Normalize(&n, axis);
+	const float s = sine(angle), c = cosine(angle), rest = 1 - c;
+	fill(out, rest * n.x * n.x + c, rest * n.y * n.y + c, rest * n.z * n.z + c, 1);
+	out->m[0][1] = rest * n.x * n.y + s * n.z;
+	out->m[0][2] = rest * n.x * n.z - s * n.y;
+	out->m[1][0] = rest * n.x * n.y - s * n.z;
+	out->m[1][2] = rest * n.y * n.z + s * n.x;
+	out->m[2][0] = rest * n.x * n.z + s * n.y;
+	out->m[2][1] = rest * n.y * n.z - s * n.x;
+	return out;
+}
+
+/* The roll about z comes first, then the pitch about x and the yaw about y. */
+D3DXMATRIX *WINAPI D3DXMatrixRotationYawPitchRoll(D3DXMATRIX *out, FLOAT yaw, FLOAT pitch, FLOAT roll)
+{
+	D3DXMATRIX next;
+	D3DXMatrixRotationZ(out, roll);
+	D3DXMatrixMultiply(out, out, D3DXMatrixRotationX(&next, pitch));
+	return D3DXMatrixMultiply(out, out, D3DXMatrixRotationY(&next, yaw));
+}
+
+static D3DXMATRIX *look_at(D3DXMATRIX *out, const D3DXVECTOR3 *eye, const D3DXVECTOR3 *at, const D3DXVECTOR3 *up, BOOL right_handed)
+{
+	const D3DXVECTOR3 place = *eye, along = right_handed ? minus3(eye, at) : minus3(at, eye);
+	D3DXVECTOR3 axes[3];
+	D3DXVec3Normalize(&axes[2], &along);
+	axes[0] = cross3(up, &axes[2]);
+	D3DXVec3Normalize(&axes[0], &axes[0]);
+	axes[1] = cross3(&axes[2], &axes[0]);
+	fill(out, 1, 1, 1, 1);
+	for (int axis = 0; axis < 3; ++axis) {
+		out->m[0][axis] = axes[axis].x;
+		out->m[1][axis] = axes[axis].y;
+		out->m[2][axis] = axes[axis].z;
+		out->m[3][axis] = -dot3(&axes[axis], &place);
+	}
+	return out;
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixLookAtLH(D3DXMATRIX *out, const D3DXVECTOR3 *eye, const D3DXVECTOR3 *at, const D3DXVECTOR3 *up)
+{
+	return look_at(out, eye, at, up, FALSE);
+}
+
+D3DXMATRIX *WINAPI D3DXMatrixLookAtRH(D3DXMATRIX *out, const D3DXVECTOR3 *eye, const D3DXVECTOR3 *at, const D3DXVECTOR3 *up)
+{
+	return look_at(out, eye, at, up, TRUE);
+}
+
+/* Boxes and pyramids seen by a camera that looks along positive z (hand 1) or negative z (hand -1). */
+static D3DXMATRIX *orthographic(D3DXMATRIX *out, float left, float right, float bottom, float top, float near_z, float far_z, float hand)
+{
+	fill(out, 2 / (right - left), 2 / (top - bottom), hand / (far_z - near_z), 1);
+	out->m[3][0] = (left + right) / (left - right);
+	out->m[3][1] = (top + bottom) / (bottom - top);
+	out->m[3][2] = near_z / (near_z - far_z);
+	return out;
+}
+
+static D3DXMATRIX *perspective(D3DXMATRIX *out, float left, float right, float bottom, float top, float near_z, float far_z, float hand)
+{
+	fill(out, 2 * near_z / (right - left), 2 * near_z / (top - bottom), hand * far_z / (far_z - near_z), 0);
+	out->m[2][0] = hand * (left + right) / (left - right);
+	out->m[2][1] = hand * (top + bottom) / (bottom - top);
+	out->m[2][3] = hand;
+	out->m[3][2] = near_z * far_z / (near_z - far_z);
+	return out;
+}
+
+static D3DXMATRIX *field_of_view(D3DXMATRIX *out, float angle, float aspect, float near_z, float far_z, float hand)
+{
+	const float y = 1 / (float)tan(angle / 2);
+	fill(out, y / aspect, y, hand * far_z / (far_z - near_z), 0);
+	out->m[2][3] = hand;
+	out->m[3][2] = near_z * far_z / (near_z - far_z);
+	return out;
+}
