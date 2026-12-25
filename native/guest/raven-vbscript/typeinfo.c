@@ -368,3 +368,58 @@ static HRESULT WINAPI library_IsName(ITypeLib *iface, LPOLESTR name, ULONG hash,
 	*found = declared(library_impl(iface), name, &id);
 	return S_OK;
 }
+
+static HRESULT WINAPI library_FindName(ITypeLib *iface, LPOLESTR name, ULONG hash, ITypeInfo **infos, MEMBERID *ids, USHORT *count)
+{
+	script_info *const self = library_impl(iface);
+	MEMBERID id;
+	const USHORT room = *count;
+	*count = 0;
+	if (!room || !declared(self, name, &id))
+		return S_OK;
+	infos[0] = &self->ITypeInfo_iface;
+	ITypeInfo_AddRef(infos[0]);
+	ids[0] = id;
+	*count = 1;
+	return S_OK;
+}
+
+static void WINAPI library_ReleaseTLibAttr(ITypeLib *iface, TLIBATTR *attributes) { freed(attributes); }
+
+static ITypeLibVtbl library_vtbl = {
+	library_QueryInterface, library_AddRef, library_Release, library_GetTypeInfoCount, library_GetTypeInfo, library_GetTypeInfoType,
+	library_GetTypeInfoOfGuid, library_GetLibAttr, library_GetTypeComp, library_GetDocumentation, library_IsName, library_FindName,
+	library_ReleaseTLibAttr,
+};
+
+ITypeInfo *script_type_info(const script_language *language, const script_member *members, UINT count)
+{
+	script_info *const self = zeroed(sizeof(script_info));
+	if (!self)
+		return NULL;
+	self->ITypeInfo_iface.lpVtbl = &info_vtbl;
+	self->ITypeLib_iface.lpVtbl = &library_vtbl;
+	self->language = language;
+	self->refs = 1;
+	self->members = zeroed(count * sizeof(script_member));
+	if (!self->members) {
+		freed(self);
+		return NULL;
+	}
+	for (int variables = 0; variables < 2; variables++)
+		for (UINT index = 0; index < count; index++) {
+			if (members[index].variable != variables)
+				continue;
+			script_member *const member = &self->members[self->count++];
+			*member = members[index];
+			member->name = SysAllocString(members[index].name);
+			WCHAR **const names = zeroed(member->param_count * sizeof(WCHAR *));
+			for (UINT which = 0; names && which < member->param_count; which++)
+				names[which] = SysAllocString(language->params_named ? members[index].params[which] : L"");
+			member->params = names;
+			if (!names)
+				member->param_count = 0;
+			self->functions += !variables;
+		}
+	return &self->ITypeInfo_iface;
+}
