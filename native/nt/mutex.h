@@ -26,6 +26,12 @@ public:
 	bool try_consume(uint32_t thread) override;
 	void consume(uint32_t thread) override { try_consume(thread); }
 	bool release(uint32_t thread);
+	// How many times it is held, whether by this thread, and whether its last owner ended without letting it go.
+	struct Holding {
+		uint32_t depth = 0;
+		bool mine = false, abandoned = false;
+	};
+	Holding holding(uint32_t thread) const;
 	// Leaves the table for shared memory a name gives: the caller points `state` there.
 	void leave_table();
 	uint32_t table_object() const { std::lock_guard lock(mutex); return waits_object; }

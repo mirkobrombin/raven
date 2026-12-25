@@ -332,6 +332,20 @@ impl Waits {
         Ok(if object.kind == Kind::Mutex { owner } else { count })
     }
 
+    pub fn mutex(&self, object: ObjectId) -> Result<(ThreadId, u32, bool), Error> {
+        let state = self.lock();
+        let mutex = match state.objects.get(&object) {
+            Some(object) if object.kind == Kind::Mutex => object,
+            _ => return Err(Error::Invalid),
+        };
+        let mut pair = Pair::default();
+        match control(mutex.descriptor.as_raw_fd(), MUTEX_READ, &mut pair) {
+            Ok(_) => Ok((pair.first, pair.second, false)),
+            Err(EOWNERDEAD) => Ok((0, 0, true)),
+            Err(_) => Err(Error::Invalid),
+        }
+    }
+
     pub fn release_mutex(&self, object: ObjectId, thread: ThreadId) -> Result<u32, Error> {
         let descriptor = {
             let state = self.lock();

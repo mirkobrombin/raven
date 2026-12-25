@@ -148,6 +148,25 @@ pub unsafe extern "C" fn raven_waits_query(waits: *const Table, object: u32, val
     give((*waits).query(object), value)
 }
 
+/// Who holds a mutex, how many times, and whether its last owner ended without letting it go.
+///
+/// # Safety
+/// `waits` came from raven_waits_new; the pointers are null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn raven_waits_mutex(waits: *const Table, object: u32, owner: *mut u32, depth: *mut u32, abandoned: *mut u32) -> u32 {
+    match (*waits).mutex(object) {
+        Ok((holder, held, left)) => {
+            for (out, item) in [(owner, holder), (depth, held), (abandoned, u32::from(left))] {
+                if !out.is_null() {
+                    *out = item;
+                }
+            }
+            0
+        }
+        Err(error) => code(error),
+    }
+}
+
 /// Takes `object` out of the table (see Waits::detach), giving back its state or count, and a mutex's owner and depth.
 ///
 /// # Safety

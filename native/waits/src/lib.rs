@@ -291,6 +291,16 @@ impl Waits {
         Ok(if object.kind == Kind::Mutex { object.owner } else { object.count })
     }
 
+    /// A mutex's owner and depth, and whether its last owner ended without letting it go.
+    pub fn mutex(&self, object: ObjectId) -> Result<(ThreadId, u32, bool), Error> {
+        let mut state = self.lock();
+        let mutex = state.object(object)?;
+        if mutex.kind != Kind::Mutex {
+            return Err(Error::Invalid);
+        }
+        Ok((mutex.owner, mutex.depth, mutex.abandoned))
+    }
+
     pub fn release_mutex(&self, object: ObjectId, thread: ThreadId) -> Result<u32, Error> {
         let mut state = self.lock();
         let mutex = state.object(object)?;
@@ -531,6 +541,9 @@ impl Table {
     }
     pub fn query(&self, object: ObjectId) -> Result<u32, Error> {
         either!(self, waits => waits.query(object))
+    }
+    pub fn mutex(&self, object: ObjectId) -> Result<(ThreadId, u32, bool), Error> {
+        either!(self, waits => waits.mutex(object))
     }
     /// An event's own ntsync descriptor (see ntsync::Waits::event_descriptor); the table kept in this process has none to give.
     pub fn event_descriptor(&self, object: ObjectId) -> Result<std::os::fd::OwnedFd, Error> {

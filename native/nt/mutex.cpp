@@ -122,6 +122,18 @@ bool MutexObject::release(uint32_t thread)
 	return true;
 }
 
+MutexObject::Holding MutexObject::holding(uint32_t thread) const
+{
+	std::lock_guard lock(mutex);
+	if (waits_object) {
+		uint32_t owner = 0, depth = 0, abandoned = 0;
+		raven_waits_mutex(kernel_waits(), waits_object, &owner, &depth, &abandoned);
+		return {depth, owner == thread && owner != 0, abandoned != 0};
+	}
+	const auto owner = state->owner.load();
+	return {owner ? uint32_t(state->recursion.load()) : 0, owner == me(thread), false};
+}
+
 bool MutexObject::describe(InheritedHandle &record) const
 {
 	std::lock_guard lock(mutex);
