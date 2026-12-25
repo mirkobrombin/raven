@@ -428,3 +428,77 @@ static node *around(node *one, const WCHAR *tag)
 		one = one->parent;
 	return one;
 }
+
+/* The part of a picture's map under the pointer. */
+static node *area_at(node *image, int x, int y)
+{
+	const WCHAR *name = attribute_of(image, L"usemap");
+	node *map, *one;
+	RECT box;
+	if (!name || !element_box(image, TRUE, &box))
+		return NULL;
+	x -= box.left;
+	y -= box.top;
+	name += *name == '#';
+	for (map = &image->page->base; map; map = node_after(map, &image->page->base))
+		if (is_tag(map, L"map") && ((attribute_of(map, L"name") && !lstrcmpiW(attribute_of(map, L"name"), name)) ||
+			(attribute_of(map, L"id") && !lstrcmpiW(attribute_of(map, L"id"), name))))
+			break;
+	for (one = map ? map->first : NULL; one; one = node_after(one, map)) {
+		const WCHAR *const shape = attribute_of(one, L"shape"), *at = attribute_of(one, L"coords");
+		int numbers[128], count = 0;
+		BOOL within = FALSE;
+		if (!is_tag(one, L"area"))
+			continue;
+		while (at && *at && count < ARRAYSIZE(numbers)) {
+			at += StrCSpnW(at, L"-0123456789");
+			if (!*at)
+				break;
+			numbers[count++] = StrToIntW(at);
+			at += (*at == '-') + StrSpnW(at + (*at == '-'), L"0123456789.");
+		}
+		if (shape && !StrCmpNIW(shape, L"def", 3)) {
+			within = TRUE;
+		} else if (shape && !StrCmpNIW(shape, L"circ", 4)) {
+			within = count >= 3 && (x - numbers[0]) * (x - numbers[0]) + (y - numbers[1]) * (y - numbers[1]) <= numbers[2] * numbers[2];
+		} else if (shape && !StrCmpNIW(shape, L"poly", 4)) {
+			int index, before = count / 2 - 1;
+			for (index = 0; index < count / 2; before = index++) {
+				const int ax = numbers[index * 2], ay = numbers[index * 2 + 1], bx = numbers[before * 2], by = numbers[before * 2 + 1];
+				if ((ay > y) != (by > y) && x < MulDiv(bx - ax, y - ay, by - ay) + ax)
+					within = !within;
+			}
+		} else {
+			within = count >= 4 && x >= numbers[0] && x < numbers[2] && y >= numbers[1] && y < numbers[3];
+		}
+		if (within)
+			return one;
+	}
+	return NULL;
+}
+
+/* The link an element is in, or lies over. */
+static node *link_of(node *element, int x, int y)
+{
+	node *one;
+	if (is_tag(element, L"img") && (one = area_at(element, x, y)))
+		return attribute_of(one, L"href") ? one : NULL;
+	for (one = element; one; one = one->parent)
+		if ((is_tag(one, L"a") || is_tag(one, L"area")) && attribute_of(one, L"href"))
+			return one;
+	return NULL;
+}
+
+static node *labelled(node *element)
+{
+	node *const label = around(element, L"label");
+	node *one;
+	if (!label)
+		return NULL;
+	if (attribute_of(label, L"for"))
+		return find_by_id(label->page, attribute_of(label, L"for"), FALSE);
+	for (one = label->first; one; one = node_after(one, label))
+		if (one->type == NODE_ELEMENT && one->tag->flags & TAG_FIELD)
+			return one;
+	return NULL;
+}
