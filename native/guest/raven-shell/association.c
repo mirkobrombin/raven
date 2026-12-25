@@ -589,3 +589,58 @@ static const WCHAR *extension_of(const WCHAR *name)
 			extension = at;
 	return extension;
 }
+
+HRESULT WINAPI AssocGetPerceivedType(LPCWSTR extension, PERCEIVED *type, PERCEIVEDFLAG *source, LPWSTR *text)
+{
+	const WCHAR *name = NULL;
+	WCHAR *own = NULL;
+	if (!extension || !type)
+		return E_INVALIDARG;
+	*type = PERCEIVED_TYPE_UNSPECIFIED;
+	if (source)
+		*source = PERCEIVEDFLAG_UNDEFINED;
+	if (text)
+		*text = NULL;
+	const HKEY key = open_key(HKEY_CLASSES_ROOT, extension);
+	if (key) {
+		own = text_of(key, NULL, L"PerceivedType");
+		RegCloseKey(key);
+	}
+	if (own) {
+		*type = PERCEIVED_TYPE_CUSTOM;
+		name = own;
+		for (UINT index = 0; index < ARRAYSIZE(perceived); ++index)
+			if (!lstrcmpiW(own, perceived[index].name))
+				*type = perceived[index].type;
+		if (source)
+			*source = PERCEIVEDFLAG_SOFTCODED;
+	} else {
+		for (UINT index = 0; index < ARRAYSIZE(perceived) && !name; ++index)
+			if (listed(perceived[index].extensions, extension)) {
+				*type = perceived[index].type;
+				name = perceived[index].name;
+			}
+		if (source && name)
+			*source = PERCEIVEDFLAG_HARDCODED;
+	}
+	HRESULT status = name ? S_OK : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	if (name && text) {
+		const SIZE_T size = (lstrlenW(name) + 1) * sizeof(WCHAR);
+		if ((*text = CoTaskMemAlloc(size)))
+			CopyMemory(*text, name, size);
+		else
+			status = E_OUTOFMEMORY;
+	}
+	drop(own);
+	return status;
+}
+
+/* The files that run something when they are opened. */
+BOOL WINAPI AssocIsDangerous(LPCWSTR name)
+{
+	static const WCHAR dangerous[] = L".ade.adp.app.asp.bas.bat.cer.chm.cmd.com.cpl.crt.csh.exe.fxp.gadget.hlp.hta.inf.ins.isp.its.js.jse.ksh.lnk.mad.maf"
+		".mag.mam.maq.mar.mas.mat.mau.mav.maw.mda.mdb.mde.mdt.mdw.mdz.msc.msi.msp.mst.ops.pcd.pif.prf.prg.ps1.pst.reg.scf.scr.sct.shb.shs.tmp.url"
+		".vb.vbe.vbp.vbs.vsmacros.vss.vst.vsw.ws.wsc.wsf.wsh.";
+	const WCHAR *const extension = name ? extension_of(name) : NULL;
+	return extension && listed(dangerous, extension);
+}
