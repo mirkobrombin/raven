@@ -353,3 +353,99 @@ static HRESULT set_topology(player *self, item *next)
 }
 
 /* ---- What the session says ---- */
+
+static HRESULT WINAPI listener_query(IMFAsyncCallback *face, REFIID iid, void **out)
+{
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IMFAsyncCallback) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFAsyncCallback_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI listener_reference(IMFAsyncCallback *face)
+{
+	hold_player(FROM_LISTENER(face));
+	return 2;
+}
+static ULONG WINAPI listener_release(IMFAsyncCallback *face)
+{
+	leave_player(FROM_LISTENER(face));
+	return 1;
+}
+static HRESULT WINAPI listener_parameters(IMFAsyncCallback *face, DWORD *flags, DWORD *queue) { return E_NOTIMPL; }
+
+static void changed(player *self, HRESULT status, MFP_MEDIAPLAYER_STATE state)
+{
+	static const MFP_EVENT_TYPE types[] = {0, MFP_EVENT_TYPE_PLAY, MFP_EVENT_TYPE_PAUSE, MFP_EVENT_TYPE_STOP, MFP_EVENT_TYPE_POSITION_SET, MFP_EVENT_TYPE_FRAME_STEP};
+	news *said = NULL;
+	deed what;
+	EnterCriticalSection(&self->guard);
+	what = answered(self);
+	if (self->state != MFP_MEDIAPLAYER_STATE_SHUTDOWN && self->current) {
+		/* A start that only moves the place of a paused player leaves it paused. */
+		if (SUCCEEDED(status) && (what == DO_PLAY || what == DO_PAUSE || what == DO_STOP))
+			self->state = state;
+		if (what != DO_NOTHING)
+			said = make_news(self, types[what], status, self->current);
+	}
+	LeaveCriticalSection(&self->guard);
+	if (said)
+		send_news(self, said);
+}
+
+static void topology_ready(player *self, HRESULT status)
+{
+	news *said;
+	item *done, *before = NULL;
+	EnterCriticalSection(&self->guard);
+	if (!(done = self->coming)) {
+		LeaveCriticalSection(&self->guard);
+		return;
+	}
+	self->coming = NULL;
+	if (SUCCEEDED(status)) {
+		before = self->current;
+		self->current = done;
+		IMFPMediaItem_AddRef(&done->face);
+		if (self->state == MFP_MEDIAPLAYER_STATE_EMPTY)
+			self->state = MFP_MEDIAPLAYER_STATE_STOPPED;
+		apply_sound(self);
+		fit_video(self);
+	}
+	said = make_news(self, MFP_EVENT_TYPE_MEDIAITEM_SET, status, done);
+	LeaveCriticalSection(&self->guard);
+	if (said)
+		send_news(self, said);
+	IMFPMediaItem_Release(&done->face);
+	if (before)
+		IMFPMediaItem_Release(&before->face);
+}
+
+static void ended(player *self)
+{
+	news *said;
+	EnterCriticalSection(&self->guard);
+	self->state = MFP_MEDIAPLAYER_STATE_STOPPED;
+	self->place = self->current ? self->current->start : 0;
+	said = make_news(self, MFP_EVENT_TYPE_PLAYBACK_ENDED, S_OK, self->current);
+	LeaveCriticalSection(&self->guard);
+	if (said)
+		send_news(self, said);
+}
+
+static void rate_changed(player *self, HRESULT status, IMFMediaEvent *event)
+{
+	PROPVARIANT value;
+	news *said;
+	PropVariantInit(&value);
+	IMFMediaEvent_GetValue(event, &value);
+	EnterCriticalSection(&self->guard);
+	if (SUCCEEDED(status) && value.vt == VT_R4)
+		self->rate = value.fltVal;
+	if ((said = make_news(self, MFP_EVENT_TYPE_RATE_SET, status, self->current)))
+		said->rate.flRate = self->rate;
+	LeaveCriticalSection(&self->guard);
+	PropVariantClear(&value);
+	if (said)
+		send_news(self, said);
+}
