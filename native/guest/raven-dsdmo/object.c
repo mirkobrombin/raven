@@ -489,3 +489,88 @@ static HRESULT set_type(object *self, int side, DWORD stream, const DMO_MEDIA_TY
 }
 static HRESULT WINAPI object_set_input(void *self, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags) { return set_type(object_at(self, WHOLE_OBJECT), 0, stream, type, flags); }
 static HRESULT WINAPI object_set_output(void *self, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags) { return set_type(object_at(self, WHOLE_OBJECT), 1, stream, type, flags); }
+
+static HRESULT current_type(object *self, int side, DWORD stream, DMO_MEDIA_TYPE *out)
+{
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!self->set[side])
+		return DMO_E_TYPE_NOT_SET;
+	return out ? type_make(&self->formats[side], out) : E_POINTER;
+}
+static HRESULT WINAPI object_input_now(void *self, DWORD stream, DMO_MEDIA_TYPE *out) { return current_type(object_at(self, WHOLE_OBJECT), 0, stream, out); }
+static HRESULT WINAPI object_output_now(void *self, DWORD stream, DMO_MEDIA_TYPE *out) { return current_type(object_at(self, WHOLE_OBJECT), 1, stream, out); }
+
+static HRESULT WINAPI object_input_size(void *self, DWORD stream, DWORD *size, DWORD *ahead, DWORD *alignment)
+{
+	const object *const mine = object_at(self, WHOLE_OBJECT);
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!size || !ahead || !alignment)
+		return E_POINTER;
+	if (!mine->ready)
+		return DMO_E_TYPE_NOT_SET;
+	*size = mine->formats[0].nBlockAlign;
+	*ahead = 0;
+	*alignment = 1;
+	return S_OK;
+}
+static HRESULT WINAPI object_output_size(void *self, DWORD stream, DWORD *size, DWORD *alignment)
+{
+	DWORD ahead;
+	return object_input_size(self, stream, size, &ahead, alignment);
+}
+static HRESULT WINAPI object_latency(void *self, DWORD stream, REFERENCE_TIME *latency) { return (void)self, (void)latency, stream ? DMO_E_INVALIDSTREAMINDEX : E_NOTIMPL; }
+static HRESULT WINAPI object_set_latency(void *self, DWORD stream, REFERENCE_TIME latency) { return (void)self, (void)latency, stream ? DMO_E_INVALIDSTREAMINDEX : E_NOTIMPL; }
+
+/* ---- sounds ---- */
+
+static LONG within(float sound, LONG least, LONG most) { return sound <= least ? least : sound >= most ? most : (LONG)sound; }
+
+/* The object works on numbers from -32768 to 32767, whatever the program's are; what it answers is cut towards nought. */
+static void run(object *self, BYTE *data, DWORD bytes)
+{
+	const WAVEFORMATEX *const format = &self->formats[0];
+	DWORD left = bytes / format->nBlockAlign;
+	if (format->wBitsPerSample == 32) {
+		effect_run(&self->sound, (float *)data, left);
+		return;
+	}
+	const BOOL small = format->wBitsPerSample == 8;
+	while (left) {
+		float sounds[512];
+		const DWORD frames = left < 256 ? left : 256, count = frames * format->nChannels;
+		SHORT *const wide = (SHORT *)data;
+		for (DWORD each = 0; each < count; ++each)
+			sounds[each] = small ? (data[each] - 128) * 256.f : wide[each];
+		effect_run(&self->sound, sounds, frames);
+		for (DWORD each = 0; each < count; ++each)
+			if (small)
+				data[each] = (BYTE)(128 + within(sounds[each] / 256, -128, 127));
+			else
+				wide[each] = (SHORT)within(sounds[each], -32768, 32767);
+		data += frames * format->nBlockAlign;
+		left -= frames;
+	}
+}
+
+static HRESULT WINAPI object_flush(void *self)
+{
+	object *const mine = object_at(self, WHOLE_OBJECT);
+	EnterCriticalSection(&mine->lock);
+	drop_buffer(mine);
+	effect_silence(&mine->sound);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+static HRESULT WINAPI object_discontinuity(void *self, DWORD stream) { return (void)self, stream ? DMO_E_INVALIDSTREAMINDEX : S_OK; }
+static HRESULT WINAPI object_resources(void *self) { return (void)self, S_OK; }
+static HRESULT WINAPI object_input_status(void *self, DWORD stream, DWORD *flags)
+{
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (!flags)
+		return E_POINTER;
+	*flags = object_at(self, WHOLE_OBJECT)->given ? 0 : DMO_INPUT_STATUSF_ACCEPT_DATA;
+	return S_OK;
+}
