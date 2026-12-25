@@ -261,3 +261,86 @@ static HRESULT remember_file(shortcut *self, const WCHAR *name)
 	}
 	return result;
 }
+
+static HRESULT WINAPI file_load(IPersistFile *iface, const WCHAR *name, DWORD mode)
+{
+	shortcut *const self = from_file(iface);
+	WCHAR path[MAX_PATH], text[INTERNET_MAX_URL_LENGTH];
+	HRESULT result;
+	if (!name)
+		return E_INVALIDARG;
+	/* The functions for such files look for a name without a folder among those of the system. */
+	if (!GetFullPathNameW(name, ARRAYSIZE(path), path, NULL))
+		return HRESULT_FROM_WIN32(GetLastError());
+	if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+		return HRESULT_FROM_WIN32(GetLastError());
+	if (!GetPrivateProfileStringW(section, L"URL", NULL, text, ARRAYSIZE(text), path))
+		return E_FAIL;
+	if (FAILED(result = remember_file(self, path)) || FAILED(result = property_put_text(self, PID_IS_URL, text)))
+		return result;
+	if (GetPrivateProfileStringW(section, L"IconFile", NULL, text, ARRAYSIZE(text), path))
+		result = property_put_text(self, PID_IS_ICONFILE, text);
+	if (SUCCEEDED(result) && GetPrivateProfileStringW(section, L"IconIndex", NULL, text, ARRAYSIZE(text), path)) {
+		PROPVARIANT value = {.vt = VT_I4};
+		value.lVal = StrToIntW(text);
+		result = property_put(self, PID_IS_ICONINDEX, &value);
+	}
+	self->changed = FALSE;
+	return result;
+}
+
+static HRESULT write_text(shortcut *self, PROPID id, const WCHAR *key, const WCHAR *path)
+{
+	PROPVARIANT value;
+	BOOL written = TRUE;
+	WCHAR number[16];
+	HRESULT result = property_get(self, id, &value);
+	if (FAILED(result))
+		return result;
+	if (value.vt == VT_LPWSTR)
+		written = WritePrivateProfileStringW(section, key, value.pwszVal, path);
+	else if (value.vt == VT_I4) {
+		wsprintfW(number, L"%d", value.lVal);
+		written = WritePrivateProfileStringW(section, key, number, path);
+	}
+	result = written ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	PropVariantClear(&value);
+	return result;
+}
+
+static HRESULT WINAPI file_save(IPersistFile *iface, const WCHAR *name, BOOL remember)
+{
+	shortcut *const self = from_file(iface);
+	WCHAR path[MAX_PATH];
+	HRESULT result;
+	if (!name && !(name = self->file))
+		return E_INVALIDARG;
+	if (!GetFullPathNameW(name, ARRAYSIZE(path), path, NULL))
+		return HRESULT_FROM_WIN32(GetLastError());
+	if (FAILED(result = write_text(self, PID_IS_URL, L"URL", path)) || FAILED(result = write_text(self, PID_IS_ICONFILE, L"IconFile", path)) ||
+		FAILED(result = write_text(self, PID_IS_ICONINDEX, L"IconIndex", path)))
+		return result;
+	if (remember || name == self->file) {
+		self->changed = FALSE;
+		result = remember_file(self, path);
+	}
+	SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, path, NULL);
+	return result;
+}
+
+static HRESULT WINAPI file_saved(IPersistFile *iface, const WCHAR *name) { return S_OK; }
+
+static HRESULT WINAPI file_current(IPersistFile *iface, WCHAR **name)
+{
+	shortcut *const self = from_file(iface);
+	if (!name)
+		return E_POINTER;
+	if (self->file)
+		return SHStrDupW(self->file, name);
+	*name = NULL;
+	return S_FALSE;
+}
+
+static const IPersistFileVtbl file_methods = {file_query, file_add_ref, file_release, file_class, file_is_dirty, file_load, file_save, file_saved, file_current};
+
+/* ---- making one ---- */
