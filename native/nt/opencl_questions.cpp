@@ -187,3 +187,95 @@ void ask_sub_groups(Parameters &given)
 		given.call.store_pointer(needed, size / 8 * given.width);
 	given.done(success);
 }
+
+void read_timers(Parameters &given, const char *name, bool both)
+{
+	const auto device = given.object(Kind::device);
+	const auto device_at = both ? given.pointer() : 0, host_at = given.pointer();
+	uint64_t device_time = 0, host_time = 0;
+	if (!host_at || (both && !device_at))
+		given.refuse(invalid_value);
+	if (given.refused)
+		return given.done(given.refused);
+	const auto &library = given.state.library;
+	const auto error = both ? library.status(name, device, at(&device_time), at(&host_time)) : library.status(name, device, at(&host_time));
+	if (!error && both)
+		given.call.store<uint64_t>(device_at, device_time);
+	if (!error)
+		given.call.store<uint64_t>(host_at, host_time);
+	given.done(error);
+}
+
+// Lists of objects: how many there are, and as many as the program has room for.
+void put_list(Parameters &given, const std::vector<uint64_t> &found, Kind kind, uint32_t room, uint64_t list, uint64_t count)
+{
+	if (list)
+		for (size_t index = 0; index < std::min<size_t>(room, found.size()); ++index)
+			given.store_object(list + index * given.width, found[index], kind);
+	if (count)
+		given.call.store<uint32_t>(count, uint32_t(found.size()));
+	given.done(success);
+}
+
+void list_platforms(Parameters &given)
+{
+	const auto room = given.number();
+	const auto list = given.pointer(), count = given.pointer();
+	uint32_t found = 0;
+	if ((!list && !count) || (list && !room))
+		return given.done(invalid_value);
+	const auto &library = given.state.library;
+	const auto error = library.there() ? library.status("clGetPlatformIDs", 0, 0, at(&found)) : int32_t(platform_not_found);
+	if (error || !found) {
+		if (count)
+			given.call.store<uint32_t>(count, 0);
+		return given.done(error ? error : platform_not_found);
+	}
+	std::vector<uint64_t> platforms(found);
+	library.status("clGetPlatformIDs", found, at(platforms.data()), 0);
+	put_list(given, platforms, Kind::platform, room, list, count);
+}
+
+void list_devices(Parameters &given)
+{
+	const auto platform = given.object(Kind::platform);
+	const auto type = given.wide();
+	const auto room = given.number();
+	const auto list = given.pointer(), count = given.pointer();
+	uint32_t found = 0;
+	if (given.refused || (!list && !count) || (list && !room))
+		return given.done(given.refused ? given.refused : invalid_value);
+	const auto &library = given.state.library;
+	if (const auto error = library.status("clGetDeviceIDs", platform, type, 0, 0, at(&found))) {
+		if (count)
+			given.call.store<uint32_t>(count, 0);
+		return given.done(error);
+	}
+	std::vector<uint64_t> devices(found);
+	library.status("clGetDeviceIDs", platform, type, found, at(devices.data()), 0);
+	put_list(given, devices, Kind::device, room, list, count);
+}
+
+void divide_device(Parameters &given)
+{
+	const auto device = given.object(Kind::device);
+	const auto properties = given.pointer();
+	const auto room = given.number();
+	const auto list = given.pointer(), count = given.pointer();
+	std::vector<uint64_t> wanted;
+	uint32_t found = 0;
+	for (uint64_t place = properties; place && (wanted.empty() || wanted.back()) && wanted.size() < 64; place += given.width)
+		wanted.push_back(given.call.load_pointer(place));
+	if (given.refused || wanted.empty())
+		return given.done(given.refused ? given.refused : invalid_value);
+	const auto &library = given.state.library;
+	if (const auto error = library.status("clCreateSubDevices", device, at(wanted.data()), 0, 0, at(&found)))
+		return given.done(error);
+	std::vector<uint64_t> devices(found);
+	if (list)
+		if (const auto error = library.status("clCreateSubDevices", device, at(wanted.data()), found, at(devices.data()), 0))
+			return given.done(error);
+	put_list(given, devices, Kind::device, room, list, count);
+}
+
+}
