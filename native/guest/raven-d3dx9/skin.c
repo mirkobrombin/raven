@@ -514,3 +514,58 @@ static DWORD missing_bones(const bone_group *group, const DWORD *bones, DWORD co
 	}
 	return missing;
 }
+
+/* Puts each face in the group that needs the fewest more bones for it, or in a new one. The faces with the most bones go first. */
+static HRESULT group_faces(blend_work *own, BOOL indexed)
+{
+	const DWORD widest = MAX(own->all.most, 1) * 3;
+	DWORD *const bones = ALLOC(widest * sizeof *bones), held = 0;
+	float *const weights = ALLOC(widest * sizeof *weights);
+	HRESULT result = bones && weights ? D3D_OK : E_OUTOFMEMORY;
+	for (DWORD wanted = widest + 1; SUCCEEDED(result) && wanted--;)
+		for (DWORD face = 0; SUCCEEDED(result) && face < own->faces; ++face) {
+			DWORD count = face_bones(&own->all, &own->indices[face * 3], bones, weights), best = NOWHERE, fewest = NOWHERE;
+			if (count != wanted)
+				continue;
+			if (!indexed)
+				count = keep_heaviest(bones, weights, count, own->room);
+			else if (count > own->room)
+				result = D3DERR_INVALIDCALL;
+			for (DWORD at = 0; SUCCEEDED(result) && fewest && at < own->group_count; ++at) {
+				const bone_group *const group = &own->groups[at];
+				const DWORD missing = group->attribute == own->attributes[face] ? missing_bones(group, bones, count) : NOWHERE;
+				if (missing < fewest && group->count + missing <= own->room) {
+					best = at;
+					fewest = missing;
+				}
+			}
+			if (SUCCEEDED(result) && best == NOWHERE) {
+				if (own->group_count == held) {
+					bone_group *const more = grow(own->groups, (held = MAX(held * 2, 16)) * sizeof *more);
+					if (!more) {
+						result = E_OUTOFMEMORY;
+						break;
+					}
+					own->groups = more;
+				}
+				best = own->group_count;
+				own->groups[best] = (bone_group){own->attributes[face], 0, 0, ALLOC(own->room * sizeof *bones)};
+				if (!own->groups[best].bones) {
+					result = E_OUTOFMEMORY;
+					break;
+				}
+				++own->group_count;
+			}
+			if (FAILED(result))
+				break;
+			bone_group *const group = &own->groups[best];
+			own->group_of[face] = best;
+			++group->faces;
+			for (DWORD index = 0; index < count; ++index)
+				if (missing_bones(group, &bones[index], 1))
+					group->bones[group->count++] = bones[index];
+		}
+	FREE(bones);
+	FREE(weights);
+	return result;
+}
