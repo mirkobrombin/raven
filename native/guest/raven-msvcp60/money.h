@@ -253,3 +253,101 @@ private:
 			digits.insert(size_t(0), 1, '-');
 		return digits;
 	}
+};
+
+template <class E, class OI = ostreambuf_iterator<E>>
+class EXPORT money_put : public locale::facet {
+public:
+	typedef basic_string<E> text;
+	static locale::id id;
+	explicit money_put(size_t references = 0) : facet(references) {}
+	money_put(const _Locinfo &from, size_t references = 0) : facet(references) { _Init(from); }
+	OI put(OI to, bool intl, ios_base &how, E fill, long double value) const { return do_put(to, intl, how, fill, value); }
+	OI put(OI to, bool intl, ios_base &how, E fill, const text &value) const { return do_put(to, intl, how, fill, value); }
+	static size_t __cdecl _Getcat() { return locale::monetary; }
+	virtual ~money_put() {}
+
+protected:
+	void _Init(const _Locinfo &) {}
+	virtual OI do_put(OI to, bool intl, ios_base &how, E fill, long double value) const
+	{
+		const bool negative = value < 0;
+		char digits[400];
+		const int count = _snprintf(digits, sizeof digits, "%.0f", double(negative ? -value : value));
+		text wide(count, E(0));
+		raven_widen(wide.begin(), digits, count);
+		return _Putmfld(to, intl, how, fill, negative, wide);
+	}
+	virtual OI do_put(OI to, bool intl, ios_base &how, E fill, const text &value) const
+	{
+		const ctype<E> &letters = use_facet<ctype<E>>(how.getloc());
+		const bool negative = value.size() && letters.narrow(value[0]) == '-';
+		size_t end = negative;
+		while (end < value.size() && letters.is(ctype_base::digit, value[end]))
+			++end;
+		return _Putmfld(to, intl, how, fill, negative, value.substr(negative, end - negative));
+	}
+
+private:
+	static OI __cdecl _Put(OI to, const E *from, size_t count)
+	{
+		for (; count; --count)
+			to.put(*from++);
+		return to;
+	}
+	OI _Putmfld(OI to, bool intl, ios_base &how, E fill, bool negative, text digits) const
+	{
+		const _Mpunct<E> &marks = raven_money<E>(how, intl);
+		const size_t fraction = marks.frac_digits();
+		const E zero = E('0');
+		const size_t begin = digits.find_first_not_of(zero);
+		digits.erase(0, begin == text::npos ? digits.size() : begin);
+		if (digits.size() <= fraction)
+			digits.insert(size_t(0), fraction + 1 - digits.size(), zero);
+		const size_t whole = digits.size() - fraction;
+		if (fraction)
+			digits.insert(whole, 1, marks.decimal_point());
+		const string rule = marks.grouping();
+		for (size_t left = whole, place = 0; rule.size() && rule[place] > 0 && rule[place] != 127 && size_t(rule[place]) < left;) {
+			left -= rule[place];
+			digits.insert(left, 1, marks.thousands_sep());
+			if (place + 1 < rule.size())
+				++place;
+		}
+		const money_base::pattern order = negative ? marks.neg_format() : marks.pos_format();
+		const text sign = negative ? marks.negative_sign() : marks.positive_sign(),
+			symbol = how.flags() & ios_base::showbase ? marks.curr_symbol() : text();
+		size_t length = digits.size() + sign.size() + symbol.size();
+		for (int part = 0; part < 4; ++part)
+			length += order.field[part] == ' ';
+		size_t room = how.width() <= 0 || size_t(how.width()) <= length ? 0 : how.width() - length;
+		const int side = how.flags() & ios_base::adjustfield;
+		if (side != ios_base::left && side != ios_base::internal) {
+			to = _Rep(to, fill, room);
+			room = 0;
+		}
+		for (int part = 0; part < 4; ++part)
+			switch (order.field[part]) {
+			case '$': to = _Put(to, symbol.c_str(), symbol.size()); break;
+			case '+': to = _Put(to, sign.c_str(), sign.size() ? 1 : 0); break;
+			case 'v': to = _Put(to, digits.c_str(), digits.size()); break;
+			case ' ': to = _Rep(to, E(' '), 1);
+			case 'x':
+				if (side == ios_base::internal) {
+					to = _Rep(to, fill, room);
+					room = 0;
+				}
+				break;
+			}
+		if (sign.size() > 1)
+			to = _Put(to, sign.c_str() + 1, sign.size() - 1);
+		how.width(0);
+		return _Rep(to, fill, room);
+	}
+	static OI __cdecl _Rep(OI to, E letter, size_t count)
+	{
+		for (; count; --count)
+			to.put(letter);
+		return to;
+	}
+};
