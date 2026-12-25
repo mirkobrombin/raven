@@ -157,3 +157,93 @@ static void put(sink *to, const void *from, SIZE_T size)
 	to->size += size;
 }
 static void put_word(sink *to, WORD value) { put(to, &value, 2); }
+
+static void write_to(const task *from, sink *to)
+{
+	SIZE_T triggers = FIRST_STRING;
+	for (int at = 0; at < TEXTS; ++at)
+		triggers += 2 + (from->texts[at] && *from->texts[at] ? (lstrlenW(from->texts[at]) + 1) * sizeof(WCHAR) : 0);
+	/* The data of the program, and the eight bytes the scheduler keeps for itself. */
+	triggers += 2 + from->data_size + 2 + 8;
+	const job_head head = {PRODUCT, FORMAT, from->id, FIRST_STRING, (WORD)triggers, from->retries, from->retry_interval, from->idle_deadline, from->idle_wait, from->priority, from->longest, from->exit_code,
+		from->status, from->flags | FILE_FLAGS, from->last_run};
+	const DWORD reserved[2] = {SCHED_S_TASK_HAS_NOT_RUN, from->task_flags};
+	put(to, &head, sizeof head);
+	put_word(to, 0);
+	for (int at = 0; at < TEXTS; ++at) {
+		const WORD count = from->texts[at] && *from->texts[at] ? (WORD)(lstrlenW(from->texts[at]) + 1) : 0;
+		put_word(to, count);
+		put(to, from->texts[at], count * sizeof(WCHAR));
+	}
+	put_word(to, from->data_size);
+	put(to, from->data, from->data_size);
+	put_word(to, sizeof reserved);
+	put(to, reserved, sizeof reserved);
+	put_word(to, from->trigger_count);
+	put(to, from->triggers, from->trigger_count * TRIGGER_SIZE);
+}
+
+HRESULT write_task(task *from, const WCHAR *path, BOOL replace)
+{
+	sink measured = {0};
+	DWORD done;
+	HKEY key;
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, replace ? CREATE_ALWAYS : CREATE_NEW, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return last_error();
+	find_status(from);
+	write_to(from, &measured);
+	sink made = {memory(measured.size)};
+	HRESULT status = made.data ? S_OK : E_OUTOFMEMORY;
+	if (made.data) {
+		write_to(from, &made);
+		status = WriteFile(file, made.data, (DWORD)made.size, &done, NULL) && done == made.size ? S_OK : last_error();
+	}
+	forget(made.data);
+	CloseHandle(file);
+	if (SUCCEEDED(status)) {
+		from->changed = FALSE;
+		if (from->account && !RegCreateKeyExW(HKEY_LOCAL_MACHINE, accounts_key, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL)) {
+			RegSetValueExW(key, name_of(path), 0, REG_SZ, (const BYTE *)from->account, (lstrlenW(from->account) + 1) * sizeof(WCHAR));
+			RegCloseKey(key);
+		}
+	}
+	return status;
+}
+
+/* ---- running ---- */
+
+/* The process that runs a task, if it is the same that was started. */
+static HANDLE process_of(const task *self, DWORD access)
+{
+	running kept;
+	DWORD size = sizeof kept;
+	FILETIME since, rest;
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, running_key, name_of(self->path), RRF_RT_REG_BINARY, NULL, &kept, &size) || size != sizeof kept)
+		return NULL;
+	const HANDLE process = OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, kept.process);
+	if (process && GetProcessTimes(process, &since, &rest, &rest, &rest) && !CompareFileTime(&since, &kept.since) && WaitForSingleObject(process, 0) == WAIT_TIMEOUT)
+		return process;
+	if (process)
+		CloseHandle(process);
+	return NULL;
+}
+
+void find_status(task *self)
+{
+	const HANDLE process = process_of(self, 0);
+	if (process) {
+		CloseHandle(process);
+		self->status = SCHED_S_TASK_RUNNING;
+	} else if (self->flags & TASK_FLAG_DISABLED)
+		self->status = SCHED_S_TASK_DISABLED;
+	else if (!self->trigger_count)
+		self->status = SCHED_S_TASK_NOT_SCHEDULED;
+	else
+		self->status = self->last_run.wYear ? SCHED_S_TASK_READY : SCHED_S_TASK_HAS_NOT_RUN;
+}
+
+typedef struct watched {
+	HANDLE process;
+	WCHAR path[MAX_PATH];
+} watched;
