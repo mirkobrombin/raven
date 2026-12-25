@@ -1124,6 +1124,7 @@
         "native/guest/raven-xaudio2/xact_settings.c",
         "native/guest/raven-xaudio2/xact_sounds.c",
         "native/guest/raven-xaudio2/xact_types.h",
+        "native/guest/raven-xaudio2/xact_waves.c",
         "native/guest/raven-xfile/mszip.c",
         "native/guest/raven-xfile/read.c",
         "native/guest/raven-xfile/write.c",
