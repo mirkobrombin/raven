@@ -1097,3 +1097,101 @@ const member element_members[] = {
 	{L"uniqueID", unique_id},
 	{L"toString", .call = element_to_string},
 	{0}};
+
+/* An attribute the page has beyond those of the language reads as a property, and changes as one. */
+static BOOL find_attribute(object *self, const WCHAR *name, VARIANT *out)
+{
+	const WCHAR *const value = attribute_of(of(self), name);
+	if (is_tag(of(self), L"hta:application") && !lstrcmpiW(name, L"commandLine"))
+		return SUCCEEDED(give_text(out, of(self)->page->command_line ? of(self)->page->command_line : L""));
+	return value && StrCmpNIW(name, L"on", 2) && SUCCEEDED(give_text(out, value));
+}
+
+static BOOL find_in_form(object *self, const WCHAR *name, VARIANT *out) { return find_form_field(self, name, out) || find_attribute(self, name, out); }
+static BOOL find_in_list(object *self, const WCHAR *name, VARIANT *out) { return find_option(self, name, out) || find_attribute(self, name, out); }
+
+static HRESULT store_attribute(object *self, const WCHAR *name, VARIANT *value)
+{
+	BSTR text;
+	if (!attribute_of(of(self), name) || value->vt == VT_DISPATCH)
+		return S_FALSE;
+	text = text_of(value);
+	set_attribute(of(self), name, text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+/* ---- links ---- */
+
+static HRESULT link_part(object *self, VARIANT *out, const WCHAR *part)
+{
+	const WCHAR *const value = attribute_of(of(self), L"href");
+	WCHAR *const whole = value ? join_address(of(self)->page, value) : NULL;
+	const HRESULT status = give_address_part(out, whole ? whole : L"", part);
+	release_memory(whole);
+	return status;
+}
+
+static HRESULT link_protocol(object *self, VARIANT *out) { return link_part(self, out, L"protocol"); }
+static HRESULT link_host(object *self, VARIANT *out) { return link_part(self, out, L"host"); }
+static HRESULT link_hostname(object *self, VARIANT *out) { return link_part(self, out, L"hostname"); }
+static HRESULT link_port(object *self, VARIANT *out) { return link_part(self, out, L"port"); }
+static HRESULT link_path(object *self, VARIANT *out) { return link_part(self, out, L"pathname"); }
+static HRESULT link_search(object *self, VARIANT *out) { return link_part(self, out, L"search"); }
+static HRESULT link_hash(object *self, VARIANT *out) { return link_part(self, out, L"hash"); }
+
+static HRESULT link_to_string(object *self, VARIANT *args, int count, VARIANT *out) { return link_part(self, out, L"href"); }
+
+static const member link_members[] = {
+	{L"href", .attribute = L"href", .kind = AS_ADDRESS},
+	{L"target", .attribute = L"target", .kind = AS_TEXT},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"rel", .attribute = L"rel", .kind = AS_TEXT},
+	{L"rev", .attribute = L"rev", .kind = AS_TEXT},
+	{L"urn", .attribute = L"urn", .kind = AS_TEXT},
+	{L"Methods", .attribute = L"methods", .kind = AS_TEXT},
+	{L"charset", .attribute = L"charset", .kind = AS_TEXT},
+	{L"hreflang", .attribute = L"hreflang", .kind = AS_TEXT},
+	{L"type", .attribute = L"type", .kind = AS_TEXT},
+	{L"shape", .attribute = L"shape", .kind = AS_TEXT},
+	{L"coords", .attribute = L"coords", .kind = AS_TEXT},
+	{L"alt", .attribute = L"alt", .kind = AS_TEXT},
+	{L"noHref", .attribute = L"nohref", .kind = AS_FLAG},
+	{L"protocol", link_protocol},
+	{L"host", link_host},
+	{L"hostname", link_hostname},
+	{L"port", link_port},
+	{L"pathname", link_path},
+	{L"search", link_search},
+	{L"hash", link_hash},
+	{L"toString", .call = link_to_string},
+	{0}};
+
+/* ---- pictures ---- */
+
+static picture *picture_of(node *one)
+{
+	const WCHAR *const source = attribute_of(one, L"src");
+	WCHAR *whole;
+	picture *found;
+	if (!source || !*source)
+		return NULL;
+	whole = join_address(one->page, source);
+	found = whole ? find_picture(one->page, whole) : NULL;
+	release_memory(whole);
+	return found;
+}
+
+static HRESULT picture_side(object *self, VARIANT *out, BOOL high, BOOL natural)
+{
+	node *const one = of(self);
+	const WCHAR *const given = natural ? NULL : attribute_of(one, high ? L"height" : L"width");
+	const picture *drawn;
+	RECT box;
+	if (!natural && in_page(one) && element_box(one, TRUE, &box))
+		return give_number(out, high ? box.bottom - box.top : box.right - box.left);
+	if (given)
+		return give_number(out, StrToIntW(given));
+	drawn = picture_of(one);
+	return give_number(out, !drawn ? 0 : high ? drawn->size.cy : drawn->size.cx);
+}
