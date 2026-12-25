@@ -93,3 +93,95 @@ static BOOL is(IDispatch *on, const WCHAR *name)
 }
 
 /* ---- files ---- */
+
+static BOOL write_file(const WCHAR *where, const char *what, DWORD size)
+{
+	DWORD written;
+	const HANDLE file = CreateFileW(where, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	const BOOL done = file != INVALID_HANDLE_VALUE && WriteFile(file, what, size, &written, NULL);
+	CloseHandle(file);
+	return done;
+}
+
+static BOOL holds(const WCHAR *where, const char *what, DWORD size)
+{
+	char bytes[64];
+	DWORD got = 0;
+	const HANDLE file = CreateFileW(where, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+	const BOOL done = file != INVALID_HANDLE_VALUE && ReadFile(file, bytes, sizeof bytes, &got, NULL) && got == size;
+	CloseHandle(file);
+	while (done && got--)
+		if (bytes[got] != what[got])
+			return FALSE;
+	return done;
+}
+
+static const WCHAR *in(const WCHAR *base, const WCHAR *name)
+{
+	lstrcpyW(path, base);
+	PathAppendW(path, name);
+	return path;
+}
+
+/* ---- the checks ---- */
+
+static int folders(void)
+{
+	IDispatch *const here = ask(shell, L"NameSpace", text(folder)), *const items = get(here, L"Items");
+	IDispatch *one, *walk_item = NULL;
+	IEnumVARIANT *walk;
+	VARIANT out;
+	ULONG got;
+	CHECK(here && says(here, L"Title", PathFindFileNameW(folder)) && count_of(items) == 3);
+	CHECK(!ask(shell, L"NameSpace", text(in(folder, L"nowhere"))));
+	CHECK((one = ask(here, L"ParseName", text(L"first.txt"))) && says(one, L"Name", L"first.txt") && says(one, L"Path", in(folder, L"first.txt")));
+	CHECK(!is(one, L"IsFolder") && is(one, L"IsFileSystem") && !is(one, L"IsLink"));
+	CHECK(!GET(one, L"Size", &out) && out.vt == VT_I4 && out.lVal == 5);
+	CHECK(!GET(one, L"ModifyDate", &out) && out.vt == VT_DATE && out.date > 40000);
+	CHECK(!ASK_TWO(here, L"GetDetailsOf", &out, object(one), number(0)) && !lstrcmpiW(out.bstrVal, L"first.txt"));
+	CHECK(!ASK_TWO(here, L"GetDetailsOf", &out, number(0), number(1)) && !lstrcmpW(out.bstrVal, L"Size"));
+	CHECK(!ASK_TWO(here, L"GetDetailsOf", &out, object(one), number(1)) && StrChrW(out.bstrVal, L'1'));
+	CHECK((one = ask(here, L"ParseName", text(L"below"))) && is(one, L"IsFolder") && count_of(get(get(one, L"GetFolder"), L"Items")) == 1);
+	CHECK(!GET(items, L"_NewEnum", &out) && !IUnknown_QueryInterface(out.punkVal, &IID_IEnumVARIANT, (void **)&walk) && !IEnumVARIANT_Next(walk, 1, &out, &got) && got == 1);
+	walk_item = out.pdispVal;
+	CHECK(walk_item && !GET(walk_item, L"Name", &out) && out.vt == VT_BSTR && *out.bstrVal);
+	CHECK(!ASK(here, L"NewFolder", NULL, text(L"made")) && GetFileAttributesW(in(folder, L"made")) != INVALID_FILE_ATTRIBUTES && RemoveDirectoryW(path));
+	/* A special folder by its number, and what a script asks of it most. */
+	CHECK((one = get(ask(shell, L"NameSpace", number(CSIDL_DESKTOPDIRECTORY)), L"Self")) && !GET(one, L"Path", &out) && out.vt == VT_BSTR && out.bstrVal[1] == L':');
+	CHECK(!GET(get(get(here, L"ParentFolder"), L"Self"), L"Path", &out) && StrStrIW(folder, out.bstrVal) == folder);
+	return 0;
+}
+
+static int shortcuts(void)
+{
+	IShellLinkW *link;
+	IPersistFile *file;
+	IDispatch *one;
+	VARIANT out;
+	CHECK(!CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&link) && !IShellLinkW_QueryInterface(link, &IID_IPersistFile, (void **)&file));
+	CHECK(!IShellLinkW_SetPath(link, in(folder, L"first.txt")) && !IShellLinkW_SetArguments(link, L"-a") && !IPersistFile_Save(file, in(folder, L"way.lnk"), TRUE));
+	CHECK((one = get(ask(ask(shell, L"NameSpace", text(folder)), L"ParseName", text(L"way.lnk")), L"GetLink")) && says(one, L"Path", in(folder, L"first.txt")) && says(one, L"Arguments", L"-a"));
+	CHECK(!call(one, L"Arguments", DISPATCH_PROPERTYPUT, NULL, 1, text(L"-b"), number(0)) && !GET(one, L"Save", &out));
+	CHECK((one = get(ask(ask(shell, L"NameSpace", text(folder)), L"ParseName", text(L"way.lnk")), L"GetLink")) && says(one, L"Arguments", L"-b"));
+	CHECK(DeleteFileW(in(folder, L"way.lnk")));
+	return 0;
+}
+
+/* The way scripts make an archive: one with nothing in it, into which files are then copied. */
+static int archives(void)
+{
+	static const char empty[22] = {'P', 'K', 5, 6};
+	IDispatch *archive, *inside, *away;
+	VARIANT out;
+	CHECK(write_file(packed, empty, sizeof empty) && (archive = ask(shell, L"NameSpace", text(packed))) && !count_of(get(archive, L"Items")));
+	CHECK(!ASK(archive, L"CopyHere", NULL, text(in(folder, L"first.txt"))) && count_of(get(archive, L"Items")) == 1);
+	CHECK(!ASK_TWO(archive, L"CopyHere", NULL, text(in(folder, L"below")), number(FOF_SILENT)) && count_of(get(archive, L"Items")) == 2);
+	CHECK((inside = ask(archive, L"ParseName", text(L"below"))) && is(inside, L"IsFolder") && count_of(get(get(inside, L"GetFolder"), L"Items")) == 1);
+	CHECK(!GET(ask(archive, L"ParseName", text(L"first.txt")), L"Size", &out) && out.lVal == 5);
+	CHECK(CreateDirectoryW(taken, NULL) && (away = ask(shell, L"NameSpace", text(taken))));
+	CHECK(!ASK_TWO(away, L"CopyHere", NULL, object(get(archive, L"Items")), number(FOF_SILENT | FOF_NOCONFIRMATION)));
+	CHECK(holds(in(taken, L"first.txt"), "first", 5) && holds(in(taken, L"below\\second.txt"), "second second second second", 27));
+	/* What stands inside an archive has a path that leads through it. */
+	CHECK((inside = ask(shell, L"NameSpace", text(in(packed, L"below")))) && count_of(get(inside, L"Items")) == 1 && says(inside, L"Title", L"below"));
+	return 0;
+}
