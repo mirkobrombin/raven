@@ -1323,6 +1323,7 @@
         "native/guest/raven-small/srvcli.def",
         "native/guest/raven-small/virtdisk.c",
         "native/guest/raven-small/wimgapi.c",
+        "native/guest/raven-small/winbrand.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
