@@ -187,3 +187,101 @@ static void types(IMediaObject *object)
 	note(" clear %x", (int)IMediaObject_SetInputType(object, 0, NULL, DMO_SET_TYPEF_CLEAR));
 	note(" after %x %x\n", (int)IMediaObject_GetInputCurrentType(object, 0, &type), (int)IMediaObject_GetOutputCurrentType(object, 0, &type));
 }
+
+static int loudness(const SHORT *at, int count)
+{
+	ULONGLONG all = 0;
+	for (int index = 0; index < count; ++index)
+		all += (LONGLONG)at[index] * at[index];
+	int half = 0;
+	for (all /= max(count, 1); all > 1; all >>= 1)
+		++half;
+	return half;
+}
+
+static void take_out(IMediaObject *object, DWORD room)
+{
+	for (int turn = 0; turn < 12; ++turn) {
+		DMO_OUTPUT_DATA_BUFFER out = {.pBuffer = &taken.face, .rtTimestamp = -1, .rtTimelength = -1};
+		DWORD status = 77;
+		taken.length = 0;
+		taken.most = room;
+		const HRESULT result = IMediaObject_ProcessOutput(object, 0, 1, &out, &status);
+		note(" (%x %x", (int)result, (int)out.dwStatus);
+		note(" %d at %d long %d loud %d)", (int)taken.length, (int)out.rtTimestamp, (int)out.rtTimelength, loudness((const SHORT *)taken.bytes, taken.length / 2));
+		if (result != S_OK || !(out.dwStatus & DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE))
+			break;
+	}
+}
+
+static void sound(IMediaObject *object, int number, const BYTE *from, DWORD size, DWORD rate, WORD channels, DWORD bitrate, DWORD step, DWORD room)
+{
+	DMO_MEDIA_TYPE type = in_type(rate, channels, bitrate);
+	note("sound %d by %d in %d: %x", number, (int)step, (int)room, (int)IMediaObject_SetInputType(object, 0, &type, 0));
+	type = out_type(rate, channels, 16, WAVE_FORMAT_PCM);
+	note(" %x\n", (int)IMediaObject_SetOutputType(object, 0, &type, 0));
+	for (DWORD at = 0; at < size; at += step) {
+		DWORD flags = 9;
+		given.length = given.most = min(step, size - at);
+		memcpy(given.bytes, from + at, given.length);
+		note(" ready %x", (int)IMediaObject_GetInputStatus(object, 0, &flags));
+		note(" %x", (int)flags);
+		note(" put %x", (int)IMediaObject_ProcessInput(object, 0, &given.face, at ? 0 : DMO_INPUT_DATA_BUFFERF_SYNCPOINT | DMO_INPUT_DATA_BUFFERF_TIME, 5000000, 0));
+		note(" held %d again %x", (int)given.held, (int)IMediaObject_ProcessInput(object, 0, &given.face, 0, 0, 0));
+		take_out(object, room);
+		note(" held %d\n", (int)given.held);
+	}
+	note(" gap %x", (int)IMediaObject_Discontinuity(object, 0));
+	take_out(object, room);
+	note(" flush %x", (int)IMediaObject_Flush(object));
+	take_out(object, room);
+	note(" held %d %d\n", (int)given.held, (int)taken.held);
+}
+
+int raven_entry(void)
+{
+	IMediaObject *object = NULL;
+	IUnknown *other = NULL;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	/* From a library beside this program when there is one, and else the class that is registered. */
+	HRESULT (WINAPI *const give)(REFCLSID, REFIID, void **) = GetFileAttributesW(L"mp3dmod.dll") == INVALID_FILE_ATTRIBUTES ? NULL : (void *)GetProcAddress(LoadLibraryW(L".\\mp3dmod.dll"), "DllGetClassObject");
+	IClassFactory *factory;
+	if (give && SUCCEEDED(give(&layer3_object, &IID_IClassFactory, (void **)&factory)))
+		note("object %x", (int)IClassFactory_CreateInstance(factory, NULL, &IID_IMediaObject, (void **)&object));
+	else
+		note("object %x", (int)CoCreateInstance(&layer3_object, NULL, CLSCTX_INPROC_SERVER, &IID_IMediaObject, (void **)&object));
+	if (!object) {
+		note("\n");
+		measured_end();
+	}
+	static const struct { const char *name; const GUID *iid; } faces[] = {{"streaming", &IID_IPersistStream}, {"properties", &IID_IPropertyBag}, {"in place", &IID_IMediaObjectInPlace}, {"quality", &IID_IDMOQualityControl}};
+	for (int at = 0; at < (int)ARRAYSIZE(faces); ++at) {
+		note(" %s %x", faces[at].name, (int)IMediaObject_QueryInterface(object, faces[at].iid, (void **)&other));
+		if (other)
+			IUnknown_Release(other);
+		other = NULL;
+	}
+	note("\n");
+	types(object);
+	const BYTE *at = sounds, *parts[4];
+	DWORD sizes[4];
+	for (int number = 0; number < 4; ++number) {
+		memcpy(&sizes[number], at, 4);
+		parts[number] = at + 4;
+		at += 4 + sizes[number];
+	}
+	sound(object, 0, parts[0], sizes[0], 44100, 2, 128000, sizes[0], 32768);
+	sound(object, 0, parts[0], sizes[0], 44100, 2, 128000, 1000, 16384);
+	sound(object, 0, parts[0], sizes[0], 44100, 2, 128000, 1000, 4608);
+	sound(object, 0, parts[0], sizes[0], 44100, 2, 128000, 1000, 1000);
+	sound(object, 1, parts[1], sizes[1], 22050, 1, 40000, 700, 16384);
+	sound(object, 2, parts[2], sizes[2], 48000, 2, 192000, sizes[2], 32768);
+	note("left %d\n", (int)IMediaObject_Release(object));
+	CoUninitialize();
+	measured_end();
+	return 0;
+}
