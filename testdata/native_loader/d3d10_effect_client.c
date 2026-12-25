@@ -764,3 +764,64 @@ static void optimized(void)
 	note(" %x\n", result);
 	CALL(effect, Release);
 }
+
+static void pools(void)
+{
+	static const char parent[] = "shared cbuffer Common { float4 Tone = {1, 2, 3, 4}; }; shared Texture2D Shown; float Unshared;\n";
+	static const char child[] = "shared cbuffer Common { float4 Tone; }; shared Texture2D Shown; float Own;\nfloat4 Paint() : SV_Target { return Tone * Own; }\n"
+		"technique10 T { pass P { SetPixelShader(CompileShader(ps_4_0, Paint())); } }\n";
+	ID3D10Blob *code = NULL, *errors = NULL;
+	ID3D10EffectPool *pool = NULL;
+	ID3D10Effect *effect = NULL;
+	HRESULT result = D3D10CompileEffectFromMemory((void *)parent, sizeof parent - 1, "parent", NULL, NULL, 0, 0, &code, &errors);
+	note("pool: %x", result);
+	if (FAILED(result))
+		return;
+	result = D3D10CreateEffectPoolFromMemory(CALL(code, GetBufferPointer), CALL(code, GetBufferSize), 0, device, &pool);
+	note(" %x", result);
+	if (!pool)
+		return;
+	ID3D10Effect *const common = CALL(pool, AsEffect);
+	note(" valid %d pool %d", CALL(common, IsValid), CALL(common, IsPool));
+	result = D3D10CompileEffectFromMemory((void *)child, sizeof child - 1, "child", NULL, NULL, 0, D3D10_EFFECT_COMPILE_CHILD_EFFECT, &code, &errors);
+	note(" child %x", result);
+	if (FAILED(result)) {
+		note("\n");
+		return;
+	}
+	/* A child is made by saying that it is one, with the pool it shares; anything else is made without. */
+	static const char whole[] = "float Own; technique10 T { pass P { SetPixelShader(NULL); } }\n";
+	ID3D10Blob *plain = NULL;
+	result = D3D10CompileEffectFromMemory((void *)whole, sizeof whole - 1, "whole", NULL, NULL, 0, 0, &plain, &errors);
+	note(" whole %x", result);
+	for (int index = 0; plain && index < 8; ++index) {
+		ID3D10Blob *const from = index & 4 ? plain : code;
+		result = D3D10CreateEffectFromMemory(CALL(from, GetBufferPointer), CALL(from, GetBufferSize), index & 1 ? D3D10_EFFECT_COMPILE_CHILD_EFFECT : 0, device,
+			index & 2 ? pool : NULL, &effect);
+		note(" %x", result);
+		if (SUCCEEDED(result))
+			CALL(effect, Release);
+	}
+	effect = NULL;
+	result = D3D10CreateEffectFromMemory(CALL(code, GetBufferPointer), CALL(code, GetBufferSize), D3D10_EFFECT_COMPILE_CHILD_EFFECT, device, pool, &effect);
+	note(" %x\n", result);
+	if (effect) {
+		float read[4] = {0};
+		describe(effect);
+		CALL(CALL(CALL(common, GetVariableByName, "Tone"), AsVector), SetFloatVector, (float[]){5, 6, 7, 8});
+		CALL(CALL(NAMED("Tone"), AsVector), GetFloatVector, read);
+		note("shared value");
+		floats(read, 4);
+		ID3D10EffectTechnique *const technique = CALL(effect, GetTechniqueByIndex, 0);
+		note("\nshared apply %x", CALL(CALL(technique, GetPassByIndex, 0), Apply, 0));
+		show_device();
+		note("pool left %d", CALL(pool, Release));
+		note(" child left %d\n", CALL(effect, Release));
+	}
+}
+
+#ifdef __i386__
+#define ENTRY __attribute__((force_align_arg_pointer))
+#else
+#define ENTRY
+#endif
