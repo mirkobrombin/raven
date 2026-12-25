@@ -176,3 +176,101 @@ static void writing()
 	copy << source.rdbuf();
 	wrote("copied nothing", copy);
 }
+
+template <class N>
+static void reads(const char *what, const char *text, long flags, const char *form)
+{
+	/* What goes back to the stream is written there. */
+	char all[40], left[40], source[60];
+	memcpy(source, text, strlen(text) + 1);
+	istrstream stream(source);
+	stream.flags(flags);
+	N value = N(77);
+	stream >> value;
+	const int state = stream.rdstate(), count = stream.gcount();
+	stream.clear();
+	stream.getline(left, sizeof left);
+	_snprintf(all, sizeof all, form, value);
+	note("%s [%s] %x: %s state %d count %d left [%s] %d", what, text, flags, all, state, count, left, stream.rdstate());
+}
+
+static void reading()
+{
+	static const char *const wholes[] = { "12", "  -34x", "+5,", "0x1F", "017", "09", "zz", "", "2147483647", "2147483648", "-2147483649", "0x", "00012", "1,234",
+		"4294967295", "4294967296", "-", "- 5", "--5", "0xg", "08", "32767", "32768", "-32768", "-32769", "65535", "65536", "-1", "12345678901234567890" };
+	static const long bases[] = { ios::skipws, ios::skipws | ios::dec, ios::skipws | ios::hex, ios::skipws | ios::oct, 0, ios::skipws | ios::dec | ios::hex };
+	for (const char *const &text : wholes)
+		for (const long &flags : bases) {
+			reads<short>("short", text, flags, "%d");
+			reads<unsigned short>("word", text, flags, "%u");
+			reads<int>("int", text, flags, "%d");
+			reads<unsigned int>("unsigned", text, flags, "%u");
+			reads<long>("long", text, flags, "%ld");
+			reads<unsigned long>("unsigned long", text, flags, "%lu");
+		}
+	static const char *const fractions[] = { "1.5", "-2.25e3", "1e", "1e+", "1e+x", ".5", "5.", ".", "e5", "1.2.3", "+7", "-", "1e400", "1E5", "--1", "1.5abc", " 2",
+		"3.14159265358979323846264338327950288", "inf", "", "1e5e6", "1-2" };
+	for (const char *const &text : fractions) {
+		reads<double>("double", text, ios::skipws, "%.10g");
+		reads<float>("float", text, ios::skipws, "%.7g");
+		reads<long double>("long double", text, 0, "%.10g");
+	}
+	{
+		char stream_text[] = "  word another verylongword x";
+		istrstream stream(stream_text);
+		char text[20] = "";
+		stream >> text;
+		note("text [%s] %d %d", text, stream.rdstate(), stream.gcount());
+		stream.width(4);
+		stream >> text;
+		note("text [%s] %d width %d", text, stream.rdstate(), stream.width());
+		stream.width(1);
+		stream >> text;
+		note("text [%s] %d", text, stream.rdstate());
+		stream.clear();
+		stream >> ws;
+		char letter = '?';
+		stream >> letter;
+		note("letter %c %d", letter, stream.rdstate());
+		stream.unsetf(ios::skipws);
+		stream.get(letter);
+		note("get %c %d %d", letter, stream.gcount(), stream.peek());
+		stream.putback('Q');
+		note("back %c %d %d", stream.get(), stream.rdstate(), stream.gcount());
+		stream >> text;
+		stream >> text;
+		note("blank first [%s] %d", text, stream.rdstate());
+		stream.clear();
+		note("tell %d", stream.tellg());
+		stream.seekg(2);
+		note("seek %c %d", stream.get(), stream.rdstate());
+		stream.seekg(-1, ios::end);
+		stream >> letter;
+		note("last %c %d", letter, stream.rdstate());
+		stream >> letter;
+		note("after %c %d %d", letter, stream.rdstate(), stream.get());
+		stream.clear();
+		note("eof %d %d %d", stream.get(), stream.rdstate(), stream.gcount());
+		stream.clear();
+		letter = 'k';
+		stream.get(letter);
+		note("eof letter %d %d", letter, stream.rdstate());
+		stream.clear();
+		note("eof peek %d %d", stream.peek(), stream.rdstate());
+		stream.seekg(500);
+		note("far %d %d", stream.rdstate(), stream.tellg());
+	}
+	static const int sizes[] = { 0, 1, 2, 4, 5, 20 };
+	for (const int &size : sizes)
+		for (int kind = 0; kind < 2; ++kind) {
+			char stream_text[] = "abc\n\ndef\nxyz";
+			istrstream stream(stream_text);
+			for (int times = 0; times < 6; ++times) {
+				char text[24] = "~~~~~~~~";
+				if (kind)
+					stream.getline(text, size);
+				else
+					stream.get(text, size);
+				note("%s %d: [%s] %d count %d next %d", kind ? "getline" : "get", size, text, stream.rdstate(), stream.gcount(), stream.peek());
+			}
+		}
