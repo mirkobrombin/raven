@@ -460,3 +460,97 @@ static HRESULT WINAPI factory_list(factory_face *face, UINT32 count, const GUID 
 	}
 	return give(made, iid, out);
 }
+
+static HRESULT WINAPI factory_list_for(factory_face *face, UINT32 work, UINT32 runtimes, UINT32 kinds, REFIID iid, void **out)
+{
+	static const UINT32 fastest = PREFER_PERFORMANCE;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	adapter_list *const made = make_list();
+	if (!made)
+		return E_OUTOFMEMORY;
+	for (UINT32 at = 0; at < the_factory.count; ++at)
+		if ((!kinds || kinds & KIND_GPU) && (!(runtimes & RUNTIME_D3D12) || takes_d3d12(the_factory.all[at])))
+			append(made, the_factory.all[at]);
+	/* These come with the one that does such work best first. */
+	list_sort(&made->face, 1, &fastest);
+	return give(made, iid, out);
+}
+
+static HRESULT WINAPI factory_by_luid(factory_face *face, const LUID *luid, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	for (UINT32 at = 0; at < the_factory.count; ++at) {
+		const LUID its = the_factory.all[at]->about.AdapterLuid;
+		if (its.LowPart == luid->LowPart && its.HighPart == luid->HighPart)
+			return adapter_query(&the_factory.all[at]->face, iid, out);
+	}
+	return E_INVALIDARG;
+}
+
+static yes_or_no WINAPI factory_has_notice(factory_face *face, UINT32 type) { return type < NOTICES; }
+
+/* No adapter comes or goes while a program runs, so that there is nothing to tell. */
+static HRESULT WINAPI factory_want_notice(factory_face *face, IUnknown *object, UINT32 type, notice_call call, void *context, UINT32 *cookie)
+{
+	IUnknown *right;
+	if (!call || !cookie)
+		return E_POINTER;
+	if (!object)
+		return E_INVALIDARG;
+	if (type >= NOTICES)
+		return DXGI_ERROR_INVALID_CALL;
+	if (FAILED(IUnknown_QueryInterface(object, type == NOTICE_LIST_STALE ? &list_id : &adapter_id, (void **)&right)))
+		return E_INVALIDARG;
+	IUnknown_Release(right);
+	wanted_notice *const made = memory(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	EnterCriticalSection(&lock);
+	*cookie = made->cookie = ++the_factory.last_cookie;
+	made->next = the_factory.wanted;
+	the_factory.wanted = made;
+	LeaveCriticalSection(&lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI factory_unwant_notice(factory_face *face, UINT32 cookie)
+{
+	wanted_notice *gone = NULL;
+	EnterCriticalSection(&lock);
+	for (wanted_notice **at = &the_factory.wanted; *at; at = &(*at)->next)
+		if ((*at)->cookie == cookie) {
+			gone = *at;
+			*at = gone->next;
+			break;
+		}
+	LeaveCriticalSection(&lock);
+	if (!gone)
+		return E_INVALIDARG;
+	forget(gone);
+	return S_OK;
+}
+
+static const factory_calls calls_of_factory = {factory_query, factory_add, factory_release, factory_list, factory_by_luid, factory_has_notice, factory_want_notice, factory_unwant_notice, factory_list_for};
+
+static HRESULT find_adapters(void)
+{
+	IDXGIFactory1 *from;
+	IDXGIAdapter1 *found;
+	const HMODULE library = LoadLibraryW(L"dxgi.dll");
+	HRESULT (WINAPI *const create)(REFIID, void **) = library ? (void *)GetProcAddress(library, "CreateDXGIFactory1") : NULL;
+	const HRESULT status = create ? create(&IID_IDXGIFactory1, (void **)&from) : HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+	if (FAILED(status))
+		return status;
+	for (UINT at = 0; the_factory.count < MOST_ADAPTERS && SUCCEEDED(IDXGIFactory1_EnumAdapters1(from, at, &found)); ++at) {
+		adapter *const made = make_adapter(found);
+		if (made)
+			the_factory.all[the_factory.count++] = made;
+		IDXGIAdapter1_Release(found);
+	}
+	IDXGIFactory1_Release(from);
+	return S_OK;
+}
