@@ -95,3 +95,44 @@ static HRESULT WINAPI windows_Revoke(windows *self, LONG cookie)
 
 static HRESULT WINAPI windows_OnNavigate(windows *self, LONG cookie, VARIANT *where) { return S_OK; }
 static HRESULT WINAPI windows_OnActivated(windows *self, LONG cookie, VARIANT_BOOL active) { return S_OK; }
+
+static HRESULT WINAPI windows_FindWindowSW(windows *self, VARIANT *where, VARIANT *root, int kind, LONG *window, int options, IDispatch **out)
+{
+	if (window)
+		*window = 0;
+	if (out)
+		*out = NULL;
+	return S_FALSE;
+}
+
+static HRESULT WINAPI windows_OnCreated(windows *self, LONG cookie, IUnknown *object) { return S_OK; }
+static HRESULT WINAPI windows_ProcessAttachDetach(windows *self, VARIANT_BOOL attach) { return S_OK; }
+
+static void *const windows_methods[] = {BASE, windows_Count, windows_Item, windows_NewEnum, windows_Register, windows_RegisterPending, windows_Revoke, windows_OnNavigate,
+	windows_OnActivated, windows_FindWindowSW, windows_OnCreated, windows_ProcessAttachDetach};
+static const member windows_members[] = {{L"Count", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"Item", 8, DISPATCH_METHOD, "v", 'u', 1}, {L"_NewEnum", 9, DISPATCH_METHOD, "", 'u'},
+	{L"Revoke", 12, DISPATCH_METHOD, "l", 0}};
+static const thing_kind windows_kind = {{&IID_IShellWindows}, windows_members, ARRAYSIZE(windows_members), .type = L"IShellWindows"};
+
+HRESULT windows_create(IDispatch **out)
+{
+	*out = thing_new(sizeof(windows), windows_methods, &windows_kind);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+HRESULT WINAPI DllGetClassObject(REFCLSID class, REFIID riid, void **out)
+{
+	*out = NULL;
+	if (IsEqualGUID(class, &CLSID_Shell))
+		return class_object(shell_create, riid, out);
+	return IsEqualGUID(class, &CLSID_ShellWindows) ? class_object(windows_create, riid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
