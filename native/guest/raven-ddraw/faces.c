@@ -379,3 +379,91 @@ static HRESULT WINAPI surface_set_palette(face7 *self, IDirectDrawPalette *with)
 		if (with)
 			to->colors->screen = to;
 		show_surface(to, NULL);
+	}
+	ANSWER(DD_OK);
+}
+
+/* ---- overlays, which no card of today has ---- */
+
+static HRESULT WINAPI surface_dirty(face7 *self, RECT *part) { return DDERR_INVALIDPARAMS; }
+static HRESULT WINAPI surface_orders(face7 *self, DWORD flags, void *context, LPDDENUMSURFACESCALLBACK7 tell) { return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI surface_position(face7 *self, LONG *x, LONG *y) { return DDERR_NOTAOVERLAYSURFACE; }
+static HRESULT WINAPI surface_move(face7 *self, LONG x, LONG y) { return DDERR_NOTAOVERLAYSURFACE; }
+static HRESULT WINAPI surface_overlay(face7 *self, RECT *source, face7 *on, RECT *target, DWORD flags, DDOVERLAYFX *effects) { return DDERR_NOTAOVERLAYSURFACE; }
+static HRESULT WINAPI surface_overlay_display(face7 *self, DWORD flags) { return DDERR_UNSUPPORTED; }
+static HRESULT WINAPI surface_overlay_order(face7 *self, DWORD flags, face7 *reference) { return DDERR_NOTAOVERLAYSURFACE; }
+
+/* ---- what programs keep with a surface ---- */
+
+static HRESULT WINAPI surface_page_lock(face7 *self, DWORD flags) { return DD_OK; }
+static HRESULT WINAPI surface_page_unlock(face7 *self, DWORD flags) { return DD_OK; }
+
+static HRESULT WINAPI surface_free_data(face7 *self, REFGUID tag)
+{
+	ENTER;
+	for (private_data **at = &surface_of(self)->data; *at; at = &(*at)->next)
+		if (IsEqualGUID(&(*at)->tag, tag)) {
+			private_data *const gone = *at;
+			*at = gone->next;
+			if (gone->flags & DDSPD_IUNKNOWNPOINTER)
+				IUnknown_Release(*(IUnknown **)gone->data);
+			release(gone);
+			ANSWER(DD_OK);
+		}
+	ANSWER(DDERR_NOTFOUND);
+}
+static HRESULT WINAPI surface_set_data(face7 *self, REFGUID tag, void *data, DWORD size, DWORD flags)
+{
+	surface *const to = surface_of(self);
+	const BOOL object = (flags & DDSPD_IUNKNOWNPOINTER) != 0;
+	if (!data || (object && size != sizeof(void *)))
+		return DDERR_INVALIDPARAMS;
+	private_data *const made = grab(sizeof *made + size);
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	*made = (private_data){.tag = *tag, .flags = flags, .size = size, .change = to->changes};
+	memcpy(made->data, object ? (void *)&data : data, size);
+	if (object)
+		IUnknown_AddRef((IUnknown *)data);
+	ENTER;
+	surface_free_data(self, tag);
+	made->next = to->data;
+	to->data = made;
+	ANSWER(DD_OK);
+}
+static HRESULT WINAPI surface_get_data(face7 *self, REFGUID tag, void *out, DWORD *size)
+{
+	const surface *const from = surface_of(self);
+	if (!size)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	const private_data *at = from->data;
+	while (at && !IsEqualGUID(&at->tag, tag))
+		at = at->next;
+	if (!at)
+		ANSWER(DDERR_NOTFOUND);
+	if (at->flags & DDSPD_VOLATILE && at->change != (DWORD)from->changes)
+		ANSWER(DDERR_EXPIRED);
+	const DWORD room = *size;
+	*size = at->size;
+	if (room < at->size)
+		ANSWER(DDERR_MOREDATA);
+	if (!out)
+		ANSWER(DDERR_INVALIDPARAMS);
+	memcpy(out, at->data, at->size);
+	ANSWER(DD_OK);
+}
+static HRESULT WINAPI surface_unique(face7 *self, DWORD *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = surface_of(self)->changes;
+	return DD_OK;
+}
+static HRESULT WINAPI surface_change(face7 *self)
+{
+	InterlockedIncrement(&surface_of(self)->changes);
+	return DD_OK;
+}
+
+static BOOL managed(const surface *what) { return (what->about.ddsCaps.dwCaps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)) != 0; }
