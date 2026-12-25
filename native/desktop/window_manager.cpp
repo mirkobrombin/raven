@@ -1491,65 +1491,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		call.write(call[4], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(rect), sizeof(rect)));
 		call.ret(1);
 	});
-	// The one display has a single mode, which is the current one; mode numbers above 0 end the enumeration.
-	const auto display_mode = [this](ApiCall &call, size_t mode_index, size_t device_index, size_t output_index) {
-		const auto &metrics = objects.nonclient_metrics();
-		const int32_t mode = call.i32(mode_index);
-		if (call[device_index]) {
-			const auto name = call.wide(call[device_index], 64);
-			if (name != u"\\\\.\\DISPLAY1") {
-				call.fail(0);
-				return;
-			}
-		}
-		if (mode > 0 || mode < -2) {
-			call.fail(0);
-			return;
-		}
-		// A caller that leaves dmSize short still gets the fields up to dmICMMethod, with dmSize set to their size.
-		const uint32_t size = std::max<uint32_t>(call.load<uint16_t>(call[output_index] + 68), 188);
-		std::vector<uint8_t> bytes(size, 0);
-		const std::u16string device = u"\\\\.\\DISPLAY1";
-		std::memcpy(bytes.data(), device.data(), device.size() * 2);
-		const auto put = [&](size_t at, uint64_t value, size_t width) { for (size_t byte = 0; byte < width; ++byte) bytes[at + byte] = uint8_t(value >> (byte * 8)); };
-		put(66, 0x0401, 2);
-		put(68, size, 2);
-		// Position, orientation, bits per pixel, width, height, display flags and refresh rate.
-		put(72, 0x20 | 0x80 | 0x40000 | 0x80000 | 0x100000 | 0x200000 | 0x400000, 4);
-		put(168, 32, 4);
-		put(172, uint32_t(metrics.screen_x), 4);
-		put(176, uint32_t(metrics.screen_y), 4);
-		put(184, 60, 4);
-		call.write(call[output_index], bytes);
-		call.ret(1);
-	};
-	registry.add("EnumDisplaySettingsW", 3, [=](ApiCall &call) { display_mode(call, 1, 0, 2); });
-	registry.add("EnumDisplaySettingsExW", 4, [=](ApiCall &call) { display_mode(call, 1, 0, 2); });
-	// DEVMODEA holds its two names as 32 bytes each instead of 32 characters, so every later field sits 32, then 64 bytes earlier.
-	const auto display_mode_ansi = [this](ApiCall &call) {
-		const auto &metrics = objects.nonclient_metrics();
-		const int32_t mode = call.i32(1);
-		if ((call[0] && call.narrow(call[0], 32) != "\\\\.\\DISPLAY1") || mode > 0 || mode < -2) {
-			call.fail(0);
-			return;
-		}
-		const uint32_t size = std::max<uint32_t>(call.load<uint16_t>(call[2] + 36), 124);
-		std::vector<uint8_t> bytes(size, 0);
-		const std::string device = "\\\\.\\DISPLAY1";
-		std::memcpy(bytes.data(), device.data(), device.size());
-		const auto put = [&](size_t at, uint64_t value, size_t width) { for (size_t byte = 0; byte < width; ++byte) bytes[at + byte] = uint8_t(value >> (byte * 8)); };
-		put(34, 0x0401, 2);
-		put(36, size, 2);
-		put(40, 0x20 | 0x80 | 0x40000 | 0x80000 | 0x100000 | 0x200000 | 0x400000, 4);
-		put(104, 32, 4);
-		put(108, uint32_t(metrics.screen_x), 4);
-		put(112, uint32_t(metrics.screen_y), 4);
-		put(120, 60, 4);
-		call.write(call[2], bytes);
-		call.ret(1);
-	};
-	registry.add("EnumDisplaySettingsA", 3, [=](ApiCall &call) { display_mode_ansi(call); });
-	registry.add("EnumDisplaySettingsExA", 4, [=](ApiCall &call) { display_mode_ansi(call); });
+	register_screen_modes(registry);
 	// One adapter, and one monitor on it, for programs that ask which display they are on. The adapter is the first of the devices the
 	// configuration manager lists, so that a program finds the same one there.
 	static const auto adapter = [] {

@@ -9,8 +9,6 @@ namespace raven {
 
 namespace {
 
-using Names = std::initializer_list<std::pair<const char *, uint32_t>>;
-
 constexpr uint32_t error_access_denied = 5, error_invalid_parameter = 87, error_invalid_window = 1400;
 constexpr uint32_t copy_pixels = 0x00cc0020;
 
@@ -92,8 +90,14 @@ void NativeWindows::broadcast(ApiCall &call)
 {
 	constexpr uint32_t query = 0x1, ignore_current = 0x2, post_only = 0x10, send_notify = 0x100, deny = 0x424d5144, applications = 0x8;
 	const uint32_t flags = call.u32(0), recipients = call[1] ? call.load<uint32_t>(call[1]) : 0;
+	// Flags and components nobody knows are refused.
+	if ((flags & ~0x1ffU) || (recipients & ~0x1fU)) {
+		call.fail(87);
+		return;
+	}
+	// Only drivers asked for: there are none that programs could reach.
 	if (recipients && !(recipients & applications)) {
-		call.ret(1);
+		call.ret(uint32_t(-1));
 		return;
 	}
 	if (!(flags & ignore_current))
@@ -168,11 +172,6 @@ void NativeWindows::register_state_api(ApiRegistry &registry)
 			else
 				call.fail(error_invalid_window);
 		});
-	// A mode change is accepted without changing anything: the host shows the program's window at its own size.
-	for (const auto &[name, words] : Names{{"ChangeDisplaySettingsW", 2}, {"ChangeDisplaySettingsA", 2}, {"ChangeDisplaySettingsExW", 5},
-			{"ChangeDisplaySettingsExA", 5}})
-		if (!registry.has(name))
-			registry.add(name, words, [](ApiCall &call) { call.ret(0); });
 	registry.add("DrawAnimatedRects", 4, [](ApiCall &call) { call.ret(1); });
 	registry.add("GetProcessDefaultLayout", 1, [this](ApiCall &call) {
 		if (!call[0]) {
