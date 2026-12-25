@@ -173,3 +173,70 @@ static HRESULT WINAPI properties_get_Item(ADOProperties *face, VARIANT index, AD
 static PropertiesVtbl properties_methods = {COLLECTION_METHODS, properties_get_Item};
 
 void properties_start(collection *self, object *owner) { object_start(&self->base, &properties_methods, &properties_kind, owner); }
+
+HRESULT properties_add(collection *self, const WCHAR *name, DBTYPE type, LONG attributes, const VARIANT *value, const property_place *place)
+{
+	property *const made = allocate(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	object_start(&made->base, &property_methods, &property_kind, NULL);
+	if (!(made->name = copy_text(name))) {
+		object_drop(made);
+		return E_OUTOFMEMORY;
+	}
+	made->type = type;
+	made->attributes = attributes;
+	if (value)
+		VariantCopy(&made->value, (VARIANT *)value);
+	if (place)
+		made->place = *place;
+	if (made->place.provider)
+		IUnknown_AddRef(made->place.provider);
+	if (FAILED(collection_add(self, &made->base))) {
+		object_drop(made);
+		return E_OUTOFMEMORY;
+	}
+	return S_OK;
+}
+
+/* DBPROPFLAGS_READ and _WRITE are what ADO calls the same; whether a property is required it says in bits of its own. */
+void properties_fill(collection *self, IDBProperties *describer, IUnknown *holder, const DBPROPIDSET *sets, ULONG count)
+{
+	DBPROPINFOSET *infos = NULL;
+	OLECHAR *texts = NULL;
+	ULONG found = 0, set, index;
+	if (!describer || FAILED(IDBProperties_GetPropertyInfo(describer, count, (DBPROPIDSET *)sets, &found, &infos, &texts)))
+		return;
+	for (set = 0; set < found; ++set) {
+		for (index = 0; index < infos[set].cPropertyInfos; ++index) {
+			DBPROPINFO *const info = infos[set].rgPropertyInfos + index;
+			const property_place place = {holder, infos[set].guidPropertySet, info->dwPropertyID};
+			VARIANT name;
+			V_VT(&name) = VT_BSTR;
+			V_BSTR(&name) = SysAllocString(info->pwszDescription);
+			if (info->pwszDescription && collection_find(self, &name) < 0)
+				properties_add(self, info->pwszDescription, info->vtType, (info->dwFlags & (adPropRead | adPropWrite)) |
+					(info->dwFlags & DBPROPFLAGS_REQUIRED ? adPropRequired : adPropOptional), NULL, &place);
+			VariantClear(&name);
+			VariantClear(&info->vValues);
+		}
+		CoTaskMemFree(infos[set].rgPropertyInfos);
+	}
+	CoTaskMemFree(infos);
+	CoTaskMemFree(texts);
+}
+
+HRESULT properties_apply(collection *self, IUnknown *holder)
+{
+	HRESULT status = S_OK;
+	int index;
+	for (index = 0; index < self->count; ++index) {
+		property *const each = (property *)self->items[index];
+		if (each->changed && each->place.id) {
+			const property_place place = {holder, each->place.set, each->place.id};
+			const HRESULT done = write_place(&place, &each->value);
+			status = FAILED(done) ? done : status;
+		}
+	}
+	return status;
+}
