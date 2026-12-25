@@ -92,3 +92,101 @@ static HRESULT take_variant(VARIANT *value, taken *out)
 	}
 	return S_OK;
 }
+
+static HRESULT take(DBTYPE type, void *source, DBLENGTH length, BOOL terminated, taken *out)
+{
+	const DBTYPE base = type & ~DBTYPE_BYREF;
+	ZeroMemory(out, sizeof *out);
+	if (type & DBTYPE_BYREF)
+		source = *(void **)source;
+	if (!source)
+		return E_INVALIDARG;
+	if (is_fixed_variant(base) && base != DBTYPE_DATE) {
+		V_VT(&out->variant) = base;
+		CopyMemory(&V_UI1(&out->variant), source, (size_t)fixed_size(base));
+		return S_OK;
+	}
+	switch (base) {
+	case DBTYPE_DATE:
+		out->kind = AS_MOMENT;
+		out->has_date = out->has_time = TRUE;
+		return date_to_moment(*(DATE *)source, &out->moment) ? S_OK : DB_E_DATAOVERFLOW;
+	case DBTYPE_DECIMAL:
+		CopyMemory(&out->variant, source, sizeof(DECIMAL));
+		V_VT(&out->variant) = VT_DECIMAL;
+		return S_OK;
+	case DBTYPE_BSTR:
+		V_VT(&out->variant) = VT_BSTR;
+		V_BSTR(&out->variant) = SysAllocStringLen(*(BSTR *)source, SysStringLen(*(BSTR *)source));
+		return V_BSTR(&out->variant) ? S_OK : E_OUTOFMEMORY;
+	case DBTYPE_VARIANT:
+		return take_variant(source, out);
+	case DBTYPE_IUNKNOWN: case DBTYPE_IDISPATCH:
+		V_VT(&out->variant) = base;
+		if ((V_UNKNOWN(&out->variant) = *(IUnknown **)source))
+			IUnknown_AddRef(V_UNKNOWN(&out->variant));
+		return S_OK;
+	case DBTYPE_STR: case DBTYPE_WSTR:
+		return take_text(source, length, base == DBTYPE_WSTR, terminated, out);
+	case DBTYPE_BYTES:
+		out->kind = AS_BYTES;
+		out->bytes = source;
+		out->length = length;
+		return S_OK;
+	case DBTYPE_GUID:
+		out->kind = AS_GUID;
+		out->guid = *(GUID *)source;
+		return S_OK;
+	case DBTYPE_NUMERIC:
+		out->kind = AS_NUMERIC;
+		out->numeric = *(DB_NUMERIC *)source;
+		return S_OK;
+	case DBTYPE_VARNUMERIC: {
+		const DB_VARNUMERIC *const given = source;
+		const DBLENGTH digits = length - FIELD_OFFSET(DB_VARNUMERIC, val);
+		if (length < FIELD_OFFSET(DB_VARNUMERIC, val) || digits > 16 || given->scale < 0)
+			return DB_E_DATAOVERFLOW;
+		out->kind = AS_NUMERIC;
+		out->numeric.precision = given->precision;
+		out->numeric.scale = (BYTE)given->scale;
+		out->numeric.sign = given->sign;
+		CopyMemory(out->numeric.val, given->val, (size_t)digits);
+		return S_OK;
+	}
+	case DBTYPE_DBDATE: {
+		const DBDATE *const date = source;
+		out->kind = AS_MOMENT;
+		out->has_date = TRUE;
+		out->moment = (DBTIMESTAMP){date->year, date->month, date->day, 0, 0, 0, 0};
+		return S_OK;
+	}
+	case DBTYPE_DBTIME: {
+		const DBTIME *const time = source;
+		out->kind = AS_MOMENT;
+		out->has_time = TRUE;
+		out->moment = (DBTIMESTAMP){1899, 12, 30, time->hour, time->minute, time->second, 0};
+		return S_OK;
+	}
+	case DBTYPE_DBTIMESTAMP:
+		out->kind = AS_MOMENT;
+		out->has_date = out->has_time = TRUE;
+		out->moment = *(DBTIMESTAMP *)source;
+		return S_OK;
+	case DBTYPE_FILETIME: {
+		SYSTEMTIME time;
+		if (!FileTimeToSystemTime(source, &time))
+			return DB_E_DATAOVERFLOW;
+		out->kind = AS_MOMENT;
+		out->has_date = out->has_time = TRUE;
+		out->moment = (DBTIMESTAMP){(SHORT)time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
+			(*(ULONGLONG *)source % 10000000) * 100};
+		return S_OK;
+	}
+	}
+	return DB_E_UNSUPPORTEDCONVERSION;
+}
+
+static DBSTATUS status_of(HRESULT status)
+{
+	return status == DISP_E_OVERFLOW ? DBSTATUS_E_DATAOVERFLOW : DBSTATUS_E_CANTCONVERTVALUE;
+}
