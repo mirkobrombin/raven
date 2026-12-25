@@ -89,3 +89,30 @@ BOOL WINAPI TF_IsCtfmonRunning(void) { return FALSE; }
 
 /* What a window is for, a number or an address for instance, is only a hint for touch keyboards: it is kept on the window. */
 static const WCHAR scope_property[] = L"RavenInputScope";
+
+HRESULT WINAPI SetInputScope(HWND window, InputScope scope)
+{
+	if (!IsWindow(window))
+		return E_INVALIDARG;
+	if (scope == IS_DEFAULT)
+		RemovePropW(window, scope_property);
+	else if (!SetPropW(window, scope_property, (HANDLE)(LONG_PTR)scope))
+		return E_FAIL;
+	return S_OK;
+}
+
+HRESULT WINAPI SetInputScopes(HWND window, const InputScope *scopes, UINT scope_count, WCHAR **phrases, UINT phrase_count, WCHAR *expression, WCHAR *grammar)
+{
+	return SetInputScope(window, scopes && scope_count ? scopes[0] : IS_DEFAULT);
+}
+
+HRESULT WINAPI SetInputScopeXML(HWND window, WCHAR *text) { return IsWindow(window) ? S_OK : E_INVALIDARG; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		DisableThreadLibraryCalls(instance);
+		manager_start();
+	}
+	return TRUE;
+}
