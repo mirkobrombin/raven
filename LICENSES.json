@@ -38,6 +38,7 @@
         "native/guest/raven-advpack/misc.c",
         "native/guest/raven-amstream/amstream.h",
         "native/guest/raven-amstream/channel.c",
+        "native/guest/raven-amstream/film.c",
         "native/guest/raven-appx/appx.h",
         "native/guest/raven-appx/archive.c",
         "native/guest/raven-appx/blockmap.c",
