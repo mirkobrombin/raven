@@ -232,3 +232,60 @@ static HRESULT strip_buffer(ID3DXBaseMesh *of, const DWORD *indices, DWORD count
 			((WORD *)data)[index] = (WORD)indices[index];
 	return IDirect3DIndexBuffer9_Unlock(*out);
 }
+
+HRESULT WINAPI D3DXConvertMeshSubsetToStrips(ID3DXBaseMesh *of, DWORD attribute, DWORD options, IDirect3DIndexBuffer9 **out, DWORD *count,
+	ID3DXBuffer **lengths, DWORD *strips)
+{
+	strip_list own;
+	if (!of || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	HRESULT result = make_strips(of, attribute, &own);
+	if (SUCCEEDED(result))
+		result = strip_buffer(of, own.indices, own.count, options, out);
+	if (SUCCEEDED(result) && lengths && SUCCEEDED(result = D3DXCreateBuffer(own.strips * sizeof *own.lengths, lengths)))
+		memcpy(ID3DXBuffer_GetBufferPointer(*lengths), own.lengths, own.strips * sizeof *own.lengths);
+	if (SUCCEEDED(result) && count)
+		*count = own.count;
+	if (SUCCEEDED(result) && strips)
+		*strips = own.strips;
+	FREE(own.indices);
+	FREE(own.lengths);
+	return result;
+}
+
+/* One strip of all: triangles without a surface lead from each to the next, an even number of them so that its faces keep their side. */
+HRESULT WINAPI D3DXConvertMeshSubsetToSingleStrip(ID3DXBaseMesh *of, DWORD attribute, DWORD options, IDirect3DIndexBuffer9 **out, DWORD *count)
+{
+	strip_list own;
+	DWORD total = 0;
+	if (!of || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	HRESULT result = make_strips(of, attribute, &own);
+	DWORD *const whole = SUCCEEDED(result) ? ALLOC((own.count + own.strips * 3 + 1) * sizeof *whole) : NULL;
+	if (SUCCEEDED(result) && !whole)
+		result = E_OUTOFMEMORY;
+	const DWORD *from = own.indices;
+	for (DWORD strip = 0; SUCCEEDED(result) && strip < own.strips; ++strip) {
+		const DWORD length = own.lengths[strip] + 2;
+		if (total) {
+			whole[total] = whole[total - 1];
+			++total;
+			whole[total++] = *from;
+			if (total % 2)
+				whole[total++] = *from;
+		}
+		memcpy(whole + total, from, length * sizeof *from);
+		total += length;
+		from += length;
+	}
+	if (SUCCEEDED(result))
+		result = strip_buffer(of, whole, total, options, out);
+	if (SUCCEEDED(result) && count)
+		*count = total;
+	FREE(whole);
+	FREE(own.indices);
+	FREE(own.lengths);
+	return result;
+}
