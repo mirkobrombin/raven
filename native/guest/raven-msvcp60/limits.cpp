@@ -154,3 +154,78 @@ EXPORT long double __cdecl _LCosh(long double value, long double factor) { retur
 EXPORT long double __cdecl _LSinh(long double value, long double factor) { return _Sinh(value, factor); }
 EXPORT float __cdecl _FCosh(float value, float factor) { return float(_Cosh(value, factor)); }
 EXPORT float __cdecl _FSinh(float value, float factor) { return float(_Sinh(value, factor)); }
+
+EXPORT double __cdecl _Poly(double at, const double *factors, int power)
+{
+	double sum = *factors;
+	while (--power >= 0)
+		sum = sum * at + *++factors;
+	return sum;
+}
+EXPORT long double __cdecl _LPoly(long double at, const long double *factors, int power)
+{
+	return _Poly(at, reinterpret_cast<const double *>(factors), power);
+}
+
+/* A number out of its text, times a power of ten. */
+EXPORT double __cdecl _Stod(const char *text, char **end, long power)
+{
+	const double value = strtod(text, end);
+	return power ? value * pow(10, power) : value;
+}
+EXPORT float __cdecl _Stof(const char *text, char **end, long power) { return float(_Stod(text, end, power)); }
+EXPORT long double __cdecl _Stold(const char *text, char **end, long power) { return _Stod(text, end, power); }
+
+}
+
+namespace std {
+
+struct EXPORT _Num_base {
+	_Num_base &operator=(const _Num_base &) = default;
+	_Num_base &operator=(_Num_base &&) = default;
+};
+struct EXPORT _Num_int_base : public _Num_base {
+	_Num_int_base &operator=(const _Num_int_base &) = default;
+	_Num_int_base &operator=(_Num_int_base &&) = default;
+};
+struct EXPORT _Num_float_base : public _Num_base {
+	_Num_float_base &operator=(const _Num_float_base &) = default;
+	_Num_float_base &operator=(_Num_float_base &&) = default;
+};
+
+template <class N>
+class numeric_limits {};
+
+#define LIMITS(N, base, least, most, step, rounding, huge, none, signals, tiny) \
+	template <> \
+	class EXPORT numeric_limits<N> : public base { \
+	public: \
+		numeric_limits &operator=(const numeric_limits &) = default; \
+		numeric_limits &operator=(numeric_limits &&) = default; \
+		static N __cdecl min() { return least; } \
+		static N __cdecl max() { return most; } \
+		static N __cdecl epsilon() { return step; } \
+		static N __cdecl round_error() { return rounding; } \
+		static N __cdecl denorm_min() { return tiny; } \
+		static N __cdecl infinity() { return huge; } \
+		static N __cdecl quiet_NaN() { return none; } \
+		static N __cdecl signaling_NaN() { return signals; } \
+	};
+#define WHOLE(N, least, most) LIMITS(N, _Num_int_base, static_cast<N>(least), static_cast<N>(most), 0, 0, 0, 0, 0, static_cast<N>(least))
+WHOLE(char, -128, 127)
+WHOLE(wchar_t, 0, 0xffff)
+WHOLE(bool, false, true)
+WHOLE(signed char, -128, 127)
+WHOLE(unsigned char, 0, 255)
+WHOLE(short, -32768, 32767)
+WHOLE(int, -0x7fffffff - 1, 0x7fffffff)
+WHOLE(unsigned int, 0, 0xffffffff)
+WHOLE(long, -0x7fffffffL - 1, 0x7fffffffL)
+WHOLE(unsigned long, 0, 0xffffffffUL)
+LIMITS(float, _Num_float_base, 1.175494351e-38F, 3.402823466e+38F, 1.192092896e-07F, 0.5F, _FInf.value, _FNan.value, _FSnan.value, _FDenorm.value)
+LIMITS(double, _Num_float_base, 2.2250738585072014e-308, 1.7976931348623158e+308, 2.2204460492503131e-16, 0.5, _Inf.value, _Nan.value, _Snan.value,
+	_Denorm.value)
+LIMITS(long double, _Num_float_base, 2.2250738585072014e-308, 1.7976931348623158e+308, 2.2204460492503131e-16, 0.5, _LInf.value, _LNan.value,
+	_LSnan.value, _LDenorm.value)
+
+}
