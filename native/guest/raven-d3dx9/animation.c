@@ -259,3 +259,95 @@ static event *event_of(ID3DXAnimationController *iface, D3DXEVENTHANDLE handle)
 	const UINT index = (handle & 0xffff) - 1;
 	return handle && index < self->most_events && self->events[index].handle == handle ? &self->events[index] : NULL;
 }
+
+static D3DXEVENTHANDLE add_event(ID3DXAnimationController *iface, const D3DXEVENT_DESC *desc, float to)
+{
+	controller *const self = SELF(iface);
+	if (desc->Track != NOTHING && desc->Track >= self->most_tracks)
+		return 0;
+	for (UINT index = 0; index < self->most_events; ++index) {
+		event *const own = &self->events[index];
+		if (own->handle)
+			continue;
+		*own = (event){.desc = *desc, .to = to};
+		/* What the place was used for before does not name the new event. */
+		self->generation = (self->generation + 1) & 0x7fff;
+		own->handle = self->generation << 16 | (index + 1);
+		return own->handle;
+	}
+	return 0;
+}
+
+static D3DXEVENTHANDLE WINAPI controller_key_speed(ID3DXAnimationController *iface, UINT index, float speed, double start, double duration,
+	D3DXTRANSITION_TYPE transition)
+{
+	const D3DXEVENT_DESC desc = {.Type = D3DXEVENT_TRACKSPEED, .Track = index, .StartTime = start, .Duration = duration, .Transition = transition, .Speed = speed};
+	return index == NOTHING ? 0 : add_event(iface, &desc, speed);
+}
+
+static D3DXEVENTHANDLE WINAPI controller_key_weight(ID3DXAnimationController *iface, UINT index, float weight, double start, double duration,
+	D3DXTRANSITION_TYPE transition)
+{
+	const D3DXEVENT_DESC desc = {.Type = D3DXEVENT_TRACKWEIGHT, .Track = index, .StartTime = start, .Duration = duration, .Transition = transition, .Weight = weight};
+	return index == NOTHING ? 0 : add_event(iface, &desc, weight);
+}
+
+static D3DXEVENTHANDLE WINAPI controller_key_position(ID3DXAnimationController *iface, UINT index, double position, double start)
+{
+	const D3DXEVENT_DESC desc = {.Type = D3DXEVENT_TRACKPOSITION, .Track = index, .StartTime = start, .Position = position};
+	return index == NOTHING ? 0 : add_event(iface, &desc, 0);
+}
+
+static D3DXEVENTHANDLE WINAPI controller_key_enable(ID3DXAnimationController *iface, UINT index, BOOL enable, double start)
+{
+	const D3DXEVENT_DESC desc = {.Type = D3DXEVENT_TRACKENABLE, .Track = index, .StartTime = start, .Enable = enable};
+	return index == NOTHING ? 0 : add_event(iface, &desc, 0);
+}
+
+static D3DXEVENTHANDLE WINAPI controller_key_blend(ID3DXAnimationController *iface, float blend, double start, double duration,
+	D3DXTRANSITION_TYPE transition)
+{
+	const D3DXEVENT_DESC desc = {.Type = D3DXEVENT_PRIORITYBLEND, .Track = NOTHING, .StartTime = start, .Duration = duration, .Transition = transition,
+		.Weight = blend};
+	return add_event(iface, &desc, blend);
+}
+
+static HRESULT WINAPI controller_unkey(ID3DXAnimationController *iface, D3DXEVENTHANDLE handle)
+{
+	event *const own = event_of(iface, handle);
+	if (!own)
+		return D3DERR_INVALIDCALL;
+	own->handle = 0;
+	return D3D_OK;
+}
+
+static void drop_events(controller *self, UINT index)
+{
+	for (UINT at = 0; at < self->most_events; ++at)
+		if (self->events[at].desc.Track == index)
+			self->events[at].handle = 0;
+}
+
+static HRESULT WINAPI controller_unkey_track(ID3DXAnimationController *iface, UINT index)
+{
+	if (!track_of(iface, index))
+		return D3DERR_INVALIDCALL;
+	drop_events(SELF(iface), index);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_unkey_blends(ID3DXAnimationController *iface)
+{
+	drop_events(SELF(iface), NOTHING);
+	return D3D_OK;
+}
+
+static event *running(controller *self, UINT index, D3DXEVENT_TYPE type)
+{
+	for (UINT at = 0; at < self->most_events; ++at) {
+		event *const own = &self->events[at];
+		if (own->handle && own->begun && own->desc.Track == index && own->desc.Type == type)
+			return own;
+	}
+	return NULL;
+}
