@@ -468,3 +468,87 @@ static HRESULT WINAPI task_get_account(ITask *face, LPWSTR *out)
 		return E_INVALIDARG;
 	return self->account ? copy_text(self->account, out) : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
 }
+
+/* The marks around a name are not kept. */
+static HRESULT WINAPI task_set_application(ITask *face, LPCWSTR name)
+{
+	WCHAR **const kept = task_of(face)->texts + TEXT_APPLICATION;
+	if (!name)
+		return E_INVALIDARG;
+	const BOOL marked = *name == '"';
+	const HRESULT status = set_text(task_of(face), kept, name + marked);
+	const int size = SUCCEEDED(status) ? lstrlenW(*kept) : 0;
+	if (marked && size && (*kept)[size - 1] == '"')
+		(*kept)[size - 1] = 0;
+	return status;
+}
+static HRESULT WINAPI task_get_application(ITask *face, LPWSTR *out) { return get_text(task_of(face)->texts[TEXT_APPLICATION], out); }
+static HRESULT WINAPI task_set_parameters(ITask *face, LPCWSTR text) { return text ? set_text(task_of(face), task_of(face)->texts + TEXT_PARAMETERS, text) : E_INVALIDARG; }
+static HRESULT WINAPI task_get_parameters(ITask *face, LPWSTR *out) { return get_text(task_of(face)->texts[TEXT_PARAMETERS], out); }
+static HRESULT WINAPI task_set_folder(ITask *face, LPCWSTR text) { return text ? set_text(task_of(face), task_of(face)->texts + TEXT_FOLDER, text) : E_INVALIDARG; }
+static HRESULT WINAPI task_get_folder(ITask *face, LPWSTR *out) { return get_text(task_of(face)->texts[TEXT_FOLDER], out); }
+
+static HRESULT WINAPI task_set_priority(ITask *face, DWORD priority)
+{
+	if (priority != NORMAL_PRIORITY_CLASS && priority != IDLE_PRIORITY_CLASS && priority != HIGH_PRIORITY_CLASS && priority != REALTIME_PRIORITY_CLASS)
+		return E_INVALIDARG;
+	return set_number(task_of(face), &task_of(face)->priority, priority);
+}
+static HRESULT WINAPI task_get_priority(ITask *face, DWORD *out) { return get_number(task_of(face)->priority, out); }
+static HRESULT WINAPI task_set_task_flags(ITask *face, DWORD flags) { return set_number(task_of(face), &task_of(face)->task_flags, flags & KNOWN_FLAGS); }
+static HRESULT WINAPI task_get_task_flags(ITask *face, DWORD *out) { return get_number(task_of(face)->task_flags, out); }
+static HRESULT WINAPI task_set_longest(ITask *face, DWORD ms) { return set_number(task_of(face), &task_of(face)->longest, ms); }
+static HRESULT WINAPI task_get_longest(ITask *face, DWORD *out) { return get_number(task_of(face)->longest, out); }
+
+static ITaskVtbl task_calls = {task_query, task_add, task_release, task_create_trigger, task_delete_trigger, task_trigger_count, task_trigger, task_trigger_text, task_run_times, task_next_run,
+	task_set_idle, task_get_idle, task_run, task_terminate, task_edit, task_last_run, task_get_status, task_exit_code, task_set_comment, task_get_comment, task_set_creator, task_get_creator,
+	task_set_data, task_get_data, task_set_retries, task_get_retries, task_set_retry_interval, task_get_retry_interval, task_set_flags, task_get_flags, task_set_account, task_get_account,
+	task_set_application, task_get_application, task_set_parameters, task_get_parameters, task_set_folder, task_get_folder, task_set_priority, task_get_priority, task_set_task_flags,
+	task_get_task_flags, task_set_longest, task_get_longest};
+
+/* ---- the file of a task ---- */
+
+static task *task_of_file(IPersistFile *face) { return CONTAINING_RECORD(face, task, IPersistFile_iface); }
+static HRESULT WINAPI file_query(IPersistFile *face, REFIID iid, void **out) { return ITask_QueryInterface(&task_of_file(face)->ITask_iface, iid, out); }
+static ULONG WINAPI file_add(IPersistFile *face) { return ITask_AddRef(&task_of_file(face)->ITask_iface); }
+static ULONG WINAPI file_release(IPersistFile *face) { return ITask_Release(&task_of_file(face)->ITask_iface); }
+
+static HRESULT WINAPI file_class(IPersistFile *face, CLSID *out)
+{
+	*out = task_class;
+	return S_OK;
+}
+static HRESULT WINAPI file_changed(IPersistFile *face) { return task_of_file(face)->changed ? S_OK : S_FALSE; }
+static HRESULT WINAPI file_load(IPersistFile *face, LPCOLESTR path, DWORD mode) { return path ? read_task(task_of_file(face), path) : E_INVALIDARG; }
+
+static HRESULT WINAPI file_save(IPersistFile *face, LPCOLESTR path, BOOL remember)
+{
+	task *const self = task_of_file(face);
+	if (!path)
+		return *self->path ? write_task(self, self->path, TRUE) : E_INVALIDARG;
+	const BOOL changed = self->changed;
+	const HRESULT status = write_task(self, path, FALSE);
+	if (SUCCEEDED(status) && remember)
+		lstrcpynW(self->path, path, MAX_PATH);
+	else
+		self->changed = changed;
+	return status;
+}
+static HRESULT WINAPI file_saved(IPersistFile *face, LPCOLESTR path) { return S_OK; }
+static HRESULT WINAPI file_current(IPersistFile *face, LPOLESTR *out)
+{
+	const task *const self = task_of_file(face);
+	if (!out)
+		return E_INVALIDARG;
+	const HRESULT status = copy_text(*self->path ? self->path : L"*.job", out);
+	return SUCCEEDED(status) && !*self->path ? S_FALSE : status;
+}
+static IPersistFileVtbl file_calls = {file_query, file_add, file_release, file_class, file_changed, file_load, file_save, file_saved, file_current};
+
+/* The pages by which a user would change a task are not drawn. */
+static task *task_of_pages(IProvideTaskPage *face) { return CONTAINING_RECORD(face, task, IProvideTaskPage_iface); }
+static HRESULT WINAPI pages_query(IProvideTaskPage *face, REFIID iid, void **out) { return ITask_QueryInterface(&task_of_pages(face)->ITask_iface, iid, out); }
+static ULONG WINAPI pages_add(IProvideTaskPage *face) { return ITask_AddRef(&task_of_pages(face)->ITask_iface); }
+static ULONG WINAPI pages_release(IProvideTaskPage *face) { return ITask_Release(&task_of_pages(face)->ITask_iface); }
+static HRESULT WINAPI pages_page(IProvideTaskPage *face, TASKPAGE which, BOOL persist, HPROPSHEETPAGE *out) { return E_NOTIMPL; }
+static IProvideTaskPageVtbl pages_calls = {pages_query, pages_add, pages_release, pages_page};
