@@ -187,3 +187,28 @@ static const void *const security_methods[] = {BASE, security_get_ImpersonationL
 	security_put_AuthenticationLevel, security_get_Privileges};
 static const member security_members[] = {{L"ImpersonationLevel", 7, GET, "", 'l', 0, 1}, {L"ImpersonationLevel", 8, PUT, "l", 0, 0, 1},
 	{L"AuthenticationLevel", 9, GET, "", 'l', 0, 2}, {L"AuthenticationLevel", 10, PUT, "l", 0, 0, 2}, {L"Privileges", 11, GET, "", 'u', 0, 3}};
+
+static void security_end(thing *face)
+{
+	security *const self = (security *)face;
+	if (self->held)
+		thing_Release(self->held);
+}
+
+static const thing_kind security_kind = KIND(SWbemSecurity, security_members, security_end, NULL, NULL);
+
+HRESULT security_of(IDispatch **kept, void *out)
+{
+	*(void **)out = NULL;
+	if (!*kept) {
+		security *const made = thing_new(sizeof *made, security_methods, &security_kind);
+		if (!made)
+			return E_OUTOFMEMORY;
+		made->impersonation = wbemImpersonationLevelImpersonate;
+		made->authentication = wbemAuthenticationLevelPktPrivacy;
+		*kept = (IDispatch *)made;
+	}
+	*(IDispatch **)out = *kept;
+	IDispatch_AddRef(*kept);
+	return S_OK;
+}
