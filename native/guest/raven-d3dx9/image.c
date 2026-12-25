@@ -419,3 +419,48 @@ static const struct {
 	{&GUID_WICPixelFormat32bppBGRA, D3DFMT_A8R8G8B8, 32},
 	{&GUID_WICPixelFormat64bppRGBA, D3DFMT_A16B16G16R16, 64},
 };
+
+IWICImagingFactory *image_codecs(void)
+{
+	/* No thread needs COM for this library: the codecs' own function makes their factory. */
+	typedef HRESULT (WINAPI *create)(UINT version, IWICImagingFactory **out);
+	static IWICImagingFactory *kept;
+	if (!kept) {
+		const HMODULE library = LoadLibraryW(L"windowscodecs.dll");
+		const create make = library ? (create)(void *)GetProcAddress(library, "WICCreateImagingFactory_Proxy") : NULL;
+		IWICImagingFactory *made = NULL;
+		if (!make || FAILED(make(WINCODEC_SDK_VERSION, &made)))
+			return NULL;
+		if (InterlockedCompareExchangePointer((void **)&kept, made, NULL))
+			IWICImagingFactory_Release(made);
+	}
+	return kept;
+}
+
+static void take_palette(IWICImagingFactory *factory, IWICBitmapFrameDecode *frame, image_file *out)
+{
+	IWICPalette *palette = NULL;
+	WICColor colors[256];
+	UINT count = 0;
+	if (SUCCEEDED(IWICImagingFactory_CreatePalette(factory, &palette)) && SUCCEEDED(IWICBitmapFrameDecode_CopyPalette(frame, palette)) &&
+		SUCCEEDED(IWICPalette_GetColors(palette, 256, colors, &count)))
+		for (UINT index = 0; index < count; ++index) {
+			out->palette[index].peRed = (BYTE)(colors[index] >> 16);
+			out->palette[index].peGreen = (BYTE)(colors[index] >> 8);
+			out->palette[index].peBlue = (BYTE)colors[index];
+			out->palette[index].peFlags = (BYTE)(colors[index] >> 24);
+		}
+	if (palette)
+		IWICPalette_Release(palette);
+	out->indexed = TRUE;
+}
+
+/* Rows of less than eight bits a pixel, spread out from their ends. */
+static void spread_bits(image_file *out, UINT bits)
+{
+	for (UINT y = 0; bits < 8 && y < out->info.Height; ++y) {
+		BYTE *const row = out->made + (size_t)y * out->row_pitch;
+		for (UINT x = out->info.Width; x--;)
+			row[x] = row[x * bits / 8] >> (8 - bits - x * bits % 8) & ((1 << bits) - 1);
+	}
+}
