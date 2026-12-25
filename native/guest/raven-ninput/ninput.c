@@ -144,6 +144,15 @@ EXPORT HRESULT WINAPI GetInteractionConfigurationInteractionContext(HINTERACTION
 	return done(self, S_OK);
 }
 
+/* The point one finger turns things around. No manipulation here rotates, so there is nothing to keep it for. */
+EXPORT HRESULT WINAPI SetPivotInteractionContext(HINTERACTIONCONTEXT handle, FLOAT x, FLOAT y, FLOAT radius)
+{
+	struct context *self = open_context(handle);
+	if (!self)
+		return E_HANDLE;
+	return done(self, radius < 0 ? E_INVALIDARG : S_OK);
+}
+
 static UINT32 *property(struct context *self, INTERACTION_CONTEXT_PROPERTY which)
 {
 	switch (which) {
