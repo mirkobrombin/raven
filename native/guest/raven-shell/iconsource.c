@@ -182,3 +182,68 @@ static HRESULT set_icon(icon_source *self, UINT which, const WCHAR *file, int in
 	self->icons[which].index = index;
 	return S_OK;
 }
+
+static HRESULT WINAPI setup_normal(IDefaultExtractIconInit *face, LPCWSTR file, int index) { return set_icon(FROM_SETUP(face), NORMAL_ICON, file, index); }
+static HRESULT WINAPI setup_open(IDefaultExtractIconInit *face, LPCWSTR file, int index) { return set_icon(FROM_SETUP(face), OPEN_ICON, file, index); }
+static HRESULT WINAPI setup_shortcut(IDefaultExtractIconInit *face, LPCWSTR file, int index) { return set_icon(FROM_SETUP(face), SHORTCUT_ICON, file, index); }
+static HRESULT WINAPI setup_default(IDefaultExtractIconInit *face, LPCWSTR file, int index) { return set_icon(FROM_SETUP(face), DEFAULT_ICON, file, index); }
+
+static const IDefaultExtractIconInitVtbl setup_table = {setup_query, setup_reference, setup_release, setup_flags, setup_key, setup_normal, setup_open,
+	setup_shortcut, setup_default};
+
+static icon_source *make_source(void)
+{
+	icon_source *const self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (self) {
+		self->wide.lpVtbl = (wide_icon_table *)&wide_table;
+		self->narrow.lpVtbl = (narrow_icon_table *)&narrow_table;
+		self->setup.lpVtbl = (IDefaultExtractIconInitVtbl *)&setup_table;
+		self->references = 1;
+	}
+	return self;
+}
+
+HRESULT WINAPI SHCreateDefaultExtractIcon(REFIID iid, void **out)
+{
+	icon_source *const self = make_source();
+	if (!self)
+		return E_OUTOFMEMORY;
+	const HRESULT status = wide_query(&self->wide, iid, out);
+	wide_release(&self->wide);
+	return status;
+}
+
+/* A program and an icon show their own; any other file the icon of its class, where %1 stands for the file. */
+HRESULT raven_path_icon(const WCHAR *path, REFIID iid, void **out)
+{
+	icon_source *const self = make_source();
+	const DWORD attributes = GetFileAttributesW(path);
+	const WCHAR *extension = NULL;
+	WCHAR text[MAX_PATH];
+	DWORD room = MAX_PATH;
+	IQueryAssociations *class;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+	self->flags = GIL_PERCLASS;
+	for (const WCHAR *at = file_part(path); *at; ++at)
+		if (*at == L'.')
+			extension = at;
+	if (!self->directory && extension && (!lstrcmpiW(extension, L".exe") || !lstrcmpiW(extension, L".ico"))) {
+		self->flags = GIL_PERINSTANCE;
+		if (shell_icons(path, -1, NULL, NULL, 0))
+			set_icon(self, NORMAL_ICON, path, 0);
+	} else if (SUCCEEDED(raven_association(&IID_IQueryAssociations, (void **)&class))) {
+		if (SUCCEEDED(class->lpVtbl->Init(class, 0, self->directory ? L"Folder" : path, NULL, NULL)) &&
+			SUCCEEDED(class->lpVtbl->GetString(class, 0, ASSOCSTR_DEFAULTICON, NULL, text, &room))) {
+			if (!lstrcmpW(text, L"%1"))
+				set_icon(self, NORMAL_ICON, path, 0);
+			else
+				icon_text(text, self->icons[NORMAL_ICON].file, MAX_PATH, &self->icons[NORMAL_ICON].index);
+		}
+		class->lpVtbl->Release(class);
+	}
+	const HRESULT status = wide_query(&self->wide, iid, out);
+	wide_release(&self->wide);
+	return status;
+}
