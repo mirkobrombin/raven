@@ -186,3 +186,100 @@ static HRESULT WINAPI starter_Uninitialize(IDBInitialize *face)
 }
 
 static IDBInitializeVtbl starter_methods = {starter_QueryInterface, starter_AddRef, starter_Release, starter_Initialize, starter_Uninitialize};
+
+/* what the driver says about itself */
+
+static LONG translate_case(SQLUINTEGER value)
+{
+	return value == SQL_IC_UPPER ? DBPROPVAL_IC_UPPER : value == SQL_IC_LOWER ? DBPROPVAL_IC_LOWER : value == SQL_IC_SENSITIVE ? DBPROPVAL_IC_SENSITIVE :
+		DBPROPVAL_IC_MIXED;
+}
+
+static LONG translate_number(DBPROPID id, SQLUINTEGER value)
+{
+	switch (id) {
+	case DBPROP_IDENTIFIERCASE: case DBPROP_QUOTEDIDENTIFIERCASE:
+		return translate_case(value);
+	case DBPROP_SUPPORTEDTXNDDL:
+		return value == SQL_TC_DML ? DBPROPVAL_TC_DML : value == SQL_TC_DDL_COMMIT ? DBPROPVAL_TC_DDL_COMMIT : value == SQL_TC_DDL_IGNORE ?
+			DBPROPVAL_TC_DDL_IGNORE : value == SQL_TC_ALL ? DBPROPVAL_TC_ALL : DBPROPVAL_TC_NONE;
+	case DBPROP_SUPPORTEDTXNISOLEVELS:
+		return (value & SQL_TXN_READ_UNCOMMITTED ? DBPROPVAL_TI_READUNCOMMITTED : 0) | (value & SQL_TXN_READ_COMMITTED ? DBPROPVAL_TI_READCOMMITTED : 0) |
+			(value & SQL_TXN_REPEATABLE_READ ? DBPROPVAL_TI_REPEATABLEREAD : 0) | (value & SQL_TXN_SERIALIZABLE ? DBPROPVAL_TI_SERIALIZABLE : 0);
+	case DBPROP_CONCATNULLBEHAVIOR:
+		return value == SQL_CB_NULL ? DBPROPVAL_CB_NULL : DBPROPVAL_CB_NON_NULL;
+	case DBPROP_NULLCOLLATION:
+		return value == SQL_NC_HIGH ? DBPROPVAL_NC_HIGH : value == SQL_NC_LOW ? DBPROPVAL_NC_LOW : value == SQL_NC_START ? DBPROPVAL_NC_START :
+			DBPROPVAL_NC_END;
+	case DBPROP_GROUPBY:
+		return value <= SQL_GB_NO_RELATION ? 1 << value : DBPROPVAL_GB_COLLATE;
+	case DBPROP_CATALOGLOCATION:
+		return value == SQL_CL_END ? 2 : 1;
+	}
+	return (LONG)value;
+}
+
+static BOOL read_driver(void *owner, const property *which, VARIANT *out)
+{
+	static const struct {
+		DBPROPID id;
+		SQLUSMALLINT info;
+		BOOL small;
+	} infos[] = {
+		{DBPROP_DATASOURCENAME, SQL_DATA_SOURCE_NAME, FALSE}, {DBPROP_DBMSNAME, SQL_DBMS_NAME, FALSE}, {DBPROP_DBMSVER, SQL_DBMS_VER, FALSE},
+		{DBPROP_SERVERNAME, SQL_SERVER_NAME, FALSE}, {DBPROP_USERNAME, SQL_USER_NAME, FALSE}, {DBPROP_CATALOGTERM, SQL_CATALOG_TERM, FALSE},
+		{DBPROP_SCHEMATERM, SQL_SCHEMA_TERM, FALSE}, {DBPROP_TABLETERM, SQL_TABLE_TERM, FALSE}, {DBPROP_PROCEDURETERM, SQL_PROCEDURE_TERM, FALSE},
+		{DBPROP_DATASOURCEREADONLY, SQL_DATA_SOURCE_READ_ONLY, FALSE}, {DBPROP_ORDERBYCOLUMNSINSELECT, SQL_ORDER_BY_COLUMNS_IN_SELECT, FALSE},
+		{DBPROP_ACTIVESESSIONS, SQL_MAX_DRIVER_CONNECTIONS, TRUE}, {DBPROP_IDENTIFIERCASE, SQL_IDENTIFIER_CASE, TRUE},
+		{DBPROP_QUOTEDIDENTIFIERCASE, SQL_QUOTED_IDENTIFIER_CASE, TRUE}, {DBPROP_SUPPORTEDTXNDDL, SQL_TXN_CAPABLE, TRUE},
+		{DBPROP_SUPPORTEDTXNISOLEVELS, SQL_TXN_ISOLATION_OPTION, FALSE}, {DBPROP_CONCATNULLBEHAVIOR, SQL_CONCAT_NULL_BEHAVIOR, TRUE},
+		{DBPROP_NULLCOLLATION, SQL_NULL_COLLATION, TRUE}, {DBPROP_GROUPBY, SQL_GROUP_BY, TRUE}, {DBPROP_MAXROWSIZE, SQL_MAX_ROW_SIZE, FALSE},
+		{DBPROP_MAXTABLESINSELECT, SQL_MAX_TABLES_IN_SELECT, TRUE}, {DBPROP_CATALOGLOCATION, SQL_CATALOG_LOCATION, TRUE},
+		{DBPROP_CATALOGUSAGE, SQL_CATALOG_USAGE, FALSE}, {DBPROP_SCHEMAUSAGE, SQL_SCHEMA_USAGE, FALSE}, {DBPROP_SUBQUERIES, SQL_SUBQUERIES, FALSE},
+	};
+	source *const self = owner;
+	SQLWCHAR text[256] = {0};
+	SQLSMALLINT length;
+	int index;
+	if (!self->connected)
+		return FALSE;
+	if (which->id == DBPROP_CURRENTCATALOG) {
+		SQLINTEGER bytes = 0;
+		if (!SQL_SUCCEEDED(SQLGetConnectAttrW(self->connection, SQL_ATTR_CURRENT_CATALOG, text, sizeof text, &bytes)))
+			return FALSE;
+		V_VT(out) = VT_BSTR;
+		V_BSTR(out) = SysAllocString(text);
+		return TRUE;
+	}
+	for (index = 0; index < (int)ARRAYSIZE(infos); ++index) {
+		SQLUINTEGER value = 0;
+		if (infos[index].id != which->id || !IsEqualGUID(which->set, &DBPROPSET_DATASOURCEINFO))
+			continue;
+		if (which->type == VT_I4) {
+			if (!SQL_SUCCEEDED(SQLGetInfoW(self->connection, infos[index].info, &value, sizeof value, &length)))
+				return FALSE;
+			V_VT(out) = VT_I4;
+			V_I4(out) = translate_number(which->id, infos[index].small ? value & 0xffff : value);
+			return TRUE;
+		}
+		if (!SQL_SUCCEEDED(SQLGetInfoW(self->connection, infos[index].info, text, sizeof text, &length)))
+			return FALSE;
+		V_VT(out) = which->type;
+		if (which->type == VT_BOOL)
+			V_BOOL(out) = *text == 'Y' ? VARIANT_TRUE : VARIANT_FALSE;
+		else
+			V_BSTR(out) = SysAllocString(text);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/* Before there is a connection only its own properties are there. */
+static const DBPROPIDSET first_set = {NULL, 0, {0xc8b522bc, 0x5cf3, 0x11ce, {0xad, 0xe5, 0x00, 0xaa, 0x00, 0x44, 0x77, 0x3d}}};
+
+static HRESULT WINAPI properties_GetProperties(IDBProperties *face, ULONG count, const DBPROPIDSET *sets, ULONG *out_count, DBPROPSET **out)
+{
+	source *const self = CONTAINING_RECORD(face, source, properties);
+	const BOOL early = !count && !self->connected;
+	return bag_get(&self->values, early ? 1 : count, early ? &first_set : sets, out_count, out, read_driver, self);
+}
