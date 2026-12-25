@@ -502,3 +502,94 @@ static void put_stream(text *to, const stream *self)
 }
 
 static void describe(file *self, AVIFILEINFOW *info);
+
+static void put_headers(text *to, file *self)
+{
+	AVIFILEINFOW info;
+	DWORD header[14] = {0}, list;
+	const stream *video = NULL;
+	describe(self, &info);
+	for (UINT index = 0; index < self->count && !video; ++index)
+		if (self->streams[index]->info.fccType == streamtypeVIDEO)
+			video = self->streams[index];
+	header[0] = video ? MulDiv(1000000, video->info.dwScale, video->info.dwRate) : self->frame_time;
+	header[1] = info.dwMaxBytesPerSec;
+	header[3] = (self->flags & ~(DWORD)AVIF_MUSTUSEINDEX) | AVIF_HASINDEX;
+	header[4] = video ? video->samples : self->count ? self->streams[0]->samples : 0;
+	header[6] = self->count;
+	header[7] = info.dwSuggestedBufferSize;
+	header[8] = info.dwWidth;
+	header[9] = info.dwHeight;
+	open_list(to, FOURCC_RIFF, formtypeAVI);
+	list = open_list(to, FOURCC_LIST, listtypeAVIHEADER);
+	chunk(to, ckidAVIMAINHDR, header, sizeof header);
+	for (UINT index = 0; index < self->count; ++index)
+		put_stream(to, self->streams[index]);
+	for (UINT index = 0; index < self->extra.count; ++index)
+		chunk(to, self->extra.items[index].id, self->extra.items[index].bytes, self->extra.items[index].size);
+	close_list(to, list);
+}
+
+static DWORD chunk_id(const stream *self)
+{
+	UINT number = 0;
+	WORD kind = MAKEWORD('w', 'b');
+	while (self->owner->streams[number] != self)
+		++number;
+	if (self->info.fccType == streamtypeVIDEO)
+		kind = self->format && ((const BITMAPINFOHEADER *)self->format)->biCompression == BI_RGB ? MAKEWORD('d', 'b') : MAKEWORD('d', 'c');
+	else if (self->info.fccType == streamtypeTEXT)
+		kind = MAKEWORD('t', 'x');
+	return MAKELONG(MAKEWORD('0' + number / 10, '0' + number % 10), kind);
+}
+
+/* The entries of all streams in the order of their chunks. */
+static void put_index(text *to, file *self)
+{
+	UINT next[STREAMS] = {0};
+	const ULONGLONG base = self->data + CHUNK;
+	const DWORD head[2] = {ckidAVINEWINDEX, 0}, at = append(to, head, sizeof head);
+	for (;;) {
+		struct _avioldindex_entry item;
+		const entry *best = NULL;
+		UINT which = 0;
+		for (UINT index = 0; index < self->count; ++index) {
+			const stream *const one = self->streams[index];
+			if (next[index] < one->count && (!best || one->entries[next[index]].offset < best->offset)) {
+				best = &one->entries[next[index]];
+				which = index;
+			}
+		}
+		if (!best)
+			break;
+		++next[which];
+		item.dwChunkId = chunk_id(self->streams[which]);
+		item.dwFlags = best->flags;
+		item.dwOffset = (DWORD)(best->offset - CHUNK - base);
+		item.dwSize = best->size;
+		append(to, &item, sizeof item);
+	}
+	close_list(to, at);
+}
+
+/* Where the chunks begin: after the headers as they are now, with room for them to change. */
+static HRESULT begin_data(file *self)
+{
+	text headers = {0};
+	DWORD list[3] = {FOURCC_LIST, 4, listtypeAVIMOVIE};
+	if (self->data)
+		return AVIERR_OK;
+	if (self->wave) {
+		list[0] = FCC('d', 'a', 't', 'a');
+		self->data = 12 + CHUNK + self->streams[0]->format_size + (self->streams[0]->format_size & 1);
+		self->end = self->data + CHUNK;
+		return write_at(self, self->data, list, CHUNK) ? AVIERR_OK : AVIERR_FILEWRITE;
+	}
+	put_headers(&headers, self);
+	drop(headers.bytes);
+	if (headers.failed)
+		return AVIERR_MEMORY;
+	self->data = (headers.size + 12 + HEADER_STEP) / HEADER_STEP * HEADER_STEP + HEADER_STEP - 12;
+	self->end = self->data + 12;
+	return write_at(self, self->data, list, sizeof list) ? AVIERR_OK : AVIERR_FILEWRITE;
+}
