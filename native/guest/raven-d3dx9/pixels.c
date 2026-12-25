@@ -191,3 +191,101 @@ static void from_packed(const pixel_format *format, UINT value, D3DXVECTOR4 *out
 	}
 	out->w = 1;
 }
+
+/* Whole numbers of up to 32 bits a channel. */
+static void read_whole(const pixel_format *format, const BYTE *at, float channels[4])
+{
+	for (int channel = 0; channel < 4; ++channel) {
+		const UINT bits = format->bits[channel], shift = format->shifts[channel];
+		if (!bits)
+			continue;
+		const UINT value = (UINT)(bytes_at(at + shift / 8, (shift % 8 + bits + 7) / 8) >> (shift % 8) & ((1ull << bits) - 1));
+		channels[channel] = format->is_signed ? (float)((int)(value << (32 - bits)) >> (32 - bits)) : (float)value;
+	}
+}
+
+/* A row of the picture's box as colors. */
+void read_pixels(const picture *from, UINT y, UINT z, D3DXVECTOR4 *out)
+{
+	const pixel_format *const format = from->format;
+	const BYTE *const slice = from->bits + (size_t)(from->z + z) * from->slice_pitch;
+	if (format->kind == PIXEL_BLOCK) {
+		const UINT line = from->y + y;
+		const BYTE *const row = slice + (size_t)(line / 4) * from->row_pitch;
+		for (UINT x = 0; x < from->width;) {
+			D3DXVECTOR4 four[4];
+			const UINT place = from->x + x;
+			decode_block_row(format->id, row + (size_t)(place / 4) * format->bytes, line % 4, four);
+			for (UINT inside = place % 4; inside < 4 && x < from->width; ++inside, ++x)
+				out[x] = four[inside];
+		}
+		return;
+	}
+	const BYTE *const row = slice + (size_t)(from->y + y) * from->row_pitch;
+	if (format->kind == PIXEL_PAIR) {
+		const BYTE *const places = pair_places(format->id);
+		for (UINT x = 0; x < from->width; ++x) {
+			const UINT place = from->x + x;
+			const BYTE *const pair = row + (size_t)(place / 2) * 4;
+			const float own = pair[places[place % 2]] / 255.0f, one = pair[places[2]] / 255.0f, other = pair[places[3]] / 255.0f;
+			if (format->id == D3DFMT_YUY2 || format->id == D3DFMT_UYVY)
+				from_video(own, one, other, out + x);
+			else {
+				const D3DXVECTOR4 color = {one, own, other, 1};
+				out[x] = color;
+			}
+		}
+		return;
+	}
+	const BYTE *at = row + (size_t)from->x * format->bytes;
+	for (UINT x = 0; x < from->width; ++x, at += format->bytes) {
+		float channels[4] = {1, 1, 1, 1};
+		if (format->kind == PIXEL_FLOAT || format->kind == PIXEL_HALF) {
+			/* Red first, alpha last. */
+			const UINT count = format->bytes / (format->kind == PIXEL_FLOAT ? 4 : 2);
+			const float rest = format->empty ? 0 : 1;
+			float values[4] = {rest, rest, rest, 1};
+			if (format->kind == PIXEL_FLOAT)
+				memcpy(values, at, count * 4);
+			else {
+				D3DXFLOAT16 halves[4];
+				memcpy(halves, at, count * 2);
+				D3DXFloat16To32Array(values, halves, count);
+			}
+			memcpy(out + x, values, sizeof values);
+			continue;
+		}
+		if (format->kind == PIXEL_SMALL_FLOATS || format->kind == PIXEL_SHARED) {
+			from_packed(format, (UINT)bytes_at(at, 4), out + x);
+			continue;
+		}
+		if (format->empty)
+			channels[1] = channels[2] = channels[3] = 0;
+		const UINT64 pixel = format->kind == PIXEL_INTEGER ? 0 : bytes_at(at, format->bytes);
+		if (format->kind == PIXEL_INTEGER)
+			read_whole(format, at, channels);
+		else if (format->kind == PIXEL_INDEXED) {
+			const PALETTEENTRY *const entry = from->palette ? from->palette + (pixel & 255) : NULL;
+			if (entry) {
+				channels[1] = entry->peRed / 255.0f;
+				channels[2] = entry->peGreen / 255.0f;
+				channels[3] = entry->peBlue / 255.0f;
+				channels[0] = entry->peFlags / 255.0f;
+			}
+			if (format->bits[0])
+				channels[0] = channel_from(pixel, 8, 8, FALSE);
+		} else {
+			for (int channel = 0; channel < 4; ++channel)
+				if (format->bits[channel])
+					channels[channel] = channel_from(pixel, format->bits[channel], format->shifts[channel], format->is_signed >> channel & 1);
+			if (format->kind == PIXEL_GRAY)
+				channels[2] = channels[3] = channels[1];
+			else if (format->id == D3DFMT_A8)
+				channels[1] = channels[2] = channels[3] = 0;
+		}
+		out[x].x = channels[1];
+		out[x].y = channels[2];
+		out[x].z = channels[3];
+		out[x].w = channels[0];
+	}
+}
