@@ -86,3 +86,86 @@ typedef struct registers64 {
 } registers64;
 
 enum { STACK = 4, FRAME = 5 };
+
+/* The caller's registers, by the data that tells what the start of the function did, undone from the last to the first. */
+static BOOL unwind(const walker *by, DWORD64 base, function64 function, registers64 *at)
+{
+	enum { PUSH, ALLOCATE_LARGE, ALLOCATE_SMALL, SET_FRAME, SAVE, SAVE_FAR, EPILOGUE, SPARE, SAVE_XMM, SAVE_XMM_FAR, MACHINE_FRAME };
+	enum { CHAINED = 4 };
+	for (int depth = 0; depth < 32; ++depth) {
+		BYTE header[4];
+		WORD codes[256];
+		const DWORD64 start = base + function.begin;
+		if (!peek(by, base + function.unwind, header, sizeof header) || !peek(by, base + function.unwind + 4, codes, header[2] * 2U))
+			return FALSE;
+		const DWORD64 offset = depth ? ~0ULL : at->pc - start;
+		const int frame = header[3] & 15;
+		DWORD64 fixed = at->integer[STACK];
+		/* With a frame register, what is saved lies from where it was set, as the stack may have moved since. */
+		if (frame && offset >= header[1])
+			fixed = at->integer[frame] - (header[3] >> 4) * 16ULL;
+		else if (frame)
+			for (int i = 0; i < header[2]; ++i)
+				if ((codes[i] >> 8 & 15) == SET_FRAME && offset >= (codes[i] & 0xff))
+					fixed = at->integer[frame] - (header[3] >> 4) * 16ULL;
+		for (int i = 0; i < header[2];) {
+			const int operation = codes[i] >> 8 & 15, value = codes[i] >> 12, done = offset >= (codes[i] & 0xff);
+			DWORD64 *stack = &at->integer[STACK];
+			switch (operation) {
+			case PUSH:
+				if (done) {
+					if (!peek(by, *stack, &at->integer[value], 8))
+						return FALSE;
+					*stack += 8;
+				}
+				++i;
+				break;
+			case ALLOCATE_LARGE:
+				if (done)
+					*stack += value ? codes[i + 1] | (DWORD64)codes[i + 2] << 16 : codes[i + 1] * 8ULL;
+				i += value ? 3 : 2;
+				break;
+			case ALLOCATE_SMALL:
+				if (done)
+					*stack += value * 8ULL + 8;
+				++i;
+				break;
+			case SET_FRAME:
+				if (done)
+					*stack = at->integer[frame] - (header[3] >> 4) * 16ULL;
+				++i;
+				break;
+			case SAVE:
+				if (done && !peek(by, fixed + codes[i + 1] * 8ULL, &at->integer[value], 8))
+					return FALSE;
+				i += 2;
+				break;
+			case SAVE_FAR:
+				if (done && !peek(by, fixed + (codes[i + 1] | (DWORD64)codes[i + 2] << 16), &at->integer[value], 8))
+					return FALSE;
+				i += 3;
+				break;
+			case EPILOGUE: ++i; break;
+			case SPARE: i += 2; break;
+			case SAVE_XMM: i += 2; break;
+			case SAVE_XMM_FAR: i += 3; break;
+			case MACHINE_FRAME:
+				if (done) {
+					const DWORD64 place = *stack + value * 8ULL;
+					return peek(by, place, &at->pc, 8) && peek(by, place + 24, stack, 8);
+				}
+				++i;
+				break;
+			default: return FALSE;
+			}
+		}
+		if (!(header[0] >> 3 & CHAINED))
+			break;
+		if (!peek(by, base + function.unwind + 4 + ((header[2] + 1U) & ~1U) * 2, &function, sizeof function))
+			return FALSE;
+	}
+	if (!peek(by, at->integer[STACK], &at->pc, 8))
+		return FALSE;
+	at->integer[STACK] += 8;
+	return TRUE;
+}
