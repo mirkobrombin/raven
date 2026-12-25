@@ -824,21 +824,81 @@ static LRESULT CALLBACK mci_window(HWND window, UINT message, WPARAM wparam, LPA
 		return given(view, message, wparam, (const WCHAR *)lparam);
 	case MCIWNDM_OPENA: case MCIWNDM_NEWA: case MCIWNDM_SETTIMEFORMATA: case MCIWNDM_SENDSTRINGA:
 	{
-		const CREATESTRUCTW *create = (const CREATESTRUCTW *)lparam;
-		if (!(data = vf_alloc(sizeof(*data))))
-			return -1;
-		SetWindowLongPtrW(window, 0, (LONG_PTR)data);
-		if (create->lpCreateParams)
-			SendMessageW(window, creating_wide || (create->hwndParent && IsWindowUnicode(create->hwndParent)) ? MCIWNDM_OPENW : MCIWNDM_OPENA, 0, (LPARAM)create->lpCreateParams);
-		return 0;
+		WCHAR text[512];
+		const UINT same = message == MCIWNDM_OPENA ? MCIWNDM_OPENW : message + (MCIWNDM_NEWW - MCIWNDM_NEWA);
+		if (!lparam || lparam == -1)
+			return given(view, same, wparam, (const WCHAR *)lparam);
+		if (!MultiByteToWideChar(CP_ACP, 0, (const char *)lparam, -1, text, ARRAYSIZE(text)))
+			return outcome(view, MCIERR_FILE_NOT_FOUND);
+		return given(view, same, wparam, text);
 	}
-	case WM_NCDESTROY:
-		vf_free(data);
-		SetWindowLongPtrW(window, 0, 0);
-		break;
-	case MCIWNDM_OPENW:
-		return open_named(window, (const WCHAR *)lparam);
-	case MCIWNDM_OPENA:
+	case MCIWNDM_GETPOSITIONW: case MCIWNDM_GETMODEW: case MCIWNDM_GETTIMEFORMATW: case MCIWNDM_GETFILENAMEW: case MCIWNDM_GETDEVICEW: case MCIWNDM_GETERRORW: case MCIWNDM_RETURNSTRINGW:
+		return texts(view, message, wparam, (void *)lparam, TRUE);
+	case MCIWNDM_GETPOSITIONA: case MCIWNDM_GETMODEA: case MCIWNDM_GETTIMEFORMATA: case MCIWNDM_GETFILENAMEA: case MCIWNDM_GETDEVICEA: case MCIWNDM_GETERRORA: case MCIWNDM_RETURNSTRINGA:
+		return texts(view, message + (MCIWNDM_NEWW - MCIWNDM_NEWA), wparam, (void *)lparam, FALSE);
+	case MCI_PLAY: return play(view, 0, 0, 0);
+	case MCIWNDM_PLAYFROM: return play(view, MCI_FROM, (DWORD)lparam, 0);
+	case MCIWNDM_PLAYTO: return play(view, MCI_TO, 0, (DWORD)lparam);
+	case MCIWNDM_PLAYREVERSE: return play(view, MCI_DGV_PLAY_REVERSE, 0, 0);
+	case MCI_STOP: case MCI_PAUSE: case MCI_RESUME: case MCI_RECORD: case MCI_CONFIGURE:
+		return simple(view, message);
+	case MCI_SEEK: return seek(view, (LONG)lparam);
+	case MCI_STEP: return step(view, (LONG)lparam);
+	case MCI_SAVE: return save(view, (const WCHAR *)lparam);
+	case MCI_CLOSE:
+		shut(view);
+		return view->error = 0;
+	case MCIWNDM_EJECT: return eject(view);
+	case MCIWNDM_GETDEVICEID: return view->device;
+	case MCIWNDM_GETALIAS: return view->alias;
+	case MCIWNDM_GETSTART: return start_of(view);
+	case MCIWNDM_GETLENGTH: return status(view, MCI_STATUS_LENGTH, 0, 0);
+	case MCIWNDM_GETEND: return start_of(view) + status(view, MCI_STATUS_LENGTH, 0, 0);
+	case MCIWNDM_SETZOOM: return set_zoom(view, (UINT)lparam);
+	case MCIWNDM_GETZOOM: return view->zoom;
+	case MCIWNDM_SETVOLUME: return set_volume(view, (DWORD)lparam);
+	case MCIWNDM_GETVOLUME: return status(view, MCI_DGV_STATUS_VOLUME, 0, 1000);
+	case MCIWNDM_SETSPEED: return set_speed(view, (DWORD)lparam);
+	case MCIWNDM_GETSPEED: return status(view, MCI_DGV_STATUS_SPEED, 0, 1000);
+	case MCIWNDM_SETREPEAT:
+		view->repeats = lparam != 0;
+		return 0;
+	case MCIWNDM_GETREPEAT: return view->repeats;
+	case MCIWNDM_SETACTIVETIMER: case MCIWNDM_SETINACTIVETIMER: case MCIWNDM_SETTIMERS:
+		if (message != MCIWNDM_SETINACTIVETIMER)
+			view->active = (UINT)wparam;
+		if (message != MCIWNDM_SETACTIVETIMER)
+			view->inactive = message == MCIWNDM_SETTIMERS ? (UINT)lparam : (UINT)wparam;
+		if (view->device)
+			SetTimer(window, TIMER, mode_of(view) == MCI_MODE_PLAY ? view->active : view->inactive, NULL);
+		return 0;
+	case MCIWNDM_GETACTIVETIMER: return view->active;
+	case MCIWNDM_GETINACTIVETIMER: return view->inactive;
+	case MCIWNDM_REALIZE:
+	{
+		MCI_GENERIC_PARMS params = {0};
+		return outcome(view, send(view, MCI_REALIZE, wparam ? MCI_DGV_REALIZE_BKGD : MCI_DGV_REALIZE_NORM, &params));
+	}
+	case MCIWNDM_VALIDATEMEDIA:
+		set_range(view);
+		look(view);
+		return 0;
+	case MCIWNDM_CHANGESTYLES:
+		change_styles(view, (DWORD)wparam, (DWORD)lparam);
+		return 0;
+	case MCIWNDM_GETSTYLES: return styles_of(view);
+	case MCIWNDM_GET_SOURCE: return where(view, MCI_DGV_WHERE_SOURCE, (RECT *)lparam);
+	case MCIWNDM_PUT_SOURCE: return put(view, MCI_DGV_PUT_SOURCE, (const RECT *)lparam);
+	case MCIWNDM_GET_DEST: return where(view, MCI_DGV_WHERE_DESTINATION, (RECT *)lparam);
+	case MCIWNDM_PUT_DEST: return put(view, MCI_DGV_PUT_DESTINATION, (const RECT *)lparam);
+	case MCIWNDM_CAN_PLAY: return view->plays;
+	case MCIWNDM_CAN_WINDOW: return view->shows;
+	case MCIWNDM_CAN_RECORD: return view->records;
+	case MCIWNDM_CAN_SAVE: return view->saves;
+	case MCIWNDM_CAN_EJECT: return view->ejects;
+	case MCIWNDM_CAN_CONFIG: return view->configures;
+	case MCIWNDM_GETPALETTE: return status(view, MCI_DGV_STATUS_HPAL, 0, 0);
+	case MCIWNDM_SETOWNER:
 	{
 		WCHAR name[MAX_PATH];
 		if (!MultiByteToWideChar(CP_ACP, 0, (const char *)lparam, -1, name, ARRAYSIZE(name)))
