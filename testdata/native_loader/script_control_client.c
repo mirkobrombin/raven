@@ -224,3 +224,25 @@ int raven_entry(void)
 		one(control, L"Eval", L"own");
 		procedures(module);
 		const VARIANT own = text(L"own");
+		call(module, L"Run", 1, &own);
+	}
+	/* From the start. */
+	call(control, L"Reset", 0, NULL);
+	get(modules, L"Count");
+	get(control, L"State");
+	one(control, L"Eval", L"total");
+	one(control, L"Eval", L"words.Count");
+	get(control, L"Language");
+	put(control, L"Language", text(L"JScript"));
+	get(control, L"Language");
+	one(control, L"AddCode", L"function twice(n) { return n * 2; } var later = 5;");
+	one(control, L"Eval", L"twice(later)");
+	procedures(control);
+	one(control, L"Eval", L"nobody()");
+	problems(control);
+	put(control, L"Language", text(L""));
+	get(control, L"Language");
+	CoUninitialize();
+	measured_end();
+	return 0;
+}
