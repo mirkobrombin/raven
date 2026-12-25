@@ -86,3 +86,90 @@ object *object_from(IUnknown *any)
 }
 
 /* ---- members ---- */
+
+int member_index(const WCHAR *name, BOOL exact)
+{
+	int low = 0, high = MEMBER_COUNT;
+	while (low < high) {
+		const int middle = (low + high) / 2, order = CompareStringOrdinal(member_names[middle], -1, name, -1, TRUE) - CSTR_EQUAL;
+		if (!order)
+			return !exact || !lstrcmpW(member_names[middle], name) ? middle : -1;
+		if (order < 0)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return -1;
+}
+
+/* The row a class has for a member. The tables are looked through once for each class. */
+static const member *member_row(class_info *kind, int index)
+{
+	int table;
+	const member *row;
+	if (!kind->map) {
+		const member **const map = allocate(MEMBER_COUNT * sizeof *map);
+		if (!map)
+			return NULL;
+		for (table = 0; kind->members[table]; ++table)
+			for (row = kind->members[table]; row->name; ++row) {
+				const int place = member_index(row->name, FALSE);
+				if (place >= 0 && !map[place])
+					map[place] = row;
+			}
+		kind->map = map;
+	}
+	return kind->map[index];
+}
+
+static BOOL id_by_member(const object *self, int index, DISPID *id)
+{
+	int table, row;
+	for (table = 0; self->kind->faces[table]; ++table)
+		for (row = 0; row < self->kind->faces[table]->count; ++row)
+			if (self->kind->faces[table]->members[row].member == index) {
+				*id = self->kind->faces[table]->members[row].id;
+				return TRUE;
+			}
+	return FALSE;
+}
+
+static BOOL is_event(const object *self, int index)
+{
+	return self->kind->hears && !StrCmpNW(member_names[index], L"on", 2) && lstrcmpW(member_names[index], L"onLine");
+}
+
+static BOOL has_member(object *self, int index)
+{
+	DISPID id;
+	return member_row(self->kind, index) || is_event(self, index) || (self->kind->read_any && id_by_member(self, index, &id));
+}
+
+HRESULT object_read(object *self, int index, VARIANT *out)
+{
+	const member *const row = member_row(self->kind, index);
+	VariantInit(out);
+	if (self->kind->prepare)
+		self->kind->prepare(self, index);
+	if (row && row->get)
+		return row->get(self, out);
+	if (row && row->attribute)
+		return reflect_get((node *)self, row, out);
+	if (!row && self->kind->read_any)
+		return self->kind->read_any(self, member_names[index], out);
+	return is_event(self, index) ? event_get(self, member_names[index], out) : E_NOTIMPL;
+}
+
+HRESULT object_write(object *self, int index, VARIANT *value)
+{
+	const member *const row = member_row(self->kind, index);
+	if (self->kind->prepare)
+		self->kind->prepare(self, index);
+	if (row && row->put)
+		return row->put(self, value);
+	if (row && row->attribute && row->kind)
+		return reflect_put((node *)self, row, value);
+	if (!row && self->kind->write_any)
+		return self->kind->write_any(self, member_names[index], value);
+	return is_event(self, index) ? event_put(self, member_names[index], value) : E_NOTIMPL;
+}
