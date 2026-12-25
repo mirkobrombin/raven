@@ -26,17 +26,6 @@ WCHAR *appx_strdup(const WCHAR *text)
 	return copy;
 }
 
-WCHAR *appx_strdup_utf8(const char *text, int length)
-{
-	const int wide = length ? MultiByteToWideChar(CP_UTF8, 0, text, length, NULL, 0) : 0;
-	if (length && !wide)
-		return NULL;
-	WCHAR *copy = ALLOC((wide + 1) * sizeof(WCHAR));
-	if (copy && wide)
-		MultiByteToWideChar(CP_UTF8, 0, text, length, copy, wide);
-	return copy;
-}
-
 HRESULT appx_task_string(const WCHAR *text, LPWSTR *out)
 {
 	if (!out)
