@@ -186,3 +186,99 @@ static HRESULT get_markup(object *self, VARIANT *out)
 	out->bstrVal = take_string(&text);
 	return S_OK;
 }
+
+static HRESULT paste_markup(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	range *const own = of(self);
+	const BSTR given = count ? text_of(args) : SysAllocString(L"");
+	node *at, *rest;
+	int within, before;
+	if (is_field(own->top)) {
+		SysFreeString(given);
+		return E_FAIL;
+	}
+	cut(own);
+	before = whole_length(own);
+	if (!(at = node_at(own, own->start, FALSE, &within))) {
+		parse_into(own->top, NULL, given, FALSE);
+	} else {
+		/* What follows the place becomes a node of its own, and the markup goes between the two. */
+		if ((rest = node_create(at->page, NODE_TEXT, at->text + within))) {
+			WCHAR *const first = copy_part(at->text, within);
+			node_insert(at->parent, rest, at->next);
+			write_node_text(at, first ? first : L"");
+			release_memory(first);
+			parse_into(rest->parent, rest, given, FALSE);
+			object_drop(&rest->base);
+		}
+	}
+	own->start = own->end = own->start + whole_length(own) - before;
+	SysFreeString(given);
+	return S_OK;
+}
+
+static HRESULT get_parent(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const range *const own = of(self);
+	int within;
+	node *const first = is_field(own->top) ? NULL : node_at(own, own->start, TRUE, &within), *const last = first ? node_at(own, own->end, FALSE, &within) : NULL;
+	node *one = first ? first->parent : own->top;
+	/* The innermost element that holds both ends. */
+	while (one && last && own->end > own->start && !node_within(last, one))
+		one = one->parent;
+	while (one && one->type == NODE_DOCUMENT)
+		one = one->last;
+	return give_node(out, one);
+}
+
+static HRESULT copy_range(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	return give_part(out, of(self)->top, of(self)->start, of(self)->end);
+}
+
+static const range *range_of(const VARIANT *args, int count, int index);
+
+static HRESULT collapse(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	if (is_missing(args, count, 0) || flag_of(args))
+		of(self)->end = of(self)->start;
+	else
+		of(self)->start = of(self)->end;
+	return S_OK;
+}
+
+static BOOL is_letter(WCHAR one) { return IsCharAlphaNumericW(one) || one == '_' || one == '\''; }
+
+/* The next border of a unit from a place, in either direction. */
+static int step(const WCHAR *text, int length, int at, const WCHAR *unit, BOOL back)
+{
+	if (!lstrcmpiW(unit, L"character"))
+		return back ? max(at - 1, 0) : min(at + 1, length);
+	if (!lstrcmpiW(unit, L"word")) {
+		/* A word goes with the blanks after it. */
+		if (back) {
+			while (at > 0 && !is_letter(text[at - 1]))
+				--at;
+			while (at > 0 && is_letter(text[at - 1]))
+				--at;
+			return at;
+		}
+		while (at < length && is_letter(text[at]))
+			++at;
+		while (at < length && !is_letter(text[at]))
+			++at;
+		return at;
+	}
+	if (!lstrcmpiW(unit, L"sentence")) {
+		if (back) {
+			at -= at > 0;
+			while (at > 0 && !StrChrW(L".?!\n", text[at - 1]))
+				--at;
+			return at;
+		}
+		while (at < length && !StrChrW(L".?!\n", text[at]))
+			++at;
+		return min(at + 1, length);
+	}
+	return back ? 0 : length;
+}
