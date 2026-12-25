@@ -279,3 +279,66 @@ void divide_device(Parameters &given)
 }
 
 }
+
+void add_questions(const Adder &add)
+{
+	add("clGetPlatformIDs", 3, 0, list_platforms);
+	add("clGetDeviceIDs", 5, 1, list_devices);
+	add("clCreateSubDevices", 5, 0, divide_device);
+	add("clGetKernelSubGroupInfo", 8, 0, ask_sub_groups);
+	add("clGetDeviceAndHostTimer", 3, 0, [](Parameters &given) { read_timers(given, "clGetDeviceAndHostTimer", true); });
+	add("clGetHostTimer", 2, 0, [](Parameters &given) { read_timers(given, "clGetHostTimer", false); });
+	static constexpr Question questions[]{{"clGetPlatformInfo", Kind::platform}, {"clGetDeviceInfo", Kind::device}, {"clGetContextInfo", Kind::context},
+		{"clGetCommandQueueInfo", Kind::queue}, {"clGetMemObjectInfo", Kind::memory}, {"clGetImageInfo", Kind::memory}, {"clGetPipeInfo", Kind::memory},
+		{"clGetSamplerInfo", Kind::sampler}, {"clGetProgramInfo", Kind::program}, {"clGetProgramBuildInfo", Kind::program, true}, {"clGetKernelInfo", Kind::kernel},
+		{"clGetKernelArgInfo", Kind::kernel, false, true}, {"clGetKernelWorkGroupInfo", Kind::kernel, true}, {"clGetEventInfo", Kind::event},
+		{"clGetEventProfilingInfo", Kind::event}};
+	for (const auto &question : questions)
+		add(question.name, question.device || question.index ? 6 : 5, 0, [&question](Parameters &given) { ask(given, question); });
+
+	// The objects count who holds them; the program's number for one goes with its last reference.
+	static constexpr struct {
+		const char *retain, *release, *question;
+		Kind kind;
+		uint32_t references;
+	} counted[]{{"clRetainDevice", "clReleaseDevice", "clGetDeviceInfo", Kind::device, 0x1047}, {"clRetainContext", "clReleaseContext", "clGetContextInfo", Kind::context, 0x1080},
+		{"clRetainCommandQueue", "clReleaseCommandQueue", "clGetCommandQueueInfo", Kind::queue, 0x1092}, {"clRetainMemObject", "clReleaseMemObject", "clGetMemObjectInfo", Kind::memory, 0x1105},
+		{"clRetainSampler", "clReleaseSampler", "clGetSamplerInfo", Kind::sampler, 0x1150}, {"clRetainProgram", "clReleaseProgram", "clGetProgramInfo", Kind::program, 0x1160},
+		{"clRetainKernel", "clReleaseKernel", "clGetKernelInfo", Kind::kernel, 0x1192}, {"clRetainEvent", "clReleaseEvent", "clGetEventInfo", Kind::event, 0x11d2}};
+	for (const auto &one : counted) {
+		add(one.retain, 1, 0, [&one](Parameters &given) {
+			const auto object = given.object(one.kind);
+			const auto error = given.refused ? given.refused : given.state.library.status(one.retain, object);
+			if (one.kind == Kind::event && object && !error) {
+				std::lock_guard guard(given.state.lock);
+				++given.state.event_holds[object];
+			}
+			given.done(error);
+		});
+		add(one.release, 1, 0, [&one](Parameters &given) {
+			auto &state = given.state;
+			const auto object = given.object(one.kind);
+			if (given.refused || !object)
+				return given.done(given.refused ? given.refused : state.library.status(one.release, object));
+			// A device that was not divided counts none. The host holds an event itself for a moment after its command is done, so the
+			// program's own references are counted for those.
+			bool last = one.kind != Kind::device && one.kind != Kind::event && host_number<uint32_t>(state, one.question, object, one.references) == 1;
+			if (one.kind == Kind::event) {
+				std::lock_guard guard(state.lock);
+				const auto held = state.event_holds.find(object);
+				last = held == state.event_holds.end();
+				if (!last && !--held->second)
+					state.event_holds.erase(held);
+			}
+			const auto error = state.library.status(one.release, object);
+			if (last && !error) {
+				state.handles.forget(object, one.kind);
+				std::lock_guard guard(state.lock);
+				state.host_pointers.erase(object);
+			}
+			given.done(error);
+		});
+	}
+}
+
+}
