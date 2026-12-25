@@ -147,3 +147,94 @@ static short days_of(const WCHAR *given)
 				days |= (short)(1 << index);
 	return days ? days : (short)(1 << now.wDayOfWeek);
 }
+
+static void add_trigger(ITaskDefinition *task, const struct Arguments *arguments)
+{
+	const WCHAR *const schedule = option(arguments, L"/SC"), *const every = option(arguments, L"/MO");
+	ULONGLONG step = 1;
+	ITriggerCollection *triggers;
+	ITrigger *trigger;
+	TASK_TRIGGER_TYPE2 kind;
+	IDailyTrigger *daily;
+	IWeeklyTrigger *weekly;
+	IMonthlyTrigger *monthly;
+	if (!schedule || !*schedule)
+		fail(L"Invalid syntax. Mandatory option 'sc' is missing.\r\nType \"SCHTASKS /CREATE /?\" for usage.");
+	if (every && *every && !read_number(every, &step))
+		step = 1;
+	const BOOL minutes = equal(schedule, L"MINUTE"), hours = equal(schedule, L"HOURLY"), once = equal(schedule, L"ONCE");
+	if (minutes || hours || once)
+		kind = TASK_TRIGGER_TIME;
+	else if (equal(schedule, L"DAILY"))
+		kind = TASK_TRIGGER_DAILY;
+	else if (equal(schedule, L"WEEKLY"))
+		kind = TASK_TRIGGER_WEEKLY;
+	else if (equal(schedule, L"MONTHLY"))
+		kind = TASK_TRIGGER_MONTHLY;
+	else if (equal(schedule, L"ONLOGON"))
+		kind = TASK_TRIGGER_LOGON;
+	else if (equal(schedule, L"ONSTART"))
+		kind = TASK_TRIGGER_BOOT;
+	else if (equal(schedule, L"ONIDLE"))
+		kind = TASK_TRIGGER_IDLE;
+	else
+		fail(L"Invalid syntax. Invalid schedule type specified.\r\nType \"SCHTASKS /CREATE /?\" for usage.");
+	check(ITaskDefinition_get_Triggers(task, &triggers));
+	check(ITriggerCollection_Create(triggers, kind, &trigger));
+	if (kind == TASK_TRIGGER_TIME || kind == TASK_TRIGGER_DAILY || kind == TASK_TRIGGER_WEEKLY || kind == TASK_TRIGGER_MONTHLY)
+		check(ITrigger_put_StartBoundary(trigger, start_of(option(arguments, L"/ST"), option(arguments, L"/SD"))));
+	if (minutes || hours) {
+		IRepetitionPattern *again;
+		struct Text text = {0};
+		text_put(&text, L"PT");
+		put_number(&text, step, FALSE);
+		text_char(&text, minutes ? L'M' : L'H');
+		if (SUCCEEDED(ITrigger_get_Repetition(trigger, &again)) && again)
+			IRepetitionPattern_put_Interval(again, SysAllocString(text.data));
+	}
+	if (kind == TASK_TRIGGER_DAILY && SUCCEEDED(ITrigger_QueryInterface(trigger, &IID_IDailyTrigger, (void **)&daily)))
+		IDailyTrigger_put_DaysInterval(daily, (short)step);
+	if (kind == TASK_TRIGGER_WEEKLY && SUCCEEDED(ITrigger_QueryInterface(trigger, &IID_IWeeklyTrigger, (void **)&weekly))) {
+		IWeeklyTrigger_put_WeeksInterval(weekly, (short)step);
+		IWeeklyTrigger_put_DaysOfWeek(weekly, days_of(option(arguments, L"/D")));
+	}
+	if (kind == TASK_TRIGGER_MONTHLY && SUCCEEDED(ITrigger_QueryInterface(trigger, &IID_IMonthlyTrigger, (void **)&monthly))) {
+		ULONGLONG day = 1;
+		const WCHAR *const given = option(arguments, L"/D");
+		if (given && (!read_number(given, &day) || day < 1 || day > 31))
+			day = 1;
+		IMonthlyTrigger_put_DaysOfMonth(monthly, (LONG)(1u << (day - 1)));
+		IMonthlyTrigger_put_MonthsOfYear(monthly, 0xfff);
+	}
+}
+
+/* "\"C:\some program.exe\" arguments" taken apart; a path with blanks and no quotes ends where a file is. */
+static void split_command(const WCHAR *line, BSTR *path, BSTR *rest)
+{
+	DWORD size = 0;
+	if (*line == L'"') {
+		while (line[size + 1] && line[size + 1] != L'"')
+			++size;
+		*path = SysAllocStringLen(line + 1, size);
+		line += size + 1 + (line[size + 1] == L'"');
+	} else {
+		do {
+			while (line[size] && !(size && blank(line[size])))
+				++size;
+			WCHAR *const part = duplicate(line, size);
+			const BOOL there = GetFileAttributesW(part) != INVALID_FILE_ATTRIBUTES && !is_folder(part);
+			release(part);
+			if (there || !line[size])
+				break;
+			++size;
+		} while (line[size]);
+		if (!line[size] && GetFileAttributesW(line) == INVALID_FILE_ATTRIBUTES)
+			for (size = 0; line[size] && !blank(line[size]); ++size)
+				;
+		*path = SysAllocStringLen(line, size);
+		line += size;
+	}
+	while (blank(*line))
+		++line;
+	*rest = *line ? SysAllocString(line) : NULL;
+}
