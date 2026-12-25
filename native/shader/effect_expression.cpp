@@ -658,3 +658,98 @@ private:
 		const Scalar kind = common(values);
 		return typed(kind == Scalar::floating ? floating : kind == Scalar::integer ? integer : natural, all_made(values, kind), kind);
 	}
+
+	Source on_floats(Operation operation, const std::vector<Source> &values) { return typed(operation, all_made(values, Scalar::floating), Scalar::floating); }
+	Source add(const Source &a, const Source &b) { return alike({a, b}, op_add, op_iadd, op_iadd); }
+	Source multiply(const Source &a, const Source &b) { return alike({a, b}, op_mul, op_imul, op_imul); }
+	Source least(const Source &a, const Source &b) { return alike({a, b}, op_min, op_imin, op_umin); }
+	Source most(const Source &a, const Source &b) { return alike({a, b}, op_max, op_imax, op_umax); }
+	Source negated(const Source &a) { return alike({a}, op_neg, op_ineg, op_ineg); }
+	Source size_of(const Source &a) { return common({a}) == Scalar::unsigned_integer ? a : most(a, negated(a)); }
+	Source test(Source result)
+	{
+		result.kind = Scalar::boolean;
+		return result;
+	}
+	Source below(const Source &a, const Source &b) { return test(alike({a, b}, op_flt, op_ilt, op_ult)); }
+	Source not_below(const Source &a, const Source &b) { return test(alike({a, b}, op_fge, op_ige, op_uge)); }
+
+	// Only naturals are divided whole: the signs are put back afterwards.
+	Source divided(const Source &a, const Source &b, bool rest)
+	{
+		const Scalar kind = common({a, b});
+		if (kind == Scalar::floating) {
+			const Source quotient = on_floats(op_div, {a, b});
+			return rest ? add(a, negated(multiply(b, on_floats(op_trunc, {quotient})))) : quotient;
+		}
+		const auto parts = all_made({a, b}, kind);
+		if (kind == Scalar::unsigned_integer)
+			return typed(rest ? op_urem : op_udiv, parts, kind);
+		const Source size = typed(rest ? op_urem : op_udiv, {size_of(parts[0]), size_of(parts[1])}, kind);
+		const Source sign = rest ? parts[0] : typed(op_xor, parts, kind);
+		return chosen(below(sign, literal_of(0, kind)), negated(size), size);
+	}
+
+	Source chosen(const Source &condition, const Source &yes, const Source &no) override
+	{
+		const Scalar kind = yes.kind == Scalar::boolean && no.kind == Scalar::boolean ? Scalar::boolean : common({yes, no});
+		return typed(op_movc, {made(condition, Scalar::boolean), made(yes, kind), made(no, kind)}, kind);
+	}
+
+	// A parameter that is true may be any number but zero.
+	Source one_or_zero(const Source &from)
+	{
+		const Source value = made(from, Scalar::boolean);
+		return value.table == constant ? typed(op_itob, {value}, Scalar::boolean) : value;
+	}
+
+	Source unary(const std::string &operation, const Source &a, uint32_t line) override
+	{
+		if (operation == "+")
+			return a;
+		if (operation == "-")
+			return negated(a);
+		if (operation == "!")
+			return typed(op_ieq, {one_or_zero(a), literal_of(0, Scalar::boolean)}, Scalar::boolean);
+		if (operation == "~" && a.kind != Scalar::floating) {
+			const Scalar kind = common({a});
+			return typed(op_not, {made(a, kind)}, kind);
+		}
+		fail(line, "operator '" + operation + "' has no place in an expression that the effect computes");
+	}
+
+	Source binary(const std::string &operation, const Source &a, const Source &b, uint32_t line) override
+	{
+		if (operation == "+")
+			return add(a, b);
+		if (operation == "-")
+			return add(a, negated(made(b, common({a, b}))));
+		if (operation == "*")
+			return multiply(a, b);
+		if (operation == "/" || operation == "%")
+			return divided(a, b, operation == "%");
+		if (operation == "<")
+			return below(a, b);
+		if (operation == ">")
+			return below(b, a);
+		if (operation == ">=")
+			return not_below(a, b);
+		if (operation == "<=")
+			return not_below(b, a);
+		if (operation == "==")
+			return test(alike({a, b}, op_feq, op_ieq, op_ieq));
+		if (operation == "!=")
+			return test(alike({a, b}, op_fne, op_ine, op_ine));
+		if (operation == "&&" || operation == "||")
+			return typed(operation == "&&" ? op_and : op_or, {one_or_zero(a), one_or_zero(b)}, Scalar::boolean);
+		const Scalar kind = common({a, b}), shifted = common({a});
+		if (kind != Scalar::floating) {
+			if (operation == "&" || operation == "|" || operation == "^")
+				return typed(operation == "&" ? op_and : operation == "|" ? op_or : op_xor, all_made({a, b}, kind), kind);
+			if (operation == "<<" || operation == ">>")
+				return typed(operation == "<<" ? op_shl : shifted == Scalar::integer ? op_ishr : op_ushr, all_made({a, b}, shifted), shifted);
+		}
+		fail(line, "operator '" + operation + "' has no place in an expression that the effect computes");
+	}
+
+	// ---- places ----
