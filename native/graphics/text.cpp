@@ -1,6 +1,7 @@
 #include "text.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
+#include "include/core/SkData.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
 #include "include/core/SkFontMgr.h"
@@ -12,6 +13,8 @@
 #include "include/ports/SkFontMgr_empty.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <mutex>
 #include <vector>
 #include <initializer_list>
 #include <stdexcept>
@@ -31,6 +34,94 @@ struct TextRenderer::State {
 	std::array<std::array<sk_sp<SkTypeface>,4>,4> styled;
 	// Optional host faces that supply glyphs the bundled family lacks; only the general (non-qualified) text path uses them.
 	std::vector<sk_sp<SkTypeface>> fallbacks;
+	sk_sp<SkFontMgr> manager=SkFontMgr_New_Custom_Empty();
+
+	// A font of the program or of the system, with what GDI measures by: the ascent and descent of its cell and the space between lines, for
+	// one unit of size.
+	struct LibraryFace {
+		sk_sp<SkTypeface> face;
+		float ascent=0,descent=0,leading=0;
+		bool fixed=false,embolden=false,slant=false;
+	};
+	FontLibrary fonts;
+	std::mutex library_lock;
+	std::map<std::u16string,LibraryFace> library;
+	uint32_t library_state=0;
+
+	// The families the bundled fonts stand for, whatever else is installed.
+	static bool stands_for(const std::string &name)
+	{
+		static const std::initializer_list<const char *> names{"","arial","courier","courier new","fixedsys","helv","helvetica","liberation mono","liberation sans",
+			"liberation serif","microsoft sans serif","ms sans serif","ms serif","ms shell dlg","ms shell dlg 2","raven sans","segoe ui","system","tahoma",
+			"terminal","times","times new roman"};
+		return std::find(names.begin(),names.end(),name)!=names.end();
+	}
+
+	static LibraryFace open_library_face(SkFontMgr &loader,const FontSource &source)
+	{
+		LibraryFace result{.fixed=source.fixed};
+		result.face=source.bytes ? loader.makeFromData(SkData::MakeWithCopy(source.bytes->data(),source.bytes->size()),source.index) :
+			loader.makeFromFile(source.path.c_str(),source.index);
+		if (!result.face) return result;
+		// The cell is that of the Windows measures of the OS/2 table; the gap of the hhea table is what is left of it beyond the cell.
+		std::array<uint8_t,78> os2{}; std::array<uint8_t,10> hhea{};
+		const auto units=float(std::max(result.face->getUnitsPerEm(),1));
+		const auto word=[](const auto &table,size_t at) { return uint16_t(table[at]<<8|table[at+1]); };
+		if (result.face->getTableData(0x4f532f32,0,os2.size(),os2.data())==os2.size()) {
+			result.ascent=float(word(os2,74))/units; result.descent=float(word(os2,76))/units;
+		}
+		if (result.ascent+result.descent<=0) {
+			SkFontMetrics source_metrics; SkFont(result.face,1.0f).getMetrics(&source_metrics);
+			result.ascent=-source_metrics.fAscent; result.descent=source_metrics.fDescent;
+		}
+		if (result.face->getTableData(0x68686561,0,hhea.size(),hhea.data())==hhea.size()) {
+			const float line=float(int16_t(word(hhea,4))-int16_t(word(hhea,6))+int16_t(word(hhea,8)))/units;
+			result.leading=std::max(0.0f,line-result.ascent-result.descent);
+		}
+		return result;
+	}
+
+	// The face of the font library a name stands for; one without a typeface when the bundled families draw it.
+	LibraryFace library_face(std::u16string_view name,const std::string &lower,uint32_t weight,bool italic)
+	{
+		if (!fonts.find) return {};
+		std::lock_guard guard(library_lock);
+		if (const auto now=fonts.state(); now!=library_state) { library.clear(); library_state=now; }
+		std::u16string key(name);
+		key+=char16_t(1+std::min(weight,1000u)); key+=char16_t(italic ? 2 : 1);
+		if (const auto found=library.find(key); found!=library.end()) return found->second;
+		LibraryFace result;
+		if (const auto source=fonts.find(name,weight,italic,stands_for(lower))) {
+			result=open_library_face(*manager,*source);
+			// GDI thickens a face for a bold text and slants it for an italic one when the family has none of its own.
+			result.embolden=weight>=600 && source->weight<600;
+			result.slant=italic && !source->italic;
+		}
+		return library.emplace(std::move(key),std::move(result)).first->second;
+	}
+
+	// The ascent, descent and line gap of a font at its size.
+	struct Cell {
+		float ascent,descent,leading;
+	};
+	Cell cell(const SkFont &font)
+	{
+		{
+			std::lock_guard guard(library_lock);
+			for (const auto &[key,own] : library)
+				if (own.face && own.face.get()==font.getTypeface())
+					return {own.ascent*font.getSize(),own.descent*font.getSize(),own.leading*font.getSize()};
+		}
+		SkFontMetrics source; font.getMetrics(&source);
+		return {-source.fAscent,source.fDescent,source.fLeading};
+	}
+
+	bool is_fixed(const SkTypeface *face)
+	{
+		if (std::any_of(styled[1].begin(),styled[1].end(),[&](const auto &own) { return own.get()==face; })) return true;
+		std::lock_guard guard(library_lock);
+		return std::any_of(library.begin(),library.end(),[&](const auto &own) { return own.second.face.get()==face && face && own.second.fixed; });
+	}
 
 	static bool contains_any(const std::string &name,std::initializer_list<const char *> words)
 	{
