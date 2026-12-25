@@ -161,3 +161,50 @@ static HRESULT opened(IDirectXFile *file, const char *text, HRESULT *next)
 	}
 	return result;
 }
+
+static void mistakes(IDirectXFile *file)
+{
+	IDirectXFileEnumObject *all;
+	IDirectXFileSaveObject *save;
+	IDirectXFileData *data;
+	DXFILELOADRESOURCE resource = {NULL, "none", "none"};
+	static const char broken[] = "xof 0302txt 0032\nItem one { 0; 1.5; \"x\"; }\nItem two { 0; }\nNothing three { 0; 1.0; }\n";
+	DXFILELOADMEMORY memory = {(void *)broken, sizeof broken - 1};
+	HRESULT next;
+	CHECK(DirectXFileCreate(NULL) == DXFILEERR_BADVALUE);
+	CHECK(CALL(file, RegisterTemplates, "xof 0302txt 0032\ntemplate X {", 28) == DXFILEERR_PARSEERROR);
+	CHECK(CALL(file, RegisterTemplates, "hello there you!", 16) == DXFILEERR_BADFILETYPE && CALL(file, RegisterTemplates, NULL, 0) == DXFILEERR_BADVALUE);
+	CHECK(CALL(file, CreateEnumObject, "missing.x", DXFILELOAD_FROMFILE, &all) == DXFILEERR_FILENOTFOUND);
+	CHECK(CALL(file, CreateEnumObject, NULL, DXFILELOAD_FROMFILE, &all) == DXFILEERR_BADVALUE);
+	CHECK(CALL(file, CreateEnumObject, &resource, DXFILELOAD_FROMRESOURCE, &all) == DXFILEERR_RESOURCENOTFOUND);
+	CHECK(opened(file, "xof 0303txt 0064\n", &next) == DXFILE_OK && next == DXFILEERR_NOMOREOBJECTS);
+	CHECK(opened(file, "xof 0402txt 0032\n", &next) == DXFILEERR_BADFILEVERSION && opened(file, "xof 0302txt 0016\n", &next) == DXFILEERR_BADFILEFLOATSIZE);
+	CHECK(opened(file, "xof 0302abc 0032\n", &next) == DXFILEERR_BADFILETYPE && opened(file, "xof 0302", &next) == DXFILEERR_BADFILETYPE);
+	CHECK(opened(file, "xof 0302txt 0032\n}", &next) == DXFILE_OK && next == DXFILEERR_PARSEERROR);
+	CHECK(CALL(file, CreateSaveObject, "no-folder\\a.x", DXFILEFORMAT_TEXT, &save) == DXFILEERR_BADFILE);
+	CHECK(CALL(file, CreateSaveObject, NULL, DXFILEFORMAT_TEXT, &save) == DXFILEERR_BADVALUE);
+	/* Values that are not there are nothing; what no template describes ends the file. */
+	NEED(CALL(file, CreateEnumObject, &memory, DXFILELOAD_FROMMEMORY, &all) == DXFILE_OK);
+	CHECK(CALL(all, GetNextDataObject, &data) == DXFILE_OK && has_text(data, "s", "x"));
+	CALL(data, Release);
+	CHECK(CALL(all, GetNextDataObject, &data) == DXFILE_OK && has(data, "f", &(float){0}, 4));
+	CALL(data, Release);
+	CHECK(CALL(all, GetNextDataObject, &data) == DXFILEERR_PARSEERROR && CALL(all, GetNextDataObject, &data) == DXFILEERR_NOMOREOBJECTS);
+	CALL(all, Release);
+}
+
+#pragma pack(push, 1)
+typedef struct {
+	DWORD n;
+	float f;
+	WORD w[2];
+	const char *s;
+} item_values;
+
+typedef struct {
+	DWORD a, n;
+	float f;
+	const char *s;
+	DWORD b;
+} holder_values;
+#pragma pack(pop)
