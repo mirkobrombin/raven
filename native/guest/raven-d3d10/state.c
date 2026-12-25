@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* States: what the assignments of effects are about, the values they give and the objects of the device made of them. */
+#include "effect.h"
+
+enum takes { TAKES_OBJECT, TAKES_UINT, TAKES_BYTE, TAKES_BOOL, TAKES_FLOAT, TAKES_COLOR };
+
+typedef struct {
+	BYTE owner, takes, offset;
+} state_kind;
+
+#define RASTER(field, kind) {OWNER_RASTER, kind, offsetof(D3D10_RASTERIZER_DESC, field)}
+#define DEPTH(field, kind) {OWNER_DEPTH, kind, offsetof(D3D10_DEPTH_STENCIL_DESC, field)}
+#define BLEND(field, kind) {OWNER_BLEND, kind, offsetof(D3D10_BLEND_DESC, field)}
+#define SAMPLER(field, kind) {OWNER_SAMPLER, kind, offsetof(D3D10_SAMPLER_DESC, field)}
+#define PASS_OBJECT {OWNER_PASS, TAKES_OBJECT, 0}
+
+/* Every state, at the number compiled effects know it by. */
+static const state_kind states[] = {
+	PASS_OBJECT, PASS_OBJECT, PASS_OBJECT, PASS_OBJECT, PASS_OBJECT, PASS_OBJECT, PASS_OBJECT, PASS_OBJECT, PASS_OBJECT,
+	{OWNER_PASS, TAKES_UINT, 0}, {OWNER_PASS, TAKES_COLOR, 0}, {OWNER_PASS, TAKES_UINT, 0},
+	RASTER(FillMode, TAKES_UINT), RASTER(CullMode, TAKES_UINT), RASTER(FrontCounterClockwise, TAKES_BOOL), RASTER(DepthBias, TAKES_UINT),
+	RASTER(DepthBiasClamp, TAKES_FLOAT), RASTER(SlopeScaledDepthBias, TAKES_FLOAT), RASTER(DepthClipEnable, TAKES_BOOL), RASTER(ScissorEnable, TAKES_BOOL),
+	RASTER(MultisampleEnable, TAKES_BOOL), RASTER(AntialiasedLineEnable, TAKES_BOOL),
+	DEPTH(DepthEnable, TAKES_BOOL), DEPTH(DepthWriteMask, TAKES_UINT), DEPTH(DepthFunc, TAKES_UINT), DEPTH(StencilEnable, TAKES_BOOL),
+	DEPTH(StencilReadMask, TAKES_BYTE), DEPTH(StencilWriteMask, TAKES_BYTE),
+	DEPTH(FrontFace.StencilFailOp, TAKES_UINT), DEPTH(FrontFace.StencilDepthFailOp, TAKES_UINT), DEPTH(FrontFace.StencilPassOp, TAKES_UINT),
+	DEPTH(FrontFace.StencilFunc, TAKES_UINT), DEPTH(BackFace.StencilFailOp, TAKES_UINT), DEPTH(BackFace.StencilDepthFailOp, TAKES_UINT),
+	DEPTH(BackFace.StencilPassOp, TAKES_UINT), DEPTH(BackFace.StencilFunc, TAKES_UINT),
+	BLEND(AlphaToCoverageEnable, TAKES_BOOL), BLEND(BlendEnable, TAKES_BOOL), BLEND(SrcBlend, TAKES_UINT), BLEND(DestBlend, TAKES_UINT), BLEND(BlendOp, TAKES_UINT),
+	BLEND(SrcBlendAlpha, TAKES_UINT), BLEND(DestBlendAlpha, TAKES_UINT), BLEND(BlendOpAlpha, TAKES_UINT), BLEND(RenderTargetWriteMask, TAKES_BYTE),
+	SAMPLER(Filter, TAKES_UINT), SAMPLER(AddressU, TAKES_UINT), SAMPLER(AddressV, TAKES_UINT), SAMPLER(AddressW, TAKES_UINT), SAMPLER(MipLODBias, TAKES_FLOAT),
+	SAMPLER(MaxAnisotropy, TAKES_UINT), SAMPLER(ComparisonFunc, TAKES_UINT), SAMPLER(BorderColor, TAKES_COLOR), SAMPLER(MinLOD, TAKES_FLOAT),
+	SAMPLER(MaxLOD, TAKES_FLOAT), {OWNER_SAMPLER, TAKES_OBJECT, 0},
+};
+
+BOOL state_takes_object(UINT state)
+{
+	return state >= COUNT(states) || states[state].takes == TAKES_OBJECT;
+}
+
+BOOL state_fits(UINT state, UINT index, enum owner owner)
+{
+	/* There are eight targets, each with its view, its blending and the channels written. */
+	enum { BLEND_ENABLED = 37, CHANNELS_WRITTEN = 44, TARGETS = 8 };
+	return state < COUNT(states) && states[state].owner == owner && index < (state == PASS_TARGET || state == BLEND_ENABLED || state == CHANNELS_WRITTEN ? TARGETS : 1);
+}
+
+void state_defaults(enum variable_kind kind, state_desc *out)
+{
+	static const D3D10_DEPTH_STENCILOP_DESC face = {D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_COMPARISON_ALWAYS};
+	memset(out, 0, sizeof *out);
+	if (kind == KIND_BLEND) {
+		const D3D10_BLEND_DESC blend = {FALSE, {FALSE}, D3D10_BLEND_SRC_ALPHA, D3D10_BLEND_INV_SRC_ALPHA, D3D10_BLEND_OP_ADD, D3D10_BLEND_SRC_ALPHA,
+			D3D10_BLEND_INV_SRC_ALPHA, D3D10_BLEND_OP_ADD, {15, 15, 15, 15, 15, 15, 15, 15}};
+		out->blend = blend;
+	} else if (kind == KIND_DEPTH) {
+		const D3D10_DEPTH_STENCIL_DESC depth = {TRUE, D3D10_DEPTH_WRITE_MASK_ALL, D3D10_COMPARISON_LESS, FALSE, 0xff, 0xff, face, face};
+		out->depth = depth;
+	} else if (kind == KIND_RASTER) {
+		const D3D10_RASTERIZER_DESC raster = {D3D10_FILL_SOLID, D3D10_CULL_BACK, FALSE, 0, 0, 0, TRUE, FALSE, FALSE, FALSE};
+		out->raster = raster;
+	} else if (kind == KIND_SAMPLER) {
+		const D3D10_SAMPLER_DESC sampler = {D3D10_FILTER_MIN_MAG_MIP_POINT, D3D10_TEXTURE_ADDRESS_WRAP, D3D10_TEXTURE_ADDRESS_WRAP, D3D10_TEXTURE_ADDRESS_WRAP, 0, 16,
+			D3D10_COMPARISON_NEVER, {0}, 0, FLT_MAX};
+		out->sampler = sampler;
+	}
+}
+
+UINT assignment_element(const assignment *from)
+{
+	UINT element = from->element;
+	if (from->chooser)
+		memcpy(&element, from->chooser->bytes, sizeof element);
+	else if (from->expression)
+		expression_run(from->expression, &element, 1, NUMBER_UINT);
+	return element;
+}
