@@ -360,3 +360,91 @@ uint32_t Answer::head(uint64_t address, uint32_t flags, bool second)
 		line("Server", "Microsoft-HTTPAPI/2.0");
 	if (!given[date_header])
 		line("Date", date_text());
+	if (!given[length_header] && !given[coding_header] && !bare) {
+		if (more)
+			request.until_close = true;
+		else
+			line("Content-Length", std::to_string(body.size()));
+	}
+	if (request.until_close || (flags & send_disconnects))
+		request.keep = false;
+	if (connection.find("lose") != connection.npos)
+		request.keep = false;
+	else if (!request.keep && !given[connection_header] && status != 101)
+		line("Connection", "close");
+	if (status == 101)
+		request.raw = true;
+	const auto whole = "HTTP/1.1 " + std::to_string(status) + " " + reason + "\r\n" + lines + "\r\n";
+	bytes.assign(whole.begin(), whole.end());
+	return 0;
+}
+
+// ---- operations of a queue ----
+
+uint64_t event_of(ApiCall &call, uint64_t overlapped)
+{
+	return call.load_pointer(overlapped + 2 * call.pointer_width() + 8) & ~uint64_t(1);
+}
+
+void pend(KernelContext &context, ApiCall &call, uint64_t overlapped)
+{
+	call.store_pointer(overlapped, status_pending);
+	call.store_pointer(overlapped + call.pointer_width(), 0);
+	if (const auto event = event_of(call, overlapped))
+		context.objects.set_event(event, false);
+	call.ret(error_io_pending);
+}
+
+// Ends an operation that is over inside its call. One that failed completes nothing but the call.
+void done(KernelContext &context, ApiCall &call, Queue &queue, uint64_t overlapped, uint64_t counted, Outcome outcome)
+{
+	if (counted)
+		call.store<uint32_t>(counted, uint32_t(outcome.bytes));
+	if (overlapped && !outcome.error)
+		complete_file_io(context, queue, overlapped, call.pointer_width(), 0, outcome.bytes);
+	call.ret(outcome.error);
+}
+
+std::shared_ptr<Queue> queue_of(KernelContext &context, uint64_t handle)
+{
+	return context.objects.object_as<Queue>(handle);
+}
+
+std::shared_ptr<Request> request_of(const Queue &queue, uint64_t id)
+{
+	const auto found = queue.given.find(id);
+	return found == queue.given.end() ? nullptr : found->second;
+}
+
+void receive_request(Server &server, ApiCall &call)
+{
+	auto &context = server.context;
+	ArgumentCursor given(call);
+	const auto queue = queue_of(context, given.word());
+	Waiting into;
+	into.request = given.wide();
+	into.flags = given.number();
+	into.buffer = given.word();
+	into.size = given.number();
+	const auto counted = given.word();
+	into.overlapped = given.word();
+	into.width = given.width;
+	into.queue = queue;
+	if (!queue || !into.buffer || (!counted && !into.overlapped))
+		return call.ret(queue ? error_invalid_parameter : error_invalid_handle);
+	if (into.size < request_size(given.width, queue->second))
+		return call.ret(error_insufficient_buffer);
+	if (queue->stopped)
+		return call.ret(error_operation_aborted);
+	auto outcome = server.receive(*queue, into);
+	if (!outcome && into.overlapped) {
+		queue->readers.push_back(into);
+		return pend(context, call, into.overlapped);
+	}
+	if (!outcome) {
+		HostWait waiting;
+		context.threads.block([&] { return queue->stopped || !queue->arrived.empty(); }, std::nullopt);
+		outcome = queue->stopped ? Outcome{error_operation_aborted, 0} : server.receive(*queue, into).value_or(Outcome{error_operation_aborted, 0});
+	}
+	done(context, call, *queue, into.overlapped, counted, *outcome);
+}
