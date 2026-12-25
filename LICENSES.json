@@ -42,6 +42,7 @@
         "native/guest/raven-amstream/hub.c",
         "native/guest/raven-amstream/main.c",
         "native/guest/raven-amstream/picture.c",
+        "native/guest/raven-amstream/sound.c",
         "native/guest/raven-appx/appx.h",
         "native/guest/raven-appx/archive.c",
         "native/guest/raven-appx/blockmap.c",
