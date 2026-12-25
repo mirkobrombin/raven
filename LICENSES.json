@@ -842,6 +842,7 @@
         "native/guest/raven-codecs/codec.h",
         "native/guest/raven-codecs/driver.c",
         "native/guest/raven-codecs/rle.c",
+        "native/guest/raven-codecs/video1.c",
         "native/guest/raven-credui/console.c",
         "native/guest/raven-credui/credui.h",
         "native/guest/raven-credui/dialog.c",
