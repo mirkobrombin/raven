@@ -138,3 +138,77 @@ static HRESULT start(film *self, STREAM_TYPE type, IGraphBuilder *graph)
 	self->started = TRUE;
 	return S_OK;
 }
+
+static HRESULT WINAPI face_initialize(IAMMultiMediaStream *self, STREAM_TYPE type, DWORD flags, IGraphBuilder *graph)
+{
+	film *const mine = of_face(self);
+	if (type != STREAMTYPE_READ && type != STREAMTYPE_WRITE && type != STREAMTYPE_TRANSFORM)
+		return E_INVALIDARG;
+	if (flags & ~(DWORD)AMMSF_NOGRAPHTHREAD || (mine->started && mine->type != type))
+		return E_INVALIDARG;
+	return start(mine, type, graph);
+}
+static HRESULT WINAPI face_graph(IAMMultiMediaStream *self, IGraphBuilder **out)
+{
+	if (!out)
+		return E_POINTER;
+	if ((*out = of_face(self)->graph))
+		IGraphBuilder_AddRef(*out);
+	return S_OK;
+}
+static HRESULT WINAPI face_filter(IAMMultiMediaStream *self, IMediaStreamFilter **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = &of_face(self)->hub->face;
+	IMediaStreamFilter_AddRef(*out);
+	return S_OK;
+}
+
+/* The film's own sound plays through the system, without a stream for the program. */
+static HRESULT add_renderer(film *self)
+{
+	IBaseFilter *renderer;
+	HRESULT status = CoCreateInstance(&CLSID_DSoundRender, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&renderer);
+	if (FAILED(status))
+		return status;
+	status = IGraphBuilder_AddFilter(self->graph, renderer, L"Sound Renderer");
+	IBaseFilter_Release(renderer);
+	return status;
+}
+
+static HRESULT WINAPI face_add(IAMMultiMediaStream *self, IUnknown *source, const MSPID *purpose, DWORD flags, IMediaStream **out)
+{
+	film *const mine = of_face(self);
+	channel *added = NULL;
+	HRESULT status;
+	if (out)
+		*out = NULL;
+	if (!purpose)
+		return E_POINTER;
+	if (!mine->graph && FAILED(status = start(mine, mine->type, NULL)))
+		return status;
+	if (flags & AMMSF_ADDDEFAULTRENDERER)
+		return !same(purpose, &MSPID_PrimaryAudio) ? MS_E_PURPOSEID : out || source ? E_INVALIDARG : add_renderer(mine);
+	if ((added = own_channel(source)) && !added->hub) {
+		added->purpose = *purpose;
+		added->type = mine->type;
+		reference_channel(added);
+		status = S_OK;
+	} else if (same(purpose, &MSPID_PrimaryVideo))
+		status = make_picture_channel(source, purpose, mine->type, &added);
+	else if (same(purpose, &MSPID_PrimaryAudio))
+		status = source ? E_INVALIDARG : make_sound_channel(purpose, mine->type, &added);
+	else
+		status = MS_E_PURPOSEID;
+	if (FAILED(status))
+		return status;
+	added->flags = flags;
+	if (SUCCEEDED(status = add_channel(mine->hub, added))) {
+		added->film = self;
+		if (out)
+			status = query_channel(added, &IID_IMediaStream, (void **)out);
+	}
+	release_channel(added);
+	return status;
+}
