@@ -169,3 +169,70 @@ static void fill_partitions(const class_schema *schema, instance_list *list)
 	put_number(object, L"StartingOffset", 1048576);
 	add_instance(list, object);
 }
+
+static void fill_drive_partitions(const class_schema *schema, instance_list *list)
+{
+	class_object *object = make_object(schema, TRUE);
+	if (!object)
+		return;
+	put_reference(object, L"Antecedent", L"Win32_DiskDrive", L"DeviceID", DISK);
+	put_reference(object, L"Dependent", L"Win32_DiskPartition", L"DeviceID", PARTITION);
+	add_instance(list, object);
+}
+
+static void fill_logical_partitions(const class_schema *schema, instance_list *list)
+{
+	const WCHAR name[] = {system_drive(), ':', 0}, root[] = {name[0], ':', '\\', 0};
+	class_object *object = make_object(schema, TRUE);
+	ULARGE_INTEGER whole = {{0}};
+	if (!object)
+		return;
+	GetDiskFreeSpaceExW(root, NULL, &whole, NULL);
+	put_reference(object, L"Antecedent", L"Win32_DiskPartition", L"DeviceID", PARTITION);
+	put_reference(object, L"Dependent", L"Win32_LogicalDisk", L"DeviceID", name);
+	put_number(object, L"StartingAddress", 1048576);
+	put_number(object, L"EndingAddress", 1048576 + whole.QuadPart - 1);
+	add_instance(list, object);
+}
+
+static void fill_media(const class_schema *schema, instance_list *list)
+{
+	class_object *object = make_object(schema, TRUE);
+	WCHAR serial[16];
+	if (!object)
+		return;
+	serial_text(serial);
+	put_text(object, L"Tag", DISK);
+	put_text(object, L"SerialNumber", serial);
+	add_instance(list, object);
+}
+
+static void fill_optical(const class_schema *schema, instance_list *list)
+{
+	for (WCHAR letter = 0; (letter = next_drive(letter));) {
+		const WCHAR root[] = {letter, ':', '\\', 0}, name[] = {letter, ':', 0};
+		WCHAR label[64], id[48];
+		class_object *object;
+		if (GetDriveTypeW(root) != DRIVE_CDROM)
+			continue;
+		if (!(object = make_object(schema, TRUE)))
+			return;
+		wsprintfW(id, L"SCSI\\CDROM&VEN_RAVEN&PROD_CD-ROM\\%06X", letter - 'A');
+		put_text(object, L"DeviceID", id);
+		put_text(object, L"PNPDeviceID", id);
+		put_text(object, L"Drive", name);
+		put_text(object, L"Id", name);
+		put_text(object, L"Name", L"Raven CD-ROM");
+		put_text(object, L"Caption", L"Raven CD-ROM");
+		put_text(object, L"Description", L"CD-ROM Drive");
+		put_text(object, L"MediaType", L"DVD-ROM");
+		put_text(object, L"Status", L"OK");
+		put_number(object, L"Availability", 3);
+		if (GetVolumeInformationW(root, label, ARRAYSIZE(label), NULL, NULL, NULL, NULL, 0)) {
+			put_text(object, L"VolumeName", label);
+			put_number(object, L"MediaLoaded", 1);
+		} else
+			put_number(object, L"MediaLoaded", 0);
+		add_instance(list, object);
+	}
+}
