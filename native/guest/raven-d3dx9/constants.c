@@ -370,3 +370,100 @@ static HRESULT WINAPI table_set_bools(ID3DXConstantTable *iface, IDirect3DDevice
 {
 	return set_values(iface, device, handle, VALUES_BOOL, values, NULL, count);
 }
+
+static HRESULT WINAPI table_set_int(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, INT value)
+{
+	return set_values(iface, device, handle, VALUES_INT, &value, NULL, 1);
+}
+
+static HRESULT WINAPI table_set_ints(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const INT *values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_INT, values, NULL, count);
+}
+
+static HRESULT WINAPI table_set_float(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, float value)
+{
+	return set_values(iface, device, handle, VALUES_FLOAT, &value, NULL, 1);
+}
+
+static HRESULT WINAPI table_set_floats(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const float *values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_FLOAT, values, NULL, count);
+}
+
+static HRESULT WINAPI table_set_vector(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXVECTOR4 *value)
+{
+	return set_values(iface, device, handle, VALUES_VECTOR, value, NULL, 1);
+}
+
+static HRESULT WINAPI table_set_vectors(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXVECTOR4 *values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_VECTOR, values, NULL, count);
+}
+
+static HRESULT WINAPI table_set_matrix(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXMATRIX *value)
+{
+	return set_values(iface, device, handle, VALUES_MATRIX, value, NULL, 1);
+}
+
+static HRESULT WINAPI table_set_matrices(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXMATRIX *values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_MATRIX, values, NULL, count);
+}
+
+static HRESULT WINAPI table_set_matrix_pointers(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXMATRIX **values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_MATRIX, NULL, values, count);
+}
+
+static HRESULT WINAPI table_set_transposed(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXMATRIX *value)
+{
+	return set_values(iface, device, handle, VALUES_TRANSPOSED, value, NULL, 1);
+}
+
+static HRESULT WINAPI table_set_transposed_array(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXMATRIX *values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_TRANSPOSED, values, NULL, count);
+}
+
+static HRESULT WINAPI table_set_transposed_pointers(ID3DXConstantTable *iface, IDirect3DDevice9 *device, D3DXHANDLE handle, const D3DXMATRIX **values, UINT count)
+{
+	return set_values(iface, device, handle, VALUES_TRANSPOSED, NULL, values, count);
+}
+
+/* ---- reading the table ---- */
+
+static const D3DXSHADER_TYPEINFO *type_at(const table *self, DWORD offset)
+{
+	return offset + sizeof(D3DXSHADER_TYPEINFO) <= self->size ? (const void *)(self->data + offset) : NULL;
+}
+
+static const char *text_at(const table *self, DWORD offset)
+{
+	return offset < self->size && memchr(self->data + offset, 0, self->size - offset) ? (const char *)self->data + offset : NULL;
+}
+
+/* How many nodes stand below one of this type; 0 for a table that is not sound. */
+static UINT count_nodes(const table *self, DWORD offset, UINT depth, BOOL element)
+{
+	const D3DXSHADER_TYPEINFO *const type = type_at(self, offset);
+	UINT total = 1;
+	if (!type || depth > 16)
+		return 0;
+	if (type->Elements > 1 && !element) {
+		const UINT each = count_nodes(self, offset, depth + 1, TRUE);
+		return each && type->Elements < 65536 / each ? 1 + type->Elements * each : 0;
+	}
+	if (type->Class == D3DXPC_STRUCT) {
+		const D3DXSHADER_STRUCTMEMBERINFO *const members = (const void *)(self->data + type->StructMemberInfo);
+		if (type->StructMemberInfo + type->StructMembers * sizeof *members > self->size)
+			return 0;
+		for (UINT index = 0; index < type->StructMembers; ++index) {
+			const UINT each = count_nodes(self, members[index].TypeInfo, depth + 1, FALSE);
+			if (!each || total + each > 65536)
+				return 0;
+			total += each;
+		}
+	}
+	return total;
+}
