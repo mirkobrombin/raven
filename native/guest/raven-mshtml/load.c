@@ -78,3 +78,93 @@ static BYTE *read_stream(IStream *from, DWORD *size)
 	*size = used;
 	return made;
 }
+
+static BYTE *fetch_resource(const WCHAR *address, DWORD *size)
+{
+	const WCHAR *const path = resource_path(address);
+	const int length = (int)(path - address) - 7;
+	WCHAR *const file = copy_part(address + 6, length > 0 ? length : 0), *const name = copy_part(path, StrCSpnW(path, L"?#")), *const slash = name ?
+		StrChrW(name, '/') : NULL;
+	HMODULE library = file ? GetModuleHandleW(file) : NULL;
+	const HMODULE loaded = library || !file ? NULL : LoadLibraryExW(file, NULL, LOAD_LIBRARY_AS_DATAFILE);
+	HRSRC found = NULL;
+	BYTE *made = NULL;
+	if (!library)
+		library = loaded;
+	if (name)
+		UrlUnescapeW(name, NULL, NULL, URL_UNESCAPE_INPLACE);
+	if (library && name) {
+		/* A type may come before the name; numbers stand for themselves. */
+		const WCHAR *const own = slash ? slash + 1 : name;
+		const WCHAR *kind = (const WCHAR *)RT_HTML;
+		const WCHAR *which = *own && !own[StrSpnW(own, L"0123456789")] ? MAKEINTRESOURCEW(StrToIntW(own)) : own;
+		if (slash) {
+			*slash = 0;
+			kind = *name && !name[StrSpnW(name, L"0123456789")] ? MAKEINTRESOURCEW(StrToIntW(name)) : *name == '#' ? MAKEINTRESOURCEW(StrToIntW(name + 1)) : name;
+		}
+		if (*own == '#')
+			which = MAKEINTRESOURCEW(StrToIntW(own + 1));
+		found = FindResourceW(library, which, kind);
+		if (!found && !slash)
+			found = FindResourceW(library, which, (const WCHAR *)RT_RCDATA);
+	}
+	if (found) {
+		*size = SizeofResource(library, found);
+		if ((made = allocate(*size + 2)))
+			CopyMemory(made, LockResource(LoadResource(library, found)), *size);
+	}
+	if (loaded)
+		FreeLibrary(loaded);
+	release_memory(file);
+	release_memory(name);
+	return made;
+}
+
+static const WCHAR *kind_by_name(const WCHAR *address)
+{
+	static const struct {
+		const WCHAR *end, *kind;
+	} kinds[] = {{L".txt", L"text/plain"}, {L".gif", L"image/gif"}, {L".jpg", L"image/jpeg"}, {L".jpeg", L"image/jpeg"}, {L".png", L"image/png"},
+		{L".bmp", L"image/bmp"}, {L".css", L"text/css"}, {L".js", L"text/javascript"}};
+	const int length = StrCSpnW(address, L"?#");
+	int index;
+	for (index = 0; index < ARRAYSIZE(kinds); ++index) {
+		const int own = lstrlenW(kinds[index].end);
+		if (length > own && !StrCmpNIW(address + length - own, kinds[index].end, own))
+			return kinds[index].kind;
+	}
+	return L"text/html";
+}
+
+BYTE *fetch(const WCHAR *address, DWORD *size, WCHAR **kind)
+{
+	IStream *stream = NULL;
+	BYTE *made = NULL;
+	*size = 0;
+	if (kind)
+		*kind = copy_text(kind_by_name(address));
+	if (!StrCmpNIW(address, L"about:", 6)) {
+		/* What follows is the page itself, unless it is one of the names. */
+		const WCHAR *const text = address + 6;
+		char *own;
+		if (!StrChrW(text, '<'))
+			return allocate(2);
+		if ((own = narrow(text, -1))) {
+			*size = lstrlenA(own);
+			UrlUnescapeA(own, NULL, NULL, URL_UNESCAPE_INPLACE);
+			*size = lstrlenA(own);
+		}
+		if (kind) {
+			release_memory(*kind);
+			*kind = copy_text(L"text/html; charset=utf-8");
+		}
+		return (BYTE *)own;
+	}
+	if (!StrCmpNIW(address, L"res://", 6))
+		return fetch_resource(address, size);
+	if (SUCCEEDED(URLOpenBlockingStreamW(NULL, address, &stream, 0, NULL)) && stream) {
+		made = read_stream(stream, size);
+		IStream_Release(stream);
+	}
+	return made;
+}
