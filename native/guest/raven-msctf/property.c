@@ -374,3 +374,89 @@ static HRESULT app_value(context *owner, LONG at, REFGUID name, VARIANT *out)
 	*out = value.varValue;
 	return S_OK;
 }
+
+static HRESULT WINAPI tracker_ranges(ITfReadOnlyProperty *iface, TfEditCookie cookie, IEnumTfRanges **out, ITfRange *target)
+{
+	tracker *const self = (tracker *)iface;
+	const ULONG own_count = self->count - self->app_count;
+	LONG from, to, *places = NULL;
+	ULONG count = 0, room = 0;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!target)
+		return E_INVALIDARG;
+	HRESULT result = whole(self->owner, cookie, target, &from, &to);
+	if (FAILED(result))
+		return result;
+	for (ULONG index = 0; index < self->count + 2; ++index) {
+		property *const one = index < own_count ? find_property(self->owner, &self->names[index]) : NULL;
+		if (one)
+			refresh(one);
+		for (ULONG part = 0; one && part < one->count * 2; ++part) {
+			const LONG at = part & 1 ? one->runs[part / 2].to : one->runs[part / 2].from;
+			LONG *const place = at > from && at < to ? grow((void **)&places, &count, &room, sizeof *places) : NULL;
+			if (place)
+				*place = at;
+		}
+		if (index >= self->count) {
+			LONG *const place = grow((void **)&places, &count, &room, sizeof *places);
+			if (place)
+				*place = index == self->count ? from : to;
+		}
+	}
+	for (LONG at = from; self->app_count && at < to;) {
+		LONG next = to, offset;
+		BOOL found = FALSE;
+		if (FAILED(CALL(self->owner->store, FindNextAttrTransition, at, to, self->app_count, &self->names[own_count], 0, &next, &found, &offset)) || !found ||
+			next <= at)
+			break;
+		LONG *const place = grow((void **)&places, &count, &room, sizeof *places);
+		if (place)
+			*place = next;
+		at = next;
+	}
+	result = list_parts(self->owner, places, count, NULL, NULL, out);
+	FREE(places);
+	return result;
+}
+
+static HRESULT WINAPI tracker_value(ITfReadOnlyProperty *iface, TfEditCookie cookie, ITfRange *part, VARIANT *out)
+{
+	tracker *const self = (tracker *)iface;
+	const range *const place = range_of(self->owner, part);
+	if (!place || !out)
+		return E_INVALIDARG;
+	VariantInit(out);
+	if (!may_read(self->owner, cookie))
+		return TF_E_NOLOCK;
+	if (!self->together)
+		return app_value(self->owner, place->from, &self->names[0], out);
+	TF_PROPERTYVAL *const all = ALLOC(self->count * sizeof *all + 1);
+	if (!all)
+		return E_OUTOFMEMORY;
+	for (ULONG index = 0; index < self->count; ++index) {
+		all[index].guidId = self->names[index];
+		property *const one = index < self->count - self->app_count ? find_property(self->owner, &self->names[index]) : NULL;
+		if (one)
+			value_at(one, place->from, place->to, &all[index].varValue);
+		else
+			app_value(self->owner, place->from, &self->names[index], &all[index].varValue);
+	}
+	const HRESULT result = create_list(LIST_VALUES, all, self->count, (void **)&out->punkVal);
+	if (SUCCEEDED(result))
+		out->vt = VT_UNKNOWN;
+	for (ULONG index = 0; index < self->count; ++index)
+		VariantClear(&all[index].varValue);
+	FREE(all);
+	return result;
+}
+
+static HRESULT WINAPI tracker_context(ITfReadOnlyProperty *iface, ITfContext **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = &((tracker *)iface)->owner->ITfContext_iface;
+	CALL(*out, AddRef);
+	return S_OK;
+}
