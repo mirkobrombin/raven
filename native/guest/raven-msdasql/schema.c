@@ -147,3 +147,100 @@ static BOOL is_text(DBTYPE type) { return type == DBTYPE_STR || type == DBTYPE_W
 static BOOL is_long(LONG type) { return type == SQL_LONGVARCHAR || type == SQL_WLONGVARCHAR || type == SQL_LONGVARBINARY; }
 
 static BOOL is_fixed(LONG type) { return !is_long(type) && type != SQL_VARCHAR && type != SQL_WVARCHAR && type != SQL_VARBINARY; }
+
+/* Makes the value of a field from the text ODBC gave for its column, or leaves it empty. */
+static void change_value(const field *which, const WCHAR *text, BOOL there, LONG sql_type, DBTYPE type, cell *out)
+{
+	static const WCHAR *const rules[] = {L"CASCADE", L"RESTRICT", L"SET NULL", L"NO ACTION", L"SET DEFAULT"};
+	const LONG number = there ? number_of(text) : 0;
+	const BOOL texts = is_text(type), bytes = type == DBTYPE_BYTES, time = type >= DBTYPE_DBDATE && type <= DBTYPE_DBTIMESTAMP;
+	out->type = which->type;
+	out->text = text;
+	out->number = number;
+	out->null = !there;
+	switch (which->how) {
+	case AS_IS:
+		break;
+	case IS_THERE:
+		out->number = there;
+		out->null = FALSE;
+		break;
+	case OF_TYPE:
+		out->number = type;
+		break;
+	case FLAGS:
+		out->number = DBCOLUMNFLAGS_WRITEUNKNOWN | (number == SQL_NO_NULLS ? 0 : DBCOLUMNFLAGS_ISNULLABLE | DBCOLUMNFLAGS_MAYBENULL) |
+			(is_long(sql_type) ? DBCOLUMNFLAGS_ISLONG | DBCOLUMNFLAGS_MAYDEFER : is_fixed(sql_type) ? DBCOLUMNFLAGS_ISFIXEDLENGTH : 0);
+		out->null = FALSE;
+		break;
+	case LENGTH_OF_TEXT: case OCTETS:
+		out->null = !there || !(texts || bytes);
+		break;
+	case DIGITS:
+		out->null = !there || texts || bytes || time || type == DBTYPE_GUID || type == DBTYPE_BOOL;
+		break;
+	case SCALE:
+		out->null = !there || type != DBTYPE_NUMERIC;
+		break;
+	case SCALE_OF_TIME:
+		out->null = !there || !time;
+		break;
+	case ONE_MORE:
+		out->number = number + 1;
+		break;
+	case DIRECTION:
+		out->number = number == SQL_PARAM_INPUT ? DBPARAMTYPE_INPUT : number == SQL_PARAM_INPUT_OUTPUT ? DBPARAMTYPE_INPUTOUTPUT :
+			number == SQL_RETURN_VALUE ? DBPARAMTYPE_RETURNVALUE : DBPARAMTYPE_OUTPUT;
+		break;
+	case RULE:
+		out->text = there && number >= 0 && number < (LONG)ARRAYSIZE(rules) ? rules[number] : NULL;
+		break;
+	case NOT:
+		out->number = !number;
+		break;
+	case IS_CLUSTERED:
+		out->number = number == SQL_INDEX_CLUSTERED;
+		break;
+	case INDEX_TYPE:
+		out->number = number == SQL_INDEX_HASHED ? DBPROPVAL_IT_HASH : number == SQL_INDEX_OTHER ? DBPROPVAL_IT_OTHER : DBPROPVAL_IT_BTREE;
+		break;
+	case DIRECTION_OF_SORT:
+		out->number = there && *text == 'D' ? DB_COLLATION_DESC : DB_COLLATION_ASC;
+		break;
+	case IS_LONG:
+		out->number = is_long(sql_type);
+		break;
+	case IS_FIXED:
+		out->number = is_fixed(sql_type);
+		break;
+	case IS_TRUE:
+		out->number = number == 1;
+		out->null = !there || number == SQL_NULLABLE_UNKNOWN;
+		break;
+	}
+}
+
+/* Asks ODBC, with the restrictions as patterns: those with a wildcard in them are compared again. */
+static SQLRETURN ask(SQLHSTMT from, REFGUID schema, WCHAR *const *names)
+{
+	WCHAR every[] = L"%", nothing[] = L"";
+	if (IsEqualGUID(schema, &DBSCHEMA_TABLES))
+		return SQLTablesW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS, names[3], SQL_NTS);
+	if (IsEqualGUID(schema, &DBSCHEMA_COLUMNS))
+		return SQLColumnsW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS, names[3], SQL_NTS);
+	if (IsEqualGUID(schema, &DBSCHEMA_PROVIDER_TYPES))
+		return SQLGetTypeInfoW(from, SQL_ALL_TYPES);
+	if (IsEqualGUID(schema, &DBSCHEMA_CATALOGS))
+		return SQLTablesW(from, every, SQL_NTS, nothing, SQL_NTS, nothing, SQL_NTS, nothing, SQL_NTS);
+	if (IsEqualGUID(schema, &DBSCHEMA_SCHEMATA))
+		return SQLTablesW(from, nothing, SQL_NTS, every, SQL_NTS, nothing, SQL_NTS, nothing, SQL_NTS);
+	if (IsEqualGUID(schema, &DBSCHEMA_PRIMARY_KEYS))
+		return SQLPrimaryKeysW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS);
+	if (IsEqualGUID(schema, &DBSCHEMA_FOREIGN_KEYS))
+		return SQLForeignKeysW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS, names[3], SQL_NTS, names[4], SQL_NTS, names[5], SQL_NTS);
+	if (IsEqualGUID(schema, &DBSCHEMA_INDEXES))
+		return SQLStatisticsW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[4], SQL_NTS, SQL_INDEX_ALL, SQL_QUICK);
+	if (IsEqualGUID(schema, &DBSCHEMA_PROCEDURES))
+		return SQLProceduresW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS);
+	return SQLProcedureColumnsW(from, names[0], SQL_NTS, names[1], SQL_NTS, names[2], SQL_NTS, names[3], SQL_NTS);
+}
