@@ -273,3 +273,94 @@ static HRESULT ready(const control *self)
 {
 	return self->count ? S_OK : msc_refuse(E_FAIL, L"The operation could not be completed because the script engine has not been initialized to a valid language.");
 }
+
+static void close_modules(control *self)
+{
+	AcquireSRWLockExclusive(&self->lock);
+	module **const items = self->items;
+	const UINT count = self->count;
+	self->items = NULL;
+	self->count = 0;
+	ReleaseSRWLockExclusive(&self->lock);
+	for (UINT place = count; place--;) {
+		module_close(items[place]);
+		IDispatch_Release(module_dispatch(items[place]));
+	}
+	sr_free(items);
+}
+
+static void drop_objects(control *self)
+{
+	program_object *const objects = self->objects;
+	const UINT count = self->object_count;
+	self->objects = NULL;
+	self->object_count = 0;
+	for (UINT place = 0; place < count; place++) {
+		IDispatch_Release(objects[place].object);
+		sr_free(objects[place].name);
+	}
+	sr_free(objects);
+}
+
+static HRESULT add_module(control *self, const WCHAR *name, IDispatch *object, module **out)
+{
+	const HRESULT hr = module_new(self, name, object, out);
+	if (FAILED(hr))
+		return hr;
+	AcquireSRWLockExclusive(&self->lock);
+	self->items = sr_grow(self->items, (self->count + 1) * sizeof(module *));
+	self->items[self->count++] = *out;
+	ReleaseSRWLockExclusive(&self->lock);
+	return S_OK;
+}
+
+static HRESULT restart(control *self)
+{
+	module *first;
+	error_Clear(sr_dispatch(self->error));
+	close_modules(self);
+	drop_objects(self);
+	self->state = SCRIPTSTATE_INITIALIZED;
+	return self->language ? add_module(self, L"Global", NULL, &first) : S_OK;
+}
+
+/* Modules and the program's objects share their names. */
+static HRESULT name_is_free(const control *self, const WCHAR *name)
+{
+	BOOL taken = FALSE;
+	for (UINT place = 0; place < self->count && !taken; place++)
+		taken = !lstrcmpiW(module_name(self->items[place]), name);
+	for (UINT place = 0; place < self->object_count && !taken; place++)
+		taken = !lstrcmpiW(self->objects[place].name, name);
+	return taken ? msc_refuse(E_INVALIDARG, L"An object with the given name has already been added.") : S_OK;
+}
+
+static modules *modules_impl(IDispatch *iface) { return CONTAINING_RECORD(iface, modules, base.base.IDispatch_iface); }
+static const WCHAR *module_named(void *list, UINT place) { return module_name(((control *)list)->items[place]); }
+
+static HRESULT module_at(IDispatch *iface, UINT place, IDispatch **out)
+{
+	*out = module_dispatch(modules_impl(iface)->owner->items[place]);
+	IDispatch_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI modules_get__NewEnum(IDispatch *iface, IUnknown **out)
+{
+	return msc_enum(iface, modules_impl(iface)->owner->count, module_at, out);
+}
+
+static HRESULT WINAPI modules_get_Item(IDispatch *iface, VARIANT index, IDispatch **out)
+{
+	control *const owner = modules_impl(iface)->owner;
+	UINT place;
+	*out = NULL;
+	const HRESULT hr = msc_which(&index, owner->count, module_named, owner, &place);
+	return FAILED(hr) ? hr : module_at(iface, place, out);
+}
+
+static HRESULT WINAPI modules_get_Count(IDispatch *iface, LONG *out)
+{
+	*out = (LONG)modules_impl(iface)->owner->count;
+	return S_OK;
+}
