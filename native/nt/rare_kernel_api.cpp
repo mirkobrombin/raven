@@ -179,3 +179,99 @@ void give_configuration(ApiCall &call, const std::vector<uint8_t> &state)
 	call.write(call[1], configuration(state));
 	call.ret(1);
 }
+
+void register_serial(const Rare &rare)
+{
+	rare.registry.add("GetCommConfig", 3, [rare](ApiCall &call) {
+		if (!call[2]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		auto inner = call.with({call[0], 0});
+		std::vector<uint8_t> state(state_size, 0);
+		state[0] = state_size;
+		const uint64_t lent = inner.lend(std::move(state));
+		auto get = inner.with({call[0], lent});
+		rare.registry.handler("GetCommState")(get);
+		if (!get.result)
+			return call.ret(0);
+		const auto got = get.lent(lent);
+		give_configuration(call, {got.begin(), got.begin() + state_size});
+	});
+	rare.registry.add("SetCommConfig", 3, [rare](ApiCall &call) { call.ret(rare.ask(call, "SetCommState", {call[0], call[1] + state_at})); });
+	// What a port starts with: 1200 baud, eight bits and one stop bit.
+	for (const auto *name : {"GetDefaultCommConfigA", "GetDefaultCommConfigW"})
+		rare.registry.add(name, 3, [](ApiCall &call) {
+			constexpr uint32_t baud = 1200, binary_and_lines = 0x1011;
+			std::vector<uint8_t> state(state_size, 0);
+			state[0] = state_size;
+			std::memcpy(state.data() + 4, &baud, 4);
+			std::memcpy(state.data() + 8, &binary_and_lines, 4);
+			state[18] = 8;
+			if (call[0] && call[2])
+				give_configuration(call, state);
+			else
+				call.fail(error_invalid_parameter);
+		});
+	// Only an administrator changes it for every program.
+	rare.refuse("SetDefaultCommConfigA", 3, error_access_denied);
+	rare.refuse("SetDefaultCommConfigW", 3, error_access_denied);
+	rare.refuse("CommConfigDialogA", 3, error_cancelled);
+	rare.refuse("CommConfigDialogW", 3, error_cancelled);
+}
+
+/* ---- names and languages ---- */
+
+std::u16string text_at(ApiCall &call, uint64_t address, bool wide) { return wide ? call.wide(address) : from_ansi(call.narrow(address), system_ansi_page()); }
+
+// The name a machine has among others from its name on the network: the first part, in capitals, and no longer than fifteen letters.
+void computer_name(ApiCall &call, bool wide)
+{
+	constexpr size_t longest = 15;
+	if (!call[0] || !call[2]) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	auto name = text_at(call, call[0], wide);
+	name.resize(std::min({name.find(u'.'), name.size(), longest}));
+	if (name.empty()) {
+		call.fail(1210);  // ERROR_INVALID_COMPUTERNAME
+		return;
+	}
+	for (auto &letter : name)
+		letter = letter >= u'a' && letter <= u'z' ? char16_t(letter - 32) : letter;
+	const uint32_t room = call.load<uint32_t>(call[2]);
+	const bool fits = call[1] && room > name.size();
+	call.store<uint32_t>(call[2], uint32_t(name.size()));
+	if (!fits) {
+		call.fail(234);  // ERROR_MORE_DATA
+		return;
+	}
+	if (wide)
+		call.put_wide(call[1], name, room);
+	else
+		call.put_narrow(call[1], to_utf8(name), room);
+	call.ret(1);
+}
+
+// CheckNameLegalDOS8Dot3(name, its form in the old letters, size, has blanks, is legal).
+void short_name(ApiCall &call, bool wide)
+{
+	if (!call[0] || !call[4]) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	const auto name = text_at(call, call[0], wide);
+	const auto dot = std::min(name.find(u'.'), name.size());
+	const auto kept = [](char16_t letter) { return letter > u' ' && std::u16string_view(u"\"*+,./:;<=>?[\\]|").find(letter) == std::u16string_view::npos; };
+	const bool blanks = name.find(u' ') != std::u16string::npos;
+	const bool parts = dot && dot <= 8 && (dot == name.size() || (name.size() > dot + 1 && name.size() - dot <= 4));
+	const bool letters = std::count_if(name.begin(), name.end(), [&](char16_t letter) { return letter != u' ' && !kept(letter); }) == (dot < name.size());
+	if (call[1] && call.u32(2))
+		call.put_narrow(call[1], to_ansi(name, system_ansi_page()), call.u32(2));
+	// What is no such name is not told to have blanks or not.
+	if (call[3] && parts && letters)
+		call.store<uint32_t>(call[3], blanks);
+	call.store<uint32_t>(call[4], parts && letters);
+	call.ret(1);
+}
