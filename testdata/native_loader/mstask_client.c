@@ -370,3 +370,96 @@ static void show_triggers(void)
 		ITask_Release(task);
 	}
 }
+
+static void show_many(void)
+{
+	ITask *const task = new_task(NAME);
+	ITaskTrigger *held[3], *other = NULL;
+	TASK_TRIGGER its;
+	SYSTEMTIME now;
+	WORD index, count;
+	ULONG left;
+	WCHAR *text = NULL;
+	HRESULT status = ITask_GetTriggerCount(task, &count);
+	note("count %08lx %u\n", status, count);
+	for (int at = 0; at < 3; ++at) {
+		status = ITask_CreateTrigger(task, &index, held + at);
+		note("create %08lx %u\n", status, index);
+	}
+	GetLocalTime(&now);
+	status = ITaskTrigger_GetTrigger(held[0], &its);
+	note("new one %08lx %d %d %lx %d %u %u %lu %lu\n", status, its.wBeginYear == now.wYear, its.wEndYear, its.rgFlags, its.TriggerType, its.Type.Daily.DaysInterval, its.cbTriggerSize, its.MinutesDuration,
+		its.MinutesInterval);
+	for (int at = 0; at < 3; ++at) {
+		fill(&its, triggers + 7 + at * 6);
+		its.wStartHour = (WORD)(10 + at);
+		status = ITaskTrigger_SetTrigger(held[at], &its);
+		note("set %08lx\n", status);
+	}
+	show_times(task);
+	status = ITask_DeleteTrigger(task, 1);
+	note("delete %08lx\n", status);
+	status = ITask_DeleteTrigger(task, 2);
+	note("delete %08lx\n", status);
+	ITask_GetTriggerCount(task, &count);
+	note("count %u\n", count);
+	for (int at = 0; at < 3; ++at) {
+		memset(&its, 0x11, sizeof its);
+		status = ITaskTrigger_GetTrigger(held[at], &its);
+		note("get %d %08lx %u\n", at, status, its.wStartHour);
+	}
+	status = ITaskTrigger_SetTrigger(held[1], &its);
+	note("set the one gone %08lx\n", status);
+	status = ITaskTrigger_GetTriggerString(held[1], &text);
+	note("text of the one gone %08lx\n", status);
+	status = ITask_GetTrigger(task, 1, &other);
+	note("the second %08lx %d\n", status, other == held[2]);
+	if (other)
+		ITaskTrigger_Release(other);
+	status = ITask_GetTrigger(task, 2, &other);
+	note("the third %08lx\n", status);
+	status = ITask_GetTriggerString(task, 1, &text);
+	show_text("text", status, &text);
+	status = ITask_GetTriggerString(task, 2, &text);
+	note("text %08lx\n", status);
+	status = ITaskTrigger_SetTrigger(held[0], NULL);
+	note("nothing %08lx\n", status);
+	status = ITaskTrigger_GetTrigger(held[0], NULL);
+	note("nothing %08lx\n", status);
+	its.cbTriggerSize = sizeof its - 1;
+	status = ITaskTrigger_SetTrigger(held[0], &its);
+	note("size %08lx\n", status);
+	its.cbTriggerSize = 0;
+	status = ITaskTrigger_GetTrigger(held[0], &its);
+	note("size %08lx %u\n", status, its.cbTriggerSize);
+	for (int at = 0; at < 3; ++at) {
+		left = ITaskTrigger_Release(held[at]);
+		note("left %lu\n", left);
+	}
+	left = ITask_Release(task);
+	note("left %lu\n", left);
+}
+
+static BYTE bytes[4096];
+
+static void show_file(const WCHAR *path)
+{
+	DWORD size = 0;
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE) {
+		note("no file %lu\n", GetLastError());
+		return;
+	}
+	ReadFile(file, bytes, sizeof bytes, &size, NULL);
+	CloseHandle(file);
+	note("file of %lu\n", size);
+	/* The version of Windows and the task's own identifier are never the same. */
+	memset(bytes, 0, 2);
+	memset(bytes + 4, 0, 16);
+	for (DWORD at = 0; at < size; at += 16) {
+		note("%04lx", at);
+		for (DWORD each = at; each < at + 16 && each < size; ++each)
+			note(" %02x", bytes[each]);
+		note("\n");
+	}
+}
