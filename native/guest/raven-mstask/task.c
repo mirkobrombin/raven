@@ -182,3 +182,100 @@ static HRESULT make_trigger(task *of, WORD at, ITaskTrigger **out)
 /* ---- a task ---- */
 
 static task *task_of(ITask *face) { return CONTAINING_RECORD(face, task, ITask_iface); }
+
+static HRESULT WINAPI task_query(ITask *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IScheduledWorkItem) || IsEqualGUID(iid, &IID_ITask))
+		*out = face;
+	else if (IsEqualGUID(iid, &IID_IPersist) || IsEqualGUID(iid, &IID_IPersistFile))
+		*out = &task_of(face)->IPersistFile_iface;
+	else if (IsEqualGUID(iid, &IID_IProvideTaskPage))
+		*out = &task_of(face)->IProvideTaskPage_iface;
+	else
+		return E_NOINTERFACE;
+	ITask_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI task_add(ITask *face) { return InterlockedIncrement(&task_of(face)->held); }
+
+static ULONG WINAPI task_release(ITask *face)
+{
+	task *const self = task_of(face);
+	const ULONG left = InterlockedDecrement(&self->held);
+	if (left)
+		return left;
+	clear_task(self);
+	forget(self);
+	return 0;
+}
+
+static HRESULT WINAPI task_create_trigger(ITask *face, WORD *index, ITaskTrigger **out)
+{
+	task *const self = task_of(face);
+	SYSTEMTIME now;
+	if (!index || !out)
+		return E_INVALIDARG;
+	TASK_TRIGGER *const grown = memory((self->trigger_count + 1) * sizeof *grown);
+	if (!grown)
+		return E_OUTOFMEMORY;
+	memcpy(grown, self->triggers, self->trigger_count * sizeof *grown);
+	GetLocalTime(&now);
+	grown[self->trigger_count] = (TASK_TRIGGER){.cbTriggerSize = sizeof *grown, .wBeginYear = now.wYear, .wBeginMonth = now.wMonth, .wBeginDay = now.wDay, .wStartHour = now.wHour,
+		.wStartMinute = now.wMinute, .rgFlags = TASK_TRIGGER_FLAG_DISABLED, .TriggerType = TASK_TIME_TRIGGER_DAILY, .Type.Daily.DaysInterval = 1};
+	forget(self->triggers);
+	self->triggers = grown;
+	*index = self->trigger_count++;
+	self->changed = TRUE;
+	return make_trigger(self, *index, out);
+}
+
+static HRESULT WINAPI task_delete_trigger(ITask *face, WORD at)
+{
+	task *const self = task_of(face);
+	if (at >= self->trigger_count)
+		return SCHED_E_TRIGGER_NOT_FOUND;
+	--self->trigger_count;
+	memmove(self->triggers + at, self->triggers + at + 1, (self->trigger_count - at) * sizeof *self->triggers);
+	self->changed = TRUE;
+	return S_OK;
+}
+
+static HRESULT WINAPI task_trigger_count(ITask *face, WORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = task_of(face)->trigger_count;
+	return S_OK;
+}
+
+static HRESULT WINAPI task_trigger(ITask *face, WORD at, ITaskTrigger **out)
+{
+	task *const self = task_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	return at < self->trigger_count ? make_trigger(self, at, out) : SCHED_E_TRIGGER_NOT_FOUND;
+}
+
+static HRESULT WINAPI task_trigger_text(ITask *face, WORD at, LPWSTR *out)
+{
+	const task *const self = task_of(face);
+	if (!out)
+		return E_INVALIDARG;
+	return at < self->trigger_count ? describe_trigger(self->triggers + at, out) : SCHED_E_TRIGGER_NOT_FOUND;
+}
+
+/* The first time not before one at which any trigger starts the task. */
+static INT64 next_of_task(const task *self, INT64 from)
+{
+	INT64 best = NO_TIME;
+	for (WORD at = 0; at < self->trigger_count; ++at) {
+		const INT64 time = next_of(self->triggers + at, from);
+		if (time != NO_TIME && (best == NO_TIME || time < best))
+			best = time;
+	}
+	return best;
+}
