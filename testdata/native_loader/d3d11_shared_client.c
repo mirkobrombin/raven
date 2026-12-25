@@ -57,6 +57,44 @@ static UINT32 first_texel(ID3D11Device *device, ID3D11DeviceContext *context, ID
 	return texel;
 }
 
+/* IDirect3DDxgiInterfaceAccess, which the headers here lack. */
+typedef struct access access;
+struct access {
+	struct {
+		HRESULT (STDMETHODCALLTYPE *QueryInterface)(access *, REFIID, void **);
+		ULONG (STDMETHODCALLTYPE *AddRef)(access *);
+		ULONG (STDMETHODCALLTYPE *Release)(access *);
+		HRESULT (STDMETHODCALLTYPE *GetInterface)(access *, REFIID, void **);
+	} *table;
+};
+
+/* The faces of the Windows Runtime a device and a surface get, which give back what they stand for. */
+static BOOL runtime_faces(ID3D11Device *device, ID3D11Texture2D *texture)
+{
+	static const IID access_face = {0xa9b3d012, 0x3df2, 0x4ee3, {0xb8, 0xd1, 0x86, 0x95, 0xf4, 0x57, 0xd3, 0xc1}};
+	const HMODULE library = GetModuleHandleW(L"d3d11.dll");
+	HRESULT (WINAPI *const wrap_device)(IDXGIDevice *, IUnknown **) = (void *)GetProcAddress(library, "CreateDirect3D11DeviceFromDXGIDevice");
+	HRESULT (WINAPI *const wrap_surface)(IDXGISurface *, IUnknown **) = (void *)GetProcAddress(library, "CreateDirect3D11SurfaceFromDXGISurface");
+	IDXGIDevice *dxgi_device;
+	IDXGISurface *surface;
+	IUnknown *face;
+	access *opening;
+	ID3D11Device *same_device;
+	ID3D11Texture2D *same_texture;
+	if (!wrap_device || !wrap_surface || FAILED(ID3D11Device_QueryInterface(device, &IID_IDXGIDevice, (void **)&dxgi_device)) ||
+		FAILED(wrap_device(dxgi_device, &face)) || FAILED(IUnknown_QueryInterface(face, &access_face, (void **)&opening)) ||
+		FAILED(opening->table->GetInterface(opening, &IID_ID3D11Device, (void **)&same_device)) || same_device != device)
+		return FALSE;
+	opening->table->Release(opening);
+	IUnknown_Release(face);
+	if (FAILED(ID3D11Texture2D_QueryInterface(texture, &IID_IDXGISurface, (void **)&surface)) || FAILED(wrap_surface(surface, &face)) ||
+		FAILED(IUnknown_QueryInterface(face, &access_face, (void **)&opening)) ||
+		FAILED(opening->table->GetInterface(opening, &IID_ID3D11Texture2D, (void **)&same_texture)) || same_texture != texture)
+		return FALSE;
+	opening->table->Release(opening);
+	return !IUnknown_Release(face);
+}
+
 int raven_entry(void)
 {
 	static const float red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1};
@@ -96,5 +134,7 @@ int raven_entry(void)
 	if (FAILED(ID3D11Device_OpenSharedResource(second, global_handle, &IID_ID3D11Texture2D, (void **)&opened)) ||
 		first_texel(second, second_context, opened) != 0xff0000ff)
 		return 8;
+	if (!(opened = cleared_texture(second, second_context, 0, red)) || !runtime_faces(second, opened))
+		return 9;
 	return 0;
 }
