@@ -178,3 +178,80 @@ static void lay_out(Template *made)
 	frame->style = DS_SETFONT | DS_3DLOOK | DS_CONTROL | WS_CHILD | WS_CAPTION | WS_DISABLED;
 	job_layout(made, TRUE);
 }
+
+static BOOL show_sheet(Sheet *sheet)
+{
+	const PRINTDLGEXW *request = sheet->request;
+	const HMODULE controls = LoadLibraryW(L"comctl32.dll");
+	const __typeof__(&CreatePropertySheetPageW) make = controls ? (void *)GetProcAddress(controls, "CreatePropertySheetPageW") : NULL;
+	const __typeof__(&PropertySheetW) show = controls ? (void *)GetProcAddress(controls, "PropertySheetW") : NULL;
+	HPROPSHEETPAGE *pages = ALLOC((request->nPropertyPages + 1) * sizeof *pages);
+	Template *made = ALLOC(sizeof *made);
+	INT_PTR answer = -1;
+	if (make && show && pages && made) {
+		lay_out(made);
+		PROPSHEETPAGEW general = {.dwSize = sizeof general, .dwFlags = PSP_DLGINDIRECT, .hInstance = GetModuleHandleW(NULL), .pResource = (const DLGTEMPLATE *)made->words,
+			.pfnDlgProc = general_proc, .lParam = (LPARAM)sheet};
+		pages[0] = make(&general);
+		for (DWORD index = 0; index < request->nPropertyPages; ++index)
+			pages[index + 1] = request->lphPropertyPages[index];
+		PROPSHEETHEADERW header = {.dwSize = sizeof header, .dwFlags = PSH_NOCONTEXTHELP, .hwndParent = request->hwndOwner, .hInstance = GetModuleHandleW(NULL),
+			.pszCaption = L"Print", .nPages = request->nPropertyPages + 1, .nStartPage = request->nStartPage == START_PAGE_GENERAL ? 0 : request->nStartPage + 1,
+			.phpage = pages};
+		if (pages[0])
+			answer = show(&header);
+	}
+	if (pages)
+		FREE(pages);
+	if (made)
+		FREE(made);
+	return answer != -1;
+}
+
+/* Whether the ranges a program gives are ones it lets a user write. */
+static BOOL ranges_right(const PRINTDLGEXW *request)
+{
+	if (!request->lpPageRanges || !request->nMaxPageRanges || request->nPageRanges > request->nMaxPageRanges || request->nMaxPage < request->nMinPage)
+		return FALSE;
+	for (DWORD index = 0; request->Flags & PD_PAGENUMS && index < request->nPageRanges; ++index) {
+		const PRINTPAGERANGE *range = &request->lpPageRanges[index];
+		if (min(range->nFromPage, range->nToPage) < request->nMinPage || max(range->nFromPage, range->nToPage) > request->nMaxPage)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static HRESULT refused(const PRINTDLGEXW *request)
+{
+	if (!IsWindow(request->hwndOwner))
+		return E_HANDLE;
+	if (request->Flags & PD_RETURNDEFAULT && (request->hDevMode || request->hDevNames))
+		return E_INVALIDARG;
+	if (!(request->Flags & PD_NOPAGENUMS) && !ranges_right(request))
+		return E_INVALIDARG;
+	if ((request->nPropertyPages && !request->lphPropertyPages) || (request->nStartPage != START_PAGE_GENERAL && request->nStartPage >= request->nPropertyPages))
+		return E_INVALIDARG;
+	return S_OK;
+}
+
+static HRESULT give_sheet(Sheet *sheet, BOOL wide)
+{
+	PRINTDLGEXW *request = sheet->request;
+	Job *job = &sheet->job;
+	const DWORD flags = request->Flags;
+	if (!(flags & PD_RETURNDEFAULT)) {
+		request->dwResultAction = sheet->accepted ? PD_RESULT_PRINT : sheet->applied ? PD_RESULT_APPLY : PD_RESULT_CANCEL;
+		if (request->dwResultAction == PD_RESULT_CANCEL)
+			return S_OK;
+		job_copies(job);
+		request->nCopies = job->copies;
+		request->Flags = job->flags;
+		if (job->flags & PD_PAGENUMS)
+			request->nPageRanges = job->count;
+	}
+	if (!device_give(&job->device, &request->hDevMode, &request->hDevNames, wide, (request->Flags & PD_PRINTTOFILE) != 0))
+		return E_OUTOFMEMORY;
+	if (flags & (PD_RETURNDC | PD_RETURNIC) && !(request->hDC = device_context(&job->device, !(flags & PD_RETURNDC))))
+		return E_FAIL;
+	return S_OK;
+}
