@@ -359,3 +359,74 @@ static BOOL word_is(const reader *in, const char *word)
 {
 	return strlen(word) == in->length && CompareStringA(LOCALE_INVARIANT, NORM_IGNORECASE, in->text, (int)in->length, word, (int)in->length) == CSTR_EQUAL;
 }
+
+/* A name; in a text one may look like a number. */
+static char *take_name(reader *in)
+{
+	return x_copy_text(in->file, in->text, in->length);
+}
+
+static BOOL is_name(const reader *in, token_kind kind)
+{
+	return kind == T_NAME || (kind == T_NUMBER && !in->binary);
+}
+
+/* ---- templates in a file ---- */
+
+static x_result read_member(reader *in, x_template *own, UINT *room)
+{
+	static const struct {
+		const char *name;
+		x_type type;
+	} types[] = {{"WORD", X_WORD}, {"DWORD", X_DWORD}, {"FLOAT", X_FLOAT}, {"DOUBLE", X_DOUBLE}, {"CHAR", X_CHAR}, {"UCHAR", X_UCHAR}, {"BYTE", X_UCHAR},
+		{"SWORD", X_SWORD}, {"SDWORD", X_SDWORD}, {"STRING", X_STRING}, {"LPSTR", X_STRING}, {"CSTRING", X_STRING}, {"UNICODE", X_STRING}};
+	x_member member = {.type = X_STRUCT};
+	const BOOL array = word_is(in, "array");
+	if (array && next(in) != T_NAME)
+		return X_PARSE_ERROR;
+	for (UINT index = 0; index < ARRAYSIZE(types); ++index)
+		if (word_is(in, types[index].name))
+			member.type = types[index].type;
+	if (member.type == X_STRUCT) {
+		char *const name = take_name(in);
+		if (!name)
+			return X_NO_MEMORY;
+		if (!(member.of = x_template_by_name(in->file, name)))
+			return X_NO_TEMPLATE;
+	}
+	member.name = "";
+	if (is_name(in, next(in))) {
+		if (!(member.name = take_name(in)))
+			return X_NO_MEMORY;
+		next(in);
+	}
+	while (in->kind == T_BRACKET) {
+		if (!array || member.dimensions == X_DIMENSIONS)
+			return X_BAD_ARRAY_SIZE;
+		if (next(in) == T_NUMBER) {
+			member.sizes[member.dimensions].value = in->whole;
+		} else if (in->kind == T_NAME) {
+			UINT index = 0;
+			while (index < own->count && !(own->members[index].type <= X_SDWORD && !own->members[index].dimensions && word_is(in, own->members[index].name)))
+				++index;
+			if (index == own->count)
+				return X_BAD_ARRAY_SIZE;
+			member.sizes[member.dimensions].is_member = TRUE;
+			member.sizes[member.dimensions].value = index;
+		} else {
+			return X_PARSE_ERROR;
+		}
+		++member.dimensions;
+		if (next(in) != T_BRACKET_END)
+			return X_PARSE_ERROR;
+		next(in);
+	}
+	if (in->kind != T_SEMICOLON || (array && !member.dimensions))
+		return X_PARSE_ERROR;
+	x_member *const list = widened(in->file, own->members, own->count, room, sizeof *list);
+	if (!list)
+		return X_NO_MEMORY;
+	own->members = list;
+	list[own->count++] = member;
+	return X_FINE;
+}
