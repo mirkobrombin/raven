@@ -192,3 +192,13 @@ static HRESULT WINAPI shared_clear(ITfCompartmentMgr *iface, TfClientId client, 
 }
 
 static HRESULT WINAPI shared_list(ITfCompartmentMgr *iface, IEnumGUID **out) { return compartments_list(&shared, out); }
+
+HRESULT global_compartments(ITfCompartmentMgr **out)
+{
+	static ITfCompartmentMgrVtbl methods = {shared_query, shared_add, shared_release, shared_get, shared_clear, shared_list};
+	static ITfCompartmentMgr own = {&methods};
+	if (!out)
+		return E_INVALIDARG;
+	*out = &own;
+	return S_OK;
+}
