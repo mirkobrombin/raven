@@ -85,3 +85,100 @@ static HRESULT read_all(const char *path, void **data, SIZE_T *size)
 	CloseHandle(file);
 	return result;
 }
+
+static HRESULT WINAPI file_enum(IDirectXFile *iface, void *source, DXFILELOADOPTIONS kind, IDirectXFileEnumObject **out)
+{
+	const void *data = NULL;
+	void *held = NULL;
+	SIZE_T size = 0;
+	HRESULT result = DXFILE_OK;
+	if (!out)
+		return DXFILEERR_BADVALUE;
+	*out = NULL;
+	if (!source)
+		return DXFILEERR_BADVALUE;
+	if (kind == DXFILELOAD_FROMRESOURCE) {
+		const DXFILELOADRESOURCE *const from = source;
+		const HRSRC place = FindResourceA(from->hModule, from->lpName, from->lpType);
+		const HGLOBAL loaded = place ? LoadResource(from->hModule, place) : NULL;
+		data = loaded ? LockResource(loaded) : NULL;
+		size = data ? SizeofResource(from->hModule, place) : 0;
+		result = data ? DXFILE_OK : DXFILEERR_RESOURCENOTFOUND;
+	} else if (kind == DXFILELOAD_FROMMEMORY) {
+		const DXFILELOADMEMORY *const from = source;
+		data = from->lpMemory;
+		size = from->dSize;
+		result = data ? DXFILE_OK : DXFILEERR_BADVALUE;
+	} else if (kind == DXFILELOAD_FROMFILE) {
+		result = read_all(source, &held, &size);
+		data = held;
+	} else {
+		result = DXFILEERR_FILENOTFOUND;
+	}
+	x_file *const file = SUCCEEDED(result) ? create_file() : NULL;
+	if (SUCCEEDED(result) && !file)
+		result = DXFILEERR_BADALLOC;
+	if (SUCCEEDED(result)) {
+		file->forgiving = TRUE;
+		const x_result read = x_read(file, data, size, TRUE);
+		if (read == X_BAD_FILE_TYPE || read == X_BAD_VERSION || read == X_BAD_FLOAT_SIZE || read == X_NO_MEMORY)
+			result = code_of(read);
+		else
+			remember_templates(file);
+	}
+	if (SUCCEEDED(result))
+		result = create_enum(file, out);
+	if (file)
+		x_release(file);
+	FREE(held);
+	return result;
+}
+
+static HRESULT WINAPI file_save(IDirectXFile *iface, const char *path, DXFILEFORMAT format, IDirectXFileSaveObject **out)
+{
+	if (!out)
+		return DXFILEERR_BADVALUE;
+	*out = NULL;
+	if (!path || format > (DXFILEFORMAT_TEXT | DXFILEFORMAT_COMPRESSED))
+		return DXFILEERR_BADVALUE;
+	x_file *const file = create_file();
+	if (!file)
+		return DXFILEERR_BADALLOC;
+	const HANDLE target = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	const HRESULT result = target == INVALID_HANDLE_VALUE ? DXFILEERR_BADFILE : create_save(file, target, format, out);
+	if (FAILED(result) && target != INVALID_HANDLE_VALUE)
+		CloseHandle(target);
+	x_release(file);
+	return result;
+}
+
+static HRESULT WINAPI file_register(IDirectXFile *iface, void *data, DWORD size)
+{
+	if (!data)
+		return DXFILEERR_BADVALUE;
+	x_file *const file = create_file();
+	if (!file)
+		return DXFILEERR_BADALLOC;
+	x_result result = x_read(file, data, size, FALSE);
+	if (result == X_FINE)
+		result = remember_templates(file);
+	x_release(file);
+	return code_of(result);
+}
+
+HRESULT WINAPI DirectXFileCreate(IDirectXFile **out)
+{
+	static IDirectXFileVtbl methods = {file_query, file_add, file_release, file_enum, file_save, file_register};
+	if (!out)
+		return DXFILEERR_BADVALUE;
+	*out = NULL;
+	file_object *const self = ALLOC(sizeof *self);
+	if (!self)
+		return DXFILEERR_BADALLOC;
+	*self = (file_object){{&methods}, 1};
+	InterlockedIncrement(&objects);
+	*out = &self->IDirectXFile_iface;
+	return DXFILE_OK;
+}
+
+/* ---- the class ---- */
