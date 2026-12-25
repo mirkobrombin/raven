@@ -1,6 +1,7 @@
 #include "kernel_context.h"
 #include "nls.h"
 #include "pe/resources.h"
+#include "system_files.h"
 #include "text.h"
 
 #include <algorithm>
@@ -13,94 +14,6 @@ namespace raven {
 namespace {
 
 constexpr uint32_t rt_version = 16;
-
-void put16(std::vector<uint8_t> &bytes, uint16_t value)
-{
-	bytes.push_back(uint8_t(value));
-	bytes.push_back(uint8_t(value >> 8));
-}
-
-void put32(std::vector<uint8_t> &bytes, uint32_t value)
-{
-	put16(bytes, uint16_t(value));
-	put16(bytes, uint16_t(value >> 16));
-}
-
-void align(std::vector<uint8_t> &bytes)
-{
-	while (bytes.size() % 4)
-		bytes.push_back(0);
-}
-
-// One VS_VERSIONINFO-style node: header, key, optional value, children; lengths are patched when the node ends.
-size_t begin_block(std::vector<uint8_t> &bytes, std::u16string_view key, uint16_t value_length, uint16_t type)
-{
-	align(bytes);
-	const size_t start = bytes.size();
-	put16(bytes, 0);
-	put16(bytes, value_length);
-	put16(bytes, type);
-	for (const auto character : key)
-		put16(bytes, character);
-	put16(bytes, 0);
-	align(bytes);
-	return start;
-}
-
-void end_block(std::vector<uint8_t> &bytes, size_t start)
-{
-	const uint16_t length = uint16_t(bytes.size() - start);
-	bytes[start] = uint8_t(length);
-	bytes[start + 1] = uint8_t(length >> 8);
-}
-
-void string_entry(std::vector<uint8_t> &bytes, std::u16string_view key, std::u16string_view value)
-{
-	const auto start = begin_block(bytes, key, uint16_t(value.size() + 1), 1);
-	for (const auto character : value)
-		put16(bytes, character);
-	put16(bytes, 0);
-	end_block(bytes, start);
-}
-
-// Version resource that Windows system libraries carry; the numbers describe Windows 10 build 19041.
-std::vector<uint8_t> system_version(std::u16string_view name)
-{
-	std::vector<uint8_t> bytes;
-	const auto root = begin_block(bytes, u"VS_VERSION_INFO", 52, 0);
-	put32(bytes, 0xfeef04bd);
-	put32(bytes, 0x10000);
-	put32(bytes, 10U << 16);
-	put32(bytes, (19041U << 16) | 1);
-	put32(bytes, 10U << 16);
-	put32(bytes, (19041U << 16) | 1);
-	put32(bytes, 0x3f);
-	put32(bytes, 0);
-	put32(bytes, 0x40004);
-	put32(bytes, name.ends_with(u".exe") ? 1 : 2);
-	put32(bytes, 0);
-	put32(bytes, 0);
-	put32(bytes, 0);
-	const auto strings = begin_block(bytes, u"StringFileInfo", 0, 1);
-	const auto table = begin_block(bytes, u"040904b0", 0, 1);
-	string_entry(bytes, u"CompanyName", u"Microsoft Corporation");
-	string_entry(bytes, u"FileDescription", name);
-	string_entry(bytes, u"FileVersion", u"10.0.19041.1 (WinBuild.160101.0800)");
-	string_entry(bytes, u"InternalName", name);
-	string_entry(bytes, u"OriginalFilename", name);
-	string_entry(bytes, u"ProductName", u"Microsoft® Windows® Operating System");
-	string_entry(bytes, u"ProductVersion", u"10.0.19041.1");
-	end_block(bytes, table);
-	end_block(bytes, strings);
-	const auto variables = begin_block(bytes, u"VarFileInfo", 0, 1);
-	const auto translation = begin_block(bytes, u"Translation", 4, 0);
-	put16(bytes, 0x0409);
-	put16(bytes, 0x04b0);
-	end_block(bytes, translation);
-	end_block(bytes, variables);
-	end_block(bytes, root);
-	return bytes;
-}
 
 struct Node {
 	size_t start, length;
