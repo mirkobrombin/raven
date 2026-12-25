@@ -175,3 +175,78 @@ static BOOL same_text(HRESULT status, BSTR own, const WCHAR *asked)
 {
 	return SUCCEEDED(status) && equal(own ? own : L"", asked);
 }
+
+/* A rule answers to a name, "all" being any, and to what else the line says it is. */
+static BOOL answers(INetFwRule *rule, const struct Arguments *arguments, DWORD from, DWORD until)
+{
+	const struct Arguments part = {arguments->items, until};
+	const WCHAR *given, *kinds;
+	BSTR name = NULL, program = NULL, ports = NULL;
+	LONG number;
+	NET_FW_RULE_DIRECTION direction;
+	HRESULT status = INetFwRule_get_Name(rule, &name);
+	if ((given = value_of(&part, from, L"NAME")) && !equal(given, L"ALL") && !same_text(status, name, given))
+		return FALSE;
+	status = INetFwRule_get_ApplicationName(rule, &program);
+	if ((given = value_of(&part, from, L"PROGRAM")) && !same_text(status, program, given))
+		return FALSE;
+	status = INetFwRule_get_LocalPorts(rule, &ports);
+	if ((given = value_of(&part, from, L"LOCALPORT")) && !equal(given, L"ANY") && !same_text(status, ports, given))
+		return FALSE;
+	if ((given = value_of(&part, from, L"PROTOCOL")) && (FAILED(INetFwRule_get_Protocol(rule, &number)) || number != protocol_of(given, &kinds)))
+		return FALSE;
+	if ((given = value_of(&part, from, L"DIR")) && (FAILED(INetFwRule_get_Direction(rule, &direction)) || (direction == NET_FW_RULE_DIR_IN) != equal(given, L"IN")))
+		return FALSE;
+	return TRUE;
+}
+
+static DWORD each_rule(const struct Arguments *arguments, DWORD from, DWORD until, rule_work work, void *context)
+{
+	IUnknown *unknown;
+	IEnumVARIANT *all;
+	VARIANT one;
+	DWORD found = 0;
+	check(INetFwRules_get__NewEnum(rules, &unknown));
+	check(IUnknown_QueryInterface(unknown, &IID_IEnumVARIANT, (void **)&all));
+	VariantInit(&one);
+	while (IEnumVARIANT_Next(all, 1, &one, NULL) == S_OK) {
+		INetFwRule *rule;
+		if (SUCCEEDED(IDispatch_QueryInterface(one.pdispVal, &IID_INetFwRule, (void **)&rule))) {
+			if (answers(rule, arguments, from, until)) {
+				++found;
+				work(rule, context);
+			}
+			INetFwRule_Release(rule);
+		}
+		VariantClear(&one);
+	}
+	return found;
+}
+
+static void delete_rule(INetFwRule *rule, void *context)
+{
+	BSTR name;
+	check(INetFwRule_get_Name(rule, &name));
+	check(INetFwRules_Remove(rules, name));
+}
+
+struct setting {
+	const struct Arguments *arguments;
+	DWORD from;
+};
+
+static void set_rule(INetFwRule *rule, void *context)
+{
+	const struct setting *const what = context;
+	const WCHAR *const name = value_of(what->arguments, what->from, L"NAME");
+	if (name)
+		check(INetFwRule_put_Name(rule, SysAllocString(name)));
+	fill(rule, what->arguments, what->from);
+}
+
+static void put_line(struct Text *text, const WCHAR *label, const WCHAR *value)
+{
+	put_field(text, label, 38, TRUE);
+	text_put(text, value ? value : L"");
+	text_put(text, L"\r\n");
+}
