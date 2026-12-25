@@ -14,9 +14,29 @@ BOOL is_input_message(UINT message)
 	return (message >= WM_IME_STARTCOMPOSITION && message <= WM_IME_KEYLAST) || (message >= WM_IME_SETCONTEXT && message <= WM_IME_KEYUP);
 }
 
+/* The text services, when a program uses them: they take what was composed for a document of theirs, and say where on the screen it stands. */
+static input_service service;
+
+VOID WINAPI RavenInputService(input_service given) { InterlockedExchangePointer((void **)&service, (void *)given); }
+
+static BOOL give_to_service(HWND window, const host_update *update)
+{
+	const input_service own = service;
+	RECT area = {0, 0, 0, 0};
+	if (!own || !own(window, update, &area))
+		return FALSE;
+	if (area.bottom > area.top) {
+		MapWindowPoints(NULL, window, (POINT *)&area, 2);
+		RavenInputPlace(window, &area);
+	}
+	return TRUE;
+}
+
 /* TranslateMessage of a VK_PROCESSKEY: the messages that tell the window what the host composed. */
 UINT WINAPI input_translate(HWND window, const host_update *update, made_message *out, UINT room)
 {
+	if (give_to_service(window, update))
+		return 0;
 	context *const self = context_of(ImmGetContext(window));
 	thread_input *const mine = this_input(TRUE);
 	if (!self || !mine || room < 3)

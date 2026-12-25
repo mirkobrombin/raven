@@ -341,6 +341,7 @@ PrivateExtractIconExA
 PrivateExtractIconExW
 PrivateExtractIconsA
 RavenInitControls
+RavenInputService
 RealGetWindowClass
 RegisterLogonProcess
 RegisterSystemThread

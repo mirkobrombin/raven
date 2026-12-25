@@ -64,6 +64,9 @@ typedef struct {
 
 #define SETTLE (-2)
 
+typedef BOOL (WINAPI *input_service)(HWND window, const host_update *update, RECT *area);
+VOID WINAPI RavenInputService(input_service given);
+
 typedef struct {
 	HWND window, preview;
 	/* The window being composed for, and whether its program asked the default window not to show it. */
