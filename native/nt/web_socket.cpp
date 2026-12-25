@@ -159,3 +159,92 @@ uint32_t WebSocket::need(size_t count)
 			return error;
 	return 0;
 }
+
+// The head of the next frame with data, after answering the control frames before it. The server's close ends the reading.
+uint32_t WebSocket::read_frame()
+{
+	for (;;) {
+		if (const auto error = need(2))
+			return error;
+		const uint8_t first = uint8_t(input[0]), second = uint8_t(input[1]);
+		const auto opcode = Opcode(first & 0x0f);
+		const size_t width = (second & 0x7f) == 126 ? 2 : (second & 0x7f) == 127 ? 8 : 0;
+		// No extension was asked for, so the reserved bits are clear, and a server never masks.
+		if ((first & 0x70) || (second & 0x80))
+			return winhttp_invalid_server_response;
+		if (const auto error = need(2 + width))
+			return error;
+		uint64_t size = width ? 0 : second & 0x7f;
+		for (size_t at = 0; at < width; ++at)
+			size = size << 8 | uint8_t(input[2 + at]);
+		if (opcode == continuation || opcode == text || opcode == binary) {
+			if ((opcode == continuation) == last_frame)
+				return winhttp_invalid_server_response;
+			input.erase(0, 2 + width);
+			if (opcode != continuation)
+				is_text = opcode == text;
+			remaining = size;
+			last_frame = first & 0x80;
+			in_frame = true;
+			return 0;
+		}
+		if (size > longest_control || !(first & 0x80) || (opcode != closing && opcode != ping && opcode != pong))
+			return winhttp_invalid_server_response;
+		if (const auto error = need(2 + size_t(size)))
+			return error;
+		const std::string data = input.substr(2, size_t(size));
+		input.erase(0, 2 + size_t(size));
+		if (opcode == ping) {
+			const std::scoped_lock turn(writing);
+			if (!own_closed)
+				if (const auto error = write_frame(pong, true, data))
+					return error;
+		} else if (opcode == closing) {
+			// Without a status the frame says that there is none, WINHTTP_WEB_SOCKET_EMPTY_CLOSE_STATUS.
+			status = data.size() >= 2 ? uint16_t(uint8_t(data[0]) << 8 | uint8_t(data[1])) : 1005;
+			reason = data.size() > 2 ? data.substr(2) : std::string();
+			server_closed = true;
+			return 0;
+		}
+	}
+}
+
+uint32_t WebSocket::receive(size_t room, std::string &data, Kind &kind)
+{
+	data.clear();
+	if (server_closed)
+		return error_invalid_operation;
+	if (!in_frame)
+		if (const auto error = read_frame())
+			return error;
+	if (server_closed) {
+		kind = Kind::close;
+		return 0;
+	}
+	if (remaining && input.empty())
+		if (const auto error = read_some())
+			return error;
+	const size_t taken = size_t(std::min<uint64_t>({remaining, input.size(), room}));
+	data = input.substr(0, taken);
+	input.erase(0, taken);
+	remaining -= taken;
+	in_frame = remaining != 0;
+	const bool whole = !in_frame && last_frame;
+	kind = is_text ? whole ? Kind::text_message : Kind::text_fragment : whole ? Kind::binary_message : Kind::binary_fragment;
+	return 0;
+}
+
+uint32_t WebSocket::shut_down(uint16_t code, std::string_view why)
+{
+	const std::scoped_lock turn(writing);
+	if (own_closed)
+		return error_invalid_operation;
+	std::string data;
+	if (code != 1005) {
+		data += char(code >> 8);
+		data += char(code);
+		data += why;
+	}
+	own_closed = true;
+	return write_frame(closing, true, data);
+}
