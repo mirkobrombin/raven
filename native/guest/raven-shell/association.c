@@ -162,3 +162,98 @@ static HRESULT WINAPI association_init(IQueryAssociations *face, ASSOCF flags, L
 		self->class = self->kind;
 	return self->class || self->base ? S_OK : NO_ASSOCIATION;
 }
+
+/* The verb asked for, or else the one the class prefers, "open", or the first it has. */
+static HKEY verb_key(HKEY class, const WCHAR *verb)
+{
+	WCHAR name[128];
+	const HKEY shell = open_key(class, L"shell");
+	HKEY key = NULL;
+	if (!shell)
+		return NULL;
+	if (verb && *verb) {
+		key = open_key(shell, verb);
+	} else {
+		WCHAR *const preferred = text_of(shell, NULL, NULL);
+		if (preferred) {
+			for (WCHAR *at = preferred; *at; ++at)
+				if (*at == L',' || *at == L' ')
+					*at = 0;
+			key = open_key(shell, preferred);
+			drop(preferred);
+		}
+		DWORD size = ARRAYSIZE(name);
+		if (!key && !(key = open_key(shell, L"open")) && !RegEnumKeyExW(shell, 0, name, &size, NULL, NULL, NULL, NULL))
+			key = open_key(shell, name);
+	}
+	RegCloseKey(shell);
+	return key;
+}
+
+/* A text under a verb of the class, or of what stands behind it. */
+static WCHAR *verb_text(const association *self, const WCHAR *verb, const WCHAR *path, const WCHAR *name)
+{
+	const HKEY classes[] = {self->class, self->base};
+	WCHAR *text = NULL;
+	for (UINT index = 0; index < ARRAYSIZE(classes) && !text; ++index) {
+		const HKEY key = verb_key(classes[index], verb);
+		if (key) {
+			text = text_of(key, path, name);
+			RegCloseKey(key);
+		}
+	}
+	return text;
+}
+
+static WCHAR *class_text(const association *self, const WCHAR *path, const WCHAR *name)
+{
+	WCHAR *text = text_of(self->class, path, name);
+	if (!text && self->kind != self->class)
+		text = text_of(self->kind, path, name);
+	return text ? text : text_of(self->base, path, name);
+}
+
+static WCHAR *copy_of(const WCHAR *text)
+{
+	WCHAR *const copy = HeapAlloc(GetProcessHeap(), 0, (lstrlenW(text) + 1) * sizeof(WCHAR));
+	return copy ? lstrcpyW(copy, text) : NULL;
+}
+
+/* The program of a command line, with its whole path when it is found. */
+static WCHAR *program_of(WCHAR *command)
+{
+	WCHAR path[MAX_PATH];
+	WCHAR *at = command, *start = command;
+	if (!command)
+		return NULL;
+	if (*command == L'"') {
+		start = ++at;
+		while (*at && *at != L'"')
+			++at;
+	} else {
+		/* A path with blanks and no quotes ends at the first part that names a file. */
+		for (;;) {
+			while (*at && *at != L' ')
+				++at;
+			const WCHAR blank = *at;
+			*at = 0;
+			if (!blank || GetFileAttributesW(start) != INVALID_FILE_ATTRIBUTES || SearchPathW(NULL, start, L".exe", MAX_PATH, path, NULL))
+				break;
+			*at++ = blank;
+		}
+	}
+	*at = 0;
+	WCHAR *const program = copy_of(SearchPathW(NULL, start, L".exe", MAX_PATH, path, NULL) ? path : start);
+	drop(command);
+	return program;
+}
+
+/* A text that names a string of a library, "@file,-number", as that string. */
+static WCHAR *shown(WCHAR *text)
+{
+	WCHAR string[512];
+	if (!text || *text != L'@' || FAILED(SHLoadIndirectString(text, string, ARRAYSIZE(string), NULL)))
+		return text;
+	drop(text);
+	return copy_of(string);
+}
