@@ -179,3 +179,94 @@ static HRESULT WINAPI line_draw(ID3DXLine *iface, const D3DXVECTOR2 *list, DWORD
 	FREE(places);
 	return result;
 }
+
+static HRESULT WINAPI line_draw_transform(ID3DXLine *iface, const D3DXVECTOR3 *list, DWORD count, const D3DXMATRIX *transform, D3DCOLOR color)
+{
+	D3DVIEWPORT9 viewport;
+	if (!list || count < 2 || !transform)
+		return D3DERR_INVALIDCALL;
+	D3DXVECTOR3 *const places = ALLOC(count * sizeof *places);
+	if (!places)
+		return E_OUTOFMEMORY;
+	IDirect3DDevice9_GetViewport(((line *)iface)->device, &viewport);
+	for (DWORD index = 0; index < count; ++index) {
+		D3DXVECTOR4 whole;
+		D3DXVec3Transform(&whole, &list[index], transform);
+		places[index].z = -1;
+		if (whole.w > 0) {
+			places[index].x = viewport.X + (1 + whole.x / whole.w) * viewport.Width / 2;
+			places[index].y = viewport.Y + (1 - whole.y / whole.w) * viewport.Height / 2;
+			places[index].z = MIN(MAX(whole.z / whole.w, 0.0f), 1.0f);
+		}
+	}
+	const HRESULT result = draw_points(iface, places, count, color);
+	FREE(places);
+	return result;
+}
+
+static HRESULT WINAPI line_set_pattern(ID3DXLine *iface, DWORD pattern)
+{
+	((line *)iface)->pattern = pattern;
+	return D3D_OK;
+}
+
+static DWORD WINAPI line_get_pattern(ID3DXLine *iface)
+{
+	return ((line *)iface)->pattern;
+}
+
+static HRESULT WINAPI line_set_scale(ID3DXLine *iface, FLOAT scale)
+{
+	((line *)iface)->scale = scale;
+	return D3D_OK;
+}
+
+static FLOAT WINAPI line_get_scale(ID3DXLine *iface)
+{
+	return ((line *)iface)->scale;
+}
+
+static HRESULT WINAPI line_set_width(ID3DXLine *iface, FLOAT width)
+{
+	if (width <= 0)
+		return D3DERR_INVALIDCALL;
+	((line *)iface)->width = width;
+	return D3D_OK;
+}
+
+static FLOAT WINAPI line_get_width(ID3DXLine *iface)
+{
+	return ((line *)iface)->width;
+}
+
+static HRESULT WINAPI line_set_smooth(ID3DXLine *iface, BOOL smooth)
+{
+	((line *)iface)->smooth = smooth;
+	return D3D_OK;
+}
+
+static BOOL WINAPI line_get_smooth(ID3DXLine *iface)
+{
+	return ((line *)iface)->smooth;
+}
+
+static HRESULT WINAPI line_set_plain(ID3DXLine *iface, BOOL plain)
+{
+	((line *)iface)->plain = plain;
+	return D3D_OK;
+}
+
+static BOOL WINAPI line_get_plain(ID3DXLine *iface)
+{
+	return ((line *)iface)->plain;
+}
+
+static HRESULT WINAPI line_nothing(ID3DXLine *iface)
+{
+	(void)iface;
+	return D3D_OK;
+}
+
+static ID3DXLineVtbl line_methods = {line_query, line_add, line_release, line_get_device, line_begin, line_draw, line_draw_transform, line_set_pattern,
+	line_get_pattern, line_set_scale, line_get_scale, line_set_width, line_get_width, line_set_smooth, line_get_smooth, line_set_plain, line_get_plain,
+	line_end, line_nothing, line_nothing};
