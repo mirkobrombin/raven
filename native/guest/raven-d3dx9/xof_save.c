@@ -189,3 +189,101 @@ static HRESULT add_colors(const saved *own, ID3DXFileSaveData *parent, const D3D
 	}
 	return add_object(NULL, parent, &X_MeshVertexColors, NULL, &values, NULL);
 }
+
+static HRESULT add_parts(const saved *own, ID3DXFileSaveData *made)
+{
+	BOOL done[MAX_FVF_DECL_SIZE] = {FALSE};
+	HRESULT result = D3D_OK;
+	for (UINT index = 0; SUCCEEDED(result) && own->list[index].Stream != 0xff; ++index) {
+		const D3DVERTEXELEMENT9 *const element = &own->list[index];
+		x_pack values = {0};
+		if (element->UsageIndex)
+			continue;
+		done[index] = TRUE;
+		if (element->Usage == D3DDECLUSAGE_NORMAL && element->Type == D3DDECLTYPE_FLOAT3) {
+			pack_column(own, element, 3, &values);
+			pack_faces(own, &values);
+			result = add_object(NULL, made, &X_MeshNormals, NULL, &values, NULL);
+		} else if (element->Usage == D3DDECLUSAGE_TEXCOORD && element->Type == D3DDECLTYPE_FLOAT2) {
+			pack_column(own, element, 2, &values);
+			result = add_object(NULL, made, &X_MeshTextureCoords, NULL, &values, NULL);
+		} else if (element->Usage == D3DDECLUSAGE_COLOR && element->Type == D3DDECLTYPE_D3DCOLOR) {
+			result = add_colors(own, made, element);
+		} else if (element->Usage != D3DDECLUSAGE_POSITION) {
+			done[index] = FALSE;
+		}
+	}
+	return SUCCEEDED(result) ? add_declared(own, made, done) : result;
+}
+
+HRESULT save_mesh_object(ID3DXFileSaveObject *file, ID3DXFileSaveData *parent, const char *name, ID3DXMesh *mesh, const DWORD *adjacency,
+	ID3DXSkinInfo *skin, const D3DXMATERIAL *materials, const D3DXEFFECTINSTANCE *effects, DWORD material_count, ID3DXFileSaveData **out)
+{
+	saved own = {0};
+	ID3DXFileSaveData *made = NULL;
+	x_pack values = {0};
+	void *vertices;
+	HRESULT result = mesh->lpVtbl->GetDeclaration(mesh, own.list);
+	const D3DVERTEXELEMENT9 *const place = SUCCEEDED(result) ? find_element(own.list, D3DDECLUSAGE_POSITION, 0) : NULL;
+	if (!place)
+		return FAILED(result) ? result : D3DERR_INVALIDCALL;
+	own.vertex_count = mesh->lpVtbl->GetNumVertices(mesh);
+	own.face_count = mesh->lpVtbl->GetNumFaces(mesh);
+	own.stride = mesh->lpVtbl->GetNumBytesPerVertex(mesh);
+	DWORD *const indices = read_indices((ID3DXBaseMesh *)mesh);
+	if (!indices)
+		return E_OUTOFMEMORY;
+	own.indices = indices;
+	if (SUCCEEDED(result = mesh->lpVtbl->LockVertexBuffer(mesh, D3DLOCK_READONLY, &vertices))) {
+		own.vertices = vertices;
+		pack_column(&own, place, 3, &values);
+		pack_faces(&own, &values);
+		result = add_object(file, parent, &X_Mesh, name, &values, &made);
+		if (SUCCEEDED(result))
+			result = add_parts(&own, made);
+		mesh->lpVtbl->UnlockVertexBuffer(mesh);
+	}
+	if (SUCCEEDED(result) && material_count)
+		result = add_materials(&own, made, mesh, materials, effects, material_count);
+	if (SUCCEEDED(result) && adjacency)
+		result = add_duplicates(made, mesh, &own, adjacency);
+	if (SUCCEEDED(result) && skin)
+		result = add_skin(made, mesh, skin);
+	FREE(indices);
+	if (made && out && SUCCEEDED(result))
+		*out = made;
+	else if (made)
+		made->lpVtbl->Release(made);
+	return result;
+}
+
+static HRESULT save_file(const void *path, D3DXF_FILESAVEOPTIONS kind, ID3DXMesh *mesh, const DWORD *adjacency, const D3DXMATERIAL *materials,
+	const D3DXEFFECTINSTANCE *effects, DWORD count, DWORD format)
+{
+	ID3DXFileSaveObject *object = NULL;
+	ID3DXFile *file;
+	if (!path || !mesh)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = create_mesh_file(&file);
+	if (FAILED(result))
+		return result;
+	if (SUCCEEDED(result = file->lpVtbl->CreateSaveObject(file, path, kind, format, &object)) &&
+		SUCCEEDED(result = save_mesh_object(object, NULL, NULL, mesh, adjacency, NULL, materials, effects, count, NULL)))
+		result = object->lpVtbl->Save(object);
+	if (object)
+		object->lpVtbl->Release(object);
+	file->lpVtbl->Release(file);
+	return result;
+}
+
+HRESULT WINAPI D3DXSaveMeshToXA(const char *path, ID3DXMesh *mesh, const DWORD *adjacency, const D3DXMATERIAL *materials,
+	const D3DXEFFECTINSTANCE *effects, DWORD count, DWORD format)
+{
+	return save_file(path, D3DXF_FILESAVE_TOFILE, mesh, adjacency, materials, effects, count, format);
+}
+
+HRESULT WINAPI D3DXSaveMeshToXW(const WCHAR *path, ID3DXMesh *mesh, const DWORD *adjacency, const D3DXMATERIAL *materials,
+	const D3DXEFFECTINSTANCE *effects, DWORD count, DWORD format)
+{
+	return save_file(path, D3DXF_FILESAVE_TOWFILE, mesh, adjacency, materials, effects, count, format);
+}
