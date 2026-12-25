@@ -88,3 +88,87 @@ void streambuf::setb(char *first, char *end, int owned)
 }
 
 int streambuf::allocate() { return base_ || unbuffered_ ? 0 : doallocate(); }
+
+int streambuf::doallocate()
+{
+	char *const memory = new char[ORDINARY_SIZE];
+	if (!memory)
+		return EOF;
+	setb(memory, memory + ORDINARY_SIZE, 1);
+	return 1;
+}
+
+streambuf *streambuf::setbuf(char *buffer, int length)
+{
+	if (base_)
+		return nullptr;
+	if (buffer && length > 0) {
+		unbuffered_ = 0;
+		setb(buffer, buffer + length, 0);
+	} else
+		unbuffered_ = 1;
+	return this;
+}
+
+int streambuf::sync() { return get_ < get_end_ || put_ > put_first_ ? EOF : 0; }
+streampos streambuf::seekoff(streamoff, ios::seek_dir, int) { return EOF; }
+streampos streambuf::seekpos(streampos place, int which) { return seekoff(place, ios::beg, which); }
+
+/* Without a buffer the next byte waits in kept_ once somebody has looked at it. */
+int streambuf::sgetc()
+{
+	if (unbuffered_) {
+		if (kept_ == EOF)
+			kept_ = underflow();
+		return kept_;
+	}
+	return underflow();
+}
+
+int streambuf::sbumpc()
+{
+	if (unbuffered_) {
+		const int letter = kept_ == EOF ? underflow() : kept_;
+		kept_ = EOF;
+		return letter;
+	}
+	const int letter = get_ < get_end_ ? byte(*get_) : underflow();
+	++get_;
+	return letter;
+}
+
+int streambuf::snextc()
+{
+	if (unbuffered_) {
+		if (kept_ == EOF)
+			underflow();
+		return kept_ = underflow();
+	}
+	if (get_ >= get_end_ && underflow() == EOF)
+		return EOF;
+	++get_;
+	return get_ < get_end_ ? byte(*get_) : underflow();
+}
+
+void streambuf::stossc()
+{
+	if (unbuffered_) {
+		if (kept_ == EOF)
+			underflow();
+		kept_ = EOF;
+	} else {
+		if (get_ >= get_end_)
+			underflow();
+		if (get_ < get_end_)
+			++get_;
+	}
+}
+
+int streambuf::sputbackc(char letter)
+{
+	if (get_ > get_first_) {
+		*--get_ = letter;
+		return byte(letter);
+	}
+	return pbackfail(byte(letter));
+}
