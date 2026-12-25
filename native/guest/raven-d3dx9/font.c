@@ -330,3 +330,69 @@ static BOOL marks_key(const text_work *work, const WCHAR *text, INT left)
 {
 	return *text == '&' && !(work->format & DT_NOPREFIX) && left > 1;
 }
+
+/* Draws or only measures a run; the answer is its width. */
+static LONG run_of(text_work *work, const WCHAR *text, INT length, LONG x, LONG y, BOOL draw)
+{
+	LONG width = 0, key_at = -1, key_width = 0;
+	font *const self = work->self;
+	while (length > 0) {
+		if (*text == '\t' && work->format & DT_EXPANDTABS) {
+			width = (width / work->tab + 1) * work->tab;
+			++text;
+			--length;
+			continue;
+		}
+		const BOOL key = marks_key(work, text, length);
+		if (key) {
+			++text;
+			--length;
+		}
+		/* As much as has no tab and no other mark in it. */
+		INT part = 1;
+		while (part < length && !(text[part] == '\t' && work->format & DT_EXPANDTABS) && !marks_key(work, text + part, length - part))
+			++part;
+		INT *const places = ALLOC(part * (sizeof *places + sizeof(WORD)));
+		WORD *const indices = (WORD *)(places + part);
+		SIZE size = {0, 0};
+		if (!places) {
+			work->result = E_OUTOFMEMORY;
+			return width;
+		}
+		GetTextExtentExPointW(self->context, text, part, 0, NULL, places, &size);
+		if (key && *text != '&') {
+			key_at = width;
+			key_width = places[0];
+		}
+		if (draw) {
+			GetGlyphIndicesW(self->context, text, part, indices, 0);
+			for (INT index = 0; index < part; ++index) {
+				glyph *own;
+				if (text[index] < ' ' || FAILED(find_glyph(self, indices[index], &own)) || IsRectEmpty(&own->box))
+					continue;
+				const D3DXVECTOR3 place = {(float)(x + width + (index ? places[index - 1] : 0) + own->place.x), (float)(y + own->place.y), 0};
+				refresh_sheets(self);
+				ID3DXSprite_Draw(work->sprite, self->sheets[own->sheet].texture, &own->box, NULL, &place, work->color);
+			}
+		}
+		width += size.cx;
+		text += part;
+		length -= part;
+		FREE(places);
+	}
+	if (draw && key_at >= 0 && !(work->format & DT_HIDEPREFIX)) {
+		/* The line under a key: a stretch of the dash would not fit every width, so it is drawn as the font's own line of dashes. */
+		const WCHAR low = '_';
+		WORD index;
+		glyph *own;
+		GetGlyphIndicesW(self->context, &low, 1, &index, 0);
+		if (SUCCEEDED(find_glyph(self, index, &own)) && !IsRectEmpty(&own->box)) {
+			RECT box = own->box;
+			const D3DXVECTOR3 place = {(float)(x + key_at), (float)(y + own->place.y), 0};
+			box.right = MIN(box.right, box.left + key_width);
+			refresh_sheets(self);
+			ID3DXSprite_Draw(work->sprite, self->sheets[own->sheet].texture, &box, NULL, &place, work->color);
+		}
+	}
+	return width;
+}
