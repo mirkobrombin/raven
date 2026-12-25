@@ -94,3 +94,99 @@ static HRESULT WINAPI container_FindConnectionPoint(IConnectionPointContainer *f
 	IConnectionPoint_AddRef(*out);
 	return S_OK;
 }
+
+static HRESULT WINAPI point_QueryInterface(IConnectionPoint *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IConnectionPoint) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IConnectionPoint_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI point_AddRef(IConnectionPoint *face) { return thing_AddRef(OWNER(face, point)); }
+static ULONG WINAPI point_Release(IConnectionPoint *face) { return thing_Release(OWNER(face, point)); }
+
+static HRESULT WINAPI point_GetConnectionInterface(IConnectionPoint *face, IID *out)
+{
+	*out = IID_IWinHttpRequestEvents;
+	return S_OK;
+}
+
+static HRESULT WINAPI point_GetConnectionPointContainer(IConnectionPoint *face, IConnectionPointContainer **out)
+{
+	*out = &OWNER(face, point)->events.container;
+	IConnectionPointContainer_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI point_Advise(IConnectionPoint *face, IUnknown *listener, DWORD *cookie)
+{
+	http *const self = OWNER(face, point);
+	IUnknown *known;
+	int index;
+	if (!listener || !cookie)
+		return E_POINTER;
+	*cookie = 0;
+	if (FAILED(IUnknown_QueryInterface(listener, &IID_IWinHttpRequestEvents, (void **)&known)))
+		return CONNECT_E_CANNOTCONNECT;
+	for (index = 0; index < (int)ARRAYSIZE(self->events.listeners); ++index)
+		if (!self->events.listeners[index]) {
+			self->events.listeners[index] = known;
+			*cookie = (DWORD)index + 1;
+			return S_OK;
+		}
+	IUnknown_Release(known);
+	return CONNECT_E_ADVISELIMIT;
+}
+
+static HRESULT WINAPI point_Unadvise(IConnectionPoint *face, DWORD cookie)
+{
+	http *const self = OWNER(face, point);
+	IUnknown *gone;
+	if (!cookie || cookie > ARRAYSIZE(self->events.listeners) || !(gone = self->events.listeners[cookie - 1]))
+		return CONNECT_E_NOCONNECTION;
+	self->events.listeners[cookie - 1] = NULL;
+	IUnknown_Release(gone);
+	return S_OK;
+}
+
+static HRESULT WINAPI point_EnumConnections(IConnectionPoint *face, IEnumConnections **out) { return E_NOTIMPL; }
+
+static IConnectionPointContainerVtbl container_methods = {container_QueryInterface, container_AddRef, container_Release, container_EnumConnectionPoints,
+	container_FindConnectionPoint};
+static IConnectionPointVtbl point_methods = {point_QueryInterface, point_AddRef, point_Release, point_GetConnectionInterface, point_GetConnectionPointContainer, point_Advise,
+	point_Unadvise, point_EnumConnections};
+
+HRESULT events_face(thing *base, REFIID riid, void **out)
+{
+	if (!IsEqualGUID(riid, &IID_IConnectionPointContainer))
+		return E_NOINTERFACE;
+	*out = &((http *)base)->events.container;
+	thing_AddRef(base);
+	return S_OK;
+}
+
+/* Only a thread of an apartment of its own has to be called back; others are called from anywhere. */
+void events_start(http *self)
+{
+	APTTYPE apartment;
+	APTTYPEQUALIFIER more;
+	WNDCLASSW class = {.lpfnWndProc = events_proc, .hInstance = GetModuleHandleW(L"winhttpcom.dll"), .lpszClassName = L"RavenWinHttpRequest"};
+	self->events.container.lpVtbl = &container_methods;
+	self->events.point.lpVtbl = &point_methods;
+	if (FAILED(CoGetApartmentType(&apartment, &more)) || (apartment != APTTYPE_STA && apartment != APTTYPE_MAINSTA))
+		return;
+	RegisterClassW(&class);
+	self->events.window = CreateWindowExW(0, class.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, class.hInstance, NULL);
+}
+
+void events_end(http *self)
+{
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(self->events.listeners); ++index)
+		if (self->events.listeners[index])
+			IUnknown_Release(self->events.listeners[index]);
+	if (self->events.window)
+		DestroyWindow(self->events.window);
+}
