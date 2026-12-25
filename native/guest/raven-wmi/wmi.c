@@ -3186,9 +3186,71 @@ static BOOL parse_or(query_parser *parser)
 
 HRESULT condition_holds(const class_object *row, const WCHAR *condition, BOOL *kept)
 {
-	query_parser parser = {query};
-	next_token(&parser);
-	if (!token_is(&parser.current, L"SELECT"))
+	query_parser where = {condition};
+	where.row = row;
+	next_token(&where);
+	*kept = parse_or(&where);
+	return where.failed || where.current.kind != token_end ? WBEM_E_INVALID_QUERY : S_OK;
+}
+
+/* The key a condition asks for when it is met by one alone: the key's name, an equals sign and a text, with nothing that would let others in. */
+static WCHAR *wanted_key(const class_schema *schema, const WCHAR *condition)
+{
+	query_parser parser = {condition};
+	WCHAR *wanted = NULL;
+	for (next_token(&parser); parser.current.kind != token_end && parser.current.kind != token_bad; next_token(&parser)) {
+		if (token_is(&parser.current, L"OR") || token_is(&parser.current, L"NOT")) {
+			wmi_free(wanted);
+			return NULL;
+		}
+		if (parser.current.kind != token_name || wanted)
+			continue;
+		WCHAR *name = wmi_copy(parser.current.start, parser.current.length);
+		const LONG index = name ? property_index(schema, name) : -1;
+		wmi_free(name);
+		if (index < 0 || !schema->properties[index].key)
+			continue;
+		next_token(&parser);
+		if (!token_is(&parser.current, L"="))
+			continue;
+		next_token(&parser);
+		VARIANT value;
+		if (parser.current.kind == token_text && literal_value(&parser.current, &value)) {
+			wanted = wmi_copy(V_BSTR(&value), -1);
+			VariantClear(&value);
+		}
+	}
+	return wanted;
+}
+
+static void list_instances(const class_schema *schema, instance_list *list)
+{
+	if (schema->fill)
+		schema->fill(schema, list);
+}
+
+static void clear_instances(instance_list *list)
+{
+	for (ULONG i = 0; i < list->count; i++)
+		IWbemClassObject_Release(&list->objects[i]->IWbemClassObject_iface);
+	wmi_free(list->objects);
+	list->objects = NULL;
+	list->count = 0;
+}
+
+/* Whether a path names an instance: by the keys it gives, a single value being the first key's. */
+static BOOL path_names(const object_path *path, const class_object *row)
+{
+	BOOL matched = path->key_count != 0;
+	for (ULONG k = 0; k < path->key_count && matched; k++) {
+		LONG index = -1;
+		for (ULONG p = 0; p < row->schema->count && index < 0; p++)
+			if (path->keys[k].name ? same_text(row->schema->properties[p].name, path->keys[k].name) : row->schema->properties[p].key)
+				index = (LONG)p;
+		matched = index >= 0 && compare(&row->values[index], L"=", &path->keys[k].value);
+	}
+	return matched;
+}
 		return WBEM_E_INVALID_QUERY;
 	next_token(&parser);
 	const WCHAR *selected = parser.current.start;
