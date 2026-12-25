@@ -270,3 +270,99 @@ static void empty_node(node *one)
 	while (one->first)
 		node_remove(one->first);
 }
+
+static HRESULT put_text_content(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	node *made;
+	if (of(self)->type == NODE_TEXT || of(self)->type == NODE_COMMENT) {
+		set_node_text(of(self), text);
+	} else {
+		empty_node(of(self));
+		if (*text && (made = node_create(of(self)->page, NODE_TEXT, text))) {
+			node_insert(of(self), made, NULL);
+			object_drop(&made->base);
+		}
+	}
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT node_normalize(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const top = of(self), *one = top;
+	while (one) {
+		if (one->type == NODE_TEXT && one->next && one->next->type == NODE_TEXT) {
+			builder text = {0};
+			add_text(&text, one->text);
+			add_text(&text, one->next->text);
+			set_node_text(one, text.text ? text.text : L"");
+			release_memory(text.text);
+			node_remove(one->next);
+		} else {
+			one = node_after(one, top);
+		}
+	}
+	return S_OK;
+}
+
+const member node_members[] = {
+	{L"nodeType", node_type},
+	{L"nodeName", node_name},
+	{L"nodeValue", node_value, put_node_value},
+	{L"parentNode", node_parent},
+	{L"firstChild", node_first},
+	{L"lastChild", node_last},
+	{L"nextSibling", node_next},
+	{L"previousSibling", node_previous},
+	{L"childNodes", node_children},
+	{L"attributes", node_attributes},
+	{L"ownerDocument", node_document},
+	{L"hasChildNodes", .call = node_has_children},
+	{L"appendChild", .call = node_append},
+	{L"insertBefore", .call = node_insert_before},
+	{L"removeChild", .call = node_remove_child},
+	{L"replaceChild", .call = node_replace_child},
+	{L"cloneNode", .call = node_clone},
+	{L"removeNode", .call = node_remove_node},
+	{L"replaceNode", .call = node_replace_node},
+	{L"swapNode", .call = node_swap},
+	{L"contains", .call = node_contains},
+	{L"textContent", text_content, put_text_content},
+	{L"normalize", .call = node_normalize},
+	{L"attachEvent", .call = attach_event},
+	{L"detachEvent", .call = detach_event},
+	{L"addEventListener", .call = attach_event},
+	{L"removeEventListener", .call = detach_event},
+	{0}};
+
+/* ---- texts and comments ---- */
+
+static HRESULT data_length(object *self, VARIANT *out) { return give_number(out, lstrlenW(of(self)->text)); }
+
+static HRESULT data_text(object *self, VARIANT *out) { return give_text(out, of(self)->text); }
+
+/* Puts text in place of a part of the node's own. */
+static HRESULT splice(node *one, int from, int length, const WCHAR *text)
+{
+	const int whole = lstrlenW(one->text);
+	builder made = {0};
+	if (from < 0 || from > whole || length < 0)
+		return E_INVALIDARG;
+	if (length > whole - from)
+		length = whole - from;
+	add_part(&made, one->text, from);
+	add_text(&made, text);
+	add_text(&made, one->text + from + length);
+	set_node_text(one, made.text ? made.text : L"");
+	release_memory(made.text);
+	return S_OK;
+}
+
+static HRESULT data_edit(object *self, int from, int length, const VARIANT *value)
+{
+	const BSTR text = value ? text_of(value) : NULL;
+	const HRESULT status = splice(of(self), from, length, text);
+	SysFreeString(text);
+	return status;
+}
