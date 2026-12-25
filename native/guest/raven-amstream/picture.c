@@ -356,3 +356,30 @@ static HRESULT query(channel *self, REFIID iid, void **out)
 	reference_channel(self);
 	return S_OK;
 }
+
+static void destroy(channel *self)
+{
+	pictures *const mine = (pictures *)self;
+	if (mine->palette)
+		IDirectDrawPalette_Release(mine->palette);
+	if (mine->directdraw)
+		IDirectDraw_Release(mine->directdraw);
+	LocalFree(mine->image);
+}
+
+static const channel_class picture_class = {accepts, offer, fill, finish, make_sample, query, destroy};
+
+HRESULT make_picture_channel(IUnknown *directdraw, REFGUID purpose, STREAM_TYPE type, channel **out)
+{
+	pictures *const made = LocalAlloc(LPTR, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	begin_channel(&made->channel, &picture_class, purpose, type);
+	made->face.lpVtbl = &face_table;
+	if (directdraw && FAILED(IUnknown_QueryInterface(directdraw, &IID_IDirectDraw, (void **)&made->directdraw))) {
+		release_channel(&made->channel);
+		return E_NOINTERFACE;
+	}
+	*out = &made->channel;
+	return S_OK;
+}
