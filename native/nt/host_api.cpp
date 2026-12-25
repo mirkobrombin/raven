@@ -1760,10 +1760,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint64_t>(call[0], 0);
 		call.ret(1);
 	});
-	registry.add("GetCurrentProcessExplicitAppUserModelID", 1, [](ApiCall &call) {
-		call.store_pointer(call[0], 0);
-		call.ret(0x80004005U);
-	});
 	// The newer interface calls name an interface by a LUID or a GUID, which no interface here has: the rows of MIB_IF_ROW2 carry a GUID
 	// of their own that nothing else refers to, so they are left to the older MIB_IFROW calls, which go by the index.
 	// DnsQueryConfig(type, flags, adapter, reserved, buffer, length): the resolver's settings. Known here are the server list (6), an
@@ -2059,10 +2055,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("SetProcessPriorityBoost", 2, [](ApiCall &call) { call.ret(1); });
 	registry.add("SetUserObjectInformationW", 4, [](ApiCall &call) { call.ret(1); });
 	registry.add("IsWinEventHookInstalled", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("WTSFreeMemory", 1, [&context](ApiCall &call) {
-		if (call[0])
-			context.allocator.release(call[0]);
-	});
 	// No input method editor is installed.
 	registry.add("ImmGetIMEFileNameW", 3, [](ApiCall &call) { call.ret(0); });
 	registry.add("ImmGetIMEFileNameA", 3, [](ApiCall &call) { call.ret(0); });
@@ -2144,7 +2136,7 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 			{context.paths.user_name(), from_utf8(netbios), user_sid(), 1}};
 	};
 	// Both lookups fill a SID or name and the domain the same way: sizes first, then the text when the buffers hold it.
-	const auto answer = [](ApiCall &call, const Account &account, bool by_name) {
+	const auto answer = [](ApiCall &call, const Account &account, bool by_name, bool wide) {
 		const size_t first = by_name ? account.sid.size() : account.name.size() + 1;
 		if (!call[3] || !call[5]) {
 			call.fail(87, 0);
@@ -2157,48 +2149,56 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(122, 0);
 			return;
 		}
+		const auto put = [&](uint64_t address, const std::u16string &text) {
+			if (wide)
+				call.put_wide(address, text, text.size() + 1);
+			else
+				call.put_narrow(address, to_ansi(text, system_ansi_page()), text.size() + 1);
+		};
 		if (by_name)
 			call.write(call[2], account.sid);
 		else {
-			call.put_wide(call[2], account.name, account.name.size() + 1);
+			put(call[2], account.name);
 			call.store<uint32_t>(call[3], uint32_t(account.name.size()));
 		}
-		call.put_wide(call[4], account.domain, account.domain.size() + 1);
+		put(call[4], account.domain);
 		call.store<uint32_t>(call[6], account.use);
 		call.store<uint32_t>(call[5], uint32_t(account.domain.size()));
 		call.ret(1);
 	};
-	registry.add("LookupAccountNameW", 7, [accounts, answer](ApiCall &call) {
-		auto name = call[1] ? call.wide(call[1], 256) : std::u16string();
-		const auto slash = name.find(u'\\');
-		if (slash != name.npos)
-			name = name.substr(slash + 1);
-		const auto known = accounts();
-		// No name at all is the user's own account.
-		const auto found = std::find_if(known.begin(), known.end(), [&](const Account &account) {
-			return name.empty() ? account.use == 1 : equal_fold(account.name, name);
+	for (const bool wide : {true, false}) {
+		registry.add(wide ? "LookupAccountNameW" : "LookupAccountNameA", 7, [accounts, answer, wide](ApiCall &call) {
+			auto name = !call[1] ? std::u16string() : wide ? call.wide(call[1], 256) : from_ansi(call.narrow(call[1], 256), system_ansi_page());
+			const auto slash = name.find(u'\\');
+			if (slash != name.npos)
+				name = name.substr(slash + 1);
+			const auto known = accounts();
+			// No name at all is the user's own account.
+			const auto found = std::find_if(known.begin(), known.end(), [&](const Account &account) {
+				return name.empty() ? account.use == 1 : equal_fold(account.name, name);
+			});
+			if (found == known.end()) {
+				call.fail(1332, 0);
+				return;
+			}
+			answer(call, *found, true, wide);
 		});
-		if (found == known.end()) {
-			call.fail(1332, 0);
-			return;
-		}
-		answer(call, *found, true);
-	});
-	registry.add("LookupAccountSidW", 7, [accounts, answer](ApiCall &call) {
-		if (!call[1]) {
-			call.fail(87, 0);
-			return;
-		}
-		const auto header = call.read(call[1], 2);
-		const auto sid = call.read(call[1], 8 + size_t(header[1]) * 4);
-		const auto known = accounts();
-		const auto found = std::find_if(known.begin(), known.end(), [&](const Account &account) { return account.sid == sid; });
-		if (found == known.end()) {
-			call.fail(1332, 0);
-			return;
-		}
-		answer(call, *found, false);
-	});
+		registry.add(wide ? "LookupAccountSidW" : "LookupAccountSidA", 7, [accounts, answer, wide](ApiCall &call) {
+			if (!call[1]) {
+				call.fail(87, 0);
+				return;
+			}
+			const auto header = call.read(call[1], 2);
+			const auto sid = call.read(call[1], 8 + size_t(header[1]) * 4);
+			const auto known = accounts();
+			const auto found = std::find_if(known.begin(), known.end(), [&](const Account &account) { return account.sid == sid; });
+			if (found == known.end()) {
+				call.fail(1332, 0);
+				return;
+			}
+			answer(call, *found, false, wide);
+		});
+	}
 	// The local security authority: a policy handle for the lookups, which translate account names to SIDs from the same accounts.
 	registry.add("LsaOpenPolicy", 4, [](ApiCall &call) {
 		if (!call[3]) {
@@ -2401,10 +2401,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(mapped == count ? 0 : mapped ? 0x107 : 0xc0000073U);
 	});
 	// Session change messages are never sent: the registration succeeds and nothing arrives.
-	registry.add("WTSRegisterSessionNotification", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("WTSUnRegisterSessionNotification", 1, [](ApiCall &call) { call.ret(1); });
-	registry.add("WTSRegisterSessionNotificationEx", 3, [](ApiCall &call) { call.ret(1); });
-	registry.add("WTSUnRegisterSessionNotificationEx", 2, [](ApiCall &call) { call.ret(1); });
 	// No pointer devices other than the mouse are present.
 	registry.add("RegisterPointerDeviceNotifications", 2, [](ApiCall &call) { call.ret(1); });
 	registry.add("GetPointerDevices", 2, [](ApiCall &call) {
