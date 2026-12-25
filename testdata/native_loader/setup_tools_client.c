@@ -268,3 +268,25 @@ static int check_notepad(void)
 	DeleteFileW(L"raven-note.txt");
 	return 0;
 }
+
+void raven_entry(void)
+{
+	static int (*const parts[])(void) = {check_services, check_access, check_firewall, check_tasks, check_expansion, check_the_rest, check_notepad};
+	static const char *const names[] = {"services", "access", "firewall", "tasks", "expansion", "the rest", "notepad"};
+	const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+	char line[256];
+	DWORD done;
+	int index, failures = 0;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	for (index = 0; index < 7; ++index) {
+		const int failed = parts[index]();
+		if (!failed)
+			continue;
+		++failures;
+		WriteFile(output, line, wsprintfA(line, "FAIL %s, line %d; the last tool said:\r\n", names[index], failed), &done, NULL);
+		WriteFile(output, said, lstrlenA(said), &done, NULL);
+	}
+	if (!failures)
+		WriteFile(output, line, wsprintfA(line, "%d checks passed\r\n", checks), &done, NULL);
+	ExitProcess(failures);
+}
