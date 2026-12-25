@@ -368,3 +368,93 @@ static void file_free(file_object *self)
 }
 
 COUNTED(file_object, file, ID3DXFile)
+
+static HRESULT WINAPI file_enum(ID3DXFile *iface, const void *source, D3DXF_FILELOADOPTIONS kind, ID3DXFileEnumObject **out)
+{
+	static ID3DXFileEnumObjectVtbl methods = {enum_query, enum_add, enum_release, enum_file, enum_children, enum_child, enum_by_id, enum_by_name};
+	const void *data = NULL;
+	void *held = NULL;
+	SIZE_T size = 0;
+	DWORD small = 0;
+	HRESULT result = S_OK;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!source)
+		return D3DXFERR_BADVALUE;
+	if (kind == D3DXF_FILELOAD_FROMFILE || kind == D3DXF_FILELOAD_FROMWFILE) {
+		WCHAR *const made = kind == D3DXF_FILELOAD_FROMFILE ? wide_text(source) : NULL;
+		result = kind == D3DXF_FILELOAD_FROMFILE && !made ? E_OUTOFMEMORY : FAILED(read_file(made ? made : source, &held, &small)) ? D3DXFERR_FILENOTFOUND : S_OK;
+		data = held;
+		size = small;
+		FREE(made);
+	} else if (kind == D3DXF_FILELOAD_FROMRESOURCE) {
+		const D3DXF_FILELOADRESOURCE *const from = source;
+		const HRSRC place = FindResourceA(from->hModule, from->lpName, from->lpType);
+		const HGLOBAL loaded = place ? LoadResource(from->hModule, place) : NULL;
+		data = loaded ? LockResource(loaded) : NULL;
+		size = data ? SizeofResource(from->hModule, place) : 0;
+		result = data ? S_OK : D3DXFERR_RESOURCENOTFOUND;
+	} else if (kind == D3DXF_FILELOAD_FROMMEMORY) {
+		const D3DXF_FILELOADMEMORY *const from = source;
+		data = from->lpMemory;
+		size = from->dSize;
+		result = data ? S_OK : D3DXFERR_BADVALUE;
+	} else {
+		return D3DXFERR_BADVALUE;
+	}
+	if (FAILED(result))
+		return result;
+	enum_object *const self = ALLOC(sizeof *self);
+	x_file *const file = x_create();
+	x_result read = self && file ? x_copy_templates(file, ((file_object *)iface)->file) : X_NO_MEMORY;
+	if (read == X_FINE)
+		read = x_read(file, data, size, TRUE);
+	FREE(held);
+	/* What a reference leads to is found when the program goes there. */
+	if (read != X_FINE && read != X_BAD_REFERENCE) {
+		x_release(file);
+		FREE(self);
+		return code_of(read);
+	}
+	*self = (enum_object){{&methods}, 1, file, iface};
+	file_add(iface);
+	*out = &self->ID3DXFileEnumObject_iface;
+	return S_OK;
+}
+
+static HRESULT WINAPI file_save(ID3DXFile *iface, const void *target, D3DXF_FILESAVEOPTIONS kind, D3DXF_FILEFORMAT format, ID3DXFileSaveObject **out)
+{
+	static ID3DXFileSaveObjectVtbl methods = {save_query, save_add, save_release, save_file, save_add_object, save_save};
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!target || kind > D3DXF_FILESAVE_TOWFILE || format > (D3DXF_FILEFORMAT_TEXT | D3DXF_FILEFORMAT_COMPRESSED))
+		return D3DXFERR_BADVALUE;
+	save_object *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (save_object){{&methods}, 1, x_create(), iface, NULL, format};
+	file_add(iface);
+	if (kind == D3DXF_FILESAVE_TOFILE)
+		self->path = wide_text(target);
+	else if ((self->path = ALLOC((wcslen(target) + 1) * sizeof(WCHAR))))
+		wcscpy(self->path, target);
+	const x_result result = self->file && self->path ? x_copy_templates(self->file, ((file_object *)iface)->file) : X_NO_MEMORY;
+	if (result != X_FINE) {
+		save_release(&self->ID3DXFileSaveObject_iface);
+		return code_of(result);
+	}
+	*out = &self->ID3DXFileSaveObject_iface;
+	return S_OK;
+}
+
+static HRESULT WINAPI file_register(ID3DXFile *iface, const void *data, SIZE_T size)
+{
+	return data && size ? code_of(x_read(((file_object *)iface)->file, data, size, FALSE)) : D3DXFERR_BADVALUE;
+}
+
+static HRESULT WINAPI file_register_enum(ID3DXFile *iface, ID3DXFileEnumObject *from)
+{
+	return from ? code_of(x_copy_templates(((file_object *)iface)->file, ((enum_object *)from)->file)) : D3DXFERR_BADVALUE;
+}
