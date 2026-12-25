@@ -70,3 +70,75 @@ std::optional<std::chrono::steady_clock::time_point> deadline_of(const MailslotO
 		return std::nullopt;
 	return std::chrono::steady_clock::now() + std::chrono::milliseconds(slot.timeout);
 }
+
+void start_read(KernelContext &context, ApiCall &call, const std::shared_ptr<MailslotObject> &slot, uint64_t overlapped)
+{
+	const size_t width = call.pointer_width();
+	const uint64_t buffer = call[1];
+	const uint32_t size = call.u32(2);
+	constexpr uint32_t status_pending = 0x103;
+	call.store_pointer(overlapped, status_pending);
+	call.store_pointer(overlapped + width, 0);
+	if (const uint64_t event = call.load_pointer(overlapped + 2 * width + 8) & ~uint64_t(1))
+		context.objects.set_event(event, false);
+	auto waiting = std::make_shared<MailslotState::Waiting>();
+	waiting->slot = slot;
+	waiting->overlapped = overlapped;
+	context.mailslots->waiting.push_back(waiting);
+	context.reactor->add([&context, waiting, buffer, size, overlapped, width, deadline = deadline_of(*slot), port = slot->port, key = slot->key]() {
+		const auto slot = waiting->slot.lock();
+		std::optional<Outcome> done;
+		if (waiting->cancelled || !slot)
+			done = Outcome{error_aborted, 0};
+		else if (!(done = take(context, *slot, buffer, size)) && deadline && std::chrono::steady_clock::now() >= *deadline)
+			done = Outcome{error_sem_timeout, 0};
+		if (!done)
+			return false;
+		std::erase(context.mailslots->waiting, waiting);
+		finish_pending_io(context, slot ? slot->port : port, slot ? slot->key : key, overlapped, width, done->error, done->bytes);
+		return true;
+	}, slot->descriptor, short(POLLIN));
+	call.fail(error_io_pending);
+}
+
+void read_message(KernelContext &context, ApiCall &call)
+{
+	const auto slot = context.objects.object_as<MailslotObject>(call[0]);
+	const uint64_t counted = call[3], overlapped = call[4];
+	if (!slot) {
+		call.fail(error_access_denied);
+		return;
+	}
+	if (!counted && !overlapped) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	if (counted)
+		call.store<uint32_t>(counted, 0);
+	std::optional<Outcome> done = take(context, *slot, call[1], call.u32(2));
+	if (!done && overlapped && slot->overlapped()) {
+		start_read(context, call, slot, overlapped);
+		return;
+	}
+	if (!done && slot->timeout) {
+		const uint64_t buffer = call[1];
+		const uint32_t size = call.u32(2);
+		HostWait waiting;
+		context.threads.block([&] {
+			slot->collect();
+			return !slot->messages.empty();
+		}, deadline_of(*slot));
+		done = take(context, *slot, buffer, size);
+	}
+	if (!done)
+		done = Outcome{error_sem_timeout, 0};
+	if (counted)
+		call.store<uint32_t>(counted, uint32_t(done->bytes));
+	if (done->error) {
+		call.fail(done->error);
+		return;
+	}
+	if (overlapped)
+		complete_file_io(context, *slot, overlapped, call.pointer_width(), 0, done->bytes);
+	call.ret(1);
+}
