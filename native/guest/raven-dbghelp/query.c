@@ -629,3 +629,87 @@ API(BOOL) SymSearch(HANDLE process, ULONG64 base, DWORD index, DWORD tag, PCSTR 
 {
 	return visit_symbols(process, address ? address : base, mask, tag, &(visit){BY_INFO, callback, context});
 }
+
+API(BOOL) SymSearchW(HANDLE process, ULONG64 base, DWORD index, DWORD tag, PCWSTR mask, DWORD64 address, PSYM_ENUMERATESYMBOLS_CALLBACKW callback, PVOID context, DWORD options)
+{
+	return visit_wide(process, address ? address : base, mask, tag, &(visit){BY_INFO_WIDE, callback, context});
+}
+
+static BOOL visit_address(HANDLE process, DWORD64 address, const visit *by)
+{
+	found at;
+	lock_symbols();
+	const BOOL done = find_address(process, address, &at);
+	if (done) {
+		const symbol *end = (const symbol *)at.in->symbols.items + at.in->symbols.count;
+		const DWORD rva = at.one->rva;
+		for (; at.one < end && at.one->rva == rva && tell(by, &at); ++at.one)
+			;
+	}
+	unlock_symbols();
+	return done;
+}
+
+API(BOOL) SymEnumSymbolsForAddr(HANDLE process, DWORD64 address, PSYM_ENUMERATESYMBOLS_CALLBACK callback, PVOID context)
+{
+	return visit_address(process, address, &(visit){BY_INFO, callback, context});
+}
+
+API(BOOL) SymEnumSymbolsForAddrW(HANDLE process, DWORD64 address, PSYM_ENUMERATESYMBOLS_CALLBACKW callback, PVOID context)
+{
+	return visit_address(process, address, &(visit){BY_INFO_WIDE, callback, context});
+}
+
+/* The functions and data of a program database say which type they have, but the types themselves are not read. */
+API(BOOL) SymGetTypeInfo(HANDLE process, DWORD64 base, ULONG index, IMAGEHLP_SYMBOL_TYPE_INFO what, PVOID out)
+{
+	found at;
+	lock_symbols();
+	BOOL done = find_index(process, base, index, &at);
+	if (done && at.in->type != SymPdb)
+		done = set_error((DWORD)E_INVALIDARG);
+	if (done)
+		switch ((int)what) {
+		case TI_GET_SYMTAG: *(DWORD *)out = at.one->tag; break;
+		case TI_GET_SYMNAME: {
+			char text[1024];
+			const char *name = shown(at.one, text, sizeof text);
+			const SIZE_T size = (length_of(name) + 1) * 2;
+			WCHAR *copy = LocalAlloc(LMEM_FIXED, size);
+			if (copy)
+				to_wide(copy, (int)(size / 2), name);
+			*(WCHAR **)out = copy;
+			break;
+		}
+		case TI_GET_LENGTH: *(ULONG64 *)out = at.one->size; break;
+		case TI_GET_TYPE:
+		case TI_GET_TYPEID: *(DWORD *)out = at.one->type; break;
+		case TI_GET_ADDRESS: *(ULONG64 *)out = at.in->base + at.one->rva; break;
+		case TI_GET_ADDRESSOFFSET: *(DWORD *)out = at.one->rva; break;
+		case TI_GET_SYMINDEX: *(DWORD *)out = at.one->index; break;
+		default: done = set_error(ERROR_INVALID_FUNCTION);
+		}
+	unlock_symbols();
+	return done;
+}
+
+static BOOL no_types(HANDLE process)
+{
+	lock_symbols();
+	const BOOL known = session_of(process) != NULL;
+	unlock_symbols();
+	return known;
+}
+
+API(BOOL) SymEnumTypes(HANDLE process, ULONG64 base, PSYM_ENUMERATESYMBOLS_CALLBACK callback, PVOID context) { return no_types(process); }
+API(BOOL) SymEnumTypesW(HANDLE process, ULONG64 base, PSYM_ENUMERATESYMBOLS_CALLBACKW callback, PVOID context) { return no_types(process); }
+API(BOOL) SymEnumTypesByName(HANDLE process, ULONG64 base, PCSTR mask, PSYM_ENUMERATESYMBOLS_CALLBACK callback, PVOID context) { return no_types(process); }
+API(BOOL) SymEnumTypesByNameW(HANDLE process, ULONG64 base, PCSTR mask, PSYM_ENUMERATESYMBOLS_CALLBACKW callback, PVOID context) { return no_types(process); }
+API(BOOL) SymGetTypeFromName(HANDLE process, ULONG64 base, PCSTR name, PSYMBOL_INFO out) { return no_types(process) && set_error(ERROR_INVALID_PARAMETER); }
+API(BOOL) SymGetTypeFromNameW(HANDLE process, ULONG64 base, PCWSTR name, PSYMBOL_INFOW out) { return no_types(process) && set_error(ERROR_INVALID_PARAMETER); }
+
+static int by_address(const void *left, const void *right)
+{
+	const symbol *a = left, *b = right;
+	return a->rva != b->rva ? a->rva < b->rva ? -1 : 1 : a->index < b->index ? -1 : a->index > b->index;
+}
