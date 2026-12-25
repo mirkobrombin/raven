@@ -777,3 +777,29 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *what)
 	say(text);
 	return EXCEPTION_CONTINUE_SEARCH;
 }
+
+ENTRY void raven_entry(void)
+{
+	static const struct {
+		const char *name;
+		void (*run)(void);
+	} parts[] = {{"mathematics", mathematics}, {"pictures", pictures}, {"shaders", shaders}, {"effects", effects}, {"drawing", drawing}, {"meshes", meshes},
+		{"surfaces", surfaces}, {"scenes", scenes}, {"animations", animations}};
+	char text[96];
+	SetUnhandledExceptionFilter(crashed);
+	IDirect3D9 *const direct3d = Direct3DCreate9(D3D_SDK_VERSION);
+	const HWND window = CreateWindowA("static", "", WS_POPUP, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+	D3DPRESENT_PARAMETERS mode = {.BackBufferWidth = 64, .BackBufferHeight = 64, .BackBufferFormat = D3DFMT_X8R8G8B8, .BackBufferCount = 1,
+		.SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = window, .Windowed = TRUE};
+	if (CHECK(direct3d) && CHECK(IDirect3D9_CreateDevice(direct3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE,
+		&mode, &device) == D3D_OK))
+		for (UINT index = 0; index < COUNT(parts); ++index) {
+			const int before = failures, done = checks;
+			parts[index].run();
+			wsprintfA(text, "%s: %d checks, %d not as expected\r\n", parts[index].name, checks - done, failures - before);
+			say(text);
+		}
+	wsprintfA(text, failures ? "FAIL: %d of %d\r\n" : "%d checks passed\r\n", failures ? failures : checks, checks);
+	say(text);
+	ExitProcess(failures != 0);
+}
