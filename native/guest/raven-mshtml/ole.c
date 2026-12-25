@@ -182,3 +182,97 @@ void ole_activate(document *page)
 	if (page->in_place)
 		activate_keys(page);
 }
+
+static HRESULT leave_keys(document *page)
+{
+	if (!page->ui_active)
+		return S_OK;
+	page->ui_active = FALSE;
+	set_active(page, FALSE);
+	if (page->host_ui)
+		IDocHostUIHandler_HideUI(page->host_ui);
+	if (page->place)
+		IOleInPlaceSite_OnUIDeactivate(page->place, FALSE);
+	return S_OK;
+}
+
+static HRESULT leave_place(document *page)
+{
+	if (!page->in_place)
+		return S_OK;
+	leave_keys(page);
+	page->in_place = FALSE;
+	hide_view(page);
+	release_place(page);
+	if (page->place) {
+		IOleInPlaceSite *const place = page->place;
+		page->place = NULL;
+		IOleInPlaceSite_OnInPlaceDeactivate(place);
+		IOleInPlaceSite_Release(place);
+	}
+	return S_OK;
+}
+
+static void drop_site(document *page)
+{
+	leave_place(page);
+	if (page->host_ui)
+		IDocHostUIHandler_Release(page->host_ui);
+	if (page->site)
+		IOleClientSite_Release(page->site);
+	page->host_ui = NULL;
+	page->site = NULL;
+}
+
+void close_ole(document *page)
+{
+	drop_site(page);
+	if (page->advise)
+		IOleAdviseHolder_Release(page->advise);
+	if (page->view_sink)
+		IAdviseSink_Release(page->view_sink);
+	if (page->moniker)
+		IMoniker_Release(page->moniker);
+	page->advise = NULL;
+	page->view_sink = NULL;
+	page->moniker = NULL;
+	drop_selection(page);
+}
+
+/* ---- IOleObject ---- */
+
+static HRESULT WINAPI ole_SetClientSite(IOleObject *face, IOleClientSite *site)
+{
+	document *const page = of(face);
+	if (site == page->site)
+		return S_OK;
+	object_add(&page->base.base);
+	drop_site(page);
+	if ((page->site = site)) {
+		IOleCommandTarget *commands;
+		VARIANT value;
+		IOleClientSite_AddRef(site);
+		if (FAILED(IOleClientSite_QueryInterface(site, &IID_IDocHostUIHandler, (void **)&page->host_ui)))
+			page->host_ui = NULL;
+		if ((commands = program_commands(page))) {
+			give_number(&value, 0);
+			IOleCommandTarget_Exec(commands, NULL, OLECMDID_SETPROGRESSMAX, OLECMDEXECOPT_DONTPROMPTUSER, &value, NULL);
+			IOleCommandTarget_Release(commands);
+		}
+	} else {
+		/* Nobody shows it any more, and its scripts would keep it for ever. */
+		close_timers(page->view);
+		close_scripts(page);
+	}
+	object_drop(&page->base.base);
+	return S_OK;
+}
+
+static HRESULT WINAPI ole_GetClientSite(IOleObject *face, IOleClientSite **out)
+{
+	if ((*out = of(face)->site))
+		IOleClientSite_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI ole_SetHostNames(IOleObject *face, LPCOLESTR program, LPCOLESTR name) { return S_OK; }
