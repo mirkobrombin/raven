@@ -353,3 +353,100 @@ EXPORT DWORD WINAPI PowerReadDCValue(HKEY root, const GUID *plan, const GUID *gr
 {
 	return read_setting(plan, group, setting, TRUE, type, out, size);
 }
+
+EXPORT DWORD WINAPI PowerReadACValueIndex(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, DWORD *out)
+{
+	DWORD size = sizeof *out;
+	return out ? read_setting(plan, group, setting, FALSE, NULL, out, &size) : ERROR_INVALID_PARAMETER;
+}
+
+EXPORT DWORD WINAPI PowerReadDCValueIndex(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, DWORD *out)
+{
+	DWORD size = sizeof *out;
+	return out ? read_setting(plan, group, setting, TRUE, NULL, out, &size) : ERROR_INVALID_PARAMETER;
+}
+
+/* The settings are the host's to change. */
+EXPORT DWORD WINAPI PowerWriteACValueIndex(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, DWORD value)
+{
+	return plan ? find_setting(plan, group, setting) < 0 ? ERROR_FILE_NOT_FOUND : ERROR_SUCCESS : ERROR_INVALID_PARAMETER;
+}
+
+EXPORT DWORD WINAPI PowerWriteDCValueIndex(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, DWORD value)
+{
+	return PowerWriteACValueIndex(root, plan, group, setting, value);
+}
+
+EXPORT DWORD WINAPI PowerEnumerate(HKEY root, const GUID *plan, const GUID *group, POWER_DATA_ACCESSOR what, ULONG index, UCHAR *out, DWORD *size)
+{
+	ULONG seen = 0;
+	switch (what) {
+	case ACCESS_SCHEME:
+		return index ? ERROR_NO_MORE_ITEMS : give(&balanced, sizeof balanced, out, size);
+	case ACCESS_SUBGROUP:
+		for (int at = 0; at < ARRAYSIZE(settings); ++at)
+			if ((!at || !IsEqualGUID(&settings[at].group, &settings[at - 1].group)) && seen++ == index)
+				return give(&settings[at].group, sizeof(GUID), out, size);
+		return ERROR_NO_MORE_ITEMS;
+	case ACCESS_INDIVIDUAL_SETTING:
+		for (int at = 0; at < ARRAYSIZE(settings); ++at)
+			if (group && IsEqualGUID(group, &settings[at].group) && seen++ == index)
+				return give(&settings[at].setting, sizeof(GUID), out, size);
+		return ERROR_NO_MORE_ITEMS;
+	default:
+		return ERROR_INVALID_PARAMETER;
+	}
+}
+
+/* No plan is made here, so there is none to copy to, to take away or to restore. */
+EXPORT DWORD WINAPI PowerDuplicateScheme(HKEY root, const GUID *plan, GUID **out) { return ERROR_ACCESS_DENIED; }
+EXPORT DWORD WINAPI PowerDeleteScheme(HKEY root, const GUID *plan) { return ERROR_ACCESS_DENIED; }
+EXPORT DWORD WINAPI PowerImportPowerScheme(HKEY root, LPCWSTR file, GUID **out) { return ERROR_ACCESS_DENIED; }
+EXPORT DWORD WINAPI PowerRestoreDefaultPowerSchemes(void) { return ERROR_SUCCESS; }
+EXPORT DWORD WINAPI PowerSettingAccessCheck(POWER_DATA_ACCESSOR what, const GUID *setting) { return ERROR_SUCCESS; }
+EXPORT DWORD WINAPI PowerWriteFriendlyName(HKEY root, const GUID *plan, const GUID *group, const GUID *setting, UCHAR *data, DWORD size) { return ERROR_ACCESS_DENIED; }
+
+/* ---- word of what changes ---- */
+
+/* Each registration is a block the caller gives back: no setting changes and the machine never sleeps while a program runs. */
+static DWORD registered(void **out)
+{
+	if (!(*out = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(void *))))
+		return ERROR_NOT_ENOUGH_MEMORY;
+	*(void **)*out = (void *)&balanced;
+	return ERROR_SUCCESS;
+}
+
+static DWORD unregistered(void *handle)
+{
+	if (IsBadReadPtr(handle, sizeof(void *)) || *(void **)handle != &balanced)
+		return ERROR_INVALID_HANDLE;
+	*(void **)handle = NULL;
+	HeapFree(GetProcessHeap(), 0, handle);
+	return ERROR_SUCCESS;
+}
+
+EXPORT DWORD WINAPI PowerSettingRegisterNotification(const GUID *setting, DWORD flags, HANDLE recipient, HPOWERNOTIFY *out)
+{
+	return setting && recipient && out ? registered((void **)out) : ERROR_INVALID_PARAMETER;
+}
+
+EXPORT DWORD WINAPI PowerSettingUnregisterNotification(HPOWERNOTIFY handle) { return unregistered(handle); }
+
+EXPORT DWORD WINAPI PowerRegisterSuspendResumeNotification(DWORD flags, HANDLE recipient, HPOWERNOTIFY *out)
+{
+	return recipient && out ? registered((void **)out) : ERROR_INVALID_PARAMETER;
+}
+
+EXPORT DWORD WINAPI PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY handle) { return unregistered(handle); }
+
+/* The power mode the person chose, balanced here: the routine is told it when it is registered, and no change follows. */
+EXPORT HRESULT WINAPI PowerRegisterForEffectivePowerModeNotifications(ULONG version, EFFECTIVE_POWER_MODE_CALLBACK *tell, void *context, void **out)
+{
+	if (!version || version > 2 || !tell || !out)
+		return E_INVALIDARG;
+	if (registered(out))
+		return E_OUTOFMEMORY;
+	tell(EffectivePowerModeBalanced, context);
+	return S_OK;
+}
