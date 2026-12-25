@@ -82,3 +82,76 @@ static BOOL prove(const char *request, char *out, DWORD size)
 	BCryptCloseAlgorithmProvider(algorithm, 0);
 	return CryptBinaryToStringA(digest, sizeof digest, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, out, &size);
 }
+
+/* Greets with a message in two frames and a ping between them, echoes the data it gets and answers a close. "bye" makes it close itself. */
+static DWORD WINAPI serve(void *unused)
+{
+	static char request[4096], answer[512], proof[64];
+	static BYTE data[4096];
+	for (;;) {
+		const SOCKET peer = accept(listener, NULL, NULL);
+		int have = 0, first, size, ponged = 0;
+		if (peer == INVALID_SOCKET)
+			return 0;
+		while (have < 4 || CompareStringA(LOCALE_INVARIANT, 0, request + have - 4, 4, "\r\n\r\n", 4) != CSTR_EQUAL) {
+			const int got = recv(peer, request + have, sizeof request - 1 - have, 0);
+			if (got <= 0)
+				break;
+			request[have += got] = 0;
+		}
+		if (!prove(request, proof, sizeof proof)) {
+			server_failed = 1;
+			closesocket(peer);
+			continue;
+		}
+		wsprintfA(answer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n"
+			"Sec-WebSocket-Protocol: chat\r\n\r\n", proof);
+		send(peer, answer, lstrlenA(answer), 0);
+		send_frame(peer, 0x01, "Hel", 3);
+		send_frame(peer, 0x89, "ping", 4);
+		send_frame(peer, 0x80, "lo", 2);
+		while ((first = read_frame(peer, data, &size)) >= 0) {
+			if (first == 0x8a && size == 4 && data[0] == 'p') {
+				ponged = 1;
+			} else if (first == 0x81 && size == 3 && data[0] == 'b') {
+				send_frame(peer, 0x88, "\x03\xe9gone", 6);
+			} else if ((first & 0x0f) == 8) {
+				if (size >= 2 && data[0] == 0x03 && data[1] == 0xe8)
+					send_frame(peer, 0x88, data, size);
+				break;
+			} else {
+				send_frame(peer, (BYTE)first, data, size);
+			}
+		}
+		if (!ponged)
+			server_failed = 2;
+		shutdown(peer, SD_BOTH);
+		closesocket(peer);
+	}
+}
+
+static HINTERNET open_socket(HINTERNET session, USHORT port, DWORD_PTR context)
+{
+	DWORD status = 0, size = sizeof status;
+	WCHAR protocol[16];
+	const HINTERNET connection = WinHttpConnect(session, L"127.0.0.1", port, 0);
+	const HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", L"/chat", NULL, NULL, NULL, 0) : NULL;
+	HINTERNET socket = NULL;
+	if (request && WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0) && WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) &&
+		WinHttpReceiveResponse(request, NULL) &&
+		WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &size, NULL) && status == 101)
+		socket = WinHttpWebSocketCompleteUpgrade(request, context);
+	size = sizeof protocol;
+	if (socket && (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"Sec-WebSocket-Protocol", protocol, &size, NULL) || lstrcmpW(protocol, L"chat"))) {
+		WinHttpCloseHandle(socket);
+		socket = NULL;
+	}
+	WinHttpCloseHandle(request);
+	WinHttpCloseHandle(connection);
+	return socket;
+}
+
+static int same_text(const char *left, const char *right, DWORD size)
+{
+	return CompareStringA(LOCALE_INVARIANT, 0, left, size, right, size) == CSTR_EQUAL;
+}
