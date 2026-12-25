@@ -183,3 +183,91 @@ static HRESULT find_provider(const WCHAR *name, CLSID *out)
 	}
 	return REGDB_E_CLASSNOTREG;
 }
+
+/* properties */
+
+static void free_infos(DBPROPINFOSET *sets, ULONG count, WCHAR *texts)
+{
+	ULONG set, index;
+	for (set = 0; set < count; ++set) {
+		for (index = 0; index < sets[set].cPropertyInfos; ++index)
+			VariantClear(&sets[set].rgPropertyInfos[index].vValues);
+		CoTaskMemFree(sets[set].rgPropertyInfos);
+	}
+	CoTaskMemFree(sets);
+	CoTaskMemFree(texts);
+}
+
+/* The value a text stands for in a property of that type. */
+static HRESULT make_value(DBPROPID id, const WCHAR *text, VARTYPE type, VARIANT *out)
+{
+	VARIANT given;
+	HRESULT status;
+	int index;
+	VariantInit(out);
+	V_VT(&given) = VT_BSTR;
+	if (id == DBPROP_INIT_MODE) {
+		LONG value = 0;
+		/* Several may be joined: "Read|Share Deny None". */
+		while (*text) {
+			const WCHAR *end = text;
+			WCHAR one[32];
+			while (*end && *end != '|')
+				++end;
+			lstrcpynW(one, text, min((int)(end - text) + 1, (int)ARRAYSIZE(one)));
+			for (index = 0; index < (int)ARRAYSIZE(modes) && lstrcmpiW(modes[index].name, one); ++index)
+				;
+			if (index == ARRAYSIZE(modes))
+				break;
+			value |= modes[index].value;
+			text = *end ? end + 1 : end;
+		}
+		if (!*text) {
+			V_VT(out) = VT_I4;
+			V_I4(out) = value;
+			return S_OK;
+		}
+	}
+	if (type == VT_BOOL && (!lstrcmpiW(text, L"yes") || !lstrcmpiW(text, L"no"))) {
+		V_VT(out) = VT_BOOL;
+		V_BOOL(out) = !lstrcmpiW(text, L"yes") ? VARIANT_TRUE : VARIANT_FALSE;
+		return S_OK;
+	}
+	if (!(V_BSTR(&given) = SysAllocString(text)))
+		return E_OUTOFMEMORY;
+	if (type == VT_BSTR || type == VT_EMPTY) {
+		*out = given;
+		return S_OK;
+	}
+	status = VariantChangeTypeEx(out, &given, LOCALE_USER_DEFAULT, VARIANT_NOUSEROVERRIDE, type);
+	SysFreeString(V_BSTR(&given));
+	return FAILED(status) ? DB_E_BADINITSTRING : S_OK;
+}
+
+/* Adds `name=value;` to a text of the provider's own, for what OLE DB has no property for. */
+static HRESULT add_extended(BSTR *extended, const pair *from)
+{
+	const int before = *extended ? (int)SysStringLen(*extended) : 0;
+	const BOOL joined = before && (*extended)[before - 1] != ';';
+	BSTR made = SysAllocStringLen(NULL, before + joined + lstrlenW(from->name) + lstrlenW(from->value) + 2);
+	if (!made)
+		return E_OUTOFMEMORY;
+	lstrcpyW(made, before ? *extended : L"");
+	if (joined)
+		lstrcatW(made, L";");
+	lstrcatW(made, from->name);
+	lstrcatW(made, L"=");
+	lstrcatW(made, from->value);
+	lstrcatW(made, L";");
+	SysFreeString(*extended);
+	*extended = made;
+	return S_OK;
+}
+
+static HRESULT set_property(IDBProperties *properties, const GUID *set, DBPROPID id, VARIANT *value)
+{
+	DBPROP property = {.dwPropertyID = id, .dwOptions = DBPROPOPTIONS_OPTIONAL};
+	DBPROPSET whole = {&property, 1, *set};
+	property.vValue = *value;
+	return IDBProperties_SetProperties(properties, 1, &whole);
+}
