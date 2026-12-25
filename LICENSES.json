@@ -1343,6 +1343,7 @@
         "native/guest/raven-tools/systeminfo.c",
         "native/guest/raven-tools/winver.c",
         "native/guest/raven-tools/wmic.c",
+        "native/guest/raven-tools/wusa.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
