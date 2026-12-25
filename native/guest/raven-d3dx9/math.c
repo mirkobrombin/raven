@@ -176,3 +176,93 @@ D3DXVECTOR4 *WINAPI D3DXVec4Transform(D3DXVECTOR4 *out, const D3DXVECTOR4 *in, c
 	return out;
 }
 ARRAY_OF(D3DXVec4Transform, D3DXVECTOR4, D3DXVECTOR4)
+
+/* The vector at right angles to three others in four dimensions. */
+D3DXVECTOR4 *WINAPI D3DXVec4Cross(D3DXVECTOR4 *out, const D3DXVECTOR4 *a, const D3DXVECTOR4 *b, const D3DXVECTOR4 *c)
+{
+	const float xy = b->x * c->y - b->y * c->x, xz = b->x * c->z - b->z * c->x, xw = b->x * c->w - b->w * c->x;
+	const float yz = b->y * c->z - b->z * c->y, yw = b->y * c->w - b->w * c->y, zw = b->z * c->w - b->w * c->z;
+	const D3DXVECTOR4 made = {a->y * zw - a->z * yw + a->w * yz, -(a->x * zw - a->z * xw + a->w * xz), a->x * yw - a->y * xw + a->w * xy,
+		-(a->x * yz - a->y * xz + a->z * xy)};
+	*out = made;
+	return out;
+}
+
+/* The three matrices a point goes through; each may be left out. */
+static void whole_transform(D3DXMATRIX *out, const D3DXMATRIX *projection, const D3DXMATRIX *view, const D3DXMATRIX *world)
+{
+	D3DXMatrixIdentity(out);
+	if (world)
+		D3DXMatrixMultiply(out, out, world);
+	if (view)
+		D3DXMatrixMultiply(out, out, view);
+	if (projection)
+		D3DXMatrixMultiply(out, out, projection);
+}
+
+static void to_viewport(D3DXVECTOR3 *point, const D3DVIEWPORT9 *viewport)
+{
+	point->x = viewport->X + (1 + point->x) * viewport->Width / 2;
+	point->y = viewport->Y + (1 - point->y) * viewport->Height / 2;
+	point->z = viewport->MinZ + point->z * (viewport->MaxZ - viewport->MinZ);
+}
+
+static void from_viewport(D3DXVECTOR3 *point, const D3DVIEWPORT9 *viewport)
+{
+	point->x = 2 * (point->x - viewport->X) / viewport->Width - 1;
+	point->y = 1 - 2 * (point->y - viewport->Y) / viewport->Height;
+	point->z = (point->z - viewport->MinZ) / (viewport->MaxZ - viewport->MinZ);
+}
+
+D3DXVECTOR3 *WINAPI D3DXVec3ProjectArray(D3DXVECTOR3 *out, UINT out_stride, const D3DXVECTOR3 *in, UINT in_stride, const D3DVIEWPORT9 *viewport,
+	const D3DXMATRIX *projection, const D3DXMATRIX *view, const D3DXMATRIX *world, UINT count)
+{
+	D3DXMATRIX whole;
+	whole_transform(&whole, projection, view, world);
+	for (UINT index = 0; index < count; ++index) {
+		D3DXVECTOR3 point;
+		D3DXVec3TransformCoord(&point, (const D3DXVECTOR3 *)((const char *)in + (size_t)index * in_stride), &whole);
+		if (viewport)
+			to_viewport(&point, viewport);
+		*(D3DXVECTOR3 *)((char *)out + (size_t)index * out_stride) = point;
+	}
+	return out;
+}
+
+D3DXVECTOR3 *WINAPI D3DXVec3Project(D3DXVECTOR3 *out, const D3DXVECTOR3 *in, const D3DVIEWPORT9 *viewport, const D3DXMATRIX *projection,
+	const D3DXMATRIX *view, const D3DXMATRIX *world)
+{
+	return D3DXVec3ProjectArray(out, sizeof *out, in, sizeof *in, viewport, projection, view, world, 1);
+}
+
+D3DXVECTOR3 *WINAPI D3DXVec3UnprojectArray(D3DXVECTOR3 *out, UINT out_stride, const D3DXVECTOR3 *in, UINT in_stride, const D3DVIEWPORT9 *viewport,
+	const D3DXMATRIX *projection, const D3DXMATRIX *view, const D3DXMATRIX *world, UINT count)
+{
+	D3DXMATRIX whole;
+	whole_transform(&whole, projection, view, world);
+	D3DXMatrixInverse(&whole, NULL, &whole);
+	for (UINT index = 0; index < count; ++index) {
+		D3DXVECTOR3 point = *(const D3DXVECTOR3 *)((const char *)in + (size_t)index * in_stride);
+		if (viewport)
+			from_viewport(&point, viewport);
+		D3DXVec3TransformCoord((D3DXVECTOR3 *)((char *)out + (size_t)index * out_stride), &point, &whole);
+	}
+	return out;
+}
+
+D3DXVECTOR3 *WINAPI D3DXVec3Unproject(D3DXVECTOR3 *out, const D3DXVECTOR3 *in, const D3DVIEWPORT9 *viewport, const D3DXMATRIX *projection,
+	const D3DXMATRIX *view, const D3DXMATRIX *world)
+{
+	return D3DXVec3UnprojectArray(out, sizeof *out, in, sizeof *in, viewport, projection, view, world, 1);
+}
+
+/* Colors and light. */
+
+D3DXCOLOR *WINAPI D3DXColorAdjustContrast(D3DXCOLOR *out, const D3DXCOLOR *color, FLOAT contrast)
+{
+	out->r = 0.5f + contrast * (color->r - 0.5f);
+	out->g = 0.5f + contrast * (color->g - 0.5f);
+	out->b = 0.5f + contrast * (color->b - 0.5f);
+	out->a = color->a;
+	return out;
+}
