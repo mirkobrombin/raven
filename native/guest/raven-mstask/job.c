@@ -247,3 +247,97 @@ typedef struct watched {
 	HANDLE process;
 	WCHAR path[MAX_PATH];
 } watched;
+
+/* The file of a task changes where it is, so that whoever has it open sees what came of it. */
+static void write_result(const WCHAR *path, const DWORD *exit_code, const SYSTEMTIME *when)
+{
+	DWORD done;
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return;
+	if (exit_code && SetFilePointer(file, offsetof(job_head, exit_code), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER)
+		WriteFile(file, exit_code, sizeof *exit_code, &done, NULL);
+	if (when && SetFilePointer(file, offsetof(job_head, last_run), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER)
+		WriteFile(file, when, sizeof *when, &done, NULL);
+	CloseHandle(file);
+}
+
+static DWORD WINAPI watch(void *context)
+{
+	watched *const of = context;
+	DWORD exit_code;
+	WaitForSingleObject(of->process, INFINITE);
+	if (GetExitCodeProcess(of->process, &exit_code))
+		write_result(of->path, &exit_code, NULL);
+	CloseHandle(of->process);
+	forget(of);
+	return 0;
+}
+
+static void remember(const task *self, HANDLE process, DWORD id)
+{
+	running kept = {id};
+	FILETIME rest;
+	HKEY key;
+	GetProcessTimes(process, &kept.since, &rest, &rest, &rest);
+	if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, running_key, 0, NULL, REG_OPTION_VOLATILE, KEY_SET_VALUE, NULL, &key, NULL))
+		return;
+	RegSetValueExW(key, name_of(self->path), 0, REG_BINARY, (const BYTE *)&kept, sizeof kept);
+	RegCloseKey(key);
+}
+
+HRESULT run_task(task *self)
+{
+	const WCHAR *const program = self->texts[TEXT_APPLICATION], *const parameters = self->texts[TEXT_PARAMETERS], *const folder = self->texts[TEXT_FOLDER];
+	STARTUPINFOW startup = {.cb = sizeof startup};
+	PROCESS_INFORMATION started;
+	SYSTEMTIME now;
+	if (self->status == SCHED_S_TASK_NOT_SCHEDULED || !program || !*program)
+		return SCHED_E_TASK_NOT_READY;
+	WCHAR *const line = memory((lstrlenW(program) + (parameters ? lstrlenW(parameters) : 0) + 4) * sizeof *line);
+	if (!line)
+		return E_OUTOFMEMORY;
+	lstrcatW(line, L"\"");
+	lstrcatW(line, program);
+	lstrcatW(line, L"\"");
+	if (parameters && *parameters) {
+		lstrcatW(line, L" ");
+		lstrcatW(line, parameters);
+	}
+	const BOOL runs = CreateProcessW(NULL, line, NULL, NULL, FALSE, self->priority | CREATE_NEW_CONSOLE, NULL, folder && *folder ? folder : NULL, &startup, &started);
+	const HRESULT status = runs ? S_OK : last_error();
+	forget(line);
+	if (!runs)
+		return status;
+	CloseHandle(started.hThread);
+	remember(self, started.hProcess, started.dwProcessId);
+	GetLocalTime(&now);
+	write_result(self->path, NULL, &now);
+	watched *const of = memory(sizeof *of);
+	HMODULE stay;
+	/* The thread that waits for the end keeps the library where it is. */
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (const WCHAR *)watch, &stay);
+	HANDLE thread = NULL;
+	if (of) {
+		of->process = started.hProcess;
+		lstrcpynW(of->path, self->path, MAX_PATH);
+		thread = CreateThread(NULL, 0, watch, of, 0, NULL);
+	}
+	if (thread)
+		CloseHandle(thread);
+	else {
+		CloseHandle(started.hProcess);
+		forget(of);
+	}
+	return S_OK;
+}
+
+HRESULT end_task(task *self)
+{
+	const HANDLE process = process_of(self, PROCESS_TERMINATE);
+	if (!process)
+		return SCHED_E_TASK_NOT_RUNNING;
+	const HRESULT status = TerminateProcess(process, 1) ? S_OK : last_error();
+	CloseHandle(process);
+	return status;
+}
