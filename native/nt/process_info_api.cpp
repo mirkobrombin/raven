@@ -906,7 +906,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 					if (wide)
 						call.put_wide(place, name, 512);
 					else
-						call.put_narrow(place, to_ansi(name, 1252), 1024);
+						call.put_narrow(place, to_ansi(name, system_ansi_page()), 1024);
 					const uint64_t arguments[] = {place, parameter};
 					const auto result = context.call(routine, arguments);
 					if (result.stop != NativeStop::returned)
@@ -918,6 +918,20 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				context.allocator.release(place);
 				call.ret(answer);
 			});
+	// The desktop a thread is on: every thread is on the default one until the program moves it.
+	registry.add("OpenThreadDesktop", 4, [&objects, desktops, desktop_now](ApiCall &call) {
+		const auto now = *desktop_now ? objects.object_as<Desktop>(*desktop_now) : nullptr;
+		const auto desktop = std::make_shared<Desktop>();
+		desktop->name = now ? now->name : u"Default";
+		const auto made = objects.add_object(desktop);
+		if (made.status)
+			call.fail(4, 0);
+		else
+			call.ret(made.value);
+	});
+	// Only the program that logs people on may lock a window station.
+	for (const char *name : {"LockWindowStation", "UnlockWindowStation"})
+		registry.add(name, 1, [](ApiCall &call) { call.fail(5); });
 	// OpenInputDesktop: the desktop that takes the input, the default one, as a handle of the caller's own that it closes with CloseDesktop.
 	registry.add("OpenInputDesktop", 3, [&objects](ApiCall &call) {
 		const auto desktop = std::make_shared<Desktop>();
@@ -1065,7 +1079,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			for (const auto *module : module_list())
 				list.push_back({module_path(*module), module->loaded.base(), uint32_t(module->image.image_size)});
 			for (const auto &module : list) {
-				const auto narrow = to_ansi(module.path, context.launch.ansi_code_page);
+				const auto narrow = to_ansi(module.path, system_ansi_page());
 				const auto name = context.allocator.allocate((module.path.size() + 1) * 2, true);
 				if (!name) {
 					call.fail(8);
@@ -1225,7 +1239,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			}
 			const auto &path = std::get<std::u16string>(found);
 			const uint32_t capacity = call.load<uint32_t>(call[3]);
-			const auto narrow = wide ? std::string() : to_ansi(path, context.launch.ansi_code_page);
+			const auto narrow = wide ? std::string() : to_ansi(path, system_ansi_page());
 			const size_t length = wide ? path.size() : narrow.size();
 			if (capacity <= length) {
 				call.fail(122);
@@ -1266,7 +1280,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				call.fail(122);
 				return;
 			}
-			const auto narrow = wide ? std::string() : to_ansi(path, context.launch.ansi_code_page);
+			const auto narrow = wide ? std::string() : to_ansi(path, system_ansi_page());
 			const size_t length = std::min<size_t>(wide ? path.size() : narrow.size(), capacity - 1);
 			if (wide) call.put_wide(call[1], path, length + 1);
 			else call.put_narrow(call[1], narrow, length + 1);
