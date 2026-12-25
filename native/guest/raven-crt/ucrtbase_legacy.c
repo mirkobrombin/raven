@@ -600,18 +600,6 @@ CRT long time(long *result)
 	return seconds;
 }
 
-static wchar_t *no_wide_environment[1];
-
-CRT int __wgetmainargs(int *count, wchar_t ***vector, wchar_t ***environment_out, int wildcard, void *startup)
-{
-	if (!wide_argument_vector)
-		_configure_wide_argv(1);
-	*count = argument_count;
-	*vector = wide_argument_vector;
-	*environment_out = no_wide_environment;
-	return 0;
-}
-
 /* ---- C++ allocation: the operators of the 32-bit Microsoft ABI, which ucrtbase32.def exports under their decorated names ---- */
 
 CRT void *raven_operator_new(size_t size) { return malloc(size); }

@@ -21,8 +21,11 @@ CRT char **__argv;
 CRT char *_acmdln;
 CRT wchar_t *_wcmdln;
 
+static void older_attach(void);
+
 static void msvcrt_attach(void)
 {
+	older_attach();
 	_acmdln = (char *)GetCommandLineA();
 	_wcmdln = GetCommandLineW();
 	/* The standard streams hold the process's standard handles from the start: programs that write to &_iob[1] never ask for it. */
@@ -47,7 +50,26 @@ CRT int __getmainargs(int *count, char ***vector, char ***environment_out, int w
 	return 0;
 }
 
-CRT void __set_app_type(int type) {}
+wchar_t **wide_environment;
+CRT int _initialize_wide_environment(void);
+extern wchar_t **raven_crt___wargv;
+
+CRT int __wgetmainargs(int *count, wchar_t ***vector, wchar_t ***environment_out, int wildcard, void *startup)
+{
+	if (!wide_argument_vector)
+		_configure_wide_argv(1);
+	*count = argument_count;
+	if (!wide_environment)
+		_initialize_wide_environment();
+	__argc = argument_count;
+	*vector = raven_crt___wargv = wide_argument_vector;
+	*environment_out = __winitenv = wide_environment;
+	return 0;
+}
+
+static int app_type;
+CRT void __set_app_type(int type) { app_type = type; }
+CRT int __get_app_type(void) { return app_type; }
 
 /* msvcrt's numbered internal locks, which startup code takes around the exit table: a critical section each, made on first use. */
 #define CRT_LOCKS 64
