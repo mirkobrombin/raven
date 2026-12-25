@@ -363,3 +363,101 @@ static DBSTATUS put_binary(const target *to, const taken *value)
 	release_memory(made);
 	return status;
 }
+
+/* Numbers and what else has a VARTYPE. */
+static DBSTATUS put_simple(const target *to, const taken *value, DBTYPE type)
+{
+	VARIANT whole, made;
+	DBSTATUS status = as_variant(value, &whole);
+	HRESULT changed;
+	VariantInit(&made);
+	if (status != DBSTATUS_S_OK)
+		return status;
+	changed = VariantChangeTypeEx(&made, &whole, NEUTRAL, VARIANT_NOUSEROVERRIDE, type);
+	/* "12.0" is a number of a database, and an integer may be asked for. */
+	if (FAILED(changed) && V_VT(&whole) == VT_BSTR && SUCCEEDED(VariantChangeTypeEx(&whole, &whole, NEUTRAL, VARIANT_NOUSEROVERRIDE, VT_R8)))
+		changed = VariantChangeTypeEx(&made, &whole, NEUTRAL, VARIANT_NOUSEROVERRIDE, type);
+	VariantClear(&whole);
+	if (FAILED(changed))
+		return status_of(changed);
+	if (to->length)
+		*to->length = fixed_size(type);
+	if (!to->place)
+		VariantClear(&made);
+	else if (type == DBTYPE_DECIMAL) {
+		CopyMemory(to->place, &V_DECIMAL(&made), sizeof(DECIMAL));
+		((DECIMAL *)to->place)->wReserved = 0;
+	} else
+		CopyMemory(to->place, &V_UI1(&made), (size_t)fixed_size(type));
+	return DBSTATUS_S_OK;
+}
+
+static DBSTATUS put(const target *to, const taken *value, DBTYPE type, BYTE precision, BYTE scale)
+{
+	DBTIMESTAMP moment;
+	DBSTATUS status;
+	BSTR text;
+	switch (type) {
+	case DBTYPE_WSTR: case DBTYPE_STR: case DBTYPE_BSTR: case DBTYPE_NUMERIC:
+		if (type == DBTYPE_NUMERIC && value->kind == AS_NUMERIC && (!precision || value->numeric.scale == scale)) {
+			if (to->length)
+				*to->length = sizeof(DB_NUMERIC);
+			if (to->place)
+				*(DB_NUMERIC *)to->place = value->numeric;
+			return DBSTATUS_S_OK;
+		}
+		status = as_text(value, &text);
+		if (status != DBSTATUS_S_OK)
+			return status;
+		if (type == DBTYPE_WSTR) {
+			status = put_bytes(to, text, SysStringByteLen(text), sizeof(WCHAR));
+		} else if (type == DBTYPE_STR) {
+			status = put_narrow(to, text, (int)SysStringLen(text));
+		} else if (type == DBTYPE_NUMERIC) {
+			DB_NUMERIC number;
+			status = text_to_numeric(text, precision, scale, &number);
+			if (to->length)
+				*to->length = sizeof number;
+			if (to->place && (status == DBSTATUS_S_OK || status == DBSTATUS_S_TRUNCATED))
+				*(DB_NUMERIC *)to->place = number;
+		} else {
+			if (to->length)
+				*to->length = sizeof(BSTR);
+			if (to->place) {
+				*(BSTR *)to->place = text;
+				return status;
+			}
+		}
+		SysFreeString(text);
+		return status;
+	case DBTYPE_BYTES:
+		return put_binary(to, value);
+	case DBTYPE_VARIANT: {
+		VARIANT made;
+		if (to->length)
+			*to->length = sizeof made;
+		status = as_variant(value, &made);
+		if (to->place && status == DBSTATUS_S_OK)
+			*(VARIANT *)to->place = made;
+		else
+			VariantClear(&made);
+		return status;
+	}
+	case DBTYPE_GUID: {
+		GUID guid = value->guid;
+		if (value->kind == AS_BYTES && value->length == sizeof guid)
+			guid = *(const GUID *)value->bytes;
+		else if (value->kind == AS_VARIANT && V_VT(&value->variant) == VT_BSTR && V_BSTR(&value->variant)) {
+			WCHAR braced[40];
+			const BOOL bare = *V_BSTR(&value->variant) != '{';
+			if (SysStringLen(V_BSTR(&value->variant)) != (bare ? 36u : 38u))
+				return DBSTATUS_E_CANTCONVERTVALUE;
+			wsprintfW(braced, bare ? L"{%s}" : L"%s", V_BSTR(&value->variant));
+			if (FAILED(CLSIDFromString(braced, &guid)))
+				return DBSTATUS_E_CANTCONVERTVALUE;
+		} else if (value->kind != AS_GUID)
+			return DBSTATUS_E_CANTCONVERTVALUE;
+		return put_bytes(to->place ? &(target){to->place, sizeof guid, to->length, FALSE} : to, &guid, sizeof guid, 0);
+	}
+	case DBTYPE_DBDATE: case DBTYPE_DBTIME: case DBTYPE_DBTIMESTAMP: case DBTYPE_FILETIME:
+		if (!as_moment(value, &moment))
