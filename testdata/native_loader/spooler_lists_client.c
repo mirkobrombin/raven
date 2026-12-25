@@ -182,3 +182,96 @@ static void values(void)
 }
 
 /* ---- forms ---- */
+
+static void forms(void)
+{
+	FORM_INFO_1W form = {FORM_USER, (LPWSTR)L"Raven label", {100000, 50000}, {1000, 2000, 99000, 48000}};
+	BYTE bytes[512];
+	DWORD needed = 0, count = 0, before = 0;
+	const FORM_INFO_1W *got = (FORM_INFO_1W *)bytes;
+	EnumFormsW(printer, 1, NULL, 0, &needed, &before);
+	SetLastError(0);
+	note("form %d", AddFormW(printer, 1, (BYTE *)&form));
+	SetLastError(0);
+	note(" again %d", AddFormW(printer, 1, (BYTE *)&form));
+	note(" %u", GetLastError());
+	note(" get %d", GetFormW(printer, (LPWSTR)L"Raven label", 1, bytes, sizeof bytes, &needed));
+	note(" flags %u [%S] %d", got->Flags, got->pName, (int)got->Size.cx);
+	note(" %d %d %d\n", (int)got->Size.cy, (int)got->ImageableArea.left, (int)got->ImageableArea.bottom);
+	form.Size.cx = 90000;
+	form.ImageableArea.right = 90000;
+	SetLastError(0);
+	note("change %d", SetFormW(printer, (LPWSTR)L"Raven label", 1, (BYTE *)&form));
+	note(" %d", GetFormW(printer, (LPWSTR)L"Raven label", 1, bytes, sizeof bytes, &needed));
+	note(" %d", (int)got->Size.cx);
+	note(" delete %d", DeleteFormW(printer, (LPWSTR)L"Raven label"));
+	SetLastError(0);
+	note(" again %d", DeleteFormW(printer, (LPWSTR)L"Raven label"));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" built in %d", DeleteFormW(printer, (LPWSTR)L"A4"));
+	note(" %u", GetLastError());
+	form.pName = NULL;
+	SetLastError(0);
+	note(" no name %d", AddFormW(printer, 1, (BYTE *)&form));
+	note(" %u\n", GetLastError());
+}
+
+/* ---- the rest ---- */
+
+static void others(void)
+{
+	BYTE bytes[8192];
+	char narrow_name[128];
+	DWORD needed = 0;
+	PRINTER_DEFAULTSW defaults = {0};
+	const HMODULE library = GetModuleHandleW(L"winspool.drv");
+	HANDLE (WINAPI *const spool_file)(HANDLE) = (void *)GetProcAddress(library, "GetSpoolFileHandle");
+	LONG (WINAPI *const extended)(HWND, HANDLE, LPDEVMODEA, LPSTR, LPSTR, LPDEVMODEA, LPSTR, DWORD) = (void *)GetProcAddress(library, "ExtDeviceMode");
+	DEVMODEW *mode = (DEVMODEW *)bytes;
+	const LONG size = DocumentPropertiesW(NULL, printer, printer_name, NULL, NULL, 0);
+	ZeroMemory(bytes, sizeof bytes);
+	DocumentPropertiesW(NULL, printer, printer_name, mode, NULL, DM_OUT_BUFFER);
+	note("mode %d", IsValidDevmodeW(mode, (SIZE_T)size));
+	note(" none %d", IsValidDevmodeW(NULL, (SIZE_T)size));
+	note(" short %d", IsValidDevmodeW(mode, 100));
+	mode->dmSize = 10;
+	note(" wrong %d", IsValidDevmodeW(mode, (SIZE_T)size));
+	mode->dmSize = sizeof *mode;
+	mode->dmDriverExtra = 8000;
+	note(" extra %d\n", IsValidDevmodeW(mode, (SIZE_T)size));
+	note("reset %d", ResetPrinterW(printer, &defaults));
+	SetLastError(0);
+	note(" wrong %d", ResetPrinterW(NULL, &defaults));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" read %d", ReadPrinter(printer, bytes, 4, &needed));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" spool file %d", spool_file(printer) == INVALID_HANDLE_VALUE);
+	note(" %u\n", GetLastError());
+	WideCharToMultiByte(CP_ACP, 0, printer_name, -1, narrow_name, 128, NULL, NULL);
+	note("extended %d", (int)extended(NULL, NULL, NULL, narrow_name, NULL, NULL, NULL, 0) > 0);
+	note(" settings %d", (int)AdvancedDocumentPropertiesW(NULL, printer, printer_name, NULL, NULL));
+	note(" free %d\n", FreePrinterNotifyInfo(NULL));
+	PORT_INFO_1W port = {(LPWSTR)L"FILE:"};
+	SetLastError(0);
+	BOOL (WINAPI *const add_port)(LPWSTR, DWORD, LPBYTE, LPWSTR) = (void *)GetProcAddress(library, "AddPortExW");
+	note("port %d", add_port(NULL, 1, (BYTE *)&port, (LPWSTR)L"Local Port"));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" monitor %d", AddMonitorW(NULL, 1, bytes));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" drop %d", DeleteMonitorW(NULL, NULL, (LPWSTR)L"Raven none"));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" processor %d", DeletePrintProcessorW(NULL, NULL, (LPWSTR)L"Raven none"));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" driver %d", DeletePrinterDriverW(NULL, NULL, (LPWSTR)L"Raven none"));
+	note(" %u", GetLastError());
+	SetLastError(0);
+	note(" connection %d", DeletePrinterConnectionW((LPWSTR)L"\\\\raven\\none"));
+	note(" %u\n", GetLastError());
+}
