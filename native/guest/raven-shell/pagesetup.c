@@ -341,3 +341,65 @@ static void lay_out(Template *made)
 	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 120, 216, 50, 14);
 	template_item(made, CLASS_BUTTON, L"&Printer...", OTHER_PRINTER, BS_PUSHBUTTON | WS_TABSTOP, 182, 216, 50, 14);
 }
+
+static BOOL ask(PageDialog *dialog, BOOL wide)
+{
+	const PAGESETUPDLGW *request = dialog->request;
+	Template made;
+	const DLGTEMPLATE *shown = (const DLGTEMPLATE *)made.words;
+	if (request->Flags & (PSD_ENABLEPAGESETUPTEMPLATE | PSD_ENABLEPAGESETUPTEMPLATEHANDLE)) {
+		const BOOL by_name = (request->Flags & PSD_ENABLEPAGESETUPTEMPLATE) != 0;
+		if (!(shown = program_template(by_name ? request->hInstance : (HINSTANCE)request->hPageSetupTemplate, request->lpPageSetupTemplateName, by_name, wide)))
+			return FALSE;
+	} else {
+		lay_out(&made);
+	}
+	const INT_PTR answer = DialogBoxIndirectParamW(GetModuleHandleW(NULL), shown, request->hwndOwner, page_proc, (LPARAM)dialog);
+	return answer == -1 ? dialog_failure(CDERR_DIALOGFAILURE) : answer == IDOK;
+}
+
+static BOOL page_setup(PAGESETUPDLGW *request, BOOL wide)
+{
+	if (!request || request->lStructSize != sizeof *request)
+		return dialog_failure(CDERR_STRUCTSIZE);
+	const DWORD flags = request->Flags;
+	if ((flags & PSD_ENABLEPAGESETUPHOOK && !request->lpfnPageSetupHook) || (flags & PSD_ENABLEPAGEPAINTHOOK && !request->lpfnPagePaintHook))
+		return dialog_failure(CDERR_NOHOOK);
+	if (flags & PSD_RETURNDEFAULT && (request->hDevMode || request->hDevNames))
+		return dialog_failure(PDERR_RETDEFFAILURE);
+	PageDialog dialog = {.request = request};
+	set_dialog_error(0);
+	dialog.hook = flags & PSD_ENABLEPAGESETUPHOOK ? (Hook)request->lpfnPageSetupHook : NULL;
+	dialog.paint = flags & PSD_ENABLEPAGEPAINTHOOK ? (Hook)request->lpfnPagePaintHook : NULL;
+	dialog.metric = flags & PSD_INHUNDREDTHSOFMILLIMETERS || (!(flags & PSD_INTHOUSANDTHSOFINCHES) && metric_locale());
+	if (!device_open(&dialog.device, request->hDevMode, request->hDevNames, wide))
+		return FALSE;
+	const LONG usual = dialog.metric ? 2500 : 1000;
+	measure_paper(&dialog);
+	if (flags & PSD_MINMARGINS)
+		dialog.least = request->rtMinMargin;
+	else
+		measure_least(&dialog);
+	dialog.margin = flags & PSD_MARGINS ? request->rtMargin : (RECT){usual, usual, usual, usual};
+	BOOL done = TRUE;
+	for (int index = 0; index < 4; ++index)
+		if (*edge_of(&dialog.margin, index) < *edge_of(&dialog.least, index)) {
+			/* Margins of the program's own have to agree with each other. */
+			if (flags & PSD_MARGINS && flags & PSD_MINMARGINS)
+				done = dialog_failure(PDERR_INITFAILURE);
+			*edge_of(&dialog.margin, index) = *edge_of(&dialog.least, index);
+		}
+	done = done && (flags & PSD_RETURNDEFAULT || ask(&dialog, wide)) && device_give(&dialog.device, &request->hDevMode, &request->hDevNames, wide, FALSE);
+	if (done) {
+		request->ptPaperSize = (POINT){dialog.paper.cx, dialog.paper.cy};
+		request->rtMinMargin = dialog.least;
+		request->rtMargin = dialog.margin;
+		/* The unit is told to who left it to the user's. */
+		request->Flags |= dialog.metric ? PSD_INHUNDREDTHSOFMILLIMETERS : PSD_INTHOUSANDTHSOFINCHES;
+	}
+	device_close(&dialog.device);
+	return done;
+}
+
+BOOL WINAPI PageSetupDlgW(LPPAGESETUPDLGW request) { return page_setup(request, TRUE); }
+BOOL WINAPI PageSetupDlgA(LPPAGESETUPDLGA request) { return page_setup((PAGESETUPDLGW *)request, FALSE); }
