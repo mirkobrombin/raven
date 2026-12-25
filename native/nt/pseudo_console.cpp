@@ -87,3 +87,51 @@ bool PseudoConsole::resize(int columns, int rows)
 	window.ws_row = static_cast<unsigned short>(rows);
 	return !::ioctl(master, TIOCSWINSZ, &window);
 }
+
+void PseudoConsole::feed() const
+{
+	std::array<char, 4096> bytes;
+	for (;;) {
+		pollfd waits[2]{{input, POLLIN, 0}, {closing[0], 0, 0}};
+		if (::poll(waits, 2, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		if (waits[1].revents)
+			return;
+		const auto count = ::read(input, bytes.data(), bytes.size());
+		if (count < 0 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		if (count <= 0 || !pass_on(master, bytes.data(), size_t(count), closing[0]))
+			return;
+	}
+}
+
+void PseudoConsole::show() const
+{
+	// How long the rest of the output is waited for once the console closes: a program that ignores the hang-up keeps the terminal.
+	constexpr int last_words = 500;
+	std::array<char, 16384> bytes;
+	bool ending = false;
+	for (;;) {
+		pollfd waits[2]{{master, POLLIN, 0}, {ending ? -1 : closing[0], 0, 0}};
+		const int ready = ::poll(waits, 2, ending ? last_words : -1);
+		if (ready < 0 && errno != EINTR)
+			return;
+		if (!ready)
+			return;
+		if (waits[1].revents)
+			ending = true;
+		if (!(waits[0].revents & (POLLIN | POLLHUP | POLLERR)))
+			continue;
+		const auto count = ::read(master, bytes.data(), bytes.size());
+		if (count < 0 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		// Without the console's own hold on the terminal, the end of the last program in it ends the output.
+		if (count <= 0 || !pass_on(output, bytes.data(), size_t(count), ending ? -1 : closing[0]))
+			return;
+	}
+}
+
+}
