@@ -192,3 +192,91 @@ static HRESULT WINAPI folder_GetDetailsOf(folder *self, VARIANT what, int column
 	place_free(one);
 	return give_text(out, text);
 }
+
+static HRESULT WINAPI folder_Self(folder *self, IDispatch **out) { return out ? item_create(place_copy(self->where), out) : E_INVALIDARG; }
+
+/* It is always there, never away with a server. */
+static HRESULT WINAPI folder_OfflineStatus(folder *self, LONG *out) { return out ? *out = -1, S_OK : E_INVALIDARG; }
+static HRESULT WINAPI folder_Synchronize(folder *self) { return S_OK; }
+static HRESULT WINAPI folder_barricade(folder *self, VARIANT_BOOL *out) { return out ? *out = VARIANT_FALSE, S_OK : E_INVALIDARG; }
+static HRESULT WINAPI folder_set_barricade(folder *self, VARIANT_BOOL value) { return S_OK; }
+
+static void *const folder_methods[] = {BASE, folder_Title, give_application, give_no_parent, folder_ParentFolder, folder_Items, folder_ParseName, folder_NewFolder,
+	folder_MoveHere, folder_CopyHere, folder_GetDetailsOf, folder_Self, folder_OfflineStatus, folder_Synchronize, folder_barricade, folder_Synchronize, folder_barricade,
+	folder_set_barricade};
+
+static const member folder_members[] = {{L"Title", 7, DISPATCH_PROPERTYGET, "", 's'}, {L"Application", 8, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"Parent", 9, DISPATCH_PROPERTYGET, "", 'u'}, {L"ParentFolder", 10, DISPATCH_PROPERTYGET, "", 'u'}, {L"Items", 11, DISPATCH_METHOD, "", 'u'},
+	{L"ParseName", 12, DISPATCH_METHOD, "s", 'u'}, {L"NewFolder", 13, DISPATCH_METHOD, "sv", 0, 1}, {L"MoveHere", 14, DISPATCH_METHOD, "vv", 0, 1},
+	{L"CopyHere", 15, DISPATCH_METHOD, "vv", 0, 1}, {L"GetDetailsOf", 16, DISPATCH_METHOD, "vl", 's'}, {L"Self", 17, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"OfflineStatus", 18, DISPATCH_PROPERTYGET, "", 'l'}, {L"Synchronize", 19, DISPATCH_METHOD, "", 0}, {L"HaveToShowWebViewBarricade", 20, DISPATCH_PROPERTYGET, "", 'b'},
+	{L"DismissedWebViewBarricade", 21, DISPATCH_METHOD, "", 0}, {L"ShowWebViewBarricade", 22, DISPATCH_PROPERTYGET, "", 'b'},
+	{L"ShowWebViewBarricade", 23, DISPATCH_PROPERTYPUT, "b", 0}};
+
+static void folder_end(thing *self) { place_free(((folder *)self)->where); }
+
+static const thing_kind folder_kind = {{&IID_Folder, &IID_Folder2, &IID_Folder3}, folder_members, ARRAYSIZE(folder_members), folder_end, NULL, L"Title", .type = L"Folder3"};
+
+HRESULT folder_create(place *where, IDispatch **out)
+{
+	folder *const made = where ? thing_new(sizeof *made, folder_methods, &folder_kind) : NULL;
+	*out = (IDispatch *)made;
+	if (!made) {
+		place_free(where);
+		return E_OUTOFMEMORY;
+	}
+	made->where = where;
+	return S_OK;
+}
+
+const place *folder_place(IUnknown *object)
+{
+	return object && *(void *const *)object == (const void *)folder_methods ? ((const folder *)object)->where : NULL;
+}
+
+/* ---- FolderItems ---- */
+
+static HRESULT WINAPI items_Count(items *self, LONG *out) { return out ? *out = self->list.count, S_OK : E_INVALIDARG; }
+
+static HRESULT WINAPI items_Item(items *self, VARIANT which, IDispatch **out)
+{
+	const WCHAR *const name = given_text(&which);
+	const LONG index = name ? -1 : given_number(&which, -1);
+	int at;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!name)
+		return index >= 0 && index < self->list.count ? item_create(place_copy(self->list.all[index]), out) : S_FALSE;
+	for (at = 0; at < self->list.count; ++at) {
+		WCHAR *const own = place_name(self->list.all[at], FALSE);
+		const BOOL same = own && !lstrcmpiW(own, name);
+		release_memory(own);
+		if (same)
+			return item_create(place_copy(self->list.all[at]), out);
+	}
+	return S_FALSE;
+}
+
+static HRESULT WINAPI items_NewEnum(items *self, IUnknown **out)
+{
+	IDispatch **const all = allocate((SIZE_T)(self->list.count + 1) * sizeof *all);
+	int index;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!all)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < self->list.count; ++index)
+		if (FAILED(item_create(place_copy(self->list.all[index]), &all[index])))
+			break;
+	return list_objects(all, index, out);
+}
+
+static HRESULT WINAPI items_InvokeVerbEx(items *self, VARIANT verb, VARIANT arguments)
+{
+	int index;
+	for (index = 0; index < self->list.count; ++index)
+		run_verb(self->list.all[index], given_text(&verb), given_text(&arguments));
+	return S_OK;
+}
