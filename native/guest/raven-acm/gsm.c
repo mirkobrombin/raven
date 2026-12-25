@@ -366,3 +366,46 @@ static void describe(WAVEFORMATEX *out, WORD tag, WORD channels, DWORD rate)
 	out->nAvgBytesPerSec = (DWORD)(UInt32x32To64(rate, BLOCK_BYTES) / (2 * FRAME));
 	((GSM610WAVEFORMAT *)out)->wSamplesPerBlock = 2 * FRAME;
 }
+
+static BOOL right(const WAVEFORMATEX *format)
+{
+	return format->nBlockAlign == BLOCK_BYTES && format->cbSize >= 2 && ((const GSM610WAVEFORMAT *)format)->wSamplesPerBlock == 2 * FRAME;
+}
+
+static DWORD frames(const WAVEFORMATEX *format) { return ((const GSM610WAVEFORMAT *)format)->wSamplesPerBlock; }
+
+static void reset(conversion *self)
+{
+	memset(self->state, 0, sizeof(state));
+	((state *)self->state)->lag = PART;
+}
+
+static DWORD pack(conversion *self, const SHORT *in, BYTE *out)
+{
+	frame made;
+	memset(out, 0, BLOCK_BYTES);
+	for (int half = 0; half < 2; ++half) {
+		from_sound(self->state, in + half * FRAME, &made);
+		write_frame(out, half * FRAME_BITS, &made);
+	}
+	return BLOCK_BYTES;
+}
+
+static DWORD unpack(conversion *self, const BYTE *in, DWORD size, SHORT *out)
+{
+	frame read;
+	if (size < BLOCK_BYTES)
+		return 0;
+	for (int half = 0; half < 2; ++half) {
+		read_frame(in, half * FRAME_BITS, &read);
+		to_sound(self->state, &read, out + half * FRAME);
+	}
+	return 2 * FRAME;
+}
+
+static const codec_tag tags[] = {{WAVE_FORMAT_GSM610, sizeof(GSM610WAVEFORMAT), L"GSM 6.10"}};
+static const DWORD rates[] = {8000, 11025, 22050, 44100};
+const codec this_codec = {.name = L"Microsoft GSM 6.10", .description = L"Microsoft GSM 6.10 Audio CODEC", .copyright = L"Copyright (C) 1993-1996 Microsoft Corporation",
+	.features = L"Compresses and decompresses audio data conforming to the ETSI-GSM (European Telecommunications Standards Institute-Groupe Special Mobile) recommendation 6.10.",
+	.product = 36, .tags = tags, .tag_count = 1, .rates = rates, .rate_count = 4, .most_channels = 1, .eight_bits = TRUE, .describe = describe, .right = right, .frames = frames,
+	.state_size = sizeof(state), .reset = reset, .pack = pack, .unpack = unpack};
