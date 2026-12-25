@@ -79,3 +79,99 @@ static const WCHAR *address_of(object *self)
 #define ADDRESS_PART(name) \
 	static HRESULT get_##name(object *self, VARIANT *out) { return give_address_part(out, address_of(self), L"" #name); } \
 	static HRESULT put_##name(object *self, VARIANT *value) { return put_part(self, L"" #name, value); }
+
+/* Puts a new part in the place of the old one and goes there. */
+static HRESULT put_part(object *self, const WCHAR *part, VARIANT *value)
+{
+	static const WCHAR *const order[] = {L"protocol", L"host", L"pathname", L"search", L"hash"};
+	const BSTR text = text_of(value);
+	builder made = {0};
+	int index;
+	for (index = 0; index < ARRAYSIZE(order); ++index) {
+		VARIANT old, port;
+		const WCHAR *own;
+		give_address_part(&old, address_of(self), order[index]);
+		own = old.bstrVal;
+		if (!lstrcmpW(part, order[index])) {
+			own = text;
+			if (*own && index == 3 && *own != '?')
+				add_char(&made, '?');
+			if (index == 4 && *own != '#')
+				add_char(&made, '#');
+			if (index == 2 && *own != '/')
+				add_char(&made, '/');
+			add_text(&made, own);
+			if (!index && *own && own[lstrlenW(own) - 1] != ':')
+				add_char(&made, ':');
+		} else if (index == 1 && (!lstrcmpW(part, L"hostname") || !lstrcmpW(part, L"port"))) {
+			give_address_part(&port, address_of(self), *part == 'p' ? L"hostname" : L"port");
+			add_text(&made, *part == 'p' ? port.bstrVal : text);
+			if (*(*part == 'p' ? text : port.bstrVal)) {
+				add_char(&made, ':');
+				add_text(&made, *part == 'p' ? text : port.bstrVal);
+			}
+			VariantClear(&port);
+		} else {
+			add_text(&made, own);
+		}
+		if (!index && StrStrW(address_of(self), L"://"))
+			add_text(&made, L"//");
+		VariantClear(&old);
+	}
+	navigate(view_of(self)->page, made.text, NULL);
+	release_memory(made.text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_href(object *self, VARIANT *out) { return give_text(out, address_of(self)); }
+
+static HRESULT put_href(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	navigate(view_of(self)->page, text, NULL);
+	SysFreeString(text);
+	return S_OK;
+}
+
+ADDRESS_PART(protocol)
+ADDRESS_PART(host)
+ADDRESS_PART(hostname)
+ADDRESS_PART(port)
+ADDRESS_PART(pathname)
+ADDRESS_PART(search)
+ADDRESS_PART(hash)
+
+static HRESULT go_to(object *self, VARIANT *args, int count, VARIANT *out) { return count ? put_href(self, args) : E_INVALIDARG; }
+
+static HRESULT load_again(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = view_of(self)->page;
+	WCHAR *const address = copy_text(address_of(self));
+	const HRESULT status = load_address(page, address ? address : L"about:blank", NULL);
+	release_memory(address);
+	return status;
+}
+
+static HRESULT address_text(object *self, VARIANT *args, int count, VARIANT *out) { return get_href(self, out); }
+
+static const member location_members[] = {{L"href", get_href, put_href}, {L"protocol", get_protocol, put_protocol}, {L"host", get_host, put_host},
+	{L"hostname", get_hostname, put_hostname}, {L"port", get_port, put_port}, {L"pathname", get_pathname, put_pathname},
+	{L"search", get_search, put_search}, {L"hash", get_hash, put_hash}, {L"reload", .call = load_again}, {L"replace", .call = go_to},
+	{L"assign", .call = go_to}, {L"toString", .call = address_text}, {0}};
+static const face *const location_faces[] = {&face_IHTMLLocation, NULL};
+static const member *const location_tables[] = {location_members, NULL};
+static class_info location_class = {location_faces, location_tables, destroy_aspect};
+
+HRESULT give_location(VARIANT *out, window *view) { return give_aspect(out, &location_class, view, 0); }
+
+/* ---- the history, which is the program's ---- */
+
+static IWebBrowser2 *browser_of(window *view)
+{
+	IWebBrowser2 *browser = NULL;
+	document *page = view->page;
+	while (page->outer)
+		page = page->outer;
+	return SUCCEEDED(site_service(page, &IID_IWebBrowserApp, &IID_IWebBrowser2, (void **)&browser)) ? browser : NULL;
+}
