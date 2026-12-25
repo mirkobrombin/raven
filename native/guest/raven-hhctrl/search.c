@@ -71,3 +71,89 @@ static void look_at(const book *one, const WCHAR *path, page_test test, void *co
 	release_memory(markup);
 	release_memory(bytes);
 }
+
+static void look_through(const book *one, IStorage *folder, const WCHAR *path, page_test test, void *context, listing *out)
+{
+	IEnumSTATSTG *names;
+	STATSTG about;
+	if (FAILED(IStorage_EnumElements(folder, 0, NULL, 0, &names)))
+		return;
+	while (IEnumSTATSTG_Next(names, 1, &about, NULL) == S_OK) {
+		WCHAR *const whole = allocate((lstrlenW(path) + lstrlenW(about.pwcsName) + 2) * sizeof *whole);
+		if (whole) {
+			const WCHAR *const kind = PathFindExtensionW(about.pwcsName);
+			lstrcpyW(whole, path);
+			lstrcatW(whole, about.pwcsName);
+			if (about.type == STGTY_STORAGE) {
+				IStorage *inner;
+				if (*about.pwcsName != '$' && *about.pwcsName != ':' && SUCCEEDED(IStorage_OpenStorage(folder, about.pwcsName, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &inner))) {
+					lstrcatW(whole, L"/");
+					look_through(one, inner, whole, test, context, out);
+					IStorage_Release(inner);
+				}
+			} else if (!lstrcmpiW(kind, L".htm") || !lstrcmpiW(kind, L".html")) {
+				look_at(one, whole, test, context, out);
+			}
+			release_memory(whole);
+		}
+		CoTaskMemFree(about.pwcsName);
+	}
+	IEnumSTATSTG_Release(names);
+}
+
+typedef struct {
+	const WCHAR *words, *kind;
+	BOOL titles_only;
+} wanted;
+
+/* Every word, or what stands between quotes, is there. */
+static BOOL has_words(const WCHAR *markup, const WCHAR *title, void *context)
+{
+	const wanted *const asked = context;
+	const WCHAR *at = asked->words;
+	WCHAR *const text = copy_text(asked->titles_only ? (title ? title : L"") : markup);
+	BOOL all = text != NULL, any = FALSE;
+	if (text && !asked->titles_only)
+		plain_text(text);
+	while (all && *(at += StrSpnW(at, L" \t"))) {
+		const BOOL quoted = *at == '"';
+		const int length = StrCSpnW(at + quoted, quoted ? L"\"" : L" \t\"");
+		WCHAR *const word = copy_part(at + quoted, length);
+		if (word && *word && lstrcmpiW(word, L"AND")) {
+			any = TRUE;
+			all = StrStrIW(text, word) != NULL;
+		}
+		release_memory(word);
+		at += quoted + length;
+		at += quoted && *at == '"';
+	}
+	release_memory(text);
+	return all && any;
+}
+
+/* Whether one name of a list, whose parts semicolons keep apart, is in the other; the spaces around a name do not count. */
+static BOOL shares_name(const WCHAR *one, int one_size, const WCHAR *other)
+{
+	const WCHAR *const end = one + one_size;
+	while (one < end) {
+		const WCHAR *at = other;
+		int size = 0;
+		one += StrSpnW(one, L"; \t");
+		while (one + size < end && one[size] != ';')
+			++size;
+		const WCHAR *const next = one + size;
+		while (size > 0 && (one[size - 1] == ' ' || one[size - 1] == '\t'))
+			--size;
+		while (one < end && size > 0 && *(at += StrSpnW(at, L"; \t"))) {
+			const WCHAR *const after = at + StrCSpnW(at, L";");
+			int own = after - at;
+			while (own > 0 && (at[own - 1] == ' ' || at[own - 1] == '\t'))
+				--own;
+			if (own == size && !StrCmpNIW(at, one, size))
+				return TRUE;
+			at = after;
+		}
+		one = next;
+	}
+	return FALSE;
+}
