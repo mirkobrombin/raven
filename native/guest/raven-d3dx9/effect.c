@@ -259,3 +259,87 @@ const void *pass_shader(const effect *self, const effect_pass *pass, D3DXPARAMET
 	}
 	return NULL;
 }
+
+/* ---- the interface ---- */
+
+#define SELF(iface) ((effect *)(iface))
+
+static HRESULT WINAPI effect_get_pool(ID3DXEffect *iface, ID3DXEffectPool **out)
+{
+	effect_pool *const pool = SELF(iface)->pool;
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = pool ? &pool->ID3DXEffectPool_iface : NULL;
+	if (*out)
+		(*out)->lpVtbl->AddRef(*out);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_set_technique(ID3DXEffect *iface, D3DXHANDLE handle)
+{
+	effect_technique *const own = find_technique(SELF(iface), handle);
+	if (!own)
+		return D3DERR_INVALIDCALL;
+	SELF(iface)->technique = own;
+	return D3D_OK;
+}
+
+static D3DXHANDLE WINAPI effect_technique_now(ID3DXEffect *iface)
+{
+	return (D3DXHANDLE)(const void *)SELF(iface)->technique;
+}
+
+/* A technique is good on a device that made all its shaders. */
+static HRESULT WINAPI effect_validate(ID3DXEffect *iface, D3DXHANDLE handle)
+{
+	const effect *const self = SELF(iface);
+	const effect_technique *const own = find_technique(self, handle);
+	if (!own)
+		return D3DERR_INVALIDCALL;
+	for (UINT at = 0; at < own->pass_count; ++at)
+		for (UINT index = 0; index < own->passes[at].list.count; ++index) {
+			const effect_state *const state = &own->passes[at].list.states[index];
+			current_value value;
+			if ((state->operation != OP_VERTEX_SHADER && state->operation != OP_PIXEL_SHADER) || FAILED(resolve(state, 0, &value)))
+				continue;
+			if (is_shader(value.shape->type) && value.shape->object < self->object_count && self->objects[value.shape->object].size &&
+				!*(void *const *)value.data)
+				return E_FAIL;
+		}
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_next_technique(ID3DXEffect *iface, D3DXHANDLE handle, D3DXHANDLE *out)
+{
+	const effect *const self = SELF(iface);
+	const effect_technique *own = find_technique(self, handle);
+	if (!out || (handle && !own))
+		return D3DERR_INVALIDCALL;
+	for (own = own ? own + 1 : self->techniques; own && own < self->techniques + self->technique_count; ++own)
+		if (SUCCEEDED(effect_validate(iface, (D3DXHANDLE)(const void *)own))) {
+			*out = (D3DXHANDLE)(const void *)own;
+			return D3D_OK;
+		}
+	*out = NULL;
+	return S_FALSE;
+}
+
+static BOOL WINAPI effect_uses(ID3DXEffect *iface, D3DXHANDLE handle, D3DXHANDLE technique_handle)
+{
+	const effect *const self = SELF(iface);
+	const parameter *const wanted = find_parameter(self, handle);
+	const effect_technique *const own = find_technique(self, technique_handle);
+	if (!wanted || !own)
+		return FALSE;
+	for (UINT at = 0; at < own->pass_count; ++at)
+		for (UINT index = 0; index < own->passes[at].list.count; ++index) {
+			const effect_state *const state = &own->passes[at].list.states[index];
+			current_value value;
+			if (state->referenced == wanted->top || program_uses(state->program, wanted->top))
+				return TRUE;
+			if (SUCCEEDED(resolve(state, 0, &value)) && is_shader(value.shape->type) && value.shape->object < self->object_count &&
+				program_uses(self->objects[value.shape->object].program, wanted->top))
+				return TRUE;
+		}
+	return FALSE;
+}
