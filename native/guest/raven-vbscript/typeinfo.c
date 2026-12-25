@@ -92,3 +92,86 @@ static HRESULT WINAPI info_GetTypeAttr(ITypeInfo *iface, TYPEATTR **out)
 	attributes->cbAlignment = sizeof(void *);
 	return S_OK;
 }
+
+static HRESULT WINAPI info_GetTypeComp(ITypeInfo *iface, ITypeComp **out)
+{
+	*out = NULL;
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI info_GetFuncDesc(ITypeInfo *iface, UINT index, FUNCDESC **out)
+{
+	script_info *const self = info_impl(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (index >= self->functions)
+		return TYPE_E_ELEMENTNOTFOUND;
+	const script_member *const member = &self->members[index];
+	FUNCDESC *const function = zeroed(sizeof(FUNCDESC) + member->param_count * sizeof(ELEMDESC));
+	if (!function)
+		return E_OUTOFMEMORY;
+	function->memid = member->id;
+	function->funckind = FUNC_DISPATCH;
+	function->invkind = INVOKE_FUNC;
+	function->callconv = CC_STDCALL;
+	function->cParams = (SHORT)member->param_count;
+	function->elemdescFunc.tdesc.vt = member->returns ? VT_VARIANT : VT_VOID;
+	if (member->param_count)
+		function->lprgelemdescParam = (ELEMDESC *)(function + 1);
+	for (UINT which = 0; which < member->param_count; which++)
+		function->lprgelemdescParam[which].tdesc.vt = VT_VARIANT;
+	*out = function;
+	return S_OK;
+}
+
+static HRESULT WINAPI info_GetVarDesc(ITypeInfo *iface, UINT index, VARDESC **out)
+{
+	script_info *const self = info_impl(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (index >= self->count - self->functions)
+		return TYPE_E_ELEMENTNOTFOUND;
+	VARDESC *const variable = *out = zeroed(sizeof(VARDESC));
+	if (!variable)
+		return E_OUTOFMEMORY;
+	variable->memid = self->members[self->functions + index].id;
+	variable->varkind = VAR_DISPATCH;
+	variable->elemdescVar.tdesc.vt = VT_VARIANT;
+	return S_OK;
+}
+
+static HRESULT WINAPI info_GetNames(ITypeInfo *iface, MEMBERID id, BSTR *names, UINT room, UINT *count)
+{
+	const script_member *const member = member_of(info_impl(iface), id);
+	if (!names || !count)
+		return E_INVALIDARG;
+	*count = 0;
+	if (!member)
+		return TYPE_E_ELEMENTNOTFOUND;
+	if (!room)
+		return S_OK;
+	names[0] = SysAllocString(member->name);
+	UINT which = 0;
+	for (; which < member->param_count && which + 1 < room; which++)
+		names[which + 1] = SysAllocString(member->params[which]);
+	*count = which + 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI info_GetRefTypeOfImplType(ITypeInfo *iface, UINT index, HREFTYPE *out)
+{
+	if (index)
+		return TYPE_E_ELEMENTNOTFOUND;
+	*out = BASE_REFERENCE;
+	return S_OK;
+}
+
+static HRESULT WINAPI info_GetImplTypeFlags(ITypeInfo *iface, UINT index, INT *flags)
+{
+	if (index)
+		return TYPE_E_ELEMENTNOTFOUND;
+	*flags = 0;
+	return S_OK;
+}
