@@ -17,6 +17,15 @@ void send_datagram(session *self, const SOCKADDR_IN *to, const BYTE *bytes, DWOR
 
 void line_out(void *owner, const SOCKADDR_IN *to, const BYTE *bytes, DWORD size) { send_datagram(owner, to, bytes, size); }
 
+static line *line_to(session *self, const SOCKADDR_IN *there)
+{
+	line *one = self->lines;
+	while (one && (one->state == LINE_ENDED || one->state == LINE_WAITS || one->there.sin_addr.s_addr != there->sin_addr.s_addr ||
+		one->there.sin_port != there->sin_port))
+		one = one->next;
+	return one;
+}
+
 line *new_link(session *self, const SOCKADDR_IN *there, link_kind kind, DPNID id)
 {
 	link *const about = make_room(sizeof *about);
@@ -25,11 +34,13 @@ line *new_link(session *self, const SOCKADDR_IN *there, link_kind kind, DPNID id
 		return NULL;
 	about->kind = kind;
 	about->id = id;
-	if (!(made = call_line(self, there, self->about.dwFlags & DPNSESSION_FULL_SIGNED ? SIGNS_FULLY : self->about.dwFlags & DPNSESSION_FAST_SIGNED ?
+	if (!(made = make_call(self, there, self->about.dwFlags & DPNSESSION_FULL_SIGNED ? SIGNS_FULLY : self->about.dwFlags & DPNSESSION_FAST_SIGNED ?
 		SIGNS_FAST : SIGNS_NOTHING, about))) {
 		give_back(about);
 		return NULL;
 	}
+	if (!line_to(self, there))
+		begin_call(made);
 	made->next = self->lines;
 	self->lines = made;
 	SetEvent(self->wakes);
@@ -66,15 +77,25 @@ void line_opened(line *self)
 
 void line_ended(line *self, HRESULT status) { lose_line(self->owner, self, status); }
 
-/* ---- packets ---- */
-
-static line *line_to(session *self, const SOCKADDR_IN *there)
+/* A packet says from which machine it is, but not to which line it belongs: on both sides, the last words of one line would count for the next. */
+static void begin_waiting_calls(session *self, DWORD now, DWORD *wait)
 {
-	line *one = self->lines;
-	while (one && (one->state == LINE_ENDED || one->there.sin_addr.s_addr != there->sin_addr.s_addr || one->there.sin_port != there->sin_port))
-		one = one->next;
-	return one;
+	line *one;
+	for (one = self->lines; one; one = one->next) {
+		line *const before = one->state == LINE_WAITS ? line_to(self, &one->there) : NULL;
+		if (one->state != LINE_WAITS)
+			continue;
+		if (!before || (LONG)(now - one->due) >= 0) {
+			if (before && before->ends)
+				finish_line(before, DPNERR_CONNECTIONLOST);
+			begin_call(one);
+		}
+		if (one->due - now < *wait)
+			*wait = one->due - now;
+	}
 }
+
+/* ---- packets ---- */
 
 static void hear(session *self, const SOCKADDR_IN *from, BYTE *bytes, DWORD size)
 {
@@ -149,6 +170,7 @@ static DWORD WINAPI wire_thread(void *context)
 		now = GetTickCount();
 		for (one = self->lines; one; one = one->next)
 			tend_line(one, now, &wait);
+		begin_waiting_calls(self, now, &wait);
 		tend_searches(self, now, &wait);
 		tend_table(self, now, &wait);
 		drop_ended_lines(self, FALSE);

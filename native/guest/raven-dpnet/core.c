@@ -423,7 +423,7 @@ void lose_line(session *self, line *gone, HRESULT status)
 	if (one)
 		one->line = NULL;
 	at->player = NULL;
-	if (at->kind == TO_HOST && self->state == JOINS) {
+	if (is_joining_by(self, gone)) {
 		join_failed(self, FAILED(at->refusal) ? at->refusal : status == DPN_OK ? DPNERR_NOCONNECTION : status, NULL, 0);
 		return;
 	}
@@ -540,7 +540,7 @@ void hear_core(session *self, line *from, const BYTE *bytes, DWORD size)
 	case SAYS_WHO: hear_who(self, from, &what); return;
 	case SAYS_WELCOME: hear_welcome(self, from, &what); return;
 	case SAYS_NO:
-		if (at->kind == TO_HOST && self->state == JOINS) {
+		if (is_joining_by(self, from)) {
 			at->refusal = number_at(&what, 4);
 			if (!piece_at(&what, 8, &data, &length))
 				length = 0;
