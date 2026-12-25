@@ -65,3 +65,79 @@ static HRESULT WINAPI config_master(IConfigAviMux *self, LONG *out) { return out
 static HRESULT WINAPI config_set_index(IConfigAviMux *self, BOOL old) { return of_config(self)->old_index = old, S_OK; }
 static HRESULT WINAPI config_index(IConfigAviMux *self, BOOL *out) { return out ? (*out = of_config(self)->old_index, S_OK) : E_POINTER; }
 static IConfigAviMuxVtbl config_table = {config_query, config_reference, config_release, config_set_master, config_master, config_set_index, config_index};
+
+static HRESULT WINAPI interleaving_set_mode(IConfigInterleaving *self, InterleavingMode mode)
+{
+	mixer *const mine = of_interleaving(self);
+	if ((ULONG)mode > INTERLEAVE_NONE_BUFFERED)
+		return E_INVALIDARG;
+	if (mine->filter.state != State_Stopped)
+		return VFW_E_NOT_STOPPED;
+	mine->mode = mode;
+	return S_OK;
+}
+static HRESULT WINAPI interleaving_mode(IConfigInterleaving *self, InterleavingMode *out) { return out ? (*out = of_interleaving(self)->mode, S_OK) : E_POINTER; }
+static HRESULT WINAPI interleaving_set(IConfigInterleaving *self, const REFERENCE_TIME *every, const REFERENCE_TIME *before)
+{
+	mixer *const mine = of_interleaving(self);
+	if (!every || !before)
+		return E_POINTER;
+	if (*every <= 0 || *before < 0)
+		return E_INVALIDARG;
+	mine->every = *every;
+	mine->before = *before;
+	return S_OK;
+}
+static HRESULT WINAPI interleaving_get(IConfigInterleaving *self, REFERENCE_TIME *every, REFERENCE_TIME *before)
+{
+	if (every)
+		*every = of_interleaving(self)->every;
+	if (before)
+		*before = of_interleaving(self)->before;
+	return S_OK;
+}
+static IConfigInterleavingVtbl interleaving_table = {interleaving_query, interleaving_reference, interleaving_release, interleaving_set_mode, interleaving_mode, interleaving_set, interleaving_get};
+
+/* ---- the bytes that go out ---- */
+
+/* Bytes at a position of the file, in as many samples as they need. */
+static HRESULT emit(mixer *self, ULONGLONG position, const void *from, DWORD size)
+{
+	pin *const out = self->filter.pins[0];
+	const BYTE *bytes = from;
+	HRESULT status = S_OK;
+	while (size && status == S_OK) {
+		IMediaSample *sample;
+		BYTE *to;
+		if (FAILED(status = take_buffer(out, &sample)))
+			return status;
+		if (SUCCEEDED(status = IMediaSample_GetPointer(sample, &to))) {
+			const DWORD part = min(size, (DWORD)IMediaSample_GetSize(sample));
+			REFERENCE_TIME start = position, stop = position + part;
+			memcpy(to, bytes, part);
+			IMediaSample_SetActualDataLength(sample, part);
+			IMediaSample_SetTime(sample, &start, &stop);
+			IMediaSample_SetSyncPoint(sample, TRUE);
+			status = deliver(out, sample);
+			bytes += part, position += part, size -= part;
+		}
+		IMediaSample_Release(sample);
+	}
+	return status;
+}
+
+/* The same once the graph has stopped, when samples are no longer taken. */
+static HRESULT patch(IStream *file, ULONGLONG position, const void *from, DWORD size)
+{
+	const LARGE_INTEGER at = {.QuadPart = position};
+	const HRESULT status = IStream_Seek(file, at, STREAM_SEEK_SET, NULL);
+	return FAILED(status) ? status : IStream_Write(file, from, size, NULL);
+}
+static HRESULT put(mixer *self, IStream *file, ULONGLONG position, const void *from, DWORD size) { return file ? patch(file, position, from, size) : emit(self, position, from, size); }
+
+/* ---- the header ---- */
+
+typedef struct {
+	BYTE bytes[HEADER_BYTES];
+	DWORD used;
+} header;
