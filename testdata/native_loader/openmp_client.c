@@ -91,3 +91,85 @@ static void __cdecl who(LONG *seen, DWORD *ids)
 	seen[own] = omp_get_num_threads() * 10 + omp_in_parallel();
 	ids[own] = GetCurrentThreadId();
 }
+
+static void __cdecl nest(LONG *total)
+{
+	LONG seen[4] = {0};
+	DWORD ids[4];
+	_vcomp_set_num_threads(3);
+	_vcomp_fork(TRUE, 2, who, seen, ids);
+	InterlockedExchangeAdd(total, seen[0] + seen[1] + seen[2]);
+}
+
+static void teams(void)
+{
+	LONG seen[4] = {0}, total = 0;
+	DWORD ids[4], again[4];
+	CHECK(omp_get_max_threads() == omp_get_num_procs() && omp_get_num_threads() == 1 && !omp_in_parallel() && !omp_get_thread_num());
+	omp_set_num_threads(4);
+	omp_set_num_threads(0);
+	CHECK(omp_get_max_threads() == 4);
+	_vcomp_fork(TRUE, 2, who, seen, ids);
+	CHECK(seen[0] == 41 && seen[1] == 41 && seen[2] == 41 && seen[3] == 41 && ids[0] == GetCurrentThreadId() && ids[1] != ids[2] && ids[2] != ids[3]);
+	/* A number stays with its thread, and so do that thread's own variables. */
+	_vcomp_fork(TRUE, 2, who, seen, again);
+	CHECK(ids[1] == again[1] && ids[2] == again[2] && ids[3] == again[3]);
+	_vcomp_fork(FALSE, 2, who, seen, ids);
+	CHECK(seen[0] == 10);
+	_vcomp_set_num_threads(2);
+	_vcomp_fork(TRUE, 2, who, seen, ids);
+	CHECK(seen[0] == 21 && seen[1] == 21 && omp_get_max_threads() == 4);
+	_vcomp_set_num_threads(2);
+	_vcomp_fork(TRUE, 1, nest, &total);
+	CHECK(total == 22);
+	total = 0;
+	omp_set_nested(1);
+	_vcomp_set_num_threads(2);
+	_vcomp_fork(TRUE, 1, nest, &total);
+	omp_set_nested(0);
+	CHECK(total == 2 * 3 * 31);
+}
+
+static void __cdecl even(int *range)
+{
+	const int own = omp_get_thread_num();
+	_vcomp_for_static_simple_init(range[0], range[1], range[2], range[3], (UINT *)range + 4 + own * 2, (UINT *)range + 5 + own * 2);
+}
+
+static void __cdecl parts(int *asked, int *told)
+{
+	told += omp_get_thread_num() * 5;
+	_vcomp_for_static_init(asked[0], asked[1], asked[2], asked[3], (UINT *)told, told + 1, told + 2, told + 3, told + 4);
+}
+
+static BOOL split(int first, int last, int step, BOOL up, const char *expected)
+{
+	int range[12] = {first, last, step, up};
+	char text[128];
+	_vcomp_fork(TRUE, 1, even, range);
+	wsprintfA(text, "%d..%d %d..%d %d..%d %d..%d", range[4], range[5], range[6], range[7], range[8], range[9], range[10], range[11]);
+	return !lstrcmpA(text, expected);
+}
+
+static BOOL chunks(int first, int last, int step, int chunk, const char *expected)
+{
+	int asked[4] = {first, last, step, chunk}, told[20];
+	char text[256];
+	for (int index = 0; index < 20; ++index)
+		told[index] = -77;
+	_vcomp_fork(TRUE, 2, parts, asked, told);
+	wsprintfA(text, "%d %d..%d %d %d, %d %d..%d %d %d", told[0], told[1], told[2], told[3], told[4], told[15], told[16], told[17], told[18], told[19]);
+	return !lstrcmpA(text, expected);
+}
+
+static void __cdecl one_chunk_each(UINT *flags, int *order)
+{
+	UINT begin, end;
+	_vcomp_for_dynamic_init(*flags, 0, 999, 3, 5);
+	/* The first thread takes them all, so that the sizes are known. */
+	Sleep(omp_get_thread_num() ? 200 : 20);
+	while (_vcomp_for_dynamic_next(&begin, &end)) {
+		if (!omp_get_thread_num() && order[0] < 30)
+			order[++order[0]] = (int)((end - begin) / 3 + 1);
+	}
+}
