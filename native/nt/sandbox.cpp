@@ -91,6 +91,7 @@ void Sandbox::refresh() const
 	exposed.clear();
 	handlers.clear();
 	schemes.clear();
+	bridge_names.clear();
 	printer_lines.clear();
 	serial_lines.clear();
 	network_allowed = true;
@@ -121,6 +122,10 @@ void Sandbox::refresh() const
 				character = char(std::tolower(static_cast<unsigned char>(character)));
 			schemes.push_back(value);
 		}
+		// A bridge's name also names its manifest: letters, digits, ".", "_" and "-".
+		else if (word == "bridge" && !value.empty() &&
+			value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == value.npos)
+			bridge_names.push_back(value);
 		else if (word == "serial") {
 			const auto tab = value.find('\t');
 			if (tab != value.npos && tab && tab + 1 < value.size() && value[tab + 1] == '/')
@@ -165,6 +170,16 @@ std::vector<std::string> Sandbox::links() const
 	refresh();
 	std::lock_guard guard(configuration_lock());
 	return schemes;
+}
+
+std::string Sandbox::bridge(std::u16string_view pipe) const
+{
+	refresh();
+	std::lock_guard guard(configuration_lock());
+	for (const auto &name : bridge_names)
+		if (equal_fold(from_utf8(name), pipe))
+			return name;
+	return {};
 }
 
 std::string Sandbox::serial_device(std::u16string_view port) const

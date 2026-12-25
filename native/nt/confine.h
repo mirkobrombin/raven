@@ -39,6 +39,11 @@ bool brokered_notice(std::string_view application, std::string_view title, std::
 bool brokered_mail(std::string_view address, const std::vector<std::string> &files);
 // Opens host files and addresses with an exposed Linux program through the broker.
 bool brokered_host(std::string_view name, const std::vector<std::string> &targets);
+// A host bridge: a named pipe that a Linux program, its helper, serves instead of a program of the prefix. A line "bridge NAME" of
+// sandbox.conf gives it \\.\pipe\NAME, and the manifest /usr/share/raven/bridges/NAME.conf, which root alone can change, names the helper.
+// With `open`, a connection to a new helper, a socket that does not block. Without it, 0 when the bridge has a helper. -1 with errno set to
+// EACCES in a runtime without a broker, or ENOENT without a helper.
+int brokered_bridge(std::string_view name, bool open);
 
 // A runtime started by a confined runtime runs inside that confinement too, whatever its own, and so does any broker it starts: what only
 // the host can do, starting a Linux program or opening an address, goes to the broker of the outermost confined runtime instead, over a
