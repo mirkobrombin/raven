@@ -61,6 +61,16 @@ void document_properties(ApiCall &call, bool wide)
 	call.ret(1);
 }
 
+// IsValidDevmode(mode, size): whether the sizes the block says are within it and those of a DEVMODE.
+bool valid_mode(ApiCall &call, bool wide)
+{
+	const size_t least = wide ? 92 : 60, size_at = wide ? 68 : 36, extra_at = size_at + 2;
+	if (!call[0] || call[1] < least)
+		return false;
+	const size_t size = call.load<uint16_t>(call[0] + size_at), extra = call.load<uint16_t>(call[0] + extra_at);
+	return size >= least && size + extra <= call[1];
+}
+
 // DeviceCapabilities(printer, port, capability, output, mode): a number, or with an output as many entries as there are.
 void capabilities(ApiCall &call, bool wide)
 {
@@ -137,7 +147,7 @@ void get_printer(ApiCall &call, bool wide)
 	if (!printer)
 		return;
 	const auto mode = PrinterSettings{}.mode(printer->name, wide);
-	Records records(call, wide);
+	SpoolerRecords records(call, wide);
 	switch (call.u32(1)) {
 	case 1:
 		records.number(0x00800000).text(printer->name).text(printer->name).text("");
@@ -180,7 +190,7 @@ void get_driver(ApiCall &call, bool wide)
 		return;
 	}
 	const std::string folder = "C:\\windows\\system32\\spool\\drivers\\x64\\3\\";
-	Records records(call, wide);
+	SpoolerRecords records(call, wide);
 	if (level > 1)
 		records.number(3);
 	records.text(driver_name);
@@ -190,14 +200,6 @@ void get_driver(ApiCall &call, bool wide)
 		records.text("").pointer(0).text("").text("RAW");
 	records.end();
 	records.store(call[3], call.u32(4), call[5]);
-}
-
-// FORM_INFO_1: whether it is built in, its name, its size and the part that takes ink, in thousandths of a millimetre.
-void add_form(Records &records, const Paper &paper)
-{
-	const uint32_t across = uint32_t(paper.width) * 100, down = uint32_t(paper.height) * 100;
-	records.number(1).text(paper.name).number(across).number(down).number(0).number(0).number(across).number(down);
-	records.end();
 }
 
 }
@@ -210,34 +212,6 @@ void register_spooler_api(ApiRegistry &registry)
 		registry.add("DeviceCapabilities" + letter, 5, [wide](ApiCall &call) { capabilities(call, wide); });
 		registry.add("GetPrinter" + letter, 5, [wide](ApiCall &call) { get_printer(call, wide); });
 		registry.add("GetPrinterDriver" + letter, 6, [wide](ApiCall &call) { get_driver(call, wide); });
-		// EnumForms(printer, level, buffer, size, needed, count) and GetForm(printer, name, level, buffer, size, needed).
-		registry.add("EnumForms" + letter, 6, [wide](ApiCall &call) {
-			if (!printer_of(call))
-				return;
-			if (call.u32(1) != 1) {
-				call.fail(error_invalid_level);
-				return;
-			}
-			Records records(call, wide);
-			for (const auto &paper : printer_papers())
-				add_form(records, paper);
-			const bool stored = records.store(call[2], call.u32(3), call[4]);
-			if (call[5])
-				call.store<uint32_t>(call[5], stored ? uint32_t(printer_papers().size()) : 0);
-		});
-		registry.add("GetForm" + letter, 6, [wide](ApiCall &call) {
-			if (!printer_of(call))
-				return;
-			const auto name = text_of(call, call[1], wide);
-			for (const auto &paper : printer_papers())
-				if (equal_fold(from_utf8(paper.name), name)) {
-					Records records(call, wide);
-					add_form(records, paper);
-					records.store(call[3], call.u32(4), call[5]);
-					return;
-				}
-			call.fail(error_invalid_form);
-		});
 		// A job leaves for the printer's target as soon as it ends, so none waits in the queue.
 		registry.add("GetJob" + letter, 6, [](ApiCall &call) {
 			if (printer_of(call))
@@ -255,6 +229,26 @@ void register_spooler_api(ApiRegistry &registry)
 					call.store<uint32_t>(call[at], 0);
 			call.ret(1);
 		});
+		registry.add("AdvancedDocumentProperties" + letter, 5, [wide](ApiCall &call) {
+			constexpr uint32_t both = 10;  // DM_OUT_BUFFER | DM_IN_BUFFER
+			if (!call[3])
+				return call.ret(0);
+			auto inner = call.with({call[0], call[1], call[2], call[3], call[4], both});
+			document_properties(inner, wide);
+			call.ret(inner.result);
+		});
+		registry.add("IsValidDevmode" + letter, 2, [wide](ApiCall &call) {
+			if (valid_mode(call, wide))
+				call.ret(1);
+			else
+				call.fail(error_invalid_data);
+		});
+		registry.add("ResetPrinter" + letter, 2, [](ApiCall &call) {
+			if (printer_of(call))
+				call.ret(1);
+		});
+		// Only a printer whose port is a file asks where to; ours say it themselves.
+		registry.add("StartDocDlg" + letter, 2, [](ApiCall &call) { call.ret(0); });
 		// The person sets the printers up, not the program.
 		registry.add("SetPrinter" + letter, 4, [](ApiCall &call) {
 			if (printer_of(call))
