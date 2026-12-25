@@ -458,3 +458,20 @@ static HRESULT WINAPI file_register_enum(ID3DXFile *iface, ID3DXFileEnumObject *
 {
 	return from ? code_of(x_copy_templates(((file_object *)iface)->file, ((enum_object *)from)->file)) : D3DXFERR_BADVALUE;
 }
+
+HRESULT WINAPI D3DXFileCreate(ID3DXFile **out)
+{
+	static ID3DXFileVtbl methods = {file_query, file_add, file_release, file_enum, file_save, file_register, file_register_enum};
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	file_object *const self = ALLOC(sizeof *self);
+	if (!self || !(self->file = x_create())) {
+		FREE(self);
+		return E_OUTOFMEMORY;
+	}
+	self->ID3DXFile_iface.lpVtbl = &methods;
+	self->references = 1;
+	*out = &self->ID3DXFile_iface;
+	return S_OK;
+}
