@@ -266,3 +266,96 @@ D3DXCOLOR *WINAPI D3DXColorAdjustContrast(D3DXCOLOR *out, const D3DXCOLOR *color
 	out->a = color->a;
 	return out;
 }
+
+D3DXCOLOR *WINAPI D3DXColorAdjustSaturation(D3DXCOLOR *out, const D3DXCOLOR *color, FLOAT saturation)
+{
+	const float gray = color->r * 0.2125f + color->g * 0.7154f + color->b * 0.0721f;
+	out->r = gray + saturation * (color->r - gray);
+	out->g = gray + saturation * (color->g - gray);
+	out->b = gray + saturation * (color->b - gray);
+	out->a = color->a;
+	return out;
+}
+
+FLOAT WINAPI D3DXFresnelTerm(FLOAT cos_theta, FLOAT refraction)
+{
+	const float g = root(refraction * refraction + cos_theta * cos_theta - 1), sum = g + cos_theta, difference = g - cos_theta;
+	const float a = cos_theta * sum - 1, b = cos_theta * difference + 1;
+	return difference * difference / (2 * sum * sum) * (a * a / (b * b) + 1);
+}
+
+/* Half floats of this library have no infinities: the highest exponent is a number like the others, and what is too large becomes the
+ * largest one. */
+D3DXFLOAT16 *WINAPI D3DXFloat32To16Array(D3DXFLOAT16 *out, const FLOAT *in, UINT count)
+{
+	for (UINT index = 0; index < count; ++index) {
+		UINT bits;
+		memcpy(&bits, in + index, sizeof bits);
+		const UINT sign = bits >> 16 & 0x8000;
+		const int exponent = (int)(bits >> 23 & 0xff) - 127 + 15;
+		UINT mantissa = bits & 0x7fffff, made;
+		if (exponent > 31)
+			made = 0x7fff;
+		else if (exponent < -10)
+			made = 0;
+		else {
+			UINT shift = 13;
+			if (exponent <= 0) {
+				mantissa |= 0x800000;
+				shift += 1 - exponent;
+			}
+			made = (exponent > 0 ? (UINT)exponent << 10 : 0) + (mantissa >> shift);
+			const UINT rest = mantissa & ((1u << shift) - 1), half = 1u << (shift - 1);
+			if (rest > half || (rest == half && (made & 1)))
+				++made;
+			made = MIN(made, 0x7fff);
+		}
+		out[index].value = (WORD)(sign | made);
+	}
+	return out;
+}
+
+FLOAT *WINAPI D3DXFloat16To32Array(FLOAT *out, const D3DXFLOAT16 *in, UINT count)
+{
+	/* From the end: a program may widen an array in place. */
+	for (UINT index = count; index--;) {
+		const UINT value = in[index].value, exponent = value >> 10 & 31, mantissa = value & 0x3ff;
+		float made;
+		if (exponent) {
+			const UINT bits = (exponent - 15 + 127) << 23 | mantissa << 13;
+			memcpy(&made, &bits, sizeof made);
+		} else
+			made = mantissa / 16777216.0f;
+		out[index] = value & 0x8000 ? -made : made;
+	}
+	return out;
+}
+
+/* Planes. */
+
+D3DXPLANE *WINAPI D3DXPlaneFromPointNormal(D3DXPLANE *out, const D3DXVECTOR3 *point, const D3DXVECTOR3 *normal)
+{
+	const D3DXPLANE made = {normal->x, normal->y, normal->z, -dot3(point, normal)};
+	*out = made;
+	return out;
+}
+
+D3DXPLANE *WINAPI D3DXPlaneFromPoints(D3DXPLANE *out, const D3DXVECTOR3 *a, const D3DXVECTOR3 *b, const D3DXVECTOR3 *c)
+{
+	const D3DXVECTOR3 first = minus3(b, a), second = minus3(c, a), across = cross3(&first, &second);
+	D3DXVECTOR3 normal;
+	D3DXVec3Normalize(&normal, &across);
+	return D3DXPlaneFromPointNormal(out, a, &normal);
+}
+
+D3DXVECTOR3 *WINAPI D3DXPlaneIntersectLine(D3DXVECTOR3 *out, const D3DXPLANE *plane, const D3DXVECTOR3 *a, const D3DXVECTOR3 *b)
+{
+	const D3DXVECTOR3 normal = {plane->a, plane->b, plane->c}, along = minus3(b, a);
+	const float slope = dot3(&normal, &along);
+	if (!slope)
+		return NULL;
+	const float place = (plane->d + dot3(&normal, a)) / slope;
+	const D3DXVECTOR3 made = {a->x - place * along.x, a->y - place * along.y, a->z - place * along.z};
+	*out = made;
+	return out;
+}
