@@ -67,3 +67,87 @@ static void forget(stream *self)
 		FREE(self->about.pwfltr);
 	FREE(self);
 }
+
+EXPORT MMRESULT WINAPI acmStreamOpen(LPHACMSTREAM out, HACMDRIVER handle, LPWAVEFORMATEX from, LPWAVEFORMATEX to, LPWAVEFILTER filter, DWORD_PTR callback, DWORD_PTR instance, DWORD flags)
+{
+	const BOOL asks = (flags & ACM_STREAMOPENF_QUERY) != 0;
+	if (out)
+		*out = NULL;
+	if (!from || !to || (!out && !asks))
+		return MMSYSERR_INVALPARAM;
+	if (flags & ~(CALLBACK_TYPEMASK | ACM_STREAMOPENF_QUERY | ACM_STREAMOPENF_ASYNC | ACM_STREAMOPENF_NONREALTIME))
+		return MMSYSERR_INVALFLAG;
+	/* A filter works on one format. */
+	if (filter && from->wFormatTag != to->wFormatTag)
+		return ACMERR_NOTPOSSIBLE;
+	stream *const self = ALLOC(sizeof *self);
+	if (!self)
+		return MMSYSERR_NOMEM;
+	self->about.cbStruct = sizeof self->about;
+	self->about.pwfxSrc = copied(from, format_size(from));
+	self->about.pwfxDst = copied(to, format_size(to));
+	self->about.pwfltr = filter ? copied(filter, filter->cbStruct) : NULL;
+	self->about.dwCallback = callback, self->about.dwInstance = instance;
+	self->about.has = (HACMSTREAM)self;
+	if (!self->about.pwfxSrc || !self->about.pwfxDst || (filter && !self->about.pwfltr)) {
+		forget(self);
+		return MMSYSERR_NOMEM;
+	}
+	EnterCriticalSection(&manager_lock);
+	open_driver *const driver = driver_of(handle);
+	MMRESULT result = handle ? driver ? open_with(driver, self, flags) : MMSYSERR_INVALHANDLE : open_any(self, to->wFormatTag != WAVE_FORMAT_PCM ? to->wFormatTag : from->wFormatTag, flags);
+	if (!result && !asks) {
+		self->kind = KIND_STREAM;
+		self->next = self->driver->streams;
+		self->driver->streams = self;
+		*out = (HACMSTREAM)self;
+	}
+	LeaveCriticalSection(&manager_lock);
+	if (result || asks)
+		forget(self);
+	return result;
+}
+
+EXPORT MMRESULT WINAPI acmStreamClose(HACMSTREAM handle, DWORD flags)
+{
+	stream *const self = stream_of(handle);
+	if (!self)
+		return MMSYSERR_INVALHANDLE;
+	if (flags)
+		return MMSYSERR_INVALFLAG;
+	if (self->prepared)
+		return MMSYSERR_INVALPARAM;
+	const MMRESULT result = (MMRESULT)tell(self, ACMDM_STREAM_CLOSE, 0);
+	if (result)
+		return result;
+	EnterCriticalSection(&manager_lock);
+	stream **at = &self->driver->streams;
+	while (*at != self)
+		at = &(*at)->next;
+	*at = self->next;
+	if (self->owns_driver)
+		close_instance(self->driver);
+	LeaveCriticalSection(&manager_lock);
+	forget(self);
+	return MMSYSERR_NOERROR;
+}
+
+EXPORT MMRESULT WINAPI acmStreamSize(HACMSTREAM handle, DWORD size, LPDWORD out, DWORD flags)
+{
+	const stream *const self = stream_of(handle);
+	acm_stream_size about = {sizeof about, flags, 0, 0};
+	if (out)
+		*out = 0;
+	if (!self)
+		return MMSYSERR_INVALHANDLE;
+	if (!out || !size)
+		return MMSYSERR_INVALPARAM;
+	if (flags != ACM_STREAMSIZEF_SOURCE && flags != ACM_STREAMSIZEF_DESTINATION)
+		return MMSYSERR_INVALFLAG;
+	about.cbSrcLength = flags == ACM_STREAMSIZEF_SOURCE ? size : 0;
+	about.cbDstLength = flags == ACM_STREAMSIZEF_SOURCE ? 0 : size;
+	const MMRESULT result = (MMRESULT)tell(self, ACMDM_STREAM_SIZE, (LPARAM)&about);
+	if (!result)
+		*out = flags == ACM_STREAMSIZEF_SOURCE ? about.cbDstLength : about.cbSrcLength;
+	return result;
+}
