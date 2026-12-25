@@ -559,3 +559,100 @@ static HRESULT WINAPI active_OnDocWindowActivate(IOleInPlaceActiveObject *face, 
 
 static HRESULT WINAPI active_ResizeBorder(IOleInPlaceActiveObject *face, LPCRECT border, IOleInPlaceUIWindow *window, BOOL frame) { return S_OK; }
 static HRESULT WINAPI active_EnableModeless(IOleInPlaceActiveObject *face, BOOL enable) { return S_OK; }
+
+static const IOleInPlaceActiveObjectVtbl active_methods = {COMMON(IOleInPlaceActiveObject), active_GetWindow, active_ContextSensitiveHelp,
+	active_TranslateAccelerator, active_OnFrameWindowActivate, active_OnDocWindowActivate, active_ResizeBorder, active_EnableModeless};
+const face face_ole_active = {&IID_IOleInPlaceActiveObject, &active_methods};
+
+/* ---- commands ---- */
+
+static const struct {
+	DWORD id;
+	const WCHAR *name;
+} commands[] = {{OLECMDID_COPY, L"Copy"}, {OLECMDID_CUT, L"Cut"}, {OLECMDID_PASTE, L"Paste"}, {OLECMDID_SELECTALL, L"SelectAll"},
+	{OLECMDID_REFRESH, L"Refresh"}, {OLECMDID_STOP, L"Stop"}, {OLECMDID_PRINT, L"Print"}, {OLECMDID_UNDO, L"Undo"}, {OLECMDID_DELETE, L"Delete"}};
+static const struct {
+	DWORD id;
+	const WCHAR *name;
+} own_commands[] = {{IDM_COPY, L"Copy"}, {IDM_CUT, L"Cut"}, {IDM_PASTE, L"Paste"}, {IDM_SELECTALL, L"SelectAll"}, {IDM_REFRESH, L"Refresh"},
+	{IDM_STOP, L"Stop"}, {IDM_PRINT, L"Print"}, {IDM_UNDO, L"Undo"}, {IDM_DELETE, L"Delete"}};
+
+static const WCHAR *command_name(const GUID *group, DWORD id)
+{
+	int index;
+	if (!group) {
+		for (index = 0; index < ARRAYSIZE(commands); ++index)
+			if (commands[index].id == id)
+				return commands[index].name;
+	} else if (IsEqualGUID(group, &CGID_MSHTML)) {
+		for (index = 0; index < ARRAYSIZE(own_commands); ++index)
+			if (own_commands[index].id == id)
+				return own_commands[index].name;
+	}
+	return NULL;
+}
+
+static HRESULT WINAPI commands_QueryStatus(IOleCommandTarget *face, const GUID *group, ULONG count, OLECMD list[], OLECMDTEXT *text)
+{
+	ULONG index;
+	if (group && !IsEqualGUID(group, &CGID_MSHTML))
+		return OLECMDERR_E_UNKNOWNGROUP;
+	for (index = 0; index < count; ++index)
+		list[index].cmdf = command_name(group, list[index].cmdID) ? OLECMDF_SUPPORTED | OLECMDF_ENABLED : 0;
+	if (text) {
+		text->cwActual = 0;
+		if (text->cwBuf)
+			text->rgwz[0] = 0;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI commands_Exec(IOleCommandTarget *face, const GUID *group, DWORD id, DWORD how, VARIANT *in, VARIANT *out)
+{
+	document *const page = of(face);
+	const WCHAR *const name = command_name(group, id);
+	VARIANT args[1], done;
+	HRESULT status;
+	if (group && !IsEqualGUID(group, &CGID_MSHTML) && !IsEqualGUID(group, &CGID_Explorer) && !IsEqualGUID(group, &CGID_DocHostCommandHandler))
+		return OLECMDERR_E_UNKNOWNGROUP;
+	/* The size of the letters and the zoom are asked for by many programs, and always say the usual one. */
+	if (!group && (id == OLECMDID_OPTICAL_ZOOM || id == OLECMDID_ZOOM)) {
+		if (out)
+			give_number(out, id == OLECMDID_ZOOM ? 2 : 100);
+		return S_OK;
+	}
+	if (!name)
+		return OLECMDERR_E_NOTSUPPORTED;
+	give_text(args, name);
+	status = object_call(&page->base.base, MEMBER_execCommand, args, 1, &done);
+	VariantClear(args);
+	return FAILED(status) || !flag_of(&done) ? OLECMDERR_E_DISABLED : S_OK;
+}
+
+static const IOleCommandTargetVtbl command_methods = {COMMON(IOleCommandTarget), commands_QueryStatus, commands_Exec};
+const face face_command_target = {&IID_IOleCommandTarget, &command_methods};
+
+/* ---- persistence ---- */
+
+static HRESULT WINAPI class_of(void *face, CLSID *out)
+{
+	*out = CLSID_HTMLDocument;
+	return S_OK;
+}
+
+static HRESULT save_markup(document *page, IStream *to)
+{
+	builder text = {0};
+	char *bytes;
+	HRESULT status = E_OUTOFMEMORY;
+	settle(page);
+	write_markup(&page->base, TRUE, &text);
+	if ((bytes = narrow(text.text ? text.text : L"", -1))) {
+		status = IStream_Write(to, bytes, lstrlenA(bytes), NULL);
+		release_memory(bytes);
+	}
+	release_memory(text.text);
+	return status;
+}
+
+static HRESULT WINAPI moniker_IsDirty(IPersistMoniker *face) { return S_FALSE; }
