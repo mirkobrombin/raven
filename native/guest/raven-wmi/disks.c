@@ -72,3 +72,100 @@ static WCHAR next_drive(WCHAR after)
 			return letter;
 	return 0;
 }
+
+static void fill_logical_disks(const class_schema *schema, instance_list *list)
+{
+	static const WCHAR *const kinds[] = {L"Unknown", L"No Root Directory", L"Removable Disk", L"Local Fixed Disk", L"Network Connection", L"CD-ROM Disc", L"RAM Disk"};
+	WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+	computer_name(computer, ARRAYSIZE(computer));
+	for (WCHAR letter = 0; (letter = next_drive(letter));) {
+		const WCHAR root[] = {letter, ':', '\\', 0}, name[] = {letter, ':', 0};
+		const UINT kind = GetDriveTypeW(root);
+		class_object *object = make_object(schema, TRUE);
+		WCHAR label[64], format[32], text[16];
+		ULARGE_INTEGER left, whole;
+		DWORD serial, longest, flags;
+		if (!object)
+			return;
+		put_text(object, L"DeviceID", name);
+		put_text(object, L"Name", name);
+		put_text(object, L"Caption", name);
+		put_text(object, L"CreationClassName", L"Win32_LogicalDisk");
+		put_text(object, L"SystemName", computer);
+		put_text(object, L"Description", kinds[kind < ARRAYSIZE(kinds) ? kind : 0]);
+		put_number(object, L"DriveType", kind);
+		put_number(object, L"MediaType", kind == DRIVE_FIXED ? 12 : kind == DRIVE_REMOVABLE || kind == DRIVE_CDROM ? 11 : 0);
+		if (GetVolumeInformationW(root, label, ARRAYSIZE(label), &serial, &longest, &flags, format, ARRAYSIZE(format))) {
+			put_text(object, L"VolumeName", label);
+			put_text(object, L"FileSystem", format);
+			wsprintfW(text, L"%08X", serial);
+			put_text(object, L"VolumeSerialNumber", text);
+			put_number(object, L"MaximumComponentLength", longest);
+			put_number(object, L"Compressed", 0);
+			put_number(object, L"SupportsFileBasedCompression", (flags & FILE_FILE_COMPRESSION) != 0);
+		}
+		if (GetDiskFreeSpaceExW(root, NULL, &whole, &left)) {
+			put_number(object, L"FreeSpace", left.QuadPart);
+			put_number(object, L"Size", whole.QuadPart);
+		}
+		add_instance(list, object);
+	}
+}
+
+static void fill_volumes(const class_schema *schema, instance_list *list)
+{
+	const WCHAR boot = system_drive();
+	for (WCHAR letter = 0; (letter = next_drive(letter));) {
+		const WCHAR root[] = {letter, ':', '\\', 0}, name[] = {letter, ':', 0};
+		class_object *object = make_object(schema, TRUE);
+		WCHAR id[64], label[64], format[32];
+		ULARGE_INTEGER left, whole;
+		DWORD serial, sectors, bytes, clusters, total;
+		if (!object)
+			return;
+		put_text(object, L"DeviceID", GetVolumeNameForVolumeMountPointW(root, id, ARRAYSIZE(id)) ? id : root);
+		put_text(object, L"DriveLetter", name);
+		put_text(object, L"Name", root);
+		put_text(object, L"Caption", root);
+		put_number(object, L"DriveType", GetDriveTypeW(root));
+		put_number(object, L"BootVolume", letter == boot);
+		put_number(object, L"SystemVolume", letter == boot);
+		if (GetVolumeInformationW(root, label, ARRAYSIZE(label), &serial, NULL, NULL, format, ARRAYSIZE(format))) {
+			put_text(object, L"Label", label);
+			put_text(object, L"FileSystem", format);
+			put_number(object, L"SerialNumber", serial);
+		}
+		if (GetDiskFreeSpaceW(root, &sectors, &bytes, &clusters, &total))
+			put_number(object, L"BlockSize", (ULONGLONG)sectors * bytes);
+		if (GetDiskFreeSpaceExW(root, NULL, &whole, &left)) {
+			put_number(object, L"FreeSpace", left.QuadPart);
+			put_number(object, L"Capacity", whole.QuadPart);
+		}
+		add_instance(list, object);
+	}
+}
+
+static void fill_partitions(const class_schema *schema, instance_list *list)
+{
+	const WCHAR root[] = {system_drive(), ':', '\\', 0};
+	class_object *object = make_object(schema, TRUE);
+	ULARGE_INTEGER whole = {{0}};
+	if (!object)
+		return;
+	GetDiskFreeSpaceExW(root, NULL, &whole, NULL);
+	put_text(object, L"DeviceID", PARTITION);
+	put_text(object, L"Name", PARTITION);
+	put_text(object, L"Caption", PARTITION);
+	put_text(object, L"Description", L"GPT: Basic Data");
+	put_text(object, L"Type", L"GPT: Basic Data");
+	put_number(object, L"DiskIndex", 0);
+	put_number(object, L"Index", 0);
+	put_number(object, L"Bootable", 1);
+	put_number(object, L"BootPartition", 1);
+	put_number(object, L"PrimaryPartition", 1);
+	put_number(object, L"BlockSize", 512);
+	put_number(object, L"NumberOfBlocks", whole.QuadPart / 512);
+	put_number(object, L"Size", whole.QuadPart);
+	put_number(object, L"StartingOffset", 1048576);
+	add_instance(list, object);
+}
