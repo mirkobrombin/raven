@@ -460,3 +460,34 @@ static HRESULT WINAPI tracker_context(ITfReadOnlyProperty *iface, ITfContext **o
 	CALL(*out, AddRef);
 	return S_OK;
 }
+
+static HRESULT create_tracker(context *owner, BOOL together, const GUID **names, ULONG count, const GUID **app_names, ULONG app_count, ITfReadOnlyProperty **out)
+{
+	static ITfReadOnlyPropertyVtbl methods = {tracker_ITfReadOnlyProperty_iface_query, tracker_ITfReadOnlyProperty_iface_add,
+		tracker_ITfReadOnlyProperty_iface_release, tracker_type, tracker_ranges, tracker_value, tracker_context};
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if ((count && !names) || (app_count && !app_names) || count > 1024 || app_count > 1024)
+		return E_INVALIDARG;
+	tracker *const self = ALLOC(sizeof *self + (count + app_count) * sizeof (GUID));
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (tracker){{&methods}, 1, owner, together, count + app_count, app_count};
+	for (ULONG index = 0; index < count + app_count; ++index)
+		self->names[index] = index < count ? *names[index] : *app_names[index - count];
+	CALL(&owner->ITfContext_iface, AddRef);
+	InterlockedIncrement(&objects);
+	*out = &self->ITfReadOnlyProperty_iface;
+	return S_OK;
+}
+
+HRESULT track_properties(context *owner, const GUID **names, ULONG count, const GUID **app_names, ULONG app_count, ITfReadOnlyProperty **out)
+{
+	return create_tracker(owner, TRUE, names, count, app_names, app_count, out);
+}
+
+HRESULT get_app_property(context *owner, REFGUID name, ITfReadOnlyProperty **out)
+{
+	return name ? create_tracker(owner, FALSE, NULL, 0, (const GUID *[]){name}, 1, out) : E_INVALIDARG;
+}
