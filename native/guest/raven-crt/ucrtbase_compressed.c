@@ -91,3 +91,101 @@ static int packed_state(const BYTE *map, ULONG64 offset)
 }
 
 typedef struct { unsigned kind, back, object; int action; } packed_action;
+
+static packed_action packed_read_action(const BYTE **at)
+{
+	const unsigned first = packed_number(at);
+	packed_action out = {first & 3, first >> 2, 0, 0};
+	if (out.kind != ACTION_NONE)
+		out.action = packed_place(at);
+	if (out.kind == ACTION_OBJECT || out.kind == ACTION_POINTER)
+		out.object = packed_number(at);
+	return out;
+}
+
+/* Runs the unwind actions from a state back to the one asked for. An entry names the one before it by how many bytes back it lies, so the
+ * walk goes by places in the table; the outermost entries name a place before its start. */
+static void packed_unwind(ULONG64 frame, ULONG64 base, const BYTE *table, int state, int target)
+{
+	if (!table || state <= target)
+		return;
+	const unsigned count = packed_number(&table);
+	if (state < 0 || (unsigned)state >= count)
+		return;
+	const BYTE *at = table, *stop = table - 1;
+	for (int index = 0; index < state; ++index) {
+		if (index == target)
+			stop = at;
+		packed_read_action(&at);
+	}
+	while (at > stop) {
+		const BYTE *const own = at;
+		const packed_action entry = packed_read_action(&at);
+		at = own - entry.back;
+		if (entry.kind == ACTION_FUNCLET)
+			((funclet)(base + entry.action))(0, frame);
+		else if (entry.kind != ACTION_NONE) {
+			const ULONG64 place = frame + entry.object;
+			((void (*)(ULONG64, ULONG64))(base + entry.action))(entry.kind == ACTION_POINTER ? *(const ULONG64 *)place : place, frame);
+		}
+		if (!entry.back)
+			break;
+	}
+}
+
+typedef struct { int start, end, catch_level; const BYTE *catches; } packed_try;
+
+static packed_try packed_read_try(const BYTE **at, ULONG64 base)
+{
+	packed_try out;
+	out.start = packed_number(at);
+	out.end = packed_number(at);
+	out.catch_level = packed_number(at);
+	out.catches = (const BYTE *)base + packed_place(at);
+	return out;
+}
+
+/* A catch block as the older tables describe it, and the places the function may go on at. */
+static cxx_catch packed_read_catch(const BYTE **at, ULONG64 base, unsigned start, ULONG64 go_on[2])
+{
+	const unsigned parts = *(*at)++;
+	cxx_catch out = {0};
+	if (parts & BLOCK_FLAGS)
+		out.flags = packed_number(at);
+	if (parts & BLOCK_TYPE)
+		out.type = packed_place(at);
+	if (parts & BLOCK_OBJECT)
+		out.offset = packed_number(at);
+	out.handler = packed_place(at);
+	go_on[0] = go_on[1] = 0;
+	const unsigned places = (parts & BLOCK_PLACES_MASK) / BLOCK_PLACES;
+	for (unsigned index = 0; index < places; ++index) {
+		const ULONG64 place = parts & BLOCK_SEPARATED ? (unsigned)packed_place(at) : start + packed_number(at);
+		if (index < 2)
+			go_on[index] = base + place;
+	}
+	return out;
+}
+
+/* Offers the exception to the catch blocks of one try block. */
+static void packed_offer(const EXCEPTION_RECORD *record, DISPATCHER_CONTEXT *dispatch, ULONG64 frame, const packed_try *block, BOOL cxx)
+{
+	const ULONG64 base = dispatch->ImageBase;
+	void *object = cxx ? (void *)record->ExceptionInformation[1] : NULL;
+	const cxx_throw_info *info = cxx ? (const cxx_throw_info *)record->ExceptionInformation[2] : NULL;
+	const ULONG64 thrown_base = cxx ? record->ExceptionInformation[3] : 0;
+	const BYTE *at = block->catches;
+	for (unsigned left = packed_number(&at); left; --left) {
+		ULONG64 go_on[2];
+		const cxx_catch choice = packed_read_catch(&at, base, dispatch->FunctionEntry->BeginAddress, go_on);
+		const cxx_type *wanted = choice.type ? (const cxx_type *)(base + choice.type) : NULL;
+		if (wanted && wanted->mangled[0]) {
+			const cxx_catchable *type;
+			if (!info || !info->catchable || !(type = caught_type(info, thrown_base, wanted, choice.flags)))
+				continue;
+			if (choice.offset)
+				copy_object(object, frame, &choice, type, thrown_base);
+		}
+		enter_catch(record, dispatch, frame, base + choice.handler, block->start, go_on);
+	}
+}
