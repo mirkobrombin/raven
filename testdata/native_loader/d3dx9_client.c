@@ -232,3 +232,95 @@ static const char effect_text[] =
 	"technique first < int order = 7; > { pass one { VertexShader = compile vs_2_0 vs(); PixelShader = compile ps_2_0 ps(); ZEnable = FALSE; AlphaRef = (count * 2); }\n"
 	"	pass two { CullMode = NONE; } }\n"
 	"technique second { pass only { FillMode = WIREFRAME; } }\n";
+
+static void effects(void)
+{
+	ID3DXEffect *effect = NULL, *clone = NULL;
+	ID3DXEffectPool *pool = NULL;
+	ID3DXBuffer *errors = NULL;
+	IDirect3DTexture9 *texture;
+	IDirect3DBaseTexture9 *held = NULL;
+	D3DXEFFECT_DESC desc;
+	D3DXPARAMETER_DESC parameter;
+	D3DXTECHNIQUE_DESC technique;
+	D3DXVECTOR4 vector;
+	D3DXMATRIX matrix, back;
+	D3DXHANDLE part;
+	const char *text;
+	DWORD state;
+	UINT passes = 0;
+	float number = 0, read[16];
+	CHECK(D3DXCreateEffectPool(&pool) == D3D_OK);
+	const HRESULT result = D3DXCreateEffect(device, effect_text, sizeof effect_text - 1, NULL, NULL, 0, pool, &effect, &errors);
+	if (FAILED(result) && errors)
+		say(CALL(errors, GetBufferPointer));
+	NEED(result == D3D_OK && effect);
+	CHECK(CALL(effect, GetDesc, &desc) == D3D_OK && desc.Parameters == 7 && desc.Techniques == 2);
+	const D3DXHANDLE world = CALL(effect, GetParameterBySemantic, NULL, "WORLD"), amount = CALL(effect, GetParameterByName, NULL, "amount");
+	CHECK(world && world == CALL(effect, GetParameterByName, NULL, "world") && amount);
+	CHECK(CALL(effect, GetParameterDesc, amount, &parameter) == D3D_OK && parameter.Class == D3DXPC_SCALAR && parameter.Type == D3DXPT_FLOAT && parameter.Annotations == 2);
+	CHECK((part = CALL(effect, GetAnnotationByName, amount, "about")) && CALL(effect, GetString, part, &text) == D3D_OK && !lstrcmpA(text, "how much"));
+	CHECK((part = CALL(effect, GetAnnotation, amount, 1)) && CALL(effect, GetFloat, part, &number) == D3D_OK && near_to(number, 0.25f));
+	CHECK(CALL(effect, GetFloat, "amount", &number) == D3D_OK && near_to(number, 0.5f));
+	CHECK(CALL(effect, SetVector, "parts[1].place", &(D3DXVECTOR4){9, 8, 7, 6}) == D3D_OK && CALL(effect, GetFloatArray, "parts[1].place", read, 3) == D3D_OK);
+	CHECK(near_to(read[0], 9) && near_to(read[2], 7));
+	D3DXMatrixTranslation(&matrix, 1, 2, 3);
+	CHECK(CALL(effect, SetMatrix, world, &matrix) == D3D_OK && CALL(effect, GetMatrixTranspose, world, &back) == D3D_OK && near_to(back._14, 1) && near_to(back._34, 3));
+	CHECK((part = CALL(effect, GetTechnique, 0)) && CALL(effect, GetTechniqueDesc, part, &technique) == D3D_OK && technique.Passes == 2 && technique.Annotations == 1);
+	CHECK(!lstrcmpA(technique.Name, "first") && CALL(effect, ValidateTechnique, "first") == D3D_OK);
+	CHECK(CALL(effect, GetCurrentTechnique) == CALL(effect, GetTechniqueByName, "first"));
+	NEED(D3DXCreateTexture(device, 4, 4, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture) == D3D_OK);
+	CHECK(CALL(effect, SetTexture, "picture", (IDirect3DBaseTexture9 *)texture) == D3D_OK);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_ZENABLE, TRUE);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_CULLMODE, D3DCULL_CW);
+	CHECK(CALL(effect, Begin, &passes, 0) == D3D_OK && passes == 2 && CALL(effect, BeginPass, 0) == D3D_OK);
+	CHECK(IDirect3DDevice9_GetRenderState(device, D3DRS_ZENABLE, &state) == D3D_OK && !state);
+	CHECK(IDirect3DDevice9_GetRenderState(device, D3DRS_ALPHAREF, &state) == D3D_OK && state == 6);
+	CHECK(IDirect3DDevice9_GetTexture(device, 0, &held) == D3D_OK && held == (IDirect3DBaseTexture9 *)texture);
+	if (held)
+		CALL(held, Release);
+	CHECK(IDirect3DDevice9_GetSamplerState(device, 0, D3DSAMP_ADDRESSU, &state) == D3D_OK && state == D3DTADDRESS_CLAMP);
+	CHECK(IDirect3DDevice9_GetPixelShaderConstantF(device, 0, read, 1) == D3D_OK && all_near(read, (float[]){1, 2, 3, 4}, 4));
+	/* A change in a pass reaches the device when it is committed. */
+	CHECK(CALL(effect, SetVector, "light", &(D3DXVECTOR4){5, 6, 7, 8}) == D3D_OK && CALL(effect, CommitChanges) == D3D_OK);
+	CHECK(IDirect3DDevice9_GetPixelShaderConstantF(device, 0, read, 1) == D3D_OK && all_near(read, (float[]){5, 6, 7, 8}, 4));
+	CHECK(CALL(effect, EndPass) == D3D_OK && CALL(effect, BeginPass, 1) == D3D_OK);
+	CHECK(IDirect3DDevice9_GetRenderState(device, D3DRS_CULLMODE, &state) == D3D_OK && state == D3DCULL_NONE);
+	CHECK(CALL(effect, EndPass) == D3D_OK && CALL(effect, End) == D3D_OK);
+	CHECK(IDirect3DDevice9_GetRenderState(device, D3DRS_CULLMODE, &state) == D3D_OK && state == D3DCULL_CW);
+	CHECK(IDirect3DDevice9_GetRenderState(device, D3DRS_ZENABLE, &state) == D3D_OK && state == TRUE);
+	/* What is shared in a pool is one value for all of its effects. */
+	if (CHECK(D3DXCreateEffect(device, "shared float4 light; technique t { pass p { } }", 47, NULL, NULL, 0, pool, &clone, NULL) == D3D_OK)) {
+		CHECK(CALL(clone, GetVector, "light", &vector) == D3D_OK && SAME(vector, 5, 6, 7, 8));
+		CALL(clone, Release);
+	}
+	if (CHECK(CALL(effect, CloneEffect, device, &clone) == D3D_OK)) {
+		CHECK(CALL(clone, SetFloat, "amount", 2) == D3D_OK && CALL(effect, GetFloat, "amount", &number) == D3D_OK && near_to(number, 0.5f));
+		CALL(clone, Release);
+	}
+	D3DXHANDLE block;
+	CHECK(CALL(effect, BeginParameterBlock) == D3D_OK && CALL(effect, SetFloat, "amount", 4) == D3D_OK && (block = CALL(effect, EndParameterBlock)));
+	CHECK(CALL(effect, SetFloat, "amount", 1) == D3D_OK && CALL(effect, ApplyParameterBlock, block) == D3D_OK);
+	CHECK(CALL(effect, GetFloat, "amount", &number) == D3D_OK && near_to(number, 4));
+	CHECK(FAILED(D3DXCreateEffect(device, "technique t { pass p { Nothing = 1; } }", 39, NULL, NULL, 0, NULL, &clone, &errors)));
+	CHECK(!CALL(effect, Release));
+	CALL(pool, Release);
+	CHECK(!CALL(texture, Release));
+}
+
+/* ---- drawing ---- */
+
+static DWORD target_pixel(IDirect3DSurface9 *target, UINT x, UINT y)
+{
+	IDirect3DSurface9 *copy;
+	D3DLOCKED_RECT locked;
+	DWORD out = 0xdeadbeef;
+	if (FAILED(IDirect3DDevice9_CreateOffscreenPlainSurface(device, 64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &copy, NULL)))
+		return out;
+	if (SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(device, target, copy)) && SUCCEEDED(CALL(copy, LockRect, &locked, NULL, D3DLOCK_READONLY))) {
+		out = *(const DWORD *)((const BYTE *)locked.pBits + y * locked.Pitch + x * 4) | 0xff000000;
+		CALL(copy, UnlockRect);
+	}
+	CALL(copy, Release);
+	return out;
+}
