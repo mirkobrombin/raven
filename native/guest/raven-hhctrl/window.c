@@ -745,3 +745,80 @@ static void present(help_window *self)
 	ShowWindow(self->handle, show);
 	SetForegroundWindow(self->handle);
 }
+
+HWND show_topic(HWND caller, book *one, const WCHAR *topic, const WCHAR *window)
+{
+	help_window *const self = prepare(caller, one, window);
+	if (!self)
+		return NULL;
+	if (!topic || !*topic)
+		topic = self->type->wide.pszFile && *self->type->wide.pszFile ? self->type->wide.pszFile : self->book->home;
+	if (topic)
+		go(self, topic);
+	present(self);
+	return self->handle;
+}
+
+HWND show_tab(HWND caller, book *one, const WCHAR *window, int tab, const WCHAR *words)
+{
+	help_window *const self = prepare(caller, one, window);
+	BSTR address = NULL;
+	if (!self)
+		return NULL;
+	self->expanded = self->navigation != NULL;
+	update_buttons(self);
+	place_parts(self);
+	if (self->navigation) {
+		pick_tab(self, tab);
+		if (words && *words && self->tab == tab && tab != TAB_CONTENTS) {
+			SetWindowTextW(tab == TAB_INDEX ? self->index_word : self->search_word, words);
+			if (tab == TAB_SEARCH)
+				search(self);
+		}
+	}
+	if (self->browser && (FAILED(IWebBrowser2_get_LocationURL(self->browser, &address)) || !address || !*address) && self->book->home)
+		go(self, self->book->home);
+	SysFreeString(address);
+	present(self);
+	return self->handle;
+}
+
+void close_windows(void)
+{
+	while (windows) {
+		help_window *const first = windows;
+		DestroyWindow(first->handle);
+		if (windows == first)
+			break;
+	}
+}
+
+BOOL window_key(MSG *message)
+{
+	help_window *self;
+	IOleInPlaceActiveObject *active;
+	BOOL taken = FALSE;
+	if (message->message < WM_KEYFIRST || message->message > WM_KEYLAST)
+		return FALSE;
+	for (self = windows; self; self = self->next) {
+		if (message->hwnd != self->handle && !IsChild(self->handle, message->hwnd))
+			continue;
+		if (self->navigation && IsChild(self->navigation, message->hwnd)) {
+			if (message->message == WM_KEYDOWN && message->wParam == VK_RETURN) {
+				press(self, self->tab == TAB_SEARCH && message->hwnd == self->search_word ? ID_SEARCH_GO : ID_INDEX_SHOW);
+				return TRUE;
+			}
+			return IsDialogMessageW(self->navigation, message);
+		}
+		if (message->message == WM_KEYDOWN && message->wParam == VK_ESCAPE) {
+			PostMessageW(self->handle, WM_CLOSE, 0, 0);
+			return TRUE;
+		}
+		if (self->browser && SUCCEEDED(IWebBrowser2_QueryInterface(self->browser, &IID_IOleInPlaceActiveObject, (void **)&active))) {
+			taken = IOleInPlaceActiveObject_TranslateAccelerator(active, message) == S_OK;
+			IOleInPlaceActiveObject_Release(active);
+		}
+		return taken;
+	}
+	return FALSE;
+}
