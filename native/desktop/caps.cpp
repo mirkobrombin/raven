@@ -9,18 +9,6 @@
 
 namespace raven {
 
-namespace {
-
-uint64_t le(std::span<const uint8_t> bytes, size_t at, size_t width)
-{
-	uint64_t value = 0;
-	for (size_t byte = 0; byte < width; ++byte)
-		value |= uint64_t(bytes[at + byte]) << (byte * 8);
-	return value;
-}
-
-}
-
 uint32_t device_caps(const DesktopObjects &objects, const DesktopDC &dc, int32_t index)
 {
 	if (!objects.bitmap(dc.bitmap))
@@ -60,20 +48,14 @@ uint32_t device_caps(const DesktopObjects &objects, const DesktopDC &dc, int32_t
 bool NativeDesktop::caps_dispatch(std::string_view name)
 {
 	const bool caps = name == "GetDeviceCaps", rop = name == "SetROP2", layout = name == "SetLayout";
-	const bool pixel = name == "SetPixel", bits = name == "SetDIBitsToDevice";
-	if (!caps && !rop && !layout && !pixel && !bits)
+	if (!caps && !rop && !layout)
 		return false;
-	const auto args = process.api_arguments(caps || rop || layout ? 2 : pixel ? 4 : 12);
+	const auto args = process.api_arguments(2);
 	uint64_t result = 0;
-	bool changed = false;
-	uint64_t window = 0;
-	bool leased = false;
 	try {
 		auto *dc = objects.dc(args[0]);
 		if (!dc)
 			throw uint32_t(6);
-		window = dc->window;
-		leased = dc->leased;
 		if (caps) {
 			result = device_caps(objects, *dc, int32_t(uint32_t(args[1])));
 		} else if (rop) {
@@ -82,7 +64,7 @@ bool NativeDesktop::caps_dispatch(std::string_view name)
 				throw uint32_t(87);
 			result = dc->rop2;
 			dc->rop2 = mode;
-		} else if (layout) {
+		} else {
 			// Right-to-left mirroring is not implemented, so only the default layout can be selected.
 			if (uint32_t(args[1]) & ~8U)
 				throw uint32_t(120);
@@ -180,18 +162,8 @@ bool NativeDesktop::caps_dispatch(std::string_view name)
 		}
 	} catch (uint32_t error) {
 		environment.set_last_error(error);
-		result = layout || pixel ? UINT32_MAX : 0;
-	} catch (const std::bad_alloc &) {
-		environment.set_last_error(8);
-	} catch (const std::runtime_error &failure) {
-		const std::string_view message = failure.what();
-		if (message.find("readable") == message.npos && message.find("writable") == message.npos)
-			throw;
-		environment.set_last_error(998);
-		result = pixel ? UINT32_MAX : 0;
+		result = layout ? UINT32_MAX : 0;
 	}
-	if (changed && window && leased && updated)
-		updated(window,nullptr);
 	process.return_api(result);
 	return true;
 }
