@@ -82,3 +82,97 @@ static IErrorLookup *find_lookup(const CLSID *provider)
 	RegCloseKey(errors_key);
 	return found;
 }
+
+static HRESULT get_text(const errors *self, ULONG index, LCID locale, BOOL source, BSTR *out)
+{
+	const record *const from = self->records + index;
+	const WCHAR *const known = describe(from->info.hrError);
+	IErrorLookup *lookup;
+	BSTR texts[2] = {NULL, NULL};
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (index >= self->count)
+		return DB_E_BADRECORDNUM;
+	if (from->lookup != IDENTIFIER_SDK_ERROR && (lookup = find_lookup(&from->info.clsid))) {
+		const HRESULT status = IErrorLookup_GetErrorDescription(lookup, from->info.hrError, from->lookup, (DISPPARAMS *)&from->parameters, locale,
+			texts, texts + 1);
+		IErrorLookup_Release(lookup);
+		if (SUCCEEDED(status) && texts[!source]) {
+			*out = texts[!source];
+			SysFreeString(texts[source]);
+			return S_OK;
+		}
+		SysFreeString(texts[0]);
+		SysFreeString(texts[1]);
+	}
+	if (source)
+		*out = SysAllocString(L"OLE DB");
+	else if (known)
+		*out = SysAllocString(known);
+	else {
+		WCHAR text[256];
+		if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, from->info.hrError, 0, text, ARRAYSIZE(text), NULL))
+			wsprintfW(text, L"Error 0x%08lx.", from->info.hrError);
+		*out = SysAllocString(text);
+	}
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT get_help(const errors *self, ULONG index, LCID locale, BSTR *file, DWORD *context)
+{
+	const record *const from = self->records + index;
+	IErrorLookup *lookup;
+	DWORD unused_context = 0;
+	BSTR unused = NULL;
+	HRESULT status = S_OK;
+	if (index >= self->count)
+		return DB_E_BADRECORDNUM;
+	if (from->lookup != IDENTIFIER_SDK_ERROR && (lookup = find_lookup(&from->info.clsid))) {
+		status = IErrorLookup_GetHelpInfo(lookup, from->info.hrError, from->lookup, locale, file ? file : &unused, context ? context : &unused_context);
+		IErrorLookup_Release(lookup);
+		SysFreeString(unused);
+	}
+	return status;
+}
+
+/* a single record */
+
+static HRESULT WINAPI single_QueryInterface(IErrorInfo *face, REFIID riid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IErrorInfo) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IErrorInfo_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI single_AddRef(IErrorInfo *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, single, face)->references); }
+
+static ULONG WINAPI single_Release(IErrorInfo *face)
+{
+	single *const self = CONTAINING_RECORD(face, single, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		IErrorInfo_Release(&self->owner->face);
+		release_memory(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI single_GetGUID(IErrorInfo *face, GUID *out)
+{
+	const single *const self = CONTAINING_RECORD(face, single, face);
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->owner->records[self->index].info.iid;
+	return S_OK;
+}
+
+static HRESULT WINAPI single_GetSource(IErrorInfo *face, BSTR *out)
+{
+	const single *const self = CONTAINING_RECORD(face, single, face);
+	return get_text(self->owner, self->index, self->locale, TRUE, out);
+}
