@@ -635,3 +635,22 @@ void register_setup(ApiRegistry &registry, bool wide)
 }
 
 }
+
+void register_spooler_lists(ApiRegistry &registry, NativeRegistry &hive)
+{
+	const auto forms = std::make_shared<Forms>(hive);
+	set_own_papers([forms] {
+		std::vector<Paper> papers;
+		for (auto &form : forms->own())
+			papers.push_back({int16_t(first_own_paper + papers.size()), form.name, int32_t(form.places[0] / 100), int32_t(form.places[1] / 100)});
+		return papers;
+	});
+	for (const bool wide : {true, false}) {
+		register_lists(registry, wide);
+		register_values(registry, {hive}, wide);
+		register_forms(registry, forms, wide);
+		register_setup(registry, wide);
+	}
+}
+
+}
