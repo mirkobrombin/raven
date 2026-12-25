@@ -1710,3 +1710,76 @@ static HRESULT store_held(object *self, const WCHAR *name, VARIANT *value)
 	static const face *const name##_faces[] = {COMMON_FACES, faces, NULL}; \
 	static const member *const name##_tables[] = {tables, node_members, element_members, NULL}; \
 	static class_info name##_class = {name##_faces, name##_tables, destroy_node, find, store_attribute, name##_events, TRUE}
+
+ELEMENT(generic, DIID_HTMLElementEvents2, SET(&face_IHTMLGenericElement), look_members);
+ELEMENT(phrase, DIID_HTMLElementEvents2, SET(&face_IHTMLPhraseElement, &face_IHTMLPhraseElement2), look_members);
+ELEMENT(span, DIID_HTMLElementEvents2, SET(&face_IHTMLSpanElement), look_members);
+ELEMENT(block, DIID_HTMLElementEvents2, SET(&face_IHTMLBlockElement, &face_IHTMLBlockElement2), look_members);
+ELEMENT(div, DIID_HTMLElementEvents2, SET(&face_IHTMLDivElement, &face_IHTMLBlockElement), look_members);
+ELEMENT(paragraph, DIID_HTMLElementEvents2, SET(&face_IHTMLParaElement, &face_IHTMLBlockElement), look_members);
+ELEMENT(heading, DIID_HTMLElementEvents2, SET(&face_IHTMLHeaderElement, &face_IHTMLBlockElement), look_members);
+ELEMENT(rule, DIID_HTMLElementEvents2, SET(&face_IHTMLHRElement), look_members);
+ELEMENT(breaking, DIID_HTMLElementEvents2, SET(&face_IHTMLBRElement), look_members);
+ELEMENT(font, DIID_HTMLElementEvents2, SET(&face_IHTMLFontElement), look_members);
+ELEMENT(base_font, DIID_HTMLElementEvents2, SET(&face_IHTMLBaseFontElement), look_members);
+ELEMENT(ordered, DIID_HTMLElementEvents2, SET(&face_IHTMLOListElement, &face_IHTMLListElement), look_members);
+ELEMENT(unordered, DIID_HTMLElementEvents2, SET(&face_IHTMLUListElement, &face_IHTMLListElement), look_members);
+ELEMENT(list_item, DIID_HTMLElementEvents2, SET(&face_IHTMLLIElement), look_members);
+ELEMENT(definitions, DIID_HTMLElementEvents2, SET(&face_IHTMLDListElement, &face_IHTMLListElement), look_members);
+ELEMENT(term, DIID_HTMLElementEvents2, SET(&face_IHTMLDTElement), look_members);
+ELEMENT(definition, DIID_HTMLElementEvents2, SET(&face_IHTMLDDElement), look_members);
+ELEMENT(root, DIID_HTMLElementEvents2, SET(&face_IHTMLHtmlElement), head_members);
+ELEMENT(head, DIID_HTMLElementEvents2, SET(&face_IHTMLHeadElement), head_members);
+ELEMENT(title, DIID_HTMLElementEvents2, SET(&face_IHTMLTitleElement), head_members);
+OWN_ELEMENT(meta, DIID_HTMLElementEvents2, SET(&face_IHTMLMetaElement, &face_IHTMLMetaElement2), SET(head_members, look_members));
+OWN_ELEMENT(base, DIID_HTMLElementEvents2, SET(&face_IHTMLBaseElement), head_members);
+OWN_ELEMENT(sheet_link, DIID_HTMLLinkElementEvents2, SET(&face_IHTMLLinkElement, &face_IHTMLLinkElement2, &face_IHTMLLinkElement3), SET(head_members, look_members));
+OWN_ELEMENT(sheet, DIID_HTMLStyleElementEvents2, SET(&face_IHTMLStyleElement), SET(head_members, look_members));
+OWN_ELEMENT(script, DIID_HTMLScriptEvents2, SET(&face_IHTMLScriptElement, &face_IHTMLScriptElement2), SET(head_members, look_members));
+OWN_ELEMENT(body, DIID_HTMLTextContainerEvents2, SET(&face_IHTMLBodyElement, &face_IHTMLBodyElement2, &face_IHTMLTextContainer), SET(body_members, look_members));
+OWN_ELEMENT(anchor, DIID_HTMLAnchorEvents2, SET(&face_IHTMLAnchorElement, &face_IHTMLAnchorElement2), link_members);
+OWN_ELEMENT(area, DIID_HTMLAreaEvents2, SET(&face_IHTMLAreaElement), link_members);
+OWN_ELEMENT(map, DIID_HTMLMapEvents2, SET(&face_IHTMLMapElement), map_members);
+OWN_ELEMENT(image, DIID_HTMLImgEvents2, SET(&face_IHTMLImgElement, &face_IHTMLImgElement2), picture_members);
+OWN_ELEMENT(table, DIID_HTMLTableEvents2, SET(&face_IHTMLTable, &face_IHTMLTable2, &face_IHTMLTable3), SET(table_members, look_members));
+OWN_ELEMENT(section, DIID_HTMLElementEvents2, SET(&face_IHTMLTableSection, &face_IHTMLTableSection2), SET(section_members, look_members));
+OWN_ELEMENT(row, DIID_HTMLElementEvents2, SET(&face_IHTMLTableRow, &face_IHTMLTableRow2, &face_IHTMLTableRow3), SET(row_members, look_members));
+OWN_ELEMENT(cell, DIID_HTMLTextContainerEvents2, SET(&face_IHTMLTableCell, &face_IHTMLTableCell2, &face_IHTMLTextContainer), SET(cell_members, look_members));
+OWN_ELEMENT(column, DIID_HTMLElementEvents2, SET(&face_IHTMLTableCol, &face_IHTMLTableCol2), SET(cell_members, look_members));
+OWN_ELEMENT(caption, DIID_HTMLTextContainerEvents2, SET(&face_IHTMLTableCaption, &face_IHTMLTextContainer), look_members);
+FINDING_ELEMENT(form, DIID_HTMLFormElementEvents2, SET(&face_IHTMLFormElement, &face_IHTMLFormElement2, &face_IHTMLFormElement3), form_members, find_in_form);
+OWN_ELEMENT(field, DIID_HTMLInputTextElementEvents2, SET(&face_IHTMLInputElement, &face_IHTMLInputElement2, &face_IHTMLInputTextElement, &face_IHTMLInputButtonElement, &face_IHTMLInputHiddenElement, &face_IHTMLInputFileElement, &face_IHTMLOptionButtonElement, &face_IHTMLControlElement), input_members);
+FINDING_ELEMENT(choice, DIID_HTMLSelectElementEvents2, SET(&face_IHTMLSelectElement, &face_IHTMLSelectElement2, &face_IHTMLSelectElement4, &face_IHTMLControlElement), select_members, find_in_list);
+OWN_ELEMENT(option, DIID_HTMLElementEvents2, SET(&face_IHTMLOptionElement, &face_IHTMLOptionElement3), option_members);
+OWN_ELEMENT(text_area, DIID_HTMLInputTextElementEvents2, SET(&face_IHTMLTextAreaElement, &face_IHTMLControlElement, &face_IHTMLTextContainer), textarea_members);
+OWN_ELEMENT(button, DIID_HTMLButtonElementEvents2, SET(&face_IHTMLButtonElement, &face_IHTMLControlElement, &face_IHTMLTextContainer), button_members);
+OWN_ELEMENT(label, DIID_HTMLLabelEvents2, SET(&face_IHTMLLabelElement, &face_IHTMLLabelElement2), label_members);
+ELEMENT(field_set, DIID_HTMLTextContainerEvents2, SET(&face_IHTMLFieldSetElement, &face_IHTMLFieldSetElement2, &face_IHTMLTextContainer), look_members);
+ELEMENT(legend, DIID_HTMLTextContainerEvents2, SET(&face_IHTMLLegendElement, &face_IHTMLLegendElement2, &face_IHTMLTextContainer), look_members);
+OWN_ELEMENT(frame_set, DIID_HTMLControlElementEvents2, SET(&face_IHTMLFrameSetElement), SET(frame_members, look_members));
+OWN_ELEMENT(frame, DIID_HTMLFrameSiteEvents2, SET(&face_IHTMLFrameBase, &face_IHTMLFrameBase2, &face_IHTMLFrameElement, &face_IHTMLFrameElement3, &face_IHTMLControlElement), SET(frame_members, look_members));
+OWN_ELEMENT(inner_frame, DIID_HTMLFrameSiteEvents2, SET(&face_IHTMLFrameBase, &face_IHTMLFrameBase2, &face_IHTMLIFrameElement, &face_IHTMLIFrameElement2, &face_IHTMLIFrameElement3, &face_IHTMLControlElement), SET(frame_members, look_members));
+OWN_ELEMENT(parameter, DIID_HTMLElementEvents2, SET(&face_IHTMLParamElement), SET(holder_members, look_members));
+ELEMENT(silent, DIID_HTMLElementEvents2, SET(&face_IHTMLNoShowElement), look_members);
+ELEMENT(marquee, DIID_HTMLMarqueeElementEvents2, SET(&face_IHTMLMarqueeElement, &face_IHTMLControlElement, &face_IHTMLTextContainer), look_members);
+
+EVENTS(holder, DIID_HTMLObjectElementEvents2);
+static const face *const holder_faces[] = {COMMON_FACES, &face_IHTMLObjectElement, &face_IHTMLObjectElement2, &face_IHTMLControlElement, NULL};
+static const member *const holder_tables[] = {holder_members, node_members, element_members, look_members, NULL};
+static class_info holder_class = {holder_faces, holder_tables, destroy_node, find_held, store_held, holder_events, TRUE};
+
+static const face *const plugin_faces[] = {COMMON_FACES, &face_IHTMLEmbedElement, &face_IHTMLControlElement, NULL};
+static class_info plugin_class = {plugin_faces, holder_tables, destroy_node, find_held, store_held, holder_events, TRUE};
+
+/* A comment is an element of a kind for this browser. */
+static const member comment_members[] = {
+	{L"tagName", data_text},
+	{L"text", comment_markup, put_node_value},
+	{L"parentElement", parent_element},
+	{L"document", node_document},
+	{L"sourceIndex", source_index},
+	{L"outerHTML", comment_markup},
+	{0}};
+static const face *const comment_faces[] = {&face_IHTMLCommentElement, &face_IHTMLCommentElement2, &face_IHTMLElement, &face_IHTMLDOMNode, &face_IHTMLDOMNode2, NULL};
+static const member *const comment_tables[] = {node_members, data_members, comment_members, NULL};
+class_info comment_class = {comment_faces, comment_tables, destroy_node};
