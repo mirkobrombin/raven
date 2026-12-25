@@ -499,3 +499,70 @@ protected:
 		}
 		fail(expr.line, "the effect cannot compute this expression");
 	}
+
+	// The table of the parameters the program reads, as a shader's names its constants.
+	std::vector<uint32_t> constant_table(uint32_t version, const char *target) const
+	{
+		std::vector<uint8_t> data(28 + 20 * used.size());
+		const auto put = [&](size_t at, uint32_t value, size_t bytes) { std::memcpy(data.data() + at, &value, bytes); };
+		const auto text = [&](const std::string &value) {
+			const uint32_t at = uint32_t(data.size());
+			data.insert(data.end(), value.begin(), value.end());
+			data.resize((data.size() + 4) / 4 * 4);
+			return at;
+		};
+		for (size_t i = 0; i < used.size(); ++i) {
+			const Type &type = used[i].variable->type;
+			const size_t at = 28 + 20 * i;
+			put(at, text(used[i].variable->name), 4);
+			put(at + 4, 2, 2);
+			put(at + 6, used[i].first, 2);
+			put(at + 8, used[i].count, 2);
+			uint32_t elements = 1;
+			for (const auto size : type.array)
+				elements *= size;
+			const uint32_t info = uint32_t(data.size());
+			data.resize(info + 16);
+			put(info, type.shape == Type::Shape::scalar ? 0 : type.shape == Type::Shape::vector ? 1 : by_columns(type) ? 3 : 2, 2);
+			put(info + 2, type.scalar == Scalar::boolean ? 1 : type.scalar == Scalar::integer || type.scalar == Scalar::unsigned_integer ? 2 : 3, 2);
+			put(info + 4, type.rows, 2);
+			put(info + 6, type.columns, 2);
+			put(info + 8, elements, 2);
+			put(at + 12, info, 4);
+		}
+		put(0, 28, 4);
+		put(4, text("Raven HLSL compiler"), 4);
+		put(8, version, 4);
+		put(12, uint32_t(used.size()), 4);
+		put(16, 28, 4);
+		put(24, text(target), 4);
+		std::vector<uint32_t> words(data.size() / 4);
+		std::memcpy(words.data(), data.data(), data.size());
+		return words;
+	}
+};
+
+// The programs of Direct3D 10 effects: numbers keep being whole, true or neither, and the parts of the program are chunks of a container.
+class TypedExpression : public Expression {
+public:
+	TypedExpression(const Program &program, const FindParameter &parameter, bool pack_rows) : Expression(program, parameter), pack_rows(pack_rows) {}
+
+	std::vector<uint8_t> build_container(const Expr &expr, uint32_t width)
+	{
+		Value value = generate(expr);
+		if (value.size() == 1)
+			value.assign(width, value[0]);
+		if (value.size() != width)
+			fail(expr.line, "the state takes " + std::to_string(width) + " values");
+		for (uint32_t i = 0; i < width; ++i)
+			give(value[i], {output, i});
+		std::vector<uint32_t> numbers{uint32_t((literal_words.size() + 3) / 4 * 4)};
+		literal_words.resize(numbers[0]);
+		numbers.insert(numbers.end(), literal_words.begin(), literal_words.end());
+		instructions = tidy_expression(code);
+		code.insert(code.begin(), instructions);
+		// How a program ends.
+		code.insert(code.end(), {0xf0f0f0f0, 0x0f0f0f0f, 0x0000ffff});
+		const std::vector<Chunk> chunks{chunk("CTAB", constant_table(0x46580400, "tx")), chunk("CLI4", numbers), chunk("FXLC", code)};
+		return container(chunks);
+	}
