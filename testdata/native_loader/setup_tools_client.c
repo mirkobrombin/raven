@@ -186,3 +186,85 @@ static int check_tasks(void)
 
 /* "Hello, Hello, Hello!": seven letters as they are, twelve from what came before, and the last. */
 static const BYTE pressed[] = {'S', 'Z', 'D', 'D', 0x88, 0xf0, 0x27, 0x33, 'A', 't', 20, 0, 0, 0, 0x7f, 'H', 'e', 'l', 'l', 'o', ',', ' ', 0xf0, 0xf9, 0x01, '!'};
+
+static BOOL greets(const char *name)
+{
+	const HANDLE file = CreateFileA(name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+	char text[32] = "";
+	DWORD got = 0;
+	ReadFile(file, text, sizeof text - 1, &got, NULL);
+	CloseHandle(file);
+	return got == 20 && !lstrcmpA(text, "Hello, Hello, Hello!");
+}
+
+static int check_expansion(void)
+{
+	const HANDLE file = CreateFileA("raven-hello.tx_", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	const HMODULE library = LoadLibraryW(L"lz32.dll");
+	INT (WINAPI *const open)(LPSTR, LPOFSTRUCT, WORD) = (void *)GetProcAddress(library, "LZOpenFileA");
+	INT (WINAPI *const read)(INT, LPSTR, INT) = (void *)GetProcAddress(library, "LZRead");
+	LONG (WINAPI *const seek)(INT, LONG, INT) = (void *)GetProcAddress(library, "LZSeek");
+	LONG (WINAPI *const copy)(INT, INT) = (void *)GetProcAddress(library, "LZCopy");
+	void (WINAPI *const close)(INT) = (void *)GetProcAddress(library, "LZClose");
+	INT (WINAPI *const expanded)(LPSTR, LPSTR) = (void *)GetProcAddress(library, "GetExpandedNameA");
+	OFSTRUCT about;
+	char text[MAX_PATH] = "";
+	DWORD done;
+	INT from, to;
+	CHECK(file != INVALID_HANDLE_VALUE && WriteFile(file, pressed, sizeof pressed, &done, NULL));
+	CloseHandle(file);
+	CHECK(open && read && seek && copy && close && expanded);
+	CHECK(expanded("raven-hello.tx_", text) == 1 && !lstrcmpiA(text + lstrlenA(text) - 15, "raven-hello.txt"));
+	CHECK((from = open("raven-hello.tx_", &about, OF_READ)) >= 0);
+	CHECK(seek(from, 7, 0) == 7);
+	ZeroMemory(text, sizeof text);
+	CHECK(read(from, text, 5) == 5 && !lstrcmpA(text, "Hello"));
+	CHECK(seek(from, 0, 0) == 0);
+	CHECK((to = open("raven-copied.txt", &about, OF_CREATE)) >= 0);
+	CHECK(copy(from, to) == 20);
+	close(from);
+	close(to);
+	CHECK(greets("raven-copied.txt"));
+	CHECK(run(L"expand raven-hello.tx_ raven-hello.out") == 0 && greets("raven-hello.out"));
+	DeleteFileA("raven-hello.tx_");
+	DeleteFileA("raven-hello.out");
+	DeleteFileA("raven-copied.txt");
+	return 0;
+}
+
+static int check_the_rest(void)
+{
+	CHECK(run(L"wmic os get Caption /value") == 0 && has("Caption="));
+	CHECK(run(L"wmic process where \"ProcessId=0\" get Name") == 0);
+	CHECK(run(L"wmic nonsense get Name") == 1);
+	CHECK(run(L"ipconfig") == 0 && has("Windows IP Configuration"));
+	CHECK(run(L"ping -n") == 1);
+	CHECK(run(L"shutdown /?") == 0 && has("Usage"));
+	CHECK(run(L"net localgroup") == 0);
+	CHECK(run(L"systeminfo") == 0 && has("OS Name:") && has("System Type:"));
+	CHECK(run(L"wusa missing.msu /quiet") != 0);
+	return 0;
+}
+
+/* Notepad opens a file and stays; it lies in the Windows folder as well as in the system's. */
+static int check_notepad(void)
+{
+	WCHAR path[MAX_PATH], line[] = L"notepad raven-note.txt";
+	STARTUPINFOW about = {sizeof about};
+	PROCESS_INFORMATION made;
+	DWORD done;
+	const HANDLE file = CreateFileW(L"raven-note.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	CHECK(file != INVALID_HANDLE_VALUE && WriteFile(file, "one\r\ntwo", 8, &done, NULL));
+	CloseHandle(file);
+	GetWindowsDirectoryW(path, MAX_PATH);
+	lstrcatW(path, L"\\notepad.exe");
+	CHECK(GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
+	CHECK(CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &about, &made));
+	CHECK(WaitForSingleObject(made.hProcess, 1500) == WAIT_TIMEOUT);
+	TerminateProcess(made.hProcess, 0);
+	WaitForSingleObject(made.hProcess, INFINITE);
+	CloseHandle(made.hThread);
+	CloseHandle(made.hProcess);
+	DeleteFileW(L"raven-note.txt");
+	return 0;
+}
