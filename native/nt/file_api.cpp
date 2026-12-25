@@ -2584,6 +2584,10 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(183);
 			return;
 		}
+		if (file_refuses(from->host, {.remove = true}) || (to->exists && file_refuses(to->host, {.remove = true}))) {
+			call.fail(32);
+			return;
+		}
 		if (!rename_keeps_links_in_drives(paths, from->host, to->host)) {
 			sandbox().refuse(to->host, "link");
 			call.fail(5);

@@ -2,6 +2,7 @@
 #include "actctx.h"
 #include "apps.h"
 #include "confine.h"
+#include "file_attributes.h"
 #include "file_security.h"
 #include "msix.h"
 #include "sandbox.h"
@@ -777,6 +778,7 @@ bool NativePaths::prepare_change(Resolved &resolved, bool copy, bool tree) const
 			return false;
 		if (!std::filesystem::is_symlink(status))
 			copy_file_security(resolved.host, target);
+			copy_file_attributes(resolved.host, target);
 	}
 	if (layer.deleted(relative))
 		layer.mark_deleted(relative, false);

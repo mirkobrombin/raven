@@ -14,6 +14,8 @@ namespace raven {
 class NativePaths;
 
 constexpr uint32_t want_owner = 1, want_group = 2, want_dacl = 4, want_sacl = 8, want_label = 0x10;
+// PROTECTED_DACL_SECURITY_INFORMATION and UNPROTECTED_DACL_SECURITY_INFORMATION.
+constexpr uint32_t make_protected = 0x80000000U, make_unprotected = 0x20000000U;
 
 // A descriptor taken apart. A list that is present but holds no bytes is null, which leaves the object open to everyone.
 struct SecurityDescriptor {

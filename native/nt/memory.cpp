@@ -161,6 +161,8 @@ NativeMemoryRange NativeMemory::allocate(uint64_t address, uint64_t size, uint32
 		return {0,0,invalid};
 	// MEM_TOP_DOWN only asks for the highest free address; any free address serves the program as well.
 	type&=~0x100000U;
+	// MEM_WRITE_WATCH asks to follow what is written, which GetWriteWatch answers for every page of any memory.
+	if (type & 0x2000) type&=~0x200000U;
 	// MEM_RESET and MEM_RESET_UNDO only say whether the program still needs what committed pages hold. Keeping it always is allowed, so
 	// they change nothing once the range is known to be committed; the protection asked for is ignored, as Windows ignores it.
 	if (type==0x80000U || type==0x1000000U) {

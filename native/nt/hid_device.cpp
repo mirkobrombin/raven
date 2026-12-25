@@ -33,7 +33,7 @@ constexpr uint32_t get_descriptor = hid_code(100, 3), flush_queue = hid_code(101
 constexpr uint32_t get_buffers = hid_code(104, 0), set_buffers = hid_code(105, 0);
 constexpr uint32_t get_maker = hid_code(110, 2), get_product = hid_code(111, 2), get_serial = hid_code(112, 2);
 
-uint32_t windows_error(int error)
+uint32_t transfer_error(int error)
 {
 	return error == ENODEV || error == EIO ? 1167 : error == EACCES || error == EPERM ? 5 : error == ENOENT ? 2 : error == EINVAL ? 87 : 31;
 }
@@ -110,7 +110,7 @@ bool open_hid_device(KernelContext &context, ApiCall &call, const std::u16string
 	const bool reads = access & 0x90000001U, writes = access & 0x50000002U;
 	const int descriptor = ::open(found->node.c_str(), (writes ? O_RDWR : O_RDONLY) | O_NONBLOCK | O_CLOEXEC);
 	if (descriptor < 0 && (reads || writes)) {
-		call.fail(windows_error(errno), invalid_handle);
+		call.fail(transfer_error(errno), invalid_handle);
 		return true;
 	}
 	auto port = std::make_shared<HidPort>();
@@ -202,7 +202,7 @@ void write_hid_report(KernelContext &context, ApiCall &call, const std::shared_p
 	do
 		sent = ::write(file->descriptor, bytes.data(), bytes.size());
 	while (sent < 0 && errno == EINTR);
-	answer(context, call, *file, call[3], call[4], sent < 0 ? windows_error(errno) : 0, sent < 0 ? 0 : size);
+	answer(context, call, *file, call[3], call[4], sent < 0 ? transfer_error(errno) : 0, sent < 0 ? 0 : size);
 }
 
 void control_hid_device(KernelContext &context, ApiCall &call, const std::shared_ptr<FileObject> &file)
@@ -250,7 +250,7 @@ void control_hid_device(KernelContext &context, ApiCall &call, const std::shared
 		}
 		auto bytes = call.read(in, in_size);
 		const auto sent = code == set_feature ? ::ioctl(file->descriptor, HIDIOCSFEATURE(bytes.size()), bytes.data()) : int(::write(file->descriptor, bytes.data(), bytes.size()));
-		finish(sent < 0 ? windows_error(errno) : 0, sent < 0 ? 0 : in_size);
+		finish(sent < 0 ? transfer_error(errno) : 0, sent < 0 ? 0 : in_size);
 		return;
 	}
 	case get_feature:
@@ -268,7 +268,7 @@ void control_hid_device(KernelContext &context, ApiCall &call, const std::shared
 		const int got = code == get_feature ? ::ioctl(file->descriptor, HIDIOCGFEATURE(bytes.size()), bytes.data()) : -1;
 #endif
 		if (got < 0) {
-			finish(windows_error(errno), 0);
+			finish(transfer_error(errno), 0);
 			return;
 		}
 		bytes.resize(size_t(got));
