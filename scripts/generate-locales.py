@@ -94,3 +94,97 @@ WESTERN = {"en-US": (437, 1252, 10000, 37), "en-GB": (850, 1252, 10000, 20285), 
            "fr-FR": (850, 1252, 10000, 20297), "es-ES": (850, 1252, 10000, 20284), "da-DK": (850, 1252, 10000, 20277), "nb-NO": (850, 1252, 10000, 20277),
            "fi-FI": (850, 1252, 10000, 20278), "sv-SE": (850, 1252, 10000, 20278), "is-IS": (850, 1252, 10079, 20871), "en-CA": (850, 1252, 10000, 37),
            "es-US": (850, 1252, 10000, 20284), "es-PR": (850, 1252, 10000, 20284), "pt-BR": (850, 1252, 10000, 500)}
+
+# Where Windows has a pattern CLDR writes in another way for the same language.
+OWN = {
+    "ja-JP": {"long_date": "yyyy'年'M'月'd'日'", "short_date": "yyyy/MM/dd", "date_separator": "/"},
+    "zh-CN": {"long_date": "yyyy'年'M'月'd'日'"}, "zh-TW": {"long_date": "yyyy'年'M'月'd'日'"}, "zh-HK": {"long_date": "yyyy'年'M'月'd'日'"},
+    "zh-SG": {"long_date": "yyyy'年'M'月'd'日'"}, "zh-MO": {"long_date": "yyyy'年'M'月'd'日'"},
+    "ko-KR": {"short_date": "yyyy-MM-dd", "date_separator": "-"}, "es-ES": {"short_date": "dd/MM/yyyy", "money_negative": "8"},
+    "nl-NL": {"short_date": "d-M-yyyy", "date_separator": "-"}, "da-DK": {"short_date": "dd-MM-yyyy", "date_separator": "-"},
+    "en-GB": {"long_date": "dd MMMM yyyy"},
+    "th-TH": {"long_date": "d MMMM yyyy", "time": "H:mm:ss", "short_time": "H:mm"}, "tr-TR": {"short_date": "d.MM.yyyy"}, "en-US": {"money_negative": "0"}, "en-AU": {"short_date": "d/MM/yyyy"},
+}
+# The names of locales that CLDR keeps under another one.
+ELSEWHERE = {"ku-Arab-IQ": "ckb", "prs-AF": "fa-AF", "nb-NO": "no", "es-ES_tradnl": "es", "tzm-Latn-DZ": "tzm", "ha-Latn-NG": "ha", "arn-CL": "arn",
+             "fil-PH": "fil", "quz-BO": "qu-BO", "quz-EC": "qu-EC", "quz-PE": "qu", "sd-Deva-IN": "sd-Deva", "zh-TW": "zh-Hant", "zh-HK": "zh-Hant-HK",
+             "zh-MO": "zh-Hant-MO", "zh-SG": "zh-Hans-SG", "zh-CN": "zh", "tzm-Tfng-MA": "zgh", "tg-Cyrl-TJ": "tg", "sr-Latn-CS": "sr-Latn",
+             "sr-Cyrl-CS": "sr", "ca-ES-valencia": "ca", "en-029": "en-001", "iu-Cans-CA": "iu", "chr-Cher-US": "chr", "ff-Latn-SN": "ff",
+             "sd-Arab-PK": "sd", "ff-Latn-NG": "ff-Latn-NG", "bs-Latn-BA": "bs", "az-Latn-AZ": "az", "uz-Latn-UZ": "uz", "sr-Cyrl-RS": "sr"}
+RIGHT_TO_LEFT = {"Arab", "Hebr", "Syrc", "Thaa", "Nkoo"}
+MARKS = re.compile("[\u200e\u200f\u061c]")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def pairs(text):
+    words = text.split()
+    return dict(zip(words[::2], words[1::2]))
+
+
+class Data:
+    """The archive, with what belongs to a locale looked for in it and then in the ones it derives from."""
+
+    def __init__(self, path):
+        self.archive = zipfile.ZipFile(path)
+        self.files = set(self.archive.namelist())
+        self.read = {}
+
+    def json(self, path):
+        if path not in self.read:
+            self.read[path] = json.loads(self.archive.read(path))
+        return self.read[path]
+
+    def supplemental(self, name):
+        return self.json(f"cldr-core/supplemental/{name}.json")["supplemental"]
+
+    def folder(self, name):
+        """The CLDR locale that holds what a Windows name asks for: itself, or without its last parts."""
+        asked = ELSEWHERE.get(name, name)
+        parts = asked.split("-")
+        forms = ["-".join(parts[:end]) for end in range(len(parts), 0, -1)]
+        if len(parts) == 3:
+            forms.insert(1, f"{parts[0]}-{parts[2]}")
+        return next((form for form in forms if f"cldr-numbers-full/main/{form}/numbers.json" in self.files), None)
+
+    def main(self, package, folder, file):
+        return self.json(f"cldr-{package}-full/main/{folder}/{file}.json")["main"][folder]
+
+
+def picture(pattern, year="yyyy"):
+    """A CLDR pattern as a Windows picture: its fields renamed, its text between quotes only where Windows needs them."""
+    pattern = MARKS.sub("", pattern).replace("\u202f", " ")
+    out = ""
+    for part in re.finditer(r"'((?:[^']|'')*)'|(([A-Za-z])\3*)|([^\x00-\x7f\s\u3000]+|[^A-Za-z'])", pattern):
+        quoted, run, text = part[1], part[2], part[4]
+        if run:
+            kind, length = run[0], len(run)
+            if kind in "yu":
+                out += year
+            elif kind in "Ec":
+                out += "dddd" if length == 4 else "ddd"
+            elif kind == "L":
+                out += "M" * length
+            elif kind in "ab":
+                out += "tt"
+            elif kind in "GzBv":
+                pass
+            else:
+                out += run
+        elif quoted is not None:
+            out += "'" + quoted + "'"
+        elif text:
+            # A letter outside ASCII needs quotes too: Windows writes them around the words of a date.
+            out += f"'{text}'" if any(letter.isalpha() for letter in text) else text
+    out = re.sub(r"'(\W*)'", r"\1", out.replace("''", ""))
+    return re.sub(r"\s+", lambda found: found[0][0], out).strip()
+
+
+def text_of(value):
+    return value["_value"] if isinstance(value, dict) else value
+
+
+def clock(times, width):
+    """The time in plain spaces where the data has it so; a region may take that form from its language with another way to count hours."""
+    own, plain = (picture(text_of(times.get(key, ""))) for key in (width, width + "-alt-ascii"))
+    return plain if plain and ("H" in plain) == ("H" in own) else own
+
