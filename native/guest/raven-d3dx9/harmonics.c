@@ -174,3 +174,87 @@ FLOAT *WINAPI D3DXSHRotateZ(FLOAT *out, UINT order, FLOAT angle, const FLOAT *in
 	}
 	return out;
 }
+
+/* Lights: each band of a source seen in one direction by a weight, and all of it scaled so that a white surface that faces the light and
+ * scatters evenly sends back the intensity given. */
+static HRESULT light(UINT order, const D3DXVECTOR3 *direction, const double bands[SH_HIGHEST], const float intensities[3], FLOAT *red, FLOAT *green,
+	FLOAT *blue)
+{
+	FLOAT *const channels[3] = {red, green, blue};
+	double basis[SH_VALUES], sent = 0;
+	if (!usable(order))
+		return D3DERR_INVALIDCALL;
+	evaluate(basis, order, direction->x, direction->y, direction->z);
+	for (UINT band = 0; band < order; ++band)
+		sent += (2 * band + 1) / (4 * PI) * scattered[band] * bands[band];
+	for (int channel = 0; channel < 3; ++channel)
+		for (UINT band = 0; channels[channel] && band < order; ++band)
+			for (UINT index = band * band; index < (band + 1) * (band + 1); ++index)
+				channels[channel][index] = (float)(basis[index] * bands[band] * intensities[channel] / sent);
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXSHEvalDirectionalLight(UINT order, const D3DXVECTOR3 *direction, FLOAT red_intensity, FLOAT green_intensity, FLOAT blue_intensity,
+	FLOAT *red, FLOAT *green, FLOAT *blue)
+{
+	static const double even[SH_HIGHEST] = {1, 1, 1, 1, 1, 1};
+	const float intensities[3] = {red_intensity, green_intensity, blue_intensity};
+	return light(order, direction, even, intensities, red, green, blue);
+}
+
+/* The integral of each Legendre polynomial over a cap of the sphere that reaches the angle from its middle. */
+static void cap(double bands[SH_HIGHEST], double angle)
+{
+	const double edge = cos(angle);
+	double before = 1, now = edge;
+	bands[0] = 2 * PI * (1 - edge);
+	for (int l = 1; l < SH_HIGHEST; ++l) {
+		const double next = ((2 * l + 1) * edge * now - l * before) / (l + 1);
+		bands[l] = 2 * PI * (before - next) / (2 * l + 1);
+		before = now;
+		now = next;
+	}
+}
+
+HRESULT WINAPI D3DXSHEvalConeLight(UINT order, const D3DXVECTOR3 *direction, FLOAT radius, FLOAT red_intensity, FLOAT green_intensity,
+	FLOAT blue_intensity, FLOAT *red, FLOAT *green, FLOAT *blue)
+{
+	const float intensities[3] = {red_intensity, green_intensity, blue_intensity};
+	double bands[SH_HIGHEST];
+	if (radius <= 0)
+		return D3DXSHEvalDirectionalLight(order, direction, red_intensity, green_intensity, blue_intensity, red, green, blue);
+	cap(bands, MIN(radius, PI));
+	return light(order, direction, bands, intensities, red, green, blue);
+}
+
+HRESULT WINAPI D3DXSHEvalSphericalLight(UINT order, const D3DXVECTOR3 *place, FLOAT radius, FLOAT red_intensity, FLOAT green_intensity,
+	FLOAT blue_intensity, FLOAT *red, FLOAT *green, FLOAT *blue)
+{
+	const float distance = root(place->x * place->x + place->y * place->y + place->z * place->z);
+	D3DXVECTOR3 direction;
+	D3DXVec3Normalize(&direction, place);
+	return D3DXSHEvalConeLight(order, &direction, radius < distance ? (float)asin(radius / distance) : (float)(PI / 2), red_intensity,
+		green_intensity, blue_intensity, red, green, blue);
+}
+
+/* The light of a sky that goes from one color at its top to another at its bottom. */
+HRESULT WINAPI D3DXSHEvalHemisphereLight(UINT order, const D3DXVECTOR3 *direction, D3DXCOLOR top, D3DXCOLOR bottom, FLOAT *red, FLOAT *green,
+	FLOAT *blue)
+{
+	FLOAT *const channels[3] = {red, green, blue};
+	const float above[3] = {top.r, top.g, top.b}, below[3] = {bottom.r, bottom.g, bottom.b};
+	double basis[SH_VALUES];
+	if (!usable(order))
+		return D3DERR_INVALIDCALL;
+	evaluate(basis, 2, direction->x, direction->y, direction->z);
+	for (int channel = 0; channel < 3; ++channel) {
+		FLOAT *const out = channels[channel];
+		if (!out)
+			continue;
+		memset(out, 0, order * order * sizeof *out);
+		out[0] = (float)((above[channel] + below[channel]) / 2 * sqrt(4 * PI));
+		for (int index = 1; index < 4; ++index)
+			out[index] = (float)((above[channel] - below[channel]) / 2 * 4 * PI / 3 * basis[index]);
+	}
+	return D3D_OK;
+}
