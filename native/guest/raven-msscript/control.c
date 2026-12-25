@@ -536,3 +536,100 @@ static HRESULT WINAPI control_get_UseSafeSubset(IDispatch *iface, VARIANT_BOOL *
 	*out = control_impl(iface)->safe_subset ? VARIANT_TRUE : VARIANT_FALSE;
 	return S_OK;
 }
+
+/* The engines are told when they are made, so those there are start again. */
+static HRESULT WINAPI control_put_UseSafeSubset(IDispatch *iface, VARIANT_BOOL safe)
+{
+	control *const self = control_impl(iface);
+	const BOOL wanted = safe != VARIANT_FALSE;
+	if (wanted == self->safe_subset)
+		return S_OK;
+	self->safe_subset = wanted;
+	return restart(self);
+}
+
+static HRESULT WINAPI control_get_Modules(IDispatch *iface, IDispatch **out)
+{
+	control *const self = control_impl(iface);
+	*out = NULL;
+	const HRESULT hr = ready(self);
+	if (FAILED(hr))
+		return hr;
+	modules *const list = sr_object_new(&modules_class, sizeof(modules));
+	list->owner = self;
+	IDispatch_AddRef(iface);
+	*out = sr_dispatch(list);
+	return S_OK;
+}
+
+static HRESULT WINAPI control_get_Error(IDispatch *iface, IDispatch **out)
+{
+	*out = sr_dispatch(control_impl(iface)->error);
+	IDispatch_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI control_get_CodeObject(IDispatch *iface, IDispatch **out)
+{
+	control *const self = control_impl(iface);
+	*out = NULL;
+	const HRESULT hr = ready(self);
+	return FAILED(hr) ? hr : module_code_object(self->items[0], out);
+}
+
+static HRESULT WINAPI control_get_Procedures(IDispatch *iface, IDispatch **out)
+{
+	control *const self = control_impl(iface);
+	*out = NULL;
+	const HRESULT hr = ready(self);
+	return FAILED(hr) ? hr : module_procedures(self->items[0], out);
+}
+
+static HRESULT WINAPI control_AboutBox(IDispatch *iface)
+{
+	MessageBoxW(control_impl(iface)->window, L"Script Control 1.0\n\nPart of Raven.", L"About Script Control", MB_OK | MB_ICONINFORMATION);
+	return S_OK;
+}
+
+static HRESULT WINAPI control_AddObject(IDispatch *iface, BSTR name, IDispatch *object, VARIANT_BOOL add_members)
+{
+	control *const self = control_impl(iface);
+	HRESULT hr = ready(self);
+	if (FAILED(hr))
+		return hr;
+	if (!object)
+		return msc_refuse(E_INVALIDARG, L"The object cannot be nothing.");
+	hr = name_is_free(self, name ? name : L"");
+	if (FAILED(hr))
+		return hr;
+	self->objects = sr_grow(self->objects, (self->object_count + 1) * sizeof(program_object));
+	self->objects[self->object_count++] = (program_object){sr_copy(name ? name : L""), object, add_members != VARIANT_FALSE};
+	IDispatch_AddRef(object);
+	const DWORD flags = SCRIPTITEM_ISVISIBLE | (add_members != VARIANT_FALSE ? SCRIPTITEM_GLOBALMEMBERS : 0);
+	for (UINT place = 0; place < self->count && SUCCEEDED(hr); place++)
+		hr = module_add_item(self->items[place], name ? name : L"", flags);
+	return hr;
+}
+
+static HRESULT WINAPI control_Reset(IDispatch *iface)
+{
+	control *const self = control_impl(iface);
+	const HRESULT hr = ready(self);
+	return FAILED(hr) ? hr : restart(self);
+}
+
+static HRESULT WINAPI control_AddCode(IDispatch *iface, BSTR code)
+{
+	control *const self = control_impl(iface);
+	const HRESULT hr = ready(self);
+	return FAILED(hr) ? hr : module_parse(self->items[0], code, SCRIPTTEXT_ISVISIBLE, NULL);
+}
+
+static HRESULT WINAPI control_Eval(IDispatch *iface, BSTR expression, VARIANT *out)
+{
+	control *const self = control_impl(iface);
+	const HRESULT hr = ready(self);
+	return FAILED(hr) ? hr : module_parse(self->items[0], expression, SCRIPTTEXT_ISEXPRESSION, out);
+}
+
+static HRESULT WINAPI control_ExecuteStatement(IDispatch *iface, BSTR statement) { return control_AddCode(iface, statement); }
