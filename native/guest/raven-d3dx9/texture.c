@@ -180,3 +180,96 @@ static DWORD way_of(DWORD filter)
 {
 	return filter == D3DX_DEFAULT ? DEFAULT_WAY : filter;
 }
+
+/* Copies into what was opened and closes it. */
+static HRESULT fill(opened *to, const picture *from, const PALETTEENTRY *palette, DWORD filter, D3DCOLOR key)
+{
+	to->view.palette = palette;
+	const HRESULT result = copy_picture(&to->view, from, way_of(filter), key), closed = close_opened(to);
+	return FAILED(result) ? result : closed;
+}
+
+/* Surfaces and volumes from memory. */
+
+HRESULT WINAPI D3DXLoadSurfaceFromMemory(IDirect3DSurface9 *surface, const PALETTEENTRY *palette, const RECT *rect, const void *memory,
+	D3DFORMAT format, UINT pitch, const PALETTEENTRY *own_palette, const RECT *own_rect, DWORD filter, D3DCOLOR key)
+{
+	if (!surface || !memory || !own_rect)
+		return D3DERR_INVALIDCALL;
+	if (format == D3DFMT_UNKNOWN || own_rect->left < 0 || own_rect->top < 0 || own_rect->right < own_rect->left || own_rect->bottom < own_rect->top)
+		return E_FAIL;
+	const picture from = {format_of(format), (BYTE *)memory, pitch, 0, own_rect->left, own_rect->top, 0, own_rect->right - own_rect->left,
+		own_rect->bottom - own_rect->top, 1, own_rect->right, own_rect->bottom, own_palette};
+	opened to;
+	if (!from.format)
+		return E_NOTIMPL;
+	const HRESULT result = open_surface(surface, rect, TRUE, &to);
+	return FAILED(result) ? result : fill(&to, &from, palette, filter, key);
+}
+
+HRESULT WINAPI D3DXLoadVolumeFromMemory(IDirect3DVolume9 *volume, const PALETTEENTRY *palette, const D3DBOX *box, const void *memory,
+	D3DFORMAT format, UINT row_pitch, UINT slice_pitch, const PALETTEENTRY *own_palette, const D3DBOX *own_box, DWORD filter, D3DCOLOR key)
+{
+	if (!volume || !memory || !own_box)
+		return D3DERR_INVALIDCALL;
+	if (format == D3DFMT_UNKNOWN || own_box->Right <= own_box->Left || own_box->Bottom <= own_box->Top || own_box->Back <= own_box->Front)
+		return E_FAIL;
+	const picture from = {format_of(format), (BYTE *)memory, row_pitch, slice_pitch, own_box->Left, own_box->Top, own_box->Front,
+		own_box->Right - own_box->Left, own_box->Bottom - own_box->Top, own_box->Back - own_box->Front, own_box->Right, own_box->Bottom, own_palette};
+	opened to;
+	if (!from.format)
+		return E_NOTIMPL;
+	const HRESULT result = open_volume(volume, box, TRUE, &to);
+	return FAILED(result) ? result : fill(&to, &from, palette, filter, key);
+}
+
+/* The graphics card copies between surfaces of its own when it can do the same as the filter. */
+static BOOL copied_by_device(IDirect3DSurface9 *to, const RECT *to_rect, IDirect3DSurface9 *from, const RECT *from_rect, DWORD filter)
+{
+	D3DSURFACE_DESC target, source;
+	IDirect3DDevice9 *device;
+	const UINT way = filter & 0xff;
+	if (filter & ~0xffu || way == D3DX_FILTER_NONE || way == D3DX_FILTER_TRIANGLE || FAILED(IDirect3DSurface9_GetDesc(to, &target)) ||
+		FAILED(IDirect3DSurface9_GetDesc(from, &source)) || target.Pool != D3DPOOL_DEFAULT || source.Pool != D3DPOOL_DEFAULT ||
+		!(target.Usage & D3DUSAGE_RENDERTARGET) || FAILED(IDirect3DSurface9_GetDevice(to, &device)))
+		return FALSE;
+	const HRESULT result = IDirect3DDevice9_StretchRect(device, from, from_rect, to, to_rect, way == D3DX_FILTER_POINT ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+	IDirect3DDevice9_Release(device);
+	return SUCCEEDED(result);
+}
+
+HRESULT WINAPI D3DXLoadSurfaceFromSurface(IDirect3DSurface9 *surface, const PALETTEENTRY *palette, const RECT *rect, IDirect3DSurface9 *source,
+	const PALETTEENTRY *own_palette, const RECT *own_rect, DWORD filter, D3DCOLOR key)
+{
+	opened from, to;
+	if (!surface || !source)
+		return D3DERR_INVALIDCALL;
+	if (!key && copied_by_device(surface, rect, source, own_rect, filter))
+		return D3D_OK;
+	HRESULT result = open_surface(source, own_rect, FALSE, &from);
+	if (FAILED(result))
+		return result;
+	from.view.palette = own_palette;
+	result = open_surface(surface, rect, TRUE, &to);
+	if (SUCCEEDED(result))
+		result = fill(&to, &from.view, palette, filter, key);
+	close_opened(&from);
+	return result;
+}
+
+HRESULT WINAPI D3DXLoadVolumeFromVolume(IDirect3DVolume9 *volume, const PALETTEENTRY *palette, const D3DBOX *box, IDirect3DVolume9 *source,
+	const PALETTEENTRY *own_palette, const D3DBOX *own_box, DWORD filter, D3DCOLOR key)
+{
+	opened from, to;
+	if (!volume || !source)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_volume(source, own_box, FALSE, &from);
+	if (FAILED(result))
+		return result;
+	from.view.palette = own_palette;
+	result = open_volume(volume, box, TRUE, &to);
+	if (SUCCEEDED(result))
+		result = fill(&to, &from.view, palette, filter, key);
+	close_opened(&from);
+	return result;
+}
