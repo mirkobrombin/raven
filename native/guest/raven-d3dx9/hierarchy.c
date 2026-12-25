@@ -552,3 +552,52 @@ static HRESULT save_animations(ID3DXFileSaveObject *file, ID3DXAnimationControll
 	}
 	return result;
 }
+
+static HRESULT save_scene(const void *path, D3DXF_FILESAVEOPTIONS kind, DWORD format, const D3DXFRAME *root, ID3DXAnimationController *controller,
+	ID3DXSaveUserData *extra)
+{
+	ID3DXFileSaveObject *object = NULL;
+	ID3DXFile *file;
+	x_pack values = {0};
+	if (!path || !root)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = create_mesh_file(&file);
+	if (FAILED(result))
+		return result;
+	if (extra)
+		result = extra->lpVtbl->RegisterTemplates(extra, file);
+	if (SUCCEEDED(result))
+		result = file->lpVtbl->CreateSaveObject(file, path, kind, format, &object);
+	if (SUCCEEDED(result) && extra)
+		result = extra->lpVtbl->SaveTemplates(extra, object);
+	if (SUCCEEDED(result) && controller) {
+		pack_dword(&values, FILE_TICKS);
+		result = add_object(object, NULL, &X_AnimTicksPerSecond, NULL, &values, NULL);
+	}
+	if (SUCCEEDED(result) && extra)
+		result = extra->lpVtbl->AddTopLevelDataObjectsPre(extra, object);
+	if (SUCCEEDED(result))
+		result = save_frame(object, NULL, root, extra);
+	if (SUCCEEDED(result) && controller)
+		result = save_animations(object, controller);
+	if (SUCCEEDED(result) && extra)
+		result = extra->lpVtbl->AddTopLevelDataObjectsPost(extra, object);
+	if (SUCCEEDED(result))
+		result = object->lpVtbl->Save(object);
+	if (object)
+		object->lpVtbl->Release(object);
+	file->lpVtbl->Release(file);
+	return result;
+}
+
+HRESULT WINAPI D3DXSaveMeshHierarchyToFileA(const char *path, DWORD format, const D3DXFRAME *root, ID3DXAnimationController *controller,
+	ID3DXSaveUserData *extra)
+{
+	return save_scene(path, D3DXF_FILESAVE_TOFILE, format, root, controller, extra);
+}
+
+HRESULT WINAPI D3DXSaveMeshHierarchyToFileW(const WCHAR *path, DWORD format, const D3DXFRAME *root, ID3DXAnimationController *controller,
+	ID3DXSaveUserData *extra)
+{
+	return save_scene(path, D3DXF_FILESAVE_TOWFILE, format, root, controller, extra);
+}
