@@ -192,3 +192,86 @@ wrong:
 	from->failed = TRUE;
 	own->elements = own->members = 0;
 }
+
+static void place_data(parameter *own, BYTE *data)
+{
+	const UINT count = own->elements ? own->elements : own->members;
+	own->data = data;
+	for (UINT index = 0; own->children && index < count; ++index) {
+		place_data(&own->children[index], data);
+		data += own->children[index].bytes;
+	}
+}
+
+/* ---- values ---- */
+
+/* What a value of a string, a texture or a shader holds is let go. */
+void drop_value(const parameter *shape, void *data)
+{
+	const UINT count = shape->elements ? shape->elements : shape->members;
+	BYTE *at = data;
+	if (shape->children) {
+		for (UINT index = 0; index < count; at += shape->children[index++].bytes)
+			drop_value(&shape->children[index], at);
+	} else if (shape->class == D3DXPC_OBJECT) {
+		void *const own = *(void **)data;
+		if (own && shape->type == D3DXPT_STRING)
+			FREE(own);
+		else if (own && !is_sampler(shape->type))
+			IUnknown_Release((IUnknown *)own);
+		*(void **)data = NULL;
+	}
+}
+
+/* The value at `from` takes the place of the one at `data`. */
+void keep_value(const parameter *shape, void *data, const void *from)
+{
+	const UINT count = shape->elements ? shape->elements : shape->members;
+	if (shape->children) {
+		BYTE *at = data;
+		const BYTE *source = from;
+		for (UINT index = 0; index < count; ++index) {
+			keep_value(&shape->children[index], at, source);
+			at += shape->children[index].bytes;
+			source += shape->children[index].bytes;
+		}
+	} else if (shape->class != D3DXPC_OBJECT) {
+		memmove(data, from, shape->bytes);
+	} else if (!is_sampler(shape->type)) {
+		void *own = *(void *const *)from;
+		if (own && shape->type == D3DXPT_STRING)
+			own = copy_text(own);
+		else if (own)
+			IUnknown_AddRef((IUnknown *)own);
+		drop_value(shape, data);
+		*(void **)data = own;
+	}
+}
+
+static void read_states(reader *from, UINT *offset, state_list *out);
+
+/* The numbers lie one after the other; an object is its number, a sampler its states. */
+static void read_value(reader *from, parameter *own, UINT *offset)
+{
+	const UINT count = own->elements ? own->elements : own->members;
+	if (own->children) {
+		for (UINT index = 0; !from->failed && index < count; ++index)
+			read_value(from, &own->children[index], offset);
+	} else if (own->class != D3DXPC_OBJECT) {
+		if (*offset > from->size || from->size - *offset < own->bytes)
+			from->failed = TRUE;
+		else
+			memcpy(own->data, from->data + *offset, own->bytes);
+		*offset += own->bytes;
+	} else if (is_sampler(own->type)) {
+		if ((own->sampler = ALLOC(sizeof *own->sampler)))
+			read_states(from, offset, own->sampler);
+		else
+			from->failed = TRUE;
+	} else {
+		own->object = word_at(from, *offset);
+		*offset += 4;
+		if (own->object >= from->owner->object_count)
+			from->failed = TRUE;
+	}
+}
