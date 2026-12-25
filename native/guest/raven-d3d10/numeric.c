@@ -272,3 +272,76 @@ static HRESULT WINAPI string_get(ID3D10EffectStringVariable *iface, const char *
 const ID3D10EffectStringVariableVtbl string_methods = {VARIABLE_METHODS, .GetString = string_get, .GetStringArray = string_get_all};
 
 /* ---- buffers ---- */
+
+/* Brings what the program changed to the device, unless it has put a buffer of its own in place. */
+HRESULT buffer_flush(variable *self)
+{
+	buffer_data *const data = self->at.buffer;
+	ID3D10Device *const device = self->effect->device;
+	if (data->changed && !data->given && !data->given_view && data->own) {
+		CALL(device, UpdateSubresource, (ID3D10Resource *)data->own, 0, NULL, data->data, data->size, data->size);
+		data->changed = FALSE;
+	}
+	return S_OK;
+}
+
+/* A null one brings the effect's own back. */
+static void replace(IUnknown **place, IUnknown *with)
+{
+	if (with)
+		CALL(with, AddRef);
+	if (*place)
+		CALL(*place, Release);
+	*place = with;
+}
+
+static HRESULT WINAPI buffer_set(ID3D10EffectConstantBuffer *iface, ID3D10Buffer *buffer)
+{
+	variable *const self = (variable *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (self->type->kind != D3D10_SVT_CBUFFER)
+		return D3DERR_INVALIDCALL;
+	replace((IUnknown **)&self->at.buffer->given, (IUnknown *)buffer);
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_get(ID3D10EffectConstantBuffer *iface, ID3D10Buffer **out)
+{
+	const variable *const self = (variable *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (self->type->kind != D3D10_SVT_CBUFFER || !out)
+		return D3DERR_INVALIDCALL;
+	*out = self->at.buffer->given ? self->at.buffer->given : self->at.buffer->own;
+	if (*out)
+		CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_set_view(ID3D10EffectConstantBuffer *iface, ID3D10ShaderResourceView *view)
+{
+	variable *const self = (variable *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (self->type->kind != D3D10_SVT_TBUFFER)
+		return D3DERR_INVALIDCALL;
+	replace((IUnknown **)&self->at.buffer->given_view, (IUnknown *)view);
+	return S_OK;
+}
+
+static HRESULT WINAPI buffer_get_view(ID3D10EffectConstantBuffer *iface, ID3D10ShaderResourceView **out)
+{
+	const variable *const self = (variable *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (self->type->kind != D3D10_SVT_TBUFFER || !out)
+		return D3DERR_INVALIDCALL;
+	*out = self->at.buffer->given_view ? self->at.buffer->given_view : self->at.buffer->own_view;
+	if (*out)
+		CALL(*out, AddRef);
+	return S_OK;
+}
+
+const ID3D10EffectConstantBufferVtbl buffer_methods = {VARIABLE_METHODS,
+	.SetConstantBuffer = buffer_set, .GetConstantBuffer = buffer_get, .SetTextureBuffer = buffer_set_view, .GetTextureBuffer = buffer_get_view};
