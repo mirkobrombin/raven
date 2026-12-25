@@ -92,3 +92,58 @@ static const field provider_types[] = {
 };
 
 enum { MOST_FIELDS = 32, MOST_COLUMNS = 19, LONGEST = 1024 };
+
+static const struct {
+	const GUID *id;
+	const field *fields;
+	BYTE count, columns, type_at, unsigned_at;
+	/* The fields a consumer may restrict, in OLE DB's order. */
+	BYTE restricted[6], restrictions;
+} schemas[] = {
+	{&DBSCHEMA_TABLES, tables, ARRAYSIZE(tables), 5, 0, 0, {0, 1, 2, 3}, 4},
+	{&DBSCHEMA_COLUMNS, columns, ARRAYSIZE(columns), 18, 5, 0, {0, 1, 2, 3}, 4},
+	{&DBSCHEMA_PROVIDER_TYPES, provider_types, ARRAYSIZE(provider_types), 19, 2, 10, {1, 19}, 2},
+	{&DBSCHEMA_CATALOGS, catalogs, ARRAYSIZE(catalogs), 5, 0, 0, {0}, 1},
+	{&DBSCHEMA_SCHEMATA, schemata, ARRAYSIZE(schemata), 5, 0, 0, {0, 1, 2}, 3},
+	{&DBSCHEMA_PRIMARY_KEYS, primary_keys, ARRAYSIZE(primary_keys), 6, 0, 0, {0, 1, 2}, 3},
+	{&DBSCHEMA_FOREIGN_KEYS, foreign_keys, ARRAYSIZE(foreign_keys), 14, 0, 0, {0, 1, 2, 6, 7, 8}, 6},
+	{&DBSCHEMA_INDEXES, indexes, ARRAYSIZE(indexes), 13, 0, 0, {0, 1, 5, 9, 2}, 5},
+	{&DBSCHEMA_PROCEDURES, procedures, ARRAYSIZE(procedures), 8, 0, 0, {0, 1, 2, 3}, 4},
+	{&DBSCHEMA_PROCEDURE_PARAMETERS, procedure_parameters, ARRAYSIZE(procedure_parameters), 19, 6, 0, {0, 1, 2, 3}, 4},
+};
+
+HRESULT list_schemas(ULONG *count, GUID **out, ULONG **restrictions)
+{
+	int index;
+	*count = 0;
+	*out = CoTaskMemAlloc(ARRAYSIZE(schemas) * sizeof **out);
+	if (restrictions)
+		*restrictions = CoTaskMemAlloc(ARRAYSIZE(schemas) * sizeof **restrictions);
+	if (!*out || (restrictions && !*restrictions)) {
+		CoTaskMemFree(*out);
+		*out = NULL;
+		return E_OUTOFMEMORY;
+	}
+	for (index = 0; index < (int)ARRAYSIZE(schemas); ++index) {
+		(*out)[index] = *schemas[index].id;
+		if (restrictions)
+			(*restrictions)[index] = (1 << schemas[index].restrictions) - 1;
+	}
+	*count = ARRAYSIZE(schemas);
+	return S_OK;
+}
+
+static LONG number_of(const WCHAR *text)
+{
+	const BOOL minus = *text == '-';
+	LONGLONG value = 0;
+	for (text += minus; *text >= '0' && *text <= '9' && value < 0x100000000; ++text)
+		value = value * 10 + *text - '0';
+	return (LONG)(minus ? -value : min(value, 0x7fffffff));
+}
+
+static BOOL is_text(DBTYPE type) { return type == DBTYPE_STR || type == DBTYPE_WSTR; }
+
+static BOOL is_long(LONG type) { return type == SQL_LONGVARCHAR || type == SQL_WLONGVARCHAR || type == SQL_LONGVARBINARY; }
+
+static BOOL is_fixed(LONG type) { return !is_long(type) && type != SQL_VARCHAR && type != SQL_WVARCHAR && type != SQL_VARBINARY; }
