@@ -463,3 +463,89 @@ static void show_file(const WCHAR *path)
 		note("\n");
 	}
 }
+
+static void show_files(void)
+{
+	static BYTE data[] = {1, 2, 3, 4, 5};
+	ITask *task = new_task(NAME);
+	IPersistFile *file;
+	ITaskTrigger *trigger;
+	TASK_TRIGGER its;
+	WCHAR *path = NULL, *text = NULL;
+	WORD index, count = 0;
+	DWORD value;
+	CLSID clsid;
+	HRESULT inner = 0, status;
+	ITaskScheduler_Delete(scheduler, NAME);
+	ITaskScheduler_Delete(scheduler, L"raven other");
+	ITask_QueryInterface(task, &IID_IPersistFile, (void **)&file);
+	status = IPersistFile_IsDirty(file);
+	note("changed %08lx\n", status);
+	status = IPersistFile_GetClassID(file, &clsid);
+	note("class %08lx %d\n", status, IsEqualGUID(&clsid, &task_id));
+	status = IPersistFile_GetCurFile(file, &path);
+	note("file %08lx [%ls]\n", status, path);
+	status = IPersistFile_Load(file, path, STGM_READ);
+	note("load %08lx\n", status);
+	ITask_SetApplicationName(task, L"C:\\Windows\\System32\\cmd.exe");
+	ITask_SetParameters(task, L"/c exit 7");
+	ITask_SetWorkingDirectory(task, L"C:\\Windows");
+	ITask_SetComment(task, L"words");
+	ITask_SetCreator(task, L"maker");
+	ITask_SetWorkItemData(task, sizeof data, data);
+	ITask_SetFlags(task, TASK_FLAG_INTERACTIVE | TASK_FLAG_RUN_ONLY_IF_LOGGED_ON);
+	for (int at = 0; at < 2; ++at) {
+		ITask_CreateTrigger(task, &index, &trigger);
+		fill(&its, triggers + (at ? 19 : 1));
+		ITaskTrigger_SetTrigger(trigger, &its);
+		ITaskTrigger_Release(trigger);
+	}
+	status = IPersistFile_IsDirty(file);
+	note("changed %08lx\n", status);
+	status = IPersistFile_Save(file, NULL, TRUE);
+	note("save %08lx\n", status);
+	show_file(path);
+	status = IPersistFile_IsDirty(file);
+	note("changed %08lx\n", status);
+	status = IPersistFile_Save(file, path, FALSE);
+	note("save %08lx\n", status);
+	status = IPersistFile_Save(file, path, TRUE);
+	note("save %08lx\n", status);
+	status = ITaskScheduler_AddWorkItem(scheduler, NAME, (IScheduledWorkItem *)task);
+	note("add %08lx\n", status);
+	status = ITaskScheduler_AddWorkItem(scheduler, L"raven other", (IScheduledWorkItem *)task);
+	note("add %08lx\n", status);
+	CoTaskMemFree(path);
+	path = NULL;
+	status = IPersistFile_GetCurFile(file, &path);
+	show_text("file", status, &path);
+	IPersistFile_Release(file);
+	ITask_GetStatus(task, &inner);
+	note("status %08lx\n", inner);
+	ITask_Release(task);
+	task = NULL;
+	status = ITaskScheduler_Activate(scheduler, NAME, &IID_ITask, (IUnknown **)&task);
+	note("activate %08lx\n", status);
+	if (task) {
+		status = ITask_GetApplicationName(task, &text);
+		show_text("application", status, &text);
+		status = ITask_GetParameters(task, &text);
+		show_text("parameters", status, &text);
+		status = ITask_GetWorkingDirectory(task, &text);
+		show_text("folder", status, &text);
+		status = ITask_GetComment(task, &text);
+		show_text("comment", status, &text);
+		status = ITask_GetCreator(task, &text);
+		show_text("creator", status, &text);
+		status = ITask_GetFlags(task, &value);
+		note("flags %08lx %lx\n", status, value);
+		ITask_GetTriggerCount(task, &count);
+		note("count %u\n", count);
+		show_times(task);
+		ITask_Release(task);
+	}
+	status = ITaskScheduler_IsOfType(scheduler, NAME, &IID_ITask);
+	note("type %08lx\n", status);
+	status = ITaskScheduler_IsOfType(scheduler, NAME, &IID_IPersistStream);
+	note("type %08lx\n", status);
+}
