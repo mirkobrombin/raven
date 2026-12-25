@@ -25,7 +25,8 @@ static int check_names(void)
 		"dsrole.dll", "browcli.dll", "schedcli.dll", "mssip32.dll", "softpub.dll", "olepro32.dll", "schannel.dll", "msdmo.dll", "rtutils.dll", "snmpapi.dll",
 		"wlanapi.dll", "qwave.dll", "virtdisk.dll", "dhcpcsvc6.dll", "newdev.dll", "fltlib.dll", "avifil32.dll", "mfplay.dll",
 		"clusapi.dll", "wimgapi.dll", "mprapi.dll", "davclnt.dll", "fwpuclnt.dll", "rasdlg.dll", "amsi.dll", "wldp.dll", "wofutil.dll", "winbrand.dll",
-		"magnification.dll", "cryptnet.dll"};
+		"magnification.dll", "cryptnet.dll", "cards.dll", "ctl3d32.dll", "faultrep.dll", "xolehlp.dll", "twain_32.dll", "twaindsm.dll", "initpki.dll",
+		"cryptdll.dll", "mscat32.dll"};
 	int missing = 0;
 	for (int index = 0; index < (int)ARRAYSIZE(libraries); ++index) {
 		const HMODULE library = LoadLibraryA(libraries[index]);
@@ -350,12 +351,76 @@ static int check_hashes(void)
 	return 0;
 }
 
+/* The colours of a card: its paper, its signs, and what shows through where there is none. */
+static int check_cards(void)
+{
+	const HMODULE library = LoadLibraryW(L"cards.dll");
+	FUNCTION(BOOL, cdtInit, int *, int *);
+	FUNCTION(BOOL, cdtDraw, HDC, int, int, int, int, DWORD);
+	FUNCTION(BOOL, cdtDrawExt, HDC, int, int, int, int, int, int, DWORD);
+	FUNCTION(void, cdtTerm, void);
+	const HDC dc = CreateCompatibleDC(NULL);
+	const BITMAPINFO info = {{sizeof info.bmiHeader, 160, -200, 1, 32, BI_RGB}};
+	const RECT whole = {0, 0, 160, 200};
+	void *bits;
+	int width = 0, height = 0;
+	CHECK(cdtInit(&width, &height) && width == 71 && height == 96);
+	SelectObject(dc, CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0));
+	FillRect(dc, &whole, GetStockObject(GRAY_BRUSH));
+	/* The ace of diamonds, then of spades: one large sign in the middle. */
+	CHECK(cdtDraw(dc, 0, 0, 1, 0, 0) && GetPixel(dc, 35, 48) == RGB(200, 0, 0) && GetPixel(dc, 35, 10) == RGB(255, 255, 255) && GetPixel(dc, 0, 48) == 0);
+	CHECK(cdtDraw(dc, 0, 0, 3, 0, 0) && GetPixel(dc, 35, 46) == 0 && cdtDraw(dc, 0, 0, 3, 2, 0) && GetPixel(dc, 35, 46) == RGB(255, 255, 255));
+	/* An empty place, and none at all. */
+	CHECK(cdtDraw(dc, 0, 0, 0, 3, RGB(0, 128, 0)) && GetPixel(dc, 35, 48) == RGB(0, 128, 0) && GetPixel(dc, 0, 48) == 0);
+	CHECK(cdtDraw(dc, 0, 0, 0, 4, RGB(0, 128, 0)) && GetPixel(dc, 0, 48) == RGB(0, 128, 0) && GetPixel(dc, 100, 100) == RGB(128, 128, 128));
+	CHECK(cdtDrawExt(dc, 0, 0, 142, 192, 5, 0, 0) && GetPixel(dc, 71, 30) != RGB(0, 128, 0) && !cdtDraw(dc, 0, 0, 52, 0, 0) && cdtDraw(dc, 0, 0, 54, 1, 0));
+	cdtTerm();
+	DeleteDC(dc);
+	return 0;
+}
+
+/* The manager of scanners, which has none. */
+static int check_scanners(void)
+{
+	const HMODULE library = LoadLibraryW(L"twain_32.dll");
+	FUNCTION(WORD, DSM_Entry, void *, void *, DWORD, WORD, WORD, void *);
+	BYTE program[156] = {0}, scanner[156];
+	WORD status[2];
+	HWND window = NULL;
+	CHECK(DSM_Entry && GetProcAddress(library, (const char *)1) == (FARPROC)DSM_Entry);
+	CHECK(DSM_Entry(program, NULL, 1, 3, 4, scanner) == 1 && !DSM_Entry(program, NULL, 1, 8, 1, status) && status[0] == 11);
+	CHECK(!DSM_Entry(program, NULL, 1, 4, 0x301, &window) && program[0]);
+	CHECK(DSM_Entry(program, NULL, 1, 3, 4, scanner) == 7 && !DSM_Entry(program, NULL, 1, 8, 1, status) && status[0] == 3);
+	CHECK(!DSM_Entry(program, NULL, 1, 4, 0x302, &window));
+	return 0;
+}
+
+static int check_digest(void)
+{
+	static const BYTE expected[16] = {0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72};
+	const HMODULE library = LoadLibraryW(L"cryptdll.dll");
+	struct Digest {
+		DWORD counts[2], state[4];
+		BYTE in[64], digest[16];
+	} digest;
+	FUNCTION(void, MD5Init, struct Digest *);
+	FUNCTION(void, MD5Update, struct Digest *, const void *, UINT);
+	FUNCTION(void, MD5Final, struct Digest *);
+	MD5Init(&digest);
+	MD5Update(&digest, "abc", 3);
+	MD5Final(&digest);
+	for (int at = 0; at < 16; ++at)
+		CHECK(digest.digest[at] == expected[at]);
+	return 0;
+}
+
 int raven_entry(void)
 {
 	int failed;
 	if ((failed = check_names()) || (failed = check_wireless()) || (failed = check_disks()) || (failed = check_quality()) || (failed = check_identifiers()) ||
 		(failed = check_transforms()) || (failed = check_policies()) || (failed = check_magnifier()) || (failed = check_retrieval()) ||
-		(failed = check_sessions()) || (failed = check_power()) || (failed = check_hashes()))
+		(failed = check_sessions()) || (failed = check_power()) || (failed = check_hashes()) ||
+		(failed = check_cards()) || (failed = check_scanners()) || (failed = check_digest()))
 		return failed;
 	return 0;
 }
