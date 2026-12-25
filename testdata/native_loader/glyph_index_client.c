@@ -326,6 +326,9 @@ int raven_entry(void)
 	INT large_width = 0;
 	if (!GetCharWidthI(dc, 0, 1, &glyph, &large_width) || large_width < 20000)
 		return 63;
+	const int outlines = check_outlines(expected);
+	if (outlines)
+		return outlines;
 
 	SelectObject(dc, GetStockObject(SYSTEM_FONT));
 	DeleteObject(large);
