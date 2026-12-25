@@ -78,3 +78,49 @@ DWORD wide_color(const DDPIXELFORMAT *format, const palette *colors, DWORD value
 	read_layout(format, &with);
 	return widen(&with, value);
 }
+
+void widen_pixels(const picture *from, const palette *colors, const DDCOLORKEY *key, DWORD *out, int pitch)
+{
+	const int bytes = format_bits(from->format) / 8;
+	const BOOL numbers = (from->format->dwFlags & DDPF_PALETTEINDEXED8) != 0;
+	DWORD small[256];
+	layout with;
+	read_layout(from->format, &with);
+	if (bytes == 1)
+		for (int at = 0; at < 256; ++at)
+			small[at] = numbers ? wide_color(from->format, colors, at) : widen(&with, at);
+	const BOOL same = bytes == 4 && with.red.mask == 0xff0000 && with.green.mask == 0xff00 && with.blue.mask == 0xff;
+	for (int y = 0; y < from->height; ++y) {
+		const BYTE *in = from->bits + y * from->pitch;
+		DWORD *const row = (DWORD *)((BYTE *)out + y * pitch);
+		for (int x = 0; x < from->width; ++x, in += bytes) {
+			const DWORD value = load(in, bytes);
+			row[x] = bytes == 1 ? small[value] : same ? (with.alpha.bits ? value : value | 0xff000000) : widen(&with, value);
+			if (key && value >= key->dwColorSpaceLowValue && value <= key->dwColorSpaceHighValue)
+				row[x] = 0;
+		}
+	}
+}
+
+void narrow_pixels(const DWORD *in, int pitch, const picture *to)
+{
+	const int bytes = format_bits(to->format) / 8;
+	layout with;
+	read_layout(to->format, &with);
+	for (int y = 0; y < to->height; ++y) {
+		const DWORD *const row = (const DWORD *)((const BYTE *)in + y * pitch);
+		BYTE *out = (BYTE *)to->bits + y * to->pitch;
+		for (int x = 0; x < to->width; ++x, out += bytes) {
+			const DWORD color = row[x], value = put(&with.red, color >> 16 & 255) | put(&with.green, color >> 8 & 255) | put(&with.blue, color & 255) | put(&with.alpha, color >> 24);
+			switch (bytes) {
+			case 1: *out = (BYTE)value; break;
+			case 2: *(WORD *)out = (WORD)value; break;
+			case 3:
+				*(WORD *)out = (WORD)value;
+				out[2] = (BYTE)(value >> 16);
+				break;
+			default: *(DWORD *)out = value; break;
+			}
+		}
+	}
+}
