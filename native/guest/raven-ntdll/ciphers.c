@@ -79,3 +79,86 @@ static ULONGLONG from_bytes(const BYTE *data, int count)
 		value = value << 8 | data[at];
 	return value;
 }
+
+/* One block with a key of seven bytes, whose 56 bits are spread over eight with a parity bit nothing looks at. */
+static void des(const BYTE *key, const BYTE *in, BYTE *out, BOOL encrypt)
+{
+	const ULONGLONG packed = from_bytes(key, 7);
+	ULONGLONG spread = 0, keys[16], block = reordered(from_bytes(in, 8), 64, first_order, 64);
+	for (int at = 0; at < 8; ++at)
+		spread = spread << 8 | (packed >> (49 - 7 * at) & 127) << 1;
+	const ULONGLONG chosen = reordered(spread, 64, key_choice, 56);
+	ULONG high = (ULONG)(chosen >> 28), low = (ULONG)(chosen & 0xfffffff);
+	for (int round = 0; round < 16; ++round) {
+		const int turn = round < 2 || round == 8 || round == 15 ? 1 : 2;
+		high = (high << turn | high >> (28 - turn)) & 0xfffffff;
+		low = (low << turn | low >> (28 - turn)) & 0xfffffff;
+		keys[round] = reordered((ULONGLONG)high << 28 | low, 56, round_choice, 48);
+	}
+	ULONG left = (ULONG)(block >> 32), right = (ULONG)block;
+	for (int round = 0; round < 16; ++round) {
+		const ULONG next = left ^ scrambled(right, keys[encrypt ? round : 15 - round]);
+		left = right;
+		right = next;
+	}
+	block = reordered((ULONGLONG)right << 32 | left, 64, last_order, 64);
+	for (int at = 7; at >= 0; --at, block >>= 8)
+		out[at] = (BYTE)block;
+}
+
+/* ---- blocks and strings of blocks ---- */
+
+NATIVE(NTSTATUS) SystemFunction001(const BYTE *data, const BYTE *key, BYTE *out)
+{
+	if (!data || !out)
+		return STATUS_UNSUCCESSFUL;
+	des(key, data, out, TRUE);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) SystemFunction002(const BYTE *data, const BYTE *key, BYTE *out)
+{
+	if (!data || !out)
+		return STATUS_UNSUCCESSFUL;
+	des(key, data, out, FALSE);
+	return STATUS_SUCCESS;
+}
+
+/* The words every LAN Manager hash encrypts. */
+static const BYTE known[] = {'K', 'G', 'S', '!', '@', '#', '$', '%'};
+
+NATIVE(NTSTATUS) SystemFunction003(const BYTE *key, BYTE *out)
+{
+	if (!out)
+		return STATUS_UNSUCCESSFUL;
+	des(key, known, out, TRUE);
+	return STATUS_SUCCESS;
+}
+
+static BOOL short_key(const Bytes *key, BYTE *out)
+{
+	for (ULONG at = 0; at < 7; ++at)
+		out[at] = at < key->Length ? key->Buffer[at] : 0;
+	return key->Length != 0;
+}
+
+/* The length and a revision go before the data, in a block of their own. */
+NATIVE(NTSTATUS) SystemFunction004(const Bytes *in, const Bytes *key, Bytes *out)
+{
+	BYTE seven[7], block[8];
+	const ULONG whole = (in->Length + 7) & ~7u;
+	if (!short_key(key, seven))
+		return STATUS_INVALID_PARAMETER_2;
+	if (out->MaximumLength < whole + 8)
+		return STATUS_BUFFER_TOO_SMALL;
+	*(ULONG *)block = in->Length;
+	*(ULONG *)(block + 4) = 1;
+	des(seven, block, out->Buffer, TRUE);
+	for (ULONG at = 0; at < whole; at += 8) {
+		for (ULONG byte = 0; byte < 8; ++byte)
+			block[byte] = at + byte < in->Length ? in->Buffer[at + byte] : 0;
+		des(seven, block, out->Buffer + 8 + at, TRUE);
+	}
+	out->Length = whole + 8;
+	return STATUS_SUCCESS;
+}
