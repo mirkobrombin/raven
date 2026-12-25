@@ -258,3 +258,81 @@ size_t x_type_size(x_type type)
 {
 	return types[type].size;
 }
+
+static void write_value(writer *to, x_type type, const BYTE *from)
+{
+	char text[400];
+	if (type == X_STRING) {
+		const char *string;
+		memcpy(&string, from, sizeof string);
+		if (!string)
+			string = "";
+		if (!to->text) {
+			put_name(to, 2, string);
+			put_token(to, 20);
+			return;
+		}
+		put_text(to, "\"");
+		for (; *string; ++string) {
+			if (*string == '"' || *string == '\\')
+				put_text(to, "\\");
+			put(to, string, 1);
+		}
+		put_text(to, "\"");
+		return;
+	}
+	if (type == X_FLOAT || type == X_DOUBLE) {
+		float single;
+		double wide;
+		if (type == X_FLOAT) {
+			memcpy(&single, from, 4);
+			wide = single;
+		} else {
+			memcpy(&wide, from, 8);
+			single = (float)wide;
+		}
+		if (to->text)
+			put_text(to, (snprintf(text, sizeof text, "%f", wide), text));
+		else
+			put_number(to, TRUE, &single);
+		return;
+	}
+	const DWORD value = whole_value(type, from);
+	if (!to->text)
+		put_number(to, FALSE, &value);
+	else if (type == X_CHAR || type == X_SWORD || type == X_SDWORD)
+		put_text(to, (snprintf(text, sizeof text, "%ld", (long)(LONG)value), text));
+	else
+		put_text(to, (snprintf(text, sizeof text, "%lu", (unsigned long)value), text));
+}
+
+/* Each member ends with a semicolon, and so does an array after its last value; commas stand between the values. */
+static const BYTE *write_values(writer *to, const x_template *of, const BYTE *from)
+{
+	DWORD *const counts = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (of->count + 1) * sizeof *counts);
+	to->failed |= !counts;
+	for (UINT index = 0; !to->failed && index < of->count; ++index) {
+		const x_member *const member = &of->members[index];
+		const ULONGLONG times = member_times(member, counts);
+		for (ULONGLONG at = 0; at < times && !to->failed; ++at) {
+			if (at && to->text)
+				put_text(to, ",");
+			if (at && to->text && member->type == X_STRUCT)
+				put_line(to);
+			if (member->type == X_STRUCT) {
+				from = write_values(to, member->of, from);
+				continue;
+			}
+			write_value(to, member->type, from);
+			if (member->type != X_STRING)
+				counts[index] = whole_value(member->type, from);
+			from += types[member->type].size;
+		}
+		if (to->text)
+			put_text(to, ";");
+		if (to->text && member->dimensions)
+			put_line(to);
+	}
+	HeapFree(GetProcessHeap(), 0, counts);
+	return from;
+}
