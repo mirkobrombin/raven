@@ -56,9 +56,9 @@ TIFF_SOURCES = ("tif_aux.c", "tif_close.c", "tif_codec.c", "tif_color.c", "tif_c
                 "tif_swab.c", "tif_thunder.c", "tif_tile.c", "tif_version.c", "tif_warning.c", "tif_webp.c", "tif_write.c", "tif_zip.c", "tif_zstd.c",
                 "tif_win32.c")
 ZLIB = ("adler32.c", "crc32.c", "deflate.c", "inflate.c", "inffast.c", "inftrees.c", "trees.c", "zutil.c")
-COMPONENTS = ("cabinet.dll", "sxs.dll", "rpcrt4.dll", "msi.dll", "raven-storage.dll", "msiexec.exe", "msxml3.dll", "atl100.dll", "oleaut32.dll", "libjpeg.dll",
+COMPONENTS = ("cabinet.dll", "sxs.dll", "rpcrt4.dll", "msi.dll", "raven-storage.dll", "msiexec.exe", "msxml3.dll", "atl100.dll", "atl.dll", "atl80.dll", "atl90.dll", "atl110.dll", "oleaut32.dll", "libjpeg.dll",
               "libtiff.dll", "propsys.dll", "mlang.dll", "windowscodecs.dll", "gdiplus.dll", "urlmon.dll", "riched20.dll", "msftedit.dll", "msvfw32.dll", "advpack.dll", "raven-setupapi.dll", "xmllite.dll",
-              "raven-appx.dll", "raven-shelldisp.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "jscript.dll", "msado15.dll",
+              "raven-appx.dll", "raven-shelldisp.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "msscript.ocx", "jscript.dll", "msado15.dll",
               "raven-html.dll", "mshtml.dll")
 
 
@@ -375,13 +375,18 @@ def main():
          *runtime(f"-l{library}" for library in ("urlmon", "ws2_32", "shlwapi", "oleaut32", "ole32", "user32", "advapi32", "msvcrt", "mingwex", "kernel32", "ntdll", "uuid", "gcc", "kernel32", "msvcrt", "kernel32"))])
     # atl100.dll: the ATL registrar, which reads the registration scripts libraries register their classes with, and the control host.
     own_atl = repo / "native/guest/raven-atl100"
-    atl_objects = []
-    for part in ("module", "registrar", "ax"):
-        atl_objects.append(objects / ("atl100_" + part + ".o"))
-        run([triple + "-gcc", "-O2", "-std=gnu11", "-fno-builtin", "-D_WIN32_WINNT=0x601", "-DUNICODE", "-DCONST_VTABLE", "-D_CRTIMP=", "-w", "-c", "-o", atl_objects[-1], own_atl / (part + ".c")])
-    (output / "atl100.def").write_text("LIBRARY atl100.dll\nEXPORTS\n" + (own_atl / "exports.txt").read_text())
-    run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{bases['atl']:#x},--no-insert-timestamp,--enable-stdcall-fixup", *link_extra,
-         "-o", output / "atl100.dll", *atl_objects, repo / "native/guest/raven-comctl32/crt.c", output / "atl100.def", "-luuid", "-lole32", "-loleaut32", "-ladvapi32", "-lgdi32", "-luser32", "-lkernel32", "-lgcc"])
+    # The same code is atl.dll, whose module is that of ATL 3, and the libraries of the versions that come with programs.
+    for name, version in (("atl100", 0x0a00), ("atl", 0x0300), ("atl80", 0x0800), ("atl90", 0x0900), ("atl110", 0x0b00)):
+        atl_objects = []
+        for part in ("module", "registrar", "ax", "classes", "persist", *(["older"] if name == "atl" else [])):
+            atl_objects.append(objects / (name + "_" + part + ".o"))
+            run([triple + "-gcc", "-O2", "-std=gnu11", "-fno-builtin", "-D_WIN32_WINNT=0x601", "-DUNICODE", "-DCONST_VTABLE", "-D_CRTIMP=", f"-DATL_VERSION={version:#x}", "-w", "-c",
+                 "-o", atl_objects[-1], own_atl / (part + ".c")])
+        (output / (name + ".def")).write_text(f"LIBRARY {name}.dll\nEXPORTS\n" + (own_atl / ("exports30.txt" if name == "atl" else "exports.txt")).read_text())
+        # Each has a place of its own, above that of the first.
+        base = bases["atl"] + ("atl100", "atl", "atl80", "atl90", "atl110").index(name) * 0x80000
+        run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{base:#x},--no-insert-timestamp,--enable-stdcall-fixup", *link_extra,
+             "-o", output / (name + ".dll"), *atl_objects, repo / "native/guest/raven-comctl32/crt.c", output / (name + ".def"), "-luuid", "-lole32", "-loleaut32", "-ladvapi32", "-lgdi32", "-luser32", "-lkernel32", "-lgcc"])
     # oleaut32.dll: Raven's own automation, variants, safe arrays and type libraries, carrying the standard type library.
     own_oleaut = repo / "native/guest/raven-oleaut32"
     oleaut_objects = []
@@ -575,7 +580,7 @@ def main():
     (output / "msvfw32.def").write_text("LIBRARY msvfw32.dll\nEXPORTS\n" + (own_vfw / "exports.txt").read_text())
     next_base[0] -= 0x400000 if x86 else 0x4000000
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{next_base[0]:#x},--no-insert-timestamp,--enable-stdcall-fixup", *link_extra,
-         "-o", output / "msvfw32.dll", *vfw_objects, repo / "native/guest/raven-comctl32/crt.c", output / "msvfw32.def", "-lcomdlg32", "-ladvapi32", "-lgdi32", "-luser32", "-lkernel32", "-lgcc"])
+         "-o", output / "msvfw32.dll", *vfw_objects, repo / "native/guest/raven-comctl32/crt.c", output / "msvfw32.def", "-lcomdlg32", "-lwinmm", "-ladvapi32", "-lgdi32", "-luser32", "-lkernel32", "-lgcc"])
     # xmllite.dll: the streaming XML reader and writer, which the Office Click-to-Run client reads its configuration with.
     xmllite_root = repo / "native/guest/raven-xmllite"
     library("xmllite.dll", xmllite_root, sources=[xmllite_root / name for name in ("guid.c", "reader.c", "writer.c")])
@@ -617,6 +622,9 @@ def main():
     defined = decorated(setup_objects)
     def setup_export(entry):
         name, _, implementation = entry.partition("=")
+        # One that another library answers is handed on to it.
+        if "." in implementation:
+            return f" {name}={implementation}\n"
         words = "@" + str(defined[implementation or name]) if x86 and defined[implementation or name] is not None else ""
         return f" {name}={implementation}{words}\n" if implementation else f" {name}{words}\n"
     (output / "raven-setupapi.def").write_text("LIBRARY raven-setupapi.dll\nEXPORTS\n" + "".join(setup_export(entry) for entry in (own_setup / "exports.txt").read_text().split()))
@@ -694,10 +702,24 @@ def main():
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{next_base[0]:#x},--no-insert-timestamp", *link_extra,
          "-o", output / "wshom.ocx", *wshom_objects, output / "wshom.def", "-lole32", "-loleaut32", "-luser32", "-lshell32", "-ladvapi32", "-luuid",
          "-lmsvcrt", "-lkernel32", "-lgcc"])
+    # msscript.ocx: Raven's own script control, which runs a program's scripts in the engines, on the scripting runtime's objects.
+    own_msscript = repo / "native/guest/raven-msscript"
+    msscript_objects = []
+    for path in [*sorted(own_msscript.glob("*.c")), own_scrrun / "object.c"]:
+        target = objects / ("msscript_" + path.parent.name + "_" + path.stem + ".o")
+        run([triple + "-gcc", "-c", "-O2", "-std=c11", "-fno-builtin", "-D_WIN32_WINNT=0x600", "-DUNICODE", "-I" + str(own_msscript), path, "-o", target])
+        msscript_objects.append(target)
+    defined = decorated(msscript_objects)
+    (output / "msscript.def").write_text("LIBRARY msscript.ocx\nEXPORTS\n" + "".join(
+        f" {name}@{defined[name]} PRIVATE\n" if x86 and defined[name] is not None else f" {name} PRIVATE\n" for name in (own_msscript / "exports.txt").read_text().split()))
+    next_base[0] -= 0x400000 if x86 else 0x4000000
+    run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{'_DllMain@12' if x86 else 'DllMain'},--image-base,{next_base[0]:#x},--no-insert-timestamp", *link_extra,
+         "-o", output / "msscript.ocx", *msscript_objects, output / "msscript.def", "-lole32", "-loleaut32", "-luser32", "-luuid",
+         "-lmsvcrt", "-lkernel32", "-lgcc"])
     # jscript.dll: Raven's own JScript engine, an Active Scripting server; its regular expressions are the VBScript engine's matcher.
     own_jscript = repo / "native/guest/raven-jscript"
     jscript_objects = []
-    for path in [*sorted(own_jscript.glob("*.c")), own_vbscript / "regex.c"]:
+    for path in [*sorted(own_jscript.glob("*.c")), own_vbscript / "regex.c", own_vbscript / "typeinfo.c"]:
         target = objects / ("jscript_" + path.parent.name + "_" + path.stem + ".o")
         run([triple + "-gcc", "-c", "-O2", "-std=c11", "-fno-builtin", "-D_WIN32_WINNT=0x600", "-DUNICODE", "-I" + str(own_jscript), path, "-o", target])
         jscript_objects.append(target)

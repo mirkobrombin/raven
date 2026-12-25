@@ -179,9 +179,9 @@ def main():
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "restricted.c", "-o", shell_objects[18]])
     # The common dialogs of comdlg32.dll beside the file dialog, and the paths shlwapi fits to a width.
     failures = []
-    for source in ("commdlg", "color", "font", "find", "compact", "itemarray", "itemlist", "filedrop", "browse", "opening",
+    for source in ("commdlg", "color", "font", "find", "printers", "setup", "print", "printsheet", "pagesetup", "compact", "itemarray", "itemlist", "filedrop", "browse", "opening",
                    "oleclass", "oleadvise", "olemenu", "comcalls", "moniker", "monikerbind",
-                   "olepicture", "olecache", "olehandler", "olecontain", "oleicon", "olewire", "association", "itemmenu", "iconsource",
+                   "olepicture", "olecache", "olehandler", "olecontain", "oleicon", "olewire", "association", "itemmenu", "iconsource", "icons", "shellmisc", "changes", "dragimage", "shellnames", "shellpaths", "shellparts", "shellruns", "openwith", "iconpick", "properties", "folderlooks",
                    "shlwapi_text", "shlwapi_names", "shlwapi_settings", "shlwapi_threads",
                    "application_identity", "propvariant", "propserial", "object", "ownclasses", "fileoperation", "destinations", "progressdialog",
                    "defaultprograms", "categories", "desktopobjects"):
@@ -195,7 +195,13 @@ def main():
         raise RuntimeError("".join(failures))
     shell_defined = decorated(shell_objects)
     shell_names = ("GetRunningObjectTable", "CreateItemMoniker", "CoCreateInstance", "CoCreateInstanceEx", "CoGetClassObject", "CoGetTreatAsClass", "CoGetMalloc", "SHCreateItemFromParsingName", "SHGetPropertyStoreForWindow", "PropVariantClear", "SHAppBarMessage", "GetOpenFileNameW", "GetSaveFileNameW", "CommDlgExtendedError", "GetFileTitleW", "GetOpenFileNameA", "GetSaveFileNameA", "GetFileTitleA", "ChooseColorA", "ChooseColorW",
-                   "ChooseFontA", "ChooseFontW", "FindTextA", "FindTextW", "ReplaceTextA", "ReplaceTextW", "IUnknown_QueryService", "QISearch", "CLSIDFromProgID",
+                   "ChooseFontA", "ChooseFontW", "FindTextA", "FindTextW", "ReplaceTextA", "ReplaceTextW", "PrintDlgA", "PrintDlgW",
+                   "ExtractIconA", "SHDefExtractIconA", "SHExtractIconsW", "DuplicateIcon", "FreeIconList", "ExtractAssociatedIconA",
+                   "ExtractAssociatedIconW", "ExtractAssociatedIconExA", "ExtractAssociatedIconExW", "ShellMessageBoxA", "ShellMessageBoxW",
+                   "SHGetDiskFreeSpaceExA", "SHGetDiskFreeSpaceExW", "RealDriveType", "IsLFNDriveA", "IsLFNDriveW", "DoEnvironmentSubstA",
+                   "DoEnvironmentSubstW", "CheckEscapesA", "CheckEscapesW", "PathCleanupSpec", "PathGetShortPath", "PathIsExe",
+                   "PathYetAnotherMakeUniqueName", "SHLimitInputEdit", "SHRestricted", "ILSaveToStream", "ILCreateFromPathA",
+                   "PrintDlgExA", "PrintDlgExW", "PageSetupDlgA", "PageSetupDlgW", "IUnknown_QueryService", "QISearch", "CLSIDFromProgID",
                    "SHCreateStreamOnFileA", "SHCreateStreamOnFileW", "SHCreateStreamOnFileEx", "SHCreateMemStream", "IStream_Read", "IStream_Write", "IStream_Reset", "IStream_Size", "IStream_Copy", "IStream_ReadStr", "IStream_WriteStr", "PropVariantCopy", "CoGetContextToken", "CoGetObjectContext", "CoGetDefaultContext", "ExtractIconExW", "ExtractIconW", "SHDefExtractIconW", "UiaGetReservedNotSupportedValue", "UiaGetReservedMixedAttributeValue", "SHGetMalloc",
                    "OpenRegStream", "SHOpenRegStreamW", "SHOpenRegStreamA", "SHOpenRegStream2W", "SHOpenRegStream2A", "InitNetworkAddressControl",
                    "RoGetActivationFactory", "RoActivateInstance", "RoGetAgileReference", "RoFailFastWithErrorContext", "RoFailFastWithErrorContextInternal2", "CoCreateFreeThreadedMarshaler",
@@ -212,7 +218,9 @@ def main():
                    "SHSimpleIDListFromPath", "ILRemoveLastID", "ILAppendID", "ILIsParent", "ILFindChild", "SHGetPathFromIDListA", "SHGetFolderLocation", "SHGetNameFromIDList", "SHGetIDListFromObject",
                    "SHCreateItemWithParent", "SHCreateItemFromRelativeName", "SHCreateItemInKnownFolder", "SHGetKnownFolderItem", "SHGetItemFromDataObject", "SHGetItemFromObject", "SHBindToObject",
                    "SHCLSIDFromString", "SHAlloc", "SHFree", "SHCreateDataObject", "SetCurrentProcessExplicitAppUserModelID", "DllGetClassObject", "GetCurrentProcessExplicitAppUserModelID", "DragQueryFileW", "DragQueryFileA", "DragQueryPoint", "DragFinish", "DragAcceptFiles", "SHBrowseForFolderW", "SHBrowseForFolderA",
-                   "FindExecutableW", "FindExecutableA", "ShellExecuteExA", "SHOpenFolderAndSelectItems", "SHOpenWithDialog", "SHGetInstanceExplorer", "SHSetInstanceExplorer", "ExtractIconExA", "SHGetImageList",
+                   "FindExecutableW", "FindExecutableA", "ShellExecuteExA", "SHOpenFolderAndSelectItems", "SHOpenWithDialog", "SHAssocEnumHandlers", "SHAssocEnumHandlersForProtocolByApplication", "PickIconDlg", "Shell_GetCachedImageIndexW", "Shell_GetCachedImageIndexA",
+                   "Shell_GetCachedImageIndex", "SHGetIconOverlayIndexW", "SHGetIconOverlayIndexA", "SHObjectProperties", "SHMultiFileProperties", "SHGetSetFolderCustomSettings",
+                   "SHGetInstanceExplorer", "SHSetInstanceExplorer", "ExtractIconExA", "SHGetImageList",
                    "SHQueryRecycleBinW", "SHQueryRecycleBinA", "SHEmptyRecycleBinW", "SHEmptyRecycleBinA", "SHFreeNameMappings",
                    "ProgIDFromCLSID", "CLSIDFromProgIDEx", "OleRegGetUserType", "OleRegGetMiscStatus", "OleRegEnumVerbs", "OleRegEnumFormatEtc", "CoTreatAsClass",
                    "OleGetAutoConvert", "OleSetAutoConvert", "OleDoAutoConvert", "GetClassFile", "CoGetPSClsid", "CoIsOle1Class", "CreateDataAdviseHolder",
@@ -251,13 +259,37 @@ def main():
                     "SHSkipJunction", "SHCreateStreamWrapper", "SHGetViewStatePropertyBag", "MLLoadLibraryW", "MLLoadLibraryA", "MLFreeLibrary",
                     "SHSendMessageBroadcastW", "SHSendMessageBroadcastA", "GetMenuPosFromID", "SHIsChildOrSelf", "SHCreateShellPalette", "GetDpiForShellUIComponent",
                     "RegisterScaleChangeEvent", "UnregisterScaleChangeEvent", "RegisterScaleChangeNotifications", "RevokeScaleChangeNotifications")
+    shell_names += ("SHChangeNotifyRegister", "SHChangeNotifyDeregister", "SHChangeNotification_Lock", "SHChangeNotification_Unlock",
+                    "SHChangeNotify", "DAD_SetDragImage", "DAD_ShowDragImage", "DAD_DragEnterEx", "DAD_DragMove", "DAD_DragLeave", "DAD_AutoScroll",
+                    "ShellExecuteEx", "Shell_NotifyIcon", "DragQueryFile", "SHGetPathFromIDList", "DoEnvironmentSubst", "IsLFNDrive",
+                    "ILCreateFromPath", "SHGetDiskFreeSpaceA", "SHRegOpenKeyA", "SHRegOpenKeyW", "SHRegCloseKey", "SHRegDeleteKeyW",
+                    "SHRegQueryValueA", "SHRegQueryValueW", "SHRegQueryValueExA", "SHRegQueryValueExW", "SheChangeDirA", "SheChangeDirW",
+                    "SheGetDirW", "SheGetDirA", "IsNetDrive", "Win32DeleteFile", "SHPathPrepareForWriteA", "SHGetFolderPathEx", "ShellExec_RunDLLW",
+                    "ShellExec_RunDLLA", "ShellExec_RunDLL", "SHCoCreateInstance", "SHCreateStdEnumFmtEtc", "RegenerateUserEnvironment")
+    # The names of new files and links, the merging of menus, and the pages, properties and settings programs share with the shell.
+    shell_names += ("StrNCmpA", "StrNCmpW", "StrNCmpIA", "StrNCmpIW", "StrNCpyA", "StrNCpyW", "StrCpyNA", "PathQualify", "PathResolve",
+                    "PathMakeUniqueName", "SHValidateUNC", "SHGetLocalizedName", "SHSetLocalizedName", "SHRemoveLocalizedName",
+                    "SHGetNewLinkInfoW", "SHGetNewLinkInfoA", "SHGetNewLinkInfo", "Shell_MergeMenus", "SHCreatePropSheetExtArray",
+                    "SHDestroyPropSheetExtArray", "SHAddFromPropSheetExtArray", "SHReplaceFromPropSheetExtArray", "SHPropStgReadMultiple",
+                    "SHPropStgWriteMultiple", "SHPropStgCreate", "SHGetSetSettings", "ReadCabinetState", "Shell_GetImageLists",
+                    "SHFormatDrive")
+    # The windows and programs the shell opens for others, unread mail, and folders and lists put together.
+    shell_names += ("ShellAboutW", "ShellAboutA", "Control_RunDLLW", "Control_RunDLLA", "Control_RunDLL", "OpenAs_RunDLLW",
+                    "OpenAs_RunDLLA", "OpenAs_RunDLL", "RestartDialogEx", "RestartDialog", "GetFileNameFromBrowse",
+                    "SHSetUnreadMailCountW", "SHGetUnreadMailCountW", "SHEnumerateUnreadMailAccountsW", "SHBindToFolderIDListParentEx",
+                    "SHBindToFolderIDListParent", "SHGetRealIDL", "CIDLData_CreateFromIDArray", "SHGetAttributesFromDataObject",
+                    "SHDoDragDrop", "SHTestTokenMembership", "SHIsFileAvailableOffline", "SHLoadInProc", "SHStartNetConnectionDialogW",
+                    "SHUpdateImageW", "SHUpdateImageA", "SHUpdateRecycleBinIcon")
     shell_names += tuple(kind + call for kind in (
                     "CLIPFORMAT", "HACCEL", "HBITMAP", "HBRUSH", "HDC", "HENHMETAFILE", "HGLOBAL", "HICON", "HMENU", "HMETAFILEPICT", "HPALETTE",
                     "HWND", "SNB", "STGMEDIUM", "WdtpInterfacePointer")
                          for call in ("_UserSize", "_UserMarshal", "_UserUnmarshal", "_UserFree"))
+    icons = output / "shell-resources"
+    run([sys.executable, shell_support / "make_icons.py", icons])
+    run([triple + "-windres", "-O", "coff", "-I", icons, "-i", icons / "shell.rc", "-o", objects / "shell.res.o"])
     (output / "raven-shell.def").write_text("NAME raven-shell.dll\nEXPORTS\n" + "".join(definition_line(name, shell_defined.get(name)) for name in shell_names))
     run([triple + "-gcc", "-shared", "-nostdlib", f"-Wl,--entry,{entry_point},--image-base,{bases['shell']:#x},--no-insert-timestamp", *link_extra,
-         "-o", output / "raven-shell.dll", *shell_objects, output / "raven-shell.def", "-lshell32", "-luser32", "-lgdi32", "-ladvapi32", "-lkernel32", "-lole32", "-loleaut32", "-lshlwapi", "-luuid", "-lruntimeobject", "-lgcc"])
+         "-o", output / "raven-shell.dll", *shell_objects, objects / "shell.res.o", output / "raven-shell.def", "-lshell32", "-luser32", "-lgdi32", "-ladvapi32", "-lkernel32", "-lole32", "-loleaut32", "-lshlwapi", "-luuid", "-lruntimeobject", "-lgcc"])
     # raven-picker.exe: the file dialog of every program, run apart from it so that the runtime can trust it with the host's files.
     run([triple + "-gcc", "-c", *shell_flags, shell_support / "picker.c", "-o", objects / "picker.o"])
     run([triple + "-gcc", "-nostdlib", "-mwindows", f"-Wl,--entry,{'_raven_program_entry@0' if x86 else 'raven_program_entry'},--no-insert-timestamp", *link_extra,
