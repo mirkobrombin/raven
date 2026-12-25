@@ -96,3 +96,94 @@ static HRESULT value_at(property *self, LONG from, LONG to, VARIANT *out)
 }
 
 /* ---- the interface ---- */
+
+static HRESULT WINAPI property_query(ITfProperty *iface, REFIID riid, void **out)
+{
+	static const interface_place places[] = {{&IID_IUnknown, 0}, {&IID_ITfReadOnlyProperty, 0}, {&IID_ITfProperty, 0}};
+	return find_interface(iface, places, COUNT(places), riid, out);
+}
+
+static ULONG WINAPI property_add(ITfProperty *iface) { return CALL(&self_of(iface)->owner->ITfContext_iface, AddRef); }
+static ULONG WINAPI property_release(ITfProperty *iface) { return CALL(&self_of(iface)->owner->ITfContext_iface, Release); }
+
+static HRESULT WINAPI property_type(ITfProperty *iface, GUID *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = self_of(iface)->name;
+	return S_OK;
+}
+
+static int by_place(const LONG *one, const LONG *other) { return (*one > *other) - (*one < *other); }
+
+/* The parts between the places, which are put in order; single ones count once. */
+static HRESULT list_parts(context *owner, LONG *places, ULONG count, BOOL (*wanted)(const void *self, LONG from, LONG to), const void *self, IEnumTfRanges **out)
+{
+	for (ULONG index = 1; index < count; ++index)
+		for (ULONG at = index; at && by_place(&places[at - 1], &places[at]) > 0; --at) {
+			const LONG kept = places[at];
+			places[at] = places[at - 1];
+			places[at - 1] = kept;
+		}
+	range **const all = ALLOC((count + 1) * sizeof *all);
+	ULONG made = 0;
+	HRESULT result = all ? S_OK : E_OUTOFMEMORY;
+	for (ULONG index = 1; SUCCEEDED(result) && index < count; ++index)
+		if (places[index] > places[index - 1] && (!wanted || wanted(self, places[index - 1], places[index]))) {
+			result = create_range(owner, places[index - 1], places[index], &all[made]);
+			made += SUCCEEDED(result);
+		}
+	if (SUCCEEDED(result))
+		result = create_list(LIST_RANGES, all, made, (void **)out);
+	for (ULONG index = 0; index < made; ++index)
+		CALL(&all[index]->ITfRangeACP_iface, Release);
+	FREE(all);
+	return result;
+}
+
+static BOOL has_value(const void *self, LONG from, LONG to)
+{
+	const property *const own = self;
+	for (ULONG index = 0; index < own->count; ++index)
+		if (own->runs[index].from <= from && own->runs[index].to >= to)
+			return TRUE;
+	return FALSE;
+}
+
+/* The text that a list of parts is about: the given range or all there is. */
+static HRESULT whole(context *owner, TfEditCookie cookie, ITfRange *target, LONG *from, LONG *to)
+{
+	const range *const part = range_of(owner, target);
+	if (target && !part)
+		return E_INVALIDARG;
+	if (!may_read(owner, cookie))
+		return TF_E_NOLOCK;
+	*from = part ? part->from : 0;
+	*to = part ? part->to : 0;
+	return part ? S_OK : context_end(owner, to);
+}
+
+static HRESULT WINAPI property_ranges(ITfProperty *iface, TfEditCookie cookie, IEnumTfRanges **out, ITfRange *target)
+{
+	property *const self = self_of(iface);
+	LONG from, to;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	HRESULT result = whole(self->owner, cookie, target, &from, &to);
+	if (FAILED(result))
+		return result;
+	refresh(self);
+	LONG *const places = ALLOC((self->count * 2 + 1) * sizeof *places);
+	ULONG count = 0;
+	if (!places)
+		return E_OUTOFMEMORY;
+	for (ULONG index = 0; index < self->count; ++index)
+		if (self->runs[index].to > from && self->runs[index].from < to) {
+			places[count++] = max(self->runs[index].from, from);
+			places[count++] = min(self->runs[index].to, to);
+		}
+	result = list_parts(self->owner, places, count, has_value, self, out);
+	FREE(places);
+	return result;
+}
