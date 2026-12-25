@@ -91,3 +91,101 @@ static HRESULT WINAPI data_name(ID3DXFileData *iface, char *name, SIZE_T *size)
 {
 	return give_name(((data_object *)iface)->own->name, name, size);
 }
+
+static HRESULT WINAPI data_id(ID3DXFileData *iface, GUID *out)
+{
+	const x_object *const own = ((data_object *)iface)->own;
+	if (!out)
+		return E_POINTER;
+	*out = own->has_id ? own->id : GUID_NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI data_lock(ID3DXFileData *iface, SIZE_T *size, const void **out)
+{
+	const x_object *const own = ((data_object *)iface)->own;
+	if (!size || !out)
+		return E_POINTER;
+	*size = own->size;
+	*out = own->data;
+	return S_OK;
+}
+
+static HRESULT WINAPI data_unlock(ID3DXFileData *iface)
+{
+	(void)iface;
+	return S_OK;
+}
+
+static HRESULT WINAPI data_type(ID3DXFileData *iface, GUID *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((data_object *)iface)->own->of->id;
+	return S_OK;
+}
+
+static BOOL WINAPI data_is_reference(ID3DXFileData *iface)
+{
+	return ((data_object *)iface)->via->is_reference;
+}
+
+static HRESULT WINAPI data_children(ID3DXFileData *iface, SIZE_T *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((data_object *)iface)->own->count;
+	return S_OK;
+}
+
+static HRESULT WINAPI data_child(ID3DXFileData *iface, SIZE_T index, ID3DXFileData **out)
+{
+	const data_object *const self = (data_object *)iface;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return index < self->own->count ? create_data(self->owner, self->own->children[index], out) : D3DXFERR_NOMOREOBJECTS;
+}
+
+static HRESULT create_data(ID3DXFileEnumObject *owner, x_object *via, ID3DXFileData **out)
+{
+	static ID3DXFileDataVtbl methods = {data_query, data_add, data_release, data_enum, data_name, data_id, data_lock, data_unlock, data_type,
+		data_is_reference, data_children, data_child};
+	if (!x_actual(via))
+		return D3DXFERR_BADDATAREFERENCE;
+	data_object *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (data_object){{&methods}, 1, via, x_actual(via), owner};
+	owner->lpVtbl->AddRef(owner);
+	*out = &self->ID3DXFileData_iface;
+	return S_OK;
+}
+
+/* ---- the objects of a file ---- */
+
+static void enum_free(enum_object *self)
+{
+	x_release(self->file);
+	self->owner->lpVtbl->Release(self->owner);
+	FREE(self);
+}
+
+COUNTED(enum_object, enum, ID3DXFileEnumObject)
+
+static HRESULT WINAPI enum_file(ID3DXFileEnumObject *iface, ID3DXFile **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((enum_object *)iface)->owner;
+	(*out)->lpVtbl->AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI enum_children(ID3DXFileEnumObject *iface, SIZE_T *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((enum_object *)iface)->file->top.count;
+	return S_OK;
+}
