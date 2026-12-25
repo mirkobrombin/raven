@@ -392,3 +392,56 @@ static void read_switches(const struct Arguments *arguments)
 			refuse(one);
 	}
 }
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	WCHAR *folder, *name;
+	start_tool();
+	read_arguments(&arguments);
+	if (!arguments.count || switch_is(arguments.items[0], L"/?")) {
+#ifdef RAVEN_CACLS
+		say(L"Displays or modifies access control lists (ACLs) of files\r\n\r\nCACLS filename [/T] [/E] [/C] [/G user:perm] [/R user [...]]\r\n"
+			L"               [/P user:perm [...]] [/D user [...]]\r\n");
+#else
+		say(L"ICACLS name [/grant[:r] Sid:perm[...]] [/deny Sid:perm [...]]\r\n   [/remove[:g|:d]] Sid[...]] [/inheritance:e|d|r] [/setowner user] [/reset]\r\n"
+			L"   [/T] [/C] [/L] [/Q]\r\n");
+#endif
+		ExitProcess(arguments.count ? 0 : ERROR_INVALID_PARAMETER);
+	}
+#ifdef RAVEN_CACLS
+	fresh = TRUE;
+	quiet = FALSE;
+#endif
+	read_switches(&arguments);
+	WCHAR *const whole = full_path(arguments.items[0]);
+	split_path(whole, &folder, &name);
+	if (wild(name)) {
+		if (!walk(folder, name, below)) {
+			put_error(whole, ERROR_FILE_NOT_FOUND);
+			++failed;
+		}
+	} else {
+		if (length(whole) > 3 && whole[length(whole) - 1] == L'\\')
+			whole[length(whole) - 1] = 0;
+		if (GetFileAttributesW(whole) == INVALID_FILE_ATTRIBUTES) {
+			const DWORD error = GetLastError();
+			put_error(whole, error);
+			ExitProcess(error);
+		}
+		handle(whole);
+		if (below && is_folder(whole))
+			walk(whole, L"*", TRUE);
+	}
+#ifndef RAVEN_CACLS
+	struct Text text = {0};
+	text_put(&text, L"Successfully processed ");
+	put_number(&text, handled, FALSE);
+	text_put(&text, L" files; Failed processing ");
+	put_number(&text, failed, FALSE);
+	text_put(&text, L" files\r\n");
+	say_text(&text);
+#endif
+	ExitProcess(failed ? ERROR_ACCESS_DENIED : 0);
+	return 0;
+}
