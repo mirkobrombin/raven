@@ -1505,6 +1505,7 @@
         "native/guest/raven-small/wkscli.def",
         "native/guest/raven-small/wlanapi.c",
         "native/guest/raven-small/wldp.c",
+        "native/guest/raven-small/wmi.def",
         "native/guest/raven-small/wofutil.c",
         "native/guest/raven-small/wtsapi32.c",
         "native/guest/raven-tools/expand.c",
