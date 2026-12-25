@@ -188,3 +188,96 @@ void __cdecl locale::_Tidy() {}
 locale::locale() : own_(_Init()) { own_->_Incref(); }
 
 static void refuse() { throw runtime_error(string("bad locale name")); }
+
+locale::locale(const char *name, int categories)
+{
+	_Init();
+	const _Locinfo from(categories, name);
+	if (from._Getname() == string("*"))
+		refuse();
+	own_ = new _Locimp;
+	own_->raven_make(from, categories, _Locimp::_Clocptr);
+}
+
+locale::locale(const locale &other, const char *name, int categories)
+{
+	const _Locinfo from(categories, name);
+	if (from._Getname() == string("*"))
+		refuse();
+	own_ = new _Locimp(*other.own_);
+	own_->raven_make(from, categories, other.own_);
+}
+
+locale::locale(const locale &other, const locale &one, int categories)
+{
+	const string name = one.name();
+	_Locinfo from(other.own_->categories & ~categories, other.name().c_str());
+	from._Addcats(categories, name.c_str());
+	own_ = new _Locimp(*other.own_);
+	if (name == string("*"))
+		own_->name = "*";
+	own_->raven_make(from, categories, other.own_);
+}
+
+locale::~locale() { release(own_); }
+
+locale &locale::operator=(const locale &other)
+{
+	if (own_ != other.own_) {
+		_Locimp *const before = own_;
+		own_ = other.own_;
+		own_->_Incref();
+		release(before);
+	}
+	return *this;
+}
+
+/* A locale with one part more has no name; one other locales have too is copied first. */
+locale &locale::_Addfac(facet *part, size_t place, size_t)
+{
+	_Locimp *const made = new _Locimp(*own_);
+	release(own_);
+	own_ = made;
+	own_->raven_add(part, place);
+	own_->categories = none;
+	own_->name = "*";
+	return *this;
+}
+
+const locale::facet *locale::_Getfacet(size_t place, bool) const
+{
+	const facet *const found = place < own_->count ? own_->facets[place] : nullptr;
+	if (found || !own_->transparent)
+		return found;
+	const _Locimp *const global = _Init();
+	return place < global->count ? global->facets[place] : nullptr;
+}
+
+bool locale::raven_same_name(const locale &other) const { return name() != string("*") && name() == other.name(); }
+
+bool locale::operator()(const string &one, const string &two) const
+{
+	const char *const first = one.c_str(), *const second = two.c_str();
+	return use_facet<std::collate<char>>(*this).compare(first, first + one.size(), second, second + two.size()) < 0;
+}
+
+const locale &__cdecl locale::classic()
+{
+	static _Locimp *kept;
+	_Init();
+	kept = _Locimp::_Clocptr;
+	return reinterpret_cast<const locale &>(kept);
+}
+
+locale __cdecl locale::global(const locale &next)
+{
+	const locale before;
+	_Lockit lock;
+	next.own_->_Incref();
+	release(_Locimp::_Global);
+	_Locimp::_Global = next.own_;
+	const string name = next.name();
+	if (name != string("*"))
+		setlocale(LC_ALL, name.c_str());
+	return before;
+}
