@@ -267,3 +267,71 @@ void place_children(const place *self, BOOL hidden, places *out)
 	}
 	IEnumShellItems_Release(walk);
 }
+
+place *place_child(const place *self, const WCHAR *name)
+{
+	WCHAR *path, *folder;
+	place *found = NULL;
+	if (!name || !*name)
+		return NULL;
+	if (self->archive) {
+		places all = {0};
+		int index;
+		archive_children(self->archive, self->inner, &all);
+		for (index = 0; index < all.count && !found; ++index) {
+			WCHAR *const own = place_name(all.all[index], FALSE);
+			if (own && !lstrcmpiW(own, name))
+				found = place_copy(all.all[index]);
+			release_memory(own);
+		}
+		places_free(&all);
+		return found;
+	}
+	if (!(folder = place_path(self)))
+		return NULL;
+	if ((path = joined(folder, L'\\', name)))
+		found = place_named(path);
+	release_memory(path);
+	release_memory(folder);
+	return found;
+}
+
+/* ---- what is known of it ---- */
+
+DWORD place_attributes(const place *self)
+{
+	SFGAOF attributes = 0;
+	if (!self->item)
+		return SFGAO_CANCOPY | (self->folder ? SFGAO_FOLDER | SFGAO_BROWSABLE : SFGAO_STREAM);
+	IShellItem_GetAttributes(self->item, SFGAO_FOLDER | SFGAO_LINK | SFGAO_FILESYSTEM | SFGAO_BROWSABLE | SFGAO_HIDDEN, &attributes);
+	return attributes;
+}
+
+BOOL place_details(const place *self, WIN32_FILE_ATTRIBUTE_DATA *out)
+{
+	WCHAR *path;
+	BOOL known;
+	ZeroMemory(out, sizeof *out);
+	if (!self->item) {
+		/* The date an entry has in the archive is that of the archive to who only lists it. */
+		known = GetFileAttributesExW(self->archive, GetFileExInfoStandard, out);
+		out->dwFileAttributes = self->folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+		out->nFileSizeHigh = (DWORD)(self->size >> 32);
+		out->nFileSizeLow = (DWORD)self->size;
+		return known;
+	}
+	path = place_path(self);
+	known = path && GetFileAttributesExW(path, GetFileExInfoStandard, out);
+	release_memory(path);
+	return known;
+}
+
+void place_kind(const place *self, WCHAR *out, UINT capacity)
+{
+	SHFILEINFOW info = {0};
+	WCHAR *const path = place_path(self);
+	if (path)
+		SHGetFileInfoW(path, self->folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL, &info, sizeof info, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES);
+	release_memory(path);
+	lstrcpynW(out, info.szTypeName, (int)capacity);
+}
