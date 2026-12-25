@@ -395,6 +395,56 @@ raven_prelude_window_outer:
 	.long 0
 raven_prelude_window_outer_end:
 
+	/* The rest of GetLocaleInfoEx and GetLocaleInfoW once the locale asked about is the user's, with its table in r11. */
+	.macro locale_answer slow
+	mov eax, edx
+	and eax, 0x5fffffff
+	cmp eax, 0x80
+	jb .Llocale_entry\@
+	sub eax, 0x1000
+	cmp eax, 0x10
+	jae \slow
+	add eax, 0x80
+.Llocale_entry\@:
+	movzx r10d, word ptr [r11 + rax * 8]
+	cmp r10d, 0xffff
+	je \slow
+	test edx, 0x20000000
+	jne .Llocale_number\@
+	movzx eax, word ptr [r11 + rax * 8 + 0x2]
+	inc eax
+	test r9d, r9d
+	je .Llocale_done\@
+	js \slow
+	cmp r9d, eax
+	jb \slow
+	test r8, r8
+	je \slow
+	lea r10, [r11 + r10 * 2 + 0x480]
+	mov ecx, eax
+.Llocale_copy\@:
+	mov dx, word ptr [r10]
+	mov word ptr [r8], dx
+	add r10, 0x2
+	add r8, 0x2
+	dec ecx
+	jne .Llocale_copy\@
+.Llocale_done\@:
+	ret
+.Llocale_number\@:
+	cmp r9d, 0x2
+	jl \slow
+	test r8, r8
+	je \slow
+	mov eax, dword ptr [r11 + rax * 8 + 0x4]
+	cmp eax, 0xffffffff
+	je \slow
+	mov dword ptr [r8], eax
+	mov eax, 0x2
+	ret
+	.endm
+
+	/* No name, or the user's own as Windows writes it, which is the first text of the table. */
 	.global raven_prelude_locale, raven_prelude_locale_end
 raven_prelude_locale:
 	mov r10, qword ptr [rip + 0]
@@ -403,21 +453,13 @@ raven_prelude_locale:
 	mov r11, qword ptr [r10 + 0x708]
 	test r11, r11
 	je .Llocale_slow
-	mov eax, edx
-	and eax, 0x5fffffff
-	cmp eax, 0x80
-	jb .Llocale_3d
-	sub eax, 0x1000
-	cmp eax, 0x10
-	jae .Llocale_slow
-	add eax, 0x80
-.Llocale_3d:
-	movzx r10d, word ptr [r11 + rax * 8]
-	cmp r10d, 0xffff
-	je .Llocale_slow
-	test edx, 0x20000000
-	jne .Llocale_8b
-	movzx eax, word ptr [r11 + rax * 8 + 0x2]
+	test rcx, rcx
+	je .Llocale_known
+	xor eax, eax
+.Llocale_name:
+	movzx r10d, word ptr [r11 + rax * 2 + 0x480]
+	cmp r10w, word ptr [rcx + rax * 2]
+	jne .Llocale_slow
 	inc eax
 	test r9d, r9d
 	je .Llocale_8a
