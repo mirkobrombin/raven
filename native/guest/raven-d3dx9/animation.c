@@ -176,3 +176,86 @@ static track *track_of(ID3DXAnimationController *iface, UINT index)
 {
 	return index < SELF(iface)->most_tracks ? &SELF(iface)->tracks[index] : NULL;
 }
+
+static void find_next(track *own, double position, DWORD flags)
+{
+	own->has_next = own->set && SUCCEEDED(own->set->lpVtbl->GetCallback(own->set, position, flags, &own->next, &own->data));
+}
+
+static HRESULT WINAPI controller_set_track_set(ID3DXAnimationController *iface, UINT index, ID3DXAnimationSet *set)
+{
+	controller *const self = SELF(iface);
+	track *const own = track_of(iface, index);
+	if (!own || (set && place_of(self, set) == self->set_count))
+		return D3DERR_INVALIDCALL;
+	/* The controller holds the sets, so the track need not. */
+	own->set = set;
+	own->matches_known = FALSE;
+	find_next(own, own->desc.Position, 0);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_get_track_set(ID3DXAnimationController *iface, UINT index, ID3DXAnimationSet **out)
+{
+	const track *const own = track_of(iface, index);
+	return !own || !out ? D3DERR_INVALIDCALL : give_set(own->set, out);
+}
+
+#define SETTER(name, type, field) \
+	static HRESULT WINAPI controller_set_##name(ID3DXAnimationController *iface, UINT index, type value) \
+	{ \
+		track *const own = track_of(iface, index); \
+		if (!own) \
+			return D3DERR_INVALIDCALL; \
+		own->desc.field = value; \
+		return D3D_OK; \
+	}
+
+SETTER(priority, D3DXPRIORITY_TYPE, Priority)
+SETTER(speed, float, Speed)
+SETTER(weight, float, Weight)
+SETTER(enable, BOOL, Enable)
+
+static HRESULT WINAPI controller_set_position(ID3DXAnimationController *iface, UINT index, double position)
+{
+	track *const own = track_of(iface, index);
+	if (!own)
+		return D3DERR_INVALIDCALL;
+	own->desc.Position = position;
+	find_next(own, position, 0);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_set_desc(ID3DXAnimationController *iface, UINT index, D3DXTRACK_DESC *desc)
+{
+	track *const own = track_of(iface, index);
+	if (!own || !desc)
+		return D3DERR_INVALIDCALL;
+	own->desc = *desc;
+	find_next(own, desc->Position, 0);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_get_desc(ID3DXAnimationController *iface, UINT index, D3DXTRACK_DESC *desc)
+{
+	const track *const own = track_of(iface, index);
+	if (!own || !desc)
+		return D3DERR_INVALIDCALL;
+	*desc = own->desc;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI controller_set_blend(ID3DXAnimationController *iface, float blend)
+{
+	SELF(iface)->blend = blend;
+	return D3D_OK;
+}
+
+/* ---- events ---- */
+
+static event *event_of(ID3DXAnimationController *iface, D3DXEVENTHANDLE handle)
+{
+	controller *const self = SELF(iface);
+	const UINT index = (handle & 0xffff) - 1;
+	return handle && index < self->most_events && self->events[index].handle == handle ? &self->events[index] : NULL;
+}
