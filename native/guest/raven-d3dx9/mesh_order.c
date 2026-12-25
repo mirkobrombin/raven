@@ -150,3 +150,85 @@ typedef struct {
 	DWORD *indices, *lengths;
 	DWORD count, strips;
 } strip_list;
+
+/* Strips of the faces of a subset: each goes on while a neighbour shares its last edge and turns the right way. */
+static HRESULT make_strips(ID3DXBaseMesh *of, DWORD attribute, strip_list *out)
+{
+	ID3DXMesh *owner = NULL;
+	DWORD *attributes = NULL;
+	memset(out, 0, sizeof *out);
+	const DWORD faces = of->lpVtbl->GetNumFaces(of), vertices = of->lpVtbl->GetNumVertices(of);
+	DWORD *const indices = read_indices(of), *const adjacency = ALLOC(faces * 3 * sizeof *adjacency);
+	BYTE *const done = ALLOC(faces);
+	out->indices = ALLOC(faces * 3 * sizeof *out->indices);
+	out->lengths = ALLOC(faces * sizeof *out->lengths);
+	HRESULT result = indices && adjacency && done && out->indices && out->lengths ? join_faces(indices, faces, vertices, NULL, adjacency) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && SUCCEEDED(result = of->lpVtbl->QueryInterface(of, &IID_ID3DXMesh, (void **)&owner)))
+		result = owner->lpVtbl->LockAttributeBuffer(owner, D3DLOCK_READONLY, &attributes);
+	for (DWORD first = 0; SUCCEEDED(result) && first < faces; ++first) {
+		if (done[first] || attributes[first] != attribute)
+			continue;
+		DWORD face = first, length = 1;
+		UINT corner = 0;
+		/* The strip leaves by the edge from the second corner to the third: turn the first face so that it has a neighbour there. */
+		for (UINT turn = 0; turn < 3; ++turn) {
+			const DWORD next = adjacency[first * 3 + (turn + 1) % 3];
+			if (next < faces && !done[next] && attributes[next] == attribute) {
+				corner = turn;
+				break;
+			}
+		}
+		DWORD *strip = out->indices + out->count;
+		for (UINT part = 0; part < 3; ++part)
+			*strip++ = indices[first * 3 + (corner + part) % 3];
+		done[first] = 1;
+		for (UINT edge = (corner + 1) % 3;; ++length) {
+			const DWORD next = adjacency[face * 3 + edge];
+			if (next >= faces || done[next] || attributes[next] != attribute)
+				break;
+			UINT back = 0;
+			while (back < 3 && adjacency[next * 3 + back] != face)
+				++back;
+			if (back == 3)
+				break;
+			const DWORD fresh = indices[next * 3 + (back + 2) % 3];
+			done[next] = 1;
+			/* The faces of a strip turn one way and the other: the next edge is the one that has the last two corners. */
+			edge = length % 2 ? (back + 2) % 3 : (back + 1) % 3;
+			*strip++ = fresh;
+			face = next;
+		}
+		out->lengths[out->strips++] = length;
+		out->count += length + 2;
+	}
+	if (attributes)
+		owner->lpVtbl->UnlockAttributeBuffer(owner);
+	if (owner)
+		owner->lpVtbl->Release(owner);
+	FREE(indices);
+	FREE(adjacency);
+	FREE(done);
+	return result;
+}
+
+static HRESULT strip_buffer(ID3DXBaseMesh *of, const DWORD *indices, DWORD count, DWORD options, IDirect3DIndexBuffer9 **out)
+{
+	IDirect3DDevice9 *device;
+	void *data;
+	const BOOL wide = (of->lpVtbl->GetOptions(of) & D3DXMESH_32BIT) != 0;
+	HRESULT result = of->lpVtbl->GetDevice(of, &device);
+	if (FAILED(result))
+		return result;
+	result = IDirect3DDevice9_CreateIndexBuffer(device, MAX(count, 1) * (wide ? 4 : 2), options & D3DXMESH_IB_WRITEONLY ? D3DUSAGE_WRITEONLY : 0,
+		wide ? D3DFMT_INDEX32 : D3DFMT_INDEX16, options & D3DXMESH_IB_SYSTEMMEM ? D3DPOOL_SYSTEMMEM : options & D3DXMESH_IB_MANAGED ? D3DPOOL_MANAGED :
+		D3DPOOL_DEFAULT, out, NULL);
+	IDirect3DDevice9_Release(device);
+	if (FAILED(result) || FAILED(result = IDirect3DIndexBuffer9_Lock(*out, 0, 0, &data, 0)))
+		return result;
+	for (DWORD index = 0; index < count; ++index)
+		if (wide)
+			((DWORD *)data)[index] = indices[index];
+		else
+			((WORD *)data)[index] = (WORD)indices[index];
+	return IDirect3DIndexBuffer9_Unlock(*out);
+}
