@@ -1,13 +1,9 @@
-#include "device_tree.h"
+#include "device_nodes.h"
 #include "kernel_context.h"
 #include "text.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
-#include <map>
-#include <memory>
-#include <mutex>
 #include <optional>
 
 // cfgmgr32.dll over the host's devices.
@@ -15,11 +11,6 @@
 namespace raven {
 
 namespace {
-
-enum Answer : uint32_t {
-	success = 0, invalid_pointer = 3, invalid_flag = 4, no_such_node = 0xd, buffer_small = 0x1a, invalid_identifier = 0x1e, failure = 0x13, no_such_value = 0x25,
-	no_such_interface = 0x37,
-};
 
 constexpr Guid device_group{0x4e, 0x25, 0x5c, 0xa4, 0x1c, 0xdf, 0xfd, 0x4e, 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0};
 constexpr Guid relation_group{0xc5, 0xa6, 0x40, 0x43, 0xfa, 0x93, 0x06, 0x47, 0x97, 0x2c, 0x7b, 0x64, 0x80, 0x08, 0xa5, 0xa7};
@@ -68,56 +59,6 @@ DeviceValue texts_value(const std::vector<std::u16string> &list)
 }
 
 DeviceValue guid_value(const Guid &guid) { return {identifier, {guid.begin(), guid.end()}}; }
-
-std::u16string lowered(std::u16string_view name)
-{
-	std::u16string lower(name);
-	for (auto &letter : lower)
-		if (letter >= u'A' && letter <= u'Z')
-			letter = char16_t(letter + 32);
-	return lower;
-}
-
-// The devices of this moment. A device keeps its number, which programs hold on to, while the process lasts.
-class DeviceNodes {
-public:
-	std::shared_ptr<const std::vector<HostDevice>> devices()
-	{
-		const std::lock_guard hold(guard);
-		return read();
-	}
-	uint32_t number_of(std::u16string_view instance)
-	{
-		const std::lock_guard hold(guard);
-		return number(instance);
-	}
-	const HostDevice *find(const std::vector<HostDevice> &tree, uint32_t node)
-	{
-		const std::lock_guard hold(guard);
-		const auto found = std::find_if(tree.begin(), tree.end(), [&](const auto &device) { return number(device.instance) == node; });
-		return found == tree.end() ? nullptr : &*found;
-	}
-
-private:
-	uint32_t number(std::u16string_view instance)
-	{
-		return numbers.try_emplace(lowered(instance), uint32_t(numbers.size() + 1)).first->second;
-	}
-	// Hardware is looked at again when a second has passed, for controllers plugged in while the program runs.
-	std::shared_ptr<const std::vector<HostDevice>> read()
-	{
-		const auto now = std::chrono::steady_clock::now();
-		if (!current || now - taken > std::chrono::seconds(1)) {
-			current = std::make_shared<const std::vector<HostDevice>>(read_device_tree());
-			taken = now;
-		}
-		return current;
-	}
-	std::mutex guard;
-	std::map<std::u16string, uint32_t> numbers;
-	std::shared_ptr<const std::vector<HostDevice>> current;
-	std::chrono::steady_clock::time_point taken;
-};
 
 // A property of the group all devices have, by the number it has there.
 std::optional<DeviceValue> common_property(const HostDevice &device, uint32_t property)
@@ -190,14 +131,6 @@ std::vector<std::pair<Guid, uint32_t>> property_keys(const std::vector<HostDevic
 			if (device_property(tree, device, group, property))
 				keys.emplace_back(group, property);
 	return keys;
-}
-
-Guid guid_at(ApiCall &call, uint64_t address)
-{
-	Guid guid;
-	const auto bytes = call.read(address, guid.size());
-	std::copy(bytes.begin(), bytes.end(), guid.begin());
-	return guid;
 }
 
 // Gives a value to a buffer whose size is behind a pointer, in bytes.
