@@ -94,3 +94,101 @@ static void keep_name(reader *r, const char *name)
 	if (r->name_count < KEPT)
 		r->names[r->name_count++] = name;
 }
+
+/* A keyword of the compiler's own, with or without its underscores. */
+static const char *keyword(const reader *r, const char *word)
+{
+	return r->flags & UNDECORATE_NO_KEYWORDS ? "" : r->flags & UNDECORATE_NO_UNDERSCORES ? word + 2 : word;
+}
+
+static const char *decimal(reader *r, unsigned long long value, int negative)
+{
+	char digits[24];
+	int at = sizeof digits;
+	digits[--at] = 0;
+	do
+		digits[--at] = (char)('0' + value % 10);
+	while (value /= 10);
+	if (negative)
+		digits[--at] = '-';
+	return JOIN(r, digits + at);
+}
+
+/* A digit is a number from 1 to 10; larger ones are written with the letters A to P for hexadecimal digits, up to an @. */
+static unsigned long long read_number(reader *r, int *negative)
+{
+	unsigned long long value = 0;
+	*negative = take(r, '?');
+	if (*r->at >= '0' && *r->at <= '9')
+		return (unsigned long long)(*r->at++ - '0') + 1;
+	for (; *r->at >= 'A' && *r->at <= 'P'; ++r->at)
+		value = value * 16 + (unsigned long long)(*r->at - 'A');
+	if (!take(r, '@'))
+		fail(r);
+	return value;
+}
+
+static const char *read_number_text(reader *r)
+{
+	int negative;
+	const unsigned long long value = read_number(r, &negative);
+	return decimal(r, value, negative);
+}
+
+static const char *read_identifier(reader *r)
+{
+	char *const start = r->room;
+	if (!*r->at || *r->at == '@')
+		return fail(r);
+	while (*r->at && *r->at != '@') {
+		if (r->room + 1 >= r->end)
+			return fail(r);
+		*r->room++ = *r->at++;
+	}
+	if (!take(r, '@') || r->room >= r->end)
+		return fail(r);
+	*r->room++ = 0;
+	return start;
+}
+
+static const char *read_template_arguments(reader *r)
+{
+	const char *text = "";
+	int first = 1;
+	while (!r->failed && !take(r, '@')) {
+		const char *one;
+		if (!*r->at)
+			return fail(r);
+		if (take_text(r, "$$$V") || take_text(r, "$$V") || take_text(r, "$$Z") || take_text(r, "$S"))
+			continue;
+		if (take_text(r, "$0"))
+			one = read_number_text(r);
+		else if (take_text(r, "$1"))
+			one = *r->at == '@' ? (++r->at, "0") : JOIN(r, "&", read_symbol(r));
+		else if (take_text(r, "$E"))
+			one = read_symbol(r);
+		else if (take_text(r, "$D"))
+			one = JOIN(r, "`template-parameter", read_number_text(r), "'");
+		else if (take_text(r, "$Q"))
+			one = JOIN(r, "`non-type-template-parameter", read_number_text(r), "'");
+		else if (r->at[0] == '$' && (r->at[1] == 'F' || r->at[1] == 'G')) {
+			const int count = r->at[1] == 'F' ? 2 : 3;
+			r->at += 2;
+			one = JOIN(r, "{", read_number_text(r));
+			for (int i = 1; i < count; ++i)
+				one = JOIN(r, one, ",", read_number_text(r));
+			one = JOIN(r, one, "}");
+		} else if (r->at[0] == '$' && r->at[1] >= 'H' && r->at[1] <= 'J') {
+			const int count = r->at[1] - 'H' + 1;
+			r->at += 2;
+			one = JOIN(r, "{", read_symbol(r));
+			for (int i = 0; i < count; ++i)
+				one = JOIN(r, one, ",", read_number_text(r));
+			one = JOIN(r, one, "}");
+		} else
+			one = read_type(r, "");
+		text = first ? one : JOIN(r, text, ",", one);
+		first = 0;
+	}
+	return text;
+}
