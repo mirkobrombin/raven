@@ -135,3 +135,98 @@ static volatile LONG objects;
 static object *object_at(void *self, int face) { return (object *)((const void **)self - face); }
 
 /* ---- the object itself, and the program's own around it ---- */
+
+static HRESULT WINAPI itself_query(void *self, REFIID iid, void **out)
+{
+	object *const mine = object_at(self, ITSELF);
+	static const struct {
+		const GUID *id;
+		int face;
+	} known[] = {{&IID_IUnknown, ITSELF}, {&IID_IMediaObject, WHOLE_OBJECT}, {&IID_IMediaObjectInPlace, IN_PLACE}, {&parameters_face, VALUES},
+		{&parameter_info_face, INFO}, {&IID_IPersist, KEPT}, {&IID_IPersistStream, KEPT}, {&IID_ISpecifyPropertyPages, PAGES}};
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	for (DWORD each = 0; each < ARRAYSIZE(known); ++each)
+		if (IsEqualGUID(iid, known[each].id))
+			*out = &mine->faces[known[each].face];
+	if (IsEqualGUID(iid, mine->about->face))
+		*out = &mine->faces[SETTINGS];
+	if (!*out)
+		return E_NOINTERFACE;
+	IUnknown_AddRef((IUnknown *)*out);
+	return S_OK;
+}
+static ULONG WINAPI itself_reference(void *self) { return InterlockedIncrement(&object_at(self, ITSELF)->references); }
+
+static void drop_buffer(object *self)
+{
+	if (self->given)
+		IMediaBuffer_Release(self->given);
+	self->given = NULL;
+	self->read = 0;
+}
+
+static ULONG WINAPI itself_release(void *self)
+{
+	object *const mine = object_at(self, ITSELF);
+	const ULONG left = InterlockedDecrement(&mine->references);
+	if (!left) {
+		drop_buffer(mine);
+		effect_stop(&mine->sound);
+		DeleteCriticalSection(&mine->lock);
+		HeapFree(GetProcessHeap(), 0, mine);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+#define THROUGH_OUTER(name, face) \
+	static HRESULT WINAPI name##_query(void *self, REFIID iid, void **out) { return IUnknown_QueryInterface(object_at(self, face)->outer, iid, out); } \
+	static ULONG WINAPI name##_reference(void *self) { return IUnknown_AddRef(object_at(self, face)->outer); } \
+	static ULONG WINAPI name##_release(void *self) { return IUnknown_Release(object_at(self, face)->outer); }
+
+THROUGH_OUTER(object, WHOLE_OBJECT)
+THROUGH_OUTER(place, IN_PLACE)
+THROUGH_OUTER(values, VALUES)
+THROUGH_OUTER(info, INFO)
+THROUGH_OUTER(settings, SETTINGS)
+THROUGH_OUTER(kept, KEPT)
+THROUGH_OUTER(pages, PAGES)
+
+/* ---- parameters ---- */
+
+static float value_of(const object *self, const parameter *each)
+{
+	return each->type == REAL ? self->values[each->place].real : (float)self->values[each->place].whole;
+}
+
+static BOOL value_allowed(const parameter *each, float value) { return value >= each->least && value <= each->most; }
+
+static void apply(object *self)
+{
+	for (DWORD each = 0; each < self->about->count; ++each)
+		self->sound.values[self->about->parameters[each].place] = value_of(self, &self->about->parameters[each]);
+	if (self->ready)
+		effect_apply(&self->sound);
+}
+
+static HRESULT WINAPI settings_set(void *self, const void *values)
+{
+	object *const mine = object_at(self, SETTINGS);
+	if (!values)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	object asked = {.about = mine->about};
+	memcpy(asked.values, values, mine->about->count * 4);
+	HRESULT status = S_OK;
+	for (DWORD each = 0; each < mine->about->count; ++each)
+		if (!value_allowed(&mine->about->parameters[each], value_of(&asked, &mine->about->parameters[each])))
+			status = E_INVALIDARG;
+	if (status == S_OK) {
+		memcpy(mine->values, asked.values, sizeof mine->values);
+		apply(mine);
+	}
+	LeaveCriticalSection(&mine->lock);
+	return status;
+}
