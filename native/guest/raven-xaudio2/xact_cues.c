@@ -755,3 +755,97 @@ static HRESULT WINAPI cue_state(xact_cue_face *face, DWORD *out)
 	END;
 	return S_OK;
 }
+
+static HRESULT WINAPI cue_destroy(xact_cue_face *face)
+{
+	BEGIN;
+	destroy_cue(self);
+	END;
+	return S_OK;
+}
+
+static HRESULT WINAPI cue_matrix(xact_cue_face *face, UINT32 from, UINT32 to, const float *matrix)
+{
+	if (!matrix)
+		return E_INVALIDARG;
+	if (!from || from > 8)
+		return E_FAIL;
+	BEGIN;
+	HRESULT status = to == engine->mastering->channels ? S_OK : E_INVALIDARG;
+	float *const copy = SUCCEEDED(status) ? HeapAlloc(GetProcessHeap(), 0, from * to * sizeof *copy) : NULL;
+	if (SUCCEEDED(status) && !copy)
+		status = E_OUTOFMEMORY;
+	if (copy) {
+		memcpy(copy, matrix, from * to * sizeof *copy);
+		HeapFree(GetProcessHeap(), 0, self->matrix);
+		self->matrix = copy;
+		self->matrix_from = from;
+		self->matrix_to = to;
+		for (xact_wave *each = engine->waves; each; each = each->next)
+			if (each->cue == self)
+				set_wave_matrix(each, from, to, copy);
+	}
+	END;
+	return status;
+}
+
+static WORD WINAPI cue_variable_index(xact_cue_face *face, const char *name)
+{
+	const settings *const project = &cue_of(face)->bank->engine->settings;
+	for (UINT32 at = 0; name && at < project->variable_count; ++at)
+		if (project->variables[at].flags & VARIABLE_PUBLIC && project->variables[at].flags & VARIABLE_OF_CUE && named(project->variables + at, name))
+			return (WORD)at;
+	return XACT_NONE;
+}
+
+static BOOL has_variable(const xact_engine *engine, UINT32 index, BOOL writes)
+{
+	const settings *const project = &engine->settings;
+	if (index >= project->variable_count)
+		return FALSE;
+	const UINT32 flags = project->variables[index].flags;
+	return flags & VARIABLE_PUBLIC && flags & VARIABLE_OF_CUE && !(writes && flags & VARIABLE_READ_ONLY);
+}
+
+static HRESULT WINAPI cue_set_variable(xact_cue_face *face, WORD index, float value)
+{
+	BEGIN;
+	const BOOL right = has_variable(engine, index, TRUE);
+	if (right) {
+		const variable *const of = engine->settings.variables + index;
+		self->variables[index] = max(of->low, min(of->high, value));
+		tell(engine, &(xact_notice){.type = NOTICE_LOCAL_VARIABLE, .variable = {self->index, &self->bank->face, &self->face, index, self->variables[index], TRUE}});
+	}
+	END;
+	return right ? S_OK : XACT_INVALID_VARIABLE;
+}
+
+static HRESULT WINAPI cue_get_variable(xact_cue_face *face, WORD index, float *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	BEGIN;
+	const BOOL right = has_variable(engine, index, FALSE);
+	if (right)
+		*out = value_of(self, index);
+	END;
+	return right ? S_OK : XACT_INVALID_VARIABLE;
+}
+
+static HRESULT WINAPI cue_pause(xact_cue_face *face, BOOL pause)
+{
+	BEGIN;
+	pause_cue(self, pause);
+	END;
+	return S_OK;
+}
+
+static void tell_properties(const cue_data *of, xact_cue_properties *out)
+{
+	lstrcpynA(out->name, of->name ? of->name : "", sizeof out->name);
+	out->interactive = of->interactive;
+	out->variable = of->variable;
+	out->variations = of->count;
+	out->limit = of->limit;
+	out->instances = of->instances;
+}
