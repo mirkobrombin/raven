@@ -229,3 +229,87 @@ static HRESULT read_header(chm *self)
 	status = read_directory(self, at, size);
 	return SUCCEEDED(status) ? find_packed(self) : status;
 }
+
+HRESULT chm_open(const WCHAR *path, ILockBytes *bytes, chm **out)
+{
+	chm *const self = allocate(sizeof *self);
+	HRESULT status;
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	self->file = INVALID_HANDLE_VALUE;
+	if ((self->bytes = bytes)) {
+		ILockBytes_AddRef(bytes);
+	} else {
+		self->file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (self->file == INVALID_HANDLE_VALUE) {
+			const DWORD problem = GetLastError();
+			chm_drop(self);
+			return problem == ERROR_ACCESS_DENIED || problem == ERROR_SHARING_VIOLATION ? STG_E_ACCESSDENIED : STG_E_FILENOTFOUND;
+		}
+		GetFileTime(self->file, NULL, NULL, &self->time);
+	}
+	if (FAILED(status = read_header(self)))
+		chm_drop(self);
+	else
+		*out = self;
+	return status;
+}
+
+BOOL chm_is_one(const WCHAR *path, ILockBytes *bytes)
+{
+	const HANDLE file = bytes ? INVALID_HANDLE_VALUE : CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	BYTE first[4];
+	const BOOL one = (bytes || file != INVALID_HANDLE_VALUE) && read_at(file, bytes, 0, first, sizeof first) && get_32(first) == 0x46535449;
+	if (file != INVALID_HANDLE_VALUE)
+		CloseHandle(file);
+	return one;
+}
+
+void chm_add(chm *self) { InterlockedIncrement(&self->references); }
+
+void chm_drop(chm *self)
+{
+	int index;
+	if (!self || InterlockedDecrement(&self->references))
+		return;
+	for (index = 0; index < self->count; ++index)
+		release_memory(self->entries[index].name);
+	release_memory(self->entries);
+	release_memory(self->frames);
+	lzx_destroy(self->decoder, give, NULL);
+	if (self->file != INVALID_HANDLE_VALUE)
+		CloseHandle(self->file);
+	if (self->bytes)
+		ILockBytes_Release(self->bytes);
+	DeleteCriticalSection(&self->lock);
+	release_memory(self);
+}
+
+/* The first entry that does not come before the name. */
+static int lower_bound(const chm *self, const WCHAR *name)
+{
+	int low = 0, high = self->count;
+	while (low < high) {
+		const int middle = (low + high) / 2;
+		if (compare_names(self->entries[middle].name, name) < 0)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return low;
+}
+
+const entry *chm_find(chm *self, const WCHAR *name)
+{
+	const int at = lower_bound(self, name);
+	return at < self->count && !compare_names(self->entries[at].name, name) ? self->entries + at : NULL;
+}
+
+int chm_first(chm *self, const WCHAR *prefix) { return lower_bound(self, prefix); }
+
+const entry *chm_entry(chm *self, int index) { return index >= 0 && index < self->count ? self->entries + index : NULL; }
+
+const FILETIME *chm_time(const chm *self) { return &self->time; }
