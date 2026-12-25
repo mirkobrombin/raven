@@ -105,6 +105,7 @@ typedef struct procedure {
 	UINT param_count;
 	block body;
 	BOOL is_default, is_private;
+	LONG id;
 } procedure;
 
 /* A class: its fields and its procedures, Class_Initialize and Class_Terminate among them. */
@@ -151,6 +152,8 @@ typedef struct variable {
 	WCHAR *name;
 	VARIANT value;
 	BOOL constant, is_private;
+	/* What IDispatch calls one of the whole script by. */
+	LONG id;
 	struct variable *next;
 } variable;
 
@@ -194,6 +197,8 @@ struct engine {
 	UINT pending_count;
 	script_code **kept;
 	UINT kept_count;
+	/* Procedures and variables share one count of numbers, given as they come. */
+	LONG last_id;
 	variable *globals;
 	procedure **procedures;
 	UINT procedure_count;
@@ -211,11 +216,19 @@ struct engine {
 	ULONG random_seed;
 	/* What SetLocale was last given, or the user's own. */
 	LCID locale;
+	/* Set by another thread to end what runs; no script can catch it. The error is what the host gave, or an abort nothing is told of. */
+	LONG interrupted;
+	BOOL interruption_told;
+	script_failure interruption;
 };
 
 void vbs_failure_clear(script_failure *failure);
 /* Tells the site of an error nothing caught; returns the HRESULT the caller hands back. */
-HRESULT vbs_report(engine *en, const script_failure *failure);
+HRESULT vbs_report(engine *en, const script_failure *failure, BOOL of_text);
+/* Raises what the script is being interrupted with. */
+BOOL vbs_interrupt(engine *en, script_failure *failure);
+/* The end of a call into the engine: an interruption lasts until the outermost one. */
+void vbs_leave(engine *en);
 void vbs_add_code(engine *en, script_code *code);
 /* A named item's object, asked of the site the first time it is used; NULL when the site has none. */
 IDispatch *vbs_item_object(engine *en, UINT index);

@@ -49,6 +49,14 @@ BOOL vbs_raise(script_failure *failure, LONG number, const WCHAR *description)
 	return FALSE;
 }
 
+/* An error that says which name of the script it is about. */
+static BOOL raise_about(script_failure *failure, LONG number, const WCHAR *name)
+{
+	WCHAR text[260];
+	wsprintfW(text, L"%s: '%.150s'", vbs_error_text(number), name);
+	return vbs_raise(failure, number, text);
+}
+
 void vbs_failure_clear(script_failure *failure)
 {
 	SysFreeString(failure->description);
@@ -120,6 +128,14 @@ static variable *add_to(variable **list, const WCHAR *name)
 	VariantInit(&v->value);
 	v->next = *list;
 	*list = v;
+	return v;
+}
+
+/* A variable of the whole script, which programs find by a number that stays its own. */
+static variable *add_global(engine *en, const WCHAR *name)
+{
+	variable *const v = add_to(&en->globals, name);
+	v->id = ++en->last_id;
 	return v;
 }
 
@@ -465,7 +481,7 @@ static VARIANT *find_variable(frame *f, const WCHAR *name)
 static VARIANT *declare_here(frame *f, const WCHAR *name)
 {
 	if (f->global)
-		return &add_to(&f->en->globals, name)->value;
+		return &add_global(f->en, name)->value;
 	return &add_to(&f->locals, name)->value;
 }
 
@@ -615,7 +631,7 @@ static BOOL resolve(frame *f, const WCHAR *name, expr **arg_exprs, UINT arg_coun
 			wsprintfW(text, L"Type mismatch: '%.150s'", name);
 			fine = vbs_raise(f->failure, VBS_E_TYPE_MISMATCH, text);
 		} else {
-			fine = !en->explicit_names || vbs_raise(f->failure, VBS_E_UNDEFINED, NULL);
+			fine = !en->explicit_names || raise_about(f->failure, VBS_E_UNDEFINED, name);
 		}
 	}
 	free_arguments(args, arg_count);
@@ -646,7 +662,7 @@ static BOOL object_of(frame *f, expr *e, IDispatch **out)
 	}
 	if (V_VT(at) != VT_DISPATCH || !V_DISPATCH(at)) {
 		VariantClear(&v);
-		return vbs_raise(f->failure, VBS_E_OBJECT_REQUIRED, NULL);
+		return e->kind == E_NAME ? raise_about(f->failure, VBS_E_OBJECT_REQUIRED, e->name) : vbs_raise(f->failure, VBS_E_OBJECT_REQUIRED, NULL);
 	}
 	*out = V_DISPATCH(at);
 	return TRUE;
@@ -948,7 +964,7 @@ static BOOL assign(frame *f, expr *target, VARIANT *value, BOOL set)
 			}
 			if (f->en->explicit_names) {
 				VariantClear(value);
-				return vbs_raise(f->failure, VBS_E_UNDEFINED, NULL);
+				return raise_about(f->failure, VBS_E_UNDEFINED, target->name);
 			}
 			place = declare_here(f, target->name);
 		}
@@ -1056,7 +1072,7 @@ static BOOL declare(frame *f, stmt *s)
 			variable *existing = find_in(f->en->globals, s->names[i]);
 			if (existing && !s->arrays[i])
 				continue;
-			place = existing ? slot(existing) : &add_to(&f->en->globals, s->names[i])->value;
+			place = existing ? slot(existing) : &add_global(f->en, s->names[i])->value;
 		} else {
 			if (find_in(f->locals, s->names[i]))
 				return vbs_raise(f->failure, VBS_E_NAME_REDEFINED, NULL);
@@ -1095,7 +1111,7 @@ static BOOL redim(frame *f, stmt *s)
 		VARIANT *place = find_variable(f, s->names[i]);
 		if (!place) {
 			if (f->en->explicit_names)
-				return vbs_raise(f->failure, VBS_E_UNDEFINED, NULL);
+				return raise_about(f->failure, VBS_E_UNDEFINED, s->names[i]);
 			place = declare_here(f, s->names[i]);
 		}
 		SAFEARRAY *old = array_of(place);
@@ -1129,7 +1145,7 @@ static BOOL each_value(frame *f, stmt *s, VARIANT *item, flow *result)
 	VARIANT *place = find_variable(f, s->name);
 	if (!place) {
 		if (f->en->explicit_names)
-			return vbs_raise(f->failure, VBS_E_UNDEFINED, NULL);
+			return raise_about(f->failure, VBS_E_UNDEFINED, s->name);
 		place = declare_here(f, s->name);
 	}
 	VariantClear(place);
@@ -1247,7 +1263,7 @@ static flow for_loop(frame *f, stmt *s)
 			VariantClear(&start);
 			VariantClear(&end);
 			VariantClear(&step);
-			return vbs_raise(f->failure, VBS_E_UNDEFINED, NULL), F_ERROR;
+			return raise_about(f->failure, VBS_E_UNDEFINED, s->name), F_ERROR;
 		}
 		place = declare_here(f, s->name);
 	}
@@ -1406,7 +1422,7 @@ static flow run_statement(frame *f, stmt *s)
 			VARIANT v;
 			if (!evaluate(f, s->conditions[i], &v) || !plain(f, &v))
 				return F_ERROR;
-			variable *made = f->global ? add_to(&f->en->globals, s->names[i]) : add_to(&f->locals, s->names[i]);
+			variable *made = f->global ? add_global(f->en, s->names[i]) : add_to(&f->locals, s->names[i]);
 			made->constant = TRUE;
 			made->value = v;
 		}
@@ -1454,6 +1470,8 @@ static flow run_statement(frame *f, stmt *s)
 /* A statement's error goes on to the caller, or into Err when On Error Resume Next is in effect. */
 static flow run_block(frame *f, block *b)
 {
+	if (f->en->interrupted)
+		return vbs_interrupt(f->en, f->failure), F_ERROR;
 	for (UINT i = 0; i < b->count; i++) {
 		script_failure *failure = f->failure;
 		flow result = run_statement(f, b->items[i]);
@@ -1462,7 +1480,7 @@ static flow run_block(frame *f, block *b)
 				vbs_raise(failure, VBS_E_UNDEFINED, NULL);
 			if (!failure->line)
 				failure->line = b->items[i]->line;
-			if (!f->resume_next)
+			if (!f->resume_next || f->en->interrupted)
 				return F_ERROR;
 			vbs_failure_clear(&f->en->err);
 			f->en->err = *failure;
