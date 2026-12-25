@@ -162,3 +162,100 @@ NATIVE(NTSTATUS) SystemFunction004(const Bytes *in, const Bytes *key, Bytes *out
 	out->Length = whole + 8;
 	return STATUS_SUCCESS;
 }
+
+NATIVE(NTSTATUS) SystemFunction005(const Bytes *in, const Bytes *key, Bytes *out)
+{
+	BYTE seven[7], block[8];
+	if (!short_key(key, seven))
+		return STATUS_INVALID_PARAMETER_2;
+	if (in->Length < 8)
+		return STATUS_INVALID_PARAMETER_1;
+	des(seven, in->Buffer, block, FALSE);
+	const ULONG length = *(ULONG *)block;
+	if (*(ULONG *)(block + 4) != 1)
+		return STATUS_UNKNOWN_REVISION;
+	if (length > out->MaximumLength)
+		return STATUS_BUFFER_TOO_SMALL;
+	if (length > in->Length - 8)
+		return STATUS_INVALID_PARAMETER_1;
+	for (ULONG at = 0; at < length; at += 8) {
+		des(seven, in->Buffer + 8 + at, block, FALSE);
+		for (ULONG byte = 0; byte < 8 && at + byte < length; ++byte)
+			out->Buffer[at + byte] = block[byte];
+	}
+	out->Length = length;
+	return STATUS_SUCCESS;
+}
+
+/* ---- hashes of passwords ---- */
+
+/* The caller has already put the password in capitals: small letters are taken as they are. */
+NATIVE(NTSTATUS) SystemFunction006(const char *password, BYTE *hash)
+{
+	BYTE keys[14] = {0};
+	for (int at = 0; at < 14 && password[at]; ++at)
+		keys[at] = password[at];
+	des(keys, known, hash, TRUE);
+	des(keys + 7, known, hash + 8, TRUE);
+	return STATUS_SUCCESS;
+}
+
+static void md4(const void *data, ULONG size, BYTE *hash)
+{
+	Md4 context;
+	MD4Init(&context);
+	MD4Update(&context, data, size);
+	MD4Final(&context);
+	for (int at = 0; at < 16; ++at)
+		hash[at] = context.digest[at];
+}
+
+NATIVE(NTSTATUS) SystemFunction007(const UNICODE_STRING *password, BYTE *hash)
+{
+	md4(password->Buffer, password->Length, hash);
+	return STATUS_SUCCESS;
+}
+
+/* The answer to a challenge: the hash and five zeros make three keys. */
+NATIVE(NTSTATUS) SystemFunction008(const BYTE *challenge, const BYTE *hash, BYTE *response)
+{
+	BYTE keys[21] = {0};
+	if (!challenge || !hash || !response)
+		return STATUS_UNSUCCESSFUL;
+	for (int at = 0; at < 16; ++at)
+		keys[at] = hash[at];
+	for (int part = 0; part < 3; ++part)
+		des(keys + 7 * part, challenge, response + 8 * part, TRUE);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) SystemFunction009(const BYTE *challenge, const BYTE *hash, BYTE *response) { return SystemFunction008(challenge, hash, response); }
+
+NATIVE(NTSTATUS) SystemFunction010(void *unused, const BYTE *hash, BYTE *out)
+{
+	md4(hash, 16, out);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) SystemFunction011(void *unused, const BYTE *hash, BYTE *out) { return SystemFunction010(unused, hash, out); }
+
+/* Two blocks with the two halves of a key, each a byte after the end of the one before. */
+static NTSTATUS halves(const BYTE *data, const BYTE *key, BYTE *out, BOOL encrypt)
+{
+	if (!data || !out)
+		return STATUS_UNSUCCESSFUL;
+	des(key, data, out, encrypt);
+	des(key + 7, data + 8, out + 8, encrypt);
+	return STATUS_SUCCESS;
+}
+
+#define HASH_PAIR(sealing, opening) \
+	NATIVE(NTSTATUS) SystemFunction##sealing(const BYTE *data, const BYTE *key, BYTE *out) { return halves(data, key, out, TRUE); } \
+	NATIVE(NTSTATUS) SystemFunction##opening(const BYTE *data, const BYTE *key, BYTE *out) { return halves(data, key, out, FALSE); }
+
+HASH_PAIR(012, 013)
+HASH_PAIR(014, 015)
+HASH_PAIR(016, 017)
+HASH_PAIR(018, 019)
+HASH_PAIR(020, 021)
+HASH_PAIR(022, 023)
