@@ -373,3 +373,89 @@ static HRESULT STDMETHODCALLTYPE set_GetCallbackKey(ID3DXKeyframedAnimationSet *
 	*out = self->calls[key];
 	return D3D_OK;
 }
+
+static HRESULT STDMETHODCALLTYPE set_SetCallbackKey(ID3DXKeyframedAnimationSet *iface, UINT key, D3DXKEY_CALLBACK *from)
+{
+	animation_set *const self = SELF(iface);
+	if (!from || key >= self->call_count)
+		return D3DERR_INVALIDCALL;
+	self->calls[key] = *from;
+	find_period(self);
+	return D3D_OK;
+}
+
+static BOOL take_keys(moments *to, const void *from, UINT count, UINT values)
+{
+	const float *at = from;
+	if (!count || !from)
+		return TRUE;
+	if (!(to->keys = ALLOC(count * sizeof *to->keys)))
+		return FALSE;
+	for (to->count = 0; to->count < count; ++to->count, at += values + 1)
+		memcpy(&to->keys[to->count], at, (values + 1) * sizeof *at);
+	return TRUE;
+}
+
+static HRESULT STDMETHODCALLTYPE set_RegisterAnimationSRTKeys(ID3DXKeyframedAnimationSet *iface, const char *name, UINT scales, UINT rotations,
+	UINT translations, const D3DXKEY_VECTOR3 *scale, const D3DXKEY_QUATERNION *rotation, const D3DXKEY_VECTOR3 *translation, DWORD *out)
+{
+	animation_set *const self = SELF(iface);
+	UINT taken;
+	if (!name || self->count == self->room || SUCCEEDED(set_GetAnimationIndexByName(iface, name, &taken)))
+		return D3DERR_INVALIDCALL;
+	animation *const made = &self->list[self->count];
+	made->name = copy_text(name);
+	if (!made->name || !take_keys(&made->parts[SCALE], scale, scales, 3) || !take_keys(&made->parts[ROTATION], rotation, rotations, 4) ||
+		!take_keys(&made->parts[TRANSLATION], translation, translations, 3)) {
+		free_animation(made);
+		return E_OUTOFMEMORY;
+	}
+	if (out)
+		*out = self->count;
+	++self->count;
+	find_period(self);
+	return D3D_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE set_UnregisterAnimation(ID3DXKeyframedAnimationSet *iface, UINT index)
+{
+	animation_set *const self = SELF(iface);
+	if (index >= self->count)
+		return D3DERR_INVALIDCALL;
+	free_animation(&self->list[index]);
+	--self->count;
+	memmove(&self->list[index], &self->list[index + 1], (self->count - index) * sizeof *self->list);
+	memset(&self->list[self->count], 0, sizeof *self->list);
+	find_period(self);
+	return D3D_OK;
+}
+
+/* ---- the block of a compressed set ---- */
+
+/* A mark, how many animations, and of each its name, padded to four bytes, then for each part how many keys and the keys: a time and three
+ * or four values. Keys that those beside them give as well are left out. The block of Microsoft's library is another, and not described. */
+enum { BLOCK_MARK = 0x4e415652 };
+
+typedef struct {
+	BYTE *data;
+	size_t size, room;
+	BOOL failed;
+} block;
+
+static void put(block *to, const void *from, size_t size)
+{
+	const size_t whole = (size + 3) & ~(size_t)3;
+	if (to->room - to->size < whole) {
+		const size_t wanted = MAX(to->room * 2, to->size + whole + 256);
+		BYTE *const more = grow(to->data, wanted);
+		if (!more) {
+			to->failed = TRUE;
+			return;
+		}
+		to->data = more;
+		to->room = wanted;
+	}
+	memset(to->data + to->size, 0, whole);
+	memcpy(to->data + to->size, from, size);
+	to->size += whole;
+}
