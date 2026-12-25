@@ -262,3 +262,98 @@ static void open_or_make(const WCHAR *path)
 }
 
 /* ---- printing ---- */
+
+static void print_document(BOOL ask, const WCHAR *printer)
+{
+	PRINTDLGW about = {sizeof about};
+	DOCINFOW job = {sizeof job};
+	TEXTMETRICW metrics;
+	DWORD size, at = 0;
+	HDC paper = printer ? CreateDCW(L"WINSPOOL", printer, NULL, NULL) : NULL;
+	if (!paper) {
+		about.hwndOwner = window;
+		about.Flags = PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION | (ask ? 0 : PD_RETURNDEFAULT);
+		if (!PrintDlgW(&about) || !(paper = about.hDC))
+			return;
+	}
+	LOGFONTW look = font_look;
+	look.lfHeight = MulDiv(font_look.lfHeight, GetDeviceCaps(paper, LOGPIXELSY), 96);
+	const HFONT own = CreateFontIndirectW(&look), before = SelectObject(paper, own);
+	GetTextMetricsW(paper, &metrics);
+	const int dots_x = GetDeviceCaps(paper, LOGPIXELSX), dots_y = GetDeviceCaps(paper, LOGPIXELSY), width = GetDeviceCaps(paper, HORZRES) - dots_x * 3 / 2,
+		bottom = GetDeviceCaps(paper, VERTRES) - dots_y, height = metrics.tmHeight + metrics.tmExternalLeading;
+	WCHAR *const text = edited(&size);
+	job.lpszDocName = *file_name ? last_part(file_name) : L"Untitled";
+	if (StartDocW(paper, &job) > 0) {
+		int y = bottom + 1;
+		BOOL page = FALSE;
+		while (at < size) {
+			DWORD line = 0;
+			int fits = 0;
+			SIZE extent;
+			while (at + line < size && text[at + line] != L'\r' && text[at + line] != L'\n')
+				++line;
+			if (y + height > bottom) {
+				if (page)
+					EndPage(paper);
+				if (StartPage(paper) <= 0)
+					break;
+				SelectObject(paper, own);
+				page = TRUE;
+				y = dots_y;
+			}
+			if (line && GetTextExtentExPointW(paper, text + at, (int)line, width, &fits, NULL, &extent) && fits && (DWORD)fits < line)
+				line = (DWORD)fits;
+			TabbedTextOutW(paper, dots_x * 3 / 4, y, text + at, (int)line, 0, NULL, dots_x * 3 / 4);
+			y += height;
+			at += line;
+			if (at < size && text[at] == L'\r')
+				++at;
+			if (at < size && text[at] == L'\n')
+				++at;
+		}
+		if (page)
+			EndPage(paper);
+		EndDoc(paper);
+	}
+	release(text);
+	DeleteObject(SelectObject(paper, before));
+	DeleteDC(paper);
+}
+
+/* ---- searching ---- */
+
+static BOOL is_word(WCHAR character) { return IsCharAlphaNumericW(character) || character == L'_'; }
+
+static BOOL stands(const WCHAR *text, DWORD size, DWORD at, DWORD wanted)
+{
+	if (at + wanted > size || CompareStringW(LOCALE_USER_DEFAULT, search_flags & FR_MATCHCASE ? 0 : NORM_IGNORECASE, text + at, (int)wanted, sought, (int)wanted) != CSTR_EQUAL)
+		return FALSE;
+	return !(search_flags & FR_WHOLEWORD) || ((!at || !is_word(text[at - 1])) && (at + wanted == size || !is_word(text[at + wanted])));
+}
+
+static BOOL find_next(BOOL speak)
+{
+	const DWORD wanted = length(sought);
+	DWORD size, start = 0, end = 0, at;
+	BOOL found = FALSE;
+	WCHAR *const text = edited(&size);
+	SendMessageW(edit, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+	if (search_flags & FR_DOWN) {
+		for (at = end; wanted && !found && at + wanted <= size; ++at)
+			found = stands(text, size, at, wanted);
+		--at;
+	} else {
+		for (at = start; wanted && !found && at--;)
+			found = stands(text, size, at, wanted);
+		at += !found;
+	}
+	release(text);
+	if (found) {
+		SendMessageW(edit, EM_SETSEL, at, at + wanted);
+		SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+	} else if (speak) {
+		tell(L"Cannot find \"", sought, L"\"", MB_ICONINFORMATION);
+	}
+	return found;
+}
