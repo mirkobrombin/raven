@@ -363,3 +363,101 @@ static HRESULT WINAPI thread_providers(ITfThreadMgrEx *iface, IEnumTfFunctionPro
 	FREE(all);
 	return result;
 }
+
+static HRESULT WINAPI thread_global(ITfThreadMgrEx *iface, ITfCompartmentMgr **out) { return global_compartments(out); }
+
+static ITfThreadMgrExVtbl thread_methods = {thread_query, thread_add, thread_release, thread_activate_plain, thread_deactivate, thread_document,
+	thread_documents, thread_get_focus, thread_set_focus, thread_associate, thread_has_focus, thread_provider, thread_providers, thread_global,
+	thread_activate, thread_flags};
+
+/* ---- who listens ---- */
+
+static HRESULT WINAPI source_listen(ITfSource *iface, REFIID iid, IUnknown *sink, DWORD *cookie)
+{
+	static const IID *const known[] = {&IID_ITfThreadMgrEventSink, &IID_ITfThreadFocusSink, &IID_ITfKeyTraceEventSink, &IID_ITfUIElementSink,
+		&IID_ITfActiveLanguageProfileNotifySink, &IID_ITfInputProcessorProfileActivationSink};
+	return add_listener(&OWNER(manager, ITfSource_iface, iface)->sinks, known, COUNT(known), iid, sink, cookie);
+}
+
+static HRESULT WINAPI source_deafen(ITfSource *iface, DWORD cookie) { return drop_listener(&OWNER(manager, ITfSource_iface, iface)->sinks, cookie); }
+
+const listeners *manager_sinks(const manager *self) { return &self->sinks; }
+
+static ITfSourceVtbl source_methods = {source_query, source_add, source_release, source_listen, source_deafen};
+
+static HRESULT WINAPI single_listen(ITfSourceSingle *iface, TfClientId from, REFIID iid, IUnknown *sink)
+{
+	manager *const self = OWNER(manager, ITfSourceSingle_iface, iface);
+	IUnknown *found;
+	if (!iid || !sink)
+		return E_INVALIDARG;
+	if (!IsEqualIID(iid, &IID_ITfFunctionProvider) || !manager_known(self, from) || FAILED(CALL(sink, QueryInterface, iid, (void **)&found)))
+		return CONNECT_E_CANNOTCONNECT;
+	for (ULONG index = 0; index < self->single_count; ++index)
+		if (self->singles[index].client == from && IsEqualIID(&self->singles[index].iid, iid)) {
+			CALL(found, Release);
+			return CONNECT_E_ADVISELIMIT;
+		}
+	single_sink *const place = grow((void **)&self->singles, &self->single_count, &self->single_room, sizeof *place);
+	if (!place) {
+		CALL(found, Release);
+		return E_OUTOFMEMORY;
+	}
+	*place = (single_sink){from, *iid, found};
+	return S_OK;
+}
+
+static HRESULT WINAPI single_deafen(ITfSourceSingle *iface, TfClientId from, REFIID iid)
+{
+	manager *const self = OWNER(manager, ITfSourceSingle_iface, iface);
+	if (!iid)
+		return E_INVALIDARG;
+	for (ULONG index = 0; index < self->single_count; ++index)
+		if (self->singles[index].client == from && IsEqualIID(&self->singles[index].iid, iid)) {
+			IUnknown *const sink = self->singles[index].sink;
+			self->singles[index] = self->singles[--self->single_count];
+			CALL(sink, Release);
+			return S_OK;
+		}
+	return CONNECT_E_NOCONNECTION;
+}
+
+static ITfSourceSingleVtbl single_methods = {single_query, single_add, single_release, single_listen, single_deafen};
+
+/* ---- messages ---- */
+
+static HRESULT WINAPI pump_peek_a(ITfMessagePump *iface, MSG *message, HWND window, UINT from, UINT to, UINT remove, BOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = PeekMessageA(message, window, from, to, remove);
+	return S_OK;
+}
+
+static HRESULT WINAPI pump_get_a(ITfMessagePump *iface, MSG *message, HWND window, UINT from, UINT to, BOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = GetMessageA(message, window, from, to);
+	return S_OK;
+}
+
+static HRESULT WINAPI pump_peek_w(ITfMessagePump *iface, MSG *message, HWND window, UINT from, UINT to, UINT remove, BOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = PeekMessageW(message, window, from, to, remove);
+	return S_OK;
+}
+
+static HRESULT WINAPI pump_get_w(ITfMessagePump *iface, MSG *message, HWND window, UINT from, UINT to, BOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = GetMessageW(message, window, from, to);
+	return S_OK;
+}
+
+static ITfMessagePumpVtbl pump_methods = {pump_query, pump_add, pump_release, pump_peek_a, pump_get_a, pump_peek_w, pump_get_w};
+
+/* ---- what input methods show ---- */
