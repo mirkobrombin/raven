@@ -95,3 +95,92 @@ struct Transfer {
 	Shape shape;
 	bool to_guest = false;
 };
+
+struct Mapping {
+	uint64_t memory = 0, guest = 0;
+	uint8_t *host = nullptr;
+	Shape shape;
+	bool written = false, own = false;
+};
+
+struct EventCallback {
+	uint64_t event = 0, guest_event = 0, function = 0, user = 0;
+	int32_t wanted = 0;
+};
+
+struct State {
+	KernelContext &context;
+	const Library &library = Library::instance();
+	Handles handles;
+	std::mutex lock;
+	std::vector<Transfer> transfers;
+	std::vector<Mapping> mappings;
+	// The memory a program keeps itself and gave to an object, by the host's object.
+	std::unordered_map<uint64_t, uint64_t> host_pointers;
+	// The references a program took to an event beside the one it got it with, by the host's event.
+	std::unordered_map<uint64_t, uint32_t> event_holds;
+	std::map<uint32_t, EventCallback> callbacks;
+	uint32_t last_callback = 0;
+
+	explicit State(KernelContext &context) : context(context) {}
+	// Runs work of the host that may wait, while the other threads of the program go on.
+	int32_t aside(std::function<int32_t()> work);
+	// Hands over what the commands done by now have read, and drops the copies they are through with.
+	void settle(ApiCall &call);
+	// Waits for the commands that still read into this memory of the program.
+	void settle_range(ApiCall &call, uint64_t from, uint64_t to);
+	int32_t wait(ApiCall &call, std::vector<uint64_t> events);
+	std::vector<uint8_t> gather(ApiCall &call, uint64_t guest, const Shape &shape) const;
+	void scatter(ApiCall &call, const Transfer &transfer) const;
+};
+
+// The parameters of a call, with the objects and lists among them.
+class Parameters : public ArgumentCursor {
+public:
+	Parameters(State &state, ApiCall &call) : ArgumentCursor(call), state(state) {}
+	uint64_t pointer() { return word(); }
+	uint64_t size() { return word(); }
+	// The host's object, none for a null one; one the program does not have fails the call.
+	uint64_t object(Kind kind);
+	std::vector<uint64_t> objects(uint64_t count, Kind kind, int32_t error);
+	std::vector<uint64_t> wait_list();
+	std::vector<uint64_t> sizes(uint64_t count, bool needed = true);
+
+	void refuse(int32_t error) { if (!refused) refused = error; }
+	void store_error(uint64_t address, int32_t error) { if (address) call.store<int32_t>(address, error); }
+	void store_object(uint64_t address, uint64_t host, Kind kind) { if (address) call.store_pointer(address, state.handles.give(host, kind)); }
+	// Ends a call that gives an object.
+	void made(uint64_t host, Kind kind, uint64_t error_at, int32_t error);
+	void done(int32_t error) { call.ret(uint32_t(error)); }
+
+	State &state;
+	int32_t refused = 0;
+};
+
+using Handler = std::function<void(Parameters &)>;
+// Adds a handler of a function with this many parameters, so many of them 64 bits wide, that first hands over what is done.
+class Adder {
+public:
+	Adder(ApiRegistry &registry, std::shared_ptr<State> state) : registry(registry), state(std::move(state)) {}
+	void operator()(std::string_view name, uint32_t parameters, uint32_t wide, Handler handler) const;
+	ApiRegistry &registry;
+	const std::shared_ptr<State> state;
+};
+
+std::vector<uint8_t> host_value(const State &state, const char *function, std::initializer_list<uint64_t> objects, uint32_t what, int32_t &error);
+template<typename T> T host_number(const State &state, const char *function, uint64_t object, uint32_t what)
+{
+	int32_t error = 0;
+	const auto bytes = host_value(state, function, {object}, what, error);
+	T value{};
+	if (!error && bytes.size() >= sizeof value)
+		std::memcpy(&value, bytes.data(), sizeof value);
+	return value;
+}
+
+void add_questions(const Adder &add);
+void add_memory(const Adder &add);
+void add_commands(const Adder &add);
+void add_programs(const Adder &add);
+
+}
