@@ -245,3 +245,62 @@ static HRESULT load_animation(ID3DXFileData *of, ID3DXKeyframedAnimationSet *to)
 	free_keys(&own);
 	return result;
 }
+
+static HRESULT load_set(ID3DXFileData *of, ID3DXAnimationSet **out)
+{
+	ID3DXKeyframedAnimationSet *made;
+	SIZE_T children = 0;
+	of->lpVtbl->GetChildren(of, &children);
+	if (!children)
+		return E_FAIL;
+	char *const name = object_name(of);
+	HRESULT result = D3DXCreateKeyframedAnimationSet(name ? name : "", FILE_TICKS, D3DXPLAY_LOOP, (UINT)children, 0, NULL, &made);
+	FREE(name);
+	if (FAILED(result))
+		return result;
+	/* The library has them the last first. */
+	while (SUCCEEDED(result) && children--) {
+		ID3DXFileData *child;
+		GUID kind;
+		if (FAILED(result = of->lpVtbl->GetChild(of, children, &child)))
+			break;
+		child->lpVtbl->GetType(child, &kind);
+		if (IsEqualGUID(&kind, &X_Animation))
+			result = load_animation(child, made);
+		child->lpVtbl->Release(child);
+	}
+	if (FAILED(result))
+		made->lpVtbl->Release(made);
+	else
+		*out = (ID3DXAnimationSet *)made;
+	return result;
+}
+
+static HRESULT load_compressed(ID3DXFileData *of, ID3DXAnimationSet **out)
+{
+	ID3DXCompressedAnimationSet *made = NULL;
+	ID3DXBuffer *data = NULL;
+	x_values values;
+	float ticks = 0;
+	HRESULT result = open_values(of, &values);
+	if (FAILED(result))
+		return result;
+	const DWORD size = take_dword(&values);
+	const float *const rate = take_block(&values, 1, sizeof *rate);
+	if (rate)
+		ticks = *rate;
+	const DWORD playback = take_dword(&values), count = take_dword(&values);
+	const void *const block = take_block(&values, count, sizeof(DWORD));
+	char *const name = object_name(of);
+	result = !block || size > (size_t)count * 4 ? E_FAIL : D3DXCreateBuffer(size, &data);
+	if (SUCCEEDED(result)) {
+		memcpy(ID3DXBuffer_GetBufferPointer(data), block, size);
+		result = D3DXCreateCompressedAnimationSet(name ? name : "", ticks, playback, data, 0, NULL, &made);
+		ID3DXBuffer_Release(data);
+	}
+	FREE(name);
+	close_values(&values);
+	if (SUCCEEDED(result))
+		*out = (ID3DXAnimationSet *)made;
+	return result;
+}
