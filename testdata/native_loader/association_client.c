@@ -90,3 +90,48 @@ static int check_menu(void)
 	DestroyMenu(popup);
 	return 0;
 }
+
+static int check_verb(void)
+{
+	const HANDLE event = CreateEventW(NULL, TRUE, FALSE, started);
+	SHELLEXECUTEINFOW about = {sizeof about, SEE_MASK_FLAG_NO_UI};
+	about.lpVerb = L"mark";
+	about.lpFile = document;
+	about.nShow = SW_SHOWNORMAL;
+	CHECK(event && ShellExecuteExW(&about));
+	CHECK(WaitForSingleObject(event, 20000) == WAIT_OBJECT_0);
+	about.lpVerb = L"no-such-verb";
+	CHECK(!ShellExecuteExW(&about) && GetLastError() == ERROR_NO_ASSOCIATION);
+	CloseHandle(event);
+	return 0;
+}
+
+void raven_entry(void)
+{
+	static int (*const parts[])(void) = {check_strings, check_menu, check_verb};
+	static const char *const names[] = {"associations", "menu", "verb"};
+	const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+	char line[128];
+	DWORD done;
+	int failures = 0;
+	if (StrStrW(GetCommandLineW(), L" marked ")) {
+		SetEvent(OpenEventW(EVENT_MODIFY_STATE, FALSE, started));
+		ExitProcess(0);
+	}
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	GetModuleFileNameW(NULL, self, MAX_PATH);
+	GetTempPathW(MAX_PATH, document);
+	lstrcatW(document, L"association.rvntest");
+	CloseHandle(CreateFileW(document, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL));
+	register_kind();
+	for (int index = 0; index < (int)ARRAYSIZE(parts); ++index) {
+		const int failed = parts[index]();
+		if (failed)
+			WriteFile(output, line, wsprintfA(line, "FAIL %s, line %d, error %lu\r\n", names[index], failed, GetLastError()), &done, NULL);
+		failures += failed != 0;
+	}
+	DeleteFileW(document);
+	if (!failures)
+		WriteFile(output, line, wsprintfA(line, "%d checks passed\r\n", checks), &done, NULL);
+	ExitProcess(failures);
+}
