@@ -1262,6 +1262,7 @@
         "native/guest/raven-d3dx11/save.c",
         "native/guest/raven-d3dx11/texture.c",
         "native/guest/raven-d3dx9/animation.c",
+        "native/guest/raven-d3dx9/animation_set.c",
         "native/guest/raven-d3dxof/d3dxof.def",
         "native/guest/raven-d3dxof/d3dxof.h",
         "native/guest/raven-d3dxof/data.c",
