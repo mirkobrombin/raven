@@ -189,3 +189,100 @@ typedef struct {
 	WCHAR *name;
 	BOOL system;
 } property;
+
+static HRESULT WINAPI property_get_Value(property *self, VARIANT *out)
+{
+	const HRESULT status = (VariantInit(out), IWbemClassObject_Get(self->real, self->name, 0, out, NULL, NULL));
+	return SUCCEEDED(status) ? to_script(out, self->of) : tell(status);
+}
+
+static HRESULT WINAPI property_put_Value(property *self, VARIANT *value)
+{
+	VARIANT kept;
+	HRESULT status = from_script(value, &kept);
+	if (SUCCEEDED(status))
+		status = IWbemClassObject_Put(self->real, self->name, 0, &kept, 0);
+	VariantClear(&kept);
+	return tell(status);
+}
+
+static HRESULT WINAPI property_get_Name(property *self, BSTR *out) { return give_text(out, self->name); }
+
+static HRESULT WINAPI property_get_IsLocal(property *self, VARIANT_BOOL *out)
+{
+	LONG flavor = 0;
+	const HRESULT status = IWbemClassObject_Get(self->real, self->name, 0, NULL, NULL, &flavor);
+	flag(out, (flavor & WBEM_FLAVOR_MASK_ORIGIN) == WBEM_FLAVOR_ORIGIN_LOCAL);
+	return tell(status);
+}
+
+static HRESULT WINAPI property_get_Origin(property *self, BSTR *out)
+{
+	*out = NULL;
+	return self->system ? give_text(out, L"___SYSTEM") : tell(IWbemClassObject_GetPropertyOrigin(self->real, self->name, out));
+}
+
+static CIMTYPE type_of(property *self)
+{
+	CIMTYPE type = 0;
+	IWbemClassObject_Get(self->real, self->name, 0, NULL, &type, NULL);
+	return type;
+}
+
+static HRESULT WINAPI property_get_CIMType(property *self, LONG *out) { return *out = type_of(self) & ~CIM_FLAG_ARRAY, S_OK; }
+
+static HRESULT WINAPI property_get_Qualifiers(property *self, void *out)
+{
+	IWbemQualifierSet *set = NULL;
+	HRESULT status = IWbemClassObject_GetPropertyQualifierSet(self->real, self->name, &set);
+	*(void **)out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	status = qualifiers_new(set, out);
+	IWbemQualifierSet_Release(set);
+	return status;
+}
+
+static HRESULT WINAPI property_get_IsArray(property *self, VARIANT_BOOL *out) { return flag(out, type_of(self) & CIM_FLAG_ARRAY); }
+
+static const void *const property_methods[] = {BASE, property_get_Value, property_put_Value, property_get_Name, property_get_IsLocal, property_get_Origin,
+	property_get_CIMType, property_get_Qualifiers, property_get_IsArray};
+static const member property_members[] = {{L"Value", 7, GET, "", 'v', 0, DISPID_VALUE}, {L"Value", 8, PUT, "p", 0, 0, DISPID_VALUE}, {L"Name", 9, GET, "", 's', 0, 1},
+	{L"IsLocal", 10, GET, "", 'b', 0, 2}, {L"Origin", 11, GET, "", 's', 0, 3}, {L"CIMType", 12, GET, "", 'l', 0, 4}, {L"Qualifiers_", 13, GET, "", 'u', 0, 5},
+	{L"IsArray", 14, GET, "", 'b', 0, 6}};
+
+static void property_end(thing *face)
+{
+	property *const self = (property *)face;
+	IWbemClassObject_Release(self->real);
+	thing_Release(self->of);
+	release_memory(self->name);
+}
+
+static const thing_kind property_kind = KIND(SWbemProperty, property_members, property_end, NULL, L"Value");
+
+typedef struct {
+	thing base;
+	IWbemClassObject *real;
+	services *of;
+	BOOL system;
+} property_set;
+
+static HRESULT WINAPI properties_Item(property_set *self, BSTR name, LONG flags, IDispatch **out)
+{
+	property *made;
+	HRESULT status = !name || (name[0] == '_' && name[1] == '_') != self->system ? WBEM_E_NOT_FOUND : IWbemClassObject_Get(self->real, name, 0, NULL, NULL, NULL);
+	*out = NULL;
+	if (FAILED(status))
+		return tell(status);
+	if (!(made = thing_new(sizeof *made, property_methods, &property_kind)))
+		return E_OUTOFMEMORY;
+	made->real = self->real;
+	IWbemClassObject_AddRef(self->real);
+	made->of = self->of;
+	thing_AddRef(self->of);
+	made->name = copy_text(name);
+	made->system = self->system;
+	*out = (IDispatch *)made;
+	return S_OK;
+}
