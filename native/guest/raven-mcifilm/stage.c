@@ -355,3 +355,92 @@ void film_draw(film *self, HDC to)
 	if (!to && screen)
 		ReleaseDC(window, screen);
 }
+
+void film_fill_screen(film *self, BOOL fills)
+{
+	const HWND was = self->whole;
+	if (fills == (was != NULL))
+		return;
+	self->whole = fills ? CreateWindowExW(WS_EX_TOPMOST, window_name, NULL, WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, module_of(), NULL) : NULL;
+	film_place(self);
+	if (self->whole) {
+		SetWindowLongPtrW(self->whole, GWLP_USERDATA, (LONG_PTR)self);
+		ShowWindow(self->whole, SW_SHOW);
+	}
+	if (was)
+		DestroyWindow(was);
+}
+
+void film_show(film *self)
+{
+	if (!IsWindowVisible(self->own) && (self->shown == self->own || nested(self)))
+		ShowWindow(self->own, nested(self) ? SW_SHOWNA : SW_SHOW);
+}
+
+void film_set_window(film *self, HWND window)
+{
+	if (!window)
+		window = self->own;
+	if (window == self->shown)
+		return;
+	if (IS_AVI) {
+		if (self->shown == self->own)
+			ShowWindow(self->own, SW_HIDE);
+	} else if (window == self->own) {
+		ShowWindow(self->own, SW_HIDE);
+		SetParent(self->own, NULL);
+		SetWindowLongW(self->own, GWL_STYLE, WS_OVERLAPPEDWINDOW);
+	} else {
+		/* Disabled, so that the mouse is still the program's window's. */
+		ShowWindow(self->own, SW_HIDE);
+		SetWindowLongW(self->own, GWL_STYLE, WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS);
+		SetParent(self->own, window);
+		SetRect(&self->target, 0, 0, self->size.cx, self->size.cy);
+	}
+	self->shown = window;
+	film_place(self);
+	if (nested(self) && self->picture)
+		film_show(self);
+}
+
+static LRESULT WINAPI window_procedure(HWND window, UINT message, WPARAM first, LPARAM second)
+{
+	film *const self = (film *)GetWindowLongPtrW(window, GWLP_USERDATA);
+	switch (message) {
+	case WM_PAINT: {
+		PAINTSTRUCT paint;
+		const HDC to = BeginPaint(window, &paint);
+		if (self && (self->whole == window || self->shown == window || nested(self)))
+			film_draw(self, to);
+		EndPaint(window, &paint);
+		return 0;
+	}
+	case WM_KEYDOWN:
+	case WM_LBUTTONDOWN:
+		/* The user leaves the whole screen with a click or the escape key. */
+		if (self && self->whole == window && (message == WM_LBUTTONDOWN || first == VK_ESCAPE))
+			film_halt(self, MCI_NOTIFY_ABORTED);
+		return 0;
+	case WM_SIZE:
+		if (self && self->shown == window && first != SIZE_MINIMIZED) {
+			SetRect(&self->target, 0, 0, LOWORD(second), HIWORD(second));
+			film_place(self);
+		}
+		break;
+	case WM_CLOSE:
+		/* The film stays open: the program closes it. */
+		if (self)
+			film_halt(self, MCI_NOTIFY_ABORTED);
+		ShowWindow(window, SW_HIDE);
+		return 0;
+	case WM_NCDESTROY:
+		/* A child goes with the window of the program it is in. */
+		if (self && self->own == window) {
+			if (self->shown == window)
+				self->shown = NULL;
+			self->own = NULL;
+		}
+		break;
+	}
+	return DefWindowProcW(window, message, first, second);
+}
