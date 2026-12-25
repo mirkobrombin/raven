@@ -1216,6 +1216,7 @@
         "native/guest/raven-crt/ucrtbase_formats.c",
         "native/guest/raven-crt/ucrtbase_older.c",
         "native/guest/raven-crt/ucrtbase_scan.c",
+        "native/guest/raven-crt/ucrtbase_visual.c",
         "native/guest/raven-d3d11/interop.c",
         "native/guest/raven-hh/hh.c",
         "native/guest/raven-hhctrl/book.c",
