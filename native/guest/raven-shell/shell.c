@@ -848,77 +848,6 @@ HRESULT raven_make_global_options(REFIID iid, void **out)
 	return result;
 }
 
-/* The classes this component serves itself, which CoCreateInstance makes directly and CoGetClassObject through a class factory. */
-static HRESULT make_builtin(REFCLSID clsid, REFIID iid, void **out, BOOL *served)
-{
-	*served = TRUE;
-	if (same_iid(clsid, &global_options_class))
-		return make_global_options(iid, out);
-	if (same_iid(clsid, &CLSID_FileOpenDialog))
-		return make_dialog(FALSE, iid, out);
-	if (same_iid(clsid, &CLSID_FileSaveDialog))
-		return make_dialog(TRUE, iid, out);
-	if (same_iid(clsid, &CLSID_ShellLink))
-		return raven_make_shell_link(iid, out);
-	if (same_iid(clsid, &CLSID_TaskbarList))
-		return make_taskbar_list(iid, out);
-	if (same_iid(clsid, &CLSID_KnownFolderManager))
-		return raven_make_known_folder_manager(iid, out);
-	if (same_iid(clsid, &global_interface_table_class))
-		return raven_make_global_interface_table(iid, out);
-	if (raven_moniker_class(clsid))
-		return raven_make_moniker(clsid, iid, out);
-	if (raven_handler_class(clsid))
-		return OleCreateDefaultHandler(clsid, NULL, iid, out);
-	*served = FALSE;
-	return REGDB_E_CLASSNOTREG;
-}
-
-typedef struct {
-	IClassFactory face;
-	LONG refs;
-	CLSID clsid;
-} BuiltinFactory;
-
-static HRESULT STDMETHODCALLTYPE bf_query(IClassFactory *self, REFIID iid, void **out)
-{
-	if (!out)
-		return E_POINTER;
-	if (same_iid(iid, &IID_IUnknown) || same_iid(iid, &IID_IClassFactory)) {
-		*out = self;
-		InterlockedIncrement(&((BuiltinFactory *)self)->refs);
-		return S_OK;
-	}
-	*out = NULL;
-	return E_NOINTERFACE;
-}
-static ULONG STDMETHODCALLTYPE bf_add_ref(IClassFactory *self) { return InterlockedIncrement(&((BuiltinFactory *)self)->refs); }
-static ULONG STDMETHODCALLTYPE bf_release(IClassFactory *self)
-{
-	const LONG refs = InterlockedDecrement(&((BuiltinFactory *)self)->refs);
-	if (!refs)
-		HeapFree(GetProcessHeap(), 0, self);
-	return refs;
-}
-static HRESULT STDMETHODCALLTYPE bf_create(IClassFactory *self, IUnknown *outer, REFIID iid, void **out)
-{
-	BOOL served;
-	if (!out)
-		return E_POINTER;
-	*out = NULL;
-	return outer ? CLASS_E_NOAGGREGATION : make_builtin(&((BuiltinFactory *)self)->clsid, iid, out, &served);
-}
-static HRESULT STDMETHODCALLTYPE bf_lock(IClassFactory *self, BOOL lock) { return S_OK; }
-static IClassFactoryVtbl builtin_factory_vtbl = {bf_query, bf_add_ref, bf_release, bf_create, bf_lock};
-
-static BOOL builtin_class(REFCLSID clsid)
-{
-	return same_iid(clsid, &CLSID_FileOpenDialog) || same_iid(clsid, &CLSID_FileSaveDialog) || same_iid(clsid, &CLSID_ShellLink) ||
-		same_iid(clsid, &CLSID_TaskbarList) || same_iid(clsid, &CLSID_KnownFolderManager) || same_iid(clsid, &global_options_class) ||
-		same_iid(clsid, &global_interface_table_class) || raven_moniker_class(clsid) || raven_handler_class(clsid);
-}
-
-
 /* Class registry -------------------------------------------------------------------------------------------- */
 
 /* Both creation entry points share this: programs that hook one of them call the other as the original, so neither may go through the
@@ -931,10 +860,8 @@ static HRESULT create_instance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, R
 		*out = NULL;
 	if (!out)
 		return E_POINTER;
-	if (builtin_class(clsid)) {
-		BOOL served;
-		return outer ? CLASS_E_NOAGGREGATION : make_builtin(clsid, iid, out, &served);
-	}
+	if (raven_own_class(clsid))
+		return outer ? CLASS_E_NOAGGREGATION : raven_make_own(clsid, iid, out);
 	/* Any other class is served by the library the registry names for it. */
 	return raven_create_registered(clsid, outer, context, iid, out);
 }
@@ -948,17 +875,8 @@ HRESULT WINAPI CoGetClassObject(REFCLSID clsid, DWORD context, LPVOID server, RE
 {
 	if (!out)
 		return E_INVALIDARG;
-	if (builtin_class(clsid)) {
-		BuiltinFactory *factory = HeapAlloc(GetProcessHeap(), 0, sizeof *factory);
-		if (!factory)
-			return E_OUTOFMEMORY;
-		factory->face.lpVtbl = &builtin_factory_vtbl;
-		factory->refs = 1;
-		factory->clsid = *clsid;
-		const HRESULT result = bf_query(&factory->face, iid, out);
-		bf_release(&factory->face);
-		return result;
-	}
+	if (raven_own_class(clsid))
+		return raven_own_class_object(clsid, iid, out);
 	return raven_registered_class_object(clsid, context, iid, out);
 }
 
