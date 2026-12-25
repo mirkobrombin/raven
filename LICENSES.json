@@ -1349,6 +1349,7 @@
         "native/guest/raven-dbghelp/files.c",
         "native/guest/raven-dbghelp/image.c",
         "native/guest/raven-dbghelp/imagehlp.c",
+        "native/guest/raven-dbghelp/imagehlp.def",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
