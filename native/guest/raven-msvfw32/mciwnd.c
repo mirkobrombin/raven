@@ -64,10 +64,100 @@ static void tell(const mci_view *view, DWORD style, UINT message, LPARAM what)
 
 static void tell_media(const mci_view *view)
 {
-	if (size && text)
+	char narrow[MAX_PATH] = "";
+	WideCharToMultiByte(CP_ACP, 0, view->name, -1, narrow, sizeof(narrow), NULL, NULL);
+	tell(view, MCIWNDF_NOTIFYMEDIAW, MCIWNDM_NOTIFYMEDIA, styles_of(view) & MCIWNDF_NOTIFYANSI ? (LPARAM)narrow : (LPARAM)view->name);
+}
+
+/* What a command came to: an error is told and, unless the window is not to, shown. */
+static LRESULT outcome(mci_view *view, MCIERROR error)
+{
+	WCHAR text[200];
+	view->error = error;
+	if (!error)
+		return 0;
+	tell(view, MCIWNDF_NOTIFYERROR, MCIWNDM_NOTIFYERROR, error);
+	if (!(styles_of(view) & MCIWNDF_NOERRORDLG) && mciGetErrorStringW(error, text, ARRAYSIZE(text)))
+		MessageBoxW(view->window, text, L"MCI", MB_OK | MB_ICONEXCLAMATION);
+	return error;
+}
+
+static MCIERROR send(const mci_view *view, UINT message, DWORD_PTR flags, void *params)
+{
+	return view->device ? mciSendCommandW(view->device, message, flags, (DWORD_PTR)params) : 0;
+}
+
+static DWORD status(const mci_view *view, DWORD item, DWORD_PTR flags, DWORD other)
+{
+	MCI_STATUS_PARMS params = {0, 0, item, 0};
+	return view->device && !send(view, MCI_STATUS, MCI_STATUS_ITEM | flags, &params) ? (DWORD)params.dwReturn : other;
+}
+
+static BOOL able(const mci_view *view, DWORD item)
+{
+	MCI_GETDEVCAPS_PARMS params = {0, 0, item};
+	return view->device && !send(view, MCI_GETDEVCAPS, MCI_GETDEVCAPS_ITEM, &params) && params.dwReturn;
+}
+
+static DWORD mode_of(const mci_view *view) { return status(view, MCI_STATUS_MODE, 0, MCI_MODE_NOT_READY); }
+static DWORD position_of(const mci_view *view) { return status(view, MCI_STATUS_POSITION, 0, 0); }
+static DWORD start_of(const mci_view *view) { return status(view, MCI_STATUS_POSITION, MCI_STATUS_START, 0); }
+
+/* A command in words, with the device's name put behind its first one. */
+static MCIERROR say(const mci_view *view, const WCHAR *command, WCHAR *answer, UINT count)
+{
+	WCHAR text[512];
+	int length = 0;
+	if (count)
+		*answer = 0;
+	if (!view->device)
+		return 0;
+	while (command[length] && command[length] != L' ' && length < 200)
+		length++;
+	if (lstrlenW(command) > 400)
+		return MCIERR_UNRECOGNIZED_COMMAND;
+	lstrcpynW(text, command, length + 1);
+	wsprintfW(text + length, L" %u%s", view->alias, command + length);
+	return mciSendStringW(text, answer, count, view->window);
+}
+
+/* ---- size ---- */
+
+static int bar_height(const mci_view *view) { return view->buttons ? BAR_HEIGHT : 0; }
+
+static LRESULT put(mci_view *view, DWORD which, const RECT *place)
+{
+	MCI_DGV_PUT_PARMS params = {0};
+	if (!place)
+		return outcome(view, MCIERR_NULL_PARAMETER_BLOCK);
+	params.rc = *place;
+	params.rc.right -= params.rc.left;
+	params.rc.bottom -= params.rc.top;
+	return outcome(view, send(view, MCI_PUT, MCI_DGV_RECT | which, &params));
+}
+
+static LRESULT where(const mci_view *view, DWORD which, RECT *place)
+{
+	MCI_DGV_WHERE_PARMS params = {0};
+	MCIERROR result;
+	if (!place)
+		return MCIERR_NULL_PARAMETER_BLOCK;
+	SetRectEmpty(place);
+	if (!view->shows || !view->device)
+		return 0;
+	if (!(result = send(view, MCI_WHERE, which, &params)))
+		SetRect(place, params.rc.left, params.rc.top, params.rc.left + params.rc.right, params.rc.top + params.rc.bottom);
+	return result;
+}
+
+/* The bar at the bottom, and the picture over the rest. */
+static void arrange(mci_view *view)
+{
+	RECT inner, place;
+	GetClientRect(view->window, &inner);
+	const int top = inner.bottom - bar_height(view);
+	if (view->buttons)
 	{
-		if (wide)
-			*(WCHAR *)text = 0;
 		else
 			*(char *)text = 0;
 	}
