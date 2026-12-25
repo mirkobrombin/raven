@@ -326,3 +326,65 @@ template <typename place_of> void painter::shade(HDC dc, const background_layer 
 	}
 	DeleteDC(memory);
 }
+
+void painter::draw_linear_gradient(uint_ptr dc, const background_layer &layer, const background_layer::linear_gradient &gradient)
+{
+	const float across = gradient.end.x - gradient.start.x, down = gradient.end.y - gradient.start.y, length = across * across + down * down;
+	shade(reinterpret_cast<HDC>(dc), layer, gradient, [&](float x, float y) {
+		return length > 0 ? ((x - gradient.start.x) * across + (y - gradient.start.y) * down) / length : 0;
+	});
+}
+
+void painter::draw_radial_gradient(uint_ptr dc, const background_layer &layer, const background_layer::radial_gradient &gradient)
+{
+	const float across = std::max(gradient.radius.x, 0.01f), down = std::max(gradient.radius.y, 0.01f);
+	shade(reinterpret_cast<HDC>(dc), layer, gradient, [&](float x, float y) {
+		return std::hypot((x - gradient.position.x) / across, (y - gradient.position.y) / down);
+	});
+}
+
+void painter::draw_conic_gradient(uint_ptr dc, const background_layer &layer, const background_layer::conic_gradient &gradient)
+{
+	shade(reinterpret_cast<HDC>(dc), layer, gradient, [&](float x, float y) {
+		const float turn = std::atan2(x - gradient.position.x, gradient.position.y - y) / 6.2831853f - gradient.angle / 360;
+		return turn - std::floor(turn);
+	});
+}
+
+/* ---- borders ---- */
+
+static web_color shaded(const web_color &color, bool dark)
+{
+	const auto half = [](litehtml::byte part) { return litehtml::byte(part / 2); };
+	/* Black has no darker shade, so its light side is made lighter. */
+	if (color.red + color.green + color.blue < 96)
+		return dark ? color : web_color(160, 160, 160, color.alpha);
+	return dark ? web_color(half(color.red), half(color.green), half(color.blue), color.alpha) : color;
+}
+
+/* One side of a frame between two boxes: a strip whose ends are cut along the corners. */
+static void draw_strip(HDC dc, const RECT &outer, const RECT &inner, int side, const web_color &color)
+{
+	const POINT corners[4][4] = {
+		{{outer.left, outer.top}, {outer.right, outer.top}, {inner.right, inner.top}, {inner.left, inner.top}},
+		{{outer.right, outer.top}, {outer.right, outer.bottom}, {inner.right, inner.bottom}, {inner.right, inner.top}},
+		{{outer.right, outer.bottom}, {outer.left, outer.bottom}, {inner.left, inner.bottom}, {inner.right, inner.bottom}},
+		{{outer.left, outer.bottom}, {outer.left, outer.top}, {inner.left, inner.top}, {inner.left, inner.bottom}},
+	};
+	const HRGN region = CreatePolygonRgn(corners[side], 4, WINDING);
+	const HBRUSH brush = CreateSolidBrush(plain(color));
+	if (color.alpha)
+		FillRgn(dc, region, brush);
+	DeleteObject(brush);
+	DeleteObject(region);
+}
+
+static void draw_dashes(HDC dc, const RECT &strip, bool along, bool dotted, const web_color &color)
+{
+	const LONG thick = along ? strip.bottom - strip.top : strip.right - strip.left, piece = dotted ? thick : thick * 3;
+	const LONG from = along ? strip.left : strip.top, to = along ? strip.right : strip.bottom;
+	for (LONG at = from; at < to; at += piece * 2) {
+		const LONG end = std::min(at + piece, to);
+		fill(dc, along ? RECT{at, strip.top, end, strip.bottom} : RECT{strip.left, at, strip.right, end}, color);
+	}
+}
