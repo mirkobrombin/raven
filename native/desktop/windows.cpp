@@ -1886,12 +1886,12 @@ void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uin
 		queue(input,nonclient==0xa0 ? 2 : 4);
 		return;
 	}
-	// A second press of the same button on the same window within the double-click time (500 ms) and rectangle (SM_CXDOUBLECLK, 4 by 4)
+	// A second press of the same button on the same window within the double-click time and rectangle (SM_CXDOUBLECLK, 4 by 4)
 	// is a double click when the window's class asks for them (CS_DBLCLKS); the press after a double click starts over.
 	if (message==0x201 || message==0x204 || message==0x207) {
 		const auto now=message_time();
 		const auto *type=objects.window_class(window->class_id);
-		const bool again=last_press.window==target && last_press.message==message && now-last_press.time<=500 &&
+		const bool again=last_press.window==target && last_press.message==message && now-last_press.time<=double_click_time &&
 			std::abs(int64_t(x)-last_press.x)<=2 && std::abs(int64_t(y)-last_press.y)<=2;
 		if (again && type && (type->style & 8)) { message+=2; last_press={}; }
 		else last_press={target,message,now,int32_t(x),int32_t(y)};
@@ -2592,6 +2592,7 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		// WM_PRINT: the default procedure replays its flags as the erase and client-paint requests.
 		if (args[3] & 0x8) send(args[0],0x14,args[2],0);
 		if (std::as_const(objects).window(args[0]) && (args[3] & 0x4)) send(args[0],0x318,args[2],args[3]);
+		if (std::as_const(objects).window(args[0]) && (args[3] & 0x10)) print_children(args[0],args[2],args[3]);
 		return 0;
 	}
 	if (message==0x318) {

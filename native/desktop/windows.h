@@ -733,6 +733,8 @@ private:
 	// reports waiting to be read by GetRawInputData under their handle values. Movement is the change of the host pointer position.
 	struct RawMouse { bool registered=false,no_legacy=false,relative=false; uint64_t target=0; bool have_position=false; int64_t x=0,y=0; };
 	RawMouse raw_mouse;
+	// SetDoubleClickTime, in milliseconds.
+	uint32_t double_click_time=500;
 	// Raw keyboard input: the window that receives WM_INPUT and whether the ordinary key messages are left out (RIDEV_NOLEGACY). The keys
 	// still reach GetAsyncKeyState and GetKeyState.
 	struct RawKeyboard { bool registered=false,no_legacy=false; uint64_t target=0; };
@@ -791,6 +793,8 @@ private:
 	void parent_notify(uint64_t window,uint32_t message);
 	void discard_tree(uint64_t window);
 	void reject_tree(uint64_t window);
+	// WM_PRINT with PRF_CHILDREN: each visible child draws itself where it lies in its parent, and no further.
+	void print_children(uint64_t parent,uint64_t context,uint64_t flags);
 	uint64_t pointer_child(uint64_t window,int32_t x,int32_t y);
 	void present(uint64_t window, bool force = false);
 	void release_surface(uint64_t window);
