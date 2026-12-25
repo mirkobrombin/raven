@@ -452,3 +452,91 @@ typedef struct {
 	choice chosen;
 	BOOL always;
 } open_as;
+
+static void fill_list(HWND dialog, const choices *list, int selected)
+{
+	SendDlgItemMessageW(dialog, ID_LIST, LB_RESETCONTENT, 0, 0);
+	for (UINT index = 0; index < list->count; ++index) {
+		WCHAR shown[MAX_PATH];
+		raven_program_name(list->rows[index].program, shown, ARRAYSIZE(shown));
+		SendDlgItemMessageW(dialog, ID_LIST, LB_ADDSTRING, 0, (LPARAM)shown);
+	}
+	SendDlgItemMessageW(dialog, ID_LIST, LB_SETCURSEL, selected, 0);
+	EnableWindow(GetDlgItem(dialog, IDOK), list->count != 0);
+}
+
+static void browse(HWND dialog, open_as *self)
+{
+	WCHAR program[MAX_PATH] = L"", command[MAX_PATH + 8];
+	if (!GetFileNameFromBrowse(dialog, program, ARRAYSIZE(program), NULL, L"exe", L"Programs\0*.exe\0All files\0*.*\0", L"Open With"))
+		return;
+	lstrcpyW(command, L"\"");
+	lstrcatW(command, program);
+	lstrcatW(command, L"\" \"%1\"");
+	const UINT before = self->list.count;
+	add_command(&self->list, command, FALSE);
+	UINT at = before;
+	if (self->list.count == before)
+		for (at = 0; at < before && lstrcmpiW(self->list.rows[at].program, program); ++at) {}
+	fill_list(dialog, &self->list, at);
+}
+
+static INT_PTR CALLBACK open_as_proc(HWND dialog, UINT message, WPARAM first, LPARAM second)
+{
+	open_as *self = (open_as *)GetWindowLongPtrW(dialog, DWLP_USER);
+	if (message == WM_INITDIALOG) {
+		self = (open_as *)second;
+		SetWindowLongPtrW(dialog, DWLP_USER, second);
+		fill_list(dialog, &self->list, 0);
+		const BOOL lasting = *self->extension && self->request->oaifInFlags & (OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT);
+		CheckDlgButton(dialog, ID_ALWAYS, lasting && self->request->oaifInFlags & OAIF_FORCE_REGISTRATION ? BST_CHECKED : BST_UNCHECKED);
+		EnableWindow(GetDlgItem(dialog, ID_ALWAYS), lasting && !(self->request->oaifInFlags & OAIF_FORCE_REGISTRATION));
+		return TRUE;
+	}
+	if (message != WM_COMMAND || !self)
+		return FALSE;
+	const WORD id = LOWORD(first);
+	if (id == ID_BROWSE)
+		browse(dialog, self);
+	else if (id == IDOK || (id == ID_LIST && HIWORD(first) == LBN_DBLCLK)) {
+		const LRESULT at = SendDlgItemMessageW(dialog, ID_LIST, LB_GETCURSEL, 0, 0);
+		if (at < 0 || at >= self->list.count)
+			return TRUE;
+		self->chosen = self->list.rows[at];
+		self->always = IsDlgButtonChecked(dialog, ID_ALWAYS) == BST_CHECKED;
+		EndDialog(dialog, IDOK);
+	} else if (id == IDCANCEL)
+		EndDialog(dialog, IDCANCEL);
+	else
+		return FALSE;
+	return TRUE;
+}
+
+HRESULT WINAPI SHOpenWithDialog(HWND window, const OPENASINFO *request)
+{
+	if (!request || !request->pcszFile)
+		return E_INVALIDARG;
+	Template *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	open_as self = {.request = request, .extension = PathFindExtensionW(request->pcszFile)};
+	WCHAR text[MAX_PATH + 64] = L"Choose the program to open this file with: ";
+	lstrcpynW(text + lstrlenW(text), file_part(request->pcszFile), MAX_PATH);
+	find_programs(&self.list, self.extension, TRUE);
+	template_begin(made, L"Open With", 220, 176);
+	template_item(made, CLASS_STATIC, text, 100, SS_LEFT | SS_NOPREFIX, 7, 7, 206, 18);
+	template_item(made, CLASS_LISTBOX, L"", ID_LIST, LBS_NOTIFY | WS_BORDER | WS_VSCROLL | WS_TABSTOP, 7, 28, 206, 102);
+	template_item(made, CLASS_BUTTON, L"&Always use this program for this kind of file", ID_ALWAYS, BS_AUTOCHECKBOX | WS_TABSTOP, 7, 135, 206, 10);
+	template_item(made, CLASS_BUTTON, L"&Browse...", ID_BROWSE, WS_TABSTOP, 7, 155, 50, 14);
+	template_item(made, CLASS_BUTTON, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP, 109, 155, 50, 14);
+	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, WS_TABSTOP, 163, 155, 50, 14);
+	const INT_PTR answer = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (const DLGTEMPLATE *)made->words, window, open_as_proc, (LPARAM)&self);
+	HRESULT status = answer == IDOK ? S_OK : answer == IDCANCEL ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : E_FAIL;
+	if (SUCCEEDED(status) && self.always)
+		status = make_default(&self.chosen, self.extension);
+	if (SUCCEEDED(status) && request->oaifInFlags & OAIF_EXEC)
+		status = open_with(&self.chosen, request->pcszFile);
+	free_choices(&self.list);
+	HeapFree(GetProcessHeap(), 0, made);
+	return status;
+}
