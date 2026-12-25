@@ -275,3 +275,24 @@ static void others(void)
 	note(" connection %d", DeletePrinterConnectionW((LPWSTR)L"\\\\raven\\none"));
 	note(" %u\n", GetLastError());
 }
+
+int raven_entry(void)
+{
+	DWORD size = ARRAYSIZE(printer_name);
+	PRINTER_DEFAULTSW defaults = {NULL, NULL, PRINTER_ALL_ACCESS};
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	if (!GetDefaultPrinterW(printer_name, &size))
+		lstrcpyW(printer_name, L"Microsoft Print to PDF");
+	note("open %d\n", OpenPrinterW(printer_name, &printer, &defaults));
+	lists();
+	folders();
+	values();
+	forms();
+	others();
+	ClosePrinter(printer);
+	measured_end();
+	return 0;
+}
