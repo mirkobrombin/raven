@@ -94,3 +94,99 @@ BOOL WINAPI Win32DeleteFile(LPCWSTR path)
 	SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW, path, NULL);
 	return TRUE;
 }
+
+HRESULT WINAPI SHPathPrepareForWriteA(HWND window, IUnknown *modeless, LPCSTR path, DWORD flags)
+{
+	__typeof__(&SHPathPrepareForWriteW) call = raven_system_call("SHPathPrepareForWriteW");
+	WCHAR wide[MAX_PATH];
+	if (!call || (path && !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH)))
+		return E_FAIL;
+	return call(window, modeless, path ? wide : NULL, flags);
+}
+
+HRESULT WINAPI SHGetFolderPathEx(REFKNOWNFOLDERID folder, DWORD flags, HANDLE token, LPWSTR path, UINT room)
+{
+	__typeof__(&SHGetKnownFolderPath) call = raven_system_call("SHGetKnownFolderPath");
+	WCHAR *found = NULL;
+	if (!path || !room)
+		return E_INVALIDARG;
+	*path = 0;
+	HRESULT status = call ? call(folder, flags, token, &found) : E_FAIL;
+	if (SUCCEEDED(status) && (UINT)lstrlenW(found) >= room)
+		status = HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+	/* What fits is there also when not all does. */
+	if (found)
+		lstrcpynW(path, found, (int)room);
+	CoTaskMemFree(found);
+	return status;
+}
+
+/* ---- programs from a command line ---- */
+
+/* Whether a line names an address, SCHEME:..., and not a file: a drive has one letter. */
+static BOOL is_address(const WCHAR *line)
+{
+	const WCHAR *at;
+	while (*line == ' ' || *line == '"')
+		++line;
+	for (at = line; IsCharAlphaNumericW(*at) || *at == '+' || *at == '-' || *at == '.'; ++at)
+		;
+	return *at == ':' && at - line > 1;
+}
+
+/* rundll32 shell32.dll,ShellExec_RunDLL file arguments. The desktop hands addresses in this way, so they come from outside the sandbox:
+ * the runtime's own form of the call checks them, whatever they hold. */
+void WINAPI ShellExec_RunDLLW(HWND window, HINSTANCE instance, LPWSTR line, int show)
+{
+	if (is_address(line)) {
+		const HMODULE host = LoadLibraryW(L"ravenhost.dll");
+		void (WINAPI *const checked)(LPCWSTR, int) = host ? (void *)GetProcAddress(host, "RavenOpenAddress") : NULL;
+		if (checked)
+			checked(line, show);
+		return;
+	}
+	__typeof__(&ShellExecuteExW) call = raven_system_call("ShellExecuteExW");
+	WCHAR *const file = LocalAlloc(LMEM_FIXED, ((SIZE_T)lstrlenW(line) + 1) * sizeof(WCHAR));
+	if (!call || !file)
+		return;
+	lstrcpyW(file, line);
+	WCHAR *const rest = PathGetArgsW(file);
+	SHELLEXECUTEINFOW info = {.cbSize = sizeof info, .hwnd = window, .lpFile = file, .lpParameters = *rest ? rest : NULL, .nShow = show};
+	if (*rest)
+		rest[-1] = 0;
+	PathUnquoteSpacesW(file);
+	call(&info);
+	LocalFree(file);
+}
+
+void WINAPI ShellExec_RunDLLA(HWND window, HINSTANCE instance, LPSTR line, int show)
+{
+	const int room = MultiByteToWideChar(CP_ACP, 0, line, -1, NULL, 0);
+	WCHAR *const wide = LocalAlloc(LMEM_FIXED, (SIZE_T)room * sizeof(WCHAR));
+	if (!wide)
+		return;
+	MultiByteToWideChar(CP_ACP, 0, line, -1, wide, room);
+	ShellExec_RunDLLW(window, instance, wide, show);
+	LocalFree(wide);
+}
+
+void WINAPI ShellExec_RunDLL(HWND window, HINSTANCE instance, LPSTR line, int show) { ShellExec_RunDLLA(window, instance, line, show); }
+
+/* ---- objects ---- */
+
+/* The class is named by its text or by itself. */
+HRESULT WINAPI SHCoCreateInstance(LPCWSTR text, const CLSID *class, IUnknown *outer, REFIID iid, void **out)
+{
+	CLSID named;
+	*out = NULL;
+	const HRESULT status = text ? CLSIDFromString(text, &named) : S_OK;
+	return SUCCEEDED(status) ? CoCreateInstance(text ? &named : class, outer, CLSCTX_INPROC_SERVER, iid, out) : status;
+}
+
+HRESULT WINAPI SHCreateStdEnumFmtEtc(UINT count, const FORMATETC *formats, IEnumFORMATETC **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return raven_enum_formats(formats, count, out);
+}
