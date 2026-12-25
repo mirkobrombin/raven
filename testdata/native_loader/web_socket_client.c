@@ -155,3 +155,91 @@ static int same_text(const char *left, const char *right, DWORD size)
 {
 	return CompareStringA(LOCALE_INVARIANT, 0, left, size, right, size) == CSTR_EQUAL;
 }
+
+static int synchronous(USHORT port)
+{
+	static char sent[1000];
+	char buffer[4096];
+	WINHTTP_WEB_SOCKET_BUFFER_TYPE kind;
+	USHORT status = 0;
+	DWORD got = 0, total = 0, consumed = 0;
+	const HINTERNET session = WinHttpOpen(L"raven", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+	HINTERNET socket = open_socket(session, port, 0);
+	if (!socket)
+		return 1;
+	if (WinHttpWebSocketQueryCloseStatus(socket, &status, buffer, sizeof buffer, &consumed) != ERROR_INVALID_OPERATION)
+		return 2;
+	/* The greeting, whose pieces may come one by one. */
+	do {
+		if (WinHttpWebSocketReceive(socket, buffer + total, sizeof buffer - total, &got, &kind))
+			return 3;
+		total += got;
+	} while (kind == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE);
+	if (kind != WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE || total != 5 || !same_text(buffer, "Hello", 5))
+		return 4;
+	for (int index = 0; index < (int)sizeof sent; ++index)
+		sent[index] = (char)(index * 7);
+	if (WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE, sent, sizeof sent))
+		return 5;
+	/* A buffer smaller than the message gets it in parts, which are fragments until the last. */
+	for (total = 0; total < sizeof sent; total += got) {
+		if (WinHttpWebSocketReceive(socket, buffer + total, 300, &got, &kind) || !got)
+			return 6;
+		if (kind != (total + got == sizeof sent ? WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE : WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE))
+			return 7;
+	}
+	for (int index = 0; index < (int)sizeof sent; ++index)
+		if (buffer[index] != sent[index])
+			return 8;
+	if (WinHttpWebSocketClose(socket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, "done", 4))
+		return 9;
+	if (WinHttpWebSocketQueryCloseStatus(socket, &status, buffer, sizeof buffer, &consumed) || status != 1000 || consumed != 4 || !same_text(buffer, "done", 4))
+		return 10;
+	if (WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, "x", 1) != ERROR_INVALID_OPERATION)
+		return 11;
+	WinHttpCloseHandle(socket);
+	/* The server closes this one. */
+	if (!(socket = open_socket(session, port, 0)))
+		return 12;
+	if (WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, "bye", 3))
+		return 13;
+	do {
+		if (WinHttpWebSocketReceive(socket, buffer, sizeof buffer, &got, &kind))
+			return 14;
+	} while (kind != WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE);
+	if (WinHttpWebSocketQueryCloseStatus(socket, &status, buffer, 1, &consumed) != ERROR_INSUFFICIENT_BUFFER || consumed != 4)
+		return 15;
+	if (WinHttpWebSocketQueryCloseStatus(socket, &status, buffer, sizeof buffer, &consumed) || status != 1001 || !same_text(buffer, "gone", 4))
+		return 16;
+	if (WinHttpWebSocketClose(socket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0))
+		return 17;
+	WinHttpCloseHandle(socket);
+	WinHttpCloseHandle(session);
+	return 0;
+}
+
+static HANDLE read_done, send_done, close_done, failed, gone;
+static WINHTTP_WEB_SOCKET_STATUS read_status;
+static WINHTTP_WEB_SOCKET_ASYNC_RESULT failure;
+static DWORD read_thread;
+
+static void CALLBACK changed(HINTERNET handle, DWORD_PTR context, DWORD status, void *information, DWORD length)
+{
+	if (context != 77)
+		return;
+	switch (status) {
+	case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+		read_status = *(WINHTTP_WEB_SOCKET_STATUS *)information;
+		read_thread = GetCurrentThreadId();
+		SetEvent(read_done);
+		break;
+	case WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE: SetEvent(send_done); break;
+	case WINHTTP_CALLBACK_STATUS_CLOSE_COMPLETE: SetEvent(close_done); break;
+	case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
+		if (length == sizeof failure)
+			failure = *(WINHTTP_WEB_SOCKET_ASYNC_RESULT *)information;
+		SetEvent(failed);
+		break;
+	case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING: SetEvent(gone); break;
+	}
+}
