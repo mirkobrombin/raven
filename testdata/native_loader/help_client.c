@@ -152,3 +152,23 @@ static int check_addresses(void)
 	CHECK(joined(store, L"/start.htm", L"mk:@MSITStore:C:\\help\\book.chm::/start.htm"));
 	return 0;
 }
+
+int raven_entry(void)
+{
+	char text[64];
+	DWORD done;
+	int line;
+	GetModuleFileNameW(NULL, self_path, MAX_PATH);
+	lstrcpyW(book, self_path);
+	PathRemoveFileSpecW(book);
+	PathAppendW(book, L"book.chm");
+	line = CoInitialize(NULL) != S_OK ? __LINE__ : 0;
+	if (!line && !(line = check_storage()))
+		line = check_addresses();
+	if (line)
+		wsprintfA(text, "FAIL at line %d\r\n", line);
+	else
+		wsprintfA(text, "%d checks passed\r\n", checks);
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, lstrlenA(text), &done, NULL);
+	ExitProcess(line != 0);
+}
