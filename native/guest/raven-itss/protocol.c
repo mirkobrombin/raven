@@ -147,3 +147,96 @@ static HRESULT WINAPI face_QueryInterface(IInternetProtocol *face, REFIID riid, 
 static ULONG WINAPI face_AddRef(IInternetProtocol *face) { return IUnknown_AddRef(CONTAINING_RECORD(face, protocol, face)->outer); }
 
 static ULONG WINAPI face_Release(IInternetProtocol *face) { return IUnknown_Release(CONTAINING_RECORD(face, protocol, face)->outer); }
+
+static HRESULT WINAPI face_Start(IInternetProtocol *face, LPCWSTR address, IInternetProtocolSink *sink, IInternetBindInfo *binding, DWORD flags,
+	HANDLE_PTR reserved)
+{
+	protocol *const self = CONTAINING_RECORD(face, protocol, face);
+	BINDINFO info = {sizeof info};
+	DWORD how = 0;
+	WCHAR *kind = NULL;
+	HRESULT status;
+	if (!address || !sink)
+		return E_INVALIDARG;
+	if (binding && FAILED(status = IInternetBindInfo_GetBindInfo(binding, &how, &info)))
+		return status;
+	if (binding)
+		ReleaseBindInfo(&info);
+	chm_drop(self->file);
+	self->at = 0;
+	status = find_page(address, &self->file, &self->page);
+	if (status == INET_E_USE_DEFAULT_PROTOCOLHANDLER)
+		return status;
+	if (FAILED(status)) {
+		IInternetProtocolSink_ReportResult(sink, status, ERROR_FILE_NOT_FOUND, NULL);
+		return status;
+	}
+	IInternetProtocolSink_ReportProgress(sink, BINDSTATUS_DIRECTBIND, NULL);
+	if (SUCCEEDED(FindMimeFromData(NULL, self->page->name, NULL, 0, NULL, 0, &kind, 0)) && kind) {
+		IInternetProtocolSink_ReportProgress(sink, BINDSTATUS_MIMETYPEAVAILABLE, kind);
+		CoTaskMemFree(kind);
+	}
+	IInternetProtocolSink_ReportData(sink, BSCF_FIRSTDATANOTIFICATION | BSCF_LASTDATANOTIFICATION | BSCF_DATAFULLYAVAILABLE, (ULONG)self->page->size,
+		(ULONG)self->page->size);
+	IInternetProtocolSink_ReportResult(sink, S_OK, 0, NULL);
+	return S_OK;
+}
+
+static HRESULT WINAPI face_Continue(IInternetProtocol *face, PROTOCOLDATA *data) { return S_OK; }
+
+static HRESULT WINAPI face_Abort(IInternetProtocol *face, HRESULT reason, DWORD options) { return S_OK; }
+
+static HRESULT WINAPI face_Terminate(IInternetProtocol *face, DWORD options) { return S_OK; }
+
+static HRESULT WINAPI face_Suspend(IInternetProtocol *face) { return E_NOTIMPL; }
+
+static HRESULT WINAPI face_Resume(IInternetProtocol *face) { return E_NOTIMPL; }
+
+static HRESULT WINAPI face_Read(IInternetProtocol *face, void *out, ULONG size, ULONG *got)
+{
+	protocol *const self = CONTAINING_RECORD(face, protocol, face);
+	ULONG done = 0;
+	HRESULT status;
+	if (got)
+		*got = 0;
+	if (!self->file)
+		return INET_E_DATA_NOT_AVAILABLE;
+	status = chm_read(self->file, self->page, self->at, out, size, &done);
+	self->at += done;
+	if (got)
+		*got = done;
+	return FAILED(status) ? INET_E_DATA_NOT_AVAILABLE : done ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI face_Seek(IInternetProtocol *face, LARGE_INTEGER by, DWORD from, ULARGE_INTEGER *at)
+{
+	protocol *const self = CONTAINING_RECORD(face, protocol, face);
+	LONGLONG place;
+	if (!self->file)
+		return INET_E_DATA_NOT_AVAILABLE;
+	place = by.QuadPart + (from == STREAM_SEEK_CUR ? (LONGLONG)self->at : from == STREAM_SEEK_END ? (LONGLONG)self->page->size : 0);
+	if (place < 0)
+		return E_INVALIDARG;
+	self->at = place;
+	if (at)
+		at->QuadPart = place;
+	return S_OK;
+}
+
+static HRESULT WINAPI face_LockRequest(IInternetProtocol *face, DWORD options) { return S_OK; }
+
+static HRESULT WINAPI face_UnlockRequest(IInternetProtocol *face) { return S_OK; }
+
+static IInternetProtocolVtbl face_methods = {face_QueryInterface, face_AddRef, face_Release, face_Start, face_Continue, face_Abort, face_Terminate,
+	face_Suspend, face_Resume, face_Read, face_Seek, face_LockRequest, face_UnlockRequest};
+
+/* ---- IInternetProtocolInfo: how addresses in a page join with its own ---- */
+
+static HRESULT WINAPI info_QueryInterface(IInternetProtocolInfo *face, REFIID riid, void **out)
+{
+	return IUnknown_QueryInterface(CONTAINING_RECORD(face, protocol, info)->outer, riid, out);
+}
+
+static ULONG WINAPI info_AddRef(IInternetProtocolInfo *face) { return IUnknown_AddRef(CONTAINING_RECORD(face, protocol, info)->outer); }
+
+static ULONG WINAPI info_Release(IInternetProtocolInfo *face) { return IUnknown_Release(CONTAINING_RECORD(face, protocol, info)->outer); }
