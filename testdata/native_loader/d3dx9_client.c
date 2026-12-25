@@ -376,3 +376,60 @@ static void drawing(void)
 }
 
 /* ---- meshes ---- */
+
+static void meshes(void)
+{
+	ID3DXMesh *box, *sphere, *made = NULL;
+	ID3DXBuffer *adjacency = NULL, *hits = NULL, *remap = NULL;
+	D3DXVECTOR3 low, high;
+	D3DXATTRIBUTERANGE table[4];
+	DWORD count = 4, face = 99, points[24], joined[36], hit_count = 0, *attributes;
+	float radius = 0, u, v, away = 0;
+	WINBOOL hit = FALSE;
+	void *data;
+	NEED(D3DXCreateBox(device, 2, 4, 6, &box, &adjacency) == D3D_OK);
+	CHECK(CALL(box, GetNumFaces) == 12 && CALL(box, GetNumVertices) == 24 && CALL(box, GetFVF) == (D3DFVF_XYZ | D3DFVF_NORMAL) && CALL(adjacency, GetBufferSize) == 144);
+	CALL(box, LockVertexBuffer, D3DLOCK_READONLY, &data);
+	CHECK(D3DXComputeBoundingBox(data, 24, 24, &low, &high) == D3D_OK && SAME(low, -1, -2, -3) && SAME(high, 1, 2, 3));
+	CHECK(D3DXComputeBoundingSphere(data, 24, 24, &low, &radius) == D3D_OK && SAME(low, 0, 0, 0) && near_to(radius, 3.741657f));
+	CALL(box, UnlockVertexBuffer);
+	CHECK(CALL(box, GenerateAdjacency, 0.001f, joined) == D3D_OK && !memcmp(joined, CALL(adjacency, GetBufferPointer), sizeof joined));
+	CHECK(CALL(box, ConvertAdjacencyToPointReps, joined, points) == D3D_OK);
+	UINT corners = 0;
+	for (UINT index = 0; index < 24; ++index)
+		corners += points[index] == index;
+	CHECK(corners == 8);
+	CHECK(D3DXIntersect((ID3DXBaseMesh *)box, &(D3DXVECTOR3){0.5f, 0.5f, -10}, &(D3DXVECTOR3){0, 0, 1}, &hit, &face, &u, &v, &away, &hits, &hit_count) == D3D_OK);
+	CHECK(hit && hit_count == 2 && near_to(away, 7));
+	if (hits)
+		CALL(hits, Release);
+	CHECK(CALL(box, LockAttributeBuffer, 0, &attributes) == D3D_OK);
+	for (UINT index = 0; index < 12; ++index)
+		attributes[index] = index % 2;
+	CALL(box, UnlockAttributeBuffer);
+	CHECK(CALL(box, Optimize, D3DXMESHOPT_ATTRSORT | D3DXMESH_MANAGED, joined, NULL, NULL, &remap, &made) == D3D_OK);
+	if (made) {
+		CHECK(CALL(made, GetAttributeTable, table, &count) == D3D_OK && count == 2 && table[0].AttribId == 0 && table[1].AttribId == 1);
+		CHECK(table[0].FaceCount == 6 && table[1].FaceStart == 6 && CALL(made, GetNumFaces) == 12);
+		CALL(made, Release);
+		CALL(remap, Release);
+	}
+	CHECK(CALL(box, CloneMeshFVF, D3DXMESH_MANAGED | D3DXMESH_32BIT, D3DFVF_XYZ | D3DFVF_TEX1, device, &made) == D3D_OK && CALL(made, GetNumBytesPerVertex) == 20);
+	CALL(made, Release);
+	NEED(D3DXCreateSphere(device, 2, 8, 4, &sphere, NULL) == D3D_OK);
+	CHECK(CALL(sphere, GetNumFaces) == 48 && CALL(sphere, GetNumVertices) == 26);
+	ID3DXMesh *whole;
+	NEED(D3DXCreateBox(device, 1, 1, 1, &whole, NULL) == D3D_OK);
+	NEED(D3DXConcatenateMeshes((ID3DXMesh *[]){whole, sphere}, 2, D3DXMESH_MANAGED, NULL, NULL, NULL, device, &made) == D3D_OK);
+	CALL(whole, Release);
+	CHECK(CALL(made, GetNumFaces) == 60 && CALL(made, GetNumVertices) == 50 && D3DXComputeNormals((ID3DXBaseMesh *)made, NULL) == D3D_OK);
+	CALL(made, Release);
+	CHECK(D3DXCreateTorus(device, 1, 3, 5, 6, &made, NULL) == D3D_OK && CALL(made, GetNumFaces) == 60 && CALL(made, GetNumVertices) == 30);
+	CALL(made, Release);
+	CHECK(D3DXCreateCylinder(device, 1, 2, 3, 6, 2, &made, NULL) == D3D_OK && CALL(made, GetNumFaces) == 36 && CALL(made, GetNumVertices) == 32);
+	CALL(made, Release);
+	CHECK(D3DXCreateTeapot(device, &made, NULL) == D3D_OK && CALL(made, GetNumFaces) > 500);
+	CALL(made, Release);
+	CALL(adjacency, Release);
+	CHECK(!CALL(sphere, Release) && !CALL(box, Release));
+}
