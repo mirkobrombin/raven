@@ -282,3 +282,99 @@ static int step(const WCHAR *text, int length, int at, const WCHAR *unit, BOOL b
 	}
 	return back ? 0 : length;
 }
+
+static HRESULT move(object *self, VARIANT *args, int count, VARIANT *out, BOOL first, BOOL last)
+{
+	range *const own = of(self);
+	const BSTR unit = count ? text_of(args) : SysAllocString(L"character");
+	const int steps = is_missing(args, count, 1) ? 1 : number_of(args + 1, 1);
+	WCHAR *const text = whole_text(own);
+	const int length = lstrlenW(text ? text : L"");
+	int at = first ? own->start : own->end, moved = 0;
+	while (text && moved != steps) {
+		const int next = step(text, length, at, unit, steps < 0);
+		if (next == at)
+			break;
+		at = next;
+		moved += steps < 0 ? -1 : 1;
+	}
+	if (first)
+		own->start = at;
+	if (last)
+		own->end = at;
+	if (own->start > own->end) {
+		if (first)
+			own->end = own->start;
+		else
+			own->start = own->end;
+	}
+	release_memory(text);
+	SysFreeString(unit);
+	return give_number(out, moved);
+}
+
+static HRESULT move_both(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	/* It moves as a point: from its beginning. */
+	return move(self, args, count, out, TRUE, TRUE);
+}
+
+static HRESULT move_start(object *self, VARIANT *args, int count, VARIANT *out) { return move(self, args, count, out, TRUE, FALSE); }
+static HRESULT move_end(object *self, VARIANT *args, int count, VARIANT *out) { return move(self, args, count, out, FALSE, TRUE); }
+
+static HRESULT expand(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	range *const own = of(self);
+	const BSTR unit = count ? text_of(args) : SysAllocString(L"character");
+	WCHAR *const text = whole_text(own);
+	const int length = lstrlenW(text ? text : L""), start = own->start, end = own->end;
+	if (text) {
+		const int before = step(text, length, own->start, unit, TRUE);
+		/* Already at a border when a step forward from the one before comes back here. */
+		if (step(text, length, before, unit, FALSE) > own->start || !lstrcmpiW(unit, L"textedit"))
+			own->start = before;
+		if (own->end <= own->start || (end == start && own->end < length))
+			own->end = step(text, length, own->start, unit, FALSE);
+		else if (!lstrcmpiW(unit, L"textedit"))
+			own->end = length;
+	}
+	release_memory(text);
+	SysFreeString(unit);
+	return give_flag(out, own->start != start || own->end != end);
+}
+
+static HRESULT move_to_element(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	range *const own = of(self);
+	node *const element = count ? node_of(args) : NULL;
+	const int place = element ? place_of(own, element) : -1;
+	const range inner = {{0}, element};
+	if (place < 0)
+		return E_INVALIDARG;
+	own->start = place;
+	own->end = place + whole_length(&inner);
+	return S_OK;
+}
+
+static HRESULT move_to_point(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	range *const own = of(self);
+	node *const element = count > 1 ? element_at(own->top->page, number_of(args, 0), number_of(args + 1, 0)) : NULL;
+	const int place = element ? place_of(own, element) : -1;
+	if (place < 0)
+		return E_INVALIDARG;
+	own->start = own->end = place;
+	return S_OK;
+}
+
+static HRESULT within(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const range *const other = range_of(args, count, 0);
+	return give_flag(out, other && other->top == of(self)->top && other->start >= of(self)->start && other->end <= of(self)->end);
+}
+
+static HRESULT equals(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const range *const other = range_of(args, count, 0);
+	return give_flag(out, other && other->top == of(self)->top && other->start == of(self)->start && other->end == of(self)->end);
+}
