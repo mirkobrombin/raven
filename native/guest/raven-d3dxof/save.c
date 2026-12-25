@@ -95,3 +95,16 @@ static HRESULT WINAPI save_data(IDirectXFileSaveObject *iface, IDirectXFileData 
 	self->saved[self->saved_count++] = own;
 	return DXFILE_OK;
 }
+
+HRESULT create_save(x_file *file, HANDLE target, DXFILEFORMAT format, IDirectXFileSaveObject **out)
+{
+	static IDirectXFileSaveObjectVtbl methods = {save_query, save_add, save_release, save_templates, save_create, save_data};
+	save_object *const self = ALLOC(sizeof *self);
+	if (!self)
+		return DXFILEERR_BADALLOC;
+	*self = (save_object){{&methods}, 1, file, target, format};
+	x_add(file);
+	InterlockedIncrement(&objects);
+	*out = &self->IDirectXFileSaveObject_iface;
+	return DXFILE_OK;
+}
