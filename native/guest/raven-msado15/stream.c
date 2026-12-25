@@ -520,3 +520,98 @@ static HRESULT WINAPI stream_LoadFromFile(_ADOStream *face, BSTR path)
 	self->position = 0;
 	return FAILED(status) && status != E_OUTOFMEMORY ? fail(adErrReadFile) : status;
 }
+
+static HRESULT WINAPI stream_ReadText(_ADOStream *face, long count, BSTR *out)
+{
+	stream *const self = (stream *)face;
+	HRESULT status = need_type(self, adTypeText);
+	ULONG end, after;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	if (count < adReadLine)
+		return fail(adErrInvalidArgument);
+	skip_mark(self);
+	if (count == adReadLine) {
+		end = find_line(self, &after);
+	} else {
+		for (after = self->position; count > 0 && after < self->size; --count)
+			after += width_at(self, after);
+		if (count == adReadAll)
+			after = self->size;
+		end = after;
+	}
+	if (SUCCEEDED(status = text_between(self, self->position, end, out)))
+		self->position = after;
+	return status;
+}
+
+static HRESULT WINAPI stream_WriteText(_ADOStream *face, BSTR text, StreamWriteEnum options)
+{
+	stream *const self = (stream *)face;
+	HRESULT status = need_type(self, adTypeText);
+	if (SUCCEEDED(status))
+		status = put_text(self, text, SysStringLen(text));
+	if (SUCCEEDED(status) && options == adWriteLine)
+		status = put_text(self, line_end(self), lstrlenW(line_end(self)));
+	return status;
+}
+
+static HRESULT WINAPI stream_Cancel(_ADOStream *face) { return S_OK; }
+
+static _StreamVtbl stream_methods = {OBJECT_METHODS, stream_get_Size, stream_get_EOS, stream_get_Position, stream_put_Position, stream_get_Type,
+	stream_put_Type, stream_get_LineSeparator, stream_put_LineSeparator, stream_get_State, stream_get_Mode, stream_put_Mode, stream_get_Charset,
+	stream_put_Charset, stream_Read, stream_Open, stream_Close, stream_SkipLine, stream_Write, stream_SetEOS, stream_CopyTo, stream_Flush,
+	stream_SaveToFile, stream_LoadFromFile, stream_ReadText, stream_WriteText, stream_Cancel};
+
+/* the same bytes for other components */
+
+OTHER_FACE(stream, bytes, IStream)
+
+static HRESULT WINAPI bytes_Read(IStream *face, void *into, ULONG count, ULONG *got)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, bytes);
+	const ULONG left = self->size - min(self->position, self->size), given = min(left, count);
+	CopyMemory(into, self->data + self->position, given);
+	self->position += given;
+	if (got)
+		*got = given;
+	return given == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI bytes_Write(IStream *face, const void *from, ULONG count, ULONG *written)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, bytes);
+	/* What is written into a stream that nobody opened, as Recordset.Save does, opens it. */
+	self->open = TRUE;
+	const HRESULT status = put_bytes(self, from, count);
+	if (written)
+		*written = SUCCEEDED(status) ? count : 0;
+	return status;
+}
+
+static HRESULT WINAPI bytes_Seek(IStream *face, LARGE_INTEGER by, DWORD origin, ULARGE_INTEGER *now)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, bytes);
+	const LONGLONG to = by.QuadPart + (origin == STREAM_SEEK_CUR ? self->position : origin == STREAM_SEEK_END ? self->size : 0);
+	if (to < 0 || to > self->size || origin > STREAM_SEEK_END)
+		return STG_E_INVALIDFUNCTION;
+	self->position = (ULONG)to;
+	if (now)
+		now->QuadPart = to;
+	return S_OK;
+}
+
+static HRESULT WINAPI bytes_SetSize(IStream *face, ULARGE_INTEGER size)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, bytes);
+	if (size.QuadPart > 0x7fffffff || FAILED(make_room(self, size.LowPart)))
+		return STG_E_MEDIUMFULL;
+	if (size.LowPart > self->size)
+		ZeroMemory(self->data + self->size, size.LowPart - self->size);
+	self->size = size.LowPart;
+	self->position = min(self->position, self->size);
+	return S_OK;
+}
