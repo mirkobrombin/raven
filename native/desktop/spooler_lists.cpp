@@ -322,3 +322,66 @@ void all_values(ApiCall &call, const Values &values, bool wide)
 	}
 	call.ret(records.store(call[2], call.u32(3), call[4]) ? 0 : error_more_data);
 }
+
+// EnumPrinterKey(printer, key, names, size, needed): the names of the keys below, one after the other and an empty one.
+void keys_below(ApiCall &call, const Values &values, bool wide)
+{
+	const auto path = values.path(call, text_of(call, call[1], wide));
+	Key key(values.hive);
+	if (!path)
+		return call.ret(error_invalid_handle);
+	if (!key.open(*path) && call[1] && !text_of(call, call[1], wide).empty())
+		return call.ret(error_file_not_found);
+	std::u16string names, name;
+	for (uint32_t index = 0; *key && !values.hive.enum_key(*key, index, name); ++index)
+		names += name + u'\0';
+	names += u'\0';
+	if (names.size() == 1)
+		names += u'\0';
+	std::vector<uint8_t> bytes(names.size() * 2);
+	std::memcpy(bytes.data(), names.data(), bytes.size());
+	if (!wide)
+		bytes = narrowed(bytes);
+	if (call[4])
+		call.store<uint32_t>(call[4], uint32_t(bytes.size()));
+	if (call.u32(3) < bytes.size())
+		return call.ret(error_more_data);
+	call.write(call[2], bytes);
+	call.ret(0);
+}
+
+void register_values(ApiRegistry &registry, const Values &values, bool wide)
+{
+	const std::string letter = wide ? "W" : "A";
+	registry.add("GetPrinterData" + letter, 6, [values, wide](ApiCall &call) { get_value(call, values, wide, 1); });
+	registry.add("GetPrinterDataEx" + letter, 7, [values, wide](ApiCall &call) { get_value(call, values, wide, 2); });
+	registry.add("SetPrinterData" + letter, 5, [values, wide](ApiCall &call) { set_value(call, values, wide, 1); });
+	registry.add("SetPrinterDataEx" + letter, 6, [values, wide](ApiCall &call) { set_value(call, values, wide, 2); });
+	registry.add("EnumPrinterData" + letter, 9, [values, wide](ApiCall &call) { each_value(call, values, wide); });
+	registry.add("EnumPrinterDataEx" + letter, 6, [values, wide](ApiCall &call) { all_values(call, values, wide); });
+	registry.add("EnumPrinterKey" + letter, 5, [values, wide](ApiCall &call) { keys_below(call, values, wide); });
+	for (const bool named : {false, true})
+		registry.add((named ? "DeletePrinterDataEx" : "DeletePrinterData") + letter, named ? 3 : 2, [values, wide, named](ApiCall &call) {
+			const auto path = values.path(call, named ? text_of(call, call[1], wide) : driver_values);
+			Key key(values.hive);
+			if (!path)
+				return call.ret(error_invalid_handle);
+			call.ret(key.open(*path) ? values.hive.remove_value(*key, text_of(call, call[named ? 2 : 1], wide)) : error_file_not_found);
+		});
+	registry.add("DeletePrinterKey" + letter, 2, [values, wide](ApiCall &call) {
+		const auto name = text_of(call, call[1], wide);
+		const auto path = values.path(call, name);
+		if (!path || name.empty())
+			return call.ret(path ? error_invalid_parameter : error_invalid_handle);
+		call.ret(values.hive.remove_tree(local_machine, *path));
+	});
+}
+
+/* ---- forms ---- */
+
+// A form in thousandths of a millimetre: its size and the part that takes ink.
+struct Form {
+	std::string name;
+	uint32_t flags;
+	std::array<uint32_t, 6> places;
+};
