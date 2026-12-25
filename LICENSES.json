@@ -1395,6 +1395,7 @@
         "native/guest/raven-shelldisp/archive.c",
         "native/guest/raven-shelldisp/folder.c",
         "native/guest/raven-shelldisp/item.c",
+        "native/guest/raven-shelldisp/main.c",
         "native/guest/raven-small/absent.h",
         "native/guest/raven-small/amsi.c",
         "native/guest/raven-small/browcli.def",
