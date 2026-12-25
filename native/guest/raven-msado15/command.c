@@ -369,3 +369,97 @@ static HRESULT WINAPI parameters_NewEnum(ADOParameters *face, IUnknown **out)
 	with_parameters(face);
 	return collection_NewEnum(face, out);
 }
+
+static HRESULT WINAPI parameters_Refresh(ADOParameters *face)
+{
+	command *const self = CONTAINING_RECORD(face, command, parameters);
+	forget_ready(self);
+	return ask_parameters(self);
+}
+
+static HRESULT WINAPI parameters_Append(ADOParameters *face, IDispatch *what)
+{
+	command *const self = CONTAINING_RECORD(face, command, parameters);
+	parameter *known;
+	int index;
+	if (!what || FAILED(IDispatch_QueryInterface(what, &IID__Parameter, (void **)&known)))
+		return fail(adErrInvalidArgument);
+	if ((void *)known->base.face.lpVtbl != (void *)&parameter_methods) {
+		IDispatch_Release(&known->base.face);
+		return fail(adErrInvalidArgument);
+	}
+	for (index = 0; index < self->parameters.count; ++index)
+		if (self->parameters.items[index] == &known->base) {
+			object_drop(known);
+			return fail(adErrObjectInCollection);
+		}
+	forget_ready(self);
+	if (FAILED(collection_add(&self->parameters, &known->base))) {
+		object_drop(known);
+		return E_OUTOFMEMORY;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI parameters_Delete(ADOParameters *face, VARIANT index)
+{
+	command *const self = with_parameters(face);
+	const int place = collection_find(&self->parameters, &index);
+	if (place < 0)
+		return fail(adErrItemNotFound);
+	forget_ready(self);
+	collection_remove(&self->parameters, place);
+	return S_OK;
+}
+
+static HRESULT WINAPI parameters_get_Item(ADOParameters *face, VARIANT index, _ADOParameter **out)
+{
+	return collection_item(&with_parameters(face)->parameters, &index, (void **)out);
+}
+
+static ParametersVtbl parameters_methods = {OBJECT_METHODS, parameters_get_Count, parameters_NewEnum, parameters_Refresh, parameters_Append,
+	parameters_Delete, parameters_get_Item};
+
+/* the command */
+
+static void command_end(object *base)
+{
+	command *const self = (command *)base;
+	forget_ready(self);
+	collection_clear(&self->parameters);
+	collection_clear(&self->properties);
+	if (self->active)
+		object_drop(self->active);
+	release_memory(self->text);
+	release_memory(self->name);
+	release_memory(self->dialect);
+	release_memory(self);
+}
+
+static HRESULT command_more(object *base, REFIID riid, void **out)
+{
+	if (IsEqualGUID(riid, &IID_ADOCommandConstruction))
+		*out = &((command *)base)->construction;
+	return S_OK;
+}
+
+static const kind command_kind = {"Command", {&IID__Command, &IID_Command25, &IID_Command15, &IID__ADO}, command_end, command_more, 0};
+
+static HRESULT WINAPI command_get_Properties(_ADOCommand *face, ADOProperties **out)
+{
+	command *const self = (command *)face;
+	if (!self->properties.count && self->active && connection_is_open(self->active)) {
+		const DBPROPIDSET sets[] = {{NULL, 0, DBPROPSET_ROWSETALL}};
+		IDBProperties *describer;
+		if (SUCCEEDED(IDBInitialize_QueryInterface(self->active->source, &IID_IDBProperties, (void **)&describer))) {
+			properties_fill(&self->properties, describer, NULL, sets, ARRAYSIZE(sets));
+			IDBProperties_Release(describer);
+		}
+	}
+	return give_object(&self->properties, (void **)out);
+}
+
+static HRESULT WINAPI command_get_ActiveConnection(_ADOCommand *face, _ADOConnection **out)
+{
+	return give_object(((command *)face)->active, (void **)out);
+}
