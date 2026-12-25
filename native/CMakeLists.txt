@@ -10359,6 +10359,40 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             DEPENDS ${LOADER_SOURCES}/file_sharing_client.c ${LOADER_SOURCES}/file_sharing_answers.inc ${LOADER_SOURCES}/measured_lines.h
                                 ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                         add_custom_target(file_sharing_fixture${width} ALL DEPENDS ${file_sharing_client})
+                        add_test(NAME native_file_sharing_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${file_sharing_client})
+                        set_tests_properties(native_file_sharing_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/file-sharing-x${width}-prefix PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(user_text_client ${CMAKE_CURRENT_BINARY_DIR}/user-text-client${width}.exe)
+                        add_custom_command(OUTPUT ${user_text_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${user_text_client} ${LOADER_SOURCES}/user_text_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lshlwapi -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/user_text_client.c ${LOADER_SOURCES}/user_text_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(user_text_fixture${width} ALL DEPENDS ${user_text_client})
+                        add_test(NAME native_user_text_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${user_text_client})
+                        set_tests_properties(native_user_text_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(dxcore_client ${CMAKE_CURRENT_BINARY_DIR}/dxcore-client${width}.exe)
+                        add_custom_command(OUTPUT ${dxcore_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${dxcore_client} ${LOADER_SOURCES}/dxcore_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/dxcore_client.c ${LOADER_SOURCES}/dxcore_answers.inc ${PROJECT_SOURCE_DIR}/native/guest/raven-dxcore/dxcore_types.h ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(dxcore_fixture${width} ALL DEPENDS ${dxcore_client})
+                        if(RAVEN_DXVK_PE${width}_DIR AND EXISTS ${RAVEN_DXVK_PE${width}_DIR}/dxgi.dll)
+                            # What draws takes its Direct3D from the folders of the build and its Vulkan driver from Mesa.
+                            set(drawing_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dxcore-x${width}-prefix "RAVEN_D3D_DIRECTORY=${RAVEN_DXVK_PE${width}_DIR}:${RAVEN_VKD3D_PE${width}_DIR}")
+                            if(RAVEN_LAVAPIPE_ICD)
+                                list(APPEND drawing_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                            endif()
+                            add_test(NAME native_dxcore_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${dxcore_client})
+                            set_tests_properties(native_dxcore_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT "${drawing_environment}" PASS_REGULAR_EXPRESSION "checks passed"
+                                FAIL_REGULAR_EXPRESSION "FAIL ")
+                        endif()
                         set(mf_video_client ${CMAKE_CURRENT_BINARY_DIR}/mf-video-client${width}.exe)
                         add_custom_command(OUTPUT ${mf_video_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
