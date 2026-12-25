@@ -378,3 +378,99 @@ static HRESULT equals(object *self, VARIANT *args, int count, VARIANT *out)
 	const range *const other = range_of(args, count, 0);
 	return give_flag(out, other && other->top == of(self)->top && other->start == of(self)->start && other->end == of(self)->end);
 }
+
+/* "StartToEnd" names this range's end first and then the other's. */
+static HRESULT set_end_point(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	range *const own = of(self);
+	const BSTR how = count ? text_of(args) : NULL;
+	const range *const other = range_of(args, count, 1);
+	HRESULT status = E_INVALIDARG;
+	if (how && other && other->top == own->top && StrStrIW(how, L"To")) {
+		const int place = !StrCmpNIW(StrStrIW(how, L"To") + 2, L"Start", 5) ? other->start : other->end;
+		if (!StrCmpNIW(how, L"Start", 5)) {
+			own->start = place;
+			own->end = max(own->end, place);
+		} else {
+			own->end = place;
+			own->start = min(own->start, place);
+		}
+		status = S_OK;
+	}
+	SysFreeString(how);
+	return status;
+}
+
+static HRESULT compare_end_points(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const range *const own = of(self), *const other = range_of(args, count, 1);
+	const BSTR how = count ? text_of(args) : NULL;
+	HRESULT status = E_INVALIDARG;
+	if (how && other && other->top == own->top && StrStrIW(how, L"To")) {
+		const int mine = !StrCmpNIW(how, L"Start", 5) ? own->start : own->end;
+		const int its = !StrCmpNIW(StrStrIW(how, L"To") + 2, L"Start", 5) ? other->start : other->end;
+		status = give_number(out, mine < its ? -1 : mine > its);
+	}
+	SysFreeString(how);
+	return status;
+}
+
+/* Bits of what to look for: backwards, whole words and the same capitals. */
+enum { FIND_BACK = 1, FIND_WORDS = 2, FIND_CASE = 4 };
+
+static HRESULT find_text(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	range *const own = of(self);
+	const BSTR what = count ? text_of(args) : NULL;
+	const int reach = is_missing(args, count, 1) ? 0 : number_of(args + 1, 0), how = is_missing(args, count, 2) ? 0 : number_of(args + 2, 0);
+	const int length = SysStringLen(what);
+	WCHAR *const text = whole_text(own);
+	const int whole = lstrlenW(text ? text : L"");
+	const BOOL back = how & FIND_BACK || reach < 0;
+	int at = back ? min(own->end, whole) - length : own->start, found = -1;
+	/* Without a reach it looks through the rest of the text beyond the range. */
+	const int last = back ? (reach ? max(own->end + reach, 0) : 0) : (reach ? min(own->start + reach, whole) : whole) - length;
+	for (; text && length && found < 0 && (back ? at >= last : at <= last); at += back ? -1 : 1) {
+		if (CompareStringW(LOCALE_USER_DEFAULT, how & FIND_CASE ? 0 : NORM_IGNORECASE, text + at, length, what, length) != CSTR_EQUAL)
+			continue;
+		if (how & FIND_WORDS && ((at && is_letter(text[at - 1])) || is_letter(text[at + length])))
+			continue;
+		found = at;
+	}
+	if (found >= 0) {
+		own->start = found;
+		own->end = found + length;
+	}
+	release_memory(text);
+	SysFreeString(what);
+	return give_flag(out, found >= 0);
+}
+
+static HRESULT get_bookmark(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	WCHAR text[40];
+	wsprintfW(text, L"%d,%d", of(self)->start, of(self)->end);
+	return give_text(out, text);
+}
+
+static HRESULT move_to_bookmark(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = count ? text_of(args) : NULL;
+	const WCHAR *const comma = text ? StrChrW(text, ',') : NULL;
+	if (comma) {
+		of(self)->start = StrToIntW(text);
+		of(self)->end = StrToIntW(comma + 1);
+	}
+	SysFreeString(text);
+	return give_flag(out, comma != NULL);
+}
+
+static HRESULT scroll_to(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	VARIANT parent;
+	get_parent(self, NULL, 0, &parent);
+	if (node_of(&parent))
+		scroll_into_view(node_of(&parent), is_missing(args, count, 0) || flag_of(args));
+	VariantClear(&parent);
+	return S_OK;
+}
