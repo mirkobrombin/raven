@@ -247,3 +247,92 @@ static HANDLE open_found(const WCHAR *path)
 {
 	return CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 }
+
+/* An image by its name in the folders of a path; the callback says whether an opened file is the one. */
+API(HANDLE) FindExecutableImageExW(PCWSTR name, PCWSTR path, PWSTR found, PFIND_EXE_FILE_CALLBACKW callback, PVOID context)
+{
+	WCHAR folder[MAX_PATH];
+	BOOL store = FALSE, first = TRUE;
+	for (;;) {
+		if (first)
+			copy_wide(found, MAX_PATH, name);
+		else if (!path || !(path = next_folder(path, folder, &store)))
+			break;
+		else if (!joined(found, folder, file_part(name)))
+			continue;
+		first = FALSE;
+		const HANDLE file = is_file(found) ? open_found(found) : INVALID_HANDLE_VALUE;
+		if (file == INVALID_HANDLE_VALUE)
+			continue;
+		if (!callback || callback(file, found, context))
+			return file;
+		CloseHandle(file);
+	}
+	found[0] = 0;
+	SetLastError(ERROR_FILE_NOT_FOUND);
+	return NULL;
+}
+
+typedef struct narrow_image {
+	PFIND_EXE_FILE_CALLBACK callback;
+	void *context;
+} narrow_image;
+
+static BOOL CALLBACK accept_narrow(HANDLE file, PCWSTR path, PVOID context)
+{
+	const narrow_image *by = context;
+	char narrow[MAX_PATH];
+	to_ansi(narrow, MAX_PATH, path);
+	return by->callback(file, narrow, by->context);
+}
+
+API(HANDLE) FindExecutableImageEx(PCSTR name, PCSTR path, PSTR found, PFIND_EXE_FILE_CALLBACK callback, PVOID context)
+{
+	narrow_image by = {callback, context};
+	WCHAR wide_name[MAX_PATH], wide[MAX_PATH], *wide_path = path ? wide_copy(path) : NULL;
+	to_wide(wide_name, MAX_PATH, name);
+	const HANDLE file = FindExecutableImageExW(wide_name, wide_path, wide, callback ? accept_narrow : NULL, &by);
+	release(wide_path);
+	to_ansi(found, MAX_PATH, wide);
+	return file;
+}
+
+API(HANDLE) FindExecutableImage(PCSTR name, PCSTR path, PSTR found) { return FindExecutableImageEx(name, path, found, NULL, NULL); }
+
+/* A file of symbols: as named, or one of that name in the path, in it under "symbols" and the kind of the image, or below that. */
+API(HANDLE) FindDebugInfoFileExW(PCWSTR name, PCWSTR path, PWSTR found, PFIND_DEBUG_FILE_CALLBACKW callback, PVOID context)
+{
+	static const WCHAR *const places[] = {L"%s\\%s", L"%s\\%.8s\\%s", L"%s\\symbols\\%.8s\\%s"};
+	WCHAR folder[MAX_PATH], out[1100];
+	const WCHAR *file_name = file_part(name), *kind = file_name;
+	BOOL store = FALSE;
+	for (const WCHAR *at = file_name; *at; ++at)
+		if (*at == '.')
+			kind = at + 1;
+	const HANDLE own = is_file(name) ? open_found(name) : INVALID_HANDLE_VALUE;
+	if (own != INVALID_HANDLE_VALUE) {
+		copy_wide(found, MAX_PATH, name);
+		if (!callback || callback(own, name, context))
+			return own;
+		CloseHandle(own);
+	}
+	while (path && (path = next_folder(path, folder, &store)))
+		for (int i = 0; i < 3; ++i) {
+			if (lstrlenW(folder) + lstrlenW(file_name) + 24 >= MAX_PATH)
+				continue;
+			if (i)
+				wsprintfW(out, places[i], folder, kind, file_name);
+			else
+				wsprintfW(out, places[i], folder, file_name);
+			const HANDLE file = is_file(out) ? open_found(out) : INVALID_HANDLE_VALUE;
+			if (file == INVALID_HANDLE_VALUE)
+				continue;
+			copy_wide(found, MAX_PATH, out);
+			if (!callback || callback(file, out, context))
+				return file;
+			CloseHandle(file);
+		}
+	found[0] = 0;
+	SetLastError(ERROR_FILE_NOT_FOUND);
+	return NULL;
+}
