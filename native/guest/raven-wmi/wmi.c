@@ -3482,12 +3482,96 @@ static HRESULT run_query(const WCHAR *space, const WCHAR *query, result_set **ou
 	return S_OK;
 }
 
-/* The namespace root\cimv2, served in the program that connected to it. */
+/* A query for events: SELECT, FROM a class of events, WITHIN so many seconds, and WHERE. */
+static HRESULT parse_event_query(const WCHAR *space, const WCHAR *query, event_query *out)
+{
+	query_parser parser = {query};
+	VARIANT value;
+	HRESULT status;
+	ZeroMemory(out, sizeof(*out));
+	out->interval = 1000;
+	next_token(&parser);
+	if (!token_is(&parser.current, L"SELECT"))
+		return WBEM_E_UNPARSABLE_QUERY;
+	if ((status = parse_select(space, &parser, &out->event)) != S_OK)
+		return status;
+	if (out->event->fill)
+		return WBEM_E_NOT_EVENT_CLASS;
+	if (token_is(&parser.current, L"WITHIN")) {
+		next_token(&parser);
+		if (parser.current.kind != token_number || !literal_value(&parser.current, &value) || V_R8(&value) < 0)
+			return WBEM_E_UNPARSABLE_QUERY;
+		out->interval = V_R8(&value) < 0.1 ? 100 : V_R8(&value) > 86400 ? 86400000 : (DWORD)(V_R8(&value) * 1000);
+		next_token(&parser);
+	}
+	if (parser.current.kind == token_end)
+		return S_OK;
+	if (!token_is(&parser.current, L"WHERE"))
+		return WBEM_E_UNPARSABLE_QUERY;
+	out->condition = wmi_copy(parser.at, -1);
+	for (next_token(&parser); parser.current.kind != token_end && parser.current.kind != token_bad; next_token(&parser))
+		if (token_is(&parser.current, L"ISA")) {
+			next_token(&parser);
+			if (parser.current.kind == token_text && !out->target)
+				out->target = find_schema(space, parser.current.start + 1, parser.current.length - 2);
+			if (!out->target) {
+				wmi_free(out->condition);
+				return WBEM_E_INVALID_CLASS;
+			}
+		}
+	return S_OK;
+}
+
+/* A namespace, served in the program that connected to it. */
 typedef struct namespace_services {
 	IWbemServices IWbemServices_iface;
 	proxy_security security;
 	LONG refs;
+	const WCHAR *space;
 } namespace_services;
+
+static const IWbemServicesVtbl services_vtbl;
+
+/* The namespace a path names, below the one it starts from; a path that begins with root starts at the top. */
+static HRESULT open_space(const WCHAR *base, const WCHAR *text, IWbemServices **out)
+{
+	object_path path = {0};
+	text_builder name = {0};
+	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL | WBEMPATH_TREAT_SINGLE_IDENT_AS_NS, text);
+	const BOOL top = path.namespace_count && same_text(path.namespaces[0], L"root");
+	*out = NULL;
+	if (FAILED(status) || path.class_name)
+		status = WBEM_E_INVALID_NAMESPACE;
+	else if (!local_machine(path.server))
+		status = WBEM_E_TRANSPORT_FAILURE;
+	if (!top && base)
+		append(&name, base, -1);
+	for (ULONG i = top; i < path.namespace_count; i++) {
+		if (name.length)
+			append(&name, L"\\", 1);
+		append(&name, path.namespaces[i], -1);
+	}
+	clear_path(&path);
+	/* A service without a namespace named is at the one programs mean. */
+	ULONG at = 0;
+	while (at < ARRAYSIZE(spaces) && !same_text(built(&name), spaces[at] ? spaces[at] : L"cimv2"))
+		at++;
+	if (SUCCEEDED(status) && !name.length && top)
+		at = 0;
+	wmi_free(name.text);
+	if (FAILED(status) || at == ARRAYSIZE(spaces))
+		return FAILED(status) ? status : WBEM_E_INVALID_NAMESPACE;
+	namespace_services *services = wmi_alloc(sizeof(*services));
+	if (!services)
+		return E_OUTOFMEMORY;
+	services->IWbemServices_iface.lpVtbl = &services_vtbl;
+	init_security(&services->security, (IUnknown *)&services->IWbemServices_iface);
+	services->refs = 1;
+	services->space = spaces[at];
+	InterlockedIncrement(&locks);
+	*out = &services->IWbemServices_iface;
+	return S_OK;
+}
 
 static namespace_services *services_from(IWbemServices *iface)
 {
