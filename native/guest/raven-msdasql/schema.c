@@ -317,3 +317,38 @@ static HRESULT add_rows(rowset *into, statement *from, int which, ULONG count, c
 	release_memory(texts);
 	return status;
 }
+
+HRESULT open_schema(session *owner, REFGUID schema, ULONG count, const VARIANT *restrictions, REFIID riid, IUnknown **out)
+{
+	WCHAR *names[6] = {0};
+	statement *from;
+	rowset *made = NULL;
+	column *own;
+	HRESULT status;
+	ULONG index;
+	int which;
+	for (which = 0; which < (int)ARRAYSIZE(schemas) && !IsEqualGUID(schemas[which].id, schema); ++which)
+		;
+	if (which == ARRAYSIZE(schemas))
+		return DB_E_NOTSUPPORTED;
+	if (count > schemas[which].restrictions)
+		return DB_E_NOTSUPPORTED;
+	if (!(own = make_columns(schemas[which].fields, schemas[which].count)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = create_rowset(owner, NULL, NULL, own, schemas[which].count, NULL, &made)))
+		return status;
+	if (FAILED(status = create_statement(owner, &from))) {
+		rowset_drop(made);
+		return status;
+	}
+	for (index = 0; index < count; ++index)
+		if (V_VT(restrictions + index) == VT_BSTR && V_BSTR(restrictions + index))
+			names[index] = V_BSTR(restrictions + index);
+	status = SQL_SUCCEEDED(ask(from->handle, schema, names)) ? add_rows(made, from, which, count, restrictions) :
+		fail(SQL_HANDLE_STMT, from->handle, &IID_IDBSchemaRowset);
+	statement_drop(from);
+	if (SUCCEEDED(status))
+		status = rowset_query(made, riid, (void **)out);
+	rowset_drop(made);
+	return status;
+}
