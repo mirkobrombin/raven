@@ -173,3 +173,88 @@ static void __cdecl one_chunk_each(UINT *flags, int *order)
 			order[++order[0]] = (int)((end - begin) / 3 + 1);
 	}
 }
+
+static void __cdecl share(UINT *flags, UINT *chunk)
+{
+	UINT begin, end;
+	ULONGLONG wide_begin, wide_end;
+	/* Loops one after the other without a barrier. */
+	for (int turn = 0; turn < 20; ++turn) {
+		_vcomp_for_dynamic_init(*flags, 0, COUNT / 20 - 1, 1, *chunk);
+		while (_vcomp_for_dynamic_next(&begin, &end))
+			for (; begin <= end; ++begin)
+				InterlockedIncrement(&hits[turn * (COUNT / 20) + begin]);
+	}
+	_vcomp_for_dynamic_init_i8(*flags & ~0x40u, 0x100000009, 0x100000000, 1, *chunk);
+	while (_vcomp_for_dynamic_next_i8(&wide_begin, &wide_end))
+		for (; wide_begin >= wide_end; --wide_begin)
+			InterlockedIncrement(&owners[wide_begin - 0x100000000]);
+}
+
+static void loops(void)
+{
+	static const struct {
+		UINT flags, chunk;
+	} kinds[] = {{0x61, 1}, {0x61, 3}, {0x62, 1}, {0x62, 7}, {0x63, 1}, {0x63, 4}, {0x54, 0}};
+	int order[31] = {0};
+	UINT guided = 0x63;
+	CHECK(split(0, 9, 1, TRUE, "0..2 3..5 6..7 8..9") && split(0, 2, 1, TRUE, "0..0 1..1 2..2 0..-1") && split(9, 0, 1, FALSE, "9..7 6..4 3..2 1..0"));
+	CHECK(split(0, 100, 7, TRUE, "0..21 28..49 56..77 84..98") && split(100, 0, 7, FALSE, "100..79 72..51 44..23 16..2"));
+	CHECK(split(5, 5, 1, FALSE, "5..5 5..6 5..6 5..6") && split(9, 0, -1, FALSE, "0..1 0..1 0..1 0..1"));
+	CHECK(chunks(0, 9, 1, 1, "3 0..0 4 9, 2 3..3 4 9") && chunks(0, 9, 1, 3, "1 0..2 12 9, 1 9..11 12 9"));
+	CHECK(chunks(0, 100, 7, 2, "2 0..7 56 98, 2 42..49 56 98") && chunks(10, 0, 1, 2, "2 10..9 -8 0, 1 4..3 -8 0"));
+	CHECK(chunks(5, 5, 1, 4, "1 5..5 -77 5, 0 -77..-77 -77 -77") && chunks(10, 0, -1, 2, "0 -77..-77 -77 -77, 0 -77..-77 -77 -77"));
+	_vcomp_fork(TRUE, 2, one_chunk_each, &guided, order);
+	CHECK(order[0] == 14 && order[1] == 84 && order[2] == 63 && order[3] == 47 && order[4] == 35 && order[13] == 5 && order[14] == 3);
+	for (UINT kind = 0; kind < sizeof kinds / sizeof *kinds; ++kind) {
+		forget();
+		_vcomp_fork(TRUE, 2, share, &kinds[kind].flags, &kinds[kind].chunk);
+		CHECK(each_once(COUNT));
+		for (int index = 0; index < 10; ++index)
+			CHECK(owners[index] == 1);
+	}
+}
+
+static void __cdecl in_order(UINT *flags, int *order, int *count)
+{
+	UINT begin, end;
+	_vcomp_for_dynamic_init(*flags, 0, 99, 1, 3);
+	while (_vcomp_for_dynamic_next(&begin, &end))
+		for (; begin <= end; ++begin) {
+			/* Not every iteration has an ordered block. */
+			if (begin % 3) {
+				_vcomp_ordered_begin();
+				order[(*count)++] = (int)begin;
+				_vcomp_ordered_end();
+			}
+			_vcomp_ordered_loop_end();
+		}
+}
+
+static void __cdecl blocks(LONG *singles, LONG *sections, LONG *copied)
+{
+	int value = 0, section;
+	double other[2] = {0};
+	for (int turn = 0; turn < 50; ++turn)
+		if (_vcomp_single_begin(1))
+			InterlockedIncrement(singles);
+	_vcomp_sections_init(5);
+	while ((section = _vcomp_sections_next()) != -1)
+		InterlockedExchangeAdd(sections, 1 << section * 4);
+	for (int turn = 1; turn < 20; ++turn) {
+		if (_vcomp_single_begin(1)) {
+			value = turn;
+			other[1] = turn + 0.5;
+			_vcomp_copyprivate_broadcast(2, &value, other);
+		} else {
+			value = *(int *)_vcomp_copyprivate_receive();
+			other[1] = ((double *)_vcomp_copyprivate_receive())[1];
+			_vcomp_barrier();
+		}
+		if (value == turn && other[1] == turn + 0.5)
+			InterlockedIncrement(copied);
+		value = 0;
+	}
+}
+
+static void *section_word;
