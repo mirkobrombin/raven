@@ -87,3 +87,75 @@ uint32_t WebSocket::write(std::string_view bytes)
 	}
 	return 0;
 }
+
+// Every frame a client sends is masked with a key of its own.
+uint32_t WebSocket::write_frame(Opcode opcode, bool last, std::string_view data)
+{
+	std::string frame(1, char(opcode | (last ? 0x80 : 0)));
+	if (data.size() <= longest_control) {
+		frame += char(0x80 | data.size());
+	} else {
+		const int width = data.size() <= 0xffff ? 2 : 8;
+		frame += char(0x80 | (width == 2 ? 126 : 127));
+		for (int at = width - 1; at >= 0; --at)
+			frame += char(uint64_t(data.size()) >> (8 * at));
+	}
+	std::array<uint8_t, 4> mask{};
+	RAND_bytes(mask.data(), int(mask.size()));
+	frame.append(reinterpret_cast<const char *>(mask.data()), mask.size());
+	const size_t start = frame.size();
+	frame += data;
+	for (size_t at = 0; at < data.size(); ++at)
+		frame[start + at] = char(uint8_t(frame[start + at]) ^ mask[at % 4]);
+	return write(frame);
+}
+
+uint32_t WebSocket::send(Kind kind, std::string_view data)
+{
+	const std::scoped_lock turn(writing);
+	if (own_closed || kind == Kind::close)
+		return error_invalid_operation;
+	const bool last = kind == Kind::binary_message || kind == Kind::text_message;
+	const auto opcode = sending_message ? continuation : kind == Kind::text_message || kind == Kind::text_fragment ? text : binary;
+	const auto error = write_frame(opcode, last, data);
+	sending_message = !last;
+	return error;
+}
+
+// More bytes from the connection. A connection that stays silent gets a frame that asks for no answer, which keeps it open.
+uint32_t WebSocket::read_some()
+{
+	std::array<char, 16384> buffer;
+	for (;;) {
+		short events = POLLIN;
+		{
+			const std::scoped_lock lock(session);
+			const long got = tls ? SSL_read(tls, buffer.data(), int(buffer.size())) : ::recv(descriptor, buffer.data(), buffer.size(), 0);
+			if (got > 0) {
+				input.append(buffer.data(), size_t(got));
+				return 0;
+			}
+			const int why = tls ? SSL_get_error(tls, int(got)) : 0;
+			if (tls ? why != SSL_ERROR_WANT_READ && why != SSL_ERROR_WANT_WRITE : !got || errno != EAGAIN)
+				return winhttp_connection_error;
+			if (why == SSL_ERROR_WANT_WRITE)
+				events = POLLOUT;
+		}
+		const auto error = wait(events, own_closed ? close_timeout : keep_alive);
+		if (error == winhttp_timeout && !own_closed) {
+			const std::scoped_lock turn(writing);
+			if (const auto failed = write_frame(pong, true, {}))
+				return failed;
+		} else if (error) {
+			return error;
+		}
+	}
+}
+
+uint32_t WebSocket::need(size_t count)
+{
+	while (input.size() < count)
+		if (const auto error = read_some())
+			return error;
+	return 0;
+}
