@@ -696,3 +696,101 @@ static const member document_members[] = {
 	{L"queryCommandSupported", .call = command_known}, {L"queryCommandEnabled", .call = command_known}, {L"queryCommandState", .call = command_state},
 	{L"queryCommandIndeterm", .call = command_state}, {L"queryCommandText", .call = command_text}, {L"queryCommandValue", .call = command_state},
 	{L"execCommand", .call = do_command}, {0}};
+
+static const face *const document_faces[] = {&face_IHTMLDocument2, &face_IHTMLDocument, &face_IHTMLDocument3, &face_IHTMLDocument4, &face_IHTMLDocument5,
+	&face_IHTMLDocument6, &face_IHTMLDocument7, &face_IHTMLDOMNode, &face_IHTMLDOMNode2, &face_IDocumentSelector, &face_ole_object, &face_ole_document,
+	&face_ole_document_view, &face_ole_window, &face_ole_in_place, &face_ole_active, &face_command_target, &face_persist_moniker, &face_persist_file,
+	&face_persist_stream, &face_view_object, &face_ole_control, &face_object_safety, &face_service_provider, &face_ole_container, &face_object_site,
+	&face_custom_doc, NULL};
+static const member *const document_tables[] = {document_members, node_members, NULL};
+static const IID *const document_events[] = {&DIID_HTMLDocumentEvents2, &DIID_HTMLDocumentEvents, NULL};
+
+/* document.name is the form, picture, object or frame of that name. */
+static BOOL find_named(object *self, const WCHAR *name, VARIANT *out)
+{
+	static const WCHAR *const tags[] = {L"form", L"img", L"object", L"embed", L"applet", L"iframe"};
+	node *one;
+	int index;
+	settle(of(self));
+	for (one = &of(self)->base; one; one = node_after(one, &of(self)->base))
+		if (match_named(one, name))
+			for (index = 0; index < ARRAYSIZE(tags); ++index)
+				if (is_tag(one, tags[index]))
+					return SUCCEEDED(index == 5 && one->content ? give_shared(out, &one->content->view->base) : give_node(out, one));
+	return FALSE;
+}
+
+static void catch_up(object *self, int index)
+{
+	if (of(self)->unparsed && index != MEMBER_write && index != MEMBER_writeln && index != MEMBER_open && index != MEMBER_close && index != MEMBER_clear &&
+		index != MEMBER_readyState)
+		settle(of(self));
+}
+
+static void destroy_document(object *self)
+{
+	document *const page = of(self);
+	page->closing = TRUE;
+	hide_view(page);
+	close_ole(page);
+	close_scripts(page);
+	close_timers(page->view);
+	drop_listeners(&page->view->base);
+	node_release_tree(&page->base);
+	html_free(page->layout);
+	close_pictures(page);
+	if (page->messages) {
+		SetWindowLongPtrW(page->messages, GWLP_USERDATA, 0);
+		DestroyWindow(page->messages);
+	}
+	/* A program may still hold the window. */
+	page->view->page = nowhere();
+	object_drop(&page->view->base);
+	release_memory(page->numbered);
+	release_memory(page->written.text);
+	release_memory(page->address);
+	release_memory(page->base_address);
+	release_memory(page->charset);
+	release_memory(page->title);
+	release_memory(page->domain);
+	release_memory(page->cookie);
+	release_memory(page->before);
+}
+
+class_info document_class = {document_faces, document_tables, destroy_document, find_named, NULL, document_events, TRUE, .prepare = catch_up};
+
+document *document_create(document *outer, node *frame)
+{
+	document *const made = object_create(&document_class, sizeof *made);
+	if (!made)
+		return NULL;
+	made->base.page = made;
+	made->base.type = NODE_DOCUMENT;
+	made->base.number = -1;
+	made->stale = made->quirks = TRUE;
+	made->address = copy_text(L"about:blank");
+	made->outer = outer;
+	made->frame = frame;
+	if (!(made->view = window_create(made))) {
+		release_memory(made);
+		return NULL;
+	}
+	/* A frame has an empty page at once, which the page around it may write into. */
+	if (outer) {
+		parse_into(&made->base, NULL, L"<html><head></head><body></body></html>", TRUE);
+		made->ready = 4;
+	}
+	return made;
+}
+
+HRESULT create_document(IUnknown *outer, REFIID riid, void **out)
+{
+	document *const made = outer ? NULL : document_create(NULL, NULL);
+	HRESULT status;
+	*out = NULL;
+	if (!made)
+		return outer ? CLASS_E_NOAGGREGATION : E_OUTOFMEMORY;
+	status = object_query(&made->base.base, riid, out);
+	object_drop(&made->base.base);
+	return status;
+}
