@@ -181,3 +181,59 @@ BOOL has_right_sum(const BYTE *data, UINT32 size)
 	}
 	return size > SUMMED_FROM && (sum ^ 0xffff) == (data[SUM_AT] | (UINT32)data[SUM_AT + 1] << 8);
 }
+
+/* Settings of any version and for any machine are taken. */
+HRESULT read_settings(settings *out, const void *data, UINT32 size)
+{
+	UINT32 offsets[11];
+	BYTE *const copy = arena_take(&out->memory, size);
+	if (!copy)
+		return E_OUTOFMEMORY;
+	memcpy(copy, data, size);
+	reader from = {copy, copy, copy + size, FALSE};
+	const UINT32 magic = take(&from, 4);
+	skip(&from, 2);
+	const UINT32 tool = take(&from, 2);
+	/* The sum, when it was made, and for which machine. */
+	skip(&from, 2 + 8 + 1);
+	out->category_count = (WORD)take(&from, 2);
+	out->variable_count = (WORD)take(&from, 2);
+	skip(&from, 4);
+	out->curve_count = (WORD)take(&from, 2);
+	out->preset_count = (WORD)take(&from, 2);
+	const UINT32 parameter_count = take(&from, 2);
+	for (UINT32 at = 0; at < ARRAYSIZE(offsets); ++at)
+		offsets[at] = take(&from, 4);
+	if (from.bad || magic != SETTINGS_MAGIC || tool != SETTINGS_TOOL || !has_right_sum(copy, size))
+		return XACT_INVALID_DATA;
+	enum { CATEGORIES, VARIABLES, CATEGORY_NAMES = 3, VARIABLE_NAMES = 5, CURVES = 8, PRESETS, PARAMETERS };
+	HRESULT status = read_categories(out, from, offsets[CATEGORIES], offsets[CATEGORY_NAMES]);
+	if (SUCCEEDED(status))
+		status = read_variables(out, from, offsets[VARIABLES], offsets[VARIABLE_NAMES]);
+	if (SUCCEEDED(status))
+		status = read_curves(out, from, offsets[CURVES]);
+	if (SUCCEEDED(status))
+		status = read_presets(out, from, offsets[PRESETS], offsets[PARAMETERS], parameter_count);
+	return status;
+}
+
+float category_volume(const settings *from, UINT32 index)
+{
+	float volume = 1;
+	/* A category whose parents went round in a circle would never end. */
+	for (UINT32 steps = 0; index < from->category_count && steps < from->category_count; ++steps) {
+		volume *= from->categories[index].volume * from->categories[index].wanted;
+		index = from->categories[index].parent;
+	}
+	return volume;
+}
+
+BOOL category_within(const settings *from, UINT32 index, UINT32 outer)
+{
+	for (UINT32 steps = 0; index < from->category_count && steps < from->category_count; ++steps) {
+		if (index == outer)
+			return TRUE;
+		index = from->categories[index].parent;
+	}
+	return FALSE;
+}
