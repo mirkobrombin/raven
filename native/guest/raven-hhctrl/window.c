@@ -598,3 +598,63 @@ static void add_tab(help_window *self, const WCHAR *text, int tab)
 	made.lParam = tab;
 	SendMessageW(self->tabs, TCM_INSERTITEMW, TabCtrl_GetItemCount(self->tabs), (LPARAM)&made);
 }
+
+static void create_navigation(help_window *self)
+{
+	self->navigation = CreateWindowExW(0, CHILD_CLASS, NULL, WS_CHILD | WS_CLIPCHILDREN, 0, 0, 0, 0, self->handle, NULL, module, NULL);
+	SetPropW(self->navigation, PROPERTY, self);
+	self->tabs = part(self, WC_TABCONTROLW, NULL, WS_VISIBLE | WS_CLIPSIBLINGS, 0, ID_TABS);
+	self->tree = part(self, WC_TREEVIEWW, NULL, TVS_HASLINES | TVS_LINESATROOT | TVS_HASBUTTONS | TVS_SHOWSELALWAYS, WS_EX_CLIENTEDGE, ID_TREE);
+	self->index_word = part(self, L"Edit", NULL, ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_INDEX_WORD);
+	self->index_list = part(self, L"ListBox", NULL, WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, WS_EX_CLIENTEDGE, ID_INDEX_LIST);
+	self->index_show = part(self, L"Button", L"&Display", BS_PUSHBUTTON, 0, ID_INDEX_SHOW);
+	self->search_word = part(self, L"Edit", NULL, ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_SEARCH_WORD);
+	self->search_go = part(self, L"Button", L"&List Topics", BS_PUSHBUTTON, 0, ID_SEARCH_GO);
+	self->search_list = part(self, L"ListBox", NULL, WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, WS_EX_CLIENTEDGE, ID_SEARCH_LIST);
+	self->type->wide.hwndNavigation = self->type->plain.hwndNavigation = self->navigation;
+}
+
+/* The window takes another book, with its lists. */
+static void take_book(help_window *self, book *one)
+{
+	const HH_WINTYPE *const type = &self->type->wide;
+	const WCHAR *const title = type->pszCaption && *type->pszCaption ? type->pszCaption : one->title ? one->title : L"HTML Help";
+	const BOOL same = self->book && !lstrcmpiW(self->book->path, one->path);
+	const int before = self->tab;
+	WCHAR *contents = NULL, *index = NULL, *file, *window;
+	if (same) {
+		close_book(one);
+		return;
+	}
+	close_book(self->book);
+	self->book = one;
+	SetWindowTextW(self->handle, title);
+	clear_list(&self->contents);
+	clear_list(&self->index);
+	clear_list(&self->found);
+	split_name(type->pszToc, &file, &contents, &window);
+	release_memory(window);
+	read_list(one, contents ? contents : file ? file : one->contents, &self->contents);
+	release_memory(file);
+	split_name(type->pszIndex, &file, &index, &window);
+	release_memory(window);
+	read_list(one, index ? index : file ? file : one->index, &self->index);
+	release_memory(file);
+	release_memory(contents);
+	release_memory(index);
+	if (!self->navigation)
+		return;
+	SendMessageW(self->tabs, TCM_DELETEALLITEMS, 0, 0);
+	if (self->contents.count)
+		add_tab(self, L"Contents", TAB_CONTENTS);
+	if (self->index.count)
+		add_tab(self, L"Index", TAB_INDEX);
+	add_tab(self, L"Search", TAB_SEARCH);
+	self->quiet = TRUE;
+	fill_tree(self);
+	self->quiet = FALSE;
+	fill_list(self->index_list, &self->index, TRUE);
+	fill_list(self->search_list, &self->found, FALSE);
+	self->tab = self->contents.count ? TAB_CONTENTS : self->index.count ? TAB_INDEX : TAB_SEARCH;
+	pick_tab(self, before == TAB_INDEX && self->index.count ? TAB_INDEX : self->tab);
+}
