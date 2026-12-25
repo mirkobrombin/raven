@@ -78,10 +78,11 @@ static DWORD WINAPI wait_late(void *entered)
  * With "mixed" on the command line, which needs a desktop, each present also carries a swap chain over a window that is shown, and
  * the swap chain made again once the hidden window shows takes frames for the screen.
  * With "waits", for a driver known to offer present waits, the bridge must offer them too.
- * With "ended", the serial host ends a thread while it waits for a queued frame. */
+ * With "ended", the serial host ends a thread while it waits for a queued frame.
+ * With "split", which needs two queues, the last swap chain is presented on another queue than its images are drawn on. */
 unsigned int raven_entry(void)
 {
-	const int end_waiter = argument("ended");
+	const int end_waiter = argument("ended"), split = argument("split");
 	const uint32_t targets = argument("mixed") ? 2 : 1;
 	HWND windows[2] = {CreateWindowExW(0, L"STATIC", L"hidden", WS_OVERLAPPEDWINDOW, 0, 0, 96, 72, NULL, NULL, NULL, NULL), NULL};
 	if (targets == 2)
@@ -147,8 +148,9 @@ unsigned int raven_entry(void)
 		get_features(physical[0], &features);
 		if (!id_features.presentId || !wait_features.presentWait || !timeline_features.timelineSemaphore) return 30;
 	}
-	float priority = 1;
-	VkDeviceQueueCreateInfo queue_info = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, family, 1, &priority};
+	if (split && families[family].queueCount < 2) return 45;
+	const float priorities[2] = {1, 1};
+	VkDeviceQueueCreateInfo queue_info = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, family, split ? 2 : 1, priorities};
 	const char *device_extensions[] = {"VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait"};
 	VkDeviceCreateInfo device_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, waits ? &id_features : 0, 0, 1, &queue_info, 0, 0, waits ? 3 : 1,
 		device_extensions, 0};
@@ -454,15 +456,18 @@ unsigned int raven_entry(void)
 	/* A program that resizes: the swap chain whose images the second thread acquired and never presented makes way for the next one.
 	 * There each image comes with a semaphore alone: a new one, one that was presented before, and one that is never presented. A
 	 * batch that waits for the semaphore ends, so the semaphore was signaled. */
+	VkQueue presenting = queue;
+	if (split) vkGetDeviceQueue(device, family, 1, &presenting);
 	idle_info.oldSwapchain = idle_swap;
+	idle_info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	VkSwapchainKHR next = VK_NULL_HANDLE;
 	VkImage next_images[16];
 	count = 16;
 	if (vkCreateSwapchainKHR(device, &idle_info, 0, &next) != VK_SUCCESS || vkGetSwapchainImagesKHR(device, next, &count, next_images) != VK_SUCCESS ||
 		!count)
 		return 46;
+	uint32_t index = 0;
 	for (uint32_t frame = 0; frame < count + 3; ++frame) {
-		uint32_t index = 0;
 		if (vkAcquireNextImageKHR(device, next, UINT64_MAX, acquired[0], VK_NULL_HANDLE, &index) != VK_SUCCESS || index >= count) return 47;
 		VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -475,9 +480,35 @@ unsigned int raven_entry(void)
 			vkWaitForFences(device, 1, &rendered, VK_TRUE, 5000000000ULL) != VK_SUCCESS || vkResetFences(device, 1, &rendered) != VK_SUCCESS)
 			return 47;
 		VkPresentInfoKHR present = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 0, 0, 1, &next, &index, 0};
-		if (frame < count + 2 && vkQueuePresentKHR(queue, &present) != VK_SUCCESS) return 48;
+		if (frame < count + 2 && vkQueuePresentKHR(presenting, &present) != VK_SUCCESS) return 48;
 	}
-	if (vkQueueWaitIdle(queue) != VK_SUCCESS) return 48;
+	/* The library takes an image back on the queue that presented it, behind the work that queue has: here milliseconds of clears of
+	 * the image still held. The semaphore of an acquire, on the drawing queue, and then the fence of one come after them. The clears
+	 * are of another image because a present in lavapipe waits for the work of its own. */
+	const uint32_t holding = index;
+	for (uint32_t fenced = 0; fenced < 2; ++fenced) {
+		VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+		VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, next_images[holding],
+			{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+		if (vkResetCommandBuffer(command, 0) != VK_SUCCESS || vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) return 49;
+		vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &barrier);
+		VkClearColorValue color = {{0.25f, 0.5f, 0.75f, 1}};
+		for (uint32_t clear = 0; clear < 4096; ++clear)
+			vkCmdClearColorImage(command, barrier.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &barrier.subresourceRange);
+		VkSubmitInfo clears = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &command, 0, 0};
+		VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+		VkSubmitInfo drawn = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 1, &acquired[0], &stage, 0, 0, 0, 0};
+		if (vkEndCommandBuffer(command) != VK_SUCCESS || vkQueueSubmit(presenting, 1, &clears, rendered) != VK_SUCCESS ||
+			vkAcquireNextImageKHR(device, next, 5000000000ULL, fenced ? VK_NULL_HANDLE : acquired[0], fenced ? fence : VK_NULL_HANDLE,
+				&index) != VK_SUCCESS || (!fenced && vkQueueSubmit(queue, 1, &drawn, fence) != VK_SUCCESS) ||
+			vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ULL) != VK_SUCCESS || vkResetFences(device, 1, &fence) != VK_SUCCESS)
+			return 49;
+		if (vkGetFenceStatus(device, rendered) != VK_SUCCESS) return 50;
+		VkPresentInfoKHR present = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 0, 0, 1, &next, &index, 0};
+		if (vkResetFences(device, 1, &rendered) != VK_SUCCESS || vkQueuePresentKHR(presenting, &present) != VK_SUCCESS) return 49;
+	}
+	if (vkQueueWaitIdle(presenting) != VK_SUCCESS || vkQueueWaitIdle(queue) != VK_SUCCESS) return 48;
 	vkDestroySwapchainKHR(device, next, 0);
 	vkDestroyFence(device, idle_fence, 0);
 	vkDestroyFence(device, fence, 0);

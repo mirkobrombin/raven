@@ -223,42 +223,6 @@ static size_t take_presenting_features(VkBaseOutStructure *head, struct taken_li
 	return count;
 }
 
-// Asks for one queue more than the program does in its first graphics family with room for it, and answers that family's place in the
-// list, or the list's length for none: what the library signals an acquired image on. On a queue of the program, an image would wait for
-// all the work before it, which stops frames a program shows from another queue meanwhile, as generated frames are.
-static uint32_t add_queue(VkPhysicalDevice device, VkDeviceCreateInfo *info, VkDeviceQueueCreateInfo **infos, float **priorities)
-{
-	const uint32_t asked = info->queueCreateInfoCount;
-	uint32_t count = 0;
-	const PFN_vkGetPhysicalDeviceQueueFamilyProperties families_of = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)driver_command(
-		"vkGetPhysicalDeviceQueueFamilyProperties");
-	families_of(device, &count, 0);
-	VkQueueFamilyProperties *const families = malloc(count * sizeof *families);
-	*infos = malloc(asked * sizeof **infos);
-	uint32_t place = asked;
-	if (families && *infos) {
-		families_of(device, &count, families);
-		memcpy(*infos, info->pQueueCreateInfos, asked * sizeof **infos);
-		for (uint32_t index = 0; index < asked && place == asked; ++index) {
-			const VkDeviceQueueCreateInfo *const queues = &info->pQueueCreateInfos[index];
-			if (!queues->flags && queues->queueFamilyIndex < count && queues->queueCount < families[queues->queueFamilyIndex].queueCount &&
-				families[queues->queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT)
-				place = index;
-		}
-	}
-	free(families);
-	if (place == asked)
-		return asked;
-	VkDeviceQueueCreateInfo *const queues = &(*infos)[place];
-	if (!(*priorities = malloc((queues->queueCount + 1) * sizeof **priorities)))
-		return asked;
-	memcpy(*priorities, queues->pQueuePriorities, queues->queueCount * sizeof **priorities);
-	(*priorities)[queues->queueCount++] = 1.0f;
-	queues->pQueuePriorities = *priorities;
-	info->pQueueCreateInfos = *infos;
-	return place;
-}
-
 static uint64_t linux_create_device(void *record)
 {
 	struct create_record *const r = record;
@@ -294,29 +258,17 @@ static uint64_t linux_create_device(void *record)
 	// The chain past the copied head is the program's: what is taken out goes back as it was.
 	struct taken_link taken[COUNT(presenting_features)];
 	const size_t taken_count = take_presenting_features((VkBaseOutStructure *)&info, taken, COUNT(taken));
-	const VkDeviceCreateInfo *const asked = r->info;
-	int presents = 0;
-	for (uint32_t index = 0; index < asked->enabledExtensionCount; ++index)
-		presents |= !strcmp(asked->ppEnabledExtensionNames[index], VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-	VkDeviceQueueCreateInfo *infos = 0;
-	float *priorities = 0;
-	const uint32_t own = presents ? add_queue(r->device, &info, &infos, &priorities) : info.queueCreateInfoCount;
 	r->result = ((PFN_vkCreateDevice)driver_command("vkCreateDevice"))(r->device, &info, 0, r->made);
 	if (r->result == VK_SUCCESS) {
-		// The first queue the library knows of the device is the one its swap chains use.
-		if (own < info.queueCreateInfoCount) {
-			VkQueue queue = 0;
-			((PFN_vkGetDeviceQueue)driver_command("vkGetDeviceQueue"))(*(VkDevice *)r->made, infos[own].queueFamilyIndex,
-				infos[own].queueCount - 1, &queue);
-			remember_queue(*(VkDevice *)r->made, infos[own].queueFamilyIndex, queue);
-		}
+		const VkDeviceCreateInfo *const asked = r->info;
+		int presents = 0;
+		for (uint32_t index = 0; index < asked->enabledExtensionCount; ++index)
+			presents |= !strcmp(asked->ppEnabledExtensionNames[index], VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 		remember_device(*(VkDevice *)r->made, r->device, info.queueCreateInfoCount ? info.pQueueCreateInfos[0].queueFamilyIndex : 0,
 			presents);
 	}
 	for (size_t index = taken_count; index-- > 0;)
 		taken[index].previous->pNext = taken[index].link;
-	free(priorities);
-	free(infos);
 	free(names);
 	free(offered);
 	return 0;

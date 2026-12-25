@@ -19,11 +19,11 @@
 
 struct swapchain {
 	VkDevice device;
-	// The queue the library signals an acquired image's semaphore and fence on.
+	// The queue of the first layout change, and of an acquired image that no queue of its family presented.
 	VkQueue queue;
 	uint32_t family;
-	// The program's queue of the last present, which hands the image over.
-	VkQueue presented;
+	// The program's queue that last presented each image; null for none.
+	VkQueue presented[IMAGES];
 	// The runtime's number for the swap chain.
 	uint64_t shown;
 	uint32_t count, next;
@@ -49,8 +49,6 @@ struct swapchain {
 	VkSemaphore finished;
 	VkFence done;
 	PFN_vkGetSemaphoreFdKHR semaphore_fd;
-	// Signals a semaphore of an acquired image without a batch; null where the device cannot.
-	PFN_vkImportSemaphoreFdKHR import_semaphore;
 	struct raven_vulkan_swapchain door;
 };
 
@@ -137,7 +135,7 @@ static VkResult record(VkCommandBuffer command, VkImage image, VkImageLayout fro
 	return DRIVER(vkEndCommandBuffer)(command);
 }
 
-// Runs one batch on the swap chain's queue, holding its lock.
+// Runs one batch on a queue, holding its lock.
 static VkResult submit(VkQueue queue, const VkSubmitInfo *batch, VkFence fence)
 {
 	queue_lock(queue);
@@ -148,13 +146,16 @@ static VkResult submit(VkQueue queue, const VkSubmitInfo *batch, VkFence fence)
 
 static void destroy(struct swapchain *s)
 {
-	const VkQueue used[] = {s->queue, s->presented};
-	for (size_t index = 0; index < sizeof used / sizeof *used; ++index)
-		if (used[index]) {
-			queue_lock(used[index]);
-			DRIVER(vkQueueWaitIdle)(used[index]);
-			queue_unlock(used[index]);
-		}
+	VkQueue idle = 0;
+	for (uint32_t index = 0; index <= IMAGES; ++index) {
+		const VkQueue used = index ? s->presented[index - 1] : s->queue;
+		if (!used || used == idle)
+			continue;
+		queue_lock(used);
+		DRIVER(vkQueueWaitIdle)(used);
+		queue_unlock(used);
+		idle = used;
+	}
 	if (s->pool)
 		DRIVER(vkDestroyCommandPool)(s->device, s->pool, 0);
 	if (s->finished)
@@ -264,8 +265,6 @@ static VkResult make_signals(struct swapchain *s, VkPhysicalDevice physical)
 	VkExternalSemaphoreProperties offered = {VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES, 0, 0, 0, 0};
 	DRIVER(vkGetPhysicalDeviceExternalSemaphoreProperties)(physical, &asked, &offered);
 	s->semaphore_fd = device_command(s->device, "vkGetSemaphoreFdKHR");
-	if (offered.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT)
-		s->import_semaphore = device_command(s->device, "vkImportSemaphoreFdKHR");
 	if (!s->semaphore_fd || !(offered.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT))
 		return VK_SUCCESS;
 	const VkExportSemaphoreCreateInfo export = {VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, 0, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
@@ -464,19 +463,14 @@ static uint64_t linux_acquire(void *record)
 		r->result = r->timeout ? VK_TIMEOUT : VK_NOT_READY;
 		return 0;
 	}
-	// The semaphore and fence the program waits on, and the image back from the runtime. A semaphore alone is signaled as a sync file
-	// that is done: a batch that waits for a semaphore of another batch starts about 1 ms after that one ends, each frame. The image
-	// then comes back in a batch on the queue that presented it, ahead of what the program draws there next, where that queue can run
-	// the library's commands.
+	// The semaphore and fence the program waits on, and the image back from the runtime. The batch goes to the queue that presented the
+	// image, where that queue can run the library's commands. There it follows the present's own batch: the runtime frees the image of a
+	// frame it does not show while that batch still waits. The semaphore orders the work on any other queue, which starts about 1 ms
+	// late for it with NVIDIA's driver.
 	const uint32_t commands = s->given[image] ? 1 : 0;
-	const VkQueue ahead = s->presented && queue_family(s->presented) == s->family ? s->presented : 0;
-	const VkImportSemaphoreFdInfoKHR done = {VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, 0, r->semaphore, VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
-		VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, -1};
-	const int imported = r->semaphore && !r->fence && s->import_semaphore && (ahead || !commands) &&
-		s->import_semaphore(s->device, &done) == VK_SUCCESS;
-	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, commands, &s->take[image], r->semaphore && !imported ? 1 : 0,
-		&r->semaphore};
-	if ((commands || !imported) && (r->result = submit(imported ? ahead : s->queue, &batch, r->fence)) != VK_SUCCESS)
+	const VkQueue queue = queue_family(s->presented[image]) == s->family ? s->presented[image] : s->queue;
+	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, commands, &s->take[image], r->semaphore ? 1 : 0, &r->semaphore};
+	if ((r->result = submit(queue, &batch, r->fence)) != VK_SUCCESS)
 		return 0;
 	s->held[image] = 1;
 	s->given[image] = 0;
@@ -568,9 +562,9 @@ static uint64_t linux_give(void *record)
 		r->result = VK_ERROR_OUT_OF_HOST_MEMORY;
 		return 0;
 	}
-	s->presented = r->queue;
 	if ((r->result = submit(r->queue, &batch, s->finished ? 0 : s->done)) != VK_SUCCESS)
 		return 0;
+	s->presented[r->image] = r->queue;
 	if (s->finished) {
 		const VkSemaphoreGetFdInfoKHR get = {VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, 0, s->finished,
 			VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
