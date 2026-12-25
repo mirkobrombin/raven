@@ -15,7 +15,9 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <propsys.h>
+#include <shlwapi.h>
 #include "association.h"
+#include "shell.h"
 
 HRESULT raven_bind_items(const WCHAR *base, UINT count, PCUITEMID_CHILD_ARRAY items, REFIID iid, void **out);
 
@@ -366,16 +368,20 @@ static HRESULT WINAPI persist_current(IPersistFolder2 *face, PIDLIST_ABSOLUTE *o
 
 static const IPersistFolder2Vtbl persist_table = {persist_query, persist_reference, persist_release, persist_class, persist_initialize, persist_current};
 
-static ULONG attributes_of_path(const WCHAR *path, ULONG wanted)
+/* What the shell says of a file or folder. A shortcut is a link: IsShortcut in the registry marks these kinds of files. */
+ULONG attributes_of_path(const WCHAR *path, ULONG wanted)
 {
 	DWORD found = GetFileAttributesW(path);
-	ULONG result = SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANRENAME | SFGAO_CANDELETE | SFGAO_HASPROPSHEET | SFGAO_FILESYSTEM;
+	const WCHAR *const extension = PathFindExtensionW(path);
+	ULONG result = SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANLINK | SFGAO_CANRENAME | SFGAO_CANDELETE | SFGAO_HASPROPSHEET | SFGAO_FILESYSTEM;
 	if (found == INVALID_FILE_ATTRIBUTES)
 		return 0;
 	if (found & FILE_ATTRIBUTE_DIRECTORY)
 		result |= SFGAO_FOLDER | SFGAO_FILESYSANCESTOR | SFGAO_STORAGEANCESTOR | SFGAO_HASSUBFOLDER | SFGAO_BROWSABLE;
 	else
 		result |= SFGAO_STREAM;
+	if (!(found & FILE_ATTRIBUTE_DIRECTORY) && (!lstrcmpiW(extension, L".lnk") || !lstrcmpiW(extension, L".url") || !lstrcmpiW(extension, L".pif")))
+		result |= SFGAO_LINK;
 	if (found & FILE_ATTRIBUTE_READONLY)
 		result |= SFGAO_READONLY;
 	if (found & FILE_ATTRIBUTE_HIDDEN)
