@@ -1002,6 +1002,99 @@ static int iso_week(const BrokenTime *time, int *year)
 /* The name of the time zone and its distance from UTC, for %Z and %z. */
 static void time_zone(TimeText *to, int daylight, BOOL name)
 {
+	TIME_ZONE_INFORMATION zone;
+	GetTimeZoneInformation(&zone);
+	if (name) {
+		const wchar_t *const words = daylight > 0 ? zone.DaylightName : zone.StandardName;
+		if (to->wide) {
+			for (int at = 0; at < 32 && words[at]; ++at)
+				time_letter(to, words[at]);
+		} else {
+			char text[128];
+			const int length = WideCharToMultiByte(CP_ACP, 0, words, -1, text, sizeof text, NULL, NULL);
+			time_words(to, text, length > 0 ? (size_t)length : 0);
+		}
+		return;
+	}
+	const long minutes = -(zone.Bias + (daylight > 0 ? zone.DaylightBias : zone.StandardBias));
+	time_letter(to, minutes < 0 ? '-' : '+');
+	time_number(to, (minutes < 0 ? -minutes : minutes) / 60 * 100 + (minutes < 0 ? -minutes : minutes) % 60, 4, '0');
+}
+
+static void time_parts(TimeText *to, const char *parts, const BrokenTime *time, BOOL older);
+
+/* One conversion of a time's format. With # a number goes without its zeros in front, and the date and the date with the time are the long
+ * ones. The runtimes before the Universal CRT write the date with the time in the user's short form. */
+static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime *time, BOOL older)
+{
+	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7;
+	int week_year;
+	switch (letter) {
+	case 'Y': time_number(to, year, brief ? 1 : 4, '0'); break;
+	case 'C': time_number(to, year / 100, two, '0'); break;
+	case 'y': time_number(to, year % 100, two, '0'); break;
+	case 'm': time_number(to, time->mon + 1, two, '0'); break;
+	case 'd': time_number(to, time->mday, two, '0'); break;
+	case 'e': time_number(to, time->mday, two, ' '); break;
+	case 'H': time_number(to, time->hour, two, '0'); break;
+	case 'I': time_number(to, time->hour % 12 ? time->hour % 12 : 12, two, '0'); break;
+	case 'M': time_number(to, time->min, two, '0'); break;
+	case 'S': time_number(to, time->sec, two, '0'); break;
+	case 'j': time_number(to, time->yday + 1, brief ? 1 : 3, '0'); break;
+	case 'U': time_number(to, (time->yday + 7 - time->wday) / 7, two, '0'); break;
+	case 'W': time_number(to, (time->yday + 7 - since_monday) / 7, two, '0'); break;
+	case 'V': time_number(to, iso_week(time, &week_year), two, '0'); break;
+	case 'G':
+		iso_week(time, &week_year);
+		time_number(to, week_year, brief ? 1 : 4, '0');
+		break;
+	case 'g':
+		iso_week(time, &week_year);
+		time_number(to, week_year % 100, two, '0');
+		break;
+	case 'w': time_number(to, time->wday, 1, '0'); break;
+	case 'u': time_number(to, since_monday + 1, 1, '0'); break;
+	case 'p': time_words(to, time->hour < 12 ? "AM" : "PM", 2); break;
+	case 'a': time_words(to, day_names[time->wday % 7], 3); break;
+	case 'A': time_words(to, day_names[time->wday % 7], 32); break;
+	case 'b': case 'h': time_words(to, month_names[time->mon % 12], 3); break;
+	case 'B': time_words(to, month_names[time->mon % 12], 32); break;
+	case 'Z': case 'z': time_zone(to, time->isdst, letter == 'Z'); break;
+	case 'F': time_parts(to, "Y-m-d", time, older); break;
+	case 'T': case 'X': time_parts(to, "H:M:S", time, older); break;
+	case 'R': time_parts(to, "H:M", time, older); break;
+	case 'r': time_parts(to, "I:M:S p", time, older); break;
+	case 'D': time_parts(to, "m/d/y", time, older); break;
+	case 'c': time_parts(to, brief ? "A, B d, Y H:M:S" : older ? "m/d/y H:M:S" : "a b e H:M:S Y", time, older); break;
+	case 'x': time_parts(to, brief ? "A, B d, Y" : "m/d/y", time, older); break;
+	case 'n': time_letter(to, '\n'); break;
+	case 't': time_letter(to, '\t'); break;
+	case '%': time_letter(to, '%'); break;
+	default: time_letter(to, '%'); time_letter(to, letter); break;
+	}
+}
+
+/* Conversions in a row, each named by its letter, with what stands between them. */
+static void time_parts(TimeText *to, const char *parts, const BrokenTime *time, BOOL older)
+{
+	for (; *parts; ++parts)
+		if (*parts == ' ' || *parts == ',' || *parts == '/' || *parts == ':' || *parts == '-')
+			time_letter(to, *parts);
+		else
+			time_part(to, *parts, FALSE, time, older);
+}
+
+/* One of the two formats is null. The answer is the length, or 0 with an empty text when it does not fit. */
+static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_format, const BrokenTime *time, BOOL older)
+{
+	if (!to->capacity)
+		return 0;
+	for (size_t at = 0;; ++at) {
+		wchar_t letter = format ? (unsigned char)format[at] : wide_format[at];
+		if (!letter)
+			break;
+		if (letter != '%') {
+			time_letter(to, letter);
 			continue;
 		}
 		switch (*++format) {
