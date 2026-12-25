@@ -91,3 +91,93 @@ place *place_copy(const place *self)
 {
 	return self->item ? place_from(self->item) : place_inside(self->archive, self->inner, self->folder, self->size);
 }
+
+place *place_named(const WCHAR *path)
+{
+	IShellItem *item;
+	WCHAR *start, *end;
+	place *found = NULL;
+	if (!path || !*path)
+		return NULL;
+	if (SUCCEEDED(SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)&item))) {
+		found = place_from(item);
+		IShellItem_Release(item);
+		return found;
+	}
+	/* What is not there may be in an archive on the way. */
+	if (!(start = text_of(path)))
+		return NULL;
+	for (end = start; *end && !found; ++end) {
+		if (*end != L'\\')
+			continue;
+		*end = 0;
+		if (archive_file(start)) {
+			WCHAR *at;
+			place *step = place_named(start);
+			for (at = end + 1; step && *at;) {
+				WCHAR *const next = StrChrW(at, L'\\');
+				place *below;
+				if (next)
+					*next = 0;
+				below = place_child(step, at);
+				place_free(step);
+				step = below;
+				at = next ? next + 1 : at + lstrlenW(at);
+			}
+			found = step;
+			break;
+		}
+		*end = L'\\';
+	}
+	release_memory(start);
+	return found;
+}
+
+place *place_of(const VARIANT *value)
+{
+	const WCHAR *const text = given_text(value);
+	value = behind(value);
+	if (text)
+		return place_named(text);
+	if (value->vt == VT_DISPATCH || value->vt == VT_UNKNOWN) {
+		const place *known;
+		if (!value->punkVal)
+			return NULL;
+		known = item_place(value->punkVal);
+		if (!known)
+			known = folder_place(value->punkVal);
+		return known ? place_copy(known) : NULL;
+	} else {
+		const LONG folder = given_number(value, -1);
+		PIDLIST_ABSOLUTE list;
+		IShellItem *item;
+		place *found = NULL;
+		if (folder < 0 || FAILED(SHGetSpecialFolderLocation(NULL, (int)folder, &list)))
+			return NULL;
+		if (SUCCEEDED(SHCreateItemFromIDList(list, &IID_IShellItem, (void **)&item))) {
+			found = place_from(item);
+			IShellItem_Release(item);
+		}
+		ILFree(list);
+		return found;
+	}
+}
+
+/* ---- where it is ---- */
+
+WCHAR *place_path(const place *self)
+{
+	WCHAR *path = NULL, *made;
+	if (self->item) {
+		if (FAILED(IShellItem_GetDisplayName(self->item, SIGDN_DESKTOPABSOLUTEPARSING, &path)))
+			return text_of(L"");
+		made = text_of(path);
+		CoTaskMemFree(path);
+		return made;
+	}
+	if ((made = joined(self->archive, L'\\', self->inner)))
+		for (path = made; *path; ++path)
+			if (*path == L'/')
+				*path = L'\\';
+	return made;
+}
