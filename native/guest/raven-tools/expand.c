@@ -155,3 +155,74 @@ static BOOL open_cabinet(const WCHAR *path)
 	}
 	return TRUE;
 }
+
+/* A file COMPRESS made, or any other, which is copied as it is. */
+static void open_compressed(WCHAR *source, const WCHAR *target, BOOL rename)
+{
+	OFSTRUCT about;
+	WCHAR own[MAX_PATH * 2];
+	WCHAR *folder, *name;
+	split_path(source, &folder, &name);
+	if (rename && GetExpandedNameW(source, own) == TRUE)
+		split_path(own, &folder, &name);
+	WCHAR *const path = is_folder(target) ? joined(target, name) : copy_of(target);
+	const INT from = LZOpenFileW(source, &about, OF_READ), to = from < 0 ? -1 : LZOpenFileW(path, &about, OF_CREATE);
+	if (from < 0 || to < 0) {
+		put_error(from < 0 ? L"Can't open input file: " : L"Can't open output file: ", from < 0 ? source : path);
+		ExitProcess(1);
+	}
+	const LONG size = LZCopy(from, to);
+	LZClose(from);
+	LZClose(to);
+	if (size < 0) {
+		put_error(L"Can't expand file ", source);
+		ExitProcess(1);
+	}
+	struct Text text = {0};
+	text_put(&text, source);
+	text_put(&text, L": ");
+	put_number(&text, (ULONGLONG)size, FALSE);
+	text_put(&text, L" bytes written to ");
+	text_put(&text, path);
+	text_put(&text, L".\r\n");
+	say_text(&text);
+}
+
+int raven_tool_entry(void)
+{
+	struct Arguments arguments;
+	WCHAR *source = NULL, *target = NULL;
+	BOOL rename = FALSE;
+	start_tool();
+	read_arguments(&arguments);
+	for (DWORD index = 0; index < arguments.count; ++index) {
+		WCHAR *const argument = arguments.items[index];
+		if (switch_is(argument, L"/D"))
+			wanted.listing = TRUE;
+		else if (switch_is(argument, L"/R"))
+			rename = TRUE;
+		else if (is_switch(argument) && starts(argument + 1, L"F:"))
+			wanted.pattern = argument + 3;
+		else if (switch_is(argument, L"/?")) {
+			say(L"Expands one or more compressed files.\r\n\r\nEXPAND [-R] Source Destination\r\nEXPAND -R Source [Destination]\r\n"
+				L"EXPAND -D Source.cab [-F:Files]\r\nEXPAND Source.cab -F:Files Destination\r\n");
+			ExitProcess(0);
+		} else if (!source)
+			source = full_path(argument);
+		else
+			target = full_path(argument);
+	}
+	if (!source || (!target && !wanted.listing && !rename)) {
+		complain(source ? L"No destination specified.\r\n" : L"No source specified.\r\n");
+		ExitProcess(1);
+	}
+	if (GetFileAttributesW(source) == INVALID_FILE_ATTRIBUTES) {
+		put_error(L"Can't open input file: ", source);
+		ExitProcess(1);
+	}
+	wanted.target = target ? target : full_path(L".");
+	if (!open_cabinet(source))
+		open_compressed(source, wanted.target, rename);
+	ExitProcess(0);
+	return 0;
+}
