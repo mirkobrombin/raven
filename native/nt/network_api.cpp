@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <map>
 #include <net/if.h>
 #include <memory>
+#include <optional>
 #include <netinet/in.h>
 #include <linux/errqueue.h>
 #include <poll.h>
@@ -184,6 +186,97 @@ bool read_echo_reply(int descriptor, EchoReply &reply)
 	return true;
 }
 
+// What ParseNetworkString read: a name, or an address of either family, with a port, or with the length of a network's prefix.
+struct NetworkString {
+	uint32_t format = 0;
+	std::u16string name;
+	std::vector<uint8_t> address;
+	uint32_t scope = 0;
+	uint16_t port = 0;
+	uint8_t prefix = 255;
+};
+
+std::u16string to_wide(std::string_view text) { return {text.begin(), text.end()}; }
+
+std::optional<uint32_t> decimal(std::string_view text, uint32_t most)
+{
+	uint32_t value = 0;
+	if (text.empty() || text.size() > 5 || text.find_first_not_of("0123456789") != text.npos)
+		return std::nullopt;
+	for (const char digit : text)
+		value = value * 10 + uint32_t(digit - '0');
+	return value <= most ? std::optional(value) : std::nullopt;
+}
+
+// The kinds asked for are bits, tried from the most particular: addresses, addresses with ports, networks, then names of hosts.
+std::optional<NetworkString> network_string(const std::u16string &wide, uint32_t kinds)
+{
+	constexpr uint32_t v4_address = 0x1, v4_service = 0x2, v4_network = 0x4, v6_address = 0x8, v6_plain = 0x10, v6_service = 0x20,
+		v6_plain_service = 0x40, v6_network = 0x80, host_name = 0x100, host_service = 0x200;
+	std::string text;
+	for (const char16_t unit : wide) {
+		if (unit <= u' ' || unit >= 0x7f)
+			return std::nullopt;
+		text += char(unit);
+	}
+	const auto address_of = [](int family, const std::string &part) {
+		std::vector<uint8_t> address(family == AF_INET ? 4 : 16);
+		return ::inet_pton(family, part.c_str(), address.data()) == 1 ? address : std::vector<uint8_t>();
+	};
+	NetworkString found;
+	const auto slash = text.find('/');
+	if (slash != text.npos) {
+		for (const int family : {AF_INET, AF_INET6}) {
+			if (!(kinds & (family == AF_INET ? v4_network : v6_network)))
+				continue;
+			const auto address = address_of(family, text.substr(0, slash));
+			const auto length = decimal(std::string_view(text).substr(slash + 1), uint32_t(address.size() * 8));
+			if (address.empty() || !length)
+				continue;
+			// A network has nothing past its prefix.
+			bool clean = true;
+			for (uint32_t bit = *length; bit < address.size() * 8; ++bit)
+				clean = clean && !(address[bit / 8] & (0x80 >> bit % 8));
+			if (!clean)
+				continue;
+			found.format = family == AF_INET ? 2 : 3;
+			found.address = address;
+			found.prefix = uint8_t(*length);
+			return found;
+		}
+		return std::nullopt;
+	}
+	// The address of the newer family, which may name an interface after a percent sign.
+	const auto newer = [&](std::string part, bool scoped) {
+		const auto percent = part.find('%');
+		std::optional<uint32_t> scope = 0;
+		if (percent != part.npos) {
+			scope = scoped ? decimal(std::string_view(part).substr(percent + 1), 99999) : std::nullopt;
+			part.resize(percent);
+		}
+		found.address = address_of(AF_INET6, part);
+		found.scope = scope.value_or(0);
+		found.format = 3;
+		return scope && !found.address.empty();
+	};
+	if ((kinds & v4_address) && !(found.address = address_of(AF_INET, text)).empty()) {
+		found.format = 2;
+		return found;
+	}
+	if ((kinds & (v6_address | v6_plain)) && newer(text, kinds & v6_address))
+		return found;
+	const auto colon = text.rfind(':');
+	const auto port = colon == text.npos ? std::nullopt : decimal(std::string_view(text).substr(colon + 1), 65535);
+	const auto host = text.substr(0, colon);
+	if (port && *port) {
+		found.port = uint16_t(*port);
+		if ((kinds & v4_service) && !(found.address = address_of(AF_INET, host)).empty()) {
+			found.format = 2;
+			return found;
+		}
+		if ((kinds & (v6_service | v6_plain_service)) && host.size() > 2 && host.front() == '[' && host.back() == ']' &&
+			newer(host.substr(1, host.size() - 2), kinds & v6_service))
+			return found;
 }
 
 void register_network_api(ApiRegistry &registry, KernelContext &context)
