@@ -1014,3 +1014,82 @@ static HRESULT print_page(object *self, VARIANT *args, int count, VARIANT *out)
 	}
 	return S_OK;
 }
+
+static HRESULT open_help(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR address = count ? text_of(args) : NULL;
+	WCHAR *const whole = address ? join_address(of(self)->page, address) : NULL;
+	const HINSTANCE done = whole ? ShellExecuteW(of(self)->page->window, L"open", whole, NULL, NULL, SW_SHOWNORMAL) : NULL;
+	release_memory(whole);
+	SysFreeString(address);
+	return (INT_PTR)done > 32 ? S_OK : E_FAIL;
+}
+
+static HRESULT enumerate_frames(object *self, VARIANT *out)
+{
+	VARIANT *values;
+	int count = 0, index;
+	while (frame_at(of(self)->page, count))
+		++count;
+	if (!(values = allocate((count + 1) * sizeof *values)))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < count; ++index)
+		give_shared(values + index, &frame_at(of(self)->page, index)->content->view->base);
+	return give_enumerator(out, values, count);
+}
+
+static const member window_members[] = {
+	{L"item", .call = frame_item}, {L"length", frame_count}, {L"frames", get_self}, {L"_newEnum", enumerate_frames}, {L"self", get_self},
+	{L"window", get_self}, {L"parent", get_parent}, {L"top", get_top}, {L"document", get_document}, {L"location", get_location, put_location},
+	{L"history", get_history}, {L"navigator", get_navigator}, {L"clientInformation", get_navigator}, {L"screen", get_screen},
+	{L"clipboardData", get_clip_data}, {L"localStorage", get_local}, {L"sessionStorage", get_session}, {L"Image", get_image}, {L"Option", get_option},
+	{L"XMLHttpRequest", get_request}, {L"event", get_event}, {L"external", get_external}, {L"closed", get_closed}, {L"opener", get_nothing, ignore},
+	{L"name", get_name, put_name}, {L"status", get_status, put_status}, {L"defaultStatus", get_status, put_status},
+	{L"offscreenBuffering", get_closed, ignore}, {L"frameElement", get_frame_element}, {L"screenLeft", get_screen_left}, {L"screenTop", get_screen_top},
+	{L"innerWidth", get_inner_width}, {L"innerHeight", get_inner_height}, {L"pageXOffset", get_page_x}, {L"pageYOffset", get_page_y},
+	{L"dialogArguments", get_arguments}, {L"returnValue", get_result, put_result}, {L"alert", .call = say}, {L"confirm", .call = ask},
+	{L"prompt", .call = ask_words}, {L"open", .call = open_window}, {L"close", .call = do_close}, {L"navigate", .call = go_there},
+	{L"showModalDialog", .call = modal_dialog}, {L"showModelessDialog", .call = modeless_dialog}, {L"showHelp", .call = open_help},
+	{L"setTimeout", .call = set_timeout}, {L"setInterval", .call = set_interval}, {L"clearTimeout", .call = clear_timer},
+	{L"clearInterval", .call = clear_timer}, {L"execScript", .call = run_text}, {L"focus", .call = take_focus}, {L"blur", .call = lose_focus},
+	{L"scroll", .call = scroll}, {L"scrollTo", .call = scroll}, {L"scrollBy", .call = scroll_more}, {L"moveTo", .call = move_to},
+	{L"moveBy", .call = move_by}, {L"resizeTo", .call = resize_to}, {L"resizeBy", .call = resize_by}, {L"print", .call = print_page},
+	{L"attachEvent", .call = attach_event}, {L"detachEvent", .call = detach_event}, {L"addEventListener", .call = attach_event},
+	{L"removeEventListener", .call = detach_event}, {L"toString", .call = object_word}, {0}};
+
+static const face *const window_faces[] = {&face_IHTMLWindow2, &face_IHTMLWindow3, &face_IHTMLWindow4, &face_IHTMLWindow5, &face_IHTMLWindow6,
+	&face_IHTMLFramesCollection2, &face_service_provider, NULL};
+static const member *const window_tables[] = {window_members, NULL};
+static const IID *const window_events[] = {&DIID_HTMLWindowEvents2, &DIID_HTMLWindowEvents, NULL};
+
+static void destroy_window(object *self)
+{
+	window *const view = of(self);
+	close_timers(view);
+	release_memory(view->name);
+	release_memory(view->status);
+	VariantClear(&view->dialog_arguments);
+	VariantClear(&view->result);
+	if (view->location) {
+		/* Its address is that of nowhere from here on, and it lets go of no window. */
+		window *const none = nowhere()->view;
+		if (none != view) {
+			object_add(&none->base);
+			((aspect *)view->location)->view = none;
+		}
+		object_drop(view->location);
+	}
+}
+
+static class_info window_class = {window_faces, window_tables, destroy_window, find_name, store_name, window_events, TRUE, .has = has_name, .call = call_name};
+
+window *window_create(document *page)
+{
+	window *const made = object_create(&window_class, sizeof *made);
+	if (made) {
+		made->page = page;
+		VariantInit(&made->dialog_arguments);
+		VariantInit(&made->result);
+	}
+	return made;
+}
