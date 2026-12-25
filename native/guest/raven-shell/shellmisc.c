@@ -88,3 +88,101 @@ BOOL WINAPI IsLFNDriveA(LPCSTR path)
 }
 
 /* ---- variables in a text ---- */
+
+/* The text is changed in its place when it fits. High in the answer is whether it did, low the letters with their end. */
+DWORD WINAPI DoEnvironmentSubstW(LPWSTR text, UINT room)
+{
+	WCHAR *made = LocalAlloc(LMEM_FIXED, (SIZE_T)room * sizeof(WCHAR));
+	const DWORD length = made ? ExpandEnvironmentStringsW(text, made, room) : 0;
+	const BOOL fits = length && length <= room;
+	if (fits)
+		lstrcpyW(text, made);
+	LocalFree(made);
+	return MAKELONG(fits ? length : room, fits);
+}
+
+DWORD WINAPI DoEnvironmentSubstA(LPSTR text, UINT room)
+{
+	char *made = LocalAlloc(LMEM_FIXED, room);
+	const DWORD length = made ? ExpandEnvironmentStringsA(text, made, room) : 0;
+	const BOOL fits = length && length <= room;
+	if (fits)
+		lstrcpyA(text, made);
+	LocalFree(made);
+	return MAKELONG(fits ? length : room, fits);
+}
+
+/* Puts a name with blanks or marks of a command line in quotes. Answers the length it would need when there is no room, and 0
+ * otherwise. The last letter goes when only its place is left for the end. */
+DWORD WINAPI CheckEscapesW(LPWSTR text, DWORD room)
+{
+	static const WCHAR marks[] = L" \",;^";
+	const DWORD length = (DWORD)lstrlenW(text);
+	BOOL marked = FALSE;
+	for (DWORD i = 0; i < length; ++i)
+		for (const WCHAR *mark = marks; *mark; ++mark)
+			marked |= text[i] == *mark;
+	if (!marked)
+		return 0;
+	if (length + 2 > room)
+		return length + 2;
+	for (DWORD i = length; i--;)
+		text[i + 1] = text[i];
+	text[0] = L'"';
+	if (length + 2 < room)
+		text[length + 1] = L'"';
+	text[min(length + 2, room - 1)] = 0;
+	return 0;
+}
+
+DWORD WINAPI CheckEscapesA(LPSTR text, DWORD room)
+{
+	WCHAR wide[MAX_PATH + 3];
+	if (!MultiByteToWideChar(CP_ACP, 0, text, -1, wide, MAX_PATH))
+		return 0;
+	const DWORD answer = CheckEscapesW(wide, min(room, ARRAYSIZE(wide)));
+	if (!answer)
+		WideCharToMultiByte(CP_ACP, 0, wide, -1, text, (int)room, NULL, NULL);
+	return answer;
+}
+
+/* ---- names of files ---- */
+
+/* A name for a file out of any text: a slash becomes a dash, and all else that may not be in one goes away. */
+int WINAPI PathCleanupSpec(LPCWSTR folder, LPWSTR name)
+{
+	int answer = 0;
+	WCHAR *out = name;
+	for (const WCHAR *at = name; *at; ++at) {
+		if (*at == L'/') {
+			*out++ = L'-';
+			answer |= PCS_REPLACEDCHAR;
+		} else if (*at < L' ' || StrChrW(L"\"*:<>?\\|", *at)) {
+			answer |= PCS_REMOVEDCHAR;
+		} else {
+			*out++ = *at;
+		}
+	}
+	*out = 0;
+	if (folder && lstrlenW(folder) + 1 + (out - name) >= MAX_PATH)
+		return PCS_FATAL | PCS_PATHTOOLONG;
+	return answer;
+}
+
+void WINAPI PathGetShortPath(LPWSTR path)
+{
+	WCHAR made[MAX_PATH];
+	const DWORD length = GetShortPathNameW(path, made, MAX_PATH);
+	if (length && length < MAX_PATH)
+		lstrcpyW(path, made);
+}
+
+BOOL WINAPI PathIsExe(LPCWSTR path)
+{
+	static const WCHAR *const kinds[] = {L".exe", L".com", L".pif", L".cmd", L".bat", L".scf", L".scr"};
+	const WCHAR *extension = PathFindExtensionW(path);
+	for (int i = 0; i < ARRAYSIZE(kinds); ++i)
+		if (!lstrcmpiW(extension, kinds[i]))
+			return TRUE;
+	return FALSE;
+}
