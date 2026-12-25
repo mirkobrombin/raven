@@ -87,3 +87,101 @@ static IShellPropSheetExt *open_handler(HKEY key, const WCHAR *name, IDataObject
 	}
 	return handler;
 }
+
+static HPSXA WINAPI SHCreatePropSheetExtArrayEx(HKEY key, LPCWSTR path, UINT room, IDataObject *data)
+{
+	WCHAR where[MAX_PATH], name[128];
+	HKEY list;
+	PageHandlers *const made = LocalAlloc(LMEM_ZEROINIT, sizeof *made + room * sizeof(void *));
+	if (!made)
+		return NULL;
+	made->room = room;
+	if (!path || lstrlenW(path) + 32 >= MAX_PATH)
+		return (HPSXA)made;
+	wsprintfW(where, L"%s\\shellex\\PropertySheetHandlers", path);
+	if (RegOpenKeyExW(key, where, 0, KEY_READ, &list))
+		return (HPSXA)made;
+	for (DWORD index = 0; made->count < room && !RegEnumKeyW(list, index, name, ARRAYSIZE(name)); ++index)
+		if ((made->handlers[made->count] = open_handler(list, name, data)))
+			++made->count;
+	RegCloseKey(list);
+	return (HPSXA)made;
+}
+
+HPSXA WINAPI SHCreatePropSheetExtArray(HKEY key, LPCWSTR path, UINT room) { return SHCreatePropSheetExtArrayEx(key, path, room, NULL); }
+
+void WINAPI SHDestroyPropSheetExtArray(HPSXA array)
+{
+	PageHandlers *const list = (PageHandlers *)array;
+	for (UINT index = 0; list && index < list->count; ++index)
+		IShellPropSheetExt_Release(list->handlers[index]);
+	LocalFree(list);
+}
+
+typedef struct {
+	LPFNADDPROPSHEETPAGE add;
+	LPARAM value;
+	UINT count;
+} Pages;
+
+static BOOL CALLBACK count_page(HPROPSHEETPAGE page, LPARAM value)
+{
+	Pages *pages = (Pages *)value;
+	const BOOL added = pages->add(page, pages->value);
+	pages->count += added != 0;
+	return added;
+}
+
+UINT WINAPI SHAddFromPropSheetExtArray(HPSXA array, LPFNADDPROPSHEETPAGE add, LPARAM value)
+{
+	const PageHandlers *const list = (const PageHandlers *)array;
+	Pages pages = {add, value, 0};
+	for (UINT index = 0; list && index < list->count; ++index)
+		IShellPropSheetExt_AddPages(list->handlers[index], count_page, (LPARAM)&pages);
+	return pages.count;
+}
+
+UINT WINAPI SHReplaceFromPropSheetExtArray(HPSXA array, UINT page, LPFNADDPROPSHEETPAGE add, LPARAM value)
+{
+	const PageHandlers *const list = (const PageHandlers *)array;
+	Pages pages = {add, value, 0};
+	for (UINT index = 0; list && index < list->count; ++index)
+		IShellPropSheetExt_ReplacePage(list->handlers[index], page, count_page, (LPARAM)&pages);
+	return pages.count;
+}
+
+/* ---- properties ---- */
+
+static const PROPSPEC code_page = {PRSPEC_PROPID, {PID_CODEPAGE}};
+
+static UINT page_of(IPropertyStorage *properties)
+{
+	PROPVARIANT value;
+	const HRESULT status = IPropertyStorage_ReadMultiple(properties, 1, &code_page, &value);
+	const UINT page = status == S_OK && value.vt == VT_I2 ? (USHORT)value.iVal : 0;
+	PropVariantClear(&value);
+	return page;
+}
+
+/* Narrow texts in the page of the storage come out in that of the program. */
+static void to_program_page(PROPVARIANT *value, UINT page)
+{
+	if (value->vt != VT_LPSTR || !value->pszVal || page == GetACP() || !page)
+		return;
+	const int length = page == 1200 ? lstrlenW((const WCHAR *)value->pszVal) + 1 : MultiByteToWideChar(page, 0, value->pszVal, -1, NULL, 0);
+	WCHAR *const wide = LocalAlloc(LMEM_FIXED, (SIZE_T)length * sizeof(WCHAR));
+	if (!wide)
+		return;
+	if (page == 1200)
+		CopyMemory(wide, value->pszVal, (SIZE_T)length * sizeof(WCHAR));
+	else
+		MultiByteToWideChar(page, 0, value->pszVal, -1, wide, length);
+	const int needed = WideCharToMultiByte(CP_ACP, 0, wide, length, NULL, 0, NULL, NULL);
+	char *const text = CoTaskMemAlloc((SIZE_T)needed);
+	if (text) {
+		WideCharToMultiByte(CP_ACP, 0, wide, length, text, needed, NULL, NULL);
+		CoTaskMemFree(value->pszVal);
+		value->pszVal = text;
+	}
+	LocalFree(wide);
+}
