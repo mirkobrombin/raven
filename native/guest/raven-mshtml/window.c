@@ -645,3 +645,94 @@ static HRESULT clear_timer(object *self, VARIANT *args, int count, VARIANT *out)
 /* ---- the window ---- */
 
 static BOOL is_frame(const node *one) { return (is_tag(one, L"iframe") || is_tag(one, L"frame")) && one->content; }
+
+static node *frame_at(document *page, int index)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (is_frame(one) && !index--)
+			return one;
+	return NULL;
+}
+
+static HRESULT frame_count(object *self, VARIANT *out)
+{
+	int count = 0;
+	while (frame_at(of(self)->page, count))
+		++count;
+	return give_number(out, count);
+}
+
+static node *frame_named(document *page, const WCHAR *name)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base)) {
+		const WCHAR *const own = is_frame(one) ? attribute_of(one, L"name") : NULL, *const id = is_frame(one) ? attribute_of(one, L"id") : NULL;
+		if ((own && !lstrcmpiW(own, name)) || (id && !lstrcmpiW(id, name)))
+			return one;
+	}
+	return NULL;
+}
+
+static HRESULT frame_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *found;
+	if (is_missing(args, count, 0))
+		return E_INVALIDARG;
+	found = args[0].vt == VT_BSTR ? frame_named(of(self)->page, args[0].bstrVal) : frame_at(of(self)->page, number_of(args, -1));
+	return found ? give_shared(out, &found->content->view->base) : DISP_E_MEMBERNOTFOUND;
+}
+
+/* Names a page gives its frames and elements, and those its scripts define, are the window's too. */
+static BOOL find_name(object *self, const WCHAR *name, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	node *found;
+	if (*name >= '0' && *name <= '9')
+		found = frame_at(page, StrToIntW(name));
+	else
+		found = frame_named(page, name);
+	if (found)
+		return SUCCEEDED(give_shared(out, &found->content->view->base));
+	if (script_find(page, name, out))
+		return TRUE;
+	if ((found = find_by_id(page, name, FALSE)))
+		return SUCCEEDED(give_node(out, found));
+	/* A name goes to forms, pictures and objects, and to all that share it when there are more. */
+	return (found = find_by_id(page, name, TRUE)) && SUCCEEDED(give_node(out, found));
+}
+
+static BOOL has_name(object *self, const WCHAR *name)
+{
+	document *const page = of(self)->page;
+	return (*name >= '0' && *name <= '9' ? frame_at(page, StrToIntW(name)) : frame_named(page, name)) || script_has(page, name) || find_by_id(page, name, TRUE);
+}
+
+static HRESULT call_name(object *self, const WCHAR *name, WORD flags, VARIANT *args, int count, VARIANT *out)
+{
+	return script_call(of(self)->page, name, flags, args, count, out);
+}
+
+static HRESULT store_name(object *self, const WCHAR *name, VARIANT *value) { return script_store(of(self)->page, name, value); }
+
+static HRESULT get_self(object *self, VARIANT *out) { return give_shared(out, self); }
+
+static HRESULT get_parent(object *self, VARIANT *out)
+{
+	const document *const outer = of(self)->page->outer;
+	return give_shared(out, outer ? &outer->view->base : self);
+}
+
+static HRESULT get_top(object *self, VARIANT *out)
+{
+	const document *page = of(self)->page;
+	while (page->outer)
+		page = page->outer;
+	return give_shared(out, &page->view->base);
+}
+
+static HRESULT get_document(object *self, VARIANT *out)
+{
+	settle(of(self)->page);
+	return give_shared(out, &of(self)->page->base.base);
+}
