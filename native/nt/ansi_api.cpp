@@ -46,8 +46,9 @@ struct Adapter {
 	int input_list = -1;
 	// A string argument below 0x10000 is an integer atom (MAKEINTATOM), passed on as it is.
 	bool atoms = false;
-	// What the call answers: the characters it put into the buffer, whether it did, or an HRESULT; the last two go back unchanged.
-	enum class Result { length, truth, status } result = Result::length;
+	// What the call answers: the characters it put into the buffer, without the zero or with it, whether it did, or an HRESULT; the last
+	// two go back unchanged.
+	enum class Result { length, truth, status, size } result = Result::length;
 	// The capacity argument points at the number of characters, which comes back as the number the buffer holds or needs.
 	bool counted = false;
 };
@@ -93,7 +94,7 @@ const Adapter adapters[] = {
 	{"CreateSymbolicLinkTransactedA", {0, 1}},
 	{"CreateHardLinkTransactedA", {0, 1}},
 	{"GetShortPathNameA", {0}, 1, 2},
-	{"ExpandEnvironmentStringsA", {0}, 1, 2},
+	{.name = "ExpandEnvironmentStringsA", .strings = {0}, .buffer = 1, .capacity = 2, .result = Result::size},
 	{"GetPrivateProfileStringA", {0, 1, 2, 5}, 3, 4, -1, -1, -1, 0, true},
 	{"GetPrivateProfileSectionA", {0, 3}, 1, 2, -1, -1, -1, 0, true},
 	{"GetPrivateProfileSectionNamesA", {2}, 0, 1, -1, -1, -1, 0, true},
@@ -171,11 +172,15 @@ const Adapter adapters[] = {
 	{"GetCalendarInfoA", {}, 3, 4},
 	{"SetCalendarInfoA", {3}, -1, -1, -1, -1, 2, 0x20000000},
 	{"SetLocaleInfoA", {2}},
+	{"AddFontResourceA", {0}},
+	{"RemoveFontResourceA", {0}},
 	{"AddFontResourceExA", {0}},
 	{"RemoveFontResourceExA", {0}},
 	{"ConvertStringSidToSidA", {0}},
 	{"GetNamedSecurityInfoA", {0}},
 	{"SetNamedSecurityInfoA", {0}},
+	{"TreeResetNamedSecurityInfoA", {0}},
+	{"TreeSetNamedSecurityInfoA", {0}},
 	{"LogonUserA", {0, 1, 2}},
 	{.name = "LookupPrivilegeNameA", .strings = {0}, .buffer = 2, .capacity = 3, .result = Result::truth, .counted = true},
 	{.name = "GetUserNameExA", .strings = {}, .buffer = 1, .capacity = 2, .result = Result::truth, .counted = true},
@@ -290,7 +295,8 @@ void register_ansi_adapters(ApiRegistry &registry)
 			ApiCall inner(call.process, call.environment, words);
 			handler(inner);
 			call.ret(inner.result);
-			if (adapter.result != Result::length) {
+			const bool with_zero = adapter.result == Result::size;
+			if (adapter.result != Result::length && !with_zero) {
 				const bool done = adapter.result == Result::status ? int32_t(inner.result) >= 0 : inner.result != 0;
 				if (!wide_buffer || !done)
 					return;
@@ -313,11 +319,11 @@ void register_ansi_adapters(ApiRegistry &registry)
 				narrow.resize(std::min<size_t>(narrow.size(), capacity));
 				call.write(narrow_buffer, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(narrow.data()), narrow.size()));
 				call.ret(inner.result);
-			} else if (wide_buffer && inner.result && inner.result < capacity) {
+			} else if (wide_buffer && inner.result && inner.result < uint64_t(capacity) + with_zero) {
 				const auto text = call.wide(wide_buffer, capacity);
 				const auto narrow = to_ansi(text, code_page);
 				call.put_narrow(narrow_buffer, narrow, capacity);
-				call.ret(narrow.size());
+				call.ret(narrow.size() + with_zero);
 				if (file_part) {
 					// The wide handler points into its own buffer; the same character of the narrow copy is what the caller gets.
 					// The part is a pointer of the program's width: a 32-bit program's ends after four bytes.
