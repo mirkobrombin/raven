@@ -622,3 +622,99 @@ static void fill_time_zone(const class_schema *schema, instance_list *list)
 
 /* The texts of a key by name, handed one after another to a function that makes an instance of each. */
 typedef void (*text_receiver)(const class_schema *schema, instance_list *list, const WCHAR *name, const WCHAR *value, const WCHAR *where, const WCHAR *user);
+
+static void read_texts(HKEY root, const WCHAR *key, REGSAM view, text_receiver receiver, const class_schema *schema, instance_list *list, const WCHAR *where,
+	const WCHAR *user)
+{
+	enum { LONGEST = 32768 };
+	WCHAR name[256], *value = wmi_alloc(LONGEST * sizeof(*value));
+	HKEY opened;
+	if (value && !RegOpenKeyExW(root, key, 0, KEY_READ | view, &opened)) {
+		for (DWORD i = 0;; i++) {
+			DWORD length = ARRAYSIZE(name), size = (LONGEST - 1) * sizeof(*value), kind;
+			const LONG status = RegEnumValueW(opened, i, name, &length, NULL, &kind, (BYTE *)value, &size);
+			if (status && status != ERROR_MORE_DATA)
+				break;
+			if (status || (kind != REG_SZ && kind != REG_EXPAND_SZ))
+				continue;
+			value[size / sizeof(*value)] = 0;
+			receiver(schema, list, name, value, where, user);
+		}
+		RegCloseKey(opened);
+	}
+	wmi_free(value);
+}
+
+static void add_variable(const class_schema *schema, instance_list *list, const WCHAR *name, const WCHAR *value, const WCHAR *where, const WCHAR *user)
+{
+	class_object *object = make_object(schema, TRUE);
+	WCHAR title[600];
+	if (!object)
+		return;
+	wsprintfW(title, L"%s\\%s", user, name);
+	put_text(object, L"Caption", title);
+	put_text(object, L"Description", title);
+	put_text(object, L"Name", name);
+	put_text(object, L"UserName", user);
+	put_text(object, L"VariableValue", value);
+	put_text(object, L"Status", L"OK");
+	put_number(object, L"SystemVariable", same_text(user, L"<SYSTEM>"));
+	add_instance(list, object);
+}
+
+static void own_name(WCHAR *text)
+{
+	TOKEN_USER *user = process_user(GetCurrentProcessId());
+	account_name name;
+	text[0] = 0;
+	if (user && name_account(user->User.Sid, &name))
+		wsprintfW(text, L"%.127s\\%.127s", name.domain, name.user);
+	wmi_free(user);
+}
+
+static void fill_environment(const class_schema *schema, instance_list *list)
+{
+	WCHAR user[260];
+	own_name(user);
+	read_texts(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", 0, add_variable, schema, list, NULL, L"<SYSTEM>");
+	read_texts(HKEY_CURRENT_USER, L"Environment", 0, add_variable, schema, list, NULL, user);
+}
+
+static void add_startup(const class_schema *schema, instance_list *list, const WCHAR *name, const WCHAR *value, const WCHAR *where, const WCHAR *user)
+{
+	class_object *object = make_object(schema, TRUE);
+	if (!object)
+		return;
+	put_text(object, L"Name", name);
+	put_text(object, L"Caption", name);
+	put_text(object, L"Description", name);
+	put_text(object, L"Command", value);
+	put_text(object, L"Location", where);
+	put_text(object, L"User", user);
+	add_instance(list, object);
+}
+
+static void read_startup_folder(const class_schema *schema, instance_list *list, HKEY root, const WCHAR *value, const WCHAR *where, const WCHAR *user)
+{
+	WCHAR folder[MAX_PATH], pattern[MAX_PATH + 2], name[MAX_PATH];
+	WIN32_FIND_DATAW found;
+	registry_text(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders", value, folder, ARRAYSIZE(folder));
+	if (!folder[0])
+		return;
+	wsprintfW(pattern, L"%s\\*", folder);
+	const HANDLE search = FindFirstFileW(pattern, &found);
+	if (search == INVALID_HANDLE_VALUE)
+		return;
+	do {
+		if (found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN))
+			continue;
+		lstrcpyW(name, found.cFileName);
+		for (int i = lstrlenW(name); i > 0; i--)
+			if (name[i] == '.') {
+				name[i] = 0;
+				break;
+			}
+		add_startup(schema, list, name, found.cFileName, where, user);
+	} while (FindNextFileW(search, &found));
+	FindClose(search);
+}
