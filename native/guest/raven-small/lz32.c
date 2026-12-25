@@ -94,3 +94,98 @@ static BOOL next_byte(packed *self, BYTE *out)
 	++self->done;
 	return TRUE;
 }
+
+/* Both kinds of header: "SZDD" with the last letter of the name and the size, and "KWAJ" with what its flags say is there. */
+static INT describe(HANDLE file, packed *out, char *last)
+{
+	static const BYTE common[] = {'S', 'Z', 'D', 'D', 0x88, 0xf0, 0x27, 0x33, 'A'}, later[] = {'K', 'W', 'A', 'J', 0x88, 0xf0, 0x27, 0xd1};
+	BYTE head[18];
+	DWORD got = 0, size, place;
+	int index;
+	for (index = 0; index < 18; ++index)
+		head[index] = 0;
+	SetFilePointer(file, 0, NULL, FILE_BEGIN);
+	if (!ReadFile(file, head, sizeof head, &got, NULL))
+		return LZERROR_BADINHANDLE;
+	for (index = 0; index < 9 && head[index] == common[index]; ++index)
+		;
+	if (index == 9 && got >= 14) {
+		*last = (char)head[9];
+		out->method = PACKED_WINDOW;
+		out->start = 14;
+		out->size = head[10] | head[11] << 8 | head[12] << 16 | (DWORD)head[13] << 24;
+		return 1;
+	}
+	for (index = 0; index < 8 && head[index] == later[index]; ++index)
+		;
+	if (index != 8 || got < 14)
+		return 0;
+	*last = 0;
+	out->method = head[8] | head[9] << 8;
+	out->start = head[10] | head[11] << 8;
+	size = GetFileSize(file, NULL);
+	place = out->start;
+	if (out->method > PACKED_WINDOW)
+		return LZERROR_UNKNOWNALG;
+	if (head[12] & 1 && got >= 18)
+		out->size = head[14] | head[15] << 8 | head[16] << 16 | (DWORD)head[17] << 24;
+	else if (out->method != PACKED_WINDOW)
+		out->size = size > place ? size - place : 0;
+	else
+		out->size = MAXLONG;
+	return 1;
+}
+
+static void forget(void *memory, SIZE_T size)
+{
+	volatile BYTE *bytes = memory;
+	while (size--)
+		*bytes++ = 0;
+}
+
+EXPORT INT WINAPI LZInit(INT handle)
+{
+	packed about, *made;
+	char last;
+	INT status, index;
+	forget(&about, sizeof about);
+	status = describe((HANDLE)(INT_PTR)handle, &about, &last);
+	if (status < 0)
+		return status;
+	SetFilePointer((HANDLE)(INT_PTR)handle, 0, NULL, FILE_BEGIN);
+	if (!status)
+		return handle;
+	if (!(made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made)))
+		return LZERROR_GLOBALLOC;
+	made->file = (HANDLE)(INT_PTR)handle;
+	made->method = about.method;
+	made->start = about.start;
+	made->size = about.size;
+	rewind(made);
+	AcquireSRWLockExclusive(&lock);
+	for (index = 0; index < LZ_FILES && files[index]; ++index)
+		;
+	if (index < LZ_FILES)
+		files[index] = made;
+	ReleaseSRWLockExclusive(&lock);
+	if (index == LZ_FILES) {
+		HeapFree(GetProcessHeap(), 0, made);
+		return LZERROR_GLOBALLOC;
+	}
+	return LZ_FIRST + index;
+}
+
+EXPORT INT WINAPI LZStart(void) { return 1; }
+EXPORT void WINAPI LZDone(void) {}
+
+EXPORT void WINAPI LZClose(INT handle)
+{
+	packed *const self = packed_of(handle);
+	if (!self) {
+		CloseHandle((HANDLE)(INT_PTR)handle);
+		return;
+	}
+	files[handle - LZ_FIRST] = NULL;
+	CloseHandle(self->file);
+	HeapFree(GetProcessHeap(), 0, self);
+}
