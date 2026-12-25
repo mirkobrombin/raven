@@ -1,5 +1,6 @@
 #include "hlsl_effect.h"
 
+#include "effect_expression.h"
 #include "hlsl_codegen.h"
 
 #include <algorithm>
@@ -323,7 +324,7 @@ private:
 			members.push_back(type_words(member, member_name, "", member.elements));
 		const uint32_t parameter_type = type.type_class == class_struct ? type_void : type.type == 1 ? type_bool : type.type == 2 || type.type == 19 ?
 			type_int : type_float;
-		std::vector<uint32_t> words{parameter_type, type.type_class, name(variable_name), name(semantic), elements};
+		std::vector<uint32_t> words{parameter_type, type.type_class == class_matrix_columns ? uint32_t(class_matrix_rows) : type.type_class, name(variable_name), name(semantic), elements};
 		if (type.type_class == class_vector)
 			words.insert(words.end(), {type.columns, type.rows});
 		else if (type.type_class == class_struct) {
@@ -343,7 +344,7 @@ private:
 		return type.array.empty() ? 0 : count;
 	}
 
-	// The scalars of a numeric value in the order the effect stores them: a column major matrix by columns.
+	// The scalars of a numeric value. The rows of a matrix lie one after the other whatever its declaration says of the registers.
 	std::vector<uint32_t> numeric_value(const Type &type, const Expr *initializer)
 	{
 		const ReflectedType reflected = effect_type(program, type, flags);
@@ -354,16 +355,6 @@ private:
 		const auto scalars = effect_constant(program, *initializer, type, flags);
 		for (size_t i = 0; i < scalars.size() && i < values.size(); ++i)
 			values[i] = scalars[i].second == Scalar::boolean ? (scalars[i].first ? 1 : 0) : scalars[i].first;
-		if (reflected.type_class == class_matrix_columns) {
-			const uint32_t rows = reflected.rows, columns = reflected.columns, per = rows * columns;
-			for (uint32_t base = 0; base + per <= values.size(); base += per) {
-				std::vector<uint32_t> moved(per);
-				for (uint32_t r = 0; r < rows; ++r)
-					for (uint32_t c = 0; c < columns; ++c)
-						moved[c * rows + r] = values[base + r * columns + c];
-				std::copy(moved.begin(), moved.end(), values.begin() + base);
-			}
-		}
 		return values;
 	}
 
@@ -455,6 +446,14 @@ private:
 	// A program from compile vs_2_0 f(...); shader model 1 targets are built for shader model 2, which every device that runs them takes.
 	std::vector<uint8_t> shader(const Expr &value, uint32_t parameter_type, uint32_t line)
 	{
+		if (value.kind == Expr::Kind::call && value.text == "AssembleShader") {
+			const std::string &bytes = value.operands[0]->text;
+			uint32_t version = 0;
+			std::memcpy(&version, bytes.data(), 4);
+			if ((version >> 16 == 0xfffe) != (parameter_type == type_vertex_shader))
+				fail(line, "the assembled program is of the other kind of shader");
+			return {bytes.begin(), bytes.end()};
+		}
 		if (value.kind != Expr::Kind::call || value.text != "CompileShader" || value.operands.size() != 2 ||
 			value.operands[0]->kind != Expr::Kind::name || value.operands[1]->kind != Expr::Kind::call)
 			fail(line, "a shader is set with compile target entry()");
@@ -518,6 +517,15 @@ private:
 		return nullptr;
 	}
 
+	const Variable *numeric(const std::string &name) const
+	{
+		Expr named;
+		named.kind = Expr::Kind::name;
+		named.text = name;
+		const Variable *source = referenced(named);
+		return source && source->type.shape != Type::Shape::object ? source : nullptr;
+	}
+
 	void state(const StateAssignment &assignment, std::array<uint32_t, 4> where, std::vector<uint32_t> &body)
 	{
 		const uint32_t line = assignment.line;
@@ -536,6 +544,21 @@ private:
 				return;
 			if (const Variable *source = referenced(value)) {
 				resources.push_back({where, 1, terminated(source->name)});
+				return;
+			}
+			// An element of an array of shaders or textures, that a number chooses when the pass runs.
+			if (const Variable *source = value.kind == Expr::Kind::index ? referenced(*value.operands[0]) : nullptr) {
+				uint32_t width = 0;
+				std::vector<uint8_t> bytes(4), code = expression_program(program, *value.operands[1], [&](const std::string &name) { return numeric(name); }, width);
+				if (width != 1)
+					fail(value.line, "an element is chosen by one number");
+				const std::vector<uint8_t> name = terminated(source->name);
+				bytes.insert(bytes.end(), name.begin(), name.end());
+				bytes.resize((bytes.size() + 3) / 4 * 4);
+				const uint32_t length = uint32_t(bytes.size() - 4);
+				std::memcpy(bytes.data(), &length, 4);
+				bytes.insert(bytes.end(), code.begin(), code.end());
+				resources.push_back({where, 2, bytes});
 				return;
 			}
 			if (parameter_type == type_vertex_shader || parameter_type == type_pixel_shader) {
@@ -566,6 +589,22 @@ private:
 			body.push_back(place(words));
 			body.push_back(place(numeric_value(source->type, nullptr)));
 			resources.push_back({where, 1, terminated(source->name)});
+			return;
+		}
+		// So is an expression that reads parameters, by a program of its own.
+		const FindParameter find = [&](const std::string &name) { return numeric(name); };
+		if (!named(value, kind.names) && reads_parameters(value, find)) {
+			uint32_t width = 0;
+			const auto code = expression_program(program, value, find, width);
+			if ((kind.value == Value::floats && kind.count && width != kind.count) || (kind.value == Value::color && width == 2) ||
+				(kind.value != Value::floats && kind.value != Value::color && width != 1))
+				fail(line, "state '" + assignment.name + "' does not take " + std::to_string(width) + " values");
+			const bool floating = kind.value == Value::floats || kind.value == Value::floating || width > 1;
+			const uint32_t type = floating ? type_float : kind.value == Value::boolean ? type_bool : type_int;
+			body.push_back(width == 16 ? place({type, class_matrix_rows, 0, 0, 0, 4, 4}) : place({type, width > 1 ? class_vector : class_scalar, 0, 0, 0,
+				width, 1}));
+			body.push_back(place(std::vector<uint32_t>(width)));
+			resources.push_back({where, 0, code});
 			return;
 		}
 		uint32_t parameter_type = type_int, columns = 1;
