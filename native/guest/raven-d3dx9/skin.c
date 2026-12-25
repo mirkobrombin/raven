@@ -735,3 +735,57 @@ static HRESULT make_table(const blend_work *own, ID3DXMesh *mesh, DWORD room, ID
 	FREE(ranges);
 	return result;
 }
+
+static HRESULT fill_blended(const blend_work *own, ID3DXMesh *in, ID3DXMesh *out, BOOL indexed, const D3DVERTEXELEMENT9 *declaration)
+{
+	const DWORD size = out->lpVtbl->GetNumBytesPerVertex(out);
+	IDirect3DDevice9 *device;
+	ID3DXMesh *copy;
+	DWORD *attributes;
+	BYTE *from, *to;
+	HRESULT result = write_indices((ID3DXBaseMesh *)out, own->new_indices);
+	if (FAILED(result) || FAILED(result = in->lpVtbl->GetDevice(in, &device)))
+		return result;
+	/* A copy with the new declaration has all but the weights where they go. */
+	result = in->lpVtbl->CloneMesh(in, D3DXMESH_SYSTEMMEM | (in->lpVtbl->GetOptions(in) & D3DXMESH_32BIT), declaration, device, &copy);
+	IDirect3DDevice9_Release(device);
+	if (FAILED(result))
+		return result;
+	if (SUCCEEDED(result = copy->lpVtbl->LockVertexBuffer(copy, D3DLOCK_READONLY, (void **)&from))) {
+		if (SUCCEEDED(result = out->lpVtbl->LockVertexBuffer(out, 0, (void **)&to))) {
+			for (DWORD vertex = 0; vertex < own->new_vertices; ++vertex) {
+				memcpy(to + (size_t)vertex * size, from + (size_t)own->origins[vertex] * size, size);
+				put_weights(own, vertex, indexed, declaration, to + (size_t)vertex * size);
+			}
+			out->lpVtbl->UnlockVertexBuffer(out);
+		}
+		copy->lpVtbl->UnlockVertexBuffer(copy);
+	}
+	copy->lpVtbl->Release(copy);
+	if (SUCCEEDED(result) && SUCCEEDED(result = out->lpVtbl->LockAttributeBuffer(out, 0, &attributes))) {
+		for (DWORD face = 0; face < own->faces; ++face)
+			attributes[face] = own->group_of[own->order[face]];
+		result = out->lpVtbl->UnlockAttributeBuffer(out);
+	}
+	return result;
+}
+
+static HRESULT new_adjacency(const blend_work *own, const DWORD *adjacency, DWORD *out)
+{
+	DWORD *const place = ALLOC(own->faces * sizeof *place), *joined = NULL;
+	HRESULT result = place ? D3D_OK : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && !adjacency) {
+		joined = ALLOC(own->faces * 3 * sizeof *joined);
+		result = joined ? join_faces(own->indices, own->faces, own->vertices, NULL, joined) : E_OUTOFMEMORY;
+		adjacency = joined;
+	}
+	for (DWORD face = 0; SUCCEEDED(result) && face < own->faces; ++face)
+		place[own->order[face]] = face;
+	for (DWORD edge = 0; SUCCEEDED(result) && edge < own->faces * 3; ++edge) {
+		const DWORD other = adjacency[own->order[edge / 3] * 3 + edge % 3];
+		out[edge] = other < own->faces ? place[other] : NOWHERE;
+	}
+	FREE(place);
+	FREE(joined);
+	return result;
+}
