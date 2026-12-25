@@ -247,3 +247,101 @@ static HWND run_type(const request *asked, const book *one, const WCHAR *window)
 		*(const HH_WINTYPE **)asked->data = asked->plain ? &type->plain : &type->wide;
 	return type->wide.hwndHelp;
 }
+
+static HWND run_commands(const request *asked)
+{
+	WCHAR *file, *topic, *window, *extra;
+	book *one;
+	HWND result = NULL;
+	switch (asked->command) {
+	case HH_CLOSE_ALL:
+		close_windows();
+		return NULL;
+	case HH_GET_LAST_ERROR:
+		return NULL;
+	case HH_SET_GLOBAL_PROPERTY: case HH_SET_INFO_TYPE: case HH_RESET_IT_FILTER: case HH_SET_INCLUSIVE_FILTER: case HH_SET_EXCLUSIVE_FILTER:
+	case HH_ENUM_INFO_TYPE: case HH_ENUM_CATEGORY: case HH_ENUM_CATEGORY_IT: case HH_SET_QUERYSERVICE:
+		return NULL;
+	}
+	split_name(asked->file, &file, &topic, &window);
+	one = open_book(file);
+	last_error = one ? S_OK : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	switch (asked->command) {
+	case HH_DISPLAY_TOPIC:
+	case HH_SAFE_DISPLAY_TOPIC:
+		extra = given_text(asked, (const void *)asked->data);
+		if (one) {
+			WCHAR *more, *place, *other;
+			/* The page may come by itself, with or without the name of the book before it. */
+			split_name(extra && StrStrW(extra, L"::") ? extra : NULL, &more, &place, &other);
+			result = show_topic(asked->caller, one, place ? place : extra && *extra ? extra : topic, window ? window : other);
+			one = NULL;
+			release_memory(more);
+			release_memory(place);
+			release_memory(other);
+		} else if (asked->file && *asked->file) {
+			WCHAR said[700];
+			wnsprintfW(said, ARRAYSIZE(said), L"Cannot open the file: %s.", asked->file);
+			MessageBoxW(asked->caller, said, L"HTML Help", MB_OK | MB_ICONERROR);
+		}
+		release_memory(extra);
+		break;
+	case HH_DISPLAY_TOC:
+	case HH_DISPLAY_INDEX:
+		if (one) {
+			extra = given_text(asked, (const void *)asked->data);
+			if (asked->command == HH_DISPLAY_TOC && (topic || extra))
+				result = show_topic(asked->caller, one, topic ? topic : extra, window);
+			else
+				result = show_tab(asked->caller, one, window, asked->command == HH_DISPLAY_TOC ? TAB_CONTENTS : TAB_INDEX, extra);
+			one = NULL;
+			release_memory(extra);
+		}
+		break;
+	case HH_DISPLAY_SEARCH:
+		if (one) {
+			const HH_FTS_QUERY *const query = (const HH_FTS_QUERY *)asked->data;
+			extra = query ? given_text(asked, query->pszSearchQuery) : NULL;
+			result = show_tab(asked->caller, one, window, TAB_SEARCH, extra);
+			one = NULL;
+			release_memory(extra);
+		}
+		break;
+	case HH_HELP_CONTEXT:
+		if (one) {
+			extra = topic_of_number(one, (DWORD)asked->data);
+			if (extra) {
+				result = show_topic(asked->caller, one, extra, window);
+				one = NULL;
+			} else {
+				last_error = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				MessageBoxW(asked->caller, L"HH_HELP_CONTEXT called without a [MAP] section.", L"HTML Help", MB_OK | MB_ICONERROR);
+			}
+			release_memory(extra);
+		}
+		break;
+	case HH_KEYWORD_LOOKUP:
+	case HH_ALINK_LOOKUP:
+		result = run_lookup(asked, one, window);
+		one = NULL;
+		break;
+	case HH_SYNC: {
+		help_window *const shown = find_window(window ? window : one && one->window ? one->window : NULL);
+		extra = given_text(asked, (const void *)asked->data);
+		if (shown && extra) {
+			WCHAR *const whole = topic_address(shown->book, extra);
+			if (whole && sync_contents(shown, whole))
+				result = shown->handle;
+			release_memory(whole);
+		}
+		release_memory(extra);
+		break;
+	}
+	case HH_SET_WIN_TYPE:
+	case HH_GET_WIN_TYPE:
+	case HH_GET_WIN_HANDLE:
+		result = run_type(asked, one, window ? window : one ? NULL : file);
+		break;
+	case HH_DISPLAY_TEXT_POPUP:
+	case HH_TP_HELP_CONTEXTMENU:
+	case HH_TP_HELP_WM_HELP:
