@@ -157,3 +157,88 @@ static HRESULT WINAPI request_SetRequestHeader(http *self, BSTR name, BSTR value
 }
 
 /* ---- sending ---- */
+
+static HRESULT read_stream(http *self, IUnknown *source)
+{
+	IStream *stream;
+	HRESULT status = IUnknown_QueryInterface(source, &IID_IStream, (void **)&stream);
+	DWORD room = 0;
+	if (FAILED(status))
+		return status;
+	for (;;) {
+		ULONG got = 0;
+		if (self->body_size == room) {
+			BYTE *const grown = allocate(room = room ? room * 2 : 65536);
+			if (!grown) {
+				status = E_OUTOFMEMORY;
+				break;
+			}
+			if (self->body)
+				memcpy(grown, self->body, self->body_size);
+			release_memory(self->body);
+			self->body = grown;
+		}
+		status = IStream_Read(stream, self->body + self->body_size, room - self->body_size, &got);
+		if (FAILED(status) || !got)
+			break;
+		self->body_size += got;
+	}
+	IStream_Release(stream);
+	return FAILED(status) ? status : S_OK;
+}
+
+static HRESULT keep_body(http *self, const VARIANT *body)
+{
+	const VARIANT *value = body->vt == (VT_BYREF | VT_VARIANT) ? body->pvarVal : body;
+	release_memory(self->body);
+	self->body = NULL;
+	self->body_size = 0;
+	if (value->vt == VT_EMPTY || value->vt == VT_ERROR || value->vt == VT_NULL)
+		return S_OK;
+	if (value->vt == VT_UNKNOWN || value->vt == VT_DISPATCH)
+		return value->punkVal ? read_stream(self, value->punkVal) : S_OK;
+	if ((value->vt & ~VT_BYREF) == (VT_ARRAY | VT_UI1)) {
+		SAFEARRAY *const bytes = value->vt & VT_BYREF ? *value->pparray : value->parray;
+		LONG low = 0, high = -1;
+		void *data;
+		HRESULT status = SafeArrayGetLBound(bytes, 1, &low);
+		if (SUCCEEDED(status))
+			status = SafeArrayGetUBound(bytes, 1, &high);
+		if (FAILED(status) || high < low || FAILED(status = SafeArrayAccessData(bytes, &data)))
+			return status;
+		self->body_size = (DWORD)(high - low + 1);
+		if ((self->body = allocate(self->body_size)))
+			memcpy(self->body, data, self->body_size);
+		else
+			status = E_OUTOFMEMORY;
+		SafeArrayUnaccessData(bytes);
+		return status;
+	} else {
+		VARIANT text;
+		HRESULT status;
+		int length;
+		VariantInit(&text);
+		if (FAILED(status = VariantChangeType(&text, (VARIANT *)value, 0, VT_BSTR)))
+			return status;
+		length = (int)SysStringLen(text.bstrVal);
+		self->body_size = length ? (DWORD)WideCharToMultiByte(CP_UTF8, 0, text.bstrVal, length, NULL, 0, NULL, NULL) : 0;
+		if (self->body_size && !(self->body = allocate(self->body_size)))
+			status = E_OUTOFMEMORY;
+		else if (self->body_size)
+			WideCharToMultiByte(CP_UTF8, 0, text.bstrVal, length, (char *)self->body, (int)self->body_size, NULL, NULL);
+		VariantClear(&text);
+		return status;
+	}
+}
+
+static HRESULT WINAPI request_Send(http *self, VARIANT body)
+{
+	HRESULT status;
+	if (self->state < STATE_OPEN)
+		return refused(ERROR_WINHTTP_CANNOT_CALL_BEFORE_OPEN);
+	if (self->state >= STATE_SENT)
+		return refused(ERROR_WINHTTP_CANNOT_CALL_AFTER_SEND);
+	if (FAILED(status = keep_body(self, &body)))
+		return status;
+	return exchange_start(self);
+}
