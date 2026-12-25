@@ -131,3 +131,87 @@ static LRESULT format_details(ACMFORMATDETAILSW *out, DWORD how)
 		this_codec.name_format(out->pwfx, out->szFormat);
 	return MMSYSERR_NOERROR;
 }
+
+static LRESULT suggest(const acm_suggestion *about)
+{
+	const WAVEFORMATEX *const in = about->pwfxSrc;
+	WAVEFORMATEX *const out = about->pwfxDst;
+	const DWORD how = about->fdwSuggest & ACM_FORMATSUGGESTF_TYPEMASK;
+	/* A codec that makes other rates and channels too is not asked for them this way. */
+	if (this_codec.unpacks_to && how & (ACM_FORMATSUGGESTF_NCHANNELS | ACM_FORMATSUGGESTF_NSAMPLESPERSEC))
+		return MMSYSERR_INVALPARAM;
+	if (!right(in))
+		return ACMERR_NOTPOSSIBLE;
+	if ((how & ACM_FORMATSUGGESTF_NCHANNELS && out->nChannels != in->nChannels) || (how & ACM_FORMATSUGGESTF_NSAMPLESPERSEC && out->nSamplesPerSec != in->nSamplesPerSec))
+		return ACMERR_NOTPOSSIBLE;
+	if (in->wFormatTag == WAVE_FORMAT_PCM) {
+		const WORD tag = how & ACM_FORMATSUGGESTF_WFORMATTAG ? out->wFormatTag : this_codec.tags[0].tag;
+		const codec_tag *const known = tag_of(tag);
+		BYTE made[64];
+		if (!known || !this_codec.describe || about->cbwfxDst < known->size)
+			return ACMERR_NOTPOSSIBLE;
+		memset(made, 0, sizeof made);
+		this_codec.describe((WAVEFORMATEX *)made, tag, in->nChannels, in->nSamplesPerSec);
+		if (how & ACM_FORMATSUGGESTF_WBITSPERSAMPLE && out->wBitsPerSample != ((WAVEFORMATEX *)made)->wBitsPerSample)
+			return ACMERR_NOTPOSSIBLE;
+		memcpy(out, made, known->size);
+		return MMSYSERR_NOERROR;
+	}
+	const WORD bits = how & ACM_FORMATSUGGESTF_WBITSPERSAMPLE ? out->wBitsPerSample : 16;
+	if ((how & ACM_FORMATSUGGESTF_WFORMATTAG && out->wFormatTag != WAVE_FORMAT_PCM) || (bits != 16 && (bits != 8 || !this_codec.eight_bits)))
+		return ACMERR_NOTPOSSIBLE;
+	describe_plain(out, in->nChannels, in->nSamplesPerSec, bits);
+	return MMSYSERR_NOERROR;
+}
+
+/* ---- streams ---- */
+
+static LRESULT open_stream(acm_stream_instance *about)
+{
+	const WAVEFORMATEX *const in = about->pwfxSrc, *const out = about->pwfxDst;
+	const BOOL packs = in->wFormatTag == WAVE_FORMAT_PCM;
+	const WAVEFORMATEX *const packed = packs ? out : in, *const plain = packs ? in : out;
+	if (about->pwfltr || plain->wFormatTag != WAVE_FORMAT_PCM || packed->wFormatTag == WAVE_FORMAT_PCM || !right(plain) || !right(packed) ||
+		(this_codec.unpacks_to ? packs || !this_codec.unpacks_to(packed, plain) : plain->nChannels != packed->nChannels || plain->nSamplesPerSec != packed->nSamplesPerSec))
+		return ACMERR_NOTPOSSIBLE;
+	DWORD frames = this_codec.frames(packed);
+	/* A block may come out at a part of its rate. */
+	frames = frames * plain->nSamplesPerSec / packed->nSamplesPerSec;
+	if (!frames || frames * plain->nChannels > MOST_SAMPLES)
+		return ACMERR_NOTPOSSIBLE;
+	if (about->fdwOpen & ACM_STREAMOPENF_QUERY)
+		return MMSYSERR_NOERROR;
+	stream *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made + this_codec.state_size + (frames * plain->nChannels + 8) * sizeof(SHORT));
+	if (!made)
+		return MMSYSERR_NOMEM;
+	made->packs = packs;
+	made->with.packed = *packed;
+	made->with.rate = plain->nSamplesPerSec, made->with.channels = plain->nChannels, made->with.bits = plain->wBitsPerSample;
+	made->with.frames = frames, made->with.packed_bytes = this_codec.packed_size ? this_codec.packed_size(packed) : packed->nBlockAlign;
+	made->with.plain_bytes = (frames - (plain->wBitsPerSample == 8 && plain->nChannels == 1 && !packs ? this_codec.dropped : 0)) * plain->nBlockAlign;
+	made->with.state = made + 1;
+	made->samples = (SHORT *)((BYTE *)(made + 1) + this_codec.state_size);
+	if (this_codec.reset)
+		this_codec.reset(&made->with);
+	about->dwDriver = (DWORD_PTR)made;
+	return MMSYSERR_NOERROR;
+}
+
+static LRESULT size_stream(const stream *self, acm_stream_size *about)
+{
+	const DWORD plain = self->with.frames * self->with.channels * self->with.bits / 8, packed = self->with.packed_bytes;
+	const DWORD in = self->packs ? plain : packed, out = self->packs ? packed : plain;
+	if (about->fdwSize == ACM_STREAMSIZEF_SOURCE) {
+		const DWORD blocks = about->cbSrcLength / in + (about->cbSrcLength % in != 0);
+		if (!blocks || blocks > 0xffffffff / out)
+			return ACMERR_NOTPOSSIBLE;
+		about->cbDstLength = blocks * out;
+	} else if (about->fdwSize == ACM_STREAMSIZEF_DESTINATION) {
+		const DWORD blocks = about->cbDstLength / out;
+		if (!blocks || blocks > 0xffffffff / in)
+			return ACMERR_NOTPOSSIBLE;
+		about->cbSrcLength = blocks * in;
+	} else
+		return MMSYSERR_NOTSUPPORTED;
+	return MMSYSERR_NOERROR;
+}
