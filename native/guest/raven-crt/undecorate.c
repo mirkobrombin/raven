@@ -706,3 +706,82 @@ static const char *read_member(reader *r, const char *name, int kind)
 		text = read_function(r, name, after, 0, !(r->flags & UNDECORATE_NO_RETURNS));
 	return r->flags & UNDECORATE_NAME_ONLY ? name : JOIN(r, before, text);
 }
+
+static const char *read_symbol(reader *r)
+{
+	const char *name, *scopes;
+	int kind = NAME_PLAIN;
+	if (!take(r, '?') || ++r->depth > 64)
+		return fail(r);
+	if (r->at[0] == '?' && r->at[1] == '$') {
+		r->at += 2;
+		name = read_template(r);
+		keep_name(r, name);
+	} else if (r->at[0] == '?') {
+		++r->at;
+		name = read_operator(r, &kind);
+	} else if (*r->at >= '0' && *r->at <= '9')
+		name = read_scope(r);
+	else {
+		name = read_identifier(r);
+		keep_name(r, name);
+	}
+	if (r->failed)
+		return "";
+	--r->depth;
+	if (kind == NAME_STRING) {
+		while (*r->at)
+			++r->at;
+		return name;
+	}
+	if (kind == NAME_TYPE) {
+		take(r, '@');
+		take(r, '8');
+		return name;
+	}
+	scopes = kind == NAME_WHOLE ? "" : read_scoped(r, NULL);
+	if (kind == NAME_CONSTRUCTOR || kind == NAME_DESTRUCTOR)
+		name = JOIN(r, scopes, kind == NAME_DESTRUCTOR ? "::~" : "::", innermost(r, scopes));
+	else if (*scopes)
+		name = JOIN(r, scopes, "::", name);
+	const char code = *r->at;
+	if (code >= '0' && code <= '4')
+		return read_data(r, name);
+	if (code == '5') {
+		++r->at;
+		return r->flags & UNDECORATE_NAME_ONLY ? name : JOIN(r, name, "{", read_number_text(r), "}'");
+	}
+	if (code == '6' || code == '7') {
+		++r->at;
+		return read_table(r, name);
+	}
+	if (code == '8' || code == '9') {
+		++r->at;
+		return name;
+	}
+	/* A name that says nothing of its type. */
+	return code ? read_member(r, name, kind) : r->flags & UNDECORATE_NAME_ONLY ? name : JOIN(r, " ?? ", name);
+}
+
+size_t undecorate(const char *name, char *out, size_t size, unsigned flags, void *room)
+{
+	reader r = {.at = name, .room = room, .end = (char *)room + UNDECORATE_ROOM, .flags = flags};
+	const char *text;
+	size_t length = 0;
+	if (!size)
+		return 0;
+	if (flags & UNDECORATE_NAME_ONLY)
+		r.flags |= UNDECORATE_NO_KINDS;
+	if (flags & UNDECORATE_TYPE_ONLY) {
+		text = read_type(&r, "");
+	} else if (*name == '?')
+		text = read_symbol(&r);
+	else
+		return 0;
+	if (r.failed || !*text)
+		return 0;
+	for (; text[length] && length + 1 < size; ++length)
+		out[length] = text[length];
+	out[length] = 0;
+	return length;
+}
