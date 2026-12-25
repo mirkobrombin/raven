@@ -456,3 +456,81 @@ static BOOL add_assignment(growing *out, const WCHAR *name, const WCHAR *value)
 	}
 	return !quotes || add_text(out, L"\"");
 }
+
+static HRESULT WINAPI init_GetInitializationString(IDataInitialize *face, IUnknown *source, boolean password, LPOLESTR *out)
+{
+	const DBPROPIDSET wanted = {NULL, 0, DBPROPSET_DBINITALL};
+	growing made = {NULL, 0, 0};
+	IDBProperties *properties = NULL;
+	DBPROPINFOSET *infos = NULL;
+	DBPROPSET *values = NULL;
+	WCHAR *texts = NULL, *name = NULL;
+	ULONG info_count = 0, count = 0, set, index, info_set, info;
+	IPersist *persist = NULL;
+	CLSID provider;
+	BOOL whole = TRUE;
+	HRESULT status;
+	if (!source || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (SUCCEEDED(IUnknown_QueryInterface(source, &IID_IPersist, (void **)&persist))) {
+		if (SUCCEEDED(IPersist_GetClassID(persist, &provider))) {
+			WCHAR id[40];
+			if (FAILED(ProgIDFromCLSID(&provider, &name)))
+				name = NULL;
+			StringFromGUID2(&provider, id, ARRAYSIZE(id));
+			whole = add_assignment(&made, L"Provider", name ? name : id);
+			CoTaskMemFree(name);
+		}
+		IPersist_Release(persist);
+	}
+	if (FAILED(status = IUnknown_QueryInterface(source, &IID_IDBProperties, (void **)&properties)))
+		goto done;
+	if (FAILED(IDBProperties_GetPropertyInfo(properties, 1, &wanted, &info_count, &infos, &texts)))
+		info_count = 0;
+	status = IDBProperties_GetProperties(properties, 1, &wanted, &count, &values);
+	for (set = 0; set < count; ++set)
+		for (index = 0; index < values[set].cProperties; ++index) {
+			DBPROP *const property = values[set].rgProperties + index;
+			const WCHAR *label = NULL;
+			VARIANT text;
+			VariantInit(&text);
+			for (info_set = 0; info_set < info_count && !label; ++info_set)
+				for (info = 0; info < infos[info_set].cPropertyInfos && !label; ++info)
+					if (IsEqualGUID(&infos[info_set].guidPropertySet, &values[set].guidPropertySet) &&
+						infos[info_set].rgPropertyInfos[info].dwPropertyID == property->dwPropertyID)
+						label = infos[info_set].rgPropertyInfos[info].pwszDescription;
+			if (whole && label && V_VT(&property->vValue) != VT_EMPTY && property->dwStatus == DBPROPSTATUS_OK &&
+				property->dwPropertyID != DBPROP_INIT_HWND && property->dwPropertyID != DBPROP_INIT_PROMPT &&
+				(password || property->dwPropertyID != DBPROP_AUTH_PASSWORD) &&
+				SUCCEEDED(VariantChangeType(&text, &property->vValue, VARIANT_ALPHABOOL, VT_BSTR)) && V_BSTR(&text) && *V_BSTR(&text))
+				whole = add_assignment(&made, label, V_BSTR(&text));
+			VariantClear(&text);
+			VariantClear(&property->vValue);
+		}
+	for (set = 0; set < count; ++set)
+		CoTaskMemFree(values[set].rgProperties);
+	CoTaskMemFree(values);
+	free_infos(infos, info_count, texts);
+	IDBProperties_Release(properties);
+	if (SUCCEEDED(status) || status == DB_E_ERRORSOCCURRED)
+		status = whole && (made.text || add_text(&made, L"")) ? S_OK : E_OUTOFMEMORY;
+done:
+	if (SUCCEEDED(status))
+		*out = made.text;
+	else
+		CoTaskMemFree(made.text);
+	return status;
+}
+
+static HRESULT WINAPI init_CreateDBInstance(IDataInitialize *face, REFCLSID provider, IUnknown *outer, DWORD context, LPOLESTR reserved, REFIID riid,
+	IUnknown **source)
+{
+	return source ? CoCreateInstance(provider, outer, context, riid, (void **)source) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI init_CreateDBInstanceEx(IDataInitialize *face, REFCLSID provider, IUnknown *outer, DWORD context, LPOLESTR reserved,
+	COSERVERINFO *server, ULONG count, MULTI_QI *results)
+{
+	return CoCreateInstanceEx(provider, outer, context, server, count, results);
+}
