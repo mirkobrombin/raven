@@ -359,3 +359,94 @@ std::optional<std::u16string> invariant_text(uint32_t type)
 	default: return std::nullopt;
 	}
 }
+
+// Everything GetLocaleInfo knows, from the fields a locale is given by.
+template <typename Fields>
+std::optional<std::u16string> text_from(const Locale &locale, uint32_t type, const Fields &given)
+{
+	const auto of = [&given](uint32_t kind) { return given(kind).value_or(u""); };
+	const auto truth = [](bool value) { return std::u16string(value ? u"1" : u"0"); };
+	const auto has = [](const std::u16string &text, std::u16string_view part) { return pattern_letters(text).find(part) != std::u16string::npos; };
+	// The orders of money say where the sign and the symbol go and what is between them.
+	const auto negative = [&] { return std::min<uint32_t>(locale_number(of(0x1c)), 15); };
+	const auto positive = [&] { return std::min<uint32_t>(locale_number(of(0x1b)), 3); };
+	switch (type) {
+	case 0x1: case 0x9: return hexadecimal(locale.id, 4);
+	case 0x2: return of(0x72);
+	case 0x6: return of(0x1002);
+	case 0x6f: return of(0x1001);
+	case 0xa: return of(0x5);
+	case 0x11: return u"2";
+	case 0x12: case 0x24: case 0x1010: return u"1";
+	case 0x1a: return of(0x19);
+	case 0x21: return date_order(of(0x1f));
+	case 0x22: return date_order(of(0x20));
+	case 0x23: return truth(has(of(0x1003), u"H"));
+	case 0x25: return truth(has(of(0x1003), u"HH") || has(of(0x1003), u"hh"));
+	case 0x26: return truth(has(of(0x1f), u"dd"));
+	case 0x27: return truth(has(of(0x1f), u"MM"));
+	case 0x50: return u"";
+	case 0x51: return u"-";
+	case 0x52: return u"3";
+	case 0x53: return std::u16string(1, u"0342013413424300"[negative()]);
+	case 0x54: return truth(positive() == 0 || positive() == 2);
+	case 0x55: return truth(positive() >= 2);
+	case 0x56: return truth(negative() < 4 || negative() == 9 || negative() == 11 || negative() == 12 || negative() == 14);
+	case 0x57: return truth(negative() > 7);
+	case 0x58: return font_signature(locale.record);
+	case 0x5d: return has(of(0x1003), u"HH") || has(of(0x1003), u"hh") ? u"hh:mm:ss" : u"h:mm:ss";
+	case 0x5e: return hexadecimal(locale.record->id, 4) + u":0000" + hexadecimal(locale.record->id, 4);
+	case 0x71: return truth(locale.neutral);
+	case 0x7b: return locale.neutral ? of(0x5c) : locale.name;
+	case 0x7c: return of(0x78);
+	case 0x7e: return of(0x28).substr(0, 1);
+	case 0x7f: return of(0x29).substr(0, 1);
+	case 0x1005: return truth(pattern_letters(of(0x1003)).starts_with(u"t"));
+	case 0x100b: return u"0";
+	case 0x100e: case 0x100f: return u"";
+	case 0x1013: return u"Default";
+	}
+	return given(type);
+}
+
+}
+
+std::optional<std::u16string> locale_text(const Locale &locale, uint32_t type, bool genitive)
+{
+	const auto given = [&](uint32_t kind) -> std::optional<std::u16string> {
+		if (locale.id == invariant_id)
+			if (const auto own = invariant_text(kind))
+				return own;
+		return field(locale.record, kind);
+	};
+	if (genitive && ((type >= 0x38 && type <= 0x43) || (type >= 0x44 && type <= 0x4f)))
+		if (const auto inside = field(locale.record, type < 0x44 ? genitive_months + type - 0x38 : genitive_short_months + type - 0x44); inside && !inside->empty())
+			return inside;
+	if (type >= genitive_months)
+		return std::nullopt;
+	if (locale.neutral) {
+		// A language alone has no region to say anything of.
+		if (type == 0x5c)
+			return locale.name;
+		if (type == 0x6d) {
+			const auto line = locale.name.rfind(u'-');
+			return line == locale.name.npos ? u"" : locale.name.substr(0, line);
+		}
+		if (type == 0x2 || type == 0x72)
+			return given(0x1001);
+		if (type == 0x73)
+			return given(0x4);
+	}
+	if (locale.id == invariant_id)
+		if (const auto own = invariant_text(type))
+			return own;
+	return text_from(locale, type, given);
+}
+
+std::u16string locale_era(const Locale &locale) { return field(locale.record, era).value_or(u""); }
+
+std::u16string locale_calendar_name(const Locale &locale) { return field(locale.record, calendar_name).value_or(u""); }
+
+// ---- what the user changed ----
+
+namespace {
