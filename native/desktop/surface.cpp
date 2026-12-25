@@ -285,7 +285,7 @@ static IconBitmap stretch_icon(const IconBitmap &image, uint32_t width, uint32_t
 
 bool NativeDesktop::draw(std::span<const uint64_t> args)
 {
-	const auto *dc = objects.dc(args[0]);
+	auto *dc = objects.dc(args[0]);
 	const auto *icon = objects.icon(args[3]);
 	if (!dc || !icon) {
 		environment.set_last_error(6);
@@ -331,6 +331,7 @@ bool NativeDesktop::draw(std::span<const uint64_t> args)
 		for (auto x = x0; x < x1; ++x) {
 			if (!dc->contains(x,y)) continue;
 			changed=true;
+			dc->touch(x,y,x+1,y+1);
 			const size_t source = size_t(y-top)*image.color.width+size_t(x-left);
 			const size_t row = bitmap->top_down ? size_t(y) : bitmap->height-1-size_t(y);
 			const size_t target = (row*bitmap->width+size_t(x))*4;
