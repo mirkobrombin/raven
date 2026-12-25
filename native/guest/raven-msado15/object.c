@@ -86,3 +86,100 @@ void object_start(object *self, const void *methods, const kind *is, object *own
 	if (!owner)
 		InterlockedIncrement(&objects);
 }
+
+void object_detach(object *self)
+{
+	object *const owner = self->owner;
+	LONG left;
+	if (!owner)
+		return;
+	InterlockedIncrement(&objects);
+	InterlockedIncrement(&self->references);
+	self->owner = NULL;
+	for (left = self->references; left > 1; --left)
+		object_drop(owner);
+	object_drop(self);
+}
+
+HRESULT WINAPI object_query(void *face, REFIID riid, void **out)
+{
+	object *const self = face;
+	int index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDispatch))
+		*out = &self->face;
+	else if (IsEqualGUID(riid, &IID_ISupportErrorInfo))
+		*out = &self->support;
+	for (index = 0; !*out && index < (int)ARRAYSIZE(self->is->iids) && self->is->iids[index]; ++index) {
+		IID later = *self->is->iids[index];
+		if (IsEqualGUID(riid, &later))
+			*out = &self->face;
+#ifndef _WIN64
+		/* Later versions give these interfaces other names, whose numbers are 32 bits wide in every program. */
+		later.Data1 |= 0x1000;
+		if (IsEqualGUID(riid, &later))
+			*out = &self->face;
+#endif
+	}
+	if (!*out && self->is->more)
+		self->is->more(self, riid, out);
+	if (!*out)
+		return E_NOINTERFACE;
+	object_add(self);
+	return S_OK;
+}
+
+ULONG WINAPI object_add(void *face)
+{
+	object *const self = face;
+	const ULONG count = InterlockedIncrement(&self->references);
+	if (self->owner)
+		object_add(self->owner);
+	return count;
+}
+
+ULONG WINAPI object_drop(void *face)
+{
+	object *const self = face, *const owner = self->owner;
+	const ULONG count = InterlockedDecrement(&self->references);
+	if (owner) {
+		object_drop(owner);
+	} else if (!count) {
+		/* What the end does with the object must not end it again. */
+		self->references = 0x40000000;
+		self->is->end(self);
+		InterlockedDecrement(&objects);
+	}
+	return count;
+}
+
+HRESULT WINAPI object_count_info(void *face, UINT *count)
+{
+	if (!count)
+		return E_POINTER;
+	*count = 1;
+	return S_OK;
+}
+
+HRESULT WINAPI object_info(void *face, UINT index, LCID locale, ITypeInfo **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return index ? DISP_E_BADINDEX : find_info(((object *)face)->is->iids[0], out);
+}
+
+HRESULT WINAPI object_names(void *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids)
+{
+	ITypeInfo *info;
+	HRESULT status;
+	if (!names || !count || !ids)
+		return E_INVALIDARG;
+	if (FAILED(status = find_info(((object *)face)->is->iids[0], &info)))
+		return status;
+	status = ITypeInfo_GetIDsOfNames(info, names, count, ids);
+	ITypeInfo_Release(info);
+	return status;
+}
