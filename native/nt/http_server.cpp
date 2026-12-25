@@ -697,3 +697,30 @@ void Queue::last_handle_closed()
 	if (!stopped)
 		server.stop(*this);
 }
+
+// Ends the operations of the queue that wait, or the one of an OVERLAPPED.
+bool Queue::cancel(uint64_t overlapped)
+{
+	std::vector<Waiting> found;
+	const auto take = [&](std::vector<Waiting> &list) {
+		for (auto one = list.begin(); one != list.end();) {
+			if (one->queue.lock().get() == this && (!overlapped || one->overlapped == overlapped)) {
+				found.push_back(*one);
+				one = list.erase(one);
+			} else {
+				++one;
+			}
+		}
+	};
+	take(readers);
+	for (const auto &[id, request] : given) {
+		take(request->readers);
+		take(request->connection->leaving);
+		take(request->connection->draining);
+	}
+	for (const auto &waiting : found)
+		server.finish(waiting, {error_operation_aborted, 0});
+	return !found.empty();
+}
+
+}
