@@ -22,6 +22,8 @@ public:
 		const ModuleSet &modules, const PEModule &entry);
 	bool dispatch(std::string_view name);
 	std::optional<NativeResourceView> view(uint64_t handle, uint32_t type, uint64_t name, uint16_t language = 0);
+	// The file of the component that has the resources of a library the runtime answers for; none for a library that has its own.
+	std::optional<std::span<const uint8_t>> component_file(std::string_view library) const;
 
 private:
 	NativeProcess &process;
