@@ -333,3 +333,98 @@ BOOL takes_focus(const node *one)
 		return !is_tag(one, L"input") || lstrcmpW(input_type(one), L"hidden");
 	return ((is_tag(one, L"a") || is_tag(one, L"area")) && attribute_of(one, L"href")) || attribute_of(one, L"tabindex") || is_frame(one);
 }
+
+void set_focus(document *page, node *element)
+{
+	node *const old = page->active;
+	if (element && !takes_focus(element))
+		element = NULL;
+	if (old == element) {
+		if (element && page->window) {
+			open_field(element);
+			if (element->control)
+				SetFocus(element->control);
+		}
+		return;
+	}
+	if (element)
+		object_add(&element->base);
+	page->active = element;
+	if (old) {
+		WCHAR *const now = field_value(old), *const before = page->before;
+		const BOOL typed = old->control && old->changed && !is_tag(old, L"select") && lstrcmpW(now ? now : L"", before ? before : L"");
+		page->before = NULL;
+		object_add(&old->base);
+		if (old->control && GetFocus() == old->control && page->window)
+			SetFocus(page->window);
+		close_field(old);
+		if (typed)
+			fire_simple(&old->base, L"change");
+		fire_simple(&old->base, L"blur");
+		release_memory(before);
+		release_memory(now);
+		object_drop(&old->base);
+	}
+	/* A handler may have moved the focus already. */
+	if (element && page->active == element) {
+		if (element->tag->flags & TAG_FIELD)
+			page->before = field_value(element);
+		if (page->window) {
+			reveal(element);
+			SetFocus(page->window);
+			open_field(element);
+		}
+		fire_simple(&element->base, L"focus");
+	}
+	if (element)
+		object_drop(&element->base);
+	refresh_view(page);
+}
+
+static int tab_place(const node *one)
+{
+	const WCHAR *const index = attribute_of(one, L"tabindex");
+	return index ? StrToIntW(index) : 0;
+}
+
+/* The next element in the order of the Tab key: those with a number first, in its order, and then the rest as they come. */
+static node *next_focus(document *page, BOOL back)
+{
+	node *list[2] = {NULL, NULL}, *one;
+	node *first = NULL, *last = NULL;
+	const node *const now = page->active;
+	const int place = now ? tab_place(now) : 0, mine = place ? place : 0x7fffffff;
+	BOOL passed = FALSE;
+	int first_place = 0, last_place = 0, places[2] = {0};
+	for (one = &page->base; one; one = node_after(one, &page->base)) {
+		int own;
+		if (one == now) {
+			passed = TRUE;
+			continue;
+		}
+		if (!takes_focus(one) || (own = tab_place(one)) < 0 || !is_shown(one))
+			continue;
+		if (!own)
+			own = 0x7fffffff;
+		if (!first || own < first_place)
+			first = one, first_place = own;
+		if (!last || own >= last_place)
+			last = one, last_place = own;
+		if (!now)
+			continue;
+		if ((own > mine || (own == mine && passed)) && (!list[0] || own < places[0]))
+			list[0] = one, places[0] = own;
+		if ((own < mine || (own == mine && !passed)) && (!list[1] || own >= places[1]))
+			list[1] = one, places[1] = own;
+	}
+	return back ? (list[1] ? list[1] : last) : list[0] ? list[0] : first;
+}
+
+/* ---- what clicks do ---- */
+
+static node *around(node *one, const WCHAR *tag)
+{
+	while (one && !is_tag(one, tag))
+		one = one->parent;
+	return one;
+}
