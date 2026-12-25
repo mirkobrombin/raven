@@ -372,3 +372,92 @@ static HRESULT WINAPI ole_Unadvise(IOleObject *face, DWORD cookie)
 {
 	return of(face)->advise ? IOleAdviseHolder_Unadvise(of(face)->advise, cookie) : OLE_E_NOCONNECTION;
 }
+
+static HRESULT WINAPI ole_EnumAdvise(IOleObject *face, IEnumSTATDATA **out)
+{
+	*out = NULL;
+	return of(face)->advise ? IOleAdviseHolder_EnumAdvise(of(face)->advise, out) : S_OK;
+}
+
+static HRESULT WINAPI ole_GetMiscStatus(IOleObject *face, DWORD aspect, DWORD *out)
+{
+	*out = OLEMISC_RECOMPOSEONRESIZE | OLEMISC_CANTLINKINSIDE | OLEMISC_INSIDEOUT | OLEMISC_ACTIVATEWHENVISIBLE | OLEMISC_SETCLIENTSITEFIRST |
+		OLEMISC_SUPPORTSMULTILEVELUNDO;
+	return S_OK;
+}
+
+static HRESULT WINAPI ole_SetColorScheme(IOleObject *face, LOGPALETTE *palette) { return E_NOTIMPL; }
+
+static const IOleObjectVtbl ole_methods = {COMMON(IOleObject), ole_SetClientSite, ole_GetClientSite, ole_SetHostNames, ole_Close, ole_SetMoniker,
+	ole_GetMoniker, ole_InitFromData, ole_GetClipboardData, ole_DoVerb, ole_EnumVerbs, ole_Update, ole_IsUpToDate, ole_GetUserClassID,
+	ole_GetUserType, ole_SetExtent, ole_GetExtent, ole_Advise, ole_Unadvise, ole_EnumAdvise, ole_GetMiscStatus, ole_SetColorScheme};
+const face face_ole_object = {&IID_IOleObject, &ole_methods};
+
+/* ---- IOleDocument and IOleDocumentView ---- */
+
+static HRESULT WINAPI view_SetInPlaceSite(IOleDocumentView *face, IOleInPlaceSite *site)
+{
+	document *const page = of(face);
+	leave_place(page);
+	if (page->place)
+		IOleInPlaceSite_Release(page->place);
+	if ((page->place = site))
+		IOleInPlaceSite_AddRef(site);
+	return S_OK;
+}
+
+static HRESULT WINAPI doc_CreateView(IOleDocument *face, IOleInPlaceSite *site, IStream *stream, DWORD reserved, IOleDocumentView **out)
+{
+	document *const page = of(face);
+	HRESULT status = object_query(&page->base.base, &IID_IOleDocumentView, (void **)out);
+	if (SUCCEEDED(status) && site)
+		status = IOleDocumentView_SetInPlaceSite(*out, site);
+	return status;
+}
+
+static HRESULT WINAPI doc_GetDocMiscStatus(IOleDocument *face, DWORD *out)
+{
+	*out = DOCMISC_CANTOPENEDIT;
+	return S_OK;
+}
+
+static HRESULT WINAPI doc_EnumViews(IOleDocument *face, IEnumOleDocumentViews **list, IOleDocumentView **out)
+{
+	*list = NULL;
+	return object_query(&of(face)->base.base, &IID_IOleDocumentView, (void **)out);
+}
+
+static const IOleDocumentVtbl doc_methods = {COMMON(IOleDocument), doc_CreateView, doc_GetDocMiscStatus, doc_EnumViews};
+const face face_ole_document = {&IID_IOleDocument, &doc_methods};
+
+static HRESULT WINAPI view_GetInPlaceSite(IOleDocumentView *face, IOleInPlaceSite **out)
+{
+	if ((*out = of(face)->place))
+		IOleInPlaceSite_AddRef(*out);
+	return S_OK;
+}
+
+static HRESULT WINAPI view_GetDocument(IOleDocumentView *face, IUnknown **out) { return object_query(owner_of(face), &IID_IUnknown, (void **)out); }
+
+static HRESULT WINAPI view_SetRect(IOleDocumentView *face, LPRECT box)
+{
+	document *const page = of(face);
+	if (page->window)
+		SetWindowPos(page->window, NULL, box->left, box->top, box->right - box->left, box->bottom - box->top, SWP_NOZORDER | SWP_NOACTIVATE);
+	else
+		page->box = *box;
+	return S_OK;
+}
+
+static HRESULT WINAPI view_GetRect(IOleDocumentView *face, LPRECT out)
+{
+	document *const page = of(face);
+	*out = page->box;
+	if (page->window) {
+		GetWindowRect(page->window, out);
+		MapWindowPoints(NULL, GetParent(page->window), (POINT *)out, 2);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI view_SetRectComplex(IOleDocumentView *face, LPRECT box, LPRECT across, LPRECT down, LPRECT corner) { return E_NOTIMPL; }
