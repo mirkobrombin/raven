@@ -1198,6 +1198,7 @@
       "paths": [
         "native/guest/raven-composition/microsoft_identities.h",
         "native/guest/raven-d3d11/interop.c",
+        "native/guest/raven-hhctrl/book.c",
         "native/guest/raven-hhctrl/guids.c",
         "native/guest/raven-hhctrl/hhctrl.def",
         "native/guest/raven-hhctrl/hhctrl.h",
