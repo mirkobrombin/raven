@@ -175,3 +175,101 @@ static IWebBrowser2 *browser_of(window *view)
 		page = page->outer;
 	return SUCCEEDED(site_service(page, &IID_IWebBrowserApp, &IID_IWebBrowser2, (void **)&browser)) ? browser : NULL;
 }
+
+static HRESULT move_history(object *self, int steps)
+{
+	IWebBrowser2 *const browser = browser_of(view_of(self));
+	if (!browser)
+		return S_OK;
+	for (; steps < 0; ++steps)
+		IWebBrowser2_GoBack(browser);
+	for (; steps > 0; --steps)
+		IWebBrowser2_GoForward(browser);
+	IWebBrowser2_Release(browser);
+	return S_OK;
+}
+
+static HRESULT history_length(object *self, VARIANT *out) { return give_number(out, 0); }
+static HRESULT history_back(object *self, VARIANT *args, int count, VARIANT *out) { return move_history(self, -1); }
+static HRESULT history_forward(object *self, VARIANT *args, int count, VARIANT *out) { return move_history(self, 1); }
+
+static HRESULT history_go(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const int steps = is_missing(args, count, 0) ? 0 : number_of(args, 0);
+	return steps ? move_history(self, steps) : load_again(self, NULL, 0, out);
+}
+
+static const member history_members[] = {{L"length", history_length}, {L"back", .call = history_back}, {L"forward", .call = history_forward},
+	{L"go", .call = history_go}, {0}};
+static const face *const history_faces[] = {&face_IOmHistory, NULL};
+static const member *const history_tables[] = {history_members, NULL};
+static class_info history_class = {history_faces, history_tables, destroy_aspect};
+
+/* ---- the browser ---- */
+
+static HRESULT agent(VARIANT *out, BOOL whole)
+{
+	char text[512];
+	WCHAR *made;
+	DWORD size = sizeof text;
+	HRESULT status;
+	if (FAILED(ObtainUserAgentString(0, text, &size)))
+		lstrcpyA(text, "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1; Trident/4.0)");
+	made = widen(text, -1, CP_ACP);
+	/* The version is all that follows the first name. */
+	status = give_text(out, made ? whole || !StrChrW(made, '/') ? made : StrChrW(made, '/') + 1 : L"");
+	release_memory(made);
+	return status;
+}
+
+static HRESULT language(VARIANT *out, LANGID id)
+{
+	WCHAR text[LOCALE_NAME_MAX_LENGTH] = L"en-us";
+	GetLocaleInfoW(MAKELCID(id, SORT_DEFAULT), LOCALE_SNAME, text, ARRAYSIZE(text));
+	CharLowerW(text);
+	return give_text(out, text);
+}
+
+static HRESULT app_code(object *self, VARIANT *out) { return give_text(out, L"Mozilla"); }
+static HRESULT app_name(object *self, VARIANT *out) { return give_text(out, L"Microsoft Internet Explorer"); }
+static HRESULT app_version(object *self, VARIANT *out) { return agent(out, FALSE); }
+static HRESULT user_agent(object *self, VARIANT *out) { return agent(out, TRUE); }
+static HRESULT cookies_on(object *self, VARIANT *out) { return give_flag(out, TRUE); }
+static HRESULT minor_version(object *self, VARIANT *out) { return give_text(out, L"0"); }
+static HRESULT cpu_class(object *self, VARIANT *out) { return give_text(out, sizeof(void *) == 8 ? L"x64" : L"x86"); }
+static HRESULT platform(object *self, VARIANT *out) { return give_text(out, sizeof(void *) == 8 ? L"Win64" : L"Win32"); }
+static HRESULT system_language(object *self, VARIANT *out) { return language(out, GetSystemDefaultLangID()); }
+static HRESULT browser_language(object *self, VARIANT *out) { return language(out, GetUserDefaultUILanguage()); }
+static HRESULT user_language(object *self, VARIANT *out) { return language(out, GetUserDefaultLangID()); }
+static HRESULT connection_speed(object *self, VARIANT *out) { return give_number(out, 0); }
+static HRESULT java_on(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, FALSE); }
+
+static HRESULT on_line(object *self, VARIANT *out)
+{
+	document *const page = view_of(self)->page;
+	return give_flag(out, page != NULL);
+}
+
+static HRESULT list_length(object *self, VARIANT *out) { return give_number(out, 0); }
+static HRESULT list_refresh(object *self, VARIANT *args, int count, VARIANT *out) { return S_OK; }
+
+/* Plugins of other browsers: there are none. */
+static const member list_members[] = {{L"length", list_length}, {L"refresh", .call = list_refresh}, {0}};
+static const face *const plugins_faces[] = {&face_IHTMLPluginsCollection, NULL};
+static const face *const kinds_faces[] = {&face_IHTMLMimeTypesCollection, NULL};
+static const member *const list_tables[] = {list_members, NULL};
+static class_info plugins_class = {plugins_faces, list_tables, destroy_aspect};
+static class_info kinds_class = {kinds_faces, list_tables, destroy_aspect};
+
+static HRESULT plugins(object *self, VARIANT *out) { return give_aspect(out, &plugins_class, view_of(self), 0); }
+static HRESULT kinds(object *self, VARIANT *out) { return give_aspect(out, &kinds_class, view_of(self), 0); }
+static HRESULT object_word(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L"[object]"); }
+
+static const member navigator_members[] = {{L"appCodeName", app_code}, {L"appName", app_name}, {L"appVersion", app_version}, {L"userAgent", user_agent},
+	{L"cookieEnabled", cookies_on}, {L"appMinorVersion", minor_version}, {L"cpuClass", cpu_class}, {L"platform", platform},
+	{L"systemLanguage", system_language}, {L"browserLanguage", browser_language}, {L"userLanguage", user_language},
+	{L"connectionSpeed", connection_speed}, {L"onLine", on_line}, {L"plugins", plugins}, {L"mimeTypes", kinds}, {L"javaEnabled", .call = java_on},
+	{L"taintEnabled", .call = java_on}, {L"toString", .call = object_word}, {0}};
+static const face *const navigator_faces[] = {&face_IOmNavigator, NULL};
+static const member *const navigator_tables[] = {navigator_members, NULL};
+static class_info navigator_class = {navigator_faces, navigator_tables, destroy_aspect};
