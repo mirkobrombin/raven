@@ -95,3 +95,91 @@ rows.MoveFirst
 text = rows.GetString(2, 1, ",", ";", "none")
 Check Left(text, 11) & Right(text, 3), "1,Ann,10.5,mn;", "GetString"
 rows.MoveFirst
+
+' Changes, which go back as statements.
+rows.AddNew
+rows("name") = "Dan"
+rows("worth") = 7.25
+rows.Update
+Check rows("id"), 4, "the number of the new row"
+rows("name") = "Daniel"
+rows("worth") = Null
+rows.Update
+Check base.Execute("SELECT * FROM people WHERE ""id"" = 4")("name"), "Daniel", "changed in the database"
+rows.Delete
+Check rows.RecordCount, 3, "gone"
+Check base.Execute("SELECT * FROM people WHERE ""id"" = 4").EOF, True, "gone from the database"
+On Error Resume Next
+text = CStr(base.Execute("SELECT * FROM people WHERE ""id"" = 4")("name"))
+number = Err.Number
+text = Err.Description
+On Error GoTo 0
+Check number & " " & (InStr(text, "BOF") > 0), "3021 True", "the value of a row that is not there"
+rows.MoveFirst
+rows("name") = "Anna"
+Check rows("name").OriginalValue & " " & rows.EditMode, "Ann 1", "while it changes"
+rows.CancelUpdate
+Check rows("name"), "Ann", "as before"
+
+' Someone else changed the row meanwhile.
+base.Execute "UPDATE ""people"" SET ""worth"" IS NULL WHERE ""id"" IS NULL", affected
+Check affected, 0, "nobody without a number"
+rows.Close
+
+' Transactions.
+base.BeginTrans
+rows.Open "SELECT * FROM people", base, 3, 3
+rows("name") = "Nobody"
+rows.Update
+base.RollbackTrans
+rows.Close
+Check base.Execute("SELECT * FROM people")("name"), "Ann", "rolled back"
+
+' Many changes at once, without the connection.
+rows.CursorLocation = 3
+rows.Open "SELECT * FROM people", base, 3, 4
+Set rows.ActiveConnection = Nothing
+rows("name") = "Amy"
+rows.MoveNext
+rows("name") = "Ben"
+rows.Update
+Check base.Execute("SELECT * FROM people")("name"), "Ann", "not yet"
+Set rows.ActiveConnection = base
+rows.UpdateBatch
+Check base.Execute("SELECT * FROM people WHERE ""id"" = 2")("name"), "Ben", "all at once"
+rows.Close
+
+' Commands with parameters.
+Set command = CreateObject("ADODB.Command")
+Set command.ActiveConnection = base
+command.CommandText = "SELECT * FROM people WHERE ""id"" = ?"
+command.Parameters.Append command.CreateParameter("who", 3, 1, , 3)
+Check command.Execute()("name"), "Zo" & ChrW(235), "a parameter"
+command("who") = 1
+Check command.Execute()("name"), "Amy", "another value"
+Check command.Execute(, Array(2))("name"), "Ben", "a value for this time"
+Set command = CreateObject("ADODB.Command")
+Set command.ActiveConnection = base
+command.CommandText = "double"
+command.CommandType = 4
+command.Parameters.Append command.CreateParameter("one", 3, 1, , 21)
+command.Parameters.Append command.CreateParameter("twice", 3, 2)
+command.Execute
+Check command("twice"), 42, "what the procedure gives back"
+
+' More than one result.
+Set rows = base.Execute("SELECT * FROM people WHERE ""id"" = 3; SELECT * FROM people WHERE ""id"" = 2")
+Check rows("id"), 3, "the first result"
+Set rows = rows.NextRecordset
+Check rows("id"), 2, "the second result"
+
+' What is in the database.
+Set rows = base.OpenSchema(20)
+Check rows("TABLE_NAME") & " " & rows("TABLE_TYPE"), "people TABLE", "its tables"
+Set rows = base.OpenSchema(4)
+text = ""
+Do Until rows.EOF
+	text = text & rows("COLUMN_NAME") & " "
+	rows.MoveNext
+Loop
+Check text, "id name worth born note ", "its columns"
