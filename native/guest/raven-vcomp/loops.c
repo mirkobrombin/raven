@@ -137,3 +137,98 @@ static void begin_loop(UINT flags, ULONGLONG first, ULONGLONG last, ULONGLONG st
 	at->position = at->schedule == SCHEDULE_STATIC ? at->number * at->chunk : 0;
 	at->ordered_done = FALSE;
 }
+
+/* The next part: where it begins among the iterations, and how many they are, none at the end. */
+static ULONGLONG next_part(place *at, ULONGLONG *begin)
+{
+	const ULONGLONG threads = at->of->count;
+	slot *const own = at->in;
+	ULONGLONG size = 0;
+	*begin = at->count;
+	switch (at->schedule) {
+	case SCHEDULE_DYNAMIC:
+		*begin = InterlockedExchangeAdd64(&own->taken, at->chunk);
+		size = at->chunk;
+		break;
+	case SCHEDULE_GUIDED:
+		for (LONGLONG seen = own->taken;;) {
+			const ULONGLONG left = at->count - seen;
+			size = left / threads + !!(left % threads);
+			if (size < at->chunk)
+				size = at->chunk;
+			if (size > left)
+				size = left;
+			*begin = seen;
+			const LONGLONG found = InterlockedCompareExchange64(&own->taken, seen + size, seen);
+			if (found == seen)
+				break;
+			seen = found;
+		}
+		break;
+	case SCHEDULE_STATIC:
+		*begin = at->position;
+		at->position += threads * at->chunk;
+		size = at->chunk;
+		break;
+	case SCHEDULE_SPLIT:
+		if (!at->position)
+			size = even_part(at, at->count, begin);
+		at->position = 1;
+		break;
+	default:
+		break;
+	}
+	if (*begin >= at->count)
+		return 0;
+	return size < at->count - *begin ? size : at->count - *begin;
+}
+
+static BOOL next_loop(ULONGLONG *begin, ULONGLONG *end)
+{
+	place *const at = here();
+	ULONGLONG from, size = 0;
+	if (!at->in)
+		return FALSE;
+	if (at->of->count == 1 && at->schedule != SCHEDULE_DYNAMIC) {
+		from = 0;
+		size = at->position ? 0 : at->count;
+		at->position = 1;
+	} else {
+		size = next_part(at, &from);
+	}
+	if (!size) {
+		leave_construct(at);
+		return FALSE;
+	}
+	at->ordinal = (LONG)from;
+	*begin = at->first + from * at->step;
+	*end = at->of->count == 1 && size == at->count ? at->last : *begin + (size - 1) * at->step;
+	return TRUE;
+}
+
+#define DYNAMIC_LOOPS(suffix, whole_type, wide) \
+	void __cdecl _vcomp_for_dynamic_init##suffix(UINT flags, wide first, wide last, whole_type step, wide chunk) \
+	{ \
+		const ULONGLONG count = step ? (ULONGLONG)((flags & UP ? last - first : first - last) / (wide)step) + 1 : 0; \
+		begin_loop(flags, first, last, (ULONGLONG)step, count, chunk); \
+	} \
+	BOOL __cdecl _vcomp_for_dynamic_next##suffix(wide *begin, wide *end) \
+	{ \
+		ULONGLONG from, to; \
+		if (!next_loop(&from, &to)) \
+			return FALSE; \
+		*begin = (wide)from; \
+		*end = (wide)to; \
+		return TRUE; \
+	}
+
+DYNAMIC_LOOPS(, int, UINT)
+DYNAMIC_LOOPS(_i8, LONGLONG, ULONGLONG)
+
+/* ---- blocks in the order of the iterations ---- */
+
+static void pass_turn(place *at)
+{
+	at->ordered_done = TRUE;
+	raise_value(&at->in->ordered);
+}
