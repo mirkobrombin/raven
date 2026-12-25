@@ -177,3 +177,100 @@ static void drop_listener(object *self, listener *which)
 		IDispatch_Release(which->call);
 	release_memory(which);
 }
+
+static void put_listener(object *self, const WCHAR *type, IDispatch *call, BOOL property)
+{
+	listener *const made = allocate(sizeof *made), **at = &self->listeners;
+	if (!made)
+		return;
+	made->type = copy_text(type);
+	made->call = call;
+	made->property = property;
+	if (call)
+		IDispatch_AddRef(call);
+	while (*at)
+		at = &(*at)->next;
+	*at = made;
+}
+
+void add_listener(object *self, const WCHAR *type, IDispatch *call) { put_listener(self, plain_type(type), call, FALSE); }
+
+void drop_listeners(object *self)
+{
+	while (self->listeners)
+		drop_listener(self, self->listeners);
+	while (self->sinks) {
+		sink *const one = self->sinks;
+		self->sinks = one->next;
+		IUnknown_Release(one->call);
+		release_memory(one);
+	}
+}
+
+static BOOL is_node(const object *self)
+{
+	const member *const *table;
+	for (table = self->kind->members; *table; ++table)
+		if (*table == node_members)
+			return TRUE;
+	return FALSE;
+}
+
+static document *page_of(object *self)
+{
+	/* A window and a node both begin with their object and then their page. */
+	return is_node(self) ? ((node *)self)->page : ((window *)self)->page;
+}
+
+static node *body_of(document *page)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (is_tag(one, L"body") || is_tag(one, L"frameset"))
+			return one;
+	return NULL;
+}
+
+/* The events of the window that the body's attributes handle. */
+static BOOL is_window_event(const WCHAR *type)
+{
+	static const WCHAR *const names[] = {L"load", L"unload", L"beforeunload", L"resize", L"scroll", L"focus", L"blur", L"error", L"beforeprint", L"afterprint"};
+	int index;
+	for (index = 0; index < ARRAYSIZE(names); ++index)
+		if (!lstrcmpiW(names[index], type))
+			return TRUE;
+	return FALSE;
+}
+
+/* The function that the property of an event holds: one a script put there, or what the attribute of the markup says, made a function once. */
+static IDispatch *property_call(object *self, const WCHAR *type)
+{
+	listener *found = find_listener(self, type, NULL);
+	node *owner = is_node(self) ? (node *)self : NULL;
+	const WCHAR *text;
+	WCHAR name[64];
+	IDispatch *made;
+	if (found)
+		return found->call;
+	if (!owner && is_window_event(type))
+		owner = body_of(page_of(self));
+	else if (owner && (is_tag(owner, L"body") || is_tag(owner, L"frameset")) && is_window_event(type))
+		return NULL;
+	if (!owner || owner->type != NODE_ELEMENT || lstrlenW(type) > 40)
+		return NULL;
+	wsprintfW(name, L"on%s", type);
+	if (!(text = attribute_of(owner, name)))
+		return NULL;
+	made = compile_handler(owner->page, owner, attribute_of(owner, L"language"), text);
+	put_listener(self, type, made, TRUE);
+	if (made)
+		IDispatch_Release(made);
+	return made;
+}
+
+void forget_handler(object *self, const WCHAR *name)
+{
+	listener *const found = find_listener(self, plain_type(name), NULL);
+	if (found)
+		drop_listener(self, found);
+}
