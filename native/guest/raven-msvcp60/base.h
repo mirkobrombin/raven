@@ -95,3 +95,71 @@ void __cdecl operator delete(void *, size_t);
 #else
 void __cdecl operator delete(void *, size_t);
 #endif
+
+/* The critical section of Windows, whose inside is its own. */
+struct raven_section {
+	void *words[6];
+};
+extern "C" {
+void __stdcall InitializeCriticalSection(raven_section *);
+void __stdcall EnterCriticalSection(raven_section *);
+void __stdcall LeaveCriticalSection(raven_section *);
+void __stdcall DeleteCriticalSection(raven_section *);
+}
+
+/* What msvcrt.dll has as the base of every exception; its handlers know it by its name. */
+class exception {
+public:
+	exception() : name(nullptr), owned(0) {}
+	exception(const char *text);
+	exception(const exception &other) : name(nullptr), owned(0) { *this = other; }
+	exception &operator=(const exception &other);
+	virtual ~exception();
+	virtual const char *what() const;
+
+private:
+	const char *name;
+	int owned;
+};
+
+namespace std {
+
+typedef ptrdiff_t streamsize;
+#ifdef _WIN64
+typedef __int64 streamoff;
+#else
+typedef long streamoff;
+#endif
+using ::exception;
+
+enum _Uninitialized { _Noinit };
+
+struct nothrow_t {};
+extern EXPORT const nothrow_t nothrow;
+
+EXPORT void __cdecl _Nomemory();
+EXPORT void __cdecl _Xlen();
+EXPORT void __cdecl _Xran();
+EXPORT bool __cdecl uncaught_exception();
+
+/* One lock for the whole library, which a thread may take again. */
+class EXPORT _Lockit {
+public:
+	_Lockit();
+	~_Lockit();
+};
+
+template <class E>
+class allocator {
+public:
+	typedef size_t size_type;
+	E *allocate(size_type count) { return static_cast<E *>(operator new(count * sizeof(E))); }
+	void deallocate(void *memory, size_type) { operator delete(memory); }
+	size_type max_size() const { return size_type(-1) / sizeof(E); }
+};
+
+template <>
+class EXPORT allocator<void> {};
+
+template <class E>
+struct EXPORT char_traits {};
