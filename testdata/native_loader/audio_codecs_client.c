@@ -460,3 +460,73 @@ static BOOL CALLBACK each_format(HACMDRIVERID id, LPACMFORMATDETAILSW about, DWO
 	note(" %x/%d/%d/%d:%x", about->pwfx->wFormatTag, about->pwfx->nChannels, about->pwfx->nSamplesPerSec, about->pwfx->wBitsPerSample, support);
 	return ++listed < (int)most;
 }
+
+static void list_formats(const char *what, DWORD tag, DWORD how, int channels, int rate, int bits)
+{
+	static format room;
+	ACMFORMATDETAILSW about = {sizeof about};
+	memset(&room, 0, sizeof room);
+	pcm(&room, channels, rate, bits);
+	about.pwfx = &room.plain, about.cbwfx = sizeof room, about.dwFormatTag = tag;
+	if (tag)
+		room.plain.wFormatTag = (WORD)tag;
+	listed = 0;
+	note("%s", what);
+	const MMRESULT result = acmFormatEnumW(NULL, &about, each_format, 200, how);
+	note(" = %d, %d\n", result, listed);
+}
+
+static void lists(void)
+{
+	ACMFORMATTAGDETAILSW tag = {sizeof tag};
+	ACMFILTERTAGDETAILSW filter = {sizeof filter};
+	note("all tags");
+	note(" = %d\n", acmFormatTagEnumW(NULL, &tag, each_tag, 0, 0));
+	note("until ADPCM");
+	note(" = %d\n", acmFormatTagEnumW(NULL, &tag, each_tag, WAVE_FORMAT_ADPCM, 0));
+	list_formats("all", 0, 0, 1, 8000, 16);
+	list_formats("PCM", WAVE_FORMAT_PCM, ACM_FORMATENUMF_WFORMATTAG, 1, 8000, 16);
+	list_formats("mono", 0, ACM_FORMATENUMF_NCHANNELS, 1, 8000, 16);
+	list_formats("22050", 0, ACM_FORMATENUMF_NSAMPLESPERSEC, 1, 22050, 16);
+	list_formats("4 bits", 0, ACM_FORMATENUMF_WBITSPERSAMPLE, 1, 22050, 4);
+	list_formats("both", 0, ACM_FORMATENUMF_NSAMPLESPERSEC | ACM_FORMATENUMF_NCHANNELS | ACM_FORMATENUMF_WBITSPERSAMPLE, 2, 44100, 16);
+	list_formats("converts", 0, ACM_FORMATENUMF_CONVERT, 1, 22050, 16);
+	list_formats("converts stereo 8", 0, ACM_FORMATENUMF_CONVERT, 2, 44100, 8);
+	list_formats("suggests", 0, ACM_FORMATENUMF_SUGGEST, 1, 22050, 16);
+	list_formats("none", 0x7777, ACM_FORMATENUMF_WFORMATTAG, 1, 22050, 16);
+	list_formats("hardware", 0, ACM_FORMATENUMF_HARDWARE, 1, 22050, 16);
+	list_formats("bad flags", 0, 0x4000, 1, 22050, 16);
+	note("filters %d", acmFilterTagEnumW(NULL, &filter, NULL, 0, 0));
+	tag.dwFormatTagIndex = 0;
+	note(" index alone %d", acmFormatTagDetailsW(NULL, &tag, ACM_FORMATTAGDETAILSF_INDEX));
+	tag.cbStruct = 3;
+	note(" short %d", acmFormatTagDetailsW(NULL, &tag, ACM_FORMATTAGDETAILSF_FORMATTAG));
+	tag.cbStruct = sizeof tag;
+	note(" flags %d\n", acmFormatTagDetailsW(NULL, &tag, 0x100));
+	format room;
+	ACMFORMATDETAILSA narrow = {sizeof narrow};
+	ACMFORMATTAGDETAILSA narrow_tag = {sizeof narrow_tag};
+	pcm(&room, 1, 11025, 8);
+	narrow.pwfx = &room.plain, narrow.cbwfx = sizeof room, narrow.dwFormatTag = WAVE_FORMAT_PCM;
+	note("narrow %d", acmFormatDetailsA(NULL, &narrow, ACM_FORMATDETAILSF_FORMAT));
+	note(" [%s]", narrow.szFormat);
+	narrow_tag.dwFormatTag = WAVE_FORMAT_GSM610;
+	note(" %d", acmFormatTagDetailsA(NULL, &narrow_tag, ACM_FORMATTAGDETAILSF_FORMATTAG));
+	note(" [%s]\n", narrow_tag.szFormatTag);
+}
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	what_there_is();
+	suggestions();
+	sounds();
+	own();
+	refusals();
+	lists();
+	measured_end();
+	return 0;
+}
