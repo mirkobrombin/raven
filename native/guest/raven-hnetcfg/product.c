@@ -52,7 +52,7 @@ static HRESULT WINAPI product_get_PathToSignedProductExe(INetFwProduct *face, BS
 
 static const INetFwProductVtbl product_methods = {BASE, product_get_RuleCategories, product_put_RuleCategories, product_get_DisplayName, product_put_DisplayName,
 	product_get_PathToSignedProductExe};
-static const thing_kind product_kind = {{&IID_INetFwProduct}, product_members, ARRAYSIZE(product_members), product_end};
+static const thing_kind product_kind = {{&IID_INetFwProduct}, product_members, ARRAYSIZE(product_members), product_end, .type = L"INetFwProduct"};
 
 HRESULT product_create(IDispatch **out)
 {
@@ -175,7 +175,7 @@ static HRESULT WINAPI products_get__NewEnum(INetFwProducts *face, IUnknown **out
 }
 
 static const INetFwProductsVtbl products_methods = {BASE, products_get_Count, products_Register, products_Item, products_get__NewEnum};
-static const thing_kind products_kind = {{&IID_INetFwProducts}, products_members, ARRAYSIZE(products_members), NULL};
+static const thing_kind products_kind = {{&IID_INetFwProducts}, products_members, ARRAYSIZE(products_members), NULL, .type = L"INetFwProducts"};
 
 HRESULT products_create(IDispatch **out)
 {
