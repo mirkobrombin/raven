@@ -372,3 +372,29 @@ static IConvertTypeVtbl converts_methods = {converts_QueryInterface, converts_Ad
 static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { return S_OK; }
 
 static ISupportErrorInfoVtbl support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
+
+HRESULT create_command(session *owner, REFIID riid, IUnknown **out)
+{
+	command *const self = allocate(sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->text.lpVtbl = &text_methods;
+	self->properties.lpVtbl = &properties_methods;
+	self->preparer.lpVtbl = &preparer_methods;
+	self->parameters.lpVtbl = &parameters_methods;
+	self->accessors.lpVtbl = &accessors_methods;
+	self->columns_info.lpVtbl = &columns_info_methods;
+	self->converts.lpVtbl = &converts_methods;
+	self->support.lpVtbl = &support_methods;
+	self->references = 1;
+	self->owner = owner;
+	session_add(owner);
+	InitializeCriticalSection(&self->lock);
+	InterlockedIncrement(&objects);
+	status = bag_start(&self->values, rowset_properties, rowset_property_count);
+	if (SUCCEEDED(status))
+		status = command_query(self, riid, (void **)out);
+	command_drop(self);
+	return status;
+}
