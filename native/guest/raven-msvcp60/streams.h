@@ -187,3 +187,101 @@ basic_ostream<E, T> &raven_put(basic_ostream<E, T> &to, const C *text, size_t co
 	to.osfx();
 	return to;
 }
+
+template <class E, class T = char_traits<E>>
+class EXPORT basic_istream : virtual public basic_ios<E, T> {
+public:
+	typedef basic_istream<E, T> own;
+	typedef basic_ios<E, T> ios;
+	typedef typename T::int_type I;
+	typedef istreambuf_iterator<E, T> place;
+	typedef num_get<E, place> reader;
+
+	explicit basic_istream(basic_streambuf<E, T> *with, bool standard = false) : count_(0) { ios::init(with, standard); }
+	basic_istream(_Uninitialized) { ios_base::_Addstd(); }
+	basic_istream(const own &other) = default;
+	own &operator=(const own &other) = default;
+	virtual ~basic_istream() {}
+	bool ipfx(bool keep_spaces = false)
+	{
+		if (ios::good()) {
+			if (ios::tie())
+				ios::tie()->flush();
+			if (!keep_spaces && ios::flags() & ios_base::skipws)
+				spaces(ios_base::failbit | ios_base::eofbit);
+			if (ios::good())
+				return true;
+		}
+		ios::setstate(ios_base::failbit);
+		return false;
+	}
+	void isfx() {}
+	own &operator>>(own &(__cdecl *change)(own &)) { return change(*this); }
+	own &operator>>(ios &(__cdecl *change)(ios &))
+	{
+		change(*this);
+		return *this;
+	}
+	own &operator>>(ios_base &(__cdecl *change)(ios_base &))
+	{
+		change(*this);
+		return *this;
+	}
+	own &operator>>(bool &value) { return number(value); }
+	own &operator>>(short &value) { return small(value, -32768, 32767); }
+	own &operator>>(unsigned short &value) { return number(value); }
+	own &operator>>(int &value) { return small(value, long(0x80000000), 0x7fffffff); }
+	own &operator>>(unsigned int &value) { return number(value); }
+	own &operator>>(long &value) { return number(value); }
+	own &operator>>(unsigned long &value) { return number(value); }
+#ifdef _WIN64
+	own &operator>>(__int64 &value) { return number(value); }
+	own &operator>>(unsigned __int64 &value) { return number(value); }
+#endif
+	own &operator>>(float &value) { return number(value); }
+	own &operator>>(double &value) { return number(value); }
+	own &operator>>(long double &value) { return number(value); }
+	own &operator>>(void *&value) { return number(value); }
+	own &operator>>(basic_streambuf<E, T> *to)
+	{
+		int state = ios_base::goodbit;
+		bool copied = false;
+		if (ipfx() && to)
+			copied = drain(*to, false, E(0), state, nullptr);
+		ios::setstate(copied ? state : state | ios_base::failbit);
+		return *this;
+	}
+	I get()
+	{
+		I letter = T::eof();
+		int state = ios_base::goodbit;
+		count_ = 0;
+		if (ipfx(true))
+			try {
+				letter = ios::rdbuf()->sbumpc();
+				if (T::eq_int_type(T::eof(), letter))
+					state |= ios_base::eofbit | ios_base::failbit;
+				else
+					++count_;
+			} catch (...) {
+				ios::setstate(ios_base::badbit, true);
+			}
+		ios::setstate(state);
+		return letter;
+	}
+	own &get(E *to, streamsize room) { return get(to, room, ios::widen('\n')); }
+	own &get(E *to, streamsize room, E end) { return line(to, room, end, false); }
+	own &get(E &letter)
+	{
+		const I read = get();
+		if (!T::eq_int_type(T::eof(), read))
+			letter = T::to_char_type(read);
+		return *this;
+	}
+	own &get(basic_streambuf<E, T> &to) { return get(to, ios::widen('\n')); }
+	own &get(basic_streambuf<E, T> &to, E end)
+	{
+		int state = ios_base::goodbit;
+		count_ = 0;
+		if (ipfx(true))
+			drain(to, true, end, state, &count_);
