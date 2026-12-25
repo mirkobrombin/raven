@@ -189,3 +189,69 @@ HRESULT WINAPI variable_desc(variable *self, D3D10_EFFECT_VARIABLE_DESC *out)
 	out->ExplicitBindPoint = self->flags & D3D10_EFFECT_VARIABLE_EXPLICIT_BIND_POINT ? self->bind : 0;
 	return S_OK;
 }
+
+static variable *named(variable *list, UINT count, const char *name)
+{
+	for (UINT index = 0; name && index < count; ++index)
+		if (list[index].name && !strcmp(list[index].name, name))
+			return &list[index];
+	return no_variable(KIND_NONE);
+}
+
+variable *WINAPI variable_annotation(variable *self, UINT index)
+{
+	return index < self->annotation_count ? &self->annotations[index] : no_variable(KIND_NONE);
+}
+
+variable *WINAPI variable_annotation_named(variable *self, const char *name)
+{
+	return named(self->annotations, self->annotation_count, name);
+}
+
+variable *WINAPI variable_member(variable *self, UINT index)
+{
+	return index < self->type->member_count && self->members ? &self->members[index] : no_variable(KIND_NONE);
+}
+
+variable *WINAPI variable_member_named(variable *self, const char *name)
+{
+	return named(self->members, self->members ? self->type->member_count : 0, name);
+}
+
+variable *WINAPI variable_member_meant(variable *self, const char *semantic)
+{
+	for (UINT index = 0; semantic && self->members && index < self->type->member_count; ++index)
+		if (self->members[index].semantic && same_word(self->members[index].semantic, semantic))
+			return &self->members[index];
+	return no_variable(KIND_NONE);
+}
+
+variable *WINAPI variable_element(variable *self, UINT index)
+{
+	return index < self->type->elements && self->elements ? &self->elements[index] : no_variable(KIND_NONE);
+}
+
+variable *WINAPI variable_parent(variable *self)
+{
+	return self->buffer ? self->buffer : no_variable(KIND_BUFFER);
+}
+
+/* The interface of a kind is had by a variable of that kind only. */
+#define AS(name, wanted) \
+	variable *WINAPI name(variable *self) \
+	{ \
+		return self->kind == wanted ? self : no_variable(wanted); \
+	}
+AS(as_scalar, KIND_SCALAR)
+AS(as_vector, KIND_VECTOR)
+AS(as_matrix, KIND_MATRIX)
+AS(as_string, KIND_STRING)
+AS(as_resource, KIND_RESOURCE)
+AS(as_target, KIND_TARGET)
+AS(as_depth_target, KIND_DEPTH_TARGET)
+AS(as_buffer, KIND_BUFFER)
+AS(as_shader, KIND_SHADER)
+AS(as_blend, KIND_BLEND)
+AS(as_depth, KIND_DEPTH)
+AS(as_raster, KIND_RASTER)
+AS(as_sampler, KIND_SAMPLER)
