@@ -1253,6 +1253,7 @@
         "native/guest/raven-mfplay/mfplay.h",
         "native/guest/raven-mfplay/player.c",
         "native/guest/raven-mfreadwrite/sink.c",
+        "native/guest/raven-msdasql/provider.h",
         "native/guest/raven-mshta/mshta.c",
         "native/guest/raven-mshtml/collection.c",
         "native/guest/raven-mshtml/dialogs.c",
