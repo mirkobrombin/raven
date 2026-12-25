@@ -872,3 +872,101 @@ static BOOL find_source(HANDLE process, const char *module_name, const char *fil
 	}
 	return *at ? TRUE : of ? set_error(ERROR_NOT_FOUND) : FALSE;
 }
+
+#define LINES(suffix, structure, address_type, name_of) \
+	static BOOL fill_line##suffix(module *in, const line *at, structure *out) \
+	{ \
+		out->Key = (PVOID)(ULONG_PTR)(at - (const line *)in->lines.items + 1); \
+		out->LineNumber = at->number; \
+		out->FileName = name_of; \
+		out->Address = (address_type)(in->base + at->rva); \
+		return TRUE; \
+	} \
+	API(BOOL) SymGetLineFromAddr##suffix(HANDLE process, address_type address, PDWORD displacement, structure *out) \
+	{ \
+		module *in; \
+		const line *at; \
+		if (out->SizeOfStruct < sizeof *out) \
+			return set_error(ERROR_INVALID_PARAMETER); \
+		lock_symbols(); \
+		const BOOL done = find_line(process, address, &in, &at) && fill_line##suffix(in, at, out); \
+		if (done && displacement) \
+			*displacement = (DWORD)(address - in->base - at->rva); \
+		unlock_symbols(); \
+		return done; \
+	} \
+	API(BOOL) SymGetLineNext##suffix(HANDLE process, structure *out) \
+	{ \
+		module *in; \
+		const line *at; \
+		lock_symbols(); \
+		const BOOL done = step_line(process, out->Address, 1, &in, &at) && fill_line##suffix(in, at, out); \
+		unlock_symbols(); \
+		return done; \
+	} \
+	API(BOOL) SymGetLinePrev##suffix(HANDLE process, structure *out) \
+	{ \
+		module *in; \
+		const line *at; \
+		lock_symbols(); \
+		const BOOL done = step_line(process, out->Address, -1, &in, &at) && fill_line##suffix(in, at, out); \
+		unlock_symbols(); \
+		return done; \
+	}
+LINES(64, IMAGEHLP_LINE64, DWORD64, (PCHAR)at->file)
+LINES(W64, IMAGEHLP_LINEW64, DWORD64, wide_file(in, at->file))
+LINES(, IMAGEHLP_LINE, DWORD, (PCHAR)at->file)
+
+#define NAMED_LINES(suffix, structure) \
+	API(BOOL) SymGetLineFromName##suffix(HANDLE process, PCSTR module_name, PCSTR file, DWORD number, PLONG displacement, structure *out) \
+	{ \
+		module *in; \
+		const line *at; \
+		lock_symbols(); \
+		const BOOL done = find_source(process, module_name, file, number, &in, &at) && fill_line##suffix(in, at, out); \
+		if (done && displacement) \
+			*displacement = (LONG)(at->number - number); \
+		unlock_symbols(); \
+		return done; \
+	}
+NAMED_LINES(64, IMAGEHLP_LINE64)
+NAMED_LINES(, IMAGEHLP_LINE)
+
+API(BOOL) SymGetLineFromNameW64(HANDLE process, PCWSTR module_name, PCWSTR file, DWORD number, PLONG displacement, PIMAGEHLP_LINEW64 out)
+{
+	char narrow_module[256], narrow_file[MAX_PATH];
+	module *in;
+	const line *at;
+	if (module_name)
+		to_ansi(narrow_module, sizeof narrow_module, module_name);
+	to_ansi(narrow_file, sizeof narrow_file, file);
+	lock_symbols();
+	const BOOL done = find_source(process, module_name ? narrow_module : NULL, narrow_file, number, &in, &at) && fill_lineW64(in, at, out);
+	if (done && displacement)
+		*displacement = (LONG)(at->number - number);
+	unlock_symbols();
+	return done;
+}
+
+API(BOOL) SymGetLineFromInlineContext(HANDLE process, DWORD64 address, ULONG context, DWORD64 base, PDWORD displacement, PIMAGEHLP_LINE64 out)
+{
+	return SymGetLineFromAddr64(process, address, displacement, out);
+}
+
+API(BOOL) SymGetLineFromInlineContextW(HANDLE process, DWORD64 address, ULONG context, DWORD64 base, PDWORD displacement, PIMAGEHLP_LINEW64 out)
+{
+	return SymGetLineFromAddrW64(process, address, displacement, out);
+}
+
+static module *sourced(HANDLE process, DWORD64 base, session **of)
+{
+	module *in = (*of = session_of(process)) ? module_at(*of, base) : NULL;
+	if (in) {
+		load_symbols(*of, in);
+		if (in->type != SymPdb) {
+			SetLastError(ERROR_NOT_SUPPORTED);
+			return NULL;
+		}
+	}
+	return in;
+}
