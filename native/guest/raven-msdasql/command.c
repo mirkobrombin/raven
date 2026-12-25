@@ -282,3 +282,93 @@ static HRESULT WINAPI parameters_GetParameterInfo(ICommandWithParameters *face, 
 		return self->words ? DB_E_NOTPREPARED : DB_E_NOCOMMAND;
 	return describe_parameters(&self->declared, count, out, names);
 }
+
+static HRESULT WINAPI parameters_MapParameterNames(ICommandWithParameters *face, DB_UPARAMS count, const OLECHAR *names[], DB_LPARAMS ordinals[])
+{
+	const command *const self = CONTAINING_RECORD(face, command, parameters);
+	DB_UPARAMS each, good = 0;
+	int index;
+	if (count && (!names || !ordinals))
+		return E_INVALIDARG;
+	for (each = 0; each < count; ++each) {
+		ordinals[each] = 0;
+		for (index = 0; index < self->declared.count && !ordinals[each]; ++index)
+			if (self->declared.items[index].name && names[each] && !lstrcmpiW(self->declared.items[index].name, names[each]))
+				ordinals[each] = index + 1;
+		good += ordinals[each] != 0;
+	}
+	return good == count ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
+
+static HRESULT WINAPI parameters_SetParameterInfo(ICommandWithParameters *face, DB_UPARAMS count, const DB_UPARAMS *ordinals, const DBPARAMBINDINFO *infos)
+{
+	return declare_parameters(&CONTAINING_RECORD(face, command, parameters)->declared, count, ordinals, infos);
+}
+
+static ICommandWithParametersVtbl parameters_methods = {parameters_QueryInterface, parameters_AddRef, parameters_Release, parameters_GetParameterInfo,
+	parameters_MapParameterNames, parameters_SetParameterInfo};
+
+static HRESULT WINAPI accessors_AddRefAccessor(IAccessor *face, HACCESSOR handle, DBREFCOUNT *count)
+{
+	return accessor_add(&CONTAINING_RECORD(face, command, accessors)->bindings, handle, count);
+}
+
+static HRESULT WINAPI accessors_CreateAccessor(IAccessor *face, DBACCESSORFLAGS flags, DBCOUNTITEM count, const DBBINDING *bindings, DBLENGTH size,
+	HACCESSOR *out, DBBINDSTATUS *states)
+{
+	return accessor_make(&CONTAINING_RECORD(face, command, accessors)->bindings, flags, count, bindings, out, states);
+}
+
+static HRESULT WINAPI accessors_GetBindings(IAccessor *face, HACCESSOR handle, DBACCESSORFLAGS *flags, DBCOUNTITEM *count, DBBINDING **out)
+{
+	return accessor_bindings(&CONTAINING_RECORD(face, command, accessors)->bindings, handle, flags, count, out);
+}
+
+static HRESULT WINAPI accessors_ReleaseAccessor(IAccessor *face, HACCESSOR handle, DBREFCOUNT *count)
+{
+	return accessor_release(&CONTAINING_RECORD(face, command, accessors)->bindings, handle, count);
+}
+
+static IAccessorVtbl accessors_methods = {accessors_QueryInterface, accessors_AddRef, accessors_Release, accessors_AddRefAccessor, accessors_CreateAccessor,
+	accessors_GetBindings, accessors_ReleaseAccessor};
+
+/* The columns a prepared command will have. */
+static HRESULT columns_of(const command *self, column **columns, int *count)
+{
+	*columns = NULL;
+	*count = 0;
+	return !self->words ? DB_E_NOCOMMAND : !self->prepared ? DB_E_NOTPREPARED : read_columns(self->prepared, columns, count);
+}
+
+static HRESULT WINAPI columns_info_GetColumnInfo(IColumnsInfo *face, DBORDINAL *count, DBCOLUMNINFO **out, OLECHAR **texts)
+{
+	column *columns;
+	int amount;
+	HRESULT status = columns_of(CONTAINING_RECORD(face, command, columns_info), &columns, &amount);
+	if (SUCCEEDED(status))
+		status = column_info(columns, amount, count, out, texts);
+	free_columns(columns, amount);
+	return status;
+}
+
+static HRESULT WINAPI columns_info_MapColumnIDs(IColumnsInfo *face, DBORDINAL count, const DBID *ids, DBORDINAL *out)
+{
+	column *columns;
+	int amount;
+	HRESULT status = columns_of(CONTAINING_RECORD(face, command, columns_info), &columns, &amount);
+	if (SUCCEEDED(status))
+		status = map_columns(columns, amount, count, ids, out);
+	free_columns(columns, amount);
+	return status;
+}
+
+static IColumnsInfoVtbl columns_info_methods = {columns_info_QueryInterface, columns_info_AddRef, columns_info_Release, columns_info_GetColumnInfo,
+	columns_info_MapColumnIDs};
+
+static HRESULT WINAPI converts_CanConvert(IConvertType *face, DBTYPE from, DBTYPE to, DBCONVERTFLAGS flags) { return can_convert(from, to); }
+
+static IConvertTypeVtbl converts_methods = {converts_QueryInterface, converts_AddRef, converts_Release, converts_CanConvert};
+
+static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { return S_OK; }
+
+static ISupportErrorInfoVtbl support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
