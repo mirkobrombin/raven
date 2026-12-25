@@ -80,3 +80,100 @@ static void read_variations(reader *from, event *made, UINT32 content)
 				made->wave.varies |= meanings[at];
 	}
 }
+
+static void read_value(reader *from, event *made)
+{
+	enum { IS_RAMP = 1, ADDS = 1, IS_RANDOM = 8 };
+	if ((made->value.is_ramp = take(from, 1) & IS_RAMP)) {
+		made->value.first = take_float(from);
+		made->value.slope = take_float(from);
+		skip(from, 4);
+		made->value.duration = (WORD)take(from, 2);
+		return;
+	}
+	const UINT32 flags = take(from, 1);
+	made->value.adds = (flags & ADDS) != 0;
+	made->value.is_random = (flags & IS_RANDOM) != 0;
+	made->value.first = take_float(from);
+	made->value.second = take_float(from);
+	skip(from, 5);
+	if (made->type == EVENT_PITCH_AGAIN || made->type == EVENT_VOLUME_AGAIN) {
+		made->value.times = (WORD)take(from, 2);
+		made->value.every = (WORD)take(from, 2);
+	}
+}
+
+static HRESULT read_event(xact_sound_bank *out, reader *from, event *made, UINT32 content)
+{
+	const UINT32 about = take(from, 4);
+	HRESULT status = S_OK;
+	made->type = about & 0x1f;
+	made->time = about >> 5 & 0xffff;
+	made->random_time = (WORD)take(from, 2);
+	if (take(from, 1) != SEPARATOR || from->bad)
+		return XACT_INVALID_DATA;
+	switch (made->type) {
+	case EVENT_STOP: {
+		const UINT32 flags = take(from, 1);
+		made->stop.at_once = flags & 1;
+		made->stop.whole_cue = flags >> 1 & 1;
+		return S_OK;
+	}
+	case EVENT_WAVE:
+	case EVENT_WAVE_VARIED:
+		skip(from, 1);
+		status = one_wave(out, from, made);
+		made->wave.loops = (BYTE)take(from, 1);
+		skip(from, 4);
+		if (made->type == EVENT_WAVE_VARIED)
+			read_variations(from, made, content);
+		made->wave.last = XACT_NONE;
+		return status;
+	case EVENT_WAVES:
+	case EVENT_WAVES_VARIED:
+		skip(from, 1);
+		made->wave.loops = (BYTE)take(from, 1);
+		skip(from, 4);
+		if (made->type == EVENT_WAVES_VARIED)
+			read_variations(from, made, content);
+		made->wave.last = XACT_NONE;
+		return some_waves(out, from, made);
+	case EVENT_PITCH:
+	case EVENT_PITCH_AGAIN:
+	case EVENT_VOLUME:
+	case EVENT_VOLUME_AGAIN:
+		read_value(from, made);
+		return S_OK;
+	case EVENT_MARKER:
+	case EVENT_MARKER_AGAIN:
+		made->marker.marker = take(from, 4);
+		if (made->type == EVENT_MARKER_AGAIN) {
+			made->marker.times = (WORD)take(from, 2);
+			made->marker.every = (WORD)take(from, 2);
+		}
+		return S_OK;
+	default:
+		return XACT_INVALID_DATA;
+	}
+}
+
+/* ---- sounds ---- */
+
+/* A sound that is but one wave of a bank. */
+static HRESULT plain_sound(xact_sound_bank *out, sound *made, UINT32 wave, UINT32 bank)
+{
+	event *const only = arena_take(&out->memory, sizeof *only);
+	if (!only || !(made->tracks = arena_take(&out->memory, sizeof *made->tracks)) || !(only->wave.choices = arena_take(&out->memory, sizeof *only->wave.choices)))
+		return E_OUTOFMEMORY;
+	made->track_count = 1;
+	made->tracks[0].volume = 1;
+	made->tracks[0].filter = NO_FILTER;
+	made->tracks[0].count = 1;
+	made->tracks[0].events = only;
+	only->type = EVENT_WAVE;
+	only->wave.count = 1;
+	only->wave.last = XACT_NONE;
+	only->wave.choices[0].wave = (WORD)wave;
+	only->wave.choices[0].bank = (BYTE)bank;
+	return S_OK;
+}
