@@ -1425,3 +1425,98 @@ static HRESULT WINAPI recordset_get_CursorLocation(_ADORecordset *face, CursorLo
 {
 	return give_number(((recordset *)face)->location, (LONG *)out);
 }
+
+static HRESULT WINAPI recordset_put_CursorLocation(_ADORecordset *face, CursorLocationEnum location)
+{
+	recordset *const self = (recordset *)face;
+	if (self->open)
+		return fail(adErrObjectOpen);
+	if (location < adUseNone || location > adUseClient)
+		return fail(adErrInvalidArgument);
+	self->location = location;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_NextRecordset(_ADORecordset *face, VARIANT *affected, _ADORecordset **out)
+{
+	recordset *const self = (recordset *)face;
+	execution *const from = self->results;
+	recordset *made = NULL;
+	IUnknown *rows = NULL;
+	LONG count = -1;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!from)
+		return S_OK;
+	/* The provider gives the next result once the rows of this one are closed. */
+	execution_add(from);
+	recordset_reset(self);
+	status = execution_next(from, &count, &rows);
+	if (FAILED(status)) {
+		provider_failed(self->active, status);
+	} else if (status == S_OK && SUCCEEDED(status = recordset_new(self->active, &made))) {
+		made->cursor = self->cursor;
+		made->lock = self->lock;
+		made->location = self->location;
+		if (SUCCEEDED(status = recordset_take(made, rows, from)))
+			*out = (_ADORecordset *)made;
+		else
+			object_drop(made);
+	}
+	if (affected) {
+		VariantClear(affected);
+		V_VT(affected) = VT_I4;
+		V_I4(affected) = count;
+	}
+	if (rows)
+		IUnknown_Release(rows);
+	execution_drop(from);
+	return FAILED(status) ? status : S_OK;
+}
+
+static HRESULT WINAPI recordset_Supports(_ADORecordset *face, CursorOptionEnum options, VARIANT_BOOL *out)
+{
+	const recordset *const self = (recordset *)face;
+	const HRESULT status = need_open(self);
+	LONG able = adFind | adHoldRecords | adNotify;
+	if (FAILED(status))
+		return status;
+	if (!is_forward_only(self))
+		able |= adMovePrevious | adBookmark | adApproxPosition;
+	if (self->lock != adLockReadOnly || self->fabricated)
+		able |= adAddNew | adDelete | adUpdate | (is_connected(self) ? adResync : 0);
+	if (self->lock == adLockBatchOptimistic)
+		able |= adUpdateBatch;
+	return give_truth((options & able) == options, out);
+}
+
+static HRESULT WINAPI recordset_get_Collect(_ADORecordset *face, VARIANT index, VARIANT *out)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status;
+	int place;
+	if (!out)
+		return E_POINTER;
+	return FAILED(status = field_column(self, &index, &place)) ? status : field_get(self, place, out);
+}
+
+static HRESULT WINAPI recordset_put_Collect(_ADORecordset *face, VARIANT index, VARIANT value)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status;
+	int place;
+	return FAILED(status = field_column(self, &index, &place)) ? status : field_set(self, place, &value);
+}
+
+static HRESULT WINAPI recordset_get_MarshalOptions(_ADORecordset *face, MarshalOptionsEnum *out)
+{
+	return give_number(((recordset *)face)->marshal, (LONG *)out);
+}
+
+static HRESULT WINAPI recordset_put_MarshalOptions(_ADORecordset *face, MarshalOptionsEnum options)
+{
+	((recordset *)face)->marshal = options;
+	return S_OK;
+}
