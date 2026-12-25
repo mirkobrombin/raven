@@ -411,3 +411,85 @@ static int read_nibble(WCHAR digit)
 {
 	return digit >= '0' && digit <= '9' ? digit - '0' : digit >= 'a' && digit <= 'f' ? digit - 'a' + 10 : digit >= 'A' && digit <= 'F' ? digit - 'A' + 10 : 0;
 }
+
+static HRESULT read_value(const column *of, const WCHAR *text, UINT length, VARIANT *out)
+{
+	VARIANT given;
+	HRESULT status;
+	UINT index;
+	VariantInit(out);
+	switch ((int)of->type) {
+	case adBinary: case adVarBinary: case adLongVarBinary:
+		if (!(V_ARRAY(out) = SafeArrayCreateVector(VT_UI1, 0, length / 2)))
+			return E_OUTOFMEMORY;
+		V_VT(out) = VT_ARRAY | VT_UI1;
+		for (index = 0; index + 1 < length; index += 2)
+			((BYTE *)V_ARRAY(out)->pvData)[index / 2] = (BYTE)(read_nibble(text[index]) << 4 | read_nibble(text[index + 1]));
+		return S_OK;
+	case adDate: case adDBDate: case adDBTime: case adDBTimeStamp: case adFileTime:
+		V_VT(out) = VT_DATE;
+		return read_date(text, &V_DATE(out)) ? S_OK : fail(adErrDataConversion);
+	case adBoolean:
+		V_VT(out) = VT_BOOL;
+		V_BOOL(out) = is_true(text) || !lstrcmpW(text, L"-1") ? VARIANT_TRUE : VARIANT_FALSE;
+		return S_OK;
+	}
+	V_VT(&given) = VT_BSTR;
+	if (!(V_BSTR(&given) = SysAllocStringLen(text, length)))
+		return E_OUTOFMEMORY;
+	/* Numbers have a point in every country. */
+	if (of->type == adSingle || of->type == adDouble || of->type == adCurrency || of->type == adDecimal || of->type == adNumeric || of->type == adVarNumeric) {
+		const VARTYPE as = of->type == adSingle ? VT_R4 : of->type == adDouble ? VT_R8 : of->type == adCurrency ? VT_CY : VT_DECIMAL;
+		status = VariantChangeTypeEx(out, &given, MAKELCID(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), SORT_DEFAULT), VARIANT_NOUSEROVERRIDE, as);
+	} else {
+		column as = *of;
+		as.size = 0;
+		status = fit_value(&as, &given, out);
+	}
+	VariantClear(&given);
+	return status;
+}
+
+static int name_place(const loader *self, const WCHAR *name, int length)
+{
+	int index;
+	for (index = 0; index < self->name_count; ++index)
+		if (lstrlenW(self->names[index]) == length && !StrCmpNW(self->names[index], name, length))
+			return index;
+	return -1;
+}
+
+static HRESULT load_attributes(loader *self, IXmlReader *from, HRESULT (*what)(loader *self, void *context, const WCHAR *name, const WCHAR *value, UINT length),
+	void *context)
+{
+	HRESULT moved, status = S_OK;
+	for (moved = IXmlReader_MoveToFirstAttribute(from); moved == S_OK && SUCCEEDED(status); moved = IXmlReader_MoveToNextAttribute(from)) {
+		const WCHAR *name, *value;
+		UINT length;
+		if (SUCCEEDED(status = IXmlReader_GetLocalName(from, &name, NULL)) && SUCCEEDED(status = IXmlReader_GetValue(from, &value, &length)))
+			status = what(self, context, name, value, length);
+	}
+	IXmlReader_MoveToElement(from);
+	return status;
+}
+
+typedef struct {
+	WCHAR type[32], detail[32];
+	int named;
+} type_names;
+
+static HRESULT on_column(loader *self, void *context, const WCHAR *name, const WCHAR *value, UINT length)
+{
+	type_names *const names = context;
+	table *const into = self->into;
+	/* The name comes twice when that of the column is none of XML; the second is its own. */
+	if (!lstrcmpW(name, L"name")) {
+		if (!names->named++)
+			return begin_column(self, value);
+		release_memory(into->columns[into->column_count - 1].name);
+		return (into->columns[into->column_count - 1].name = copy_text(value)) ? S_OK : E_OUTOFMEMORY;
+	}
+	if (into->column_count)
+		describe_column(into->columns + into->column_count - 1, name, value, names->type, names->detail);
+	return S_OK;
+}
