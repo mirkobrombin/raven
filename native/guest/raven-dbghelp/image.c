@@ -88,3 +88,60 @@ API(PIMAGE_SECTION_HEADER) ImageRvaToSection(PIMAGE_NT_HEADERS headers, void *ba
 			return section;
 	return NULL;
 }
+
+/* The place of an address in an image mapped as a plain file; the section found last is tried first. */
+API(void *) ImageRvaToVa(PIMAGE_NT_HEADERS headers, void *base, ULONG rva, PIMAGE_SECTION_HEADER *last)
+{
+	IMAGE_SECTION_HEADER *section = last ? *last : NULL;
+	if (!section || rva < section->VirtualAddress || rva - section->VirtualAddress >= section->SizeOfRawData)
+		section = ImageRvaToSection(headers, base, rva);
+	if (!section)
+		return NULL;
+	if (last)
+		*last = section;
+	return (BYTE *)base + rva - section->VirtualAddress + section->PointerToRawData;
+}
+
+API(void *) ImageDirectoryEntryToDataEx(void *base, BOOLEAN mapped, USHORT index, ULONG *size, PIMAGE_SECTION_HEADER *found)
+{
+	if (found)
+		*found = NULL;
+	if (size)
+		*size = 0;
+	/* A module handle with the bits of a data file is mapped as a plain file. */
+	if ((ULONG_PTR)base & 3) {
+		if ((ULONG_PTR)base & 1)
+			mapped = FALSE;
+		base = (void *)((ULONG_PTR)base & ~(ULONG_PTR)3);
+	}
+	IMAGE_NT_HEADERS *headers = ImageNtHeader(base);
+	if (!headers)
+		return NULL;
+	const BOOL wide = headers->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+	const IMAGE_OPTIONAL_HEADER64 *large = (const void *)&headers->OptionalHeader;
+	const IMAGE_OPTIONAL_HEADER32 *small = (const void *)&headers->OptionalHeader;
+	const IMAGE_DATA_DIRECTORY *entry = (wide ? large->DataDirectory : small->DataDirectory) + index;
+	if (index >= (wide ? large->NumberOfRvaAndSizes : small->NumberOfRvaAndSizes) || !entry->VirtualAddress) {
+		SetLastError(ERROR_SUCCESS);
+		return NULL;
+	}
+	if (size)
+		*size = entry->Size;
+	IMAGE_SECTION_HEADER *section = ImageRvaToSection(headers, base, entry->VirtualAddress);
+	if (found)
+		*found = section;
+	if (mapped || entry->VirtualAddress < (wide ? large->SizeOfHeaders : small->SizeOfHeaders))
+		return (BYTE *)base + entry->VirtualAddress;
+	return section ? (BYTE *)base + entry->VirtualAddress - section->VirtualAddress + section->PointerToRawData : NULL;
+}
+
+API(void *) ImageDirectoryEntryToData(void *base, BOOLEAN mapped, USHORT index, ULONG *size)
+{
+	return ImageDirectoryEntryToDataEx(base, mapped, index, size, NULL);
+}
+
+API(DWORD) GetTimestampForLoadedLibrary(HMODULE library)
+{
+	const IMAGE_NT_HEADERS *headers = ImageNtHeader(library);
+	return headers ? headers->FileHeader.TimeDateStamp : 0;
+}
