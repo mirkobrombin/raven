@@ -89,3 +89,15 @@ void draw_picture(const picture *one, HDC dc, const RECT *box)
 	SelectObject(from, old);
 	DeleteDC(from);
 }
+
+void close_pictures(document *page)
+{
+	while (page->pictures) {
+		picture *const one = page->pictures;
+		page->pictures = one->next;
+		if (one->bitmap)
+			DeleteObject(one->bitmap);
+		release_memory(one->address);
+		release_memory(one);
+	}
+}
