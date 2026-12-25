@@ -95,3 +95,69 @@ EXPORT BOOL WINAPI WTSEnumerateServersA(LPSTR domain, DWORD reserved, DWORD vers
 /* ---- memory ---- */
 
 EXPORT void WINAPI WTSFreeMemory(void *block) { LocalFree(block); }
+
+EXPORT BOOL WINAPI WTSFreeMemoryExW(WTS_TYPE_CLASS type, void *block, ULONG count)
+{
+	/* Everything these calls give out is one block. */
+	if (type != WTSTypeProcessInfoLevel0 && type != WTSTypeProcessInfoLevel1 && type != WTSTypeSessionInfoLevel1)
+		return fail(ERROR_INVALID_PARAMETER);
+	LocalFree(block);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI WTSFreeMemoryExA(WTS_TYPE_CLASS type, void *block, ULONG count) { return WTSFreeMemoryExW(type, block, count); }
+
+/* ---- sessions ---- */
+
+static const WCHAR *station(DWORD session) { return session ? L"Console" : L"Services"; }
+static WTS_CONNECTSTATE_CLASS state(DWORD session) { return session ? WTSActive : WTSDisconnected; }
+
+static BOOL list_sessions(HANDLE server, DWORD reserved, DWORD version, void **out, DWORD *count, BOOL wide)
+{
+	const DWORD sessions[] = {0, active()};
+	if (!out || !count)
+		return fail(ERROR_INVALID_PARAMETER);
+	*out = NULL;
+	*count = 0;
+	if (reserved || version != 1)
+		return fail(ERROR_INVALID_PARAMETER);
+	if (!here(server))
+		return FALSE;
+	WTS_SESSION_INFOW *const found = LocalAlloc(LMEM_ZEROINIT, ARRAYSIZE(sessions) * (sizeof *found + 16 * sizeof(WCHAR)));
+	if (!found)
+		return fail(ERROR_NOT_ENOUGH_MEMORY);
+	WCHAR *text = (WCHAR *)(found + ARRAYSIZE(sessions));
+	for (int at = 0; at < ARRAYSIZE(sessions); ++at, text += 16) {
+		found[at].SessionId = sessions[at];
+		found[at].State = state(sessions[at]);
+		found[at].pWinStationName = text;
+		if (wide)
+			lstrcpyW(text, station(sessions[at]));
+		else
+			narrow(station(sessions[at]), (char *)text, 16);
+	}
+	*out = found;
+	*count = ARRAYSIZE(sessions);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI WTSEnumerateSessionsW(HANDLE server, DWORD reserved, DWORD version, PWTS_SESSION_INFOW *out, DWORD *count)
+{
+	return list_sessions(server, reserved, version, (void **)out, count, TRUE);
+}
+
+EXPORT BOOL WINAPI WTSEnumerateSessionsA(HANDLE server, DWORD reserved, DWORD version, PWTS_SESSION_INFOA *out, DWORD *count)
+{
+	return list_sessions(server, reserved, version, (void **)out, count, FALSE);
+}
+
+/* The names of whom a session belongs to: nobody for the one of services. */
+static void whose(DWORD session, WCHAR *user, WCHAR *domain)
+{
+	DWORD user_room = UNLEN + 1, domain_room = MAX_COMPUTERNAME_LENGTH + 1;
+	*user = *domain = 0;
+	if (session) {
+		GetUserNameW(user, &user_room);
+		GetComputerNameW(domain, &domain_room);
+	}
+}
