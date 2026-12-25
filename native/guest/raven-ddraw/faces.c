@@ -467,3 +467,95 @@ static HRESULT WINAPI surface_change(face7 *self)
 }
 
 static BOOL managed(const surface *what) { return (what->about.ddsCaps.dwCaps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE)) != 0; }
+
+static HRESULT WINAPI surface_set_priority(face7 *self, DWORD priority)
+{
+	if (!managed(surface_of(self)) || surface_of(self)->root != surface_of(self))
+		return DDERR_INVALIDOBJECT;
+	surface_of(self)->priority = priority;
+	return DD_OK;
+}
+static HRESULT WINAPI surface_get_priority(face7 *self, DWORD *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	if (!managed(surface_of(self)) || surface_of(self)->root != surface_of(self))
+		return DDERR_INVALIDOBJECT;
+	*out = surface_of(self)->priority;
+	return DD_OK;
+}
+static HRESULT WINAPI surface_set_detail(face7 *self, DWORD level)
+{
+	if (!managed(surface_of(self)) || surface_of(self)->root != surface_of(self))
+		return DDERR_INVALIDOBJECT;
+	if (level >= max(surface_of(self)->about.dwMipMapCount, 1U))
+		return DDERR_INVALIDPARAMS;
+	surface_of(self)->lod = level;
+	return DD_OK;
+}
+static HRESULT WINAPI surface_get_detail(face7 *self, DWORD *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	if (!managed(surface_of(self)) || surface_of(self)->root != surface_of(self))
+		return DDERR_INVALIDOBJECT;
+	*out = surface_of(self)->lod;
+	return DD_OK;
+}
+
+/* Each version adds functions at the end of the one before. */
+static const IDirectDrawSurface7Vtbl surface_table = {surface_query, surface_reference, surface_release, surface_attach, surface_dirty, surface_blt, surface_batch, surface_fast, surface_detach, surface_each, surface_orders,
+	surface_flip, surface_attached, surface_blt_status, surface_caps, surface_get_clipper, surface_get_key, surface_get_dc, surface_flip_status, surface_position, surface_get_palette, surface_format, surface_describe,
+	surface_initialize, surface_lost, surface_lock, surface_release_dc, surface_restore, surface_set_clipper, surface_set_key, surface_move, surface_set_palette, surface_unlock, surface_overlay, surface_overlay_display,
+	surface_overlay_order, surface_owner, surface_page_lock, surface_page_unlock, surface_redescribe, surface_set_data, surface_get_data, surface_free_data, surface_unique, surface_change, surface_set_priority,
+	surface_get_priority, surface_set_detail, surface_get_detail};
+
+/* ---- the brightness of the screen ---- */
+
+static HRESULT WINAPI gamma_query(IDirectDrawGammaControl *self, REFIID iid, void **out)
+{
+	surface *const from = surface_of(self);
+	return surface_query((face7 *)&from->faces[FACE_7], iid, out);
+}
+static ULONG WINAPI gamma_reference(IDirectDrawGammaControl *self)
+{
+	ENTER;
+	const LONG held = ++((face *)self)->held;
+	LEAVE;
+	return held;
+}
+static ULONG WINAPI gamma_release(IDirectDrawGammaControl *self) { return surface_release((face7 *)self); }
+
+/* The screen's own curves belong to the desktop, which other programs share: a program's are kept and read back. */
+static HRESULT WINAPI gamma_get(IDirectDrawGammaControl *self, DWORD flags, DDGAMMARAMP *out)
+{
+	const surface *const from = surface_of(self);
+	if (!out || flags)
+		return DDERR_INVALIDPARAMS;
+	if (from->curves)
+		*out = *from->curves;
+	else
+		for (int at = 0; at < 256; ++at)
+			out->red[at] = out->green[at] = out->blue[at] = (WORD)(at * 0x101);
+	return DD_OK;
+}
+static HRESULT WINAPI gamma_set(IDirectDrawGammaControl *self, DWORD flags, DDGAMMARAMP *curves)
+{
+	surface *const to = surface_of(self);
+	if (!curves || flags & ~(DWORD)DDSGR_CALIBRATE)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	if (!to->curves && !(to->curves = grab(sizeof *to->curves)))
+		ANSWER(DDERR_OUTOFMEMORY);
+	*to->curves = *curves;
+	ANSWER(DD_OK);
+}
+
+static const IDirectDrawGammaControlVtbl gamma_table = {gamma_query, gamma_reference, gamma_release, gamma_get, gamma_set};
+
+void set_faces(surface *made)
+{
+	for (int version = 0; version < FACE_COUNT; ++version)
+		made->faces[version] = (face){&surface_table, made, 0, version};
+	made->gamma = (face){&gamma_table, made, 0, FACE_7};
+}
