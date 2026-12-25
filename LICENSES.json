@@ -1296,6 +1296,7 @@
         "native/guest/raven-small/clusapi.c",
         "native/guest/raven-small/cryptnet.c",
         "native/guest/raven-small/cryptsp.def",
+        "native/guest/raven-small/davclnt.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
