@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -15,10 +16,14 @@ namespace raven {
 // A paper a printer takes, by its DMPAPER number, in tenths of a millimetre.
 struct Paper {
 	int16_t number;
-	const char *name;
+	std::string name;
 	int32_t width, height;
 };
-std::span<const Paper> printer_papers();
+// The papers of every printer, and after them the forms programs added to the prefix.
+std::vector<Paper> printer_papers();
+// Where the added forms come from; their numbers begin at `first_own_paper`.
+constexpr int16_t first_own_paper = 257;
+void set_own_papers(std::function<std::vector<Paper>()> source);
 
 // What DEVMODE says of a print job, with the printer's own choice for all a program leaves out.
 struct PrinterSettings {
@@ -70,10 +75,14 @@ struct PrinterDevice {
 std::optional<Sandbox::Printer> find_printer(std::u16string_view name);
 // The printer behind a handle OpenPrinter gave.
 std::optional<Sandbox::Printer> opened_printer(uint64_t handle);
+// Whether a handle stands for the spooler itself, as OpenPrinter gives for no name.
+bool opened_server(uint64_t handle);
 // Hands a finished document to the printer's target, `copies` times; the number of the job, or 0 when it cannot be.
 uint32_t print_document(const Sandbox::Printer &printer, std::vector<uint8_t> document, int copies);
 
 class ApiRegistry;
+class NativeRegistry;
 void register_spooler_api(ApiRegistry &registry);
+void register_spooler_lists(ApiRegistry &registry, NativeRegistry &hive);
 
 }
