@@ -148,3 +148,88 @@ static void add_mask(address_texts *texts, const IP_ADAPTER_UNICAST_ADDRESS *add
 		wsprintfW(text, L"%u", length);
 	texts->list[texts->count++] = text;
 }
+
+static void put_settings(class_object *object, const IP_ADAPTER_ADDRESSES *one)
+{
+	address_texts *texts = wmi_alloc(4 * sizeof(*texts));
+	address_texts *addresses = texts, *masks = texts + 1, *gateways = texts + 2, *servers = texts + 3;
+	if (!texts)
+		return;
+	/* The addresses of four bytes come before the longer ones. */
+	for (int family = AF_INET; family; family = family == AF_INET ? AF_INET6 : 0)
+		for (const IP_ADAPTER_UNICAST_ADDRESS *at = one->FirstUnicastAddress; at; at = at->Next)
+			if (at->Address.lpSockaddr->sa_family == family && addresses->count == masks->count) {
+				add_address(addresses, &at->Address);
+				if (addresses->count > masks->count)
+					add_mask(masks, at);
+			}
+	for (const IP_ADAPTER_GATEWAY_ADDRESS_LH *at = one->FirstGatewayAddress; at; at = at->Next)
+		add_address(gateways, &at->Address);
+	for (const IP_ADAPTER_DNS_SERVER_ADDRESS *at = one->FirstDnsServerAddress; at; at = at->Next)
+		add_address(servers, &at->Address);
+	put_addresses(object, L"IPAddress", addresses);
+	put_addresses(object, L"IPSubnet", masks);
+	put_addresses(object, L"DefaultIPGateway", gateways);
+	put_addresses(object, L"DNSServerSearchOrder", servers);
+	put_number(object, L"IPEnabled", addresses->count != 0);
+	wmi_free(texts);
+}
+
+static void fill_settings(const class_schema *schema, instance_list *list)
+{
+	IP_ADAPTER_ADDRESSES *const all = list_adapters();
+	WCHAR computer[256];
+	DWORD size = ARRAYSIZE(computer);
+	ULONG index = 0;
+	if (!GetComputerNameExW(ComputerNameDnsHostname, computer, &size))
+		computer_name(computer, ARRAYSIZE(computer));
+	for (const IP_ADAPTER_ADDRESSES *one = all; one; one = one->Next) {
+		if (one->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
+			continue;
+		class_object *object = make_object(schema, TRUE);
+		if (!object)
+			break;
+		put_title(object, ++index, one);
+		put_identifier(object, L"SettingID", one);
+		put_hardware_address(object, one);
+		put_text(object, L"DNSHostName", computer);
+		put_text(object, L"DNSDomain", one->DnsSuffix);
+		put_text(object, L"ServiceName", one->IfType == IF_TYPE_IEEE80211 ? L"netwlan" : L"e1dexpress");
+		put_number(object, L"DHCPEnabled", (one->Flags & IP_ADAPTER_DHCP_ENABLED) != 0);
+		put_number(object, L"IPConnectionMetric", one->Ipv4Metric);
+		put_number(object, L"MTU", one->Mtu);
+		put_settings(object, one);
+		add_instance(list, object);
+	}
+	wmi_free(all);
+}
+
+static void put_address(class_object *object, const WCHAR *name, DWORD address)
+{
+	WCHAR text[INET_ADDRSTRLEN];
+	if (InetNtopW(AF_INET, &address, text, ARRAYSIZE(text)))
+		put_text(object, name, text);
+}
+
+static void fill_routes(const class_schema *schema, instance_list *list)
+{
+	ULONG size = 0;
+	GetIpForwardTable(NULL, &size, TRUE);
+	MIB_IPFORWARDTABLE *table = size ? wmi_alloc(size) : NULL;
+	if (table && GetIpForwardTable(table, &size, TRUE) == NO_ERROR)
+		for (DWORD i = 0; i < table->dwNumEntries; i++) {
+			const MIB_IPFORWARDROW *row = &table->table[i];
+			class_object *object = make_object(schema, TRUE);
+			if (!object)
+				break;
+			put_address(object, L"Destination", row->dwForwardDest);
+			put_address(object, L"Mask", row->dwForwardMask);
+			put_address(object, L"NextHop", row->dwForwardNextHop);
+			put_number(object, L"InterfaceIndex", row->dwForwardIfIndex);
+			put_number(object, L"Metric1", row->dwForwardMetric1);
+			put_number(object, L"Type", row->dwForwardType);
+			put_number(object, L"Protocol", row->dwForwardProto);
+			add_instance(list, object);
+		}
+	wmi_free(table);
+}
