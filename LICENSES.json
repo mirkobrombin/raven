@@ -1357,6 +1357,7 @@
         "native/guest/raven-dbghelp/walk.c",
         "native/guest/raven-ddraw/card.c",
         "native/guest/raven-ddraw/card.h",
+        "native/guest/raven-ddraw/clippers.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
