@@ -1605,6 +1605,7 @@
         "native/guest/raven-shell/association.c",
         "native/guest/raven-shell/association.h",
         "native/guest/raven-shell/categories.c",
+        "native/guest/raven-shell/changes.c",
         "native/guest/raven-shell/defaultprograms.c",
         "native/guest/raven-shell/desktopobjects.c",
         "native/guest/raven-shell/destinations.c",
