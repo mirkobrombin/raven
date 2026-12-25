@@ -494,3 +494,98 @@ static INT WINAPI font_draw_w(ID3DXFont *iface, ID3DXSprite *sprite, const WCHAR
 		}
 		work.sprite = self->sprite;
 		ID3DXSprite_Begin(work.sprite, D3DXSPRITE_ALPHABLEND | D3DXSPRITE_SORT_TEXTURE);
+	}
+	for (UINT index = 0; index < line_count; ++index) {
+		const LONG free_width = box.right - box.left - lines[index].width;
+		const LONG x = box.left + (format & DT_CENTER ? free_width / 2 : format & DT_RIGHT ? free_width : 0), y = box.top + (LONG)index * spacing;
+		if (!(format & DT_NOCLIP) && y >= box.bottom)
+			break;
+		run_of(&work, lines[index].text, lines[index].length, x, y, TRUE);
+	}
+	if (own)
+		ID3DXSprite_End(work.sprite);
+	FREE(lines);
+	return height;
+}
+
+static INT WINAPI font_draw_a(ID3DXFont *iface, ID3DXSprite *sprite, const char *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
+{
+	INT length;
+	if (!text || !count)
+		return 0;
+	WCHAR *const wide = counted_wide(text, count, &length);
+	const INT height = wide && length ? font_draw_w(iface, sprite, wide, length, rect, format, color) : 0;
+	FREE(wide);
+	return height;
+}
+
+static HRESULT WINAPI font_lost(ID3DXFont *iface)
+{
+	font *const self = (font *)iface;
+	if (self->pool == D3DPOOL_DEFAULT)
+		forget_glyphs(self);
+	return self->sprite ? ID3DXSprite_OnLostDevice(self->sprite) : D3D_OK;
+}
+
+static HRESULT WINAPI font_reset(ID3DXFont *iface)
+{
+	(void)iface;
+	return D3D_OK;
+}
+
+static ID3DXFontVtbl font_methods = {font_query, font_add, font_release, font_get_device, font_get_desc_a, font_get_desc_w, font_metrics_a,
+	font_metrics_w, font_get_context, font_glyph_data, font_preload_characters, font_preload_glyphs, font_preload_text_a, font_preload_text_w,
+	font_draw_a, font_draw_w, font_lost, font_reset};
+
+HRESULT WINAPI D3DXCreateFontIndirectW(IDirect3DDevice9 *device, const D3DXFONT_DESCW *desc, ID3DXFont **out)
+{
+	IDirect3DDevice9Ex *extended;
+	D3DCAPS9 caps;
+	if (!device || !desc || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	font *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DXFont_iface.lpVtbl = &font_methods;
+	self->references = 1;
+	self->device = device;
+	IDirect3DDevice9_AddRef(device);
+	self->desc = *desc;
+	self->desc.FaceName[LF_FACESIZE - 1] = 0;
+	self->context = CreateCompatibleDC(NULL);
+	self->font = CreateFontW(desc->Height, desc->Width, 0, 0, desc->Weight, desc->Italic, FALSE, FALSE, desc->CharSet, desc->OutputPrecision,
+		CLIP_DEFAULT_PRECIS, desc->Quality, desc->PitchAndFamily, self->desc.FaceName);
+	if (!self->context || !self->font) {
+		font_free(self);
+		return D3DXERR_INVALIDDATA;
+	}
+	SelectObject(self->context, self->font);
+	SetTextAlign(self->context, TA_TOP | TA_LEFT);
+	GetTextMetricsW(self->context, &self->metrics);
+	/* The device's extended form keeps no textures of its own. */
+	self->pool = D3DPOOL_MANAGED;
+	if (SUCCEEDED(IDirect3DDevice9_QueryInterface(device, &IID_IDirect3DDevice9Ex, (void **)&extended))) {
+		IDirect3DDevice9Ex_Release(extended);
+		self->pool = D3DPOOL_DEFAULT;
+		self->usage = D3DUSAGE_DYNAMIC;
+	}
+	self->format = D3DFMT_A8R8G8B8;
+	IDirect3DDevice9_GetDeviceCaps(device, &caps);
+	const UINT tall = (UINT)MAX(self->metrics.tmHeight, self->metrics.tmMaxCharWidth);
+	for (self->sheet_size = 256; self->sheet_size < tall * 8 && self->sheet_size < 4096; self->sheet_size *= 2) {
+	}
+	self->sheet_size = MIN(self->sheet_size, caps.MaxTextureWidth ? MIN(caps.MaxTextureWidth, caps.MaxTextureHeight) : self->sheet_size);
+	*out = &self->ID3DXFont_iface;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXCreateFontIndirectA(IDirect3DDevice9 *device, const D3DXFONT_DESCA *desc, ID3DXFont **out)
+{
+	D3DXFONT_DESCW wide;
+	if (!desc)
+		return D3DERR_INVALIDCALL;
+	memcpy(&wide, desc, FIELD_OFFSET(D3DXFONT_DESCA, FaceName));
+	MultiByteToWideChar(CP_ACP, 0, desc->FaceName, -1, wide.FaceName, LF_FACESIZE);
+	return D3DXCreateFontIndirectW(device, &wide, out);
+}
