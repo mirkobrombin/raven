@@ -419,3 +419,89 @@ static void share(const layer3_frame *about, const granule *right, int place, fl
 	out[0] = (place & 1 ? less : 1) * whole;
 	out[1] = (place & 1 ? 1 : less) * whole;
 }
+
+static void mix(float *left, float *right, int count, const float *shares)
+{
+	for (int at = 0; at < count; ++at) {
+		if (shares) {
+			right[at] = left[at] * shares[1];
+			left[at] *= shares[0];
+		} else {
+			const float middle = left[at], side = right[at];
+			left[at] = middle + side;
+			right[at] = middle - side;
+		}
+	}
+}
+static BOOL silent(const float *values, int count)
+{
+	for (int at = 0; at < count; ++at)
+		if (values[at])
+			return FALSE;
+	return TRUE;
+}
+
+static void join(const layer3_frame *about, granule *left, granule *right)
+{
+	const WORD *const bands = long_bands[about->rate_index];
+	const BYTE *const shorts = short_bands[about->rate_index];
+	float shares[2];
+	if (about->intensity) {
+		/* From the last band the right channel has a sound of its own in, the bands above are one sound for both. */
+		const int longs = long_count(about, right);
+		BOOL above[3] = {TRUE, TRUE, TRUE};
+		for (int band = 12; band >= short_start(right); --band)
+			for (int part = 2; part >= 0; --part) {
+				const int wide = shorts[band + 1] - shorts[band], at = shorts[band] * 3 + part * wide, of = min(band, 11), place = right->short_factors[of][part];
+				above[part] = above[part] && silent(right->values + at, wide);
+				if (above[part] && place != right->short_limits[of][part]) {
+					share(about, right, place, shares);
+					mix(left->values + at, right->values + at, wide, shares);
+				} else if (about->middle_side) {
+					mix(left->values + at, right->values + at, wide, NULL);
+				}
+			}
+		BOOL all = above[0] && above[1] && above[2];
+		for (int band = longs - 1; band >= 0; --band) {
+			const int wide = bands[band + 1] - bands[band], at = bands[band], of = min(band, 20), place = right->long_factors[of];
+			all = all && silent(right->values + at, wide);
+			if (all && place != right->long_limits[of]) {
+				share(about, right, place, shares);
+				mix(left->values + at, right->values + at, wide, shares);
+			} else if (about->middle_side) {
+				mix(left->values + at, right->values + at, wide, NULL);
+			}
+		}
+	} else if (about->middle_side) {
+		mix(left->values, right->values, max(left->used, right->used), NULL);
+	}
+	left->used = right->used = max(left->used, right->used);
+}
+
+/* ---- from the spectrum to sounds ---- */
+
+/* The values of the three short blocks side by side, instead of one block after the other. */
+static void reorder(const layer3_frame *about, granule *of)
+{
+	const BYTE *const shorts = short_bands[about->rate_index];
+	float turned[576];
+	for (int band = short_start(of); band < 13; ++band) {
+		const int start = shorts[band] * 3, wide = shorts[band + 1] - shorts[band];
+		for (int at = 0; at < wide; ++at)
+			for (int part = 0; part < 3; ++part)
+				turned[start + at * 3 + part] = of->values[start + part * wide + at];
+		memcpy(of->values + start, turned + start, wide * 3 * sizeof *turned);
+	}
+}
+
+static void smooth(granule *of)
+{
+	const int bands = of->kind != 2 ? 32 : of->mixed ? 2 : 1;
+	for (int band = 1; band < bands; ++band)
+		for (int at = 0; at < 8; ++at) {
+			float *const upper = of->values + band * 18 + at, *const lower = of->values + band * 18 - 1 - at;
+			const float high = *upper, low = *lower;
+			*lower = low * made.straight[at] - high * made.slant[at];
+			*upper = high * made.straight[at] + low * made.slant[at];
+		}
+}
