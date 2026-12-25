@@ -88,3 +88,76 @@ static HRESULT WINAPI time_put_Value(date_time *self, BSTR text)
 	self->span = read.span;
 	return S_OK;
 }
+
+static HRESULT set_part(date_time *self, int part, LONG value)
+{
+	const LONG most = self->span && part == DAY ? 99999999 : parts[part].most, least = self->span && part == DAY ? 0 : parts[part].least;
+	if (value < least || value > most)
+		return tell(wbemErrValueOutOfRange);
+	self->values[part] = value;
+	self->told[part] = TRUE;
+	return S_OK;
+}
+
+#define PART(name, part) \
+	static HRESULT WINAPI time_get_##name(date_time *self, LONG *out) { return *out = self->values[part], S_OK; } \
+	static HRESULT WINAPI time_put_##name(date_time *self, LONG value) { return set_part(self, part, value); } \
+	static HRESULT WINAPI time_get_##name##Specified(date_time *self, VARIANT_BOOL *out) { return *out = self->told[part] ? VARIANT_TRUE : VARIANT_FALSE, S_OK; } \
+	static HRESULT WINAPI time_put_##name##Specified(date_time *self, VARIANT_BOOL on) { return self->told[part] = on != VARIANT_FALSE, S_OK; }
+
+PART(Year, YEAR)
+PART(Month, MONTH)
+PART(Day, DAY)
+PART(Hours, HOURS)
+PART(Minutes, MINUTES)
+PART(Seconds, SECONDS)
+PART(Microseconds, MICROSECONDS)
+PART(UTC, UTC)
+
+static HRESULT WINAPI time_get_IsInterval(date_time *self, VARIANT_BOOL *out) { return *out = self->span ? VARIANT_TRUE : VARIANT_FALSE, S_OK; }
+
+static HRESULT WINAPI time_put_IsInterval(date_time *self, VARIANT_BOOL on)
+{
+	self->span = on != VARIANT_FALSE;
+	if (!self->span && !self->values[DAY])
+		self->values[DAY] = 1;
+	return S_OK;
+}
+
+static const LONGLONG units = 10000000, minute_units = 600000000LL, day_units = 864000000000LL;
+
+/* The time as a file's, in the time of the world or of this place. */
+static HRESULT to_units(date_time *self, BOOL local, LONGLONG *out)
+{
+	SYSTEMTIME fields = {0};
+	FILETIME moment, there;
+	ULARGE_INTEGER value;
+	if (self->span) {
+		*out = self->values[DAY] * day_units + self->values[HOURS] * 60 * minute_units + self->values[MINUTES] * minute_units + self->values[SECONDS] * units +
+			self->values[MICROSECONDS] * 10;
+		return S_OK;
+	}
+	fields.wYear = (WORD)self->values[YEAR];
+	fields.wMonth = (WORD)self->values[MONTH];
+	fields.wDay = (WORD)self->values[DAY];
+	fields.wHour = (WORD)self->values[HOURS];
+	fields.wMinute = (WORD)self->values[MINUTES];
+	fields.wSecond = (WORD)self->values[SECONDS];
+	if (!SystemTimeToFileTime(&fields, &moment))
+		return tell(WBEM_E_FAILED);
+	value.LowPart = moment.dwLowDateTime;
+	value.HighPart = moment.dwHighDateTime;
+	value.QuadPart += (ULONGLONG)(self->values[MICROSECONDS] * 10LL - self->values[UTC] * minute_units);
+	if (local) {
+		SYSTEMTIME world, here;
+		moment.dwLowDateTime = value.LowPart;
+		moment.dwHighDateTime = value.HighPart;
+		/* By the rules of that day, not of today. */
+		if (!FileTimeToSystemTime(&moment, &world) || !SystemTimeToTzSpecificLocalTime(NULL, &world, &here) || !SystemTimeToFileTime(&here, &there))
+			return tell(WBEM_E_FAILED);
+		value.LowPart = there.dwLowDateTime;
+		value.HighPart = there.dwHighDateTime;
+	}
+	*out = (LONGLONG)value.QuadPart;
+	return S_OK;
+}
