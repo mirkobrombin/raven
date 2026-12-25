@@ -481,3 +481,45 @@ public:
 #undef WRITES
 	static size_t __cdecl _Getcat() { return locale::numeric; }
 	virtual ~num_put() {}
+
+protected:
+	void _Init(const _Locinfo &) {}
+	virtual OI do_put(OI to, ios_base &how, E fill, bool value) const
+	{
+		if (!(how.flags() & ios_base::boolalpha))
+			return do_put(to, how, fill, long(value));
+		const numpunct<E> &names = use_facet<numpunct<E>>(how.getloc());
+		const basic_string<E> name = value ? names.truename() : names.falsename();
+		size_t room = padding(how, name.size());
+		if ((how.flags() & ios_base::adjustfield) != ios_base::left) {
+			to = _Rep(to, fill, room);
+			room = 0;
+		}
+		to = _Put(to, name.c_str(), name.size());
+		how.width(0);
+		return _Rep(to, fill, room);
+	}
+	virtual OI do_put(OI to, ios_base &how, E fill, long value) const
+	{
+		char format[8], text[24];
+		const int count = _snprintf(text, sizeof text, _Ifmt(format, 'd', how.flags()), value);
+		return _Iput(to, how, fill, text, count);
+	}
+	virtual OI do_put(OI to, ios_base &how, E fill, unsigned long value) const
+	{
+		char format[8], text[24];
+		const int count = _snprintf(text, sizeof text, _Ifmt(format, 'u', how.flags()), value);
+		return _Iput(to, how, fill, text, count);
+	}
+#ifdef _WIN64
+	virtual OI do_put(OI to, ios_base &how, E fill, __int64 value) const { return longer(to, how, fill, value, 'd'); }
+	virtual OI do_put(OI to, ios_base &how, E fill, unsigned __int64 value) const { return longer(to, how, fill, value, 'u'); }
+#endif
+	virtual OI do_put(OI to, ios_base &how, E fill, double value) const { return real(to, how, fill, value, '\0'); }
+	virtual OI do_put(OI to, ios_base &how, E fill, long double value) const { return real(to, how, fill, value, 'L'); }
+	virtual OI do_put(OI to, ios_base &how, E fill, const void *value) const
+	{
+		char text[24];
+		const int count = _snprintf(text, sizeof text, "%p", value);
+		return _Iput(to, how, fill, text, count);
+	}
