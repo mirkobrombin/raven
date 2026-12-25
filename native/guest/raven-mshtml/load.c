@@ -266,3 +266,101 @@ void set_ready_state(document *page, int state)
 	fire_simple(&page->base.base, L"readystatechange");
 	notify_property(&page->base.base, DISPID_READYSTATE);
 }
+
+void clear_page(document *page, BOOL keep_scripts)
+{
+	if (page->ready == 4)
+		fire_simple(&page->view->base, L"unload");
+	page->closing = !keep_scripts;
+	close_fields(page);
+	if (!keep_scripts) {
+		close_timers(page->view);
+		drop_listeners(&page->view->base);
+		close_scripts(page);
+	}
+	node_release_tree(&page->base);
+	html_free(page->layout);
+	page->layout = NULL;
+	page->number_count = 0;
+	close_pictures(page);
+	release_memory(page->written.text);
+	ZeroMemory(&page->written, sizeof page->written);
+	release_memory(page->base_address);
+	page->base_address = NULL;
+	page->scroll_x = page->scroll_y = 0;
+	page->active = page->hovered = page->pressed = page->selected_from = page->writing = NULL;
+	page->unparsed = page->closing = FALSE;
+	page->stale = TRUE;
+}
+
+static void read_head(document *page)
+{
+	node *one;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (is_tag(one, L"base") && attribute_of(one, L"href") && !page->base_address) {
+			WCHAR *const whole = join_address(page, attribute_of(one, L"href"));
+			page->base_address = whole;
+		}
+}
+
+static void parse_page(document *page, const WCHAR *markup)
+{
+	parse_into(&page->base, NULL, markup, TRUE);
+	read_head(page);
+}
+
+void finish_loading(document *page)
+{
+	object_add(&page->base.base);
+	set_ready_state(page, 3);
+	run_scripts(page, &page->base);
+	page->loading = FALSE;
+	bind_scripts(page);
+	start_parts(page, &page->base);
+	ole_navigated(page);
+	set_ready_state(page, 4);
+	fire_simple(&page->view->base, L"load");
+	if (page->frame) {
+		fire_simple(&page->frame->base, L"load");
+		page_changed(page->outer);
+	}
+	ole_ready(page);
+	refresh_view(page);
+	object_drop(&page->base.base);
+}
+
+void load_text(document *page, const WCHAR *markup, const WCHAR *address)
+{
+	WCHAR *const own = copy_text(address);
+	object_add(&page->base.base);
+	clear_page(page, FALSE);
+	if (own) {
+		release_memory(page->address);
+		page->address = own;
+	}
+	page->loading = TRUE;
+	set_ready_state(page, 1);
+	parse_page(page, markup);
+	finish_loading(page);
+	/* A page is shown from the place its address names. */
+	if (page->address && StrChrW(page->address, '#')) {
+		node *const place = find_by_id(page, StrChrW(page->address, '#') + 1, TRUE);
+		if (place)
+			scroll_into_view(place, TRUE);
+	}
+	object_drop(&page->base.base);
+}
+
+void settle(document *page)
+{
+	WCHAR *text;
+	if (!page->unparsed)
+		return;
+	page->unparsed = FALSE;
+	node_release_tree(&page->base);
+	/* The text stays: more of it may come, and then the whole is read anew. */
+	if ((text = copy_text(page->written.text ? page->written.text : L"")))
+		parse_page(page, text);
+	release_memory(text);
+	page_changed(page);
+}
