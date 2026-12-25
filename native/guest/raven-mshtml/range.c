@@ -474,3 +474,95 @@ static HRESULT scroll_to(object *self, VARIANT *args, int count, VARIANT *out)
 	VariantClear(&parent);
 	return S_OK;
 }
+
+void drop_selection(document *page)
+{
+	object *const old = page->selection;
+	page->selection = NULL;
+	object_drop(old);
+}
+
+static void select_part(document *page, node *top, int start, int end)
+{
+	VARIANT made;
+	if (is_field(top)) {
+		set_focus(page, top);
+		if (top->control)
+			SendMessageW(top->control, EM_SETSEL, start, end);
+		return;
+	}
+	if (FAILED(give_part(&made, top, start, end)))
+		return;
+	drop_selection(page);
+	page->selection = object_from((IUnknown *)made.pdispVal);
+	fire_simple(&page->base.base, L"selectionchange");
+}
+
+static HRESULT select_range(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	select_part(of(self)->top->page, of(self)->top, of(self)->start, of(self)->end);
+	return S_OK;
+}
+
+static BOOL is_copy(const VARIANT *args, int count)
+{
+	const BSTR name = count ? text_of(args) : NULL;
+	const BOOL same = name && !lstrcmpiW(name, L"Copy");
+	SysFreeString(name);
+	return same;
+}
+
+static void copy_words(document *page, const WCHAR *text)
+{
+	const SIZE_T size = (lstrlenW(text) + 1) * sizeof(WCHAR);
+	const HGLOBAL kept = GlobalAlloc(GMEM_MOVEABLE, size);
+	if (!kept)
+		return;
+	CopyMemory(GlobalLock(kept), text, size);
+	GlobalUnlock(kept);
+	if (OpenClipboard(page->window)) {
+		EmptyClipboard();
+		if (SetClipboardData(CF_UNICODETEXT, kept)) {
+			CloseClipboard();
+			return;
+		}
+		CloseClipboard();
+	}
+	GlobalFree(kept);
+}
+
+static HRESULT can_command(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, is_copy(args, count)); }
+static HRESULT command_state(object *self, VARIANT *args, int count, VARIANT *out) { return give_flag(out, FALSE); }
+static HRESULT command_text(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L""); }
+
+static HRESULT do_command(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BOOL copies = is_copy(args, count);
+	if (copies) {
+		VARIANT text;
+		get_text(self, &text);
+		copy_words(of(self)->top->page, text.bstrVal);
+		VariantClear(&text);
+	}
+	return give_flag(out, copies);
+}
+
+static const member range_members[] = {
+	{L"text", get_text, put_text}, {L"htmlText", get_markup}, {L"pasteHTML", .call = paste_markup}, {L"parentElement", .call = get_parent},
+	{L"duplicate", .call = copy_range}, {L"inRange", .call = within}, {L"isEqual", .call = equals}, {L"scrollIntoView", .call = scroll_to},
+	{L"collapse", .call = collapse}, {L"expand", .call = expand}, {L"move", .call = move_both}, {L"moveStart", .call = move_start},
+	{L"moveEnd", .call = move_end}, {L"select", .call = select_range}, {L"moveToElementText", .call = move_to_element},
+	{L"setEndPoint", .call = set_end_point}, {L"compareEndPoints", .call = compare_end_points}, {L"findText", .call = find_text},
+	{L"moveToPoint", .call = move_to_point}, {L"getBookmark", .call = get_bookmark}, {L"moveToBookmark", .call = move_to_bookmark},
+	{L"queryCommandSupported", .call = can_command}, {L"queryCommandEnabled", .call = can_command}, {L"queryCommandState", .call = command_state},
+	{L"queryCommandIndeterm", .call = command_state}, {L"queryCommandText", .call = command_text}, {L"queryCommandValue", .call = command_state},
+	{L"execCommand", .call = do_command}, {0}};
+static const face *const range_faces[] = {&face_IHTMLTxtRange, NULL};
+static const member *const range_tables[] = {range_members, NULL};
+static class_info range_class = {range_faces, range_tables, destroy_range};
+
+static const range *range_of(const VARIANT *args, int count, int index)
+{
+	object *const found = index < count ? object_from((IUnknown *)dispatch_of(args + index)) : NULL;
+	return found && found->kind == &range_class ? (range *)found : NULL;
+}
