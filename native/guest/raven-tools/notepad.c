@@ -357,3 +357,92 @@ static BOOL find_next(BOOL speak)
 	}
 	return found;
 }
+
+static BOOL selection_is_sought(void)
+{
+	DWORD size, start = 0, end = 0;
+	WCHAR *const text = edited(&size);
+	SendMessageW(edit, EM_GETSEL, (WPARAM)&start, (LPARAM)&end);
+	const BOOL is = end - start == length(sought) && stands(text, size, start, end - start);
+	release(text);
+	return is;
+}
+
+static void ask_search(BOOL replace)
+{
+	if (search)
+		return;
+	search_about.lStructSize = sizeof search_about;
+	search_about.hwndOwner = window;
+	search_about.lpstrFindWhat = sought;
+	search_about.wFindWhatLen = sizeof sought;
+	search_about.lpstrReplaceWith = instead;
+	search_about.wReplaceWithLen = sizeof instead;
+	search_about.Flags = search_flags & (FR_DOWN | FR_MATCHCASE | FR_WHOLEWORD);
+	search = replace ? ReplaceTextW(&search_about) : FindTextW(&search_about);
+}
+
+static void on_search(const FINDREPLACEW *asked)
+{
+	if (asked->Flags & FR_DIALOGTERM) {
+		search = NULL;
+		return;
+	}
+	search_flags = asked->Flags;
+	if (asked->Flags & FR_REPLACEALL) {
+		search_flags |= FR_DOWN;
+		SendMessageW(edit, EM_SETSEL, 0, 0);
+		while (find_next(FALSE))
+			SendMessageW(edit, EM_REPLACESEL, TRUE, (LPARAM)instead);
+		SendMessageW(edit, EM_SETSEL, 0, 0);
+	} else {
+		if (asked->Flags & FR_REPLACE) {
+			search_flags |= FR_DOWN;
+			if (selection_is_sought())
+				SendMessageW(edit, EM_REPLACESEL, TRUE, (LPARAM)instead);
+		}
+		find_next(TRUE);
+	}
+}
+
+/* ---- the question for a line ---- */
+
+static INT_PTR CALLBACK line_proc(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == WM_INITDIALOG) {
+		SetDlgItemInt(dialog, LINE_ID, (UINT)SendMessageW(edit, EM_LINEFROMCHAR, (WPARAM)-1, 0) + 1, FALSE);
+		SendDlgItemMessageW(dialog, LINE_ID, EM_SETSEL, 0, -1);
+		SetFocus(GetDlgItem(dialog, LINE_ID));
+		return FALSE;
+	}
+	if (message == WM_COMMAND && LOWORD(wparam) == IDOK) {
+		const UINT line = GetDlgItemInt(dialog, LINE_ID, NULL, FALSE);
+		const int at = line ? (int)SendMessageW(edit, EM_LINEINDEX, line - 1, 0) : -1;
+		if (at < 0) {
+			MessageBoxW(dialog, L"The line number is beyond the total number of lines", L"Notepad - Goto Line", MB_OK);
+			return TRUE;
+		}
+		SendMessageW(edit, EM_SETSEL, (WPARAM)at, at);
+		SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+		EndDialog(dialog, 1);
+		return TRUE;
+	}
+	if (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)
+		return EndDialog(dialog, 0);
+	return FALSE;
+}
+
+static WORD *put_item(WORD *at, DWORD style, short x, short y, short width, short height, WORD id, WORD kind, const WCHAR *text)
+{
+	at = (WORD *)(((ULONG_PTR)at + 3) & ~(ULONG_PTR)3);
+	DLGITEMTEMPLATE *const item = (DLGITEMTEMPLATE *)at;
+	const DLGITEMTEMPLATE made = {style | WS_CHILD | WS_VISIBLE, 0, x, y, width, height, id};
+	*item = made;
+	at = (WORD *)(item + 1);
+	*at++ = 0xffff;
+	*at++ = kind;
+	while ((*at++ = *text++))
+		;
+	*at++ = 0;
+	return at;
+}
