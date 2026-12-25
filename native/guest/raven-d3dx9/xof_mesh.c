@@ -705,3 +705,69 @@ HRESULT WINAPI D3DXLoadMeshFromXof(ID3DXFileData *of, DWORD flags, IDirect3DDevi
 }
 
 /* ---- all the meshes of a file as one ---- */
+
+typedef struct {
+	loaded_mesh *list;
+	D3DXMATRIX *places;
+	UINT count, room;
+} mesh_set;
+
+static HRESULT collect(ID3DXFileData *of, const D3DXMATRIX *place, DWORD flags, IDirect3DDevice9 *device, UINT depth, mesh_set *to)
+{
+	D3DXMATRIX own = *place;
+	SIZE_T children = 0;
+	HRESULT result = D3D_OK;
+	GUID kind;
+	of->lpVtbl->GetType(of, &kind);
+	if (IsEqualGUID(&kind, &X_Mesh)) {
+		if (to->count == to->room) {
+			const UINT wanted = MAX(to->room * 2, 8);
+			loaded_mesh *const list = grow(to->list, wanted * sizeof *list);
+			if (list)
+				to->list = list;
+			D3DXMATRIX *const places = grow(to->places, wanted * sizeof *places);
+			if (places)
+				to->places = places;
+			if (!list || !places)
+				return E_OUTOFMEMORY;
+			to->room = wanted;
+		}
+		memcpy(&to->places[to->count], &own, sizeof own);
+		result = load_mesh_object(of, flags, device, FALSE, &to->list[to->count]);
+		/* A mesh without anything in it does not keep the others from the program. */
+		if (SUCCEEDED(result))
+			++to->count;
+		return result == D3DXERR_LOADEDMESHASNODATA ? D3D_OK : result;
+	}
+	if (!IsEqualGUID(&kind, &X_Frame) || depth > 200)
+		return D3D_OK;
+	of->lpVtbl->GetChildren(of, &children);
+	for (UINT pass = 0; pass < 2; ++pass)
+		for (SIZE_T index = 0; SUCCEEDED(result) && index < children; ++index) {
+			ID3DXFileData *child;
+			x_values values;
+			if (FAILED(of->lpVtbl->GetChild(of, index, &child)))
+				continue;
+			child->lpVtbl->GetType(child, &kind);
+			if (!pass && IsEqualGUID(&kind, &X_FrameTransformMatrix) && SUCCEEDED(open_values(child, &values))) {
+				const void *const from = take_block(&values, 1, sizeof own);
+				if (from) {
+					D3DXMATRIX step;
+					memcpy(&step, from, sizeof step);
+					D3DXMatrixMultiply(&own, &step, place);
+				}
+				close_values(&values);
+			} else if (pass) {
+				result = collect(child, &own, flags, device, depth + 1, to);
+			}
+			child->lpVtbl->Release(child);
+		}
+	return result;
+}
+
+/* The buffers of materials point into themselves: the copies move with the pointers. */
+static void *moved(void *pointer, const void *from, size_t size, BYTE *to)
+{
+	const size_t offset = (size_t)((const BYTE *)pointer - (const BYTE *)from);
+	return pointer && offset < size ? to + offset : NULL;
+}
