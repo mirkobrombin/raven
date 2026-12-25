@@ -444,3 +444,86 @@ static LRESULT WINAPI window_procedure(HWND window, UINT message, WPARAM first, 
 	}
 	return DefWindowProcW(window, message, first, second);
 }
+
+static LRESULT WINAPI control_procedure(HWND window, UINT message, WPARAM first, LPARAM second)
+{
+	if (message == WM_FILM) {
+		const request *const wanted = (const request *)second;
+		return (LRESULT)film_command((film *)first, wanted->message, wanted->flags, wanted->params);
+	}
+	if (message == WM_CLOSE) {
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcW(window, message, first, second);
+}
+
+typedef struct {
+	film *self;
+	HWND parent;
+	DWORD style;
+	MCIERROR result;
+} opening;
+
+static MCIERROR make_windows(film *self, HWND parent, DWORD style)
+{
+	const HINSTANCE module = module_of();
+	WNDCLASSW control = {.lpfnWndProc = control_procedure, .hInstance = module, .lpszClassName = control_name};
+	WNDCLASSW window = {.lpfnWndProc = window_procedure, .hInstance = module, .lpszClassName = window_name, .hbrBackground = GetStockObject(BLACK_BRUSH),
+		.hCursor = LoadCursorW(NULL, (const WCHAR *)IDC_ARROW), .style = CS_DBLCLKS};
+	RECT place = {0, 0, self->size.cx, self->size.cy}, client;
+	const WCHAR *title = L"ActiveMovie Window";
+	RegisterClassW(&control);
+	RegisterClassW(&window);
+	if (!(self->control = CreateWindowExW(0, control_name, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, module, NULL)))
+		return MCIERR_CREATEWINDOW;
+	if (IS_AVI) {
+		title = self->path;
+		for (const WCHAR *at = self->path; *at; ++at)
+			if (*at == L'\\' || *at == L'/')
+				title = at + 1;
+		AdjustWindowRect(&place, style & ~WS_VISIBLE, FALSE);
+		self->own = CreateWindowExW(0, window_name, title, style & ~WS_VISIBLE, 0, 0, place.right - place.left, place.bottom - place.top, parent, NULL, module, NULL);
+	} else {
+		/* Made as a window of its own first: a style that is given changes only what it looks like. */
+		AdjustWindowRect(&place, WS_OVERLAPPEDWINDOW, FALSE);
+		self->own = CreateWindowExW(0, window_name, title, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, place.right - place.left, place.bottom - place.top, NULL, NULL,
+			module, NULL);
+		if (self->own && style != WS_OVERLAPPEDWINDOW)
+			SetWindowLongW(self->own, GWL_STYLE, (LONG)(style & ~WS_VISIBLE));
+		if (self->own && parent) {
+			if (style & WS_CHILD)
+				SetParent(self->own, parent);
+			else
+				SetWindowLongPtrW(self->own, GWLP_HWNDPARENT, (LONG_PTR)parent);
+			SetWindowPos(self->own, NULL, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+		}
+	}
+	if (!self->own)
+		return MCIERR_CREATEWINDOW;
+	self->shown = self->own;
+	SetRect(&self->source, 0, 0, self->size.cx, self->size.cy);
+	SetRect(&self->target, 0, 0, self->size.cx, self->size.cy);
+	if (IS_AVI && GetClientRect(self->own, &client))
+		self->target = client;
+	SetWindowLongPtrW(self->own, GWLP_USERDATA, (LONG_PTR)self);
+	film_place(self);
+	return 0;
+}
+
+/* ---- the thread ---- */
+
+static void take_events(film *self)
+{
+	LONG_PTR first, second;
+	LONG event;
+	while (self->events && IMediaEventEx_GetEvent(self->events, &event, &first, &second, 0) == S_OK) {
+		IMediaEventEx_FreeEventParams(self->events, event, first, second);
+		if (self->mode != MCI_MODE_PLAY || self->reverse || (event != EC_COMPLETE && event != EC_ERRORABORT))
+			continue;
+		if (event == EC_COMPLETE && self->repeats)
+			run(self, self->from);
+		else
+			finish(self, event == EC_COMPLETE ? MCI_NOTIFY_SUCCESSFUL : MCI_NOTIFY_FAILURE);
+	}
+}
