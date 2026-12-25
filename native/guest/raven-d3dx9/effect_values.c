@@ -89,3 +89,98 @@ static HRESULT WINAPI base_query(ID3DXBaseEffect *iface, REFIID riid, void **out
 	base_add(iface);
 	return S_OK;
 }
+
+static ULONG WINAPI base_release(ID3DXBaseEffect *iface)
+{
+	const ULONG left = InterlockedDecrement(&SELF(iface)->references);
+	if (!left)
+		base_free(SELF(iface));
+	return left;
+}
+
+static HRESULT WINAPI base_desc(ID3DXBaseEffect *iface, D3DXEFFECT_DESC *out)
+{
+	const effect *const self = SELF(iface);
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	out->Creator = "D3DX Effect Compiler";
+	out->Functions = 0;
+	out->Parameters = self->parameter_count;
+	out->Techniques = self->technique_count;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI base_parameter_desc(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXPARAMETER_DESC *out)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own || !out)
+		return D3DERR_INVALIDCALL;
+	out->Name = own->name;
+	out->Semantic = own->semantic;
+	out->Class = own->class;
+	out->Type = own->type;
+	out->Rows = own->rows;
+	out->Columns = own->columns;
+	out->Elements = own->elements;
+	out->Annotations = own->annotation_count;
+	out->StructMembers = own->members;
+	out->Flags = own->flags;
+	out->Bytes = own->bytes;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI base_technique_desc(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXTECHNIQUE_DESC *out)
+{
+	const effect *const self = SELF(iface);
+	const effect_technique *const own = handle ? find_technique(self, handle) : self->techniques;
+	if (!own || !out)
+		return D3DERR_INVALIDCALL;
+	out->Name = own->name;
+	out->Passes = own->pass_count;
+	out->Annotations = own->annotation_count;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI base_pass_desc(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXPASS_DESC *out)
+{
+	const effect *const self = SELF(iface);
+	const effect_pass *const own = find_pass(self, handle);
+	if (!own || !out)
+		return D3DERR_INVALIDCALL;
+	out->Name = own->name;
+	out->Annotations = own->annotation_count;
+	out->pVertexShaderFunction = pass_shader(self, own, D3DXPT_VERTEXSHADER);
+	out->pPixelShaderFunction = pass_shader(self, own, D3DXPT_PIXELSHADER);
+	return D3D_OK;
+}
+
+/* A compiled effect holds no functions but those its passes use, which have no names. */
+static HRESULT WINAPI base_function_desc(ID3DXBaseEffect *iface, D3DXHANDLE handle, D3DXFUNCTION_DESC *out)
+{
+	(void)iface;
+	(void)handle;
+	(void)out;
+	return D3DERR_INVALIDCALL;
+}
+
+static D3DXHANDLE WINAPI base_function(ID3DXBaseEffect *iface, UINT index)
+{
+	(void)iface;
+	(void)index;
+	return NULL;
+}
+
+static D3DXHANDLE WINAPI base_function_by_name(ID3DXBaseEffect *iface, const char *name)
+{
+	/* The compiler takes the name of a function for the function. */
+	return SELF(iface)->text ? name : NULL;
+}
+
+static D3DXHANDLE WINAPI base_parameter(ID3DXBaseEffect *iface, D3DXHANDLE handle, UINT index)
+{
+	const effect *const self = SELF(iface);
+	const parameter *const parent = find_parameter(self, handle);
+	if (!handle)
+		return index < self->parameter_count ? HANDLE(&self->parameters[index]) : NULL;
+	return parent && !parent->elements && index < parent->members ? HANDLE(&parent->children[index]) : NULL;
+}
