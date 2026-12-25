@@ -365,3 +365,96 @@ typedef struct live_sound {
 	float loudness;
 	live_track tracks[];
 } live_sound;
+
+struct xact_cue {
+	xact_cue_face face;
+	xact_sound_bank *bank;
+	xact_cue *next;
+	WORD index;
+	cue_data *data;
+	/* What it plays, and what an interactive one goes on with for a while. Both stay until the program lets go of the cue, or has the engine do its work. */
+	live_sound *sound, *leaving;
+	/* The choice an interactive one has made last. */
+	WORD chosen;
+	DWORD state;
+	BOOL unowned, counted;
+	float *variables;
+	/* Milliseconds it has played, and when the last of them was counted. */
+	UINT32 elapsed, last;
+	UINT32 matrix_from, matrix_to;
+	float *matrix;
+	void *sends;
+};
+
+HRESULT make_cue(xact_sound_bank *bank, UINT32 index, UINT32 flags, LONG offset, xact_cue **out);
+HRESULT play_cue(xact_cue *self);
+void stop_cue(xact_cue *self, BOOL at_once);
+void pause_cue(xact_cue *self, BOOL pause);
+void destroy_cue(xact_cue *gone);
+void move_cue(xact_cue *self);
+/* Lets go of the sounds of a cue that nobody hears any more. */
+void clean_cue(xact_cue *self);
+
+/* ---- the engine ---- */
+
+typedef struct pending_notice {
+	struct pending_notice *next;
+	xact_notice notice;
+} pending_notice;
+typedef struct wanted_notice {
+	struct wanted_notice *next;
+	xact_wanted_notice wanted;
+} wanted_notice;
+
+struct xact_engine {
+	xact_engine_face face;
+	/* Whether it is of 2.0, of 2.0 to 2.4, and of any of the second version. */
+	BOOL is_oldest, is_first, is_second;
+	/* The one interface it has beside that of every object, or NULL for any of the third version. */
+	const GUID *iid;
+	LONG held;
+	CRITICAL_SECTION lock;
+	BOOL running;
+	settings settings;
+	void *managed;
+	xact_read_file read_file;
+	xact_read_result read_result;
+	xact_notice_callback callback;
+	engine *audio;
+	voice *mastering;
+	IXAudio2SubmixVoice *reverb;
+	BOOL own_mastering;
+	xact_sound_bank *sound_banks;
+	xact_wave_bank *wave_banks;
+	xact_wave *waves;
+	wanted_notice *wanted;
+	pending_notice *pending, **last_pending;
+	HANDLE thread, quit;
+	/* While the lists are gone through, what there is to tell waits. */
+	BOOL moving;
+	/* What the reverb was last set to. */
+	float reverb_values[22];
+	UINT32 random;
+};
+
+/* The calls of the first engines lack some of those of the last. */
+const void *calls_of_cue(BOOL second);
+const void *calls_of_sound_bank(BOOL first);
+const void *calls_of_wave_bank(BOOL first);
+extern const struct xact_wave_face_calls wave_calls;
+
+UINT32 now_in_ms(void);
+/* From zero up to one, which is left out. */
+float any_number(xact_engine *engine);
+/* A notice for the program: at once, from the call that caused it, or from the thread that moves the engine on. */
+void tell(xact_engine *engine, xact_notice *notice);
+void tell_later(xact_engine *engine, const xact_notice *notice);
+void tell_cue(xact_cue *cue, BYTE type, DWORD marker);
+void tell_wave(xact_wave *wave, BYTE type);
+/* The volume of a category in those above it. */
+float category_volume(const settings *from, UINT32 index);
+BOOL category_within(const settings *from, UINT32 index, UINT32 outer);
+
+HRESULT WINAPI raven_xact_class_object(REFCLSID clsid, REFIID iid, void **out);
+
+#endif
