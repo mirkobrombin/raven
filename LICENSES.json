@@ -1373,6 +1373,7 @@
         "native/guest/raven-ddraw/palettes.c",
         "native/guest/raven-ddraw/pixels.c",
         "native/guest/raven-ddraw/screen.c",
+        "native/guest/raven-ddraw/show.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
