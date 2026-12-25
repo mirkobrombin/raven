@@ -762,7 +762,7 @@ static LRESULT CALLBACK ax_window(HWND window, UINT message, WPARAM wparam, LPAR
 
 BOOL WINAPI AtlAxWinInit(void)
 {
-	static const WCHAR *const names[] = {L"AtlAxWin100", L"AtlAxWinLic100"};
+	static const WCHAR *const names[] = {ATL_WINDOW, ATL_WINDOW_LICENSED};
 	UINT index;
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	for (index = 0; index < ARRAYSIZE(names); index++)

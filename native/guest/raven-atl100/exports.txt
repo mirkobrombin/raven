@@ -13,11 +13,11 @@
  AtlComModuleUnregisterServer @22
  AtlUpdateRegistryFromResourceD @23
  AtlWaitWithMessageLoop @24
- AtlSetErrorInfo=atl_unavailable @25
+ AtlSetErrorInfo @25
  AtlCreateTargetDC @26
  AtlHiMetricToPixel @27
  AtlPixelToHiMetric @28
- AtlDevModeW2A=atl_unavailable @29
+ AtlDevModeW2A @29
  AtlComPtrAssign @30
  AtlComQIPtrAssign @31
  AtlInternalQueryInterface @32
@@ -32,8 +32,8 @@
  AtlAxWinInit @42
  AtlWinModuleAddCreateWndData @43
  AtlWinModuleExtractCreateWndData @44
- AtlWinModuleRegisterWndClassInfoW=atl_unavailable @45
- AtlWinModuleRegisterWndClassInfoA=atl_unavailable @46
+ AtlWinModuleRegisterWndClassInfoW @45
+ AtlWinModuleRegisterWndClassInfoA @46
  AtlAxGetControl @47
  AtlAxGetHost @48
  AtlRegisterClassCategoriesHelper @49
@@ -47,10 +47,10 @@
  AtlAxCreateControlLic @59
  AtlAxCreateControlLicEx @60
  AtlCreateRegistrar @61
- AtlWinModuleRegisterClassExW=atl_unavailable @62
- AtlWinModuleRegisterClassExA=atl_unavailable @63
+ AtlWinModuleRegisterClassExW @62
+ AtlWinModuleRegisterClassExA @63
  AtlCallTermFunc @64
  AtlWinModuleInit @65
- AtlWinModuleTerm=atl_unavailable @66
+ AtlWinModuleTerm @66
  AtlSetPerUserRegistration @67
  AtlGetPerUserRegistration @68
