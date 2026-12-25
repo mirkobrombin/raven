@@ -65,3 +65,52 @@ static int next_frame(const mpeg_state *state, DWORD at, BOOL last, layer3_frame
 		++at;
 	return at + HEAD <= state->held_size && at + out->size + !last <= state->held_size ? (int)at : -1;
 }
+
+static LRESULT mpeg_feed(conversion *self, acm_stream_header *about)
+{
+	mpeg_state *const state = self->state;
+	const int skip = self->packed.nSamplesPerSec / self->rate;
+	const BOOL last = (about->fdwConvert & ACM_STREAMCONVERTF_END) != 0;
+	const DWORD wide = self->bits / 8;
+	LRESULT status = MMSYSERR_NOERROR;
+	DWORD read = 0;
+	layer3_frame frame;
+	if (!hold(state, about->pbSrc, about->cbSrcLength))
+		return MMSYSERR_NOMEM;
+	about->cbSrcLengthUsed = about->cbSrcLength;
+	for (int at; !status && (at = next_frame(state, read, last, &frame)) >= 0;) {
+		const BOOL fold = frame.channels > self->channels;
+		const DWORD count = frame.count / skip * (fold ? 1 : frame.channels);
+		if (about->cbDstLength - about->cbDstLengthUsed < count * wide)
+			break;
+		layer3_decode(&state->reader, &frame, state->held + at, skip, state->sounds);
+		read = at + frame.size;
+		for (DWORD index = 0; index < count; ++index) {
+			const int value = fold ? (state->sounds[index * 2] + state->sounds[index * 2 + 1]) / 2 : state->sounds[index];
+			BYTE *const out = about->pbDst + about->cbDstLengthUsed;
+			if (wide == 2)
+				put_word(out, value);
+			else
+				*out = (BYTE)((value >> 8) + 128);
+			about->cbDstLengthUsed += wide;
+		}
+		/* A sound that is not what the format said ends here. */
+		if (frame.rate != self->packed.nSamplesPerSec || frame.channels != self->packed.nChannels)
+			status = ACMERR_NOTPOSSIBLE;
+	}
+	state->held_size -= read;
+	memmove(state->held, state->held + read, state->held_size);
+	return status;
+}
+
+/* "128 kBit/s, 44,100 Hz, Stereo" */
+static void mpeg_name(const WAVEFORMATEX *format, WCHAR *out)
+{
+	wsprintfW(out, L"%d kBit/s, %d,%03d Hz, %s", (int)(format->nAvgBytesPerSec / 125), (int)(format->nSamplesPerSec / 1000), (int)(format->nSamplesPerSec % 1000), format->nChannels == 1 ? L"Mono" : L"Stereo");
+}
+
+static const codec_tag tags[] = {{WAVE_FORMAT_MPEGLAYER3, sizeof(MPEGLAYER3WAVEFORMAT), L"MPEG Layer-3"}};
+static const DWORD rates[] = {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000};
+const codec this_codec = {.name = L"MPEG Layer-3 Codec ", .description = L"MPEG Layer-3 Codec (decode only)", .maker = 172, .product = 9, .version = 0x1090191,
+	.tags = tags, .tag_count = 1, .rates = rates, .rate_count = ARRAYSIZE(rates), .most_channels = 2, .eight_bits = TRUE, .right = mpeg_right, .frames = mpeg_frames, .packed_size = mpeg_size,
+	.state_size = sizeof(mpeg_state), .reset = mpeg_reset, .close = mpeg_close, .name_format = mpeg_name, .unpacks_to = mpeg_unpacks_to, .feed = mpeg_feed};
