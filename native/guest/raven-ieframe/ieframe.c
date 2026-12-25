@@ -183,27 +183,94 @@ static void fire_reached(browser *control, DISPID event)
 		fire_at(control, POINT_EVENTS, DISPID_NAVIGATECOMPLETE, &address, 1);
 }
 
-static void complete(browser *control)
+static void fire_moves(browser *control)
+{
+	const BOOL can[2] = {control->visited_at + 1 < control->visited_count, control->visited_at > 0};
+	const LONG commands[2] = {CSC_NAVIGATEFORWARD, CSC_NAVIGATEBACK};
+	for (int i = 0; i < 2; i++) {
+		VARIANT arguments[2];
+		V_VT(&arguments[0]) = VT_BOOL;
+		V_BOOL(&arguments[0]) = can[i] ? VARIANT_TRUE : VARIANT_FALSE;
+		V_VT(&arguments[1]) = VT_I4;
+		V_I4(&arguments[1]) = commands[i];
+		fire_both(control, DISPID_COMMANDSTATECHANGE, arguments, 2);
+	}
+}
+
+void set_title(browser *control, const WCHAR *title)
+{
+	BSTR copy = SysAllocString(title);
+	SysFreeString(control->title);
+	control->title = copy;
+	if (copy)
+		fire_text(control, DISPID_TITLECHANGE, copy);
+}
+
+void set_status(browser *control, const WCHAR *text)
+{
+	BSTR copy = SysAllocString(text ? text : L"");
+	if (!copy)
+		return;
+	SysFreeString(control->status_text);
+	control->status_text = copy;
+	fire_text(control, DISPID_STATUSTEXTCHANGE, copy);
+}
+
+void show_progress(browser *control, LONG at, LONG of)
+{
+	VARIANT arguments[2];
+	V_VT(&arguments[0]) = VT_I4;
+	V_I4(&arguments[0]) = of;
+	V_VT(&arguments[1]) = VT_I4;
+	V_I4(&arguments[1]) = at;
+	fire_both(control, DISPID_PROGRESSCHANGE, arguments, 2);
+}
+
+void announce(browser *control)
+{
+	if (!control->pending || control->announced)
+		return;
+	control->announced = TRUE;
+	fire_moves(control);
+	fire_reached(control, DISPID_NAVIGATECOMPLETE2);
+}
+
+void complete(browser *control)
 {
 	if (!control->pending)
 		return;
-	control->pending = FALSE;
-	fire_reached(control, DISPID_NAVIGATECOMPLETE2);
-	fire_reached(control, DISPID_DOCUMENTCOMPLETE);
+	IWebBrowser2_AddRef(&control->IWebBrowser2_iface);
+	announce(control);
+	/* A host may have gone on to another page from the event. */
+	if (control->pending && control->announced) {
+		control->pending = FALSE;
+		show_progress(control, -1, 0);
+		fire_both(control, DISPID_DOWNLOADCOMPLETE, NULL, 0);
+		property_changed(control, DISPID_READYSTATE);
+		if (!control->pending)
+			fire_reached(control, DISPID_DOCUMENTCOMPLETE);
+	}
+	IWebBrowser2_Release(&control->IWebBrowser2_iface);
 }
 
-/* BeforeNavigate2, whose sinks may cancel the navigation: TRUE when one did. */
-static BOOL fire_before(browser *control, BSTR address)
+static const VARIANT nothing;
+
+static const VARIANT *given(const VARIANT *value)
 {
-	VARIANT url, flags, frame, data, headers, arguments[7];
+	while (value && V_VT(value) == (VT_BYREF | VT_VARIANT))
+		value = V_VARIANTREF(value);
+	return value && V_VT(value) != VT_ERROR ? value : &nothing;
+}
+
+/* The navigation is about to begin, and the sinks may cancel it: TRUE when one did. */
+static BOOL fire_before(browser *control, BSTR address, const VARIANT *flags, const VARIANT *frame, const VARIANT *data, const VARIANT *headers)
+{
+	VARIANT url, number, values[3] = {*given(headers), *given(data), *given(frame)}, arguments[7];
 	VARIANT_BOOL cancel = VARIANT_FALSE;
 	V_VT(&url) = VT_BSTR;
 	V_BSTR(&url) = address;
-	V_VT(&flags) = VT_I4;
-	V_I4(&flags) = 0;
-	V_VT(&frame) = VT_EMPTY;
-	V_VT(&data) = VT_EMPTY;
-	V_VT(&headers) = VT_EMPTY;
+	V_VT(&number) = VT_I4;
+	V_I4(&number) = V_VT(given(flags)) == VT_I4 ? V_I4(given(flags)) : 0;
 	V_VT(&arguments[0]) = VT_BYREF | VT_BOOL;
 	V_BOOLREF(&arguments[0]) = &cancel;
 	VARIANT *by_reference[5] = {&headers, &data, &frame, &flags, &url};
