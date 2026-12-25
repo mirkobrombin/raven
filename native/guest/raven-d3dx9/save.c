@@ -175,3 +175,59 @@ static HRESULT save_floats(writer *out, const picture *from, D3DXIMAGE_FILEFORMA
 }
 
 IWICImagingFactory *image_codecs(void);
+
+static HRESULT save_coded(writer *out, const picture *from, D3DXIMAGE_FILEFORMAT kind)
+{
+	IWICImagingFactory *const factory = image_codecs();
+	const BOOL png = kind == D3DXIFF_PNG, alpha = png && has_alpha(from->format);
+	const BOOL deep = png && (from->format->bits[1] > 8 || from->format->kind == PIXEL_HALF || from->format->kind == PIXEL_FLOAT);
+	const D3DFORMAT format = deep ? D3DFMT_A16B16G16R16 : alpha ? D3DFMT_A8R8G8B8 : D3DFMT_R8G8B8;
+	const UINT pitch = row_bytes(format_of(format), from->width);
+	BYTE *const rows = factory ? brought_to(from, format, pitch, NULL) : NULL;
+	IWICBitmapEncoder *encoder = NULL;
+	IWICBitmapFrameEncode *frame = NULL;
+	IWICBitmap *bitmap = NULL;
+	IStream *stream = NULL;
+	if (!rows)
+		return E_FAIL;
+	WICPixelFormatGUID own = deep ? GUID_WICPixelFormat64bppRGBA : alpha ? GUID_WICPixelFormat32bppBGRA : GUID_WICPixelFormat24bppBGR;
+	const WICPixelFormatGUID wanted = own;
+	HRESULT result = CreateStreamOnHGlobal(NULL, TRUE, &stream);
+	if (SUCCEEDED(result))
+		result = IWICImagingFactory_CreateEncoder(factory, png ? &GUID_ContainerFormatPng : &GUID_ContainerFormatJpeg, NULL, &encoder);
+	if (SUCCEEDED(result))
+		result = IWICBitmapEncoder_Initialize(encoder, stream, WICBitmapEncoderNoCache);
+	if (SUCCEEDED(result))
+		result = IWICBitmapEncoder_CreateNewFrame(encoder, &frame, NULL);
+	if (SUCCEEDED(result))
+		result = IWICBitmapFrameEncode_Initialize(frame, NULL);
+	if (SUCCEEDED(result))
+		result = IWICBitmapFrameEncode_SetSize(frame, from->width, from->height);
+	if (SUCCEEDED(result))
+		result = IWICBitmapFrameEncode_SetPixelFormat(frame, &own);
+	if (SUCCEEDED(result))
+		result = IWICImagingFactory_CreateBitmapFromMemory(factory, from->width, from->height, &wanted, pitch, pitch * from->height, rows, &bitmap);
+	if (SUCCEEDED(result))
+		result = IWICBitmapFrameEncode_WriteSource(frame, (IWICBitmapSource *)bitmap, NULL);
+	if (SUCCEEDED(result))
+		result = IWICBitmapFrameEncode_Commit(frame);
+	if (SUCCEEDED(result))
+		result = IWICBitmapEncoder_Commit(encoder);
+	HGLOBAL memory;
+	STATSTG state;
+	if (SUCCEEDED(result) && SUCCEEDED(result = GetHGlobalFromStream(stream, &memory)) &&
+		SUCCEEDED(result = IStream_Stat(stream, &state, STATFLAG_NONAME))) {
+		put(out, GlobalLock(memory), (size_t)state.cbSize.QuadPart);
+		GlobalUnlock(memory);
+	}
+	if (bitmap)
+		IWICBitmap_Release(bitmap);
+	if (frame)
+		IWICBitmapFrameEncode_Release(frame);
+	if (encoder)
+		IWICBitmapEncoder_Release(encoder);
+	if (stream)
+		IStream_Release(stream);
+	FREE(rows);
+	return result;
+}
