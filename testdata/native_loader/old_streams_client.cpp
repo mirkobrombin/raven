@@ -658,3 +658,96 @@ static void show(const char *what, inner &stream)
 	note("%s: state %d flags %x width %d precision %d fill %d owned %d tie %d buffer %d count %d", what, stream.rdstate(), stream.flags(), stream.width(),
 		stream.precision(), stream.fill(), stream.delbuf(), stream.tie() != nullptr, stream.rdbuf() != nullptr, stream.gcount());
 }
+
+static void states()
+{
+	strstreambuf buffer, second;
+	inner stream;
+	show("new", stream);
+	stream.start(&buffer);
+	show("started", stream);
+	stream.start(nullptr);
+	show("stopped", stream);
+	stream.clear();
+	stream.take(&buffer);
+	show("taken", stream);
+	stream.flags(ios::hex | ios::left);
+	stream.width(3);
+	stream.precision(9);
+	stream.fill('x');
+	stream.tie(&cout);
+	stream.clear(ios::failbit);
+	show("set", stream);
+	inner other(&second);
+	show("other", other);
+	other.copy(stream);
+	show("copied", other);
+	other.take(stream);
+	show("took", other);
+	note("same %d", other.rdbuf() == stream.rdbuf());
+	stream.plain();
+	show("plain", stream);
+	note("setf %x %x", stream.setf(ios::showbase), stream.setf(ios::oct, ios::basefield));
+	note("unsetf %x %x", stream.unsetf(ios::showbase), stream.flags());
+	for (int state = 0; state < 8; ++state) {
+		stream.clear(state);
+		note("state %d: good %d eof %d fail %d bad %d not %d is %d", state, stream.good(), stream.eof(), stream.fail(), stream.bad(), !stream,
+			static_cast<void *>(stream) != nullptr);
+	}
+	stream.clear();
+	note("ipfx %d %d", stream.ipfx(1), stream.opfx());
+	stream.osfx();
+	stream.isfx();
+	stream.clear(ios::eofbit);
+	note("ipfx %d %d", stream.ipfx(1), stream.rdstate());
+	stream.clear(ios::eofbit);
+	note("opfx %d %d", stream.opfx(), stream.rdstate());
+	const int first = ios::xalloc();
+	note("xalloc %d", first);
+	stream.iword(first) = 55;
+	note("iword %d", other.iword(first));
+	for (int index = 0; index < 9; ++index)
+		note("xalloc %d", ios::xalloc());
+	for (int index = 0; index < 4; ++index)
+		note("bitalloc %x", ios::bitalloc());
+	stream.setlock();
+	stream.lock();
+	stream.unlock();
+	stream.lockbuf();
+	stream.unlockbuf();
+	stream.clrlock();
+	stream.clrlock();
+	stream.lock();
+	stream.unlock();
+	note("standard %x %x %x %x", cin.flags(), cout.flags(), cerr.flags(), clog.flags());
+	note("standard ties %d %d %d %d", cin.tie() == &cout, cout.tie() != nullptr, cerr.tie() == &cout, clog.tie() == &cout);
+	note("standard states %d %d %d %d owned %d %d", cin.rdstate(), cout.rdstate(), cerr.rdstate(), clog.rdstate(), cin.delbuf(), cout.delbuf());
+	{
+		ostrstream made;
+		Iostream_init zero(made, 0), some(made, 1), less(made, -1), plain;
+		note("init %x %d %d", made.flags(), made.tie() == &cout, made.delbuf());
+	}
+	{
+		ostrstream target, made;
+		ostream_withassign assigned(target.rdbuf()), copy(assigned);
+		assigned << 12;
+		assigned = made.rdbuf();
+		assigned << 34;
+		copy << 56;
+		wrote("target", target);
+		wrote("made", made);
+		istream_withassign from;
+		note("from %d %x", from.rdstate(), from.flags());
+		from = target.rdbuf();
+		note("from %d %x", from.rdstate(), from.flags());
+	}
+	const char *const words = "what went wrong";
+	const exception none, some(words), copy(some);
+	const logic_error logic(words);
+	note("errors [%s] [%s] [%s] [%s]", none.what(), some.what(), copy.what(), logic.what());
+	try {
+		throw logic_error(words);
+	} catch (const exception &error) {
+		note("caught %s", error.what());
+	}
+}
