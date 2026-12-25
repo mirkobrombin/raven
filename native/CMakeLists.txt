@@ -5409,6 +5409,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                                 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
                         endforeach()
                     endforeach()
+                    # Images drawn on one queue and presented on another. Code 45 means the device has one queue.
+                    foreach(threads serial parallel)
+                        string(TOUPPER ${threads} threads_setting)
+                        add_test(NAME native_vulkan_inprocess_split-present_${threads}_x64
+                            COMMAND raven --run-process --execution=native --timeout-ms=20000 ${VULKAN_FIXTURES}/hidden-present64.exe -- split)
+                        set_tests_properties(native_vulkan_inprocess_split-present_${threads}_x64 PROPERTIES TIMEOUT 30
+                            ENVIRONMENT "RAVEN_VULKAN_INPROCESS=1;RAVEN_${threads_setting}=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/inprocess-split-present-${threads}-prefix;${RAVEN_PRESENT_VALIDATION}"
+                            PASS_REGULAR_EXPRESSION "Vulkan in the program's process: [1-9][0-9]* commands.*Native entry returned 0 "
+                            FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                            SKIP_REGULAR_EXPRESSION "Native entry returned 45 ")
+                    endforeach()
                 endif()
                 if(TARGET vulkan_thunk32_generated)
                     find_program(RAVEN_DLLTOOL32 i686-w64-mingw32-dlltool)
