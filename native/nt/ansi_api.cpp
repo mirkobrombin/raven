@@ -11,8 +11,6 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t ansi_code_page = 1252, oem_code_page = 437;
-
 // SetFileApisToOEM switches the file functions of the process to the OEM code page, as console programs do; the rest stay in ANSI.
 std::atomic<bool> file_apis_oem{false};
 
@@ -26,7 +24,7 @@ bool file_function(std::string_view name)
 
 uint32_t code_page_of(bool file)
 {
-	return file && file_apis_oem.load(std::memory_order_relaxed) ? oem_code_page : ansi_code_page;
+	return file && file_apis_oem.load(std::memory_order_relaxed) ? system_oem_page() : system_ansi_page();
 }
 
 // How one ANSI API maps onto its wide twin: arguments that are zero-terminated input strings, an optional output buffer
@@ -87,9 +85,13 @@ const Adapter adapters[] = {
 	{"GetCurrentDirectoryA", {}, 1, 0},
 	{"SetCurrentDirectoryA", {0}},
 	{"GetFullPathNameA", {0}, 2, 1, 3},
+	{"GetFullPathNameTransactedA", {0}, 2, 1, 3},
 	{"GetTempPathA", {}, 1, 0},
 	{"GetTempPath2A", {}, 1, 0},
 	{"GetLongPathNameA", {0}, 1, 2},
+	{"GetLongPathNameTransactedA", {0}, 1, 2},
+	{"CreateSymbolicLinkTransactedA", {0, 1}},
+	{"CreateHardLinkTransactedA", {0, 1}},
 	{"GetShortPathNameA", {0}, 1, 2},
 	{"ExpandEnvironmentStringsA", {0}, 1, 2},
 	{"GetPrivateProfileStringA", {0, 1, 2, 5}, 3, 4, -1, -1, -1, 0, true},
@@ -112,6 +114,7 @@ const Adapter adapters[] = {
 	{"CreateEventA", {3}},
 	{"CreateEventExA", {1}},
 	{"CreateProcessA", {0, 1, 7}},
+	{"CreateMailslotA", {0}},
 	{"CreateNamedPipeA", {0}},
 	{"WaitNamedPipeA", {0}},
 	{"CreateSemaphoreA", {3}},
@@ -142,6 +145,8 @@ const Adapter adapters[] = {
 	{.name = "FindFirstVolumeA", .strings = {}, .buffer = 0, .capacity = 1, .result = Result::truth},
 	{.name = "FindNextVolumeA", .strings = {}, .buffer = 1, .capacity = 2, .result = Result::truth},
 	{.name = "GetVolumeNameForVolumeMountPointA", .strings = {0}, .buffer = 1, .capacity = 2, .result = Result::truth},
+	{.name = "FindFirstVolumeMountPointA", .strings = {0}, .buffer = 1, .capacity = 2, .result = Result::truth},
+	{.name = "FindNextVolumeMountPointA", .strings = {}, .buffer = 1, .capacity = 2, .result = Result::truth},
 	{.name = "GetVolumePathNameA", .strings = {0}, .buffer = 1, .capacity = 2, .result = Result::truth},
 	{"CreateBoundaryDescriptorA", {0}},
 	{"CreatePrivateNamespaceA", {2}},
@@ -164,6 +169,8 @@ const Adapter adapters[] = {
 	{"InsertMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
 	{"ModifyMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
 	{"GetCalendarInfoA", {}, 3, 4},
+	{"SetCalendarInfoA", {3}, -1, -1, -1, -1, 2, 0x20000000},
+	{"SetLocaleInfoA", {2}},
 	{"AddFontResourceExA", {0}},
 	{"RemoveFontResourceExA", {0}},
 	{"ConvertStringSidToSidA", {0}},
@@ -188,7 +195,6 @@ const Adapter adapters[] = {
 	{"SHCreateDirectoryExA", {1}},
 	{.name = "SHGetPathFromIDListA", .strings = {}, .buffer = 1, .result = Result::truth},
 	{.name = "SHGetFolderPathAndSubDirA", .strings = {4}, .buffer = 5, .result = Result::status},
-	{.name = "AssocQueryStringA", .strings = {2, 3}, .buffer = 4, .capacity = 5, .result = Result::status, .counted = true},
 	{"PathIsUNCServerA", {0}},
 	{"PathIsUNCServerShareA", {0}},
 	{"PathIsContentTypeA", {0, 1}},
@@ -499,7 +505,7 @@ void register_legacy_file_api(ApiRegistry &registry)
 	registry.add("LZOpenFileW", 3, [=](ApiCall &call) {
 		Scratch scratch(call.process);
 		const auto name = scratch.block(261);
-		call.put_narrow(name, to_ansi(call.wide(call[0], 260), ansi_code_page), 260);
+		call.put_narrow(name, to_ansi(call.wide(call[0], 260), system_ansi_page()), 260);
 		lz_open(call, name);
 	});
 	registry.add("LZInit", 1, [](ApiCall &call) { call.ret(call[0]); });
