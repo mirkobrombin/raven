@@ -1,4 +1,5 @@
 #include "providers.h"
+#include "absent_imports.h"
 #include "desktop_lock.h"
 #include "handle_channel.h"
 #include "object_api.h"
@@ -505,6 +506,22 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		{"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true},
 		{"ntdll.dll", "raven-ntdll.dll", "raven-ntdll.", true}, {"kernel32.dll", "raven-ntdll.dll", "raven-ntdll."},
 		{"kernelbase.dll", "raven-ntdll.dll", "raven-ntdll."}, {"advapi32.dll", "raven-ntdll.dll", "raven-ntdll."}};
+	// Whether anything knows a name the graph imports from a library. The binder gives the import of any other a function that raises the
+	// exception Windows raises for one that is not there.
+	const auto is_known = [&](const std::string &library, const std::string &name) {
+		if (!runtime_answers(library) || name.starts_with("Ordinal") || registry_words(name) != UINT32_MAX || desktop_arguments().contains(name) ||
+			system_export_words(library, name) != UINT32_MAX)
+			return true;
+		return std::any_of(std::begin(rules), std::end(rules), [&](const Rule &rule) {
+			const auto component = library == rule.library ? modules.all().find(rule.component) : modules.all().end();
+			if (component == modules.all().end())
+				return false;
+			const auto &exports = component->second->exports;
+			return std::any_of(exports.begin(), exports.end(), [&](const auto &symbol) {
+				return std::find(symbol.names.begin(), symbol.names.end(), name) != symbol.names.end();
+			});
+		});
+	};
 	// A library's own list of names together with the ones the graph imports from it.
 	const auto with_imports = [&](const std::string &library, std::span<const std::string_view> own) {
 		std::vector<std::string_view> merged(own.begin(), own.end());
@@ -515,7 +532,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			merged.insert(merged.end(), std::begin(kernelbase_only), std::end(kernelbase_only));
 		if (const auto found = imported_names.find(library); found != imported_names.end())
 			for (const auto &name : found->second)
-				merged.push_back(name);
+				if (is_known(library, name))
+					merged.push_back(name);
 		// So does every name the guest component that serves it alone has, such as the helpers only the 32-bit ntdll exports.
 		for (const auto &rule : rules)
 			if (rule.names && library == rule.library)
@@ -906,6 +924,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	const size_t commit_limit=(std::getenv("RAVEN_COMMIT_LIMIT_MB") ? size_t(std::strtoull(std::getenv("RAVEN_COMMIT_LIMIT_MB"),nullptr,10)) : size_t(512))*1024*1024;
 	NativeMemory memory(process,environment,commit_limit);
 	register_images(memory, modules);
+	place_absent_imports(modules, process, memory);
 	// The windows and the Vulkan bridge outlive the threads, as a 64-bit program's do: a thread still inside a window or a driver call when
 	// the program ends is torn down before what it was using.
 	DesktopObjects desktop_objects;
@@ -943,6 +962,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		[&](uint64_t address, std::span<const uint64_t> arguments) { return call_guest(address, arguments); });
 	library_loader.set_tls(&static_tls);
 	library_loader.set_mapped([&memory](PEModule &module) { register_image(memory, module); });
+	library_loader.set_bound([&] { place_absent_imports(modules, process, memory); });
 	// The libraries that have started and not yet been told their process is done with them: only these hear about threads.
 	std::set<const PEModule *> started_modules;
 	library_loader.set_unmapped([&memory, &started_modules](PEModule &module) {
@@ -1595,14 +1615,16 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_performance_api(shared_api, kernel);
 	register_dns_api(shared_api, kernel);
 	register_network_accounts_api(shared_api, kernel);
+	register_directory_service_api(shared_api, kernel);
 	register_logon_api(shared_api, kernel);
 	register_absent_services_api(shared_api);
 	register_device_tree_api(shared_api);
 	register_computer_settings_api(shared_api, kernel);
-	register_image_directory_api(shared_api);
+	register_image_directory_api(shared_api, kernel);
 	register_shlwapi_settings_api(shared_api);
 	register_shlwapi_path_api(shared_api, kernel);
 	register_service_api(shared_api, kernel, registry);
+	register_httpapi(shared_api, kernel, registry);
 	register_shell_api(shared_api, kernel, registry);
 	register_shlwapi_api(shared_api, kernel);
 	register_platform_api(shared_api, kernel, registry);
@@ -1625,17 +1647,21 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_wininet_api(shared_api, kernel);
 #endif
 	register_host_api(shared_api, kernel);
+	register_opencl_api(shared_api, kernel);
 	register_network_api(shared_api, kernel);
 	register_endpoint_api(shared_api, kernel);
 	register_route_api(shared_api, kernel);
 	register_winsock_lookup_api(shared_api, kernel);
 	register_winsock_catalog_api(shared_api);
+	kernel.locale_settings = std::make_shared<LocaleSettings>(registry);
+	register_locale_api(shared_api, kernel);
 	register_locale_format_api(shared_api, kernel);
 	register_resource_list_api(shared_api, kernel);
 	register_kernel_calls_api(shared_api, kernel);
 	NativeObjectAPI::register_handles(shared_api, kernel.objects);
 	register_credential_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
+	register_mailslot_api(shared_api, kernel);
 	register_job_api(shared_api, kernel);
 	register_crypt32_api(shared_api, kernel, registry);
 	register_bcrypt_api(shared_api, kernel);
