@@ -193,3 +193,15 @@ static void refresher_end(thing *face)
 	refresher_DeleteAll((refresher *)face);
 	release_memory(((refresher *)face)->items);
 }
+
+static const thing_kind refresher_kind = KIND(SWbemRefresher, refresher_members, refresher_end, NULL, NULL);
+
+HRESULT refresher_create(IDispatch **out)
+{
+	refresher *const made = thing_new(sizeof *made, refresher_methods, &refresher_kind);
+	*out = (IDispatch *)made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->reconnect = TRUE;
+	return S_OK;
+}
