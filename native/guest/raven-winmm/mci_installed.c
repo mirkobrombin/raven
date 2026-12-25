@@ -150,3 +150,39 @@ MCIERROR mci_installed_command(mci_device *device, UINT message, DWORD_PTR flags
 	--device->users;
 	return result;
 }
+
+/* The device is marked as closing, so that no new command finds it; those under way end as the driver closes. */
+void mci_installed_close(mci_device *device, DWORD_PTR flags, void *params)
+{
+	const HDRVR driver = device->installed;
+	LeaveCriticalSection(&mci_lock);
+	SendDriverMessage(driver, MCI_CLOSE_DRIVER, (LPARAM)flags, (LPARAM)params);
+	EnterCriticalSection(&mci_lock);
+	for (int turn = 0; device->users && turn < 1000; ++turn) {
+		LeaveCriticalSection(&mci_lock);
+		Sleep(1);
+		EnterCriticalSection(&mci_lock);
+	}
+	LeaveCriticalSection(&mci_lock);
+	CloseDriver(driver, 0, 0);
+	EnterCriticalSection(&mci_lock);
+}
+
+static DWORD WINAPI close_later(void *parameter)
+{
+	const MCIDEVICEID id = (MCIDEVICEID)(DWORD_PTR)parameter;
+	MCI_STATUS_PARMS status = {0, 0, MCI_STATUS_MODE, 0};
+	do {
+		Sleep(50);
+		status.dwReturn = 0;
+	} while (!mci_command(id, MCI_STATUS, MCI_STATUS_ITEM, &status) && status.dwReturn != MCI_MODE_STOP && status.dwReturn != MCI_MODE_NOT_READY);
+	mci_command(id, MCI_CLOSE, 0, NULL);
+	return 0;
+}
+
+void mci_close_when_done(MCIDEVICEID id)
+{
+	const HANDLE thread = CreateThread(NULL, 64 * 1024, close_later, (void *)(DWORD_PTR)id, 0, NULL);
+	if (thread)
+		CloseHandle(thread);
+}
