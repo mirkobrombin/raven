@@ -3315,8 +3315,101 @@ static HRESULT parse_filter(query_parser *parser, BOOL references, association_f
 		if (words[i].place && !*words[i].place)
 			*words[i].place = wmi_copy(parser->current.start, parser->current.length);
 	}
-	const WCHAR *selected_end = parser.current.start;
-	if (!token_is(&parser.current, L"FROM"))
+	return S_OK;
+}
+
+/* Of one association instance: which reference is the object asked about, and which leads elsewhere. */
+static void associate(const class_object *link, const class_object *object, const association_filter *filter, BOOL references, instance_list *out)
+{
+	LONG here = -1;
+	for (ULONG i = 0; i < link->schema->count; i++) {
+		object_path path = {0};
+		if (link->schema->properties[i].type != CIM_REFERENCE || V_VT(&link->values[i]) != VT_BSTR || (filter->role && !same_text(filter->role, link->schema->properties[i].name)))
+			continue;
+		if (SUCCEEDED(parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL, V_BSTR(&link->values[i]))) && same_text(path.class_name, object->schema->name) && path_names(&path, object))
+			here = (LONG)i;
+		clear_path(&path);
+	}
+	if (here < 0)
+		return;
+	if (references) {
+		class_object *found = filter->definitions ? make_object(link->schema, FALSE) : (class_object *)link;
+		if (found == link)
+			IWbemClassObject_AddRef(&found->IWbemClassObject_iface);
+		add_instance(out, found);
+		return;
+	}
+	for (ULONG i = 0; i < link->schema->count; i++) {
+		class_object *found;
+		if ((LONG)i == here || link->schema->properties[i].type != CIM_REFERENCE || V_VT(&link->values[i]) != VT_BSTR ||
+			(filter->result_role && !same_text(filter->result_role, link->schema->properties[i].name)) ||
+			FAILED(object_by_path(link->schema->space, V_BSTR(&link->values[i]), &found)))
+			continue;
+		if (filter->result && find_schema(link->schema->space, filter->result, -1) != found->schema)
+			IWbemClassObject_Release(&found->IWbemClassObject_iface);
+		else
+			add_instance(out, found);
+	}
+}
+
+/* ASSOCIATORS OF {path} gives the objects tied to one, REFERENCES OF {path} the ties themselves. */
+static HRESULT run_association(const WCHAR *space, query_parser *parser, BOOL references, instance_list *out)
+{
+	association_filter filter = {0};
+	class_object *object = NULL;
+	const class_schema *schema;
+	ULONG position = 0;
+	HRESULT status = WBEM_E_INVALID_QUERY;
+	WCHAR *path = NULL;
+	next_token(parser);
+	const WCHAR *at = parser->at;
+	if (token_is(&parser->current, L"OF")) {
+		while (*at == ' ' || *at == '\t')
+			at++;
+		const WCHAR *end = *at == '{' ? StrChrW(at, '}') : NULL;
+		if (end) {
+			path = wmi_copy(at + 1, (int)(end - at - 1));
+			parser->at = end + 1;
+			next_token(parser);
+			status = parse_filter(parser, references, &filter);
+		}
+	}
+	if (status == S_OK)
+		status = object_by_path(space, path, &object);
+	while (status == S_OK && (schema = next_schema(space, &position))) {
+		instance_list links = {0};
+		ULONG ends = 0;
+		for (ULONG i = 0; i < schema->count; i++)
+			ends += schema->properties[i].type == CIM_REFERENCE;
+		if (ends < 2 || (filter.association && !same_text(filter.association, schema->name)))
+			continue;
+		list_instances(schema, &links);
+		for (ULONG i = 0; i < links.count; i++)
+			associate(links.objects[i], object, &filter, references, out);
+		clear_instances(&links);
+	}
+	if (object)
+		IWbemClassObject_Release(&object->IWbemClassObject_iface);
+	wmi_free(path);
+	wmi_free(filter.association);
+	wmi_free(filter.result);
+	wmi_free(filter.result_role);
+	wmi_free(filter.role);
+	return status;
+}
+
+/* SELECT, a list of properties, FROM and a class; the properties must be the class's. */
+static HRESULT parse_select(const WCHAR *space, query_parser *parser, const class_schema **out)
+{
+	next_token(parser);
+	const WCHAR *selected = parser->current.start;
+	while (parser->current.kind != token_end && !token_is(&parser->current, L"FROM")) {
+		if (parser->current.kind == token_bad)
+			return WBEM_E_INVALID_QUERY;
+		next_token(parser);
+	}
+	const WCHAR *selected_end = parser->current.start;
+	if (!token_is(&parser->current, L"FROM"))
 		return WBEM_E_INVALID_QUERY;
 	next_token(&parser);
 	if (parser.current.kind != token_name)
