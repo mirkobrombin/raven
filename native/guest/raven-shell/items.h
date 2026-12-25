@@ -9,7 +9,9 @@
 #define _SHELL32_
 #define _SHLWAPI_
 #define _OLE32_
+#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
+#endif
 #define CINTERFACE
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
