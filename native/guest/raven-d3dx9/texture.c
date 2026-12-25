@@ -539,3 +539,72 @@ static HRESULT filter_on_device(IDirect3DBaseTexture9 *texture, UINT face, UINT 
 			IDirect3DSurface9_Release(surfaces[index]);
 	return result;
 }
+
+HRESULT WINAPI D3DXFilterTexture(IDirect3DBaseTexture9 *texture, const PALETTEENTRY *palette, UINT level, DWORD filter)
+{
+	if (!texture)
+		return D3DERR_INVALIDCALL;
+	if (level == D3DX_DEFAULT)
+		level = 0;
+	const UINT levels = IDirect3DBaseTexture9_GetLevelCount(texture), faces = face_count(texture);
+	if (level >= levels)
+		return D3DERR_INVALIDCALL;
+	/* The bits of the filter for files with levels to leave out mean nothing here. */
+	const DWORD wanted = filter == D3DX_DEFAULT ? D3DX_DEFAULT : filter & ~((DWORD)D3DX_SKIP_DDS_MIP_LEVELS_MASK << D3DX_SKIP_DDS_MIP_LEVELS_SHIFT);
+	if (wanted != D3DX_DEFAULT && ((wanted & 0xff) < D3DX_FILTER_NONE || (wanted & 0xff) > D3DX_FILTER_BOX))
+		return D3DERR_INVALIDCALL;
+	for (UINT face = 0; face < faces; ++face)
+		for (UINT from = level; from + 1 < levels; ++from) {
+			opened source, target;
+			HRESULT result = open_level(texture, face, from, FALSE, &source);
+			if (FAILED(result)) {
+				result = filter_on_device(texture, face, from, wanted == D3DX_DEFAULT ? D3DX_FILTER_LINEAR : wanted);
+				if (FAILED(result))
+					return result;
+				continue;
+			}
+			const picture *const view = &source.view;
+			const BOOL halves = !(view->width & (view->width - 1)) && !(view->height & (view->height - 1)) && !(view->depth & (view->depth - 1));
+			source.view.palette = palette;
+			result = open_level(texture, face, from + 1, TRUE, &target);
+			if (SUCCEEDED(result))
+				result = fill(&target, view, palette, wanted != D3DX_DEFAULT ? wanted : halves ? D3DX_FILTER_BOX : D3DX_FILTER_TRIANGLE, 0);
+			close_opened(&source);
+			if (FAILED(result))
+				return result;
+		}
+	return D3D_OK;
+}
+
+/* Textures from files. */
+
+static D3DFORMAT with_alpha(D3DFORMAT format)
+{
+	switch (format) {
+	case D3DFMT_X8R8G8B8:
+	case D3DFMT_R8G8B8:
+		return D3DFMT_A8R8G8B8;
+	case D3DFMT_X8B8G8R8:
+		return D3DFMT_A8B8G8R8;
+	case D3DFMT_X1R5G5B5:
+	case D3DFMT_R5G6B5:
+		return D3DFMT_A1R5G5B5;
+	case D3DFMT_X4R4G4B4:
+		return D3DFMT_A4R4G4B4;
+	case D3DFMT_R3G3B2:
+		return D3DFMT_A8R3G3B2;
+	case D3DFMT_L8:
+		return D3DFMT_A8L8;
+	case D3DFMT_L16:
+		return D3DFMT_A16B16G16R16;
+	default:
+		return format;
+	}
+}
+
+static UINT size_from(UINT asked, UINT own)
+{
+	if (!asked || asked == D3DX_DEFAULT)
+		return power_above(own);
+	return asked == D3DX_DEFAULT_NONPOW2 || asked == D3DX_FROM_FILE ? own : asked;
+}
