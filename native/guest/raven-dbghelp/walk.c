@@ -312,3 +312,33 @@ static BOOL CALLBACK read_older(HANDLE process, DWORD64 address, PVOID out, DWOR
 	const older *by = TlsGetValue(older_slot);
 	return by->read(process, (DWORD)address, out, size, done);
 }
+
+API(BOOL) StackWalk(DWORD machine, HANDLE process, HANDLE thread, LPSTACKFRAME frame, PVOID context, PREAD_PROCESS_MEMORY_ROUTINE read,
+	PFUNCTION_TABLE_ACCESS_ROUTINE table, PGET_MODULE_BASE_ROUTINE base, PTRANSLATE_ADDRESS_ROUTINE translate)
+{
+	older by = {read, table, base};
+	STACKFRAME64 wide = {.Far = frame->Far, .Virtual = frame->Virtual, .Reserved = {frame->Reserved[0]}};
+	set_address(&wide.AddrPC, frame->AddrPC.Offset);
+	set_address(&wide.AddrFrame, frame->AddrFrame.Offset);
+	set_address(&wide.AddrStack, frame->AddrStack.Offset);
+	lock_symbols();
+	if (older_slot == TLS_OUT_OF_INDEXES)
+		older_slot = TlsAlloc();
+	unlock_symbols();
+	TlsSetValue(older_slot, &by);
+	if (!StackWalk64(machine, process, thread, &wide, context, read ? read_older : NULL, NULL, NULL, NULL))
+		return FALSE;
+	const ADDRESS64 *from[] = {&wide.AddrPC, &wide.AddrReturn, &wide.AddrFrame, &wide.AddrStack};
+	ADDRESS *to[] = {&frame->AddrPC, &frame->AddrReturn, &frame->AddrFrame, &frame->AddrStack};
+	for (int i = 0; i < 4; ++i)
+		*to[i] = (ADDRESS){(DWORD)from[i]->Offset, 0, AddrModeFlat};
+	for (int i = 0; i < 4; ++i)
+		frame->Params[i] = (DWORD)wide.Params[i];
+	frame->FuncTableEntry = NULL;
+	frame->Far = wide.Far;
+	frame->Virtual = wide.Virtual;
+	frame->Reserved[0] = (DWORD)wide.Reserved[0];
+	return TRUE;
+}
+
+API(BOOL) SymGetUnwindInfo(HANDLE process, DWORD64 address, PVOID buffer, PULONG size) { return set_error(ERROR_NOT_SUPPORTED); }
