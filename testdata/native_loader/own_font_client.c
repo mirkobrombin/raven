@@ -1,0 +1,83 @@
+/* The fonts a program brings: one added from a file or from memory is what GDI measures and draws with by its name, listed only when it is
+ * added for everyone, and gone after as many removals. font.ttf beside the program is a fixed-pitch font, which gets a name nobody has. The
+ * exit code is the line of the first check that failed. */
+#include <windows.h>
+
+#define CHECK(condition) do { if (!(condition)) return __LINE__; } while (0)
+
+static const char old_name[] = "Liberation Mono", own_name[] = "Raven Owns Font";
+static const WCHAR own_wide[] = L"Raven Owns Font";
+static BYTE font[1 << 20];
+
+/* The name in the font's tables, in single bytes and in UTF-16 of the other byte order. */
+static void rename_font(BYTE *bytes, DWORD size)
+{
+	enum { LENGTH = sizeof old_name - 1 };
+	for (DWORD at = 0; at + LENGTH * 2 <= size; ++at) {
+		int narrow = 0, wide = 0;
+		while (narrow < LENGTH && bytes[at + narrow] == old_name[narrow])
+			++narrow;
+		while (wide < LENGTH && !bytes[at + wide * 2] && bytes[at + wide * 2 + 1] == old_name[wide])
+			++wide;
+		for (int index = 0; index < LENGTH; ++index)
+			if (narrow == LENGTH)
+				bytes[at + index] = own_name[index];
+			else if (wide == LENGTH)
+				bytes[at + index * 2 + 1] = own_name[index];
+	}
+}
+
+/* Whether the narrow and the wide letters of the font by that name are as wide. */
+static int is_fixed(HDC dc, int height, int weight, BOOL italic)
+{
+	const HFONT made = CreateFontW(height, 0, 0, 0, weight, italic, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, 0, 0, own_wide);
+	const HGDIOBJ before = SelectObject(dc, made);
+	SIZE narrow = {0}, wide = {0};
+	GetTextExtentPoint32W(dc, L"iiiiiiii", 8, &narrow);
+	GetTextExtentPoint32W(dc, L"WWWWWWWW", 8, &wide);
+	SelectObject(dc, before);
+	DeleteObject(made);
+	return narrow.cx == wide.cx && narrow.cx;
+}
+
+static int CALLBACK count_face(const LOGFONTW *logical, const TEXTMETRICW *metrics, DWORD kind, LPARAM context)
+{
+	(void)metrics, (void)kind;
+	if (!lstrcmpiW(logical->lfFaceName, own_wide))
+		++*(int *)context;
+	return 1;
+}
+
+static int listed(HDC dc)
+{
+	LOGFONTW every = {.lfCharSet = DEFAULT_CHARSET};
+	int count = 0;
+	EnumFontFamiliesExW(dc, &every, count_face, (LPARAM)&count, 0);
+	return count != 0;
+}
+
+/* How many of the pixels a letter covers. */
+static int ink(int weight)
+{
+	enum { SIDE = 64 };
+	BITMAPINFO info = {.bmiHeader = {sizeof info.bmiHeader, SIDE, -SIDE, 1, 32, BI_RGB}};
+	DWORD *pixels;
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+	const HGDIOBJ kept = SelectObject(dc, bitmap);
+	const HFONT made = CreateFontW(-48, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, 0, 0, own_wide);
+	const HGDIOBJ before = SelectObject(dc, made);
+	int count = 0;
+	SetTextColor(dc, RGB(255, 255, 255));
+	SetBkMode(dc, TRANSPARENT);
+	TextOutW(dc, 4, 4, L"H", 1);
+	GdiFlush();
+	for (int index = 0; index < SIDE * SIDE; ++index)
+		count += (pixels[index] & 0xff) > 128;
+	SelectObject(dc, before);
+	SelectObject(dc, kept);
+	DeleteObject(made);
+	DeleteObject(bitmap);
+	DeleteDC(dc);
+	return count;
+}
