@@ -153,3 +153,46 @@ static void ranges(ITfContext *context, TfEditCookie cookie)
 }
 
 static ITfComposition *composition;
+
+static void writes(ITfContext *context, TfEditCookie cookie)
+{
+	ITfInsertAtSelection *insert;
+	ITfRange *range = NULL, *after = NULL, *before = NULL;
+	TF_SELECTION selection = {0};
+	ULONG fetched = 99;
+	BOOL writing = 99;
+	HRESULT result = CALL(context, InWriteSession, client, &writing);
+	note(" | %x %d", result, writing);
+	result = CALL(context, GetSelection, cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+	note(" | %x %d %d", result, fetched, selection.style.ase);
+	extent("selected", selection.range);
+	CALL(context, GetEnd, cookie, &after);
+	CALL(context, GetStart, cookie, &before);
+	result = CALL(context, QueryInterface, &IID_ITfInsertAtSelection, (void **)&insert);
+	note(" | %x", result);
+	result = CALL(insert, InsertTextAtSelection, cookie, TF_IAS_QUERYONLY, L"new", 3, &range);
+	note(" | %x", result);
+	extent("place", range);
+	if (range)
+		CALL(range, Release);
+	range = NULL;
+	result = CALL(insert, InsertTextAtSelection, cookie, 0, L"new", 3, &range);
+	note(" | %x", result);
+	extent("inserted", range);
+	extent("selected", selection.range);
+	extent("end", after);
+	extent("start", before);
+	result = CALL(range, SetText, cookie, 0, L"longer", 6);
+	note(" | %x", result);
+	extent("written", range);
+	extent("end", after);
+	selection.range->lpVtbl->Release(selection.range);
+	selection.range = range;
+	selection.style = (TF_SELECTIONSTYLE){TF_AE_START, FALSE};
+	result = CALL(context, SetSelection, cookie, 1, &selection);
+	note(" | %x", result);
+	CALL(insert, Release);
+	CALL(range, Release);
+	CALL(after, Release);
+	CALL(before, Release);
+}
