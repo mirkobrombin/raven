@@ -93,3 +93,98 @@ BOOL WINAPI CallMsgFilter(MSG *message, int code) { return CallMsgFilterA(messag
 BOOL WINAPI IsDialogMessage(HWND dialog, MSG *message) { return IsDialogMessageA(dialog, message); }
 int WINAPI TranslateAccelerator(HWND window, HACCEL table, MSG *message) { return TranslateAcceleratorA(window, table, message); }
 UINT WINAPI RealGetWindowClass(HWND window, LPSTR text, UINT size) { return RealGetWindowClassA(window, text, size); }
+
+/* The module of a window of this program; another program's is not told, as Windows does not. */
+UINT WINAPI GetWindowModuleFileNameW(HWND window, LPWSTR text, UINT size)
+{
+	DWORD process = 0;
+	GetWindowThreadProcessId(window, &process);
+	if (process != GetCurrentProcessId())
+		return 0;
+	return GetModuleFileNameW((HMODULE)GetWindowLongPtrW(window, GWLP_HINSTANCE), text, size);
+}
+
+UINT WINAPI GetWindowModuleFileNameA(HWND window, LPSTR text, UINT size)
+{
+	DWORD process = 0;
+	GetWindowThreadProcessId(window, &process);
+	if (process != GetCurrentProcessId())
+		return 0;
+	return GetModuleFileNameA((HMODULE)GetWindowLongPtrW(window, GWLP_HINSTANCE), text, size);
+}
+
+UINT WINAPI GetWindowModuleFileName(HWND window, LPSTR text, UINT size) { return GetWindowModuleFileNameA(window, text, size); }
+
+/* There is no window that switches between tasks to ask about. */
+BOOL WINAPI GetAltTabInfoW(HWND window, int item, ALTTABINFO *about, LPWSTR text, UINT size)
+{
+	SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+	return FALSE;
+}
+
+BOOL WINAPI GetAltTabInfoA(HWND window, int item, ALTTABINFO *about, LPSTR text, UINT size)
+{
+	SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+	return FALSE;
+}
+
+BOOL WINAPI GetAltTabInfo(HWND window, int item, ALTTABINFO *about, LPSTR text, UINT size) { return GetAltTabInfoA(window, item, about, text, size); }
+
+/* Asks a window to close and, when it does not, ends its program if the caller insists. */
+BOOL WINAPI EndTask(HWND window, BOOL shut_down, BOOL force)
+{
+	DWORD_PTR answer;
+	DWORD id = 0;
+	if (!GetWindowThreadProcessId(window, &id)) {
+		SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+		return FALSE;
+	}
+	if (SendMessageTimeoutW(window, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 5000, &answer) && !IsWindow(window))
+		return TRUE;
+	if (!force)
+		return FALSE;
+	const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, id);
+	const BOOL ended = process && TerminateProcess(process, 0);
+	if (process)
+		CloseHandle(process);
+	return ended;
+}
+
+static HWND progman, taskman;
+HWND WINAPI GetProgmanWindow(VOID) { return progman; }
+HWND WINAPI GetTaskmanWindow(VOID) { return taskman; }
+HWND WINAPI SetProgmanWindow(HWND window) { return progman = window; }
+HWND WINAPI SetTaskmanWindow(HWND window) { return taskman = window; }
+
+BOOL WINAPI IsTopLevelWindow(HWND window) { return IsWindow(window) && GetAncestor(window, GA_PARENT) == GetDesktopWindow(); }
+int WINAPI GetWindowRgnEx(HWND window, HRGN region, UINT unused) { return GetWindowRgn(window, region); }
+
+/* The session and the input of the machine belong to the person at the host, not to a program. */
+BOOL WINAPI LockWorkStation(VOID)
+{
+	SetLastError(ERROR_ACCESS_DENIED);
+	return FALSE;
+}
+
+BOOL WINAPI BlockInput(BOOL block)
+{
+	SetLastError(ERROR_ACCESS_DENIED);
+	return FALSE;
+}
+
+BOOL WINAPI LockSetForegroundWindow(UINT code)
+{
+	if (code == LSFW_LOCK || code == LSFW_UNLOCK)
+		return TRUE;
+	SetLastError(ERROR_INVALID_PARAMETER);
+	return FALSE;
+}
+
+/* Physical points are those of the screen, which every window here measures in. */
+BOOL WINAPI GetPhysicalCursorPos(POINT *point) { return GetCursorPos(point); }
+BOOL WINAPI SetPhysicalCursorPos(int x, int y) { return SetCursorPos(x, y); }
+HWND WINAPI WindowFromPhysicalPoint(POINT point) { return WindowFromPoint(point); }
+BOOL WINAPI LogicalToPhysicalPoint(HWND window, POINT *point) { return point && IsWindow(window); }
+BOOL WINAPI PhysicalToLogicalPoint(HWND window, POINT *point) { return point && IsWindow(window); }
+BOOL WINAPI LogicalToPhysicalPointForPerMonitorDPI(HWND window, POINT *point) { return point && (!window || IsWindow(window)); }
+BOOL WINAPI PhysicalToLogicalPointForPerMonitorDPI(HWND window, POINT *point) { return point && (!window || IsWindow(window)); }
