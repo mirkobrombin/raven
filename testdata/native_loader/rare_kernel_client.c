@@ -80,3 +80,88 @@ static void environment(void)
 	note(" %u\n", GetEnvironmentVariableW(L"RAVEN_NEW", text, 64));
 	FreeEnvironmentStringsW(before);
 }
+
+static void memory(void)
+{
+	HANDLE (WINAPI *const numa)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCWSTR, DWORD) = call("CreateFileMappingNumaW");
+	LPVOID (WINAPI *const view)(HANDLE, DWORD, DWORD, DWORD, SIZE_T, LPVOID, DWORD) = call("MapViewOfFileExNuma");
+	UINT (WINAPI *const written)(DWORD, PVOID, SIZE_T, PVOID *, ULONG_PTR *, ULONG *) = call("GetWriteWatch");
+	UINT (WINAPI *const reset)(LPVOID, SIZE_T) = call("ResetWriteWatch");
+	BOOL (WINAPI *const read)(DWORD, LPCVOID, LPVOID, SIZE_T, SIZE_T *) = call("Toolhelp32ReadProcessMemory");
+	if (numa && view) {
+		const HANDLE mapping = numa(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, NULL, 0);
+		int *const at = view(mapping, FILE_MAP_WRITE, 0, 0, 0, NULL, 0);
+		note("mapping %d view %d", mapping != NULL, at != NULL);
+		*at = 5;
+		note(" %d\n", *at);
+		UnmapViewOfFile(at);
+		CloseHandle(mapping);
+	}
+	if (written && reset) {
+		char *const room = VirtualAlloc(NULL, 16384, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+		void *pages[8];
+		ULONG_PTR count = 8;
+		ULONG page = 0;
+		note("watched %d", room != NULL);
+		room[5000] = 1;
+		const UINT answer = written(0, room, 16384, pages, &count, &page);
+		BOOL found = FALSE;
+		for (ULONG_PTR index = 0; index < count; ++index)
+			found |= pages[index] == room + 4096;
+		note(" %u found %d page %u reset %u\n", answer, found, page, reset(room, 16384));
+		VirtualFree(room, 0, MEM_RELEASE);
+	}
+	if (read) {
+		static const int number = 77;
+		int copy = 0;
+		SIZE_T done = 0;
+		note("read %d", read(0, &number, &copy, sizeof copy, &done));
+		note(" %d %d", copy, (int)done);
+		copy = 0;
+		note(" by number %d", read(GetCurrentProcessId(), &number, &copy, sizeof copy, &done));
+		note(" %d\n", copy);
+	}
+}
+
+static void ports(void)
+{
+	BOOL (WINAPI *const usual)(LPCWSTR, LPCOMMCONFIG, LPDWORD) = call("GetDefaultCommConfigW");
+	BOOL (WINAPI *const get)(HANDLE, LPCOMMCONFIG, LPDWORD) = call("GetCommConfig");
+	COMMCONFIG config = {0};
+	DWORD size = sizeof config;
+	if (!usual || !get)
+		return;
+	SetLastError(0);
+	note("port of no handle %d", get(NULL, &config, &size));
+	note(" %u\n", GetLastError());
+}
+
+static void others(void)
+{
+	BOOL (WINAPI *const quota)(PDWORD, PDWORD) = call("GetSystemRegistryQuota");
+	BOOL (WINAPI *const idle)(PULONG, PULONG64) = call("QueryIdleProcessorCycleTime");
+	BOOL (WINAPI *const names)(LPCSTR, LPSTR, DWORD, PDWORD) = call("GetVolumePathNamesForVolumeNameA");
+	int (WINAPI *const length)(LPCSTR) = call("lstrlen");
+	DWORD allowed = 0, used = 0;
+	ULONG size = 0;
+	if (quota)
+		note("quota %d\n", quota(&allowed, &used));
+	if (idle) {
+		SYSTEM_INFO info;
+		GetSystemInfo(&info);
+		note("idle %d", idle(&size, NULL));
+		note(" %d\n", size == info.dwNumberOfProcessors * 8);
+	}
+	if (names) {
+		char volume[64] = "", paths[64] = "";
+		DWORD needed = 0;
+		GetVolumeNameForVolumeMountPointA("C:\\", volume, 64);
+		note("volume %d", names(volume, paths, 64, &needed));
+		note(" [%s] %u", paths, needed);
+		SetLastError(0);
+		note(" small %d", names(volume, paths, 2, &needed));
+		note(" %u\n", GetLastError());
+	}
+	if (length)
+		note("length %d\n", length("four"));
+}
