@@ -774,10 +774,55 @@ static LRESULT create(HWND window, const CREATESTRUCTW *create)
 
 static LRESULT CALLBACK mci_window(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
-	window_data *data = (window_data *)GetWindowLongPtrW(window, 0);
+	mci_view *const view = (mci_view *)GetWindowLongPtrW(window, 0);
+	if (message == WM_CREATE)
+		return create(window, (const CREATESTRUCTW *)lparam);
+	if (!view)
+		return DefWindowProcW(window, message, wparam, lparam);
 	switch (message)
 	{
-	case WM_CREATE:
+	case WM_NCDESTROY:
+		close_device(view);
+		if (view->pictures)
+			DeleteObject(view->pictures);
+		SetWindowLongPtrW(window, 0, 0);
+		vf_free(view);
+		break;
+	case WM_SIZE:
+		arrange(view);
+		tell(view, MCIWNDF_NOTIFYSIZE, MCIWNDM_NOTIFYSIZE, 0);
+		return 0;
+	case WM_TIMER:
+		look(view);
+		return 0;
+	case WM_PAINT:
+		paint(view);
+		return 0;
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_COMMAND:
+		carry_out(view, LOWORD(wparam));
+		return 0;
+	case WM_HSCROLL:
+		drag(view, LOWORD(wparam));
+		return 0;
+	case WM_LBUTTONDOWN:
+		SetFocus(window);
+		return 0;
+	case WM_RBUTTONDOWN:
+		if (!(styles_of(view) & MCIWNDF_NOMENU))
+			show_menu(view);
+		return 0;
+	case WM_KEYDOWN:
+		if (press(view, wparam))
+			return 0;
+		break;
+	case WM_DROPFILES:
+		drop(view, wparam);
+		return 0;
+	case MCIWNDM_OPENW: case MCIWNDM_NEWW: case MCIWNDM_SETTIMEFORMATW: case MCIWNDM_SENDSTRINGW:
+		return given(view, message, wparam, (const WCHAR *)lparam);
+	case MCIWNDM_OPENA: case MCIWNDM_NEWA: case MCIWNDM_SETTIMEFORMATA: case MCIWNDM_SENDSTRINGA:
 	{
 		const CREATESTRUCTW *create = (const CREATESTRUCTW *)lparam;
 		if (!(data = vf_alloc(sizeof(*data))))
