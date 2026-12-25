@@ -1206,6 +1206,7 @@
         "native/guest/raven-mshtml/guids.c",
         "native/guest/raven-mshtml/make_faces.py",
         "native/guest/raven-mshtml/mshtml.def",
+        "native/guest/raven-mshtml/object.c",
         "native/guest/raven-mshtml/page.h",
         "native/guest/raven-mshtml/values.c",
         "native/guest/raven-web/windows.web.http.h",
