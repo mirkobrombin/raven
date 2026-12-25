@@ -89,3 +89,76 @@ static BOOL is_day(const TASK_TRIGGER *of, INT64 begin, INT64 day)
 		return FALSE;
 	}
 }
+
+INT64 next_of(const TASK_TRIGGER *of, INT64 from)
+{
+	const INT64 begin = day_of(of->wBeginYear, of->wBeginMonth, of->wBeginDay), start = of->wStartHour * 60 + of->wStartMinute;
+	const INT64 end = of->rgFlags & TASK_TRIGGER_FLAG_HAS_END_DATE ? day_of(of->wEndYear, of->wEndMonth, of->wEndDay) : NO_TIME;
+	if (of->rgFlags & TASK_TRIGGER_FLAG_DISABLED || begin == NO_TIME)
+		return NO_TIME;
+	/* The times of a day may go on into the next ones. */
+	INT64 day = from / MINUTES_IN_DAY - of->MinutesDuration / MINUTES_IN_DAY - 1;
+	if (day < begin)
+		day = begin;
+	INT64 best = NO_TIME;
+	for (const INT64 last = day + MOST_DAYS; day < last && (end == NO_TIME || day <= end); ++day) {
+		INT64 time = day * MINUTES_IN_DAY + start;
+		if (best != NO_TIME && time >= best)
+			break;
+		if (!is_day(of, begin, day))
+			continue;
+		if (time < from && of->MinutesInterval) {
+			const INT64 steps = (from - time + of->MinutesInterval - 1) / of->MinutesInterval;
+			if (steps * of->MinutesInterval < of->MinutesDuration)
+				time += steps * of->MinutesInterval;
+		}
+		if (time >= from && (best == NO_TIME || time < best))
+			best = time;
+	}
+	return best;
+}
+
+/* ---- in words ---- */
+
+typedef struct words {
+	WCHAR text[1024];
+	UINT size;
+} words;
+
+static void say(words *to, const WCHAR *text)
+{
+	while (*text && to->size + 1 < ARRAYSIZE(to->text))
+		to->text[to->size++] = *text++;
+	to->text[to->size] = 0;
+}
+static void say_number(words *to, UINT number)
+{
+	WCHAR text[16];
+	wsprintfW(text, L"%u", number);
+	say(to, text);
+}
+
+/* The names whose bits are set, one after the other, from the one that has a bit. */
+static void say_names(words *to, UINT bits, UINT count, LCTYPE first, UINT bit)
+{
+	BOOL any = FALSE;
+	for (UINT at = 0; at < count; ++at) {
+		WCHAR name[80];
+		if (!(bits >> (at + bit) % count & 1))
+			continue;
+		if (any)
+			say(to, L", ");
+		GetLocaleInfoW(LOCALE_USER_DEFAULT, first + at, name, ARRAYSIZE(name));
+		say(to, name);
+		any = TRUE;
+	}
+}
+
+static void say_date(words *to, const WCHAR *before, WORD year, WORD month, WORD day)
+{
+	const SYSTEMTIME date = {.wYear = year, .wMonth = month, .wDay = day};
+	WCHAR text[80];
+	say(to, before);
+	if (GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &date, NULL, text, ARRAYSIZE(text)))
+		say(to, text);
+}
