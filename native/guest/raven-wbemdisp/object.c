@@ -282,3 +282,74 @@ static HRESULT WINAPI object_Refresh(object *self, LONG flags, IDispatch *values
 	self->real = made;
 	return S_OK;
 }
+
+HRESULT object_refresh(IDispatch *face) { return object_Refresh((object *)face, 0, NULL); }
+
+static HRESULT WINAPI object_get_SystemProperties(object *self, void *out) { return properties_new(self->real, self->of, TRUE, out); }
+/* The forms in XML are not made. */
+static HRESULT WINAPI object_GetText(object *self, LONG format, LONG flags, IDispatch *values, BSTR *out) { return *out = NULL, tell(WBEM_E_NOT_SUPPORTED); }
+static HRESULT WINAPI object_SetFromText(object *self, BSTR text, LONG format, LONG flags, IDispatch *values) { return tell(WBEM_E_NOT_SUPPORTED); }
+
+static const member object_members[] = {{L"Put_", 7, METHOD, "lu", 'u', 2, 1}, {L"PutAsync_", 8, METHOD, "uluu", 0, 3, 2}, {L"Delete_", 9, METHOD, "lu", 0, 2, 3},
+	{L"DeleteAsync_", 10, METHOD, "uluu", 0, 3, 4}, {L"Instances_", 11, METHOD, "lu", 'u', 2, 5}, {L"InstancesAsync_", 12, METHOD, "uluu", 0, 3, 6},
+	{L"Subclasses_", 13, METHOD, "lu", 'u', 2, 7}, {L"SubclassesAsync_", 14, METHOD, "uluu", 0, 3, 8}, {L"Associators_", 15, METHOD, "ssssbbsslu", 'u', 10, 9},
+	{L"AssociatorsAsync_", 16, METHOD, "ussssbbssluu", 0, 11, 10}, {L"References_", 17, METHOD, "ssbbslu", 'u', 7, 11},
+	{L"ReferencesAsync_", 18, METHOD, "ussbbsluu", 0, 8, 12}, {L"ExecMethod_", 19, METHOD, "sulu", 'u', 3, 13}, {L"ExecMethodAsync_", 20, METHOD, "usuluu", 0, 4, 14},
+	{L"Clone_", 21, METHOD, "", 'u', 0, 15}, {L"GetObjectText_", 22, METHOD, "l", 's', 1, 16}, {L"SpawnDerivedClass_", 23, METHOD, "l", 'u', 1, 17},
+	{L"SpawnInstance_", 24, METHOD, "l", 'u', 1, 18}, {L"CompareTo_", 25, METHOD, "ul", 'b', 1, 19}, {L"Qualifiers_", 26, GET, "", 'u', 0, 20},
+	{L"Properties_", 27, GET, "", 'u', 0, 21}, {L"Methods_", 28, GET, "", 'u', 0, 22}, {L"Derivation_", 29, GET, "", 'v', 0, 23}, {L"Path_", 30, GET, "", 'u', 0, 24},
+	{L"Security_", 31, GET, "", 'u', 0, 25}, {L"Refresh_", 32, METHOD, "lu", 0, 2, 26}, {L"SystemProperties_", 33, GET, "", 'u', 0, 27},
+	{L"GetText_", 34, METHOD, "llu", 's', 2, 28}, {L"SetFromText_", 35, METHOD, "sllu", 0, 2, 29}};
+
+/* ---- members by the names of the class ---- */
+
+static BOOL has_method(object *self, const WCHAR *name)
+{
+	IWbemClassObject *class = NULL, *in = NULL, *out = NULL;
+	BOOL found = FALSE;
+	if (SUCCEEDED(class_of(self->real, self->of, &class))) {
+		found = SUCCEEDED(IWbemClassObject_GetMethod(class, name, 0, &in, &out));
+		if (in)
+			IWbemClassObject_Release(in);
+		if (out)
+			IWbemClassObject_Release(out);
+		IWbemClassObject_Release(class);
+	}
+	return found;
+}
+
+static HRESULT WINAPI object_GetIDsOfNames(object *self, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids)
+{
+	HRESULT status = thing_GetIDsOfNames(self, riid, names, count, locale, ids);
+	own_name *grown;
+	BOOL method = FALSE;
+	int index;
+	if (SUCCEEDED(status) || !count || ids[0] != DISPID_UNKNOWN)
+		return status;
+	for (index = 0; index < self->count; ++index)
+		if (!lstrcmpiW(self->names[index].name, names[0]))
+			break;
+	if (index == self->count) {
+		if (FAILED(IWbemClassObject_Get(self->real, names[0], 0, NULL, NULL, NULL)) && !(method = has_method(self, names[0])))
+			return DISP_E_UNKNOWNNAME;
+		if (!(grown = allocate((self->count + 1) * sizeof *grown)))
+			return E_OUTOFMEMORY;
+		CopyMemory(grown, self->names, self->count * sizeof *grown);
+		release_memory(self->names);
+		self->names = grown;
+		grown[index].name = copy_text(names[0]);
+		grown[index].method = method;
+		++self->count;
+	}
+	ids[0] = OWN_IDS + index;
+	return count == 1 ? S_OK : DISP_E_UNKNOWNNAME;
+}
+
+/* What a method takes and gives, in the order a script writes them. */
+typedef struct {
+	BSTR name;
+	LONG order;
+	BOOL in, out;
+} parameter;
+
+enum { PARAMETERS = 32 };
