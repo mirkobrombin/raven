@@ -463,3 +463,86 @@ static HRESULT WINAPI command_get_ActiveConnection(_ADOCommand *face, _ADOConnec
 {
 	return give_object(((command *)face)->active, (void **)out);
 }
+
+static HRESULT use_connection(command *self, const VARIANT *from)
+{
+	connection *known = NULL;
+	HRESULT status = S_OK;
+	if (V_VT(from) != VT_EMPTY && V_VT(from) != VT_NULL && FAILED(status = connection_of(from, &known)))
+		return status;
+	if (known != self->active) {
+		forget_ready(self);
+		collection_clear(&self->properties);
+		self->asked = FALSE;
+	}
+	if (self->active)
+		object_drop(self->active);
+	self->active = known;
+	return S_OK;
+}
+
+static HRESULT WINAPI command_putref_ActiveConnection(_ADOCommand *face, _ADOConnection *what)
+{
+	VARIANT from;
+	V_VT(&from) = VT_DISPATCH;
+	V_DISPATCH(&from) = (IDispatch *)what;
+	return use_connection((command *)face, &from);
+}
+
+static HRESULT WINAPI command_put_ActiveConnection(_ADOCommand *face, VARIANT what) { return use_connection((command *)face, &what); }
+
+static HRESULT WINAPI command_get_CommandText(_ADOCommand *face, BSTR *out) { return give_text(((command *)face)->text, out); }
+
+static HRESULT WINAPI command_put_CommandText(_ADOCommand *face, BSTR text)
+{
+	command *const self = (command *)face;
+	forget_ready(self);
+	self->asked = FALSE;
+	return set_text(&self->text, text);
+}
+
+static HRESULT WINAPI command_get_CommandTimeout(_ADOCommand *face, LONG *out) { return give_number(((command *)face)->timeout, out); }
+
+static HRESULT WINAPI command_put_CommandTimeout(_ADOCommand *face, LONG seconds)
+{
+	command *const self = (command *)face;
+	if (seconds < 0)
+		return fail(adErrInvalidArgument);
+	if (seconds != self->timeout)
+		forget_ready(self);
+	self->timeout = seconds;
+	return S_OK;
+}
+
+static HRESULT WINAPI command_get_Prepared(_ADOCommand *face, VARIANT_BOOL *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((command *)face)->prepared ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI command_put_Prepared(_ADOCommand *face, VARIANT_BOOL prepared)
+{
+	command *const self = (command *)face;
+	forget_ready(self);
+	self->prepared = prepared != VARIANT_FALSE;
+	return S_OK;
+}
+
+static DataTypeEnum type_of_value(const VARIANT *value)
+{
+	switch (V_VT(value)) {
+	case VT_BSTR: case VT_EMPTY: case VT_NULL:
+		return adVarWChar;
+	case VT_DATE:
+		return adDBTimeStamp;
+	case VT_ARRAY | VT_UI1:
+		return adVarBinary;
+	case VT_INT:
+		return adInteger;
+	case VT_UINT:
+		return adUnsignedInt;
+	}
+	return (DataTypeEnum)V_VT(value);
+}
