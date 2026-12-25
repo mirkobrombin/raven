@@ -177,3 +177,67 @@ void create_queue_with_properties(Parameters &given)
 }
 
 // ---- what a program hears of an event ----
+
+// Runs on a thread of the program: waits for the event, then calls the program's function.
+void tell_event(State &state, ApiCall &call)
+{
+	constexpr uint32_t execution_status = 0x11d3;
+	EventCallback one;
+	{
+		std::lock_guard guard(state.lock);
+		const auto found = state.callbacks.find(call.u32(0));
+		if (found == state.callbacks.end())
+			return;
+		one = found->second;
+		state.callbacks.erase(found);
+	}
+	int32_t now = 0;
+	const auto reached = [&] {
+		state.library.status("clGetEventInfo", one.event, execution_status, sizeof now, at(&now), 0);
+		return now <= one.wanted;
+	};
+	if (!one.wanted) {
+		state.wait(call, {one.event});
+		reached();
+	} else if (!reached()) {
+		HostWait waiting;
+		state.context.threads.block(reached, std::nullopt);
+	}
+	state.settle(call);
+	const uint64_t arguments[] = {one.guest_event, uint32_t(now < 0 ? now : one.wanted), one.user};
+	const auto result = state.context.call(one.function, arguments);
+	state.library.status("clReleaseEvent", one.event);
+	if (result.stop != NativeStop::returned)
+		throw result;
+}
+
+void listen(Parameters &given, const ApiRegistry &registry)
+{
+	constexpr uint32_t long_function = 0x10, submitted = 2;
+	auto &state = given.state;
+	const auto guest_event = given.call[0];
+	const auto event = given.object(Kind::event);
+	const auto wanted = given.number();
+	const auto function = given.pointer(), user = given.pointer();
+	if (!function || wanted > submitted || !event)
+		given.refuse(event ? invalid_value : invalid_event);
+	if (given.refused)
+		return given.done(given.refused);
+	state.library.status("clRetainEvent", event);
+	uint32_t number = 0;
+	{
+		std::lock_guard guard(state.lock);
+		number = ++state.last_callback;
+		state.callbacks.emplace(number, EventCallback{event, guest_event, function, user, int32_t(wanted)});
+	}
+	auto start = given.call.with({state.context.modules.resolve(PEImport{"ravenhost.dll", "RavenComputeEvent", 0, false, 0}), number, long_function});
+	registry.handler("QueueUserWorkItem")(start);
+	if (start.result)
+		return given.done(success);
+	std::lock_guard guard(state.lock);
+	state.callbacks.erase(number);
+	state.library.status("clReleaseEvent", event);
+	given.done(out_of_resources);
+}
+
+}
