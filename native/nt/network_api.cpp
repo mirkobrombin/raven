@@ -277,6 +277,39 @@ std::optional<NetworkString> network_string(const std::u16string &wide, uint32_t
 		if ((kinds & (v6_service | v6_plain_service)) && host.size() > 2 && host.front() == '[' && host.back() == ']' &&
 			newer(host.substr(1, host.size() - 2), kinds & v6_service))
 			return found;
+	}
+	const auto named = [](std::string_view name) {
+		if (name.empty() || name.size() > 255)
+			return false;
+		size_t label = 0;
+		for (size_t index = 0; index < name.size(); ++index) {
+			const char letter = name[index];
+			if (letter == '.') {
+				if (!label)
+					return false;
+				label = 0;
+			} else if (std::isalnum(static_cast<unsigned char>(letter)) || letter == '-' || letter == '_') {
+				if (++label > 63)
+					return false;
+			} else
+				return false;
+		}
+		return true;
+	};
+	found = NetworkString{};
+	found.format = 1;
+	if ((kinds & host_name) && named(text)) {
+		found.name = to_wide(text);
+		return found;
+	}
+	if ((kinds & host_service) && port && *port && named(host)) {
+		found.name = to_wide(host);
+		found.port = uint16_t(*port);
+		return found;
+	}
+	return std::nullopt;
+}
+
 }
 
 void register_network_api(ApiRegistry &registry, KernelContext &context)
@@ -288,6 +321,21 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 		return rows;
 	};
 	registry.add("GetIpAddrTable", 3, [sorted](ApiCall &call) { give_table(call, sorted(address_rows(), call.u32(2) != 0)); });
+	// AllocateAndGetIpAddrTableFromStack(table out, sorted, heap, flags): the same table in memory of the program's heap.
+	registry.add("AllocateAndGetIpAddrTableFromStack", 4, [sorted, &context](ApiCall &call) {
+		const auto rows = sorted(address_rows(), call.u32(1) != 0);
+		std::vector<uint32_t> words{uint32_t(rows.size())};
+		for (const auto &row : rows)
+			words.insert(words.end(), row.begin(), row.end());
+		const auto block = call[0] ? context.allocator.allocate(words.size() * 4, false) : 0;
+		if (!block) {
+			call.ret(call[0] ? 8 : error_invalid_parameter);
+			return;
+		}
+		call.write(block, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(words.data()), words.size() * 4));
+		call.store_pointer(call[0], block);
+		call.ret(0);
+	});
 	registry.add("GetIpForwardTable", 3, [sorted](ApiCall &call) { give_table(call, sorted(route_rows(), call.u32(2) != 0)); });
 	registry.add("GetIpNetTable", 3, [](ApiCall &call) {
 		auto rows = neighbour_rows();
@@ -588,6 +636,39 @@ void register_network_api(ApiRegistry &registry, KernelContext &context)
 		call.put_narrow(text, name.substr(0, 255), 256);
 		call.ret(block);
 	};
+	registry.add("ParseNetworkString", 5, [](ApiCall &call) {
+		if (!call[0]) {
+			call.ret(87);
+			return;
+		}
+		const auto found = network_string(call.wide(call[0], 512), call.u32(1));
+		if (!found) {
+			call.ret(87);
+			return;
+		}
+		// NET_ADDRESS_INFO: which of the forms it is, then a name with its port in letters, or a socket address.
+		if (call[2]) {
+			call.store<uint32_t>(call[2], found->format);
+			const uint64_t at = call[2] + 4;
+			if (found->format == 1) {
+				call.put_wide(at, found->name, 256);
+				call.put_wide(at + 512, found->port ? to_wide(std::to_string(found->port)) : std::u16string(), 6);
+			} else {
+				std::vector<uint8_t> address(found->format == 2 ? 16 : 28);
+				address[0] = found->format == 2 ? 2 : 23;
+				address[2] = uint8_t(found->port >> 8);
+				address[3] = uint8_t(found->port);
+				std::copy(found->address.begin(), found->address.end(), address.begin() + (found->format == 2 ? 4 : 8));
+				std::memcpy(address.data() + address.size() - 4, &found->scope, found->format == 3 ? 4 : 0);
+				call.write(at, address);
+			}
+		}
+		if (call[3])
+			call.store<uint16_t>(call[3], found->port);
+		if (call[4])
+			call.store<uint8_t>(call[4], found->prefix);
+		call.ret(0);
+	});
 	registry.add("gethostbyname", 1, [give_host](ApiCall &call) {
 		const auto host = resolve_host(call[0] ? call.narrow(call[0], 1025) : std::string());
 		if (host.error)
