@@ -178,3 +178,57 @@ static const char shader[] =
 	"float4x4 world; float4 tint = {1, 0.5, 0.25, 1}; float weights[3]; bool lit;\n"
 	"float4 main(float4 p : POSITION, out float4 c : COLOR0) : POSITION\n"
 	"{ c = tint * weights[2]; if (lit) c += weights[0]; return mul(p, world); }\n";
+
+static void shaders(void)
+{
+	ID3DXConstantTable *table = NULL;
+	ID3DXBuffer *code = NULL, *errors = NULL, *text = NULL;
+	IDirect3DVertexShader9 *made;
+	D3DXCONSTANTTABLE_DESC desc;
+	D3DXCONSTANT_DESC constant;
+	D3DXMATRIX matrix;
+	float read[16];
+	UINT count = 1;
+	const HRESULT result = D3DXCompileShader(shader, sizeof shader - 1, NULL, NULL, "main", "vs_2_0", 0, &code, &errors, &table);
+	if (FAILED(result) && errors)
+		say(CALL(errors, GetBufferPointer));
+	NEED(result == D3D_OK && code && table);
+	const DWORD *const words = CALL(code, GetBufferPointer);
+	CHECK(D3DXGetShaderVersion(words) == D3DVS_VERSION(2, 0) && D3DXGetShaderSize(words) == CALL(code, GetBufferSize));
+	CHECK(CALL(table, GetDesc, &desc) == D3D_OK && desc.Constants == 4 && desc.Version == D3DVS_VERSION(2, 0));
+	D3DXHANDLE world = CALL(table, GetConstantByName, NULL, "world"), tint = CALL(table, GetConstantByName, NULL, "tint");
+	CHECK(world && tint && CALL(table, GetConstantByName, NULL, "weights[1]") && !CALL(table, GetConstantByName, NULL, "none"));
+	CHECK(CALL(table, GetConstantDesc, world, &constant, &count) == D3D_OK && count == 1);
+	CHECK(constant.Class == D3DXPC_MATRIX_COLUMNS && constant.Type == D3DXPT_FLOAT && constant.Rows == 4 && constant.Columns == 4 && constant.RegisterCount == 4);
+	CHECK(constant.RegisterSet == D3DXRS_FLOAT4 && constant.Bytes == 64 && constant.Elements == 1 && !lstrcmpA(constant.Name, "world"));
+	const UINT first = constant.RegisterIndex;
+	D3DXMatrixTranslation(&matrix, 2, 3, 4);
+	CHECK(CALL(table, SetMatrix, device, world, &matrix) == D3D_OK);
+	CHECK(IDirect3DDevice9_GetVertexShaderConstantF(device, first, read, 4) == D3D_OK && SAME(read, 1, 0, 0, 2, 0, 1, 0, 3, 0, 0, 1, 4, 0, 0, 0, 1));
+	CHECK(CALL(table, SetDefaults, device) == D3D_OK && CALL(table, GetConstantDesc, tint, &constant, &count) == D3D_OK);
+	CHECK(IDirect3DDevice9_GetVertexShaderConstantF(device, constant.RegisterIndex, read, 1) == D3D_OK && all_near(read, (float[]){1, 0.5f, 0.25f, 1}, 4));
+	CHECK(CALL(table, SetFloatArray, device, "weights", (float[]){5, 6, 7}, 3) == D3D_OK && CALL(table, GetConstantDesc, "weights", &constant, &count) == D3D_OK);
+	CHECK(IDirect3DDevice9_GetVertexShaderConstantF(device, constant.RegisterIndex, read, 3) == D3D_OK && near_to(read[0], 5) && near_to(read[8], 7));
+	CHECK(IDirect3DDevice9_CreateVertexShader(device, words, &made) == D3D_OK && !IDirect3DVertexShader9_Release(made));
+	CHECK(D3DXDisassembleShader(words, FALSE, NULL, &text) == D3D_OK && CALL(text, GetBufferSize) > 20);
+	CALL(text, Release);
+	CALL(table, Release);
+	CALL(code, Release);
+	code = NULL;
+	CHECK(FAILED(D3DXCompileShader("float4 main() : COLOR { return missing; }", 41, NULL, NULL, "main", "ps_2_0", 0, &code, &errors, &table)) && errors && !code);
+	CALL(errors, Release);
+	static const char assembly[] = "vs_1_1\ndcl_position v0\ndef c1, 1, 2, 3, 4\nmov oPos, v0\nmov oD0, c1\n";
+	CHECK(D3DXAssembleShader(assembly, sizeof assembly - 1, NULL, NULL, 0, &code, NULL) == D3D_OK && *(DWORD *)CALL(code, GetBufferPointer) == D3DVS_VERSION(1, 1));
+	CALL(code, Release);
+}
+
+static const char effect_text[] =
+	"shared float4 light = {1, 2, 3, 4};\n"
+	"float4x4 world : WORLD; float amount < string about = \"how much\"; float low = 0.25; > = 0.5; int count = 3;\n"
+	"texture picture; sampler picked = sampler_state { Texture = <picture>; MinFilter = LINEAR; AddressU = CLAMP; };\n"
+	"struct part { float3 place; float size; } parts[2];\n"
+	"float4 vs(float4 p : POSITION, out float2 t : TEXCOORD0) : POSITION { t = p.xy * (amount * 2 + 1); return mul(p, world) + float4(parts[1].place, 0); }\n"
+	"float4 ps(float2 t : TEXCOORD0) : COLOR { return tex2D(picked, t) * light; }\n"
+	"technique first < int order = 7; > { pass one { VertexShader = compile vs_2_0 vs(); PixelShader = compile ps_2_0 ps(); ZEnable = FALSE; AlphaRef = (count * 2); }\n"
+	"	pass two { CullMode = NONE; } }\n"
+	"technique second { pass only { FillMode = WIREFRAME; } }\n";
