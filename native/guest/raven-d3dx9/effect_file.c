@@ -436,3 +436,91 @@ static void make_all(effect *self, parameter *list, UINT count)
 				make_state_objects(self, own->children[element].sampler);
 	}
 }
+
+/* What a state takes from elsewhere: a parameter by its name, or the program that computes its value or chooses an element of an array. */
+static void read_resource(reader *from, effect *self)
+{
+	const UINT technique = next(from), at = next(from), element = next(from), index = next(from), usage = next(from), size = next(from);
+	const BYTE *const bytes = (const BYTE *)from->at;
+	state_list *list = NULL;
+	if (from->failed || size > (UINT)((const BYTE *)from->end - bytes)) {
+		from->failed = TRUE;
+		return;
+	}
+	from->at += (size + 3) / 4;
+	if (technique == ~0u && at < self->parameter_count) {
+		const parameter *own = &self->parameters[at];
+		if (element != ~0u && own->children)
+			own = element < own->elements ? &own->children[element] : NULL;
+		list = own ? own->sampler : NULL;
+	} else if (technique < self->technique_count && at < self->techniques[technique].pass_count) {
+		list = &self->techniques[technique].passes[at].list;
+	}
+	if (!list || index >= list->count) {
+		from->failed = TRUE;
+		return;
+	}
+	effect_state *const state = &list->states[index];
+	parameter *const value = state->value;
+	switch (usage) {
+	case 0:
+		if (is_shader(value->type)) {
+			effect_object *const object = &self->objects[value->object];
+			object->data = bytes;
+			object->size = size;
+		} else {
+			state->source = SOURCE_EXPRESSION;
+			state->program = load_program(self, bytes, size, FALSE);
+			from->failed |= !state->program;
+		}
+		break;
+	case 1:
+		state->source = SOURCE_PARAMETER;
+		state->referenced = size && !bytes[size - 1] ? find_parameter(self, (const char *)bytes) : NULL;
+		from->failed |= !state->referenced;
+		break;
+	case 2: {
+		const DWORD length = size >= 4 ? *(const DWORD *)bytes : 0;
+		if (!length || length > size - 4 || bytes[4 + length - 1]) {
+			from->failed = TRUE;
+			return;
+		}
+		state->source = SOURCE_SELECTOR;
+		state->referenced = find_parameter(self, (const char *)bytes + 4);
+		state->program = load_program(self, bytes + 4 + length, size - 4 - length, FALSE);
+		from->failed |= !state->referenced || !state->program;
+		break;
+	}
+	}
+}
+
+static void read_techniques(reader *from, effect *self)
+{
+	self->techniques = list_of(from, self->technique_count, sizeof *self->techniques);
+	for (UINT index = 0; !from->failed && index < self->technique_count; ++index) {
+		effect_technique *const own = &self->techniques[index];
+		memcpy(own->mark, technique_mark, MARK_SIZE);
+		own->name = name_at(from, next(from));
+		own->annotation_count = next(from);
+		own->pass_count = next(from);
+		own->annotations = read_annotations(from, own->annotation_count);
+		own->passes = list_of(from, own->pass_count, sizeof *own->passes);
+		for (UINT at = 0; !from->failed && at < own->pass_count; ++at) {
+			effect_pass *const pass = &own->passes[at];
+			memcpy(pass->mark, pass_mark, MARK_SIZE);
+			pass->name = name_at(from, next(from));
+			pass->annotation_count = next(from);
+			const UINT count = next(from);
+			pass->annotations = read_annotations(from, pass->annotation_count);
+			pass->list.states = list_of(from, count, sizeof *pass->list.states);
+			pass->list.count = pass->list.states ? count : 0;
+			for (UINT each = 0; !from->failed && each < count; ++each) {
+				DWORD words[4];
+				for (UINT word = 0; word < 4; ++word)
+					words[word] = next(from);
+				if (!from->failed)
+					read_state(from, words, &pass->list.states[each]);
+			}
+		}
+	}
+}
