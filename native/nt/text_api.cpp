@@ -574,37 +574,11 @@ std::optional<std::u16string> idn_to_unicode(const std::u16string &name)
 
 }
 
-std::vector<uint8_t> locale_table(bool names)
-{
-	std::vector<uint8_t> table(locale_table_entries * 8, 0xff);
-	std::u16string pool;
-	for (uint32_t index = 0; index < locale_table_entries; ++index) {
-		// The locale's own name and its parent's depend on the name GetLocaleInfoEx is given, which its prelude does not read: the runtime
-		// answers them. GetLocaleInfoW answers them for the one locale whatever its number, so its table holds them.
-		if (!names && (index == 0x5c || index == 0x6d))
-			continue;
-		const auto text = locale_text(index < 0x80 ? index : 0x1000 + index - 0x80);
-		if (!text)
-			continue;
-		const uint16_t offset = uint16_t(pool.size()), length = uint16_t(text->size());
-		const uint32_t number = as_number(*text);
-		std::memcpy(table.data() + index * 8, &offset, 2);
-		std::memcpy(table.data() + index * 8 + 2, &length, 2);
-		std::memcpy(table.data() + index * 8 + 4, &number, 4);
-		pool += *text;
-		pool += u'\0';
-	}
-	const size_t start = table.size();
-	table.resize(start + pool.size() * 2);
-	std::memcpy(table.data() + start, pool.data(), pool.size() * 2);
-	return table;
-}
-
 void register_text_api(ApiRegistry &registry, KernelContext &context)
 {
 	auto &memory = context.memory;
 	const auto ansi_page = [&](uint32_t code_page) {
-		return code_page == 0 || code_page == 3 ? context.launch.ansi_code_page : code_page == 1 ? 437 : code_page;
+		return code_page == 0 || code_page == 3 ? system_ansi_page() : code_page == 1 ? system_oem_page() : code_page;
 	};
 
 	registry.add("lstrlenW", 1, [](ApiCall &call) { call.ret(call[0] ? call.wide(call[0], 1 << 24).size() : 0); });
@@ -1016,17 +990,9 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 
-	struct CodePage { uint32_t id, maximum; const char *name; };
-	static constexpr CodePage code_pages[] = {
-		{437, 1, "OEM United States"}, {850, 1, "OEM Multilingual Latin 1"}, {1250, 1, "Central European (Windows)"}, {1251, 1, "Cyrillic (Windows)"},
-		{1252, 1, "Western European (Windows)"}, {1253, 1, "Greek (Windows)"}, {1254, 1, "Turkish (Windows)"}, {1255, 1, "Hebrew (Windows)"},
-		{1256, 1, "Arabic (Windows)"}, {1257, 1, "Baltic (Windows)"}, {1258, 1, "Vietnamese (Windows)"},
-		{932, 2, "Japanese (Shift-JIS)"}, {936, 2, "Chinese Simplified (GBK)"}, {949, 2, "Korean"}, {950, 2, "Chinese Traditional (Big5)"},
-		{28591, 1, "Western European (ISO)"}, {20127, 1, "US-ASCII"}, {65001, 4, "Unicode (UTF-8)"}
-	};
 	// CPINFO and CPINFOEX share their start: the longest character, the default character, then the lead byte ranges. CPINFOEX
 	// goes on with the default Unicode character.
-	const auto describe = [](const CodePage &page, std::vector<uint8_t> &bytes) {
+	const auto describe = [](const NativeCodePage &page, std::vector<uint8_t> &bytes) {
 		std::memcpy(bytes.data(), &page.maximum, 4);
 		bytes[4] = '?';
 		if (const auto *dbcs = native_double_byte_page(page.id)) {
@@ -1039,10 +1005,10 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 			std::memcpy(bytes.data() + 18, &wide, 2);
 		}
 	};
-	const auto code_page = [](uint32_t page) -> const CodePage * {
-		if (page == 0 || page == 3) page = 1252;
-		if (page == 1) page = 437;
-		for (const auto &entry : code_pages)
+	const auto code_page = [](uint32_t page) -> const NativeCodePage * {
+		if (page == 0 || page == 3) page = system_ansi_page();
+		if (page == 1) page = system_oem_page();
+		for (const auto &entry : native_code_pages())
 			if (entry.id == page) return &entry;
 		return nullptr;
 	};
@@ -1068,16 +1034,17 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 			std::vector<uint8_t> bytes(24 + 260 * width);
 			describe(*page, bytes);
 			std::memcpy(bytes.data() + 20, &page->id, 4);
-			for (size_t index = 0; page->name[index]; ++index)
-				bytes[24 + index * width] = uint8_t(page->name[index]);
+			const auto name = std::to_string(page->id) + "  (" + page->name + ")";
+			for (size_t index = 0; index < name.size(); ++index)
+				bytes[24 + index * width] = uint8_t(name[index]);
 			call.write(call[2], bytes);
 			call.ret(1);
 		});
 	}
 	registry.add("IsValidCodePage", 1, [](ApiCall &call) {
 		const uint32_t page = call.u32(0);
-		call.ret(page == 437 || page == 850 || page == 1252 || page == 28591 || page == 20127 || page == 65001 || page == 1200 || page == 1201 ||
-			native_single_byte_page(page) != nullptr || native_double_byte_page(page) != nullptr);
+		const auto &pages = native_code_pages();
+		call.ret(page == 1200 || page == 1201 || std::any_of(pages.begin(), pages.end(), [page](const auto &known) { return known.id == page; }));
 	});
 	registry.add("GetOEMCP", 0, [](ApiCall &call) { call.ret(437); });
 
