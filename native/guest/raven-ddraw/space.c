@@ -169,3 +169,56 @@ static HRESULT WINAPI space_find(IDirect3D7 *self, D3DFINDDEVICESEARCH *search, 
 }
 
 /* ---- making ---- */
+
+static HRESULT WINAPI space_initialize(IDirect3D *self, REFIID iid) { return DDERR_ALREADYINITIALIZED; }
+static HRESULT WINAPI space_light(void *self, IDirect3DLight **out, IUnknown *outer) { return outer ? CLASS_E_NOAGGREGATION : make_light((void **)out); }
+static HRESULT WINAPI space_material(void *self, void **out, IUnknown *outer) { return outer ? CLASS_E_NOAGGREGATION : make_material(version_of(self), out); }
+static HRESULT WINAPI space_view(void *self, void **out, IUnknown *outer) { return outer ? CLASS_E_NOAGGREGATION : make_view(out); }
+static HRESULT WINAPI space_device(void *self, REFCLSID kind, void *target, void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = NULL;
+	if (!target)
+		return DDERR_INVALIDOBJECT;
+	if (!known_device(kind))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	ANSWER(make_device(draw_of(self), kind, surface_of(target), version_of(self), out));
+}
+static HRESULT WINAPI space_device_3(void *self, REFCLSID kind, void *target, void **out, IUnknown *outer) { return outer ? DDERR_INVALIDPARAMS : space_device(self, kind, target, out); }
+static HRESULT WINAPI space_buffer(void *self, D3DVERTEXBUFFERDESC *about, void **out, DWORD flags) { return make_buffer(draw_of(self), about, version_of(self), out); }
+static HRESULT WINAPI space_buffer_3(void *self, D3DVERTEXBUFFERDESC *about, void **out, DWORD flags, IUnknown *outer) { return outer ? CLASS_E_NOAGGREGATION : space_buffer(self, about, out, flags); }
+
+static HRESULT WINAPI space_depths(void *self, REFCLSID kind, LPD3DENUMPIXELFORMATSCALLBACK tell, void *context)
+{
+	/* The device without a card has the stencil below the distance, cards have it above. */
+	static const struct { BYTE bits, stencil; BOOL hardware; DWORD flags, mask, stencil_mask; } depths[] = {{16, 0, FALSE, DDPF_ZBUFFER, 0xffff, 0}, {32, 8, FALSE, DDPF_ZBUFFER | DDPF_STENCILBUFFER, 0xffffff00, 0xff},
+		{16, 0, TRUE, DDPF_ZBUFFER, 0xffff, 0}, {24, 0, TRUE, DDPF_ZBUFFER, 0xffffff, 0}, {32, 0, TRUE, DDPF_ZBUFFER, 0xffffff, 0}, {32, 8, TRUE, DDPF_ZBUFFER | DDPF_STENCILBUFFER, 0xffffff, 0xff000000}};
+	if (!tell || !kind)
+		return DDERR_INVALIDPARAMS;
+	if (!known_device(kind))
+		return DDERR_NOZBUFFERHW;
+	for (int at = 0; at < (int)ARRAYSIZE(depths); ++at) {
+		if (depths[at].hardware != is_hardware(kind))
+			continue;
+		DDPIXELFORMAT format = {.dwSize = sizeof format, .dwFlags = depths[at].flags};
+		format.dwZBufferBitDepth = depths[at].bits;
+		format.dwStencilBitDepth = depths[at].stencil;
+		format.dwZBitMask = depths[at].mask;
+		format.dwStencilBitMask = depths[at].stencil_mask;
+		if (tell(&format, context) == D3DENUMRET_CANCEL)
+			break;
+	}
+	return D3D_OK;
+}
+static HRESULT WINAPI space_evict(void *self) { return D3D_OK; }
+
+#define ANY (void *)
+static const IDirect3DVtbl first_table = {ANY space_query_face, ANY space_reference, ANY space_release, space_initialize, ANY space_old_devices, ANY space_light, ANY space_material, ANY space_view, ANY space_find};
+static const IDirect3D2Vtbl second_table = {ANY space_query_face, ANY space_reference, ANY space_release, ANY space_old_devices, ANY space_light, ANY space_material, ANY space_view, ANY space_find, ANY space_device};
+static const IDirect3D3Vtbl third_table = {ANY space_query_face, ANY space_reference, ANY space_release, ANY space_old_devices, ANY space_light, ANY space_material, ANY space_view, ANY space_find, ANY space_device_3,
+	ANY space_buffer_3, ANY space_depths, ANY space_evict};
+static const IDirect3D7Vtbl last_table = {space_query_face, space_reference, space_release, space_devices, ANY space_device, ANY space_buffer, ANY space_depths, ANY space_evict};
+
+const void *const space_tables[DEVICE_COUNT] = {&first_table, &second_table, &third_table, &last_table};
