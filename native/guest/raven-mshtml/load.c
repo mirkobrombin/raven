@@ -364,3 +364,73 @@ void settle(document *page)
 	release_memory(text);
 	page_changed(page);
 }
+
+static void load_now(document *page, WCHAR *address)
+{
+	DWORD size = 0;
+	WCHAR *kind = NULL, *text = NULL;
+	BYTE *const bytes = fetch(address, &size, &kind);
+	builder whole = {0};
+	if (!bytes) {
+		add_text(&whole, L"<html><head><title>Not found</title></head><body><h3>The page cannot be shown</h3><p>");
+		add_text(&whole, address);
+		add_text(&whole, L"</p></body></html>");
+	} else if (kind && !StrCmpNIW(kind, L"image/", 6)) {
+		add_text(&whole, L"<html><body><img src=\"");
+		add_text(&whole, address);
+		add_text(&whole, L"\"></body></html>");
+	} else if ((text = decode_text(bytes, size, kind, &page->code_page)) && kind && !StrCmpNIW(kind, L"text/plain", 10)) {
+		const WCHAR *at;
+		add_text(&whole, L"<html><body><pre>");
+		for (at = text; *at; ++at)
+			if (*at == '<')
+				add_text(&whole, L"&lt;");
+			else if (*at == '&')
+				add_text(&whole, L"&amp;");
+			else
+				add_char(&whole, *at);
+		add_text(&whole, L"</pre></body></html>");
+	}
+	load_text(page, whole.text ? whole.text : text ? text : L"", address);
+	release_memory(whole.text);
+	release_memory(text);
+	release_memory(bytes);
+	release_memory(kind);
+}
+
+HRESULT load_address(document *page, const WCHAR *address, IBindCtx *context)
+{
+	WCHAR *const own = copy_text(address);
+	if (!own)
+		return E_OUTOFMEMORY;
+	release_memory(page->address);
+	page->address = copy_text(address);
+	set_ready_state(page, 1);
+	do_later(page, load_now, own);
+	return S_OK;
+}
+
+static void show_text(document *page, WCHAR *text) { load_text(page, text, NULL); }
+
+HRESULT load_stream(document *page, IStream *stream)
+{
+	DWORD size;
+	BYTE *const bytes = read_stream(stream, &size);
+	WCHAR *const text = bytes ? decode_text(bytes, size, NULL, &page->code_page) : NULL;
+	release_memory(bytes);
+	if (!text)
+		return E_OUTOFMEMORY;
+	set_ready_state(page, 1);
+	do_later(page, show_text, text);
+	return S_OK;
+}
+
+/* Whoever loads the page may have a say in the request, as when it carries the fields of a form. */
+static BOOL has_callback(IBindCtx *context)
+{
+	IUnknown *callback = NULL;
+	if (!context || FAILED(IBindCtx_GetObjectParam(context, (LPOLESTR)L"_BSCB_Holder_", &callback)) || !callback)
+		return FALSE;
+	IUnknown_Release(callback);
+	return TRUE;
+}
