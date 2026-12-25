@@ -1625,6 +1625,7 @@
         "native/guest/raven-shell/pagesetup.c",
         "native/guest/raven-shell/print.c",
         "native/guest/raven-shell/print.h",
+        "native/guest/raven-shell/printers.c",
         "native/guest/raven-shell/progressdialog.c",
         "native/guest/raven-shell/propserial.c",
         "native/guest/raven-shell/propvariant.c",
