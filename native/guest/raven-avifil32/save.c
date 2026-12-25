@@ -453,3 +453,88 @@ static INT_PTR CALLBACK choose_message(HWND dialog, UINT message, WPARAM wide, L
 	}
 	return FALSE;
 }
+
+/* A dialog's template, written item after item. */
+typedef struct {
+	WORD *at;
+	DLGTEMPLATE *head;
+} form;
+
+static WORD *words(WORD *at, const WCHAR *text)
+{
+	do
+		*at++ = *text;
+	while (*text++);
+	return at;
+}
+
+static void item(form *to, WORD class, const WCHAR *text, WORD id, DWORD style, short x, short y, short width, short height)
+{
+	DLGITEMTEMPLATE *const made = (DLGITEMTEMPLATE *)(((ULONG_PTR)to->at + 3) & ~(ULONG_PTR)3);
+	made->style = WS_CHILD | WS_VISIBLE | style;
+	made->dwExtendedStyle = 0;
+	made->x = x;
+	made->y = y;
+	made->cx = width;
+	made->cy = height;
+	made->id = id;
+	to->at = (WORD *)(made + 1);
+	*to->at++ = 0xFFFF;
+	*to->at++ = class;
+	to->at = words(to->at, text);
+	*to->at++ = 0;
+	++to->head->cdit;
+}
+
+EXPORT INT_PTR WINAPI AVISaveOptions(HWND owner, UINT flags, int count, PAVISTREAM *streams, LPAVICOMPRESSOPTIONS *options)
+{
+	enum { button = 0x80, edit, label, list = 0x85 };
+	choice self = {count, flags, streams, options};
+	form dialog;
+	INT_PTR answer;
+	void *room;
+	if (count <= 0 || !streams || !options || !(room = grab(2048)))
+		return FALSE;
+	dialog.head = room;
+	dialog.head->style = DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU;
+	dialog.head->cx = 240;
+	dialog.head->cy = 98;
+	dialog.at = (WORD *)(dialog.head + 1);
+	*dialog.at++ = 0;
+	*dialog.at++ = 0;
+	dialog.at = words(dialog.at, L"Video Compression");
+	*dialog.at++ = 8;
+	dialog.at = words(dialog.at, L"MS Shell Dlg");
+	item(&dialog, label, L"Choose a &stream:", 0xFFFF, 0, 7, 7, 160, 9);
+	item(&dialog, list, L"", STREAMS, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 7, 18, 160, 80);
+	item(&dialog, button, L"&Options...", CHOOSE, WS_TABSTOP, 180, 17, 53, 14);
+	item(&dialog, button, L"&Interleave audio every", INTERLEAVE, BS_AUTOCHECKBOX | WS_TABSTOP, 7, 38, 92, 11);
+	item(&dialog, edit, L"", EVERY, ES_NUMBER | WS_BORDER | WS_TABSTOP, 102, 37, 30, 12);
+	item(&dialog, label, L"frames", 0xFFFF, 0, 137, 39, 40, 9);
+	item(&dialog, label, L"", FORMAT, SS_NOPREFIX, 7, 58, 160, 32);
+	item(&dialog, button, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP, 180, 60, 53, 14);
+	item(&dialog, button, L"Cancel", IDCANCEL, WS_TABSTOP, 180, 78, 53, 14);
+	answer = DialogBoxIndirectParamW(GetModuleHandleW(NULL), dialog.head, owner, choose_message, (LPARAM)&self);
+	drop(room);
+	return answer == TRUE;
+}
+
+EXPORT HRESULT WINAPI AVISaveOptionsFree(int count, LPAVICOMPRESSOPTIONS *options)
+{
+	if (count < 0 || (count && !options))
+		return AVIERR_BADPARAM;
+	for (int index = 0; index < count; ++index) {
+		if (!options[index])
+			continue;
+		drop(options[index]->lpFormat);
+		drop(options[index]->lpParms);
+		options[index]->lpFormat = options[index]->lpParms = NULL;
+		options[index]->cbFormat = options[index]->cbParms = 0;
+		options[index]->dwFlags &= ~(DWORD)AVICOMPRESSF_VALID;
+	}
+	return AVIERR_OK;
+}
+
+/* ---- The filter of a file dialog ---- */
+
+static const WCHAR filter[] = L"All multimedia files\0*.avi;*.wav\0AVI Files (*.avi)\0*.avi\0Waveform Audio (*.wav)\0*.wav\0All files (*.*)\0*.*\0";
