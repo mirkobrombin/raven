@@ -95,3 +95,97 @@ static HWND window_under(const RECT *part)
 	GetWindowThreadProcessId(found, &process);
 	return found && process == GetCurrentProcessId() ? found : GetActiveWindow();
 }
+
+void show_surface(surface *from, const RECT *part)
+{
+	draw *const owner = from->owner;
+	const RECT everything = {0, 0, from->about.dwWidth, from->about.dwHeight};
+	RECT area;
+	POINT corner = {0, 0};
+	if (from != owner->primary || from->lost)
+		return;
+	if (!part)
+		part = &everything;
+	HWND window = from->clip && from->clip->window ? from->clip->window : owner->window;
+	if (!window || !IsWindow(window))
+		window = window_under(part);
+	if (!window || !IsWindowVisible(window) || IsIconic(window) || !GetClientRect(window, &area))
+		return;
+	ClientToScreen(window, &corner);
+	OffsetRect(&area, corner.x, corner.y);
+	if (!IntersectRect(&area, &area, part))
+		return;
+	if (from->store.ahead || owner->by_card) {
+		/* A window that shows the card's pictures shows all of them that way. */
+		const RECT place = {area.left - corner.x, area.top - corner.y, area.right - corner.x, area.bottom - corner.y};
+		image *const target = target_of(from, FALSE);
+		owner->by_card = TRUE;
+		if (target && image_show(target, window, &area, &place))
+			return;
+		owner->by_card = FALSE;
+	}
+	fetch(from);
+	if (!from->store.bitmap)
+		return;
+	const HDC screen = GetDC(window);
+	BitBlt(screen, area.left - corner.x, area.top - corner.y, area.right - area.left, area.bottom - area.top, store_dc(from, &from->store), area.left, area.top, SRCCOPY);
+	ReleaseDC(window, screen);
+	GdiFlush();
+}
+
+/* ---- turns ---- */
+
+HRESULT flip_surface(surface *front, surface *target, DWORD flags)
+{
+	draw *const owner = front->owner;
+	const DWORD every = flags >> 24 & 15;
+	if (!front->back || !(front->about.ddsCaps.dwCaps & (DDSCAPS_FRONTBUFFER | DDSCAPS_FLIP)))
+		return DDERR_NOTFLIPPABLE;
+	if (front->lost)
+		return DDERR_SURFACELOST;
+	for (surface *at = front->back; at != front; at = at->back)
+		if (at->dc || at->locked_count)
+			return DDERR_SURFACEBUSY;
+	if (front->dc || front->locked_count)
+		return DDERR_SURFACEBUSY;
+	if (target) {
+		surface *at = front->back;
+		while (at != front && at != target)
+			at = at->back;
+		if (at == front)
+			return DDERR_NOTFLIPPABLE;
+	}
+	if (front == owner->primary && !(flags & DDFLIP_NOVSYNC)) {
+		/* The picture before this one is on the screen from the next refresh on, for as many as the program asks. */
+		const LONGLONG until = owner->shown + (every > 1 ? every : 1) - 1;
+		const LONGLONG now = refreshes(NULL);
+		if (until - now < 16 && until >= now) {
+			if (flags & DDFLIP_DONOTWAIT)
+				return DDERR_WASSTILLDRAWING;
+			LEAVE;
+			wait_refresh(until);
+			ENTER;
+			if (front->emptied || !front->back)
+				return DDERR_SURFACELOST;
+		}
+		owner->shown = refreshes(NULL);
+	}
+	const pixels first = front->store;
+	if (target) {
+		front->store = target->store;
+		target->store = first;
+		++target->changes;
+	} else {
+		surface *at = front;
+		for (; at->back != front; at = at->back) {
+			at->store = at->back->store;
+			++at->changes;
+		}
+		at->store = first;
+		++at->changes;
+	}
+	++front->changes;
+	if (front == owner->primary)
+		show_surface(front, NULL);
+	return DD_OK;
+}
