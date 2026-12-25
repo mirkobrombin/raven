@@ -1425,6 +1425,16 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		std::vector<int32_t> position;
 		uint64_t block = 0;
 	};
+	// SCRIPT_LOGATTR of each character: where lines and words may break, what is white, and where the caret stops.
+	const auto break_attributes = [](std::u16string_view text) {
+		const auto white = [&](size_t i) { return text[i] == u' ' || text[i] == u'\t' || text[i] == u'\n' || text[i] == u'\r'; };
+		std::vector<uint8_t> attributes(text.size());
+		for (size_t i = 0; i < text.size(); ++i) {
+			const bool start = i && !white(i) && white(i - 1);
+			attributes[i] = uint8_t((start ? 1 : 0) | (white(i) ? 2 : 0) | 4 | (start ? 8 : 0));
+		}
+		return attributes;
+	};
 	const auto strings = std::make_shared<std::map<uint64_t, ScriptString>>();
 	const auto next_string = std::make_shared<uint64_t>(0x5c0000);
 	const auto find_string = [strings](uint64_t handle) -> ScriptString * {
@@ -1486,10 +1496,11 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				}
 				entry.position.push_back(at + advance);
 			}
-			entry.block = process.map_memory(4096, PROT_READ | PROT_WRITE);
+			entry.block = process.map_memory((12 + entry.text.size() + 4095) & ~size_t(4095), PROT_READ | PROT_WRITE);
 			call.store<int32_t>(entry.block, entry.position.back());
 			call.store<int32_t>(entry.block + 4, objects.text().logical_metrics(font.definition).height);
 			call.store<int32_t>(entry.block + 8, int32_t(entry.text.size()));
+			call.write(entry.block + 12, break_attributes(entry.text));
 			const auto handle = (*next_string)++;
 			strings->emplace(handle, std::move(entry));
 			call.store_pointer(call[12], handle);
@@ -1523,6 +1534,22 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto *entry = find_string(call[0]);
 		call.ret(entry ? entry->block + 8 : 0);
 	});
+	// The characters of an analysed string are shown in the order they are in.
+	registry.add("ScriptStringGetOrder", 2, [=](ApiCall &call) {
+		const auto *entry = find_string(call[0]);
+		if (!entry || !call[1]) {
+			call.ret(0x80070057);
+			return;
+		}
+		for (size_t i = 0; i < entry->text.size(); ++i)
+			call.store<uint32_t>(call[1] + i * 4, uint32_t(i));
+		call.ret(0);
+	});
+	registry.add("ScriptString_pLogAttr", 1, [=](ApiCall &call) {
+		const auto *entry = find_string(call[0]);
+		call.ret(entry ? entry->block + 12 : 0);
+	});
+	registry.add("ScriptStringValidate", 1, [=](ApiCall &call) { call.ret(find_string(call[0]) ? 0 : 0x80070057); });
 	registry.add("ScriptStringGetLogicalWidths", 2, [=](ApiCall &call) {
 		const auto *entry = find_string(call[0]);
 		if (!entry || !call[1]) {
@@ -1668,42 +1695,6 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.store<uint32_t>(call[5], 0x746c6664);
 		call.store<int32_t>(call[6], 1);
 		call.ret(0);
-	});
-	// Fonts come from the system's own list here: a private font that exists counts as added, and its faces stay out of the list.
-	registry.add("AddFontResourceExW", 3, [](ApiCall &call) { call.ret(call[0] ? 1 : 0); });
-	registry.add("RemoveFontResourceExW", 3, [](ApiCall &call) { call.ret(call[0] ? 1 : 0); });
-	// AddFontMemResourceEx(bytes, size, reserved, count): a font a program carries in memory, private to it and never enumerated, as
-	// on Windows. Its faces are counted and the handle it gets back releases them; text drawn in its face takes the closest bundled
-	// family, as for any face that is not bundled.
-	struct MemoryFonts {
-		std::mutex lock;
-		std::set<uint64_t> handles;
-		uint64_t next = 0x6d660000;
-	};
-	auto memory_fonts = std::make_shared<MemoryFonts>();
-	registry.add("AddFontMemResourceEx", 4, [memory_fonts](ApiCall &call) {
-		if (!call[0] || !call.u32(1) || !call[3] || call[2]) {
-			call.fail(87, 0);
-			return;
-		}
-		const auto faces = font_face_count(call.read(call[0], call.u32(1)));
-		if (!faces) {
-			call.ret(0);
-			return;
-		}
-		std::lock_guard guard(memory_fonts->lock);
-		const auto handle = memory_fonts->next++;
-		memory_fonts->handles.insert(handle);
-		call.store<uint32_t>(call[3], faces);
-		call.ret(handle);
-	});
-	registry.add("RemoveFontMemResourceEx", 1, [memory_fonts](ApiCall &call) {
-		std::lock_guard guard(memory_fonts->lock);
-		if (!memory_fonts->handles.erase(call[0])) {
-			call.fail(87, 0);
-			return;
-		}
-		call.ret(1);
 	});
 	// ScriptGetFontScriptTags(dc, cache, analysis, capacity, tags, count): the default script serves every font's text here.
 	registry.add("ScriptGetFontScriptTags", 6, [](ApiCall &call) {
