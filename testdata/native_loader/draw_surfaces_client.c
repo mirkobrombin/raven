@@ -592,3 +592,64 @@ static void between(void)
 }
 
 /* ---- palettes and clippers ---- */
+
+static void palettes(void)
+{
+	PALETTEENTRY entries[256], got[256];
+	IDirectDrawPalette *palette = NULL, *found = NULL;
+	IDirectDrawSurface7 *surface = memory(16, 12, &eight, 0), *direct = memory(4, 4, &solid, 0);
+	DWORD caps = 0;
+	HDC dc;
+	for (int at = 0; at < 256; ++at)
+		entries[at] = (PALETTEENTRY){(BYTE)(at * 3), (BYTE)(255 - at), (BYTE)(at * 7), (BYTE)(at & 1 ? 0 : 4)};
+	static const DWORD kinds[] = {DDPCAPS_8BIT, DDPCAPS_8BIT | DDPCAPS_ALLOW256, DDPCAPS_4BIT, DDPCAPS_1BIT, DDPCAPS_2BIT, DDPCAPS_8BIT | DDPCAPS_INITIALIZE, DDPCAPS_8BIT | DDPCAPS_ALPHA, 0, DDPCAPS_4BIT | DDPCAPS_8BITENTRIES,
+		DDPCAPS_8BIT | DDPCAPS_4BIT, DDPCAPS_8BIT | DDPCAPS_PRIMARYSURFACE};
+	for (int at = 0; at < (int)ARRAYSIZE(kinds); ++at) {
+		palette = NULL;
+		note("palette %x", (int)kinds[at]);
+		note(" %x", (int)IDirectDraw7_CreatePalette(seven, kinds[at], entries, &palette, NULL));
+		if (palette) {
+			note(" caps %x", (int)IDirectDrawPalette_GetCaps(palette, &caps));
+			note(" %x", (int)caps);
+			memset(got, 0xee, sizeof got);
+			note(" get %x", (int)IDirectDrawPalette_GetEntries(palette, 0, 0, 2, got));
+			note(" %x", (int)*(DWORD *)got);
+			note(" %x", (int)*(DWORD *)(got + 1));
+			note(" beyond %x", (int)IDirectDrawPalette_GetEntries(palette, 0, 255, 2, got));
+			note(" left %d", left(palette));
+		}
+		note("\n");
+	}
+	IDirectDraw7_CreatePalette(seven, DDPCAPS_8BIT, entries, &palette, NULL);
+	note("no palette %x", (int)IDirectDrawSurface7_GetPalette(surface, &found));
+	note(" set %x", (int)IDirectDrawSurface7_SetPalette(surface, palette));
+	note(" on colours %x", (int)IDirectDrawSurface7_SetPalette(direct, palette));
+	note(" held %d", held(palette));
+	note(" get %x", (int)IDirectDrawSurface7_GetPalette(surface, &found));
+	note(" same %d", found == palette);
+	note("\n");
+	if (found)
+		left(found);
+	DDBLTFX fill = {.dwSize = sizeof fill, .dwFillColor = 77};
+	IDirectDrawSurface7_Blt(surface, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+	if (!IDirectDrawSurface7_GetDC(surface, &dc)) {
+		RGBQUAD table[256];
+		note("through the palette %x", (int)GetPixel(dc, 1, 1));
+		note(" table %d", (int)GetDIBColorTable(dc, 0, 256, table));
+		SetPixel(dc, 2, 2, RGB(entries[200].peRed, entries[200].peGreen, entries[200].peBlue));
+		IDirectDrawSurface7_ReleaseDC(surface, dc);
+		note(" %x\n", (int)sum_of(surface));
+	}
+	entries[77] = (PALETTEENTRY){1, 2, 3, 0};
+	note("change %x", (int)IDirectDrawPalette_SetEntries(palette, 0, 77, 1, entries + 77));
+	note(" beyond %x", (int)IDirectDrawPalette_SetEntries(palette, 0, 200, 100, entries));
+	if (!IDirectDrawSurface7_GetDC(surface, &dc)) {
+		note(" now %x", (int)GetPixel(dc, 1, 1));
+		IDirectDrawSurface7_ReleaseDC(surface, dc);
+	}
+	note(" remove %x", (int)IDirectDrawSurface7_SetPalette(surface, NULL));
+	note(" left %d", left(palette));
+	note("\n");
+	left(surface);
+	left(direct);
+}
