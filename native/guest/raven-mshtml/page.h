@@ -442,3 +442,94 @@ typedef struct picture {
 picture *find_picture(document *page, const WCHAR *address);
 void draw_picture(const picture *one, HDC dc, const RECT *box);
 void close_pictures(document *page);
+
+/* holder.c: the object of an element that holds one, from its class and its parameters. */
+void start_object(node *holder);
+void move_object(node *holder);
+void stop_object(node *holder);
+
+/* view.c */
+BOOL register_views(void);
+HRESULT show_view(document *page, HWND parent, const RECT *box);
+void hide_view(document *page);
+void refresh_view(document *page);
+/* Lays the page out again if it changed. */
+BOOL update_layout(document *page);
+BOOL element_box(node *element, BOOL inner, RECT *box);
+void scroll_view_to(document *page, int x, int y);
+void scroll_into_view(node *element, BOOL top);
+void set_focus(document *page, node *element);
+void draw_page(document *page, HDC dc, const RECT *box, const RECT *clip);
+node *element_at(document *page, int x, int y);
+/* A click as a script makes it: the event and then its effect. */
+void click_element(node *element, happening *what);
+BOOL translate_key(document *page, MSG *message);
+BOOL takes_focus(const node *one);
+BOOL is_shown(node *one);
+/* What the pointer does over the page, whichever window it is told to. */
+BOOL hear_pointer(document *page, UINT message, int x, int y, WPARAM keys);
+HWND messages_of(document *page);
+/* The size the page is laid out for. */
+void view_size(document *page, SIZE *size);
+
+/* range.c */
+HRESULT give_range(VARIANT *out, node *top);
+HRESULT give_selection(VARIANT *out, document *page);
+void copy_selection(document *page);
+void select_page(document *page);
+void drop_selection(document *page);
+
+/* The page and its window. */
+struct document {
+	node base;
+	window *view;
+	/* Numbered elements of the last layout. */
+	html_page *layout;
+	node **numbered;
+	int number_count, number_room;
+	BOOL stale, laying;
+	int laid_width, laid_height;
+	SIZE extent;
+	int scroll_x, scroll_y;
+	picture *pictures;
+	script_engine *engines;
+	WCHAR *address, *base_address, *charset, *title, *domain, *cookie;
+	UINT code_page;
+	int ready;
+	/* Text a running script writes, and the place it goes to. */
+	builder written;
+	node *writing;
+	BOOL trusted, unparsed, opened, loading, closing, quirks, design, silent;
+	node *active, *hovered, *pressed, *selected_from;
+	/* What the field with the focus held when it got it. */
+	WCHAR *before;
+	/* A frame's page is within another. */
+	document *outer;
+	node *frame;
+	/* Where a program shows it. */
+	HWND window, tip;
+	RECT box;
+	/* A window nobody sees, for the work and the timers of the page. */
+	HWND messages;
+	IOleClientSite *site;
+	IDocHostUIHandler *host_ui;
+	IOleAdviseHolder *advise;
+	IAdviseSink *view_sink;
+	IOleInPlaceSite *place;
+	IOleInPlaceFrame *place_frame;
+	IOleInPlaceUIWindow *place_window;
+	IOleInPlaceActiveObject *held_active;
+	IMoniker *moniker;
+	BOOL in_place, ui_active, dirty;
+	DWORD safety;
+	/* A list of its nodes that are out of the tree is not kept: those go with the last who holds them. */
+	int modal;
+	/* What an application was started with, which its element gives as commandLine. */
+	const WCHAR *command_line;
+	LONG ids;
+	/* What the user or a script chose of the text. */
+	object *selection;
+	/* How many scripts are running, one started from the other. */
+	int running;
+	BOOL finding;
+};
