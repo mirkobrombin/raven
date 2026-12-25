@@ -259,3 +259,66 @@ static void read_codecs(header *self, walk *at)
 		LocalFree(description);
 	}
 }
+
+static void read_markers(header *self, walk *at)
+{
+	DWORD count;
+	pass(at, 16);
+	count = (DWORD)number(at, 4);
+	pass(at, 2);
+	pass(at, (WORD)number(at, 2));
+	for (; count && !at->left; --count) {
+		QWORD time;
+		WCHAR *name;
+		mark *row;
+		pass(at, 8);
+		time = number(at, 8);
+		pass(at, 10);
+		name = text(at, (DWORD)number(at, 4) * 2);
+		if (name && (row = one_more(&self->markers, &self->marker_count, sizeof *row))) {
+			row->time = time;
+			row->name = name;
+		} else
+			LocalFree(name);
+	}
+}
+
+static void read_scripts(header *self, walk *at)
+{
+	WCHAR **kinds;
+	WORD count, kind_count, index;
+	pass(at, 16);
+	count = (WORD)number(at, 2);
+	kind_count = (WORD)number(at, 2);
+	if (!(kinds = LocalAlloc(LPTR, (kind_count + 1) * sizeof *kinds)))
+		return;
+	for (index = 0; index < kind_count; ++index)
+		kinds[index] = text(at, (WORD)number(at, 2) * 2);
+	for (; count && !at->left; --count) {
+		const QWORD time = number(at, 4) * 10000;
+		const WORD kind = (WORD)number(at, 2);
+		WCHAR *const name = text(at, (WORD)number(at, 2) * 2);
+		mark *const row = name && kind < kind_count && kinds[kind] ? one_more(&self->scripts, &self->script_count, sizeof *row) : NULL;
+		if (row) {
+			row->time = time;
+			row->name = name;
+			row->kind = copy_text(kinds[kind]);
+		} else
+			LocalFree(name);
+	}
+	for (index = 0; index < kind_count; ++index)
+		LocalFree(kinds[index]);
+	LocalFree(kinds);
+}
+
+static void read_file(header *self, walk *at)
+{
+	QWORD plays, lead;
+	pass(at, 40);
+	plays = number(at, 8);
+	pass(at, 8);
+	lead = number(at, 8) * 10000;
+	pass(at, 8);
+	self->largest_packet = (DWORD)number(at, 4);
+	self->duration = plays > lead ? plays - lead : 0;
+}
