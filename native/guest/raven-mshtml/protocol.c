@@ -83,3 +83,18 @@ static HRESULT WINAPI read_UnlockRequest(IInternetProtocol *face) { return S_OK;
 
 static IInternetProtocolVtbl read_methods = {read_QueryInterface, read_AddRef, read_Release, read_Start, read_Continue, read_Abort, read_Terminate,
 	read_Suspend, read_Resume, read_Read, read_Seek, read_LockRequest, read_UnlockRequest};
+
+HRESULT create_protocol(IUnknown *outer, REFIID riid, void **out)
+{
+	reading *const made = outer ? NULL : allocate(sizeof *made);
+	HRESULT status;
+	*out = NULL;
+	if (!made)
+		return outer ? CLASS_E_NOAGGREGATION : E_OUTOFMEMORY;
+	made->face.lpVtbl = &read_methods;
+	made->references = 1;
+	InterlockedIncrement(&objects);
+	status = IInternetProtocol_QueryInterface(&made->face, riid, out);
+	IInternetProtocol_Release(&made->face);
+	return status;
+}
