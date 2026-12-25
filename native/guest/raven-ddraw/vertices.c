@@ -147,3 +147,101 @@ static void add(paint *to, paint what, paint with, float much)
 }
 static DWORD byte_of(float value) { return value <= 0 ? 0 : value >= 1 ? 255 : (DWORD)(value * 255 + 0.5f); }
 static DWORD number_of(paint from) { return byte_of(from.alpha) << 24 | byte_of(from.red) << 16 | byte_of(from.green) << 8 | byte_of(from.blue); }
+
+static void light_vertex(const device *self, vector place, vector normal, paint diffuse, paint special, paint ambient, lit_vertex *out)
+{
+	const settings *const now = &self->now;
+	paint lit = paint_of(&now->material.emissive), shine = {0, 0, 0, 0};
+	add(&lit, ambient, paint_of_number(now->render[D3DRENDERSTATE_AMBIENT]), 1);
+	for (DWORD index = 0; index < now->lamp_count; ++index) {
+		const D3DLIGHT7 *const lamp = &now->lamps[index].about;
+		if (!now->lamps[index].set || !now->lamps[index].on)
+			continue;
+		const vector lies = move(&now->transforms[D3DTRANSFORMSTATE_VIEW], *(const vector *)&lamp->dvPosition);
+		const vector shines = unit(turn(&now->transforms[D3DTRANSFORMSTATE_VIEW], *(const vector *)&lamp->dvDirection));
+		vector towards = {-shines.x, -shines.y, -shines.z};
+		float much = 1;
+		if (lamp->dltType != D3DLIGHT_DIRECTIONAL) {
+			const vector way = minus(lies, place);
+			const float distance = root(dot(way, way));
+			if (lamp->dltType != D3DLIGHT_PARALLELPOINT && distance > lamp->dvRange)
+				continue;
+			towards = unit(way);
+			const float fades = lamp->dvAttenuation0 + distance * (lamp->dvAttenuation1 + distance * lamp->dvAttenuation2);
+			if (lamp->dltType != D3DLIGHT_PARALLELPOINT && fades > 0)
+				much = 1 / fades;
+			if (lamp->dltType == D3DLIGHT_SPOT) {
+				/* The angles are compared as cosines of their halves, near enough by the first terms. */
+				const float inner = lamp->dvTheta / 2, outer = lamp->dvPhi / 2, straight = -dot(towards, shines);
+				const float most = 1 - inner * inner / 2 + inner * inner * inner * inner / 24, least = 1 - outer * outer / 2 + outer * outer * outer * outer / 24;
+				if (straight <= least)
+					continue;
+				if (straight < most)
+					much *= power((straight - least) / (most - least), lamp->dvFalloff);
+			}
+		}
+		add(&lit, ambient, paint_of(&lamp->dcvAmbient), much);
+		const float faces = dot(normal, towards);
+		if (faces <= 0)
+			continue;
+		add(&lit, diffuse, paint_of(&lamp->dcvDiffuse), much * faces);
+		if (now->render[D3DRENDERSTATE_SPECULARENABLE] && now->material.power > 0) {
+			const vector eye = now->render[D3DRENDERSTATE_LOCALVIEWER] ? unit((vector){-place.x, -place.y, -place.z}) : (vector){0, 0, -1};
+			const float half = dot(normal, unit((vector){eye.x + towards.x, eye.y + towards.y, eye.z + towards.z}));
+			if (half > 0)
+				add(&shine, special, paint_of(&lamp->dcvSpecular), much * power(half, now->material.power));
+		}
+	}
+	lit.alpha = diffuse.alpha;
+	out->diffuse = number_of(lit);
+	out->specular = number_of(shine);
+}
+
+static paint source_of(const settings *now, DWORD state, const D3DCOLORVALUE *material, const DWORD *diffuse, const DWORD *specular)
+{
+	const DWORD from = now->render[D3DRENDERSTATE_COLORVERTEX] ? now->render[state] : D3DMCS_MATERIAL;
+	return from == D3DMCS_COLOR1 && diffuse ? paint_of_number(*diffuse) : from == D3DMCS_COLOR2 && specular ? paint_of_number(*specular) : paint_of(material);
+}
+
+void work_vertices(device *self, int what, DWORD format, const BYTE *from, DWORD count, lit_vertex *out)
+{
+	const settings *const now = &self->now;
+	const parts at = parts_of(format);
+	D3DMATRIX seen, shown, volume;
+	multiply(&seen, &now->transforms[D3DTRANSFORMSTATE_WORLD], &now->transforms[D3DTRANSFORMSTATE_VIEW]);
+	shown = now->transforms[D3DTRANSFORMSTATE_PROJECTION];
+	if (self->current) {
+		view_volume(self->current, &volume);
+		multiply(&shown, &shown, &volume);
+	}
+	multiply(&shown, &seen, &shown);
+	const float *const m = (const float *)&shown;
+	for (DWORD index = 0; index < count; ++index, from += at.size) {
+		lit_vertex *const to = out + index;
+		const vector place = *(const vector *)from;
+		const DWORD *const diffuse = at.diffuse >= 0 ? (const DWORD *)(from + at.diffuse) : NULL, *const specular = at.specular >= 0 ? (const DWORD *)(from + at.specular) : NULL;
+		const float *const coordinate = at.coordinates >= 0 ? (const float *)(from + at.coordinates) : NULL;
+		to->x = place.x * m[0] + place.y * m[4] + place.z * m[8] + m[12];
+		to->y = place.x * m[1] + place.y * m[5] + place.z * m[9] + m[13];
+		to->z = place.x * m[2] + place.y * m[6] + place.z * m[10] + m[14];
+		to->w = place.x * m[3] + place.y * m[7] + place.z * m[11] + m[15];
+		to->u = coordinate ? coordinate[0] : 0;
+		to->v = coordinate ? coordinate[1] : 0;
+		if (what & WORK_LIGHT && at.normal >= 0) {
+			vector normal = turn(&seen, *(const vector *)(from + at.normal));
+			if (now->render[D3DRENDERSTATE_NORMALIZENORMALS] || self->version != DEVICE_7)
+				normal = unit(normal);
+			light_vertex(self, move(&seen, place), normal, source_of(now, D3DRENDERSTATE_DIFFUSEMATERIALSOURCE, &now->material.diffuse, diffuse, specular),
+				source_of(now, D3DRENDERSTATE_SPECULARMATERIALSOURCE, &now->material.specular, diffuse, specular), source_of(now, D3DRENDERSTATE_AMBIENTMATERIALSOURCE, &now->material.ambient, diffuse, specular), to);
+		} else {
+			to->diffuse = diffuse ? *diffuse : ~0U;
+			to->specular = specular ? *specular : 0;
+		}
+	}
+}
+
+DWORD clip_flags(const lit_vertex *from)
+{
+	return (from->x < -from->w ? D3DCLIP_LEFT : 0) | (from->x > from->w ? D3DCLIP_RIGHT : 0) | (from->y > from->w ? D3DCLIP_TOP : 0) | (from->y < -from->w ? D3DCLIP_BOTTOM : 0) | (from->z < 0 ? D3DCLIP_FRONT : 0) |
+		(from->z > from->w ? D3DCLIP_BACK : 0);
+}
