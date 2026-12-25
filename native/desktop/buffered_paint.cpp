@@ -96,3 +96,84 @@ void NativeDesktop::register_buffered_paint(ApiRegistry &registry)
 		buffer.bits = objects.bitmap(buffer.bitmap)->address;
 		select(buffer.dc, buffer.bitmap);
 		if (flags & erase)
+			each_pixel(buffer, std::nullopt, [](uint8_t *pixel) { std::fill_n(pixel, 4, uint8_t(0)); });
+		run(call, "SetWindowOrgEx", {buffer.dc, uint32_t(buffer.rect.left), uint32_t(buffer.rect.top), 0});
+		if (excluded) {
+			auto part = read_rect(call, excluded);
+			part = {part.left - buffer.rect.left, part.top - buffer.rect.top, part.right - buffer.rect.left, part.bottom - buffer.rect.top};
+			DesktopRegion drawn;
+			drawn.add({0, 0, int32_t(columns), int32_t(rows)});
+			if (part.left < part.right && part.top < part.bottom)
+				drawn.subtract(part);
+			objects.select_clip(buffer.dc, std::move(drawn));
+		}
+		call.store_pointer(call[4], buffer.dc);
+		const auto handle = buffers->next++;
+		buffers->open.emplace(handle, buffer);
+		call.ret(handle);
+	});
+	registry.add("EndBufferedPaint", 2, [=, this](ApiCall &call) {
+		const auto found = buffers->open.find(call[0]);
+		if (found == buffers->open.end()) {
+			call.ret(e_invalidarg);
+			return;
+		}
+		const auto buffer = found->second;
+		buffers->open.erase(found);
+		if (call.u32(1)) {
+			const auto left = uint32_t(buffer.rect.left), top = uint32_t(buffer.rect.top), columns = uint32_t(buffer.rect.right - buffer.rect.left),
+				rows = uint32_t(buffer.rect.bottom - buffer.rect.top);
+			if (buffer.blend)
+				run(call, "GdiAlphaBlend", {buffer.target, left, top, columns, rows, buffer.dc, left, top, columns, rows, *buffer.blend});
+			else
+				run(call, "BitBlt", {buffer.target, left, top, columns, rows, buffer.dc, left, top, 0xcc0020});
+		}
+		delete_dc(buffer.dc);
+		delete_bitmap(buffer.bitmap);
+		call.ret(s_ok);
+	});
+	registry.add("GetBufferedPaintDC", 1, [=](ApiCall &call) {
+		const auto *buffer = buffers->find(call[0]);
+		call.ret(buffer ? buffer->dc : 0);
+	});
+	registry.add("GetBufferedPaintTargetDC", 1, [=](ApiCall &call) {
+		const auto *buffer = buffers->find(call[0]);
+		call.ret(buffer ? buffer->target : 0);
+	});
+	registry.add("GetBufferedPaintTargetRect", 2, [=](ApiCall &call) {
+		const auto *buffer = buffers->find(call[0]);
+		if (!call[1] || !buffer) {
+			call.ret(e_fail);
+			return;
+		}
+		const std::array<int32_t, 4> edges{buffer->rect.left, buffer->rect.top, buffer->rect.right, buffer->rect.bottom};
+		for (size_t i = 0; i < edges.size(); ++i)
+			call.store<int32_t>(call[1] + i * 4, edges[i]);
+		call.ret(s_ok);
+	});
+	// GetBufferedPaintBits(buffer, bits, pixels of a row)
+	registry.add("GetBufferedPaintBits", 3, [=](ApiCall &call) {
+		const auto *buffer = buffers->find(call[0]);
+		if (!call[1] || !call[2] || !buffer) {
+			call.ret(e_fail);
+			return;
+		}
+		call.store_pointer(call[1], buffer->bits);
+		call.store<int32_t>(call[2], buffer->rect.right - buffer->rect.left);
+		call.ret(s_ok);
+	});
+	registry.add("BufferedPaintClear", 2, [=](ApiCall &call) {
+		const auto *buffer = buffers->find(call[0]);
+		if (buffer)
+			each_pixel(*buffer, call[1] ? std::optional(read_rect(call, call[1])) : std::nullopt, [](uint8_t *pixel) { std::fill_n(pixel, 4, uint8_t(0)); });
+		call.ret(buffer ? s_ok : e_fail);
+	});
+	registry.add("BufferedPaintSetAlpha", 3, [=](ApiCall &call) {
+		const auto *buffer = buffers->find(call[0]);
+		if (buffer)
+			each_pixel(*buffer, call[1] ? std::optional(read_rect(call, call[1])) : std::nullopt, [alpha = uint8_t(call.u32(2))](uint8_t *pixel) { pixel[3] = alpha; });
+		call.ret(buffer ? s_ok : e_fail);
+	});
+}
+
+}
