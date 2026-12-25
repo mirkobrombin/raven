@@ -183,3 +183,52 @@ HRESULT WINAPI object_names(void *face, REFIID riid, LPOLESTR *names, UINT count
 	ITypeInfo_Release(info);
 	return status;
 }
+
+/* rows("name") asks the Fields of the rows for an item, and rows("name") = 1 sets the value of that item. */
+static HRESULT invoke_through(object *self, LCID locale, WORD flags, DISPPARAMS *arguments, UINT own, VARIANT *result, EXCEPINFO *problem, UINT *wrong)
+{
+	DISPPARAMS first = {arguments->rgvarg + arguments->cArgs - own, NULL, own, 0}, rest = *arguments;
+	VARIANT middle;
+	HRESULT status;
+	VariantInit(&middle);
+	if (FAILED(status = object_invoke(self, DISPID_VALUE, &IID_NULL, locale, DISPATCH_PROPERTYGET, &first, &middle, problem, wrong)))
+		return status;
+	rest.cArgs -= own;
+	status = V_VT(&middle) == VT_DISPATCH && V_DISPATCH(&middle) ?
+		IDispatch_Invoke(V_DISPATCH(&middle), DISPID_VALUE, &IID_NULL, locale, flags, &rest, result, problem, wrong) : DISP_E_BADPARAMCOUNT;
+	VariantClear(&middle);
+	return status;
+}
+
+HRESULT WINAPI object_invoke(void *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *arguments, VARIANT *result, EXCEPINFO *problem, UINT *wrong)
+{
+	object *const self = face;
+	ITypeInfo *info;
+	HRESULT status;
+	if (!arguments)
+		return E_INVALIDARG;
+	if (id == DISPID_VALUE && self->is->takes >= 0) {
+		const BOOL put = (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) != 0;
+		if ((int)arguments->cArgs - put > self->is->takes || (put && (int)arguments->cArgs - 1 == self->is->takes))
+			return invoke_through(self, locale, flags, arguments, self->is->takes, result, problem, wrong);
+	}
+	if (self->is->whole && id == self->is->whole && !arguments->cNamedArgs && (arguments->cArgs == 1 || (arguments->cArgs == 2 && is_missing(arguments->rgvarg)))) {
+		VARIANT both[2];
+		DISPPARAMS all = {both, NULL, 2, 0};
+		V_VT(both) = VT_I4;
+		V_I4(both) = -1;
+		both[1] = arguments->rgvarg[arguments->cArgs - 1];
+		return object_invoke(self, id, riid, locale, flags, &all, result, problem, wrong);
+	}
+	if (FAILED(status = find_info(self->is->iids[0], &info)))
+		return status;
+	SetErrorInfo(0, NULL);
+	status = ITypeInfo_Invoke(info, self, id, flags, arguments, result, problem, wrong);
+	ITypeInfo_Release(info);
+	return status;
+}
+
+BOOL is_missing(const VARIANT *value)
+{
+	return V_VT(value) == VT_EMPTY || (V_VT(value) == VT_ERROR && V_ERROR(value) == DISP_E_PARAMNOTFOUND);
+}
