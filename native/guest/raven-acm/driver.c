@@ -215,3 +215,90 @@ static LRESULT size_stream(const stream *self, acm_stream_size *about)
 		return MMSYSERR_NOTSUPPORTED;
 	return MMSYSERR_NOERROR;
 }
+
+static void pack_blocks(stream *self, acm_stream_header *about, BOOL whole)
+{
+	const int channels = self->with.channels, wide = self->with.bits == 16;
+	const DWORD frame = channels * self->with.bits / 8;
+	while (about->cbDstLength - about->cbDstLengthUsed >= self->with.packed_bytes) {
+		const BYTE *const in = about->pbSrc + about->cbSrcLengthUsed;
+		const DWORD there = min((about->cbSrcLength - about->cbSrcLengthUsed) / frame, self->with.frames), count = there * channels;
+		if (!there || (whole && there < self->with.frames))
+			break;
+		for (DWORD index = 0; index < self->with.frames * channels; ++index)
+			self->samples[index] = index >= count ? 0 : wide ? word_at(in + index * 2) : (SHORT)((in[index] - 128) * 256);
+		about->cbDstLengthUsed += this_codec.pack(&self->with, self->samples, about->pbDst + about->cbDstLengthUsed);
+		about->cbSrcLengthUsed += there * frame;
+	}
+}
+
+static void unpack_blocks(stream *self, acm_stream_header *about, BOOL whole)
+{
+	const int channels = self->with.channels, wide = self->with.bits == 16;
+	const DWORD skipped = wide || channels > 1 ? 0 : this_codec.dropped;
+	while (about->cbDstLength - about->cbDstLengthUsed >= self->with.plain_bytes) {
+		const DWORD there = min(about->cbSrcLength - about->cbSrcLengthUsed, self->with.packed_bytes);
+		BYTE *out = about->pbDst + about->cbDstLengthUsed;
+		if (!there || (whole && there < self->with.packed_bytes))
+			break;
+		const DWORD frames = this_codec.unpack(&self->with, about->pbSrc + about->cbSrcLengthUsed, there, self->samples);
+		for (DWORD index = skipped; index < frames * channels; ++index, out += wide ? 2 : 1) {
+			if (wide)
+				put_word(out, self->samples[index]);
+			else
+				*out = (BYTE)((self->samples[index] >> 8) + 128);
+		}
+		about->cbDstLengthUsed = (DWORD)(out - about->pbDst);
+		about->cbSrcLengthUsed += there;
+	}
+}
+
+static LRESULT convert(stream *self, acm_stream_header *about)
+{
+	const BOOL whole = (about->fdwConvert & ACM_STREAMCONVERTF_BLOCKALIGN) != 0;
+	about->cbSrcLengthUsed = about->cbDstLengthUsed = 0;
+	if (about->fdwConvert & ACM_STREAMCONVERTF_START && this_codec.reset)
+		this_codec.reset(&self->with);
+	if (this_codec.feed)
+		return this_codec.feed(&self->with, about);
+	if (self->packs)
+		pack_blocks(self, about, whole);
+	else
+		unpack_blocks(self, about, whole);
+	return MMSYSERR_NOERROR;
+}
+
+__declspec(dllexport) LRESULT CALLBACK DriverProc(DWORD_PTR id, HDRVR driver, UINT message, LPARAM first, LPARAM second)
+{
+	const acm_stream_instance *const open = (const acm_stream_instance *)first;
+	switch (message) {
+	case DRV_LOAD: case DRV_FREE: case DRV_ENABLE: case DRV_DISABLE: case DRV_CLOSE: case DRV_INSTALL: case DRV_REMOVE: return 1;
+	case DRV_OPEN: return INSTANCE;
+	case DRV_QUERYCONFIGURE: return 0;
+	case ACMDM_DRIVER_DETAILS: return driver_details((ACMDRIVERDETAILSW *)first);
+	case ACMDM_FORMATTAG_DETAILS: return tag_details((ACMFORMATTAGDETAILSW *)first, (DWORD)second);
+	case ACMDM_FORMAT_DETAILS: return format_details((ACMFORMATDETAILSW *)first, (DWORD)second);
+	case ACMDM_FORMAT_SUGGEST: return suggest((const acm_suggestion *)first);
+	case ACMDM_STREAM_OPEN: return open_stream((acm_stream_instance *)first);
+	case ACMDM_STREAM_CLOSE:
+		if (this_codec.close)
+			this_codec.close(&((stream *)open->dwDriver)->with);
+		HeapFree(GetProcessHeap(), 0, (void *)open->dwDriver);
+		return MMSYSERR_NOERROR;
+	case ACMDM_STREAM_SIZE: return size_stream((const stream *)open->dwDriver, (acm_stream_size *)second);
+	case ACMDM_STREAM_CONVERT: return convert((stream *)open->dwDriver, (acm_stream_header *)second);
+	case ACMDM_STREAM_RESET:
+		if (this_codec.reset)
+			this_codec.reset(&((stream *)open->dwDriver)->with);
+		return MMSYSERR_NOERROR;
+	}
+	return message >= ACMDM_FIRST ? MMSYSERR_NOTSUPPORTED : DefDriverProc(id, driver, message, first, second);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
