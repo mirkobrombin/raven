@@ -546,3 +546,92 @@ void register_forms(ApiRegistry &registry, const std::shared_ptr<Forms> &forms, 
 			call.fail(error_invalid_form);
 	});
 }
+
+void register_lists(ApiRegistry &registry, bool wide)
+{
+	const std::string letter = wide ? "W" : "A";
+	registry.add("EnumPorts" + letter, 6, [wide](ApiCall &call) { list(call, wide, 1, ports); });
+	registry.add("EnumMonitors" + letter, 6, [wide](ApiCall &call) {
+		list(call, wide, 1, [&](SpoolerRecords &records, uint32_t level) {
+			if (!level || level > 2)
+				return 0u;
+			records.text(monitor_name);
+			if (level == 2)
+				records.text("Windows x64").text("localspl.dll");
+			records.end();
+			return 1u;
+		});
+	});
+	registry.add("EnumPrintProcessors" + letter, 7, [wide](ApiCall &call) {
+		if (!environment_of(call, call[1], wide)) {
+			call.fail(error_invalid_environment);
+			return;
+		}
+		list(call, wide, 2, [](SpoolerRecords &records, uint32_t level) {
+			if (level != 1)
+				return 0u;
+			records.text(processor_name);
+			records.end();
+			return 1u;
+		});
+	});
+	registry.add("EnumPrintProcessorDatatypes" + letter, 7, [wide](ApiCall &call) {
+		static const std::array names{"RAW", "RAW [FF appended]", "RAW [FF auto]", "NT EMF 1.003", "NT EMF 1.006", "NT EMF 1.007", "NT EMF 1.008", "TEXT", "XPS2GDI"};
+		if (!equal_fold(text_of(call, call[1], wide), from_utf8(processor_name))) {
+			call.fail(error_unknown_processor);
+			return;
+		}
+		list(call, wide, 2, [](SpoolerRecords &records, uint32_t level) {
+			if (level != 1)
+				return 0u;
+			for (const auto *name : names) {
+				records.text(name);
+				records.end();
+			}
+			return uint32_t(names.size());
+		});
+	});
+	registry.add("EnumPrinterDrivers" + letter, 7, [wide](ApiCall &call) {
+		const auto environment = environment_of(call, call[1], wide);
+		if (!environment) {
+			call.fail(error_invalid_environment);
+			return;
+		}
+		list(call, wide, 2, [&](SpoolerRecords &records, uint32_t level) { return drivers(records, level, *environment); });
+	});
+	registry.add("GetPrinterDriverDirectory" + letter, 6, [wide](ApiCall &call) { folder(call, wide, "C:\\windows\\system32\\spool\\DRIVERS\\"); });
+	registry.add("GetPrintProcessorDirectory" + letter, 6, [wide](ApiCall &call) { folder(call, wide, "C:\\windows\\system32\\spool\\PRTPROCS\\"); });
+}
+
+// Printers are the prefix's to set up: no program adds a driver, a port or a monitor, and none it asks to remove is there.
+void register_setup(ApiRegistry &registry, bool wide)
+{
+	const std::string letter = wide ? "W" : "A";
+	const auto refuse = [&](const std::string &name, uint32_t words, uint32_t error) {
+		registry.add(name + letter, words, [error](ApiCall &call) { call.fail(error); });
+	};
+	registry.add("AddMonitor" + letter, 3, [](ApiCall &call) { call.fail(call.u32(1) == 2 ? error_access_denied : error_invalid_level); });
+	refuse("DeleteMonitor", 3, error_unknown_monitor);
+	refuse("AddPort", 3, error_not_supported);
+	refuse("AddPortEx", 4, error_invalid_parameter);
+	refuse("ConfigurePort", 3, error_unknown_port);
+	refuse("DeletePort", 3, error_unknown_port);
+	refuse("AddPrintProcessor", 4, error_access_denied);
+	refuse("DeletePrintProcessor", 3, error_unknown_processor);
+	refuse("AddPrintProvidor", 3, error_access_denied);
+	refuse("DeletePrintProvidor", 3, error_invalid_parameter);
+	refuse("AddPrinterDriver", 3, error_access_denied);
+	refuse("AddPrinterDriverEx", 4, error_access_denied);
+	refuse("DeletePrinterDriver", 3, error_unknown_driver);
+	refuse("DeletePrinterDriverEx", 5, error_unknown_driver);
+	// Printers of other machines are the host's to connect.
+	refuse("AddPrinterConnection", 1, error_invalid_printer_name);
+	refuse("AddPrinterConnection2", 4, error_invalid_printer_name);
+	refuse("DeletePrinterConnection", 1, error_invalid_printer_name);
+	// These answer an HRESULT.
+	constexpr uint32_t denied = 0x80070005;
+	registry.add("UploadPrinterDriverPackage" + letter, 7, [](ApiCall &call) { call.ret(denied); });
+	registry.add("InstallPrinterDriverFromPackage" + letter, 5, [](ApiCall &call) { call.ret(denied); });
+}
+
+}
