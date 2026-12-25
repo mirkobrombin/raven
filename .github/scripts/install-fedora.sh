@@ -36,6 +36,8 @@ build=(
 # under /usr/share/fonts.
 test=(
     "${build[@]}" mesa-dri-drivers
+    # OpenCL on the processor, which the compute test runs its kernels with.
+    ocl-icd pocl
     liberation-sans-fonts liberation-serif-fonts liberation-mono-fonts dejavu-sans-fonts dejavu-serif-fonts
     dejavu-sans-mono-fonts
 )
