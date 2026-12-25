@@ -713,3 +713,91 @@ static int by_address(const void *left, const void *right)
 	const symbol *a = left, *b = right;
 	return a->rva != b->rva ? a->rva < b->rva ? -1 : 1 : a->index < b->index ? -1 : a->index > b->index;
 }
+
+API(BOOL) SymAddSymbol(HANDLE process, ULONG64 base, PCSTR name, DWORD64 address, DWORD size, DWORD flags)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	module *in = of ? module_at(of, base ? base : address) : NULL;
+	symbol *made = NULL;
+	if (in && address >= in->base && address - in->base < in->size) {
+		load_symbols(of, in);
+		if ((made = append(&in->symbols, sizeof *made))) {
+			*made = (symbol){.rva = (DWORD)(address - in->base), .size = size, .flags = ADDED, .tag = TAG_CUSTOM, .index = ADDED_INDEX + of->added++,
+				.name = keep_text(&in->memory, name, length_of(name))};
+			sort_items(in->symbols.items, in->symbols.count, sizeof *made, by_address);
+		}
+	}
+	unlock_symbols();
+	return made ? TRUE : in ? set_error(ERROR_INVALID_ADDRESS) : FALSE;
+}
+
+API(BOOL) SymAddSymbolW(HANDLE process, ULONG64 base, PCWSTR name, DWORD64 address, DWORD size, DWORD flags)
+{
+	char narrow[1024];
+	to_ansi(narrow, sizeof narrow, name);
+	return SymAddSymbol(process, base, narrow, address, size, flags);
+}
+
+/* Only what the program added goes. */
+API(BOOL) SymDeleteSymbol(HANDLE process, ULONG64 base, PCSTR name, DWORD64 address, DWORD flags)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	module *in = of ? module_at(of, base ? base : address) : NULL;
+	symbol *symbols = in ? in->symbols.items : NULL;
+	BOOL done = FALSE;
+	for (DWORD i = 0; in && i < in->symbols.count && !done; ++i)
+		if (symbols[i].flags == ADDED && (name ? same_text(symbols[i].name, name, 1) : in->base + symbols[i].rva == address)) {
+			memmove(symbols + i, symbols + i + 1, (in->symbols.count - i - 1) * sizeof *symbols);
+			--in->symbols.count;
+			done = TRUE;
+		}
+	unlock_symbols();
+	return done ? TRUE : in ? set_error(ERROR_NOT_FOUND) : FALSE;
+}
+
+API(BOOL) SymDeleteSymbolW(HANDLE process, ULONG64 base, PCWSTR name, DWORD64 address, DWORD flags)
+{
+	char narrow[1024];
+	if (name)
+		to_ansi(narrow, sizeof narrow, name);
+	return SymDeleteSymbol(process, base, name ? narrow : NULL, address, flags);
+}
+
+/* The function whose names are looked for when no module is told. */
+API(BOOL) SymSetContext(HANDLE process, PIMAGEHLP_STACK_FRAME frame, PIMAGEHLP_CONTEXT context)
+{
+	found at = {0};
+	lock_symbols();
+	session *of = session_of(process);
+	BOOL done = of && find_address(process, frame->InstructionOffset, &at);
+	if (done && at.one->tag != TAG_FUNCTION)
+		done = set_error(ERROR_NOT_SUPPORTED);
+	if (done) {
+		const DWORD64 scope = at.in->base + at.one->rva;
+		if (of->scope == scope)
+			done = set_error(ERROR_SUCCESS);
+		of->scope = scope;
+	}
+	unlock_symbols();
+	return done;
+}
+
+API(BOOL) SymSetScopeFromAddr(HANDLE process, ULONG64 address)
+{
+	IMAGEHLP_STACK_FRAME frame = {.InstructionOffset = address};
+	return SymSetContext(process, &frame, NULL) || GetLastError() == ERROR_SUCCESS;
+}
+
+API(BOOL) SymSetScopeFromInlineContext(HANDLE process, ULONG64 address, ULONG context) { return SymSetScopeFromAddr(process, address); }
+
+API(BOOL) SymSetScopeFromIndex(HANDLE process, ULONG64 base, DWORD index)
+{
+	found at;
+	lock_symbols();
+	const BOOL done = find_index(process, base, index, &at);
+	const DWORD64 address = done ? at.in->base + at.one->rva : 0;
+	unlock_symbols();
+	return done && SymSetScopeFromAddr(process, address);
+}
