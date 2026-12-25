@@ -95,3 +95,63 @@ private:
 	pattern positive_, negative_;
 	bool intl_;
 };
+
+template <class E, bool INTL = false>
+class EXPORT moneypunct : public _Mpunct<E> {
+public:
+	static const bool intl;
+	static locale::id id;
+	explicit moneypunct(size_t references = 0) : _Mpunct<E>(references, INTL) {}
+	moneypunct(const _Locinfo &from, size_t references = 0) : _Mpunct<E>(from, references, INTL) {}
+	static size_t __cdecl _Getcat() { return locale::monetary; }
+	virtual ~moneypunct() {}
+};
+template <class E, bool INTL>
+const bool moneypunct<E, INTL>::intl = INTL;
+
+template <class E>
+const _Mpunct<E> &raven_money(const ios_base &how, bool intl)
+{
+	return intl ? static_cast<const _Mpunct<E> &>(use_facet<moneypunct<E, true>>(how.getloc())) : use_facet<moneypunct<E, false>>(how.getloc());
+}
+
+template <class E, class II = istreambuf_iterator<E>>
+class EXPORT money_get : public locale::facet {
+public:
+	typedef basic_string<E> text;
+	static locale::id id;
+	explicit money_get(size_t references = 0) : facet(references) {}
+	money_get(const _Locinfo &from, size_t references = 0) : facet(references) { _Init(from); }
+	II get(II first, II last, bool intl, ios_base &how, int &state, long double &value) const { return do_get(first, last, intl, how, state, value); }
+	II get(II first, II last, bool intl, ios_base &how, int &state, text &value) const { return do_get(first, last, intl, how, state, value); }
+	static size_t __cdecl _Getcat() { return locale::monetary; }
+	virtual ~money_get() {}
+
+protected:
+	void _Init(const _Locinfo &) {}
+	virtual II do_get(II first, II last, bool intl, ios_base &how, int &state, long double &value) const
+	{
+		const string digits = raven_digits(first, last, intl, how);
+		if (first == last)
+			state |= ios_base::eofbit;
+		char *end;
+		*_errno() = 0;
+		const double read = strtod(digits.c_str(), &end);
+		if (end == digits.c_str() || *_errno())
+			state |= ios_base::failbit;
+		else
+			value = read;
+		return first;
+	}
+	virtual II do_get(II first, II last, bool intl, ios_base &how, int &state, text &value) const
+	{
+		const string digits = raven_digits(first, last, intl, how);
+		if (first == last)
+			state |= ios_base::eofbit;
+		if (!digits.size()) {
+			state |= ios_base::failbit;
+			return first;
+		}
+		value = raven_text(digits, how);
+		return first;
+	}
