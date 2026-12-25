@@ -1229,6 +1229,7 @@
         "native/guest/raven-itss/name.c",
         "native/guest/raven-itss/protocol.c",
         "native/guest/raven-itss/storage.c",
+        "native/guest/raven-mshta/mshta.c",
         "native/guest/raven-mshtml/collection.c",
         "native/guest/raven-mshtml/dialogs.c",
         "native/guest/raven-mshtml/document.c",
