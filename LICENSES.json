@@ -1455,6 +1455,7 @@
         "native/guest/raven-small/ctl3d32.c",
         "native/guest/raven-small/ctl3d32.def",
         "native/guest/raven-small/davclnt.c",
+        "native/guest/raven-small/dciman32.c",
         "native/guest/raven-small/dhcpcsvc6.c",
         "native/guest/raven-small/dsrole.def",
         "native/guest/raven-small/fltlib.c",
