@@ -340,3 +340,90 @@ HRESULT WINAPI PathMatchSpecExW(LPCWSTR name, LPCWSTR patterns, DWORD flags)
 	} while (*patterns);
 	return S_FALSE;
 }
+
+HRESULT WINAPI PathMatchSpecExA(LPCSTR name, LPCSTR patterns, DWORD flags)
+{
+	WCHAR file[MAX_PATH * 2], wide[MAX_PATH * 2];
+	SHAnsiToUnicode(name, file, ARRAYSIZE(file));
+	SHAnsiToUnicode(patterns, wide, ARRAYSIZE(wide));
+	return PathMatchSpecExW(file, wide, flags);
+}
+
+/* ---- the calls that take text of the ANSI page ---- */
+
+LPSTR WINAPI PathBuildRootA(LPSTR out, int drive)
+{
+	if (out && drive >= 0 && drive < 26)
+		lstrcpyA(out, "A:\\"), *out = (char)('A' + drive);
+	return out;
+}
+
+BOOL WINAPI PathMakePrettyA(LPSTR path)
+{
+	WCHAR text[MAX_PATH];
+	if (!path)
+		return FALSE;
+	SHAnsiToUnicode(path, text, MAX_PATH);
+	const BOOL changed = PathMakePrettyW(text);
+	if (changed)
+		SHUnicodeToAnsi(text, path, lstrlenA(path) + 1);
+	return changed;
+}
+
+BOOL WINAPI PathMakeSystemFolderA(LPCSTR path)
+{
+	WCHAR text[MAX_PATH];
+	return path && SHAnsiToUnicode(path, text, MAX_PATH) && PathMakeSystemFolderW(text);
+}
+
+BOOL WINAPI PathUnmakeSystemFolderA(LPCSTR path)
+{
+	WCHAR text[MAX_PATH];
+	return path && SHAnsiToUnicode(path, text, MAX_PATH) && PathUnmakeSystemFolderW(text);
+}
+
+int WINAPI PathParseIconLocationA(LPSTR location)
+{
+	WCHAR text[MAX_PATH + 16];
+	if (!location)
+		return 0;
+	SHAnsiToUnicode(location, text, ARRAYSIZE(text));
+	const int index = PathParseIconLocationW(text);
+	SHUnicodeToAnsi(text, location, lstrlenA(location) + 1);
+	return index;
+}
+
+BOOL WINAPI PathRenameExtensionA(LPSTR path, LPCSTR extension)
+{
+	const char *const old = path && extension ? PathFindExtensionA(path) : NULL;
+	if (!old || old - path + lstrlenA(extension) >= MAX_PATH)
+		return FALSE;
+	lstrcpyA(path + (old - path), extension);
+	return TRUE;
+}
+
+BOOL WINAPI PathUnExpandEnvStringsA(LPCSTR path, LPSTR out, UINT room)
+{
+	WCHAR text[TEXT_ROOM], shorter[TEXT_ROOM];
+	char result[TEXT_ROOM];
+	if (!path || !out)
+		return FALSE;
+	SHAnsiToUnicode(path, text, ARRAYSIZE(text));
+	if (!PathUnExpandEnvStringsW(text, shorter, ARRAYSIZE(shorter)))
+		return FALSE;
+	SHUnicodeToAnsi(shorter, result, sizeof result);
+	if ((UINT)lstrlenA(result) >= room)
+		return FALSE;
+	lstrcpyA(out, result);
+	return TRUE;
+}
+
+void WINAPI PathUndecorateA(LPSTR path)
+{
+	WCHAR text[MAX_PATH];
+	if (!path)
+		return;
+	SHAnsiToUnicode(path, text, MAX_PATH);
+	PathUndecorateW(text);
+	SHUnicodeToAnsi(text, path, lstrlenA(path) + 1);
+}
