@@ -178,3 +178,94 @@ static void to_sound(state *self, const frame *in, SHORT *out)
 /* ---- from sound ---- */
 
 static int limited_long(LONGLONG value) { return value > 2147483647 ? 2147483647 : value < -2147483647 - 1 ? -2147483647 - 1 : (int)value; }
+
+static void prepare(state *self, const SHORT *in, int *out)
+{
+	for (int at = 0; at < FRAME; ++at) {
+		const int sample = (in[at] >> 3) * 4, change = sample - self->offset_last;
+		const int high = self->offset >> 15, low = self->offset - high * 32768;
+		self->offset_last = sample;
+		self->offset = limited_long((LONGLONG)high * 32735 + change * 32768 + times(low, 32735));
+		const int lifted = times(self->lifted, -28180);
+		self->lifted = limited_long((LONGLONG)self->offset + 16384) >> 15;
+		out[at] = limited(self->lifted + lifted);
+	}
+}
+
+static int loudest_of(const int *samples, int count, int apart)
+{
+	int most = 0;
+	for (int at = 0; at < count; ++at)
+		most = max(most, size_of(samples[at * apart]));
+	return most;
+}
+
+/* How much the sound is like itself a few samples ago; a loud one loses its lowest bits here for good, as the recommendation has it. */
+static void likeness(int *samples, int *out)
+{
+	const int most = loudest_of(samples, FRAME, 1), down = most ? 4 - room_above(most << 16) : 0;
+	if (down > 0)
+		for (int at = 0; at < FRAME; ++at)
+			samples[at] = times(samples[at], 16384 >> (down - 1));
+	for (int apart = 0; apart <= ORDER; ++apart) {
+		int sum = 0;
+		for (int at = apart; at < FRAME; ++at)
+			sum += samples[at] * samples[at - apart];
+		out[apart] = sum * 2;
+	}
+	if (down > 0)
+		for (int at = 0; at < FRAME; ++at)
+			samples[at] = limited(samples[at] * (1 << down));
+}
+
+static void find_reflections(const int *like, int *out)
+{
+	int ahead[ORDER + 1], behind[ORDER + 1];
+	memset(out, 0, ORDER * sizeof *out);
+	if (!like[0])
+		return;
+	const int up = room_above(like[0]);
+	for (int index = 0; index <= ORDER; ++index)
+		ahead[index] = behind[index] = (int)((unsigned)like[index] << up) >> 16;
+	for (int index = 0; index < ORDER; ++index) {
+		const int size = size_of(ahead[1]);
+		if (ahead[0] < size)
+			return;
+		const int bend = ahead[1] > 0 ? -divided(size, ahead[0]) : divided(size, ahead[0]);
+		out[index] = bend;
+		ahead[0] = limited(ahead[0] + times(ahead[1], bend));
+		for (int at = 1; at < ORDER - index; ++at) {
+			const int next = ahead[at + 1], back = behind[at];
+			ahead[at] = limited(next + times(back, bend));
+			behind[at] = limited(back + times(next, bend));
+		}
+	}
+}
+
+static void code_areas(const int *bends, int *out)
+{
+	for (int index = 0; index < ORDER; ++index) {
+		const int size = size_of(bends[index]), area = size < 22118 ? size >> 1 : size < 31130 ? size - 11059 : (size - 26112) * 4;
+		const int value = limited(limited(times(area_scale[index], bends[index] < 0 ? -area : area) + area_shift[index]) + 256) >> 9;
+		out[index] = max(min(value, area_most[index]), area_least[index]) - area_least[index];
+	}
+}
+
+/* Takes what the filter says out of the sound. */
+static void flatten(state *self, const int *areas, int *samples)
+{
+	int bends[ORDER];
+	for (int span = 0; span < 4; ++span) {
+		reflections(self->areas, areas, spans[span], bends);
+		for (int at = spans[span]; at < spans[span + 1]; ++at) {
+			int rest = samples[at], kept = rest;
+			for (int index = 0; index < ORDER; ++index) {
+				const int before = self->filter[index];
+				self->filter[index] = kept;
+				kept = limited(before + times(bends[index], rest));
+				rest = limited(rest + times(bends[index], before));
+			}
+			samples[at] = rest;
+		}
+	}
+}
