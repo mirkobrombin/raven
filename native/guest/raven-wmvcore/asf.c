@@ -322,3 +322,98 @@ static void read_file(header *self, walk *at)
 	self->largest_packet = (DWORD)number(at, 4);
 	self->duration = plays > lead ? plays - lead : 0;
 }
+
+static void read_objects(header *self, walk *at)
+{
+	while (at->end - at->at >= OBJECT_HEAD) {
+		const GUID *const kind = (const GUID *)at->at;
+		walk in = {at->at + OBJECT_HEAD, NULL, FALSE};
+		QWORD size;
+		memcpy(&size, at->at + 16, sizeof size);
+		if (size < OBJECT_HEAD || size > (QWORD)(at->end - at->at))
+			return;
+		at->at = in.end = at->at + size;
+		if (same(kind, &asf_file))
+			read_file(self, &in);
+		else if (same(kind, &asf_stream))
+			read_stream(self, &in);
+		else if (same(kind, &asf_extension)) {
+			pass(&in, 22);
+			read_objects(self, &in);
+		} else if (same(kind, &asf_more_stream))
+			read_more_stream(self, &in);
+		else if (same(kind, &asf_content))
+			read_content(self, &in);
+		else if (same(kind, &asf_more_content))
+			read_more_content(self, &in);
+		else if (same(kind, &asf_metadata) || same(kind, &asf_library))
+			read_metadata(self, &in, same(kind, &asf_library));
+		else if (same(kind, &asf_codecs))
+			read_codecs(self, &in);
+		else if (same(kind, &asf_markers))
+			read_markers(self, &in);
+		else if (same(kind, &asf_scripts))
+			read_scripts(self, &in);
+		else if (same(kind, &asf_encryption) || same(kind, &asf_more_encryption))
+			self->protected_content = TRUE;
+	}
+}
+
+/* The streams in the order of their numbers, which is the order the program sees them in. */
+static void sort_streams(header *self)
+{
+	DWORD index, at;
+	for (index = 1; index < self->stream_count; ++index) {
+		const header_stream row = self->streams[index];
+		for (at = index; at && self->streams[at - 1].number > row.number; --at)
+			self->streams[at] = self->streams[at - 1];
+		self->streams[at] = row;
+	}
+}
+
+void read_header(header *self, const source *from)
+{
+	BYTE head[HEADER_HEAD], *bytes;
+	QWORD size;
+	walk at;
+	memset(self, 0, sizeof *self);
+	if (read_source(from, 0, head, sizeof head) != sizeof head || !same((const GUID *)head, &asf_header))
+		return;
+	self->found = TRUE;
+	memcpy(&size, head + 16, sizeof size);
+	if (size <= HEADER_HEAD || size > LARGEST_HEADER || !(bytes = LocalAlloc(LMEM_FIXED, (SIZE_T)size - HEADER_HEAD)))
+		return;
+	at.at = bytes;
+	at.end = bytes + read_source(from, HEADER_HEAD, bytes, (DWORD)size - HEADER_HEAD);
+	at.left = FALSE;
+	read_objects(self, &at);
+	sort_streams(self);
+	LocalFree(bytes);
+}
+
+void free_header(header *self)
+{
+	DWORD index;
+	for (index = 0; index < self->attribute_count; ++index) {
+		LocalFree(self->attributes[index].name);
+		LocalFree(self->attributes[index].value);
+	}
+	for (index = 0; index < self->marker_count; ++index)
+		LocalFree(self->markers[index].name);
+	for (index = 0; index < self->script_count; ++index) {
+		LocalFree(self->scripts[index].name);
+		LocalFree(self->scripts[index].kind);
+	}
+	for (index = 0; index < self->codec_count; ++index) {
+		LocalFree(self->codecs[index].name);
+		LocalFree(self->codecs[index].description);
+		LocalFree(self->codecs[index].data);
+	}
+	for (index = 0; index < self->stream_count; ++index)
+		LocalFree(self->streams[index].format);
+	LocalFree(self->attributes);
+	LocalFree(self->markers);
+	LocalFree(self->scripts);
+	LocalFree(self->codecs);
+	memset(self, 0, sizeof *self);
+}
