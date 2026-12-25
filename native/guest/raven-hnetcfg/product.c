@@ -78,3 +78,101 @@ static HRESULT WINAPI registration_QueryInterface(IUnknown *face, REFIID riid, v
 }
 
 static ULONG WINAPI registration_AddRef(IUnknown *face) { return InterlockedIncrement(&((registration *)face)->references); }
+
+static ULONG WINAPI registration_Release(IUnknown *face)
+{
+	registration *const self = (registration *)face;
+	const ULONG left = InterlockedDecrement(&self->references);
+	product **at;
+	if (!left) {
+		EnterCriticalSection(&registered_lock);
+		for (at = &registered; *at && *at != self->what; at = &(*at)->next)
+			;
+		if (*at)
+			*at = self->what->next;
+		LeaveCriticalSection(&registered_lock);
+		thing_Release(self->what);
+		release_memory(self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+static IUnknownVtbl registration_methods = {registration_QueryInterface, registration_AddRef, registration_Release};
+
+static HRESULT WINAPI products_Register(INetFwProducts *face, INetFwProduct *given, IUnknown **out)
+{
+	INetFwProduct *asked;
+	registration *made;
+	WCHAR path[MAX_PATH];
+	product *own;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!given || FAILED(IUnknown_QueryInterface((IUnknown *)given, &IID_INetFwProduct, (void **)&asked)))
+		return E_INVALIDARG;
+	own = asked->lpVtbl == &product_methods ? (product *)asked : NULL;
+	if (!own || !own->name || own->categories.vt == VT_EMPTY || own->path || !(made = allocate(sizeof *made))) {
+		INetFwProduct_Release(asked);
+		return E_INVALIDARG;
+	}
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	own->path = SysAllocString(path);
+	made->face.lpVtbl = &registration_methods;
+	made->references = 1;
+	made->what = own;
+	InterlockedIncrement(&objects);
+	EnterCriticalSection(&registered_lock);
+	own->next = registered;
+	registered = own;
+	LeaveCriticalSection(&registered_lock);
+	*out = &made->face;
+	return S_OK;
+}
+
+static HRESULT WINAPI products_get_Count(INetFwProducts *face, LONG *out)
+{
+	const product *each;
+	*out = 0;
+	EnterCriticalSection(&registered_lock);
+	for (each = registered; each; each = each->next)
+		++*out;
+	LeaveCriticalSection(&registered_lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI products_Item(INetFwProducts *face, LONG index, INetFwProduct **out)
+{
+	product *each;
+	*out = NULL;
+	EnterCriticalSection(&registered_lock);
+	for (each = registered; each && index > 0; each = each->next)
+		--index;
+	if (each && !index) {
+		*out = (INetFwProduct *)each;
+		thing_AddRef(each);
+	}
+	LeaveCriticalSection(&registered_lock);
+	return *out ? S_OK : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+}
+
+static HRESULT WINAPI products_get__NewEnum(INetFwProducts *face, IUnknown **out)
+{
+	IDispatch **items;
+	const product *each;
+	int count = 0;
+	*out = NULL;
+	EnterCriticalSection(&registered_lock);
+	for (each = registered; each; each = each->next)
+		++count;
+	items = allocate((count + 1) * sizeof *items);
+	for (count = 0, each = registered; items && each; each = each->next) {
+		items[count] = (IDispatch *)each;
+		thing_AddRef(items[count++]);
+	}
+	LeaveCriticalSection(&registered_lock);
+	return items ? list_objects(items, count, out) : E_OUTOFMEMORY;
+}
+
+static const INetFwProductsVtbl products_methods = {BASE, products_get_Count, products_Register, products_Item, products_get__NewEnum};
+static const thing_kind products_kind = {{&IID_INetFwProducts}, products_members, ARRAYSIZE(products_members), NULL};
