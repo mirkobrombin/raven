@@ -173,3 +173,32 @@ static void programs(void)
 			IEnumAssocHandlers_Release(all);
 		}
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	OleInitialize(NULL);
+	const HMODULE shell = LoadLibraryW(L"shell32.dll");
+	pick_icon = (void *)GetProcAddress(shell, MAKEINTRESOURCEA(62));
+	object_properties = (void *)GetProcAddress(shell, MAKEINTRESOURCEA(178));
+	GetTempPathW(MAX_PATH, folder);
+	PathAppendW(folder, L"raven-shell-choice");
+	CreateDirectoryW(folder, NULL);
+	note("calls %d %d\n", pick_icon != NULL, object_properties != NULL);
+	icons();
+	folders();
+	programs();
+	SetLastError(77);
+	note("properties of nothing %d\n", object_properties(NULL, SHOP_FILEPATH, L"C:\\no such file here", NULL));
+	WCHAR path[MAX_PATH];
+	PathCombineW(path, folder, L"desktop.ini");
+	SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+	DeleteFileW(path);
+	SetFileAttributesW(folder, FILE_ATTRIBUTE_NORMAL);
+	RemoveDirectoryW(folder);
+	measured_end();
+	return 0;
+}
