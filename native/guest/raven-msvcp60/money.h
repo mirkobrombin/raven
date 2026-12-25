@@ -543,3 +543,23 @@ protected:
 		}
 		return to;
 	}
+
+private:
+	static size_t raven_letter(const char *text, size_t left, wchar_t &wide)
+	{
+		if (sizeof(E) == 1) {
+			wide = static_cast<unsigned char>(*text);
+			return 1;
+		}
+		const _Cvtvec how = _Getcvt();
+		mbstate_t state = 0;
+		const int used = _Mbrtowc(&wide, text, left, &state, &how);
+		if (used > 0)
+			return used;
+		wide = static_cast<unsigned char>(*text);
+		return 1;
+	}
+	_Timevec names_;
+};
+
+}
