@@ -86,3 +86,96 @@ static void copy_items(list_kind kind, void *to, const void *from, ULONG count)
 				value->bstrVal = SysAllocStringLen(value->bstrVal, SysStringLen(value->bstrVal));
 		}
 }
+
+static HRESULT WINAPI list_query(list *self, REFIID riid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, shapes[self->kind].iid) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&self->references);
+	return S_OK;
+}
+
+static ULONG WINAPI list_add(list *self) { return InterlockedIncrement(&self->references); }
+
+static ULONG WINAPI list_release(list *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	for (ULONG index = 0; index < self->count; ++index)
+		if (shapes[self->kind].objects)
+			CALL(((IUnknown **)self->items)[index], Release);
+		else if (self->kind == LIST_VALUES)
+			VariantClear(&((TF_PROPERTYVAL *)self->items)[index].varValue);
+	FREE(self->items);
+	FREE(self);
+	InterlockedDecrement(&objects);
+	return 0;
+}
+
+static HRESULT WINAPI list_next(list *self, ULONG wanted, void *out, ULONG *fetched)
+{
+	const ULONG given = min(wanted, self->count - self->at);
+	if (fetched)
+		*fetched = 0;
+	if (!out && wanted)
+		return E_INVALIDARG;
+	copy_items(self->kind, out, self->items + self->at * shapes[self->kind].size, given);
+	self->at += given;
+	if (fetched)
+		*fetched = given;
+	return given == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_skip(list *self, ULONG wanted)
+{
+	const ULONG passed = min(wanted, self->count - self->at);
+	self->at += passed;
+	return passed == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_reset(list *self)
+{
+	self->at = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI list_clone(list *self, void **out)
+{
+	const HRESULT result = create_list(self->kind, self->items, self->count, out);
+	if (SUCCEEDED(result))
+		((list *)*out)->at = self->at;
+	return result;
+}
+
+HRESULT create_list(list_kind kind, const void *items, ULONG count, void **out)
+{
+	static const void *const usual[] = {list_query, list_add, list_release, list_next, list_skip, list_reset, list_clone};
+	static const void *const own[] = {list_query, list_add, list_release, list_clone, list_next, list_reset, list_skip};
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	list *const self = ALLOC(sizeof *self);
+	BYTE *const copies = ALLOC(shapes[kind].size * count + 1);
+	if (!self || !copies) {
+		FREE(self);
+		FREE(copies);
+		return E_OUTOFMEMORY;
+	}
+	copy_items(kind, copies, items, count);
+	*self = (list){shapes[kind].usual_order ? usual : own, 1, kind, count, 0, copies};
+	InterlockedIncrement(&objects);
+	*out = self;
+	return S_OK;
+}
+
+/* ---- who listens ---- */
+
+DWORD next_cookie(void)
+{
+	static LONG last;
+	return InterlockedIncrement(&last);
+}
