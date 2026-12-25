@@ -257,3 +257,99 @@ static HRESULT WINAPI pass_apply(ID3D10EffectPass *iface, UINT flags)
 		result = apply_shader(self, PASS_PIXEL, STAGE_PIXEL);
 	return result;
 }
+
+static HRESULT WINAPI pass_mask(ID3D10EffectPass *iface, D3D10_STATE_BLOCK_MASK *mask)
+{
+	static const struct {
+		UINT state;
+		D3D10_DEVICE_STATE_TYPES shader, samplers, views, buffers;
+	} stages[] = {{PASS_VERTEX, D3D10_DST_VS, D3D10_DST_VS_SAMPLERS, D3D10_DST_VS_SHADER_RESOURCES, D3D10_DST_VS_CONSTANT_BUFFERS},
+		{PASS_GEOMETRY, D3D10_DST_GS, D3D10_DST_GS_SAMPLERS, D3D10_DST_GS_SHADER_RESOURCES, D3D10_DST_GS_CONSTANT_BUFFERS},
+		{PASS_PIXEL, D3D10_DST_PS, D3D10_DST_PS_SAMPLERS, D3D10_DST_PS_SHADER_RESOURCES, D3D10_DST_PS_CONSTANT_BUFFERS}};
+	const pass *const self = (pass *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (!mask)
+		return E_INVALIDARG;
+	for (size_t stage = 0; stage < COUNT(stages); ++stage) {
+		if (!assigned(self, stages[stage].state))
+			continue;
+		const shader *const own = shader_of(self, stages[stage].state);
+		D3D10StateBlockMaskEnableCapture(mask, stages[stage].shader, 0, 1);
+		for (UINT index = 0; own && index < own->binding_count; ++index) {
+			const binding *const part = &own->bindings[index];
+			D3D10StateBlockMaskEnableCapture(mask, part->kind == D3D10_SIT_CBUFFER ? stages[stage].buffers : part->variable->kind == KIND_SAMPLER ?
+				stages[stage].samplers : stages[stage].views, part->slot, part->count);
+		}
+	}
+	if (assigned(self, PASS_BLEND))
+		D3D10StateBlockMaskEnableCapture(mask, D3D10_DST_OM_BLEND_STATE, 0, 1);
+	if (assigned(self, PASS_DEPTH))
+		D3D10StateBlockMaskEnableCapture(mask, D3D10_DST_OM_DEPTH_STENCIL_STATE, 0, 1);
+	if (assigned(self, PASS_RASTER))
+		D3D10StateBlockMaskEnableCapture(mask, D3D10_DST_RS_RASTERIZER_STATE, 0, 1);
+	return S_OK;
+}
+
+const ID3D10EffectPassVtbl pass_methods = {.IsValid = pass_valid, .GetDesc = pass_desc, .GetVertexShaderDesc = pass_vertex, .GetGeometryShaderDesc = pass_geometry,
+	.GetPixelShaderDesc = pass_pixel, .GetAnnotationByIndex = pass_annotation, .GetAnnotationByName = pass_annotation_named, .Apply = pass_apply,
+	.ComputeStateBlockMask = pass_mask};
+
+/* ---- techniques ---- */
+
+static BOOL WINAPI technique_valid(ID3D10EffectTechnique *iface)
+{
+	return ((technique *)iface)->effect != NULL;
+}
+
+static HRESULT WINAPI technique_desc(ID3D10EffectTechnique *iface, D3D10_TECHNIQUE_DESC *out)
+{
+	const technique *const self = (technique *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	if (!out)
+		return E_INVALIDARG;
+	out->Name = self->effect->optimized ? NULL : self->name;
+	out->Passes = self->pass_count;
+	out->Annotations = self->annotation_count;
+	return S_OK;
+}
+
+static ID3D10EffectVariable *WINAPI technique_annotation(ID3D10EffectTechnique *iface, UINT index)
+{
+	const technique *const self = (technique *)iface;
+	return &(index < self->annotation_count ? &self->annotations[index] : no_variable(KIND_NONE))->iface;
+}
+
+static ID3D10EffectVariable *WINAPI technique_annotation_named(ID3D10EffectTechnique *iface, const char *name)
+{
+	return annotation_named(((technique *)iface)->annotations, ((technique *)iface)->annotation_count, name);
+}
+
+static ID3D10EffectPass *WINAPI technique_pass(ID3D10EffectTechnique *iface, UINT index)
+{
+	const technique *const self = (technique *)iface;
+	return &(index < self->pass_count ? &self->passes[index] : &no_pass)->iface;
+}
+
+static ID3D10EffectPass *WINAPI technique_pass_named(ID3D10EffectTechnique *iface, const char *name)
+{
+	const technique *const self = (technique *)iface;
+	for (UINT index = 0; name && index < self->pass_count; ++index)
+		if (self->passes[index].name && !strcmp(self->passes[index].name, name))
+			return &self->passes[index].iface;
+	return &no_pass.iface;
+}
+
+static HRESULT WINAPI technique_mask(ID3D10EffectTechnique *iface, D3D10_STATE_BLOCK_MASK *mask)
+{
+	const technique *const self = (technique *)iface;
+	if (!self->effect)
+		return E_FAIL;
+	for (UINT index = 0; index < self->pass_count; ++index) {
+		const HRESULT result = pass_mask(&self->passes[index].iface, mask);
+		if (FAILED(result))
+			return result;
+	}
+	return S_OK;
+}
