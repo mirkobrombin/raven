@@ -699,27 +699,67 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 			}
 		}
 		// A descriptor without a list gives everyone everything.
-		uint32_t granted = 0, denied = 0;
-		if (!(control & dacl_present) || !acl) {
-			granted = wanted ? wanted : 0x1f01ffU;
-		} else {
-			const auto header = call.read(acl, acl_header);
-			uint16_t count;
-			std::memcpy(&count, header.data() + 4, 2);
-			uint64_t at = acl + acl_header;
-			std::vector<std::vector<uint8_t>> mine{user_sid(), make_sid(5, {21, 1000, 1000, 1000, 513}), make_sid(5, {32, 545}), make_sid(1, {0}),
-				make_sid(5, {11}), make_sid(5, {4}), make_sid(5, {1})};
-			// Administrators grants access only to an elevated token; the filtered token holds it for denying.
-			if (process_elevated())
-				mine.push_back(make_sid(5, {32, 544}));
-			for (uint16_t index = 0; index < count; ++index) {
-				const auto entry = call.read(at, 8);
-				uint16_t size;
-				std::memcpy(&size, entry.data() + 2, 2);
-				uint32_t mask;
-				std::memcpy(&mask, entry.data() + 4, 4);
-				if (size < 12 || !valid_sid(call, at + 8)) {
-					at += size ? size : 8;
+		if (!acl) {
+			for (auto &node : nodes)
+				node.granted = wanted & ~maximum_allowed ? wanted & ~maximum_allowed : 0x1f01ffU;
+			return nodes;
+		}
+		const auto parent_of = [&nodes](size_t child) {
+			for (size_t index = child; index-- > 0;)
+				if (nodes[index].level + 1 == nodes[child].level)
+					return index;
+			return nodes.size();
+		};
+		const auto end_of = [&nodes](size_t first) {
+			size_t end = first + 1;
+			while (end < nodes.size() && nodes[end].level > nodes[first].level)
+				++end;
+			return end;
+		};
+		uint16_t count;
+		std::memcpy(&count, call.read(acl, acl_header).data() + 4, 2);
+		uint64_t at = acl + acl_header;
+		std::vector<std::vector<uint8_t>> mine{user_sid(), make_sid(5, {21, 1000, 1000, 1000, 513}), make_sid(5, {32, 545}), make_sid(1, {0}),
+			make_sid(5, {11}), make_sid(5, {4}), make_sid(5, {1})};
+		// Administrators grants access only to an elevated token; the filtered token holds it for denying.
+		if (process_elevated())
+			mine.push_back(make_sid(5, {32, 544}));
+		for (uint16_t index = 0; index < count; ++index) {
+			const auto entry = call.read(at, 12);
+			const uint8_t kind = entry[0];
+			uint16_t size;
+			uint32_t mask, objects = 0;
+			std::memcpy(&size, entry.data() + 2, 2);
+			std::memcpy(&mask, entry.data() + 4, 4);
+			// Entries of object types have flags and up to two identifiers before the account.
+			const bool typed = kind == 5 || kind == 6;
+			if (typed)
+				std::memcpy(&objects, entry.data() + 8, 4);
+			const uint64_t sid_at = at + (typed ? 12 + 16 * std::popcount(objects & 3U) : 8), entry_at = at;
+			at += size ? size : 8;
+			const bool allows = kind == 0 || kind == 5, denies = kind == 1 || kind == 6;
+			// An entry only for what is made inside the object says nothing of the object.
+			if (size < 12 || (!allows && !denies) || (entry[1] & 8) || !valid_sid(call, sid_at))
+				continue;
+			const auto sid = call.read(sid_at, sid_length(call, sid_at));
+			if (std::none_of(mine.begin(), mine.end(), [&](const auto &candidate) { return candidate == sid; }))
+				continue;
+			size_t first = 0, end = nodes.size();
+			if (objects & 1) {
+				const auto type = call.read(entry_at + 12, 16);
+				first = size_t(std::find_if(nodes.begin(), nodes.end(), [&](const TypeNode &node) { return node.type == type; }) - nodes.begin());
+				if (first == nodes.size())
+					continue;
+				end = end_of(first);
+			}
+			for (size_t node = first; node < end; ++node)
+				if (allows)
+					nodes[node].granted |= mask & ~nodes[node].denied;
+				else
+					nodes[node].denied |= mask & ~nodes[node].granted;
+			for (size_t node = parent_of(first); (objects & 1) && node < nodes.size(); node = parent_of(node)) {
+				if (denies) {
+					nodes[node].denied |= mask & ~nodes[node].granted;
 					continue;
 				}
 				const auto sid = call.read(at + 8, sid_length(call, at + 8));
