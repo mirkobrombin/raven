@@ -186,3 +186,9 @@ static HRESULT WINAPI parser_ParseDisplayName(IParseDisplayName *face, IBindCtx 
 
 static IParseDisplayNameVtbl parser_methods = {parser_QueryInterface, parser_AddRef, parser_Release, parser_ParseDisplayName};
 static IParseDisplayName parser = {&parser_methods};
+
+HRESULT create_parser(IUnknown *outer, REFIID riid, void **out)
+{
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : parser_QueryInterface(&parser, riid, out);
+}
