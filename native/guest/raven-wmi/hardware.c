@@ -241,3 +241,69 @@ static void fill_product(const class_schema *schema, instance_list *list)
 	wmi_free(tables.raw);
 	add_instance(list, object);
 }
+
+static void fill_cache(const class_schema *schema, instance_list *list)
+{
+	static const WORD ways[][2] = {{1, 3}, {2, 4}, {4, 5}, {8, 7}, {16, 8}, {12, 9}, {24, 10}, {32, 11}, {48, 12}, {64, 13}, {20, 14}, {0xff, 6}};
+	SYSTEM_LOGICAL_PROCESSOR_INFORMATION *all;
+	DWORD size = 0;
+	ULONG number = 0;
+	GetLogicalProcessorInformation(NULL, &size);
+	all = size ? wmi_alloc(size) : NULL;
+	if (!all || !GetLogicalProcessorInformation(all, &size))
+		size = 0;
+	/* One instance for each level, of the size all its caches have together. */
+	for (BYTE level = 1; level <= 3; level++) {
+		const CACHE_DESCRIPTOR *found = NULL;
+		ULONGLONG whole = 0;
+		class_object *object;
+		WCHAR text[32];
+		for (DWORD i = 0; i < size / sizeof(*all); i++)
+			if (all[i].Relationship == RelationCache && all[i].Cache.Level == level) {
+				found = &all[i].Cache;
+				whole += found->Size;
+			}
+		if (!found || !(object = make_object(schema, TRUE)))
+			continue;
+		wsprintfW(text, L"Cache Memory %u", number++);
+		put_text(object, L"DeviceID", text);
+		put_text(object, L"Name", L"Cache Memory");
+		wsprintfW(text, L"L%u Cache", level);
+		put_text(object, L"Purpose", text);
+		put_text(object, L"Status", L"OK");
+		put_number(object, L"Level", level + 2);
+		put_number(object, L"CacheType", found->Type == CacheInstruction ? 3 : found->Type == CacheData && level > 1 ? 4 : 5);
+		put_number(object, L"InstalledSize", whole / 1024);
+		put_number(object, L"MaxCacheSize", whole / 1024);
+		put_number(object, L"BlockSize", 1024);
+		put_number(object, L"NumberOfBlocks", whole / 1024);
+		put_number(object, L"LineSize", found->LineSize);
+		put_number(object, L"Associativity", 2);
+		for (ULONG i = 0; i < ARRAYSIZE(ways); i++)
+			if (ways[i][0] == found->Associativity)
+				put_number(object, L"Associativity", ways[i][1]);
+		add_instance(list, object);
+	}
+	wmi_free(all);
+}
+
+static void fill_sound(const class_schema *schema, instance_list *list)
+{
+	const UINT count = waveOutGetNumDevs();
+	for (UINT i = 0; i < count; i++) {
+		WAVEOUTCAPSW caps;
+		WCHAR id[64];
+		class_object *object;
+		if (waveOutGetDevCapsW(i, &caps, sizeof caps) != MMSYSERR_NOERROR || !(object = make_object(schema, TRUE)))
+			continue;
+		wsprintfW(id, L"HDAUDIO\\FUNC_01&VEN_1AF4&DEV_0022\\%u", i);
+		put_names(object, caps.szPname);
+		put_text(object, L"ProductName", caps.szPname);
+		put_text(object, L"DeviceID", id);
+		put_text(object, L"PNPDeviceID", id);
+		put_text(object, L"Manufacturer", L"Raven");
+		put_text(object, L"Status", L"OK");
+		put_number(object, L"StatusInfo", 3);
+		add_instance(list, object);
+	}
+}
