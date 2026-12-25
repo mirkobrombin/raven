@@ -469,6 +469,40 @@ void emit(std::vector<uint8_t> &bytes, uint32_t operation, std::initializer_list
 
 void register_font_service(ApiRegistry &registry, KernelContext &context)
 {
+	registry.add("AddFontResourceExW", 3, [&context](ApiCall &call) { add_font_file(call, context, call.u32(1)); });
+	registry.add("AddFontResourceW", 1, [&context](ApiCall &call) { add_font_file(call, context, 0); });
+	registry.add("RemoveFontResourceExW", 3, [&context](ApiCall &call) { remove_font_file(call, context, call.u32(1)); });
+	registry.add("RemoveFontResourceW", 1, [&context](ApiCall &call) { remove_font_file(call, context, 0); });
+	// AddFontMemResourceEx(bytes, size, reserved, count): a font a program carries in memory, private to it and never enumerated, as
+	// on Windows. The handle it gets back releases it.
+	registry.add("AddFontMemResourceEx", 4, [](ApiCall &call) {
+		if (!call[0] || !call.u32(1) || !call[3] || call[2]) {
+			call.fail(87, 0);
+			return;
+		}
+		AddedFont font{.flags = FONT_PRIVATE | FONT_NOT_ENUMERATED};
+		const auto bytes = std::make_shared<const std::vector<uint8_t>>(call.read(call[0], call.u32(1)));
+		std::lock_guard lock(font_mutex);
+		const auto count = open_faces({.bytes = bytes}, font.faces);
+		if (!count) {
+			call.ret(0);
+			return;
+		}
+		call.store<uint32_t>(call[3], count);
+		font.handle = next_added++;
+		call.ret(font.handle);
+		added_fonts.push_back(std::move(font));
+		library_state.fetch_add(1, std::memory_order_release);
+	});
+	registry.add("RemoveFontMemResourceEx", 1, [](ApiCall &call) {
+		std::lock_guard lock(font_mutex);
+		if (!call[0] || !std::erase_if(added_fonts, [&](const auto &font) { return font.handle == call[0]; })) {
+			call.fail(87, 0);
+			return;
+		}
+		library_state.fetch_add(1, std::memory_order_release);
+		call.ret(1);
+	});
 	registry.add("RavenFontScan", 2, [](ApiCall &call) {
 		std::lock_guard lock(font_mutex);
 		const auto records = scan_fonts();
@@ -733,19 +767,20 @@ void register_font_service(ApiRegistry &registry, KernelContext &context)
 
 #else
 
-void register_font_service(ApiRegistry &, KernelContext &)
+// Without FreeType no font is read, and the text keeps the bundled families.
+void register_font_service(ApiRegistry &registry, KernelContext &)
 {
+	static constexpr std::pair<const char *, size_t> refused[]{{"AddFontResourceExW", 3}, {"AddFontResourceW", 1}, {"RemoveFontResourceExW", 3},
+		{"RemoveFontResourceW", 1}, {"AddFontMemResourceEx", 4}, {"RemoveFontMemResourceEx", 1}};
+	for (const auto &[name, words] : refused)
+		registry.add(name, words, [](ApiCall &call) { call.ret(0); });
 }
 
-std::vector<InstalledFamily> installed_font_families()
-{
-	return {};
-}
-
-uint32_t font_face_count(std::span<const uint8_t>)
-{
-	return 0;
-}
+std::vector<InstalledFamily> installed_font_families() { return {}; }
+std::vector<InstalledFamily> installed_font_faces(std::u16string_view) { return {}; }
+std::optional<InstalledFamily> find_font_family(std::u16string_view) { return std::nullopt; }
+std::optional<FontSource> find_font_source(std::u16string_view, uint32_t, bool, bool) { return std::nullopt; }
+uint32_t font_library_state() { return 0; }
 
 #endif
 
