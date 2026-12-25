@@ -259,3 +259,48 @@ HASH_PAIR(016, 017)
 HASH_PAIR(018, 019)
 HASH_PAIR(020, 021)
 HASH_PAIR(022, 023)
+
+/* The same with the number of an account for the key, repeated. */
+static NTSTATUS numbered(const BYTE *data, const BYTE *number, BYTE *out, BOOL encrypt)
+{
+	BYTE key[14];
+	for (int at = 0; at < 14; ++at)
+		key[at] = number[at % 4];
+	return halves(data, key, out, encrypt);
+}
+
+NATIVE(NTSTATUS) SystemFunction024(const BYTE *data, const BYTE *number, BYTE *out) { return numbered(data, number, out, TRUE); }
+NATIVE(NTSTATUS) SystemFunction025(const BYTE *data, const BYTE *number, BYTE *out) { return numbered(data, number, out, FALSE); }
+NATIVE(NTSTATUS) SystemFunction026(const BYTE *data, const BYTE *number, BYTE *out) { return numbered(data, number, out, TRUE); }
+NATIVE(NTSTATUS) SystemFunction027(const BYTE *data, const BYTE *number, BYTE *out) { return numbered(data, number, out, FALSE); }
+
+NATIVE(BOOL) SystemFunction030(const void *one, const void *other) { return RtlCompareMemory(one, other, 16) == 16; }
+NATIVE(BOOL) SystemFunction031(const void *one, const void *other) { return SystemFunction030(one, other); }
+
+/* ---- RC4 ---- */
+
+NATIVE(NTSTATUS) SystemFunction032(Bytes *data, const Bytes *key)
+{
+	BYTE state[256], mixed = 0, at = 0;
+	if (!key->Buffer || !key->Length)
+		return STATUS_INVALID_PARAMETER_2;
+	for (int index = 0; index < 256; ++index)
+		state[index] = (BYTE)index;
+	for (int index = 0; index < 256; ++index) {
+		const BYTE held = state[index];
+		mixed += held + key->Buffer[index % key->Length];
+		state[index] = state[mixed];
+		state[mixed] = held;
+	}
+	mixed = 0;
+	for (ULONG index = 0; index < data->Length; ++index) {
+		const BYTE held = state[++at];
+		mixed += held;
+		state[at] = state[mixed];
+		state[mixed] = held;
+		data->Buffer[index] ^= state[(BYTE)(state[at] + held)];
+	}
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) SystemFunction033(Bytes *data, const Bytes *key) { return SystemFunction032(data, key); }
