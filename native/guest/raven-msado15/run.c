@@ -72,3 +72,101 @@ DBTYPE bound_type(DataTypeEnum type)
 	}
 	return (DBTYPE)type;
 }
+
+static const WCHAR *type_name(DataTypeEnum type, BOOL is_long)
+{
+	switch ((int)type) {
+	case adTinyInt: return L"DBTYPE_I1";
+	case adSmallInt: return L"DBTYPE_I2";
+	case adInteger: return L"DBTYPE_I4";
+	case adBigInt: return L"DBTYPE_I8";
+	case adUnsignedTinyInt: return L"DBTYPE_UI1";
+	case adUnsignedSmallInt: return L"DBTYPE_UI2";
+	case adUnsignedInt: return L"DBTYPE_UI4";
+	case adUnsignedBigInt: return L"DBTYPE_UI8";
+	case adSingle: return L"DBTYPE_R4";
+	case adDouble: return L"DBTYPE_R8";
+	case adCurrency: return L"DBTYPE_CY";
+	case adDecimal: return L"DBTYPE_DECIMAL";
+	case adNumeric: case adVarNumeric: return L"DBTYPE_NUMERIC";
+	case adBoolean: return L"DBTYPE_BOOL";
+	case adError: return L"DBTYPE_ERROR";
+	case adGUID: return L"DBTYPE_GUID";
+	case adDate: return L"DBTYPE_DATE";
+	case adDBDate: return L"DBTYPE_DBDATE";
+	case adDBTime: return L"DBTYPE_DBTIME";
+	case adDBTimeStamp: return L"DBTYPE_DBTIMESTAMP";
+	case adFileTime: return L"DBTYPE_FILETIME";
+	case adBSTR: case adVarWChar: return is_long ? L"DBTYPE_WLONGVARCHAR" : L"DBTYPE_WVARCHAR";
+	case adWChar: return L"DBTYPE_WCHAR";
+	case adLongVarWChar: return L"DBTYPE_WLONGVARCHAR";
+	case adChar: return L"DBTYPE_CHAR";
+	case adVarChar: return is_long ? L"DBTYPE_LONGVARCHAR" : L"DBTYPE_VARCHAR";
+	case adLongVarChar: return L"DBTYPE_LONGVARCHAR";
+	case adBinary: return L"DBTYPE_BINARY";
+	case adVarBinary: return is_long ? L"DBTYPE_LONGVARBINARY" : L"DBTYPE_VARBINARY";
+	case adLongVarBinary: return L"DBTYPE_LONGVARBINARY";
+	}
+	return L"DBTYPE_VARIANT";
+}
+
+/* Tells the command the types of the arguments and binds them all as variants. */
+static HRESULT bind_arguments(ICommandText *command, execution *self, HACCESSOR *accessor, IAccessor **accessors)
+{
+	ICommandWithParameters *describer;
+	DBPARAMBINDINFO *const infos = allocate(self->count * sizeof *infos);
+	DB_UPARAMS *const ordinals = allocate(self->count * sizeof *ordinals);
+	DBBINDING *const bindings = allocate(self->count * sizeof *bindings);
+	HRESULT status = infos && ordinals && bindings ? S_OK : E_OUTOFMEMORY;
+	int index;
+	for (index = 0; SUCCEEDED(status) && index < self->count; ++index) {
+		const argument *const each = self->arguments + index;
+		const BOOL in = each->direction == adParamInput || each->direction == adParamInputOutput || each->direction == adParamUnknown;
+		const BOOL back = each->direction == adParamOutput || each->direction == adParamInputOutput || each->direction == adParamReturnValue;
+		ordinals[index] = index + 1;
+		infos[index].pwszDataSourceType = (WCHAR *)type_name(each->type, each->is_long);
+		infos[index].pwszName = (WCHAR *)each->name;
+		infos[index].ulParamSize = each->size > 0 ? (DBLENGTH)each->size : ~(DBLENGTH)0;
+		infos[index].dwFlags = (in ? DBPARAMFLAGS_ISINPUT : 0) | (back ? DBPARAMFLAGS_ISOUTPUT : 0) | DBPARAMFLAGS_ISNULLABLE | (each->is_long ? DBPARAMFLAGS_ISLONG : 0);
+		infos[index].bPrecision = each->precision;
+		infos[index].bScale = each->scale;
+		bindings[index].iOrdinal = index + 1;
+		bindings[index].obValue = index * sizeof(slot) + offsetof(slot, value);
+		bindings[index].obStatus = index * sizeof(slot) + offsetof(slot, status);
+		bindings[index].obLength = index * sizeof(slot) + offsetof(slot, length);
+		bindings[index].dwPart = DBPART_VALUE | DBPART_STATUS | DBPART_LENGTH;
+		bindings[index].eParamIO = (in ? DBPARAMIO_INPUT : 0) | (back ? DBPARAMIO_OUTPUT : 0);
+		bindings[index].cbMaxLen = sizeof(VARIANT);
+		bindings[index].wType = DBTYPE_VARIANT;
+		if (in && each->value && V_VT(each->value) != VT_NULL && V_VT(each->value) != VT_EMPTY) {
+			status = V_VT(each->value) & VT_BYREF ? VariantCopyInd(&self->slots[index].value, (VARIANT *)each->value) :
+				VariantCopy(&self->slots[index].value, (VARIANT *)each->value);
+			self->slots[index].status = DBSTATUS_S_OK;
+		} else {
+			self->slots[index].status = !in || (each->value && V_VT(each->value) == VT_NULL) ? DBSTATUS_S_ISNULL : DBSTATUS_S_DEFAULT;
+		}
+		self->slots[index].length = sizeof(VARIANT);
+	}
+	if (SUCCEEDED(status) && SUCCEEDED(ICommandText_QueryInterface(command, &IID_ICommandWithParameters, (void **)&describer))) {
+		status = ICommandWithParameters_SetParameterInfo(describer, self->count, ordinals, infos);
+		ICommandWithParameters_Release(describer);
+	}
+	if (SUCCEEDED(status) && SUCCEEDED(status = ICommandText_QueryInterface(command, &IID_IAccessor, (void **)accessors)))
+		status = IAccessor_CreateAccessor(*accessors, DBACCESSOR_PARAMETERDATA, self->count, bindings, self->count * sizeof(slot), accessor, NULL);
+	release_memory(infos);
+	release_memory(ordinals);
+	release_memory(bindings);
+	return status;
+}
+
+static void set_command_property(DBPROP *into, DBPROPID id, VARTYPE type, LONG number)
+{
+	ZeroMemory(into, sizeof *into);
+	into->dwPropertyID = id;
+	into->dwOptions = DBPROPOPTIONS_OPTIONAL;
+	V_VT(&into->vValue) = type;
+	if (type == VT_BOOL)
+		V_BOOL(&into->vValue) = number ? VARIANT_TRUE : VARIANT_FALSE;
+	else
+		V_I4(&into->vValue) = number;
+}
