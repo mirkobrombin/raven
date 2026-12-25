@@ -92,3 +92,99 @@ static WCHAR *text_attribute(SQLHSTMT from, SQLUSMALLINT place, SQLUSMALLINT whi
 	SQLLEN value;
 	return SQL_SUCCEEDED(SQLColAttributeW(from, place, which, text, sizeof text, &length, &value)) && *text ? copy_text(text) : NULL;
 }
+
+HRESULT read_columns(statement *from, column **out, int *count)
+{
+	SQLSMALLINT amount = 0;
+	int index;
+	*out = NULL;
+	*count = 0;
+	if (!SQL_SUCCEEDED(SQLNumResultCols(from->handle, &amount)))
+		return fail(SQL_HANDLE_STMT, from->handle, &IID_ICommand);
+	if (!amount)
+		return S_OK;
+	if (!(*out = allocate(amount * sizeof **out)))
+		return E_OUTOFMEMORY;
+	*count = amount;
+	for (index = 0; index < amount; ++index) {
+		column *const made = *out + index;
+		const SQLUSMALLINT place = (SQLUSMALLINT)(index + 1);
+		WCHAR name[260] = L"";
+		SQLSMALLINT type = 0, length = 0, digits = 0, nullable = SQL_NULLABLE_UNKNOWN;
+		SQLULEN size = 0;
+		LONG updatable;
+		if (!SQL_SUCCEEDED(SQLDescribeColW(from->handle, place, name, ARRAYSIZE(name), &length, &type, &size, &digits, &nullable))) {
+			const HRESULT status = fail(SQL_HANDLE_STMT, from->handle, &IID_ICommand);
+			free_columns(*out, amount);
+			*out = NULL;
+			*count = 0;
+			return status;
+		}
+		made->name = copy_text(name);
+		made->type = type_of_sql(type, number_attribute(from->handle, place, SQL_DESC_UNSIGNED, SQL_FALSE) == SQL_TRUE);
+		made->size = size;
+		made->precision = made->scale = 0xff;
+		made->flags = nullable == SQL_NO_NULLS ? 0 : DBCOLUMNFLAGS_ISNULLABLE | DBCOLUMNFLAGS_MAYBENULL;
+		if (type == SQL_LONGVARCHAR || type == SQL_WLONGVARCHAR || type == SQL_LONGVARBINARY)
+			made->flags |= DBCOLUMNFLAGS_ISLONG | DBCOLUMNFLAGS_MAYDEFER;
+		else if (type != SQL_VARCHAR && type != SQL_WVARCHAR && type != SQL_VARBINARY)
+			made->flags |= DBCOLUMNFLAGS_ISFIXEDLENGTH;
+		switch (made->type) {
+		case DBTYPE_NUMERIC:
+			made->precision = (BYTE)min(size, 38);
+			made->scale = (BYTE)digits;
+			made->size = sizeof(DB_NUMERIC);
+			break;
+		case DBTYPE_DBTIMESTAMP:
+			made->precision = (BYTE)size;
+			made->scale = (BYTE)digits;
+			made->size = sizeof(DBTIMESTAMP);
+			break;
+		case DBTYPE_I1: case DBTYPE_UI1:
+			made->precision = 3;
+			made->size = 1;
+			break;
+		case DBTYPE_I2: case DBTYPE_UI2:
+			made->precision = 5;
+			made->size = 2;
+			break;
+		case DBTYPE_I4: case DBTYPE_UI4:
+			made->precision = 10;
+			made->size = 4;
+			break;
+		case DBTYPE_I8: case DBTYPE_UI8:
+			made->precision = made->type == DBTYPE_I8 ? 19 : 20;
+			made->size = 8;
+			break;
+		case DBTYPE_R4:
+			made->precision = 7;
+			made->size = 4;
+			break;
+		case DBTYPE_R8:
+			made->precision = 15;
+			made->size = 8;
+			break;
+		case DBTYPE_BOOL:
+			made->size = 2;
+			break;
+		case DBTYPE_DBDATE: case DBTYPE_DBTIME:
+			made->size = 6;
+			break;
+		case DBTYPE_GUID:
+			made->size = 16;
+			break;
+		default:
+			/* A driver that does not know the longest value says 0. */
+			if (!size)
+				made->size = made->type == DBTYPE_WSTR ? 0x3fffffff : 0x7fffffff;
+		}
+		updatable = number_attribute(from->handle, place, SQL_DESC_UPDATABLE, SQL_ATTR_READWRITE_UNKNOWN);
+		made->flags |= updatable == SQL_ATTR_WRITE ? DBCOLUMNFLAGS_WRITE : updatable == SQL_ATTR_READONLY ? 0 : DBCOLUMNFLAGS_WRITEUNKNOWN;
+		made->automatic = number_attribute(from->handle, place, SQL_DESC_AUTO_UNIQUE_VALUE, SQL_FALSE) == SQL_TRUE;
+		made->base_name = text_attribute(from->handle, place, SQL_DESC_BASE_COLUMN_NAME);
+		made->base_table = text_attribute(from->handle, place, SQL_DESC_BASE_TABLE_NAME);
+		made->base_schema = text_attribute(from->handle, place, SQL_DESC_SCHEMA_NAME);
+		made->base_catalog = text_attribute(from->handle, place, SQL_DESC_CATALOG_NAME);
+	}
+	return S_OK;
+}
