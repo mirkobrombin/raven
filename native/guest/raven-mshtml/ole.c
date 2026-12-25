@@ -461,3 +461,101 @@ static HRESULT WINAPI view_GetRect(IOleDocumentView *face, LPRECT out)
 }
 
 static HRESULT WINAPI view_SetRectComplex(IOleDocumentView *face, LPRECT box, LPRECT across, LPRECT down, LPRECT corner) { return E_NOTIMPL; }
+
+static HRESULT WINAPI view_Show(IOleDocumentView *face, BOOL shown)
+{
+	document *const page = of(face);
+	if (!shown) {
+		leave_keys(page);
+		if (page->window)
+			ShowWindow(page->window, SW_HIDE);
+		return S_OK;
+	}
+	if (page->window)
+		ShowWindow(page->window, SW_SHOW);
+	return activate_in_place(page, NULL);
+}
+
+static HRESULT WINAPI view_UIActivate(IOleDocumentView *face, BOOL active) { return active ? activate_keys(of(face)) : leave_keys(of(face)); }
+static HRESULT WINAPI view_Open(IOleDocumentView *face) { return E_NOTIMPL; }
+
+static HRESULT WINAPI view_CloseView(IOleDocumentView *face, DWORD reserved)
+{
+	return leave_place(of(face));
+}
+
+static HRESULT WINAPI view_SaveViewState(IOleDocumentView *face, IStream *stream) { return E_NOTIMPL; }
+static HRESULT WINAPI view_ApplyViewState(IOleDocumentView *face, IStream *stream) { return E_NOTIMPL; }
+static HRESULT WINAPI view_Clone(IOleDocumentView *face, IOleInPlaceSite *site, IOleDocumentView **out) { return *out = NULL, E_NOTIMPL; }
+
+static const IOleDocumentViewVtbl view_methods = {COMMON(IOleDocumentView), view_SetInPlaceSite, view_GetInPlaceSite, view_GetDocument, view_SetRect,
+	view_GetRect, view_SetRectComplex, view_Show, view_UIActivate, view_Open, view_CloseView, view_SaveViewState, view_ApplyViewState, view_Clone};
+const face face_ole_document_view = {&IID_IOleDocumentView, &view_methods};
+
+/* ---- in place, as an object and as the active one ---- */
+
+static HRESULT WINAPI place_GetWindow(IOleInPlaceObject *face, HWND *out)
+{
+	*out = of(face)->window;
+	return *out ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI place_ContextSensitiveHelp(IOleInPlaceObject *face, BOOL enter) { return E_NOTIMPL; }
+static HRESULT WINAPI place_InPlaceDeactivate(IOleInPlaceObject *face) { return leave_place(of(face)); }
+static HRESULT WINAPI place_UIDeactivate(IOleInPlaceObject *face) { return leave_keys(of(face)); }
+
+static HRESULT WINAPI place_SetObjectRects(IOleInPlaceObject *face, LPCRECT box, LPCRECT clip)
+{
+	RECT own = *box;
+	document *const page = of(face);
+	if (page->window)
+		SetWindowPos(page->window, NULL, own.left, own.top, own.right - own.left, own.bottom - own.top, SWP_NOZORDER | SWP_NOACTIVATE);
+	return S_OK;
+}
+
+static HRESULT WINAPI place_ReactivateAndUndo(IOleInPlaceObject *face) { return INPLACE_E_NOTUNDOABLE; }
+
+static const IOleInPlaceObjectVtbl place_methods = {COMMON(IOleInPlaceObject), place_GetWindow, place_ContextSensitiveHelp, place_InPlaceDeactivate,
+	place_UIDeactivate, place_SetObjectRects, place_ReactivateAndUndo};
+const face face_ole_in_place = {&IID_IOleInPlaceObject, &place_methods};
+/* The part both interfaces of windows begin with. */
+const face face_ole_window = {&IID_IOleWindow, &place_methods};
+
+static HRESULT WINAPI active_GetWindow(IOleInPlaceActiveObject *face, HWND *out)
+{
+	*out = of(face)->window;
+	return *out ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI active_ContextSensitiveHelp(IOleInPlaceActiveObject *face, BOOL enter) { return E_NOTIMPL; }
+
+/* The page's windows take their keys themselves, so only those a dialog would keep for itself are sent on from here. */
+static HRESULT WINAPI active_TranslateAccelerator(IOleInPlaceActiveObject *face, LPMSG message)
+{
+	document *const page = of(face);
+	if (page->host_ui && IDocHostUIHandler_TranslateAccelerator(page->host_ui, message, &CGID_MSHTML, 0) == S_OK)
+		return S_OK;
+	if (!page->window || (message->hwnd != page->window && !IsChild(page->window, message->hwnd)) || message->message != WM_KEYDOWN)
+		return S_FALSE;
+	switch (message->wParam) {
+	case VK_TAB: case VK_RETURN: case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case VK_PRIOR: case VK_NEXT: case VK_HOME: case VK_END:
+	case VK_BACK: case VK_DELETE:
+		TranslateMessage(message);
+		DispatchMessageW(message);
+		return S_OK;
+	}
+	return S_FALSE;
+}
+
+static HRESULT WINAPI active_OnFrameWindowActivate(IOleInPlaceActiveObject *face, BOOL active)
+{
+	document *const page = of(face);
+	if (page->host_ui)
+		IDocHostUIHandler_OnFrameWindowActivate(page->host_ui, active);
+	return S_OK;
+}
+
+static HRESULT WINAPI active_OnDocWindowActivate(IOleInPlaceActiveObject *face, BOOL active) { return S_OK; }
+
+static HRESULT WINAPI active_ResizeBorder(IOleInPlaceActiveObject *face, LPCRECT border, IOleInPlaceUIWindow *window, BOOL frame) { return S_OK; }
+static HRESULT WINAPI active_EnableModeless(IOleInPlaceActiveObject *face, BOOL enable) { return S_OK; }
