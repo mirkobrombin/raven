@@ -205,67 +205,6 @@ static std::vector<uint8_t> sort_key(std::u16string_view text, uint32_t flags)
 }
 
 // Windows date and time pictures: d dd ddd dddd M MM MMM MMMM y yy yyyy and quoted literals; h hh H HH m mm s ss t tt.
-std::u16string picture(std::u16string_view format, const uint16_t *time, bool date)
-{
-	static const std::u16string_view days[] = {u"Sunday", u"Monday", u"Tuesday", u"Wednesday", u"Thursday", u"Friday", u"Saturday"};
-	static const std::u16string_view months[] = {u"January", u"February", u"March", u"April", u"May", u"June", u"July", u"August", u"September",
-		u"October", u"November", u"December"};
-	std::u16string result;
-	const auto two = [](unsigned value) { return std::u16string{char16_t(u'0' + value / 10 % 10), char16_t(u'0' + value % 10)}; };
-	for (size_t at = 0; at < format.size();) {
-		const char16_t letter = format[at];
-		size_t run = 1;
-		while (at + run < format.size() && format[at + run] == letter)
-			++run;
-		if (letter == u'\'') {
-			size_t end = at + 1;
-			while (end < format.size()) {
-				if (format[end] == u'\'' && end + 1 < format.size() && format[end + 1] == u'\'')
-					end += 2;
-				else if (format[end] == u'\'')
-					break;
-				else
-					result.push_back(format[end++]);
-			}
-			at = end + 1;
-			continue;
-		}
-		if (date && letter == u'd') {
-			if (run >= 4) result += days[time[2] % 7];
-			else if (run == 3) result += days[time[2] % 7].substr(0, 3);
-			else if (run == 2) result += two(time[3]);
-			else result += widen_ascii(std::to_string(time[3]));
-		} else if (date && letter == u'M') {
-			if (run >= 4) result += months[(time[1] + 11) % 12];
-			else if (run == 3) result += months[(time[1] + 11) % 12].substr(0, 3);
-			else if (run == 2) result += two(time[1]);
-			else result += widen_ascii(std::to_string(time[1]));
-		} else if (date && letter == u'y') {
-			if (run >= 3) result += widen_ascii(std::to_string(time[0]));
-			else if (run == 2) result += two(time[0] % 100);
-			else result += widen_ascii(std::to_string(time[0] % 100));
-		} else if (!date && (letter == u'h' || letter == u'H')) {
-			unsigned hour = time[4];
-			if (letter == u'h') {
-				hour %= 12;
-				if (!hour) hour = 12;
-			}
-			result += run >= 2 ? two(hour) : widen_ascii(std::to_string(hour));
-		} else if (!date && letter == u'm') {
-			result += run >= 2 ? two(time[5]) : widen_ascii(std::to_string(time[5]));
-		} else if (!date && letter == u's') {
-			result += run >= 2 ? two(time[6]) : widen_ascii(std::to_string(time[6]));
-		} else if (!date && letter == u't') {
-			const std::u16string marker = time[4] < 12 ? u"AM" : u"PM";
-			result += run >= 2 ? marker : marker.substr(0, 1);
-		} else {
-			result.append(run, letter);
-		}
-		at += run;
-	}
-	return result;
-}
-
 std::optional<std::u16string> system_message(uint32_t id)
 {
 	// Standard English wording of the system message table; every entry ends with the CR LF Windows appends.
@@ -388,8 +327,8 @@ std::u16string insert_arguments(std::u16string_view text, const std::function<st
 }
 
 // The text of message `id` in a module's message table, the RT_MESSAGETABLE resource named 1: blocks of consecutive identifiers, each
-// pointing at entries that carry their length and whether they are UTF-16. The language asked for goes first, then its neutral form,
-// its other regions, the unmarked table and English; only then does any other serve.
+// pointing at entries that carry their length and whether they are UTF-16. The language asked for, or without one those of the thread's
+// interface, goes first, then the unmarked table and English; only then does any other serve.
 std::optional<std::u16string> module_message(KernelContext &context, uint64_t base, uint32_t id, uint32_t language)
 {
 	const PEModule *image = !base || base == context.entry.loaded.base() ? &context.entry : nullptr;
@@ -403,26 +342,11 @@ std::optional<std::u16string> module_message(KernelContext &context, uint64_t ba
 		return std::nullopt;
 	const auto resources = read_resources(directory, context.process.read_memory(image->loaded.base() + directory.address, directory.size),
 		image->image.image_size);
-	const uint32_t wanted = language ? language : 0x409;
-	const auto rank = [&](uint32_t candidate) {
-		if (candidate == wanted)
-			return 0;
-		if (candidate == (wanted & 0x3ff))
-			return 1;
-		if ((candidate & 0x3ff) == (wanted & 0x3ff))
-			return 2;
-		if (!candidate)
-			return 3;
-		if (candidate == 0x409)
-			return 4;
-		if (candidate == 9)
-			return 5;
-		return (candidate & 0x3ff) == 9 ? 6 : 7;
-	};
+	const auto wanted = language ? std::vector{language} : interface_order(context.environment.thread_id(), context.environment.thread_locale());
 	const PEResource *table = nullptr;
 	for (const auto &resource : resources)
 		if (resource.type == ResourceKey(uint32_t(11)) && resource.name == ResourceKey(uint32_t(1)) &&
-			(!table || rank(resource.language) < rank(table->language)))
+			(!table || language_rank(resource.language, wanted) < language_rank(table->language, wanted)))
 			table = &resource;
 	if (!table || table->size < 4)
 		return std::nullopt;
