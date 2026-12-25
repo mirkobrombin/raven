@@ -160,3 +160,97 @@ static BOOL is_exact(const column *of)
 	return !(of->attributes & adFldLong) && of->type != adSingle && of->type != adDouble && of->type != adLongVarChar && of->type != adLongVarWChar &&
 		of->type != adLongVarBinary;
 }
+
+/* A row is found by its key and by the old values of what changed; without a key by all values that compare exactly. */
+static BOOL add_condition(statement *into, const record *row, const VARIANT *before)
+{
+	const table *const from = into->from;
+	BOOL keyed = FALSE, first = TRUE;
+	int index;
+	for (index = 0; index < from->column_count; ++index)
+		keyed |= from->columns[index].key && is_of_table(into, index);
+	add_text(into, L" WHERE ");
+	for (index = 0; index < from->column_count; ++index) {
+		const column *const of = from->columns + index;
+		const BOOL changed = row && compare_values(row->now + index, before + index);
+		if (!is_of_table(into, index) || (!of->key && (!is_exact(of) || (keyed && !changed))))
+			continue;
+		if (!first)
+			add_text(into, L" AND ");
+		first = FALSE;
+		add_column(into, index);
+		if (V_VT(before + index) == VT_NULL) {
+			add_text(into, L" IS NULL");
+		} else {
+			add_text(into, L" = ?");
+			add_argument(into, index, before + index);
+		}
+	}
+	return !first;
+}
+
+static HRESULT run_statement(statement *self, connection *on, LONG *affected, IUnknown **rows)
+{
+	const request what = {self->text, self->arguments, self->count, on->timeout, 0, FALSE, !rows, NULL, NULL};
+	execution *from = NULL;
+	IUnknown *none = NULL;
+	HRESULT status;
+	if (FAILED(self->status))
+		return self->status;
+	collection_clear(&on->errors);
+	status = run_request(on, &what, affected, rows ? rows : &none, &from);
+	if (none)
+		IUnknown_Release(none);
+	execution_drop(from);
+	return status;
+}
+
+/* The number the database gave the row that was just added. */
+static void read_identity(recordset *of, record *row, int column)
+{
+	const request what = {L"SELECT @@IDENTITY", NULL, 0, of->active->timeout, 1};
+	execution *from = NULL;
+	IUnknown *rows = NULL;
+	table *found = NULL;
+	LONG affected;
+	HRESULT status = run_request(of->active, &what, &affected, &rows, &from);
+	if (SUCCEEDED(status) && rows && SUCCEEDED(table_from_rows(rows, NULL, 1, &found)) && table_reach(found, 0, &status) && found->column_count &&
+		V_VT(found->records[0]->now) != VT_NULL) {
+		VARIANT value;
+		if (SUCCEEDED(fit_value(of->data->columns + column, found->records[0]->now, &value))) {
+			VariantClear(row->now + column);
+			row->now[column] = value;
+		}
+	}
+	table_drop(found);
+	if (rows)
+		IUnknown_Release(rows);
+	execution_drop(from);
+	/* A database without such a number is no failure. */
+	collection_clear(&of->active->errors);
+	SetErrorInfo(0, NULL);
+}
+
+static BOOL write_insert(statement *into, const record *row)
+{
+	int index, used = 0;
+	add_text(into, L"INSERT INTO ");
+	add_table(into);
+	for (index = 0; index < into->from->column_count; ++index) {
+		/* What was not set is left to the database. */
+		if (!is_of_table(into, index) || V_VT(row->now + index) == VT_NULL)
+			continue;
+		add_text(into, used++ ? L", " : L" (");
+		add_column(into, index);
+		add_argument(into, index, row->now + index);
+	}
+	if (!used) {
+		add_text(into, L" DEFAULT VALUES");
+		return TRUE;
+	}
+	add_text(into, L") VALUES (");
+	for (index = 0; index < used; ++index)
+		add_text(into, index ? L", ?" : L"?");
+	add_text(into, L")");
+	return TRUE;
+}
