@@ -621,3 +621,86 @@ static HRESULT WINAPI device_close(void *self, DWORD flags)
 	ENTER;
 	ANSWER(draw_vertices(on, on->loose.kind, on->loose.format, on->loose.vertices, on->loose.count, on->loose.indexed ? on->loose.indices : NULL, on->loose.index_count, lights(on, flags)));
 }
+
+static HRESULT WINAPI device_set_clipped(void *self, D3DCLIPSTATUS *from)
+{
+	if (!from)
+		return DDERR_INVALIDPARAMS;
+	device_of(self)->clipped = *from;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_get_clipped(void *self, D3DCLIPSTATUS *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = device_of(self)->clipped;
+	return D3D_OK;
+}
+
+/* Whether balls of the world lie in what is seen, by the six planes of the view. */
+static HRESULT WINAPI device_spheres(void *self, D3DVECTOR *centers, D3DVALUE *radii, DWORD count, DWORD flags, DWORD *out)
+{
+	const settings *const now = &device_of(self)->now;
+	/* The answer is in the numbers of the status of clipping: beyond a side for a part, or for the whole. */
+	static const DWORD sides[] = {D3DCLIP_LEFT, D3DCLIP_RIGHT, D3DCLIP_TOP, D3DCLIP_BOTTOM, D3DCLIP_FRONT, D3DCLIP_BACK};
+	D3DMATRIX all;
+	if (!centers || !radii || !out)
+		return DDERR_INVALIDPARAMS;
+	multiply(&all, &now->transforms[D3DTRANSFORMSTATE_WORLD], &now->transforms[D3DTRANSFORMSTATE_VIEW]);
+	multiply(&all, &all, &now->transforms[D3DTRANSFORMSTATE_PROJECTION]);
+	const float *const m = (const float *)&all;
+	float planes[6][4];
+	for (int at = 0; at < 4; ++at) {
+		const float x = m[at * 4], y = m[at * 4 + 1], z = m[at * 4 + 2], w = m[at * 4 + 3];
+		const float values[] = {w + x, w - x, w - y, w + y, z, w - z};
+		for (int plane = 0; plane < 6; ++plane)
+			planes[plane][at] = values[plane];
+	}
+	for (DWORD index = 0; index < count; ++index) {
+		const float *const center = (const float *)(centers + index);
+		out[index] = 0;
+		for (int plane = 0; plane < 6; ++plane) {
+			const float *const p = planes[plane];
+			const float square = p[0] * p[0] + p[1] * p[1] + p[2] * p[2], distance = p[0] * center[0] + p[1] * center[1] + p[2] * center[2] + p[3], reach = radii[index] * radii[index] * square;
+			if (distance * distance < reach)
+				out[index] |= sides[plane];
+			else if (distance < 0)
+				out[index] |= sides[plane] | sides[plane] << 12;
+		}
+	}
+	return D3D_OK;
+}
+
+/* ---- textures ---- */
+
+static HRESULT WINAPI device_preload(IDirect3DDevice7 *self, IDirectDrawSurface7 *texture)
+{
+	surface *const from = surface_of(texture);
+	if (!from || !(from->about.ddsCaps.dwCaps & DDSCAPS_TEXTURE))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	texture_of(from, FALSE);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_load(IDirect3DDevice7 *self, IDirectDrawSurface7 *to, POINT *place, IDirectDrawSurface7 *from, RECT *part, DWORD flags)
+{
+	if (!to || !from)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	ANSWER(load_part(surface_of(to), place, surface_of(from), part));
+}
+static HRESULT WINAPI device_swap_textures(void *self, void *first, void *second)
+{
+	surface *const a = surface_of(first), *const b = surface_of(second);
+	if (!a || !b)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	swap_textures(a, b);
+	/* The numbers in use now mean the other texture. */
+	for (device *at = devices; at; at = at->next)
+		if (at->version != DEVICE_7 && at->now.render[D3DRENDERSTATE_TEXTUREHANDLE])
+			set_render(at, D3DRENDERSTATE_TEXTUREHANDLE, at->now.render[D3DRENDERSTATE_TEXTUREHANDLE]);
+	ANSWER(D3D_OK);
+}
+
+/* ---- the viewports of the old versions ---- */
