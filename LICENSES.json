@@ -1231,6 +1231,7 @@
         "native/guest/raven-crt/ucrtbase_scan.c",
         "native/guest/raven-crt/ucrtbase_visual.c",
         "native/guest/raven-d3d10/block.c",
+        "native/guest/raven-d3d10/d3d10.def",
         "native/guest/raven-d3d11/interop.c",
         "native/guest/raven-d3dxof/d3dxof.def",
         "native/guest/raven-d3dxof/d3dxof.h",
