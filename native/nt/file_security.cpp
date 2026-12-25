@@ -160,3 +160,66 @@ SecurityDescriptor usual_security(std::u16string path, bool directory)
 		list.add(uint8_t(passed | came_from_folder), full_access, sid);
 	return {dacl_present | dacl_inherited, user_sid(), users_group(), {}, list.take()};
 }
+
+// The parts a program set, from the block kept with the file.
+std::optional<SecurityDescriptor> kept_with(const std::filesystem::path &host)
+{
+	std::vector<uint8_t> block(0x10000);
+	const auto size = ::getxattr(host.c_str(), attribute, block.data(), block.size());
+	if (size < 20)
+		return std::nullopt;
+	block.resize(size_t(size));
+	const auto part = [&](size_t field, bool list) -> std::vector<uint8_t> {
+		uint32_t at;
+		std::memcpy(&at, block.data() + field, 4);
+		if (!at || at + acl_header > block.size())
+			return {};
+		uint16_t length;
+		std::memcpy(&length, block.data() + at + 2, 2);
+		const size_t bytes = list ? length : acl_header + 4 * size_t(block[at + 1]);
+		return at + bytes <= block.size() ? std::vector<uint8_t>(block.begin() + at, block.begin() + at + ptrdiff_t(bytes)) : std::vector<uint8_t>();
+	};
+	SecurityDescriptor kept;
+	std::memcpy(&kept.control, block.data() + 2, 2);
+	kept.owner = part(4, false);
+	kept.group = part(8, false);
+	kept.sacl = part(12, true);
+	kept.dacl = part(16, true);
+	return kept;
+}
+
+uint32_t keep_with(const std::filesystem::path &host, const SecurityDescriptor &descriptor)
+{
+	const auto block = descriptor.image();
+	const auto set = [&] { return ::setxattr(host.c_str(), attribute, block.data(), block.size(), 0) ? errno : 0; };
+	int error = set();
+	struct stat metadata{};
+	// The read-only flag does not stop the owner of a file from changing its security, but the host's permissions do.
+	if (error == EACCES && !::stat(host.c_str(), &metadata) && !::chmod(host.c_str(), (metadata.st_mode & 07777) | 0200)) {
+		error = set();
+		::chmod(host.c_str(), metadata.st_mode & 07777);
+	}
+	// A volume without room for attributes behaves as one without security, where setting it changes nothing.
+	return error == EACCES || error == EPERM || error == EROFS ? error_access_denied : 0;
+}
+
+// The folder that holds a path, and none for the root of a drive.
+std::u16string folder_of(const std::u16string &path)
+{
+	const auto slash = path.find_last_of(u'\\');
+	return slash == path.npos ? std::u16string() : path.substr(0, slash);
+}
+
+std::optional<SecurityDescriptor> kept_at(const NativePaths &paths, const std::u16string &path)
+{
+	const auto found = paths.resolve(path.size() == 2 ? path + u"\\" : path);
+	return found && found->exists ? kept_with(found->host) : std::nullopt;
+}
+
+bool list_set_above(const NativePaths &paths, const std::u16string &path)
+{
+	for (auto folder = folder_of(path); folder.size() >= 2; folder = folder_of(folder))
+		if (const auto kept = kept_at(paths, folder); kept && kept->control & dacl_present)
+			return true;
+	return false;
+}
