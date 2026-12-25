@@ -906,3 +906,100 @@ static const member rectangle_members[] = {
 static const face *const rectangle_faces[] = {&face_IHTMLRect, &face_IHTMLRect2, NULL};
 static const member *const rectangle_tables[] = {rectangle_members, NULL};
 static class_info rectangle_class = {rectangle_faces, rectangle_tables};
+
+static HRESULT bounding_box(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const one = of(self);
+	rectangle *const made = object_create(&rectangle_class, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	if (element_box(one, FALSE, &made->box))
+		OffsetRect(&made->box, -one->page->scroll_x, -one->page->scroll_y);
+	return give_object(out, &made->base);
+}
+
+/* ---- what elements do ---- */
+
+static HRESULT element_click(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	happening what = {L"click"};
+	click_element(of(self), &what);
+	return S_OK;
+}
+
+static HRESULT element_focus(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	set_focus(of(self)->page, of(self));
+	return S_OK;
+}
+
+static HRESULT element_blur(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	if (of(self)->page->active == of(self))
+		set_focus(of(self)->page, NULL);
+	return S_OK;
+}
+
+static HRESULT element_fire(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = text_argument(args, count, 0);
+	happening what = {name};
+	if (!StrCmpNIW(name, L"on", 2))
+		what.type = name + 2;
+	give_flag(out, fire(self, &what));
+	SysFreeString(name);
+	return S_OK;
+}
+
+static HRESULT element_ready(object *self, VARIANT *out) { return give_text(out, L"complete"); }
+static HRESULT element_disabled(object *self, VARIANT *out) { return give_flag(out, is_disabled(of(self))); }
+static HRESULT holds_children(object *self, VARIANT *out) { return give_flag(out, !(of(self)->tag->flags & TAG_VOID)); }
+static HRESULT is_text_edit(object *self, VARIANT *out)
+{
+	return give_flag(out, is_tag(of(self), L"body") || is_tag(of(self), L"input") || is_tag(of(self), L"textarea") || is_tag(of(self), L"button"));
+}
+
+static HRESULT parent_text_edit(object *self, VARIANT *out)
+{
+	node *at = of(self)->parent;
+	while (at && !is_tag(at, L"body") && !is_tag(at, L"textarea") && !is_tag(at, L"button"))
+		at = at->parent;
+	return give_node(out, at);
+}
+
+static HRESULT content_editable(object *self, VARIANT *out)
+{
+	const WCHAR *const value = attribute_of(of(self), L"contenteditable");
+	return give_text(out, value && *value ? value : value ? L"true" : L"inherit");
+}
+
+static HRESULT put_content_editable(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	set_attribute(of(self), L"contenteditable", text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT is_editable(object *self, VARIANT *out)
+{
+	const node *at;
+	for (at = of(self); at && at->type == NODE_ELEMENT; at = at->parent) {
+		const WCHAR *const value = attribute_of(at, L"contenteditable");
+		if (value && lstrcmpiW(value, L"inherit"))
+			return give_flag(out, lstrcmpiW(value, L"false"));
+	}
+	return give_flag(out, of(self)->page->design);
+}
+
+static HRESULT nothing(object *self, VARIANT *args, int count, VARIANT *out) { return S_OK; }
+
+static HRESULT take_pointer(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	if (page->window) {
+		SetCapture(page->window);
+		page->pressed = of(self);
+	}
+	return S_OK;
+}
