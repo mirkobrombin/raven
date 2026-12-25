@@ -95,3 +95,95 @@ HRESULT create_source(IUnknown *outer, REFIID riid, void **out);
 HRESULT source_query(source *self, REFIID riid, void **out);
 ULONG source_add(source *self);
 ULONG source_drop(source *self);
+
+/* session.c */
+typedef struct {
+	IGetDataSource origin;
+	IOpenRowset opener;
+	ISessionProperties properties;
+	IDBCreateCommand commands;
+	IDBSchemaRowset schemas;
+	ITransactionLocal transaction;
+	ISupportErrorInfo support;
+	LONG references, level;
+	source *owner;
+	bag values;
+} session;
+
+HRESULT create_session(source *owner, REFIID riid, IUnknown **out);
+HRESULT session_query(session *self, REFIID riid, void **out);
+ULONG session_add(session *self);
+ULONG session_drop(session *self);
+
+/* statement.c: a statement of ODBC that a command, its results and their rowsets share, with the parameters that were bound to it. */
+typedef struct {
+	SQLSMALLINT direction, c_type, sql_type, digits;
+	SQLULEN size;
+	SQLLEN room, length;
+	void *data;
+	/* What the library stores in the buffer, and where the caller wants what comes out. */
+	DBTYPE type;
+	const DBBINDING *binding;
+} parameter;
+
+typedef struct {
+	LONG references;
+	session *owner;
+	SQLHSTMT handle;
+	parameter *parameters;
+	DBBINDING *bindings;
+	int parameter_count;
+	void *caller_data;
+	/* What it last ran, or NULL when that was prepared; it can run again while its first result is the current one. */
+	WCHAR *words;
+	BOOL repeatable;
+	BOOL finished, broken;      /* `broken` when the driver failed to go on to the next result */
+} statement;
+
+HRESULT create_statement(session *owner, statement **out);
+void statement_add(statement *self);
+/* Runs these words, or what was prepared when there are none. */
+SQLRETURN statement_run(statement *self, const WCHAR *words);
+/* Runs the same once more, for a consumer that wants to read its rows from the start. */
+HRESULT statement_again(statement *self, REFIID iid);
+void statement_drop(statement *self);
+void free_parameters(statement *self);
+/* Hands out what the statement stored in its parameters. */
+void statement_outputs(statement *self);
+/* Goes on to the next result; FALSE when there is none. */
+BOOL statement_more(statement *self);
+
+/* accessor.c: the bindings a consumer made. */
+typedef struct {
+	LONG references;
+	DBACCESSORFLAGS flags;
+	DBCOUNTITEM count;
+	DBBINDING bindings[1];
+} accessor;
+
+typedef struct {
+	accessor **items;
+	int count;
+} accessor_list;
+
+HRESULT accessor_make(accessor_list *list, DBACCESSORFLAGS flags, DBCOUNTITEM count, const DBBINDING *bindings, HACCESSOR *out, DBBINDSTATUS *states);
+accessor *accessor_find(const accessor_list *list, HACCESSOR handle);
+HRESULT accessor_add(const accessor_list *list, HACCESSOR handle, DBREFCOUNT *count);
+HRESULT accessor_release(accessor_list *list, HACCESSOR handle, DBREFCOUNT *count);
+HRESULT accessor_bindings(const accessor_list *list, HACCESSOR handle, DBACCESSORFLAGS *flags, DBCOUNTITEM *count, DBBINDING **out);
+void accessor_clear(accessor_list *list);
+/* Puts a value where a binding wants it, `base` being the start of the consumer's data. */
+DBSTATUS bind_value(const DBBINDING *binding, BYTE *base, DBTYPE type, const void *data, DBLENGTH length, BOOL null);
+DBSTATUS bind_status(const DBBINDING *binding, BYTE *base, DBSTATUS status);
+
+/* column.c */
+typedef struct {
+	WCHAR *name, *base_name, *base_table, *base_schema, *base_catalog;
+	DBTYPE type;
+	DBCOLUMNFLAGS flags;
+	DBLENGTH size;
+	BYTE precision, scale;
+	BOOL automatic, key;
+	/* A column of a rowset about columns or schemas has an identity of OLE DB's own. */
+	const DBID *id;
+} column;
