@@ -77,3 +77,86 @@ HRESULT unlock_surface(surface *self, const void *what, int version)
 }
 
 /* ---- copies ---- */
+
+/* The parts of the target that the copy may touch, one rectangle at a time. */
+static HRESULT each_part(surface *to, const RECT *target, BOOL clipped, void (*draw_part)(const RECT *part, void *context), void *context)
+{
+	const RECT all = {0, 0, to->about.dwWidth, to->about.dwHeight};
+	RECT whole_part;
+	if (!IntersectRect(&whole_part, target, &all))
+		return DD_OK;
+	if (!clipped || !to->clip) {
+		draw_part(&whole_part, context);
+		return DD_OK;
+	}
+	RGNDATA *const list = clipper_list(to->clip, &whole_part);
+	if (!list)
+		return DDERR_NOCLIPLIST;
+	for (DWORD at = 0; at < list->rdh.nCount; ++at)
+		draw_part((const RECT *)list->Buffer + at, context);
+	release(list);
+	return DD_OK;
+}
+
+static BOOL covers(const surface *self, const RECT *part) { return !part->left && !part->top && part->right == (LONG)self->about.dwWidth && part->bottom == (LONG)self->about.dwHeight; }
+
+typedef struct {
+	/* The surfaces, when the card copies. */
+	surface *on, *with;
+	BOOL failed, listed;
+	picture to, from;
+	const RECT *target, *source;
+	const copy_rule *rule;
+	DWORD value, mask;
+} work;
+
+static int nearest(int at, int from, int to) { return (int)((2 * (LONGLONG)at * from + to) / (2 * (LONGLONG)to)); }
+static void copy_part(const RECT *part, void *context)
+{
+	work *const now = context;
+	const RECT *target = now->target, *source = now->source;
+	const int wide = target->right - target->left, high = target->bottom - target->top, from_wide = source->right - source->left, from_high = source->bottom - source->top;
+	RECT taken;
+	/* Each part of a clipper's list is stretched by itself, from whole pixels. */
+	if (now->listed && (wide != from_wide || high != from_high)) {
+		taken = (RECT){nearest(part->left - target->left, from_wide, wide), nearest(part->top - target->top, from_high, high), nearest(part->right - target->left, from_wide, wide), nearest(part->bottom - target->top, from_high, high)};
+		if (now->rule->mirror)
+			SetRect(&taken, from_wide - taken.right, taken.top, from_wide - taken.left, taken.bottom);
+		if (now->rule->flip)
+			SetRect(&taken, taken.left, from_high - taken.bottom, taken.right, from_high - taken.top);
+		OffsetRect(&taken, source->left, source->top);
+		if (IsRectEmpty(&taken))
+			return;
+		target = part;
+		source = &taken;
+	}
+	if (now->on)
+		now->failed |= !copy_on_card(now->on, target, part, now->with, source, now->rule);
+	else
+		copy_pixels(&now->to, target, &now->from, source, part, now->rule);
+}
+static void fill_part(const RECT *part, void *context)
+{
+	work *const now = context;
+	if (now->on) {
+		now->failed |= !image_fill(now->on->store.target, part, now->value);
+		return;
+	}
+	fill_pixels(&now->to, part, now->value, now->mask);
+}
+
+static HRESULT ready(const surface *self)
+{
+	return self->emptied || self->lost ? DDERR_SURFACELOST : self->dc || self->locked_count ? DDERR_SURFACEBUSY : DD_OK;
+}
+
+static HRESULT changed(surface *to, const RECT *target, HRESULT status)
+{
+	if (SUCCEEDED(status)) {
+		++to->changes;
+		if (!to->store.ahead)
+			++to->store.written;
+		show_surface(to, target);
+	}
+	return status;
+}
