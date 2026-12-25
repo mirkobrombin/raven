@@ -1264,6 +1264,7 @@
         "native/guest/raven-msdasql/rowset.c",
         "native/guest/raven-msdasql/schema.c",
         "native/guest/raven-msdasql/session.c",
+        "native/guest/raven-msdasql/source.c",
         "native/guest/raven-msdasql/statement.c",
         "native/guest/raven-mshta/mshta.c",
         "native/guest/raven-mshtml/collection.c",
