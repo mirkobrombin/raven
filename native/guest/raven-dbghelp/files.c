@@ -336,3 +336,99 @@ API(HANDLE) FindDebugInfoFileExW(PCWSTR name, PCWSTR path, PWSTR found, PFIND_DE
 	SetLastError(ERROR_FILE_NOT_FOUND);
 	return NULL;
 }
+
+API(HANDLE) FindDebugInfoFileEx(PCSTR name, PCSTR path, PSTR found, PFIND_DEBUG_FILE_CALLBACK callback, PVOID context)
+{
+	narrow_image by = {(PFIND_EXE_FILE_CALLBACK)callback, context};
+	WCHAR wide_name[MAX_PATH], wide[MAX_PATH], *wide_path = path ? wide_copy(path) : NULL;
+	to_wide(wide_name, MAX_PATH, name);
+	const HANDLE file = FindDebugInfoFileExW(wide_name, wide_path, wide, callback ? (PFIND_DEBUG_FILE_CALLBACKW)accept_narrow : NULL, &by);
+	release(wide_path);
+	to_ansi(found, MAX_PATH, wide);
+	return file;
+}
+
+API(HANDLE) FindDebugInfoFile(PCSTR name, PCSTR path, PSTR found) { return FindDebugInfoFileEx(name, path, found, NULL, NULL); }
+
+/* The folder symbols are kept in below the program's data. */
+static WCHAR home[MAX_PATH];
+
+static const WCHAR *home_folder(void)
+{
+	if (!home[0] && !GetEnvironmentVariableW(L"DBGHELP_HOMEDIR", home, MAX_PATH)) {
+		if (!GetEnvironmentVariableW(L"ProgramData", home, MAX_PATH - 8))
+			lstrcpyW(home, L"C:\\ProgramData");
+		lstrcatW(home, L"\\Dbg");
+	}
+	return home;
+}
+
+API(PWCHAR) SymGetHomeDirectoryW(DWORD type, PWSTR out, size_t size)
+{
+	static const WCHAR *const below[] = {L"", L"sym", L"src"};
+	WCHAR path[MAX_PATH];
+	if (type > hdSrc || !joined(path, home_folder(), below[type]))
+		return NULL;
+	copy_wide(out, size, path);
+	return out;
+}
+
+API(PCHAR) SymGetHomeDirectory(DWORD type, PSTR out, size_t size)
+{
+	WCHAR path[MAX_PATH];
+	if (!SymGetHomeDirectoryW(type, path, MAX_PATH))
+		return NULL;
+	to_ansi(out, (int)size, path);
+	return out;
+}
+
+API(PCHAR) SymSetHomeDirectoryW(HANDLE process, PCWSTR path)
+{
+	copy_wide(home, MAX_PATH, path ? path : L"");
+	/* The header gives the result narrow letters, though they are wide. */
+	return (PCHAR)(void *)home_folder();
+}
+
+API(PCHAR) SymSetHomeDirectory(HANDLE process, PCSTR path)
+{
+	static char narrow[MAX_PATH];
+	to_wide(home, MAX_PATH, path ? path : "");
+	to_ansi(narrow, MAX_PATH, home_folder());
+	return narrow;
+}
+
+/* What a store of symbols files an image or a program database under. */
+static BOOL index_file(const WCHAR *path, SYMSRV_INDEX_INFOW *out)
+{
+	DWORD size = 0;
+	image from = {.view = map_file(path, NULL, &size)};
+	const DWORD structure = out->sizeofstruct;
+	if (!from.view)
+		return set_error(ERROR_FILE_NOT_FOUND);
+	from.view_size = size;
+	memset(out, 0, sizeof *out);
+	out->sizeofstruct = structure;
+	copy_wide(out->file, ARRAYSIZE(out->file), file_part(path));
+	BOOL known = pdb_identity(from.view, size, &out->guid, &out->sig, &out->age);
+	if (!known && image_open(&from)) {
+		const IMAGE_DATA_DIRECTORY *where = &from.directories[IMAGE_DIRECTORY_ENTRY_DEBUG];
+		IMAGE_NT_HEADERS headers;
+		IMAGE_DEBUG_DIRECTORY entry;
+		known = TRUE;
+		out->timestamp = from.stamp;
+		out->size = from.size;
+		if (image_read(&from, (DWORD)((const IMAGE_DOS_HEADER *)from.view)->e_lfanew, &headers, sizeof headers))
+			out->stripped = (headers.FileHeader.Characteristics & IMAGE_FILE_DEBUG_STRIPPED) != 0;
+		for (DWORD at = 0; at + sizeof entry <= where->Size && image_read(&from, where->VirtualAddress + at, &entry, sizeof entry); at += sizeof entry)
+			if (entry.Type == IMAGE_DEBUG_TYPE_CODEVIEW && entry.SizeOfData >= 24 && entry.PointerToRawData <= size && entry.SizeOfData <= size - entry.PointerToRawData &&
+				!memcmp(from.view + entry.PointerToRawData, "RSDS", 4)) {
+				char name[MAX_PATH];
+				memcpy(&out->guid, from.view + entry.PointerToRawData + 4, 16);
+				memcpy(&out->age, from.view + entry.PointerToRawData + 20, 4);
+				copy_text(name, entry.SizeOfData - 24 < sizeof name ? entry.SizeOfData - 24 : sizeof name, (const char *)from.view + entry.PointerToRawData + 24);
+				to_wide(out->pdbfile, ARRAYSIZE(out->pdbfile), name);
+			}
+	}
+	UnmapViewOfFile(from.view);
+	return known ? TRUE : set_error(ERROR_BAD_FORMAT);
+}
