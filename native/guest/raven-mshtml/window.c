@@ -922,3 +922,95 @@ static void close_later(document *page, WCHAR *text)
 		IOleCommandTarget_Release(program);
 	}
 }
+
+void close_window(window *view)
+{
+	if (view->closed)
+		return;
+	view->closed = TRUE;
+	do_later(view->page, close_later, NULL);
+}
+
+static HRESULT do_close(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	/* Only the page around closes. */
+	if (!of(self)->page->outer)
+		close_window(of(self));
+	return S_OK;
+}
+
+static HRESULT go_there(object *self, VARIANT *args, int count, VARIANT *out) { return count ? put_location(self, args) : E_INVALIDARG; }
+
+static HRESULT run_text(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR text = count ? text_of(args) : NULL, tongue = is_missing(args, count, 1) ? NULL : text_of(args + 1);
+	const BOOL done = text && run_script(of(self)->page, tongue, text, 0);
+	SysFreeString(text);
+	SysFreeString(tongue);
+	return done ? S_OK : text ? HRESULT_FROM_WIN32(ERROR_INVALID_FUNCTION) | 0x80020000 : E_INVALIDARG;
+}
+
+static HRESULT take_focus(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	if (page->window && GetFocus() != page->window) {
+		if (of(self)->dialog)
+			SetForegroundWindow(of(self)->dialog);
+		SetFocus(page->window);
+	}
+	return S_OK;
+}
+
+static HRESULT lose_focus(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	set_focus(of(self)->page, NULL);
+	return S_OK;
+}
+
+static HRESULT scroll(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	scroll_view_to(of(self)->page, count ? number_of(args, 0) : 0, count > 1 ? number_of(args + 1, 0) : 0);
+	return S_OK;
+}
+
+static HRESULT scroll_more(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	scroll_view_to(page, page->scroll_x + (count ? number_of(args, 0) : 0), page->scroll_y + (count > 1 ? number_of(args + 1, 0) : 0));
+	return S_OK;
+}
+
+/* Only a window the page owns moves: that of a dialog or of an application. */
+static HRESULT place_window(object *self, VARIANT *args, int count, BOOL moves, BOOL more)
+{
+	const document *page = of(self)->page;
+	RECT box;
+	int first = count ? number_of(args, 0) : 0, second = count > 1 ? number_of(args + 1, 0) : 0;
+	while (page->outer)
+		page = page->outer;
+	if (!page->view->dialog)
+		return S_OK;
+	GetWindowRect(page->view->dialog, &box);
+	if (more) {
+		first += moves ? box.left : box.right - box.left;
+		second += moves ? box.top : box.bottom - box.top;
+	}
+	SetWindowPos(page->view->dialog, NULL, first, second, first, second, SWP_NOZORDER | SWP_NOACTIVATE | (moves ? SWP_NOSIZE : SWP_NOMOVE));
+	return S_OK;
+}
+
+static HRESULT move_to(object *self, VARIANT *args, int count, VARIANT *out) { return place_window(self, args, count, TRUE, FALSE); }
+static HRESULT move_by(object *self, VARIANT *args, int count, VARIANT *out) { return place_window(self, args, count, TRUE, TRUE); }
+static HRESULT resize_to(object *self, VARIANT *args, int count, VARIANT *out) { return place_window(self, args, count, FALSE, FALSE); }
+static HRESULT resize_by(object *self, VARIANT *args, int count, VARIANT *out) { return place_window(self, args, count, FALSE, TRUE); }
+
+static HRESULT print_page(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	document *const page = of(self)->page;
+	IOleCommandTarget *program;
+	if (page->site && SUCCEEDED(IOleClientSite_QueryInterface(page->site, &IID_IOleCommandTarget, (void **)&program))) {
+		IOleCommandTarget_Exec(program, NULL, OLECMDID_PRINT, OLECMDEXECOPT_PROMPTUSER, NULL, NULL);
+		IOleCommandTarget_Release(program);
+	}
+	return S_OK;
+}
