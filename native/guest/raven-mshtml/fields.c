@@ -606,3 +606,70 @@ static int share(const WCHAR *list, int whole, int *out, int most)
 		out[count - 1] = whole - taken;
 	return count;
 }
+
+static void place_frames(node *set, const RECT *box)
+{
+	int rows[32], columns[32];
+	const int row_count = share(attribute_of(set, L"rows"), box->bottom - box->top, rows, 32);
+	const int column_count = share(attribute_of(set, L"cols"), box->right - box->left, columns, 32);
+	int row, column, top = box->top;
+	node *child = set->first;
+	for (row = 0; row < row_count; top += rows[row++]) {
+		int left = box->left;
+		for (column = 0; column < column_count; left += columns[column++]) {
+			RECT cell;
+			while (child && !is_tag(child, L"frame") && !is_tag(child, L"frameset"))
+				child = child->next;
+			if (!child)
+				return;
+			SetRect(&cell, left, top, left + columns[column], top + rows[row]);
+			if (is_tag(child, L"frameset"))
+				place_frames(child, &cell);
+			else if (child->content)
+				show_view(child->content, set->page->window, &cell);
+			child = child->next;
+		}
+	}
+}
+
+void place_fields(document *page)
+{
+	node *one;
+	RECT box;
+	if (!page->window)
+		return;
+	for (one = &page->base; one; one = node_after(one, &page->base)) {
+		if (one->type != NODE_ELEMENT)
+			continue;
+		if (is_tag(one, L"frameset")) {
+			GetClientRect(page->window, &box);
+			place_frames(one, &box);
+			return;
+		}
+		if (one->held)
+			move_object(one);
+		if (!one->control && !(one->content && is_tag(one, L"iframe")))
+			continue;
+		if (!element_box(one, TRUE, &box)) {
+			if (one->content)
+				hide_view(one->content);
+			continue;
+		}
+		OffsetRect(&box, -page->scroll_x, -page->scroll_y);
+		if (one->content) {
+			show_view(one->content, page->window, &box);
+		} else {
+			field_inside(one, &box);
+			SetWindowPos(one->control, NULL, box.left, box.top, box.right - box.left,
+				is_tag(one, L"select") && list_rows(one) == 1 ? 200 : box.bottom - box.top, SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+	}
+}
+
+/* ---- sizes and drawing ---- */
+
+static const WCHAR *push_label(const node *field)
+{
+	const WCHAR *const value = attribute_of(field, L"value");
+	return value ? value : has_type(field, L"submit") ? L"Submit" : has_type(field, L"reset") ? L"Reset" : L"";
+}
