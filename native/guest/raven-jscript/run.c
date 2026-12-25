@@ -797,13 +797,22 @@ static BOOL eval_call(engine *en, context *ctx, node *n, js_value *result)
 		if (!resolve(en, ctx, n->a->name, &r))
 			return FALSE;
 		at(en, n->a);
-		BOOL fine = get_value(en, &r, &fn);
-		/* this is the object of a with statement the name was found in, and the global object otherwise. */
-		if (fine && r.base && r.base->cls != JC_ACTIVATION && r.base != en->global)
-			self = js_obj(js_object_retain(r.base));
-		reference_free(&r);
-		if (!fine)
-			return FALSE;
+		IDispatch *item;
+		DISPID id;
+		if (r.unresolved && global_member_item(en, r.name, &item, &id)) {
+			/* So is a function among the global members of the host, as setTimeout is in a page. */
+			host_base = js_dispatch_object(en, item);
+			host_name = js_string_retain(r.name);
+			reference_free(&r);
+		} else {
+			BOOL fine = get_value(en, &r, &fn);
+			/* this is the object of a with statement the name was found in, and the global object otherwise. */
+			if (fine && r.base && r.base->cls != JC_ACTIVATION && r.base != en->global)
+				self = js_obj(js_object_retain(r.base));
+			reference_free(&r);
+			if (!fine)
+				return FALSE;
+		}
 	} else if (!eval_node(en, ctx, n->a, &fn))
 		return FALSE;
 	js_value *argv;

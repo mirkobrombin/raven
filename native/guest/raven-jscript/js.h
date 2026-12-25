@@ -441,7 +441,7 @@ struct engine {
 void js_init_runtime(engine *en);
 void js_free_runtime(engine *en);
 IDispatch *js_item_object(engine *en, UINT index);
-HRESULT js_create_object(const WCHAR *name, IDispatch **out);
+HRESULT js_create_object(engine *en, const WCHAR *name, IDispatch **out);
 HRESULT js_report(engine *en, const script_failure *failure);
 /* Takes the engine's exception and describes it for the site. */
 void js_failure_of_exception(engine *en, script_failure *failure);

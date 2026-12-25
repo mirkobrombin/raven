@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: MIT */
 #include "js.h"
+#include "host_safety.h"
 
 /* What JScript adds for its hosts: ActiveXObject and GetObject, Enumerator over collections and VBArray over safe arrays. */
 
-HRESULT js_create_object(const WCHAR *name, IDispatch **out)
+HRESULT js_create_object(engine *en, const WCHAR *name, IDispatch **out)
 {
 	CLSID clsid;
 	*out = NULL;
 	HRESULT hr = name[0] == L'{' ? CLSIDFromString(name, &clsid) : CLSIDFromProgID(name, &clsid);
 	if (FAILED(hr))
 		return hr;
-	return CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER, &IID_IDispatch, (void **)out);
+	return create_for_host(en->site, en->safety, &clsid, out);
 }
 
 static BOOL object_result(engine *en, IDispatch *dispatch, js_value *result)
@@ -27,7 +28,7 @@ static BOOL activex_ctor(engine *en, js_value self, UINT argc, js_value *argv, j
 	if (!js_to_string(en, js_arg(argc, argv, 0), &name))
 		return FALSE;
 	IDispatch *dispatch;
-	HRESULT hr = js_create_object(name->text, &dispatch);
+	HRESULT hr = js_create_object(en, name->text, &dispatch);
 	js_string_release(name);
 	if (FAILED(hr) || !dispatch)
 		return js_throw_error(en, L"Error", JS_E_CANNOT_CREATE, NULL);
@@ -46,7 +47,10 @@ static BOOL global_get_object(engine *en, js_value self, UINT argc, js_value *ar
 	}
 	IDispatch *dispatch = NULL;
 	HRESULT hr;
-	if (path->length)
+	/* A program that watches over its scripts lets them reach no object that is there already. */
+	if (en->safety & INTERFACE_USES_SECURITY_MANAGER)
+		hr = E_ACCESSDENIED;
+	else if (path->length)
 		hr = CoGetObject(path->text, NULL, &IID_IDispatch, (void **)&dispatch);
 	else if (name) {
 		CLSID clsid;

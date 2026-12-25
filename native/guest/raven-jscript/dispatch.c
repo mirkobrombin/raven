@@ -381,7 +381,11 @@ static HRESULT invoke_object(outward *w, DISPID id, WORD flags, DISPPARAMS *para
 	/* Arguments arrive last first; the named ones (the value of a put) come first. */
 	for (UINT i = 0; i < argc && fine; i++)
 		fine = js_from_variant(en, &params->rgvarg[params->cArgs - 1 - i], &argv[i]);
-	js_value value = js_undefined;
+	js_value value = js_undefined, self = js_undefined;
+	/* A host may say what the function's `this` is. */
+	for (UINT i = 0; params && fine && i < params->cNamedArgs; i++)
+		if (params->rgdispidNamedArgs[i] == DISPID_THIS)
+			fine = js_from_variant(en, &params->rgvarg[i], &self);
 	js_string *name = id == DISPID_VALUE ? NULL : js_dispatch_name(en, id);
 	HRESULT hr = S_OK;
 	if (fine && id != DISPID_VALUE && !name)
@@ -399,7 +403,7 @@ static HRESULT invoke_object(outward *w, DISPID id, WORD flags, DISPPARAMS *para
 			/* The object itself: a function is called, anything else gives its value. */
 			if (o->cls == JC_FUNCTION && (flags & (DISPATCH_METHOD | DISPATCH_CONSTRUCT)))
 				fine = flags & DISPATCH_CONSTRUCT ? js_construct(en, js_obj(o), argc, argv, &value) :
-					js_call(en, js_obj(o), js_undefined, argc, argv, &value);
+					js_call(en, js_obj(o), self, argc, argv, &value);
 			else
 				fine = js_to_primitive(en, js_obj(o), HINT_NONE, &value);
 		} else {
@@ -415,6 +419,7 @@ static HRESULT invoke_object(outward *w, DISPID id, WORD flags, DISPPARAMS *para
 	for (UINT i = 0; i < argc; i++)
 		js_release(argv[i]);
 	js_free(argv);
+	js_release(self);
 	if (!fine && en->throwing) {
 		script_failure failure = { 0 };
 		js_failure_of_exception(en, &failure);

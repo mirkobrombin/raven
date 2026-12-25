@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "vbs.h"
+#include "../raven-jscript/host_safety.h"
 #include <objsafe.h>
 
 /* The engine as Active Scripting hosts see it: IActiveScript to give it a site and named items and to start it, IActiveScriptParse to
@@ -166,7 +167,7 @@ HRESULT vbs_create_object(engine *en, const WCHAR *name, IDispatch **out)
 	HRESULT hr = name[0] == L'{' ? CLSIDFromString(name, &clsid) : CLSIDFromProgID(name, &clsid);
 	if (FAILED(hr))
 		return hr;
-	return CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER, &IID_IDispatch, (void **)out);
+	return create_for_host(en->site, en->safety, &clsid, out);
 }
 
 static BOOL syntax_failure(const parse_error *error, script_failure *failure)
@@ -345,6 +346,9 @@ static HRESULT WINAPI global_Invoke(IDispatch *iface, DISPID id, REFIID riid, LC
 			VariantClear(place);
 			return VariantCopyInd(place, &params->rgvarg[0]);
 		}
+		/* With arguments, the variable's object is asked for its default member. */
+		if (count && V_VT(place) == VT_DISPATCH && V_DISPATCH(place))
+			return IDispatch_Invoke(V_DISPATCH(place), DISPID_VALUE, riid, lcid, flags, params, result, info, bad);
 		return result ? VariantCopy(result, place) : S_OK;
 	}
 	if (id < GLOBAL_PROCEDURE_IDS || (UINT)(id - GLOBAL_PROCEDURE_IDS) >= en->procedure_count)
@@ -780,6 +784,7 @@ static HRESULT create_engine(REFIID riid, void **out)
 	en->thread = GetCurrentThreadId();
 	/* The seed Rnd starts from before any Randomize. */
 	en->random_seed = 0x50000;
+	en->locale = GetUserDefaultLCID();
 	global_dispatch *global = vbs_alloc(sizeof(global_dispatch));
 	global->IDispatch_iface.lpVtbl = &global_vtbl;
 	global->en = en;
