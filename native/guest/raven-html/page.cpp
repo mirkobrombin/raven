@@ -268,3 +268,101 @@ HFONT html_font(html_page *page, int node, COLORREF *color)
 }
 
 /* ---- computed styles ---- */
+
+static std::string pixels(float value)
+{
+	char text[32];
+	const long hundredths = std::lround(value * 100);
+	if (hundredths % 100)
+		wsprintfA(text, "%s%ld.%02ldpx", hundredths < 0 ? "-" : "", std::labs(hundredths) / 100, std::labs(hundredths) % 100);
+	else
+		wsprintfA(text, "%ldpx", hundredths / 100);
+	return text;
+}
+
+static std::string color_text(const web_color &color)
+{
+	char text[16];
+	if (!color.alpha)
+		return "transparent";
+	wsprintfA(text, "#%02x%02x%02x", color.red, color.green, color.blue);
+	return text;
+}
+
+static std::string length_text(const css_length &length, const char *otherwise)
+{
+	if (length.is_predefined())
+		return otherwise;
+	return length.units() == css_units_px ? pixels(length.val()) : length.to_string();
+}
+
+static bool computed(const element::ptr &one, const std::string &name, std::string &out)
+{
+	const auto &css = one->css();
+	const auto *const font = reinterpret_cast<const page_font *>(css.get_font());
+	const auto border = [&](const css_border &side, const std::string &what) {
+		if (what == "width")
+			out = side.style == border_style_none ? "0px" : pixels(side.width.val());
+		else if (what == "style")
+			out = index_value(side.style, border_style_strings);
+		else if (what == "color")
+			out = color_text(side.color);
+		else
+			return false;
+		return true;
+	};
+	const auto sides = [&](const std::string &rest, const css_margins &all) {
+		const css_length *const side = rest == "-left" ? &all.left : rest == "-right" ? &all.right : rest == "-top" ? &all.top : rest == "-bottom" ? &all.bottom
+			: nullptr;
+		if (side)
+			out = length_text(*side, "auto");
+		return side != nullptr;
+	};
+	if (name == "display")
+		out = index_value(css.get_display(), style_display_strings);
+	else if (name == "color")
+		out = color_text(css.get_color());
+	else if (name == "background-color")
+		out = color_text(css.get_bg().m_color);
+	else if (name == "font-size")
+		out = pixels(css.get_font_size());
+	else if (name == "font-family")
+		out = font ? font->family : "";
+	else if (name == "font-weight")
+		out = std::to_string(font ? font->weight : 400);
+	else if (name == "font-style")
+		out = font && font->italic ? "italic" : "normal";
+	else if (name == "text-align")
+		out = index_value(css.get_text_align(), text_align_strings);
+	else if (name == "text-transform")
+		out = index_value(css.get_text_transform(), text_transform_strings);
+	else if (name == "white-space")
+		out = index_value(css.get_white_space(), white_space_strings);
+	else if (name == "vertical-align")
+		out = index_value(css.get_vertical_align(), vertical_align_strings);
+	else if (name == "visibility")
+		out = index_value(css.get_visibility(), visibility_strings);
+	else if (name == "position")
+		out = index_value(css.get_position(), element_position_strings);
+	else if (name == "float" || name == "style-float")
+		out = index_value(css.get_float(), element_float_strings);
+	else if (name == "clear")
+		out = index_value(css.get_clear(), element_clear_strings);
+	else if (name == "overflow" || name == "overflow-x" || name == "overflow-y")
+		out = index_value(css.get_overflow(), overflow_strings);
+	else if (name == "cursor")
+		out = css.get_cursor();
+	else if (name == "z-index")
+		out = std::to_string(css.get_z_index());
+	else if (name == "width")
+		out = length_text(css.get_width(), "auto");
+	else if (name == "height")
+		out = length_text(css.get_height(), "auto");
+	else if (name == "line-height")
+		out = pixels(css.line_height().computed_value);
+	else if (name == "left")
+		out = length_text(css.get_offsets().left, "auto");
+	else if (name == "right")
+		out = length_text(css.get_offsets().right, "auto");
+	else if (name == "top")
+		out = length_text(css.get_offsets().top, "auto");
