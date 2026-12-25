@@ -50,6 +50,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -380,6 +381,13 @@ int main(int argc, char **argv)
 		else if (option.starts_with("--suspended-fd=")) {
 			suspended_fd=std::atoi(std::string(option.substr(15)).c_str());
 			::fcntl(suspended_fd,F_SETFD,FD_CLOEXEC);
+		}
+		else if (option.starts_with("--console-fd=")) {
+			// The terminal of a pseudo console becomes this process's own, in a session that leaves the creator's.
+			const int terminal=std::atoi(std::string(option.substr(13)).c_str());
+			::setsid();
+			if (::ioctl(terminal,TIOCSCTTY,0)) std::cerr << "raven: --console-fd does not name a free terminal\n";
+			::close(terminal);
 		}
 		else if (option.starts_with("--inherit-fd=")) inherit_fd=std::atoi(std::string(option.substr(13)).c_str());
 		else if (option.starts_with("--startup-fd=")) startup_fd=std::atoi(std::string(option.substr(13)).c_str());

@@ -23,6 +23,9 @@ struct NativeStartup {
 	uint32_t flags = 0;
 	uint16_t show_window = 1;
 	std::vector<uint8_t> runtime_data;
+	// The terminal that is the console of the program, a descriptor of the runtime that starts it; -1 for that runtime's own. It is
+	// handed over on its own, not with the rest.
+	int terminal = -1;
 };
 
 // What a program tells the one it starts about how to begin, without the title, as bytes for the runtime that runs it.

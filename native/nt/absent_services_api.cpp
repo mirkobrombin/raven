@@ -8,7 +8,8 @@ namespace {
 
 constexpr uint32_t success = 0, truth = 1, no_error = 0;
 constexpr uint32_t access_denied = 5, invalid_handle = 6, not_supported = 50, no_more_items = 259, no_network = 1222, not_connected = 2250, publisher_not_found = 15002,
-	channel_not_found = 15007, no_autodetection = 12180, no_phone_book = 621, no_such_entry = 623;
+	channel_not_found = 15007, no_autodetection = 12180, no_phone_book = 621, no_such_entry = 623,
+	not_composed = 0x80263001, invalid_argument = 0x80070057;
 
 struct Answer {
 	const char *name;
@@ -32,7 +33,12 @@ constexpr Answer answers[] = {
 	// How a window moves when a finger reaches the end of what it scrolls, and pictures of it for the task bar.
 	{"BeginPanningFeedback", 1, truth}, {"UpdatePanningFeedback", 4, truth}, {"EndPanningFeedback", 2, truth}, {"SetWindowThemeAttribute", 4, success},
 	{"DwmSetIconicThumbnail", 3, success}, {"DwmSetIconicLivePreviewBitmap", 4, success}, {"DwmEnableMMCSS", 1, success}, {"DwmEnableComposition", 1, success},
-	{"DwmModifyPreviousDxFrameDuration", 3, success}, {"BufferedPaintSetAlpha", 3, 0x80070006},
+	{"DwmModifyPreviousDxFrameDuration", 3, success}, {"DwmSetDxFrameDuration", 2, success}, {"DwmSetPresentParameters", 2, success},
+	{"DwmRenderGesture", 4, success}, {"DwmShowContact", 2, success}, {"DwmTetherContact", 4, success}, {"DwmTransitionOwnedWindow", 2, success},
+	// No window shows another's picture as it changes, which programs take as they did where the desktop was not composed.
+	{"DwmRegisterThumbnail", 3, not_composed}, {"DwmUnregisterThumbnail", 1, invalid_argument}, {"DwmUpdateThumbnailProperties", 2, invalid_argument},
+	{"DwmQueryThumbnailSourceSize", 2, invalid_argument}, {"DwmGetGraphicsStreamClient", 2, invalid_argument},
+	{"DwmGetGraphicsStreamTransformHint", 2, invalid_argument},
 	// The event log holds nothing and no program is registered to write to it.
 	{"EvtRender", 7, 0, invalid_handle}, {"EvtSeek", 6, 0, invalid_handle}, {"EvtGetObjectArraySize", 2, 0, invalid_handle}, {"EvtGetObjectArrayProperty", 7, 0, invalid_handle},
 	{"EvtGetLogInfo", 5, 0, invalid_handle}, {"EvtGetEventInfo", 5, 0, invalid_handle}, {"EvtGetQueryInfo", 5, 0, invalid_handle}, {"EvtFormatMessage", 9, 0, invalid_handle},
@@ -53,6 +59,20 @@ constexpr Answer answers[] = {
 	{"WNetAddConnection3A", 5, no_network, no_network}, {"WNetUseConnectionW", 8, no_network, no_network}, {"WNetUseConnectionA", 8, no_network, no_network},
 	{"WNetCancelConnectionA", 2, not_connected, not_connected}, {"WNetCancelConnection2W", 3, not_connected, not_connected},
 	{"WNetCancelConnection2A", 3, not_connected, not_connected},
+	{"WNetAddConnection4A", 7, no_network, no_network}, {"WNetAddConnection4W", 7, no_network, no_network}, {"WNetUseConnection4A", 10, no_network, no_network},
+	{"WNetUseConnection4W", 10, no_network, no_network}, {"WNetGetConnection2A", 3, not_connected, not_connected},
+	{"WNetGetConnection2W", 3, not_connected, not_connected}, {"WNetGetNetworkInformationA", 2, no_network, no_network},
+	{"WNetGetNetworkInformationW", 2, no_network, no_network}, {"WNetGetProviderNameA", 3, no_network, no_network},
+	{"WNetGetProviderNameW", 3, no_network, no_network}, {"WNetSetConnectionA", 3, not_connected, not_connected},
+	{"WNetSetConnectionW", 3, not_connected, not_connected}, {"WNetConnectionDialog1A", 1, no_network, no_network},
+	{"WNetConnectionDialog1W", 1, no_network, no_network}, {"WNetDisconnectDialog1A", 1, no_network, no_network},
+	{"WNetDisconnectDialog1W", 1, no_network, no_network}, {"MultinetGetConnectionPerformanceA", 2, no_network, no_network},
+	{"MultinetGetConnectionPerformanceW", 2, no_network, no_network}, {"WNetFormatNetworkNameA", 6, no_network, no_network},
+	{"WNetFormatNetworkNameW", 6, no_network, no_network}, {"WNetGetPropertyTextA", 6, no_network, no_network},
+	{"WNetGetPropertyTextW", 6, no_network, no_network}, {"WNetPropertyDialogA", 5, no_network, no_network}, {"WNetPropertyDialogW", 5, no_network, no_network},
+	{"WNetGetDirectoryTypeA", 3, no_network, no_network}, {"WNetGetDirectoryTypeW", 3, no_network, no_network},
+	{"WNetDirectoryNotifyA", 3, no_network, no_network}, {"WNetDirectoryNotifyW", 3, no_network, no_network},
+	{"WNetConnectionDialog2", 4, no_network, no_network}, {"WNetDisconnectDialog2", 4, no_network, no_network},
 	// There is no modem and no phone book.
 	{"RasDialW", 6, no_phone_book}, {"RasHangUpW", 1, no_error}, {"RasGetEntryDialParamsW", 3, no_such_entry}, {"RasSetEntryDialParamsW", 3, no_such_entry},
 	{"RasCreatePhonebookEntryW", 2, no_phone_book}, {"RasEditPhonebookEntryW", 3, no_phone_book}, {"RasGetAutodialAddressW", 5, 2}, {"RasSetAutodialAddressW", 5, access_denied},
