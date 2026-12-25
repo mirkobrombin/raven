@@ -270,3 +270,97 @@ HRESULT WINAPI D3DXGetShaderOutputSemantics(const DWORD *code, D3DXSEMANTIC *out
 {
 	return list_semantics(code, TRUE, out, count);
 }
+
+HRESULT WINAPI D3DXGetShaderSamplers(const DWORD *code, const char **samplers, UINT *count)
+{
+	const BYTE *data;
+	UINT size, used = 0;
+	if (!code)
+		return D3DERR_INVALIDCALL;
+	if (D3DXFindShaderComment(code, TABLE_TAG, (const void **)&data, &size) == D3D_OK && size >= sizeof(D3DXSHADER_CONSTANTTABLE)) {
+		const D3DXSHADER_CONSTANTTABLE *const table = (const void *)data;
+		const D3DXSHADER_CONSTANTINFO *const constants = (const void *)(data + table->ConstantInfo);
+		for (UINT index = 0; index < table->Constants && table->ConstantInfo + (index + 1) * sizeof *constants <= size; ++index)
+			if (constants[index].RegisterSet == D3DXRS_SAMPLER) {
+				if (samplers)
+					samplers[used] = (const char *)data + constants[index].Name;
+				++used;
+			}
+	}
+	if (count)
+		*count = used;
+	return D3D_OK;
+}
+
+/* The best a device has, by the capabilities that tell the profiles of shader model 2 apart. */
+const char *WINAPI D3DXGetPixelShaderProfile(IDirect3DDevice9 *device)
+{
+	D3DCAPS9 caps;
+	if (!device || FAILED(IDirect3DDevice9_GetDeviceCaps(device, &caps)))
+		return NULL;
+	const D3DPSHADERCAPS2_0 *const more = &caps.PS20Caps;
+	switch (caps.PixelShaderVersion & 0xffff) {
+	case 0x101: return "ps_1_1";
+	case 0x102: return "ps_1_2";
+	case 0x103: return "ps_1_3";
+	case 0x104: return "ps_1_4";
+	case 0x300: return "ps_3_0";
+	case 0x200:
+		if (more->NumTemps >= 22 && more->Caps & D3DPS20CAPS_ARBITRARYSWIZZLE && more->Caps & D3DPS20CAPS_GRADIENTINSTRUCTIONS &&
+			more->Caps & D3DPS20CAPS_PREDICATION && more->Caps & D3DPS20CAPS_NODEPENDENTREADLIMIT && more->Caps & D3DPS20CAPS_NOTEXINSTRUCTIONLIMIT)
+			return "ps_2_a";
+		if (more->NumTemps >= 32 && more->Caps & D3DPS20CAPS_NOTEXINSTRUCTIONLIMIT)
+			return "ps_2_b";
+		return "ps_2_0";
+	}
+	return NULL;
+}
+
+const char *WINAPI D3DXGetVertexShaderProfile(IDirect3DDevice9 *device)
+{
+	D3DCAPS9 caps;
+	if (!device || FAILED(IDirect3DDevice9_GetDeviceCaps(device, &caps)))
+		return NULL;
+	switch (caps.VertexShaderVersion & 0xffff) {
+	case 0x101: return "vs_1_1";
+	case 0x300: return "vs_3_0";
+	case 0x200:
+		return caps.VS20Caps.NumTemps >= 13 && caps.VS20Caps.DynamicFlowControlDepth == 24 && caps.VS20Caps.Caps & D3DPS20CAPS_PREDICATION ? "vs_2_a" : "vs_2_0";
+	}
+	return NULL;
+}
+
+/* Programs that the processor runs to fill textures, and pieces of shaders that a linker joins, have no compiler here. */
+
+HRESULT WINAPI D3DXCreateTextureShader(const DWORD *code, ID3DXTextureShader **out)
+{
+	if (!code || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	return E_NOTIMPL;
+}
+
+HRESULT WINAPI D3DXFillTextureTX(IDirect3DTexture9 *texture, ID3DXTextureShader *shader)
+{
+	return texture && shader ? E_NOTIMPL : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXFillCubeTextureTX(IDirect3DCubeTexture9 *texture, ID3DXTextureShader *shader)
+{
+	return texture && shader ? E_NOTIMPL : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXFillVolumeTextureTX(IDirect3DVolumeTexture9 *texture, ID3DXTextureShader *shader)
+{
+	return texture && shader ? E_NOTIMPL : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXCreateFragmentLinkerEx(IDirect3DDevice9 *device, UINT size, DWORD flags, ID3DXFragmentLinker **out)
+{
+	(void)size;
+	(void)flags;
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	return E_NOTIMPL;
+}
