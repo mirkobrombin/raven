@@ -178,3 +178,98 @@ private:
 	static void __cdecl _Tidy();
 	_Locimp *own_;
 };
+
+/* The part of a locale of one class. One that is missing from the classic locale is made at its first use. */
+template <class F>
+const F &use_facet(const locale &from)
+{
+	static const locale::facet *kept;
+	_Lockit lock;
+	const locale::facet *found = from._Getfacet(F::id, true);
+	if (!found && !(found = kept)) {
+		F *const made = new F;
+		made->_Incref();
+		found = kept = made;
+	}
+	return *static_cast<const F *>(found);
+}
+
+class EXPORT ctype_base : public locale::facet {
+public:
+	enum { space = 0x48, print = 0x157, cntrl = 0x20, upper = 1, lower = 2, digit = 4, punct = 0x10, xdigit = 0x80, alpha = 0x103, alnum = 0x107,
+		graph = 0x117 };
+	typedef short mask;
+	ctype_base(size_t references = 0) : facet(references) {}
+	~ctype_base() {}
+};
+
+template <class E>
+class ctype;
+
+template <>
+class EXPORT ctype<char> : public ctype_base {
+public:
+	static locale::id id;
+	static const size_t table_size;
+
+	explicit ctype(const short *table = nullptr, bool owned = false, size_t references = 0);
+	explicit ctype(const _Locinfo &from, size_t references = 0) : ctype_base(references) { _Init(from); }
+	bool is(short mask, char letter) const { return (how_.table[static_cast<unsigned char>(letter)] & mask) != 0; }
+	const char *is(const char *first, const char *last, short *masks) const
+	{
+		for (; first != last; ++first)
+			*masks++ = how_.table[static_cast<unsigned char>(*first)];
+		return first;
+	}
+	const char *scan_is(short mask, const char *first, const char *last) const
+	{
+		while (first != last && !is(mask, *first))
+			++first;
+		return first;
+	}
+	const char *scan_not(short mask, const char *first, const char *last) const
+	{
+		while (first != last && is(mask, *first))
+			++first;
+		return first;
+	}
+	char tolower(char letter) const { return do_tolower(letter); }
+	const char *tolower(char *first, const char *last) const { return do_tolower(first, last); }
+	char toupper(char letter) const { return do_toupper(letter); }
+	const char *toupper(char *first, const char *last) const { return do_toupper(first, last); }
+	char widen(char letter) const { return letter; }
+	const char *widen(const char *first, const char *last, char *to) const
+	{
+		memcpy(to, first, last - first);
+		return last;
+	}
+	char narrow(char letter, char = 0) const { return letter; }
+	const char *narrow(const char *first, const char *last, char, char *to) const { return widen(first, last, to); }
+	static size_t __cdecl _Getcat() { return locale::ctype; }
+	virtual ~ctype() { _Term_own(); }
+
+protected:
+	void _Init(const _Locinfo &from) { how_ = from._Getctype(); }
+	virtual char do_tolower(char letter) const { return char(_Tolower(static_cast<unsigned char>(letter), &how_)); }
+	virtual const char *do_tolower(char *first, const char *last) const
+	{
+		for (; first != last; ++first)
+			*first = char(_Tolower(static_cast<unsigned char>(*first), &how_));
+		return first;
+	}
+	virtual char do_toupper(char letter) const { return char(_Toupper(static_cast<unsigned char>(letter), &how_)); }
+	virtual const char *do_toupper(char *first, const char *last) const
+	{
+		for (; first != last; ++first)
+			*first = char(_Toupper(static_cast<unsigned char>(*first), &how_));
+		return first;
+	}
+	const short *table() const { return how_.table; }
+	static const short *__cdecl classic_table() { return _Cltab; }
+	static void __cdecl _Term() {}
+
+private:
+	void _Term_own();
+	_Ctypevec how_;
+	static const short *_Cltab;
+};
