@@ -288,3 +288,73 @@ static HRESULT WINAPI item_sink(IMFPMediaItem *face, DWORD index, IUnknown *sink
 	self->sinks[index] = sink;
 	return S_OK;
 }
+
+static HRESULT WINAPI item_metadata(IMFPMediaItem *face, IPropertyStore **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return MFGetService((IUnknown *)ITEM(face)->source, &MF_PROPERTY_HANDLER_SERVICE, &IID_IPropertyStore, (void **)out);
+}
+
+static IMFPMediaItemVtbl item_table = {item_query, item_reference, item_release, item_player, item_url, item_object, item_user, item_set_user, item_range,
+	item_set_range, item_has_video, item_has_audio, item_protected, item_duration, item_streams, item_selection, item_select, item_stream_attribute,
+	item_attribute, item_characteristics, item_sink, item_metadata};
+
+item *own_item(IMFPMediaItem *face) { return face && face->lpVtbl == &item_table ? ITEM(face) : NULL; }
+
+static HRESULT source_of(const WCHAR *url, IUnknown *object, IMFMediaSource **out)
+{
+	const DWORD flags = MF_RESOLUTION_MEDIASOURCE | MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE;
+	IMFSourceResolver *resolver;
+	IMFByteStream *bytes;
+	IUnknown *made = NULL;
+	MF_OBJECT_TYPE type;
+	HRESULT status;
+	if (object && SUCCEEDED(IUnknown_QueryInterface(object, &IID_IMFMediaSource, (void **)out)))
+		return S_OK;
+	if (FAILED(status = MFCreateSourceResolver(&resolver)))
+		return status;
+	if (url)
+		status = IMFSourceResolver_CreateObjectFromURL(resolver, url, flags, NULL, &type, &made);
+	else if (SUCCEEDED(status = IUnknown_QueryInterface(object, &IID_IMFByteStream, (void **)&bytes))) {
+		status = IMFSourceResolver_CreateObjectFromByteStream(resolver, bytes, NULL, flags, NULL, &type, &made);
+		IMFByteStream_Release(bytes);
+	} else
+		status = MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
+	IMFSourceResolver_Release(resolver);
+	if (SUCCEEDED(status)) {
+		status = IUnknown_QueryInterface(made, &IID_IMFMediaSource, (void **)out);
+		IUnknown_Release(made);
+	}
+	return status;
+}
+
+HRESULT make_item(player *owner, const WCHAR *url, IUnknown *object, DWORD_PTR user, item **out)
+{
+	item *const self = grab(sizeof *self);
+	HRESULT status;
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &item_table;
+	self->references = 1;
+	self->user = user;
+	hold_player(self->owner = owner);
+	if ((self->object = object))
+		IUnknown_AddRef(object);
+	if (url && (self->url = grab((lstrlenW(url) + 1) * sizeof *url)))
+		lstrcpyW(self->url, url);
+	if (url && !self->url)
+		status = E_OUTOFMEMORY;
+	else if (SUCCEEDED(status = source_of(url, object, &self->source)) &&
+		SUCCEEDED(status = IMFMediaSource_CreatePresentationDescriptor(self->source, &self->streams)) &&
+		SUCCEEDED(status = IMFPresentationDescriptor_GetStreamDescriptorCount(self->streams, &self->count)) &&
+		!(self->sinks = grab((self->count + 1) * sizeof *self->sinks)))
+		status = E_OUTOFMEMORY;
+	if (FAILED(status))
+		item_release(&self->face);
+	else
+		*out = self;
+	return status;
+}
