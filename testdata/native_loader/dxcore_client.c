@@ -96,3 +96,101 @@ static void show_adapter(factory_face *factory, adapter_face *adapter)
 	status = CALL(factory, by_luid, &luid, &adapter_id, (void **)&same);
 	note("by luid %08lx %d\n", status, same == adapter);
 	if (same)
+		CALL(same, release);
+	luid.LowPart ^= 0x5a5a5a5a;
+	status = CALL(factory, by_luid, &luid, &adapter_id, (void **)&same);
+	note("by another %08lx %d\n", status, !!same);
+}
+
+static void WINAPI hear(UINT32 type, IUnknown *object, void *context) {}
+
+static void show_notices(factory_face *factory, list_face *list, adapter_face *adapter)
+{
+	UINT32 cookie, other;
+	HRESULT status;
+	for (UINT32 type = 0; type < 5; ++type) {
+		const int has = CALL(factory, has_notice, type);
+		note("notice %u: %d", type, has);
+		cookie = 0;
+		status = CALL(factory, want_notice, (IUnknown *)list, type, hear, NULL, &cookie);
+		note(" of the list %08lx %d", status, !!cookie);
+		if (SUCCEEDED(status))
+			CALL(factory, unwant_notice, cookie);
+		cookie = 0;
+		status = CALL(factory, want_notice, (IUnknown *)adapter, type, hear, NULL, &cookie);
+		note(" of the adapter %08lx %d\n", status, !!cookie);
+		if (SUCCEEDED(status))
+			CALL(factory, unwant_notice, cookie);
+	}
+	status = CALL(factory, want_notice, NULL, NOTICE_LIST_STALE, hear, NULL, &cookie);
+	note("of nothing %08lx\n", status);
+	status = CALL(factory, want_notice, (IUnknown *)list, NOTICE_LIST_STALE, NULL, NULL, &cookie);
+	note("to nobody %08lx\n", status);
+	status = CALL(factory, want_notice, (IUnknown *)list, NOTICE_LIST_STALE, hear, NULL, NULL);
+	note("no cookie %08lx\n", status);
+	CALL(factory, want_notice, (IUnknown *)list, NOTICE_LIST_STALE, hear, NULL, &cookie);
+	CALL(factory, want_notice, (IUnknown *)list, NOTICE_LIST_STALE, hear, NULL, &other);
+	note("two %d\n", cookie != other);
+	status = CALL(factory, unwant_notice, cookie);
+	const HRESULT again = CALL(factory, unwant_notice, cookie), last = CALL(factory, unwant_notice, other);
+	note("unwant %08lx %08lx %08lx\n", status, again, last);
+}
+
+void raven_entry(void)
+{
+	static const UINT32 wrong[] = {7}, right[] = {PREFER_HARDWARE, PREFER_PERFORMANCE};
+	factory_face *factory = NULL, *second = NULL;
+	list_face *list = NULL, *other = NULL;
+	adapter_face *adapter = NULL, *same = NULL;
+	const GUID two[] = {has_d3d11, has_d3d12}, odd = {0x12345678};
+	HRESULT status;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	create = (void *)GetProcAddress(LoadLibraryW(L"dxcore.dll"), "DXCoreCreateAdapterFactory");
+	status = create(&factory_id, NULL);
+	note("no place %08lx\n", status);
+	status = create(&list_id, (void **)&factory);
+	note("another %08lx %d\n", status, !!factory);
+	status = create(&factory_id, (void **)&factory);
+	note("factory %08lx\n", status);
+	status = create(&factory_id, (void **)&second);
+	note("again %08lx %d\n", status, factory == second);
+	note("left %lu\n", CALL(second, release));
+	show_faces("factory", factory);
+	status = CALL(factory, list, 0, NULL, &list_id, (void **)&list);
+	note("list of nothing %08lx\n", status);
+	status = CALL(factory, list, 1, NULL, &list_id, (void **)&list);
+	note("list of nothing %08lx\n", status);
+	status = CALL(factory, list, 1, &has_d3d12, &factory_id, (void **)&list);
+	note("list as another %08lx\n", status);
+	status = CALL(factory, list, 1, &has_d3d12, &list_id, NULL);
+	note("list nowhere %08lx\n", status);
+	status = CALL(factory, list, 1, &odd, &list_id, (void **)&list);
+	note("list of what nobody has %08lx %u\n", status, list ? CALL(list, count) : 77);
+	if (list)
+		CALL(list, release);
+	list = NULL;
+	status = CALL(factory, list, 2, two, &list_id, (void **)&list);
+	note("list of two %08lx\n", status);
+	if (list)
+		CALL(list, release);
+	list = NULL;
+	status = CALL(factory, list, 1, &has_d3d12, &list_id, (void **)&list);
+	CALL(factory, list, 1, &has_d3d12, &list_id, (void **)&other);
+	note("list %08lx %d\n", status, list == other);
+	note("left %lu\n", CALL(other, release));
+	show_faces("list", list);
+	const UINT32 count = CALL(list, count);
+	const int stale = CALL(list, is_stale);
+	note("adapters %d stale %d\n", count > 0, stale);
+	if (!count) {
+		measured_end();
+		return;
+	}
+	for (UINT32 at = 0; at < 4; ++at) {
+		const int can = CALL(list, can_prefer, at);
+		note("prefer %u %d\n", at, can);
+	}
+	status = CALL(list, sort, 1, wrong);
