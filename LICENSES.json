@@ -1391,6 +1391,7 @@
         "native/guest/raven-shell/shlwapi_settings.c",
         "native/guest/raven-shell/shlwapi_text.c",
         "native/guest/raven-shell/shlwapi_threads.c",
+        "native/guest/raven-shelldisp/application.c",
         "native/guest/raven-small/absent.h",
         "native/guest/raven-small/amsi.c",
         "native/guest/raven-small/browcli.def",
