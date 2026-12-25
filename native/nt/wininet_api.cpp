@@ -1538,6 +1538,12 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 				const auto list = call.load_pointer(call[2] + width), bypass = call.load_pointer(call[2] + width * 2);
 				handle->proxy = value == 3 && list ? ProxySettings{to_utf8(call.wide(list)), bypass ? to_utf8(call.wide(bypass)) : std::string()} : ProxySettings{};
 			}
+			// WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET.
+			else if (option == 114) {
+				if (handle->type != 13) { call.fail(internet_incorrect_handle_type); return; }
+				handle->web_socket_key = WebSocket::make_key();
+				handle->request_headers += "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + handle->web_socket_key + "\r\n";
+			}
 			// WINHTTP_OPTION_DISABLE_FEATURE with WINHTTP_DISABLE_REDIRECTS.
 			else if (option == 63 && (value & 2)) handle->redirect_policy = 0;
 		}
@@ -1551,7 +1557,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		const uint32_t capacity = call.load<uint32_t>(call[3]);
 		std::optional<uint32_t> number;
 		// WINHTTP_HANDLE_TYPE_SESSION, _CONNECT and _REQUEST.
-		if (handle && option == 9) number = handle->type == 1 ? 1 : handle->type == 3 ? 2 : 3;
+		if (handle && option == 9) number = handle->type == 1 ? 1 : handle->type == 3 ? 2 : handle->web_socket ? 4 : 3;
 		else if (handle && option == 3) number = uint32_t(handle->connect_timeout.count());
 		else if (handle && option == 7) number = uint32_t(handle->receive_timeout.count());
 		else if (handle && option == 31) number = handle->security;
