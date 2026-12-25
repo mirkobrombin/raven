@@ -163,3 +163,101 @@ BOOL mszip_inflate(const BYTE *from, size_t size, BYTE *out, size_t start, size_
 	}
 	return !in.broken && at == end;
 }
+
+typedef struct {
+	BYTE *at;
+	uint32_t bits;
+	UINT held;
+} bit_writer;
+
+static void put(bit_writer *out, UINT value, UINT count)
+{
+	out->bits |= value << out->held;
+	for (out->held += count; out->held >= 8; out->held -= 8, out->bits >>= 8)
+		*out->at++ = (BYTE)out->bits;
+}
+
+/* Codes go with their highest bit first. */
+static void put_code(bit_writer *out, UINT code, UINT count)
+{
+	UINT turned = 0;
+	for (UINT bit = 0; bit < count; ++bit)
+		turned |= (code >> bit & 1) << (count - 1 - bit);
+	put(out, turned, count);
+}
+
+static void put_literal(bit_writer *out, UINT symbol)
+{
+	if (symbol < 144)
+		put_code(out, 0x30 + symbol, 8);
+	else if (symbol < 256)
+		put_code(out, 0x190 + symbol - 144, 9);
+	else if (symbol < 280)
+		put_code(out, symbol - 256, 7);
+	else
+		put_code(out, 0xc0 + symbol - 280, 8);
+}
+
+/* One block with the fixed codes. `out` has room for a stored block, which takes the place of one that would be longer. */
+size_t mszip_deflate(const BYTE *all, size_t start, size_t end, BYTE *out)
+{
+	enum { HASHES = 4096 };
+	const size_t count = end - start;
+	BYTE *const made = HeapAlloc(GetProcessHeap(), 0, count * 2 + 16);
+	size_t *const heads = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, HASHES * sizeof *heads);
+	size_t size = count + 7;
+	if (made && heads) {
+		bit_writer writer = {made, 0, 0};
+#define HASH(at) ((all[at] ^ all[(at) + 1] << 4 ^ all[(at) + 2] << 7) & (HASHES - 1))
+		/* Places are kept plus one: zero is none. */
+		for (size_t at = start > 32768 ? start - 32768 : 0; at + 2 < start; ++at)
+			heads[HASH(at)] = at + 1;
+		put(&writer, 3, 3);
+		for (size_t at = start; at < end;) {
+			UINT length = 0;
+			size_t before = 0;
+			if (end - at > 2) {
+				before = heads[HASH(at)];
+				heads[HASH(at)] = at + 1;
+				if (before && at + 1 - before <= 32768)
+					while (length < 258 && at + length < end && all[before - 1 + length] == all[at + length])
+						++length;
+			}
+			if (length < 3) {
+				put_literal(&writer, all[at++]);
+				continue;
+			}
+			const size_t distance = at + 1 - before;
+			UINT symbol = ARRAYSIZE(length_bases) - 1, code = ARRAYSIZE(distance_bases) - 1;
+			while (length_bases[symbol] > length)
+				--symbol;
+			while (distance_bases[code] > distance)
+				--code;
+			put_literal(&writer, 257 + symbol);
+			put(&writer, length - length_bases[symbol], length_bits[symbol]);
+			put_code(&writer, code, 5);
+			put(&writer, (UINT)distance - distance_bases[code], distance_bits[code]);
+			for (++at; --length; ++at)
+				if (end - at > 2)
+					heads[HASH(at)] = at + 1;
+		}
+#undef HASH
+		put_literal(&writer, 256);
+		put(&writer, 0, 7);
+		if ((size_t)(writer.at - made) + 2 < size) {
+			size = (size_t)(writer.at - made) + 2;
+			memcpy(out + 2, made, size - 2);
+		}
+	}
+	out[0] = 'C';
+	out[1] = 'K';
+	if (size == count + 7) {
+		const WORD counts[] = {(WORD)count, (WORD)~count};
+		out[2] = 1;
+		memcpy(out + 3, counts, sizeof counts);
+		memcpy(out + 7, all + start, count);
+	}
+	HeapFree(GetProcessHeap(), 0, made);
+	HeapFree(GetProcessHeap(), 0, heads);
+	return size;
+}
