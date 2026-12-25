@@ -231,3 +231,81 @@ static void icons(void)
 }
 
 /* ---- the older names ---- */
+
+static void older_names(void)
+{
+	int (WINAPI *const network)(int) = call("IsNetDrive", 66);
+	HRESULT (WINAPI *const formats)(UINT, const FORMATETC *, IEnumFORMATETC **) = call("SHCreateStdEnumFmtEtc", 74);
+	HRESULT (WINAPI *const make)(LPCWSTR, const CLSID *, IUnknown *, REFIID, void **) = call("SHCoCreateInstance", 102);
+	HRESULT (WINAPI *const known)(REFKNOWNFOLDERID, DWORD, HANDLE, LPWSTR, UINT) = call("SHGetFolderPathEx", 0);
+	BOOL (WINAPI *const removed)(LPCWSTR) = call("Win32DeleteFile", 164);
+	WCHAR text[MAX_PATH] = L"";
+	if (network)
+		note("network c %d q %d\n", network(2), network(16));
+	if (formats) {
+		const FORMATETC two[2] = {{CF_TEXT, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}, {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}};
+		IEnumFORMATETC *list = NULL;
+		FORMATETC got[4];
+		ULONG count = 0;
+		HRESULT result = formats(2, two, &list);
+		note("formats %x", result);
+		result = list->lpVtbl->Next(list, 4, got, &count);
+		note(" next %x %u %d\n", result, count, count == 2 ? got[1].cfFormat : -1);
+		list->lpVtbl->Release(list);
+	}
+	if (make) {
+		IUnknown *link = NULL;
+		HRESULT result = make(L"{00021401-0000-0000-C000-000000000046}", NULL, NULL, &IID_IUnknown, (void **)&link);
+		note("object %x %d", result, link != NULL);
+		if (link)
+			link->lpVtbl->Release(link);
+		result = make(NULL, &CLSID_ShellLink, NULL, &IID_IUnknown, (void **)&link);
+		note(" %x", result);
+		if (link)
+			link->lpVtbl->Release(link);
+		note(" %x\n", make(L"nothing", NULL, NULL, &IID_IUnknown, (void **)&link));
+	}
+	if (known) {
+		HRESULT result = known(&FOLDERID_Windows, 0, NULL, text, MAX_PATH);
+		note("folder %x [%S]", result, text);
+		result = known(&FOLDERID_Windows, 0, NULL, text, 4);
+		note(" small %x [%S]\n", result, text);
+	}
+	if (removed) {
+		lstrcpyW(text, folder);
+		lstrcatW(text, L"\\raven delete.txt");
+		CloseHandle(CreateFileW(text, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL));
+		note("deleted %d", removed(text));
+		note(" again %d\n", removed(text));
+	}
+}
+
+#ifndef SHOW_LINES
+/* Names newer versions of Windows have no more, and old programs still ask for. */
+static BOOL gone_names(void)
+{
+	LONG (WINAPI *const open_key)(HKEY, LPCWSTR, HKEY *) = (void *)GetProcAddress(shell, "SHRegOpenKeyW");
+	LONG (WINAPI *const value)(HKEY, LPCWSTR, DWORD *, DWORD *, BYTE *, DWORD *) = (void *)GetProcAddress(shell, "SHRegQueryValueExW");
+	LONG (WINAPI *const close_key)(HKEY) = (void *)GetProcAddress(shell, "SHRegCloseKey");
+	DWORD (WINAPI *const change)(LPWSTR) = (void *)GetProcAddress(shell, "SheChangeDirW");
+	DWORD (WINAPI *const folder_of)(DWORD, LPWSTR) = (void *)GetProcAddress(shell, "SheGetDirW");
+	WCHAR text[MAX_PATH] = L"", before[MAX_PATH];
+	DWORD size = sizeof text;
+	HKEY key = NULL;
+	if (!open_key || !value || !close_key || !change || !folder_of)
+		return FALSE;
+	if (open_key(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion", &key) || value(key, L"SystemRoot", NULL, NULL, (BYTE *)text, &size) || !*text || close_key(key))
+		return FALSE;
+	GetCurrentDirectoryW(MAX_PATH, before);
+	const BOOL moved = !change((WCHAR *)L"C:\\Windows") && change((WCHAR *)L"C:\\no such folder") && !folder_of(0, text) && !lstrcmpiW(text, L"C:\\Windows") &&
+		!folder_of(3, text) && !lstrcmpiW(text, L"C:\\Windows");
+	SetCurrentDirectoryW(before);
+	return moved;
+}
+#endif
+
+/* ---- changes ---- */
+
+enum { CHANGED = WM_USER + 5 };
+static int seen;
+static BOOL types_changed;
