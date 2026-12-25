@@ -1,0 +1,10 @@
+; The functions of wintrust.dll that read what a file is signed over, under the older library of them.
+LIBRARY mssip32.dll
+EXPORTS
+	CryptSIPCreateIndirectData = wintrust.CryptSIPCreateIndirectData
+	CryptSIPGetInfo = wintrust.CryptSIPGetInfo
+	CryptSIPGetRegWorkingFlags = wintrust.CryptSIPGetRegWorkingFlags
+	CryptSIPGetSignedDataMsg = wintrust.CryptSIPGetSignedDataMsg
+	CryptSIPPutSignedDataMsg = wintrust.CryptSIPPutSignedDataMsg
+	CryptSIPRemoveSignedDataMsg = wintrust.CryptSIPRemoveSignedDataMsg
+	CryptSIPVerifyIndirectData = wintrust.CryptSIPVerifyIndirectData
