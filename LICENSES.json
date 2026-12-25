@@ -1105,6 +1105,7 @@
         "native/guest/raven-wmvcore/reader.c",
         "native/guest/raven-wmvcore/sync.c",
         "native/guest/raven-wmvcore/types.c",
+        "native/guest/raven-wmvcore/wmvcore.h",
         "native/guest/raven-wshom/README.md",
         "native/guest/raven-wshom/exec.c",
         "native/guest/raven-wshom/exports.txt",
