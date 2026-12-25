@@ -140,28 +140,6 @@ std::vector<Adapter> host_adapters(uint32_t family)
 	return adapters;
 }
 
-struct GeoRegion {
-	std::u16string_view two, three, number, name, currency, symbol;
-};
-#define GEO_REGION(two, three, number, name, currency, symbol) GeoRegion{u##two, u##three, u##number, u##name, u##currency, u##symbol},
-constexpr GeoRegion geo_regions[] = {
-#include "geo_regions.inc"
-};
-#undef GEO_REGION
-
-// A region by its two-letter code, in either case, or by its three-digit number, as GetGeoInfoEx names one.
-const GeoRegion *geo_region(std::u16string_view location)
-{
-	for (const auto &region : geo_regions) {
-		if (location == region.number)
-			return &region;
-		if (location.size() == 2 && std::equal(location.begin(), location.end(), region.two.begin(),
-				[](char16_t a, char16_t b) { return (a >= u'a' && a <= u'z' ? char16_t(a - 32) : a) == b; }))
-			return &region;
-	}
-	return nullptr;
-}
-
 }
 
 // The adapter list is built from the host interfaces. The records follow the IP_ADAPTER_ADDRESSES layout of the caller's pointer width.
@@ -408,6 +386,21 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("OpenColorProfileW", 4, [open_profile](ApiCall &call) { open_profile(call, true); });
 	registry.add("OpenColorProfileA", 4, [open_profile](ApiCall &call) { open_profile(call, false); });
+	// The ICC form of a profile, for programs that read no other: those opened here are ICC ones already.
+	registry.add("WcsCreateIccProfile", 2, [&objects](ApiCall &call) {
+		const auto profile = objects.object_as<ColorProfile>(call[0]);
+		if (!profile) {
+			call.fail(6, 0);
+			return;
+		}
+		const auto copy = std::make_shared<ColorProfile>();
+		copy->data = profile->data;
+		const auto made = objects.add_object(copy);
+		if (made.status)
+			call.fail(8, 0);
+		else
+			call.ret(made.value);
+	});
 	registry.add("CloseColorProfile", 1, [&objects](ApiCall &call) {
 		if (!objects.object_as<ColorProfile>(call[0])) {
 			call.fail(6, 0);
@@ -1194,7 +1187,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[3], data);
 		call.ret(status_success);
 	};
-	registry.add("CallNtPowerInformation", 5, power_information);
 	registry.add("NtPowerInformation", 5, power_information);
 	// Interrupt time is the monotonic clock in 100 ns ticks, which does not run while the host sleeps.
 	const auto interrupt_time = [](ApiCall &call) {
