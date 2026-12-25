@@ -150,3 +150,81 @@ static HRESULT WINAPI sprite_begin(ID3DXSprite *iface, DWORD flags)
 	self->begun = TRUE;
 	return D3D_OK;
 }
+
+static HRESULT WINAPI sprite_draw(ID3DXSprite *iface, IDirect3DTexture9 *texture, const RECT *rect, const D3DXVECTOR3 *center,
+	const D3DXVECTOR3 *position, D3DCOLOR color)
+{
+	sprite *const self = (sprite *)iface;
+	D3DSURFACE_DESC desc;
+	if (!texture || !self->begun)
+		return D3DERR_INVALIDCALL;
+	if (self->count == self->room) {
+		const UINT room = self->room ? self->room * 2 : 32;
+		piece *const pieces = grow(self->pieces, room * sizeof *pieces);
+		if (!pieces)
+			return E_OUTOFMEMORY;
+		self->pieces = pieces;
+		self->room = room;
+	}
+	const HRESULT result = IDirect3DTexture9_GetLevelDesc(texture, 0, &desc);
+	if (FAILED(result))
+		return result;
+	const RECT whole = {0, 0, (LONG)desc.Width, (LONG)desc.Height}, part = rect ? *rect : whole;
+	const D3DXVECTOR3 none = {0, 0, 0}, *const middle = center ? center : &none, *const at = position ? position : &none;
+	piece *const own = &self->pieces[self->count];
+	own->texture = texture;
+	own->order = self->count++;
+	if (!(self->flags & D3DXSPRITE_DO_NOT_ADDREF_TEXTURE))
+		IDirect3DTexture9_AddRef(texture);
+	for (int index = 0; index < 4; ++index) {
+		const BOOL right = index == 1 || index == 2, bottom = index > 1;
+		const float across = (right ? part.right - part.left : 0) - middle->x, down = (bottom ? part.bottom - part.top : 0) - middle->y;
+		D3DXVECTOR3 place = {across, down, -middle->z};
+		if (self->flags & D3DXSPRITE_BILLBOARD) {
+			/* The camera's own right and up, seen from the space of the sprites. */
+			const D3DXMATRIX *const view = &self->view;
+			place.x = view->m[0][0] * across - view->m[0][1] * down;
+			place.y = view->m[1][0] * across - view->m[1][1] * down;
+			place.z = view->m[2][0] * across - view->m[2][1] * down;
+		}
+		place.x += at->x;
+		place.y += at->y;
+		place.z += at->z;
+		D3DXVec3TransformCoord(&place, &place, &self->transform);
+		corner *const out = &own->corners[index];
+		out->x = place.x;
+		out->y = place.y;
+		out->z = place.z;
+		out->color = color;
+		out->u = (float)(right ? part.right : part.left) / desc.Width;
+		out->v = (float)(bottom ? part.bottom : part.top) / desc.Height;
+	}
+	D3DXVECTOR3 depth;
+	D3DXVec3TransformCoord(&depth, at, &self->transform);
+	if (self->flags & D3DXSPRITE_OBJECTSPACE)
+		D3DXVec3TransformCoord(&depth, &depth, &self->view);
+	own->depth = depth.z;
+	return D3D_OK;
+}
+
+static BOOL comes_after(const piece *a, const piece *b, DWORD flags)
+{
+	if (flags & (D3DXSPRITE_SORT_DEPTH_FRONTTOBACK | D3DXSPRITE_SORT_DEPTH_BACKTOFRONT) && a->depth != b->depth)
+		return (flags & D3DXSPRITE_SORT_DEPTH_FRONTTOBACK) ? a->depth > b->depth : a->depth < b->depth;
+	if (flags & D3DXSPRITE_SORT_TEXTURE && a->texture != b->texture)
+		return a->texture > b->texture;
+	return a->order > b->order;
+}
+
+/* By merging, so that a program of many sprites does not wait. */
+static void sort_pieces(piece *pieces, piece *room, UINT count, DWORD flags)
+{
+	if (count < 2)
+		return;
+	const UINT half = count / 2;
+	sort_pieces(pieces, room, half, flags);
+	sort_pieces(pieces + half, room, count - half, flags);
+	memcpy(room, pieces, half * sizeof *room);
+	for (UINT left = 0, right = half, place = 0; left < half; ++place)
+		pieces[place] = right < count && comes_after(&room[left], &pieces[right], flags) ? pieces[right++] : room[left++];
+}
