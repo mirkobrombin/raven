@@ -797,3 +797,73 @@ static const IWMReaderAdvanced6Vtbl advanced_table = {more_query, more_reference
 	more_address, more_hook, more_protect};
 
 /* ---- the clock and the trial of a type ---- */
+
+static HRESULT WINAPI clock_query(IWMReaderStreamClock *face, REFIID iid, void **out) { return reader_query(&of_clock(face)->face, iid, out); }
+static ULONG WINAPI clock_reference(IWMReaderStreamClock *face) { return reader_reference(&of_clock(face)->face); }
+static ULONG WINAPI clock_release(IWMReaderStreamClock *face) { return reader_release(&of_clock(face)->face); }
+static HRESULT give_time(const reader *self, QWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = clock_now(self);
+	return S_OK;
+}
+static HRESULT WINAPI clock_time(IWMReaderStreamClock *face, QWORD *out) { WITH_FILM(of_clock(face), give_time(self, out)); }
+static HRESULT add_timer(reader *self, QWORD when, void *context, DWORD *id)
+{
+	DWORD index;
+	if (!id)
+		return E_INVALIDARG;
+	for (index = 0; index < MOST_TIMERS; ++index)
+		if (!self->timers[index].id) {
+			self->timers[index] = (timer){*id = ++self->last_timer, when, context};
+			WakeAllConditionVariable(&self->changed);
+			return S_OK;
+		}
+	return E_OUTOFMEMORY;
+}
+static HRESULT WINAPI clock_set_timer(IWMReaderStreamClock *face, QWORD when, void *context, DWORD *id)
+{
+	WITH_FILM(of_clock(face), add_timer(self, when, context, id));
+}
+static HRESULT drop_timer(reader *self, DWORD id)
+{
+	DWORD index;
+	for (index = 0; index < MOST_TIMERS; ++index)
+		if (id && self->timers[index].id == id) {
+			self->timers[index].id = 0;
+			return S_OK;
+		}
+	return E_INVALIDARG;
+}
+static HRESULT WINAPI clock_kill_timer(IWMReaderStreamClock *face, DWORD id) { WITH_FILM(of_clock(face), drop_timer(self, id)); }
+static const IWMReaderStreamClockVtbl clock_table = {clock_query, clock_reference, clock_release, clock_time, clock_set_timer, clock_kill_timer};
+
+static HRESULT WINAPI negotiation_query(IWMReaderTypeNegotiation *face, REFIID iid, void **out) { return reader_query(&of_negotiation(face)->face, iid, out); }
+static ULONG WINAPI negotiation_reference(IWMReaderTypeNegotiation *face) { return reader_reference(&of_negotiation(face)->face); }
+static ULONG WINAPI negotiation_release(IWMReaderTypeNegotiation *face) { return reader_release(&of_negotiation(face)->face); }
+static HRESULT WINAPI negotiation_try(IWMReaderTypeNegotiation *face, DWORD number, IWMOutputMediaProps *properties)
+{
+	WITH_FILM(of_negotiation(face), film_accepts(&self->film, number, properties));
+}
+static const IWMReaderTypeNegotiationVtbl negotiation_table = {negotiation_query, negotiation_reference, negotiation_release, negotiation_try};
+
+HRESULT make_reader(IWMReader **out)
+{
+	reader *const self = LocalAlloc(LPTR, sizeof *self);
+	if (!self || !(self->commanded = CreateEventW(NULL, TRUE, FALSE, NULL))) {
+		LocalFree(self);
+		return E_OUTOFMEMORY;
+	}
+	self->face.lpVtbl = (IWMReaderVtbl *)&reader_table;
+	self->advanced.lpVtbl = (IWMReaderAdvanced6Vtbl *)&advanced_table;
+	self->clock.lpVtbl = (IWMReaderStreamClockVtbl *)&clock_table;
+	self->negotiation.lpVtbl = (IWMReaderTypeNegotiationVtbl *)&negotiation_table;
+	self->references = 1;
+	self->rate = 1;
+	InitializeCriticalSection(&self->lock);
+	InitializeConditionVariable(&self->changed);
+	begin_film(&self->film, (IUnknown *)&self->face);
+	*out = &self->face;
+	return S_OK;
+}
