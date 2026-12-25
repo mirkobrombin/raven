@@ -419,3 +419,86 @@ static void __cdecl given(void *memory)
 	note(" give %d", memory != nullptr);
 	free(memory);
 }
+
+static void memory()
+{
+	{
+		strstreambuf buffer(taken, given);
+		note("put %d", buffer.sputc('a'));
+		note("put %d", buffer.sputn("bcdefgh", 7));
+		note("get %d %d", buffer.sgetc(), buffer.in_avail());
+		note("wait %d", buffer.out_waiting());
+		note("seek %d %d", buffer.seekoff(2, ios::beg, ios::in), buffer.sgetc());
+		note("seek %d", buffer.seekoff(0, ios::cur, ios::in | ios::out));
+		note("seek %d", buffer.seekoff(3, ios::beg, ios::out));
+		note("seek %d %d", buffer.seekoff(40, ios::beg, ios::out), buffer.out_waiting());
+		note("seek %d", buffer.seekoff(-1, ios::beg, ios::out));
+		note("seek %d", buffer.seekoff(-100, ios::cur, ios::in));
+		note("seek %d", buffer.seekoff(0, ios::end, ios::out));
+		note("seek %d", buffer.seekoff(0, ios::end, ios::in));
+		note("seek %d", buffer.seekoff(0, ios::beg, 0));
+		note("sync %d", buffer.sync());
+	}
+	{
+		strstreambuf buffer(5);
+		for (int index = 0; index < 3; ++index)
+			note("put %d", buffer.sputn("123456", 6));
+		note("setbuf %d", buffer.setbuf(nullptr, 30) != nullptr);
+		char *const text = buffer.str();
+		note("frozen %d", buffer.sputn("0123456789012345678901234567890123456789", 40));
+		note("text %.18s", text);
+		buffer.freeze(0);
+		note("again %d", buffer.sputc('x'));
+		note("waits %d", buffer.out_waiting());
+	}
+	{
+		strstreambuf empty;
+		note("empty %d %d %d", empty.str() != nullptr, empty.sgetc(), empty.sputc('a'));
+		empty.freeze(0);
+		note("empty %d %d", empty.sputc('a'), empty.seekoff(0, ios::cur, ios::in));
+	}
+	{
+		char text[16] = "hello world";
+		strstreambuf buffer(text, 0), limits(text, -1), put(text, 16, text + 5);
+		note("zero %d %d", buffer.in_avail(), buffer.sputc('x'));
+		note("less %d %d", limits.in_avail(), limits.sputc('x'));
+		note("both %d %d %d %d", put.in_avail(), put.sputc('J'), put.sgetc(), put.seekoff(0, ios::cur, ios::out));
+		for (int index = 0; index < 7; ++index)
+			put.sbumpc();
+		note("follow %d %s", put.sgetc(), text);
+		note("back %d %d", put.sputbackc('!'), put.sgetc());
+	}
+	strstream both;
+	both << "12 34 text";
+	int one = 0, two = 0;
+	char text[12] = "";
+	both >> one >> two >> text;
+	note("both %d %d %s %d", one, two, text, both.rdstate());
+	both.clear();
+	both << " 56";
+	both >> one;
+	note("both %d %d %d %d", one, both.rdstate(), both.tellp(), both.tellg());
+}
+
+static const char file_name[] = "old_streams_test.txt";
+
+static void fill_file(const char *text, int size)
+{
+	FILE *const file = fopen(file_name, "wb");
+	fwrite(text, 1, size, file);
+	fclose(file);
+}
+
+static void show_file(const char *what)
+{
+	char bytes[200], text[500];
+	FILE *const file = fopen(file_name, "rb");
+	int at = 0;
+	const int count = file ? int(fread(bytes, 1, sizeof bytes, file)) : -1;
+	if (file)
+		fclose(file);
+	for (int index = 0; index < count && index < 100; ++index)
+		at += bytes[index] < ' ' ? _snprintf(text + at, 6, "<%d>", bytes[index]) : (text[at] = bytes[index], 1);
+	text[at] = '\0';
+	note("%s: %d %s", what, count, text);
+}
