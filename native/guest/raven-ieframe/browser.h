@@ -94,3 +94,23 @@ void show_progress(browser *control, LONG at, LONG of);
 HRESULT take_keys(browser *control);
 void leave_keys(browser *control);
 HRESULT host_interface(browser *control, REFIID iid, void **out);
+
+/* members.c */
+HRESULT member_ids(LPOLESTR *names, UINT count, DISPID *ids);
+HRESULT member_call(browser *control, DISPID member, WORD flags, DISPPARAMS *parameters, VARIANT *result, UINT *argument);
+
+/* page.c: the document of the page the control shows, NULL without one. */
+HRESULT page_load(browser *control, const WCHAR *address, const VARIANT *data, const VARIANT *headers);
+/* Has the page run a script, or go to a place within itself. */
+BOOL page_run(browser *control, const WCHAR *script);
+BOOL page_go(browser *control, const WCHAR *address);
+void page_show(browser *control, BOOL keys);
+void page_move(browser *control);
+void page_hide(browser *control);
+void page_close(browser *control);
+HRESULT page_query(browser *control, REFIID iid, void **out);
+
+/* request.c */
+HRESULT request_context(const VARIANT *data, const VARIANT *headers, IBindCtx **out);
+
+#endif
