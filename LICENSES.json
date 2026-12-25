@@ -1566,6 +1566,7 @@
         "native/guest/raven-msvcp60/exports32.def",
         "native/guest/raven-msvcp60/exports64.def",
         "native/guest/raven-msvcp60/files.cpp",
+        "native/guest/raven-msvcp60/imports.def",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
