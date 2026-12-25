@@ -76,6 +76,8 @@ public:
 	// An image mapped only to be read, as a data file or for its resources: it may have the other width, and nothing resolves through it.
 	PEModule &add_data(std::string name, ModuleBytes bytes, std::function<bool(uint64_t, uint64_t)> available = {});
 	const std::map<std::string, std::unique_ptr<PEModule>> &all() const;
+	// The image that carries the resources of a library the runtime answers for: itself, or the component that has them.
+	const PEModule &resource_image(const PEModule &module) const;
 	uint64_t resolve(const PEImport &symbol) const;
 	std::vector<const PEModule *> resolution_path(const PEImport &symbol) const;
 	// Binds the imports of every image, or only of the images `which` picks: a library loaded later leaves the import tables of the

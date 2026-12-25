@@ -15,9 +15,9 @@ import re
 import subprocess
 import sys
 
-LIBRARIES = """advapi32 bcrypt comctl32 comdlg32 crypt32 dbghelp dwmapi gdi32 imm32 kernel32 ole32 oleaut32 psapi
+LIBRARIES = """advapi32 bcrypt comctl32 comdlg32 crypt32 dwmapi gdi32 imm32 kernel32 ole32 oleaut32 psapi
 sensapi setupapi shell32 shlwapi user32 uxtheme version winmm wintrust ws2_32 wsock32
-bcryptprimitives cfgmgr32 dnsapi imagehlp iphlpapi ntdll ktmw32 msimg32 mswsock netapi32 opengl32 glu32 pdh runtimeobject winspool ravenhost secur32 shcore userenv wevtapi winhttp
+bcryptprimitives cfgmgr32 dnsapi iphlpapi ntdll ktmw32 msimg32 mswsock netapi32 opengl32 glu32 pdh runtimeobject winspool ravenhost secur32 shcore userenv wevtapi winhttp
 atlthunk usp10 sfc dsound combase wer uiautomationcore loadperf mpr shfolder oledlg normaliz slc sppc rstrtmgr wintypes
 security sspicli ntdsapi activeds httpapi msacm32 mscms rasapi32 xinput1_1 xinput1_2 xinput1_3 xinput1_4 xinput9_1_0 xinputuap win32u opencl""".split()
 # Real exports whose names begin with an underscore, which the generic filter drops.
@@ -85,7 +85,7 @@ NAMES_ONLY = {"ravenhost": ["RavenFontClose", "RavenFontGlyphs", "RavenFontInfo"
                             "RavenFontOutline", "RavenFontRender", "RavenFontScan", "RavenFontTable", "RavenTrace", "RavenCanvasBatch", "RavenCanvasBounds", "RavenCanvasChanged", "RavenCanvasCreate",
                             "RavenCanvasDestroy", "RavenCanvasDraw", "RavenCanvasPixels", "RavenCanvasSize", "RavenPathCombine", "RavenPathWiden",
                             "RavenShaderRequest", "RavenShaderResult", "RavenShaderRelease",
-                            "RavenGrantPath", "RavenInputContext", "RavenInputMethodOpen", "RavenInputPlace", "RavenInputRestart", "RavenComposeMail", "RavenComputeEvent", "RavenSandboxRead", "RavenSandboxWrite", "RavenSandboxLog", "RavenSnapshotList", "RavenSnapshotTake", "RavenSnapshotRestore", "RavenSnapshotDelete", "RavenHostOpen", "RavenHostApps", "RavenAppList", "RavenAppDiscard",
+                            "RavenGrantPath", "RavenOpenAddress", "RavenInputContext", "RavenInputMethodOpen", "RavenInputPlace", "RavenInputRestart", "RavenComposeMail", "RavenComputeEvent", "RavenSandboxRead", "RavenSandboxWrite", "RavenSandboxLog", "RavenSnapshotList", "RavenSnapshotTake", "RavenSnapshotRestore", "RavenSnapshotDelete", "RavenHostOpen", "RavenHostApps", "RavenAppList", "RavenAppDiscard",
                             "RavenAudioOpen", "RavenAudioSetEvent", "RavenAudioStart", "RavenAudioStop", "RavenAudioReset", "RavenAudioClose", "RavenLinkMap", "RavenLinkWait", "RavenLinkWake", "RavenMetafileClose", "RavenMetafileCreate", "RavenEmbedWindow", "RavenNotify", "RavenInputRead", "RavenGamepadRead", "RavenGamepadRumble", "RavenWmaDecode",
                             "RavenActivationUri", "RavenCreateSharedVisual", "RavenPublishPackage", "RavenReadKeyFile", "RavenVerifyPackageSignature", "RavenWebSocketWork", "RavenWinRTClassLibrary", "RavenWriteKeyFile"]}
 # win32u.dll, the calls into the window manager's kernel side, has no import library in mingw-w64: the private calls programs look up.
@@ -178,7 +178,7 @@ NAMES_ONLY_WORDS = {**OPENCL_WORDS, **COMBASE_WORDS, **WINTYPES_WORDS, **SLC_WOR
                     "RavenFontOutline": 4, "RavenFontRender": 10, "RavenFontScan": 2, "RavenFontTable": 5, "RavenTrace": 1,
                     "RavenCanvasBatch": 2, "RavenCanvasBounds": 2, "RavenCanvasChanged": 3, "RavenCanvasCreate": 2, "RavenCanvasDestroy": 1, "RavenCanvasDraw": 4, "RavenCanvasPixels": 8, "RavenCanvasSize": 2, "RavenPathCombine": 8, "RavenPathWiden": 7,
                     "RavenShaderRequest": 2, "RavenShaderResult": 4, "RavenShaderRelease": 1, "RavenNotify": 3,
-                    "RavenGrantPath": 2, "RavenInputContext": 3, "RavenInputMethodOpen": 2, "RavenInputPlace": 2, "RavenInputRestart": 0, "RavenComposeMail": 2, "RavenComputeEvent": 1, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2, "RavenSnapshotList": 2, "RavenSnapshotTake": 1, "RavenSnapshotRestore": 1, "RavenSnapshotDelete": 1, "RavenHostOpen": 1, "RavenHostApps": 2, "RavenAppList": 2, "RavenAppDiscard": 1,
+                    "RavenGrantPath": 2, "RavenOpenAddress": 2, "RavenInputContext": 3, "RavenInputMethodOpen": 2, "RavenInputPlace": 2, "RavenInputRestart": 0, "RavenComposeMail": 2, "RavenComputeEvent": 1, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2, "RavenSnapshotList": 2, "RavenSnapshotTake": 1, "RavenSnapshotRestore": 1, "RavenSnapshotDelete": 1, "RavenHostOpen": 1, "RavenHostApps": 2, "RavenAppList": 2, "RavenAppDiscard": 1,
                     "RavenAudioOpen": 6, "RavenAudioSetEvent": 2, "RavenAudioStart": 1, "RavenAudioStop": 1, "RavenAudioReset": 1, "RavenAudioClose": 1,
                     "RavenLinkMap": 1, "RavenLinkWait": 3, "RavenLinkWake": 1, "RavenMetafileClose": 3, "RavenMetafileCreate": 5, "RavenEmbedWindow": 2, "RavenInputRead": 4, "RavenGamepadRead": 2, "RavenGamepadRumble": 3, "RavenWmaDecode": 5,
                     "RavenActivationUri": 2, "RavenCreateSharedVisual": 1, "RavenPublishPackage": 2, "RavenReadKeyFile": 5, "RavenVerifyPackageSignature": 5, "RavenWebSocketWork": 1, "RavenWinRTClassLibrary": 3, "RavenWriteKeyFile": 9}
