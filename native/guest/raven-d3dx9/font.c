@@ -192,3 +192,97 @@ static HRESULT draw_glyph(font *self, glyph *own)
 	FREE(bits);
 	return result;
 }
+
+static HRESULT find_glyph(font *self, UINT index, glyph **out)
+{
+	glyph **const bucket = &self->glyphs[index % BUCKETS];
+	for (glyph *own = *bucket; own; own = own->next)
+		if (own->index == index) {
+			*out = own;
+			return D3D_OK;
+		}
+	glyph *const own = ALLOC(sizeof *own);
+	if (!own)
+		return E_OUTOFMEMORY;
+	own->index = index;
+	const HRESULT result = draw_glyph(self, own);
+	if (FAILED(result)) {
+		FREE(own);
+		return result;
+	}
+	own->next = *bucket;
+	*bucket = own;
+	*out = own;
+	return D3D_OK;
+}
+
+/* The smaller levels of the sheets that got glyphs since. */
+static void refresh_sheets(font *self)
+{
+	for (UINT index = 0; index < self->sheet_count; ++index)
+		if (self->sheets[index].changed) {
+			D3DXFilterTexture((IDirect3DBaseTexture9 *)self->sheets[index].texture, NULL, 0, D3DX_DEFAULT);
+			self->sheets[index].changed = FALSE;
+		}
+}
+
+static HRESULT WINAPI font_glyph_data(ID3DXFont *iface, UINT index, IDirect3DTexture9 **texture, RECT *box, POINT *place)
+{
+	font *const self = (font *)iface;
+	glyph *own;
+	const HRESULT result = find_glyph(self, index, &own);
+	if (FAILED(result))
+		return result;
+	refresh_sheets(self);
+	const BOOL drawn = !IsRectEmpty(&own->box);
+	if (texture) {
+		*texture = drawn ? self->sheets[own->sheet].texture : NULL;
+		if (*texture)
+			IDirect3DTexture9_AddRef(*texture);
+	}
+	if (box)
+		*box = own->box;
+	if (place)
+		*place = own->place;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI font_preload_glyphs(ID3DXFont *iface, UINT first, UINT last)
+{
+	glyph *own;
+	for (UINT index = first; index <= last && index < 65536; ++index)
+		if (FAILED(find_glyph((font *)iface, index, &own)))
+			break;
+	refresh_sheets((font *)iface);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI font_preload_text_w(ID3DXFont *iface, const WCHAR *text, INT count)
+{
+	font *const self = (font *)iface;
+	if (!text)
+		return D3DERR_INVALIDCALL;
+	if (count < 0)
+		count = lstrlenW(text);
+	WORD *const indices = ALLOC((count + 1) * sizeof *indices);
+	if (!indices)
+		return E_OUTOFMEMORY;
+	GetGlyphIndicesW(self->context, text, count, indices, 0);
+	for (INT index = 0; index < count; ++index) {
+		glyph *own;
+		if (FAILED(find_glyph(self, indices[index], &own)))
+			break;
+	}
+	FREE(indices);
+	refresh_sheets(self);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI font_preload_characters(ID3DXFont *iface, UINT first, UINT last)
+{
+	for (UINT character = first; character <= last && character < 65536; ++character) {
+		const WCHAR one = (WCHAR)character;
+		font_preload_text_w(iface, &one, 1);
+	}
+	return D3D_OK;
+}
