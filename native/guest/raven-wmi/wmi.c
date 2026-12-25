@@ -2050,6 +2050,71 @@ static HRESULT WINAPI object_get(IWbemClassObject *iface, LPCWSTR name, LONG fla
 	return S_OK;
 }
 
+/* The kind of value a property of a type holds, or one of its elements. */
+static VARTYPE held_kind(CIMTYPE type)
+{
+	switch (type & ~CIM_FLAG_ARRAY) {
+	case CIM_UINT8: return VT_UI1;
+	case CIM_SINT8:
+	case CIM_SINT16:
+	case CIM_CHAR16: return VT_I2;
+	case CIM_BOOLEAN: return VT_BOOL;
+	case CIM_REAL32: return VT_R4;
+	case CIM_REAL64: return VT_R8;
+	case CIM_OBJECT: return VT_UNKNOWN;
+	case CIM_SINT64:
+	case CIM_UINT64:
+	case CIM_STRING:
+	case CIM_DATETIME:
+	case CIM_REFERENCE: return VT_BSTR;
+	default: return VT_I4;
+	}
+}
+
+static HRESULT hold_one(VARTYPE kind, VARIANT *value, VARIANT *out)
+{
+	VariantInit(out);
+	HRESULT status = VariantChangeType(out, value, 0, kind);
+	/* A number above the largest signed one keeps its bits. */
+	if (FAILED(status) && kind == VT_I4 && SUCCEEDED(status = VariantChangeType(out, value, 0, VT_UI4)))
+		V_VT(out) = VT_I4;
+	return FAILED(status) ? WBEM_E_TYPE_MISMATCH : S_OK;
+}
+
+/* An array of any kind as one of the kind the property holds; scripts give arrays of variants. */
+static HRESULT hold_array(VARTYPE kind, VARIANT *value, VARIANT *out)
+{
+	SAFEARRAY *given = V_VT(value) & VT_BYREF ? *V_ARRAYREF(value) : V_ARRAY(value), *made;
+	const VARTYPE from = V_VT(value) & VT_TYPEMASK;
+	HRESULT status = S_OK;
+	LONG low, high;
+	if (!given || SafeArrayGetDim(given) != 1 || FAILED(SafeArrayGetLBound(given, 1, &low)) || FAILED(SafeArrayGetUBound(given, 1, &high)))
+		return WBEM_E_TYPE_MISMATCH;
+	if (!(made = SafeArrayCreateVector(kind, 0, high - low + 1)))
+		return E_OUTOFMEMORY;
+	for (LONG i = low; i <= high && status == S_OK; i++) {
+		LONG at = i - low;
+		VARIANT one, held;
+		VariantInit(&one);
+		V_VT(&one) = from;
+		status = SafeArrayGetElement(given, &i, from == VT_VARIANT ? (void *)&one : (void *)&V_NONE(&one));
+		if (FAILED(status))
+			break;
+		if ((status = hold_one(kind, &one, &held)) == S_OK) {
+			status = SafeArrayPutElement(made, &at, kind == VT_BSTR ? (void *)V_BSTR(&held) : kind == VT_UNKNOWN ? (void *)V_UNKNOWN(&held) : (void *)&V_NONE(&held));
+			VariantClear(&held);
+		}
+		VariantClear(&one);
+	}
+	if (status != S_OK) {
+		SafeArrayDestroy(made);
+		return status;
+	}
+	V_VT(out) = VT_ARRAY | kind;
+	V_ARRAY(out) = made;
+	return S_OK;
+}
+
 static HRESULT WINAPI object_put(IWbemClassObject *iface, LPCWSTR name, LONG flags, VARIANT *value, CIMTYPE type)
 {
 	class_object *object = object_from(iface);
@@ -2060,12 +2125,21 @@ static HRESULT WINAPI object_put(IWbemClassObject *iface, LPCWSTR name, LONG fla
 	const LONG index = property_index(object->schema, name);
 	if (index < 0)
 		return WBEM_E_NOT_FOUND;
-	VariantClear(&object->values[index]);
-	if (!value || V_VT(value) == VT_EMPTY) {
-		V_VT(&object->values[index]) = VT_NULL;
-		return S_OK;
+	const CIMTYPE held = object->schema->properties[index].type;
+	VARIANT made;
+	VariantInit(&made);
+	V_VT(&made) = VT_NULL;
+	if (value && V_VT(value) != VT_EMPTY && V_VT(value) != VT_NULL) {
+		const BOOL array = (V_VT(value) & VT_ARRAY) != 0;
+		if (array != ((held & CIM_FLAG_ARRAY) != 0))
+			return WBEM_E_TYPE_MISMATCH;
+		const HRESULT status = array ? hold_array(held_kind(held), value, &made) : hold_one(held_kind(held), value, &made);
+		if (status != S_OK)
+			return status;
 	}
-	return VariantCopy(&object->values[index], value);
+	VariantClear(&object->values[index]);
+	object->values[index] = made;
+	return S_OK;
 }
 
 static HRESULT WINAPI object_delete(IWbemClassObject *iface, LPCWSTR name)
