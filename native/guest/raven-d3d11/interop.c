@@ -187,3 +187,41 @@ static const struct {
 	(void *)surface_description}};
 static closable_table_type closing_table = {closing_query, closing_reference, closing_release, closing_interfaces, closing_class, closing_trust, closing_close};
 static const access_table_type access_table = {access_query, access_reference, access_release, access_interface};
+
+static HRESULT wrap(IUnknown *given, REFIID kind, BOOL surface, void **out)
+{
+	IUnknown *held;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!given)
+		return E_INVALIDARG;
+	const HRESULT status = IUnknown_QueryInterface(given, kind, (void **)&held);
+	if (FAILED(status))
+		return status;
+	runtime_object *const self = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *self);
+	if (!self) {
+		IUnknown_Release(held);
+		return E_OUTOFMEMORY;
+	}
+	self->face = surface ? (const void *)&surface_table : &device_table;
+	self->closing.lpVtbl = &closing_table;
+	self->opening.table = &access_table;
+	self->references = 1;
+	self->surface = surface;
+	self->held = held;
+	*out = self;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI CreateDirect3D11DeviceFromDXGIDevice(IDXGIDevice *device, IInspectable **out)
+{
+	static const IID dxgi_device = {0x54ec77fa, 0x1377, 0x44e6, {0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}};
+	return wrap((IUnknown *)device, &dxgi_device, FALSE, (void **)out);
+}
+
+__declspec(dllexport) HRESULT WINAPI CreateDirect3D11SurfaceFromDXGISurface(IDXGISurface *surface, IInspectable **out)
+{
+	static const IID dxgi_surface = {0xcafcb56c, 0x6ac3, 0x4889, {0xbf, 0x47, 0x9e, 0x23, 0xbb, 0xd2, 0x60, 0xec}};
+	return wrap((IUnknown *)surface, &dxgi_surface, TRUE, (void **)out);
+}
