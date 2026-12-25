@@ -96,3 +96,93 @@ void use_material(device *self, DWORD name)
 	if (from)
 		set_material(self, (const D3DMATERIAL7 *)&from->about.diffuse);
 }
+
+/* ---- lights ---- */
+
+static light *light_of(void *from) { return from ? ((face *)from)->owner : NULL; }
+
+static HRESULT WINAPI light_query(void *self, REFIID iid, void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDirect3DLight) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	InterlockedIncrement(&((face *)self)->held);
+	return S_OK;
+}
+static ULONG WINAPI light_reference(void *self) { return InterlockedIncrement(&((face *)self)->held); }
+static ULONG WINAPI light_release(void *self)
+{
+	const LONG left = InterlockedDecrement(&((face *)self)->held);
+	if (!left)
+		release(light_of(self));
+	return left;
+}
+
+/* The lights of a viewport, numbered in their order, when it is the one that is drawn in. */
+static void send_lights(view *from)
+{
+	device *const on = from->on;
+	DWORD index = 0;
+	if (!on || on->current != from)
+		return;
+	for (const light *at = from->lights; at; at = at->next, ++index) {
+		const D3DLIGHT2 *const about = &at->about;
+		const BOOL shines = about->dwSize == sizeof(D3DLIGHT) || about->dwFlags & D3DLIGHT_ACTIVE;
+		D3DLIGHT7 sent = {.dltType = about->dltType, .dcvDiffuse = about->dcvColor, .dvPosition = about->dvPosition, .dvDirection = about->dvDirection, .dvRange = about->dvRange, .dvFalloff = about->dvFalloff,
+			.dvAttenuation0 = about->dvAttenuation0, .dvAttenuation1 = about->dvAttenuation1, .dvAttenuation2 = about->dvAttenuation2, .dvTheta = about->dvTheta, .dvPhi = about->dvPhi};
+		if (about->dwSize == sizeof(D3DLIGHT) || !(about->dwFlags & D3DLIGHT_NO_SPECULAR))
+			sent.dcvSpecular = about->dcvColor;
+		if (about->dltType) {
+			set_lamp(on, index, &sent);
+			set_lamp_on(on, index, shines);
+		} else if (index < on->now.lamp_count && on->now.lamps[index].set) {
+			set_lamp_on(on, index, FALSE);
+		}
+	}
+	for (; index < on->now.lamp_count; ++index)
+		if (on->now.lamps[index].set && on->now.lamps[index].on)
+			set_lamp_on(on, index, FALSE);
+}
+
+static HRESULT WINAPI light_initialize(void *self, IDirect3D *space) { return DDERR_ALREADYINITIALIZED; }
+static HRESULT WINAPI light_set(void *self, D3DLIGHT *about)
+{
+	light *const to = light_of(self);
+	if (!about || (about->dwSize != sizeof(D3DLIGHT) && about->dwSize != sizeof(D3DLIGHT2)))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	memset(&to->about, 0, sizeof to->about);
+	memcpy(&to->about, about, about->dwSize);
+	if (to->on)
+		send_lights(to->on);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI light_get(void *self, D3DLIGHT *out)
+{
+	if (!out || (out->dwSize != sizeof(D3DLIGHT) && out->dwSize != sizeof(D3DLIGHT2)))
+		return DDERR_INVALIDPARAMS;
+	const DWORD size = out->dwSize;
+	memcpy(out, &light_of(self)->about, size);
+	out->dwSize = size;
+	return D3D_OK;
+}
+
+static const IDirect3DLightVtbl light_table = {ANY light_query, ANY light_reference, ANY light_release, ANY light_initialize, ANY light_set, ANY light_get};
+
+HRESULT make_light(void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	light *const made = grab(sizeof *made);
+	*out = made ? &made->face : NULL;
+	if (!made)
+		return DDERR_OUTOFMEMORY;
+	made->face = (face){&light_table, made, 1, 0};
+	return D3D_OK;
+}
+
+/* ---- viewports ---- */
+
+view *view_of(void *from) { return from ? ((face *)from)->owner : NULL; }
