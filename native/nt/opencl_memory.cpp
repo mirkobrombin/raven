@@ -350,3 +350,83 @@ void move_image(Parameters &given, bool reading)
 // ---- mappings ----
 
 constexpr uint64_t map_read = 1, map_write = 2, map_write_whole = 4;
+
+// Gives the program memory of its own for what the host mapped, or the memory it keeps for the object, filled once the command is done.
+void hand_mapping(Parameters &given, const Moving &moving, uint64_t flags, void *mapped, Shape shape, uint64_t own_place, uint64_t event, uint64_t event_at,
+	uint64_t error_at)
+{
+	auto &state = given.state;
+	uint64_t pointer = 0;
+	{
+		std::lock_guard guard(state.lock);
+		if (const auto kept = state.host_pointers.find(moving.memory); kept != state.host_pointers.end())
+			pointer = kept->second + own_place;
+	}
+	const bool own = !pointer;
+	if (own)
+		pointer = state.context.allocator.allocate(shape.extent(), false);
+	if (!pointer) {
+		state.library.status("clEnqueueUnmapMemObject", moving.queue, moving.memory, at(mapped), 0, 0, 0);
+		state.library.status("clReleaseEvent", event);
+		given.store_error(error_at, out_of_resources);
+		return given.call.ret(0);
+	}
+	Transfer transfer;
+	transfer.event = event;
+	transfer.mapped = static_cast<const uint8_t *>(mapped);
+	transfer.guest = pointer;
+	transfer.shape = shape;
+	transfer.to_guest = (flags & (map_read | map_write)) && !(flags & map_write_whole);
+	{
+		std::lock_guard guard(state.lock);
+		state.mappings.push_back({moving.memory, pointer, static_cast<uint8_t *>(mapped), shape, (flags & (map_write | map_write_whole)) != 0, own});
+	}
+	follow(given, moving.queue, std::move(transfer), moving.blocking, event_at);
+	const auto error = int32_t(given.call.result);
+	given.store_error(error_at, error);
+	given.call.ret(error ? 0 : pointer);
+}
+
+void map_buffer(Parameters &given)
+{
+	const auto moving = begin_moving(given);
+	const auto flags = given.wide();
+	const auto offset = given.size(), size = given.size();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer(), error_at = given.pointer();
+	int32_t error = given.refused;
+	uint64_t event = 0;
+	const auto mapped = error ? 0 : given.state.library.make("clEnqueueMapBuffer", error, moving.queue, moving.memory, 0, flags, offset, size, list.size(),
+		list.empty() ? 0 : at(list.data()), at(&event));
+	if (error || !mapped) {
+		given.store_error(error_at, error);
+		return given.call.ret(0);
+	}
+	hand_mapping(given, moving, flags, reinterpret_cast<void *>(mapped), {0, size, 1, size, 1, size}, offset, event, event_at, error_at);
+}
+
+void map_image(Parameters &given)
+{
+	const auto moving = begin_moving(given);
+	const auto flags = given.wide();
+	const auto origin = given.sizes(3), region = given.sizes(3);
+	const auto row_at = given.pointer(), slice_at = given.pointer();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer(), error_at = given.pointer();
+	uint64_t event = 0, row_pitch = 0, slice_pitch = 0;
+	if (!row_at)
+		given.refuse(invalid_value);
+	int32_t error = given.refused;
+	const auto mapped = error ? 0 : given.state.library.make("clEnqueueMapImage", error, moving.queue, moving.memory, 0, flags, at(origin.data()), at(region.data()),
+		at(&row_pitch), at(&slice_pitch), list.size(), list.empty() ? 0 : at(list.data()), at(&event));
+	if (error || !mapped) {
+		given.store_error(error_at, error);
+		return given.call.ret(0);
+	}
+	given.call.store_pointer(row_at, row_pitch);
+	if (slice_at)
+		given.call.store_pointer(slice_at, slice_pitch);
+	const auto shape = image_shape(given.state, moving.memory, region, row_pitch, slice_pitch);
+	const auto place = origin[2] * shape.slice_pitch + origin[1] * shape.row_pitch + (region[0] ? origin[0] * (shape.row / region[0]) : 0);
+	hand_mapping(given, moving, flags, reinterpret_cast<void *>(mapped), shape, place, event, event_at, error_at);
+}
