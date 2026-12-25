@@ -1294,6 +1294,7 @@
         "native/guest/raven-small/amsi.c",
         "native/guest/raven-small/browcli.def",
         "native/guest/raven-small/clusapi.c",
+        "native/guest/raven-small/cryptnet.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
