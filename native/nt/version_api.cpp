@@ -247,6 +247,100 @@ void register_version_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("GetFileVersionInfoW", 4, [info_of](ApiCall &call) { info_of(call, 0, 2, 3, false); });
 	registry.add("GetFileVersionInfoA", 4, [info_of](ApiCall &call) { info_of(call, 0, 2, 3, true); });
 	registry.add("GetFileVersionInfoExW", 5, [info_of](ApiCall &call) { info_of(call, 1, 3, 4, false); });
+	registry.add("GetFileVersionInfoExA", 5, [info_of](ApiCall &call) { info_of(call, 1, 3, 4, true); });
+	registry.add("GetFileVersionInfoSizeExA", 3, [load, name_at](ApiCall &call) {
+		const auto data = load(call, name_at(call, 1, true));
+		if (call[2]) call.store<uint32_t>(call[2], 0);
+		call.ret(data ? data->size() * 2 + 4 : 0);
+	});
+	const auto joined = [](const std::u16string &folder, const std::u16string &name) {
+		return folder.empty() || folder.ends_with(u'\\') || folder.ends_with(u'/') ? folder + name : folder + u"\\" + name;
+	};
+	const auto text_at = [](ApiCall &call, size_t index, bool wide) {
+		return !call[index] ? std::u16string() : wide ? call.wide(call[index]) : from_ansi(call.narrow(call[index]), system_ansi_page());
+	};
+	const auto encoded = [](const std::u16string &text, bool wide) {
+		std::vector<uint8_t> bytes;
+		if (wide) {
+			bytes.resize(text.size() * 2);
+			std::memcpy(bytes.data(), text.data(), bytes.size());
+		} else {
+			const auto narrow = to_ansi(text, system_ansi_page());
+			bytes.assign(narrow.begin(), narrow.end());
+		}
+		bytes.resize(bytes.size() + (wide ? 2 : 1));
+		return bytes;
+	};
+	// Leaves the characters a text takes with its end at the count; false when the buffer holds fewer.
+	const auto answer = [encoded](ApiCall &call, size_t buffer, size_t count, const std::u16string &text, bool wide) {
+		if (!call[count])
+			return true;
+		const auto bytes = encoded(text, wide);
+		const auto needed = uint32_t(bytes.size() / (wide ? 2 : 1)), room = call.load<uint32_t>(call[count]);
+		call.store<uint32_t>(call[count], needed);
+		if (room < needed)
+			return false;
+		if (call[buffer])
+			call.write(call[buffer], bytes);
+		return true;
+	};
+	for (const bool wide : {true, false}) {
+		const std::string suffix = wide ? "W" : "A";
+		// VerFindFile(flags, file, windows folder, program's folder, current folder, its size, recommended folder, its size)
+		registry.add("VerFindFile" + suffix, 8, [&paths, joined, text_at, answer, wide](ApiCall &call) {
+			constexpr uint32_t shared_file = 1, elsewhere = 1, small_buffer = 4;
+			const std::u16string windows = u"C:\\Windows", system = u"C:\\Windows\\System32";
+			const auto name = text_at(call, 1, wide), own = text_at(call, 3, wide);
+			const bool shared = call.u32(0) & shared_file;
+			const auto wanted = shared ? system : own;
+			std::u16string current;
+			for (const auto &folder : {wanted, windows, system, own}) {
+				const auto found = !folder.empty() && !name.empty() ? paths.resolve(joined(folder, name)) : std::nullopt;
+				if (found && found->exists) {
+					current = folder;
+					break;
+				}
+			}
+			uint32_t result = equal_fold(current, wanted) && !current.empty() ? 0 : elsewhere;
+			const bool told = answer(call, 4, 5, current, wide);
+			if (!answer(call, 6, 7, wanted, wide) || !told)
+				result |= small_buffer;
+			call.ret(result);
+		});
+		// VerInstallFile(flags, source, name, source folder, destination, current folder, temporary file, its size)
+		registry.add("VerInstallFile" + suffix, 8, [&paths, joined, text_at, answer, wide](ApiCall &call) {
+			constexpr uint32_t force = 1, keep_old = 2;
+			constexpr uint32_t temporary_left = 1, mismatch = 2, older = 4, other_language = 8, other_page = 0x10, other_type = 0x20, write_protected = 0x40,
+				cannot_create = 0x800, cannot_delete_current = 0x2000, cannot_rename = 0x4000, cannot_read_source = 0x10000, small_buffer = 0x40000;
+			const uint32_t flags = call.u32(0);
+			const auto name = text_at(call, 1, wide), folder = text_at(call, 4, wide), current = text_at(call, 5, wide);
+			const auto own = call[2] ? text_at(call, 2, wide) : name;
+			auto source = paths.resolve(joined(text_at(call, 3, wide), name));
+			// A compressed file has an underscore for the last letter of its name.
+			if ((!source || !source->exists) && !name.empty())
+				source = paths.resolve(joined(text_at(call, 3, wide), name.substr(0, name.size() - 1) + u"_"));
+			std::error_code error;
+			if (!source || !source->exists || !std::filesystem::is_regular_file(source->host, error)) {
+				call.ret(cannot_read_source);
+				return;
+			}
+			const auto target = paths.resolve(joined(folder, own));
+			if (!target || !target->parent_exists || !target->writable) {
+				call.ret(cannot_create);
+				return;
+			}
+			const auto bytes = expanded(whole_file(source->host));
+			uint32_t result = 0;
+			if (target->exists) {
+				if (const auto held = version_of(whole_file(target->host)); held && !(flags & force)) {
+					const auto offered = version_of(bytes);
+					if (!offered || offered->version < held->version)
+						result |= mismatch | older;
+					if (offered && offered->language != held->language)
+						result |= mismatch | other_language;
+					if (offered && offered->page != held->page)
+						result |= mismatch | other_page;
+					if (offered && (offered->type != held->type || offered->subtype != held->subtype))
 	const auto query = [name_at, store_pointer, &context](ApiCall &call, bool ansi) {
 		if (!call[0] || !call[1]) {
 			call.fail(87);
