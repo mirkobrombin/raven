@@ -64,3 +64,38 @@ void face_direction(UINT face, float u, float v, D3DXVECTOR3 *out)
 	const D3DXVECTOR3 directions[6] = {{1, -v, -u}, {-1, -v, u}, {u, 1, v}, {u, -1, -v}, {u, -v, 1}, {-u, -v, -1}};
 	*out = directions[face];
 }
+
+/* The light a cube of images sends in, each texel weighed by how much of the sphere it covers. */
+HRESULT project_cube(UINT order, const picture faces[6], float *red, float *green, float *blue)
+{
+	double sums[3][SH_VALUES] = {{0}}, whole = 0;
+	for (UINT face = 0; face < 6; ++face) {
+		const picture *const from = &faces[face];
+		D3DXVECTOR4 *const row = ALLOC(from->width * sizeof *row);
+		if (!row)
+			return E_OUTOFMEMORY;
+		for (UINT y = 0; y < from->height; ++y) {
+			read_pixels(from, y, 0, row);
+			for (UINT x = 0; x < from->width; ++x) {
+				D3DXVECTOR3 direction;
+				float basis[SH_VALUES];
+				face_direction(face, (2 * x + 1.0f) / from->width - 1, (2 * y + 1.0f) / from->height - 1, &direction);
+				const float square = direction.x * direction.x + direction.y * direction.y + direction.z * direction.z, weight = 1 / (square * root(square));
+				D3DXVec3Normalize(&direction, &direction);
+				D3DXSHEvalDirection(basis, order, &direction);
+				whole += weight;
+				for (UINT index = 0; index < order * order; ++index) {
+					sums[0][index] += (double)row[x].x * weight * basis[index];
+					sums[1][index] += (double)row[x].y * weight * basis[index];
+					sums[2][index] += (double)row[x].z * weight * basis[index];
+				}
+			}
+		}
+		FREE(row);
+	}
+	float *const channels[3] = {red, green, blue};
+	for (int channel = 0; channel < 3; ++channel)
+		for (UINT index = 0; channels[channel] && index < order * order; ++index)
+			channels[channel][index] = (float)(sums[channel][index] * 4 * 3.14159265358979323846 / whole);
+	return S_OK;
+}
