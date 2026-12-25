@@ -168,3 +168,95 @@ static int check_transforms(void)
 	CoUninitialize();
 	return 0;
 }
+
+static int check_policies(void)
+{
+	HMODULE library = LoadLibraryW(L"amsi.dll");
+	FUNCTION(HRESULT, AmsiInitialize, LPCWSTR, void **);
+	FUNCTION(HRESULT, AmsiScanString, void *, LPCWSTR, LPCWSTR, void *, int *);
+	FUNCTION(void, AmsiUninitialize, void *);
+	void *context = NULL;
+	int result = 0;
+	DWORD state = 7;
+	BOOL found = TRUE;
+	WCHAR path[MAX_PATH], *text;
+	struct {
+		UINT32 size;
+		WCHAR *name;
+	} *blob = NULL;
+	CHECK(AmsiInitialize(L"raven", &context) == S_OK && AmsiScanString(context, L"script", L"name", NULL, &result) == S_OK && result == 1);
+	AmsiUninitialize(context);
+	library = LoadLibraryW(L"wldp.dll");
+	FUNCTION(HRESULT, WldpGetLockdownPolicy, void *, DWORD *, DWORD);
+	CHECK(WldpGetLockdownPolicy(NULL, &state, 0) == S_OK && !state);
+	library = LoadLibraryW(L"wofutil.dll");
+	FUNCTION(HRESULT, WofIsExternalFile, LPCWSTR, BOOL *, ULONG *, void *, ULONG *);
+	CHECK(GetModuleFileNameW(NULL, path, MAX_PATH) && WofIsExternalFile(path, &found, NULL, NULL, NULL) == S_OK && !found);
+	library = LoadLibraryW(L"winbrand.dll");
+	FUNCTION(WCHAR *, BrandingFormatString, LPCWSTR);
+	CHECK((text = BrandingFormatString(L"%WINDOWS_SHORT%, 100% %x%")) && !lstrcmpW(text, L"Windows, 100% %x%") && !GlobalFree(text));
+	library = LoadLibraryW(L"clusapi.dll");
+	FUNCTION(DWORD, GetNodeClusterState, LPCWSTR, DWORD *);
+	FUNCTION(void *, OpenCluster, LPCWSTR);
+	CHECK(!GetNodeClusterState(NULL, &state) && !state && !OpenCluster(NULL) && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST);
+	library = LoadLibraryW(L"fwpuclnt.dll");
+	FUNCTION(DWORD, FwpmGetAppIdFromFileName0, LPCWSTR, void *);
+	FUNCTION(void, FwpmFreeMemory0, void *);
+	FUNCTION(DWORD, FwpmEngineOpen0, LPCWSTR, UINT32, void *, void *, void **);
+	CHECK(!FwpmGetAppIdFromFileName0(L"C:\\Windows\\System32\\Winbrand.dll", &blob) && blob && blob->size == (lstrlenW(blob->name) + 1) * sizeof(WCHAR));
+	CHECK(blob->name[0] == L'\\' && !lstrcmpW(blob->name + lstrlenW(blob->name) - 13, L"\\winbrand.dll"));
+	FwpmFreeMemory0(&blob);
+	CHECK(!blob && FwpmEngineOpen0(NULL, 10, NULL, NULL, &context) == EPT_S_NOT_REGISTERED);
+	return 0;
+}
+
+static int check_magnifier(void)
+{
+	const HMODULE library = LoadLibraryW(L"magnification.dll");
+	FUNCTION(BOOL, MagInitialize, void);
+	FUNCTION(BOOL, MagUninitialize, void);
+	FUNCTION(BOOL, MagSetWindowSource, HWND, RECT);
+	FUNCTION(BOOL, MagGetWindowSource, HWND, RECT *);
+	FUNCTION(BOOL, MagSetWindowTransform, HWND, const void *);
+	FUNCTION(BOOL, MagGetFullscreenTransform, float *, int *, int *);
+	const float twice[3][3] = {{2, 0, 0}, {0, 2, 0}, {0, 0, 1}};
+	RECT source = {10, 20, 30, 40}, got = {0};
+	float level = 0;
+	int x = 1, y = 1;
+	HWND window;
+	CHECK(MagInitialize() && (window = CreateWindowExW(0, L"Magnifier", NULL, WS_POPUP, 0, 0, 40, 40, NULL, NULL, NULL, NULL)));
+	CHECK(MagSetWindowTransform(window, twice) && MagSetWindowSource(window, source) && MagGetWindowSource(window, &got));
+	CHECK(got.left == 10 && got.bottom == 40 && !MagGetWindowSource(GetDesktopWindow(), &got));
+	SendMessageW(window, WM_PAINT, 0, 0);
+	CHECK(MagGetFullscreenTransform(&level, &x, &y) && level == 1 && !x && !y);
+	CHECK(DestroyWindow(window) && MagUninitialize());
+	return 0;
+}
+
+static int check_retrieval(void)
+{
+	const HMODULE library = LoadLibraryW(L"cryptnet.dll");
+	FUNCTION(BOOL, CryptRetrieveObjectByUrlW, LPCWSTR, LPCSTR, DWORD, DWORD, void **, void *, void *, void *, void *);
+	struct {
+		DWORD count;
+		struct {
+			DWORD size;
+			BYTE *bytes;
+		} *items;
+	} *objects = NULL;
+	WCHAR path[MAX_PATH], address[MAX_PATH + 16];
+	HANDLE file;
+	DWORD done;
+	GetTempPathW(MAX_PATH - 32, path);
+	wsprintfW(address, L"%sraven-%x.bin", path, GetCurrentProcessId());
+	lstrcpyW(path, address);
+	file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	CHECK(file != INVALID_HANDLE_VALUE && WriteFile(file, "list", 4, &done, NULL) && CloseHandle(file));
+	wsprintfW(address, L"file:///%s", path);
+	CHECK(CryptRetrieveObjectByUrlW(address, NULL, 0, 0, (void **)&objects, NULL, NULL, NULL, NULL));
+	CHECK(objects->count == 1 && objects->items->size == 4 && objects->items->bytes[0] == 'l');
+	CHECK(!CryptRetrieveObjectByUrlW(address, (LPCSTR)1, 0, 0, (void **)&objects, NULL, NULL, NULL, NULL));
+	DeleteFileW(path);
+	CHECK(!CryptRetrieveObjectByUrlW(address, NULL, 0, 0, (void **)&objects, NULL, NULL, NULL, NULL) && GetLastError() == ERROR_FILE_NOT_FOUND);
+	return 0;
+}
