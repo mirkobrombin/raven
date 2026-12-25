@@ -252,3 +252,83 @@ static void set_values(ID3D10Effect *effect)
 	floats(read, 3);
 	ID3D10EffectScalarVariable *const wrong = CALL(NAMED("Tint"), AsScalar);
 	note(" wrong %x %d\n", CALL(wrong, SetFloat, 1), CALL(CALL(wrong, GetType), IsValid));
+
+	ID3D10EffectVectorVariable *const tint = CALL(NAMED("Tint"), AsVector), *const spot = CALL(NAMED("Spot"), AsVector), *const flags = CALL(NAMED("Flags"), AsVector),
+		*const many = CALL(NAMED("Many"), AsVector);
+	result = CALL(tint, GetFloatVector, read);
+	note("vectors: %x", result);
+	floats(read, 4);
+	result = CALL(tint, SetFloatVector, (float[]){1, 2, 3, 4});
+	CALL(tint, GetIntVector, whole);
+	note(" %x", result);
+	words(whole, 4);
+	result = CALL(spot, SetFloatVector, (float[]){1.5f, -2.5f, 3, 4});
+	CALL(spot, GetIntVector, whole);
+	note(" %x", result);
+	words(whole, 3);
+	result = CALL(flags, GetBoolVector, truth);
+	note(" %x", result);
+	words(truth, 4);
+	result = CALL(flags, SetIntVector, (int[]){0, 3, 0, -1});
+	CALL(flags, GetFloatVector, read);
+	note(" %x", result);
+	floats(read, 4);
+	CALL(flags, GetRawValue, whole, 0, 16);
+	words(whole, 4);
+	result = CALL(many, SetFloatVectorArray, (float[]){1, 2, 3, 4, 5, 6, 7, 8}, 0, 2);
+	note(" %x", result);
+	result = CALL(many, GetFloatVectorArray, read, 1, 1);
+	note(" %x", result);
+	floats(read, 4);
+	result = CALL(many, SetRawValue, (float[]){9, 8}, 16, 8);
+	CALL(many, GetFloatVectorArray, read, 0, 2);
+	note(" raw %x", result);
+	floats(read, 8);
+	result = CALL(many, GetRawValue, read, 24, 16);
+	note(" beyond %x\n", result);
+
+	ID3D10EffectMatrixVariable *const world = CALL(NAMED("World"), AsMatrix), *const small = CALL(NAMED("Small"), AsMatrix), *const wide = CALL(NAMED("Wide"), AsMatrix);
+	float matrix[16];
+	for (int index = 0; index < 16; ++index)
+		matrix[index] = (float)index + 1;
+	ID3D10EffectMatrixVariable *const all[] = {world, small, wide};
+	for (int index = 0; index < 3; ++index) {
+		static const char *const names[] = {"World", "Small", "Wide"};
+		static const int counts[] = {16, 7, 7};
+		result = CALL(all[index], SetMatrix, matrix);
+		note("%s %x raw", names[index], result);
+		result = CALL(all[index], GetRawValue, read, 0, counts[index] * 4);
+		note(" %x", result);
+		floats(read, counts[index]);
+		ZeroMemory(read, sizeof read);
+		result = CALL(all[index], GetMatrix, read);
+		note(" | %x", result);
+		floats(read, 16);
+		result = CALL(all[index], GetMatrixTranspose, read);
+		note(" | %x", result);
+		floats(read, 16);
+		CALL(all[index], SetMatrixTranspose, matrix);
+		CALL(all[index], GetRawValue, read, 0, counts[index] * 4);
+		note(" | ");
+		floats(read, counts[index]);
+		note("\n");
+	}
+	CALL(world, SetMatrix, matrix);
+	const char *text = NULL, *both[2] = {NULL};
+	result = CALL(CALL(NAMED("Title"), AsString), GetString, &text);
+	note("strings: %x %s", result, text ? text : "(null)");
+	result = CALL(CALL(NAMED("Names"), AsString), GetStringArray, both, 0, 2);
+	note(" %x %s %s", result, both[0] ? both[0] : "(null)", both[1] ? both[1] : "(null)");
+	result = CALL(CALL(CALL(NAMED("Picture"), GetAnnotationByName, "File"), AsString), GetString, &text);
+	note(" %x %s", result, text ? text : "(null)");
+	result = CALL(CALL(CALL(NAMED("World"), GetAnnotationByName, "Order"), AsScalar), GetInt, whole);
+	note(" %x %d", result, whole[0]);
+	result = CALL(CALL(CALL(NAMED("World"), GetAnnotationByName, "Order"), AsScalar), SetInt, 5);
+	note(" %x\n", result);
+	ID3D10EffectVariable *const nested = NAMED("Nested");
+	note("members:");
+	show_variable(CALL(nested, GetMemberByName, "b"), TRUE);
+	note(" |");
+	show_variable(CALL(CALL(nested, GetMemberByIndex, 1), GetElement, 1), FALSE);
+	note(" | %d %d\n", CALL(CALL(nested, GetMemberByIndex, 2), IsValid), CALL(CALL(nested, GetMemberBySemantic, "a"), IsValid));
+}
