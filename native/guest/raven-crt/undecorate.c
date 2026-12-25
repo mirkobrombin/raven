@@ -645,3 +645,64 @@ static const char *read_table(reader *r, const char *name)
 	name = spaced(r, cv, name);
 	return *bases ? JOIN(r, name, "{for ", bases, "}") : name;
 }
+
+static const char *read_member(reader *r, const char *name, int kind)
+{
+	const char code = *r->at++;
+	const char *before = "", *after = "", *text, *adjustment = "";
+	int member = 0;
+	if (code == '$') {
+		/* A thunk that corrects the object while its bases are constructed. */
+		const char which = *r->at;
+		if (which == 'B') {
+			++r->at;
+			const char *slot = read_number_text(r);
+			if (!take(r, 'A'))
+				return fail(r);
+			const char *convention = read_convention(r);
+			if (r->flags & UNDECORATE_NAME_ONLY)
+				return JOIN(r, name, "{", slot, "}'");
+			convention = r->flags & UNDECORATE_NO_LANGUAGE ? "" : convention;
+			return JOIN(r, "[thunk]:", *convention ? " " : "", convention, *convention ? " " : "", name, "{", slot, ",{flat}}' }'");
+		}
+		if (which < '0' || which > '5')
+			return fail(r);
+		++r->at;
+		adjustment = JOIN(r, "`vtordisp{", read_number_text(r));
+		adjustment = JOIN(r, adjustment, ",", read_number_text(r), "}' ");
+		before = JOIN(r, "[thunk]:", access_text(r, (which - '0') / 2), r->flags & UNDECORATE_NO_MEMBER ? "" : "virtual ");
+		member = 1;
+	} else if (code < 'A' || code > 'Z')
+		return fail(r);
+	else if (code < 'Y') {
+		const int access = (code - 'A') / 8, sort = (code - 'A') % 8 / 2;
+		member = sort != 1;
+		before = JOIN(r, sort == 3 ? "[thunk]:" : "", access_text(r, access), r->flags & UNDECORATE_NO_MEMBER ? "" : sort == 1 ? "static " : sort >= 2 ? "virtual " : "");
+		if (sort == 3)
+			adjustment = JOIN(r, "`adjustor{", read_number_text(r), "}' ");
+	}
+	if (member) {
+		const char *self = read_pointer_kind(r), *reference = take(r, 'G') ? "&" : take(r, 'H') ? "&&" : "";
+		const char *cv = cv_text(*r->at);
+		if (*r->at)
+			++r->at;
+		if ((r->flags & UNDECORATE_NO_THIS) != UNDECORATE_NO_THIS)
+			after = JOIN(r, cv, *self ? self : *cv ? " " : "", reference, *reference ? " " : "");
+	}
+	if (!(r->flags & UNDECORATE_NAME_ONLY))
+		name = JOIN(r, name, adjustment);
+	if (kind == NAME_CONVERSION) {
+		/* The type a conversion gives is what the function returns. */
+		const char *const start = r->at;
+		reader ahead = *r;
+		read_convention(&ahead);
+		const char *type = read_type(&ahead, "");
+		r->room = ahead.room;
+		r->failed |= ahead.failed;
+		r->at = start;
+		name = JOIN(r, name, type);
+		text = read_function(r, name, after, 0, 0);
+	} else
+		text = read_function(r, name, after, 0, !(r->flags & UNDECORATE_NO_RETURNS));
+	return r->flags & UNDECORATE_NAME_ONLY ? name : JOIN(r, before, text);
+}
