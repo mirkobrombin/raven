@@ -4,7 +4,9 @@
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
 #include "include/core/SkFontMgr.h"
+#include "include/core/SkMatrix.h"
 #include "include/core/SkPaint.h"
+#include "include/core/SkPath.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkStream.h"
 #include "include/ports/SkFontMgr_empty.h"
@@ -539,6 +541,99 @@ std::vector<uint8_t> TextRenderer::render_glyph_box(std::span<const uint8_t,92> 
 	return alpha;
 }
 
+namespace {
+
+// The path of one glyph, whose y grows downward, as the contours of a GlyphOutline.
+struct OutlineWriter {
+	using Outline=TextRenderer::GlyphOutline;
+	using Point=Outline::Point;
+	std::vector<Outline::Contour> &contours;
+	bool all_cubic;
+
+	static Point turned(SkPoint point) { return {point.fX,-point.fY}; }
+	static bool same(Point a,Point b) { return a.x==b.x && a.y==b.y; }
+
+	Outline::Part &part(Outline::Kind kind,bool fresh=false)
+	{
+		auto &parts=contours.back().parts;
+		if (fresh || parts.empty() || parts.back().kind!=kind) parts.push_back({kind,{}});
+		return parts.back();
+	}
+
+	Point last() const
+	{
+		const auto &own=contours.back();
+		return own.parts.empty() ? own.start : own.parts.back().points.back();
+	}
+
+	void quadratic(Point control,Point to)
+	{
+		if (all_cubic) {
+			const Point from=last();
+			auto &points=part(Outline::cubic).points;
+			points.push_back({(from.x+2*control.x)/3,(from.y+2*control.y)/3});
+			points.push_back({(to.x+2*control.x)/3,(to.y+2*control.y)/3});
+			points.push_back(to);
+			return;
+		}
+		auto &parts=contours.back().parts;
+		bool fresh=true;
+		if (!parts.empty() && parts.back().kind==Outline::quadratic) {
+			// Fonts leave the point halfway between two controls out; what comes back is that point to the 64th of a pixel.
+			auto &points=parts.back().points;
+			const Point before=points[points.size()-2],middle=points.back();
+			if (std::abs((before.x+control.x)/2-middle.x)<=1/32.0f && std::abs((before.y+control.y)/2-middle.y)<=1/32.0f) {
+				points.pop_back();
+				fresh=false;
+			}
+		}
+		auto &points=part(Outline::quadratic,fresh).points;
+		points.push_back(control);
+		points.push_back(to);
+	}
+
+	// A contour closes by itself, so a line back to its start is not written.
+	void close()
+	{
+		if (contours.empty()) return;
+		auto &own=contours.back();
+		if (!own.parts.empty() && own.parts.back().kind==Outline::lines && same(own.parts.back().points.back(),own.start)) {
+			own.parts.back().points.pop_back();
+			if (own.parts.back().points.empty()) own.parts.pop_back();
+		}
+		if (own.parts.empty()) contours.pop_back();
+	}
+
+	void write(const SkPath &path)
+	{
+		const auto points=path.points();
+		size_t at=0;
+		for (const auto verb : path.verbs()) {
+			switch (verb) {
+			case SkPathVerb::kMove:
+				close();
+				contours.push_back({turned(points[at++]),{}});
+				break;
+			case SkPathVerb::kLine:
+				part(Outline::lines).points.push_back(turned(points[at++]));
+				break;
+			case SkPathVerb::kQuad:
+			case SkPathVerb::kConic:
+				quadratic(turned(points[at]),turned(points[at+1]));
+				at+=2;
+				break;
+			case SkPathVerb::kCubic:
+				for (int index=0;index<3;++index) part(Outline::cubic).points.push_back(turned(points[at++]));
+				break;
+			case SkPathVerb::kClose:
+				break;
+			}
+		}
+		close();
+	}
+};
+
+}
 std::vector<uint8_t> TextRenderer::render_glyphs(std::span<const uint8_t,92> definition,std::span<const uint16_t> glyphs,
 	uint32_t width,uint32_t height,int32_t origin_x,int32_t origin_y,std::span<const int32_t> offsets)
 {
