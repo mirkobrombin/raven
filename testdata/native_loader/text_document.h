@@ -190,3 +190,76 @@ static HRESULT WINAPI store_attributes_at(ITextStoreACP *self, LONG at, ULONG co
 {
 	return S_OK;
 }
+
+static HRESULT WINAPI store_transition(ITextStoreACP *self, LONG from, LONG halt, ULONG count, const TS_ATTRID *names, DWORD flags, LONG *next, BOOL *found, LONG *offset)
+{
+	*next = halt;
+	*found = FALSE;
+	*offset = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_retrieve(ITextStoreACP *self, ULONG count, TS_ATTRVAL *values, ULONG *fetched)
+{
+	*fetched = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_end(ITextStoreACP *self, LONG *at) { *at = length; return S_OK; }
+static HRESULT WINAPI store_view(ITextStoreACP *self, TsViewCookie *view) { *view = 7; return S_OK; }
+static HRESULT WINAPI store_point(ITextStoreACP *self, TsViewCookie view, const POINT *point, DWORD flags, LONG *at) { *at = point->x / 10; return S_OK; }
+
+static HRESULT WINAPI store_text_rectangle(ITextStoreACP *self, TsViewCookie view, LONG from, LONG to, RECT *out, BOOL *clipped)
+{
+	note(" rectangle(%d,%d,%d)", view, from, to);
+	*out = (RECT){from * 10, 0, to * 10, 20};
+	*clipped = FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI store_screen(ITextStoreACP *self, TsViewCookie view, RECT *out) { *out = (RECT){0, 0, 400, 20}; return S_OK; }
+static HRESULT WINAPI store_window(ITextStoreACP *self, TsViewCookie view, HWND *out) { *out = window; return S_OK; }
+
+static ITextStoreACPVtbl store_methods = {store_query, (void *)stay, (void *)stay, store_advise, store_unadvise, store_lock, store_status, store_query_insert,
+	store_selection, store_select, store_text, store_set_text, store_none3, store_embedded, store_query_embedded, store_embed, store_insert,
+	store_insert_object, store_attributes, store_attributes_at, store_attributes_at, store_transition, store_retrieve, store_end, store_view, store_point,
+	store_text_rectangle, store_screen, store_window};
+static ITextStoreACP store = {&store_methods};
+
+/* The owner of the document hears of compositions. */
+static HRESULT WINAPI owner_query(ITfContextOwnerCompositionSink *self, REFIID iid, void **out) { return store_query(&store, iid, out); }
+
+static HRESULT WINAPI owner_start(ITfContextOwnerCompositionSink *self, ITfCompositionView *view, BOOL *fine)
+{
+	note(" composition begins");
+	*fine = TRUE;
+	return S_OK;
+}
+
+static HRESULT WINAPI owner_update(ITfContextOwnerCompositionSink *self, ITfCompositionView *view, ITfRange *range)
+{
+	LONG from = -1, count = -1;
+	ITfRangeACP *place;
+	if (range && CALL(range, QueryInterface, &IID_ITfRangeACP, (void **)&place) == S_OK) {
+		CALL(place, GetExtent, &from, &count);
+		CALL(place, Release);
+	}
+	note(" composition changes(%d+%d)", from, count);
+	return S_OK;
+}
+
+static HRESULT WINAPI owner_end(ITfContextOwnerCompositionSink *self, ITfCompositionView *view)
+{
+	note(" composition ends");
+	return S_OK;
+}
+
+static ITfContextOwnerCompositionSinkVtbl owner_methods = {owner_query, (void *)stay, (void *)stay, owner_start, owner_update, owner_end};
+static ITfContextOwnerCompositionSink owner = {&owner_methods};
+
+static HRESULT WINAPI store_query(ITextStoreACP *self, REFIID iid, void **out)
+{
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_ITextStoreACP) ? (void *)&store :
+		IsEqualIID(iid, &IID_ITfContextOwnerCompositionSink) ? (void *)&owner : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
