@@ -528,3 +528,81 @@ static HRESULT WINAPI effect_apply_block(ID3DXEffect *iface, D3DXHANDLE handle)
 		keep_value(each->target, writable(self, each->target), each->data);
 	return D3D_OK;
 }
+
+static HRESULT WINAPI effect_delete_block(ID3DXEffect *iface, D3DXHANDLE handle)
+{
+	parameter_block **const at = find_block(SELF(iface), handle);
+	if (!at)
+		return D3DERR_INVALIDCALL;
+	parameter_block *const own = *at;
+	*at = own->next;
+	free_block(own);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI effect_clone(ID3DXEffect *iface, IDirect3DDevice9 *device, ID3DXEffect **out)
+{
+	const effect *const self = SELF(iface);
+	if (!out || !device || self->flags & D3DXFX_NOT_CLONEABLE)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	effect *const own = ALLOC(sizeof *own);
+	if (!own)
+		return E_OUTOFMEMORY;
+	const HRESULT result = start_effect(own, device, self->file, self->file_size, self->flags, self->pool, (const char *const *)self->skipped,
+		self->skipped_count);
+	if (FAILED(result))
+		return result;
+	for (UINT index = 0; index < own->parameter_count; ++index) {
+		parameter *const to = &own->parameters[index];
+		if (to->block != self->parameters[index].block && !is_shader(to->type) && !is_sampler(to->type))
+			keep_value(to, writable(own, to), self->parameters[index].data);
+	}
+	if (self->technique)
+		own->technique = own->techniques + (self->technique - self->techniques);
+	*out = &own->iface.effect;
+	return D3D_OK;
+}
+
+/* Bytes as the registers hold them: each row or vector has four numbers there, however many the parameter has. */
+static HRESULT WINAPI effect_set_raw(ID3DXEffect *iface, D3DXHANDLE handle, const void *data, UINT offset, UINT size)
+{
+	effect *const self = SELF(iface);
+	parameter *const own = find_parameter(self, handle);
+	if (!own || !data || own->class > D3DXPC_MATRIX_COLUMNS || !own->columns || offset % 4 || size % 4)
+		return D3DERR_INVALIDCALL;
+	DWORD *const to = writable(self, own);
+	if (!to)
+		return E_OUTOFMEMORY;
+	const BOOL loose = own->class == D3DXPC_SCALAR && !own->elements;
+	for (UINT index = 0; index < size / 4; ++index) {
+		const UINT number = offset / 4 + index, row = number / 4, column = number % 4;
+		const UINT place = loose ? number : row * own->columns + column;
+		if ((loose || column < own->columns) && place < own->bytes / 4)
+			to[place] = ((const DWORD *)data)[index];
+	}
+	return D3D_OK;
+}
+
+void base_free(effect *self)
+{
+	while (self->blocks) {
+		parameter_block *const next = self->blocks->next;
+		free_block(self->blocks);
+		self->blocks = next;
+	}
+	if (self->recording)
+		free_block(self->recording);
+	unload_effect(self);
+	for (UINT index = 0; self->skipped && index < self->skipped_count; ++index)
+		FREE(self->skipped[index]);
+	FREE(self->skipped);
+	if (self->manager)
+		self->manager->lpVtbl->Release(self->manager);
+	if (self->text)
+		ID3DXBuffer_Release(self->text);
+	if (self->device)
+		IDirect3DDevice9_Release(self->device);
+	FREE(self->file);
+	FREE(self);
+}
