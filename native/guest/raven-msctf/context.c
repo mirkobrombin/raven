@@ -85,3 +85,70 @@ BOOL may_write(const context *self, TfEditCookie cookie)
 {
 	return may_read(self, cookie) && (cookie == self->store_cookie || self->lock == TS_LF_READWRITE);
 }
+
+HRESULT context_end(context *self, LONG *out)
+{
+	HRESULT result = CALL(self->store, GetEndACP, out);
+	if (result != E_NOTIMPL)
+		return result;
+	/* A program that does not know where its text ends still tells how far it can be read. */
+	WCHAR text[128];
+	TS_RUNINFO run[8];
+	ULONG count, runs;
+	LONG next;
+	*out = 0;
+	while (SUCCEEDED(result = CALL(self->store, GetText, *out, -1, text, COUNT(text), &count, run, COUNT(run), &runs, &next)) && next > *out)
+		*out = next;
+	return result;
+}
+
+/* ---- what changed ---- */
+
+void context_changed(context *self, REFGUID name, LONG from, LONG to)
+{
+	changed_part *const place = grow((void **)&self->changed, &self->changed_count, &self->changed_room, sizeof *place);
+	if (place)
+		*place = (changed_part){*name, from, to};
+}
+
+void context_moved(context *self, const TS_TEXTCHANGE *change)
+{
+	const LONG by = change->acpNewEnd - change->acpOldEnd;
+	ranges_moved(self, change);
+	properties_moved(self, change);
+	for (ULONG index = 0; index < self->changed_count; ++index) {
+		changed_part *const one = &self->changed[index];
+		if (one->from >= change->acpOldEnd)
+			one->from += by;
+		if (one->to >= change->acpOldEnd)
+			one->to = max(one->to + by, one->from);
+	}
+	context_changed(self, &(GUID){0}, change->acpStart, change->acpNewEnd);
+}
+
+typedef struct {
+	ITfEditRecord ITfEditRecord_iface;
+	LONG references;
+	context *owner;
+	BOOL selection;
+	ULONG count;
+	changed_part parts[1];
+} record;
+
+static void record_free(record *self)
+{
+	CALL(&self->owner->ITfContext_iface, Release);
+	FREE(self);
+}
+
+static const interface_place record_places[] = {{&IID_IUnknown, 0}, {&IID_ITfEditRecord, 0}};
+
+UNKNOWN(record, record, ITfEditRecord_iface, ITfEditRecord)
+
+static HRESULT WINAPI record_selection(ITfEditRecord *iface, BOOL *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = ((record *)iface)->selection;
+	return S_OK;
+}
