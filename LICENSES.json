@@ -1253,6 +1253,7 @@
         "native/guest/raven-mfplay/mfplay.h",
         "native/guest/raven-mfplay/player.c",
         "native/guest/raven-mfreadwrite/sink.c",
+        "native/guest/raven-msado15/ado.h",
         "native/guest/raven-msado15/make_idl.py",
         "native/guest/raven-msado15/resources.rc",
         "native/guest/raven-msdasql/accessor.c",
