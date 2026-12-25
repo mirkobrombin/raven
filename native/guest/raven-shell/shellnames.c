@@ -190,3 +190,19 @@ HRESULT WINAPI SHCreateStdEnumFmtEtc(UINT count, const FORMATETC *formats, IEnum
 	*out = NULL;
 	return raven_enum_formats(formats, count, out);
 }
+
+BOOL WINAPI RegenerateUserEnvironment(void **environment, BOOL use)
+{
+	__typeof__(&CreateEnvironmentBlock) make = (void *)GetProcAddress(LoadLibraryW(L"userenv.dll"), "CreateEnvironmentBlock");
+	HANDLE token;
+	void *made = NULL;
+	if (!make || !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token))
+		return FALSE;
+	const BOOL done = make(&made, token, FALSE);
+	CloseHandle(token);
+	if (done && environment)
+		*environment = made;
+	if (done && use)
+		SetEnvironmentStringsW(made);
+	return done;
+}
