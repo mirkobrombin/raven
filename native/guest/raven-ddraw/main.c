@@ -84,3 +84,63 @@ typedef struct {
 	LONG held;
 	BOOL clipper;
 } factory;
+
+static HRESULT WINAPI factory_query(IClassFactory *self, REFIID iid, void **out)
+{
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IClassFactory) ? self : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IClassFactory_AddRef(self);
+	return S_OK;
+}
+static ULONG WINAPI factory_reference(IClassFactory *self) { return InterlockedIncrement(&((factory *)self)->held); }
+static ULONG WINAPI factory_release(IClassFactory *self)
+{
+	const LONG left = InterlockedDecrement(&((factory *)self)->held);
+	if (!left)
+		release(self);
+	return left;
+}
+static HRESULT WINAPI factory_create(IClassFactory *self, IUnknown *outer, REFIID iid, void **out)
+{
+	IUnknown *made = NULL;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	HRESULT status = ((factory *)self)->clipper ? make_clipper(0, (IDirectDrawClipper **)&made) : make_draw(FACE_1, (void **)&made);
+	if (FAILED(status))
+		return status;
+	status = IUnknown_QueryInterface(made, iid, out);
+	IUnknown_Release(made);
+	return status;
+}
+static HRESULT WINAPI factory_lock(IClassFactory *self, WINBOOL lock) { return S_OK; }
+
+static IClassFactoryVtbl factory_table = {factory_query, factory_reference, factory_release, factory_create, factory_lock};
+
+EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID id, REFIID iid, void **out)
+{
+	const BOOL clipper = IsEqualGUID(id, &CLSID_DirectDrawClipper);
+	*out = NULL;
+	if (!clipper && !IsEqualGUID(id, &CLSID_DirectDraw) && !IsEqualGUID(id, &CLSID_DirectDraw7))
+		return CLASS_E_CLASSNOTAVAILABLE;
+	factory *const made = grab(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	*made = (factory){{&factory_table}, 1, clipper};
+	const HRESULT status = factory_query(&made->face, iid, out);
+	factory_release(&made->face);
+	return status;
+}
+EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		InitializeCriticalSection(&whole);
+		DisableThreadLibraryCalls(instance);
+	}
+	return TRUE;
+}
