@@ -88,3 +88,94 @@ static HRESULT WINAPI data_set_format(IAudioData *self, const WAVEFORMATEX *form
 	return S_OK;
 }
 static IAudioDataVtbl data_table = {data_query, data_reference, data_release, data_set, data_get, data_set_actual, data_format, data_set_format};
+
+HRESULT make_audio_data(REFIID iid, void **out)
+{
+	const WAVEFORMATEX usual = {WAVE_FORMAT_PCM, 1, 11025, 11025 * 2, 2, 16, 0};
+	audio_data *const made = LocalAlloc(LPTR, sizeof *made);
+	HRESULT status;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &data_table;
+	made->references = 1;
+	made->format = usual;
+	status = IAudioData_QueryInterface(&made->face, iid, out);
+	IAudioData_Release(&made->face);
+	return status;
+}
+
+/* ---- the stream ---- */
+
+typedef struct {
+	channel channel;
+	IAudioMediaStream face;
+	/* What the program asked for; no channels before. */
+	WAVEFORMATEX format;
+} sounds;
+
+typedef struct {
+	sample sample;
+	IAudioData *data;
+} sound_sample;
+
+CHANNEL_FACE(sounds, IAudioMediaStream, face)
+SAMPLE_FACE(IAudioStreamSample, sound)
+
+static BOOL same_format(const WAVEFORMATEX *left, const WAVEFORMATEX *right)
+{
+	return left->wFormatTag == right->wFormatTag && left->nChannels == right->nChannels && left->nSamplesPerSec == right->nSamplesPerSec &&
+		left->wBitsPerSample == right->wBitsPerSample;
+}
+
+static BOOL accepts(channel *self, const AM_MEDIA_TYPE *type)
+{
+	const WAVEFORMATEX *const wanted = &((const sounds *)self)->format, *const format = (const WAVEFORMATEX *)type->pbFormat;
+	return same(&type->majortype, &MEDIATYPE_Audio) && same(&type->formattype, &FORMAT_WaveFormatEx) && type->cbFormat >= sizeof(PCMWAVEFORMAT) &&
+		format->wFormatTag == WAVE_FORMAT_PCM && format->nAvgBytesPerSec && (!wanted->nChannels || same_format(wanted, format));
+}
+
+static HRESULT offer(channel *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	const WAVEFORMATEX *const wanted = &((const sounds *)self)->format;
+	const AM_MEDIA_TYPE type = {.majortype = MEDIATYPE_Audio, .subtype = MEDIASUBTYPE_PCM, .bFixedSizeSamples = TRUE, .lSampleSize = wanted->nBlockAlign,
+		.formattype = FORMAT_WaveFormatEx, .cbFormat = sizeof *wanted, .pbFormat = (BYTE *)wanted};
+	return index || !wanted->nChannels ? VFW_S_NO_MORE_ITEMS : copy_type(out, &type);
+}
+
+static HRESULT fill(channel *self, sample *to, IMediaSample *from, STREAM_TIME start, STREAM_TIME end, LONG *used)
+{
+	const LONGLONG speed = ((const WAVEFORMATEX *)self->pin->type.pbFormat)->nAvgBytesPerSec;
+	IAudioData *const data = ((sound_sample *)to)->data;
+	BYTE *bytes, *target;
+	DWORD size;
+	LONG part;
+	HRESULT status = IMediaSample_GetPointer(from, &bytes);
+	(void)end;
+	if (FAILED(status) || FAILED(status = IAudioData_GetInfo(data, &size, &target, NULL)))
+		return status;
+	if (!to->filled)
+		to->start = start + *used * (LONGLONG)10000000 / speed;
+	part = min(IMediaSample_GetActualDataLength(from) - *used, (LONG)size - to->filled);
+	memcpy(target + to->filled, bytes + *used, part);
+	to->filled += part;
+	*used += part;
+	to->end = start + *used * (LONGLONG)10000000 / speed;
+	if ((DWORD)to->filled < size)
+		return S_FALSE;
+	return IAudioData_SetActual(data, size);
+}
+
+static HRESULT finish(sample *to) { return to->filled ? IAudioData_SetActual(((sound_sample *)to)->data, to->filled) : S_FALSE; }
+
+static HRESULT WINAPI sound_data(IAudioStreamSample *self, IAudioData **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ((sound_sample *)self)->data;
+	IAudioData_AddRef(*out);
+	return S_OK;
+}
+static IAudioStreamSampleVtbl sound_table = {sound_query, sound_reference, sound_release, sound_stream, sound_times, sound_set_times, sound_update,
+	sound_status, sound_data};
+
+static void drop_sound(sample *self) { IAudioData_Release(((sound_sample *)self)->data); }
