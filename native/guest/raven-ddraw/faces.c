@@ -195,3 +195,89 @@ static HRESULT WINAPI surface_unlock(face7 *self, RECT *part)
 }
 
 /* ---- what a surface is ---- */
+
+static HRESULT WINAPI surface_caps(face7 *self, DDSCAPS2 *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	if (longer(self))
+		*out = surface_of(self)->about.ddsCaps;
+	else
+		out->dwCaps = surface_of(self)->about.ddsCaps.dwCaps;
+	return DD_OK;
+}
+static HRESULT WINAPI surface_format(face7 *self, DDPIXELFORMAT *out)
+{
+	if (!out || out->dwSize != sizeof *out)
+		return DDERR_INVALIDPARAMS;
+	*out = surface_of(self)->about.ddpfPixelFormat;
+	return DD_OK;
+}
+static HRESULT WINAPI surface_describe(face7 *self, DDSURFACEDESC2 *out)
+{
+	if (!out || out->dwSize != (longer(self) ? sizeof(DDSURFACEDESC2) : sizeof(DDSURFACEDESC)))
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	if (longer(self))
+		*out = surface_of(self)->about;
+	else
+		narrow_description(&surface_of(self)->about, (DDSURFACEDESC *)out);
+	ANSWER(DD_OK);
+}
+static HRESULT WINAPI surface_redescribe(face7 *self, DDSURFACEDESC2 *about, DWORD flags)
+{
+	surface *const to = surface_of(self);
+	const size_t size = longer(self) ? sizeof(DDSURFACEDESC2) : sizeof(DDSURFACEDESC);
+	if (!about || flags || about->dwSize != size || !(about->dwFlags & DDSD_LPSURFACE) || !about->lpSurface || about->dwFlags & (DDSD_CAPS | DDSD_BACKBUFFERCOUNT))
+		return DDERR_INVALIDPARAMS;
+	if (!(to->about.ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY) || to->about.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
+		return DDERR_INVALIDSURFACETYPE;
+	ENTER;
+	if (to->dc || to->locked_count)
+		ANSWER(DDERR_SURFACEBUSY);
+	int pitch = to->store.pitch;
+	if (about->dwFlags & DDSD_PITCH)
+		pitch = about->lPitch;
+	forget_card(to);
+	drop_pixels(&to->store);
+	if (about->dwFlags & DDSD_WIDTH)
+		to->about.dwWidth = about->dwWidth;
+	if (about->dwFlags & DDSD_HEIGHT)
+		to->about.dwHeight = about->dwHeight;
+	if (about->dwFlags & DDSD_PIXELFORMAT) {
+		memcpy(&to->about.ddpfPixelFormat, &about->ddpfPixelFormat, sizeof about->ddpfPixelFormat);
+	}
+	to->store.bits = about->lpSurface;
+	to->store.pitch = pitch;
+	to->store.size = pitch * (int)to->about.dwHeight;
+	to->about.lPitch = pitch;
+	++to->changes;
+	ANSWER(DD_OK);
+}
+static HRESULT WINAPI surface_initialize(face7 *self, IDirectDraw *owner, DDSURFACEDESC2 *about) { return DDERR_ALREADYINITIALIZED; }
+static HRESULT WINAPI surface_lost(face7 *self) { return surface_of(self)->lost ? DDERR_SURFACELOST : DD_OK; }
+static HRESULT WINAPI surface_restore(face7 *self)
+{
+	surface *const from = surface_of(self);
+	ENTER;
+	const HRESULT status = restore_surface(from);
+	/* The surfaces that take turns with it come back together. */
+	for (surface *at = from->back; at && at != from && SUCCEEDED(status); at = at->back)
+		restore_surface(at);
+	ANSWER(status);
+}
+static HRESULT WINAPI surface_owner(face7 *self, void **out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	/* The third version of the surface came with the second of the object. */
+	*out = draw_face(surface_of(self)->owner, version_of(self) == FACE_3 ? FACE_2 : version_of(self));
+	return DD_OK;
+}
+
+/* ---- keys, colours and clippers ---- */
+
+typedef struct {
+	DWORD which, described;
+	size_t place;
+} key_place;
