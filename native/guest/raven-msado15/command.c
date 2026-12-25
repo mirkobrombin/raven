@@ -546,3 +546,56 @@ static DataTypeEnum type_of_value(const VARIANT *value)
 	}
 	return (DataTypeEnum)V_VT(value);
 }
+
+/* Fills the arguments; values given with the execution win over those of the parameters. */
+static HRESULT collect_arguments(command *self, SAFEARRAY *given, argument **out, int *count, VARIANT **loose)
+{
+	const int amount = given && SafeArrayGetDim(given) == 1 && given->cbElements == sizeof(VARIANT) ? (int)given->rgsabound[0].cElements : 0;
+	const VARIANT *const values = amount ? given->pvData : NULL;
+	const int total = max(self->parameters.count, amount);
+	int index, taken = 0;
+	*count = total;
+	*out = NULL;
+	*loose = NULL;
+	if (!total)
+		return S_OK;
+	if (!(*out = allocate(total * sizeof **out)) || !(*loose = allocate(total * sizeof **loose)))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < total; ++index) {
+		argument *const into = *out + index;
+		parameter *const from = index < self->parameters.count ? (parameter *)self->parameters.items[index] : NULL;
+		const BOOL in = !from || from->direction != adParamOutput;
+		into->direction = adParamInput;
+		if (from) {
+			if (from->type == adEmpty && V_VT(&from->value) == VT_EMPTY)
+				return fail(adErrInvalidParamInfo);
+			into->name = from->name && *from->name ? from->name : NULL;
+			into->type = from->type ? from->type : type_of_value(&from->value);
+			into->direction = from->direction;
+			into->size = from->size;
+			into->precision = from->precision;
+			into->scale = from->scale;
+			into->is_long = (from->attributes & adParamLong) != 0;
+			into->value = &from->value;
+			into->out = &from->value;
+			into->keeper = &from->base;
+		}
+		if (in && !(from && from->direction == adParamReturnValue) && taken < amount) {
+			const VARIANT *const value = values + taken++;
+			if (is_missing(value))
+				continue;
+			VariantCopyInd(*loose + index, (VARIANT *)value);
+			into->value = *loose + index;
+			if (!from)
+				into->type = type_of_value(into->value);
+		}
+		if (!into->value)
+			return fail(adErrInvalidParamInfo);
+		/* What has no limit is as long as its value. */
+		if (into->size <= 0 && V_VT(into->value) == VT_BSTR)
+			into->size = max(SysStringLen(V_BSTR(into->value)), 1);
+		else if (into->size <= 0 && V_VT(into->value) == (VT_ARRAY | VT_UI1))
+			into->size = max(V_ARRAY(into->value)->rgsabound[0].cElements, 1);
+	}
+	return S_OK;
+}
