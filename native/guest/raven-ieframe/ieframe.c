@@ -5,22 +5,11 @@
 /* Raven browser control component: the WebBrowser control of ieframe, which Windows Forms, WPF and other hosts embed as an ActiveX control.
  *
  * The control activates in place in the window of its host, keeps its position and settings, takes navigations and tells the host's
- * DWebBrowserEvents2 sinks about them as the control does on Windows: BeforeNavigate2, which may cancel, then NavigateComplete2 and
- * DocumentComplete once the message loop of the control's thread runs. When the runtime brings a page engine, pages are fetched and
- * drawn by it, and the object the site offers through IDocHostUIHandler is their window.external; otherwise the window stays blank.
- * The control has no document. */
-#define CINTERFACE
-#define COBJMACROS
-#define CONST_VTABLE
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <objbase.h>
-#include <oleauto.h>
-#include <ole2.h>
-#include <olectl.h>
-#include <exdisp.h>
-#include <exdispid.h>
-#include "webengine.h"
+ * sinks about them as the control does on Windows: BeforeNavigate2, which may cancel, NavigateComplete2 when the document is there and
+ * DocumentComplete when it is there whole. Pages are documents of the HTML component, which hosts reach through Document. When the
+ * runtime brings a page engine, addresses of the web are fetched and drawn by it instead; such a page has no document, and the object the
+ * site offers through IDocHostUIHandler is its window.external. */
+#include "browser.h"
 
 static const CLSID browser_class = {0x8856f961, 0x340a, 0x11d0, {0xa9, 0x6b, 0x00, 0xc0, 0x4f, 0xd7, 0x05, 0xa2}};
 static const IID unknown_iid = {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
@@ -43,11 +32,10 @@ static const IID events2_iid = {0x34a715a0, 0x6587, 0x11d0, {0x92, 0x4a, 0x00, 0
 static const IID null_iid = {0};
 static const IID host_handler_iid = {0xbd3f23c0, 0xd43e, 0x11cf, {0x89, 0x3b, 0x00, 0xaa, 0x00, 0xbd, 0xce, 0x1a}};
 
-#define SINKS 8
 #define NAVIGATED (WM_APP + 0x51)
 
 static LONG locks;
-static HINSTANCE module;
+HINSTANCE module;
 
 __declspec(dllimport) void WINAPI RavenTrace(const char *text);
 
@@ -59,30 +47,6 @@ static void trace_guid(const char *what, REFGUID guid)
 		guid->Data4[1], guid->Data4[2], guid->Data4[3], guid->Data4[4], guid->Data4[5], guid->Data4[6], guid->Data4[7]);
 	RavenTrace(text);
 }
-
-typedef struct browser {
-	IWebBrowser2 IWebBrowser2_iface;
-	IOleObject IOleObject_iface;
-	IOleInPlaceObject IOleInPlaceObject_iface;
-	IOleInPlaceActiveObject IOleInPlaceActiveObject_iface;
-	IOleControl IOleControl_iface;
-	IConnectionPointContainer IConnectionPointContainer_iface;
-	IConnectionPoint IConnectionPoint_iface;
-	IPersistStreamInit IPersistStreamInit_iface;
-	LONG refs;
-	IOleClientSite *site;
-	IOleInPlaceSite *place;
-	HWND window;
-	BOOL ui_active;
-	RECT position;
-	SIZEL extent;
-	IDispatch *sinks[SINKS];
-	BSTR location;
-	BOOL pending;
-	VARIANT_BOOL visible, silent, offline, register_browser, drop_target, theater, address_bar, resizable, status_bar, menu_bar, full_screen;
-	int tool_bar;
-	BSTR status_text;
-} browser;
 
 static browser *from_browser(IWebBrowser2 *iface)
 {
@@ -114,9 +78,9 @@ static browser *from_container(IConnectionPointContainer *iface)
 	return CONTAINING_RECORD(iface, browser, IConnectionPointContainer_iface);
 }
 
-static browser *from_point(IConnectionPoint *iface)
+static event_point *from_point(IConnectionPoint *iface)
 {
-	return CONTAINING_RECORD(iface, browser, IConnectionPoint_iface);
+	return CONTAINING_RECORD(iface, event_point, IConnectionPoint_iface);
 }
 
 static browser *from_persist(IPersistStreamInit *iface)
@@ -124,13 +88,37 @@ static browser *from_persist(IPersistStreamInit *iface)
 	return CONTAINING_RECORD(iface, browser, IPersistStreamInit_iface);
 }
 
-/* The events go to every sink in turn, with the arguments last to first as IDispatch::Invoke takes them. */
-static void fire(browser *control, DISPID event, VARIANT *arguments, UINT count)
+static browser *from_bag(IPersistPropertyBag *iface)
+{
+	return CONTAINING_RECORD(iface, browser, IPersistPropertyBag_iface);
+}
+
+static browser *from_target(IOleCommandTarget *iface)
+{
+	return CONTAINING_RECORD(iface, browser, IOleCommandTarget_iface);
+}
+
+static browser *from_services(IServiceProvider *iface)
+{
+	return CONTAINING_RECORD(iface, browser, IServiceProvider_iface);
+}
+
+static browser *from_class_info(IProvideClassInfo2 *iface)
+{
+	return CONTAINING_RECORD(iface, browser, IProvideClassInfo2_iface);
+}
+
+static browser *from_view(IViewObject2 *iface)
+{
+	return CONTAINING_RECORD(iface, browser, IViewObject2_iface);
+}
+
+static void fire_at(browser *control, int which, DISPID event, VARIANT *arguments, UINT count)
 {
 	DISPPARAMS parameters = {arguments, NULL, count, 0};
 	IWebBrowser2_AddRef(&control->IWebBrowser2_iface);
 	for (int i = 0; i < SINKS; i++) {
-		IDispatch *sink = control->sinks[i];
+		IDispatch *sink = (IDispatch *)control->points[which].sinks[i];
 		if (!sink)
 			continue;
 		IDispatch_AddRef(sink);
