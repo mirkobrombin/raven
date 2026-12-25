@@ -162,3 +162,100 @@ static HRESULT apply_state_constants(const state_target *to, UINT operation, UIN
 	send_registers(&run);
 	return run.result;
 }
+
+/* `flags` are those of Begin when states are gathered to be kept, and tell which to leave out. */
+static HRESULT apply_state(effect *self, const state_target *to, const effect_state *state, DWORD flags, ULONG64 since)
+{
+	const UINT operation = state->operation, at = state->index;
+	current_value value;
+	const HRESULT result = resolve(state, since, &value);
+	if (FAILED(result))
+		return result;
+	if (operation == OP_VERTEX_SHADER || operation == OP_PIXEL_SHADER)
+		return is_shader(value.shape->type) ? apply_shader(self, to, &value, flags, since) : D3DERR_INVALIDCALL;
+	if (operation == OP_SAMPLER)
+		return flags & D3DXFX_DONOTSAVESAMPLERSTATE ? D3D_OK : apply_sampler(to, value.shape, at, since);
+	if (!value.changed)
+		return D3D_OK;
+	if (operation < COUNT(device_states)) {
+		const DWORD number = state_value(&value, device_states[operation].floating);
+		return device_states[operation].kind == RENDER ? SET(to, SetRenderState, (D3DRENDERSTATETYPE)device_states[operation].number, number)
+			: SET(to, SetTextureStageState, at, (D3DTEXTURESTAGESTATETYPE)device_states[operation].number, number);
+	}
+	if (operation == OP_PATCH) {
+		float segments = 0;
+		read_floats(&value, &segments, 1);
+		return SET(to, SetNPatchMode, segments);
+	}
+	if (operation == OP_FVF)
+		return SET(to, SetFVF, state_value(&value, FALSE));
+	if (operation <= OP_TEXTURE_TRANSFORM) {
+		D3DXMATRIX matrix;
+		D3DXMatrixIdentity(&matrix);
+		read_floats(&value, (float *)matrix.m, 16);
+		return SET(to, SetTransform, operation == OP_PROJECTION ? D3DTS_PROJECTION : operation == OP_VIEW ? D3DTS_VIEW : operation == OP_WORLD ?
+			D3DTS_WORLDMATRIX(at) : (D3DTRANSFORMSTATETYPE)(D3DTS_TEXTURE0 + at), (const D3DMATRIX *)&matrix);
+	}
+	if (operation < OP_LIGHT) {
+		const UINT field = operation - OP_MATERIAL;
+		read_floats(&value, (float *)((BYTE *)&self->material + material_fields[field].offset), material_fields[field].size / 4);
+		self->material_changed = TRUE;
+		return D3D_OK;
+	}
+	if (operation < OP_LIGHT_ENABLE) {
+		const UINT field = operation - OP_LIGHT;
+		if (at >= COUNT(self->lights))
+			return D3DERR_INVALIDCALL;
+		BYTE *const place = (BYTE *)&self->lights[at] + light_fields[field].offset;
+		if (field)
+			read_floats(&value, (float *)place, light_fields[field].size / 4);
+		else
+			*(DWORD *)place = state_value(&value, FALSE);
+		self->light_changed[at] = TRUE;
+		return D3D_OK;
+	}
+	if (operation == OP_LIGHT_ENABLE)
+		return SET(to, LightEnable, at, state_value(&value, FALSE) != 0);
+	if (operation < OP_TEXTURE)
+		return flags & D3DXFX_DONOTSAVESHADERSTATE ? D3D_OK : apply_state_constants(to, operation, at, &value);
+	if (flags & D3DXFX_DONOTSAVESAMPLERSTATE)
+		return D3D_OK;
+	if (operation == OP_TEXTURE)
+		return SET(to, SetTexture, at, *(IDirect3DBaseTexture9 *const *)value.data);
+	return SET(to, SetSamplerState, at, (D3DSAMPLERSTATETYPE)(operation - OP_TEXTURE), state_value(&value, operation - OP_TEXTURE == D3DSAMP_MIPMAPLODBIAS));
+}
+
+static HRESULT apply_pass(effect *self, const state_target *to, const effect_pass *pass, DWORD flags, ULONG64 since)
+{
+	HRESULT result = D3D_OK;
+	for (UINT index = 0; index < pass->list.count; ++index) {
+		const HRESULT own = apply_state(self, to, &pass->list.states[index], flags, since);
+		if (FAILED(own))
+			result = own;
+	}
+	/* The parts of a material and of a light go together. */
+	if (self->material_changed) {
+		self->material_changed = FALSE;
+		SET(to, SetMaterial, &self->material);
+	}
+	for (UINT light = 0; light < COUNT(self->lights); ++light)
+		if (self->light_changed[light]) {
+			self->light_changed[light] = FALSE;
+			SET(to, SetLight, light, &self->lights[light]);
+		}
+	return result;
+}
+
+/* The bytes of the shader a pass uses with the values the parameters have now. */
+const void *pass_shader(const effect *self, const effect_pass *pass, D3DXPARAMETER_TYPE type)
+{
+	const UINT operation = type == D3DXPT_PIXELSHADER ? OP_PIXEL_SHADER : OP_VERTEX_SHADER;
+	for (UINT index = 0; index < pass->list.count; ++index) {
+		current_value value;
+		if (pass->list.states[index].operation != operation || FAILED(resolve(&pass->list.states[index], 0, &value)) || !is_shader(value.shape->type) ||
+			value.shape->object >= self->object_count || !self->objects[value.shape->object].size)
+			continue;
+		return self->objects[value.shape->object].data;
+	}
+	return NULL;
+}
