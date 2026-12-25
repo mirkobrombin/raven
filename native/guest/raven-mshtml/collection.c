@@ -373,3 +373,97 @@ static HRESULT WINAPI enum_Next(IEnumVARIANT *face, ULONG wanted, VARIANT *out, 
 		*got = done;
 	return done == wanted ? S_OK : S_FALSE;
 }
+
+static HRESULT WINAPI enum_Skip(IEnumVARIANT *face, ULONG count)
+{
+	enumerator *const self = (enumerator *)face;
+	const int left = self->count - self->next;
+	self->next += (int)count < left ? (int)count : left;
+	return (int)count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI enum_Reset(IEnumVARIANT *face)
+{
+	((enumerator *)face)->next = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI enum_Clone(IEnumVARIANT *face, IEnumVARIANT **out)
+{
+	const enumerator *const self = (enumerator *)face;
+	VARIANT *const values = allocate((self->count + 1) * sizeof *values), made;
+	int index;
+	HRESULT status;
+	*out = NULL;
+	if (!values)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < self->count; ++index)
+		VariantCopy(values + index, self->values + index);
+	if (SUCCEEDED(status = give_enumerator(&made, values, self->count))) {
+		*out = (IEnumVARIANT *)made.punkVal;
+		((enumerator *)*out)->next = self->next;
+	}
+	return status;
+}
+
+static IEnumVARIANTVtbl enum_methods = {enum_QueryInterface, enum_AddRef, enum_Release, enum_Next, enum_Skip, enum_Reset, enum_Clone};
+
+HRESULT give_enumerator(VARIANT *out, VARIANT *values, int count)
+{
+	enumerator *const made = allocate(sizeof *made);
+	if (!made) {
+		release_memory(values);
+		return E_OUTOFMEMORY;
+	}
+	made->methods.lpVtbl = &enum_methods;
+	made->references = 1;
+	made->values = values;
+	made->count = count;
+	InterlockedIncrement(&objects);
+	out->vt = VT_UNKNOWN;
+	out->punkVal = (IUnknown *)&made->methods;
+	return S_OK;
+}
+
+/* ---- rules ---- */
+
+BOOL match_tag(const node *one, const WCHAR *what) { return is_tag(one, what); }
+BOOL match_all(const node *one, const WCHAR *what) { return one->type == NODE_ELEMENT || one->type == NODE_COMMENT; }
+
+/* Whether a list of words, set apart by white space, has a word. */
+static BOOL has_word(const WCHAR *list, const WCHAR *word, int length)
+{
+	while (list && *list) {
+		int own;
+		list += StrSpnW(list, L" \t\r\n\f");
+		own = StrCSpnW(list, L" \t\r\n\f");
+		if (own == length && !StrCmpNW(list, word, length))
+			return TRUE;
+		list += own;
+	}
+	return FALSE;
+}
+
+BOOL match_class(const node *one, const WCHAR *what)
+{
+	const WCHAR *const own = one->type == NODE_ELEMENT ? attribute_of(one, L"class") : NULL;
+	if (!own || !what[StrSpnW(what, L" \t\r\n\f")])
+		return FALSE;
+	while (*(what += StrSpnW(what, L" \t\r\n\f"))) {
+		const int length = StrCSpnW(what, L" \t\r\n\f");
+		if (!has_word(own, what, length))
+			return FALSE;
+		what += length;
+	}
+	return TRUE;
+}
+
+static int name_length(const WCHAR *text)
+{
+	int length = 0;
+	while (IsCharAlphaNumericW(text[length]) || text[length] == '-' || text[length] == '_' || text[length] > 0x7f)
+		++length;
+	return length;
+}
+
+static BOOL same_part(const WCHAR *own, const WCHAR *part, int length) { return own && lstrlenW(own) == length && !StrCmpNW(own, part, length); }
