@@ -554,3 +554,37 @@ void painter::get_media_features(media_features &media) const
 	media.monochrome = 0;
 	media.resolution = 96;
 }
+
+void painter::get_language(string &language, string &culture) const
+{
+	WCHAR name[LOCALE_NAME_MAX_LENGTH] = L"en";
+	GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH);
+	const auto whole = narrow(name);
+	const auto dash = whole.find('-');
+	language = whole.substr(0, dash);
+	culture = dash == std::string::npos ? "" : whole.substr(dash + 1);
+}
+
+/* The colours of the desktop, by the names style sheets have for them. */
+string painter::resolve_color(const string &name) const
+{
+	static constexpr struct {
+		const char *name;
+		int index;
+	} colors[] = {{"activeborder", COLOR_ACTIVEBORDER}, {"activecaption", COLOR_ACTIVECAPTION}, {"appworkspace", COLOR_APPWORKSPACE},
+		{"background", COLOR_BACKGROUND}, {"buttonface", COLOR_BTNFACE}, {"buttonhighlight", COLOR_BTNHIGHLIGHT}, {"buttonshadow", COLOR_BTNSHADOW},
+		{"buttontext", COLOR_BTNTEXT}, {"captiontext", COLOR_CAPTIONTEXT}, {"graytext", COLOR_GRAYTEXT}, {"highlight", COLOR_HIGHLIGHT},
+		{"highlighttext", COLOR_HIGHLIGHTTEXT}, {"inactiveborder", COLOR_INACTIVEBORDER}, {"inactivecaption", COLOR_INACTIVECAPTION},
+		{"inactivecaptiontext", COLOR_INACTIVECAPTIONTEXT}, {"infobackground", COLOR_INFOBK}, {"infotext", COLOR_INFOTEXT}, {"menu", COLOR_MENU},
+		{"menutext", COLOR_MENUTEXT}, {"scrollbar", COLOR_SCROLLBAR}, {"threeddarkshadow", COLOR_3DDKSHADOW}, {"threedface", COLOR_3DFACE},
+		{"threedhighlight", COLOR_3DHIGHLIGHT}, {"threedlightshadow", COLOR_3DLIGHT}, {"threedshadow", COLOR_3DSHADOW}, {"window", COLOR_WINDOW},
+		{"windowframe", COLOR_WINDOWFRAME}, {"windowtext", COLOR_WINDOWTEXT}};
+	for (const auto &one : colors)
+		if (!t_strcasecmp(one.name, name.c_str())) {
+			const COLORREF color = GetSysColor(one.index);
+			char text[8];
+			wsprintfA(text, "#%02x%02x%02x", GetRValue(color), GetGValue(color), GetBValue(color));
+			return text;
+		}
+	return {};
+}
