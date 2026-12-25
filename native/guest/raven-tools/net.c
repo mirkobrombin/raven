@@ -177,3 +177,89 @@ static void control_service(WCHAR *name, DWORD code)
 }
 
 /* ---- users and groups ---- */
+
+static const WCHAR *found_switch(const struct Arguments *arguments, const WCHAR *name)
+{
+	const DWORD size = length(name);
+	for (DWORD index = 1; index < arguments->count; ++index) {
+		const WCHAR *const one = arguments->items[index];
+		if (one[0] == L'/' && starts(one + 1, name) && (!one[size + 1] || one[size + 1] == L':'))
+			return one[size + 1] ? one + size + 2 : L"";
+	}
+	return NULL;
+}
+
+/* The words that are no switches, after the command. */
+static WCHAR *plain_word(const struct Arguments *arguments, DWORD number)
+{
+	for (DWORD index = 1; index < arguments->count; ++index)
+		if (arguments->items[index][0] != L'/' && !number--)
+			return arguments->items[index];
+	return NULL;
+}
+
+static void put_names(struct Text *text, const WCHAR *name, DWORD at)
+{
+	put_field(text, name, 25, TRUE);
+	if (at % 3 == 2)
+		text_put(text, L"\r\n");
+}
+
+static void put_heading(struct Text *text, const WCHAR *title)
+{
+	WCHAR machine[MAX_COMPUTERNAME_LENGTH + 1] = L"";
+	DWORD size = sizeof machine / sizeof machine[0];
+	GetComputerNameW(machine, &size);
+	text_put(text, L"\r\n");
+	text_put(text, title);
+	text_put(text, L"\\\\");
+	text_put(text, machine);
+	text_put(text, L"\r\n\r\n");
+	for (int index = 0; index < 79; ++index)
+		text_char(text, L'-');
+	text_put(text, L"\r\n");
+}
+
+static void list_users(void)
+{
+	USER_INFO_0 *rows = NULL;
+	DWORD count = 0, all = 0;
+	struct Text text = {0};
+	const NET_API_STATUS status = NetUserEnum(NULL, 0, FILTER_NORMAL_ACCOUNT, (BYTE **)&rows, MAX_PREFERRED_LENGTH, &count, &all, NULL);
+	if (status)
+		fail(status);
+	put_heading(&text, L"User accounts for ");
+	for (DWORD index = 0; index < count; ++index)
+		put_names(&text, rows[index].usri0_name, index);
+	text_put(&text, count % 3 ? L"\r\n" : L"");
+	say_text(&text);
+	succeed();
+}
+
+static void put_line(struct Text *text, const WCHAR *label, const WCHAR *value)
+{
+	put_field(text, label, 29, TRUE);
+	text_put(text, value);
+	text_put(text, L"\r\n");
+}
+
+static void show_user(const WCHAR *name)
+{
+	USER_INFO_2 *user = NULL;
+	struct Text text = {0};
+	const NET_API_STATUS status = NetUserGetInfo(NULL, name, 2, (BYTE **)&user);
+	if (status)
+		fail(status);
+	put_line(&text, L"User name", user->usri2_name);
+	put_line(&text, L"Full Name", user->usri2_full_name);
+	put_line(&text, L"Comment", user->usri2_comment);
+	put_line(&text, L"Account active", user->usri2_flags & UF_ACCOUNTDISABLE ? L"No" : L"Yes");
+	put_line(&text, L"Home directory", user->usri2_home_dir);
+	LOCALGROUP_USERS_INFO_0 *groups = NULL;
+	DWORD count = 0, all = 0;
+	if (!NetUserGetLocalGroups(NULL, name, 0, 0, (BYTE **)&groups, MAX_PREFERRED_LENGTH, &count, &all))
+		for (DWORD index = 0; index < count; ++index)
+			put_line(&text, index ? L"" : L"Local Group Memberships", groups[index].lgrui0_name);
+	say_text(&text);
+	succeed();
+}
