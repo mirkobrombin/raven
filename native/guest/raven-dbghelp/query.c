@@ -260,3 +260,94 @@ static BOOL find_name(HANDLE process, const char *name, found *result)
 	}
 	return set_error(ERROR_MOD_NOT_FOUND);
 }
+
+static BOOL fill(const found *from, SYMBOL_INFO *out)
+{
+	char room[1024];
+	const char *name = shown(from->one, room, sizeof room);
+	out->TypeIndex = from->one->type;
+	out->Reserved[0] = out->Reserved[1] = 0;
+	/* The header calls the index of the symbol "info". */
+	out->info = from->one->index;
+	out->Size = from->one->size;
+	/* An export does not say. */
+	out->ModBase = from->one->flags & (SYMFLAG_EXPORT | SYMFLAG_FORWARDER) ? 0 : from->in->base;
+	out->Flags = from->one->flags;
+	out->Value = 0;
+	out->Address = from->in->base + from->one->rva;
+	out->Register = out->Scope = 0;
+	out->Tag = from->one->tag;
+	out->NameLen = (ULONG)length_of(name);
+	if (out->MaxNameLen) {
+		copy_text(out->Name, out->MaxNameLen, name);
+		if (out->NameLen > out->MaxNameLen)
+			out->NameLen = out->MaxNameLen;
+	}
+	return TRUE;
+}
+
+static BOOL fill_wide(const found *from, SYMBOL_INFOW *out)
+{
+	char room[sizeof(SYMBOL_INFO) + 1024];
+	SYMBOL_INFO *narrow = (SYMBOL_INFO *)room;
+	narrow->SizeOfStruct = sizeof *narrow;
+	narrow->MaxNameLen = 1024;
+	fill(from, narrow);
+	const ULONG capacity = out->MaxNameLen;
+	const ULONG size = out->SizeOfStruct;
+	/* The two are the same but for the letters of the name. */
+	memcpy(out, narrow, offsetof(SYMBOL_INFO, Name));
+	out->SizeOfStruct = size;
+	out->MaxNameLen = capacity;
+	if (capacity) {
+		to_wide(out->Name, (int)capacity, narrow->Name);
+		if (out->NameLen > capacity)
+			out->NameLen = capacity;
+	}
+	return TRUE;
+}
+
+API(BOOL) SymFromAddr(HANDLE process, DWORD64 address, PDWORD64 displacement, PSYMBOL_INFO out)
+{
+	found at;
+	if (out->SizeOfStruct < sizeof *out)
+		return set_error(ERROR_INVALID_PARAMETER);
+	lock_symbols();
+	const BOOL done = find_address(process, address, &at) && fill(&at, out);
+	if (done && displacement)
+		*displacement = address - at.in->base - at.one->rva;
+	unlock_symbols();
+	return done;
+}
+
+API(BOOL) SymFromAddrW(HANDLE process, DWORD64 address, PDWORD64 displacement, PSYMBOL_INFOW out)
+{
+	found at;
+	if (out->SizeOfStruct < sizeof *out)
+		return set_error(ERROR_INVALID_PARAMETER);
+	lock_symbols();
+	const BOOL done = find_address(process, address, &at) && fill_wide(&at, out);
+	if (done && displacement)
+		*displacement = address - at.in->base - at.one->rva;
+	unlock_symbols();
+	return done;
+}
+
+/* Code put into a caller is not told from the caller's own. */
+API(BOOL) SymFromInlineContext(HANDLE process, DWORD64 address, ULONG context, PDWORD64 displacement, PSYMBOL_INFO out)
+{
+	return SymFromAddr(process, address, displacement, out);
+}
+
+API(BOOL) SymFromInlineContextW(HANDLE process, DWORD64 address, ULONG context, PDWORD64 displacement, PSYMBOL_INFOW out)
+{
+	return SymFromAddrW(process, address, displacement, out);
+}
+
+API(DWORD) SymAddrIncludeInlineTrace(HANDLE process, DWORD64 address) { return 0; }
+
+API(BOOL) SymQueryInlineTrace(HANDLE process, DWORD64 start, DWORD start_context, DWORD64 start_return, DWORD64 address, DWORD *context, DWORD *index)
+{
+	*context = *index = 0;
+	return set_error(ERROR_NOT_FOUND);
+}
