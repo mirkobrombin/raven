@@ -255,3 +255,56 @@ static BOOL copy_clip(CLIPDATA **target, const CLIPDATA *source)
 	CoTaskMemFree(*target);
 	return FALSE;
 }
+
+/* Copies a value with what it owns: texts, vectors and arrays are made again, objects are referenced once more. The target is left as it
+ * is when the value is of no known kind. */
+HRESULT WINAPI PropVariantCopy(PROPVARIANT *target, const PROPVARIANT *source)
+{
+	PROPVARIANT made;
+	BOOL copied = TRUE;
+	if (!target || !source)
+		return E_INVALIDARG;
+	if (!is_kind(source->vt))
+		return DISP_E_BADVARTYPE;
+	made = *source;
+	if (source->vt & VT_BYREF) {
+		/* The copy leads to the same place. */
+	} else if (source->vt & VT_ARRAY) {
+		copied = copy_array(&made.parray, source->parray);
+	} else if (source->vt & VT_VECTOR) {
+		copied = copy_vector(source->vt & VT_TYPEMASK, &made.cac, &source->cac);
+	} else {
+		switch (source->vt) {
+		case VT_BSTR:
+		case VT_LPSTR:
+		case VT_LPWSTR:
+			copied = own_element(source->vt, &made.pwszVal, &source->pwszVal);
+			break;
+		case VT_CLSID:
+			copied = task_copy(&made.puuid, source->puuid, sizeof(CLSID));
+			break;
+		case VT_BLOB:
+		case VT_BLOB_OBJECT:
+			copied = task_copy(&made.blob.pBlobData, source->blob.pBlobData, source->blob.cbSize);
+			break;
+		case VT_CF:
+			copied = copy_clip(&made.pclipdata, source->pclipdata);
+			break;
+		case VT_UNKNOWN:
+		case VT_DISPATCH:
+		case VT_STREAM:
+		case VT_STREAMED_OBJECT:
+		case VT_STORAGE:
+		case VT_STORED_OBJECT:
+			if (source->punkVal)
+				IUnknown_AddRef(source->punkVal);
+			break;
+		default:
+			break;
+		}
+	}
+	if (!copied)
+		return E_OUTOFMEMORY;
+	*target = made;
+	return S_OK;
+}
