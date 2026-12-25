@@ -191,3 +191,89 @@ static void show_bytes(const BYTE *bytes, UINT row, UINT size)
 	for (UINT index = 0; index < size; ++index)
 		note("%s%02x", index % row ? "" : " ", bytes[index]);
 }
+
+/* A texture's description and what it holds. */
+static void show_texture(resource_type *resource, BOOL pixels)
+{
+	static BYTE bytes[1 << 18];
+	D3D(RESOURCE_DIMENSION) kind;
+	UINT width, height, levels, elements = 1, row, size;
+	DXGI_FORMAT format;
+	CALL(resource, GetType, &kind);
+	if (kind == 3) {
+		D3D(TEXTURE2D_DESC) flat;
+		CALL((DEVICE_KIND(Texture2D) *)resource, GetDesc, &flat);
+		note(" = 2D %dx%d mips %d array %d format %d samples %d usage %d bind %x cpu %x misc %x", flat.Width, flat.Height, flat.MipLevels, flat.ArraySize,
+			flat.Format, flat.SampleDesc.Count, flat.Usage, flat.BindFlags, flat.CPUAccessFlags, flat.MiscFlags);
+		width = flat.Width, height = flat.Height, levels = flat.MipLevels, elements = flat.ArraySize, format = flat.Format;
+	} else if (kind == 4) {
+		D3D(TEXTURE3D_DESC) deep;
+		CALL((DEVICE_KIND(Texture3D) *)resource, GetDesc, &deep);
+		note(" = 3D %dx%dx%d mips %d format %d usage %d bind %x cpu %x misc %x", deep.Width, deep.Height, deep.Depth, deep.MipLevels, deep.Format, deep.Usage,
+			deep.BindFlags, deep.CPUAccessFlags, deep.MiscFlags);
+		width = deep.Width, height = deep.Height, levels = deep.MipLevels, format = deep.Format;
+	} else {
+		note(" = dimension %d", kind);
+		return;
+	}
+	for (UINT element = 0; pixels && element < elements; ++element)
+		for (UINT level = 0; level < levels; ++level) {
+			sizes_of(format, width >> level ? width >> level : 1, height >> level ? height >> level : 1, &row, &size);
+			note(" |%d.%d", element, level);
+			if (read_level(resource, level, element, bytes, &row, &size))
+				show_bytes(bytes, row, size);
+			else
+				note(" unread");
+		}
+}
+
+static void show_info(const image_info *info)
+{
+	note(" %dx%dx%d array %d mips %d misc %x format %d dimension %d kind %d", info->Width, info->Height, info->Depth, info->ArraySize, info->MipLevels,
+		info->MiscFlags, info->Format, info->ResourceDimension, info->ImageFileFormat);
+}
+
+static void image(const char *name, const void *data, UINT size)
+{
+	image_info info;
+	resource_type *texture = NULL;
+	HRESULT extra = 0x1234;
+	FillMemory(&info, sizeof info, 0xcc);
+	HRESULT result = D3DX(GetImageInfoFromMemory)(data, size, NULL, &info, &extra);
+	note("%s: %x %x", name, result, extra);
+	if (SUCCEEDED(result))
+		show_info(&info);
+	extra = 0x1234;
+	result = D3DX(CreateTextureFromMemory)(device, data, size, NULL, NULL, &texture, &extra);
+	note(" | %x %x", result, extra);
+	if (texture) {
+		show_texture(texture, TRUE);
+		CALL(texture, Release);
+	}
+	note("\n");
+}
+
+/* DDS files made here. */
+static BYTE file[1 << 16];
+
+static UINT dds(UINT width, UINT height, UINT depth, UINT levels, UINT caps2, UINT flags, UINT fourcc, UINT bits, UINT red, UINT green, UINT blue, UINT alpha,
+	UINT bytes)
+{
+	const DWORD header[32] = {0x20534444, 124, 0x1007 | (levels ? 0x20000 : 0) | (depth ? 0x800000 : 0), height, width, 0, depth, levels, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 32, flags, fourcc, bits, red, green, blue, alpha, 0x1000 | (levels > 1 ? 0x400008 : 0), caps2, 0, 0, 0};
+	CopyMemory(file, header, sizeof header);
+	for (UINT index = 0; index < bytes; ++index)
+		file[128 + index] = (BYTE)(index * 37 + 11);
+	return 128 + bytes;
+}
+
+/* The same with the later header. */
+static UINT dds10(UINT width, UINT height, UINT depth, UINT levels, UINT format, UINT dimension, UINT misc, UINT array, UINT bytes)
+{
+	const DWORD more[5] = {format, dimension, misc, array, 0};
+	dds(width, height, depth, levels, dimension == 4 ? 0x200000 : misc & 4 ? 0xfe00 : 0, 4, 0x30315844, 0, 0, 0, 0, 0, bytes + 20);
+	CopyMemory(file + 128, more, sizeof more);
+	for (UINT index = 0; index < bytes; ++index)
+		file[148 + index] = (BYTE)(index * 37 + 11);
+	return 148 + bytes;
+}
