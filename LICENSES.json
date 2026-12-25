@@ -1278,6 +1278,7 @@
         "native/guest/raven-d3dx9/effect_values.c",
         "native/guest/raven-d3dx9/font.c",
         "native/guest/raven-d3dx9/frames.c",
+        "native/guest/raven-d3dx9/geometry.c",
         "native/guest/raven-d3dxof/d3dxof.def",
         "native/guest/raven-d3dxof/d3dxof.h",
         "native/guest/raven-d3dxof/data.c",
