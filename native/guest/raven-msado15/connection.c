@@ -476,3 +476,96 @@ static HRESULT WINAPI connection_get_Provider(_ADOConnection *face, BSTR *out)
 	const connection *const self = (connection *)face;
 	return give_text(self->provider ? self->provider : L"MSDASQL", out);
 }
+
+static HRESULT WINAPI connection_put_Provider(_ADOConnection *face, BSTR name)
+{
+	connection *const self = (connection *)face;
+	return self->session ? fail(adErrObjectOpen) : set_text(&self->provider, name);
+}
+
+static HRESULT WINAPI connection_get_State(_ADOConnection *face, LONG *out)
+{
+	return give_number(((connection *)face)->session ? adStateOpen : adStateClosed, out);
+}
+
+static HRESULT WINAPI connection_OpenSchema(_ADOConnection *face, SchemaEnum schema, VARIANT restrictions, VARIANT id, _ADORecordset **out)
+{
+	const struct {
+		LONG schema;
+		const GUID *id;
+	} schemas[] = {
+		{adSchemaAsserts, &DBSCHEMA_ASSERTIONS}, {adSchemaCatalogs, &DBSCHEMA_CATALOGS}, {adSchemaCharacterSets, &DBSCHEMA_CHARACTER_SETS},
+		{adSchemaCollations, &DBSCHEMA_COLLATIONS}, {adSchemaColumns, &DBSCHEMA_COLUMNS}, {adSchemaCheckConstraints, &DBSCHEMA_CHECK_CONSTRAINTS},
+		{adSchemaConstraintColumnUsage, &DBSCHEMA_CONSTRAINT_COLUMN_USAGE}, {adSchemaConstraintTableUsage, &DBSCHEMA_CONSTRAINT_TABLE_USAGE},
+		{adSchemaKeyColumnUsage, &DBSCHEMA_KEY_COLUMN_USAGE}, {adSchemaReferentialConstraints, &DBSCHEMA_REFERENTIAL_CONSTRAINTS},
+		{adSchemaTableConstraints, &DBSCHEMA_TABLE_CONSTRAINTS}, {adSchemaColumnsDomainUsage, &DBSCHEMA_COLUMN_DOMAIN_USAGE},
+		{adSchemaIndexes, &DBSCHEMA_INDEXES}, {adSchemaColumnPrivileges, &DBSCHEMA_COLUMN_PRIVILEGES}, {adSchemaTablePrivileges, &DBSCHEMA_TABLE_PRIVILEGES},
+		{adSchemaUsagePrivileges, &DBSCHEMA_USAGE_PRIVILEGES}, {adSchemaProcedures, &DBSCHEMA_PROCEDURES}, {adSchemaSchemata, &DBSCHEMA_SCHEMATA},
+		{adSchemaSQLLanguages, &DBSCHEMA_SQL_LANGUAGES}, {adSchemaStatistics, &DBSCHEMA_STATISTICS}, {adSchemaTables, &DBSCHEMA_TABLES},
+		{adSchemaTranslations, &DBSCHEMA_TRANSLATIONS}, {adSchemaProviderTypes, &DBSCHEMA_PROVIDER_TYPES}, {adSchemaViews, &DBSCHEMA_VIEWS},
+		{adSchemaViewColumnUsage, &DBSCHEMA_VIEW_COLUMN_USAGE}, {adSchemaViewTableUsage, &DBSCHEMA_VIEW_TABLE_USAGE},
+		{adSchemaProcedureParameters, &DBSCHEMA_PROCEDURE_PARAMETERS}, {adSchemaForeignKeys, &DBSCHEMA_FOREIGN_KEYS},
+		{adSchemaPrimaryKeys, &DBSCHEMA_PRIMARY_KEYS}, {adSchemaProcedureColumns, &DBSCHEMA_PROCEDURE_COLUMNS},
+	};
+	connection *const self = (connection *)face;
+	const GUID *wanted = NULL;
+	IDBSchemaRowset *describer;
+	SAFEARRAY *given = NULL;
+	recordset *made = NULL;
+	IUnknown *rows = NULL;
+	VARIANT *items = NULL;
+	LONG first = 0, last = -1;
+	HRESULT status;
+	GUID own;
+	int index;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!self->session)
+		return fail(adErrObjectClosed);
+	for (index = 0; index < (int)ARRAYSIZE(schemas); ++index)
+		if (schemas[index].schema == schema)
+			wanted = schemas[index].id;
+	if (schema == adSchemaProviderSpecific && V_VT(&id) == VT_BSTR && SUCCEEDED(CLSIDFromString(V_BSTR(&id), &own)))
+		wanted = &own;
+	if (!wanted)
+		return fail(schema == adSchemaProviderSpecific ? adErrInvalidArgument : adErrFeatureNotAvailable);
+	if (FAILED(IUnknown_QueryInterface(self->session, &IID_IDBSchemaRowset, (void **)&describer)))
+		return fail(adErrFeatureNotAvailable);
+	if (V_VT(&restrictions) & VT_ARRAY)
+		given = V_VT(&restrictions) & VT_BYREF ? *V_ARRAYREF(&restrictions) : V_ARRAY(&restrictions);
+	if (given && SafeArrayGetDim(given) == 1 && given->cbElements == sizeof(VARIANT)) {
+		SafeArrayGetLBound(given, 1, &first);
+		SafeArrayGetUBound(given, 1, &last);
+		SafeArrayAccessData(given, (void **)&items);
+	}
+	SetErrorInfo(0, NULL);
+	status = IDBSchemaRowset_GetRowset(describer, NULL, wanted, items ? last - first + 1 : 0, items, &IID_IRowset, 0, NULL, &rows);
+	if (items)
+		SafeArrayUnaccessData(given);
+	IDBSchemaRowset_Release(describer);
+	if (FAILED(status))
+		return provider_failed(self, status == DB_E_NOTSUPPORTED ? fail(adErrFeatureNotAvailable) : status);
+	if (SUCCEEDED(status = recordset_new(self, &made))) {
+		made->lock = adLockReadOnly;
+		made->cursor = adOpenStatic;
+		if (SUCCEEDED(status = recordset_take(made, rows, NULL)))
+			*out = (_ADORecordset *)made;
+		else
+			object_drop(made);
+	}
+	IUnknown_Release(rows);
+	return status;
+}
+
+static HRESULT WINAPI connection_Cancel(_ADOConnection *face) { return S_OK; }
+
+static _ConnectionVtbl connection_methods = {OBJECT_METHODS, connection_get_Properties, connection_get_ConnectionString,
+	connection_put_ConnectionString, connection_get_CommandTimeout, connection_put_CommandTimeout, connection_get_ConnectionTimeout,
+	connection_put_ConnectionTimeout, connection_get_Version, connection_Close, connection_Execute, connection_BeginTrans, connection_CommitTrans,
+	connection_RollbackTrans, connection_Open, connection_get_Errors, connection_get_DefaultDatabase, connection_put_DefaultDatabase,
+	connection_get_IsolationLevel, connection_put_IsolationLevel, connection_get_Attributes, connection_put_Attributes, connection_get_CursorLocation,
+	connection_put_CursorLocation, connection_get_Mode, connection_put_Mode, connection_get_Provider, connection_put_Provider, connection_get_State,
+	connection_OpenSchema, connection_Cancel};
+
+OTHER_FACE(connection, construction, ADOConnectionConstruction)
