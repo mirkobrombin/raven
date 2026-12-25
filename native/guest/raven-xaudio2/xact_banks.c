@@ -276,3 +276,92 @@ static HRESULT WINAPI bank_state(xact_wave_bank_face *face, DWORD *out)
 static const struct xact_wave_bank_face_calls bank_calls = {bank_destroy, bank_count, bank_index, bank_properties, bank_prepare, bank_play, bank_stop, bank_state};
 static const void *const first_bank_calls[] = {bank_destroy, bank_state};
 const void *calls_of_wave_bank(BOOL first) { return first ? (const void *)first_bank_calls : &bank_calls; }
+
+/* ---- making and ending them ---- */
+
+static void free_bank(xact_wave_bank *gone)
+{
+	for (UINT32 at = 0; gone->seek_tables && at < gone->count; ++at)
+		HeapFree(GetProcessHeap(), 0, gone->seek_tables[at]);
+	HeapFree(GetProcessHeap(), 0, gone->seek_tables);
+	HeapFree(GetProcessHeap(), 0, gone->seek_counts);
+	HeapFree(GetProcessHeap(), 0, gone->entries);
+	HeapFree(GetProcessHeap(), 0, gone->names);
+	CoTaskMemFree(gone->managed);
+	HeapFree(GetProcessHeap(), 0, gone);
+}
+
+static HRESULT add_bank(xact_engine *engine, xact_wave_bank *made, xact_wave_bank_face **out)
+{
+	made->engine = engine;
+	made->face.calls = calls_of_wave_bank(engine->is_first);
+	const HRESULT status = open_bank(made);
+	if (FAILED(status)) {
+		made->managed = NULL;
+		free_bank(made);
+		return status;
+	}
+	made->next = engine->wave_banks;
+	engine->wave_banks = made;
+	*out = &made->face;
+	tell(engine, &(xact_notice){.type = NOTICE_WAVE_BANK_PREPARED, .wave_bank = &made->face});
+	return S_OK;
+}
+
+HRESULT make_memory_bank(xact_engine *engine, const void *data, UINT32 size, UINT32 flags, xact_wave_bank_face **out)
+{
+	xact_wave_bank *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->data = data;
+	made->size = size;
+	made->managed = flags & XACT_MANAGE_DATA ? (void *)data : NULL;
+	return add_bank(engine, made, out);
+}
+
+HRESULT make_streaming_bank(xact_engine *engine, const xact_streaming *from, xact_wave_bank_face **out)
+{
+	xact_wave_bank *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->file = from->file;
+	made->file_offset = from->offset;
+	return add_bank(engine, made, out);
+}
+
+void destroy_wave_bank(xact_wave_bank *gone)
+{
+	xact_engine *const engine = gone->engine;
+	xact_wave_bank **at = &engine->wave_banks;
+	/* The cues that play from it go with it, and with them all their waves. */
+	for (xact_wave *each = engine->waves; each;) {
+		if (each->bank != gone) {
+			each = each->next;
+			continue;
+		}
+		if (each->cue)
+			destroy_cue(each->cue);
+		else
+			destroy_wave(each);
+		each = engine->waves;
+	}
+	tell(engine, &(xact_notice){.type = NOTICE_WAVE_BANK_DESTROYED, .wave_bank = &gone->face});
+	while (*at && *at != gone)
+		at = &(*at)->next;
+	if (*at)
+		*at = gone->next;
+	free_bank(gone);
+}
+
+HRESULT wave_of_bank(xact_wave_bank *bank, UINT32 index, UINT32 flags, UINT32 offset, BYTE loops, BOOL filtered, BOOL reverberant, xact_wave **out)
+{
+	if (index >= bank->count)
+		return XACT_INVALID_WAVE;
+	const xact_entry *const entry = bank->entries + index;
+	wave_source source = {.entry = *entry, .data = bank->data ? bank->data + entry->play.offset : NULL, .file = bank->file, .file_offset = bank->file_offset + entry->play.offset};
+	if (bank->seek_tables) {
+		source.seek_table = bank->seek_tables[index];
+		source.seek_count = bank->seek_counts[index];
+	}
+	return make_wave(bank->engine, &source, bank, index, flags, offset, loops, filtered, reverberant, out);
+}
