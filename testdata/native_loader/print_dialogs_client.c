@@ -181,3 +181,96 @@ static HRESULT STDMETHODCALLTYPE set_site(void *self, IUnknown *site)
 	++ended;
 	return S_OK;
 }
+
+static int sheet(HWND owner)
+{
+	static const IPrintDialogCallbackVtbl table = {(void *)answers_query, (void *)counted, (void *)counted, (void *)answers_done, (void *)answers_change, (void *)answers_message};
+	static const IObjectWithSiteVtbl site = {(void *)no_query, (void *)counted, (void *)counted, (void *)set_site, (void *)no_query};
+	Answers answers = {&table, &site};
+	PRINTPAGERANGE ranges[4] = {{2, 2}, {4, 6}};
+	PRINTDLGEXW request = {.lStructSize = sizeof request, .hwndOwner = owner, .Flags = PD_PAGENUMS, .nPageRanges = 2, .nMaxPageRanges = 4, .lpPageRanges = ranges,
+		.nMinPage = 1, .nMaxPage = 9, .nCopies = 1, .lpCallback = (IUnknown *)&answers, .nStartPage = START_PAGE_GENERAL};
+	hooked = FALSE;
+	if (PrintDlgExW(&request) != S_OK || !hooked)
+		return 20;
+	if (request.dwResultAction != PD_RESULT_PRINT || begun != 1 || ended != 1)
+		return 21;
+	if (request.nPageRanges != 3 || ranges[0].nToPage != 1 || ranges[1].nFromPage != 3 || ranges[1].nToPage != 5 || ranges[2].nFromPage != 7)
+		return 22;
+	if (!names_office(request.hDevNames, TRUE))
+		return 23;
+	request.hwndOwner = NULL;
+	if (PrintDlgExW(&request) != E_HANDLE)
+		return 24;
+	request.hwndOwner = owner;
+	/* What no user could write is refused before anything shows, also when only the defaults are asked. */
+	request.lpCallback = NULL;
+	request.nMinPage = 5;
+	if (PrintDlgExW(&request) != E_INVALIDARG)
+		return 25;
+	request.Flags = PD_RETURNDEFAULT;
+	if (PrintDlgExW(&request) != E_INVALIDARG)
+		return 26;
+	request = (PRINTDLGEXW){.lStructSize = sizeof request, .hwndOwner = owner, .Flags = PD_RETURNDEFAULT, .nStartPage = START_PAGE_GENERAL};
+	if (PrintDlgExW(&request) != E_INVALIDARG)
+		return 27;
+	request.Flags |= PD_NOPAGENUMS;
+	if (PrintDlgExW(&request) != S_OK || request.dwResultAction || !names_office(request.hDevNames, TRUE))
+		return 28;
+	request.lStructSize = 4;
+	return PrintDlgExW(&request) != E_INVALIDARG ? 29 : 0;
+}
+
+/* ---- the page setup ---- */
+
+static UINT_PTR CALLBACK paint_hook(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == WM_PSD_PAGESETUPDLG)
+		painted |= 1;
+	if (message == WM_PSD_FULLPAGERECT && painted & 1)
+		painted |= 2;
+	if (message == WM_PSD_MARGINRECT && painted & 2)
+		painted |= 4;
+	return 0;
+}
+
+static UINT_PTR CALLBACK page_hook(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	WCHAR left[16];
+	if (message != WM_INITDIALOG)
+		return 0;
+	GetDlgItemTextW(dialog, edt4, left, 16);
+	hooked = !lstrcmpW(left, L"30") && IsDlgButtonChecked(dialog, rad1) == BST_CHECKED;
+	/* The edges go along with the page. */
+	CheckRadioButton(dialog, rad1, rad2, rad2);
+	SendMessageW(dialog, WM_COMMAND, rad2, 0);
+	SetDlgItemTextW(dialog, edt5, L"12");
+	ShowWindow(dialog, SW_SHOW);
+	UpdateWindow(GetDlgItem(dialog, rct1));
+	PostMessageW(dialog, WM_COMMAND, IDOK, 0);
+	return 1;
+}
+
+static int page(void)
+{
+	PAGESETUPDLGW request = {.lStructSize = sizeof request, .Flags = PSD_RETURNDEFAULT | PSD_INHUNDREDTHSOFMILLIMETERS};
+	if (!PageSetupDlgW(&request) || request.ptPaperSize.x != 21000 || request.ptPaperSize.y != 29700 || !request.hDevMode || !names_office(request.hDevNames, TRUE))
+		return 30;
+	if (PageSetupDlgW(&request) || CommDlgExtendedError() != PDERR_RETDEFFAILURE)
+		return 31;
+	request.Flags = PSD_INHUNDREDTHSOFMILLIMETERS | PSD_MARGINS | PSD_ENABLEPAGESETUPHOOK | PSD_ENABLEPAGEPAINTHOOK;
+	request.rtMargin = (RECT){3000, 2000, 1000, 1500};
+	request.lpfnPageSetupHook = page_hook;
+	request.lpfnPagePaintHook = paint_hook;
+	hooked = FALSE;
+	if (!PageSetupDlgW(&request) || !hooked)
+		return 32;
+	if (request.ptPaperSize.x != 29700 || request.ptPaperSize.y != 21000)
+		return 33;
+	if (request.rtMargin.left != 1500 || request.rtMargin.top != 1200 || request.rtMargin.right != 2000 || request.rtMargin.bottom != 1000)
+		return 34;
+	if (painted != 7)
+		return 35;
+	request.lStructSize = 4;
+	return PageSetupDlgW(&request) || CommDlgExtendedError() != CDERR_STRUCTSIZE ? 36 : 0;
+}
