@@ -165,3 +165,101 @@ static BOOL shown_box(node *holder, RECT *box)
 	OffsetRect(box, -holder->page->scroll_x, -holder->page->scroll_y);
 	return TRUE;
 }
+
+static HRESULT WINAPI place_GetWindowContext(IOleInPlaceSite *face, IOleInPlaceFrame **frame, IOleInPlaceUIWindow **window, LPRECT box, LPRECT clip,
+	LPOLEINPLACEFRAMEINFO info)
+{
+	node *const holder = SITE(face, place)->holder;
+	*frame = NULL;
+	*window = NULL;
+	if (!holder || !holder->page->window)
+		return E_FAIL;
+	if ((*frame = holder->page->place_frame))
+		IOleInPlaceFrame_AddRef(*frame);
+	shown_box(holder, box);
+	*clip = *box;
+	info->fMDIApp = FALSE;
+	info->hwndFrame = GetAncestor(holder->page->window, GA_ROOT);
+	info->haccel = NULL;
+	info->cAccelEntries = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI place_Scroll(IOleInPlaceSite *face, SIZE by) { return E_NOTIMPL; }
+static HRESULT WINAPI place_OnUIDeactivate(IOleInPlaceSite *face, BOOL undoable) { return S_OK; }
+static HRESULT WINAPI place_OnInPlaceDeactivate(IOleInPlaceSite *face) { return S_OK; }
+static HRESULT WINAPI place_DiscardUndoState(IOleInPlaceSite *face) { return E_NOTIMPL; }
+static HRESULT WINAPI place_DeactivateAndUndo(IOleInPlaceSite *face) { return E_NOTIMPL; }
+static HRESULT WINAPI place_OnPosRectChange(IOleInPlaceSite *face, LPCRECT box) { return S_OK; }
+
+static IOleInPlaceSiteVtbl place_methods = {place_QueryInterface, place_AddRef, place_Release, place_GetWindow, place_ContextSensitiveHelp,
+	place_CanInPlaceActivate, place_OnInPlaceActivate, place_OnUIActivate, place_GetWindowContext, place_Scroll, place_OnUIDeactivate,
+	place_OnInPlaceDeactivate, place_DiscardUndoState, place_DeactivateAndUndo, place_OnPosRectChange};
+
+static HRESULT WINAPI control_OnControlInfoChanged(IOleControlSite *face) { return S_OK; }
+static HRESULT WINAPI control_LockInPlaceActive(IOleControlSite *face, BOOL lock) { return S_OK; }
+
+static HRESULT WINAPI control_GetExtendedControl(IOleControlSite *face, IDispatch **out)
+{
+	node *const holder = SITE(face, control)->holder;
+	*out = NULL;
+	return holder ? object_query(&holder->base, &IID_IDispatch, (void **)out) : E_FAIL;
+}
+
+static HRESULT WINAPI control_TransformCoords(IOleControlSite *face, POINTL *himetric, POINTF *container, DWORD flags)
+{
+	const HDC dc = GetDC(NULL);
+	const float across = (float)GetDeviceCaps(dc, LOGPIXELSX) / 2540, down = (float)GetDeviceCaps(dc, LOGPIXELSY) / 2540;
+	ReleaseDC(NULL, dc);
+	if (flags & XFORMCOORDS_HIMETRICTOCONTAINER) {
+		container->x = himetric->x * across;
+		container->y = himetric->y * down;
+	} else {
+		himetric->x = (LONG)(container->x / across);
+		himetric->y = (LONG)(container->y / down);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI control_TranslateAccelerator(IOleControlSite *face, MSG *message, DWORD keys) { return S_FALSE; }
+static HRESULT WINAPI control_OnFocus(IOleControlSite *face, BOOL got) { return S_OK; }
+static HRESULT WINAPI control_ShowPropertyFrame(IOleControlSite *face) { return E_NOTIMPL; }
+
+static IOleControlSiteVtbl control_methods = {control_QueryInterface, control_AddRef, control_Release, control_OnControlInfoChanged, control_LockInPlaceActive,
+	control_GetExtendedControl, control_TransformCoords, control_TranslateAccelerator, control_OnFocus, control_ShowPropertyFrame};
+
+static HRESULT WINAPI services_QueryService(IServiceProvider *face, REFGUID service, REFIID riid, void **out)
+{
+	node *const holder = SITE(face, services)->holder;
+	IServiceProvider *page;
+	HRESULT status;
+	*out = NULL;
+	if (!holder || FAILED(status = object_query(&holder->page->base.base, &IID_IServiceProvider, (void **)&page)))
+		return E_FAIL;
+	status = IServiceProvider_QueryService(page, service, riid, out);
+	IServiceProvider_Release(page);
+	return status;
+}
+
+static IServiceProviderVtbl services_methods = {services_QueryInterface, services_AddRef, services_Release, services_QueryService};
+
+/* What the surroundings of the object are like. */
+static HRESULT WINAPI ambient_GetTypeInfoCount(IDispatch *face, UINT *count) { return *count = 0, S_OK; }
+static HRESULT WINAPI ambient_GetTypeInfo(IDispatch *face, UINT index, LCID locale, ITypeInfo **out) { return *out = NULL, E_NOTIMPL; }
+static HRESULT WINAPI ambient_GetIDsOfNames(IDispatch *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids) { return DISP_E_UNKNOWNNAME; }
+
+static HRESULT WINAPI ambient_Invoke(IDispatch *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info,
+	UINT *wrong)
+{
+	if (!out)
+		return E_POINTER;
+	switch (id) {
+	case DISPID_AMBIENT_USERMODE: return give_flag(out, TRUE);
+	case DISPID_AMBIENT_UIDEAD: case DISPID_AMBIENT_SHOWGRABHANDLES: case DISPID_AMBIENT_SHOWHATCHING: return give_flag(out, FALSE);
+	case DISPID_AMBIENT_SUPPORTSMNEMONICS: case DISPID_AMBIENT_MESSAGEREFLECT: return give_flag(out, FALSE);
+	case DISPID_AMBIENT_BACKCOLOR: return give_number(out, (LONG)(0x80000000 | COLOR_WINDOW));
+	case DISPID_AMBIENT_FORECOLOR: return give_number(out, (LONG)(0x80000000 | COLOR_WINDOWTEXT));
+	case DISPID_AMBIENT_LOCALEID: return give_number(out, GetUserDefaultLCID());
+	}
+	return DISP_E_MEMBERNOTFOUND;
+}
