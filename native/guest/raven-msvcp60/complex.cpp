@@ -363,3 +363,90 @@ complex<N> __cdecl cosh(const complex<N> &value)
 	return complex<N>(C::_Cosh(value.real(), C::cos(value.imag())), C::_Sinh(value.real(), C::sin(value.imag())));
 }
 template <class N>
+complex<N> __cdecl sinh(const complex<N> &value)
+{
+	typedef _Ctr<N> C;
+	return complex<N>(C::_Sinh(value.real(), C::cos(value.imag())), C::_Cosh(value.real(), C::sin(value.imag())));
+}
+template <class N>
+complex<N> __cdecl exp(const complex<N> &value)
+{
+	typedef _Ctr<N> C;
+	N real = value.real(), imaginary = value.real();
+	C::_Exp(&real, C::cos(value.imag()), 0);
+	C::_Exp(&imaginary, C::sin(value.imag()), 0);
+	return complex<N>(real, imaginary);
+}
+template <class N>
+complex<N> __cdecl log(const complex<N> &value)
+{
+	typedef _Ctr<N> C;
+	int power;
+	const N angle = C::atan2(value.imag(), value.real()), size = _Fabs<N>(value, &power);
+	return complex<N>(!size ? -C::_Infv(size) : C::log(size) + power * N(0.69314718055994530942), angle);
+}
+template <class N>
+complex<N> __cdecl log10(const complex<N> &value)
+{
+	const complex<N> natural = log<N>(value);
+	return complex<N>(natural.real() * N(0.43429448190325182765), natural.imag() * N(0.43429448190325182765));
+}
+template <class N>
+complex<N> __cdecl pow(const complex<N> &value, const N &power)
+{
+	typedef _Ctr<N> C;
+	if (!value.imag()) {
+		if (value.real() >= 0)
+			return complex<N>(C::pow(value.real(), power), 0);
+	} else if (!power)
+		return complex<N>(1, 0);
+	const complex<N> natural = log<N>(value);
+	return exp<N>(complex<N>(power * natural.real(), power * natural.imag()));
+}
+template <class N>
+complex<N> __cdecl pow(const complex<N> &value, int power)
+{
+	complex<N> square = value, made(1);
+	for (unsigned int left = power < 0 ? 0u - power : power; left; left >>= 1) {
+		if (left & 1)
+			operator*=<N, N>(made, square);
+		if (left > 1)
+			operator*=<N, N>(square, square);
+	}
+	return power < 0 ? operator/<N>(complex<N>(1), made) : made;
+}
+template <class N>
+complex<N> __cdecl pow(const N &value, const complex<N> &power)
+{
+	typedef _Ctr<N> C;
+	if (!power.imag())
+		return complex<N>(C::pow(value, power.real()), 0);
+	if (!value)
+		return complex<N>(0, 0);
+	const complex<N> natural(C::log(value < 0 ? -value : value), value < 0 ? N(3.14159265358979323846) : 0);
+	return exp<N>(operator*<N>(power, natural));
+}
+template <class N>
+complex<N> __cdecl pow(const complex<N> &value, const complex<N> &power)
+{
+	if (!power.imag())
+		return pow<N>(value, power.real());
+	if (!value.imag())
+		return pow<N>(value.real(), power);
+	return exp<N>(operator*<N>(power, log<N>(value)));
+}
+template <class N>
+complex<N> __cdecl sqrt(const complex<N> &value)
+{
+	typedef _Ctr<N> C;
+	int power;
+	const N size = _Fabs<N>(value, &power);
+	if (!size)
+		return complex<N>(0, 0);
+	/* The power is even, so half of it is the power of the root. */
+	const N part = C::ldexp(value.real() < 0 ? -value.real() : value.real(), -power), root = C::ldexp(C::sqrt(2 * (part + size)), power / 2 - 1);
+	if (value.real() >= 0)
+		return complex<N>(root, value.imag() / (2 * root));
+	const N imaginary = value.imag() < 0 ? -value.imag() : value.imag();
+	return complex<N>(imaginary / (2 * root), value.imag() < 0 ? -root : root);
+}
