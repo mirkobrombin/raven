@@ -460,3 +460,92 @@ void write_markup(const node *one, BOOL outer, builder *into)
 	add_text(into, one->text);
 	add_char(into, '>');
 }
+
+static BOOL draws_itself(const node *one)
+{
+	static const WCHAR *const names[] = {L"input", L"select", L"textarea", L"object", L"embed", L"iframe", L"applet"};
+	int index;
+	for (index = 0; index < ARRAYSIZE(names); ++index)
+		if (!lstrcmpW(one->text, names[index]))
+			return TRUE;
+	return FALSE;
+}
+
+static int number_node(document *page, node *one)
+{
+	if (page->number_count >= page->number_room) {
+		const int room = page->number_room * 2 + 256;
+		node **const grown = resize(page->numbered, room * sizeof *grown);
+		if (!grown)
+			return -1;
+		page->numbered = grown;
+		page->number_room = room;
+	}
+	page->numbered[page->number_count] = one;
+	return one->number = page->number_count++;
+}
+
+static void write_part(document *page, node *one, builder *into)
+{
+	node *child;
+	WCHAR number[16];
+	int index;
+	if (one->type == NODE_TEXT) {
+		if (one->parent->type == NODE_ELEMENT && one->parent->tag->flags & TAG_RAW)
+			add_text(into, one->text);
+		else
+			add_escaped(into, one->text, FALSE);
+		return;
+	}
+	if (one->type != NODE_ELEMENT || is_tag(one, L"script"))
+		return;
+	if (is_sheet(one)) {
+		if (attribute_of(one, L"disabled"))
+			return;
+		/* A sheet from elsewhere that a script changed goes in as the page's own. */
+		if (one->value) {
+			add_text(into, L"<style>");
+			add_text(into, one->value);
+			add_text(into, L"</style>");
+			return;
+		}
+	}
+	add_char(into, '<');
+	add_text(into, one->text);
+	wsprintfW(number, L"%d", number_node(page, one));
+	add_attribute(into, L"raven-node", number);
+	for (index = 0; index < one->attribute_count; ++index) {
+		const attribute *const own = one->attributes + index;
+		/* The engine under this one tells a link to a style sheet by small letters. */
+		if (!lstrcmpW(own->name, L"rel") || !lstrcmpW(own->name, L"type") || !lstrcmpW(own->name, L"align")) {
+			WCHAR *const small = copy_text(own->value);
+			if (small)
+				add_attribute(into, own->name, CharLowerW(small));
+			release_memory(small);
+		} else {
+			add_attribute(into, own->name, own->value);
+		}
+	}
+	add_char(into, '>');
+	if (one->tag->flags & TAG_VOID)
+		return;
+	for (child = draws_itself(one) ? NULL : one->first; child; child = child->next)
+		write_part(page, child, into);
+	add_text(into, L"</");
+	add_text(into, one->text);
+	add_char(into, '>');
+}
+
+void write_layout(document *page, builder *into)
+{
+	node *child;
+	int index;
+	for (index = 0; index < page->number_count; ++index)
+		if (page->numbered[index])
+			page->numbered[index]->number = -1;
+	page->number_count = 0;
+	if (!page->quirks)
+		add_text(into, L"<!DOCTYPE html>");
+	for (child = page->base.first; child; child = child->next)
+		write_part(page, child, into);
+}
