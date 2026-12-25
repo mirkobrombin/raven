@@ -1801,6 +1801,86 @@ static const IPersistStreamInitVtbl persist_vtbl = {
 	.InitNew = persist_init,
 };
 
+static HRESULT WINAPI bag_query(IPersistPropertyBag *iface, REFIID iid, void **out)
+{
+	return browser_query(&from_bag(iface)->IWebBrowser2_iface, iid, out);
+}
+
+static ULONG WINAPI bag_add_ref(IPersistPropertyBag *iface)
+{
+	return browser_add_ref(&from_bag(iface)->IWebBrowser2_iface);
+}
+
+static ULONG WINAPI bag_release(IPersistPropertyBag *iface)
+{
+	return browser_release(&from_bag(iface)->IWebBrowser2_iface);
+}
+
+static HRESULT WINAPI bag_class(IPersistPropertyBag *iface, CLSID *out)
+{
+	return persist_class(&from_bag(iface)->IPersistStreamInit_iface, out);
+}
+
+static HRESULT WINAPI bag_init(IPersistPropertyBag *iface)
+{
+	return S_OK;
+}
+
+static HRESULT WINAPI bag_load(IPersistPropertyBag *iface, IPropertyBag *bag, IErrorLog *log)
+{
+	VARIANT value;
+	V_VT(&value) = VT_BSTR;
+	V_BSTR(&value) = NULL;
+	if (SUCCEEDED(IPropertyBag_Read(bag, L"Location", &value, log)) && V_VT(&value) == VT_BSTR && V_BSTR(&value) && *V_BSTR(&value))
+		navigate(from_bag(iface), V_BSTR(&value));
+	VariantClear(&value);
+	return S_OK;
+}
+
+static HRESULT WINAPI bag_save(IPersistPropertyBag *iface, IPropertyBag *bag, BOOL clear, BOOL all)
+{
+	return S_OK;
+}
+
+static const IPersistPropertyBagVtbl bag_vtbl = {
+	.QueryInterface = bag_query,
+	.AddRef = bag_add_ref,
+	.Release = bag_release,
+	.GetClassID = bag_class,
+	.InitNew = bag_init,
+	.Load = bag_load,
+	.Save = bag_save,
+};
+
+static HRESULT WINAPI target_query(IOleCommandTarget *iface, REFIID iid, void **out)
+{
+	return browser_query(&from_target(iface)->IWebBrowser2_iface, iid, out);
+}
+
+static ULONG WINAPI target_add_ref(IOleCommandTarget *iface)
+{
+	return browser_add_ref(&from_target(iface)->IWebBrowser2_iface);
+}
+
+static ULONG WINAPI target_release(IOleCommandTarget *iface)
+{
+	return browser_release(&from_target(iface)->IWebBrowser2_iface);
+}
+
+static HRESULT WINAPI target_status(IOleCommandTarget *iface, const GUID *group, ULONG count, OLECMD *commands, OLECMDTEXT *text)
+{
+	IOleCommandTarget *page;
+	if (SUCCEEDED(page_query(from_target(iface), &IID_IOleCommandTarget, (void **)&page))) {
+		const HRESULT status = IOleCommandTarget_QueryStatus(page, group, count, commands, text);
+		IOleCommandTarget_Release(page);
+		return status;
+	}
+	if (group)
+		return OLECMDERR_E_UNKNOWNGROUP;
+	for (ULONG i = 0; i < count; i++)
+		commands[i].cmdf = commands[i].cmdID == OLECMDID_REFRESH || commands[i].cmdID == OLECMDID_STOP ? OLECMDF_SUPPORTED | OLECMDF_ENABLED : 0;
+	return S_OK;
+}
 static HRESULT create_browser(REFIID iid, void **out)
 {
 	browser *control = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*control));
