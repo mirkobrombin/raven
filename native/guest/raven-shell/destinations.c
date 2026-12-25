@@ -185,3 +185,60 @@ static HRESULT STDMETHODCALLTYPE list_category(ICustomDestinationList *face, LPC
 {
 	return name && items ? list_change(face) : E_INVALIDARG;
 }
+
+static HRESULT STDMETHODCALLTYPE list_known(ICustomDestinationList *face, KNOWNDESTCATEGORY category)
+{
+	return category == KDC_FREQUENT || category == KDC_RECENT ? list_change(face) : E_INVALIDARG;
+}
+
+static HRESULT STDMETHODCALLTYPE list_tasks(ICustomDestinationList *face, IObjectArray *items) { return items ? list_change(face) : E_INVALIDARG; }
+
+static HRESULT STDMETHODCALLTYPE list_commit(ICustomDestinationList *face)
+{
+	const HRESULT status = list_change(face);
+	OBJECT_OF(List, face)->begun = FALSE;
+	return status;
+}
+
+static HRESULT STDMETHODCALLTYPE list_removed(ICustomDestinationList *face, REFIID iid, void **out) { return raven_make_collection(iid, out); }
+static HRESULT STDMETHODCALLTYPE list_delete(ICustomDestinationList *face, LPCWSTR name) { return S_OK; }
+
+static HRESULT STDMETHODCALLTYPE list_abort(ICustomDestinationList *face)
+{
+	OBJECT_OF(List, face)->begun = FALSE;
+	return S_OK;
+}
+
+static const ICustomDestinationListVtbl list_methods = {UNKNOWN_METHODS, list_application, list_begin, list_category, list_known, list_tasks,
+	list_commit, list_removed, list_delete, list_abort};
+static const FaceEntry list_faces[] = {FACE(List, face, IID_ICustomDestinationList, list_methods), NO_FACE};
+
+HRESULT raven_make_destination_list(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(List), list_faces, NULL), iid, out);
+}
+
+static HRESULT STDMETHODCALLTYPE destinations_application(IApplicationDestinations *face, LPCWSTR name) { return name ? S_OK : E_INVALIDARG; }
+static HRESULT STDMETHODCALLTYPE destinations_remove(IApplicationDestinations *face, IUnknown *item) { return item ? S_OK : E_INVALIDARG; }
+static HRESULT STDMETHODCALLTYPE destinations_remove_all(IApplicationDestinations *face) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE documents_application(IApplicationDocumentLists *face, LPCWSTR name) { return name ? S_OK : E_INVALIDARG; }
+
+static HRESULT STDMETHODCALLTYPE documents_list(IApplicationDocumentLists *face, APPDOCLISTTYPE kind, UINT wanted, REFIID iid, void **out)
+{
+	return kind == ADLT_RECENT || kind == ADLT_FREQUENT ? raven_make_collection(iid, out) : E_INVALIDARG;
+}
+
+static const IApplicationDestinationsVtbl destinations_methods = {UNKNOWN_METHODS, destinations_application, destinations_remove, destinations_remove_all};
+static const IApplicationDocumentListsVtbl documents_methods = {UNKNOWN_METHODS, documents_application, documents_list};
+static const FaceEntry destinations_faces[] = {FACE(List, face, IID_IApplicationDestinations, destinations_methods), NO_FACE};
+static const FaceEntry documents_faces[] = {FACE(List, face, IID_IApplicationDocumentLists, documents_methods), NO_FACE};
+
+HRESULT raven_make_destinations(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(List), destinations_faces, NULL), iid, out);
+}
+
+HRESULT raven_make_document_lists(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(List), documents_faces, NULL), iid, out);
+}
