@@ -600,6 +600,7 @@
         "native/guest/raven-atl100/README.md",
         "native/guest/raven-atl100/atl.h",
         "native/guest/raven-atl100/ax.c",
+        "native/guest/raven-atl100/classes.c",
         "native/guest/raven-atl100/exports.txt",
         "native/guest/raven-atl100/module.c",
         "native/guest/raven-atl100/registrar.c",
