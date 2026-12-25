@@ -129,6 +129,19 @@ static void *factory(void *unused)
 // runtime tells it from Linux code.
 static uint64_t first_block;
 
+// Where a thread block holds the number of its task, 0 when it was not found. The C library writes it into the locks that the kernel
+// hands over (priority inheritance, as in NVIDIA's driver), and the kernel lets only the task of that number release them. So a block
+// holds the number of the thread that borrows it, not the parked thread's.
+static uint64_t task_number_offset;
+
+static void find_task_number(uint64_t block)
+{
+	const uint32_t number = (uint32_t)raw_syscall(SYS_gettid, 0, 0, 0);
+	for (uint64_t offset = 0; offset < 1024 && !task_number_offset; offset += sizeof number)
+		if (*(const uint32_t *)(uintptr_t)(block + offset) == number)
+			task_number_offset = offset;
+}
+
 // Gives the calling thread its selector and a thread block of its own, which the TEB keeps (see linux_side.h). Returns the thread
 // block, 0 when none could be made.
 __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
@@ -150,6 +163,8 @@ __attribute__((ms_abi)) static uint64_t bind_thread(volatile uint8_t *selector)
 			futex(&request.answered, FUTEX_WAIT_PRIVATE, 0);
 		block = __atomic_load_n(&request.thread_pointer, __ATOMIC_RELAXED);
 	}
+	if (block && task_number_offset)
+		*(uint32_t *)(uintptr_t)(block + task_number_offset) = (uint32_t)raw_syscall(SYS_gettid, 0, 0, 0);
 	// The stack's lowest page stays a guard. Straight system calls: with FS at 0 the C library's functions, and resolving them, may not
 	// run.
 	const long mapped = block ? raw_syscall6(SYS_mmap, 0, RAVEN_LINUX_STACK_SIZE, PROT_READ | PROT_WRITE,
@@ -228,6 +243,7 @@ int main(void)
 	if (pthread_create(&thread, 0, factory, 0) != 0)
 		return 1;
 	first_block = thread_pointer();
+	find_task_number(first_block);
 	// The runtime reads the table from RDI where the guest first stops.
 	__asm__ volatile("mov %0, %%rdi\n\tjmp raven_gate" : : "r"(&side) : "rdi", "memory");
 	__builtin_unreachable();
