@@ -230,3 +230,75 @@ static HRESULT WINAPI settings_set(void *self, const void *values)
 	LeaveCriticalSection(&mine->lock);
 	return status;
 }
+
+static HRESULT WINAPI settings_get(void *self, void *values)
+{
+	object *const mine = object_at(self, SETTINGS);
+	if (!values)
+		return E_POINTER;
+	EnterCriticalSection(&mine->lock);
+	memcpy(values, mine->values, mine->about->count * 4);
+	LeaveCriticalSection(&mine->lock);
+	return S_OK;
+}
+
+/* The rooms of the I3DL2 specification, in the order of dsound.h, which starts with the one the object has. */
+static const DSFXI3DL2Reverb rooms[] = {
+	{I3DL2_ENVIRONMENT_PRESET_DEFAULT},
+	{I3DL2_ENVIRONMENT_PRESET_GENERIC},
+	{I3DL2_ENVIRONMENT_PRESET_PADDEDCELL},
+	{I3DL2_ENVIRONMENT_PRESET_ROOM},
+	{I3DL2_ENVIRONMENT_PRESET_BATHROOM},
+	{I3DL2_ENVIRONMENT_PRESET_LIVINGROOM},
+	{I3DL2_ENVIRONMENT_PRESET_STONEROOM},
+	{I3DL2_ENVIRONMENT_PRESET_AUDITORIUM},
+	{I3DL2_ENVIRONMENT_PRESET_CONCERTHALL},
+	{I3DL2_ENVIRONMENT_PRESET_CAVE},
+	{I3DL2_ENVIRONMENT_PRESET_ARENA},
+	{I3DL2_ENVIRONMENT_PRESET_HANGAR},
+	{I3DL2_ENVIRONMENT_PRESET_CARPETEDHALLWAY},
+	{I3DL2_ENVIRONMENT_PRESET_HALLWAY},
+	{I3DL2_ENVIRONMENT_PRESET_STONECORRIDOR},
+	{I3DL2_ENVIRONMENT_PRESET_ALLEY},
+	{I3DL2_ENVIRONMENT_PRESET_FOREST},
+	{I3DL2_ENVIRONMENT_PRESET_CITY},
+	{I3DL2_ENVIRONMENT_PRESET_MOUNTAINS},
+	{I3DL2_ENVIRONMENT_PRESET_QUARRY},
+	{I3DL2_ENVIRONMENT_PRESET_PLAIN},
+	{I3DL2_ENVIRONMENT_PRESET_PARKINGLOT},
+	{I3DL2_ENVIRONMENT_PRESET_SEWERPIPE},
+	{I3DL2_ENVIRONMENT_PRESET_UNDERWATER},
+	{I3DL2_ENVIRONMENT_PRESET_SMALLROOM},
+	{I3DL2_ENVIRONMENT_PRESET_MEDIUMROOM},
+	{I3DL2_ENVIRONMENT_PRESET_LARGEROOM},
+	{I3DL2_ENVIRONMENT_PRESET_MEDIUMHALL},
+	{I3DL2_ENVIRONMENT_PRESET_LARGEHALL},
+	{I3DL2_ENVIRONMENT_PRESET_PLATE},
+};
+
+static HRESULT WINAPI settings_set_preset(void *self, DWORD preset)
+{
+	if (preset >= ARRAYSIZE(rooms))
+		return E_INVALIDARG;
+	const HRESULT status = settings_set(self, &rooms[preset]);
+	if (status == S_OK)
+		object_at(self, SETTINGS)->preset = preset;
+	return status;
+}
+static HRESULT WINAPI settings_get_preset(void *self, DWORD *preset)
+{
+	return preset ? (*preset = object_at(self, SETTINGS)->preset, S_OK) : E_POINTER;
+}
+static HRESULT WINAPI settings_set_quality(void *self, LONG quality)
+{
+	if (quality < DSFX_I3DL2REVERB_QUALITY_MIN || quality > DSFX_I3DL2REVERB_QUALITY_MAX)
+		return E_INVALIDARG;
+	object_at(self, SETTINGS)->quality = quality;
+	return S_OK;
+}
+static HRESULT WINAPI settings_get_quality(void *self, LONG *quality)
+{
+	return quality ? (*quality = object_at(self, SETTINGS)->quality, S_OK) : E_POINTER;
+}
+static const void *const settings_table[] = {settings_query, settings_reference, settings_release, settings_set, settings_get,
+	settings_set_preset, settings_get_preset, settings_set_quality, settings_get_quality};
