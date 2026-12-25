@@ -525,3 +525,100 @@ typedef IWMReaderAdvanced6 advanced;
 static HRESULT WINAPI more_query(advanced *face, REFIID iid, void **out) { return reader_query(&of_advanced(face)->face, iid, out); }
 static ULONG WINAPI more_reference(advanced *face) { return reader_reference(&of_advanced(face)->face); }
 static ULONG WINAPI more_release(advanced *face) { return reader_release(&of_advanced(face)->face); }
+
+/* A switch that the program sets and asks for. */
+static HRESULT set_flag(BOOL *place, BOOL value)
+{
+	*place = !!value;
+	return S_OK;
+}
+static HRESULT give_flag(const BOOL *place, WINBOOL *out)
+{
+	if (!place || !out)
+		return E_INVALIDARG;
+	*out = *place;
+	return S_OK;
+}
+static HRESULT choose_clock(reader *self, BOOL own)
+{
+	if (own && !self->more)
+		return NS_E_INVALID_REQUEST;
+	set_clock(self, clock_now(self));
+	self->user_time = self->base;
+	self->user_clock = !!own;
+	WakeAllConditionVariable(&self->changed);
+	return S_OK;
+}
+static HRESULT WINAPI more_set_clock(advanced *face, WINBOOL own) { WITH_FILM(of_advanced(face), choose_clock(self, own)); }
+static HRESULT WINAPI more_clock(advanced *face, WINBOOL *out) { WITH_FILM(of_advanced(face), give_flag(&self->user_clock, out)); }
+static HRESULT new_time(reader *self, QWORD time)
+{
+	if (!self->user_clock)
+		return E_UNEXPECTED;
+	self->user_time = time;
+	self->told_time = FALSE;
+	WakeAllConditionVariable(&self->changed);
+	return S_OK;
+}
+static HRESULT WINAPI more_time(advanced *face, QWORD time) { WITH_FILM(of_advanced(face), new_time(self, time)); }
+static HRESULT WINAPI more_set_manual(advanced *face, WINBOOL manual) { WITH_FILM(of_advanced(face), set_flag(&self->manual, manual)); }
+static HRESULT WINAPI more_manual(advanced *face, WINBOOL *out) { WITH_FILM(of_advanced(face), give_flag(&self->manual, out)); }
+
+static HRESULT select_streams(reader *self, WORD count, const WORD *numbers, const WMT_STREAM_SELECTION *selections)
+{
+	return self->manual ? film_select(&self->film, count, numbers, selections) : NS_E_INVALID_REQUEST;
+}
+static HRESULT WINAPI more_select(advanced *face, WORD count, WORD *numbers, WMT_STREAM_SELECTION *selections)
+{
+	WITH_FILM(of_advanced(face), select_streams(self, count, numbers, selections));
+}
+static HRESULT WINAPI more_selected(advanced *face, WORD number, WMT_STREAM_SELECTION *out)
+{
+	WITH_FILM(of_advanced(face), film_selected(&self->film, number, out));
+}
+static HRESULT WINAPI more_set_calls(advanced *face, WINBOOL wanted) { WITH_FILM(of_advanced(face), set_flag(&self->selection_calls, wanted)); }
+static HRESULT WINAPI more_calls(advanced *face, WINBOOL *out) { WITH_FILM(of_advanced(face), give_flag(&self->selection_calls, out)); }
+
+static HRESULT set_stored(reader *self, WORD number, BOOL stored)
+{
+	stream *const item = stream_numbered(&self->film, number);
+	if (!item || (stored && !self->more))
+		return NS_E_INVALID_REQUEST;
+	if (item->compressed != !!stored)
+		self->film.running = FALSE;
+	item->compressed = !!stored;
+	return S_OK;
+}
+static HRESULT WINAPI more_set_stored(advanced *face, WORD number, WINBOOL stored) { WITH_FILM(of_advanced(face), set_stored(self, number, stored)); }
+static HRESULT stored_flag(reader *self, WORD number, WINBOOL *out)
+{
+	const stream *const item = stream_numbered(&self->film, number);
+	return give_flag(item ? &item->compressed : NULL, out);
+}
+static HRESULT WINAPI more_stored(advanced *face, WORD number, WINBOOL *out) { WITH_FILM(of_advanced(face), stored_flag(self, number, out)); }
+
+static HRESULT set_own(reader *self, stream *item, BOOL stored, BOOL own)
+{
+	if (!item)
+		return E_INVALIDARG;
+	if (own && !self->more)
+		return NS_E_INVALID_REQUEST;
+	return set_flag(&item->own_buffers[stored], own);
+}
+static HRESULT WINAPI more_set_own(advanced *face, DWORD number, WINBOOL own)
+{
+	WITH_FILM(of_advanced(face), set_own(self, output_numbered(&self->film, number), FALSE, own));
+}
+static HRESULT WINAPI more_set_own_stored(advanced *face, WORD number, WINBOOL own)
+{
+	WITH_FILM(of_advanced(face), set_own(self, stream_numbered(&self->film, number), TRUE, own));
+}
+static HRESULT own_flag(const stream *item, BOOL stored, WINBOOL *out) { return give_flag(item ? &item->own_buffers[stored] : NULL, out); }
+static HRESULT WINAPI more_own(advanced *face, DWORD number, WINBOOL *out)
+{
+	WITH_FILM(of_advanced(face), own_flag(output_numbered(&self->film, number), FALSE, out));
+}
+static HRESULT WINAPI more_own_stored(advanced *face, WORD number, WINBOOL *out)
+{
+	WITH_FILM(of_advanced(face), own_flag(stream_numbered(&self->film, number), TRUE, out));
+}
