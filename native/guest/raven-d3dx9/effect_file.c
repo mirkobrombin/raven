@@ -95,3 +95,100 @@ static void free_states(state_list *list)
 	}
 	FREE(list->states);
 }
+
+static void free_shape(parameter *own)
+{
+	const UINT count = own->elements ? own->elements : own->members;
+	for (UINT index = 0; own->children && index < count; ++index)
+		free_shape(&own->children[index]);
+	for (UINT index = 0; own->annotations && index < own->annotation_count; ++index)
+		free_shape(&own->annotations[index]);
+	if (own->sampler && !own->elements) {
+		free_states(own->sampler);
+		FREE(own->sampler);
+	}
+	if (own->top == own && own->block && !InterlockedDecrement(&own->block->references)) {
+		drop_value(own, own->block->data);
+		FREE(own->block);
+	}
+	FREE(own->children);
+	FREE(own->annotations);
+}
+
+/* Reads the type at *offset and leaves it after it; the elements of an array have the array's own type. */
+static void read_shape(reader *from, parameter *own, UINT *offset, parameter *top, UINT depth)
+{
+	const UINT start = *offset;
+	memcpy(own->mark, parameter_mark, MARK_SIZE);
+	own->top = top;
+	own->type = word_at(from, start);
+	own->class = word_at(from, start + 4);
+	own->name = name_at(from, word_at(from, start + 8));
+	own->semantic = name_at(from, word_at(from, start + 12));
+	own->elements = word_at(from, start + 16);
+	*offset = start + 20;
+	if (from->failed || depth > DEEPEST)
+		goto wrong;
+	switch (own->class) {
+	case D3DXPC_VECTOR:
+		own->columns = word_at(from, *offset);
+		own->rows = word_at(from, *offset + 4);
+		*offset += 8;
+		break;
+	case D3DXPC_SCALAR:
+	case D3DXPC_MATRIX_ROWS:
+	case D3DXPC_MATRIX_COLUMNS:
+		own->rows = word_at(from, *offset);
+		own->columns = word_at(from, *offset + 4);
+		*offset += 8;
+		break;
+	case D3DXPC_STRUCT:
+		own->members = word_at(from, *offset);
+		*offset += 4;
+		break;
+	case D3DXPC_OBJECT:
+		if (own->type < D3DXPT_STRING || own->type > D3DXPT_VERTEXSHADER)
+			goto wrong;
+		break;
+	default:
+		goto wrong;
+	}
+	if (own->rows > 4 || own->columns > 4)
+		goto wrong;
+	const UINT after = *offset;
+	if (own->elements) {
+		own->children = list_of(from, own->elements, sizeof *own->children);
+		const UINT elements = own->elements;
+		for (UINT index = 0; !from->failed && index < elements; ++index) {
+			parameter *const child = &own->children[index];
+			/* An element is the array itself but for being one. */
+			UINT again = after;
+			*child = *own;
+			child->elements = 0;
+			child->children = NULL;
+			if (child->class == D3DXPC_STRUCT) {
+				child->children = list_of(from, child->members, sizeof *child->children);
+				for (UINT member = 0; !from->failed && member < child->members; ++member) {
+					read_shape(from, &child->children[member], &again, top, depth + 1);
+					child->bytes += child->children[member].bytes;
+				}
+				*offset = again;
+			} else {
+				child->bytes = child->class == D3DXPC_OBJECT ? sizeof(void *) : child->rows * child->columns * 4;
+			}
+			own->bytes += child->bytes;
+		}
+	} else if (own->class == D3DXPC_STRUCT) {
+		own->children = list_of(from, own->members, sizeof *own->children);
+		for (UINT member = 0; !from->failed && member < own->members; ++member) {
+			read_shape(from, &own->children[member], offset, top, depth + 1);
+			own->bytes += own->children[member].bytes;
+		}
+	} else {
+		own->bytes = own->class == D3DXPC_OBJECT ? sizeof(void *) : own->rows * own->columns * 4;
+	}
+	return;
+wrong:
+	from->failed = TRUE;
+	own->elements = own->members = 0;
+}
