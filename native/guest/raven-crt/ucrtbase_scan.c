@@ -192,3 +192,97 @@ static int read_integer(scan_source *from, int base, int width, unsigned long lo
 	*out = negative ? 0 - value : value;
 	return digits;
 }
+
+/* A number as strtod reads it, or infinity and not-a-number by name. */
+static int read_float(scan_source *from, int width, double *out)
+{
+	wchar_t field[900];
+	size_t length = 0, used = 0;
+	int negative = 0, exponent = 0, point = 0, base = 10;
+	const int sign = scan_look(from);
+#define KEEP() (field[length++] = (wchar_t)scan_take(from), --width)
+#define MORE() (width && length + 1 < sizeof field / sizeof *field)
+	if (width && (sign == '-' || sign == '+')) {
+		negative = sign == '-';
+		scan_take(from);
+		--width;
+	}
+	int c = scan_look(from);
+	if ((c | 0x20) == 'i' || (c | 0x20) == 'n') {
+		const char *const name = (c | 0x20) == 'i' ? "infinity" : "nan";
+		for (int at = 0; MORE() && name[at] && (scan_look(from) | 0x20) == name[at]; ++at)
+			KEEP();
+	} else {
+		if (c == '0' && MORE()) {
+			KEEP();
+			if (MORE() && (scan_look(from) | 0x20) == 'x') {
+				KEEP();
+				base = 16;
+			}
+		}
+		for (; MORE(); KEEP()) {
+			c = scan_look(from);
+			if (!exponent && c == '.' && !point)
+				point = 1;
+			else if (!exponent && length && (c | 0x20) == (base == 16 ? 'p' : 'e')) {
+				KEEP();
+				exponent = 1;
+				if (!MORE() || (scan_look(from) != '+' && scan_look(from) != '-' && scan_digit(scan_look(from), 10) < 0))
+					break;
+			} else if (scan_digit(c, exponent ? 10 : base) < 0)
+				break;
+		}
+	}
+#undef KEEP
+#undef MORE
+	field[length] = 0;
+	const double value = float_read(field, &used);
+	*out = negative ? -value : value;
+	return used != 0;
+}
+
+/* ---- the format ---- */
+
+/* The bytes of an integer by the letters before its conversion; `letters` moves past them. */
+static int integer_size(const wchar_t **letters, int *size)
+{
+	const wchar_t *at = *letters;
+	int bytes = 4;
+	*size = 0;
+	if (at[0] == 'h') {
+		*size = -1;
+		bytes = at[1] == 'h' ? 1 : 2;
+		at += at[1] == 'h' ? 2 : 1;
+	} else if (at[0] == 'l' || at[0] == 'w') {
+		*size = 1;
+		bytes = at[0] == 'l' && at[1] == 'l' ? 8 : 4;
+		at += at[0] == 'l' && at[1] == 'l' ? 2 : 1;
+	} else if (at[0] == 'I' && at[1] == '6' && at[2] == '4') {
+		bytes = 8;
+		at += 3;
+	} else if (at[0] == 'I' && at[1] == '3' && at[2] == '2')
+		at += 3;
+	else if (at[0] == 'I' || at[0] == 'z' || at[0] == 't') {
+		bytes = sizeof(size_t);
+		++at;
+	} else if (at[0] == 'L' || at[0] == 'j') {
+		*size = 1;
+		bytes = 8;
+		++at;
+	}
+	*letters = at;
+	return bytes;
+}
+
+static int in_set(const wchar_t *set, const wchar_t *end, int c)
+{
+	for (const wchar_t *at = set; at < end; ++at)
+		if (at + 2 < end && at[1] == '-') {
+			const wchar_t low = at[0] < at[2] ? at[0] : at[2], high = at[0] < at[2] ? at[2] : at[0];
+			if (c >= low && c <= high)
+				return 1;
+			at += 2;
+		} else if (*at == c)
+			return 1;
+	return 0;
+}
