@@ -73,3 +73,87 @@ static void note(const char *format, ...)
 }
 
 using namespace std;
+
+static void texts()
+{
+	string one("hello"), two(one), three(5, 'x'), four("world wide", 5);
+	note("text %s %s %s %s %d %d", one.c_str(), two.c_str(), three.c_str(), four.c_str(), int(one.size()), int(one.capacity()));
+	note("shared %d", one.c_str() == two.c_str());
+	two[0] = 'J';
+	note("own %s %s %d", one.c_str(), two.c_str(), one.c_str() == two.c_str());
+	const string five(two);
+	note("frozen %d", five.c_str() == two.c_str());
+	one += ' ';
+	one += four;
+	one.append(3, '!').append("abcdef", 2).append(four, 1, 2);
+	note("added %s %d %d", one.c_str(), int(one.size()), int(one.capacity()));
+	note("found %d %d %d %d %d %d", int(one.find("wor")), int(one.find('o')), int(one.rfind('o')), int(one.find("zz")), int(one.find_first_of("xyzl")),
+		int(one.find_last_of("!")));
+	note("not %d %d %d %d", int(one.find_first_not_of("hel")), int(one.find_last_not_of("or")), int(one.find("", 3)), int(one.rfind("")));
+	one.insert(5, ",").insert(size_t(0), 2, '>').insert(1, "abc", 2).insert(3, four, 0, 3);
+	note("put in %s", one.c_str());
+	one.erase(3, 4).replace(0, 2, "<<<<").replace(size_t(1), size_t(1), size_t(3), '-');
+	note("changed %s %d", one.c_str(), int(one.size()));
+	note("part %s|%s|", one.substr(2, 5).c_str(), one.substr(one.size()).c_str());
+	note("order %d %d %d %d %d", four.compare("world"), four.compare("worle"), four.compare(0, 3, "wor"), string("a").compare(string("ab")),
+		string("b").compare("ab"));
+	note("signs %d%d%d%d%d%d", four == string("world"), four != "world", string("a") < "b", "b" < string("a"), string("b") >= string("b"),
+		string("a") > "b");
+	note("sum %s %s %s", (one + four).c_str(), ("x" + four + "y").c_str(), ('(' + four + ')').c_str());
+	static const int sizes1[] = { 31, 32, 63, 64, 100, 200 };
+	for (const int size : sizes1) {
+		string grown;
+		grown.assign(size, 'g');
+		const int room = int(grown.capacity());
+		grown.append(1, 'h');
+		note("room %d %d %d", size, room, int(grown.capacity()));
+		grown.resize(3);
+		note("less %s %d", grown.c_str(), int(grown.capacity()));
+	}
+	string reserved;
+	reserved.reserve(77);
+	note("reserved %d %d", int(reserved.size()), int(reserved.capacity()));
+	reserved.reserve();
+	note("again %d", int(reserved.capacity()));
+	char copied[8] = "-------";
+	note("copied %d %s", int(four.copy(copied, 3, 1)), copied);
+	one.swap(four);
+	note("swapped %s %s", one.c_str(), four.c_str());
+	one = one.c_str() + 2;
+	note("from itself %s", one.c_str());
+	one.insert(1, one).append(one, 0, 2);
+	note("into itself %s", one.c_str());
+	note("empty %d %d %s|", string().empty(), int(string().capacity()), string().c_str());
+	const string constant("const");
+	note("at %c %c %d", constant.at(2), constant[1], constant[5]);
+	try {
+		constant.at(9);
+	} catch (const out_of_range &error) {
+		note("error %s", error.what());
+	}
+	try {
+		constant.substr(7);
+	} catch (const exception &error) {
+		note("error %s", error.what());
+	}
+	try {
+		string().append(string::npos, 'x');
+	} catch (const length_error &error) {
+		note("error %s", error.what());
+	}
+	wstring wide(L"wide text");
+	wide += L" more";
+	note("wide %d %d %d %d", int(wide.size()), int(wide.find(L"text")), wide[2], int(wide.capacity()));
+}
+
+template <class N>
+static void number(const char *name, N value, int flags, int precision, int width, char fill)
+{
+	ostringstream to;
+	to.flags(flags);
+	to.precision(precision);
+	to.width(width);
+	to.fill(fill);
+	to << value;
+	note("%s %x %d %d [%s] %d %d", name, flags, precision, width, to.str().c_str(), int(to.width()), to.rdstate());
+}
