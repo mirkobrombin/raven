@@ -642,6 +642,89 @@ void register_values(ApiRegistry &registry, KernelContext &context)
 		});
 }
 
+// What a counter tells about itself: a structure whose strings follow it.
+void register_facts(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	for (const bool wide : {true, false})
+		// PdhGetCounterInfo(counter, with its explanation, size, info)
+		registry.add(std::string("PdhGetCounterInfo") + (wide ? "W" : "A"), 4, [&registry, &objects, wide](ApiCall &call) {
+			const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+			if (!counter || !call[2]) {
+				call.ret(counter ? invalid_argument : invalid_handle);
+				return;
+			}
+			const size_t width = call.pointer_width();
+			const auto place = [&](size_t in_64, size_t in_32) { return width == 8 ? in_64 : in_32; };
+			std::vector<uint8_t> bytes(place(112, 68));
+			const auto number = [&](size_t at, uint64_t value, size_t size) { std::memcpy(bytes.data() + at, &value, size); };
+			const auto string = [&](size_t at, const std::u16string &text) {
+				number(at, call[3] + bytes.size(), width);
+				const auto ended = text + u'\0';
+				const auto narrow = to_ansi(ended, system_ansi_page());
+				const auto *data = wide ? reinterpret_cast<const uint8_t *>(ended.data()) : reinterpret_cast<const uint8_t *>(narrow.data());
+				bytes.insert(bytes.end(), data, data + (wide ? ended.size() * 2 : narrow.size()));
+			};
+			const auto name = call.lend(std::vector<uint8_t>(512)), size = call.lend({0, 1, 0, 0});
+			auto path = counter->path;
+			if (path.machine.empty() && serve(registry, call, "GetComputerNameW", {name, size}))
+				path.machine = call.wide(name);
+			number(4, counter->info->type(), 4);
+			number(16, uint32_t(counter->scale), 4);
+			number(20, counter->info->kind == Kind::count, 4);
+			number(24, counter->user_data, width);
+			number(place(32, 28), counter->query_data, width);
+			string(place(40, 32), path.text());
+			string(place(48, 36), u"\\\\" + path.machine);
+			string(place(56, 40), counter->info->object);
+			if (!path.instance.empty())
+				string(place(64, 44), path.instance);
+			string(place(88, 56), counter->info->name);
+			number(0, bytes.size(), 4);
+			const uint32_t capacity = call.load<uint32_t>(call[2]);
+			call.store<uint32_t>(call[2], uint32_t(bytes.size()));
+			if (!call[3] || capacity < bytes.size()) {
+				call.ret(more_data);
+				return;
+			}
+			call.write(call[3], bytes);
+			call.ret(0);
+		});
+	// PdhCalculateCounterFromRawValue(counter, format, last, first, value)
+	registry.add("PdhCalculateCounterFromRawValue", 5, [&objects](ApiCall &call) {
+		const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+		if (!counter || !call[2] || !call[4]) {
+			call.ret(counter ? invalid_argument : invalid_handle);
+			return;
+		}
+		const auto sample = [&](uint64_t at) { return Sample{call.load<uint64_t>(at + 16), call.load<uint64_t>(at + 24)}; };
+		const auto last = sample(call[2]), first = call[3] ? sample(call[3]) : Sample();
+		const auto value = counter->worked_out(last, call[3] ? &first : nullptr);
+		const auto [status, bits] = value ? format(*counter, *value, call.u32(1)) : Formatted{no_valid_value, 0};
+		call.store<uint32_t>(call[4], status);
+		call.store<uint64_t>(call[4] + 8, bits);
+		call.ret(status);
+	});
+	registry.add("PdhGetCounterTimeBase", 2, [&objects](ApiCall &call) {
+		const bool known = objects.object_as<PerformanceCounter>(call[0]) != nullptr;
+		if (known && call[1])
+			call.store<uint64_t>(call[1], 10000000);
+		call.ret(!known ? invalid_handle : call[1] ? 0 : invalid_argument);
+	});
+	// Counters come from the machine as it runs, and there are no logs of them.
+	registry.add("PdhSetDefaultRealTimeDataSource", 1, [](ApiCall &call) {
+		constexpr uint32_t already_chosen = 0x800007dc;
+		call.ret(already_chosen);
+	});
+	for (const char *name : {"PdhGetLogFileTypeW", "PdhGetLogFileTypeA"})
+		registry.add(name, 2, [](ApiCall &call) {
+			constexpr uint32_t cannot_open_log = 0xc0000bca;
+			if (call[1])
+				call.store<uint32_t>(call[1], 0);
+			call.ret(call[0] && call[1] ? cannot_open_log : invalid_argument);
+		});
+}
+
 void register_paths(ApiRegistry &registry)
 {
 	for (const bool wide : {true, false}) {
@@ -812,6 +895,7 @@ void register_performance_api(ApiRegistry &registry, KernelContext &context)
 {
 	register_queries(registry, context);
 	register_values(registry, context);
+	register_facts(registry, context);
 	register_paths(registry);
 	register_lists(registry);
 }
