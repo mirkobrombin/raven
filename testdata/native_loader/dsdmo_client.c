@@ -171,3 +171,88 @@ static void show_types(IMediaObject *object)
 	}
 	note("latency %08lx\n", IMediaObject_GetInputMaxLatency(object, 0, &latency));
 }
+
+static void show_settings(int kind)
+{
+	static const DWORD sizes[] = {2, 7, 7, 5, 5, 6, 3, 4};
+	IMediaObject *const object = effect_made(kind, 2, 16);
+	settings *face;
+	DWORD numbers[12] = {0};
+	IMediaObject_QueryInterface(object, effects[kind].face, (void **)&face);
+	HRESULT status = face->table->get(face, numbers);
+	note("all %08lx", status);
+	for (DWORD each = 0; each < sizes[kind]; ++each)
+		note(" %08lx", numbers[each]);
+	note("\n");
+	status = face->table->set(face, numbers);
+	note("again %08lx", status);
+	memset(numbers, 0x7f, sizeof numbers);
+	status = face->table->set(face, numbers);
+	note(" wrong %08lx\n", status);
+	face->table->release(face);
+	IMediaObject_Release(object);
+}
+
+/* Both channels go up, each at its own speed, and start again. The sounds are given in pieces. */
+static void check_sounds(int kind, const void *asked, WORD channels, WORD depth, int allowed, const int (*expected)[3], int count)
+{
+	static short data[FRAMES * 2];
+	BYTE *const bytes = (BYTE *)data;
+	IMediaObject *const object = effect_made(kind, channels, depth);
+	IMediaObjectInPlace *in_place;
+	settings *face;
+	IMediaObject_QueryInterface(object, &IID_IMediaObjectInPlace, (void **)&in_place);
+	IMediaObject_QueryInterface(object, effects[kind].face, (void **)&face);
+	HRESULT status = asked ? face->table->set(face, asked) : S_OK;
+	for (int frame = 0; frame < FRAMES; ++frame)
+		for (int channel = 0; channel < channels; ++channel) {
+			const int sound = frame * (channel ? 211 : 97) % 60000 - 30000;
+			if (depth == 16)
+				data[frame * channels + channel] = (short)sound;
+			else
+				bytes[frame * channels + channel] = (BYTE)(128 + sound / 256);
+		}
+	const DWORD piece = 500 * channels * depth / 8;
+	for (int each = 0; each < FRAMES / 500 && status == S_OK; ++each)
+		status = IMediaObjectInPlace_Process(in_place, piece, bytes + each * piece, 0, 0);
+	int wrong = 0;
+	for (int each = 0; each < count; ++each)
+		for (int channel = 0; channel < channels; ++channel) {
+			const int at = expected[each][0] * channels + channel, found = depth == 16 ? data[at] : bytes[at];
+			const int apart = found - expected[each][1 + channel];
+			if (apart > allowed || apart < -allowed) {
+				if (!wrong++)
+					note("frame %d channel %d: %d not %d ", expected[each][0], channel, found, expected[each][1 + channel]);
+			}
+		}
+	note("sounds %s %d bits %08lx, %d wrong\n", effects[kind].name, depth, status, wrong);
+	face->table->release(face);
+	IMediaObjectInPlace_Release(in_place);
+	IMediaObject_Release(object);
+}
+
+static void show_sounds(void)
+{
+	static const DSFXEcho echo = {50, 50, 10, 20, 0};
+	static const DSFXChorus chorus = {50, 10, 25, 1.1f, 1, 16, 3};
+	static const DSFXParamEq equalizer = {1000, 12, 6};
+	static const DSFXGargle gargle = {20, 0};
+	check_sounds(ECHO, &echo, 2, 16, 3, effect_sounds, 60);
+	check_sounds(ECHO, &echo, 1, 8, 3, effect_sounds + 60, 60);
+	check_sounds(CHORUS, &chorus, 2, 16, 4, effect_sounds + 120, 60);
+	check_sounds(CHORUS, &chorus, 1, 8, 3, effect_sounds + 180, 60);
+	check_sounds(EQUALIZER, &equalizer, 2, 16, 3, effect_sounds + 240, 60);
+	check_sounds(EQUALIZER, &equalizer, 1, 8, 3, effect_sounds + 300, 60);
+	check_sounds(GARGLE, &gargle, 2, 16, 3, effect_sounds + 360, 60);
+	check_sounds(DISTORTION, NULL, 2, 16, 3, effect_sounds + 420, 7);
+	check_sounds(COMPRESSOR, NULL, 2, 16, 60, effect_sounds + 427, 20);
+	check_sounds(WAVES, NULL, 2, 16, 8, effect_sounds + 447, 60);
+}
+
+#ifndef SHOW_LINES
+static void check(BOOL good, const char *what, HRESULT status)
+{
+	char text[128];
+	if (!good)
+		say(text, wsprintfA(text, "FAIL %s %08lx\n", what, status));
+}
