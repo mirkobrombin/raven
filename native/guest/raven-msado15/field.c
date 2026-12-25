@@ -374,3 +374,92 @@ static HRESULT WINAPI field_get_Status(ADOField *face, long *out)
 	*out = adFieldOK;
 	return S_OK;
 }
+
+static FieldVtbl field_methods = {OBJECT_METHODS, field_get_Properties, field_get_ActualSize, field_get_Attributes, field_get_DefinedSize,
+	field_get_Name, field_get_Type, field_get_Value, field_put_Value, field_get_Precision, field_get_NumericScale, field_AppendChunk, field_GetChunk,
+	field_get_OriginalValue, field_get_OriginalValue, field_get_DataFormat, field_putref_DataFormat, field_put_Precision, field_put_NumericScale,
+	field_put_Type, field_put_DefinedSize, field_put_Attributes, field_get_Status};
+
+static HRESULT add_field(recordset *of, int column)
+{
+	field *const made = allocate(sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	object_start(&made->base, &field_methods, &field_kind, &of->base);
+	properties_start(&made->properties, &made->base);
+	made->of = of;
+	made->column = column;
+	return collection_add(&of->fields, &made->base);
+}
+
+HRESULT fields_fill(recordset *of)
+{
+	HRESULT status = S_OK;
+	int index;
+	for (index = 0; index < of->data->column_count && SUCCEEDED(status); ++index)
+		status = add_field(of, index);
+	return status;
+}
+
+void fields_empty(recordset *of)
+{
+	int index;
+	for (index = 0; index < of->fields.count; ++index)
+		((field *)of->fields.items[index])->of = NULL;
+	collection_clear(&of->fields);
+}
+
+/* the collection */
+
+static const kind fields_kind = {"Fields", {&IID_Fields, &IID_Fields20, &IID_Fields15, &IID__ADOCollection}, NULL, NULL, 1};
+
+static HRESULT WINAPI fields_get_Item(ADOFields *face, VARIANT index, ADOField **out) { return collection_item((collection *)face, &index, (void **)out); }
+
+/* How many bytes a value of a type takes that has no length of its own. */
+static ADO_LONGPTR size_of_type(DataTypeEnum type)
+{
+	switch ((int)type) {
+	case adTinyInt: case adUnsignedTinyInt:
+		return 1;
+	case adSmallInt: case adUnsignedSmallInt: case adBoolean:
+		return 2;
+	case adInteger: case adUnsignedInt: case adSingle: case adError:
+		return 4;
+	case adBigInt: case adUnsignedBigInt: case adDouble: case adCurrency: case adDate: case adFileTime:
+		return 8;
+	case adDBDate: case adDBTime:
+		return 6;
+	case adDBTimeStamp: case adGUID: case adDecimal: case adVariant:
+		return 16;
+	case adNumeric:
+		return 19;
+	}
+	return 0;
+}
+
+static HRESULT WINAPI fields_Append(ADOFields *face, BSTR name, DataTypeEnum type, ADO_LONGPTR size, FieldAttributeEnum attributes, VARIANT value)
+{
+	recordset *const of = CONTAINING_RECORD(face, recordset, fields);
+	VARIANT wanted;
+	HRESULT status;
+	if (of->open)
+		return fail(adErrObjectOpen);
+	if (of->source || of->command)
+		return fail(adErrIllegalOperation);
+	V_VT(&wanted) = VT_BSTR;
+	V_BSTR(&wanted) = name;
+	if (!name || collection_find(&of->fields, &wanted) >= 0)
+		return fail(name ? adErrObjectInCollection : adErrInvalidArgument);
+	if (!of->data && !(of->data = table_new()))
+		return E_OUTOFMEMORY;
+	of->fabricated = TRUE;
+	status = table_column(of->data, name, type, size > 0 ? size : size_of_type(type), attributes == adFldUnspecified ? adFldUnknownUpdatable : attributes);
+	return FAILED(status) ? status : add_field(of, of->data->column_count - 1);
+}
+
+static HRESULT WINAPI fields_OldAppend(ADOFields *face, BSTR name, DataTypeEnum type, ADO_LONGPTR size, FieldAttributeEnum attributes)
+{
+	VARIANT nothing;
+	VariantInit(&nothing);
+	return fields_Append(face, name, type, size, attributes, nothing);
+}
