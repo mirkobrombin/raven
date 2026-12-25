@@ -73,3 +73,26 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 		end_topologies();
 	return TRUE;
 }
+
+/* S_OK when the content of a stream is protected and wants a protected session to play in, S_FALSE when any session does. */
+EXPORT HRESULT WINAPI MFRequireProtectedEnvironment(IMFPresentationDescriptor *presentation)
+{
+	DWORD count = 0, index;
+	HRESULT status;
+	if (!presentation)
+		return E_POINTER;
+	if (FAILED(status = IMFPresentationDescriptor_GetStreamDescriptorCount(presentation, &count)))
+		return status;
+	for (index = 0; index < count; ++index) {
+		IMFStreamDescriptor *stream;
+		BOOL selected;
+		UINT32 guarded = 0;
+		if (FAILED(status = IMFPresentationDescriptor_GetStreamDescriptorByIndex(presentation, index, &selected, &stream)))
+			return status;
+		IMFStreamDescriptor_GetUINT32(stream, &MF_SD_PROTECTED, &guarded);
+		IMFStreamDescriptor_Release(stream);
+		if (guarded)
+			return S_OK;
+	}
+	return S_FALSE;
+}
