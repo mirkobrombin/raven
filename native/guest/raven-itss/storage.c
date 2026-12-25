@@ -190,3 +190,101 @@ HRESULT stream_create(chm *file, const entry *from, IStream **out)
 /* ---- what is in a directory ---- */
 
 static HRESULT list_create(chm *file, const WCHAR *directory, int next, IEnumSTATSTG **out);
+
+static HRESULT WINAPI list_QueryInterface(IEnumSTATSTG *face, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualGUID(riid, &IID_IUnknown) && !IsEqualGUID(riid, &IID_IEnumSTATSTG))
+		return E_NOINTERFACE;
+	*out = face;
+	IEnumSTATSTG_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI list_AddRef(IEnumSTATSTG *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, list, face)->references); }
+
+static ULONG WINAPI list_Release(IEnumSTATSTG *face)
+{
+	list *const self = CONTAINING_RECORD(face, list, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		chm_drop(self->file);
+		release_memory(self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+/* The next entry right below the directory: a file, or a directory by its own entry. */
+static const entry *next_child(list *self, BOOL *directory)
+{
+	const int length = lstrlenW(self->directory);
+	const entry *one;
+	while ((one = chm_entry(self->file, self->next)) && !StrCmpNIW(one->name, self->directory, length)) {
+		const WCHAR *const rest = one->name + length, *slash = StrChrW(rest, '/');
+		++self->next;
+		if (!*rest || (slash && slash[1]))
+			continue;
+		*directory = slash != NULL;
+		return one;
+	}
+	return NULL;
+}
+
+static HRESULT WINAPI list_Next(IEnumSTATSTG *face, ULONG count, STATSTG *out, ULONG *got)
+{
+	list *const self = CONTAINING_RECORD(face, list, face);
+	ULONG done = 0;
+	const entry *one;
+	BOOL directory;
+	HRESULT status = S_OK;
+	while (done < count && SUCCEEDED(status) && (one = next_child(self, &directory)))
+		if (SUCCEEDED(status = describe(self->file, one, directory, 0, out + done)))
+			++done;
+	if (got)
+		*got = done;
+	return FAILED(status) ? status : done == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI list_Skip(IEnumSTATSTG *face, ULONG count)
+{
+	list *const self = CONTAINING_RECORD(face, list, face);
+	BOOL directory;
+	while (count && next_child(self, &directory))
+		--count;
+	return count ? S_FALSE : S_OK;
+}
+
+static HRESULT WINAPI list_Reset(IEnumSTATSTG *face)
+{
+	list *const self = CONTAINING_RECORD(face, list, face);
+	self->next = chm_first(self->file, self->directory);
+	return S_OK;
+}
+
+static HRESULT WINAPI list_Clone(IEnumSTATSTG *face, IEnumSTATSTG **out)
+{
+	const list *const self = CONTAINING_RECORD(face, list, face);
+	return list_create(self->file, self->directory, self->next, out);
+}
+
+static IEnumSTATSTGVtbl list_methods = {list_QueryInterface, list_AddRef, list_Release, list_Next, list_Skip, list_Reset, list_Clone};
+
+static HRESULT list_create(chm *file, const WCHAR *directory, int next, IEnumSTATSTG **out)
+{
+	list *const self = allocate(sizeof *self + lstrlenW(directory) * sizeof(WCHAR));
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &list_methods;
+	self->references = 1;
+	self->file = file;
+	self->next = next;
+	lstrcpyW(self->directory, directory);
+	chm_add(file);
+	InterlockedIncrement(&objects);
+	*out = &self->face;
+	return S_OK;
+}
