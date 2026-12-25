@@ -257,3 +257,82 @@ static WCHAR *shown(WCHAR *text)
 	drop(text);
 	return copy_of(string);
 }
+
+/* What a program calls itself: under Applications, in its version, or else the name of its file. */
+static WCHAR *program_name(WCHAR *program)
+{
+	WCHAR *name = NULL;
+	DWORD unused, size;
+	if (!program)
+		return NULL;
+	const HKEY key = open_joined(HKEY_CLASSES_ROOT, L"Applications\\", file_part(program));
+	if (key) {
+		name = shown(text_of(key, NULL, L"FriendlyAppName"));
+		RegCloseKey(key);
+	}
+	if (!name) {
+		const HMODULE library = LoadLibraryW(L"version.dll");
+		DWORD (WINAPI *const size_of)(LPCWSTR, DWORD *) = library ? (void *)GetProcAddress(library, "GetFileVersionInfoSizeW") : NULL;
+		BOOL (WINAPI *const read)(LPCWSTR, DWORD, DWORD, void *) = library ? (void *)GetProcAddress(library, "GetFileVersionInfoW") : NULL;
+		BOOL (WINAPI *const query)(const void *, LPCWSTR, void **, UINT *) = library ? (void *)GetProcAddress(library, "VerQueryValueW") : NULL;
+		void *const block = size_of && read && query && (size = size_of(program, &unused)) ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+		const WORD *languages;
+		const WCHAR *found;
+		UINT length;
+		if (block && read(program, 0, size, block) && query(block, L"\\VarFileInfo\\Translation", (void **)&languages, &length) && length >= 4) {
+			WCHAR path[64];
+			wsprintfW(path, L"\\StringFileInfo\\%04x%04x\\FileDescription", languages[0], languages[1]);
+			if (query(block, path, (void **)&found, &length) && length && *found)
+				name = copy_of(found);
+		}
+		if (block)
+			HeapFree(GetProcessHeap(), 0, block);
+		if (library)
+			FreeLibrary(library);
+	}
+	if (!name)
+		name = copy_of(file_part(program));
+	drop(program);
+	return name;
+}
+
+static WCHAR *document_name(const association *self)
+{
+	WCHAR *const name = shown(class_text(self, NULL, L"FriendlyTypeName"));
+	return name ? name : class_text(self, NULL, NULL);
+}
+
+static WCHAR *string_of(const association *self, ASSOCSTR which, const WCHAR *extra)
+{
+	switch (which) {
+	case ASSOCSTR_COMMAND: return verb_text(self, extra, L"command", NULL);
+	case ASSOCSTR_EXECUTABLE: return program_of(verb_text(self, extra, L"command", NULL));
+	case ASSOCSTR_FRIENDLYDOCNAME: return document_name(self);
+	case ASSOCSTR_FRIENDLYAPPNAME: return program_name(program_of(verb_text(self, extra, L"command", NULL)));
+	case ASSOCSTR_NOOPEN: return class_text(self, NULL, L"NoOpen");
+	case ASSOCSTR_SHELLNEWVALUE: return text_of(self->kind, L"ShellNew", extra);
+	case ASSOCSTR_DDECOMMAND: return verb_text(self, extra, L"ddeexec", NULL);
+	case ASSOCSTR_DDEIFEXEC: return verb_text(self, extra, L"ddeexec\\ifexec", NULL);
+	case ASSOCSTR_DDEAPPLICATION: return verb_text(self, extra, L"ddeexec\\application", NULL);
+	case ASSOCSTR_DDETOPIC: return verb_text(self, extra, L"ddeexec\\topic", NULL);
+	case ASSOCSTR_INFOTIP: return shown(class_text(self, NULL, L"InfoTip"));
+	case ASSOCSTR_QUICKTIP: return shown(class_text(self, NULL, L"QuickTip"));
+	case ASSOCSTR_TILEINFO: return shown(class_text(self, NULL, L"TileInfo"));
+	case ASSOCSTR_CONTENTTYPE: return text_of(self->kind, NULL, L"Content Type");
+	case ASSOCSTR_DEFAULTICON: return class_text(self, L"DefaultIcon", NULL);
+	case ASSOCSTR_SHELLEXTENSION: {
+		WCHAR path[128] = L"shellex\\";
+		if (!extra || lstrlenW(extra) > 100)
+			return NULL;
+		lstrcatW(path, extra);
+		return class_text(self, path, NULL);
+	}
+	case ASSOCSTR_DROPTARGET: return verb_text(self, extra, L"DropTarget", L"CLSID");
+	case ASSOCSTR_DELEGATEEXECUTE: return verb_text(self, extra, L"command", L"DelegateExecute");
+	case ASSOCSTR_PROGID: return self->progid[0] ? copy_of(self->progid) : NULL;
+	case ASSOCSTR_APPID: return class_text(self, L"Application", L"AppUserModelID");
+	case ASSOCSTR_APPPUBLISHER: return shown(class_text(self, L"Application", L"ApplicationCompany"));
+	case ASSOCSTR_APPICONREFERENCE: return class_text(self, L"Application", L"ApplicationIcon");
+	default: return NULL;
+	}
+}
