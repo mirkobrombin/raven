@@ -281,3 +281,11 @@ locale __cdecl locale::global(const locale &next)
 		setlocale(LC_ALL, name.c_str());
 	return before;
 }
+
+locale __cdecl locale::empty()
+{
+	_Init();
+	return locale(new _Locimp(true));
+}
+
+}
