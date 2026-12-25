@@ -170,3 +170,49 @@ static void set_command_property(DBPROP *into, DBPROPID id, VARTYPE type, LONG n
 	else
 		V_I4(&into->vValue) = number;
 }
+
+static HRESULT make_command(connection *on, const request *what, ICommandText **out)
+{
+	ICommandProperties *properties;
+	IDBCreateCommand *maker;
+	HRESULT status;
+	if (what->command && *what->command) {
+		*out = *what->command;
+		ICommandText_AddRef(*out);
+		return S_OK;
+	}
+	if (FAILED(status = IUnknown_QueryInterface(on->session, &IID_IDBCreateCommand, (void **)&maker)))
+		return fail(adErrFeatureNotAvailable);
+	status = IDBCreateCommand_CreateCommand(maker, NULL, &IID_ICommandText, (IUnknown **)out);
+	IDBCreateCommand_Release(maker);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(ICommandText_QueryInterface(*out, &IID_ICommandProperties, (void **)&properties))) {
+		DBPROP props[2];
+		DBPROPSET set = {props, 1, DBPROPSET_ROWSET};
+		set_command_property(props, DBPROP_COMMANDTIMEOUT, VT_I4, what->timeout);
+		if (what->most)
+			set_command_property(props + set.cProperties++, DBPROP_MAXROWS, VT_I4, what->most);
+		ICommandProperties_SetProperties(properties, 1, &set);
+		ICommandProperties_Release(properties);
+	}
+	if (what->properties)
+		properties_apply(what->properties, (IUnknown *)*out);
+	status = ICommandText_SetCommandText(*out, &DBGUID_DEFAULT, what->text);
+	if (SUCCEEDED(status) && what->prepared) {
+		ICommandPrepare *preparer;
+		if (SUCCEEDED(ICommandText_QueryInterface(*out, &IID_ICommandPrepare, (void **)&preparer))) {
+			status = ICommandPrepare_Prepare(preparer, 0);
+			ICommandPrepare_Release(preparer);
+		}
+	}
+	if (FAILED(status)) {
+		ICommandText_Release(*out);
+		return status;
+	}
+	if (what->command) {
+		*what->command = *out;
+		ICommandText_AddRef(*out);
+	}
+	return S_OK;
+}
