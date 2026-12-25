@@ -406,3 +406,95 @@ static HRESULT WINAPI rules_get_Count(INetFwRules *face, LONG *out)
 	rules_free(all, *out);
 	return S_OK;
 }
+
+/* The rule as its members tell it, whoever made it. */
+static HRESULT copy_rule(INetFwRule *from, rule *made)
+{
+	INetFwRule *const own = (INetFwRule *)made;
+	BSTR text = NULL;
+	LONG number;
+	NET_FW_RULE_DIRECTION direction;
+	NET_FW_ACTION action;
+	VARIANT_BOOL truth;
+	HRESULT status = INetFwRule_get_Name(from, &text);
+	if (SUCCEEDED(status) && (!text || !*text))
+		status = E_INVALIDARG;
+	if (SUCCEEDED(status))
+		status = INetFwRule_put_Name(own, text);
+	SysFreeString(text);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(INetFwRule_get_Protocol(from, &number)))
+		INetFwRule_put_Protocol(own, number);
+#define COPY_TEXT(name) \
+	text = NULL; \
+	if (SUCCEEDED(INetFwRule_get_##name(from, &text)) && text && lstrcmpW(text, L"*")) \
+		INetFwRule_put_##name(own, text); \
+	SysFreeString(text);
+	COPY_TEXT(Description)
+	COPY_TEXT(ApplicationName)
+	COPY_TEXT(ServiceName)
+	COPY_TEXT(LocalPorts)
+	COPY_TEXT(RemotePorts)
+	COPY_TEXT(LocalAddresses)
+	COPY_TEXT(RemoteAddresses)
+	COPY_TEXT(IcmpTypesAndCodes)
+	COPY_TEXT(InterfaceTypes)
+	COPY_TEXT(Grouping)
+	if (SUCCEEDED(INetFwRule_get_Direction(from, &direction)))
+		INetFwRule_put_Direction(own, direction);
+	if (SUCCEEDED(INetFwRule_get_Action(from, &action)))
+		INetFwRule_put_Action(own, action);
+	if (SUCCEEDED(INetFwRule_get_Profiles(from, &number)))
+		INetFwRule_put_Profiles(own, number);
+	if (SUCCEEDED(INetFwRule_get_Enabled(from, &truth)))
+		INetFwRule_put_Enabled(own, truth);
+	if (SUCCEEDED(INetFwRule_get_EdgeTraversal(from, &truth)))
+		INetFwRule_put_EdgeTraversal(own, truth);
+	return S_OK;
+}
+
+static HRESULT WINAPI rules_Add(INetFwRules *face, INetFwRule *given)
+{
+	INetFwRule *asked;
+	rule *made;
+	HRESULT status;
+	/* A script may hand over any object at all. */
+	if (!given || FAILED(IUnknown_QueryInterface((IUnknown *)given, &IID_INetFwRule, (void **)&asked)))
+		return E_INVALIDARG;
+	if (asked->lpVtbl == (const void *)&rule_methods) {
+		/* A new rule is the one in the list from here on; one that is there already is written again. */
+		made = (rule *)asked;
+		if (!made->place)
+			made->place = ((rule_list *)face)->place;
+		status = made->texts[RULE_NAME] ? rule_store(made) : E_INVALIDARG;
+		INetFwRule_Release(asked);
+		return status;
+	}
+	if (!(made = rule_new())) {
+		INetFwRule_Release(asked);
+		return E_OUTOFMEMORY;
+	}
+	status = copy_rule(asked, made);
+	made->place = ((rule_list *)face)->place;
+	if (SUCCEEDED(status))
+		status = rule_store(made);
+	INetFwRule_Release(asked);
+	thing_Release(made);
+	return status;
+}
+
+static HRESULT WINAPI rules_Remove(INetFwRules *face, BSTR name)
+{
+	rule **all;
+	const int count = rules_read(((rule_list *)face)->place, &all);
+	int index;
+	HRESULT status = S_OK;
+	for (index = 0; name && index < count; ++index)
+		if (all[index]->texts[RULE_NAME] && !lstrcmpiW(all[index]->texts[RULE_NAME], name)) {
+			status = rule_remove(all[index]);
+			break;
+		}
+	rules_free(all, count);
+	return name ? status : E_INVALIDARG;
+}
