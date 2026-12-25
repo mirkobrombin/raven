@@ -183,3 +183,75 @@ HRESULT WINAPI PropVariantClear(PROPVARIANT *value)
 	memset(value, 0, sizeof *value);
 	return status;
 }
+
+/* Empties every value of an array, and says whether one was of no known kind. */
+HRESULT WINAPI FreePropVariantArray(ULONG count, PROPVARIANT *values)
+{
+	HRESULT status = S_OK;
+	if (count && !values)
+		return E_INVALIDARG;
+	for (ULONG at = 0; at < count; ++at)
+		if (FAILED(PropVariantClear(&values[at])))
+			status = STG_E_INVALIDPARAMETER;
+	return status;
+}
+
+/* ---- the copy of a value ---- */
+
+/* The size of the data behind a clipboard format, whose own size counts the format too. */
+static SIZE_T clip_size(const CLIPDATA *clip)
+{
+	return clip->cbSize > sizeof clip->ulClipFmt ? clip->cbSize - sizeof clip->ulClipFmt : 0;
+}
+
+/* The element is a plain copy of the source yet, whose pointers are not its own. */
+static BOOL own_element(VARTYPE kind, void *element, const void *source)
+{
+	const void *text = *(void *const *)source;
+	switch (kind) {
+	case VT_BSTR:
+		return !text || (*(BSTR *)element = make_string(text));
+	case VT_LPSTR:
+		return task_copy(element, text, text ? lstrlenA(text) + 1 : 0);
+	case VT_LPWSTR:
+		return task_copy(element, text, text ? (lstrlenW(text) + 1) * sizeof(WCHAR) : 0);
+	case VT_CF:
+		return task_copy(&((CLIPDATA *)element)->pClipData, ((const CLIPDATA *)source)->pClipData, clip_size(source));
+	case VT_VARIANT:
+		return SUCCEEDED(PropVariantCopy(element, source));
+	default:
+		return TRUE;
+	}
+}
+
+static BOOL copy_vector(VARTYPE kind, CAC *target, const CAC *source)
+{
+	const SIZE_T size = element_size(kind);
+	ULONG at;
+	if (!task_copy(&target->pElems, source->pElems, source->cElems * size))
+		return FALSE;
+	for (at = 0; target->pElems && at < source->cElems; ++at)
+		if (!own_element(kind, target->pElems + at * size, source->pElems + at * size)) {
+			/* Only those before the one that failed are copies. */
+			target->cElems = at;
+			drop_vector(kind, target);
+			return FALSE;
+		}
+	return TRUE;
+}
+
+static BOOL copy_array(SAFEARRAY **target, SAFEARRAY *source)
+{
+	HRESULT (WINAPI *const copy)(SAFEARRAY *, SAFEARRAY **) = source ? (void *)automation("SafeArrayCopy") : NULL;
+	return !source || (copy && SUCCEEDED(copy(source, target)));
+}
+
+static BOOL copy_clip(CLIPDATA **target, const CLIPDATA *source)
+{
+	if (!task_copy(target, source, sizeof *source))
+		return FALSE;
+	if (!source || task_copy(&(*target)->pClipData, source->pClipData, clip_size(source)))
+		return TRUE;
+	CoTaskMemFree(*target);
+	return FALSE;
+}
