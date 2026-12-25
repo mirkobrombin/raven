@@ -58,7 +58,7 @@ private:
 	size_t at = 0;
 };
 
-enum class Mode : uint32_t { compile = 0, preprocess = 1, part = 2, strip = 3, set_part = 4, disassemble = 5, link = 6, library = 7 };
+enum class Mode : uint32_t { compile = 0, preprocess = 1, part = 2, strip = 3, set_part = 4, disassemble = 5, link = 6, library = 7, assemble = 8 };
 
 bool tag_is(const shader::Chunk &chunk, const char *tag) { return std::memcmp(chunk.tag.data(), tag, 4) == 0; }
 
@@ -165,9 +165,11 @@ ShaderResult serve(const std::vector<uint8_t> &bytes)
 	ShaderResult result;
 	Reader in(bytes);
 	const auto mode = Mode(in.u32());
-	if (mode == Mode::compile || mode == Mode::preprocess) {
+	if (mode == Mode::compile || mode == Mode::preprocess || mode == Mode::assemble) {
 		shader::CompileRequest request;
 		request.flags = in.u32();
+		// D3DCOMPILE_EFFECT_CHILD_EFFECT.
+		request.child_effect = in.u32() & 1;
 		request.source = in.text();
 		request.name = in.text();
 		request.entry = in.text();
@@ -204,7 +206,7 @@ ShaderResult serve(const std::vector<uint8_t> &bytes)
 				result.code = text.code;
 			return result;
 		}
-		auto compiled = shader::compile(request);
+		auto compiled = mode == Mode::assemble ? shader::assemble_text(request) : shader::compile(request);
 		if (!result.include.empty()) {
 			result.status = 2;
 			return result;
