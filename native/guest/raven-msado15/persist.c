@@ -166,3 +166,84 @@ static void add_column(writer *into, const column *of, int index)
 		add_attribute(into, L"rs:fixedlength", L"true");
 	add(into, L"/>\r\n\t\t</s:AttributeType>\r\n");
 }
+
+static void add_value(writer *into, const column *of, const VARIANT *value)
+{
+	static const WCHAR digits[] = L"0123456789abcdef";
+	SYSTEMTIME when;
+	WCHAR text[48];
+	VARIANT turned;
+	ULONG index;
+	VariantInit(&turned);
+	if (V_VT(value) == (VT_ARRAY | VT_UI1)) {
+		const BYTE *const bytes = V_ARRAY(value)->pvData;
+		for (index = 0; index < V_ARRAY(value)->rgsabound[0].cElements; ++index) {
+			const WCHAR pair[2] = {digits[bytes[index] >> 4], digits[bytes[index] & 15]};
+			add_length(into, pair, 2);
+		}
+	} else if (V_VT(value) == VT_DATE && VariantTimeToSystemTime(V_DATE(value), &when)) {
+		if (of->type == adDBDate)
+			wsprintfW(text, L"%04d-%02d-%02d", when.wYear, when.wMonth, when.wDay);
+		else if (of->type == adDBTime)
+			wsprintfW(text, L"%02d:%02d:%02d", when.wHour, when.wMinute, when.wSecond);
+		else
+			wsprintfW(text, L"%04d-%02d-%02dT%02d:%02d:%02d", when.wYear, when.wMonth, when.wDay, when.wHour, when.wMinute, when.wSecond);
+		add(into, text);
+	} else if (V_VT(value) == VT_BOOL) {
+		add(into, V_BOOL(value) ? L"True" : L"False");
+	} else if (SUCCEEDED(VariantChangeTypeEx(&turned, (VARIANT *)value, MAKELCID(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), SORT_DEFAULT),
+		VARIANT_NOUSEROVERRIDE, VT_BSTR))) {
+		add_escaped(into, V_BSTR(&turned), SysStringLen(V_BSTR(&turned)));
+	}
+	VariantClear(&turned);
+}
+
+/* A row; of one that changed only what is not as it was, and by name what became nothing. */
+static void add_row(writer *into, const table *of, const VARIANT *values, const VARIANT *before)
+{
+	WCHAR name[64], empty[1024] = L"";
+	int index;
+	add(into, L"\t<z:row");
+	for (index = 0; index < of->column_count; ++index) {
+		name_column(of->columns + index, index, name, ARRAYSIZE(name));
+		if (before && !compare_values(values + index, before + index))
+			continue;
+		if (V_VT(values + index) == VT_NULL || V_VT(values + index) == VT_EMPTY) {
+			if (before && lstrlenW(empty) + lstrlenW(name) + 2 < (int)ARRAYSIZE(empty)) {
+				if (*empty)
+					lstrcatW(empty, L" ");
+				lstrcatW(empty, name);
+			}
+			continue;
+		}
+		add(into, L" ");
+		add(into, name);
+		add(into, L"='");
+		add_value(into, of->columns + index, values + index);
+		add(into, L"'");
+	}
+	if (*empty)
+		add_attribute(into, L"rs:forcenull", empty);
+	add(into, L"/>\r\n");
+}
+
+static void add_record(writer *into, const table *of, const record *row)
+{
+	if (row->status & adRecDeleted) {
+		add(into, L"\t<rs:delete>\r\n");
+		add_row(into, of, row->before ? row->before : row->now, NULL);
+		add(into, L"\t</rs:delete>\r\n");
+	} else if (row->status & adRecNew) {
+		add(into, L"\t<rs:insert>\r\n");
+		add_row(into, of, row->now, NULL);
+		add(into, L"\t</rs:insert>\r\n");
+	} else if (row->status & adRecModified && row->before) {
+		add(into, L"\t<rs:update>\r\n\t<rs:original>\r\n");
+		add_row(into, of, row->before, NULL);
+		add(into, L"\t</rs:original>\r\n");
+		add_row(into, of, row->now, row->before);
+		add(into, L"\t</rs:update>\r\n");
+	} else {
+		add_row(into, of, row->now, NULL);
+	}
+}
