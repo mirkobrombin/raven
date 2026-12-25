@@ -142,3 +142,97 @@ void read_message(KernelContext &context, ApiCall &call)
 		complete_file_io(context, *slot, overlapped, call.pointer_width(), 0, done->bytes);
 	call.ret(1);
 }
+
+void write_message(KernelContext &context, ApiCall &call)
+{
+	const auto writer = context.objects.object_as<MailslotWriter>(call[0]);
+	const uint64_t counted = call[3], overlapped = call[4];
+	if (!writer || !writer->writable()) {
+		call.fail(error_access_denied);
+		return;
+	}
+	if (!counted && !overlapped) {
+		call.fail(error_invalid_parameter);
+		return;
+	}
+	const uint32_t size = call.u32(2);
+	const auto message = size ? call.read(call[1], size) : std::vector<uint8_t>();
+	uint32_t error = 0;
+	if (writer->descriptor < 0) {
+		const auto slot = writer->slot.lock();
+		if (!slot)
+			error = error_handle_eof;
+		else if (slot->largest && size > slot->largest)
+			error = error_invalid_parameter;
+		else
+			slot->messages.push_back(message);
+	} else {
+		HostWait waiting;
+		context.threads.block([&] {
+			if (::send(writer->descriptor, message.data(), message.size(), MSG_DONTWAIT | MSG_NOSIGNAL) >= 0)
+				return true;
+			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOBUFS)
+				return false;
+			error = errno == EMSGSIZE ? error_invalid_parameter : error_handle_eof;
+			return true;
+		}, std::nullopt);
+	}
+	if (counted)
+		call.store<uint32_t>(counted, error ? 0 : size);
+	if (error) {
+		call.fail(error);
+		return;
+	}
+	if (overlapped)
+		complete_file_io(context, *writer, overlapped, call.pointer_width(), 0, size);
+	call.ret(1);
+}
+
+}
+
+void MailslotObject::collect()
+{
+	std::vector<uint8_t> message;
+	for (;;) {
+		// The size of the next message, which a datagram socket tells without taking it.
+		const ssize_t size = ::recv(descriptor, nullptr, 0, MSG_DONTWAIT | MSG_PEEK | MSG_TRUNC);
+		if (size < 0)
+			return;
+		message.resize(size_t(size));
+		if (::recv(descriptor, message.data(), message.size(), MSG_DONTWAIT) < 0)
+			return;
+		if (!largest || message.size() <= largest)
+			messages.push_back(message);
+	}
+}
+
+bool open_mailslot(KernelContext &context, ApiCall &call, std::u16string_view path, uint32_t access, uint32_t flags)
+{
+	const auto name = mailslot_name(path);
+	if (!name)
+		return false;
+	const auto address = mailslot_address(*name);
+	std::weak_ptr<MailslotObject> slot;
+	if (const auto found = context.mailslots->slots.find(address); found != context.mailslots->slots.end())
+		slot = found->second;
+	int descriptor = -1;
+	if (slot.expired()) {
+		sockaddr_un storage;
+		const auto length = local_socket_address(address, storage);
+		descriptor = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+		if (descriptor < 0 || ::connect(descriptor, reinterpret_cast<const sockaddr *>(&storage), length)) {
+			if (descriptor >= 0)
+				::close(descriptor);
+			call.fail(error_file_not_found, invalid_handle);
+			return true;
+		}
+	}
+	const auto made = context.objects.add_object(std::make_shared<MailslotWriter>(descriptor, std::move(slot), access, flags));
+	if (made.status) {
+		call.fail(error_not_enough_memory, invalid_handle);
+		return true;
+	}
+	call.set_last_error(0);
+	call.ret(made.value);
+	return true;
+}
