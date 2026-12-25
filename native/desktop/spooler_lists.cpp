@@ -245,3 +245,80 @@ void set_value(ApiCall &call, const Values &values, bool wide, size_t at)
 		return call.ret(error_access_denied);
 	call.ret(values.hive.set(*key, text_of(call, call[at], wide), kind, data));
 }
+
+// EnumPrinterData(printer, index, value, size, needed, kind, data, size, needed): without room for either, the longest of each.
+void each_value(ApiCall &call, const Values &values, bool wide)
+{
+	const auto path = values.path(call, driver_values);
+	const size_t unit = wide ? 2 : 1;
+	Key key(values.hive);
+	if (!path)
+		return call.ret(error_invalid_handle);
+	const bool open = key.open(*path);
+	if (!call.u32(3) && !call.u32(7)) {
+		NativeRegistry::Info info;
+		if (open)
+			values.hive.info(*key, info);
+		if (call[4])
+			call.store<uint32_t>(call[4], uint32_t((info.longest_name + 1) * unit));
+		if (call[8])
+			call.store<uint32_t>(call[8], info.longest_data);
+		return call.ret(0);
+	}
+	std::u16string name;
+	uint32_t kind = 0;
+	std::vector<uint8_t> data;
+	if (!open || values.hive.enum_value(*key, call.u32(1), name, kind, data))
+		return call.ret(error_no_more_items);
+	if (!wide && is_text(kind))
+		data = narrowed(data);
+	const size_t length = (name.size() + 1) * unit;
+	if (call[4])
+		call.store<uint32_t>(call[4], uint32_t(length));
+	if (call[5])
+		call.store<uint32_t>(call[5], kind);
+	if (call[8])
+		call.store<uint32_t>(call[8], uint32_t(data.size()));
+	if (call.u32(3) < length || (call[6] && call.u32(7) < data.size()))
+		return call.ret(error_more_data);
+	if (wide)
+		call.put_wide(call[2], name, name.size() + 1);
+	else
+		call.put_narrow(call[2], to_utf8(name), name.size() + 1);
+	if (call[6])
+		call.write(call[6], data);
+	call.ret(0);
+}
+
+// EnumPrinterDataEx(printer, key, values, size, needed, count): PRINTER_ENUM_VALUES, one after the other with their names and data behind them.
+void all_values(ApiCall &call, const Values &values, bool wide)
+{
+	const auto name = text_of(call, call[1], wide);
+	const auto path = values.path(call, name);
+	Key key(values.hive);
+	if (!path)
+		return call.ret(error_invalid_handle);
+	if (name.empty())
+		return call.ret(error_invalid_parameter);
+	if (!key.open(*path))
+		return call.ret(error_file_not_found);
+	SpoolerRecords records(call, wide);
+	uint32_t count = 0, kind = 0;
+	std::u16string value;
+	std::vector<uint8_t> data;
+	for (; !values.hive.enum_value(*key, count, value, kind, data); ++count) {
+		if (!wide && is_text(kind))
+			data = narrowed(data);
+		const auto size = uint32_t(data.size());
+		records.text(to_utf8(value)).number(uint32_t((value.size() + 1) * (wide ? 2 : 1))).number(kind).block(data).number(size);
+		records.end();
+	}
+	if (call[5])
+		call.store<uint32_t>(call[5], count);
+	if (!count) {
+		if (call[4])
+			call.store<uint32_t>(call[4], 0);
+		return call.ret(0);
+	}
+	call.ret(records.store(call[2], call.u32(3), call[4]) ? 0 : error_more_data);
+}
