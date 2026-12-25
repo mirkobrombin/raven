@@ -95,3 +95,83 @@ static HRESULT set_numbers(variable *self, const void *data, enum number kind, U
 	variable_changed(self);
 	return S_OK;
 }
+
+static HRESULT get_numbers(const variable *self, void *data, enum number kind, UINT first, UINT count)
+{
+	UINT *to = data;
+	if (!self->effect)
+		return E_FAIL;
+	if (!data)
+		return E_INVALIDARG;
+	const enum number own = number_of(self->type->kind);
+	for (UINT index = first; count-- && index < things_of(self); ++index) {
+		const UINT *const from = (const UINT *)(self->bytes + index * REGISTER);
+		for (UINT lane = 0; lane < self->type->columns; ++lane)
+			*to++ = convert_number(from[lane], own, kind);
+	}
+	return S_OK;
+}
+
+/* A scalar's methods for one kind of number. An array is always set from its start, whatever place the program names. */
+#define SCALAR_METHODS(name, c_type, number) \
+	static HRESULT WINAPI scalar_set_##name(ID3D10EffectScalarVariable *iface, c_type value) \
+	{ \
+		return set_numbers((variable *)iface, &value, number, 0, 1); \
+	} \
+	static HRESULT WINAPI scalar_get_##name(ID3D10EffectScalarVariable *iface, c_type *value) \
+	{ \
+		return get_numbers((variable *)iface, value, number, 0, 1); \
+	} \
+	static HRESULT WINAPI scalar_set_all_##name(ID3D10EffectScalarVariable *iface, c_type *values, UINT first, UINT count) \
+	{ \
+		return set_numbers((variable *)iface, values, number, SCALAR_PLACE(first), count); \
+	} \
+	static HRESULT WINAPI scalar_get_all_##name(ID3D10EffectScalarVariable *iface, c_type *values, UINT first, UINT count) \
+	{ \
+		return get_numbers((variable *)iface, values, number, SCALAR_PLACE(first), count); \
+	}
+#define SCALAR_PLACE(first) ((void)(first), 0)
+SCALAR_METHODS(float, float, NUMBER_FLOAT)
+SCALAR_METHODS(int, int, NUMBER_INT)
+SCALAR_METHODS(bool, BOOL, NUMBER_BOOL)
+
+const ID3D10EffectScalarVariableVtbl scalar_methods = {VARIABLE_METHODS,
+	.SetFloat = scalar_set_float, .GetFloat = scalar_get_float, .SetFloatArray = scalar_set_all_float, .GetFloatArray = scalar_get_all_float,
+	.SetInt = scalar_set_int, .GetInt = scalar_get_int, .SetIntArray = scalar_set_all_int, .GetIntArray = scalar_get_all_int,
+	.SetBool = scalar_set_bool, .GetBool = scalar_get_bool, .SetBoolArray = scalar_set_all_bool, .GetBoolArray = scalar_get_all_bool};
+
+#define VECTOR_METHODS(name, c_type, number) \
+	static HRESULT WINAPI vector_set_##name(ID3D10EffectVectorVariable *iface, c_type *value) \
+	{ \
+		return set_numbers((variable *)iface, value, number, 0, 1); \
+	} \
+	static HRESULT WINAPI vector_get_##name(ID3D10EffectVectorVariable *iface, c_type *value) \
+	{ \
+		return get_numbers((variable *)iface, value, number, 0, 1); \
+	} \
+	static HRESULT WINAPI vector_set_all_##name(ID3D10EffectVectorVariable *iface, c_type *values, UINT first, UINT count) \
+	{ \
+		return set_numbers((variable *)iface, values, number, first, count); \
+	} \
+	static HRESULT WINAPI vector_get_all_##name(ID3D10EffectVectorVariable *iface, c_type *values, UINT first, UINT count) \
+	{ \
+		return get_numbers((variable *)iface, values, number, first, count); \
+	}
+VECTOR_METHODS(float, float, NUMBER_FLOAT)
+VECTOR_METHODS(int, int, NUMBER_INT)
+VECTOR_METHODS(bool, BOOL, NUMBER_BOOL)
+
+const ID3D10EffectVectorVariableVtbl vector_methods = {VARIABLE_METHODS,
+	.SetBoolVector = vector_set_bool, .SetIntVector = vector_set_int, .SetFloatVector = vector_set_float,
+	.GetBoolVector = vector_get_bool, .GetIntVector = vector_get_int, .GetFloatVector = vector_get_float,
+	.SetBoolVectorArray = vector_set_all_bool, .SetIntVectorArray = vector_set_all_int, .SetFloatVectorArray = vector_set_all_float,
+	.GetBoolVectorArray = vector_get_all_bool, .GetIntVectorArray = vector_get_all_int, .GetFloatVectorArray = vector_get_all_float};
+
+/* ---- matrices ---- */
+
+/* The bytes of one matrix, which end with the last value of its last register. What a program gives is kept as it is, also where a matrix is one
+ * of whole numbers. */
+static UINT matrix_bytes(const type *type)
+{
+	return type->elements ? type->element->unpacked : type->unpacked;
+}
