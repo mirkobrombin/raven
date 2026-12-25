@@ -1345,6 +1345,7 @@
         "native/guest/raven-dbghelp/dbgcore.def",
         "native/guest/raven-dbghelp/dbghelp.h",
         "native/guest/raven-dbghelp/dump.c",
+        "native/guest/raven-dbghelp/extras.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
