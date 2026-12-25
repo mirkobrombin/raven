@@ -653,3 +653,91 @@ static void palettes(void)
 	left(surface);
 	left(direct);
 }
+
+static void clippers(void)
+{
+	struct { RGNDATAHEADER header; RECT parts[3]; } list = {{sizeof(RGNDATAHEADER), RDH_RECTANGLES, 2, 32, {2, 1, 12, 10}}, {{2, 1, 6, 5}, {8, 4, 12, 10}}}, got;
+	IDirectDrawClipper *clipper = NULL, *found = NULL;
+	IDirectDrawSurface7 *to = memory(16, 12, &solid, 0), *from = memory(16, 12, &solid, 0);
+	RECT part = {3, 2, 11, 9}, source = {0, 0, 16, 12}, beyond = {-4, -3, 12, 9};
+	HWND owner = NULL;
+	DWORD size = 0;
+	BOOL changed = 7;
+	note("clipper %x", (int)DirectDrawCreateClipper(0, &clipper, NULL));
+	note(" flags %x\n", (int)DirectDrawCreateClipper(1, &found, NULL));
+	note("no list %x", (int)IDirectDrawClipper_GetClipList(clipper, NULL, NULL, &size));
+	note(" window %x", (int)IDirectDrawClipper_GetHWnd(clipper, &owner));
+	note(" %d", owner != NULL);
+	note("\n");
+	note("without clipper %x", (int)IDirectDrawSurface7_GetClipper(to, &found));
+	note(" set %x", (int)IDirectDrawSurface7_SetClipper(to, clipper));
+	note(" held %d", held(clipper));
+	note("\n");
+	paint(to, 7);
+	paint(from, 91);
+	note("empty clipper %x", (int)IDirectDrawSurface7_Blt(to, NULL, from, NULL, DDBLT_WAIT, NULL));
+	note(" %x", (int)sum_of(to));
+	note("\n");
+	note("list %x", (int)IDirectDrawClipper_SetClipList(clipper, (RGNDATA *)&list, 0));
+	note(" size %x", (int)IDirectDrawClipper_GetClipList(clipper, NULL, NULL, &size));
+	note(" %d", (int)size);
+	size = 40;
+	note(" short %x", (int)IDirectDrawClipper_GetClipList(clipper, NULL, (RGNDATA *)&got, &size));
+	note(" %d", (int)size);
+	size = sizeof got;
+	note(" part %x", (int)IDirectDrawClipper_GetClipList(clipper, &part, (RGNDATA *)&got, &size));
+	note(" %d [%d %d %d %d] bound %d %d %d %d\n", (int)got.header.nCount, (int)got.parts[0].left, (int)got.parts[0].top, (int)got.parts[0].right, (int)got.parts[0].bottom, (int)got.header.rcBound.left, (int)got.header.rcBound.top,
+		(int)got.header.rcBound.right, (int)got.header.rcBound.bottom);
+	paint(to, 7);
+	note("clipped %x", (int)IDirectDrawSurface7_Blt(to, NULL, from, NULL, DDBLT_WAIT, NULL));
+	note(" %x", (int)sum_of(to));
+	paint(to, 7);
+	note(" grown %x", (int)IDirectDrawSurface7_Blt(to, NULL, from, &part, DDBLT_WAIT, NULL));
+	note(" %x", (int)sum_of(to));
+	paint(to, 7);
+	note(" beyond %x", (int)IDirectDrawSurface7_Blt(to, &beyond, from, &source, DDBLT_WAIT, NULL));
+	note(" %x", (int)sum_of(to));
+	note(" fast %x", (int)IDirectDrawSurface7_BltFast(to, 0, 0, from, NULL, DDBLTFAST_WAIT));
+	note("\n");
+	DDBLTFX fill = {.dwSize = sizeof fill, .dwFillColor = 0x445566};
+	note("clipped fill %x", (int)IDirectDrawSurface7_Blt(to, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fill));
+	note(" %x\n", (int)sum_of(to));
+	note("changed %x", (int)IDirectDrawClipper_IsClipListChanged(clipper, &changed));
+	note(" %d", changed);
+	note(" window %x", (int)IDirectDrawClipper_SetHWnd(clipper, 0, window));
+	note(" list %x", (int)IDirectDrawClipper_SetClipList(clipper, (RGNDATA *)&list, 0));
+	note(" get %x", (int)IDirectDrawClipper_GetHWnd(clipper, &owner));
+	note(" same %d", owner == window);
+	note(" none %x", (int)IDirectDrawClipper_SetHWnd(clipper, 0, NULL));
+	note(" flags %x", (int)IDirectDrawClipper_SetHWnd(clipper, 1, window));
+	note("\n");
+	note("initialize %x", (int)IDirectDrawClipper_Initialize(clipper, NULL, 0));
+	note(" remove %x", (int)IDirectDrawSurface7_SetClipper(to, NULL));
+	note(" again %x", (int)IDirectDrawSurface7_SetClipper(to, NULL));
+	note(" left %d", left(clipper));
+	note("\n");
+	left(to);
+	left(from);
+}
+
+static void colors(void)
+{
+	copies("solid", &solid);
+	copies("five", &five);
+	copies("eight", &eight);
+	copies("packed", &packed);
+}
+
+static DWORD WINAPI run_part(void *part)
+{
+	((void (*)(void))part)();
+	return 0;
+}
+
+#ifdef SHOW_LINES
+static LONG WINAPI crashed(EXCEPTION_POINTERS *about)
+{
+	note(" CRASH %x\n", (int)about->ExceptionRecord->ExceptionCode);
+	ExitThread(1);
+}
+#endif
