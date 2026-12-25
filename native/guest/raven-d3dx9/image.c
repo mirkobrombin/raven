@@ -252,3 +252,72 @@ static BOOL next_word(reader *from, char *out, UINT room)
 	out[length] = 0;
 	return length != 0;
 }
+
+static BOOL next_number(reader *from, UINT *out)
+{
+	char word[24];
+	*out = 0;
+	if (!next_word(from, word, sizeof word))
+		return FALSE;
+	for (const char *at = word; *at; ++at) {
+		if (*at < '0' || *at > '9')
+			return FALSE;
+		*out = *out * 10 + (UINT)(*at - '0');
+	}
+	return TRUE;
+}
+
+static HRESULT open_portable(const BYTE *data, UINT size, BOOL pixels, image_file *out)
+{
+	reader from = {data + 2, data + size};
+	const BYTE kind = data[1];
+	const BOOL floats = kind == 'F' || kind == 'f';
+	UINT width, height, most = 255;
+	char scale[24];
+	if (!next_number(&from, &width) || !next_number(&from, &height) || (floats ? !next_word(&from, scale, sizeof scale) : !next_number(&from, &most)) ||
+		!most || most > 65535)
+		return D3DXERR_INVALIDDATA;
+	const D3DFORMAT format = kind == 'F' ? D3DFMT_A32B32G32R32F : kind == 'f' ? D3DFMT_R32F : D3DFMT_X8R8G8B8;
+	if (!make_room(out, format, width, height, floats ? D3DXIFF_PFM : D3DXIFF_PPM, pixels))
+		return D3DXERR_INVALIDDATA;
+	if (!pixels)
+		return D3D_OK;
+	++from.at;
+	if (floats) {
+		/* From the last row up; a negative scale says the lowest byte comes first. */
+		const UINT count = kind == 'F' ? 3 : 1;
+		if (from.at > from.end || (size_t)(from.end - from.at) < (size_t)width * height * count * 4)
+			return D3DXERR_INVALIDDATA;
+		for (UINT y = height; y--;)
+			for (UINT x = 0; x < width; ++x) {
+				float *const pixel = (float *)(out->made + (size_t)y * out->row_pitch) + (count == 3 ? 4 * x : x);
+				for (UINT part = 0; part < count; ++part, from.at += 4) {
+					const BYTE turned[4] = {from.at[3], from.at[2], from.at[1], from.at[0]};
+					memcpy(pixel + part, scale[0] == '-' ? from.at : turned, 4);
+				}
+				if (count == 3)
+					pixel[3] = 1;
+			}
+		return D3D_OK;
+	}
+	for (UINT y = 0; y < height; ++y)
+		for (UINT x = 0; x < width; ++x) {
+			BYTE *const pixel = out->made + (size_t)y * out->row_pitch + 4 * (size_t)x;
+			for (int part = 2; part >= 0; --part) {
+				UINT value;
+				if (kind == '3') {
+					if (!next_number(&from, &value))
+						return D3DXERR_INVALIDDATA;
+				} else {
+					const UINT bytes = most > 255 ? 2 : 1;
+					if ((size_t)(from.end - from.at) < bytes)
+						return D3DXERR_INVALIDDATA;
+					value = bytes == 2 ? from.at[0] << 8 | from.at[1] : from.at[0];
+					from.at += bytes;
+				}
+				pixel[part] = (BYTE)(MIN(value, most) * 255 / most);
+			}
+			pixel[3] = 255;
+		}
+	return D3D_OK;
+}
