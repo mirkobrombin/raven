@@ -802,3 +802,101 @@ private:
 			}
 		return result;
 	}
+
+	Value call(const Expr &expr) override
+	{
+		using In = const std::vector<Source> &;
+		std::vector<Value> values;
+		for (const auto &item : expr.operands)
+			values.push_back(generate(*item));
+		const std::string &name = expr.text;
+		const auto over = [&](size_t inputs, auto function) { return values.size() == inputs ? each(values, expr.line, function) : Value(); };
+		static const struct {
+			const char *name;
+			size_t inputs;
+			Operation operation;
+		} direct[] = {{"sin", 1, op_sin}, {"cos", 1, op_cos}, {"asin", 1, op_asin}, {"acos", 1, op_acos}, {"atan", 1, op_atan}, {"atan2", 2, op_atan2},
+			{"frac", 1, op_frc}, {"exp2", 1, op_exp}, {"log2", 1, op_log}, {"rsqrt", 1, op_rsq}, {"sqrt", 1, op_sqrt}, {"rcp", 1, op_rcp}, {"round", 1, op_round},
+			{"floor", 1, op_floor}, {"ceil", 1, op_ceil}, {"trunc", 1, op_trunc}};
+		for (const auto &item : direct)
+			if (name == item.name && values.size() == item.inputs)
+				return over(item.inputs, [&](In in) { return on_floats(item.operation, in); });
+		const Source zero = literal_of(0, Scalar::floating), unit = literal_of(1, Scalar::floating);
+		Value result;
+		if (name == "min")
+			result = over(2, [&](In in) { return least(in[0], in[1]); });
+		else if (name == "max")
+			result = over(2, [&](In in) { return most(in[0], in[1]); });
+		else if (name == "clamp")
+			result = over(3, [&](In in) { return least(most(in[0], in[1]), in[2]); });
+		else if (name == "saturate")
+			result = over(1, [&](In in) { return least(most(in[0], zero), unit); });
+		else if (name == "abs")
+			result = over(1, [&](In in) { return size_of(in[0]); });
+		else if (name == "sign")
+			result = over(1, [&](In in) {
+				const Source middle = literal_of(0, in[0].kind);
+				return add(made(below(middle, in[0]), Scalar::integer), negated(made(below(in[0], middle), Scalar::integer)));
+			});
+		else if (name == "tan")
+			result = over(1, [&](In in) { return on_floats(op_div, {on_floats(op_sin, in), on_floats(op_cos, in)}); });
+		else if (name == "pow")
+			result = over(2, [&](In in) { return on_floats(op_exp, {multiply(on_floats(op_log, {in[0]}), in[1])}); });
+		else if (name == "exp")
+			result = over(1, [&](In in) { return on_floats(op_exp, {multiply(in[0], number(1.4426950408889634))}); });
+		else if (name == "log")
+			result = over(1, [&](In in) { return multiply(on_floats(op_log, in), number(0.6931471805599453)); });
+		else if (name == "fmod")
+			result = over(2, [&](In in) { return divided(made(in[0], Scalar::floating), in[1], true); });
+		else if (name == "lerp")
+			result = over(3, [&](In in) { return add(in[0], multiply(made(in[2], Scalar::floating), add(in[1], negated(in[0])))); });
+		else if (name == "step")
+			result = over(2, [&](In in) { return made(not_below(in[1], in[0]), Scalar::floating); });
+		else if (name == "radians" || name == "degrees")
+			result = over(1, [&](In in) { return multiply(in[0], number(name == "radians" ? 0.017453292519943295 : 57.29577951308232)); });
+		else if (name == "mad")
+			result = over(3, [&](In in) { return add(multiply(in[0], in[1]), in[2]); });
+		else if ((name == "any" || name == "all") && values.size() == 1) {
+			Source both = one_or_zero(values[0][0]);
+			for (size_t i = 1; i < values[0].size(); ++i)
+				both = typed(name == "any" ? op_or : op_and, {both, one_or_zero(values[0][i])}, Scalar::boolean);
+			result = {both};
+		} else if (name == "dot" && values.size() == 2 && values[0].size() == values[1].size())
+			result = {dot(values[0], values[1])};
+		else if ((name == "length" || name == "normalize") && values.size() == 1) {
+			const Source square = made(dot(values[0], values[0]), Scalar::floating);
+			if (name == "length")
+				return {on_floats(op_sqrt, {square})};
+			const Source scale = on_floats(op_rsq, {square});
+			result = over(1, [&](In in) { return multiply(in[0], scale); });
+		} else if (name == "distance" && values.size() == 2) {
+			const Value apart = over(2, [&](In in) { return add(in[0], negated(in[1])); });
+			result = {on_floats(op_sqrt, {dot(apart, apart)})};
+		} else if (name == "mul" && values.size() == 2)
+			result = product(values[0], values[1], expr.line);
+		else if (name == "transpose" && values.size() == 1) {
+			const Value &from = values[0];
+			result.rows = uint32_t(from.size() / from.rows);
+			for (size_t column = 0; column < result.rows; ++column)
+				for (size_t row = 0; row < from.rows; ++row)
+					result.push_back(from[row * result.rows + column]);
+		}
+		if (result.empty())
+			fail(expr.line, "'" + name + "' has no place in an expression that the effect computes");
+		return result;
+	}
+};
+
+}
+
+bool reads_parameters(const Expr &expr, const FindParameter &parameter)
+{
+	if (expr.kind == Expr::Kind::name && parameter(expr.text))
+		return true;
+	return std::any_of(expr.operands.begin(), expr.operands.end(), [&](const ExprPtr &item) { return item && reads_parameters(*item, parameter); });
+}
+
+std::vector<uint8_t> expression_program(const Program &program, const Expr &expr, const FindParameter &parameter, uint32_t &width)
+{
+	return Expression(program, parameter).build(expr, width);
+}
