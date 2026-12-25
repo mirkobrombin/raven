@@ -258,3 +258,101 @@ static ID3D10EffectVariable *WINAPI effect_variable_meant(ID3D10Effect *iface, c
 				return &self->variables[index]->iface;
 	return &no_variable(KIND_NONE)->iface;
 }
+
+static ID3D10EffectTechnique *WINAPI effect_technique(ID3D10Effect *iface, UINT index)
+{
+	const effect *const self = (effect *)iface;
+	return &(index < self->technique_count ? &self->techniques[index] : no_technique)->iface;
+}
+
+static ID3D10EffectTechnique *WINAPI effect_technique_named(ID3D10Effect *iface, const char *name)
+{
+	const effect *const self = (effect *)iface;
+	for (UINT index = 0; name && !self->optimized && index < self->technique_count; ++index)
+		if (self->techniques[index].name && !strcmp(self->techniques[index].name, name))
+			return &self->techniques[index].iface;
+	return &no_technique->iface;
+}
+
+/* The program will ask for nothing by its name any more. */
+static HRESULT WINAPI effect_optimize(ID3D10Effect *iface)
+{
+	((effect *)iface)->optimized = TRUE;
+	return S_OK;
+}
+
+static BOOL WINAPI effect_optimized(ID3D10Effect *iface)
+{
+	return ((effect *)iface)->optimized;
+}
+
+static const ID3D10EffectVtbl effect_methods = {.QueryInterface = effect_query, .AddRef = effect_add, .Release = effect_release, .IsValid = effect_valid,
+	.IsPool = effect_is_pool, .GetDevice = effect_device, .GetDesc = effect_desc, .GetConstantBufferByIndex = effect_buffer,
+	.GetConstantBufferByName = effect_buffer_named, .GetVariableByIndex = effect_variable_at, .GetVariableByName = effect_variable_named,
+	.GetVariableBySemantic = effect_variable_meant, .GetTechniqueByIndex = effect_technique, .GetTechniqueByName = effect_technique_named,
+	.Optimize = effect_optimize, .IsOptimized = effect_optimized};
+
+/* ---- pools ---- */
+
+typedef struct {
+	ID3D10EffectPool iface;
+	LONG references;
+	effect *effect;
+} pool_object;
+
+static HRESULT WINAPI pool_query(ID3D10EffectPool *iface, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_ID3D10EffectPool) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	CALL(iface, AddRef);
+	return S_OK;
+}
+
+static ULONG WINAPI pool_add(ID3D10EffectPool *iface)
+{
+	return InterlockedIncrement(&((pool_object *)iface)->references);
+}
+
+static ULONG WINAPI pool_release(ID3D10EffectPool *iface)
+{
+	pool_object *const self = (pool_object *)iface;
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		CALL(&self->effect->iface, Release);
+		FREE(self);
+	}
+	return left;
+}
+
+static ID3D10Effect *WINAPI pool_effect(ID3D10EffectPool *iface)
+{
+	return &((pool_object *)iface)->effect->iface;
+}
+
+static const ID3D10EffectPoolVtbl pool_methods = {.QueryInterface = pool_query, .AddRef = pool_add, .Release = pool_release, .AsEffect = pool_effect};
+
+static HRESULT make(void *data, SIZE_T size, ID3D10Device *device, pool_object *pool, BOOL is_pool, effect **out)
+{
+	effect *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->iface.lpVtbl = (void *)&effect_methods;
+	self->references = 1;
+	self->device = device;
+	self->is_pool = is_pool;
+	CALL(device, AddRef);
+	if (pool) {
+		self->shared = &pool->iface;
+		self->pool = pool->effect;
+		CALL(self->shared, AddRef);
+	}
+	const HRESULT result = effect_read(self, data, size);
+	if (SUCCEEDED(result))
+		*out = self;
+	else
+		effect_free(self);
+	return result;
+}
