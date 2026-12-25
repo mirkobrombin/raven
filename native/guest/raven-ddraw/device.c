@@ -525,3 +525,99 @@ static HRESULT WINAPI device_draw_strided(void *self, D3DPRIMITIVETYPE kind, DWO
 {
 	return device_draw_indexed_strided(self, kind, format, from, count, NULL, 0, flags);
 }
+
+static HRESULT draw_buffer(void *self, DWORD kind, void *vertices, DWORD first, DWORD count, const WORD *indices, DWORD index_count, DWORD flags)
+{
+	device *const on = device_of(self);
+	const vertex_buffer *const from = buffer_of(vertices);
+	if (!from)
+		return DDERR_INVALIDPARAMS;
+	/* Windows says nothing of vertices there are not; they are not drawn. */
+	if (first > from->about.dwNumVertices || count > from->about.dwNumVertices - first)
+		return D3D_OK;
+	ENTER;
+	ANSWER(draw_vertices(on, kind, from->about.dwFVF, from->bytes + first * vertex_size(from->about.dwFVF), count, indices, index_count, lights(on, flags)));
+}
+static HRESULT WINAPI device_draw_buffer(void *self, D3DPRIMITIVETYPE kind, void *vertices, DWORD first, DWORD count, DWORD flags) { return draw_buffer(self, kind, vertices, first, count, NULL, 0, flags); }
+static HRESULT WINAPI device_draw_indexed_buffer(void *self, D3DPRIMITIVETYPE kind, void *vertices, DWORD first, DWORD count, WORD *indices, DWORD index_count, DWORD flags)
+{
+	return indices ? draw_buffer(self, kind, vertices, first, count, indices, index_count, flags) : DDERR_INVALIDPARAMS;
+}
+static HRESULT WINAPI device_draw_indexed_buffer_3(void *self, D3DPRIMITIVETYPE kind, void *vertices, WORD *indices, DWORD index_count, DWORD flags)
+{
+	return indices && vertices ? draw_buffer(self, kind, vertices, 0, buffer_of(vertices)->about.dwNumVertices, indices, index_count, flags) : DDERR_INVALIDPARAMS;
+}
+
+/* The vertices given one after the other. */
+static HRESULT open_loose(void *self, DWORD kind, DWORD format, const void *vertices, DWORD count, BOOL indexed)
+{
+	device *const on = device_of(self);
+	/* A figure that was not ended is forgotten. */
+	on->loose.kind = kind;
+	on->loose.format = format_of(self, format);
+	on->loose.count = on->loose.index_count = 0;
+	on->loose.indexed = indexed;
+	const DWORD size = vertex_size(on->loose.format);
+	if (!size || (indexed && !vertices))
+		return DDERR_INVALIDPARAMS;
+	release(on->loose.vertices);
+	on->loose.room = indexed ? count : 64;
+	if (!(on->loose.vertices = grab(on->loose.room * size)))
+		return DDERR_OUTOFMEMORY;
+	if (indexed) {
+		memcpy(on->loose.vertices, vertices, count * size);
+		on->loose.count = count;
+	}
+	on->loose.open = TRUE;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_open(void *self, D3DPRIMITIVETYPE kind, DWORD format, DWORD flags) { return open_loose(self, kind, format, NULL, 0, FALSE); }
+static HRESULT WINAPI device_open_indexed(void *self, D3DPRIMITIVETYPE kind, DWORD format, void *vertices, DWORD count, DWORD flags) { return open_loose(self, kind, format, vertices, count, TRUE); }
+static HRESULT WINAPI device_vertex(void *self, void *vertex)
+{
+	device *const on = device_of(self);
+	const DWORD size = vertex_size(on->loose.format);
+	if (!on->loose.open)
+		return D3DERR_NOTINBEGIN;
+	if (!vertex)
+		return DDERR_INVALIDPARAMS;
+	if (on->loose.count == on->loose.room) {
+		BYTE *const more = grab(on->loose.room * 2 * size);
+		if (!more)
+			return DDERR_OUTOFMEMORY;
+		memcpy(more, on->loose.vertices, on->loose.count * size);
+		release(on->loose.vertices);
+		on->loose.vertices = more;
+		on->loose.room *= 2;
+	}
+	memcpy(on->loose.vertices + on->loose.count++ * size, vertex, size);
+	return D3D_OK;
+}
+static HRESULT WINAPI device_index(void *self, WORD index)
+{
+	device *const on = device_of(self);
+	if (!on->loose.open)
+		return D3DERR_NOTINBEGIN;
+	if (on->loose.index_count == on->loose.index_room) {
+		const DWORD room = on->loose.index_room ? on->loose.index_room * 2 : 256;
+		WORD *const more = grab(room * sizeof *more);
+		if (!more)
+			return DDERR_OUTOFMEMORY;
+		if (on->loose.index_count)
+			memcpy(more, on->loose.indices, on->loose.index_count * sizeof *more);
+		release(on->loose.indices);
+		on->loose.indices = more;
+		on->loose.index_room = room;
+	}
+	on->loose.indices[on->loose.index_count++] = index;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_close(void *self, DWORD flags)
+{
+	device *const on = device_of(self);
+	if (!on->loose.open)
+		return DDERR_INVALIDPARAMS;
+	on->loose.open = FALSE;
+	ENTER;
+	ANSWER(draw_vertices(on, on->loose.kind, on->loose.format, on->loose.vertices, on->loose.count, on->loose.indexed ? on->loose.indices : NULL, on->loose.index_count, lights(on, flags)));
+}
