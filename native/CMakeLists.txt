@@ -8883,6 +8883,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(wmi_fixture${width} ALL DEPENDS ${wmi_client} wmi_component)
                     add_test(NAME native_wmi_x${width} COMMAND raven --run-process --execution=native ${wmi_client})
                     set_tests_properties(native_wmi_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(management_client ${CMAKE_CURRENT_BINARY_DIR}/management-client${width}.exe)
+                    add_custom_command(OUTPUT ${management_client}
+                        COMMAND ${wmi_compiler} -nostdlib -O2 -fno-builtin -fno-stack-protector -Wl,--entry,${wmi_entry},--no-insert-timestamp
+                            -o ${management_client} ${LOADER_SOURCES}/management_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -loleaut32 -lole32 -lpsapi -ladvapi32 -luser32 -lwbemuuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/management_client.c VERBATIM)
+                    add_custom_target(management_fixture${width} ALL DEPENDS ${management_client} wmi_component)
+                    add_test(NAME native_management_x${width} COMMAND raven --run-process --execution=native ${management_client})
+                    set_tests_properties(native_management_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0"
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/management-prefix${width})
                 endforeach()
                 # raven-webengine.dll, the page engine of the runtime's web controls, and raven-cefhost.exe, its subprocess, built when
                 # RAVEN_CEF_DIRECTORY names the output of scripts/provision-cef.py: the Chromium Embedded Framework's runtime stands
@@ -8947,7 +8957,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # Pages are documents of mshtml.dll; the web is drawn by raven-webengine.dll when the runtime has it.
                 set(ieframe_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ieframe)
                 set(ieframe_sources ${ieframe_source}/ieframe.c ${ieframe_source}/engine.c ${ieframe_source}/members.c ${ieframe_source}/page.c
-                    ${ieframe_source}/request.c ${ieframe_source}/guids.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    ${ieframe_source}/request.c ${ieframe_source}/shortcut.c ${ieframe_source}/guids.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-ieframe.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ieframe.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_DLLTOOL} -d ${taskschd_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe64.a
@@ -9340,13 +9350,31 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(magnification_libraries -lgdi32 -luser32)
                 set(cryptnet_libraries -lcrypt32 -lwininet)
                 set(wtsapi32_libraries -luser32 -ladvapi32)
+                set(wing32_libraries -lgdi32 -luser32)
+                set(url_libraries -lshell32)
+                set(winnls32_libraries -limm32)
+                set(dciman32_libraries -lgdi32)
+                set(riched32_libraries -luser32)
+                set(cards_libraries -lgdi32 -luser32)
+                set(ctl3d32_libraries -luser32)
+                set(faultrep_libraries -ladvapi32)
+                set(twain_32_libraries -luser32)
                 set(powrprof_libraries -lntdll -ladvapi32 -luser32)
                 set(small_programs fontsub lz32 dhcpcsvc dhcpcsvc6 avicap32 ndfapi tdh msdmo rtutils snmpapi wlanapi qwave virtdisk newdev fltlib
-                    clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof)
+                    clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof
+                    wing32 url winnls32 dciman32 vdmdbg nddeapi sfc_os riched32 cards ctl3d32 faultrep xolehlp twain_32 initpki)
                 # Libraries whose functions are those of another one.
-                set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel)
+                set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel
+                    wmi icmp coml2 srclient mapistub ieframe shdocvw cryptdll mscat32 twaindsm)
+                # Libraries of services nobody runs here. Programs that import them start; what they would call is reported when they call it.
+                set(small_absent esent samlib regapi utildll resutils feclient sas scarddlg svrapi query traffic mssign32 acledit objsel aclui compstui serialui
+                    msident cryptdlg ntprint adsldp sti)
                 foreach(library ${small_programs})
                     set(library_source ${small_source}/${library}.c)
+                    # The ordinals of a library that programs import by them.
+                    if(EXISTS ${small_source}/${library}.def)
+                        list(APPEND library_source ${small_source}/${library}.def)
+                    endif()
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                         COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
@@ -9362,8 +9390,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${small_source}/${library}.def
                         DEPENDS ${small_source}/${library}.def VERBATIM)
                 endforeach()
+                foreach(library ${small_absent})
+                    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def CONTENT "LIBRARY ${library}.dll\n")
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
+                            ${small_source}/empty.c ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                            ${small_source}/empty.c ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def
+                        DEPENDS ${small_source}/empty.c ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def VERBATIM)
+                endforeach()
                 set(small_components)
-                foreach(library ${small_programs} ${small_names})
+                foreach(library ${small_programs} ${small_names} ${small_absent})
                     list(APPEND small_components ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
                 endforeach()
                 add_custom_target(small_components ALL DEPENDS ${small_components})
@@ -9385,13 +9423,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_command(OUTPUT ${system_libraries_client}
                         COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
                             -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
-                            -o ${system_libraries_client} ${LOADER_SOURCES}/system_libraries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lws2_32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                            -o ${system_libraries_client} ${LOADER_SOURCES}/system_libraries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lws2_32 -lgdi32 -ladvapi32 -luser32 -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/system_libraries_client.c VERBATIM)
                     add_custom_target(small_fixtures${width} ALL DEPENDS ${fontsub_client} ${small_libraries_client} ${system_libraries_client})
                     add_test(NAME native_fontsub_x${width} COMMAND raven --run-process --execution=native ${fontsub_client})
                     add_test(NAME native_small_libraries_x${width} COMMAND raven --run-process --execution=native ${small_libraries_client})
-                    add_test(NAME native_system_libraries_x${width} COMMAND raven --run-process --execution=native ${system_libraries_client})
-                    set_tests_properties(native_fontsub_x${width} native_small_libraries_x${width} native_system_libraries_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    add_test(NAME native_system_libraries_x${width} COMMAND raven --run-process --execution=native --stdio=inherit ${system_libraries_client})
+                    set_tests_properties(native_fontsub_x${width} native_small_libraries_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Its output is the program's own, so the exit status tells.
+                    set_tests_properties(native_system_libraries_x${width} PROPERTIES TIMEOUT 20)
                 endforeach()
                 # avifil32.dll, AVI and WAV files and the streams in them, for each width.
                 set(avifil32_source ${PROJECT_SOURCE_DIR}/native/guest/raven-avifil32)
@@ -10139,7 +10179,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${itss_outputs})
                 # hnetcfg.dll for each width: the firewall's rules, for setups that let their program through.
                 file(GLOB firewall_files CONFIGURE_DEPENDS ${help_sources}/raven-hnetcfg/*.c)
-                set(firewall_inputs ${firewall_files} ${help_sources}/raven-dwrite/crt.c ${help_sources}/raven-hnetcfg/hnetcfg.def -lshlwapi -lole32
+                set(dual_sources ${help_sources}/raven-dual/dual.c ${help_sources}/raven-dwrite/crt.c)
+                set(firewall_inputs ${firewall_files} ${dual_sources} ${help_sources}/raven-hnetcfg/hnetcfg.def -lshlwapi -lole32
                     -loleaut32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
                 set(firewall_outputs ${CMAKE_CURRENT_BINARY_DIR}/hnetcfg.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hnetcfg.dll)
                 add_custom_command(OUTPUT ${firewall_outputs}
@@ -10148,7 +10189,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/hnetcfg.dll ${firewall_inputs}
                     DEPENDS ${firewall_files} ${help_sources}/raven-hnetcfg/hnetcfg.h ${help_sources}/raven-hnetcfg/members.h ${help_sources}/raven-hnetcfg/hnetcfg.def
-                        ${help_sources}/raven-dwrite/crt.c VERBATIM)
+                        ${help_sources}/raven-dual/dual.h ${dual_sources} VERBATIM)
                 add_custom_target(firewall_component ALL DEPENDS ${firewall_outputs})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${firewall_outputs})
                 # Calls of the system few programs make, the functions of user32 few call, what the shell says of kinds of files, and OpenCL.
