@@ -178,3 +178,90 @@ static IDirect3DSurface9 *readable(image *of)
 		IDirect3DDevice9_CreateOffscreenPlainSurface(of->owner->device, of->width, of->height, of->format, D3DPOOL_SYSTEMMEM, &of->readable, NULL);
 	return of->readable;
 }
+
+void image_upload(image *to, int side, int level, const void *bits, int pitch, int rows)
+{
+	IDirect3DSurface9 *const place = to->kind == IMAGE_TARGET ? readable(to) : to->texture ? level_of(to->texture, is_cube(to), side, level) : NULL;
+	D3DLOCKED_RECT locked;
+	if (!place)
+		return;
+	if (SUCCEEDED(IDirect3DSurface9_LockRect(place, &locked, NULL, 0))) {
+		for (int row = 0; row < rows; ++row)
+			memcpy((BYTE *)locked.pBits + row * locked.Pitch, (const BYTE *)bits + row * pitch, min(pitch, locked.Pitch));
+		IDirect3DSurface9_UnlockRect(place);
+		if (to->kind == IMAGE_TARGET)
+			IDirect3DDevice9_UpdateSurface(to->owner->device, place, NULL, to->surface, NULL);
+	}
+	if (to->kind != IMAGE_TARGET)
+		IDirect3DSurface9_Release(place);
+}
+
+BOOL image_download(image *from, DWORD *out, int pitch)
+{
+	D3DLOCKED_RECT locked;
+	end(from->owner);
+	if (!readable(from) || FAILED(IDirect3DDevice9_GetRenderTargetData(from->owner->device, from->surface, from->readable)) || FAILED(IDirect3DSurface9_LockRect(from->readable, &locked, NULL, D3DLOCK_READONLY)))
+		return FALSE;
+	for (int row = 0; row < from->height; ++row)
+		memcpy((BYTE *)out + row * pitch, (const BYTE *)locked.pBits + row * locked.Pitch, from->width * sizeof *out);
+	IDirect3DSurface9_UnlockRect(from->readable);
+	return TRUE;
+}
+
+BOOL image_fill(image *to, const RECT *part, DWORD color)
+{
+	return SUCCEEDED(IDirect3DDevice9_ColorFill(to->owner->device, to->surface, part, color));
+}
+
+void image_clear(image *depth, const RECT *part, float value)
+{
+	card *const self = depth->owner;
+	image *const target_before = self->target, *const depth_before = self->depth;
+	D3DVIEWPORT9 before;
+	const D3DVIEWPORT9 all = {0, 0, depth->width, depth->height, 0, 1};
+	if (!self->target || self->target->width < depth->width || self->target->height < depth->height)
+		return;
+	card_target(self, target_before, depth);
+	IDirect3DDevice9_GetViewport(self->device, &before);
+	IDirect3DDevice9_SetViewport(self->device, &all);
+	IDirect3DDevice9_Clear(self->device, 1, (const D3DRECT *)part, D3DCLEAR_ZBUFFER, 0, value, 0);
+	IDirect3DDevice9_SetViewport(self->device, &before);
+	card_target(self, target_before, depth_before);
+}
+
+BOOL image_copy(image *to, const RECT *target, const RECT *clip, image *from, const float source[4], BOOL keyed, BOOL smooth)
+{
+	card *const self = to->owner;
+	IDirect3DDevice9 *const device = self->device;
+	const float left = target->left - 0.5f, top = target->top - 0.5f, right = target->right - 0.5f, bottom = target->bottom - 0.5f;
+	const struct { float x, y, z, w, u, v; } corners[] = {{left, top, 0, 1, source[0], source[1]}, {right, top, 0, 1, source[2], source[1]}, {left, bottom, 0, 1, source[0], source[3]},
+		{right, bottom, 0, 1, source[2], source[3]}};
+	IDirect3DStateBlock9 *before = NULL;
+	image *const target_before = self->target, *const depth_before = self->depth;
+	if (FAILED(IDirect3DDevice9_CreateStateBlock(device, D3DSBT_ALL, &before)))
+		return FALSE;
+	IDirect3DStateBlock9_Apply(self->plain);
+	card_target(self, to, NULL);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_ZENABLE, FALSE);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_LIGHTING, FALSE);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_CULLMODE, D3DCULL_NONE);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_ALPHATESTENABLE, keyed);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_ALPHAFUNC, D3DCMP_NOTEQUAL);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_ALPHAREF, 0);
+	IDirect3DDevice9_SetRenderState(device, D3DRS_SCISSORTESTENABLE, TRUE);
+	IDirect3DDevice9_SetScissorRect(device, clip);
+	IDirect3DDevice9_SetTextureStageState(device, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	IDirect3DDevice9_SetTextureStageState(device, 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+	IDirect3DDevice9_SetSamplerState(device, 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+	IDirect3DDevice9_SetSamplerState(device, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+	IDirect3DDevice9_SetSamplerState(device, 0, D3DSAMP_MAGFILTER, smooth ? D3DTEXF_LINEAR : D3DTEXF_POINT);
+	IDirect3DDevice9_SetSamplerState(device, 0, D3DSAMP_MINFILTER, smooth ? D3DTEXF_LINEAR : D3DTEXF_POINT);
+	IDirect3DDevice9_SetTexture(device, 0, from->texture);
+	IDirect3DDevice9_SetFVF(device, D3DFVF_XYZRHW | D3DFVF_TEX1);
+	begin(self);
+	const HRESULT status = IDirect3DDevice9_DrawPrimitiveUP(device, D3DPT_TRIANGLESTRIP, 2, corners, sizeof *corners);
+	card_target(self, target_before, depth_before);
+	IDirect3DStateBlock9_Apply(before);
+	IDirect3DStateBlock9_Release(before);
+	return SUCCEEDED(status);
+}
