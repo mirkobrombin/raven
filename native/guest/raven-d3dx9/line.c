@@ -87,3 +87,95 @@ static BOOL add_point(line *self, float x, float y, float z, D3DCOLOR color)
 	self->points[self->count++] = made;
 	return TRUE;
 }
+
+/* A rectangle along the line from one side to the other, whose two sides may differ in color. */
+static BOOL add_band(line *self, const D3DXVECTOR3 *from, const D3DXVECTOR3 *to, float across_x, float across_y, float one, float other,
+	D3DCOLOR one_color, D3DCOLOR other_color)
+{
+	const float ax = across_x * one, ay = across_y * one, bx = across_x * other, by = across_y * other;
+	return add_point(self, from->x + ax, from->y + ay, from->z, one_color) && add_point(self, to->x + ax, to->y + ay, to->z, one_color) &&
+		add_point(self, to->x + bx, to->y + by, to->z, other_color) && add_point(self, to->x + bx, to->y + by, to->z, other_color) &&
+		add_point(self, from->x + bx, from->y + by, from->z, other_color) && add_point(self, from->x + ax, from->y + ay, from->z, one_color);
+}
+
+static BOOL add_line(line *self, const D3DXVECTOR3 *from, const D3DXVECTOR3 *to, D3DCOLOR color)
+{
+	const float dx = to->x - from->x, dy = to->y - from->y, length = root(dx * dx + dy * dy);
+	if (!length)
+		return TRUE;
+	const float half = self->width / 2, x = -dy / length, y = dx / length;
+	if (!self->smooth)
+		return add_band(self, from, to, x, y, -half, half, color, color);
+	/* The edges fade over a pixel. */
+	const D3DCOLOR none = color & 0xffffff;
+	const float inner = MAX(half - 0.5f, 0.0f), outer = half + 0.5f;
+	return add_band(self, from, to, x, y, -inner, inner, color, color) && add_band(self, from, to, x, y, -outer, -inner, none, color) &&
+		add_band(self, from, to, x, y, inner, outer, color, none);
+}
+
+/* The parts of a line where the pattern has a bit set; the pattern goes on from one line of a strip to the next. */
+static BOOL add_patterned(line *self, const D3DXVECTOR3 *from, const D3DXVECTOR3 *to, D3DCOLOR color, float *travelled)
+{
+	const float dx = to->x - from->x, dy = to->y - from->y, length = root(dx * dx + dy * dy);
+	if (self->pattern == 0xffffffff || !length || self->scale <= 0)
+		return add_line(self, from, to, color);
+	float place = 0;
+	while (place < length) {
+		/* As far as the bit stays what it is here. */
+		const float unit = (*travelled + place) / self->scale;
+		const UINT bit = (UINT)floor(unit);
+		const BOOL shown = self->pattern >> (bit & 31) & 1;
+		UINT next = bit + 1;
+		while (next - bit < 32 && (self->pattern >> (next & 31) & 1) == (UINT)shown)
+			++next;
+		const float end = MIN(MAX(next * self->scale - *travelled, place + 0.01f), length);
+		if (shown) {
+			const float a = place / length, b = end / length, dz = to->z - from->z;
+			const D3DXVECTOR3 start = {from->x + a * dx, from->y + a * dy, from->z + a * dz}, stop = {from->x + b * dx, from->y + b * dy, from->z + b * dz};
+			if (!add_line(self, &start, &stop, color))
+				return FALSE;
+		}
+		place = end;
+	}
+	*travelled = (float)fmod(*travelled + length, 32 * self->scale);
+	return TRUE;
+}
+
+static HRESULT draw_points(ID3DXLine *iface, const D3DXVECTOR3 *places, DWORD count, D3DCOLOR color)
+{
+	line *const self = (line *)iface;
+	const BOOL own = !self->begun;
+	float travelled = 0;
+	if (own) {
+		const HRESULT begun = line_begin(iface);
+		if (FAILED(begun))
+			return begun;
+	}
+	self->count = 0;
+	HRESULT result = D3D_OK;
+	for (DWORD index = 0; index + 1 < count && SUCCEEDED(result); ++index)
+		/* A place behind the camera has no depth inside the view. */
+		if (places[index].z >= 0 && places[index + 1].z >= 0 && !add_patterned(self, &places[index], &places[index + 1], color, &travelled))
+			result = E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && self->count)
+		result = IDirect3DDevice9_DrawPrimitiveUP(self->device, D3DPT_TRIANGLELIST, self->count / 3, self->points, sizeof *self->points);
+	if (own)
+		line_end(iface);
+	return result;
+}
+
+static HRESULT WINAPI line_draw(ID3DXLine *iface, const D3DXVECTOR2 *list, DWORD count, D3DCOLOR color)
+{
+	if (!list || count < 2)
+		return D3DERR_INVALIDCALL;
+	D3DXVECTOR3 *const places = ALLOC(count * sizeof *places);
+	if (!places)
+		return E_OUTOFMEMORY;
+	for (DWORD index = 0; index < count; ++index) {
+		places[index].x = list[index].x;
+		places[index].y = list[index].y;
+	}
+	const HRESULT result = draw_points(iface, places, count, color);
+	FREE(places);
+	return result;
+}
