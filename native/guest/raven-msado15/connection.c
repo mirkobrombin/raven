@@ -569,3 +569,92 @@ static _ConnectionVtbl connection_methods = {OBJECT_METHODS, connection_get_Prop
 	connection_OpenSchema, connection_Cancel};
 
 OTHER_FACE(connection, construction, ADOConnectionConstruction)
+
+static HRESULT give_unknown(IUnknown *from, IUnknown **out)
+{
+	if (!out)
+		return E_POINTER;
+	if ((*out = from))
+		IUnknown_AddRef(from);
+	return S_OK;
+}
+
+static HRESULT WINAPI construction_get_DSO(ADOConnectionConstruction *face, IUnknown **out)
+{
+	return give_unknown((IUnknown *)CONTAINING_RECORD(face, connection, construction)->source, out);
+}
+
+static HRESULT WINAPI construction_get_Session(ADOConnectionConstruction *face, IUnknown **out)
+{
+	return give_unknown(CONTAINING_RECORD(face, connection, construction)->session, out);
+}
+
+static HRESULT WINAPI construction_WrapDSOandSession(ADOConnectionConstruction *face, IUnknown *source, IUnknown *session)
+{
+	connection *const self = CONTAINING_RECORD(face, connection, construction);
+	HRESULT status;
+	if (self->session)
+		return fail(adErrObjectOpen);
+	if (!source || !session)
+		return fail(adErrInvalidArgument);
+	if (FAILED(status = IUnknown_QueryInterface(source, &IID_IDBInitialize, (void **)&self->source)))
+		return status;
+	self->session = session;
+	IUnknown_AddRef(session);
+	return S_OK;
+}
+
+static ADOConnectionConstructionVtbl construction_methods = {construction_QueryInterface, construction_AddRef, construction_Release, construction_get_DSO,
+	construction_get_Session, construction_WrapDSOandSession};
+
+OTHER_FACE(connection, points, IConnectionPointContainer)
+
+static HRESULT WINAPI points_EnumConnectionPoints(IConnectionPointContainer *face, IEnumConnectionPoints **out)
+{
+	return sinks_points(&CONTAINING_RECORD(face, connection, points)->listeners, face, CONNECTION_EVENTS, out);
+}
+
+static HRESULT WINAPI points_FindConnectionPoint(IConnectionPointContainer *face, REFIID riid, IConnectionPoint **out)
+{
+	return sinks_point(&CONTAINING_RECORD(face, connection, points)->listeners, face, CONNECTION_EVENTS, riid, out);
+}
+
+static IConnectionPointContainerVtbl points_methods = {points_QueryInterface, points_AddRef, points_Release, points_EnumConnectionPoints,
+	points_FindConnectionPoint};
+
+HRESULT connection_create(IUnknown *outer, REFIID riid, void **out)
+{
+	/* What a program sets before there is a provider to ask is handed over when it opens. */
+	static const struct {
+		const WCHAR *name;
+		DBPROPID id;
+		DBTYPE type;
+	} early[] = {
+		{L"Data Source", DBPROP_INIT_DATASOURCE, DBTYPE_BSTR}, {L"User ID", DBPROP_AUTH_USERID, DBTYPE_BSTR}, {L"Password", DBPROP_AUTH_PASSWORD, DBTYPE_BSTR},
+		{L"Initial Catalog", DBPROP_INIT_CATALOG, DBTYPE_BSTR}, {L"Extended Properties", DBPROP_INIT_PROVIDERSTRING, DBTYPE_BSTR},
+		{L"Prompt", DBPROP_INIT_PROMPT, DBTYPE_I2}, {L"Window Handle", DBPROP_INIT_HWND, sizeof(void *) == 8 ? DBTYPE_I8 : DBTYPE_I4},
+		{L"Integrated Security", DBPROP_AUTH_INTEGRATED, DBTYPE_BSTR}, {L"Persist Security Info", DBPROP_AUTH_PERSIST_SENSITIVE_AUTHINFO, DBTYPE_BOOL},
+		{L"Location", DBPROP_INIT_LOCATION, DBTYPE_BSTR}, {L"Locale Identifier", DBPROP_INIT_LCID, DBTYPE_I4},
+	};
+	connection *const self = allocate(sizeof *self);
+	HRESULT status;
+	int index;
+	if (!self)
+		return E_OUTOFMEMORY;
+	object_start(&self->base, &connection_methods, &connection_kind, NULL);
+	self->construction.lpVtbl = &construction_methods;
+	self->points.lpVtbl = &points_methods;
+	errors_start(&self->errors, &self->base);
+	properties_start(&self->properties, &self->base);
+	self->timeout = 30;
+	self->connect_timeout = 15;
+	self->isolation = adXactCursorStability;
+	self->location = adUseServer;
+	for (index = 0; index < (int)ARRAYSIZE(early); ++index) {
+		const property_place place = {NULL, DBPROPSET_DBINIT, early[index].id};
+		properties_add(&self->properties, early[index].name, early[index].type, adPropRead | adPropWrite | adPropOptional, NULL, &place);
+	}
+	status = object_query(self, riid, out);
+	object_drop(self);
+	return status;
+}
