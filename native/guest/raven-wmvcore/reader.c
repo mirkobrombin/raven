@@ -325,3 +325,80 @@ static DWORD step(reader *self)
 }
 
 static void free_reader(reader *self);
+
+static DWORD WINAPI play(void *argument)
+{
+	reader *const self = argument;
+	ULONG turn;
+	BOOL orphan;
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	EnterCriticalSection(&self->lock);
+	turn = self->turn;
+	tell_unlocked(self, WMT_OPENED, S_OK, 0, NULL);
+	while (turn == self->turn) {
+		DWORD wait;
+		if (self->command_count) {
+			const command order = self->commands[0];
+			memmove(self->commands, self->commands + 1, --self->command_count * sizeof *self->commands);
+			if (!self->command_count)
+				ResetEvent(self->commanded);
+			obey(self, &order);
+			continue;
+		}
+		wait = step(self);
+		if (wait && turn == self->turn && !self->command_count)
+			SleepConditionVariableCS(&self->changed, &self->lock, wait);
+	}
+	orphan = self->orphan;
+	LeaveCriticalSection(&self->lock);
+	if (orphan)
+		free_reader(self);
+	CoUninitialize();
+	return 0;
+}
+
+static HRESULT order(reader *self, action what, QWORD from, LONGLONG duration, float rate, void *context)
+{
+	HRESULT status;
+	SetEvent(self->commanded);
+	if (FAILED(status = entered(self))) {
+		ResetEvent(self->commanded);
+		return status;
+	}
+	if (self->command_count == MOST_COMMANDS)
+		return left(self, E_OUTOFMEMORY);
+	self->commands[self->command_count++] = (command){what, from, duration, rate, context};
+	SetEvent(self->commanded);
+	WakeAllConditionVariable(&self->changed);
+	return left(self, S_OK);
+}
+
+/* ---- opening and closing ---- */
+
+static HRESULT open(reader *self, const WCHAR *name, IStream *from, IWMReaderCallback *callback, void *context)
+{
+	HRESULT status;
+	if (!callback || (!name && !from))
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (FAILED(status = open_film(&self->film, name, from)))
+		return left(self, status);
+	self->callback = callback;
+	IWMReaderCallback_AddRef(callback);
+	if (FAILED(IWMReaderCallback_QueryInterface(callback, &IID_IWMReaderCallbackAdvanced, (void **)&self->more)))
+		self->more = NULL;
+	self->context = context;
+	self->name = name ? copy_text(name) : NULL;
+	self->playing = self->paused = self->finished = FALSE;
+	self->command_count = 0;
+	memset(self->timers, 0, sizeof self->timers);
+	ResetEvent(self->commanded);
+	set_clock(self, 0);
+	if (!(self->thread = CreateThread(NULL, 0, play, self, 0, &self->thread_id))) {
+		IWMReaderCallback_Release(callback);
+		self->callback = NULL;
+		close_film(&self->film);
+		return left(self, E_OUTOFMEMORY);
+	}
+	return left(self, S_OK);
+}
