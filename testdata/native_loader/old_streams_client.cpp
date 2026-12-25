@@ -84,3 +84,95 @@ static void wrote(const char *what, ostrstream &stream)
 static const long flag_sets[] = { 0, ios::dec, ios::hex, ios::oct, ios::hex | ios::showbase, ios::hex | ios::showbase | ios::uppercase, ios::oct | ios::showbase,
 	ios::showpos, ios::showpos | ios::left, ios::showpos | ios::internal, ios::hex | ios::showbase | ios::internal, ios::hex | ios::oct | ios::showbase,
 	ios::hex | ios::showpos, ios::right, ios::left | ios::right, ios::dec | ios::showbase };
+
+template <class N>
+static void whole(const char *what, N value)
+{
+	for (const long &flags : flag_sets)
+		for (int width = 0; width <= 9; width += 9) {
+			ostrstream stream;
+			stream.flags(flags);
+			stream.width(width);
+			stream.fill('*');
+			stream << value << value;
+			note("flags %x", stream.flags());
+			wrote(what, stream);
+		}
+}
+
+static void writing()
+{
+	whole("short", short(-5));
+	whole("word", static_cast<unsigned short>(65531));
+	whole("int", 0);
+	whole("int", 1234567);
+	whole("long", -7l);
+	whole("unsigned", 4000000000u);
+	whole("unsigned long", 77ul);
+	static const double values[] = { 0, 1, -1.5, 3.14159265358979, 1234567.891, 1e-7, 6.02e23, 100000, 1e6 };
+	static const long forms[] = { 0, ios::fixed, ios::scientific, ios::fixed | ios::scientific, ios::showpoint, ios::showpos, ios::showpoint | ios::fixed,
+		ios::uppercase, ios::uppercase | ios::scientific, ios::showpos | ios::internal, ios::left };
+	static const int digits[] = { 0, 3, 6, 12, 20, -1 };
+	for (const double &value : values)
+		for (const long &form : forms)
+			for (const int &precision : digits) {
+				ostrstream stream;
+				stream.flags(form);
+				stream.precision(precision);
+				stream.width(14);
+				stream.fill('.');
+				stream << value;
+				stream << '|' << float(value);
+				note("%x %d", form, precision);
+				wrote("fraction", stream);
+			}
+	static const long sides[] = { 0, ios::left, ios::right, ios::internal, ios::unitbuf };
+	for (const long &side : sides) {
+		ostrstream stream;
+		stream.flags(side);
+		stream.width(6);
+		stream << "abc" << "de";
+		stream.width(4);
+		stream << 'x' << '\0';
+		stream.width(3);
+		stream << '\0';
+		stream.width(5);
+		stream.put('p').write("wr\0ite", 6);
+		stream.width(2);
+		stream << static_cast<unsigned char>('u') << static_cast<signed char>('s');
+		wrote("texts", stream);
+	}
+	ostrstream place;
+	place << reinterpret_cast<const void *>(0x1234) << endl << ends;
+	place.setf(ios::uppercase);
+	place << reinterpret_cast<const void *>(0xabcdef) << flush;
+	wrote("place", place);
+	ostrstream ways;
+	ways << hex << 255 << oct << 255 << dec << 255;
+	wrote("ways", ways);
+	char small[8];
+	ostrstream full(small, sizeof small);
+	full << "12345" << "67890";
+	note("full %d %d %d", full.rdstate(), full.pcount(), full.bad());
+	full << 'x';
+	full.put('y');
+	note("full still %d %d", full.rdstate(), full.pcount());
+	full.clear();
+	full << 'x';
+	note("full again %d %.8s", full.rdstate(), small);
+	char added[32] = "start";
+	ostrstream more(added, sizeof added, ios::app);
+	more << "+more" << ends;
+	note("added %s %d", added, more.pcount());
+	ostream none(static_cast<streambuf *>(nullptr));
+	note("none %d %d %d", none.rdstate(), none.good(), !none);
+	none << 5;
+	note("none %d", none.rdstate());
+	char source_text[] = "copied from here";
+	istrstream source(source_text);
+	ostrstream copy;
+	copy << source.rdbuf();
+	wrote("copied", copy);
+	copy << source.rdbuf();
+	wrote("copied nothing", copy);
+}
