@@ -178,3 +178,58 @@ static HRESULT STDMETHODCALLTYPE defaults_is_all(IApplicationAssociationRegistra
 	RegCloseKey(capabilities);
 	return S_OK;
 }
+
+static HRESULT STDMETHODCALLTYPE defaults_choose(IApplicationAssociationRegistration *face, LPCWSTR application, LPCWSTR what, ASSOCIATIONTYPE type)
+{
+	const HKEY capabilities = what ? capabilities_of(application) : NULL;
+	HRESULT status;
+	if (!capabilities)
+		return what ? HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) : E_INVALIDARG;
+	status = choose(capabilities, what, type);
+	RegCloseKey(capabilities);
+	SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+	return status;
+}
+
+static HRESULT STDMETHODCALLTYPE defaults_choose_all(IApplicationAssociationRegistration *face, LPCWSTR application)
+{
+	const HKEY capabilities = capabilities_of(application);
+	HRESULT status;
+	if (!capabilities)
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	status = every(capabilities, AL_EFFECTIVE, NULL);
+	RegCloseKey(capabilities);
+	SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+	return status;
+}
+
+static HRESULT STDMETHODCALLTYPE defaults_clear(IApplicationAssociationRegistration *face)
+{
+	RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations");
+	RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts");
+	SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+	return S_OK;
+}
+
+static const IApplicationAssociationRegistrationVtbl defaults_methods = {UNKNOWN_METHODS, defaults_current, defaults_is, defaults_is_all,
+	defaults_choose, defaults_choose_all, defaults_clear};
+static const FaceEntry defaults_faces[] = {FACE(Defaults, face, IID_IApplicationAssociationRegistration, defaults_methods), NO_FACE};
+
+HRESULT raven_make_default_programs(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(Defaults), defaults_faces, NULL), iid, out);
+}
+
+/* The desktop's own settings choose programs for its files; a program that only wants to show the choice goes on. */
+static HRESULT STDMETHODCALLTYPE settings_launch(IApplicationAssociationRegistrationUI *face, LPCWSTR application)
+{
+	return application ? S_OK : E_INVALIDARG;
+}
+
+static const IApplicationAssociationRegistrationUIVtbl settings_methods = {UNKNOWN_METHODS, settings_launch};
+static const FaceEntry settings_faces[] = {FACE(Defaults, face, IID_IApplicationAssociationRegistrationUI, settings_methods), NO_FACE};
+
+HRESULT raven_make_default_programs_window(REFIID iid, void **out)
+{
+	return raven_hand_out(raven_new_object(sizeof(Defaults), settings_faces, NULL), iid, out);
+}
