@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <fstream>
 #include <mutex>
 #include <pthread.h>
 #include <sys/inotify.h>
@@ -27,6 +28,28 @@
 namespace raven {
 
 namespace {
+
+// Whether a file is a library with code of the other width. One of managed code alone serves programs of both.
+bool has_other_width(const std::filesystem::path &file, bool wide)
+{
+	std::ifstream in(file, std::ios::binary);
+	std::array<uint8_t, 0x100> header{};
+	const auto word = [&header](size_t at) { return uint32_t(header[at] | header[at + 1] << 8); };
+	if (!in.read(reinterpret_cast<char *>(header.data()), 0x40) || word(0) != 0x5a4d)
+		return false;
+	const uint32_t place = word(0x3c) | word(0x3e) << 16;
+	in.seekg(place);
+	in.read(reinterpret_cast<char *>(header.data()), std::streamsize(header.size()));
+	if (in.gcount() < 0x100 || word(0) != 0x4550 || word(2))
+		return false;
+	const uint32_t magic = word(24);
+	const bool is_64 = magic == 0x20b;
+	if ((!is_64 && magic != 0x10b) || is_64 == wide)
+		return false;
+	// The directory of the managed header, the fifteenth.
+	const size_t managed = 24 + (is_64 ? 112 : 96) + 14 * 8;
+	return !word(managed) && !word(managed + 2);
+}
 
 constexpr std::u16string_view volume_prefix = u"\\\\?\\Volume{52415645-0000-0000-0000-0000000000";
 
@@ -864,12 +887,18 @@ std::optional<NativePaths::Resolved> NativePaths::find_library(std::u16string_vi
 		for (auto &folder : search_folders())
 			folders.push_back(std::move(folder));
 	}
+	std::optional<Resolved> other;
 	for (const auto &folder : folders) {
-		const auto found = resolve(folder + u"\\" + std::u16string(name));
+		auto found = resolve(folder + u"\\" + std::u16string(name));
 		std::error_code error;
-		if (found && found->exists && std::filesystem::is_regular_file(found->host, error)) return found;
+		if (!found || !found->exists || !std::filesystem::is_regular_file(found->host, error)) continue;
+		if (!has_other_width(found->host, wide)) return found;
+		if (!other) {
+			other = std::move(found);
+			other->other_width = true;
+		}
 	}
-	return std::nullopt;
+	return other;
 }
 
 std::u16string NativePaths::library_location(std::u16string_view image_path, std::u16string_view name, bool wide) const

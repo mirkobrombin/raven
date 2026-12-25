@@ -4456,7 +4456,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				const auto system_names = system_library_names();
 				const bool system = std::find(system_names.begin(), system_names.end(), identity) != system_names.end();
 				if ((!system || (has_launch && program_may_replace(identity))) && !activation_contexts().library_folder(identity)) {
-					if (const auto found = paths.find_library(launch->image_path, from_utf8(identity), true, flags)) {
+					// One of the other width gives way to what the runtime has of that name.
+					const auto found = paths.find_library(launch->image_path, from_utf8(identity), true, flags);
+					if (found && found->other_width && !as_data) {
+						if (auto read = source(identity))
+							bytes.emplace(std::move(*read));
+					}
+					if (!bytes && found) {
 						bool system_copy = false;
 						if (system) {
 							auto dos_path = to_utf8(paths.dos(found->host));
@@ -4471,7 +4477,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 						}
 					// A search of the system directory, alone or among the default directories, also finds what the runtime provides as
 					// part of it, DirectWrite and Direct2D among them.
-					} else if ((flags & 0x1f00) && !(flags & 0x1800) && !system) {
+					} else if (!bytes && (flags & 0x1f00) && !(flags & 0x1800) && !system) {
 						throw LoadFailure{126};
 					}
 				}

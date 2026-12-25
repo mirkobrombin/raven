@@ -80,11 +80,17 @@ std::optional<std::vector<uint8_t>> NativeX86Loader::read_library(const std::str
 					return read_all(entry.path());
 				}
 		}
-	const auto resolved = paths.find_library(application_directory + u"\\program.exe", from_utf8(name), false, library_flags);
-	if (!resolved || !resolved->exists || !std::filesystem::is_regular_file(resolved->host)) {
-		// The common controls, DirectSound and DirectInput resolve to the runtime's components when the program does not ship its own,
-		// however late it loads them.
-		if (std::find(std::begin(fallback_components), std::end(fallback_components), name) != std::end(fallback_components)) {
+	auto resolved = paths.find_library(application_directory + u"\\program.exe", from_utf8(name), false, library_flags);
+	// The files of the system directory that carry the names of the runtime's own libraries are there to be read, not loaded.
+	if (resolved && resolved->exists)
+		if (const auto names = system_library_names(); std::find(names.begin(), names.end(), lowered(resolved->host.filename().string())) != names.end())
+			if (const auto place = lowered(to_utf8(paths.dos(resolved->host))); place.starts_with("c:\\windows\\sys"))
+				resolved.reset();
+	if (!resolved || !resolved->exists || resolved->other_width || !std::filesystem::is_regular_file(resolved->host)) {
+		// The common controls, DirectSound, DirectInput and the DirectX libraries of one version resolve to the runtime's components when the
+		// program does not ship its own, however late it loads them.
+		if (std::find(std::begin(fallback_components), std::end(fallback_components), name) != std::end(fallback_components) ||
+			std::find(std::begin(versioned_components), std::end(versioned_components), name) != std::end(versioned_components)) {
 			const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / name;
 			if (std::filesystem::exists(component)) {
 				identity = name;
@@ -102,7 +108,8 @@ std::optional<std::vector<uint8_t>> NativeX86Loader::read_library(const std::str
 			file = *configured;
 			return read_all(file);
 		}
-		return std::nullopt;
+		if (!resolved || !resolved->other_width)
+			return std::nullopt;
 	}
 	identity = lowered(resolved->host.filename().string());
 	file = resolved->host;
