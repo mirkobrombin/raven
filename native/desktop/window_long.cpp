@@ -276,6 +276,33 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 		registry.add(name, 3, [=](ApiCall &call) { class_long(call, true, false); });
 	for (const auto *name : {"SetClassLongPtrW", "SetClassLongPtrA"})
 		registry.add(name, 3, [=](ApiCall &call) { class_long(call, true, true); });
+	// The words of a window or a class: two of its extra bytes, or the low half of what the index names.
+	const auto word_of = [this, window_long, class_long](ApiCall &call, bool write, bool of_class) {
+		const auto *window = std::as_const(objects).window(call[0]);
+		if (!window) {
+			call.fail(1400);
+			return;
+		}
+		if (call.i32(1) < 0) {
+			ApiCall whole(call.process, call.environment, write ? std::vector<uint64_t>{call[0], call[1], uint16_t(call[2])} : std::vector<uint64_t>{call[0], call[1]});
+			if (of_class)
+				class_long(whole, write, true);
+			else
+				window_long(whole, write, true);
+			call.ret(uint16_t(whole.result));
+			return;
+		}
+		auto &extra = of_class ? objects.window_class(window->class_id)->extra : objects.window(call[0])->extra;
+		try {
+			call.ret(extra_access(extra, call.i32(1), 2, write, write ? uint16_t(call[2]) : 0));
+		} catch (const uint32_t &error) {
+			call.fail(error);
+		}
+	};
+	registry.add("GetWindowWord", 2, [word_of](ApiCall &call) { word_of(call, false, false); });
+	registry.add("SetWindowWord", 3, [word_of](ApiCall &call) { word_of(call, true, false); });
+	registry.add("GetClassWord", 2, [word_of](ApiCall &call) { word_of(call, false, true); });
+	registry.add("SetClassWord", 3, [word_of](ApiCall &call) { word_of(call, true, true); });
 	registry.add("CallWindowProcW", 5, [this](ApiCall &call) {
 		if (!call[0]) {
 			call.fail(87);
