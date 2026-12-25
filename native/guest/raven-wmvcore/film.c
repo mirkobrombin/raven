@@ -457,3 +457,98 @@ HRESULT film_accepts(film *self, DWORD number, IWMOutputMediaProps *properties)
 		clear_type(type);
 	return status;
 }
+
+HRESULT film_output_formats(film *self, DWORD number, DWORD *count)
+{
+	stream *const item = output_numbered(self, number);
+	if (!item || !count)
+		return E_INVALIDARG;
+	*count = decoded_count(&item->about);
+	return S_OK;
+}
+
+HRESULT film_output_format(film *self, DWORD number, DWORD format, IWMOutputMediaProps **out)
+{
+	stream *const item = output_numbered(self, number);
+	WM_MEDIA_TYPE *type;
+	HRESULT status;
+	if (!item || !out)
+		return E_INVALIDARG;
+	if (format >= decoded_count(&item->about))
+		return NS_E_INVALID_OUTPUT_FORMAT;
+	type = decoded_type(&item->about, format);
+	status = make_properties(type, out);
+	clear_type(type);
+	return status;
+}
+
+HRESULT film_select(film *self, WORD count, const WORD *numbers, const WMT_STREAM_SELECTION *selections)
+{
+	WORD index;
+	if (!count || !numbers || !selections)
+		return E_INVALIDARG;
+	for (index = 0; index < count; ++index)
+		if (!stream_numbered(self, numbers[index]))
+			return NS_E_INVALID_REQUEST;
+	for (index = 0; index < count; ++index)
+		stream_numbered(self, numbers[index])->selection = selections[index];
+	start_over(self);
+	return S_OK;
+}
+
+HRESULT film_selected(film *self, WORD number, WMT_STREAM_SELECTION *out)
+{
+	stream *const item = stream_numbered(self, number);
+	if (!item || !out)
+		return item ? E_INVALIDARG : NS_E_INVALID_REQUEST;
+	*out = item->selection;
+	return S_OK;
+}
+
+/* The settings that say how a stream is decoded or delivered; each one here has the value it starts with, and keeps it. */
+static const struct {
+	const WCHAR *name;
+	WMT_ATTR_DATATYPE type;
+	DWORD value;
+} settings[] = {
+	{L"AllowInterlacedOutput", WMT_TYPE_BOOL, FALSE}, {L"DedicatedDeliveryThread", WMT_TYPE_BOOL, FALSE}, {L"DeliverOnReceive", WMT_TYPE_BOOL, FALSE},
+	{L"EarlyDataDelivery", WMT_TYPE_DWORD, 0}, {L"EnableFrameInterpolation", WMT_TYPE_BOOL, FALSE}, {L"DynamicRangeControl", WMT_TYPE_DWORD, 0},
+	{L"JustInTimeDecode", WMT_TYPE_BOOL, FALSE}, {L"NeedsPreviousSample", WMT_TYPE_BOOL, FALSE}, {L"SingleOutputBuffer", WMT_TYPE_BOOL, FALSE},
+	{L"SoftwareScaling", WMT_TYPE_BOOL, TRUE}, {L"ScrambledAudio", WMT_TYPE_BOOL, FALSE}, {L"VideoSampleDurations", WMT_TYPE_BOOL, FALSE},
+	{L"EnableDiscreteOutput", WMT_TYPE_BOOL, FALSE}, {L"SpeakerConfig", WMT_TYPE_DWORD, 0}, {L"StreamLanguage", WMT_TYPE_WORD, 0}
+};
+
+static int setting_index(const WCHAR *name)
+{
+	int index;
+	for (index = 0; index < ARRAYSIZE(settings) && lstrcmpiW(settings[index].name, name); ++index)
+		;
+	return index;
+}
+
+HRESULT film_setting(film *self, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE *type, BYTE *value, WORD *length)
+{
+	const int index = name ? setting_index(name) : 0;
+	WORD room, size;
+	if (!output_numbered(self, number) || !name || !type || !length)
+		return E_INVALIDARG;
+	if (index == ARRAYSIZE(settings))
+		return NS_E_UNSUPPORTED_PROPERTY;
+	room = *length;
+	size = settings[index].type == WMT_TYPE_WORD ? sizeof(WORD) : sizeof(DWORD);
+	*type = settings[index].type;
+	*length = size;
+	if (!value)
+		return S_OK;
+	if (room < size)
+		return NS_E_SDK_BUFFERTOOSMALL;
+	memcpy(value, &settings[index].value, size);
+	return S_OK;
+}
+
+HRESULT film_set_setting(film *self, DWORD number, const WCHAR *name, WMT_ATTR_DATATYPE type, const BYTE *value, WORD length)
+{
+	if (!output_numbered(self, number) || !name || !value || !length)
+		return E_INVALIDARG;
+	return setting_index(name) == ARRAYSIZE(settings) ? NS_E_UNSUPPORTED_PROPERTY : S_OK;
+}
