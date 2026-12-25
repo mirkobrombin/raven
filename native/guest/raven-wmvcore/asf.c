@@ -78,3 +78,98 @@ static void *one_more(void *list, WORD *count, SIZE_T size)
 	}
 	return rows + (*count)++ * size;
 }
+
+HRESULT keep_attribute(header *self, WORD stream, const WCHAR *name, WMT_ATTR_DATATYPE type, const void *value, DWORD length)
+{
+	attribute *const row = one_more(&self->attributes, &self->attribute_count, sizeof *row);
+	if (!row)
+		return E_OUTOFMEMORY;
+	row->stream = stream;
+	row->type = type;
+	row->length = length;
+	row->name = copy_text(name);
+	row->value = LocalAlloc(LPTR, length + sizeof(WCHAR));
+	if (!row->name || !row->value) {
+		LocalFree(row->name);
+		LocalFree(row->value);
+		--self->attribute_count;
+		return E_OUTOFMEMORY;
+	}
+	memcpy(row->value, value, length);
+	return S_OK;
+}
+
+/* A value as the file writes it; truth takes two or four bytes there and four for the program. */
+static void keep_value(header *self, WORD stream, const WCHAR *name, WORD kind, const BYTE *value, DWORD length)
+{
+	static const WMT_ATTR_DATATYPE types[] = {WMT_TYPE_STRING, WMT_TYPE_BINARY, WMT_TYPE_BOOL, WMT_TYPE_DWORD, WMT_TYPE_QWORD, WMT_TYPE_WORD, WMT_TYPE_GUID};
+	static const BYTE sizes[] = {0, 0, 2, 4, 8, 2, 16};
+	BOOL truth = FALSE;
+	if (kind >= ARRAYSIZE(types) || length < sizes[kind])
+		return;
+	if (types[kind] == WMT_TYPE_BOOL) {
+		truth = value[0] || value[1];
+		value = (const BYTE *)&truth;
+		length = sizeof truth;
+	} else if (sizes[kind])
+		length = sizes[kind];
+	keep_attribute(self, stream, name, types[kind], value, length);
+}
+
+static void read_content(header *self, walk *at)
+{
+	static const WCHAR *const names[] = {L"Title", L"Author", L"Copyright", L"Description", L"Rating"};
+	WORD lengths[ARRAYSIZE(names)];
+	int index;
+	for (index = 0; index < ARRAYSIZE(names); ++index)
+		lengths[index] = (WORD)number(at, 2);
+	for (index = 0; index < ARRAYSIZE(names); ++index) {
+		WCHAR *const value = text(at, lengths[index]);
+		if (value && *value)
+			keep_attribute(self, 0, names[index], WMT_TYPE_STRING, value, (lstrlenW(value) + 1) * sizeof *value);
+		LocalFree(value);
+	}
+}
+
+static void read_more_content(header *self, walk *at)
+{
+	WORD count = (WORD)number(at, 2);
+	for (; count && !at->left; --count) {
+		WCHAR *const name = text(at, (WORD)number(at, 2));
+		const WORD kind = (WORD)number(at, 2), length = (WORD)number(at, 2);
+		const BYTE *const value = pass(at, length);
+		if (name && value)
+			keep_value(self, 0, name, kind, value, length);
+		LocalFree(name);
+	}
+}
+
+static void read_metadata(header *self, walk *at, BOOL library)
+{
+	WORD count = (WORD)number(at, 2);
+	for (; count && !at->left; --count) {
+		const WORD language = (WORD)number(at, 2), stream = (WORD)number(at, 2) & 0x7f, name_size = (WORD)number(at, 2), kind = (WORD)number(at, 2);
+		const DWORD length = (DWORD)number(at, 4);
+		WCHAR *const name = text(at, name_size);
+		const BYTE *const value = pass(at, length);
+		const WORD before = self->attribute_count;
+		if (name && value)
+			keep_value(self, stream, name, kind, value, length);
+		if (library && self->attribute_count > before)
+			self->attributes[before].language = language;
+		LocalFree(name);
+	}
+}
+
+static header_stream *stream_row(header *self, WORD number)
+{
+	DWORD index;
+	for (index = 0; index < self->stream_count && self->streams[index].number != number; ++index)
+		;
+	if (index == self->stream_count) {
+		if (index == MOST_STREAMS)
+			return NULL;
+		self->streams[self->stream_count++].number = number;
+	}
+	return &self->streams[index];
+}
