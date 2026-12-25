@@ -83,3 +83,85 @@ static void show_place(void)
 }
 
 /* ---- files ---- */
+
+/* The edit control takes its lines with both characters; what the file had is put back on the way out. */
+static WCHAR *with_returns(const WCHAR *text, DWORD size)
+{
+	struct Text made = {0};
+	unix_lines = FALSE;
+	for (DWORD index = 0; index < size; ++index)
+		if (text[index] == L'\n') {
+			unix_lines = !index || text[index - 1] != L'\r';
+			break;
+		}
+	for (DWORD index = 0, start = 0; index <= size; ++index)
+		if (index == size || (text[index] == L'\n' && (!index || text[index - 1] != L'\r'))) {
+			text_add(&made, text + start, index - start);
+			if (index < size)
+				text_put(&made, L"\r\n");
+			start = index + 1;
+		}
+	return text_take(&made);
+}
+
+static int encoding_of(const BYTE *bytes, DWORD size)
+{
+	if (size >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe)
+		return ENCODING_UTF16;
+	if (size >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff)
+		return ENCODING_UTF16_BIG;
+	if (size >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+		return ENCODING_UTF8_MARK;
+	return !size || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, (int)size, NULL, 0) ? ENCODING_UTF8 : ENCODING_ANSI;
+}
+
+static BOOL read_document(const WCHAR *path)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	DWORD size, count = 0;
+	WCHAR *text;
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	BYTE *const bytes = (BYTE *)read_all(file, &size);
+	CloseHandle(file);
+	encoding = encoding_of(bytes, size);
+	if (encoding == ENCODING_UTF16 || encoding == ENCODING_UTF16_BIG) {
+		count = size / 2 - 1;
+		text = allocate((count + 1) * sizeof *text);
+		for (DWORD index = 0; index < count; ++index) {
+			const BYTE *const at = bytes + 2 + index * 2;
+			text[index] = encoding == ENCODING_UTF16 ? (WCHAR)(at[0] | at[1] << 8) : (WCHAR)(at[1] | at[0] << 8);
+		}
+	} else {
+		const DWORD mark = encoding == ENCODING_UTF8_MARK ? 3 : 0;
+		const UINT page = encoding == ENCODING_ANSI ? CP_ACP : CP_UTF8;
+		if (size > mark)
+			count = (DWORD)MultiByteToWideChar(page, 0, (const char *)bytes + mark, (int)(size - mark), NULL, 0);
+		text = allocate((count + 1) * sizeof *text);
+		MultiByteToWideChar(page, 0, (const char *)bytes + mark, (int)(size - mark), text, (int)count);
+	}
+	release(bytes);
+	/* A character of nothing would end the text in the control. */
+	for (DWORD index = 0; index < count; ++index)
+		if (!text[index])
+			text[index] = L' ';
+	WCHAR *const shown = with_returns(text, count);
+	SetWindowTextW(edit, shown);
+	const BOOL dated = starts(text, L".LOG") && (count == 4 || text[4] == L'\r' || text[4] == L'\n');
+	release(shown);
+	release(text);
+	lstrcpynW(file_name, path, MAX_PATH);
+	/* A file that begins so is a diary, and gets the time at its end whenever it is opened. */
+	if (dated) {
+		const int end = GetWindowTextLengthW(edit);
+		SendMessageW(edit, EM_SETSEL, (WPARAM)end, end);
+		SendMessageW(edit, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
+		SendMessageW(window, WM_COMMAND, EDIT_TIME, 0);
+		SendMessageW(edit, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
+	} else {
+		SendMessageW(edit, EM_SETMODIFY, FALSE, 0);
+	}
+	show_title();
+	show_place();
+	return TRUE;
+}
