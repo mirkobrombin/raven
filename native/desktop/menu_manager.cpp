@@ -113,9 +113,9 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			if (!objects.menu(id))
 				return std::nullopt;
 			item.submenu = id;
-		} else {
-			item.id = uint32_t(id);
 		}
+		// The number of an item that opens a menu is the menu itself.
+		item.id = uint32_t(id);
 		if (item.type & type_separator)
 			item.state = 0;
 		else if (item.type & type_owner_draw)
