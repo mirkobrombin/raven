@@ -70,3 +70,96 @@ static void versions(void)
 	for (UINT code = 0; code < 0x40; ++code)
 		note("setup error %x is %x\n", code, call2("CM_MapCrToSpErr", code, 1234));
 }
+
+static void states(void)
+{
+	DWORD value = 77, second = 78;
+	BYTE profile[4 + 4 + 160 + 8];
+	note("state %x", call2("CM_Get_Global_State", (word)&value, 0));
+	note(" %x", value);
+	note(" none %x flag %x", call2("CM_Get_Global_State", 0, 0), call2("CM_Get_Global_State", (word)&value, 1));
+	value = 77;
+	note(" more %x", call3("CM_Get_Global_State_Ex", (word)&value, 0, 0));
+	note(" %x\n", value);
+	value = 77;
+	note("dock %x", call1("CM_Is_Dock_Station_Present", (word)&value));
+	note(" %d none %x\n", value, call1("CM_Is_Dock_Station_Present", 0));
+	note("eject %x\n", call0("CM_Request_Eject_PC"));
+	for (UINT index = 0; index < 3; ++index) {
+		memset(profile, 0x55, sizeof profile);
+		note("profile %d %x", index, call3("CM_Get_Hardware_Profile_InfoW", index, (word)profile, 0));
+		note(" %x [%S] %x\n", *(DWORD *)profile, *(DWORD *)profile == 0x55555555 ? L"" : (WCHAR *)(profile + 4), *(DWORD *)(profile + 164));
+	}
+	memset(profile, 0x55, sizeof profile);
+	note("profile now %x", call3("CM_Get_Hardware_Profile_InfoA", 0xffffffff, (word)profile, 0));
+	note(" %x [%s] %x\n", *(DWORD *)profile, *(DWORD *)profile == 0x55555555 ? "" : (char *)(profile + 4), *(DWORD *)(profile + 84));
+	note("profile none %x flag %x\n", call3("CM_Get_Hardware_Profile_InfoW", 0, 0, 0), call3("CM_Get_Hardware_Profile_InfoW", 0, (word)profile, 1));
+	note("flags %x", call4("CM_Get_HW_Prof_FlagsW", (word)L"HTREE\\ROOT\\0", 0, (word)&second, 0));
+	note(" %x", second);
+	note(" nobody %x", call4("CM_Get_HW_Prof_FlagsW", (word)L"PCI\\NOTHING\\0", 0, (word)&second, 0));
+	note(" bad %x none %x", call4("CM_Get_HW_Prof_FlagsW", (word)L"nothing", 0, (word)&second, 0), call4("CM_Get_HW_Prof_FlagsW", 0, 0, (word)&second, 0));
+	note(" value %x\n", call4("CM_Get_HW_Prof_FlagsW", (word)L"HTREE\\ROOT\\0", 0, 0, 0));
+	note("set flags %x\n", call4("CM_Set_HW_Prof_FlagsW", (word)L"PCI\\NOTHING\\0", 0, 0, 0));
+}
+
+static BOOL prefix(const WCHAR *whole, const WCHAR *start)
+{
+	while (*start)
+		if (*whole++ != *start++)
+			return FALSE;
+	return TRUE;
+}
+
+static void classes(void)
+{
+	GUID found;
+	UINT count = 0, displays = 0, status, pci = 0, htree = 0, swd = 0;
+	ULONG size;
+	HKEY key;
+	while ((status = call3("CM_Enumerate_Classes", count, (word)&found, 0)) == 0) {
+		displays += !memcmp(&found, &display, sizeof found);
+		++count;
+	}
+	note("classes %d display %d end %x\n", count > 10, displays, status);
+	note("none %x flag %x", call3("CM_Enumerate_Classes", 0, 0, 0), call3("CM_Enumerate_Classes", 0, (word)&found, 0x1000));
+	note(" interface %x\n", call3("CM_Enumerate_Classes", 0, (word)&found, 1));
+	for (count = 0;; ++count) {
+		size = 2048;
+		if ((status = call4("CM_Enumerate_EnumeratorsW", count, (word)text, (word)&size, 0)))
+			break;
+		pci += !lstrcmpW(text, L"PCI");
+		htree += !lstrcmpW(text, L"HTREE");
+		swd += !lstrcmpW(text, L"SWD");
+		if (size != (ULONG)lstrlenW(text) + 1)
+			note("size %d of [%S]\n", size, text);
+	}
+	note("enumerators %d PCI %d HTREE %d SWD %d end %x", count > 1, pci, htree, swd, status);
+	size = 2;
+	note(" small %x", call4("CM_Enumerate_EnumeratorsW", 0, (word)text, (word)&size, 0));
+	note(" %d", size > 2);
+	note(" none %x %x\n", call4("CM_Enumerate_EnumeratorsW", 0, 0, (word)&size, 0), call4("CM_Enumerate_EnumeratorsW", 0, (word)text, 0, 0));
+
+	size = 2048;
+	note("class name %x", call4("CM_Get_Class_NameW", (word)&display, (word)text, (word)&size, 0));
+	note(" [%S] %d", text, size);
+	size = 3;
+	note(" small %x", call4("CM_Get_Class_NameW", (word)&display, (word)text, (word)&size, 0));
+	note(" %d", size);
+	size = 2048;
+	note(" nobody %x", call4("CM_Get_Class_NameW", (word)&nothing, (word)text, (word)&size, 0));
+	note(" %d", size);
+	size = 2048;
+	note(" narrow %x", call4("CM_Get_Class_NameA", (word)&display, (word)narrow, (word)&size, 0));
+	note(" [%s] %d", narrow, size);
+	note(" none %x %x\n", call4("CM_Get_Class_NameW", 0, (word)text, (word)&size, 0), call4("CM_Get_Class_NameW", (word)&display, (word)text, 0, 0));
+	size = 2048;
+	note("key name %x", call4("CM_Get_Class_Key_NameW", (word)&display, (word)text, (word)&size, 0));
+	note(" [%S] %d", text, size);
+	size = 5;
+	note(" small %x", call4("CM_Get_Class_Key_NameW", (word)&display, (word)text, (word)&size, 0));
+	note(" %d", size);
+	size = 2048;
+	note(" nobody %x", call4("CM_Get_Class_Key_NameW", (word)&nothing, (word)text, (word)&size, 0));
+	size = 2048;
+	note(" narrow %x", call4("CM_Get_Class_Key_NameA", (word)&display, (word)narrow, (word)&size, 0));
+	note(" [%s]\n", narrow);
