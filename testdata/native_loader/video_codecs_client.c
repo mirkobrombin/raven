@@ -162,3 +162,78 @@ static BYTE *open_part(int kind)
 	stream += 4;
 	return at;
 }
+
+static void put_book(int kind, int count, BOOL soft)
+{
+	BYTE *const part = open_part(kind);
+	for (int index = 0; index < count; ++index) {
+		if (kind & 1 && !(index & 31))
+			for (int byte = 0; byte < 4; ++byte)
+				*stream++ = 0xa5;
+		if (kind & 1 && !(0xa5a5a5a5u << (index & 31) >> 31))
+			continue;
+		for (int byte = 0; byte < (kind & 4 ? 4 : 6); ++byte)
+			*stream++ = soft ? (BYTE)(byte < 4 ? 64 + (chance() & 127) : (chance() & 31) - 16) : chance();
+	}
+	put_size(part, (int)(stream - part));
+}
+
+static void put_squares(int kind, int count)
+{
+	BYTE *const part = open_part(kind);
+	if (kind == 0x32)
+		while (count--)
+			*stream++ = chance() & 31;
+	else {
+		/* A word of answers, and then what they ask for. */
+		DWORD bits = 0;
+		int left = 0;
+		BYTE names[200];
+		BYTE *word = NULL;
+		int waiting = 0;
+		for (int square = 0; square < count; ++square)
+			for (int question = kind == 0x31 ? 0 : 1; question < 2; ++question) {
+				if (!left) {
+					memcpy(stream, names, waiting), stream += waiting, waiting = 0;
+					word = stream, stream += 4;
+					for (int byte = 0; byte < 4; ++byte)
+						word[byte] = chance();
+					bits = (DWORD)word[0] << 24 | (DWORD)word[1] << 16 | (DWORD)word[2] << 8 | word[3];
+					left = 32;
+				}
+				const BOOL yes = bits >> 31;
+				bits <<= 1, --left;
+				if (!question && !yes)
+					break;
+				if (question)
+					for (int name = 0; name < (yes ? 4 : 1); ++name)
+						names[waiting++] = chance() & 31;
+			}
+		memcpy(stream, names, waiting), stream += waiting;
+	}
+	put_size(part, (int)(stream - part));
+}
+
+static int frame(int number, int width, int height, BOOL soft)
+{
+	const int strips = 2;
+	stream = source;
+	source[0] = number & 1;
+	source[4] = (BYTE)(width >> 8), source[5] = (BYTE)width, source[6] = (BYTE)(height >> 8), source[7] = (BYTE)height, source[8] = 0, source[9] = strips;
+	stream += 10;
+	for (int strip = 0; strip < strips; ++strip) {
+		BYTE *const start = stream;
+		*stream = number ? 0x11 : 0x10;
+		stream += 4;
+		*stream++ = 0, *stream++ = 0, *stream++ = 0, *stream++ = 0, *stream++ = 0, *stream++ = (BYTE)(height / strips), *stream++ = (BYTE)(width >> 8), *stream++ = (BYTE)width;
+		if (!number || strip == 0) {
+			put_book(number ? 0x21 : 0x20, 32, soft);
+			put_book(number ? 0x23 : 0x22, 32, soft);
+		}
+		put_squares(number == 0 ? 0x30 : number == 1 ? 0x31 : 0x32, width / 4 * (height / strips / 4));
+		put_size(start, (int)(stream - start));
+	}
+	put_size(source, (int)(stream - source));
+	source[0] = number & 1;
+	return (int)(stream - source);
+}
