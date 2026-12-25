@@ -254,3 +254,98 @@ static void blend_texture(device *self)
 	set_stage(self, 0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
 	set_stage(self, 0, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
 }
+
+void set_render(device *self, DWORD state, DWORD value)
+{
+	DWORD stage_state, stage_value;
+	if (state >= STATES)
+		return;
+	if (self->recording) {
+		self->recording->values.render[state] = value;
+		self->recording->held.render[state] = TRUE;
+		return;
+	}
+	self->now.render[state] = value;
+	/* The texture is seen again after its operations were set by themselves. */
+	if (state == D3DRENDERSTATE_TEXTUREMAPBLEND) {
+		blend_texture(self);
+	} else if (state == D3DRENDERSTATE_TEXTUREHANDLE && self->version != DEVICE_7) {
+		set_texture(self, 0, named_object(value, NAMED_TEXTURE));
+	} else if (self->version != DEVICE_7 && (state == D3DRENDERSTATE_WRAPU || state == D3DRENDERSTATE_WRAPV)) {
+		const DWORD bit = state == D3DRENDERSTATE_WRAPU ? D3DWRAP_U : D3DWRAP_V, before = self->now.render[D3DRENDERSTATE_WRAP0];
+		set_render(self, D3DRENDERSTATE_WRAP0, value ? before | bit : before & ~bit);
+	} else if (self->version != DEVICE_7 && as_stage(state, value, &stage_state, &stage_value)) {
+		set_stage(self, 0, stage_state, stage_value);
+		if (state == D3DRENDERSTATE_TEXTUREMIN)
+			set_stage(self, 0, D3DTSS_MIPFILTER, value == D3DFILTER_MIPNEAREST || value == D3DFILTER_MIPLINEAR ? D3DTFP_POINT : value >= D3DFILTER_LINEARMIPNEAREST ? D3DTFP_LINEAR : D3DTFP_NONE);
+	} else if (drawing(self)) {
+		send_render(self, state);
+	}
+}
+
+void set_stage(device *self, DWORD stage, DWORD state, DWORD value)
+{
+	if (stage >= STAGES || !state || state >= STAGE_STATES)
+		return;
+	if (self->recording) {
+		self->recording->values.stage[stage][state] = value;
+		self->recording->held.stage[stage][state] = TRUE;
+		return;
+	}
+	self->now.stage[stage][state] = value;
+	if (state == D3DTSS_ADDRESS || state == D3DTSS_ADDRESSU)
+		self->now.around[stage][0] = value;
+	if (state == D3DTSS_ADDRESS || state == D3DTSS_ADDRESSV)
+		self->now.around[stage][1] = value;
+	if (drawing(self))
+		send_stage(self, stage, state);
+}
+
+void set_texture(device *self, DWORD stage, surface *texture)
+{
+	if (stage >= STAGES)
+		return;
+	if (self->recording)
+		self->recording->held.textures[stage] = TRUE;
+	replace_texture(self->recording ? &self->recording->values : &self->now, stage, texture);
+}
+
+void set_transform(device *self, DWORD state, const D3DMATRIX *matrix)
+{
+	if (!state || state >= TRANSFORMS)
+		return;
+	if (self->recording) {
+		self->recording->values.transforms[state] = *matrix;
+		self->recording->held.transforms[state] = TRUE;
+		return;
+	}
+	self->now.transforms[state] = *matrix;
+	if (drawing(self))
+		send_transform(self, state);
+}
+
+void set_view(device *self, const D3DVIEWPORT7 *about)
+{
+	if (self->recording) {
+		self->recording->values.view = *about;
+		self->recording->held.view = TRUE;
+		return;
+	}
+	self->now.view = *about;
+	if (drawing(self)) {
+		send_view(self);
+		send_transform(self, D3DTRANSFORMSTATE_PROJECTION);
+	}
+}
+
+void set_material(device *self, const D3DMATERIAL7 *about)
+{
+	if (self->recording) {
+		self->recording->values.material = *about;
+		self->recording->held.material = TRUE;
+		return;
+	}
+	self->now.material = *about;
+	if (drawing(self))
+		card_material(self->owner->card, about);
+}
