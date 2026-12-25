@@ -95,3 +95,53 @@ static int check_input(void)
 	CHECK(GetCursorPos(&cursor) && GetPhysicalCursorPos(&physical) && cursor.x == physical.x && cursor.y == physical.y);
 	return 0;
 }
+
+static int check_icons(void)
+{
+	ICONINFOEXW about = {sizeof about};
+	const HICON shared = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+	HICON made = NULL;
+	UINT identifier = 0;
+	char system[MAX_PATH];
+	CHECK(shared && GetIconInfoExW(shared, &about) && about.fIcon && about.hbmMask);
+	DeleteObject(about.hbmMask);
+	if (about.hbmColor)
+		DeleteObject(about.hbmColor);
+	GetSystemDirectoryA(system, MAX_PATH);
+	lstrcatA(system, "\\shell32.dll");
+	/* Asked for no icons, the function counts those of the file. */
+	const UINT count = PrivateExtractIconsA(system, 0, 32, 32, NULL, NULL, 0, 0);
+	if (count && count != 0xffffffff) {
+		CHECK(PrivateExtractIconsA(system, 0, 32, 32, &made, &identifier, 1, 0) == 1 && made);
+		CHECK(DestroyIcon(made));
+	}
+	return 0;
+}
+
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) { return DefWindowProcW(window, message, wparam, lparam); }
+
+void raven_entry(void)
+{
+	static int (*const parts[])(void) = {check_arranging, check_menus, check_windows, check_input, check_icons};
+	static const char *const names[] = {"arranging", "menus", "windows", "input", "icons"};
+	const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+	WNDCLASSW kind = {0};
+	char line[128];
+	DWORD done;
+	int failures = 0;
+	kind.lpfnWndProc = procedure;
+	kind.hInstance = GetModuleHandleW(NULL);
+	kind.lpszClassName = L"RavenArranged";
+	kind.cbWndExtra = 8;
+	RegisterClassW(&kind);
+	parent = CreateWindowExW(0, L"RavenArranged", L"parent", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 640, 480, NULL, NULL, kind.hInstance, NULL);
+	for (int index = 0; index < (int)ARRAYSIZE(parts); ++index) {
+		const int failed = parts[index]();
+		if (failed)
+			WriteFile(output, line, wsprintfA(line, "FAIL %s, line %d, error %lu\r\n", names[index], failed, GetLastError()), &done, NULL);
+		failures += failed != 0;
+	}
+	if (!failures)
+		WriteFile(output, line, wsprintfA(line, "%d checks passed\r\n", checks), &done, NULL);
+	ExitProcess(failures);
+}
