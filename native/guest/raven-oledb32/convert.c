@@ -642,3 +642,42 @@ static HRESULT WINAPI info_QueryInterface(IDCInfo *face, REFIID riid, void **out
 static ULONG WINAPI info_AddRef(IDCInfo *face) { return convert_AddRef(&CONTAINING_RECORD(face, converter, info)->face); }
 
 static ULONG WINAPI info_Release(IDCInfo *face) { return convert_Release(&CONTAINING_RECORD(face, converter, info)->face); }
+
+/* The version of OLE DB is all there is to know, and any is right. */
+static HRESULT WINAPI info_GetInfo(IDCInfo *face, ULONG count, DCINFOTYPE types[], DCINFO **out)
+{
+	ULONG index;
+	if (!out || (count && !types))
+		return E_INVALIDARG;
+	if (!(*out = CoTaskMemAlloc(max(count, 1) * sizeof **out)))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < count; ++index) {
+		(*out)[index].eInfoType = types[index];
+		VariantInit(&(*out)[index].vData);
+		V_VT(&(*out)[index].vData) = VT_UI4;
+		V_UI4(&(*out)[index].vData) = OLEDBVER;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI info_SetInfo(IDCInfo *face, ULONG count, DCINFO infos[]) { return count && !infos ? E_INVALIDARG : S_OK; }
+
+static IDCInfoVtbl info_methods = {info_QueryInterface, info_AddRef, info_Release, info_GetInfo, info_SetInfo};
+
+HRESULT create_converter(IUnknown *outer, REFIID riid, void **out)
+{
+	converter *self;
+	HRESULT status;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (!(self = allocate(sizeof *self)))
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &convert_methods;
+	self->info.lpVtbl = &info_methods;
+	self->references = 1;
+	InterlockedIncrement(&objects);
+	status = convert_QueryInterface(&self->face, riid, out);
+	convert_Release(&self->face);
+	return status;
+}
