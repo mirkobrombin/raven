@@ -418,3 +418,95 @@ static HRESULT WINAPI sink_attributes(ITextStoreACPSink *iface, LONG from, LONG 
 		context_changed(self, &names[index], from, to);
 	return tell_later(self);
 }
+
+static HRESULT WINAPI sink_locked(ITextStoreACPSink *iface, DWORD lock)
+{
+	context *const self = of_sink(iface);
+	if (!(lock & TS_LF_READ))
+		return E_INVALIDARG;
+	if (self->lock)
+		return E_UNEXPECTED;
+	CALL(iface, AddRef);
+	self->lock = lock & TS_LF_READWRITE;
+	self->cookie = next_cookie();
+	/* What the program changed before comes first, so that each session is told by itself. */
+	tell_edit(self);
+	for (;;) {
+		session *one = self->sessions;
+		while (one && !covers(self->lock, one->flags))
+			one = one->next;
+		if (!one)
+			break;
+		remove_session(self, one);
+		run_session(self, one);
+		if (!one->awaited)
+			free_session(one);
+	}
+	self->lock = 0;
+	self->cookie = 0;
+	CALL(iface, Release);
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_begin(ITextStoreACPSink *iface)
+{
+	context *const self = of_sink(iface);
+	FOR_LISTENERS(simple_sink, sink, &self->sinks, &transaction_sink)
+		CALL(sink, OnStartEditTransaction, &self->ITfContext_iface);
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_end(ITextStoreACPSink *iface)
+{
+	context *const self = of_sink(iface);
+	FOR_LISTENERS(simple_sink, sink, &self->sinks, &transaction_sink)
+		CALL(sink, OnEndEditTransaction, &self->ITfContext_iface);
+	return S_OK;
+}
+
+static ITextStoreACPSinkVtbl sink_methods = {sink_query, sink_add, sink_release, sink_text, sink_selection, sink_layout, sink_status, sink_attributes,
+	sink_locked, sink_begin, sink_end};
+
+static context *of_services(ITextStoreACPServices *iface) { return OWNER(context, ITextStoreACPServices_iface, iface); }
+
+static HRESULT WINAPI services_query(ITextStoreACPServices *iface, REFIID riid, void **out)
+{
+	return sink_query(&of_services(iface)->ITextStoreACPSink_iface, riid, out);
+}
+
+static ULONG WINAPI services_add(ITextStoreACPServices *iface) { return CALL(&of_services(iface)->ITfContext_iface, AddRef); }
+static ULONG WINAPI services_release(ITextStoreACPServices *iface) { return CALL(&of_services(iface)->ITfContext_iface, Release); }
+
+/* Values are kept with the text only while the program runs. */
+static HRESULT WINAPI services_save(ITextStoreACPServices *iface, ITfProperty *property, ITfRange *part, TF_PERSISTENT_PROPERTY_HEADER_ACP *header, IStream *stream)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI services_load(ITextStoreACPServices *iface, ITfProperty *property, const TF_PERSISTENT_PROPERTY_HEADER_ACP *header, IStream *stream,
+	ITfPersistentPropertyLoaderACP *loader)
+{
+	return E_NOTIMPL;
+}
+
+static HRESULT WINAPI services_load_now(ITextStoreACPServices *iface, ITfProperty *property) { return S_OK; }
+
+static HRESULT make_range(context *self, LONG from, LONG to, ITfRangeACP **out)
+{
+	range *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (from < 0 || to < from)
+		return E_INVALIDARG;
+	const HRESULT result = create_range(self, from, to, &made);
+	if (SUCCEEDED(result))
+		*out = &made->ITfRangeACP_iface;
+	return result;
+}
+
+static HRESULT WINAPI services_range(ITextStoreACPServices *iface, LONG from, LONG to, ITfRangeACP **out) { return make_range(of_services(iface), from, to, out); }
+
+static ITextStoreACPServicesVtbl services_methods = {services_query, services_add, services_release, services_save, services_load, services_load_now, services_range};
+
+/* ---- the selection and the ends of the text ---- */
