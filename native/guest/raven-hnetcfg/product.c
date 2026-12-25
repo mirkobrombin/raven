@@ -176,3 +176,9 @@ static HRESULT WINAPI products_get__NewEnum(INetFwProducts *face, IUnknown **out
 
 static const INetFwProductsVtbl products_methods = {BASE, products_get_Count, products_Register, products_Item, products_get__NewEnum};
 static const thing_kind products_kind = {{&IID_INetFwProducts}, products_members, ARRAYSIZE(products_members), NULL};
+
+HRESULT products_create(IDispatch **out)
+{
+	*out = thing_new(sizeof(thing), &products_methods, &products_kind);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
