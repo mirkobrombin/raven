@@ -1611,6 +1611,7 @@
         "native/guest/raven-shell/destinations.c",
         "native/guest/raven-shell/dragimage.c",
         "native/guest/raven-shell/fileoperation.c",
+        "native/guest/raven-shell/folderlooks.c",
         "native/guest/raven-shell/iconsource.c",
         "native/guest/raven-shell/itemmenu.c",
         "native/guest/raven-shell/object.c",
