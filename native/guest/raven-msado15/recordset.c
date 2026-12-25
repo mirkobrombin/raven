@@ -1327,3 +1327,101 @@ static HRESULT WINAPI recordset_get_Filter(_ADORecordset *face, VARIANT *out)
 	V_I4(out) = adFilterNone;
 	return S_OK;
 }
+
+static HRESULT WINAPI recordset_put_Filter(_ADORecordset *face, VARIANT wanted)
+{
+	recordset *const self = (recordset *)face;
+	criteria *chosen = NULL;
+	VARIANT given;
+	HRESULT status = leave_row(self);
+	VariantInit(&given);
+	if (FAILED(status) || FAILED(status = VariantCopyInd(&given, &wanted)))
+		return status;
+	if (V_VT(&given) == VT_BSTR) {
+		const WCHAR *text = V_BSTR(&given);
+		while (text && *text == ' ')
+			++text;
+		if (!text || !*text)
+			VariantClear(&given);
+		else
+			status = criteria_parse(self->data, text, &chosen);
+	} else if (V_VT(&given) == (VT_ARRAY | VT_VARIANT)) {
+		status = SafeArrayGetDim(V_ARRAY(&given)) == 1 ? S_OK : fail(adErrInvalidArgument);
+	} else if (V_VT(&given) != VT_EMPTY && (FAILED(VariantChangeType(&given, &given, 0, VT_I4)) || V_I4(&given) < adFilterNone ||
+		V_I4(&given) > adFilterConflictingRecords)) {
+		status = fail(adErrInvalidArgument);
+	}
+	if (FAILED(status)) {
+		VariantClear(&given);
+		return status;
+	}
+	criteria_free(self->chosen);
+	self->chosen = chosen;
+	VariantClear(&self->filter);
+	self->filter = given;
+	return recordset_rebuild(self);
+}
+
+static HRESULT WINAPI recordset_get_PageCount(_ADORecordset *face, ADO_LONGPTR *out)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (SUCCEEDED(status = count_rows(self, out)) && *out > 0)
+		*out = (*out + self->page - 1) / self->page;
+	return status;
+}
+
+static HRESULT WINAPI recordset_get_PageSize(_ADORecordset *face, long *out) { return give_number(((recordset *)face)->page, out); }
+
+static HRESULT WINAPI recordset_put_PageSize(_ADORecordset *face, long size)
+{
+	if (size < 1)
+		return fail(adErrInvalidArgument);
+	((recordset *)face)->page = size;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_Sort(_ADORecordset *face, BSTR *out) { return give_text(((recordset *)face)->sorting, out); }
+
+static HRESULT WINAPI recordset_put_Sort(_ADORecordset *face, BSTR wanted)
+{
+	recordset *const self = (recordset *)face;
+	sort_key keys[ARRAYSIZE(self->keys)];
+	HRESULT status = leave_row(self);
+	int count;
+	if (FAILED(status))
+		return status;
+	if (is_forward_only(self))
+		return fail(adErrFeatureNotAvailable);
+	if (FAILED(status = parse_sorting(self->data, wanted ? wanted : L"", keys, ARRAYSIZE(keys), &count)) || FAILED(status = set_text(&self->sorting, wanted)))
+		return status;
+	CopyMemory(self->keys, keys, sizeof keys);
+	self->key_count = count;
+	return recordset_rebuild(self);
+}
+
+static HRESULT WINAPI recordset_get_Status(_ADORecordset *face, long *out)
+{
+	record *row;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (((recordset *)face)->gone)
+		return give_number(adRecDeleted, out);
+	if (FAILED(status = need_row((recordset *)face, &row)))
+		return status;
+	*out = row->status;
+	return S_OK;
+}
+
+static HRESULT WINAPI recordset_get_State(_ADORecordset *face, LONG *out)
+{
+	return give_number(((recordset *)face)->open ? adStateOpen : adStateClosed, out);
+}
+
+static HRESULT WINAPI recordset_get_CursorLocation(_ADORecordset *face, CursorLocationEnum *out)
+{
+	return give_number(((recordset *)face)->location, (LONG *)out);
+}
