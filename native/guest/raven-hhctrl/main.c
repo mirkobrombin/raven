@@ -480,3 +480,101 @@ static BOOL save_part(IStorage *folder, const WCHAR *name, const WCHAR *path)
 	IStream_Release(from);
 	return SUCCEEDED(status);
 }
+
+/* Every file of the book under the folder. Names that would lead out of it are left out. */
+static void save_all(IStorage *folder, const WCHAR *path)
+{
+	IEnumSTATSTG *names;
+	STATSTG about;
+	CreateDirectoryW(path, NULL);
+	if (FAILED(IStorage_EnumElements(folder, 0, NULL, 0, &names)))
+		return;
+	while (IEnumSTATSTG_Next(names, 1, &about, NULL) == S_OK) {
+		WCHAR whole[MAX_PATH];
+		IStorage *inner;
+		if (!StrPBrkW(about.pwcsName, L"\\/:*?\"<>|") && lstrcmpW(about.pwcsName, L"..") && lstrcmpW(about.pwcsName, L".") && *about.pwcsName != '#' &&
+			*about.pwcsName != '$' && PathCombineW(whole, path, about.pwcsName)) {
+			if (about.type != STGTY_STORAGE) {
+				save_part(folder, about.pwcsName, whole);
+			} else if (SUCCEEDED(IStorage_OpenStorage(folder, about.pwcsName, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &inner))) {
+				save_all(inner, whole);
+				IStorage_Release(inner);
+			}
+		}
+		CoTaskMemFree(about.pwcsName);
+	}
+	IEnumSTATSTG_Release(names);
+}
+
+/* The next word of a command line, which may be in quotes. */
+static WCHAR *next_word(const WCHAR **line)
+{
+	const WCHAR *at = *line + StrSpnW(*line, L" \t");
+	const BOOL quoted = *at == '"';
+	const int length = StrCSpnW(at + quoted, quoted ? L"\"" : L" \t");
+	WCHAR *const made = *at ? copy_part(at + quoted, length) : NULL;
+	at += quoted + length;
+	*line = at + (quoted && *at == '"');
+	return made;
+}
+
+/* hh.exe [-mapid N] [-decompile FOLDER] FILE[::/PAGE][>WINDOW] */
+int WINAPI doWinMain(HINSTANCE instance, LPSTR line)
+{
+	WCHAR *const own = widen(line ? line : "", -1, CP_ACP), *word = NULL, *folder = NULL;
+	const WCHAR *at = own;
+	const HRESULT started = OleInitialize(NULL);
+	BOOL numbered = FALSE;
+	int number = 0, result = 0;
+	MSG message;
+	while (at && (word = next_word(&at)) && *word == '-') {
+		if (!lstrcmpiW(word, L"-mapid")) {
+			WCHAR *const value = next_word(&at);
+			numbered = value && StrToIntExW(value, STIF_SUPPORT_HEX, &number);
+			release_memory(value);
+		} else if (!lstrcmpiW(word, L"-decompile")) {
+			folder = next_word(&at);
+		}
+		release_memory(word);
+	}
+	own_loop = TRUE;
+	if (!at || !word) {
+		result = -1;
+	} else if (folder) {
+		book *const one = open_book(word);
+		if (one)
+			save_all(one->storage, folder);
+		else
+			result = -1;
+		close_book(one);
+	} else {
+		/* A name with blanks may come without quotes. */
+		WCHAR *whole = NULL;
+		SIZE_T size = lstrlenW(word) + lstrlenW(at) + 1;
+		if ((whole = allocate(size * sizeof *whole))) {
+			lstrcpyW(whole, word);
+			lstrcatW(whole, at);
+		}
+		HtmlHelpW(NULL, whole, numbered ? HH_HELP_CONTEXT : HH_DISPLAY_TOPIC, numbered ? number : 0);
+		release_memory(whole);
+		while (find_window(NULL) && GetMessageW(&message, NULL, 0, 0) > 0)
+			if (!window_key(&message)) {
+				TranslateMessage(&message);
+				DispatchMessageW(&message);
+			}
+	}
+	release_memory(word);
+	release_memory(folder);
+	release_memory(own);
+	if (SUCCEEDED(started))
+		OleUninitialize();
+	return result;
+}
+
+/* ---- the class of the button ---- */
+
+static HRESULT WINAPI factory_QueryInterface(IClassFactory *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IClassFactory) ? face : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
