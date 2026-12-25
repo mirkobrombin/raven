@@ -309,3 +309,50 @@ static BOOL gone_names(void)
 enum { CHANGED = WM_USER + 5 };
 static int seen;
 static BOOL types_changed;
+
+static LRESULT CALLBACK watcher(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	PIDLIST_ABSOLUTE *lists = (PIDLIST_ABSOLUTE *)wparam;
+	LONG event = (LONG)lparam;
+	HANDLE lock = NULL;
+	WCHAR path[2][MAX_PATH] = {L"", L""};
+	if (message != CHANGED && message != CHANGED + 1)
+		return DefWindowProcW(window, message, wparam, lparam);
+	if (message == CHANGED + 1 && !(lock = SHChangeNotification_Lock((HANDLE)wparam, (DWORD)lparam, &lists, &event)))
+		return 0;
+	/* Other programs say this one, too. */
+	if (event == SHCNE_ASSOCCHANGED) {
+		types_changed = TRUE;
+		SHChangeNotification_Unlock(lock);
+		return 0;
+	}
+	++seen;
+	for (int index = 0; index < 2; ++index) {
+		if (!lists[index] || !SHGetPathFromIDListW(lists[index], path[index]))
+			continue;
+		const WCHAR *last = path[index];
+		for (const WCHAR *at = last; *at; ++at)
+			if (*at == L'\\' && at[1])
+				last = at + 1;
+		MoveMemory(path[index], last, (lstrlenW(last) + 1) * sizeof(WCHAR));
+	}
+	note("  %s %x [%S] [%S] %d %d\n", lock ? "new" : "old", event, path[0], path[1], lists[0] != NULL, lists[1] != NULL);
+	if (lock)
+		SHChangeNotification_Unlock(lock);
+	return 0;
+}
+
+static void told(const char *what, LONG event, UINT flags, const void *first, const void *second)
+{
+	MSG message;
+	const int before = seen;
+	const DWORD start = GetTickCount();
+	note("%s\n", what);
+	SHChangeNotify(event, flags, first, second);
+	while (GetTickCount() - start < 700) {
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+			DispatchMessageW(&message);
+		Sleep(10);
+	}
+	note("  %d\n", seen - before);
+}
