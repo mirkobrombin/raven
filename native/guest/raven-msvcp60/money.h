@@ -351,3 +351,101 @@ private:
 		return to;
 	}
 };
+
+class EXPORT time_base : public locale::facet {
+public:
+	enum dateorder { no_order, dmy, mdy, ymd, ydm };
+	explicit time_base(size_t references = 0) : facet(references) {}
+	~time_base() {}
+};
+
+template <class E, class II = istreambuf_iterator<E>>
+class EXPORT time_get : public locale::facet {
+public:
+	static locale::id id;
+	explicit time_get(size_t references = 0) : facet(references) { _Init(_Locinfo()); }
+	time_get(const _Locinfo &from, size_t references = 0) : facet(references) { _Init(from); }
+	int date_order() const { return do_date_order(); }
+	II get_time(II first, II last, ios_base &how, int &state, tm *value) const { return do_get_time(first, last, how, state, value); }
+	II get_date(II first, II last, ios_base &how, int &state, tm *value) const { return do_get_date(first, last, how, state, value); }
+	II get_weekday(II first, II last, ios_base &how, int &state, tm *value) const { return do_get_weekday(first, last, how, state, value); }
+	II get_monthname(II first, II last, ios_base &how, int &state, tm *value) const { return do_get_monthname(first, last, how, state, value); }
+	II get_year(II first, II last, ios_base &how, int &state, tm *value) const { return do_get_year(first, last, how, state, value); }
+	static size_t __cdecl _Getcat() { return locale::time; }
+	virtual ~time_get()
+	{
+		operator delete(const_cast<E *>(days_));
+		operator delete(const_cast<E *>(months_));
+	}
+
+protected:
+	void _Init(const _Locinfo &from)
+	{
+		days_ = raven_copy<E>(from._Getdays());
+		months_ = raven_copy<E>(from._Getmonths());
+	}
+	virtual int do_date_order() const { return time_base::mdy; }
+	virtual II do_get_time(II first, II last, ios_base &how, int &state, tm *value) const
+	{
+		const ctype<E> &letters = use_facet<ctype<E>>(how.getloc());
+		state |= _Getint(first, last, 0, 23, value->tm_hour);
+		if (state || !passes(first, last, letters, ':'))
+			state |= ios_base::failbit;
+		else {
+			state |= _Getint(first, last, 0, 59, value->tm_min);
+			if (state || !passes(first, last, letters, ':'))
+				state |= ios_base::failbit;
+			else
+				state |= _Getint(first, last, 0, 59, value->tm_sec);
+		}
+		return first;
+	}
+	virtual II do_get_date(II first, II last, ios_base &how, int &state, tm *value) const
+	{
+		const ctype<E> &letters = use_facet<ctype<E>>(how.getloc());
+		if (first != last && letters.is(ctype_base::alpha, *first)) {
+			first = get_monthname(first, last, how, state, value);
+			passes(first, last, letters, '/');
+			if (!state)
+				state |= _Getint(first, last, 1, 31, value->tm_mday);
+		} else {
+			int month = 0;
+			state |= _Getint(first, last, 1, 12, month);
+			if (!state)
+				value->tm_mon = month - 1;
+			passes(first, last, letters, '/');
+			if (!state)
+				state |= _Getint(first, last, 1, 31, value->tm_mday);
+		}
+		passes(first, last, letters, '/');
+		return state & ios_base::failbit ? first : get_year(first, last, how, state, value);
+	}
+	virtual II do_get_weekday(II first, II last, ios_base &, int &state, tm *value) const
+	{
+		const int found = raven_choose<E>(first, last, days_);
+		if (found < 0)
+			state |= ios_base::failbit;
+		else
+			value->tm_wday = found >> 1;
+		return first;
+	}
+	virtual II do_get_monthname(II first, II last, ios_base &, int &state, tm *value) const
+	{
+		const int found = raven_choose<E>(first, last, months_);
+		if (found < 0)
+			state |= ios_base::failbit;
+		else
+			value->tm_mon = found >> 1;
+		return first;
+	}
+	virtual II do_get_year(II first, II last, ios_base &, int &state, tm *value) const
+	{
+		int year = 0;
+		state |= _Getint(first, last, 0, 2035, year);
+		if (!(state & ios_base::failbit)) {
+			if (year >= 1900)
+				year -= 1900;
+			else if (year > 135)
+				state |= ios_base::failbit;
+			if (!(state & ios_base::failbit))
+				value->tm_year = year;
