@@ -249,3 +249,101 @@ static BOOL give_text(void **out, DWORD *size, const WCHAR *text, BOOL wide)
 }
 
 #define COPY_NAME(to, from) (wide ? (void)lstrcpynW((WCHAR *)(to), from, ARRAYSIZE(to)) : (void)narrow(from, (char *)(to), ARRAYSIZE(to)))
+
+static BOOL query(HANDLE server, DWORD session, WTS_INFO_CLASS kind, void **out, DWORD *size, BOOL wide)
+{
+	WCHAR user[UNLEN + 1], domain[UNLEN + 1];
+	if (!out || !size)
+		return fail(ERROR_INVALID_USER_BUFFER);
+	*out = NULL;
+	*size = 0;
+	if (!here(server))
+		return FALSE;
+	if (session == WTS_CURRENT_SESSION)
+		session = own_session();
+	if (session && session != active())
+		return fail(ERROR_FILE_NOT_FOUND);
+	whose(session, user, domain);
+	switch ((int)kind) {
+	case WTSInitialProgram: case WTSApplicationName: case WTSWorkingDirectory: case WTSOEMId: case WTSClientName: case WTSClientDirectory:
+		return give_text(out, size, L"", wide);
+	case WTSSessionId:
+		return give(out, size, &session, sizeof session, FALSE, wide);
+	case WTSUserName:
+		return give_text(out, size, user, wide);
+	case WTSWinStationName:
+		return give_text(out, size, station(session), wide);
+	case WTSDomainName:
+		return give_text(out, size, domain, wide);
+	case WTSConnectState: {
+		const WTS_CONNECTSTATE_CLASS connected = state(session);
+		return give(out, size, &connected, sizeof connected, FALSE, wide);
+	}
+	case WTSClientBuildNumber: case WTSClientHardwareId: {
+		const ULONG none = 0;
+		return give(out, size, &none, sizeof none, FALSE, wide);
+	}
+	case WTSClientProductId: case WTSClientProtocolType: {
+		const USHORT console = 0;
+		return give(out, size, &console, sizeof console, FALSE, wide);
+	}
+	case WTSClientAddress: {
+		const WTS_CLIENT_ADDRESS address = {AF_UNSPEC};
+		return give(out, size, &address, sizeof address, FALSE, wide);
+	}
+	case WTSClientDisplay: {
+		const WTS_CLIENT_DISPLAY display = {0};
+		return give(out, size, &display, sizeof display, FALSE, wide);
+	}
+	case WTSIsRemoteSession: {
+		const BYTE remote = 0;
+		return give(out, size, &remote, sizeof remote, FALSE, wide);
+	}
+	case WTSSessionInfo:
+		if (wide) {
+			WTSINFOW info = {state(session), session};
+			COPY_NAME(info.WinStationName, station(session));
+			COPY_NAME(info.UserName, user);
+			COPY_NAME(info.Domain, domain);
+			info.LogonTime = logged_on();
+			info.CurrentTime = now();
+			return give(out, size, &info, sizeof info, FALSE, wide);
+		} else {
+			WTSINFOA info = {state(session), session};
+			COPY_NAME(info.WinStationName, station(session));
+			COPY_NAME(info.UserName, user);
+			COPY_NAME(info.Domain, domain);
+			info.LogonTime = logged_on();
+			info.CurrentTime = now();
+			return give(out, size, &info, sizeof info, FALSE, wide);
+		}
+	case WTSSessionInfoEx:
+		if (wide) {
+			WTSINFOEXW info = {1};
+			WTSINFOEX_LEVEL1_W *const one = &info.Data.WTSInfoExLevel1;
+			one->SessionId = session;
+			one->SessionState = state(session);
+			one->SessionFlags = session ? WTS_SESSIONSTATE_UNLOCK : (LONG)WTS_SESSIONSTATE_UNKNOWN;
+			COPY_NAME(one->WinStationName, station(session));
+			COPY_NAME(one->UserName, user);
+			COPY_NAME(one->DomainName, domain);
+			one->LogonTime = logged_on();
+			one->CurrentTime = now();
+			return give(out, size, &info, sizeof info, FALSE, wide);
+		} else {
+			WTSINFOEXA info = {1};
+			WTSINFOEX_LEVEL1_A *const one = &info.Data.WTSInfoExLevel1;
+			one->SessionId = session;
+			one->SessionState = state(session);
+			one->SessionFlags = session ? WTS_SESSIONSTATE_UNLOCK : (LONG)WTS_SESSIONSTATE_UNKNOWN;
+			COPY_NAME(one->WinStationName, station(session));
+			COPY_NAME(one->UserName, user);
+			COPY_NAME(one->DomainName, domain);
+			one->LogonTime = logged_on();
+			one->CurrentTime = now();
+			return give(out, size, &info, sizeof info, FALSE, wide);
+		}
+	case WTSClientInfo:
+		if (wide) {
+			const WTSCLIENTW client = {{0}};
+			return give(out, size, &client, sizeof client, FALSE, wide);
