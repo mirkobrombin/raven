@@ -95,3 +95,97 @@ static HRESULT give_number(long from, long *out)
 }
 
 static HRESULT WINAPI problem_get_Number(ADOError *face, long *out) { return give_number(((problem *)face)->number, out); }
+
+static HRESULT WINAPI problem_get_Source(ADOError *face, BSTR *out) { return give_text(((problem *)face)->source, out); }
+
+static HRESULT WINAPI problem_get_Description(ADOError *face, BSTR *out) { return give_text(((problem *)face)->description, out); }
+
+static HRESULT WINAPI problem_get_HelpFile(ADOError *face, BSTR *out) { return give_text(((problem *)face)->help, out); }
+
+static HRESULT WINAPI problem_get_HelpContext(ADOError *face, long *out) { return give_number(((problem *)face)->topic, out); }
+
+static HRESULT WINAPI problem_get_SQLState(ADOError *face, BSTR *out) { return give_text(((problem *)face)->state, out); }
+
+static HRESULT WINAPI problem_get_NativeError(ADOError *face, long *out) { return give_number(((problem *)face)->native, out); }
+
+static ErrorVtbl problem_methods = {OBJECT_METHODS, problem_get_Number, problem_get_Source, problem_get_Description, problem_get_HelpFile,
+	problem_get_HelpContext, problem_get_SQLState, problem_get_NativeError};
+
+static void add_problem(connection *of, HRESULT number, IErrorInfo *info, ISQLErrorInfo *detail, LONG native)
+{
+	problem *const made = allocate(sizeof *made);
+	if (!made)
+		return;
+	object_start(&made->base, &problem_methods, &problem_kind, NULL);
+	made->number = number;
+	made->native = native;
+	if (info) {
+		IErrorInfo_GetDescription(info, &made->description);
+		IErrorInfo_GetSource(info, &made->source);
+		IErrorInfo_GetHelpFile(info, &made->help);
+		IErrorInfo_GetHelpContext(info, &made->topic);
+	}
+	if (detail)
+		ISQLErrorInfo_GetSQLInfo(detail, &made->state, &made->native);
+	if (FAILED(collection_add(&of->errors, &made->base)))
+		object_drop(made);
+}
+
+HRESULT provider_failed(connection *of, HRESULT status)
+{
+	IErrorRecords *records = NULL;
+	IErrorInfo *info = NULL;
+	ULONG count = 0, index;
+	if (GetErrorInfo(0, &info) != S_OK)
+		info = NULL;
+	if (of) {
+		collection_clear(&of->errors);
+		if (info && SUCCEEDED(IErrorInfo_QueryInterface(info, &IID_IErrorRecords, (void **)&records)))
+			IErrorRecords_GetRecordCount(records, &count);
+		for (index = 0; index < count; ++index) {
+			ISQLErrorInfo *detail = NULL;
+			IErrorInfo *each = NULL;
+			ERRORINFO basic = {status};
+			IErrorRecords_GetBasicErrorInfo(records, index, &basic);
+			IErrorRecords_GetErrorInfo(records, index, LOCALE_USER_DEFAULT, &each);
+			if (FAILED(IErrorRecords_GetCustomErrorObject(records, index, &IID_ISQLErrorInfo, (IUnknown **)&detail)))
+				detail = NULL;
+			add_problem(of, basic.hrError, each, detail, basic.dwMinor);
+			if (detail)
+				ISQLErrorInfo_Release(detail);
+			if (each)
+				IErrorInfo_Release(each);
+		}
+		if (!count && FAILED(status))
+			add_problem(of, status, info, NULL, 0);
+		if (records)
+			IErrorRecords_Release(records);
+	}
+	if (info) {
+		SetErrorInfo(0, info);
+		IErrorInfo_Release(info);
+	}
+	return status;
+}
+
+ADOError *first_error(connection *of)
+{
+	if (!of || !of->errors.count)
+		return NULL;
+	object_add(of->errors.items[0]);
+	return (ADOError *)of->errors.items[0];
+}
+
+static const kind errors_kind = {"Errors", {&IID_Errors, &IID__ADOCollection}, NULL, NULL, 1};
+
+static HRESULT WINAPI errors_get_Item(ADOErrors *face, VARIANT index, ADOError **out) { return collection_item((collection *)face, &index, (void **)out); }
+
+static HRESULT WINAPI errors_Clear(ADOErrors *face)
+{
+	collection_clear((collection *)face);
+	return S_OK;
+}
+
+static ErrorsVtbl errors_methods = {COLLECTION_METHODS, errors_get_Item, errors_Clear};
+
+void errors_start(collection *self, object *owner) { object_start(&self->base, &errors_methods, &errors_kind, owner); }
