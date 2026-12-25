@@ -1453,6 +1453,7 @@
         "native/guest/raven-msacm/formats.c",
         "native/guest/raven-msacm/manager.c",
         "native/guest/raven-msacm/manager.h",
+        "native/guest/raven-msacm/pcm.c",
         "native/guest/raven-msado15/ado.h",
         "native/guest/raven-msado15/collection.c",
         "native/guest/raven-msado15/command.c",
