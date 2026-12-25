@@ -586,10 +586,9 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 			call.set_last_error(service_disabled);
 			call.ret(0);
 		});
-	// uxtheme: the visual styles are the window manager's (desktop/theme.cpp); buffered painting draws straight to the target.
+	// uxtheme: the visual styles are the window manager's (desktop/theme.cpp), and buffered painting is the desktop's
+	// (desktop/buffered_paint.cpp); a program whose animation is refused draws its last picture at once.
 	registry.add("EnableTheming", 1, [](ApiCall &call) { call.ret(s_ok); });
-	registry.add("BeginBufferedPaint", 5, [](ApiCall &call) { call.ret(0); });
-	registry.add("EndBufferedPaint", 2, [](ApiCall &call) { call.ret(s_ok); });
 	registry.add("BeginBufferedAnimation", 8, [](ApiCall &call) { call.ret(0); });
 	registry.add("EndBufferedAnimation", 2, [](ApiCall &call) { call.ret(s_ok); });
 	registry.add("BufferedPaintStopAllAnimations", 1, [](ApiCall &call) { call.ret(s_ok); });
@@ -882,44 +881,6 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 	for (const auto &[name, words] : std::initializer_list<std::pair<const char *, uint32_t>>{{"RmRegisterResources", 7}, {"RmShutdown", 3},
 		{"RmRestart", 3}, {"RmCancelCurrentTask", 1}, {"RmAddFilter", 5}, {"RmRemoveFilter", 4}})
 		registry.add(name, words, [known](ApiCall &call) { call.ret(known(call.u32(0)) ? 0 : 6); });
-	registry.add("ImageNtHeader", 1, [](ApiCall &call) {
-		const auto offset = call.load<uint32_t>(call[0] + 0x3c);
-		call.ret(call[0] + offset);
-	});
-	// CheckSumMappedFile(base, length, header sum, check sum): the PE checksum of a mapped file, the sum of its 16-bit words with the
-	// carries folded back, the CheckSum field left out, plus the file's length; and the value the header holds. The answer is the NT
-	// headers, or null when the file is not an image.
-	registry.add("CheckSumMappedFile", 4, [](ApiCall &call) {
-		const uint32_t length = call.u32(1);
-		const auto bytes = call.read(call[0], length);
-		uint64_t headers = 0;
-		size_t field = SIZE_MAX;
-		if (length >= 0x40 && bytes[0] == 'M' && bytes[1] == 'Z') {
-			uint32_t offset = 0;
-			std::memcpy(&offset, bytes.data() + 0x3c, 4);
-			// The signature, the file header (20 bytes) and the optional header, whose CheckSum is 64 bytes in for both widths.
-			if (size_t(offset) + 24 + 68 <= length && !std::memcmp(bytes.data() + offset, "PE\0\0", 4)) {
-				headers = call[0] + offset;
-				field = size_t(offset) + 24 + 64;
-			}
-		}
-		uint32_t stored = 0;
-		if (field != SIZE_MAX)
-			std::memcpy(&stored, bytes.data() + field, 4);
-		uint32_t sum = 0;
-		for (size_t at = 0; at < length; at += 2) {
-			if (at >= field && at < field + 4)
-				continue;
-			sum += bytes[at] | (at + 1 < length ? uint32_t(bytes[at + 1]) << 8 : 0);
-			sum = (sum & 0xffff) + (sum >> 16);
-		}
-		sum = (sum & 0xffff) + (sum >> 16);
-		if (call[2])
-			call.store<uint32_t>(call[2], stored);
-		if (call[3])
-			call.store<uint32_t>(call[3], (sum & 0xffff) + length);
-		call.ret(headers);
-	});
 
 #ifndef RAVEN_OPENSSL
 	// wininet: URL cracking is pure text processing; with the HTTP client the WinINet layer cracks URLs in both character sets.
@@ -2106,9 +2067,9 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 	// is often the reason a program gave up.
 	struct EventSource : KernelObject {};
 	for (const bool wide : {true, false}) {
-		// There is no log to read: as Windows does for a log it does not have, opening one fails.
-		registry.add(wide ? "OpenEventLogW" : "OpenEventLogA", 2, [](ApiCall &call) { call.fail(1502, 0); });
-		registry.add(wide ? "RegisterEventSourceW" : "RegisterEventSourceA", 2, [&context](ApiCall &call) {
+		// Windows opens a log by any name, the application log for one it does not have; the logs here are empty.
+		for (const char *name : {wide ? "OpenEventLogW" : "OpenEventLogA", wide ? "RegisterEventSourceW" : "RegisterEventSourceA"})
+		registry.add(name, 2, [&context](ApiCall &call) {
 			const auto made = context.objects.add_object(std::make_shared<EventSource>());
 			if (made.status) {
 				call.fail(8, 0);
@@ -2129,12 +2090,45 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 			call.ret(1);
 		});
 	}
-	registry.add("DeregisterEventSource", 1, [&context](ApiCall &call) {
-		if (!context.objects.object_as<EventSource>(call[0])) {
-			call.fail(6);
+	for (const char *name : {"DeregisterEventSource", "CloseEventLog"})
+		registry.add(name, 1, [&context](ApiCall &call) {
+			if (!context.objects.object_as<EventSource>(call[0])) {
+				call.fail(6);
+				return;
+			}
+			context.objects.close(call[0]);
+			call.ret(1);
+		});
+	const auto on_log = [&registry, &context](std::string name, size_t words, std::function<void(ApiCall &)> body) {
+		registry.add(std::move(name), words, [&context, body = std::move(body)](ApiCall &call) {
+			if (context.objects.object_as<EventSource>(call[0]))
+				body(call);
+			else
+				call.fail(6);
+		});
+	};
+	for (const char *name : {"GetNumberOfEventLogRecords", "GetOldestEventLogRecord"})
+		on_log(name, 2, [](ApiCall &call) {
+			if (!call[1]) {
+				call.fail(87);
+				return;
+			}
+			call.store<uint32_t>(call[1], 0);
+			call.ret(1);
+		});
+	on_log("NotifyChangeEventLog", 2, [](ApiCall &call) { call.ret(1); });
+	// GetEventLogInformation(log, 0, EVENTLOG_FULL_INFORMATION, size, needed)
+	on_log("GetEventLogInformation", 5, [](ApiCall &call) {
+		if (call.u32(1) || !call[2] || !call[4]) {
+			call.fail(87);
 			return;
 		}
-		context.objects.close(call[0]);
+		call.store<uint32_t>(call[4], 4);
+		if (call.u32(3) < 4) {
+			call.fail(122);
+			return;
+		}
+		call.store<uint32_t>(call[2], 0);
 		call.ret(1);
 	});
 	// No error object is set for the thread.
