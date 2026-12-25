@@ -85,3 +85,67 @@ typedef struct {
 	HRESULT (WINAPI *Destroy)(data_processor *self);
 } data_processor_methods;
 struct data_processor { const data_processor_methods *lpVtbl; };
+
+typedef struct thread_pump thread_pump;
+typedef struct {
+	HRESULT (WINAPI *QueryInterface)(thread_pump *self, REFIID iid, void **out);
+	ULONG (WINAPI *AddRef)(thread_pump *self);
+	ULONG (WINAPI *Release)(thread_pump *self);
+	HRESULT (WINAPI *AddWorkItem)(thread_pump *self, data_loader *loader, data_processor *processor, HRESULT *result, void **object);
+	UINT (WINAPI *GetWorkItemCount)(thread_pump *self);
+	HRESULT (WINAPI *WaitForAllItems)(thread_pump *self);
+	HRESULT (WINAPI *ProcessDeviceWorkItems)(thread_pump *self, UINT count);
+	HRESULT (WINAPI *PurgeAllItems)(thread_pump *self);
+	HRESULT (WINAPI *GetQueueStatus)(thread_pump *self, UINT *loading, UINT *processing, UINT *waiting);
+} thread_pump_methods;
+struct thread_pump { const thread_pump_methods *lpVtbl; };
+
+typedef D3DX(_IMAGE_INFO) image_info;
+typedef D3DX(_IMAGE_LOAD_INFO) image_load_info;
+typedef D3DX(_TEXTURE_LOAD_INFO) texture_load_info;
+typedef DEVICE_KIND(Device) device_type;
+typedef DEVICE_KIND(Resource) resource_type;
+typedef DEVICE_KIND(ShaderResourceView) view_type;
+typedef D3D_SHADER_MACRO shader_macro;
+
+HRESULT WINAPI D3DX(CheckVersion)(UINT sdk, UINT helper);
+HRESULT WINAPI D3DX(GetImageInfoFromMemory)(const void *data, SIZE_T size, thread_pump *pump, image_info *info, HRESULT *result);
+HRESULT WINAPI D3DX(CreateTextureFromMemory)(device_type *device, const void *data, SIZE_T size, image_load_info *load, thread_pump *pump,
+	resource_type **texture, HRESULT *result);
+HRESULT WINAPI D3DX(CreateShaderResourceViewFromMemory)(device_type *device, const void *data, SIZE_T size, image_load_info *load, thread_pump *pump,
+	view_type **view, HRESULT *result);
+HRESULT WINAPI D3DX(LoadTextureFromTexture)(CONTEXT_FIRST resource_type *from, texture_load_info *load, resource_type *to);
+HRESULT WINAPI D3DX(FilterTexture)(CONTEXT_FIRST resource_type *texture, UINT level, UINT filter);
+HRESULT WINAPI D3DX(SaveTextureToMemory)(CONTEXT_FIRST resource_type *texture, image_kind kind, ID3D10Blob **out, UINT flags);
+HRESULT WINAPI D3DX(ComputeNormalMap)(CONTEXT_FIRST DEVICE_KIND(Texture2D) *from, UINT flags, UINT channel, float amplitude, DEVICE_KIND(Texture2D) *to);
+HRESULT WINAPI D3DX(SHProjectCubeMap)(CONTEXT_FIRST UINT order, DEVICE_KIND(Texture2D) *cube, float *red, float *green, float *blue);
+HRESULT WINAPI D3DX(CompileFromMemory)(const char *source, SIZE_T size, const char *name, const shader_macro *defines, ID3DInclude *include,
+	const char *entry, const char *profile, UINT flags, UINT effect_flags, thread_pump *pump, ID3D10Blob **code, ID3D10Blob **errors, HRESULT *result);
+HRESULT WINAPI D3DX(PreprocessShaderFromMemory)(const char *source, SIZE_T size, const char *name, const shader_macro *defines, ID3DInclude *include,
+	thread_pump *pump, ID3D10Blob **text, ID3D10Blob **errors, HRESULT *result);
+HRESULT WINAPI D3DX(CreateThreadPump)(UINT io_threads, UINT process_threads, thread_pump **out);
+HRESULT WINAPI D3DX(CreateAsyncMemoryLoader)(const void *data, SIZE_T size, data_loader **out);
+HRESULT WINAPI D3DX(CreateAsyncTextureInfoProcessor)(image_info *info, data_processor **out);
+HRESULT WINAPI D3DX(CreateAsyncTextureProcessor)(device_type *device, image_load_info *load, data_processor **out);
+HRESULT WINAPI D3DX(CreateAsyncShaderResourceViewProcessor)(device_type *device, image_load_info *load, data_processor **out);
+HRESULT WINAPI D3DX(CreateAsyncCompilerProcessor)(const char *name, const shader_macro *defines, ID3DInclude *include, const char *entry,
+	const char *profile, UINT flags, UINT effect_flags, ID3D10Blob **code, ID3D10Blob **errors, data_processor **out);
+HRESULT WINAPI D3DX(CreateAsyncShaderPreprocessProcessor)(const char *name, const shader_macro *defines, ID3DInclude *include, ID3D10Blob **text,
+	ID3D10Blob **errors, data_processor **out);
+
+/* Each of these takes its source from a file or a resource of a module, named in either character set. */
+#define FROM_PLACES(name, before, after) \
+	HRESULT WINAPI D3DX(name##FromFileA)(PASS before const char *path, PASS after); \
+	HRESULT WINAPI D3DX(name##FromFileW)(PASS before const WCHAR *path, PASS after); \
+	HRESULT WINAPI D3DX(name##FromResourceA)(PASS before HMODULE module, const char *resource, PASS after); \
+	HRESULT WINAPI D3DX(name##FromResourceW)(PASS before HMODULE module, const WCHAR *resource, PASS after);
+#define PASS(...) __VA_ARGS__
+FROM_PLACES(GetImageInfo, (), (thread_pump *pump, image_info *info, HRESULT *result))
+FROM_PLACES(CreateTexture, (device_type *device,), (image_load_info *load, thread_pump *pump, resource_type **texture, HRESULT *result))
+FROM_PLACES(CreateShaderResourceView, (device_type *device,), (image_load_info *load, thread_pump *pump, view_type **view, HRESULT *result))
+HRESULT WINAPI D3DX(SaveTextureToFileA)(CONTEXT_FIRST resource_type *texture, image_kind kind, const char *path);
+HRESULT WINAPI D3DX(SaveTextureToFileW)(CONTEXT_FIRST resource_type *texture, image_kind kind, const WCHAR *path);
+HRESULT WINAPI D3DX(CreateAsyncFileLoaderA)(const char *path, data_loader **out);
+HRESULT WINAPI D3DX(CreateAsyncFileLoaderW)(const WCHAR *path, data_loader **out);
+HRESULT WINAPI D3DX(CreateAsyncResourceLoaderA)(HMODULE module, const char *resource, data_loader **out);
+HRESULT WINAPI D3DX(CreateAsyncResourceLoaderW)(HMODULE module, const WCHAR *resource, data_loader **out);
