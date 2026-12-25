@@ -90,3 +90,49 @@ HRESULT exchange_start(http *self)
 	self->state = STATE_OPEN;
 	return refused(GetLastError());
 }
+
+/* Messages go on meanwhile, those that tell the listeners among them. */
+BOOL exchange_wait(http *self, DWORD timeout)
+{
+	const DWORD started = GetTickCount();
+	if (!self->worker)
+		return TRUE;
+	for (;;) {
+		const DWORD spent = GetTickCount() - started;
+		const DWORD seen = MsgWaitForMultipleObjects(1, &self->arrived, FALSE, timeout == INFINITE ? INFINITE : spent < timeout ? timeout - spent : 0, QS_ALLINPUT);
+		MSG message;
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+			if (message.message == WM_QUIT) {
+				PostQuitMessage((int)message.wParam);
+				return seen == WAIT_OBJECT_0;
+			}
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+		if (seen == WAIT_OBJECT_0)
+			return TRUE;
+		if (seen != WAIT_OBJECT_0 + 1)
+			return FALSE;
+	}
+}
+
+/* Gives up what goes on: closing the request ends the calls the other thread waits in. */
+void exchange_end(http *self)
+{
+	if (self->worker) {
+		if (WaitForSingleObject(self->arrived, 0) != WAIT_OBJECT_0 && self->request) {
+			self->aborted = TRUE;
+			WinHttpCloseHandle(self->request);
+			self->request = NULL;
+		}
+		while (MsgWaitForMultipleObjects(1, &self->worker, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
+			MSG message;
+			PeekMessageW(&message, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+		}
+		CloseHandle(self->worker);
+		self->worker = NULL;
+	}
+	if (self->arrived)
+		CloseHandle(self->arrived);
+	self->arrived = NULL;
+}
