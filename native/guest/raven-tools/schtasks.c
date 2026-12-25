@@ -307,3 +307,100 @@ static void next_run(IRegisteredTask *task, WCHAR *out)
 		GetTimeFormatW(LOCALE_USER_DEFAULT, 0, &time, NULL, out + length(out), 40);
 	}
 }
+
+static void put_task(struct Text *text, IRegisteredTask *task, const WCHAR *format, BOOL bare)
+{
+	WCHAR next[100];
+	BSTR path = NULL, name = NULL;
+	IRegisteredTask_get_Path(task, &path);
+	IRegisteredTask_get_Name(task, &name);
+	next_run(task, next);
+	if (equal(format, L"XML")) {
+		BSTR whole = NULL;
+		IRegisteredTask_get_Xml(task, &whole);
+		text_put(text, whole);
+		text_put(text, L"\r\n");
+	} else if (equal(format, L"LIST")) {
+		text_put(text, L"\r\nTaskName:      ");
+		text_put(text, path);
+		text_put(text, L"\r\nNext Run Time: ");
+		text_put(text, next);
+		text_put(text, L"\r\nStatus:        ");
+		text_put(text, state_of(task));
+		text_put(text, L"\r\n");
+	} else if (equal(format, L"CSV")) {
+		text_char(text, L'"');
+		text_put(text, path);
+		text_put(text, L"\",\"");
+		text_put(text, next);
+		text_put(text, L"\",\"");
+		text_put(text, state_of(task));
+		text_put(text, L"\"\r\n");
+	} else {
+		put_field(text, name, 40, TRUE);
+		text_char(text, L' ');
+		put_field(text, next, 22, TRUE);
+		text_char(text, L' ');
+		text_put(text, state_of(task));
+		text_put(text, L"\r\n");
+	}
+	(void)bare;
+}
+
+static void put_folder(struct Text *text, ITaskFolder *folder, const WCHAR *format, BOOL bare)
+{
+	static const WCHAR rule[] = L"======================================== ====================== ===============\r\n";
+	IRegisteredTaskCollection *tasks = NULL;
+	ITaskFolderCollection *folders = NULL;
+	LONG count = 0;
+	BSTR path = NULL;
+	if (SUCCEEDED(ITaskFolder_GetTasks(folder, TASK_ENUM_HIDDEN, &tasks)))
+		IRegisteredTaskCollection_get_Count(tasks, &count);
+	ITaskFolder_get_Path(folder, &path);
+	if (count && !bare && equal(format, L"TABLE")) {
+		text_put(text, L"\r\nFolder: ");
+		text_put(text, path);
+		text_put(text, L"\r\nTaskName                                 Next Run Time          Status\r\n");
+		text_put(text, rule);
+	}
+	for (LONG index = 1; index <= count; ++index) {
+		IRegisteredTask *task;
+		VARIANT at = nothing();
+		at.vt = VT_I4;
+		at.lVal = index;
+		if (SUCCEEDED(IRegisteredTaskCollection_get_Item(tasks, at, &task)))
+			put_task(text, task, format, bare);
+	}
+	count = 0;
+	if (SUCCEEDED(ITaskFolder_GetFolders(folder, 0, &folders)))
+		ITaskFolderCollection_get_Count(folders, &count);
+	for (LONG index = 1; index <= count; ++index) {
+		ITaskFolder *inner;
+		VARIANT at = nothing();
+		at.vt = VT_I4;
+		at.lVal = index;
+		if (SUCCEEDED(ITaskFolderCollection_get_Item(folders, at, &inner)))
+			put_folder(text, inner, format, bare);
+	}
+}
+
+static void query(const struct Arguments *arguments)
+{
+	const WCHAR *const name = option(arguments, L"/TN"), *const given = option(arguments, L"/FO");
+	const WCHAR *const format = option(arguments, L"/XML") ? L"XML" : given && *given ? given : L"TABLE";
+	const BOOL bare = option(arguments, L"/NH") != NULL;
+	struct Text text = {0};
+	if (equal(format, L"CSV") && !bare)
+		text_put(&text, L"\"TaskName\",\"Next Run Time\",\"Status\"\r\n");
+	if (name && *name) {
+		put_task(&text, task_of(name), format, bare);
+	} else {
+		ITaskFolder *root;
+		check(ITaskService_GetFolder(scheduler, SysAllocString(L"\\"), &root));
+		put_folder(&text, root, format, bare);
+	}
+	say_text(&text);
+	ExitProcess(0);
+}
+
+/* ---- the rest ---- */
