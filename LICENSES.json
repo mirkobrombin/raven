@@ -1267,6 +1267,7 @@
         "native/guest/raven-msado15/resources.rc",
         "native/guest/raven-msado15/run.c",
         "native/guest/raven-msado15/table.c",
+        "native/guest/raven-msado15/update.c",
         "native/guest/raven-msdasql/accessor.c",
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
