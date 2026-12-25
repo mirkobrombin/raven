@@ -489,3 +489,30 @@ static BOOL own_texts(x_file *file, const x_template *of, BYTE **at)
 	HeapFree(GetProcessHeap(), 0, counts);
 	return fine;
 }
+
+x_result x_make(x_file *file, const x_template *of, const char *name, const GUID *id, const void *data, size_t size, x_object **out)
+{
+	x_object *const own = x_alloc(file, sizeof *own);
+	if (!own)
+		return X_NO_MEMORY;
+	if ((size && !data) || x_template_size(of, data, size) != size)
+		return X_BAD_VALUE;
+	own->of = of;
+	own->size = size;
+	own->data = x_alloc(file, size + 1);
+	char *const copy = name ? x_copy_text(file, name, strlen(name)) : NULL;
+	if (!own->data || (name && !copy))
+		return X_NO_MEMORY;
+	own->name = copy;
+	if (id) {
+		own->id = *id;
+		own->has_id = TRUE;
+	}
+	if (size)
+		memcpy(own->data, data, size);
+	BYTE *at = own->data;
+	if (!own_texts(file, of, &at))
+		return X_NO_MEMORY;
+	*out = own;
+	return X_FINE;
+}
