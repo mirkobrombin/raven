@@ -683,3 +683,88 @@ static HRESULT WINAPI stream_info(IAVIStream *face, AVISTREAMINFOW *info, LONG s
 	CopyMemory(info, &STREAM_OF(face)->info, at_most(size, sizeof *info));
 	return size < (LONG)sizeof *info ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
 }
+
+/* The chunk that holds a sample, counted from the start of the stream's own data. */
+static UINT chunk_of(const stream *self, LONG sample)
+{
+	UINT low = 0, high = self->count;
+	while (high - low > 1) {
+		const UINT middle = (low + high) / 2;
+		if (self->entries[middle].first <= sample)
+			low = middle;
+		else
+			high = middle;
+	}
+	return low;
+}
+
+static LONG samples_of(const stream *self, UINT index)
+{
+	return (index + 1 < self->count ? self->entries[index + 1].first : self->samples) - self->entries[index].first;
+}
+
+static LONG answer_find(const stream *self, UINT index, LONG sample, LONG flags)
+{
+	switch (flags & FIND_RET) {
+	case FIND_LENGTH:
+		return samples_of(self, index);
+	case FIND_OFFSET:
+		return (LONG)self->entries[index].offset;
+	case FIND_SIZE:
+		return self->entries[index].size;
+	case FIND_INDEX:
+		return index;
+	}
+	return sample + self->info.dwStart;
+}
+
+static LONG WINAPI stream_find(IAVIStream *face, LONG position, LONG flags)
+{
+	const stream *const self = STREAM_OF(face);
+	const BOOL forward = (flags & FIND_NEXT) != 0, key = (flags & FIND_KEY) != 0;
+	LONG sample = position - (LONG)self->info.dwStart;
+	UINT index;
+	if (flags & FIND_FROM_START)
+		sample = 0;
+	if (!self->count)
+		return -1;
+	if (flags & FIND_FORMAT)
+		return forward && sample > 0 ? -1 : answer_find(self, 0, 0, flags);
+	if (sample >= self->samples) {
+		if (forward || (flags & FIND_FROM_START))
+			return -1;
+		sample = self->samples - 1;
+	}
+	if (sample < 0) {
+		if (!forward)
+			return -1;
+		sample = 0;
+	}
+	/* Samples of one size are all alike. */
+	index = chunk_of(self, sample);
+	if (self->info.dwSampleSize)
+		return answer_find(self, index, sample, flags);
+	for (;;) {
+		if (key ? (self->entries[index].flags & AVIIF_KEYFRAME) != 0 : self->entries[index].size != 0)
+			return answer_find(self, index, self->entries[index].first, flags);
+		if (forward || (flags & FIND_FROM_START)) {
+			if (++index == self->count)
+				return -1;
+		} else if (!index--)
+			return -1;
+	}
+}
+
+static HRESULT WINAPI stream_read_format(IAVIStream *face, LONG position, void *format, LONG *size)
+{
+	const stream *const self = STREAM_OF(face);
+	LONG room;
+	if (!size)
+		return AVIERR_BADPARAM;
+	room = *size;
+	*size = self->format_size;
+	if (!format)
+		return AVIERR_OK;
+	CopyMemory(format, self->format, at_most(room, self->format_size));
+	return room < self->format_size ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
+}
