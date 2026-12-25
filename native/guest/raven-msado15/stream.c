@@ -443,3 +443,80 @@ static HRESULT WINAPI stream_SetEOS(_ADOStream *face)
 }
 
 static _StreamVtbl stream_methods;
+
+static HRESULT WINAPI stream_CopyTo(_ADOStream *face, _ADOStream *target, ADO_LONGPTR count)
+{
+	stream *const self = (stream *)face;
+	stream *into;
+	ULONG end = self->position;
+	HRESULT status = need_open(self);
+	BSTR text;
+	if (FAILED(status))
+		return status;
+	if (!target || (void *)((object *)target)->face.lpVtbl != (void *)&stream_methods || count < -1)
+		return fail(adErrInvalidArgument);
+	into = (stream *)target;
+	if (FAILED(status = need_open(into)))
+		return status;
+	if (self->type == adTypeBinary) {
+		end = count < 0 || count > (ADO_LONGPTR)(self->size - self->position) ? self->size : self->position + (ULONG)count;
+		status = put_bytes(into, self->data + self->position, end - self->position);
+	} else {
+		if (into->type != adTypeText)
+			return fail(adErrIllegalOperation);
+		skip_mark(self);
+		for (end = self->position; end < self->size && count; count -= count > 0)
+			end += width_at(self, end);
+		if (FAILED(status = text_between(self, self->position, end, &text)))
+			return status;
+		status = put_text(into, text, SysStringLen(text));
+		SysFreeString(text);
+	}
+	self->position = end;
+	return status;
+}
+
+static HRESULT WINAPI stream_Flush(_ADOStream *face) { return need_open((stream *)face); }
+
+static HRESULT WINAPI stream_SaveToFile(_ADOStream *face, BSTR path, SaveOptionsEnum options)
+{
+	stream *const self = (stream *)face;
+	ULONG written = 0;
+	IStream *file;
+	HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	if (!path || !*path)
+		return fail(adErrInvalidArgument);
+	if (!(options & adSaveCreateOverWrite) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+		return fail(adErrWriteFile);
+	if (FAILED(status = open_file(path, TRUE, TRUE, &file)))
+		return status;
+	status = self->size ? IStream_Write(file, self->data, self->size, &written) : S_OK;
+	IStream_Release(file);
+	if (FAILED(status) || written != self->size)
+		return fail(adErrWriteFile);
+	self->position = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_LoadFromFile(_ADOStream *face, BSTR path)
+{
+	stream *const self = (stream *)face;
+	HRESULT status = need_open(self);
+	BYTE piece[4096];
+	IStream *file;
+	ULONG got;
+	if (FAILED(status))
+		return status;
+	if (!path || !*path)
+		return fail(adErrInvalidArgument);
+	if (FAILED(status = open_file(path, FALSE, FALSE, &file)))
+		return status;
+	empty(self);
+	while (SUCCEEDED(status) && SUCCEEDED(status = IStream_Read(file, piece, sizeof piece, &got)) && got)
+		status = put_bytes(self, piece, got);
+	IStream_Release(file);
+	self->position = 0;
+	return FAILED(status) && status != E_OUTOFMEMORY ? fail(adErrReadFile) : status;
+}
