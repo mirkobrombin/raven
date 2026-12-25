@@ -75,3 +75,100 @@ private:
 	S state_;
 };
 typedef fpos<mbstate_t> streampos;
+
+class EXPORT ios_base {
+public:
+	enum _Fmtflags { skipws = 1, unitbuf = 2, uppercase = 4, showbase = 8, showpoint = 0x10, showpos = 0x20, left = 0x40, right = 0x80, internal = 0x100,
+		dec = 0x200, oct = 0x400, hex = 0x800, scientific = 0x1000, fixed = 0x2000, boolalpha = 0x4000, adjustfield = 0x1c0, basefield = 0xe00,
+		floatfield = 0x3000, _Fmtmask = 0x7fff, _Fmtzero = 0 };
+	enum _Iostate { goodbit, eofbit, failbit, badbit = 4, _Statmask = 7 };
+	enum _Openmode { in = 1, out = 2, ate = 4, app = 8, trunc = 16, binary = 32 };
+	enum seekdir { beg, cur, end };
+	enum event { erase_event, imbue_event, copyfmt_event };
+	typedef void(__cdecl *event_callback)(event, ios_base &, int);
+
+	class failure : public runtime_error {
+	public:
+		explicit failure(const string &text) : runtime_error(text) {}
+		virtual ~failure() {}
+
+	protected:
+		virtual void _Doraise() const;
+	};
+
+	class EXPORT Init {
+	public:
+		Init();
+		~Init();
+
+	private:
+		static int _Init_cnt;
+	};
+
+	ios_base(const ios_base &other) : stdstr_(0) { *this = other; }
+	ios_base &operator=(const ios_base &other);
+	virtual ~ios_base();
+	operator void *() const { return fail() ? nullptr : const_cast<ios_base *>(this); }
+	bool operator!() const { return fail(); }
+	void clear(int state, bool again = false);
+	void clear(short state) { clear(int(state), false); }
+	int rdstate() const { return state_; }
+	void setstate(int state, bool again = false)
+	{
+		if (state)
+			clear(state_ | state, again);
+	}
+	void setstate(short state) { setstate(int(state), false); }
+	bool good() const { return !state_; }
+	bool eof() const { return (state_ & eofbit) != 0; }
+	bool fail() const { return (state_ & (badbit | failbit)) != 0; }
+	bool bad() const { return (state_ & badbit) != 0; }
+	int exceptions() const { return except_; }
+	void exceptions(int state)
+	{
+		except_ = state & _Statmask;
+		clear(state_, false);
+	}
+	void exceptions(short state) { exceptions(int(state)); }
+	int flags() const { return format_; }
+	int flags(int format)
+	{
+		const int before = format_;
+		format_ = format & _Fmtmask;
+		return before;
+	}
+	int setf(int format)
+	{
+		const int before = format_;
+		format_ |= format & _Fmtmask;
+		return before;
+	}
+	int setf(int format, int mask)
+	{
+		const int before = format_;
+		format_ = (format_ & ~mask) | (format & mask & _Fmtmask);
+		return before;
+	}
+	void unsetf(int mask) { format_ &= ~mask; }
+	streamsize precision() const { return precision_; }
+	streamsize precision(int precision)
+	{
+		const int before = precision_;
+		precision_ = precision;
+		return before;
+	}
+	streamsize width() const { return width_; }
+	streamsize width(streamsize width)
+	{
+		const streamsize before = width_;
+		width_ = width;
+		return before;
+	}
+	locale getloc() const { return locale_; }
+	locale imbue(const locale &next);
+	static int __cdecl xalloc();
+	long &iword(int index) { return _Findarr(index).number; }
+	void *&pword(int index) { return _Findarr(index).pointer; }
+	void register_callback(event_callback told, int index);
+	ios_base &copyfmt(const ios_base &other);
+	static bool __cdecl sync_with_stdio(bool with);
