@@ -348,3 +348,79 @@ static HRESULT make_round(to_around *self, IDirect3DTexture9 *texture, BOOL back
 	IDirect3DSurface9_Release(surface);
 	return result;
 }
+
+static HRESULT WINAPI around_end(ID3DXRenderToEnvMap *iface, DWORD filter)
+{
+	to_around *const self = (to_around *)iface;
+	if (self->form == AROUND_NOTHING)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = finish_face(self, filter);
+	if (self->form == AROUND_CUBE) {
+		if (SUCCEEDED(result) && IDirect3DCubeTexture9_GetLevelCount(self->cube) > 1)
+			result = D3DXFilterTexture((IDirect3DBaseTexture9 *)self->cube, NULL, 0, filter);
+		around_forget(self);
+		return result;
+	}
+	const UINT size = self->desc.Size;
+	D3DXVECTOR4 *const room = ALLOC((size_t)size * size * 6 * sizeof *room), *faces[6];
+	if (!room)
+		result = E_OUTOFMEMORY;
+	for (UINT face = 0; SUCCEEDED(result) && face < 6; ++face) {
+		opened from;
+		faces[face] = room + (size_t)face * size * size;
+		result = open_level((IDirect3DBaseTexture9 *)self->cube, face, 0, FALSE, &from);
+		if (FAILED(result))
+			break;
+		for (UINT y = 0; y < size; ++y)
+			read_pixels(&from.view, y, 0, faces[face] + (size_t)y * size);
+		close_opened(&from);
+	}
+	for (int index = 0; SUCCEEDED(result) && index < 2; ++index)
+		if (self->flat[index]) {
+			result = make_round(self, self->flat[index], index, faces);
+			if (SUCCEEDED(result) && IDirect3DTexture9_GetLevelCount(self->flat[index]) > 1)
+				result = D3DXFilterTexture((IDirect3DBaseTexture9 *)self->flat[index], NULL, 0, filter);
+		}
+	FREE(room);
+	around_forget(self);
+	return result;
+}
+
+static HRESULT WINAPI around_lost(ID3DXRenderToEnvMap *iface)
+{
+	return ID3DXRenderToSurface_OnLostDevice(((to_around *)iface)->renderer);
+}
+
+static HRESULT WINAPI around_reset(ID3DXRenderToEnvMap *iface)
+{
+	(void)iface;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXCreateRenderToEnvMap(IDirect3DDevice9 *device, UINT size, UINT levels, D3DFORMAT format, BOOL depth, D3DFORMAT depth_format,
+	ID3DXRenderToEnvMap **out)
+{
+	static ID3DXRenderToEnvMapVtbl methods = {around_query, around_add, around_release, around_get_device, around_get_desc, around_begin_cube,
+		around_begin_sphere, around_begin_halves, around_begin_parabolas, around_face, around_end, around_lost, around_reset};
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = D3DXCheckTextureRequirements(device, &size, &size, &levels, D3DUSAGE_RENDERTARGET, &format, D3DPOOL_DEFAULT);
+	if (FAILED(result))
+		return result;
+	to_around *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	const D3DXRTE_DESC desc = {size, levels, format, depth, depth ? depth_format : D3DFMT_UNKNOWN};
+	result = D3DXCreateRenderToSurface(device, size, size, format, depth, depth_format, &self->renderer);
+	if (FAILED(result)) {
+		FREE(self);
+		return result;
+	}
+	self->ID3DXRenderToEnvMap_iface.lpVtbl = &methods;
+	self->references = 1;
+	self->device = device;
+	self->desc = desc;
+	IDirect3DDevice9_AddRef(device);
+	*out = &self->ID3DXRenderToEnvMap_iface;
+	return D3D_OK;
+}
