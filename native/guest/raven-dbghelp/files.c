@@ -78,3 +78,98 @@ BOOL find_pdb(const session *of, const module *one, WCHAR *found)
 			return TRUE;
 	return FALSE;
 }
+
+/* Looks through a folder and the ones in it. */
+static BOOL search_tree(const WCHAR *root, const WCHAR *name, WCHAR *out, tree_callback callback, void *context, int depth)
+{
+	WIN32_FIND_DATAW entry;
+	WCHAR path[MAX_PATH];
+	BOOL found = FALSE;
+	if (joined(path, root, name)) {
+		const HANDLE files = FindFirstFileW(path, &entry);
+		if (files != INVALID_HANDLE_VALUE) {
+			do {
+				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !joined(path, root, entry.cFileName))
+					continue;
+				if (out)
+					copy_wide(out, MAX_PATH, path);
+				found = !callback || callback(path, context);
+			} while (!found && FindNextFileW(files, &entry));
+			FindClose(files);
+		}
+	}
+	if (found || depth > 64 || !joined(path, root, L"*"))
+		return found;
+	const HANDLE folders = FindFirstFileW(path, &entry);
+	if (folders == INVALID_HANDLE_VALUE)
+		return FALSE;
+	do
+		if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && lstrcmpW(entry.cFileName, L".") &&
+			lstrcmpW(entry.cFileName, L"..") && joined(path, root, entry.cFileName))
+			found = search_tree(path, name, out, callback, context, depth + 1);
+	while (!found && FindNextFileW(folders, &entry));
+	FindClose(folders);
+	return found;
+}
+
+API(BOOL) SearchTreeForFileW(PWSTR root, PWSTR name, PWSTR out) { return search_tree(root, name, out, NULL, NULL, 0); }
+
+API(BOOL) SearchTreeForFile(PSTR root, PSTR name, PSTR out)
+{
+	WCHAR wide_root[MAX_PATH], wide_name[MAX_PATH], found[MAX_PATH];
+	to_wide(wide_root, MAX_PATH, root);
+	to_wide(wide_name, MAX_PATH, name);
+	if (!search_tree(wide_root, wide_name, found, NULL, NULL, 0))
+		return FALSE;
+	to_ansi(out, MAX_PATH, found);
+	return TRUE;
+}
+
+API(BOOL) EnumDirTreeW(HANDLE process, PCWSTR root, PCWSTR name, PWSTR out, tree_callback callback, PVOID context)
+{
+	return search_tree(root, name, out, callback, context, 0);
+}
+
+typedef struct narrow_visit {
+	PENUMDIRTREE_CALLBACK callback;
+	void *context;
+} narrow_visit;
+
+static BOOL CALLBACK visit_narrow(PCWSTR path, PVOID context)
+{
+	const narrow_visit *by = context;
+	char narrow[MAX_PATH];
+	to_ansi(narrow, MAX_PATH, path);
+	return by->callback(narrow, by->context);
+}
+
+API(BOOL) EnumDirTree(HANDLE process, PSTR root, PSTR name, PSTR out, PENUMDIRTREE_CALLBACK callback, PVOID context)
+{
+	WCHAR wide_root[MAX_PATH], wide_name[MAX_PATH], found[MAX_PATH];
+	narrow_visit by = {callback, context};
+	to_wide(wide_root, MAX_PATH, root);
+	to_wide(wide_name, MAX_PATH, name);
+	if (!search_tree(wide_root, wide_name, found, callback ? visit_narrow : NULL, &by, 0))
+		return FALSE;
+	if (out)
+		to_ansi(out, MAX_PATH, found);
+	return TRUE;
+}
+
+/* Makes the folders of a path; what follows the last separator is a file's name. */
+API(BOOL) MakeSureDirectoryPathExists(PCSTR path)
+{
+	char part[MAX_PATH];
+	if (length_of(path) >= MAX_PATH)
+		return set_error(ERROR_FILENAME_EXCED_RANGE);
+	for (size_t i = 0; path[i]; ++i) {
+		part[i] = path[i];
+		part[i + 1] = 0;
+		if ((path[i] != '\\' && path[i] != '/') || !i || path[i - 1] == ':' || path[i - 1] == '\\' || path[i - 1] == '/')
+			continue;
+		const DWORD attributes = GetFileAttributesA(part);
+		if (attributes == INVALID_FILE_ATTRIBUTES ? !CreateDirectoryA(part, NULL) && GetLastError() != ERROR_ALREADY_EXISTS : !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+			return FALSE;
+	}
+	return TRUE;
+}
