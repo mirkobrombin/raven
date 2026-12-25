@@ -1312,6 +1312,7 @@
         "native/guest/raven-msctf/keys.c",
         "native/guest/raven-msctf/main.c",
         "native/guest/raven-msctf/manager.c",
+        "native/guest/raven-msctf/manager.h",
         "native/guest/raven-msdasql/accessor.c",
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
