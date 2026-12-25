@@ -190,3 +190,100 @@ static DBSTATUS status_of(HRESULT status)
 {
 	return status == DISP_E_OVERFLOW ? DBSTATUS_E_DATAOVERFLOW : DBSTATUS_E_CANTCONVERTVALUE;
 }
+
+/* The value as a BSTR of the caller's. */
+static DBSTATUS as_text(const taken *value, BSTR *out)
+{
+	static const WCHAR digits[] = L"0123456789ABCDEF";
+	WCHAR text[64];
+	DBLENGTH index;
+	*out = NULL;
+	switch (value->kind) {
+	case AS_MOMENT:
+		moment_to_text(&value->moment, value->has_date, value->has_time, text);
+		break;
+	case AS_NUMERIC:
+		numeric_to_text(&value->numeric, text);
+		break;
+	case AS_GUID:
+		StringFromGUID2(&value->guid, text, ARRAYSIZE(text));
+		break;
+	case AS_BYTES:
+		if (!(*out = SysAllocStringLen(NULL, (UINT)value->length * 2)))
+			return DBSTATUS_E_CANTCREATE;
+		for (index = 0; index < value->length; ++index) {
+			(*out)[2 * index] = digits[value->bytes[index] >> 4];
+			(*out)[2 * index + 1] = digits[value->bytes[index] & 15];
+		}
+		return DBSTATUS_S_OK;
+	case AS_VARIANT: {
+		VARIANT made;
+		HRESULT status;
+		VariantInit(&made);
+		status = VariantChangeTypeEx(&made, (VARIANT *)&value->variant, NEUTRAL, VARIANT_NOUSEROVERRIDE, VT_BSTR);
+		if (FAILED(status))
+			return status_of(status);
+		*out = V_BSTR(&made);
+		return DBSTATUS_S_OK;
+	}
+	}
+	*out = SysAllocString(text);
+	return *out ? DBSTATUS_S_OK : DBSTATUS_E_CANTCREATE;
+}
+
+/* The value as a VARIANT of the type its shape has in Automation. */
+static DBSTATUS as_variant(const taken *value, VARIANT *out)
+{
+	WCHAR text[64];
+	VariantInit(out);
+	switch (value->kind) {
+	case AS_VARIANT:
+		return SUCCEEDED(VariantCopy(out, (VARIANT *)&value->variant)) ? DBSTATUS_S_OK : DBSTATUS_E_CANTCREATE;
+	case AS_MOMENT:
+		V_VT(out) = VT_DATE;
+		return moment_to_date(&value->moment, &V_DATE(out)) ? DBSTATUS_S_OK : DBSTATUS_E_DATAOVERFLOW;
+	case AS_NUMERIC: {
+		HRESULT status;
+		numeric_to_text(&value->numeric, text);
+		status = VarDecFromStr(text, NEUTRAL, LOCALE_NOUSEROVERRIDE, &V_DECIMAL(out));
+		if (FAILED(status))
+			return status_of(status);
+		V_VT(out) = VT_DECIMAL;
+		return DBSTATUS_S_OK;
+	}
+	case AS_GUID:
+		StringFromGUID2(&value->guid, text, ARRAYSIZE(text));
+		V_VT(out) = VT_BSTR;
+		return (V_BSTR(out) = SysAllocString(text)) ? DBSTATUS_S_OK : DBSTATUS_E_CANTCREATE;
+	case AS_BYTES:
+		if (!(V_ARRAY(out) = SafeArrayCreateVector(VT_UI1, 0, (ULONG)value->length)))
+			return DBSTATUS_E_CANTCREATE;
+		V_VT(out) = VT_ARRAY | VT_UI1;
+		CopyMemory(V_ARRAY(out)->pvData, value->bytes, (size_t)value->length);
+		return DBSTATUS_S_OK;
+	}
+	return DBSTATUS_E_CANTCONVERTVALUE;
+}
+
+static BOOL as_moment(const taken *value, DBTIMESTAMP *out)
+{
+	VARIANT made;
+	if (value->kind == AS_MOMENT) {
+		*out = value->moment;
+		return TRUE;
+	}
+	if (value->kind != AS_VARIANT)
+		return FALSE;
+	if (V_VT(&value->variant) == VT_BSTR)
+		return text_to_moment(V_BSTR(&value->variant) ? V_BSTR(&value->variant) : L"", out);
+	VariantInit(&made);
+	return SUCCEEDED(VariantChangeTypeEx(&made, (VARIANT *)&value->variant, NEUTRAL, 0, VT_DATE)) && date_to_moment(V_DATE(&made), out);
+}
+
+/* where a value of varying length goes */
+
+typedef struct {
+	void *place;
+	DBLENGTH room, *length;
+	BOOL by_reference;
+} target;
