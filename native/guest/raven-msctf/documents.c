@@ -95,3 +95,98 @@ static HRESULT WINAPI document_push(ITfDocumentMgr *iface, ITfContext *given)
 	}
 	return S_OK;
 }
+
+static HRESULT WINAPI document_pop(ITfDocumentMgr *iface, DWORD flags)
+{
+	document *const self = self_of(iface);
+	if (flags & ~TF_POPF_ALL)
+		return E_INVALIDARG;
+	/* The first context leaves only with all of them. */
+	if (self->count < (flags & TF_POPF_ALL ? 1u : 2u))
+		return E_FAIL;
+	do
+		pop(self);
+	while ((flags & TF_POPF_ALL) && self->count);
+	return S_OK;
+}
+
+static HRESULT give(document *self, ULONG index, ITfContext **out)
+{
+	TfEditCookie cookie;
+	ITfContext *made;
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!self->count && !self->empty && SUCCEEDED(create_context(self, 0, NULL, &made, &cookie))) {
+		if (SUCCEEDED(context_open(context_of(made), self)))
+			self->empty = context_of(made);
+		else
+			CALL(made, Release);
+	}
+	context *const found = self->count ? self->stack[index] : self->empty;
+	if (!found)
+		return E_OUTOFMEMORY;
+	*out = &found->ITfContext_iface;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI document_get_top(ITfDocumentMgr *iface, ITfContext **out)
+{
+	document *const self = self_of(iface);
+	return give(self, self->count ? self->count - 1 : 0, out);
+}
+
+static HRESULT WINAPI document_get_base(ITfDocumentMgr *iface, ITfContext **out) { return give(self_of(iface), 0, out); }
+
+static HRESULT WINAPI document_contexts(ITfDocumentMgr *iface, IEnumTfContexts **out)
+{
+	const document *const self = self_of(iface);
+	ITfContext *all[DEEPEST];
+	for (ULONG index = 0; index < self->count; ++index)
+		all[index] = &self->stack[index]->ITfContext_iface;
+	return create_list(LIST_CONTEXTS, all, self->count, (void **)out);
+}
+
+static ITfDocumentMgrVtbl document_methods = {document_ITfDocumentMgr_iface_query, document_ITfDocumentMgr_iface_add,
+	document_ITfDocumentMgr_iface_release, document_context, document_push, document_pop, document_get_top, document_get_base, document_contexts};
+
+document *document_of(ITfDocumentMgr *iface) { return iface && iface->lpVtbl == &document_methods ? self_of(iface) : NULL; }
+
+static HRESULT WINAPI source_listen(ITfSource *iface, REFIID iid, IUnknown *sink, DWORD *cookie)
+{
+	static const IID *const known[] = {&IID_ITfTransitoryExtensionSink};
+	return add_listener(&OWNER(document, ITfSource_iface, iface)->sinks, known, COUNT(known), iid, sink, cookie);
+}
+
+static HRESULT WINAPI source_deafen(ITfSource *iface, DWORD cookie) { return drop_listener(&OWNER(document, ITfSource_iface, iface)->sinks, cookie); }
+
+static HRESULT WINAPI values_get(ITfCompartmentMgr *iface, REFGUID name, ITfCompartment **out)
+{
+	return compartments_get(&OWNER(document, ITfCompartmentMgr_iface, iface)->values, (IUnknown *)iface, name, out);
+}
+
+static HRESULT WINAPI values_clear(ITfCompartmentMgr *iface, TfClientId client, REFGUID name)
+{
+	return compartments_clear(&OWNER(document, ITfCompartmentMgr_iface, iface)->values, client, name);
+}
+
+static HRESULT WINAPI values_list(ITfCompartmentMgr *iface, IEnumGUID **out)
+{
+	return compartments_list(&OWNER(document, ITfCompartmentMgr_iface, iface)->values, out);
+}
+
+HRESULT create_document(manager *own, ITfDocumentMgr **out)
+{
+	static ITfSourceVtbl source_methods = {document_ITfSource_iface_query, document_ITfSource_iface_add, document_ITfSource_iface_release, source_listen,
+		source_deafen};
+	static ITfCompartmentMgrVtbl values_methods = {document_ITfCompartmentMgr_iface_query, document_ITfCompartmentMgr_iface_add,
+		document_ITfCompartmentMgr_iface_release, values_get, values_clear, values_list};
+	document *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	*self = (document){{&document_methods}, 1, {&source_methods}, {&values_methods}, own};
+	InterlockedIncrement(&objects);
+	*out = &self->ITfDocumentMgr_iface;
+	return S_OK;
+}
