@@ -150,3 +150,98 @@ private:
 		}
 		return false;
 	}
+
+	// [a0.x + 3], [aL], [3]: adds the numbers and answers the token of the register, if one stands there.
+	std::optional<uint32_t> index(uint32_t &number)
+	{
+		std::optional<uint32_t> relative;
+		if (!take("["))
+			return relative;
+		do {
+			skip_comments();
+			if (more() && tokens[at].kind == TokenKind::integer) {
+				number += uint32_t(tokens[at++].number);
+				continue;
+			}
+			uint32_t type = 0, own = 0;
+			std::string suffix;
+			if (!read_register(word(), type, own, suffix) || !suffix.empty() || (type != address_register && type != loop_register) || relative)
+				fail("an index is made of a0, aL and numbers");
+			uint32_t swizzle = same_order;
+			if (take(".")) {
+				const std::string part = word();
+				const auto which = component(part[0]);
+				if (part.size() != 1 || !which)
+					fail("an index takes one component");
+				swizzle = *which * 0x55;
+			} else if (type == address_register)
+				swizzle = 0;
+			relative = register_token(type, own) | swizzle << 16;
+		} while (take("+"));
+		need("]");
+		return relative;
+	}
+
+	// Constants past 2047 are registers of three more kinds.
+	static void split_constants(uint32_t &type, uint32_t &number)
+	{
+		if (type != 2 || number < 2048)
+			return;
+		type = 10 + std::min<uint32_t>(number / 2048, 3);
+		number &= 0x7ff;
+	}
+
+	void destination(uint32_t modifiers, std::optional<uint32_t> predicate = {})
+	{
+		uint32_t type = 0, number = 0, mask = 0;
+		std::string suffix;
+		if (!read_register(word(), type, number, suffix) || !suffix.empty()) {
+			--at;
+			fail("'" + tokens[at].text + "' is not a register");
+		}
+		const auto relative = index(number);
+		if (take(".")) {
+			const std::string part = word();
+			for (const char letter : part) {
+				const auto which = component(letter);
+				if (!which || mask >> *which)
+					fail("'" + part + "' is not a write mask");
+				mask |= 1u << *which;
+			}
+		} else
+			mask = full_mask;
+		split_constants(type, number);
+		out.push_back(register_token(type, number) | mask << 16 | modifiers | (relative ? 1u << 13 : 0));
+		if (relative && major >= 2)
+			out.push_back(*relative);
+		if (predicate)
+			out.push_back(*predicate);
+	}
+
+	static std::optional<uint32_t> source_modifier(const std::string &suffix)
+	{
+		static constexpr std::pair<const char *, uint32_t> names[] = {{"", 0}, {"_bias", 2}, {"_bx2", 4}, {"_x2", 7}, {"_dz", 9}, {"_db", 9},
+			{"_dw", 10}, {"_da", 10}, {"_abs", 11}};
+		for (const auto &[name, value] : names)
+			if (suffix == name)
+				return value;
+		return std::nullopt;
+	}
+
+	uint32_t swizzle()
+	{
+		const std::string part = word();
+		uint32_t value = 0, last = 0;
+		if (part.size() > 4)
+			fail("'" + part + "' is not a swizzle");
+		for (uint32_t i = 0; i < 4; ++i) {
+			if (i < part.size()) {
+				const auto which = component(part[i]);
+				if (!which)
+					fail("'" + part + "' is not a swizzle");
+				last = *which;
+			}
+			value |= last << (2 * i);
+		}
+		return value;
+	}
