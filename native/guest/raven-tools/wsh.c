@@ -611,6 +611,46 @@ static HRESULT connect_object(IDispatch *object, const WCHAR *prefix)
 	listeners = self;
 	return S_OK;
 }
+
+/* Stops listening to an object, or to all of them. */
+static void disconnect_object(IDispatch *object)
+{
+	IUnknown *source = NULL;
+	if (object)
+		IDispatch_QueryInterface(object, &IID_IUnknown, (void **)&source);
+	for (listener **at = &listeners; *at;) {
+		listener *self = *at;
+		if (object && self->source != source) {
+			at = &self->next;
+			continue;
+		}
+		*at = self->next;
+		IConnectionPoint *point = self->point;
+		self->point = NULL;
+		IConnectionPoint_Unadvise(point, self->cookie);
+		IConnectionPoint_Release(point);
+		IUnknown_Release(self->source);
+		IDispatch_Release(&self->IDispatch_iface);
+	}
+	if (source)
+		IUnknown_Release(source);
+}
+
+/* Lets time pass while windows and the calls of other threads are served. */
+static void pass_time(DWORD time)
+{
+	ULONGLONG end = GetTickCount64() + time;
+	for (;;) {
+		MSG message;
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+		ULONGLONG now = GetTickCount64();
+		if (now >= end)
+			return;
+		MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(end - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+	}
 }
 
 /* The standard streams, as the scripting runtime's text streams. */
@@ -667,14 +707,18 @@ static HRESULT wscript_invoke(host_object *self, DISPID id, WORD flags, DISPPARA
 	case WS_SLEEP:
 		if (!first || FAILED(VariantChangeType(&converted, first, 0, VT_I4)))
 			return DISP_E_TYPEMISMATCH;
-		Sleep(V_I4(&converted) > 0 ? (DWORD)V_I4(&converted) : 0);
+		pass_time(V_I4(&converted) > 0 ? (DWORD)V_I4(&converted) : 0);
 		return S_OK;
 	case WS_CREATEOBJECT: {
 		if (!first || FAILED(VariantChangeType(&converted, first, 0, VT_BSTR)))
 			return DISP_E_TYPEMISMATCH;
 		IDispatch *object = NULL;
 		HRESULT hr = create_object(V_BSTR(&converted), &object);
-		if (FAILED(hr)) {
+		VARIANT *prefix = argument(params, 1);
+		if (SUCCEEDED(hr) && prefix && V_VT(prefix) == VT_BSTR && SysStringLen(V_BSTR(prefix)) && FAILED(connect_object(object, V_BSTR(prefix)))) {
+			IDispatch_Release(object);
+			hr = exception(info, CONNECT_E_CANNOTCONNECT, L"Could not connect object to event sink.");
+		} else if (FAILED(hr)) {
 			struct Text text = { 0 };
 			text_put(&text, L"Could not locate automation class named \"");
 			text_put(&text, V_BSTR(&converted));
@@ -688,7 +732,18 @@ static HRESULT wscript_invoke(host_object *self, DISPID id, WORD flags, DISPPARA
 		return hr;
 	}
 	case WS_GETOBJECT:
-		return exception(info, MK_E_UNAVAILABLE, L"GetObject is not available in this host.");
+	{
+		VARIANT *program = argument(params, 1), *prefix = argument(params, 2);
+		IDispatch *object = NULL;
+		HRESULT hr = object_for_host(NULL, 0, first && V_VT(first) == VT_BSTR ? V_BSTR(first) : NULL, program && V_VT(program) == VT_BSTR ? V_BSTR(program) : NULL, &object);
+		if (FAILED(hr))
+			return exception(info, hr, L"Could not locate the object of this name.");
+		if (prefix && V_VT(prefix) == VT_BSTR && SysStringLen(V_BSTR(prefix)) && FAILED(connect_object(object, V_BSTR(prefix)))) {
+			IDispatch_Release(object);
+			return exception(info, CONNECT_E_CANNOTCONNECT, L"Could not connect object to event sink.");
+		}
+		return return_object(result, object);
+	}
 	case WS_ARGUMENTS:
 		return return_object(result, new_object(arguments_members, arguments_invoke, 0));
 	case WS_SCRIPTNAME:
@@ -730,8 +785,18 @@ static HRESULT wscript_invoke(host_object *self, DISPID id, WORD flags, DISPPARA
 	case WS_STDOUT:
 	case WS_STDERR:
 		return standard_stream(id == WS_STDIN ? 0 : id == WS_STDOUT ? 1 : 2, result, info);
-	case WS_CONNECTOBJECT:
+	case WS_CONNECTOBJECT: {
+		VARIANT *prefix = argument(params, 1);
+		if (!first || V_VT(first) != VT_DISPATCH || !V_DISPATCH(first) || !prefix || FAILED(VariantChangeType(&converted, prefix, 0, VT_BSTR)))
+			return DISP_E_TYPEMISMATCH;
+		HRESULT hr = connect_object(V_DISPATCH(first), V_BSTR(&converted) ? V_BSTR(&converted) : L"");
+		VariantClear(&converted);
+		return SUCCEEDED(hr) ? S_OK : exception(info, CONNECT_E_CANNOTCONNECT, L"Could not connect object to event sink.");
+	}
 	case WS_DISCONNECTOBJECT:
+		if (!first || V_VT(first) != VT_DISPATCH || !V_DISPATCH(first))
+			return DISP_E_TYPEMISMATCH;
+		disconnect_object(V_DISPATCH(first));
 		return S_OK;
 	}
 	return DISP_E_MEMBERNOTFOUND;
@@ -1008,7 +1073,6 @@ int raven_tool_entry(void)
 	}
 	CoInitialize(NULL);
 	CLSID clsid;
-	IActiveScript *active = NULL;
 	parse_interface *parse = NULL;
 	HRESULT hr = CLSIDFromProgID(engine, &clsid);
 	if (SUCCEEDED(hr))
@@ -1042,6 +1106,7 @@ int raven_tool_entry(void)
 		hr = IActiveScript_SetScriptState(active, SCRIPTSTATE_CONNECTED);
 	if (FAILED(hr) && !script_failed)
 		show(L"CScript Error: Execution of the script failed.", TRUE);
+	disconnect_object(NULL);
 	IActiveScript_Close(active);
 	if (parse)
 		parse_release(parse);
