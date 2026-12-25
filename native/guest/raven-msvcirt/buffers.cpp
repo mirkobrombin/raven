@@ -265,3 +265,92 @@ void streambuf::dbp()
 		static_cast<void *>(this), unbuffered_ ? "un" : "", base_, base_end_, blen(), put_first_, put_, put_end_, get_first_, get_, get_end_);
 	_write(1, text, length < 0 ? sizeof text : length);
 }
+
+/* Files. */
+filebuf::filebuf() : file_(raven_closed), raven_opened_(0) {}
+filebuf::filebuf(int file) : file_(file), raven_opened_(0) {}
+filebuf::filebuf(int file, char *buffer, int length) : file_(file), raven_opened_(0) { filebuf::setbuf(buffer, length); }
+filebuf::filebuf(const filebuf &other) : streambuf(other), file_(other.file_), raven_opened_(0) {}
+
+filebuf &filebuf::operator=(const filebuf &other)
+{
+	streambuf::operator=(other);
+	file_ = other.file_;
+	raven_opened_ = 0;
+	return *this;
+}
+
+/* Only a file opened here is closed here; one that came as a number stays open, with what was written to it in it. */
+filebuf::~filebuf()
+{
+	lock();
+	if (raven_opened_)
+		close();
+	else
+		filebuf::sync();
+	unlock();
+}
+
+int filebuf::fd() const { return file_; }
+int filebuf::is_open() const { return file_ != raven_closed; }
+
+filebuf *filebuf::attach(int file)
+{
+	if (file_ != raven_closed)
+		return nullptr;
+	lock();
+	file_ = file;
+	allocate();
+	unlock();
+	return this;
+}
+
+filebuf *filebuf::open(const char *name, int mode, int sharing)
+{
+	enum { READ, WRITE, READ_WRITE, APPEND = 8, CREATE = 0x100, EMPTY = 0x200, ONLY_NEW = 0x400, ALL_MAY = 0x180 };
+	enum { DENY_BOTH = 0x10, DENY_NONE = 0x40 };
+	if (file_ != raven_closed)
+		return nullptr;
+	int how = mode & ios::binary ? BINARY : TEXT;
+	if (mode & (ios::app | ios::trunc))
+		mode |= ios::out;
+	switch (mode & (ios::in | ios::out)) {
+	case ios::in: how |= READ; break;
+	case ios::out: how |= WRITE; break;
+	case ios::in | ios::out: how |= READ_WRITE; break;
+	default: return nullptr;
+	}
+	if (mode & ios::app)
+		how |= APPEND;
+	if (mode & ios::trunc || (mode & ios::out && !(mode & (ios::in | ios::app | ios::ate | ios::noreplace))))
+		how |= EMPTY;
+	if (!(mode & ios::nocreate))
+		how |= mode & ios::noreplace ? CREATE | ONLY_NEW : CREATE;
+	const int others = sharing & sh_none ? DENY_NONE - ((3 - (sharing >> 9 & 3)) << 4) : DENY_NONE;
+	const int opened = _sopen(name, how, others, sharing & ALL_MAY);
+	if (opened == raven_closed)
+		return nullptr;
+	lock();
+	file_ = opened;
+	raven_opened_ = 1;
+	allocate();
+	if (mode & ios::ate && seekoff(0, ios::end, mode & (ios::in | ios::out)) == EOF) {
+		_close(file_);
+		file_ = raven_closed;
+		raven_opened_ = 0;
+	}
+	unlock();
+	return is_open() ? this : nullptr;
+}
+
+filebuf *filebuf::close()
+{
+	if (file_ == raven_closed)
+		return nullptr;
+	lock();
+	const int written = sync(), closed = _close(file_);
+	if (closed != raven_closed)
+		file_ = raven_closed;
+	unlock();
+	return written == EOF || closed == raven_closed ? nullptr : this;
+}
