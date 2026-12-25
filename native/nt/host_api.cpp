@@ -1213,80 +1213,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		::clock_gettime(CLOCK_BOOTTIME, &now);
 		call.store<uint64_t>(call[0], (uint64_t(now.tv_sec) * 1000000000ULL + uint64_t(now.tv_nsec)) / 100);
 	});
-	// The user's region is United States; the keyboard layout is US English.
-	registry.add("GetUserGeoID", 1, [](ApiCall &call) { call.ret(244); });
-	// The region's two-letter code; the count includes the terminator, and a call without a buffer asks for it.
-	registry.add("GetUserDefaultGeoName", 2, [](ApiCall &call) {
-		constexpr std::u16string_view name = u"US";
-		if (!call[0] || call.i32(1) <= 0) {
-			call.ret(call.i32(1) == 0 ? uint32_t(name.size() + 1) : 0);
-			return;
-		}
-		if (size_t(call.i32(1)) <= name.size()) {
-			call.fail(122, 0);
-			return;
-		}
-		call.put_wide(call[0], name, size_t(call.i32(1)));
-		call.ret(uint32_t(name.size() + 1));
-	});
-	// GetGeoInfoA and W tell the United States' names, in ASCII either way; the count includes the terminator.
-	for (const bool wide : {true, false})
-		registry.add(wide ? "GetGeoInfoW" : "GetGeoInfoA", 5, [wide](ApiCall &call) {
-			if (call.u32(0) != 244) {
-				call.fail(87, 0);
-				return;
-			}
-			std::u16string text;
-			switch (call.u32(1)) {
-			case 4: text = u"US"; break;
-			case 5: text = u"USA"; break;
-			case 8: text = u"United States"; break;
-			case 9: text = u"United States"; break;
-			default:
-				call.fail(87, 0);
-				return;
-			}
-			if (call[2] && call.i32(3) > 0) {
-				if (size_t(call.i32(3)) <= text.size()) {
-					call.fail(122, 0);
-					return;
-				}
-				if (wide)
-					call.put_wide(call[2], text, size_t(call.i32(3)));
-				else
-					call.put_narrow(call[2], std::string(text.begin(), text.end()), size_t(call.i32(3)));
-			}
-			call.ret(text.size() + 1);
-		});
-	// GetGeoInfoEx(location, type, buffer, characters): a region's codes, name and currency; the count includes the terminator, and a
-	// call without a buffer asks for it.
-	registry.add("GetGeoInfoEx", 4, [](ApiCall &call) {
-		const GeoRegion *region = call[0] ? geo_region(call.wide(call[0], 8)) : nullptr;
-		if (!region) {
-			call.fail(87, 0);
-			return;
-		}
-		std::u16string_view text;
-		switch (call.u32(1)) {
-		case 4: case 17: text = region->two; break; // GEO_ISO2, GEO_NAME
-		case 5: text = region->three; break; // GEO_ISO3
-		case 8: text = region->name; break; // GEO_FRIENDLYNAME
-		case 12: text = region->number; break; // GEO_ISO_UN_NUMBER
-		case 15: text = region->currency; break; // GEO_CURRENCYCODE
-		case 16: text = region->symbol; break; // GEO_CURRENCYSYMBOL
-		default:
-			call.fail(1004, 0);
-			return;
-		}
-		if (call[2] && call.i32(3) > 0) {
-			if (size_t(call.i32(3)) <= text.size()) {
-				call.fail(122, 0);
-				return;
-			}
-			call.put_wide(call[2], std::u16string(text), size_t(call.i32(3)));
-		}
-		call.ret(text.size() + 1);
-	});
 	// win32u's NtCreateCompositionInputSink(description, sink): the window manager's input for a composed window, which the Windows App
 	// SDK asks for by name. The description starts with its size; its other fields are not read, as input reaches the window through its
 	// messages here. The sink is a handle of its own that nothing signals, which the program closes.
@@ -1517,7 +1443,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(int64_t(call[0]) == int64_t(call[1]));
 	});
 	registry.add("GetWindowDpiAwarenessContext", 1, [](ApiCall &call) { call.ret(uint64_t(-2)); });
-	registry.add("GetClassWord", 2, [](ApiCall &call) { call.ret(0); });
 	// The root of a path's volume: the drive letter and a separator.
 	registry.add("GetVolumePathNameW", 3, [](ApiCall &call) {
 		if (!call[0] || !call[1]) {
@@ -1559,7 +1484,7 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("WTSGetActiveConsoleSessionId", 0, [](ApiCall &call) { call.ret(native_session_id); });
 	const auto set_dll_directory = [&context](ApiCall &call, bool wide) {
 		std::optional<std::u16string> path;
-		if (call[0]) path = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), context.launch.ansi_code_page);
+		if (call[0]) path = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), system_ansi_page());
 		if (!context.paths.set_dll_directory(std::move(path))) { call.fail(123); return; }
 		call.ret(1);
 	};
@@ -1580,7 +1505,7 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	});
 	registry.add("GetDllDirectoryA", 2, [&context](ApiCall &call) {
 		const auto &folder = context.paths.dll_directory();
-		const std::string text = folder ? to_ansi(*folder, context.launch.ansi_code_page) : std::string();
+		const std::string text = folder ? to_ansi(*folder, system_ansi_page()) : std::string();
 		const size_t capacity = call.u32(0);
 		if (capacity <= text.size()) {
 			call.ret(text.size() + 1);
