@@ -540,3 +540,74 @@ static BOOL is_vertex_shader(D3DXPARAMETER_TYPE type)
 {
 	return type == D3DXPT_VERTEXSHADER;
 }
+
+static BOOL is_pixel_shader(D3DXPARAMETER_TYPE type)
+{
+	return type == D3DXPT_PIXELSHADER;
+}
+
+static HRESULT WINAPI base_set_string(ID3DXBaseEffect *iface, D3DXHANDLE handle, const char *text)
+{
+	effect *const self = SELF(iface);
+	parameter *const own = find_parameter(self, handle);
+	if (!own || !text || own->type != D3DXPT_STRING || own->elements)
+		return D3DERR_INVALIDCALL;
+	void *const to = writable(self, own);
+	if (!to)
+		return E_OUTOFMEMORY;
+	keep_value(own, to, &text);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI base_get_string(ID3DXBaseEffect *iface, D3DXHANDLE handle, const char **out)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own || !out || own->type != D3DXPT_STRING || own->elements)
+		return D3DERR_INVALIDCALL;
+	*out = *(const char *const *)own->data;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI base_set_texture(ID3DXBaseEffect *iface, D3DXHANDLE handle, IDirect3DBaseTexture9 *texture)
+{
+	effect *const self = SELF(iface);
+	parameter *const own = find_parameter(self, handle);
+	if (!own || own->elements || own->class != D3DXPC_OBJECT || !is_texture(own->type))
+		return D3DERR_INVALIDCALL;
+	void *const to = writable(self, own);
+	if (!to)
+		return E_OUTOFMEMORY;
+	keep_value(own, to, &texture);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI base_get_texture(ID3DXBaseEffect *iface, D3DXHANDLE handle, IDirect3DBaseTexture9 **out)
+{
+	return get_object(iface, handle, is_texture, (IUnknown **)out);
+}
+
+static HRESULT WINAPI base_get_pixel_shader(ID3DXBaseEffect *iface, D3DXHANDLE handle, IDirect3DPixelShader9 **out)
+{
+	return get_object(iface, handle, is_pixel_shader, (IUnknown **)out);
+}
+
+static HRESULT WINAPI base_get_vertex_shader(ID3DXBaseEffect *iface, D3DXHANDLE handle, IDirect3DVertexShader9 **out)
+{
+	return get_object(iface, handle, is_vertex_shader, (IUnknown **)out);
+}
+
+/* The range only says which elements a program needs on the device: it always gets them all. */
+static HRESULT WINAPI base_set_range(ID3DXBaseEffect *iface, D3DXHANDLE handle, UINT start, UINT end)
+{
+	const parameter *const own = find_parameter(SELF(iface), handle);
+	return own && own->elements && start < end && end <= own->elements ? D3D_OK : D3DERR_INVALIDCALL;
+}
+
+const ID3DXBaseEffectVtbl base_methods = {base_query, base_add, base_release, base_desc, base_parameter_desc, base_technique_desc, base_pass_desc,
+	base_function_desc, base_parameter, base_parameter_by_name, base_parameter_by_semantic, base_element, base_technique, base_technique_by_name,
+	base_pass, base_pass_by_name, base_function, base_function_by_name, base_annotation, base_annotation_by_name, base_set_value, base_get_value,
+	base_set_bool, base_get_bool, base_set_bools, base_get_bools, base_set_int, base_get_int, base_set_ints, base_get_ints, base_set_float,
+	base_get_float, base_set_floats, base_get_floats, base_set_vector, base_get_vector, base_set_vectors, base_get_vectors, base_set_matrix,
+	base_get_matrix, base_set_matrix_array, base_get_matrix_array, base_set_matrix_pointers, base_get_matrix_pointers, base_set_transposed,
+	base_get_transposed, base_set_transposed_array, base_get_transposed_array, base_set_transposed_pointers, base_get_transposed_pointers,
+	base_set_string, base_get_string, base_set_texture, base_get_texture, base_get_pixel_shader, base_get_vertex_shader, base_set_range};
