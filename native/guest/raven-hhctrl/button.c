@@ -145,3 +145,97 @@ static void show_pages(button *self, help_window *owner)
 	release_memory(pages);
 	release_memory(titles);
 }
+
+static void press(button *self)
+{
+	help_window *const owner = window_of(self);
+	const WCHAR *const command = self->command ? self->command : L"";
+	if (!StrCmpNIW(command, L"Related Topics", 14)) {
+		show_pages(self, owner);
+	} else if (!StrCmpNIW(command, L"ALink", 5) || !StrCmpNIW(command, L"KLink", 5)) {
+		if (owner && owner->book && self->items[0]) {
+			const WCHAR *const words = StrChrW(self->items[0], ';');
+			HH_AKLINK link = {sizeof link};
+			link.pszKeywords = words ? words + 1 : self->items[0];
+			link.pszWindow = owner->type ? owner->type->wide.pszType : NULL;
+			look_up(owner->handle, open_book(owner->book->path), *command == 'A' || *command == 'a' ? L"ALink Name" : NULL, &link);
+		}
+	} else if (!StrCmpNIW(command, L"Close", 5)) {
+		if (owner)
+			PostMessageW(owner->handle, WM_CLOSE, 0, 0);
+	} else if (!StrCmpNIW(command, L"Minimize", 8) || !StrCmpNIW(command, L"Maximize", 8)) {
+		if (owner)
+			ShowWindow(owner->handle, command[1] == 'i' ? SW_MINIMIZE : IsZoomed(owner->handle) ? SW_RESTORE : SW_MAXIMIZE);
+	} else if (!StrCmpNIW(command, L"HH Version", 10)) {
+		MessageBoxW(owner ? owner->handle : NULL, L"HTML Help 4.74", L"HTML Help", MB_OK);
+	} else if (!StrCmpNIW(command, L"Shortcut", 8) || !StrCmpNIW(command, L"WinHelp", 7)) {
+		/* "window class,program,arguments;message,word,value": a window that is there is told, and otherwise the program is started. Books come
+		 * from anywhere, so the user says whether a program starts. */
+		const WCHAR *const item = self->items[0], *const parts = item ? StrChrW(item, ';') : NULL;
+		WCHAR *const first = item ? copy_part(item, parts ? parts - item : lstrlenW(item)) : NULL;
+		WCHAR *program = first ? StrChrW(first, ',') : NULL, *arguments;
+		HWND there;
+		/* Only for the pages of a help window: a page of the web has no such say. */
+		if (!first || !owner) {
+			release_memory(first);
+			return;
+		}
+		if (program)
+			*program++ = 0;
+		arguments = program ? StrChrW(program, ',') : NULL;
+		if (arguments)
+			*arguments++ = 0;
+		there = *first ? FindWindowW(first, NULL) : NULL;
+		if (!there && program && *program) {
+			WCHAR question[600];
+			wnsprintfW(question, ARRAYSIZE(question), L"This help page wants to start a program:\n\n%s %s\n\nStart it?", program, arguments ? arguments : L"");
+			if (MessageBoxW(owner->handle, question, L"HTML Help", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES)
+				ShellExecuteW(owner->handle, L"open", program, arguments, NULL, SW_SHOWNORMAL);
+		} else if (there) {
+			SetForegroundWindow(there);
+		}
+		if (there && parts) {
+			const WCHAR *const word = StrChrW(parts + 1, ','), *const value = word ? StrChrW(word + 1, ',') : NULL;
+			const UINT message = StrToIntW(parts + 1);
+			/* Only commands of a menu are passed on. */
+			if (message == WM_COMMAND || message == WM_SYSCOMMAND)
+				PostMessageW(there, message, word ? StrToIntW(word + 1) : 0, value ? StrToIntW(value + 1) : 0);
+		}
+		release_memory(first);
+	}
+}
+
+/* ---- the button ---- */
+
+static WNDPROC button_before;
+
+static LRESULT CALLBACK holder_proc(HWND handle, UINT message, WPARAM word, LPARAM value)
+{
+	button *const self = (button *)GetWindowLongPtrW(handle, GWLP_USERDATA);
+	if (message == WM_LBUTTONUP && self && GetCapture() == handle) {
+		RECT box;
+		const POINT at = {(short)LOWORD(value), (short)HIWORD(value)};
+		CallWindowProcW(button_before, handle, message, word, value);
+		GetClientRect(handle, &box);
+		if (PtInRect(&box, at)) {
+			InterlockedIncrement(&self->references);
+			press(self);
+			drop(self);
+		}
+		return 0;
+	}
+	if (message == WM_KEYUP && word == VK_SPACE && self)
+		press(self);
+	return CallWindowProcW(button_before, handle, message, word, value);
+}
+
+static HRESULT WINAPI object_SetClientSite(IOleObject *face, IOleClientSite *client)
+{
+	button *const self = OWN(face, object);
+	if (client)
+		IOleClientSite_AddRef(client);
+	if (self->client)
+		IOleClientSite_Release(self->client);
+	self->client = client;
+	return S_OK;
+}
