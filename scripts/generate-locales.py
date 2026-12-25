@@ -228,3 +228,101 @@ def currency_of(data, region):
                 code = name
     return code, money["fractions"].get(code, money["fractions"]["DEFAULT"])["_digits"]
 
+
+def record(data, name):
+    folder = data.folder(name)
+    if not folder:
+        return None
+    parts = re.sub("_tradnl|-valencia", "", name).split("-")
+    language, region = parts[0], parts[-1]
+    script = parts[1] if len(parts) == 3 else None
+    code = {"prs": "fa", "quz": "qu", "nb": "nb"}.get(language, language)
+    alphabet = data.supplemental("codeMappings")["codeMappings"]
+    numbers = data.main("numbers", folder, "numbers")["numbers"]
+    path = f"cldr-localenames-full/main/{folder}/localeDisplayNames.json"
+    calendars = data.main("localenames", folder, "localeDisplayNames")["localeDisplayNames"].get("types", {}).get("calendar", {}) if path in data.files else {}
+    own_calendar = calendars.get("gregorian", "Gregorian Calendar")
+    moneys = data.main("numbers", folder, "currencies")["numbers"]["currencies"]
+    dates = data.main("dates", folder, "ca-gregorian")["dates"]["calendars"]["gregorian"]
+    english = {kind: data.main("localenames", "en", kind)["localeDisplayNames"][kind] for kind in ("languages", "territories", "scripts")}
+    own = {}
+    for kind in english:
+        path = f"cldr-localenames-full/main/{folder}/{kind}.json"
+        own[kind] = data.main("localenames", folder, kind)["localeDisplayNames"][kind] if path in data.files else {}
+    system = "latn" if "symbols-numberSystem-latn" in numbers else numbers["defaultNumberingSystem"]
+    symbols = numbers[f"symbols-numberSystem-{system}"]
+    money, digits = currency_of(data, region)
+    pattern = numbers[f"currencyFormats-numberSystem-{system}"]["standard"]
+    clean = lambda text: MARKS.sub("", text).replace("\uffe5", "\xa5")
+    decimal, thousand = clean(symbols["decimal"]), clean(symbols["group"])
+    formats, available = dates["dateFormats"], dates["dateTimeFormats"]["availableFormats"]
+    times = dates["timeFormats"]
+    short = picture(text_of(formats["short"]))
+    time, short_time = clock(times, "medium"), clock(times, "short")
+    period = dates["dayPeriods"]["format"]["abbreviated"]
+    morning, evening = ((clean(period[key]).replace("\u202f", " ").replace("\xa0", " ")) for key in ("am", "pm"))
+    # A language that counts to twenty-four has these only when it has words of its own for them.
+    if language == "en":
+        morning, evening = "AM", "PM"
+    elif "H" in time and morning.isascii():
+        morning = evening = ""
+    order, negative = money_orders(pattern)
+    percent = MARKS.sub("", numbers[f"percentFormats-numberSystem-{system}"]["standard"]).replace("\xa0", " ").replace("\u202f", " ")
+    percent_order = 1 if re.search(r"0%", percent) else 0 if re.search(r"0 %", percent) else 2 if percent.startswith("%") and " " not in percent else 3
+    week = data.supplemental("weekData")["weekData"]
+    first = week["firstDay"].get(region, week["firstDay"]["001"])
+    whole = week["minDays"].get(region, week["minDays"]["001"])
+    papers = data.supplemental("measurementData")["measurementData"]
+    likely = data.supplemental("likelySubtags")["likelySubtags"]
+    written = script or likely.get(folder, likely.get(code, "x-Latn-x")).split("-")[1]
+    native_system = "latn" if language in ("zh", "ja", "ko") else numbers.get("otherNumberingSystems", {}).get("native", "latn")
+    shapes = data.supplemental("numberingSystems")["numberingSystems"].get(native_system, {}).get("_digits", "0123456789")
+    chinese = {"zh-CN": "Simplified", "zh-SG": "Simplified", "zh-TW": "Traditional", "zh-HK": "Traditional", "zh-MO": "Traditional"}.get(name)
+    language_name = {"prs": "Dari", "ku": "Central Kurdish", "quz": "Quechua", "tzm": "Central Atlas Tamazight"}.get(language) or english["languages"].get(code, code)
+    country = {"MO": "Macao SAR", "HK": "Hong Kong SAR", "MM": "Myanmar", "BA": "Bosnia and Herzegovina", "TR": "Türkiye", "029": "Caribbean",
+               "CS": "Serbia and Montenegro (Former)"}.get(region) or english["territories"].get(region, region)
+    native_language = own["languages"].get({"ku": "ckb"}.get(code, code), language_name)
+    native_country = own["territories"].get(region, country)
+    kind = chinese or (english["scripts"].get(script + "-alt-stand-alone", english["scripts"].get(script)) if script else None)
+    # The Simplified and Traditional of Chinese are what tells its locales apart, as the script does for others.
+    inside = f"{kind}, {country}" if kind else country
+    if name == "ca-ES-valencia":
+        inside = f"{country}, Valencian"
+    native_kind = own["scripts"].get(script + "-alt-stand-alone", own["scripts"].get(script)) if script else None
+    three = next((old for old, new in data.supplemental("aliases")["metadata"]["alias"]["languageAlias"].items()
+                  if len(old) == 3 and new["_replacement"] == code and new.get("_reason") == "overlong"), code)
+    neutral = {"zh-CN": "zh-Hans", "zh-SG": "zh-Hans", "zh-TW": "zh-Hant", "zh-HK": "zh-Hant", "zh-MO": "zh-Hant"}.get(name) or "-".join(parts[:-1])
+    names = lambda group, form, width, keys: [clean(dates[group][form][width][key]) for key in keys]
+    months = [str(number) for number in range(1, 13)]
+    oem, ansi, mac, ebcdic = pages_of(name)
+    fields = {
+        "name": name, "language": f"{language_name} ({kind})" if kind else language_name, "country": country, "display": f"{language_name} ({inside})",
+        "native_language": f"{native_language} ({native_kind})" if native_kind else native_language, "native_country": native_country,
+        "native_display": f"{native_language} ({native_kind + ', ' if native_kind else ''}{native_country})",
+        "abbreviated_language": pairs(ABBREVIATIONS).get(name, three.upper()[:3]), "abbreviated_country": alphabet.get(region, {}).get("_alpha3", region),
+        "country_code": pairs(DIALLING).get(region, "0"), "iso_language": language, "iso_country": region, "iso_language3": three,
+        "iso_country3": alphabet.get(region, {}).get("_alpha3", region), "geo": pairs(GEO).get(region, "244"), "oem_page": str(oem),
+        "ansi_page": str(ansi), "mac_page": str(mac), "ebcdic_page": f"{ebcdic:03}", "list": ";" if decimal == "," else ",",
+        "measure": "1" if papers["measurementSystem"].get(region) == "US" else "0", "decimal": decimal, "thousand": thousand,
+        "grouping": grouping(numbers[f"decimalFormats-numberSystem-{system}"]["standard"]), "native_digits": shapes,
+        "digit_substitution": "0" if written == "Arab" else "1", "currency": clean(moneys.get(money, {}).get("symbol", money)), "currency_code": money,
+        "money_decimal": clean(symbols.get("currencyDecimal", decimal)), "money_thousand": clean(symbols.get("currencyGroup", thousand)),
+        "money_grouping": grouping(pattern), "money_digits": digits, "money_order": str(order), "money_negative": str(negative),
+        "date_separator": (re.findall(r"[^dMy' ]+ ?", short) or ["/"])[0], "time_separator": (re.findall(r"[Hh]+([^Hhm' ]+)m", time) or [":"])[0],
+        "short_date": short, "long_date": picture(text_of(formats["full"])), "time": time, "short_time": short_time,
+        "year_month": picture(available.get("yMMMM", "MMMM y")), "month_day": picture(available.get("MMMMd", "d MMMM")), "am": morning, "pm": evening,
+        "currency_name": data.main("numbers", "en", "currencies")["numbers"]["currencies"].get(money, {}).get("displayName", money),
+        "native_currency_name": moneys.get(money, {}).get("displayName", money), "calendar": "7" if region == "TH" else "1",
+        "paper": "1" if papers["paperSize"].get(region) == "US-Letter" else "9", "first_day": str(DAYS.index(first)),
+        "first_week": {"1": "0", "4": "2"}.get(str(whole), "1"), "nan": clean(symbols["nan"]), "infinity": clean(symbols["infinity"]),
+        "negative_infinity": "-" + clean(symbols["infinity"]),
+        "scripts": {"ja-JP": "Hani;Hira;Jpan;Kana;", "ko-KR": "Hang;Hani;Kore;"}.get(name, {"Hans": "Hani;Hans;", "Hant": "Hani;Hant;"}.get(written, written + ";")),
+        "parent": neutral, "console": name if ansi in (437, 1250, 1252, 1253, 1254, 1257, 932, 936, 949, 950) or ansi == 1251 else "en-US",
+        "reading": "1" if written in RIGHT_TO_LEFT else "0", "negative_percent": str(percent_order), "positive_percent": str(percent_order),
+        "percent": clean(symbols["percentSign"]), "permille": clean(symbols["perMille"]),
+        "opentype": f"{pairs(' '.join(OPENTYPE)).get(code, three.upper()):4}" if not chinese else {"Simplified": "ZHS ", "Traditional": "ZHT "}[chinese],
+    }
+    fields.update(OWN.get(name, {}))
+    values = list(fields.values())
+    values += names("days", "format", "wide", DAYS) + names("days", "format", "abbreviated", DAYS)
+    values += names("days", "format", "short" if "short" in dates["days"]["format"] else "narrow", DAYS)
