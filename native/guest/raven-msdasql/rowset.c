@@ -518,3 +518,98 @@ static HRESULT WINAPI columns_rowset_GetAvailableColumns(IColumnsRowset *face, D
 	*count = ARRAYSIZE(described) - NEEDED_DESCRIPTIONS;
 	return S_OK;
 }
+
+/* All that is known comes at once, whether the consumer names it or not. */
+static HRESULT WINAPI columns_rowset_GetColumnsRowset(IColumnsRowset *face, IUnknown *outer, DBORDINAL count, const DBID *ids, REFIID riid, ULONG set_count,
+	DBPROPSET *sets, IUnknown **out)
+{
+	rowset *const self = CONTAINING_RECORD(face, rowset, columns_rowset);
+	const int amount = ARRAYSIZE(described);
+	column *const columns = allocate(amount * sizeof *columns);
+	rowset *made;
+	HRESULT status;
+	int index;
+	if (!out) {
+		release_memory(columns);
+		return E_INVALIDARG;
+	}
+	*out = NULL;
+	if (outer || !columns) {
+		release_memory(columns);
+		return outer ? DB_E_NOAGGREGATION : E_OUTOFMEMORY;
+	}
+	for (index = 0; index < amount; ++index) {
+		const DBTYPE type = described[index].type;
+		columns[index].name = copy_text(described[index].name);
+		columns[index].type = type;
+		columns[index].id = described[index].id;
+		columns[index].size = type == DBTYPE_WSTR ? 128 : type == DBTYPE_UI4 ? 4 : 2;
+		columns[index].precision = type == DBTYPE_UI4 ? 10 : type == DBTYPE_WSTR || type == DBTYPE_BOOL ? 0xff : 5;
+		columns[index].scale = 0xff;
+		columns[index].flags = DBCOLUMNFLAGS_ISNULLABLE | DBCOLUMNFLAGS_MAYBENULL | (type == DBTYPE_WSTR ? 0 : DBCOLUMNFLAGS_ISFIXEDLENGTH);
+	}
+	if (FAILED(status = create_rowset(self->owner, NULL, NULL, columns, amount, NULL, &made)))
+		return status;
+	find_keys(self);
+	for (index = 0; index < self->column_count && SUCCEEDED(status); ++index) {
+		const column *const from = self->columns + index;
+		const cell cells[] = {
+			{DBTYPE_WSTR, from->name, 0, !from->name}, {DBTYPE_WSTR, from->name, 0, !from->name}, {DBTYPE_UI4, NULL, index + 1, FALSE},
+			{DBTYPE_UI2, NULL, from->type, FALSE}, {DBTYPE_UI4, NULL, (LONG)from->size, FALSE}, {DBTYPE_UI2, NULL, from->precision, from->precision == 0xff},
+			{DBTYPE_I2, NULL, from->scale, from->scale == 0xff}, {DBTYPE_UI4, NULL, (LONG)from->flags, FALSE},
+			{DBTYPE_WSTR, from->base_catalog, 0, !from->base_catalog}, {DBTYPE_WSTR, from->base_name, 0, !from->base_name},
+			{DBTYPE_WSTR, from->base_schema, 0, !from->base_schema}, {DBTYPE_WSTR, from->base_table, 0, !from->base_table},
+			{DBTYPE_BOOL, NULL, from->automatic, FALSE}, {DBTYPE_BOOL, NULL, from->key, FALSE},
+		};
+		status = rowset_append(made, cells);
+	}
+	if (SUCCEEDED(status))
+		status = rowset_query(made, riid, (void **)out);
+	rowset_drop(made);
+	return status;
+}
+
+static IColumnsRowsetVtbl columns_rowset_methods = {columns_rowset_QueryInterface, columns_rowset_AddRef, columns_rowset_Release,
+	columns_rowset_GetAvailableColumns, columns_rowset_GetColumnsRowset};
+
+/* making */
+
+HRESULT create_rowset(session *owner, IUnknown *maker, statement *from, column *columns, int count, const bag *values, rowset **out)
+{
+	rowset *const self = allocate(sizeof *self);
+	HRESULT status;
+	int index;
+	*out = NULL;
+	if (!self) {
+		free_columns(columns, count);
+		return E_OUTOFMEMORY;
+	}
+	self->rows.lpVtbl = &rows_methods;
+	self->info.lpVtbl = &info_methods;
+	self->accessors.lpVtbl = &accessors_methods;
+	self->columns_info.lpVtbl = &columns_info_methods;
+	self->columns_rowset.lpVtbl = &columns_rowset_methods;
+	self->converts.lpVtbl = &converts_methods;
+	self->support.lpVtbl = &support_methods;
+	self->references = 1;
+	InitializeCriticalSection(&self->lock);
+	InterlockedIncrement(&objects);
+	self->columns = columns;
+	self->column_count = count;
+	self->owner = owner;
+	session_add(owner);
+	if ((self->maker = maker))
+		IUnknown_AddRef(maker);
+	if ((self->from = from))
+		statement_add(from);
+	status = bag_start(&self->values, rowset_properties, rowset_property_count);
+	for (index = 0; SUCCEEDED(status) && values && index < rowset_property_count; ++index)
+		VariantCopy(self->values.values + index, values->values + index);
+	if (FAILED(status)) {
+		rowset_drop(self);
+		return status;
+	}
+	self->most = bag_number(&self->values, &DBPROPSET_ROWSET, DBPROP_MAXROWS, 0);
+	*out = self;
+	return S_OK;
+}
