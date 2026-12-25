@@ -268,3 +268,94 @@ static HRESULT delete_service(const class_object *target, const class_object *in
 	const SC_HANDLE handle = open_service(target, DELETE);
 	return close_service(handle, handle && DeleteService(handle), out);
 }
+
+static HRESULT change_start_mode(const class_object *target, const class_object *in, class_object *out)
+{
+	const WCHAR *mode = text_of(in, L"StartMode");
+	DWORD kind = same_text(mode, L"Automatic") ? SERVICE_AUTO_START : 0;
+	while (!same_text(mode, L"Automatic") && kind < ARRAYSIZE(start_modes) && !same_text(mode, start_modes[kind]))
+		kind++;
+	if (kind == ARRAYSIZE(start_modes))
+		return answer(out, 21);
+	const SC_HANDLE handle = open_service(target, SERVICE_CHANGE_CONFIG);
+	return close_service(handle, handle && ChangeServiceConfigW(handle, SERVICE_NO_CHANGE, kind, SERVICE_NO_CHANGE, NULL, NULL, NULL, NULL, NULL, NULL, NULL), out);
+}
+
+static const class_property start_mode[] = {{L"StartMode", CIM_STRING}};
+static const class_schema start_mode_in = {L"__PARAMETERS", PROPERTIES(start_mode)};
+static const class_method service_methods[] = {
+	{L"StartService", NULL, &result, FALSE, start_service}, {L"StopService", NULL, &result, FALSE, stop_service},
+	{L"PauseService", NULL, &result, FALSE, pause_service}, {L"ResumeService", NULL, &result, FALSE, resume_service},
+	{L"InterrogateService", NULL, &result, FALSE, interrogate_service}, {L"ChangeStartMode", &start_mode_in, &result, FALSE, change_start_mode},
+	{L"Delete", NULL, &result, FALSE, delete_service},
+};
+
+/* ---- processes ---- */
+
+/* The user a process runs as; the caller frees it. */
+static TOKEN_USER *process_user(DWORD id)
+{
+	const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+	HANDLE token = NULL;
+	TOKEN_USER *user = NULL;
+	DWORD size = 0;
+	if (process && OpenProcessToken(process, TOKEN_QUERY, &token)) {
+		GetTokenInformation(token, TokenUser, NULL, 0, &size);
+		user = size ? wmi_alloc(size) : NULL;
+		if (user && !GetTokenInformation(token, TokenUser, user, size, &size)) {
+			wmi_free(user);
+			user = NULL;
+		}
+		CloseHandle(token);
+	}
+	if (process)
+		CloseHandle(process);
+	return user;
+}
+
+typedef struct account_name {
+	WCHAR user[256], domain[256];
+	SID_NAME_USE kind;
+} account_name;
+
+static BOOL name_account(PSID sid, account_name *name)
+{
+	DWORD user = ARRAYSIZE(name->user), domain = ARRAYSIZE(name->domain);
+	return LookupAccountSidW(NULL, sid, name->user, &user, name->domain, &domain, &name->kind);
+}
+
+static HRESULT get_owner(const class_object *target, const class_object *in, class_object *out)
+{
+	TOKEN_USER *user = process_user(number_of(target, L"ProcessId", 0));
+	account_name name;
+	const BOOL named = user && name_account(user->User.Sid, &name);
+	if (named) {
+		put_text(out, L"User", name.user);
+		put_text(out, L"Domain", name.domain);
+	}
+	wmi_free(user);
+	return answer(out, named ? 0 : 2);
+}
+
+static HRESULT get_owner_sid(const class_object *target, const class_object *in, class_object *out)
+{
+	TOKEN_USER *user = process_user(number_of(target, L"ProcessId", 0));
+	WCHAR *text = NULL;
+	const BOOL named = user && ConvertSidToStringSidW(user->User.Sid, &text);
+	if (named) {
+		put_text(out, L"Sid", text);
+		LocalFree(text);
+	}
+	wmi_free(user);
+	return answer(out, named ? 0 : 2);
+}
+
+static HRESULT terminate_process(const class_object *target, const class_object *in, class_object *out)
+{
+	const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, number_of(target, L"ProcessId", 0));
+	const BOOL done = process && TerminateProcess(process, number_of(in, L"Reason", 0));
+	const DWORD error = done ? 0 : GetLastError();
+	if (process)
+		CloseHandle(process);
+	return answer(out, done ? 0 : error == ERROR_ACCESS_DENIED ? 2 : error == ERROR_INVALID_PARAMETER ? 9 : 8);
+}
