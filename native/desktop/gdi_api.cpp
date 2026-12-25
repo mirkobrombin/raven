@@ -186,6 +186,17 @@ public:
 		deliver(done);
 		return true;
 	}
+	// Drops what was written of the job under way.
+	bool abandon(uint64_t handle)
+	{
+		std::lock_guard guard(lock);
+		const auto found = table.find(handle);
+		if (found == table.end())
+			return false;
+		found->second.bytes.clear();
+		found->second.job = 0;
+		return true;
+	}
 	bool close(uint64_t handle)
 	{
 		Open done;
@@ -1941,7 +1952,12 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			return call.fail(6, 0);
 		call.ret(1);
 	});
-	registry.add("GdiGetCodePage", 1, [](ApiCall &call) { call.ret(1252); });
+	registry.add("AbortPrinter", 1, [](ApiCall &call) {
+		if (!printer_jobs().abandon(call[0]))
+			return call.fail(6, 0);
+		call.ret(1);
+	});
+	registry.add("GdiGetCodePage", 1, [](ApiCall &call) { call.ret(system_ansi_page()); });
 }
 
 
@@ -1998,7 +2014,7 @@ void NativeDesktop::register_image_api(ApiRegistry &registry)
 		return make_bitmap(call, view->address, dib_bits(call, view->address), keep_alpha);
 	};
 	const auto host_file = [=, this](const ApiCall &call, uint64_t name, bool ansi) -> std::vector<uint8_t> {
-		const auto path = ansi ? from_ansi(call.narrow(name, 1024), 1252) : call.wide(name, 1024);
+		const auto path = ansi ? from_ansi(call.narrow(name, 1024), system_ansi_page()) : call.wide(name, 1024);
 		if (!read_host_file)
 			throw uint32_t(2);
 		const auto bytes = read_host_file(path);
@@ -2139,7 +2155,7 @@ void NativeDesktop::register_image_api(ApiRegistry &registry)
 				return;
 			}
 			const auto text = call.wide(page(), size_t(capacity));
-			auto narrow = to_ansi(text, 1252);
+			auto narrow = to_ansi(text, system_ansi_page());
 			call.put_narrow(call[2], narrow, size_t(capacity));
 			call.ret(std::min<size_t>(narrow.size(), size_t(capacity) - 1));
 		});
