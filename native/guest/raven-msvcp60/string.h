@@ -238,3 +238,79 @@ public:
 	own &replace(E *first, E *last, const E *text) { return replace(_Pdif(first, begin()), _Pdif(last, first), text); }
 	own &replace(E *first, E *last, size_t added, E letter) { return replace(_Pdif(first, begin()), _Pdif(last, first), added, letter); }
 	own &replace(E *first, E *last, const E *from, const E *to) { return replace(_Pdif(first, begin()), _Pdif(last, first), from, _Pdif(to, from)); }
+
+	E *begin()
+	{
+		_Freeze();
+		return text_;
+	}
+	const E *begin() const { return text_; }
+	E *end()
+	{
+		_Freeze();
+		return _Psum(text_, length_);
+	}
+	const E *end() const { return _Psum(static_cast<const E *>(text_), length_); }
+	reverse rbegin() { return reverse(end()); }
+	const_reverse rbegin() const { return const_reverse(end()); }
+	reverse rend() { return reverse(begin()); }
+	const_reverse rend() const { return const_reverse(begin()); }
+	E &at(size_t place)
+	{
+		if (length_ <= place)
+			_Xran();
+		_Freeze();
+		return text_[place];
+	}
+	const E &at(size_t place) const
+	{
+		if (length_ <= place)
+			_Xran();
+		return text_[place];
+	}
+	E &operator[](size_t place)
+	{
+		if (length_ < place || !text_)
+			return const_cast<E &>(*_Nullstr());
+		_Freeze();
+		return text_[place];
+	}
+	const E &operator[](size_t place) const { return length_ < place || !text_ ? *_Nullstr() : text_[place]; }
+	const E *c_str() const { return text_ ? text_ : _Nullstr(); }
+	const E *data() const { return c_str(); }
+	size_t length() const { return length_; }
+	size_t size() const { return length_; }
+	size_t max_size() const
+	{
+		const size_t most = allocator_.max_size();
+		return most <= 2 ? 1 : most - 2;
+	}
+	void resize(size_t count, E letter) { count <= length_ ? erase(count) : append(count - length_, letter); }
+	void resize(size_t count) { resize(count, E(0)); }
+	size_t capacity() const { return room_; }
+	void reserve(size_t count = 0)
+	{
+		if (room_ < count)
+			_Grow(count);
+	}
+	bool empty() const { return !length_; }
+	size_t copy(E *to, size_t count, size_t at = 0) const
+	{
+		if (length_ < at)
+			_Xran();
+		count = least(count, length_ - at);
+		if (count)
+			T::copy(to, text_ + at, count);
+		return count;
+	}
+	void swap(own &other)
+	{
+		E *const text = text_;
+		const size_t length = length_, room = room_;
+		text_ = other.text_;
+		length_ = other.length_;
+		room_ = other.room_;
+		other.text_ = text;
+		other.length_ = length;
+		other.room_ = room;
+	}
