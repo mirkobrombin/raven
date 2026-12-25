@@ -290,3 +290,93 @@ static HRESULT write_chunk(mixer *self, input *from, const BYTE *bytes, DWORD si
 	from->largest = max(from->largest, size);
 	return S_OK;
 }
+
+static HRESULT begin(mixer *self)
+{
+	if (self->begun)
+		return S_OK;
+	self->position = HEADER_BYTES;
+	const HRESULT status = write_header(self, NULL, 0);
+	self->begun = status == S_OK;
+	return status;
+}
+
+static HRESULT finish(mixer *self, IStream *file)
+{
+	const DWORD head[2] = {ckidAVINEWINDEX, self->used * (DWORD)sizeof(index_entry)};
+	HRESULT status = S_OK;
+	if (self->done)
+		return S_OK;
+	self->done = TRUE;
+	if (!self->begun)
+		self->position = HEADER_BYTES;
+	status = put(self, file, self->position, head, sizeof head);
+	if (status == S_OK)
+		status = put(self, file, self->position + sizeof head, self->index, head[1]);
+	return status == S_OK ? write_header(self, file, sizeof head + head[1]) : status;
+}
+
+/* ---- the inputs ---- */
+
+static BOOL input_accepts(pin *self, const AM_MEDIA_TYPE *type)
+{
+	(void)self;
+	if (same(&type->majortype, &MEDIATYPE_Video))
+		return same(&type->formattype, &FORMAT_VideoInfo) && type->cbFormat >= offsetof(VIDEOINFOHEADER, bmiHeader) + sizeof(BITMAPINFOHEADER);
+	return same(&type->majortype, &MEDIATYPE_Audio) && same(&type->formattype, &FORMAT_WaveFormatEx) && type->cbFormat >= sizeof(PCMWAVEFORMAT);
+}
+
+/* Frames that never came are empty ones, so the others keep their times. */
+static HRESULT fill(mixer *self, input *from, REFERENCE_TIME start)
+{
+	const REFERENCE_TIME frame = frame_time(video_of(from));
+	const LONGLONG number = (start + frame / 2) / frame;
+	HRESULT status = S_OK;
+	while (status == S_OK && from->chunks < number)
+		status = write_chunk(self, from, NULL, 0, FALSE);
+	return status;
+}
+
+static HRESULT input_receive(pin *self, IMediaSample *sample)
+{
+	mixer *const mine = (mixer *)self->owner;
+	input *const from = (input *)self;
+	const LONG size = IMediaSample_GetActualDataLength(sample);
+	const VIDEOINFOHEADER *const video = video_of(from);
+	REFERENCE_TIME start = 0, stop;
+	BYTE *bytes;
+	HRESULT status = IMediaSample_GetPointer(sample, &bytes);
+	if (FAILED(status))
+		return status;
+	const BOOL timed = SUCCEEDED(IMediaSample_GetTime(sample, &start, &stop)) && start > 0;
+	EnterCriticalSection(&mine->lock);
+	status = mine->done || from->number < 0 ? S_FALSE : begin(mine);
+	if (status == S_OK && timed && video)
+		status = fill(mine, from, start);
+	else if (status == S_OK && timed && !from->chunks) {
+		const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)self->type.pbFormat;
+		from->start = (DWORD)(start * wave->nAvgBytesPerSec / 10000000 / max(wave->nBlockAlign, 1));
+	}
+	if (status == S_OK)
+		status = write_chunk(mine, from, bytes, size, !video || IMediaSample_IsSyncPoint(sample) == S_OK);
+	LeaveCriticalSection(&mine->lock);
+	if (FAILED(status) && mine->filter.state != State_Stopped)
+		tell_graph(self->owner, EC_ERRORABORT, status, 0);
+	return status;
+}
+
+/* The file is complete once every stream is. */
+static HRESULT input_ended(pin *self)
+{
+	mixer *const mine = (mixer *)self->owner;
+	BOOL last = TRUE;
+	EnterCriticalSection(&mine->lock);
+	self->ended = TRUE;
+	for (ULONG index = 0; index < inputs(mine); ++index)
+		last = last && (input_at(mine, index)->number < 0 || input_at(mine, index)->pin.ended);
+	const HRESULT status = !last || mine->done ? S_FALSE : begin(mine) == S_OK ? finish(mine, NULL) : E_FAIL;
+	LeaveCriticalSection(&mine->lock);
+	if (last)
+		deliver_end(mine->filter.pins[0]);
+	return FAILED(status) ? status : S_OK;
+}
