@@ -265,3 +265,62 @@ static HRESULT WINAPI face_seeking(IMediaStreamFilter *self, WINBOOL renderer)
 			return make_pass_through((IUnknown *)&mine->filter.face, &mine->channels[index]->pin->face, &mine->seeking);
 	return MS_E_NOSEEKING;
 }
+
+HRESULT hub_time(hub *self, STREAM_TIME *out)
+{
+	IReferenceClock *clock = NULL;
+	REFERENCE_TIME now, before = self->count ? self->channels[0]->pin->start : 0;
+	*out = before;
+	IBaseFilter_GetSyncSource(&self->filter.face, &clock);
+	if (!clock)
+		return S_FALSE;
+	if (self->filter.state == State_Running) {
+		IReferenceClock_GetTime(clock, &now);
+		*out = before + now - self->filter.started;
+	}
+	IReferenceClock_Release(clock);
+	return S_OK;
+}
+static HRESULT WINAPI face_to_stream(IMediaStreamFilter *self, REFERENCE_TIME *time)
+{
+	if (!time)
+		return E_POINTER;
+	if (of_face(self)->filter.state != State_Running || !of_face(self)->filter.clock)
+		return S_FALSE;
+	*time -= of_face(self)->filter.started;
+	return S_OK;
+}
+static HRESULT WINAPI face_now(IMediaStreamFilter *self, REFERENCE_TIME *out) { return out ? hub_time(of_face(self), out) : E_POINTER; }
+static HRESULT WINAPI face_wait(IMediaStreamFilter *self, REFERENCE_TIME time)
+{
+	hub *const mine = of_face(self);
+	return mine->count ? wait_pace(&mine->pace, mine->channels[0]->pin, time) : S_OK;
+}
+static HRESULT WINAPI face_flush(IMediaStreamFilter *self, WINBOOL cancel)
+{
+	if (cancel)
+		ResetEvent(of_face(self)->ended);
+	return S_OK;
+}
+static HRESULT WINAPI face_end(IMediaStreamFilter *self)
+{
+	SetEvent(of_face(self)->ended);
+	return S_OK;
+}
+static IMediaStreamFilterVtbl face_table = {face_query, face_reference, face_release, face_class, face_stop, face_pause, face_run, face_state, face_set_clock,
+	face_clock, face_pins, face_find, face_info, face_join, face_vendor, face_add, face_stream, face_streams, face_seeking, face_to_stream, face_now,
+	face_wait, face_flush, face_end};
+
+HRESULT make_hub(REFIID iid, void **out)
+{
+	hub *const made = (hub *)make_filter(sizeof *made, &CLSID_MediaStreamFilter, &hub_class);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &face_table;
+	made->flags.lpVtbl = &flags_table;
+	made->ended = CreateEventW(NULL, TRUE, FALSE, NULL);
+	InitializeCriticalSection(&made->waiting);
+	InitializeConditionVariable(&made->changed);
+	open_pacer(&made->pace, &made->filter);
+	return hand_over(&made->filter, iid, out);
+}
