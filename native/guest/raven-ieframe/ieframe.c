@@ -680,6 +680,16 @@ static HRESULT WINAPI browser_query(IWebBrowser2 *iface, REFIID iid, void **out)
 		*out = &control->IConnectionPointContainer_iface;
 	else if (IsEqualIID(iid, &persist_iid) || IsEqualIID(iid, &persist_stream_init_iid))
 		*out = &control->IPersistStreamInit_iface;
+	else if (IsEqualIID(iid, &IID_IPersistPropertyBag))
+		*out = &control->IPersistPropertyBag_iface;
+	else if (IsEqualIID(iid, &IID_IOleCommandTarget))
+		*out = &control->IOleCommandTarget_iface;
+	else if (IsEqualIID(iid, &IID_IServiceProvider))
+		*out = &control->IServiceProvider_iface;
+	else if (IsEqualIID(iid, &IID_IProvideClassInfo) || IsEqualIID(iid, &IID_IProvideClassInfo2))
+		*out = &control->IProvideClassInfo2_iface;
+	else if (IsEqualIID(iid, &IID_IViewObject) || IsEqualIID(iid, &IID_IViewObject2))
+		*out = &control->IViewObject2_iface;
 	else {
 		trace_guid("control has no", iid);
 		*out = NULL;
@@ -701,10 +711,17 @@ static ULONG WINAPI browser_release(IWebBrowser2 *iface)
 	if (refs)
 		return refs;
 	control->refs = 1;
+	control->pending = FALSE;
 	deactivate(control);
-	for (int i = 0; i < SINKS; i++)
-		if (control->sinks[i])
-			IDispatch_Release(control->sinks[i]);
+	page_close(control);
+	for (int which = 0; which < POINT_COUNT; which++)
+		for (int i = 0; i < SINKS; i++)
+			if (control->points[which].sinks[i])
+				IUnknown_Release(control->points[which].sinks[i]);
+	while (control->visited_count)
+		SysFreeString(control->visited[--control->visited_count]);
+	HeapFree(GetProcessHeap(), 0, control->visited);
+	SysFreeString(control->title);
 	if (control->site)
 		IOleClientSite_Release(control->site);
 	SysFreeString(control->location);
@@ -732,29 +749,38 @@ static HRESULT WINAPI browser_type_info(IWebBrowser2 *iface, UINT index, LCID lo
 static HRESULT WINAPI browser_names(IWebBrowser2 *iface, REFIID iid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids)
 {
 	char text[96] = "ieframe: no member ";
-	for (UINT i = 0; i < count; i++)
-		ids[i] = DISPID_UNKNOWN;
+	const HRESULT status = member_ids(names, count, ids);
+	if (SUCCEEDED(status))
+		return status;
 	if (count && names[0])
 		WideCharToMultiByte(CP_UTF8, 0, names[0], -1, text + 19, sizeof(text) - 20, NULL, NULL);
 	RavenTrace(text);
-	return DISP_E_UNKNOWNNAME;
+	return status;
 }
 
 static HRESULT WINAPI browser_invoke(IWebBrowser2 *iface, DISPID member, REFIID iid, LCID locale, WORD flags, DISPPARAMS *parameters, VARIANT *result,
 	EXCEPINFO *exception, UINT *argument)
 {
-	return DISP_E_MEMBERNOTFOUND;
+	return parameters ? member_call(from_browser(iface), member, flags, parameters, result, argument) : E_INVALIDARG;
 }
 
-/* There is no history to go back or forward in. */
+static HRESULT go_by(browser *control, int step)
+{
+	const int at = control->visited_at + step;
+	if (at < 0 || at >= control->visited_count)
+		return E_FAIL;
+	control->visited_at = at;
+	return navigate_with(control, control->visited[at], NULL, NULL, NULL, NULL, FALSE);
+}
+
 static HRESULT WINAPI browser_go_back(IWebBrowser2 *iface)
 {
-	return E_FAIL;
+	return go_by(from_browser(iface), -1);
 }
 
 static HRESULT WINAPI browser_go_forward(IWebBrowser2 *iface)
 {
-	return E_FAIL;
+	return go_by(from_browser(iface), 1);
 }
 
 static HRESULT WINAPI browser_go_home(IWebBrowser2 *iface)
@@ -769,22 +795,37 @@ static HRESULT WINAPI browser_go_search(IWebBrowser2 *iface)
 
 static HRESULT WINAPI browser_navigate(IWebBrowser2 *iface, BSTR url, VARIANT *flags, VARIANT *frame, VARIANT *data, VARIANT *headers)
 {
-	return navigate(from_browser(iface), url);
+	return navigate_with(from_browser(iface), url, flags, frame, data, headers, TRUE);
 }
 
+/* The page is read again, without the events of a navigation. */
 static HRESULT WINAPI browser_refresh(IWebBrowser2 *iface)
 {
-	return S_OK;
+	browser *control = from_browser(iface);
+	IOleCommandTarget *commands;
+	if (control->on_engine)
+		return engine_navigate(control->window, control->location) ? S_OK : E_FAIL;
+	if (FAILED(page_query(control, &IID_IOleCommandTarget, (void **)&commands)))
+		return S_OK;
+	const HRESULT status = IOleCommandTarget_Exec(commands, NULL, OLECMDID_REFRESH, OLECMDEXECOPT_DODEFAULT, NULL, NULL);
+	IOleCommandTarget_Release(commands);
+	return status;
 }
 
 static HRESULT WINAPI browser_refresh2(IWebBrowser2 *iface, VARIANT *level)
 {
-	return S_OK;
+	return browser_refresh(iface);
 }
 
 static HRESULT WINAPI browser_stop(IWebBrowser2 *iface)
 {
-	from_browser(iface)->pending = FALSE;
+	browser *control = from_browser(iface);
+	IOleCommandTarget *commands;
+	if (SUCCEEDED(page_query(control, &IID_IOleCommandTarget, (void **)&commands))) {
+		IOleCommandTarget_Exec(commands, NULL, OLECMDID_STOP, OLECMDEXECOPT_DODEFAULT, NULL, NULL);
+		IOleCommandTarget_Release(commands);
+	}
+	control->pending = FALSE;
 	return S_OK;
 }
 
@@ -813,13 +854,13 @@ static HRESULT WINAPI browser_container(IWebBrowser2 *iface, IDispatch **out)
 	return S_OK;
 }
 
-/* No page is loaded, so there is no document to hand out. */
+/* A page the runtime's engine draws has no document to hand out. */
 static HRESULT WINAPI browser_document(IWebBrowser2 *iface, IDispatch **out)
 {
 	if (!out)
 		return E_POINTER;
-	*out = NULL;
-	RavenTrace("ieframe: no document");
+	if (FAILED(page_query(from_browser(iface), &dispatch_iid, (void **)out)))
+		RavenTrace("ieframe: no document");
 	return S_OK;
 }
 
@@ -835,8 +876,8 @@ static HRESULT WINAPI browser_type(IWebBrowser2 *iface, BSTR *out)
 {
 	if (!out)
 		return E_POINTER;
-	*out = NULL;
-	return E_FAIL;
+	*out = from_browser(iface)->shown ? SysAllocString(L"HTML Document") : NULL;
+	return *out ? S_OK : E_FAIL;
 }
 
 static HRESULT WINAPI browser_left(IWebBrowser2 *iface, LONG *out)
@@ -919,7 +960,7 @@ static HRESULT WINAPI browser_location_name(IWebBrowser2 *iface, BSTR *out)
 	const browser *control = from_browser(iface);
 	if (!out)
 		return E_POINTER;
-	*out = SysAllocString(control->location ? control->location : L"");
+	*out = SysAllocString(control->title && *control->title ? control->title : control->location ? control->location : L"");
 	return *out ? S_OK : E_OUTOFMEMORY;
 }
 
@@ -1031,12 +1072,7 @@ static HRESULT WINAPI browser_status_text(IWebBrowser2 *iface, BSTR *out)
 
 static HRESULT WINAPI browser_put_status_text(IWebBrowser2 *iface, BSTR text)
 {
-	browser *control = from_browser(iface);
-	BSTR copy = SysAllocString(text ? text : L"");
-	if (!copy)
-		return E_OUTOFMEMORY;
-	SysFreeString(control->status_text);
-	control->status_text = copy;
+	set_status(from_browser(iface), text);
 	return S_OK;
 }
 
@@ -1062,9 +1098,9 @@ static HRESULT WINAPI browser_navigate2(IWebBrowser2 *iface, VARIANT *url, VARIA
 	while (V_VT(url) == (VT_BYREF | VT_VARIANT))
 		url = V_VARIANTREF(url);
 	if (V_VT(url) == VT_BSTR)
-		return navigate(from_browser(iface), V_BSTR(url));
+		return navigate_with(from_browser(iface), V_BSTR(url), flags, frame, data, headers, TRUE);
 	if (V_VT(url) == (VT_BYREF | VT_BSTR))
-		return navigate(from_browser(iface), *V_BSTRREF(url));
+		return navigate_with(from_browser(iface), *V_BSTRREF(url), flags, frame, data, headers, TRUE);
 	return E_INVALIDARG;
 }
 
