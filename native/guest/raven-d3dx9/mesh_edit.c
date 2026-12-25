@@ -88,3 +88,90 @@ static HRESULT find_splits(ID3DXMesh *mesh, const DWORD *adjacency, DWORD kinds,
 	*origins = from;
 	return D3D_OK;
 }
+
+HRESULT WINAPI D3DXCleanMesh(D3DXCLEANTYPE kinds, ID3DXMesh *in, const DWORD *adjacency_in, ID3DXMesh **out, DWORD *adjacency_out, ID3DXBuffer **errors)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	DWORD *split, *from, count, why, *attributes, *copies;
+	IDirect3DDevice9 *device;
+	BYTE *old, *new;
+	if (errors)
+		*errors = NULL;
+	if (!in || !adjacency_in || !out || !adjacency_out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	HRESULT result = find_splits(in, adjacency_in, kinds, &split, &from, &count, &why);
+	if (FAILED(result))
+		return result;
+	const DWORD faces = in->lpVtbl->GetNumFaces(in), vertices = in->lpVtbl->GetNumVertices(in), size = in->lpVtbl->GetNumBytesPerVertex(in);
+	if (!count) {
+		in->lpVtbl->AddRef(in);
+		*out = in;
+		memmove(adjacency_out, adjacency_in, faces * 3 * sizeof *adjacency_out);
+		goto done;
+	}
+	in->lpVtbl->GetDeclaration(in, declaration);
+	const DWORD options = in->lpVtbl->GetOptions(in) | (vertices + count > 0xffff ? D3DXMESH_32BIT : 0);
+	result = device_of(in, &device);
+	if (FAILED(result))
+		goto done;
+	result = D3DXCreateMesh(faces, vertices + count, options, declaration, device, out);
+	IDirect3DDevice9_Release(device);
+	if (FAILED(result))
+		goto done;
+	result = write_indices((ID3DXBaseMesh *)*out, split);
+	if (SUCCEEDED(result) && SUCCEEDED(result = in->lpVtbl->LockVertexBuffer(in, D3DLOCK_READONLY, (void **)&old))) {
+		if (SUCCEEDED(result = (*out)->lpVtbl->LockVertexBuffer(*out, 0, (void **)&new))) {
+			memcpy(new, old, (size_t)vertices * size);
+			for (DWORD index = 0; index < count; ++index)
+				memcpy(new + (size_t)(vertices + index) * size, old + (size_t)from[index] * size, size);
+			(*out)->lpVtbl->UnlockVertexBuffer(*out);
+		}
+		in->lpVtbl->UnlockVertexBuffer(in);
+	}
+	if (SUCCEEDED(result) && SUCCEEDED(result = in->lpVtbl->LockAttributeBuffer(in, D3DLOCK_READONLY, &attributes))) {
+		if (SUCCEEDED(result = (*out)->lpVtbl->LockAttributeBuffer(*out, 0, &copies))) {
+			memcpy(copies, attributes, faces * sizeof *copies);
+			(*out)->lpVtbl->UnlockAttributeBuffer(*out);
+		}
+		in->lpVtbl->UnlockAttributeBuffer(in);
+	}
+	/* Faces that no longer share the vertices of an edge are no neighbours. */
+	for (DWORD edge = 0; SUCCEEDED(result) && edge < faces * 3; ++edge) {
+		const DWORD other = adjacency_in[edge], a = split[edge], b = split[edge / 3 * 3 + (edge + 1) % 3];
+		UINT shared = 0;
+		for (UINT corner = 0; other < faces && corner < 3; ++corner)
+			shared += split[other * 3 + corner] == a || split[other * 3 + corner] == b;
+		adjacency_out[edge] = shared == 2 ? other : NOWHERE;
+	}
+	if (FAILED(result)) {
+		(*out)->lpVtbl->Release(*out);
+		*out = NULL;
+	}
+done:
+	FREE(split);
+	FREE(from);
+	return result;
+}
+
+HRESULT WINAPI D3DXValidMesh(ID3DXMesh *mesh, const DWORD *adjacency, ID3DXBuffer **errors)
+{
+	static const char text[] = "A vertex is shared by fans of faces that are not joined, or by the two sides of one face.";
+	DWORD *split, *from, count, why;
+	if (errors)
+		*errors = NULL;
+	if (!mesh || !adjacency)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = find_splits(mesh, adjacency, D3DXCLEAN_SIMPLIFICATION, &split, &from, &count, &why);
+	if (FAILED(result))
+		return result;
+	FREE(split);
+	FREE(from);
+	if (!count)
+		return D3D_OK;
+	if (errors && SUCCEEDED(D3DXCreateBuffer(sizeof text, errors)))
+		memcpy(ID3DXBuffer_GetBufferPointer(*errors), text, sizeof text);
+	return D3DXERR_INVALIDMESH;
+}
+
+/* ---- vertices that are the same ---- */
