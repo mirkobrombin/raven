@@ -96,3 +96,35 @@ MAKE template EXPORT TEXT __cdecl operator+<LETTER, KIND, MEMORY>(const LETTER *
 MAKE template EXPORT TEXT __cdecl operator+<LETTER, KIND, MEMORY>(LETTER, const TEXT &);
 MAKE template EXPORT TEXT __cdecl operator+<LETTER, KIND, MEMORY>(const TEXT &, const LETTER *);
 MAKE template EXPORT TEXT __cdecl operator+<LETTER, KIND, MEMORY>(const TEXT &, LETTER);
+
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND>(OUTPUT &, LETTER);
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND>(OUTPUT &, const LETTER *);
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND, MEMORY>(OUTPUT &, const TEXT &);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND>(INPUT &, LETTER &);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND>(INPUT &, LETTER *);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND, MEMORY>(INPUT &, TEXT &);
+MAKE template EXPORT INPUT &__cdecl getline<LETTER, KIND, MEMORY>(INPUT &, TEXT &, LETTER);
+MAKE template EXPORT INPUT &__cdecl getline<LETTER, KIND, MEMORY>(INPUT &, TEXT &);
+#ifdef WIDE
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND>(OUTPUT &, const short *);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND>(INPUT &, short *);
+#else
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND>(OUTPUT &, signed char);
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND>(OUTPUT &, unsigned char);
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND>(OUTPUT &, const signed char *);
+MAKE template EXPORT OUTPUT &__cdecl operator<<<LETTER, KIND>(OUTPUT &, const unsigned char *);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND>(INPUT &, signed char &);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND>(INPUT &, unsigned char &);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND>(INPUT &, signed char *);
+MAKE template EXPORT INPUT &__cdecl operator>><LETTER, KIND>(INPUT &, unsigned char *);
+#endif
+
+#undef KIND
+#undef MEMORY
+#undef TEXT
+#undef OUTPUT
+#undef INPUT
+#undef PART
+#undef MAKE
+
+}
