@@ -281,3 +281,85 @@ HKEY WINAPI SHRegDuplicateHKey(HKEY key)
 	RegOpenKeyExW(key, NULL, 0, MAXIMUM_ALLOWED, &copy);
 	return copy;
 }
+
+int WINAPI SHRegGetIntW(HKEY key, LPCWSTR name, int fallback)
+{
+	WCHAR text[32];
+	DWORD type, size = sizeof text - sizeof *text;
+	if (RegQueryValueExW(key, name, NULL, &type, (BYTE *)text, &size))
+		return fallback;
+	if (type == REG_DWORD && size == sizeof(DWORD))
+		return *(const int *)text;
+	if (type != REG_SZ)
+		return fallback;
+	text[size / sizeof *text] = 0;
+	return StrToIntW(text);
+}
+
+DWORD WINAPI SHDeleteOrphanKeyW(HKEY parent, LPCWSTR name)
+{
+	HKEY key;
+	DWORD keys = 0, values = 0;
+	LONG status = RegOpenKeyExW(parent, name, 0, KEY_READ, &key);
+	if (status)
+		return status;
+	status = RegQueryInfoKeyW(key, NULL, NULL, NULL, &keys, NULL, NULL, &values, NULL, NULL, NULL, NULL);
+	RegCloseKey(key);
+	return status || keys || values ? status : RegDeleteKeyW(parent, name);
+}
+
+DWORD WINAPI SHDeleteOrphanKeyA(HKEY parent, LPCSTR name)
+{
+	WCHAR text[MAX_PATH] = L"";
+	SHAnsiToUnicode(name, text, MAX_PATH);
+	return SHDeleteOrphanKeyW(parent, text);
+}
+
+DWORD WINAPI SHRegGetPathA(HKEY key, LPCSTR subkey, LPCSTR name, LPSTR path, DWORD flags)
+{
+	DWORD size = MAX_PATH;
+	return RegGetValueA(key, subkey, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, path, &size);
+}
+
+DWORD WINAPI SHRegSetPathA(HKEY key, LPCSTR subkey, LPCSTR name, LPCSTR path, DWORD flags)
+{
+	char shorter[MAX_PATH];
+	if (!path)
+		return ERROR_INVALID_PARAMETER;
+	const BOOL changed = PathUnExpandEnvStringsA(path, shorter, MAX_PATH);
+	return RegSetKeyValueA(key, subkey, name, changed ? REG_EXPAND_SZ : REG_SZ, changed ? shorter : path, lstrlenA(changed ? shorter : path) + 1);
+}
+
+HRESULT WINAPI SHRegGetValueFromHKCUHKLM(PCWSTR subkey, PCWSTR name, DWORD flags, DWORD *type, void *data, DWORD *size)
+{
+	const DWORD room = size ? *size : 0;
+	LONG status = RegGetValueW(HKEY_CURRENT_USER, subkey, name, flags, type, data, size);
+	if (status && status != ERROR_MORE_DATA) {
+		if (size)
+			*size = room;
+		status = RegGetValueW(HKEY_LOCAL_MACHINE, subkey, name, flags, type, data, size);
+	}
+	return HRESULT_FROM_WIN32(status);
+}
+
+/* ---- the user's choices ---- */
+
+HRESULT WINAPI GetAcceptLanguagesW(LPWSTR out, DWORD *room)
+{
+	WCHAR text[256];
+	DWORD size = sizeof text;
+	if (!out || !room || !*room)
+		return E_FAIL;
+	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Internet Explorer\\International", L"AcceptLanguage", RRF_RT_REG_SZ, NULL, text, &size)) {
+		if (!LCIDToLocaleName(GetUserDefaultLCID(), text, ARRAYSIZE(text), 0))
+			return E_FAIL;
+		CharLowerW(text);
+	}
+	if ((DWORD)lstrlenW(text) >= *room) {
+		lstrcpynW(out, text, *room);
+		return E_NOT_SUFFICIENT_BUFFER;
+	}
+	lstrcpyW(out, text);
+	*room = lstrlenW(text);
+	return S_OK;
+}
