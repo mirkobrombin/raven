@@ -94,3 +94,82 @@ static void objects(void)
 }
 
 /* ---- how programs share the screen ---- */
+
+static void levels(void)
+{
+	static const DWORD tried[] = {0, DDSCL_NORMAL, DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN, DDSCL_FULLSCREEN | DDSCL_NORMAL, DDSCL_NORMAL | DDSCL_MULTITHREADED, DDSCL_NORMAL | DDSCL_FPUPRESERVE, DDSCL_ALLOWMODEX,
+		DDSCL_SETFOCUSWINDOW, DDSCL_CREATEDEVICEWINDOW, DDSCL_NORMAL | DDSCL_ALLOWREBOOT, DDSCL_NORMAL | 0x80000000, DDSCL_EXCLUSIVE | DDSCL_NORMAL};
+	DDSURFACEDESC2 about = {.dwSize = sizeof about, .dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT, .dwWidth = 8, .dwHeight = 8, .ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN};
+	IDirectDrawSurface7 *surface = NULL;
+	IDirectDrawPalette *palette = NULL;
+	IDirectDrawClipper *clipper = NULL;
+	PALETTEENTRY entries[256] = {{0}};
+	note("surface too early %x\n", (int)IDirectDraw7_CreateSurface(seven, &about, &surface, NULL));
+	note("palette too early %x\n", (int)IDirectDraw7_CreatePalette(seven, DDPCAPS_8BIT, entries, &palette, NULL));
+	note("clipper early %x", (int)IDirectDraw7_CreateClipper(seven, 0, &clipper, NULL));
+	note(" %d\n", left(clipper));
+	note("cooperative %x", (int)IDirectDraw7_TestCooperativeLevel(seven));
+	note(" mode early %x", (int)IDirectDraw7_SetDisplayMode(seven, 641, 480, 32, 0, 0));
+	note("\n");
+	for (int at = 0; at < (int)ARRAYSIZE(tried); ++at)
+		{
+			note("level %x", (int)tried[at]);
+			note(" window %x", (int)IDirectDraw7_SetCooperativeLevel(seven, window, tried[at]));
+			note(" without %x", (int)IDirectDraw7_SetCooperativeLevel(seven, NULL, tried[at]));
+			note("\n");
+		}
+	note("level odd window %x\n", (int)IDirectDraw7_SetCooperativeLevel(seven, (HWND)(ULONG_PTR)0x1234, DDSCL_NORMAL));
+	note("level %x", (int)IDirectDraw7_SetCooperativeLevel(seven, window, DDSCL_NORMAL));
+	note(" %x", (int)IDirectDraw_SetCooperativeLevel(one, window, DDSCL_NORMAL));
+	note("\n");
+	note("cooperative %x", (int)IDirectDraw7_TestCooperativeLevel(seven));
+	note(" restore %x", (int)IDirectDraw7_RestoreAllSurfaces(seven));
+	note(" gdi %x", (int)IDirectDraw7_FlipToGDISurface(seven));
+	note("\n");
+	DDSURFACEDESC2 screen = {.dwSize = sizeof screen};
+	note("mode %x", (int)IDirectDraw7_GetDisplayMode(seven, &screen));
+	note(" flags %x", (int)screen.dwFlags);
+	note("\n");
+	screen.dwSize = 4;
+	note("mode short %x\n", (int)IDirectDraw7_GetDisplayMode(seven, &screen));
+}
+
+/* ---- surfaces ---- */
+
+static const DDPIXELFORMAT eight = {sizeof(DDPIXELFORMAT), DDPF_RGB | DDPF_PALETTEINDEXED8, 0, {8}, {0}, {0}, {0}, {0}},
+	five = {sizeof(DDPIXELFORMAT), DDPF_RGB, 0, {16}, {0xf800}, {0x7e0}, {0x1f}, {0}}, fifteen = {sizeof(DDPIXELFORMAT), DDPF_RGB, 0, {16}, {0x7c00}, {0x3e0}, {0x1f}, {0}},
+	solid = {sizeof(DDPIXELFORMAT), DDPF_RGB, 0, {32}, {0xff0000}, {0xff00}, {0xff}, {0}}, glass = {sizeof(DDPIXELFORMAT), DDPF_RGB | DDPF_ALPHAPIXELS, 0, {32}, {0xff0000}, {0xff00}, {0xff}, {0xff000000}},
+	packed = {sizeof(DDPIXELFORMAT), DDPF_RGB, 0, {24}, {0xff0000}, {0xff00}, {0xff}, {0}}, squeezed = {sizeof(DDPIXELFORMAT), DDPF_FOURCC, MAKEFOURCC('D', 'X', 'T', '1'), {0}, {0}, {0}, {0}, {0}},
+	video = {sizeof(DDPIXELFORMAT), DDPF_FOURCC, MAKEFOURCC('Y', 'U', 'Y', '2'), {0}, {0}, {0}, {0}, {0}}, deep = {sizeof(DDPIXELFORMAT), DDPF_ZBUFFER, 0, {16}, {0}, {0xffff}, {0}, {0}},
+	odd_format = {sizeof(DDPIXELFORMAT), DDPF_RGB, 0, {16}, {0xf00}, {0xf0}, {0xf}, {0}};
+
+static void say_format(const DDPIXELFORMAT *format)
+{
+	note(" format %d %x %x bits %d %x %x %x %x", (int)format->dwSize, (int)format->dwFlags, (int)format->dwFourCC, (int)format->dwRGBBitCount, (int)format->dwRBitMask, (int)format->dwGBitMask, (int)format->dwBBitMask,
+		(int)format->dwRGBAlphaBitMask);
+}
+
+static void say_surface(const char *name, IDirectDrawSurface7 *surface, HRESULT status, BOOL format)
+{
+	note("%s %x", name, (int)status);
+	if (surface) {
+		DDSURFACEDESC2 about = {.dwSize = sizeof about};
+		note(" desc %x", (int)IDirectDrawSurface7_GetSurfaceDesc(surface, &about));
+		note(" flags %x size %d %d pitch %d caps %x %x %x levels %d", (int)about.dwFlags, (int)about.dwWidth, (int)about.dwHeight, (int)about.lPitch, (int)about.ddsCaps.dwCaps, (int)about.ddsCaps.dwCaps2,
+			(int)about.ddsCaps.dwCaps3, (int)about.dwMipMapCount);
+		if (format)
+			say_format(&about.ddpfPixelFormat);
+	}
+	note("\n");
+}
+
+static IDirectDrawSurface7 *memory(int width, int height, const DDPIXELFORMAT *format, DWORD more)
+{
+	DDSURFACEDESC2 about = {.dwSize = sizeof about, .dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | (format ? DDSD_PIXELFORMAT : 0), .dwWidth = width, .dwHeight = height,
+		.ddsCaps.dwCaps = (more ? more : DDSCAPS_OFFSCREENPLAIN) | DDSCAPS_SYSTEMMEMORY};
+	IDirectDrawSurface7 *made = NULL;
+	if (format)
+		about.ddpfPixelFormat = *format;
+	IDirectDraw7_CreateSurface(seven, &about, &made, NULL);
+	return made;
+}
