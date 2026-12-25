@@ -662,3 +662,88 @@ static void copy_bits(const picture *to, const picture *from)
 				from->bits + (size_t)(from->z + z) * from->slice_pitch + (size_t)(from->y / unit + row) * from->row_pitch + row_bytes(format, from->x),
 				bytes);
 }
+
+HRESULT copy_picture(const picture *to, const picture *from, DWORD filter, D3DCOLOR key)
+{
+	const UINT way = filter & 0xff;
+	if (way < D3DX_FILTER_NONE || way > D3DX_FILTER_BOX)
+		return D3DERR_INVALIDCALL;
+	if (!to->width || !to->height || !to->depth || !from->width || !from->height || !from->depth)
+		return D3D_OK;
+	const BOOL same_size = to->width == from->width && to->height == from->height && to->depth == from->depth;
+	const BOOL same_format = to->format == from->format && (to->format->kind != PIXEL_INDEXED || !to->palette || !from->palette ||
+		!memcmp(to->palette, from->palette, 256 * sizeof *to->palette));
+	const DWORD srgb = filter & D3DX_FILTER_SRGB;
+	const BOOL back = srgb == D3DX_FILTER_SRGB;
+	if (same_size && same_format && !key && (!srgb || srgb == D3DX_FILTER_SRGB) && aligned(to) && aligned(from)) {
+		copy_bits(to, from);
+		return D3D_OK;
+	}
+	if (to->format->kind == PIXEL_OPAQUE || from->format->kind == PIXEL_OPAQUE)
+		return E_NOTIMPL;
+	const BOOL filtered = way > D3DX_FILTER_POINT && !same_size, dither = (filter & (D3DX_FILTER_DITHER | D3DX_FILTER_DITHER_DIFFUSION)) != 0;
+	const row_source source = {from, filter, key};
+	side sides[3] = {{NULL}};
+	row_store store = {NULL};
+	HRESULT result = E_OUTOFMEMORY;
+	D3DXVECTOR4 *const row = ALLOC(to->width * sizeof *row), *const blocks = ALLOC((size_t)(to->width + 8) * 4 * sizeof *blocks);
+	store.whole = ALLOC(MAX(from->width, to->width) * sizeof *store.whole);
+	if (!row || !blocks || !store.whole)
+		goto done;
+	if (filtered) {
+		const BOOL half = way == D3DX_FILTER_BOX && halves(to->width, from->width) && halves(to->height, from->height) && halves(to->depth, from->depth);
+		if (!make_side(&sides[0], to->width, from->width, way, half) || !make_side(&sides[1], to->height, from->height, way, half) ||
+			!make_side(&sides[2], to->depth, from->depth, way, half))
+			goto done;
+		store.width = to->width;
+		store.room = sides[1].most * sides[2].most;
+		store.rows = ALLOC((size_t)store.room * store.width * sizeof *store.rows);
+		store.keys = ALLOC(store.room * sizeof *store.keys);
+		if (!store.rows || !store.keys)
+			goto done;
+	}
+	for (UINT z = 0; z < to->depth; ++z)
+		for (UINT y = 0; y < to->height; ++y) {
+			memset(row, 0, to->width * sizeof *row);
+			if (filtered) {
+				const share *const down = &sides[1].shares[y], *const deep = &sides[2].shares[z];
+				for (UINT slice = 0; slice < deep->count; ++slice)
+					for (UINT line = 0; line < down->count; ++line) {
+						const float weight = deep->weights[slice] * down->weights[line];
+						const D3DXVECTOR4 *const part = stored_row(&store, &source, &sides[0],
+							inside(down->first + (int)line, from->height, (filter & D3DX_FILTER_MIRROR_V) != 0),
+							inside(deep->first + (int)slice, from->depth, (filter & D3DX_FILTER_MIRROR_W) != 0));
+						for (UINT value = 0; value < 4 * to->width; ++value)
+							((float *)row)[value] += ((const float *)part)[value] * weight;
+					}
+			} else if (way == D3DX_FILTER_NONE || same_size) {
+				/* What lies outside the source is transparent black. */
+				if (y < from->height && z < from->depth) {
+					read_row(&source, y, z, store.whole);
+					memcpy(row, store.whole, MIN(to->width, from->width) * sizeof *row);
+				}
+			} else {
+				read_row(&source, (UINT)((UINT64)y * from->height / to->height), (UINT)((UINT64)z * from->depth / to->depth), store.whole);
+				for (UINT x = 0; x < to->width; ++x)
+					row[x] = store.whole[(UINT64)x * from->width / to->width];
+			}
+			if (filter & D3DX_FILTER_SRGB_OUT)
+				for (UINT x = 0; x < to->width; ++x) {
+					row[x].x = from_linear(row[x].x, back);
+					row[x].y = from_linear(row[x].y, back);
+					row[x].z = from_linear(row[x].z, back);
+				}
+			change_range(row, to->width, from->format, to->format);
+			write_pixels(to, y, z, row, dither, blocks);
+		}
+	result = D3D_OK;
+done:
+	for (int part = 0; part < 3; ++part)
+		free_side(&sides[part]);
+	FREE(store.rows);
+	FREE(store.keys);
+	FREE(store.whole);
+	FREE(row);
+	FREE(blocks);
+	return result;
+}
