@@ -184,3 +184,98 @@ static D3DXQUATERNION control(const D3DXQUATERNION *at, const D3DXQUATERNION *be
 	D3DXQuaternionMultiply(&one, at, &one);
 	return one;
 }
+
+void WINAPI D3DXQuaternionSquadSetup(D3DXQUATERNION *a, D3DXQUATERNION *b, D3DXQUATERNION *c, const D3DXQUATERNION *q0, const D3DXQUATERNION *q1,
+	const D3DXQUATERNION *q2, const D3DXQUATERNION *q3)
+{
+	const D3DXQUATERNION at = *q1, before = nearer(q0, &at), next = nearer(q2, &at), last = nearer(q3, &next);
+	*a = control(&at, &before, &next);
+	*b = control(&next, &at, &last);
+	*c = next;
+}
+
+/* The stack of matrices, whose top one the calls change. */
+
+typedef struct {
+	ID3DXMatrixStack ID3DXMatrixStack_iface;
+	LONG references;
+	UINT top, room;
+	D3DXMATRIX *matrices;
+} matrix_stack;
+
+static matrix_stack *stack_of(ID3DXMatrixStack *iface)
+{
+	return CONTAINING_RECORD(iface, matrix_stack, ID3DXMatrixStack_iface);
+}
+
+static HRESULT WINAPI stack_query(ID3DXMatrixStack *iface, REFIID riid, void **out)
+{
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_ID3DXMatrixStack) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	iface->lpVtbl->AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI stack_add(ID3DXMatrixStack *iface)
+{
+	return InterlockedIncrement(&stack_of(iface)->references);
+}
+
+static ULONG WINAPI stack_release(ID3DXMatrixStack *iface)
+{
+	matrix_stack *const self = stack_of(iface);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		FREE(self->matrices);
+		FREE(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI stack_pop(ID3DXMatrixStack *iface)
+{
+	matrix_stack *const self = stack_of(iface);
+	if (self->top)
+		--self->top;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI stack_push(ID3DXMatrixStack *iface)
+{
+	matrix_stack *const self = stack_of(iface);
+	if (self->top + 1 == self->room) {
+		D3DXMATRIX *const matrices = grow(self->matrices, self->room * 2 * sizeof *matrices);
+		if (!matrices)
+			return E_OUTOFMEMORY;
+		self->matrices = matrices;
+		self->room *= 2;
+	}
+	self->matrices[self->top + 1] = self->matrices[self->top];
+	++self->top;
+	return D3D_OK;
+}
+
+static D3DXMATRIX *WINAPI stack_get_top(ID3DXMatrixStack *iface)
+{
+	return stack_of(iface)->matrices + stack_of(iface)->top;
+}
+
+static HRESULT WINAPI stack_identity(ID3DXMatrixStack *iface)
+{
+	D3DXMatrixIdentity(stack_get_top(iface));
+	return D3D_OK;
+}
+
+static HRESULT WINAPI stack_load(ID3DXMatrixStack *iface, const D3DXMATRIX *matrix)
+{
+	*stack_get_top(iface) = *matrix;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI stack_multiply(ID3DXMatrixStack *iface, const D3DXMATRIX *matrix)
+{
+	D3DXMATRIX *const top = stack_get_top(iface);
+	D3DXMatrixMultiply(top, top, matrix);
+	return D3D_OK;
+}
