@@ -90,3 +90,74 @@ def enumeration(body):
         values.append("%s = %d" % (name, last))
     return ", ".join(values)
 
+
+def parameters(text, width):
+    result = []
+    for part in text.split(","):
+        part = re.sub(r'\s*=.*$', '', " ".join(re.sub(r'__RPC__\w+|_\w+_opt_|_(?:In|Out|Inout|COM_Outptr)\w*_', '', part).split()))
+        if not part or part == "void":
+            continue
+        match = re.match(r'(.*?)(\w+)$', part)
+        kind = " ".join(plain(word) for word in match.group(1).replace("*", " * ").split())
+        kind = kind.replace("ADO_LONGPTR", width).replace("_LONGPTR", width).replace("PositionEnum_Param", "__int64" if width == "__int64" else "PositionEnum")
+        result.append((kind, match.group(2)))
+    return result
+
+
+def line(owner, name, args):
+    kind, name = "", plain(name)
+    for prefix, attribute in (("get_", "propget"), ("putref_", "propputref"), ("put_", "propput")):
+        if name.startswith(prefix):
+            kind, name = attribute, name[len(prefix):]
+    left_out = LEFT_OUT.get(owner, {}).get(name, {}) if not kind else {}
+    written = []
+    for index, (type_name, arg) in enumerate(args):
+        last = index == len(args) - 1
+        stars = type_name.count("*")
+        # The last pointer is what the member gives, but for those that take an object or change a value.
+        gives = last and (kind == "propget" or not kind and (stars == 2 or stars == 1 and re.match(r'(VARIANT_BOOL|BSTR|VARIANT|long|LONG|CompareEnum) \*$', type_name)))
+        direction = "out, retval" if gives else "out" if "Affected" in arg else "in"
+        if index in left_out:
+            # The compiler of IDL keeps no 64-bit values: the member gets a zero, and CopyTo hears that it was left out.
+            value = None if type_name == "__int64" else left_out[index]
+            direction += ", optional" if value is None else ", defaultvalue(%s)" % value
+        written.append("[%s] %s %s_" % (direction, type_name, arg))
+    attributes = [part for part in ("id(%#x)" % (IDS[owner][name] & 0xffffffff) if name in IDS[owner] else "", kind, "hidden" if name in HIDDEN else "") if part]
+    return "\t\t%sHRESULT %s(%s);" % ("[%s] " % ", ".join(attributes) if attributes else "", name, ", ".join(written))
+
+
+def main():
+    header = open(sys.argv[1]).read()
+    width = "__int64" if sys.argv[2] == "64" else "long"
+    identity = "%08x-0000-0010-8000-00aa006d2ea4"
+    found = {plain(name): (guid, plain(parent), METHOD.findall(body)) for guid, name, parent, body in INTERFACE.findall(header)}
+    out = ['import "oaidl.idl";', '', '[uuid(%s), version(2.8), helpstring("ActiveX Data Objects 2.8 Library")]' % LIBRARY_ID, 'library ADODB', '{',
+           '\timportlib("stdole2.tlb");', '']
+    for _, body, name in ENUM.findall(header):
+        out.append("\ttypedef enum { %s } %s;" % (enumeration(body), name))
+    out.extend("\tinterface %s;" % name for name in CHOSEN)
+    for name in CHOSEN:
+        guid, parent, methods = found[name]
+        out.append("\n\t[object, uuid(%s), dual, oleautomation, nonextensible]\n\tinterface %s : %s\n\t{" % (guid, name, parent))
+        out.extend(line(name, method, parameters(arguments, width)) for method, arguments in methods)
+        out.append("\t}")
+    for name, number in EVENTS.items():
+        methods = found[name + "Vt"][2]
+        out.append("\n\t[uuid(%s)]\n\tdispinterface %s\n\t{\n\tproperties:\n\tmethods:" % (identity % number, name))
+        for index, (method, arguments) in enumerate(methods):
+            method = plain(method)
+            args = ["[in%s] %s %s_" % (", out" if "*" in kind and not re.match(r'(Error|_Connection|_Recordset|_Command) \*$', kind) else "", kind, arg)
+                    for kind, arg in parameters(arguments, width)]
+            out.append("\t\t[id(%d)] HRESULT %s(%s);" % (EVENT_IDS.get(method, index + (9 if name == "RecordsetEvents" else 0)), method, ", ".join(args)))
+        out.append("\t}")
+    for name, number, face, events in CLASSES:
+        out.append("\n\t[uuid(%s)]\n\tcoclass %s\n\t{\n\t\t[default] interface %s;" % (identity % number, name, face))
+        if events:
+            out.append("\t\t[default, source] dispinterface %s;" % events)
+        out.append("\t}")
+    out.append("}")
+    open(sys.argv[3], "w").write("\n".join(out) + "\n")
+
+
+if __name__ == "__main__":
+    main()
