@@ -329,3 +329,100 @@ public:
 	istream &seekg(streamoff, ios::seek_dir);
 	streampos tellg();
 	void eatwhite();
+
+protected:
+	istream();
+	istream(const istream &);
+	istream &operator=(streambuf *);
+	istream &operator=(const istream &);
+	istream &get(char *, int, int);
+
+private:
+	int getint(char *);
+	int getdouble(char *, int);
+
+	int delimiter_, count_;
+};
+
+class EXPORT ostream : virtual public ios {
+public:
+	ostream(streambuf *);
+	virtual ~ostream();
+	ostream &flush();
+	int opfx();
+	void osfx();
+	ostream &operator<<(ostream &(__cdecl *)(ostream &));
+	ostream &operator<<(ios &(__cdecl *)(ios &));
+	ostream &operator<<(const char *);
+	ostream &operator<<(const unsigned char *);
+	ostream &operator<<(const signed char *);
+	ostream &operator<<(char);
+	ostream &operator<<(unsigned char);
+	ostream &operator<<(signed char);
+	ostream &operator<<(short);
+	ostream &operator<<(unsigned short);
+	ostream &operator<<(int);
+	ostream &operator<<(unsigned int);
+	ostream &operator<<(long);
+	ostream &operator<<(unsigned long);
+	ostream &operator<<(float);
+	ostream &operator<<(double);
+	ostream &operator<<(long double);
+	ostream &operator<<(const void *);
+	ostream &operator<<(streambuf *);
+	ostream &put(char);
+	ostream &put(unsigned char);
+	ostream &put(signed char);
+	ostream &write(const char *, int);
+	ostream &write(const unsigned char *, int);
+	ostream &write(const signed char *, int);
+	ostream &seekp(streampos);
+	ostream &seekp(streamoff, ios::seek_dir);
+	streampos tellp();
+
+protected:
+	ostream();
+	ostream(const ostream &);
+	ostream &operator=(streambuf *);
+	ostream &operator=(const ostream &);
+
+private:
+	ostream &writepad(const char *, const char *);
+	void raven_fraction(double, int);
+
+	int spare_;
+};
+
+class EXPORT iostream : public istream, public ostream {
+public:
+	iostream(streambuf *);
+	virtual ~iostream();
+
+protected:
+	iostream();
+	iostream(const iostream &);
+	iostream &operator=(streambuf *);
+	iostream &operator=(iostream &);
+};
+
+class EXPORT istream_withassign : public istream {
+public:
+	istream_withassign();
+	istream_withassign(streambuf *);
+	istream_withassign(const istream_withassign &);
+	virtual ~istream_withassign();
+	istream &operator=(const istream &);
+	istream &operator=(streambuf *);
+	istream_withassign &operator=(const istream_withassign &);
+};
+
+class EXPORT ostream_withassign : public ostream {
+public:
+	ostream_withassign();
+	ostream_withassign(streambuf *);
+	ostream_withassign(const ostream_withassign &);
+	virtual ~ostream_withassign();
+	ostream &operator=(const ostream &);
+	ostream &operator=(streambuf *);
+	ostream_withassign &operator=(const ostream_withassign &);
+};
