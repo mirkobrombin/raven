@@ -255,3 +255,30 @@ static HRESULT WINAPI time_SetFileTime(date_time *self, BSTR text, VARIANT_BOOL 
 	}
 	return from_units(self, value, local != VARIANT_FALSE);
 }
+
+#define PART_METHODS(name) time_get_##name, time_put_##name, time_get_##name##Specified, time_put_##name##Specified
+static const void *const time_methods[] = {BASE, time_get_Value, time_put_Value, PART_METHODS(Year), PART_METHODS(Month), PART_METHODS(Day), PART_METHODS(Hours),
+	PART_METHODS(Minutes), PART_METHODS(Seconds), PART_METHODS(Microseconds), PART_METHODS(UTC), time_get_IsInterval, time_put_IsInterval, time_GetVarDate,
+	time_SetVarDate, time_GetFileTime, time_SetFileTime};
+#define PART_MEMBERS(name, place, id) \
+	{name, place, GET, "", 'l', 0, id}, {name, place + 1, PUT, "l", 0, 0, id}, {name L"Specified", place + 2, GET, "", 'b', 0, id + 1}, \
+		{name L"Specified", place + 3, PUT, "b", 0, 0, id + 1}
+static const member time_members[] = {{L"Value", 7, GET, "", 's'}, {L"Value", 8, PUT, "s"}, PART_MEMBERS(L"Year", 9, 1), PART_MEMBERS(L"Month", 13, 3),
+	PART_MEMBERS(L"Day", 17, 5), PART_MEMBERS(L"Hours", 21, 7), PART_MEMBERS(L"Minutes", 25, 9), PART_MEMBERS(L"Seconds", 29, 11),
+	PART_MEMBERS(L"Microseconds", 33, 13), PART_MEMBERS(L"UTC", 37, 15), {L"IsInterval", 41, GET, "", 'b', 0, 17}, {L"IsInterval", 42, PUT, "b", 0, 0, 17},
+	{L"GetVarDate", 43, METHOD, "o", 'd', 1, 18}, {L"SetVarDate", 44, METHOD, "do", 0, 1, 19}, {L"GetFileTime", 45, METHOD, "o", 's', 1, 20},
+	{L"SetFileTime", 46, METHOD, "so", 0, 1, 21}};
+static const thing_kind time_kind = KIND(SWbemDateTime, time_members, NULL, NULL, L"Value");
+
+HRESULT datetime_create(IDispatch **out)
+{
+	date_time *const made = thing_new(sizeof *made, time_methods, &time_kind);
+	int part;
+	*out = (IDispatch *)made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	for (part = 0; part < PARTS; ++part)
+		made->told[part] = TRUE;
+	made->values[MONTH] = made->values[DAY] = 1;
+	return S_OK;
+}
