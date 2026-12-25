@@ -2320,6 +2320,7 @@ void NativeProcess::end_call()
 	state->side().awaiting_api=false;
 	state->side().awaiting_syscall=false;
 	state->side().translated_words.reset();
+	state->side().outer_translated.clear();
 }
 
 uint64_t NativeProcess::return_gate() const
@@ -4175,18 +4176,29 @@ void NativeProcess::set_resume_hook(std::function<void()> hook)
 
 void NativeProcess::begin_translated_call(std::vector<uint64_t> words, std::array<uint64_t, 4> floats)
 {
-	if (state->side().translated_words)
-		throw std::runtime_error("a translated native call is already running");
-	state->side().translated_words = std::move(words);
-	state->side().translated_depth = state->side().callbacks.size();
-	state->side().translated_floats = floats;
-	state->side().translated_result = 0;
+	auto &side = state->side();
+	if (side.translated_words)
+		side.outer_translated.push_back({std::move(*side.translated_words), side.translated_depth, side.translated_floats, side.translated_result});
+	side.translated_words = std::move(words);
+	side.translated_depth = side.callbacks.size();
+	side.translated_floats = floats;
+	side.translated_result = 0;
 }
 
 uint64_t NativeProcess::end_translated_call()
 {
-	state->side().translated_words.reset();
-	return state->side().translated_result;
+	auto &side = state->side();
+	const auto result = side.translated_result;
+	side.translated_words.reset();
+	if (!side.outer_translated.empty()) {
+		auto &outer = side.outer_translated.back();
+		side.translated_words = std::move(outer.words);
+		side.translated_depth = outer.depth;
+		side.translated_floats = outer.floats;
+		side.translated_result = outer.result;
+		side.outer_translated.pop_back();
+	}
+	return result;
 }
 
 std::vector<uint64_t> NativeProcess::api_arguments(size_t count) const
