@@ -1524,6 +1524,19 @@ static BOOL fn_rgb(builtin_call *c)
 	return set_long(c, r | (g << 8) | (b << 16));
 }
 
+static HWND owner_window(builtin_call *c)
+{
+	HWND owner = NULL;
+	if (c->en->site) {
+		IActiveScriptSiteWindow *window = NULL;
+		if (SUCCEEDED(IActiveScriptSite_QueryInterface(c->en->site, &IID_IActiveScriptSiteWindow, (void **)&window)) && window) {
+			IActiveScriptSiteWindow_GetWindow(window, &owner);
+			IActiveScriptSiteWindow_Release(window);
+		}
+	}
+	return owner;
+}
+
 static BOOL fn_msgbox(builtin_call *c)
 {
 	BSTR text, title = NULL;
@@ -1534,15 +1547,7 @@ static BOOL fn_msgbox(builtin_call *c)
 		SysFreeString(text);
 		return FALSE;
 	}
-	HWND owner = NULL;
-	if (c->en->site) {
-		IActiveScriptSiteWindow *window = NULL;
-		if (SUCCEEDED(IActiveScriptSite_QueryInterface(c->en->site, &IID_IActiveScriptSiteWindow, (void **)&window)) && window) {
-			IActiveScriptSiteWindow_GetWindow(window, &owner);
-			IActiveScriptSiteWindow_Release(window);
-		}
-	}
-	int answer = MessageBoxW(owner, text, title ? title : L"VBScript", (UINT)buttons);
+	int answer = MessageBoxW(owner_window(c), text, title ? title : L"VBScript", (UINT)buttons);
 	SysFreeString(text);
 	SysFreeString(title);
 	return set_long(c, answer);
