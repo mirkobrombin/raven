@@ -65,3 +65,76 @@ static HRESULT seeking_of(film *self, IMediaSeeking **out)
 {
 	return self->graph && self->hub->seeking ? IGraphBuilder_QueryInterface(self->graph, &IID_IMediaSeeking, (void **)out) : E_NOINTERFACE;
 }
+
+static HRESULT WINAPI face_about(IAMMultiMediaStream *self, DWORD *flags, STREAM_TYPE *type)
+{
+	film *const mine = of_face(self);
+	if (flags)
+		*flags = (mine->hub->filter.clock ? MMSSF_HASCLOCK : 0) | (mine->hub->seeking ? MMSSF_SUPPORTSEEK : 0);
+	if (type)
+		*type = mine->type;
+	return S_OK;
+}
+static HRESULT WINAPI face_stream(IAMMultiMediaStream *self, REFMSPID purpose, IMediaStream **out)
+{
+	return IMediaStreamFilter_GetMediaStream(&of_face(self)->hub->face, purpose, out);
+}
+static HRESULT WINAPI face_streams(IAMMultiMediaStream *self, LONG index, IMediaStream **out)
+{
+	return IMediaStreamFilter_EnumMediaStreams(&of_face(self)->hub->face, index, out);
+}
+static HRESULT WINAPI face_state(IAMMultiMediaStream *self, STREAM_STATE *out) { return out ? (*out = of_face(self)->state, S_OK) : E_POINTER; }
+static HRESULT WINAPI face_set_state(IAMMultiMediaStream *self, STREAM_STATE state)
+{
+	HRESULT status;
+	if (state != STREAMSTATE_RUN && state != STREAMSTATE_STOP)
+		return E_INVALIDARG;
+	if (SUCCEEDED(status = control(of_face(self), state == STREAMSTATE_RUN)))
+		of_face(self)->state = state;
+	return status;
+}
+static HRESULT WINAPI face_time(IAMMultiMediaStream *self, STREAM_TIME *out) { return out ? hub_time(of_face(self)->hub, out) : E_POINTER; }
+static HRESULT WINAPI face_duration(IAMMultiMediaStream *self, STREAM_TIME *out)
+{
+	IMediaSeeking *seeking;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	if (FAILED(status = seeking_of(of_face(self), &seeking)))
+		return status;
+	status = IMediaSeeking_GetDuration(seeking, out);
+	IMediaSeeking_Release(seeking);
+	return FAILED(status) ? S_FALSE : status;
+}
+static HRESULT WINAPI face_seek(IAMMultiMediaStream *self, STREAM_TIME time)
+{
+	IMediaSeeking *seeking;
+	HRESULT status;
+	if (FAILED(seeking_of(of_face(self), &seeking)))
+		return MS_E_NOSEEKING;
+	status = IMediaSeeking_SetPositions(seeking, &time, AM_SEEKING_AbsolutePositioning, NULL, AM_SEEKING_NoPositioning);
+	IMediaSeeking_Release(seeking);
+	return status;
+}
+static HRESULT WINAPI face_end_event(IAMMultiMediaStream *self, HANDLE *out) { return out ? (*out = of_face(self)->hub->ended, S_OK) : E_POINTER; }
+
+static HRESULT start(film *self, STREAM_TYPE type, IGraphBuilder *graph)
+{
+	HRESULT status = S_OK;
+	if (self->graph && graph && self->graph != graph)
+		return E_INVALIDARG;
+	if (!self->graph) {
+		if (graph)
+			IGraphBuilder_AddRef(graph);
+		else if (FAILED(status = CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IGraphBuilder, (void **)&graph)))
+			return status;
+		if (FAILED(status = IGraphBuilder_AddFilter(graph, &self->hub->filter.face, L"MediaStreamFilter"))) {
+			IGraphBuilder_Release(graph);
+			return status;
+		}
+		self->graph = graph;
+	}
+	self->type = type;
+	self->started = TRUE;
+	return S_OK;
+}
