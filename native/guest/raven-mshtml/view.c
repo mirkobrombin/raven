@@ -720,3 +720,75 @@ BOOL hear_pointer(document *page, UINT message, int x, int y, WPARAM keys)
 	object_drop(&page->base.base);
 	return stopped;
 }
+
+static HCURSOR cursor_for(document *page)
+{
+	static const struct {
+		const char *name;
+		const WCHAR *cursor;
+	} cursors[] = {{"pointer", IDC_HAND}, {"hand", IDC_HAND}, {"text", IDC_IBEAM}, {"wait", IDC_WAIT}, {"progress", IDC_APPSTARTING}, {"crosshair", IDC_CROSS},
+		{"help", IDC_HELP}, {"move", IDC_SIZEALL}, {"n-resize", IDC_SIZENS}, {"s-resize", IDC_SIZENS}, {"e-resize", IDC_SIZEWE}, {"w-resize", IDC_SIZEWE},
+		{"col-resize", IDC_SIZEWE}, {"row-resize", IDC_SIZENS}, {"ne-resize", IDC_SIZENESW}, {"sw-resize", IDC_SIZENESW}, {"nw-resize", IDC_SIZENWSE},
+		{"se-resize", IDC_SIZENWSE}, {"not-allowed", IDC_NO}, {"no-drop", IDC_NO}, {"default", IDC_ARROW}};
+	char text[64];
+	POINT at;
+	int index;
+	if (!page->hovered || !page->layout)
+		return LoadCursorW(NULL, IDC_ARROW);
+	if (page->hovered->number >= 0 && html_computed(page->layout, page->hovered->number, "cursor", text, sizeof text))
+		for (index = 0; index < ARRAYSIZE(cursors); ++index)
+			if (!lstrcmpiA(text, cursors[index].name))
+				return LoadCursorW(NULL, cursors[index].cursor);
+	GetCursorPos(&at);
+	ScreenToClient(page->window, &at);
+	return LoadCursorW(NULL, link_of(page->hovered, at.x + page->scroll_x, at.y + page->scroll_y) ? IDC_HAND : IDC_ARROW);
+}
+
+/* ---- keys ---- */
+
+static node *keyed(document *page)
+{
+	node *one = page->active;
+	if (one)
+		return one;
+	for (one = &page->base; one; one = node_after(one, &page->base))
+		if (is_tag(one, L"body"))
+			return one;
+	return &page->base;
+}
+
+static BOOL is_push(const node *one)
+{
+	const WCHAR *const type = is_tag(one, L"input") || is_tag(one, L"button") ? input_type(one) : L"";
+	return is_tag(one, L"button") || !lstrcmpW(type, L"button") || !lstrcmpW(type, L"submit") || !lstrcmpW(type, L"reset") || !lstrcmpW(type, L"image") ||
+		!lstrcmpW(type, L"file");
+}
+
+/* Enter within a form presses the button that sends it, or sends it when one text is all it asks for. */
+static BOOL press_enter(document *page)
+{
+	node *const now = page->active;
+	node *const form = now ? form_of(now) : NULL;
+	happening click = {L"click"};
+	node *one;
+	int texts = 0;
+	if (!now)
+		return FALSE;
+	if (is_push(now) || is_tag(now, L"a")) {
+		click_element(now, &click);
+		return TRUE;
+	}
+	if (!form || !is_tag(now, L"input"))
+		return FALSE;
+	for (one = form->first; one; one = node_after(one, form)) {
+		const WCHAR *const type = is_tag(one, L"input") || is_tag(one, L"button") ? input_type(one) : L"";
+		if ((!lstrcmpW(type, L"submit") || !lstrcmpW(type, L"image")) && !is_disabled(one)) {
+			click_element(one, &click);
+			return TRUE;
+		}
+		texts += !lstrcmpW(type, L"text") || !lstrcmpW(type, L"password");
+	}
+	if (texts == 1 && fire_simple(&form->base, L"submit"))
+		submit_form(form, NULL);
+	return TRUE;
+}
