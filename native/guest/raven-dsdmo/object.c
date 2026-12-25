@@ -398,3 +398,94 @@ static HRESULT WINAPI info_time_now(void *self, GUID *format, DWORD *data)
 static const void *const info_table[] = {info_query, info_reference, info_release, info_count, info_about, info_text, info_time_count, info_time, info_time_now};
 
 /* ---- the streams and their types ---- */
+
+static HRESULT WINAPI object_streams(void *self, DWORD *ins, DWORD *outs)
+{
+	(void)self;
+	if (!ins || !outs)
+		return E_POINTER;
+	*ins = *outs = 1;
+	return S_OK;
+}
+static HRESULT WINAPI object_stream_about(void *self, DWORD stream, DWORD *flags)
+{
+	(void)self;
+	return stream ? DMO_E_INVALIDSTREAMINDEX : flags ? (*flags = 0, S_OK) : E_POINTER;
+}
+
+static HRESULT type_make(const WAVEFORMATEX *format, DMO_MEDIA_TYPE *out)
+{
+	BYTE *const kept = CoTaskMemAlloc(sizeof *format);
+	if (!kept)
+		return E_OUTOFMEMORY;
+	memcpy(kept, format, sizeof *format);
+	*out = (DMO_MEDIA_TYPE){MEDIATYPE_Audio, format->wFormatTag == WAVE_FORMAT_PCM ? MEDIASUBTYPE_PCM : MEDIASUBTYPE_IEEE_FLOAT, TRUE, FALSE,
+		format->nBlockAlign, FORMAT_WaveFormatEx, NULL, sizeof *format, kept};
+	return S_OK;
+}
+
+static HRESULT WINAPI object_type(void *self, DWORD stream, DWORD index, DMO_MEDIA_TYPE *out)
+{
+	static const WAVEFORMATEX usual = {WAVE_FORMAT_PCM, 2, 44100, 44100 * 4, 4, 16, 0};
+	(void)self;
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	if (index)
+		return DMO_E_NO_MORE_ITEMS;
+	return out ? type_make(&usual, out) : S_OK;
+}
+
+static BOOL format_allowed(const object *self, const DMO_MEDIA_TYPE *type)
+{
+	const WAVEFORMATEX *const format = (const WAVEFORMATEX *)type->pbFormat;
+	if (!IsEqualGUID(&type->majortype, &MEDIATYPE_Audio) || !IsEqualGUID(&type->formattype, &FORMAT_WaveFormatEx) ||
+		(!IsEqualGUID(&type->subtype, &MEDIASUBTYPE_PCM) && !IsEqualGUID(&type->subtype, &MEDIASUBTYPE_IEEE_FLOAT)) ||
+		type->cbFormat < sizeof(PCMWAVEFORMAT) || !format)
+		return FALSE;
+	const BOOL right_size = format->wFormatTag == WAVE_FORMAT_PCM ? format->wBitsPerSample == 8 || format->wBitsPerSample == 16 :
+		format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && format->wBitsPerSample == 32;
+	if (self->about == &descriptions[EFFECT_WAVES] && format->wBitsPerSample == 8)
+		return FALSE;
+	return right_size && (format->nChannels == 1 || format->nChannels == 2) && format->nSamplesPerSec >= 100 && format->nSamplesPerSec <= 200000 &&
+		format->nBlockAlign == format->nChannels * format->wBitsPerSample / 8;
+}
+
+/* The frequencies of the distortion and of the equalizer stay below a third of the rate, and do not go back up with a higher rate. */
+static void hold_frequencies(object *self, float highest)
+{
+	for (DWORD each = 0; each < self->about->count; ++each) {
+		const parameter *const about = &self->about->parameters[each];
+		const BOOL frequency = self->about == &descriptions[EFFECT_DISTORTION] ? about->place >= 2 : self->about == &descriptions[EFFECT_EQUALIZER] && !about->place;
+		if (frequency && self->values[about->place].real > highest)
+			self->values[about->place].real = highest;
+	}
+}
+
+/* Both sides have one format: whichever is set last must be as the first. */
+static HRESULT set_type(object *self, int side, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags)
+{
+	if (stream)
+		return DMO_E_INVALIDSTREAMINDEX;
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (flags & DMO_SET_TYPEF_CLEAR) {
+		self->set[side] = self->ready = FALSE;
+	} else if (!type) {
+		status = E_POINTER;
+	} else if (!format_allowed(self, type) || (self->set[!side] && memcmp(type->pbFormat, &self->formats[!side], sizeof(PCMWAVEFORMAT)))) {
+		status = DMO_E_TYPE_NOT_ACCEPTED;
+	} else if (!(flags & DMO_SET_TYPEF_TEST_ONLY)) {
+		memset(&self->formats[side], 0, sizeof self->formats[side]);
+		memcpy(&self->formats[side], type->pbFormat, sizeof(PCMWAVEFORMAT));
+		self->set[side] = TRUE;
+		if (self->set[!side]) {
+			self->ready = effect_start(&self->sound, self->formats[side].nSamplesPerSec, self->formats[side].nChannels);
+			status = self->ready ? S_OK : E_OUTOFMEMORY;
+			hold_frequencies(self, (float)(self->formats[side].nSamplesPerSec / 3));
+		}
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+static HRESULT WINAPI object_set_input(void *self, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags) { return set_type(object_at(self, WHOLE_OBJECT), 0, stream, type, flags); }
+static HRESULT WINAPI object_set_output(void *self, DWORD stream, const DMO_MEDIA_TYPE *type, DWORD flags) { return set_type(object_at(self, WHOLE_OBJECT), 1, stream, type, flags); }
