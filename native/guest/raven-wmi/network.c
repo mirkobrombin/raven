@@ -72,3 +72,79 @@ static void put_title(class_object *object, ULONG index, const IP_ADAPTER_ADDRES
 	put_number(object, L"Index", index);
 	put_number(object, L"InterfaceIndex", one->IfIndex);
 }
+
+static void fill_adapters(const class_schema *schema, instance_list *list)
+{
+	IP_ADAPTER_ADDRESSES *const all = list_adapters();
+	ULONG index = 0;
+	for (const IP_ADAPTER_ADDRESSES *one = all; one; one = one->Next) {
+		const BOOL up = one->OperStatus == IfOperStatusUp, air = one->IfType == IF_TYPE_IEEE80211;
+		WCHAR text[64];
+		if (one->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
+			continue;
+		class_object *object = make_object(schema, TRUE);
+		if (!object)
+			break;
+		put_title(object, ++index, one);
+		wsprintfW(text, L"%u", index);
+		put_text(object, L"DeviceID", text);
+		put_text(object, L"Name", one->Description);
+		put_text(object, L"ProductName", one->Description);
+		put_text(object, L"NetConnectionID", one->FriendlyName);
+		put_text(object, L"Manufacturer", L"Raven");
+		put_text(object, L"ServiceName", air ? L"netwlan" : L"e1dexpress");
+		put_text(object, L"AdapterType", one->IfType == IF_TYPE_ETHERNET_CSMACD || air ? L"Ethernet 802.3" : L"Wide Area Network (WAN)");
+		put_number(object, L"AdapterTypeID", one->IfType == IF_TYPE_ETHERNET_CSMACD || air ? 0 : 3);
+		put_hardware_address(object, one);
+		put_identifier(object, L"GUID", one);
+		wsprintfW(text, L"PCI\\VEN_1AF4&DEV_1000\\%u&0", index);
+		put_text(object, L"PNPDeviceID", text);
+		put_number(object, L"PhysicalAdapter", one->IfType == IF_TYPE_ETHERNET_CSMACD || air);
+		put_number(object, L"Installed", 1);
+		put_number(object, L"Availability", 3);
+		put_number(object, L"NetEnabled", up);
+		put_number(object, L"NetConnectionStatus", up ? 2 : 7);
+		if (up)
+			put_number(object, L"Speed", one->TransmitLinkSpeed);
+		add_instance(list, object);
+	}
+	wmi_free(all);
+}
+
+/* The texts of a list of addresses, one after another in rows of the same size. */
+typedef struct address_texts {
+	WCHAR text[16][INET6_ADDRSTRLEN];
+	const WCHAR *list[16];
+	ULONG count;
+} address_texts;
+
+static void add_address(address_texts *texts, const SOCKET_ADDRESS *address)
+{
+	const SOCKADDR *name = address->lpSockaddr;
+	const void *bytes = name->sa_family == AF_INET ? (const void *)&((const SOCKADDR_IN *)name)->sin_addr : (const void *)&((const SOCKADDR_IN6 *)name)->sin6_addr;
+	if (texts->count < ARRAYSIZE(texts->list) && InetNtopW(name->sa_family, bytes, texts->text[texts->count], INET6_ADDRSTRLEN)) {
+		texts->list[texts->count] = texts->text[texts->count];
+		texts->count++;
+	}
+}
+
+static void put_addresses(class_object *object, const WCHAR *name, const address_texts *texts)
+{
+	if (texts->count)
+		put_texts(object, name, texts->list, texts->count);
+}
+
+/* The mask of an address of four bytes, and the length of the prefix of a longer one. */
+static void add_mask(address_texts *texts, const IP_ADAPTER_UNICAST_ADDRESS *address)
+{
+	const ULONG length = address->OnLinkPrefixLength;
+	const ULONG mask = length >= 32 ? 0xffffffff : length ? ~(0xffffffffu >> length) : 0;
+	WCHAR *text = texts->text[texts->count];
+	if (texts->count >= ARRAYSIZE(texts->list))
+		return;
+	if (address->Address.lpSockaddr->sa_family == AF_INET)
+		wsprintfW(text, L"%u.%u.%u.%u", mask >> 24, mask >> 16 & 0xff, mask >> 8 & 0xff, mask & 0xff);
+	else
+		wsprintfW(text, L"%u", length);
+	texts->list[texts->count++] = text;
+}
