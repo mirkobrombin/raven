@@ -288,3 +288,84 @@ static HRESULT list_create(chm *file, const WCHAR *directory, int next, IEnumSTA
 	*out = &self->face;
 	return S_OK;
 }
+
+/* ---- directories ---- */
+
+static HRESULT WINAPI storage_QueryInterface(IStorage *face, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualGUID(riid, &IID_IUnknown) && !IsEqualGUID(riid, &IID_IStorage))
+		return E_NOINTERFACE;
+	*out = face;
+	IStorage_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI storage_AddRef(IStorage *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, storage, face)->references); }
+
+static ULONG WINAPI storage_Release(IStorage *face)
+{
+	storage *const self = CONTAINING_RECORD(face, storage, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		chm_drop(self->file);
+		release_memory(self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+/* The whole name of a file or, with a slash at its end, of a directory. */
+static WCHAR *whole_name(const storage *self, const OLECHAR *name, BOOL directory)
+{
+	WCHAR *const made = allocate((lstrlenW(self->directory) + lstrlenW(name) + 2) * sizeof(WCHAR)), *at;
+	if (!made)
+		return NULL;
+	lstrcpyW(made, self->directory);
+	lstrcatW(made, *name == '/' || *name == '\\' ? name + 1 : name);
+	for (at = made; *at; ++at)
+		if (*at == '\\')
+			*at = '/';
+	if (directory && at[-1] != '/')
+		lstrcatW(made, L"/");
+	return made;
+}
+
+static HRESULT WINAPI storage_CreateStream(IStorage *face, const OLECHAR *name, DWORD mode, DWORD first, DWORD second, IStream **out) { return refused(); }
+
+static HRESULT WINAPI storage_OpenStream(IStorage *face, const OLECHAR *name, void *first, DWORD mode, DWORD second, IStream **out)
+{
+	const storage *const self = CONTAINING_RECORD(face, storage, face);
+	WCHAR *whole;
+	const entry *found;
+	if (!out || !name)
+		return STG_E_INVALIDPOINTER;
+	*out = NULL;
+	if (!(whole = whole_name(self, name, FALSE)))
+		return E_OUTOFMEMORY;
+	/* The files that describe the compiled one, which start with two colons, stand beside its root. */
+	found = chm_find(self->file, whole[0] == '/' && whole[1] == ':' ? whole + 1 : whole);
+	release_memory(whole);
+	return found ? stream_create(self->file, found, out) : STG_E_FILENOTFOUND;
+}
+
+static HRESULT WINAPI storage_CreateStorage(IStorage *face, const OLECHAR *name, DWORD mode, DWORD first, DWORD second, IStorage **out) { return refused(); }
+
+static HRESULT WINAPI storage_OpenStorage(IStorage *face, const OLECHAR *name, IStorage *priority, DWORD mode, SNB exclude, DWORD reserved, IStorage **out)
+{
+	const storage *const self = CONTAINING_RECORD(face, storage, face);
+	const entry *found;
+	WCHAR *whole;
+	HRESULT status = STG_E_FILENOTFOUND;
+	if (!out || !name)
+		return STG_E_INVALIDPOINTER;
+	*out = NULL;
+	if (!(whole = whole_name(self, name, TRUE)))
+		return E_OUTOFMEMORY;
+	if ((found = chm_entry(self->file, chm_first(self->file, whole))) && !StrCmpNIW(found->name, whole, lstrlenW(whole)))
+		status = storage_create(self->file, whole, out);
+	release_memory(whole);
+	return status;
+}
