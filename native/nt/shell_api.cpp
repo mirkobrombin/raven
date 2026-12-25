@@ -195,7 +195,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 		}
 		if (const auto resolved = paths.resolve(*location); resolved && csidl & 0x8000)
 			std::filesystem::create_directories(resolved->host);
-		call.put_narrow(call[4], to_ansi(*location, 1252), 260);
+		call.put_narrow(call[4], to_ansi(*location, system_ansi_page()), 260);
 		call.ret(0);
 	});
 	// A known folder id names the folder; the path comes in memory the program frees with CoTaskMemFree.
@@ -361,7 +361,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 				}
 			}
 			if (ansi)
-				call.put_narrow(call[1], to_ansi(*location, 1252), 260);
+				call.put_narrow(call[1], to_ansi(*location, system_ansi_page()), 260);
 			else
 				call.put_wide(call[1], *location, 260);
 			call.ret(1);
@@ -627,8 +627,6 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 		call.ret(0x80070002U);
 	});
 	// The program runs as the host account, which holds administrator rights only when it is root.
-	// The application identity only groups taskbar buttons; there is no taskbar to group them on.
-	registry.add("SetCurrentProcessExplicitAppUserModelID", 1, [](ApiCall &call) { call.ret(0); });
 	// The account of a prefix is an administrator under User Account Control: the check answers yes only in an elevated process.
 	// Raven does not stand for the privileges of the host account.
 	// There are no default-program associations to ask about: the registration object is not available.
@@ -642,7 +640,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 	// success, otherwise the error. A program that is started is handed back through `started`.
 	// The command a program of the prefix registered for a kind of file (".txt") or of address ("https") and a verb, as the registry keeps
 	// it under HKEY_CLASSES_ROOT: the kind's own verbs, or those of the class it names.
-	const auto registered_command = [&hive](const std::u16string &kind, const std::u16string &verb) {
+	const auto registered_command = [&hive](const std::u16string &kind, const std::u16string &verb, bool exact = false) {
 		const auto text = [&hive](const std::u16string &path, const std::u16string &name) {
 			uint64_t key = 0;
 			if (hive.open(0x80000000ULL, path, key))
@@ -665,7 +663,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 				continue;
 			if (auto command = text(owner + u"\\shell\\" + verb + u"\\command", u""); !command.empty())
 				return command;
-			if (const auto fallback = text(owner + u"\\shell", u""); !fallback.empty())
+			if (const auto fallback = exact ? std::u16string() : text(owner + u"\\shell", u""); !fallback.empty())
 				if (auto command = text(owner + u"\\shell\\" + fallback + u"\\command", u""); !command.empty())
 					return command;
 		}
@@ -695,8 +693,9 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 		NativeStartup startup;
 		startup.flags = 1;
 		startup.show_window = uint16_t(show);
-		if (!equal_fold(operation, u"open") && !equal_fold(operation, u"edit") && !equal_fold(operation, u"explore") && !equal_fold(operation, u"runas"))
-			return 31;
+		// Any other verb is one the class of a document has a command for, as "print" and "play".
+		const bool own_verb = !equal_fold(operation, u"open") && !equal_fold(operation, u"edit") && !equal_fold(operation, u"explore") &&
+			!equal_fold(operation, u"runas");
 		// ShellExecute takes one pair of quotes off the target: Chromium quotes every address.
 		if (target.size() >= 2 && target.front() == u'"' && target.back() == u'"')
 			target = target.substr(1, target.size() - 2);
@@ -731,11 +730,11 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 		// Who opens a document or an address: the choice the person made for its kind in the control panel; otherwise the program of the
 		// prefix registered for it, before any Linux program.
 		const auto open_with = [&](const std::u16string &kind, const std::u16string &argument) -> std::optional<uint64_t> {
-			auto choice = sandbox().handler(to_utf8(kind));
+			auto choice = own_verb ? std::string() : sandbox().handler(to_utf8(kind));
 			uint32_t error = 0;
 			const int standard[3] = {0, 1, 2};
 			const auto environment = context.environment_block ? context.environment_block() : std::u16string();
-			const auto verb = equal_fold(operation, u"edit") ? u"edit" : u"open";
+			const auto verb = own_verb ? operation : std::u16string(equal_fold(operation, u"edit") ? u"edit" : u"open");
 			// The person chose to be asked: the control panel asks, and its exit code is the answer.
 			if (choice == "ask") {
 				const std::u16string panel_image = u"C:\\Windows\\System32\\control.exe";
@@ -758,7 +757,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 					{}, {}, {}, startup);
 				return started ? 42 : 31;
 			}
-			const auto command = registered_command(kind, verb);
+			const auto command = registered_command(kind, verb, own_verb);
 			if (command.empty())
 				return std::nullopt;
 			started = start_program(context, u"", command_for(command, argument, parameters), directory, standard, environment, nullptr, error,
@@ -775,6 +774,8 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 						return found;
 				return std::nullopt;
 			}();
+			if (!resolved && own_verb)
+				return 2;
 			if (!resolved) {
 				// A bare program name is found along the usual program directories, as Windows does for the open verb.
 				uint32_t error = 0;
@@ -783,7 +784,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 					{}, {}, {}, startup);
 				return started ? 42 : error == 2 ? 2 : error == 193 ? 11 : 31;
 			}
-			if (equal_fold(from_utf8(std::filesystem::path(resolved->host).extension().string()), u".exe") && !std::filesystem::is_directory(resolved->host)) {
+			if (!own_verb && equal_fold(from_utf8(std::filesystem::path(resolved->host).extension().string()), u".exe") && !std::filesystem::is_directory(resolved->host)) {
 				uint32_t error = 0;
 				const int standard[3] = {0, 1, 2};
 				const auto full = paths.dos(resolved->host);
@@ -798,12 +799,13 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 				if (const auto opened = open_with(from_utf8(std::filesystem::path(resolved->host).extension().string()), paths.dos(resolved->host)))
 					return *opened;
 			// A document or a folder no program opens stays in the sandbox: no host program is handed it.
-			sandbox().refuse(resolved->host, "open-on-host");
+			if (!own_verb)
+				sandbox().refuse(resolved->host, "open-on-host");
 			return 31;
 		}
 		if (const auto opened = open_with(target.substr(0, target.find(u':')), target))
 			return *opened;
-		return sandbox().open_address(to_utf8(target)) ? 42 : 31;
+		return !own_verb && sandbox().open_address(to_utf8(target)) ? 42 : 31;
 	};
 	registry.add("ShellExecuteW", 6, [open_target](ApiCall &call) {
 		std::shared_ptr<ProcessObject> started;
