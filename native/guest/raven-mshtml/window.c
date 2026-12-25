@@ -736,3 +736,94 @@ static HRESULT get_document(object *self, VARIANT *out)
 	settle(of(self)->page);
 	return give_shared(out, &of(self)->page->base.base);
 }
+
+static HRESULT get_location(object *self, VARIANT *out)
+{
+	window *const view = of(self);
+	/* The same each time, so that what a script hangs on it stays. The window's own holds no reference on the window. */
+	if (!view->location) {
+		if (!(view->location = object_create(&location_class, sizeof(aspect))))
+			return E_OUTOFMEMORY;
+		((aspect *)view->location)->view = view;
+	}
+	return give_shared(out, view->location);
+}
+
+static HRESULT put_location(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	navigate(of(self)->page, text, NULL);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_history(object *self, VARIANT *out) { return give_aspect(out, &history_class, of(self), 0); }
+static HRESULT get_navigator(object *self, VARIANT *out) { return give_aspect(out, &navigator_class, of(self), 0); }
+static HRESULT get_screen(object *self, VARIANT *out) { return give_aspect(out, &screen_class, of(self), 0); }
+static HRESULT get_clip_data(object *self, VARIANT *out) { return give_aspect(out, &clip_class, of(self), 0); }
+static HRESULT get_local(object *self, VARIANT *out) { return give_aspect(out, &storage_class, of(self), 0); }
+static HRESULT get_session(object *self, VARIANT *out) { return give_aspect(out, &storage_class, of(self), 1); }
+static HRESULT get_image(object *self, VARIANT *out) { return give_aspect(out, &image_maker_class, of(self), 0); }
+static HRESULT get_option(object *self, VARIANT *out) { return give_aspect(out, &option_maker_class, of(self), 0); }
+static HRESULT get_request(object *self, VARIANT *out) { return give_aspect(out, &request_maker_class, of(self), 0); }
+static HRESULT get_event(object *self, VARIANT *out) { return current_event(of(self), out); }
+static HRESULT get_external(object *self, VARIANT *out) { return give_external(out, of(self)->page); }
+static HRESULT get_closed(object *self, VARIANT *out) { return give_flag(out, of(self)->closed); }
+static HRESULT get_nothing(object *self, VARIANT *out) { return give_object(out, NULL); }
+
+static HRESULT get_name(object *self, VARIANT *out)
+{
+	const node *const frame = of(self)->page->frame;
+	const WCHAR *const name = of(self)->name ? of(self)->name : frame ? attribute_of(frame, L"name") : NULL;
+	return give_text(out, name ? name : L"");
+}
+
+static HRESULT put_name(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	release_memory(of(self)->name);
+	of(self)->name = copy_text(text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_status(object *self, VARIANT *out) { return give_text(out, of(self)->status ? of(self)->status : L""); }
+
+static HRESULT put_status(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	release_memory(of(self)->status);
+	of(self)->status = copy_text(text);
+	show_status(of(self)->page, text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_frame_element(object *self, VARIANT *out) { return give_node(out, of(self)->page->frame); }
+
+static HRESULT corner(object *self, VARIANT *out, BOOL left)
+{
+	POINT at = {0, 0};
+	if (of(self)->page->window)
+		ClientToScreen(of(self)->page->window, &at);
+	return give_number(out, left ? at.x : at.y);
+}
+
+static HRESULT get_screen_left(object *self, VARIANT *out) { return corner(self, out, TRUE); }
+static HRESULT get_screen_top(object *self, VARIANT *out) { return corner(self, out, FALSE); }
+
+static HRESULT inner(object *self, VARIANT *out, BOOL wide)
+{
+	SIZE size;
+	view_size(of(self)->page, &size);
+	return give_number(out, wide ? size.cx : size.cy);
+}
+
+static HRESULT get_inner_width(object *self, VARIANT *out) { return inner(self, out, TRUE); }
+static HRESULT get_inner_height(object *self, VARIANT *out) { return inner(self, out, FALSE); }
+static HRESULT get_page_x(object *self, VARIANT *out) { return give_number(out, of(self)->page->scroll_x); }
+static HRESULT get_page_y(object *self, VARIANT *out) { return give_number(out, of(self)->page->scroll_y); }
+
+static HRESULT get_arguments(object *self, VARIANT *out) { return VariantCopy(out, &of(self)->dialog_arguments); }
+static HRESULT get_result(object *self, VARIANT *out) { return VariantCopy(out, &of(self)->result); }
+static HRESULT put_result(object *self, VARIANT *value) { return VariantCopyInd(&of(self)->result, value); }
