@@ -262,3 +262,90 @@ static HRESULT WINAPI profile_create(IWMProfile3 *face, REFGUID kind, IWMStreamC
 	type.majortype = *kind;
 	return make_config(number, &type, 0, out);
 }
+
+static HRESULT WINAPI profile_none(IWMProfile3 *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = 0;
+	return S_OK;
+}
+static HRESULT WINAPI profile_exclusion(IWMProfile3 *self, DWORD index, IWMMutualExclusion **out) { return E_INVALIDARG; }
+static HRESULT WINAPI profile_change_exclusion(IWMProfile3 *self, IWMMutualExclusion *exclusion) { return E_NOTIMPL; }
+static HRESULT WINAPI profile_new_exclusion(IWMProfile3 *self, IWMMutualExclusion **out) { return E_NOTIMPL; }
+static HRESULT WINAPI profile_id(IWMProfile3 *self, GUID *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	memset(out, 0, sizeof *out);
+	return S_OK;
+}
+static HRESULT WINAPI profile_storage(IWMProfile3 *self, WMT_STORAGE_FORMAT *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = ((profile *)self)->storage;
+	return S_OK;
+}
+static HRESULT WINAPI profile_set_storage(IWMProfile3 *self, WMT_STORAGE_FORMAT storage)
+{
+	((profile *)self)->storage = storage;
+	return S_OK;
+}
+static HRESULT WINAPI profile_sharing(IWMProfile3 *self, DWORD index, IWMBandwidthSharing **out) { return E_INVALIDARG; }
+static HRESULT WINAPI profile_change_sharing(IWMProfile3 *self, IWMBandwidthSharing *sharing) { return E_NOTIMPL; }
+static HRESULT WINAPI profile_new_sharing(IWMProfile3 *self, IWMBandwidthSharing **out) { return E_NOTIMPL; }
+static HRESULT WINAPI profile_priority(IWMProfile3 *self, IWMStreamPrioritization **out) { return NS_E_INVALID_REQUEST; }
+static HRESULT WINAPI profile_set_priority(IWMProfile3 *self, IWMStreamPrioritization *priority) { return E_NOTIMPL; }
+static HRESULT WINAPI profile_remove_priority(IWMProfile3 *self) { return S_OK; }
+static HRESULT WINAPI profile_new_priority(IWMProfile3 *self, IWMStreamPrioritization **out) { return E_NOTIMPL; }
+static HRESULT WINAPI profile_packets(IWMProfile3 *self, QWORD duration, QWORD *out)
+{
+	QWORD bits = 0;
+	DWORD index;
+	if (!out)
+		return E_INVALIDARG;
+	for (index = 0; index < ((profile *)self)->count; ++index)
+		bits += ((config *)((profile *)self)->streams[index])->bits_per_second;
+	*out = duration / 10000000 * bits / 8 / 3200 + 1;
+	return S_OK;
+}
+static const IWMProfile3Vtbl profile_table = {profile_query, profile_reference, profile_release, profile_version, profile_name, profile_set_name,
+	profile_description, profile_set_description, profile_count, profile_stream, profile_numbered, profile_remove, profile_remove_numbered, profile_add,
+	profile_change, profile_create, profile_none, profile_exclusion, profile_change_exclusion, profile_change_exclusion, profile_new_exclusion, profile_id,
+	profile_storage, profile_set_storage, profile_none, profile_sharing, profile_change_sharing, profile_change_sharing, profile_new_sharing, profile_priority,
+	profile_set_priority, profile_remove_priority, profile_new_priority, profile_packets};
+
+void begin_profile(profile *self, IUnknown *outer)
+{
+	memset(self, 0, sizeof *self);
+	self->face.lpVtbl = (IWMProfile3Vtbl *)&profile_table;
+	self->outer = outer;
+	self->storage = WMT_Storage_Format_V1;
+}
+
+void empty_profile(profile *self)
+{
+	while (self->count) {
+		IWMStreamConfig *const last = self->streams[--self->count];
+		IWMStreamConfig_Release(last);
+	}
+	LocalFree(self->name);
+	LocalFree(self->description);
+	self->name = self->description = NULL;
+}
+
+HRESULT add_stream(profile *self, WORD number, const WM_MEDIA_TYPE *type, DWORD bits_per_second)
+{
+	const HRESULT status = self->count < MOST_STREAMS ? make_config(number, type, bits_per_second, &self->streams[self->count]) : E_FAIL;
+	if (SUCCEEDED(status))
+		++self->count;
+	return status;
+}
+
+/* ---- a profile of its own, and the manager that makes one ---- */
+
+typedef struct {
+	IUnknown face;
+	profile profile;
+} own_profile;
