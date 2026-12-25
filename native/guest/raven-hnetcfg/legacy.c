@@ -438,3 +438,100 @@ static HRESULT WINAPI services_Item(void *face, NET_FW_SERVICE_TYPE type, INetFw
 static void *const programs_methods[] = {BASE, (void *)list_get_Count, (void *)programs_Add, (void *)programs_Remove, (void *)programs_Item, (void *)list_get__NewEnum};
 static void *const ports_methods[] = {BASE, (void *)list_get_Count, (void *)ports_Add, (void *)ports_Remove, (void *)ports_Item, (void *)list_get__NewEnum};
 static void *const services_methods[] = {BASE, (void *)list_get_Count, (void *)services_Item, (void *)list_get__NewEnum};
+
+static const thing_kind programs_kind = {{&IID_INetFwAuthorizedApplications}, authorizedapplications_members, ARRAYSIZE(authorizedapplications_members), NULL};
+static const thing_kind ports_kind = {{&IID_INetFwOpenPorts}, openports_members, ARRAYSIZE(openports_members), NULL};
+static const thing_kind services_kind = {{&IID_INetFwServices}, services_members, ARRAYSIZE(services_members), NULL};
+
+static HRESULT list_create(int kind, int service, void **out)
+{
+	exception_list *const made = thing_new(sizeof *made, kind == A_PROGRAM ? programs_methods : kind == A_PORT ? ports_methods : services_methods,
+		kind == A_PROGRAM ? &programs_kind : kind == A_PORT ? &ports_kind : &services_kind);
+	if ((*out = made)) {
+		made->kind = kind;
+		made->service = service;
+	}
+	return made ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI service_get_Ports(void *face, INetFwOpenPorts **out) { return list_create(A_PORT, SELF->type, (void **)out); }
+
+/* ---- the messages of the network itself ---- */
+
+typedef struct {
+	thing base;
+	LONG profile;
+} of_profile;
+
+#define PROFILE (((of_profile *)face)->profile)
+
+#define ICMP_MEMBER(name) \
+	static HRESULT WINAPI icmp_get_##name(void *face, VARIANT_BOOL *out) \
+	{ \
+		*out = profile_flag(PROFILE, L"IcmpSettings", L"" #name, FALSE) ? VARIANT_TRUE : VARIANT_FALSE; \
+		return S_OK; \
+	} \
+	static HRESULT WINAPI icmp_put_##name(void *face, VARIANT_BOOL allow) { return set_profile_flag(PROFILE, L"IcmpSettings", L"" #name, allow != VARIANT_FALSE); }
+
+ICMP_MEMBER(AllowOutboundDestinationUnreachable)
+ICMP_MEMBER(AllowRedirect)
+ICMP_MEMBER(AllowInboundEchoRequest)
+ICMP_MEMBER(AllowOutboundTimeExceeded)
+ICMP_MEMBER(AllowOutboundParameterProblem)
+ICMP_MEMBER(AllowOutboundSourceQuench)
+ICMP_MEMBER(AllowInboundRouterRequest)
+ICMP_MEMBER(AllowInboundTimestampRequest)
+ICMP_MEMBER(AllowInboundMaskRequest)
+ICMP_MEMBER(AllowOutboundPacketTooBig)
+
+#define ICMP(name) (void *)icmp_get_##name, (void *)icmp_put_##name
+
+static void *const icmp_methods[] = {BASE, ICMP(AllowOutboundDestinationUnreachable), ICMP(AllowRedirect), ICMP(AllowInboundEchoRequest),
+	ICMP(AllowOutboundTimeExceeded), ICMP(AllowOutboundParameterProblem), ICMP(AllowOutboundSourceQuench), ICMP(AllowInboundRouterRequest),
+	ICMP(AllowInboundTimestampRequest), ICMP(AllowInboundMaskRequest), ICMP(AllowOutboundPacketTooBig)};
+static const thing_kind icmp_kind = {{&IID_INetFwIcmpSettings}, icmpsettings_members, ARRAYSIZE(icmpsettings_members), NULL};
+
+/* ---- INetFwProfile, INetFwPolicy and INetFwMgr ---- */
+
+static HRESULT of_profile_new(const void *methods, const thing_kind *kind, LONG profile, void **out)
+{
+	of_profile *const made = thing_new(sizeof *made, methods, kind);
+	if ((*out = made))
+		made->profile = profile;
+	return made ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI profile_get_Type(void *face, NET_FW_PROFILE_TYPE *out)
+{
+	return *out = PROFILE == NET_FW_PROFILE2_DOMAIN ? NET_FW_PROFILE_DOMAIN : NET_FW_PROFILE_STANDARD, S_OK;
+}
+
+#define PROFILE_MEMBER(member, value, otherwise) \
+	static HRESULT WINAPI profile_get_##member(void *face, VARIANT_BOOL *out) \
+	{ \
+		return *out = profile_flag(PROFILE, NULL, value, otherwise) ? VARIANT_TRUE : VARIANT_FALSE, S_OK; \
+	} \
+	static HRESULT WINAPI profile_put_##member(void *face, VARIANT_BOOL set) { return set_profile_flag(PROFILE, NULL, value, set != VARIANT_FALSE); }
+
+PROFILE_MEMBER(FirewallEnabled, L"EnableFirewall", TRUE)
+PROFILE_MEMBER(ExceptionsNotAllowed, L"DoNotAllowExceptions", FALSE)
+PROFILE_MEMBER(NotificationsDisabled, L"DisableNotifications", FALSE)
+PROFILE_MEMBER(UnicastDisabled, L"DisableUnicastResponsesToMulticastBroadcast", FALSE)
+
+static HRESULT WINAPI profile_get_RemoteAdminSettings(void *face, INetFwRemoteAdminSettings **out)
+{
+	exception *const made = exception_new(REMOTE_ADMINISTRATION);
+	if (made) {
+		made->enabled = profile_flag(PROFILE, part_of(made), L"Enabled", FALSE);
+		made->stored = TRUE;
+	}
+	*out = (INetFwRemoteAdminSettings *)made;
+	return made ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI profile_get_IcmpSettings(void *face, INetFwIcmpSettings **out) { return of_profile_new(icmp_methods, &icmp_kind, PROFILE, (void **)out); }
+static HRESULT WINAPI profile_get_GloballyOpenPorts(void *face, INetFwOpenPorts **out) { return list_create(A_PORT, -1, (void **)out); }
+static HRESULT WINAPI profile_get_Services(void *face, INetFwServices **out) { return list_create(A_SERVICE, -1, (void **)out); }
+static HRESULT WINAPI profile_get_AuthorizedApplications(void *face, INetFwAuthorizedApplications **out) { return list_create(A_PROGRAM, -1, (void **)out); }
+
+#define FLAG(name) (void *)profile_get_##name, (void *)profile_put_##name
