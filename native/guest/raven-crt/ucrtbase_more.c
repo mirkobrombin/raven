@@ -1731,6 +1731,61 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 	}
 	return made;
 }
+
+/* What mbstowcs_s, wcstombs_s and their restartable forms do alike; `taken` hears how much of the source was kept. */
+#define CONVERT(name, unit_to, unit_from, convert, measure) \
+	static int name(size_t *converted, unit_to *to, size_t size, const unit_from *text, size_t count, size_t *taken) \
+	{ \
+		size_t kept = 0; \
+		*taken = 0; \
+		if (converted) \
+			*converted = 0; \
+		if (!text || (!to && size) || (to && !size)) { \
+			if (to && size) \
+				to[0] = 0; \
+			set_errno(22); \
+			return 22; \
+		} \
+		if (!to) { \
+			const int needed = measure; \
+			if (needed <= 0) { \
+				set_errno(42); \
+				return 42; \
+			} \
+			if (converted) \
+				*converted = (size_t)needed; \
+			return 0; \
+		} \
+		/* Only what count and the destination keep is read and converted. */ \
+		const size_t made = convert(to, size, text, count < size ? count : size, taken); \
+		const int result = made == (size_t)-1 ? 42 : bounded_result(NULL, made, size, count, &kept); \
+		if (result && result != 80) { \
+			to[0] = 0; \
+			set_errno(result); \
+			return result; \
+		} \
+		if (result) { \
+			/* The characters kept may end before the last unit there is room for. */ \
+			kept = 0; \
+			while (kept < size - 1 && kept < made && to[kept]) \
+				++kept; \
+		} \
+		to[kept] = 0; \
+		if (converted) \
+			*converted = kept + 1; \
+		return result; \
+	}
+
+static int measured_loss(const wchar_t *text)
+{
+	BOOL lost = FALSE;
+	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, GetACP() == CP_UTF8 ? NULL : &lost);
+	return lost ? 0 : needed;
+}
+
+CONVERT(widen_bounded, wchar_t, char, widen_units, MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0))
+CONVERT(narrow_bounded, char, wchar_t, narrow_units, measured_loss(text))
+
 CRT int mbstowcs_s(size_t *converted, wchar_t *to, size_t size, const char *text, size_t count)
 {
 	size_t kept;
