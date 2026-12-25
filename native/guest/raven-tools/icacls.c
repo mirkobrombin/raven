@@ -1,0 +1,75 @@
+/* icacls.exe and cacls.exe, from one source: who may do what with files and folders. ICACLS name [/GRANT[:R] who:rights] [/DENY who:rights]
+   [/REMOVE[:G|:D] who] [/INHERITANCE:E|D|R] [/SETOWNER who] [/RESET] [/T] [/C] [/L] [/Q], and CACLS name [/T] [/E] [/C] [/G who:right] [/R who]
+   [/P who:right] [/D who], as their help describes them. The exit code is 0 when all files were done. */
+
+#include "tool.h"
+#include <aclapi.h>
+#include <sddl.h>
+
+enum { GRANT, REPLACE, DENY, REMOVE, REMOVE_GRANTS, REMOVE_DENIALS };
+
+typedef struct {
+	int kind;
+	PSID who;
+	const WCHAR *name;
+	DWORD rights, inherit;
+} change;
+
+static change changes[64];
+static DWORD change_count, handled, failed;
+static BOOL below, go_on, quiet, reset, fresh;
+static WCHAR inheritance;
+static PSID owner;
+
+static const struct {
+	const WCHAR *name;
+	DWORD rights;
+} simple[] = {{L"F", FILE_ALL_ACCESS}, {L"M", FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE},
+	{L"RX", FILE_GENERIC_READ | FILE_GENERIC_EXECUTE}, {L"R", FILE_GENERIC_READ}, {L"W", FILE_GENERIC_WRITE}, {L"D", DELETE}, {L"N", 0}},
+	single[] = {{L"DE", DELETE}, {L"RC", READ_CONTROL}, {L"WDAC", WRITE_DAC}, {L"WO", WRITE_OWNER}, {L"S", SYNCHRONIZE},
+		{L"AS", ACCESS_SYSTEM_SECURITY}, {L"MA", MAXIMUM_ALLOWED}, {L"GR", GENERIC_READ}, {L"GW", GENERIC_WRITE}, {L"GE", GENERIC_EXECUTE},
+		{L"GA", GENERIC_ALL}, {L"RD", FILE_READ_DATA}, {L"WD", FILE_WRITE_DATA}, {L"AD", FILE_APPEND_DATA}, {L"REA", FILE_READ_EA},
+		{L"WEA", FILE_WRITE_EA}, {L"X", FILE_EXECUTE}, {L"DC", FILE_DELETE_CHILD}, {L"RA", FILE_READ_ATTRIBUTES}, {L"WA", FILE_WRITE_ATTRIBUTES}};
+
+static void put_error(const WCHAR *name, DWORD error)
+{
+	struct Text text = {0};
+	WCHAR *said = NULL;
+	text_put(&text, name);
+	text_put(&text, L": ");
+	if (FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0, (WCHAR *)&said, 0, NULL))
+		text_put(&text, said);
+	write_to(error_output, text.data, text.size);
+	release(text.data);
+}
+
+static void __attribute__((noreturn)) refuse(const WCHAR *argument)
+{
+	struct Text text = {0};
+	text_put(&text, L"Invalid parameter \"");
+	text_put(&text, argument);
+	text_put(&text, L"\"\r\n");
+	write_to(error_output, text.data, text.size);
+	ExitProcess(ERROR_INVALID_PARAMETER);
+	__builtin_unreachable();
+}
+
+/* A name, or "*S-1-..." for one given by its number. */
+static PSID who_is(const WCHAR *name)
+{
+	PSID made = NULL;
+	if (*name == L'*' || starts(name, L"S-1-")) {
+		if (ConvertStringSidToSidW(name + (*name == L'*'), &made))
+			return made;
+	} else {
+		WCHAR domain[256];
+		DWORD size = 256, room = 256;
+		SID_NAME_USE use;
+		made = allocate(size);
+		if (LookupAccountNameW(NULL, name, made, &size, domain, &room, &use))
+			return made;
+	}
+	put_error(name, ERROR_NONE_MAPPED);
+	ExitProcess(ERROR_NONE_MAPPED);
+	return NULL;
+}

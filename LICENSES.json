@@ -1331,6 +1331,7 @@
         "native/guest/raven-small/wtsapi32.c",
         "native/guest/raven-tools/expand.c",
         "native/guest/raven-tools/explorer.c",
+        "native/guest/raven-tools/icacls.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
