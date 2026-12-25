@@ -273,3 +273,53 @@ static void finish(module *one)
 			lines[kept++] = lines[i];
 	one->lines.count = kept;
 }
+
+BOOL load_pdb(module *one, const WCHAR *path)
+{
+	DWORD size = 0;
+	const BYTE *view = map_file(path, NULL, &size);
+	database from = {.view = view, .size = size};
+	stream debug = {0};
+	if (!view)
+		return FALSE;
+	if (open_database(&from))
+		debug = read_stream(&from, DEBUG_INFORMATION);
+	if (debug.size >= 64) {
+		const DWORD modules_size = word_at(debug.bytes + 24), published = half_at(debug.bytes + 20);
+		ULONGLONG at = 64ULL + modules_size;
+		for (int i = 0; i < 4; ++i)
+			at += word_at(debug.bytes + 28 + i * 4);
+		/* The list of the other streams ends the stream, after the names of the editor and continue table. */
+		at += word_at(debug.bytes + 52);
+		stream headers = {0};
+		if (word_at(debug.bytes + 48) >= 12 && at + 12 <= debug.size)
+			headers = read_stream(&from, half_at(debug.bytes + at + 10));
+		const sections in = {(const IMAGE_SECTION_HEADER *)headers.bytes, headers.size / sizeof(IMAGE_SECTION_HEADER)};
+		const stream names = source_names(&from);
+		for (DWORD entry = 64; modules_size <= debug.size - 64 && entry + 64 < 64 + modules_size;) {
+			const DWORD index = half_at(debug.bytes + entry + 34), symbols = word_at(debug.bytes + entry + 36), old = word_at(debug.bytes + entry + 40),
+				lines = word_at(debug.bytes + entry + 44);
+			/* Two names follow, of the object and of its library. */
+			entry += 64;
+			for (int i = 0; i < 2; ++i) {
+				while (entry < 64 + modules_size && debug.bytes[entry])
+					++entry;
+				++entry;
+			}
+			entry = (entry + 3) & ~3U;
+			if (index == 0xffff)
+				continue;
+			const stream object = read_stream(&from, index);
+			if (symbols > 4 && symbols <= object.size)
+				read_symbols(one, &in, object.bytes + 4, object.bytes + symbols);
+			if (lines && (ULONGLONG)symbols + old + lines <= object.size)
+				read_lines(one, &in, &names, object.bytes + symbols + old, object.bytes + symbols + old + lines);
+		}
+		const stream records = read_stream(&from, published);
+		read_symbols(one, &in, records.bytes, records.bytes + records.size);
+		finish(one);
+	}
+	drop_blocks(&from.memory);
+	UnmapViewOfFile(view);
+	return debug.size >= 64;
+}
