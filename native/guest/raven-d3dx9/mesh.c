@@ -620,3 +620,93 @@ static HRESULT plan_order(const mesh *self, DWORD flags, const DWORD *indices, n
 	FREE(spare);
 	return result;
 }
+
+static HRESULT make_table(mesh *self, const DWORD *indices)
+{
+	DWORD count = 0;
+	for (DWORD face = 0; face < self->faces; ++face)
+		count += !face || self->attributes[face] != self->attributes[face - 1];
+	D3DXATTRIBUTERANGE *const table = ALLOC(MAX(count, 1) * sizeof *table), *own = table - 1;
+	if (!table)
+		return E_OUTOFMEMORY;
+	for (DWORD face = 0; face < self->faces; ++face) {
+		if (!face || self->attributes[face] != self->attributes[face - 1])
+			*++own = (D3DXATTRIBUTERANGE){self->attributes[face], face, 0, NOWHERE, 0};
+		++own->FaceCount;
+		for (UINT corner = 0; corner < 3; ++corner) {
+			const DWORD index = indices[face * 3 + corner], end = own->VertexStart == NOWHERE ? 0 : own->VertexStart + own->VertexCount;
+			own->VertexStart = MIN(own->VertexStart, index);
+			own->VertexCount = MAX(end, index + 1) - own->VertexStart;
+		}
+	}
+	FREE(self->table);
+	self->table = table;
+	self->table_size = count;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI mesh_optimize(ID3DXMesh *iface, DWORD flags, const DWORD *adjacency_in, DWORD *adjacency_out, DWORD *face_remap,
+	ID3DXBuffer **vertex_remap, ID3DXMesh **out)
+{
+	const mesh *const self = SELF(iface);
+	new_order order = {0};
+	ID3DXMesh *made = NULL;
+	BYTE *from, *to;
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	if (vertex_remap)
+		*vertex_remap = NULL;
+	if (flags & D3DXMESHOPT_VERTEXCACHE && flags & D3DXMESHOPT_STRIPREORDER)
+		return D3DERR_INVALIDCALL;
+	DWORD *const indices = read_indices((ID3DXBaseMesh *)iface);
+	HRESULT result = indices ? plan_order(self, flags, indices, &order) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result) && !order.vertex_count)
+		result = D3DERR_INVALIDCALL;
+	DWORD options = (flags & 0x1ffff) ? flags & 0x1ffff : self->options;
+	if (SUCCEEDED(result) && order.vertex_count > 0xffff)
+		options |= D3DXMESH_32BIT;
+	if (SUCCEEDED(result))
+		result = D3DXCreateMesh(self->faces, order.vertex_count, options & ~D3DXMESH_VB_SHARE, self->declaration, self->device, &made);
+	if (SUCCEEDED(result))
+		result = write_indices((ID3DXBaseMesh *)made, order.indices);
+	if (SUCCEEDED(result) && SUCCEEDED(result = mesh_lock_vertices(iface, D3DLOCK_READONLY, (void **)&from))) {
+		result = mesh_lock_vertices(made, 0, (void **)&to);
+		for (DWORD index = 0; SUCCEEDED(result) && index < order.vertex_count; ++index)
+			memcpy(to + (size_t)index * self->vertex_size, from + (size_t)order.vertices[index] * self->vertex_size, self->vertex_size);
+		if (SUCCEEDED(result))
+			mesh_unlock_vertices(made);
+		mesh_unlock_vertices(iface);
+	}
+	for (DWORD face = 0; SUCCEEDED(result) && face < self->faces; ++face)
+		SELF(made)->attributes[face] = self->attributes[order.faces[face]];
+	if (SUCCEEDED(result) && flags & (D3DXMESHOPT_ATTRSORT | D3DXMESHOPT_VERTEXCACHE | D3DXMESHOPT_STRIPREORDER))
+		result = make_table(SELF(made), order.indices);
+	if (SUCCEEDED(result) && adjacency_out) {
+		DWORD *const old = ALLOC(self->faces * 4 * sizeof *old), *const place = old + self->faces * 3;
+		if (!old)
+			result = E_OUTOFMEMORY;
+		else if (adjacency_in)
+			memcpy(old, adjacency_in, self->faces * 3 * sizeof *old);
+		else
+			result = join_faces(indices, self->faces, self->vertices, NULL, old);
+		for (DWORD face = 0; SUCCEEDED(result) && face < self->faces; ++face)
+			place[order.faces[face]] = face;
+		for (DWORD edge = 0; SUCCEEDED(result) && edge < self->faces * 3; ++edge) {
+			const DWORD other = old[order.faces[edge / 3] * 3 + edge % 3];
+			adjacency_out[edge] = other < self->faces ? place[other] : NOWHERE;
+		}
+		FREE(old);
+	}
+	if (SUCCEEDED(result) && face_remap)
+		memcpy(face_remap, order.faces, self->faces * sizeof *face_remap);
+	if (SUCCEEDED(result) && vertex_remap && SUCCEEDED(result = D3DXCreateBuffer(order.vertex_count * sizeof(DWORD), vertex_remap)))
+		memcpy(ID3DXBuffer_GetBufferPointer(*vertex_remap), order.vertices, order.vertex_count * sizeof(DWORD));
+	if (SUCCEEDED(result))
+		*out = made;
+	else if (made)
+		mesh_release(made);
+	free_order(&order);
+	FREE(indices);
+	return result;
+}
