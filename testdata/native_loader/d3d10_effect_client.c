@@ -825,3 +825,50 @@ static void pools(void)
 #else
 #define ENTRY
 #endif
+
+ENTRY void raven_entry(void)
+{
+#ifdef SHOW_LINES
+	AddVectoredExceptionHandler(1, fallen);
+#endif
+	ID3D10Blob *code = NULL, *errors = NULL;
+	ID3D10Effect *effect = NULL;
+#ifdef SHOW_LINES
+	/* The same device for either library: that of the newer one of the system. */
+	HRESULT (WINAPI *const create)(IDXGIAdapter *, D3D10_DRIVER_TYPE, HMODULE, UINT, UINT, UINT, ID3D10Device **) =
+		(void *)GetProcAddress(LoadLibraryA("d3d10_1.dll"), "D3D10CreateDevice1");
+	HRESULT result = create(NULL, D3D10_DRIVER_TYPE_WARP, NULL, 0, 0xa000, 0x20, &device);
+#else
+	HRESULT result = D3D10CreateDevice(NULL, D3D10_DRIVER_TYPE_HARDWARE, NULL, 0, D3D10_SDK_VERSION, &device);
+#endif
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = LENGTH(answers);
+#endif
+	note("device %x\n", result);
+	result = D3D10CompileEffectFromMemory((void *)source, sizeof source - 1, "effect", NULL, NULL, 0, 0, &code, &errors);
+	note("compiled %x\n", result);
+	if (errors)
+		note("%s\n", CALL(errors, GetBufferPointer));
+	if (code) {
+		result = D3D10CreateEffectFromMemory((void *)source, sizeof source - 1, 0, device, NULL, &effect);
+		note("from text %x", result);
+		result = D3D10CreateEffectFromMemory(CALL(code, GetBufferPointer), 40, 0, device, NULL, &effect);
+		note(" cut %x", result);
+		result = D3D10CreateEffectFromMemory(CALL(code, GetBufferPointer), CALL(code, GetBufferSize), 0, device, NULL, &effect);
+		note(" effect %x\n", result);
+	}
+	if (effect) {
+		void (*const parts[])(ID3D10Effect *) = {describe, set_values, show_arrays, show_states, apply};
+		for (int index = 0; index < LENGTH(parts); ++index)
+			parts[index](effect);
+	}
+	blocks();
+	if (effect)
+		note("left %d\n", CALL(effect, Release));
+	optimized();
+	pools();
+	note("profiles %s %s %s\n", D3D10GetVertexShaderProfile(device), D3D10GetGeometryShaderProfile(device), D3D10GetPixelShaderProfile(device));
+	expressions();
+	measured_end();
+}
