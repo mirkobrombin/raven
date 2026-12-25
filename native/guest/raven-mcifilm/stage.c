@@ -269,3 +269,89 @@ void film_pause(film *self, BOOL paused)
 	self->last_step = GetTickCount();
 	self->mode = paused ? MCI_MODE_PAUSE : MCI_MODE_PLAY;
 }
+
+/* A speed of zero is as fast as the pictures come: nothing waits for a clock then. */
+void film_set_speed(film *self, DWORD speed)
+{
+	IMediaFilter *whole;
+	if ((!speed != !self->speed) && SUCCEEDED(IGraphBuilder_QueryInterface(self->graph, &IID_IMediaFilter, (void **)&whole))) {
+		const DWORD at = film_position(self);
+		IMediaControl_Stop(self->media);
+		if (speed)
+			IGraphBuilder_SetDefaultSyncSource(self->graph);
+		else
+			IMediaFilter_SetSyncSource(whole, NULL);
+		IMediaFilter_Release(whole);
+		if (self->mode == MCI_MODE_PLAY && !self->reverse)
+			run(self, at);
+		else
+			self->cued = FALSE;
+	}
+	self->speed = speed;
+	if (speed)
+		IMediaSeeking_SetRate(self->seeking, speed / 1000.0);
+}
+
+/* The renderer counts in hundredths of a decibel, the commands in thousandths of the full volume. */
+void film_set_volume(film *self)
+{
+	/* 2000 times the decimal logarithm of 2 to the power of each sixteenth. */
+	static const short parts[17] = {0, 38, 75, 113, 151, 188, 226, 263, 301, 339, 376, 414, 452, 489, 527, 564, 602};
+	LONG value = -10000;
+	if (self->volume && !self->muted) {
+		/* The volume as a fraction of 1024, doubled up to the full one. */
+		DWORD scaled = self->volume >= 1000 ? 65536 : self->volume * 65536 / 1000;
+		value = 0;
+		for (; scaled < 32768; scaled *= 2)
+			value -= 602;
+		int step = 0;
+		/* What is left lies between a half and one: which power it is, by multiplying up. */
+		for (DWORD reached = 32768; step < 16 && reached < scaled; ++step)
+			reached += reached * 443 / 10000;
+		value += parts[step] - 602;
+	}
+	if (self->sound)
+		IBasicAudio_put_Volume(self->sound, max(value, -10000));
+}
+
+/* ---- the windows ---- */
+
+/* A window of the program has the film's own as a child with "mpegvideo", which draws itself again whenever it has to. */
+static BOOL nested(const film *self) { return !IS_AVI && self->shown != self->own; }
+
+void film_place(film *self)
+{
+	if (!self->picture)
+		return;
+	RECT from = {self->source.left, self->source.top, self->source.left + self->source.right, self->source.top + self->source.bottom};
+	RECT to = {self->target.left, self->target.top, self->target.left + self->target.right, self->target.top + self->target.bottom};
+	if (self->whole) {
+		/* As large as it goes with its shape. */
+		const int across = GetSystemMetrics(SM_CXSCREEN), down = GetSystemMetrics(SM_CYSCREEN);
+		const int width = min(across, MulDiv(down, from.right - from.left, from.bottom - from.top)), height = min(down, MulDiv(across, from.bottom - from.top, from.right - from.left));
+		SetRect(&to, (across - width) / 2, (down - height) / 2, (across + width) / 2, (down + height) / 2);
+		IVMRWindowlessControl_SetVideoClippingWindow(self->picture, self->whole);
+		IVMRWindowlessControl_SetVideoPosition(self->picture, &from, &to);
+		return;
+	}
+	if (nested(self)) {
+		SetWindowPos(self->own, HWND_TOP, to.left, to.top, self->target.right, self->target.bottom, SWP_NOACTIVATE);
+		OffsetRect(&to, -to.left, -to.top);
+	}
+	IVMRWindowlessControl_SetVideoClippingWindow(self->picture, nested(self) ? self->own : self->shown);
+	IVMRWindowlessControl_SetVideoPosition(self->picture, &from, &to);
+	if (self->shown == self->own || nested(self))
+		InvalidateRect(self->own, NULL, TRUE);
+}
+
+void film_draw(film *self, HDC to)
+{
+	const HWND window = self->whole ? self->whole : nested(self) ? self->own : self->shown;
+	const HDC screen = to ? to : GetDC(window);
+	if (self->picture && !self->dark && screen) {
+		film_cue(self);
+		IVMRWindowlessControl_RepaintVideo(self->picture, window, screen);
+	}
+	if (!to && screen)
+		ReleaseDC(window, screen);
+}
