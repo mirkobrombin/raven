@@ -90,3 +90,27 @@ exception::~exception()
 }
 
 const char *exception::what() const { return name_ ? name_ : "Unknown exception"; }
+
+logic_error::logic_error(const char *const &text) : exception(text) {}
+logic_error::logic_error(const logic_error &other) : exception(other) {}
+logic_error::logic_error(logic_error &&other) : exception(other) {}
+logic_error &logic_error::operator=(const logic_error &other)
+{
+	exception::operator=(other);
+	return *this;
+}
+logic_error &logic_error::operator=(logic_error &&other)
+{
+	exception::operator=(other);
+	return *this;
+}
+logic_error::~logic_error() {}
+
+#ifndef _WIN64
+/* What a 32-bit program finds under the names of each class's own deletion, which the object's table knows best. */
+void *__thiscall raven_delete_object(void ***object, unsigned int how) __asm__("_raven_delete_object");
+void *__thiscall raven_delete_object(void ***object, unsigned int how)
+{
+	return reinterpret_cast<void *(__thiscall *)(void *, unsigned int)>(**object)(object, how);
+}
+#endif
