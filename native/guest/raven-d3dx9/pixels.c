@@ -567,3 +567,98 @@ typedef struct {
 	DWORD filter;
 	D3DCOLOR key;
 } row_source;
+
+static void read_row(const row_source *source, UINT y, UINT z, D3DXVECTOR4 *out)
+{
+	const BOOL back = (source->filter & D3DX_FILTER_SRGB) == D3DX_FILTER_SRGB;
+	read_pixels(source->from, y, z, out);
+	for (UINT x = 0; source->key && x < source->from->width; ++x)
+		if (color_of(out + x) == source->key)
+			memset(out + x, 0, sizeof *out);
+	if (source->filter & D3DX_FILTER_SRGB_IN)
+		for (UINT x = 0; x < source->from->width; ++x) {
+			out[x].x = to_linear(out[x].x, back);
+			out[x].y = to_linear(out[x].y, back);
+			out[x].z = to_linear(out[x].z, back);
+		}
+}
+
+/* Rows brought to the destination's width already, kept while the rows that need them are made. */
+typedef struct {
+	D3DXVECTOR4 *rows;
+	UINT *keys, room, next, width;
+	D3DXVECTOR4 *whole;
+} row_store;
+
+static const D3DXVECTOR4 *stored_row(row_store *store, const row_source *source, const side *across, UINT y, UINT z)
+{
+	const UINT key = z * source->from->height + y + 1;
+	for (UINT index = 0; index < store->room; ++index)
+		if (store->keys[index] == key)
+			return store->rows + (size_t)index * store->width;
+	const UINT place = store->next;
+	store->next = (store->next + 1) % store->room;
+	store->keys[place] = key;
+	D3DXVECTOR4 *const out = store->rows + (size_t)place * store->width;
+	read_row(source, y, z, store->whole);
+	const BOOL mirror = (source->filter & D3DX_FILTER_MIRROR_U) != 0;
+	for (UINT x = 0; x < store->width; ++x) {
+		const share *const own = &across->shares[x];
+		D3DXVECTOR4 sum = {0, 0, 0, 0};
+		for (UINT index = 0; index < own->count; ++index) {
+			const D3DXVECTOR4 *const pixel = store->whole + inside(own->first + (int)index, source->from->width, mirror);
+			const float weight = own->weights[index];
+			sum.x += pixel->x * weight;
+			sum.y += pixel->y * weight;
+			sum.z += pixel->z * weight;
+			sum.w += pixel->w * weight;
+		}
+		out[x] = sum;
+	}
+	return out;
+}
+
+/* Whether a format holds numbers as they are, rather than parts of a whole. */
+static BOOL holds_numbers(const pixel_format *format)
+{
+	return format->kind == PIXEL_FLOAT || format->kind == PIXEL_HALF || format->kind >= PIXEL_INTEGER;
+}
+
+/* Signed and unsigned channels stand for each other over their whole ranges. */
+static void change_range(D3DXVECTOR4 *row, UINT width, const pixel_format *from, const pixel_format *to)
+{
+	if (holds_numbers(from) || holds_numbers(to))
+		return;
+	for (int channel = 0; channel < 4; ++channel) {
+		const BOOL has = to->is_signed >> channel & 1;
+#ifdef DIRECT3D
+		/* A channel that a signed format lacks lies in the middle too. */
+		const BOOL had = from->is_signed != 0, skipped = FALSE;
+#else
+		const BOOL had = from->is_signed >> channel & 1, skipped = had && !from->bits[channel];
+#endif
+		if (had == has || skipped)
+			continue;
+		float *const values = (float *)row + (channel + 3) % 4;
+		for (UINT x = 0; x < width; ++x)
+			values[4 * x] = has ? values[4 * x] * 2 - 1 : (values[4 * x] + 1) / 2;
+	}
+}
+
+static BOOL aligned(const picture *image)
+{
+	const UINT unit = image->format->kind == PIXEL_BLOCK ? 4 : 1, across = image->format->kind == PIXEL_PAIR ? 2 : unit;
+	return !(image->x % across) && !(image->y % unit) && (!(image->width % across) || image->x + image->width == image->whole_width) &&
+		(!(image->height % unit) || image->y + image->height == image->whole_height);
+}
+
+static void copy_bits(const picture *to, const picture *from)
+{
+	const pixel_format *const format = to->format;
+	const UINT bytes = row_bytes(format, to->width), rows = row_count(format, to->height), unit = format->kind == PIXEL_BLOCK ? 4 : 1;
+	for (UINT z = 0; z < to->depth; ++z)
+		for (UINT row = 0; row < rows; ++row)
+			memcpy(to->bits + (size_t)(to->z + z) * to->slice_pitch + (size_t)(to->y / unit + row) * to->row_pitch + row_bytes(format, to->x),
+				from->bits + (size_t)(from->z + z) * from->slice_pitch + (size_t)(from->y / unit + row) * from->row_pitch + row_bytes(format, from->x),
+				bytes);
+}
