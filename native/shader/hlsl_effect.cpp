@@ -508,18 +508,9 @@ private:
 		for (const auto &buffer : effect_layout(program, flags)) {
 			if (buffer.name == "$Globals" && buffer.variables.empty())
 				continue;
-			int explicit_register = -1;
-			const ConstantBuffer *source = nullptr;
-			for (const auto &declared_buffer : program.buffers)
-				if (declared_buffer.name == buffer.name)
-					source = &declared_buffer;
-			if (source)
-				explicit_register = source->register_index;
-			structured.u32(unstructured.text(buffer.name));
-			structured.u32(buffer.size);
-			structured.u32(buffer.kind == 1 ? 1 : 0);
-			structured.u32(uint32_t(buffer.variables.size()));
-			structured.u32(uint32_t(explicit_register));
+			if (child && is_shared(buffer.name))
+				continue;
+			buffer_head(buffer);
 			annotations({});
 			for (const auto &variable : buffer.variables) {
 				const auto found = declared.find(variable.name);
@@ -543,16 +534,24 @@ private:
 
 	// ---- objects ----
 
+	void object_head(const Variable &variable)
+	{
+		structured.u32(unstructured.text(variable.name));
+		structured.u32(object_type_info(variable));
+		structured.u32(unstructured.text_or_none(variable.semantic));
+		// Direct3D 10 effects are not told the register an object asks for, which only its shaders use.
+		structured.u32(five && variable.register_index >= 0 ? uint32_t(variable.register_index) : ~0u);
+	}
+
 	void objects()
 	{
 		for (const auto &variable : program.globals) {
 			if (variable.type.shape != Type::Shape::object || variable.is_static)
 				continue;
+			if (child && is_shared(variable))
+				continue;
 			const uint32_t count = std::max<uint32_t>(1, elements_of(variable.type));
-			structured.u32(unstructured.text(variable.name));
-			structured.u32(object_type_info(variable));
-			structured.u32(unstructured.text_or_none(variable.semantic));
-			structured.u32(variable.register_index >= 0 ? uint32_t(variable.register_index) : ~0u);
+			object_head(variable);
 			const ObjectKind kind = variable.type.object;
 			if (kind == ObjectKind::blend_state || kind == ObjectKind::depth_stencil_state || kind == ObjectKind::rasterizer_state ||
 				kind == ObjectKind::sampler || kind == ObjectKind::sampler_comparison) {
@@ -736,7 +735,7 @@ private:
 			structured.u32(unstructured.text(variable->name));
 			return;
 		}
-		// An element chosen by an integer variable the program sets; any other expression would need the effect expression machine.
+		// An element chosen by an integer variable the program sets.
 		if (value.kind == Expr::Kind::index && value.operands.size() == 2 && global(*value.operands[0]) && global(*value.operands[1])) {
 			const Variable &index = *global(*value.operands[1]);
 			if (index.type.shape != Type::Shape::scalar || (index.type.scalar != Scalar::integer && index.type.scalar != Scalar::unsigned_integer))
@@ -745,7 +744,23 @@ private:
 			structured.u32(unstructured.words({unstructured.text(value.operands[0]->text), unstructured.text(index.name)}, false));
 			return;
 		}
-		if (value.kind == Expr::Kind::index && value.operands.size() == 2 && global(*value.operands[0])) {
+		const auto parameter = [&](const std::string &wanted) -> const Variable * {
+			const auto known = declared.find(wanted);
+			return known == declared.end() || known->second->is_static || known->second->type.shape == Type::Shape::object ? nullptr : known->second;
+		};
+		const auto computed = [&](const Expr &expression, uint32_t width) {
+			if (five)
+				fail(line, "fx_5_0 has no states computed from variables");
+			return unstructured.block(typed_expression_program(program, expression, parameter, width, flags & compile_pack_row_major));
+		};
+		if (value.kind == Expr::Kind::index && value.operands.size() == 2 && global(*value.operands[0]) &&
+			(object || !reads_parameters(*value.operands[1], parameter))) {
+			if (reads_parameters(*value.operands[1], parameter)) {
+				const uint32_t from = unstructured.text(value.operands[0]->text), program_at = computed(*value.operands[1], 1);
+				structured.u32(expression_index_assignment);
+				structured.u32(unstructured.words({from, program_at}, false));
+				return;
+			}
 			const uint32_t element = uint32_t(effect_constant(program, *value.operands[1], Type::make_scalar(Scalar::unsigned_integer), flags)[0].first);
 			structured.u32(index_assignment);
 			structured.u32(unstructured.words({unstructured.text(value.operands[0]->text), element}, false));
@@ -753,6 +768,12 @@ private:
 		}
 		if (object)
 			fail(line, "state '" + name + "' takes an object");
+		if (reads_parameters(value, parameter)) {
+			const uint32_t program_at = computed(value, state.columns);
+			structured.u32(expression_assignment);
+			structured.u32(program_at);
+			return;
+		}
 		// A named value such as SRC_ALPHA, or TRUE and FALSE.
 		std::vector<uint32_t> constants;
 		if (value.kind == Expr::Kind::name) {
@@ -873,9 +894,9 @@ private:
 
 }
 
-std::vector<uint8_t> effect_binary(const Program &program, const std::string &target, uint32_t flags, const EffectShaderCompiler &compile)
+std::vector<uint8_t> effect_binary(const Program &program, const std::string &target, uint32_t flags, bool child, const EffectShaderCompiler &compile)
 {
-	return Effect(program, target, flags, compile).run();
+	return Effect(program, target, flags, child, compile).run();
 }
 
 }
