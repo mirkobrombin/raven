@@ -84,3 +84,92 @@ element::ptr painter::create_element(const char *tag, const string_map &attribut
 			return std::make_shared<part>(page);
 	return nullptr;
 }
+
+/* What browsers of the time had beyond litehtml's own rules. */
+static const char browser_styles[] = R"(
+a:link { cursor: pointer }
+a:not([href]) { color: inherit; text-decoration: none; cursor: inherit }
+html { overflow: auto }
+input, select, textarea, button { font-family: Arial; font-size: 13.333px; vertical-align: baseline; margin: 1px }
+input[type=image] { margin: 0 }
+textarea { font-family: Courier New }
+button { background-color: ButtonFace; color: ButtonText; border: 2px outset ButtonHighlight; padding: 1px 6px; text-align: center; cursor: default }
+fieldset { display: block; margin: 0 2px; border: 2px groove ThreeDHighlight; padding: 5px 12px 10px 12px }
+legend { display: block; padding: 0 2px }
+iframe { border: 2px inset ThreeDHighlight }
+iframe[frameborder="0"], iframe[frameborder=no] { border: none }
+noscript, noframes, template, param, area, map, datalist, frameset, base, basefont, bgsound, xml { display: none }
+nobr { white-space: nowrap }
+big { font-size: larger } small { font-size: smaller }
+dfn, var, address { font-style: italic } address { display: block }
+main, details, summary { display: block }
+[align=center] { text-align: center } [align=right] { text-align: right } [align=left] { text-align: left }
+acronym[title], abbr[title] { border-bottom: 1px dotted }
+)";
+
+static void collect(html_page &page, const element::ptr &one)
+{
+	const int number = number_of(one.get());
+	if (number >= 0) {
+		if (page.nodes.size() <= size_t(number))
+			page.nodes.resize(size_t(number) + 1);
+		page.nodes[size_t(number)] = one;
+	}
+	for (const auto &child : one->children())
+		collect(page, child);
+}
+
+static element::ptr find(html_page *page, int node)
+{
+	return page && node >= 0 && size_t(node) < page->nodes.size() ? page->nodes[size_t(node)] : nullptr;
+}
+
+/* No exception leaves the library: what fails leaves the page as it was. */
+template <typename work_of, typename value_of> static value_of guarded(value_of otherwise, const work_of &work)
+{
+	try {
+		return work();
+	} catch (const std::exception &) {
+		return otherwise;
+	}
+}
+
+html_page *html_make(const char *markup, const char *styles, const html_host *host, int width, int height)
+{
+	return guarded(static_cast<html_page *>(nullptr), [&]() -> html_page * {
+		auto page = std::make_unique<html_page>(*host, width, height);
+		std::string own = std::string(master_css) + browser_styles;
+		if (styles)
+			own += styles;
+		page->document = document::createFromString(estring(markup, encoding::utf_8), &page->view, own);
+		if (page->document->root())
+			collect(*page, page->document->root());
+		return page.release();
+	});
+}
+
+void html_free(html_page *page)
+{
+	if (page) {
+		page->nodes.clear();
+		page->document.reset();
+	}
+	delete page;
+}
+
+void html_layout(html_page *page, int width, int height, SIZE *size)
+{
+	guarded(false, [&] {
+		const bool resized = page->view.width != width || page->view.height != height;
+		page->view.width = width;
+		page->view.height = height;
+		if (resized)
+			page->document->media_changed();
+		page->document->render(pixel_t(width));
+		if (size) {
+			size->cx = LONG(std::ceil(page->document->width()));
+			size->cy = LONG(std::ceil(page->document->height()));
+		}
+		return true;
+	});
+}
