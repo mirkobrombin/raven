@@ -359,3 +359,97 @@ static void choose_picture(HWND dialog, const choice *self, int index)
 	}
 	drop(format);
 }
+
+static void choose_sound(HWND dialog, const choice *self, int index)
+{
+	AVICOMPRESSOPTIONS *const options = self->options[index];
+	ACMFORMATCHOOSEW ask;
+	DWORD most = 0;
+	LONG size = 0;
+	WAVEFORMATEX *const have = stream_format(self->streams[index], AVIStreamStart(self->streams[index]), &size);
+	WAVEFORMATEX *format;
+	if (acmMetrics(NULL, ACM_METRIC_MAX_SIZE_FORMAT, &most) || most < sizeof *format)
+		most = 1024;
+	if (!have || !(format = grab(max(most, max(options->cbFormat, (DWORD)size))))) {
+		drop(have);
+		return;
+	}
+	if (options->lpFormat)
+		CopyMemory(format, options->lpFormat, options->cbFormat);
+	else
+		CopyMemory(format, have, size);
+	ZeroMemory(&ask, sizeof ask);
+	ask.cbStruct = sizeof ask;
+	ask.fdwStyle = ACMFORMATCHOOSE_STYLEF_INITTOWFXSTRUCT;
+	ask.hwndOwner = dialog;
+	ask.pwfx = format;
+	ask.cbwfx = most;
+	ask.fdwEnum = ACM_FORMATENUMF_CONVERT;
+	ask.pwfxEnum = have;
+	if (!acmFormatChooseW(&ask)) {
+		drop(options->lpFormat);
+		options->lpFormat = format;
+		options->cbFormat = format->wFormatTag == WAVE_FORMAT_PCM ? sizeof(PCMWAVEFORMAT) : sizeof *format + format->cbSize;
+		options->dwFlags |= AVICOMPRESSF_VALID;
+	} else
+		drop(format);
+	drop(have);
+}
+
+static INT_PTR CALLBACK choose_message(HWND dialog, UINT message, WPARAM wide, LPARAM number)
+{
+	choice *const self = message == WM_INITDIALOG ? (choice *)number : (choice *)GetWindowLongPtrW(dialog, DWLP_USER);
+	AVISTREAMINFOW info;
+	int index;
+	switch (message) {
+	case WM_INITDIALOG:
+		SetWindowLongPtrW(dialog, DWLP_USER, number);
+		for (index = 0; index < self->count; ++index) {
+			WCHAR name[96];
+			if (FAILED(AVIStreamInfoW(self->streams[index], &info, sizeof info)))
+				*info.szName = info.fccType = 0;
+			if (*info.szName)
+				lstrcpynW(name, info.szName, ARRAYSIZE(name));
+			else
+				wsprintfW(name, L"%s %d", info.fccType == streamtypeVIDEO ? L"Video" : info.fccType == streamtypeAUDIO ? L"Audio" : L"Stream", index + 1);
+			SendDlgItemMessageW(dialog, STREAMS, CB_ADDSTRING, 0, (LPARAM)name);
+		}
+		SendDlgItemMessageW(dialog, STREAMS, CB_SETCURSEL, 0, 0);
+		CheckDlgButton(dialog, INTERLEAVE, self->options[0]->dwFlags & AVICOMPRESSF_INTERLEAVE ? BST_CHECKED : BST_UNCHECKED);
+		SetDlgItemInt(dialog, EVERY, self->options[0]->dwInterleaveEvery, FALSE);
+		EnableWindow(GetDlgItem(dialog, EVERY), IsDlgButtonChecked(dialog, INTERLEAVE));
+		describe(dialog, self);
+		return TRUE;
+	case WM_COMMAND:
+		index = (int)SendDlgItemMessageW(dialog, STREAMS, CB_GETCURSEL, 0, 0);
+		switch (LOWORD(wide)) {
+		case STREAMS:
+			if (HIWORD(wide) == CBN_SELCHANGE)
+				describe(dialog, self);
+			return TRUE;
+		case CHOOSE:
+			if (index >= 0 && SUCCEEDED(AVIStreamInfoW(self->streams[index], &info, sizeof info))) {
+				if (info.fccType == streamtypeVIDEO)
+					choose_picture(dialog, self, index);
+				else if (info.fccType == streamtypeAUDIO)
+					choose_sound(dialog, self, index);
+				describe(dialog, self);
+			}
+			return TRUE;
+		case INTERLEAVE:
+			EnableWindow(GetDlgItem(dialog, EVERY), IsDlgButtonChecked(dialog, INTERLEAVE));
+			return TRUE;
+		case IDOK:
+			self->options[0]->dwInterleaveEvery = GetDlgItemInt(dialog, EVERY, NULL, FALSE);
+			if (IsDlgButtonChecked(dialog, INTERLEAVE))
+				self->options[0]->dwFlags |= AVICOMPRESSF_INTERLEAVE;
+			else
+				self->options[0]->dwFlags &= ~(DWORD)AVICOMPRESSF_INTERLEAVE;
+			/* fall through */
+		case IDCANCEL:
+			EndDialog(dialog, LOWORD(wide) == IDOK);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
