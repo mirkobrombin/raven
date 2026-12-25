@@ -254,3 +254,56 @@ static BOOL write_insert(statement *into, const record *row)
 	add_text(into, L")");
 	return TRUE;
 }
+
+static BOOL write_update(statement *into, const record *row, const VARIANT *before)
+{
+	int index, used = 0;
+	add_text(into, L"UPDATE ");
+	add_table(into);
+	add_text(into, L" SET ");
+	for (index = 0; index < into->from->column_count; ++index) {
+		if (!is_of_table(into, index) || !compare_values(row->now + index, before + index))
+			continue;
+		if (used++)
+			add_text(into, L", ");
+		add_column(into, index);
+		add_text(into, L" = ?");
+		add_argument(into, index, row->now + index);
+	}
+	return used && add_condition(into, row, before);
+}
+
+HRESULT write_record(recordset *self, record *row, RecordStatusEnum as, const VARIANT *before)
+{
+	statement into;
+	LONG affected = -1;
+	int index;
+	BOOL any;
+	HRESULT status = begin(&into, self, row, as == adRecModified ? before : NULL);
+	if (FAILED(status)) {
+		end(&into);
+		return status;
+	}
+	if (as == adRecNew) {
+		any = write_insert(&into, row);
+	} else if (as == adRecModified) {
+		any = write_update(&into, row, before);
+	} else {
+		add_text(&into, L"DELETE FROM ");
+		add_table(&into);
+		any = add_condition(&into, NULL, before);
+	}
+	if (any)
+		status = run_statement(&into, self->active, &affected, NULL);
+	end(&into);
+	if (FAILED(status))
+		return status;
+	if (any && as != adRecNew && !affected)
+		return provider_failed(self->active, fail(DB_E_CONCURRENCYVIOLATION));
+	for (index = 0; as == adRecNew && index < self->data->column_count; ++index)
+		if (self->data->columns[index].automatic && V_VT(row->now + index) == VT_NULL) {
+			read_identity(self, row, index);
+			break;
+		}
+	return S_OK;
+}
