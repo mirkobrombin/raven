@@ -68,3 +68,100 @@ static HRESULT WINAPI to_surface_get_desc(ID3DXRenderToSurface *iface, D3DXRTS_D
 	*out = ((to_surface *)iface)->desc;
 	return D3D_OK;
 }
+
+static HRESULT WINAPI to_surface_begin(ID3DXRenderToSurface *iface, IDirect3DSurface9 *surface, const D3DVIEWPORT9 *viewport)
+{
+	to_surface *const self = (to_surface *)iface;
+	D3DSURFACE_DESC desc;
+	if (!surface || self->begun || FAILED(IDirect3DSurface9_GetDesc(surface, &desc)) || desc.Format != self->desc.Format ||
+		desc.Width != self->desc.Width || desc.Height != self->desc.Height)
+		return D3DERR_INVALIDCALL;
+	const D3DVIEWPORT9 whole = {0, 0, desc.Width, desc.Height, 0, 1};
+	if (viewport && (viewport->X > desc.Width || viewport->Y > desc.Height || viewport->Width > desc.Width - viewport->X ||
+		viewport->Height > desc.Height - viewport->Y))
+		return D3DERR_INVALIDCALL;
+	HRESULT result = D3D_OK;
+	IDirect3DSurface9 *target = surface;
+	if (!(desc.Usage & D3DUSAGE_RENDERTARGET)) {
+		if (!self->target)
+			result = IDirect3DDevice9_CreateRenderTarget(self->device, desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &self->target, NULL);
+		if (FAILED(result))
+			return result;
+		target = self->target;
+	}
+	if (self->desc.DepthStencil && !self->depth)
+		result = IDirect3DDevice9_CreateDepthStencilSurface(self->device, desc.Width, desc.Height, self->desc.DepthStencilFormat, desc.MultiSampleType,
+			desc.MultiSampleQuality, TRUE, &self->depth, NULL);
+	if (FAILED(result))
+		return result;
+	keep_place(self->device, &self->before);
+	result = IDirect3DDevice9_SetRenderTarget(self->device, 0, target);
+	if (SUCCEEDED(result))
+		result = IDirect3DDevice9_SetDepthStencilSurface(self->device, self->depth);
+	if (SUCCEEDED(result))
+		result = IDirect3DDevice9_SetViewport(self->device, viewport ? viewport : &whole);
+	if (SUCCEEDED(result))
+		result = IDirect3DDevice9_BeginScene(self->device);
+	if (FAILED(result)) {
+		return_place(self->device, &self->before);
+		return result;
+	}
+	self->destination = surface;
+	IDirect3DSurface9_AddRef(surface);
+	self->begun = TRUE;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI to_surface_end(ID3DXRenderToSurface *iface, DWORD filter)
+{
+	to_surface *const self = (to_surface *)iface;
+	if (!self->begun)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = IDirect3DDevice9_EndScene(self->device);
+	return_place(self->device, &self->before);
+	D3DSURFACE_DESC desc;
+	IDirect3DSurface9_GetDesc(self->destination, &desc);
+	if (SUCCEEDED(result) && !(desc.Usage & D3DUSAGE_RENDERTARGET))
+		result = D3DXLoadSurfaceFromSurface(self->destination, NULL, NULL, self->target, NULL, NULL, filter, 0);
+	drop(&self->destination);
+	self->begun = FALSE;
+	return result;
+}
+
+static HRESULT WINAPI to_surface_lost(ID3DXRenderToSurface *iface)
+{
+	to_surface *const self = (to_surface *)iface;
+	drop(&self->target);
+	drop(&self->depth);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI to_surface_reset(ID3DXRenderToSurface *iface)
+{
+	(void)iface;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXCreateRenderToSurface(IDirect3DDevice9 *device, UINT width, UINT height, D3DFORMAT format, BOOL depth, D3DFORMAT depth_format,
+	ID3DXRenderToSurface **out)
+{
+	static ID3DXRenderToSurfaceVtbl methods = {to_surface_query, to_surface_add, to_surface_release, to_surface_get_device, to_surface_get_desc,
+		to_surface_begin, to_surface_end, to_surface_lost, to_surface_reset};
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	to_surface *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	const D3DXRTS_DESC desc = {width, height, format, depth, depth ? depth_format : D3DFMT_UNKNOWN};
+	self->ID3DXRenderToSurface_iface.lpVtbl = &methods;
+	self->references = 1;
+	self->device = device;
+	self->desc = desc;
+	IDirect3DDevice9_AddRef(device);
+	*out = &self->ID3DXRenderToSurface_iface;
+	return D3D_OK;
+}
+
+/* What lies around a point is drawn as six images; the round forms are made of them when all six are there. */
+
+enum around { AROUND_NOTHING, AROUND_CUBE, AROUND_SPHERE, AROUND_HALVES, AROUND_PARABOLAS };
