@@ -313,3 +313,60 @@ static void show_trigger(const char *what, HRESULT status, const TASK_TRIGGER *i
 	note("%s %08lx %u %u-%u-%u to %u-%u-%u %u:%u %lu/%lu %lx %d %04x %04x %04x %u %u\n", what, status, its->cbTriggerSize, its->wBeginYear, its->wBeginMonth, its->wBeginDay, its->wEndYear, its->wEndMonth,
 		its->wEndDay, its->wStartHour, its->wStartMinute, its->MinutesDuration, its->MinutesInterval, its->rgFlags, its->TriggerType, type[0], type[1], type[2], its->Reserved2, its->wRandomMinutesInterval);
 }
+
+/* The times from the first of May 2030 at noon to the end of 2031, eight at most, and those of two days that begin in the middle of a run. */
+static void show_times(ITask *task)
+{
+	SYSTEMTIME begin = {.wYear = 2030, .wMonth = 5, .wDay = 1, .wHour = 12}, end = {.wYear = 2032, .wMonth = 1, .wDay = 1}, *times = NULL;
+	WORD count = 8;
+	HRESULT status = ITask_GetRunTimes(task, &begin, &end, &count, &times);
+	note(" times %08lx %u\n", status, count);
+	for (int at = 0; at < count && times; ++at)
+		show_time("  at", 0, times + at);
+	CoTaskMemFree(times);
+	begin.wDay = 6;
+	begin.wHour = 7;
+	begin.wMinute = 8;
+	begin.wSecond = 1;
+	end = begin;
+	end.wDay = 8;
+	end.wSecond = 0;
+	times = NULL;
+	count = 4;
+	status = ITask_GetRunTimes(task, &begin, &end, &count, &times);
+	note(" close times %08lx %u\n", status, count);
+	for (int at = 0; at < count && times; ++at)
+		show_time("  at", 0, times + at);
+	CoTaskMemFree(times);
+}
+
+static void show_triggers(void)
+{
+	TASK_TRIGGER its;
+	WCHAR *text = NULL;
+	for (int at = 0; at < ARRAYSIZE(triggers); ++at) {
+		ITask *const task = new_task(NAME);
+		ITaskTrigger *trigger = NULL;
+		WORD index = 77;
+		HRESULT status = ITask_CreateTrigger(task, &index, &trigger);
+		if (!trigger) {
+			note("trigger %d %08lx\n", at, status);
+			ITask_Release(task);
+			continue;
+		}
+		fill(&its, triggers + at);
+		status = ITaskTrigger_SetTrigger(trigger, &its);
+		note("trigger %d %08lx\n", at, status);
+		if (SUCCEEDED(status)) {
+			memset(&its, 0x11, sizeof its);
+			its.cbTriggerSize = sizeof its;
+			status = ITaskTrigger_GetTrigger(trigger, &its);
+			show_trigger(" is", status, &its);
+			status = ITaskTrigger_GetTriggerString(trigger, &text);
+			show_text(" says", status, &text);
+			show_times(task);
+		}
+		ITaskTrigger_Release(trigger);
+		ITask_Release(task);
+	}
+}
