@@ -77,3 +77,91 @@ static int text()
 	CHECK(std::use_facet<std::ctype<char>>(classic).toupper('q') == 'Q' && std::isdigit('5', classic));
 	return 0;
 }
+
+static int exceptions()
+{
+	try {
+		deep(5);
+		return ++check;
+	} catch (const std::logic_error &error) {
+		CHECK(std::string(error.what()) == "too deep" && !Counted::alive);
+	}
+	std::exception_ptr kept;
+	std::thread([&kept] {
+		try {
+			throw std::runtime_error("from a thread");
+		} catch (...) {
+			kept = std::current_exception();
+		}
+	}).join();
+	CHECK(kept);
+	try {
+		std::rethrow_exception(kept);
+	} catch (const std::exception &error) {
+		CHECK(std::string(error.what()) == "from a thread");
+	}
+	try {
+		std::vector<int>().at(3);
+		return ++check;
+	} catch (const std::out_of_range &) {
+	}
+	try {
+		const Shape shape;
+		(void)dynamic_cast<const Square &>(static_cast<const Shape &>(shape));
+		return ++check;
+	} catch (const std::bad_cast &) {
+	}
+	const std::unique_ptr<Shape> square = std::make_unique<Square>();
+	CHECK(dynamic_cast<Square *>(square.get()) && std::string(typeid(*square).name()) == "struct Square");
+	const std::error_code missing(2, std::system_category());
+	CHECK(missing == std::errc::no_such_file_or_directory && !missing.message().empty());
+	CHECK(!std::uncaught_exceptions());
+	return 0;
+}
+
+static int threads()
+{
+	std::mutex lock;
+	std::condition_variable ready;
+	std::atomic<int> sum = 0;
+	bool go = false;
+	std::vector<std::thread> workers;
+	for (int number = 1; number <= 4; ++number)
+		workers.emplace_back([&, number] {
+			std::unique_lock held(lock);
+			ready.wait(held, [&] { return go; });
+			sum += number;
+		});
+	{
+		const std::lock_guard held(lock);
+		go = true;
+	}
+	ready.notify_all();
+	for (auto &worker : workers)
+		worker.join();
+	CHECK(sum == 10);
+	auto answer = std::async(std::launch::async, [] { return 6 * 7; });
+	CHECK(answer.get() == 42);
+	std::atomic<int> waited = 0;
+	std::thread waker([&] {
+		waited = 1;
+		waited.notify_one();
+	});
+	waited.wait(0);
+	waker.join();
+	CHECK(waited == 1);
+	std::shared_mutex shared;
+	{
+		const std::shared_lock first(shared);
+		CHECK(shared.try_lock_shared() && !shared.try_lock());
+		shared.unlock_shared();
+	}
+	std::once_flag once;
+	int calls = 0;
+	for (int round = 0; round < 3; ++round)
+		std::call_once(once, [&] { ++calls; });
+	CHECK(calls == 1);
+	std::unique_lock held(lock);
+	CHECK(ready.wait_for(held, std::chrono::milliseconds(20)) == std::cv_status::timeout);
+	return 0;
+}
