@@ -336,3 +336,81 @@ static const BYTE *write_values(writer *to, const x_template *of, const BYTE *fr
 	HeapFree(GetProcessHeap(), 0, counts);
 	return from;
 }
+
+static void write_object(writer *to, const x_object *own)
+{
+	if (own->is_reference) {
+		if (to->text) {
+			put_text(to, "{ ");
+			put_text(to, own->name ? own->name : "");
+			put_text(to, " ");
+		} else {
+			put_token(to, 10);
+			if (own->name)
+				put_name(to, 1, own->name);
+		}
+		if (own->has_id)
+			put_guid(to, &own->id);
+		if (to->text)
+			put_text(to, " }");
+		else
+			put_token(to, 11);
+		return;
+	}
+	if (to->text) {
+		put_text(to, own->of->name);
+		put_text(to, " ");
+		if (own->name && *own->name) {
+			put_text(to, own->name);
+			put_text(to, " ");
+		}
+		put_text(to, "{");
+	} else {
+		put_name(to, 1, own->of->name);
+		if (own->name && *own->name)
+			put_name(to, 1, own->name);
+		put_token(to, 10);
+	}
+	++to->indent;
+	if (own->has_id) {
+		if (to->text)
+			put_line(to);
+		put_guid(to, &own->id);
+	}
+	if (to->text)
+		put_line(to);
+	write_values(to, own->of, own->data);
+	for (UINT index = 0; index < own->count; ++index) {
+		if (to->text)
+			put_line(to);
+		write_object(to, own->children[index]);
+	}
+	--to->indent;
+	if (to->text) {
+		put_line(to);
+		put_text(to, "}");
+	} else {
+		put_token(to, 11);
+	}
+}
+
+static void list_template(const x_template *own, const x_template **list, UINT *count, UINT room)
+{
+	for (UINT index = 0; index < own->count; ++index)
+		if (own->members[index].of)
+			list_template(own->members[index].of, list, count, room);
+	for (UINT index = 0; index < *count; ++index)
+		if (list[index] == own)
+			return;
+	if (*count < room)
+		list[(*count)++] = own;
+}
+
+void x_list_templates(const x_object *object, const x_template **list, UINT *count, UINT room)
+{
+	if (object->is_reference)
+		return;
+	list_template(object->of, list, count, room);
+	for (UINT index = 0; index < object->count; ++index)
+		x_list_templates(object->children[index], list, count, room);
+}
