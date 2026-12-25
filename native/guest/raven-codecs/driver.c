@@ -84,3 +84,93 @@ static DWORD colour_count(const BITMAPINFOHEADER *format)
 {
 	return format->biBitCount > 8 ? 0 : format->biClrUsed && format->biClrUsed <= 256 ? format->biClrUsed : 1u << format->biBitCount;
 }
+
+static LRESULT decompress_format(const codec *kind, const BITMAPINFOHEADER *in, BITMAPINFOHEADER *out)
+{
+	if (!in || !kind->reads(in))
+		return ICERR_BADFORMAT;
+	const WORD depth = kind->depth(in);
+	if (!out)
+		return (LRESULT)(sizeof *out + (depth == 8 ? 256 * sizeof(RGBQUAD) : 0));
+	memset(out, 0, sizeof *out);
+	out->biSize = sizeof *out;
+	out->biWidth = cut(kind, in->biWidth);
+	out->biHeight = cut(kind, magnitude(in->biHeight));
+	out->biPlanes = 1;
+	out->biBitCount = depth;
+	out->biSizeImage = (DWORD)(pitch_of(out->biWidth, depth) * out->biHeight);
+	if (depth == 8 && in->biBitCount <= 8) {
+		memset(out + 1, 0, 256 * sizeof(RGBQUAD));
+		memcpy(out + 1, (const BYTE *)in + in->biSize, colour_count(in) * sizeof(RGBQUAD));
+	}
+	return ICERR_OK;
+}
+
+static LRESULT decompress_palette(const codec *kind, const BITMAPINFOHEADER *in, BITMAPINFOHEADER *out)
+{
+	if (!in || !kind->reads(in))
+		return ICERR_BADFORMAT;
+	if (!out)
+		return (LRESULT)(sizeof *out + 256 * sizeof(RGBQUAD));
+	if (in->biBitCount <= 8) {
+		memset(out + 1, 0, 256 * sizeof(RGBQUAD));
+		memcpy(out + 1, (const BYTE *)in + in->biSize, colour_count(in) * sizeof(RGBQUAD));
+	} else
+		shared_colours((RGBQUAD *)(out + 1));
+	out->biClrUsed = 256;
+	out->biClrImportant = 0;
+	return ICERR_OK;
+}
+
+static LRESULT decompress(instance *self, const ICDECOMPRESS *about)
+{
+	const BITMAPINFOHEADER *const in = about->lpbiInput, *const out = about->lpbiOutput;
+	const LRESULT fits = decompress_query(self->kind, in, out);
+	if (fits)
+		return fits;
+	/* A picture that is the one before has nothing in it. */
+	if (!in->biSizeImage || about->dwFlags & ICDECOMPRESS_NULLFRAME)
+		return ICERR_OK;
+	const LONG pitch = pitch_of(out->biWidth, out->biBitCount), height = magnitude(out->biHeight);
+	canvas to = {about->lpOutput, pitch, cut(self->kind, in->biWidth), cut(self->kind, magnitude(in->biHeight)), out->biBitCount, out->biCompression == BI_BITFIELDS,
+		height != cut(self->kind, magnitude(in->biHeight))};
+	if (out->biHeight < 0) {
+		to.bits += (LONG_PTR)(height - 1) * pitch;
+		to.line = -pitch;
+	}
+	return self->kind->draw(self, in, about->lpInput, in->biSizeImage, &to);
+}
+
+/* ---- the other direction ---- */
+
+static LRESULT compress_query(const codec *kind, const BITMAPINFOHEADER *in, const BITMAPINFOHEADER *out)
+{
+	if (!kind->pack)
+		return ICERR_UNSUPPORTED;
+	if (!in || in->biCompression != BI_RGB || in->biHeight < 0 || !kind->takes(in))
+		return ICERR_BADFORMAT;
+	return !out || (out->biCompression == kind->packed && out->biBitCount == kind->packs(in) && out->biWidth == cut(kind, in->biWidth) && out->biHeight == cut(kind, in->biHeight)) ?
+		ICERR_OK : ICERR_BADFORMAT;
+}
+
+static LRESULT compress_format(const codec *kind, const BITMAPINFOHEADER *in, BITMAPINFOHEADER *out)
+{
+	const LRESULT fits = compress_query(kind, in, NULL);
+	if (fits)
+		return fits;
+	const WORD depth = kind->packs(in);
+	const DWORD colours = depth == 8 ? 256 * sizeof(RGBQUAD) : 0;
+	if (!out)
+		return (LRESULT)(sizeof *out + colours);
+	memset(out, 0, sizeof *out + colours);
+	out->biSize = sizeof *out;
+	out->biWidth = cut(kind, in->biWidth);
+	out->biHeight = cut(kind, in->biHeight);
+	out->biPlanes = 1;
+	out->biBitCount = depth;
+	out->biCompression = kind->packed;
+	out->biSizeImage = kind->most(out->biWidth, out->biHeight, depth);
+	if (colours)
+		memcpy(out + 1, (const BYTE *)in + in->biSize, colour_count(in) * sizeof(RGBQUAD));
+	return ICERR_OK;
+}
