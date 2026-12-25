@@ -377,3 +377,101 @@ public:
 		return order ? order : count < with ? -1 : count != with;
 	}
 	A get_allocator() const { return allocator_; }
+
+private:
+	enum : unsigned { FROZEN = 255, LEAST_ROOM = 31 };
+
+	static size_t least(size_t one, size_t two) { return one < two ? one : two; }
+	bool within(const E *text) const { return text_ && text >= text_ && text <= text_ + length_; }
+	/* Makes a gap of a new size in place of some of the characters, which the caller fills. */
+	bool open(size_t at, size_t count, size_t added)
+	{
+		_Split();
+		const size_t rest = length_ - at - count, total = length_ - count + added;
+		if (added < count)
+			T::move(text_ + at + added, text_ + at + count, rest);
+		if (!_Grow(total))
+			return false;
+		if (added > count)
+			T::move(text_ + at + added, text_ + at + count, rest);
+		_Eos(total);
+		return added != 0;
+	}
+	size_t forward(const E *set, size_t at, size_t count, bool wanted) const
+	{
+		if (count || !wanted)
+			for (; at < length_; ++at)
+				if ((T::find(set, count, text_[at]) != nullptr) == wanted)
+					return at;
+		return npos;
+	}
+	size_t backward(const E *set, size_t at, size_t count, bool wanted) const
+	{
+		if (length_ && (count || !wanted))
+			for (at = least(at, length_ - 1) + 1; at--;)
+				if ((T::find(set, count, text_[at]) != nullptr) == wanted)
+					return at;
+		return npos;
+	}
+
+	void _Copy(size_t count)
+	{
+		size_t room = count | LEAST_ROOM;
+		if (max_size() < room)
+			room = count;
+		E *const made = allocator_.allocate(room + 2);
+		const size_t length = length_;
+		if (length)
+			T::copy(made + 1, text_, least(length, room));
+		_Tidy(true);
+		text_ = made + 1;
+		_Refcnt(text_) = 0;
+		room_ = room;
+		_Eos(least(length, room));
+	}
+	void _Eos(size_t count) { T::assign(text_[length_ = count], E(0)); }
+	void _Freeze()
+	{
+		if (shared())
+			_Grow(length_);
+		if (text_)
+			_Refcnt(text_) = FROZEN;
+	}
+	/* Makes room for that many characters in a text of its own; FALSE when nothing is to be put there. */
+	bool _Grow(size_t count, bool trim = false)
+	{
+		if (max_size() < count)
+			_Xlen();
+		if (shared()) {
+			if (!count) {
+				_Tidy(true);
+				return false;
+			}
+			_Copy(count);
+			return true;
+		}
+		if (!count) {
+			if (trim)
+				_Tidy(true);
+			else if (text_)
+				_Eos(0);
+			return false;
+		}
+		if (trim && (room_ > LEAST_ROOM || room_ < count)) {
+			_Tidy(true);
+			_Copy(count);
+		} else if (!trim && room_ < count)
+			_Copy(count);
+		return true;
+	}
+	bool shared() const { return text_ && counter(text_) && counter(text_) != FROZEN; }
+	static const E *__cdecl _Nullstr()
+	{
+		static const E _C = E(0);
+		return &_C;
+	}
+	static size_t __cdecl _Pdif(const E *one, const E *two) { return one ? one - two : 0; }
+	static const E *__cdecl _Psum(const E *text, size_t count) { return text ? text + count : text; }
+	static E *__cdecl _Psum(E *text, size_t count) { return text ? text + count : text; }
+	static unsigned char counter(const E *text) { return reinterpret_cast<const unsigned char *>(text)[-1]; }
+	unsigned char &_Refcnt(const E *text) { return reinterpret_cast<unsigned char *>(const_cast<E *>(text))[-1]; }
