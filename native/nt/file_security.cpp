@@ -308,3 +308,92 @@ std::vector<uint8_t> SecurityDescriptor::image(uint32_t wanted) const
 	place(8, group, want_group);
 	return bytes;
 }
+
+std::optional<SecurityDescriptor> security_descriptor_at(ApiCall &call, uint64_t address)
+{
+	if (!address || call.load<uint8_t>(address) != 1)
+		return std::nullopt;
+	SecurityDescriptor found;
+	found.control = call.load<uint16_t>(address + 2);
+	const bool relative = found.control & self_relative;
+	const size_t width = relative ? 4 : call.pointer_width(), first = width == 8 ? 8 : 4;
+	const auto field = [&](size_t index) -> uint64_t {
+		if (!relative)
+			return call.load_pointer(address + first + index * width);
+		const auto offset = call.load<uint32_t>(address + first + index * 4);
+		return offset ? address + offset : 0;
+	};
+	found.owner = sid_at(call, field(0));
+	found.group = sid_at(call, field(1));
+	if (found.control & sacl_present)
+		found.sacl = acl_at(call, field(2));
+	if (found.control & dacl_present)
+		found.dacl = acl_at(call, field(3));
+	return found;
+}
+
+SecurityDescriptor file_security(const NativePaths &paths, std::u16string_view path, bool directory)
+{
+	return security_of(paths, plain(paths, path), directory);
+}
+
+uint32_t change_file_security(const NativePaths &paths, std::u16string_view path, uint32_t information, const SecurityDescriptor &given, bool inherits)
+{
+	const auto seen = paths.resolve(path);
+	if (!seen)
+		return error_invalid_name;
+	if (!seen->exists)
+		return seen->parent_exists ? error_file_not_found : error_path_not_found;
+	if ((information & want_owner) && given.owner.empty())
+		return error_invalid_owner;
+	const auto target = paths.resolve_change(path);
+	if (!target)
+		return error_access_denied;
+	auto kept = kept_with(target->host).value_or(SecurityDescriptor{});
+	if (information & want_owner)
+		kept.owner = given.owner;
+	if (information & want_group)
+		kept.group = given.group;
+	if (information & (want_sacl | want_label)) {
+		kept.sacl = given.sacl;
+		kept.control = uint16_t((kept.control & ~sacl_bits) | sacl_present | (given.control & sacl_bits));
+	}
+	if (information & want_dacl) {
+		const bool was_protected = kept.control & dacl_present && kept.control & dacl_protected;
+		const bool stays = information & make_protected || (was_protected && !(information & make_unprotected));
+		// A program that works the inheritance out itself says so with both bits.
+		const uint16_t worked_out = dacl_asks_inheritance | dacl_inherited;
+		const bool follows = !given.dacl.empty() && (inherits ? !stays : (given.control & worked_out) == worked_out && !(given.control & dacl_protected));
+		kept.control = uint16_t((kept.control & ~dacl_bits) | dacl_present | (follows ? dacl_inherited : 0) |
+			(inherits ? (stays ? dacl_protected : 0) : given.control & (dacl_protected | dacl_defaulted)));
+		kept.dacl = given.dacl;
+		if (!given.dacl.empty() && (follows || inherits)) {
+			AccessList list;
+			each_entry(given.dacl, [&](std::span<const uint8_t> entry) {
+				if (!follows || !(entry[1] & came_from_folder))
+					list.add(entry, uint8_t(entry[1] & ~came_from_folder));
+			});
+			kept.dacl = list.take();
+		}
+	}
+	return keep_with(target->host, kept);
+}
+
+void copy_file_security(const std::filesystem::path &from, const std::filesystem::path &to)
+{
+	if (const auto kept = kept_with(from))
+		keep_with(to, *kept);
+}
+
+void keep_created_security(ApiCall &call, const NativePaths &paths, std::u16string_view path, uint64_t attributes)
+{
+	const auto given = attributes ? security_descriptor_at(call, call.load_pointer(attributes + call.pointer_width())) : std::nullopt;
+	if (!given)
+		return;
+	const uint32_t information = (given->owner.empty() ? 0 : want_owner) | (given->group.empty() ? 0 : want_group) |
+		(given->control & dacl_present ? want_dacl : 0) | (given->control & sacl_present ? want_sacl : 0);
+	if (information)
+		change_file_security(paths, path, information | (given->control & dacl_protected ? make_protected : make_unprotected), *given, true);
+}
+
+}
