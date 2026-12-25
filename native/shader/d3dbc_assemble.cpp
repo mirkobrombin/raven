@@ -245,3 +245,84 @@ private:
 		}
 		return value;
 	}
+
+	// A source, with its modifier before or after the swizzle; `relative` is the register that indexes it.
+	uint32_t source_token(std::optional<uint32_t> &relative)
+	{
+		bool negated = false, complemented = false, inverted = false, absolute = false;
+		skip_comments();
+		if (take("-"))
+			negated = true;
+		else if (take("!"))
+			inverted = true;
+		else if (more() && tokens[at].kind == TokenKind::integer && tokens[at].number == 1) {
+			++at;
+			need("-");
+			complemented = true;
+		}
+		absolute = take("|");
+		uint32_t type = 0, number = 0, order = same_order;
+		std::string suffix;
+		if (!read_register(word(), type, number, suffix)) {
+			--at;
+			fail("'" + tokens[at].text + "' is not a register");
+		}
+		relative = index(number);
+		if (take(".")) {
+			skip_comments();
+			const std::string part = more() ? tokens[at].text : "";
+			const size_t under = part.find('_');
+			if (under != std::string::npos) {
+				// r0.x_bx2 is one name to the lexer.
+				if (!suffix.empty())
+					fail("'" + part + "' is not a swizzle");
+				suffix = lower(part.substr(under));
+				Token own = tokens[at];
+				own.text = part.substr(0, under);
+				const std::vector<Token> single{own};
+				order = Assembler(single).swizzle();
+				++at;
+			} else
+				order = swizzle();
+		}
+		if (absolute)
+			need("|");
+		auto modifier = source_modifier(suffix);
+		if (!modifier || (absolute && *modifier))
+			fail("'" + suffix + "' is not a source modifier");
+		if (absolute)
+			modifier = 11;
+		if (complemented)
+			modifier = 6;
+		else if (inverted)
+			modifier = 13;
+		else if (negated) {
+			// The negated forms follow the plain ones.
+			if (*modifier == 9 || *modifier == 10)
+				fail("a divided source cannot be negated");
+			*modifier += 1;
+		}
+		split_constants(type, number);
+		return register_token(type, number) | order << 16 | *modifier << 24 | (relative ? 1u << 13 : 0);
+	}
+
+	void source()
+	{
+		std::optional<uint32_t> relative;
+		const uint32_t token = source_token(relative);
+		out.push_back(token);
+		if (relative && major >= 2)
+			out.push_back(*relative);
+	}
+
+	double number()
+	{
+		skip_comments();
+		const bool negated = take("-");
+		if (!negated)
+			take("+");
+		if (!more() || (tokens[at].kind != TokenKind::integer && tokens[at].kind != TokenKind::floating))
+			unexpected();
+		const double value = tokens[at++].number;
+		return negated ? -value : value;
+	}
