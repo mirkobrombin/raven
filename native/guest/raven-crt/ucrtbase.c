@@ -334,52 +334,15 @@ WHOLE_READER(whole_wide_number, wchar_t)
 #define MOST_LONG 0x7fffffffULL
 #define MOST_LONG_LONG 0x7fffffffffffffffULL
 
-CRT unsigned long strtoul(const char *text, char **end, int base)
-{
-	int negative;
-	unsigned long long value = _strtoull_core(text, end, base, &negative);
-	return negative ? (unsigned long)(-(long)value) : (unsigned long)value;
-}
-
-CRT long long _strtoi64(const char *text, char **end, int base)
-{
-	int negative;
-	unsigned long long value = _strtoull_core(text, end, base, &negative);
-	return negative ? -(long long)value : (long long)value;
-}
+CRT long strtol(const char *text, char **end, int base) { return (long)whole_number(text, end, base, MOST_LONG, 1); }
+CRT unsigned long strtoul(const char *text, char **end, int base) { return (unsigned long)whole_number(text, end, base, 0xffffffff, 0); }
+CRT long long _strtoi64(const char *text, char **end, int base) { return (long long)whole_number(text, end, base, MOST_LONG_LONG, 1); }
+CRT long wcstol(const wchar_t *text, wchar_t **end, int base) { return (long)whole_wide_number(text, end, base, MOST_LONG, 1); }
+CRT unsigned long wcstoul(const wchar_t *text, wchar_t **end, int base) { return (unsigned long)whole_wide_number(text, end, base, 0xffffffff, 0); }
+CRT long long _wcstoi64(const wchar_t *text, wchar_t **end, int base) { return (long long)whole_wide_number(text, end, base, MOST_LONG_LONG, 1); }
 
 CRT int atoi(const char *text) { return (int)strtol(text, NULL, 10); }
 CRT long atol(const char *text) { return strtol(text, NULL, 10); }
-
-CRT long wcstol(const wchar_t *text, wchar_t **end, int base)
-{
-	char narrow[64];
-	size_t index = 0;
-	char *narrow_end;
-	long value;
-	while (text[index] && text[index] < 128 && index < 63)
-		narrow[index] = (char)text[index], ++index;
-	narrow[index] = 0;
-	value = strtol(narrow, &narrow_end, base);
-	if (end)
-		*end = (wchar_t *)text + (narrow_end - narrow);
-	return value;
-}
-
-CRT unsigned long wcstoul(const wchar_t *text, wchar_t **end, int base)
-{
-	char narrow[64];
-	size_t index = 0;
-	char *narrow_end;
-	unsigned long value;
-	while (text[index] && text[index] < 128 && index < 63)
-		narrow[index] = (char)text[index], ++index;
-	narrow[index] = 0;
-	value = strtoul(narrow, &narrow_end, base);
-	if (end)
-		*end = (wchar_t *)text + (narrow_end - narrow);
-	return value;
-}
 
 CRT size_t wcsspn(const wchar_t *text, const wchar_t *accepted)
 {
@@ -406,6 +369,14 @@ double raven_wcstod(const wchar_t *text, wchar_t **end)
 		*end = (wchar_t *)(used ? at + used : text);
 	if (!used)
 		return 0;
+	/* Digits that make no number of the type: too large a one, or one so small that only zero is left. */
+	const int by_digits = whole_digit(*at) < 10 || *at == '.';
+	int some = 0;
+	const int hexadecimal = at[0] == '0' && (at[1] | 32) == 'x';
+	for (const wchar_t *digit = hexadecimal ? at + 2 : at; digit < at + used && (*digit == '.' || whole_digit(*digit) < (hexadecimal ? 16 : 10)); ++digit)
+		some |= *digit != '0' && *digit != '.';
+	if (by_digits && (value == float_infinity() || (value == 0 && some)))
+		*_errno() = 34;
 	return negative ? -value : value;
 }
 
@@ -417,21 +388,6 @@ float raven_wcstof(const wchar_t *text, wchar_t **end)
 }
 
 CRT int _wtoi(const wchar_t *text) { return (int)wcstol(text, NULL, 10); }
-
-CRT long long _wcstoi64(const wchar_t *text, wchar_t **end, int base)
-{
-	char narrow[64];
-	size_t index = 0;
-	char *narrow_end;
-	long long value;
-	while (text[index] && text[index] < 128 && index < 63)
-		narrow[index] = (char)text[index], ++index;
-	narrow[index] = 0;
-	value = _strtoi64(narrow, &narrow_end, base);
-	if (end)
-		*end = (wchar_t *)text + (narrow_end - narrow);
-	return value;
-}
 
 CRT long long _wtoi64(const wchar_t *text) { return _wcstoi64(text, NULL, 10); }
 
@@ -927,7 +883,7 @@ static int format(Sink *sink, const char *narrow_format, const wchar_t *wide_for
 print:
 	for (;;) {
 		wchar_t c = PEEK();
-		int left = 0, plus = 0, space = 0, zero = 0, alternate = 0, width = 0, precision = -1, size = 0;
+		int left = 0, plus = 0, space = 0, zero = 0, alternate = 0, one_byte = 0, width = 0, precision = -1, size = 0;
 		/* Positions of the arguments the spec formats and that give its width and precision. */
 		int at = 0, width_at = 0, precision_at = 0;
 		wchar_t spec;
@@ -979,7 +935,7 @@ print:
 		for (;;) {
 			c = PEEK();
 			if (c == 'l') { NEXT(); size = PEEK() == 'l' ? (NEXT(), 2) : 1; }
-			else if (c == 'h') { NEXT(); size = -1; if (PEEK() == 'h') NEXT(); }
+			else if (c == 'h') { NEXT(); size = -1; if (PEEK() == 'h') { NEXT(); one_byte = !(sink->options & PRINT_OLDER_DIGITS); } }
 			else if (c == 'w') { NEXT(); size = 3; }
 			else if (c == 'j') { NEXT(); size = 2; }
 			/* z, t and a bare I take the width of a pointer; L (long double) is a double, as on Microsoft's compiler. */
@@ -1049,20 +1005,20 @@ print:
 			int negative = 0, radix = spec == 'x' || spec == 'X' || spec == 'p' ? 16 : spec == 'o' ? 8 : 10;
 			char digits[72];
 			int count = 0, total;
-			const char *alphabet = spec == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+			const char *alphabet = spec == 'x' ? "0123456789abcdef" : "0123456789ABCDEF";
 			if (spec == 'p') {
-				value = (unsigned long long)operand.pointer;
-				precision = precision < 0 ? 2 * (int)sizeof(void *) : precision;
+				value = (unsigned long long)(ULONG_PTR)operand.pointer;
+				precision = 2 * (int)sizeof(void *);
 			} else if (spec == 'd' || spec == 'i') {
 				long long signed_value = operand.integer;
 				if (size == -1)
-					signed_value = (short)signed_value;
+					signed_value = one_byte ? (signed char)signed_value : (short)signed_value;
 				negative = signed_value < 0;
 				value = negative ? 0ULL - (unsigned long long)signed_value : (unsigned long long)signed_value;
 			} else {
 				value = size >= 2 ? (unsigned long long)operand.integer : (unsigned)operand.integer;
 				if (size == -1)
-					value &= 0xffff;
+					value &= one_byte ? 0xff : 0xffff;
 			}
 			do {
 				digits[count++] = alphabet[value % (unsigned)radix];
