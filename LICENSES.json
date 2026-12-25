@@ -1460,6 +1460,7 @@
         "native/guest/raven-vcomp/loops.c",
         "native/guest/raven-vcomp/team.c",
         "native/guest/raven-vcomp/vcomp.h",
+        "native/guest/raven-vcomp/vcomp140.def",
         "native/guest/raven-web/windows.web.http.h",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
