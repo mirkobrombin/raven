@@ -441,3 +441,96 @@ static BOOL step(HANDLE process, DWORD64 address, int by, found *result)
 	}
 STEPS(SymNext, 1)
 STEPS(SymPrev, -1)
+
+/* The older structures, with 64-bit or 32-bit addresses. */
+#define FILLS(function, structure, address_type) \
+	static BOOL function(const found *from, structure *out) \
+	{ \
+		char room[1024]; \
+		out->Address = (address_type)(from->in->base + from->one->rva); \
+		out->Size = from->one->size; \
+		out->Flags = from->one->flags; \
+		if (out->MaxNameLength) \
+			copy_text(out->Name, out->MaxNameLength, shown(from->one, room, sizeof room)); \
+		return TRUE; \
+	}
+FILLS(fill_older, IMAGEHLP_SYMBOL64, DWORD64)
+FILLS(fill_oldest, IMAGEHLP_SYMBOL, DWORD)
+
+#define OLDER(suffix, structure, address_type, filler) \
+	API(BOOL) SymGetSymFromAddr##suffix(HANDLE process, address_type address, address_type *displacement, structure *out) \
+	{ \
+		found at; \
+		if (out->SizeOfStruct < offsetof(structure, Name)) \
+			return set_error(ERROR_INVALID_PARAMETER); \
+		lock_symbols(); \
+		const BOOL done = find_address(process, address, &at) && filler(&at, out); \
+		if (done && displacement) \
+			*displacement = (address_type)(address - at.in->base - at.one->rva); \
+		unlock_symbols(); \
+		return done; \
+	} \
+	API(BOOL) SymGetSymFromName##suffix(HANDLE process, PCSTR name, structure *out) \
+	{ \
+		found at; \
+		if (out->SizeOfStruct < offsetof(structure, Name)) \
+			return set_error(ERROR_INVALID_PARAMETER); \
+		lock_symbols(); \
+		const BOOL done = find_name(process, name, &at) && filler(&at, out); \
+		unlock_symbols(); \
+		return done; \
+	} \
+	API(BOOL) SymGetSymNext##suffix(HANDLE process, structure *out) \
+	{ \
+		found at; \
+		lock_symbols(); \
+		const BOOL done = step(process, out->Address, 1, &at) && filler(&at, out); \
+		unlock_symbols(); \
+		return done; \
+	} \
+	API(BOOL) SymGetSymPrev##suffix(HANDLE process, structure *out) \
+	{ \
+		found at; \
+		lock_symbols(); \
+		const BOOL done = step(process, out->Address, -1, &at) && filler(&at, out); \
+		unlock_symbols(); \
+		return done; \
+	} \
+	API(BOOL) SymUnDName##suffix(structure *from, PSTR out, DWORD size) { return UnDecorateSymbolName(from->Name, out, size, UNDECORATE_NAME_ONLY) != 0; }
+OLDER(64, IMAGEHLP_SYMBOL64, DWORD64, fill_older)
+OLDER(, IMAGEHLP_SYMBOL, DWORD, fill_oldest)
+
+/* What a program is called with for each symbol. */
+typedef struct visit {
+	enum { BY_INFO, BY_INFO_WIDE, BY_NAME, BY_NAME_WIDE, BY_NAME32, BY_NAME32_WIDE } kind;
+	void *callback, *context;
+} visit;
+
+static BOOL tell(const visit *by, const found *at)
+{
+	char room[sizeof(SYMBOL_INFOW) + 2048], text[1024];
+	WCHAR wide[1024];
+	const DWORD64 address = at->in->base + at->one->rva;
+	if (by->kind == BY_INFO) {
+		SYMBOL_INFO *about = (SYMBOL_INFO *)room;
+		about->SizeOfStruct = sizeof *about;
+		about->MaxNameLen = 1024;
+		fill(at, about);
+		return ((PSYM_ENUMERATESYMBOLS_CALLBACK)by->callback)(about, about->Size, by->context);
+	}
+	if (by->kind == BY_INFO_WIDE) {
+		SYMBOL_INFOW *about = (SYMBOL_INFOW *)room;
+		about->SizeOfStruct = sizeof *about;
+		about->MaxNameLen = 1024;
+		fill_wide(at, about);
+		return ((PSYM_ENUMERATESYMBOLS_CALLBACKW)by->callback)(about, about->Size, by->context);
+	}
+	const char *name = shown(at->one, text, sizeof text);
+	to_wide(wide, ARRAYSIZE(wide), name);
+	switch (by->kind) {
+	case BY_NAME: return ((PSYM_ENUMSYMBOLS_CALLBACK64)by->callback)((PSTR)name, address, at->one->size, by->context);
+	case BY_NAME_WIDE: return ((PSYM_ENUMSYMBOLS_CALLBACK64W)by->callback)(wide, address, at->one->size, by->context);
+	case BY_NAME32: return ((PSYM_ENUMSYMBOLS_CALLBACK)by->callback)((PSTR)name, (ULONG)address, at->one->size, by->context);
+	default: return ((PSYM_ENUMSYMBOLS_CALLBACKW)by->callback)(wide, (ULONG)address, at->one->size, by->context);
+	}
+}
