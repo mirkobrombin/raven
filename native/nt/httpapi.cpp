@@ -262,3 +262,101 @@ uint32_t Answer::from_file(uint64_t record)
 	}
 	return 0;
 }
+
+uint32_t Answer::chunks(uint32_t count, uint64_t list)
+{
+	constexpr size_t chunk_size = 32;
+	for (uint32_t index = 0; index < count; ++index) {
+		const auto record = list + index * chunk_size;
+		const auto type = call.load<uint32_t>(record);
+		uint32_t error = 0;
+		if (type == 0) {
+			const auto from = call.load_pointer(record + 8);
+			const auto size = call.load<uint32_t>(record + 8 + width);
+			const auto part = size ? call.read(from, size) : std::vector<uint8_t>();
+			body.insert(body.end(), part.begin(), part.end());
+		} else if (type == 1) {
+			error = from_file(record);
+		} else if (type == 2 || type == 3) {
+			// A fragment of the cache by its name, whose length only the first kind gives.
+			auto name = call.wide(call.load_pointer(record + 8 + (type == 2 ? width : 0)), 32768);
+			if (type == 2)
+				name.resize(std::min<size_t>(name.size(), call.load<uint16_t>(record + 8) / 2));
+			const auto found = server.fragments.find(name);
+			if (found == server.fragments.end())
+				error = error_file_not_found;
+			else
+				body.insert(body.end(), found->second.begin(), found->second.end());
+		} else {
+			error = error_invalid_parameter;
+		}
+		if (error)
+			return error;
+	}
+	return 0;
+}
+
+uint32_t Answer::head(uint64_t address, uint32_t flags, bool second)
+{
+	enum { server_header = 26, date_header = 2, length_header = 11, coding_header = 6, connection_header = 1 };
+	const auto names = known_headers(true);
+	const auto status = call.load<uint16_t>(address + 8), reason_size = call.load<uint16_t>(address + 10);
+	size_t at = 12 + (width == 8 ? 4 : 0);
+	const auto next = [&](size_t size) {
+		at = (at + size - 1) / size * size;
+		const auto value = size == 2 ? uint64_t(call.load<uint16_t>(address + at)) : call.load_pointer(address + at);
+		at += size;
+		return value;
+	};
+	const auto text = [&](uint64_t from, size_t size) {
+		const auto part = from && size ? call.read(from, size) : std::vector<uint8_t>();
+		return std::string(part.begin(), part.end());
+	};
+	if (status < 100 || status > 999)
+		return error_invalid_parameter;
+	const auto reason = text(next(width), reason_size);
+	std::string lines;
+	std::vector<bool> given(names.size());
+	const auto line = [&](std::string_view name, std::string_view value) { lines += std::string(name) + ": " + std::string(value) + "\r\n"; };
+	const auto unknown_count = next(2), unknown = next(width);
+	next(2);
+	next(width);
+	std::string connection;
+	for (size_t index = 0; index < names.size(); ++index) {
+		const auto size = next(2), from = next(width);
+		given[index] = size != 0;
+		if (size && index == connection_header)
+			connection = text(from, size);
+		if (size)
+			line(names[index], text(from, size));
+	}
+	for (uint64_t index = 0; index < unknown_count; ++index) {
+		const auto record = unknown + index * 3 * width;
+		line(text(call.load_pointer(record + width), call.load<uint16_t>(record)), text(call.load_pointer(record + 2 * width), call.load<uint16_t>(record + 2)));
+	}
+	const auto count = next(2), list = next(width);
+	if (const auto error = chunks(uint32_t(count), list))
+		return error;
+	if (second) {
+		// Headers given more than once, as the cookies of an answer are.
+		at = (at + 7) / 8 * 8;
+		const auto infos = next(2), records = next(width);
+		for (uint64_t index = 0; index < infos; ++index) {
+			const auto record = records + index * (8 + width);
+			if (call.load<uint32_t>(record))
+				continue;
+			const auto many = call.load_pointer(record + 8);
+			const auto id = call.load<uint32_t>(many);
+			const auto values = call.load<uint16_t>(many + 8);
+			const auto headers = call.load_pointer(many + 8 + width);
+			for (uint32_t value = 0; id < names.size() && value < values; ++value)
+				line(names[id], text(call.load_pointer(headers + value * 2 * width + width), call.load<uint16_t>(headers + value * 2 * width)));
+			if (id < names.size() && values)
+				given[id] = true;
+		}
+	}
+	const bool more = flags & send_more, bare = status < 200 || status == 204 || status == 304;
+	if (!given[server_header])
+		line("Server", "Microsoft-HTTPAPI/2.0");
+	if (!given[date_header])
+		line("Date", date_text());
