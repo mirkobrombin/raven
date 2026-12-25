@@ -907,3 +907,69 @@ static HRESULT WINAPI point_GetConnectionPointContainer(IConnectionPoint *iface,
 	IConnectionPointContainer_AddRef(*out);
 	return S_OK;
 }
+
+static HRESULT WINAPI point_Advise(IConnectionPoint *iface, IUnknown *given, DWORD *cookie)
+{
+	control *const self = point_impl(iface);
+	IDispatch *sink;
+	*cookie = 0;
+	if (FAILED(IUnknown_QueryInterface(given, &DIID_DScriptControlSource, (void **)&sink)) &&
+		FAILED(IUnknown_QueryInterface(given, &IID_IDispatch, (void **)&sink)))
+		return CONNECT_E_CANNOTCONNECT;
+	self->connections = sr_grow(self->connections, (self->connection_count + 1) * sizeof(connection));
+	*cookie = ++self->last_cookie;
+	self->connections[self->connection_count++] = (connection){sink, *cookie};
+	return S_OK;
+}
+
+static HRESULT WINAPI point_Unadvise(IConnectionPoint *iface, DWORD cookie)
+{
+	control *const self = point_impl(iface);
+	for (UINT place = 0; place < self->connection_count; place++)
+		if (self->connections[place].cookie == cookie) {
+			IDispatch *const sink = self->connections[place].sink;
+			self->connections[place] = self->connections[--self->connection_count];
+			IDispatch_Release(sink);
+			return S_OK;
+		}
+	return CONNECT_E_NOCONNECTION;
+}
+
+static HRESULT WINAPI point_EnumConnections(IConnectionPoint *iface, IEnumConnections **out)
+{
+	*out = NULL;
+	return E_NOTIMPL;
+}
+
+static IConnectionPointVtbl point_vtbl = {
+	point_QueryInterface, point_AddRef, point_Release, point_GetConnectionInterface, point_GetConnectionPointContainer, point_Advise,
+	point_Unadvise, point_EnumConnections,
+};
+
+static void control_destroy(sr_object *object)
+{
+	control *const self = (control *)object;
+	/* Closing an engine lets go of the program's objects, which may look at the control once more. */
+	object->refs = 1;
+	close_modules(self);
+	drop_objects(self);
+	for (UINT place = 0; place < self->connection_count; place++)
+		IDispatch_Release(self->connections[place].sink);
+	sr_free(self->connections);
+	IDispatch_Release(sr_dispatch(self->error));
+	sr_free(self->language);
+}
+
+static const sr_class control_class = {control_members, control_invoke, control_destroy, L"IScriptControl", &control_vtbl, &IID_IScriptControl, control_query};
+
+IDispatch *control_new(void)
+{
+	control *const self = sr_object_new(&control_class, sizeof(control));
+	self->IConnectionPointContainer_iface.lpVtbl = &container_vtbl;
+	self->IConnectionPoint_iface.lpVtbl = &point_vtbl;
+	self->state = SCRIPTSTATE_INITIALIZED;
+	self->timeout = DEFAULT_TIMEOUT;
+	self->allow_ui = TRUE;
+	self->error = sr_object_new(&error_class, sizeof(script_error));
+	return sr_dispatch(self);
+}
