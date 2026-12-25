@@ -334,3 +334,93 @@ static CRYPT_URL_ARRAY *lists_of(const CERT_CONTEXT *certificate)
 	drop(urls);
 	return NULL;
 }
+
+/* A list counts when the issuer signed it and it is still current. */
+static BOOL counts(const CRL_CONTEXT *list, const CERT_CONTEXT *certificate, const CERT_CONTEXT *issuer)
+{
+	if (!CertCompareCertificateName(X509_ASN_ENCODING, &list->pCrlInfo->Issuer, &certificate->pCertInfo->Issuer) ||
+		CertVerifyCRLTimeValidity(NULL, list->pCrlInfo) > 0)
+		return FALSE;
+	return !issuer || CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CRL, (void *)list, CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT,
+		(void *)issuer, 0, NULL);
+}
+
+static DWORD check(const CERT_CONTEXT *certificate, const CERT_CONTEXT *issuer, DWORD flags, DWORD timeout, DWORD *reason)
+{
+	CRYPT_URL_ARRAY *const urls = lists_of(certificate);
+	DWORD answer = urls ? CRYPT_E_REVOCATION_OFFLINE : CRYPT_E_NO_REVOCATION_CHECK;
+	const DWORD how = flags & CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION ? CRYPT_CACHE_ONLY_RETRIEVAL : 0;
+	for (DWORD index = 0; urls && answer == (DWORD)CRYPT_E_REVOCATION_OFFLINE && index < urls->cUrl; ++index) {
+		const CRL_CONTEXT *list;
+		CRL_ENTRY *entry = NULL;
+		if (!CryptRetrieveObjectByUrlW(urls->rgwszUrl[index], CONTEXT_OID_CRL, how, timeout, (void **)&list, NULL, NULL, NULL, NULL))
+			continue;
+		if (counts(list, certificate, issuer) && CertFindCertificateInCRL(certificate, list, 0, NULL, &entry))
+			answer = entry ? CRYPT_E_REVOKED : ERROR_SUCCESS;
+		if (entry) {
+			const CERT_EXTENSION *const why = CertFindExtension(szOID_CRL_REASON_CODE, entry->cExtension, entry->rgExtension);
+			/* An enumeration of one byte. */
+			if (why && why->Value.cbData == 3 && why->Value.pbData[0] == 10)
+				*reason = why->Value.pbData[2];
+		}
+		CertFreeCRLContext(list);
+	}
+	drop(urls);
+	return answer;
+}
+
+EXPORT WINBOOL WINAPI CertDllVerifyRevocation(DWORD encoding, DWORD type, DWORD count, PVOID contexts[], DWORD flags, PCERT_REVOCATION_PARA parameters,
+	PCERT_REVOCATION_STATUS status)
+{
+	DWORD error = ERROR_SUCCESS, index = 0, reason = 0;
+	const DWORD timeout = parameters && parameters->cbSize >= FIELD_OFFSET(CERT_REVOCATION_PARA, dwUrlRetrievalTimeout) + sizeof(DWORD) ?
+		parameters->dwUrlRetrievalTimeout : 0;
+	if (type != CERT_CONTEXT_REVOCATION_TYPE)
+		error = CRYPT_E_NO_REVOCATION_CHECK;
+	else if (!count || !contexts)
+		error = E_INVALIDARG;
+	for (; !error && index < count; ++index) {
+		const CERT_CONTEXT *const issuer = index + 1 < count ? contexts[index + 1] : parameters && parameters->cbSize > sizeof(DWORD) ? parameters->pIssuerCert : NULL;
+		if ((error = check(contexts[index], issuer, flags, timeout, &reason)))
+			break;
+	}
+	if (status && status->cbSize >= FIELD_OFFSET(CERT_REVOCATION_STATUS, dwReason) + sizeof status->dwReason) {
+		status->dwIndex = error ? index : 0;
+		status->dwError = error;
+		status->dwReason = reason;
+	}
+	return error ? refuse(error) : TRUE;
+}
+
+EXPORT WINBOOL WINAPI CertDllVerifyCTLUsage(DWORD encoding, DWORD type, void *subject, PCTL_USAGE usage, DWORD flags, PCTL_VERIFY_USAGE_PARA parameters,
+	PCTL_VERIFY_USAGE_STATUS status)
+{
+	return refuse(CRYPT_E_NO_VERIFY_USAGE_CHECK);
+}
+
+EXPORT WINBOOL WINAPI CryptGetTimeValidObject(LPCSTR kind, LPVOID object, PCCERT_CONTEXT issuer, LPFILETIME time, DWORD flags, DWORD timeout, LPVOID *out,
+	PCRYPT_CREDENTIALS credentials, PCRYPT_GET_TIME_VALID_OBJECT_EXTRA_INFO extra)
+{
+	CRYPT_URL_ARRAY *urls;
+	BOOL done = FALSE;
+	if (kind != TIME_VALID_OID_GET_CRL_FROM_CERT || !object)
+		return refuse(E_NOTIMPL);
+	if (!(urls = lists_of(object)))
+		return refuse(CRYPT_E_NOT_FOUND);
+	for (DWORD index = 0; !done && index < urls->cUrl; ++index)
+		done = CryptRetrieveObjectByUrlW(urls->rgwszUrl[index], CONTEXT_OID_CRL, flags, timeout, out, NULL, credentials, NULL, NULL);
+	drop(urls);
+	return done;
+}
+
+EXPORT WINBOOL WINAPI CryptFlushTimeValidObject(LPCSTR kind, LPVOID object, PCCERT_CONTEXT issuer, DWORD flags, LPVOID reserved) { return TRUE; }
+EXPORT BOOL WINAPI I_CryptNetIsConnected(void)
+{
+	DWORD state;
+	return InternetGetConnectedState(&state, 0);
+}
+EXPORT BOOL WINAPI I_CryptNetGetConnectivity(DWORD flags) { return I_CryptNetIsConnected(); }
+EXPORT HRESULT WINAPI DllRegisterServer(void) { return S_OK; }
+EXPORT HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
