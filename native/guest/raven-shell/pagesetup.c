@@ -256,3 +256,88 @@ static void turn(HWND window, PageDialog *dialog, BOOL landscape)
 	measure_paper(dialog);
 	show_sample(window);
 }
+
+static BOOL command(HWND window, PageDialog *dialog, int id, int code)
+{
+	switch (id) {
+	case IDOK:
+		take_tray(GetDlgItem(window, TRAYS), &dialog->device);
+		if (take_margins(window, dialog))
+			EndDialog(window, IDOK);
+		return TRUE;
+	case IDCANCEL:
+		EndDialog(window, IDCANCEL);
+		return TRUE;
+	case pshHelp:
+		ask_help(window, dialog->request->hwndOwner, dialog->request);
+		return TRUE;
+	case PORTRAIT:
+	case LANDSCAPE:
+		turn(window, dialog, id == LANDSCAPE);
+		return TRUE;
+	case PAPERS:
+		if (code == CBN_SELCHANGE) {
+			take_paper(GetDlgItem(window, PAPERS), &dialog->device);
+			measure_paper(dialog);
+			show_sample(window);
+		}
+		return TRUE;
+	case OTHER_PRINTER: {
+		Setup setup = {.device = &dialog->device, .choose = TRUE};
+		take_tray(GetDlgItem(window, TRAYS), &dialog->device);
+		if (show_setup(&setup, window) == IDOK)
+			show_device(window, dialog);
+		return TRUE;
+	}
+	}
+	for (int index = 0; index < 4; ++index)
+		if (id == edges[index] && code == EN_CHANGE && read_measure(window, id, dialog->metric, edge_of(&dialog->margin, index)))
+			show_sample(window);
+	return FALSE;
+}
+
+static INT_PTR CALLBACK page_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	PageDialog *dialog = GetPropW(window, L"RavenPageSetup");
+	if (message == WM_INITDIALOG) {
+		dialog = (PageDialog *)lparam;
+		start(window, dialog);
+		return dialog->hook ? (INT_PTR)dialog->hook(window, message, wparam, (LPARAM)dialog->request) : TRUE;
+	}
+	if (!dialog)
+		return FALSE;
+	if (dialog->hook) {
+		const INT_PTR answer = (INT_PTR)dialog->hook(window, message, wparam, lparam);
+		if (answer)
+			return answer;
+	}
+	if (message == WM_DESTROY)
+		RemovePropW(window, L"RavenPageSetup");
+	return message == WM_COMMAND && command(window, dialog, LOWORD(wparam), HIWORD(wparam));
+}
+
+static void lay_out(Template *made)
+{
+	const DWORD list = CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP | WS_GROUP, field = ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP | WS_GROUP;
+	static const struct { const WCHAR *label; WORD text; short x, y; } margins[] = {
+		{L"&Left:", stc15, 88, 172}, {L"&Top:", stc17, 88, 190}, {L"&Right:", stc16, 160, 172}, {L"&Bottom:", stc18, 160, 190}};
+	template_begin(made, L"Page Setup", 240, 234);
+	template_item(made, CLASS_STATIC, L"", SAMPLE, SS_LEFT, 80, 6, 80, 80);
+	template_item(made, CLASS_BUTTON, L"Paper", grp2, BS_GROUPBOX | WS_GROUP, 8, 90, 224, 56);
+	template_item(made, CLASS_STATIC, L"Si&ze:", stc2, SS_LEFT, 16, 106, 36, 8);
+	template_item(made, CLASS_COMBOBOX, L"", PAPERS, list, 64, 104, 160, 160);
+	template_item(made, CLASS_STATIC, L"&Source:", stc3, SS_LEFT, 16, 126, 36, 8);
+	template_item(made, CLASS_COMBOBOX, L"", TRAYS, list, 64, 124, 160, 160);
+	template_item(made, CLASS_BUTTON, L"Orientation", grp1, BS_GROUPBOX | WS_GROUP, 8, 156, 64, 56);
+	template_item(made, CLASS_BUTTON, L"P&ortrait", PORTRAIT, BS_AUTORADIOBUTTON | WS_TABSTOP | WS_GROUP, 16, 170, 52, 12);
+	template_item(made, CLASS_BUTTON, L"L&andscape", LANDSCAPE, BS_AUTORADIOBUTTON, 16, 190, 52, 12);
+	template_item(made, CLASS_BUTTON, L"Margins", grp4, BS_GROUPBOX | WS_GROUP, 80, 156, 152, 56);
+	for (int index = 0; index < 4; ++index) {
+		template_item(made, CLASS_STATIC, margins[index].label, margins[index].text, SS_LEFT, margins[index].x, margins[index].y + 2, 30, 8);
+		template_item(made, CLASS_EDIT, L"", (WORD)edges[index], field, margins[index].x + 32, margins[index].y, 28, 12);
+	}
+	template_item(made, CLASS_BUTTON, L"&Help", pshHelp, BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 8, 216, 50, 14);
+	template_item(made, CLASS_BUTTON, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 66, 216, 50, 14);
+	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 120, 216, 50, 14);
+	template_item(made, CLASS_BUTTON, L"&Printer...", OTHER_PRINTER, BS_PUSHBUTTON | WS_TABSTOP, 182, 216, 50, 14);
+}
