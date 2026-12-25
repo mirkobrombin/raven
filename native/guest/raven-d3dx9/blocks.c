@@ -200,3 +200,85 @@ static BOOL better_ends(const float pixels[16][3], const BYTE used[16], const BY
 	}
 	return TRUE;
 }
+
+static void encode_colors(const float pixels[16][3], const BYTE used[16], BOOL three_only, BYTE *out)
+{
+	float ends[2][3], best = 1e30f;
+	WORD kept[2] = {0};
+	BYTE kept_choices[16] = {0};
+	ends_of(pixels, used, ends);
+	for (int round = 0; round < 3; ++round) {
+		WORD packed[2] = {pack(ends[0]), pack(ends[1])};
+		/* The order of the two says which of the two forms a block has. */
+		if (three_only ? packed[0] > packed[1] : packed[0] < packed[1]) {
+			const WORD first = packed[0];
+			packed[0] = packed[1];
+			packed[1] = first;
+		}
+		float colors[4][3];
+		BYTE choices[16];
+		const BOOL three = three_only || packed[0] == packed[1];
+		colors_between(packed[0], packed[1], three, colors);
+		const float gap = choose(pixels, used, colors, packed[0] == packed[1] ? 1 : three ? 3 : 4, choices);
+		if (gap < best) {
+			best = gap;
+			memcpy(kept, packed, sizeof kept);
+			memcpy(kept_choices, choices, sizeof choices);
+		}
+		if (!better_ends(pixels, used, choices, three, ends))
+			break;
+	}
+	for (int end = 0; end < 2; ++end) {
+		out[2 * end] = (BYTE)kept[end];
+		out[2 * end + 1] = (BYTE)(kept[end] >> 8);
+	}
+	for (int line = 0; line < 4; ++line) {
+		const BYTE *const four = kept_choices + 4 * line;
+		out[4 + line] = (BYTE)(four[0] | four[1] << 2 | four[2] << 4 | four[3] << 6);
+	}
+}
+
+/* Eight steps between the lowest and the highest value, or six and the two limits when those are among the pixels. */
+static void encode_channel(const float values[16], BOOL is_signed, BYTE *out)
+{
+	const int bottom = is_signed ? -127 : 0, top = is_signed ? 127 : 255;
+	int low = top, high = bottom, inner_low = top, inner_high = bottom;
+	for (int pixel = 0; pixel < 16; ++pixel) {
+		const int value = (int)floor(MIN(MAX(values[pixel], is_signed ? -1.0f : 0.0f), 1.0f) * top + 0.5);
+		low = MIN(low, value);
+		high = MAX(high, value);
+		if (value > bottom && value < top) {
+			inner_low = MIN(inner_low, value);
+			inner_high = MAX(inner_high, value);
+		}
+	}
+	float least = 1e30f;
+	for (int form = 0; form < 2; ++form) {
+		const int first = form ? MIN(inner_low, inner_high) : high, second = form ? MAX(inner_low, inner_high) : low;
+		if (form ? first > second : first < second)
+			continue;
+		float steps[8], gap = 0;
+		UINT64 places = 0;
+		alphas_between(first, second, is_signed, steps);
+		for (int pixel = 0; pixel < 16; ++pixel) {
+			float best = 1e30f;
+			UINT choice = 0;
+			for (UINT step = 0; step < 8; ++step) {
+				const float away = (values[pixel] - steps[step]) * (values[pixel] - steps[step]);
+				if (away < best) {
+					best = away;
+					choice = step;
+				}
+			}
+			gap += best;
+			places |= (UINT64)choice << (3 * pixel);
+		}
+		if (gap >= least)
+			continue;
+		least = gap;
+		out[0] = (BYTE)first;
+		out[1] = (BYTE)second;
+		for (int byte = 0; byte < 6; ++byte)
+			out[2 + byte] = (BYTE)(places >> (8 * byte));
+	}
+}
