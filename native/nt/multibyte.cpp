@@ -1,6 +1,7 @@
 #include "environment.h"
 #include "nls.h"
 #include "nls-cp1252.h"
+#include "text.h"
 
 #include <algorithm>
 #include <array>
@@ -128,8 +129,8 @@ bool NativeEnvironment::multibyte_information(std::string_view name)
 		const auto length=int32_t(uint32_t(args[3])),capacity=int32_t(uint32_t(args[5]));
 		if (!args[2] || !length || capacity<0 || (capacity && (!args[4] || args[2]==args[4]))) throw uint32_t(87);
 		uint32_t code_page=uint32_t(args[0]),flags=uint32_t(args[1]);
-		if (!code_page || code_page==3) code_page=ansi_code_page;
-		else if (code_page==1) code_page=437;
+		if (!code_page || code_page==3) code_page=system_ansi_page();
+		else if (code_page==1) code_page=system_oem_page();
 		if (flags & ~15U) throw uint32_t(1004);
 		const auto *single=native_single_byte_page(code_page);
 		const auto *dbcs=native_double_byte_page(code_page);

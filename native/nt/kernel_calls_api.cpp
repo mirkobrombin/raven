@@ -309,7 +309,6 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 		call.store<uint32_t>(call[2], 0);
 		call.ret(1);
 	});
-	registry.add("SetThreadUILanguage", 1, [](ApiCall &call) { call.ret(call[0] & 0xffff ? call[0] & 0xffff : 0x409); });
 
 	// ---- reports and snapshots of processes: none is taken ----
 	registry.add("WerGetFlags", 2, [](ApiCall &call) {
