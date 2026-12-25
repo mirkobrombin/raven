@@ -690,3 +690,83 @@ static HRESULT WINAPI context_status(ITfContext *iface, TF_STATUS *out)
 
 static HRESULT WINAPI context_property(ITfContext *iface, REFGUID name, ITfProperty **out) { return get_property(self_of(iface), name, out); }
 static HRESULT WINAPI context_app_property(ITfContext *iface, REFGUID name, ITfReadOnlyProperty **out) { return get_app_property(self_of(iface), name, out); }
+
+static HRESULT WINAPI context_track(ITfContext *iface, const GUID **names, ULONG count, const GUID **app_names, ULONG app_count, ITfReadOnlyProperty **out)
+{
+	return track_properties(self_of(iface), names, count, app_names, app_count, out);
+}
+
+static HRESULT WINAPI context_properties(ITfContext *iface, IEnumTfProperties **out) { return list_properties(self_of(iface), out); }
+
+static HRESULT WINAPI context_document(ITfContext *iface, ITfDocumentMgr **out)
+{
+	const context *const self = self_of(iface);
+	if (!out)
+		return E_INVALIDARG;
+	*out = self->document ? document_interface(self->document) : NULL;
+	if (!*out)
+		return S_FALSE;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static HRESULT WINAPI context_backup(ITfContext *iface, TfEditCookie cookie, ITfRange *part, ITfRangeBackup **out);
+
+static ITfContextVtbl context_methods = {context_ITfContext_iface_query, context_ITfContext_iface_add, context_ITfContext_iface_release, context_session,
+	context_writing, context_selection, context_select, context_start, context_last, context_view, context_views, context_status, context_property,
+	context_app_property, context_track, context_properties, context_document, context_backup};
+
+context *context_of(ITfContext *iface) { return iface && iface->lpVtbl == &context_methods ? self_of(iface) : NULL; }
+
+/* ---- the text of a part, to be put back later ---- */
+
+typedef struct {
+	ITfRangeBackup ITfRangeBackup_iface;
+	LONG references;
+	context *owner;
+	ULONG count;
+	WCHAR text[1];
+} backup;
+
+static void backup_free(backup *self)
+{
+	CALL(&self->owner->ITfContext_iface, Release);
+	FREE(self);
+}
+
+static const interface_place backup_places[] = {{&IID_IUnknown, 0}, {&IID_ITfRangeBackup, 0}};
+
+UNKNOWN(backup, backup, ITfRangeBackup_iface, ITfRangeBackup)
+
+static HRESULT WINAPI backup_restore(ITfRangeBackup *iface, TfEditCookie cookie, ITfRange *part)
+{
+	const backup *const self = (backup *)iface;
+	range *const place = range_of(self->owner, part);
+	return place ? CALL(&place->ITfRangeACP_iface, SetText, cookie, 0, self->text, self->count) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI context_backup(ITfContext *iface, TfEditCookie cookie, ITfRange *part, ITfRangeBackup **out)
+{
+	static ITfRangeBackupVtbl methods = {backup_ITfRangeBackup_iface_query, backup_ITfRangeBackup_iface_add, backup_ITfRangeBackup_iface_release, backup_restore};
+	context *const self = self_of(iface);
+	range *const place = range_of(self, part);
+	if (!place || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	const ULONG room = place->to - place->from;
+	backup *const made = ALLOC(sizeof *made + room * sizeof *made->text);
+	if (!made)
+		return E_OUTOFMEMORY;
+	*made = (backup){{&methods}, 1, self};
+	const HRESULT result = CALL(&place->ITfRangeACP_iface, GetText, cookie, 0, made->text, room, &made->count);
+	if (FAILED(result)) {
+		FREE(made);
+		return result;
+	}
+	CALL(iface, AddRef);
+	InterlockedIncrement(&objects);
+	*out = &made->ITfRangeBackup_iface;
+	return S_OK;
+}
+
+/* ---- text at the selection ---- */
