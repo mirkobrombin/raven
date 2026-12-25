@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <span>
 #include <sys/mman.h>
 
 #ifdef RAVEN_SKIA
@@ -51,7 +52,7 @@ std::u16string widen(const ApiCall &call, uint64_t address, int32_t count, bool 
 		return text;
 	}
 	const auto bytes = call.read(address, size_t(count));
-	return from_ansi(std::string(bytes.begin(), bytes.end()), 1252);
+	return from_ansi(std::string(bytes.begin(), bytes.end()), system_ansi_page());
 }
 
 // The families GDI enumerates: the usual Windows faces the bundled fonts stand for, then every family installed in the prefix.
@@ -926,7 +927,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			if (last < first || last - first > (wide ? 65535U : 255U))
 				throw uint32_t(87);
 			for (uint32_t c = first; c <= last; ++c) {
-				const uint16_t unit = wide ? uint16_t(c) : uint16_t(from_ansi(std::string(1, char(c)), 1252).at(0));
+				const uint16_t unit = wide ? uint16_t(c) : uint16_t(from_ansi(std::string(1, char(c)), system_ansi_page()).at(0));
 				const auto advance = measured_advances(font.definition, std::span<const uint16_t>(&unit, 1));
 				call.store<int32_t>(call[3] + uint64_t(c - first) * 4, advance.empty() ? 0 : advance[0]);
 			}
@@ -1117,7 +1118,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			std::string face;
 			for (size_t i = 0; i < 32 && bytes[28 + i]; ++i)
 				face.push_back(char(bytes[28 + i]));
-			const auto wide = from_ansi(face, 1252);
+			const auto wide = from_ansi(face, system_ansi_page());
 			for (size_t i = 0; i < std::min<size_t>(wide.size(), 31); ++i) {
 				definition[28 + i * 2] = uint8_t(wide[i]);
 				definition[29 + i * 2] = uint8_t(wide[i] >> 8);
@@ -1299,15 +1300,15 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
 			try {
 				for (const auto &family : families) {
-					const auto name = to_ansi(family.name, 1252);
+					const auto name = to_ansi(family.name, system_ansi_page());
 					if (!wanted.empty() && lower(name) != lower(wanted))
 						continue;
 					for (const auto &script : enumerated_scripts(family, charset, call[4] == once_marker)) {
 						// ENUMLOGFONTEXA (LOGFONTA, full name, style, script) followed by NEWTEXTMETRICEXA.
 						std::vector<uint8_t> record(512, 0);
 						describe_family(record, 256, family, true, script.charset);
-						const auto style = to_ansi(style_of(family), 1252);
-						const auto script_name = to_ansi(script.script, 1252);
+						const auto style = to_ansi(style_of(family), system_ansi_page());
+						const auto script_name = to_ansi(script.script, system_ansi_page());
 						std::memcpy(record.data() + 28, name.data(), std::min<size_t>(name.size(), 31));
 						std::memcpy(record.data() + 60, name.data(), std::min<size_t>(name.size(), 63));
 						std::memcpy(record.data() + 124, style.data(), std::min<size_t>(style.size(), 31));
@@ -1512,6 +1513,32 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto found = table->second.characters.find(glyph);
 		return {found == table->second.characters.end() ? nullptr : &found->second, false};
 	};
+	// ScriptIsComplex(text, count, flags): whether a text needs more than its characters drawn one after the other. The flags take the
+	// ASCII digits and the characters of no script for such ones too.
+	registry.add("ScriptIsComplex", 3, [](ApiCall &call) {
+		constexpr uint32_t complex_scripts = 1, digits = 2, neutral = 4, s_ok = 0, s_false = 1;
+		struct Range {
+			char16_t first, last;
+		};
+		// Combining marks, the scripts from Hebrew to Tibetan written from the right or with marks, Myanmar, Khmer and Mongolian, the marks
+		// that change direction, and the forms of Hebrew and Arabic made for display.
+		static constexpr Range complex[]{{0x0300, 0x036f}, {0x0590, 0x109f}, {0x1780, 0x18af}, {0x200c, 0x200f}, {0x202a, 0x202e},
+			{0x2066, 0x2069}, {0xd800, 0xdfff}, {0xfb1d, 0xfdff}, {0xfe70, 0xfefc}};
+		static constexpr Range without_script[]{{0x20, 0x2f}, {0x3a, 0x40}, {0x5b, 0x60}, {0x7b, 0x7e}, {0xa0, 0xa9}, {0xab, 0xb9},
+			{0xbb, 0xbf}, {0x2000, 0x200b}, {0x2010, 0x2029}, {0x202f, 0x2065}, {0x20a0, 0x20cf}, {0x2190, 0x2bff}, {0x3000, 0x3004}};
+		const auto among = [](std::span<const Range> ranges, char16_t character) {
+			return std::any_of(ranges.begin(), ranges.end(), [character](const Range &range) { return character >= range.first && character <= range.last; });
+		};
+		const uint32_t flags = call.u32(2);
+		uint32_t answer = s_false;
+		for (int32_t index = 0; index < call.i32(1) && answer == s_false; ++index) {
+			const auto character = call.load<char16_t>(call[0] + uint64_t(index) * 2);
+			if (((flags & complex_scripts) && among(complex, character)) || ((flags & digits) && character >= u'0' && character <= u'9') ||
+				((flags & neutral) && among(without_script, character)))
+				answer = s_ok;
+		}
+		call.ret(answer);
+	});
 	// ScriptItemize(text, count, item capacity, control, state, SCRIPT_ITEM, item count): one item and the end marker after it.
 	registry.add("ScriptItemize", 7, [](ApiCall &call) {
 		const int32_t count = call.i32(1), capacity = call.i32(2);
@@ -1959,15 +1986,16 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.ret(0);
 	});
 	// ScriptRecordDigitSubstitution(locale, SCRIPT_DIGITSUBSTITUTE): the locale's own language for national and traditional digits, and
-	// no substitution, as the locales Raven reports set it.
+	// no substitution.
 	registry.add("ScriptRecordDigitSubstitution", 2, [](ApiCall &call) {
 		if (!call[1]) {
 			call.ret(0x80070057U);
 			return;
 		}
 		const uint32_t locale = call.u32(0);
-		// The default locales stand for US English; a locale's primary language is the low ten bits of its language.
-		const uint16_t language = uint16_t((locale == 0 || locale == 0x400 || locale == 0x800 || locale == 0x7f ? 0x409 : locale) & 0x3ff);
+		// A locale's primary language is the low ten bits of its number.
+		const auto known = find_locale(locale);
+		const uint16_t language = uint16_t((known && known->id != 0x7f ? known->id : 0x409) & 0x3ff);
 		const uint32_t languages = uint32_t(language) | uint32_t(language) << 16;
 		call.store<uint32_t>(call[1], languages);
 		call.store<uint32_t>(call[1] + 4, 1);
