@@ -141,3 +141,65 @@ static HRESULT make_config(WORD number, const WM_MEDIA_TYPE *type, DWORD bits_pe
 }
 
 /* ---- the profile ---- */
+
+static HRESULT WINAPI profile_query(IWMProfile3 *self, REFIID iid, void **out) { return IUnknown_QueryInterface(((profile *)self)->outer, iid, out); }
+static ULONG WINAPI profile_reference(IWMProfile3 *self) { return IUnknown_AddRef(((profile *)self)->outer); }
+static ULONG WINAPI profile_release(IWMProfile3 *self) { return IUnknown_Release(((profile *)self)->outer); }
+static HRESULT WINAPI profile_version(IWMProfile3 *self, WMT_VERSION *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = WMT_VER_9_0;
+	return S_OK;
+}
+static HRESULT WINAPI profile_name(IWMProfile3 *self, WCHAR *to, DWORD *room) { return give_text(((profile *)self)->name ? ((profile *)self)->name : L"", to, room); }
+static HRESULT WINAPI profile_set_name(IWMProfile3 *self, const WCHAR *name) { return keep_text(&((profile *)self)->name, name); }
+static HRESULT WINAPI profile_description(IWMProfile3 *self, WCHAR *to, DWORD *room)
+{
+	return give_text(((profile *)self)->description ? ((profile *)self)->description : L"", to, room);
+}
+static HRESULT WINAPI profile_set_description(IWMProfile3 *self, const WCHAR *text) { return keep_text(&((profile *)self)->description, text); }
+static HRESULT WINAPI profile_count(IWMProfile3 *self, DWORD *out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = ((profile *)self)->count;
+	return S_OK;
+}
+static HRESULT WINAPI profile_stream(IWMProfile3 *self, DWORD index, IWMStreamConfig **out)
+{
+	if (!out || index >= ((profile *)self)->count)
+		return E_INVALIDARG;
+	*out = ((profile *)self)->streams[index];
+	IWMStreamConfig_AddRef(*out);
+	return S_OK;
+}
+static DWORD place_of(const profile *self, WORD number)
+{
+	DWORD index;
+	for (index = 0; index < self->count && ((config *)self->streams[index])->number != number; ++index)
+		;
+	return index;
+}
+static HRESULT WINAPI profile_numbered(IWMProfile3 *self, WORD number, IWMStreamConfig **out)
+{
+	const DWORD index = place_of((profile *)self, number);
+	return !out ? E_INVALIDARG : index == ((profile *)self)->count ? NS_E_NO_STREAM : profile_stream(self, index, out);
+}
+static HRESULT WINAPI profile_remove_numbered(IWMProfile3 *face, WORD number)
+{
+	profile *const self = (profile *)face;
+	DWORD index = place_of(self, number);
+	if (index == self->count)
+		return NS_E_NO_STREAM;
+	IWMStreamConfig_Release(self->streams[index]);
+	for (--self->count; index < self->count; ++index)
+		self->streams[index] = self->streams[index + 1];
+	return S_OK;
+}
+static HRESULT WINAPI profile_remove(IWMProfile3 *self, IWMStreamConfig *stream)
+{
+	WORD number = 0;
+	const HRESULT status = stream ? IWMStreamConfig_GetStreamNumber(stream, &number) : E_INVALIDARG;
+	return FAILED(status) ? status : profile_remove_numbered(self, number);
+}
