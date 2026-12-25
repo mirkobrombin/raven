@@ -258,3 +258,95 @@ Moving begin_moving(Parameters &given)
 	moving.blocking = given.number() != 0;
 	return moving;
 }
+
+// The copy a command reads into or writes from. What an earlier command still reads into the same memory comes first.
+Transfer prepared(Parameters &given, uint64_t pointer, const Shape &shape, bool reading)
+{
+	Transfer transfer;
+	transfer.guest = pointer;
+	transfer.shape = shape;
+	transfer.to_guest = reading;
+	if (reading) {
+		transfer.bytes.resize(shape.extent());
+	} else {
+		given.state.settle_range(given.call, pointer, pointer + shape.extent());
+		transfer.bytes = given.state.gather(given.call, pointer, shape);
+	}
+	return transfer;
+}
+
+void move_buffer(Parameters &given, bool reading)
+{
+	const auto moving = begin_moving(given);
+	const auto offset = given.size(), size = given.size(), pointer = given.pointer();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	if (!pointer)
+		given.refuse(invalid_value);
+	if (given.refused)
+		return given.done(given.refused);
+	auto transfer = prepared(given, pointer, {0, size, 1, size, 1, size}, reading);
+	const auto error = given.state.library.status(reading ? "clEnqueueReadBuffer" : "clEnqueueWriteBuffer", moving.queue, moving.memory, 0, offset, size,
+		at(transfer.bytes.data()), list.size(), list.empty() ? 0 : at(list.data()), at(&transfer.event));
+	if (error)
+		return given.done(error);
+	follow(given, moving.queue, std::move(transfer), moving.blocking, event_at);
+}
+
+void move_box(Parameters &given, bool reading)
+{
+	const auto moving = begin_moving(given);
+	const auto buffer_origin = given.sizes(3), host_origin = given.sizes(3), region = given.sizes(3);
+	const auto buffer_row = given.size(), buffer_slice = given.size(), host_row = given.size(), host_slice = given.size(), pointer = given.pointer();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	if (!pointer)
+		given.refuse(invalid_value);
+	if (given.refused)
+		return given.done(given.refused);
+	Shape shape{0, region[0], region[1], host_row ? host_row : region[0], region[2], 0};
+	shape.slice_pitch = host_slice ? host_slice : shape.row_pitch * shape.rows;
+	shape.offset = host_origin[2] * shape.slice_pitch + host_origin[1] * shape.row_pitch + host_origin[0];
+	auto transfer = prepared(given, pointer, shape, reading);
+	const auto error = given.state.library.status(reading ? "clEnqueueReadBufferRect" : "clEnqueueWriteBufferRect", moving.queue, moving.memory, 0,
+		at(buffer_origin.data()), at(host_origin.data()), at(region.data()), buffer_row, buffer_slice, shape.row_pitch, shape.slice_pitch,
+		at(transfer.bytes.data()), list.size(), list.empty() ? 0 : at(list.data()), at(&transfer.event));
+	if (error)
+		return given.done(error);
+	follow(given, moving.queue, std::move(transfer), moving.blocking, event_at);
+}
+
+// The lines of a part of an image. In an array of lines the slices are the lines.
+Shape image_shape(const State &state, uint64_t image, const std::vector<uint64_t> &region, uint64_t row_pitch, uint64_t slice_pitch)
+{
+	constexpr uint32_t type = 0x1100, element_size = 0x1111;
+	const auto pixel = host_number<uint64_t>(state, "clGetImageInfo", image, element_size);
+	Shape shape{0, region[0] * pixel, region[1], row_pitch ? row_pitch : region[0] * pixel, region[2], 0};
+	shape.slice_pitch = slice_pitch ? slice_pitch : shape.row_pitch * shape.rows;
+	if (host_number<uint32_t>(state, "clGetMemObjectInfo", image, type) == array_of_lines && slice_pitch)
+		shape.row_pitch = slice_pitch;
+	return shape;
+}
+
+void move_image(Parameters &given, bool reading)
+{
+	const auto moving = begin_moving(given);
+	const auto origin = given.sizes(3), region = given.sizes(3);
+	const auto row_pitch = given.size(), slice_pitch = given.size(), pointer = given.pointer();
+	const auto list = given.wait_list();
+	const auto event_at = given.pointer();
+	if (!pointer || !moving.memory)
+		given.refuse(moving.memory ? invalid_value : invalid_memory);
+	if (given.refused)
+		return given.done(given.refused);
+	auto transfer = prepared(given, pointer, image_shape(given.state, moving.memory, region, row_pitch, slice_pitch), reading);
+	const auto error = given.state.library.status(reading ? "clEnqueueReadImage" : "clEnqueueWriteImage", moving.queue, moving.memory, 0, at(origin.data()),
+		at(region.data()), row_pitch, slice_pitch, at(transfer.bytes.data()), list.size(), list.empty() ? 0 : at(list.data()), at(&transfer.event));
+	if (error)
+		return given.done(error);
+	follow(given, moving.queue, std::move(transfer), moving.blocking, event_at);
+}
+
+// ---- mappings ----
+
+constexpr uint64_t map_read = 1, map_write = 2, map_write_whole = 4;
