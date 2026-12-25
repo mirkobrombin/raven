@@ -72,3 +72,42 @@ static void put(const canvas *to, LONG x, LONG y, int light, int u, int v)
 	put_pixel(to, x, to->height - 1 - y, max(min(red, 31), 0) << 3, max(min(green, (1 << bits) - 1), 0) << (8 - bits), max(min(blue, 31), 0) << 3);
 }
 #endif
+
+static LRESULT draw(instance *self, const BITMAPINFOHEADER *in, const BYTE *data, DWORD size, const canvas *to)
+{
+	const LONG width = to->width, height = to->height;
+	(void)self;
+#if defined(CODEC_PACKED)
+	const LONG pitch = (width + 1) / 2 * 4;
+	const BOOL late = in->biCompression == mmioFOURCC('U', 'Y', 'V', 'Y'), turned = in->biCompression == mmioFOURCC('Y', 'V', 'Y', 'U');
+	if (size < (DWORD)(pitch * height))
+		return ICERR_ERROR;
+	for (LONG y = 0; y < height; ++y)
+		for (LONG x = 0; x < width; ++x) {
+			const BYTE *const two = data + (LONG_PTR)y * pitch + x / 2 * 4, *const colours = two + !late;
+			put(to, x, y, two[(x & 1) * 2 + late], colours[turned ? 2 : 0], colours[turned ? 0 : 2]);
+		}
+#else
+	/* The light of the whole picture comes first, then one colour and the other. */
+	const int step = DEPTH == 16 ? 4 : 2;
+	const LONG across = (width + step - 1) / step, down = (height + step - 1) / step;
+	const BYTE *const first = data + (LONG_PTR)width * height, *const second = first + (LONG_PTR)across * down;
+	(void)in;
+	if (size < (DWORD)(width * height + 2 * across * down))
+		return ICERR_ERROR;
+	for (LONG y = 0; y < height; ++y)
+		for (LONG x = 0; x < width; ++x) {
+			const LONG place = y / step * across + x / step;
+			put(to, x, y, data[y * width + x], DEPTH == 16 ? second[place] : first[place], DEPTH == 16 ? first[place] : second[place]);
+		}
+#endif
+	return ICERR_OK;
+}
+
+#if defined(CODEC_PACKED)
+const codec this_codec = {mmioFOURCC('U', 'Y', 'V', 'Y'), 0, 0x10000, L"MS-YUV", L"Microsoft YUV", 7500, 15, reads, draws, depth, 1, FALSE, NULL, draw};
+#elif defined(CODEC_PLANES)
+const codec this_codec = {mmioFOURCC('I', 'Y', 'U', 'V'), 0, 0, L"IYUV codec", L"Planar YUV codec", 10000, 1, reads, draws, depth, 1, FALSE, NULL, draw};
+#else
+const codec this_codec = {mmioFOURCC('Y', '4', '1', '1'), 0, 0x10000, L"YUV411", L"Planar YUV codec", 7500, 15, reads, draws, depth, 4, FALSE, NULL, draw};
+#endif
