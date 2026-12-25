@@ -70,3 +70,96 @@ static VARTYPE common_kind(SAFEARRAY *from, LONG low, LONG high)
 	}
 	return found == VT_EMPTY || found == VT_NULL ? VT_BSTR : found;
 }
+
+HRESULT from_script(const VARIANT *value, VARIANT *out)
+{
+	SAFEARRAY *from, *made;
+	LONG low = 0, high = -1, at;
+	VARTYPE kind;
+	HRESULT status = S_OK;
+	VariantInit(out);
+	while (V_VT(value) == (VT_BYREF | VT_VARIANT))
+		value = V_VARIANTREF(value);
+	if (V_VT(value) == VT_EMPTY || (V_VT(value) == VT_ERROR && V_ERROR(value) == DISP_E_PARAMNOTFOUND)) {
+		V_VT(out) = VT_NULL;
+		return S_OK;
+	}
+	if (V_VT(value) == VT_DISPATCH || V_VT(value) == VT_UNKNOWN) {
+		if (!V_UNKNOWN(value))
+			return V_VT(out) = VT_NULL, S_OK;
+		V_UNKNOWN(out) = (IUnknown *)object_behind(V_UNKNOWN(value));
+		if (!V_UNKNOWN(out))
+			return tell(WBEM_E_TYPE_MISMATCH);
+		V_VT(out) = VT_UNKNOWN;
+		return S_OK;
+	}
+	if (V_VT(value) != (VT_ARRAY | VT_VARIANT) && V_VT(value) != (VT_BYREF | VT_ARRAY | VT_VARIANT))
+		return VariantCopyInd(out, (VARIANT *)value);
+	from = V_VT(value) & VT_BYREF ? *V_ARRAYREF(value) : V_ARRAY(value);
+	if (!from || SafeArrayGetDim(from) != 1)
+		return tell(WBEM_E_TYPE_MISMATCH);
+	SafeArrayGetLBound(from, 1, &low);
+	SafeArrayGetUBound(from, 1, &high);
+	kind = common_kind(from, low, high);
+	if (!(made = SafeArrayCreateVector(kind, 0, (ULONG)(high - low + 1))))
+		return E_OUTOFMEMORY;
+	for (at = low; SUCCEEDED(status) && at <= high; ++at) {
+		VARIANT one, plain;
+		LONG to = at - low;
+		VariantInit(&one);
+		VariantInit(&plain);
+		if (SUCCEEDED(status = SafeArrayGetElement(from, &at, &one)) && SUCCEEDED(status = from_script(&one, &plain)) &&
+			(V_VT(&plain) == kind || SUCCEEDED(status = VariantChangeType(&plain, &plain, 0, kind))))
+			status = SafeArrayPutElement(made, &to, kind == VT_BSTR || kind == VT_UNKNOWN ? V_BYREF(&plain) : (void *)&V_BYREF(&plain));
+		VariantClear(&one);
+		VariantClear(&plain);
+	}
+	if (FAILED(status)) {
+		SafeArrayDestroy(made);
+		return status;
+	}
+	V_VT(out) = VT_ARRAY | kind;
+	V_ARRAY(out) = made;
+	return S_OK;
+}
+
+/* ---- a named value ---- */
+
+typedef struct {
+	thing base;
+	WCHAR *name;
+	VARIANT value;
+} named_value;
+
+static HRESULT WINAPI value_get_Value(named_value *self, VARIANT *out) { return VariantInit(out), VariantCopy(out, &self->value); }
+static HRESULT WINAPI value_put_Value(named_value *self, VARIANT *value) { return VariantCopyInd(&self->value, value); }
+static HRESULT WINAPI value_get_Name(named_value *self, BSTR *out) { return give_text(out, self->name); }
+
+static const void *const value_methods[] = {BASE, value_get_Value, value_put_Value, value_get_Name};
+static const member value_members[] = {{L"Value", 7, GET, "", 'v', 0, DISPID_VALUE}, {L"Value", 8, PUT, "p", 0, 0, DISPID_VALUE}, {L"Name", 9, GET, "", 's', 0, 1}};
+
+static void value_end(thing *face)
+{
+	release_memory(((named_value *)face)->name);
+	VariantClear(&((named_value *)face)->value);
+}
+
+static const thing_kind value_kind = KIND(SWbemNamedValue, value_members, value_end, NULL, L"Value");
+
+HRESULT value_new(const WCHAR *name, const VARIANT *value, IDispatch **out)
+{
+	named_value *const made = thing_new(sizeof *made, value_methods, &value_kind);
+	*out = (IDispatch *)made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->name = copy_text(name);
+	return value ? VariantCopyInd(&made->value, (VARIANT *)value) : S_OK;
+}
+
+/* ---- a set of them ---- */
+
+typedef struct {
+	thing base;
+	named_value **items;
+	int count;
+} value_set;
