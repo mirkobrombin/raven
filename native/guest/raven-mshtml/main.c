@@ -90,3 +90,49 @@ HRESULT WINAPI ShowHTMLDialogEx(HWND parent, IMoniker *moniker, DWORD flags, VAR
 	const BOOL modal = !(flags & HTMLDLG_MODELESS);
 	return moniker ? show_dialog(parent, NULL, moniker, arguments, options, modal ? result : NULL, modal, NULL) : E_INVALIDARG;
 }
+
+HRESULT WINAPI ShowModelessHTMLDialog(HWND parent, IMoniker *moniker, VARIANT *arguments, VARIANT *options, IHTMLWindow2 **out)
+{
+	window *made = NULL;
+	const BSTR words = options ? text_of(options) : NULL;
+	HRESULT status = moniker ? show_dialog(parent, NULL, moniker, arguments, words, NULL, FALSE, &made) : E_INVALIDARG;
+	SysFreeString(words);
+	if (out)
+		*out = NULL;
+	if (made) {
+		if (out)
+			status = object_query(&made->base, &IID_IHTMLWindow2, (void **)out);
+		object_drop(&made->base);
+	}
+	return status;
+}
+
+HRESULT WINAPI CreateHTMLPropertyPage(IMoniker *moniker, IPropertyPage **out) { return *out = NULL, E_NOTIMPL; }
+
+HRESULT WINAPI RunHTMLApplication(HINSTANCE instance, HINSTANCE before, LPSTR line, int show)
+{
+	WCHAR *const own = widen(line ? line : "", -1, CP_ACP);
+	const HRESULT ready = OleInitialize(NULL);
+	const int result = own ? run_application(own, show) : 1;
+	release_memory(own);
+	if (SUCCEEDED(ready))
+		OleUninitialize();
+	return result;
+}
+
+/* The number a type library has for a name, spelled just so. */
+HRESULT WINAPI MatchExactGetIDsOfNames(ITypeInfo *info, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids, DWORD flags, BOOL any_case,
+	ITypeComp *comp)
+{
+	return info ? ITypeInfo_GetIDsOfNames(info, names, count, ids) : E_INVALIDARG;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		module = instance;
+		DisableThreadLibraryCalls(instance);
+		return register_views();
+	}
+	return TRUE;
+}
