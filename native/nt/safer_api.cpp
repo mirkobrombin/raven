@@ -150,3 +150,20 @@ void register_safer_api(ApiRegistry &registry, KernelContext &)
 		if (!call[1])
 			run("CloseHandle", {source});
 		call.ret(made);
+	});
+	// SaferiIsExecutableFileType(path, whether the shell starts it): the shell itself knows a program by its .exe.
+	registry.add("SaferiIsExecutableFileType", 2, [](ApiCall &call) {
+		static constexpr std::u16string_view types[] = {u"ade", u"adp", u"bas", u"bat", u"chm", u"cmd", u"com", u"cpl", u"crt", u"exe", u"hlp", u"hta", u"inf", u"ins",
+			u"isp", u"lnk", u"mdb", u"mde", u"msc", u"msi", u"msp", u"mst", u"ocx", u"pcd", u"pif", u"reg", u"scr", u"shs", u"url", u"vb", u"wsc"};
+		const auto path = call[0] ? call.wide(call[0]) : std::u16string();
+		const auto dot = path.find_last_of(u"./\\");
+		const auto type = dot != path.npos && path[dot] == u'.' ? path.substr(dot + 1) : std::u16string();
+		const bool known = std::any_of(std::begin(types), std::end(types), [&](const auto &item) { return equal_fold(item, type); });
+		if (known && !(call.u32(1) && equal_fold(type, u"exe")))
+			call.ret(1);
+		else
+			call.fail(error_not_found);
+	});
+}
+
+}
