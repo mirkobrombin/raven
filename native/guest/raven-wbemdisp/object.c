@@ -451,3 +451,90 @@ static HRESULT call_method(object *self, const WCHAR *name, DISPPARAMS *given, V
 		IWbemClassObject_Release(gives);
 	if (in)
 		IWbemClassObject_Release(in);
+	if (out)
+		IWbemClassObject_Release(out);
+	return status;
+}
+
+static HRESULT WINAPI object_Invoke(object *self, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info, UINT *wrong)
+{
+	IErrorInfo *said = NULL;
+	const own_name *name;
+	VARIANT value;
+	HRESULT status;
+	if (id < OWN_IDS || id >= OWN_IDS + self->count)
+		return thing_Invoke(self, id, riid, locale, flags, params, out, info, wrong);
+	name = &self->names[id - OWN_IDS];
+	VariantInit(&value);
+	SetErrorInfo(0, NULL);
+	if (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) {
+		if (name->method || params->cArgs != 1)
+			return name->method ? DISP_E_MEMBERNOTFOUND : DISP_E_BADPARAMCOUNT;
+		if (SUCCEEDED(status = from_script(params->rgvarg, &value)))
+			status = IWbemClassObject_Put(self->real, name->name, 0, &value, 0);
+	} else if (name->method) {
+		status = call_method(self, name->name, params, &value);
+	} else if (params->cArgs) {
+		return DISP_E_BADPARAMCOUNT;
+	} else if (SUCCEEDED(status = IWbemClassObject_Get(self->real, name->name, 0, &value, NULL, NULL))) {
+		status = to_script(&value, self->of);
+	}
+	if (SUCCEEDED(status)) {
+		if (out)
+			*out = value;
+		else
+			VariantClear(&value);
+		return S_OK;
+	}
+	VariantClear(&value);
+	tell(status);
+	if (!info)
+		return status;
+	ZeroMemory(info, sizeof *info);
+	info->scode = status;
+	if (GetErrorInfo(0, &said) == S_OK) {
+		IErrorInfo_GetSource(said, &info->bstrSource);
+		IErrorInfo_GetDescription(said, &info->bstrDescription);
+		IErrorInfo_Release(said);
+	}
+	return DISP_E_EXCEPTION;
+}
+
+static const void *const object_methods[] = {(void *)thing_QueryInterface, (void *)thing_AddRef, (void *)thing_Release, (void *)thing_GetTypeInfoCount,
+	(void *)thing_GetTypeInfo, object_GetIDsOfNames, object_Invoke, object_Put, object_PutAsync, object_Delete, object_DeleteAsync, object_Instances,
+	object_InstancesAsync, object_Subclasses, object_SubclassesAsync, object_Associators, object_AssociatorsAsync, object_References, object_ReferencesAsync,
+	object_ExecMethod, object_ExecMethodAsync, object_Clone, object_GetObjectText, object_SpawnDerivedClass, object_SpawnInstance, object_CompareTo,
+	object_get_Qualifiers, object_get_Properties, object_get_Methods, object_get_Derivation, object_get_Path, object_get_Security, object_Refresh,
+	object_get_SystemProperties, object_GetText, object_SetFromText};
+
+static void object_end(thing *face)
+{
+	object *const self = (object *)face;
+	while (self->count)
+		release_memory(self->names[--self->count].name);
+	release_memory(self->names);
+	if (self->security)
+		IDispatch_Release(self->security);
+	IWbemClassObject_Release(self->real);
+	thing_Release(self->of);
+}
+
+static HRESULT object_more(thing *face, REFIID riid, void **out)
+{
+	return IsEqualGUID(riid, &IID_IWbemClassObject) ? IWbemClassObject_QueryInterface(((object *)face)->real, riid, out) : E_NOINTERFACE;
+}
+
+static const thing_kind object_kind = {{&IID_ISWbemObject, &IID_ISWbemObjectEx, &IID_ISWbemLastError}, object_members, ARRAYSIZE(object_members), object_end, object_more, .type = L"SWbemObjectEx"};
+
+HRESULT object_new(IWbemClassObject *real, services *of, void *out)
+{
+	object *const made = thing_new(sizeof *made, object_methods, &object_kind);
+	*(void **)out = made;
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->real = real;
+	IWbemClassObject_AddRef(real);
+	made->of = of;
+	thing_AddRef(of);
+	return S_OK;
+}
