@@ -90,3 +90,96 @@ struct Request {
 
 	const std::string *header(std::string_view name) const;
 };
+
+// The queue of a program: a handle of the kind of a file, whose operations complete as those of files do.
+struct Queue : public FileObject, public std::enable_shared_from_this<Queue> {
+	explicit Queue(Server &server, bool second) : FileObject(-1, 0xc0000000U, false, std::filesystem::path(), std::u16string(), 0x40000000U), server(server), second(second) {}
+	bool cancel(uint64_t overlapped) override;
+	bool watches_last_handle() const override { return true; }
+	void last_handle_closed() override;
+	bool describe(InheritedHandle &) const override { return false; }
+	Server &server;
+	// Made by the second version of the API, whose requests are longer.
+	const bool second;
+	bool stopped = false;
+	std::deque<std::shared_ptr<Request>> arrived;
+	std::map<uint64_t, std::shared_ptr<Request>> given;
+	std::vector<Waiting> readers;
+};
+
+struct Outcome {
+	uint32_t error = 0;
+	uint64_t bytes = 0;
+};
+
+class Server {
+public:
+	explicit Server(KernelContext &context) : context(context) {}
+
+	struct Address {
+		Prefix prefix;
+		uint64_t group = 0, url_context = 0;
+		std::weak_ptr<Queue> queue;
+	};
+	// The queue of the addresses of a group, and whether it answers.
+	struct Group {
+		uint64_t session = 0;
+		std::weak_ptr<Queue> queue;
+		bool active = true;
+	};
+	uint32_t add(Address address);
+	uint32_t remove(const Prefix &prefix, uint64_t group, const Queue *queue);
+	void remove_group(uint64_t group);
+
+	// Hands the next request, or the one named, to a program; nothing while there is none.
+	std::optional<Outcome> receive(Queue &queue, const Waiting &into);
+	std::optional<Outcome> read_body(Request &request, const Waiting &into);
+	// Sends bytes of an answer; the last ones end it.
+	uint32_t send(Request &request, std::span<const uint8_t> bytes, bool last, bool disconnect);
+	// Goes on with a connection whose program took some of what waited for it.
+	void resume(const std::shared_ptr<Connection> &connection);
+	void drop(const std::shared_ptr<Connection> &connection);
+	void stop(Queue &queue);
+	void finish(const Waiting &waiting, Outcome outcome);
+	std::shared_ptr<Connection> connection(uint64_t id) const;
+
+	KernelContext &context;
+	std::map<uint64_t, Group> groups;
+	std::map<uint64_t, bool> sessions;
+	std::map<std::u16string, std::vector<uint8_t>> fragments;
+	uint64_t last_id = 0xfe00000000000000ULL;
+
+private:
+	struct Listener {
+		std::vector<int> descriptors;
+		bool everywhere = false;
+		std::shared_ptr<bool> open;
+	};
+	uint32_t listen(uint16_t port);
+	void close(Listener &listener);
+	bool accept(int descriptor, bool secure);
+	void watch(const std::shared_ptr<Connection> &connection);
+	void read(const std::shared_ptr<Connection> &connection);
+	void write(const std::shared_ptr<Connection> &connection);
+	// Goes on with what a connection has received: the body of its request, or the next one.
+	void advance(const std::shared_ptr<Connection> &connection);
+	bool parse(const std::shared_ptr<Connection> &connection);
+	void take_body(Connection &connection, Request &request);
+	void route(const std::shared_ptr<Request> &request);
+	void refuse(Connection &connection, int status, std::string_view reason, std::string_view text);
+	void answer_readers(Request &request);
+
+	std::vector<Address> addresses;
+	std::map<uint16_t, Listener> listeners;
+	std::map<uint64_t, std::shared_ptr<Connection>> connections;
+};
+
+// The number of a verb in HTTP_VERB, 1 for one it does not have.
+uint32_t verb_number(std::string_view verb);
+// The names of the headers in the order of HTTP_HEADER_ID, of requests or of responses.
+std::span<const std::string_view> known_headers(bool response);
+std::string date_text();
+
+}
+
+}
