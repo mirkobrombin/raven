@@ -279,3 +279,88 @@ static void waves_run(effect *self, float *sounds, DWORD frames)
 		}
 	}
 }
+
+/* A sound reaches the room's walls first, heard from four of them, and then goes round in it. */
+static void room_run(effect *self, float *sounds, DWORD frames)
+{
+	static const float walls[4] = {1, .83f, .71f, .59f};
+	for (DWORD frame = 0; frame < frames; ++frame, sounds += self->channels) {
+		float near_by[2] = {0, 0}, made[2];
+		for (DWORD side = 0; side < 2; ++side) {
+			const float sound = sounds[side % self->channels];
+			self->low[side] = self->low_in * sound + self->low_out * self->low[side];
+			line_write(&self->lines[side], (float)(self->low[side] * self->into + sound * self->last[0]));
+		}
+		for (DWORD wall = 0; wall < 4; ++wall)
+			near_by[wall & 1] += line_read(&self->lines[wall & 1], self->lengths[wall]) * walls[wall];
+		const DWORD far_off = self->place;
+		tanks_run(self, line_read(&self->lines[0], far_off) * self->far_gain, line_read(&self->lines[1], far_off) * self->far_gain, made);
+		if (self->channels == 2)
+			for (DWORD side = 0; side < 2; ++side)
+				sounds[side] += near_by[side] * self->near_gain + made[side];
+		else
+			sounds[0] += (near_by[0] + near_by[1]) / 2 * self->near_gain + (made[0] + made[1]) / 2;
+	}
+}
+
+static void room_apply(effect *self)
+{
+	const float *const values = self->values;
+	static const float spread[4] = {0, .0043f, .0091f, .0137f};
+	/* What the room keeps of high sounds is met at the frequency they are given at: a low-pass filter beside the whole sound. */
+	const double high = from_decibel(values[1] / 100.), falling = exp(-angle_of(values[11], self->rate) / 2);
+	const double room = from_decibel(values[0] / 100.);
+	self->low_out = falling;
+	self->low_in = 1 - falling;
+	self->into = (float)(1 - high);
+	self->last[0] = (float)high;
+	self->near_gain = (float)(room * from_decibel(values[5] / 100.) / 2);
+	for (int wall = 0; wall < 4; ++wall)
+		self->lengths[wall] = 1 + (DWORD)((values[6] + spread[wall]) * self->rate);
+	self->place = 1 + (DWORD)((values[6] + values[8]) * self->rate);
+	self->far_gain = (float)(room * from_decibel(values[7] / 100.)) * tanks_apply(self, values[3], values[4]);
+}
+
+/* ---- all of them ---- */
+
+/* The milliseconds of each line of the two tanks: a line and a turn together, and the turn. */
+static const double rounds[2][2] = {{45.01, 63.67}, {53.54, 75.71}}, turns[2] = {12.54, 14.92};
+
+static DWORD nearest(double milliseconds, DWORD rate) { return (DWORD)(milliseconds * rate / 1000 + .5); }
+
+void effect_apply(effect *self)
+{
+	const float *const values = self->values;
+	switch (self->kind) {
+	case EFFECT_ECHO:
+		for (int side = 0; side < 2; ++side) {
+			self->lengths[side] = (DWORD)(values[2 + side] * self->rate / 1000);
+			if (!self->lengths[side])
+				self->lengths[side] = 1;
+		}
+		break;
+	case EFFECT_DISTORTION:
+		self->low_out = sqrt(1 - .4 * (1 - cos(angle_of(values[4], self->rate))));
+		self->low_in = sqrt(1 - self->low_out * self->low_out);
+		filter_resonance(&self->peak, angle_of(values[2], self->rate), angle_of(values[3], self->rate));
+		self->wet = (float)from_decibel(values[0]);
+		break;
+	case EFFECT_COMPRESSOR:
+		self->wet = (float)from_decibel(values[0]);
+		break;
+	case EFFECT_EQUALIZER:
+		filter_peak(&self->peak, angle_of(values[0], self->rate), values[1], values[2]);
+		break;
+	case EFFECT_ROOM:
+		room_apply(self);
+		break;
+	case EFFECT_WAVES:
+		self->into = (float)from_decibel(values[0]);
+		self->wet = (float)from_decibel(values[1]);
+		self->dry = (float)sqrt(1 - self->wet * self->wet);
+		self->wet *= tanks_apply(self, values[2] / 1000, values[3]);
+		break;
+	default:
+		break;
+	}
+}
