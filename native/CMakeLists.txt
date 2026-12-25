@@ -12159,6 +12159,14 @@ foreach(component IN LISTS runtime_components)
     string(APPEND runtime_component_lines "${component}\n")
 endforeach()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/runtime-components.txt CONTENT "${runtime_component_lines}")
+# The loader of 32-bit programs and the copies in a prefix know a component by its name in system_exports.h.
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/nt/system_exports.h known_components)
+foreach(component IN LISTS runtime_components)
+    get_filename_component(component ${component} NAME)
+    if(component MATCHES "\\.dll$" AND NOT component MATCHES "^raven-" AND NOT known_components MATCHES "\"${component}\"")
+        message(WARNING "runtime_components in system_exports.h does not name ${component}")
+    endif()
+endforeach()
 
 # A run has no time limit of its own; the suite's runs end after five seconds unless a test gives its own limit (see RAVEN_TIMEOUT_MS
 # in main.cpp), and the scripts a test starts pass the same limit to theirs. A Vulkan test runs on lavapipe where there is no GPU,
