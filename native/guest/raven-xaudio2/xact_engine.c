@@ -804,3 +804,65 @@ static const void *const first_engine_calls[] = {engine_query_face, engine_refer
 static const void *const middle_engine_calls[] = {engine_query_face, engine_reference, engine_let_go, engine_renderer_count, engine_renderer_details, engine_initialize, engine_shut_down, engine_do_work,
 	engine_sound_bank, engine_memory_bank, engine_streaming_bank, engine_wave_of_file, engine_wave_of_memory, engine_wave_of_stream, engine_want_notice, engine_unwant_notice, engine_category, engine_stop,
 	engine_set_volume, engine_pause, engine_variable_index, engine_set_variable, engine_get_variable};
+
+typedef struct xact_factory {
+	IClassFactory face;
+	const GUID *iid;
+	BOOL is_oldest, is_first, is_second;
+	const void *calls;
+} xact_factory;
+
+static HRESULT WINAPI factory_query(IClassFactory *face, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IClassFactory) ? face : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI factory_reference(IClassFactory *face) { return 2; }
+static ULONG WINAPI factory_release(IClassFactory *face) { return 1; }
+
+static HRESULT WINAPI factory_create(IClassFactory *face, IUnknown *outer, REFIID iid, void **out)
+{
+	const xact_factory *const self = CONTAINING_RECORD(face, xact_factory, face);
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	xact_engine *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.calls = self->calls;
+	made->iid = self->iid;
+	made->is_oldest = self->is_oldest;
+	made->is_first = self->is_first;
+	made->is_second = self->is_second;
+	made->held = 1;
+	made->last_pending = &made->pending;
+	made->random = now_in_ms() | 1;
+	InitializeCriticalSection(&made->lock);
+	const HRESULT status = engine_query_face(&made->face, iid, out);
+	engine_let_go(&made->face);
+	return status;
+}
+
+static HRESULT WINAPI factory_lock(IClassFactory *face, BOOL lock) { return S_OK; }
+static IClassFactoryVtbl factory_calls = {factory_query, factory_reference, factory_release, factory_create, factory_lock};
+
+HRESULT WINAPI raven_xact_class_object(REFCLSID clsid, REFIID iid, void **out)
+{
+	static xact_factory second[SECOND_VERSIONS], third[ARRAYSIZE(third_classes)];
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	for (UINT32 at = 0; at < ARRAYSIZE(third); ++at)
+		if (IsEqualGUID(clsid, &third_classes[at].clsid)) {
+			third[at] = (xact_factory){{&factory_calls}, third_classes[at].which < 0 ? NULL : third_interfaces + third_classes[at].which, .calls = &engine_calls};
+			return factory_query(&third[at].face, iid, out);
+		}
+	for (UINT32 at = 0; at < SECOND_VERSIONS; ++at)
+		for (UINT32 kind = 1; kind < ARRAYSIZE(second_classes[at]); ++kind)
+			if (IsEqualGUID(clsid, second_classes[at] + kind)) {
+				second[at] = (xact_factory){{&factory_calls}, second_classes[at], !at, at < FIRST_WITH_WAVES, TRUE,
+					at < FIRST_WITH_WAVES ? first_engine_calls : at < FIRST_WITH_FORMAT ? middle_engine_calls : (const void *)&engine_calls};
+				return factory_query(&second[at].face, iid, out);
+			}
+	return CLASS_E_CLASSNOTAVAILABLE;
+}
