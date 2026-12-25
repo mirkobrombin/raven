@@ -392,3 +392,24 @@ static void make_sounds(made *to, UINT32 version)
 	/* The variable of the cue, v2. */
 	put(to, 8, 2);
 	for (int at = 0; at < 2; ++at) {
+		put(to, sounds[at ? SOUND_MARKS : SOUND_LOOP], 4);
+		put_float(to, at ? 20 : 0);
+		put_float(to, at ? 100 : 20);
+		put(to, 1, 4);
+	}
+	set(to, offsets + 20, to->size);
+	/* How one sound of that cue gives way to another: from none and from each of the two. */
+	set(to, whole + (CUE_BY_VALUE - 1) * 15 + 5, to->size);
+	put(to, 6, 4);
+	for (int at = 0; at < 6; ++at) {
+		put(to, NOWHERE, 4);
+		for (int rest = 0; rest < 11; ++rest)
+			put(to, 0, 2);
+	}
+	set(to, whole + (CUE_ORDERED - 1) * 15 + 1, tables[CUE_ORDERED]);
+	set(to, whole + (CUE_BY_VALUE - 1) * 15 + 1, tables[CUE_BY_VALUE]);
+	for (int cue = 0; cue < CUES; ++cue)
+		places[cue] = (BYTE)((cue_names[cue][0] + cue_names[cue][1] + NAME_STEP) % PLACES);
+	put_names(to, offsets + 28, offsets + 32, offsets + 8, cue_names, places, CUES);
+	seal(to);
+}
