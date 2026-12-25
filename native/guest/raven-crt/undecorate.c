@@ -363,3 +363,101 @@ static const char *read_array(reader *r, const char *inner)
 		bounds = JOIN(r, bounds, "[", read_number_text(r), "]");
 	return read_type(r, *inner ? JOIN(r, "(", inner, ")", bounds) : bounds);
 }
+
+/* A pointer or a reference: its own qualifiers, then what it points to. */
+static const char *read_pointer(reader *r, const char *sign, const char *own, const char *inner)
+{
+	const char *kind = read_pointer_kind(r), *declarator, *owner = "";
+	const char code = *r->at;
+	if (!code)
+		return fail(r);
+	++r->at;
+	if (code == '6' || code == '7') {
+		declarator = JOIN(r, sign, kind, *own ? " " : "", own, *inner && *inner != ' ' && (*kind || *own) ? " " : "", inner);
+		return read_function(r, declarator, "", 1, 1);
+	}
+	if (code == '8' || code == '9') {
+		owner = read_scoped(r, NULL);
+		const char *self = read_pointer_kind(r);
+		const char *cv = cv_text(*r->at++);
+		declarator = JOIN(r, " ", owner, "::", sign, kind, *own ? " " : "", own, *inner ? " " : "", inner);
+		return read_function(r, declarator, JOIN(r, cv, self), 1, 1);
+	}
+	if (code >= 'Q' && code <= 'T')
+		owner = JOIN(r, read_scoped(r, NULL), "::");
+	else if (code < 'A' || code > 'D')
+		return fail(r);
+	const char *cv = cv_text(code);
+	declarator = JOIN(r, owner, sign, kind, *own ? " " : "", own, *inner ? " " : "", inner);
+	/* The qualifiers of what is pointed to stand after its name, before the pointer. */
+	if (take(r, 'Y'))
+		return read_array(r, *cv ? JOIN(r, cv, " ", declarator) : declarator);
+	return read_type(r, *cv ? JOIN(r, cv, " ", declarator) : declarator);
+}
+
+static const char *read_named(reader *r, const char *kind, const char *inner)
+{
+	const char *name = read_scoped(r, NULL);
+	return spaced(r, r->flags & UNDECORATE_NO_KINDS ? name : JOIN(r, kind, " ", name), inner);
+}
+
+static const char *read_type(reader *r, const char *inner)
+{
+	static const char *const plain[] = {"signed char", "char", "unsigned char", "short", "unsigned short", "int", "unsigned int", "long", "unsigned long", NULL,
+		"float", "double", "long double"};
+	static const char *const extended[] = {"__int8", "unsigned __int8", "__int16", "unsigned __int16", "__int32", "unsigned __int32", "__int64", "unsigned __int64",
+		"__int128", "unsigned __int128", "bool", NULL, "auto", "char8_t", NULL, "char16_t", "decltype(auto)", "char32_t", NULL, "wchar_t"};
+	static const char *const enums[] = {"enum char", "enum unsigned char", "enum short", "enum unsigned short", "enum", "enum unsigned int", "enum long",
+		"enum unsigned long"};
+	const char code = *r->at;
+	const char *text;
+	if (r->failed || !code || ++r->depth > 64)
+		return fail(r);
+	++r->at;
+	switch (code) {
+	case 'A': text = read_pointer(r, "&", "", inner); break;
+	case 'B': text = read_pointer(r, "&", "volatile", inner); break;
+	case 'P': text = read_pointer(r, "*", "", inner); break;
+	case 'Q': text = read_pointer(r, "*", "const", inner); break;
+	case 'R': text = read_pointer(r, "*", "volatile", inner); break;
+	case 'S': text = read_pointer(r, "*", "const volatile", inner); break;
+	case 'T': text = read_named(r, "union", inner); break;
+	case 'U': text = read_named(r, "struct", inner); break;
+	case 'V': text = read_named(r, "class", inner); break;
+	case 'W':
+		if (*r->at < '0' || *r->at > '7')
+			return fail(r);
+		text = enums[*r->at++ - '0'];
+		text = read_named(r, text, inner);
+		break;
+	case 'X': text = spaced(r, "void", inner); break;
+	case 'Y': text = read_array(r, inner); break;
+	case '?': {
+		/* A type with qualifiers of its own, as functions return them. */
+		read_pointer_kind(r);
+		const char *cv = cv_text(*r->at);
+		if (*r->at)
+			++r->at;
+		text = read_type(r, spaced(r, cv, inner));
+		break;
+	}
+	case '_':
+		if (*r->at == '$') {
+			++r->at;
+			text = read_type(r, JOIN(r, "__w64 ", inner));
+			break;
+		}
+		if (*r->at < 'D' || *r->at > 'W' || !extended[*r->at - 'D'])
+			return fail(r);
+		text = extended[*r->at++ - 'D'];
+		text = spaced(r, text, inner);
+		break;
+	case '$':
+		if (take_text(r, "$Q"))
+			text = read_pointer(r, "&&", "", inner);
+		else if (take_text(r, "$R"))
+			text = read_pointer(r, "&&", "volatile", inner);
+		else if (take_text(r, "$A6") || take_text(r, "$A7"))
+			text = read_function(r, inner, "", 0, 1);
+		else if (take_text(r, "$A8@@")) {
+			const char *self = read_pointer_kind(r);
