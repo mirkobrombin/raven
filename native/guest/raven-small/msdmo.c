@@ -365,3 +365,44 @@ static BOOL takes(HKEY key, const WCHAR *value, DWORD count, const DMO_PARTIAL_M
 	CoTaskMemFree(types);
 	return found;
 }
+
+EXPORT HRESULT WINAPI DMOEnum(REFGUID category, DWORD flags, DWORD inputs, const DMO_PARTIAL_MEDIATYPE *input, DWORD outputs,
+	const DMO_PARTIAL_MEDIATYPE *output, IEnumDMO **out)
+{
+	WCHAR path[128] = OBJECTS, text[64];
+	DWORD room = 0;
+	object_list *list;
+	HRESULT status;
+	HKEY keys = NULL;
+	if (!category || !out || (inputs && !input) || (outputs && !output))
+		return E_POINTER;
+	*out = NULL;
+	if (!IsEqualGUID(category, &GUID_NULL)) {
+		lstrcpyW(path, CATEGORIES L"\\");
+		text_of(category, text);
+		lstrcatW(path, text);
+	}
+	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &keys))
+		RegQueryInfoKeyW(keys, NULL, NULL, NULL, &room, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+	if (FAILED(status = make_list(room, &list))) {
+		RegCloseKey(keys);
+		return status;
+	}
+	list->count = 0;
+	for (DWORD index = 0, size = ARRAYSIZE(text); keys && list->count < room && !RegEnumKeyExW(keys, index, text, &size, NULL, NULL, NULL, NULL);
+		++index, size = ARRAYSIZE(text)) {
+		HKEY key;
+		if (!guid_of(text, &list->items[list->count]) || open_object(text, &key))
+			continue;
+		if (((flags & DMO_ENUMF_INCLUDE_KEYED) || RegQueryValueExW(key, L"Keyed", NULL, NULL, NULL, NULL)) &&
+			takes(key, L"InputTypes", inputs, input) && takes(key, L"OutputTypes", outputs, output))
+			++list->count;
+		RegCloseKey(key);
+	}
+	if (keys)
+		RegCloseKey(keys);
+	*out = &list->face;
+	return S_OK;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) { return TRUE; }
