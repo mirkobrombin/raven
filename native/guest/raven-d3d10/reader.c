@@ -433,3 +433,90 @@ static void read_shared_buffer(reader *self)
 		pool_variable(self, variable_name, type, FALSE);
 	}
 }
+
+static void read_buffer(reader *self)
+{
+	enum { TEXTURE = 1, PLACED = 4, NOWHERE = 0xffffffff };
+	effect *const of = self->of;
+	variable *const own = reserve(self, 1, sizeof *own);
+	type *const type = reserve(self, 1, sizeof *type);
+	buffer_data *const data = reserve(self, 1, sizeof *data);
+	if (!own || !type || !data)
+		return;
+	own->name = text_at(self, next(self));
+	data->size = next(self);
+	const BOOL texture = (next(self) & TEXTURE) != 0;
+	const UINT count = next(self);
+	own->bind = next(self);
+	own->flags = shared_flag(of) | (own->bind != NOWHERE ? D3D10_EFFECT_VARIABLE_EXPLICIT_BIND_POINT : 0);
+	read_annotations(self, &own->annotations, &own->annotation_count);
+	if (FAILED(self->result) || data->size > LARGEST_BUFFER || data->size % 16 || count > of->variable_room - of->variable_count) {
+		self->result = FAILED(self->result) ? self->result : E_FAIL;
+		return;
+	}
+	type->iface.lpVtbl = (void *)&type_methods;
+	type->valid = TRUE;
+	type->name = texture ? "tbuffer" : "cbuffer";
+	type->form = D3D10_SVC_OBJECT;
+	type->kind = texture ? D3D10_SVT_TBUFFER : D3D10_SVT_CBUFFER;
+	type->unpacked = type->stride = data->size;
+	type->members = reserve(self, count, sizeof *type->members);
+	data->data = reserve(self, 1, MAX(data->size, 16));
+	variable_init(own, of, KIND_BUFFER, type);
+	own->bytes = data->data;
+	own->at.buffer = data;
+	own->members = reserve(self, count, sizeof *own->members);
+	of->buffers[of->buffer_count++] = own;
+	for (UINT index = 0; SUCCEEDED(self->result) && index < count; ++index) {
+		variable *const part = &own->members[index];
+		member *const place = &type->members[index];
+		place->name = part->name = text_at(self, next(self));
+		place->type = read_type(self, next(self), 0);
+		place->semantic = part->semantic = text_at(self, next(self));
+		place->offset = part->offset = next(self);
+		const UINT value = next(self);
+		part->flags = shared_flag(of) | (next(self) & PLACED ? D3D10_EFFECT_VARIABLE_EXPLICIT_BIND_POINT : 0);
+		part->bind = part->offset;
+		part->buffer = own;
+		read_annotations(self, &part->annotations, &part->annotation_count);
+		if (SUCCEEDED(self->result) && (place->type->form == D3D10_SVC_OBJECT || part->offset > data->size || place->type->unpacked > data->size - part->offset))
+			self->result = E_FAIL;
+		if (FAILED(self->result))
+			return;
+		build(self, part, place->type, data->data + part->offset);
+		read_value(self, place->type, value, data->data + part->offset);
+		type->packed += place->type->packed;
+		type->member_count = index + 1;
+		of->variables[of->variable_count++] = part;
+	}
+	if (SUCCEEDED(self->result))
+		self->result = make_buffer(of, data, texture);
+}
+
+/* ---- objects ---- */
+
+static void read_states(reader *self, variable *own)
+{
+	const enum owner owner = own->kind == KIND_BLEND ? OWNER_BLEND : own->kind == KIND_DEPTH ? OWNER_DEPTH : own->kind == KIND_RASTER ? OWNER_RASTER : OWNER_SAMPLER;
+	state_block *const states = reserve_things(self, own, sizeof *states);
+	for (UINT index = 0; SUCCEEDED(self->result) && index < things_of(own); ++index) {
+		state_block *const state = &states[index];
+		const UINT count = next(self);
+		state->assignments = read_assignments(self, count, owner);
+		state->assignment_count = SUCCEEDED(self->result) ? count : 0;
+		for (UINT place = 0; place < state->assignment_count; ++place)
+			state->changes |= state->assignments[place].source != FROM_CONSTANT;
+		if (SUCCEEDED(self->result))
+			self->result = state_make(own, state);
+	}
+}
+
+static void read_shaders(reader *self, variable *own, BOOL streamed)
+{
+	const enum stage stage = own->type->kind == D3D10_SVT_VERTEXSHADER ? STAGE_VERTEX : own->type->kind == D3D10_SVT_GEOMETRYSHADER ? STAGE_GEOMETRY : STAGE_PIXEL;
+	shader *const shaders = reserve_things(self, own, sizeof *shaders);
+	for (UINT index = 0; SUCCEEDED(self->result) && index < things_of(own); ++index) {
+		const UINT code = next(self), outputs = streamed ? next(self) : 0;
+		read_shader(self, &shaders[index], stage, code, outputs);
+	}
+}
