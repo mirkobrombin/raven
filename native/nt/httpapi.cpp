@@ -781,3 +781,87 @@ void register_httpapi(ApiRegistry &registry, KernelContext &context, NativeRegis
 			return call.ret(queue ? error_invalid_parameter : error_invalid_handle);
 		call.ret(server->remove(*prefix, 0, queue.get()));
 	});
+
+	// Of the properties, the queue of a group and whether it is active have a part in what goes where; the others are limits, logs and
+	// quality of service, which are taken as they are.
+	constexpr uint32_t state_property = 5, binding_property = 7, properties = 13;
+	registry.add("HttpSetUrlGroupProperty", 5, [server, &context](ApiCall &call) {
+		ArgumentCursor given(call);
+		const auto group = server->groups.find(given.wide());
+		const auto property = given.number();
+		const auto from = given.word();
+		const auto size = given.number();
+		if (group == server->groups.end() || property >= properties || !from)
+			return call.ret(error_invalid_parameter);
+		const bool present = size >= 4 && (call.load<uint32_t>(from) & 1);
+		if (property == binding_property) {
+			if (size < 2 * given.width)
+				return call.ret(error_invalid_parameter);
+			const auto queue = present ? queue_of(context, call.load_pointer(from + given.width)) : nullptr;
+			if (present && !queue)
+				return call.ret(error_invalid_parameter);
+			group->second.queue = queue;
+		} else if (property == state_property && size >= 8) {
+			group->second.active = !present || !call.load<uint32_t>(from + 4);
+		}
+		call.ret(0);
+	});
+	registry.add("HttpQueryUrlGroupProperty", 6, [server](ApiCall &call) {
+		ArgumentCursor given(call);
+		const auto group = server->groups.find(given.wide());
+		const auto property = given.number();
+		const auto into = given.word();
+		const auto room = given.number();
+		const auto needed = given.word();
+		if (group == server->groups.end() || property != state_property)
+			return call.ret(error_invalid_parameter);
+		if (needed)
+			call.store<uint32_t>(needed, 8);
+		if (!into || room < 8)
+			return call.ret(error_more_data);
+		call.store<uint32_t>(into, 1);
+		call.store<uint32_t>(into + 4, group->second.active ? 0 : 1);
+		call.ret(0);
+	});
+	registry.add("HttpSetServerSessionProperty", 5, [server](ApiCall &call) {
+		ArgumentCursor given(call);
+		const auto session = given.wide();
+		call.ret(server->sessions.contains(session) && given.number() < properties ? 0 : error_invalid_parameter);
+	});
+	registry.add("HttpQueryServerSessionProperty", 6, [](ApiCall &call) { call.ret(error_not_supported); });
+	registry.add("HttpSetRequestQueueProperty", 6, [&context](ApiCall &call) {
+		call.ret(!queue_of(context, call[0]) ? error_invalid_handle : call.u32(1) < properties ? 0 : error_invalid_parameter);
+	});
+	registry.add("HttpQueryRequestQueueProperty", 7, [&context](ApiCall &call) {
+		constexpr uint32_t length_property = 4, default_length = 1000;
+		if (!queue_of(context, call[0]))
+			return call.ret(error_invalid_handle);
+		if (call.u32(1) != length_property)
+			return call.ret(error_not_supported);
+		if (call[5])
+			call.store<uint32_t>(call[5], 4);
+		if (!call[2] || call.u32(3) < 4)
+			return call.ret(error_more_data);
+		call.store<uint32_t>(call[2], default_length);
+		call.ret(0);
+	});
+
+	registry.add("HttpReceiveHttpRequest", 8, [server](ApiCall &call) { receive_request(*server, call); });
+	registry.add("HttpReceiveRequestEntityBody", 8, [server](ApiCall &call) { receive_body(*server, call); });
+	registry.add("HttpSendHttpResponse", 11, [server](ApiCall &call) { answer(*server, call, true); });
+	registry.add("HttpSendResponseEntityBody", 11, [server](ApiCall &call) { answer(*server, call, false); });
+	registry.add("HttpWaitForDisconnect", 4, [server](ApiCall &call) { wait_disconnect(*server, call, false); });
+	registry.add("HttpWaitForDisconnectEx", 5, [server](ApiCall &call) { wait_disconnect(*server, call, true); });
+	registry.add("HttpCancelHttpRequest", 4, [server, &context](ApiCall &call) {
+		ArgumentCursor given(call);
+		const auto queue = queue_of(context, given.word());
+		const auto id = given.wide(), overlapped = given.word();
+		const auto request = queue ? request_of(*queue, id) : nullptr;
+		if (!request)
+			return call.ret(queue ? error_connection_invalid : error_invalid_handle);
+		server->drop(request->connection);
+		queue->given.erase(id);
+		done(context, call, *queue, overlapped, 0, {});
+	});
+	registry.add("HttpWaitForDemandStart", 2, [](ApiCall &call) { call.ret(error_not_supported); });
+	registry.add("HttpReceiveClientCertificate", 8, [](ApiCall &call) { call.ret(error_not_found); });
