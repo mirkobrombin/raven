@@ -886,3 +886,96 @@ static HRESULT get_default_value(object *self, VARIANT *out)
 	release_memory(value);
 	return status;
 }
+
+static HRESULT put_default_value(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	if (is_tag(of(self), L"textarea"))
+		object_write_name(self, L"textContent", value);
+	else
+		set_attribute(of(self), L"value", text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_type(object *self, VARIANT *out)
+{
+	if (is_tag(of(self), L"select"))
+		return give_text(out, attribute_of(of(self), L"multiple") ? L"select-multiple" : L"select-one");
+	return give_text(out, is_tag(of(self), L"textarea") ? L"textarea" : input_type(of(self)));
+}
+
+static HRESULT put_type(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	set_attribute(of(self), L"type", text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_checked(object *self, VARIANT *out) { return give_flag(out, field_checked(of(self))); }
+
+static HRESULT put_checked(object *self, VARIANT *value)
+{
+	set_field_checked(of(self), flag_of(value));
+	return S_OK;
+}
+
+static HRESULT get_form(object *self, VARIANT *out) { return give_node(out, form_of(of(self))); }
+
+static HRESULT select_text(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	set_focus(of(self)->page, of(self));
+	if (of(self)->control)
+		SendMessageW(of(self)->control, EM_SETSEL, 0, -1);
+	return S_OK;
+}
+
+static HRESULT selection_edge(object *self, VARIANT *out, BOOL end)
+{
+	DWORD from = 0, to = 0;
+	if (of(self)->control)
+		SendMessageW(of(self)->control, EM_GETSEL, (WPARAM)&from, (LPARAM)&to);
+	return give_number(out, end ? to : from);
+}
+
+static HRESULT get_selection_start(object *self, VARIANT *out) { return selection_edge(self, out, FALSE); }
+static HRESULT get_selection_end(object *self, VARIANT *out) { return selection_edge(self, out, TRUE); }
+
+static HRESULT set_selection(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	set_focus(of(self)->page, of(self));
+	if (of(self)->control && count > 1)
+		SendMessageW(of(self)->control, EM_SETSEL, number_of(args, 0), number_of(args + 1, -1));
+	return S_OK;
+}
+
+static HRESULT field_range(object *self, VARIANT *args, int count, VARIANT *out) { return give_range(out, of(self)); }
+
+const member input_members[] = {
+	{L"type", get_type, put_type},
+	{L"value", get_value, put_value},
+	{L"defaultValue", get_default_value, put_default_value},
+	{L"checked", get_checked, put_checked},
+	{L"status", get_checked, put_checked},
+	{L"defaultChecked", .attribute = L"checked", .kind = AS_FLAG},
+	{L"indeterminate", .attribute = L"indeterminate", .kind = AS_FLAG},
+	{L"form", get_form},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"size", .attribute = L"size", .kind = AS_NUMBER, .otherwise = 20},
+	{L"maxLength", .attribute = L"maxlength", .kind = AS_NUMBER, .otherwise = 0x7fffffff},
+	{L"readOnly", .attribute = L"readonly", .kind = AS_FLAG},
+	{L"src", .attribute = L"src", .kind = AS_ADDRESS},
+	{L"alt", .attribute = L"alt", .kind = AS_TEXT},
+	{L"align", .attribute = L"align", .kind = AS_TEXT},
+	{L"border", .attribute = L"border", .kind = AS_VALUE},
+	{L"width", .attribute = L"width", .kind = AS_NUMBER},
+	{L"height", .attribute = L"height", .kind = AS_NUMBER},
+	{L"accept", .attribute = L"accept", .kind = AS_TEXT},
+	{L"useMap", .attribute = L"usemap", .kind = AS_TEXT},
+	{L"select", .call = select_text},
+	{L"selectionStart", get_selection_start},
+	{L"selectionEnd", get_selection_end},
+	{L"setSelectionRange", .call = set_selection},
+	{L"createTextRange", .call = field_range},
+	{0}};
