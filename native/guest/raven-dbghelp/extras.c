@@ -171,3 +171,86 @@ API(BOOL) SymGetSourceFileFromTokenW(HANDLE process, PVOID token, PCWSTR paramet
 API(BOOL) SymGetSourceVarFromToken(HANDLE process, PVOID token, PCSTR parameters, PCSTR name, PSTR value, DWORD size) { return set_error(ERROR_INVALID_PARAMETER); }
 API(BOOL) SymGetSourceVarFromTokenW(HANDLE process, PVOID token, PCWSTR parameters, PCWSTR name, PWSTR value, DWORD size) { return set_error(ERROR_INVALID_PARAMETER); }
 API(BOOL) SymEnumSourceFileTokens(HANDLE process, ULONG64 base, PVOID callback) { return set_error(ERROR_NOT_SUPPORTED); }
+
+/* No program database here says that the linker moved its code around. */
+API(BOOL) SymGetOmaps(HANDLE process, DWORD64 base, PVOID *to, PDWORD64 to_count, PVOID *from, PDWORD64 from_count) { return set_error(ERROR_NOT_FOUND); }
+API(BOOL) SymGetScope(HANDLE process, ULONG64 base, DWORD index, PSYMBOL_INFO out) { return set_error(ERROR_NOT_FOUND); }
+API(BOOL) SymGetScopeW(HANDLE process, ULONG64 base, DWORD index, PSYMBOL_INFOW out) { return set_error(ERROR_NOT_FOUND); }
+API(BOOL) SymGetTypeInfoEx(HANDLE process, DWORD64 base, PVOID parameters) { return set_error(ERROR_NOT_SUPPORTED); }
+API(DWORD) SymCompareInlineTrace(HANDLE process, DWORD64 first, DWORD first_context, DWORD64 first_return, DWORD64 second, DWORD64 second_return) { return 0; }
+
+typedef struct offsets {
+	PDWORD64 out;
+	ULONG room, highest;
+	const char *file;
+} offsets;
+
+static BOOL CALLBACK take_offset(PSRCCODEINFO line, PVOID context)
+{
+	offsets *to = context;
+	if (line->LineNumber && line->LineNumber <= to->room && !to->out[line->LineNumber - 1])
+		to->out[line->LineNumber - 1] = line->Address;
+	if (line->LineNumber > to->highest)
+		to->highest = line->LineNumber;
+	return TRUE;
+}
+
+/* The address of each line of a file; the answer is the highest line. */
+API(ULONG) SymGetFileLineOffsets64(HANDLE process, PCSTR module_name, PCSTR file, PDWORD64 buffer, ULONG lines)
+{
+	offsets to = {buffer, lines, 0, file};
+	DWORD64 base = 0;
+	lock_symbols();
+	session *of = session_of(process);
+	const module *one = of && module_name ? module_named(of, module_name, length_of(module_name)) : of ? of->modules : NULL;
+	base = one ? one->base : 0;
+	unlock_symbols();
+	memset(buffer, 0, lines * sizeof *buffer);
+	if (!base || !SymEnumLines(process, base, NULL, file, take_offset, &to))
+		return (ULONG)-1;
+	return to.highest;
+}
+
+/* The processes that have a symbol handler here: only what asks. */
+API(BOOL) SymEnumProcesses(BOOL(CALLBACK *callback)(HANDLE, PVOID), PVOID context)
+{
+	const HANDLE process = GetCurrentProcess();
+	lock_symbols();
+	const BOOL known = session_of(process) != NULL;
+	unlock_symbols();
+	if (known)
+		callback(process, context);
+	return TRUE;
+}
+
+/* Pieces of memory and where their contents are, as readers of dumps gather them. */
+typedef struct piece {
+	DWORD64 start, size;
+	const BYTE *bytes;
+} piece;
+
+API(PVOID) RangeMapCreate(void) { return grab(sizeof(table)); }
+
+API(void) RangeMapFree(PVOID map)
+{
+	if (map)
+		release(((table *)map)->items);
+	release(map);
+}
+
+API(BOOL) RangeMapRemove(PVOID map, DWORD64 tag) { return set_error(ERROR_NOT_FOUND); }
+
+API(BOOL) RangeMapAddPeImageSections(PVOID map, PCWSTR name, PVOID mapping, DWORD size, DWORD64 base, DWORD64 tag, DWORD flags)
+{
+	image from = {.view = mapping, .view_size = size};
+	if (!map || !mapping || !image_open(&from))
+		return set_error(ERROR_INVALID_PARAMETER);
+	const IMAGE_SECTION_HEADER *section = (const IMAGE_SECTION_HEADER *)(from.view + from.sections);
+	for (WORD i = 0; i < from.section_count; ++i, ++section) {
+		piece *made = section->PointerToRawData < size ? append(map, sizeof *made) : NULL;
+		if (made)
+			*made = (piece){(base ? base : from.preferred) + section->VirtualAddress, section->SizeOfRawData < size - section->PointerToRawData ? section->SizeOfRawData :
+				size - section->PointerToRawData, from.view + section->PointerToRawData};
+	}
+	return TRUE;
+}
