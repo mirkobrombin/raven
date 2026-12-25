@@ -165,3 +165,101 @@ typedef struct {
 	const BYTE *bytes;
 	int at, end;
 } bits;
+
+static DWORD ahead(const bits *from)
+{
+	const int byte = from->at >> 3, end = (from->end + 7) >> 3;
+	DWORD high = 0;
+	for (int index = 0; index < 4; ++index)
+		high = high << 8 | (byte + index < end ? from->bytes[byte + index] : 0);
+	const BYTE last = byte + 4 < end ? from->bytes[byte + 4] : 0;
+	const int shift = from->at & 7;
+	return shift ? high << shift | last >> (8 - shift) : high;
+}
+static DWORD take(bits *from, int count)
+{
+	const DWORD value = count ? ahead(from) >> (32 - count) : 0;
+	from->at += count;
+	return value;
+}
+static int take_code(bits *from, int book)
+{
+	const DWORD fraction = ahead(from);
+	int at = made.first[book][fraction >> 24];
+	while (at + 1 < books[book + 1] && made.fractions[at + 1] <= fraction)
+		++at;
+	from->at += codes[at] >> 8;
+	return codes[at] & 0xff;
+}
+
+BOOL layer3_read(const BYTE *at, layer3_frame *out)
+{
+	static const WORD first_rates[16] = {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}, later_rates[16] = {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0};
+	const int version = at[1] >> 3 & 3, rate = at[2] >> 2 & 3;
+	if (at[0] != 0xff || (at[1] & 0xe6) != 0xe2 || version == 1 || rate == 3)
+		return FALSE;
+	const DWORD kilobits = (version == 3 ? first_rates : later_rates)[at[2] >> 4];
+	if (!kilobits)
+		return FALSE;
+	out->halved = version == 3 ? 0 : version == 2 ? 1 : 2;
+	out->rate_index = out->halved * 3 + rate;
+	out->rate = rates[rate] >> out->halved;
+	out->bitrate = kilobits * 1000;
+	out->count = out->halved ? 576 : 1152;
+	out->size = out->count / 8 * out->bitrate / out->rate + (at[2] >> 1 & 1);
+	out->checked = !(at[1] & 1);
+	const int mode = at[3] >> 6;
+	out->channels = mode == 3 ? 1 : 2;
+	out->middle_side = mode == 1 && at[3] & 0x20;
+	out->intensity = mode == 1 && at[3] & 0x10;
+	return TRUE;
+}
+
+/* ---- a granule, half a frame's sounds of MPEG 1 and all of the later ones ---- */
+
+typedef struct {
+	int size, pairs, gain, factors, kind, tables[3], parts[2], lower[3];
+	BOOL mixed, raise, coarse, last_table;
+	/* The bands' factors: 22 of a long block, or 13 of each short one, after those of the long part of a mixed block. */
+	BYTE long_factors[22], short_factors[13][3];
+	/* The place of a sound between the channels that stands for none, for each band. */
+	BYTE long_limits[22], short_limits[13][3];
+	/* Beyond this all is zero. */
+	int used;
+	float values[576];
+} granule;
+
+static BOOL read_side(bits *from, const layer3_frame *about, granule *to)
+{
+	to->size = take(from, 12);
+	to->pairs = take(from, 9);
+	to->gain = take(from, 8);
+	to->factors = take(from, about->halved ? 9 : 4);
+	to->kind = 0;
+	to->mixed = FALSE;
+	to->lower[0] = to->lower[1] = to->lower[2] = 0;
+	if (take(from, 1)) {
+		to->kind = take(from, 2);
+		to->mixed = take(from, 1);
+		to->tables[0] = take(from, 5);
+		to->tables[1] = take(from, 5);
+		to->tables[2] = 0;
+		for (int part = 0; part < 3; ++part)
+			to->lower[part] = take(from, 3);
+		/* The first part has a third of the lowest sounds, the second all others. */
+		to->parts[0] = to->kind == 2 ? (about->rate_index == 8 ? 72 : 36) : long_bands[about->rate_index][8];
+		to->parts[1] = 576;
+		if (!to->kind)
+			return FALSE;
+	} else {
+		for (int part = 0; part < 3; ++part)
+			to->tables[part] = take(from, 5);
+		const int first = take(from, 4) + 1, second = first + take(from, 3) + 1;
+		to->parts[0] = long_bands[about->rate_index][min(first, 22)];
+		to->parts[1] = long_bands[about->rate_index][min(second, 22)];
+	}
+	to->raise = about->halved ? FALSE : take(from, 1);
+	to->coarse = take(from, 1);
+	to->last_table = take(from, 1);
+	return to->pairs <= 288;
+}
