@@ -366,3 +366,40 @@ static bool computed(const element::ptr &one, const std::string &name, std::stri
 		out = length_text(css.get_offsets().right, "auto");
 	else if (name == "top")
 		out = length_text(css.get_offsets().top, "auto");
+	else if (name == "bottom")
+		out = length_text(css.get_offsets().bottom, "auto");
+	else if (!name.compare(0, 6, "margin"))
+		return sides(name.substr(6), css.get_margins());
+	else if (!name.compare(0, 7, "padding"))
+		return sides(name.substr(7), css.get_padding());
+	else if (!name.compare(0, 11, "border-left"))
+		return name.size() > 12 && border(css.get_borders().left, name.substr(12));
+	else if (!name.compare(0, 12, "border-right"))
+		return name.size() > 13 && border(css.get_borders().right, name.substr(13));
+	else if (!name.compare(0, 10, "border-top"))
+		return name.size() > 11 && border(css.get_borders().top, name.substr(11));
+	else if (!name.compare(0, 13, "border-bottom"))
+		return name.size() > 14 && border(css.get_borders().bottom, name.substr(14));
+	else
+		return false;
+	return true;
+}
+
+BOOL html_computed(html_page *page, int node, const char *property, char *out, size_t room)
+{
+	return guarded(FALSE, [&]() -> BOOL {
+		const auto one = find(page, node);
+		std::string text;
+		if (!one || !room || !computed(one, property, text))
+			return FALSE;
+		lstrcpynA(out, text.c_str(), int(room));
+		return TRUE;
+	});
+}
+
+extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
