@@ -87,3 +87,22 @@ public:
 		call.ret(1);
 		return true;
 	}
+
+private:
+	struct Field {
+		size_t size;
+		uint64_t value;
+		std::vector<uint8_t> bytes;
+	};
+	ApiCall &call;
+	const bool wide;
+	const size_t width;
+	std::vector<Field> fields;
+};
+
+inline std::u16string text_of(ApiCall &call, uint64_t address, bool wide)
+{
+	return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), system_ansi_page());
+}
+
+}
