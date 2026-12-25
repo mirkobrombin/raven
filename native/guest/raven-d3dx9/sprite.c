@@ -228,3 +228,87 @@ static void sort_pieces(piece *pieces, piece *room, UINT count, DWORD flags)
 	for (UINT left = 0, right = half, place = 0; left < half; ++place)
 		pieces[place] = right < count && comes_after(&room[left], &pieces[right], flags) ? pieces[right++] : room[left++];
 }
+
+static HRESULT WINAPI sprite_flush(ID3DXSprite *iface)
+{
+	enum { AT_ONCE = 4096 };
+	sprite *const self = (sprite *)iface;
+	HRESULT result = D3D_OK;
+	if (!self->begun)
+		return D3DERR_INVALIDCALL;
+	if (!self->count)
+		return D3D_OK;
+	if (self->flags & (D3DXSPRITE_SORT_TEXTURE | D3DXSPRITE_SORT_DEPTH_FRONTTOBACK | D3DXSPRITE_SORT_DEPTH_BACKTOFRONT)) {
+		piece *const room = ALLOC(self->count * sizeof *room);
+		if (!room)
+			return E_OUTOFMEMORY;
+		sort_pieces(self->pieces, room, self->count, self->flags);
+		FREE(room);
+	}
+	corner *const corners = ALLOC(MIN(self->count, AT_ONCE) * 6 * sizeof *corners);
+	if (!corners)
+		return E_OUTOFMEMORY;
+	for (UINT first = 0, last; first < self->count; first = last) {
+		static const BYTE order[6] = {0, 1, 2, 2, 3, 0};
+		for (last = first; last < self->count && last - first < AT_ONCE && self->pieces[last].texture == self->pieces[first].texture; ++last)
+			for (int index = 0; index < 6; ++index)
+				corners[(last - first) * 6 + index] = self->pieces[last].corners[order[index]];
+		IDirect3DDevice9_SetTexture(self->device, 0, (IDirect3DBaseTexture9 *)self->pieces[first].texture);
+		const HRESULT drawn = IDirect3DDevice9_DrawPrimitiveUP(self->device, D3DPT_TRIANGLELIST, (last - first) * 2, corners, sizeof *corners);
+		if (FAILED(drawn))
+			result = drawn;
+	}
+	FREE(corners);
+	forget_pieces(self);
+	return result;
+}
+
+static HRESULT WINAPI sprite_end(ID3DXSprite *iface)
+{
+	sprite *const self = (sprite *)iface;
+	const HRESULT result = sprite_flush(iface);
+	if (!self->begun)
+		return result;
+	if (!(self->flags & D3DXSPRITE_DONOTSAVESTATE) && self->before)
+		IDirect3DStateBlock9_Apply(self->before);
+	self->begun = FALSE;
+	return result;
+}
+
+static HRESULT WINAPI sprite_lost(ID3DXSprite *iface)
+{
+	sprite *const self = (sprite *)iface;
+	forget_pieces(self);
+	if (self->before)
+		IDirect3DStateBlock9_Release(self->before);
+	self->before = NULL;
+	self->begun = FALSE;
+	return D3D_OK;
+}
+
+static HRESULT WINAPI sprite_reset(ID3DXSprite *iface)
+{
+	(void)iface;
+	return D3D_OK;
+}
+
+static ID3DXSpriteVtbl sprite_methods = {sprite_query, sprite_add, sprite_release, sprite_get_device, sprite_get_transform, sprite_set_transform,
+	sprite_set_view_right, sprite_set_view, sprite_begin, sprite_draw, sprite_flush, sprite_end, sprite_lost, sprite_reset};
+
+HRESULT WINAPI D3DXCreateSprite(IDirect3DDevice9 *device, ID3DXSprite **out)
+{
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	sprite *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DXSprite_iface.lpVtbl = &sprite_methods;
+	self->references = 1;
+	self->device = device;
+	IDirect3DDevice9_AddRef(device);
+	IDirect3DDevice9_GetDeviceCaps(device, &self->caps);
+	D3DXMatrixIdentity(&self->transform);
+	D3DXMatrixIdentity(&self->view);
+	*out = &self->ID3DXSprite_iface;
+	return D3D_OK;
+}
