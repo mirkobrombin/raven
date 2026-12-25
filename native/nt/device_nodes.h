@@ -95,3 +95,21 @@ inline std::vector<uint8_t> characters(std::u16string_view value, bool wide)
 	std::memcpy(bytes.data(), value.data(), bytes.size());
 	return bytes;
 }
+
+// Gives characters, the ends of texts among them, to a buffer of so many characters.
+inline uint32_t give_text(ApiCall &call, std::u16string_view value, bool wide, uint64_t buffer, uint32_t room)
+{
+	const auto bytes = characters(value, wide);
+	if (!buffer)
+		return invalid_pointer;
+	if (bytes.size() / (wide ? 2 : 1) > room)
+		return buffer_small;
+	call.write(buffer, bytes);
+	return success;
+}
+
+// The settings beside the tree: classes, keys, the profile of the hardware and requests of a change. Resources: sets of them, and ranges.
+void register_device_settings_api(ApiRegistry &registry, NativeRegistry &hive, const Nodes &nodes);
+void register_device_resources_api(ApiRegistry &registry, const Nodes &nodes);
+
+}
