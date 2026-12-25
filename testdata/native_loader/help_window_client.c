@@ -152,3 +152,99 @@ static int check_window(void)
 	CHECK(plain_help(desk, plain, HH_DISPLAY_TOPIC, (DWORD_PTR)"pages/second.htm#end") == window && arrives("::/pages/second.htm#end"));
 	return 0;
 }
+
+static int check_finding(void)
+{
+	const HWND window = help(desk, L">book", HH_GET_WIN_HANDLE, 0);
+	HH_AKLINK link = {sizeof link};
+	HH_FTS_QUERY query = {sizeof query};
+	HWND list, field;
+	WCHAR text[80];
+	link.pszKeywords = (LPCTSTR)L"nothing;START";
+	CHECK(help(desk, book, HH_KEYWORD_LOOKUP, (DWORD_PTR)&link) == window && arrives("::/start.htm"));
+	link.pszKeywords = (LPCTSTR)L"last page";
+	CHECK(help(desk, book, HH_ALINK_LOOKUP, (DWORD_PTR)&link) == window && arrives("::/pages/second.htm"));
+	link.pszKeywords = (LPCTSTR)L"unknown";
+	link.pszUrl = (LPCTSTR)L"start.htm";
+	CHECK(help(desk, book, HH_ALINK_LOOKUP, (DWORD_PTR)&link) == window && arrives("::/start.htm"));
+
+	CHECK(help(desk, book, HH_DISPLAY_INDEX, (DWORD_PTR)L"sec") == window);
+	field = part(window, L"Edit", L"sec");
+	CHECK(field && IsWindowVisible(field));
+	list = GetWindow(field, GW_HWNDNEXT);
+	while (list && (!GetClassNameW(list, text, ARRAYSIZE(text)) || lstrcmpiW(text, L"ListBox")))
+		list = GetWindow(list, GW_HWNDNEXT);
+	CHECK(list && SendMessageW(list, LB_GETCOUNT, 0, 0) == 2 && SendMessageW(list, LB_GETCURSEL, 0, 0) == 1);
+
+	query.pszSearchQuery = (LPCTSTR)L"\"back to\"";
+	CHECK(help(desk, book, HH_DISPLAY_SEARCH, (DWORD_PTR)&query) == window);
+	field = part(window, L"Edit", L"\"back to\"");
+	CHECK(field && IsWindowVisible(field));
+	list = GetWindow(field, GW_HWNDNEXT);
+	while (list && (!GetClassNameW(list, text, ARRAYSIZE(text)) || lstrcmpiW(text, L"ListBox")))
+		list = GetWindow(list, GW_HWNDNEXT);
+	CHECK(list && SendMessageW(list, LB_GETCOUNT, 0, 0) == 1 && SendMessageW(list, LB_GETTEXT, 0, (LPARAM)text) == 6 && !lstrcmpW(text, L"Second"));
+	return 0;
+}
+
+static int check_popup(void)
+{
+	HH_POPUP about = {sizeof about};
+	WCHAR name[MAX_PATH + 40];
+	HWND first, second;
+	RECT one, other;
+	about.pt.x = about.pt.y = 200;
+	about.clrForeground = about.clrBackground = (COLORREF)-1;
+	SetRect(&about.rcMargins, -1, -1, -1, -1);
+	about.pszText = (LPCTSTR)L"A line";
+	first = help(desk, NULL, HH_DISPLAY_TEXT_POPUP, (DWORD_PTR)&about);
+	CHECK(IsWindow(first) && IsWindowVisible(first));
+	GetWindowRect(first, &one);
+	about.idString = 7;
+	lstrcpyW(name, book);
+	lstrcatW(name, L"::/cshelp.txt");
+	second = help(desk, name, HH_DISPLAY_TEXT_POPUP, (DWORD_PTR)&about);
+	CHECK(IsWindow(second));
+	GetWindowRect(second, &other);
+	CHECK(other.right - other.left > one.right - one.left);
+	SendMessageW(second, WM_LBUTTONDOWN, 0, 0);
+	CHECK(!IsWindow(second));
+	about.idString = 8;
+	CHECK(!help(desk, name, HH_DISPLAY_TEXT_POPUP, (DWORD_PTR)&about));
+	if (IsWindow(first))
+		SendMessageW(first, WM_CLOSE, 0, 0);
+	return 0;
+}
+
+static BOOL run(const WCHAR *program, const WCHAR *line, DWORD *left)
+{
+	WCHAR whole[1200];
+	STARTUPINFOW about = {sizeof about};
+	PROCESS_INFORMATION made;
+	BOOL ended;
+	wnsprintfW(whole, ARRAYSIZE(whole), L"\"%s\" %s", program, line);
+	if (!CreateProcessW(program, whole, NULL, NULL, FALSE, 0, NULL, folder, &about, &made))
+		return FALSE;
+	ended = WaitForSingleObject(made.hProcess, 40000) == WAIT_OBJECT_0;
+	if (!ended)
+		TerminateProcess(made.hProcess, 99);
+	GetExitCodeProcess(made.hProcess, left);
+	CloseHandle(made.hThread);
+	CloseHandle(made.hProcess);
+	return ended;
+}
+
+static BOOL file_reads(const WCHAR *name, const char *wanted)
+{
+	WCHAR path[MAX_PATH];
+	char text[400] = "";
+	DWORD got = 0;
+	HANDLE file;
+	PathCombineW(path, folder, name);
+	file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	ReadFile(file, text, sizeof text - 1, &got, NULL);
+	CloseHandle(file);
+	return !StrCmpNA(text, wanted, lstrlenA(wanted));
+}
