@@ -95,3 +95,67 @@ typedef struct {
 	listener *all;
 	ULONG count, room;
 } listeners;
+
+/* Appends an item of the given size to an array that grows, and gives its place. */
+void *grow(void **all, ULONG *count, ULONG *room, SIZE_T size);
+DWORD next_cookie(void);
+HRESULT add_listener(listeners *self, const IID *const *known, UINT known_count, REFIID iid, IUnknown *sink, DWORD *cookie);
+HRESULT drop_listener(listeners *self, DWORD cookie);
+void drop_listeners(listeners *self);
+/* The first listener of that kind after the one of the cookie, with a reference; listeners may come and go meanwhile. */
+void *next_listener(const listeners *self, REFIID iid, DWORD *cookie);
+
+#define FOR_LISTENERS(type, sink, list, iid) \
+	for (DWORD cookie_##sink = 0; cookie_##sink != MAXDWORD; cookie_##sink = MAXDWORD) \
+		for (type *sink; (sink = next_listener(list, iid, &cookie_##sink)); CALL(sink, Release))
+
+/* VariantCopy, which takes what it only reads as something it could change. */
+HRESULT copy_value(VARIANT *to, const VARIANT *from);
+
+/* ---- values with a name, that anyone may watch ---- */
+
+typedef struct compartment compartment;
+
+typedef struct {
+	compartment *first;
+} compartments;
+
+HRESULT compartments_get(compartments *self, IUnknown *owner, REFGUID name, ITfCompartment **out);
+HRESULT compartments_clear(compartments *self, TfClientId client, REFGUID name);
+HRESULT compartments_list(const compartments *self, IEnumGUID **out);
+void compartments_free(compartments *self);
+/* The values of the whole program. */
+HRESULT global_compartments(ITfCompartmentMgr **out);
+
+/* ---- the document ---- */
+
+typedef struct manager manager;
+typedef struct document document;
+typedef struct context context;
+
+HRESULT create_document(manager *own, ITfDocumentMgr **out);
+HRESULT create_context(document *own, TfClientId client, IUnknown *source, ITfContext **out, TfEditCookie *cookie);
+
+/* ---- what the library offers ---- */
+
+HRESULT create_manager(IUnknown *outer, REFIID riid, void **out);
+HRESULT create_categories(IUnknown *outer, REFIID riid, void **out);
+HRESULT create_profiles(IUnknown *outer, REFIID riid, void **out);
+HRESULT create_attributes(IUnknown *outer, REFIID riid, void **out);
+HRESULT create_bar(IUnknown *outer, REFIID riid, void **out);
+HRESULT create_bar_items(IUnknown *outer, REFIID riid, void **out);
+
+/* The manager of this thread, without a reference, or nothing. */
+manager *current_manager(void);
+void manager_start(void);
+/* Who listens to the thread. */
+const listeners *manager_sinks(const manager *self);
+ITfThreadMgrEx *manager_interface(manager *self);
+HRESULT manager_client(manager *self, REFCLSID class, TfClientId *out);
+
+/* The key of a text service in the registry, or one below it. */
+void start_default_service(void);
+void stop_active_service(void);
+LSTATUS open_service(REFCLSID class, const WCHAR *below, BOOL create, HKEY *out);
+BOOL next_guid(HKEY key, DWORD *index, GUID *out);
+void guid_text(REFGUID guid, WCHAR out[39]);
