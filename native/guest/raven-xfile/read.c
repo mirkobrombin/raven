@@ -698,3 +698,71 @@ static x_result resolve(x_object *top, x_object *in)
 	}
 	return result;
 }
+
+/* The blocks after the header of a compressed file, joined. */
+static x_result expand(x_file *file, const BYTE **data, size_t *size)
+{
+	DWORD whole;
+	if (*size < 4)
+		return X_BAD_FILE;
+	memcpy(&whole, *data, 4);
+	/* The size counts the header, which is not compressed. */
+	if (whole < 16 || whole - 16 > *size * 1100ull)
+		return X_BAD_FILE;
+	BYTE *const out = x_alloc(file, whole);
+	const BYTE *at = *data + 4;
+	const BYTE *const end = *data + *size;
+	size_t made = 0;
+	if (!out)
+		return X_NO_MEMORY;
+	while (made < whole - 16) {
+		WORD counts[2];
+		if (end - at < 4)
+			return X_BAD_FILE;
+		memcpy(counts, at, 4);
+		at += 4;
+		if (counts[1] > end - at || counts[0] > whole - 16 - made || !counts[0] || !mszip_inflate(at, counts[1], out, made, made + counts[0]))
+			return X_BAD_FILE;
+		at += counts[1];
+		made += counts[0];
+	}
+	*data = out;
+	*size = made;
+	return X_FINE;
+}
+
+x_result x_read(x_file *file, const void *data, size_t size, BOOL objects)
+{
+	const BYTE *from = data;
+	reader in = {.file = file};
+	if (size < 16 || memcmp(from, "xof ", 4))
+		return X_BAD_FILE_TYPE;
+	if (memcmp(from + 4, "0302", 4) && memcmp(from + 4, "0303", 4))
+		return X_BAD_VERSION;
+	if (memcmp(from + 12, "0032", 4) && memcmp(from + 12, "0064", 4))
+		return X_BAD_FLOAT_SIZE;
+	in.wide = from[13] == '0' && from[14] == '6';
+	const BOOL compressed = !memcmp(from + 8, "tzip", 4) || !memcmp(from + 8, "bzip", 4);
+	in.binary = from[8] == 'b';
+	if (!compressed && memcmp(from + 8, "txt ", 4) && memcmp(from + 8, "bin ", 4))
+		return X_BAD_FILE_TYPE;
+	from += 16;
+	size -= 16;
+	x_result result = compressed ? expand(file, &from, &size) : X_FINE;
+	in.at = from;
+	in.end = from + size;
+	while (result == X_FINE && next_value(&in) != T_END) {
+		if (in.kind == T_NAME && word_is(&in, "template"))
+			result = read_template(&in);
+		else if (in.kind == T_NAME && objects)
+			result = read_object(&in, &file->top);
+		else
+			result = X_PARSE_ERROR;
+	}
+	if (objects) {
+		const x_result found = resolve(&file->top, &file->top);
+		result = result == X_FINE ? found : result;
+		file->failure = result;
+	}
+	return result;
+}
