@@ -90,3 +90,63 @@ static void run(const WCHAR *member_name, const WCHAR *code)
 	note(" vt %d %d", result.vt, result.vt == VT_I2 ? result.iVal : result.vt == VT_I4 ? (int)result.lVal : 0);
 	note(" events %d error %d\n", calls, (int)error_number());
 }
+
+int raven_entry(void)
+{
+	CLSID class;
+	IConnectionPointContainer *container = NULL;
+	IConnectionPoint *point = NULL;
+	IEnumConnectionPoints *each = NULL;
+	IConnectionPoint *points[2] = {0};
+	IID iid;
+	ULONG got = 0;
+	DWORD cookie = 0;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	HRESULT status = CLSIDFromProgID(L"MSScriptControl.ScriptControl", &class);
+	if (SUCCEEDED(status))
+		status = CoCreateInstance(&class, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&control);
+	note("control %x\n", status);
+	if (!control) {
+		measured_end();
+		return 0;
+	}
+	note("container %x", IDispatch_QueryInterface(control, &IID_IConnectionPointContainer, (void **)&container));
+	note(" all %x", IConnectionPointContainer_EnumConnectionPoints(container, &each));
+	IEnumConnectionPoints_Next(each, 1, points, &got);
+	note(" %d", (int)got);
+	note(" point %x", IConnectionPointContainer_FindConnectionPoint(container, &events, &point));
+	note(" same %d", point && points[0] == point);
+	note(" of %x", IConnectionPoint_GetConnectionInterface(point, &iid));
+	note(" %d", IsEqualIID(&iid, &events));
+	note(" advise %x", IConnectionPoint_Advise(point, (IUnknown *)&sink, &cookie));
+	note(" %d\n", cookie != 0);
+	set(L"AllowUI", VT_BOOL, FALSE);
+	set(L"Timeout", VT_I4, 300);
+	language(L"VBScript");
+	run(L"Eval", L"1 / 0");
+	run(L"ExecuteStatement", L"Do\nLoop");
+	run(L"Eval", L"6 * 7");
+	run(L"AddCode", L"Sub forever\nOn Error Resume Next\nDo\nx = 1 / 0\nLoop\nEnd Sub");
+	run(L"Run", L"forever");
+	run(L"Eval", L"6 * 7");
+	language(L"JScript");
+	run(L"ExecuteStatement", L"try { while (true) ; } catch (e) { } finally { }");
+	run(L"Eval", L"6 * 7");
+	run(L"AddCode", L"function forever() { for (;;) { try { nobody(); } catch (e) { } } }");
+	run(L"Run", L"forever");
+	run(L"Eval", L"6 * 7");
+	/* No time at all, and all the time. */
+	set(L"Timeout", VT_I4, -1);
+	run(L"Eval", L"6 * 7");
+	calls = 0;
+	note("unadvise %x", IConnectionPoint_Unadvise(point, cookie));
+	note(" again %x\n", IConnectionPoint_Unadvise(point, cookie));
+	run(L"Eval", L"1 / nobody");
+	CoUninitialize();
+	measured_end();
+	return 0;
+}
