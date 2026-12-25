@@ -474,3 +474,96 @@ static BOOL halves(UINT to, UINT from)
 {
 	return to == MAX(from / 2, 1);
 }
+
+static BOOL make_side(side *out, UINT to, UINT from, UINT filter, BOOL half)
+{
+	const float scale = half ? (from > 1 ? 2 : 1) : (float)from / to;
+	const BOOL same = to == from && (filter == D3DX_FILTER_POINT || filter == D3DX_FILTER_LINEAR || half);
+	const BOOL area = !half && (filter == D3DX_FILTER_TRIANGLE || filter == D3DX_FILTER_BOX);
+	const float reach = half ? scale / 2 : area ? scale / 2 + 1 : 1;
+	out->most = same ? 1 : (UINT)ceil(2 * reach) + 1;
+	out->shares = ALLOC(to * sizeof *out->shares);
+	out->weights = ALLOC((size_t)to * out->most * sizeof *out->weights);
+	if (!out->shares || !out->weights)
+		return FALSE;
+	for (UINT place = 0; place < to; ++place) {
+		share *const own = &out->shares[place];
+		const float middle = (place + 0.5f) * scale;
+		own->weights = out->weights + (size_t)place * out->most;
+		if (same) {
+			own->first = (int)place;
+			own->count = 1;
+			own->weights[0] = 1;
+			continue;
+		}
+		own->first = (int)floor(middle - reach + (half ? 0 : 0.5));
+		float whole = 0;
+		for (UINT index = 0; index < out->most; ++index) {
+			const float low = (float)own->first + index, away = low + 0.5f - middle;
+			float weight;
+			if (half)
+				weight = low + 1 <= middle + reach;
+			else if (area)
+				weight = pixel_before(away + scale / 2) - pixel_before(away - scale / 2);
+			else
+				weight = 1 - (away < 0 ? -away : away) / reach;
+			own->weights[index] = MAX(weight, 0.0f);
+			whole += own->weights[index];
+			if (own->weights[index] > 0)
+				own->count = index + 1;
+		}
+		for (UINT index = 0; index < own->count; ++index)
+			own->weights[index] /= whole;
+	}
+	return TRUE;
+}
+
+static void free_side(side *part)
+{
+	FREE(part->shares);
+	FREE(part->weights);
+}
+
+/* Beyond an edge the image comes again, or its mirror. */
+static UINT inside(int place, UINT size, BOOL mirror)
+{
+	const int whole = mirror ? 2 * (int)size : (int)size;
+	int at = place % whole;
+	if (at < 0)
+		at += whole;
+	return at < (int)size ? (UINT)at : (UINT)(whole - 1 - at);
+}
+
+/* The curve of screens. The libraries of Direct3D 10 and 11 take squares and roots where colors come back to it, and a power of 2.2 on the way out
+ * or in alone. */
+static float to_linear(float value, BOOL back)
+{
+#ifdef DIRECT3D
+	return back ? value * value : (float)pow(value, 2.2);
+#else
+	(void)back;
+	return value <= 0.04045f ? value / 12.92f : (float)pow((value + 0.055) / 1.055, 2.4);
+#endif
+}
+
+static float from_linear(float value, BOOL back)
+{
+#ifdef DIRECT3D
+	return back ? (float)sqrt(value) : (float)pow(value, 1 / 2.2);
+#else
+	(void)back;
+	return value <= 0.0031308f ? value * 12.92f : (float)(1.055 * pow(value, 1 / 2.4) - 0.055);
+#endif
+}
+
+static D3DCOLOR color_of(const D3DXVECTOR4 *color)
+{
+	return (D3DCOLOR)(channel_to(color->w, 8, 24, FALSE, 0) | channel_to(color->x, 8, 16, FALSE, 0) | channel_to(color->y, 8, 8, FALSE, 0) |
+		channel_to(color->z, 8, 0, FALSE, 0));
+}
+
+typedef struct {
+	const picture *from;
+	DWORD filter;
+	D3DCOLOR key;
+} row_source;
