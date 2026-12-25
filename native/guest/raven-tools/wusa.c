@@ -96,3 +96,10 @@ int raven_tool_entry(void)
 	}
 	clear_folder(folder);
 	if (!found)
+		result = 0x80240017;
+	if (!quiet)
+		MessageBoxW(NULL, result && result != ERROR_SUCCESS_REBOOT_REQUIRED ? L"The update is not applicable to your computer." : L"Installation complete.",
+			L"Windows Update Standalone Installer", result && result != ERROR_SUCCESS_REBOOT_REQUIRED ? MB_ICONEXCLAMATION : MB_ICONINFORMATION);
+	ExitProcess(result);
+	return 0;
+}
