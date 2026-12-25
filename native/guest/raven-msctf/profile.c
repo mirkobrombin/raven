@@ -183,3 +183,81 @@ static HRESULT WINAPI profiles_enabled(ITfInputProcessorProfiles *iface, REFCLSI
 	*out = enabled(class, language, profile);
 	return S_OK;
 }
+
+static HRESULT WINAPI profiles_enable_default(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile, BOOL enable)
+{
+	const DWORD value = enable != 0;
+	HKEY key;
+	if (!class || !profile)
+		return E_INVALIDARG;
+	if (open_profile(class, language, profile, TRUE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	const LSTATUS status = RegSetValueExW(key, L"Enable", 0, REG_DWORD, (const BYTE *)&value, sizeof value);
+	RegCloseKey(key);
+	return status == ERROR_SUCCESS ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI profiles_substitute(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile, HKL layout)
+{
+	WCHAR text[16];
+	HKEY key;
+	if (!class || !profile)
+		return E_INVALIDARG;
+	if (open_profile(class, language, profile, TRUE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	const int length = wsprintfW(text, L"0x%08x", (DWORD)(ULONG_PTR)layout);
+	set_text(key, L"SubstituteLayout", text, length);
+	RegCloseKey(key);
+	return S_OK;
+}
+
+static HRESULT WINAPI profiles_description(ITfInputProcessorProfiles *iface, REFCLSID class, LANGID language, REFGUID profile, BSTR *out)
+{
+	WCHAR text[256];
+	DWORD size = sizeof text;
+	HKEY key;
+	if (!class || !profile || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (open_profile(class, language, profile, FALSE, &key) != ERROR_SUCCESS)
+		return E_FAIL;
+	const LSTATUS status = RegGetValueW(key, NULL, L"Description", RRF_RT_REG_SZ, NULL, text, &size);
+	RegCloseKey(key);
+	if (status == ERROR_SUCCESS)
+		*out = SysAllocString(text);
+	return *out ? S_OK : E_FAIL;
+}
+
+/* ---- which one is in use ---- */
+
+/* The profile in use for each language; an identifier of zeros is the keyboard itself. */
+typedef struct {
+	LANGID language;
+	CLSID class;
+	GUID profile;
+	ITfTextInputProcessor *service;
+} active_profile;
+
+static DWORD slot = TLS_OUT_OF_INDEXES;
+
+/* What this thread has in use. */
+static active_profile *active(void)
+{
+	static LONG made;
+	if (slot == TLS_OUT_OF_INDEXES && !InterlockedExchange(&made, TRUE))
+		slot = TlsAlloc();
+	active_profile *one = TlsGetValue(slot);
+	if (!one && (one = ALLOC(sizeof *one)))
+		TlsSetValue(slot, one);
+	return one;
+}
+
+static void stop_service(active_profile *one)
+{
+	if (!one->service)
+		return;
+	ITfTextInputProcessor *const service = one->service;
+	one->service = NULL;
+	CALL(service, Deactivate);
+	CALL(service, Release);
+}
