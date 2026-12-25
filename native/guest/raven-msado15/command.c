@@ -664,3 +664,100 @@ HRESULT command_run(object *base, LONG options, LONG most, BOOL no_rows, LONG *a
 {
 	return run((command *)base, NULL, options, most, no_rows, affected, rows, from);
 }
+
+static HRESULT WINAPI command_Execute(_ADOCommand *face, VARIANT *affected, VARIANT *parameters, long options, _ADORecordset **out)
+{
+	command *const self = (command *)face;
+	SAFEARRAY *given = NULL, *own = NULL;
+	recordset *made = NULL;
+	execution *from = NULL;
+	IUnknown *rows = NULL;
+	HRESULT status = S_OK;
+	LONG count = -1;
+	if (out)
+		*out = NULL;
+	if (parameters && !is_missing(parameters)) {
+		const VARIANT *values = parameters;
+		while (V_VT(values) == (VT_BYREF | VT_VARIANT))
+			values = V_VARIANTREF(values);
+		if (V_VT(values) & VT_ARRAY) {
+			given = V_VT(values) & VT_BYREF ? *V_ARRAYREF(values) : V_ARRAY(values);
+		} else if ((given = own = SafeArrayCreateVector(VT_VARIANT, 0, 1))) {
+			/* One value that is no list is the only one of the list. */
+			status = VariantCopyInd(own->pvData, (VARIANT *)values);
+		}
+	}
+	if (SUCCEEDED(status) && self->active) {
+		BSTR text = text_of(self->text);
+		if (!will_execute(self->active, &text, &options, &self->base))
+			status = fail(adErrOperationCancelled);
+		else if (text && self->text && lstrcmpW(text, self->text))
+			status = command_put_CommandText(face, text);
+		SysFreeString(text);
+	}
+	if (SUCCEEDED(status))
+		status = run(self, given, options, 0, !out || (options != -1 && options & adExecuteNoRecords), &count, &rows, &from);
+	if (own)
+		SafeArrayDestroy(own);
+	if (SUCCEEDED(status) && affected) {
+		VariantClear(affected);
+		V_VT(affected) = VT_I4;
+		V_I4(affected) = count;
+	}
+	if (SUCCEEDED(status) && out && SUCCEEDED(status = recordset_new(self->active, &made))) {
+		object_add(made->command = &self->base);
+		made->lock = adLockReadOnly;
+		if (SUCCEEDED(status = recordset_take(made, rows, from))) {
+			*out = (_ADORecordset *)made;
+		} else {
+			object_drop(made);
+			made = NULL;
+		}
+	}
+	if (rows)
+		IUnknown_Release(rows);
+	execution_drop(from);
+	connection_event(self->active, 5, count, status, &self->base, made);
+	return status;
+}
+
+static HRESULT WINAPI command_CreateParameter(_ADOCommand *face, BSTR name, DataTypeEnum type, ParameterDirectionEnum direction, ADO_LONGPTR size, VARIANT value,
+	_ADOParameter **out)
+{
+	parameter *made;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(made = parameter_new(name, type, direction, size)))
+		return E_OUTOFMEMORY;
+	if (!is_missing(&value) && FAILED(status = parameter_put_Value((_ADOParameter *)made, value))) {
+		object_drop(made);
+		return status;
+	}
+	*out = (_ADOParameter *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI command_get_Parameters(_ADOCommand *face, ADOParameters **out) { return give_object(&((command *)face)->parameters, (void **)out); }
+
+static HRESULT WINAPI command_put_CommandType(_ADOCommand *face, CommandTypeEnum type)
+{
+	command *const self = (command *)face;
+	forget_ready(self);
+	self->asked = FALSE;
+	self->type = type;
+	return S_OK;
+}
+
+static HRESULT WINAPI command_get_CommandType(_ADOCommand *face, CommandTypeEnum *out) { return give_number(((command *)face)->type, (LONG *)out); }
+
+static HRESULT WINAPI command_get_Name(_ADOCommand *face, BSTR *out) { return give_text(((command *)face)->name, out); }
+
+static HRESULT WINAPI command_put_Name(_ADOCommand *face, BSTR name) { return set_text(&((command *)face)->name, name); }
+
+static HRESULT WINAPI command_get_State(_ADOCommand *face, LONG *out) { return give_number(adStateClosed, out); }
+
+static HRESULT WINAPI command_Cancel(_ADOCommand *face) { return S_OK; }
+
+static HRESULT WINAPI command_putref_CommandStream(_ADOCommand *face, IUnknown *stream) { return fail(adErrFeatureNotAvailable); }
