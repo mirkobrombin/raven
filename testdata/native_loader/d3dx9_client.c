@@ -324,3 +324,55 @@ static DWORD target_pixel(IDirect3DSurface9 *target, UINT x, UINT y)
 	CALL(copy, Release);
 	return out;
 }
+
+static void drawing(void)
+{
+	IDirect3DTexture9 *texture, *picture;
+	IDirect3DSurface9 *target;
+	ID3DXRenderToSurface *render;
+	ID3DXSprite *sprite;
+	ID3DXFont *font;
+	ID3DXLine *line;
+	D3DXFONT_DESCA desc;
+	D3DXMATRIX matrix;
+	RECT rect = {0, 0, 64, 64};
+	NEED(D3DXCreateTexture(device, 64, 64, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &texture) == D3D_OK);
+	NEED(D3DXCreateTextureFromFileInMemoryEx(device, bitmap, sizeof bitmap, 0, 0, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DX_FILTER_NONE, D3DX_FILTER_NONE, 0, NULL, NULL,
+		&picture) == D3D_OK);
+	CALL(texture, GetSurfaceLevel, 0, &target);
+	NEED(D3DXCreateRenderToSurface(device, 64, 64, D3DFMT_A8R8G8B8, FALSE, D3DFMT_UNKNOWN, &render) == D3D_OK);
+	NEED(D3DXCreateSprite(device, &sprite) == D3D_OK);
+	NEED(D3DXCreateLine(device, &line) == D3D_OK);
+	NEED(D3DXCreateFontA(device, 20, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, "Arial", &font) == D3D_OK);
+	CHECK(CALL(font, GetDescA, &desc) == D3D_OK && desc.Height == 20 && desc.Weight == FW_BOLD);
+	CHECK(CALL(render, BeginScene, target, NULL) == D3D_OK);
+	IDirect3DDevice9_Clear(device, 0, NULL, D3DCLEAR_TARGET, 0xff000000, 1, 0);
+	CHECK(CALL(sprite, Draw, picture, NULL, NULL, NULL, 0xffffffff) == D3DERR_INVALIDCALL);
+	CHECK(CALL(sprite, Begin, D3DXSPRITE_ALPHABLEND) == D3D_OK && CALL(sprite, Begin, 0) == D3DERR_INVALIDCALL);
+	CHECK(CALL(sprite, Draw, picture, NULL, NULL, &(D3DXVECTOR3){10, 10, 0}, 0xffffffff) == D3D_OK);
+	D3DXMatrixScaling(&matrix, 4, 4, 1);
+	CHECK(CALL(sprite, SetTransform, &matrix) == D3D_OK);
+	CHECK(CALL(sprite, Draw, picture, &(RECT){0, 0, 1, 1}, &(D3DXVECTOR3){0.5f, 0.5f, 0}, &(D3DXVECTOR3){5, 5, 0}, 0xff808080) == D3D_OK);
+	CHECK(CALL(sprite, End) == D3D_OK);
+	CHECK(CALL(line, SetWidth, 3) == D3D_OK && CALL(line, Begin) == D3D_OK);
+	CHECK(CALL(line, Draw, (D3DXVECTOR2[]){{40, 50}, {60, 50}}, 2, 0xff00ffff) == D3D_OK && CALL(line, End) == D3D_OK);
+	const INT height = CALL(font, DrawTextA, NULL, "MM", -1, &rect, DT_CALCRECT, 0xffffffff);
+	CHECK(height > 10 && height < 30 && rect.right > 10 && rect.right < 60 && rect.bottom == height);
+	OffsetRect(&rect, 30, 0);
+	CHECK(CALL(font, DrawTextA, NULL, "MM", -1, &rect, DT_NOCLIP, 0xff00ff00) == height);
+	CHECK(CALL(render, EndScene, D3DX_FILTER_NONE) == D3D_OK);
+	CHECK(target_pixel(target, 10, 10) == 0xffff0000 && target_pixel(target, 11, 10) == 0xff00ff00 && target_pixel(target, 10, 11) == 0xff0000ff);
+	CHECK(target_pixel(target, 12, 12) == 0xff000000 && close_color(target_pixel(target, 19, 19), 0xff800000, 1));
+	CHECK(target_pixel(target, 23, 23) == 0xff000000 && target_pixel(target, 17, 17) == 0xff000000);
+	CHECK(target_pixel(target, 50, 50) == 0xff00ffff && target_pixel(target, 50, 53) == 0xff000000 && target_pixel(target, 38, 50) == 0xff000000);
+	UINT green = 0;
+	for (UINT x = 30; x < 60; ++x)
+		green += target_pixel(target, x, height / 2) == 0xff00ff00;
+	CHECK(green >= 4 && green < 25);
+	CHECK(!CALL(font, Release) && !CALL(line, Release) && !CALL(sprite, Release) && !CALL(render, Release));
+	CALL(target, Release);
+	CALL(picture, Release);
+	CALL(texture, Release);
+}
+
+/* ---- meshes ---- */
