@@ -184,3 +184,60 @@ static DWORD turn(const char *what, const WAVEFORMATEX *from, const WAVEFORMATEX
 	note(" close %d\n", acmStreamClose(stream, 0));
 	return header.cbDstLengthUsed;
 }
+
+/* PCM to a format and back again, with all the standard formats a codec has. */
+static int tag_wanted;
+static BOOL CALLBACK there_and_back(HACMDRIVERID id, LPACMFORMATDETAILSW about, DWORD_PTR instance, DWORD support)
+{
+	(void)id, (void)instance, (void)support;
+	format plain;
+	if ((int)about->pwfx->wFormatTag != tag_wanted)
+		return TRUE;
+	for (int bits = 16; bits >= 8; bits -= 8) {
+		pcm(&plain, about->pwfx->nChannels, about->pwfx->nSamplesPerSec, bits);
+		make_sound(&plain.plain, 6000);
+		note("%S %d bits\n", about->szFormat, bits);
+		const DWORD size = turn(" there", &plain.plain, about->pwfx, sound, 6000 * plain.plain.nBlockAlign, packed, sizeof packed, ACM_STREAMOPENF_NONREALTIME);
+		turn(" back", about->pwfx, &plain.plain, packed, size, back, sizeof back, 0);
+	}
+	return TRUE;
+}
+
+static void sounds(void)
+{
+	static const int tags[] = {WAVE_FORMAT_ADPCM, WAVE_FORMAT_IMA_ADPCM, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW, WAVE_FORMAT_GSM610};
+	for (int index = 0; index < (int)ARRAYSIZE(tags); ++index) {
+		static format room;
+		ACMFORMATDETAILSW about = {sizeof about};
+		memset(&room, 0, sizeof room);
+		room.plain.wFormatTag = (WORD)tags[index];
+		about.pwfx = &room.plain, about.cbwfx = sizeof room, about.dwFormatTag = tags[index];
+		tag_wanted = tags[index];
+		note("tag %x %d\n", tags[index], acmFormatEnumW(NULL, &about, there_and_back, 0, ACM_FORMATENUMF_WFORMATTAG));
+	}
+	/* Between kinds of PCM. */
+	static const struct { short channels, bits; int rate; } kinds[] = {{1, 8, 11025}, {1, 16, 11025}, {2, 16, 22050}, {2, 8, 44100}, {1, 16, 44100}, {2, 16, 48000}, {1, 16, 8000}};
+	for (int from = 0; from < (int)ARRAYSIZE(kinds); ++from)
+		for (int to = 0; to < (int)ARRAYSIZE(kinds); ++to) {
+			format one, other;
+			char what[80];
+			pcm(&one, kinds[from].channels, kinds[from].rate, kinds[from].bits);
+			pcm(&other, kinds[to].channels, kinds[to].rate, kinds[to].bits);
+			make_sound(&one.plain, 5000);
+			wsprintfA(what, "%d/%d/%d to %d/%d/%d", kinds[from].channels, kinds[from].bits, kinds[from].rate, kinds[to].channels, kinds[to].bits, kinds[to].rate);
+			turn(what, &one.plain, &other.plain, sound, 5000 * one.plain.nBlockAlign, back, sizeof back, ACM_STREAMOPENF_NONREALTIME);
+		}
+}
+
+/* ---- suggestions and descriptions ---- */
+
+static void suggest(const WAVEFORMATEX *from, WAVEFORMATEX *to, DWORD how)
+{
+	note("suggest %x for ", how);
+	note_format(from);
+	const MMRESULT result = acmFormatSuggest(NULL, (WAVEFORMATEX *)from, to, sizeof(format), how);
+	note(": %d ", result);
+	if (!result)
+		note_format(to);
+	note("\n");
+}
