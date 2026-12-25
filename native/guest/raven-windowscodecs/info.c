@@ -330,7 +330,8 @@ static BOOL format_has_alpha(const GUID *format)
 {
 	static const GUID *const alpha[] = {&GUID_WICPixelFormat8bppAlpha, &GUID_WICPixelFormat16bppBGRA5551, &GUID_WICPixelFormat32bppBGRA, &GUID_WICPixelFormat32bppRGBA,
 		&GUID_WICPixelFormat32bppPBGRA, &GUID_WICPixelFormat32bppPRGBA, &GUID_WICPixelFormat64bppRGBA, &GUID_WICPixelFormat64bppBGRA, &GUID_WICPixelFormat64bppPRGBA,
-		&GUID_WICPixelFormat64bppPBGRA, &GUID_WICPixelFormat128bppRGBAFloat, &GUID_WICPixelFormat128bppPRGBAFloat};
+		&GUID_WICPixelFormat64bppPBGRA, &GUID_WICPixelFormat64bppRGBAHalf, &GUID_WICPixelFormat64bppPRGBAHalf, &GUID_WICPixelFormat64bppBGRAFixedPoint,
+		&GUID_WICPixelFormat128bppRGBAFloat, &GUID_WICPixelFormat128bppPRGBAFloat};
 	UINT index;
 	for (index = 0; index < ARRAYSIZE(alpha); index++)
 		if (IsEqualGUID(format, alpha[index]))
@@ -401,7 +402,11 @@ static HRESULT WINAPI format_GetNumericRepresentation(info *self, WICPixelFormat
 	if (IsEqualGUID(&self->format, &GUID_WICPixelFormat1bppIndexed) || IsEqualGUID(&self->format, &GUID_WICPixelFormat2bppIndexed)
 		|| IsEqualGUID(&self->format, &GUID_WICPixelFormat4bppIndexed) || IsEqualGUID(&self->format, &GUID_WICPixelFormat8bppIndexed))
 		*out = WICPixelFormatNumericRepresentationIndexed;
-	else if (wic_format_bits(&self->format) >= 96 || IsEqualGUID(&self->format, &GUID_WICPixelFormat32bppGrayFloat))
+	else if (IsEqualGUID(&self->format, &GUID_WICPixelFormat64bppBGRAFixedPoint))
+		*out = WICPixelFormatNumericRepresentationFixed;
+	else if (wic_format_bits(&self->format) >= 96 || IsEqualGUID(&self->format, &GUID_WICPixelFormat32bppGrayFloat)
+		|| IsEqualGUID(&self->format, &GUID_WICPixelFormat16bppGrayHalf) || IsEqualGUID(&self->format, &GUID_WICPixelFormat48bppRGBHalf)
+		|| IsEqualGUID(&self->format, &GUID_WICPixelFormat64bppRGBAHalf) || IsEqualGUID(&self->format, &GUID_WICPixelFormat64bppPRGBAHalf))
 		*out = WICPixelFormatNumericRepresentationFloat;
 	else
 		*out = WICPixelFormatNumericRepresentationUnsignedInteger;

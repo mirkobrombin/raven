@@ -502,6 +502,51 @@ static void read_rgb48half(const BYTE *f, UINT w, const WICColor *c, BYTE *t)
 	}
 }
 
+static void read_halves(const BYTE *f, UINT w, BYTE *t, BOOL premultiplied)
+{
+	const USHORT *from = (const USHORT *)f;
+	UINT x, index;
+	for (x = 0; x < w; x++, from += 4) {
+		float whole[4];
+		for (index = 0; index < 4; index++)
+			whole[index] = half_value(from[index]);
+		read_floats((const BYTE *)whole, 1, t + x * 4, 4, premultiplied);
+	}
+}
+
+static void read_rgba64half(const BYTE *f, UINT w, const WICColor *c, BYTE *t) { read_halves(f, w, t, FALSE); }
+static void read_prgba64half(const BYTE *f, UINT w, const WICColor *c, BYTE *t) { read_halves(f, w, t, TRUE); }
+
+/* Signed numbers with 13 bits after the point. */
+#define FIXED_ONE 8192.0f
+
+static SHORT fixed_value(float value)
+{
+	value *= FIXED_ONE;
+	return value >= 32767 ? 32767 : value <= -32768 ? -32768 : (SHORT)(value + (value < 0 ? -0.5f : 0.5f));
+}
+
+static void read_bgra64fixed(const BYTE *f, UINT w, const WICColor *c, BYTE *t)
+{
+	const SHORT *from = (const SHORT *)f;
+	UINT x;
+	for (x = 0; x < w; x++, from += 4) {
+		const float whole[4] = {from[2] / FIXED_ONE, from[1] / FIXED_ONE, from[0] / FIXED_ONE, from[3] / FIXED_ONE};
+		read_floats((const BYTE *)whole, 1, t + x * 4, 4, FALSE);
+	}
+}
+
+static void write_bgra64fixed(const BYTE *f, UINT w, BYTE *t)
+{
+	SHORT *to = (SHORT *)t;
+	UINT x, index;
+	for (x = 0; x < w; x++, to += 4) {
+		for (index = 0; index < 3; index++)
+			to[index] = fixed_value(to_linear(f[x * 4 + index]));
+		to[3] = fixed_value(f[x * 4 + 3] / 255.0f);
+	}
+}
+
 static void read_prgba64(const BYTE *f, UINT w, const WICColor *c, BYTE *t)
 {
 	const USHORT *from = (const USHORT *)f;
@@ -707,6 +752,18 @@ static BOOL read_float_row(const GUID *format, const BYTE *f, UINT w, float *t)
 			t[2] = half_value(words[x * 3 + 2]);
 			t[3] = 1;
 		}
+		else if (IsEqualGUID(format, &GUID_WICPixelFormat64bppRGBAHalf)) {
+			UINT index;
+			for (index = 0; index < 4; index++)
+				t[index] = half_value(words[x * 4 + index]);
+		}
+		else if (IsEqualGUID(format, &GUID_WICPixelFormat64bppBGRAFixedPoint)) {
+			const SHORT *fixed = (const SHORT *)f + x * 4;
+			t[0] = fixed[2] / FIXED_ONE;
+			t[1] = fixed[1] / FIXED_ONE;
+			t[2] = fixed[0] / FIXED_ONE;
+			t[3] = fixed[3] / FIXED_ONE;
+		}
 		else if (IsEqualGUID(format, &GUID_WICPixelFormat16bppGrayHalf)) {
 			t[0] = t[1] = t[2] = half_value(words[x]);
 			t[3] = 1;
@@ -722,6 +779,16 @@ static BOOL write_float_row(const GUID *format, const float *f, UINT w, BYTE *t)
 	const BOOL premultiplied = IsEqualGUID(format, &GUID_WICPixelFormat128bppPRGBAFloat);
 	float *to = (float *)t;
 	UINT x;
+	if (IsEqualGUID(format, &GUID_WICPixelFormat64bppBGRAFixedPoint)) {
+		SHORT *fixed = (SHORT *)t;
+		for (x = 0; x < w; x++, f += 4, fixed += 4) {
+			fixed[0] = fixed_value(f[2]);
+			fixed[1] = fixed_value(f[1]);
+			fixed[2] = fixed_value(f[0]);
+			fixed[3] = fixed_value(f[3]);
+		}
+		return TRUE;
+	}
 	if (!premultiplied && !IsEqualGUID(format, &GUID_WICPixelFormat128bppRGBFloat) && !IsEqualGUID(format, &GUID_WICPixelFormat128bppRGBAFloat))
 		return FALSE;
 	for (x = 0; x < w; x++, f += 4, to += 4) {
@@ -775,6 +842,9 @@ static const struct
 	{&GUID_WICPixelFormat64bppPRGBA, read_prgba64, write_prgba64},
 	{&GUID_WICPixelFormat32bppGrayFloat, read_gray_float, write_gray_float},
 	{&GUID_WICPixelFormat48bppRGBHalf, read_rgb48half, NULL},
+	{&GUID_WICPixelFormat64bppRGBAHalf, read_rgba64half, NULL},
+	{&GUID_WICPixelFormat64bppPRGBAHalf, read_prgba64half, NULL},
+	{&GUID_WICPixelFormat64bppBGRAFixedPoint, read_bgra64fixed, write_bgra64fixed},
 	{&GUID_WICPixelFormat96bppRGBFloat, read_rgb96f, NULL},
 	{&GUID_WICPixelFormat128bppRGBFloat, read_rgb128f, write_rgb128f},
 	{&GUID_WICPixelFormat128bppRGBAFloat, read_rgba128f, write_rgba128f},
