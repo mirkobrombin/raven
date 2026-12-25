@@ -95,3 +95,101 @@ static HRESULT create_effect(const source_text *from, IDirect3DDevice9 *device, 
 	FREE(list);
 	return result;
 }
+
+HRESULT WINAPI D3DXCreateEffectEx(IDirect3DDevice9 *device, const void *data, UINT size, const D3DXMACRO *defines, ID3DXInclude *include, const char *skip,
+	DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	const source_text from = {data, size, NULL, NULL, NULL, NULL};
+	return data ? create_effect(&from, device, defines, include, skip, flags, pool, out, errors) : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXCreateEffect(IDirect3DDevice9 *device, const void *data, UINT size, const D3DXMACRO *defines, ID3DXInclude *include, DWORD flags,
+	ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return D3DXCreateEffectEx(device, data, size, defines, include, NULL, flags, pool, out, errors);
+}
+
+static HRESULT create_from(const WCHAR *path, HMODULE module, const void *resource, BOOL wide, IDirect3DDevice9 *device, const D3DXMACRO *defines,
+	ID3DXInclude *include, const char *skip, DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	source_text from;
+	if (!device)
+		return D3DERR_INVALIDCALL;
+	HRESULT result = open_source(path, module, resource, wide, &from);
+	if (FAILED(result))
+		return result;
+	result = create_effect(&from, device, defines, include, skip, flags, pool, out, errors);
+	close_source(&from);
+	return result;
+}
+
+HRESULT WINAPI D3DXCreateEffectFromFileExW(IDirect3DDevice9 *device, const WCHAR *path, const D3DXMACRO *defines, ID3DXInclude *include, const char *skip,
+	DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return path ? create_from(path, NULL, NULL, TRUE, device, defines, include, skip, flags, pool, out, errors) : D3DERR_INVALIDCALL;
+}
+
+HRESULT WINAPI D3DXCreateEffectFromFileExA(IDirect3DDevice9 *device, const char *path, const D3DXMACRO *defines, ID3DXInclude *include, const char *skip,
+	DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	WCHAR *const wide = path ? wide_text(path) : NULL;
+	const HRESULT result = D3DXCreateEffectFromFileExW(device, wide, defines, include, skip, flags, pool, out, errors);
+	FREE(wide);
+	return result;
+}
+
+HRESULT WINAPI D3DXCreateEffectFromFileW(IDirect3DDevice9 *device, const WCHAR *path, const D3DXMACRO *defines, ID3DXInclude *include, DWORD flags,
+	ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return D3DXCreateEffectFromFileExW(device, path, defines, include, NULL, flags, pool, out, errors);
+}
+
+HRESULT WINAPI D3DXCreateEffectFromFileA(IDirect3DDevice9 *device, const char *path, const D3DXMACRO *defines, ID3DXInclude *include, DWORD flags,
+	ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return D3DXCreateEffectFromFileExA(device, path, defines, include, NULL, flags, pool, out, errors);
+}
+
+HRESULT WINAPI D3DXCreateEffectFromResourceExW(IDirect3DDevice9 *device, HMODULE module, const WCHAR *resource, const D3DXMACRO *defines, ID3DXInclude *include,
+	const char *skip, DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return create_from(NULL, module, resource, TRUE, device, defines, include, skip, flags, pool, out, errors);
+}
+
+HRESULT WINAPI D3DXCreateEffectFromResourceExA(IDirect3DDevice9 *device, HMODULE module, const char *resource, const D3DXMACRO *defines, ID3DXInclude *include,
+	const char *skip, DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return create_from(NULL, module, resource, FALSE, device, defines, include, skip, flags, pool, out, errors);
+}
+
+HRESULT WINAPI D3DXCreateEffectFromResourceW(IDirect3DDevice9 *device, HMODULE module, const WCHAR *resource, const D3DXMACRO *defines, ID3DXInclude *include,
+	DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return create_from(NULL, module, resource, TRUE, device, defines, include, NULL, flags, pool, out, errors);
+}
+
+HRESULT WINAPI D3DXCreateEffectFromResourceA(IDirect3DDevice9 *device, HMODULE module, const char *resource, const D3DXMACRO *defines, ID3DXInclude *include,
+	DWORD flags, ID3DXEffectPool *pool, ID3DXEffect **out, ID3DXBuffer **errors)
+{
+	return create_from(NULL, module, resource, FALSE, device, defines, include, NULL, flags, pool, out, errors);
+}
+
+HRESULT WINAPI D3DXDisassembleEffect(ID3DXEffect *iface, BOOL colored, ID3DXBuffer **out)
+{
+	const effect *const self = (effect *)iface;
+	(void)colored;
+	return self && out ? disassemble(self->file, self->file_size, out) : D3DERR_INVALIDCALL;
+}
+
+/* ---- effect compilers ---- */
+
+#define SELF(iface) ((effect *)(iface))
+
+static HRESULT WINAPI compiler_set_literal(ID3DXEffectCompiler *iface, D3DXHANDLE handle, BOOL literal)
+{
+	parameter *const own = find_parameter(SELF(iface), handle);
+	if (!own)
+		return D3DERR_INVALIDCALL;
+	own->flags = literal ? own->flags | D3DX_PARAMETER_LITERAL : own->flags & ~D3DX_PARAMETER_LITERAL;
+	return D3D_OK;
+}
