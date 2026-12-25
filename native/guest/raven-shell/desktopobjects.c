@@ -287,3 +287,63 @@ typedef struct {
 	HRESULT result;
 	BOOL over;
 } Notice;
+
+static HRESULT STDMETHODCALLTYPE notice_info(IUserNotification2 *face, LPCWSTR title, LPCWSTR text, DWORD flags)
+{
+	Notice *const self = OBJECT_OF(Notice, face);
+	lstrcpynW(self->icon.szInfoTitle, title ? title : L"", ARRAYSIZE(self->icon.szInfoTitle));
+	lstrcpynW(self->icon.szInfo, text ? text : L"", ARRAYSIZE(self->icon.szInfo));
+	self->icon.dwInfoFlags = flags;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE notice_retry(IUserNotification2 *face, DWORD shown_for, DWORD pause, UINT again)
+{
+	Notice *const self = OBJECT_OF(Notice, face);
+	self->shown_for = shown_for;
+	self->pause = pause;
+	self->again = again;
+	return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE notice_icon(IUserNotification2 *face, HICON icon, LPCWSTR tip)
+{
+	Notice *const self = OBJECT_OF(Notice, face);
+	self->icon.hIcon = icon;
+	lstrcpynW(self->icon.szTip, tip ? tip : L"", ARRAYSIZE(self->icon.szTip));
+	return S_OK;
+}
+
+static LRESULT CALLBACK notice_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	Notice *const self = (Notice *)GetWindowLongPtrW(window, GWLP_USERDATA);
+	POINT point;
+	if (message != WM_NOTICE || !self)
+		return DefWindowProcW(window, message, wparam, lparam);
+	GetCursorPos(&point);
+	switch (LOWORD(lparam)) {
+	case NIN_BALLOONUSERCLICK:
+		if (self->listener && FAILED(IUserNotificationCallback_OnBalloonUserClick(self->listener, &point)))
+			break;
+		self->result = S_OK;
+		self->over = TRUE;
+		break;
+	case WM_LBUTTONUP:
+		if (self->listener && FAILED(IUserNotificationCallback_OnLeftClick(self->listener, &point)))
+			break;
+		self->result = S_OK;
+		self->over = TRUE;
+		break;
+	case WM_RBUTTONUP:
+		if (self->listener)
+			IUserNotificationCallback_OnContextMenu(self->listener, &point);
+		break;
+	case NIN_BALLOONTIMEOUT:
+		self->result = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+		self->over = TRUE;
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
