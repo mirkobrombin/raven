@@ -375,3 +375,38 @@ static const class_method restore_methods[] = {
 };
 
 /* ---- who may use the namespace ---- */
+
+static const class_property sd_out[] = {{L"ReturnValue", CIM_UINT32}, {L"SD", CIM_UINT8 | CIM_FLAG_ARRAY}};
+static const class_property sd_in[] = {{L"SD", CIM_UINT8 | CIM_FLAG_ARRAY}};
+PARAMETERS(sd_out);
+PARAMETERS(sd_in);
+
+/* The administrators everything, the services and the users what reading takes. */
+static HRESULT get_security(const class_object *target, const class_object *in, class_object *out)
+{
+	PSECURITY_DESCRIPTOR descriptor;
+	ULONG size;
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:BAG:BAD:(A;CI;CCDCLCSWRPWPRCWD;;;BA)(A;CI;CCDCRP;;;NS)(A;CI;CCDCRP;;;LS)(A;CI;CCDCRP;;;AU)",
+		SDDL_REVISION_1, &descriptor, &size))
+		return answer(out, GetLastError());
+	put_bytes(out, L"SD", descriptor, size);
+	LocalFree(descriptor);
+	return answer(out, ERROR_SUCCESS);
+}
+
+static const class_method security_methods[] = {
+	{L"GetSD", NULL, &sd_out_schema, TRUE, get_security}, {L"SetSD", &sd_in_schema, &status_out_schema, TRUE, accept_only},
+};
+
+static void fill_nothing(const class_schema *schema, instance_list *list)
+{
+}
+
+/* The registry's class is in both namespaces programs look for it in. */
+static const class_schema schemas[] = {
+	{L"StdRegProv", NULL, 0, fill_nothing, PROPERTIES(registry_methods)},
+	{L"StdRegProv", NULL, 0, fill_nothing, PROPERTIES(registry_methods), L"default"},
+	{L"SystemRestore", PROPERTIES(restore_point), fill_nothing, PROPERTIES(restore_methods), L"default"},
+	{L"__SystemSecurity", NULL, 0, fill_nothing, PROPERTIES(security_methods)},
+};
+const schema_table method_classes = {PROPERTIES(schemas)};
