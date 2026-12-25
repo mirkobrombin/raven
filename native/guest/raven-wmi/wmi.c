@@ -3411,19 +3411,18 @@ static HRESULT parse_select(const WCHAR *space, query_parser *parser, const clas
 	const WCHAR *selected_end = parser->current.start;
 	if (!token_is(&parser->current, L"FROM"))
 		return WBEM_E_INVALID_QUERY;
-	next_token(&parser);
-	if (parser.current.kind != token_name)
+	next_token(parser);
+	if (parser->current.kind != token_name)
 		return WBEM_E_INVALID_QUERY;
-	const class_schema *schema = find_schema(parser.current.start, parser.current.length);
+	const class_schema *schema = *out = find_schema(space, parser->current.start, parser->current.length);
 	if (!schema)
 		return WBEM_E_INVALID_CLASS;
-	next_token(&parser);
-	/* The properties a query names must be the class's. */
+	next_token(parser);
 	query_parser names = {selected};
 	for (next_token(&names); names.current.start < selected_end; next_token(&names)) {
 		if (names.current.kind == token_name) {
 			WCHAR *name = wmi_copy(names.current.start, names.current.length);
-			const BOOL known = name && (property_index(schema, name) >= 0 || system_index(name) >= 0);
+			const BOOL known = name && (property_index(schema, name) >= 0 || system_index(name) >= 0 || StrChrW(name, '.'));
 			wmi_free(name);
 			if (!known)
 				return WBEM_E_INVALID_QUERY;
@@ -3431,34 +3430,50 @@ static HRESULT parse_select(const WCHAR *space, query_parser *parser, const clas
 			return WBEM_E_INVALID_QUERY;
 		}
 	}
+	return S_OK;
+}
+
+/* Runs a query: the class's instances now, those its condition keeps. */
+static HRESULT run_query(const WCHAR *space, const WCHAR *query, result_set **out)
+{
+	query_parser parser = {query};
+	const class_schema *schema = NULL;
 	const WCHAR *condition = NULL;
-	if (token_is(&parser.current, L"WHERE"))
-		condition = parser.at;
-	else if (parser.current.kind != token_end)
-		return WBEM_E_INVALID_QUERY;
+	next_token(&parser);
+	const BOOL references = token_is(&parser.current, L"REFERENCES"), associators = token_is(&parser.current, L"ASSOCIATORS");
+	HRESULT status = S_OK;
+	if (!references && !associators) {
+		status = token_is(&parser.current, L"SELECT") ? parse_select(space, &parser, &schema) : WBEM_E_INVALID_QUERY;
+		if (status == S_OK && token_is(&parser.current, L"WHERE"))
+			condition = parser.at;
+		else if (status == S_OK && parser.current.kind != token_end)
+			status = WBEM_E_INVALID_QUERY;
+	}
+	if (status != S_OK)
+		return status;
 	result_set *results = wmi_alloc(sizeof(*results));
 	if (!results)
 		return E_OUTOFMEMORY;
 	results->refs = 1;
-	instance_list all = {0};
-	schema->fill(schema, &all);
-	HRESULT status = S_OK;
-	for (ULONG i = 0; i < all.count; i++) {
-		BOOL kept = TRUE;
-		if (condition) {
-			query_parser where = {condition};
-			where.row = all.objects[i];
-			next_token(&where);
-			kept = parse_or(&where);
-			if (where.failed || where.current.kind != token_end)
-				status = WBEM_E_INVALID_QUERY;
+	if (schema) {
+		instance_list all = {0};
+		WCHAR *wanted = condition ? wanted_key(schema, condition) : NULL;
+		all.wanted = wanted;
+		list_instances(schema, &all);
+		for (ULONG i = 0; i < all.count; i++) {
+			BOOL kept = TRUE;
+			if (condition && status == S_OK)
+				status = condition_holds(all.objects[i], condition, &kept);
+			if (kept && status == S_OK)
+				add_instance(&results->list, all.objects[i]);
+			else
+				IWbemClassObject_Release(&all.objects[i]->IWbemClassObject_iface);
 		}
-		if (kept && status == S_OK)
-			add_instance(&results->list, all.objects[i]);
-		else
-			IWbemClassObject_Release(&all.objects[i]->IWbemClassObject_iface);
+		wmi_free(all.objects);
+		wmi_free(wanted);
+	} else {
+		status = run_association(space, &parser, references, &results->list);
 	}
-	wmi_free(all.objects);
 	if (status != S_OK) {
 		release_results(results);
 		return status;
