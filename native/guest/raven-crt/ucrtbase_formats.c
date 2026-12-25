@@ -87,3 +87,100 @@ LISTED(_scprintf, (const char *text, ...), text, measure_narrow(text, list))
 LISTED(_scprintf_l, (const char *text, void *locale, ...), locale, measure_narrow(text, list))
 LISTED(_scprintf_p, (const char *text, ...), text, measure_narrow(text, list))
 LISTED(_scprintf_p_l, (const char *text, void *locale, ...), locale, measure_narrow(text, list))
+
+OWN(int, vswprintf)(wchar_t *buffer, const wchar_t *text, va_list list) { return print_wide(buffer, ENDLESS, 0, text, list); }
+OWN(int, _vswprintf)(wchar_t *buffer, const wchar_t *text, va_list list) { return print_wide(buffer, ENDLESS, 0, text, list); }
+OWN(int, _vswprintf_l)(wchar_t *buffer, const wchar_t *text, void *locale, va_list list) { return print_wide(buffer, ENDLESS, 0, text, list); }
+OWN(int, _vsnwprintf_l)(wchar_t *buffer, size_t count, const wchar_t *text, void *locale, va_list list) { return _vsnwprintf(buffer, count, text, list); }
+OWN(int, _vsnwprintf_s_l)(wchar_t *buffer, size_t size, size_t count, const wchar_t *text, void *locale, va_list list)
+{
+	return _vsnwprintf_s(buffer, size, count, text, list);
+}
+OWN(int, _vswprintf_c)(wchar_t *buffer, size_t count, const wchar_t *text, va_list list) { return print_wide(buffer, count, 1, text, list); }
+OWN(int, _vswprintf_c_l)(wchar_t *buffer, size_t count, const wchar_t *text, void *locale, va_list list)
+{
+	return print_wide(buffer, count, 1, text, list);
+}
+OWN(int, _vswprintf_p)(wchar_t *buffer, size_t size, const wchar_t *text, va_list list) { return print_wide_checked(buffer, size, text, list); }
+OWN(int, _vswprintf_p_l)(wchar_t *buffer, size_t size, const wchar_t *text, void *locale, va_list list)
+{
+	return print_wide_checked(buffer, size, text, list);
+}
+OWN(int, _vswprintf_s_l)(wchar_t *buffer, size_t size, const wchar_t *text, void *locale, va_list list)
+{
+	return print_wide_checked(buffer, size, text, list);
+}
+OWN(int, vswprintf_s)(wchar_t *buffer, size_t size, const wchar_t *text, va_list list) { return print_wide_checked(buffer, size, text, list); }
+OWN(int, _vscwprintf_l)(const wchar_t *text, void *locale, va_list list) { return measure_wide(text, list); }
+OWN(int, _vscwprintf_p)(const wchar_t *text, va_list list) { return measure_wide(text, list); }
+OWN(int, _vscwprintf_p_l)(const wchar_t *text, void *locale, va_list list) { return measure_wide(text, list); }
+
+LISTED(_snwprintf_l, (wchar_t *buffer, size_t count, const wchar_t *text, void *locale, ...), locale, _vsnwprintf(buffer, count, text, list))
+LISTED(_snwprintf_s_l, (wchar_t *buffer, size_t size, size_t count, const wchar_t *text, void *locale, ...), locale,
+	_vsnwprintf_s(buffer, size, count, text, list))
+LISTED(_swprintf, (wchar_t *buffer, const wchar_t *text, ...), text, print_wide(buffer, ENDLESS, 0, text, list))
+LISTED(_swprintf_l, (wchar_t *buffer, const wchar_t *text, void *locale, ...), locale, print_wide(buffer, ENDLESS, 0, text, list))
+LISTED(_swprintf_c, (wchar_t *buffer, size_t count, const wchar_t *text, ...), text, print_wide(buffer, count, 1, text, list))
+LISTED(_swprintf_c_l, (wchar_t *buffer, size_t count, const wchar_t *text, void *locale, ...), locale, print_wide(buffer, count, 1, text, list))
+LISTED(_swprintf_p, (wchar_t *buffer, size_t size, const wchar_t *text, ...), text, print_wide_checked(buffer, size, text, list))
+LISTED(_swprintf_p_l, (wchar_t *buffer, size_t size, const wchar_t *text, void *locale, ...), locale, print_wide_checked(buffer, size, text, list))
+LISTED(_swprintf_s_l, (wchar_t *buffer, size_t size, const wchar_t *text, void *locale, ...), locale, print_wide_checked(buffer, size, text, list))
+LISTED(_scwprintf, (const wchar_t *text, ...), text, measure_wide(text, list))
+LISTED(_scwprintf_l, (const wchar_t *text, void *locale, ...), locale, measure_wide(text, list))
+LISTED(_scwprintf_p, (const wchar_t *text, ...), text, measure_wide(text, list))
+LISTED(_scwprintf_p_l, (const wchar_t *text, void *locale, ...), locale, measure_wide(text, list))
+
+/* ---- output to streams and to the console ---- */
+
+static int print_to(void *stream, const char *text, va_list list) { return __stdio_common_vfprintf(0, stream, text, NULL, list); }
+static int print_wide_to(void *stream, const wchar_t *text, va_list list) { return __stdio_common_vfwprintf(WIDE_STRINGS, stream, text, NULL, list); }
+static int print_checked_to(void *stream, const char *text, va_list list) { return __stdio_common_vfprintf_s(0, stream, text, NULL, list); }
+static int print_wide_checked_to(void *stream, const wchar_t *text, va_list list)
+{
+	return __stdio_common_vfwprintf_s(WIDE_STRINGS, stream, text, NULL, list);
+}
+static int print_on_console(const char *text, va_list list) { return raven_crt___conio_common_vcprintf(0, text, NULL, list); }
+static int print_wide_on_console(const wchar_t *text, va_list list) { return raven_crt___conio_common_vcwprintf(WIDE_STRINGS, text, NULL, list); }
+#define OUTPUT __acrt_iob_func(1)
+
+/* The six ways of one function: to a stream or to the standard output, with arguments or a list of them, with a locale or without. */
+#define STREAM_FORMS(letter, suffix, character, print) \
+	OWN(int, _v##letter##printf##suffix##_l)(const character *text, void *locale, va_list list) { return print(OUTPUT, text, list); } \
+	OWN(int, _vf##letter##printf##suffix##_l)(void *stream, const character *text, void *locale, va_list list) { return print(stream, text, list); } \
+	LISTED(_##letter##printf##suffix##_l, (const character *text, void *locale, ...), locale, print(OUTPUT, text, list)) \
+	LISTED(_f##letter##printf##suffix##_l, (void *stream, const character *text, void *locale, ...), locale, print(stream, text, list))
+#define PLAIN_FORMS(lead, letter, suffix, character, print) \
+	OWN(int, lead##v##letter##printf##suffix)(const character *text, va_list list) { return print(OUTPUT, text, list); } \
+	OWN(int, lead##vf##letter##printf##suffix)(void *stream, const character *text, va_list list) { return print(stream, text, list); } \
+	LISTED(lead##letter##printf##suffix, (const character *text, ...), text, print(OUTPUT, text, list)) \
+	LISTED(lead##f##letter##printf##suffix, (void *stream, const character *text, ...), text, print(stream, text, list))
+
+STREAM_FORMS(, , char, print_to)
+STREAM_FORMS(, _p, char, print_to)
+STREAM_FORMS(, _s, char, print_checked_to)
+STREAM_FORMS(w, , wchar_t, print_wide_to)
+STREAM_FORMS(w, _p, wchar_t, print_wide_to)
+STREAM_FORMS(w, _s, wchar_t, print_wide_checked_to)
+PLAIN_FORMS(_, , _p, char, print_to)
+PLAIN_FORMS(, , _s, char, print_checked_to)
+PLAIN_FORMS(_, w, _p, wchar_t, print_wide_to)
+PLAIN_FORMS(, w, _s, wchar_t, print_wide_checked_to)
+OWN(int, vwprintf)(const wchar_t *text, va_list list) { return print_wide_to(OUTPUT, text, list); }
+
+#define CONSOLE_FORMS(letter, suffix, character, print) \
+	OWN(int, _vc##letter##printf##suffix)(const character *text, va_list list) { return print(text, list); } \
+	OWN(int, _vc##letter##printf##suffix##_l)(const character *text, void *locale, va_list list) { return print(text, list); } \
+	LISTED(_c##letter##printf##suffix, (const character *text, ...), text, print(text, list)) \
+	LISTED(_c##letter##printf##suffix##_l, (const character *text, void *locale, ...), locale, print(text, list))
+
+CONSOLE_FORMS(, , char, print_on_console)
+CONSOLE_FORMS(, _p, char, print_on_console)
+CONSOLE_FORMS(, _s, char, print_on_console)
+CONSOLE_FORMS(w, , wchar_t, print_wide_on_console)
+CONSOLE_FORMS(w, _p, wchar_t, print_wide_on_console)
+CONSOLE_FORMS(w, _s, wchar_t, print_wide_on_console)
+
+/* ---- input ---- */
+
+#define INPUT __acrt_iob_func(0)
+#define UNTIL_END ((size_t)-1)
