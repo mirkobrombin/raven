@@ -286,3 +286,47 @@ static HRESULT WINAPI font_preload_characters(ID3DXFont *iface, UINT first, UINT
 	}
 	return D3D_OK;
 }
+
+static WCHAR *counted_wide(const char *text, INT count, INT *length)
+{
+	if (count < 0)
+		count = lstrlenA(text);
+	*length = count ? MultiByteToWideChar(CP_ACP, 0, text, count, NULL, 0) : 0;
+	WCHAR *const out = ALLOC((*length + 1) * sizeof *out);
+	if (out && *length)
+		MultiByteToWideChar(CP_ACP, 0, text, count, out, *length);
+	return out;
+}
+
+static HRESULT WINAPI font_preload_text_a(ID3DXFont *iface, const char *text, INT count)
+{
+	INT length;
+	if (!text)
+		return D3DERR_INVALIDCALL;
+	WCHAR *const wide = counted_wide(text, count, &length);
+	const HRESULT result = wide ? font_preload_text_w(iface, wide, length) : E_OUTOFMEMORY;
+	FREE(wide);
+	return result;
+}
+
+/* Text in a rectangle. A line is a run of the text; tabs and the marks of keys are worked out as it is measured and drawn. */
+
+typedef struct {
+	const WCHAR *text;
+	INT length;
+	LONG width;
+} text_line;
+
+typedef struct {
+	font *self;
+	DWORD format;
+	LONG tab;
+	ID3DXSprite *sprite;
+	D3DCOLOR color;
+	HRESULT result;
+} text_work;
+
+static BOOL marks_key(const text_work *work, const WCHAR *text, INT left)
+{
+	return *text == '&' && !(work->format & DT_NOPREFIX) && left > 1;
+}
