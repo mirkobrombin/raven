@@ -85,3 +85,87 @@ static HRESULT read_faces(x_values *values, DWORD faces, DWORD limit, const DWOR
 	}
 	return values->short_of ? D3DXFERR_BADVALUE : D3D_OK;
 }
+
+static HRESULT read_places(loading *own, ID3DXFileData *of)
+{
+	x_values *const values = open_kept(own, of);
+	if (!values)
+		return D3DXFERR_BADOBJECT;
+	own->vertices = take_dword(values);
+	own->places = take_block(values, own->vertices, sizeof *own->places);
+	own->faces = take_dword(values);
+	if (values->short_of || !own->vertices || !own->faces)
+		return D3DXERR_LOADEDMESHASNODATA;
+	const HRESULT result = read_faces(values, own->faces, own->vertices, NULL, 0, &own->indices, &own->face_of);
+	if (FAILED(result))
+		return result;
+	/* The last triangle's face says how many there are. */
+	const x_values again = own->open[0];
+	x_values count = {again.of, (const BYTE *)(own->places + own->vertices) + 4, again.end, FALSE};
+	for (DWORD face = 0; face < own->faces; ++face) {
+		const DWORD size = take_dword(&count);
+		take_block(&count, size, sizeof(DWORD));
+		own->triangles += size > 2 ? size - 2 : 0;
+	}
+	own->attributes = ALLOC(MAX(own->triangles, 1) * sizeof *own->attributes);
+	return !own->attributes ? E_OUTOFMEMORY : own->triangles ? D3D_OK : D3DXERR_LOADEDMESHASNODATA;
+}
+
+static HRESULT read_normals(loading *own, ID3DXFileData *of)
+{
+	x_values *const values = open_kept(own, of);
+	if (!values || own->normals)
+		return D3DXFERR_BADOBJECT;
+	own->normal_count = take_dword(values);
+	own->normals = take_block(values, own->normal_count, sizeof *own->normals);
+	const DWORD faces = take_dword(values);
+	if (values->short_of || faces != own->faces)
+		return D3DXFERR_BADVALUE;
+	return read_faces(values, faces, own->normal_count, NULL, own->triangles, &own->normal_of, NULL);
+}
+
+/* A kind of values given twice counts once. */
+static void add_column(loading *own, BYTE type, BYTE usage, BYTE index, const void *data, UINT stride)
+{
+	for (UINT at = 0; at < own->column_count; ++at)
+		if (own->columns[at].element.Usage == usage && own->columns[at].element.UsageIndex == index)
+			return;
+	if (own->column_count < MAX_FVF_DECL_SIZE - 3)
+		own->columns[own->column_count++] = (column){{0, 0, type, D3DDECLMETHOD_DEFAULT, usage, index}, data, stride};
+}
+
+static HRESULT read_texture(loading *own, ID3DXFileData *of)
+{
+	x_values *const values = open_kept(own, of);
+	if (!values)
+		return D3DXFERR_BADOBJECT;
+	const DWORD count = take_dword(values);
+	const void *const data = take_block(values, count, sizeof(D3DXVECTOR2));
+	if (!data || count != own->vertices)
+		return D3DXFERR_BADVALUE;
+	add_column(own, D3DDECLTYPE_FLOAT2, D3DDECLUSAGE_TEXCOORD, 0, data, sizeof(D3DXVECTOR2));
+	return D3D_OK;
+}
+
+static HRESULT read_colors(loading *own, ID3DXFileData *of)
+{
+	x_values values;
+	if (own->colors || FAILED(open_values(of, &values)))
+		return D3DXFERR_BADOBJECT;
+	const DWORD count = take_dword(&values);
+	own->colors = ALLOC(own->vertices * sizeof *own->colors);
+	for (DWORD vertex = 0; own->colors && vertex < own->vertices; ++vertex)
+		own->colors[vertex] = 0xffffffff;
+	for (DWORD entry = 0; own->colors && entry < count && !values.short_of; ++entry) {
+		const DWORD vertex = take_dword(&values);
+		const D3DXVECTOR4 *const color = take_block(&values, 1, sizeof *color);
+		if (color && vertex < own->vertices)
+			write_element(&own->colors[vertex], D3DDECLTYPE_D3DCOLOR, color);
+	}
+	const BOOL fine = !values.short_of;
+	close_values(&values);
+	if (!own->colors)
+		return E_OUTOFMEMORY;
+	add_column(own, D3DDECLTYPE_D3DCOLOR, D3DDECLUSAGE_COLOR, 0, own->colors, sizeof *own->colors);
+	return fine ? D3D_OK : D3DXFERR_BADVALUE;
+}
