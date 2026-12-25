@@ -1257,6 +1257,7 @@
         "native/guest/raven-msdasql/column.c",
         "native/guest/raven-msdasql/command.c",
         "native/guest/raven-msdasql/errors.c",
+        "native/guest/raven-msdasql/main.c",
         "native/guest/raven-msdasql/parameter.c",
         "native/guest/raven-msdasql/properties.c",
         "native/guest/raven-msdasql/provider.h",
