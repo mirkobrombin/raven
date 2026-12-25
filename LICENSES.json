@@ -1064,6 +1064,7 @@
         "native/guest/raven-wmi/disks.c",
         "native/guest/raven-wmi/events.c",
         "native/guest/raven-wmi/events.h",
+        "native/guest/raven-wmi/hardware.c",
         "native/guest/raven-wmi/wmi.c",
         "native/guest/raven-wshom/README.md",
         "native/guest/raven-wshom/exec.c",
