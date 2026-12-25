@@ -368,3 +368,97 @@ HRESULT WINAPI D3DXConcatenateMeshes(ID3DXMesh **meshes, UINT count, DWORD optio
 	}
 	return result;
 }
+
+/* Pieces whose faces and vertices are few enough, cut along the order of the faces. */
+HRESULT WINAPI D3DXSplitMesh(ID3DXMesh *in, const DWORD *adjacency_in, const DWORD most, const DWORD options, DWORD *count, ID3DXBuffer **out,
+	ID3DXBuffer **adjacency_out, ID3DXBuffer **face_out, ID3DXBuffer **vertex_out)
+{
+	D3DVERTEXELEMENT9 declaration[MAX_FVF_DECL_SIZE];
+	IDirect3DDevice9 *device = NULL;
+	ID3DXMesh **list = NULL;
+	DWORD pieces = 0, vertex_total = 0, *attributes = NULL;
+	BYTE *from = NULL;
+	if (!in || !adjacency_in || most < 3 || !count || !out)
+		return D3DERR_INVALIDCALL;
+	*count = 0;
+	*out = NULL;
+	const DWORD faces = in->lpVtbl->GetNumFaces(in), vertices = in->lpVtbl->GetNumVertices(in), size = in->lpVtbl->GetNumBytesPerVertex(in);
+	DWORD *const indices = read_indices((ID3DXBaseMesh *)in), *const place = ALLOC(vertices * sizeof *place), *const start = ALLOC((faces + 1) * sizeof *start);
+	DWORD *const origins = ALLOC(faces * 3 * sizeof *origins);
+	list = ALLOC(faces * sizeof *list);
+	HRESULT result = indices && place && start && origins && list ? in->lpVtbl->GetDeclaration(in, declaration) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result))
+		result = device_of(in, &device);
+	if (SUCCEEDED(result))
+		result = in->lpVtbl->LockVertexBuffer(in, D3DLOCK_READONLY, (void **)&from);
+	if (SUCCEEDED(result))
+		result = in->lpVtbl->LockAttributeBuffer(in, D3DLOCK_READONLY, &attributes);
+	for (DWORD first = 0, end; SUCCEEDED(result) && first < faces; first = end) {
+		DWORD used = 0, *to_attributes;
+		BYTE *to;
+		memset(place, 0xff, vertices * sizeof *place);
+		for (end = first; end < faces && end - first < most; ++end) {
+			UINT fresh = 0;
+			for (UINT corner = 0; corner < 3; ++corner)
+				fresh += place[indices[end * 3 + corner]] == NOWHERE;
+			if (used + fresh > most)
+				break;
+			for (UINT corner = 0; corner < 3; ++corner) {
+				DWORD *const own = &place[indices[end * 3 + corner]];
+				if (*own == NOWHERE) {
+					origins[vertex_total + used] = indices[end * 3 + corner];
+					*own = used++;
+				}
+			}
+		}
+		result = D3DXCreateMesh(end - first, used, options, declaration, device, &list[pieces]);
+		if (FAILED(result))
+			break;
+		ID3DXMesh *const own = list[pieces];
+		start[pieces++] = first;
+		for (DWORD corner = first * 3; corner < end * 3; ++corner)
+			indices[corner] = place[indices[corner]];
+		result = write_indices((ID3DXBaseMesh *)own, &indices[first * 3]);
+		if (SUCCEEDED(result) && SUCCEEDED(result = own->lpVtbl->LockVertexBuffer(own, 0, (void **)&to))) {
+			for (DWORD index = 0; index < used; ++index)
+				memcpy(to + (size_t)index * size, from + (size_t)origins[vertex_total + index] * size, size);
+			own->lpVtbl->UnlockVertexBuffer(own);
+		}
+		if (SUCCEEDED(result) && SUCCEEDED(result = own->lpVtbl->LockAttributeBuffer(own, 0, &to_attributes))) {
+			memcpy(to_attributes, &attributes[first], (end - first) * sizeof *attributes);
+			own->lpVtbl->UnlockAttributeBuffer(own);
+		}
+		vertex_total += used;
+	}
+	start[pieces] = faces;
+	if (SUCCEEDED(result) && SUCCEEDED(result = D3DXCreateBuffer(pieces * sizeof *list, out)))
+		memcpy(ID3DXBuffer_GetBufferPointer(*out), list, pieces * sizeof *list);
+	if (SUCCEEDED(result) && adjacency_out && SUCCEEDED(result = D3DXCreateBuffer(faces * 3 * sizeof(DWORD), adjacency_out))) {
+		DWORD *const to = ID3DXBuffer_GetBufferPointer(*adjacency_out);
+		for (DWORD piece = 0; piece < pieces; ++piece)
+			for (DWORD edge = start[piece] * 3; edge < start[piece + 1] * 3; ++edge)
+				to[edge] = adjacency_in[edge] >= start[piece] && adjacency_in[edge] < start[piece + 1] ? adjacency_in[edge] - start[piece] : NOWHERE;
+	}
+	if (SUCCEEDED(result) && face_out && SUCCEEDED(result = D3DXCreateBuffer(faces * sizeof(DWORD), face_out)))
+		for (DWORD face = 0; face < faces; ++face)
+			((DWORD *)ID3DXBuffer_GetBufferPointer(*face_out))[face] = face;
+	if (SUCCEEDED(result) && vertex_out && SUCCEEDED(result = D3DXCreateBuffer(vertex_total * sizeof(DWORD), vertex_out)))
+		memcpy(ID3DXBuffer_GetBufferPointer(*vertex_out), origins, vertex_total * sizeof(DWORD));
+	if (SUCCEEDED(result))
+		*count = pieces;
+	else
+		while (pieces--)
+			list[pieces]->lpVtbl->Release(list[pieces]);
+	if (attributes)
+		in->lpVtbl->UnlockAttributeBuffer(in);
+	if (from)
+		in->lpVtbl->UnlockVertexBuffer(in);
+	if (device)
+		IDirect3DDevice9_Release(device);
+	FREE(indices);
+	FREE(place);
+	FREE(start);
+	FREE(origins);
+	FREE(list);
+	return result;
+}
