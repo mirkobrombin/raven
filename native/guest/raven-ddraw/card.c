@@ -265,3 +265,89 @@ BOOL image_copy(image *to, const RECT *target, const RECT *clip, image *from, co
 	IDirect3DStateBlock9_Release(before);
 	return SUCCEEDED(status);
 }
+
+/* Shows a part of a target in a place of a window: the screen's own surface is as large as the window. */
+BOOL image_show(image *from, HWND window, const RECT *part, const RECT *place)
+{
+	card *const self = from->owner;
+	IDirect3DDevice9 *const device = self->device;
+	RECT area;
+	if (!GetClientRect(window, &area) || !area.right || !area.bottom)
+		return FALSE;
+	end(self);
+	if (self->window != window || self->width != area.right || self->height != area.bottom || !self->screen) {
+		IDirect3DSwapChain9 *chain = NULL;
+		D3DPRESENT_PARAMETERS about;
+		if (self->screen)
+			IDirect3DSurface9_Release(self->screen);
+		if (self->chain)
+			IDirect3DSwapChain9_Release(self->chain);
+		self->screen = NULL;
+		self->chain = NULL;
+		self->window = window;
+		self->width = area.right;
+		self->height = area.bottom;
+		describe_screen(self, &about);
+		if (FAILED(IDirect3DDevice9_CreateAdditionalSwapChain(device, &about, &chain)))
+			return FALSE;
+		self->chain = chain;
+		if (FAILED(IDirect3DSwapChain9_GetBackBuffer(chain, 0, D3DBACKBUFFER_TYPE_MONO, &self->screen)))
+			return FALSE;
+	}
+	return SUCCEEDED(IDirect3DDevice9_StretchRect(device, from->surface, part, self->screen, place, D3DTEXF_NONE)) && SUCCEEDED(IDirect3DSwapChain9_Present(self->chain, place, place, window, NULL, 0));
+}
+
+/* ---- drawing ---- */
+
+void card_target(card *self, image *target, image *depth)
+{
+	D3DVIEWPORT9 view;
+	if (self->target == target && self->depth == depth)
+		return;
+	IDirect3DDevice9_GetViewport(self->device, &view);
+	self->target = target;
+	self->depth = depth;
+	/* Another target takes the depth away when it is larger, and the whole of it as the viewport. */
+	IDirect3DDevice9_SetDepthStencilSurface(self->device, NULL);
+	if (target)
+		IDirect3DDevice9_SetRenderTarget(self->device, 0, target->surface);
+	if (depth)
+		IDirect3DDevice9_SetDepthStencilSurface(self->device, depth->surface);
+	IDirect3DDevice9_SetViewport(self->device, &view);
+}
+
+void card_state(card *self, DWORD state, DWORD value) { IDirect3DDevice9_SetRenderState(self->device, state, value); }
+void card_stage(card *self, DWORD stage, DWORD state, DWORD value) { IDirect3DDevice9_SetTextureStageState(self->device, stage, state, value); }
+void card_sampler(card *self, DWORD stage, DWORD state, DWORD value) { IDirect3DDevice9_SetSamplerState(self->device, stage, state, value); }
+void card_texture(card *self, DWORD stage, image *texture) { IDirect3DDevice9_SetTexture(self->device, stage, texture ? texture->texture : NULL); }
+void card_transform(card *self, DWORD state, const float *matrix) { IDirect3DDevice9_SetTransform(self->device, state, (const D3DMATRIX *)matrix); }
+void card_viewport(card *self, int left, int top, int width, int height, float near_z, float far_z)
+{
+	const D3DVIEWPORT9 view = {left, top, width, height, near_z, far_z};
+	IDirect3DDevice9_SetViewport(self->device, &view);
+}
+void card_plane(card *self, DWORD index, const float *plane) { IDirect3DDevice9_SetClipPlane(self->device, index, plane); }
+void card_light(card *self, DWORD index, const void *light) { IDirect3DDevice9_SetLight(self->device, index, light); }
+void card_light_on(card *self, DWORD index, BOOL on) { IDirect3DDevice9_LightEnable(self->device, index, on); }
+void card_material(card *self, const void *material) { IDirect3DDevice9_SetMaterial(self->device, material); }
+void card_clear(card *self, DWORD count, const RECT *parts, DWORD flags, DWORD color, float z, DWORD stencil)
+{
+	if (!self->depth)
+		flags &= ~(DWORD)(D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL);
+	else if (self->depth->kind != IMAGE_STENCIL)
+		flags &= ~(DWORD)D3DCLEAR_STENCIL;
+	if (flags)
+		IDirect3DDevice9_Clear(self->device, count, (const D3DRECT *)parts, flags, color, z, stencil);
+}
+
+HRESULT card_draw(card *self, DWORD kind, DWORD format, const void *vertices, DWORD stride, DWORD vertex_count, const WORD *indices, DWORD index_count)
+{
+	const DWORD count = indices ? index_count : vertex_count;
+	const DWORD pieces = kind == D3DPT_POINTLIST ? count : kind == D3DPT_LINELIST ? count / 2 : kind == D3DPT_LINESTRIP ? (count ? count - 1 : 0) : kind == D3DPT_TRIANGLELIST ? count / 3 : count > 2 ? count - 2 : 0;
+	if (!pieces)
+		return S_OK;
+	begin(self);
+	IDirect3DDevice9_SetFVF(self->device, format);
+	return indices ? IDirect3DDevice9_DrawIndexedPrimitiveUP(self->device, kind, 0, vertex_count, pieces, indices, D3DFMT_INDEX16, vertices, stride)
+		: IDirect3DDevice9_DrawPrimitiveUP(self->device, kind, pieces, vertices, stride);
+}
