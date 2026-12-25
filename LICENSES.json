@@ -1211,6 +1211,7 @@
         "native/guest/raven-mshtml/fields.c",
         "native/guest/raven-mshtml/guids.c",
         "native/guest/raven-mshtml/holder.c",
+        "native/guest/raven-mshtml/load.c",
         "native/guest/raven-mshtml/make_faces.py",
         "native/guest/raven-mshtml/mshtml.def",
         "native/guest/raven-mshtml/object.c",
