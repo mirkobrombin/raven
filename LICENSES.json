@@ -1200,6 +1200,7 @@
         "native/guest/raven-html/html.h",
         "native/guest/raven-html/paint.h",
         "native/guest/raven-html/raven-html.def",
+        "native/guest/raven-html/walk.c",
         "native/guest/raven-web/windows.web.http.h",
         "native/guest/raven-winrt/foundation.h",
         "testdata/native_loader/uwp_xaml.h"
