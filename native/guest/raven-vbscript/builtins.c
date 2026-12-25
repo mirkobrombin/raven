@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "vbs.h"
 
+#include <olectl.h>
+
 /* The functions and constants VBScript gives every script. Where oleaut32 has the operation (rounding, formatting, month names) it does
  * the work, so results match the variant rules the rest of the engine follows. */
 
@@ -57,14 +59,7 @@ static BOOL set_date(builtin_call *c, DATE value)
 
 static BOOL failed(builtin_call *c, HRESULT hr)
 {
-	switch (hr) {
-	case DISP_E_TYPEMISMATCH: return vbs_raise(c->failure, VBS_E_TYPE_MISMATCH, NULL);
-	case DISP_E_OVERFLOW: return vbs_raise(c->failure, VBS_E_OVERFLOW, NULL);
-	case DISP_E_DIVBYZERO: return vbs_raise(c->failure, VBS_E_DIVISION, NULL);
-	case E_OUTOFMEMORY: return vbs_raise(c->failure, VBS_E_OUT_OF_MEMORY, NULL);
-	case E_INVALIDARG: return vbs_raise(c->failure, VBS_E_ARGUMENT, NULL);
-	}
-	return vbs_raise(c->failure, VBS_E_ARGUMENT, NULL);
+	return hr == E_INVALIDARG ? vbs_raise(c->failure, VBS_E_ARGUMENT, NULL) : vbs_raise_result(c->failure, hr);
 }
 
 static const VARIANT *deref(const VARIANT *v)
@@ -484,7 +479,7 @@ static BOOL fn_asc(builtin_call *c, BOOL wide)
 	return set_short(c, n == 1 ? (BYTE)bytes[0] : (SHORT)first);
 }
 
-static BOOL fn_ascb(builtin_call *c) { return fn_asc(c, FALSE); }
+static BOOL fn_asca(builtin_call *c) { return fn_asc(c, FALSE); }
 static BOOL fn_ascw(builtin_call *c) { return fn_asc(c, TRUE); }
 
 static BOOL fn_chr(builtin_call *c, BOOL wide)
@@ -507,7 +502,7 @@ static BOOL fn_chr(builtin_call *c, BOOL wide)
 	return set_text(c, &ch, 1);
 }
 
-static BOOL fn_chrb(builtin_call *c) { return fn_chr(c, FALSE); }
+static BOOL fn_chra(builtin_call *c) { return fn_chr(c, FALSE); }
 static BOOL fn_chrw(builtin_call *c) { return fn_chr(c, TRUE); }
 
 /* Arrays. */
