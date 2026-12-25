@@ -96,3 +96,81 @@ HRESULT give_number(VARIANT *out, LONG value)
 	out->lVal = value;
 	return S_OK;
 }
+
+HRESULT give_flag(VARIANT *out, BOOL value)
+{
+	out->vt = VT_BOOL;
+	out->boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+	return S_OK;
+}
+
+HRESULT give_object(VARIANT *out, object *made)
+{
+	/* A script tells no object from null, and an interface gives either as no pointer. */
+	out->vt = made ? VT_DISPATCH : VT_NULL;
+	out->pdispVal = made ? object_dispatch(made) : NULL;
+	return S_OK;
+}
+
+HRESULT give_shared(VARIANT *out, object *kept)
+{
+	if (kept)
+		object_add(kept);
+	return give_object(out, kept);
+}
+
+BSTR text_of(const VARIANT *value)
+{
+	VARIANT made;
+	VariantInit(&made);
+	if (value->vt == VT_NULL)
+		return SysAllocString(L"null");
+	if (value->vt == VT_BOOL)
+		return SysAllocString(value->boolVal ? L"true" : L"false");
+	if (value->vt == VT_EMPTY || value->vt == VT_ERROR || FAILED(VariantChangeType(&made, (VARIANT *)value, VARIANT_NOUSEROVERRIDE, VT_BSTR)))
+		return SysAllocString(L"");
+	return made.bstrVal ? made.bstrVal : SysAllocString(L"");
+}
+
+LONG number_of(const VARIANT *value, LONG otherwise)
+{
+	VARIANT made;
+	VariantInit(&made);
+	if (value->vt == VT_I4)
+		return value->lVal;
+	if (value->vt == VT_BOOL)
+		return value->boolVal != 0;
+	if (value->vt == VT_BSTR) {
+		/* The number a length such as "12px" begins with. */
+		const WCHAR *text = value->bstrVal ? value->bstrVal : L"";
+		while (*text == ' ')
+			++text;
+		return (*text >= '0' && *text <= '9') || ((*text == '-' || *text == '+') && text[1] >= '0' && text[1] <= '9') ? StrToIntW(text) : otherwise;
+	}
+	if (value->vt == VT_EMPTY || value->vt == VT_NULL || value->vt == VT_ERROR || FAILED(VariantChangeType(&made, (VARIANT *)value, 0, VT_I4)))
+		return otherwise;
+	return made.lVal;
+}
+
+BOOL flag_of(const VARIANT *value)
+{
+	switch (value->vt) {
+	case VT_BOOL: return value->boolVal != 0;
+	case VT_BSTR: return value->bstrVal && *value->bstrVal;
+	case VT_DISPATCH: case VT_UNKNOWN: return value->punkVal != NULL;
+	case VT_EMPTY: case VT_NULL: case VT_ERROR: return FALSE;
+	default: return number_of(value, 0) != 0;
+	}
+}
+
+IDispatch *dispatch_of(const VARIANT *value)
+{
+	if (value->vt == (VT_BYREF | VT_DISPATCH))
+		return *value->ppdispVal;
+	return value->vt == VT_DISPATCH ? value->pdispVal : NULL;
+}
+
+BOOL is_missing(const VARIANT *args, int count, int index)
+{
+	return index >= count || args[index].vt == VT_EMPTY || args[index].vt == VT_ERROR;
+}
