@@ -273,3 +273,100 @@ static HRESULT undo_edit(recordset *self)
 }
 
 /* moving */
+
+/* Goes to a place among the rows; those beyond the ends are BOF and EOF. */
+static HRESULT go_to(recordset *self, int place, EventReasonEnum reason)
+{
+	HRESULT status;
+	BOOL there;
+	if (!recordset_event(self, 15, reason, 0, S_OK))
+		return fail(adErrOperationCancelled);
+	if (SUCCEEDED(status = recordset_reach(self, max(place, 0), &there))) {
+		self->position = place < 0 ? BEFORE_FIRST : there ? place : self->view.count;
+		self->gone = FALSE;
+	}
+	if (SUCCEEDED(status) && place >= 0 && !there)
+		recordset_event(self, 17, reason, 0, S_OK);
+	recordset_event(self, 16, reason, 0, status);
+	return status;
+}
+
+/* Before the recordset goes elsewhere, what was changed is written. */
+static HRESULT leave_row(recordset *self)
+{
+	const HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	leave_out_removed(self);
+	return finish_edit(self);
+}
+
+static HRESULT find_bookmark(recordset *self, const VARIANT *mark, int *place)
+{
+	const int wanted = V_VT(mark) == VT_R8 ? (int)V_R8(mark) - 1 : -1;
+	BOOL there = TRUE;
+	HRESULT status = S_OK;
+	for (*place = 0; wanted >= 0; ++*place) {
+		if (*place >= self->view.count && (FAILED(status = recordset_reach(self, *place, &there)) || !there))
+			break;
+		if (self->view.order[*place] == wanted)
+			return S_OK;
+	}
+	return FAILED(status) ? status : fail(DB_E_BADBOOKMARK);
+}
+
+/* Where a method starts: at a bookmark, at one of the ends, or at the current row. */
+static HRESULT start_place(recordset *self, const VARIANT *start, int *place)
+{
+	HRESULT status;
+	BOOL there;
+	VARIANT number;
+	while (V_VT(start) == (VT_BYREF | VT_VARIANT))
+		start = V_VARIANTREF(start);
+	*place = self->position;
+	if (is_missing(start))
+		return S_OK;
+	if (is_forward_only(self))
+		return fail(adErrFeatureNotAvailable);
+	if (V_VT(start) == VT_R8)
+		return find_bookmark(self, start, place);
+	VariantInit(&number);
+	if (FAILED(VariantChangeType(&number, (VARIANT *)start, 0, VT_I4)))
+		return fail(adErrInvalidArgument);
+	switch (V_I4(&number)) {
+	case adBookmarkCurrent:
+		return S_OK;
+	case adBookmarkFirst:
+		*place = 0;
+		return S_OK;
+	case adBookmarkLast:
+		if (SUCCEEDED(status = recordset_reach(self, WHOLE, &there)))
+			*place = self->view.count - 1;
+		return status;
+	}
+	return fail(adErrInvalidArgument);
+}
+
+/* opening and closing */
+
+void recordset_reset(recordset *self)
+{
+	if (self->data && self->edited)
+		end_edit(self);
+	fields_empty(self);
+	collection_clear(&self->properties);
+	table_drop(self->data);
+	self->data = NULL;
+	release_memory(self->view.order);
+	ZeroMemory(&self->view, sizeof self->view);
+	self->seen = self->position = 0;
+	self->open = self->gone = self->fabricated = FALSE;
+	VariantClear(&self->filter);
+	criteria_free(self->chosen);
+	self->chosen = NULL;
+	self->key_count = 0;
+	release_memory(self->sorting);
+	self->sorting = NULL;
+	execution_drop(self->results);
+	self->results = NULL;
+}
