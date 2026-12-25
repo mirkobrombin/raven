@@ -537,3 +537,93 @@ int ostream::opfx()
 		tied_->flush();
 	return 1;
 }
+
+void ostream::osfx()
+{
+	unlockbuf();
+	width_ = 0;
+	if (flags_ & unitbuf)
+		flush();
+	if (flags_ & stdio) {
+		char *const files = reinterpret_cast<char *>(__iob_func());
+		const size_t stride = sizeof(void *) == 8 ? 48 : 32;
+		fflush(reinterpret_cast<FILE *>(files + stride));
+		fflush(reinterpret_cast<FILE *>(files + 2 * stride));
+	}
+	unlock();
+}
+
+ostream &ostream::flush()
+{
+	lock();
+	lockbuf();
+	if (rdbuf() && rdbuf()->sync() == EOF)
+		state_ |= failbit;
+	unlockbuf();
+	unlock();
+	return *this;
+}
+
+ostream &__cdecl flush(ostream &stream) { return stream.flush(); }
+ostream &__cdecl endl(ostream &stream) { return (stream << '\n').flush(); }
+ostream &__cdecl ends(ostream &stream) { return stream << '\0'; }
+
+ostream &ostream::operator<<(ostream &(__cdecl *change)(ostream &))
+{
+	change(*this);
+	return *this;
+}
+ostream &ostream::operator<<(ios &(__cdecl *change)(ios &))
+{
+	change(*this);
+	return *this;
+}
+
+/* A text of two parts, filled up to the width where the flags say. */
+ostream &ostream::writepad(const char *lead, const char *text)
+{
+	const int leading = int(strlen(lead)), length = int(strlen(text));
+	int room = width_ - leading - length;
+	const auto fill = [&] {
+		for (; room > 0; --room)
+			if (rdbuf()->sputc(static_cast<unsigned char>(fill_)) == EOF)
+				state_ |= failbit | badbit;
+	};
+	if (!(flags_ & (left | internal)))
+		fill();
+	if (rdbuf()->sputn(lead, leading) != leading)
+		state_ |= failbit | badbit;
+	if (flags_ & internal)
+		fill();
+	if (rdbuf()->sputn(text, length) != length)
+		state_ |= failbit | badbit;
+	fill();
+	return *this;
+}
+
+ostream &ostream::operator<<(const char *text)
+{
+	if (opfx()) {
+		writepad("", text);
+		osfx();
+	}
+	return *this;
+}
+ostream &ostream::operator<<(const unsigned char *text) { return *this << reinterpret_cast<const char *>(text); }
+ostream &ostream::operator<<(const signed char *text) { return *this << reinterpret_cast<const char *>(text); }
+
+ostream &ostream::operator<<(char letter)
+{
+	if (opfx()) {
+		/* A zero has no length in a text that is filled up, and is only written without a width. */
+		if (width_) {
+			const char text[2] = { letter, '\0' };
+			writepad("", text);
+		} else if (rdbuf()->sputc(static_cast<unsigned char>(letter)) == EOF)
+			state_ |= failbit | badbit;
+		osfx();
+	}
+	return *this;
+}
+ostream &ostream::operator<<(unsigned char letter) { return *this << char(letter); }
+ostream &ostream::operator<<(signed char letter) { return *this << char(letter); }
