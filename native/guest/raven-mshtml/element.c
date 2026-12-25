@@ -1003,3 +1003,97 @@ static HRESULT take_pointer(object *self, VARIANT *args, int count, VARIANT *out
 	}
 	return S_OK;
 }
+
+static HRESULT let_pointer_go(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	if (of(self)->page->window && GetCapture() == of(self)->page->window)
+		ReleaseCapture();
+	return S_OK;
+}
+
+static HRESULT element_to_string(object *self, VARIANT *args, int count, VARIANT *out) { return give_text(out, L"[object]"); }
+static HRESULT unique_number(object *self, VARIANT *out) { return give_number(out, (LONG)((ULONG_PTR)self >> 4) & 0x7fffffff); }
+
+static HRESULT unique_id(object *self, VARIANT *out)
+{
+	WCHAR text[32];
+	wsprintfW(text, L"ms__id%u", (unsigned)((ULONG_PTR)self >> 4));
+	return give_text(out, text);
+}
+
+static HRESULT element_range(object *self, VARIANT *args, int count, VARIANT *out) { return give_range(out, of(self)); }
+
+const member element_members[] = {
+	{L"tagName", tag_name},
+	{L"id", .attribute = L"id", .kind = AS_TEXT},
+	{L"className", .attribute = L"class", .kind = AS_TEXT},
+	{L"title", .attribute = L"title", .kind = AS_TEXT},
+	{L"lang", .attribute = L"lang", .kind = AS_TEXT},
+	{L"language", .attribute = L"language", .kind = AS_TEXT},
+	{L"dir", .attribute = L"dir", .kind = AS_TEXT},
+	{L"accessKey", .attribute = L"accesskey", .kind = AS_TEXT},
+	{L"tabIndex", .attribute = L"tabindex", .kind = AS_NUMBER},
+	{L"hideFocus", .attribute = L"hidefocus", .kind = AS_FLAG},
+	{L"scopeName", .attribute = L"scopename", .kind = AS_TEXT},
+	{L"parentElement", parent_element},
+	{L"document", node_document},
+	{L"style", element_style, put_element_style},
+	{L"runtimeStyle", element_style},
+	{L"currentStyle", element_current_style},
+	{L"children", element_children},
+	{L"all", element_all},
+	{L"sourceIndex", source_index},
+	{L"innerHTML", inner_markup, put_inner_markup},
+	{L"outerHTML", outer_markup, put_outer_markup},
+	{L"innerText", inner_text, put_inner_text},
+	{L"outerText", inner_text, put_outer_text},
+	{L"insertAdjacentHTML", .call = insert_markup},
+	{L"insertAdjacentText", .call = insert_text},
+	{L"insertAdjacentElement", .call = insert_element},
+	{L"getAttribute", .call = get_attribute},
+	{L"setAttribute", .call = put_attribute},
+	{L"removeAttribute", .call = remove_attribute},
+	{L"hasAttribute", .call = has_attribute},
+	{L"clearAttributes", .call = clear_attributes},
+	{L"mergeAttributes", .call = merge_attributes},
+	{L"getElementsByTagName", .call = by_tag},
+	{L"getElementsByClassName", .call = by_class},
+	{L"querySelector", .call = select_one},
+	{L"querySelectorAll", .call = select_all},
+	{L"msMatchesSelector", .call = matches_selector},
+	{L"offsetLeft", offset_left},
+	{L"offsetTop", offset_top},
+	{L"offsetWidth", offset_width},
+	{L"offsetHeight", offset_height},
+	{L"offsetParent", get_offset_parent},
+	{L"clientLeft", client_left},
+	{L"clientTop", client_top},
+	{L"clientWidth", client_width},
+	{L"clientHeight", client_height},
+	{L"scrollWidth", scroll_width},
+	{L"scrollHeight", scroll_height},
+	{L"scrollLeft", scroll_left, put_scroll_left},
+	{L"scrollTop", scroll_top, put_scroll_top},
+	{L"scrollIntoView", .call = scroll_here},
+	{L"doScroll", .call = nothing},
+	{L"getBoundingClientRect", .call = bounding_box},
+	{L"click", .call = element_click},
+	{L"focus", .call = element_focus},
+	{L"setActive", .call = element_focus},
+	{L"blur", .call = element_blur},
+	{L"fireEvent", .call = element_fire},
+	{L"setCapture", .call = take_pointer},
+	{L"releaseCapture", .call = let_pointer_go},
+	{L"readyState", element_ready},
+	{L"disabled", .attribute = L"disabled", .kind = AS_FLAG},
+	{L"isDisabled", element_disabled},
+	{L"canHaveChildren", holds_children},
+	{L"canHaveHTML", holds_children},
+	{L"isTextEdit", is_text_edit},
+	{L"parentTextEdit", parent_text_edit},
+	{L"contentEditable", content_editable, put_content_editable},
+	{L"isContentEditable", is_editable},
+	{L"uniqueNumber", unique_number},
+	{L"uniqueID", unique_id},
+	{L"toString", .call = element_to_string},
+	{0}};
