@@ -277,3 +277,99 @@ static HRESULT give_attribute(VARIANT *out, node *owner, const WCHAR *name)
 }
 
 static HRESULT attributes_length(object *self, VARIANT *out) { return give_number(out, of(self)->top->attribute_count); }
+
+static HRESULT attributes_item(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const owner = of(self)->top;
+	if (is_missing(args, count, 0))
+		return E_INVALIDARG;
+	if (args[0].vt == VT_BSTR) {
+		const WCHAR *const name = args[0].bstrVal ? args[0].bstrVal : L"";
+		return attribute_of(owner, name) ? give_attribute(out, owner, name) : give_object(out, NULL);
+	} else {
+		const int index = number_of(args, -1);
+		return index >= 0 && index < owner->attribute_count ? give_attribute(out, owner, owner->attributes[index].name) : E_INVALIDARG;
+	}
+}
+
+static BOOL find_attribute_item(object *self, const WCHAR *name, VARIANT *out)
+{
+	node *const owner = of(self)->top;
+	if (*name && !name[StrSpnW(name, L"0123456789")]) {
+		const int index = StrToIntW(name);
+		return index < owner->attribute_count && SUCCEEDED(give_attribute(out, owner, owner->attributes[index].name));
+	}
+	return attribute_of(owner, name) && SUCCEEDED(give_attribute(out, owner, name));
+}
+
+static HRESULT attributes_enumerate(object *self, VARIANT *out)
+{
+	node *const owner = of(self)->top;
+	VARIANT *const values = allocate((owner->attribute_count + 1) * sizeof *values);
+	int index;
+	if (!values)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < owner->attribute_count; ++index)
+		give_attribute(values + index, owner, owner->attributes[index].name);
+	return give_enumerator(out, values, owner->attribute_count);
+}
+
+static const member attributes_members[] = {
+	{L"length", attributes_length},
+	{L"item", .call = attributes_item},
+	{L"getNamedItem", .call = attributes_item},
+	{L"_newEnum", attributes_enumerate},
+	{0}};
+static const face *const attributes_faces[] = {&face_IHTMLAttributeCollection, &face_IHTMLAttributeCollection2, NULL};
+static const member *const attributes_tables[] = {attributes_members, NULL};
+static class_info attributes_class = {attributes_faces, attributes_tables, destroy_collection, find_attribute_item};
+
+HRESULT give_attributes(VARIANT *out, node *element) { return give_list(out, &attributes_class, element, NULL, NULL, FALSE); }
+
+/* ---- one after the other ---- */
+
+typedef struct {
+	IEnumVARIANT methods;
+	LONG references;
+	VARIANT *values;
+	int count, next;
+} enumerator;
+
+static HRESULT WINAPI enum_QueryInterface(IEnumVARIANT *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IEnumVARIANT) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumVARIANT_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI enum_AddRef(IEnumVARIANT *face) { return InterlockedIncrement(&((enumerator *)face)->references); }
+
+static ULONG WINAPI enum_Release(IEnumVARIANT *face)
+{
+	enumerator *const self = (enumerator *)face;
+	const ULONG left = InterlockedDecrement(&self->references);
+	int index;
+	if (left)
+		return left;
+	for (index = 0; index < self->count; ++index)
+		VariantClear(self->values + index);
+	release_memory(self->values);
+	release_memory(self);
+	InterlockedDecrement(&objects);
+	return 0;
+}
+
+static HRESULT WINAPI enum_Next(IEnumVARIANT *face, ULONG wanted, VARIANT *out, ULONG *got)
+{
+	enumerator *const self = (enumerator *)face;
+	ULONG done = 0;
+	for (; done < wanted && self->next < self->count; ++done) {
+		VariantInit(out + done);
+		VariantCopy(out + done, self->values + self->next++);
+	}
+	if (got)
+		*got = done;
+	return done == wanted ? S_OK : S_FALSE;
+}
