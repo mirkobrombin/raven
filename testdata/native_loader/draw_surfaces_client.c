@@ -441,3 +441,57 @@ static void paint(IDirectDrawSurface7 *surface, DWORD seed)
 		}
 	IDirectDrawSurface7_Unlock(surface, NULL);
 }
+
+static void locks(void)
+{
+	IDirectDrawSurface7 *surface = memory(16, 9, &solid, 0);
+	DDSURFACEDESC2 about = {.dwSize = sizeof about}, second = {.dwSize = sizeof second};
+	RECT part = {2, 1, 7, 5}, outside = {2, 1, 17, 5}, empty = {4, 4, 4, 4}, inside = {8, 6, 10, 8};
+	HDC dc = NULL, again = NULL;
+	note("lock %x", (int)IDirectDrawSurface7_Lock(surface, NULL, &about, DDLOCK_WAIT, NULL));
+	note(" flags %x", (int)about.dwFlags);
+	note(" second %x", (int)IDirectDrawSurface7_Lock(surface, NULL, &second, 0, NULL));
+	note(" dc %x", (int)IDirectDrawSurface7_GetDC(surface, &dc));
+	note(" release %x", (int)IDirectDrawSurface7_ReleaseDC(surface, dc));
+	note(" fill %x", (int)IDirectDrawSurface7_Blt(surface, NULL, NULL, NULL, DDBLT_COLORFILL, &(DDBLTFX){.dwSize = sizeof(DDBLTFX)}));
+	note(" unlock %x", (int)IDirectDrawSurface7_Unlock(surface, NULL));
+	note(" again %x", (int)IDirectDrawSurface7_Unlock(surface, NULL));
+	note("\n");
+	const BYTE *const whole = about.lpSurface;
+	note("part %x", (int)IDirectDrawSurface7_Lock(surface, &part, &about, DDLOCK_WAIT, NULL));
+	note(" at %d size %d %d", (int)((BYTE *)about.lpSurface - whole - about.lPitch), (int)about.dwWidth, (int)about.dwHeight);
+	note(" other part %x", (int)IDirectDrawSurface7_Lock(surface, &inside, &second, DDLOCK_WAIT, NULL));
+	note(" unlock whole %x", (int)IDirectDrawSurface7_Unlock(surface, NULL));
+	note(" unlock %x", (int)IDirectDrawSurface7_Unlock(surface, &part));
+	note(" other %x", (int)IDirectDrawSurface7_Unlock(surface, &inside));
+	note("\n");
+	while (!IDirectDrawSurface7_Unlock(surface, NULL)) {}
+	note("outside %x", (int)IDirectDrawSurface7_Lock(surface, &outside, &about, DDLOCK_WAIT, NULL));
+	note(" empty %x", (int)IDirectDrawSurface7_Lock(surface, &empty, &about, DDLOCK_WAIT, NULL));
+	about.dwSize = 12;
+	note(" short %x", (int)IDirectDrawSurface7_Lock(surface, NULL, &about, DDLOCK_WAIT, NULL));
+	note(" nothing %x", (int)IDirectDrawSurface7_Lock(surface, NULL, NULL, DDLOCK_WAIT, NULL));
+	note("\n");
+	about.dwSize = sizeof about;
+	note("dc %x", (int)IDirectDrawSurface7_GetDC(surface, &dc));
+	note(" again %x", (int)IDirectDrawSurface7_GetDC(surface, &again));
+	note(" lock %x", (int)IDirectDrawSurface7_Lock(surface, NULL, &about, 0, NULL));
+	note(" unlock %x", (int)IDirectDrawSurface7_Unlock(surface, NULL));
+	IDirectDrawSurface7 *of_dc = NULL;
+	note(" owner %x", (int)IDirectDraw7_GetSurfaceFromDC(seven, dc, &of_dc));
+	note(" same %d", of_dc == surface);
+	if (of_dc)
+		left(of_dc);
+	SetPixel(dc, 3, 2, RGB(0x12, 0x34, 0x56));
+	note(" other dc %x", (int)IDirectDrawSurface7_ReleaseDC(surface, (HDC)window));
+	note(" release %x", (int)IDirectDrawSurface7_ReleaseDC(surface, dc));
+	note(" again %x", (int)IDirectDrawSurface7_ReleaseDC(surface, dc));
+	if (!IDirectDrawSurface7_Lock(surface, NULL, &about, DDLOCK_WAIT, NULL))
+		note(" pixel %x", (int)(((DWORD *)((BYTE *)about.lpSurface + 2 * about.lPitch))[3] & 0xffffff));
+	IDirectDrawSurface7_Unlock(surface, NULL);
+	note("\n");
+	left(surface);
+	surface = memory(16, 9, &deep, DDSCAPS_ZBUFFER);
+	note("dc of depth %x\n", surface ? (int)IDirectDrawSurface7_GetDC(surface, &dc) : -1);
+	left(surface);
+}
