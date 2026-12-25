@@ -4,34 +4,8 @@
 #include <mmreg.h>
 #include <msacm.h>
 
-static BOOL CALLBACK count_driver(HACMDRIVERID id, DWORD_PTR instance, DWORD support)
-{
-	(void)id;
-	(void)support;
-	++*(DWORD *)instance;
-	return TRUE;
-}
-
-static BOOL CALLBACK count_tag(HACMDRIVERID id, LPACMFORMATTAGDETAILSW details, DWORD_PTR instance, DWORD support)
-{
-	(void)id;
-	(void)details;
-	(void)support;
-	++*(DWORD *)instance;
-	return TRUE;
-}
-
-static BOOL CALLBACK count_format(HACMDRIVERID id, LPACMFORMATDETAILSW details, DWORD_PTR instance, DWORD support)
-{
-	(void)id;
-	(void)details;
-	(void)support;
-	++*(DWORD *)instance;
-	return TRUE;
-}
-
-/* The audio compression manager: PCM to MS ADPCM and back, mono and stereo, and what it tells a program about its one driver,
-   its format tags and its formats. */
+/* The audio compression manager: PCM to MS ADPCM and back, and a block that asks for steps larger than any sample. What Windows answers to the rest is in
+   audio_codecs_client.c. */
 int raven_entry(void)
 {
 	WAVEFORMATEX pcm = {WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0};
@@ -42,7 +16,7 @@ int raven_entry(void)
 		ACM_FORMATSUGGESTF_WFORMATTAG) != MMSYSERR_NOERROR || compressed->wFormatTag != WAVE_FORMAT_ADPCM)
 		return 18;
 	ADPCMWAVEFORMAT *adpcm = (ADPCMWAVEFORMAT *)compressed;
-	if (adpcm->wSamplesPerBlock != 500 || adpcm->wNumCoef != 7)
+	if (adpcm->wSamplesPerBlock != 1012 || adpcm->wNumCoef != 7)
 		return 19;
 	WAVEFORMATEX suggested_pcm;
 	for (DWORD i = 0; i < sizeof(suggested_pcm); ++i)
@@ -57,18 +31,18 @@ int raven_entry(void)
 		MMSYSERR_NOERROR || suggested_pcm.wBitsPerSample != 8 || suggested_pcm.nBlockAlign != 1)
 		return 45;
 	suggested_pcm.nChannels = 2;
-	if (acmFormatSuggest(NULL, &pcm, &suggested_pcm, sizeof(suggested_pcm), ACM_FORMATSUGGESTF_NCHANNELS) != ACMERR_NOTPOSSIBLE)
+	if (acmFormatSuggest(NULL, &pcm, &suggested_pcm, sizeof(suggested_pcm), ACM_FORMATSUGGESTF_NCHANNELS) != MMSYSERR_NOERROR || suggested_pcm.nBlockAlign != 4)
 		return 46;
 	HACMSTREAM encoder = NULL;
 	if (acmStreamOpen(&encoder, NULL, &pcm, compressed, NULL, 0, 0, 0) != MMSYSERR_NOERROR || !encoder)
 		return 20;
 	DWORD encoded_size = 0;
-	if (acmStreamSize(encoder, 1000, &encoded_size, ACM_STREAMSIZEF_SOURCE) != MMSYSERR_NOERROR || encoded_size != 256)
+	if (acmStreamSize(encoder, 2000, &encoded_size, ACM_STREAMSIZEF_SOURCE) != MMSYSERR_NOERROR || encoded_size != 512)
 		return 21;
-	SHORT pcm_samples[500];
-	for (DWORD i = 0; i < 500; ++i)
+	SHORT pcm_samples[1012];
+	for (DWORD i = 0; i < 1012; ++i)
 		pcm_samples[i] = (SHORT)((LONG)((i * 97) % 12000) - 6000);
-	BYTE encoded[256] = {0};
+	BYTE encoded[512] = {0};
 	ACMSTREAMHEADER encode_header = {0};
 	encode_header.cbStruct = sizeof(encode_header);
 	encode_header.pbSrc = (LPBYTE)pcm_samples;
@@ -88,10 +62,9 @@ int raven_entry(void)
 		return 24;
 	DWORD decoded_size = 0;
 	if (acmStreamSize(decoder, 0, &decoded_size, ACM_STREAMSIZEF_SOURCE) != MMSYSERR_INVALPARAM ||
-		acmStreamSize(decoder, 1500, &decoded_size, ACM_STREAMSIZEF_DESTINATION) != MMSYSERR_NOERROR || decoded_size != 256 ||
-		acmStreamSize(decoder, 255, &decoded_size, ACM_STREAMSIZEF_SOURCE) != ACMERR_NOTPOSSIBLE)
+		acmStreamSize(decoder, 3000, &decoded_size, ACM_STREAMSIZEF_DESTINATION) != MMSYSERR_NOERROR || decoded_size != 512)
 		return 47;
-	SHORT decoded_samples[500] = {0};
+	SHORT decoded_samples[1012] = {0};
 	ACMSTREAMHEADER decode_header = {0};
 	decode_header.cbStruct = sizeof(decode_header);
 	decode_header.pbSrc = encoded;
@@ -111,7 +84,7 @@ int raven_entry(void)
 		encoded[i] = 0x88;
 	if (acmStreamConvert(decoder, &decode_header, ACM_STREAMCONVERTF_BLOCKALIGN) != MMSYSERR_NOERROR ||
 		decode_header.cbSrcLengthUsed != sizeof(encoded) || decode_header.cbDstLengthUsed != sizeof(decoded_samples) ||
-		decoded_samples[499] != -32768)
+		decoded_samples[1011] != -32768)
 		return 60;
 	if (acmStreamUnprepareHeader(decoder, &decode_header, 0) != MMSYSERR_NOERROR ||
 		acmStreamClose(decoder, 0) != MMSYSERR_NOERROR)
