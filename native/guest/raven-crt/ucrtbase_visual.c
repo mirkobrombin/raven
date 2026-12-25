@@ -272,3 +272,94 @@ DECORATED("?_is_exception_typeof@@YAHABVtype_info@@PAU_EXCEPTION_POINTERS@@@Z", 
 	"raven_crt__is_exception_typeof")
 
 /* ---- C functions as C++ declares them ---- */
+
+int raven_open_overload(const char *path, int flags, int permission) { return _open(path, flags, permission); }
+int raven_open_wide_overload(const wchar_t *path, int flags, int permission) { return _wopen(path, flags, permission); }
+int raven_open_shared_overload(const char *path, int flags, int share, int permission) { return _sopen(path, flags, share, permission); }
+int raven_open_wide_shared_overload(const wchar_t *path, int flags, int share, int permission) { return _wsopen(path, flags, share, permission); }
+void raven_invalid_parameter_overload(const wchar_t *what, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t reserved)
+{
+	_invalid_parameter(what, function, file, line, reserved);
+}
+int raven_swprintf_overload(wchar_t *buffer, size_t count, const wchar_t *text, ...)
+{
+	va_list list;
+	va_start(list, text);
+	const int length = _vsnwprintf(buffer, count, text, list);
+	va_end(list);
+	return length;
+}
+DECORATED("?_open@@YAHPBDHH@Z", "?_open@@YAHPEBDHH@Z", "raven_open_overload")
+DECORATED("?_wopen@@YAHPB_WHH@Z", "?_wopen@@YAHPEB_WHH@Z", "raven_open_wide_overload")
+DECORATED("?_sopen@@YAHPBDHHH@Z", "?_sopen@@YAHPEBDHHH@Z", "raven_open_shared_overload")
+DECORATED("?_wsopen@@YAHPB_WHHH@Z", "?_wsopen@@YAHPEB_WHHH@Z", "raven_open_wide_shared_overload")
+DECORATED("?_invalid_parameter@@YAXPBG00II@Z", "?_invalid_parameter@@YAXPEBG00I_K@Z", "raven_invalid_parameter_overload")
+DECORATED("?swprintf@@YAHPAGIPBGZZ", "?swprintf@@YAHPEAG_KPEBGZZ", "raven_swprintf_overload")
+DECORATED("?swprintf@@YAHPA_WIPB_WZZ", "?swprintf@@YAHPEA_W_KPEB_WZZ", "raven_swprintf_overload")
+DECORATED("?vswprintf@@YAHPA_WIPB_WPAD@Z", "?vswprintf@@YAHPEA_W_KPEB_WPEAD@Z", "_vsnwprintf")
+
+/* ---- helpers the libraries give their own code, and programs that import them ---- */
+
+/* The hooks of the runtime checks belong to the debugger, which has none here. */
+OWN(void *, _CRT_RTC_INIT)(void *one, void **two, int three, int four, int five) { return NULL; }
+OWN(void *, _CRT_RTC_INITW)(void *one, void **two, int three, int four, int five) { return NULL; }
+OWN(void, __telemetry_main_invoke_trigger)(void *module) {}
+OWN(void, __telemetry_main_return_trigger)(void *module) {}
+OWN(void, __crt_debugger_hook)(int reserved) {}
+
+OWN(void *, _encoded_null)(void) { return EncodePointer(NULL); }
+OWN(void *, _encode_pointer)(void *pointer) { return EncodePointer(pointer); }
+OWN(void *, _decode_pointer)(void *pointer) { return DecodePointer(pointer); }
+
+OWN(BOOL, __crtInitializeCriticalSectionEx)(CRITICAL_SECTION *section, DWORD spins, DWORD flags)
+{
+	return InitializeCriticalSectionEx(section, spins, flags);
+}
+OWN(BOOL, __vcrt_InitializeCriticalSectionEx)(CRITICAL_SECTION *section, DWORD spins, DWORD flags)
+{
+	return InitializeCriticalSectionEx(section, spins, flags);
+}
+OWN(int, __crtGetLocaleInfoEx)(const wchar_t *locale, DWORD kind, wchar_t *buffer, int count) { return GetLocaleInfoEx(locale, kind, buffer, count); }
+OWN(void, __crtSleep)(DWORD time) { Sleep(time); }
+OWN(void, __crtTerminateProcess)(UINT code) { TerminateProcess(GetCurrentProcess(), code); }
+OWN(LPTOP_LEVEL_EXCEPTION_FILTER, __crtSetUnhandledExceptionFilter)(LPTOP_LEVEL_EXCEPTION_FILTER filter) { return SetUnhandledExceptionFilter(filter); }
+OWN(LONG, __crtUnhandledException)(EXCEPTION_POINTERS *pointers)
+{
+	SetUnhandledExceptionFilter(NULL);
+	return UnhandledExceptionFilter(pointers);
+}
+OWN(WORD, __crtGetShowWindowMode)(void)
+{
+	STARTUPINFOW info;
+	GetStartupInfoW(&info);
+	return info.dwFlags & STARTF_USESHOWWINDOW ? info.wShowWindow : SW_SHOWDEFAULT;
+}
+
+#ifdef __x86_64__
+OWN(void, __crtCaptureCurrentContext)(CONTEXT *context) { RtlCaptureContext(context); }
+
+/* The registers as the caller of the function that asks will find them again. */
+OWN(void, __crtCapturePreviousContext)(CONTEXT *context)
+{
+	RtlCaptureContext(context);
+	for (int frame = 0; frame < 2; ++frame) {
+		ULONG64 base, establisher;
+		void *data;
+		RUNTIME_FUNCTION *const function = RtlLookupFunctionEntry(context->Rip, &base, NULL);
+		if (!function)
+			break;
+		RtlVirtualUnwind(0, base, context->Rip, function, context, &data, &establisher, NULL);
+	}
+}
+#endif
+
+OWN(void, _vacopy)(va_list *to, va_list from) { va_copy(*to, from); }
+
+OWN(int, __swprintf_l)(wchar_t *buffer, const wchar_t *text, void *locale, ...)
+{
+	va_list list;
+	va_start(list, locale);
+	const int length = raven_crt__vswprintf_l(buffer, text, locale, list);
+	va_end(list);
+	return length;
+}
