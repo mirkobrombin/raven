@@ -93,3 +93,98 @@ LONG WINAPI SHRegCloseUSKey(HUSKEY handle)
 	HeapFree(GetProcessHeap(), 0, key);
 	return ERROR_SUCCESS;
 }
+
+/* The user's value, then the machine's, then what the caller holds for one. */
+static LONG read_value(const SettingsKey *key, const void *name, BOOL wide, DWORD *type, void *data, DWORD *size, BOOL no_user, const void *fallback, DWORD fallback_size)
+{
+	const HKEY sides[] = {no_user ? NULL : key->user, key->machine};
+	const DWORD room = size ? *size : 0;
+	LONG status = ERROR_FILE_NOT_FOUND;
+	for (int side = 0; side < 2 && status && status != ERROR_MORE_DATA; ++side)
+		if (sides[side]) {
+			if (size)
+				*size = room;
+			status = wide ? RegQueryValueExW(sides[side], name, NULL, type, data, size) : RegQueryValueExA(sides[side], name, NULL, type, data, size);
+		}
+	if (status && status != ERROR_MORE_DATA && fallback && fallback_size && data && size) {
+		if (room < fallback_size) {
+			*size = fallback_size;
+			return ERROR_MORE_DATA;
+		}
+		memmove(data, fallback, fallback_size);
+		*size = fallback_size;
+		status = ERROR_SUCCESS;
+	}
+	return status;
+}
+
+LONG WINAPI SHRegQueryUSValueW(HUSKEY key, LPCWSTR name, LPDWORD type, void *data, LPDWORD size, BOOL no_user, void *fallback, DWORD fallback_size)
+{
+	return key ? read_value(key, name, TRUE, type, data, size, no_user, fallback, fallback_size) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegQueryUSValueA(HUSKEY key, LPCSTR name, LPDWORD type, void *data, LPDWORD size, BOOL no_user, void *fallback, DWORD fallback_size)
+{
+	return key ? read_value(key, name, FALSE, type, data, size, no_user, fallback, fallback_size) : ERROR_INVALID_PARAMETER;
+}
+
+/* A side is written when it is forced, or when it is wanted and has no such value yet. */
+static LONG write_value(SettingsKey *key, const void *name, BOOL wide, DWORD type, const void *data, DWORD size, DWORD flags)
+{
+	const struct { HKEY root, *side; DWORD wanted, forced; } sides[] = {{HKEY_CURRENT_USER, &key->user, SHREGSET_HKCU, SHREGSET_FORCE_HKCU},
+		{HKEY_LOCAL_MACHINE, &key->machine, SHREGSET_HKLM, SHREGSET_FORCE_HKLM}};
+	LONG status = ERROR_SUCCESS;
+	for (int at = 0; at < 2 && !status; ++at) {
+		if (!(flags & (sides[at].wanted | sides[at].forced)))
+			continue;
+		if (!(flags & sides[at].forced) && *sides[at].side &&
+			!(wide ? RegQueryValueExW(*sides[at].side, name, NULL, NULL, NULL, NULL) : RegQueryValueExA(*sides[at].side, name, NULL, NULL, NULL, NULL)))
+			continue;
+		HKEY open;
+		if ((status = open_side(sides[at].root, key->path, KEY_SET_VALUE, TRUE, &open)))
+			break;
+		status = wide ? RegSetValueExW(open, name, 0, type, data, size) : RegSetValueExA(open, name, 0, type, data, size);
+		RegCloseKey(open);
+		if (!*sides[at].side)
+			open_side(sides[at].root, key->path, KEY_READ, FALSE, sides[at].side);
+	}
+	return status;
+}
+
+LONG WINAPI SHRegWriteUSValueW(HUSKEY key, LPCWSTR name, DWORD type, const void *data, DWORD size, DWORD flags)
+{
+	return key ? write_value(key, name, TRUE, type, data, size, flags) : ERROR_INVALID_PARAMETER;
+}
+
+LONG WINAPI SHRegWriteUSValueA(HUSKEY key, LPCSTR name, DWORD type, const void *data, DWORD size, DWORD flags)
+{
+	return key ? write_value(key, name, FALSE, type, data, size, flags) : ERROR_INVALID_PARAMETER;
+}
+
+/* By default what the user has goes, or what the machine has when the user has none. */
+static LONG remove_from(SettingsKey *key, const WCHAR *name, SHREGDEL_FLAGS flags, LONG (*remove)(HKEY, const WCHAR *))
+{
+	LONG status = ERROR_FILE_NOT_FOUND;
+	if ((flags == SHREGDEL_DEFAULT || flags & SHREGDEL_HKCU) && key->user && (status = remove(key->user, name)) != ERROR_FILE_NOT_FOUND &&
+		(status || flags == SHREGDEL_DEFAULT))
+		return status;
+	if ((flags == SHREGDEL_DEFAULT || flags & SHREGDEL_HKLM) && key->machine) {
+		const LONG other = remove(key->machine, name);
+		status = status && other ? other : ERROR_SUCCESS;
+	}
+	return status;
+}
+
+static LONG remove_value(HKEY key, const WCHAR *name) { return RegDeleteValueW(key, name); }
+
+static LONG remove_empty(HKEY parent, const WCHAR *name)
+{
+	HKEY key;
+	DWORD keys = 0;
+	LONG status = RegOpenKeyExW(parent, name, 0, KEY_READ, &key);
+	if (status)
+		return status;
+	status = RegQueryInfoKeyW(key, NULL, NULL, NULL, &keys, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+	RegCloseKey(key);
+	return status ? status : keys ? ERROR_KEY_HAS_CHILDREN : RegDeleteKeyW(parent, name);
+}
