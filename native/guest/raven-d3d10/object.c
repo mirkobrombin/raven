@@ -191,3 +191,99 @@ static HRESULT WINAPI shader_geometry(ID3D10EffectShaderVariable *iface, UINT in
 {
 	return shader_get((variable *)iface, index, STAGE_GEOMETRY, (IUnknown **)out);
 }
+
+static HRESULT WINAPI shader_pixel(ID3D10EffectShaderVariable *iface, UINT index, ID3D10PixelShader **out)
+{
+	return shader_get((variable *)iface, index, STAGE_PIXEL, (IUnknown **)out);
+}
+
+const ID3D10EffectShaderVariableVtbl shader_methods = {VARIABLE_METHODS,
+	.GetShaderDesc = shader_desc, .GetVertexShader = shader_vertex, .GetGeometryShader = shader_geometry, .GetPixelShader = shader_pixel,
+	.GetInputSignatureElementDesc = shader_input, .GetOutputSignatureElementDesc = shader_output};
+
+/* ---- what shaders read ---- */
+
+static HRESULT read_bindings(effect *of, shader *self)
+{
+	/* What each thing a shader reads is told by: its name, its kind and its slots, among others. */
+	enum { NAME, KIND, SLOT = 5, SLOTS, FIELDS = 8 };
+	UINT size, header[4];
+	const BYTE *const part = find_part(self->code, self->size, "RDEF", &size);
+	if (!part || size < sizeof header)
+		return S_OK;
+	memcpy(header, part, sizeof header);
+	const UINT count = header[2], first = header[3];
+	if (first > size || count > (size - first) / (FIELDS * 4))
+		return E_FAIL;
+	self->bindings = keep(of, count * sizeof *self->bindings);
+	if (count && !self->bindings)
+		return E_OUTOFMEMORY;
+	for (UINT index = 0; index < count; ++index) {
+		UINT fields[FIELDS];
+		memcpy(fields, part + first + index * sizeof fields, sizeof fields);
+		const char *const name = text_in(part, size, fields[NAME]);
+		if (!name)
+			return E_FAIL;
+		binding *const own = &self->bindings[self->binding_count];
+		const BOOL buffer = fields[KIND] == D3D10_SIT_CBUFFER || fields[KIND] == D3D10_SIT_TBUFFER;
+		own->variable = effect_variable(of, name, buffer, &own->element);
+		if (!own->variable)
+			continue;
+		own->kind = fields[KIND];
+		own->slot = fields[SLOT];
+		own->count = MAX(fields[SLOTS], 1);
+		++self->binding_count;
+	}
+	return S_OK;
+}
+
+/* "2:SV_Position.xyzw; TEXCOORD0.xy": semantics with their channels, each perhaps with the buffer it goes to before it, and $SKIP for a gap. */
+static UINT read_outputs(char *text, D3D10_SO_DECLARATION_ENTRY *out, UINT room)
+{
+	UINT count = 0;
+	for (char *at = text; *at;) {
+		while (*at == ' ' || *at == ';' || *at == '\t' || *at == '\n' || *at == '\r')
+			*at++ = 0;
+		if (!*at)
+			break;
+		if (count == room)
+			return 0;
+		D3D10_SO_DECLARATION_ENTRY *const entry = &out[count++];
+		memset(entry, 0, sizeof *entry);
+		if (*at >= '0' && *at <= '9') {
+			UINT slot = 0;
+			while (*at >= '0' && *at <= '9')
+				slot = slot * 10 + (UINT)(*at++ - '0');
+			entry->OutputSlot = (BYTE)slot;
+			while (*at == ' ' || *at == ':')
+				++at;
+		}
+		entry->SemanticName = at;
+		entry->ComponentCount = 4;
+		char *digits = NULL;
+		for (; *at && *at != ';' && *at != '.' && *at != ' '; ++at)
+			digits = *at >= '0' && *at <= '9' ? digits ? digits : at : NULL;
+		char *const last = at;
+		while (*at == ' ')
+			++at;
+		if (*at == '.') {
+			static const char channels[] = "xyzwrgba";
+			const char *found = strchr(channels, *++at);
+			entry->StartComponent = found && *found ? (BYTE)((found - channels) % 4) : 0;
+			entry->ComponentCount = 0;
+			for (; *at && *at != ';' && *at != ' '; ++at)
+				++entry->ComponentCount;
+		}
+		if (digits && digits != entry->SemanticName) {
+			for (const char *digit = digits; digit < last; ++digit)
+				entry->SemanticIndex = entry->SemanticIndex * 10 + (UINT)(*digit - '0');
+			*digits = 0;
+		}
+		while (*at && *at != ';')
+			++at;
+		*last = 0;
+		if (same_word(entry->SemanticName, "$SKIP"))
+			entry->SemanticName = NULL;
+	}
+	return count;
+}
