@@ -1,6 +1,6 @@
 #include "api.h"
 #include "printer.h"
-#include "nt/text.h"
+#include "spooler_records.h"
 
 #include <algorithm>
 #include <cstring>
@@ -11,8 +11,10 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t error_access_denied = 5, error_invalid_handle = 6, error_invalid_parameter = 87, error_not_implemented = 120,
-	error_insufficient_buffer = 122, error_invalid_printer = 1801, error_invalid_level = 1804, error_invalid_form = 1902;
+using namespace spooler;
+
+constexpr uint32_t error_access_denied = 5, error_invalid_handle = 6, error_invalid_data = 13, error_invalid_parameter = 87, error_not_implemented = 120,
+	error_invalid_level = 124, error_invalid_printer = 1801, error_no_document = 3003;
 constexpr uint64_t failed_capability = UINT32_MAX;
 const char *const driver_name = "Raven PDF", *const port_name = "USB001:", *const processor_name = "winprint";
 
@@ -367,6 +369,32 @@ void register_spooler_api(ApiRegistry &registry)
 	registry.add("FindNextPrinterChangeNotification", 4, [](ApiCall &call) { call.fail(error_invalid_handle); });
 	registry.add("FindClosePrinterChangeNotification", 1, [](ApiCall &call) { call.fail(error_invalid_handle); });
 	registry.add("FlushPrinter", 5, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	// ExtDeviceMode(window, driver, output, device, port, input, profile, mode), from before DocumentProperties.
+	registry.add("ExtDeviceMode", 8, [](ApiCall &call) {
+		auto inner = call.with({call[0], 0, call[3], call[2], call[5], call[7]});
+		document_properties(inner, false);
+		call.ret(inner.result);
+	});
+	// Nothing comes back from a printer, and its document is not a file a program may write.
+	registry.add("ReadPrinter", 4, [](ApiCall &call) {
+		if (call[3])
+			call.store<uint32_t>(call[3], 0);
+		if (printer_of(call))
+			call.fail(error_invalid_handle);
+	});
+	registry.add("SeekPrinter", 6, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("GetSpoolFileHandle", 1, [](ApiCall &call) { call.fail(error_no_document, UINT64_MAX); });
+	registry.add("XcvDataW", 8, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("FreePrinterNotifyInfo", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("PrinterProperties", 2, [](ApiCall &call) {
+		if (printer_of(call))
+			call.fail(error_not_implemented);
+	});
+	registry.add("ConnectToPrinterDlg", 2, [](ApiCall &call) { call.ret(0); });
+	registry.add("SpoolerInit", 0, [](ApiCall &call) { call.ret(1); });
+	registry.add("PerfOpen", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("PerfCollect", 4, [](ApiCall &call) { call.ret(0); });
+	registry.add("PerfClose", 0, [](ApiCall &call) { call.ret(0); });
 	registry.add("ScheduleJob", 2, [](ApiCall &call) { call.fail(error_invalid_parameter); });
 }
 
