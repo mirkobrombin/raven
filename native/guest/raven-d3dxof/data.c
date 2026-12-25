@@ -193,3 +193,66 @@ HRESULT create_data(x_file *file, x_object *own, IDirectXFileData **out)
 }
 
 /* ---- the objects of a file ---- */
+
+typedef struct {
+	IDirectXFileEnumObject IDirectXFileEnumObject_iface;
+	LONG references;
+	x_file *file;
+	UINT next;
+	BOOL told;                  /* of what stopped the reading */
+} enum_object;
+
+static void enum_free(enum_object *self)
+{
+	x_release(self->file);
+	FREE(self);
+}
+
+COUNTED(enum_object, enum, IDirectXFileEnumObject, &IID_IDirectXFileEnumObject)
+
+/* A mistake in the file is told where the objects before it end, once. */
+static HRESULT WINAPI enum_next(IDirectXFileEnumObject *iface, IDirectXFileData **out)
+{
+	enum_object *const self = (enum_object *)iface;
+	if (!out)
+		return DXFILEERR_BADVALUE;
+	*out = NULL;
+	if (self->next < self->file->top.count)
+		return create_data(self->file, self->file->top.children[self->next++], out);
+	if (self->told || self->file->failure == X_FINE || self->file->failure == X_BAD_REFERENCE)
+		return DXFILEERR_NOMOREOBJECTS;
+	self->told = TRUE;
+	return code_of(self->file->failure);
+}
+
+static HRESULT find(enum_object *self, const char *name, const GUID *id, IDirectXFileData **out)
+{
+	if (!out || (!name && !id))
+		return DXFILEERR_BADVALUE;
+	*out = NULL;
+	x_object *const own = x_find(&self->file->top, name, id);
+	return own ? create_data(self->file, own, out) : DXFILEERR_NOTFOUND;
+}
+
+static HRESULT WINAPI enum_by_id(IDirectXFileEnumObject *iface, REFGUID id, IDirectXFileData **out)
+{
+	return find((enum_object *)iface, NULL, id, out);
+}
+
+static HRESULT WINAPI enum_by_name(IDirectXFileEnumObject *iface, const char *name, IDirectXFileData **out)
+{
+	return find((enum_object *)iface, name, NULL, out);
+}
+
+HRESULT create_enum(x_file *file, IDirectXFileEnumObject **out)
+{
+	static IDirectXFileEnumObjectVtbl methods = {enum_query, enum_add, enum_release, enum_next, enum_by_id, enum_by_name};
+	enum_object *const self = ALLOC(sizeof *self);
+	if (!self)
+		return DXFILEERR_BADALLOC;
+	*self = (enum_object){{&methods}, 1, file};
+	x_add(file);
+	InterlockedIncrement(&objects);
+	*out = &self->IDirectXFileEnumObject_iface;
+	return DXFILE_OK;
+}
