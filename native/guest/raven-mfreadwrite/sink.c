@@ -96,3 +96,91 @@ static HRESULT take_type(IMFStreamSink *stream, IMFMediaType *type)
 	IMFMediaTypeHandler_Release(handler);
 	return status;
 }
+
+static HRESULT WINAPI sink_add(IMFSinkWriterEx *face, IMFMediaType *type, DWORD *index)
+{
+	sink_writer *const self = (sink_writer *)face;
+	IMFStreamSink *stream = NULL;
+	DWORD identifier, characteristics;
+	HRESULT status;
+	if (!type || !index)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (self->writing)
+		status = MF_E_INVALIDREQUEST;
+	else if (SUCCEEDED(status = IMFMediaSink_GetCharacteristics(self->sink, &characteristics)) && (characteristics & MEDIASINK_FIXED_STREAMS))
+		status = MF_E_STREAMSINKS_FIXED;
+	for (identifier = 0; SUCCEEDED(status) && !stream; ++identifier) {
+		status = IMFMediaSink_AddStreamSink(self->sink, identifier, type, &stream);
+		if (status == MF_E_STREAMSINK_EXISTS)
+			status = S_OK;
+	}
+	if (SUCCEEDED(status) && SUCCEEDED(status = keep_stream(self, stream)))
+		*index = self->count - 1;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI sink_input(IMFSinkWriterEx *face, DWORD index, IMFMediaType *type, IMFAttributes *parameters)
+{
+	sink_writer *const self = (sink_writer *)face;
+	HRESULT status;
+	if (!type)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	status = index >= self->count ? MF_E_INVALIDSTREAMNUMBER : self->writing ? MF_E_INVALIDREQUEST : take_type(self->streams[index].sink, type);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI sink_begin(IMFSinkWriterEx *face)
+{
+	sink_writer *const self = (sink_writer *)face;
+	IMFPresentationTimeSource *time = NULL;
+	HRESULT status;
+	EnterCriticalSection(&self->lock);
+	if (self->writing || !self->count)
+		status = MF_E_INVALIDREQUEST;
+	else if (SUCCEEDED(status = MFCreatePresentationClock(&self->clock)) && SUCCEEDED(status = MFCreateSystemTimeSource(&time)) &&
+		SUCCEEDED(status = IMFPresentationClock_SetTimeSource(self->clock, time)) &&
+		SUCCEEDED(status = IMFMediaSink_SetPresentationClock(self->sink, self->clock)) && SUCCEEDED(status = IMFPresentationClock_Start(self->clock, 0)))
+		self->writing = TRUE;
+	else if (self->clock) {
+		IMFPresentationClock_Release(self->clock);
+		self->clock = NULL;
+	}
+	if (time)
+		IMFPresentationTimeSource_Release(time);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* ---- the samples ---- */
+
+static HRESULT ready_for(const sink_writer *self, DWORD index)
+{
+	return !self->writing || self->finished ? MF_E_INVALIDREQUEST : index >= self->count ? MF_E_INVALIDSTREAMNUMBER : S_OK;
+}
+
+static HRESULT WINAPI sink_write(IMFSinkWriterEx *face, DWORD index, IMFSample *sample)
+{
+	sink_writer *const self = (sink_writer *)face;
+	LONGLONG time = 0;
+	DWORD size = 0;
+	HRESULT status;
+	if (!sample)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (SUCCEEDED(status = ready_for(self, index)) && SUCCEEDED(status = IMFSample_GetSampleTime(sample, &time)) &&
+		SUCCEEDED(status = IMFSample_GetTotalLength(sample, &size)) &&
+		SUCCEEDED(status = IMFStreamSink_ProcessSample(self->streams[index].sink, sample))) {
+		MF_SINK_WRITER_STATISTICS *const seen = &self->streams[index].seen;
+		seen->llLastTimestampReceived = seen->llLastTimestampProcessed = time;
+		++seen->qwNumSamplesReceived;
+		++seen->qwNumSamplesProcessed;
+		seen->qwByteCountProcessed += size;
+		self->any_sample = TRUE;
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
