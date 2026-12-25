@@ -154,3 +154,85 @@ static HRESULT WINAPI site_query(IOleClientSite *face, REFIID riid, void **out)
 }
 
 static HRESULT WINAPI place_query(IOleInPlaceSite *face, REFIID riid, void **out) { return site_query(&site, riid, out); }
+
+static BOOL is_red(void)
+{
+	const HWND inside = GetWindow(host, GW_CHILD);
+	const HDC screen = GetDC(host), dc = CreateCompatibleDC(screen);
+	const HBITMAP picture = CreateCompatibleBitmap(screen, 400, 300), before = SelectObject(dc, picture);
+	COLORREF within, outside;
+	SendMessageW(inside, WM_PRINT, (WPARAM)dc, PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+	within = GetPixel(dc, 60, 50);
+	outside = GetPixel(dc, 10, 50);
+	SelectObject(dc, before);
+	DeleteObject(picture);
+	DeleteDC(dc);
+	ReleaseDC(host, screen);
+	return within == RGB(255, 0, 0) && outside == RGB(255, 255, 255);
+}
+
+static int check_browser(void)
+{
+	WCHAR path[MAX_PATH];
+	IWebBrowser2 *browser;
+	IOleObject *object;
+	IDispatch *names;
+	IHTMLDocument2 *document;
+	READYSTATE state;
+	VARIANT address;
+	RECT box = {0, 0, 400, 300};
+	BSTR title = NULL, wanted;
+	WCHAR kept[32];
+	CHECK((host = CreateWindowExW(0, L"Static", L"host", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 440, 360, NULL, NULL, NULL, NULL)));
+	CHECK(CoCreateInstance(&CLSID_WebBrowser, NULL, CLSCTX_INPROC_SERVER, &IID_IWebBrowser2, (void **)&browser) == S_OK);
+	CHECK(IWebBrowser2_QueryInterface(browser, &IID_IOleObject, (void **)&object) == S_OK);
+	CHECK(IOleObject_SetClientSite(object, &site) == S_OK);
+	CHECK(IOleObject_DoVerb(object, OLEIVERB_INPLACEACTIVATE, NULL, &site, 0, host, &box) == S_OK);
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	PathRemoveFileSpecW(path);
+	PathAppendW(path, L"page_tests.html");
+	V_VT(&address) = VT_BSTR;
+	V_BSTR(&address) = SysAllocString(path);
+	CHECK(IWebBrowser2_Navigate2(browser, &address, NULL, NULL, NULL, NULL) == S_OK);
+	VariantClear(&address);
+	CHECK(IWebBrowser2_get_Document(browser, &names) == S_OK && names);
+	CHECK(IDispatch_QueryInterface(names, &IID_IHTMLDocument2, (void **)&document) == S_OK);
+	IDispatch_Release(names);
+	CHECK(settled(document, L"running"));
+	CHECK(IHTMLDocument2_get_title(document, &title) == S_OK && title);
+	say(title);
+	lstrcpynW(kept, title, ARRAYSIZE(kept));
+	SysFreeString(title);
+	CHECK(StrCmpNW(kept, L"FAIL", 4));
+	CHECK(IWebBrowser2_get_ReadyState(browser, &state) == S_OK && state == READYSTATE_COMPLETE);
+	CHECK(IWebBrowser2_get_LocationName(browser, &title) == S_OK && !StrCmpNW(title, kept, 4));
+	SysFreeString(title);
+	CHECK(is_red());
+	/* There and back again. */
+	wanted = SysAllocString(L"about:blank");
+	CHECK(IWebBrowser2_Navigate(browser, wanted, NULL, NULL, NULL, NULL) == S_OK);
+	SysFreeString(wanted);
+	IHTMLDocument2_Release(document);
+	CHECK(IWebBrowser2_GoBack(browser) == S_OK && IWebBrowser2_GoBack(browser) == E_FAIL);
+	CHECK(IWebBrowser2_get_LocationURL(browser, &title) == S_OK && StrStrIW(title, L"page_tests.html"));
+	SysFreeString(title);
+	CHECK(IOleObject_Close(object, OLECLOSE_NOSAVE) == S_OK && IOleObject_SetClientSite(object, NULL) == S_OK);
+	IOleObject_Release(object);
+	CHECK(!IWebBrowser2_Release(browser));
+	DestroyWindow(host);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	WCHAR line[64];
+	int failed;
+	OleInitialize(NULL);
+	failed = check_document();
+	if (!failed)
+		failed = check_browser();
+	OleUninitialize();
+	wsprintfW(line, failed ? L"FAIL at line %d" : L"%d checks passed by the program", failed ? failed : checks);
+	say(line);
+	ExitProcess(failed != 0);
+}
