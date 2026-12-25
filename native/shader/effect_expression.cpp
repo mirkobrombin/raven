@@ -171,3 +171,79 @@ protected:
 		return step > 1 ? compute(op_mul, {moved, number(step)}) : moved;
 	}
 	virtual Source register_sum(const Source &a, const Source &b) { return compute(op_add, {a, b}); }
+
+	std::optional<Place> place(const Expr &expr)
+	{
+		if (expr.kind == Expr::Kind::name) {
+			const Variable *variable = parameter(expr.text);
+			if (!variable)
+				return std::nullopt;
+			if (variable->type.shape != Type::Shape::scalar && variable->type.shape != Type::Shape::vector && variable->type.shape != Type::Shape::matrix)
+				fail(expr.line, "'" + expr.text + "' is not a number");
+			return Place{place_of(*variable), variable->type, {}};
+		}
+		if (expr.kind != Expr::Kind::index)
+			return std::nullopt;
+		auto own = place(*expr.operands[0]);
+		if (!own || (own->type.array.empty() && (own->type.shape != Type::Shape::matrix || by_columns(own->type))))
+			return std::nullopt;
+		uint32_t step = own->type.array.empty() ? 1 : by_columns(own->type) ? own->type.columns : own->type.rows;
+		if (own->type.array.empty())
+			own->type = Type::make_vector(own->type.scalar, own->type.columns);
+		else {
+			own->type.array.erase(own->type.array.begin());
+			for (const auto size : own->type.array)
+				step *= size;
+		}
+		const Expr &at = *expr.operands[1];
+		if (at.kind == Expr::Kind::literal) {
+			own->first += uint32_t(at.number) * step;
+			return own;
+		}
+		const Source moved = register_index(at, step);
+		own->index = own->index.table ? register_sum(own->index, moved) : moved;
+		return own;
+	}
+
+	virtual Scalar kind_of(const Type &) const { return Scalar::floating; }
+
+	Value read(const Place &from, uint32_t line) const
+	{
+		if (!from.type.array.empty())
+			fail(line, "an array is not a value");
+		Value value;
+		value.rows = from.type.rows;
+		const bool turned = by_columns(from.type);
+		for (uint32_t row = 0; row < from.type.rows; ++row)
+			for (uint32_t column = 0; column < from.type.columns; ++column)
+				value.push_back({constant, (from.first + (turned ? column : row)) * 4 + (turned ? row : column), from.index.table, from.index.offset,
+					kind_of(from.type)});
+		return value;
+	}
+
+	// ---- expressions ----
+
+	Source one(const Expr &expr)
+	{
+		const Value value = generate(expr);
+		if (value.size() != 1)
+			fail(expr.line, "expected one number");
+		return value[0];
+	}
+
+	// The number without what follows its point.
+	Source whole(const Source &from)
+	{
+		const Source size = compute(op_max, {from, compute(op_neg, {from})});
+		const Source low = compute(op_add, {size, compute(op_neg, {compute(op_frc, {size})})});
+		return compute(op_cmp, {from, low, compute(op_neg, {low})});
+	}
+
+	Source truth(const Source &from)
+	{
+		// 0 - (x * x) >= 0 only for zero.
+		const Source square = compute(op_neg, {compute(op_mul, {from, from})});
+		return compute(op_cmp, {square, number(0), number(1)});
+	}
+
+	Source inverted(const Source &from) { return compute(op_add, {number(1), compute(op_neg, {from})}); }
