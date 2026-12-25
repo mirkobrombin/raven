@@ -96,3 +96,98 @@ HRESULT WINAPI AtlOldModuleAddTermFunc(atl_old_module *module, void (WINAPI *fun
 	LeaveCriticalSection(&module->static_lock);
 	return S_OK;
 }
+
+HRESULT WINAPI AtlModuleGetClassObject(atl_old_module *module, REFCLSID clsid, REFIID riid, void **out)
+{
+	atl_object_entry *entry;
+	if (!module)
+		return E_INVALIDARG;
+	if (!module->objects)
+		return CLASS_E_CLASSNOTAVAILABLE;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	EACH_OBJECT(module, entry)
+	{
+		HRESULT status = S_OK;
+		if (!entry->get_class_object || !IsEqualGUID(entry->clsid, clsid))
+			continue;
+		EnterCriticalSection(&module->object_lock);
+		if (!ATL_CACHE(entry)->factory)
+			status = entry->get_class_object(entry->create_instance, &IID_IUnknown, (void **)&ATL_CACHE(entry)->factory);
+		LeaveCriticalSection(&module->object_lock);
+		return ATL_CACHE(entry)->factory ? IUnknown_QueryInterface(ATL_CACHE(entry)->factory, riid, out) : status;
+	}
+	return CLASS_E_CLASSNOTAVAILABLE;
+}
+
+HRESULT WINAPI AtlModuleRegisterClassObjects(atl_old_module *module, DWORD context, DWORD flags)
+{
+	atl_object_entry *entry;
+	HRESULT status = S_OK;
+	if (!module)
+		return E_INVALIDARG;
+	EACH_OBJECT(module, entry)
+	{
+		IUnknown *factory;
+		if (!entry->get_class_object)
+			continue;
+		if (FAILED(status = entry->get_class_object(entry->create_instance, &IID_IUnknown, (void **)&factory)))
+			break;
+		status = CoRegisterClassObject(entry->clsid, factory, context, flags, &ATL_CACHE(entry)->registered);
+		IUnknown_Release(factory);
+		if (FAILED(status))
+			break;
+	}
+	return status;
+}
+
+HRESULT WINAPI AtlModuleRevokeClassObjects(atl_old_module *module)
+{
+	atl_object_entry *entry;
+	HRESULT status = S_OK;
+	if (!module)
+		return E_INVALIDARG;
+	EACH_OBJECT(module, entry)
+		if (entry->get_class_object && FAILED(status = CoRevokeClassObject(ATL_CACHE(entry)->registered)))
+			break;
+	return status;
+}
+
+HRESULT WINAPI AtlModuleLoadTypeLib(atl_old_module *module, const WCHAR *index, BSTR *path, ITypeLib **out)
+{
+	return module ? AtlLoadTypeLib(module->type_library_module, index, path, out) : E_INVALIDARG;
+}
+
+HRESULT WINAPI AtlModuleRegisterTypeLib(atl_old_module *module, const WCHAR *index)
+{
+	return module ? atl_register_library(module->type_library_module, index) : E_INVALIDARG;
+}
+
+HRESULT WINAPI AtlModuleUnRegisterTypeLib(atl_old_module *module, const WCHAR *index)
+{
+	return module ? atl_unregister_library(module->type_library_module, index) : E_INVALIDARG;
+}
+
+/* An object with a description is one that programs cannot make by class: it goes to the registry only when asked for by itself. */
+static HRESULT register_objects(atl_old_module *module, const CLSID *clsid, BOOL registering)
+{
+	atl_object_entry *entry;
+	EACH_OBJECT(module, entry)
+	{
+		const atl_category_entry *categories;
+		HRESULT status;
+		if (clsid && !IsEqualGUID(entry->clsid, clsid))
+			continue;
+		if (!clsid && entry->description && entry->description())
+			continue;
+		categories = !is_first(module) && entry->categories ? entry->categories() : NULL;
+		if (!registering && categories)
+			AtlRegisterClassCategoriesHelper(entry->clsid, categories, FALSE);
+		if (entry->update_registry && FAILED(status = entry->update_registry(registering)))
+			return status;
+		if (registering && categories && FAILED(status = AtlRegisterClassCategoriesHelper(entry->clsid, categories, TRUE)))
+			return status;
+	}
+	return S_OK;
+}
