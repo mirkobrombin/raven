@@ -244,3 +244,63 @@ HRESULT bag_get(const bag *self, ULONG set_count, const DBPROPIDSET *sets, ULONG
 	release_memory(wanted);
 	return !bad ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
 }
+
+HRESULT bag_info(const bag *self, ULONG set_count, const DBPROPIDSET *sets, ULONG *out_count, DBPROPINFOSET **out, OLECHAR **texts)
+{
+	const ULONG most = max(set_count, 4);
+	ULONG set, place, count, good = 0, bad = 0;
+	DBPROPIDSET *wanted;
+	WCHAR *text = NULL;
+	size_t letters = 1;
+	int index;
+	if (!out_count || !out || (set_count && !sets))
+		return E_INVALIDARG;
+	*out_count = 0;
+	*out = NULL;
+	if (texts)
+		*texts = NULL;
+	if (!(wanted = allocate(most * sizeof *wanted)))
+		return E_OUTOFMEMORY;
+	count = list_sets(self, set_count, sets, wanted);
+	for (index = 0; index < self->count; ++index)
+		letters += lstrlenW(self->known[index].name) + 1;
+	if (texts && !(text = *texts = CoTaskMemAlloc(letters * sizeof(WCHAR)))) {
+		release_memory(wanted);
+		return E_OUTOFMEMORY;
+	}
+	if (!(*out = CoTaskMemAlloc(max(count, 1) * sizeof **out))) {
+		release_memory(wanted);
+		if (texts)
+			CoTaskMemFree(*texts);
+		return E_OUTOFMEMORY;
+	}
+	for (set = 0; set < count; ++set) {
+		const ULONG amount = count_wanted(self, wanted + set);
+		DBPROPINFOSET *const made = *out + set;
+		made->guidPropertySet = wanted[set].guidPropertySet;
+		made->rgPropertyInfos = CoTaskMemAlloc(max(amount, 1) * sizeof(DBPROPINFO));
+		made->cPropertyInfos = made->rgPropertyInfos ? amount : 0;
+		for (place = 0; place < made->cPropertyInfos; ++place) {
+			DBPROPINFO *const info = made->rgPropertyInfos + place;
+			index = find_wanted(self, wanted + set, place);
+			ZeroMemory(info, sizeof *info);
+			VariantInit(&info->vValues);
+			info->dwPropertyID = index < 0 ? wanted[set].rgPropertyIDs[place] : self->known[index].id;
+			if (index < 0) {
+				++bad;
+				continue;
+			}
+			info->dwFlags = self->known[index].flags;
+			info->vtType = self->known[index].type;
+			if (text && text + lstrlenW(self->known[index].name) < *texts + letters) {
+				info->pwszDescription = text;
+				lstrcpyW(text, self->known[index].name);
+				text += lstrlenW(text) + 1;
+			}
+			++good;
+		}
+	}
+	*out_count = count;
+	release_memory(wanted);
+	return !bad ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
