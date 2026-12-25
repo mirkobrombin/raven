@@ -90,3 +90,98 @@ static void show_pins(const char *what, IBaseFilter *filter)
 }
 
 /* ---- what each filter says of itself ---- */
+
+static void writer(void)
+{
+	IBaseFilter *filter;
+	IFileSinkFilter *sink = NULL;
+	IFileSinkFilter2 *second = NULL;
+	IAMFilterMiscFlags *flags = NULL;
+	WCHAR *name = NULL;
+	AM_MEDIA_TYPE type = {{0}};
+	DWORD mode = 9;
+	note("writer %x", (int)make(&CLSID_FileWriter, &IID_IBaseFilter, &filter));
+	if (!filter)
+		return;
+	note(" %x", (int)IBaseFilter_QueryInterface(filter, &IID_IFileSinkFilter, (void **)&sink));
+	note(" %x", (int)IBaseFilter_QueryInterface(filter, &IID_IFileSinkFilter2, (void **)&second));
+	note(" %x", (int)IBaseFilter_QueryInterface(filter, &IID_IAMFilterMiscFlags, (void **)&flags));
+	note(" flags %x\n", flags ? (int)IAMFilterMiscFlags_GetMiscFlags(flags) : -1);
+	show_pins("writer", filter);
+	note("name %x", (int)IFileSinkFilter_GetCurFile(sink, &name, &type));
+	note(" %d", name != NULL);
+	note(" none %x", (int)IFileSinkFilter_SetFileName(sink, NULL, NULL));
+	note(" set %x", (int)IFileSinkFilter_SetFileName(sink, L"written.bin", NULL));
+	note(" get %x", (int)IFileSinkFilter_GetCurFile(sink, &name, &type));
+	note(" [%S] %s", name, kind_of(&type.majortype));
+	note("/%s\n", kind_of(&type.subtype));
+	CoTaskMemFree(name);
+	if (second) {
+		note("mode %x", (int)IFileSinkFilter2_GetMode(second, &mode));
+		note(" %d", (int)mode);
+		note(" one %x", (int)IFileSinkFilter2_SetMode(second, AM_FILE_OVERWRITE));
+		note(" two %x", (int)IFileSinkFilter2_SetMode(second, 2));
+		IFileSinkFilter2_GetMode(second, &mode);
+		note(" now %d there %d\n", (int)mode, GetFileAttributesW(L"written.bin") != INVALID_FILE_ATTRIBUTES);
+		IFileSinkFilter2_Release(second);
+	}
+	if (flags)
+		IAMFilterMiscFlags_Release(flags);
+	show_pins("named", filter);
+	IFileSinkFilter_Release(sink);
+	note("left %d\n", (int)IBaseFilter_Release(filter));
+}
+
+static void mixer(void)
+{
+	IBaseFilter *filter;
+	IConfigAviMux *config = NULL;
+	IConfigInterleaving *interleaving = NULL;
+	IMediaSeeking *seeking = NULL;
+	note("mixer %x", (int)make(&CLSID_AviDest, &IID_IBaseFilter, &filter));
+	if (!filter)
+		return;
+	note(" %x", (int)IBaseFilter_QueryInterface(filter, &IID_IConfigAviMux, (void **)&config));
+	note(" %x", (int)IBaseFilter_QueryInterface(filter, &IID_IConfigInterleaving, (void **)&interleaving));
+	note(" %x\n", (int)IBaseFilter_QueryInterface(filter, &IID_IMediaSeeking, (void **)&seeking));
+	show_pins("mixer", filter);
+	LONG master = 9;
+	BOOL old = 9;
+	note("config %x", (int)IConfigAviMux_GetMasterStream(config, &master));
+	note(" %d", (int)master);
+	note(" %x", (int)IConfigAviMux_GetOutputCompatibilityIndex(config, &old));
+	note(" %d", old);
+	for (int at = -2; at < 3; ++at)
+		note(" %x", (int)IConfigAviMux_SetMasterStream(config, at));
+	InterleavingMode mode = 9;
+	REFERENCE_TIME every = 1, before = 1, bad = -1;
+	note("\ninterleaving %x", (int)IConfigInterleaving_get_Mode(interleaving, &mode));
+	note(" %d", mode);
+	note(" %x", (int)IConfigInterleaving_get_Interleaving(interleaving, &every, &before));
+	note(" %d %d", (int)every, (int)before);
+	for (int at = 0; at < 5; ++at)
+		note(" %x", (int)IConfigInterleaving_put_Mode(interleaving, at));
+	note(" bad %x %x\n", (int)IConfigInterleaving_put_Interleaving(interleaving, &bad, NULL), (int)IConfigInterleaving_put_Interleaving(interleaving, NULL, &bad));
+	IConfigAviMux_Release(config);
+	IConfigInterleaving_Release(interleaving);
+	if (seeking)
+		IMediaSeeking_Release(seeking);
+	note("left %d\n", (int)IBaseFilter_Release(filter));
+}
+
+/* ---- a film written again ---- */
+
+static int run(IGraphBuilder *graph, HRESULT *end)
+{
+	IMediaControl *control;
+	IMediaEvent *events;
+	LONG code = 0;
+	IGraphBuilder_QueryInterface(graph, &IID_IMediaControl, (void **)&control);
+	IGraphBuilder_QueryInterface(graph, &IID_IMediaEvent, (void **)&events);
+	const HRESULT status = IMediaControl_Run(control);
+	*end = IMediaEvent_WaitForCompletion(events, 20000, &code);
+	IMediaControl_Stop(control);
+	IMediaControl_Release(control);
+	IMediaEvent_Release(events);
+	return FAILED(status) ? (int)status : (int)code;
+}
