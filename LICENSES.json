@@ -1385,6 +1385,7 @@
         "native/guest/raven-shell/ownclasses.c",
         "native/guest/raven-shell/ownclasses.h",
         "native/guest/raven-shell/progressdialog.c",
+        "native/guest/raven-shell/propserial.c",
         "native/guest/raven-shell/shlwapi_names.c",
         "native/guest/raven-shell/shlwapi_settings.c",
         "native/guest/raven-shell/shlwapi_text.c",
