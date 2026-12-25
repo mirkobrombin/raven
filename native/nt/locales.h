@@ -94,3 +94,11 @@ std::vector<uint32_t> interface_order(uint32_t thread, uint32_t thread_locale);
 // How well a language serves such an order, the lowest best: each language itself, without its region and in another, then a resource
 // marked with no language, English, and any other.
 size_t language_rank(uint32_t language, std::span<const uint32_t> order);
+
+// What GetLocaleInfo answers for the user's locale, for the guest to read: an entry of 8 bytes for each kind below 0x80 and then for 0x1000
+// to 0x100f (the offset of its text in characters, or 0xffff for a kind without one, the length without the terminator, and its number, or
+// 0xffffffff for a kind that is none), then the texts, each with its terminator, the locale's name first.
+constexpr uint32_t locale_table_entries = 0x90;
+std::vector<uint8_t> locale_table(LocaleSettings &settings);
+
+}
