@@ -198,3 +198,95 @@ static void add_stream(header *to, const input *from)
 	close_chunk(to, at);
 	close_chunk(to, list);
 }
+
+/* From the start of the file to its first chunk; `index` is what the index takes, once the size of all is known. */
+static HRESULT write_header(mixer *self, IStream *file, DWORD index)
+{
+	MainAVIHeader about = {.dwPaddingGranularity = 0, .dwFlags = HAS_INDEX | INTERLEAVED};
+	header *const made = LocalAlloc(LPTR, sizeof *made);
+	ULONGLONG rate = 0;
+	if (!made)
+		return E_OUTOFMEMORY;
+	for (ULONG at = 0; at < inputs(self); ++at) {
+		const input *const from = input_at(self, at);
+		const VIDEOINFOHEADER *const video = from->number >= 0 ? video_of(from) : NULL;
+		if (from->number < 0)
+			continue;
+		++about.dwStreams;
+		about.dwSuggestedBufferSize = max(about.dwSuggestedBufferSize, from->largest);
+		if (!video) {
+			rate += ((const WAVEFORMATEX *)from->pin.type.pbFormat)->nAvgBytesPerSec;
+			continue;
+		}
+		rate += (ULONGLONG)from->largest * 10000000 / frame_time(video);
+		if (!about.dwMicroSecPerFrame) {
+			about.dwMicroSecPerFrame = (DWORD)(frame_time(video) / 10);
+			about.dwTotalFrames = from->chunks;
+			about.dwWidth = video->bmiHeader.biWidth;
+			about.dwHeight = magnitude(video->bmiHeader.biHeight);
+		}
+	}
+	about.dwMaxBytesPerSec = (DWORD)min(rate, 0xffffffff);
+	add_word(made, FOURCC_RIFF);
+	add_word(made, (DWORD)(self->position + index - 8));
+	add_word(made, formtypeAVI);
+	const DWORD list = open_list(made, listtypeAVIHEADER), chunk = open_chunk(made, ckidAVIMAINHDR);
+	add(made, &about, sizeof about);
+	close_chunk(made, chunk);
+	for (ULONG at = 0; at < inputs(self); ++at)
+		if (input_at(self, at)->number >= 0)
+			add_stream(made, input_at(self, at));
+	close_chunk(made, list);
+	/* Empty space up to the list of chunks, which starts at a fixed place. */
+	HRESULT status = VFW_E_BUFFER_OVERFLOW;
+	if (made->used + 8 + 12 <= HEADER_BYTES) {
+		const DWORD padding = open_chunk(made, ckidAVIPADDING);
+		made->used = HEADER_BYTES - 12;
+		close_chunk(made, padding);
+		add_word(made, FOURCC_LIST);
+		add_word(made, (DWORD)(self->position - HEADER_BYTES + 4));
+		add_word(made, listtypeAVIMOVIE);
+		status = put(self, file, 0, made->bytes, HEADER_BYTES);
+	}
+	LocalFree(made);
+	return status;
+}
+
+/* ---- the chunks ---- */
+
+static BOOL keep_index(mixer *self, index_entry entry)
+{
+	if (self->used == self->room) {
+		const DWORD room = self->room ? self->room * 2 : 1024;
+		index_entry *const grown = self->index ? HeapReAlloc(GetProcessHeap(), 0, self->index, room * sizeof *grown) : HeapAlloc(GetProcessHeap(), 0, room * sizeof *grown);
+		if (!grown)
+			return FALSE;
+		self->index = grown;
+		self->room = room;
+	}
+	self->index[self->used++] = entry;
+	return TRUE;
+}
+
+static HRESULT write_chunk(mixer *self, input *from, const BYTE *bytes, DWORD size, BOOL key)
+{
+	const VIDEOINFOHEADER *const video = video_of(from);
+	const WORD kind = !video ? cktypeWAVEbytes : video->bmiHeader.biCompression == BI_RGB ? cktypeDIBbits : cktypeDIBcompressed;
+	const DWORD head[2] = {MAKEAVICKID(kind, from->number), size};
+	HRESULT status;
+	if (self->position + size + 9 + (self->used + 1ull) * sizeof(index_entry) > LARGEST_FILE)
+		return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+	/* The index counts from the word that names the list. */
+	if (!keep_index(self, (index_entry){head[0], key ? KEY_FRAME : 0, (DWORD)(self->position - HEADER_BYTES + 4), size}))
+		return E_OUTOFMEMORY;
+	if ((status = emit(self, self->position, head, sizeof head)) != S_OK || (status = emit(self, self->position + sizeof head, bytes, size)) != S_OK ||
+		((size & 1) && (status = emit(self, self->position + sizeof head + size, "", 1)) != S_OK)) {
+		--self->used;
+		return status;
+	}
+	self->position += sizeof head + size + (size & 1);
+	++from->chunks;
+	from->bytes += size;
+	from->largest = max(from->largest, size);
+	return S_OK;
+}
