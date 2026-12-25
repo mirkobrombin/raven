@@ -341,3 +341,12 @@ static void put_narrow(char *out, int count, const WCHAR *text)
 	if (!WideCharToMultiByte(CP_ACP, 0, text, -1, out, count, NULL, NULL))
 		out[count - 1] = 0;
 }
+
+static void put_wide(WCHAR *out, int count, const WCHAR *text) { lstrcpynW(out, text, count); }
+static const WCHAR *title_of(const WCHAR *given, WCHAR *room) { return (void)room, given; }
+static const WCHAR *title_narrow(const char *given, WCHAR *room) { return given && MultiByteToWideChar(CP_ACP, 0, given, -1, room, 256) ? room : NULL; }
+
+DEFINE_CHOOSE(acmFormatChooseW, ACMFORMATCHOOSEW, FALSE, FALSE, pwfx, cbwfx, pwfxEnum, szFormatTag, szFormat, put_wide, title_of)
+DEFINE_CHOOSE(acmFormatChooseA, ACMFORMATCHOOSEA, FALSE, TRUE, pwfx, cbwfx, pwfxEnum, szFormatTag, szFormat, put_narrow, title_narrow)
+DEFINE_CHOOSE(acmFilterChooseW, ACMFILTERCHOOSEW, TRUE, FALSE, pwfltr, cbwfltr, pwfltrEnum, szFilterTag, szFilter, put_wide, title_of)
+DEFINE_CHOOSE(acmFilterChooseA, ACMFILTERCHOOSEA, TRUE, TRUE, pwfltr, cbwfltr, pwfltrEnum, szFilterTag, szFilter, put_narrow, title_narrow)
