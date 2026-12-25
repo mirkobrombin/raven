@@ -145,3 +145,97 @@ typedef struct {
 	HWND owner;
 	BOOL modal, program, done;
 } frame;
+
+static LRESULT CALLBACK frame_proc(HWND handle, UINT message, WPARAM word, LPARAM value)
+{
+	frame *const self = (frame *)GetWindowLongPtrW(handle, GWLP_USERDATA);
+	RECT client;
+	if (!self)
+		return DefWindowProcW(handle, message, word, value);
+	switch (message) {
+	case WM_SIZE:
+		GetClientRect(handle, &client);
+		if (word != SIZE_MINIMIZED)
+			show_view(self->page, handle, &client);
+		return 0;
+	case WM_SETFOCUS:
+		if (self->page->window)
+			SetFocus(self->page->window);
+		return 0;
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_CLOSE:
+		object_add(&self->page->base.base);
+		if (fire_simple(&self->page->view->base, L"beforeunload")) {
+			document *const page = self->page;
+			page->view->closed = TRUE;
+			clear_page(page, FALSE);
+			/* The program's own window comes back before this one goes, or another would come to the front. */
+			if (self->modal && self->owner)
+				EnableWindow(self->owner, TRUE);
+			DestroyWindow(handle);
+			object_drop(&page->base.base);
+			return 0;
+		}
+		object_drop(&self->page->base.base);
+		return 0;
+	case WM_NCDESTROY:
+		SetWindowLongPtrW(handle, GWLP_USERDATA, 0);
+		self->page->view->dialog = NULL;
+		self->done = TRUE;
+		if (self->program)
+			PostQuitMessage(0);
+		if (!self->modal && !self->program) {
+			object_drop(&self->page->base.base);
+			release_memory(self);
+		}
+		return DefWindowProcW(handle, message, word, value);
+	}
+	return DefWindowProcW(handle, message, word, value);
+}
+
+/* The value of an option, among "dialogWidth:20em; center:no" or "width=300,height=200", or NULL. */
+static WCHAR *option(const WCHAR *options, const WCHAR *name)
+{
+	const int own = lstrlenW(name);
+	while (options && *options) {
+		options += StrSpnW(options, L" \t;,");
+		const int length = StrCSpnW(options, L" :=;,");
+		const WCHAR *const after = options + length + StrSpnW(options + length, L" ");
+		if (*after == ':' || *after == '=') {
+			const WCHAR *const value = after + 1 + StrSpnW(after + 1, L" ");
+			const int whole = StrCSpnW(value, L";,");
+			if (length == own && !StrCmpNIW(options, name, own))
+				return copy_part(value, whole);
+			options = value + whole;
+		} else {
+			/* A name alone says yes. */
+			if (length == own && !StrCmpNIW(options, name, own))
+				return copy_text(L"yes");
+			options = after;
+			if (!length && *options)
+				++options;
+		}
+	}
+	return NULL;
+}
+
+static int measure(const WCHAR *options, const WCHAR *name, const WCHAR *other, int otherwise)
+{
+	WCHAR *text = option(options, name);
+	int value, unit;
+	if (!text && !(text = option(options, other)))
+		return otherwise;
+	value = StrToIntW(text);
+	unit = StrStrIW(text, L"em") ? 16 : StrStrIW(text, L"in") ? 96 : 0;
+	if (unit)
+		value *= unit;
+	else if (StrStrIW(text, L"cm"))
+		value = MulDiv(value, 96 * 100, 254);
+	else if (StrStrIW(text, L"mm"))
+		value = MulDiv(value, 96 * 10, 254);
+	else if (StrStrIW(text, L"pt"))
+		value = MulDiv(value, 96, 72);
+	release_memory(text);
+	return value;
+}
