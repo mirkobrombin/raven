@@ -88,3 +88,64 @@ static void dates(void)
 	}
 	note("platform %d\n", WinHttpCheckPlatform());
 }
+
+static void identities(void)
+{
+	const HMODULE library = LoadLibraryW(L"secur32.dll");
+	SECURITY_STATUS (WINAPI *const encode)(PCWSTR, PCWSTR, PCWSTR, void **) = (void *)GetProcAddress(library, "SspiEncodeStringsAsAuthIdentity");
+	SECURITY_STATUS (WINAPI *const decode)(void *, PCWSTR *, PCWSTR *, PCWSTR *) = (void *)GetProcAddress(library, "SspiEncodeAuthIdentityAsStrings");
+	void (WINAPI *const release)(void *) = (void *)GetProcAddress(library, "SspiFreeAuthIdentity");
+	void (WINAPI *const local)(void *) = (void *)GetProcAddress(library, "SspiLocalFree");
+	void (WINAPI *const zero)(void *) = (void *)GetProcAddress(library, "SspiZeroAuthIdentity");
+	static const WCHAR *const cases[][3] = {{L"me", L"place", L"secret"}, {L"me", NULL, L"secret"}, {L"place\\me", NULL, L"secret"}, {L"me@place", NULL, L"secret"}, {NULL, NULL, L"secret"}, {L"me", L"place", NULL},
+		{NULL, NULL, NULL}, {L"", L"", L""}};
+	if (!encode || !decode || !release || !local) {
+		note("no identities\n");
+		return;
+	}
+	for (int index = 0; index < (int)ARRAYSIZE(cases); ++index) {
+		void *identity = NULL;
+		const WCHAR *user = NULL, *domain = NULL, *password = NULL;
+		note("identity %d: %x", index, encode(cases[index][0], cases[index][1], cases[index][2], &identity));
+		note(" %d", identity != NULL);
+		if (identity) {
+			note(" %x", decode(identity, &user, &domain, &password));
+			note(" [%S]", user ? user : L"none");
+			note(" [%S]", domain ? domain : L"none");
+			note(" [%S]", password ? password : L"none");
+			if (user)
+				local((void *)user);
+			if (domain)
+				local((void *)domain);
+			if (password)
+				local((void *)password);
+			release(identity);
+		}
+		note("\n");
+	}
+	if (zero) {
+		void *identity = NULL;
+		const WCHAR *user = NULL, *domain = NULL, *password = NULL;
+		encode(L"me", L"place", L"secret", &identity);
+		zero(identity);
+		note("emptied %x", decode(identity, &user, &domain, &password));
+		note(" [%S]", user ? user : L"none");
+		note(" [%S]\n", password ? password : L"none");
+		zero(NULL);
+		release(identity);
+		release(NULL);
+	}
+}
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	addresses();
+	dates();
+	identities();
+	measured_end();
+	return 0;
+}
