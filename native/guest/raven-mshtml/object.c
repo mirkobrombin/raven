@@ -413,3 +413,101 @@ static HRESULT invoke_extra(object *self, int index, WORD flags, VARIANT *args, 
 	}
 	return read_with(S_OK, &value, args, count, out);
 }
+
+static HRESULT invoke(object *self, DISPID id, WORD flags, DISPPARAMS *params, VARIANT *out)
+{
+	const int named = params->cNamedArgs && params->rgdispidNamedArgs ? params->cNamedArgs : 0;
+	VARIANT few[8], *args = few;
+	int count = 0, index, found;
+	HRESULT status;
+	if (params->cArgs > ARRAYSIZE(few) && !(args = allocate(params->cArgs * sizeof *args)))
+		return E_OUTOFMEMORY;
+	/* In their order, without the object a method is called on, which some callers name among them; the value of an assignment, named too and
+	 * first here, comes last. */
+	for (index = params->cArgs - 1; index >= 0; --index) {
+		VARIANT *from = params->rgvarg + index;
+		if (index < named && params->rgdispidNamedArgs[index] == DISPID_THIS)
+			continue;
+		while (from->vt == (VT_BYREF | VT_VARIANT))
+			from = from->pvarVal;
+		args[count++] = *from;
+	}
+	if (out)
+		VariantInit(out);
+	if (id >= EXTRA_IDS) {
+		status = invoke_extra(self, id - EXTRA_IDS, flags, args, count, out);
+	} else {
+		found = id >= MEMBER_IDS && id < MEMBER_IDS + MEMBER_COUNT ? id - MEMBER_IDS : member_by_id(self, id);
+		if (found >= 0) {
+			status = invoke_member(self, found, flags, args, count, out);
+		} else if (id == DISPID_VALUE && !count && !(flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF))) {
+			status = out ? give_text(out, L"[object]") : S_OK;
+		} else {
+			status = DISP_E_MEMBERNOTFOUND;
+		}
+	}
+	if (args != few)
+		release_memory(args);
+	return status == E_NOTIMPL ? DISP_E_MEMBERNOTFOUND : status;
+}
+
+/* ---- IDispatchEx ---- */
+
+HRESULT WINAPI face_QueryInterface(void *face, REFIID riid, void **out) { return out ? object_query(owner_of(face), riid, out) : E_POINTER; }
+
+ULONG WINAPI face_AddRef(void *face)
+{
+	object *const self = owner_of(face);
+	object_add(self);
+	return self->references;
+}
+
+ULONG WINAPI face_Release(void *face)
+{
+	object *const self = owner_of(face);
+	const ULONG left = self->references - 1;
+	object_drop(self);
+	return left;
+}
+
+HRESULT WINAPI face_GetTypeInfoCount(void *face, UINT *count) { return count ? *count = 0, S_OK : E_POINTER; }
+
+HRESULT WINAPI face_GetTypeInfo(void *face, UINT index, LCID locale, ITypeInfo **out) { return out ? *out = NULL, E_NOTIMPL : E_POINTER; }
+
+HRESULT WINAPI face_GetIDsOfNames(void *face, REFIID riid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids)
+{
+	UINT index;
+	HRESULT status;
+	if (!names || !ids || !count)
+		return E_INVALIDARG;
+	status = find_id(owner_of(face), names[0], FALSE, FALSE, ids);
+	/* The names of arguments are not known. */
+	for (index = 1; index < count; ++index) {
+		ids[index] = DISPID_UNKNOWN;
+		if (SUCCEEDED(status))
+			status = DISP_E_UNKNOWNNAME;
+	}
+	return status;
+}
+
+HRESULT WINAPI face_Invoke(void *face, DISPID id, REFIID riid, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info, UINT *wrong)
+{
+	object *const self = owner_of(face);
+	DISPPARAMS none = {0};
+	HRESULT status;
+	object_add(self);
+	status = invoke(self, id, flags, params ? params : &none, out);
+	object_drop(self);
+	return status;
+}
+
+static HRESULT WINAPI ex_GetDispID(IDispatchEx *face, BSTR name, DWORD flags, DISPID *id)
+{
+	return name && id ? find_id(owner_of(face), name, (flags & fdexNameCaseSensitive) != 0, (flags & fdexNameEnsure) != 0, id) : E_POINTER;
+}
+
+static HRESULT WINAPI ex_InvokeEx(IDispatchEx *face, DISPID id, LCID locale, WORD flags, DISPPARAMS *params, VARIANT *out, EXCEPINFO *info,
+	IServiceProvider *caller)
+{
+	return face_Invoke(face, id, &IID_NULL, locale, flags, params, out, info, NULL);
+}
