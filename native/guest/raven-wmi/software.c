@@ -94,3 +94,90 @@ static HRESULT answer(class_object *out, DWORD value)
 /* ---- services and drivers ---- */
 
 enum { DRIVERS = SERVICE_KERNEL_DRIVER | SERVICE_FILE_SYSTEM_DRIVER };
+
+static const WCHAR *service_kind(DWORD type)
+{
+	switch (type & ~SERVICE_INTERACTIVE_PROCESS) {
+	case SERVICE_KERNEL_DRIVER: return L"Kernel Driver";
+	case SERVICE_FILE_SYSTEM_DRIVER: return L"File System Driver";
+	case SERVICE_WIN32_OWN_PROCESS: return L"Own Process";
+	case SERVICE_WIN32_SHARE_PROCESS: return L"Share Process";
+	default: return L"Unknown";
+	}
+}
+
+static const WCHAR *service_state(DWORD state)
+{
+	static const WCHAR *const names[] = {L"Unknown", L"Stopped", L"Start Pending", L"Stop Pending", L"Running", L"Continue Pending", L"Pause Pending", L"Paused"};
+	return names[state < ARRAYSIZE(names) ? state : 0];
+}
+
+/* A start mode goes by one name in the property and, for the automatic one, by another in the method that sets it. */
+static const WCHAR *const start_modes[] = {L"Boot", L"System", L"Auto", L"Manual", L"Disabled"};
+
+static void put_configuration(class_object *object, SC_HANDLE manager, const WCHAR *name)
+{
+	static const WCHAR *const controls[] = {L"Ignore", L"Normal", L"Severe", L"Critical"};
+	const SC_HANDLE handle = OpenServiceW(manager, name, SERVICE_QUERY_CONFIG);
+	DWORD size = 8192;
+	BYTE *block = handle ? wmi_alloc(size) : NULL;
+	const QUERY_SERVICE_CONFIGW *config = (const QUERY_SERVICE_CONFIGW *)block;
+	if (block && QueryServiceConfigW(handle, (QUERY_SERVICE_CONFIGW *)block, size, &size)) {
+		put_text(object, L"PathName", config->lpBinaryPathName);
+		put_text(object, L"StartName", config->lpServiceStartName);
+		put_text(object, L"StartMode", start_modes[config->dwStartType < ARRAYSIZE(start_modes) ? config->dwStartType : 4]);
+		put_text(object, L"ErrorControl", controls[config->dwErrorControl < ARRAYSIZE(controls) ? config->dwErrorControl : 0]);
+		put_number(object, L"TagId", config->dwTagId);
+	}
+	size = 8192;
+	if (block && QueryServiceConfig2W(handle, SERVICE_CONFIG_DESCRIPTION, block, size, &size))
+		put_text(object, L"Description", ((const SERVICE_DESCRIPTIONW *)block)->lpDescription);
+	size = 8192;
+	if (block && QueryServiceConfig2W(handle, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, block, size, &size))
+		put_number(object, L"DelayedAutoStart", ((const SERVICE_DELAYED_AUTO_START_INFO *)block)->fDelayedAutostart);
+	wmi_free(block);
+	if (handle)
+		CloseServiceHandle(handle);
+}
+
+static void fill_services(const class_schema *schema, instance_list *list)
+{
+	const DWORD kinds = same_text(schema->name, L"Win32_SystemDriver") ? DRIVERS : SERVICE_WIN32;
+	const SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
+	DWORD size = 0, count = 0, resume = 0;
+	WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+	if (!manager)
+		return;
+	computer_name(computer, ARRAYSIZE(computer));
+	EnumServicesStatusExW(manager, SC_ENUM_PROCESS_INFO, kinds, SERVICE_STATE_ALL, NULL, 0, &size, &count, &resume, NULL);
+	resume = 0;
+	ENUM_SERVICE_STATUS_PROCESSW *all = size ? wmi_alloc(size) : NULL;
+	if (!all || !EnumServicesStatusExW(manager, SC_ENUM_PROCESS_INFO, kinds, SERVICE_STATE_ALL, (BYTE *)all, size, &size, &count, &resume, NULL))
+		count = 0;
+	for (DWORD i = 0; i < count; i++) {
+		const SERVICE_STATUS_PROCESS *status = &all[i].ServiceStatusProcess;
+		class_object *object;
+		if ((list->wanted && !same_text(list->wanted, all[i].lpServiceName)) || !(object = make_object(schema, TRUE)))
+			continue;
+		put_text(object, L"Name", all[i].lpServiceName);
+		put_text(object, L"DisplayName", all[i].lpDisplayName);
+		put_text(object, L"Caption", all[i].lpDisplayName);
+		put_text(object, L"Description", all[i].lpDisplayName);
+		put_text(object, L"CreationClassName", schema->name);
+		put_text(object, L"SystemName", computer);
+		put_text(object, L"ServiceType", service_kind(status->dwServiceType));
+		put_text(object, L"State", service_state(status->dwCurrentState));
+		put_text(object, L"Status", L"OK");
+		put_number(object, L"Started", status->dwCurrentState != SERVICE_STOPPED);
+		put_number(object, L"AcceptPause", (status->dwControlsAccepted & SERVICE_ACCEPT_PAUSE_CONTINUE) != 0);
+		put_number(object, L"AcceptStop", (status->dwControlsAccepted & SERVICE_ACCEPT_STOP) != 0);
+		put_number(object, L"DesktopInteract", (status->dwServiceType & SERVICE_INTERACTIVE_PROCESS) != 0);
+		put_number(object, L"ExitCode", status->dwWin32ExitCode);
+		put_number(object, L"ServiceSpecificExitCode", status->dwServiceSpecificExitCode);
+		put_number(object, L"ProcessId", status->dwProcessId);
+		put_configuration(object, manager, all[i].lpServiceName);
+		add_instance(list, object);
+	}
+	wmi_free(all);
+	CloseServiceHandle(manager);
+}
