@@ -249,3 +249,45 @@ static DWORD WINAPI call_missing(void *hook)
 	((void *(WINAPI *)(const char *, const char *))hook)("no-such-library.dll", "Nothing");
 	return 0;
 }
+
+static int check_images(void)
+{
+	static index_information about;
+	const BYTE *const self = (const BYTE *)GetModuleHandleW(NULL);
+	const IMAGE_NT_HEADERS *const headers = (const IMAGE_NT_HEADERS *)(self + ((const IMAGE_DOS_HEADER *)self)->e_lfanew);
+	BOOL (WINAPI *const index)(const WCHAR *, index_information *, DWORD) = (void *)GetProcAddress(LoadLibraryW(L"dbghelp.dll"), "SymSrvGetFileIndexInfoW");
+	void *const hook = (void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "DelayLoadFailureHook");
+	WCHAR path[MAX_PATH];
+	DWORD code = 0;
+	CHECK(index && GetModuleFileNameW(NULL, path, MAX_PATH));
+	about.size = sizeof about;
+	CHECK(index(path, &about, 0) && about.stamp == headers->FileHeader.TimeDateStamp && about.image_size == headers->OptionalHeader.SizeOfImage);
+	CHECK(!index(L"C:\\no-such-file.dll", &about, 0));
+	CHECK(hook);
+	AddVectoredExceptionHandler(1, end_with_code);
+	const HANDLE thread = CreateThread(NULL, 0, call_missing, hook, 0, NULL);
+	WaitForSingleObject(thread, 10000);
+	CHECK(GetExitCodeThread(thread, &code) && code == 0xc06d007e);
+	CloseHandle(thread);
+	return 0;
+}
+
+void raven_entry(void)
+{
+	static int (*const parts[])(void) = {check_mailslots, check_names, check_native, check_scatter, check_sending, check_directory_names, check_accounts, check_images};
+	static const char *const names[] = {"mailslots", "file names", "native queries", "scattered pages", "sending files", "directory names", "accounts", "images"};
+	const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+	char line[128];
+	DWORD done;
+	int failures = 0;
+	GetTempPathW(MAX_PATH, folder);
+	for (int index = 0; index < (int)ARRAYSIZE(parts); ++index) {
+		const int failed = parts[index]();
+		if (failed)
+			WriteFile(output, line, wsprintfA(line, "FAIL %s, line %d, error %lu\r\n", names[index], failed, GetLastError()), &done, NULL);
+		failures += failed != 0;
+	}
+	if (!failures)
+		WriteFile(output, line, wsprintfA(line, "%d checks passed\r\n", checks), &done, NULL);
+	ExitProcess(failures);
+}
