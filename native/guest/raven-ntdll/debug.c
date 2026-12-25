@@ -77,3 +77,72 @@ static void *take(DEBUG_INFORMATION *buffer, SIZE_T size)
 	buffer->OffsetFree = start + size;
 	return ZeroMemory((BYTE *)buffer + start, size), (BYTE *)buffer + start;
 }
+
+static NTSTATUS list_modules(DWORD process, DEBUG_INFORMATION *buffer)
+{
+	const HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process);
+	MODULEENTRY32W about = {sizeof about};
+	ULONG count = 0;
+	if (list == INVALID_HANDLE_VALUE)
+		return last_status();
+	for (BOOL more = Module32FirstW(list, &about); more; more = Module32NextW(list, &about))
+		++count;
+	MODULE_LIST *const modules = take(buffer, offsetof(MODULE_LIST, Modules) + count * sizeof(MODULE_ENTRY));
+	if (modules) {
+		about.dwSize = sizeof about;
+		for (BOOL more = Module32FirstW(list, &about); more && modules->NumberOfModules < count; more = Module32NextW(list, &about)) {
+			MODULE_ENTRY *const entry = &modules->Modules[modules->NumberOfModules];
+			entry->MappedBase = entry->ImageBase = about.modBaseAddr;
+			entry->ImageSize = about.modBaseSize;
+			entry->LoadOrderIndex = entry->InitOrderIndex = (USHORT)modules->NumberOfModules++;
+			entry->LoadCount = 1;
+			WideCharToMultiByte(CP_ACP, 0, about.szExePath, -1, entry->FullPathName, sizeof entry->FullPathName - 1, NULL, NULL);
+			for (USHORT index = 0; entry->FullPathName[index]; ++index)
+				if (entry->FullPathName[index] == '\\')
+					entry->OffsetToFileName = index + 1;
+		}
+		buffer->Modules = modules;
+	}
+	CloseHandle(list);
+	return modules ? STATUS_SUCCESS : STATUS_NO_MEMORY;
+}
+
+/* The heaps of the program itself, each one that grows; those of another process are not looked into. */
+static NTSTATUS list_heaps(DWORD process, DEBUG_INFORMATION *buffer)
+{
+	HANDLE heaps[64];
+	const DWORD count = process == GetCurrentProcessId() ? min(GetProcessHeaps(ARRAYSIZE(heaps), heaps), ARRAYSIZE(heaps)) : 0;
+	HEAP_LIST *const list = take(buffer, offsetof(HEAP_LIST, Heaps) + max(count, 1) * sizeof(HEAP_DETAILS));
+	if (!list)
+		return STATUS_NO_MEMORY;
+	for (DWORD index = 0; index < count; ++index) {
+		list->Heaps[index].BaseAddress = heaps[index];
+		list->Heaps[index].Flags = HEAP_GROWABLE;
+		list->Heaps[index].EntryOverhead = 2 * sizeof(void *);
+	}
+	list->NumberOfHeaps = count;
+	buffer->Heaps = list;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlQueryProcessDebugInformation(HANDLE process, ULONG asked, DEBUG_INFORMATION *buffer)
+{
+	const DWORD id = (DWORD)(ULONG_PTR)process;
+	NTSTATUS status = STATUS_SUCCESS;
+	if (!buffer)
+		return STATUS_INVALID_PARAMETER;
+	const HANDLE target = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+	if (!target)
+		return STATUS_INVALID_CID;
+	CloseHandle(target);
+	buffer->TargetProcessId = process;
+	buffer->Flags = asked;
+	buffer->OffsetFree = sizeof *buffer;
+	buffer->Modules = NULL;
+	buffer->Heaps = NULL;
+	if (asked & ASK_MODULES)
+		status = list_modules(id, buffer);
+	if (NT_SUCCESS(status) && (asked & ASK_HEAPS))
+		status = list_heaps(id, buffer);
+	return status;
+}
