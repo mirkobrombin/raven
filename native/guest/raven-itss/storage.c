@@ -93,3 +93,100 @@ static HRESULT WINAPI stream_Read(IStream *face, void *out, ULONG size, ULONG *g
 }
 
 static HRESULT WINAPI stream_Write(IStream *face, const void *from, ULONG size, ULONG *done) { return refused(); }
+
+static HRESULT WINAPI stream_Seek(IStream *face, LARGE_INTEGER by, DWORD from, ULARGE_INTEGER *at)
+{
+	stream *const self = CONTAINING_RECORD(face, stream, face);
+	const LONGLONG base = from == STREAM_SEEK_SET ? 0 : from == STREAM_SEEK_CUR ? (LONGLONG)self->at : (LONGLONG)self->from->size;
+	if (from > STREAM_SEEK_END || base + by.QuadPart < 0)
+		return STG_E_INVALIDFUNCTION;
+	self->at = base + by.QuadPart;
+	if (at)
+		at->QuadPart = self->at;
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_SetSize(IStream *face, ULARGE_INTEGER size) { return refused(); }
+
+static HRESULT WINAPI stream_CopyTo(IStream *face, IStream *to, ULARGE_INTEGER size, ULARGE_INTEGER *got, ULARGE_INTEGER *put)
+{
+	BYTE piece[4096];
+	ULONGLONG copied = 0;
+	HRESULT status = S_OK;
+	while (copied < size.QuadPart && SUCCEEDED(status)) {
+		ULONG part = 0, written = 0;
+		status = stream_Read(face, piece, (ULONG)min(sizeof piece, size.QuadPart - copied), &part);
+		if (FAILED(status) || !part)
+			break;
+		status = IStream_Write(to, piece, part, &written);
+		copied += part;
+	}
+	if (got)
+		got->QuadPart = copied;
+	if (put)
+		put->QuadPart = copied;
+	return FAILED(status) ? status : S_OK;
+}
+
+static HRESULT WINAPI stream_Commit(IStream *face, DWORD flags) { return S_OK; }
+
+static HRESULT WINAPI stream_Revert(IStream *face) { return S_OK; }
+
+static HRESULT WINAPI stream_LockRegion(IStream *face, ULARGE_INTEGER from, ULARGE_INTEGER size, DWORD kind) { return STG_E_INVALIDFUNCTION; }
+
+static HRESULT WINAPI stream_UnlockRegion(IStream *face, ULARGE_INTEGER from, ULARGE_INTEGER size, DWORD kind) { return STG_E_INVALIDFUNCTION; }
+
+static HRESULT describe(chm *file, const entry *from, BOOL directory, DWORD flags, STATSTG *out)
+{
+	ZeroMemory(out, sizeof *out);
+	out->type = directory ? STGTY_STORAGE : STGTY_STREAM;
+	out->cbSize.QuadPart = directory ? 0 : from->size;
+	out->mtime = out->ctime = out->atime = *chm_time(file);
+	out->grfMode = STGM_READ | STGM_SHARE_DENY_WRITE;
+	if (!(flags & STATFLAG_NONAME)) {
+		const WCHAR *leaf;
+		int length;
+		leaf_of(from->name, &leaf, &length);
+		if (!(out->pwcsName = copy_name(leaf, length)))
+			return STG_E_INSUFFICIENTMEMORY;
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI stream_Stat(IStream *face, STATSTG *out, DWORD flags)
+{
+	const stream *const self = CONTAINING_RECORD(face, stream, face);
+	return out ? describe(self->file, self->from, FALSE, flags, out) : STG_E_INVALIDPOINTER;
+}
+
+static HRESULT WINAPI stream_Clone(IStream *face, IStream **out)
+{
+	const stream *const self = CONTAINING_RECORD(face, stream, face);
+	const HRESULT status = stream_create(self->file, self->from, out);
+	if (SUCCEEDED(status))
+		CONTAINING_RECORD(*out, stream, face)->at = self->at;
+	return status;
+}
+
+static IStreamVtbl stream_methods = {stream_QueryInterface, stream_AddRef, stream_Release, stream_Read, stream_Write, stream_Seek, stream_SetSize,
+	stream_CopyTo, stream_Commit, stream_Revert, stream_LockRegion, stream_UnlockRegion, stream_Stat, stream_Clone};
+
+HRESULT stream_create(chm *file, const entry *from, IStream **out)
+{
+	stream *const self = allocate(sizeof *self);
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &stream_methods;
+	self->references = 1;
+	self->file = file;
+	self->from = from;
+	chm_add(file);
+	InterlockedIncrement(&objects);
+	*out = &self->face;
+	return S_OK;
+}
+
+/* ---- what is in a directory ---- */
+
+static HRESULT list_create(chm *file, const WCHAR *directory, int next, IEnumSTATSTG **out);
