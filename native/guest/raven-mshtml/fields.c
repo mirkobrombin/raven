@@ -1251,3 +1251,20 @@ static HRESULT put_form_encoding(object *self, VARIANT *value)
 	SysFreeString(text);
 	return S_OK;
 }
+
+const member form_members[] = {
+	{L"action", .attribute = L"action", .kind = AS_TEXT},
+	{L"method", form_method, put_form_method},
+	{L"encoding", form_encoding, put_form_encoding},
+	{L"enctype", form_encoding, put_form_encoding},
+	{L"target", .attribute = L"target", .kind = AS_TEXT},
+	{L"name", .attribute = L"name", .kind = AS_TEXT},
+	{L"acceptCharset", .attribute = L"accept-charset", .kind = AS_TEXT},
+	{L"elements", form_elements},
+	{L"length", form_length},
+	{L"item", .call = form_item},
+	{L"tags", .call = form_tags},
+	{L"_newEnum", form_enumerate},
+	{L"submit", .call = form_submit},
+	{L"reset", .call = form_reset},
+	{0}};
