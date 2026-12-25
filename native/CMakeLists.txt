@@ -10106,6 +10106,91 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                                 -lhttpapi -lmswsock -lws2_32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc
                             DEPENDS ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c COMMAND_EXPAND_LISTS VERBATIM)
                         add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                        add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${client_program})
+                        set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
+                            SKIP_REGULAR_EXPRESSION "no OpenCL on this host"
+                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width})
+                    endforeach()
+                endforeach()
+                # The tools setups run, through the command line they give: services, access lists, the firewall, tasks and compressed files.
+                foreach(width 64 32)
+                    set(tools_client ${CMAKE_CURRENT_BINARY_DIR}/setup-tools-client${width}.exe)
+                    add_custom_command(OUTPUT ${tools_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${tools_client}
+                            ${LOADER_SOURCES}/setup_tools_client.c ${help_sources}/raven-dwrite/crt.c -lole32 -loleaut32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/setup_tools_client.c ${help_sources}/raven-dwrite/crt.c COMMAND_EXPAND_LISTS VERBATIM)
+                    add_custom_target(setup_tools_fixture${width} ALL DEPENDS ${tools_client})
+                    add_test(NAME native_setup_tools_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=100000 ${tools_client})
+                    set_tests_properties(native_setup_tools_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL")
+                endforeach()
+                # hhctrl.ocx for each width: the windows of help files over the WebBrowser control, and the button their pages hold.
+                file(GLOB hhctrl_files CONFIGURE_DEPENDS ${help_sources}/raven-hhctrl/*.c)
+                set(hhctrl_inputs ${hhctrl_files} ${help_sources}/raven-dwrite/crt.c ${help_sources}/raven-hhctrl/hhctrl.def -lshlwapi -lshell32
+                    -lcomctl32 -ladvapi32 -lole32 -loleaut32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc)
+                set(hhctrl_outputs ${CMAKE_CURRENT_BINARY_DIR}/hhctrl.ocx ${CMAKE_CURRENT_BINARY_DIR}/x86/hhctrl.ocx)
+                add_custom_command(OUTPUT ${hhctrl_outputs}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/hhctrl.ocx ${hhctrl_inputs}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/hhctrl.ocx ${hhctrl_inputs}
+                    DEPENDS ${hhctrl_files} ${help_sources}/raven-hhctrl/hhctrl.h ${help_sources}/raven-hhctrl/hhctrl.def ${help_sources}/raven-dwrite/crt.c
+                    VERBATIM)
+                add_custom_target(hhctrl_component ALL DEPENDS ${hhctrl_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${hhctrl_outputs})
+                foreach(width 64 32)
+                    set(help_folder ${CMAKE_CURRENT_BINARY_DIR}/help-client${width})
+                    add_custom_command(OUTPUT ${help_folder}/help-client.exe ${help_folder}/book.chm
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${help_folder}
+                        COMMAND ${Python3_EXECUTABLE} -I ${LOADER_SOURCES}/help_fixtures.py ${help_folder}/book.chm
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${help_folder}/help-client.exe
+                            ${LOADER_SOURCES}/help_client.c ${help_sources}/raven-dwrite/crt.c -lurlmon -lshlwapi -lole32 -luser32 -lkernel32 -luuid -lgcc
+                        DEPENDS ${LOADER_SOURCES}/help_client.c ${LOADER_SOURCES}/help_fixtures.py ${help_sources}/raven-dwrite/crt.c
+                        COMMAND_EXPAND_LISTS VERBATIM)
+                    add_custom_target(help_fixture${width} ALL DEPENDS ${help_folder}/help-client.exe ${help_folder}/book.chm)
+                    add_test(NAME native_help_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000
+                        ${help_folder}/help-client.exe)
+                    set_tests_properties(native_help_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL|failed")
+                endforeach()
+                # The windows of help files through HtmlHelp, hh.exe on the same book, and an application through mshta.exe.
+                foreach(width 64 32)
+                    set(help_folder ${CMAKE_CURRENT_BINARY_DIR}/help-window-client${width})
+                    set(help_window_files ${help_folder}/help-window-client.exe ${help_folder}/book.chm ${help_folder}/application_tests.hta)
+                    add_custom_command(OUTPUT ${help_window_files}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${help_folder}
+                        COMMAND ${Python3_EXECUTABLE} -I ${LOADER_SOURCES}/help_fixtures.py ${help_folder}/book.chm
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LOADER_SOURCES}/application_tests.hta ${help_folder}/application_tests.hta
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${help_folder}/help-window-client.exe
+                            ${LOADER_SOURCES}/help_window_client.c ${help_sources}/raven-dwrite/crt.c -lshlwapi -lole32 -loleaut32 -luser32 -lkernel32
+                            -luuid -lgcc
+                        DEPENDS ${LOADER_SOURCES}/help_window_client.c ${LOADER_SOURCES}/help_fixtures.py ${LOADER_SOURCES}/application_tests.hta
+                            ${help_sources}/raven-dwrite/crt.c
+                        COMMAND_EXPAND_LISTS VERBATIM)
+                    add_custom_target(help_window_fixture${width} ALL DEPENDS ${help_window_files})
+                    add_test(NAME native_help_window_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=100000
+                        ${help_folder}/help-window-client.exe)
+                    set_tests_properties(native_help_window_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL|failed")
+                endforeach()
+                # The pages of the HTML component, alone and in the WebBrowser control.
+                foreach(width 64 32)
+                    set(page_folder ${CMAKE_CURRENT_BINARY_DIR}/page-client${width})
+                    add_custom_command(OUTPUT ${page_folder}/page-client.exe ${page_folder}/page_tests.html
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${page_folder}
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LOADER_SOURCES}/page_tests.html ${page_folder}/page_tests.html
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${page_folder}/page-client.exe
+                            ${LOADER_SOURCES}/page_client.c ${help_sources}/raven-dwrite/crt.c -lshlwapi -lole32 -loleaut32 -lgdi32 -luser32 -lkernel32
+                            -luuid -lgcc
+                        DEPENDS ${LOADER_SOURCES}/page_client.c ${LOADER_SOURCES}/page_tests.html ${help_sources}/raven-dwrite/crt.c
+                        COMMAND_EXPAND_LISTS VERBATIM)
+                    add_custom_target(page_fixture${width} ALL DEPENDS ${page_folder}/page-client.exe ${page_folder}/page_tests.html)
+                    add_test(NAME native_page_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000
+                        ${page_folder}/page-client.exe)
+                    set_tests_properties(native_page_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed by the program"
+                        FAIL_REGULAR_EXPRESSION "FAIL|failed")
                 endforeach()
                 # xaudio2_9.dll for each width: XAudio2 2.9's engine and voices, mixed by a guest thread into one stream of the engine.
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
