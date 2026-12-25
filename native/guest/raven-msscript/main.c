@@ -77,3 +77,49 @@ HRESULT msc_text(const WCHAR *text, BSTR *out)
 	*out = SysAllocString(text ? text : L"");
 	return *out ? S_OK : E_OUTOFMEMORY;
 }
+
+/* Which of count items a program means: a position from 1, or a name. */
+HRESULT msc_which(const VARIANT *index, UINT count, const WCHAR *(*name_of)(void *list, UINT place), void *list, UINT *out)
+{
+	while (V_VT(index) == (VT_BYREF | VT_VARIANT))
+		index = V_VARIANTREF(index);
+	if (V_VT(index) == VT_BSTR || V_VT(index) == (VT_BYREF | VT_BSTR)) {
+		const WCHAR *const name = V_VT(index) == VT_BSTR ? V_BSTR(index) : *V_BSTRREF(index);
+		for (UINT place = 0; place < count; place++)
+			if (!lstrcmpiW(name_of(list, place), name ? name : L"")) {
+				*out = place;
+				return S_OK;
+			}
+		return sr_error(SR_E_ARGUMENT);
+	}
+	LONG place;
+	const HRESULT hr = sr_long((VARIANT *)index, &place);
+	if (FAILED(hr))
+		return hr;
+	if (place < 1 || (ULONG)place > count)
+		return sr_error(9);
+	*out = (UINT)place - 1;
+	return S_OK;
+}
+
+/* An enumerator over the items a collection hands out one by one. */
+HRESULT msc_enum(IDispatch *list, UINT count, HRESULT (*item)(IDispatch *list, UINT place, IDispatch **out), IUnknown **out)
+{
+	VARIANT *const items = sr_alloc((count ? count : 1) * sizeof(VARIANT)), made;
+	HRESULT hr = S_OK;
+	*out = NULL;
+	for (UINT place = 0; place < count && SUCCEEDED(hr); place++) {
+		hr = item(list, place, &V_DISPATCH(&items[place]));
+		if (SUCCEEDED(hr))
+			V_VT(&items[place]) = VT_DISPATCH;
+	}
+	VariantInit(&made);
+	if (SUCCEEDED(hr))
+		hr = sr_return_enum(&made, items, count);
+	if (SUCCEEDED(hr))
+		*out = V_UNKNOWN(&made);
+	for (UINT place = 0; place < count; place++)
+		VariantClear(&items[place]);
+	sr_free(items);
+	return hr;
+}
