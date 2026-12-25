@@ -93,3 +93,91 @@ static HRESULT WINAPI point_Advise(IConnectionPoint *face, IUnknown *who, DWORD 
 	*cookie = all->listeners[all->count++].cookie = ++all->last;
 	return S_OK;
 }
+
+static HRESULT WINAPI point_Unadvise(IConnectionPoint *face, DWORD cookie)
+{
+	struct sinks *const all = CONTAINING_RECORD(face, point, face)->of;
+	int index;
+	for (index = 0; index < all->count; ++index)
+		if (all->listeners[index].cookie == cookie) {
+			IUnknown *const who = all->listeners[index].who;
+			all->listeners[index] = all->listeners[--all->count];
+			IUnknown_Release(who);
+			return S_OK;
+		}
+	return CONNECT_E_NOCONNECTION;
+}
+
+/* The listeners of one point, copied: they may come and go while they are told of. */
+typedef struct {
+	IEnumConnections face;
+	LONG references;
+	int count, next;
+	CONNECTDATA items[1];
+} connections;
+
+static HRESULT WINAPI connections_QueryInterface(IEnumConnections *face, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IEnumConnections) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumConnections_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI connections_AddRef(IEnumConnections *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, connections, face)->references); }
+
+static ULONG WINAPI connections_Release(IEnumConnections *face)
+{
+	connections *const self = CONTAINING_RECORD(face, connections, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		while (self->count) {
+			IUnknown *const who = self->items[--self->count].pUnk;
+			IUnknown_Release(who);
+		}
+		release_memory(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI connections_Next(IEnumConnections *face, ULONG count, CONNECTDATA *out, ULONG *given)
+{
+	connections *const self = CONTAINING_RECORD(face, connections, face);
+	ULONG got = 0;
+	if (!out)
+		return E_POINTER;
+	for (; got < count && self->next < self->count; ++got) {
+		out[got] = self->items[self->next++];
+		IUnknown_AddRef(out[got].pUnk);
+	}
+	if (given)
+		*given = got;
+	return got == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI connections_Skip(IEnumConnections *face, ULONG count)
+{
+	connections *const self = CONTAINING_RECORD(face, connections, face);
+	const ULONG left = self->count - self->next;
+	self->next += min(count, left);
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI connections_Reset(IEnumConnections *face)
+{
+	CONTAINING_RECORD(face, connections, face)->next = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI connections_Clone(IEnumConnections *face, IEnumConnections **out)
+{
+	if (out)
+		*out = NULL;
+	return E_NOTIMPL;
+}
+
+static IEnumConnectionsVtbl connections_methods = {connections_QueryInterface, connections_AddRef, connections_Release, connections_Next, connections_Skip,
+	connections_Reset, connections_Clone};
