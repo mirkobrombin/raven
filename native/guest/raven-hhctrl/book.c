@@ -164,3 +164,98 @@ static void read_settings(book *one)
 		}
 	release_memory(bytes);
 }
+
+/* A book that says nothing of its lists or its first page still has them, by the names compilers give. */
+static void find_parts(book *one)
+{
+	static const WCHAR *const first[] = {L"index.htm", L"default.htm", L"index.html", L"default.html", L"start.htm"};
+	IEnumSTATSTG *names;
+	STATSTG about;
+	int index;
+	if (SUCCEEDED(IStorage_EnumElements(one->storage, 0, NULL, 0, &names))) {
+		while (IEnumSTATSTG_Next(names, 1, &about, NULL) == S_OK) {
+			const WCHAR *const kind = PathFindExtensionW(about.pwcsName);
+			if (!one->contents && !lstrcmpiW(kind, L".hhc"))
+				one->contents = copy_text(about.pwcsName);
+			if (!one->index && !lstrcmpiW(kind, L".hhk"))
+				one->index = copy_text(about.pwcsName);
+			for (index = 0; !one->home && index < ARRAYSIZE(first); ++index)
+				if (!lstrcmpiW(about.pwcsName, first[index]))
+					one->home = copy_text(about.pwcsName);
+			CoTaskMemFree(about.pwcsName);
+		}
+		IEnumSTATSTG_Release(names);
+	}
+}
+
+book *open_book(const WCHAR *name)
+{
+	WCHAR *const path = name ? find_file(name) : NULL;
+	archive *reader = NULL;
+	book *made = NULL;
+	if (!path)
+		return NULL;
+	if (SUCCEEDED(CoCreateInstance(&archive_class, NULL, CLSCTX_INPROC_SERVER, &archive_face, (void **)&reader)) && (made = allocate(sizeof *made))) {
+		if (FAILED(reader->methods->StgOpenStorage(reader, path, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &made->storage))) {
+			release_memory(made);
+			made = NULL;
+		}
+	}
+	if (reader)
+		reader->methods->Release(reader);
+	if (!made) {
+		release_memory(path);
+		return NULL;
+	}
+	made->path = path;
+	made->code_page = GetACP();
+	read_settings(made);
+	find_parts(made);
+	made->strings = read_part(made, L"#STRINGS", &made->strings_size);
+	return made;
+}
+
+void close_book(book *one)
+{
+	if (!one)
+		return;
+	IStorage_Release(one->storage);
+	release_memory(one->path);
+	release_memory(one->contents);
+	release_memory(one->index);
+	release_memory(one->home);
+	release_memory(one->title);
+	release_memory(one->window);
+	release_memory(one->strings);
+	release_memory(one);
+}
+
+WCHAR *topic_address(const book *one, const WCHAR *topic)
+{
+	WCHAR *made;
+	SIZE_T size;
+	/* A page may be of another book or of none. */
+	if (StrStrW(topic, L"::") || (StrChrW(topic, ':') && StrChrW(topic, ':') < topic + StrCSpnW(topic, L"/#?"))) {
+		if (StrChrW(topic, ':') > topic + 1 && StrChrW(topic, ':')[1] != ':')
+			return copy_text(topic);
+		size = lstrlenW(topic) + 16;
+		if ((made = allocate(size * sizeof *made))) {
+			lstrcpyW(made, L"mk:@MSITStore:");
+			lstrcatW(made, topic);
+		}
+		return made;
+	}
+	while (!StrCmpNW(topic, L"./", 2))
+		topic += 2;
+	topic += *topic == '/' || *topic == '\\';
+	size = lstrlenW(one->path) + lstrlenW(topic) + 20;
+	if ((made = allocate(size * sizeof *made))) {
+		lstrcpyW(made, L"mk:@MSITStore:");
+		lstrcatW(made, one->path);
+		lstrcatW(made, L"::/");
+		lstrcatW(made, topic);
+	}
+	return made;
+}
+
+static const char *string_at(const book *one, DWORD at) { return at && one->strings && at < one->strings_size ? one->strings + at : NULL; }
