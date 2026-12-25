@@ -182,3 +182,50 @@ static HRESULT WINAPI transaction_GetOptionsObject(ITransactionLocal *face, ITra
 		*out = NULL;
 	return DB_E_NOTSUPPORTED;
 }
+
+static HRESULT WINAPI transaction_StartTransaction(ITransactionLocal *face, ISOLEVEL level, ULONG flags, ITransactionOptions *options, ULONG *out)
+{
+	session *const self = CONTAINING_RECORD(face, session, transaction);
+	const LONG wanted = isolation_of(level);
+	if (self->level)
+		return XACT_E_XTIONEXISTS;
+	if (wanted)
+		SQLSetConnectAttrW(self->owner->connection, SQL_ATTR_TXN_ISOLATION, (SQLPOINTER)(LONG_PTR)wanted, 0);
+	if (!SQL_SUCCEEDED(SQLSetConnectAttrW(self->owner->connection, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_OFF, 0)))
+		return fail(SQL_HANDLE_DBC, self->owner->connection, &IID_ITransactionLocal);
+	self->level = 1;
+	if (out)
+		*out = 1;
+	return S_OK;
+}
+
+static ITransactionLocalVtbl transaction_methods = {transaction_QueryInterface, transaction_AddRef, transaction_Release, transaction_Commit,
+	transaction_Abort, transaction_GetTransactionInfo, transaction_GetOptionsObject, transaction_StartTransaction};
+
+static HRESULT WINAPI support_Interface(ISupportErrorInfo *face, REFIID riid) { return S_OK; }
+
+static ISupportErrorInfoVtbl support_methods = {support_QueryInterface, support_AddRef, support_Release, support_Interface};
+
+HRESULT create_session(source *owner, REFIID riid, IUnknown **out)
+{
+	session *const self = allocate(sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->origin.lpVtbl = &origin_methods;
+	self->opener.lpVtbl = &opener_methods;
+	self->properties.lpVtbl = &properties_methods;
+	self->commands.lpVtbl = &commands_methods;
+	self->schemas.lpVtbl = &schemas_methods;
+	self->transaction.lpVtbl = &transaction_methods;
+	self->support.lpVtbl = &support_methods;
+	self->references = 1;
+	self->owner = owner;
+	source_add(owner);
+	InterlockedIncrement(&objects);
+	status = bag_start(&self->values, session_properties, session_property_count);
+	if (SUCCEEDED(status))
+		status = session_query(self, riid, (void **)out);
+	session_drop(self);
+	return status;
+}
