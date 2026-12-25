@@ -268,3 +268,97 @@ static HRESULT WINAPI walk_Skip(IEnumVARIANT *face, ULONG count)
 }
 
 static HRESULT WINAPI walk_Reset(IEnumVARIANT *face) { return ((walk *)face)->at = 0, S_OK; }
+
+static HRESULT WINAPI walk_Clone(IEnumVARIANT *face, IEnumVARIANT **out)
+{
+	const walk *const self = (walk *)face;
+	IDispatch **const items = allocate((self->count + 1) * sizeof *items);
+	HRESULT status;
+	int index;
+	*out = NULL;
+	if (!items)
+		return E_OUTOFMEMORY;
+	for (index = 0; index < self->count; ++index) {
+		items[index] = self->items[index];
+		IDispatch_AddRef(items[index]);
+	}
+	status = list_objects(items, self->count, (IUnknown **)out);
+	if (SUCCEEDED(status))
+		((walk *)*out)->at = self->at;
+	return status;
+}
+
+static IEnumVARIANTVtbl walk_methods = {walk_QueryInterface, walk_AddRef, walk_Release, walk_Next, walk_Skip, walk_Reset, walk_Clone};
+
+HRESULT list_objects(IDispatch **items, int count, IUnknown **out)
+{
+	walk *const made = allocate(sizeof *made);
+	*out = NULL;
+	if (!made) {
+		while (count--)
+			IDispatch_Release(items[count]);
+		release_memory(items);
+		return E_OUTOFMEMORY;
+	}
+	made->face.lpVtbl = &walk_methods;
+	made->references = 1;
+	made->items = items;
+	made->count = count;
+	InterlockedIncrement(&objects);
+	*out = (IUnknown *)&made->face;
+	return S_OK;
+}
+
+/* ---- the objects of classes ---- */
+
+typedef struct {
+	IClassFactory face;
+	LONG references;
+	HRESULT (*create)(IDispatch **out);
+} factory;
+
+static HRESULT WINAPI factory_QueryInterface(IClassFactory *face, REFIID riid, void **out)
+{
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IClassFactory) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IClassFactory_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI factory_AddRef(IClassFactory *face) { return InterlockedIncrement(&((factory *)face)->references); }
+
+static ULONG WINAPI factory_Release(IClassFactory *face)
+{
+	const ULONG left = InterlockedDecrement(&((factory *)face)->references);
+	if (!left) {
+		release_memory(face);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+static HRESULT WINAPI factory_CreateInstance(IClassFactory *face, IUnknown *outer, REFIID riid, void **out)
+{
+	IDispatch *made;
+	HRESULT status;
+	*out = NULL;
+	if (outer)
+		return CLASS_E_NOAGGREGATION;
+	if (FAILED(status = ((factory *)face)->create(&made)))
+		return status;
+	status = IDispatch_QueryInterface(made, riid, out);
+	IDispatch_Release(made);
+	return status;
+}
+
+static HRESULT WINAPI factory_LockServer(IClassFactory *face, BOOL lock)
+{
+	if (lock)
+		InterlockedIncrement(&objects);
+	else
+		InterlockedDecrement(&objects);
+	return S_OK;
+}
+
+static IClassFactoryVtbl factory_methods = {factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateInstance, factory_LockServer};
