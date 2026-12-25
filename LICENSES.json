@@ -1553,6 +1553,7 @@
         "native/guest/raven-msvcirt/base.cpp",
         "native/guest/raven-msvcirt/buffers.cpp",
         "native/guest/raven-msvcirt/exports32.def",
+        "native/guest/raven-msvcirt/exports64.def",
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
