@@ -172,3 +172,83 @@ static HRESULT encode(IWICImagingFactory *factory, const GUID *container, const 
 		CALL(encoder, Release);
 	return result;
 }
+
+static HRESULT save_coded(const texture *self, const GUID *container, ID3D10Blob **out)
+{
+	const GUID *const pixels = codec_pixels(self->format);
+	IWICImagingFactory *const factory = image_codecs();
+	IStream *stream = NULL;
+	picture level = {NULL};
+	STATSTG state;
+	HGLOBAL memory;
+	if (!pixels || !factory || self->dimension == D3D(RESOURCE_DIMENSION_TEXTURE3D))
+		return E_FAIL;
+	HRESULT result = texture_read(self, 0, 0, &level);
+	if (SUCCEEDED(result))
+		result = CreateStreamOnHGlobal(NULL, TRUE, &stream);
+	if (SUCCEEDED(result))
+		result = encode(factory, container, pixels, &level, stream);
+	if (SUCCEEDED(result))
+		result = CALL(stream, Stat, &state, STATFLAG_NONAME);
+	if (SUCCEEDED(result))
+		result = GetHGlobalFromStream(stream, &memory);
+	if (SUCCEEDED(result))
+		result = D3DCreateBlob((SIZE_T)state.cbSize.QuadPart, out);
+	if (SUCCEEDED(result)) {
+		memcpy(CALL(*out, GetBufferPointer), GlobalLock(memory), (size_t)state.cbSize.QuadPart);
+		GlobalUnlock(memory);
+	}
+	if (stream)
+		CALL(stream, Release);
+	FREE(level.bits);
+	return result;
+}
+
+HRESULT WINAPI D3DX(SaveTextureToMemory)(CONTEXT_FIRST resource_type *resource, image_kind kind, ID3D10Blob **out, UINT flags)
+{
+	static const struct { image_kind kind; const GUID *container; } coded[] = {{D3DX_BMP, &GUID_ContainerFormatBmp}, {D3DX_JPG, &GUID_ContainerFormatJpeg},
+		{D3DX_PNG, &GUID_ContainerFormatPng}, {D3DX_TIFF, &GUID_ContainerFormatTiff}, {D3DX_WMP, &GUID_ContainerFormatWmp}};
+	texture self;
+	if (flags || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	HRESULT result = texture_open(CONTEXT, resource, &self);
+	if (SUCCEEDED(result)) {
+		if (kind == D3DX_DDS)
+			result = save_dds(&self, out);
+		else {
+			result = E_INVALIDARG;
+			for (size_t index = 0; index < COUNT(coded); ++index)
+				if (coded[index].kind == kind)
+					result = save_coded(&self, coded[index].container, out);
+		}
+	}
+	texture_close(&self);
+	return result;
+}
+
+HRESULT WINAPI D3DX(SaveTextureToFileW)(CONTEXT_FIRST resource_type *resource, image_kind kind, const WCHAR *path)
+{
+	ID3D10Blob *blob = NULL;
+	DWORD done;
+	if (!path)
+		return E_INVALIDARG;
+	HRESULT result = D3DX(SaveTextureToMemory)(FIRST_CONTEXT resource, kind, &blob, 0);
+	if (FAILED(result))
+		return result;
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE || !WriteFile(file, CALL(blob, GetBufferPointer), (DWORD)CALL(blob, GetBufferSize), &done, NULL))
+		result = HRESULT_FROM_WIN32(GetLastError());
+	if (file != INVALID_HANDLE_VALUE)
+		CloseHandle(file);
+	CALL(blob, Release);
+	return result;
+}
+
+HRESULT WINAPI D3DX(SaveTextureToFileA)(CONTEXT_FIRST resource_type *resource, image_kind kind, const char *path)
+{
+	WCHAR *const wide = path ? wide_text(path) : NULL;
+	const HRESULT result = wide ? D3DX(SaveTextureToFileW)(FIRST_CONTEXT resource, kind, wide) : path ? E_OUTOFMEMORY : E_INVALIDARG;
+	FREE(wide);
+	return result;
+}
