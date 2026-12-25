@@ -77,3 +77,85 @@ static LONG halt_place(const context *owner, const TF_HALTCOND *halt, LONG other
 	const range *const other = halt ? range_of(owner, halt->pHaltRange) : NULL;
 	return !other ? otherwise : halt->aHaltPos == TF_ANCHOR_START ? other->from : other->to;
 }
+
+/* Goes so many characters on, without counting the hidden ones, and says how many it were. */
+static HRESULT walk_on(const context *owner, LONG *at, LONG wanted, const TF_HALTCOND *halt, LONG *passed)
+{
+	const LONG limit = halt_place(owner, halt, -1);
+	chunk part;
+	*passed = 0;
+	while (*passed < wanted && (limit < 0 || *at < limit)) {
+		const HRESULT result = read_chunk(owner, *at, limit, CHUNK, &part);
+		ULONG character = 0;
+		LONG place = *at;
+		if (FAILED(result))
+			return result;
+		for (ULONG index = 0; index < part.run_count; ++index)
+			for (ULONG step = 0; step < part.runs[index].uCount; ++step) {
+				if (*passed == wanted) {
+					*at = place;
+					return S_OK;
+				}
+				if (part.runs[index].type == TS_RT_PLAIN) {
+					if (halts(part.text[character++], halt)) {
+						*at = place;
+						return S_OK;
+					}
+					++*passed;
+				}
+				++place;
+			}
+		if (part.next <= *at)
+			break;
+		*at = part.next;
+	}
+	return S_OK;
+}
+
+static HRESULT walk_back(const context *owner, LONG *at, LONG wanted, const TF_HALTCOND *halt, LONG *passed)
+{
+	const LONG limit = halt_place(owner, halt, 0);
+	chunk part;
+	*passed = 0;
+	while (*passed < wanted && *at > limit) {
+		LONG from = max(limit, *at - CHUNK);
+		/* A program may give less than it was asked for: the last piece before the place is the one to go back through. */
+		for (;;) {
+			const HRESULT result = read_chunk(owner, from, *at, CHUNK, &part);
+			if (FAILED(result))
+				return result;
+			if (part.next >= *at)
+				break;
+			if (part.next <= from)
+				return S_OK;
+			from = part.next;
+		}
+		ULONG character = part.count;
+		LONG place = *at;
+		for (ULONG index = part.run_count; index-- > 0;)
+			for (ULONG step = part.runs[index].uCount; step-- > 0;) {
+				if (*passed == wanted) {
+					*at = place;
+					return S_OK;
+				}
+				if (part.runs[index].type == TS_RT_PLAIN) {
+					if (halts(part.text[--character], halt)) {
+						*at = place;
+						return S_OK;
+					}
+					++*passed;
+				}
+				--place;
+			}
+		*at = place;
+	}
+	return S_OK;
+}
+
+static HRESULT walk(const context *owner, LONG *at, LONG wanted, const TF_HALTCOND *halt, LONG *passed)
+{
+	const HRESULT result = wanted < 0 ? walk_back(owner, at, -wanted, halt, passed) : walk_on(owner, at, wanted, halt, passed);
+	if (wanted < 0)
+		*passed = -*passed;
+	return result;
+}
