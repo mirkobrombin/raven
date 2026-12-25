@@ -88,3 +88,78 @@ static void host_picture_draw(void *context, const char *address, const char *ba
 	if (found)
 		draw_picture(found, dc, box);
 }
+
+static char *host_style_sheet(void *context, const char *address, const char *base, char **found)
+{
+	WCHAR *const whole = whole_address(context, address, base), *kind = NULL, *text = NULL;
+	DWORD size = 0;
+	BYTE *const bytes = whole ? fetch(whole, &size, &kind) : NULL;
+	char *made = NULL;
+	if (bytes && (text = decode_text(bytes, size, kind, NULL)) && (made = narrow(text, -1)))
+		*found = narrow(whole, -1);
+	release_memory(text);
+	release_memory(bytes);
+	release_memory(kind);
+	release_memory(whole);
+	return made;
+}
+
+static node *numbered(document *page, int number) { return number >= 0 && number < page->number_count ? page->numbered[number] : NULL; }
+
+static void host_part_size(void *context, int number, SIZE *size)
+{
+	node *const field = numbered(context, number);
+	size->cx = size->cy = 0;
+	if (field)
+		field_size(field, size);
+}
+
+static void host_part_draw(void *context, int number, HDC dc, const RECT *box)
+{
+	node *const field = numbered(context, number);
+	if (field)
+		draw_field(field, dc, box);
+}
+
+/* ---- layout ---- */
+
+static BOOL may_scroll(document *page)
+{
+	const WCHAR *const scrolling = page->frame ? attribute_of(page->frame, L"scrolling") : NULL;
+	const node *body = page->base.first;
+	DOCHOSTUIINFO info = {sizeof info};
+	if (scrolling && !lstrcmpiW(scrolling, L"no"))
+		return FALSE;
+	if (page->host_ui && SUCCEEDED(IDocHostUIHandler_GetHostInfo(page->host_ui, &info)) && info.dwFlags & DOCHOSTUIFLAG_SCROLL_NO)
+		return FALSE;
+	while (body && !is_tag(body, L"body"))
+		body = node_after((node *)body, &page->base);
+	return !body || !attribute_of(body, L"scroll") || lstrcmpiW(attribute_of(body, L"scroll"), L"no");
+}
+
+void view_size(document *page, SIZE *size)
+{
+	RECT box = page->box;
+	if (page->window)
+		GetWindowRect(page->window, &box);
+	size->cx = box.right - box.left;
+	size->cy = box.bottom - box.top;
+	/* A page nobody shows yet is laid out for a usual window. */
+	if (size->cx <= 0 || size->cy <= 0) {
+		size->cx = 800;
+		size->cy = 600;
+	}
+}
+
+static void set_bar(document *page, int bar, int whole, int shown, int at)
+{
+	SCROLLINFO info = {sizeof info, SIF_RANGE | SIF_PAGE | SIF_POS, 0, whole > 0 ? whole - 1 : 0, shown, at};
+	SetScrollInfo(page->window, bar, &info, TRUE);
+}
+
+static void clamp_scroll(document *page)
+{
+	const int most_x = page->extent.cx - page->laid_width, most_y = page->extent.cy - page->laid_height;
+	page->scroll_x = max(0, min(page->scroll_x, most_x));
+	page->scroll_y = max(0, min(page->scroll_y, most_y));
+}
