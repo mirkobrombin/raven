@@ -369,3 +369,82 @@ static void nearer(gap *found, DWORD at, DWORD start, DWORD length)
 	if (length && start + length > at && start < found->at)
 		*found = (gap){start, start + length};
 }
+
+static DWORD place_of(const digested *image, DWORD rva)
+{
+	const BYTE *bytes = rva ? bytes_at(image->of, image->view, image->size, rva, 1) : NULL;
+	return bytes ? (DWORD)(bytes - image->view) : image->size;
+}
+
+/* The next bytes from a place on that a digest leaves out: the resources, and of the imports what binding an image writes, which is the
+   addresses and in each descriptor the date and the chain. */
+static gap next_gap(const digested *image, DWORD at)
+{
+	const IMAGE_DATA_DIRECTORY *imports = directory_of(image->of, IMAGE_DIRECTORY_ENTRY_IMPORT), *addresses = directory_of(image->of, IMAGE_DIRECTORY_ENTRY_IAT),
+		*resources = directory_of(image->of, IMAGE_DIRECTORY_ENTRY_RESOURCE);
+	gap found = {image->size, image->size};
+	if (!(image->level & CERT_PE_IMAGE_DIGEST_RESOURCES))
+		nearer(&found, at, place_of(image, resources->VirtualAddress), resources->Size);
+	if (image->level & CERT_PE_IMAGE_DIGEST_ALL_IMPORT_INFO)
+		return found;
+	nearer(&found, at, place_of(image, addresses->VirtualAddress), addresses->Size);
+	for (DWORD entry = place_of(image, imports->VirtualAddress); entry + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= image->size; entry += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
+		if (!((const IMAGE_IMPORT_DESCRIPTOR *)(image->view + entry))->Name)
+			break;
+		nearer(&found, at, entry + offsetof(IMAGE_IMPORT_DESCRIPTOR, TimeDateStamp), 8);
+	}
+	return found;
+}
+
+static BOOL holds(const IMAGE_SECTION_HEADER *section, DWORD rva) { return rva && rva >= section->VirtualAddress && rva - section->VirtualAddress < section->SizeOfRawData; }
+
+/* The headers without what a signature or another set of resources changes, for the caller to release. */
+static headers *plain_headers(const digested *image, DWORD length)
+{
+	headers *made = grab(length);
+	if (!made)
+		return NULL;
+	memcpy(made, image->of, length);
+	made->narrow.OptionalHeader.CheckSum = 0;
+	*directory_of(made, IMAGE_DIRECTORY_ENTRY_SECURITY) = (IMAGE_DATA_DIRECTORY){0, 0};
+	if (image->level & CERT_PE_IMAGE_DIGEST_RESOURCES)
+		return made;
+	const DWORD resources = directory_of(made, IMAGE_DIRECTORY_ENTRY_RESOURCE)->VirtualAddress, relocations = directory_of(made, IMAGE_DIRECTORY_ENTRY_BASERELOC)->VirtualAddress;
+	made->narrow.OptionalHeader.SizeOfInitializedData = made->narrow.OptionalHeader.SizeOfImage = 0;
+	*directory_of(made, IMAGE_DIRECTORY_ENTRY_RESOURCE) = (IMAGE_DATA_DIRECTORY){0, 0};
+	directory_of(made, IMAGE_DIRECTORY_ENTRY_BASERELOC)->VirtualAddress = 0;
+	IMAGE_SECTION_HEADER *section = sections_of(made);
+	for (WORD i = 0; i < made->narrow.FileHeader.NumberOfSections; ++i, ++section)
+		if (holds(section, resources))
+			section->Misc.VirtualSize = section->VirtualAddress = section->SizeOfRawData = section->PointerToRawData = 0;
+		else if (holds(section, relocations))
+			section->VirtualAddress = section->PointerToRawData = 0;
+	return made;
+}
+
+static BOOL give_digest(const digested *image, DIGEST_FUNCTION function, DIGEST_HANDLE handle)
+{
+	const DWORD start = (DWORD)((BYTE *)image->of - image->view), table = (DWORD)((BYTE *)sections_of(image->of) - (BYTE *)image->of),
+		count = image->of->narrow.FileHeader.NumberOfSections, length = table + count * (DWORD)sizeof(IMAGE_SECTION_HEADER);
+	if (table < sizeof(IMAGE_NT_HEADERS32) || start + (ULONGLONG)length > image->size)
+		return set_error(ERROR_INVALID_PARAMETER);
+	headers *plain = plain_headers(image, length);
+	if (!plain)
+		return FALSE;
+	BOOL done = function(handle, image->view, start) && function(handle, (BYTE *)plain, table) && function(handle, (BYTE *)plain + table, length - table);
+	release(plain);
+	const IMAGE_SECTION_HEADER *section = sections_of(image->of);
+	for (DWORD i = 0; done && i < count; ++i, ++section) {
+		DWORD at = section->PointerToRawData;
+		if (at >= image->size)
+			continue;
+		const DWORD end = section->SizeOfRawData < image->size - at ? at + section->SizeOfRawData : image->size;
+		while (done && at < end) {
+			const gap out = next_gap(image, at);
+			const DWORD stop = out.at < end ? out.at : end;
+			done = stop <= at || function(handle, image->view + at, stop - at);
+			at = out.at < end ? out.end : end;
+		}
+	}
+	return done;
+}
