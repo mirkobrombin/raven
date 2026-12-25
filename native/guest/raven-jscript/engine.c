@@ -149,8 +149,8 @@ static HRESULT WINAPI error_GetSourceLineText(IActiveScriptError *iface, BSTR *t
 	script_error *error = error_impl(iface);
 	if (!text)
 		return E_POINTER;
-	*text = SysAllocString(error->line_text ? error->line_text : L"");
-	return S_OK;
+	*text = SysAllocString(error->line_text);
+	return *text ? S_OK : E_FAIL;
 }
 
 static IActiveScriptErrorVtbl error_vtbl = {
@@ -172,7 +172,8 @@ static BSTR source_line(const WCHAR *source, UINT line)
 	return SysAllocStringLen(at, (UINT)(end - at));
 }
 
-HRESULT js_report(engine *en, const script_failure *failure)
+/* Only an error of the text itself, met before any of it ran, gives the line it is in. */
+HRESULT js_report(engine *en, const script_failure *failure, BOOL of_text)
 {
 	if (!en->site)
 		return SCRIPT_E_REPORTED;
@@ -186,7 +187,8 @@ HRESULT js_report(engine *en, const script_failure *failure)
 	error->context = en->context;
 	/* Lines go to the site counted from zero and from the start line the host gave the code. */
 	error->line = en->start_line + (failure->line ? failure->line - 1 : 0);
-	error->line_text = source_line(en->running ? en->running->source : NULL, failure->line);
+	if (of_text)
+		error->line_text = source_line(en->running ? en->running->source : NULL, failure->line);
 	IActiveScriptSite_OnScriptError(en->site, &error->IActiveScriptError_iface);
 	IActiveScriptError_Release(&error->IActiveScriptError_iface);
 	return SCRIPT_E_REPORTED;
@@ -224,6 +226,18 @@ void js_failure_of_exception(engine *en, script_failure *failure)
 		en->throwing = FALSE;
 	}
 	js_release(v);
+	if (en->interrupted) {
+		SysFreeString(failure->description);
+		SysFreeString(failure->source);
+		failure->number = E_ABORT;
+		failure->description = failure->source = NULL;
+	}
+}
+
+void js_leave(engine *en)
+{
+	if (!en->running && !en->depth)
+		en->interrupted = FALSE;
 }
 
 /* Named items. */
@@ -302,12 +316,13 @@ static HRESULT run_code(engine *en, script_code *code, script_context cookie, UL
 	if (!fine) {
 		script_failure failure = { 0 };
 		js_failure_of_exception(en, &failure);
-		hr = js_report(en, &failure);
+		hr = en->interrupted ? E_ABORT : js_report(en, &failure, FALSE);
 		js_failure_clear(&failure);
 	}
 	en->running = outer;
 	en->context = outer_context;
 	en->start_line = outer_line;
+	js_leave(en);
 	return hr;
 }
 
@@ -519,9 +534,17 @@ static HRESULT WINAPI script_GetScriptThreadState(IActiveScript *iface, SCRIPTTH
 	return S_OK;
 }
 
+/* Called from any thread. The engine looks at the flag before each statement, so one long call out of the script is not cut short.
+ * The host's error is not raised, unlike in VBScript: what ran ends with an abort the site is not told of. */
 static HRESULT WINAPI script_InterruptScriptThread(IActiveScript *iface, SCRIPTTHREADID id, const EXCEPINFO *info, DWORD flags)
 {
-	return E_NOTIMPL;
+	engine *en = script_impl(iface);
+	if (en->state == SCRIPTSTATE_CLOSED)
+		return E_UNEXPECTED;
+	if ((!en->running && !en->depth) || en->interrupted)
+		return S_OK;
+	InterlockedExchange(&en->interrupted, TRUE);
+	return S_OK;
 }
 
 static HRESULT WINAPI script_Clone(IActiveScript *iface, IActiveScript **out)
@@ -581,7 +604,7 @@ static HRESULT WINAPI parse_ParseScriptText(IActiveScriptParse *iface, LPCOLESTR
 		script_code source = { .source = (WCHAR *)text };
 		script_code *outer = en->running;
 		en->running = &source;
-		HRESULT hr = js_report(en, &failure);
+		HRESULT hr = js_report(en, &failure, TRUE);
 		en->running = outer;
 		js_failure_clear(&failure);
 		return hr;

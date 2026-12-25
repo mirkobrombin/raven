@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "js.h"
+#include "../raven-vbscript/typeinfo.h"
 
 /* The bridge to COM. Values cross as variants. The host's objects are script objects of the dispatch class, whose properties and
  * methods go through IDispatch by name. Script objects the host is handed are IDispatchEx objects: their properties by name, a
@@ -335,14 +336,46 @@ static ULONG WINAPI outward_Release(IDispatchEx *iface)
 
 static HRESULT WINAPI outward_GetTypeInfoCount(IDispatchEx *iface, UINT *count)
 {
-	*count = 0;
+	*count = 1;
 	return S_OK;
 }
 
+/* The functions declared in a script and the rest of what an object has of its own, which are its variables. */
 static HRESULT WINAPI outward_GetTypeInfo(IDispatchEx *iface, UINT index, LCID lcid, ITypeInfo **info)
 {
+	outward *w = outward_impl(iface);
 	*info = NULL;
-	return DISP_E_BADINDEX;
+	if (index)
+		return DISP_E_BADINDEX;
+	if (!w->object)
+		return E_UNEXPECTED;
+	UINT count = 0;
+	js_string **names = js_enumerate(w->en, w->object, &count);
+	script_member *members = js_alloc((count ? count : 1) * sizeof(script_member));
+	WCHAR ***params = js_alloc((count ? count : 1) * sizeof(WCHAR **));
+	for (UINT i = 0; i < count; i++) {
+		const js_property *property = js_own(w->object, names[i]);
+		const function_info *code = property && property->value.type == JV_OBJECT ? property->value.object->code : NULL;
+		members[i] = (script_member){.name = names[i]->text, .id = js_dispatch_id(w->en, names[i]), .variable = !code};
+		if (members[i].variable)
+			continue;
+		members[i].returns = TRUE;
+		members[i].param_count = code->param_count;
+		params[i] = js_alloc((code->param_count ? code->param_count : 1) * sizeof(WCHAR *));
+		for (UINT p = 0; p < code->param_count; p++)
+			params[i][p] = code->params[p]->text;
+		members[i].params = params[i];
+	}
+	static const script_language language = {L"JScriptTypeInfo", L"JScriptTypeLib", 11, 0, FALSE};
+	*info = script_type_info(&language, members, count);
+	for (UINT i = 0; i < count; i++) {
+		js_free(params[i]);
+		js_string_release(names[i]);
+	}
+	js_free(params);
+	js_free(members);
+	js_free(names);
+	return *info ? S_OK : E_OUTOFMEMORY;
 }
 
 /* The property a name finds: on the object or its prototypes; for the global object also the functions and variables of the script. */
@@ -432,8 +465,10 @@ static HRESULT invoke_object(outward *w, DISPID id, WORD flags, DISPPARAMS *para
 		}
 		js_failure_clear(&failure);
 		js_release(value);
+		js_leave(en);
 		return DISP_E_EXCEPTION;
 	}
+	js_leave(en);
 	if (FAILED(hr)) {
 		js_release(value);
 		return hr;
