@@ -304,3 +304,42 @@ HRESULT bag_info(const bag *self, ULONG set_count, const DBPROPIDSET *sets, ULON
 	release_memory(wanted);
 	return !bad ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
 }
+
+HRESULT bag_set(bag *self, ULONG count, DBPROPSET *sets)
+{
+	ULONG set, place, good = 0, bad = 0;
+	int index;
+	if (count && !sets)
+		return E_INVALIDARG;
+	for (set = 0; set < count; ++set)
+		for (place = 0; place < sets[set].cProperties; ++place) {
+			DBPROP *const property = sets[set].rgProperties + place;
+			property->dwStatus = DBPROPSTATUS_NOTSUPPORTED;
+			for (index = 0; index < self->count; ++index) {
+				VARIANT made;
+				if (self->known[index].id != property->dwPropertyID || !IsEqualGUID(self->known[index].set, &sets[set].guidPropertySet))
+					continue;
+				VariantInit(&made);
+				if (!(self->known[index].flags & DBPROPFLAGS_WRITE)) {
+					property->dwStatus = DBPROPSTATUS_NOTSETTABLE;
+				} else if (V_VT(&property->vValue) == VT_EMPTY) {
+					VariantClear(self->values + index);
+					set_default(self->known + index, self->values + index);
+					property->dwStatus = DBPROPSTATUS_OK;
+				} else if (SUCCEEDED(VariantChangeType(&made, &property->vValue, 0, self->known[index].type))) {
+					VariantClear(self->values + index);
+					self->values[index] = made;
+					property->dwStatus = DBPROPSTATUS_OK;
+				} else {
+					property->dwStatus = DBPROPSTATUS_BADVALUE;
+				}
+				break;
+			}
+			/* What is only asked for if it is cheap may stay undone. */
+			if (property->dwStatus == DBPROPSTATUS_OK || property->dwOptions == DBPROPOPTIONS_OPTIONAL)
+				++good;
+			if (property->dwStatus != DBPROPSTATUS_OK)
+				++bad;
+		}
+	return !bad ? S_OK : good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
