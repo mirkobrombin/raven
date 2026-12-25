@@ -618,3 +618,45 @@ void change_setting(NativeRegistry &registry, ApiCall &call, bool remove)
 	registry.close(key);
 	call.ret(error);
 }
+
+// The rights to one address, or the next in the list of them all.
+void query_setting(NativeRegistry &registry, ApiCall &call)
+{
+	constexpr uint32_t no_more_items = 259;
+	const size_t width = call.pointer_width();
+	const auto input = call[2], output = call[4], counted = call[6];
+	if (call.u32(1) != 2)
+		return call.ret(call.u32(1) < 2 ? error_file_not_found : error_invalid_parameter);
+	if (!input || !counted)
+		return call.ret(error_invalid_parameter);
+	const auto how = call.load<uint32_t>(input);
+	const auto wanted = call.load_pointer(input + width);
+	const auto index = call.load<uint32_t>(input + 2 * width);
+	uint64_t key = 0;
+	uint32_t type = 0;
+	std::u16string name;
+	std::vector<uint8_t> data;
+	auto error = registry.open(machine_root, std::u16string(settings_path) + u"UrlAclInfo", key);
+	if (!error && how == 0) {
+		name = wanted ? call.wide(wanted) : std::u16string();
+		error = registry.query(key, name, type, data);
+	} else if (!error) {
+		error = registry.enum_value(key, index, name, type, data);
+	}
+	if (key)
+		registry.close(key);
+	if (error)
+		return call.ret(how == 0 ? error_file_not_found : no_more_items);
+	Block block(output, width, 2 * width);
+	std::u16string rights(data.size() / 2, u'\0');
+	std::memcpy(rights.data(), data.data(), rights.size() * 2);
+	block.pointer(block.text(name));
+	block.pointer(block.text(std::u16string_view(rights.c_str())));
+	call.store<uint32_t>(counted, uint32_t(block.bytes.size()));
+	if (call.u32(5) < block.bytes.size() || !output)
+		return call.ret(error_insufficient_buffer);
+	call.write(output, block.bytes);
+	call.ret(0);
+}
+
+}
