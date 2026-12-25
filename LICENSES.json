@@ -1363,6 +1363,7 @@
         "native/guest/raven-ddraw/device.c",
         "native/guest/raven-ddraw/direct3d.h",
         "native/guest/raven-ddraw/directdraw.h",
+        "native/guest/raven-ddraw/draw.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
