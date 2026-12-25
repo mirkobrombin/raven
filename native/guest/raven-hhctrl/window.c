@@ -658,3 +658,90 @@ static void take_book(help_window *self, book *one)
 	self->tab = self->contents.count ? TAB_CONTENTS : self->index.count ? TAB_INDEX : TAB_SEARCH;
 	pick_tab(self, before == TAB_INDEX && self->index.count ? TAB_INDEX : self->tab);
 }
+
+static help_window *create_window(HWND caller, window_type *type, const book *one)
+{
+	HH_WINTYPE *const about = &type->wide;
+	const DWORD valid = about->fsValidMembers, properties = about->fsWinProperties;
+	const RECT *const box = &about->rcWindowPos;
+	const BOOL placed = valid & HHWIN_PARAM_RECT && box->right > box->left && box->bottom > box->top;
+	DWORD style = properties & HHWIN_PROP_NODEF_STYLES ? 0 : WS_OVERLAPPEDWINDOW, edge = properties & HHWIN_PROP_NODEF_EXSTYLES ? 0 : WS_EX_APPWINDOW;
+	help_window *const self = allocate(sizeof *self);
+	NONCLIENTMETRICSW metrics = {sizeof metrics};
+	if (!self)
+		return NULL;
+	register_classes();
+	if (valid & HHWIN_PARAM_STYLES)
+		style |= about->dwStyles;
+	if (valid & HHWIN_PARAM_EXSTYLES)
+		edge |= about->dwExStyles;
+	if (properties & HHWIN_PROP_ONTOP)
+		edge |= WS_EX_TOPMOST;
+	if (properties & HHWIN_PROP_NOTITLEBAR)
+		style &= ~(DWORD)WS_CAPTION;
+	SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof metrics, &metrics, 0);
+	self->font = CreateFontIndirectW(&metrics.lfMessageFont);
+	self->type = type;
+	self->navigation_width = valid & HHWIN_PARAM_NAV_WIDTH && about->iNavWidth > 0 ? about->iNavWidth : 250;
+	self->handle = CreateWindowExW(edge, PARENT_CLASS, L"HTML Help", (style & ~(DWORD)WS_VISIBLE) | WS_CLIPCHILDREN, placed ? box->left : CW_USEDEFAULT,
+		placed ? box->top : CW_USEDEFAULT, placed ? box->right - box->left : 800, placed ? box->bottom - box->top : 600, style & WS_CHILD ? caller : NULL, NULL, module, NULL);
+	if (!self->handle) {
+		DeleteObject(self->font);
+		release_memory(self);
+		return NULL;
+	}
+	SetPropW(self->handle, PROPERTY, self);
+	self->next = windows;
+	windows = self;
+	about->hwndHelp = type->plain.hwndHelp = self->handle;
+	if (caller)
+		about->hwndCaller = type->plain.hwndCaller = caller;
+	create_bar(self);
+	/* Without a word on it a book with contents gets three panes. */
+	if (valid & HHWIN_PARAM_PROPERTIES ? properties & HHWIN_PROP_TRI_PANE : one->contents || one->index) {
+		self->expanded = !(valid & HHWIN_PARAM_EXPANSION) || !about->fNotExpanded;
+		create_navigation(self);
+	}
+	self->page = CreateWindowExW(WS_EX_CLIENTEDGE, CHILD_CLASS, NULL, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, self->handle, NULL, module, NULL);
+	SetPropW(self->page, PROPERTY, self);
+	about->hwndHTML = type->plain.hwndHTML = self->page;
+	self->browser = create_browser(self, self->page);
+	update_buttons(self);
+	place_parts(self);
+	tell(self, HHN_WINDOW_CREATE, NULL, 0);
+	return self;
+}
+
+static help_window *prepare(HWND caller, book *one, const WCHAR *window)
+{
+	const WCHAR *const name = window && *window ? window : one->window ? one->window : L"$global_help";
+	window_type *type;
+	help_window *self;
+	load_types(one);
+	if (!(type = find_type(name))) {
+		HH_WINTYPE made = {sizeof made, TRUE, name};
+		type = store_type(&made, FALSE);
+	}
+	if (!type) {
+		close_book(one);
+		return NULL;
+	}
+	if (!(self = find_window(type->wide.pszType)) && !(self = create_window(caller, type, one))) {
+		close_book(one);
+		return NULL;
+	}
+	take_book(self, one);
+	return self;
+}
+
+static void present(help_window *self)
+{
+	const HH_WINTYPE *const type = &self->type->wide;
+	int show = type->fsValidMembers & HHWIN_PARAM_SHOWSTATE && type->nShowState ? type->nShowState : SW_SHOW;
+	if (IsIconic(self->handle))
+		show = SW_RESTORE;
+	else if (IsWindowVisible(self->handle))
+		show = SW_SHOW;
+	ShowWindow(self->handle, show);
+	SetForegroundWindow(self->handle);
+}
