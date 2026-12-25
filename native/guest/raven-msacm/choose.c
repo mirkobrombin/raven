@@ -95,3 +95,67 @@ static void add_kind(const filling *to, const WCHAR *name, DWORD tag, BOOL chose
 	if (chosen)
 		SendMessageW(kinds, CB_SETCURSEL, at, 0);
 }
+
+static BOOL CALLBACK one_format_tag(HACMDRIVERID id, ACMFORMATTAGDETAILSW *about, DWORD_PTR context, DWORD support)
+{
+	const filling *const to = (const filling *)context;
+	(void)id, (void)support;
+	if (!kept_out(to->window, to->self, FORMATCHOOSE_FORMATTAG_VERIFY, about))
+		add_kind(to, about->szFormatTag, about->dwFormatTag, about->dwFormatTag == to->self->tag);
+	return TRUE;
+}
+
+static BOOL CALLBACK one_filter_tag(HACMDRIVERID id, ACMFILTERTAGDETAILSW *about, DWORD_PTR context, DWORD support)
+{
+	const filling *const to = (const filling *)context;
+	(void)id, (void)support;
+	if (!kept_out(to->window, to->self, FILTERCHOOSE_FILTERTAG_VERIFY, about))
+		add_kind(to, about->szFilterTag, about->dwFilterTag, about->dwFilterTag == to->self->tag);
+	return TRUE;
+}
+
+static void add_choice(const filling *to, const WCHAR *name, const void *what, DWORD size)
+{
+	const HWND choices = GetDlgItem(to->window, IDD_ACMFORMATCHOOSE_CMB_FORMAT);
+	WCHAR line[ACMFORMATDETAILS_FORMAT_CHARS + 24];
+	entry *const made = ALLOC(sizeof *made + size);
+	if (!made)
+		return;
+	made->size = size;
+	memcpy(made->bytes, what, size);
+	if (to->self->filters)
+		lstrcpynW(line, name, ARRAYSIZE(line));
+	else
+		wsprintfW(line, L"%-32s%d kb/s", name, (int)(((const WAVEFORMATEX *)what)->nAvgBytesPerSec * 8ull / 1000));
+	const int at = (int)SendMessageW(choices, CB_ADDSTRING, 0, (LPARAM)line);
+	SendMessageW(choices, CB_SETITEMDATA, at, (LPARAM)made);
+	if (to->self->style & ACMFORMATCHOOSE_STYLEF_INITTOWFXSTRUCT && size <= to->self->room && !memcmp(made->bytes, to->self->chosen, size))
+		SendMessageW(choices, CB_SETCURSEL, at, 0);
+}
+
+static BOOL CALLBACK one_format(HACMDRIVERID id, ACMFORMATDETAILSW *about, DWORD_PTR context, DWORD support)
+{
+	const filling *const to = (const filling *)context;
+	(void)id, (void)support;
+	if (about->dwFormatTag == to->self->tag && !kept_out(to->window, to->self, FORMATCHOOSE_FORMAT_VERIFY, about))
+		add_choice(to, about->szFormat, about->pwfx, format_size(about->pwfx));
+	return TRUE;
+}
+
+static BOOL CALLBACK one_filter(HACMDRIVERID id, ACMFILTERDETAILSW *about, DWORD_PTR context, DWORD support)
+{
+	const filling *const to = (const filling *)context;
+	(void)id, (void)support;
+	if (!kept_out(to->window, to->self, FILTERCHOOSE_FILTER_VERIFY, about))
+		add_choice(to, about->szFilter, about->pwfltr, about->pwfltr->cbStruct);
+	return TRUE;
+}
+
+static void empty_choices(HWND window)
+{
+	const HWND choices = GetDlgItem(window, IDD_ACMFORMATCHOOSE_CMB_FORMAT);
+	const int count = (int)SendMessageW(choices, CB_GETCOUNT, 0, 0);
+	for (int at = 0; at < count; ++at)
+		FREE((void *)SendMessageW(choices, CB_GETITEMDATA, at, 0));
+	SendMessageW(choices, CB_RESETCONTENT, 0, 0);
+}
