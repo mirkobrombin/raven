@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Places in the text of a program, which move along when the text before them changes. */
+#include "document.h"
+
+#define CHUNK 128
+#define RUNS 32
+
+static void range_free(range *self)
+{
+	if (self->next)
+		self->next->place = self->place;
+	*self->place = self->next;
+	CALL(&self->owner->ITfContext_iface, Release);
+	FREE(self);
+}
+
+static const interface_place range_places[] = {{&IID_IUnknown, 0}, {&IID_ITfRange, 0}, {&IID_ITfRangeACP, 0}};
+
+UNKNOWN(range, range, ITfRangeACP_iface, ITfRangeACP)
+
+static range *self_of(ITfRangeACP *iface) { return OWNER(range, ITfRangeACP_iface, iface); }
+
+/* ---- moving along ---- */
+
+/* Where a place goes when the text around it changes: one at the edge of the change stays before the new text or goes behind it as its gravity says. */
+static LONG moved(LONG at, TfGravity gravity, const TS_TEXTCHANGE *change)
+{
+	if (at < change->acpStart || (at == change->acpStart && (gravity == TF_GRAVITY_BACKWARD || change->acpOldEnd > change->acpStart)))
+		return at;
+	if (at >= change->acpOldEnd)
+		return at + change->acpNewEnd - change->acpOldEnd;
+	return gravity == TF_GRAVITY_FORWARD ? change->acpNewEnd : change->acpStart;
+}
+
+void ranges_moved(context *self, const TS_TEXTCHANGE *change)
+{
+	for (range *one = self->ranges; one; one = one->next) {
+		one->from = moved(one->from, one->start, change);
+		one->to = max(moved(one->to, one->end, change), one->from);
+	}
+}
+
+/* ---- reading ---- */
+
+typedef struct {
+	WCHAR text[CHUNK + 1];
+	TS_RUNINFO runs[RUNS + 1];
+	ULONG count, run_count;
+	LONG next;
+} chunk;
+
+static HRESULT read_chunk(const context *owner, LONG from, LONG to, ULONG room, chunk *out)
+{
+	out->count = out->run_count = 0;
+	out->next = from;
+	HRESULT result = CALL(owner->store, GetText, from, to, out->text, min(room, CHUNK), &out->count, out->runs, RUNS, &out->run_count, &out->next);
+	if (result == TS_E_INVALIDPOS)
+		return TF_E_INVALIDPOS;
+	/* A program that says nothing about runs has plain text only. */
+	if (SUCCEEDED(result) && !out->run_count && out->count) {
+		out->runs[0] = (TS_RUNINFO){out->count, TS_RT_PLAIN};
+		out->run_count = 1;
+	}
+	return result;
+}
+
+static BOOL halts(WCHAR one, const TF_HALTCOND *halt)
+{
+	return one == TS_CHAR_REGION || (one == TS_CHAR_EMBEDDED && halt && (halt->dwFlags & TF_HF_OBJECT));
+}
+
+static LONG halt_place(const context *owner, const TF_HALTCOND *halt, LONG otherwise)
+{
+	const range *const other = halt ? range_of(owner, halt->pHaltRange) : NULL;
+	return !other ? otherwise : halt->aHaltPos == TF_ANCHOR_START ? other->from : other->to;
+}
