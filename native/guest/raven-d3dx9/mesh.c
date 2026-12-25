@@ -275,3 +275,75 @@ static HRESULT WINAPI mesh_lock_attributes(ID3DXMesh *iface, DWORD flags, DWORD 
 	*data = self->attributes;
 	return D3D_OK;
 }
+
+static HRESULT WINAPI mesh_unlock_attributes(ID3DXMesh *iface)
+{
+	mesh *const self = SELF(iface);
+	if (InterlockedDecrement(&self->attribute_locks) >= 0)
+		return D3D_OK;
+	InterlockedIncrement(&self->attribute_locks);
+	return D3DERR_INVALIDCALL;
+}
+
+/* ---- adjacency ---- */
+
+HRESULT join_faces(const DWORD *indices, UINT faces, UINT vertices, const DWORD *points, DWORD *adjacency)
+{
+	/* The edges that start at a point form a list; an edge joins the first free one that runs the other way. */
+	DWORD *const first = ALLOC(MAX(vertices, 1) * sizeof *first), *const next = ALLOC(MAX(faces, 1) * 3 * sizeof *next);
+	if (!first || !next) {
+		FREE(first);
+		FREE(next);
+		return E_OUTOFMEMORY;
+	}
+	memset(first, 0xff, vertices * sizeof *first);
+	memset(adjacency, 0xff, (size_t)faces * 3 * sizeof *adjacency);
+#define POINT_OF(face, corner) (points ? points[indices[(face) * 3 + (corner) % 3]] : indices[(face) * 3 + (corner) % 3])
+	for (UINT face = faces; face--;)
+		for (UINT corner = 3; corner--;) {
+			const DWORD from = POINT_OF(face, corner);
+			next[face * 3 + corner] = first[from];
+			first[from] = face * 3 + corner;
+		}
+	for (UINT face = 0; face < faces; ++face) {
+		const DWORD a = POINT_OF(face, 0), b = POINT_OF(face, 1), c = POINT_OF(face, 2);
+		if (a == b || b == c || c == a)
+			continue;
+		for (UINT corner = 0; corner < 3; ++corner) {
+			const DWORD from = POINT_OF(face, corner), to = POINT_OF(face, corner + 1);
+			if (adjacency[face * 3 + corner] != NOWHERE)
+				continue;
+			for (DWORD edge = first[to]; edge != NOWHERE; edge = next[edge]) {
+				const UINT other = edge / 3, own = edge % 3;
+				if (other == face || adjacency[edge] != NOWHERE || POINT_OF(other, own + 1) != from || POINT_OF(other, own + 2) == from ||
+					POINT_OF(other, own + 2) == to)
+					continue;
+				adjacency[edge] = face;
+				adjacency[face * 3 + corner] = other;
+				break;
+			}
+		}
+	}
+#undef POINT_OF
+	FREE(first);
+	FREE(next);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI mesh_points_to_adjacency(ID3DXMesh *iface, const DWORD *points, DWORD *adjacency)
+{
+	const mesh *const self = SELF(iface);
+	if (!adjacency)
+		return D3DERR_INVALIDCALL;
+	DWORD *const indices = read_indices((ID3DXBaseMesh *)iface);
+	const HRESULT result = indices ? join_faces(indices, self->faces, self->vertices, points, adjacency) : E_OUTOFMEMORY;
+	FREE(indices);
+	return result;
+}
+
+static DWORD lowest(DWORD *points, DWORD at)
+{
+	while (points[at] != at)
+		at = points[at] = points[points[at]];
+	return at;
+}
