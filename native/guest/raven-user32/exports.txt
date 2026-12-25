@@ -293,6 +293,12 @@ TranslateMDISysAccel
 UnpackDDElParam
 UpdateICMRegKeyA
 UpdateICMRegKeyW
+UserHandleGrantAccess
+UserRealizePalette
+WINNLSEnableIME
+WINNLSGetEnableStatus
+WINNLSGetIMEHotkey
+WindowFromPhysicalPoint
 wsprintfA
 wsprintfW
 wvsprintfA

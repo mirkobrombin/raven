@@ -87,32 +87,6 @@ static HWND create_child(HWND client, mdi_client *data, MDICREATESTRUCTW *reques
 	return child;
 }
 
-static void cascade_children(HWND client)
-{
-	RECT area;
-	int step = GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYFRAME), at = 0;
-	HWND child;
-	GetClientRect(client, &area);
-	for (child = GetWindow(client, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT), at += step)
-		MoveWindow(child, at, at, area.right * 3 / 4, area.bottom * 3 / 4, TRUE);
-}
-
-static void tile_children(HWND client, mdi_client *data)
-{
-	RECT area;
-	int columns = 1, rows, at = 0;
-	HWND child;
-	if (!data->count)
-		return;
-	while ((UINT)(columns * columns) < data->count)
-		columns++;
-	rows = (data->count + columns - 1) / columns;
-	GetClientRect(client, &area);
-	for (child = GetWindow(client, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT), at++)
-		MoveWindow(child, (at % columns) * area.right / columns, (at / columns) * area.bottom / rows, area.right / columns,
-			area.bottom / rows, TRUE);
-}
-
 LRESULT WINAPI RavenMdiClientProcW(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	mdi_client *data = client_of(window);
@@ -180,13 +154,17 @@ LRESULT WINAPI RavenMdiClientProcW(HWND window, UINT message, WPARAM wparam, LPA
 			*(BOOL *)lparam = data->maximized;
 		return data ? (LRESULT)data->active : 0;
 	case WM_MDICASCADE:
-		cascade_children(window);
+		if (data)
+			data->maximized = FALSE;
+		CascadeWindows(window, (UINT)wparam, NULL, 0, NULL);
 		return 1;
 	case WM_MDITILE:
 		if (data)
-			tile_children(window, data);
+			data->maximized = FALSE;
+		TileWindows(window, (UINT)wparam, NULL, 0, NULL);
 		return 1;
 	case WM_MDIICONARRANGE:
+		ArrangeIconicWindows(window);
 		return 0;
 	case WM_MDISETMENU: {
 		HMENU frame = wparam ? (HMENU)wparam : NULL;
