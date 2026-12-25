@@ -313,3 +313,92 @@ HRESULT make_wave(xact_engine *engine, const wave_source *source, xact_wave_bank
 	*out = made;
 	return S_OK;
 }
+
+void destroy_wave(xact_wave *gone)
+{
+	xact_engine *const engine = gone->engine;
+	wave_reading *const reading = gone->reading;
+	xact_wave **at = &engine->waves;
+	DWORD done;
+	end_wave(gone);
+	tell_wave(gone, NOTICE_WAVE_DESTROYED);
+	while (*at && *at != gone)
+		at = &(*at)->next;
+	if (*at)
+		*at = gone->next;
+	VOICE(gone, DestroyVoice);
+	if (reading) {
+		if (reading->under_way)
+			engine->read_result(gone->source.file, &reading->state, &done, TRUE);
+		for (UINT32 piece = 0; piece < PIECES; ++piece)
+			if (reading->pieces[piece].memory)
+				VirtualFree(reading->pieces[piece].memory, 0, MEM_RELEASE);
+		CloseHandle(reading->state.hEvent);
+		HeapFree(GetProcessHeap(), 0, reading);
+	}
+	HeapFree(GetProcessHeap(), 0, gone->managed);
+	HeapFree(GetProcessHeap(), 0, gone);
+}
+
+void play_wave(xact_wave *self)
+{
+	if (self->state & (XACT_PLAYING | XACT_STOPPED))
+		return;
+	self->state = (self->state & ~XACT_PREPARED) | XACT_PLAYING;
+	if (!(self->state & XACT_PAUSED))
+		VOICE(self, Start, 0, XAUDIO2_COMMIT_NOW);
+	tell_wave(self, NOTICE_WAVE_PLAY);
+}
+
+/* A wave that may take its time plays to the end of its loop, and then what comes after. */
+void stop_wave(xact_wave *self, BOOL at_once)
+{
+	if (self->state & XACT_STOPPED)
+		return;
+	if (at_once || !(self->state & XACT_PLAYING) || self->state & XACT_PAUSED) {
+		end_wave(self);
+		return;
+	}
+	self->loops_left = 0;
+	VOICE(self, ExitLoop, XAUDIO2_COMMIT_NOW);
+	self->state |= XACT_STOPPING;
+}
+
+void pause_wave(xact_wave *self, BOOL pause)
+{
+	if (pause) {
+		self->state |= XACT_PAUSED;
+		VOICE(self, Stop, 0, XAUDIO2_COMMIT_NOW);
+	} else {
+		self->state &= ~XACT_PAUSED;
+		if (self->state & XACT_PLAYING)
+			VOICE(self, Start, 0, XAUDIO2_COMMIT_NOW);
+	}
+}
+
+void set_wave_sound(xact_wave *self, float volume, float pitch)
+{
+	VOICE(self, SetVolume, volume, XAUDIO2_COMMIT_NOW);
+	const float ratio = powf(2, pitch / CENTS_IN_OCTAVE);
+	VOICE(self, SetFrequencyRatio, ratio > MOST_RATIO ? MOST_RATIO : ratio, XAUDIO2_COMMIT_NOW);
+}
+
+/* A program may give the matrix of one channel for a wave of several, or the other way round. */
+HRESULT set_wave_matrix(xact_wave *self, UINT32 from, UINT32 to, const float *matrix)
+{
+	float made[XAUDIO2_MAX_AUDIO_CHANNELS * 8];
+	const UINT32 channels = FORMAT_CHANNELS(self->source.entry.format);
+	if (to > XAUDIO2_MAX_AUDIO_CHANNELS)
+		return E_INVALIDARG;
+	if (from != channels) {
+		for (UINT32 out = 0; out < to; ++out) {
+			float sum = 0;
+			for (UINT32 in = 0; in < from; ++in)
+				sum += matrix[out * from + in];
+			for (UINT32 in = 0; in < channels; ++in)
+				made[out * channels + in] = from < channels && from > 1 && in < from ? matrix[out * from + in] : sum / from;
+		}
+		matrix = made;
+	}
+	return VOICE(self, SetOutputMatrix, &self->engine->mastering->iface.voice, channels, to, matrix, XAUDIO2_COMMIT_NOW);
+}
