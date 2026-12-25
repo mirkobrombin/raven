@@ -138,3 +138,52 @@ static void show_copies(void)
 	note(" then %d\n", GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
 	fill(path);
 }
+
+/* The other process: it tries what the first has open, and says so by its end. */
+static void show_process(void)
+{
+	WCHAR line[2 * MAX_PATH + 20], self[MAX_PATH];
+	STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION process;
+	DWORD code = 0;
+	GetModuleFileNameW(NULL, self, ARRAYSIZE(self));
+	for (int shared = 0; shared < 2; ++shared) {
+		const HANDLE file = open_as(path, GENERIC_READ | GENERIC_WRITE, shared ? 7 : 0, OPEN_EXISTING, 0);
+		wsprintfW(line, L"\"%s\" /other", self);
+		if (!CreateProcessW(self, line, NULL, NULL, FALSE, 0, NULL, folder, &startup, &process)) {
+			note("no process %lu\n", GetLastError());
+			return;
+		}
+		WaitForSingleObject(process.hProcess, 20000);
+		GetExitCodeProcess(process.hProcess, &code);
+		CloseHandle(process.hThread);
+		CloseHandle(process.hProcess);
+		CloseHandle(file);
+		note("from another process %lu\n", code);
+	}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	GetTempPathW(MAX_PATH - 20, folder);
+	const WCHAR *const command = GetCommandLineW();
+	const int length = lstrlenW(command);
+	if (length > 6 && !lstrcmpW(command + length - 6, L"/other")) {
+		wsprintfW(path, L"%ssharing-test.txt", folder);
+		ExitProcess(1000 + try_open(path, GENERIC_READ, 7, OPEN_EXISTING));
+	}
+	wsprintfW(path, L"%ssharing-test.txt", folder);
+	wsprintfW(other, L"%ssharing-other.txt", folder);
+	fill(path);
+	show_pairs();
+	show_changes();
+	show_copies();
+	show_process();
+	DeleteFileW(path);
+	DeleteFileW(other);
+	measured_end();
+}
