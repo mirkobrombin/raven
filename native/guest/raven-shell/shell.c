@@ -24,6 +24,7 @@
 #include <stddef.h>
 
 #include "shell.h"
+#include "ownclasses.h"
 #include "commdlg.h"
 
 /* RAVEN_TRACE_SHELL names a file that receives one line per interface request and dialog call. */
@@ -160,13 +161,7 @@ static HRESULT STDMETHODCALLTYPE item_display_name(IShellItem2 *self, SIGDN kind
 
 static HRESULT STDMETHODCALLTYPE item_attributes(IShellItem2 *self, SFGAOF mask, SFGAOF *out)
 {
-	DWORD attributes = GetFileAttributesW(((Item *)self)->path);
-	SFGAOF value = 0;
-	if (attributes != INVALID_FILE_ATTRIBUTES) {
-		value |= SFGAO_FILESYSTEM;
-		if (attributes & FILE_ATTRIBUTE_DIRECTORY)
-			value |= SFGAO_FOLDER;
-	}
+	const SFGAOF value = attributes_of_path(((Item *)self)->path, ~0u);
 	*out = value & mask;
 	return (value & mask) == mask ? S_OK : S_FALSE;
 }
@@ -717,12 +712,15 @@ static HRESULT make_dialog(BOOL save, REFIID iid, void **out)
 	return result;
 }
 
-HRESULT raven_make_shell_link(REFIID iid, void **out);
-HRESULT raven_make_known_folder_manager(REFIID iid, void **out);
-HRESULT raven_make_global_interface_table(REFIID iid, void **out);
-BOOL raven_moniker_class(REFCLSID clsid);
-BOOL raven_handler_class(REFCLSID clsid);
-HRESULT raven_make_moniker(REFCLSID clsid, REFIID iid, void **out);
+HRESULT raven_make_open_dialog(REFIID iid, void **out)
+{
+	return make_dialog(FALSE, iid, out);
+}
+
+HRESULT raven_make_save_dialog(REFIID iid, void **out)
+{
+	return make_dialog(TRUE, iid, out);
+}
 HRESULT raven_create_registered(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, void **out);
 HRESULT raven_registered_class_object(REFCLSID clsid, DWORD context, REFIID iid, void **out);
 
@@ -774,7 +772,7 @@ static ITaskbarList4Vtbl taskbar_vtbl = {tl_query, tl_add_ref, tl_release, tl_in
 	tl_fullscreen, tl_progress, tl_state, tl_pair, tl_window, tl_pair, tl_active, tl_buttons, tl_buttons, tl_images, tl_overlay,
 	tl_tooltip, tl_clip, tl_properties};
 
-static HRESULT make_taskbar_list(REFIID iid, void **out)
+HRESULT raven_make_taskbar_list(REFIID iid, void **out)
 {
 	TaskbarObject *list = HeapAlloc(GetProcessHeap(), 0, sizeof *list);
 	if (!list)
@@ -788,8 +786,6 @@ static HRESULT make_taskbar_list(REFIID iid, void **out)
 
 /* Global options ---------------------------------------------------------------------------------------------- */
 
-static const CLSID global_options_class = {0x0000034b, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
-static const CLSID global_interface_table_class = {0x00000323, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const IID global_options_iid = {0x0000015b, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
 /* The process-wide COM settings a program sets once while it starts, such as whether calls into its objects swallow exceptions. Every
@@ -840,7 +836,7 @@ static HRESULT STDMETHODCALLTYPE go_get(IGlobalOptions *self, GLOBALOPT_PROPERTI
 
 static IGlobalOptionsVtbl options_vtbl = {go_query, go_add_ref, go_release, go_set, go_get};
 
-static HRESULT make_global_options(REFIID iid, void **out)
+HRESULT raven_make_global_options(REFIID iid, void **out)
 {
 	OptionsObject *options = HeapAlloc(GetProcessHeap(), 0, sizeof *options);
 	if (!options)
