@@ -441,3 +441,98 @@ static HRESULT get_cookie(object *self, VARIANT *out)
 	release_memory(text);
 	return status;
 }
+
+static HRESULT put_cookie(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	if (is_of_web(self)) {
+		InternetSetCookieW(address_of(self), NULL, text);
+	} else {
+		/* A page without a host keeps its own, for as long as it is there. */
+		const int length = StrCSpnW(text, L";"), name = StrCSpnW(text, L"=;");
+		builder made = {0};
+		const WCHAR *at = of(self)->cookie;
+		add_part(&made, text, length);
+		while (at && *at) {
+			const int own = StrCSpnW(at, L";");
+			if (StrCmpNW(at, text, name) || at[name] != '=') {
+				add_text(&made, L"; ");
+				add_part(&made, at, own);
+			}
+			at += own;
+			at += StrSpnW(at, L"; ");
+		}
+		release_memory(of(self)->cookie);
+		of(self)->cookie = made.text;
+	}
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_charset(object *self, VARIANT *out)
+{
+	MIMECPINFO info;
+	IMultiLanguage2 *languages;
+	const WCHAR *name = L"utf-8";
+	const UINT page = of(self)->code_page;
+	if (of(self)->charset)
+		return give_text(out, of(self)->charset);
+	if (page && page != CP_UTF8 && SUCCEEDED(CoCreateInstance(&CLSID_CMultiLanguage, NULL, CLSCTX_INPROC_SERVER, &IID_IMultiLanguage2, (void **)&languages))) {
+		if (SUCCEEDED(IMultiLanguage2_GetCodePageInfo(languages, page == CP_ACP ? GetACP() : page, GetUserDefaultLangID(), &info)))
+			name = info.wszWebCharset;
+		IMultiLanguage2_Release(languages);
+	}
+	return give_text(out, name);
+}
+
+static HRESULT put_charset(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	release_memory(of(self)->charset);
+	of(self)->charset = copy_text(text);
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_design(object *self, VARIANT *out) { return give_text(out, of(self)->design ? L"On" : L"Inherit"); }
+
+static HRESULT put_design(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	of(self)->design = !lstrcmpiW(text, L"on");
+	SysFreeString(text);
+	return S_OK;
+}
+
+static HRESULT get_mode(object *self, VARIANT *out) { return give_text(out, of(self)->quirks ? L"BackCompat" : L"CSS1Compat"); }
+static HRESULT get_mode_number(object *self, VARIANT *out) { return give_number(out, of(self)->quirks ? 5 : 8); }
+static HRESULT get_true(object *self, VARIANT *out) { return give_flag(out, TRUE); }
+static HRESULT get_false(object *self, VARIANT *out) { return give_flag(out, FALSE); }
+static HRESULT get_size(object *self, VARIANT *out)
+{
+	builder text = {0};
+	write_markup(&of(self)->base, TRUE, &text);
+	release_memory(text.text);
+	return give_number(out, text.length);
+}
+static HRESULT get_null(object *self, VARIANT *out) { return give_object(out, NULL); }
+static HRESULT ignore(object *self, VARIANT *value) { return S_OK; }
+
+static HRESULT get_id(object *self, VARIANT *out)
+{
+	WCHAR text[32];
+	wsprintfW(text, L"ms__id%lu", InterlockedIncrement((LONG *)&of(self)->ids));
+	return give_text(out, text);
+}
+
+static HRESULT get_base(object *self, VARIANT *out) { return give_text(out, of(self)->base_address ? of(self)->base_address : L""); }
+
+static HRESULT put_base(object *self, VARIANT *value)
+{
+	const BSTR text = text_of(value);
+	release_memory(of(self)->base_address);
+	of(self)->base_address = *text ? copy_text(text) : NULL;
+	SysFreeString(text);
+	page_changed(of(self));
+	return S_OK;
+}
