@@ -177,3 +177,99 @@ static HRESULT make_attribute(object *self, VARIANT *args, int count, VARIANT *o
 	SysFreeString(name);
 	return status;
 }
+
+static HRESULT import_node(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	node *const from = count ? node_of(args) : NULL, *made;
+	builder text = {0};
+	if (!from || from->type == NODE_DOCUMENT)
+		return E_INVALIDARG;
+	if (from->type != NODE_ELEMENT)
+		return (made = node_create(of(self), from->type, from->text)) ? give_object(out, &made->base) : E_OUTOFMEMORY;
+	made = node_create(of(self), NODE_ELEMENT, from->text);
+	if (made) {
+		int index;
+		for (index = 0; index < from->attribute_count; ++index)
+			set_attribute(made, from->attributes[index].name, from->attributes[index].value);
+		if (count > 1 && flag_of(args + 1)) {
+			write_markup(from, FALSE, &text);
+			parse_into(made, NULL, text.text ? text.text : L"", FALSE);
+			release_memory(text.text);
+		}
+	}
+	return made ? give_object(out, &made->base) : E_OUTOFMEMORY;
+}
+
+static HRESULT make_sheet(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR address = is_missing(args, count, 0) ? NULL : text_of(args);
+	const HRESULT status = add_sheet(of(self), address, is_missing(args, count, 1) ? -1 : number_of(args + 1, -1), out);
+	SysFreeString(address);
+	return status;
+}
+
+static HRESULT make_event(object *self, VARIANT *args, int count, VARIANT *out) { return blank_event(of(self)->view, out); }
+
+static HRESULT send_event(object *self, VARIANT *args, int count, VARIANT *out)
+{
+	const BSTR name = count ? text_of(args) : NULL;
+	const BOOL done = name && fire_simple(self, StrCmpNIW(name, L"on", 2) ? name : name + 2);
+	SysFreeString(name);
+	return give_flag(out, done);
+}
+
+/* ---- what is written into it ---- */
+
+static void finish_written(document *page, WCHAR *text)
+{
+	settle(page);
+	/* The scripts of what a program wrote and never closed run too. */
+	if (page->opened && !page->running)
+		run_scripts(page, &page->base);
+}
+
+static void open_page(document *page)
+{
+	clear_page(page, page->running > 0);
+	page->opened = TRUE;
+	page->quirks = TRUE;
+	set_ready_state(page, 1);
+}
+
+static void take_written(document *page, const WCHAR *text)
+{
+	const BOOL first = !page->unparsed;
+	if (page->writing || page->loading) {
+		add_text(&page->written, text);
+		return;
+	}
+	if (!page->opened)
+		open_page(page);
+	add_text(&page->written, text);
+	page->unparsed = TRUE;
+	refresh_view(page);
+	if (first)
+		do_later(page, finish_written, NULL);
+}
+
+static HRESULT write_values(document *page, const VARIANT *args, int count, BOOL line)
+{
+	int index;
+	for (index = 0; index < count; ++index) {
+		if (args[index].vt == (VT_ARRAY | VT_VARIANT) || args[index].vt == (VT_ARRAY | VT_VARIANT | VT_BYREF)) {
+			SAFEARRAY *const list = args[index].vt & VT_BYREF ? *args[index].pparray : args[index].parray;
+			VARIANT *values;
+			if (list && list->cDims == 1 && SUCCEEDED(SafeArrayAccessData(list, (void **)&values))) {
+				write_values(page, values, list->rgsabound[0].cElements, FALSE);
+				SafeArrayUnaccessData(list);
+			}
+		} else {
+			const BSTR text = text_of(args + index);
+			take_written(page, text ? text : L"");
+			SysFreeString(text);
+		}
+	}
+	if (line)
+		take_written(page, L"\r\n");
+	return S_OK;
+}
