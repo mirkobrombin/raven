@@ -364,3 +364,80 @@ static void surface_faces(void)
 		note(" detail %x", (int)IDirectDrawSurface7_SetLOD(texture, 1));
 		note(" %x", (int)IDirectDrawSurface7_GetLOD(texture, &value));
 		note(" %d\n", (int)value);
+		left(texture);
+	}
+	/* What hangs on a surface. */
+	back = memory(16, 9, &deep, DDSCAPS_ZBUFFER);
+	note("attach depth %x", (int)IDirectDrawSurface7_AddAttachedSurface(surface, back));
+	if (back) {
+		note(" held %d", held(back));
+		note(" again %x", (int)IDirectDrawSurface7_AddAttachedSurface(surface, back));
+		DDSCAPS2 wanted = {.dwCaps = DDSCAPS_ZBUFFER};
+		IDirectDrawSurface7 *found = NULL;
+		note(" find %x", (int)IDirectDrawSurface7_GetAttachedSurface(surface, &wanted, &found));
+		note(" same %d", found == back);
+		if (found)
+			left(found);
+		wanted.dwCaps = DDSCAPS_BACKBUFFER;
+		note(" find back %x", (int)IDirectDrawSurface7_GetAttachedSurface(surface, &wanted, &found));
+		note(" all %x", (int)IDirectDrawSurface7_EnumAttachedSurfaces(surface, &count, counted));
+		note(" delete %x", (int)IDirectDrawSurface7_DeleteAttachedSurface(surface, 0, back));
+		note(" again %x", (int)IDirectDrawSurface7_DeleteAttachedSurface(surface, 0, back));
+		note(" left %d\n", left(back));
+	}
+	back = memory(16, 9, &solid, 0);
+	note("attach plain %x", (int)IDirectDrawSurface7_AddAttachedSurface(surface, back));
+	note(" left %d", left(back));
+	note("\n");
+	back = memory(8, 9, &deep, DDSCAPS_ZBUFFER);
+	note("attach small depth %x\n", (int)IDirectDrawSurface7_AddAttachedSurface(surface, back));
+	left(back);
+	note("duplicate %x", (int)IDirectDraw7_DuplicateSurface(seven, surface, &copy));
+	if (copy) {
+		DDBLTFX fill = {.dwSize = sizeof fill, .dwFillColor = 0x112233};
+		DDSURFACEDESC2 about = {.dwSize = sizeof about};
+		IDirectDrawSurface7_Blt(copy, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fill);
+		if (!IDirectDrawSurface7_Lock(surface, NULL, &about, DDLOCK_WAIT, NULL))
+			note(" shared %x", (int)*(DWORD *)about.lpSurface);
+		IDirectDrawSurface7_Unlock(surface, NULL);
+		note(" left %d", left(copy));
+	}
+	note("\n");
+	count = 0;
+	note("all surfaces %x", (int)IDirectDraw7_EnumSurfaces(seven, DDENUMSURFACES_ALL | DDENUMSURFACES_DOESEXIST, NULL, &count, counted));
+	note(" %d\n", count);
+	note("surfaces without rule %x\n", (int)IDirectDraw7_EnumSurfaces(seven, 0, NULL, &count, counted));
+	note("left %d\n", left(surface));
+}
+
+/* ---- pixels ---- */
+
+static DWORD sum_of(IDirectDrawSurface7 *surface)
+{
+	DDSURFACEDESC2 about = {.dwSize = sizeof about};
+	DWORD sum = 2166136261U;
+	const HRESULT status = IDirectDrawSurface7_Lock(surface, NULL, &about, DDLOCK_WAIT | DDLOCK_READONLY, NULL);
+	if (status)
+		return status;
+	const int bytes = (int)about.ddpfPixelFormat.dwRGBBitCount / 8, unused = about.ddpfPixelFormat.dwRGBBitCount == 32 && !about.ddpfPixelFormat.dwRGBAlphaBitMask;
+	for (DWORD y = 0; y < about.dwHeight; ++y)
+		for (DWORD x = 0; x < about.dwWidth * bytes; ++x)
+			sum = (sum ^ (unused && x % 4 == 3 ? 0 : ((BYTE *)about.lpSurface)[y * about.lPitch + x])) * 16777619U;
+	IDirectDrawSurface7_Unlock(surface, NULL);
+	return sum;
+}
+
+static void paint(IDirectDrawSurface7 *surface, DWORD seed)
+{
+	DDSURFACEDESC2 about = {.dwSize = sizeof about};
+	if (IDirectDrawSurface7_Lock(surface, NULL, &about, DDLOCK_WAIT, NULL))
+		return;
+	const int bytes = (int)about.ddpfPixelFormat.dwRGBBitCount / 8;
+	for (DWORD y = 0; y < about.dwHeight; ++y)
+		for (DWORD x = 0; x < about.dwWidth; ++x) {
+			/* A quarter of the picture has the key's colour. */
+			const DWORD value = (x / 2 + y / 2) % 4 == 1 ? 0x10101 * 0x10 : (seed = seed * 69069 + 1) >> 7 & 0xffffff;
+			memcpy((BYTE *)about.lpSurface + y * about.lPitch + x * bytes, &value, bytes);
+		}
+	IDirectDrawSurface7_Unlock(surface, NULL);
+}
