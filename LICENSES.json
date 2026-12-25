@@ -1225,6 +1225,7 @@
         "native/guest/raven-d3dxof/save.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
+        "native/guest/raven-dual/events.c",
         "native/guest/raven-hh/hh.c",
         "native/guest/raven-hhctrl/book.c",
         "native/guest/raven-hhctrl/button.c",
