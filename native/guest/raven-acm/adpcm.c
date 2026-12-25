@@ -78,3 +78,50 @@ static int best_pair(const SHORT *in, int channels, DWORD count)
 	}
 	return best;
 }
+
+static DWORD pack(conversion *self, const SHORT *in, BYTE *out)
+{
+	const int channels = self->channels;
+	memset(out, 0, self->packed_bytes);
+	for (int channel = 0; channel < channels; ++channel) {
+		const int pair = best_pair(in + channel, channels, self->frames);
+		channel_state is = begin(in + channel, channels, pair, self->frames);
+		out[channel] = (BYTE)pair;
+		put_word(out + channels + channel * 2, is.delta);
+		put_word(out + channels * 3 + channel * 2, is.last);
+		put_word(out + channels * 5 + channel * 2, is.before);
+		for (DWORD frame = 2; frame < self->frames; ++frame) {
+			const DWORD at = (frame - 2) * channels + channel;
+			const int code = code_for(&is, in[frame * channels + channel]);
+			step_on(&is, code);
+			out[channels * 7 + at / 2] |= (BYTE)(at & 1 ? code : code << 4);
+		}
+	}
+	return self->packed_bytes;
+}
+
+static DWORD unpack(conversion *self, const BYTE *in, DWORD size, SHORT *out)
+{
+	const int channels = self->channels;
+	if (size < (DWORD)(7 * channels))
+		return 0;
+	const DWORD count = min((size - 7 * channels) * 2 / channels + 2, self->frames);
+	for (int channel = 0; channel < channels; ++channel) {
+		const ADPCMCOEFSET pair = standard[min(in[channel], PAIRS - 1)];
+		channel_state is = {pair.iCoef1, pair.iCoef2, word_at(in + channels + channel * 2), word_at(in + channels * 5 + channel * 2), word_at(in + channels * 3 + channel * 2)};
+		out[channel] = (SHORT)is.before;
+		out[channels + channel] = (SHORT)is.last;
+		for (DWORD frame = 2; frame < count; ++frame) {
+			const DWORD at = (frame - 2) * channels + channel;
+			const int two = in[channels * 7 + at / 2];
+			out[frame * channels + channel] = (SHORT)step_on(&is, at & 1 ? two & 15 : two >> 4);
+		}
+	}
+	return count;
+}
+
+static const codec_tag tags[] = {{WAVE_FORMAT_ADPCM, sizeof(WAVEFORMATEX) + 4 + sizeof standard, L"Microsoft ADPCM"}};
+static const DWORD rates[] = {8000, 11025, 22050, 44100};
+const codec this_codec = {.name = L"MS-ADPCM", .description = L"Microsoft ADPCM CODEC", .copyright = L"Copyright (C) 1992-1996 Microsoft Corporation",
+	.features = L"Compresses and decompresses Microsoft ADPCM audio data.", .product = 33, .tags = tags, .tag_count = 1, .rates = rates, .rate_count = 4, .most_channels = 2,
+	.eight_bits = TRUE, .describe = describe, .right = right, .frames = frames, .pack = pack, .unpack = unpack, .dropped = 2};
