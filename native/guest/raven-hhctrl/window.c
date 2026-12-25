@@ -404,3 +404,101 @@ static void step_contents(help_window *self, int by)
 			return;
 		}
 }
+
+static void press(help_window *self, int id)
+{
+	const HH_WINTYPE *const type = &self->type->wide;
+	const WCHAR *const home = type->pszHome ? type->pszHome : self->book ? self->book->home : NULL;
+	BSTR address = NULL;
+	int index;
+	for (index = 0; index < ARRAYSIZE(buttons); ++index)
+		if (buttons[index].id == id && type->fsWinProperties & HHWIN_PROP_TRACKING) {
+			IWebBrowser2_get_LocationURL(self->browser, &address);
+			if (tell(self, HHN_TRACK, address, buttons[index].action)) {
+				SysFreeString(address);
+				return;
+			}
+			SysFreeString(address);
+		}
+	switch (id) {
+	case IDTB_EXPAND:
+	case IDTB_CONTRACT:
+		self->expanded = id == IDTB_EXPAND;
+		update_buttons(self);
+		place_parts(self);
+		break;
+	case IDTB_BACK: IWebBrowser2_GoBack(self->browser); break;
+	case IDTB_FORWARD: IWebBrowser2_GoForward(self->browser); break;
+	case IDTB_STOP: IWebBrowser2_Stop(self->browser); break;
+	case IDTB_REFRESH: IWebBrowser2_Refresh(self->browser); break;
+	case IDTB_PRINT: IWebBrowser2_ExecWB(self->browser, OLECMDID_PRINT, OLECMDEXECOPT_PROMPTUSER, NULL, NULL); break;
+	case IDTB_TOC_NEXT: step_contents(self, 1); break;
+	case IDTB_TOC_PREV: step_contents(self, -1); break;
+	case IDTB_HOME:
+		if (home)
+			go(self, home);
+		break;
+	case IDTB_SYNC:
+		if (SUCCEEDED(IWebBrowser2_get_LocationURL(self->browser, &address)) && address) {
+			self->expanded = TRUE;
+			update_buttons(self);
+			place_parts(self);
+			pick_tab(self, TAB_CONTENTS);
+			sync_contents(self, address);
+		}
+		SysFreeString(address);
+		break;
+	case IDTB_JUMP1:
+	case IDTB_JUMP2:
+		if (id == IDTB_JUMP1 ? type->pszUrlJump1 != NULL : type->pszUrlJump2 != NULL)
+			go(self, id == IDTB_JUMP1 ? type->pszUrlJump1 : type->pszUrlJump2);
+		break;
+	case ID_INDEX_SHOW: show_entry(self, &self->index, SendMessageW(self->index_list, LB_GETCURSEL, 0, 0)); break;
+	case ID_SEARCH_GO: search(self); break;
+	}
+}
+
+/* ---- the windows ---- */
+
+static void destroyed(help_window *self)
+{
+	help_window **at;
+	HH_WINTYPE *const both[] = {&self->type->wide, &self->type->plain};
+	const BOOL quits = (self->type->wide.fsWinProperties & HHWIN_PROP_POST_QUIT) != 0;
+	int index;
+	for (at = &windows; *at && *at != self; at = &(*at)->next)
+		;
+	if (*at)
+		*at = self->next;
+	for (index = 0; index < 2; ++index) {
+		GetWindowRect(self->handle, &both[index]->rcWindowPos);
+		both[index]->hwndHelp = both[index]->hwndToolBar = both[index]->hwndNavigation = both[index]->hwndHTML = NULL;
+	}
+	if (self->browser)
+		close_browser(self->browser);
+	RemovePropW(self->handle, PROPERTY);
+	if (self->navigation)
+		RemovePropW(self->navigation, PROPERTY);
+	RemovePropW(self->page, PROPERTY);
+	clear_list(&self->contents);
+	clear_list(&self->index);
+	clear_list(&self->found);
+	close_book(self->book);
+	DeleteObject(self->font);
+	release_memory(self);
+	if (quits)
+		PostQuitMessage(0);
+}
+
+static LRESULT notified(help_window *self, const NMHDR *about)
+{
+	if (about->idFrom == ID_TABS && about->code == TCN_SELCHANGE) {
+		TCITEMW picked = {TCIF_PARAM};
+		SendMessageW(self->tabs, TCM_GETITEMW, TabCtrl_GetCurSel(self->tabs), (LPARAM)&picked);
+		self->tab = (int)picked.lParam;
+		place_tab(self);
+	} else if (about->idFrom == ID_TREE && about->code == TVN_SELCHANGEDW && !self->quiet) {
+		show_entry(self, &self->contents, ((const NMTREEVIEWW *)about)->itemNew.lParam);
+	}
+	return 0;
+}
