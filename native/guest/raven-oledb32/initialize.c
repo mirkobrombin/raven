@@ -367,3 +367,92 @@ static HRESULT WINAPI init_QueryInterface(IDataInitialize *face, REFIID riid, vo
 }
 
 static ULONG WINAPI init_AddRef(IDataInitialize *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, initializer, face)->references); }
+
+static ULONG WINAPI init_Release(IDataInitialize *face)
+{
+	initializer *const self = CONTAINING_RECORD(face, initializer, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		release_memory(self);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+
+static HRESULT WINAPI init_GetDataSource(IDataInitialize *face, IUnknown *outer, DWORD context, LPCOLESTR text, REFIID riid, IUnknown **source)
+{
+	const BOOL given = source && *source;
+	assignments list;
+	CLSID provider;
+	IUnknown *made = NULL;
+	HRESULT status;
+	if (!source)
+		return E_INVALIDARG;
+	if (FAILED(status = parse(text, &list)))
+		return report(status, &IID_IDataInitialize, NULL);
+	if (given) {
+		/* The program has the data source already, and wants it set up. */
+		status = IUnknown_QueryInterface(*source, riid, (void **)&made);
+	} else if (SUCCEEDED(status = find_provider(find_value(&list, L"Provider"), &provider))) {
+		status = CoCreateInstance(&provider, outer, context ? context : CLSCTX_INPROC_SERVER, riid, (void **)&made);
+		if (status == REGDB_E_CLASSNOTREG)
+			report(status, &IID_IDataInitialize, NULL);
+	} else {
+		report(status, &IID_IDataInitialize, NULL);
+	}
+	if (SUCCEEDED(status))
+		status = apply(made, &list);
+	free_assignments(&list);
+	if (SUCCEEDED(status) && !given)
+		*source = made;
+	else if (made)
+		IUnknown_Release(made);
+	return status;
+}
+
+/* A value goes into quotes when it holds what would end it. */
+static BOOL needs_quotes(const WCHAR *text)
+{
+	const int length = lstrlenW(text);
+	int index;
+	for (index = 0; index < length; ++index)
+		if (text[index] == ';' || text[index] == '"' || text[index] == '\'')
+			return TRUE;
+	return length && (blank(*text) || blank(text[length - 1]));
+}
+
+typedef struct {
+	WCHAR *text;
+	int length, room;
+} growing;
+
+static BOOL add_text(growing *out, const WCHAR *text)
+{
+	const int length = lstrlenW(text);
+	if (out->length + length >= out->room) {
+		const int room = (out->length + length + 64) * 2;
+		WCHAR *const made = CoTaskMemAlloc(room * sizeof(WCHAR));
+		if (!made)
+			return FALSE;
+		CopyMemory(made, out->text, out->length * sizeof(WCHAR));
+		CoTaskMemFree(out->text);
+		out->text = made;
+		out->room = room;
+	}
+	lstrcpyW(out->text + out->length, text);
+	out->length += length;
+	return TRUE;
+}
+
+static BOOL add_assignment(growing *out, const WCHAR *name, const WCHAR *value)
+{
+	const BOOL quotes = needs_quotes(value);
+	if ((out->length && !add_text(out, L";")) || !add_text(out, name) || !add_text(out, L"=") || (quotes && !add_text(out, L"\"")))
+		return FALSE;
+	for (; *value; ++value) {
+		const WCHAR letter[3] = {*value, quotes && *value == '"' ? '"' : 0, 0};
+		if (!add_text(out, letter))
+			return FALSE;
+	}
+	return !quotes || add_text(out, L"\"");
+}
