@@ -1619,6 +1619,7 @@
         "native/guest/raven-shell/make_icons.py",
         "native/guest/raven-shell/object.c",
         "native/guest/raven-shell/object.h",
+        "native/guest/raven-shell/openwith.c",
         "native/guest/raven-shell/ownclasses.c",
         "native/guest/raven-shell/ownclasses.h",
         "native/guest/raven-shell/progressdialog.c",
