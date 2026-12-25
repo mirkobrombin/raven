@@ -531,3 +531,70 @@ static void show_mask(const D3D10_STATE_BLOCK_MASK *mask)
 		if (bytes[index])
 			note(" %d:%x", index, bytes[index]);
 }
+
+static void apply(ID3D10Effect *effect)
+{
+	const D3D10_TEXTURE2D_DESC shape = {4, 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D10_USAGE_DEFAULT, 0x28, 0, 0};
+	ID3D10Texture2D *texture = NULL;
+	ID3D10ShaderResourceView *view = NULL, *read[2] = {NULL};
+	ID3D10RenderTargetView *target = NULL, *read_target = NULL;
+	CALL(device, CreateTexture2D, &shape, NULL, &texture);
+	CALL(device, CreateShaderResourceView, (ID3D10Resource *)texture, NULL, &view);
+	CALL(device, CreateRenderTargetView, (ID3D10Resource *)texture, NULL, &target);
+	ID3D10EffectShaderResourceVariable *const picture = CALL(NAMED("Picture"), AsShaderResource), *const pictures = CALL(NAMED("Pictures"), AsShaderResource);
+	HRESULT result = CALL(picture, SetResource, view);
+	note("views: %x", result);
+	result = CALL(picture, GetResource, &read[0]);
+	note(" %x %d", result, read[0] == view);
+	result = CALL(pictures, SetResourceArray, (ID3D10ShaderResourceView *[]){view, view}, 0, 2);
+	note(" %x", result);
+	result = CALL(pictures, SetResourceArray, (ID3D10ShaderResourceView *[]){view, view}, 1, 1);
+	note(" %x", result);
+	result = CALL(pictures, GetResourceArray, read, 0, 2);
+	note(" %x %d", result, read[1] == view);
+	result = CALL(CALL(NAMED("Target"), AsRenderTargetView), SetRenderTarget, target);
+	note(" %x", result);
+	result = CALL(CALL(NAMED("Target"), AsRenderTargetView), GetRenderTarget, &read_target);
+	note(" %x %d\n", result, read_target == target);
+	ID3D10EffectTechnique *const first = CALL(effect, GetTechniqueByIndex, 0), *const second = CALL(effect, GetTechniqueByIndex, 1);
+	for (UINT index = 0; index < 4; ++index) {
+		D3D10_STATE_BLOCK_MASK mask;
+		ID3D10EffectPass *const pass = index < 3 ? CALL(first, GetPassByIndex, index) : CALL(second, GetPassByIndex, 0);
+		ZeroMemory(&mask, sizeof mask);
+		result = CALL(pass, ComputeStateBlockMask, &mask);
+		note("mask %x", result);
+		show_mask(&mask);
+		result = CALL(pass, Apply, 0);
+		note("\napply %d: %x", index, result);
+		show_device();
+	}
+	CALL(CALL(NAMED("Tint"), AsVector), SetFloatVector, (float[]){7, 7, 7, 7});
+	result = CALL(CALL(first, GetPassByIndex, 0), Apply, 0);
+	note("again: %x", result);
+	show_device();
+	ID3D10Buffer *own = NULL, *given = NULL;
+	ID3D10EffectConstantBuffer *const shared = CALL(effect, GetConstantBufferByName, "Shared");
+	result = CALL(shared, GetConstantBuffer, &own);
+	note("buffer: %x %d", result, own != NULL);
+	const D3D10_BUFFER_DESC desc = {256, D3D10_USAGE_DEFAULT, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+	CALL(device, CreateBuffer, &desc, NULL, &given);
+	result = CALL(shared, SetConstantBuffer, given);
+	note(" set %x", result);
+	CALL(CALL(first, GetPassByIndex, 0), Apply, 0);
+	show_device();
+	CALL(shared, SetConstantBuffer, NULL);
+	ID3D10VertexShader *vertex = NULL;
+	ID3D10PixelShader *pixel = NULL;
+	result = CALL(CALL(NAMED("Mover"), AsShader), GetVertexShader, 0, &vertex);
+	note("shaders: %x %d", result, vertex != NULL);
+	result = CALL(CALL(NAMED("Mover"), AsShader), GetPixelShader, 0, &pixel);
+	note(" %x %d", result, pixel != NULL);
+	result = CALL(CALL(NAMED("Painters"), AsShader), GetPixelShader, 1, &pixel);
+	note(" %x %d", result, pixel != NULL);
+	result = CALL(CALL(NAMED("Painters"), AsShader), GetPixelShader, 2, &pixel);
+	note(" %x\n", result);
+	ID3D10Device *owner = NULL;
+	result = CALL(effect, GetDevice, &owner);
+	note("device: %x %d", result, owner == device);
+	note("\n");
+}
