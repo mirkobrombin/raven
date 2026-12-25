@@ -1020,21 +1020,6 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(descriptor.data() + 2, &control, 2);
 		return descriptor;
 	};
-	registry.add("NtQuerySecurityObject", 5, [&objects, object_descriptor](ApiCall &call) {
-		if (call[0] != UINT64_MAX && call[0] != UINT64_MAX - 1 && !objects.object(call[0])) {
-			call.ret(0xc0000008U);
-			return;
-		}
-		const auto descriptor = object_descriptor(call.u32(1));
-		if (call[4])
-			call.store<uint32_t>(call[4], uint32_t(descriptor.size()));
-		if (call.u32(3) < descriptor.size()) {
-			call.ret(0xc0000023U);
-			return;
-		}
-		call.write(call[2], descriptor);
-		call.ret(0);
-	});
 	// A registry key answers the same descriptor as the runtime's objects; the size needed comes back with ERROR_INSUFFICIENT_BUFFER.
 	registry.add("RegGetKeySecurity", 4, [object_descriptor](ApiCall &call) {
 		if (!call[0] || !call[3]) {
@@ -1050,11 +1035,6 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.write(call[2], descriptor);
 		call.ret(0);
-	});
-	// Objects keep no descriptor of their own, so a new one is accepted for any object that exists.
-	registry.add("NtSetSecurityObject", 3, [&objects](ApiCall &call) {
-		const bool known = call[0] == UINT64_MAX || call[0] == UINT64_MAX - 1 || objects.object(call[0]);
-		call.ret(!known ? 0xc0000008U : !call[2] ? 0xc000000dU : 0);
 	});
 	// No job objects exist by name here, so opening one finds nothing.
 	registry.add("NtOpenJobObject", 3, [](ApiCall &call) { call.ret(0xc0000034U); });
@@ -1620,7 +1600,7 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 			std::vector<uint8_t> sid;
 			if (form == 0 && valid_sid(call, name))
 				sid = call.read(name, sid_length(call, name));
-			else if (form == 1 && (sid = named_sid(wide ? call.wide(name, 64) : from_ansi(call.narrow(name, 64), context.launch.ansi_code_page))).size())
+			else if (form == 1 && (sid = named_sid(wide ? call.wide(name, 64) : from_ansi(call.narrow(name, 64), system_ansi_page()))).size())
 				;
 			else {
 				call.ret(1332);
