@@ -266,3 +266,100 @@ static HRESULT WINAPI handler_MakeDefault(IAssocHandler *face, LPCWSTR descripti
 	const handler *self = (handler *)face;
 	return *self->extension == '.' ? make_default(&self->with, self->extension) : E_FAIL;
 }
+
+static HRESULT open_items(const choice *with, IDataObject *data)
+{
+	IShellItemArray *items = NULL;
+	DWORD count = 0;
+	HRESULT status = data ? SHCreateShellItemArrayFromDataObject(data, &IID_IShellItemArray, (void **)&items) : E_INVALIDARG;
+	if (FAILED(status))
+		return status;
+	IShellItemArray_GetCount(items, &count);
+	for (DWORD index = 0; index < count && SUCCEEDED(status); ++index) {
+		IShellItem *item = NULL;
+		WCHAR path[MAX_PATH];
+		if (SUCCEEDED(status = IShellItemArray_GetItemAt(items, index, &item))) {
+			if (SUCCEEDED(status = raven_item_path(item, path)))
+				status = open_with(with, path);
+			IShellItem_Release(item);
+		}
+	}
+	IShellItemArray_Release(items);
+	return status;
+}
+
+static HRESULT WINAPI handler_Invoke(IAssocHandler *face, IDataObject *data) { return open_items(&((handler *)face)->with, data); }
+
+typedef struct {
+	IAssocHandlerInvoker face;
+	LONG references;
+	IDataObject *data;
+	choice with;
+} invoker;
+
+static HRESULT WINAPI invoker_QueryInterface(IAssocHandlerInvoker *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IAssocHandlerInvoker) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IAssocHandlerInvoker_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI invoker_AddRef(IAssocHandlerInvoker *face) { return InterlockedIncrement(&((invoker *)face)->references); }
+
+static ULONG WINAPI invoker_Release(IAssocHandlerInvoker *face)
+{
+	invoker *self = (invoker *)face;
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		IDataObject_Release(self->data);
+		HeapFree(GetProcessHeap(), 0, self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI invoker_SupportsSelection(IAssocHandlerInvoker *face) { return S_OK; }
+static HRESULT WINAPI invoker_Invoke(IAssocHandlerInvoker *face) { return open_items(&((invoker *)face)->with, ((invoker *)face)->data); }
+
+static const IAssocHandlerInvokerVtbl invoker_table = {invoker_QueryInterface, invoker_AddRef, invoker_Release, invoker_SupportsSelection, invoker_Invoke};
+
+static HRESULT WINAPI handler_CreateInvoker(IAssocHandler *face, IDataObject *data, IAssocHandlerInvoker **out)
+{
+	if (!data || !out)
+		return E_INVALIDARG;
+	invoker *made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!(*out = (IAssocHandlerInvoker *)made))
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = (IAssocHandlerInvokerVtbl *)&invoker_table;
+	made->references = 1;
+	made->with = ((handler *)face)->with;
+	IDataObject_AddRef(made->data = data);
+	return S_OK;
+}
+
+static const IAssocHandlerVtbl handler_table = {handler_QueryInterface, handler_AddRef, handler_Release, handler_GetName, handler_GetUIName, handler_GetIconLocation,
+	handler_IsRecommended, handler_MakeDefault, handler_Invoke, handler_CreateInvoker};
+
+typedef struct {
+	IEnumAssocHandlers face;
+	LONG references;
+	UINT at;
+	choices list;
+	WCHAR extension[MAX_PATH];
+} handlers;
+
+static HRESULT WINAPI handlers_QueryInterface(IEnumAssocHandlers *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IEnumAssocHandlers) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumAssocHandlers_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI handlers_AddRef(IEnumAssocHandlers *face) { return InterlockedIncrement(&((handlers *)face)->references); }
