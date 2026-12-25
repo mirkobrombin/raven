@@ -591,3 +591,84 @@ void navigate(document *page, const WCHAR *address, const WCHAR *target)
 	}
 	do_later(where, go, whole);
 }
+
+static BYTE *send_form(const WCHAR *address, char *body, DWORD *size, WCHAR **kind)
+{
+	static const WCHAR header[] = L"Content-Type: application/x-www-form-urlencoded\r\n";
+	const WCHAR *accept[] = {L"*/*", NULL};
+	URL_COMPONENTSW parts = {sizeof parts};
+	WCHAR host[256], path[2100], text[128];
+	HINTERNET session, server = NULL, request = NULL;
+	DWORD room = sizeof text, got;
+	BYTE *made = NULL;
+	parts.lpszHostName = host;
+	parts.dwHostNameLength = ARRAYSIZE(host);
+	parts.lpszUrlPath = path;
+	parts.dwUrlPathLength = ARRAYSIZE(path);
+	if (!InternetCrackUrlW(address, 0, 0, &parts) || (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS))
+		return NULL;
+	if (!(session = InternetOpenW(L"Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1)", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0)))
+		return NULL;
+	if ((server = InternetConnectW(session, host, parts.nPort, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0)))
+		request = HttpOpenRequestW(server, L"POST", *path ? path : L"/", NULL, NULL, accept, parts.nScheme == INTERNET_SCHEME_HTTPS ? INTERNET_FLAG_SECURE : 0, 0);
+	if (request && HttpSendRequestW(request, header, -1, body, lstrlenA(body)) && (made = allocate(0x4000))) {
+		DWORD whole = 0x4000;
+		*size = 0;
+		while (InternetReadFile(request, made + *size, whole - *size - 2, &got) && got) {
+			BYTE *grown;
+			*size += got;
+			if (whole - *size < 0x1000) {
+				if (!(grown = resize(made, whole * 2)))
+					break;
+				made = grown;
+				whole *= 2;
+			}
+		}
+		if (HttpQueryInfoW(request, HTTP_QUERY_CONTENT_TYPE, text, &room, NULL))
+			*kind = copy_text(text);
+	}
+	if (request)
+		InternetCloseHandle(request);
+	if (server)
+		InternetCloseHandle(server);
+	InternetCloseHandle(session);
+	return made;
+}
+
+/* The address and the body of the request come in one text, a line each. */
+static void post_now(document *page, WCHAR *text)
+{
+	WCHAR *const end = StrChrW(text, '\n'), *kind = NULL, *markup;
+	char *body;
+	BYTE *bytes;
+	DWORD size = 0;
+	IWebBrowser2 *browser;
+	*end = 0;
+	if (!(body = narrow(end + 1, -1)))
+		return;
+	if (!page->outer && SUCCEEDED(site_service(page, &IID_IWebBrowserApp, &IID_IWebBrowser2, (void **)&browser))) {
+		SAFEARRAY *const list = SafeArrayCreateVector(VT_UI1, 0, lstrlenA(body));
+		VARIANT where, data, header, none;
+		VariantInit(&none);
+		VariantInit(&data);
+		if (list) {
+			CopyMemory(list->pvData, body, lstrlenA(body));
+			data.vt = VT_ARRAY | VT_UI1;
+			data.parray = list;
+		}
+		give_text(&where, text);
+		give_text(&header, L"Content-Type: application/x-www-form-urlencoded\r\n");
+		IWebBrowser2_Navigate2(browser, &where, &none, &none, &data, &header);
+		VariantClear(&where);
+		VariantClear(&header);
+		VariantClear(&data);
+		IWebBrowser2_Release(browser);
+	} else if ((bytes = send_form(text, body, &size, &kind))) {
+		if ((markup = decode_text(bytes, size, kind, &page->code_page)))
+			load_text(page, markup, text);
+		release_memory(markup);
+		release_memory(bytes);
+	}
+	release_memory(kind);
+	release_memory(body);
+}
