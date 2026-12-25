@@ -254,3 +254,96 @@ static sound *sound_of(const xact_sound_bank *from, UINT32 code)
 }
 
 /* ---- cues ---- */
+
+static HRESULT read_table(xact_sound_bank *out, reader from, cue_data *cue, UINT32 offset)
+{
+	HRESULT status = S_OK;
+	go_to(&from, offset);
+	const UINT32 about = take(&from, 4), kind = about >> 19 & 7;
+	skip(&from, 2);
+	cue->variable = (WORD)take(&from, 2);
+	cue->order = about >> 16 & 7;
+	cue->count = (WORD)about;
+	cue->interactive = kind == TABLE_OF_VARIABLE;
+	if (!cue->interactive)
+		cue->variable = XACT_NONE;
+	if (from.bad || !cue->count)
+		return XACT_INVALID_DATA;
+	if (!(cue->choices = arena_take(&out->memory, cue->count * sizeof *cue->choices)))
+		return E_OUTOFMEMORY;
+	for (UINT32 at = 0; at < cue->count && SUCCEEDED(status); ++at) {
+		cue_choice *const each = cue->choices + at;
+		if (kind == TABLE_OF_WAVES || kind == TABLE_OF_PLAIN_WAVES) {
+			const UINT32 wave = take(&from, 2), bank = take(&from, 1);
+			if (!(each->sound = arena_take(&out->memory, sizeof *each->sound)))
+				return E_OUTOFMEMORY;
+			each->sound->category = XACT_NONE;
+			each->sound->volume = 1;
+			status = plain_sound(out, each->sound, wave, bank);
+			each->odds.low = kind == TABLE_OF_WAVES ? (BYTE)take(&from, 1) : 0;
+			each->odds.weight = kind == TABLE_OF_WAVES ? (BYTE)take(&from, 1) : 0xff;
+			continue;
+		}
+		if (kind != TABLE_OF_SOUNDS && kind != TABLE_OF_VARIABLE)
+			return XACT_INVALID_DATA;
+		if (!(each->sound = sound_of(out, take(&from, 4))))
+			return XACT_INVALID_DATA;
+		if (cue->interactive) {
+			each->low = take_float(&from);
+			each->high = take_float(&from);
+			each->linger = take(&from, 4);
+		} else {
+			each->odds.low = (BYTE)take(&from, 1);
+			each->odds.weight = (BYTE)take(&from, 1);
+		}
+	}
+	return FAILED(status) ? status : from.bad ? XACT_INVALID_DATA : S_OK;
+}
+
+static HRESULT read_cues(xact_sound_bank *out, reader from, UINT32 offset, UINT32 first, UINT32 count, BOOL whole)
+{
+	HRESULT status = S_OK;
+	if (count)
+		go_to(&from, offset);
+	for (UINT32 at = first; at < first + count && SUCCEEDED(status); ++at) {
+		cue_data *const made = out->cues + at;
+		const UINT32 flags = take(&from, 1), code = take(&from, 4);
+		made->limit = XACT_FOREVER;
+		made->last = XACT_NONE;
+		made->variable = XACT_NONE;
+		if (whole) {
+			skip(&from, 4);
+			made->limit = (BYTE)take(&from, 1);
+			made->fade_in = (WORD)take(&from, 2);
+			made->fade_out = (WORD)take(&from, 2);
+			made->behaviour = (BYTE)(take(&from, 1) >> 3);
+		}
+		if (from.bad)
+			return XACT_INVALID_DATA;
+		if (whole && !(flags & CUE_PLAYS_ONE)) {
+			status = read_table(out, from, made, code);
+			continue;
+		}
+		if (!(made->choices = arena_take(&out->memory, sizeof *made->choices)))
+			return E_OUTOFMEMORY;
+		made->count = 1;
+		made->choices[0].odds.weight = 0xff;
+		if (!(made->choices[0].sound = sound_of(out, code)))
+			return XACT_INVALID_DATA;
+	}
+	return status;
+}
+
+static HRESULT read_names(xact_sound_bank *out, reader from, UINT32 table)
+{
+	go_to(&from, table);
+	for (UINT32 at = 0; at < out->cue_count; ++at) {
+		reader name = from;
+		go_to(&name, take(&from, 4));
+		skip(&from, 2);
+		if (from.bad || name.bad || !memchr(name.at, 0, name.end - name.at))
+			return XACT_INVALID_DATA;
+		out->cues[at].name = (const char *)name.at;
+	}
+	return S_OK;
+}
