@@ -372,3 +372,64 @@ static void read_assignment(reader *self, assignment *own, enum owner owner)
 		self->result = E_FAIL;
 	}
 	if (SUCCEEDED(self->result) && (!own->variable || !suits(own->variable, own->state)))
+		self->result = E_FAIL;
+}
+
+static assignment *read_assignments(reader *self, UINT count, enum owner owner)
+{
+	assignment *const list = count ? reserve(self, count, sizeof *list) : NULL;
+	for (UINT index = 0; SUCCEEDED(self->result) && index < count; ++index)
+		read_assignment(self, &list[index], owner);
+	return list;
+}
+
+/* ---- buffers ---- */
+
+static HRESULT make_buffer(effect *of, buffer_data *self, BOOL texture)
+{
+	const D3D10_BUFFER_DESC desc = {self->size, D3D10_USAGE_DEFAULT, texture ? D3D10_BIND_SHADER_RESOURCE : D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+	D3D10_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D10_SRV_DIMENSION_BUFFER};
+	HRESULT result = self->size ? CALL(of->device, CreateBuffer, &desc, NULL, &self->own) : S_OK;
+	view.Buffer.ElementOffset = 0;
+	view.Buffer.ElementWidth = self->size / 16;
+	if (SUCCEEDED(result) && texture && self->size)
+		result = CALL(of->device, CreateShaderResourceView, (ID3D10Resource *)self->own, &view, &self->own_view);
+	self->changed = TRUE;
+	return result;
+}
+
+static UINT shared_flag(const effect *of)
+{
+	return of->is_pool ? D3D10_EFFECT_VARIABLE_POOLED : 0;
+}
+
+/* A variable a child shares is the pool's, which has to have one of the same name and kind. */
+static variable *pool_variable(reader *self, const char *name, const type *type, BOOL buffer)
+{
+	UINT element;
+	variable *const found = name && self->of->pool ? effect_variable(self->of->pool, name, buffer, &element) : NULL;
+	if (SUCCEEDED(self->result) && !self->of->pool)
+		self->result = E_FAIL;
+	if (found && (!type || (found->type->form == type->form && found->type->kind == type->kind && found->type->elements == type->elements &&
+		found->type->rows == type->rows && found->type->columns == type->columns && found->type->unpacked == type->unpacked)))
+		return found;
+	if (SUCCEEDED(self->result))
+		self->result = E_INVALIDARG;
+	return NULL;
+}
+
+static void read_shared_buffer(reader *self)
+{
+	const char *const name = text_at(self, next(self));
+	next(self);
+	next(self);
+	const UINT count = next(self);
+	next(self);
+	variable *const own = pool_variable(self, name, NULL, TRUE);
+	for (UINT index = 0; own && SUCCEEDED(self->result) && index < count; ++index) {
+		const char *const variable_name = text_at(self, next(self));
+		const type *const type = read_type(self, next(self), 0);
+		self->at += 4;
+		pool_variable(self, variable_name, type, FALSE);
+	}
+}
