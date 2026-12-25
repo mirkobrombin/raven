@@ -28,6 +28,7 @@
         "native/guest/raven-acm/gsm.c",
         "native/guest/raven-acm/ima.c",
         "native/guest/raven-acm/layer3.c",
+        "native/guest/raven-acm/layer3.h",
         "native/guest/raven-advpack/README.md",
         "native/guest/raven-advpack/advpack.h",
         "native/guest/raven-advpack/exports.txt",
