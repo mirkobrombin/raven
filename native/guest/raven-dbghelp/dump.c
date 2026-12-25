@@ -374,3 +374,94 @@ static void take_modules(dump *to)
 	}
 	put_list(to, ModuleListStream, &to->modules, sizeof(MINIDUMP_MODULE));
 }
+
+static void put_exception(dump *to, const MINIDUMP_EXCEPTION_INFORMATION *about)
+{
+	EXCEPTION_POINTERS pointers;
+	EXCEPTION_RECORD record;
+	CONTEXT context;
+	const HANDLE from = about->ClientPointers ? to->process : GetCurrentProcess();
+	/* The pointers may be the ones of a filter in the process that is dumped. */
+	if (!ReadProcessMemory(from, about->ExceptionPointers, &pointers, sizeof pointers, NULL) ||
+		!ReadProcessMemory(from, pointers.ExceptionRecord, &record, sizeof record, NULL) ||
+		!ReadProcessMemory(from, pointers.ContextRecord, &context, sizeof context, NULL))
+		return;
+	MINIDUMP_EXCEPTION_STREAM stream = {.ThreadId = about->ThreadId, .ExceptionRecord = {.ExceptionCode = record.ExceptionCode, .ExceptionFlags = record.ExceptionFlags,
+		.ExceptionRecord = (ULONG_PTR)record.ExceptionRecord, .ExceptionAddress = (ULONG_PTR)record.ExceptionAddress, .NumberParameters = record.NumberParameters}};
+	for (int i = 0; i < EXCEPTION_MAXIMUM_PARAMETERS; ++i)
+		stream.ExceptionRecord.ExceptionInformation[i] = record.ExceptionInformation[i];
+	stream.ThreadContext = (MINIDUMP_LOCATION_DESCRIPTOR){sizeof context, put(to, &context, sizeof context)};
+	put_stream(to, ExceptionStream, &stream, sizeof stream);
+}
+
+static void put_system(dump *to)
+{
+	SYSTEM_INFO system;
+	RTL_OSVERSIONINFOEXW version = {.dwOSVersionInfoSize = sizeof version};
+	GetSystemInfo(&system);
+	RtlGetVersion((RTL_OSVERSIONINFOW *)&version);
+	MINIDUMP_SYSTEM_INFO about = {.ProcessorArchitecture = system.wProcessorArchitecture, .ProcessorLevel = system.wProcessorLevel, .ProcessorRevision = system.wProcessorRevision,
+		.MajorVersion = version.dwMajorVersion, .MinorVersion = version.dwMinorVersion, .BuildNumber = version.dwBuildNumber, .PlatformId = version.dwPlatformId};
+	about.NumberOfProcessors = (UCHAR)system.dwNumberOfProcessors;
+	about.ProductType = version.wProductType;
+	about.SuiteMask = version.wSuiteMask;
+#ifdef _WIN64
+	for (DWORD i = 0; i < 64; ++i)
+		about.Cpu.OtherCpuInfo.ProcessorFeatures[0] |= (ULONG64)(IsProcessorFeaturePresent(i) != 0) << i;
+#else
+	DWORD a, b, c, d;
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
+	about.Cpu.X86CpuInfo.VendorId[0] = b;
+	about.Cpu.X86CpuInfo.VendorId[1] = d;
+	about.Cpu.X86CpuInfo.VendorId[2] = c;
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+	about.Cpu.X86CpuInfo.VersionInformation = a;
+	about.Cpu.X86CpuInfo.FeatureInformation = d;
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001), "c"(0));
+	about.Cpu.X86CpuInfo.AMDExtendedCpuFeatures = d;
+#endif
+	about.CSDVersionRva = put_text(to, version.szCSDVersion);
+	put_stream(to, SystemInfoStream, &about, sizeof about);
+}
+
+static DWORD seconds(FILETIME time, BOOL since_1970)
+{
+	const ULONGLONG ticks = (ULONGLONG)time.dwHighDateTime << 32 | time.dwLowDateTime;
+	return (DWORD)(ticks / 10000000 - (since_1970 ? 11644473600ULL : 0));
+}
+
+static void put_process(dump *to)
+{
+	FILETIME created, exited, kernel, user;
+	MINIDUMP_MISC_INFO_2 about = {.SizeOfInfo = sizeof about, .Flags1 = MINIDUMP_MISC1_PROCESS_ID, .ProcessId = to->id};
+	if (GetProcessTimes(to->process, &created, &exited, &kernel, &user)) {
+		about.Flags1 |= MINIDUMP_MISC1_PROCESS_TIMES;
+		about.ProcessCreateTime = seconds(created, TRUE);
+		about.ProcessUserTime = seconds(user, FALSE);
+		about.ProcessKernelTime = seconds(kernel, FALSE);
+	}
+	put_stream(to, MiscInfoStream, &about, sizeof about);
+}
+
+/* Goes over the process's memory: what each part is, and all or the private part of it that can be read. */
+static void take_regions(dump *to, table *described, table *whole)
+{
+	MEMORY_BASIC_INFORMATION about;
+	for (ULONG_PTR at = 0; VirtualQueryEx(to->process, (const void *)at, &about, sizeof about) && (ULONG_PTR)about.BaseAddress + about.RegionSize > at;
+		at = (ULONG_PTR)about.BaseAddress + about.RegionSize) {
+		const DWORD access = about.Protect & 0xff;
+		const BOOL reachable = about.State == MEM_COMMIT && !(about.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+		if (described) {
+			MINIDUMP_MEMORY_INFO *made = append(described, sizeof *made);
+			if (made)
+				*made = (MINIDUMP_MEMORY_INFO){.BaseAddress = (ULONG_PTR)about.BaseAddress, .AllocationBase = (ULONG_PTR)about.AllocationBase,
+					.AllocationProtect = about.AllocationProtect, .RegionSize = about.RegionSize, .State = about.State, .Protect = about.Protect, .Type = about.Type};
+		}
+		if (whole && reachable) {
+			MINIDUMP_MEMORY_DESCRIPTOR64 *made = append(whole, sizeof *made);
+			if (made)
+				*made = (MINIDUMP_MEMORY_DESCRIPTOR64){(ULONG_PTR)about.BaseAddress, about.RegionSize};
+		} else if ((to->type & MiniDumpWithPrivateReadWriteMemory) && reachable && about.Type == MEM_PRIVATE && (access == PAGE_READWRITE || access == PAGE_EXECUTE_READWRITE))
+			add_memory(to, (ULONG_PTR)about.BaseAddress, about.RegionSize);
+	}
+}
