@@ -130,3 +130,69 @@ static int WINAPI other_thread(void *event)
 {
 	return (int)WaitForSingleObject(event, INFINITE);
 }
+
+static int dumps(void)
+{
+	void *stream;
+	ULONG size;
+	MINIDUMP_DIRECTORY *directory;
+	static const char comment[] = "a comment";
+	EXCEPTION_RECORD record = {.ExceptionCode = 0xe0000001, .ExceptionAddress = dumps};
+	CONTEXT context;
+	RtlCaptureContext(&context);
+	EXCEPTION_POINTERS pointers = {&record, &context};
+	MINIDUMP_EXCEPTION_INFORMATION exception = {GetCurrentThreadId(), &pointers, FALSE};
+	MINIDUMP_USER_STREAM own = {CommentStreamA, sizeof comment, (void *)comment};
+	MINIDUMP_USER_STREAM_INFORMATION streams = {1, &own};
+	const HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+	const HANDLE thread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)(void *)other_thread, event, 0, NULL);
+	const HANDLE file = CreateFileA("symbol-files.dmp", GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+	CHECK(thread && file != INVALID_HANDLE_VALUE);
+	CHECK(MiniDumpWriteDump(process, GetCurrentProcessId(), file, MiniDumpNormal, &exception, &streams, NULL));
+	const HANDLE map = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+	BYTE *view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+	CHECK(view && ((MINIDUMP_HEADER *)view)->Signature == 0x504d444d);
+	CHECK(MiniDumpReadDumpStream(view, SystemInfoStream, &directory, &stream, &size) && size >= sizeof(MINIDUMP_SYSTEM_INFO));
+	CHECK(((MINIDUMP_SYSTEM_INFO *)stream)->MajorVersion == 10);
+	CHECK(MiniDumpReadDumpStream(view, ThreadListStream, &directory, &stream, &size));
+	const MINIDUMP_THREAD_LIST *threads = stream;
+	int seen = 0;
+	CHECK(threads->NumberOfThreads >= 2);
+	for (ULONG i = 0; i < threads->NumberOfThreads; ++i) {
+		const MINIDUMP_THREAD *one = &threads->Threads[i];
+		CHECK(one->Teb && one->ThreadContext.DataSize >= sizeof(CONTEXT) && one->Stack.Memory.DataSize);
+		seen += one->ThreadId == GetCurrentThreadId() && one->Teb == (ULONG_PTR)NtCurrentTeb();
+	}
+	CHECK(seen == 1);
+	CHECK(MiniDumpReadDumpStream(view, ModuleListStream, &directory, &stream, &size));
+	const MINIDUMP_MODULE_LIST *modules = stream;
+	seen = 0;
+	for (ULONG i = 0; i < modules->NumberOfModules; ++i) {
+		const MINIDUMP_MODULE *one = &modules->Modules[i];
+		const MINIDUMP_STRING *name = (const void *)(view + one->ModuleNameRva);
+		WCHAR path[MAX_PATH];
+		if (one->BaseOfImage != (ULONG_PTR)GetModuleHandleW(NULL))
+			continue;
+		GetModuleFileNameW(NULL, path, MAX_PATH);
+		seen += !lstrcmpiW(name->Buffer, path) && name->Length == (ULONG)lstrlenW(path) * 2 && one->CvRecord.DataSize > 24;
+	}
+	CHECK(seen == 1);
+	CHECK(MiniDumpReadDumpStream(view, ExceptionStream, &directory, &stream, &size));
+	const MINIDUMP_EXCEPTION_STREAM *raised = stream;
+	CHECK(raised->ThreadId == GetCurrentThreadId() && raised->ExceptionRecord.ExceptionCode == 0xe0000001);
+	CHECK(MiniDumpReadDumpStream(view, CommentStreamA, &directory, &stream, &size) && size == sizeof comment && same(stream, comment));
+	CHECK(MiniDumpReadDumpStream(view, MemoryListStream, &directory, &stream, &size) && ((MINIDUMP_MEMORY_LIST *)stream)->NumberOfMemoryRanges >= 2);
+	CHECK(!MiniDumpReadDumpStream(view, 77, &directory, &stream, &size) && GetLastError() == ERROR_NOT_FOUND);
+	UnmapViewOfFile(view);
+	CloseHandle(map);
+	CloseHandle(file);
+	SetEvent(event);
+	CHECK(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0);
+	return 0;
+}
+
+static BOOL WINAPI add_length(DIGEST_HANDLE context, PBYTE bytes, DWORD size)
+{
+	*(DWORD *)context += size;
+	return TRUE;
+}
