@@ -150,3 +150,77 @@ CONVERTS(double, long double)
 CONVERTS(long double, float)
 CONVERTS(long double, double)
 #undef CONVERTS
+
+template <class N, class M>
+complex<N> &__cdecl operator+=(complex<N> &one, const complex<M> &two)
+{
+	const N real = one.real() + N(two.real()), imaginary = one.imag() + N(two.imag());
+	one.real(real);
+	one.imag(imaginary);
+	return one;
+}
+template <class N, class M>
+complex<N> &__cdecl operator-=(complex<N> &one, const complex<M> &two)
+{
+	const N real = one.real() - N(two.real()), imaginary = one.imag() - N(two.imag());
+	one.real(real);
+	one.imag(imaginary);
+	return one;
+}
+template <class N, class M>
+complex<N> &__cdecl operator*=(complex<N> &one, const complex<M> &two)
+{
+	const N x = N(two.real()), y = N(two.imag()), real = one.real() * x - one.imag() * y, imaginary = one.real() * y + one.imag() * x;
+	one.real(real);
+	one.imag(imaginary);
+	return one;
+}
+template <class N, class M>
+complex<N> &__cdecl operator/=(complex<N> &one, const complex<M> &two)
+{
+	typedef _Ctr<N> C;
+	const N x = N(two.real()), y = N(two.imag()), real = one.real(), imaginary = one.imag();
+	const N x_size = x < 0 ? -x : x, y_size = y < 0 ? -y : y;
+	if (C::_Isnan(x) || C::_Isnan(y)) {
+		one.real(C::_Nanv(x));
+		one.imag(one.real());
+	} else if (y_size < x_size) {
+		const N part = y / x, whole = x + part * y;
+		one.real((real + imaginary * part) / whole);
+		one.imag((imaginary - real * part) / whole);
+	} else if (!y) {
+		one.real(C::_Nanv(y));
+		one.imag(one.real());
+	} else {
+		const N part = x / y, whole = y + part * x;
+		one.real((real * part + imaginary) / whole);
+		one.imag((imaginary * part - real) / whole);
+	}
+	return one;
+}
+
+#define OPERATION(sign) \
+	template <class N> \
+	complex<N> __cdecl operator sign(const complex<N> &one, const complex<N> &two) \
+	{ \
+		complex<N> made(one); \
+		return operator sign##=<N, N>(made, two); \
+	} \
+	template <class N> \
+	complex<N> __cdecl operator sign(const complex<N> &one, const N &two) \
+	{ \
+		complex<N> made(one); \
+		static_cast<_Complex_base<N> &>(made) sign##= two; \
+		return made; \
+	} \
+	template <class N> \
+	complex<N> __cdecl operator sign(const N &one, const complex<N> &two) \
+	{ \
+		complex<N> made(one); \
+		return operator sign##=<N, N>(made, two); \
+	}
+OPERATION(+)
+OPERATION(-)
+OPERATION(*)
+OPERATION(/)
+#undef OPERATION
