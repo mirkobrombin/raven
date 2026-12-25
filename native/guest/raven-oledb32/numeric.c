@@ -57,3 +57,51 @@ void numeric_to_text(const DB_NUMERIC *value, WCHAR *out)
 	}
 	*out = 0;
 }
+
+/* The precision may be 0, which stands for the greatest one. Digits past the scale are cut, and that is told. */
+DBSTATUS text_to_numeric(const WCHAR *text, BYTE precision, BYTE scale, DB_NUMERIC *out)
+{
+	WCHAR digits[80];
+	int count = 0, point = -1, exponent = 0, index, whole;
+	BOOL negative = FALSE, below = FALSE, cut = FALSE;
+	if (!precision)
+		precision = 38;
+	while (*text == ' ' || *text == '\t')
+		++text;
+	if (*text == '-' || *text == '+')
+		negative = *text++ == '-';
+	for (; (*text >= '0' && *text <= '9') || *text == '.'; ++text) {
+		if (*text == '.') {
+			if (point >= 0)
+				return DBSTATUS_E_CANTCONVERTVALUE;
+			point = count;
+		} else if (count < 78 && (count || *text != '0' || point >= 0)) {
+			digits[count++] = *text;
+		} else if (count) {
+			return DBSTATUS_E_DATAOVERFLOW;
+		}
+	}
+	if (*text == 'e' || *text == 'E') {
+		if (*++text == '-' || *text == '+')
+			below = *text++ == '-';
+		for (; *text >= '0' && *text <= '9' && exponent < 1000; ++text)
+			exponent = exponent * 10 + (*text - '0');
+	}
+	while (*text == ' ')
+		++text;
+	if (*text)
+		return DBSTATUS_E_CANTCONVERTVALUE;
+	whole = (point < 0 ? count : point) + (below ? -exponent : exponent);
+	ZeroMemory(out, sizeof *out);
+	out->precision = precision;
+	out->scale = scale;
+	if (count && whole > precision - scale)
+		return DBSTATUS_E_DATAOVERFLOW;
+	for (index = min(whole, 0); index < whole + scale; ++index)
+		if (!append_digit(out->val, index >= 0 && index < count ? digits[index] - '0' : 0))
+			return DBSTATUS_E_DATAOVERFLOW;
+	for (index = max(whole + scale, 0); index < count; ++index)
+		cut |= digits[index] != '0';
+	out->sign = !negative || is_zero(out->val);
+	return cut ? DBSTATUS_S_TRUNCATED : DBSTATUS_S_OK;
+}
