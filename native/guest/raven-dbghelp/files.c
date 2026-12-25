@@ -173,3 +173,77 @@ API(BOOL) MakeSureDirectoryPathExists(PCSTR path)
 	}
 	return TRUE;
 }
+
+/* A file in the folders of a path, which the caller may refuse; the callback answers FALSE for the one it takes. */
+static BOOL find_in(const WCHAR *path, const WCHAR *name, WCHAR *found, PFINDFILEINPATHCALLBACKW callback, void *context)
+{
+	WCHAR folder[MAX_PATH];
+	BOOL store = FALSE;
+	name = file_part(name);
+	while (path && (path = next_folder(path, folder, &store)))
+		if (joined(found, folder, name) && is_file(found) && (!callback || !callback(found, context)))
+			return TRUE;
+	return set_error(ERROR_FILE_NOT_FOUND);
+}
+
+static WCHAR *session_path(HANDLE process)
+{
+	WCHAR *copy = NULL;
+	lock_symbols();
+	const session *of = session_of(process);
+	if (of && (copy = grab(((SIZE_T)lstrlenW(of->path) + 1) * 2)))
+		lstrcpyW(copy, of->path);
+	unlock_symbols();
+	return copy;
+}
+
+API(BOOL) SymFindFileInPathW(HANDLE process, PCWSTR path, PCWSTR name, PVOID id, DWORD two, DWORD three, DWORD flags, LPSTR found, PFINDFILEINPATHCALLBACKW callback,
+	PVOID context)
+{
+	WCHAR *own = path ? NULL : session_path(process);
+	/* The header gives this buffer narrow letters, though they are wide. */
+	const BOOL done = (path || own) && find_in(path ? path : own, name, (WCHAR *)(void *)found, callback, context);
+	release(own);
+	return done;
+}
+
+typedef struct narrow_choice {
+	PFINDFILEINPATHCALLBACK callback;
+	void *context;
+} narrow_choice;
+
+static BOOL CALLBACK choose_narrow(PCWSTR path, PVOID context)
+{
+	const narrow_choice *by = context;
+	char narrow[MAX_PATH];
+	to_ansi(narrow, MAX_PATH, path);
+	return by->callback(narrow, by->context);
+}
+
+API(BOOL) SymFindFileInPath(HANDLE process, PCSTR path, PCSTR name, PVOID id, DWORD two, DWORD three, DWORD flags, LPSTR found, PFINDFILEINPATHCALLBACK callback,
+	PVOID context)
+{
+	narrow_choice by = {callback, context};
+	WCHAR *own = path ? wide_copy(path) : session_path(process), wide_name[MAX_PATH], wide[MAX_PATH];
+	to_wide(wide_name, MAX_PATH, name);
+	const BOOL done = own && find_in(own, wide_name, wide, callback ? choose_narrow : NULL, &by);
+	release(own);
+	if (done)
+		to_ansi(found, MAX_PATH, wide);
+	return done;
+}
+
+API(BOOL) FindFileInPath(HANDLE process, PCSTR path, PCSTR name, PVOID id, DWORD two, DWORD three, DWORD flags, PSTR found)
+{
+	return SymFindFileInPath(process, path, name, id, two, three, flags, found, NULL, NULL);
+}
+
+API(BOOL) FindFileInSearchPath(HANDLE process, PCSTR path, PCSTR name, DWORD one, DWORD two, DWORD three, PSTR found)
+{
+	return SymFindFileInPath(process, path, name, NULL, two, three, 0, found, NULL, NULL);
+}
+
+static HANDLE open_found(const WCHAR *path)
+{
+	return CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+}
