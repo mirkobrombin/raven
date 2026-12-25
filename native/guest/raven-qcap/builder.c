@@ -182,3 +182,93 @@ static ULONG WINAPI builder_release(ICaptureGraphBuilder2 *self)
 	}
 	return left;
 }
+
+/* The graph is given once. */
+static HRESULT WINAPI builder_set_graph(ICaptureGraphBuilder2 *self, IGraphBuilder *graph)
+{
+	builder *const to = builder_of(self);
+	if (!graph)
+		return E_POINTER;
+	if (to->graph)
+		return E_UNEXPECTED;
+	IGraphBuilder_AddRef(graph);
+	to->graph = graph;
+	return S_OK;
+}
+static HRESULT WINAPI builder_graph(ICaptureGraphBuilder2 *self, IGraphBuilder **out)
+{
+	const builder *const from = builder_of(self);
+	if (!out)
+		return E_POINTER;
+	*out = from->graph;
+	if (!from->graph)
+		return E_UNEXPECTED;
+	IGraphBuilder_AddRef(from->graph);
+	return S_OK;
+}
+
+/* A program may leave the graph to the builder. */
+static HRESULT own_graph(builder *self)
+{
+	return self->graph ? S_OK : CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IGraphBuilder, (void **)&self->graph);
+}
+
+/* The filters that write a file: a multiplexer that makes AVI, or the one of a class the program names, and a writer behind it. */
+static HRESULT WINAPI builder_output_file(ICaptureGraphBuilder2 *self, const GUID *type, LPCOLESTR file, IBaseFilter **mixer, IFileSinkFilter **sink)
+{
+	builder *const with = builder_of(self);
+	IBaseFilter *mixing = NULL, *writing = NULL;
+	IFileSinkFilter *to = NULL;
+	IPin *out = NULL, *in = NULL;
+	if (!type || !file || !mixer)
+		return E_POINTER;
+	*mixer = NULL;
+	if (sink)
+		*sink = NULL;
+	HRESULT status = own_graph(with);
+	if (SUCCEEDED(status))
+		status = CoCreateInstance(same(type, &MEDIASUBTYPE_Avi) ? &CLSID_AviDest : type, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&mixing);
+	/* A writer for a format of its own, like that of Windows Media, takes the name itself. */
+	if (SUCCEEDED(status) && FAILED(IBaseFilter_QueryInterface(mixing, &IID_IFileSinkFilter, (void **)&to))) {
+		status = CoCreateInstance(&CLSID_FileWriter, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&writing);
+		if (SUCCEEDED(status))
+			status = IBaseFilter_QueryInterface(writing, &IID_IFileSinkFilter, (void **)&to);
+	}
+	if (SUCCEEDED(status))
+		status = IFileSinkFilter_SetFileName(to, file, NULL);
+	if (SUCCEEDED(status))
+		status = IGraphBuilder_AddFilter(with->graph, mixing, L"Mux");
+	if (SUCCEEDED(status) && writing) {
+		status = IGraphBuilder_AddFilter(with->graph, writing, file);
+		if (SUCCEEDED(status) && SUCCEEDED(status = pin_of(mixing, PINDIR_OUTPUT, NULL, NULL, TRUE, 0, &out)) && SUCCEEDED(status = pin_of(writing, PINDIR_INPUT, NULL, NULL, TRUE, 0, &in)))
+			status = IGraphBuilder_ConnectDirect(with->graph, out, in, NULL);
+	}
+	if (out)
+		IPin_Release(out);
+	if (in)
+		IPin_Release(in);
+	if (SUCCEEDED(status)) {
+		*mixer = mixing;
+		mixing = NULL;
+		if (sink) {
+			*sink = to;
+			to = NULL;
+		}
+	} else if (with->graph && mixing) {
+		IGraphBuilder_RemoveFilter(with->graph, mixing);
+		if (writing)
+			IGraphBuilder_RemoveFilter(with->graph, writing);
+	}
+	if (to)
+		IFileSinkFilter_Release(to);
+	if (writing)
+		IBaseFilter_Release(writing);
+	if (mixing)
+		IBaseFilter_Release(mixing);
+	return status;
+}
+
+static HRESULT WINAPI builder_find_interface(ICaptureGraphBuilder2 *self, const GUID *category, const GUID *type, IBaseFilter *filter, REFIID iid, void **out)
+{
+	return filter && out ? find_interface(category, type, filter, iid, out) : E_POINTER;
+}
