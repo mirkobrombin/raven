@@ -576,3 +576,62 @@ static void show_hint(document *page, const node *over)
 	tool.lpszText = (WCHAR *)(text ? text : L"");
 	SendMessageW(page->tip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&tool);
 }
+
+static void move_over(document *page, node *over, int x, int y)
+{
+	node *const old = page->hovered;
+	node *link, *one;
+	happening leaving = {L"mouseout", x, y}, coming = {L"mouseover", x, y};
+	if (old == over)
+		return;
+	set_keys(&leaving);
+	set_keys(&coming);
+	if (over)
+		object_add(&over->base);
+	if (old)
+		object_add(&old->base);
+	page->hovered = over;
+	leaving.from = coming.from = old;
+	leaving.to = coming.to = over;
+	if (old) {
+		fire(&old->base, &leaving);
+		leaving.type = L"mouseleave";
+		for (one = old; one && one->type == NODE_ELEMENT && !holds(one, over); one = one->parent)
+			fire(&one->base, &leaving);
+	}
+	if (over && page->hovered == over) {
+		if (fire(&over->base, &coming)) {
+			/* What a link leads to shows in the bar below, unless a handler wrote there. */
+			WCHAR *const address = (link = link_of(over, x + page->scroll_x, y + page->scroll_y)) ? join_address(page, attribute_of(link, L"href")) : NULL;
+			show_status(page, address ? address : page->view->status);
+			release_memory(address);
+		}
+		coming.type = L"mouseenter";
+		for (one = over; one && one->type == NODE_ELEMENT && !holds(one, old); one = one->parent)
+			fire(&one->base, &coming);
+	}
+	if (page->window)
+		show_hint(page, over);
+	if (old)
+		object_drop(&old->base);
+	if (over)
+		object_drop(&over->base);
+}
+
+/* A click in the text of a field puts its caret there; the window for it was made under the pointer just now. */
+static void place_caret(node *field, int x, int y)
+{
+	POINT at = {x, y};
+	if (!field->control || is_tag(field, L"select"))
+		return;
+	MapWindowPoints(field->page->window, field->control, &at, 1);
+	const int where = LOWORD(SendMessageW(field->control, EM_CHARFROMPOS, 0, MAKELPARAM(at.x, at.y)));
+	SendMessageW(field->control, EM_SETSEL, where, where);
+}
+
+static node *focus_around(node *one)
+{
+	while (one && !takes_focus(one))
+		one = one->parent;
+	return one;
+}
