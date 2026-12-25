@@ -1613,6 +1613,7 @@
         "native/guest/raven-shell/fileoperation.c",
         "native/guest/raven-shell/folderlooks.c",
         "native/guest/raven-shell/iconpick.c",
+        "native/guest/raven-shell/icons.c",
         "native/guest/raven-shell/iconsource.c",
         "native/guest/raven-shell/itemmenu.c",
         "native/guest/raven-shell/object.c",
