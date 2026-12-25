@@ -647,6 +647,13 @@ static HRESULT invoke_method(struct tl_type *owner, const struct tl_func *func, 
 			source = &params->rgvarg[put_slot];
 		if (!source && consumed < positional)
 			source = &params->rgvarg[given - 1 - consumed++];
+		if (source && wanted != VT_VARIANT && wanted != (VT_VARIANT | VT_BYREF) && V_VT(source) == VT_ERROR && V_ERROR(source) == DISP_E_PARAMNOTFOUND &&
+			param_flags & PARAMFLAG_FOPT && !(param_flags & PARAMFLAG_FHASDEFAULT))
+		{
+			/* A caller that names every place says so of one it leaves out. */
+			used++;
+			source = NULL;
+		}
 		if (source)
 		{
 			used++;
@@ -654,7 +661,8 @@ static HRESULT invoke_method(struct tl_type *owner, const struct tl_func *func, 
 				source = &elem->paramdesc.pparamdescex->varDefaultValue;
 			if (wanted == VT_VARIANT)
 			{
-				status = VariantCopy(value, source);
+				/* A variable passed by reference gives its value to a parameter that takes one. */
+				status = V_VT(source) == (VT_VARIANT | VT_BYREF) ? VariantCopyInd(value, source) : VariantCopy(value, source);
 				if (SUCCEEDED(status))
 				{
 					holders[index] = *value;
@@ -696,14 +704,21 @@ static HRESULT invoke_method(struct tl_type *owner, const struct tl_func *func, 
 			status = VariantChangeType(value, &elem->paramdesc.pparamdescex->varDefaultValue, 0, wanted);
 		else if (param_flags & PARAMFLAG_FOPT)
 		{
-			V_VT(value) = VT_ERROR;
-			V_ERROR(value) = DISP_E_PARAMNOTFOUND;
-			types[index] = wanted == VT_VARIANT ? VT_VARIANT : VT_ERROR;
-			if (wanted == VT_VARIANT)
+			/* A VARIANT says itself that it was left out; of another type the method gets a zero, by reference a place that holds one. */
+			const VARTYPE plain = wanted & ~VT_BYREF;
+			VARIANTARG *const holder = &holders[index];
+			types[index] = wanted;
+			V_VT(value) = wanted;
+			if (plain == VT_VARIANT)
 			{
-				holders[index] = *value;
-				V_VT(value) = VT_VARIANT;
-				V_BYREF(value) = &holders[index];
+				V_VT(holder) = VT_ERROR;
+				V_ERROR(holder) = DISP_E_PARAMNOTFOUND;
+				V_BYREF(value) = holder;
+			}
+			else if (wanted & VT_BYREF)
+			{
+				V_VT(holder) = plain;
+				V_BYREF(value) = &V_I4(holder);
 			}
 		}
 		else
