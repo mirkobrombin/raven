@@ -599,3 +599,62 @@ static void sound(layer3 *self, int channel, const granule *of, int skip, SHORT 
 }
 
 /* ---- frames ---- */
+
+void layer3_decode(layer3 *self, const layer3_frame *about, const BYTE *frame, int skip, SHORT *out)
+{
+	static const BYTE side_sizes[2][2] = {{17, 32}, {9, 17}};
+	const int channels = about->channels, side_size = side_sizes[about->halved != 0][channels - 1], start = 4 + (about->checked ? 2 : 0) + side_size, granules = about->halved ? 1 : 2;
+	granule all[2][2];
+	int kept[2] = {0};
+	BOOL good = about->size > (DWORD)start;
+	memset(all, 0, sizeof all);
+	memset(out, 0, about->count / skip * channels * sizeof *out);
+	if (!good)
+		return;
+	bits side = {frame + start - side_size, 0, side_size * 8};
+	const int borrowed = take(&side, about->halved ? 8 : 9);
+	take(&side, about->halved ? channels : channels == 1 ? 5 : 3);
+	for (int channel = 0; channel < channels && !about->halved; ++channel)
+		kept[channel] = take(&side, 4);
+	for (int part = 0; part < granules; ++part)
+		for (int channel = 0; channel < channels; ++channel)
+			good &= read_side(&side, about, &all[part][channel]);
+	/* The bits of this frame go behind those that are left; a frame may begin in the ones before it. */
+	const int fresh = (int)about->size - start;
+	if (self->lent_size > LAYER3_LENT) {
+		memmove(self->lent, self->lent + self->lent_size - LAYER3_LENT, LAYER3_LENT);
+		self->lent_size = LAYER3_LENT;
+	}
+	good &= borrowed <= self->lent_size;
+	bits from = {self->lent, max(self->lent_size - borrowed, 0) * 8, (self->lent_size + fresh) * 8};
+	memcpy(self->lent + self->lent_size, frame + start, fresh);
+	self->lent_size += fresh;
+	for (int part = 0; part < granules; ++part) {
+		for (int channel = 0; channel < channels; ++channel) {
+			granule *const now = &all[part][channel];
+			const int end = from.at + now->size;
+			if (!good || end > from.end) {
+				good = FALSE;
+				memset(now->values, 0, sizeof now->values);
+				continue;
+			}
+			if (about->halved)
+				read_later_factors(&from, about, now, about->intensity && channel);
+			else
+				read_factors(&from, about, now, part ? &all[0][channel] : NULL, kept[channel]);
+			read_values(&from, now, end);
+			from.at = end;
+			scale(about, now);
+		}
+		if (channels == 2 && good)
+			join(about, &all[part][0], &all[part][1]);
+		const int filter_start = self->filter_at;
+		for (int channel = 0; channel < channels; ++channel) {
+			granule *const now = &all[part][channel];
+			if (now->kind == 2)
+				reorder(about, now);
+			smooth(now);
+			sound(self, channel, now, skip, out + part * 576 / skip * channels + channel, channels, filter_start);
+		}
+	}
+}
