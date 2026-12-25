@@ -352,3 +352,85 @@ static HRESULT WINAPI device_get_light(IDirect3DDevice7 *self, DWORD index, D3DL
 		return DDERR_INVALIDPARAMS;
 	*out = now->lamps[index].about;
 	return D3D_OK;
+}
+static HRESULT WINAPI device_light_on(IDirect3DDevice7 *self, DWORD index, WINBOOL on)
+{
+	ENTER;
+	set_lamp_on(device_of(self), index, on != 0);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_is_light_on(IDirect3DDevice7 *self, DWORD index, WINBOOL *out)
+{
+	const settings *const now = &device_of(self)->now;
+	if (!out || index >= now->lamp_count || !now->lamps[index].set)
+		return DDERR_INVALIDPARAMS;
+	*out = now->lamps[index].on ? 128 : 0;
+	return D3D_OK;
+}
+static HRESULT WINAPI device_set_plane(IDirect3DDevice7 *self, DWORD index, D3DVALUE *plane)
+{
+	if (!plane)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	set_plane(device_of(self), index, plane);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_plane(IDirect3DDevice7 *self, DWORD index, D3DVALUE *out)
+{
+	if (!out || index >= CLIP_PLANES)
+		return DDERR_INVALIDPARAMS;
+	memcpy(out, device_of(self)->now.planes[index], sizeof device_of(self)->now.planes[index]);
+	return D3D_OK;
+}
+static HRESULT WINAPI device_set_render(void *self, D3DRENDERSTATETYPE state, DWORD value)
+{
+	ENTER;
+	set_render(device_of(self), state, value);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_render(void *self, D3DRENDERSTATETYPE state, DWORD *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	const int kind = state_kind(device_of(self), state);
+	if (kind == STATE_REFUSED)
+		return DDERR_INVALIDPARAMS;
+	*out = kind == STATE_UNKNOWN ? ~0U : device_of(self)->now.render[state];
+	return D3D_OK;
+}
+static HRESULT WINAPI device_set_stage(void *self, DWORD stage, D3DTEXTURESTAGESTATETYPE state, DWORD value)
+{
+	ENTER;
+	set_stage(device_of(self), stage, state, value);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_stage(void *self, DWORD stage, D3DTEXTURESTAGESTATETYPE state, DWORD *out)
+{
+	if (!out)
+		return DDERR_INVALIDPARAMS;
+	*out = stage >= STAGES ? 0 : state && (DWORD)state < (version_of(self) == DEVICE_7 ? STAGE_STATES : D3DTSS_TEXTURETRANSFORMFLAGS) ? device_of(self)->now.stage[stage][state] : ~0U;
+	return D3D_OK;
+}
+/* The third version sets a texture by its interface as a texture, the seventh by its surface. */
+static HRESULT WINAPI device_set_texture(void *self, DWORD stage, void *texture)
+{
+	surface *const wanted = surface_of(texture);
+	if (stage >= STAGES)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	set_texture(device_of(self), stage, wanted);
+	ANSWER(D3D_OK);
+}
+static HRESULT WINAPI device_get_texture(void *self, DWORD stage, void **out)
+{
+	if (!out || stage >= STAGES)
+		return DDERR_INVALIDPARAMS;
+	ENTER;
+	surface *const found = device_of(self)->now.textures[stage];
+	*out = NULL;
+	if (found && version_of(self) == DEVICE_7)
+		*out = surface_face(found, FACE_7);
+	else if (found)
+		texture_query(found, &IID_IDirect3DTexture2, out);
+	ANSWER(D3D_OK);
+}
