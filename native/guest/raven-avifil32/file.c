@@ -768,3 +768,98 @@ static HRESULT WINAPI stream_read_format(IAVIStream *face, LONG position, void *
 	CopyMemory(format, self->format, at_most(room, self->format_size));
 	return room < self->format_size ? AVIERR_BUFFERTOOSMALL : AVIERR_OK;
 }
+
+static HRESULT WINAPI stream_set_format(IAVIStream *face, LONG position, void *format, LONG size)
+{
+	stream *const self = STREAM_OF(face);
+	file *const owner = self->owner;
+	BYTE *copy;
+	if (!format || size <= 0)
+		return AVIERR_BADPARAM;
+	if (!owner->writable)
+		return AVIERR_READONLY;
+	/* Only its colors may change once there is data. */
+	if (self->format && self->count) {
+		if (self->info.fccType != streamtypeVIDEO || size != self->format_size ||
+			((const BITMAPINFOHEADER *)format)->biCompression != ((const BITMAPINFOHEADER *)self->format)->biCompression)
+			return AVIERR_UNSUPPORTED;
+	}
+	if (!(copy = grab(size)))
+		return AVIERR_MEMORY;
+	CopyMemory(copy, format, size);
+	EnterCriticalSection(&owner->guard);
+	drop(self->format);
+	self->format = copy;
+	self->format_size = size;
+	if (self->info.fccType == streamtypeVIDEO && size >= (LONG)sizeof(BITMAPINFOHEADER)) {
+		const BITMAPINFOHEADER *const picture = (const BITMAPINFOHEADER *)copy;
+		if (IsRectEmpty(&self->info.rcFrame))
+			SetRect(&self->info.rcFrame, 0, 0, picture->biWidth, positive(picture->biHeight));
+	} else if (self->info.fccType == streamtypeAUDIO && size >= (LONG)sizeof(WAVEFORMATEX) - 2 && !self->info.dwSampleSize)
+		self->info.dwSampleSize = ((const WAVEFORMATEX *)copy)->nBlockAlign;
+	owner->changed = TRUE;
+	LeaveCriticalSection(&owner->guard);
+	return AVIERR_OK;
+}
+
+static HRESULT WINAPI stream_read(IAVIStream *face, LONG start, LONG samples, void *buffer, LONG room, LONG *bytes, LONG *count)
+{
+	stream *const self = STREAM_OF(face);
+	const LONG each = self->info.dwSampleSize;
+	LONG sample = start - (LONG)self->info.dwStart, wanted, done = 0;
+	HRESULT status = AVIERR_OK;
+	UINT index;
+	if (bytes)
+		*bytes = 0;
+	if (count)
+		*count = 0;
+	if (sample < 0 || sample >= self->samples || !self->count)
+		return sample == self->samples ? AVIERR_OK : AVIERR_BADPARAM;
+	index = chunk_of(self, sample);
+	if (!each) {
+		const entry *const item = &self->entries[index];
+		if (bytes)
+			*bytes = item->size;
+		if (count)
+			*count = 1;
+		if (!buffer)
+			return AVIERR_OK;
+		if (room < (LONG)item->size) {
+			if (count)
+				*count = 0;
+			return AVIERR_BUFFERTOOSMALL;
+		}
+		EnterCriticalSection(&self->owner->guard);
+		if (item->size && !read_at(self->owner, item->offset, buffer, item->size))
+			status = AVIERR_FILEREAD;
+		LeaveCriticalSection(&self->owner->guard);
+		return status;
+	}
+	/* A convenient number is what is left of the chunk. */
+	wanted = samples == AVISTREAMREAD_CONVENIENT ? self->entries[index].first + samples_of(self, index) - sample : samples;
+	if (!wanted)
+		wanted = room / each;
+	wanted = at_most(wanted, self->samples - sample);
+	if (buffer) {
+		if (room < each)
+			return AVIERR_BUFFERTOOSMALL;
+		wanted = at_most(wanted, room / each);
+		EnterCriticalSection(&self->owner->guard);
+		while (done < wanted) {
+			const LONG inside = sample + done - self->entries[index].first, part = at_most(wanted - done, samples_of(self, index) - inside);
+			if (part && !read_at(self->owner, self->entries[index].offset + (ULONGLONG)inside * each, (BYTE *)buffer + done * each, part * each)) {
+				status = AVIERR_FILEREAD;
+				break;
+			}
+			done += part;
+			++index;
+		}
+		LeaveCriticalSection(&self->owner->guard);
+	} else
+		done = wanted;
+	if (bytes)
+		*bytes = done * each;
+	if (count)
+		*count = done;
+	return status;
+}
