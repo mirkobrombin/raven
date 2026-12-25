@@ -447,3 +447,77 @@ static HRESULT WINAPI engine_memory_bank(xact_engine_face *face, const void *dat
 	END;
 	return status;
 }
+
+static HRESULT WINAPI engine_streaming_bank(xact_engine_face *face, const xact_streaming *from, xact_wave_bank_face **out)
+{
+	if (!from || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	BEGIN;
+	const HRESULT status = make_streaming_bank(self, from, out);
+	END;
+	return status;
+}
+
+static HRESULT make_loose_wave(xact_engine *self, const wave_source *source, DWORD flags, DWORD offset, BYTE loops, void *managed, xact_wave_face **out)
+{
+	xact_wave *made;
+	EnterCriticalSection(&self->lock);
+	const HRESULT status = make_wave(self, source, NULL, XACT_NONE, flags, offset, loops, FALSE, FALSE, &made);
+	if (SUCCEEDED(status)) {
+		made->managed = managed;
+		*out = &made->face;
+		if (made->state & XACT_PREPARED)
+			tell_wave(made, NOTICE_WAVE_PREPARED);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* The numbers a bank keeps for the block and the rate of a wave of WMA. */
+static BOOL packed_format(const WAVEFORMATEX *from, xact_wave_format *out)
+{
+	switch (from->wFormatTag) {
+	case WAVE_FORMAT_PCM:
+		*out = MAKE_FORMAT(WAVE_PCM, from->nChannels, from->nSamplesPerSec, from->nBlockAlign, from->wBitsPerSample == 16);
+		return from->wBitsPerSample == 8 || from->wBitsPerSample == 16;
+	case WAVE_FORMAT_ADPCM:
+		*out = MAKE_FORMAT(WAVE_ADPCM, from->nChannels, from->nSamplesPerSec, from->nBlockAlign / max(from->nChannels, 1) - 22, 0);
+		return TRUE;
+	case WAVE_FORMAT_WMAUDIO2:
+	case WAVE_FORMAT_WMAUDIO3: {
+		const UINT32 block = wma_block_code(from->nBlockAlign, from->nAvgBytesPerSec);
+		*out = MAKE_FORMAT(WAVE_WMA, from->nChannels, from->nSamplesPerSec, block, from->wFormatTag == WAVE_FORMAT_WMAUDIO3);
+		return block != XACT_NONE;
+	}
+	default:
+		return FALSE;
+	}
+}
+
+/* A RIFF file of samples, or of packets of WMA with the bytes decoded after each. */
+static HRESULT read_wave_file(BYTE *data, UINT32 size, wave_source *out)
+{
+	reader from = {data, data, data + size, FALSE};
+	const UINT32 riff = take(&from, 4);
+	WAVEFORMATEX format = {0};
+	skip(&from, 4);
+	const UINT32 kind = take(&from, 4);
+	if (from.bad || riff != FOUR('R', 'I', 'F', 'F') || (kind != FOUR('W', 'A', 'V', 'E') && kind != FOUR('X', 'W', 'M', 'A')))
+		return XACT_INVALID_DATA;
+	memset(out, 0, sizeof *out);
+	while (from.end - from.at >= 8) {
+		const UINT32 name = take(&from, 4), length = min(take(&from, 4), (UINT32)(from.end - from.at));
+		if (name == FOUR('f', 'm', 't', ' '))
+			memcpy(&format, from.at, min(length, sizeof format));
+		else if (name == FOUR('d', 'a', 't', 'a')) {
+			out->data = from.at;
+			out->entry.play.length = length;
+		} else if (name == FOUR('d', 'p', 'd', 's')) {
+			out->seek_table = (const UINT32 *)from.at;
+			out->seek_count = length / 4;
+		}
+		skip(&from, min(length + (length & 1), (UINT32)(from.end - from.at)));
+	}
+	return out->data && packed_format(&format, &out->entry.format) ? S_OK : XACT_INVALID_DATA;
+}
