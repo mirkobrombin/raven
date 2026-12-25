@@ -171,3 +171,97 @@ static void *WINAPI frames_get(IGetFrame *face, LONG position)
 
 static HRESULT WINAPI frames_begin(IGetFrame *face, LONG start, LONG end, LONG rate) { return AVIERR_OK; }
 static HRESULT WINAPI frames_end(IGetFrame *face) { return AVIERR_OK; }
+
+static HRESULT WINAPI frames_format(IGetFrame *face, BITMAPINFOHEADER *wanted, void *bits, int x, int y, int width, int height)
+{
+	frames *const self = FRAMES_OF(face);
+	BITMAPINFOHEADER asked;
+	const BOOL screen = wanted == (BITMAPINFOHEADER *)AVIGETFRAMEF_BESTDISPLAYFMT;
+	DWORD header;
+	BITMAPINFOHEADER *out;
+	stop(self);
+	ZeroMemory(&asked, sizeof asked);
+	if (wanted && !screen)
+		asked = *wanted;
+	asked.biSize = sizeof asked;
+	asked.biPlanes = 1;
+	asked.biCompression = wanted && !screen ? asked.biCompression : BI_RGB;
+	asked.biWidth = width > 0 ? width : asked.biWidth ? asked.biWidth : self->in->biWidth;
+	asked.biHeight = height > 0 ? height : asked.biHeight ? asked.biHeight : positive(self->in->biHeight);
+	if (!asked.biBitCount)
+		asked.biBitCount = screen ? 32 : plain(self->in) ? self->in->biBitCount : 24;
+	if (plain(self->in) && self->in->biCompression == BI_BITFIELDS && asked.biBitCount == self->in->biBitCount && !wanted)
+		asked.biCompression = BI_BITFIELDS;
+	if (!plain(self->in)) {
+		AVISTREAMINFOW info;
+		self->stream->lpVtbl->Info(self->stream, &info, sizeof info);
+		self->codec = ICLocate(ICTYPE_VIDEO, info.fccHandler, self->in, &asked, ICMODE_DECOMPRESS);
+		if (!self->codec && !wanted)
+			for (WORD depth = 32; !self->codec && depth >= 8; depth -= 8) {
+				asked.biBitCount = depth;
+				self->codec = ICLocate(ICTYPE_VIDEO, info.fccHandler, self->in, &asked, ICMODE_DECOMPRESS);
+			}
+		if (!self->codec)
+			return AVIERR_NOCOMPRESSOR;
+	}
+	asked.biSizeImage = dib_bits(&asked);
+	header = dib_header(&asked);
+	if (!(out = grab(header + asked.biSizeImage)))
+		return AVIERR_MEMORY;
+	CopyMemory(out, &asked, sizeof asked);
+	if (header > sizeof asked) {
+		if (self->codec)
+			ICDecompressGetPalette(self->codec, self->in, out);
+		else if (dib_header(self->in) >= header)
+			CopyMemory(out + 1, (const BYTE *)self->in + self->in->biSize, header - sizeof asked);
+	}
+	self->out = out;
+	if (self->codec) {
+		if (ICDecompressBegin(self->codec, self->in, self->out) != ICERR_OK) {
+			stop(self);
+			return AVIERR_COMPRESSOR;
+		}
+		self->begun = TRUE;
+	}
+	return AVIERR_OK;
+}
+
+static IGetFrameVtbl frames_table = {frames_query, frames_reference, frames_release, frames_get, frames_begin, frames_end, frames_format};
+
+EXPORT PGETFRAME WINAPI AVIStreamGetFrameOpen(PAVISTREAM stream, LPBITMAPINFOHEADER wanted)
+{
+	AVISTREAMINFOW info;
+	IGetFrame *own;
+	frames *self;
+	if (!stream || FAILED(stream->lpVtbl->Info(stream, &info, sizeof info)) || info.fccType != streamtypeVIDEO)
+		return NULL;
+	/* A stream may bring its own. */
+	if (SUCCEEDED(IAVIStream_QueryInterface(stream, &IID_IGetFrame, (void **)&own))) {
+		if (SUCCEEDED(own->lpVtbl->SetFormat(own, wanted, NULL, 0, 0, -1, -1)))
+			return own;
+		own->lpVtbl->Release(own);
+		return NULL;
+	}
+	if (!(self = grab(sizeof *self)))
+		return NULL;
+	self->face.lpVtbl = &frames_table;
+	self->references = 1;
+	self->current = -1;
+	self->stream = stream;
+	IAVIStream_AddRef(self->stream);
+	self->in = stream_format(stream, info.dwStart, &self->in_size);
+	if (self->in && self->in_size >= (LONG)sizeof *self->in && SUCCEEDED(frames_format(&self->face, wanted, NULL, 0, 0, -1, -1)))
+		return &self->face;
+	frames_release(&self->face);
+	return NULL;
+}
+
+EXPORT LPVOID WINAPI AVIStreamGetFrame(PGETFRAME frames, LONG position) { return frames ? frames->lpVtbl->GetFrame(frames, position) : NULL; }
+EXPORT HRESULT WINAPI AVIStreamGetFrameClose(PGETFRAME frames)
+{
+	if (frames)
+		frames->lpVtbl->Release(frames);
+	return AVIERR_OK;
+}
+
+/* ---- Compressing ---- */
