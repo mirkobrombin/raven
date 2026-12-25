@@ -432,3 +432,74 @@ static BOOL index_file(const WCHAR *path, SYMSRV_INDEX_INFOW *out)
 	UnmapViewOfFile(from.view);
 	return known ? TRUE : set_error(ERROR_BAD_FORMAT);
 }
+
+API(BOOL) SymSrvGetFileIndexInfoW(PCWSTR path, PSYMSRV_INDEX_INFOW out, DWORD flags)
+{
+	if (!path || !out || flags || out->sizeofstruct < sizeof *out)
+		return set_error(ERROR_INVALID_PARAMETER);
+	return index_file(path, out);
+}
+
+API(BOOL) SymSrvGetFileIndexInfo(PCSTR path, PSYMSRV_INDEX_INFO out, DWORD flags)
+{
+	if (!path || !out || flags || out->sizeofstruct < sizeof *out)
+		return set_error(ERROR_INVALID_PARAMETER);
+	WCHAR *wide = wide_copy(path);
+	SYMSRV_INDEX_INFOW about = {.sizeofstruct = sizeof about};
+	const BOOL done = wide && index_file(wide, &about);
+	const DWORD error = GetLastError();
+	release(wide);
+	if (!done)
+		return set_error(error);
+	to_ansi(out->file, sizeof out->file, about.file);
+	to_ansi(out->dbgfile, sizeof out->dbgfile, about.dbgfile);
+	to_ansi(out->pdbfile, sizeof out->pdbfile, about.pdbfile);
+	out->stripped = about.stripped;
+	out->timestamp = about.timestamp;
+	out->size = about.size;
+	out->guid = about.guid;
+	out->sig = about.sig;
+	out->age = about.age;
+	return TRUE;
+}
+
+/* The three numbers a file is stored under: its identity, or its date and size, and its age. */
+API(BOOL) SymSrvGetFileIndexesW(PCWSTR path, GUID *id, PDWORD first, PDWORD second, DWORD flags)
+{
+	SYMSRV_INDEX_INFOW about = {.sizeofstruct = sizeof about};
+	if (!index_file(path, &about))
+		return FALSE;
+	memset(id, 0, sizeof *id);
+	if (about.timestamp) {
+		id->Data1 = about.timestamp;
+		*first = about.size;
+		*second = 0;
+	} else {
+		*id = about.guid;
+		*first = about.sig;
+		*second = about.age;
+	}
+	return TRUE;
+}
+
+API(BOOL) SymSrvGetFileIndexes(PCSTR path, GUID *id, PDWORD first, PDWORD second, DWORD flags)
+{
+	WCHAR wide[MAX_PATH];
+	to_wide(wide, MAX_PATH, path);
+	return SymSrvGetFileIndexesW(wide, id, first, second, flags);
+}
+
+/* A store has a file of this name at its top. */
+API(BOOL) SymSrvIsStoreW(HANDLE process, PCWSTR path)
+{
+	WCHAR mark[MAX_PATH];
+	return path && ((joined(mark, path, L"pingme.txt") && is_file(mark)) || (joined(mark, path, L"000admin") && GetFileAttributesW(mark) != INVALID_FILE_ATTRIBUTES));
+}
+
+API(BOOL) SymSrvIsStore(HANDLE process, PCSTR path)
+{
+	WCHAR wide[MAX_PATH];
+	if (path)
+		to_wide(wide, MAX_PATH, path);
+	return SymSrvIsStoreW(process, path ? wide : NULL);
+}
