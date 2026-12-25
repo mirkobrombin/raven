@@ -493,3 +493,85 @@ static HRESULT on_column(loader *self, void *context, const WCHAR *name, const W
 		describe_column(into->columns + into->column_count - 1, name, value, names->type, names->detail);
 	return S_OK;
 }
+
+static HRESULT on_value(loader *self, void *context, const WCHAR *name, const WCHAR *value, UINT length)
+{
+	VARIANT *const values = context, read;
+	HRESULT status;
+	int place;
+	if (!lstrcmpW(name, L"forcenull")) {
+		while (*value) {
+			const WCHAR *const end = StrChrW(value, ' ');
+			const int size = end ? (int)(end - value) : lstrlenW(value);
+			if ((place = name_place(self, value, size)) >= 0) {
+				VariantClear(values + place);
+				V_VT(values + place) = VT_NULL;
+			}
+			value += size + (end != NULL);
+		}
+		return S_OK;
+	}
+	if ((place = name_place(self, name, lstrlenW(name))) < 0)
+		return S_OK;
+	if (FAILED(status = read_value(self->into->columns + place, value, length, &read)))
+		return status;
+	VariantClear(values + place);
+	values[place] = read;
+	return S_OK;
+}
+
+static HRESULT load_row(loader *self, IXmlReader *from)
+{
+	record *row = self->state == adRecModified && !self->original ? self->changed : NULL;
+	/* What a changed row has now is what it had with some values replaced. */
+	const BOOL second = row != NULL;
+	if (!second && !(row = table_append(self->into)))
+		return E_OUTOFMEMORY;
+	if (second && !(row->before = copy_values(row->now, self->into->column_count)))
+		return E_OUTOFMEMORY;
+	self->changed = self->original ? row : NULL;
+	row->status = self->state;
+	if (self->state == adRecDeleted) {
+		row->removed = TRUE;
+		++self->into->removals;
+	}
+	return load_attributes(self, from, on_value, row->now);
+}
+
+static HRESULT load_nodes(loader *self, IXmlReader *from)
+{
+	type_names names = {L"", L"", 0};
+	HRESULT status;
+	XmlNodeType type;
+	while ((status = IXmlReader_Read(from, &type)) == S_OK) {
+		const WCHAR *name;
+		const BOOL begins = type == XmlNodeType_Element;
+		if (!begins && type != XmlNodeType_EndElement)
+			continue;
+		if (FAILED(status = IXmlReader_GetLocalName(from, &name, NULL)))
+			return status;
+		if (!lstrcmpW(name, L"AttributeType") && begins) {
+			ZeroMemory(&names, sizeof names);
+			status = load_attributes(self, from, on_column, &names);
+			if (SUCCEEDED(status) && self->into->column_count)
+				settle_type(self->into->columns + self->into->column_count - 1, names.type, names.detail);
+		} else if (!lstrcmpW(name, L"datatype") && begins && self->into->column_count) {
+			names.named = 1;
+			status = load_attributes(self, from, on_column, &names);
+			settle_type(self->into->columns + self->into->column_count - 1, names.type, names.detail);
+		} else if (!lstrcmpW(name, L"insert")) {
+			self->state = begins ? adRecNew : adRecUnmodified;
+		} else if (!lstrcmpW(name, L"delete")) {
+			self->state = begins ? adRecDeleted : adRecUnmodified;
+		} else if (!lstrcmpW(name, L"update")) {
+			self->state = begins ? adRecModified : adRecUnmodified;
+		} else if (!lstrcmpW(name, L"original")) {
+			self->original = begins;
+		} else if (!lstrcmpW(name, L"row") && begins) {
+			status = load_row(self, from);
+		}
+		if (FAILED(status))
+			return status;
+	}
+	return FAILED(status) ? fail(adErrReadFile) : S_OK;
+}
