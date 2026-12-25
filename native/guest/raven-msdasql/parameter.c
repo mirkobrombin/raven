@@ -218,3 +218,73 @@ static HRESULT store_value(parameter *into, const DBBINDING *binding, const BYTE
 	into->length = (SQLLEN)size;
 	return S_OK;
 }
+
+HRESULT bind_parameters(statement *self, const declaration_list *list, const accessor *wanted, void *data)
+{
+	enum { UNKNOWN_ROOM = 8000 };
+	DBCOUNTITEM index;
+	free_parameters(self);
+	if (!wanted || !wanted->count)
+		return S_OK;
+	self->parameters = allocate((size_t)wanted->count * sizeof *self->parameters);
+	self->bindings = allocate((size_t)wanted->count * sizeof *self->bindings);
+	if (!self->parameters || !self->bindings)
+		return E_OUTOFMEMORY;
+	/* The consumer may let go of its accessor before the values come out. */
+	CopyMemory(self->bindings, wanted->bindings, (size_t)wanted->count * sizeof *self->bindings);
+	self->parameter_count = (int)wanted->count;
+	for (index = 0; index < wanted->count; ++index) {
+		const DBBINDING *const binding = self->bindings + index;
+		const declaration *const own = binding->iOrdinal <= (DBORDINAL)list->count && list->items[binding->iOrdinal - 1].known ?
+			list->items + binding->iOrdinal - 1 : NULL;
+		parameter *const into = self->parameters + index;
+		DBTYPE type = own ? own->type : binding->wType & ~DBTYPE_BYREF;
+		HRESULT status;
+		into->binding = binding;
+		into->direction = binding->eParamIO == DBPARAMIO_OUTPUT ? SQL_PARAM_OUTPUT :
+			binding->eParamIO == (DBPARAMIO_INPUT | DBPARAMIO_OUTPUT) ? SQL_PARAM_INPUT_OUTPUT : SQL_PARAM_INPUT;
+		if (type == DBTYPE_VARIANT && !(binding->wType & DBTYPE_BYREF) && binding->wType == DBTYPE_VARIANT && into->direction != SQL_PARAM_OUTPUT)
+			type = V_VT((const VARIANT *)((const BYTE *)data + binding->obValue)) & ~VT_BYREF;
+		if (type == (VT_ARRAY | VT_UI1))
+			type = DBTYPE_BYTES;
+		if (type == VT_INT || type == VT_UINT)
+			type = type == VT_UINT ? DBTYPE_UI4 : DBTYPE_I4;
+		sql_of_type(type, &into->c_type, &into->sql_type);
+		into->type = stored_type(into->c_type, type);
+		into->room = into->c_type == SQL_C_WCHAR || into->c_type == SQL_C_BINARY ? 64 : 32;
+		if (into->direction != SQL_PARAM_INPUT && into->room == 64) {
+			const DBLENGTH room = max(own ? own->size : 0, binding->wType & DBTYPE_BYREF || binding->wType == DBTYPE_BSTR || binding->wType == DBTYPE_VARIANT ?
+				0 : binding->cbMaxLen);
+			into->room = (SQLLEN)(min(room ? room : UNKNOWN_ROOM, 0x3ffffff0) + 1) * sizeof(WCHAR);
+		}
+		if (into->direction != SQL_PARAM_INPUT)
+			self->caller_data = data;
+		if (!(into->data = allocate(into->room)))
+			return E_OUTOFMEMORY;
+		if (into->direction != SQL_PARAM_OUTPUT && FAILED(status = store_value(into, binding, data))) {
+			bind_status(binding, data, DBSTATUS_E_CANTCONVERTVALUE);
+			return DB_E_ERRORSOCCURRED;
+		}
+		if (into->sql_type == SQL_DECIMAL) {
+			if (into->direction == SQL_PARAM_INPUT)
+				measure_number(into->data, &into->size, &into->digits);
+			if (own && own->precision && own->precision != 0xff) {
+				into->size = max(into->size, own->precision);
+				into->digits = max(into->digits, own->scale == 0xff ? 0 : own->scale);
+			}
+			into->size = into->size ? into->size : 38;
+		} else if (into->sql_type == SQL_TYPE_TIMESTAMP) {
+			into->size = 23;
+			into->digits = 3;
+		} else if (into->c_type == SQL_C_WCHAR || into->c_type == SQL_C_BINARY) {
+			const SQLULEN held = into->length > 0 ? into->length / (into->c_type == SQL_C_WCHAR ? sizeof(WCHAR) : 1) : 0;
+			into->size = max(max(held, own && own->size != ~(DBLENGTH)0 ? (SQLULEN)own->size : 0), 1);
+			if ((own && own->flags & DBPARAMFLAGS_ISLONG) || into->size > UNKNOWN_ROOM)
+				into->sql_type = into->sql_type == SQL_VARCHAR ? SQL_LONGVARCHAR : into->sql_type == SQL_WVARCHAR ? SQL_WLONGVARCHAR : SQL_LONGVARBINARY;
+		}
+		if (!SQL_SUCCEEDED(SQLBindParameter(self->handle, (SQLUSMALLINT)binding->iOrdinal, into->direction, into->c_type, into->sql_type, into->size,
+			into->digits, into->data, into->room, &into->length)))
+			return fail(SQL_HANDLE_STMT, self->handle, &IID_ICommand);
+	}
+	return S_OK;
+}
