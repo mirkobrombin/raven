@@ -184,3 +184,80 @@ static HRESULT WINAPI narrow_query(IUniformResourceLocatorA *iface, REFIID riid,
 
 static ULONG WINAPI narrow_add_ref(IUniformResourceLocatorA *iface) { return shortcut_add_ref(&from_narrow(iface)->IUniformResourceLocatorW_iface); }
 static ULONG WINAPI narrow_release(IUniformResourceLocatorA *iface) { return shortcut_release(&from_narrow(iface)->IUniformResourceLocatorW_iface); }
+
+static WCHAR *widen(const char *text)
+{
+	const int size = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+	WCHAR *const wide = CoTaskMemAlloc(size * sizeof *wide);
+	if (wide)
+		MultiByteToWideChar(CP_ACP, 0, text, -1, wide, size);
+	return wide;
+}
+
+static HRESULT WINAPI narrow_set_url(IUniformResourceLocatorA *iface, const char *url, DWORD flags)
+{
+	WCHAR *const wide = url ? widen(url) : NULL;
+	HRESULT result = E_OUTOFMEMORY;
+	if (wide || !url)
+		result = shortcut_set_url(&from_narrow(iface)->IUniformResourceLocatorW_iface, wide, flags);
+	CoTaskMemFree(wide);
+	return result;
+}
+
+static HRESULT WINAPI narrow_get_url(IUniformResourceLocatorA *iface, char **url)
+{
+	WCHAR *wide;
+	HRESULT result;
+	if (!url)
+		return E_POINTER;
+	*url = NULL;
+	result = shortcut_get_url(&from_narrow(iface)->IUniformResourceLocatorW_iface, &wide);
+	if (result == S_OK) {
+		const int size = WideCharToMultiByte(CP_ACP, 0, wide, -1, NULL, 0, NULL, NULL);
+		if ((*url = CoTaskMemAlloc(size)))
+			WideCharToMultiByte(CP_ACP, 0, wide, -1, *url, size, NULL, NULL);
+		else
+			result = E_OUTOFMEMORY;
+		CoTaskMemFree(wide);
+	}
+	return result;
+}
+
+static HRESULT WINAPI narrow_invoke(IUniformResourceLocatorA *iface, URLINVOKECOMMANDINFOA *command)
+{
+	WCHAR *verb;
+	HRESULT result;
+	if (!command || command->dwcbSize < sizeof *command)
+		return E_INVALIDARG;
+	verb = command->pcszVerb ? widen(command->pcszVerb) : NULL;
+	result = invoke(from_narrow(iface), command->hwndParent, verb, command->dwFlags);
+	CoTaskMemFree(verb);
+	return result;
+}
+
+static const IUniformResourceLocatorAVtbl narrow_methods = {narrow_query, narrow_add_ref, narrow_release, narrow_set_url, narrow_get_url, narrow_invoke};
+
+/* ---- IPersistFile ---- */
+
+static HRESULT WINAPI file_query(IPersistFile *iface, REFIID riid, void **out) { return shortcut_query(&from_file(iface)->IUniformResourceLocatorW_iface, riid, out); }
+static ULONG WINAPI file_add_ref(IPersistFile *iface) { return shortcut_add_ref(&from_file(iface)->IUniformResourceLocatorW_iface); }
+static ULONG WINAPI file_release(IPersistFile *iface) { return shortcut_release(&from_file(iface)->IUniformResourceLocatorW_iface); }
+
+static HRESULT WINAPI file_class(IPersistFile *iface, CLSID *clsid)
+{
+	*clsid = CLSID_InternetShortcut;
+	return S_OK;
+}
+
+static HRESULT WINAPI file_is_dirty(IPersistFile *iface) { return from_file(iface)->changed ? S_OK : S_FALSE; }
+
+static HRESULT remember_file(shortcut *self, const WCHAR *name)
+{
+	WCHAR *kept;
+	const HRESULT result = SHStrDupW(name, &kept);
+	if (SUCCEEDED(result)) {
+		CoTaskMemFree(self->file);
+		self->file = kept;
+	}
+	return result;
+}
