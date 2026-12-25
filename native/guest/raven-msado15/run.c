@@ -295,3 +295,48 @@ HRESULT execution_next(execution *self, LONG *affected, IUnknown **rows)
 	*affected = count == DB_COUNTUNAVAILABLE ? -1 : (LONG)count;
 	return status;
 }
+
+static BOOL starts_with_verb(const WCHAR *text)
+{
+	static const WCHAR *const verbs[] = {
+		L"SELECT", L"INSERT", L"UPDATE", L"DELETE", L"EXEC", L"EXECUTE", L"CREATE", L"DROP", L"ALTER", L"WITH", L"SHAPE", L"TRANSFORM", L"PARAMETERS",
+		L"BEGIN", L"DECLARE", L"SET", L"USE", L"GRANT", L"REVOKE", L"TRUNCATE", L"MERGE", L"CALL", L"SHOW", L"PRAGMA", L"REPLACE", L"VALUES", L"COMMIT", L"ROLLBACK",
+	};
+	int index, length;
+	while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n' || *text == '(')
+		++text;
+	if (*text == '{' || *text == '-' || *text == '/' || *text == '?')
+		return TRUE;
+	for (length = 0; IsCharAlphaW(text[length]); ++length)
+		;
+	for (index = 0; index < (int)ARRAYSIZE(verbs); ++index)
+		if (length == lstrlenW(verbs[index]) &&
+			CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, text, length, verbs[index], length) == CSTR_EQUAL)
+			return TRUE;
+	return FALSE;
+}
+
+WCHAR *statement_text(const WCHAR *text, LONG options, BOOL table_first, BOOL returns, int count)
+{
+	static const WCHAR all[] = L"SELECT * FROM ";
+	const LONG type = options == -1 ? adCmdUnknown : options & (adCmdText | adCmdTable | adCmdStoredProc | adCmdUnknown | adCmdFile | adCmdTableDirect);
+	const int length = lstrlenW(text);
+	WCHAR *made, *at;
+	int index;
+	if (type == adCmdText || ((!type || type == adCmdUnknown) && starts_with_verb(text)))
+		return copy_text(text);
+	if (!(made = allocate((length + 32 + count * 3) * sizeof(WCHAR))))
+		return NULL;
+	if (type == adCmdTable || type == adCmdTableDirect || (type != adCmdStoredProc && table_first)) {
+		lstrcatW(lstrcpyW(made, all), text);
+		return made;
+	}
+	lstrcatW(lstrcpyW(made, returns ? L"{ ? = call " : L"{ call "), text);
+	at = made + lstrlenW(made);
+	for (index = returns; index < count; ++index) {
+		lstrcpyW(at, index == returns ? L" (?" : L", ?");
+		at += lstrlenW(at);
+	}
+	lstrcpyW(at, count > returns ? L") }" : L" }");
+	return made;
+}
