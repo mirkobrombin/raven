@@ -84,3 +84,84 @@ static BOOL is_wave(const event *of) { return of->type == EVENT_WAVE || of->type
 
 /* Whether the next loop of an event is not the same as this one, so that the voice cannot loop by itself. */
 static BOOL changes_on_loop(const event *of) { return (of->wave.another_on_loop && of->wave.count > 1) || of->wave.varies & (VARIES_PITCH_AGAIN | VARIES_VOLUME_AGAIN | VARIES_FILTER_AGAIN); }
+
+/* The wave an event plays next, with what varies drawn anew when it is the first or when each loop has its own. */
+static HRESULT draw_wave(xact_cue *self, live_sound *live, UINT32 track_at, UINT32 event_at, BOOL again, UINT32 offset)
+{
+	xact_engine *const engine = self->bank->engine;
+	const track *const its_track = live->of->tracks + track_at;
+	event *const its_event = its_track->events + event_at;
+	live_event *const mine = live->tracks[track_at].events + event_at;
+	const WORD varies = its_event->wave.varies;
+	if (!again || its_event->wave.another_on_loop)
+		its_event->wave.last = mine->choice = its_event->wave.count > 1 ? pick(engine, its_event->wave.order, its_event->wave.count, its_event->wave.last, &its_event->wave.choices->odds, sizeof(choice)) : 0;
+	const choice *const chosen = its_event->wave.choices + mine->choice;
+	xact_wave_bank *const from = chosen->bank < self->bank->wave_bank_count ? bank_named(engine, self->bank->wave_banks[chosen->bank]) : NULL;
+	if (!from)
+		return XACT_NO_WAVE_BANK;
+	if (!again) {
+		mine->pitch = live->of->pitch;
+		mine->volume = live->of->volume * its_track->volume;
+		mine->frequency = its_track->frequency;
+		mine->q = its_track->q ? its_track->q / Q_STEPS : DEFAULT_Q;
+	}
+	if (varies & VARIES_PITCH && (!again || varies & VARIES_PITCH_AGAIN)) {
+		const float drawn = between(engine, its_event->wave.low_pitch, its_event->wave.high_pitch);
+		mine->pitch = drawn + (again && varies & VARIES_PITCH_BY ? mine->pitch : live->of->pitch);
+	}
+	if (varies & VARIES_VOLUME && (!again || varies & VARIES_VOLUME_AGAIN)) {
+		const float drawn = between(engine, its_event->wave.low_volume, its_event->wave.high_volume);
+		mine->volume = drawn * (again && varies & VARIES_VOLUME_BY ? mine->volume : live->of->volume * its_track->volume);
+	}
+	if (varies & VARIES_FILTER && (!again || varies & VARIES_FILTER_AGAIN)) {
+		mine->frequency = between(engine, its_event->wave.low_frequency, its_event->wave.high_frequency) + (again && varies & VARIES_FREQUENCY_BY ? mine->frequency : 0);
+		mine->q = between(engine, its_event->wave.low_q, its_event->wave.high_q) + (again && varies & VARIES_Q_BY ? mine->q : 0);
+	}
+	const HRESULT status = wave_of_bank(from, chosen->wave, XACT_UNITS_MS, offset, changes_on_loop(its_event) ? 0 : its_event->wave.loops, its_track->filter != NO_FILTER, live->of->presets.count != 0, &mine->wave);
+	if (SUCCEEDED(status)) {
+		mine->wave->cue = self;
+		if (self->sends)
+			source_voice_vtbl.SetOutputVoices(mine->wave->voice, self->sends);
+		if (self->matrix)
+			set_wave_matrix(mine->wave, self->matrix_from, self->matrix_to, self->matrix);
+		if (mine->wave->state & XACT_PREPARED)
+			tell_wave(mine->wave, NOTICE_WAVE_PREPARED);
+	}
+	return status;
+}
+
+/* ---- sounds ---- */
+
+/* Its waves stop, but stay. */
+static void silence(xact_cue *self, live_sound *live)
+{
+	settings *const project = &self->bank->engine->settings;
+	if (!live || live->over)
+		return;
+	live->over = TRUE;
+	for (UINT32 at = 0; at < live->of->track_count; ++at)
+		for (UINT32 number = 0; number < live->of->tracks[at].count; ++number)
+			if (live->tracks[at].events[number].wave)
+				stop_wave(live->tracks[at].events[number].wave, TRUE);
+	if (live->category != XACT_NONE)
+		--project->categories[live->category].instances;
+	live->category = XACT_NONE;
+}
+
+static void end_sound(xact_cue *self, live_sound **of)
+{
+	live_sound *const gone = *of;
+	settings *const project = &self->bank->engine->settings;
+	if (!gone)
+		return;
+	*of = NULL;
+	for (UINT32 at = 0; at < gone->of->track_count; ++at) {
+		for (UINT32 number = 0; number < gone->of->tracks[at].count; ++number)
+			if (gone->tracks[at].events && gone->tracks[at].events[number].wave)
+				destroy_wave(gone->tracks[at].events[number].wave);
+		HeapFree(GetProcessHeap(), 0, gone->tracks[at].events);
+	}
+	if (gone->category != XACT_NONE)
+		--project->categories[gone->category].instances;
+	HeapFree(GetProcessHeap(), 0, gone);
+}
