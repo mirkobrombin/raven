@@ -1233,6 +1233,95 @@ void registry_text(HKEY root, const WCHAR *key, const WCHAR *value, WCHAR *out, 
 		*out = 0;
 }
 
+const VARIANT *value_of(const class_object *object, const WCHAR *name)
+{
+	const LONG index = object ? property_index(object->schema, name) : -1;
+	return index < 0 ? NULL : &object->values[index];
+}
+
+const WCHAR *text_of(const class_object *object, const WCHAR *name)
+{
+	const VARIANT *value = value_of(object, name);
+	return value && V_VT(value) == VT_BSTR ? V_BSTR(value) : NULL;
+}
+
+LONG number_of(const class_object *object, const WCHAR *name, LONG otherwise)
+{
+	const VARIANT *value = value_of(object, name);
+	VARIANT number;
+	VariantInit(&number);
+	if (!value || V_VT(value) == VT_NULL || V_VT(value) == VT_EMPTY)
+		return otherwise;
+	/* Callers give key handles and masks either signed or unsigned. */
+	if (SUCCEEDED(VariantChangeType(&number, (VARIANT *)value, 0, VT_UI4)))
+		return (LONG)V_UI4(&number);
+	return SUCCEEDED(VariantChangeType(&number, (VARIANT *)value, 0, VT_I4)) ? V_I4(&number) : otherwise;
+}
+
+void put_array(class_object *object, const WCHAR *name, SAFEARRAY *array, VARTYPE type)
+{
+	const LONG index = property_index(object->schema, name);
+	if (index < 0 || !array) {
+		SafeArrayDestroy(array);
+		return;
+	}
+	VariantClear(&object->values[index]);
+	V_VT(&object->values[index]) = VT_ARRAY | type;
+	V_ARRAY(&object->values[index]) = array;
+}
+
+void put_texts(class_object *object, const WCHAR *name, const WCHAR *const *texts, ULONG count)
+{
+	SAFEARRAY *array = SafeArrayCreateVector(VT_BSTR, 0, count);
+	for (LONG i = 0; array && i < (LONG)count; i++) {
+		BSTR text = SysAllocString(texts[i]);
+		SafeArrayPutElement(array, &i, text);
+		SysFreeString(text);
+	}
+	put_array(object, name, array, VT_BSTR);
+}
+
+static void put_block(class_object *object, const WCHAR *name, const void *block, ULONG count, VARTYPE type, ULONG size)
+{
+	SAFEARRAY *array = SafeArrayCreateVector(type, 0, count);
+	void *data;
+	if (array && SUCCEEDED(SafeArrayAccessData(array, &data))) {
+		CopyMemory(data, block, (SIZE_T)count * size);
+		SafeArrayUnaccessData(array);
+	}
+	put_array(object, name, array, type);
+}
+
+void put_bytes(class_object *object, const WCHAR *name, const void *bytes, ULONG count)
+{
+	put_block(object, name, bytes, count, VT_UI1, 1);
+}
+
+void put_numbers(class_object *object, const WCHAR *name, const LONG *numbers, ULONG count)
+{
+	put_block(object, name, numbers, count, VT_I4, sizeof(*numbers));
+}
+
+static WCHAR *full_path(const WCHAR *space, const WCHAR *relative);
+
+void put_reference(class_object *object, const WCHAR *name, const WCHAR *class_name, const WCHAR *key, const WCHAR *value)
+{
+	text_builder builder = {0};
+	BSTR text = SysAllocString(value);
+	path_key pair = {NULL, {{{VT_BSTR}}}, CIM_STRING};
+	V_BSTR(&pair.value) = text;
+	append(&builder, class_name, -1);
+	append(&builder, L".", 1);
+	append(&builder, key, -1);
+	append(&builder, L"=", 1);
+	append_key_value(&builder, &pair);
+	WCHAR *path = full_path(object->schema->space, built(&builder));
+	put_text(object, name, path);
+	wmi_free(path);
+	wmi_free(builder.text);
+	SysFreeString(text);
+}
+
 static void fill_operating_system(const class_schema *schema, instance_list *list)
 {
 	class_object *object = make_object(schema, TRUE);
