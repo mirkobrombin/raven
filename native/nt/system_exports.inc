@@ -1478,7 +1478,7 @@ static constexpr std::string_view ws2_32_exports[]{
 	"IN6_ADDR_EQUAL","IN6_IS_ADDR_LINKLOCAL","IN6_IS_ADDR_LOOPBACK","IN6_IS_ADDR_MC_GLOBAL","IN6_IS_ADDR_MC_LINKLOCAL","IN6_IS_ADDR_MC_NODELOCAL",
 	"IN6_IS_ADDR_MC_ORGLOCAL","IN6_IS_ADDR_MC_SITELOCAL","IN6_IS_ADDR_MULTICAST","IN6_IS_ADDR_SITELOCAL","IN6_IS_ADDR_UNSPECIFIED","IN6_IS_ADDR_V4COMPAT",
 	"IN6_IS_ADDR_V4MAPPED","IN6_SET_ADDR_LOOPBACK","IN6_SET_ADDR_UNSPECIFIED","InetNtopW","InetPtonW","ProcessSocketNotifications",
-	"SetAddrInfoExA","SetAddrInfoExW","WEP","WPUCompleteOverlappedRequest","WPUGetProviderPathEx","WSAAccept",
+	"SetAddrInfoExA","SetAddrInfoExW","TransmitFile","TransmitPackets","WEP","WPUCompleteOverlappedRequest","WPUGetProviderPathEx","WSAAccept",
 	"WSAAddressToStringA","WSAAddressToStringW","WSAAdvertiseProvider","WSAAsyncGetHostByAddr","WSAAsyncGetHostByName","WSAAsyncGetProtoByName",
 	"WSAAsyncGetProtoByNumber","WSAAsyncGetServByName","WSAAsyncGetServByPort","WSAAsyncSelect","WSACancelAsyncRequest","WSACancelBlockingCall",
 	"WSACleanup","WSACloseEvent","WSAConnect","WSAConnectByList","WSAConnectByNameA","WSAConnectByNameW",
@@ -2275,32 +2275,6 @@ static constexpr std::string_view glu32_exports[]{
 	"gluSphere","gluTessBeginContour","gluTessBeginPolygon","gluTessCallback","gluTessEndContour","gluTessEndPolygon",
 	"gluTessNormal","gluTessProperty","gluTessVertex","gluUnProject",
 };
-static constexpr std::string_view powrprof_exports[]{
-	"CallNtPowerInformation","CanUserWritePwrScheme","DeletePwrScheme","DevicePowerClose","DevicePowerEnumDevices","DevicePowerOpen",
-	"DevicePowerSetDeviceState","EnumPwrSchemes","GUIDFormatToGlobalPowerPolicy","GUIDFormatToPowerPolicy","GetActivePwrScheme","GetCurrentPowerPolicies",
-	"GetPwrCapabilities","GetPwrDiskSpindownRange","IsAdminOverrideActive","IsPwrHibernateAllowed","IsPwrShutdownAllowed","IsPwrSuspendAllowed",
-	"LoadCurrentPwrScheme","MergeLegacyPwrScheme","PowerApplyPowerRequestOverride","PowerApplySettingChanges","PowerCanRestoreIndividualDefaultPowerScheme","PowerCleanupOverrides",
-	"PowerClearUserAwayPrediction","PowerCloseEnvironmentalMonitor","PowerCloseLimitsMitigation","PowerCloseLimitsPolicy","PowerCreatePossibleSetting","PowerCreateSetting",
-	"PowerCustomizePlatformPowerSettings","PowerDebugDifPowerPolicies","PowerDebugDifSystemPowerPolicies","PowerDebugDumpPowerPolicy","PowerDebugDumpPowerScheme","PowerDebugDumpSystemPowerCapabilities",
-	"PowerDebugDumpSystemPowerPolicy","PowerDeleteScheme","PowerDeterminePlatformRole","PowerDeterminePlatformRoleEx","PowerDuplicateScheme","PowerEnumerate",
-	"PowerEnumerateSettings","PowerGetActiveScheme","PowerGetActualOverlayScheme","PowerGetAdaptiveStandbyDiagnostics","PowerGetEffectiveOverlayScheme","PowerGetOverlaySchemes",
-	"PowerGetProfiles","PowerGetUserAwayMinPredictionConfidence","PowerImportPowerScheme","PowerInformationWithPrivileges","PowerInternalDeleteScheme","PowerInternalDuplicateScheme",
-	"PowerInternalImportPowerScheme","PowerInternalRestoreDefaultPowerSchemes","PowerInternalRestoreIndividualDefaultPowerScheme","PowerInternalSetActiveScheme","PowerInternalWriteToUserPowerKey","PowerIsSettingRangeDefined",
-	"PowerOpenSystemPowerKey","PowerOpenUserPowerKey","PowerPolicyToGUIDFormat","PowerReadACDefaultIndex","PowerReadACValue","PowerReadACValueIndex",
-	"PowerReadACValueIndexEx","PowerReadDCDefaultIndex","PowerReadDCValue","PowerReadDCValueIndex","PowerReadDCValueIndexEx","PowerReadDescription",
-	"PowerReadFriendlyName","PowerReadIconResourceSpecifier","PowerReadPossibleDescription","PowerReadPossibleFriendlyName","PowerReadPossibleValue","PowerReadProfileAlias",
-	"PowerReadSecurityDescriptor","PowerReadSettingAttributes","PowerReadValueIncrement","PowerReadValueMax","PowerReadValueMin","PowerReadValueUnitsSpecifier",
-	"PowerReapplyActiveScheme","PowerRegisterEnvironmentalMonitor","PowerRegisterForEffectivePowerModeNotifications","PowerRegisterLimitsMitigation","PowerRegisterLimitsPolicy","PowerRegisterSuspendResumeNotification",
-	"PowerRemovePowerSetting","PowerReplaceDefaultPowerSchemes","PowerReportLimitsEvent","PowerReportThermalEvent","PowerRestoreACDefaultIndex","PowerRestoreDCDefaultIndex",
-	"PowerRestoreDefaultPowerSchemes","PowerRestoreIndividualDefaultPowerScheme","PowerSetActiveOverlayScheme","PowerSetActiveScheme","PowerSetAlsBrightnessOffset","PowerSetBrightnessAndTransitionTimes",
-	"PowerSetUserAwayPrediction","PowerSettingAccessCheck","PowerSettingAccessCheckEx","PowerSettingRegisterNotification","PowerSettingRegisterNotificationEx","PowerSettingUnregisterNotification",
-	"PowerUnregisterFromEffectivePowerModeNotifications","PowerUnregisterSuspendResumeNotification","PowerUpdateEnvironmentalMonitorState","PowerUpdateEnvironmentalMonitorThresholds","PowerUpdateLimitsMitigation","PowerWriteACDefaultIndex",
-	"PowerWriteACProfileIndex","PowerWriteACValueIndex","PowerWriteDCDefaultIndex","PowerWriteDCProfileIndex","PowerWriteDCValueIndex","PowerWriteDescription",
-	"PowerWriteFriendlyName","PowerWriteIconResourceSpecifier","PowerWritePossibleDescription","PowerWritePossibleFriendlyName","PowerWritePossibleValue","PowerWriteSecurityDescriptor",
-	"PowerWriteSettingAttributes","PowerWriteValueIncrement","PowerWriteValueMax","PowerWriteValueMin","PowerWriteValueUnitsSpecifier","ReadGlobalPwrPolicy",
-	"ReadProcessorPwrScheme","ReadPwrScheme","SetActivePwrScheme","SetSuspendState","Sysprep_Generalize_Power","ValidatePowerPolicies",
-	"WriteGlobalPwrPolicy","WriteProcessorPwrScheme","WritePwrScheme",
-};
 static constexpr std::string_view pdh_exports[]{
 	"PdhAddCounterA","PdhAddCounterW","PdhAddEnglishCounterA","PdhAddEnglishCounterW","PdhAddRelogCounter","PdhBindInputDataSourceA",
 	"PdhBindInputDataSourceW","PdhBrowseCountersA","PdhBrowseCountersHA","PdhBrowseCountersHW","PdhBrowseCountersW","PdhCalculateCounterFromRawValue",
@@ -2374,11 +2348,11 @@ static constexpr std::string_view winspool_exports[]{
 };
 static constexpr std::string_view ravenhost_exports[]{
 	"RavenActivationUri","RavenAppDiscard","RavenAppList","RavenAudioClose","RavenAudioOpen","RavenAudioReset","RavenAudioSetEvent","RavenAudioStart","RavenAudioStop","RavenCanvasBatch","RavenCanvasBounds","RavenCanvasChanged","RavenCanvasCreate","RavenCanvasDestroy","RavenCanvasDraw",
-	"RavenCanvasPixels","RavenCanvasSize","RavenComposeMail","RavenCreateSharedVisual","RavenEmbedWindow","RavenEmbeddedSignature","RavenFontClose","RavenFontGlyphs","RavenFontInfo","RavenFontMetrics",
+	"RavenCanvasPixels","RavenCanvasSize","RavenComposeMail","RavenComputeEvent","RavenCreateSharedVisual","RavenEmbedWindow","RavenEmbeddedSignature","RavenFontClose","RavenFontGlyphs","RavenFontInfo","RavenFontMetrics",
 	"RavenFontName","RavenFontOpen","RavenFontOutline","RavenFontRender","RavenFontScan","RavenFontTable",
 	"RavenGamepadRead","RavenGamepadRumble","RavenGrantPath","RavenHostApps","RavenHostOpen","RavenIdentifiers","RavenInputContext","RavenInputMethodOpen","RavenInputPlace","RavenInputRead","RavenInputRestart","RavenLinkMap","RavenLinkWait","RavenLinkWake","RavenMediaClose","RavenMediaDescribe","RavenMediaEnd","RavenMediaFeed","RavenMediaMade","RavenMediaMake","RavenMediaOpen","RavenMediaPut","RavenMediaStart","RavenMediaStream","RavenMediaTake","RavenMediaWanted","RavenMetafileClose","RavenMetafileCreate","RavenNotify","RavenOpenStore","RavenPathCombine","RavenPathWiden","RavenPublishPackage","RavenReadKeyFile","RavenSandboxLog",
 	"RavenSandboxRead","RavenSandboxWrite","RavenShaderRelease","RavenShaderRequest","RavenShaderResult","RavenSnapshotDelete",
-	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTrace","RavenVerifyPackageSignature","RavenWinRTClassLibrary","RavenWmaDecode","RavenWriteKeyFile",
+	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTrace","RavenVerifyPackageSignature","RavenWebSocketWork","RavenWinRTClassLibrary","RavenWmaDecode","RavenWriteKeyFile",
 };
 static constexpr std::string_view secur32_exports[]{
 	"AcceptSecurityContext","AcquireCredentialsHandleA","AcquireCredentialsHandleW","AddCredentialsA","AddCredentialsW","AddSecurityPackageA",
@@ -2460,20 +2434,6 @@ static constexpr std::string_view winhttp_exports[]{
 	"WinHttpTimeFromSystemTime","WinHttpTimeToSystemTime","WinHttpWebSocketClose","WinHttpWebSocketCompleteUpgrade","WinHttpWebSocketQueryCloseStatus","WinHttpWebSocketReceive",
 	"WinHttpWebSocketSend","WinHttpWebSocketShutdown","WinHttpWriteData","WinHttpWriteProxySettings",
 };
-static constexpr std::string_view wtsapi32_exports[]{
-	"QueryActiveSession","QueryUserToken","RegisterUsertokenForNoWinlogon","WTSCloseServer","WTSConnectSessionA","WTSConnectSessionW",
-	"WTSCreateListenerA","WTSCreateListenerW","WTSDisconnectSession","WTSEnableChildSessions","WTSEnumerateListenersA","WTSEnumerateListenersW",
-	"WTSEnumerateProcessesA","WTSEnumerateProcessesExA","WTSEnumerateProcessesExW","WTSEnumerateProcessesW","WTSEnumerateServersA","WTSEnumerateServersW",
-	"WTSEnumerateSessionsA","WTSEnumerateSessionsExA","WTSEnumerateSessionsExW","WTSEnumerateSessionsW","WTSFreeMemory","WTSFreeMemoryExA",
-	"WTSFreeMemoryExW","WTSGetChildSessionId","WTSGetListenerSecurityA","WTSGetListenerSecurityW","WTSIsChildSessionsEnabled","WTSLogoffSession",
-	"WTSOpenServerA","WTSOpenServerExA","WTSOpenServerExW","WTSOpenServerW","WTSQueryListenerConfigA","WTSQueryListenerConfigW",
-	"WTSQuerySessionInformationA","WTSQuerySessionInformationW","WTSQueryUserConfigA","WTSQueryUserConfigW","WTSQueryUserToken","WTSRegisterSessionNotification",
-	"WTSRegisterSessionNotificationEx","WTSSendMessageA","WTSSendMessageW","WTSSetListenerSecurityA","WTSSetListenerSecurityW","WTSSetRenderHint",
-	"WTSSetSessionInformationA","WTSSetSessionInformationW","WTSSetUserConfigA","WTSSetUserConfigW","WTSShutdownSystem","WTSStartRemoteControlSessionA",
-	"WTSStartRemoteControlSessionW","WTSStopRemoteControlSession","WTSTerminateProcess","WTSUnRegisterSessionNotification","WTSUnRegisterSessionNotificationEx","WTSVirtualChannelClose",
-	"WTSVirtualChannelOpen","WTSVirtualChannelOpenEx","WTSVirtualChannelPurgeInput","WTSVirtualChannelPurgeOutput","WTSVirtualChannelQuery","WTSVirtualChannelRead",
-	"WTSVirtualChannelWrite","WTSWaitSystemEvent",
-};
 static constexpr std::string_view atlthunk_exports[]{
 	"AtlThunk_AllocateData","AtlThunk_DataToCode","AtlThunk_FreeData","AtlThunk_InitData",
 };
@@ -2545,11 +2505,6 @@ static constexpr std::string_view uiautomationcore_exports[]{
 	"UiaRaiseAutomationPropertyChangedEvent","UiaRaiseChangesEvent","UiaRaiseNotificationEvent","UiaRaiseStructureChangedEvent","UiaRaiseTextEditTextChangedEvent","UiaRegisterProviderCallback",
 	"UiaRemoveEvent","UiaReturnRawElementProvider","UiaSetFocus","UiaTextRangeRelease","ValuePattern_SetValue","VirtualizedItemPattern_Realize",
 	"WindowPattern_Close","WindowPattern_SetWindowVisualState","WindowPattern_WaitForInputIdle",
-};
-static constexpr std::string_view lz32_exports[]{
-	"CopyLZFile","GetExpandedNameA","GetExpandedNameW","LZClose","LZCloseFile","LZCopy",
-	"LZCreateFileW","LZDone","LZInit","LZOpenFileA","LZOpenFileW","LZRead",
-	"LZSeek","LZStart",
 };
 static constexpr std::string_view loadperf_exports[]{
 	"BackupPerfRegistryToFileW","InstallPerfDllA","InstallPerfDllW","LoadPerfCounterTextStringsA","LoadPerfCounterTextStringsW","LpAcquireInstallationMutex",
@@ -2759,6 +2714,29 @@ static constexpr std::string_view xinputuap_exports[]{
 static constexpr std::string_view win32u_exports[]{
 	"NtCreateCompositionInputSink",
 };
+static constexpr std::string_view opencl_exports[]{
+	"clBuildProgram","clCloneKernel","clCompileProgram","clCreateBuffer","clCreateBufferWithProperties","clCreateCommandQueue",
+	"clCreateCommandQueueWithProperties","clCreateContext","clCreateContextFromType","clCreateFromGLBuffer","clCreateFromGLRenderbuffer","clCreateFromGLTexture",
+	"clCreateFromGLTexture2D","clCreateFromGLTexture3D","clCreateImage","clCreateImage2D","clCreateImage3D","clCreateImageWithProperties",
+	"clCreateKernel","clCreateKernelsInProgram","clCreatePipe","clCreateProgramWithBinary","clCreateProgramWithBuiltInKernels","clCreateProgramWithIL",
+	"clCreateProgramWithSource","clCreateSampler","clCreateSamplerWithProperties","clCreateSubBuffer","clCreateSubDevices","clCreateUserEvent",
+	"clEnqueueAcquireGLObjects","clEnqueueBarrier","clEnqueueBarrierWithWaitList","clEnqueueCopyBuffer","clEnqueueCopyBufferRect","clEnqueueCopyBufferToImage",
+	"clEnqueueCopyImage","clEnqueueCopyImageToBuffer","clEnqueueFillBuffer","clEnqueueFillImage","clEnqueueMapBuffer","clEnqueueMapImage",
+	"clEnqueueMarker","clEnqueueMarkerWithWaitList","clEnqueueMigrateMemObjects","clEnqueueNDRangeKernel","clEnqueueNativeKernel","clEnqueueReadBuffer",
+	"clEnqueueReadBufferRect","clEnqueueReadImage","clEnqueueReleaseGLObjects","clEnqueueSVMFree","clEnqueueSVMMap","clEnqueueSVMMemFill",
+	"clEnqueueSVMMemcpy","clEnqueueSVMMigrateMem","clEnqueueSVMUnmap","clEnqueueTask","clEnqueueUnmapMemObject","clEnqueueWaitForEvents",
+	"clEnqueueWriteBuffer","clEnqueueWriteBufferRect","clEnqueueWriteImage","clFinish","clFlush","clGetCommandQueueInfo",
+	"clGetContextInfo","clGetDeviceAndHostTimer","clGetDeviceIDs","clGetDeviceInfo","clGetEventInfo","clGetEventProfilingInfo",
+	"clGetExtensionFunctionAddress","clGetExtensionFunctionAddressForPlatform","clGetGLObjectInfo","clGetGLTextureInfo","clGetHostTimer","clGetImageInfo",
+	"clGetKernelArgInfo","clGetKernelInfo","clGetKernelSubGroupInfo","clGetKernelWorkGroupInfo","clGetMemObjectInfo","clGetPipeInfo",
+	"clGetPlatformIDs","clGetPlatformInfo","clGetProgramBuildInfo","clGetProgramInfo","clGetSamplerInfo","clGetSupportedImageFormats",
+	"clLinkProgram","clReleaseCommandQueue","clReleaseContext","clReleaseDevice","clReleaseEvent","clReleaseKernel",
+	"clReleaseMemObject","clReleaseProgram","clReleaseSampler","clRetainCommandQueue","clRetainContext","clRetainDevice",
+	"clRetainEvent","clRetainKernel","clRetainMemObject","clRetainProgram","clRetainSampler","clSVMAlloc",
+	"clSVMFree","clSetCommandQueueProperty","clSetContextDestructorCallback","clSetDefaultDeviceCommandQueue","clSetEventCallback","clSetKernelArg",
+	"clSetKernelArgSVMPointer","clSetKernelExecInfo","clSetMemObjectDestructorCallback","clSetProgramReleaseCallback","clSetProgramSpecializationConstant","clSetUserEventStatus",
+	"clUnloadCompiler","clUnloadPlatformCompiler","clWaitForEvents",
+};
 static constexpr std::pair<std::string_view, std::span<const std::string_view>> libraries[]{
 	{"advapi32.dll", advapi32_exports},
 	{"bcrypt.dll", bcrypt_exports},
@@ -2796,7 +2774,6 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"netapi32.dll", netapi32_exports},
 	{"opengl32.dll", opengl32_exports},
 	{"glu32.dll", glu32_exports},
-	{"powrprof.dll", powrprof_exports},
 	{"pdh.dll", pdh_exports},
 	{"runtimeobject.dll", runtimeobject_exports},
 	{"winspool.drv", winspool_exports},
@@ -2806,7 +2783,6 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"userenv.dll", userenv_exports},
 	{"wevtapi.dll", wevtapi_exports},
 	{"winhttp.dll", winhttp_exports},
-	{"wtsapi32.dll", wtsapi32_exports},
 	{"atlthunk.dll", atlthunk_exports},
 	{"usp10.dll", usp10_exports},
 	{"sfc.dll", sfc_exports},
@@ -2814,7 +2790,6 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"combase.dll", combase_exports},
 	{"wer.dll", wer_exports},
 	{"uiautomationcore.dll", uiautomationcore_exports},
-	{"lz32.dll", lz32_exports},
 	{"loadperf.dll", loadperf_exports},
 	{"mpr.dll", mpr_exports},
 	{"shfolder.dll", shfolder_exports},
@@ -2839,4 +2814,5 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"xinput9_1_0.dll", xinput9_1_0_exports},
 	{"xinputuap.dll", xinputuap_exports},
 	{"win32u.dll", win32u_exports},
+	{"opencl.dll", opencl_exports},
 };
