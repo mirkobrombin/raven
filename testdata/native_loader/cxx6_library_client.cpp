@@ -216,3 +216,75 @@ static void reads(const char *name, const char *text, int flags, const char *for
 	from.clear();
 	note("%s %x [%s] %s state %d next %d", name, flags, text, shown, state, from.get());
 }
+
+static void reading()
+{
+	enum { DEC = ios_base::dec | ios_base::skipws, HEX = ios_base::hex | ios_base::skipws, OCT = ios_base::oct | ios_base::skipws, ANY = ios_base::skipws };
+	static const char *const wholes[] = { "12", "  -34x", "+5,", "0x1F", "017", "09", "zz", "", "2147483647", "2147483648", "-2147483649", "0x", "00012",
+		"1,234", "4294967295", "4294967296", "-" };
+	static const int bases[] = { int(DEC), int(HEX), int(OCT), int(ANY) };
+	for (const char *const text : wholes)
+		for (const int flags : bases) {
+			reads<int>("int", text, flags, "%d");
+			reads<unsigned int>("unsigned", text, flags, "%u");
+		}
+	static const char *const texts3[] = { "32767", "32768", "-32768", "-32769", "65535", "65536", "-1" };
+	for (const char *const text : texts3) {
+		reads<short>("short", text, DEC, "%d");
+		reads<unsigned short>("word", text, DEC, "%u");
+	}
+	static const char *const texts4[] = { "1.5", "-2.25e3", "1e", "1e+", ".5", "5.", ".", "1e400", "1e-400", "0.0001", "+7", "1.5abc", "e5", "00.10", "1e5x",
+			 "123456789012345678901234567890" };
+	for (const char *const text : texts4) {
+		reads<double>("double", text, DEC, "%.17g");
+		reads<float>("float", text, DEC, "%.9g");
+	}
+	static const char *const texts5[] = { "0", "1", "2", "true", "false", "tru", "x" };
+	for (const char *const text : texts5) {
+		reads<bool>("bool", text, DEC, "%d");
+		reads<bool>("name", text, DEC | ios_base::boolalpha, "%d");
+	}
+	istringstream words(string("alpha beta  gamma\ndelta\n\nlast"));
+	string word, line;
+	char letters[4], letter = '?';
+	words >> word >> letter;
+	note("words %s %c %d", word.c_str(), letter, words.rdstate());
+	words.width(4);
+	words >> letters;
+	note("short word %s %d %d", letters, int(words.width()), words.rdstate());
+	getline(words, line);
+	note("rest [%s] %d", line.c_str(), words.rdstate());
+	getline(words, line);
+	note("line [%s] %d", line.c_str(), words.rdstate());
+	getline(words, line);
+	note("no line [%s] %d", line.c_str(), words.rdstate());
+	getline(words, line, 's');
+	note("until [%s] %d", line.c_str(), words.rdstate());
+	getline(words, line);
+	note("last [%s] %d", line.c_str(), words.rdstate());
+	getline(words, line);
+	note("over [%s] %d", line.c_str(), words.rdstate());
+	istringstream raw(string("0123456789\nabc\n"));
+	char part[8];
+	raw.read(part, 3);
+	note("read %.3s %d", part, int(raw.gcount()));
+	note("peek %c %d %d", raw.peek(), int(raw.tellg()), int(raw.gcount()));
+	raw.get(part, 4);
+	note("get %s %d %d", part, int(raw.gcount()), raw.rdstate());
+	raw.unget();
+	raw.putback('4');
+	note("back %d %d", int(raw.tellg()), raw.rdstate());
+	raw.getline(part, 4);
+	note("getline %s %d %d", part, int(raw.gcount()), raw.rdstate());
+	raw.clear();
+	raw.ignore(100, '\n');
+	note("ignored %d %d", int(raw.gcount()), int(raw.tellg()));
+	raw.getline(part, 8);
+	note("getline %s %d %d", part, int(raw.gcount()), raw.rdstate());
+	note("some %d %d", int(raw.readsome(part, 5)), raw.rdstate());
+	raw.clear();
+	raw.seekg(-4, ios_base::end);
+	note("seek %d %c", int(raw.tellg()), raw.get());
+	raw.seekg(100, ios_base::beg);
+	note("bad seek %d %d", raw.rdstate(), int(raw.tellg()));
+}
