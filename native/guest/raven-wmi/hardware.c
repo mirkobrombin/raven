@@ -92,3 +92,85 @@ static void put_names(class_object *object, const WCHAR *name)
 	put_text(object, L"Caption", name);
 	put_text(object, L"Description", name);
 }
+
+static ULONGLONG installed_memory(void)
+{
+	MEMORYSTATUSEX status = {sizeof status};
+	ULONGLONG kilobytes;
+	if (GetPhysicallyInstalledSystemMemory(&kilobytes))
+		return kilobytes * 1024;
+	return GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
+}
+
+static void put_module(class_object *object, ULONG number, ULONGLONG size)
+{
+	WCHAR tag[48];
+	wsprintfW(tag, L"Physical Memory %u", number);
+	put_names(object, L"Physical Memory");
+	put_text(object, L"Tag", tag);
+	put_number(object, L"Capacity", size);
+}
+
+static void fill_memory(const class_schema *schema, instance_list *list)
+{
+	firmware_tables tables;
+	const BYTE *strings, *at = NULL;
+	ULONG number = 0;
+	class_object *object;
+	read_firmware(&tables);
+	while ((at = firmware_next(&tables, at, 17, &strings))) {
+		/* The size is in megabytes, or in kilobytes with its highest bit set; the largest number points to the longer field. */
+		const DWORD small = field(at, 0x0c, 2);
+		const ULONGLONG size = small == 0x7fff ? (ULONGLONG)(field(at, 0x1c, 4) & 0x7fffffff) << 20 : small & 0x8000 ? (small & 0x7fff) << 10 : (ULONGLONG)small << 20;
+		if (!small || small == 0xffff || !(object = make_object(schema, TRUE)))
+			continue;
+		put_module(object, number++, size);
+		put_string(object, L"DeviceLocator", &tables, at, strings, 0x10);
+		put_string(object, L"BankLabel", &tables, at, strings, 0x11);
+		put_string(object, L"Manufacturer", &tables, at, strings, 0x17);
+		put_string(object, L"SerialNumber", &tables, at, strings, 0x18);
+		put_string(object, L"PartNumber", &tables, at, strings, 0x1a);
+		put_number(object, L"TotalWidth", field(at, 0x08, 2));
+		put_number(object, L"DataWidth", field(at, 0x0a, 2));
+		put_number(object, L"FormFactor", field(at, 0x0e, 1) == 9 ? 8 : field(at, 0x0e, 1) == 13 ? 12 : 0);
+		put_number(object, L"SMBIOSMemoryType", field(at, 0x12, 1));
+		put_number(object, L"MemoryType", field(at, 0x12, 1) == 0x18 ? 24 : 0);
+		put_number(object, L"TypeDetail", field(at, 0x13, 2));
+		put_number(object, L"Speed", field(at, 0x15, 2));
+		put_number(object, L"ConfiguredClockSpeed", field(at, 0x20, 2));
+		add_instance(list, object);
+	}
+	wmi_free(tables.raw);
+	if (!number && (object = make_object(schema, TRUE))) {
+		put_module(object, 0, installed_memory());
+		put_text(object, L"DeviceLocator", L"DIMM 0");
+		put_text(object, L"BankLabel", L"BANK 0");
+		put_number(object, L"FormFactor", 8);
+		put_number(object, L"DataWidth", 64);
+		put_number(object, L"TotalWidth", 64);
+		add_instance(list, object);
+	}
+}
+
+static void fill_memory_array(const class_schema *schema, instance_list *list)
+{
+	firmware_tables tables;
+	const BYTE *strings, *found;
+	class_object *object = make_object(schema, TRUE);
+	if (!object)
+		return;
+	read_firmware(&tables);
+	found = firmware_structure(&tables, 16, &strings);
+	const ULONGLONG kilobytes = found && field(found, 0x07, 4) != 0x80000000 ? field(found, 0x07, 4) : installed_memory() / 1024;
+	put_text(object, L"Tag", L"Physical Memory Array 0");
+	put_text(object, L"Name", L"Physical Memory Array");
+	put_text(object, L"Caption", L"Physical Memory Array");
+	put_number(object, L"Use", 3);
+	put_number(object, L"Location", 3);
+	put_number(object, L"MemoryErrorCorrection", found ? field(found, 0x06, 1) : 3);
+	put_number(object, L"MemoryDevices", found ? field(found, 0x0d, 2) : 1);
+	put_number(object, L"MaxCapacity", kilobytes > 0xffffffff ? 0 : kilobytes);
+	put_number(object, L"MaxCapacityEx", kilobytes);
+	wmi_free(tables.raw);
+	add_instance(list, object);
+}
