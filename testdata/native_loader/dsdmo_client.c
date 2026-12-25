@@ -256,3 +256,93 @@ static void check(BOOL good, const char *what, HRESULT status)
 	if (!good)
 		say(text, wsprintfA(text, "FAIL %s %08lx\n", what, status));
 }
+
+/* The room of I3DL2 starts as the specification says, takes its presets and sounds on after the sound has ended. */
+static void check_room(void)
+{
+	static float sounds[8000];
+	WAVEFORMATEX format;
+	const DMO_MEDIA_TYPE type = type_of(&format, WAVE_FORMAT_IEEE_FLOAT, 1, 48000, 32);
+	IDirectSoundFXI3DL2Reverb *room = NULL;
+	IMediaObject *object = NULL;
+	IMediaObjectInPlace *in_place = NULL;
+	DSFXI3DL2Reverb about = {0};
+	HRESULT status = CoCreateInstance(&GUID_DSFX_STANDARD_I3DL2REVERB, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectSoundFXI3DL2Reverb, (void **)&room);
+	check(status == S_OK, "room", status);
+	if (status != S_OK)
+		return;
+	status = IDirectSoundFXI3DL2Reverb_GetAllParameters(room, &about);
+	check(status == S_OK && about.lRoom == -1000 && about.lReflections == -2602 && about.flHFReference == 5000, "room's parameters", status);
+	about.lRoom = 1;
+	status = IDirectSoundFXI3DL2Reverb_SetAllParameters(room, &about);
+	check(status == E_INVALIDARG, "too loud a room", status);
+	status = IDirectSoundFXI3DL2Reverb_SetPreset(room, DSFX_I3DL2_ENVIRONMENT_PRESET_CAVE);
+	check(status == S_OK, "preset", status);
+	status = IDirectSoundFXI3DL2Reverb_GetAllParameters(room, &about);
+	check(status == S_OK && about.lReflections == -602 && about.lRoomHF == 0, "cave", status);
+	IDirectSoundFXI3DL2Reverb_QueryInterface(room, &IID_IMediaObject, (void **)&object);
+	IDirectSoundFXI3DL2Reverb_QueryInterface(room, &IID_IMediaObjectInPlace, (void **)&in_place);
+	IMediaObject_SetInputType(object, 0, &type, 0);
+	IMediaObject_SetOutputType(object, 0, &type, 0);
+	sounds[0] = 16384;
+	status = IMediaObjectInPlace_Process(in_place, sizeof sounds, (BYTE *)sounds, 0, 0);
+	int heard = 0;
+	for (int each = 1; each < ARRAYSIZE(sounds); ++each)
+		heard += sounds[each] > 1 || sounds[each] < -1;
+	check(status == S_OK && sounds[0] == 16384 && sounds[500] == 0 && heard > 5, "the room's sound", heard);
+	IMediaObjectInPlace_Release(in_place);
+	IMediaObject_Release(object);
+	IDirectSoundFXI3DL2Reverb_Release(room);
+}
+
+static void check_buffer(void)
+{
+	IDirectSound8 *sound;
+	IDirectSoundBuffer *plain;
+	IDirectSoundBuffer8 *buffer;
+	IDirectSoundFXEcho *echo = NULL;
+	WAVEFORMATEX format;
+	DWORD results[2] = {99, 99}, playing;
+	type_of(&format, WAVE_FORMAT_PCM, 2, RATE, 16);
+	const DSBUFFERDESC about = {sizeof about, DSBCAPS_CTRLFX | DSBCAPS_GLOBALFOCUS, RATE, 0, &format, {0}};
+	HRESULT status = DirectSoundCreate8(NULL, &sound, NULL);
+	check(status == DS_OK, "sound", status);
+	if (FAILED(status))
+		return;
+	IDirectSound8_SetCooperativeLevel(sound, GetDesktopWindow(), DSSCL_PRIORITY);
+	status = IDirectSound8_CreateSoundBuffer(sound, &about, &plain, NULL);
+	check(status == DS_OK, "buffer", status);
+	if (FAILED(status))
+		return;
+	IDirectSoundBuffer_QueryInterface(plain, &IID_IDirectSoundBuffer8, (void **)&buffer);
+	DSEFFECTDESC asked[2] = {{sizeof asked[0], 0, GUID_DSFX_STANDARD_ECHO, 0, 0}, {sizeof asked[0], 0, GUID_DSFX_STANDARD_GARGLE, 0, 0}};
+	status = IDirectSoundBuffer8_SetFX(buffer, 2, asked, results);
+	check(status == DS_OK && results[0] == DSFXR_LOCSOFTWARE && results[1] == DSFXR_LOCSOFTWARE, "effects", status);
+	status = IDirectSoundBuffer8_GetObjectInPath(buffer, &GUID_DSFX_STANDARD_ECHO, 0, &IID_IDirectSoundFXEcho, (void **)&echo);
+	check(status == DS_OK && echo, "echo in the path", status);
+	if (echo) {
+		const DSFXEcho settings = {50, 20, 100, 100, 0};
+		status = IDirectSoundFXEcho_SetAllParameters(echo, &settings);
+		check(status == DS_OK, "echo's parameters", status);
+		IDirectSoundFXEcho_Release(echo);
+	}
+	status = IDirectSoundBuffer8_GetObjectInPath(buffer, &GUID_All_Objects, 2, &IID_IMediaObject, (void **)&echo);
+	check(status == DSERR_OBJECTNOTFOUND, "a third effect", status);
+	status = IDirectSoundBuffer8_Play(buffer, 0, 0, DSBPLAY_LOOPING);
+	check(status == DS_OK, "playing", status);
+	status = IDirectSoundBuffer8_SetFX(buffer, 0, NULL, NULL);
+	check(status == DSERR_INVALIDCALL, "effects while playing", status);
+	Sleep(200);
+	IDirectSoundBuffer8_GetStatus(buffer, &playing);
+	check(playing == (DSBSTATUS_PLAYING | DSBSTATUS_LOOPING), "still playing", playing);
+	IDirectSoundBuffer8_Stop(buffer);
+	status = IDirectSoundBuffer8_SetFX(buffer, 0, NULL, NULL);
+	check(status == DS_OK, "no effects", status);
+	asked[1].guidDSFXClass = IID_IUnknown;
+	status = IDirectSoundBuffer8_SetFX(buffer, 2, asked, results);
+	check(FAILED(status) && results[1] != DSFXR_LOCSOFTWARE, "an effect that is not there", status);
+	IDirectSoundBuffer8_Release(buffer);
+	IDirectSoundBuffer_Release(plain);
+	IDirectSound8_Release(sound);
+}
+#endif
