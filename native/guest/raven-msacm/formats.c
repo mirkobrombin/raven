@@ -183,3 +183,89 @@ EXPORT MMRESULT WINAPI acmFormatDetailsW(HACMDRIVER handle, LPACMFORMATDETAILSW 
 		name_format(out);
 	return result;
 }
+
+static void wide_format(ACMFORMATDETAILSW *out, const ACMFORMATDETAILSA *in)
+{
+	memset(out, 0, sizeof *out);
+	out->cbStruct = sizeof *out, out->dwFormatIndex = in->dwFormatIndex, out->dwFormatTag = in->dwFormatTag, out->fdwSupport = in->fdwSupport, out->pwfx = in->pwfx, out->cbwfx = in->cbwfx;
+}
+
+static void narrow_format(ACMFORMATDETAILSA *out, const ACMFORMATDETAILSW *in)
+{
+	out->cbStruct = sizeof *out, out->dwFormatIndex = in->dwFormatIndex, out->dwFormatTag = in->dwFormatTag, out->fdwSupport = in->fdwSupport, out->pwfx = in->pwfx, out->cbwfx = in->cbwfx;
+	narrow(out->szFormat, ARRAYSIZE(out->szFormat), in->szFormat);
+}
+
+EXPORT MMRESULT WINAPI acmFormatDetailsA(HACMDRIVER handle, LPACMFORMATDETAILSA out, DWORD flags)
+{
+	ACMFORMATDETAILSW wide;
+	if (!out || out->cbStruct < sizeof *out)
+		return MMSYSERR_INVALPARAM;
+	wide_format(&wide, out);
+	const MMRESULT result = acmFormatDetailsW(handle, &wide, flags);
+	if (!result)
+		narrow_format(out, &wide);
+	return result;
+}
+
+/* ---- the ones that go together ---- */
+
+EXPORT MMRESULT WINAPI acmFormatSuggest(HACMDRIVER handle, LPWAVEFORMATEX from, LPWAVEFORMATEX to, DWORD room, DWORD flags)
+{
+	const DWORD how = flags & ACM_FORMATSUGGESTF_TYPEMASK;
+	MMRESULT result = ACMERR_NOTPOSSIBLE;
+	if (!from || !to || room < sizeof(PCMWAVEFORMAT))
+		return MMSYSERR_INVALPARAM;
+	if (flags & ~(ACM_FORMATSUGGESTF_WFORMATTAG | ACM_FORMATSUGGESTF_NCHANNELS | ACM_FORMATSUGGESTF_NSAMPLESPERSEC | ACM_FORMATSUGGESTF_WBITSPERSAMPLE))
+		return MMSYSERR_INVALFLAG;
+	const DWORD tag = how & ACM_FORMATSUGGESTF_WFORMATTAG && to->wFormatTag != WAVE_FORMAT_PCM ? to->wFormatTag : from->wFormatTag;
+	const acm_suggestion about = {sizeof about, flags, from, format_size(from), to, room};
+	walk at = {.only = handle ? id_of_either(handle) : NULL, .converters = tag == WAVE_FORMAT_PCM};
+	if (handle && !at.only)
+		return MMSYSERR_INVALHANDLE;
+	for (driver_id *id; result && (id = step(&at));)
+		if (knows_tag(id, tag))
+			result = (MMRESULT)ask_driver(id, ACMDM_FORMAT_SUGGEST, &about, 0);
+	return result == MMSYSERR_NOTSUPPORTED ? ACMERR_NOTPOSSIBLE : result;
+}
+
+/* What a program looks for in a list of formats. */
+typedef struct {
+	const WAVEFORMATEX *like;
+	ACMFORMATDETAILSW *out;
+	ACMFORMATENUMCBW callback;
+	DWORD_PTR instance;
+	DWORD flags;
+} search;
+
+static BOOL wanted(driver_id *id, const search *about)
+{
+	const WAVEFORMATEX *const like = about->like, *const format = about->out->pwfx;
+	if ((about->flags & ACM_FORMATENUMF_NCHANNELS && format->nChannels != like->nChannels) || (about->flags & ACM_FORMATENUMF_NSAMPLESPERSEC && format->nSamplesPerSec != like->nSamplesPerSec) ||
+		(about->flags & ACM_FORMATENUMF_WBITSPERSAMPLE && format->wBitsPerSample != like->wBitsPerSample))
+		return FALSE;
+	if (!(about->flags & ACM_FORMATENUMF_CONVERT))
+		return TRUE;
+	open_driver *driver;
+	if (open_instance(id, &driver))
+		return FALSE;
+	const BOOL converts = !acmStreamOpen(NULL, (HACMDRIVER)driver, (WAVEFORMATEX *)like, (WAVEFORMATEX *)format, NULL, 0, 0, ACM_STREAMOPENF_QUERY | ACM_STREAMOPENF_NONREALTIME);
+	close_instance(driver);
+	return converts;
+}
+
+static void begin_format(const search *about, DWORD index, DWORD tag)
+{
+	ACMFORMATDETAILSW *const out = about->out;
+	WAVEFORMATEX *const room = out->pwfx;
+	const DWORD size = out->cbwfx;
+	memset(room, 0, size);
+	memset(out, 0, sizeof *out);
+	out->cbStruct = sizeof *out, out->dwFormatIndex = index, out->dwFormatTag = tag, out->pwfx = room, out->cbwfx = size;
+}
+
+static BOOL show(driver_id *id, const search *about)
+{
+	name_format(about->out);
+	return about->callback((HACMDRIVERID)id, about->out, about->instance, id->support);
+}
