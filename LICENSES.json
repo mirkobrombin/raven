@@ -1367,6 +1367,7 @@
         "native/guest/raven-ddraw/draw_on.c",
         "native/guest/raven-ddraw/faces.c",
         "native/guest/raven-ddraw/main.c",
+        "native/guest/raven-ddraw/mirror.c",
         "native/guest/raven-dual/dual.c",
         "native/guest/raven-dual/dual.h",
         "native/guest/raven-dual/events.c",
