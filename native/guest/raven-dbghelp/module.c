@@ -354,3 +354,85 @@ API(BOOL) SymGetSearchPathW(HANDLE process, PWSTR path, DWORD size)
 	unlock_symbols();
 	return of && (fits && path ? TRUE : set_error(ERROR_INSUFFICIENT_BUFFER));
 }
+
+API(BOOL) SymGetSearchPath(HANDLE process, PSTR path, DWORD size)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	const BOOL done = of && path && WideCharToMultiByte(CP_ACP, 0, of->path, -1, path, (int)size, NULL, NULL);
+	unlock_symbols();
+	return of && (done ? TRUE : set_error(ERROR_INSUFFICIENT_BUFFER));
+}
+
+API(DWORD64) SymLoadModuleExW(HANDLE process, HANDLE file, PCWSTR path, PCWSTR name, DWORD64 base, DWORD size, PMODLOAD_DATA data, DWORD flags)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	const DWORD64 made = of ? take_module(of, file, path, name, base, size, flags) : 0;
+	/* The program may ask for its symbols with the name it gives the module, too. */
+	if (made && name)
+		copy_wide(module_at(of, made)->given_name, 64, name);
+	unlock_symbols();
+	return made;
+}
+
+API(DWORD64) SymLoadModuleEx(HANDLE process, HANDLE file, PCSTR path, PCSTR name, DWORD64 base, DWORD size, PMODLOAD_DATA data, DWORD flags)
+{
+	WCHAR *wide_path = path ? wide_copy(path) : NULL, *wide_name = name ? wide_copy(name) : NULL;
+	const DWORD64 made = SymLoadModuleExW(process, file, wide_path, wide_name, base, size, data, flags);
+	const DWORD error = GetLastError();
+	release(wide_path);
+	release(wide_name);
+	SetLastError(error);
+	return made;
+}
+
+API(DWORD64) SymLoadModule64(HANDLE process, HANDLE file, PCSTR path, PCSTR name, DWORD64 base, DWORD size)
+{
+	return SymLoadModuleEx(process, file, path, name, base, size, NULL, 0);
+}
+
+API(DWORD) SymLoadModule(HANDLE process, HANDLE file, PCSTR path, PCSTR name, DWORD base, DWORD size)
+{
+	return (DWORD)SymLoadModuleEx(process, file, path, name, base, size, NULL, 0);
+}
+
+API(BOOL) SymUnloadModule64(HANDLE process, DWORD64 base)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	module **link = of ? &of->modules : NULL, *found = NULL;
+	for (; link && *link && !found; link = &(*link)->next)
+		if ((*link)->base == base) {
+			found = *link;
+			*link = found->next;
+			drop_module(found);
+			break;
+		}
+	unlock_symbols();
+	return found ? TRUE : of ? set_error(ERROR_INVALID_PARAMETER) : FALSE;
+}
+
+API(BOOL) SymUnloadModule(HANDLE process, DWORD base) { return SymUnloadModule64(process, base); }
+
+API(BOOL) SymRefreshModuleList(HANDLE process)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	/* The number of the new ones. */
+	const DWORD count = of ? take_modules(of) : 0;
+	unlock_symbols();
+	return count;
+}
+
+API(DWORD64) SymGetModuleBase64(HANDLE process, DWORD64 address)
+{
+	lock_symbols();
+	session *of = session_of(process);
+	const module *one = of ? module_at(of, address) : NULL;
+	const DWORD64 base = one ? one->base : 0;
+	unlock_symbols();
+	return base;
+}
+
+API(DWORD) SymGetModuleBase(HANDLE process, DWORD address) { return (DWORD)SymGetModuleBase64(process, address); }
