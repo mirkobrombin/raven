@@ -84,6 +84,101 @@ std::optional<Node> find_node(std::span<const uint8_t> block, std::u16string_vie
 
 }
 
+namespace {
+
+// One read: a stream iterator takes seconds over a library of hundreds of megabytes.
+std::vector<uint8_t> whole_file(const std::filesystem::path &path)
+{
+	std::ifstream stream(path, std::ios::binary | std::ios::ate);
+	const auto size = stream.tellg();
+	std::vector<uint8_t> bytes(size > 0 ? static_cast<size_t>(size) : 0);
+	stream.seekg(0);
+	if (size > 0 && !stream.read(reinterpret_cast<char *>(bytes.data()), size))
+		bytes.resize(static_cast<size_t>(stream.gcount()));
+	return bytes;
+}
+
+std::optional<std::vector<uint8_t>> version_resource(const std::vector<uint8_t> &bytes, uint32_t &error)
+{
+	try {
+		const PEImage image(bytes);
+		for (const auto &resource : image.resources()) {
+			const auto *type = std::get_if<uint32_t>(&resource.type);
+			if (type && *type == rt_version) {
+				const auto data = image.file_span(resource.data_address, resource.size);
+				return std::vector<uint8_t>(data.begin(), data.end());
+			}
+		}
+		error = 1813;
+	} catch (const std::runtime_error &) {
+		error = 193;
+	}
+	return std::nullopt;
+}
+
+// A file as COMPRESS.EXE makes it: runs of eight items, plain bytes or copies of earlier ones out of a window of 4096. Any other file is
+// what it is.
+std::vector<uint8_t> expanded(std::vector<uint8_t> bytes)
+{
+	static constexpr uint8_t magic[] = {'S', 'Z', 'D', 'D', 0x88, 0xf0, 0x27, 0x33, 'A'};
+	if (bytes.size() < 14 || !std::equal(std::begin(magic), std::end(magic), bytes.begin()))
+		return bytes;
+	const size_t size = bytes[10] | bytes[11] << 8 | bytes[12] << 16 | size_t(bytes[13]) << 24;
+	std::vector<uint8_t> window(4096, ' '), result;
+	size_t place = 4096 - 16, at = 14;
+	const auto put = [&](uint8_t byte) {
+		result.push_back(byte);
+		window[place] = byte;
+		place = (place + 1) % window.size();
+	};
+	while (at < bytes.size() && result.size() < size) {
+		const uint8_t plain = bytes[at++];
+		for (int bit = 0; bit < 8 && at < bytes.size() && result.size() < size; ++bit) {
+			if (plain >> bit & 1) {
+				put(bytes[at++]);
+				continue;
+			}
+			if (at + 1 >= bytes.size())
+				return result;
+			const size_t from = bytes[at] | size_t(bytes[at + 1] & 0xf0) << 4;
+			const int length = (bytes[at + 1] & 15) + 3;
+			at += 2;
+			for (int i = 0; i < length && result.size() < size; ++i)
+				put(window[(from + size_t(i)) % window.size()]);
+		}
+	}
+	return result;
+}
+
+// What VerInstallFile compares of two files.
+struct FileVersion {
+	uint64_t version = 0;
+	uint32_t type = 0, subtype = 0;
+	uint16_t language = 0, page = 0;
+};
+
+std::optional<FileVersion> version_of(const std::vector<uint8_t> &bytes)
+{
+	uint32_t error = 0;
+	const auto block = version_resource(bytes, error);
+	const auto root = block ? find_node(*block, u"") : std::nullopt;
+	if (!root || root->value_size < 52)
+		return std::nullopt;
+	const auto field = [&](size_t at) {
+		uint32_t value;
+		std::memcpy(&value, block->data() + root->value_offset + at, 4);
+		return value;
+	};
+	FileVersion result{.version = uint64_t(field(8)) << 32 | field(12), .type = field(36), .subtype = field(40)};
+	if (const auto translation = find_node(*block, u"VarFileInfo\\Translation"); translation && translation->value_size >= 4) {
+		std::memcpy(&result.language, block->data() + translation->value_offset, 2);
+		std::memcpy(&result.page, block->data() + translation->value_offset + 2, 2);
+	}
+	return result;
+}
+
+}
+
 void register_version_api(ApiRegistry &registry, KernelContext &context)
 {
 	auto &paths = context.paths;
