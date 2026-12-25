@@ -89,3 +89,61 @@ int name_index(std::u16string_view names, std::u16string_view word)
 
 // SYSTEMTIME: the year, month, day of the week, day, hour, minute, second and thousandths.
 using Time = std::array<uint16_t, 8>;
+
+bool is_real(const Time &time)
+{
+	constexpr int lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	const int year = time[0], month = time[1], day = time[3];
+	if (year < 1601 || month < 1 || month > 12 || day < 1 || time[4] > 23 || time[5] > 59 || time[6] > 59)
+		return false;
+	const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+	return day <= lengths[month - 1] + (month == 2 && leap);
+}
+
+// The three forms servers send ("Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT" and "Sun Nov  6 08:49:37 1994"): the day of
+// the week comes first, the clock has colons, and of the other numbers the first is the day and the next the year.
+std::optional<Time> read_date(std::u16string_view text)
+{
+	const auto digit = [](char16_t unit) { return unit >= u'0' && unit <= u'9'; };
+	const auto letter = [](char16_t unit) { return (unit | 32) >= u'a' && (unit | 32) <= u'z'; };
+	Time time{};
+	int week_day = -1, month = -1, day = -1, year = -1;
+	size_t at = 0, clock = 0;
+	const auto value = [&] {
+		uint32_t read = 0;
+		for (; at < text.size() && digit(text[at]); ++at)
+			read = std::min(read * 10 + (text[at] - u'0'), 65535u);
+		return read;
+	};
+	while (at < text.size()) {
+		if (letter(text[at])) {
+			size_t end = at;
+			while (end < text.size() && letter(text[end]))
+				++end;
+			const auto word = text.substr(at, end - at);
+			if (week_day < 0 && (week_day = name_index(days, word)) < 0)
+				return std::nullopt;
+			else if (month < 0)
+				month = name_index(months, word);
+			at = end;
+		} else if (digit(text[at])) {
+			if (week_day < 0)
+				return std::nullopt;
+			const uint32_t read = value();
+			if (at < text.size() && text[at] == u':') {
+				for (time[4] = uint16_t(read); at < text.size() && text[at] == u':' && clock < 2; ++clock)
+					++at, time[5 + clock] = uint16_t(value());
+			} else if (day < 0) {
+				day = int(read);
+			} else if (year < 0) {
+				year = int(read < 70 ? 2000 + read : read < 100 ? 1900 + read : read);
+			}
+		} else {
+			++at;
+		}
+	}
+	if (month < 0 || day < 0 || year < 0)
+		return std::nullopt;
+	time[0] = uint16_t(year), time[1] = uint16_t(month + 1), time[2] = uint16_t(week_day), time[3] = uint16_t(day);
+	return is_real(time) ? std::optional(time) : std::nullopt;
+}
