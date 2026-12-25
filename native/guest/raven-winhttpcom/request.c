@@ -323,3 +323,101 @@ static HRESULT WINAPI request_Status(http *self, LONG *out)
 		return status;
 	return WinHttpQueryHeaders(self->request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, out, &size, NULL) ? S_OK : refused(GetLastError());
 }
+
+/* The code page of the text by the charset the answer names, by the mark it starts with, or UTF-8. */
+static UINT page_of(const http *self, DWORD *skip)
+{
+	static const struct {
+		const WCHAR *name;
+		UINT page;
+	} names[] = {{L"utf-8", CP_UTF8}, {L"iso-8859-1", 1252}, {L"us-ascii", 1252}, {L"iso-8859-15", 28605}, {L"utf-16", 1200}, {L"shift_jis", 932},
+		{L"gb2312", 936}, {L"gbk", 936}, {L"big5", 950}, {L"euc-kr", 949}, {L"koi8-r", 20866}, {L"iso-8859-2", 28592}, {L"iso-8859-5", 28595}, {L"iso-8859-9", 1254}};
+	WCHAR *const kind = answer_header(self, WINHTTP_QUERY_CONTENT_TYPE, NULL), *named = kind ? StrStrIW(kind, L"charset=") : NULL, *end;
+	const BYTE *const bytes = self->answer;
+	UINT page = CP_UTF8, at;
+	*skip = 0;
+	if (named) {
+		named += 8;
+		if (*named == L'"')
+			++named;
+		for (end = named; *end && *end != L';' && *end != L'"' && *end != L' '; ++end)
+			;
+		*end = 0;
+		if (!StrCmpNIW(named, L"windows-", 8))
+			page = (UINT)StrToIntW(named + 8);
+		for (at = 0; at < ARRAYSIZE(names); ++at)
+			if (!lstrcmpiW(named, names[at].name))
+				page = names[at].page;
+	}
+	release_memory(kind);
+	if (self->answer_size >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
+		*skip = 3;
+		return CP_UTF8;
+	}
+	if (self->answer_size >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe) {
+		*skip = 2;
+		return 1200;
+	}
+	return page;
+}
+
+static HRESULT WINAPI request_ResponseText(http *self, BSTR *out)
+{
+	const HRESULT status = out ? answered(self) : E_INVALIDARG;
+	DWORD skip;
+	const char *text;
+	int size, length;
+	UINT page;
+	if (out)
+		*out = NULL;
+	if (FAILED(status))
+		return status;
+	page = page_of(self, &skip);
+	text = (const char *)self->answer + skip;
+	size = (int)(self->answer_size - skip);
+	if (page == 1200)
+		return (*out = SysAllocStringLen((const WCHAR *)text, (UINT)size / sizeof(WCHAR))) ? S_OK : E_OUTOFMEMORY;
+	length = size > 0 ? MultiByteToWideChar(page, 0, text, size, NULL, 0) : 0;
+	if (size > 0 && !length) {
+		page = CP_UTF8;
+		length = MultiByteToWideChar(page, 0, text, size, NULL, 0);
+	}
+	if (!(*out = SysAllocStringLen(NULL, (UINT)length)))
+		return E_OUTOFMEMORY;
+	if (length)
+		MultiByteToWideChar(page, 0, text, size, *out, length);
+	return S_OK;
+}
+
+static HRESULT WINAPI request_ResponseBody(http *self, VARIANT *out)
+{
+	const HRESULT status = out ? answered(self) : E_INVALIDARG;
+	SAFEARRAY *bytes;
+	void *data;
+	if (FAILED(status))
+		return status;
+	out->vt = VT_EMPTY;
+	if (!(bytes = SafeArrayCreateVector(VT_UI1, 0, self->answer_size)))
+		return E_OUTOFMEMORY;
+	if (self->answer_size && SUCCEEDED(SafeArrayAccessData(bytes, &data))) {
+		memcpy(data, self->answer, self->answer_size);
+		SafeArrayUnaccessData(bytes);
+	}
+	out->vt = VT_ARRAY | VT_UI1;
+	out->parray = bytes;
+	return S_OK;
+}
+
+static HRESULT WINAPI request_ResponseStream(http *self, VARIANT *out)
+{
+	const HRESULT status = out ? answered(self) : E_INVALIDARG;
+	IStream *stream;
+	if (FAILED(status))
+		return status;
+	out->vt = VT_EMPTY;
+	if (!(stream = SHCreateMemStream(self->answer, self->answer_size)))
+		return E_OUTOFMEMORY;
+	out->vt = VT_UNKNOWN;
+	out->punkVal = (IUnknown *)stream;
+	return S_OK;
+}
