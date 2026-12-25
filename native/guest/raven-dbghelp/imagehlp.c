@@ -529,3 +529,86 @@ API(BOOL) TouchFileTimes(HANDLE file, PSYSTEMTIME time)
 /* Imports are looked up when a program starts, so an image needs no addresses put in it beforehand. */
 API(BOOL) BindImageEx(DWORD flags, PCSTR name, PCSTR path, PCSTR symbols, PIMAGEHLP_STATUS_ROUTINE status) { return TRUE; }
 API(BOOL) BindImage(PCSTR name, PCSTR path, PCSTR symbols) { return BindImageEx(0, name, path, symbols, NULL); }
+
+/* Adds the difference to every address the relocations name. */
+static BOOL relocate(headers *of, BYTE *view, DWORD size, LONG64 by)
+{
+	const IMAGE_DATA_DIRECTORY *where = directory_of(of, IMAGE_DIRECTORY_ENTRY_BASERELOC);
+	if (!where->VirtualAddress || (of->narrow.FileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED))
+		return set_error(ERROR_BAD_EXE_FORMAT);
+	for (DWORD at = 0; at + sizeof(IMAGE_BASE_RELOCATION) <= where->Size;) {
+		const IMAGE_BASE_RELOCATION *page = (const void *)bytes_at(of, view, size, where->VirtualAddress + at, sizeof *page);
+		if (!page || page->SizeOfBlock < sizeof *page)
+			break;
+		const WORD *entries = (const WORD *)bytes_at(of, view, size, where->VirtualAddress + at + sizeof *page, page->SizeOfBlock - sizeof *page);
+		for (DWORD i = 0; entries && i < (page->SizeOfBlock - sizeof *page) / 2; ++i) {
+			const DWORD rva = page->VirtualAddress + (entries[i] & 0xfff);
+			const int kind = entries[i] >> 12, length = kind == IMAGE_REL_BASED_DIR64 ? 8 : kind == IMAGE_REL_BASED_HIGHLOW ? 4 : 2;
+			BYTE *place = kind ? bytes_at(of, view, size, rva, (DWORD)length) : NULL;
+			ULONG64 value = 0;
+			if (!place)
+				continue;
+			memcpy(&value, place, (size_t)length);
+			value += kind == IMAGE_REL_BASED_HIGH ? (ULONG64)by >> 16 : (ULONG64)by;
+			memcpy(place, &value, (size_t)length);
+		}
+		at += page->SizeOfBlock;
+	}
+	return TRUE;
+}
+
+API(BOOL) ReBaseImage64(PCSTR name, PCSTR symbols, BOOL change, BOOL system_files, BOOL down, ULONG largest, ULONG *old_size, ULONG64 *old_base, ULONG *new_size,
+	ULONG64 *new_base, ULONG stamp)
+{
+	enum { GRANULARITY = 0x10000 };
+	LOADED_IMAGE image;
+	if (!MapAndLoad(name, NULL, &image, FALSE, !change))
+		return FALSE;
+	headers *of = (headers *)image.FileHeader;
+	const DWORD size = is_wide(of) ? of->wide.OptionalHeader.SizeOfImage : of->narrow.OptionalHeader.SizeOfImage;
+	const ULONG64 base = is_wide(of) ? of->wide.OptionalHeader.ImageBase : of->narrow.OptionalHeader.ImageBase;
+	const ULONG taken = (size + GRANULARITY - 1) & ~(ULONG)(GRANULARITY - 1);
+	*old_size = size;
+	*old_base = base;
+	*new_size = taken;
+	/* Of images put below each other, the end is given and the start is what it takes; the next one's place is the answer. */
+	const ULONG64 wanted = down ? *new_base - taken : *new_base;
+	BOOL done = TRUE;
+	if ((*new_base & (GRANULARITY - 1)) || (largest && size > largest))
+		done = set_error(largest && size > largest ? ERROR_INVALID_DATA : ERROR_INVALID_ADDRESS);
+	else if (change && wanted != base && (done = relocate(of, image.MappedAddress, image.SizeOfImage, (LONG64)(wanted - base)))) {
+		if (is_wide(of))
+			of->wide.OptionalHeader.ImageBase = wanted;
+		else
+			of->narrow.OptionalHeader.ImageBase = (DWORD)wanted;
+		if (stamp)
+			of->narrow.FileHeader.TimeDateStamp = stamp;
+	}
+	const DWORD error = GetLastError();
+	UnMapAndLoad(&image);
+	if (!done)
+		return set_error(error);
+	/* Where the next library goes: only a program that asks for the change is told. */
+	if (change)
+		*new_base = down ? wanted : wanted + taken;
+	return TRUE;
+}
+
+API(BOOL) ReBaseImage(PCSTR name, PCSTR symbols, BOOL change, BOOL system_files, BOOL down, ULONG largest, ULONG *old_size, ULONG_PTR *old_base, ULONG *new_size,
+	ULONG_PTR *new_base, ULONG stamp)
+{
+	ULONG64 before = 0, after = *new_base;
+	const BOOL done = ReBaseImage64(name, symbols, change, system_files, down, largest, old_size, &before, new_size, &after, stamp);
+	*old_base = (ULONG_PTR)before;
+	*new_base = (ULONG_PTR)after;
+	return done;
+}
+
+API(BOOL) RemoveRelocations(PCHAR name) { return set_error(ERROR_NOT_SUPPORTED); }
+
+/* Debug information in a file of its own was the older compilers' way; no image has it now. */
+API(BOOL) SplitSymbols(PSTR name, PCSTR path, PSTR out, DWORD flags) { return set_error(ERROR_BAD_EXE_FORMAT); }
+API(BOOL) UpdateDebugInfoFileEx(PCSTR name, PCSTR path, PSTR out, PIMAGE_NT_HEADERS32 of, DWORD checksum) { return set_error(ERROR_FILE_NOT_FOUND); }
+API(BOOL) UpdateDebugInfoFile(PCSTR name, PCSTR path, PSTR out, PIMAGE_NT_HEADERS32 of) { return UpdateDebugInfoFileEx(name, path, out, of, 0); }
+API(BOOL) RemovePrivateCvSymbolic(PCHAR data, PCHAR *out, ULONG *size) { return FALSE; }
+API(BOOL) RemovePrivateCvSymbolicEx(PCHAR data, ULONG length, PCHAR *out, ULONG *size) { return FALSE; }
