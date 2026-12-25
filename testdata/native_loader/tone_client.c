@@ -340,7 +340,7 @@ static int chain_effects(IXAudio2SourceVoice *source, IUnknown **effects, UINT32
 /* An equaliser that halves 1500 Hz, then a volume meter. */
 static int equalise(IXAudio2SourceVoice *source, HMODULE library)
 {
-	HRESULT (WINAPI *create_fx)(REFCLSID, IUnknown **, const void *, UINT32) = (void *)GetProcAddress(library, "CreateFX");
+	HRESULT (__cdecl *create_fx)(REFCLSID, IUnknown **, const void *, UINT32) = (void *)GetProcAddress(library, "CreateFX");
 	HRESULT (WINAPI *create_meter)(IUnknown **) = (void *)GetProcAddress(library, "CreateAudioVolumeMeter");
 	IUnknown *effects[2];
 	const eq_parameters bands = {{1500, 800, 2000, 10000}, {0.5f, 1, 1, 1}, {1, 1, 1, 1}};

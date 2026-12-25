@@ -8,7 +8,7 @@
 #include "xaudio2fx_types.h"
 
 static const GUID iid_parameters = {0x26d95c66, 0x80f2, 0x499a, {0xad, 0x54, 0x5a, 0xe7, 0xf0, 0x1c, 0x6d, 0x98}};
-static HRESULT (WINAPI *create_fx)(REFCLSID, IUnknown **, const void *, UINT32);
+static HRESULT (__cdecl *create_fx)(REFCLSID, IUnknown **, const void *, UINT32);
 
 // The effect of a class, its parameters' interface and what they read.
 static IXAPOParameters *make(const GUID *clsid, const void *initial, UINT32 size, void *read, UINT32 read_size)
