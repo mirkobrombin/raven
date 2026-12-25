@@ -379,3 +379,98 @@ static float dither_at(UINT x, UINT y)
 	static const BYTE order[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
 	return (order[y & 3][x & 3] - 7.5f) / 16;
 }
+
+/* Puts rows into the picture's box. Blocks are made once their four rows are there: room holds them. */
+static void write_pixels(const picture *to, UINT y, UINT z, const D3DXVECTOR4 *in, BOOL dither, D3DXVECTOR4 *room)
+{
+	const pixel_format *const format = to->format;
+	BYTE *const slice = to->bits + (size_t)(to->z + z) * to->slice_pitch;
+	if (format->kind == PIXEL_BLOCK) {
+		const UINT line = to->y + y, first = to->x / 4, last = (to->x + to->width + 3) / 4, stride = (last - first) * 4;
+		BYTE *const row = slice + (size_t)(line / 4) * to->row_pitch;
+		const BOOL starts = !y || !(line % 4), partial = to->x % 4 || to->width % 4 || to->y % 4 || to->height % 4;
+		if (starts && partial)
+			for (UINT block = first; block < last; ++block)
+				for (UINT inside = 0; inside < 4; ++inside)
+					decode_block_row(format->id, row + (size_t)block * format->bytes, inside, room + inside * stride + (block - first) * 4);
+		memcpy(room + (line % 4) * stride + to->x % 4, in, to->width * sizeof *in);
+		if (line % 4 != 3 && y + 1 != to->height)
+			return;
+		for (UINT block = first; block < last; ++block) {
+			D3DXVECTOR4 pixels[16];
+			for (UINT inside = 0; inside < 4; ++inside)
+				memcpy(pixels + 4 * inside, room + inside * stride + (block - first) * 4, 4 * sizeof *pixels);
+			encode_block(format->id, pixels, row + (size_t)block * format->bytes);
+		}
+		return;
+	}
+	BYTE *const row = slice + (size_t)(to->y + y) * to->row_pitch;
+	if (format->kind == PIXEL_PAIR) {
+		for (UINT x = 0; x < to->width; x += 2)
+			write_pair(format->id, row + (size_t)((to->x + x) / 2) * 4, in + x, in + MIN(x + 1, to->width - 1));
+		return;
+	}
+	BYTE *at = row + (size_t)to->x * format->bytes;
+	for (UINT x = 0; x < to->width; ++x, at += format->bytes) {
+		if (format->kind == PIXEL_FLOAT) {
+			memcpy(at, in + x, format->bytes);
+			continue;
+		}
+		if (format->kind == PIXEL_HALF) {
+			D3DXFLOAT16 halves[4];
+			D3DXFloat32To16Array(halves, (const float *)(in + x), format->bytes / 2);
+			memcpy(at, halves, format->bytes);
+			continue;
+		}
+		if (format->kind == PIXEL_SMALL_FLOATS || format->kind == PIXEL_SHARED) {
+			put_bytes(at, 4, to_packed(format, in + x));
+			continue;
+		}
+		if (format->kind == PIXEL_INTEGER) {
+			const float whole[4] = {in[x].w, in[x].x, in[x].y, in[x].z};
+			write_whole(format, at, whole);
+			continue;
+		}
+		const float noise = dither ? dither_at(x, y) : 0;
+		UINT64 pixel = 0;
+		if (format->kind == PIXEL_INDEXED) {
+			pixel = nearest_entry(to->palette, in + x);
+			if (format->bits[0])
+				pixel |= channel_to(in[x].w, 8, 8, FALSE, noise);
+		} else {
+			const float channels[4] = {in[x].w, format->kind == PIXEL_GRAY ? gray_of(in + x) : in[x].x, in[x].y, in[x].z};
+			for (int channel = 0; channel < 4; ++channel)
+				if (format->bits[channel])
+					pixel |= channel_to(channels[channel], format->bits[channel], format->shifts[channel], format->is_signed >> channel & 1, noise);
+		}
+		put_bytes(at, format->bytes, pixel);
+	}
+}
+
+/* What each place along one side takes from the source: a run of its pixels with their weights. */
+typedef struct {
+	int first;
+	UINT count;
+	float *weights;
+} share;
+
+typedef struct {
+	share *shares;
+	UINT most;
+	float *weights;
+} side;
+
+/* How much of a pixel that fades into its neighbours lies before a place counted from its middle. */
+static float pixel_before(float place)
+{
+	if (place <= -1 || place >= 1)
+		return place > 0;
+	return place < 0 ? (1 + place) * (1 + place) / 2 : 1 - (1 - place) * (1 - place) / 2;
+}
+
+/* An image cut in half on every side takes two pixels for one, and leaves out what is odd. Any other box is an area of the image between whose pixels
+ * the colours run evenly, and so is what is called a triangle, whatever the sizes. */
+static BOOL halves(UINT to, UINT from)
+{
+	return to == MAX(from / 2, 1);
+}
