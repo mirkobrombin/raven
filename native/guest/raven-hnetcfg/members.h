@@ -96,3 +96,46 @@ static const __attribute__((unused)) member openport_members[] = {
 	{L"Scope", 16, DISPATCH_PROPERTYPUT, "l", 0}, {L"RemoteAddresses", 17, DISPATCH_PROPERTYGET, "", 's'},
 	{L"RemoteAddresses", 18, DISPATCH_PROPERTYPUT, "s", 0}, {L"Enabled", 19, DISPATCH_PROPERTYGET, "", 'b'},
 	{L"Enabled", 20, DISPATCH_PROPERTYPUT, "b", 0}, {L"BuiltIn", 21, DISPATCH_PROPERTYGET, "", 'b'}};
+
+static const __attribute__((unused)) member openports_members[] = {
+	{L"Count", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"Add", 8, DISPATCH_METHOD, "u", 0}, {L"Remove", 9, DISPATCH_METHOD, "ll", 0},
+	{L"Item", 10, DISPATCH_METHOD, "ll", 'u'}, {L"_NewEnum", 11, DISPATCH_PROPERTYGET, "", 'u'}};
+
+static const __attribute__((unused)) member service_members[] = {
+	{L"Name", 7, DISPATCH_PROPERTYGET, "", 's'}, {L"Type", 8, DISPATCH_PROPERTYGET, "", 'l'}, {L"Customized", 9, DISPATCH_PROPERTYGET, "", 'b'},
+	{L"IpVersion", 10, DISPATCH_PROPERTYGET, "", 'l'}, {L"IpVersion", 11, DISPATCH_PROPERTYPUT, "l", 0}, {L"Scope", 12, DISPATCH_PROPERTYGET, "", 'l'},
+	{L"Scope", 13, DISPATCH_PROPERTYPUT, "l", 0}, {L"RemoteAddresses", 14, DISPATCH_PROPERTYGET, "", 's'},
+	{L"RemoteAddresses", 15, DISPATCH_PROPERTYPUT, "s", 0}, {L"Enabled", 16, DISPATCH_PROPERTYGET, "", 'b'},
+	{L"Enabled", 17, DISPATCH_PROPERTYPUT, "b", 0}, {L"GloballyOpenPorts", 18, DISPATCH_PROPERTYGET, "", 'u'}};
+
+static const __attribute__((unused)) member services_members[] = {
+	{L"Count", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"Item", 8, DISPATCH_METHOD, "l", 'u'}, {L"_NewEnum", 9, DISPATCH_PROPERTYGET, "", 'u'}};
+
+static const __attribute__((unused)) member icmpsettings_members[] = {
+	{L"AllowOutboundDestinationUnreachable", 7, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowOutboundDestinationUnreachable", 8, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowRedirect", 9, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowRedirect", 10, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowInboundEchoRequest", 11, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowInboundEchoRequest", 12, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowOutboundTimeExceeded", 13, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowOutboundTimeExceeded", 14, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowOutboundParameterProblem", 15, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowOutboundParameterProblem", 16, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowOutboundSourceQuench", 17, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowOutboundSourceQuench", 18, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowInboundRouterRequest", 19, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowInboundRouterRequest", 20, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowInboundTimestampRequest", 21, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowInboundTimestampRequest", 22, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowInboundMaskRequest", 23, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowInboundMaskRequest", 24, DISPATCH_PROPERTYPUT, "b", 0},
+	{L"AllowOutboundPacketTooBig", 25, DISPATCH_PROPERTYGET, "", 'b'}, {L"AllowOutboundPacketTooBig", 26, DISPATCH_PROPERTYPUT, "b", 0}};
+
+static const __attribute__((unused)) member remoteadminsettings_members[] = {
+	{L"IpVersion", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"IpVersion", 8, DISPATCH_PROPERTYPUT, "l", 0}, {L"Scope", 9, DISPATCH_PROPERTYGET, "", 'l'},
+	{L"Scope", 10, DISPATCH_PROPERTYPUT, "l", 0}, {L"RemoteAddresses", 11, DISPATCH_PROPERTYGET, "", 's'},
+	{L"RemoteAddresses", 12, DISPATCH_PROPERTYPUT, "s", 0}, {L"Enabled", 13, DISPATCH_PROPERTYGET, "", 'b'},
+	{L"Enabled", 14, DISPATCH_PROPERTYPUT, "b", 0}};
+
+static const __attribute__((unused)) member product_members[] = {
+	{L"RuleCategories", 7, DISPATCH_PROPERTYGET, "", 'v'}, {L"RuleCategories", 8, DISPATCH_PROPERTYPUT, "v", 0},
+	{L"DisplayName", 9, DISPATCH_PROPERTYGET, "", 's'}, {L"DisplayName", 10, DISPATCH_PROPERTYPUT, "s", 0},
+	{L"PathToSignedProductExe", 11, DISPATCH_PROPERTYGET, "", 's'}};
+
+static const __attribute__((unused)) member products_members[] = {
+	{L"Count", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"Register", 8, DISPATCH_METHOD, "u", 'u'}, {L"Item", 9, DISPATCH_METHOD, "l", 'u'},
+	{L"_NewEnum", 10, DISPATCH_PROPERTYGET, "", 'u'}};
+
+#endif
