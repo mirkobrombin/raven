@@ -648,3 +648,94 @@ static void third(void)
 	WINBOOL valid = 5;
 	note("material %x", (int)IDirect3D3_CreateMaterial(old, &material, NULL));
 	note(" set %x", (int)IDirect3DMaterial3_SetMaterial(material, &colors));
+	note(" name %x", (int)IDirect3DMaterial3_GetHandle(material, on, &name));
+	note(" %d clear %x", name != 0, (int)IDirect3DViewport3_Clear(view, 1, &all, D3DCLEAR_TARGET));
+	look("without", 32, 32);
+	note(" background %x", (int)IDirect3DViewport3_SetBackground(view, name));
+	note(" clear %x", (int)IDirect3DViewport3_Clear(view, 1, &all, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER));
+	look("with", 32, 32);
+	D3DMATERIALHANDLE set = 0;
+	note(" get %x", (int)IDirect3DViewport3_GetBackground(view, &set, &valid));
+	note(" %d %d", set == name, valid);
+	note(" second %x", (int)IDirect3DViewport3_Clear2(view, 1, &all, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0x0000ff, 1, 0));
+	look("second", 32, 32);
+	note(" none %x\n", (int)IDirect3DViewport3_Clear2(view, 0, NULL, D3DCLEAR_TARGET, 0xff, 1, 0));
+	/* A light, and vertices of the world with it, without it, and without a material. */
+	const D3DVERTEX world[] = {{{-1}, {-1}, {0.5f}, {0}, {0}, {-1}, {0}, {0}}, {{-1}, {1}, {0.5f}, {0}, {0}, {-1}, {0}, {1}}, {{1}, {1}, {0.5f}, {0}, {0}, {-1}, {1}, {1}}, {{1}, {-1}, {0.5f}, {0}, {0}, {-1}, {1}, {0}}};
+	IDirect3DDevice3_SetRenderState(on, D3DRENDERSTATE_CULLMODE, D3DCULL_NONE);
+	note("scene %x", (int)IDirect3DDevice3_BeginScene(on));
+	note(" plain %x", (int)IDirect3DDevice3_DrawPrimitive(on, D3DPT_TRIANGLEFAN, D3DFVF_VERTEX, (void *)world, 4, 0));
+	look("plain", 32, 32);
+	note(" state %x", (int)IDirect3DDevice3_SetLightState(on, D3DLIGHTSTATE_MATERIAL, name));
+	IDirect3DDevice3_DrawPrimitive(on, D3DPT_TRIANGLEFAN, D3DFVF_VERTEX, (void *)world, 4, 0);
+	look("dark", 32, 32);
+	D3DLIGHT2 lamp = {.dwSize = sizeof lamp, .dltType = D3DLIGHT_DIRECTIONAL, .dcvColor = {{1}, {1}, {1}, {0}}, .dvDirection = {{0}, {0}, {1}}, .dwFlags = D3DLIGHT_ACTIVE};
+	note(" light %x", (int)IDirect3D3_CreateLight(old, &light, NULL));
+	note(" set %x", (int)IDirect3DLight_SetLight(light, (D3DLIGHT *)&lamp));
+	note(" add %x", (int)IDirect3DViewport3_AddLight(view, light));
+	note(" again %x", (int)IDirect3DViewport3_AddLight(view, light));
+	IDirect3DDevice3_DrawPrimitive(on, D3DPT_TRIANGLEFAN, D3DFVF_VERTEX, (void *)world, 4, 0);
+	look("lit", 32, 32);
+	IDirect3DDevice3_DrawPrimitive(on, D3DPT_TRIANGLEFAN, D3DFVF_VERTEX, (void *)world, 4, D3DDP_DONOTLIGHT);
+	look("unlit", 32, 32);
+	colors.diffuse.g = 1;
+	IDirect3DMaterial3_SetMaterial(material, &colors);
+	IDirect3DDevice3_DrawPrimitive(on, D3DPT_TRIANGLEFAN, D3DFVF_VERTEX, (void *)world, 4, 0);
+	look("changed", 32, 32);
+	lamp.dwFlags = 0;
+	IDirect3DLight_SetLight(light, (D3DLIGHT *)&lamp);
+	IDirect3DDevice3_DrawPrimitive(on, D3DPT_TRIANGLEFAN, D3DFVF_VERTEX, (void *)world, 4, 0);
+	look("off", 32, 32);
+	note("\n");
+	/* A volume that shows half of the world. */
+	about.dvClipX = 0;
+	about.dvClipWidth = 2;
+	note("volume %x", (int)IDirect3DViewport3_SetViewport2(view, &about));
+	IDirect3DViewport3_Clear2(view, 1, &all, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0, 1, 0);
+	IDirect3DDevice3_DrawPrimitive(on, D3DPT_TRIANGLEFAN, D3DFVF_VERTEX, (void *)world, 4, D3DDP_DONOTLIGHT);
+	look("left", 16, 32);
+	look("right", 48, 32);
+	const D3DVERTEX in[] = {{{0.5f}, {0.5f}, {0.5f}}, {{-0.5f}, {0}, {0.5f}}, {{1}, {0}, {0.25f}}};
+	float out[3][8] = {{0}};
+	D3DHVERTEX places[3] = {{0}};
+	D3DTRANSFORMDATA data = {.dwSize = sizeof data, .lpIn = (void *)in, .dwInSize = sizeof in[0], .lpOut = out, .dwOutSize = sizeof out[0], .lpHOut = places};
+	DWORD outside = 99;
+	note(" transform %x", (int)IDirect3DViewport3_TransformVertices(view, 3, &data, D3DTRANSFORM_CLIPPED, &outside));
+	note(" outside %x clip %x %x %x", (int)outside, (int)data.dwClip, (int)data.dwClipUnion, (int)data.dwClipIntersection);
+	for (int at = 0; at < 3; ++at)
+		note(" [%x %d %d %d %d]", (int)places[at].dwFlags, thousand(out[at][0]), thousand(out[at][1]), thousand(out[at][2]), thousand(out[at][3]));
+	note(" unclipped %x", (int)IDirect3DViewport3_TransformVertices(view, 3, &data, D3DTRANSFORM_UNCLIPPED, &outside));
+	for (int at = 0; at < 3; ++at)
+		note(" [%d %d %d]", thousand(out[at][0]), thousand(out[at][1]), thousand(out[at][2]));
+	note(" no way %x\n", (int)IDirect3DViewport3_TransformVertices(view, 3, &data, 0, &outside));
+	/* One vertex after the other. */
+	D3DTLVERTEX corner = {{4}, {4}, {0.5f}, {1}, {0xff00ff00}, {0}, {0}, {0}};
+	note("open %x", (int)IDirect3DDevice3_Begin(on, D3DPT_TRIANGLELIST, D3DFVF_TLVERTEX, 0));
+	note(" again %x", (int)IDirect3DDevice3_Begin(on, D3DPT_TRIANGLELIST, D3DFVF_TLVERTEX, 0));
+	IDirect3DDevice3_Vertex(on, &corner);
+	corner.sx = 60;
+	IDirect3DDevice3_Vertex(on, &corner);
+	corner.sy = 60;
+	note(" vertex %x", (int)IDirect3DDevice3_Vertex(on, &corner));
+	note(" close %x", (int)IDirect3DDevice3_End(on, 0));
+	look("inside", 48, 16);
+	note(" again %x\n", (int)IDirect3DDevice3_End(on, 0));
+	IDirect3DDevice3_EndScene(on);
+	note("lights %x", (int)IDirect3DViewport3_NextLight(view, NULL, &next, D3DNEXT_HEAD));
+	note(" %d", next == light);
+	left(next);
+	next = NULL;
+	note(" next %x", (int)IDirect3DViewport3_NextLight(view, light, &next, D3DNEXT_NEXT));
+	note(" delete %x", (int)IDirect3DViewport3_DeleteLight(view, light));
+	note(" again %x\n", (int)IDirect3DViewport3_DeleteLight(view, light));
+	note("delete view %x", (int)IDirect3DDevice3_DeleteViewport(on, view));
+	note(" again %x", (int)IDirect3DDevice3_DeleteViewport(on, view));
+	note(" left light %d", left(light));
+	note(" view %d", left(view));
+	note(" material %d", left(material));
+	note(" device %d\n", left(on));
+	left(four);
+	left(old);
+}
+
+/* ---- the first version, whose device is asked of the surface ---- */
