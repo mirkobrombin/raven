@@ -1263,6 +1263,7 @@
         "native/guest/raven-msado15/find.c",
         "native/guest/raven-msado15/main.c",
         "native/guest/raven-msado15/make_idl.py",
+        "native/guest/raven-msado15/msado15.def",
         "native/guest/raven-msado15/object.c",
         "native/guest/raven-msado15/persist.c",
         "native/guest/raven-msado15/property.c",
