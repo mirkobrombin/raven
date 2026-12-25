@@ -1302,6 +1302,7 @@
         "native/guest/raven-small/fltlib.c",
         "native/guest/raven-small/fwpuclnt.c",
         "native/guest/raven-small/logoncli.def",
+        "native/guest/raven-small/lz32.c",
         "native/guest/raven-user32/arrange.c",
         "native/guest/raven-user32/menu_forms.c",
         "native/guest/raven-user32/window_forms.c",
