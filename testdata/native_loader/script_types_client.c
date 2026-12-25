@@ -177,3 +177,24 @@ static void engine(const WCHAR *language, const WCHAR *code)
 			ITypeInfo_ReleaseTypeAttr(info, attributes);
 			ITypeInfo_Release(info);
 		}
+	}
+	note("\n");
+	IDispatch_Release(globals);
+	IActiveScript_Close(script);
+	parse->lpVtbl->Release(parse);
+	IActiveScript_Release(script);
+}
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	engine(L"VBScript", L"Dim number\nConst fixed = 3\nSub hello\nEnd Sub\nFunction Twice(n)\nTwice = n * 2\nEnd Function\nPrivate Sub quiet(a, ByVal b)\nEnd Sub\nnumber = 1");
+	engine(L"JScript", L"var number = 1; function hello() {} function twice(n) { return n * 2; } var other = function (a, b) {};");
+	CoUninitialize();
+	measured_end();
+	return 0;
+}
