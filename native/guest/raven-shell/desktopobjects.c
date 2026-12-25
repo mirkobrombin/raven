@@ -347,3 +347,65 @@ static LRESULT CALLBACK notice_proc(HWND window, UINT message, WPARAM wparam, LP
 	}
 	return 0;
 }
+
+static HRESULT STDMETHODCALLTYPE notice_show(IUserNotification2 *face, IQueryContinue *query, DWORD interval, IUserNotificationCallback *listener)
+{
+	Notice *const self = OBJECT_OF(Notice, face);
+	const WNDCLASSW class = {0, notice_proc, 0, 0, GetModuleHandleW(NULL), NULL, NULL, NULL, NULL, L"RavenUserNotification"};
+	const DWORD whole = (self->shown_for + self->pause) * (self->again + 1), started = GetTickCount();
+	MSG message;
+	RegisterClassW(&class);
+	const HWND window = CreateWindowExW(0, class.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, class.hInstance, NULL);
+	if (!window)
+		return HRESULT_FROM_WIN32(GetLastError());
+	SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)self);
+	self->icon.cbSize = sizeof self->icon;
+	self->icon.hWnd = window;
+	self->icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO;
+	self->icon.uCallbackMessage = WM_NOTICE;
+	self->icon.uTimeout = self->shown_for;
+	if (!self->icon.hIcon)
+		self->icon.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+	self->listener = listener;
+	self->over = FALSE;
+	self->result = HRESULT_FROM_WIN32(ERROR_CANCELLED);
+	Shell_NotifyIconW(NIM_ADD, &self->icon);
+	while (!self->over && GetTickCount() - started < whole) {
+		if (query && IQueryContinue_QueryContinue(query) != S_OK) {
+			self->result = S_FALSE;
+			break;
+		}
+		MsgWaitForMultipleObjects(0, NULL, FALSE, interval ? min(interval, 500) : 500, QS_ALLINPUT);
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+	}
+	Shell_NotifyIconW(NIM_DELETE, &self->icon);
+	DestroyWindow(window);
+	self->listener = NULL;
+	return self->result;
+}
+
+static HRESULT STDMETHODCALLTYPE notice_sound(IUserNotification2 *face, LPCWSTR name) { return MessageBeep(MB_ICONASTERISK) ? S_OK : E_FAIL; }
+
+static const IUserNotification2Vtbl notice_methods = {UNKNOWN_METHODS, notice_info, notice_retry, notice_icon, notice_show, notice_sound};
+static const FaceEntry notice_faces[] = {FACE(Notice, face, IID_IUserNotification2, notice_methods), NO_FACE};
+
+/* The older interface shows without anybody who hears, and has its sound where the callback stands. */
+static HRESULT STDMETHODCALLTYPE older_show(IUserNotification *face, IQueryContinue *query, DWORD interval)
+{
+	return notice_show((IUserNotification2 *)face, query, interval, NULL);
+}
+
+static const IUserNotificationVtbl older_methods = {UNKNOWN_METHODS, (void *)notice_info, (void *)notice_retry, (void *)notice_icon, older_show,
+	(void *)notice_sound};
+static const FaceEntry older_faces[] = {FACE(Notice, face, IID_IUserNotification, older_methods), NO_FACE};
+
+HRESULT raven_make_notification(REFIID iid, void **out)
+{
+	Notice *const self = raven_new_object(sizeof *self, IsEqualIID(iid, &IID_IUserNotification2) ? notice_faces : older_faces, NULL);
+	if (self)
+		self->shown_for = 10000;
+	return raven_hand_out(self, iid, out);
+}
