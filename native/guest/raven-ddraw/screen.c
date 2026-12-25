@@ -168,3 +168,57 @@ HRESULT set_mode(draw *self, DWORD width, DWORD height, DWORD depth, DWORD rate,
 }
 
 static draw *exclusive;
+
+HRESULT set_level(draw *self, HWND window, DWORD flags)
+{
+	static const DWORD known = 0x3fdf, modifiers = DDSCL_ALLOWREBOOT | DDSCL_ALLOWMODEX | DDSCL_MULTITHREADED | DDSCL_FPUSETUP | DDSCL_FPUPRESERVE | DDSCL_NOWINDOWCHANGES;
+	if (flags & ~known || (window && !IsWindow(window)))
+		return DDERR_INVALIDPARAMS;
+	if (flags & DDSCL_SETFOCUSWINDOW) {
+		if (flags & ~(DDSCL_SETFOCUSWINDOW | modifiers))
+			return DDERR_INVALIDPARAMS;
+		return DD_OK;
+	}
+	if (flags & DDSCL_NORMAL ? flags & DDSCL_EXCLUSIVE : (flags & (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN)) != (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN))
+		return DDERR_INVALIDPARAMS;
+	if (flags & DDSCL_CREATEDEVICEWINDOW && !(flags & DDSCL_EXCLUSIVE))
+		return DDERR_INVALIDPARAMS;
+	if (flags & DDSCL_EXCLUSIVE) {
+		if (!window && !(flags & DDSCL_CREATEDEVICEWINDOW))
+			return DDERR_INVALIDPARAMS;
+		if (exclusive && exclusive != self)
+			return DDERR_EXCLUSIVEMODEALREADYSET;
+		if (window && GetWindowLongPtrW(window, GWL_STYLE) & WS_CHILD)
+			return DDERR_INVALIDPARAMS;
+	}
+	const BOOL was = (self->level & DDSCL_EXCLUSIVE) != 0;
+	if (was && (!(flags & DDSCL_EXCLUSIVE) || window != self->window)) {
+		leave_screen(self);
+		exclusive = NULL;
+	}
+	if (was && !(flags & DDSCL_EXCLUSIVE))
+		restore_mode(self);
+	self->window = window;
+	self->level = flags;
+	self->leveled = TRUE;
+	if (flags & DDSCL_EXCLUSIVE) {
+		if (!window) {
+			self->own_window = self->window = CreateWindowExW(0, L"Static", L"", WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, NULL, NULL);
+			if (!self->window)
+				return DDERR_GENERIC;
+		}
+		exclusive = self;
+		fill_screen(self);
+	}
+	return DD_OK;
+}
+
+void leave_level(draw *self)
+{
+	leave_screen(self);
+	restore_mode(self);
+	if (exclusive == self)
+		exclusive = NULL;
+	if (self->own_window)
+		DestroyWindow(self->own_window);
+}
