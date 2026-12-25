@@ -84,3 +84,76 @@ static HRESULT open_dds(const BYTE *data, SIZE_T size, image *out)
 	}
 	return S_OK;
 }
+
+static BOOL coded_kind(const BYTE *data, SIZE_T size, image_kind *out)
+{
+	DWORD first;
+	if (size < 12)
+		return FALSE;
+	memcpy(&first, data, sizeof first);
+	if (first == NAMED_FORMAT(0x89, 'P', 'N', 'G'))
+		*out = D3DX_PNG;
+	else if ((first & 0xffffff) == 0xffd8ff)
+		*out = D3DX_JPG;
+	else if ((first & 0xffff) == 0x4d42)
+		*out = D3DX_BMP;
+	else if (first == NAMED_FORMAT('G', 'I', 'F', '8'))
+		*out = D3DX_GIF;
+	else if (first == NAMED_FORMAT('I', 'I', 42, 0) || first == NAMED_FORMAT('M', 'M', 0, 42))
+		*out = D3DX_TIFF;
+	else if ((first & 0xffffff) == (NAMED_FORMAT('I', 'I', 0xbc, 0) & 0xffffff))
+		*out = D3DX_WMP;
+	else
+		return FALSE;
+	return TRUE;
+}
+
+HRESULT image_open(const void *data, SIZE_T size, BOOL pixels, image *out)
+{
+	const BYTE *const bytes = data;
+	image_kind kind;
+	memset(out, 0, sizeof *out);
+	if (size >= 4 && !memcmp(bytes, "DDS ", 4))
+		return open_dds(bytes, size, out);
+	if (!coded_kind(bytes, size, &kind) || size > MAXINT || FAILED(open_coded(bytes, (UINT)size, pixels, (D3DXIMAGE_FILEFORMAT)kind, &out->coded))) {
+		image_close(out);
+		return E_FAIL;
+	}
+	const image_info info = {out->coded.info.Width, out->coded.info.Height, 1, 1, 1, 0, DXGI_FORMAT_R8G8B8A8_UNORM, PLANE, kind};
+	out->info = info;
+	out->format = out->coded.format;
+	return S_OK;
+}
+
+BOOL image_part(const image *file, UINT element, UINT level, picture *out)
+{
+	if (level >= file->info.MipLevels || element >= file->info.ArraySize)
+		return FALSE;
+	if (file->coded.format)
+		return image_level(&file->coded, 0, 0, out);
+	size_t place = 0, whole = 0;
+	for (UINT before = 0; before < file->info.MipLevels; ++before) {
+		if (before < level)
+			place += level_size(file, before);
+		whole += level_size(file, before);
+	}
+	const size_t own = level_size(file, level);
+	place += element * whole;
+	if (place > file->size || own > file->size - place)
+		return FALSE;
+	memset(out, 0, sizeof *out);
+	out->format = file->format;
+	out->width = out->whole_width = MAX(file->info.Width >> level, 1);
+	out->height = out->whole_height = MAX(file->info.Height >> level, 1);
+	out->depth = MAX(file->info.Depth >> level, 1);
+	out->row_pitch = row_bytes(file->format, out->width);
+	out->slice_pitch = out->row_pitch * row_count(file->format, out->height);
+	out->bits = (BYTE *)file->bits + place;
+	out->palette = file->coded.indexed ? file->coded.palette : NULL;
+	return TRUE;
+}
+
+void image_close(image *file)
+{
+	close_image(&file->coded);
+}
