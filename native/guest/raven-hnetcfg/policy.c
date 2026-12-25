@@ -186,3 +186,99 @@ static HRESULT WINAPI policy_get_ExcludedInterfaces(INetFwPolicy2 *face, NET_FW_
 	release_memory(text);
 	return S_OK;
 }
+
+static HRESULT WINAPI policy_put_ExcludedInterfaces(INetFwPolicy2 *face, NET_FW_PROFILE_TYPE2 profile, VARIANT value)
+{
+	WCHAR text[1024];
+	LONG low = 0, high = -1, index;
+	DWORD size = 0;
+	HKEY key;
+	LONG status;
+	if (!one_profile(profile))
+		return E_INVALIDARG;
+	if (value.vt == (VT_ARRAY | VT_VARIANT)) {
+		SafeArrayGetLBound(value.parray, 1, &low);
+		SafeArrayGetUBound(value.parray, 1, &high);
+	} else if (value.vt != VT_EMPTY) {
+		return E_INVALIDARG;
+	}
+	for (index = low; index <= high; ++index) {
+		VARIANT one;
+		VariantInit(&one);
+		if (FAILED(SafeArrayGetElement(value.parray, &index, &one)) || one.vt != VT_BSTR || !one.bstrVal || size + SysStringLen(one.bstrVal) + 2 > ARRAYSIZE(text)) {
+			VariantClear(&one);
+			return E_INVALIDARG;
+		}
+		lstrcpyW(text + size, one.bstrVal);
+		size += lstrlenW(text + size) + 1;
+		VariantClear(&one);
+	}
+	text[size++] = 0;
+	if (!(key = profile_key(profile, NULL, TRUE)))
+		return E_ACCESSDENIED;
+	status = RegSetValueExW(key, L"DisabledInterfaces", 0, REG_MULTI_SZ, (const BYTE *)text, size * sizeof *text);
+	RegCloseKey(key);
+	return HRESULT_FROM_WIN32(status);
+}
+
+static HRESULT WINAPI policy_get_Rules(INetFwPolicy2 *face, INetFwRules **out) { return rules_create(RULES_KEY, out); }
+
+static HRESULT WINAPI policy_get_ServiceRestriction(INetFwPolicy2 *face, INetFwServiceRestriction **out)
+{
+	*out = thing_new(sizeof(thing), &restriction_methods, &restriction_kind);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
+
+/* The rules of a group, which go on and off together. */
+static HRESULT WINAPI policy_EnableRuleGroup(INetFwPolicy2 *face, LONG profiles, BSTR group, VARIANT_BOOL enable)
+{
+	rule **all;
+	const int count = rules_read(RULES_KEY, &all);
+	HRESULT status = group && *group ? HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) : E_INVALIDARG;
+	int index;
+	for (index = 0; group && *group && index < count; ++index)
+		if (all[index]->profiles & profiles && all[index]->texts[RULE_GROUPING] && !lstrcmpiW(all[index]->texts[RULE_GROUPING], group)) {
+			all[index]->enabled = enable != VARIANT_FALSE;
+			if (FAILED(status = rule_store(all[index])))
+				break;
+		}
+	rules_free(all, count);
+	return status;
+}
+
+static HRESULT WINAPI policy_IsRuleGroupEnabled(INetFwPolicy2 *face, LONG profiles, BSTR group, VARIANT_BOOL *out)
+{
+	rule **all;
+	int index, count, found = 0, enabled = 0;
+	if (!out || !group || !*group)
+		return out ? E_INVALIDARG : E_POINTER;
+	count = rules_read(RULES_KEY, &all);
+	for (index = 0; index < count; ++index)
+		if (all[index]->profiles & profiles && all[index]->texts[RULE_GROUPING] && !lstrcmpiW(all[index]->texts[RULE_GROUPING], group)) {
+			++found;
+			enabled += all[index]->enabled;
+		}
+	rules_free(all, count);
+	*out = found && found == enabled ? VARIANT_TRUE : VARIANT_FALSE;
+	return found ? S_OK : HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+}
+
+static HRESULT WINAPI policy_RestoreLocalFirewallDefaults(INetFwPolicy2 *face) { return restore_defaults(); }
+
+static HRESULT WINAPI policy_get_IsRuleGroupCurrentlyEnabled(INetFwPolicy2 *face, BSTR group, VARIANT_BOOL *out)
+{
+	return policy_IsRuleGroupEnabled(face, CURRENT_PROFILE, group, out);
+}
+
+static HRESULT WINAPI policy_get_LocalPolicyModifyState(INetFwPolicy2 *face, NET_FW_MODIFY_STATE *out)
+{
+	return out ? *out = NET_FW_MODIFY_STATE_OK, S_OK : E_POINTER;
+}
+
+#define BOTH(name) policy_get_##name, policy_put_##name
+
+static const INetFwPolicy2Vtbl policy_methods = {BASE, policy_get_CurrentProfileTypes, BOTH(FirewallEnabled), BOTH(ExcludedInterfaces), BOTH(BlockAllInboundTraffic),
+	BOTH(NotificationsDisabled), BOTH(UnicastResponsesToMulticastBroadcastDisabled), policy_get_Rules, policy_get_ServiceRestriction, policy_EnableRuleGroup,
+	policy_IsRuleGroupEnabled, policy_RestoreLocalFirewallDefaults, BOTH(DefaultInboundAction), BOTH(DefaultOutboundAction), policy_get_IsRuleGroupCurrentlyEnabled,
+	policy_get_LocalPolicyModifyState};
+static const thing_kind policy_kind = {{&IID_INetFwPolicy2}, policy2_members, ARRAYSIZE(policy2_members), NULL};
