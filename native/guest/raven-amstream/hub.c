@@ -91,3 +91,96 @@ static HRESULT pin_ended(pin *self)
 	}
 	return S_OK;
 }
+
+static void wake(hub *self)
+{
+	change_pace(&self->pace);
+	EnterCriticalSection(&self->waiting);
+	WakeAllConditionVariable(&self->changed);
+	LeaveCriticalSection(&self->waiting);
+}
+
+static void pin_flush(pin *self, BOOL begins)
+{
+	flush_pace(&hub_of(self->owner)->pace, begins);
+	if (!begins) {
+		channel_of(self)->ended = FALSE;
+		ResetEvent(hub_of(self->owner)->ended);
+	}
+	wake(hub_of(self->owner));
+}
+
+static const pin_class hub_pins = {.accepts = pin_accepts, .offer = pin_offer, .receive = pin_receive, .ended = pin_ended, .flush = pin_flush};
+
+/* ---- the filter ---- */
+
+static HRESULT hub_pause(filter *self)
+{
+	hub *const mine = hub_of(self);
+	ULONG index;
+	for (index = 0; index < mine->count; ++index) {
+		mine->channels[index]->ended = FALSE;
+		mine->channels[index]->pin->ended = FALSE;
+	}
+	ResetEvent(mine->ended);
+	return S_OK;
+}
+static HRESULT hub_run(filter *self, REFERENCE_TIME start) { return (void)start, wake(hub_of(self)), S_OK; }
+static HRESULT hub_hold(filter *self) { return wake(hub_of(self)), S_OK; }
+
+/* Whoever waits for a sample hears that none will come. */
+static HRESULT hub_stop(filter *self)
+{
+	hub *const mine = hub_of(self);
+	ULONG index;
+	EnterCriticalSection(&mine->waiting);
+	for (index = 0; index < mine->count; ++index)
+		while (mine->channels[index]->first) {
+			mine->channels[index]->first->again = FALSE;
+			complete_sample(mine->channels[index]->first, MS_E_NOTRUNNING);
+		}
+	LeaveCriticalSection(&mine->waiting);
+	wake(mine);
+	return S_OK;
+}
+
+static HRESULT hub_query(filter *self, REFIID iid, void **out)
+{
+	hub *const mine = hub_of(self);
+	if (same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition))
+		return mine->seeking ? IUnknown_QueryInterface(mine->seeking, iid, out) : E_NOINTERFACE;
+	*out = same(iid, &IID_IMediaStreamFilter) ? (void *)&mine->face : same(iid, &IID_IAMFilterMiscFlags) ? (void *)&mine->flags : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	reference_filter(self);
+	return S_OK;
+}
+
+static void hub_destroy(filter *self)
+{
+	hub *const mine = hub_of(self);
+	while (mine->count) {
+		channel *const last = mine->channels[--mine->count];
+		last->hub = NULL;
+		release_channel(last);
+	}
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	close_pacer(&mine->pace);
+	CloseHandle(mine->ended);
+	DeleteCriticalSection(&mine->waiting);
+}
+
+static const filter_class hub_class = {.pause = hub_pause, .run = hub_run, .hold = hub_hold, .stop = hub_stop, .query = hub_query, .destroy = hub_destroy};
+
+static HRESULT query_hub(hub *self, REFIID iid, void **out) { return query_filter(&self->filter, iid, out); }
+static ULONG reference_hub(hub *self) { return reference_filter(&self->filter); }
+static ULONG release_hub(hub *self) { return release_filter(&self->filter); }
+
+FACE_OF(hub, IAMFilterMiscFlags, flags, query_hub, reference_hub, release_hub)
+static ULONG WINAPI flags_get(IAMFilterMiscFlags *self) { return (void)self, AM_FILTER_MISC_FLAGS_IS_RENDERER; }
+static IAMFilterMiscFlagsVtbl flags_table = {flags_query, flags_reference, flags_release, flags_get};
+
+FACE_OF(hub, IMediaStreamFilter, face, query_hub, reference_hub, release_hub)
+
+hub *hub_of_face(IMediaStreamFilter *face) { return of_face(face); }
