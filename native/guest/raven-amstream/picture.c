@@ -259,3 +259,100 @@ static HRESULT make_sample(channel *self, DWORD flags, IStreamSample **out)
 }
 
 /* ---- IDirectDrawMediaStream ---- */
+
+static HRESULT WINAPI face_format(IDirectDrawMediaStream *self, DDSURFACEDESC *now, IDirectDrawPalette **palette, DDSURFACEDESC *wanted, DWORD *flags)
+{
+	pictures *const mine = of_face(self);
+	DDSURFACEDESC about;
+	const HRESULT status = describe(mine, &about);
+	if (FAILED(status))
+		return status;
+	if (now) {
+		if (now->dwSize != sizeof *now)
+			return E_INVALIDARG;
+		*now = about;
+	}
+	if (wanted) {
+		if (wanted->dwSize != sizeof *wanted)
+			return E_INVALIDARG;
+		*wanted = about;
+	}
+	if (palette && (*palette = mine->palette))
+		IDirectDrawPalette_AddRef(*palette);
+	if (flags)
+		*flags = 0;
+	return S_OK;
+}
+static HRESULT WINAPI face_set_format(IDirectDrawMediaStream *self, const DDSURFACEDESC *wanted, IDirectDrawPalette *palette)
+{
+	pictures *const mine = of_face(self);
+	const DDPIXELFORMAT *const format = wanted ? &wanted->ddpfPixelFormat : NULL;
+	DDSURFACEDESC now;
+	const BOOL joined = SUCCEEDED(describe(mine, &now));
+	if (!wanted)
+		return E_POINTER;
+	if (wanted->dwSize != sizeof *wanted)
+		return E_INVALIDARG;
+	if (wanted->dwFlags & DDSD_PIXELFORMAT && (format->dwSize != sizeof *format || !(format->dwFlags & DDPF_RGB) || (format->dwRGBBitCount != 8 &&
+		format->dwRGBBitCount != 16 && format->dwRGBBitCount != 24 && format->dwRGBBitCount != 32)))
+		return DDERR_INVALIDSURFACETYPE;
+	/* A film that is joined to the stream has its size already. */
+	if (joined && ((wanted->dwFlags & DDSD_WIDTH && wanted->dwWidth != now.dwWidth) || (wanted->dwFlags & DDSD_HEIGHT && wanted->dwHeight != now.dwHeight)))
+		return DDERR_INVALIDSURFACETYPE;
+	if (wanted->dwFlags & DDSD_PIXELFORMAT)
+		mine->format = *format;
+	if (wanted->dwFlags & DDSD_WIDTH)
+		mine->width = wanted->dwWidth;
+	if (wanted->dwFlags & DDSD_HEIGHT)
+		mine->height = wanted->dwHeight;
+	if (palette) {
+		IDirectDrawPalette_AddRef(palette);
+		if (mine->palette)
+			IDirectDrawPalette_Release(mine->palette);
+		mine->palette = palette;
+	}
+	return S_OK;
+}
+static HRESULT WINAPI face_directdraw(IDirectDrawMediaStream *self, IDirectDraw **out)
+{
+	if (!out)
+		return E_POINTER;
+	if ((*out = of_face(self)->directdraw))
+		IDirectDraw_AddRef(*out);
+	return S_OK;
+}
+static HRESULT WINAPI face_set_directdraw(IDirectDrawMediaStream *self, IDirectDraw *directdraw)
+{
+	pictures *const mine = of_face(self);
+	if (directdraw)
+		IDirectDraw_AddRef(directdraw);
+	if (mine->directdraw)
+		IDirectDraw_Release(mine->directdraw);
+	mine->directdraw = directdraw;
+	return S_OK;
+}
+static HRESULT WINAPI face_sample(IDirectDrawMediaStream *self, IDirectDrawSurface *surface, const RECT *part, DWORD flags, IDirectDrawStreamSample **out)
+{
+	return (void)flags, out ? make_shot(of_face(self), surface, part, out) : E_POINTER;
+}
+static HRESULT WINAPI face_frame_time(IDirectDrawMediaStream *self, STREAM_TIME *out)
+{
+	const pin *const input = of_face(self)->channel.pin;
+	if (!out)
+		return E_POINTER;
+	if (!input || !input->peer)
+		return MS_E_NOSTREAM;
+	*out = ((const VIDEOINFOHEADER *)input->type.pbFormat)->AvgTimePerFrame;
+	return S_OK;
+}
+static IDirectDrawMediaStreamVtbl face_table = {face_query, face_reference, face_release, face_film, face_about, face_same, face_allocate, face_share,
+	face_end, face_format, face_set_format, face_directdraw, face_set_directdraw, face_sample, face_frame_time};
+
+static HRESULT query(channel *self, REFIID iid, void **out)
+{
+	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IMediaStream) && !same(iid, &IID_IDirectDrawMediaStream))
+		return E_NOINTERFACE;
+	*out = &((pictures *)self)->face;
+	reference_channel(self);
+	return S_OK;
+}
