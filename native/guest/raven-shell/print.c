@@ -279,3 +279,89 @@ typedef struct PrintDialog {
 	Hook hook;
 	PRINTDLGW *request;
 } PrintDialog;
+
+static INT_PTR CALLBACK print_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	PrintDialog *dialog = GetPropW(window, L"RavenPrintDialog");
+	BOOL changed;
+	if (message == WM_INITDIALOG) {
+		dialog = (PrintDialog *)lparam;
+		SetPropW(window, L"RavenPrintDialog", dialog);
+		job_show(window, &dialog->job);
+		if (GetDlgItem(window, pshHelp) && !(dialog->request->Flags & PD_SHOWHELP))
+			ShowWindow(GetDlgItem(window, pshHelp), SW_HIDE);
+		return dialog->hook ? (INT_PTR)dialog->hook(window, message, wparam, (LPARAM)dialog->request) : TRUE;
+	}
+	if (!dialog)
+		return FALSE;
+	if (dialog->hook) {
+		const INT_PTR answer = (INT_PTR)dialog->hook(window, message, wparam, lparam);
+		if (answer)
+			return answer;
+	}
+	if (message == WM_DESTROY)
+		RemovePropW(window, L"RavenPrintDialog");
+	if (message != WM_COMMAND)
+		return FALSE;
+	switch (LOWORD(wparam)) {
+	case IDOK:
+		if (job_take(window, &dialog->job))
+			EndDialog(window, IDOK);
+		return TRUE;
+	case IDCANCEL:
+		EndDialog(window, IDCANCEL);
+		return TRUE;
+	case pshHelp:
+		ask_help(window, dialog->request->hwndOwner, dialog->request);
+		return TRUE;
+	}
+	return job_command(window, &dialog->job, wparam, &changed);
+}
+
+static void lay_out(Template *made)
+{
+	template_begin(made, L"Print", 288, 184);
+	job_layout(made, FALSE);
+	template_item(made, CLASS_BUTTON, L"&Help", pshHelp, BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 8, 164, 50, 14);
+	template_item(made, CLASS_BUTTON, L"OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 176, 164, 50, 14);
+	template_item(made, CLASS_BUTTON, L"Cancel", IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 230, 164, 50, 14);
+}
+
+/* The template a program brings, by its name or already loaded. FALSE when it asks for one that is not there. */
+static BOOL own_template(const PRINTDLGW *request, DWORD by_name, DWORD loaded, const void *name, HGLOBAL held, BOOL wide, const DLGTEMPLATE **shown)
+{
+	if (request->Flags & (by_name | loaded))
+		*shown = program_template(request->Flags & by_name ? request->hInstance : (HINSTANCE)held, name, (request->Flags & by_name) != 0, wide);
+	return !(request->Flags & (by_name | loaded)) || *shown;
+}
+
+static INT_PTR ask_setup(PrintDialog *dialog, BOOL wide)
+{
+	PRINTDLGW *request = dialog->request;
+	Setup setup = {.device = &dialog->job.device, .choose = TRUE, .help = (request->Flags & PD_SHOWHELP) != 0, .request = request, .owner = request->hwndOwner};
+	if (request->Flags & PD_ENABLESETUPHOOK)
+		setup.hook = (Hook)request->lpfnSetupHook;
+	if (!own_template(request, PD_ENABLESETUPTEMPLATE, PD_ENABLESETUPTEMPLATEHANDLE, request->lpSetupTemplateName, request->hSetupTemplate, wide, &setup.shown))
+		return IDCANCEL;
+	const INT_PTR answer = show_setup(&setup, request->hwndOwner);
+	if (answer == -1)
+		dialog_failure(CDERR_DIALOGFAILURE);
+	return answer;
+}
+
+static INT_PTR ask_job(PrintDialog *dialog, BOOL wide)
+{
+	PRINTDLGW *request = dialog->request;
+	Template made;
+	const DLGTEMPLATE *shown = (const DLGTEMPLATE *)made.words;
+	if (request->Flags & PD_ENABLEPRINTHOOK)
+		dialog->hook = (Hook)request->lpfnPrintHook;
+	if (!own_template(request, PD_ENABLEPRINTTEMPLATE, PD_ENABLEPRINTTEMPLATEHANDLE, request->lpPrintTemplateName, request->hPrintTemplate, wide, &shown))
+		return IDCANCEL;
+	if (shown == (const DLGTEMPLATE *)made.words)
+		lay_out(&made);
+	const INT_PTR answer = DialogBoxIndirectParamW(GetModuleHandleW(NULL), shown, request->hwndOwner, print_proc, (LPARAM)dialog);
+	if (answer == -1)
+		dialog_failure(CDERR_DIALOGFAILURE);
+	return answer;
+}
