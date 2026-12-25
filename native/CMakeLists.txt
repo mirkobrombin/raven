@@ -7400,6 +7400,100 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(spooler_lists_fixture${width} ALL DEPENDS ${spooler_lists_client})
                         add_test(NAME native_spooler_lists_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-printing.py
                             $<TARGET_FILE:raven> ${spooler_lists_client} ${CMAKE_CURRENT_BINARY_DIR}/spooler-lists${width} lists)
+                        set_tests_properties(native_spooler_lists_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(rare_kernel_client ${CMAKE_CURRENT_BINARY_DIR}/rare-kernel${width}.exe)
+                        add_custom_command(OUTPUT ${rare_kernel_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${rare_kernel_client} ${LOADER_SOURCES}/rare_kernel_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/rare_kernel_client.c ${LOADER_SOURCES}/rare_kernel_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(rare_kernel_fixture${width} ALL DEPENDS ${rare_kernel_client})
+                        add_test(NAME native_rare_kernel_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${rare_kernel_client})
+                        set_tests_properties(native_rare_kernel_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(counter_info_client ${CMAKE_CURRENT_BINARY_DIR}/counter-info${width}.exe)
+                        add_custom_command(OUTPUT ${counter_info_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${counter_info_client} ${LOADER_SOURCES}/counter_info_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lpdh -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/counter_info_client.c ${LOADER_SOURCES}/counter_info_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(counter_info_fixture${width} ALL DEPENDS ${counter_info_client})
+                        add_test(NAME native_counter_info_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${counter_info_client})
+                        set_tests_properties(native_counter_info_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(device_settings_client ${CMAKE_CURRENT_BINARY_DIR}/device-settings${width}.exe)
+                        add_custom_command(OUTPUT ${device_settings_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${device_settings_client} ${LOADER_SOURCES}/device_settings_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -ladvapi32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/device_settings_client.c ${LOADER_SOURCES}/device_settings_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(device_settings_fixture${width} ALL DEPENDS ${device_settings_client})
+                        add_test(NAME native_device_settings_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${device_settings_client})
+                        set_tests_properties(native_device_settings_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(tree_security_client ${CMAKE_CURRENT_BINARY_DIR}/tree-security${width}.exe)
+                        add_custom_command(OUTPUT ${tree_security_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${tree_security_client} ${LOADER_SOURCES}/tree_security_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -ladvapi32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/tree_security_client.c ${LOADER_SOURCES}/tree_security_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(tree_security_fixture${width} ALL DEPENDS ${tree_security_client})
+                        add_test(NAME native_tree_security_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${tree_security_client})
+                        set_tests_properties(native_tree_security_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(atl_client ${CMAKE_CURRENT_BINARY_DIR}/atl${width}.exe)
+                        add_custom_command(OUTPUT ${atl_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${atl_client} ${LOADER_SOURCES}/atl_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/atl_client.c ${LOADER_SOURCES}/atl_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(atl_fixture${width} ALL DEPENDS ${atl_client})
+                        add_test(NAME native_atl_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${atl_client})
+                        set_tests_properties(native_atl_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(web_names_client ${CMAKE_CURRENT_BINARY_DIR}/web-names${width}.exe)
+                        add_custom_command(OUTPUT ${web_names_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${web_names_client} ${LOADER_SOURCES}/web_names_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lwinhttp -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/web_names_client.c ${LOADER_SOURCES}/web_names_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(web_names_fixture${width} ALL DEPENDS ${web_names_client})
+                        add_test(NAME native_web_names_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${web_names_client})
+                        set_tests_properties(native_web_names_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(rare_services_client ${CMAKE_CURRENT_BINARY_DIR}/rare-services${width}.exe)
+                        add_custom_command(OUTPUT ${rare_services_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${rare_services_client} ${LOADER_SOURCES}/rare_services_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luuid -ladvapi32 -liphlpapi -lws2_32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/rare_services_client.c ${LOADER_SOURCES}/rare_services_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(rare_services_fixture${width} ALL DEPENDS ${rare_services_client})
+                        add_test(NAME native_rare_services_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${rare_services_client})
+                        set_tests_properties(native_rare_services_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(shell_choice_client ${CMAKE_CURRENT_BINARY_DIR}/shell-choice${width}.exe)
+                        add_custom_command(OUTPUT ${shell_choice_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${shell_choice_client} ${LOADER_SOURCES}/shell_choice_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luuid -ladvapi32 -lshell32 -lshlwapi -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/shell_choice_client.c ${LOADER_SOURCES}/shell_choice_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(shell_choice_fixture${width} ALL DEPENDS ${shell_choice_client})
+                        add_test(NAME native_shell_choice_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${shell_choice_client})
+                        set_tests_properties(native_shell_choice_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(memory_dc_client ${CMAKE_CURRENT_BINARY_DIR}/memory-dc${width}.exe)
+                        add_custom_command(OUTPUT ${memory_dc_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${memory_dc_client} ${LOADER_SOURCES}/memory_dc_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/memory_dc_client.c ${LOADER_SOURCES}/memory_dc_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(memory_dc_fixture${width} ALL DEPENDS ${memory_dc_client})
+                        add_test(NAME native_memory_dc_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${memory_dc_client})
+                        set_tests_properties(native_memory_dc_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(pseudo_console_client ${CMAKE_CURRENT_BINARY_DIR}/pseudo-console${width}.exe)
+                        add_custom_command(OUTPUT ${pseudo_console_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${pseudo_console_client} ${LOADER_SOURCES}/pseudo_console_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/pseudo_console_client.c ${LOADER_SOURCES}/pseudo_console_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(pseudo_console_fixture${width} ALL DEPENDS ${pseudo_console_client})
+                        add_test(NAME native_pseudo_console_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${pseudo_console_client})
+                        set_tests_properties(native_pseudo_console_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(language_kernel_client ${CMAKE_CURRENT_BINARY_DIR}/language-kernel${width}.exe)
+                        add_custom_command(OUTPUT ${language_kernel_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
                     endif()
                     set(slow_start_dir ${CMAKE_CURRENT_BINARY_DIR}/slow-start-${width})
                     add_custom_command(OUTPUT ${slow_start_dir}/client.exe ${slow_start_dir}/slow-start.dll
