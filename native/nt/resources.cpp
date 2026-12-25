@@ -1,4 +1,5 @@
 #include "resources.h"
+#include "locales.h"
 
 #include <algorithm>
 #include <cstring>
@@ -164,20 +165,15 @@ uint64_t NativeResources::find(uint64_t handle, uint64_t type, uint64_t name, ui
 			break;
 		}
 	}
-	if (!selected && !language && candidates.size() == 1)
-		selected = candidates[0];
-	// A neutral request over several languages takes English, as the guest's default locale is en-US.
-	if (!selected && !language) {
-		const auto english = std::find_if(candidates.begin(), candidates.end(), [](const auto *r) { return r->language == 0x409; });
-		const auto primary = std::find_if(candidates.begin(), candidates.end(), [](const auto *r) { return (r->language & 0x3ffU) == 0x09; });
-		if (english != candidates.end())
-			selected = *english;
-		else if (primary != candidates.end())
-			selected = *primary;
+	// A request for no language, whatever its sublanguage, takes the one that serves the thread's interface best.
+	if (!selected && !(language & 0x3ff)) {
+		const auto order = interface_order(environment.thread_id(), environment.thread_locale());
+		selected = *std::min_element(candidates.begin(), candidates.end(), [&](const auto *left, const auto *right) {
+			return language_rank(left->language, order) < language_rank(right->language, order);
+		});
 	}
 	if (!selected) {
-		// Locale-dependent fallback needs thread NLS state; never invent a preferred language.
-		environment.set_last_error(language ? 1815 : 120);
+		environment.set_last_error(1815);
 		return 0;
 	}
 	return image->loaded.base() + selected->entry_address;
