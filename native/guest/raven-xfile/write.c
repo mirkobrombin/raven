@@ -414,3 +414,78 @@ void x_list_templates(const x_object *object, const x_template **list, UINT *cou
 	for (UINT index = 0; index < object->count; ++index)
 		x_list_templates(object->children[index], list, count, room);
 }
+
+/* The file in blocks of 32 KiB, each with its sizes before it. */
+static BYTE *compress(const writer *from, size_t *size)
+{
+	enum { BLOCK = 32768 };
+	const size_t body = from->size - 16;
+	BYTE *const out = HeapAlloc(GetProcessHeap(), 0, 20 + (body / BLOCK + 1) * (BLOCK + 11));
+	size_t at = 20;
+	if (!out)
+		return NULL;
+	memcpy(out, from->data, 16);
+	memcpy(out + 8, "bzip", 4);
+	memcpy(out + 16, &(DWORD){(DWORD)from->size}, 4);
+	for (size_t start = 0; start < body; start += BLOCK) {
+		const size_t end = MIN(start + BLOCK, body);
+		const size_t packed = mszip_deflate(from->data + 16, start, end, out + at + 4);
+		const WORD counts[] = {(WORD)(end - start), (WORD)packed};
+		memcpy(out + at, counts, 4);
+		at += 4 + packed;
+	}
+	*size = at;
+	return out;
+}
+
+BYTE *x_write(const x_template *const *templates, UINT template_count, x_object *const *objects, UINT object_count, DWORD format, size_t *size)
+{
+	writer to = {.text = (format & 3) == X_TEXT};
+	put_text(&to, to.text ? "xof 0303txt 0032" : "xof 0303bin 0032");
+	if (to.text)
+		put_text(&to, "\r\n");
+	for (UINT index = 0; index < template_count; ++index)
+		write_template(&to, templates[index]);
+	for (UINT index = 0; index < object_count; ++index) {
+		write_object(&to, objects[index]);
+		if (to.text)
+			put_text(&to, "\r\n\r\n");
+	}
+	BYTE *out = to.failed ? NULL : to.data;
+	*size = to.size;
+	if (out && format & X_COMPRESSED)
+		out = compress(&to, size);
+	if (out != to.data)
+		HeapFree(GetProcessHeap(), 0, to.data);
+	return out;
+}
+
+/* ---- objects to write ---- */
+
+/* The texts of the values, which are pointers in the program's memory, become the file's own. */
+static BOOL own_texts(x_file *file, const x_template *of, BYTE **at)
+{
+	DWORD *const counts = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (of->count + 1) * sizeof *counts);
+	BOOL fine = counts != NULL;
+	for (UINT index = 0; fine && index < of->count; ++index) {
+		const x_member *const member = &of->members[index];
+		for (ULONGLONG times = member_times(member, counts); fine && times; --times) {
+			if (member->type == X_STRUCT) {
+				fine = own_texts(file, member->of, at);
+				continue;
+			}
+			if (member->type == X_STRING) {
+				const char *from;
+				memcpy(&from, *at, sizeof from);
+				char *const own = x_copy_text(file, from ? from : "", from ? strlen(from) : 0);
+				fine = own != NULL;
+				memcpy(*at, &own, sizeof own);
+			} else {
+				counts[index] = whole_value(member->type, *at);
+			}
+			*at += types[member->type].size;
+		}
+	}
+	HeapFree(GetProcessHeap(), 0, counts);
+	return fine;
+}
