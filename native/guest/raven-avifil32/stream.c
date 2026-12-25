@@ -88,3 +88,94 @@ EXPORT HRESULT WINAPI AVIFileInfoA(PAVIFILE file, LPAVIFILEINFOA info, LONG size
 	WideCharToMultiByte(CP_ACP, 0, wide.szFileType, -1, info->szFileType, sizeof info->szFileType, NULL, NULL);
 	return status;
 }
+
+EXPORT HRESULT WINAPI AVIFileGetStream(PAVIFILE file, PAVISTREAM *out, DWORD type, LONG number)
+{
+	return file ? file->lpVtbl->GetStream(file, out, type, number) : AVIERR_BADHANDLE;
+}
+EXPORT HRESULT WINAPI AVIFileCreateStreamW(PAVIFILE file, PAVISTREAM *out, AVISTREAMINFOW *info)
+{
+	return file ? file->lpVtbl->CreateStream(file, out, info) : AVIERR_BADHANDLE;
+}
+
+static void widen_info(const AVISTREAMINFOA *info, AVISTREAMINFOW *wide)
+{
+	CopyMemory(wide, info, FIELD_OFFSET(AVISTREAMINFOA, szName));
+	MultiByteToWideChar(CP_ACP, 0, info->szName, -1, wide->szName, ARRAYSIZE(wide->szName));
+}
+
+EXPORT HRESULT WINAPI AVIFileCreateStreamA(PAVIFILE file, PAVISTREAM *out, AVISTREAMINFOA *info)
+{
+	AVISTREAMINFOW wide;
+	if (!info)
+		return AVIERR_BADPARAM;
+	widen_info(info, &wide);
+	return AVIFileCreateStreamW(file, out, &wide);
+}
+
+EXPORT HRESULT WINAPI AVIFileWriteData(PAVIFILE file, DWORD id, LPVOID bytes, LONG size) { return file ? file->lpVtbl->WriteData(file, id, bytes, size) : AVIERR_BADHANDLE; }
+EXPORT HRESULT WINAPI AVIFileReadData(PAVIFILE file, DWORD id, LPVOID bytes, LONG *size) { return file ? file->lpVtbl->ReadData(file, id, bytes, size) : AVIERR_BADHANDLE; }
+EXPORT HRESULT WINAPI AVIFileEndRecord(PAVIFILE file) { return file ? file->lpVtbl->EndRecord(file) : AVIERR_BADHANDLE; }
+
+/* ---- Streams ---- */
+
+EXPORT HRESULT WINAPI AVIStreamOpenFromFileW(PAVISTREAM *out, LPCWSTR path, DWORD type, LONG number, UINT mode, CLSID *handler)
+{
+	IAVIFile *file;
+	HRESULT status;
+	if (!out)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (FAILED(status = AVIFileOpenW(&file, path, mode, handler)))
+		return status;
+	status = file->lpVtbl->GetStream(file, out, type, number);
+	IAVIFile_Release(file);
+	return status;
+}
+
+EXPORT HRESULT WINAPI AVIStreamOpenFromFileA(PAVISTREAM *out, LPCSTR path, DWORD type, LONG number, UINT mode, CLSID *handler)
+{
+	WCHAR wide[MAX_PATH];
+	if (!path || !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH))
+		return AVIERR_BADPARAM;
+	return AVIStreamOpenFromFileW(out, wide, type, number, mode, handler);
+}
+
+EXPORT HRESULT WINAPI AVIStreamCreate(PAVISTREAM *out, LONG one, LONG other, CLSID *handler)
+{
+	HRESULT status;
+	if (!out)
+		return AVIERR_BADPARAM;
+	*out = NULL;
+	if (!handler)
+		return AVIERR_UNSUPPORTED;
+	if (FAILED(status = CoCreateInstance(handler, NULL, CLSCTX_INPROC_SERVER, &IID_IAVIStream, (void **)out)))
+		return status;
+	if (FAILED(status = (*out)->lpVtbl->Create(*out, one, other))) {
+		IAVIStream_Release(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+EXPORT ULONG WINAPI AVIStreamAddRef(PAVISTREAM stream) { return stream ? IAVIStream_AddRef(stream) : 0; }
+EXPORT ULONG WINAPI AVIStreamRelease(PAVISTREAM stream) { return stream ? IAVIStream_Release(stream) : 0; }
+EXPORT HRESULT WINAPI AVIStreamInfoW(PAVISTREAM stream, LPAVISTREAMINFOW info, LONG size)
+{
+	return stream ? stream->lpVtbl->Info(stream, info, size) : AVIERR_BADHANDLE;
+}
+
+EXPORT HRESULT WINAPI AVIStreamInfoA(PAVISTREAM stream, LPAVISTREAMINFOA info, LONG size)
+{
+	AVISTREAMINFOW wide;
+	HRESULT status;
+	if (!stream)
+		return AVIERR_BADHANDLE;
+	if (!info || size < (LONG)sizeof *info)
+		return AVIERR_BADSIZE;
+	if (FAILED(status = stream->lpVtbl->Info(stream, &wide, sizeof wide)))
+		return status;
+	CopyMemory(info, &wide, FIELD_OFFSET(AVISTREAMINFOA, szName));
+	WideCharToMultiByte(CP_ACP, 0, wide.szName, -1, info->szName, sizeof info->szName, NULL, NULL);
+	return status;
+}
