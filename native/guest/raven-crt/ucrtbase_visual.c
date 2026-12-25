@@ -96,3 +96,94 @@ typedef struct {
 	void *object[1];
 } kept_exception;
 typedef struct { kept_exception *kept; void *unused; } exception_pointer;
+
+/* The image the description of a thrown type counts from. */
+#ifdef __i386__
+#define THROWN_BASE(record) ((const char *)NULL)
+#else
+#define THROWN_BASE(record) ((const char *)(record)->ExceptionInformation[3])
+#endif
+
+static const cxx_throw_info *thrown_info(const EXCEPTION_RECORD *record)
+{
+	return record->ExceptionCode == CXX_EXCEPTION && record->NumberParameters >= 3 ? (const cxx_throw_info *)record->ExceptionInformation[2] : NULL;
+}
+
+/* The description of the thrown type itself, the first of those it can be caught as. */
+static const cxx_catchable *thrown_type(const EXCEPTION_RECORD *record)
+{
+	const cxx_throw_info *const info = thrown_info(record);
+	const char *const base __attribute__((unused)) = THROWN_BASE(record);
+	if (!info || !info->catchable)
+		return NULL;
+	const cxx_catchables *const types = DESCRIBED(base, info->catchable);
+	return types->count > 0 ? DESCRIBED(base, types->types[0]) : NULL;
+}
+
+/* Copies a thrown object by the description of its type. */
+static void copy_thrown(void *to, void *from, const cxx_catchable *type, const char *base)
+{
+	void *const copy = type->copy ? (void *)DESCRIBED(base, type->copy) : NULL;
+	if ((type->flags & TYPE_SIMPLE) || !copy)
+		memcpy(to, from, type->size);
+	else if (type->flags & TYPE_VIRTUAL_BASE)
+		((void (THISCALL *)(void *, void *, int))copy)(to, from, 1);
+	else
+		((void (THISCALL *)(void *, void *))copy)(to, from);
+}
+
+static kept_exception *keep_exception(const EXCEPTION_RECORD *record)
+{
+	const cxx_catchable *const type = thrown_type(record);
+	kept_exception *const kept = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *kept + (type ? type->size : 0));
+	if (!kept)
+		return NULL;
+	kept->record = *record;
+	kept->record.ExceptionRecord = NULL;
+	kept->holders = 1;
+	if (type && record->ExceptionInformation[1]) {
+		copy_thrown(kept->object, (void *)record->ExceptionInformation[1], type, THROWN_BASE(record));
+		kept->record.ExceptionInformation[1] = (ULONG_PTR)kept->object;
+	}
+	return kept;
+}
+
+OWN(void, __ExceptionPtrCreate)(exception_pointer *self) { self->kept = self->unused = NULL; }
+
+OWN(void, __ExceptionPtrDestroy)(exception_pointer *self)
+{
+	kept_exception *const kept = self->kept;
+	self->kept = NULL;
+	if (!kept || InterlockedDecrement(&kept->holders))
+		return;
+	const cxx_throw_info *const info = thrown_info(&kept->record);
+	const char *const base __attribute__((unused)) = THROWN_BASE(&kept->record);
+	if (info && info->destructor && kept->record.ExceptionInformation[1])
+		((void (THISCALL *)(void *))DESCRIBED(base, info->destructor))(kept->object);
+	HeapFree(GetProcessHeap(), 0, kept);
+}
+
+OWN(void, __ExceptionPtrCopy)(exception_pointer *self, const exception_pointer *other)
+{
+	*self = *other;
+	if (self->kept)
+		InterlockedIncrement(&self->kept->holders);
+}
+
+OWN(void, __ExceptionPtrAssign)(exception_pointer *self, const exception_pointer *other)
+{
+	exception_pointer taken;
+	raven_crt___ExceptionPtrCopy(&taken, other);
+	raven_crt___ExceptionPtrDestroy(self);
+	*self = taken;
+}
+
+OWN(void, __ExceptionPtrSwap)(exception_pointer *a, exception_pointer *b)
+{
+	const exception_pointer kept = *a;
+	*a = *b;
+	*b = kept;
+}
+
+OWN(BYTE, __ExceptionPtrToBool)(const exception_pointer *self) { return self->kept != NULL; }
+OWN(BYTE, __ExceptionPtrCompare)(const exception_pointer *a, const exception_pointer *b) { return a->kept == b->kept; }
