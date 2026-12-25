@@ -10265,6 +10265,100 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(qedit_fixture${width} ALL DEPENDS ${qedit_client})
                         add_test(NAME native_qedit_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${qedit_client} -- ${film_path})
                         set_tests_properties(native_qedit_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(amstream_client ${CMAKE_CURRENT_BINARY_DIR}/amstream-client${width}.exe)
+                        add_custom_command(OUTPUT ${amstream_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${amstream_client} ${LOADER_SOURCES}/amstream_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lddraw -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/amstream_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(amstream_fixture${width} ALL DEPENDS ${amstream_client})
+                        add_test(NAME native_amstream_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${amstream_client} -- ${film_path})
+                        set_tests_properties(native_amstream_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(film_commands_client ${CMAKE_CURRENT_BINARY_DIR}/film-commands-client${width}.exe)
+                        add_custom_command(OUTPUT ${film_commands_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${film_commands_client} ${LOADER_SOURCES}/film_commands_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lvfw32 -lwinmm -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/film_commands_client.c ${LOADER_SOURCES}/film_commands_answers.inc ${LOADER_SOURCES}/made_film.h
+                                ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(film_commands_fixture${width} ALL DEPENDS ${film_commands_client})
+                        add_test(NAME native_film_commands_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${film_commands_client})
+                        set_tests_properties(native_film_commands_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(film_window_client ${CMAKE_CURRENT_BINARY_DIR}/film-window-client${width}.exe)
+                        add_custom_command(OUTPUT ${film_window_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${film_window_client} ${LOADER_SOURCES}/film_window_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lvfw32 -lwinmm -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/film_window_client.c ${LOADER_SOURCES}/film_window_answers.inc ${LOADER_SOURCES}/made_film.h
+                                ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(film_window_fixture${width} ALL DEPENDS ${film_window_client})
+                        add_test(NAME native_film_window_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${film_window_client})
+                        set_tests_properties(native_film_window_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(save_film_client ${CMAKE_CURRENT_BINARY_DIR}/save-film-client${width}.exe)
+                        add_custom_command(OUTPUT ${save_film_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${save_film_client} ${LOADER_SOURCES}/save_film_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lavifil32 -lole32 -loleaut32 -lstrmiids -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/save_film_client.c ${LOADER_SOURCES}/save_film_answers.inc ${LOADER_SOURCES}/made_film.h
+                                ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(save_film_fixture${width} ALL DEPENDS ${save_film_client})
+                        add_test(NAME native_save_film_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${save_film_client})
+                        set_tests_properties(native_save_film_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(xact_client ${CMAKE_CURRENT_BINARY_DIR}/xact-client${width}.exe)
+                        add_custom_command(OUTPUT ${xact_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${xact_client} ${LOADER_SOURCES}/xact_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/xact_client.c ${LOADER_SOURCES}/xact_answers.inc ${LOADER_SOURCES}/made_sounds.h ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(xact_fixture${width} ALL DEPENDS ${xact_client})
+                        add_test(NAME native_xact_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${xact_client})
+                        set_tests_properties(native_xact_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(mstask_client ${CMAKE_CURRENT_BINARY_DIR}/mstask-client${width}.exe)
+                        add_custom_command(OUTPUT ${mstask_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mstask_client} ${LOADER_SOURCES}/mstask_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mstask_client.c ${LOADER_SOURCES}/mstask_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mstask_fixture${width} ALL DEPENDS ${mstask_client})
+                        add_test(NAME native_mstask_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${mstask_client})
+                        set_tests_properties(native_mstask_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(dsdmo_client ${CMAKE_CURRENT_BINARY_DIR}/dsdmo-client${width}.exe)
+                        add_custom_command(OUTPUT ${dsdmo_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${dsdmo_client} ${LOADER_SOURCES}/dsdmo_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -ldsound -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/dsdmo_client.c ${LOADER_SOURCES}/dsdmo_answers.inc ${LOADER_SOURCES}/dsdmo_sounds.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(dsdmo_fixture${width} ALL DEPENDS ${dsdmo_client})
+                        add_test(NAME native_dsdmo_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${dsdmo_client})
+                        set_tests_properties(native_dsdmo_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(file_sharing_client ${CMAKE_CURRENT_BINARY_DIR}/file-sharing-client${width}.exe)
+                        add_custom_command(OUTPUT ${file_sharing_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${file_sharing_client} ${LOADER_SOURCES}/file_sharing_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/file_sharing_client.c ${LOADER_SOURCES}/file_sharing_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(file_sharing_fixture${width} ALL DEPENDS ${file_sharing_client})
                         set(mf_video_client ${CMAKE_CURRENT_BINARY_DIR}/mf-video-client${width}.exe)
                         add_custom_command(OUTPUT ${mf_video_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
