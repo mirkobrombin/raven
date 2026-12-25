@@ -288,3 +288,86 @@ static void reading()
 	raw.seekg(100, ios_base::beg);
 	note("bad seek %d %d", raw.rdstate(), int(raw.tellg()));
 }
+
+static void memory()
+{
+	stringstream both;
+	both << "one " << 2 << ' ' << 3.5;
+	string word;
+	int whole = 0;
+	double real = 0;
+	both >> word >> whole >> real;
+	note("both %s %d %g %d", word.c_str(), whole, real, both.rdstate());
+	both.clear();
+	both << " more";
+	both >> word;
+	note("both %s %d [%s]", word.c_str(), both.rdstate(), both.str().c_str());
+	both.str(string("fresh start"));
+	both.clear();
+	both.seekp(2, ios_base::beg);
+	both << "XY";
+	note("both [%s] %d %d", both.str().c_str(), int(both.tellp()), int(both.tellg()));
+	ostringstream at_end(string("begin"), ios_base::out | ios_base::ate), over(string("begin"));
+	at_end << "+end";
+	over << "+e";
+	note("ends [%s] [%s]", at_end.str().c_str(), over.str().c_str());
+	ostringstream added(string("begin"), ios_base::out | ios_base::app);
+	added << "+end";
+	note("added [%s] %d", added.str().c_str(), int(added.tellp()));
+	ostringstream copied;
+	copied << string("a stream into a stream");
+	ostringstream into;
+	istringstream source(copied.str());
+	note("source %d [%s] %d %c", source.rdstate(), source.str().c_str(), int(source.rdbuf()->in_avail()), source.rdbuf()->sgetc());
+	into << source.rdbuf();
+	note("poured [%s]", into.str().c_str());
+}
+
+static void files()
+{
+	const char *const path = "cxx6-library.txt";
+	{
+		ofstream to(path);
+		note("open %d %d", to.is_open(), to.rdstate());
+		to << "first line\nsecond " << 42 << '\n' << string("third") << '\n';
+		note("at %d", int(to.tellp()));
+	}
+	{
+		ifstream from(path);
+		string line;
+		int count = 0;
+		while (getline(from, line))
+			note("file %d %s", ++count, line.c_str());
+		note("end %d", from.rdstate());
+		from.clear();
+		from.seekg(6, ios_base::beg);
+		from >> line;
+		note("seek %s %d", line.c_str(), int(from.tellg()));
+		from.seekg(-3, ios_base::cur);
+		note("back %c %c", from.get(), from.peek());
+		from.close();
+		note("closed %d %d", from.is_open(), from.rdstate());
+	}
+	{
+		fstream both(path, ios_base::in | ios_base::out | ios_base::binary | ios_base::ate);
+		note("size %d", int(both.tellg()));
+		both.seekp(0, ios_base::beg);
+		both << "FIRST";
+		both.seekg(0, ios_base::beg);
+		string line;
+		getline(both, line);
+		note("both %s", line.c_str());
+	}
+	{
+		wofstream wide(path);
+		wide << L"wide " << 7;
+		wide.close();
+		ifstream from(path, ios_base::in | ios_base::binary);
+		char text[32] = "";
+		from.read(text, 31);
+		note("wide file [%s] %d", text, int(from.gcount()));
+	}
+	ifstream none("no such file");
+	note("none %d %d", none.is_open(), none.rdstate());
+	DeleteFileA(path);
+}
