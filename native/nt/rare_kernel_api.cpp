@@ -505,3 +505,47 @@ void register_sorting(const Rare &rare)
 }
 
 /* ---- consoles ---- */
+
+void register_consoles(const Rare &rare)
+{
+	rare.registry.add("VerifyConsoleIoHandle", 1, [rare](ApiCall &call) {
+		auto inner = call.with({0});
+		auto mode = inner.with({call[0], inner.lend(std::vector<uint8_t>(4))});
+		rare.registry.handler("GetConsoleMode")(mode);
+		call.ret(mode.result != 0);
+	});
+	for (const bool wide : {true, false}) {
+		rare.registry.add(wide ? "GetConsoleKeyboardLayoutNameW" : "GetConsoleKeyboardLayoutNameA", 1, [wide](ApiCall &call) {
+			if (wide)
+				call.put_wide(call[0], u"00000409", 9);
+			else
+				call.put_narrow(call[0], "00000409", 9);
+			call.ret(1);
+		});
+		// The program whose keys the aliases of a console are for is always the command line.
+		rare.registry.add(wide ? "GetConsoleInputExeNameW" : "GetConsoleInputExeNameA", 2, [wide](ApiCall &call) {
+			constexpr std::u16string_view name = u"CMD.EXE";
+			if (!call[1] || call.u32(0) <= name.size())
+				return call.ret(name.size() + 1);
+			if (wide)
+				call.put_wide(call[1], name, name.size() + 1);
+			else
+				call.put_narrow(call[1], to_utf8(name), name.size() + 1);
+			call.ret(name.size());
+		});
+	}
+	rare.answer("SetConsoleInputExeNameA", 1, 1);
+	rare.answer("SetConsoleInputExeNameW", 1, 1);
+	rare.answer("GetNumberOfConsoleFonts", 0, 1);
+	rare.answer("SetConsoleFont", 2, 1);
+	rare.answer("SetConsoleIcon", 1, 1);
+	rare.answer("SetConsoleKeyShortcuts", 4, 1);
+	rare.answer("GetConsoleFontInfo", 4, 0);
+	// A console here keeps no lines of its own: the terminal does.
+	for (const auto *name : {"GetConsoleCommandHistoryA", "GetConsoleCommandHistoryW"})
+		rare.answer(name, 3, 0);
+	for (const auto *name : {"GetConsoleCommandHistoryLengthA", "GetConsoleCommandHistoryLengthW", "ExpungeConsoleCommandHistoryA", "ExpungeConsoleCommandHistoryW"})
+		rare.answer(name, 1, 0);
+}
+
+/* ---- the machine and its processes ---- */
