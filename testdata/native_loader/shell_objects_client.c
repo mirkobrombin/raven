@@ -326,3 +326,41 @@ static int try_values(void)
 }
 
 /* ---- the table of running objects ---- */
+
+static int try_running(void)
+{
+	IRunningObjectTable *table;
+	IMoniker *moniker, *same;
+	IUnknown *found;
+	DWORD cookie;
+	if (GetRunningObjectTable(0, &table) || CreateFileMoniker(L"C:\\raven\\Running.txt", &moniker) || CreateFileMoniker(L"C:\\RAVEN\\running.txt", &same))
+		return 180;
+	if (IRunningObjectTable_Register(table, 0x80, (IUnknown *)moniker, moniker, &cookie) != E_INVALIDARG ||
+		IRunningObjectTable_Register(table, ROTFLAGS_REGISTRATIONKEEPSALIVE, (IUnknown *)table, moniker, &cookie))
+		return 181;
+	if (IRunningObjectTable_IsRunning(table, same) || IRunningObjectTable_GetObject(table, same, &found) || IUnknown_Release(found) == 0)
+		return 182;
+	if (IRunningObjectTable_Revoke(table, cookie) || IRunningObjectTable_IsRunning(table, same) != S_FALSE || IRunningObjectTable_GetObject(table, same, &found) != MK_E_UNAVAILABLE)
+		return 183;
+	return 0;
+}
+
+int raven_entry(void)
+{
+	int failed;
+	CoInitialize(NULL);
+	GetTempPathW(MAX_PATH, folder);
+	lstrcatW(folder, L"raven-shell-objects");
+	CreateDirectoryW(folder, NULL);
+	join(first, folder, L"first.txt");
+	join(second, folder, L"second.txt");
+	join(below, folder, L"below");
+	CreateDirectoryW(below, NULL);
+	if (!write_file(first) || !write_file(second))
+		return 1;
+	if ((failed = try_classes()) || (failed = try_files()) || (failed = try_lists()) || (failed = try_progress()) || (failed = try_defaults()) || (failed = try_categories()) ||
+		(failed = try_desktop()) || (failed = try_values()) || (failed = try_running()))
+		return failed;
+	CoUninitialize();
+	return 0;
+}
