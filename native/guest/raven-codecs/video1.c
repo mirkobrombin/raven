@@ -40,3 +40,99 @@ static void put(const canvas *to, LONG x, LONG y, WORD colour, WORD bits)
 }
 
 static WORD word_at(const BYTE *data) { return (WORD)(data[0] | data[1] << 8); }
+
+static LRESULT draw(instance *self, const BITMAPINFOHEADER *in, const BYTE *data, DWORD size, const canvas *to)
+{
+	const BYTE *const end = data + size;
+	const WORD bits = in->biBitCount;
+	DWORD skip = 0;
+	(void)self;
+	for (LONG top = 0; top < to->height; top += 4)
+		for (LONG left = 0; left < to->width; left += 4) {
+			WORD colours[8];
+			int count = 1;
+			if (skip) {
+				--skip;
+				continue;
+			}
+			if (end - data < 2)
+				return ICERR_OK;
+			const WORD mask = word_at(data);
+			data += 2;
+			if (mask >> 8 >= 0x84 && mask >> 8 < 0x88) {
+				skip = mask - 0x8400;
+				if (skip)
+					--skip;
+				/* One that leads beyond the picture ends in the last row of squares when there are 256 colours. */
+				const DWORD across = (DWORD)(to->width + 3) / 4, next = (DWORD)(top * across + left) / 4 + skip + 1, last = ((DWORD)to->height - 1) / 4;
+				if (bits == 8 && next > (last + 1) * across) {
+					top = (LONG)last * 4, left = (LONG)(next % across) * 4 - 4;
+					skip = 0;
+				}
+				continue;
+			}
+			if (bits == 8) {
+				count = mask >> 8 < 0x80 ? 2 : mask >> 8 >= 0x88 ? 8 : 1;
+				if (count > 1 && end - data < count)
+					return ICERR_OK;
+				for (int index = 0; index < count && count > 1; ++index)
+					colours[index] = *data++;
+				if (count == 1)
+					colours[0] = mask & 0xff;
+			} else {
+				if (mask < 0x8000) {
+					if (end - data < 4)
+						return ICERR_OK;
+					count = word_at(data) & 0x8000 ? 8 : 2;
+					if (end - data < count * 2)
+						return ICERR_OK;
+					for (int index = 0; index < count; ++index, data += 2)
+						colours[index] = word_at(data);
+				} else
+					colours[0] = mask & 0x7fff;
+			}
+			for (int pixel = 0; pixel < 16; ++pixel) {
+				const int x = pixel & 3, y = pixel >> 2, second = !(mask >> pixel & 1);
+				put(to, left + x, top + y, count == 1 ? colours[0] : count == 2 ? colours[second] : colours[(y & 2) << 1 | (x & 2) | second], bits);
+			}
+		}
+	return ICERR_OK;
+}
+
+/* ---- making them ---- */
+
+static BOOL takes(const BITMAPINFOHEADER *in) { return in->biBitCount == 8 || in->biBitCount == 16 || in->biBitCount == 24 || in->biBitCount == 32; }
+static WORD packs(const BITMAPINFOHEADER *in) { return in->biBitCount == 8 ? 8 : 16; }
+static DWORD most(LONG width, LONG height, WORD bits) { return (DWORD)(width / 4) * (height / 4) * (bits == 8 ? 10 : 18) + 2; }
+
+typedef struct {
+	BYTE red, green, blue;
+	/* As the stream has it. */
+	WORD code;
+} colour;
+
+static colour colour_at(const BITMAPINFOHEADER *in, const BYTE *bits, LONG x, LONG y)
+{
+	const BYTE *const at = bits + (LONG_PTR)y * pitch_of(in->biWidth, in->biBitCount) + x * in->biBitCount / 8;
+	colour made;
+	if (in->biBitCount == 8) {
+		const DWORD count = in->biClrUsed && in->biClrUsed <= 256 ? in->biClrUsed : 256;
+		const RGBQUAD *const colours = (const RGBQUAD *)((const BYTE *)in + in->biSize);
+		made.code = *at;
+		made.red = *at < count ? colours[*at].rgbRed : 0, made.green = *at < count ? colours[*at].rgbGreen : 0, made.blue = *at < count ? colours[*at].rgbBlue : 0;
+	} else if (in->biBitCount == 16) {
+		made.code = word_at(at) & 0x7fff;
+		made.red = (BYTE)(made.code >> 10 << 3), made.green = (BYTE)(made.code >> 2 & 0xf8), made.blue = (BYTE)(made.code << 3);
+	} else {
+		made.red = at[2], made.green = at[1], made.blue = at[0];
+		made.code = (WORD)(at[2] >> 3 << 10 | at[1] >> 3 << 5 | at[0] >> 3);
+	}
+	return made;
+}
+
+static int apart(const colour *left, const colour *right)
+{
+	const int red = left->red - right->red, green = left->green - right->green, blue = left->blue - right->blue;
+	return red * red * 3 + green * green * 6 + blue * blue;
+}
+static int light(const colour *of) { return of->red * 3 + of->green * 6 + of->blue; }
