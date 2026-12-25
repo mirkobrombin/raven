@@ -163,3 +163,93 @@ static void clamp_scroll(document *page)
 	page->scroll_x = max(0, min(page->scroll_x, most_x));
 	page->scroll_y = max(0, min(page->scroll_y, most_y));
 }
+
+BOOL update_layout(document *page)
+{
+	const html_host host = {page, host_picture_size, host_picture_draw, host_style_sheet, host_part_size, host_part_draw};
+	SIZE size;
+	BOOL scrolls, tall, wide;
+	int width, height;
+	if (page->laying)
+		return page->layout != NULL;
+	settle(page);
+	view_size(page, &size);
+	if (page->layout && !page->stale && page->box.right - page->box.left == size.cx && page->box.bottom - page->box.top == size.cy)
+		return TRUE;
+	page->laying = TRUE;
+	if (page->stale || !page->layout) {
+		builder text = {0};
+		char *markup;
+		html_free(page->layout);
+		page->layout = NULL;
+		page->stale = FALSE;
+		write_layout(page, &text);
+		if ((markup = narrow(text.text ? text.text : L"", -1)))
+			page->layout = html_make(markup, NULL, &host, size.cx, size.cy);
+		release_memory(markup);
+		release_memory(text.text);
+	}
+	if (!page->layout) {
+		page->laying = FALSE;
+		return FALSE;
+	}
+	SetRect(&page->box, page->box.left, page->box.top, page->box.left + size.cx, page->box.top + size.cy);
+	scrolls = may_scroll(page);
+	html_layout(page->layout, width = size.cx, height = size.cy, &page->extent);
+	/* A bar takes its room from the page, which may then need the other one. */
+	if ((tall = scrolls && page->extent.cy > height))
+		html_layout(page->layout, width -= GetSystemMetrics(SM_CXVSCROLL), height, &page->extent);
+	if ((wide = scrolls && page->extent.cx > width)) {
+		height -= GetSystemMetrics(SM_CYHSCROLL);
+		if (!tall && page->extent.cy > height) {
+			tall = TRUE;
+			width -= GetSystemMetrics(SM_CXVSCROLL);
+		}
+		html_layout(page->layout, width, height, &page->extent);
+	}
+	page->laid_width = width;
+	page->laid_height = height;
+	clamp_scroll(page);
+	if (page->window) {
+		set_bar(page, SB_VERT, tall ? page->extent.cy : 0, tall ? height : 0, page->scroll_y);
+		set_bar(page, SB_HORZ, wide ? page->extent.cx : 0, wide ? width : 0, page->scroll_x);
+	}
+	page->laying = FALSE;
+	place_fields(page);
+	return TRUE;
+}
+
+BOOL element_box(node *element, BOOL inner, RECT *box)
+{
+	SetRectEmpty(box);
+	return update_layout(element->page) && element->number >= 0 && html_box(element->page->layout, element->number, inner, box);
+}
+
+BOOL is_shown(node *one)
+{
+	RECT box;
+	return element_box(one, FALSE, &box) && !IsRectEmpty(&box);
+}
+
+node *element_at(document *page, int x, int y)
+{
+	return update_layout(page) ? numbered(page, html_at(page->layout, x + page->scroll_x, y + page->scroll_y)) : NULL;
+}
+
+void refresh_view(document *page)
+{
+	if (page->window)
+		InvalidateRect(page->window, NULL, FALSE);
+	else if (page->view_sink)
+		IAdviseSink_OnViewChange(page->view_sink, DVASPECT_CONTENT, -1);
+}
+
+void page_changed(document *page)
+{
+	if (!page)
+		return;
+	page->stale = TRUE;
+	refresh_view(page);
+}
+
+/* ---- scrolling ---- */
