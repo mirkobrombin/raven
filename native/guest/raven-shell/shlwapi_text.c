@@ -92,3 +92,97 @@ LPSTR WINAPI StrNCatA(LPSTR to, LPCSTR from, int room)
 		lstrcpynA(to + lstrlenA(to), from, room);
 	return to;
 }
+
+LPSTR WINAPI StrDupA(LPCSTR text)
+{
+	const int size = text ? lstrlenA(text) + 1 : 0;
+	char *const copy = text ? LocalAlloc(LMEM_FIXED, size) : NULL;
+	if (copy)
+		memcpy(copy, text, size);
+	return copy;
+}
+
+int WINAPI SHUnicodeToAnsiCP(UINT page, LPCWSTR from, LPSTR to, int room)
+{
+	if (!to || room <= 0)
+		return 0;
+	*to = 0;
+	if (!from)
+		return 1;
+	int length = lstrlenW(from), written;
+	while (!(written = WideCharToMultiByte(page, 0, from, length + 1, to, room, NULL, NULL)) && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+		/* As many whole characters as fit before the null. */
+		int count = 0, size = 0;
+		while (count < length) {
+			const int more = WideCharToMultiByte(page, 0, from + count, 1, NULL, 0, NULL, NULL);
+			if (size + more >= room)
+				break;
+			size += more;
+			++count;
+		}
+		WideCharToMultiByte(page, 0, from, count, to, size, NULL, NULL);
+		to[size] = 0;
+		return size + 1;
+	}
+	return written;
+}
+
+int WINAPI SHAnsiToUnicodeCP(UINT page, LPCSTR from, LPWSTR to, int room)
+{
+	if (!to || room <= 0)
+		return 0;
+	*to = 0;
+	if (!from)
+		return 1;
+	int written = MultiByteToWideChar(page, 0, from, -1, to, room);
+	if (!written && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+		to[room - 1] = 0;
+		written = room;
+	}
+	return written;
+}
+
+int WINAPI SHUnicodeToAnsi(LPCWSTR from, LPSTR to, int room) { return SHUnicodeToAnsiCP(CP_ACP, from, to, room); }
+int WINAPI SHAnsiToUnicode(LPCSTR from, LPWSTR to, int room) { return SHAnsiToUnicodeCP(CP_ACP, from, to, room); }
+
+int WINAPI SHAnsiToAnsi(LPCSTR from, LPSTR to, int room)
+{
+	int at = 0;
+	if (!to || room <= 0 || !from)
+		return 0;
+	for (; at + 1 < room && from[at]; ++at)
+		to[at] = from[at];
+	to[at] = 0;
+	return from[at] ? 0 : at + 1;
+}
+
+int WINAPI SHUnicodeToUnicode(LPCWSTR from, LPWSTR to, int room)
+{
+	int at = 0;
+	if (!to || room <= 0 || !from)
+		return 0;
+	for (; at + 1 < room && from[at]; ++at)
+		to[at] = from[at];
+	to[at] = 0;
+	return from[at] ? 0 : at + 1;
+}
+
+/* ---- searches ---- */
+
+LPCWSTR WINAPI StrChrNW(LPCWSTR text, WCHAR wanted, UINT count)
+{
+	for (; text && count && *text; --count, ++text)
+		if (*text == wanted)
+			return text;
+	return NULL;
+}
+
+LPSTR WINAPI StrChrIA(LPCSTR text, WORD wanted)
+{
+	for (; text && *text; text = CharNextA(text)) {
+		const WORD letter = IsDBCSLeadByte(*text) && text[1] ? (BYTE)text[0] | (BYTE)text[1] << 8 : (BYTE)*text;
+		if (!ChrCmpIA(letter, wanted))
+			return (LPSTR)text;
+	}
+	return NULL;
+}
