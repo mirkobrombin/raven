@@ -185,3 +185,89 @@ static void to_program_page(PROPVARIANT *value, UINT page)
 	}
 	LocalFree(wide);
 }
+
+HRESULT WINAPI SHPropStgReadMultiple(IPropertyStorage *properties, UINT page, ULONG count, const PROPSPEC *names, PROPVARIANT *values)
+{
+	const HRESULT status = IPropertyStorage_ReadMultiple(properties, count, names, values);
+	if (status != S_OK)
+		return FAILED(status) ? status : E_FAIL;
+	if (!page)
+		page = page_of(properties);
+	for (ULONG index = 0; index < count; ++index)
+		to_program_page(&values[index], page);
+	return status;
+}
+
+HRESULT WINAPI SHPropStgWriteMultiple(IPropertyStorage *properties, UINT *page, ULONG count, const PROPSPEC *names, PROPVARIANT *values, PROPID first)
+{
+	const UINT known = page && *page ? *page : page_of(properties);
+	if (page)
+		*page = known;
+	return IPropertyStorage_WriteMultiple(properties, count, names, values, first);
+}
+
+HRESULT WINAPI SHPropStgCreate(IPropertySetStorage *sets, REFFMTID format, const CLSID *class, DWORD flags, DWORD mode, DWORD how, IPropertyStorage **out, UINT *page)
+{
+	if (!sets || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (page)
+		*page = 0;
+	HRESULT status = IPropertySetStorage_Open(sets, format, mode, out);
+	if (SUCCEEDED(status) && how == CREATE_ALWAYS) {
+		IPropertyStorage_Release(*out);
+		*out = NULL;
+		IPropertySetStorage_Delete(sets, format);
+		status = STG_E_FILENOTFOUND;
+	}
+	if (status == STG_E_FILENOTFOUND && how != OPEN_EXISTING)
+		status = IPropertySetStorage_Create(sets, format, class, flags, mode, out);
+	if (SUCCEEDED(status) && page)
+		*page = page_of(*out);
+	return status;
+}
+
+/* ---- how folders are shown ---- */
+
+/* The settings with a value under Explorer's key, by the bit that asks for each and the word and the bit of the state it is in. */
+static const struct {
+	DWORD asked;
+	const WCHAR *name;
+	int word, bit;
+	/* Whether the value says the opposite. */
+	BOOL opposite;
+} settings[] = {{SSF_SHOWALLOBJECTS, L"Hidden", 0, 0, FALSE}, {SSF_SHOWEXTENSIONS, L"HideFileExt", 0, 1, TRUE}, {SSF_SHOWCOMPCOLOR, L"ShowCompColor", 0, 4, FALSE},
+	{SSF_DONTPRETTYPATH, L"DontPrettyPath", 0, 8, FALSE}, {SSF_MAPNETDRVBUTTON, L"MapNetDrvBtn", 0, 10, FALSE}, {SSF_SHOWINFOTIP, L"ShowInfoTip", 0, 11, FALSE},
+	{SSF_HIDEICONS, L"HideIcons", 0, 12, FALSE}, {SSF_WEBVIEW, L"WebView", 0, 13, FALSE}, {SSF_FILTER, L"Filter", 0, 14, FALSE},
+	{SSF_SHOWSUPERHIDDEN, L"ShowSuperHidden", 0, 15, FALSE}, {SSF_NONETCRAWLING, L"NoNetCrawling", 0, 16, FALSE}, {SSF_SEPPROCESS, L"SeparateProcess", 7, 0, FALSE},
+	{SSF_AUTOCHECKSELECT, L"AutoCheckSelect", 7, 3, FALSE}, {SSF_ICONSONLY, L"IconsOnly", 7, 4, FALSE}, {SSF_SHOWTYPEOVERLAY, L"ShowTypeOverlay", 7, 5, FALSE},
+	{SSF_SHOWSTATUSBAR, L"ShowStatusBar", 7, 6, FALSE}};
+
+void WINAPI SHGetSetSettings(LPSHELLSTATE state, DWORD asked, BOOL write)
+{
+	static const WCHAR where[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+	HKEY key;
+	if (!state)
+		return;
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, where, 0, NULL, 0, write ? KEY_READ | KEY_WRITE : KEY_READ, NULL, &key, NULL))
+		return;
+	for (int index = 0; index < ARRAYSIZE(settings); ++index) {
+		DWORD value = 0, size = sizeof value, *const flags = (DWORD *)state + settings[index].word;
+		const DWORD bit = 1u << settings[index].bit;
+		if (!(asked & settings[index].asked))
+			continue;
+		if (write) {
+			value = !!(*flags & bit) ^ settings[index].opposite;
+			if (settings[index].asked == SSF_SHOWALLOBJECTS && !value)
+				value = 2;
+			RegSetValueExW(key, settings[index].name, 0, REG_DWORD, (const BYTE *)&value, sizeof value);
+			continue;
+		}
+		*flags &= ~bit;
+		if (!RegQueryValueExW(key, settings[index].name, NULL, NULL, (BYTE *)&value, &size) && (value == 1) != settings[index].opposite)
+			*flags |= bit;
+	}
+	RegCloseKey(key);
+	if (write)
+		SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ShellState");
+}
