@@ -1197,6 +1197,7 @@
       "name": "Windows Runtime interface declarations",
       "paths": [
         "native/guest/raven-composition/microsoft_identities.h",
+        "native/guest/raven-d3d11/interop.c",
         "native/guest/raven-html/html.h",
         "native/guest/raven-html/page.cpp",
         "native/guest/raven-html/paint.cpp",
