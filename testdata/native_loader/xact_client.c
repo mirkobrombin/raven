@@ -568,3 +568,101 @@ static void show_cue(xact_cue_face *cue)
 	}
 	note("\n");
 }
+
+static void test_cues(xact_engine_face *engine)
+{
+	xact_wave_bank_face *wave_bank = NULL;
+	xact_sound_bank_face *bank = NULL;
+	xact_cue_face *cue = NULL, *second = NULL;
+	xact_cue_properties about;
+	WORD count = 0;
+	DWORD state = 0xbad;
+	float value;
+	note("sounds: %08x\n", CALL(engine, sound_bank, sounds.data, sounds.size, 0, 0, &bank));
+	if (!bank)
+		return;
+	CALL(bank, cue_count, &count);
+	note("cues: %d", count);
+	for (int at = 0; at < CUES; ++at)
+		note(" %d", CALL(bank, cue_index, cue_names[at]));
+	note(" %d", CALL(bank, cue_index, "C1"));
+	note(" %d", CALL(bank, cue_index, "none"));
+	note("\n");
+	for (WORD at = 0; at <= CUES; ++at) {
+		memset(&about, 0xcc, sizeof about);
+		note("cue %d", at);
+		note(": %08x", CALL(bank, cue_properties, at, &about));
+		if (at < CUES)
+			note(" '%s' %d %d %d %d %d", about.name, about.interactive, about.variable, about.variations, about.limit, about.instances);
+		note("\n");
+	}
+	want_all(engine);
+	cue = NULL;
+	note("no waves: %08x", CALL(bank, prepare, CUE_PLAIN, 0, 0, &cue));
+	note(" %08x\n", CALL(bank, play, CUE_PLAIN, 0, 0, NULL));
+	CALL(engine, memory_wave_bank, waves.data, waves.size, 0, 0, &wave_bank);
+	work(engine, 0);
+	show_heard("no waves");
+	note("past the end: %08x", CALL(bank, prepare, CUES, 0, 0, &cue));
+	note(" %08x", CALL(bank, play, CUES, 0, 0, &cue));
+	note(" %08x", CALL(bank, stop, CUES, 0));
+	note("\n");
+	for (WORD at = 0; at < CUES; ++at) {
+		cue = NULL;
+		note("prepare %d", at);
+		note(": %08x", CALL(bank, prepare, at, 0, 0, &cue));
+		if (!cue) {
+			note("\n");
+			continue;
+		}
+		note(" %x\n", state_of_cue(cue));
+		show_cue(cue);
+		note("gone %08x\n", CALL(cue, destroy));
+	}
+	work(engine, 0);
+	show_heard("only prepared");
+	/* From one end to the other. */
+	static const BYTE whole[] = {CUE_PLAIN, CUE_TRACKS, CUE_MARKS, CUE_STOPS, CUE_ORDERED, CUE_ORDERED, CUE_ORDERED, CUE_ORDERED};
+	for (int at = 0; at < (int)ARRAYSIZE(whole); ++at) {
+		CALL(bank, prepare, whole[at], 0, 0, &cue);
+		CALL(bank, get_state, &state);
+		note("play %d", whole[at]);
+		note(": %08x", CALL(cue, play));
+		note(" bank %x", state);
+		note(" again %08x", CALL(cue, play));
+		note(" %x", wait_for_cue(engine, cue, XACT_STOPPED));
+		note(" play %08x", CALL(cue, play));
+		note(" stop %08x", CALL(cue, stop, 0));
+		note(" pause %08x", CALL(cue, pause, TRUE));
+		note("\n");
+		if (at == 4 || at == 5)
+			show_cue(cue);
+		note("gone %08x\n", CALL(cue, destroy));
+		work(engine, 0);
+		show_heard("played");
+	}
+	/* Held up, and stopped in both ways. */
+	for (int way = 0; way < 2; ++way) {
+		CALL(bank, prepare, CUE_LOOP, 0, 0, &cue);
+		note("loop: pause %08x", CALL(cue, pause, TRUE));
+		note(" %x", state_of_cue(cue));
+		note(" play %08x", CALL(cue, play));
+		work(engine, 50);
+		note(" %x", state_of_cue(cue));
+		note(" go on %08x", CALL(cue, pause, FALSE));
+		work(engine, 100);
+		note(" %x", state_of_cue(cue));
+		show_cue(cue);
+		note("stop %08x", CALL(cue, stop, way));
+		note(" %x\n", wait_for_cue(engine, cue, XACT_STOPPED));
+		CALL(cue, destroy);
+		work(engine, 0);
+		heard_count = 0;
+	}
+	/* By category. */
+	CALL(bank, play, CUE_LOOP, 0, 0, &cue);
+	work(engine, 50);
+	note("category: pause %08x", CALL(engine, pause, 2, TRUE));
+	note(" %x", state_of_cue(cue));
+	note(" %08x", CALL(engine, pause, 0, FALSE));
+	note(" %x", state_of_cue(cue));
