@@ -447,3 +447,96 @@ static BOOL has_alpha(const surface *what)
 	const DDPIXELFORMAT *const format = &what->about.ddpfPixelFormat;
 	return (format->dwFlags & (DDPF_ALPHAPIXELS | DDPF_ALPHA)) != 0 || (format->dwFlags & DDPF_FOURCC && format->dwFourCC != MAKEFOURCC('D', 'X', 'T', '1'));
 }
+
+static void send_textures(device *self)
+{
+	settings *const now = &self->now;
+	card *const on = self->owner->card;
+	BOOL test = FALSE;
+	for (DWORD stage = 0; stage < STAGES; ++stage) {
+		surface *const from = now->textures[stage];
+		const BOOL keyed = from && now->render[D3DRENDERSTATE_COLORKEYENABLE] && from->about.dwFlags & DDSD_CKSRCBLT;
+		const DWORD *const set = now->stage[stage];
+		image *const texture = from && set[D3DTSS_COLOROP] != D3DTOP_DISABLE ? texture_of(from, keyed) : NULL;
+		card_texture(on, stage, texture);
+		if (set[D3DTSS_COLOROP] == D3DTOP_DISABLE)
+			break;
+		DWORD color = set[D3DTSS_COLOROP], color_1 = set[D3DTSS_COLORARG1], alpha = set[D3DTSS_ALPHAOP], alpha_1 = set[D3DTSS_ALPHAARG1];
+		if (!texture) {
+			/* Without a texture the stage hands on what it was given. */
+			if ((color_1 & D3DTA_SELECTMASK) == D3DTA_TEXTURE || (set[D3DTSS_COLORARG2] & D3DTA_SELECTMASK) == D3DTA_TEXTURE)
+				color = D3DTOP_SELECTARG1, color_1 = D3DTA_CURRENT;
+			if ((alpha_1 & D3DTA_SELECTMASK) == D3DTA_TEXTURE || (set[D3DTSS_ALPHAARG2] & D3DTA_SELECTMASK) == D3DTA_TEXTURE)
+				alpha = D3DTOP_SELECTARG1, alpha_1 = D3DTA_CURRENT;
+		} else if (!stage && !has_alpha(from) && self->version != DEVICE_7 && alpha == D3DTOP_SELECTARG1 && now->render[D3DRENDERSTATE_TEXTUREMAPBLEND] == D3DTBLEND_MODULATE) {
+			/* The first versions take the alpha of the vertices where the texture has none. */
+			alpha = keyed ? D3DTOP_MODULATE : D3DTOP_SELECTARG2;
+		} else if (keyed && alpha != D3DTOP_SELECTARG1 && alpha != D3DTOP_MODULATE) {
+			alpha = D3DTOP_MODULATE, alpha_1 = D3DTA_TEXTURE;
+		}
+		card_stage(on, stage, D3DTSS_COLOROP, color);
+		card_stage(on, stage, D3DTSS_COLORARG1, color_1);
+		card_stage(on, stage, D3DTSS_ALPHAOP, alpha);
+		card_stage(on, stage, D3DTSS_ALPHAARG1, alpha_1);
+		test |= keyed;
+	}
+	/* What the key makes transparent is not drawn. */
+	test &= !now->render[D3DRENDERSTATE_ALPHATESTENABLE];
+	card_state(on, D3DRENDERSTATE_ALPHATESTENABLE, test || now->render[D3DRENDERSTATE_ALPHATESTENABLE]);
+	card_state(on, D3DRENDERSTATE_ALPHAFUNC, test ? D3DCMP_NOTEQUAL : now->render[D3DRENDERSTATE_ALPHAFUNC]);
+	card_state(on, D3DRENDERSTATE_ALPHAREF, test ? 0 : now->render[D3DRENDERSTATE_ALPHAREF]);
+}
+
+BOOL use_device(device *self, BOOL lit)
+{
+	draw *const owner = self->owner;
+	image *const target = target_of(self->target, FALSE);
+	if (!target)
+		return FALSE;
+	card_target(owner->card, target, self->depth && !self->depth->emptied ? target_of(self->depth, FALSE) : NULL);
+	if (owner->drawing != self) {
+		owner->drawing = self;
+		send_all(self);
+	}
+	send_textures(self);
+	card_state(owner->card, D3DRENDERSTATE_LIGHTING, lit);
+	/* The view follows the target, which the copies before may have changed. */
+	send_view(self);
+	return TRUE;
+}
+
+/* ---- blocks of states ---- */
+
+static void drop_block(block *gone)
+{
+	drop_settings(&gone->values);
+	release(gone->held.lamps);
+	release(gone->held.lamps_on);
+	release(gone);
+}
+void drop_blocks(device *self)
+{
+	if (self->recording)
+		drop_block(self->recording);
+	self->recording = NULL;
+	while (self->blocks) {
+		block *const gone = self->blocks;
+		self->blocks = gone->next;
+		drop_block(gone);
+	}
+}
+
+static block *block_named(device *self, DWORD name)
+{
+	block *at = self->blocks;
+	while (at && at->name != name)
+		at = at->next;
+	return at;
+}
+static DWORD add_block(device *self, block *made)
+{
+	made->name = ++self->block_names;
+	made->next = self->blocks;
+	self->blocks = made;
+	return made->name;
+}
