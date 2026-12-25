@@ -126,3 +126,101 @@ static void procedures(IDispatch *owner)
 	}
 	IDispatch_Release(list);
 }
+
+int raven_entry(void)
+{
+	IDispatch *control = NULL;
+	CLSID class;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	HRESULT status = CLSIDFromProgID(L"MSScriptControl.ScriptControl", &class);
+	if (SUCCEEDED(status))
+		status = CoCreateInstance(&class, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&control);
+	/* Windows has the control for programs of 32 bits alone; Raven has it for both. */
+	note("control %x\n", status);
+	if (!control) {
+		measured_end();
+		return 0;
+	}
+	/* Before there is a language. */
+	get(control, L"Language");
+	get(control, L"State");
+	get(control, L"Timeout");
+	get(control, L"AllowUI");
+	get(control, L"UseSafeSubset");
+	get(control, L"SitehWnd");
+	one(control, L"AddCode", L"x = 1");
+	one(control, L"Eval", L"1 + 1");
+	get(control, L"Modules");
+	get(control, L"Procedures");
+	get(control, L"CodeObject");
+	put(control, L"Language", text(L"no such language"));
+	put(control, L"Language", text(L"vbscript"));
+	get(control, L"Language");
+	put(control, L"Timeout", number(-2));
+	put(control, L"Timeout", number(-1));
+	put(control, L"State", number(1));
+	get(control, L"State");
+	/* Code and what it answers. */
+	one(control, L"AddCode", L"Dim total\nFunction Add(a, b)\nAdd = a + b\nEnd Function\nSub keep(value)\ntotal = value\nEnd Sub\nFunction none\nEnd Function");
+	one(control, L"Eval", L"Add(2, 3)");
+	one(control, L"ExecuteStatement", L"keep 7");
+	one(control, L"Eval", L"total * 2");
+	const VARIANT add[] = {text(L"Add"), number(20), number(22)}, keep[] = {text(L"keep"), number(9)}, missing[] = {text(L"nobody")}, few[] = {text(L"Add"), number(1)};
+	call(control, L"Run", 3, add);
+	call(control, L"Run", 2, keep);
+	call(control, L"Run", 1, missing);
+	call(control, L"Run", 2, few);
+	problems(control);
+	procedures(control);
+	/* Errors. */
+	one(control, L"Eval", L"1 / 0");
+	problems(control);
+	one(control, L"AddCode", L"x = 1\nIf Then");
+	problems(control);
+	one(control, L"ExecuteStatement", L"Err.Raise 1000, \"me\", \"mine\"");
+	problems(control);
+	/* Objects of the program and the script's own. */
+	IDispatch *const code = get(control, L"CodeObject").pdispVal;
+	const VARIANT sum[] = {number(4), number(5)};
+	call(code, L"Add", 2, sum);
+	get(code, L"total");
+	CLSID dictionary;
+	IDispatch *words = NULL;
+	CLSIDFromProgID(L"Scripting.Dictionary", &dictionary);
+	CoCreateInstance(&dictionary, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&words);
+	const VARIANT given[] = {text(L"words"), object(words), truth(FALSE)}, open[] = {text(L"opened"), object(words), truth(TRUE)}, nothing[] = {text(L"nothing"), object(NULL), truth(FALSE)};
+	call(control, L"AddObject", 3, given);
+	call(control, L"AddObject", 3, given);
+	call(control, L"AddObject", 3, nothing);
+	call(control, L"AddObject", 3, open);
+	one(control, L"ExecuteStatement", L"words.Add \"one\", 1");
+	one(control, L"Eval", L"words.Count");
+	one(control, L"Eval", L"Exists(\"one\")");
+	/* Modules. */
+	IDispatch *const modules = get(control, L"Modules").pdispVal;
+	get(modules, L"Count");
+	const VARIANT second[] = {text(L"second"), object(NULL)}, third[] = {text(L"third"), object(words)}, first = number(1), global = text(L"Global"), last = number(4), zero = number(0);
+	const VARIANT made = call(modules, L"Add", 1, second);
+	call(modules, L"Add", 1, second);
+	call(modules, L"Add", 2, third);
+	get(modules, L"Count");
+	const VARIANT main_module = use(modules, L"Item", DISPATCH_PROPERTYGET, 1, &first);
+	if (main_module.vt == VT_DISPATCH)
+		get(main_module.pdispVal, L"Name");
+	use(modules, L"Item", DISPATCH_PROPERTYGET, 1, &global);
+	use(modules, L"Item", DISPATCH_PROPERTYGET, 1, &last);
+	use(modules, L"Item", DISPATCH_PROPERTYGET, 1, &zero);
+	if (made.vt == VT_DISPATCH && made.pdispVal) {
+		IDispatch *const module = made.pdispVal;
+		get(module, L"Name");
+		one(module, L"AddCode", L"Function own\nown = Add(1, 1)\nEnd Function\nDim total\ntotal = 100");
+		one(module, L"Eval", L"own");
+		one(module, L"Eval", L"total");
+		one(control, L"Eval", L"total");
+		one(control, L"Eval", L"own");
+		procedures(module);
+		const VARIANT own = text(L"own");
