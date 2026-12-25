@@ -86,3 +86,67 @@ static WCHAR **names_of(const WCHAR *given, DWORD *count)
 	}
 	return made;
 }
+
+/* The names of a class in the order of the alphabet, as WMIC shows them when it is asked for all. */
+static WCHAR **all_names(IWbemClassObject *object, DWORD *count)
+{
+	WCHAR **const made = allocate(256 * sizeof *made);
+	BSTR name;
+	*count = 0;
+	IWbemClassObject_BeginEnumeration(object, WBEM_FLAG_NONSYSTEM_ONLY);
+	while (*count < 256 && IWbemClassObject_Next(object, 0, &name, NULL, NULL, NULL) == S_OK) {
+		DWORD at = (*count)++;
+		for (; at && compare_folded(made[at - 1], name) > 0; --at)
+			made[at] = made[at - 1];
+		made[at] = name;
+	}
+	IWbemClassObject_EndEnumeration(object);
+	return made;
+}
+
+/* Columns as wide as their longest value, with the names at their heads. */
+static void put_table(struct Text *text, WCHAR ***rows, DWORD row_count, WCHAR **names, DWORD count)
+{
+	DWORD *const widths = allocate((count + 1) * sizeof *widths);
+	for (DWORD column = 0; column < count; ++column) {
+		widths[column] = length(names[column]);
+		for (DWORD row = 0; row < row_count; ++row)
+			widths[column] = max(widths[column], length(rows[row][column]));
+	}
+	for (DWORD row = 0; row <= row_count; ++row) {
+		for (DWORD column = 0; column < count; ++column)
+			put_field(text, row ? rows[row - 1][column] : names[column], widths[column] + 2, TRUE);
+		text_put(text, L"\r\n");
+	}
+	text_put(text, L"\r\n");
+}
+
+static void put_list(struct Text *text, WCHAR ***rows, DWORD row_count, WCHAR **names, DWORD count)
+{
+	for (DWORD row = 0; row < row_count; ++row) {
+		text_put(text, L"\r\n\r\n");
+		for (DWORD column = 0; column < count; ++column) {
+			text_put(text, names[column]);
+			text_char(text, L'=');
+			text_put(text, rows[row][column]);
+			text_put(text, L"\r\n");
+		}
+	}
+	text_put(text, L"\r\n\r\n");
+}
+
+static void put_commas(struct Text *text, WCHAR ***rows, DWORD row_count, WCHAR **names, DWORD count)
+{
+	WCHAR machine[MAX_COMPUTERNAME_LENGTH + 1] = L"";
+	DWORD size = sizeof machine / sizeof machine[0];
+	GetComputerNameW(machine, &size);
+	text_put(text, L"\r\n");
+	for (DWORD row = 0; row <= row_count; ++row) {
+		text_put(text, row ? machine : L"Node");
+		for (DWORD column = 0; column < count; ++column) {
+			text_char(text, L',');
+			text_put(text, row ? rows[row - 1][column] : names[column]);
+		}
+		text_put(text, L"\r\n");
+	}
+}
