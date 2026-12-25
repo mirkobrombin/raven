@@ -1283,6 +1283,7 @@
         "native/guest/raven-ntdll/debug.c",
         "native/guest/raven-oledb32/convert.c",
         "native/guest/raven-oledb32/data.h",
+        "native/guest/raven-oledb32/errors.c",
         "native/guest/raven-oledb32/moment.c",
         "native/guest/raven-oledb32/numeric.c",
         "native/guest/raven-shell/application_identity.c",
