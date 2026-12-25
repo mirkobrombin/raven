@@ -184,10 +184,8 @@ DWORD_PTR WINAPI SHGetFileInfoW(LPCWSTR path, DWORD attributes, SHFILEINFOW *inf
 		display_name(path, name, MAX_PATH);
 		info->iIcon = kind == ICON_FILE ? file_image(name) : kind;
 	}
-	if (flags & SHGFI_ICON) {
-		HICON (WINAPI *get_icon)(HIMAGELIST, int, UINT) = (void *)GetProcAddress(LoadLibraryW(L"comctl32.dll"), "ImageList_GetIcon");
-		info->hIcon = get_icon ? get_icon(list, info->iIcon, ILD_NORMAL) : NULL;
-	}
+	if (flags & SHGFI_ICON)
+		info->hIcon = system_icon(info->iIcon, (flags & SHGFI_SMALLICON) != 0);
 	if (flags & SHGFI_ATTRIBUTES)
 		/* Part of the file system, can be copied, moved, linked, renamed and deleted; a folder also holds other items. */
 		info->dwAttributes = SFGAO_FILESYSTEM | SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANLINK | SFGAO_CANRENAME | SFGAO_CANDELETE |

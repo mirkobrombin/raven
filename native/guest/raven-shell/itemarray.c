@@ -288,6 +288,21 @@ HRESULT raven_bind_item(const WCHAR *path, REFGUID handler, REFIID iid, void **o
 		return enumerate_folder(path, iid, out);
 	if (IsEqualGUID(handler, &BHID_DataObject) || (IsEqualGUID(handler, &BHID_SFUIObject) && IsEqualIID(iid, &IID_IDataObject)))
 		return raven_add_path(&paths, path) ? raven_files_object(&paths, NULL, iid, out) : E_OUTOFMEMORY;
+	/* The menu, the icon and the class of an item are its folder's to give. */
+	if (IsEqualGUID(handler, &BHID_SFUIObject) || IsEqualGUID(handler, &BHID_AssociationArray)) {
+		const PIDLIST_ABSOLUTE list = ILCreateFromPathW(path);
+		IShellFolder *folder;
+		if (!list)
+			return E_OUTOFMEMORY;
+		result = raven_folder(L"", &IID_IShellFolder, (void **)&folder);
+		if (SUCCEEDED(result)) {
+			PCUITEMID_CHILD item = (PCUITEMID_CHILD)list;
+			result = IShellFolder_GetUIObjectOf(folder, NULL, 1, &item, iid, NULL, out);
+			IShellFolder_Release(folder);
+		}
+		ILFree(list);
+		return result;
+	}
 	if (!IsEqualGUID(handler, &BHID_Stream))
 		return MK_E_NOOBJECT;
 	result = SHCreateStreamOnFileEx(path, STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, NULL, &stream);

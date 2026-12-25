@@ -54,6 +54,7 @@ typedef struct {
 	HIMAGELIST (WINAPI *create)(int, int, UINT, int, int);
 	int (WINAPI *add_masked)(HIMAGELIST, HBITMAP, COLORREF);
 	BOOL (WINAPI *destroy)(HIMAGELIST);
+	HICON (WINAPI *get_icon)(HIMAGELIST, int, UINT);
 } Controls;
 
 typedef struct {
@@ -88,6 +89,7 @@ static BOOL load_controls(void)
 	controls.create = (void *)GetProcAddress(library, "ImageList_Create");
 	controls.add_masked = (void *)GetProcAddress(library, "ImageList_AddMasked");
 	controls.destroy = (void *)GetProcAddress(library, "ImageList_Destroy");
+	controls.get_icon = (void *)GetProcAddress(library, "ImageList_GetIcon");
 	controls.init = (void *)GetProcAddress(library, "InitCommonControlsEx");
 	if (!controls.create || !controls.add_masked || !controls.destroy || !controls.init) {
 		controls.init = NULL;
@@ -199,6 +201,12 @@ HIMAGELIST system_icons(BOOL small)
 	if (made && InterlockedCompareExchangePointer((void **)&lists[which], made, NULL))
 		controls.destroy(made);
 	return lists[which];
+}
+
+HICON system_icon(int picture, BOOL small)
+{
+	const HIMAGELIST list = system_icons(small);
+	return list && controls.get_icon ? controls.get_icon(list, picture, ILD_NORMAL) : NULL;
 }
 
 /* Text ------------------------------------------------------------------------------------------------------ */

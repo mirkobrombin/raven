@@ -15,9 +15,8 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <propsys.h>
-#include "shell.h"
+#include "association.h"
 
-HRESULT raven_item_from_path(const WCHAR *path, REFIID iid, void **out);
 HRESULT raven_bind_items(const WCHAR *base, UINT count, PCUITEMID_CHILD_ARRAY items, REFIID iid, void **out);
 
 /* Item id lists ---------------------------------------------------------------------------------------------- */
@@ -606,10 +605,23 @@ static HRESULT WINAPI folder_ui_object(IShellFolder *face, HWND window, UINT cou
 	*out = NULL;
 	if (count && items && IsEqualIID(iid, &IID_IDataObject))
 		return raven_bind_items(self->path, count, items, iid, out);
-	if (count != 1 || !items || !IsEqualIID(iid, &IID_IShellItem))
+	if (count && items && IsEqualIID(iid, &IID_IContextMenu))
+		return raven_items_menu(window, face, count, items, iid, out);
+	const BOOL icon = IsEqualIID(iid, &IID_IExtractIconW) || IsEqualIID(iid, &IID_IExtractIconA);
+	if (count != 1 || !items || (!icon && !IsEqualIID(iid, &IID_IShellItem) && !IsEqualIID(iid, &IID_IQueryAssociations)))
 		return E_NOINTERFACE;
 	if (!path_of_list(self->path, (PCUIDLIST_RELATIVE)items[0], full, MAX_PATH))
 		return E_INVALIDARG;
+	if (icon)
+		return raven_path_icon(full, iid, out);
+	if (IsEqualIID(iid, &IID_IQueryAssociations)) {
+		const DWORD attributes = GetFileAttributesW(full);
+		const BOOL directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+		const HRESULT status = raven_association(iid, out);
+		if (SUCCEEDED(status))
+			(*(IQueryAssociations **)out)->lpVtbl->Init(*out, directory ? 0 : ASSOCF_INIT_DEFAULTTOSTAR, directory ? L"Folder" : full, NULL, NULL);
+		return status;
+	}
 	return raven_item_from_path(full, iid, out);
 }
 

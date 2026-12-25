@@ -126,6 +126,20 @@ HRESULT WINAPI CoDisableCallCancellation(void *reserved)
 	return S_OK;
 }
 
+/* Every call that leaves a thread is over when it returns, so there is no object that could cancel one. */
+HRESULT WINAPI CoGetCancelObject(DWORD thread, REFIID iid, void **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	return RPC_E_NO_CONTEXT;
+}
+
+HRESULT WINAPI CoSetCancelObject(IUnknown *object)
+{
+	return S_OK;
+}
+
 /* The hooks of a process see the calls that leave its machine, and none does. */
 HRESULT WINAPI CoRegisterChannelHook(REFGUID extension, IChannelHook *hook)
 {
