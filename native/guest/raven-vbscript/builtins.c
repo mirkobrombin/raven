@@ -1630,6 +1630,67 @@ static BOOL ask(question *own, HWND owner)
 	template_item(to, BS_PUSHBUTTON | WS_TABSTOP, 193, 25, 50, 14, IDCANCEL, 0x80, L"Cancel");
 	return DialogBoxIndirectParamW(NULL, dialog, owner, ask_message, (LPARAM)own) == IDOK;
 }
+
+/* InputBox(prompt[, title[, default[, x, y[, help, context]]]]): empty when the user gives up. */
+static BOOL fn_inputbox(builtin_call *c)
+{
+	BSTR texts[3] = { NULL };
+	question own = { L"", L"VBScript", L"" };
+	BOOL fine = TRUE;
+	for (UINT index = 0; fine && index < ARRAYSIZE(texts); ++index)
+		fine = !given(c, index) || text_arg(c, index, &texts[index]);
+	own.placed = given(c, 3) && given(c, 4);
+	fine = fine && long_or(c, 3, 0, &own.x) && long_or(c, 4, 0, &own.y);
+	if (texts[0])
+		own.prompt = texts[0];
+	if (texts[1])
+		own.title = texts[1];
+	if (texts[2])
+		own.answer = texts[2];
+	if (fine && ask(&own, owner_window(c)))
+		fine = set_bstr(c, own.given);
+	else if (fine)
+		V_VT(c->result) = VT_EMPTY;
+	for (UINT index = 0; index < ARRAYSIZE(texts); ++index)
+		SysFreeString(texts[index]);
+	return fine;
+}
+
+static BOOL fn_getlocale(builtin_call *c) { return set_long(c, c->en->locale); }
+
+/* SetLocale takes a number or a name such as "en-gb", 0 and "" being the user's own, and gives back the one before. */
+static BOOL fn_setlocale(builtin_call *c)
+{
+	const LCID before = c->en->locale;
+	const VARIANT *const wanted = deref(&c->args[0]);
+	LONG number = 0;
+	BSTR name = NULL;
+	if (V_VT(wanted) == VT_BSTR ? !text_arg(c, 0, &name) : !long_arg(c, 0, &number))
+		return FALSE;
+	LCID now = number ? (LCID)number : name && SysStringLen(name) ? LocaleNameToLCID(name, 0) : GetUserDefaultLCID();
+	if (!now && name)
+		now = wcstoul(name, NULL, 10);
+	SysFreeString(name);
+	if (!now || !IsValidLocale(now, LCID_SUPPORTED) || !SetThreadLocale(now))
+		return vbs_raise(c->failure, 447, NULL);
+	c->en->locale = now;
+	return set_long(c, before);
+}
+
+static BOOL fn_loadpicture(builtin_call *c)
+{
+	BSTR path = NULL;
+	IDispatch *picture = NULL;
+	if (given(c, 0) && !text_arg(c, 0, &path))
+		return FALSE;
+	const HRESULT hr = path && SysStringLen(path) ? OleLoadPicturePath(path, NULL, 0, 0, &IID_IDispatch, (void **)&picture) :
+		OleCreatePictureIndirect(NULL, &IID_IDispatch, TRUE, (void **)&picture);
+	SysFreeString(path);
+	if (FAILED(hr))
+		return vbs_raise(c->failure, 481, NULL);
+	V_VT(c->result) = VT_DISPATCH;
+	V_DISPATCH(c->result) = picture;
+	return TRUE;
 }
 
 /* Constants that read as functions with no arguments. */
