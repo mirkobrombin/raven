@@ -6264,22 +6264,47 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         # The command-line tools a prefix has beside cmd, one program each as Windows has them, for each width; MORE is a .com.
         set(RAVEN_TOOLS_DIRECTORY ${PROJECT_SOURCE_DIR}/native/guest/raven-tools)
         set(RAVEN_TOOL_HEADERS ${RAVEN_TOOLS_DIRECTORY}/tool.h ${RAVEN_TOOLS_DIRECTORY}/processes.h)
-        foreach(tool find findstr more sort where xcopy attrib timeout choice whoami hostname tasklist taskkill reg rundll32 regsvr32)
+        # What some need beside the libraries all are made with; CACLS is ICACLS under its older rules, and NET1 is NET by another name.
+        set(net_libraries -lnetapi32 -lmpr)
+        set(net1_libraries ${net_libraries})
+        set(expand_libraries -lcabinet -llz32)
+        set(ipconfig_libraries -liphlpapi -lws2_32)
+        set(ping_libraries -liphlpapi -lws2_32)
+        set(shutdown_libraries -luser32)
+        set(netsh_libraries -lhttpapi -lole32 -loleaut32 -luuid)
+        set(schtasks_libraries -lole32 -loleaut32 -luuid)
+        set(wmic_libraries -lole32 -loleaut32 -luuid)
+        set(cacls_flags -DRAVEN_CACLS)
+        set(notepad_libraries -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -luser32)
+        set(explorer_libraries -lshell32)
+        set(winver_libraries -lshell32)
+        set(systeminfo_libraries -lole32 -loleaut32 -luuid)
+        set(wusa_libraries -luser32)
+        foreach(tool notepad explorer winver wusa)
+            set(${tool}_flags -mwindows)
+        endforeach()
+        foreach(tool find findstr more sort where xcopy attrib timeout choice whoami hostname tasklist taskkill reg rundll32 regsvr32
+                sc net net1 netsh icacls cacls schtasks wmic ping ipconfig shutdown expand notepad explorer winver systeminfo wusa)
             set(tool_file ${tool}.exe)
+            set(tool_source ${RAVEN_TOOLS_DIRECTORY}/${tool}.c)
             if(tool STREQUAL "more")
                 set(tool_file more.com)
+            elseif(tool STREQUAL "net1")
+                set(tool_source ${RAVEN_TOOLS_DIRECTORY}/net.c)
+            elseif(tool STREQUAL "cacls")
+                set(tool_source ${RAVEN_TOOLS_DIRECTORY}/icacls.c)
             endif()
             add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${tool_file}
-                COMMAND ${RAVEN_MINGW64} ${RAVEN_CMD_FLAGS} -Wl,--entry,raven_tool_entry,--no-insert-timestamp
-                    -o ${CMAKE_CURRENT_BINARY_DIR}/${tool_file} ${RAVEN_TOOLS_DIRECTORY}/${tool}.c -lkernel32 -ladvapi32 -lgcc
-                DEPENDS ${RAVEN_TOOLS_DIRECTORY}/${tool}.c ${RAVEN_TOOL_HEADERS} VERBATIM)
+                COMMAND ${RAVEN_MINGW64} ${RAVEN_CMD_FLAGS} ${${tool}_flags} -Wl,--entry,raven_tool_entry,--no-insert-timestamp
+                    -o ${CMAKE_CURRENT_BINARY_DIR}/${tool_file} ${tool_source} ${${tool}_libraries} -lkernel32 -ladvapi32 -lgcc
+                DEPENDS ${tool_source} ${RAVEN_TOOL_HEADERS} VERBATIM)
             list(APPEND RAVEN_CMD_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/${tool_file})
             if(RAVEN_MINGW32)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86/${tool_file}
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
-                    COMMAND ${RAVEN_MINGW32} ${RAVEN_CMD_FLAGS} -Wl,--entry,_raven_tool_entry,--no-insert-timestamp
-                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${tool_file} ${RAVEN_TOOLS_DIRECTORY}/${tool}.c -lkernel32 -ladvapi32 -lgcc
-                    DEPENDS ${RAVEN_TOOLS_DIRECTORY}/${tool}.c ${RAVEN_TOOL_HEADERS} VERBATIM)
+                    COMMAND ${RAVEN_MINGW32} ${RAVEN_CMD_FLAGS} ${${tool}_flags} -Wl,--entry,_raven_tool_entry,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${tool_file} ${tool_source} ${${tool}_libraries} -lkernel32 -ladvapi32 -lgcc
+                    DEPENDS ${tool_source} ${RAVEN_TOOL_HEADERS} VERBATIM)
                 list(APPEND RAVEN_CMD_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/x86/${tool_file})
             endif()
         endforeach()
@@ -6302,6 +6327,23 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${host}.exe ${RAVEN_TOOLS_DIRECTORY}/wsh.c ${RAVEN_WSH_LIBRARIES}
                     DEPENDS ${RAVEN_TOOLS_DIRECTORY}/wsh.c ${RAVEN_TOOL_HEADERS} VERBATIM)
                 list(APPEND RAVEN_CMD_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/x86/${host}.exe)
+            endif()
+        endforeach()
+        # The help viewer and the program of HTML applications, each a start into the library that does the work.
+        foreach(program hh mshta)
+            set(program_source ${PROJECT_SOURCE_DIR}/native/guest/raven-${program}/${program}.c)
+            add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${program}.exe
+                COMMAND ${RAVEN_MINGW64} ${RAVEN_CMD_FLAGS} -mwindows -Wl,--entry,start,--no-insert-timestamp
+                    -o ${CMAKE_CURRENT_BINARY_DIR}/${program}.exe ${program_source} -lshlwapi -lkernel32
+                DEPENDS ${program_source} VERBATIM)
+            list(APPEND RAVEN_CMD_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/${program}.exe)
+            if(RAVEN_MINGW32)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86/${program}.exe
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW32} ${RAVEN_CMD_FLAGS} -mwindows -Wl,--entry,_start@0,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${program}.exe ${program_source} -lshlwapi -lkernel32
+                    DEPENDS ${program_source} VERBATIM)
+                list(APPEND RAVEN_CMD_OUTPUTS ${CMAKE_CURRENT_BINARY_DIR}/x86/${program}.exe)
             endif()
         endforeach()
         add_custom_target(raven_cmd ALL DEPENDS ${RAVEN_CMD_OUTPUTS})
@@ -6439,6 +6481,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(x86_winhttp_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/x86-winhttp-client.exe)
                     add_test(NAME native_winhttp_x32 COMMAND raven --run-process --execution=native ${CMAKE_CURRENT_BINARY_DIR}/x86-winhttp-client.exe)
                     set_tests_properties(native_winhttp_x32 PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86-web-socket-client.exe
+                        COMMAND ${RAVEN_MINGW32} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,_raven_entry,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86-web-socket-client.exe
+                            ${LOADER_SOURCES}/web_socket_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lwinhttp -lbcrypt -lcrypt32
+                        -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/web_socket_client.c VERBATIM)
+                    add_custom_target(x86_web_socket_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/x86-web-socket-client.exe)
+                    add_test(NAME native_web_socket_x32 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${CMAKE_CURRENT_BINARY_DIR}/x86-web-socket-client.exe)
+                    set_tests_properties(native_web_socket_x32 PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endif()
                 # Dark visual style variants, the dark mode functions taken by number, and the dialog, menu and tooltip parts.
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86-theme-client.exe
@@ -6689,7 +6740,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase.c -o ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.o
                     COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,_DllMain@12,--image-base,0x1fc00000,--no-insert-timestamp
                         -o ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.o ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase32.def -lkernel32 -lgcc
-                    DEPENDS ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_float.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_io.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_legacy.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_msvcrt.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cpp.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cxx.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_more.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_fiber.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_office.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_vc2022.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_math.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_multibyte.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_names.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_process.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_rtti.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_text.c VERBATIM)
+                    DEPENDS ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_float.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_io.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_legacy.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_msvcrt.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cpp.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cxx.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_more.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_fiber.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_office.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_vc2022.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_math.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_multibyte.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_names.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_process.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_rtti.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_text.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_scan.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_formats.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_older.c VERBATIM)
                 add_custom_target(x86_ucrt_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll)
                 # mscoree.dll, the system's entry to the .NET Framework, for each width: it hands every call to the shim implementation the
@@ -7566,7 +7617,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(ncrypt_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ncrypt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ncrypt.dll)
                 # raven-d3d11.dll, the d3d11.dll in front of the one the runtime is given, for each width.
-                set(d3d11_source ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/d3d11.c ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/partner.c)
+                set(d3d11_source ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/d3d11.c ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/partner.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-d3d11/interop.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d11.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d11.dll
@@ -8836,21 +8888,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${webview_folder}/EmbeddedBrowserWebView.dll)
                 endif()
                 # raven-ieframe.dll, the WebBrowser control of ieframe that hosts embed, for each width: Raven code on the public headers.
-                # The control draws pages with raven-webengine.dll when the runtime has it.
+                # Pages are documents of mshtml.dll; the web is drawn by raven-webengine.dll when the runtime has it.
                 set(ieframe_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ieframe)
+                set(ieframe_sources ${ieframe_source}/ieframe.c ${ieframe_source}/engine.c ${ieframe_source}/members.c ${ieframe_source}/page.c
+                    ${ieframe_source}/request.c ${ieframe_source}/guids.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-ieframe.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ieframe.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_DLLTOOL} -d ${taskschd_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe64.a
                     COMMAND ${RAVEN_DLLTOOL32} -k -d ${taskschd_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe32.a
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -I${webengine_source} -Wl,--entry,DllMain,--no-insert-timestamp
-                        -o ${CMAKE_CURRENT_BINARY_DIR}/raven-ieframe.dll ${ieframe_source}/ieframe.c ${ieframe_source}/engine.c
-                        ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe64.a -loleaut32 -lole32 -lurlmon -luser32 -lgdi32 -lkernel32 -lgcc
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/raven-ieframe.dll ${ieframe_sources}
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe64.a -loleaut32 -lole32 -lurlmon -lshlwapi -lshell32 -luser32 -lgdi32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -I${webengine_source} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
-                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ieframe.dll ${ieframe_source}/ieframe.c ${ieframe_source}/engine.c
-                        ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe32.a -loleaut32 -lole32 -lurlmon -luser32 -lgdi32 -lkernel32 -lgcc
-                    DEPENDS ${ieframe_source}/ieframe.c ${ieframe_source}/engine.c ${webengine_source}/webengine.h ${taskschd_source}/ravenhost64.def
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ieframe.dll ${ieframe_sources}
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe32.a -loleaut32 -lole32 -lurlmon -lshlwapi -lshell32 -luser32 -lgdi32 -luuid -lkernel32 -lgcc
+                    DEPENDS ${ieframe_sources} ${ieframe_source}/browser.h ${webengine_source}/webengine.h ${taskschd_source}/ravenhost64.def
                         ${taskschd_source}/ravenhost32.def VERBATIM)
                 add_custom_target(ieframe_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-ieframe.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ieframe.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-ieframe.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ieframe.dll)
