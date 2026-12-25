@@ -1289,6 +1289,7 @@
         "native/guest/raven-d3dx9/mesh.h",
         "native/guest/raven-d3dx9/mesh_edit.c",
         "native/guest/raven-d3dx9/mesh_frames.c",
+        "native/guest/raven-d3dx9/mesh_order.c",
         "native/guest/raven-d3dxof/d3dxof.def",
         "native/guest/raven-d3dxof/d3dxof.h",
         "native/guest/raven-d3dxof/data.c",
