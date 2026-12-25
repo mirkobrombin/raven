@@ -363,3 +363,95 @@ HRESULT WINAPI GetAcceptLanguagesW(LPWSTR out, DWORD *room)
 	*room = lstrlenW(text);
 	return S_OK;
 }
+
+HRESULT WINAPI GetAcceptLanguagesA(LPSTR out, DWORD *room)
+{
+	WCHAR text[256];
+	DWORD wide_room = ARRAYSIZE(text);
+	if (!out || !room || !*room)
+		return E_FAIL;
+	const HRESULT status = GetAcceptLanguagesW(text, &wide_room);
+	if (FAILED(status))
+		return status;
+	const DWORD wanted = *room;
+	SHUnicodeToAnsi(text, out, wanted);
+	if (wide_room >= wanted)
+		return E_NOT_SUFFICIENT_BUFFER;
+	*room = lstrlenA(out);
+	return S_OK;
+}
+
+/* A question the user may ask not to see again; the answer is then the one its caller holds for usual. */
+int WINAPI SHMessageBoxCheckW(HWND owner, LPCWSTR text, LPCWSTR caption, UINT kind, int usual, LPCWSTR name)
+{
+	static const WCHAR place[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\DontShowMeThisDialogAgain";
+	HRESULT (WINAPI *ask)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+	TASKDIALOGCONFIG config = {sizeof config};
+	BOOL never = FALSE;
+	int answer = usual;
+	if (!SHRegGetBoolUSValueW(place, name, FALSE, TRUE))
+		return usual;
+	ask = (void *)GetProcAddress(LoadLibraryW(L"comctl32.dll"), "TaskDialogIndirect");
+	config.hwndParent = owner;
+	config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+	config.pszWindowTitle = caption;
+	config.pszContent = text;
+	config.pszVerificationText = L"Do not show this message again";
+	switch (kind & MB_TYPEMASK) {
+	case MB_YESNO: config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON; break;
+	case MB_YESNOCANCEL: config.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON | TDCBF_CANCEL_BUTTON; break;
+	case MB_OKCANCEL: config.dwCommonButtons = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON; break;
+	default: config.dwCommonButtons = TDCBF_OK_BUTTON;
+	}
+	switch (kind & MB_ICONMASK) {
+	case MB_ICONHAND: config.pszMainIcon = TD_ERROR_ICON; break;
+	case MB_ICONEXCLAMATION: config.pszMainIcon = TD_WARNING_ICON; break;
+	case MB_ICONASTERISK: case MB_ICONQUESTION: config.pszMainIcon = TD_INFORMATION_ICON; break;
+	}
+	config.nDefaultButton = usual;
+	if (!ask || FAILED(ask(&config, &answer, NULL, &never)))
+		return MessageBoxW(owner, text, caption, kind);
+	if (never)
+		SHRegSetUSValueW(place, name, REG_SZ, L"no", sizeof L"no", SHREGSET_FORCE_HKCU);
+	return answer;
+}
+
+int WINAPI SHMessageBoxCheckA(HWND owner, LPCSTR text, LPCSTR caption, UINT kind, int usual, LPCSTR name)
+{
+	WCHAR wide_name[MAX_PATH], wide_caption[MAX_PATH] = L"", *wide_text;
+	const int size = text ? lstrlenA(text) + 1 : 1;
+	if (!(wide_text = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size * sizeof *wide_text)))
+		return usual;
+	SHAnsiToUnicode(text, wide_text, size);
+	SHAnsiToUnicode(caption, wide_caption, MAX_PATH);
+	SHAnsiToUnicode(name, wide_name, MAX_PATH);
+	const int answer = SHMessageBoxCheckW(owner, wide_text, caption ? wide_caption : NULL, kind, usual, wide_name);
+	HeapFree(GetProcessHeap(), 0, wide_text);
+	return answer;
+}
+
+/* The command a kind of client program has in the registry, mail for one, started. */
+BOOL WINAPI SHRunIndirectRegClientCommand(HWND window, LPCWSTR client)
+{
+	WCHAR key[MAX_PATH], command[MAX_PATH];
+	DWORD size = sizeof command;
+	STARTUPINFOW start = {sizeof start};
+	PROCESS_INFORMATION process;
+	wnsprintfW(key, MAX_PATH, L"Software\\Clients\\%s", client);
+	if (RegGetValueW(HKEY_CURRENT_USER, key, NULL, RRF_RT_REG_SZ, NULL, command, &size) || !*command) {
+		size = sizeof command;
+		if (RegGetValueW(HKEY_LOCAL_MACHINE, key, NULL, RRF_RT_REG_SZ, NULL, command, &size) || !*command)
+			return FALSE;
+	}
+	wnsprintfW(key, MAX_PATH, L"Software\\Clients\\%s\\%s\\shell\\open\\command", client, command);
+	size = sizeof command;
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, key, NULL, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, command, &size) ||
+		!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
+		return FALSE;
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	return TRUE;
+}
+
+HRESULT WINAPI WhichPlatform(void) { return PLATFORM_INTEGRATED; }
+BOOL WINAPI IsInternetESCEnabled(void) { return FALSE; }
