@@ -147,3 +147,85 @@ typedef struct private_data {
 } private_data;
 
 enum { LOCKS = 16 };
+
+struct surface {
+	face faces[FACE_COUNT], gamma, textures[2];
+	/* The faces held, and the surfaces and other objects that keep this one. */
+	LONG held, changes;
+	BOOL emptied;
+	/* The version of the interface it was made through. */
+	int version;
+	draw *owner;
+	surface *next, *previous, *root;
+	DDSURFACEDESC2 about;
+	pixels store;
+	attachment *attached;
+	/* The next of the ring of surfaces that flip, on the front one. */
+	surface *back;
+	palette *colors;
+	clipper *clip;
+	/* The device context a program has, and the pixels it draws on when those of the surface are not GDI's. */
+	HDC dc;
+	pixels lent;
+	RECT locked[LOCKS];
+	BOOL read_only[LOCKS];
+	int locked_count;
+	/* The sides of a cube this is the first of, and which side this one is. */
+	DWORD sides;
+	int side;
+	/* The card's texture of this surface and of what hangs on it, and what it was made from. */
+	image *texture;
+	LONG texels_sent, sent_change;
+	const palette *sent_palette;
+	DDCOLORKEY sent_key;
+	BOOL shown_key;
+	private_data *data;
+	DWORD priority, lod;
+	DDGAMMARAMP *curves;
+	BOOL lost;
+};
+
+HRESULT create_surface(draw *owner, const DDSURFACEDESC2 *about, int version, void **out);
+HRESULT duplicate_surface(surface *from, int version, void **out);
+HRESULT each_surface(draw *owner, int version, DWORD flags, const DDSURFACEDESC2 *like, void *context, LPDDENUMSURFACESCALLBACK7 tell);
+HRESULT restore_surface(surface *self);
+/* The primary surface is of the mode the screen had: it has to be restored in the new one. */
+void lose_primary(draw *owner);
+surface *surface_of(void *face);
+void *surface_face(surface *from, int version);
+void keep_surface(surface *from);
+void drop_surface(surface *from);
+LONG release_face(face *from);
+void set_faces(surface *made);
+HRESULT lock_surface(surface *self, const RECT *part, int version, DDSURFACEDESC2 *out, DWORD flags);
+HRESULT unlock_surface(surface *self, const void *what, int version);
+HRESULT copy_surface(surface *to, const RECT *target, surface *from, const RECT *source, DWORD flags, const DDBLTFX *effects);
+HRESULT copy_fast(surface *to, DWORD x, DWORD y, surface *from, const RECT *source, DWORD flags);
+HRESULT begin_dc(surface *self, HDC *out);
+void end_dc(surface *self);
+HRESULT flip_surface(surface *front, surface *target, DWORD flags);
+HRESULT attach(surface *to, surface *what, int version, BOOL own);
+HRESULT tell_surface(surface *what, int version, void *context, LPDDENUMSURFACESCALLBACK7 tell);
+/* Copies a part of the primary surface to the screen, all of it for none. */
+void show_surface(surface *from, const RECT *part);
+void widen_description(const DDSURFACEDESC *from, DDSURFACEDESC2 *to);
+void narrow_description(const DDSURFACEDESC2 *from, DDSURFACEDESC *to);
+
+/* ---- surfaces on the card ---- */
+
+card *open_card(draw *owner);
+BOOL drawn_on_card(const surface *what);
+/* The next smaller picture of a texture. */
+surface *next_level(const surface *level);
+image *target_of(surface *what, BOOL fresh);
+void drawn(surface *what);
+void fetch(surface *what);
+image *texture_of(surface *top, BOOL keyed);
+BOOL copy_on_card(surface *to, const RECT *target, const RECT *part, surface *from, const RECT *source, const copy_rule *rule);
+void forget_card(surface *what);
+
+#ifndef DDSGR_CALIBRATE
+#define DDSGR_CALIBRATE 1
+#endif
+
+/* ---- the object itself ---- */
