@@ -182,3 +182,71 @@ static HRESULT WINAPI skin_vertex_influence(ID3DXSkinInfo *iface, DWORD index, D
 		*vertex = own->vertices[entry];
 	return D3D_OK;
 }
+
+static HRESULT WINAPI skin_most_for_vertex(ID3DXSkinInfo *iface, DWORD *out)
+{
+	influences all;
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	const HRESULT result = list_influences(SELF(iface), &all);
+	if (FAILED(result))
+		return result;
+	*out = all.most;
+	free_influences(&all);
+	return D3D_OK;
+}
+
+static DWORD WINAPI skin_bones(ID3DXSkinInfo *iface)
+{
+	return SELF(iface)->bone_count;
+}
+
+static HRESULT WINAPI skin_find_influence(ID3DXSkinInfo *iface, DWORD index, DWORD vertex, DWORD *entry)
+{
+	const bone *const own = bone_of(iface, index);
+	if (!own || !entry)
+		return D3DERR_INVALIDCALL;
+	for (DWORD at = 0; at < own->count; ++at)
+		if (own->vertices[at] == vertex) {
+			*entry = at;
+			return D3D_OK;
+		}
+	return D3DERR_NOTFOUND;
+}
+
+/* The bones of a face, each once, with the weight they have on it. A face of three vertices has at most what they have. */
+static DWORD face_bones(const influences *all, const DWORD corners[3], DWORD *bones, float *weights)
+{
+	DWORD count = 0;
+	for (UINT corner = 0; corner < 3; ++corner)
+		for (DWORD entry = all->start[corners[corner]]; entry < all->start[corners[corner] + 1]; ++entry) {
+			DWORD at = 0;
+			while (at < count && bones[at] != all->bones[entry])
+				++at;
+			if (at == count) {
+				bones[count] = all->bones[entry];
+				weights[count++] = 0;
+			}
+			weights[at] += all->weights[entry];
+		}
+	return count;
+}
+
+/* The heaviest bones first, as many as are wanted. */
+static DWORD keep_heaviest(DWORD *bones, float *weights, DWORD count, DWORD most)
+{
+	const DWORD kept = MIN(count, most);
+	for (DWORD first = 0; count > most && first < kept; ++first) {
+		DWORD best = first;
+		for (DWORD at = first + 1; at < count; ++at)
+			if (weights[at] > weights[best])
+				best = at;
+		const DWORD own = bones[best];
+		const float weight = weights[best];
+		bones[best] = bones[first];
+		weights[best] = weights[first];
+		bones[first] = own;
+		weights[first] = weight;
+	}
+	return kept;
+}
