@@ -970,3 +970,94 @@ static module *sourced(HANDLE process, DWORD64 base, session **of)
 	}
 	return in;
 }
+
+static BOOL visit_lines(HANDLE process, ULONG64 base, const char *file, DWORD number, void *callback, void *context, BOOL wide)
+{
+	session *of;
+	BOOL wanted = TRUE;
+	lock_symbols();
+	module *in = sourced(process, base, &of);
+	const line *lines = in ? in->lines.items : NULL;
+	for (DWORD i = 0; in && i < in->lines.count && wanted; ++i) {
+		if (!lines[i].number || (number && lines[i].number != number) || (file && *file && !SymMatchFileName(lines[i].file, file, NULL, NULL) && !match_text(lines[i].file, file, 0)))
+			continue;
+		if (wide) {
+			SRCCODEINFOW about = {.SizeOfStruct = sizeof about, .Key = (PVOID)(ULONG_PTR)(i + 1), .ModBase = in->base, .LineNumber = lines[i].number,
+				.Address = in->base + lines[i].rva};
+			to_wide(about.FileName, ARRAYSIZE(about.FileName), lines[i].file);
+			wanted = ((PSYM_ENUMLINES_CALLBACKW)callback)(&about, context);
+		} else {
+			SRCCODEINFO about = {.SizeOfStruct = sizeof about, .Key = (PVOID)(ULONG_PTR)(i + 1), .ModBase = in->base, .LineNumber = lines[i].number,
+				.Address = in->base + lines[i].rva};
+			copy_text(about.FileName, sizeof about.FileName, lines[i].file);
+			wanted = ((PSYM_ENUMLINES_CALLBACK)callback)(&about, context);
+		}
+	}
+	unlock_symbols();
+	return in != NULL;
+}
+
+API(BOOL) SymEnumLines(HANDLE process, ULONG64 base, PCSTR object, PCSTR file, PSYM_ENUMLINES_CALLBACK callback, PVOID context)
+{
+	return visit_lines(process, base, file, 0, callback, context, FALSE);
+}
+
+API(BOOL) SymEnumLinesW(HANDLE process, ULONG64 base, PCWSTR object, PCSTR file, PSYM_ENUMLINES_CALLBACKW callback, PVOID context)
+{
+	char narrow[MAX_PATH];
+	/* The header gives this name narrow letters, though they are wide. */
+	if (file)
+		to_ansi(narrow, sizeof narrow, (const WCHAR *)file);
+	return visit_lines(process, base, file ? narrow : NULL, 0, callback, context, TRUE);
+}
+
+API(BOOL) SymEnumSourceLines(HANDLE process, ULONG64 base, PCSTR object, PCSTR file, DWORD number, DWORD flags, PSYM_ENUMLINES_CALLBACK callback, PVOID context)
+{
+	return visit_lines(process, base, file, number, callback, context, FALSE);
+}
+
+API(BOOL) SymEnumSourceLinesW(HANDLE process, ULONG64 base, PCWSTR object, PCWSTR file, DWORD number, DWORD flags, PSYM_ENUMLINES_CALLBACKW callback, PVOID context)
+{
+	char narrow[MAX_PATH];
+	if (file)
+		to_ansi(narrow, sizeof narrow, file);
+	return visit_lines(process, base, file ? narrow : NULL, number, callback, context, TRUE);
+}
+
+static BOOL visit_files(HANDLE process, ULONG64 base, const char *mask, void *callback, void *context, BOOL wide)
+{
+	session *of;
+	BOOL wanted = TRUE;
+	lock_symbols();
+	module *in = sourced(process, base, &of);
+	for (DWORD i = 0; in && i < in->files.count && wanted; ++i) {
+		const char *name = ((const char **)in->files.items)[i];
+		if (mask && *mask && !match_text(name, mask, 0))
+			continue;
+		if (wide)
+			wanted = ((PSYM_ENUMSOURCEFILES_CALLBACKW)callback)(&(SOURCEFILEW){in->base, wide_file(in, name)}, context);
+		else
+			wanted = ((PSYM_ENUMSOURCEFILES_CALLBACK)callback)(&(SOURCEFILE){in->base, (PCHAR)name}, context);
+	}
+	unlock_symbols();
+	return in != NULL;
+}
+
+API(BOOL) SymEnumSourceFiles(HANDLE process, ULONG64 base, PCSTR mask, PSYM_ENUMSOURCEFILES_CALLBACK callback, PVOID context)
+{
+	return visit_files(process, base, mask, callback, context, FALSE);
+}
+
+API(BOOL) SymEnumSourceFilesW(HANDLE process, ULONG64 base, PCWSTR mask, PSYM_ENUMSOURCEFILES_CALLBACKW callback, PVOID context)
+{
+	char narrow[MAX_PATH];
+	if (mask)
+		to_ansi(narrow, sizeof narrow, mask);
+	return visit_files(process, base, mask ? narrow : NULL, callback, context, TRUE);
+}
+
+/* No source is kept in the program databases or fetched from a server. */
+API(BOOL) SymGetSourceFileToken(HANDLE process, ULONG64 base, PCSTR file, PVOID *token, DWORD *size) { return set_error(ERROR_FILE_NOT_FOUND); }
+API(BOOL) SymGetSourceFileTokenW(HANDLE process, ULONG64 base, PCWSTR file, PVOID *token, DWORD *size) { return set_error(ERROR_FILE_NOT_FOUND); }
+API(BOOL) SymGetSourceFile(HANDLE process, ULONG64 base, PCSTR parameters, PCSTR file, PSTR path, DWORD size) { return set_error(ERROR_FILE_NOT_FOUND); }
+API(BOOL) SymGetSourceFileW(HANDLE process, ULONG64 base, PCWSTR parameters, PCWSTR file, PWSTR path, DWORD size) { return set_error(ERROR_FILE_NOT_FOUND); }
