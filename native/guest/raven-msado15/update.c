@@ -82,3 +82,81 @@ static void add_argument(statement *into, int column, const VARIANT *value)
 	if (V_VT(value) == VT_BSTR && (ADO_LONGPTR)SysStringLen(V_BSTR(value)) > each->size)
 		each->size = SysStringLen(V_BSTR(value));
 }
+
+/* The name behind FROM in a statement about one table. */
+static WCHAR *name_in_text(const WCHAR *text)
+{
+	const WCHAR *from = text ? StrStrIW(text, L"FROM") : NULL;
+	WCHAR *made;
+	int length = 0;
+	WCHAR closing = 0;
+	if (!from || from == text)
+		return text && !StrChrW(text, ' ') ? copy_text(text) : NULL;
+	for (from += 4; *from == ' ' || *from == '\t' || *from == '\r' || *from == '\n'; ++from)
+		;
+	for (; from[length] && (closing || (from[length] > ' ' && from[length] != ',' && from[length] != ';' && from[length] != ')')); ++length) {
+		if (closing ? from[length] == closing : from[length] == '[' || from[length] == '"' || from[length] == '`')
+			closing = closing ? 0 : from[length] == '[' ? ']' : from[length];
+	}
+	if (!length || !(made = allocate((length + 1) * sizeof *made)))
+		return NULL;
+	CopyMemory(made, from, length * sizeof *made);
+	return made;
+}
+
+/* Finds the table: the one the property names, or that of the first column that changed. */
+static HRESULT begin(statement *into, recordset *of, const record *row, const VARIANT *before)
+{
+	const table *const data = of->data;
+	int index;
+	ZeroMemory(into, sizeof *into);
+	into->from = data;
+	if (!of->active || !connection_is_open(of->active))
+		return fail(adErrInvalidConnection);
+	table_describe(of->data);
+	connection_quotes(of->active, into->prefix, into->suffix);
+	for (index = 0; index < of->properties.count; ++index) {
+		const WCHAR *const name = of->properties.items[index]->is->called(of->properties.items[index]);
+		if (name && !lstrcmpiW(name, L"Unique Table")) {
+			ADOProperty *const property = (ADOProperty *)of->properties.items[index];
+			VARIANT value;
+			if (SUCCEEDED(property->lpVtbl->get_Value(property, &value)) && V_VT(&value) == VT_BSTR && SysStringLen(V_BSTR(&value)))
+				into->base = copy_text(V_BSTR(&value));
+			VariantClear(&value);
+		}
+	}
+	for (index = 0; index < data->column_count && !into->base; ++index)
+		if (data->columns[index].base_table && (!before || compare_values(row->now + index, before + index)))
+			into->base = copy_text(data->columns[index].base_table);
+	for (index = 0; index < data->column_count && !into->base; ++index)
+		if (data->columns[index].base_table)
+			into->base = copy_text(data->columns[index].base_table);
+	for (index = 0; index < data->column_count; ++index)
+		into->told |= data->columns[index].base_table != NULL;
+	if (!into->base)
+		into->base = name_in_text(of->command ? command_words(of->command) : of->source);
+	if (!into->base)
+		return fail(adErrFeatureNotAvailable);
+	/* Values that are set, and those that find the row. */
+	into->arguments = allocate(max(data->column_count, 1) * 2 * sizeof *into->arguments);
+	return into->arguments ? S_OK : E_OUTOFMEMORY;
+}
+
+static void end(statement *self)
+{
+	release_memory(self->text);
+	release_memory(self->arguments);
+	release_memory(self->base);
+}
+
+static BOOL is_of_table(const statement *self, int index)
+{
+	const column *const of = self->from->columns + index;
+	return !self->told || (of->base_table && !lstrcmpiW(of->base_table, self->base));
+}
+
+static BOOL is_exact(const column *of)
+{
+	return !(of->attributes & adFldLong) && of->type != adSingle && of->type != adDouble && of->type != adLongVarChar && of->type != adLongVarWChar &&
+		of->type != adLongVarBinary;
+}
