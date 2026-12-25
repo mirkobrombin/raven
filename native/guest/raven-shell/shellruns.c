@@ -271,3 +271,24 @@ HRESULT WINAPI SHDoDragDrop(HWND window, IDataObject *data, IDropSource *source,
 }
 
 /* ---- the rest ---- */
+
+BOOL WINAPI SHTestTokenMembership(HANDLE token, ULONG group)
+{
+	SID_IDENTIFIER_AUTHORITY authority = {SECURITY_NT_AUTHORITY};
+	PSID sid;
+	BOOL member = FALSE;
+	if (!AllocateAndInitializeSid(&authority, 2, SECURITY_BUILTIN_DOMAIN_RID, group, 0, 0, 0, 0, 0, 0, &sid))
+		return FALSE;
+	if (!CheckTokenMembership(token, sid, &member))
+		member = FALSE;
+	FreeSid(sid);
+	return member;
+}
+
+/* No file is kept from a server for when it is away, objects are not loaded into another program, and no picture of an icon is out of date. */
+HRESULT WINAPI SHIsFileAvailableOffline(PCWSTR path, DWORD *status) { return E_INVALIDARG; }
+HRESULT WINAPI SHLoadInProc(REFCLSID class) { return E_NOTIMPL; }
+HRESULT WINAPI SHStartNetConnectionDialogW(HWND window, LPCWSTR remote, DWORD kind) { return HRESULT_FROM_WIN32(ERROR_NO_NETWORK); }
+void WINAPI SHUpdateImageW(LPCWSTR file, int index, UINT flags, int image) {}
+void WINAPI SHUpdateImageA(LPCSTR file, int index, UINT flags, int image) {}
+void WINAPI SHUpdateRecycleBinIcon(void) {}
