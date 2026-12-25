@@ -494,3 +494,94 @@ static void follow_variable(xact_cue *self)
 	if (SUCCEEDED(make_sound(self, wanted)))
 		count_in_category(self);
 }
+
+static void move_leaving(xact_cue *self)
+{
+	BOOL busy = FALSE;
+	for (UINT32 at = 0; self->leaving && !self->leaving->over && at < self->leaving->of->track_count; ++at)
+		busy |= move_waves(self, self->leaving, at);
+	if (!busy || self->elapsed - self->leaving->fade_start >= self->data->choices[self->leaving->choice].linger)
+		silence(self, self->leaving);
+}
+
+void clean_cue(xact_cue *self)
+{
+	if (self->state & XACT_STOPPED || !self->data->interactive)
+		return;
+	if (self->leaving && self->leaving->over)
+		end_sound(self, &self->leaving);
+	if (self->sound && self->sound->over)
+		end_sound(self, &self->sound);
+}
+
+void move_cue(xact_cue *self)
+{
+	const UINT32 now = now_in_ms();
+	if (self->state & XACT_STOPPED)
+		return;
+	if (self->state & XACT_PREPARING) {
+		for (UINT32 at = 0; self->sound && at < self->sound->of->track_count; ++at)
+			move_waves(self, self->sound, at);
+		if (all_ready(self)) {
+			self->state = (self->state & ~XACT_PREPARING) | XACT_PREPARED;
+			tell_cue(self, NOTICE_CUE_PREPARED, 0);
+		}
+	}
+	if (!(self->state & XACT_PLAYING) || self->state & XACT_PAUSED)
+		return;
+	self->elapsed += now - self->last;
+	self->last = now;
+	if (self->data->interactive)
+		follow_variable(self);
+	move_leaving(self);
+	live_sound *const live = self->sound;
+	if (!live || live->over)
+		return;
+	if (live->state == SOUND_FADES_IN && self->elapsed - live->fade_start >= live->fade_length)
+		live->state = SOUND_PLAYS;
+	if (live->state >= SOUND_FADES_OUT && self->elapsed - live->fade_start >= live->fade_length) {
+		finish_cue(self);
+		return;
+	}
+	/* A sound that waits for another to leave has not begun. */
+	if ((INT32)(self->elapsed - live->begun) < 0)
+		return;
+	BOOL busy = FALSE;
+	for (UINT32 at = 0; at < live->of->track_count; ++at)
+		for (UINT32 number = 0; number < live->of->tracks[at].count; ++number) {
+			const UINT32 since = self->elapsed - live->begun;
+			live_event *const mine = live->tracks[at].events + number;
+			/* A cue that was held up catches up with what it should have repeated, but not forever. */
+			for (int again = 0; again < 64 && !mine->done && since >= mine->time; ++again)
+				run_event(self, at, number, since);
+		}
+	for (UINT32 at = 0; at < live->of->track_count; ++at)
+		busy |= move_waves(self, live, at);
+	if (!busy) {
+		/* An interactive one waits for its variable to choose another sound. */
+		if (self->data->interactive && !(self->state & XACT_STOPPING))
+			silence(self, live);
+		else
+			finish_cue(self);
+		return;
+	}
+	set_sounds(self);
+}
+
+/* ---- too many ---- */
+
+/* Which of the cues that play gives way: of the same cue, or of the same category. */
+static xact_cue *to_replace(const xact_cue *self, UINT32 behaviour, UINT32 of_category)
+{
+	xact_cue *found = NULL;
+	for (const xact_sound_bank *bank = self->bank->engine->sound_banks; bank; bank = bank->next)
+		for (xact_cue *each = bank->playing; each; each = each->next) {
+			if (each == self || !each->sound || !(each->state & XACT_PLAYING) || each->sound->state >= SOUND_FADES_OUT ||
+				(of_category == XACT_NONE ? each->data != self->data : each->sound->of->category != of_category))
+				continue;
+			if (!found || (behaviour == LIMIT_REPLACES_QUIETEST ? each->sound->loudness < found->sound->loudness :
+				behaviour == LIMIT_REPLACES_LOWEST ? each->sound->of->priority < found->sound->of->priority : each->elapsed > found->elapsed))
+				found = each;
+		}
+	return found;
+}
