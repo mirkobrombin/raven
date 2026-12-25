@@ -1075,3 +1075,97 @@ static HRESULT WINAPI recordset_CancelBatch(_ADORecordset *face, AffectEnum whic
 			self->position = index;
 	return S_OK;
 }
+
+static HRESULT read_again(recordset *self, record *row)
+{
+	if (row->removed || row->status == adRecNew)
+		return S_OK;
+	row->touched = TRUE;
+	return read_record(self, row);
+}
+
+static HRESULT WINAPI recordset_Resync(_ADORecordset *face, AffectEnum which, ResyncEnum values)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = need_open(self);
+	if (FAILED(status))
+		return status;
+	if (!is_connected(self))
+		return fail(adErrInvalidConnection);
+	undo_edit(self);
+	for_rows(self, adAffectAll, untouch);
+	return for_rows(self, which, read_again);
+}
+
+static HRESULT WINAPI recordset_OldResync(_ADORecordset *face, AffectEnum which) { return recordset_Resync(face, which, adResyncAllValues); }
+
+/* many values at once */
+
+static HRESULT WINAPI recordset_GetRows(_ADORecordset *face, long rows, VARIANT start, VARIANT fields, VARIANT *out)
+{
+	recordset *const self = (recordset *)face;
+	HRESULT status = leave_row(self);
+	const VARIANT *wanted = &fields;
+	const SAFEARRAY *names = NULL;
+	int *columns, count, place, index, last;
+	SAFEARRAYBOUND bounds[2];
+	SAFEARRAY *made;
+	VARIANT *into;
+	BOOL there;
+	if (!out)
+		return E_POINTER;
+	VariantInit(out);
+	if (FAILED(status) || FAILED(status = start_place(self, &start, &place)))
+		return status;
+	if (FAILED(status = recordset_reach(self, max(place, 0), &there)))
+		return status;
+	if (!there || place < 0)
+		return fail(adErrNoCurrentRecord);
+	last = rows < 0 || rows > WHOLE - place ? WHOLE : place + rows;
+	if (FAILED(status = recordset_reach(self, last - (last != WHOLE), &there)))
+		return status;
+	last = min(last, self->view.count);
+	while (V_VT(wanted) == (VT_BYREF | VT_VARIANT))
+		wanted = V_VARIANTREF(wanted);
+	if (V_VT(wanted) & VT_ARRAY)
+		names = V_VT(wanted) & VT_BYREF ? *V_ARRAYREF(wanted) : V_ARRAY(wanted);
+	if (names && names->cbElements != sizeof(VARIANT))
+		return fail(adErrInvalidArgument);
+	count = names ? (int)names->rgsabound[0].cElements : is_missing(wanted) ? self->data->column_count : 1;
+	if (!(columns = allocate(max(count, 1) * sizeof *columns)))
+		return E_OUTOFMEMORY;
+	for (index = 0; index < count && SUCCEEDED(status); ++index) {
+		if (names)
+			status = field_column(self, (const VARIANT *)names->pvData + index, columns + index);
+		else if (is_missing(wanted))
+			columns[index] = index;
+		else
+			status = field_column(self, wanted, columns);
+	}
+	if (SUCCEEDED(status)) {
+		bounds[0].lLbound = bounds[1].lLbound = 0;
+		bounds[0].cElements = count;
+		bounds[1].cElements = last - place;
+		if ((made = SafeArrayCreate(VT_VARIANT, 2, bounds))) {
+			/* The values of a row lie next to each other. */
+			SafeArrayAccessData(made, (void **)&into);
+			for (; place < last; ++place)
+				for (index = 0; index < count; ++index)
+					VariantCopy(into++, self->data->records[self->view.order[place]]->now + columns[index]);
+			SafeArrayUnaccessData(made);
+			V_VT(out) = VT_ARRAY | VT_VARIANT;
+			V_ARRAY(out) = made;
+			status = go_to(self, last, adRsnMove);
+		} else {
+			status = E_OUTOFMEMORY;
+		}
+	}
+	release_memory(columns);
+	return status;
+}
+
+typedef struct {
+	WCHAR *text;
+	size_t length, room;
+	BOOL failed;
+} writer;
