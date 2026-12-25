@@ -1414,6 +1414,95 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		lock.lock();
 		works->waiting.erase(id);
 		call.ret(8);
+	};
+	// The request keeps the head of its answer; its connection goes to the new handle.
+	winhttp("WinHttpWebSocketCompleteUpgrade", 2, [handle_of, fail_handle, add](ApiCall &call) {
+		const auto request = handle_of(call[0], 13);
+		if (!request) { fail_handle(call, call[0]); return; }
+		if (!request->exchange || request->exchange->descriptor < 0 || request->web_socket_key.empty()) { call.fail(12019); return; }
+		auto &answer = *request->exchange;
+		std::string proof;
+		for (const auto &[name, value] : answer.headers)
+			if (lower(name) == "sec-websocket-accept")
+				proof = value;
+		if (answer.status != 101 || !WebSocket::accepts(request->web_socket_key, proof)) { call.fail(http_invalid_server_response); return; }
+		auto made = std::make_shared<InternetHandle>();
+		made->type = web_socket_type;
+		made->parent = request;
+		made->flags = request->flags;
+		made->async = request->async;
+		made->callback = request->callback;
+		made->notifications = request->notifications;
+		made->context = call[1];
+		made->exchange = std::make_unique<Exchange>();
+		made->exchange->descriptor = std::exchange(answer.descriptor, -1);
+		made->exchange->tls_context = std::move(answer.tls_context);
+		made->exchange->tls = std::move(answer.tls);
+		made->web_socket = std::make_unique<WebSocket>(made->exchange->descriptor, made->exchange->tls.get(), made->cancellation->descriptor(),
+			std::exchange(answer.input, {}));
+		add(call, made);
+	});
+	winhttp("WinHttpWebSocketSend", 4, [socket_of, offload, socket_done](ApiCall &call) {
+		const auto handle = socket_of(call[0]);
+		if (!handle || call.u32(1) > 3 || (call.u32(3) && !call[2])) { call.ret(handle ? error_invalid_parameter : error_invalid_handle); return; }
+		const auto bytes = call.u32(3) ? call.read(call[2], call.u32(3)) : std::vector<uint8_t>();
+		const std::string data(bytes.begin(), bytes.end());
+		const auto kind = WebSocket::Kind(call.u32(1));
+		const auto error = offload([&] { return handle->web_socket->send(kind, data); });
+		call.ret(handle->async && error != error_invalid_operation ? 0 : error);
+		const std::array<uint32_t, 2> sent{call.u32(3), call.u32(1)};
+		if (error != error_invalid_operation)
+			socket_done(call, {call[0], handle, socket_send, 0, 0, 0, {}}, error, 0x00100000U, std::span(reinterpret_cast<const uint8_t *>(sent.data()), 8));
+	});
+	// WinHttpWebSocketReceive(socket, buffer, length, read, kind): the last two are the answers of the synchronous mode.
+	winhttp("WinHttpWebSocketReceive", 5, [socket_of, socket_read, begin](ApiCall &call) {
+		const auto handle = socket_of(call[0]);
+		if (!handle || !call[1] || !call.u32(2)) { call.ret(handle ? error_invalid_parameter : error_invalid_handle); return; }
+		if (std::exchange(handle->receiving, true)) { call.ret(error_invalid_operation); return; }
+		SocketWork work{call[0], handle, socket_receive, call[1], call.u32(2), 0, {}};
+		if (handle->async) {
+			begin(call, std::move(work));
+			return;
+		}
+		std::array<uint32_t, 2> got{};
+		const auto error = socket_read(call, work, got);
+		if (!error && call[3]) call.store<uint32_t>(call[3], got[0]);
+		if (!error && call[4]) call.store<uint32_t>(call[4], got[1]);
+		call.ret(error);
+	});
+	for (const bool closes : {true, false})
+		winhttp(closes ? "WinHttpWebSocketClose" : "WinHttpWebSocketShutdown", 4, [socket_of, offload, socket_done, begin, closes](ApiCall &call) {
+			constexpr uint32_t longest_reason = 123;
+			const auto handle = socket_of(call[0]);
+			if (!handle || call.u32(3) > longest_reason || (call.u32(3) && !call[2])) { call.ret(handle ? error_invalid_parameter : error_invalid_handle); return; }
+			const auto bytes = call.u32(3) ? call.read(call[2], call.u32(3)) : std::vector<uint8_t>();
+			SocketWork work{call[0], handle, closes ? socket_close : socket_shutdown, 0, 0, uint16_t(call.u32(1)), std::string(bytes.begin(), bytes.end())};
+			// The answer of the server would go to the reading that is under way.
+			if (closes && handle->receiving) { call.ret(error_invalid_operation); return; }
+			if (closes && handle->async) {
+				begin(call, std::move(work));
+				return;
+			}
+			auto *const socket = handle->web_socket.get();
+			const auto error = offload([&] { return closes ? socket->close(work.status, work.reason) : socket->shut_down(work.status, work.reason); });
+			call.ret(handle->async && error != error_invalid_operation ? 0 : error);
+			if (error != error_invalid_operation)
+				socket_done(call, work, error, closes ? close_complete : shutdown_complete, {});
+		});
+	// WinHttpWebSocketQueryCloseStatus(socket, status, reason, length, consumed), once the server has closed.
+	winhttp("WinHttpWebSocketQueryCloseStatus", 5, [socket_of](ApiCall &call) {
+		const auto handle = socket_of(call[0]);
+		if (!handle || !call[1] || !call[4]) { call.ret(handle ? error_invalid_parameter : error_invalid_handle); return; }
+		const auto &socket = *handle->web_socket;
+		if (!socket.closed_by_server()) { call.ret(error_invalid_operation); return; }
+		const auto &reason = socket.close_reason();
+		call.store<uint16_t>(call[1], socket.close_status());
+		call.store<uint32_t>(call[4], uint32_t(reason.size()));
+		if (call.u32(3) < reason.size() || (!reason.empty() && !call[2])) { call.ret(error_insufficient_buffer); return; }
+		if (!reason.empty())
+			call.write(call[2], std::span(reinterpret_cast<const uint8_t *>(reason.data()), reason.size()));
+		call.ret(0);
+	});
 	winhttp("WinHttpSetTimeouts", 5, [handle_of](ApiCall &call) {
 		const auto handle = handle_of(call[0], 0);
 		if (!handle) { call.fail(error_invalid_handle); return; }
