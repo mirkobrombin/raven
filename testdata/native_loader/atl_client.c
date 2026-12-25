@@ -189,3 +189,100 @@ typedef struct {
 	BYTE tiny;
 } control;
 static VARIANT kept[3];
+
+static HRESULT WINAPI control_query(IDispatch *self, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDispatch) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI control_reference(IDispatch *self) { return (void)self, 2; }
+static HRESULT WINAPI control_count(IDispatch *self, UINT *count) { return (void)self, *count = 0, S_OK; }
+static HRESULT WINAPI control_info(IDispatch *self, UINT index, LCID locale, ITypeInfo **out) { return (void)self, (void)index, (void)locale, (void)out, E_NOTIMPL; }
+static HRESULT WINAPI control_names(IDispatch *self, REFIID iid, LPOLESTR *names, UINT count, LCID locale, DISPID *ids)
+{
+	return (void)self, (void)iid, (void)names, (void)count, (void)locale, (void)ids, E_NOTIMPL;
+}
+static HRESULT WINAPI control_invoke(IDispatch *self, DISPID id, REFIID iid, LCID locale, WORD flags, DISPPARAMS *given, VARIANT *out, EXCEPINFO *info, UINT *bad)
+{
+	(void)self, (void)iid, (void)locale, (void)info, (void)bad;
+	note("invoke %d flags %x arguments %d named %d", (int)id, flags, given->cArgs, given->cNamedArgs);
+	if (given->cArgs)
+		note(" type %d", V_VT(given->rgvarg));
+	note("\n");
+	if (id < 1 || id > 3)
+		return DISP_E_MEMBERNOTFOUND;
+	if (flags & DISPATCH_PROPERTYGET)
+		return VariantCopy(out, kept + id - 1);
+	return VariantCopy(kept + id - 1, given->rgvarg);
+}
+static IDispatchVtbl control_table = {control_query, control_reference, control_reference, control_count, control_info, control_names, control_invoke};
+static control shown = {{&control_table}, 0x01020304, 0x0506, 7};
+
+static const property_entry properties[] = {
+	{L"Number", 0, &nothing, NULL, FIELD_OFFSET(control, number), 4, VT_I4}, {L"Small", 0, &nothing, NULL, FIELD_OFFSET(control, small), 2, VT_I2},
+	{L"Caption", 1, &nothing, &IID_IDispatch, 0, 0, VT_EMPTY}, {L"Ratio", 2, &nothing, &IID_IDispatch, 0, 0, VT_EMPTY}, {L"Shown", 3, &nothing, &IID_IDispatch, 0, 0, VT_EMPTY}, {NULL}};
+
+/* A bag that answers with what it is told to hold. */
+static HRESULT WINAPI bag_query(IPropertyBag *self, REFIID iid, void **out) { return (void)iid, *out = self, S_OK; }
+static ULONG WINAPI bag_reference(IPropertyBag *self) { return (void)self, 2; }
+static HRESULT WINAPI bag_read(IPropertyBag *self, LPCOLESTR name, VARIANT *value, IErrorLog *log)
+{
+	(void)self, (void)log;
+	note("read [%S] as %d\n", name, V_VT(value));
+	if (name[0] == 'S' && name[1] == 'h')
+		return E_INVALIDARG;
+	if (V_VT(value) == VT_I4)
+		return V_I4(value) = 34, S_OK;
+	if (V_VT(value) == VT_I2)
+		return V_I2(value) = 12, S_OK;
+	VariantClear(value);
+	V_VT(value) = VT_BSTR;
+	V_BSTR(value) = SysAllocString(name[0] == 'C' ? L"From the bag" : L"12");
+	return S_OK;
+}
+static HRESULT WINAPI bag_write(IPropertyBag *self, LPCOLESTR name, VARIANT *value)
+{
+	(void)self;
+	note("write [%S] of %d", name, V_VT(value));
+	return V_VT(value) == VT_BSTR ? note(" [%S]\n", V_BSTR(value)) : note(" %d\n", V_VT(value) == VT_I4 ? V_I4(value) : V_VT(value) == VT_I2 ? V_I2(value) : -1), S_OK;
+}
+static IPropertyBagVtbl bag_table = {bag_query, bag_reference, bag_reference, bag_read, bag_write};
+static IPropertyBag bag = {&bag_table};
+
+static void persistence(void)
+{
+	HRESULT (WINAPI *const save)(IStream *, BOOL, const void *, void *, IUnknown *) = FIND("AtlIPersistStreamInit_Save");
+	HRESULT (WINAPI *const load)(IStream *, const void *, void *, IUnknown *) = FIND("AtlIPersistStreamInit_Load");
+	HRESULT (WINAPI *const put)(IPropertyBag *, BOOL, BOOL, const void *, void *, IUnknown *) = FIND("AtlIPersistPropertyBag_Save");
+	HRESULT (WINAPI *const get)(IPropertyBag *, IErrorLog *, const void *, void *, IUnknown *) = FIND("AtlIPersistPropertyBag_Load");
+	IUnknown *const self = (IUnknown *)&shown.face;
+	LARGE_INTEGER start = {0};
+	IStream *stream;
+	HGLOBAL block;
+	STATSTG about;
+	V_VT(kept) = VT_BSTR, V_BSTR(kept) = SysAllocString(L"Hi");
+	V_VT(kept + 1) = VT_R8, V_R8(kept + 1) = 1.5;
+	V_VT(kept + 2) = VT_BOOL, V_BOOL(kept + 2) = VARIANT_TRUE;
+	CreateStreamOnHGlobal(NULL, TRUE, &stream);
+	note("save %x\n", save(stream, TRUE, properties, &shown, self));
+	GetHGlobalFromStream(stream, &block);
+	IStream_Stat(stream, &about, STATFLAG_NONAME);
+	const BYTE *const bytes = GlobalLock(block);
+	note("%d bytes:", about.cbSize.LowPart);
+	for (UINT index = 0; index < about.cbSize.LowPart; ++index)
+		note(" %02x", bytes[index]);
+	note("\n");
+	GlobalUnlock(block);
+	IStream_Seek(stream, start, STREAM_SEEK_SET, NULL);
+	shown.number = 0, shown.small = 0;
+	for (UINT index = 0; index < 3; ++index)
+		VariantClear(kept + index);
+	note("load %x\n", load(stream, properties, &shown, self));
+	note("%x %x %d [%S] %d %d\n", shown.number, shown.small, V_VT(kept), V_VT(kept) == VT_BSTR ? V_BSTR(kept) : L"", V_VT(kept + 1), V_VT(kept + 2));
+	note("past the end %x\n", load(stream, properties, &shown, self));
+	note("no control %x no map %x\n", save(stream, TRUE, properties, &shown, NULL), save(stream, TRUE, NULL, &shown, self));
+	IStream_Release(stream);
+	note("put %x\n", put(&bag, TRUE, TRUE, properties, &shown, self));
+	note("get %x\n", get(&bag, NULL, properties, &shown, self));
+	note("%d %d %d %d %d\n", shown.number, shown.small, V_VT(kept), V_VT(kept + 1), V_VT(kept + 2));
+}
