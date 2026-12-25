@@ -143,3 +143,64 @@ static const WORD *add_items(HMENU menu, const WORD *at)
 	} while (!(flags & MF_END));
 	return at;
 }
+
+/* The items of the extended template: type, state, 32-bit identifier, and a help identifier before the items of a popup. */
+static const BYTE *add_extended_items(HMENU menu, const BYTE *at, const BYTE *start)
+{
+	enum { POPUP = 1, LAST = 0x80 };
+	WORD kind;
+	do {
+		MENUITEMINFOW item = {sizeof item, MIIM_FTYPE | MIIM_STATE | MIIM_ID};
+		item.fType = ((const DWORD *)at)[0];
+		item.fState = ((const DWORD *)at)[1];
+		item.wID = ((const DWORD *)at)[2];
+		kind = *(const WORD *)(at + 12);
+		item.dwTypeData = (WCHAR *)(at + 14);
+		at += 14 + (lstrlenW(item.dwTypeData) + 1) * sizeof(WCHAR);
+		at = start + ((at - start + 3) & ~(SIZE_T)3);
+		if (*item.dwTypeData)
+			item.fMask |= MIIM_STRING;
+		else if (!(kind & POPUP) && !item.wID)
+			item.fType |= MFT_SEPARATOR;
+		if (kind & POPUP) {
+			item.fMask |= MIIM_SUBMENU;
+			item.hSubMenu = CreatePopupMenu();
+			SetMenuContextHelpId(item.hSubMenu, *(const DWORD *)at);
+			at = add_extended_items(item.hSubMenu, at + 4, start);
+		}
+		InsertMenuItemW(menu, (UINT)-1, TRUE, &item);
+	} while (!(kind & LAST));
+	return at;
+}
+
+HMENU WINAPI LoadMenuIndirectW(const MENUTEMPLATEW *template)
+{
+	const WORD *const words = template;
+	if (!words || words[0] > 1) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return NULL;
+	}
+	const HMENU menu = CreateMenu();
+	if (!menu)
+		return NULL;
+	/* The items start after an offset: from the fourth byte in the first kind and from the end of the offset itself in the second. */
+	if (words[0] == 0) {
+		add_items(menu, (const WORD *)((const BYTE *)words + 4 + words[1]));
+	} else {
+		SetMenuContextHelpId(menu, *(const DWORD *)(words + 2));
+		add_extended_items(menu, (const BYTE *)words + 4 + words[1], (const BYTE *)words);
+	}
+	return menu;
+}
+
+HMENU WINAPI LoadMenuIndirectA(const MENUTEMPLATEA *template) { return LoadMenuIndirectW(template); }
+
+INT WINAPI MenuItemFromPoint(HWND window, HMENU menu, POINT point)
+{
+	const int count = GetMenuItemCount(menu);
+	RECT area;
+	for (int index = 0; index < count; ++index)
+		if (GetMenuItemRect(window, menu, index, &area) && PtInRect(&area, point))
+			return index;
+	return -1;
+}
