@@ -96,3 +96,95 @@ HRESULT WINAPI collection_get_Count(void *face, long *out)
 	*out = ((collection *)face)->count;
 	return S_OK;
 }
+
+HRESULT WINAPI collection_Refresh(void *face) { return S_OK; }
+
+/* the items one after the other */
+
+typedef struct {
+	IEnumVARIANT face;
+	LONG references;
+	collection *of;
+	int next;
+} walker;
+
+static IEnumVARIANTVtbl walker_methods;
+
+static HRESULT WINAPI walker_QueryInterface(IEnumVARIANT *face, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IEnumVARIANT) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IEnumVARIANT_AddRef(face);
+	return S_OK;
+}
+
+static ULONG WINAPI walker_AddRef(IEnumVARIANT *face) { return InterlockedIncrement(&CONTAINING_RECORD(face, walker, face)->references); }
+
+static ULONG WINAPI walker_Release(IEnumVARIANT *face)
+{
+	walker *const self = CONTAINING_RECORD(face, walker, face);
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		object_drop(self->of);
+		release_memory(self);
+	}
+	return left;
+}
+
+static HRESULT WINAPI walker_Next(IEnumVARIANT *face, ULONG count, VARIANT *out, ULONG *given)
+{
+	walker *const self = CONTAINING_RECORD(face, walker, face);
+	ULONG got = 0;
+	if (!out)
+		return E_POINTER;
+	for (; got < count && self->next < self->of->count; ++got) {
+		object *const item = self->of->items[self->next++];
+		object_add(item);
+		V_VT(out + got) = VT_DISPATCH;
+		V_DISPATCH(out + got) = &item->face;
+	}
+	if (given)
+		*given = got;
+	return got == count ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI walker_Skip(IEnumVARIANT *face, ULONG count)
+{
+	walker *const self = CONTAINING_RECORD(face, walker, face);
+	const ULONG left = self->of->count - self->next;
+	self->next += min(count, left);
+	return count <= left ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI walker_Reset(IEnumVARIANT *face)
+{
+	CONTAINING_RECORD(face, walker, face)->next = 0;
+	return S_OK;
+}
+
+static HRESULT walk(collection *of, int next, IEnumVARIANT **out)
+{
+	walker *const self = allocate(sizeof *self);
+	*out = NULL;
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &walker_methods;
+	self->references = 1;
+	self->next = next;
+	object_add(self->of = of);
+	*out = &self->face;
+	return S_OK;
+}
+
+static HRESULT WINAPI walker_Clone(IEnumVARIANT *face, IEnumVARIANT **out)
+{
+	const walker *const self = CONTAINING_RECORD(face, walker, face);
+	return out ? walk(self->of, self->next, out) : E_POINTER;
+}
+
+static IEnumVARIANTVtbl walker_methods = {walker_QueryInterface, walker_AddRef, walker_Release, walker_Next, walker_Skip, walker_Reset, walker_Clone};
+
+HRESULT WINAPI collection_NewEnum(void *face, IUnknown **out) { return out ? walk(face, 0, (IEnumVARIANT **)out) : E_POINTER; }
