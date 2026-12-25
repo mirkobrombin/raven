@@ -168,3 +168,101 @@ BYTE *fetch(const WCHAR *address, DWORD *size, WCHAR **kind)
 	}
 	return made;
 }
+
+static UINT page_of_name(const char *name, int length)
+{
+	static const struct {
+		const char *name;
+		UINT page;
+	} pages[] = {{"utf-8", 65001}, {"utf8", 65001}, {"us-ascii", 1252}, {"ascii", 1252}, {"iso-8859-1", 1252}, {"iso-8859-9", 1254}, {"latin1", 1252},
+		{"shift_jis", 932}, {"shift-jis", 932}, {"x-sjis", 932}, {"gb2312", 936}, {"gbk", 936}, {"gb18030", 54936}, {"big5", 950}, {"euc-kr", 949},
+		{"ks_c_5601-1987", 949}, {"euc-jp", 51932}, {"iso-2022-jp", 50220}, {"koi8-r", 20866}, {"koi8-u", 21866}, {"utf-16", 1200}, {"unicode", 1200},
+		{"utf-16le", 1200}, {"utf-16be", 1201}, {"macintosh", 10000}};
+	int index;
+	for (index = 0; index < ARRAYSIZE(pages); ++index)
+		if (lstrlenA(pages[index].name) == length && !StrCmpNIA(pages[index].name, name, length))
+			return pages[index].page;
+	if (length > 9 && !StrCmpNIA(name, "iso-8859-", 9))
+		return 28590 + StrToIntA(name + 9);
+	if (length > 8 && !StrCmpNIA(name, "windows-", 8))
+		return StrToIntA(name + 8);
+	if (length > 2 && !StrCmpNIA(name, "cp", 2))
+		return StrToIntA(name + 2);
+	return 0;
+}
+
+/* The code page that "charset=" names in a text. */
+static UINT named_page(const char *text, const char *end)
+{
+	for (; text + 8 < end; ++text)
+		if ((*text == 'c' || *text == 'C') && !StrCmpNIA(text, "charset", 7)) {
+			const char *at = text + 7;
+			int length = 0;
+			while (at < end && (*at == ' ' || *at == '=' || *at == '"' || *at == '\''))
+				++at;
+			while (at + length < end && at[length] && !StrChrA(" \"';>/\r\n", at[length]))
+				++length;
+			if (at > text + 7 && page_of_name(at, length))
+				return page_of_name(at, length);
+		}
+	return 0;
+}
+
+static BOOL is_utf8(const BYTE *bytes, DWORD size)
+{
+	return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, size, NULL, 0) != 0;
+}
+
+WCHAR *decode_text(const BYTE *bytes, DWORD size, const WCHAR *kind, UINT *found)
+{
+	UINT page = 0;
+	WCHAR *made;
+	if (size >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) {
+		page = CP_UTF8;
+		bytes += 3;
+		size -= 3;
+	} else if (size >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe) {
+		page = 1200;
+		bytes += 2;
+		size -= 2;
+	} else if (size >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff) {
+		page = 1201;
+		bytes += 2;
+		size -= 2;
+	} else {
+		char *const own = kind ? narrow(kind, -1) : NULL;
+		if (own)
+			page = named_page(own, own + lstrlenA(own));
+		release_memory(own);
+		/* A page may say itself what it is written in; it is not then in UTF-16, or this could not be read. */
+		if (!page)
+			page = named_page((const char *)bytes, (const char *)bytes + (size < 2048 ? size : 2048));
+		if (page == 1200 && size > 1 && bytes[0] && bytes[1])
+			page = 0;
+		if (!page && size > 3 && bytes[0] == '<' && !bytes[1])
+			page = 1200;
+		if (!page || !IsValidCodePage(page == 1200 || page == 1201 ? CP_ACP : page))
+			page = size && !is_utf8(bytes, size) ? CP_ACP : CP_UTF8;
+	}
+	if (found)
+		*found = page;
+	if (page != 1200 && page != 1201)
+		return widen((const char *)bytes, (int)size, page);
+	if ((made = copy_part((const WCHAR *)bytes, (int)(size / 2))) && page == 1201) {
+		DWORD index;
+		for (index = 0; index < size / 2; ++index)
+			made[index] = (WCHAR)(made[index] << 8 | made[index] >> 8);
+	}
+	return made;
+}
+
+/* ---- pages ---- */
+
+void set_ready_state(document *page, int state)
+{
+	if (page->ready == state)
+		return;
+	page->ready = state;
+	fire_simple(&page->base.base, L"readystatechange");
+	notify_property(&page->base.base, DISPID_READYSTATE);
+}
