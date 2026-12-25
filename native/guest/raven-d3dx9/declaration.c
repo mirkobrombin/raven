@@ -50,3 +50,101 @@ static INT scaled(float value, float lowest, float scale)
 	const float held = MIN(MAX(value, lowest), 1.0f) * scale;
 	return (INT)(held < 0 ? held - 0.5f : held + 0.5f);
 }
+
+void write_element(void *to, BYTE type, const D3DXVECTOR4 *value)
+{
+	const float *const from = &value->x;
+	const UINT count = type <= D3DDECLTYPE_FLOAT4 ? type + 1u : 0;
+	BYTE *const bytes = to;
+	SHORT *const shorts = to;
+	WORD *const words = to;
+	switch (type) {
+	case D3DDECLTYPE_FLOAT1:
+	case D3DDECLTYPE_FLOAT2:
+	case D3DDECLTYPE_FLOAT3:
+	case D3DDECLTYPE_FLOAT4: memcpy(to, from, count * sizeof *from); break;
+	case D3DDECLTYPE_D3DCOLOR:
+		for (UINT part = 0; part < 4; ++part)
+			bytes[part < 3 ? 2 - part : 3] = (BYTE)scaled(from[part], 0, 255);
+		break;
+	case D3DDECLTYPE_UBYTE4:
+		for (UINT part = 0; part < 4; ++part)
+			bytes[part] = (BYTE)MIN(MAX(from[part], 0.0f), 255.0f);
+		break;
+	case D3DDECLTYPE_UBYTE4N:
+		for (UINT part = 0; part < 4; ++part)
+			bytes[part] = (BYTE)scaled(from[part], 0, 255);
+		break;
+	case D3DDECLTYPE_SHORT2:
+	case D3DDECLTYPE_SHORT4:
+		for (UINT part = 0; part < sizes[type] / 2u; ++part)
+			shorts[part] = (SHORT)MIN(MAX(from[part], -32768.0f), 32767.0f);
+		break;
+	case D3DDECLTYPE_SHORT2N:
+	case D3DDECLTYPE_SHORT4N:
+		for (UINT part = 0; part < sizes[type] / 2u; ++part)
+			shorts[part] = (SHORT)scaled(from[part], -1, 32767);
+		break;
+	case D3DDECLTYPE_USHORT2N:
+	case D3DDECLTYPE_USHORT4N:
+		for (UINT part = 0; part < sizes[type] / 2u; ++part)
+			words[part] = (WORD)scaled(from[part], 0, 65535);
+		break;
+	case D3DDECLTYPE_UDEC3:
+	case D3DDECLTYPE_DEC3N: {
+		DWORD bits = 0;
+		for (UINT part = 0; part < 3; ++part)
+			bits |= ((DWORD)(type == D3DDECLTYPE_UDEC3 ? (INT)MIN(MAX(from[part], 0.0f), 1023.0f) : scaled(from[part], -1, 511)) & 1023) << 10 * part;
+		*(DWORD *)to = bits;
+		break;
+	}
+	case D3DDECLTYPE_FLOAT16_2: D3DXFloat32To16Array(to, from, 2); break;
+	case D3DDECLTYPE_FLOAT16_4: D3DXFloat32To16Array(to, from, 4); break;
+	}
+}
+
+const D3DVERTEXELEMENT9 *find_element(const D3DVERTEXELEMENT9 *list, BYTE usage, BYTE index)
+{
+	for (; list->Stream != 0xff; ++list)
+		if (list->Usage == usage && list->UsageIndex == index)
+			return list;
+	return NULL;
+}
+
+UINT WINAPI D3DXGetDeclLength(const D3DVERTEXELEMENT9 *list)
+{
+	UINT count = 0;
+	while (list[count].Stream != 0xff)
+		++count;
+	return count;
+}
+
+UINT WINAPI D3DXGetDeclVertexSize(const D3DVERTEXELEMENT9 *list, DWORD stream)
+{
+	UINT size = 0;
+	if (!list)
+		return 0;
+	for (; list->Stream != 0xff; ++list)
+		if (list->Stream == stream)
+			size = MAX(size, list->Offset + element_size(list->Type));
+	return size;
+}
+
+/* How many weights a code of a position has after it, the one that holds the indices of the matrices among them. */
+static UINT weight_count(DWORD fvf)
+{
+	const DWORD position = fvf & D3DFVF_POSITION_MASK;
+	return position >= D3DFVF_XYZB1 && position <= D3DFVF_XYZB5 ? (position - D3DFVF_XYZB1) / 2 + 1 : 0;
+}
+
+UINT WINAPI D3DXGetFVFVertexSize(DWORD fvf)
+{
+	const DWORD position = fvf & D3DFVF_POSITION_MASK;
+	UINT size = position == D3DFVF_XYZRHW || position == D3DFVF_XYZW ? 16 : position ? 12 + 4 * weight_count(fvf) : 0;
+	size += (fvf & D3DFVF_NORMAL ? 12 : 0) + (fvf & D3DFVF_PSIZE ? 4 : 0) + (fvf & D3DFVF_DIFFUSE ? 4 : 0) + (fvf & D3DFVF_SPECULAR ? 4 : 0);
+	for (UINT index = 0; index < (fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT; ++index) {
+		static const BYTE coordinates[] = {8, 12, 16, 4};
+		size += coordinates[fvf >> (16 + 2 * index) & 3];
+	}
+	return size;
+}
