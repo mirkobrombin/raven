@@ -478,3 +478,73 @@ static HRESULT load_glyph(HDC dc, WCHAR letter, float scale, float deviation, fl
 	FREE(data);
 	return read == GDI_ERROR ? E_FAIL : own->failed ? E_OUTOFMEMORY : D3D_OK;
 }
+
+/* The same font as large as its own grid, where nothing of the outlines is rounded. */
+static HFONT grid_font(HDC dc, float *scale)
+{
+	OUTLINETEXTMETRICW measures;
+	LOGFONTW font;
+	measures.otmSize = sizeof measures;
+	if (!GetObjectW(GetCurrentObject(dc, OBJ_FONT), sizeof font, &font) || !GetOutlineTextMetricsW(dc, sizeof measures, &measures) || !measures.otmEMSquare)
+		return NULL;
+	*scale = 1.0f / measures.otmEMSquare;
+	font.lfHeight = (LONG)measures.otmEMSquare;
+	font.lfWidth = 0;
+	return CreateFontIndirectW(&font);
+}
+
+HRESULT WINAPI D3DXCreateTextW(IDirect3DDevice9 *device, HDC dc, const WCHAR *text, float deviation, float extrusion, ID3DXMesh **out,
+	ID3DXBuffer **adjacency, GLYPHMETRICSFLOAT *measures)
+{
+	UINT vertices = 0, faces = 0;
+	float scale, shift = 0;
+	if (!device || !dc || !text || !*text || deviation < 0 || extrusion < 0 || !out)
+		return D3DERR_INVALIDCALL;
+	const UINT length = (UINT)lstrlenW(text);
+	const HFONT font = grid_font(dc, &scale);
+	glyph *const glyphs = ALLOC(length * sizeof *glyphs);
+	HRESULT result = !font ? D3DERR_INVALIDCALL : !glyphs ? E_OUTOFMEMORY : D3D_OK;
+	if (SUCCEEDED(result)) {
+		const HGDIOBJ before = SelectObject(dc, font);
+		for (UINT index = 0; SUCCEEDED(result) && index < length; ++index)
+			result = load_glyph(dc, text[index], scale, deviation ? deviation : scale, &shift, &glyphs[index], measures ? &measures[index] : NULL);
+		SelectObject(dc, before);
+	}
+	for (UINT index = 0; SUCCEEDED(result) && index < length; ++index) {
+		const glyph *const own = &glyphs[index];
+		for (UINT of = 0; of < own->contour_count; ++of)
+			vertices += put_sides(own, &own->contours[of], extrusion, NULL, NULL, NULL);
+		vertices += own->point_count * 2;
+		faces += (own->point_count + own->face_count) * 2;
+	}
+	/* The faces are of 16 bits, and a text of spaces has none. */
+	if (SUCCEEDED(result) && (!faces || vertices > 0xffff))
+		result = D3DERR_INVALIDCALL;
+	if (SUCCEEDED(result)) {
+		shape own;
+		if (start_shape(&own, device, faces, vertices)) {
+			shape_vertex *vertex = own.vertices;
+			WORD *face = own.faces;
+			for (UINT index = 0; index < length; ++index)
+				put_glyph(&glyphs[index], extrusion, &own, &vertex, &face);
+		}
+		result = end_shape(&own, out, adjacency);
+	}
+	for (UINT index = 0; glyphs && index < length; ++index)
+		free_glyph(&glyphs[index]);
+	FREE(glyphs);
+	if (font)
+		DeleteObject(font);
+	return result;
+}
+
+HRESULT WINAPI D3DXCreateTextA(IDirect3DDevice9 *device, HDC dc, const char *text, float deviation, float extrusion, ID3DXMesh **out,
+	ID3DXBuffer **adjacency, GLYPHMETRICSFLOAT *measures)
+{
+	if (!text)
+		return D3DERR_INVALIDCALL;
+	WCHAR *const wide = wide_text(text);
+	const HRESULT result = wide ? D3DXCreateTextW(device, dc, wide, deviation, extrusion, out, adjacency, measures) : E_OUTOFMEMORY;
+	FREE(wide);
+	return result;
+}
