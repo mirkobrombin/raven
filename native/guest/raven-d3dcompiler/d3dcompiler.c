@@ -1207,6 +1207,21 @@ static BOOL read_definitions(reflection *object)
 	return TRUE;
 }
 
+/* What a pixel shader puts out carries no value in its container; the name tells it. */
+static D3D_NAME pixel_output(const char *name)
+{
+	static const struct {
+		const char *name;
+		D3D_NAME value;
+	} known[] = {{"SV_Target", D3D_NAME_TARGET}, {"SV_Depth", D3D_NAME_DEPTH}, {"SV_Coverage", D3D_NAME_COVERAGE},
+		{"SV_DepthGreaterEqual", D3D_NAME_DEPTH_GREATER_EQUAL}, {"SV_DepthLessEqual", D3D_NAME_DEPTH_LESS_EQUAL}, {"SV_StencilRef", D3D_NAME_STENCIL_REF}};
+	UINT index;
+	for (index = 0; name && index < ARRAYSIZE(known); ++index)
+		if (!lstrcmpiA(name, known[index].name))
+			return known[index].value;
+	return D3D_NAME_UNDEFINED;
+}
+
 /* Signatures: ISGN, OSGN and PCSG have 24 byte elements, OSG5 adds the stream in front, the "1" forms add a minimum precision after. */
 static BOOL read_signature(reflection *object, const char *const *tags, reflected_signature *out)
 {
@@ -1238,6 +1253,8 @@ static BOOL read_signature(reflection *object, const char *const *tags, reflecte
 		element->SemanticName = string_at(&part, word_at(&part, at));
 		element->SemanticIndex = word_at(&part, at + 4);
 		element->SystemValueType = (D3D_NAME)word_at(&part, at + 8);
+		if (out == &object->outputs && !element->SystemValueType && !(object->desc.Version >> 16) && object->shape != SHAPE_10)
+			element->SystemValueType = pixel_output(element->SemanticName);
 		element->ComponentType = (D3D_REGISTER_COMPONENT_TYPE)word_at(&part, at + 12);
 		element->Register = word_at(&part, at + 16);
 		element->Mask = (BYTE)word_at(&part, at + 20);
@@ -1248,39 +1265,29 @@ static BOOL read_signature(reflection *object, const char *const *tags, reflecte
 	return TRUE;
 }
 
-/* Shader model 4 and 5 opcodes the description counts (the low 11 bits of an instruction's first token). */
-enum {
-	OP_CUT = 9, OP_EMIT = 19, OP_FTOI = 27, OP_FTOU = 28, OP_ITOF = 43, OP_LD = 45, OP_LD_MS = 46, OP_CUSTOMDATA = 53, OP_MOV = 54, OP_MOVC = 55,
-	OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_SAMPLE_D = 73, OP_SAMPLE_B = 74, OP_UTOF = 86,
-	OP_DCL_GS_OUTPUT_TOPOLOGY = 92, OP_DCL_GS_INPUT_PRIMITIVE = 93, OP_DCL_MAX_OUTPUT_VERTEX_COUNT = 94, OP_DCL_INPUT_PS = 98,
-	OP_DCL_INPUT_PS_SIV = 100, OP_DCL_INDEXABLE_TEMP = 105, OP_GATHER4 = 109, OP_EMIT_STREAM = 117, OP_CUT_STREAM = 118,
-	OP_GATHER4_C = 126, OP_GATHER4_PO = 127, OP_GATHER4_PO_C = 128, OP_F32TOF16 = 130, OP_F16TOF32 = 131, OP_DCL_THREAD_GROUP = 155,
-	OP_LD_UAV_TYPED = 163, OP_STORE_UAV_TYPED = 164, OP_LD_RAW = 165, OP_LD_STRUCTURED = 167, OP_ATOMIC_FIRST = 169, OP_ATOMIC_LAST = 189,
-	OP_SYNC = 190, OP_DCL_GS_INSTANCE_COUNT = 206, OP_DCL_INPUT_CONTROL_POINT_COUNT = 147, OP_DCL_OUTPUT_CONTROL_POINT_COUNT = 148,
-	OP_DCL_TESS_DOMAIN = 149, OP_DCL_TESS_PARTITIONING = 150, OP_DCL_TESS_OUTPUT_PRIMITIVE = 151
-};
-
-static BOOL is_bitwise(UINT opcode)
+/* What the program itself tells: its version, the size of a thread group, and what a device must be able to do for it. */
+static BOOL read_program(reflection *object)
 {
-	/* and, ishl, ishr, not, or, ushr, xor, and the bit field and bit count instructions. */
-	return opcode == 1 || opcode == 41 || opcode == 42 || opcode == 59 || opcode == 60 || opcode == 85 || opcode == 87 ||
-		(opcode >= 134 && opcode <= 141);
-}
-
-static void read_program(reflection *object)
-{
-	chunk part;
-	UINT at, count;
+	enum { customdata = 53, dcl_global_flags = 106, dcl_thread_group = 155 };
+	chunk part, older, needs;
+	UINT at, count, index, major;
 	if (!find_chunk(object, "SHEX", &part) && !find_chunk(object, "SHDR", &part))
-		return;
+		return FALSE;
 	object->desc.Version = word_at(&part, 0);
+	major = object->desc.Version >> 4 & 15;
+	object->level = major >= 5 ? D3D_FEATURE_LEVEL_11_0 : object->desc.Version & 15 ? D3D_FEATURE_LEVEL_10_1 : D3D_FEATURE_LEVEL_10_0;
+	/* Beside a program for level 9 stands one of shader model 2, whose extended form is that of level 9.3. */
+	if (find_chunk(object, "Aon9", &older))
+		object->level = word_at(&older, word_at(&older, 12)) & 0xff ? D3D_FEATURE_LEVEL_9_3 : D3D_FEATURE_LEVEL_9_1;
+	/* The bits are those of D3D_SHADER_REQUIRES_*. */
+	if (find_chunk(object, "SFI0", &needs))
+		object->needs = word_at(&needs, 0) | (UINT64)word_at(&needs, 4) << 32;
 	count = word_at(&part, 4);
 	if (count > part.size / 4)
 		count = part.size / 4;
 	for (at = 2; at < count;) {
 		const UINT token = word_at(&part, at * 4), opcode = token & 0x7ff;
-		const UINT length = opcode == OP_CUSTOMDATA ? word_at(&part, at * 4 + 4) : token >> 24 & 0x7f;
-		D3D11_SHADER_DESC *desc = &object->desc;
+		const UINT length = opcode == customdata ? word_at(&part, at * 4 + 4) : token >> 24 & 0x7f;
 		if (!length)
 			break;
 		switch (opcode) {
