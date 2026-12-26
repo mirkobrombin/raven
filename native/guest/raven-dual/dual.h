@@ -71,6 +71,8 @@ void *thing_new(SIZE_T size, const void *methods, const thing_kind *kind);
 
 /* A list of objects a program walks through; it takes the references over. */
 HRESULT list_objects(IDispatch **items, int count, IUnknown **out);
+/* The same with values of any kind, which it takes over too. */
+HRESULT list_values(VARIANT *items, int count, IUnknown **out);
 
 /* The object that makes others of a class, for DllGetClassObject. */
 HRESULT class_object(HRESULT (*create)(IDispatch **out), REFIID riid, void **out);

@@ -214,7 +214,7 @@ void *thing_new(SIZE_T size, const void *methods, const thing_kind *kind)
 typedef struct {
 	IEnumVARIANT face;
 	LONG references;
-	IDispatch **items;
+	VARIANT *items;
 	int count, at;
 } walk;
 
@@ -236,7 +236,7 @@ static ULONG WINAPI walk_Release(IEnumVARIANT *face)
 	int index;
 	if (!left) {
 		for (index = 0; index < self->count; ++index)
-			IDispatch_Release(self->items[index]);
+			VariantClear(&self->items[index]);
 		release_memory(self->items);
 		release_memory(self);
 		InterlockedDecrement(&objects);
@@ -247,16 +247,19 @@ static ULONG WINAPI walk_Release(IEnumVARIANT *face)
 static HRESULT WINAPI walk_Next(IEnumVARIANT *face, ULONG count, VARIANT *out, ULONG *got)
 {
 	walk *const self = (walk *)face;
+	HRESULT status = S_OK;
 	ULONG done = 0;
-	while (done < count && self->at < self->count) {
-		out[done].vt = VT_DISPATCH;
-		out[done].pdispVal = self->items[self->at++];
-		IDispatch_AddRef(out[done].pdispVal);
-		++done;
+	while (SUCCEEDED(status) && done < count && self->at < self->count) {
+		VariantInit(&out[done]);
+		status = VariantCopy(&out[done], &self->items[self->at]);
+		if (SUCCEEDED(status)) {
+			++self->at;
+			++done;
+		}
 	}
 	if (got)
 		*got = done;
-	return done == count ? S_OK : S_FALSE;
+	return FAILED(status) ? status : done == count ? S_OK : S_FALSE;
 }
 
 static HRESULT WINAPI walk_Skip(IEnumVARIANT *face, ULONG count)
@@ -272,17 +275,21 @@ static HRESULT WINAPI walk_Reset(IEnumVARIANT *face) { return ((walk *)face)->at
 static HRESULT WINAPI walk_Clone(IEnumVARIANT *face, IEnumVARIANT **out)
 {
 	const walk *const self = (walk *)face;
-	IDispatch **const items = allocate((self->count + 1) * sizeof *items);
-	HRESULT status;
+	VARIANT *const items = allocate((self->count + 1) * sizeof *items);
+	HRESULT status = S_OK;
 	int index;
 	*out = NULL;
 	if (!items)
 		return E_OUTOFMEMORY;
-	for (index = 0; index < self->count; ++index) {
-		items[index] = self->items[index];
-		IDispatch_AddRef(items[index]);
+	for (index = 0; SUCCEEDED(status) && index < self->count; ++index)
+		status = VariantCopy(&items[index], &self->items[index]);
+	if (FAILED(status)) {
+		while (index--)
+			VariantClear(&items[index]);
+		release_memory(items);
+		return status;
 	}
-	status = list_objects(items, self->count, (IUnknown **)out);
+	status = list_values(items, self->count, (IUnknown **)out);
 	if (SUCCEEDED(status))
 		((walk *)*out)->at = self->at;
 	return status;
@@ -290,13 +297,13 @@ static HRESULT WINAPI walk_Clone(IEnumVARIANT *face, IEnumVARIANT **out)
 
 static IEnumVARIANTVtbl walk_methods = {walk_QueryInterface, walk_AddRef, walk_Release, walk_Next, walk_Skip, walk_Reset, walk_Clone};
 
-HRESULT list_objects(IDispatch **items, int count, IUnknown **out)
+HRESULT list_values(VARIANT *items, int count, IUnknown **out)
 {
 	walk *const made = allocate(sizeof *made);
 	*out = NULL;
 	if (!made) {
 		while (count--)
-			IDispatch_Release(items[count]);
+			VariantClear(&items[count]);
 		release_memory(items);
 		return E_OUTOFMEMORY;
 	}
@@ -307,6 +314,23 @@ HRESULT list_objects(IDispatch **items, int count, IUnknown **out)
 	InterlockedIncrement(&objects);
 	*out = (IUnknown *)&made->face;
 	return S_OK;
+}
+
+HRESULT list_objects(IDispatch **items, int count, IUnknown **out)
+{
+	VARIANT *const values = allocate((count + 1) * sizeof *values);
+	int index;
+	*out = NULL;
+	for (index = 0; index < count; ++index) {
+		if (!values) {
+			IDispatch_Release(items[index]);
+			continue;
+		}
+		values[index].vt = VT_DISPATCH;
+		values[index].pdispVal = items[index];
+	}
+	release_memory(items);
+	return values ? list_values(values, count, out) : E_OUTOFMEMORY;
 }
 
 /* ---- the objects of classes ---- */
