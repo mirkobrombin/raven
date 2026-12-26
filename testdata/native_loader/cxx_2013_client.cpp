@@ -728,3 +728,28 @@ void threads()
 }
 
 }
+
+extern "C" void cxx_2013_entry()
+{
+	raven_library_entry(nullptr, DLL_PROCESS_ATTACH, nullptr);
+	output = GetStdHandle(STD_OUTPUT_HANDLE);
+	const char *command = GetCommandLineA();
+	const size_t size = strlen(command);
+	comparing = size < 4 || strcmp(command + size - 4, "show");
+	wchar_t path[MAX_PATH];
+	GetTempPathW(MAX_PATH, path);
+	folder = std::wstring(path) + L"cxx2013-" + std::to_wstring(GetCurrentProcessId());
+	CreateDirectoryW(folder.c_str(), nullptr);
+	void (*const parts[])() = {numbers_written, numbers_read, conversions, streams, facets, files, directories, errors, threads};
+	for (const auto part : parts)
+		part();
+	DeleteFileW((folder + L"\\text.txt").c_str());
+	RemoveDirectoryW(folder.c_str());
+	if (comparing && lines != _countof(expected) - 1) {
+		++different;
+		put("FAIL %u lines of %u\r\n", lines, static_cast<unsigned>(_countof(expected) - 1));
+	}
+	if (comparing && !different)
+		put("C++ library of 2013: checks passed\r\n");
+	ExitProcess(different != 0);
+}
