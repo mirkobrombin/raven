@@ -424,3 +424,96 @@ int ASN1 ASN1BERDecCharString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1cha
 	*value = (ASN1charstring_t){whole.length, (ASN1char_t *)whole.bytes};
 	return TRUE;
 }
+
+int ASN1 ASN1BERDecZeroCharString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1ztcharstring_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	if (!take_text(decoding, tag, &whole))
+		return FALSE;
+	*value = (ASN1ztcharstring_t)whole.bytes;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecMultibyteString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1charstring_t *value)
+{
+	return ASN1BERDecCharString(decoding, tag, value);
+}
+
+int ASN1 ASN1BERDecZeroMultibyteString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1ztcharstring_t *value)
+{
+	return ASN1BERDecZeroCharString(decoding, tag, value);
+}
+
+int ASN1 ASN1BERDecChar16String(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1char16string_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	if (!take_string(decoding, tag, &whole))
+		return FALSE;
+	value->length = whole.length / 2;
+	value->value = (ASN1char16_t *)whole.bytes;
+	for (ASN1uint32_t index = 0; index < value->length; ++index)
+		value->value[index] = (ASN1char16_t)(whole.bytes[index * 2] << 8 | whole.bytes[index * 2 + 1]);
+	value->value[value->length] = 0;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecChar32String(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1char32string_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	if (!take_string(decoding, tag, &whole))
+		return FALSE;
+	value->length = whole.length / 4;
+	value->value = (ASN1char32_t *)whole.bytes;
+	for (ASN1uint32_t index = 0; index < value->length; ++index) {
+		const ASN1octet_t *const at = whole.bytes + index * 4;
+		value->value[index] = (ASN1char32_t)at[0] << 24 | at[1] << 16 | at[2] << 8 | at[3];
+	}
+	value->value[value->length] = 0;
+	return TRUE;
+}
+
+/* Two names that the library has without the work behind them. */
+int ASN1 ASN1BERDecZeroChar16String(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1ztchar16string_t *value)
+{
+	(void)tag;
+	(void)value;
+	return refuse_decoding(decoding, ASN1_ERR_NYI);
+}
+
+int ASN1 ASN1BERDecZeroChar32String(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1ztchar32string_t *value)
+{
+	(void)tag;
+	(void)value;
+	return refuse_decoding(decoding, ASN1_ERR_NYI);
+}
+
+int ASN1 ASN1BERDecDouble(ASN1decoding_t decoding, ASN1uint32_t tag, double *value)
+{
+	(void)decoding;
+	(void)tag;
+	(void)value;
+	return ASN1_ERR_NYI;
+}
+
+int ASN1 ASN1BERDecUTF8String(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1wstring_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	if (!take_string(decoding, tag, &whole))
+		return FALSE;
+	const int count = whole.length ? MultiByteToWideChar(CP_UTF8, 0, (const char *)whole.bytes, whole.length, NULL, 0) : 0;
+	WCHAR *const text = ASN1DecAlloc(decoding, (count + 1) * sizeof(WCHAR));
+	if (text && count)
+		MultiByteToWideChar(CP_UTF8, 0, (const char *)whole.bytes, whole.length, text, count);
+	ASN1_FreeDecoded(decoding, whole.bytes, ASN1DECFREE_NON_PDU_ID);
+	if (!text)
+		return FALSE;
+	value->length = count;
+	value->value = text;
+	return TRUE;
+}
+
+/* What an integer, a truth or a null holds. */
+static BOOL take_plain(ASN1decoding_t decoding, ASN1uint32_t tag, content *value)
+{
+	return take_value(decoding, tag, value) && (!value->endless || refuse_decoding(decoding, ASN1_ERR_CORRUPT));
+}
