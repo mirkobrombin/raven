@@ -495,3 +495,76 @@ size_t _Concurrent_vector_base_v4::_Internal_clear(_My_internal_array_op1 destro
 			destroy(own.segments[number], (std::min)(size - base_of(number), size_of(number)));
 	return made;
 }
+
+void *_Concurrent_vector_base_v4::_Internal_compact(size_t element_size, void *table, _My_internal_array_op1 destroy, _My_internal_array_op2 copy)
+{
+	struct OldSegments {
+		size_t first_block;
+		void *segments[all_segments];
+	};
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	OldSegments &old = *static_cast<OldSegments *>(table);
+	const size_t size = own.size;
+	const size_t made = segments_made(own);
+	const size_t needed = size ? segment_of(size - 1) + 1 : 0;
+	const size_t together = own.first_block;
+	if (made <= needed && together >= needed)
+		return nullptr;
+	old.first_block = 0;
+	memset(old.segments, 0, sizeof(old.segments));
+	size_t kept = (std::min)(together, made);
+	if (together != needed && needed) {
+		// Everything goes into one block of just the segments that are needed.
+		char *memory = static_cast<char *>(own.allocator(this, base_of(needed)));
+		size_t done = 0;
+		try {
+			for (size_t number = 0; number < needed; ++number) {
+				const size_t count = (std::min)(size - base_of(number), size_of(number));
+				copy(memory + base_of(number) * element_size, own.segments[number], count);
+				done += count;
+			}
+		} catch (...) {
+			for (size_t number = 0; number < needed && base_of(number) < done; ++number)
+				destroy(memory + base_of(number) * element_size, (std::min)(done - base_of(number), size_of(number)));
+			throw;
+		}
+		for (size_t number = 0; number < needed; ++number) {
+			destroy(own.segments[number], (std::min)(size - base_of(number), size_of(number)));
+			old.segments[number] = own.segments[number];
+			own.segments[number] = memory + base_of(number) * element_size;
+		}
+		old.first_block = kept;
+		own.first_block = needed;
+		kept = needed;
+	} else if (!needed) {
+		old.first_block = kept;
+		own.first_block = 0;
+		kept = 0;
+	}
+	for (size_t number = (std::max)(kept, needed); number < made; ++number) {
+		old.segments[number] = own.segments[number];
+		own.segments[number] = nullptr;
+	}
+	if (!needed)
+		for (size_t number = 0; number < made; ++number) {
+			old.segments[number] = own.segments[number] ? own.segments[number] : old.segments[number];
+			own.segments[number] = nullptr;
+		}
+	return table;
+}
+
+void _Concurrent_vector_base_v4::_Internal_copy(const _Concurrent_vector_base_v4 &source, size_t element_size, _My_internal_array_op2 copy)
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	const size_t size = reinterpret_cast<const VectorStorage &>(source).size;
+	own.size = 0;
+	if (!size)
+		return;
+	Vector to(this, element_size);
+	Vector from(const_cast<_Concurrent_vector_base_v4 *>(&source), element_size);
+	to.begin_with(segment_of(size - 1) + 1);
+	to.each_run(0, size, true, [&](char *memory, size_t count, size_t begin) {
+		copy(memory, from.element(begin), count);
+		own.size = begin + count;
+	});
+}
