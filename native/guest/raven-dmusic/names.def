@@ -1,6 +1,0 @@
-; The other names of DirectMusic hold nothing but the way to dmime.dll, which has all of its classes.
-EXPORTS
-	DllCanUnloadNow = dmime.DllCanUnloadNow PRIVATE
-	DllGetClassObject = dmime.DllGetClassObject PRIVATE
-	DllRegisterServer = dmime.DllRegisterServer PRIVATE
-	DllUnregisterServer = dmime.DllUnregisterServer PRIVATE
