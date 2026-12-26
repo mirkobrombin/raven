@@ -1,3 +1,0 @@
-LIBRARY dxcore.dll
-EXPORTS
-	DXCoreCreateAdapterFactory

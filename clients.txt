@@ -1,0 +1,2 @@
+native_texts -ladvapi32 -luser32
+native_objects -ladvapi32 -luser32 -lgcc
