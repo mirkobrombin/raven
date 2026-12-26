@@ -753,3 +753,73 @@ static void coding(void)
 	note("\n");
 	CertFreeCTLContext(list);
 }
+
+static void queries(void)
+{
+	static bytes inside;
+	const CRYPT_DATA_BLOB blobs[] = {{list_plain.size, list_plain.data}, {inside.size, inside.data}};
+	for (int at = 0; at < 1; ++at) {
+		DWORD encoding = 0, content = 0, format = 0;
+		HCERTSTORE store = NULL;
+		HCRYPTMSG message = NULL;
+		const void *context = NULL;
+		SetLastError(UNSET);
+		note("query %d", CryptQueryObject(CERT_QUERY_OBJECT_BLOB, &blobs[at], CERT_QUERY_CONTENT_FLAG_ALL, CERT_QUERY_FORMAT_FLAG_ALL, 0, &encoding, &content, &format,
+			&store, &message, &context));
+		note(" %lx", GetLastError());
+		note(" encoding %lx", encoding);
+		note(" content %lu", content);
+		note(" format %lu", format);
+		note(" store %d", store != NULL);
+		note(" message %d", message != NULL);
+		note(" %s", which(context));
+		note("\n");
+		if (store)
+			show_store("queried", store);
+		if (context)
+			CertFreeCTLContext(context);
+		if (message)
+			CryptMsgClose(message);
+		if (store)
+			CertCloseStore(store, 0);
+	}
+}
+
+static void entries(PCCERT_CONTEXT certificate)
+{
+	static BYTE data[2048];
+	static const WCHAR text[] = L"friendly";
+	const CRYPT_DATA_BLOB name = {sizeof text, (BYTE *)text};
+	PCTL_ENTRY const entry = (PCTL_ENTRY)data;
+	DWORD size = 0;
+	for (int step = 0; step < 3; ++step) {
+		SetLastError(UNSET);
+		note("entry size %d", CertCreateCTLEntryFromCertificateContextProperties(certificate, 0, NULL, step == 2 ? CTL_ENTRY_FROM_PROP_CHAIN_FLAG : 0, NULL, NULL, &size));
+		note(" %d", size > 0);
+		note(" %lx", GetLastError());
+		size = sizeof data;
+		SetLastError(UNSET);
+		const BOOL made = CertCreateCTLEntryFromCertificateContextProperties(certificate, 0, NULL, step == 2 ? CTL_ENTRY_FROM_PROP_CHAIN_FLAG : 0, NULL, entry, &size);
+		note(" made %d", made);
+		note(" %lx", GetLastError());
+		if (made) {
+			show_blob("subject", entry->SubjectIdentifier.pbData, entry->SubjectIdentifier.cbData);
+			note(" attributes %lu", entry->cAttribute);
+			for (DWORD each = 0; each < entry->cAttribute; ++each) {
+				note(" %s %lu", entry->rgAttribute[each].pszObjId, entry->rgAttribute[each].cValue);
+				if (step < 2 && entry->rgAttribute[each].cValue)
+					show_blob("value", entry->rgAttribute[each].rgValue[0].pbData, entry->rgAttribute[each].rgValue[0].cbData);
+			}
+			const PCCERT_CONTEXT fresh = CertCreateCertificateContext(X509_ASN_ENCODING, trust_lists_certificate, sizeof trust_lists_certificate);
+			WCHAR got[32] = {0};
+			DWORD room = sizeof got;
+			note(" given %d", CertSetCertificateContextPropertiesFromCTLEntry(fresh, entry, 0));
+			note(" %d", CertGetCertificateContextProperty(fresh, CERT_FRIENDLY_NAME_PROP_ID, got, &room));
+			note(" %S", got);
+			CertFreeCertificateContext(fresh);
+		}
+		note("\n");
+		if (!step)
+			CertSetCertificateContextProperty(certificate, CERT_FRIENDLY_NAME_PROP_ID, 0, &name);
+	}
+}
