@@ -448,3 +448,91 @@ static void *picture_as_enhanced(const BYTE *bytes, UINT size, UINT *made_size)
 	}
 	return made;
 }
+
+static void *picture_from_dib(const BYTE *dib, UINT size, UINT *made_size)
+{
+	const HBITMAP bitmap = bitmap_from(dib, size);
+	void *const made = bitmap ? bitmap_bytes(bitmap, made_size) : NULL;
+	if (bitmap)
+		DeleteObject(bitmap);
+	return made;
+}
+
+/* The bytes of a format made from those of another, which `source` is the handle of. */
+static void *made_from(UINT from, HANDLE source, UINT format, UINT *size)
+{
+	UINT length = 0;
+	BYTE *const bytes = bytes_of(from, source, &length);
+	void *made = NULL;
+	if (!bytes)
+		return NULL;
+	switch (format) {
+	case CF_TEXT: case CF_OEMTEXT: case CF_UNICODETEXT:
+		/* Whatever its last character was, text that is made ends with a zero. */
+		if ((made = text_as(from, bytes, length, format, size))) {
+			const UINT unit = format == CF_UNICODETEXT ? sizeof(WCHAR) : 1;
+			if (*size >= unit)
+				ZeroMemory((BYTE *)made + *size - unit, unit);
+		}
+		break;
+	case CF_METAFILEPICT:
+		made = enhanced_as_picture(source, size);
+		break;
+	case CF_ENHMETAFILE:
+		made = picture_as_enhanced(bytes, length, size);
+		break;
+	case CF_BITMAP:
+		made = picture_from_dib(bytes, length, size);
+		break;
+	case CF_DIB: case CF_DIBV5:
+		/* A bitmap's bytes are a picture with the short header already. */
+		made = with_header(bytes, length, format == CF_DIBV5, size);
+		break;
+	}
+	drop(bytes);
+	return made;
+}
+
+/* ---- what programs call ---- */
+
+BOOL WINAPI OpenClipboard(HWND window)
+{
+	BOOL ours = FALSE;
+	if (!RavenClipboardOpen(window, &ours))
+		return FALSE;
+	/* What another program has put there meanwhile, or this one without a window, is asked for anew. */
+	if (!ours)
+		forget(FALSE);
+	return TRUE;
+}
+
+BOOL WINAPI EmptyClipboard(void)
+{
+	if (!RavenClipboardEmpty())
+		return FALSE;
+	forget(TRUE);
+	return TRUE;
+}
+
+HANDLE WINAPI SetClipboardData(UINT format, HANDLE handle)
+{
+	const UINT kind = kind_of(format);
+	struct found found;
+	ULONGLONG serial;
+	UINT size = 0;
+	const DWORD error = GetLastError();
+	void *bytes = NULL;
+	if (handle && !(bytes = bytes_of(format, handle, &size)))
+		return NULL;
+	serial = RavenClipboardPut(format, kind, bytes, size, 0);
+	drop(bytes);
+	if (!serial)
+		return NULL;
+	/* The number a program of 32 bits is told is the lower half, so the whole one is asked for when the clipboard is this thread's.
+	   Neither that nor success changes the last error. */
+	if (handle && RavenClipboardFind(format, &found))
+		serial = (ULONGLONG)found.serial_high << 32 | found.serial_low;
+	keep(format, kind, serial, handle);
+	SetLastError(error);
+	return handle;
+}
