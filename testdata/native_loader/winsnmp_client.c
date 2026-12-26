@@ -81,3 +81,65 @@ static void note_bytes(const BYTE *bytes, UINT count)
 	for (UINT at = 0; at < count; ++at)
 		note("%02x", bytes[at]);
 }
+
+static void note_value(const smiVALUE *value)
+{
+	note(" kind %x ", value->syntax);
+	switch (value->syntax) {
+	case SNMP_SYNTAX_OCTETS: case SNMP_SYNTAX_BITS: case SNMP_SYNTAX_IPADDR: case SNMP_SYNTAX_OPAQUE: case SNMP_SYNTAX_NSAPADDR:
+		note("%u:", value->value.string.len);
+		if (value->value.string.ptr)
+			note_bytes(value->value.string.ptr, value->value.string.len);
+		break;
+	case SNMP_SYNTAX_OID:
+		note_name(&value->value.oid);
+		break;
+	case SNMP_SYNTAX_CNTR64:
+		note("%x:%x", value->value.hNumber.hipart, value->value.hNumber.lopart);
+		break;
+	case SNMP_SYNTAX_NULL: case SNMP_SYNTAX_NOSUCHOBJECT: case SNMP_SYNTAX_NOSUCHINSTANCE: case SNMP_SYNTAX_ENDOFMIBVIEW:
+		break;
+	default:
+		note("%u", value->value.uNumber);
+	}
+}
+
+static void note_list(HSNMP_VBL list)
+{
+	const UINT count = SnmpCountVbl(list);
+	note(" %u values", count);
+	for (UINT at = 1; at <= count && at < 40; ++at) {
+		smiOID name = {0};
+		smiVALUE value = {0};
+		const UINT got = SnmpGetVb(list, at, &name, &value);
+		note(" [%u ", got);
+		note_name(&name);
+		note_value(&value);
+		note("]");
+		SnmpFreeDescriptor(SNMP_SYNTAX_OID, (smiLPOPAQUE)&name);
+		if (value.syntax == SNMP_SYNTAX_OID || value.syntax == SNMP_SYNTAX_OCTETS || value.syntax == SNMP_SYNTAX_IPADDR || value.syntax == SNMP_SYNTAX_OPAQUE)
+			SnmpFreeDescriptor(value.syntax, &value.value.string);
+	}
+}
+
+static void note_pdu(HSNMP_PDU pdu)
+{
+	smiINT kind = -9, status = -9, index = -9;
+	smiINT32 request = -9;
+	HSNMP_VBL list = NULL;
+	const UINT got = SnmpGetPduData(pdu, &kind, &request, &status, &index, &list);
+	note(" pdu %u kind %x request %d status %d index %d", got, kind, request, status, index);
+	if (list) {
+		note_list(list);
+		SnmpFreeVbl(list);
+	}
+}
+
+/* The last error of the session, and in the thousands the one that belongs to none. */
+static UINT last(void)
+{
+	const UINT own = SnmpGetLastError(session);
+	return own + 1000 * SnmpGetLastError(NULL);
+}
+
+/* ---- Before the library is started ---- */
