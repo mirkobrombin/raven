@@ -492,3 +492,55 @@ static void find(HCERTSTORE store, const char *what, DWORD flags, DWORD type, co
 		note(" %s", which(list));
 	note(" end %lx\n", GetLastError());
 }
+
+static void searches(PCCERT_CONTEXT certificate)
+{
+	const HCERTSTORE store = new_store();
+	const bytes *const all[] = {&list_plain, &list_named, &list_other, &list_bare, &list_second};
+	for (int at = 0; at < 5; ++at)
+		CertAddEncodedCTLToStore(store, BOTH, all[at]->data, all[at]->size, CERT_STORE_ADD_ALWAYS, NULL);
+	find(store, "any", 0, CTL_FIND_ANY, NULL);
+	const PCCTL_CONTEXT list = CertCreateCTLContext(BOTH, list_named.data, list_named.size);
+	BYTE hash[20];
+	CRYPT_HASH_BLOB blob = {20, hash};
+	DWORD size = 20;
+	CertGetCTLContextProperty(list, CERT_SHA1_HASH_PROP_ID, hash, &size);
+	find(store, "sha1", 0, CTL_FIND_SHA1_HASH, &blob);
+	size = 16;
+	CertGetCTLContextProperty(list, CERT_MD5_HASH_PROP_ID, hash, &size);
+	blob.cbData = 16;
+	find(store, "md5", 0, CTL_FIND_MD5_HASH, &blob);
+	find(store, "existing", 0, CTL_FIND_EXISTING, list);
+	char first[] = "1.2.3", second[] = "1.2.3.4";
+	char *ids[] = {first, second};
+	CTL_FIND_USAGE_PARA use = {sizeof use, {1, ids}, {0, NULL}, NULL};
+	find(store, "usage", 0, CTL_FIND_USAGE, &use);
+	find(store, "same usage", CTL_FIND_SAME_USAGE_FLAG, CTL_FIND_USAGE, &use);
+	use.SubjectUsage.cUsageIdentifier = 2;
+	find(store, "both usages", 0, CTL_FIND_USAGE, &use);
+	use.SubjectUsage.cUsageIdentifier = 0;
+	find(store, "no usage", 0, CTL_FIND_USAGE, &use);
+	find(store, "exactly none", CTL_FIND_SAME_USAGE_FLAG, CTL_FIND_USAGE, &use);
+	use.ListIdentifier.cbData = 5;
+	use.ListIdentifier.pbData = (BYTE *)"raven";
+	find(store, "a name", 0, CTL_FIND_USAGE, &use);
+	use.ListIdentifier.cbData = CTL_FIND_NO_LIST_ID_CBDATA;
+	find(store, "no name", 0, CTL_FIND_USAGE, &use);
+	use.ListIdentifier.cbData = 0;
+	use.pSigner = CTL_FIND_NO_SIGNER_PTR;
+	find(store, "no signer", 0, CTL_FIND_USAGE, &use);
+	use.pSigner = certificate->pCertInfo;
+	find(store, "a signer", 0, CTL_FIND_USAGE, &use);
+	use.pSigner = NULL;
+	use.cbSize = 4;
+	find(store, "small", 0, CTL_FIND_USAGE, &use);
+	use.cbSize = sizeof use;
+	CTL_FIND_SUBJECT_PARA subject = {sizeof subject, NULL, CTL_CERT_SUBJECT_TYPE, (void *)certificate};
+	find(store, "a subject", 0, CTL_FIND_SUBJECT, &subject);
+	use.SubjectUsage.cUsageIdentifier = 2;
+	subject.pUsagePara = &use;
+	find(store, "a subject and usage", 0, CTL_FIND_SUBJECT, &subject);
+	find(store, "type 9", 0, 9, NULL);
+	CertFreeCTLContext(list);
+	CertCloseStore(store, 0);
+}
