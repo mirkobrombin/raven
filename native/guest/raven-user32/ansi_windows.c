@@ -448,3 +448,28 @@ void ansi_mark(HWND window)
 	if (marked)
 		SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)marked);
 }
+
+HWND WINAPI CreateWindowExA(DWORD extended, LPCSTR class_name, LPCSTR title, DWORD style, int left, int top, int width, int height, HWND parent, HMENU menu,
+	HINSTANCE instance, LPVOID parameter)
+{
+	struct name name, text;
+	const WCHAR *shown;
+	if ((ULONG_PTR)title > 0xffff && (BYTE)title[0] == 0xff && title[1]) {
+		/* A resource's number stands in the place of the text. */
+		text.heap = NULL;
+		text.room[0] = 0xffff;
+		text.room[1] = MAKEWORD(title[1], title[2]);
+		text.room[2] = 0;
+		shown = text.room;
+	} else
+		shown = wide_name(&text, title);
+	const HWND window = CreateWindowExW(extended, wide_name(&name, class_name), shown, style, left, top, width, height, parent, menu, instance, parameter);
+	name_done(&name);
+	name_done(&text);
+	if (window) {
+		const DWORD error = GetLastError();
+		ansi_mark(window);
+		SetLastError(error);
+	}
+	return window;
+}
