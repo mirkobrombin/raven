@@ -597,3 +597,98 @@ static int take_pushed(byte_reader *self, DWORD code)
 	}
 	return sign * (code == WHOLE_WORD ? take_word(self) : code == PLUS_500 ? 500 + (int)take_byte(self) : code == PLUS_250 ? 250 + (int)take_byte(self) : (int)code);
 }
+
+/* Two codes stand for the value two before, once more around the next value or the next two. */
+static BOOL read_pushed(byte_reader *from, DWORD count, pushed_values *out)
+{
+	out->count = 0;
+	while (out->count < count && !from->overrun && !out->failed) {
+		const DWORD code = take_byte(from);
+		if (code != SAME_AROUND_ONE && code != SAME_AROUND_TWO) {
+			add_pushed(out, take_pushed(from, code));
+			continue;
+		}
+		if (out->count < 2)
+			return FALSE;
+		const int same = out->values[out->count - 2];
+		add_pushed(out, same);
+		for (DWORD between = SAME_AROUND_ONE; between <= code; ++between) {
+			add_pushed(out, take_pushed(from, take_byte(from)));
+			add_pushed(out, same);
+		}
+	}
+	return !from->overrun && !out->failed && out->count == count;
+}
+
+static void write_pushed(byte_buffer *out, int value)
+{
+	const int size = value < 0 ? -value : value;
+	if (value < 0 && size < 250) {
+		buffer_byte(out, NEGATIVE);
+		buffer_byte(out, size);
+	} else if (value < 0 || size >= 756) {
+		buffer_byte(out, WHOLE_WORD);
+		buffer_word(out, value);
+	} else if (size >= 500) {
+		buffer_byte(out, PLUS_500);
+		buffer_byte(out, size - 500);
+	} else if (size >= 250) {
+		buffer_byte(out, PLUS_250);
+		buffer_byte(out, size - 250);
+	} else {
+		buffer_byte(out, size);
+	}
+}
+
+static void write_all_pushed(byte_buffer *out, const pushed_values *pushed)
+{
+	const short *const values = pushed->values;
+	for (DWORD at = 0; at < pushed->count; ++at) {
+		const DWORD left = pushed->count - at;
+		const BOOL one = at >= 2 && left >= 3 && values[at] == values[at - 2] && values[at + 2] == values[at];
+		if (!one) {
+			write_pushed(out, values[at]);
+		} else if (left >= 5 && values[at + 4] == values[at]) {
+			buffer_byte(out, SAME_AROUND_TWO);
+			write_pushed(out, values[at + 1]);
+			write_pushed(out, values[at + 3]);
+			at += 4;
+		} else {
+			buffer_byte(out, SAME_AROUND_ONE);
+			write_pushed(out, values[at + 1]);
+			at += 2;
+		}
+	}
+}
+
+/* The values the instructions begin with pushing. Returns the size of those instructions. */
+static DWORD find_pushed(const BYTE *code, DWORD size, pushed_values *out)
+{
+	DWORD at = 0;
+	out->count = 0;
+	while (at < size) {
+		const BYTE operation = code[at];
+		const BOOL counted = operation == NPUSHB || operation == NPUSHW, few = operation >= PUSHB && operation < PUSHB + 2 * FEW_PUSHED;
+		if (!few && (!counted || at + 1 >= size))
+			break;
+		const BOOL words = operation == NPUSHW || operation >= PUSHW;
+		const DWORD count = counted ? code[at + 1] : (DWORD)operation % FEW_PUSHED + 1, begun = at + 1 + counted;
+		if (count << words > size - begun)
+			break;
+		for (DWORD each = 0; each < count; ++each)
+			add_pushed(out, words ? (short)get16(code + begun + each * 2) : code[begun + each]);
+		at = begun + (count << words);
+	}
+	return at;
+}
+
+static BOOL is_byte(int value) { return value >= 0 && value < 256; }
+
+/* How many of the values follow each other as bytes. */
+static DWORD bytes_ahead(const pushed_values *values, DWORD at)
+{
+	DWORD count = 0;
+	while (at + count < values->count && is_byte(values->values[at + count]))
+		++count;
+	return count;
+}
