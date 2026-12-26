@@ -93,3 +93,101 @@ static void show_general(const CONTEXT *context)
 }
 
 static void show_segments(const CONTEXT *context) { note(" segments %x %x %x %x", (WORD)context->SegDs, (WORD)context->SegEs, (WORD)context->SegFs, (WORD)context->SegGs); }
+
+static BYTE __attribute__((aligned(64))) room[8192];
+static CONTEXT *make_context(DWORD flags)
+{
+	static BOOL (WINAPI *make)(void *, DWORD, CONTEXT **, DWORD *);
+	static BOOL (WINAPI *set_mask)(CONTEXT *, DWORD64);
+	make = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "InitializeContext");
+	set_mask = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetXStateFeaturesMask");
+	DWORD length = sizeof room;
+	CONTEXT *context = NULL;
+	memset(room, 0, sizeof room);
+	if (!make(room, flags, &context, &length))
+		return NULL;
+	if (flags & 0x40)
+		set_mask(context, 4);
+	context->ContextFlags = flags;
+	return context;
+}
+
+static BYTE *high_halves(CONTEXT *context)
+{
+	void *(WINAPI *const locate)(CONTEXT *, DWORD, DWORD *) = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "LocateXStateFeature");
+	return locate(context, 2, NULL);
+}
+
+static void held_registers(void)
+{
+	for (int index = 0; index < ARRAYSIZE(first_numbers); ++index)
+		first_numbers[index] = (float)(index + 1);
+	wide_registers = IsProcessorFeaturePresent(39);
+	const HANDLE thread = CreateThread(NULL, 0, held_thread, NULL, 0, NULL);
+	while (!ready)
+		Sleep(1);
+	Sleep(20);
+	note("suspend %d\n", SuspendThread(thread));
+	static const DWORD wanted[] = {1, 2, 4, 8, 0x10, 0x20, 0xb, 0x3f};
+	for (int index = 0; index < ARRAYSIZE(wanted); ++index) {
+		static CONTEXT context;
+		memset(&context, 0xee, sizeof context);
+		context.ContextFlags = MACHINE | wanted[index];
+		SetLastError(5);
+		note("registers %x", wanted[index]);
+		note(": %d", GetThreadContext(thread, &context));
+		note(" %d", GetLastError());
+		note(" flags %x", context.ContextFlags);
+		note(" general");
+		show_general(&context);
+		note(" program %d", context.PROGRAM >= (DWORD_PTR)hold_loop && context.PROGRAM < (DWORD_PTR)hold_end);
+		note(" code %x %x", (WORD)context.SegCs, (WORD)context.SegSs);
+		show_segments(&context);
+		note(" x87 %x", X87_CONTROL(&context));
+		note(" %x", X87_STATUS(&context) & 0x3fff);
+		note(" %02x", X87_VALUE(&context, 0)[9]);
+		note("%02x", X87_VALUE(&context, 0)[8]);
+		note("%02x", X87_VALUE(&context, 0)[7]);
+		note(" %02x", X87_VALUE(&context, 1)[9]);
+		note("%02x", X87_VALUE(&context, 1)[8]);
+		note("%02x", X87_VALUE(&context, 1)[7]);
+		show_floats("vectors", VECTOR(&context, 0), 8);
+		show_floats("last", VECTOR(&context, 6), 8);
+		note(" debug %x %x\n", (UINT)context.Dr0, (UINT)context.Dr7);
+	}
+	CONTEXT *const context = make_context(MACHINE | STATES);
+	note("made %d\n", context != NULL);
+	if (context) {
+		note("states %d", GetThreadContext(thread, context));
+		note(" %x", context->ContextFlags);
+		float *const high = (float *)high_halves(context);
+		if (wide_registers && high)
+			show_floats("high", high, 8);
+		else
+			note(" high 5 6 7 8 13 14 15 16");
+		note("\n");
+#ifdef _WIN64
+		context->Rbx = 0xabcdef01;
+		context->Rsi = 0x12345678;
+#else
+		context->Ebx = 0xabcdef01;
+		context->Esi = 0x12345678;
+#endif
+		VECTOR(context, 1)[2] = 1000;
+		VECTOR(context, 6)[3] = 2000;
+		if (high)
+			high[1] = 3000;
+		X87_CONTROL(context) = 0x27f;
+#ifndef _WIN64
+		/* The two places of the x87 state agree. */
+		*(WORD *)context->ExtendedRegisters = 0x27f;
+#endif
+		SetLastError(5);
+		note("changed %d", SetThreadContext(thread, context));
+		note(" %d\n", GetLastError());
+	}
+	note("resume %d\n", ResumeThread(thread));
+	released = 1;
+	WaitForSingleObject(thread, INFINITE);
+	DWORD code = 0;
+	GetExitCodeThread(thread, &code);
