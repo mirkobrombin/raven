@@ -708,3 +708,98 @@ unsigned int CurrentScheduler::GetNumberOfVirtualProcessors()
 	const raven::ThreadContext *context = known_context();
 	return context && context->schedulers ? context->schedulers->engine->GetNumberOfVirtualProcessors() : UINT_MAX;
 }
+
+void CurrentScheduler::Create(const SchedulerPolicy &policy)
+{
+	Scheduler *scheduler = Scheduler::Create(policy);
+	try {
+		scheduler->Attach();
+	} catch (...) {
+		scheduler->Release();
+		throw;
+	}
+	scheduler->Release();
+}
+
+void CurrentScheduler::Detach()
+{
+	const raven::ThreadContext *context = known_context();
+	if (!context || !context->schedulers)
+		throw scheduler_not_attached();
+	if (context->worker_of || context->schedulers->engine == raven::default_engine)
+		throw improper_scheduler_detach();
+	raven::detach();
+}
+
+void CurrentScheduler::RegisterShutdownEvent(HANDLE event)
+{
+	const raven::ThreadContext *context = known_context();
+	if (!context || !context->schedulers)
+		throw scheduler_not_attached();
+	context->schedulers->engine->RegisterShutdownEvent(event);
+}
+
+ScheduleGroup *CurrentScheduler::CreateScheduleGroup()
+{
+	return current_engine()->CreateScheduleGroup();
+}
+
+ScheduleGroup *CurrentScheduler::CreateScheduleGroup(location &placement)
+{
+	return current_engine()->CreateScheduleGroup(placement);
+}
+
+void CurrentScheduler::ScheduleTask(TaskProc function, void *data)
+{
+	current_engine()->ScheduleTask(function, data);
+}
+
+void CurrentScheduler::ScheduleTask(TaskProc function, void *data, location &placement)
+{
+	current_engine()->ScheduleTask(function, data, placement);
+}
+
+bool CurrentScheduler::IsAvailableLocation(const location &placement)
+{
+	const raven::ThreadContext *context = known_context();
+	return context && context->schedulers && context->schedulers->engine->IsAvailableLocation(placement);
+}
+
+Context *Context::CurrentContext()
+{
+	current_engine();
+	return current_context();
+}
+
+unsigned int Context::Id()
+{
+	const raven::ThreadContext *context = known_context();
+	return context ? context->GetId() : UINT_MAX;
+}
+
+unsigned int Context::VirtualProcessorId()
+{
+	const raven::ThreadContext *context = known_context();
+	return context ? context->GetVirtualProcessorId() : UINT_MAX;
+}
+
+unsigned int Context::ScheduleGroupId()
+{
+	const raven::ThreadContext *context = known_context();
+	return context ? context->GetScheduleGroupId() : UINT_MAX;
+}
+
+void Context::Block()
+{
+	current_context()->block();
+}
+
+void Context::Yield()
+{
+	SwitchToThread();
+}
+
+void Context::_SpinYield()
+{
+	SwitchToThread();
+}
