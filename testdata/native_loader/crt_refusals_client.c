@@ -176,3 +176,95 @@ static void numbers(void)
 	I("rand_s", NULL); I("_controlfp_s", NULL, 0, 0); I("_controlfp_s", &point, 0, 0xffffffff); I("_controlfp_s", &point, 0x9001f, 0xffffffff); I("_get_errno", NULL); I("_set_errno", 5); I("_get_doserrno", NULL); I("_set_doserrno", 5); I("abs", -5); I("isalpha", 'a'); I("isalpha", -1); I("toupper", 'a'); I("toupper", 300); I("tolower", -1);
 	(void)sign; (void)half; (void)big;
 }
+
+static void environment(void)
+{
+	static size_t length;
+	static char *copy;
+	char ***(__cdecl *environ_place)(void) = (void *)GetProcAddress(runtime, "__p__environ");
+	char *(__cdecl *get)(const char *) = (void *)GetProcAddress(runtime, "getenv");
+	int (__cdecl *put)(const char *) = (void *)GetProcAddress(runtime, "_putenv");
+	I("_putenv", "raven_one=first"); P("getenv", "raven_one"); note("one %s\n", TEXT_OF(get("RAVEN_ONE")));
+	I("_putenv", "raven_one"); I("_putenv", "=x"); I("_putenv", NULL); I("_putenv", ""); I("_putenv", "raven_one="); P("getenv", "raven_one"); I("_putenv", "raven_none="); P("getenv", NULL); P("getenv", "");
+	I("_putenv_s", "raven_two", "second"); I("_putenv_s", "raven_two", NULL); I("_putenv_s", NULL, "x"); I("_putenv_s", "", "x"); I("_putenv_s", "a=b", "x"); I("_putenv_s", "raven_eq", "a=b"); note("eq %s\n", TEXT_OF(get("raven_eq")));
+	I("_wputenv_s", L"raven_two", NULL); I("_wputenv_s", NULL, L"x"); I("_wputenv_s", L"a=b", L"x"); I("_wputenv_s", L"raven_three", L"third"); note("three %s\n", TEXT_OF(get("raven_three")));
+	I("getenv_s", &length, buffer, 96, "raven_two"); note("length %d\n", (int)length); I("getenv_s", &length, buffer, 6, "raven_two"); note("length %d\n", (int)length); I("getenv_s", &length, NULL, 0, "raven_two"); note("length %d\n", (int)length);
+	I("getenv_s", &length, buffer, 96, "raven_none"); note("length %d\n", (int)length); I("getenv_s", &length, buffer, 96, NULL); note("length %d\n", (int)length); I("getenv_s", NULL, buffer, 96, "raven_two"); I("getenv_s", &length, NULL, 5, "raven_two"); I("getenv_s", &length, buffer, 0, "raven_two");
+	I("_wgetenv_s", &length, buffer, 40, L"raven_two"); note("length %d\n", (int)length); I("_wgetenv_s", &length, buffer, 40, NULL); I("_wgetenv_s", &length, buffer, 3, L"raven_two"); P("_wgetenv", L"raven_two"); P("_wgetenv", NULL);
+	lstrcpyA(other, "kept"); copy = other; I("_dupenv_s", &copy, &length, "raven_two"); {
+		note("copy %s", TEXT_OF(copy));
+		note(" %d", (int)length);
+		note("\n");
+	} copy = other; I("_dupenv_s", &copy, &length, "raven_none"); {
+		note("copy %s", TEXT_OF(copy));
+		note(" %d", (int)length);
+		note("\n");
+	}
+	copy = other; I("_dupenv_s", &copy, NULL, "raven_two"); I("_dupenv_s", NULL, &length, "raven_two"); I("_dupenv_s", &copy, &length, NULL);
+	SetEnvironmentVariableA("raven_outside", "seen"); P("getenv", "raven_outside");
+	{ char left[20] = ""; {
+		note("process has %d", (int)GetEnvironmentVariableA("raven_two", left, 20));
+		note(" %s", left);
+		note("\n");
+	} }
+	if (!environ_place || older) return;
+	put("raven_cat="); put("raven_dog=");
+	int count = 0;
+	while ((*environ_place())[count]) ++count;
+	put("raven_cat=mew");
+	char *first = (*environ_place())[count], *found = get("raven_cat");
+	note("placed %s", TEXT_OF(first));
+	note(" %d", (int)(found - first));
+	note("\n"); put("raven_dog=bark"); found = get("raven_dog");
+	note("stays %d", first == (*environ_place())[count]);
+	note(" second %s", TEXT_OF((*environ_place())[count + 1]));
+	note(" %d", (int)(found - (*environ_place())[count + 1]));
+	note("\n");
+	put("raven_cat=purr"); {
+		note("changed %s", TEXT_OF((*environ_place())[count]));
+		note(" %d", (*environ_place())[count] == first);
+		note("\n");
+	} put("raven_cat=");
+	note("gone %s", TEXT_OF((*environ_place())[count]));
+	note(" %d", (*environ_place())[count + 1] == NULL);
+	note("\n"); put("raven_dog=");
+}
+
+static void blocks(void)
+{
+	void *(__cdecl *give)(size_t, size_t) = (void *)GetProcAddress(runtime, "_aligned_malloc"), *(__cdecl *give_at)(size_t, size_t, size_t) = (void *)GetProcAddress(runtime, "_aligned_offset_malloc");
+	void (__cdecl *take)(void *) = (void *)GetProcAddress(runtime, "_aligned_free"); size_t (__cdecl *size)(void *, size_t, size_t) = (void *)GetProcAddress(runtime, "_aligned_msize");
+	static const struct { size_t size, alignment, offset; } all[] = {{256, 16, 0}, {256, 512, 0}, {256, 512, 8}, {256, 512, 255}, {256, 512, 256}, {256, 512, 300}, {256, 0, 0}, {256, 1, 0}, {256, 2, 1}, {256, 3, 0}, {0, 16, 0}, {0, 16, 4}, {5, 64, 3}};
+	for (int i = 0; i < ARRAYSIZE(all); ++i) {
+		*error_place() = 777; fired = 0;
+		char *made = give_at(all[i].size, all[i].alignment, all[i].offset); const int error = *error_place();
+		const size_t mask = all[i].alignment ? all[i].alignment - 1 : 0, bytes = made && size ? size(made, all[i].alignment, all[i].offset) : 0;
+		note("offset %d %d %d: %d aligned %d errno %d fired %d size %d\n", (int)all[i].size, (int)all[i].alignment, (int)all[i].offset, made != NULL, made && !((UINT_PTR)(made + all[i].offset) & mask), error, fired, (int)bytes);
+		if (made) take(made);
+	}
+	for (int i = 0; i < ARRAYSIZE(all); ++i) {
+		*error_place() = 777; fired = 0;
+		char *made = give(all[i].size, all[i].alignment); const int error = *error_place(); const size_t bytes = made && size ? size(made, all[i].alignment, 0) : 0;
+		note("aligned %d %d: %d errno %d fired %d size %d\n", (int)all[i].size, (int)all[i].alignment, made != NULL, error, fired, (int)bytes);
+		if (made) take(made);
+	}
+	void *made = give(100, 32); P("_aligned_realloc", made, 0, 32); made = give(100, 32); P("_aligned_realloc", made, 50, 64); P("_aligned_realloc", NULL, 10, 16); P("_aligned_realloc", NULL, 0, 16); P("_aligned_offset_realloc", NULL, 10, 16, 20); I("_aligned_msize", NULL, 16, 0);
+	I("_msize", NULL); P("_recalloc", NULL, 4, 4); P("_recalloc", NULL, -1, 4); P("calloc", -1, 4); P("malloc", V(-1) / 2); P("malloc", 0); P("realloc", NULL, 0); P("_expand", NULL, 4); I("_set_new_mode", 0); I("_query_new_mode", 0); I("_heapchk", 0); I("_heapmin", 0); N("free", NULL);
+}
+
+static void parts(const char *path, char *drive, size_t drive_room, char *folder, size_t folder_room, char *name, size_t name_room, char *ending, size_t ending_room)
+{
+	int (__cdecl *split)(const char *, char *, size_t, char *, size_t, char *, size_t, char *, size_t) = (void *)GetProcAddress(runtime, "_splitpath_s");
+	char shown[500];
+	if (!split) {
+		note("_splitpath_s absent\n");
+		return;
+	}
+	for (int at = 0; at < (int)sizeof buffer - 1; ++at)
+		buffer[at] = 'x';
+	*error_place() = 777;
+	fired = 0;
+	const int result = split(path, drive, drive_room, folder, folder_room, name, name_room, ending, ending_room), error = *error_place();
+	show_buffer(shown);
+	note("_splitpath_s %d errno %d fired %d [%s]\n", result, error, fired, shown);
+}
