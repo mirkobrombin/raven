@@ -89,3 +89,74 @@ void __cdecl __std_exception_copy(const WhatText *from, WhatText *to)
 	to->what = text;
 	to->owned = text != nullptr;
 }
+
+void __cdecl __std_exception_destroy(WhatText *data)
+{
+	if (data->owned)
+		free(const_cast<char *>(data->what));
+	data->what = nullptr;
+	data->owned = false;
+}
+
+// The functions run when the library is unloaded, the last registered first.
+static Action *leaving;
+static size_t leaving_count, leaving_room;
+static SRWLOCK leaving_lock = SRWLOCK_INIT;
+
+int __cdecl atexit(Action action)
+{
+	int result = 0;
+	AcquireSRWLockExclusive(&leaving_lock);
+	if (leaving_count == leaving_room) {
+		const size_t room = leaving_room ? leaving_room * 2 : 32;
+		const auto grown = static_cast<Action *>(realloc(leaving, room * sizeof(Action)));
+		if (grown) {
+			leaving = grown;
+			leaving_room = room;
+		} else {
+			result = -1;
+		}
+	}
+	if (!result)
+		leaving[leaving_count++] = action;
+	ReleaseSRWLockExclusive(&leaving_lock);
+	return result;
+}
+
+#pragma section(".CRT$XCA", long, read)
+#pragma section(".CRT$XCZ", long, read)
+__declspec(allocate(".CRT$XCA")) Action first_constructor = nullptr;
+__declspec(allocate(".CRT$XCZ")) Action last_constructor = nullptr;
+#pragma comment(linker, "/merge:.CRT=.rdata")
+
+BOOL APIENTRY raven_library_entry(HMODULE module, DWORD reason, void *process_ends)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		_initterm(&first_constructor, &last_constructor);
+	if (reason == DLL_THREAD_DETACH)
+		raven_threads_detached();
+	// The memory of a process that ends goes with it; only the text still in the streams has to go out, which their destructors see to.
+	if (reason == DLL_PROCESS_DETACH) {
+		while (leaving_count)
+			leaving[--leaving_count]();
+		if (!process_ends)
+			free(leaving);
+	}
+	return TRUE;
+}
+
+}
+
+void __cdecl operator delete(void *block, size_t) noexcept
+{
+	operator delete(block);
+}
+
+namespace std {
+
+int __cdecl uncaught_exceptions() noexcept
+{
+	return __uncaught_exception();
+}
+
+}
