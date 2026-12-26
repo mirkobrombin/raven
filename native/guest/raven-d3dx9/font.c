@@ -88,12 +88,12 @@ static HRESULT WINAPI font_get_desc_w(ID3DXFont *iface, D3DXFONT_DESCW *out)
 
 static BOOL WINAPI font_metrics_a(ID3DXFont *iface, TEXTMETRICA *out)
 {
-	return GetTextMetricsA(((font *)iface)->context, out);
+	return GetTextMetricsA(((font *)iface)->letters.context, out);
 }
 
 static BOOL WINAPI font_metrics_w(ID3DXFont *iface, TEXTMETRICW *out)
 {
-	return GetTextMetricsW(((font *)iface)->context, out);
+	return GetTextMetricsW(((font *)iface)->letters.context, out);
 }
 
 static HDC WINAPI font_get_context(ID3DXFont *iface)
