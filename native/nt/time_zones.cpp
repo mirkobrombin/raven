@@ -64,3 +64,81 @@ struct Change {
 };
 
 time_t start_of(int year) { return time_t(days_from_civil(year, 1, 1)) * 86400; }
+
+// What a year of a clock is as rules: the lesser of its offsets is standard time, and each change is the weekday of the month it falls
+// on, at the local time of the clock it leaves. A year whose clock never moves has no rules.
+ZoneRules rules_from(int year, int offset, const std::vector<Change> &changes)
+{
+	const time_t middle = start_of(year) + 182 * 86400;
+	int later = offset;
+	for (const auto &change : changes)
+		if (change.at <= middle)
+			later = change.after;
+	const int standard = std::min(offset, later), daylight = std::max(offset, later);
+	ZoneRules rules{-standard, 0, standard - daylight, {}, {}};
+	if (standard == daylight)
+		return rules;
+	const auto weekday = [&](unsigned month, unsigned day) { return uint16_t(((days_from_civil(year, month, day) + 4) % 7 + 7) % 7); };
+	bool starts = false, ends = false;
+	for (const auto &change : changes) {
+		const time_t local = change.at + time_t(change.before) * 60;
+		tm clock{};
+		::gmtime_r(&local, &clock);
+		const int month_days = int(days_from_civil(year + (clock.tm_mon == 11), unsigned(clock.tm_mon + 1) % 12 + 1, 1) -
+			days_from_civil(year, unsigned(clock.tm_mon + 1), 1));
+		const auto occurrence = clock.tm_mday + 7 > month_days ? 5 : (clock.tm_mday - 1) / 7 + 1;
+		(change.after == daylight ? rules.daylight : rules.standard) = {0, uint16_t(clock.tm_mon + 1), uint16_t(clock.tm_wday), uint16_t(occurrence),
+			uint16_t(clock.tm_hour), uint16_t(clock.tm_min), uint16_t(clock.tm_sec), 0};
+		(change.after == daylight ? starts : ends) = true;
+	}
+	// A zone that keeps daylight time from some day on, as America/Vancouver does from 2026, has a year whose daylight time never ends;
+	// one that leaves it has a year that starts in it. Windows describes such a year with a change at its last instant (the last weekday
+	// of December at 23:59:59.999) or at its first (the first weekday of January at midnight).
+	if (starts && !ends)
+		rules.standard = {0, 12, weekday(12, 31), 5, 23, 59, 59, 999};
+	if (ends && !starts)
+		rules.daylight = {0, 1, weekday(1, 1), 1, 0, 0, 0, 0};
+	return rules;
+}
+
+// The rules of the system's own clock, found by stepping through the days of the year.
+ZoneRules rules_here(int year)
+{
+	const time_t start = start_of(year);
+	std::vector<Change> changes;
+	int previous = zone_at(start).offset_minutes;
+	for (int day = 1; day <= 366; ++day) {
+		const time_t at = start + time_t(day) * 86400;
+		const int now = zone_at(at).offset_minutes;
+		if (now != previous) {
+			// The first second of the new offset, between the two days.
+			time_t low = at - 86400, high = at;
+			while (high - low > 1) {
+				const time_t between = low + (high - low) / 2;
+				(zone_at(between).offset_minutes == previous ? low : high) = between;
+			}
+			changes.push_back({high, previous, now});
+		}
+		previous = now;
+	}
+	return rules_from(year, zone_at(start).offset_minutes, changes);
+}
+
+int year_now()
+{
+	const time_t now = ::time(nullptr);
+	tm local{};
+	::localtime_r(&now, &local);
+	return local.tm_year + 1900;
+}
+
+const WindowsZone *zone_of_place(std::string_view place)
+{
+	for (const auto &[zone, places] : zone_places) {
+		const std::string_view list(places);
+		for (size_t at = list.find(place); at != list.npos; at = list.find(place, at + 1))
+			if ((!at || list[at - 1] == ' ') && (at + place.size() == list.size() || list[at + place.size()] == ' '))
+				return find_zone(zone);
+	}
+	return nullptr;
+}
