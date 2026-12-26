@@ -372,3 +372,66 @@ static void draw_all(const char *what, UINT flags, sprite_piece *pieces, UINT co
 	show_canvas("canvas");
 	CALL(sprite, Release);
 }
+
+static void pictures(void)
+{
+	camera = lens = piece_at(0, 0, 1, 1, NULL).matWorld;
+	sprite_piece pieces[4] = {piece_at(-0.5f, 0.5f, 1, 1, plain), piece_at(0.5f, 0.5f, 1, 1, other), piece_at(-0.5f, -0.5f, 1, 1, plain), piece_at(0.5f, -0.5f, 0.5f, 1, plain)};
+	pieces[2].TexCoord = (D3DXVECTOR2){0.75f, 0.25f};
+	pieces[2].TexSize = (D3DXVECTOR2){0, 0};
+	pieces[3].TexCoord = (D3DXVECTOR2){0.25f, 0.25f};
+	pieces[3].TexSize = (D3DXVECTOR2){0.5f, 0.5f};
+	draw_all("four", 0, pieces, 4);
+	draw_all("four by texture", SPRITE_SORT_TEXTURE, pieces, 4);
+	pieces[0].ColorModulate = (D3DXCOLOR){0.5f, 1, 0, 1};
+	pieces[1].ColorModulate = (D3DXCOLOR){1, 1, 1, 0.5f};
+	pieces[2].ColorModulate = (D3DXCOLOR){2, 2, 2, 2};
+	pieces[3].ColorModulate = (D3DXCOLOR){-1, 0, 1, 0};
+	draw_all("colors", 0, pieces, 4);
+	/* One over the other, by the order given or by depth. */
+	static const UINT flags[] = {0, SPRITE_SORT_TEXTURE, SPRITE_BACK_TO_FRONT, SPRITE_FRONT_TO_BACK, SPRITE_BACK_TO_FRONT | SPRITE_FRONT_TO_BACK,
+		SPRITE_BACK_TO_FRONT | SPRITE_SORT_TEXTURE, SPRITE_FRONT_TO_BACK | SPRITE_SORT_TEXTURE, SPRITE_ADDREF_TEXTURES};
+	for (int index = 0; index < ARRAYSIZE(flags); ++index) {
+		static const float depths[] = {0.5f, 0.2f, 0.8f, 0.5f};
+		char name[32];
+		wsprintfA(name, "sorted %x", flags[index]);
+		for (int place = 0; place < 4; ++place) {
+			pieces[place] = piece_at(0, 0, 1 - place * 0.0f, 1, other);
+			pieces[place].matWorld.m[3][0] = -0.75f + place * 0.25f;
+			pieces[place].matWorld.m[3][2] = depths[place];
+			pieces[place].ColorModulate = (D3DXCOLOR){place == 0, place == 1, place == 2, 1};
+		}
+		draw_all(name, flags[index], pieces, 4);
+	}
+	/* Layers of an array, by their index and beyond it. */
+	for (int place = 0; place < 4; ++place) {
+		pieces[place] = piece_at(-0.75f + place * 0.5f, 0, 0.5f, 1, layers);
+		pieces[place].TextureIndex = place;
+	}
+	draw_all("layers", 0, pieces, 4);
+	pieces[0].pTexture = plain;
+	pieces[0].TextureIndex = 5;
+	pieces[1].pTexture = NULL;
+	draw_all("of nothing", 0, pieces, 4);
+	/* Seen through both matrices. */
+	camera = piece_at(1, 0, 1, 1, NULL).matWorld;
+	lens = piece_at(0, 0.25f, 0.5f, 0.5f, NULL).matWorld;
+	pieces[0] = piece_at(0, 0, 1, 1, plain);
+	draw_all("seen", 0, pieces, 1);
+	pieces[0].matWorld.m[0][1] = 1;
+	pieces[0].matWorld.m[1][1] = -1;
+	draw_all("slanted", 0, pieces, 1);
+	/* What the last value of a place does, and a color beyond the whole of it. */
+	pieces[0].matWorld.m[3][3] = 2;
+	draw_all("divided", 0, pieces, 1);
+	lens.m[2][3] = 1;
+	pieces[0].matWorld.m[3][2] = 1;
+	draw_all("far", 0, pieces, 1);
+	camera = lens = piece_at(0, 0, 1, 1, NULL).matWorld;
+	for (int place = 0; place < 4; ++place) {
+		pieces[place] = piece_at(-0.75f + place * 0.5f, 0, 0.5f, 2, other);
+		pieces[place].ColorModulate = (D3DXCOLOR){place * 0.7f, 1.5f, -0.5f, 1.2f};
+		pieces[place].matWorld.m[3][2] = place - 1.5f;
+	}
+	draw_all("bright and deep", 0, pieces, 4);
+}
