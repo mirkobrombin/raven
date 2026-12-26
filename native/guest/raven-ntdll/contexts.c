@@ -92,3 +92,97 @@ NATIVE(NTSTATUS) RtlGetExtendedContextLength2(ULONG flags, ULONG *length, ULONGL
 NATIVE(NTSTATUS) RtlGetExtendedContextLength(ULONG flags, ULONG *length) { return RtlGetExtendedContextLength2(flags, length, ~(ULONGLONG)0); }
 
 static ULONG_PTR up_to(ULONG_PTR address, ULONG alignment) { return (address + alignment - 1) & ~(ULONG_PTR)(alignment - 1); }
+
+NATIVE(NTSTATUS) RtlInitializeExtendedContext2(void *room, ULONG flags, parts **described, ULONGLONG wanted)
+{
+	const layout *form;
+	const NTSTATUS status = layout_of(flags, &form);
+	if (status)
+		return status;
+	const BOOL extended = (flags & form->extended) != 0;
+	if (extended && !(enabled_states() & ~(ULONGLONG)LEGACY_BITS))
+		return STATUS_NOT_SUPPORTED;
+	BYTE *const context = (BYTE *)up_to((ULONG_PTR)room, form->alignment);
+	parts *const own = (parts *)(context + form->size);
+	*(ULONG *)(context + form->flags) = flags;
+	own->all.offset = own->legacy.offset = -form->size;
+	/* Without its extended registers an x86 context ends before them. */
+	own->legacy.length = form->machine == X86 && !(flags & 0x20) ? offsetof(WOW64_CONTEXT, ExtendedRegisters) : form->size;
+	if (extended) {
+		states *const kept = (states *)up_to((ULONG_PTR)own + DESCRIBED, STATES_ALIGNMENT);
+		const ULONG length = states_length(wanted);
+		memset(kept, 0, length);
+		/* The highest bit says that the states stand close together, one after the other. */
+		kept->compaction = 1ull << 63 | (enabled_states() & wanted & ~(ULONGLONG)LEGACY_BITS);
+		own->extended.offset = (LONG)((BYTE *)kept - (BYTE *)own);
+		own->extended.length = length;
+		own->all.length = form->size + own->extended.offset + length;
+	} else {
+		own->extended.offset = DESCRIBED + 1;
+		own->extended.length = 0;
+		own->all.length = form->size + DESCRIBED;
+	}
+	*described = own;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlInitializeExtendedContext(void *room, ULONG flags, parts **described)
+{
+	return RtlInitializeExtendedContext2(room, flags, described, ~(ULONGLONG)0);
+}
+
+static states *states_of(parts *own) { return (states *)((BYTE *)own + own->extended.offset); }
+
+NATIVE(void *) RtlLocateLegacyContext(parts *own, ULONG *length)
+{
+	if (length)
+		*length = own->legacy.length;
+	return (BYTE *)own + own->legacy.offset;
+}
+
+NATIVE(void *) RtlLocateExtendedFeature(parts *own, ULONG feature, ULONG *length)
+{
+	if (feature != AVX || own->extended.length < sizeof(states))
+		return NULL;
+	if (length)
+		*length = sizeof ((states *)0)->halves;
+	return states_of(own)->halves;
+}
+
+NATIVE(ULONGLONG) RtlGetExtendedFeaturesMask(parts *own) { return states_of(own)->mask & ~(ULONGLONG)LEGACY_BITS; }
+
+NATIVE(void) RtlSetExtendedFeaturesMask(parts *own, ULONGLONG mask) { states_of(own)->mask = enabled_states() & mask & ~(ULONGLONG)LEGACY_BITS; }
+
+/* What describes the parts of a context by itself. */
+static parts *parts_of(void *context, const layout *form) { return (parts *)((BYTE *)context + form->size); }
+
+static void copy_legacy(BYTE *to, const BYTE *from, const layout *form, ULONG flags)
+{
+	const run *const runs = form->machine == X86 ? x86_runs : x64_runs;
+	const UINT count = form->machine == X86 ? ARRAYSIZE(x86_runs) : ARRAYSIZE(x64_runs);
+	for (UINT index = 0; index < count; ++index)
+		if (flags & runs[index].bit)
+			memcpy(to + runs[index].first, from + runs[index].first, runs[index].last - runs[index].first);
+}
+
+/* A state that the source holds goes over; the target keeps its own numbers of one that the source has in its first state. */
+static NTSTATUS copy_states(parts *to, parts *from)
+{
+	if (to->extended.length < STATES_HEAD || from->extended.length < STATES_HEAD)
+		return STATUS_BUFFER_OVERFLOW;
+	states *const target = states_of(to), *const source = states_of(from);
+	target->mask = source->mask & target->compaction & ~(1ull << 63);
+	if (target->mask & AVX_BIT) {
+		if (to->extended.length < sizeof(states) || from->extended.length < sizeof(states))
+			return STATUS_BUFFER_OVERFLOW;
+		memcpy(target->halves, source->halves, sizeof target->halves);
+	}
+	return STATUS_SUCCESS;
+}
+
+/* The contexts of the processors this system runs on. */
+static NTSTATUS copied_layout(ULONG flags, const layout **form)
+{
+	const NTSTATUS status = layout_of(flags, form);
+	return status ? status : (*form)->machine & (X86 | X64) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
