@@ -95,3 +95,98 @@ ALSO_NAMED("?_Xran@ctype_base@std@@KAXXZ", "_raven_letter_place")
 ALSO_NAMED("?table@?$ctype@D@std@@IBEPBFXZ", "?table@?$ctype@D@std@@QBEPBFXZ")
 ALSO_NAMED("?classic_table@?$ctype@D@std@@KAPBFXZ", "?classic_table@?$ctype@D@std@@SAPBFXZ")
 #endif
+
+template <class E>
+static void put_letters(void *iterator, const E *letters, size_t count)
+{
+	auto &place = *static_cast<std::ostreambuf_iterator<E> *>(iterator);
+	for (; count; --count)
+		*place++ = *letters++;
+}
+
+void __cdecl raven_put_letters(void *iterator, const char *letters, size_t count) { put_letters(iterator, letters, count); }
+void __cdecl raven_put_letters(void *iterator, const unsigned short *letters, size_t count) { put_letters(iterator, letters, count); }
+void __cdecl raven_put_letters(void *iterator, const wchar_t *letters, size_t count) { put_letters(iterator, letters, count); }
+
+namespace stdext {
+
+// What programs without exceptions threw: they are told through a function of their own class.
+class exception {
+public:
+	virtual ~exception();
+	virtual const char *__CLR_OR_THIS_CALL what() const;
+
+protected:
+	virtual void __CLR_OR_THIS_CALL _Doraise() const;
+	friend void __cdecl raise(const exception &error) { error._Doraise(); }
+};
+
+}
+
+namespace std {
+
+OLDER_EXPORT void __cdecl _Throw(const stdext::exception &error)
+{
+	raise(error);
+	abort();
+}
+
+#if RAVEN_CXX_VERSION <= 80
+void __cdecl locale::facet::facet_Register(facet *made)
+{
+	_Facet_Register(made);
+}
+
+// The names with one line more. The linker for 32-bit code tells the two kinds apart only when both are functions.
+extern "C" double __cdecl _Stodx(const char *, char **, long, int *) noexcept;
+extern "C" float __cdecl _Stofx(const char *, char **, long, int *) noexcept;
+extern "C" long double __cdecl _Stoldx(const char *, char **, long, int *) noexcept;
+
+extern "C" _CRTIMP2_PURE double __cdecl __Stodx(const char *text, char **end, long power, int *error)
+{
+	return _Stodx(text, end, power, error);
+}
+
+extern "C" _CRTIMP2_PURE float __cdecl __Stofx(const char *text, char **end, long power, int *error)
+{
+	return _Stofx(text, end, power, error);
+}
+
+extern "C" _CRTIMP2_PURE long double __cdecl __Stoldx(const char *text, char **end, long power, int *error)
+{
+	return _Stoldx(text, end, power, error);
+}
+#endif
+
+template <class E, class T>
+basic_istream<E, T> &__cdecl operator>>(basic_istream<E, T> &stream, E *text)
+{
+	const typename basic_istream<E, T>::sentry ready(stream);
+	ios_base::iostate state = ios_base::goodbit;
+	E *place = text;
+	if (ready) {
+		try {
+			const auto &kinds = use_facet<ctype<E>>(stream.getloc());
+			const streamsize width = stream.width();
+			auto letter = stream.rdbuf()->sgetc();
+			for (streamsize left = width > 0 ? width - 1 : (numeric_limits<streamsize>::max)(); left > 0; --left, letter = stream.rdbuf()->snextc()) {
+				if (T::eq_int_type(T::eof(), letter)) {
+					state |= ios_base::eofbit;
+					break;
+				}
+				const E one = T::to_char_type(letter);
+				if (kinds.is(ctype_base::space, one) || one == E())
+					break;
+				*place++ = one;
+			}
+		} catch (...) {
+			stream.setstate(ios_base::badbit, true);
+		}
+	}
+	*place = E();
+	stream.width(0);
+	if (place == text)
+		state |= ios_base::failbit;
+	stream.setstate(state);
+	return stream;
+}
