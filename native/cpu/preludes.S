@@ -1056,39 +1056,31 @@ raven_prelude_menu_string:
 	test eax, eax
 	je .Lmenu_string_none
 	cmp edx, dword ptr [r10 + 0x8]
-	jne .Lmenu_string_10b
-	mov rax, r10
-	add rsp, 0x10
-	ret
-.Lmenu_string_10b:
-	add r10, 0x20
-	dec eax
-	jmp .Lmenu_string_f2
-.Lmenu_string_113:
-	pop rax
-	pop r10
-.Lmenu_string_116:
-	test eax, eax
-	je .Lmenu_string_13b
+	je .Lmenu_string_match
 	mov rcx, qword ptr [r10 + 0x10]
 	test rcx, rcx
-	je .Lmenu_string_133
+	je .Lmenu_string_next
 	push r10
 	push rax
 	call .Lmenu_string_c5
 	test rax, rax
-	jne .Lmenu_string_13e
+	jne .Lmenu_string_inner
 	pop rax
 	pop r10
-.Lmenu_string_133:
+.Lmenu_string_next:
 	add r10, 0x20
 	dec eax
-	jmp .Lmenu_string_116
-.Lmenu_string_13b:
-	xor eax, eax
+	jmp .Lmenu_string_item
+.Lmenu_string_match:
+	cmp qword ptr [r10 + 0x10], 0x0
+	jne .Lmenu_string_143
+	mov rax, r10
 	ret
-.Lmenu_string_13e:
+.Lmenu_string_inner:
 	add rsp, 0x10
+	ret
+.Lmenu_string_none:
+	xor eax, eax
 	ret
 .Lmenu_string_143:
 	mov rcx, qword ptr [rbp - 0x8]
@@ -1349,6 +1341,14 @@ raven_prelude_own_thread_send:
 	mov rdi, qword ptr [rsi + 0x10]
 	test rdi, rdi
 	je .Lown_thread_send_moved
+	/* A procedure runs in the scaling context of its window: another one is changed to by the runtime. */
+	push rbx
+	mov ebx, dword ptr gs:0x940
+	test ebx, ebx
+	cmovz ebx, dword ptr [r10 + 0x760]
+	cmp ebx, dword ptr [rsi + 0xe8]
+	pop rbx
+	jne .Lown_thread_send_moved
 	cmp rax, qword ptr [r10 + 0x7b0]
 	jne .Lown_thread_send_busy
 	mov r11, rdi
@@ -2207,9 +2207,25 @@ raven_prelude_monitor_end:
 
 	.global raven_prelude_window_dpi_context, raven_prelude_window_dpi_context_end
 raven_prelude_window_dpi_context:
-	lea r11, [rip + 0]
-	mov rax, 0xfffffffffffffffe
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lwindow_dpi_context_slow
+	mov r11, qword ptr [r10 + 0x700]
+	test r11, r11
+	je .Lwindow_dpi_context_slow
+	test rcx, rcx
+	je .Lwindow_dpi_context_slow
+	mov eax, ecx
+	and eax, 0x1ff
+	shl eax, 0x8
+	add r11, rax
+	cmp rcx, qword ptr [r11]
+	jne .Lwindow_dpi_context_slow
+	mov eax, dword ptr [r11 + 0xe8]
+	test eax, eax
+	je .Lwindow_dpi_context_slow
 	ret
+.Lwindow_dpi_context_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_window_dpi_context_end:
@@ -2286,6 +2302,10 @@ raven_prelude_dpi_set:
 	mov r10, qword ptr [rip + 0]
 	test r10, r10
 	je .Ldpi_set_slow
+	mov r9d, dword ptr [r10 + 0x760]
+	test r9d, r9d
+	je .Ldpi_set_slow
+	bts r9d, 31
 	lea rax, [rcx + 0x5]
 	cmp rax, 0x4
 	ja .Ldpi_set_slow
