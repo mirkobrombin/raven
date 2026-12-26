@@ -347,3 +347,91 @@ static void named(void)
 	DestroyMenu(menu);
 	DestroyMenu(first);
 }
+
+/* What becomes of a submenu whose item changes, and of a menu that hangs from another and goes. */
+static void hanging(void)
+{
+	const HMENU menu = CreateMenu(), inner = CreatePopupMenu(), next = CreatePopupMenu(), third = CreatePopupMenu();
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)inner, L"one");
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)third, L"three");
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)third, L"three again");
+	note("renamed %d", ModifyMenuW(menu, 0, MF_BYPOSITION | MF_STRING, 55, L"two"));
+	note(" same %d", GetSubMenu(menu, 0) == inner);
+	note(" id %d", GetMenuItemID(menu, 0));
+	note(" lives %d", IsMenu(inner));
+	note(" replaced %d", ModifyMenuW(menu, 0, MF_BYPOSITION | MF_POPUP, (UINT_PTR)next, L"three"));
+	note(" lives %d", IsMenu(inner));
+	note(" %d", GetSubMenu(menu, 0) == next);
+	note(" destroyed %d", DestroyMenu(next));
+	note(" still there %d", GetSubMenu(menu, 0) != NULL);
+	note(" state %x", GetMenuState(menu, 0, MF_BYPOSITION));
+	note(" count %d", GetMenuItemCount(menu));
+	note(" twice %d", GetSubMenu(menu, 1) == GetSubMenu(menu, 2));
+	note(" deleted %d", DeleteMenu(menu, 1, MF_BYPOSITION));
+	note(" lives %d", IsMenu(third));
+	note(" %d", GetSubMenu(menu, 1) != NULL);
+	note(" gone %d", DestroyMenu(menu));
+	note(" %d\n", IsMenu(third));
+	const HMENU empty = CreatePopupMenu();
+	note("empty text: %d", AppendMenuW(empty, MF_STRING, 9, L""));
+	SetLastError(0xdeadbeef);
+	narrow = FALSE;
+	show(empty);
+	narrow = TRUE;
+	note("empty text:");
+	show(empty);
+	DestroyMenu(empty);
+}
+
+static void radio(void)
+{
+	const HMENU menu = CreatePopupMenu();
+	for (UINT index = 0; index < 5; ++index)
+		AppendMenuW(menu, index == 3 ? MF_SEPARATOR : MF_STRING, 100 + index, L"x");
+	static const struct { UINT first, last, chosen, flags; } calls[] = {{100, 104, 101, 0}, {0, 4, 2, MF_BYPOSITION}, {0, 2, 4, MF_BYPOSITION}, {101, 102, 100, 0},
+		{0, 9, 1, MF_BYPOSITION}, {3, 3, 3, MF_BYPOSITION}, {102, 100, 101, 0}, {200, 201, 200, 0}};
+	for (int index = 0; index < (int)ARRAYSIZE(calls); ++index) {
+		SetLastError(0xdeadbeef);
+		note("radio %d", index);
+		note(": %d", CheckMenuRadioItem(menu, calls[index].first, calls[index].last, calls[index].chosen, calls[index].flags));
+		note(" %d", error());
+		for (UINT item = 0; item < 5; ++item) {
+			MENUITEMINFOW info = {sizeof info, MIIM_STATE | MIIM_FTYPE};
+			GetMenuItemInfoW(menu, item, TRUE, &info);
+			note(" %x", info.fType);
+			note("/%x", info.fState);
+		}
+		note("\n");
+	}
+	DestroyMenu(menu);
+	/* The menu's own values. */
+	const HMENU outer = CreateMenu(), inner = CreatePopupMenu();
+	MENUINFO info = {sizeof info, MIM_STYLE | MIM_MENUDATA | MIM_HELPID | MIM_MAXHEIGHT | MIM_BACKGROUND, 0x84000000, 7, (HBRUSH)5, 9, 11};
+	AppendMenuW(outer, MF_POPUP, (UINT_PTR)inner, L"x");
+	SetLastError(0xdeadbeef);
+	note("menu %d", SetMenuInfo(outer, &info));
+	note(" %d", error());
+	info.dwStyle = 0;
+	GetMenuInfo(outer, &info);
+	note(" %x", info.dwStyle);
+	note(" %d", info.cyMax);
+	note(" %d", (int)(INT_PTR)info.hbrBack);
+	note(" %d", GetMenuContextHelpId(outer));
+	note(" inner %d", GetMenuContextHelpId(inner));
+	info.fMask |= MIM_APPLYTOSUBMENUS;
+	note(" %d", SetMenuInfo(outer, &info));
+	note(" inner %d", GetMenuContextHelpId(inner));
+	info.cbSize = 8;
+	SetLastError(0xdeadbeef);
+	note(" short %d", GetMenuInfo(outer, &info));
+	note(" %d", error());
+	note(" %d", SetMenuInfo(outer, &info));
+	note(" %d", error());
+	info.cbSize = sizeof info;
+	info.fMask = 0;
+	note(" nothing %d", GetMenuInfo(outer, &info));
+	note(" %d", error());
+	note(" %d", SetMenuInfo(outer, &info));
+	note(" %d\n", error());
+	DestroyMenu(outer);
+}
