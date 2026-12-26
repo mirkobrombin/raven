@@ -82,3 +82,62 @@ std::set<Signer> signers_of(std::span<const uint8_t> message)
 	}
 	return found;
 }
+
+std::optional<TrustList> parse_trust_list(const Bytes &message)
+{
+	const auto place = trust_list_in(message);
+	const auto image = place ? decode_structure(trust_list_structure, Bytes(message.begin() + ptrdiff_t(place->first), message.begin() + ptrdiff_t(place->first + place->second)), 8, false) : std::nullopt;
+	if (!image)
+		return std::nullopt;
+	const HostStructure held(*image);
+	const ListLayout layout(8);
+	TrustList list;
+	for (uint32_t index = 0; index < held.number(layout.usage_count); ++index)
+		list.usages.push_back(held.narrow(held.pointer(held.pointer(layout.usages) + index * 8)));
+	list.name = held.blob(layout.name.first);
+	list.this_update = uint64_t(held.number(layout.this_update)) | uint64_t(held.number(layout.this_update + 4)) << 32;
+	list.algorithm = held.narrow(held.pointer(layout.algorithm));
+	for (uint32_t index = 0; index < held.number(layout.entry_count); ++index)
+		list.subjects.push_back(held.blob(held.pointer(layout.entries) + index * layout.entry_size));
+	list.signers = signers_of(message);
+	return list;
+}
+
+// Where the entries lie in the encoding of a list: each as a whole, its subject, and the set of its attributes, which may have none.
+struct EntryPlace {
+	std::pair<size_t, size_t> whole, subject, attributes{};
+};
+
+std::vector<EntryPlace> entry_places(std::span<const uint8_t> content)
+{
+	constexpr uint8_t octets = 0x04, sequence = 0x30, set = 0x31, utc = 0x17, generalized = 0x18;
+	std::vector<EntryPlace> places;
+	const auto whole = first_element(content);
+	size_t at = whole.content;
+	const size_t end = whole.size();
+	const auto next = [&] { return at < end ? first_element(content.subspan(at, end - at)) : DerElement(); };
+	// The entries follow the last time and the algorithm of the subjects.
+	bool timed = false;
+	DerElement element;
+	for (; (element = next()) && !(timed && element.tag == sequence); at += element.size())
+		timed = timed || element.tag == utc || element.tag == generalized;
+	if (!element)
+		return places;
+	at += element.size();
+	if (!(element = next()) || element.tag != sequence)
+		return places;
+	const size_t last = at + element.size();
+	for (at += element.content; at < last;) {
+		const auto entry = first_element(content.subspan(at, last - at));
+		const auto subject = entry ? first_element(content.subspan(at + entry.content, entry.length)) : DerElement();
+		if (!subject || subject.tag != octets)
+			break;
+		EntryPlace place{{at, entry.size()}, {at + entry.content + subject.content, subject.length}};
+		const size_t behind = at + entry.content + subject.size();
+		if (const auto attributes = first_element(content.subspan(behind, at + entry.size() - behind)); attributes && attributes.tag == set)
+			place.attributes = {behind, attributes.size()};
+		places.push_back(place);
+		at += entry.size();
+	}
+	return places;
+}
