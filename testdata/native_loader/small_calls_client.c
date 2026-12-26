@@ -609,3 +609,101 @@ static ULONG WINAPI asked(ULONG code, void *buffer, ULONG size)
 {
 	return ERROR_SUCCESS;
 }
+
+static void show_provider(void)
+{
+	ULONG (WINAPI *start)(GUID *, PERFLIBREQUEST, HANDLE *) = entry("advapi32.dll", "PerfStartProvider");
+	ULONG (WINAPI *stop)(HANDLE) = entry("advapi32.dll", "PerfStopProvider");
+	ULONG (WINAPI *describe)(HANDLE, PERF_COUNTERSET_INFO *, ULONG) = entry("advapi32.dll", "PerfSetCounterSetInfo");
+	PERF_COUNTERSET_INSTANCE *(WINAPI *create)(HANDLE, const GUID *, const WCHAR *, ULONG) = entry("advapi32.dll", "PerfCreateInstance");
+	ULONG (WINAPI *drop)(HANDLE, PERF_COUNTERSET_INSTANCE *) = entry("advapi32.dll", "PerfDeleteInstance");
+	PERF_COUNTERSET_INSTANCE *(WINAPI *query)(HANDLE, const GUID *, const WCHAR *, ULONG) = entry("advapi32.dll", "PerfQueryInstance");
+	ULONG (WINAPI *set)(HANDLE, PERF_COUNTERSET_INSTANCE *, ULONG, ULONG) = entry("advapi32.dll", "PerfSetULongCounterValue");
+	ULONG (WINAPI *add)(HANDLE, PERF_COUNTERSET_INSTANCE *, ULONG, ULONG) = entry("advapi32.dll", "PerfIncrementULongCounterValue");
+	ULONG (WINAPI *take)(HANDLE, PERF_COUNTERSET_INSTANCE *, ULONG, ULONG) = entry("advapi32.dll", "PerfDecrementULongCounterValue");
+	ULONG (WINAPI *set_long)(HANDLE, PERF_COUNTERSET_INSTANCE *, ULONG, ULONGLONG) = entry("advapi32.dll", "PerfSetULongLongCounterValue");
+	ULONG (WINAPI *add_long)(HANDLE, PERF_COUNTERSET_INSTANCE *, ULONG, ULONGLONG) = entry("advapi32.dll", "PerfIncrementULongLongCounterValue");
+	ULONG (WINAPI *refer)(HANDLE, PERF_COUNTERSET_INSTANCE *, ULONG, void *) = entry("advapi32.dll", "PerfSetCounterRefValue");
+	struct {
+		PERF_COUNTERSET_INFO set;
+		PERF_COUNTER_INFO counters[4];
+	} about = {{second_set, own_provider, 4, PERF_COUNTERSET_MULTI_INSTANCES},
+		{{1, PERF_COUNTER_COUNTER, 0, 4}, {2, PERF_COUNTER_BULK_COUNT, 0, 8}, {5, PERF_COUNTER_COUNTER, PERF_ATTRIB_BY_REFERENCE, 4}, {7, PERF_COUNTER_RAWCOUNT, 0, 4}}};
+	HANDLE provider = NULL, again = NULL;
+	ULONG error, value = 9;
+	about.set.CounterSetGuid = first_set;
+	if (!start || !create)
+		return;
+	error = start(NULL, asked, &provider);
+	note("start without a name %lu\n", error);
+	error = start((GUID *)&own_provider, asked, NULL);
+	note("start nowhere %lu\n", error);
+	error = start((GUID *)&own_provider, asked, &provider);
+	note("start %lu\n", error);
+	error = start((GUID *)&own_provider, NULL, &again);
+	note("start again %lu %d\n", error, again != provider);
+	error = stop(again);
+	note("stop %lu\n", error);
+	about.set.NumCounters = 0;
+	error = describe(provider, &about.set, sizeof about.set);
+	note("describe nothing %lu\n", error);
+	about.set.NumCounters = 4;
+	error = describe(provider, &about.set, sizeof about - 1);
+	note("describe short %lu\n", error);
+	about.set.InstanceType = 99;
+	error = describe(provider, &about.set, sizeof about);
+	note("describe strange %lu\n", error);
+	about.set.InstanceType = PERF_COUNTERSET_MULTI_INSTANCES;
+	error = describe(provider, &about.set, sizeof about);
+	note("describe %lu\n", error);
+	error = describe(provider, &about.set, sizeof about);
+	note("describe again %lu\n", error);
+	about.set.CounterSetGuid = second_set;
+	about.set.InstanceType = PERF_COUNTERSET_SINGLE_INSTANCE;
+	error = describe(provider, &about.set, sizeof about);
+	note("describe single %lu\n", error);
+	SetLastError(0);
+	PERF_COUNTERSET_INSTANCE *made = create(provider, NULL, L"one", 1);
+	note("create without a set %d", made != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	made = create(provider, &first_set, NULL, 1);
+	note("create without a name %d", made != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	made = create(provider, &own_provider, L"one", 1);
+	note("create in an unknown set %d", made != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	made = create(provider, &first_set, L"one", 1);
+	note("create %d", made != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	if (!made)
+		return;
+	note("instance %lu", made->dwSize);
+	note(" %lu %lu", made->InstanceId, made->InstanceNameOffset);
+	note(" %lu\n", made->InstanceNameSize);
+	SetLastError(0);
+	PERF_COUNTERSET_INSTANCE *other = create(provider, &first_set, L"one", 1);
+	note("create twice %d", other != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	other = create(provider, &first_set, L"one", 2);
+	note("create with another number %d", other != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	other = create(provider, &second_set, L"one", 0);
+	note("create the single one %d", other != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	other = query(provider, &first_set, L"one", 1);
+	note("query %d\n", other == made);
+	SetLastError(0);
+	other = query(provider, &first_set, L"two", 1);
+	note("query another %d", other != NULL);
