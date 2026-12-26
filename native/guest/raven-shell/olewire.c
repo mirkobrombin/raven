@@ -149,6 +149,85 @@ static BYTE *data_of(data_kind kind, HANDLE handle, ULONG *size)
 	}
 	}
 }
+
+/* The other way: makes the handle, and leaves the end of the data. */
+static HANDLE data_from(data_kind kind, BYTE *at, BYTE **end)
+{
+	ULONG size, value;
+	HANDLE made = NULL;
+	at = get_number(at, &size);
+	switch (kind) {
+	case DATA_BITMAP: {
+		ULONG shape[5];
+		CopyMemory(shape, at, sizeof shape);
+		at += sizeof shape;
+		made = CreateBitmap((int)shape[1], (int)shape[2], LOWORD(shape[4]), HIWORD(shape[4]), NULL);
+		if (made)
+			SetBitmapBits(made, size, at);
+		break;
+	}
+	case DATA_PALETTE:
+		made = CreatePalette((const LOGPALETTE *)at);
+		size = 4 + size * sizeof(PALETTEENTRY);
+		break;
+	case DATA_METAFILE:
+	case DATA_ENHANCED:
+		at = get_number(at, &size);
+		made = kind == DATA_METAFILE ? (HANDLE)SetMetaFileBitsEx(size, at) : (HANDLE)SetEnhMetaFileBits(size, at);
+		break;
+	case DATA_PICTURE: {
+		METAFILEPICT picture = {(LONG)size};
+		at = get_number(at, &value);
+		picture.xExt = (LONG)value;
+		at = get_number(at, &value);
+		picture.yExt = (LONG)value;
+		at = get_number(at, &value);
+		if (value) {
+			at = get_number(get_number(at, &value), &size);
+			if (value != WDT_REMOTE_CALL)
+				RaiseException(RPC_S_INVALID_TAG, 0, 0, NULL);
+			picture.hMF = data_from(DATA_METAFILE, at, &at);
+		}
+		size = 0;
+		made = GlobalAlloc(GMEM_MOVEABLE, sizeof picture);
+		METAFILEPICT *locked = made ? GlobalLock(made) : NULL;
+		if (locked) {
+			*locked = picture;
+			GlobalUnlock(made);
+		}
+		break;
+	}
+	default: {
+		at = get_number(get_number(at, &value), &size);
+		made = GlobalAlloc(GMEM_MOVEABLE, size);
+		void *memory = made ? GlobalLock(made) : NULL;
+		if (memory) {
+			CopyMemory(memory, at, size);
+			GlobalUnlock(made);
+		}
+	}
+	}
+	*end = at + size;
+	return made;
+}
+
+/* Within a process a handle to memory is written as wide as a pointer, and one of GDI in the 32 bits it has. */
+static BOOL whole_pointer(data_kind kind)
+{
+	return sizeof(void *) == 8 && (kind == DATA_GLOBAL || kind == DATA_PICTURE);
+}
+
+static ULONG data_size(const ULONG *flags, ULONG start, data_kind kind, HANDLE handle)
+{
+	ULONG size = 0;
+	if (within_process(flags))
+		return whole_pointer(kind) ? aligned(aligned(start, 4) + 4, 8) + 8 : aligned(start, 4) + 8;
+	if (handle)
+		HeapFree(GetProcessHeap(), 0, data_of(kind, handle, &size));
+	return aligned(start, 4) + 8 + size;
+}
+
+static BYTE *data_write(const ULONG *flags, BYTE *buffer, data_kind kind, HANDLE handle)
 {
 	BYTE *at = aligned_in(buffer, 4);
 	ULONG size = 0;
