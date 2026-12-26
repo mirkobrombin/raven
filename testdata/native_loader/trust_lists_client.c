@@ -240,3 +240,82 @@ static void create(const char *what, DWORD encoding, const BYTE *data, DWORD siz
 	note("free %d", CertFreeCTLContext(list));
 	note(" %lx\n", GetLastError());
 }
+
+static void contexts(void)
+{
+	static bytes made, inside;
+	create("nothing", 0, NULL, 0);
+	create("nothing read", X509_ASN_ENCODING, NULL, 0);
+	create("no encoding", 0, list_plain.data, list_plain.size);
+	create("certificates only", X509_ASN_ENCODING, list_plain.data, list_plain.size);
+	create("messages only", PKCS_7_ASN_ENCODING, list_plain.data, list_plain.size);
+	create("both", BOTH, list_plain.data, list_plain.size);
+	create("named", BOTH, list_named.data, list_named.size);
+	create("bare", BOTH, list_bare.data, list_bare.size);
+	create("other", BOTH, list_other.data, list_other.size);
+	create("cut", BOTH, list_plain.data, list_plain.size - 5);
+	made = list_plain;
+	put(&made, "zz", 2);
+	create("followed", BOTH, made.data, made.size);
+	inside.size = 0;
+	inner_list(&inside, &plain);
+	create("without a message", BOTH, inside.data, inside.size);
+	message_of(&made, data_name, sizeof data_name, &inside);
+	create("as data", BOTH, made.data, made.size);
+	create("a certificate", BOTH, trust_lists_certificate, sizeof trust_lists_certificate);
+	inside.size -= 3;
+	message_of(&made, list_name, sizeof list_name, &inside);
+	create("cut inside", BOTH, made.data, made.size);
+	const PCCTL_CONTEXT list = CertCreateCTLContext(BOTH, list_plain.data, list_plain.size), again = CertDuplicateCTLContext(list);
+	note("duplicate %d", again == list);
+	note(" %d", CertFreeCTLContext(again));
+	note(" %s", which(list));
+	note(" %d", CertFreeCTLContext(list));
+	SetLastError(UNSET);
+	note(" none %d", CertDuplicateCTLContext(NULL) == NULL);
+	note(" %d", CertFreeCTLContext(NULL));
+	note(" %lx\n", GetLastError());
+}
+
+static void created_context(const char *what, DWORD type, DWORD encoding, DWORD flags)
+{
+	SetLastError(UNSET);
+	const PCCTL_CONTEXT list = CertCreateContext(type, encoding, list_named.data, list_named.size, flags, NULL);
+	show_context(what, list);
+	if (list)
+		CertFreeCTLContext(list);
+}
+
+static void show_properties(PCCTL_CONTEXT list)
+{
+	DWORD property = 0;
+	note("properties");
+	SetLastError(UNSET);
+	while ((property = CertEnumCTLContextProperties(list, property)))
+		note(" %lu", property);
+	note(" end %lx\n", GetLastError());
+}
+
+static void get_property(PCCTL_CONTEXT list, DWORD property)
+{
+	BYTE data[64] = {0};
+	DWORD size = UNSET;
+	SetLastError(UNSET);
+	note("property %lu:", property);
+	note(" %d", CertGetCTLContextProperty(list, property, NULL, &size));
+	note(" %lx", size);
+	note(" %lx", GetLastError());
+	size = 3;
+	SetLastError(UNSET);
+	note(" small %d", CertGetCTLContextProperty(list, property, data, &size));
+	note(" %lx", size);
+	note(" %lx", GetLastError());
+	size = sizeof data;
+	SetLastError(UNSET);
+	const BOOL done = CertGetCTLContextProperty(list, property, data, &size);
+	note(" whole %d", done);
+	note(" %lx", GetLastError());
+	if (done)
+		show_blob("is", data, size);
+	note("\n");
+}
