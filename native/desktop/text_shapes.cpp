@@ -86,3 +86,79 @@ std::u16string units_of(char32_t code)
 		return std::u16string(1, char16_t(code));
 	return {char16_t(0xd7c0 + (code >> 10)), char16_t(0xdc00 | (code & 0x3ff))};
 }
+
+class Shaper {
+public:
+	Shaper(std::u16string_view shaped, const TextItem &run, bool mirrored, const HasCharacter &font) : text(shaped), item(run), mirrors(mirrored), has(font)
+	{
+		for (size_t at = 0; at < text.size();) {
+			const auto [code, length] = text_character(text, at);
+			characters.push_back({code, at, length});
+			at += length;
+		}
+	}
+
+	std::vector<ShapedGlyph> shape()
+	{
+		for (size_t i = 0; i < characters.size(); ++i)
+			i = place(i);
+		return std::move(glyphs);
+	}
+
+private:
+	// The nearest character before or after one that isn't a mark on a letter.
+	const Character *neighbour(size_t i, bool after) const
+	{
+		while (after ? ++i < characters.size() : i-- > 0)
+			if (!mark(characters[i].code))
+				return &characters[i];
+		return nullptr;
+	}
+
+	// A letter's form for display, when the font has it, or when it lacks the letter too and another font draws both.
+	char16_t shown_form(char16_t letter, char16_t form) const
+	{
+		return form && (has(form) || !has(letter)) ? form : letter;
+	}
+
+	size_t place(size_t i)
+	{
+		const auto [code, first, length] = characters[i];
+		ShapedGlyph glyph;
+		glyph.first = first;
+		glyph.count = length;
+		glyph.shown = units_of(code);
+		const bool arabic = item.script == arabic_script;
+		if (mark(code) && !glyphs.empty() && !glyphs.back().hidden && place_mark(char16_t(code), first, length))
+			return i;
+		if (hidden(code)) {
+			glyph.shown = u" ";
+			glyph.hidden = true;
+			glyph.justification = code == joining_mark || code == parting_mark ? justify_none : justify_blank;
+		} else if (code == ' ') {
+			glyph.justification = arabic ? justify_arabic_blank : justify_blank;
+		} else if (code == stretch) {
+			glyph.justification = justify_stretch;
+		} else if (const auto *forms = code < 0x10000 ? letter_forms_of(char16_t(code)) : nullptr; forms && arabic) {
+			const auto *before = neighbour(i, false), *after = neighbour(i, true);
+			const bool joined = before && joins_after(before->code) && forms->forms[end];
+			if (const auto *pair = after && after == &characters[i] + 1 && after->code < 0x10000 ?
+					joined_letters_of(char16_t(code), char16_t(after->code)) : nullptr;
+				pair && (has(pair->alone) || !has(char16_t(code)))) {
+				glyph.shown = std::u16string(1, joined ? pair->end : pair->alone);
+				glyph.count += after->length;
+				glyph.justification = joined ? justify_arabic : justify_none;
+				glyphs.push_back(std::move(glyph));
+				return i + 1;
+			}
+			const bool goes_on = after && joins_before(after->code) && forms->forms[start];
+			const Form form = joined ? goes_on ? middle : end : goes_on ? start : alone;
+			if (form != alone)
+				glyph.shown = std::u16string(1, shown_form(char16_t(code), forms->forms[form]));
+			glyph.justification = arabic_justification(char16_t(code), form);
+		} else if (item.right && mirrors) {
+			glyph.shown = units_of(mirrored_character(code));
+		}
+		glyphs.push_back(std::move(glyph));
+		return i;
+	}
