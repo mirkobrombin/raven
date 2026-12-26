@@ -179,3 +179,68 @@ EXPORT LONG WINAPI TTIsEmbeddingEnabled(HDC canvas, BOOL *enabled)
 	*enabled = !is_excluded(face);
 	return 0;
 }
+
+EXPORT LONG WINAPI TTEnableEmbeddingForFacename(LPCSTR name, BOOL enable)
+{
+	WCHAR face[LF_FULLFACESIZE];
+	const DWORD one = 1;
+	HKEY key;
+	if (!widen(name, face, ARRAYSIZE(face)))
+		return NO_FACE_NAME;
+	if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, excluded, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL))
+		return NO_FACE_NAME;
+	if (enable)
+		RegDeleteValueW(key, face);
+	else
+		RegSetValueExW(key, face, 0, REG_DWORD, (const BYTE *)&one, sizeof one);
+	RegCloseKey(key);
+	return 0;
+}
+
+EXPORT LONG WINAPI TTCharToUnicode(HDC canvas, UCHAR *letters, ULONG count, USHORT *out, ULONG room, ULONG flags)
+{
+	CHARSETINFO known;
+	if (!canvas)
+		return NO_DEVICE;
+	if (!letters || !count)
+		return 0x2;
+	if (!out || room < count)
+		return 0x12;
+	const UINT page = TranslateCharsetInfo((DWORD *)(ULONG_PTR)GetTextCharset(canvas), &known, TCI_SRCCHARSET) ? known.ciACP : CP_ACP;
+	for (ULONG at = 0; at < count; ++at)
+		if (!MultiByteToWideChar(page, 0, (const char *)&letters[at], 1, (WCHAR *)&out[at], 1))
+			return 0x12;
+	return 0;
+}
+
+/* ---- some of the characters ---- */
+
+static void *__cdecl allocate(size_t size) { return HeapAlloc(GetProcessHeap(), 0, size); }
+static void *__cdecl reallocate(void *block, size_t size) { return block ? HeapReAlloc(GetProcessHeap(), 0, block, size) : allocate(size); }
+static void __cdecl release(void *block) { HeapFree(GetProcessHeap(), 0, block); }
+
+enum { HMTX, HDMX, MAXP, NAME, CHANGED };
+static const DWORD changed_tags[CHANGED] = {FONT_TAG('h', 'm', 't', 'x'), FONT_TAG('h', 'd', 'm', 'x'), FONT_TAG('m', 'a', 'x', 'p'), FONT_TAG('n', 'a', 'm', 'e')};
+
+/* The longest instructions among the glyphs that stay, and which stay: the first two always do. */
+static DWORD longest_instructions(font_table *tables, DWORD count, DWORD glyphs, BYTE *stays)
+{
+	const font_table head = *table_of(tables, count, FONT_TAG('h', 'e', 'a', 'd')), loca = *table_of(tables, count, FONT_TAG('l', 'o', 'c', 'a')),
+		glyf = *table_of(tables, count, FONT_TAG('g', 'l', 'y', 'f'));
+	const DWORD size = head.size >= 52 && get16(head.bytes + 50) ? 4 : 2;
+	DWORD longest = 0;
+	for (DWORD glyph = 0; glyph < glyphs; ++glyph) {
+		stays[glyph] = glyph < 2;
+		if ((glyph + 2) * size > loca.size)
+			continue;
+		const BYTE *const place = loca.bytes + glyph * size;
+		const DWORD from = size == 4 ? get32(place) : get16(place) * 2, to = size == 4 ? get32(place + 4) : get16(place + 2) * 2;
+		if (from >= to || to > glyf.size || to - from < 10)
+			continue;
+		stays[glyph] = TRUE;
+		const DWORD contours = get16(glyf.bytes + from), length = from + 10 + contours * 2;
+		if (!(contours & 0x8000) && contours && length + 2 <= to)
+			longest = max(longest, get16(glyf.bytes + length));
+	}
+	return longest;
+}
