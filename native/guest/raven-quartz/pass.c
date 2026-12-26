@@ -6,47 +6,27 @@
 #include "quartz.h"
 
 typedef struct {
-	IUnknown inner;
+	joint joint;
 	IMediaSeeking seeking;
 	seconds position;
-	LONG references;
-	/* Neither is counted: both live longer. */
-	IUnknown *outer;
+	/* Not counted, as it lives longer. */
 	IPin *input;
 } pass;
 
-static pass *of_inner(IUnknown *self) { return CONTAINING_RECORD(self, pass, inner); }
+static HRESULT query_pass(pass *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+static ULONG reference_pass(pass *self) { return reference_joint(&self->joint); }
+static ULONG release_pass(pass *self) { return release_joint(&self->joint); }
 
-static HRESULT WINAPI inner_query(IUnknown *self, REFIID iid, void **out)
+static HRESULT find_in_pass(void *owner, REFIID iid, void **out)
 {
-	pass *const mine = of_inner(self);
-	if (!out)
-		return E_POINTER;
-	*out = same(iid, &IID_IUnknown) ? (void *)&mine->inner : same(iid, &IID_IMediaSeeking) ? (void *)&mine->seeking :
-		same(iid, &IID_IMediaPosition) || same(iid, &IID_IDispatch) ? (void *)&mine->position.position : NULL;
-	if (!*out)
-		return E_NOINTERFACE;
-	IUnknown_AddRef((IUnknown *)*out);
-	return S_OK;
+	pass *const mine = owner;
+	*out = same(iid, &IID_IMediaSeeking) ? (void *)&mine->seeking : same(iid, &IID_IMediaPosition) || same(iid, &IID_IDispatch) ? (void *)&mine->position.position : NULL;
+	return *out ? reference_pass(mine), S_OK : E_NOINTERFACE;
 }
 
-static ULONG WINAPI inner_reference(IUnknown *self) { return InterlockedIncrement(&of_inner(self)->references); }
+static void destroy_pass(void *owner) { LocalFree(owner); }
 
-static ULONG WINAPI inner_release(IUnknown *self)
-{
-	const ULONG left = InterlockedDecrement(&of_inner(self)->references);
-	if (!left)
-		LocalFree(of_inner(self));
-	return left;
-}
-
-static IUnknownVtbl inner_table = {inner_query, inner_reference, inner_release};
-
-static HRESULT query_outer(pass *self, REFIID iid, void **out) { return IUnknown_QueryInterface(self->outer, iid, out); }
-static ULONG reference_outer(pass *self) { return IUnknown_AddRef(self->outer); }
-static ULONG release_outer(pass *self) { return IUnknown_Release(self->outer); }
-
-FACE_OF(pass, IMediaSeeking, seeking, query_outer, reference_outer, release_outer)
+FACE_OF(pass, IMediaSeeking, seeking, query_pass, reference_pass, release_pass)
 
 /* ---- the filter above ---- */
 
@@ -55,7 +35,7 @@ static HRESULT above(pass *self, IMediaSeeking **out)
 	IPin *peer;
 	HRESULT status = IPin_ConnectedTo(self->input, &peer);
 	if (FAILED(status))
-		return status;
+		return E_NOTIMPL;
 	status = IPin_QueryInterface(peer, &IID_IMediaSeeking, (void **)out);
 	IPin_Release(peer);
 	return FAILED(status) ? E_NOTIMPL : S_OK;
@@ -100,12 +80,10 @@ HRESULT make_pass_through(IUnknown *outer, IPin *input, IUnknown **out)
 	pass *const made = LocalAlloc(LPTR, sizeof *made);
 	if (!made)
 		return E_OUTOFMEMORY;
-	made->inner.lpVtbl = &inner_table;
+	open_joint(&made->joint, made, outer, find_in_pass, destroy_pass);
 	made->seeking.lpVtbl = &seeking_table;
-	make_seconds(&made->position, outer);
-	made->references = 1;
-	made->outer = outer;
+	make_seconds(&made->position, made->joint.whole);
 	made->input = input;
-	*out = &made->inner;
+	*out = &made->joint.own;
 	return S_OK;
 }
