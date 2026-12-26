@@ -202,6 +202,11 @@ bool program_may_replace(std::string_view dll)
 		std::find(std::begin(core_system_libraries), std::end(core_system_libraries), dll) == std::end(core_system_libraries);
 }
 
+bool runtime_brings(std::string_view dll)
+{
+	return dll == "ucrtbase.dll" || std::find(std::begin(runtime_components), std::end(runtime_components), dll) != std::end(runtime_components);
+}
+
 bool runtime_answers(std::string_view dll)
 {
 	const auto names = system_library_names();

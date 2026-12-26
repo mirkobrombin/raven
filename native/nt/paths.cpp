@@ -909,7 +909,7 @@ std::u16string NativePaths::library_location(std::u16string_view image_path, std
 	std::string lower;
 	for (const auto character : name)
 		lower.push_back(character >= u'A' && character <= u'Z' ? char(character + 32) : char(character));
-	if (std::find(std::begin(runtime_components), std::end(runtime_components), lower) != std::end(runtime_components))
+	if (runtime_brings(lower))
 		return system_directory(wide) + u"\\" + std::u16string(name);
 	// So are Direct2D, DirectWrite and Windows Animation, served by files of other names, with or without the extension.
 	const auto bare = lower.ends_with(".dll") ? lower.substr(0, lower.size() - 4) : lower;

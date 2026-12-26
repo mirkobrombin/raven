@@ -4498,7 +4498,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			} else {
 				const auto system_names = system_library_names();
 				const bool system = std::find(system_names.begin(), system_names.end(), identity) != system_names.end();
-				if ((!system || (has_launch && program_may_replace(identity))) && !activation_contexts().library_folder(identity)) {
+				if (!runtime_brings(identity) && (!system || (has_launch && program_may_replace(identity))) && !activation_contexts().library_folder(identity)) {
 					// One of the other width gives way to what the runtime has of that name.
 					const auto found = paths.find_library(launch->image_path, from_utf8(identity), true, flags);
 					if (found && found->other_width && !as_data) {
