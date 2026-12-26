@@ -2197,6 +2197,34 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 		else
 			call.ret(made.value);
 	});
+	// TP_POOL_STACK_INFORMATION: what is reserved and what is there from the start. The sizes the program's file names hold until a pool is
+	// given others, which it only keeps: its threads are the runtime's own.
+	registry.add("QueryThreadpoolStackInformation", 2, [&objects, &context](ApiCall &call) {
+		const auto pool = objects.object_as<PoolObject>(call[0]);
+		if (!pool || !call[1]) {
+			call.fail(87);
+			return;
+		}
+		const uint64_t width = call.pointer_width();
+		if (!pool->stack) {
+			constexpr uint64_t headers_at = 0x3c, stack_sizes_at = 24 + 72;
+			const uint64_t image = call.load_pointer(context.environment.peb() + 2 * width);
+			const uint64_t at = image + call.load<uint32_t>(image + headers_at) + stack_sizes_at;
+			pool->stack = {call.load_pointer(at), call.load_pointer(at + width)};
+		}
+		call.store_pointer(call[1], pool->stack->first);
+		call.store_pointer(call[1] + width, pool->stack->second);
+		call.ret(1);
+	});
+	registry.add("SetThreadpoolStackInformation", 2, [&objects](ApiCall &call) {
+		const auto pool = objects.object_as<PoolObject>(call[0]);
+		if (!pool || !call[1]) {
+			call.fail(87);
+			return;
+		}
+		pool->stack = {call.load_pointer(call[1]), call.load_pointer(call[1] + call.pointer_width())};
+		call.ret(1);
+	});
 	registry.add("CloseThreadpool", 1, [&objects](ApiCall &call) { objects.close(call[0]); });
 	registry.add("SetThreadpoolThreadMaximum", 2, [&objects](ApiCall &call) {
 		if (const auto pool = objects.object_as<PoolObject>(call[0]))
