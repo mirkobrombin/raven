@@ -162,3 +162,71 @@ private:
 		glyphs.push_back(std::move(glyph));
 		return i;
 	}
+
+	// Puts a mark on the letter before it: in one character when the font has that, or else as a glyph over it.
+	bool place_mark(char16_t code, size_t first, size_t length)
+	{
+		auto &base = glyphs.back();
+		if (!base.mark && base.shown.size() == 1) {
+			char16_t together = marked_letter(base.shown[0], code);
+			if (!together)
+				together = composed_character(base.shown[0], code);
+			if (together && has(together)) {
+				if (together >= 0xfb1d && together <= 0xfb4f)
+					base.justification = justify_none;
+				base.shown = std::u16string(1, together);
+				base.count += length;
+				return true;
+			}
+		}
+		// The characters of a cluster all belong to its first glyph.
+		for (auto glyph = glyphs.rbegin(); glyph != glyphs.rend(); ++glyph)
+			if (glyph->starts) {
+				glyph->count = first + length - glyph->first;
+				break;
+			}
+		ShapedGlyph glyph;
+		glyph.shown = std::u16string(1, code);
+		glyph.first = first;
+		glyph.justification = justify_none;
+		glyph.starts = false;
+		glyph.mark = true;
+		glyphs.push_back(std::move(glyph));
+		return true;
+	}
+
+	std::u16string_view text;
+	TextItem item;
+	bool mirrors;
+	const HasCharacter &has;
+	std::vector<Character> characters;
+	std::vector<ShapedGlyph> glyphs;
+};
+
+// The sign that takes a consonant's vowel away and joins it to the next one, in the scripts from Devanagari to Malayalam.
+bool vowel_killer(char32_t code)
+{
+	return code >= 0x0900 && code < 0x0d80 && code != 0x0bcd && (code & 0x7f) == 0x4d;
+}
+
+// The points of Hebrew, the vowels of Thaana and the signs of Khmer: places of their own alone, none on a letter.
+bool rests_on_letter(char32_t code)
+{
+	return (code >= 0x07a6 && code <= 0x07b0) || (code >= 0x17b4 && code <= 0x17d1) ||
+		(code >= 0x0591 && code <= 0x05c7 && text_direction_of(code) == TextDirection::mark);
+}
+
+bool written_from_right(std::u16string_view text)
+{
+	return std::any_of(text.begin(), text.end(), [](char16_t unit) {
+		const auto direction = text_direction_of(unit);
+		return (direction == TextDirection::right || direction == TextDirection::arabic) && unit != 0x200f && unit != 0x061c;
+	});
+}
+
+}
+
+std::vector<ShapedGlyph> shape_text(std::u16string_view text, const TextItem &item, bool mirrors, const HasCharacter &has)
+{
+	return Shaper(text, item, mirrors, has).shape();
+}
