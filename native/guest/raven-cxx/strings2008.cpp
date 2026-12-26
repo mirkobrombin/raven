@@ -75,3 +75,100 @@ struct raven_letters<unsigned short> {
 	static const number end = 0xffff;
 	static number wide(unsigned short letter) { return letter; }
 };
+
+template <class E>
+struct char_traits {
+	typedef raven_letters<E> letters;
+	typedef typename letters::number int_type;
+
+	static void __cdecl assign(E &to, const E &from) { to = from; }
+	static E *__cdecl assign(E *to, size_t count, E letter)
+	{
+		for (size_t at = 0; at < count; ++at)
+			to[at] = letter;
+		return to;
+	}
+	static bool __cdecl eq(const E &left, const E &right) { return left == right; }
+	static bool __cdecl lt(const E &left, const E &right) { return letters::wide(left) < letters::wide(right); }
+	static int __cdecl compare(const E *left, const E *right, size_t count)
+	{
+		for (size_t at = 0; at < count; ++at)
+			if (left[at] != right[at])
+				return lt(left[at], right[at]) ? -1 : 1;
+		return 0;
+	}
+	static size_t __cdecl length(const E *text)
+	{
+		size_t count = 0;
+		while (text[count] != E())
+			++count;
+		return count;
+	}
+	static E *__cdecl copy(E *to, const E *from, size_t count) { return static_cast<E *>(memcpy(to, from, count * sizeof(E))); }
+	static E *__cdecl _Copy_s(E *to, size_t room, const E *from, size_t count)
+	{
+		if (count > room)
+			_invalid_parameter_noinfo_noreturn();
+		return copy(to, from, count);
+	}
+	static E *__cdecl move(E *to, const E *from, size_t count) { return static_cast<E *>(memmove(to, from, count * sizeof(E))); }
+	static E *__cdecl _Move_s(E *to, size_t room, const E *from, size_t count)
+	{
+		if (count > room)
+			_invalid_parameter_noinfo_noreturn();
+		return move(to, from, count);
+	}
+	static const E *__cdecl find(const E *text, size_t count, const E &letter)
+	{
+		for (; count; --count, ++text)
+			if (*text == letter)
+				return text;
+		return nullptr;
+	}
+	static E __cdecl to_char_type(const int_type &number) { return static_cast<E>(number); }
+	static int_type __cdecl to_int_type(const E &letter) { return letters::wide(letter); }
+	static bool __cdecl eq_int_type(const int_type &left, const int_type &right) { return left == right; }
+	static int_type __cdecl eof() { return letters::end; }
+	static int_type __cdecl not_eof(const int_type &number) { return number != letters::end ? number : int_type(!letters::end); }
+};
+
+// A place in a string, together with the string it is of.
+template <class E, class T, class A>
+class _String_const_iterator {
+public:
+	_String_const_iterator() : owner(nullptr), place(nullptr) {}
+	_String_const_iterator(const E *at, const _Container_base_secure *of) : owner(of), place(at) {}
+
+	const _Container_base_secure *owner;
+	const E *place;
+};
+
+template <class E, class T, class A>
+class _String_iterator : public _String_const_iterator<E, T, A> {
+public:
+	_String_iterator() {}
+	_String_iterator(const E *at, const _Container_base_secure *of) : _String_const_iterator<E, T, A>(at, of) {}
+};
+
+template <class I>
+class reverse_iterator {
+public:
+	explicit reverse_iterator(I at) : current(at) {}
+
+#if RAVEN_CXX_VERSION <= 80
+	const void *container = nullptr;
+#endif
+	I current;
+};
+
+template <class T, class A>
+class _String_val : public _String_base {
+public:
+	_String_val(const _String_val &) = default;
+	_String_val &operator=(const _String_val &) = default;
+
+protected:
+	_String_val(A of = A()) : _Alval(of) {}
+
+	A _Alval;
+};
