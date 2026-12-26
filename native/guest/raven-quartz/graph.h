@@ -19,7 +19,7 @@ typedef struct notice {
 } notice;
 
 typedef struct {
-	IUnknown inner;
+	joint joint;
 	IFilterGraph2 face;
 	IMediaFilter whole;
 	IMediaControl control;
@@ -32,8 +32,7 @@ typedef struct {
 	IBasicAudio sound;
 	IGraphVersion version;
 	IObjectWithSite sited;
-	IUnknown *outer, *site;
-	LONG references;
+	IUnknown *site;
 	/* Held over whatever changes the filters or their state. */
 	CRITICAL_SECTION lock;
 	member *members;
