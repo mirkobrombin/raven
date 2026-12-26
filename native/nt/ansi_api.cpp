@@ -57,6 +57,8 @@ using Result = Adapter::Result;
 
 // A buffer without a capacity argument has room for a path.
 constexpr uint32_t path_capacity = 260;
+// What the wide buffer begins with until the wide call writes to it: no character.
+constexpr uint16_t untouched = 0xffff;
 
 const Adapter adapters[] = {
 	{"AddAtomA", {0}, -1, -1, -1, -1, -1, 0, false, -1, true},
@@ -110,6 +112,7 @@ const Adapter adapters[] = {
 	{"GetTimeFormatA", {3}, 4, 5},
 	{"GetDiskFreeSpaceA", {0}},
 	{"GetDiskFreeSpaceExA", {0}},
+	{"GetDiskSpaceInformationA", {0}, -1, -1, -1, -1, -1, 0, false, -1, false, Result::status},
 	{"CryptAcquireContextA", {1, 2}},
 	{"CreateMutexA", {2}},
 	{"CreateEventA", {3}},
@@ -167,6 +170,7 @@ const Adapter adapters[] = {
 	{"GetKeyNameTextA", {}, 1, 2},
 	{"GetMenuStringA", {}, 2, 3},
 	// The new item is text unless it is a bitmap, drawn by its owner or a separator.
+	{"AppendMenuA", {3}, -1, -1, -1, -1, 1, 0x904},
 	{"InsertMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
 	{"ModifyMenuA", {4}, -1, -1, -1, -1, 2, 0x904},
 	{"GetCalendarInfoA", {}, 3, 4},
@@ -279,6 +283,8 @@ void register_ansi_adapters(ApiRegistry &registry)
 					capacity = call.load<uint32_t>(words[size_t(adapter.capacity)]);
 				wide_buffer = scratch.block((size_t(capacity) + 1) * 2);
 				words[size_t(adapter.buffer)] = wide_buffer;
+				if (adapter.result == Result::length)
+					call.store<uint16_t>(wide_buffer, untouched);
 			}
 			uint64_t file_part = 0, wide_part = 0;
 			if (adapter.file_part >= 0 && words[size_t(adapter.file_part)]) {
@@ -334,6 +340,9 @@ void register_ansi_adapters(ApiRegistry &registry)
 					else
 						call.store_pointer(file_part, 0);
 				}
+			} else if (wide_buffer && capacity && !inner.result && !call.load<uint16_t>(wide_buffer)) {
+				// A call that says it wrote nothing may still have emptied the buffer.
+				call.write(narrow_buffer, std::vector<uint8_t>(1));
 			}
 			if (find_wide && inner.result) {
 				// WIN32_FIND_DATAW and WIN32_FIND_DATAA agree up to the name fields.

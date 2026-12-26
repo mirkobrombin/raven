@@ -29,7 +29,7 @@ constexpr Answer answers[] = {
 	{"ImmGetConversionListA", 6, 0}, {"ImmGetImeMenuItemsW", 6, 0}, {"ImmGetImeMenuItemsA", 6, 0}, {"ImmGetCompositionStringA", 4, 0},
 	{"ImmSetCompositionStringA", 6, 0}, {"ImmEscapeA", 4, 0}, {"ImmInstallIMEW", 2, 0}, {"ImmInstallIMEA", 2, 0}, {"ImmRegisterWordW", 4, 0},
 	{"ImmUnregisterWordW", 4, 0}, {"ImmEnumRegisterWordW", 6, 0}, {"ImmGetRegisterWordStyleW", 3, 0}, {"ImmLockIMC", 1, 0}, {"ImmUnlockIMC", 1, 0},
-	{"ImmEnumInputContext", 3, truth}, {"ImmGetHotKey", 4, 0},
+	{"ImmEnumInputContext", 3, truth}, {"ImmGetHotKey", 4, 0}, {"ImmProcessKey", 5, 0}, {"ImmActivateLayout", 1, truth}, {"ImmSetActiveContext", 3, truth},
 	// How a window moves when a finger reaches the end of what it scrolls, and pictures of it for the task bar.
 	{"BeginPanningFeedback", 1, truth}, {"UpdatePanningFeedback", 4, truth}, {"EndPanningFeedback", 2, truth}, {"SetWindowThemeAttribute", 4, success},
 	{"DwmSetIconicThumbnail", 3, success}, {"DwmSetIconicLivePreviewBitmap", 4, success}, {"DwmEnableMMCSS", 1, success}, {"DwmEnableComposition", 1, success},

@@ -432,3 +432,25 @@ BOOL WINAPI CheckColorsInGamut(HDC dc, LPVOID colors, LPVOID result, DWORD count
 	ZeroMemory(result, count);
 	return TRUE;
 }
+
+/* The wide form of a narrow DEVMODE, with its driver's part behind it, in the process heap. The names are longer in it, so what follows
+ * them moves; the form's name counts only in a structure that holds all of it. */
+DEVMODEW *WINAPI GdiConvertToDevmodeW(const DEVMODEA *from)
+{
+	enum { NAMED = FIELD_OFFSET(DEVMODEA, dmSpecVersion), FORM = FIELD_OFFSET(DEVMODEA, dmFormName), LATER = FIELD_OFFSET(DEVMODEA, dmLogPixels) };
+	const DWORD size = min(from->dmSize, sizeof *from);
+	if (size < NAMED)
+		return NULL;
+	DEVMODEW *const to = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *to + from->dmDriverExtra);
+	if (!to)
+		return NULL;
+	MultiByteToWideChar(CP_ACP, 0, (const char *)from->dmDeviceName, CCHDEVICENAME, to->dmDeviceName, CCHDEVICENAME);
+	CopyMemory(&to->dmSpecVersion, &from->dmSpecVersion, min(size, FORM) - NAMED);
+	if (size >= LATER) {
+		MultiByteToWideChar(CP_ACP, 0, (const char *)from->dmFormName, CCHFORMNAME, to->dmFormName, CCHFORMNAME);
+		CopyMemory(&to->dmLogPixels, &from->dmLogPixels, size - LATER);
+	}
+	to->dmSize = (WORD)(size + (sizeof to->dmDeviceName - sizeof from->dmDeviceName) + (size >= LATER ? sizeof to->dmFormName - sizeof from->dmFormName : 0));
+	CopyMemory((BYTE *)to + to->dmSize, (const BYTE *)from + from->dmSize, from->dmDriverExtra);
+	return to;
+}
