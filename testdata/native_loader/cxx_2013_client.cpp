@@ -506,3 +506,52 @@ void facets()
 }
 
 std::wstring folder;
+
+void files()
+{
+	const std::wstring name = folder + L"\\text.txt";
+	{
+		std::ofstream file(name);
+		say("file: open %d state %d", file.is_open(), file.rdstate());
+		file << "first line\nsecond " << 42 << '\n';
+		say("file: at %d", static_cast<int>(file.tellp()));
+	}
+	std::ifstream missing(folder + L"\\missing.txt");
+	say("missing: open %d state %d", missing.is_open(), missing.rdstate());
+	std::fstream both(name, std::ios_base::in | std::ios_base::out | std::ios_base::binary);
+	std::string line;
+	std::getline(both, line);
+	say("line: %s at %d ends with %d", line.substr(0, 10).c_str(), static_cast<int>(both.tellg()), line.back());
+	both.seekp(0, std::ios_base::end);
+	both << "third";
+	both.seekg(-7, std::ios_base::cur);
+	std::getline(both, line);
+	std::getline(both, line);
+	say("line: %s state %d", line.c_str(), both.rdstate());
+	both.close();
+	say("closed: %d", both.rdstate());
+	both.close();
+	say("closed again: %d", both.rdstate());
+	std::ofstream more(name, std::ios_base::app);
+	more << "!";
+	more.close();
+	std::ifstream whole(name);
+	std::ostringstream all;
+	all << whole.rdbuf();
+	say("whole: %s size %d", all.str().c_str(), static_cast<int>(all.str().size()));
+	whole.close();
+	std::ofstream only(name, std::ios_base::out | std::ios_base::_Noreplace);
+	say("not replaced: %d", only.is_open());
+	std::wofstream wide(name);
+	wide << L"\x00e9" << 1.5;
+	say("wide: %d", wide.rdstate());
+	wide << L"\x4e00";
+	wide.flush();
+	say("wide, not in the code page: %d", wide.rdstate());
+	wide.close();
+	std::filebuf buffer;
+	say("buffer: %d %d", buffer.open(name, std::ios_base::in | std::ios_base::binary) == &buffer, buffer.open(name, std::ios_base::in) == nullptr);
+	say("buffer: %x available %d", buffer.sgetc(), buffer.in_avail() > 0);
+	std::filebuf moved(std::move(buffer));
+	say("moved: %d %d %x", buffer.is_open(), moved.is_open(), moved.sbumpc());
+}
