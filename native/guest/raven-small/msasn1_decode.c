@@ -69,3 +69,86 @@ int ASN1 ASN1BERDecTag(ASN1decoding_t decoding, ASN1uint32_t wanted, ASN1uint32_
 		*constructed = inner;
 	return tag == (wanted & ~((ASN1uint32_t)CONSTRUCTED << 24)) || refuse_decoding(decoding, ASN1_ERR_BADTAG);
 }
+
+int ASN1 ASN1BERDecLength(ASN1decoding_t decoding, ASN1uint32_t *length, ASN1uint32_t *endless)
+{
+	if (endless)
+		*endless = FALSE;
+	if (!left(decoding))
+		return refuse_decoding(decoding, ASN1_ERR_EOD);
+	const ASN1octet_t first = *decoding->pos++;
+	ASN1uint32_t value = first;
+	if (first == 0x80) {
+		*length = 0;
+		if (!endless)
+			return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+		*endless = TRUE;
+		return TRUE;
+	}
+	if (first & 0x80) {
+		ASN1uint32_t count = first & 0x7f;
+		if (count > 4)
+			return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+		if (count > left(decoding))
+			return refuse_decoding(decoding, ASN1_ERR_EOD);
+		for (value = 0; count--;)
+			value = value << 8 | *decoding->pos++;
+	}
+	*length = value;
+	return value <= left(decoding) || refuse_decoding(decoding, ASN1_ERR_EOD);
+}
+
+BOOL take_value(ASN1decoding_t decoding, ASN1uint32_t tag, content *value)
+{
+	ASN1uint32_t constructed, endless;
+	if (!ASN1BERDecTag(decoding, tag, &constructed) || !ASN1BERDecLength(decoding, &value->length, &endless))
+		return FALSE;
+	value->at = decoding->pos;
+	value->constructed = constructed;
+	value->endless = endless;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecExplicitTag(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1decoding_t *inner, ASN1octet_t **end)
+{
+	content value;
+	*inner = decoding;
+	*end = NULL;
+	if (!take_value(decoding, tag, &value))
+		return FALSE;
+	if (!value.constructed)
+		return refuse_decoding(decoding, ASN1_ERR_BADTAG);
+	if (ASN1_CreateDecoder(decoding->module, inner, NULL, 0, decoding) < 0) {
+		*inner = decoding;
+		return refuse_decoding(decoding, ASN1_ERR_MEMORY);
+	}
+	(*inner)->buf = (*inner)->pos = decoding->pos;
+	(*inner)->size = value.endless ? left(decoding) : value.length;
+	(*inner)->dwFlags |= ASN1DECODE_SETBUFFER;
+	if (!value.endless)
+		*end = decoding->pos + value.length;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecNotEndOfContents(ASN1decoding_t decoding, ASN1octet_t *end)
+{
+	return end ? decoding->pos < end : left(decoding) > 1 && (decoding->pos[0] || decoding->pos[1]);
+}
+
+int ASN1 ASN1BERDecEndOfContents(ASN1decoding_t decoding, ASN1decoding_t inner, ASN1octet_t *end)
+{
+	ASN1error_e error = ASN1_SUCCESS;
+	if (end)
+		error = inner->pos == end ? ASN1_SUCCESS : ASN1_ERR_CORRUPT;
+	else if (left(inner) < 2)
+		error = ASN1_ERR_EOD;
+	else if (inner->pos[0] || inner->pos[1])
+		error = ASN1_ERR_CORRUPT;
+	else
+		end = inner->pos + 2;
+	if (!error)
+		decoding->pos = end;
+	if (inner != decoding)
+		ASN1_CloseDecoder(inner);
+	return !error || refuse_decoding(decoding, error);
+}
