@@ -1122,3 +1122,98 @@ static BOOL pack_outlines(outline_writer *self, const outline_tables *font)
 /* ---- control values ---- */
 
 enum { LEAST_NEGATIVE = 239, LEAST_POSITIVE = 248, VALUE_WORD = 238, STEP = 238 };
+
+static BOOL unpack_values(byte_reader *from, byte_buffer *out)
+{
+	const DWORD count = get16(take(from, 2));
+	int value = 0;
+	for (DWORD at = 0; at < count && !from->overrun; ++at) {
+		const DWORD code = take_byte(from);
+		if (code == VALUE_WORD)
+			value += take_word(from);
+		else if (code >= LEAST_POSITIVE)
+			value += (code - LEAST_POSITIVE + 1) * STEP + take_byte(from);
+		else if (code >= LEAST_NEGATIVE)
+			value -= (code - LEAST_NEGATIVE) * STEP + take_byte(from);
+		else
+			value += code;
+		buffer_word(out, value);
+	}
+	return !from->overrun && !out->failed;
+}
+
+static void pack_values(const font_table *table, byte_buffer *out)
+{
+	int before = 0;
+	buffer_word(out, table->size / 2);
+	for (DWORD at = 0; at + 1 < table->size; at += 2) {
+		const int value = (short)get16(table->bytes + at), step = (short)(value - before), size = step < 0 ? -step : step;
+		before = value;
+		if (step >= 0 && size < STEP) {
+			buffer_byte(out, size);
+		} else if (size < STEP * 9) {
+			buffer_byte(out, step < 0 ? LEAST_NEGATIVE + size / STEP : LEAST_POSITIVE + size / STEP - 1);
+			buffer_byte(out, size % STEP);
+		} else {
+			buffer_byte(out, VALUE_WORD);
+			buffer_word(out, step);
+		}
+	}
+}
+
+/* ---- device metrics ---- */
+
+/* Differences from what is expected: as many ones as the difference is large, a zero, and the sign. These bits go from the lowest up. */
+typedef struct {
+	byte_reader *from;
+	BYTE held, left;
+} difference_reader;
+
+typedef struct {
+	byte_buffer *out;
+	BYTE held, count;
+} difference_writer;
+
+static DWORD take_low_bit(difference_reader *self)
+{
+	if (!self->left) {
+		self->held = (BYTE)take_byte(self->from);
+		self->left = 8;
+	}
+	const DWORD bit = self->held & 1;
+	self->held >>= 1;
+	--self->left;
+	return bit;
+}
+
+static int take_difference(difference_reader *self)
+{
+	int size = 0;
+	while (take_low_bit(self) && !self->from->overrun)
+		++size;
+	return size && take_low_bit(self) ? -size : size;
+}
+
+static void add_low_bit(difference_writer *self, DWORD bit)
+{
+	self->held |= bit << self->count;
+	if (++self->count == 8) {
+		buffer_byte(self->out, self->held);
+		self->count = self->held = 0;
+	}
+}
+
+static void add_difference(difference_writer *self, int value)
+{
+	for (int left = value < 0 ? -value : value; left; --left)
+		add_low_bit(self, 1);
+	add_low_bit(self, 0);
+	if (value)
+		add_low_bit(self, value < 0);
+}
+
+static void end_differences(difference_writer *self)
+{
+	while (self->count)
+		add_low_bit(self, 0);
+}
