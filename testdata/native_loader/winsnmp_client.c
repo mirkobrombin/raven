@@ -781,3 +781,95 @@ static void questions(void)
 }
 
 /* ---- Traps, sent to a port this program listens at ---- */
+
+static void traps(void)
+{
+	static const BYTE old_trap[] = {0x30, 0x36, 0x02, 0x01, 0x00, 0x04, 0x06, 'p', 'u', 'b', 'l', 'i', 'c', 0xa4, 0x29, 0x06, 0x07, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82,
+		0x37, 0x40, 0x04, 0x0a, 0x01, 0x02, 0x03, 0x02, 0x01, 0x06, 0x02, 0x01, 0x05, 0x43, 0x02, 0x01, 0x2c, 0x30, 0x0e, 0x30, 0x0c, 0x06, 0x08, 0x2b, 0x06, 0x01,
+		0x02, 0x01, 0x01, 0x03, 0x00, 0x05, 0x00};
+	static const BYTE new_trap[] = {0x30, 0x3f, 0x02, 0x01, 0x01, 0x04, 0x06, 'p', 'u', 'b', 'l', 'i', 'c', 0xa7, 0x32, 0x02, 0x01, 0x09, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00,
+		0x30, 0x27, 0x30, 0x0e, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x03, 0x00, 0x43, 0x02, 0x01, 0x2c, 0x30, 0x15, 0x06, 0x0a, 0x2b, 0x06, 0x01, 0x06, 0x03,
+		0x01, 0x01, 0x04, 0x01, 0x00, 0x06, 0x07, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37};
+	/* The names an old trap becomes don't depend on the mode. */
+	SnmpSetTranslateMode(SNMPAPI_UNTRANSLATED_V1);
+	SOCKET sender = socket(AF_INET, SOCK_DGRAM, 0), probe = socket(AF_INET, SOCK_DGRAM, 0);
+	SOCKADDR_IN to = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	int size = sizeof to;
+	bind(probe, (SOCKADDR *)&to, sizeof to);
+	getsockname(probe, (SOCKADDR *)&to, &size);
+	closesocket(probe);
+	const HSNMP_ENTITY here = SnmpStrToEntity(session, "127.0.0.1");
+	SnmpSetPort(here, ntohs(to.sin_port));
+	UINT answer = SnmpListen(here, SNMPAPI_ON), error = last();
+	note("listen: %u error %u\n", answer, answer ? 0 : error);
+	answer = SnmpRegister(session, NULL, NULL, NULL, NULL, SNMPAPI_ON);
+	error = last();
+	note("register: %u error %u\n", answer, answer ? 0 : error);
+	ZeroMemory(&news, sizeof news);
+	sendto(sender, (const char *)new_trap, sizeof new_trap, 0, (const SOCKADDR *)&to, sizeof to);
+	receive("new trap");
+	ZeroMemory(&news, sizeof news);
+	sendto(sender, (const char *)old_trap, sizeof old_trap, 0, (const SOCKADDR *)&to, sizeof to);
+	receive("old trap");
+	answer = SnmpRegister(session, NULL, NULL, NULL, NULL, SNMPAPI_OFF);
+	error = last();
+	note("unregister: %u error %u\n", answer, answer ? 0 : error);
+	ZeroMemory(&news, sizeof news);
+	sendto(sender, (const char *)new_trap, sizeof new_trap, 0, (const SOCKADDR *)&to, sizeof to);
+	note("told after: %d\n", WaitForSingleObject(arrived, 500) == WAIT_OBJECT_0);
+	receive("trap after");
+	static smiUINT32 ids[] = {1, 3, 6, 1, 4, 1, 311}, others[] = {1, 3, 6, 1, 4, 1, 312};
+	const smiOID wanted = {ARRAYSIZE(ids), ids}, other = {ARRAYSIZE(others), others};
+	answer = SnmpRegister(session, NULL, here, NULL, &other, SNMPAPI_ON);
+	error = last();
+	note("register for another: %u error %u\n", answer, answer ? 0 : error);
+	ZeroMemory(&news, sizeof news);
+	sendto(sender, (const char *)new_trap, sizeof new_trap, 0, (const SOCKADDR *)&to, sizeof to);
+	note("told: %d\n", WaitForSingleObject(arrived, 500) == WAIT_OBJECT_0);
+	answer = SnmpRegister(session, NULL, NULL, NULL, &wanted, SNMPAPI_ON);
+	error = last();
+	note("register for this: %u error %u\n", answer, answer ? 0 : error);
+	ZeroMemory(&news, sizeof news);
+	sendto(sender, (const char *)new_trap, sizeof new_trap, 0, (const SOCKADDR *)&to, sizeof to);
+	receive("trap wanted");
+	answer = SnmpRegister(session, NULL, NULL, NULL, &wanted, 9);
+	error = last();
+	note("register badly: %u error %u\n", answer, answer ? 0 : error);
+	answer = SnmpListen(here, SNMPAPI_OFF);
+	error = last();
+	note("listen no more: %u error %u\n", answer, answer ? 0 : error);
+	answer = SnmpListen(here, 7);
+	error = last();
+	note("listen badly: %u error %u\n", answer, answer ? 0 : error);
+	answer = SnmpListen(NULL, SNMPAPI_ON);
+	note("listen for nobody: %u error %u\n", answer, last());
+	SnmpFreeEntity(here);
+	closesocket(sender);
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	WSADATA data;
+	WSAStartup(MAKEWORD(2, 2), &data);
+	const HMODULE library = LoadLibraryA("wsnmp32.dll");
+#define LOOK_UP(name) call_##name = (void *)GetProcAddress(library, #name);
+	FUNCTIONS(LOOK_UP)
+	before();
+	sessions();
+	names();
+	lists();
+	pdus();
+	entities();
+	bytes();
+	questions();
+	traps();
+	const UINT closed = SnmpClose(session), error = SnmpGetLastError(NULL);
+	note("closed: %u error %u\n", closed, closed ? 0 : error);
+	const UINT ended = SnmpCleanup();
+	note("ended: %u\n", ended);
+	measured_end();
+}
