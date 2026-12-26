@@ -28,10 +28,12 @@
 #include <ctime>
 #include <map>
 #include <poll.h>
+#include <signal.h>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -202,7 +204,7 @@ struct WaylandPresentation::State {
 	wl_data_device_manager *data_manager=nullptr;
 	wl_data_device *data_device=nullptr;
 	wl_data_source *data_source=nullptr;
-	std::string source_text;
+	std::set<int> selection_requests;
 	std::map<wl_data_offer *,std::set<std::string>> offer_mimes;
 	wl_data_offer *selection_offer=nullptr;
 	wl_data_offer *drag_offer=nullptr;
@@ -602,8 +604,6 @@ struct WaylandPresentation::State {
 		}
 	}
 
-	static constexpr const char *text_mimes[]={"text/plain;charset=utf-8","text/plain;charset=UTF-8","UTF8_STRING","text/plain"};
-
 	void release_drag_offer() {
 		if (!drag_offer) return;
 		offer_mimes.erase(drag_offer);
@@ -636,26 +636,25 @@ struct WaylandPresentation::State {
 				auto &state=*static_cast<State *>(data);
 				if (state.selection_offer && state.selection_offer!=offer) { state.offer_mimes.erase(state.selection_offer); wl_data_offer_destroy(state.selection_offer); }
 				state.selection_offer=offer; ++state.selection_counter;
+				state.keyboard_event({0,0,0,0,DesktopEventKind::selection_changed});
 			}};
 		wl_data_device_add_listener(data_device,&listener,this);
 	}
 
-	void publish_text(std::string_view text) {
+	void publish_selection(const std::vector<std::string> &forms) {
 		if (!data_device || !data_manager) return;
 		if (data_source) { wl_data_source_destroy(data_source); data_source=nullptr; }
-		source_text.assign(text);
 		data_source=wl_data_device_manager_create_data_source(data_manager);
 		static const wl_data_source_listener listener{
 			[](void *,wl_data_source *,const char *) {},
-			[](void *data,wl_data_source *,const char *,int32_t descriptor) {
+			// The program that owns what is asked for may still have to render it, which it does when it next looks at its messages.
+			[](void *data,wl_data_source *,const char *form,int32_t descriptor) {
 				auto &state=*static_cast<State *>(data);
-				size_t done=0;
-				while (done<state.source_text.size()) {
-					const auto wrote=write(descriptor,state.source_text.data()+done,state.source_text.size()-done);
-					if (wrote<=0) break;
-					done+=size_t(wrote);
-				}
-				close(descriptor);
+				fcntl(descriptor,F_SETFD,FD_CLOEXEC);
+				DesktopEvent event{0,0,uint64_t(descriptor),0,DesktopEventKind::selection_request};
+				event.keymap=form;
+				state.selection_requests.insert(descriptor);
+				state.keyboard_event(std::move(event));
 			},
 			[](void *data,wl_data_source *source) {
 				auto &state=*static_cast<State *>(data);
@@ -663,27 +662,57 @@ struct WaylandPresentation::State {
 				wl_data_source_destroy(source);
 			},[](void *,wl_data_source *) {},[](void *,wl_data_source *) {},[](void *,wl_data_source *,uint32_t) {}};
 		wl_data_source_add_listener(data_source,&listener,this);
-		for (const auto *mime : text_mimes) wl_data_source_offer(data_source,mime);
+		for (const auto &form : forms) wl_data_source_offer(data_source,form.c_str());
 		wl_data_device_set_selection(data_device,data_source,last_serial);
 		wl_display_flush(display);
 	}
 
-	std::optional<std::pair<uint64_t,std::string>> fetch_text() {
+	// The client reads from a pipe, which holds less than a picture: a thread of its own writes what it takes, at its pace.
+	void answer_selection(uint64_t request,std::string_view text) {
+		const int descriptor=int(request);
+		if (!selection_requests.erase(descriptor)) return;
+		std::thread([descriptor,data=std::string(text)] {
+			sigset_t broken;
+			sigemptyset(&broken);
+			sigaddset(&broken,SIGPIPE);
+			pthread_sigmask(SIG_BLOCK,&broken,nullptr);
+			for (size_t done=0;done<data.size();) {
+				pollfd entry{descriptor,POLLOUT,0};
+				if (::poll(&entry,1,10000)<=0) break;
+				const auto wrote=write(descriptor,data.data()+done,data.size()-done);
+				if (wrote<0 && errno==EINTR) continue;
+				if (wrote<=0) break;
+				done+=size_t(wrote);
+			}
+			close(descriptor);
+		}).detach();
+	}
+
+	std::optional<SelectionOffer> offered_selection() const {
 		if (!data_device || !selection_offer || data_source) return std::nullopt;
 		const auto known=offer_mimes.find(selection_offer);
 		if (known==offer_mimes.end()) return std::nullopt;
-		const char *mime=nullptr;
-		for (const auto *wanted : text_mimes) if (known->second.contains(wanted)) { mime=wanted; break; }
-		if (!mime) return std::nullopt;
-		int pipes[2];
-		if (pipe2(pipes,O_CLOEXEC)<0) return std::nullopt;
-		wl_data_offer_receive(selection_offer,mime,pipes[1]);
-		close(pipes[1]);
+		return SelectionOffer{selection_counter,{known->second.begin(),known->second.end()}};
+	}
+
+	// Every form is asked for at once and read as it comes, so the slowest one, not their sum, is what the program waits for.
+	std::map<std::string,std::string> fetch_selection(const std::vector<std::string> &forms) {
+		std::map<std::string,std::string> taken;
+		if (!data_device || !selection_offer) return taken;
+		std::vector<pollfd> pipes;
+		std::vector<std::string> names;
+		for (const auto &form : forms) {
+			int ends[2];
+			if (pipe2(ends,O_CLOEXEC)<0) break;
+			wl_data_offer_receive(selection_offer,form.c_str(),ends[1]);
+			close(ends[1]);
+			pipes.push_back({ends[0],POLLIN,0});
+			names.push_back(form);
+		}
 		wl_display_flush(display);
-		std::string text;
 		const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-		for (;;) {
-			pollfd entry{pipes[0],POLLIN,0};
+		std::vector<char> buffer(65536);
+		for (size_t open=pipes.size();open;) {
 			const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(limit-std::chrono::steady_clock::now()).count();
 			if (left<=0 || ::poll(&entry,1,int(left))<=0) break;
 			char buffer[4096];
