@@ -184,3 +184,81 @@ static int doubled_variable(void **value, size_t *length, const void *name, size
 
 CRT int _dupenv_s(char **value, size_t *length, const char *name) { return doubled_variable((void **)value, length, name, 1); }
 CRT int _wdupenv_s(wchar_t **value, size_t *length, const wchar_t *name) { return doubled_variable((void **)value, length, name, sizeof(wchar_t)); }
+
+/* Sets a variable from NAME=value; an empty value removes it. */
+static int set_variable(const wchar_t *assignment)
+{
+	const wchar_t *const equals = wcschr(assignment, '=');
+	if (!equals || equals == assignment) {
+		*_errno() = 22;
+		return -1;
+	}
+	const size_t length = (size_t)(equals - assignment);
+	const wchar_t *const value = equals[1] ? equals + 1 : NULL;
+	wchar_t *const name = _wcsdup(assignment);
+	int done = 0;
+	if (!name)
+		return -1;
+	name[length] = 0;
+	AcquireSRWLockExclusive(&variables_lock);
+	/* The list of the other width is made only by a program that asks for it. */
+	void ***const narrow = variables_of(1);
+	for (size_t unit = 1; unit <= sizeof(wchar_t); unit += sizeof(wchar_t) - 1) {
+		void ***const list = unit == 1 ? narrow : (void ***)&wide_environment;
+		if (!*list)
+			continue;
+		void *const names = variables_text(name, unit), *const entry = value ? variables_text(assignment, unit) : NULL;
+		done = names && (entry || !value) && change_variables(list, names, variable_length(names, unit), entry, unit);
+		free(names);
+	}
+	if (done && !SetEnvironmentVariableW(name, value) && value)
+		done = 0;
+	ReleaseSRWLockExclusive(&variables_lock);
+	free(name);
+	return done ? 0 : -1;
+}
+
+CRT int _wputenv(const wchar_t *assignment)
+{
+	EXPECT(assignment, -1);
+	return set_variable(assignment);
+}
+
+CRT int _putenv(const char *assignment)
+{
+	EXPECT(assignment, -1);
+	wchar_t *const wide = widen_path(assignment);
+	const int result = wide ? set_variable(wide) : -1;
+	if (wide)
+		HeapFree(GetProcessHeap(), 0, wide);
+	return result;
+}
+
+CRT int _wputenv_s(const wchar_t *name, const wchar_t *value)
+{
+	if (!name || !value)
+		return refuse(22);
+	const size_t length = wcslen(name), size = wcslen(value) + 1;
+	wchar_t *const assignment = malloc((length + 1 + size) * sizeof *assignment);
+	if (!assignment)
+		return 12;
+	memcpy(assignment, name, length * sizeof *assignment);
+	assignment[length] = '=';
+	memcpy(assignment + length + 1, value, size * sizeof *assignment);
+	const int result = set_variable(assignment);
+	free(assignment);
+	return result ? *_errno() : 0;
+}
+
+CRT int _putenv_s(const char *name, const char *value)
+{
+	if (!name || !value)
+		return refuse(22);
+	wchar_t *const wide_name = widen_path(name), *const wide_value = widen_path(value);
+	const int result = wide_name && wide_value ? _wputenv_s(wide_name, wide_value) : 12;
+	if (wide_name)
+		HeapFree(GetProcessHeap(), 0, wide_name);
+	if (wide_value)
+		HeapFree(GetProcessHeap(), 0, wide_value);
+	return result;
+}
