@@ -444,3 +444,35 @@ constexpr struct {
 		"Etc/GMT+9 Pacific/Gambier"},
 	{u"UTC-11",
 		"Etc/GMT+11 Pacific/Midway Pacific/Niue Pacific/Pago_Pago Pacific/Samoa US/Samoa"},
+	{u"Ulaanbaatar Standard Time",
+		"Asia/Choibalsan Asia/Ulaanbaatar Asia/Ulan_Bator"},
+	{u"Venezuela Standard Time",
+		"America/Caracas"},
+	{u"Vladivostok Standard Time",
+		"Asia/Ust-Nera Asia/Vladivostok"},
+	{u"Volgograd Standard Time",
+		"Europe/Volgograd"},
+	{u"W. Australia Standard Time",
+		"Australia/Perth Australia/West"},
+	{u"W. Central Africa Standard Time",
+		"Africa/Algiers Africa/Bangui Africa/Brazzaville Africa/Douala Africa/Kinshasa Africa/Lagos Africa/Libreville "
+		"Africa/Luanda Africa/Malabo Africa/Ndjamena Africa/Niamey Africa/Porto-Novo Africa/Tunis Etc/GMT-1"},
+	{u"W. Europe Standard Time",
+		"Arctic/Longyearbyen Atlantic/Jan_Mayen Europe/Amsterdam Europe/Andorra Europe/Berlin Europe/Busingen Europe/Gibraltar "
+		"Europe/Luxembourg Europe/Malta Europe/Monaco Europe/Oslo Europe/Rome Europe/San_Marino Europe/Stockholm Europe/Vaduz "
+		"Europe/Vatican Europe/Vienna Europe/Zurich"},
+	{u"W. Mongolia Standard Time",
+		"Asia/Hovd"},
+	{u"West Asia Standard Time",
+		"Antarctica/Mawson Asia/Aqtau Asia/Aqtobe Asia/Ashgabat Asia/Ashkhabad Asia/Atyrau Asia/Dushanbe Asia/Oral "
+		"Asia/Samarkand Asia/Tashkent Etc/GMT-5 Indian/Kerguelen Indian/Maldives"},
+	{u"West Bank Standard Time",
+		"Asia/Gaza Asia/Hebron"},
+	{u"West Pacific Standard Time",
+		"Antarctica/DumontDUrville Etc/GMT-10 Pacific/Chuuk Pacific/Guam Pacific/Port_Moresby Pacific/Saipan Pacific/Truk "
+		"Pacific/Yap"},
+	{u"Yakutsk Standard Time",
+		"Asia/Khandyga Asia/Yakutsk"},
+	{u"Yukon Standard Time",
+		"America/Dawson America/Whitehorse Canada/Yukon"},
+};
