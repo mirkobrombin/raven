@@ -166,3 +166,89 @@ static void names(void)
 	crt_setlocale(LC_ALL, "C");
 	note("\n");
 }
+
+static void classes(void)
+{
+	const unsigned short *const table = crt___pctype_func();
+	for (int row = 0; row < 256; row += 32) {
+		note("  %02x:", row);
+		for (int at = row; at < row + 32; ++at)
+			note(" %x", table[at]);
+		note("\n");
+	}
+	note(" upper");
+	for (int at = 128; at < 256; ++at)
+		if (crt_toupper(at) != at)
+			note(" %x", at << 8 | crt_toupper(at));
+	note("\n lower");
+	for (int at = 128; at < 256; ++at)
+		if (crt_tolower(at) != at)
+			note(" %x", at << 8 | crt_tolower(at));
+	note("\n of 0xe4:");
+	note(" %d", crt_isalpha(0xe4));
+	note(" %d", crt_isupper(0xe4));
+	note(" %d", crt_isleadbyte(0xe4));
+	note(" %d", crt_isprint(0xe4));
+	note(" %d", crt_ispunct(0xa7));
+	note(" %d", crt_isspace(0xa0));
+	note(" %d", crt_isalnum(0xb2));
+	note(" %d", crt_iscntrl(0x81));
+	note(" %d", crt_isgraph(0xe4));
+	static const unsigned short wide[] = {'a', 'I', 'i', 0xb5, 0xdf, 0xe4, 0xff, 0x101, 0x130, 0x131, 0x3b1, 0x3c2, 0x44f, 0x5d0, 0x661, 0x1c5, 0x1e9e, 0x2170, 0x24d0, 0x3042, 0x4e00, 0xac00, 0xff41, 0xffff};
+	note("\n wide");
+	for (int at = 0; at < ARRAYSIZE(wide); ++at) {
+		note(" %x", crt_towupper(wide[at]));
+		note("/%x", crt_towlower(wide[at]));
+		note("/%d", crt_iswalpha(wide[at]) != 0);
+		note("%d", crt_iswupper(wide[at]) != 0);
+		note("/%x", crt_iswctype(wide[at], 0x1ff));
+	}
+	note("\n");
+}
+
+static void money(void)
+{
+	const conventions *const told = crt_localeconv();
+	char *const *const texts = &told->decimal_point;
+	note(" texts");
+	for (int at = 0; at < 10; ++at) {
+		note(" |");
+		show(texts[at]);
+	}
+	note("\n numbers");
+	for (int at = 0; at < 8; ++at)
+		note(" %d", told->numbers[at]);
+	note("\n wide");
+	for (int at = 0; at < 8; ++at) {
+		note(" |");
+		show_wide(told->wide[at]);
+	}
+	note("\n");
+}
+
+static int print(char *out, const char *format, ...)
+{
+	va_list list;
+	va_start(list, format);
+	const int size = crt___stdio_common_vsprintf(1, out, 200, format, NULL, list);
+	va_end(list);
+	return size;
+}
+
+static int print_wide(WCHAR *out, const WCHAR *format, ...)
+{
+	va_list list;
+	va_start(list, format);
+	const int size = crt___stdio_common_vswprintf(1, out, 200, format, NULL, list);
+	va_end(list);
+	return size;
+}
+
+static int scan(const char *text, const char *format, ...)
+{
+	va_list list;
+	va_start(list, format);
+	const int count = crt___stdio_common_vsscanf(0, text, (size_t)-1, format, NULL, list);
+	va_end(list);
+	return count;
+}
