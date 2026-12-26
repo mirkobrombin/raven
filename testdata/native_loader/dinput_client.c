@@ -72,7 +72,7 @@ int raven_entry(void)
 {
 	HINSTANCE self = GetModuleHandleW(NULL);
 	IDirectInput8W *input;
-	if (DirectInput8Create(self, 0x0700, &IID_IDirectInput8W, (void **)&input, NULL) != DIERR_OLDDIRECTINPUTVERSION ||
+	if (DirectInput8Create(self, 0x0700, &IID_IDirectInput8W, (void **)&input, NULL) != DIERR_BETADIRECTINPUTVERSION ||
 		DirectInput8Create(NULL, DIRECTINPUT_VERSION, &IID_IDirectInput8W, (void **)&input, NULL) != DIERR_INVALIDPARAM)
 		return 2;
 	if (FAILED(DirectInput8Create(self, DIRECTINPUT_VERSION, &IID_IDirectInput8W, (void **)&input, NULL)))

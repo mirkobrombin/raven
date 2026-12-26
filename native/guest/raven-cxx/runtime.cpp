@@ -36,15 +36,8 @@ __declspec(dllimport) bool __cdecl __uncaught_exception(void);
 #pragma comment(linker, "/alternatename:_terminate=?terminate@@YAXXZ")
 #pragma comment(linker, "/alternatename:___std_terminate=?terminate@@YAXXZ")
 #pragma comment(linker, "/alternatename:__set_new_handler=?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z")
-#pragma comment(linker, "/alternatename:__CxxThrowException@8=_raven_throw@8")
-
 // The runtime exports it without the size of its arguments, which an import library cannot say.
-__declspec(noreturn) void __stdcall raven_throw(void *object, const void *type)
-{
-	const ULONG_PTR arguments[] = {0x19930520, reinterpret_cast<ULONG_PTR>(object), reinterpret_cast<ULONG_PTR>(type)};
-	RaiseException(0xe06d7363, EXCEPTION_NONCONTINUABLE, 3, arguments);
-	__assume(0);
-}
+#pragma comment(linker, "/alternatename:__CxxThrowException@8=__CxxThrowException")
 #endif
 
 // Only the code that ends the program over an exception in the destructor of an array's element writes here.

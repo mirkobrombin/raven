@@ -50,8 +50,6 @@ CRT int __getmainargs(int *count, char ***vector, char ***environment_out, int w
 	return 0;
 }
 
-wchar_t **wide_environment;
-CRT int _initialize_wide_environment(void);
 extern wchar_t **raven_crt___wargv;
 
 CRT int __wgetmainargs(int *count, wchar_t ***vector, wchar_t ***environment_out, int wildcard, void *startup)
@@ -142,10 +140,13 @@ CRT int printf(const char *text, ...)
 typedef void (__cdecl *signal_handler)(int);
 static signal_handler signal_handlers[23];
 
+/* Interrupts, illegal instructions, bad arithmetic and memory, the ends asked for, breaks and aborts. */
+static int signal_known(int number) { return number == 2 || number == 4 || number == 8 || number == 11 || number == 15 || number == 21 || number == 22 || number == 6; }
+
 CRT signal_handler signal(int number, signal_handler handler)
 {
 	signal_handler previous;
-	if (number < 0 || number >= 23) {
+	if (number < 0 || number >= 23 || !signal_known(number)) {
 		*_errno() = 22;
 		return (signal_handler)(ULONG_PTR)-1;
 	}
@@ -157,8 +158,7 @@ CRT signal_handler signal(int number, signal_handler handler)
 CRT int raise(int number)
 {
 	signal_handler handler;
-	if (number < 0 || number >= 23)
-		return -1;
+	EXPECT(number >= 0 && number < 23 && signal_known(number), -1);
 	handler = signal_handlers[number];
 	if (handler == (signal_handler)(ULONG_PTR)1)
 		return 0;
@@ -232,7 +232,6 @@ CRT EXCEPTION_DISPOSITION __C_specific_handler(EXCEPTION_RECORD *record, void *f
 CRT unsigned long _getdrives(void) { return GetLogicalDrives(); }
 
 /* Whether a byte begins a double-byte character in the program's code page. */
-CRT int _ismbblead(unsigned int character) { return IsDBCSLeadByte((BYTE)character); }
 
 /* ---- what msvcrt.dll answers unlike the Universal CRT ---- */
 /* The loader gives a program that asks msvcrt.dll for `name` the function raven_msvcrt_name. */
@@ -288,30 +287,34 @@ CRT double raven_msvcrt__strtod_l(const char *text, char **end, _locale_t locale
 CRT double raven_msvcrt__wcstod_l(const wchar_t *text, wchar_t **end, _locale_t locale) { return UNDER(locale, raven_msvcrt_wcstod(text, end)); }
 CRT double raven_msvcrt__atof_l(const char *text, _locale_t locale) { return UNDER(locale, raven_msvcrt_strtod(text, NULL)); }
 
-/* Whole numbers without a sign: a negative one that is too large is the largest one negated. Those that answer no error keep the low bits. */
-#define OLDER_WHOLE(name, character, type, reader, most) \
+/* Whole numbers leave no error of before. A negative one without a sign that is too large is the largest one negated. Those that answer no
+ * error keep the low bits. */
+#define OLDER_WHOLE(name, character, type, reader, most, whole_sign) \
 	CRT type raven_msvcrt_##name(const character *text, character **end, int base) \
 	{ \
-		int *const error = _errno(); \
-		const int before = *error; \
-		*error = 0; \
-		const type value = (type)reader(text, end, base, most, 0); \
-		const BOOL over = *error == 34; \
-		if (!*error) \
-			*error = before; \
-		while (*text == ' ' || (*text >= 9 && *text <= 13)) \
+		*_errno() = 0; \
+		const type value = (type)reader(text, end, base, most, whole_sign); \
+		const BOOL over = !whole_sign && *_errno() == 34; \
+		while (over && (*text == ' ' || (*text >= 9 && *text <= 13))) \
 			++text; \
 		return over && *text == '-' ? 0 - value : value; \
 	}
-OLDER_WHOLE(strtoul, char, unsigned long, whole_number, 0xffffffff)
-OLDER_WHOLE(wcstoul, wchar_t, unsigned long, whole_wide_number, 0xffffffff)
-OLDER_WHOLE(_strtoui64, char, unsigned long long, whole_number, ~0ULL)
-OLDER_WHOLE(_wcstoui64, wchar_t, unsigned long long, whole_wide_number, ~0ULL)
+OLDER_WHOLE(strtol, char, long, whole_number, MOST_LONG, 1)
+OLDER_WHOLE(wcstol, wchar_t, long, whole_wide_number, MOST_LONG, 1)
+OLDER_WHOLE(_strtoi64, char, long long, whole_number, MOST_LONG_LONG, 1)
+OLDER_WHOLE(_wcstoi64, wchar_t, long long, whole_wide_number, MOST_LONG_LONG, 1)
+OLDER_WHOLE(strtoul, char, unsigned long, whole_number, 0xffffffff, 0)
+OLDER_WHOLE(wcstoul, wchar_t, unsigned long, whole_wide_number, 0xffffffff, 0)
+OLDER_WHOLE(_strtoui64, char, unsigned long long, whole_number, ~0ULL, 0)
+OLDER_WHOLE(_wcstoui64, wchar_t, unsigned long long, whole_wide_number, ~0ULL, 0)
 
 #define OLDER_DIGITS(name, character, type) \
 	CRT type raven_msvcrt_##name(const character *text) \
 	{ \
 		unsigned long value = 0; \
+		if (!text) \
+			return 0; \
+		*_errno() = 0; \
 		while (*text == ' ' || (*text >= 9 && *text <= 13)) \
 			++text; \
 		const BOOL negative = *text == '-'; \

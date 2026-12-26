@@ -287,7 +287,7 @@ def main():
                     "OpenAs_RunDLLA", "OpenAs_RunDLL", "RestartDialogEx", "RestartDialog", "GetFileNameFromBrowse",
                     "SHSetUnreadMailCountW", "SHGetUnreadMailCountW", "SHEnumerateUnreadMailAccountsW", "SHBindToFolderIDListParentEx",
                     "SHBindToFolderIDListParent", "SHGetRealIDL", "CIDLData_CreateFromIDArray", "SHGetAttributesFromDataObject",
-                    "SHDoDragDrop", "SHTestTokenMembership", "SHIsFileAvailableOffline", "SHLoadInProc", "SHStartNetConnectionDialogW",
+                    "DllGetVersion", "ShlwapiDllGetVersion", "SHDoDragDrop", "SHTestTokenMembership", "SHIsFileAvailableOffline", "SHLoadInProc", "SHStartNetConnectionDialogW",
                     "SHUpdateImageW", "SHUpdateImageA", "SHUpdateRecycleBinIcon")
     shell_names += tuple(kind + call for kind in (
                     "CLIPFORMAT", "HACCEL", "HBITMAP", "HBRUSH", "HDC", "HENHMETAFILE", "HGLOBAL", "HICON", "HMENU", "HMETAFILE", "HMETAFILEPICT", "HPALETTE",

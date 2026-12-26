@@ -162,7 +162,9 @@ OLDER_EXPORT const char *__cdecl _Winerror_map(int error)
 OLDER_EXPORT const char *__cdecl _Future_error_map(int error)
 {
 	static const char *const texts[] = {"broken promise", "future already retrieved", "promise already satisfied", "no state"};
-	return error >= 1 && error <= 4 ? texts[error - 1] : nullptr;
+	// The numbers began at 0 before 2013.
+	constexpr int first = RAVEN_CXX_VERSION <= 110 ? 0 : 1;
+	return error >= first && error < first + 4 ? texts[error - first] : nullptr;
 }
 
 }

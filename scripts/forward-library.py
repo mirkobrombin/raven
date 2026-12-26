@@ -5,7 +5,10 @@ The runtime libraries of Visual C++ .NET to 2013 and the support library of the 
 runtime's own component has them all of. A program that brings none of them gets one of these: a library of its name with an export
 directory and nothing else, whose exports are forwarders.
 
-usage: forward-library.py [--also NAME=LIBRARY.NAME]... COMPONENT.DLL TARGET OUTPUT_DIR NAME...
+The runtimes of 2010 to 2013 also held the Concurrency Runtime, which is a library of its own since: --part adds the names of a component
+that have a word in them.
+
+usage: forward-library.py [--also NAME=LIBRARY.NAME]... [--part COMPONENT.DLL TARGET WORD]... COMPONENT.DLL TARGET OUTPUT_DIR NAME...
 """
 
 from pathlib import Path
@@ -80,17 +83,25 @@ def library(name, wide, forwards):
 
 def main():
     arguments, also = sys.argv[1:], {}
-    while arguments and arguments[0] == "--also":
-        name, _, target = arguments[1].partition("=")
-        also[name], arguments = target, arguments[2:]
+    while arguments and arguments[0] in ("--also", "--part"):
+        if arguments[0] == "--also":
+            name, _, target = arguments[1].partition("=")
+            also[name], arguments = target, arguments[2:]
+        else:
+            component, target, word = arguments[1:4]
+            also |= {name: f"{target}.{name}" for name in exports(Path(component))[1] if word in name}
+            arguments = arguments[4:]
     if len(arguments) < 4:
         raise SystemExit(__doc__)
     component, target, output, names = Path(arguments[0]), arguments[1], Path(arguments[2]), arguments[3:]
     wide, known = exports(component)
     forwards = also | {name: f"{target}.{name}" for name in known if not name.startswith("raven_")}
+    # What the runtimes of 2012 and 2013 answer in their own way, the older ones as msvcrt.dll does.
+    own = "raven_msvcr110_"
+    later = {name[len(own):]: f"ucrtbase.{name}" for name in known if name.startswith(own)}
     output.mkdir(parents=True, exist_ok=True)
     for name in names:
-        (output / name).write_bytes(library(name, wide, forwards))
+        (output / name).write_bytes(library(name, wide, forwards | later if name.startswith(("msvcr110", "msvcr120")) else forwards))
 
 
 if __name__ == "__main__":
