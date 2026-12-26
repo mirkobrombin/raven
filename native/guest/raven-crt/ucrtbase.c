@@ -38,6 +38,28 @@
 #undef towupper
 
 #include "ucrtbase_locale.h"
+CRT int *_errno(void);
+CRT void _invalid_parameter_noinfo(void);
+
+/* A function called with what it cannot take: errno says so, and the program's handler of invalid parameters hears of it. */
+static int refuse(int error)
+{
+	*_errno() = error;
+	_invalid_parameter_noinfo();
+	return error;
+}
+
+/* Leaves the function with an answer unless a condition holds that its caller answers for. */
+#define EXPECT(condition, answer) \
+	do { \
+		if (!(condition)) { \
+			refuse(22); \
+			return answer; \
+		} \
+	} while (0)
+/* What a comparison answers when it is not made. */
+#define NOT_COMPARED 0x7fffffff
+
 #define FLOAT_POINT decimal_point()
 #include "ucrtbase_float.c"
 
@@ -247,6 +269,7 @@ CRT wchar_t *wcsstr(const wchar_t *text, const wchar_t *pattern)
 
 CRT int _stricmp(const char *a, const char *b)
 {
+	EXPECT(a && b, NOT_COMPARED);
 	while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b))
 		++a, ++b;
 	return tolower((unsigned char)*a) - tolower((unsigned char)*b);
@@ -254,6 +277,9 @@ CRT int _stricmp(const char *a, const char *b)
 
 CRT int _strnicmp(const char *a, const char *b, size_t count)
 {
+	if (!count)
+		return 0;
+	EXPECT(a && b && count <= 0x7fffffff, NOT_COMPARED);
 	while (count && *a && tolower((unsigned char)*a) == tolower((unsigned char)*b))
 		++a, ++b, --count;
 	return count ? tolower((unsigned char)*a) - tolower((unsigned char)*b) : 0;
@@ -270,10 +296,7 @@ CRT int _strnicmp(const char *a, const char *b, size_t count)
 		int over = 0; \
 		if (end) \
 			*end = (character *)text; \
-		if (base < 0 || base == 1 || base > 36) { \
-			*_errno() = 22; \
-			return 0; \
-		} \
+		EXPECT(text && base >= 0 && base != 1 && base <= 36, 0); \
 		while (*at == ' ' || (*at >= 9 && *at <= 13)) \
 			++at; \
 		const int negative = *at == '-'; \
@@ -308,7 +331,6 @@ static int whole_digit(wchar_t letter)
 	return letter >= 'a' && letter <= 'z' ? letter - 'a' + 10 : 99;
 }
 
-CRT int *_errno(void);
 WHOLE_READER(whole_number, char)
 WHOLE_READER(whole_wide_number, wchar_t)
 #define MOST_LONG 0x7fffffffULL
@@ -373,10 +395,28 @@ CRT int _wtoi(const wchar_t *text) { return (int)wcstol(text, NULL, 10); }
 CRT long long _wtoi64(const wchar_t *text) { return _wcstoi64(text, NULL, 10); }
 
 /* ---- heap ---- */
-CRT void *malloc(size_t size) { return HeapAlloc(GetProcessHeap(), 0, size ? size : 1); }
-CRT void *calloc(size_t count, size_t size) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * size ? count * size : 1); }
+CRT void *malloc(size_t size)
+{
+	void *const block = HeapAlloc(GetProcessHeap(), 0, size ? size : 1);
+	if (!block)
+		*_errno() = 12;
+	return block;
+}
+CRT void *calloc(size_t count, size_t size)
+{
+	void *const block = size && count > (size_t)-1 / size ? NULL : HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, count * size ? count * size : 1);
+	if (!block)
+		*_errno() = 12;
+	return block;
+}
 CRT void free(void *block) { if (block) HeapFree(GetProcessHeap(), 0, block); }
-CRT size_t _msize(void *block) { return HeapSize(GetProcessHeap(), 0, block); }
+
+CRT size_t _msize(void *block)
+{
+	EXPECT(block, (size_t)-1);
+	return HeapSize(GetProcessHeap(), 0, block);
+}
+
 /* The CRT allocates from the process heap, so that is the heap it hands out. */
 CRT intptr_t _get_heap_handle(void) { return (intptr_t)GetProcessHeap(); }
 
@@ -388,7 +428,10 @@ CRT void *realloc(void *block, size_t size)
 		free(block);
 		return NULL;
 	}
-	return HeapReAlloc(GetProcessHeap(), 0, block, size);
+	void *const moved = HeapReAlloc(GetProcessHeap(), 0, block, size);
+	if (!moved)
+		*_errno() = 12;
+	return moved;
 }
 
 /* ---- program startup and termination ---- */
@@ -407,7 +450,13 @@ CRT wchar_t ***__p___wargv(void) { return &wide_argument_vector; }
 CRT char ***__p__environ(void) { return &environment; }
 CRT int *__p__commode(void) { return &commode; }
 CRT int *__p__fmode(void) { return &fmode; }
-CRT int _set_fmode(int mode) { fmode = mode; return 0; }
+CRT int _set_fmode(int mode)
+{
+	if (mode != 0x4000 && mode != 0x8000 && mode != 0x10000)
+		return refuse(22);
+	fmode = mode;
+	return 0;
+}
 CRT void _set_app_type(int type) {}
 /* Whether malloc calls the new handler when it fails, as operator new does; each call answers the setting it replaces. */
 static int new_mode;
@@ -515,30 +564,6 @@ CRT int _configure_wide_argv(int mode)
 	return 0;
 }
 
-CRT int _initialize_narrow_environment(void)
-{
-	LPWCH block = GetEnvironmentStringsW(), at;
-	size_t count = 0, index = 0;
-	if (!block)
-		return 0;
-	for (at = block; *at; at += wcslen(at) + 1)
-		++count;
-	environment = malloc((count + 1) * sizeof(char *));
-	for (at = block; *at && environment; at += wcslen(at) + 1) {
-		int size = WideCharToMultiByte(CP_ACP, 0, at, -1, NULL, 0, NULL, NULL);
-		environment[index] = malloc((size_t)size);
-		if (environment[index])
-			WideCharToMultiByte(CP_ACP, 0, at, -1, environment[index], size, NULL, NULL);
-		++index;
-	}
-	if (environment)
-		environment[index] = NULL;
-	FreeEnvironmentStringsW(block);
-	return 0;
-}
-
-CRT char **_get_initial_narrow_environment(void) { return environment; }
-
 #define MAX_EXIT_FUNCTIONS 64
 static void (__cdecl *exit_functions[MAX_EXIT_FUNCTIONS])(void);
 static int exit_function_count;
@@ -596,7 +621,8 @@ CRT int _execute_onexit_table(struct onexit_table *table)
 	/* Last registered, first run; a function may register more, which run before those registered earlier. */
 	while (table->first && table->last != table->first) {
 		void (__cdecl *function)(void) = *--table->last;
-		function();
+		if (function)
+			function();
 	}
 	free(table->first);
 	table->first = table->last = table->end = NULL;
@@ -736,18 +762,35 @@ static int write_stream(Stream *stream, const char *bytes, size_t count)
 
 CRT size_t fwrite(const void *data, size_t size, size_t count, void *stream)
 {
-	int written = write_stream(stream, data, size * count);
-	return written < 0 || !size ? 0 : (size_t)written / size;
+	if (!size || !count)
+		return 0;
+	EXPECT(data && stream && count <= (size_t)-1 / size, 0);
+	const int written = write_stream(stream, data, size * count);
+	return written < 0 ? 0 : (size_t)written / size;
 }
 
-CRT int fputs(const char *text, void *stream) { return write_stream(stream, text, strlen(text)) < 0 ? -1 : 0; }
-CRT int fputc(int c, void *stream) { char byte = (char)c; return write_stream(stream, &byte, 1) == 1 ? (unsigned char)c : -1; }
+CRT int fputs(const char *text, void *stream)
+{
+	EXPECT(text && stream, -1);
+	return write_stream(stream, text, strlen(text)) < 0 ? -1 : 0;
+}
+
+CRT int fputc(int c, void *stream)
+{
+	const char byte = (char)c;
+	EXPECT(stream, -1);
+	return write_stream(stream, &byte, 1) == 1 ? (unsigned char)c : -1;
+}
 CRT int putchar(int c) { return fputc(c, __acrt_iob_func(1)); }
 CRT int puts(const char *text) { return fputs(text, __acrt_iob_func(1)) < 0 || putchar('\n') < 0 ? -1 : 0; }
 CRT int fflush(void *stream) { return 0; }
 /* Streams write through to their descriptor, so there is never anything waiting to be flushed. */
 CRT int _flushall(void) { return 0; }
-CRT int _fileno(void *stream) { return stream ? ((Stream *)stream)->index : -1; }
+CRT int _fileno(void *stream)
+{
+	EXPECT(stream, -1);
+	return ((Stream *)stream)->index;
+}
 static intptr_t descriptor_handle(int fd);
 CRT intptr_t _get_osfhandle(int fd) { return descriptor_handle(fd); }
 
@@ -1298,6 +1341,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_letters.c"
 #include "ucrtbase_scan.c"
 #include "ucrtbase_legacy.c"
+#include "ucrtbase_environment.c"
 #include "ucrtbase_msvcrt.c"
 #include "ucrtbase_cpp.c"
 #include "ucrtbase_cxx.c"

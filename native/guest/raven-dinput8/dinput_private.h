@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
  *
- * dinput8.dll for each width: DirectInput 8 with the system keyboard and mouse and the host's game controllers, Raven code on the public
- * headers. The keyboard and the mouse read the runtime's record of them (raven_input.h): its state for GetDeviceState, and its numbered
+ * dinput8.dll and, with OLDER, dinput.dll for each width: DirectInput with the system keyboard and mouse and the host's game controllers,
+ * Raven code on the public headers. The objects of the versions up to the seventh are those of the eighth with fewer methods, other names
+ * and other numbers for the kinds of devices. The keyboard and the mouse read the runtime's record of them (raven_input.h): its state for GetDeviceState, and its numbered
  * changes for the buffers GetDeviceData empties, so no input thread or hook runs in the guest. A controller (raven_gamepad.h) makes such
  * records of its own as it is read.
  */
@@ -28,6 +29,28 @@
 
 static inline BOOL same_guid(const GUID *first, const GUID *second) { return !memcmp(first, second, sizeof(GUID)); }
 
+/* The names the objects of each library go by, and the kinds of its devices. */
+#ifdef OLDER
+#define IS_INPUT_W(id) (same_guid(id, &IID_IDirectInputW) || same_guid(id, &IID_IDirectInput2W) || same_guid(id, &IID_IDirectInput7W))
+#define IS_INPUT_A(id) (same_guid(id, &IID_IDirectInputA) || same_guid(id, &IID_IDirectInput2A) || same_guid(id, &IID_IDirectInput7A))
+#define IS_DEVICE_W(id) (same_guid(id, &IID_IDirectInputDeviceW) || same_guid(id, &IID_IDirectInputDevice2W) || same_guid(id, &IID_IDirectInputDevice7W))
+#define IS_DEVICE_A(id) (same_guid(id, &IID_IDirectInputDeviceA) || same_guid(id, &IID_IDirectInputDevice2A) || same_guid(id, &IID_IDirectInputDevice7A))
+/* DIDEVTYPE_MOUSE, _KEYBOARD and _JOYSTICK, which the headers name only for programs of those versions. */
+#define TYPE_MOUSE 0x0102u
+#define TYPE_KEYBOARD 0x0403u
+#define TYPE_GAMEPAD 0x0404u
+#define TYPE_JOYSTICK 0x0204u
+#else
+#define IS_INPUT_W(id) same_guid(id, &IID_IDirectInput8W)
+#define IS_INPUT_A(id) same_guid(id, &IID_IDirectInput8A)
+#define IS_DEVICE_W(id) same_guid(id, &IID_IDirectInputDevice8W)
+#define IS_DEVICE_A(id) same_guid(id, &IID_IDirectInputDevice8A)
+#define TYPE_MOUSE (DI8DEVTYPE_MOUSE | (DI8DEVTYPEMOUSE_UNKNOWN << 8))
+#define TYPE_KEYBOARD (DI8DEVTYPE_KEYBOARD | (DI8DEVTYPEKEYBOARD_PCENH << 8))
+#define TYPE_GAMEPAD (DI8DEVTYPE_GAMEPAD | (DI8DEVTYPEGAMEPAD_STANDARD << 8))
+#define TYPE_JOYSTICK (DI8DEVTYPE_JOYSTICK | (DI8DEVTYPEJOYSTICK_STANDARD << 8))
+#endif
+
 /* Every object of the component is guarded by this one lock. */
 extern CRITICAL_SECTION di_lock;
 
@@ -46,6 +69,8 @@ typedef struct device_object {
 	DWORD native;
 	DWORD code;
 	WORD usage_page, usage;
+	/* What the program keeps with it and gets back with each change. */
+	UINT_PTR kept;
 } device_object;
 
 #define MAX_OBJECTS 160
@@ -75,7 +100,12 @@ typedef struct device {
 	IDirectInputDevice8A IDirectInputDevice8A_iface;
 	LONG ref;
 	directinput *parent;
+	/* FALSE for one its class made, until Initialize says which device it is. */
+	BOOL begun;
+	DWORD version;
 	enum device_kind kind;
+	/* The name it was asked by. */
+	GUID asked;
 	/* A controller's place among the host's, and what was read of it. */
 	DWORD place;
 	pad_ring *pad;
@@ -104,6 +134,12 @@ typedef struct device {
 } device;
 
 HRESULT device_create(directinput *parent, const GUID *guid, device **out);
+/* A device its class makes, with no kind yet. */
+HRESULT device_unbegun(REFIID riid, void **out);
+/* Whether the library serves programs of a version, and what stands against one that asks for it. */
+HRESULT check_version(HINSTANCE instance, DWORD version);
+void hold_library(void);
+void drop_library(void);
 /* The instance a device enumerates as; FALSE for a controller that is not there. */
 BOOL device_instance(enum device_kind kind, DWORD place, DIDEVICEINSTANCEW *instance);
 void instance_to_ansi(const DIDEVICEINSTANCEW *wide, DIDEVICEINSTANCEA *ansi);
