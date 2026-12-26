@@ -95,3 +95,98 @@ _Iterator_base12 **_Container_base12::_Getpfirst() const
 {
 	return _Myproxy ? &_Myproxy->_Myfirstiter : nullptr;
 }
+
+void _Container_base12::_Orphan_all()
+{
+	if (!_Myproxy)
+		return;
+	for (auto **first = &_Myproxy->_Myfirstiter; *first; *first = (*first)->_Mynextiter)
+		(*first)->_Myproxy = nullptr;
+}
+
+void _Container_base12::_Swap_all(_Container_base12 &other)
+{
+	const auto kept = _Myproxy;
+	_Myproxy = other._Myproxy;
+	other._Myproxy = kept;
+	if (_Myproxy)
+		_Myproxy->_Mycont = this;
+	if (other._Myproxy)
+		other._Myproxy->_Mycont = &other;
+}
+
+// The library's own tables, which scripts/provision-cxx.py renamed: these two names return something else here.
+__declspec(dllimport) const char *__cdecl _Syserror_text(int error);
+__declspec(dllimport) int __cdecl _Winerror_code(int error);
+
+OLDER_EXPORT const char *__cdecl _Syserror_map(int error)
+{
+	const char *const unknown = _Syserror_text(-1), *const text = error ? _Syserror_text(error) : unknown;
+	return text == unknown ? nullptr : text;
+}
+
+// The texts of the sockets' errors, which were the names of the conditions themselves.
+struct SocketTexts {
+	static constexpr int first = 10000, count = 70, room = 32;
+	char texts[count][room] = {};
+
+	SocketTexts()
+	{
+		for (int index = 0; index < count; ++index) {
+			const int code = _Winerror_code(first + index);
+			const char *const text = code ? _Syserror_map(code) : nullptr;
+			for (int at = 0; text && text[at] && at + 1 < room; ++at)
+				texts[index][at] = text[at] == ' ' ? '_' : text[at];
+		}
+	}
+};
+
+OLDER_EXPORT const char *__cdecl _Winerror_map(int error)
+{
+	if (error >= SocketTexts::first && error < SocketTexts::first + SocketTexts::count) {
+		static const SocketTexts sockets;
+		const char *const text = sockets.texts[error - SocketTexts::first];
+		return *text ? text : nullptr;
+	}
+	switch (error) {
+	// Errors of Windows that got a condition only in later versions.
+	case 50: case 53: case 67: case 87: case 109: case 121: case 206: case 258: case 1460: case 4393:
+		return nullptr;
+	case 123:
+		return _Syserror_map(22);
+	}
+	const int code = _Winerror_code(error);
+	return code ? _Syserror_map(code) : nullptr;
+}
+
+OLDER_EXPORT const char *__cdecl _Future_error_map(int error)
+{
+	static const char *const texts[] = {"broken promise", "future already retrieved", "promise already satisfied", "no state"};
+	return error >= 1 && error <= 4 ? texts[error - 1] : nullptr;
+}
+
+}
+
+namespace stdext { namespace threads {
+
+class lock_error : public std::exception {
+public:
+	lock_error() : exception("lock error") {}
+};
+
+class thread_resource_error : public std::exception {
+public:
+	thread_resource_error() : exception("thread resource error") {}
+};
+
+OLDER_EXPORT void __cdecl _Throw_lock_error()
+{
+	throw lock_error();
+}
+
+OLDER_EXPORT void __cdecl _Throw_resource_error()
+{
+	throw thread_resource_error();
+}
+
+} }
