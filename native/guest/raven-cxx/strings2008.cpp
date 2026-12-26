@@ -446,3 +446,64 @@ public:
 	size_t find_last_not_of(E what, size_t from = npos) const { return find_last_not_of(&what, from, 1); }
 
 	basic_string substr(size_t at = 0, size_t count = npos) const { return basic_string(*this, at, count); }
+
+	int compare(const basic_string &with) const { return compare(0, _Mysize, with._Myptr(), with._Mysize); }
+	int compare(size_t at, size_t count, const basic_string &with) const { return compare(at, count, with, 0, npos); }
+	int compare(size_t at, size_t count, const basic_string &with, size_t start, size_t length) const
+	{
+		length = with.rest(start, length);
+		return compare(at, count, with._Myptr() + start, length);
+	}
+	int compare(const E *with) const { return compare(0, _Mysize, with, T::length(with)); }
+	int compare(size_t at, size_t count, const E *with) const { return compare(at, count, with, T::length(with)); }
+	int compare(size_t at, size_t count, const E *with, size_t length) const
+	{
+		count = rest(at, count);
+		const int found = T::compare(_Myptr() + at, with, count < length ? count : length);
+		return found ? found : count < length ? -1 : count != length;
+	}
+
+protected:
+	enum { ROOM = 16 / sizeof(E) };
+
+	void _Chassign(size_t at, size_t count, E letter) { T::assign(_Myptr() + at, count, letter); }
+	void _Copy(size_t length, size_t kept) { grow(length, kept); }
+	void _Eos(size_t length)
+	{
+		_Mysize = length;
+		_Myptr()[length] = E();
+	}
+	bool _Grow(size_t length, bool trim = false)
+	{
+		if (length > max_size())
+			_String_base::_Xlen();
+		if (length > _Myres)
+			grow(length, _Mysize);
+		else if (trim && length < ROOM)
+			_Tidy(true, length < _Mysize ? length : _Mysize);
+		else if (!length)
+			_Eos(0);
+		return length != 0;
+	}
+	bool _Inside(const E *text) { return text && text >= _Myptr() && text < _Myptr() + _Mysize; }
+	static size_t __cdecl _Pdif(const_iterator last, const_iterator first) { return last.place ? size_t(last.place - first.place) : 0; }
+	// Gives the memory back and keeps the first letters, which have room in the string itself.
+	void _Tidy(bool made = false, size_t kept = 0)
+	{
+		if (made && _Myres >= ROOM) {
+			E *const memory = _Bx._Ptr;
+			if (kept)
+				T::copy(_Bx._Buf, memory, kept);
+			this->_Alval.deallocate(memory, _Myres + 1);
+		}
+		_Myres = ROOM - 1;
+		_Eos(kept);
+	}
+	E *_Myptr() { return _Myres >= ROOM ? _Bx._Ptr : _Bx._Buf; }
+	const E *_Myptr() const { return _Myres >= ROOM ? _Bx._Ptr : _Bx._Buf; }
+
+	union _Bxty {
+		E _Buf[ROOM];
+		E *_Ptr;
+	} _Bx;
+	size_t _Mysize, _Myres;
