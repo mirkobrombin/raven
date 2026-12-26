@@ -1,12 +1,14 @@
 #include "kernel_context.h"
+#include "locales.h"
 #include "nls.h"
 #include "text.h"
+#include "text_sorting.h"
+#include "text_tables.h"
 #include "pe/resources.h"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <cwctype>
 #include <functional>
 #include <map>
 #include <optional>
@@ -136,60 +138,46 @@ std::u16string decode_ansi(std::string_view text, uint32_t code_page)
 	return result;
 }
 
-// Letters that are the same text as the two they stand for.
-static std::u16string_view two_letters(char16_t unit)
+// The order of the user's own language.
+static SortingLanguage user_language()
 {
-	return unit == 0xdf ? u"ss" : unit == 0xe6 ? u"ae" : unit == 0xc6 ? u"AE" : u"";
+	static const SortingLanguage language = sorting_language(user_locale().name);
+	return language;
 }
 
-// The text as it is compared: a letter and the mark that follows it are the same as the one letter that has the mark.
-static std::u16string compared_text(std::u16string_view text)
+// By a locale's identifier, whose upper half may ask for another order of the same language, or by its name.
+static SortingLanguage language_of(uint32_t id)
 {
-	std::u16string result;
-	for (const char16_t unit : fold_string(text, 0x20)) {
-		if (const auto letters = two_letters(unit); !letters.empty())
-			result += letters;
-		else
-			result.push_back(unit);
-	}
-	return result;
-}
-
-// Whether that may differ from the text itself.
-static bool compared_apart(std::u16string_view text)
-{
-	return std::any_of(text.begin(), text.end(), [](char16_t unit) { return (unit >= 0x300 && unit < 0x370) || !two_letters(unit).empty(); });
-}
-
-int collate(std::u16string_view left, std::u16string_view right, uint32_t flags)
-{
-	std::u16string joined_left, joined_right;
-	if (compared_apart(left))
-		left = joined_left = compared_text(left);
-	if (compared_apart(right))
-		right = joined_right = compared_text(right);
-	const bool ignore_case = flags & (0x1 | 0x10000000 | 0x10);
-	// Word sort sets hyphens and apostrophes aside unless SORT_STRINGSORT asks otherwise; they only break ties.
-	if (!(flags & 0x1000) && (left.find_first_of(u"-'") != left.npos || right.find_first_of(u"-'") != right.npos)) {
-		const auto bare = [](std::u16string_view text) {
-			std::u16string result;
-			for (const char16_t unit : text)
-				if (unit != u'-' && unit != u'\'')
-					result.push_back(unit);
-			return result;
-		};
-		const std::u16string plain_left = bare(left), plain_right = bare(right);
-		const int order = collate(plain_left, plain_right, flags);
-		if (order)
-			return order;
-		if (plain_left.size() != left.size() || plain_right.size() != right.size()) {
-			if (left.size() != right.size())
-				return left.size() < right.size() ? -1 : 1;
-			const int folded = compare_fold(left, right);
-			if (folded)
-				return folded;
+	const uint32_t language = id & 0xffff, order = id >> 16 & 0xf;
+	if (id == 0 || id == 0x400 || id == 0x800 || id == 0xc00 || id == 0x1000 || id == 0x1400)
+		return user_language();
+	if (order == 1)
+		switch (language) {
+		case 0x407:
+			return sorting_language(u"de-DE_phoneb");
+		case 0x40e:
+			return sorting_language(u"hu-HU_technl");
+		case 0x437:
+			return sorting_language(u"ka-GE_modern");
 		}
-		return order;
+	const auto locale = find_locale(language);
+	return locale ? sorting_language(locale->name) : SortingLanguage();
+}
+
+static SortingLanguage language_named(ApiCall &call, uint64_t name)
+{
+	if (!name)
+		return user_language();
+	const std::u16string asked = call.wide(name, 86);
+	return asked.starts_with(u"!x-sys") ? user_language() : sorting_language(asked);
+}
+
+// Answers CompareString for two texts, or fails where the flags cannot be meant together.
+static void answer_comparison(ApiCall &call, std::u16string_view left, std::u16string_view right, uint32_t flags, SortingLanguage language)
+{
+	if (!sorting_flags_agree(flags)) {
+		call.fail(1004);
+		return;
 	}
 	const int folded = compare_fold(left, right);
 	if (folded || ignore_case)
