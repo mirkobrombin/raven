@@ -1704,6 +1704,32 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		}
 	};
 	registry.add("NtCreateIoCompletion", 4, [create_completion](ApiCall &call) { create_completion(call, false); });
+	registry.add("NtOpenIoCompletion", 3, [&objects, named_ports, object_name](ApiCall &call) {
+		constexpr uint32_t all_access = 0x001f0003U;
+		if (!call[0] || !call[2] || call.load<uint32_t>(call[2]) != 6 * call.pointer_width()) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const auto name = object_name(call, call[2]);
+		if (!name || name->empty()) {
+			call.ret(name ? 0xc000003bU : 0xc000003aU);
+			return;
+		}
+		const auto found = named_ports->find(*name);
+		const auto port = found == named_ports->end() ? nullptr : found->second.lock();
+		if (!port) {
+			call.ret(0xc0000034U);
+			return;
+		}
+		const auto made = objects.add_object(port);
+		if (!made.status) {
+			const uint32_t access = call.u32(1);
+			objects.set_access(made.value, access & 0xf2000000U ? all_access : access & all_access);
+			objects.set_inherit(made.value, (call.load<uint32_t>(call[2] + 3 * call.pointer_width()) & 2) != 0);
+			call.store_pointer(call[0], made.value);
+		}
+		call.ret(made.status);
+	});
 	registry.add("NtCreateWaitCompletionPacket", 3, [create_completion](ApiCall &call) { create_completion(call, true); });
 	registry.add("NtAllocateReserveObject", 3, [&objects](ApiCall &call) {
 		if (call.u32(2) != 1 || call[1]) {
