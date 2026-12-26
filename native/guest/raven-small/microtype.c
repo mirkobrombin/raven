@@ -972,3 +972,69 @@ static BOOL unpack_glyph(outline_reader *self, byte_buffer *glyf)
 	buffer_add(glyf, take(&self->outlines, 8), 8);
 	return !copy_parts(&self->outlines, glyf) || write_instructions(self, glyf);
 }
+
+static BOOL unpack_outlines(outline_reader *self, DWORD glyphs, BOOL long_places, byte_buffer *glyf, byte_buffer *loca)
+{
+	for (DWORD glyph = 0; glyph <= glyphs; ++glyph) {
+		if (!long_places && glyf->size > 0x1fffe)
+			return FALSE;
+		if (long_places)
+			put32(loca->bytes + glyph * 4, glyf->size);
+		else
+			put16(loca->bytes + glyph * 2, glyf->size / 2);
+		if (glyph == glyphs)
+			break;
+		if (!unpack_glyph(self, glyf) || self->outlines.overrun)
+			return FALSE;
+		buffer_room(glyf, glyf->size & 1);
+	}
+	return !glyf->failed;
+}
+
+/* The places of the glyphs of a font, and the glyphs. */
+typedef struct {
+	font_table glyf, loca;
+	DWORD glyphs;
+	BOOL long_places;
+} outline_tables;
+
+static DWORD place_of(const outline_tables *self, DWORD glyph) { return self->long_places ? get32(self->loca.bytes + glyph * 4) : get16(self->loca.bytes + glyph * 2) * 2; }
+
+static BOOL read_points(byte_reader *from, point *points, DWORD count)
+{
+	BYTE *const flags = HeapAlloc(GetProcessHeap(), 0, count ? count : 1);
+	int x = 0, y = 0;
+	if (!flags)
+		return FALSE;
+	for (DWORD at = 0; at < count && !from->overrun;) {
+		const BYTE flag = (BYTE)take_byte(from);
+		for (DWORD same = flag & REPEATED ? take_byte(from) + 1 : 1; same && at < count; --same)
+			flags[at++] = flag;
+	}
+	for (DWORD at = 0; at < count && !from->overrun; ++at) {
+		x += flags[at] & SHORT_X ? with_sign(flags[at] / SAME_X, take_byte(from)) : flags[at] & SAME_X ? 0 : take_word(from);
+		points[at].x = x = (short)x;
+		points[at].on = flags[at] & ON_CURVE;
+	}
+	for (DWORD at = 0; at < count && !from->overrun; ++at) {
+		y += flags[at] & SHORT_Y ? with_sign(flags[at] / SAME_Y, take_byte(from)) : flags[at] & SAME_Y ? 0 : take_word(from);
+		points[at].y = y = (short)y;
+	}
+	HeapFree(GetProcessHeap(), 0, flags);
+	return !from->overrun;
+}
+
+typedef struct {
+	byte_buffer outlines, pushed, code;
+	pushed_values values;
+	point_room points;
+} outline_writer;
+
+static void pack_instructions(outline_writer *self, const BYTE *code, DWORD size)
+{
+	const DWORD pushing = find_pushed(code, size, &self->values);
+	write_count(&self->outlines, self->values.count);
+	write_count(&self->outlines, size - pushing);
+	write_all_pushed(&self->pushed, &self->values);
+	buffer_add(&self->code, code + pushing, size - pushing);
+}
