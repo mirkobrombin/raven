@@ -1171,68 +1171,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 	// System-wide hot keys belong to the desktop, which delivers none to a guest: each registration is accepted and no WM_HOTKEY arrives.
 	registry.add("RegisterHotKey", 4, [](ApiCall &call) { call.ret(1); });
 	registry.add("UnregisterHotKey", 2, [](ApiCall &call) { call.ret(1); });
-	});
-	registry.add("SystemParametersInfoW", 4, [this, font_metrics](ApiCall &call) {
-		const uint32_t action = call.u32(0), parameter = call.u32(1);
-		const uint64_t pointer = call[2];
-		const auto &screen = objects.nonclient_metrics();
-		if (font_metrics(call, action, parameter, pointer, 96)) {
-			call.ret(1);
-			return;
-		}
-		switch (action) {
-		case 0x30: {
-			const auto work = screen.work_area();
-			const int32_t rect[] = {work.left, work.top, work.right, work.bottom};
-			call.write(pointer, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(rect), 16));
-			call.ret(1);
-			return;
-		}
-		default:
-			break;
-		}
-		// Scalar and boolean queries: the answers describe the single classic desktop.
-		const auto answer = [&](uint32_t value) {
-			if (pointer)
-				call.store<uint32_t>(pointer, value);
-			call.ret(1);
-		};
-		switch (action) {
-		case 0x68: answer(3); return;
-		case 0x6c: answer(1); return;
-		case 0x6a: answer(400); return;
-		case 0x26: case 0x4a: case 0x1008: case 0x100a: case 0x1012: case 0x1024: answer(1); return;
-		case 0x200e: case 0x2010: answer(1); return;
-		case 0x1022: case 0x1026: case 0x1042: answer(0); return;
-		case 0x0a: case 0x0d: answer(500); return;
-		case 0x20: double_click_time = parameter ? std::min(parameter, 5000U) : 500; call.ret(1); return;
-		case 0x0b: answer(0); return;
-		// SPI_GETHIGHCONTRAST and SPI_GETANIMATION fill structures whose first field is their size: no high contrast, no minimize animation.
-		case 0x42:
-			if (pointer) {
-				// HIGHCONTRASTW ends in a pointer, four bytes in a 32-bit program, to a scheme name that Windows always supplies.
-				if (!high_contrast_scheme)
-					high_contrast_scheme = process.map_memory(4096, PROT_READ | PROT_WRITE);
-				call.store<uint32_t>(pointer + 4, 0);
-				call.store_pointer(pointer + 8, high_contrast_scheme);
-			}
-			call.ret(1);
-			return;
-		case 0x48:
-			if (pointer)
-				call.store<uint32_t>(pointer + 4, 0);
-			call.ret(1);
-			return;
-		// No screen reader, no menu animation, the drop shadow family off.
-		case 0x46: case 0x1002: case 0x103e: answer(0); return;
-		case 0x66: answer(400); return;
-		case 0x2006: answer(1); return;
-		case 0x200a: answer(2); return;
-		case 0x200c: answer(1400); return;
-		default:
-			call.ret(1);
-		}
-	});
 }
 
 }
