@@ -419,3 +419,84 @@ private:
 	{
 		return script >= 7 && script <= 0xc;
 	}
+
+	size_t add_unit(std::u16string_view text)
+	{
+		const Unit &unit = unit_table()[text[0]];
+		if (unit.digit != 0xff && flags & digits_as_numbers)
+			return add_number(text);
+		switch (unit.kind) {
+		case UnitKind::nothing:
+			break;
+		case UnitKind::letter:
+			if (flags & ignore_symbols && is_symbol(uint8_t(unit.value >> 8))) {
+				last = unit.value;
+				last_kind = Last::letter;
+				break;
+			}
+			add_element(unit.value, unit.mark, unit.cased);
+			if (unit.kana)
+				kana.push_back(unit.kana & 7);
+			break;
+		case UnitKind::ideograph:
+			put_weight(ideograph_weight);
+			put_weight(unit.value);
+			add_levels(unit.mark, unit.cased, ideograph_weight >> 8);
+			last = unit.value;
+			last_kind = Last::ideograph;
+			break;
+		case UnitKind::letters:
+			add_elements({elements + unit.value, unit.count});
+			if (unit.kana)
+				kana.push_back(unit.kana & 7);
+			break;
+		case UnitKind::mark:
+			add_mark(unit.mark);
+			break;
+		case UnitKind::punctuation:
+			add_punctuation(uint8_t(unit.value), unit.mark, unit.cased);
+			break;
+		case UnitKind::repeat:
+			add_repeat(text[0], unit.mark);
+			break;
+		case UnitKind::private_use: {
+			// Three bytes, of which the last has only four values; neither diacritic nor case.
+			const uint32_t place = text[0] - 0xe000U;
+			private_weight = (0xa9 + place / 1016) << 16 | (place / 4 % 254 + 2) << 8 | (2 + 65 * (place % 4));
+			primary.insert(primary.end(), {uint8_t(private_weight >> 16), uint8_t(private_weight >> 8), uint8_t(private_weight)});
+			last_kind = Last::private_use;
+			break;
+		}
+		case UnitKind::jamo:
+			return add_jamo(text);
+		}
+		return 1;
+	}
+
+	// Digits of one kind that follow each other are a number: how many there are, two in a byte, and the zeros before them.
+	size_t add_number(std::u16string_view text)
+	{
+		const UnitTable &table = unit_table();
+		const Unit &first = table[text[0]];
+		size_t count = 0, zeros = 0;
+		std::vector<uint8_t> digits;
+		for (; count < text.size() && count < 19; ++count) {
+			const Unit &unit = table[text[count]];
+			if (unit.digit == 0xff || unit.mark != first.mark || unit.cased != first.cased)
+				break;
+			if (unit.digit || !digits.empty())
+				digits.push_back(unit.digit);
+			else
+				++zeros;
+		}
+		primary.insert(primary.end(), {0x0d, 2, uint8_t(2 + digits.size())});
+		if (digits.size() % 2)
+			digits.insert(digits.begin(), 0);
+		for (size_t at = 0; at < digits.size(); at += 2)
+			primary.push_back(uint8_t((digits[at] + 2) << 4 | (digits[at + 1] + 2)));
+		primary.push_back(uint8_t(0xfe - zeros));
+		add_levels(first.mark, first.cased, 0x0d);
+		last = table[text[count - 1]].value;
+		last_kind = Last::letter;
+		return count;
+	}
