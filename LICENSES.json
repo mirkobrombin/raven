@@ -1779,6 +1779,7 @@
         "native/guest/raven-small/msasn1.h",
         "native/guest/raven-small/msasn1_decode.c",
         "native/guest/raven-small/msasn1_encode.c",
+        "native/guest/raven-small/msasn1_values.c",
         "native/guest/raven-small/mscat32.def",
         "native/guest/raven-small/msdmo.c",
         "native/guest/raven-small/mssip32.def",
