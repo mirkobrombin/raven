@@ -89,3 +89,88 @@ __declspec(dllexport) HRESULT WINAPI MFEndUnregisterWorkQueueWithMMCSS(IMFAsyncR
 static SRWLOCK platform_lock = SRWLOCK_INIT;
 static queue_class platform_class;
 static DWORD platform_users;
+
+queue_class class_of_platform(void)
+{
+	AcquireSRWLockShared(&platform_lock);
+	const queue_class class = platform_class;
+	ReleaseSRWLockShared(&platform_lock);
+	return class;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFRegisterPlatformWithMMCSS(PCWSTR class, DWORD *task, LONG priority)
+{
+	HRESULT error = S_FALSE;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	if (!class || !task)
+		return E_POINTER;
+	AcquireSRWLockExclusive(&platform_lock);
+	if (!platform_users && SUCCEEDED(error = task_of_class(class, task))) {
+		lstrcpynW(platform_class.name, class, ARRAYSIZE(platform_class.name));
+		platform_class.task = *task;
+		platform_class.priority = priority;
+	}
+	if (SUCCEEDED(error)) {
+		*task = platform_class.task;
+		++platform_users;
+	}
+	ReleaseSRWLockExclusive(&platform_lock);
+	return error;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFUnregisterPlatformFromMMCSS(void)
+{
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	AcquireSRWLockExclusive(&platform_lock);
+	if (platform_users && !--platform_users)
+		ZeroMemory(&platform_class, sizeof platform_class);
+	ReleaseSRWLockExclusive(&platform_lock);
+	return S_OK;
+}
+
+/* What a queue is in ----------------------------------------------------------------------------------------- */
+
+__declspec(dllexport) HRESULT WINAPI MFGetWorkQueueMMCSSClass(DWORD queue, LPWSTR name, DWORD *length)
+{
+	queue_class class;
+	const HRESULT error = get_queue_class(queue, &class);
+	if (FAILED(error))
+		return error;
+	if (!length)
+		return E_POINTER;
+	const DWORD needed = lstrlenW(class.name) + 1;
+	if (!name || *length < needed) {
+		*length = needed;
+		return MF_E_BUFFERTOOSMALL;
+	}
+	lstrcpynW(name, class.name, needed);
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFGetWorkQueueMMCSSTaskId(DWORD queue, DWORD *task)
+{
+	queue_class class;
+	const HRESULT error = get_queue_class(queue, &class);
+	if (FAILED(error))
+		return error;
+	if (!task)
+		return E_POINTER;
+	if (!class.task)
+		return E_FAIL;
+	*task = class.task;
+	return S_OK;
+}
+
+__declspec(dllexport) HRESULT WINAPI MFGetWorkQueueMMCSSPriority(DWORD queue, LONG *priority)
+{
+	queue_class class;
+	const HRESULT error = get_queue_class(queue, &class);
+	if (FAILED(error))
+		return error;
+	if (!priority)
+		return E_POINTER;
+	*priority = class.priority;
+	return S_OK;
+}
