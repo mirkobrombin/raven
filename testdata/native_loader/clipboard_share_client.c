@@ -529,3 +529,69 @@ static HGLOBAL old_metafile(void)
 	picture.hMF = CloseMetaFile(device);
 	return memory(GMEM_MOVEABLE, &picture, sizeof picture);
 }
+
+static void made_formats(void)
+{
+	static const struct { const char *name; UINT format; int what; } puts[] = {{"text", CF_TEXT, 0}, {"oem", CF_OEMTEXT, 0}, {"wide", CF_UNICODETEXT, 1},
+		{"dib 32", CF_DIB, 2}, {"dib 24", CF_DIB, 3}, {"dib 1", CF_DIB, 4}, {"dib down", CF_DIB, 5}, {"dib 5", CF_DIBV5, 6}, {"enhanced", CF_ENHMETAFILE, 7},
+		{"picture", CF_METAFILEPICT, 8}};
+	quiet = TRUE;
+	for (int index = 0; index < (int)ARRAYSIZE(puts); ++index) {
+		HANDLE given = NULL;
+		switch (puts[index].what) {
+		case 0: given = narrow_text(); break;
+		case 1: given = wide_text(); break;
+		case 2: given = picture(FALSE, 32, FALSE); break;
+		case 3: given = picture(FALSE, 24, FALSE); break;
+		case 4: given = picture(FALSE, 1, FALSE); break;
+		case 5: given = picture(FALSE, 32, TRUE); break;
+		case 6: given = picture(TRUE, 32, FALSE); break;
+		case 7: given = enhanced(); break;
+		case 8: given = old_metafile(); break;
+		}
+		opened(NULL);
+		EmptyClipboard();
+		note("%s", puts[index].name);
+		note(" put %d", SetClipboardData(puts[index].format, given) == given);
+		note(" count %d", CountClipboardFormats());
+		CloseClipboard();
+		note(" closed %d\n", CountClipboardFormats());
+		opened(NULL);
+		show_all(puts[index].name);
+		CloseClipboard();
+	}
+	/* Text of odd lengths, and a language that comes with it. */
+	static const struct { UINT format; int length; } odd[] = {{CF_TEXT, 1}, {CF_TEXT, 3}, {CF_UNICODETEXT, 2}, {CF_UNICODETEXT, 3}, {CF_UNICODETEXT, 5}, {CF_UNICODETEXT, 6}};
+	for (int index = 0; index < (int)ARRAYSIZE(odd); ++index) {
+		opened(NULL);
+		EmptyClipboard();
+		SetLastError(0xdeadbeef);
+		const HANDLE given = memory(GMEM_FIXED, "ab\0cdefgh", odd[index].length);
+		note("%x", odd[index].format);
+		note(" of %d", odd[index].length);
+		note(" bytes: %d", SetClipboardData(odd[index].format, given) == given);
+		note(" error %d\n", error());
+		CloseClipboard();
+		opened(NULL);
+		show_all("odd");
+		CloseClipboard();
+	}
+	const LCID greek = MAKELCID(MAKELANGID(LANG_GREEK, SUBLANG_DEFAULT), SORT_DEFAULT);
+	opened(NULL);
+	EmptyClipboard();
+	SetClipboardData(CF_UNICODETEXT, wide_text());
+	SetClipboardData(CF_LOCALE, memory(GMEM_MOVEABLE, &greek, sizeof greek));
+	CloseClipboard();
+	opened(NULL);
+	show_all("greek");
+	CloseClipboard();
+	quiet = FALSE;
+}
+
+static BOOL there(HANDLE handle)
+{
+	void *const at = GlobalLock(handle);
+	if (at)
+		GlobalUnlock(handle);
+	return at != NULL;
+}
