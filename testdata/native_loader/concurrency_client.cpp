@@ -248,3 +248,89 @@ void groups()
 	}
 	run_with_cancellation_token([] { say("token: canceling %d", is_current_task_group_canceling()); }, cancellation_token::none());
 }
+
+void algorithms()
+{
+	std::vector<int> numbers(20000);
+	std::iota(numbers.begin(), numbers.end(), 0);
+	combinable<long long> sums;
+	parallel_for_each(numbers.begin(), numbers.end(), [&](int number) { sums.local() += number; });
+	say("sum: %lld", sums.combine([](long long left, long long right) { return left + right; }));
+	std::atomic<int> count{0};
+	parallel_for(0, 1000, 7, [&](int) { ++count; });
+	say("steps: %d", count.load());
+	parallel_for(0, 1000, [&](int) { ++count; }, static_partitioner());
+	parallel_for(0, 1000, [&](int) { ++count; }, simple_partitioner(10));
+	affinity_partitioner affinity;
+	parallel_for(0, 1000, [&](int) { ++count; }, affinity);
+	say("steps: %d", count.load());
+	attempt("a step that throws", [&] {
+		parallel_for(0, 1000, [&](int each) {
+			if (each == 500)
+				throw std::out_of_range("step");
+		});
+	});
+	say("reduced: %d", parallel_reduce(numbers.begin(), numbers.begin() + 101, 0));
+	std::vector<int> turned(numbers.rbegin(), numbers.rend());
+	parallel_sort(turned.begin(), turned.end());
+	say("sorted: %d", turned == numbers);
+	parallel_radixsort(turned.begin(), turned.end());
+	say("sorted: %d", turned == numbers);
+	int a = 0, b = 0, c = 0;
+	parallel_invoke([&] { a = 1; }, [&] { b = 2; }, [&] { c = 3; });
+	say("invoked: %d", a + b + c);
+	// Which calls a cancelled task leaves by the exception of the runtime.
+	const auto interrupted = [](const char *name, auto call) {
+		task_group group;
+		std::atomic<int> outcome{0};
+		event started;
+		group.run([&] {
+			started.set();
+			while (!is_current_task_group_canceling())
+				::Sleep(1);
+			try {
+				call();
+				outcome = 1;
+			} catch (...) {
+				outcome = 2;
+				throw;
+			}
+		});
+		started.wait();
+		group.cancel();
+		const int ended = group.wait();
+		say("%s: %d %d", name, outcome.load(), ended);
+	};
+	interrupted("yield", [] { Context::Yield(); });
+	interrupted("inner yield", [] { details::_Context::_Yield(); });
+	interrupted("spin yield", [] { details::_UnderlyingYield(); });
+	interrupted("spin", [] {
+		details::_SpinWaitBackoffNone spin;
+		for (int at = 0; at < 20000; ++at)
+			spin._SpinOnce();
+	});
+	interrupted("spin with yield", [] {
+		details::_SpinWaitBackoffNone spin(details::_Context::_Yield);
+		for (int at = 0; at < 20000; ++at)
+			spin._SpinOnce();
+	});
+	interrupted("wait", [] { Concurrency::wait(1); });
+	interrupted("event", [] { event set; set.set(); set.wait(); });
+	interrupted("event with a limit", [] { event unset; unset.wait(10); });
+	interrupted("lock", [] { critical_section lock; lock.lock(); lock.unlock(); });
+	interrupted("read lock", [] { reader_writer_lock lock; lock.lock_read(); lock.unlock(); });
+	interrupted("group without tasks", [] { task_group inner; inner.wait(); });
+	interrupted("group", [] { task_group inner; inner.run([] {}); inner.wait(); });
+	interrupted("group of its own", [] { structured_task_group inner; auto task = make_task([] {}); inner.run_and_wait(task); });
+	interrupted("start", [] { task_group inner; inner.run([] {}); try { inner.wait(); } catch (...) {} });
+	interrupted("group asked", [] { task_group inner; inner.is_canceling(); });
+	interrupted("message", [] { unbounded_buffer<int> buffer; send(buffer, 1); receive(buffer); });
+	task_group outer;
+	const auto status = outer.run_and_wait([&] {
+		parallel_for(0, 100000, [&](int each) {
+			if (each == 10)
+				outer.cancel();
+		});
+	});
+	say("canceled: %d", status);
+}
