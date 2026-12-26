@@ -175,3 +175,94 @@ void say(const char *format, ...)
 	}
 	put("%s\r\n", line);
 }
+
+// The kind of the exception being handled, the closest one the standard names.
+const char *kind()
+{
+	try {
+		throw;
+	} catch (const std::ios_base::failure &) {
+		return "failure";
+	} catch (const std::system_error &) {
+		return "system_error";
+	} catch (const std::length_error &) {
+		return "length_error";
+	} catch (const std::out_of_range &) {
+		return "out_of_range";
+	} catch (const std::logic_error &) {
+		return "logic_error";
+	} catch (const std::runtime_error &) {
+		return "runtime_error";
+	} catch (const std::bad_cast &) {
+		return "bad_cast";
+	} catch (...) {
+		return "exception";
+	}
+}
+
+template <class Function>
+void attempt(const char *name, Function function)
+{
+	try {
+		function();
+		say("%s: done", name);
+	} catch (const std::exception &error) {
+		say("%s: %s \"%s\"", name, kind(), error.what());
+	}
+}
+
+std::string narrow(const std::wstring &text)
+{
+	std::string result;
+	for (const wchar_t unit : text) {
+		char number[8];
+		if (unit < 0x7f)
+			result += static_cast<char>(unit);
+		else {
+			wsprintfA(number, "<%x>", unit);
+			result += number;
+		}
+	}
+	return result;
+}
+
+template <class Character, class Value>
+std::basic_string<Character> written(Value value, std::ios_base::fmtflags flags, int precision, int width, Character fill)
+{
+	std::basic_ostringstream<Character> stream;
+	stream.flags(flags);
+	stream.precision(precision);
+	stream.width(width);
+	stream.fill(fill);
+	stream << value;
+	return stream.str();
+}
+
+void numbers_written()
+{
+	using std::ios_base;
+	const ios_base::fmtflags styles[] = {{}, ios_base::fixed, ios_base::scientific, ios_base::fixed | ios_base::scientific,
+		ios_base::showpoint | ios_base::showpos, ios_base::uppercase | ios_base::scientific, ios_base::internal | ios_base::showpos, ios_base::left};
+	const double values[] = {0, -0.0, 1, -1.5, 3.14159265358979, 1e10, 1.5e-7, 123456789.125, 1e300, 2.5, 4.9e-324};
+	int at = 0;
+	for (const auto style : styles) {
+		std::string line;
+		for (const double value : values)
+			line += written<char>(value, style, 6, 0, ' ') + ' ';
+		say("written %d: %s", at++, line.c_str());
+	}
+	for (const int precision : {0, 1, 3, 17, 30})
+		say("precision %d: %s %s %s", precision, written<char>(2.0 / 3, {}, precision, 0, ' ').c_str(),
+			written<char>(2.0 / 3, ios_base::fixed, precision, 0, ' ').c_str(), written<char>(1234567.0 / 3, ios_base::scientific, precision, 0, ' ').c_str());
+	say("wide: %s", narrow(written<wchar_t>(-12.5, ios_base::internal, 3, 12, L'*')).c_str());
+	const double endless = std::numeric_limits<double>::infinity(), none = std::numeric_limits<double>::quiet_NaN();
+	say("endless: %s %s %s", written<char>(endless, {}, 6, 0, ' ').c_str(), written<char>(-endless, ios_base::uppercase, 3, 12, '*').c_str(),
+		written<char>(none, ios_base::fixed, 6, 0, ' ').c_str());
+	say("float: %s long double: %s", written<char>(0.1f, {}, 12, 0, ' ').c_str(), written<char>(0.1L, {}, 20, 0, ' ').c_str());
+	for (const auto base : {ios_base::dec, ios_base::hex, ios_base::oct})
+		say("whole: %s %s %s %s", written<char>(-255, base, 6, 0, ' ').c_str(), written<char>(255u, base | ios_base::showbase, 6, 8, '0').c_str(),
+			written<char>(1234567890123LL, base | ios_base::uppercase | ios_base::showbase, 6, 20, '.').c_str(),
+			written<char>(0, base | ios_base::showbase | ios_base::showpos, 6, 0, ' ').c_str());
+	say("truth: %s %s", written<char>(true, {}, 6, 0, ' ').c_str(), written<char>(false, ios_base::boolalpha, 6, 8, '-').c_str());
+	say("short: %s", written<char>(static_cast<short>(-1), ios_base::hex, 6, 0, ' ').c_str());
+}
