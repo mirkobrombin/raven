@@ -172,3 +172,71 @@ CRT int toupper(int c) { return change_byte_case(c, TRUE); }
 
 /* The bytes of UTF-8, which may come in pieces: what is known of a character stays in the state with a mark that keeps it from being zero. */
 #define PENDING 0x40000000UL
+
+static int read_utf8(unsigned *out, const char *bytes, size_t count, character_state *state)
+{
+	static const unsigned least[] = {0, 0x80, 0x800, 0x10000};
+	unsigned value = state->lead & ~PENDING, awaited = state->awaited, whole = state->seen;
+	size_t at = 0;
+	if (!count)
+		return -2;
+	if (!state->lead) {
+		const unsigned char first = (unsigned char)bytes[at++];
+		if (first < 0x80) {
+			*out = first;
+			return first != 0;
+		}
+		if (first < 0xc2 || first > 0xf4)
+			goto invalid;
+		whole = awaited = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+		value = first & (0x3f >> whole);
+	}
+	for (; awaited; --awaited) {
+		if (at == count) {
+			*state = (character_state){value | PENDING, (unsigned short)whole, (unsigned short)awaited};
+			return -2;
+		}
+		const unsigned char next = (unsigned char)bytes[at];
+		if ((next & 0xc0) != 0x80)
+			goto invalid;
+		value = value << 6 | (next & 0x3f);
+		++at;
+	}
+	*state = (character_state){0};
+	if (value < least[whole] || value > 0x10ffff || (value >= 0xd800 && value < 0xe000))
+		goto invalid;
+	*out = value;
+	return (int)at;
+invalid:
+	*state = (character_state){0};
+	set_errno(NO_SUCH_CHARACTER);
+	return -1;
+}
+
+static int write_utf8(char *bytes, unsigned value)
+{
+	if (value < 0x80)
+		return bytes[0] = (char)value, 1;
+	const int more = value < 0x800 ? 1 : value < 0x10000 ? 2 : 3;
+	bytes[0] = (char)(0xff80 >> more | value >> 6 * more);
+	for (int at = 1; at <= more; ++at)
+		bytes[at] = (char)(0x80 | (value >> 6 * (more - at) & 0x3f));
+	return more + 1;
+}
+
+/* Nothing comes of the first half of a pair, and the whole of the second. */
+static int encode_utf8(char *bytes, wchar_t wide, character_state *state)
+{
+	const unsigned before = state->lead & ~PENDING;
+	const BOOL high = wide >= 0xd800 && wide < 0xdc00, low = wide >= 0xdc00 && wide < 0xe000;
+	state->lead = 0;
+	if (!before && high) {
+		state->lead = wide | PENDING;
+		return 0;
+	}
+	if ((before != 0) != low) {
+		set_errno(NO_SUCH_CHARACTER);
+		return -1;
+	}
+	return write_utf8(bytes, before ? 0x10000 + ((before - 0xd800) << 10) + (wide - 0xdc00) : wide);
+}
