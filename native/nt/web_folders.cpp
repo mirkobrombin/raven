@@ -77,3 +77,80 @@ WebFolder from_share(std::u16string_view name)
 	folder.path = folder_path(name, u'/');
 	return folder;
 }
+
+WebFolder from_web(std::u16string_view name)
+{
+	const auto colon = name.find(u':');
+	WebFolder folder;
+	folder.secure = colon != name.npos && equal_fold(name.substr(0, colon), u"https");
+	if (colon == name.npos || (!folder.secure && !equal_fold(name.substr(0, colon), u"http")))
+		return {error_invalid_parameter};
+	name.remove_prefix(colon + 1);
+	if (!name.starts_with(u"//"))
+		return {error_bad_net_name};
+	name.remove_prefix(2);
+	const auto slash = std::min(name.find_first_of(u"/\\"), name.size());
+	auto server = name.substr(0, slash);
+	folder.port = folder.secure ? secure_port : plain_port;
+	if (const auto mark = server.find(u':'); mark != server.npos) {
+		const auto port = port_number(server.substr(mark + 1));
+		if (!port)
+			return {error_bad_net_path};
+		folder.port = *port;
+		server = server.substr(0, mark);
+	}
+	if (server.empty())
+		return {error_bad_net_path};
+	folder.server = server;
+	folder.path = folder_path(name.substr(slash), u'\\');
+	return folder;
+}
+
+std::u16string digits(uint32_t value) { return from_utf8(std::to_string(value)); }
+
+std::u16string web_name(const WebFolder &folder)
+{
+	auto name = std::u16string(folder.secure ? u"https://" : u"http://") + folder.server;
+	if (folder.port != (folder.secure ? secure_port : plain_port))
+		name += u":" + digits(folder.port);
+	return name + folder.path;
+}
+
+std::u16string share_name(const WebFolder &folder)
+{
+	auto name = u"\\\\" + folder.server + (folder.secure ? u"@SSL" : u"");
+	if (folder.port != (folder.secure ? secure_port : plain_port))
+		name += u"@" + digits(folder.port);
+	return name + u"\\" + std::u16string(root) + folder.path;
+}
+
+}
+
+void register_web_folder_api(ApiRegistry &registry)
+{
+	for (const bool to_web : {true, false})
+		// (name, buffer, characters with the terminator)
+		registry.add(to_web ? "DavGetHTTPFromUNCPath" : "DavGetUNCFromHTTPPath", 3, [to_web](ApiCall &call) {
+			if (!call[0] || !call[1] || !call[2]) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			const auto name = call.wide(call[0]);
+			const auto folder = to_web ? from_share(name) : from_web(name);
+			if (folder.error) {
+				call.ret(folder.error);
+				return;
+			}
+			const auto text = to_web ? web_name(folder) : share_name(folder);
+			const uint32_t capacity = call.load<uint32_t>(call[2]);
+			call.store<uint32_t>(call[2], uint32_t(text.size() + 1));
+			if (capacity <= text.size()) {
+				call.ret(error_insufficient_buffer);
+				return;
+			}
+			call.put_wide(call[1], text, capacity);
+			call.ret(0);
+		});
+}
+
+}
