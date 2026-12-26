@@ -592,12 +592,27 @@ static int reach_file(const wchar_t *path, int mode)
 	return 0;
 }
 
+CRT int _waccess(const wchar_t *path, int mode)
+{
+	EXPECT(path && !(mode & ~6), -1);
+	return reach_file(path, mode);
+}
+
+/* The older runtime passes over the bits of a mode it does not know. */
+CRT int raven_msvcrt__waccess(const wchar_t *path, int mode)
+{
+	EXPECT(path, -1);
+	return reach_file(path, mode);
+}
+
+CRT int raven_msvcrt__waccess_s(const wchar_t *path, int mode) { return raven_msvcrt__waccess(path, mode) ? *_errno() : 0; }
 CRT int _waccess_s(const wchar_t *path, int mode) { return _waccess(path, mode) ? *_errno() : 0; }
 
 /* The write permission bit decides the read-only attribute; the other bits have no Windows counterpart. */
 CRT int _wchmod(const wchar_t *path, int mode)
 {
-	const DWORD attributes = path ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+	EXPECT(path, -1);
+	const DWORD attributes = GetFileAttributesW(path);
 	if (attributes == INVALID_FILE_ATTRIBUTES)
 		return windows_failure();
 	const DWORD wanted = (mode & 0x80) ? attributes & ~FILE_ATTRIBUTE_READONLY : attributes | FILE_ATTRIBUTE_READONLY;
@@ -606,6 +621,7 @@ CRT int _wchmod(const wchar_t *path, int mode)
 
 CRT int _chmod(const char *path, int mode)
 {
+	EXPECT(path, -1);
 	wchar_t *wide = widen_path(path);
 	const int result = wide ? _wchmod(wide, mode) : -1;
 	HeapFree(GetProcessHeap(), 0, wide);
@@ -616,7 +632,12 @@ CRT int _wmkdir(const wchar_t *path) { return CreateDirectoryW(path, NULL) ? 0 :
 CRT int _rmdir(const char *path) { return RemoveDirectoryA(path) ? 0 : windows_failure(); }
 CRT int _unlink(const char *path) { return DeleteFileA(path) ? 0 : windows_failure(); }
 CRT int _wunlink(const wchar_t *path) { return DeleteFileW(path) ? 0 : windows_failure(); }
-CRT int _chdir(const char *path) { return SetCurrentDirectoryA(path) ? 0 : windows_failure(); }
+
+CRT int _chdir(const char *path)
+{
+	EXPECT(path, -1);
+	return SetCurrentDirectoryA(path) ? 0 : windows_failure();
+}
 
 typedef struct {
 	long long access_time, modify_time;
@@ -650,9 +671,13 @@ CRT int _utime64(const char *path, const RavenUtime *times)
 
 CRT wchar_t *_wfullpath(wchar_t *buffer, const wchar_t *path, size_t size)
 {
+	if (!path || !*path)
+		return _wgetcwd(buffer, size > 0x7fffffff ? 0x7fffffff : (int)size);
 	const DWORD needed = GetFullPathNameW(path, 0, NULL, NULL);
-	if (!needed)
+	if (!needed) {
+		windows_failure();
 		return NULL;
+	}
 	if (!buffer) {
 		buffer = malloc(needed * sizeof(wchar_t));
 		size = needed;
@@ -665,23 +690,30 @@ CRT wchar_t *_wfullpath(wchar_t *buffer, const wchar_t *path, size_t size)
 	return buffer;
 }
 
-/* The current directory of another drive is that drive's root here, where only the current drive keeps one. */
+/* The current folder of another drive is that drive's root here, where only the current drive keeps one. */
 CRT wchar_t *_wgetdcwd(int drive, wchar_t *buffer, int size)
 {
 	wchar_t current[MAX_PATH];
-	GetCurrentDirectoryW(MAX_PATH, current);
-	if (drive && (current[0] | 0x20) - L'a' + 1 != drive) {
-		const wchar_t root[4] = {(wchar_t)(L'A' + drive - 1), L':', L'\\', 0};
-		if (!buffer)
-			return _wcsdup(root);
-		if (size < 4) {
-			set_errno(34);
-			return NULL;
-		}
-		memcpy(buffer, root, sizeof root);
-		return buffer;
+	const wchar_t root[4] = {(wchar_t)(L'A' + drive - 1), L':', L'\\', 0};
+	EXPECT(size >= 0, NULL);
+	if (drive && (drive < 0 || drive > 26 || GetDriveTypeW(root) <= DRIVE_NO_ROOT_DIR)) {
+		*__doserrno() = ERROR_INVALID_DRIVE;
+		if (drive < 0 || drive > 26)
+			refuse(13);
+		refuse(13);
+		return NULL;
 	}
-	return _wgetcwd(buffer, size);
+	GetCurrentDirectoryW(MAX_PATH, current);
+	if (!drive || (current[0] | 0x20) - L'a' + 1 == drive)
+		return _wgetcwd(buffer, size);
+	if (!buffer)
+		return _wcsdup(root);
+	if (size < 4) {
+		set_errno(34);
+		return NULL;
+	}
+	memcpy(buffer, root, sizeof root);
+	return buffer;
 }
 
 CRT int _getdrive(void)
@@ -711,6 +743,7 @@ static void fill_found(RavenFindWide *out, const WIN32_FIND_DATAW *data)
 
 CRT intptr_t _wfindfirst64(const wchar_t *pattern, RavenFindWide *out)
 {
+	EXPECT(pattern && out, -1);
 	WIN32_FIND_DATAW data;
 	HANDLE search = FindFirstFileW(pattern, &data);
 	if (search == INVALID_HANDLE_VALUE) {
@@ -723,31 +756,32 @@ CRT intptr_t _wfindfirst64(const wchar_t *pattern, RavenFindWide *out)
 
 CRT int _wfindnext64(intptr_t search, RavenFindWide *out)
 {
+	EXPECT(search != -1 && out, -1);
 	WIN32_FIND_DATAW data;
 	if (!FindNextFileW((HANDLE)search, &data)) {
-		set_errno(2);
+		windows_failure();
 		return -1;
 	}
 	fill_found(out, &data);
 	return 0;
 }
 
-CRT int _findclose(intptr_t search) { return FindClose((HANDLE)search) ? 0 : (set_errno(9), -1); }
+CRT int _findclose(intptr_t search) { return FindClose((HANDLE)search) ? 0 : (set_errno(22), -1); }
 
 /* ---- streams ---- */
 
 CRT int fopen_s(void **stream, const char *path, const char *mode)
 {
 	if (!stream)
-		return 22;
+		return refuse(22);
 	*stream = _fsopen(path, mode, SHARE_SECURE);
-	return *stream ? 0 : *_errno() ? *_errno() : 2;
+	return *stream ? 0 : *_errno();
 }
 
 CRT int _wfopen_s(void **stream, const wchar_t *path, const wchar_t *mode)
 {
 	if (!stream)
-		return 22;
+		return refuse(22);
 	*stream = _wfsopen(path, mode, SHARE_SECURE);
 	return *stream ? 0 : *_errno() ? *_errno() : 2;
 }
@@ -781,8 +815,16 @@ static void *reopen(void *stream, void *opened)
 	return old;
 }
 
-CRT void *freopen(const char *path, const char *mode, void *stream) { return reopen(stream, path ? fopen(path, mode) : NULL); }
-CRT void *_wfreopen(const wchar_t *path, const wchar_t *mode, void *stream) { return reopen(stream, path ? _wfopen(path, mode) : NULL); }
+CRT void *freopen(const char *path, const char *mode, void *stream)
+{
+	EXPECT(path && mode && *mode && stream, NULL);
+	return reopen(stream, fopen(path, mode));
+}
+CRT void *_wfreopen(const wchar_t *path, const wchar_t *mode, void *stream)
+{
+	EXPECT(path && mode && *mode && stream, NULL);
+	return reopen(stream, _wfopen(path, mode));
+}
 
 /* The buffer refill and flush that msvcrt's getc and putc macros call when a FILE's count runs out. */
 CRT int _filbuf(void *stream)
@@ -799,8 +841,8 @@ CRT int _flsbuf(int c, void *stream)
 
 CRT void clearerr(void *stream)
 {
-	if (stream)
-		((Stream *)stream)->error = ((Stream *)stream)->end_of_file = 0;
+	EXPECT(stream, );
+	((Stream *)stream)->error = ((Stream *)stream)->end_of_file = 0;
 }
 
 CRT int fputws(const wchar_t *text, void *stream)
