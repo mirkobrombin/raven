@@ -941,6 +941,62 @@ void only_2010()
 	say("gamma: %.10f", found<double(double)>("?_XLgamma@tr1@std@@YANN@Z")(4.5));
 }
 #endif
+
+#if RAVEN_CXX_VERSION <= 90
+// What every call does with a stream that already stands in one of the eight states.
+void states()
+{
+	for (int state = 0; state < 8; ++state) {
+		const auto from = static_cast<std::ios_base::iostate>(state);
+		const auto read = [&](const char *what, auto &&call) {
+			std::istringstream text("abcdefghij");
+			text.ignore(4);
+			text.clear(from);
+			const int answer = static_cast<int>(call(text));
+			const int after = text.rdstate(), count = static_cast<int>(text.gcount());
+			text.clear();
+			const int place = static_cast<int>(text.rdbuf()->pubseekoff(0, std::ios_base::cur, std::ios_base::in));
+			say("%s from %d: %d state %d count %d at %d", what, state, answer, after, count, place);
+		};
+		char room[8] = {};
+		read("seekg by", [](auto &text) { return text.seekg(-2, std::ios_base::end).fail(); });
+		read("seekg to", [](auto &text) { return text.seekg(1).fail(); });
+		read("seekg out", [](auto &text) { return text.seekg(100).fail(); });
+		read("tellg", [](auto &text) { return text.tellg(); });
+		read("unget", [](auto &text) { return text.unget().fail(); });
+		read("putback", [](auto &text) { return text.putback('d').fail(); });
+		read("wrong putback", [](auto &text) { return text.putback('x').fail(); });
+		read("peek", [](auto &text) { return text.peek(); });
+		read("get", [](auto &text) { return text.get(); });
+		read("sync", [](auto &text) { return text.sync(); });
+		read("read", [&](auto &text) { return text.read(room, 3).fail(); });
+		read("read all", [&](auto &text) { return text.read(room, 7).fail(); });
+		read("readsome", [&](auto &text) { return text.readsome(room, 3); });
+		read("getline", [&](auto &text) { return text.getline(room, 8).fail(); });
+		read("get many", [&](auto &text) { return text.get(room, 4).fail(); });
+		read("ignore", [](auto &text) { return text.ignore(2).fail(); });
+		read("ignore to", [](auto &text) { return text.ignore(9, 'g').fail(); });
+		read("ws", [](auto &text) { return std::ws(text).fail(); });
+		read("word", [](auto &text) { std::string word; return (text >> word).fail(); });
+		const auto write = [&](const char *what, auto &&call) {
+			std::ostringstream text;
+			text << "abcd";
+			text.clear(from);
+			const int answer = static_cast<int>(call(text)), after = text.rdstate();
+			text.clear();
+			say("%s from %d: %d state %d text %s at %d", what, state, answer, after, text.str().c_str(), static_cast<int>(text.tellp()));
+		};
+		write("seekp by", [](auto &text) { return text.seekp(-2, std::ios_base::end).fail(); });
+		write("seekp to", [](auto &text) { return text.seekp(1).fail(); });
+		write("tellp", [](auto &text) { return text.tellp(); });
+		write("put", [](auto &text) { return text.put('x').fail(); });
+		write("write", [](auto &text) { return text.write("xy", 2).fail(); });
+		write("flush", [](auto &text) { return text.flush().fail(); });
+		write("number", [](auto &text) { return (text << 12).fail(); });
+	}
+}
+#endif
+
 }
 
 extern "C" void cxx_2013_entry()
