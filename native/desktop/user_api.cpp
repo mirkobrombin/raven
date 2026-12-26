@@ -2,10 +2,10 @@
 #include "nt/shared_names.h"
 #include "nt/raven_input.h"
 #include "nt/text.h"
+#include "nt/text_tables.h"
 
 #include <algorithm>
 #include <cstdio>
-#include <cwctype>
 #include <utility>
 
 namespace raven {
@@ -237,10 +237,10 @@ void NativeWindows::register_api(ApiRegistry &registry)
 			call.write(call[0], bytes);
 			call.ret(call.u32(1));
 		});
-	registry.add("IsCharAlphaW", 1, [](ApiCall &call) { call.ret(std::iswalpha(wint_t(call.u32(0) & 0xffff)) != 0); });
-	registry.add("IsCharAlphaNumericW", 1, [](ApiCall &call) { call.ret(std::iswalnum(wint_t(call.u32(0) & 0xffff)) != 0); });
-	registry.add("IsCharLowerW", 1, [](ApiCall &call) { call.ret(std::iswlower(wint_t(call.u32(0) & 0xffff)) != 0); });
-	registry.add("IsCharUpperW", 1, [](ApiCall &call) { call.ret(std::iswupper(wint_t(call.u32(0) & 0xffff)) != 0); });
+	registry.add("IsCharAlphaW", 1, [](ApiCall &call) { call.ret((windows_class(1, char16_t(call[0])) & 0x100) != 0); });
+	registry.add("IsCharAlphaNumericW", 1, [](ApiCall &call) { call.ret((windows_class(1, char16_t(call[0])) & 0x104) != 0); });
+	registry.add("IsCharLowerW", 1, [](ApiCall &call) { call.ret((windows_class(1, char16_t(call[0])) & 0x2) != 0); });
+	registry.add("IsCharUpperW", 1, [](ApiCall &call) { call.ret((windows_class(1, char16_t(call[0])) & 0x1) != 0); });
 	registry.add("MessageBeep", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("LockWindowUpdate", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("NotifyWinEvent", 4, [](ApiCall &) {});
