@@ -4944,6 +4944,100 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ole_clipboard_x${width} COMMAND raven --run-process --execution=native ${ole_clipboard_client})
                     set_tests_properties(native_ole_clipboard_x${width} PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-clipboard-prefix${width})
+                    # The clipboard among windows, threads and processes, held against what Windows answered.
+                    set(clipboard_share_client ${CMAKE_CURRENT_BINARY_DIR}/clipboard-share${width}.exe)
+                    set(clipboard_share_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    add_custom_command(OUTPUT ${clipboard_share_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${clipboard_share_client} ${clipboard_share_source}/clipboard_share_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${clipboard_share_source}/clipboard_share_client.c ${clipboard_share_source}/clipboard_share_answers.inc
+                            ${clipboard_share_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(clipboard_share_fixture${width} ALL DEPENDS ${clipboard_share_client})
+                    add_test(NAME native_clipboard_share_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${clipboard_share_client})
+                    set_tests_properties(native_clipboard_share_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/clipboard-share-prefix${width})
+                    # What menus answer of their items after each way of making and changing them, held against what Windows answered.
+                    set(menu_items_client ${CMAKE_CURRENT_BINARY_DIR}/menu-items${width}.exe)
+                    set(menu_items_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    add_custom_command(OUTPUT ${menu_items_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${menu_items_client} ${menu_items_source}/menu_items_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${menu_items_source}/menu_items_client.c ${menu_items_source}/menu_items_answers.inc
+                            ${menu_items_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(menu_items_fixture${width} ALL DEPENDS ${menu_items_client})
+                    add_test(NAME native_menu_items_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${menu_items_client})
+                    set_tests_properties(native_menu_items_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/menu-items-prefix${width})
+                    # The questions and changes of SystemParametersInfo with what is stored and told of them, held against what Windows answered.
+                    set(system_values_client ${CMAKE_CURRENT_BINARY_DIR}/system-values${width}.exe)
+                    set(system_values_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    add_custom_command(OUTPUT ${system_values_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${system_values_client} ${system_values_source}/system_values_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -ladvapi32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${system_values_source}/system_values_client.c ${system_values_source}/system_values_answers.inc
+                            ${system_values_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(system_values_fixture${width} ALL DEPENDS ${system_values_client})
+                    add_test(NAME native_system_values_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${system_values_client})
+                    set_tests_properties(native_system_values_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/system-values-prefix${width})
+                    set(ansi_windows_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(ansi_windows_client ${CMAKE_CURRENT_BINARY_DIR}/ansi-windows${width}.exe)
+                    add_custom_command(OUTPUT ${ansi_windows_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${ansi_windows_client} ${ansi_windows_source}/ansi_windows_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${ansi_windows_source}/ansi_windows_client.c ${ansi_windows_source}/ansi_windows_answers.inc
+                            ${ansi_windows_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(ansi_windows_fixture${width} ALL DEPENDS ${ansi_windows_client})
+                    add_test(NAME native_ansi_windows_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${ansi_windows_client})
+                    set_tests_properties(native_ansi_windows_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ansi-windows-prefix${width})
+                    set(dpi_contexts_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(dpi_contexts_client ${CMAKE_CURRENT_BINARY_DIR}/dpi-contexts${width}.exe)
+                    add_custom_command(OUTPUT ${dpi_contexts_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${dpi_contexts_client} ${dpi_contexts_source}/dpi_contexts_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${dpi_contexts_source}/dpi_contexts_client.c ${dpi_contexts_source}/dpi_contexts_answers.inc
+                            ${dpi_contexts_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(dpi_contexts_fixture${width} ALL DEPENDS ${dpi_contexts_client})
+                    add_test(NAME native_dpi_contexts_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${dpi_contexts_client})
+                    set_tests_properties(native_dpi_contexts_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dpi-contexts-prefix${width})
+                    set(copy_image_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(copy_image_client ${CMAKE_CURRENT_BINARY_DIR}/copy-image${width}.exe)
+                    add_custom_command(OUTPUT ${copy_image_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${copy_image_client} ${copy_image_source}/copy_image_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${copy_image_source}/copy_image_client.c ${copy_image_source}/copy_image_answers.inc
+                            ${copy_image_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(copy_image_fixture${width} ALL DEPENDS ${copy_image_client})
+                    add_test(NAME native_copy_image_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${copy_image_client})
+                    set_tests_properties(native_copy_image_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/copy-image-prefix${width})
+                    set(ole_manners_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(ole_manners_client ${CMAKE_CURRENT_BINARY_DIR}/ole-manners${width}.exe)
+                    add_custom_command(OUTPUT ${ole_manners_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${ole_manners_client} ${ole_manners_source}/ole_manners_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lole32 -loleaut32 -luuid -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${ole_manners_source}/ole_manners_client.c ${ole_manners_source}/ole_manners_answers.inc
+                            ${ole_manners_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(ole_manners_fixture${width} ALL DEPENDS ${ole_manners_client})
+                    add_test(NAME native_ole_manners_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${ole_manners_client})
+                    set_tests_properties(native_ole_manners_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-manners-prefix${width})
                     set(snapshot_client ${CMAKE_CURRENT_BINARY_DIR}/thread-snapshot${width}.exe)
                     add_custom_command(OUTPUT ${snapshot_client}
                         COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
