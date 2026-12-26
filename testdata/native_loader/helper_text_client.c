@@ -224,3 +224,89 @@ static void layouts(font_type *font)
 	height = CALL(font, DrawTextA, &own_sprite, NULL, -1, NULL, 0, COLOR);
 	note(" %d\n", height);
 }
+
+static void sizes(void)
+{
+	static const int heights[] = {-1, -5, -8, -10, -20, -40, 0, 1, 2, 6, 12, 23, 40, 72, 100, 130, 250, 258};
+	for (int height = 0; height < ARRAYSIZE(heights); ++height)
+		for (int levels = 0; levels < 4; ++levels) {
+			font_type *font = NULL;
+			TEXTMETRICW metrics = {0};
+			RECT box = {0};
+			POINT place = {0};
+			const HRESULT result = CREATE_FONT(device, heights[height], 0, FW_NORMAL, levels == 3 ? 30 : levels, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+				levels == 2 ? NONANTIALIASED_QUALITY : DEFAULT_QUALITY, DEFAULT_PITCH, L"RavenHelper", &font);
+			note("font %d %d: %x", heights[height], levels, result);
+			if (FAILED(result)) {
+				note("\n");
+				continue;
+			}
+			CALL(font, GetTextMetricsW, &metrics);
+			note(" height %d ascent %d", metrics.tmHeight, metrics.tmAscent);
+			for (UINT glyph = 0; glyph < 9; ++glyph) {
+#if DIRECT3D == 9
+				IDirect3DTexture9 *texture = NULL;
+				const HRESULT given = CALL(font, GetGlyphData, glyph, &texture, &box, &place);
+				D3DSURFACE_DESC desc = {0};
+				if (texture) {
+					CALL(texture, GetLevelDesc, 0, &desc);
+					if (glyph == 0)
+						{
+							note(" %d", desc.Width);
+							note("x%d", desc.Height);
+							note(" levels %d", CALL(texture, GetLevelCount));
+							note(" format %d", desc.Format);
+							note(" pool %d", desc.Pool);
+							note(" usage %x", desc.Usage);
+						}
+					CALL(texture, Release);
+				}
+#else
+				ID3D10ShaderResourceView *texture = NULL;
+				const HRESULT given = CALL(font, GetGlyphData, glyph, &texture, &box, &place);
+				D3D10_TEXTURE2D_DESC desc = {0};
+				if (texture) {
+					ID3D10Texture2D *resource;
+					D3D10_SHADER_RESOURCE_VIEW_DESC view;
+					CALL(texture, GetResource, (ID3D10Resource **)&resource);
+					CALL(texture, GetDesc, &view);
+					CALL(resource, GetDesc, &desc);
+					if (glyph == 0)
+						note(" %dx%d levels %d of %d format %d usage %d bind %x view %d %d", desc.Width, desc.Height, desc.MipLevels, desc.ArraySize, desc.Format, desc.Usage,
+							desc.BindFlags, view.ViewDimension, view.Format);
+					CALL(resource, Release);
+					CALL(texture, Release);
+				}
+#endif
+				note(" [%x %d %d,%d,%d,%d %d,%d]", given, texture != NULL, box.left, box.top, box.right, box.bottom, place.x, place.y);
+			}
+			note(" left %d\n", CALL(font, Release));
+		}
+}
+
+/* Where a line may end: the width leaves room for four letters. */
+static void breaks(font_type *font)
+{
+	static const WCHAR between[] = L".,;:!?-_/\\'\"()[]{}<>+*=%$#@|~^1\x00a0\x00ad\x00b7\x00e9\x0416\x05d0\x0627\x0e01\x2010\x2013\x2014\x2019\x2026\x200b\x20ac\x3001\x3042\x4e00\xac00\xff21";
+	static const RECT rect = {0, 0, 40, 500};
+	for (int index = 0; between[index]; ++index) {
+		const WCHAR texts[][8] = {{'A', 'A', between[index], 'A', 'A', 'A', 0}, {'A', 'A', between[index], between[index], 'A', 'A', 0},
+			{'A', ' ', between[index], 'A', 'A', 'A', 0}, {'A', 'A', between[index], ' ', 'A', 'A', 0}};
+		note("between %x:", between[index]);
+		for (int text = 0; text < ARRAYSIZE(texts); ++text) {
+			RECT drawn = rect;
+			const INT height = CALL(font, DrawTextW, &own_sprite, texts[text], -1, &drawn, DT_WORDBREAK, COLOR);
+			note(" = %d\n", height);
+		}
+	}
+	static const WCHAR *const texts[] = {L"A12AAA", L"A1.2AAA", L"AAA12", L"12AAAA", L"1.2.3.4.5", L"1,234,567", L"AA..AAA", L"\x4e00\x4e00\x4e00\x4e00\x4e00\x4e00", L"AB\x05d0\x05d1 AB",
+		L"\x05d0\x05d1", L"AB \x05d0\x05d1 CD", L"A\xd83d\xde00" L"B", L"A\x0301" L"B", L"A\x0001" L"B", L"A\x007f" L"B", L"A\x200d" L"B", L"A\x2028" L"B", L"A\x000b" L"B", L"A\x000c" L"B"};
+	static const UINT formats[] = {0, DT_WORDBREAK, DT_WORDBREAK | DT_RTLREADING, DT_RTLREADING | DT_CENTER, DT_RTLREADING | DT_RIGHT, DT_SINGLELINE | DT_WORDBREAK};
+	for (int text = 0; text < ARRAYSIZE(texts); ++text)
+		for (int format = 0; format < ARRAYSIZE(formats); ++format) {
+			RECT drawn = rect;
+			note("shaped %d %x:", text, formats[format]);
+			const INT height = CALL(font, DrawTextW, &own_sprite, texts[text], -1, &drawn, formats[format], COLOR);
+			note(" = %d\n", height);
+		}
+}
