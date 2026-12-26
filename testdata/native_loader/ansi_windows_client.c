@@ -393,3 +393,89 @@ static INT_PTR WINAPI wide_dialog(HWND window, UINT message, WPARAM wide, LPARAM
 	seen("wide", FALSE, message, wide, lengthy, &done);
 	return done;
 }
+
+static void dialogs(HWND narrow, HWND wide)
+{
+	static const struct { DLGTEMPLATE shape; WORD rest[6]; } shape = {{WS_POPUP, 0, 0, 0, 0, 50, 50}, {0, 0, 'd', 0, 0, 0}};
+	for (int way = 0; way < 2; ++way) {
+		const HWND dialog = way ? CreateDialogIndirectParamA(GetModuleHandleA(NULL), &shape.shape, NULL, narrow_dialog, 0) :
+			CreateDialogIndirectParamW(GetModuleHandleA(NULL), &shape.shape, NULL, wide_dialog, 0);
+		note("dialog %d: unicode", way);
+		note(" %d", IsWindowUnicode(dialog));
+		note(" %d", GetWindowLongPtrA(dialog, DWLP_DLGPROC) == (LONG_PTR)(way ? narrow_dialog : wide_dialog));
+		note(" %d", GetWindowLongPtrW(dialog, DWLP_DLGPROC) == (LONG_PTR)(way ? narrow_dialog : wide_dialog));
+		one(dialog, WM_SETTEXT, 0, 1);
+		one(dialog, WM_CHAR, 0x20ac, 0);
+		one(dialog, WM_SETTINGCHANGE, 0, 1);
+		one(dialog, WM_GETTEXT, 20, 2);
+		one(dialog, WM_NOTIFYFORMAT, 5, 0);
+		note(" format %d", (int)SendMessageW(dialog, WM_NOTIFYFORMAT, (WPARAM)dialog, NF_QUERY));
+		SetWindowLongPtrA(dialog, DWLP_DLGPROC, (LONG_PTR)narrow_dialog);
+		one(dialog, WM_SETTEXT, 0, 1);
+		SetWindowLongPtrW(dialog, DWLP_DLGPROC, (LONG_PTR)wide_dialog);
+		one(dialog, WM_SETTEXT, 0, 1);
+		note("\n");
+		DestroyWindow(dialog);
+	}
+	for (int which_window = 0; which_window < 2; ++which_window) {
+		const HWND window = which_window ? wide : narrow;
+		note("format %d", (int)SendMessageW(window, WM_NOTIFYFORMAT, (WPARAM)window, NF_QUERY));
+		note(" %d", (int)SendMessageA(window, WM_NOTIFYFORMAT, (WPARAM)window, NF_QUERY));
+		note(" %d", (int)DefWindowProcA(window, WM_NOTIFYFORMAT, (WPARAM)window, NF_QUERY));
+		note(" %d", (int)DefWindowProcW(window, WM_NOTIFYFORMAT, (WPARAM)window, NF_QUERY));
+		/* The default procedures take text of their own kind whatever the window's is. */
+		WCHAR text[40] = {0};
+		char small[40] = {0};
+		note(" default %d", (int)DefWindowProcA(window, WM_SETTEXT, 0, (LPARAM)narrow_text));
+		note(" %d", GetWindowTextW(window, text, 40));
+		show_string(text);
+		note(" %d", (int)DefWindowProcW(window, WM_SETTEXT, 0, (LPARAM)L"\x3b1z"));
+		note(" %d", GetWindowTextA(window, small, 40));
+		show_string(small);
+		note(" %d", (int)DefWindowProcA(window, WM_GETTEXT, 40, (LPARAM)small));
+		show_string(small);
+		note(" %d", (int)DefWindowProcW(window, WM_GETTEXT, 40, (LPARAM)text));
+		show_string(text);
+		note(" %d", (int)DefWindowProcA(window, WM_GETTEXTLENGTH, 0, 0));
+		note(" %d", (int)DefWindowProcW(window, WM_GETTEXTLENGTH, 0, 0));
+		note(" %d", InternalGetWindowText(window, text, 40));
+		show_string(text);
+		note("\n");
+	}
+}
+
+/* The other ways to send. */
+static void other_ways(HWND narrow, HWND wide)
+{
+	for (int which_window = 0; which_window < 2; ++which_window) {
+		const HWND window = which_window ? wide : narrow;
+		DWORD_PTR answer = 0;
+		note("ways %d:", which_window);
+		watching = TRUE;
+		given = (LPARAM)narrow_text;
+		note(" timeout");
+		SendMessageTimeoutA(window, WM_SETTEXT, 0, given, 0, 1000, &answer);
+		note(" = %d notify", (int)answer);
+		SendNotifyMessageA(window, WM_SETTEXT, 0, given);
+		note(" text");
+		SetWindowTextA(window, narrow_text);
+		given = (LPARAM)wide_text;
+		note("; timeout");
+		SendMessageTimeoutW(window, WM_SETTEXT, 0, given, 0, 1000, &answer);
+		note(" = %d notify", (int)answer);
+		SendNotifyMessageW(window, WM_SETTEXT, 0, given);
+		note(" text");
+		SetWindowTextW(window, wide_text);
+		given = 0;
+		char small[40] = {0};
+		WCHAR text[40] = {0};
+		note("; get %d", GetWindowTextA(window, small, 40));
+		show_string(small);
+		note(" %d", GetWindowTextW(window, text, 40));
+		show_string(text);
+		note(" length %d", GetWindowTextLengthA(window));
+		note(" %d", GetWindowTextLengthW(window));
+		watching = FALSE;
+		note("\n");
+	}
+}
