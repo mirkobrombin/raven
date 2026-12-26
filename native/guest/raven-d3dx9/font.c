@@ -98,38 +98,7 @@ static BOOL WINAPI font_metrics_w(ID3DXFont *iface, TEXTMETRICW *out)
 
 static HDC WINAPI font_get_context(ID3DXFont *iface)
 {
-
-static HRESULT find_glyph(font *self, UINT index, glyph **out)
-{
-	glyph **const bucket = &self->glyphs[index % BUCKETS];
-	for (glyph *own = *bucket; own; own = own->next)
-		if (own->index == index) {
-			*out = own;
-			return D3D_OK;
-		}
-	glyph *const own = ALLOC(sizeof *own);
-	if (!own)
-		return E_OUTOFMEMORY;
-	own->index = index;
-	const HRESULT result = draw_glyph(self, own);
-	if (FAILED(result)) {
-		FREE(own);
-		return result;
-	}
-	own->next = *bucket;
-	*bucket = own;
-	*out = own;
-	return D3D_OK;
-}
-
-/* The smaller levels of the sheets that got glyphs since. */
-static void refresh_sheets(font *self)
-{
-	for (UINT index = 0; index < self->sheet_count; ++index)
-		if (self->sheets[index].changed) {
-			D3DXFilterTexture((IDirect3DBaseTexture9 *)self->sheets[index].texture, NULL, 0, D3DX_DEFAULT);
-			self->sheets[index].changed = FALSE;
-		}
+	return ((font *)iface)->letters.context;
 }
 
 static HRESULT WINAPI font_glyph_data(ID3DXFont *iface, UINT index, IDirect3DTexture9 **texture, RECT *box, POINT *place)
