@@ -355,10 +355,14 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			const int32_t left = std::min(x, x + advance), right = std::max(x, x + advance);
 			painter.fill(std::max(left, clip.left), std::max(y, clip.top), std::min(right, clip.right), std::min(y + metrics.height, clip.bottom), brush);
 		}
-		if (units.empty() || advance == 0)
+		if (units.empty())
 			return advance;
+		// What a run says of its advances may be less than its ink takes, or nothing at all, as for a glyph drawn by itself.
+		int32_t reach = std::max(advance, 0);
+		for (const auto offset : offsets)
+			reach = std::max(reach, offset);
 		const int32_t margin = 4;
-		const uint32_t box_width = uint32_t(std::min<int64_t>(int64_t(advance) + 2 * margin + 2 * metrics.height, 16384));
+		const uint32_t box_width = uint32_t(std::min<int64_t>(int64_t(reach) + 2 * margin + 2 * metrics.height, 16384));
 		const uint32_t box_height = uint32_t(metrics.height + 4);
 		std::vector<uint8_t> coverage;
 		try {
