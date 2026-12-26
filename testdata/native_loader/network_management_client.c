@@ -274,3 +274,74 @@ static void questions(void)
 	ask(session, "nobody", GET, &list);
 	u_long waiting = 0;
 	int tries = 0;
+	for (BYTE bytes[256]; !ioctlsocket(agent, FIONREAD, &waiting) && waiting && recv(agent, (char *)bytes, sizeof bytes, 0) > 0;)
+		++tries;
+	note("asked %d", tries);
+	note(" times, closed %d", close_agent(session));
+	note("\n");
+	session = open_agent("nowhere.invalid", "public", 100, 1);
+	note("nowhere %d\n", session != NULL);
+}
+
+/* ---- The system's own agent ---- */
+
+static BOOL (WINAPI *query)(BYTE, bindings *, LONG *, LONG *);
+
+static void look(const char *what, BYTE kind, const UINT *ids, UINT count)
+{
+	bindings list = list_of(1);
+	LONG status = 77, wrong = 88;
+	list.list[0].name = copied(ids, count);
+	list.list[0].value.kind = 5;
+	const BOOL done = query(kind, &list, &status, &wrong);
+	note("%s: %d status %d wrong %d type %x name ", what, done, (int)status, (int)wrong, list.list[0].value.kind);
+	note_name(&list.list[0].name);
+	note("\n");
+	free_list(&list);
+}
+
+static void own_agent(void)
+{
+	static const UINT number[] = {1, 3, 6, 1, 2, 1, 2, 1, 0}, whole[] = {1, 3, 6, 1, 2, 1, 2, 1}, nowhere[] = {1, 3, 6, 1, 2, 1, 2, 2, 1, 6, 9999},
+		other[] = {1, 3, 6, 1, 4}, forwarding[] = {1, 3, 6, 1, 2, 1, 4, 1}, connections[] = {1, 3, 6, 1, 2, 1, 6, 8, 0}, received[] = {1, 3, 6, 1, 2, 1, 7};
+	const HMODULE library = LoadLibraryW(L"inetmib1.dll");
+	BOOL (WINAPI *const start)(DWORD, HANDLE *, object *) = (void *)GetProcAddress(library, "SnmpExtensionInit");
+	HANDLE event = NULL;
+	object region = {0};
+	query = (void *)GetProcAddress(library, "SnmpExtensionQuery");
+	const BOOL started = start(GetTickCount(), &event, &region);
+	note("agent %d region ", started);
+	note_name(&region);
+	note("\n");
+	look("a number", GET, number, ARRAYSIZE(number));
+	look("no instance", GET, whole, ARRAYSIZE(whole));
+	look("no such row", GET, nowhere, ARRAYSIZE(nowhere));
+	look("another's", GET, other, ARRAYSIZE(other));
+	look("the next one", GET_NEXT, whole, ARRAYSIZE(whole));
+	look("forwarding", GET_NEXT, forwarding, ARRAYSIZE(forwarding));
+	look("connections", GET_NEXT, connections, ARRAYSIZE(connections));
+	look("datagrams", GET_NEXT, received, ARRAYSIZE(received));
+	look("changing", SET, number, ARRAYSIZE(number));
+}
+
+void raven_entry(void)
+{
+	const HMODULE values = LoadLibraryW(L"snmpapi.dll"), manager = LoadLibraryW(L"mgmtapi.dll");
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	take_memory = (void *)GetProcAddress(values, "SnmpUtilMemAlloc");
+	free_list = (void *)GetProcAddress(values, "SnmpUtilVarBindListFree");
+	free_name = (void *)GetProcAddress(values, "SnmpUtilOidFree");
+	to_text = (void *)GetProcAddress(manager, "SnmpMgrOidToStr");
+	to_name = (void *)GetProcAddress(manager, "SnmpMgrStrToOid");
+	open_agent = (void *)GetProcAddress(manager, "SnmpMgrOpen");
+	ask_agent = (void *)GetProcAddress(manager, "SnmpMgrRequest");
+	close_agent = (void *)GetProcAddress(manager, "SnmpMgrClose");
+	control = (void *)GetProcAddress(manager, "SnmpMgrCtl");
+	names();
+	questions();
+	own_agent();
+	measured_end();
+}
