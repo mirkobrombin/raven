@@ -413,6 +413,85 @@ static HRESULT WINAPI older_register(IFilterMapper *self, CLSID filter, LPCWSTR 
 }
 
 static HRESULT WINAPI older_instance(IFilterMapper *self, CLSID filter, LPCWSTR name, CLSID *out) { return (void)self, (void)filter, (void)name, (void)out, E_NOTIMPL; }
+
+static HRESULT WINAPI older_pin(IFilterMapper *self, CLSID filter, LPCWSTR name, BOOL shows, BOOL output, BOOL zero, BOOL many, CLSID leads_to, LPCWSTR leads_to_pin)
+{
+	WCHAR path[400], text[40];
+	HRESULT status;
+	HKEY key;
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	class_key(&filter, NULL, path);
+	if (FAILED(status = open_there(path, &key)))
+		return status;
+	RegCloseKey(key);
+	class_key(&filter, name, path);
+	if (FAILED(status = open_key(path, &key)))
+		return status;
+	set_number(key, L"Direction", !!output);
+	set_number(key, L"IsRendered", !!shows);
+	set_number(key, L"AllowedZero", !!zero);
+	status = set_number(key, L"AllowedMany", !!many);
+	if (!same(&leads_to, &GUID_NULL)) {
+		StringFromGUID2(&leads_to, text, ARRAYSIZE(text));
+		set_text(key, L"ConnectsToFilter", text);
+	}
+	if (leads_to_pin)
+		set_text(key, L"ConnectsToPin", leads_to_pin);
+	RegCloseKey(key);
+	return status;
+}
+
+static HRESULT WINAPI older_type(IFilterMapper *self, CLSID filter, LPCWSTR name, CLSID major, CLSID minor)
+{
+	WCHAR path[400], type[100] = L"Types\\";
+	HRESULT status;
+	HKEY key, made;
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	class_key(&filter, name, path);
+	if (FAILED(status = open_there(path, &key)))
+		return status;
+	StringFromGUID2(&major, type + lstrlenW(type), 40);
+	lstrcatW(type, L"\\");
+	StringFromGUID2(&minor, type + lstrlenW(type), 40);
+	if (SUCCEEDED(status = registry_result(RegCreateKeyExW(key, type, 0, NULL, 0, KEY_WRITE, NULL, &made, NULL))))
+		RegCloseKey(made);
+	RegCloseKey(key);
+	return status;
+}
+
+/* What was never registered is gone as well. */
+static HRESULT WINAPI older_unregister(IFilterMapper *self, CLSID filter)
+{
+	WCHAR path[400] = L"Filter\\";
+	HKEY key;
+	(void)self;
+	StringFromGUID2(&filter, path + lstrlenW(path), 40);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+	class_key(&filter, NULL, path);
+	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ | KEY_WRITE, &key)) {
+		RegDeleteValueW(key, L"Merit");
+		RegDeleteTreeW(key, L"Pins");
+		RegCloseKey(key);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI older_unregister_instance(IFilterMapper *self, CLSID instance) { return (void)self, (void)instance, E_NOTIMPL; }
+
+static HRESULT WINAPI older_unregister_pin(IFilterMapper *self, CLSID filter, LPCWSTR name)
+{
+	WCHAR path[400];
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	class_key(&filter, name, path);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+	return S_OK;
+}
 {
 	mapper *const made = LocalAlloc(LPTR, sizeof *made);
 	HRESULT status;
