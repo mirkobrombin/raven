@@ -163,3 +163,85 @@ bool is_final(const agent_status &status)
 {
 	return status == agent_canceled || status == agent_done;
 }
+
+// Only the thread that takes the right to cancel away may run the agent.
+void __cdecl run_agent(void *data)
+{
+	raven_agent *const agent = static_cast<raven_agent *>(data);
+	if (!InterlockedCompareExchange(&agent->cancelable, FALSE, TRUE))
+		return;
+	send(agent->status, agent_started);
+	agent->run(agent->object);
+}
+
+}
+
+OLDER raven_agent *__cdecl raven_agent_make(Scheduler *scheduler, ScheduleGroup *group, void(__cdecl *run)(void *), void *object)
+{
+	raven_agent *const agent = new raven_agent;
+	agent->scheduler = scheduler;
+	agent->group = group;
+	agent->run = run;
+	agent->object = object;
+	send(agent->status, agent_created);
+	return agent;
+}
+
+OLDER void __cdecl raven_agent_destroy(raven_agent *agent)
+{
+	delete agent;
+}
+
+OLDER ISource<agent_status> *__cdecl raven_agent_status_port(raven_agent *agent)
+{
+	return &agent->status;
+}
+
+// What an agent's status is to the blocks of 2010.
+OLDER ISource<agent_status> *__cdecl raven_agent_older_port(raven_agent *agent)
+{
+	return &agent->older_port;
+}
+
+OLDER agent_status __cdecl raven_agent_status(raven_agent *agent)
+{
+	return status_of(agent);
+}
+
+OLDER bool __cdecl raven_agent_start(raven_agent *agent)
+{
+	if (!InterlockedCompareExchange(&agent->startable, FALSE, TRUE))
+		return false;
+	send(agent->status, agent_runnable);
+	if (agent->group)
+		agent->group->ScheduleTask(run_agent, agent);
+	else if (agent->scheduler)
+		agent->scheduler->ScheduleTask(run_agent, agent);
+	else
+		CurrentScheduler::ScheduleTask(run_agent, agent);
+	return true;
+}
+
+OLDER bool __cdecl raven_agent_cancel(raven_agent *agent)
+{
+	InterlockedExchange(&agent->startable, FALSE);
+	if (!InterlockedCompareExchange(&agent->cancelable, FALSE, TRUE))
+		return false;
+	send(agent->status, agent_canceled);
+	return true;
+}
+
+OLDER bool __cdecl raven_agent_done(raven_agent *agent)
+{
+	InterlockedExchange(&agent->startable, FALSE);
+	InterlockedExchange(&agent->cancelable, FALSE);
+	if (is_final(status_of(agent)))
+		return false;
+	send(agent->status, agent_done);
+	return true;
+}
+
+OLDER agent_status __cdecl raven_agent_wait(raven_agent *agent, unsigned int milliseconds)
+{
+	return receive<agent_status>(agent->status, is_final, milliseconds);
+}
