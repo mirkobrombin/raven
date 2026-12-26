@@ -543,3 +543,82 @@ static void show_handles(void)
 /* ---- caches ---- */
 
 static BOOL CALLBACK go_on(ULONG_PTR wanted) { return (BOOL)wanted; }
+
+static void show_cache(void)
+{
+	IOleCache2 *cache;
+	IViewObject *view;
+	IPersistStorage *stored;
+	IStorage *storage;
+	DWORD cookie, frozen;
+	HRESULT status = CreateDataCache(NULL, &GUID_NULL, &IID_IOleCache2, (void **)&cache);
+	note("cache %08lx\n", status);
+	IOleCache2_QueryInterface(cache, &IID_IViewObject, (void **)&view);
+	IOleCache2_QueryInterface(cache, &IID_IPersistStorage, (void **)&stored);
+	status = StgCreateDocfile(NULL, STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE | STGM_DELETEONRELEASE, 0, &storage);
+	status = IPersistStorage_InitNew(stored, storage);
+	note("new %08lx\n", status);
+	for (CLIPFORMAT format = 0; format <= CF_DIBV5; ++format) {
+		note("format %d:", format);
+		for (int medium = 0; medium < 8; ++medium) {
+			FORMATETC asked = {format, NULL, DVASPECT_THUMBNAIL, -1, medium ? 1u << (medium - 1) : 0};
+			status = IOleCache2_Cache(cache, &asked, 0, &cookie);
+			note(" %lx", status);
+			if (SUCCEEDED(status) && cookie)
+				IOleCache2_Uncache(cache, cookie);
+		}
+		note("\n");
+	}
+	FORMATETC picture = {CF_METAFILEPICT, NULL, DVASPECT_ICON, -1, TYMED_MFPICT}, blank = {0, NULL, DVASPECT_ICON, -1, TYMED_MFPICT};
+	status = IOleCache2_Cache(cache, &blank, 0, &cookie);
+	note("icon %08lx\n", status);
+	status = IOleCache2_Cache(cache, &blank, 0, &cookie);
+	note("icon again %08lx\n", status);
+	status = IOleCache2_Cache(cache, &picture, 0, &cookie);
+	note("icon as picture %08lx\n", status);
+	STGMEDIUM medium = {TYMED_MFPICT};
+	medium.hMetaFilePict = OleMetafilePictFromIconAndLabel(LoadIconW(NULL, (const WCHAR *)IDI_APPLICATION), (WCHAR *)L"name", (WCHAR *)L"file.exe", 0);
+	note("picture %d\n", medium.hMetaFilePict != NULL);
+	picture.dwAspect = DVASPECT_CONTENT;
+	status = IOleCache2_SetData(cache, &picture, &medium, FALSE);
+	note("data of another aspect %08lx\n", status);
+	picture.dwAspect = DVASPECT_ICON;
+	status = IOleCache2_SetData(cache, &picture, &medium, FALSE);
+	note("data %08lx\n", status);
+	ReleaseStgMedium(&medium);
+	const HDC canvas = CreateCompatibleDC(NULL);
+	const RECTL place = {0, 0, 100, 100};
+	for (DWORD aspect = 1; aspect <= 8; aspect *= 2) {
+		status = IViewObject_Draw(view, aspect, -1, NULL, NULL, NULL, canvas, &place, NULL, NULL, 0);
+		note("draw %lu %08lx", aspect, status);
+		status = IViewObject_Draw(view, aspect, -1, NULL, NULL, NULL, canvas, &place, NULL, go_on, 1);
+		note(" %08lx", status);
+		status = IViewObject_Draw(view, aspect, -1, NULL, NULL, NULL, canvas, &place, NULL, go_on, 0);
+		note(" %08lx", status);
+		frozen = 0;
+		status = IViewObject_Freeze(view, aspect, -1, NULL, &frozen);
+		note(", freeze %08lx %d", status, frozen != 0);
+		const DWORD first = frozen;
+		status = IViewObject_Freeze(view, aspect, -1, NULL, &frozen);
+		note(" %08lx %d", status, first && frozen == first);
+		status = IViewObject_Unfreeze(view, first);
+		note(" %08lx\n", status);
+	}
+	status = IViewObject_Unfreeze(view, 0xdead);
+	note("unfreeze %08lx\n", status);
+	DeleteDC(canvas);
+	status = IOleCache2_InitCache(cache, NULL);
+	note("fill from nothing %08lx\n", status);
+	status = IPersistStorage_Save(stored, storage, TRUE);
+	note("save %08lx", status);
+	status = IPersistStorage_SaveCompleted(stored, NULL);
+	note(" %08lx", status);
+	status = IPersistStorage_IsDirty(stored);
+	note(" %08lx\n", status);
+	IPersistStorage_Release(stored);
+	IViewObject_Release(view);
+	note("left %lu\n", IOleCache2_Release(cache));
+	IStorage_Release(storage);
+}
+
+/* ---- the handler of a class nobody has ---- */
