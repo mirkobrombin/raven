@@ -77,3 +77,67 @@ static void show_glyph(WORD glyph, const WCHAR *text, int length)
 		}
 	note(" ?");
 }
+
+static void shape(BOOL logical)
+{
+	for (int at = 0; at < ARRAYSIZE(texts); ++at) {
+		const int length = lstrlenW(texts[at].text);
+		SCRIPT_CONTROL control = {0};
+		SCRIPT_STATE state = {0};
+		int count = 0;
+		if (FAILED(ScriptItemize(texts[at].text, length, 31, &control, &state, items, &count)))
+			continue;
+		for (int item = 0; item < count; ++item) {
+			const WCHAR *const text = texts[at].text + items[item].iCharPos;
+			const int characters = items[item + 1].iCharPos - items[item].iCharPos;
+			WORD glyphs[32] = {0}, clusters[16] = {0};
+			SCRIPT_VISATTR kinds[32] = {0};
+			int advances[32] = {0}, made = 0;
+			GOFFSET offsets[32] = {0};
+			ABC box = {0};
+			SCRIPT_ANALYSIS a = items[item].a;
+			a.fLogicalOrder = logical;
+			const HRESULT status = ScriptShape(dc, &cache, text, characters, 32, &a, glyphs, clusters, kinds, &made);
+			note("%s %d %x %d:", texts[at].name, item, (UINT)status, made);
+			note(" %d%d", a.fNoGlyphIndex, a.fLogicalOrder);
+			if (FAILED(status)) {
+				note("\n");
+				continue;
+			}
+			for (int glyph = 0; glyph < made; ++glyph) {
+				show_glyph(glyphs[glyph], text, characters);
+				note("/%d%d%d", kinds[glyph].uJustification, kinds[glyph].fClusterStart, kinds[glyph].fDiacritic);
+				note("%d%d", kinds[glyph].fZeroWidth, kinds[glyph].fReserved);
+			}
+			note(" clusters");
+			for (int one = 0; one < characters; ++one)
+				note(" %d", clusters[one]);
+			const HRESULT placed = ScriptPlace(dc, &cache, glyphs, made, kinds, &a, advances, offsets, &box);
+			int total = 0;
+			for (int glyph = 0; glyph < made; ++glyph)
+				total += advances[glyph];
+			note(" placed %x", (UINT)placed);
+			note(" sum %d wide", (int)(total == box.abcA + (int)box.abcB + box.abcC));
+			for (int glyph = 0; glyph < made; ++glyph)
+				note(" %d", advances[glyph] > 0);
+			note("\n");
+		}
+	}
+}
+
+typedef struct {
+	const char *name;
+	int characters, glyphs;
+	BOOL right;
+	WORD clusters[8];
+	int advances[8];
+	BYTE starts[8];
+} line;
+
+static const line lines[] = {
+	{"left", 4, 4, FALSE, {0, 1, 2, 3}, {10, 11, 5, 8}, {1, 1, 1, 1}},
+	{"right", 4, 4, TRUE, {3, 2, 1, 0}, {10, 11, 5, 8}, {1, 1, 1, 1}},
+	{"left clusters", 5, 4, FALSE, {0, 0, 2, 3, 3}, {10, 2, 9, 12}, {1, 0, 1, 1}},
+	{"right clusters", 5, 4, TRUE, {3, 3, 2, 1, 1}, {10, 2, 9, 12}, {0, 1, 1, 1}},
+	{"right wide", 3, 2, TRUE, {1, 1, 0}, {7, 15}, {1, 1}}
+};
