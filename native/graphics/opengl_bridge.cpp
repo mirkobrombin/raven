@@ -1688,12 +1688,13 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		glGenBuffers(call.i32(0), buffers.data());
 		call.write(call[1], {reinterpret_cast<const uint8_t *>(buffers.data()), buffers.size() * sizeof(GLuint)});
 	});
-	add("glDeleteBuffers", 2, [](ApiCall &call) {
+	add("glDeleteBuffers", 2, [&s](ApiCall &call) {
 		if (call.i32(0) < 0 || call.u32(0) > 65536) throw std::runtime_error("OpenGL buffer count exceeds bounds");
 		if (!call.u32(0)) { glDeleteBuffers(0, nullptr); return; }
 		const auto bytes = call.read(call[1], size_t(call.u32(0)) * sizeof(GLuint));
 		std::vector<GLuint> buffers(call.u32(0));
 		std::memcpy(buffers.data(), bytes.data(), bytes.size());
+		for (const auto buffer : buffers) s.mappings.forget(s.selected(call).context, buffer);
 		glDeleteBuffers(call.i32(0), buffers.data());
 	});
 	add("glBindBuffer", 2, [](ApiCall &call) { glBindBuffer(call.u32(0), call.u32(1)); });
@@ -1720,23 +1721,15 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	add("glDeleteLists", 2, [](ApiCall &call) { glDeleteLists(call.u32(0), call.i32(1)); });
 	add("glGetString", 1, [&s](ApiCall &call) {
 		const auto *text = glGetString(call.u32(0));
-		call.ret(text ? s.string(reinterpret_cast<const char *>(text)) : 0);
+		if (!text || call.u32(0) != GL_EXTENSIONS) { call.ret(text ? s.string(reinterpret_cast<const char *>(text)) : 0); return; }
+		std::string all;
+		for (const auto &name : s.offered(call).extensions) (all += name) += ' ';
+		call.ret(s.string(std::move(all)));
 	});
 	add("glReadPixels", 7, [](ApiCall &call) {
-		// Other pixel layouts need their own bounded row/skip calculation before reaching the driver.
-		if (call.u32(4) != GL_RGBA || call.u32(5) != GL_UNSIGNED_BYTE || call.i32(2) < 0 || call.i32(3) < 0 ||
-			call.u32(2) > 8192 || call.u32(3) > 8192) throw std::runtime_error("unsupported OpenGL readback layout");
-		GLint alignment = 0, row = 0, skip_rows = 0, skip_pixels = 0, buffer = 0;
-		glGetIntegerv(GL_PACK_ALIGNMENT, &alignment); glGetIntegerv(GL_PACK_ROW_LENGTH, &row);
-		glGetIntegerv(GL_PACK_SKIP_ROWS, &skip_rows); glGetIntegerv(GL_PACK_SKIP_PIXELS, &skip_pixels);
-		glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &buffer);
-		if (buffer || row || skip_rows || skip_pixels || alignment != 4) throw std::runtime_error("unsupported OpenGL pack state");
-		const size_t size = size_t(call.u32(2)) * call.u32(3) * 4;
-		if (!size) { glReadPixels(call.i32(0), call.i32(1), call.i32(2), call.i32(3), GL_RGBA, GL_UNSIGNED_BYTE, nullptr); return; }
-		auto bytes = call.read(call[6], size);
-		call.write(call[6], bytes);
-		glReadPixels(call.i32(0), call.i32(1), call.i32(2), call.i32(3), GL_RGBA, GL_UNSIGNED_BYTE, bytes.data());
-		call.write(call[6], bytes);
+		pack_output(call, call[6], pixel_size(call.i32(2), call.i32(3), 1, call.u32(4), call.u32(5), true), [&](void *pixels) {
+			glReadPixels(call.i32(0), call.i32(1), call.i32(2), call.i32(3), call.u32(4), call.u32(5), pixels);
+		});
 	});
 	const auto vector = [&add]<typename... Args>(const char *name, void (*function)(Args...), size_t count) {
 		add(name, sizeof...(Args), [function, count](ApiCall &call) {
@@ -1781,6 +1774,68 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		s.draw_elements(call, call.i32(1), call.u32(2), call[3], call.i32(5), call.i32(4), [&call](const void *indices) {
 			glDrawElementsInstancedBaseVertex(call.u32(0), call.i32(1), call.u32(2), indices, call.i32(4), call.i32(5));
 		});
+	});
+	// A first instance only moves the arrays that have a divisor, which a copy of the program's own memory cannot tell the driver.
+	const auto moved_instances = [&s](ApiCall &call, uint32_t base) {
+		if (base && !s.client_arrays(call).empty()) throw std::runtime_error("OpenGL draw with a first instance from client arrays");
+	};
+	add("glDrawArraysInstancedBaseInstance", 5, [&s, moved_instances](ApiCall &call) {
+		moved_instances(call, call.u32(4));
+		s.draw_arrays(call, call.i32(1), call.i32(2), call.i32(3), [&call] {
+			RAVEN_GL_HOST(glDrawArraysInstancedBaseInstance)(call.u32(0), call.i32(1), call.i32(2), call.i32(3), call.u32(4));
+		});
+	});
+	add("glDrawElementsInstancedBaseInstance", 6, [&s, moved_instances](ApiCall &call) {
+		moved_instances(call, call.u32(5));
+		s.draw_elements(call, call.i32(1), call.u32(2), call[3], 0, call.i32(4), [&call](const void *indices) {
+			RAVEN_GL_HOST(glDrawElementsInstancedBaseInstance)(call.u32(0), call.i32(1), call.u32(2), indices, call.i32(4), call.u32(5));
+		});
+	});
+	add("glDrawElementsInstancedBaseVertexBaseInstance", 7, [&s, moved_instances](ApiCall &call) {
+		moved_instances(call, call.u32(6));
+		s.draw_elements(call, call.i32(1), call.u32(2), call[3], call.i32(5), call.i32(4), [&call](const void *indices) {
+			RAVEN_GL_HOST(glDrawElementsInstancedBaseVertexBaseInstance)(call.u32(0), call.i32(1), call.u32(2), indices, call.i32(4),
+				call.i32(5), call.u32(6));
+		});
+	});
+	// Draws whose counts are in a buffer, or in the program's memory when none is bound for them.
+	const auto indirect = [](ApiCall &call, uint64_t address, size_t size, std::vector<uint8_t> &copy) -> const void * {
+		if (bound_buffer(GL_DRAW_INDIRECT_BUFFER_BINDING)) return reinterpret_cast<const void *>(address);
+		if (size > (16U << 20)) throw std::runtime_error("OpenGL indirect draws exceed bounds");
+		copy = call.read(address, size);
+		return copy.data();
+	};
+	constexpr size_t arrays_size = 16, elements_size = 20;
+	const auto several = [](int32_t count, int32_t stride, size_t size) {
+		return count > 0 && stride >= 0 ? size_t(count - 1) * (stride ? size_t(stride) : size) + size : 0;
+	};
+	add("glDrawArraysIndirect", 2, [indirect](ApiCall &call) {
+		std::vector<uint8_t> copy;
+		RAVEN_GL_HOST(glDrawArraysIndirect)(call.u32(0), indirect(call, call[1], arrays_size, copy));
+	});
+	add("glDrawElementsIndirect", 3, [indirect](ApiCall &call) {
+		std::vector<uint8_t> copy;
+		RAVEN_GL_HOST(glDrawElementsIndirect)(call.u32(0), call.u32(1), indirect(call, call[2], elements_size, copy));
+	});
+	add("glMultiDrawArraysIndirect", 4, [indirect, several](ApiCall &call) {
+		std::vector<uint8_t> copy;
+		RAVEN_GL_HOST(glMultiDrawArraysIndirect)(call.u32(0), indirect(call, call[1], several(call.i32(2), call.i32(3), arrays_size), copy),
+			call.i32(2), call.i32(3));
+	});
+	add("glMultiDrawElementsIndirect", 5, [indirect, several](ApiCall &call) {
+		std::vector<uint8_t> copy;
+		RAVEN_GL_HOST(glMultiDrawElementsIndirect)(call.u32(0), call.u32(1),
+			indirect(call, call[2], several(call.i32(3), call.i32(4), elements_size), copy), call.i32(3), call.i32(4));
+	});
+	add("glMultiDrawArraysIndirectCount", 5, [indirect, several](ApiCall &call) {
+		std::vector<uint8_t> copy;
+		RAVEN_GL_HOST(glMultiDrawArraysIndirectCount)(call.u32(0), indirect(call, call[1], several(call.i32(3), call.i32(4), arrays_size), copy),
+			GLintptr(call[2]), call.i32(3), call.i32(4));
+	});
+	add("glMultiDrawElementsIndirectCount", 6, [indirect, several](ApiCall &call) {
+		std::vector<uint8_t> copy;
+		RAVEN_GL_HOST(glMultiDrawElementsIndirectCount)(call.u32(0), call.u32(1),
+			indirect(call, call[2], several(call.i32(4), call.i32(5), elements_size), copy), GLintptr(call[3]), call.i32(4), call.i32(5));
 	});
 	// The range is only a promise about the indices; the copy follows the indices themselves.
 	add("glDrawRangeElements", 6, [&s](ApiCall &call) {
@@ -1991,7 +2046,7 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	get_map("glGetMapfv", glGetMapfv);
 	get_map("glGetMapiv", glGetMapiv);
 	// Pointers the guest set are its own addresses or buffer offsets, and go back as they are.
-	add("glGetPointerv", 2, [](ApiCall &call) {
+	add("glGetPointerv", 2, [&s](ApiCall &call) {
 		void *value = nullptr;
 		call.store_pointer(call[1], 0);
 		glGetPointerv(call.u32(0), &value);
