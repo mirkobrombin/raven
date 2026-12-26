@@ -1667,6 +1667,7 @@
         "native/guest/raven-shell/shlwapi_settings.c",
         "native/guest/raven-shell/shlwapi_text.c",
         "native/guest/raven-shell/shlwapi_threads.c",
+        "native/guest/raven-shell/visualbasic.c",
         "native/guest/raven-shelldisp/application.c",
         "native/guest/raven-shelldisp/archive.c",
         "native/guest/raven-shelldisp/folder.c",
