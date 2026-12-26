@@ -77,3 +77,101 @@ static const struct {
 	{"streams", &class_multimedia_stream, &IID_IUnknown}, {"stream filter", &class_stream_filter, &IID_IBaseFilter}, {"picture stream", &class_picture_stream, &IID_IUnknown},
 	{"sound stream", &class_sound_stream, &IID_IUnknown}, {"sound data", &class_sound_data, &IID_IUnknown},
 };
+
+static void join(const char *name, const GUID *id, const GUID *face)
+{
+	IUnknown *part = (void *)7, *shown = NULL, *found = NULL;
+	references = 1;
+	HRESULT status = CoCreateInstance(id, &whole, CLSCTX_INPROC_SERVER, face, (void **)&part);
+	note("%s: by face %x %d", name, (UINT)status, part == NULL ? 0 : part == (void *)7 ? 7 : 1);
+	if (SUCCEEDED(status))
+		IUnknown_Release(part);
+	references = 1;
+	part = (void *)7;
+	status = CoCreateInstance(id, &whole, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)&part);
+	note(" part %x %d\n", (UINT)status, part == NULL ? 0 : part == (void *)7 ? 7 : part == &whole ? 2 : 1);
+	if (FAILED(status))
+		return;
+	note(" counts %d", (int)references);
+	note(" %d", (int)count_of(part));
+	status = IUnknown_QueryInterface(part, &IID_IUnknown, (void **)&shown);
+	note(" itself %x %d", (UINT)status, shown == part);
+	if (SUCCEEDED(status))
+		IUnknown_Release(shown);
+	shown = NULL;
+	status = IUnknown_QueryInterface(part, face, (void **)&shown);
+	note(" face %x %d", (UINT)status, shown != NULL);
+	note(" counts %d", (int)references);
+	note(" %d", (int)count_of(part));
+	if (shown) {
+		note(" %d", (int)count_of(shown));
+		status = IUnknown_QueryInterface(shown, &IID_IUnknown, (void **)&found);
+		note(" whole %x %d", (UINT)status, found == &whole);
+		if (SUCCEEDED(status))
+			IUnknown_Release(found);
+		found = NULL;
+		status = IUnknown_QueryInterface(shown, face, (void **)&found);
+		note(" %x", (UINT)status);
+		status = IUnknown_QueryInterface(shown, &own_face, (void **)&found);
+		note(" own %x %d", (UINT)status, found == &whole);
+		if (SUCCEEDED(status))
+			IUnknown_Release(found);
+		IUnknown_Release(shown);
+	}
+	status = IUnknown_QueryInterface(part, &own_face, (void **)&found);
+	note(" unknown %x", (UINT)status);
+	const ULONG left = IUnknown_Release(part);
+	note(" left %d counts %d\n", (int)left, (int)references);
+}
+
+static void seek(IUnknown *object, const char *name)
+{
+	IMediaSeeking *seeking = NULL;
+	IMediaPosition *position = NULL;
+	HRESULT status = IUnknown_QueryInterface(object, &IID_IMediaSeeking, (void **)&seeking);
+	note(" %s %x", name, (UINT)status);
+	if (seeking) {
+		LONGLONG value = 7;
+		DWORD abilities = 7;
+		status = IMediaSeeking_GetDuration(seeking, &value);
+		note(" length %x %d", (UINT)status, (int)value);
+		status = IMediaSeeking_GetCapabilities(seeking, &abilities);
+		note(" abilities %x %x", (UINT)status, (UINT)abilities);
+		IMediaSeeking_Release(seeking);
+	}
+	status = IUnknown_QueryInterface(object, &IID_IMediaPosition, (void **)&position);
+	note(" %x\n", (UINT)status);
+	if (position)
+		IMediaPosition_Release(position);
+}
+
+/* The class that programs' own renderers take their seeking from. */
+static void pass_on(BOOL shows)
+{
+	ISeekingPassThru *passing = NULL;
+	IBaseFilter *filter = NULL;
+	IPin *pin = NULL;
+	HRESULT status = CoCreateInstance(&class_seeking, NULL, CLSCTX_INPROC_SERVER, &IID_ISeekingPassThru, (void **)&passing);
+	note("passing %d: %x", shows, (UINT)status);
+	if (FAILED(status))
+		return;
+	seek((IUnknown *)passing, "before");
+	status = CoCreateInstance(&class_null_renderer, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&filter);
+	if (SUCCEEDED(status)) {
+		IEnumPins *pins;
+		IBaseFilter_EnumPins(filter, &pins);
+		IEnumPins_Next(pins, 1, &pin, NULL);
+		IEnumPins_Release(pins);
+	}
+	const ULONG before = count_of((IUnknown *)pin);
+	status = ISeekingPassThru_Init(passing, shows, pin);
+	note(" init %x", (UINT)status);
+	note(" counts %d", (int)(count_of((IUnknown *)pin) - before));
+	seek((IUnknown *)passing, "after");
+	status = ISeekingPassThru_Init(passing, shows, pin);
+	note(" again %x", (UINT)status);
+	const ULONG left = ISeekingPassThru_Release(passing);
+	note(" left %d\n", (int)left);
+	IPin_Release(pin);
+	IBaseFilter_Release(filter);
+}
