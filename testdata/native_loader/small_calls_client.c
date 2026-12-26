@@ -559,3 +559,53 @@ static void show_profiles(void)
 	note("another machine %d", done);
 	note(" %lu", GetLastError());
 	note("\n");
+
+	ENUMTYPEA wanted = {sizeof wanted, ENUM_TYPE_VERSION};
+	static BYTE names[65536];
+	DWORD count = 77;
+	size = 0;
+	SetLastError(0);
+	done = EnumColorProfilesA(NULL, &wanted, NULL, &size, &count);
+	note("profiles %d", done);
+	note(" %lu", GetLastError());
+	note(" %d %d\n", size > 0, count > 0);
+	size = sizeof names;
+	done = EnumColorProfilesA(NULL, &wanted, names, &size, &count);
+	note("profiles %d %d", done, count > 0);
+	BOOL found = FALSE;
+	for (const char *at = (const char *)names; done && *at; at += lstrlenA(at) + 1)
+		found = found || !lstrcmpiA(at, again);
+	note(" %d\n", found);
+	SetLastError(0);
+	done = EnumColorProfilesA("machine", &wanted, names, &size, &count);
+	note("profiles elsewhere %d", done);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	done = EnumColorProfilesA(NULL, &wanted, names, NULL, &count);
+	note("profiles without a size %d", done);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	done = InstallColorProfileA(NULL, NULL);
+	note("install nothing %d", done);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	done = InstallColorProfileA(NULL, "C:\\nothing.icm");
+	note("install missing %d", done);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	done = UninstallColorProfileA(NULL, NULL, FALSE);
+	note("uninstall nothing %d", done);
+	note(" %lu", GetLastError());
+	note("\n");
+}
+
+/* ---- counters a program provides ---- */
+
+static ULONG WINAPI asked(ULONG code, void *buffer, ULONG size)
+{
+	return ERROR_SUCCESS;
+}
