@@ -4,6 +4,7 @@
 #include "apiset.h"
 #include "msix.h"
 #include "text.h"
+#include "time_zones.h"
 #include "x86_compat_api.h"
 #include "unwind.h"
 
@@ -68,82 +69,11 @@ void trace_profile_registry_call(ApiCall &call)
 	std::fputs(line.str().c_str(), stderr);
 }
 
-// Civil date from days since 1970-01-01 (proleptic Gregorian), after Howard Hinnant's public-domain algorithm.
-struct Civil {
-	int year;
-	unsigned month, day;
-};
-
-Civil civil_from_days(int64_t days)
-{
-	days += 719468;
-	const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
-	const unsigned day_of_era = unsigned(days - era * 146097);
-	const unsigned year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
-	const int64_t year = int64_t(year_of_era) + era * 400;
-	const unsigned day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-	const unsigned shifted = (5 * day_of_year + 2) / 153;
-	const unsigned day = day_of_year - (153 * shifted + 2) / 5 + 1;
-	const unsigned month = shifted < 10 ? shifted + 3 : shifted - 9;
-	return {int(year + (month <= 2)), month, day};
-}
-
-int64_t days_from_civil(int year, unsigned month, unsigned day)
-{
-	year -= month <= 2;
-	const int64_t era = (year >= 0 ? year : year - 399) / 400;
-	const unsigned year_of_era = unsigned(year - era * 400);
-	const unsigned day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
-	const unsigned day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-	return era * 146097 + int64_t(day_of_era) - 719468;
-}
-
-// SYSTEMTIME: year, month, weekday, day, hour, minute, second, milliseconds as 16-bit words.
-std::vector<uint8_t> system_time(uint64_t ticks)
-{
-	const uint64_t seconds = ticks / 10000000ULL;
-	const int64_t days = int64_t(seconds / 86400);
-	const auto civil = civil_from_days(days - 134774);
-	const uint16_t fields[8] = {uint16_t(civil.year), uint16_t(civil.month), uint16_t((days + 1) % 7), uint16_t(civil.day),
-		uint16_t(seconds % 86400 / 3600), uint16_t(seconds % 3600 / 60), uint16_t(seconds % 60), uint16_t(ticks / 10000 % 1000)};
-	std::vector<uint8_t> bytes(16);
-	std::memcpy(bytes.data(), fields, 16);
-	return bytes;
-}
-
-std::optional<uint64_t> ticks_from(std::span<const uint8_t> bytes)
-{
-	uint16_t fields[8];
-	std::memcpy(fields, bytes.data(), 16);
-	if (fields[1] < 1 || fields[1] > 12 || fields[3] < 1 || fields[3] > 31 || fields[4] > 23 || fields[5] > 59 || fields[6] > 59 || fields[7] > 999 || fields[0] < 1601)
-		return std::nullopt;
-	static constexpr int month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-	const bool leap = fields[0] % 4 == 0 && (fields[0] % 100 != 0 || fields[0] % 400 == 0);
-	if (fields[3] > month_days[fields[1] - 1] + (fields[1] == 2 && leap))
-		return std::nullopt;
-	const int64_t days = days_from_civil(fields[0], fields[1], fields[3]) + 134774;
-	return (uint64_t(days) * 86400ULL + fields[4] * 3600ULL + fields[5] * 60ULL + fields[6]) * 10000000ULL + fields[7] * 10000ULL;
-}
-
 uint64_t now_ticks()
 {
 	timespec now{};
 	::clock_gettime(CLOCK_REALTIME, &now);
 	return uint64_t(now.tv_sec) * 10000000ULL + uint64_t(now.tv_nsec) / 100 + filetime_epoch_offset;
-}
-
-// Offset of local time from UTC in minutes at a UTC instant, with the zone abbreviation and DST flag.
-struct ZoneInfo {
-	int offset_minutes;
-	bool daylight;
-	std::string name;
-};
-
-ZoneInfo zone_at(time_t instant)
-{
-	tm local{};
-	::localtime_r(&instant, &local);
-	return {int(local.tm_gmtoff / 60), local.tm_isdst > 0, local.tm_zone ? local.tm_zone : "UTC"};
 }
 
 std::map<std::u16string, std::pair<std::u16string, std::u16string>> default_environment(const NativePaths &paths)
