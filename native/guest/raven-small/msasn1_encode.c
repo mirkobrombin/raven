@@ -439,3 +439,99 @@ int ASN1 ASN1CEREncNewBlkElement(void *data, ASN1encoding_t *made)
 	*made = own->current;
 	return TRUE;
 }
+
+int ASN1 ASN1CEREncFlushBlkElement(void *data)
+{
+	block *const own = data;
+	const ASN1encoding_t done = own->current;
+	if (!done || !ASN1BEREncFlush(done))
+		return FALSE;
+	if (own->count == own->room) {
+		const ASN1uint32_t room = own->room ? own->room * 2 : 16;
+		ASN1octetstring_t *const elements = own->elements ? LocalReAlloc(own->elements, room * sizeof *elements, LMEM_MOVEABLE) : take_memory(room * sizeof *elements);
+		if (!elements)
+			return refuse_encoding(own->target, ASN1_ERR_MEMORY);
+		own->elements = elements;
+		own->room = room;
+	}
+	/* The element keeps these bytes; the encoder starts anew with others. */
+	own->elements[own->count++] = (ASN1octetstring_t){done->len, done->buf};
+	done->buf = done->pos = NULL;
+	done->size = 0;
+	return TRUE;
+}
+
+static int by_bytes(const ASN1octetstring_t *first, const ASN1octetstring_t *second)
+{
+	const ASN1uint32_t least = min(first->length, second->length);
+	for (ASN1uint32_t index = 0; index < least; ++index)
+		if (first->value[index] != second->value[index])
+			return first->value[index] - second->value[index];
+	return first->length < second->length ? -1 : first->length > second->length;
+}
+
+static void sift(ASN1octetstring_t *list, ASN1uint32_t from, ASN1uint32_t count)
+{
+	for (ASN1uint32_t child; (child = from * 2 + 1) < count; from = child) {
+		child += child + 1 < count && by_bytes(&list[child], &list[child + 1]) < 0;
+		if (by_bytes(&list[from], &list[child]) >= 0)
+			return;
+		const ASN1octetstring_t moved = list[from];
+		list[from] = list[child];
+		list[child] = moved;
+	}
+}
+
+int ASN1 ASN1CEREncEndBlk(void *data)
+{
+	block *const own = data;
+	BOOL fine = TRUE;
+	if (own->sorted) {
+		for (ASN1uint32_t from = own->count / 2; from--;)
+			sift(own->elements, from, own->count);
+		for (ASN1uint32_t left = own->count; left-- > 1;) {
+			const ASN1octetstring_t last = own->elements[left];
+			own->elements[left] = own->elements[0];
+			own->elements[0] = last;
+			sift(own->elements, 0, left);
+		}
+	}
+	for (ASN1uint32_t index = 0; index < own->count; ++index) {
+		fine = fine && put_bytes(own->target, own->elements[index].value, own->elements[index].length);
+		drop_memory(own->elements[index].value);
+	}
+	if (own->current) {
+		drop_memory(own->current->buf);
+		ASN1_CloseEncoder(own->current);
+	}
+	drop_memory(own->elements);
+	drop_memory(own);
+	return fine;
+}
+
+int ASN1 ASN1CEREncGeneralizedTime(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1generalizedtime_t *value)
+{
+	return ASN1BEREncGeneralizedTime(encoding, tag, value);
+}
+
+int ASN1 ASN1CEREncUTCTime(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1utctime_t *value)
+{
+	return ASN1BEREncUTCTime(encoding, tag, value);
+}
+
+/* The canonical rules cut long texts into pieces. The library has these names and writes nothing for any of them. */
+#define SILENT(name, ...) \
+	int ASN1 name(ASN1encoding_t encoding, ASN1uint32_t tag, __VA_ARGS__) \
+	{ \
+		(void)encoding; \
+		(void)tag; \
+		return TRUE; \
+	}
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+SILENT(ASN1CEREncOctetString, ASN1uint32_t length, ASN1octet_t *value)
+SILENT(ASN1CEREncBitString, ASN1uint32_t length, ASN1octet_t *value)
+SILENT(ASN1CEREncCharString, ASN1uint32_t length, ASN1char_t *value)
+SILENT(ASN1CEREncChar16String, ASN1uint32_t length, ASN1char16_t *value)
+SILENT(ASN1CEREncChar32String, ASN1uint32_t length, ASN1char32_t *value)
+SILENT(ASN1CEREncMultibyteString, ASN1charstring_t *value)
+SILENT(ASN1CEREncZeroMultibyteString, ASN1ztcharstring_t value)
