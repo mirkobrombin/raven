@@ -283,3 +283,84 @@ int WINAPI GetWindowTextLengthA(HWND window)
 }
 
 /* ---- the procedures as narrow functions tell and take them ---- */
+
+BOOL WINAPI IsWindowUnicode(HWND window)
+{
+	const WNDPROC procedure = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
+	return procedure ? !face_hides_narrow(procedure, NULL) : IsWindow(window);
+}
+
+LONG_PTR WINAPI GetWindowLongPtrA(HWND window, int index)
+{
+	const LONG_PTR value = GetWindowLongPtrW(window, index);
+	BOOL narrow;
+	if (index == GWLP_WNDPROC || index == DWLP_DLGPROC && value && dialog_kind(window, &narrow))
+		return (LONG_PTR)face_taking_narrow((WNDPROC)value);
+	return value;
+}
+
+LONG_PTR WINAPI SetWindowLongPtrA(HWND window, int index, LONG_PTR value)
+{
+	BOOL narrow;
+	if (index == GWLP_WNDPROC)
+		return (LONG_PTR)face_taking_narrow((WNDPROC)SetWindowLongPtrW(window, index, (LONG_PTR)face_taking_wide((WNDPROC)value)));
+	/* A dialog's procedure takes the characters the dialog was made with, through whichever function it is given. */
+	if (index == DWLP_DLGPROC && value && dialog_kind(window, &narrow))
+		return (LONG_PTR)face_taking_narrow((WNDPROC)SetWindowLongPtrW(window, index, (LONG_PTR)(narrow ? face_taking_wide((WNDPROC)value) : face_behind((WNDPROC)value, FALSE))));
+	return SetWindowLongPtrW(window, index, value);
+}
+
+ULONG_PTR WINAPI GetClassLongPtrA(HWND window, int index)
+{
+	const LONG_PTR value = GetClassLongPtrW(window, index);
+	return index == GCLP_WNDPROC ? (LONG_PTR)face_taking_narrow((WNDPROC)value) : value;
+}
+
+ULONG_PTR WINAPI SetClassLongPtrA(HWND window, int index, LONG_PTR value)
+{
+	if (index == GCLP_WNDPROC)
+		return (LONG_PTR)face_taking_narrow((WNDPROC)SetClassLongPtrW(window, index, (LONG_PTR)face_taking_wide((WNDPROC)value)));
+	return SetClassLongPtrW(window, index, value);
+}
+
+#ifdef _WIN64
+LONG WINAPI GetWindowLongA(HWND window, int index) { return GetWindowLongW(window, index); }
+LONG WINAPI SetWindowLongA(HWND window, int index, LONG value) { return SetWindowLongW(window, index, value); }
+DWORD WINAPI GetClassLongA(HWND window, int index) { return GetClassLongW(window, index); }
+DWORD WINAPI SetClassLongA(HWND window, int index, LONG value) { return SetClassLongW(window, index, value); }
+#else
+LONG WINAPI GetWindowLongA(HWND window, int index) { return GetWindowLongPtrA(window, index); }
+LONG WINAPI SetWindowLongA(HWND window, int index, LONG value) { return SetWindowLongPtrA(window, index, value); }
+DWORD WINAPI GetClassLongA(HWND window, int index) { return GetClassLongPtrA(window, index); }
+DWORD WINAPI SetClassLongA(HWND window, int index, LONG value) { return SetClassLongPtrA(window, index, value); }
+#endif
+
+/* ---- classes and windows ---- */
+
+/* A name for a call: numbers go on as they are. */
+struct name {
+	WCHAR *heap;
+	WCHAR room[128];
+};
+
+static const WCHAR *wide_name(struct name *name, const char *text)
+{
+	name->heap = NULL;
+	if ((ULONG_PTR)text < 0x10000)
+		return (const WCHAR *)text;
+	const int count = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+	WCHAR *to = name->room;
+	if (count > ARRAYSIZE(name->room) && !(to = name->heap = HeapAlloc(GetProcessHeap(), 0, count * sizeof *to)))
+		return NULL;
+	MultiByteToWideChar(CP_ACP, 0, text, -1, to, count);
+	return to;
+}
+
+static void name_done(struct name *name)
+{
+	if (name->heap) {
+		const DWORD error = GetLastError();
+		HeapFree(GetProcessHeap(), 0, name->heap);
+		SetLastError(error);
+	}
+}
