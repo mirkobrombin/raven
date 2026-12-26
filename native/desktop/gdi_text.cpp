@@ -1701,11 +1701,42 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				}
 				entry.position.push_back(at + advance);
 			}
+			TextItemSettings settings;
+			if (call[8] && call[9])
+				settings = text_settings(call.load<uint32_t>(call[8]), call.load<uint16_t>(call[9]));
+			// SSA_RTL.
+			if (flags & 0x100)
+				settings.level |= 1;
+			const auto divided = divide_text(entry.text, &settings);
+			entry.ordered = divided.ordered && (settings.level || std::any_of(divided.items.begin(), divided.items.end(), [](const TextItem &item) { return item.level != 0; }));
+			entry.from_right = settings.level & 1;
+			if (entry.ordered) {
+				for (size_t i = 0; i < divided.items.size(); ++i)
+					entry.levels.resize(i + 1 < divided.items.size() ? divided.items[i + 1].first : entry.text.size(), divided.items[i].level);
+				entry.left.resize(entry.text.size());
+				int32_t x = 0;
+				for (const auto index : visual_order(entry.levels)) {
+					entry.left[size_t(index)] = x;
+					x += entry.width(size_t(index));
+				}
+			}
+			auto seen = visual_text(entry.text, settings, has_character(font.definition)).glyphs;
+			if (!entry.ordered)
+				std::stable_sort(seen.begin(), seen.end(), [](const ShapedGlyph &a, const ShapedGlyph &b) { return a.first < b.first; });
+			// The characters of a cluster share its glyph, but a mark over it has one of its own.
+			entry.glyphs.resize(entry.text.size());
+			std::vector<size_t> begun(entry.text.size());
+			for (size_t i = 0; i < seen.size(); ++i)
+				for (size_t at = seen[i].first; at < std::min(entry.text.size(), seen[i].first + std::max<size_t>(1, seen[i].count)); ++at)
+					if (seen[i].first >= begun[at]) {
+						begun[at] = seen[i].first;
+						entry.glyphs[at] = uint32_t(i);
+					}
 			entry.block = process.map_memory((12 + entry.text.size() + 4095) & ~size_t(4095), PROT_READ | PROT_WRITE);
 			call.store<int32_t>(entry.block, entry.position.back());
 			call.store<int32_t>(entry.block + 4, objects.text().logical_metrics(font.definition).height);
 			call.store<int32_t>(entry.block + 8, int32_t(entry.text.size()));
-			call.write(entry.block + 12, break_attributes(entry.text));
+			call.write(entry.block + 12, line_breaks(entry.text, settings));
 			const auto handle = (*next_string)++;
 			strings->emplace(handle, std::move(entry));
 			call.store_pointer(call[12], handle);
@@ -1739,20 +1770,20 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto *entry = find_string(call[0]);
 		call.ret(entry ? entry->block + 8 : 0);
 	});
-	// The characters of an analysed string are shown in the order they are in.
+	// Where each character of an analysed string is seen, counted from the left.
 	registry.add("ScriptStringGetOrder", 2, [=](ApiCall &call) {
 		const auto *entry = find_string(call[0]);
 		if (!entry || !call[1]) {
 			call.ret(0x80070057);
 			return;
 		}
-		for (size_t i = 0; i < entry->text.size(); ++i)
-			call.store<uint32_t>(call[1] + i * 4, uint32_t(i));
+		for (size_t i = 0; i < entry->glyphs.size(); ++i)
+			call.store<uint32_t>(call[1] + uint64_t(i) * 4, entry->glyphs[i]);
 		call.ret(0);
 	});
 	registry.add("ScriptString_pLogAttr", 1, [=](ApiCall &call) {
 		const auto *entry = find_string(call[0]);
-		call.ret(entry ? entry->block + 12 : 0);
+		call.ret(entry && entry->breaks ? entry->block + 12 : 0);
 	});
 	registry.add("ScriptStringValidate", 1, [=](ApiCall &call) { call.ret(find_string(call[0]) ? 0 : 0x80070057); });
 	registry.add("ScriptStringGetLogicalWidths", 2, [=](ApiCall &call) {
@@ -1779,7 +1810,9 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(0x80070057);
 			return;
 		}
-		call.store<int32_t>(call[3], entry->position[size_t(std::min(count, index + (trailing ? 1 : 0)))]);
+		const int32_t total = entry->position.back();
+		call.store<int32_t>(call[3], index < 0 ? entry->from_right ? total : 0 : index >= count ? entry->from_right ? 0 : total :
+			entry->edge(size_t(index), trailing));
 		call.ret(0);
 	});
 	registry.add("ScriptStringXtoCP", 4, [=](ApiCall &call) {
@@ -1790,10 +1823,19 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		}
 		const int32_t x = call.i32(1), count = int32_t(entry->text.size());
 		int32_t index = count, trailing = 0;
-		if (x < 0) {
+		if (entry->from_right ? x >= entry->position.back() : x < 0) {
 			index = -1;
 			trailing = 1;
-		} else if (x < entry->position.back()) {
+		} else if (entry->ordered && x >= 0) {
+			for (int32_t i = 0; i < count; ++i) {
+				const auto at = size_t(i);
+				if (x < entry->left[at] || x >= entry->left[at] + entry->width(at))
+					continue;
+				index = i;
+				trailing = std::abs(x - entry->edge(at, false)) >= (entry->width(at) + 1) / 2;
+				break;
+			}
+		} else if (x < entry->position.back() && !entry->from_right) {
 			for (int32_t i = 0; i < count; ++i)
 				if (x < entry->position[size_t(i) + 1]) {
 					index = i;
@@ -1805,9 +1847,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.store<int32_t>(call[3], trailing);
 		call.ret(0);
 	});
-	// The item, shape and place calls of Uniscribe for text that runs left to right in one script: one item, one glyph per character
-	// named by the face's own glyph index, as GetGlyphIndicesW gives it, and the advances the font gives. The script cache keeps the font a device context had, so
-	// the calls that receive no device context still know it, as on Windows.
+	// The item, shape and place calls of Uniscribe: runs of one script and direction, glyphs named by the face's own index, as
+	// GetGlyphIndicesW gives it, and the advances the font gives. The script cache keeps the font a device context had, so the calls that receive no device context still know it, as on Windows.
 	const auto cached_font = [=, this](ApiCall &call, uint64_t dc_handle, uint64_t cache) -> const DesktopFont * {
 		if (const auto *dc = dc_handle ? objects.dc(dc_handle) : nullptr; dc && objects.font(dc->font)) {
 			if (cache)
@@ -1832,32 +1873,20 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	// ASCII digits and the characters of no script for such ones too.
 	registry.add("ScriptIsComplex", 3, [](ApiCall &call) {
 		constexpr uint32_t complex_scripts = 1, digits = 2, neutral = 4, s_ok = 0, s_false = 1;
-		struct Range {
-			char16_t first, last;
-		};
-		// Combining marks, the scripts from Hebrew to Tibetan written from the right or with marks, Myanmar, Khmer and Mongolian, the marks
-		// that change direction, and the forms of Hebrew and Arabic made for display.
-		static constexpr Range complex[]{{0x0300, 0x036f}, {0x0590, 0x109f}, {0x1780, 0x18af}, {0x200c, 0x200f}, {0x202a, 0x202e},
-			{0x2066, 0x2069}, {0xd800, 0xdfff}, {0xfb1d, 0xfdff}, {0xfe70, 0xfefc}};
-		static constexpr Range without_script[]{{0x20, 0x2f}, {0x3a, 0x40}, {0x5b, 0x60}, {0x7b, 0x7e}, {0xa0, 0xa9}, {0xab, 0xb9},
-			{0xbb, 0xbf}, {0x2000, 0x200b}, {0x2010, 0x2029}, {0x202f, 0x2065}, {0x20a0, 0x20cf}, {0x2190, 0x2bff}, {0x3000, 0x3004}};
-		const auto among = [](std::span<const Range> ranges, char16_t character) {
-			return std::any_of(ranges.begin(), ranges.end(), [character](const Range &range) { return character >= range.first && character <= range.last; });
-		};
 		const uint32_t flags = call.u32(2);
 		uint32_t answer = s_false;
 		for (int32_t index = 0; index < call.i32(1) && answer == s_false; ++index) {
 			const auto character = call.load<char16_t>(call[0] + uint64_t(index) * 2);
-			if (((flags & complex_scripts) && among(complex, character)) || ((flags & digits) && character >= u'0' && character <= u'9') ||
-				((flags & neutral) && among(without_script, character)))
+			if (((flags & complex_scripts) && complex_character(character)) || ((flags & digits) && character >= u'0' && character <= u'9') ||
+				((flags & neutral) && neutral_character(character)))
 				answer = s_ok;
 		}
 		call.ret(answer);
 	});
-	// ScriptItemize(text, count, item capacity, control, state, SCRIPT_ITEM, item count): one item and the end marker after it.
-	registry.add("ScriptItemize", 7, [](ApiCall &call) {
+	// ScriptItemize(text, count, item capacity, control, state, SCRIPT_ITEM, item count): the runs and the end marker after them.
+	const auto itemize = [=](ApiCall &call, uint64_t tags, uint64_t made) {
 		const int32_t count = call.i32(1), capacity = call.i32(2);
-		if (!call[0] || count <= 0 || !call[5]) {
+		if (!call[0] || count <= 0 || count > 0x1000000 || !call[5] || capacity < 2) {
 			call.ret(0x80070057U);
 			return;
 		}
