@@ -366,3 +366,91 @@ int __cdecl _Thrd_start(ThreadId *thread, unsigned(__stdcall *function)(void *),
 	thread->handle = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, function, argument, 0, &thread->id));
 	return thread->handle ? success : failed;
 }
+
+// The new thread has read its argument before the function that made it returns.
+struct NewThread {
+	int(__cdecl *function)(void *);
+	void *argument;
+	HANDLE begun;
+};
+
+static unsigned __stdcall run_thread(void *data)
+{
+	const NewThread thread = *static_cast<NewThread *>(data);
+	SetEvent(thread.begun);
+	const int result = thread.function(thread.argument);
+	_Cnd_do_broadcast_at_thread_exit();
+	return static_cast<unsigned>(result);
+}
+
+int __cdecl _Thrd_create(ThreadId *thread, int(__cdecl *function)(void *), void *argument)
+{
+	NewThread data{function, argument, CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+	if (!data.begun)
+		return no_memory;
+	const int result = _Thrd_start(thread, run_thread, &data);
+	if (result == success)
+		WaitForSingleObject(data.begun, INFINITE);
+	CloseHandle(data.begun);
+	return result;
+}
+
+int __cdecl _Thrd_join(ThreadId thread, int *result)
+{
+	DWORD code = 0;
+	if (WaitForSingleObject(thread.handle, INFINITE) == WAIT_FAILED || !GetExitCodeThread(thread.handle, &code))
+		return failed;
+	if (result)
+		*result = static_cast<int>(code);
+	return CloseHandle(thread.handle) ? success : failed;
+}
+
+int __cdecl _Thrd_detach(ThreadId thread)
+{
+	return CloseHandle(thread.handle) ? success : failed;
+}
+
+[[noreturn]] void __cdecl _Thrd_exit(int result)
+{
+	_endthreadex(static_cast<unsigned>(result));
+	__assume(0);
+}
+
+void __cdecl _Thrd_sleep(const Time *until)
+{
+	for (long left = _Xtime_diff_to_millis(until); left > 0; left = _Xtime_diff_to_millis(until))
+		Sleep(static_cast<DWORD>(left));
+}
+
+void __cdecl _Thrd_yield()
+{
+	SwitchToThread();
+}
+
+int __cdecl _Thrd_equal(ThreadId left, ThreadId right)
+{
+	return left.id == right.id;
+}
+
+ThreadId __cdecl _Thrd_current()
+{
+	return {nullptr, GetCurrentThreadId()};
+}
+
+unsigned __cdecl _Thrd_id()
+{
+	return GetCurrentThreadId();
+}
+
+unsigned __cdecl _Thrd_hardware_concurrency()
+{
+	SYSTEM_INFO system;
+	GetNativeSystemInfo(&system);
+	return system.dwNumberOfProcessors;
+}
+
+}
+
+struct _Thrd_imp_t;
+
+namespace std {
