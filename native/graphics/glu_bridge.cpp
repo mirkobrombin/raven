@@ -188,3 +188,77 @@ size_t point_values(GLenum type)
 }
 
 constexpr GLint most_knots = 1 << 20;
+
+// The numbers of the guest's the library reads, or none where it refuses the call before reading; it is passed room in any case.
+std::vector<GLfloat> numbers(ApiCall &call, uint64_t address, size_t count)
+{
+	auto values = input<GLfloat>(call, address, count);
+	values.resize(std::max<size_t>(values.size(), 16));
+	return values;
+}
+
+}
+
+GluBridge::GluBridge(NativeProcess &process) : state(std::make_unique<State>(process)) {}
+GluBridge::~GluBridge() = default;
+void GluBridge::set_call(GuestInvoke invoke) { state->invoke = std::move(invoke); }
+
+void GluBridge::register_api(const CallPlacer &place)
+{
+	auto &s = *state;
+	// Runs a call of the library on an object, during which it may call the guest.
+	const auto on = [&s](ApiCall &call, Kind kind, auto function) {
+		const auto object = s.find(call[0], kind);
+		// Windows reads through whatever the program passes; a value that names no object is an address it cannot read.
+		if (!object) throw ApiFault{};
+		Running scope{&s.process, &s.invoke, object.get()};
+		{
+			struct Outer {
+				Running *previous;
+				~Outer() { running = previous; }
+			} outer{std::exchange(running, &scope)};
+			function(*object);
+		}
+		if (scope.failure) std::rethrow_exception(scope.failure);
+	};
+	// A call whose arguments after the object are all values.
+	const auto plain = [&place, on]<typename Host, typename... Args>(const char *name, Kind kind, bool draws, void (*function)(Host *, Args...)) {
+		place(signature(name, function), draws, [on, kind, function](ApiCall &call) {
+			on(call, kind, [&](Object &object) {
+				std::array<uint64_t, 4> floating{};
+				if constexpr ((std::is_floating_point_v<Args> || ...)) floating = float_arguments(call);
+				[&]<size_t... Index>(std::index_sequence<Index...>) {
+					function(static_cast<Host *>(object.host), scalar_argument<Args>(call, floating, Index + 1)...);
+				}(std::index_sequence_for<Args...>{});
+			});
+		});
+	};
+	const auto make = [&place, &s]<typename Host>(const char *name, Kind kind, Host *(*function)()) {
+		place(signature(name, function), false, [&s, kind, function](ApiCall &call) { call.ret(s.add(kind, function())); });
+	};
+	const auto remove = [&place, &s](const char *name, Kind kind) {
+		place(Signature{name, 1}, false, [&s, kind](ApiCall &call) {
+			const auto object = s.find(call[0], kind);
+			if (!object) return;
+			if (object->scratch) s.process.unmap_memory(object->scratch);
+			s.objects.erase(call[0]);
+		});
+	};
+
+	make("gluNewQuadric", Kind::quadric, gluNewQuadric);
+	remove("gluDeleteQuadric", Kind::quadric);
+	plain("gluQuadricDrawStyle", Kind::quadric, false, gluQuadricDrawStyle);
+	plain("gluQuadricNormals", Kind::quadric, false, gluQuadricNormals);
+	plain("gluQuadricOrientation", Kind::quadric, false, gluQuadricOrientation);
+	plain("gluQuadricTexture", Kind::quadric, false, gluQuadricTexture);
+	plain("gluCylinder", Kind::quadric, true, gluCylinder);
+	plain("gluDisk", Kind::quadric, true, gluDisk);
+	plain("gluPartialDisk", Kind::quadric, true, gluPartialDisk);
+	plain("gluSphere", Kind::quadric, true, gluSphere);
+	place(signature("gluQuadricCallback", gluQuadricCallback), false, [on](ApiCall &call) {
+		on(call, Kind::quadric, [&](Object &object) {
+			if (call.u32(1) == GLU_ERROR) object.callbacks[GLU_ERROR] = call[2];
+			gluQuadricCallback(static_cast<GLUquadric *>(object.host), call.u32(1),
+				call[2] ? reinterpret_cast<_GLUfuncptr>(object_error) : nullptr);
+		});
+	});
