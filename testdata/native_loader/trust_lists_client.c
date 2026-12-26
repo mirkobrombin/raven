@@ -319,3 +319,87 @@ static void get_property(PCCTL_CONTEXT list, DWORD property)
 		show_blob("is", data, size);
 	note("\n");
 }
+
+static void properties(void)
+{
+	static const WCHAR text[] = L"friendly";
+	const PCCTL_CONTEXT list = CertCreateCTLContext(BOTH, list_named.data, list_named.size);
+	const CRYPT_DATA_BLOB name = {sizeof text, (BYTE *)text};
+	show_properties(list);
+	get_property(list, CERT_ACCESS_STATE_PROP_ID);
+	get_property(list, CERT_FRIENDLY_NAME_PROP_ID);
+	show_properties(list);
+	get_property(list, CERT_SHA1_HASH_PROP_ID);
+	show_properties(list);
+	get_property(list, CERT_MD5_HASH_PROP_ID);
+	get_property(list, CERT_SIGNATURE_HASH_PROP_ID);
+	get_property(list, CERT_SHA256_HASH_PROP_ID);
+	get_property(list, 0);
+	SetLastError(UNSET);
+	note("set %d", CertSetCTLContextProperty(list, CERT_FRIENDLY_NAME_PROP_ID, 0, &name));
+	note(" %lx\n", GetLastError());
+	get_property(list, CERT_FRIENDLY_NAME_PROP_ID);
+	show_properties(list);
+	SetLastError(UNSET);
+	note("take %d", CertSetCTLContextProperty(list, CERT_FRIENDLY_NAME_PROP_ID, 0, NULL));
+	note(" %lx\n", GetLastError());
+	show_properties(list);
+	CertFreeCTLContext(list);
+}
+
+static void show_entry(const char *what, PCCTL_CONTEXT list, PCTL_ENTRY entry)
+{
+	note(" %s ", what);
+	if (!entry)
+		note("none %lx", GetLastError());
+	else if (list->pCtlInfo->rgCTLEntry && entry >= list->pCtlInfo->rgCTLEntry && entry < list->pCtlInfo->rgCTLEntry + list->pCtlInfo->cCTLEntry)
+		note("%d", (int)(entry - list->pCtlInfo->rgCTLEntry));
+	else
+		note("elsewhere");
+}
+
+static void find_subjects(const char *what, const bytes *from, PCCERT_CONTEXT certificate)
+{
+	const PCCTL_CONTEXT list = CertCreateCTLContext(BOTH, from->data, from->size);
+	BYTE id[20];
+	for (int at = 0; at < 20; ++at)
+		id[at] = (BYTE)(2 * 16 + at);
+	CTL_ANY_SUBJECT_INFO any = {{NULL, {0, NULL}}, {20, id}};
+	note("subjects of %s:", what);
+	SetLastError(UNSET);
+	show_entry("any", list, CertFindSubjectInCTL(BOTH, CTL_ANY_SUBJECT_TYPE, &any, list, 0));
+	SetLastError(UNSET);
+	any.SubjectAlgorithm.pszObjId = szOID_OIWSEC_sha1;
+	show_entry("sha1", list, CertFindSubjectInCTL(BOTH, CTL_ANY_SUBJECT_TYPE, &any, list, 0));
+	SetLastError(UNSET);
+	any.SubjectAlgorithm.pszObjId = szOID_RSA_MD5;
+	show_entry("md5", list, CertFindSubjectInCTL(BOTH, CTL_ANY_SUBJECT_TYPE, &any, list, 0));
+	SetLastError(UNSET);
+	any.SubjectAlgorithm.pszObjId = NULL;
+	any.SubjectIdentifier.cbData = 19;
+	show_entry("shorter", list, CertFindSubjectInCTL(BOTH, CTL_ANY_SUBJECT_TYPE, &any, list, 0));
+	SetLastError(UNSET);
+	show_entry("certificate", list, CertFindSubjectInCTL(BOTH, CTL_CERT_SUBJECT_TYPE, (void *)certificate, list, 0));
+	SetLastError(UNSET);
+	show_entry("no encoding", list, CertFindSubjectInCTL(0, CTL_CERT_SUBJECT_TYPE, (void *)certificate, list, 0));
+	SetLastError(UNSET);
+	show_entry("flags", list, CertFindSubjectInCTL(BOTH, CTL_CERT_SUBJECT_TYPE, (void *)certificate, list, 1));
+	SetLastError(UNSET);
+	show_entry("type 3", list, CertFindSubjectInCTL(BOTH, 3, (void *)certificate, list, 0));
+	note("\n");
+	CRYPT_DATA_BLOB wanted = {20, id}, found = {UNSET, NULL};
+	SetLastError(UNSET);
+	note("sorted %d", CertFindSubjectInSortedCTL(&wanted, list, 0, NULL, &found));
+	note(" %lx\n", GetLastError());
+	void *next = NULL;
+	SetLastError(UNSET);
+	note("walk");
+	for (int at = 0; at < 5 && CertEnumSubjectInSortedCTL(list, &next, &wanted, &found); ++at) {
+		show_blob("subject", wanted.pbData, wanted.cbData);
+		show_blob("attributes", found.pbData, found.cbData);
+	}
+	note(" end %lx", GetLastError());
+	note(" %d", next != NULL);
+	note("\n");
+	CertFreeCTLContext(list);
+}
