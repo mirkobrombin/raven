@@ -96,3 +96,20 @@ static const replacement replacements[] = {
 	{{D3DFMT_D24FS8},
 		{D3DFMT_D24S8, D3DFMT_D24X4S4, D3DFMT_D15S1, D3DFMT_D24X8, D3DFMT_D32, D3DFMT_D16, D3DFMT_D16_LOCKABLE}},
 	{{D3DFMT_L16},
+		{D3DFMT_A16B16G16R16, D3DFMT_A2B10G10R10, D3DFMT_A2R10G10B10, D3DFMT_L8, D3DFMT_X8R8G8B8, D3DFMT_X8B8G8R8, D3DFMT_A8L8, D3DFMT_A8R8G8B8,
+			D3DFMT_A8B8G8R8, D3DFMT_R5G6B5, D3DFMT_X1R5G5B5, D3DFMT_A1R5G5B5, D3DFMT_X4R4G4B4, D3DFMT_A4L4, D3DFMT_A4R4G4B4, D3DFMT_R3G3B2,
+			D3DFMT_A8R3G3B2, D3DFMT_G16R16}},
+	{{D3DFMT_Q16W16V16U16},
+		{D3DFMT_Q8W8V8U8, D3DFMT_A2W10V10U10, D3DFMT_V16U16, D3DFMT_V8U8, D3DFMT_X8L8V8U8, D3DFMT_L6V5U5}},
+};
+
+/* The replacements of a format, ended by a zero; one that is not known has none. A format may be among its own. */
+const BYTE *replacements_of(D3DFORMAT id)
+{
+	static const BYTE none[1];
+	for (size_t index = 0; index < COUNT(replacements); ++index)
+		for (size_t at = 0; at < COUNT(replacements[index].wanted) && replacements[index].wanted[at]; ++at)
+			if (replacements[index].wanted[at] == id)
+				return replacements[index].offered;
+	return none;
+}
