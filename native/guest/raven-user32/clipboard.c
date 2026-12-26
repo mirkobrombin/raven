@@ -536,3 +536,51 @@ HANDLE WINAPI SetClipboardData(UINT format, HANDLE handle)
 	SetLastError(error);
 	return handle;
 }
+
+HANDLE WINAPI GetClipboardData(UINT format)
+{
+	struct found found;
+	ULONGLONG serial;
+	HANDLE handle;
+	BYTE *bytes;
+	if (!RavenClipboardFind(format, &found))
+		return NULL;
+	if (!found.serial_low && !found.serial_high) {
+		if (found.from) {
+			const UINT from = found.from;
+			const HANDLE source = GetClipboardData(from);
+			UINT size = 0;
+			if (!source)
+				return NULL;
+			/* An owner that rendered the source may have put this format there as well. */
+			if (!RavenClipboardFind(format, &found))
+				return NULL;
+			if (!found.serial_low && !found.serial_high) {
+				if (!(bytes = made_from(from, source, format, &size)))
+					return NULL;
+				RavenClipboardPut(format, kind_of(format), bytes, size, from);
+				drop(bytes);
+			}
+		}
+		else {
+			const HWND owner = (HWND)(ULONG_PTR)((ULONGLONG)found.owner_high << 32 | found.owner_low);
+			if (!owner)
+				return NULL;
+			RavenClipboardRendering(TRUE);
+			SendMessageW(owner, WM_RENDERFORMAT, format, 0);
+			RavenClipboardRendering(FALSE);
+			SetLastError(ERROR_SUCCESS);
+		}
+		if (!RavenClipboardFind(format, &found) || (!found.serial_low && !found.serial_high))
+			return NULL;
+	}
+	serial = (ULONGLONG)found.serial_high << 32 | found.serial_low;
+	if ((handle = remembered(format, serial)))
+		return handle;
+	if (!(bytes = take(found.size)))
+		return NULL;
+	if (RavenClipboardRead(&serial, bytes, found.size) && (handle = handle_from(found.kind, bytes, found.size)))
+		keep(format, found.kind, serial, handle);
+	drop(bytes);
+	return handle;
+}
