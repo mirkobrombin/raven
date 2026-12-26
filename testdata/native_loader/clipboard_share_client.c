@@ -306,3 +306,67 @@ static UINT as_child(const WCHAR *what)
 	}
 	return 0x1000;
 }
+
+static void ownership(void)
+{
+	state("start");
+	SetLastError(0xdeadbeef);
+	note("close unopened %d", CloseClipboard());
+	note(" error %d", error());
+	SetLastError(0xdeadbeef);
+	note(" empty %d", EmptyClipboard());
+	note(" error %d", error());
+	SetLastError(0xdeadbeef);
+	note(" put %d", SetClipboardData(CF_TEXT, narrow_text()) != NULL);
+	note(" error %d", error());
+	SetLastError(0xdeadbeef);
+	note(" open for a wrong window %d", OpenClipboard((HWND)0xdead));
+	note(" error %d\n", error());
+	note("open for first %d\n", opened(first));
+	state("opened");
+	SetLastError(0xdeadbeef);
+	note("for second %d", OpenClipboard(second));
+	note(" error %d", error());
+	note(" for first again %d", OpenClipboard(first));
+	SetLastError(0xdeadbeef);
+	note(" for none %d", OpenClipboard(NULL));
+	note(" error %d\n", error());
+	run_thread(0);
+	state("after the thread");
+	note("empty %d\n", EmptyClipboard());
+	state("emptied");
+	note("empty again %d\n", EmptyClipboard());
+	state("emptied again");
+	run_thread(0);
+	state("thread's text");
+	run_child(L"p");
+	state("child's text");
+	show(CF_TEXT);
+	run_thread(1);
+	state("after a thread that opened it");
+	SetLastError(0xdeadbeef);
+	note("close %d", CloseClipboard());
+	note(" error %d\n", error());
+	note("open for none %d\n", opened(NULL));
+	run_thread(1);
+	state("after a thread at none's");
+	SetLastError(0xdeadbeef);
+	note("close %d", CloseClipboard());
+	note(" error %d\n", error());
+	run_thread(2);
+	state("after a thread that never closed");
+	note("open for the desktop %d", opened(GetDesktopWindow()));
+	note(" empty %d\n", EmptyClipboard());
+	state("desktop's");
+	note("put %d", SetClipboardData(0, narrow_text()) != NULL);
+	note(" error %d", error());
+	note(" odd %d", SetClipboardData(0x123456, narrow_text()) != NULL);
+	note(" odder %d", SetClipboardData(0xffff8765, narrow_text()) != NULL);
+	note(" none %d\n", SetClipboardData(CF_WAVE, NULL) != NULL);
+	formats("odd formats");
+	note("there %d", IsClipboardFormatAvailable(0x123456));
+	note(" %d", IsClipboardFormatAvailable(0x8765));
+	note(" %d", IsClipboardFormatAvailable(0));
+	note("\n");
+	note("close %d\n", CloseClipboard());
+}
