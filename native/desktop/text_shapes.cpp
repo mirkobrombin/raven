@@ -230,3 +230,91 @@ std::vector<ShapedGlyph> shape_text(std::u16string_view text, const TextItem &it
 {
 	return Shaper(text, item, mirrors, has).shape();
 }
+
+std::vector<uint8_t> text_breaks(std::u16string_view text, uint16_t script)
+{
+	std::vector<uint8_t> breaks(text.size());
+	const BreakKind *before = nullptr;
+	char32_t previous = 0;
+	uint8_t last = 0;
+	for (size_t i = 0; i < text.size();) {
+		const auto [code, length] = text_character(text, i);
+		const auto &kind = break_kind_of(code);
+		const bool blank_before = before && (before->alone & BreakKind::blank), depends = !(kind.alone & BreakKind::stop) || (kind.alone & BreakKind::invalid);
+		const bool indic = script >= first_indic && script <= last_indic;
+		uint8_t now = kind.follows;
+		if (!before)
+			now = i + length < text.size() ? kind.begins : kind.alone;
+		else if (blank_before)
+			now = kind.after_blank;
+		else if (rests_on_letter(code))
+			now = 0;
+		else if (depends)
+			// A mark that belongs to nothing stays so; on a letter it is no place for the caret.
+			now = (last & BreakKind::invalid) && (before->alone & BreakKind::invalid) ? kind.follows : 0;
+		else if (indic && (vowel_killer(previous) || (code == 0x200c && !(last & BreakKind::stop))))
+			now = 0;
+		else if (before->ends_line && !(kind.alone & BreakKind::blank))
+			now = BreakKind::soft_break | BreakKind::stop | BreakKind::word;
+		else if (previous >= 0x1780 && previous <= 0x17ff && (kind.alone & BreakKind::blank))
+			// Khmer words end without a blank, so a line may end before one too.
+			now |= BreakKind::soft_break;
+		else if (code < 0x2e80 && (now & BreakKind::soft_break) && before->follows == BreakKind::stop && kind.begins == BreakKind::stop && !kind.ends_line)
+			// A sign of money or percent stays with its number.
+			now = BreakKind::stop;
+		breaks[i] = now;
+		last = now;
+		before = &kind;
+		previous = code;
+		i += length;
+	}
+	return breaks;
+}
+
+std::vector<uint8_t> line_breaks(std::u16string_view text, const TextItemSettings &settings)
+{
+	const auto divided = divide_text(text, &settings);
+	const auto &items = divided.items;
+	const auto part = [&](size_t i) { return text.substr(items[i].first, (i + 1 < items.size() ? items[i + 1].first : text.size()) - items[i].first); };
+	const auto astral = [](std::u16string_view one, size_t at) { return at < one.size() && one[at] >= 0xd800 && one[at] < 0xe000; };
+	std::vector<uint8_t> all;
+	for (size_t i = 0; i < items.size(); ++i) {
+		const auto own = part(i);
+		auto breaks = text_breaks(own, items[i].script);
+		if (i && (breaks[0] & BreakKind::stop) && !(breaks[0] & BreakKind::blank) && own[0] != u'\r' && own[0] != u'\n') {
+			const auto before = part(i - 1);
+			const char16_t last = before.back();
+			const bool turns = items[i].right != items[i - 1].right && (written_from_right(own) || written_from_right(before));
+			const bool hangul = std::any_of(before.begin(), before.end(), [](char16_t unit) { return unit >= 0xac00 && unit <= 0xd7a3; });
+			// A word begins behind a tab, a line's end, or a blank of a run of the same direction, and at every ideograph or pair of halves.
+			if (last == u'\t' || last == u'\n' || ((break_kind_of(last).alone & BreakKind::blank) && !turns && !hangul) ||
+				(own[0] >= 0x2e80 && (break_kind_of(own[0]).follows & BreakKind::soft_break)) || (astral(own, 0) && own.size() > 1) || (astral(before, before.size() - 1) && last >= 0xdc00))
+				breaks[0] |= BreakKind::soft_break | BreakKind::word;
+		}
+		all.insert(all.end(), breaks.begin(), breaks.end());
+	}
+	return all;
+}
+
+VisualText visual_text(std::u16string_view text, const TextItemSettings &settings, const HasCharacter &has)
+{
+	VisualText seen;
+	const auto divided = divide_text(text, &settings);
+	const auto &items = divided.items;
+	const auto end_of = [&](size_t i) { return i + 1 < items.size() ? items[i + 1].first : text.size(); };
+	std::vector<uint8_t> levels;
+	for (size_t i = 0; i < items.size(); ++i) {
+		levels.push_back(items[i].level);
+		seen.levels.insert(seen.levels.end(), end_of(i) - items[i].first, items[i].level);
+	}
+	for (const auto index : visual_order(levels)) {
+		const auto &item = items[size_t(index)];
+		auto glyphs = shape_text(text.substr(item.first, end_of(size_t(index)) - item.first), item, true, has);
+		for (auto &glyph : glyphs)
+			glyph.first += item.first;
+		if (item.right)
+			std::reverse(glyphs.begin(), glyphs.end());
+		std::move(glyphs.begin(), glyphs.end(), std::back_inserter(seen.glyphs));
+	}
+	return seen;
+}
