@@ -742,3 +742,83 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpSetVb(HSNMP_VBL given, smiUINT32 index, smiLPCO
 	LeaveCriticalSection(&lock);
 	return done;
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpDeleteVb(HSNMP_VBL given, smiUINT32 index)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *list;
+	EnterCriticalSection(&lock);
+	if ((list = found(given, OBJECT_VBL))) {
+		if (!index || index > list->values.len)
+			fail(list->session, SNMPAPI_INDEX_INVALID);
+		else {
+			SnmpVarBind *const binding = &list->values.list[index - 1];
+			SnmpUtilMemFree(binding->name.ids);
+			free_value(&binding->value);
+			MoveMemory(binding, binding + 1, (list->values.len - index) * sizeof *binding);
+			--list->values.len;
+			done = SNMPAPI_SUCCESS;
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+/* ---- Messages ---- */
+
+static LONG next_number(void)
+{
+	/* Never 0, which asks for a number. */
+	return last_number = last_number == MAXLONG ? 1 : last_number + 1;
+}
+
+EXPORT HSNMP_PDU WINAPI SnmpCreatePdu(HSNMP_SESSION session, smiINT kind, smiINT32 request, smiINT status, smiINT index, HSNMP_VBL given)
+{
+	HANDLE handle = NULL;
+	object *list = NULL, *made;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION)) {
+		if (!kind)
+			kind = SNMP_PDU_GETNEXT;
+		if (kind < SNMP_PDU_GET || kind > SNMP_PDU_TRAP || kind == SNMP_PDU_V1TRAP)
+			fail(session, SNMPAPI_PDU_INVALID);
+		else if (given && !(list = found(given, OBJECT_VBL)))
+			fail(session, SNMPAPI_VBL_INVALID);
+		else if ((made = make(session, OBJECT_PDU))) {
+			made->pdu.kind = kind;
+			made->pdu.request = request ? request : next_number();
+			made->pdu.status = status;
+			made->pdu.index = index;
+			if (list && !copy_values(&made->pdu.values, &list->values)) {
+				discard(made);
+				fail(session, SNMPAPI_ALLOC_ERROR);
+			} else
+				handle = made->handle;
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return handle;
+}
+
+EXPORT HSNMP_PDU WINAPI SnmpDuplicatePdu(HSNMP_SESSION session, HSNMP_PDU given)
+{
+	HANDLE handle = NULL;
+	object *pdu, *made;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION) && (pdu = found(given, OBJECT_PDU)) && (made = make(session, OBJECT_PDU))) {
+		made->pdu = pdu->pdu;
+		if (copy_values(&made->pdu.values, &pdu->pdu.values))
+			handle = made->handle;
+		else {
+			discard(made);
+			fail(session, SNMPAPI_ALLOC_ERROR);
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return handle;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpFreePdu(HSNMP_PDU pdu)
+{
+	return release(pdu, OBJECT_PDU);
+}
