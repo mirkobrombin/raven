@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Raven ntdll component: processor contexts with room for the extended states, and the Win32 names of the same calls. What describes the parts of a
+ * context stands right behind it: the whole, the legacy part and the extended states, each an offset from there and a length. The runtime
+ * reads the extended states of a context it is given at the same places (context_extended_area in native/nt/unwind.cpp). */
+#include "ntdll_private.h"
+
+__declspec(dllimport) ULONG NTAPI RtlNtStatusToDosError(NTSTATUS status);
+#include <string.h>
+
+typedef struct {
+	LONG offset;
+	ULONG length;
+} chunk;
+
+typedef struct {
+	chunk all, legacy, extended;
+} parts;
+
+/* The head of the extended states and the upper halves of the YMM registers, of which 32-bit code uses the first eight. */
+typedef struct {
+	ULONGLONG mask, compaction, unused[6];
+	BYTE halves[256];
+} states;
+
+enum {
+	X86 = 0x10000, X64 = 0x100000, ARM = 0x200000, ARM64 = 0x400000, MACHINES = X86 | X64 | ARM | ARM64,
+	FLOATING = 8, EXTENDED = 0x40, DESCRIBED = 32, STATES_ALIGNMENT = 64, STATES_HEAD = 64, AVX = 2, AVX_BIT = 1 << AVX, LEGACY_BITS = 3
+};
+
+/* The contexts of each processor: `most` has every bit a request may have, `extended` the one that asks for the extended states. */
+typedef struct {
+	ULONG machine, most, extended;
+	USHORT size, alignment, flags;
+} layout;
+
+static const layout layouts[] = {
+	{X86, 0xd801007f, 0x40, 0x2cc, 4, 0}, {X64, 0xf810005f, 0x40, 0x4d0, 16, 0x30},
+	{ARM, 0xf820000f, 0, 0x1a0, 8, 0}, {ARM64, 0xf84000ff, 0x20, 0x390, 16, 0},
+};
+
+/* A run of bytes that one bit of the flags covers. */
+typedef struct {
+	USHORT bit, first, last;
+} run;
+
+static const run x86_runs[] = {
+	{1, 0xb4, 0xcc}, {2, 0x9c, 0xb4}, {4, 0x8c, 0x9c}, {8, 0x1c, 0x8c}, {0x10, 4, 0x1c}, {0x20, 0xcc, 0x1ec},
+};
+static const run x64_runs[] = {
+	{1, 0x38, 0x3a}, {1, 0x42, 0x48}, {1, 0x98, 0xa0}, {1, 0xf8, 0x100}, {2, 0x78, 0x98}, {2, 0xa0, 0xf8}, {4, 0x3a, 0x42},
+	{8, 0x34, 0x38}, {8, 0x100, 0x2a0}, {0x10, 0x48, 0x78}, {0x10, 0x4b0, 0x4d0},
+};
+
+static NTSTATUS layout_of(ULONG flags, const layout **found)
+{
+	for (UINT index = 0; index < ARRAYSIZE(layouts); ++index)
+		if ((flags & MACHINES) == layouts[index].machine) {
+			/* The states kept for the kernel alone. */
+			if (layouts[index].machine == X64 && (flags & 0x80))
+				return STATUS_NOT_SUPPORTED;
+			*found = &layouts[index];
+			return flags & ~layouts[index].most ? STATUS_INVALID_PARAMETER : STATUS_SUCCESS;
+		}
+	return STATUS_INVALID_PARAMETER;
+}
+
+static ULONGLONG enabled_states(void) { return GetEnabledXStateFeatures(); }
+
+NATIVE(ULONGLONG) RtlGetEnabledExtendedFeatures(ULONGLONG wanted) { return enabled_states() & wanted; }
+
+static ULONG states_length(ULONGLONG wanted) { return STATES_HEAD + (enabled_states() & wanted & AVX_BIT ? sizeof ((states *)0)->halves : 0); }
+
+NATIVE(NTSTATUS) RtlGetExtendedContextLength2(ULONG flags, ULONG *length, ULONGLONG wanted)
+{
+	const layout *form;
+	const NTSTATUS status = layout_of(flags, &form);
+	if (status)
+		return status;
+	if (!(flags & form->extended)) {
+		*length = form->size + DESCRIBED + form->alignment - 1;
+		return STATUS_SUCCESS;
+	}
+	if (!(enabled_states() & ~(ULONGLONG)LEGACY_BITS))
+		return STATUS_NOT_SUPPORTED;
+	*length = form->size + DESCRIBED + STATES_ALIGNMENT - 1 + states_length(wanted);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlGetExtendedContextLength(ULONG flags, ULONG *length) { return RtlGetExtendedContextLength2(flags, length, ~(ULONGLONG)0); }
+
+static ULONG_PTR up_to(ULONG_PTR address, ULONG alignment) { return (address + alignment - 1) & ~(ULONG_PTR)(alignment - 1); }
