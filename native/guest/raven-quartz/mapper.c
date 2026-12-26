@@ -4,47 +4,11 @@
  */
 /* Raven quartz component: the filter mapper, which registers the filters of installers and finds the ones that take a kind of media. */
 #include "devices.h"
+#include "filter_data.h"
 #include "graph.h"
 #include <olectl.h>
 
-/* ---- the data of a filter in the registry ---- */
-
-/* How FilterData starts: then come the pins, each with its types and media, and the identifiers those point at. */
-typedef struct {
-	DWORD version, merit, pins, unused;
-} data_head;
-
-typedef struct {
-	char mark[4];
-	DWORD flags, instances, types, media, category;
-} data_pin;
-
-typedef struct {
-	char mark[4];
-	DWORD unused, major, minor;
-} data_type;
-
-enum { HAS_OUTPUT = REG_PINFLAG_B_OUTPUT, SHOWS = REG_PINFLAG_B_RENDERER };
-
-typedef struct {
-	const BYTE *bytes;
-	DWORD size, at, pins;
-} reader;
-
-/* A part of the data that lies inside of it, or NULL. */
-static const void *part(const reader *self, DWORD at, DWORD size) { return size <= self->size && at <= self->size - size ? self->bytes + at : NULL; }
-
-static const data_pin *next_pin(reader *self, const data_type **types)
-{
-	const data_pin *pin;
-	if (!self->pins || !(pin = part(self, self->at, sizeof *pin)) || pin->types > self->size / sizeof **types || pin->media > self->size / sizeof(DWORD))
-		return NULL;
-	--self->pins;
-	self->at += sizeof *pin;
-	*types = part(self, self->at, pin->types * sizeof **types);
-	self->at += pin->types * sizeof **types + pin->media * sizeof(DWORD) + (pin->category ? sizeof(DWORD) : 0);
-	return *types || !pin->types ? pin : NULL;
-}
+/* ---- searching ---- */
 
 static BOOL covers(const GUID *kept, const GUID *wanted, BOOL exact)
 {
@@ -165,7 +129,7 @@ HRESULT registered_filter(const AM_MEDIA_TYPE *type, ULONG index, CLSID *out)
 	return status;
 }
 
-/* ---- writing the data ---- */
+/* ---- IFilterMapper3 ---- */
 
 /* Both versions of the description of a pin, as one. */
 typedef struct {
@@ -253,18 +217,11 @@ static ULONG release_mapper(mapper *self)
 	return left;
 }
 
-static HRESULT query_mapper(mapper *self, REFIID iid, void **out)
-{
-	if (!out)
-		return E_POINTER;
-	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IFilterMapper2) || same(iid, &IID_IFilterMapper3) ? self : NULL;
-	if (!*out)
-		return E_NOINTERFACE;
-	reference_mapper(self);
-	return S_OK;
-}
+static void destroy_mapper(void *owner) { LocalFree(owner); }
 
 FACE_OF(mapper, IFilterMapper3, face, query_mapper, reference_mapper, release_mapper)
+FACE_OF(mapper, IFilterMapper, older, query_mapper, reference_mapper, release_mapper)
+FACE_OF(mapper, IAMFilterData, data, query_mapper, reference_mapper, release_mapper)
 
 static HRESULT set_text(HKEY key, const WCHAR *name, const WCHAR *text)
 {
@@ -325,7 +282,7 @@ static HRESULT WINAPI face_register(IFilterMapper3 *self, REFCLSID filter, LPCWS
 	if (about->dwVersion != 1 && about->dwVersion != 2)
 		return E_INVALIDARG;
 	instance_key(category, instance, filter, path, name);
-	if (FAILED(status = pack(about, &data, &size)))
+	if (FAILED(status = pack_filter(about, &data, &size)))
 		return status;
 	if (SUCCEEDED(status = open_key(path, &key))) {
 		StringFromGUID2(filter, text, ARRAYSIZE(text));
