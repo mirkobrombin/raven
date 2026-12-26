@@ -176,3 +176,101 @@ static void ask(LPVOID session, const char *what, BYTE kind, bindings *list)
 	note("\n");
 	free_list(list);
 }
+
+static bindings list_of(UINT count)
+{
+	bindings made = {take_memory(count * sizeof(binding)), count};
+	return made;
+}
+
+static void questions(void)
+{
+	static const UINT described[] = {1, 3, 6, 1, 2, 1, 1, 1, 0}, large[] = {1, 3, 6, 1, 4, 1, 311, 70000, 4294967295u}, second[] = {2, 5, 128};
+	SOCKADDR_IN here = {.sin_family = AF_INET};
+	int size = sizeof here;
+	WSADATA data;
+	UINT port;
+	WSAStartup(MAKEWORD(2, 2), &data);
+	here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	agent = socket(AF_INET, SOCK_DGRAM, 0);
+	bind(agent, (SOCKADDR *)&here, sizeof here);
+	getsockname(agent, (SOCKADDR *)&here, &size);
+	port = ntohs(here.sin_port);
+	const HANDLE answering = CreateThread(NULL, 0, answer, (LPVOID)agent, 0, NULL);
+	LPVOID session = open_agent("127.0.0.1", "public", 2000, 1);
+	note("session %d\n", session != NULL);
+	SetLastError(0);
+	const BOOL other = control(session, 7, &port, sizeof port, NULL, 0, NULL);
+	const DWORD other_error = GetLastError();
+	SetLastError(0);
+	const BOOL small = control(session, 1, &port, 1, NULL, 0, NULL);
+	const DWORD small_error = GetLastError();
+	const BOOL moved = control(session, 1, &port, sizeof port, NULL, 0, NULL);
+	note("control: %d/%u %d/%u %d\n", other, (UINT)other_error, small, (UINT)small_error, moved);
+
+	bindings list = list_of(1);
+	list.list[0].name = copied(described, ARRAYSIZE(described));
+	list.list[0].value.kind = 5;
+	ask(session, "get", GET, &list);
+	list = list_of(2);
+	list.list[0].name = copied(large, ARRAYSIZE(large));
+	list.list[0].value.kind = 5;
+	list.list[1].name = copied(second, ARRAYSIZE(second));
+	list.list[1].value.kind = 5;
+	ask(session, "next", GET_NEXT, &list);
+	static const LONG numbers[] = {0, 127, 128, -128, -129, 65536, (LONG)0x80000000, 0x7fffffff};
+	list = list_of(ARRAYSIZE(numbers));
+	for (int at = 0; at < (int)ARRAYSIZE(numbers); ++at) {
+		list.list[at].name = copied(second, ARRAYSIZE(second));
+		list.list[at].value.kind = 2;
+		list.list[at].value.value.number = numbers[at];
+	}
+	ask(session, "numbers", SET, &list);
+	list = list_of(5);
+	for (UINT at = 0; at < 5; ++at)
+		list.list[at].name = copied(second, ARRAYSIZE(second));
+	list.list[0].value.kind = 0x41;
+	list.list[0].value.value.gauge = 0xffffffff;
+	list.list[1].value.kind = 0x43;
+	list.list[1].value.value.gauge = 0x80;
+	list.list[2].value.kind = 6;
+	list.list[2].value.value.name = copied(large, ARRAYSIZE(large));
+	list.list[3].value.kind = 4;
+	list.list[3].value.value.text = (octets){take_memory(3), 3, TRUE};
+	CopyMemory(list.list[3].value.value.text.stream, "abc", 3);
+	list.list[4].value.kind = 0x40;
+	list.list[4].value.value.text = (octets){take_memory(4), 4, TRUE};
+	list.list[4].value.value.text.stream[0] = 10;
+	ask(session, "values", SET, &list);
+	note("closed %d\n", close_agent(session));
+	closesocket(agent);
+	if (WaitForSingleObject(answering, 5000))
+		note("the agent goes on\n");
+	CloseHandle(answering);
+	/* What the agent was asked, but for the number of the question. */
+	for (int number = 0; number < heard_count; ++number) {
+		const BYTE *const bytes = heard[number];
+		const int kind = bytes[1] < 0x80 ? 2 + 3 + 2 + bytes[2 + 3 + 1] : 0, id = kind + 2;
+		note("heard %d:", number);
+		if (!kind || bytes[0] != 0x30)
+			note(" a long one of %d", heard_size[number] > 128);
+		else
+			for (int at = kind; at < heard_size[number]; ++at)
+				if (at != kind + 1 && (at < id || at >= id + 2 + bytes[id + 1]))
+					note(" %02x", bytes[at]);
+		note("\n");
+	}
+	/* Nobody answers there. */
+	agent = socket(AF_INET, SOCK_DGRAM, 0);
+	here.sin_port = 0;
+	bind(agent, (SOCKADDR *)&here, sizeof here);
+	getsockname(agent, (SOCKADDR *)&here, &size);
+	port = ntohs(here.sin_port);
+	session = open_agent("127.0.0.1", "public", 100, 2);
+	control(session, 1, &port, sizeof port, NULL, 0, NULL);
+	list = list_of(1);
+	list.list[0].name = copied(described, ARRAYSIZE(described));
+	list.list[0].value.kind = 5;
+	ask(session, "nobody", GET, &list);
+	u_long waiting = 0;
+	int tries = 0;
