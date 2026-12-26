@@ -60,6 +60,8 @@ public:
 
 	// The runtime services the contexts need: guest memory, the prefix's paths and which thread is calling.
 	void attach(KernelContext &kernel);
+	// Forgets the process that ends, as another may run after it in the same host.
+	void detach();
 	// Before the process exists, as its first libraries are found: the host folder of the side-by-side store's manifests, the
 	// program's width and its own manifest.
 	// Private assemblies, which carry no public key token, are looked for in the program's folder when it is given.
@@ -130,6 +132,11 @@ private:
 };
 
 ActivationContexts &activation_contexts();
+
+// Held for as long as a process runs.
+struct ActivationContextsOfProcess {
+	~ActivationContextsOfProcess() { activation_contexts().detach(); }
+};
 void register_actctx_api(ApiRegistry &registry, KernelContext &context);
 
 }

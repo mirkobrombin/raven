@@ -121,6 +121,16 @@ void ActivationContexts::attach(KernelContext &context)
 	}
 }
 
+void ActivationContexts::detach()
+{
+	kernel = nullptr;
+	current_thread = nullptr;
+	current_table = nullptr;
+	contexts.clear();
+	stacks.clear();
+	process_default = 0;
+}
+
 std::optional<ActivationContexts::Assembly> ActivationContexts::parse(std::string_view bytes, bool) const
 {
 	const auto text = manifest_text(bytes);
