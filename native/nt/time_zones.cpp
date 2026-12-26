@@ -142,3 +142,98 @@ const WindowsZone *zone_of_place(std::string_view place)
 	}
 	return nullptr;
 }
+
+// The minutes a clock with these rules is ahead of the world's at a moment, none for rules no year can have. The moment is one of the
+// world, or what the clock shows. An hour the clock leaves out is already daylight time, but for the calls that take a zone by its name.
+enum class Clock { world, local, named_local };
+std::optional<int> offset_at(const ZoneRules &rules, uint64_t ticks, Clock clock)
+{
+	if (!rules.standard[1] || !rules.daylight[1])
+		return -rules.bias;
+	const int standard = -(rules.bias + rules.standard_bias), daylight = -(rules.bias + rules.daylight_bias);
+	const int64_t moment = int64_t(ticks) + (clock == Clock::world ? standard * ticks_per_minute : 0);
+	const int year = civil_from_days(moment / (864000000000LL) - 134774).year;
+	const auto change = [year](std::array<uint16_t, 8> date) -> std::optional<int64_t> {
+		if (!date[0]) {
+			const unsigned month = date[1], wanted = date[2], which = date[3];
+			if (month > 12 || wanted > 6 || which < 1 || which > 5)
+				return std::nullopt;
+			const int64_t first = days_from_civil(year, month, 1), next = days_from_civil(year + (month == 12), month % 12 + 1, 1);
+			int64_t day = first + int64_t(wanted + 7 - uint64_t(first + 4 + 7 * 1000000) % 7) % 7 + (which - 1) * 7;
+			if (day >= next)
+				day -= 7;
+			date = {uint16_t(year), uint16_t(month), 0, uint16_t(day - first + 1), date[4], date[5], date[6], date[7]};
+		}
+		std::array<uint8_t, 16> bytes;
+		std::memcpy(bytes.data(), date.data(), 16);
+		const auto found = ticks_from(bytes);
+		return found ? std::optional(int64_t(*found)) : std::nullopt;
+	};
+	auto start = change(rules.daylight), end = change(rules.standard);
+	if (!start || !end)
+		return std::nullopt;
+	if (clock == Clock::world)
+		*end += (standard - daylight) * ticks_per_minute;
+	else if (clock == Clock::named_local)
+		*start += (daylight - standard) * ticks_per_minute;
+	const bool in_daylight = *start < *end ? moment >= *start && moment < *end : moment >= *start || moment < *end;
+	return in_daylight ? daylight : standard;
+}
+
+// The moment a clock shows for one of the world, or the other way.
+std::optional<uint64_t> converted(const ZoneRules &rules, uint64_t ticks, bool to_local, bool named)
+{
+	const auto offset = offset_at(rules, ticks, to_local ? Clock::world : named ? Clock::named_local : Clock::local);
+	if (!offset)
+		return std::nullopt;
+	const int64_t result = int64_t(ticks) + (to_local ? *offset : -*offset) * ticks_per_minute;
+	return result < 0 ? std::nullopt : std::optional(uint64_t(result));
+}
+
+// A TIME_ZONE_INFORMATION, and with a key the longer DYNAMIC_TIME_ZONE_INFORMATION.
+std::vector<uint8_t> zone_bytes(const ZoneRules &rules, std::u16string_view standard, std::u16string_view daylight, const std::u16string *key)
+{
+	std::vector<uint8_t> bytes(key ? 432 : 172);
+	const auto text = [&](size_t at, std::u16string_view value, size_t room) {
+		value = value.substr(0, room - 1);
+		std::memcpy(bytes.data() + at, value.data(), value.size() * 2);
+	};
+	std::memcpy(bytes.data(), &rules.bias, 4);
+	text(4, standard, 32);
+	std::memcpy(bytes.data() + 68, rules.standard.data(), 16);
+	std::memcpy(bytes.data() + 84, &rules.standard_bias, 4);
+	text(88, daylight, 32);
+	std::memcpy(bytes.data() + 152, rules.daylight.data(), 16);
+	std::memcpy(bytes.data() + 168, &rules.daylight_bias, 4);
+	if (key)
+		text(172, *key, 128);
+	return bytes;
+}
+
+// The rules a program wrote into a TIME_ZONE_INFORMATION.
+ZoneRules rules_read(ApiCall &call, uint64_t address)
+{
+	const auto bytes = call.read(address, 172);
+	ZoneRules rules;
+	std::memcpy(&rules.bias, bytes.data(), 4);
+	std::memcpy(rules.standard.data(), bytes.data() + 68, 16);
+	std::memcpy(&rules.standard_bias, bytes.data() + 84, 4);
+	std::memcpy(rules.daylight.data(), bytes.data() + 152, 16);
+	std::memcpy(&rules.daylight_bias, bytes.data() + 168, 4);
+	return rules;
+}
+
+// The names of the clock's two times: those of Windows, or for a zone it does not know the short ones of the system.
+struct Names {
+	std::u16string standard, daylight, key;
+};
+Names names_here(int year)
+{
+	if (const auto *zone = host_zone())
+		return {zone->standard_name(), zone->daylight_name(), zone->key};
+	auto first = zone_at(start_of(year)), second = zone_at(start_of(year) + 182 * 86400);
+	if (first.offset_minutes > second.offset_minutes)
+		std::swap(first, second);
+	const auto standard = from_utf8(first.name);
+	return {standard, from_utf8(second.name), standard};
+}
