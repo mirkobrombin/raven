@@ -93,3 +93,88 @@ static void show_items(const char *name, HRESULT status, int count)
 	}
 	note("\n");
 }
+
+static void divide(void)
+{
+	for (int at = 0; at < ARRAYSIZE(texts); ++at) {
+		note("%s\n", texts[at].name);
+		for (int kind = 0; kind < ARRAYSIZE(settings); ++kind) {
+			int count = 0;
+			const HRESULT status = ScriptItemize(texts[at].text, lstrlenW(texts[at].text), ARRAYSIZE(items), &settings[kind].control, &settings[kind].state, items, &count);
+			show_items(settings[kind].name, status, count);
+		}
+		int count = 0;
+		const HRESULT status = ScriptItemize(texts[at].text, lstrlenW(texts[at].text), ARRAYSIZE(items), NULL, NULL, items, &count);
+		show_items("alone", status, count);
+	}
+}
+
+static void show_breaks(const SCRIPT_LOGATTR *all, int length)
+{
+	for (int at = 0; at < length; ++at)
+		note(" %d%d%d%d%d", all[at].fSoftBreak, all[at].fWhiteSpace, all[at].fCharStop, all[at].fWordStop, all[at].fInvalid);
+}
+
+static void breaks(void)
+{
+	for (int at = 0; at < ARRAYSIZE(texts); ++at) {
+		SCRIPT_LOGATTR all[64];
+		int count = 0;
+		note("breaks %s", texts[at].name);
+		if (FAILED(ScriptItemize(texts[at].text, lstrlenW(texts[at].text), ARRAYSIZE(items), &settings[0].control, &settings[0].state, items, &count)))
+			count = 0;
+		for (int item = 0; item < count; ++item) {
+			const int first = items[item].iCharPos, length = items[item + 1].iCharPos - first;
+			ZeroMemory(all, sizeof all);
+			const HRESULT status = ScriptBreak(texts[at].text + first, length, &items[item].a, all);
+			note(" | %x", (UINT)status);
+			show_breaks(all, length);
+		}
+		note("\n");
+	}
+}
+
+static void order(void)
+{
+	static const struct {
+		int count;
+		BYTE levels[8];
+	} runs[] = {{1, {0}}, {1, {1}}, {3, {0, 1, 0}}, {3, {1, 2, 1}}, {4, {0, 1, 2, 1}}, {5, {1, 1, 2, 2, 1}}, {6, {0, 1, 1, 2, 1, 0}}, {4, {2, 2, 1, 1}}, {8, {0, 1, 2, 3, 3, 2, 1, 0}}};
+	for (int at = 0; at < ARRAYSIZE(runs); ++at) {
+		int seen[8] = {0}, places[8] = {0};
+		const HRESULT status = ScriptLayout(runs[at].count, runs[at].levels, seen, places);
+		note("order %d %x", at, (UINT)status);
+		for (int run = 0; run < runs[at].count; ++run)
+			note(" %d", seen[run]);
+		note(" /");
+		for (int run = 0; run < runs[at].count; ++run)
+			note(" %d", places[run]);
+		note("\n");
+	}
+	const BYTE level = 0;
+	int one = 7;
+	note("order of nothing %x", (UINT)ScriptLayout(0, &level, &one, NULL));
+	note(" %x", (UINT)ScriptLayout(1, NULL, &one, NULL));
+	note(" %x", (UINT)ScriptLayout(1, &level, NULL, NULL));
+	note(" %x\n", (UINT)ScriptLayout(1, &level, &one, NULL));
+}
+
+static void refusals(void)
+{
+	int count = 7;
+	note("refused %x", (UINT)ScriptItemize(NULL, 1, 8, NULL, NULL, items, &count));
+	note(" %x", (UINT)ScriptItemize(L"a", 0, 8, NULL, NULL, items, &count));
+	note(" %x", (UINT)ScriptItemize(L"a", 1, 1, NULL, NULL, items, &count));
+	note(" %x", (UINT)ScriptItemize(L"a", 1, 8, NULL, NULL, NULL, &count));
+	note(" %x", (UINT)ScriptItemize(L"a", 1, 8, NULL, NULL, items, NULL));
+	note(" %x", (UINT)ScriptItemize(L"a\x05d0", 2, 2, NULL, NULL, items, &count));
+	note(" %x", (UINT)ScriptItemize(L"a\x05d0", 2, 3, NULL, NULL, items, &count));
+	note(" %d\n", count);
+	SCRIPT_LOGATTR all[4];
+	SCRIPT_ANALYSIS a = {0};
+	note("breaks refused %x", (UINT)ScriptBreak(NULL, 1, &a, all));
+	note(" %x", (UINT)ScriptBreak(L"a", 0, &a, all));
+	note(" %x", (UINT)ScriptBreak(L"a", 1, NULL, all));
+	note(" %x", (UINT)ScriptBreak(L"a", 1, &a, NULL));
+	note(" %x\n", (UINT)ScriptBreak(L"a", -1, &a, all));
+}
