@@ -376,3 +376,101 @@ static void describe(const char *name, ID3D11ShaderReflection *own, BOOL counts)
 		if (SUCCEEDED(own->lpVtbl->GetPatchConstantParameterDesc(own, index, &parameter)))
 			show_parameter("patch", index, &parameter);
 }
+
+/* The words of the statistics, each told by a number of its own: which answer comes from which. */
+static void statistics(void)
+{
+	static DWORD copy[4096];
+	static const int which[] = {0, 5, 8};
+	for (int at = 0; at < ARRAYSIZE(which); ++at) {
+		const UINT count = reflected_places[which[at] + 1] - reflected_places[which[at]];
+		memcpy(copy, reflected_code + reflected_places[which[at]], count * 4);
+		for (UINT part = 0; part < copy[7]; ++part) {
+			DWORD *const own = copy + copy[8 + part] / 4;
+			if (own[0] == 0x54415453) {
+				note("statistics of %d words\n", own[1] / 4);
+				for (UINT word = 0; word < own[1] / 4; ++word)
+					own[2 + word] = 100 + word;
+			}
+		}
+		seal(copy, count * 4);
+		ID3D11ShaderReflection *own = NULL;
+		if (SUCCEEDED(reflect(copy, count * 4, &own_reflection, (void **)&own))) {
+			describe("numbered", own, TRUE);
+			own->lpVtbl->Release(own);
+		} else
+			note("numbered refused\n");
+	}
+}
+
+/* Questions that have no answer. */
+static void nothing(void)
+{
+	ID3D11ShaderReflection *own = NULL;
+	reflect(reflected_code + reflected_places[1], (reflected_places[2] - reflected_places[1]) * 4, &own_reflection, (void **)&own);
+	D3D11_SIGNATURE_PARAMETER_DESC parameter;
+	D3D11_SHADER_INPUT_BIND_DESC bound;
+	void *face = (void *)1;
+	note("no desc %x", (UINT)own->lpVtbl->GetDesc(own, NULL));
+	note(" in %x %x", (UINT)own->lpVtbl->GetInputParameterDesc(own, 0, NULL), (UINT)own->lpVtbl->GetInputParameterDesc(own, 99, &parameter));
+	note(" out %x %x", (UINT)own->lpVtbl->GetOutputParameterDesc(own, 0, NULL), (UINT)own->lpVtbl->GetOutputParameterDesc(own, 99, &parameter));
+	note(" patch %x %x", (UINT)own->lpVtbl->GetPatchConstantParameterDesc(own, 0, NULL), (UINT)own->lpVtbl->GetPatchConstantParameterDesc(own, 0, &parameter));
+	note(" bound %x %x", (UINT)own->lpVtbl->GetResourceBindingDesc(own, 0, NULL), (UINT)own->lpVtbl->GetResourceBindingDesc(own, 99, &bound));
+	note(" named %x", (UINT)own->lpVtbl->GetResourceBindingDescByName(own, NULL, &bound));
+	note(" %x", (UINT)own->lpVtbl->GetResourceBindingDescByName(own, "none", &bound));
+	note(" %x\n", (UINT)own->lpVtbl->GetResourceBindingDescByName(own, "first", NULL));
+	note("faces %x", (UINT)own->lpVtbl->QueryInterface(own, &IID_IUnknown, &face));
+	if (face && face != (void *)1)
+		((IUnknown *)face)->lpVtbl->Release(face);
+	face = (void *)1;
+	note(" %x", (UINT)own->lpVtbl->QueryInterface(own, &older_reflection, &face));
+	note(" %d\n", face == (void *)1);
+	note("level %x", (UINT)own->lpVtbl->GetMinFeatureLevel(own, NULL));
+	note(" group %d\n", own->lpVtbl->GetThreadGroupSize(own, NULL, NULL, NULL));
+	ID3D11ShaderReflectionConstantBuffer *const none = own->lpVtbl->GetConstantBufferByIndex(own, 99), *const first = own->lpVtbl->GetConstantBufferByName(own, "first");
+	note("same %d", none == own->lpVtbl->GetConstantBufferByName(own, "none"));
+	note(" %d", none == own->lpVtbl->GetConstantBufferByName(own, NULL));
+	D3D11_SHADER_BUFFER_DESC held;
+	note(" desc %x %x\n", (UINT)none->lpVtbl->GetDesc(none, &held), (UINT)first->lpVtbl->GetDesc(first, NULL));
+	ID3D11ShaderReflectionVariable *const lost = none->lpVtbl->GetVariableByIndex(none, 0), *const parts = first->lpVtbl->GetVariableByName(first, "parts");
+	note("lost %d", lost == first->lpVtbl->GetVariableByIndex(first, 99));
+	note(" %d", lost == first->lpVtbl->GetVariableByName(first, "none"));
+	note(" %d", lost == first->lpVtbl->GetVariableByName(first, NULL));
+	note(" %d", lost == own->lpVtbl->GetVariableByName(own, "none"));
+	note(" %d", lost == own->lpVtbl->GetVariableByName(own, NULL));
+	D3D11_SHADER_VARIABLE_DESC one;
+	note(" desc %x %x", (UINT)lost->lpVtbl->GetDesc(lost, &one), (UINT)parts->lpVtbl->GetDesc(parts, NULL));
+	note(" home %d", lost->lpVtbl->GetBuffer(lost) == none);
+	note(" slot %d %d\n", lost->lpVtbl->GetInterfaceSlot(lost, 0), parts->lpVtbl->GetInterfaceSlot(parts, 5));
+	ID3D11ShaderReflectionType *const dummy = lost->lpVtbl->GetType(lost), *const type = parts->lpVtbl->GetType(parts);
+	D3D11_SHADER_TYPE_DESC desc;
+	ID3D11ShaderReflectionType *types[] = {dummy, type};
+	for (int at = 0; at < 2; ++at) {
+		ID3D11ShaderReflectionType *const it = types[at];
+		note("type %d desc %x", at, (UINT)it->lpVtbl->GetDesc(it, NULL));
+		note(" %x", (UINT)it->lpVtbl->GetDesc(it, &desc));
+		note(" member %d", it->lpVtbl->GetMemberTypeByIndex(it, 99) == dummy);
+		note(" %d", it->lpVtbl->GetMemberTypeByName(it, "none") == dummy);
+		note(" %d", it->lpVtbl->GetMemberTypeByName(it, NULL) == dummy);
+		note(" named %s", text_of(it->lpVtbl->GetMemberTypeName(it, 99)));
+		note(" %s", text_of(it->lpVtbl->GetMemberTypeName(it, 0)));
+		note(" equal %x", (UINT)it->lpVtbl->IsEqual(it, it));
+		note(" %x", (UINT)it->lpVtbl->IsEqual(it, types[!at]));
+		/* Nothing but the empty type takes no other type at all. */
+		if (!at)
+			note(" %x", (UINT)it->lpVtbl->IsEqual(it, NULL));
+		ID3D11ShaderReflectionType *const under = it->lpVtbl->GetSubType(it), *const base = it->lpVtbl->GetBaseClass(it), *const face1 = it->lpVtbl->GetInterfaceByIndex(it, 0);
+		note(" sub %s", !under ? "null" : under == dummy ? "dummy" : "other");
+		note(" base %s", !base ? "null" : base == dummy ? "dummy" : "other");
+		note(" face %s", !face1 ? "null" : face1 == dummy ? "dummy" : "other");
+		note(" %d", it->lpVtbl->GetNumInterfaces(it));
+		note(" of %x", (UINT)it->lpVtbl->IsOfType(it, it));
+		note(" %x", (UINT)it->lpVtbl->IsOfType(it, types[!at]));
+		if (!at)
+			note(" %x", (UINT)it->lpVtbl->IsOfType(it, NULL));
+		note(" has %x", (UINT)it->lpVtbl->ImplementsInterface(it, it));
+		if (!at)
+			note(" %x", (UINT)it->lpVtbl->ImplementsInterface(it, NULL));
+		note("\n");
+	}
+	own->lpVtbl->Release(own);
