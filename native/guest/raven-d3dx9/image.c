@@ -468,7 +468,9 @@ static void spread_bits(image_file *out, UINT bits)
 	}
 }
 
-/* The codecs never tell that a bitmap has transparent pixels: it does when any pixel has something in the byte for it. */
+#ifndef DIRECT3D
+/* The codecs never tell that a bitmap has transparent pixels: the library of Direct3D 9 finds them when any pixel has something in the byte
+ * for it, those of Direct3D 10 and 11 never do. */
 static BOOL has_alpha(IWICBitmapSource *source, UINT width, UINT height)
 {
 	const UINT pitch = width * 4;
@@ -484,6 +486,7 @@ static BOOL has_alpha(IWICBitmapSource *source, UINT width, UINT height)
 	FREE(row);
 	return found;
 }
+#endif
 
 /* An image the system's codecs know. */
 HRESULT open_coded(const BYTE *data, UINT size, BOOL pixels, D3DXIMAGE_FILEFORMAT kind, image_file *out)
@@ -522,8 +525,11 @@ HRESULT open_coded(const BYTE *data, UINT size, BOOL pixels, D3DXIMAGE_FILEFORMA
 			source = NULL;
 			made = D3DFMT_X8R8G8B8;
 			result = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGR, (IWICBitmapSource *)frame, &source);
-		} else if (made == D3DFMT_X8R8G8B8 && kind == D3DXIFF_BMP && SUCCEEDED(result) && has_alpha(source, width, height))
+		}
+#ifndef DIRECT3D
+		if (made == D3DFMT_X8R8G8B8 && kind == D3DXIFF_BMP && SUCCEEDED(result) && has_alpha(source, width, height))
 			made = D3DFMT_A8R8G8B8;
+#endif
 		if (IsEqualGUID(&format, &GUID_WICPixelFormatBlackWhite) || IsEqualGUID(&format, &GUID_WICPixelFormat2bppGray) ||
 			IsEqualGUID(&format, &GUID_WICPixelFormat4bppGray)) {
 			made = D3DFMT_L8;
