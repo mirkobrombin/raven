@@ -788,3 +788,49 @@ static void show_counters(void)
 }
 
 /* ---- names of services ---- */
+
+static void show_names(void)
+{
+	DWORD (WINAPI *make)(LPCWSTR, LPCWSTR, DWORD *, LPWSTR) = entry("ntdsapi.dll", "DsClientMakeSpnForTargetServerW");
+	static const WCHAR *const pairs[][2] = {{L"http", L"host.example.com"}, {NULL, L"host"}, {L"http", NULL}, {L"", L"host"}, {L"cifs", L"10.0.0.1"}};
+	if (!make)
+		return;
+	for (int at = 0; at < ARRAYSIZE(pairs); ++at) {
+		WCHAR out[80] = L"-";
+		char narrow[80];
+		DWORD size = ARRAYSIZE(out), error = make(pairs[at][0], pairs[at][1], &size, out);
+		WideCharToMultiByte(CP_ACP, 0, out, -1, narrow, sizeof narrow, NULL, NULL);
+		note("name %d: %lu", at, error);
+		note(" %lu '%s'\n", size, narrow);
+	}
+	DWORD size = 0, error = make(L"http", L"host", &size, NULL);
+	note("name without room: %lu %lu\n", error, size);
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	OleInitialize(NULL);
+	show_blocks();
+	show_records();
+	show_disk();
+	show_atoms();
+	show_drawing();
+	show_verbs();
+	show_web_names();
+	show_profiles();
+	show_names();
+	show_provider();
+	show_counters();
+#if defined(__i386__) && !defined(SHOW_LINES)
+	/* 32-bit programs have OpenGL only from a library given to them, so these last lines are left out. */
+	measured_line = measured_count;
+	(void)show_scaled;
+#else
+	show_scaled();
+#endif
+	measured_end();
+}
