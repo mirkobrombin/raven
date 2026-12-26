@@ -5239,22 +5239,11 @@ private:
 					binding.flags |= uint32_t(std::min<uint32_t>(resource.element.components(), 4) - 1) << 2;
 				}
 			}
-			binding.dimension = view_dimension(resource.kind);
-			if (is_structured(resource.kind)) {
-				binding.input_type = is_uav(resource.kind) ? (resource.counter ? 11 : 6) : 5;
-				binding.return_type = 6;
-				binding.samples = resource.stride;
-				binding.stride = resource.stride;
-			} else if (is_raw(resource.kind)) {
-				binding.input_type = is_uav(resource.kind) ? 8 : 7;
-				binding.return_type = 6;
-			} else {
-				binding.input_type = is_uav(resource.kind) ? 4 : 2;
-				binding.return_type = return_type(resource.element);
-				binding.samples = resource.kind == ObjectKind::texture2dms || resource.kind == ObjectKind::texture2dms_array ? resource.samples : ~0u;
-				binding.flags |= uint32_t(std::min<uint32_t>(resource.element.components(), 4) - 1) << 2;
+			for (auto &one : elements_of(resource, binding)) {
+				if (is_structured(resource.kind))
+					structured[one.name] = element_buffer(resource, one.name);
+				list.push_back(one);
 			}
-			(is_uav(resource.kind) ? uavs : views).push_back(binding);
 		}
 		int index = 0;
 		for (const auto &buffer : buffers) {
@@ -5267,13 +5256,81 @@ private:
 				binding.range = buffer.texture ? resources[size_t(buffer.resource)].range : buffer.range;
 				binding.flags = (buffer.texture ? resources[size_t(buffer.resource)].explicit_register : buffer.explicit_register) >= 0 ? 1 : 0;
 				binding.buffer = index++;
-				constants.push_back(binding);
+				(buffer.texture ? views : constants).push_back(binding);
 			}
 		}
 		for (auto *list : {&samplers, &views, &uavs, &constants}) {
-			std::sort(list->begin(), list->end(), [](const ReflectedBinding &a, const ReflectedBinding &b) { return a.bind_point < b.bind_point; });
+			std::sort(list->begin(), list->end(), by_register);
+			for (const auto &binding : *list)
+				if (const auto found = structured.find(binding.name); found != structured.end())
+					out.buffers.push_back(found->second);
 			out.bindings.insert(out.bindings.end(), list->begin(), list->end());
 		}
+	}
+
+	// Shader model 5.0 names each element of an array that the program reads; model 4 counts them up to the last.
+	std::vector<ReflectedBinding> elements_of(const Resource &resource, const ReflectedBinding &whole) const
+	{
+		if (legacy || sm51 || resource.array.empty() || resource.elements.empty())
+			return {whole};
+		if (!sm5) {
+			auto counted = whole;
+			counted.bind_count = *resource.elements.rbegin() + 1;
+			return {counted};
+		}
+		std::vector<ReflectedBinding> result;
+		for (const uint32_t element : resource.elements) {
+			auto one = whole;
+			std::string place;
+			uint32_t rest = element;
+			for (auto side = resource.array.rbegin(); side != resource.array.rend(); ++side) {
+				place = "[" + std::to_string(*side ? rest % *side : rest) + "]" + place;
+				rest = *side ? rest / *side : 0;
+			}
+			one.name += place;
+			one.bind_point += element;
+			one.bind_count = 1;
+			result.push_back(one);
+		}
+		return result;
+	}
+
+	// What a structured buffer holds, described as a buffer of one variable.
+	ReflectedBuffer element_buffer(const Resource &resource, const std::string &name) const
+	{
+		ReflectedBuffer described;
+		described.name = name;
+		described.size = resource.stride;
+		described.kind = 3;
+		ReflectedVariable element;
+		element.name = "$Element";
+		element.size = resource.stride;
+		element.used = true;
+		element.type = reflect(resource.element, true);
+		described.variables.push_back(element);
+		return described;
+	}
+
+	// The parts of the card beyond every one's that the program needs, as the SFI0 part tells them.
+	uint32_t needs() const
+	{
+		uint32_t bits = 0, stores = 0;
+		for (const auto &resource : resources) {
+			if (!resource.used)
+				continue;
+			if (!sm5 && stage != Stage::compute && (is_structured(resource.kind) || is_raw(resource.kind)))
+				bits |= 2;
+			if (is_uav(resource.kind)) {
+				stores = std::max(stores, uint32_t(resource.bound) + (resource.elements.empty() ? resource.count : *resource.elements.rbegin() + 1));
+				if (stage != Stage::pixel && stage != Stage::compute)
+					bits |= 4;
+				if (resource.loaded_wide)
+					bits |= 0x800;
+			}
+		}
+		if (stores > 8)
+			bits |= 8;
+		return bits;
 	}
 
 	// A tbuffer is read through its texture register: an operand naming one of its registers becomes a temp loaded with ld just before.
@@ -5333,7 +5390,6 @@ private:
 			std::swap(code, control_code);
 		}
 		const uint32_t temp_count = compact_temps();
-		out.instruction_count = uint32_t(code.size() + control_code.size());
 		out.temp_count = std::max(temp_count, control_temps);
 		auto list = declarations(temp_count, control_temps, function);
 		if (stage != Stage::hull)
