@@ -83,3 +83,85 @@ void read_x87(std::span<const uint8_t> saved, std::span<uint8_t> fx)
 }
 
 }
+
+void read_x86_context(const NativeContext &native, std::span<uint8_t> context)
+{
+	if (context.size() < x86_context::size)
+		throw std::invalid_argument("the context of a 32-bit thread needs its whole record");
+	const auto &r = native.registers;
+	const uint32_t flags = word(context, 0);
+	if (flags & x86_context::debug)
+		std::fill_n(context.begin() + debug_at, x87_at - debug_at, uint8_t(0));
+	if ((flags & x86_context::floating) && native.xstate.size() >= fx_size) {
+		write_x87(std::span(native.xstate).first(fx_size), context.subspan(x87_at, x87_size));
+		put(context, x87_at + x87_size, 0);
+	}
+	if (flags & x86_context::segments) {
+		put(context, gs_at, data_segment);
+		put(context, fs_at, thread_segment);
+		put(context, es_at, data_segment);
+		put(context, ds_at, data_segment);
+	}
+	if (flags & x86_context::integer) {
+		put(context, edi_at, r.rdi);
+		put(context, esi_at, r.rsi);
+		put(context, ebx_at, r.rbx);
+		put(context, edx_at, r.rdx);
+		put(context, ecx_at, r.rcx);
+		put(context, eax_at, r.rax);
+	}
+	if (flags & x86_context::control) {
+		put(context, ebp_at, r.rbp);
+		put(context, eip_at, r.rip);
+		put(context, cs_at, code_segment);
+		put(context, eflags_at, r.eflags);
+		put(context, esp_at, r.rsp);
+		put(context, ss_at, data_segment);
+	}
+	if ((flags & x86_context::extended) && native.xstate.size() >= fx_size)
+		std::copy_n(native.xstate.begin(), fx_size, context.begin() + extended_at);
+}
+
+void apply_x86_context(NativeContext &native, std::span<const uint8_t> context)
+{
+	if (context.size() < x86_context::size)
+		throw std::invalid_argument("the context of a 32-bit thread needs its whole record");
+	auto &r = native.registers;
+	const uint32_t flags = word(context, 0);
+	if (flags & x86_context::integer) {
+		r.rdi = word(context, edi_at);
+		r.rsi = word(context, esi_at);
+		r.rbx = word(context, ebx_at);
+		r.rdx = word(context, edx_at);
+		r.rcx = word(context, ecx_at);
+		r.rax = word(context, eax_at);
+	}
+	if (flags & x86_context::control) {
+		// The flags a program may change: the status flags, direction and trap; the rest stay as the processor needs them.
+		constexpr uint32_t own_flags = 0xdd5;
+		r.eflags = (r.eflags & ~uint64_t(own_flags)) | (word(context, eflags_at) & own_flags);
+		r.rbp = word(context, ebp_at);
+		r.rip = word(context, eip_at);
+		r.rsp = word(context, esp_at);
+	}
+	if (native.xstate.size() < fx_size)
+		return;
+	// The mask of the control word's allowed bits is the processor's own and stays.
+	constexpr size_t mask_at = 28, mask_size = 4;
+	const auto area = std::span(native.xstate).first(fx_size);
+	if (flags & x86_context::extended) {
+		std::array<uint8_t, mask_size> mask;
+		std::copy_n(area.begin() + mask_at, mask_size, mask.begin());
+		std::copy_n(context.begin() + extended_at, fx_size, area.begin());
+		std::copy(mask.begin(), mask.end(), area.begin() + mask_at);
+		// The upper half of MXCSR is reserved, and the processor refuses an area that has any of it.
+		area[26] = area[27] = 0;
+	}
+	if (flags & x86_context::floating)
+		read_x87(context.subspan(x87_at, x87_size), area);
+	// The processor takes the legacy states from the area only when its head, where there is one, says that they are there.
+	if ((flags & (x86_context::extended | x86_context::floating)) && native.xstate.size() > fx_size)
+		native.xstate[fx_size] = uint8_t(native.xstate[fx_size] | 3);
+}
+
+}
