@@ -96,3 +96,76 @@ static pin_about about_pin(const REGFILTER2 *filter, ULONG index)
 		return (pin_about){pin->dwFlags, pin->cInstances, pin->nMediaTypes, pin->nMediums, pin->lpMediaType, pin->lpMedium, pin->clsPinCategory};
 	}
 }
+
+/* Puts something behind the other pool entries, unless it is there, and gives its place. */
+static DWORD pool(BYTE *bytes, DWORD start, DWORD *end, const void *one, DWORD size)
+{
+	DWORD at;
+	for (at = start; at + size <= *end; at += sizeof(DWORD))
+		if (!memcmp(bytes + at, one, size))
+			return at;
+	memcpy(bytes + *end, one, size);
+	at = *end;
+	*end += size;
+	return at;
+}
+
+HRESULT pack_filter(const REGFILTER2 *filter, BYTE **out, DWORD *size)
+{
+	DWORD index, inner, at = sizeof(data_head), room = sizeof(data_head), start, end;
+	BYTE *bytes;
+	for (index = 0; index < filter->cPins; ++index) {
+		const pin_about pin = about_pin(filter, index);
+		at += sizeof(data_pin) + pin.types * sizeof(data_type) + (pin.media + !!pin.category) * sizeof(DWORD);
+		room += pin.types * 2 * sizeof(GUID) + pin.media * sizeof(REGPINMEDIUM) + sizeof(GUID);
+	}
+	if (!(*out = bytes = LocalAlloc(LPTR, at + room)))
+		return E_OUTOFMEMORY;
+	*(data_head *)bytes = (data_head){2, filter->dwMerit, filter->cPins, 0};
+	start = end = at;
+	at = sizeof(data_head);
+	for (index = 0; index < filter->cPins; ++index) {
+		const pin_about pin = about_pin(filter, index);
+		*(data_pin *)(bytes + at) = (data_pin){{'0' + index % 10, 'p', 'i', '3'}, pin.flags, pin.instances, pin.types, pin.media, pin.category != NULL};
+		at += sizeof(data_pin);
+		for (inner = 0; inner < pin.types; ++inner, at += sizeof(data_type)) {
+			const GUID *const major = pin.type[inner].clsMajorType ? pin.type[inner].clsMajorType : &GUID_NULL;
+			const GUID *const minor = pin.type[inner].clsMinorType ? pin.type[inner].clsMinorType : &GUID_NULL;
+			const DWORD major_at = pool(bytes, start, &end, major, sizeof *major);
+			*(data_type *)(bytes + at) = (data_type){{'0' + inner % 10, 't', 'y', '3'}, 0, major_at, pool(bytes, start, &end, minor, sizeof *minor)};
+		}
+		for (inner = 0; inner < pin.media; ++inner, at += sizeof(DWORD))
+			*(DWORD *)(bytes + at) = pool(bytes, start, &end, &pin.medium[inner], sizeof *pin.medium);
+		if (pin.category) {
+			*(DWORD *)(bytes + at) = pool(bytes, start, &end, pin.category, sizeof *pin.category);
+			at += sizeof(DWORD);
+		}
+	}
+	*size = end;
+	return S_OK;
+}
+
+/* ---- filters of the older interface ---- */
+
+static DWORD number_of(HKEY key, const WCHAR *name)
+{
+	DWORD value = 0, size = sizeof value;
+	return RegGetValueW(key, NULL, name, RRF_RT_REG_DWORD, NULL, &value, &size) ? 0 : value;
+}
+
+static DWORD inner_keys(HKEY key)
+{
+	DWORD count = 0;
+	return RegQueryInfoKeyW(key, NULL, NULL, NULL, &count, NULL, NULL, NULL, NULL, NULL, NULL, NULL) ? 0 : count;
+}
+
+/* An inner key by its place, and its name when that is an identifier. */
+static HKEY inner_key(HKEY key, DWORD index, GUID *id)
+{
+	WCHAR name[256];
+	DWORD length = ARRAYSIZE(name);
+	HKEY inner = NULL;
+	if (RegEnumKeyExW(key, index, name, &length, NULL, NULL, NULL, NULL) || (id && FAILED(CLSIDFromString(name, id))) || RegOpenKeyExW(key, name, 0, KEY_READ, &inner))
+		return NULL;
+	return inner;
+}
