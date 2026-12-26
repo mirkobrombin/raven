@@ -1,0 +1,57 @@
+# silicon_overrides.py on the build's Rosetta dump and the AMD EPYC 7763 dump of raven-macos-bench run 51537285411 (sha256 1005ecb70f861499837ec938c638257f33399408a2f78450fab52fb6e074a559), at the commit that adds the cmpxchg8b family.
+first: corpus	bit scan	generated=dac1a943b360b568	rosetta=54b12ee1b2a22c9d
+second: corpus	bit scan	generated=dac1a943b360b568	rosetta=b712d99f8eeeaaaf
+first: corpus	bit test	generated=29b36c029beb9877	rosetta=52830b230a9ddf54
+second: corpus	bit test	generated=29b36c029beb9877	rosetta=52830b230a9ddf54
+first: corpus	carry narrow	generated=69db1a24de0dca55	rosetta=6665b413ec4d379e
+second: corpus	carry narrow	generated=69db1a24de0dca55	rosetta=6665b413ec4d379e
+first: corpus	cmpxchg16b	generated=b8df352fa5368578	rosetta=09f78b3835afe1af
+second: corpus	cmpxchg16b	generated=b8df352fa5368578	rosetta=09f78b3835afe1af
+first: corpus	cmpxchg8b	generated=cf8f705fe2b199ab	rosetta=de142e4309ce0b88
+second: corpus	cmpxchg8b	generated=cf8f705fe2b199ab	rosetta=0342b9fbe0a04a03
+first: corpus	divide	generated=380dc37114903ba1	rosetta=67812a74a69526f7
+second: corpus	divide	generated=380dc37114903ba1	rosetta=4e02b51dc4d8e87f
+first: corpus	flag readers	generated=b26101cc75ce188a	rosetta=357ab2fc58c4cb3e
+second: corpus	flag readers	generated=b26101cc75ce188a	rosetta=b8fc5f90e8e8ed4a
+first: corpus	lahf and sahf	generated=1676b6c605edf162	rosetta=f98427314c6822a7
+second: corpus	lahf and sahf	generated=1676b6c605edf162	rosetta=f98427314c6822a7
+first: corpus	locked	generated=27d3d2ba7368ed78	rosetta=3c8f0dd4c9367b60
+second: corpus	locked	generated=27d3d2ba7368ed78	rosetta=3c8f0dd4c9367b60
+first: corpus	multiply	generated=25df878d9858d4cb	rosetta=8329c158c8aa4e17
+second: corpus	multiply	generated=25df878d9858d4cb	rosetta=ca9146786c1f70d1
+first: corpus	prefetch	generated=448ccf0a3d523c8a	rosetta=85850d3907bff14d
+second: corpus	prefetch	generated=448ccf0a3d523c8a	rosetta=85850d3907bff14d
+first: corpus	random	generated=91faf5c0258de935	rosetta=70e1f67988c68548
+second: corpus	random	generated=91faf5c0258de935	rosetta=11b87755948c0ec3
+first: corpus	rflags	generated=04784cf58b858e03	rosetta=43923897de371ca4
+second: corpus	rflags	generated=04784cf58b858e03	rosetta=43923897de371ca4
+first: corpus	rotate	generated=ca606c2cd4fa12e1	rosetta=26b75210bb3c89cf
+second: corpus	rotate	generated=ca606c2cd4fa12e1	rosetta=a0c4b9d21099ba34
+first: corpus	shift by cl	generated=d2ddec382e9fa159	rosetta=45d6a8834a2d2333
+second: corpus	shift by cl	generated=d2ddec382e9fa159	rosetta=f0ed015c29ca90a3
+first: corpus	shift by one	generated=01b0ddce92ab20c2	rosetta=8649c81d6fd4cc60
+second: corpus	shift by one	generated=01b0ddce92ab20c2	rosetta=bd57013f56b6c09e
+first: corpus	strings	generated=eff2bf9897e5d93f	rosetta=ee178f5e5c77fd62
+second: corpus	strings	generated=eff2bf9897e5d93f	rosetta=ee178f5e5c77fd62
+first: corpus	unaligned locked	generated=7d4ff4fd016fd37e	rosetta=4ca1ea057c9886d7
+second: corpus	unaligned locked	generated=7d4ff4fd016fd37e	rosetta=b03bdede3693c7c9
+0 cases encoded differently in the two runs (left out)
+19177 cases, 29 differ in a compared field
+  bit scan: 150 differ only in flags the cases do not compare (not written)
+  divide: 1231 differ only in flags the cases do not compare (not written)
+  flag readers: 38 differ only in flags the cases do not compare (not written)
+  multiply: 1039 differ only in flags the cases do not compare (not written)
+  random: 2609 differ only in flags the cases do not compare (not written)
+  rotate: 7 differ only in flags the cases do not compare (not written)
+  shift by cl: 278 differ only in flags the cases do not compare (not written)
+  shift by one: 144 differ only in flags the cases do not compare (not written)
+  unaligned locked: 29 differ only in flags the cases do not compare (not written)
+  cmpxchg8b: 28
+  random: 1
+  field flags: 22
+  field r: 7
+  e.g. #19112 mov word ptr [r15 + 15], r9w; cmpxchg word ptr [r15 + 15], r11w: flags rosetta 1000000000000000 x86 8500000000000000
+  e.g. #19115 mov word ptr [r15 + 47], r9w; cmpxchg word ptr [r15 + 47], r11w: flags rosetta 9508000000000000 x86 0008000000000000
+  e.g. #19117 mov dword ptr [r15 + 13], r9d; cmpxchg dword ptr [r15 + 13], r11d: r0 rosetta 06540a0c00000000 x86 06540a0cba1b366f
+  e.g. #19118 mov dword ptr [r15 + 13], r9d; cmpxchg dword ptr [r15 + 13], r11d: flags rosetta 8100000000000000 x86 1400000000000000
+  e.g. #8316 lea r12, [r8 + 2*rbx + -9550]; cmpxchg qword ptr [r15 + 0], r14; lock cmpxchg dword ptr [r15 + 0], r14d; not r9d: r0 rosetta 7ca1c6eb00000000 x86 7ca1c6eb10355a7f
