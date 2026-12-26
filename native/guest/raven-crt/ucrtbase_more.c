@@ -1548,27 +1548,25 @@ static int split_path(const wchar_t *path, wchar_t *const parts[4], const size_t
 			last_slash = at;
 		else if (*at == L'.')
 			last_dot = at;
-	const wchar_t *base = last_slash ? last_slash + 1 : path + drive_length;
-	if (last_dot && last_dot < base)
-		last_dot = NULL;
-	const wchar_t *end = last_dot ? last_dot : at;
-	if ((result = path_part(drive, drive_size, path, drive_length)) ||
-		(result = path_part(directory, directory_size, path + drive_length, (size_t)(base - path - drive_length))) ||
-		(result = path_part(name, name_size, base, (size_t)(end - base))) ||
-		(result = path_part(extension, extension_size, end, (size_t)(at - end))))
-		goto failed;
-	return 0;
-failed:
-	if (drive && drive_size)
-		drive[0] = 0;
-	if (directory && directory_size)
-		directory[0] = 0;
-	if (name && name_size)
-		name[0] = 0;
-	if (extension && extension_size)
-		extension[0] = 0;
+	const wchar_t *const base = last_slash ? last_slash + 1 : path + drive_length;
+	const wchar_t *const end = last_dot && last_dot >= base ? last_dot : at;
+	const wchar_t *const starts[5] = {path, path + drive_length, base, end, at};
+	int result = 0;
+	for (int part = 0; part < 4 && !result; ++part)
+		result = path_part(parts[part], sizes[part], starts[part], (size_t)(starts[part + 1] - starts[part]));
+	if (!result)
+		return 0;
+	for (int part = 0; part < 4; ++part)
+		if (parts[part])
+			parts[part][0] = 0;
 	set_errno(result);
 	return result;
+}
+
+CRT int _wsplitpath_s(const wchar_t *path, wchar_t *drive, size_t drive_size, wchar_t *directory, size_t directory_size, wchar_t *name,
+	size_t name_size, wchar_t *extension, size_t extension_size)
+{
+	return split_path(path, (wchar_t *const[4]){drive, directory, name, extension}, (const size_t[4]){drive_size, directory_size, name_size, extension_size});
 }
 
 /* A drive letter gains its colon, a directory its trailing separator and an extension its dot. */
@@ -1576,10 +1574,9 @@ CRT int _wmakepath_s(wchar_t *path, size_t size, const wchar_t *drive, const wch
 {
 	size_t length = 0;
 	if (!path || !size) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
-#define PUT(character) do { if (length + 1 >= size) goto overflow; path[length++] = (character); } while (0)
+#define PUT(character) do { if (length == size) goto overflow; path[length++] = (character); } while (0)
 	if (drive && *drive) {
 		PUT(drive[0]);
 		PUT(L':');
@@ -1599,13 +1596,12 @@ CRT int _wmakepath_s(wchar_t *path, size_t size, const wchar_t *drive, const wch
 		for (const wchar_t *at = extension; *at; ++at)
 			PUT(*at);
 	}
+	PUT(0);
 #undef PUT
-	path[length] = 0;
 	return 0;
 overflow:
 	path[0] = 0;
-	set_errno(34);
-	return 34;
+	return refuse(34);
 }
 
 /* The bounded conversions: the count includes the terminator, _TRUNCATE keeps what fits and reports STRUNCATE (80), and a result that
@@ -1617,7 +1613,7 @@ static int bounded_result(size_t *converted, size_t length, size_t size, size_t 
 		length = count;
 	if (length >= size) {
 		if (count != (size_t)-1)
-			return 34;
+			return refuse(34);
 		length = size - 1;
 		result = 80;
 	}
@@ -1645,8 +1641,8 @@ static size_t widen_units(wchar_t *to, size_t size, const char *text, size_t lim
 		if (made + count > limit)
 			break;
 		at += width;
+		memcpy(to + made, units, (made + count < size ? count : made < size ? size - made : 0) * sizeof(wchar_t));
 		if (made + count < size) {
-			memcpy(to + made, units, count * sizeof(wchar_t));
 			to[made + count] = 0;
 			*taken = (size_t)(at - text);
 		}
@@ -1673,8 +1669,8 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 		if (made + (size_t)count > limit)
 			break;
 		at += width;
+		memcpy(to + made, bytes, made + (size_t)count < size ? (size_t)count : made < size ? size - made : 0);
 		if (made + (size_t)count < size) {
-			memcpy(to + made, bytes, (size_t)count);
 			to[made + (size_t)count] = 0;
 			*taken = (size_t)(at - text);
 		}
@@ -1694,8 +1690,7 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 		if (!text || (!to && size) || (to && !size)) { \
 			if (to && size) \
 				to[0] = 0; \
-			set_errno(22); \
-			return 22; \
+			return refuse(22); \
 		} \
 		if (!to) { \
 			const int needed = measure; \
@@ -1753,8 +1748,7 @@ CRT int wcstombs_s(size_t *converted, char *to, size_t size, const wchar_t *text
 		if (!from) { \
 			if (to && size) \
 				to[0] = 0; \
-			set_errno(22); \
-			return 22; \
+			return refuse(22); \
 		} \
 		const int result = convert(&done, to, size, *from, count, &taken); \
 		if (converted) \
