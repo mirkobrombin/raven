@@ -354,9 +354,9 @@ static void reader_destroy(filter *self)
 
 static const filter_class reader_class = {.query = reader_query, .destroy = reader_destroy};
 
-HRESULT make_reader(REFIID iid, void **out)
+HRESULT make_reader(IUnknown *outer, REFIID iid, void **out)
 {
-	reader *const made = (reader *)make_filter(sizeof *made, &CLSID_AsyncReader, &reader_class);
+	reader *const made = (reader *)make_filter(sizeof *made, &CLSID_AsyncReader, outer, &reader_class);
 	if (made)
 		made->source.lpVtbl = &source_table;
 	return hand_over(&made->filter, iid, out);

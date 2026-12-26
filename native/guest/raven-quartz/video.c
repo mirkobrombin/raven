@@ -274,9 +274,9 @@ static void video_destroy(filter *self)
 static const filter_class video_class = {.pause = video_pause, .run = video_run, .hold = video_change, .stop = video_change, .settled = video_settled,
 	.query = video_query, .destroy = video_destroy};
 
-HRESULT make_video_renderer(REFCLSID identity, REFIID iid, void **out)
+HRESULT make_video_renderer(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
-	shower *const made = (shower *)make_filter(sizeof *made, identity, &video_class);
+	shower *const made = (shower *)make_filter(sizeof *made, identity, outer, &video_class);
 	const BOOL mixes = same(identity, &CLSID_VideoMixingRenderer) || same(identity, &CLSID_VideoMixingRenderer9);
 	pin *input;
 	if (!made)

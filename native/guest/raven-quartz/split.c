@@ -739,9 +739,9 @@ static void splitter_destroy(filter *self)
 
 static const filter_class splitter_class = {.pause = splitter_pause, .stop = splitter_stop, .destroy = splitter_destroy};
 
-HRESULT make_splitter(REFCLSID identity, REFIID iid, void **out)
+HRESULT make_splitter(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
-	splitter *const made = (splitter *)make_filter(sizeof *made, identity, &splitter_class);
+	splitter *const made = (splitter *)make_filter(sizeof *made, identity, outer, &splitter_class);
 	if (!made)
 		return E_OUTOFMEMORY;
 	InitializeCriticalSection(&made->lock);
