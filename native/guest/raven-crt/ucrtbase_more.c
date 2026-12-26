@@ -1122,8 +1122,11 @@ CRT int *__sys_nerr(void) { return &_sys_nerr; }
 
 CRT int _get_errno(int *value)
 {
-	if (!value)
+	/* This one leaves errno alone, which it is about. */
+	if (!value) {
+		_invalid_parameter_noinfo();
 		return 22;
+	}
 	*value = *_errno();
 	return 0;
 }
@@ -1132,9 +1135,9 @@ CRT int _set_errno(int value) { *_errno() = value; return 0; }
 
 CRT int _get_doserrno(unsigned long *value)
 {
+	/* This one leaves errno alone, which it is about. */
 	if (!value) {
 		_invalid_parameter_noinfo();
-		*_errno() = 22;
 		return 22;
 	}
 	*value = *__doserrno();
@@ -1146,7 +1149,7 @@ CRT int _set_doserrno(unsigned long value) { *__doserrno() = value; return 0; }
 CRT int strerror_s(char *buffer, size_t size, int code)
 {
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	const char *text = strerror(code);
 	size_t length = strlen(text);
 	if (length >= size)
@@ -1159,7 +1162,7 @@ CRT int strerror_s(char *buffer, size_t size, int code)
 CRT int _wcserror_s(wchar_t *buffer, size_t size, int code)
 {
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	const char *text = strerror(code);
 	size_t length = 0;
 	/* The messages are ASCII, so each byte is one character. */
@@ -1168,73 +1171,6 @@ CRT int _wcserror_s(wchar_t *buffer, size_t size, int code)
 	buffer[length] = 0;
 	return 0;
 }
-
-/* ---- environment ---- */
-
-CRT wchar_t *_wgetenv(const wchar_t *name)
-{
-	static struct { wchar_t *name, *value; } cache[64];
-	size_t slot = 64;
-	for (size_t at = 0; at < 64; ++at)
-		if (cache[at].name && !wcscmp(cache[at].name, name)) {
-			slot = at;
-			break;
-		} else if (!cache[at].name && slot == 64) {
-			slot = at;
-		}
-	if (slot == 64)
-		return NULL;
-	const DWORD needed = GetEnvironmentVariableW(name, NULL, 0);
-	if (!needed)
-		return NULL;
-	wchar_t *value = HeapAlloc(GetProcessHeap(), 0, needed * sizeof(wchar_t));
-	if (!value)
-		return NULL;
-	GetEnvironmentVariableW(name, value, needed);
-	if (!cache[slot].name)
-		cache[slot].name = _wcsdup(name);
-	else
-		HeapFree(GetProcessHeap(), 0, cache[slot].value);
-	cache[slot].value = value;
-	return value;
-}
-
-CRT int getenv_s(size_t *length, char *buffer, size_t size, const char *name)
-{
-	if (!length || !name)
-		return 22;
-	const DWORD needed = GetEnvironmentVariableA(name, NULL, 0);
-	*length = needed;
-	if (!needed) {
-		if (buffer && size)
-			buffer[0] = 0;
-		return 0;
-	}
-	if (!buffer || size < needed)
-		return buffer ? 34 : 0;
-	GetEnvironmentVariableA(name, buffer, (DWORD)size);
-	return 0;
-}
-
-CRT int _initialize_wide_environment(void)
-{
-	LPWCH block = GetEnvironmentStringsW(), at;
-	size_t count = 0, index = 0;
-	if (!block)
-		return 0;
-	for (at = block; *at; at += wcslen(at) + 1)
-		++count;
-	wide_environment = malloc((count + 1) * sizeof(wchar_t *));
-	for (at = block; *at && wide_environment; at += wcslen(at) + 1)
-		wide_environment[index++] = _wcsdup(at);
-	if (wide_environment)
-		wide_environment[index] = NULL;
-	FreeEnvironmentStringsW(block);
-	return 0;
-}
-
-CRT wchar_t ***__p__wenviron(void) { return &wide_environment; }
-CRT wchar_t **_get_initial_wide_environment(void) { return wide_environment; }
 
 /* What WinMain receives: the command line after the program name and the blanks that follow it. */
 static const wchar_t *after_program_name(const wchar_t *line)
@@ -1268,7 +1204,14 @@ CRT char *_get_narrow_winmain_command_line(void)
 
 /* ---- startup and termination ---- */
 
-CRT unsigned _set_abort_behavior(unsigned flags, unsigned mask) { return 0; }
+/* Whether abort writes a message (1) and reports the program's end (2). */
+CRT unsigned _set_abort_behavior(unsigned flags, unsigned mask)
+{
+	static unsigned behavior = 2;
+	const unsigned previous = behavior;
+	behavior = (behavior & ~mask) | (flags & mask);
+	return previous;
+}
 
 static void (__cdecl *quick_exit_functions[32])(void);
 static int quick_exit_count;
@@ -1323,12 +1266,9 @@ CRT size_t strspn(const char *text, const char *accepted)
 
 CRT char *strtok_s(char *text, const char *delimiters, char **context)
 {
-	if (!context || !delimiters)
-		return NULL;
+	EXPECT(context && delimiters && (text || *context), NULL);
 	if (!text)
 		text = *context;
-	if (!text)
-		return NULL;
 	text += strspn(text, delimiters);
 	if (!*text) {
 		*context = text;
