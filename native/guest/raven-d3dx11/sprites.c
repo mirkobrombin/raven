@@ -167,3 +167,72 @@ static void put_back_state(ID3D10Device *device, device_state *state)
 	CALL(device, PSSetShaderResources, 0, 1, &state->view);
 	forget_state(state);
 }
+
+static HRESULT WINAPI sprite_begin(ID3DX10Sprite *iface, UINT flags)
+{
+	static const UINT stride = sizeof(vertex), offset = 0;
+	sprite *const self = (sprite *)iface;
+	if (flags >= SPRITE_ADDREF_TEXTURES << 1)
+		return E_INVALIDARG;
+	if (self->begun)
+		return E_FAIL;
+	self->flags = flags;
+	self->begun = TRUE;
+	if (flags & SPRITE_SAVE_STATE)
+		keep_state(self->device, &self->before);
+	CALL(self->device, IASetPrimitiveTopology, D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+	CALL(self->device, IASetInputLayout, self->layout);
+	CALL(self->device, IASetVertexBuffers, 0, 1, &self->input, &stride, &offset);
+	return S_OK;
+}
+
+static HRESULT WINAPI sprite_draw(ID3DX10Sprite *iface, sprite_piece *pieces, UINT count)
+{
+	sprite *const self = (sprite *)iface;
+	if (!self->begun || !pieces || count > 0x7fffffff - self->count)
+		return E_FAIL;
+	if (self->count + count > self->room) {
+		const UINT room = MAX(self->count + count, MAX(self->room * 2, 32));
+		piece *const more = grow(self->pieces, room * sizeof *more);
+		if (!more)
+			return E_OUTOFMEMORY;
+		self->pieces = more;
+		self->room = room;
+	}
+	for (UINT index = 0; index < count; ++index) {
+		piece *const own = &self->pieces[self->count];
+		const float *const at = pieces[index].matWorld.m[3];
+		own->own = pieces[index];
+		own->depth = at[0] * self->view.m[0][2] + at[1] * self->view.m[1][2] + at[2] * self->view.m[2][2] + self->view.m[3][2];
+		own->order = self->count++;
+		if (self->flags & SPRITE_ADDREF_TEXTURES && own->own.pTexture)
+			CALL(own->own.pTexture, AddRef);
+	}
+	return S_OK;
+}
+
+static int in_order(void *context, const void *first, const void *second)
+{
+	const UINT flags = *(const UINT *)context;
+	const piece *const a = first, *const b = second;
+	if (flags & (SPRITE_BACK_TO_FRONT | SPRITE_FRONT_TO_BACK) && a->depth != b->depth)
+		return (a->depth > b->depth) == ((flags & SPRITE_FRONT_TO_BACK) != 0) ? 1 : -1;
+	if (flags & SPRITE_SORT_TEXTURE && a->own.pTexture != b->own.pTexture)
+		return a->own.pTexture > b->own.pTexture ? 1 : -1;
+	return a->order > b->order ? 1 : -1;
+}
+
+static void set_shaders(sprite *self)
+{
+	D3DXMATRIX seen;
+	void *constants;
+	D3DXMatrixMultiply(&seen, &self->view, &self->projection);
+	if (SUCCEEDED(CALL(self->constants, Map, D3D10_MAP_WRITE_DISCARD, 0, &constants))) {
+		memcpy(constants, &seen, sizeof seen);
+		CALL(self->constants, Unmap);
+	}
+	CALL(self->device, VSSetShader, self->vertex);
+	CALL(self->device, GSSetShader, self->geometry);
+	CALL(self->device, GSSetConstantBuffers, 0, 1, &self->constants);
+	CALL(self->device, PSSetSamplers, 0, 1, &self->sampler);
+}
