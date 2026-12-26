@@ -24,7 +24,7 @@ struct place {
 static const struct place places[] = {
 	{0x410, L"it-IT", L",", L"dd/MM/yyyy", L"gennaio", 1252, 850, 118, 0xe8, "\xe8"},
 	{0x411, L"ja-JP", L".", L"yyyy/MM/dd", L"1\x6708", 932, 932, 122, 0x3042, "\x82\xa0"},
-	{0x419, L"ru-RU", L",", L"dd.MM.yyyy", L"\x44f\x43d\x432\x430\x440\x44c", 1251, 866, 203, 0x416, "\xc6"},
+	{0x419, L"ru-RU", L",", L"dd.MM.yyyy", L"\x42f\x43d\x432\x430\x440\x44c", 1251, 866, 203, 0x416, "\xc6"},
 };
 
 int raven_entry(void)
