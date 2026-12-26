@@ -131,90 +131,27 @@ HRESULT registered_filter(const AM_MEDIA_TYPE *type, ULONG index, CLSID *out)
 
 /* ---- IFilterMapper3 ---- */
 
-/* Both versions of the description of a pin, as one. */
-typedef struct {
-	DWORD flags, instances, types, media;
-	const REGPINTYPES *type;
-	const REGPINMEDIUM *medium;
-	const CLSID *category;
-} pin_about;
-
-static pin_about about_pin(const REGFILTER2 *filter, ULONG index)
-{
-	if (filter->dwVersion == 1) {
-		const REGFILTERPINS *const pin = &filter->rgPins[index];
-		const DWORD flags = (pin->bRendered ? REG_PINFLAG_B_RENDERER : 0) | (pin->bOutput ? REG_PINFLAG_B_OUTPUT : 0) |
-			(pin->bZero ? REG_PINFLAG_B_ZERO : 0) | (pin->bMany ? REG_PINFLAG_B_MANY : 0);
-		return (pin_about){flags, pin->bMany ? 0 : 1, pin->nMediaTypes, 0, pin->lpMediaType, NULL, NULL};
-	} else {
-		const REGFILTERPINS2 *const pin = &filter->rgPins2[index];
-		return (pin_about){pin->dwFlags, pin->cInstances, pin->nMediaTypes, pin->nMediums, pin->lpMediaType, pin->lpMedium, pin->clsPinCategory};
-	}
-}
-
-/* Puts something behind the other pool entries, unless it is there, and gives its place. */
-static DWORD pool(BYTE *bytes, DWORD start, DWORD *end, const void *one, DWORD size)
-{
-	DWORD at;
-	for (at = start; at + size <= *end; at += sizeof(DWORD))
-		if (!memcmp(bytes + at, one, size))
-			return at;
-	memcpy(bytes + *end, one, size);
-	at = *end;
-	*end += size;
-	return at;
-}
-
-static HRESULT pack(const REGFILTER2 *filter, BYTE **out, DWORD *size)
-{
-	DWORD index, inner, at = sizeof(data_head), room = sizeof(data_head), start, end;
-	BYTE *bytes;
-	for (index = 0; index < filter->cPins; ++index) {
-		const pin_about pin = about_pin(filter, index);
-		at += sizeof(data_pin) + pin.types * sizeof(data_type) + (pin.media + !!pin.category) * sizeof(DWORD);
-		room += pin.types * 2 * sizeof(GUID) + pin.media * sizeof(REGPINMEDIUM) + sizeof(GUID);
-	}
-	if (!(*out = bytes = LocalAlloc(LPTR, at + room)))
-		return E_OUTOFMEMORY;
-	*(data_head *)bytes = (data_head){2, filter->dwMerit, filter->cPins, 0};
-	start = end = at;
-	at = sizeof(data_head);
-	for (index = 0; index < filter->cPins; ++index) {
-		const pin_about pin = about_pin(filter, index);
-		*(data_pin *)(bytes + at) = (data_pin){{'0' + index % 10, 'p', 'i', '3'}, pin.flags, pin.instances, pin.types, pin.media, pin.category != NULL};
-		at += sizeof(data_pin);
-		for (inner = 0; inner < pin.types; ++inner, at += sizeof(data_type)) {
-			const GUID *const major = pin.type[inner].clsMajorType ? pin.type[inner].clsMajorType : &GUID_NULL;
-			const GUID *const minor = pin.type[inner].clsMinorType ? pin.type[inner].clsMinorType : &GUID_NULL;
-			const DWORD major_at = pool(bytes, start, &end, major, sizeof *major);
-			*(data_type *)(bytes + at) = (data_type){{'0' + inner % 10, 't', 'y', '3'}, 0, major_at, pool(bytes, start, &end, minor, sizeof *minor)};
-		}
-		for (inner = 0; inner < pin.media; ++inner, at += sizeof(DWORD))
-			*(DWORD *)(bytes + at) = pool(bytes, start, &end, &pin.medium[inner], sizeof *pin.medium);
-		if (pin.category) {
-			*(DWORD *)(bytes + at) = pool(bytes, start, &end, pin.category, sizeof *pin.category);
-			at += sizeof(DWORD);
-		}
-	}
-	*size = end;
-	return S_OK;
-}
-
-/* ---- IFilterMapper3 ---- */
+static const GUID IID_IAMFilterData = {0x97f7c4d4, 0x547b, 0x4a5f, {0x83, 0x32, 0x53, 0x64, 0x30, 0xad, 0x2e, 0x4d}};
 
 typedef struct {
 	IFilterMapper3 face;
-	LONG references;
+	IFilterMapper older;
+	IAMFilterData data;
+	joint joint;
+	/* The description that was read last; the program gets the address of this pointer to it. */
+	REGFILTER2 *read;
 } mapper;
 
-static ULONG reference_mapper(mapper *self) { return InterlockedIncrement(&self->references); }
+static HRESULT query_mapper(mapper *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+static ULONG reference_mapper(mapper *self) { return reference_joint(&self->joint); }
+static ULONG release_mapper(mapper *self) { return release_joint(&self->joint); }
 
-static ULONG release_mapper(mapper *self)
+static HRESULT find_in_mapper(void *owner, REFIID iid, void **out)
 {
-	const ULONG left = InterlockedDecrement(&self->references);
-	if (!left)
-		LocalFree(self);
-	return left;
+	mapper *const mine = owner;
+	*out = same(iid, &IID_IFilterMapper2) || same(iid, &IID_IFilterMapper3) ? (void *)&mine->face : same(iid, &IID_IFilterMapper) ? (void *)&mine->older :
+		same(iid, &IID_IAMFilterData) ? (void *)&mine->data : NULL;
+	return *out ? reference_mapper(mine), S_OK : E_NOINTERFACE;
 }
 
 static void destroy_mapper(void *owner) { LocalFree(owner); }
@@ -321,7 +258,6 @@ static HRESULT WINAPI face_devices(IFilterMapper3 *self, ICreateDevEnum **out)
 
 static IFilterMapper3Vtbl face_table = {face_query, face_reference, face_release, face_category, face_unregister, face_register, face_matching, face_devices};
 
-HRESULT make_mapper(REFIID iid, void **out)
 {
 	mapper *const made = LocalAlloc(LPTR, sizeof *made);
 	HRESULT status;
