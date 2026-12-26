@@ -246,3 +246,75 @@ constexpr Row rows[] = {
 #undef RAVEN_GL_ROW
 
 }
+
+std::span<const OpenGLCall> opengl_calls()
+{
+#define RAVEN_GL_ALIAS(name, target, by) {#name, #target, by, {}},
+#define RAVEN_GL_WRITTEN(name, by) {#name, {}, by, TypedSignature<decltype(name)>::of(#name)},
+#define RAVEN_GL_WITHHELD(...)
+#define RAVEN_GL_ROW(name, by, wide, function, ...) {#name, {}, by, {#name, Shape<function>::count, wide}},
+	static const auto sorted = [] {
+		std::vector<OpenGLCall> calls{
+#include "opengl_calls.inc"
+		};
+		std::ranges::sort(calls, {}, &OpenGLCall::name);
+		return calls;
+	}();
+#undef RAVEN_GL_ALIAS
+#undef RAVEN_GL_WRITTEN
+#undef RAVEN_GL_WITHHELD
+#undef RAVEN_GL_ROW
+	return sorted;
+}
+
+const OpenGLCall *find_opengl_call(std::string_view name)
+{
+	const auto calls = opengl_calls();
+	const auto found = std::ranges::lower_bound(calls, name, {}, &OpenGLCall::name);
+	return found != calls.end() && found->name == name ? &*found : nullptr;
+}
+
+bool offers_call(const OpenGLCall &call, int version, const std::set<std::string, std::less<>> &extensions)
+{
+	for (auto rest = call.providers; !rest.empty();) {
+		const auto end = std::min(rest.find(' '), rest.size());
+		const auto one = rest.substr(0, end);
+		rest.remove_prefix(std::min(end + 1, rest.size()));
+		if (one.size() == 3 && one[1] == '.') {
+			if (version >= (one[0] - '0') * 10 + (one[2] - '0')) return true;
+		} else if (extensions.contains("GL_" + std::string(one))) return true;
+	}
+	return false;
+}
+
+bool offers_extension(std::string_view name)
+{
+#define RAVEN_GL_ALIAS(...)
+#define RAVEN_GL_WRITTEN(...)
+#define RAVEN_GL_WITHHELD(name) #name,
+#define RAVEN_GL_ROW(...)
+	static constexpr std::string_view withheld[] = {
+#include "opengl_calls.inc"
+	};
+#undef RAVEN_GL_ALIAS
+#undef RAVEN_GL_WRITTEN
+#undef RAVEN_GL_WITHHELD
+#undef RAVEN_GL_ROW
+	return std::ranges::find(withheld, name) == std::end(withheld);
+}
+
+void register_opengl_rows(const CallPlacer &place)
+{
+	for (const auto &row : rows)
+		place(Signature{row.name, row.count, row.wide}, true, [&row, host = std::make_shared<std::atomic<void (*)()>>(nullptr)](ApiCall &call) {
+			auto function = host->load(std::memory_order_relaxed);
+			if (!function) {
+				function = reinterpret_cast<void (*)()>(eglGetProcAddress(row.name));
+				if (!function) { call.fail(127); return; }
+				host->store(function, std::memory_order_relaxed);
+			}
+			row.make(call, function, std::span(row.passed).first(row.pointers));
+		});
+}
+
+}
