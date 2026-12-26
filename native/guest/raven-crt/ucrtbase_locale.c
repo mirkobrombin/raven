@@ -413,3 +413,97 @@ static const crt_locale *locale_of_names(const locale_name *const *names)
 	locales_used = TRUE;
 	return locale;
 }
+
+/* A locale like another but for a category, or for those that a text of all of them names; those it names wrongly stay. */
+static const crt_locale *changed_locale(const crt_locale *base, int category, const char *text)
+{
+	static const char *const words[CATEGORIES] = {NULL, "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_NUMERIC", "LC_TIME"};
+	const locale_name *names[CATEGORIES];
+	const crt_locale *made = NULL;
+	BOOL changed = FALSE;
+	memcpy(names, base->names, sizeof names);
+	AcquireSRWLockExclusive(&locales_lock);
+	if (category == CATEGORY_ALL && !strncmp(text, "LC_", 3)) {
+		while (text && *text) {
+			const char *const sign = strchr(text, '='), *const end = sign ? strchr(sign, ';') : NULL;
+			char word[132];
+			int named = 1;
+			const size_t length = sign ? end ? (size_t)(end - sign - 1) : strlen(sign + 1) : 0;
+			while (named < CATEGORIES && (!sign || strlen(words[named]) != (size_t)(sign - text) || strncmp(words[named], text, (size_t)(sign - text))))
+				++named;
+			if (named == CATEGORIES || !length || length >= sizeof word) {
+				changed = FALSE;
+				break;
+			}
+			memcpy(word, sign + 1, length);
+			word[length] = 0;
+			const locale_name *const name = name_of(word);
+			if (name) {
+				names[named] = name;
+				changed = TRUE;
+			}
+			text = end ? end + 1 : NULL;
+		}
+	} else {
+		const locale_name *const name = name_of(text);
+		if ((changed = name != NULL))
+			for (int at = 1; at < CATEGORIES; ++at)
+				if (category == CATEGORY_ALL || category == at)
+					names[at] = name;
+	}
+	if (changed)
+		made = locale_of_names(names);
+	ReleaseSRWLockExclusive(&locales_lock);
+	return made;
+}
+
+/* ---- setting ---- */
+
+/* The variables that older programs read themselves tell the program's locale. */
+unsigned int raven_lc_codepage = 0;
+int raven_mb_cur_max = 1;
+__asm__(".section .drectve\n\t.ascii \" -export:__lc_codepage=raven_lc_codepage,DATA -export:__mb_cur_max=raven_mb_cur_max,DATA\"\n\t.text");
+extern const unsigned short *raven_crt__pctype;
+extern LCID raven_crt___lc_handle[6];
+extern unsigned raven_crt___lc_collate_cp;
+
+static const crt_locale *thread_locale(void)
+{
+	const ErrorState *const state = thread_errors();
+	return state->borrowed_locale ? state->borrowed_locale : state->own_locale ? state->own_locale : program_locale;
+}
+
+static const crt_locale *locale_borrow(void *given)
+{
+	ErrorState *const state = thread_errors();
+	const crt_locale *const before = state->borrowed_locale;
+	if (given)
+		state->borrowed_locale = *(const crt_locale *const *)given;
+	return before;
+}
+
+static void locale_give_back(const crt_locale *before) { thread_errors()->borrowed_locale = before; }
+
+static const crt_locale *set_locale(int category, const char *name)
+{
+	if (category < CATEGORY_ALL || category >= CATEGORIES) {
+		_invalid_parameter_noinfo();
+		set_errno(22);
+		return NULL;
+	}
+	if (!name)
+		return locale_now();
+	const crt_locale *const locale = changed_locale(locale_now(), category, name);
+	if (!locale)
+		return NULL;
+	ErrorState *const state = thread_errors();
+	if (state->own_locale)
+		return state->own_locale = locale;
+	program_locale = locale;
+	raven_lc_codepage = locale->code_page;
+	raven_mb_cur_max = locale->most_bytes;
+	raven_crt__pctype = locale->classes;
+	raven_crt___lc_collate_cp = locale->pages[CATEGORY_COLLATE];
+	memcpy(raven_crt___lc_handle, locale->numbers, sizeof locale->numbers);
+	return locale;
+}
