@@ -527,3 +527,101 @@ void register_searches(ApiRegistry &registry, KernelContext &context, const Shar
 }
 
 }
+
+std::optional<std::pair<size_t, size_t>> trust_list_in(std::span<const uint8_t> message)
+{
+	constexpr uint8_t identifier = 0x06, sequence = 0x30, set = 0x31, integer = 0x02, wrapped = 0xa0;
+	static constexpr uint8_t signed_data[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02}, trust_list[] = {0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x0a, 0x01};
+	size_t at = 0;
+	// Goes to the content of the next element, or behind it.
+	const auto step = [&](uint8_t tag, bool over) {
+		const auto element = at < message.size() ? first_element(message.subspan(at)) : DerElement();
+		if (!element || element.tag != tag)
+			return false;
+		at += over ? element.size() : element.content;
+		return true;
+	};
+	const auto named = [&](std::span<const uint8_t> name) {
+		const auto element = at < message.size() ? first_element(message.subspan(at)) : DerElement();
+		if (!element || element.tag != identifier || !std::ranges::equal(message.subspan(at + element.content, element.length), name))
+			return false;
+		at += element.size();
+		return true;
+	};
+	if (!step(sequence, false) || !named(signed_data) || !step(wrapped, false) || !step(sequence, false) || !step(integer, true) || !step(set, true) || !step(sequence, false) ||
+		!named(trust_list) || !step(wrapped, false))
+		return std::nullopt;
+	const auto list = at < message.size() ? first_element(message.subspan(at)) : DerElement();
+	if (!list || list.tag != sequence || !decode_structure(trust_list_structure, Bytes(message.begin() + ptrdiff_t(at), message.begin() + ptrdiff_t(at + list.size())), 8, false))
+		return std::nullopt;
+	return std::pair(at, list.size());
+}
+
+std::optional<std::vector<uint8_t>> sorted_trust_list(std::span<const uint8_t> content)
+{
+	constexpr uint8_t sequence = 0x30, octets = 0x04, extension_list = 0xa0;
+	static constexpr uint8_t sorted_name[] = {0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x0a, 0x01, 0x01};
+	static constexpr uint32_t bucket_counts[] = {61, 127, 251, 509, 1021, 2039, 4093, 8191, 16381, 32749, 65521};
+	const auto places = entry_places(content);
+	const auto whole = first_element(content);
+	if (places.empty())
+		return std::nullopt;
+	const size_t entries_begin = places.front().whole.first, entries_end = places.back().whole.first + places.back().whole.second;
+	// The extensions are all that may follow the entries: a list of them inside a context tag.
+	const auto wrapped = first_element(content.subspan(entries_end, whole.size() - entries_end));
+	if (!wrapped || wrapped.tag != extension_list)
+		return std::nullopt;
+	const auto list = content.subspan(entries_end + wrapped.content, wrapped.length);
+	const auto extensions = first_element(list);
+	const auto first = extensions ? first_element(list.subspan(extensions.content, extensions.length)) : DerElement();
+	const auto extension = first ? list.subspan(extensions.content + first.content, first.length) : std::span<const uint8_t>();
+	if (extension.size() <= sizeof sorted_name || !std::ranges::equal(extension.first(sizeof sorted_name), sorted_name))
+		return std::nullopt;
+	const auto value = first_element(extension.subspan(sizeof sorted_name));
+	if (!value || value.tag != octets || value.length < 4)
+		return std::nullopt;
+	const bool hashed = extension[sizeof sorted_name + value.content] & 1;
+	size_t kind = 0;
+	while (kind + 1 < std::size(bucket_counts) && places.size() > size_t(64) << kind)
+		++kind;
+	const uint32_t count = bucket_counts[kind];
+	// The entry that came last is the first of its bucket.
+	std::vector<std::vector<const EntryPlace *>> buckets(count);
+	for (const auto &place : places) {
+		uint32_t hash = 0;
+		if (const auto subject = content.subspan(place.subject.first, place.subject.second); hashed)
+			std::memcpy(&hash, subject.data(), std::min<size_t>(subject.size(), 4));
+		else
+			for (const uint8_t byte : subject)
+				hash = (hash << 1 | hash >> 31) + byte;
+		auto &bucket = buckets[hash % count];
+		bucket.insert(bucket.begin(), &place);
+	}
+	const auto element = [](uint8_t tag, std::initializer_list<std::span<const uint8_t>> parts) {
+		size_t size = 0;
+		for (const auto part : parts)
+			size += part.size();
+		Bytes made{tag};
+		if (size < 0x80) {
+			made.push_back(uint8_t(size));
+		} else {
+			int bytes = 1;
+			while (size >> (8 * bytes))
+				++bytes;
+			made.push_back(uint8_t(0x80 | bytes));
+			while (bytes)
+				made.push_back(uint8_t(size >> (8 * --bytes)));
+		}
+		for (const auto part : parts)
+			made.insert(made.end(), part.begin(), part.end());
+		return made;
+	};
+	Bytes entries;
+	std::vector<uint32_t> table{hashed, count, 0};
+	for (const auto &bucket : buckets) {
+		table[2] = std::max(table[2], uint32_t(bucket.size()));
+		table.push_back(uint32_t(entries.size()));
+		for (const auto *const place : bucket)
+			entries.insert(entries.end(), content.begin() + ptrdiff_t(place->whole.first), content.begin() + ptrdiff_t(place->whole.first + place->whole.second));
+	}
+	table.push_back(uint32_t(entries.size()));
