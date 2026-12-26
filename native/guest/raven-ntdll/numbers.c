@@ -172,15 +172,39 @@ NATIVE(ULONG) RtlRandom(ULONG *seed)
 	return RtlRandomEx(seed);
 }
 
+static ULONGLONG cyclic_sum(ULONGLONG initial, const BYTE *bytes, SIZE_T length, ULONGLONG polynomial)
+{
+	ULONGLONG sum = ~initial;
+	while (length--) {
+		sum ^= *bytes++;
+		for (int bit = 0; bit < 8; ++bit)
+			sum = sum >> 1 ^ (sum & 1 ? polynomial : 0);
+	}
+	return ~sum;
+}
+
 NATIVE(ULONG) RtlComputeCrc32(ULONG initial, const BYTE *bytes, LONG length)
 {
-	ULONG crc = ~initial;
-	while (length-- > 0) {
-		crc ^= *bytes++;
-		for (int bit = 0; bit < 8; ++bit)
-			crc = crc >> 1 ^ (crc & 1 ? 0xedb88320U : 0);
-	}
-	return ~crc;
+	return (ULONG)cyclic_sum(0xffffffff00000000ULL | initial, bytes, length > 0 ? length : 0, 0xedb88320);
+}
+
+/* The two sums of newer programs: Castagnoli's, which the processor computes too, and the one of 64 bits that NVMe drives use. */
+NATIVE(ULONG) RtlCrc32(const void *bytes, SIZE_T length, ULONG initial)
+{
+	return (ULONG)cyclic_sum(0xffffffff00000000ULL | initial, bytes, length, 0x82f63b78);
+}
+
+NATIVE(ULONGLONG) RtlCrc64(const void *bytes, SIZE_T length, ULONGLONG initial)
+{
+	return cyclic_sum(initial, bytes, length, 0x9a6c9329ac4bc9b5);
+}
+
+NATIVE(BOOLEAN) RtlIsZeroMemory(const void *memory, SIZE_T length)
+{
+	for (SIZE_T index = 0; index < length; ++index)
+		if (((const BYTE *)memory)[index])
+			return FALSE;
+	return TRUE;
 }
 
 NATIVE(SIZE_T) RtlCompareMemory(const void *left, const void *right, SIZE_T length)
@@ -266,3 +290,44 @@ NATIVE(ULONGLONG) RtlLargeIntegerDivide(ULONGLONG value, ULONGLONG divisor, ULON
 	return value / divisor;
 }
 #endif
+
+#define FIRST_NAMED_ATOM 0xc000
+
+/* The atom that stands for a number, given as one or as "#" and its digits; numbers that no integer atom has give the first named one. */
+NATIVE(BOOLEAN) RtlGetIntegerAtom(const WCHAR *name, USHORT *atom)
+{
+	ULONG value = 0;
+	if (IS_INTRESOURCE(name)) {
+		value = (USHORT)(ULONG_PTR)name;
+		if (value >= FIRST_NAMED_ATOM)
+			return FALSE;
+	} else {
+		if (*name++ != '#' || !*name)
+			return FALSE;
+		for (; *name; ++name) {
+			if (*name < '0' || *name > '9')
+				return FALSE;
+			value = min(value * 10 + (*name - '0'), FIRST_NAMED_ATOM);
+		}
+	}
+	if (atom)
+		*atom = (USHORT)(value ? min(value, FIRST_NAMED_ATOM) : FIRST_NAMED_ATOM);
+	return TRUE;
+}
+
+/* A number's digits, after as many zeros as the least length asks for. What doesn't fit is cut. */
+NATIVE(NTSTATUS) RtlConvertLCIDToString(LCID value, ULONG base, ULONG least, WCHAR *text, ULONG room)
+{
+	char digits[64];
+	if (!known_base(base) || least > ARRAYSIZE(digits))
+		return STATUS_INVALID_PARAMETER;
+	int at = digits_of(value, base, digits);
+	while ((ULONG)(ARRAYSIZE(digits) - at) < least)
+		digits[--at] = '0';
+	const ULONG length = ARRAYSIZE(digits) - at, kept = room ? min(length, room - 1) : 0;
+	for (ULONG index = 0; index < kept; ++index)
+		text[index] = digits[at + index];
+	if (room)
+		text[kept] = 0;
+	return kept == length ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+}

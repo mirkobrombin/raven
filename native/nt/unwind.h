@@ -13,7 +13,7 @@ namespace raven {
 // x64 CONTEXT (1232 bytes) as raw guest bytes, with the register slots the unwinder touches.
 namespace x64_context {
 inline constexpr size_t size = 1232, flags = 0x30, mxcsr = 0x34, eflags = 0x44, general = 0x78, rsp = 0x98, rip = 0xf8, float_area = 0x100;
-inline constexpr uint32_t full_flags = 0x10000f;
+inline constexpr uint32_t full_flags = 0x10000f, faulted_flags = 0x10001f;
 }
 
 using ContextBytes = std::vector<uint8_t>;
@@ -23,7 +23,7 @@ uint64_t context_rip(const ContextBytes &context);
 uint64_t context_rsp(const ContextBytes &context);
 void set_context_rip(ContextBytes &context, uint64_t value);
 void set_context_rsp(ContextBytes &context, uint64_t value);
-ContextBytes context_from_process(const NativeContext &native);
+ContextBytes context_from_process(const NativeContext &native, uint32_t parts = x64_context::full_flags);
 // Writes the registers a CONTEXT describes into a native context, keeping its other state.
 void apply_context(NativeContext &native, const ContextBytes &context);
 // The upper halves of the sixteen YMM registers, the AVX part of the processor state, which a CONTEXT keeps apart from its record in
@@ -38,8 +38,8 @@ inline constexpr uint64_t avx_mask = 4;
 bool native_has_avx(const NativeContext &native);
 std::array<uint8_t, x64_context::avx_size> native_avx(const NativeContext &native);
 void set_native_avx(NativeContext &native, const uint8_t *halves);
-// Where the extended area of a CONTEXT in guest memory is: zero for one that asks for no extended state or has no room for the AVX part.
-uint64_t context_extended_area(NativeProcess &process, uint64_t context);
+// Where the extended area of a CONTEXT in guest memory, of 64-bit code or of 32-bit, is: zero for one that asks for no extended state or has no room for the AVX part.
+uint64_t context_extended_area(NativeProcess &process, uint64_t context, bool wide = true);
 
 struct FunctionEntry {
 	uint64_t address = 0;

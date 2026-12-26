@@ -160,7 +160,7 @@ void register_locale_format_api(ApiRegistry &registry, KernelContext &context);
 void register_resource_list_api(ApiRegistry &registry, KernelContext &context);
 // The calls of kernel32 that stand on other calls or name things this system does not have.
 void register_kernel_calls_api(ApiRegistry &registry, KernelContext &context);
-void register_rare_kernel_api(ApiRegistry &registry);
+void register_rare_kernel_api(ApiRegistry &registry, KernelContext &context);
 void register_web_names_api(ApiRegistry &registry, KernelContext &context);
 // The console functions over the host terminal.
 void register_console_api(ApiRegistry &registry, KernelContext &context);

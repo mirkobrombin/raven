@@ -238,3 +238,81 @@ NATIVE(NTSTATUS) NtLoadDriver(const UNICODE_STRING *service) { return STATUS_PRI
 NATIVE(NTSTATUS) NtUnloadDriver(const UNICODE_STRING *service) { return STATUS_PRIVILEGE_NOT_HELD; }
 NATIVE(NTSTATUS) NtShutdownSystem(ULONG action) { return STATUS_PRIVILEGE_NOT_HELD; }
 NATIVE(NTSTATUS) NtSetSystemTime(const LARGE_INTEGER *time, LARGE_INTEGER *before) { return STATUS_PRIVILEGE_NOT_HELD; }
+
+#define APP_PACKAGE_AUTHORITY 15
+#define PACKAGE_BASE 2
+#define CAPABILITY_BASE 3
+#define PACKAGE_PARTS 8
+#define CHILD_PACKAGE_PARTS 12
+
+typedef enum { NOT_A_CONTAINER, CHILD_CONTAINER, PARENT_CONTAINER, BAD_CONTAINER } container_kind;
+
+static BOOL app_identifier(PSID sid, DWORD base)
+{
+	static const SID_IDENTIFIER_AUTHORITY authority = {{0, 0, 0, 0, 0, APP_PACKAGE_AUTHORITY}};
+	return !memcmp(GetSidIdentifierAuthority(sid), &authority, sizeof authority) && *GetSidSubAuthorityCount(sid) >= 2 && *GetSidSubAuthority(sid, 0) == base;
+}
+
+NATIVE(BOOLEAN) RtlIsCapabilitySid(PSID sid) { return app_identifier(sid, CAPABILITY_BASE); }
+NATIVE(BOOLEAN) RtlIsPackageSid(PSID sid) { return app_identifier(sid, PACKAGE_BASE); }
+
+NATIVE(NTSTATUS) RtlGetAppContainerSidType(PSID sid, container_kind *kind)
+{
+	*kind = NOT_A_CONTAINER;
+	if (!RtlIsPackageSid(sid))
+		return STATUS_NOT_APPCONTAINER;
+	switch (*GetSidSubAuthorityCount(sid)) {
+	case PACKAGE_PARTS:
+		*kind = PARENT_CONTAINER;
+		return STATUS_SUCCESS;
+	case CHILD_PACKAGE_PARTS:
+		*kind = CHILD_CONTAINER;
+		return STATUS_SUCCESS;
+	}
+	*kind = BAD_CONTAINER;
+	return STATUS_NOT_APPCONTAINER;
+}
+
+/* The bytes that an identifier may need as text: "S-1-", its authority and each part with the most digits a part can have. */
+NATIVE(NTSTATUS) RtlLengthSidAsUnicodeString(PSID sid, ULONG *length)
+{
+	if (!IsValidSid(sid))
+		return STATUS_INVALID_SID;
+	const BYTE *const authority = GetSidIdentifierAuthority(sid)->Value;
+	*length = (4 + (authority[0] || authority[1] ? 14 : 10) + *GetSidSubAuthorityCount(sid) * 11) * sizeof(WCHAR);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlCheckTokenMembership(HANDLE token, PSID sid, BOOLEAN *member)
+{
+	BOOL held = FALSE;
+	*member = FALSE;
+	const NTSTATUS status = done(CheckTokenMembership(token, sid, &held));
+	*member = held != FALSE;
+	return status;
+}
+
+#define MEMBERSHIP_FLAGS 3
+
+NATIVE(NTSTATUS) RtlCheckTokenMembershipEx(HANDLE token, PSID sid, ULONG flags, BOOLEAN *member)
+{
+	return flags & ~MEMBERSHIP_FLAGS ? STATUS_INVALID_PARAMETER : RtlCheckTokenMembership(token, sid, member);
+}
+
+/* A program outside of a container has every capability. */
+NATIVE(NTSTATUS) RtlCheckTokenCapability(HANDLE token, PSID sid, BOOLEAN *capable)
+{
+	*capable = RtlIsCapabilitySid(sid);
+	return *capable ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+/* Whether an entry that counts for the object itself speaks of the owner's rights. */
+NATIVE(BOOLEAN) RtlOwnerAcesPresent(ACL *acl)
+{
+	ACE_HEADER *entry;
+	for (DWORD index = 0; acl && index < acl->AceCount && GetAce(acl, index, (void **)&entry); ++index)
+		if (!(entry->AceFlags & INHERIT_ONLY_ACE) && (entry->AceType == ACCESS_ALLOWED_ACE_TYPE || entry->AceType == ACCESS_DENIED_ACE_TYPE) &&
+			IsWellKnownSid(&((ACCESS_ALLOWED_ACE *)entry)->SidStart, WinCreatorOwnerRightsSid))
+			return TRUE;
+	return FALSE;
+}

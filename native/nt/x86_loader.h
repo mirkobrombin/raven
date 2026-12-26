@@ -34,10 +34,11 @@ public:
 	// Where the program lives, in the guest's spelling: a library named without a path is looked for there first.
 	// Images with static thread local storage register there when they are mapped.
 	void set_tls(NativeX86Tls *value) { tls = value; }
-	// Called with each library once it is mapped, so memory services know its pages.
-	void set_mapped(std::function<void(PEModule &)> hook) { mapped_hook = std::move(hook); }
+	// Called with each library once it is mapped, so memory services know its pages, with the one it came with, or null for the one asked for,
+	// and whether it is only mapped.
+	void set_mapped(std::function<void(PEModule &, const PEModule *, bool)> hook) { mapped_hook = std::move(hook); }
 	// Called once the images of a load are bound and mapped, before any of them starts.
-	void set_bound(std::function<void()> hook) { bound_hook = std::move(hook); }
+	void set_bound(std::function<void(std::span<PEModule *const>)> hook) { bound_hook = std::move(hook); }
 	void set_unmapped(std::function<void(PEModule &)> hook) { unmapped_hook = std::move(hook); }
 	void set_application_directory(std::u16string directory) { application_directory = std::move(directory); }
 	// Called when a library has started (true) and when it is told its process is done with it (false): only a library in between hears
@@ -45,6 +46,8 @@ public:
 	void set_started(std::function<void(PEModule &, bool)> hook) { started_hook = std::move(hook); }
 	// Runs `work` holding the loader lock, as a thread's start and end are announced to the libraries.
 	void hold(const std::function<void()> &work);
+	// The lock belongs to the calling thread from now on, whoever had it: the process ends and its other threads are gone.
+	void take_over();
 	// The guest thread asking, and how it waits while another holds the loader lock.
 	void set_threads(std::function<uint32_t()> current, std::function<void(std::function<bool()>)> wait)
 	{
@@ -81,8 +84,9 @@ private:
 	std::optional<std::string> path_key(const std::string &name) const;
 	std::u16string application_directory;
 	NativeX86Tls *tls = nullptr;
-	std::function<void(PEModule &)> mapped_hook, unmapped_hook;
-	std::function<void()> bound_hook;
+	std::function<void(PEModule &, const PEModule *, bool)> mapped_hook;
+	std::function<void(PEModule &)> unmapped_hook;
+	std::function<void(std::span<PEModule *const>)> bound_hook;
 	std::function<void(PEModule &, bool)> started_hook;
 	PEModule *bring(const std::string &name);
 	struct LoaderLock;

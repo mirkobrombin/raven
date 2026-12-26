@@ -1,4 +1,5 @@
 #include "unwind.h"
+#include "x86_context.h"
 #include "child_process.h"
 #include "kernel_context.h"
 #include "mutex.h"
@@ -248,6 +249,8 @@ public:
 class PoolObject : public KernelObject {
 public:
 	uint32_t minimum = 0, maximum = 500;
+	// What its threads' stacks reserve and have from the start, once it was asked or given.
+	std::optional<std::pair<uint64_t, uint64_t>> stack;
 };
 
 // The handles of the work items made with a cleanup group in their environment, closed together with it.
@@ -1037,12 +1040,12 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 		threads.resume(*thread);
 		call.ret(uint32_t(previous));
 	});
-	// The registers of a thread as a CONTEXT (x64), from where the thread stopped: the control and integer groups, the floating-point
+	// The registers of a thread as a CONTEXT, from where the thread stopped: the control and integer groups, the floating-point
 	// state, and the upper halves of the YMM registers when the context has an extended area whose mask asks for them. The .NET runtime
 	// takes all of it from a thread it interrupts for a collection, and puts it back when the thread goes on.
 	registry.add("GetThreadContext", 2, [thread_from, &threads](ApiCall &call) {
-		if (call.pointer_width() == 4 || !call[1]) {
-			call.fail(call[1] ? 50 : 87);
+		if (!call[1]) {
+			call.fail(87);
 			return;
 		}
 		const auto thread = thread_from(call[0]);
@@ -1050,44 +1053,63 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(6);
 			return;
 		}
-		const auto &registers = thread->id == threads.current_id() ? call.process.context().registers : thread->snapshot.context.registers;
-		const uint32_t flags = call.load<uint32_t>(call[1] + 0x30);
+		const auto &state = thread->id == threads.current_id() ? call.process.context() : thread->snapshot.context;
+		const bool wide = call.pointer_width() == 8;
+		const auto put_extended = [&] {
+			const uint64_t area = context_extended_area(call.process, call[1], wide);
+			if (!area)
+				return;
+			const uint64_t asked = call.load<uint64_t>(area) & x64_context::avx_mask;
+			call.store<uint64_t>(area, asked);
+			if (asked)
+				call.write(area + x64_context::extended_header, native_avx(state));
+		};
+		if (!wide) {
+			auto context = call.read(call[1], x86_context::size);
+			read_x86_context(state, context);
+			call.write(call[1], context);
+			put_extended();
+			call.ret(1);
+			return;
+		}
+		const auto &registers = state.registers;
+		// Parts that this processor's contexts don't have are taken out of the flags.
+		const uint32_t flags = call.load<uint32_t>(call[1] + 0x30) & ~0x20U;
+		call.store<uint32_t>(call[1] + 0x30, flags);
 		const auto put = [&](size_t at, uint64_t value) { call.store<uint64_t>(call[1] + at, value); };
 		if (flags & 0x1) {
 			call.store<uint16_t>(call[1] + 0x38, uint16_t(registers.cs));
 			call.store<uint16_t>(call[1] + 0x42, uint16_t(registers.ss));
 			call.store<uint32_t>(call[1] + 0x44, uint32_t(registers.eflags));
 			put(0x98, registers.rsp);
-			put(0xa0, registers.rbp);
 			put(0xf8, registers.rip);
 		}
 		if (flags & 0x2) {
 			put(0x78, registers.rax); put(0x80, registers.rcx); put(0x88, registers.rdx); put(0x90, registers.rbx);
-			put(0xa8, registers.rsi); put(0xb0, registers.rdi);
+			put(0xa0, registers.rbp); put(0xa8, registers.rsi); put(0xb0, registers.rdi);
 			put(0xb8, registers.r8); put(0xc0, registers.r9); put(0xc8, registers.r10); put(0xd0, registers.r11);
 			put(0xd8, registers.r12); put(0xe0, registers.r13); put(0xe8, registers.r14); put(0xf0, registers.r15);
 		}
-		const auto &state = thread->id == threads.current_id() ? call.process.context() : thread->snapshot.context;
+		// The segments of data, and that of the thread's block in 32-bit code, are the same for every program; no debug register is ever set.
+		if (flags & 0x4)
+			for (const auto &[at, segment] : {std::pair<size_t, uint16_t>{0x3a, 0x2b}, {0x3c, 0x2b}, {0x3e, 0x53}, {0x40, 0x2b}})
+				call.store<uint16_t>(call[1] + at, segment);
+		if (flags & 0x10)
+			for (size_t at = 0x48; at < 0x78; at += 8)
+				put(at, 0);
 		if ((flags & 0x8) && state.xstate.size() >= 512) {
 			call.write(call[1] + x64_context::float_area, std::span<const uint8_t>(state.xstate.data(), 512));
 			call.write(call[1] + x64_context::mxcsr, std::span<const uint8_t>(state.xstate.data() + 24, 4));
 		}
-		if (const uint64_t area = context_extended_area(call.process, call[1])) {
-			const uint64_t asked = call.load<uint64_t>(area) & x64_context::avx_mask;
-			call.store<uint64_t>(area, asked);
-			if (asked) {
-				const auto halves = native_avx(state);
-				call.write(area + x64_context::extended_header, halves);
-			}
-		}
+		put_extended();
 		call.ret(1);
 	});
-	// The registers of a suspended thread from a CONTEXT (x64), which it continues with when resumed: the control and integer groups,
+	// The registers of a suspended thread from a CONTEXT, which it continues with when resumed: the control and integer groups,
 	// the floating-point state, and the upper halves of the YMM registers from an extended area, which are cleared when its mask leaves
 	// them out. A thread that is not suspended, the caller among them, keeps its registers: Windows leaves the outcome of that undefined.
 	registry.add("SetThreadContext", 2, [thread_from, &threads, &context](ApiCall &call) {
-		if (call.pointer_width() == 4 || !call[1]) {
-			call.fail(call[1] ? 50 : 87);
+		if (!call[1]) {
+			call.fail(87);
 			return;
 		}
 		const auto thread = thread_from(call[0]);
@@ -1099,19 +1121,24 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(5);
 			return;
 		}
-		auto registers = thread->snapshot.context.registers;
-		const uint32_t flags = call.load<uint32_t>(call[1] + 0x30);
+		const bool wide = call.pointer_width() == 8;
+		NativeContext asked;
+		if (!wide) {
+			asked = thread->snapshot.context;
+			apply_x86_context(asked, call.read(call[1], x86_context::size));
+		}
+		auto registers = wide ? thread->snapshot.context.registers : asked.registers;
+		const uint32_t flags = wide ? call.load<uint32_t>(call[1] + 0x30) : 0;
 		const auto get = [&](size_t at) { return call.load<uint64_t>(call[1] + at); };
 		if (flags & 0x1) {
 			// The flags a program may change: the status flags, direction and trap; the rest stay as the processor needs them.
 			registers.eflags = (registers.eflags & ~uint64_t(0xdd5)) | (call.load<uint32_t>(call[1] + 0x44) & 0xdd5);
 			registers.rsp = get(0x98);
-			registers.rbp = get(0xa0);
 			registers.rip = get(0xf8);
 		}
 		if (flags & 0x2) {
 			registers.rax = get(0x78); registers.rcx = get(0x80); registers.rdx = get(0x88); registers.rbx = get(0x90);
-			registers.rsi = get(0xa8); registers.rdi = get(0xb0);
+			registers.rbp = get(0xa0); registers.rsi = get(0xa8); registers.rdi = get(0xb0);
 			registers.r8 = get(0xb8); registers.r9 = get(0xc0); registers.r10 = get(0xc8); registers.r11 = get(0xd0);
 			registers.r12 = get(0xd8); registers.r13 = get(0xe0); registers.r14 = get(0xe8); registers.r15 = get(0xf0);
 		}
@@ -1120,11 +1147,13 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 		// own has them written into its task, which holds them while the thread is paused.
 		auto &state = thread->snapshot.context;
 		if (!context.process.parallel() || thread->paused) {
+			if (!wide)
+				state.xstate = std::move(asked.xstate);
 			if ((flags & 0x8) && state.xstate.size() >= 512) {
 				const auto area = call.read(call[1] + x64_context::float_area, 512);
 				std::memcpy(state.xstate.data(), area.data(), 512);
 			}
-			if (const uint64_t area = context_extended_area(call.process, call[1])) {
+			if (const uint64_t area = context_extended_area(call.process, call[1], wide)) {
 				if (call.load<uint64_t>(area) & x64_context::avx_mask)
 					set_native_avx(state, call.read(area + x64_context::extended_header, x64_context::avx_size).data());
 				else
@@ -2167,6 +2196,34 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(8, 0);
 		else
 			call.ret(made.value);
+	});
+	// TP_POOL_STACK_INFORMATION: what is reserved and what is there from the start. The sizes the program's file names hold until a pool is
+	// given others, which it only keeps: its threads are the runtime's own.
+	registry.add("QueryThreadpoolStackInformation", 2, [&objects, &context](ApiCall &call) {
+		const auto pool = objects.object_as<PoolObject>(call[0]);
+		if (!pool || !call[1]) {
+			call.fail(87);
+			return;
+		}
+		const uint64_t width = call.pointer_width();
+		if (!pool->stack) {
+			constexpr uint64_t headers_at = 0x3c, stack_sizes_at = 24 + 72;
+			const uint64_t image = call.load_pointer(context.environment.peb() + 2 * width);
+			const uint64_t at = image + call.load<uint32_t>(image + headers_at) + stack_sizes_at;
+			pool->stack = {call.load_pointer(at), call.load_pointer(at + width)};
+		}
+		call.store_pointer(call[1], pool->stack->first);
+		call.store_pointer(call[1] + width, pool->stack->second);
+		call.ret(1);
+	});
+	registry.add("SetThreadpoolStackInformation", 2, [&objects](ApiCall &call) {
+		const auto pool = objects.object_as<PoolObject>(call[0]);
+		if (!pool || !call[1]) {
+			call.fail(87);
+			return;
+		}
+		pool->stack = {call.load_pointer(call[1]), call.load_pointer(call[1] + call.pointer_width())};
+		call.ret(1);
 	});
 	registry.add("CloseThreadpool", 1, [&objects](ApiCall &call) { objects.close(call[0]); });
 	registry.add("SetThreadpoolThreadMaximum", 2, [&objects](ApiCall &call) {

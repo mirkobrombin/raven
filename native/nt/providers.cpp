@@ -10,7 +10,7 @@
 #include "section.h"
 #include "ansi_api.h"
 #include "module_api.h"
-#include "loader.h"
+#include "loader_lists.h"
 #include "tls.h"
 #include "exceptions.h"
 #include "resources.h"
@@ -2350,7 +2350,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"NtWriteFile", "NtQueryDirectoryFile", "ZwQueryDirectoryFile", "RtlNtStatusToDosError", "NtQueryObject", "NtMapViewOfSection", "NtUnmapViewOfSection",
 		"NtPowerInformation", "ZwPowerInformation", "NtQuerySemaphore", "ZwQuerySemaphore", "NtQueryMutant", "ZwQueryMutant", "NtQueryIoCompletion", "ZwQueryIoCompletion",
 		"NtQueryTimer", "ZwQueryTimer", "NtAdjustGroupsToken", "NtQueryInformationAtom", "ZwQueryInformationAtom",
-		"NtCreateIoCompletion", "NtAllocateReserveObject", "NtSetIoCompletionEx", "NtRemoveIoCompletionEx", "NtCreateWaitCompletionPacket",
+		"NtCreateIoCompletion", "NtOpenIoCompletion", "NtAllocateReserveObject", "NtSetIoCompletionEx", "NtRemoveIoCompletionEx", "NtCreateWaitCompletionPacket",
 		"NtAssociateWaitCompletionPacket", "NtCancelWaitCompletionPacket",
 		"AlpcGetHeaderSize", "AlpcGetMessageAttribute", "AlpcInitializeMessageAttribute", "NtAlpcCreatePort",
 		"NtAlpcAcceptConnectPort", "NtAlpcConnectPort", "NtAlpcDisconnectPort", "NtAlpcSendWaitReceivePort", "NtAlpcImpersonateClientOfPort",
@@ -2377,7 +2377,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"NtDeviceIoControlFile", "NtSetInformationFile",
 		// What the runtime's own components import from ntdll, which they need whether a program loads them at start or later.
 		"DbgPrint", "NtCancelIoFile", "NtCreateSection", "NtCreateNamedPipeFile", "NtFsControlFile", "NtReadFile", "RtlCreateUnicodeStringFromAsciiz", "RtlFreeHeap",
-		"RtlFreeUnicodeString", "RtlDllShutdownInProgress", "RtlGetVersion", "RtlIpv6AddressToStringExW", "RtlIpv6StringToAddressW", "RtlLengthSid", "RtlUnicodeToMultiByteN",
+		"RtlFreeUnicodeString", "LdrRegisterDllNotification", "LdrUnregisterDllNotification", "RtlDllShutdownInProgress", "RtlGetVersion", "RtlIpv6AddressToStringExW", "RtlIpv6StringToAddressW", "RtlLengthSid", "RtlUnicodeToMultiByteN",
 		"RtlUnicodeToMultiByteSize", "RtlIsTextUnicode", "RtlImageNtHeader", "NtDeleteKey",
 		// What the Chromium Embedded Framework imports from ntdll, which the WebBrowser control loads when it first shows a page.
 		"RtlFormatCurrentUserKeyPath", "RtlGetLastNtStatus",
@@ -2792,7 +2792,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	}
 	environment.prepare_parameters(*launch,standard_handles);
 	ApiRegistry api_registry, desktop_api;
-	NativeLoaderData loader_data(process, environment.peb(), modules, entry);
 	// Compilers can address executable TLS through slot zero without reading its index.
 	auto tls_order = order;
 	std::erase(tls_order, &entry);
@@ -3305,6 +3304,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		return result;
 	};
 	NativePaths paths(prefix);
+	LoaderLists loader_lists(process, environment.peb(), modules, entry,
+		[&](const PEModule &module) { return module_location(module, entry, launch->image_path, paths); });
+	loader_lists.register_api(api_registry);
 	if (launch && !launch->directory.empty())
 		paths.set_current(launch->directory);
 	desktop.set_section_source([&](uint64_t handle) -> std::optional<std::pair<int, uint64_t>> {
@@ -4166,7 +4168,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_locale_format_api(api_registry, kernel);
 	register_resource_list_api(api_registry, kernel);
 	register_kernel_calls_api(api_registry, kernel);
-	register_rare_kernel_api(api_registry);
+	register_rare_kernel_api(api_registry, kernel);
 	register_credential_api(api_registry, kernel);
 	register_pipe_api(api_registry, kernel);
 	register_mailslot_api(api_registry, kernel);
@@ -4455,7 +4457,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (item->tls)
 					tls.remove(*item->module);
 				if (item->listed)
-					loader_data.remove(*item->module);
+					{ loader_lists.tell_unloaded(*item->module, invoke); loader_lists.remove(*item->module); }
 				if (item->mapped)
 					{ memory.remove_image(item->module->loaded.base()); process.unmap_image(item->module->loaded.base()); }
 				references.erase(item->module);
@@ -4687,12 +4689,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				item.mapped = true;
 				if (apart_modules.contains(item.module))
 					continue;
-				loader_data.add(*item.module);
+				loader_lists.add(*item.module, item.module == &root ? nullptr : &root, unresolved && item.module == &root);
 				item.listed = true;
 				tls.add(*item.module);
 				item.tls = true;
 			}
 			place_absent_imports(modules, process, memory);
+			for (const auto *module : dynamic_order)
+				if (std::any_of(staged.begin(), staged.end(), [&](const auto &item) { return item.module == module; }))
+					loader_lists.tell_loaded(*module, invoke);
 			attached.reserve(attached.size() + staged.size());
 			for (const auto *module : dynamic_order) {
 				const auto found = std::find_if(staged.begin(), staged.end(), [&](const auto &s) { return s.module == module; });
@@ -4720,7 +4725,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				}
 				found->attached = true;
 				attached.push_back(module);
-				loader_data.initialized(*module);
+				loader_lists.started(*module);
 			}
 			++references.at(&root);
 			loading = nested;
@@ -4771,6 +4776,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		loading_thread = threads.current_id();
 		for (auto item = attached.rbegin(); item != attached.rend(); ++item)
 			if (!reachable.contains(*item)) {
+				loader_lists.leaving(**item);
 				checked(detach(**item, 0));
 				released.push_back(*item);
 			}
@@ -4778,8 +4784,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		for (const auto *module : released) {
 			kernel.unloads->record(process, allocator, true, module->loaded.base(), module->image.image_size,
 				module->file.empty() ? module->name : module->file.filename().string());
+			loader_lists.tell_unloaded(*module, invoke);
 			tls.remove(*module);
-			loader_data.remove(*module);
+			loader_lists.remove(*module);
 			memory.remove_image(module->loaded.base());
 			process.unmap_image(module->loaded.base());
 			references.erase(module);

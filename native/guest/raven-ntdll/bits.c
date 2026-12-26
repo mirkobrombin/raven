@@ -173,3 +173,41 @@ NATIVE(char) RtlFindMostSignificantBit(ULONGLONG value)
 {
 	return (char)(value ? 63 - __builtin_clzll(value) : -1);
 }
+
+NATIVE(ULONG) RtlNumberOfSetBitsUlongPtr(ULONG_PTR value) { return (ULONG)__builtin_popcountll(value); }
+
+/* How many bits of a value a part of the map has; all ones when the part is empty or passes the map's end. */
+static ULONG count_in_range(const RTL_BITMAP *map, ULONG from, ULONG length, BOOL value)
+{
+	ULONG count = 0;
+	if (!length || from >= map->SizeOfBitMap || length > map->SizeOfBitMap - from)
+		return NONE;
+	for (ULONG index = 0; index < length; ++index)
+		count += bit(map, from + index) == value;
+	return count;
+}
+
+NATIVE(ULONG) RtlNumberOfSetBitsInRange(const RTL_BITMAP *map, ULONG from, ULONG length) { return count_in_range(map, from, length, TRUE); }
+NATIVE(ULONG) RtlNumberOfClearBitsInRange(const RTL_BITMAP *map, ULONG from, ULONG length) { return count_in_range(map, from, length, FALSE); }
+
+static void put_bit(RTL_BITMAP *map, ULONG at, BOOL value)
+{
+	const ULONG mask = 1U << (at & 31);
+	map->Buffer[at / 32] = value ? map->Buffer[at / 32] | mask : map->Buffer[at / 32] & ~mask;
+}
+
+/* The bits of a map from a place in another on, as many as both have. */
+NATIVE(void) RtlCopyBitMap(const RTL_BITMAP *source, RTL_BITMAP *target, ULONG to)
+{
+	for (ULONG index = 0; index < source->SizeOfBitMap && to < target->SizeOfBitMap; ++index, ++to)
+		put_bit(target, to, bit(source, index));
+}
+
+/* The bits of a map from a place in it, at the start of another. */
+NATIVE(void) RtlExtractBitMap(const RTL_BITMAP *source, RTL_BITMAP *target, ULONG from, ULONG count)
+{
+	for (ULONG index = 0; index < count && index < target->SizeOfBitMap && from < source->SizeOfBitMap; ++index, ++from)
+		put_bit(target, index, bit(source, from));
+}
+
+NATIVE(void) RtlClearBit(RTL_BITMAP *map, ULONG at) { put_bit(map, at, FALSE); }

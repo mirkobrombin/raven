@@ -153,6 +153,13 @@ std::map<uint64_t,NativeMemory::Region>::iterator NativeMemory::region(uint64_t 
 	return address-found->first<found->second.size && size<=found->second.size-(address-found->first) ? found : regions.end();
 }
 
+bool NativeMemory::watches(uint64_t address, uint64_t size)
+{
+	std::lock_guard lock(guard);
+	const auto found=size ? region(address,size) : regions.end();
+	return found!=regions.end() && found->second.watched;
+}
+
 NativeMemoryRange NativeMemory::allocate(uint64_t address, uint64_t size, uint32_t type, uint32_t access)
 {
 	std::lock_guard lock(guard);
@@ -161,7 +168,8 @@ NativeMemoryRange NativeMemory::allocate(uint64_t address, uint64_t size, uint32
 		return {0,0,invalid};
 	// MEM_TOP_DOWN only asks for the highest free address; any free address serves the program as well.
 	type&=~0x100000U;
-	// MEM_WRITE_WATCH asks to follow what is written, which GetWriteWatch answers for every page of any memory.
+	// MEM_WRITE_WATCH asks to follow what is written, which GetWriteWatch answers for every page of such memory.
+	const bool watched=(type & 0x202000)==0x202000;
 	if (type & 0x2000) type&=~0x200000U;
 	// MEM_RESET and MEM_RESET_UNDO only say whether the program still needs what committed pages hold. Keeping it always is allowed, so
 	// they change nothing once the range is known to be committed; the protection asked for is ignored, as Windows ignores it.
@@ -256,7 +264,7 @@ NativeMemoryRange NativeMemory::allocate(uint64_t address, uint64_t size, uint32
 	if (!selected || !process.memory_available(selected,length))
 		return {0,0,conflict};
 	const bool commit=commit_now;
-	auto [found,inserted]=regions.emplace(selected,Region{length,access,PageMap(length/4096,commit ? access : 0)});
+	auto [found,inserted]=regions.emplace(selected,Region{length,access,PageMap(length/4096,commit ? access : 0),watched});
 	if (!inserted)
 		return {0,0,conflict};
 	try { process.map_memory(length,commit ? permissions : PROT_NONE,selected); }

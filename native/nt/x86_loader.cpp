@@ -282,6 +282,12 @@ void NativeX86Loader::hold(const std::function<void()> &work)
 	work();
 }
 
+void NativeX86Loader::take_over()
+{
+	lock_owner = current_thread ? current_thread() : 0;
+	lock_depth = 1;
+}
+
 bool NativeX86Loader::release(uint64_t handle)
 {
 	const LoaderLock locked(*this);
@@ -447,12 +453,10 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 			process.map_image((*item)->loaded);
 			mapped = true;
 			if (mapped_hook)
-				mapped_hook(**item);
+				mapped_hook(**item, *item == root ? nullptr : root, only_map && *item == root);
 			if (tls)
 				tls->add(**item);
 		}
-		if (bound_hook)
-			bound_hook();
 		// The new images start in dependency order, from the walk the 64-bit loader and a 32-bit program's first start use. The reversed
 		// order the imports were followed in is not one: when the library imports A and then B, and B imports A too, A was found first
 		// and B would start before it. Images loaded earlier have started already and are left out.
@@ -460,6 +464,8 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 		for (const auto *image : initialization_order(modules, *root))
 			if (const auto found = std::find(loading.begin(), loading.end(), image); found != loading.end())
 				order.push_back(*found);
+		if (bound_hook)
+			bound_hook(order);
 		std::vector<PEModule *> attached;
 		for (auto item = order.begin(); item != order.end(); ++item) {
 			if (tls && !(only_map && *item == root))
