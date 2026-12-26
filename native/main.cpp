@@ -543,7 +543,7 @@ int main(int argc, char **argv)
 								std::replace(text.begin(),text.end(),'\\','/');
 							}
 							std::error_code error;
-							if (text.starts_with("/") && std::filesystem::exists(text,error)) raven::sandbox().grant(text,true);
+							if (text.starts_with("/") && std::filesystem::exists(text,error)) raven::sandbox().hand_over(text);
 						}
 					}
 					// The system's own programs, libraries and tables the runtime ships, in the system directory of each width as Windows has them; a

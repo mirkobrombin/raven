@@ -379,7 +379,22 @@ void Sandbox::allow_system_reading()
 
 bool Sandbox::record(const std::filesystem::path &host, bool write, std::u16string_view owner)
 {
-	if (!trusted_program || directory.empty() || !host.is_absolute())
+	return trusted_program && append(host, write, owner);
+}
+
+void Sandbox::hand_over(const std::filesystem::path &file)
+{
+	std::error_code error;
+	if (!program.empty() && std::filesystem::is_regular_file(file, error) && !within(real(file), real(directory)) && access(file) != Access::write)
+		append(file, true, program);
+	grant(file, true);
+}
+
+bool Sandbox::append(const std::filesystem::path &host, bool write, std::u16string_view owner)
+{
+	// Each grant is a line, with a tab after the program: a name that holds either would write lines of its own.
+	if (directory.empty() || !host.is_absolute() || real(host).string().find_first_of("\r\n") != std::string::npos ||
+		owner.find_first_of(u"\t\r\n") != owner.npos)
 		return false;
 	{
 		std::lock_guard guard(configuration_lock());

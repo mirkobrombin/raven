@@ -52,6 +52,9 @@ public:
 	// Windows ships. Each runtime adds these itself.
 	void allow_reading(const std::filesystem::path &host);
 	void allow_system_reading();
+	// Grants what the person named on the command line of a program started from the host, for this run. A file is the program's from then
+	// on, as one chosen in the file dialog is: a second start may pass it to the copy that already runs and end.
+	void hand_over(const std::filesystem::path &file);
 	// Records a lasting grant in sandbox.conf; only the control panel and the file dialog may.
 	bool record(const std::filesystem::path &host, bool write, std::u16string_view program);
 	std::vector<Grant> grants() const;
@@ -114,6 +117,8 @@ public:
 	std::vector<std::string> child_options(bool trusted_child) const;
 
 private:
+	// Writes the line of a grant, for one program or, without one, for every program.
+	bool append(const std::filesystem::path &host, bool write, std::u16string_view program);
 	void refresh() const;
 	std::filesystem::path directory;
 	std::u16string program, parent_program;

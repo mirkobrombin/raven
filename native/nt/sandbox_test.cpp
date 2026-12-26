@@ -74,6 +74,23 @@ int main()
 	// A program that is running sees a grant recorded meanwhile.
 	check(dialog.record(root / "home/user/.ssh", true, u"C:\\Tools\\Other.exe"), "the second grant is not recorded");
 	check(other.access(root / "home/user/.ssh/id") == Access::write, "a grant recorded while the program runs is not seen");
+	// A file on the command line of a second start is the first one's too, which already runs; a folder is for one run alone.
+	raven::Sandbox first, second;
+	for (auto *start : {&first, &second}) {
+		start->set_program(u"C:\\Tools\\Reader.exe");
+		start->load(root / "prefix");
+	}
+	std::ofstream(root / "home/user/Pictures/dog.png") << "dog";
+	check(first.access(root / "home/user/Pictures/dog.png") == Access::none, "the first start sees a file nobody gave it");
+	second.hand_over(root / "home/user/Pictures/dog.png");
+	second.hand_over(root / "home/user/.ssh");
+	check(first.access(root / "home/user/Pictures/dog.png") == Access::write, "the first start does not see the file of the second");
+	check(second.access(root / "home/user/.ssh") == Access::write && first.access(root / "home/user/.ssh/id") == Access::none,
+		"a folder of one start is granted to the other");
+	const auto split = root / "home/user/a\nwrite ";
+	std::filesystem::create_directories(split);
+	std::ofstream(split / "x") << "x";
+	check(!dialog.record(split / "x", true, u"C:\\Tools\\Reader.exe"), "a name with a line's end is recorded");
 	// A "write" line grants every program; a program's own line and a grant for this run grant only that program.
 	raven::Sandbox run;
 	run.grant(root / "home/user/Pictures", true);
