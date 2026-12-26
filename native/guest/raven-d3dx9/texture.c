@@ -540,30 +540,33 @@ HRESULT WINAPI D3DXFilterTexture(IDirect3DBaseTexture9 *texture, const PALETTEEN
 	const UINT levels = IDirect3DBaseTexture9_GetLevelCount(texture), faces = face_count(texture);
 	if (level >= levels)
 		return D3DERR_INVALIDCALL;
-	/* The bits of the filter for files with levels to leave out mean nothing here. */
-	const DWORD wanted = filter == D3DX_DEFAULT ? D3DX_DEFAULT : filter & ~((DWORD)D3DX_SKIP_DDS_MIP_LEVELS_MASK << D3DX_SKIP_DDS_MIP_LEVELS_SHIFT);
-	if (wanted != D3DX_DEFAULT && ((wanted & 0xff) < D3DX_FILTER_NONE || (wanted & 0xff) > D3DX_FILTER_BOX))
-		return D3DERR_INVALIDCALL;
-	for (UINT face = 0; face < faces; ++face)
-		for (UINT from = level; from + 1 < levels; ++from) {
+	for (UINT face = 0; face < faces; ++face) {
+		DWORD way = filter;
+		for (UINT next = level + 1; next < levels; ++next) {
 			opened source, target;
+			/* Boxes halve the level before; every other filter goes back to the first one. */
+			const UINT from = next == level + 1 || (way & 0xff) == D3DX_FILTER_BOX ? next - 1 : level;
 			HRESULT result = open_level(texture, face, from, FALSE, &source);
 			if (FAILED(result)) {
-				result = filter_on_device(texture, face, from, wanted == D3DX_DEFAULT ? D3DX_FILTER_LINEAR : wanted);
+				result = filter_on_device(texture, face, next - 1, filter == D3DX_DEFAULT ? D3DX_FILTER_LINEAR : filter);
 				if (FAILED(result))
 					return result;
 				continue;
 			}
 			const picture *const view = &source.view;
-			const BOOL halves = !(view->width & (view->width - 1)) && !(view->height & (view->height - 1)) && !(view->depth & (view->depth - 1));
+			if (way == D3DX_DEFAULT) {
+				const BOOL halves = !(view->width & (view->width - 1)) && !(view->height & (view->height - 1)) && !(view->depth & (view->depth - 1));
+				way = halves ? D3DX_FILTER_BOX : faces > 1 ? CUBE_WAY : DEFAULT_WAY;
+			}
 			source.view.palette = palette;
-			result = open_level(texture, face, from + 1, TRUE, &target);
+			result = open_level(texture, face, next, TRUE, &target);
 			if (SUCCEEDED(result))
-				result = fill(&target, view, palette, wanted != D3DX_DEFAULT ? wanted : halves ? D3DX_FILTER_BOX : D3DX_FILTER_TRIANGLE, 0);
+				result = fill(&target, view, palette, way, 0);
 			close_opened(&source);
 			if (FAILED(result))
 				return result;
 		}
+	}
 	return D3D_OK;
 }
 
@@ -620,45 +623,61 @@ static HRESULT texture_from(IDirect3DDevice9 *device, D3DRESOURCETYPE type, cons
 	if (file.info.ImageFileFormat == D3DXIFF_DDS && mip_filter != D3DX_DEFAULT)
 		skipped = MIN(mip_filter >> D3DX_SKIP_DDS_MIP_LEVELS_SHIFT & D3DX_SKIP_DDS_MIP_LEVELS_MASK, file.info.MipLevels - 1);
 	const UINT held = file.info.MipLevels - skipped;
-	width = size_from(width, MAX(file.info.Width >> skipped, 1));
-	height = size_from(height, MAX(file.info.Height >> skipped, 1));
-	depth = size_from(depth, MAX(file.info.Depth >> skipped, 1));
+	D3DXIMAGE_INFO told = file.info;
+	told.MipLevels = held;
+	told.Width = MAX(told.Width >> skipped, 1);
+	told.Height = MAX(told.Height >> skipped, 1);
+	told.Depth = MAX(told.Depth >> skipped, 1);
+	/* The file is described even when no texture comes of it. */
+	if (info)
+		*info = told;
+	/* The sides of a cube are as long as the longest side of its faces. */
+	const UINT longest = MAX(told.Width, told.Height);
+	const BOOL exact = width == D3DX_FROM_FILE || height == D3DX_FROM_FILE;
+	width = size_from(width, type == D3DRTYPE_CUBETEXTURE ? longest : told.Width);
+	height = size_from(height, type == D3DRTYPE_CUBETEXTURE ? longest : told.Height);
+	depth = size_from(depth, told.Depth);
+	const UINT own_width = width, own_height = height;
 	if (levels == D3DX_DEFAULT)
 		levels = 0;
-	const BOOL exact = levels == D3DX_FROM_FILE;
-	if (exact)
+	else if (levels == D3DX_FROM_FILE)
 		levels = held;
 	if (format == D3DFMT_UNKNOWN || format == D3DFMT_FROM_FILE || format == (D3DFORMAT)D3DX_DEFAULT)
 		format = key ? with_alpha(file.info.Format) : file.info.Format;
 	result = requirements(device, type, &width, &height, &depth, &levels, usage, &format, pool);
+	/* The size of the file is taken as it is, or not at all. */
+	if (SUCCEEDED(result) && exact && (width != own_width || height != own_height))
+		result = D3DERR_NOTAVAILABLE;
 	if (SUCCEEDED(result))
 		result = make_texture(device, type, width, height, depth, levels, usage, format, pool, &texture);
 	/* What only the graphics card can reach is filled through a texture in system memory. */
 	if (SUCCEEDED(result) && pool == D3DPOOL_DEFAULT && !(usage & D3DUSAGE_DYNAMIC))
 		result = make_texture(device, type, width, height, depth, usage & D3DUSAGE_AUTOGENMIPMAP ? 1 : levels, 0, format, D3DPOOL_SYSTEMMEM, &staging);
 	IDirect3DBaseTexture9 *const target = staging ? staging : texture;
-	const UINT made = SUCCEEDED(result) ? IDirect3DBaseTexture9_GetLevelCount(target) : 0, filled = MIN(made, held);
+	/* The levels the file lacks are made of the ones before them by points or boxes alone. Whatever else is asked, even a filter that is wrong
+	 * elsewhere, they are made of the file's last level. */
+	const DWORD way = mip_filter & 0xff;
+	const BOOL shrinks = mip_filter == D3DX_DEFAULT || way == D3DX_FILTER_POINT || way == D3DX_FILTER_BOX;
+	const UINT made = SUCCEEDED(result) ? IDirect3DBaseTexture9_GetLevelCount(target) : 0, filled = shrinks ? MIN(made, held) : made;
 	const PALETTEENTRY *const colors = file.indexed ? file.palette : NULL;
 	for (UINT face = 0; SUCCEEDED(result) && face < (type == D3DRTYPE_CUBETEXTURE ? 6u : 1u); ++face)
 		for (UINT level = 0; SUCCEEDED(result) && level < filled; ++level) {
 			picture from;
 			opened to;
-			image_level(&file, face, level + skipped, &from);
+			image_level(&file, face, MIN(level, held - 1) + skipped, &from);
 			if (type != D3DRTYPE_VOLUMETEXTURE)
 				from.depth = 1;
 			result = open_level(target, face, level, TRUE, &to);
 			if (SUCCEEDED(result))
-				result = fill(&to, &from, colors, filter, key);
+				result = fill(&to, &from, colors, type == D3DRTYPE_CUBETEXTURE && filter == D3DX_DEFAULT ? CUBE_WAY : filter, key);
 		}
 	if (SUCCEEDED(result) && filled < made)
-		result = D3DXFilterTexture(target, colors, filled - 1, mip_filter);
+		result = D3DXFilterTexture(target, colors, filled - 1, mip_filter == D3DX_DEFAULT ? mip_filter : mip_filter & 0x7f00ff);
 	if (SUCCEEDED(result) && staging)
 		result = IDirect3DDevice9_UpdateTexture(device, staging, texture);
 	if (staging)
 		IDirect3DBaseTexture9_Release(staging);
 	if (SUCCEEDED(result)) {
-		if (info)
-			*info = file.info;
 		if (palette && file.indexed)
 			memcpy(palette, file.palette, sizeof file.palette);
 		else if (palette)
@@ -879,7 +898,10 @@ static HRESULT fill_texture(IDirect3DBaseTexture9 *texture, const filler *with)
 				close_opened(&to);
 				return E_OUTOFMEMORY;
 			}
-			const D3DXVECTOR3 texel = {(cube ? 2.0f : 1.0f) / from.width, (cube ? 2.0f : 1.0f) / from.height, (cube ? 2.0f : 1.0f) / (cube ? from.width : from.depth)};
+			D3DXVECTOR3 texel = {(cube ? 2.0f : 1.0f) / from.width, (cube ? 2.0f : 1.0f) / from.height, (cube ? 2.0f : 1.0f) / (cube ? from.width : from.depth)};
+			/* A face is flat along the axis it looks to. */
+			if (cube)
+				((float *)&texel)[face / 2] = 0;
 			for (UINT z = 0; z < from.depth; ++z)
 				for (UINT y = 0; y < from.height; ++y)
 					for (UINT x = 0; x < from.width; ++x) {
@@ -892,7 +914,7 @@ static HRESULT fill_texture(IDirect3DBaseTexture9 *texture, const filler *with)
 						else
 							with->deep(value, &place, &texel, with->data);
 					}
-			result = fill(&to, &from, NULL, D3DX_FILTER_NONE, 0);
+			result = fill(&to, &from, NULL, D3DX_FILTER_NONE | D3DX_FILTER_DITHER, 0);
 			FREE(values);
 			if (FAILED(result))
 				return result;
