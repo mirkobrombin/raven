@@ -335,3 +335,97 @@ void _Concurrent_queue_base_v4::_Internal_finish_clear()
 	}
 	state = QueueState{};
 }
+
+void _Concurrent_queue_base_v4::_Internal_swap(_Concurrent_queue_base_v4 &other)
+{
+	_Concurrent_queue_rep *state = _My_rep;
+	_My_rep = other._My_rep;
+	other._My_rep = state;
+	const size_t items = _Items_per_page;
+	const_cast<size_t &>(_Items_per_page) = other._Items_per_page;
+	const_cast<size_t &>(other._Items_per_page) = items;
+	const size_t size = _Item_size;
+	const_cast<size_t &>(_Item_size) = other._Item_size;
+	const_cast<size_t &>(other._Item_size) = size;
+}
+
+void _Concurrent_queue_base_v4::_Internal_throw_exception() const
+{
+	throw std::bad_alloc();
+}
+
+namespace {
+
+void *item_of(const QueueIterator &iterator)
+{
+	return iterator.left ? reinterpret_cast<char *>(iterator.page + 1) + iterator.index * iterator.item_size : nullptr;
+}
+
+}
+
+_Concurrent_queue_iterator_base_v4::_Concurrent_queue_iterator_base_v4(const _Concurrent_queue_base_v4 &queue)
+{
+	// The members are the queue's own, in the order the header gives them.
+	struct Layout {
+		void *functions;
+		QueueState *state;
+		size_t page_items;
+		size_t item_size;
+	};
+	const Layout &layout = reinterpret_cast<const Layout &>(queue);
+	const QueueState &state = *layout.state;
+	auto *own = new QueueIterator{&queue, state.first, state.taken % layout.page_items, static_cast<size_t>(state.count), layout.item_size,
+		layout.page_items};
+	if (own->left && !own->index && state.taken)
+		own->page = own->page->next;
+	_My_rep = reinterpret_cast<_Concurrent_queue_iterator_rep *>(own);
+	_My_item = item_of(*own);
+}
+
+_Concurrent_queue_iterator_base_v4::~_Concurrent_queue_iterator_base_v4()
+{
+	delete reinterpret_cast<QueueIterator *>(_My_rep);
+	_My_rep = nullptr;
+}
+
+void _Concurrent_queue_iterator_base_v4::_Assign(const _Concurrent_queue_iterator_base_v4 &other)
+{
+	if (this == &other)
+		return;
+	auto *copy = other._My_rep ? new QueueIterator(*reinterpret_cast<const QueueIterator *>(other._My_rep)) : nullptr;
+	delete reinterpret_cast<QueueIterator *>(_My_rep);
+	_My_rep = reinterpret_cast<_Concurrent_queue_iterator_rep *>(copy);
+	_My_item = other._My_item;
+}
+
+void _Concurrent_queue_iterator_base_v4::_Advance()
+{
+	QueueIterator &own = *reinterpret_cast<QueueIterator *>(_My_rep);
+	if (own.left && --own.left && ++own.index == own.page_items) {
+		own.page = own.page->next;
+		own.index = 0;
+	}
+	_My_item = item_of(own);
+}
+
+_Concurrent_vector_base_v4::~_Concurrent_vector_base_v4()
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	if (own.segments != own.few)
+		HeapFree(GetProcessHeap(), 0, own.segments);
+}
+
+size_t _Concurrent_vector_base_v4::_Segment_index_of(size_t index)
+{
+	return segment_of(index);
+}
+
+size_t _Concurrent_vector_base_v4::_Internal_capacity() const
+{
+	return base_of(segments_made(*reinterpret_cast<const VectorStorage *>(this)));
+}
+
+void _Concurrent_vector_base_v4::_Internal_throw_exception(size_t reason) const
+{
+	refuse(reason);
+}
