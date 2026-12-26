@@ -3159,6 +3159,39 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		if (call[3]) call.store<uint64_t>(call[3], uint64_t(info.f_bfree) * info.f_frsize);
 		call.ret(1);
 	});
+	// GetDiskSpaceInformation(path, information): the disk in clusters, with an HRESULT for an answer.
+	registry.add("GetDiskSpaceInformationW", 2, [&](ApiCall &call) {
+		constexpr uint32_t sector = 512, sectors = 8, no_such_path = 0xd000003aU, no_such_name = 0xd0000034U, wrong_parameter = 0xd000000dU;
+		if (!call[1]) {
+			call.ret(wrong_parameter);
+			return;
+		}
+		const auto name = call[0] ? call.wide(call[0]) : paths.current();
+		if (name.empty()) {
+			call.ret(0x80070000U | 3);
+			return;
+		}
+		const auto resolved = paths.resolve(name);
+		if (!resolved || !resolved->exists) {
+			call.ret(resolved ? no_such_name : no_such_path);
+			return;
+		}
+		struct statvfs info{};
+		if (::statvfs(resolved->host.c_str(), &info)) {
+			call.ret(0x80070000U | error_of(errno));
+			return;
+		}
+		constexpr uint64_t cluster = uint64_t(sector) * sectors;
+		const uint64_t all = uint64_t(info.f_blocks) * info.f_frsize / cluster, left = uint64_t(info.f_bfree) * info.f_frsize / cluster,
+			mine = uint64_t(info.f_bavail) * info.f_frsize / cluster;
+		// The actual room and the caller's, each in all, left and not to be had; what is used; what the system holds back.
+		const std::array<uint64_t, 11> units{all, left, 0, all, mine, 0, all - left, left - mine, 0, 0, 0};
+		for (size_t index = 0; index < units.size(); ++index)
+			call.store<uint64_t>(call[1] + 8 * index, units[index]);
+		call.store<uint32_t>(call[1] + 88, sectors);
+		call.store<uint32_t>(call[1] + 92, sector);
+		call.ret(0);
+	});
 	const auto find_first = [&](ApiCall &call, uint64_t name_argument, uint64_t data_argument) {
 		call.ret(invalid_handle);
 		const auto pattern_text = call.wide(call[name_argument]);
