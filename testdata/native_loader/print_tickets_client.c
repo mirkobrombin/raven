@@ -147,3 +147,72 @@ static void find_printer(void)
 		if (!lstrcmpW(list[at].pPrinterName, L"Microsoft Print to PDF"))
 			lstrcpyW(printer, list[at].pPrinterName);
 }
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	DWORD most = 77, used = 77;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	find_printer();
+	note("printer %d\n", *printer != 0);
+	note("versions %lx", PTQuerySchemaVersionSupport(printer, &most));
+	note(" %lu", most);
+	note(" nobody %lx", PTQuerySchemaVersionSupport(L"Nobody Has It", &most));
+	note(" nothing %lx\n", PTQuerySchemaVersionSupport(printer, NULL));
+	provider = (HPTPROVIDER)77;
+	note("open nobody %lx", PTOpenProvider(L"Nobody Has It", 1, &provider));
+	note(" left %d", provider == (HPTPROVIDER)77);
+	note(" version 0 %lx", PTOpenProvider(printer, 0, &provider));
+	note(" version 2 %lx", PTOpenProvider(printer, 2, &provider));
+	note(" from 1 to 2 %lx", PTOpenProviderEx(printer, 2, 1, &provider, &used));
+	note(" %lu\n", used);
+	note("open %lx\n", PTOpenProvider(printer, 1, &provider));
+
+	HANDLE handle;
+	DEVMODEW *const mode = (DEVMODEW *)plain;
+	OpenPrinterW(printer, &handle, NULL);
+	const LONG size = DocumentPropertiesW(NULL, handle, printer, NULL, NULL, 0);
+	note("mode %d", size > 0 && size <= (LONG)sizeof plain);
+	note(" %ld\n", DocumentPropertiesW(NULL, handle, printer, mode, NULL, DM_OUT_BUFFER));
+	mode->dmCollate = DMCOLLATE_TRUE;
+	usual = (DEVMODEW *)first;
+	CopyMemory(first, plain, sizeof first);
+	show_mode(mode);
+	to_ticket("job", mode, kPTJobScope, TRUE);
+	to_ticket("document", mode, kPTDocumentScope, TRUE);
+	to_ticket("page", mode, kPTPageScope, TRUE);
+	mode->dmOrientation = DMORIENT_LANDSCAPE;
+	mode->dmPaperSize = DMPAPER_A5;
+	mode->dmCopies = 4;
+	mode->dmCollate = DMCOLLATE_FALSE;
+	mode->dmColor = DMCOLOR_MONOCHROME;
+	mode->dmFields |= DM_ORIENTATION | DM_PAPERSIZE | DM_COPIES | DM_COLLATE | DM_COLOR;
+	to_ticket("changed", mode, kPTJobScope, TRUE);
+	from_ticket("landscape", landscape, kPTJobScope);
+	from_ticket("small", small, kPTJobScope);
+	from_ticket("copies", copies, kPTJobScope);
+	from_ticket("copies of a page", copies, kPTPageScope);
+	from_ticket("unknown", unknown, kPTJobScope);
+	from_ticket("nothing", nothing, kPTJobScope);
+	from_ticket("broken", broken, kPTJobScope);
+	from_ticket("other", other, kPTJobScope);
+	from_ticket("empty", NULL, kPTJobScope);
+	merge("landscape", landscape, NULL, kPTJobScope, TRUE);
+	merge("landscape and small", landscape, small, kPTJobScope, FALSE);
+	merge("unknown", unknown, NULL, kPTJobScope, FALSE);
+	merge("copies into nothing", nothing, copies, kPTPageScope, TRUE);
+	merge("broken", broken, NULL, kPTJobScope, FALSE);
+	merge("broken into nothing", nothing, broken, kPTJobScope, FALSE);
+	capabilities("plain", NULL, TRUE);
+	capabilities("landscape", landscape, FALSE);
+	capabilities("broken", broken, FALSE);
+	note("released %lx", PTReleaseMemory(NULL));
+	note(" closed %lx", PTCloseProvider(provider));
+	note(" none %lx\n", PTCloseProvider(NULL));
+	ClosePrinter(handle);
+	CoUninitialize();
+	measured_end();
+}
