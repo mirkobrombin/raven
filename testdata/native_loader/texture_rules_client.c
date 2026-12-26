@@ -252,3 +252,24 @@ static void sizes(void)
 	flat(&own_device, NULL, &height, NULL, 0, NULL, 0);
 	note("alone %d %d\n", width, height);
 }
+
+__declspec(dllexport) void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const HMODULE library = LoadLibraryA("d3dx9_43.dll");
+	flat = (check_flat)(void *)GetProcAddress(library, "D3DXCheckTextureRequirements");
+	cube = (check_cube)(void *)GetProcAddress(library, "D3DXCheckCubeTextureRequirements");
+	deep = (check_deep)(void *)GetProcAddress(library, "D3DXCheckVolumeTextureRequirements");
+	if (!flat || !cube || !deep) {
+		note("no library\n");
+		measured_end();
+	}
+	make_card();
+	replacements();
+	uses();
+	sizes();
+	measured_end();
+}
