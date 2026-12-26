@@ -424,3 +424,19 @@ static void contexts_of_programs(void)
 			}
 		}
 }
+
+__declspec(dllexport) void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	library = GetModuleHandleA("ntdll.dll");
+	splay_trees();
+	balanced_trees("colors", "RtlRbInsertNodeEx", "RtlRbRemoveNode");
+	balanced_trees("heights", "RtlAvlInsertNodeEx", "RtlAvlRemoveNode");
+	sums();
+	contexts();
+	contexts_of_programs();
+	measured_end();
+}
