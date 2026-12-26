@@ -81,6 +81,7 @@ int raven_entry(void)
 	CHECK(91, window != 0);
 	CHECK(92, SetCursorPos(200, 200));
 	IDropTarget target = {&target_table};
+	CHECK(94, SUCCEEDED(OleInitialize(NULL)));
 	CHECK(1, RegisterDragDrop(window, &target) == S_OK);
 	CHECK(2, RegisterDragDrop(window, &target) == DRAGDROP_E_ALREADYREGISTERED);
 	DWORD effect = 0;

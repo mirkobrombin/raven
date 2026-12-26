@@ -30,11 +30,12 @@ int raven_entry(void)
 		if (PtInRect(&rect, outside[index]))
 			return 5;
 	SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
-	if (SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) != DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)
+	if (!AreDpiAwarenessContextsEqual(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE))
 		return 6;
-	if (GetThreadDpiAwarenessContext() != DPI_AWARENESS_CONTEXT_SYSTEM_AWARE)
+	if (!AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_SYSTEM_AWARE))
 		return 7;
-	if (SetThreadDpiAwarenessContext((DPI_AWARENESS_CONTEXT)0x77) || GetThreadDpiAwarenessContext() != DPI_AWARENESS_CONTEXT_SYSTEM_AWARE)
+	if (SetThreadDpiAwarenessContext((DPI_AWARENESS_CONTEXT)0x77) ||
+		!AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_SYSTEM_AWARE))
 		return 8;
 	if ((ULONG_PTR)GetKeyboardLayout(0) != 0x04090409 || IsWinEventHookInstalled(EVENT_OBJECT_CREATE))
 		return 9;

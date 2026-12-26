@@ -47,8 +47,9 @@ unsigned int raven_entry(void)
 		return 20;
 	if (!OpenClipboard(NULL))
 		return 8;
+	/* Without a window the clipboard has no owner, and what this program put there comes back as a copy. */
 	HANDLE got = GetClipboardData(custom);
-	if (got != blob || !same_bytes(GlobalLock(got), payload, sizeof payload) || GlobalSize(got) < sizeof payload)
+	if (!got || !same_bytes(GlobalLock(got), payload, sizeof payload) || GlobalSize(got) < sizeof payload)
 		return 9;
 	GlobalUnlock(got);
 	if (GetClipboardData(CF_HDROP) != NULL)
@@ -69,7 +70,7 @@ unsigned int raven_entry(void)
 		return 13;
 	if (IDataObject_QueryGetData(data, &wanted) != S_OK)
 		return 14;
-	if (IDataObject_GetData(data, &wanted, &medium) || medium.tymed != TYMED_HGLOBAL || medium.hGlobal == blob ||
+	if (IDataObject_GetData(data, &wanted, &medium) || medium.tymed != TYMED_HGLOBAL ||
 		!same_bytes(GlobalLock(medium.hGlobal), payload, sizeof payload))
 		return 15;
 	GlobalUnlock(medium.hGlobal);
