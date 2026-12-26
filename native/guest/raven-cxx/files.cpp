@@ -92,3 +92,99 @@ OLDER_EXPORT void *__cdecl _Open_dir(wchar_t (&target)[name_room], const wchar_t
 	FindClose(listing);
 	return nullptr;
 }
+
+OLDER_EXPORT void *__cdecl _Open_dir(char (&target)[name_room], const char *path, int &error, file_type &type)
+{
+	wchar_t wide[name_room];
+	const Widened name(path);
+	void *const listing = _Open_dir(wide, name, error, type);
+	narrowed(target, wide);
+	return listing;
+}
+
+OLDER_EXPORT wchar_t *__cdecl _Read_dir(wchar_t (&target)[name_room], void *listing, file_type &type)
+{
+	WIN32_FIND_DATAW data;
+	return next_entry(target, data, listing, FindNextFileW(listing, &data), type);
+}
+
+OLDER_EXPORT char *__cdecl _Read_dir(char (&target)[name_room], void *listing, file_type &type)
+{
+	wchar_t wide[name_room];
+	return narrowed(target, _Read_dir(wide, listing, type));
+}
+
+OLDER_EXPORT void __cdecl _Close_dir(void *listing)
+{
+	FindClose(listing);
+}
+
+OLDER_EXPORT wchar_t *__cdecl _Current_get(wchar_t (&target)[name_room])
+{
+	*target = 0;
+	return GetCurrentDirectoryW(name_room, target) ? target : nullptr;
+}
+
+OLDER_EXPORT char *__cdecl _Current_get(char (&target)[name_room])
+{
+	*target = 0;
+	return GetCurrentDirectoryA(name_room, target) ? target : nullptr;
+}
+
+OLDER_EXPORT bool __cdecl _Current_set(const wchar_t *path)
+{
+	return SetCurrentDirectoryW(path) != 0;
+}
+
+OLDER_EXPORT bool __cdecl _Current_set(const char *path)
+{
+	return _Current_set(static_cast<const wchar_t *>(Widened(path)));
+}
+
+// One when the directory was made, zero when it was there, and less when it cannot be made.
+OLDER_EXPORT int __cdecl _Make_dir(const wchar_t *path)
+{
+	if (CreateDirectoryW(path, nullptr))
+		return 1;
+	return GetLastError() == ERROR_ALREADY_EXISTS ? 0 : -1;
+}
+
+OLDER_EXPORT int __cdecl _Make_dir(const char *path)
+{
+	return _Make_dir(static_cast<const wchar_t *>(Widened(path)));
+}
+
+OLDER_EXPORT bool __cdecl _Remove_dir(const wchar_t *path)
+{
+	return RemoveDirectoryW(path) != 0;
+}
+
+OLDER_EXPORT bool __cdecl _Remove_dir(const char *path)
+{
+	return _Remove_dir(static_cast<const wchar_t *>(Widened(path)));
+}
+
+OLDER_EXPORT int __cdecl _Copy_file(const wchar_t *from, const wchar_t *to, bool keep_existing)
+{
+	return from && to ? result_of(CopyFileW(from, to, keep_existing)) : ERROR_INVALID_PARAMETER;
+}
+
+OLDER_EXPORT int __cdecl _Copy_file(const char *from, const char *to, bool keep_existing)
+{
+	return _Copy_file(static_cast<const wchar_t *>(Widened(from)), static_cast<const wchar_t *>(Widened(to)), keep_existing);
+}
+
+OLDER_EXPORT int __cdecl _Rename(const wchar_t *from, const wchar_t *to)
+{
+	return from && to ? result_of(MoveFileExW(from, to, MOVEFILE_COPY_ALLOWED)) : ERROR_INVALID_PARAMETER;
+}
+
+OLDER_EXPORT int __cdecl _Rename(const char *from, const char *to)
+{
+	return _Rename(static_cast<const wchar_t *>(Widened(from)), static_cast<const wchar_t *>(Widened(to)));
+}
+
+OLDER_EXPORT int __cdecl _Link(const wchar_t *existing, const wchar_t *name)
+{
+	return existing && name ? result_of(CreateHardLinkW(name, existing, nullptr)) : ERROR_INVALID_PARAMETER;
+}
