@@ -90,3 +90,42 @@ bool opens_pair(char32_t character)
 {
 	return (character == 0x298f || character < paired_bracket(character)) && character != 0x298e;
 }
+
+const LetterForms *letter_forms_of(char16_t letter)
+{
+	const auto found = std::lower_bound(std::begin(letter_forms), std::end(letter_forms), letter,
+		[](const LetterForms &forms, char16_t value) { return forms.letter < value; });
+	return found != std::end(letter_forms) && found->letter == letter ? &*found : nullptr;
+}
+
+const JoinedLetters *joined_letters_of(char16_t first, char16_t second)
+{
+	const auto found = std::find_if(std::begin(joined_letters), std::end(joined_letters),
+		[&](const JoinedLetters &letters) { return letters.first == first && letters.second == second; });
+	return found == std::end(joined_letters) ? nullptr : &*found;
+}
+
+char16_t marked_letter(char16_t letter, char16_t mark)
+{
+	const auto found = std::find_if(std::begin(marked_letters), std::end(marked_letters),
+		[&](const MarkedLetter &one) { return one.letter == letter && one.mark == mark; });
+	return found == std::end(marked_letters) ? u'\0' : found->together;
+}
+
+const BreakKind &break_kind_of(char32_t character)
+{
+	const auto *range = range_of<ScriptRange>(break_ranges, character);
+	return break_kinds[range ? range->script : 0];
+}
+
+bool complex_character(char16_t character)
+{
+	return range_of<ScriptRange>(complex_ranges, character);
+}
+
+bool neutral_character(char16_t character)
+{
+	return range_of<ScriptRange>(neutral_ranges, character);
+}
+
+}
