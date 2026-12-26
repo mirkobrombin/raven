@@ -53,3 +53,67 @@ static links *add(links *root, int index)
 		at = *next;
 	}
 }
+
+static void splay_trees(void)
+{
+	NATIVE(links *, RtlSplay, (links *));
+	NATIVE(links *, RtlDelete, (links *));
+	NATIVE(void, RtlDeleteNoSplay, (links *, links **));
+	NATIVE(links *, RtlSubtreeSuccessor, (links *));
+	NATIVE(links *, RtlSubtreePredecessor, (links *));
+	NATIVE(links *, RtlRealSuccessor, (links *));
+	NATIVE(links *, RtlRealPredecessor, (links *));
+	if (!HAS(RtlSplay) || !HAS(RtlDelete) || !HAS(RtlDeleteNoSplay) || !HAS(RtlSubtreeSuccessor) || !HAS(RtlSubtreePredecessor) || !HAS(RtlRealSuccessor) || !HAS(RtlRealPredecessor))
+		return;
+	for (int kind = 0; kind < 2; ++kind) {
+		links *root = NULL;
+		BOOL in[NODES] = {0};
+		for (int step = 0; step < 400; ++step) {
+			const int index = (int)any(NODES);
+			if (!in[index]) {
+				root = add(root, index);
+				if (kind == 0)
+					root = RtlSplay(&nodes[index]);
+			} else if (any(3)) {
+				root = RtlSplay(&nodes[index]);
+				in[index] = FALSE;
+			} else if (kind == 0) {
+				root = RtlDelete(&nodes[index]);
+			} else {
+				RtlDeleteNoSplay(&nodes[index], &root);
+			}
+			in[index] = !in[index];
+			note("splay %d", kind);
+			note(" %d", step);
+			note(": %d", index);
+			note(" root %d", number(root));
+			note(" %x", shape(root, 2166136261u));
+			note("\n");
+		}
+		for (int index = 0; index < NODES; ++index)
+			if (in[index])
+				{
+					note("around %d", index);
+					note(": %d", number(RtlSubtreePredecessor(&nodes[index])));
+					note(" %d", number(RtlSubtreeSuccessor(&nodes[index])));
+					note(" %d", number(RtlRealPredecessor(&nodes[index])));
+					note(" %d", number(RtlRealSuccessor(&nodes[index])));
+					note("\n");
+				}
+	}
+}
+
+/* Red and black trees: the color is the lowest bit of the parent. */
+typedef struct balanced { struct balanced *children[2]; ULONG_PTR parent; } balanced;
+typedef struct { balanced *root, *least; } balanced_tree;
+static balanced leaves[NODES];
+static int leaf(ULONG_PTR value) { balanced *const node = (balanced *)(value & ~(ULONG_PTR)3); return node ? (int)(node - leaves) : -1; }
+static UINT balanced_shape(const balanced *node, UINT sum)
+{
+	sum = (sum ^ (UINT)(leaf((ULONG_PTR)node) + 1)) * 16777619u;
+	if (!node)
+		return sum;
+	sum = (sum ^ (UINT)leaf(node->parent)) * 16777619u;
+	sum = (sum ^ (UINT)(node->parent & 3)) * 16777619u;
+	return balanced_shape(node->children[1], balanced_shape(node->children[0], sum));
+}
