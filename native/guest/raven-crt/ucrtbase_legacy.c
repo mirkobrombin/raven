@@ -457,11 +457,8 @@ CRT int _stat(const char *path, RavenStat *out)
 CRT int _wstat(const wchar_t *path, RavenStat *out)
 {
 	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data)) {
-		*_errno() = 2;
-		return -1;
-	}
-	return fill_stat(&data, out);
+	EXPECT(path && out, -1);
+	return GetFileAttributesExW(path, GetFileExInfoStandard, &data) ? fill_stat(&data, out) : windows_failure();
 }
 
 CRT long long _time64(long long *result)
@@ -474,8 +471,16 @@ CRT long long _time64(long long *result)
 	return seconds;
 }
 
-CRT int ferror(void *stream) { return stream ? ((Stream *)stream)->error : 0; }
-CRT int feof(void *stream) { return stream ? ((Stream *)stream)->end_of_file : 0; }
+CRT int ferror(void *stream)
+{
+	EXPECT(stream, 0);
+	return ((Stream *)stream)->error;
+}
+CRT int feof(void *stream)
+{
+	EXPECT(stream, 0);
+	return ((Stream *)stream)->end_of_file;
+}
 
 /* ---- time and startup ---- */
 
