@@ -177,3 +177,77 @@ static void add_twin(WNDPROC wide, WNDPROC narrow)
 		twins[twin_count++].narrow = narrow;
 	}
 }
+
+void ansi_own_procedure(WNDPROC wide)
+{
+	add_twin(wide, wide == DefDlgProcW ? DefDlgProcA : face_for(FACE_TAKES_NARROW, wide, NULL));
+}
+
+/* The default procedures are the runtime's: a program knows them by the addresses user32.dll gives. */
+static void find_defaults(void)
+{
+	static LONG state;
+	if (state == 2)
+		return;
+	if (InterlockedCompareExchange(&state, 1, 0) == 0) {
+		const HMODULE user = GetModuleHandleW(L"user32.dll");
+		add_twin((WNDPROC)GetProcAddress(user, "DefWindowProcW"), (WNDPROC)GetProcAddress(user, "DefWindowProcA"));
+		add_twin((WNDPROC)GetProcAddress(user, "DefMDIChildProcW"), (WNDPROC)GetProcAddress(user, "DefMDIChildProcA"));
+		InterlockedExchange(&state, 2);
+	} else
+		while (InterlockedCompareExchange(&state, 2, 2) != 2)
+			SwitchToThread();
+}
+
+WNDPROC face_taking_wide(WNDPROC narrow)
+{
+	const struct face *const face = face_at(narrow);
+	if (!narrow || face && face->kind == FACE_TAKES_WIDE)
+		return narrow;
+	find_defaults();
+	for (UINT index = 0; index < twin_count; ++index)
+		if (twins[index].narrow == narrow)
+			return face_for(FACE_TAKES_WIDE, narrow, twins[index].wide);
+	return face ? (WNDPROC)(ULONG_PTR)face->wide : face_for(FACE_TAKES_WIDE, narrow, NULL);
+}
+
+WNDPROC face_taking_narrow(WNDPROC wide)
+{
+	const struct face *const face = face_at(wide);
+	if (!wide || face)
+		return face && face->kind == FACE_TAKES_WIDE ? (WNDPROC)(ULONG_PTR)face->narrow : wide;
+	find_defaults();
+	for (UINT index = 0; index < twin_count; ++index)
+		if (twins[index].wide == wide)
+			return twins[index].narrow;
+	return face_for(FACE_TAKES_NARROW, wide, NULL);
+}
+
+BOOL face_hides_narrow(WNDPROC procedure, BOOL *system)
+{
+	const struct face *const face = face_at(procedure);
+	if (!face || face->kind != FACE_TAKES_WIDE)
+		return FALSE;
+	if (system)
+		*system = face->wide != 0;
+	return TRUE;
+}
+
+WNDPROC face_behind(WNDPROC procedure, BOOL narrow)
+{
+	const struct face *const face = face_at(procedure);
+	if (!face)
+		return procedure;
+	if (narrow)
+		return face->kind == FACE_TAKES_WIDE ? (WNDPROC)(ULONG_PTR)face->narrow : procedure;
+	return face->wide ? (WNDPROC)(ULONG_PTR)face->wide : procedure;
+}
+
+WNDPROC face_marked(WNDPROC wide)
+{
+	find_defaults();
+	for (UINT index = 0; index < twin_count; ++index)
+		if (twins[index].wide == wide)
+			return face_for(FACE_TAKES_WIDE, twins[index].narrow, wide);
+	return NULL;
+}
