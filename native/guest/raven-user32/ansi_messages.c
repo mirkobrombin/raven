@@ -259,3 +259,58 @@ static SIZE_T room_of(WPARAM asked)
 {
 	return asked > 1 << 24 ? 1 << 24 : asked;
 }
+
+/* Puts a wide text of a length into a narrow room, with its end when there is a place for it, and tells its narrow length. */
+static LRESULT store_narrow(char *to, SIZE_T room, const WCHAR *from, SIZE_T held, LRESULT length)
+{
+	struct text text;
+	const int count = (int)min((SIZE_T)length, held);
+	const int size = count ? WideCharToMultiByte(CP_ACP, 0, from, count, NULL, 0, NULL, NULL) : 0;
+	char *const made = text_room(&text, size + 1);
+	if (!made)
+		return 0;
+	if (count)
+		WideCharToMultiByte(CP_ACP, 0, from, count, made, size, NULL, NULL);
+	made[size] = 0;
+	if (room)
+		CopyMemory(to, made, min((SIZE_T)size + 1, room));
+	text_done(&text);
+	return count < length ? length : size;
+}
+
+static LRESULT store_wide(WCHAR *to, SIZE_T room, const char *from, SIZE_T held, LRESULT length)
+{
+	struct text text;
+	const int size = (int)min((SIZE_T)length, held);
+	const int count = size ? MultiByteToWideChar(CP_ACP, 0, from, size, NULL, 0) : 0;
+	WCHAR *const made = text_room(&text, (count + 1) * sizeof *made);
+	if (!made)
+		return 0;
+	if (size)
+		MultiByteToWideChar(CP_ACP, 0, from, size, made, count);
+	made[count] = 0;
+	if (room)
+		CopyMemory(to, made, min((SIZE_T)count + 1, room) * sizeof *made);
+	text_done(&text);
+	return count;
+}
+
+/* ---- a wide message to a narrow procedure ---- */
+
+static LRESULT fetch_wide(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, WCHAR *to, SIZE_T room, enum carried kind)
+{
+	struct text text;
+	const SIZE_T size = kind == FETCHED_TEXT ? room * 2 : room;
+	char *const from = text_room(&text, size + sizeof(WORD));
+	BOOL handled;
+	if (!from)
+		return 0;
+	from[0] = 0;
+	if (kind == FETCHED_LINE)
+		*(WORD *)from = (WORD)size;
+	LRESULT length = ask(way, window, message, kind == FETCHED_LINE ? wide : size, (LPARAM)from, &handled);
+	if (handled && length >= 0)
+		length = store_wide(to, room, from, size, length);
+	text_done(&text);
+	return handled ? reply(way, window, length) : 0;
+}
