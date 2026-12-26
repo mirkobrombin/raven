@@ -93,3 +93,96 @@ static void font_box(made_font *font, int width, int glyph)
 	else
 		font->bytes[font->size++] = 0;
 }
+
+static void font_name(made_font *font, const WCHAR *const *names, DWORD count)
+{
+	DWORD offset = 0;
+	font16(font, 0);
+	font16(font, count);
+	font16(font, 6 + count * 12);
+	for (DWORD at = 0; at < count; ++at) {
+		const DWORD length = lstrlenW(names[at]) * 2;
+		const short record[] = {3, 1, 0x409, (short)(at + 1), (short)length, (short)offset};
+		font_words(font, record, 6);
+		offset += length;
+	}
+	for (DWORD at = 0; at < count; ++at)
+		for (const WCHAR *letter = names[at]; *letter; ++letter)
+			font16(font, *letter);
+}
+
+static void font_hint_table(made_font *font, const char *tag)
+{
+	static const struct {
+		const char *tag;
+		short words[24];
+		int count;
+	} tables[] = {{"VDMX", {1, 1, 1, 0x0101, 0x0101, 12, 3, 0x0a0c, 10, 9, -2, 11, 9, -3, 12, 11, -3}, 17}, {"cvt ", {0, 100, 500, -300, 3000, -32000, 32000, 5, 243, 5, -1900}, 11},
+		{"fpgm", {(short)0xb000, 0x2c2d}, 2}, {"hdmx", {0, 2, 0, 12, 0x0a08, 0x0503, 0x0405, 0x0604, 0x0800, 0, 0x0c0b, 0x0604, 0x0407, 0x0705, 0x0b00, 0}, 16},
+		{"prep", {(short)0xb8ff, (short)0xff85, 0x2100}, 3}};
+	for (int at = 0; font->hinted && at < ARRAYSIZE(tables); ++at)
+		if (tables[at].tag[0] == tag[0] && tables[at].tag[1] == tag[1]) {
+			font_begin(font);
+			font_words(font, tables[at].words, tables[at].count);
+			font_end(font, tag);
+		}
+}
+
+static void make_font_with(made_font *font, const WCHAR *family, WORD rights, BOOL hinted)
+{
+	const WCHAR *const names[] = {family, L"Regular", family, family, L"Version 1.00", L"RavenMade"};
+	static const short advances[MADE_GLYPHS] = {500, 300, 400, 500, 600, 400, 800};
+	DWORD offsets[MADE_GLYPHS + 1], head;
+	ZeroMemory(font, sizeof *font);
+	font->hinted = hinted;
+	const short count = hinted ? MADE_TABLES + MADE_HINT_TABLES : MADE_TABLES;
+	font->size = 12 + count * 16;
+	font_place(font->bytes, 0x00010000);
+	const DWORD size = font->size;
+	font->size = 4;
+	const short directory[] = {count, 128, 3, (short)(count * 16 - 128)};
+	font_words(font, directory, 4);
+	font->size = size;
+
+	font_begin(font);
+	const short metrics[] = {3, 500, 400, 5, (short)rights, 100, 100, 0, 100, 100, 100, 0, 300, 50, 250, 0, 0x020b, 0x0604, 0x0202, 0x0202, 0x0204, 0, 1, 0, 0, 0, 0, 0, 0,
+		0x5256, 0x4e20, 0x40, ' ', 'E', 800, -200, 100, 900, 250, 0, 1, 0, 0, 500, 700, 0, ' ', 1};
+	font_words(font, metrics, ARRAYSIZE(metrics));
+	font_end(font, "OS/2");
+	font_hint_table(font, "VDMX");
+
+	font_begin(font);
+	const short characters[] = {0, 1, 3, 1, 0, 12, 4, 40, 0, 6, 4, 1, 2, ' ', 'E', -1, 0, ' ', 'A', -1, 1 - ' ', 2 - 'A', 1, 0, 0, 0};
+	font_words(font, characters, ARRAYSIZE(characters));
+	font_end(font, "cmap");
+	font_hint_table(font, "cvt ");
+	font_hint_table(font, "fpgm");
+
+	font_begin(font);
+	for (int glyph = 0; glyph < MADE_GLYPHS; ++glyph) {
+		offsets[glyph] = font->size - font->begun;
+		if (glyph == 5) {
+			const short composite[] = {-1, 50, 0, 350, 700, 2, 3, 0};
+			font_words(font, composite, ARRAYSIZE(composite));
+		} else if (glyph != 1) {
+			font_box(font, advances[glyph] - 50, glyph);
+		}
+	}
+	offsets[MADE_GLYPHS] = font->size - font->begun;
+	font_end(font, "glyf");
+	font_hint_table(font, "hdmx");
+
+	font_begin(font);
+	head = font->size;
+	font32(font, 0x00010000);
+	font32(font, 0x00010000);
+	font32(font, 0);
+	font32(font, 0x5f0f3cf5);
+	const short header[] = {3, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, 750, 700, 0, 8, 2, 0, 0};
+	font_words(font, header, ARRAYSIZE(header));
+	font_end(font, "head");
+
+	font_begin(font);
+	const short across[] = {1, 0, 800, -200, 100, 800, 50, 50, 750, 1, 0, 0, 0, 0, 0, 0, 0, MADE_GLYPHS};
+	font_words(font, across, ARRAYSIZE(across));
+	font_end(font, "hhea");
