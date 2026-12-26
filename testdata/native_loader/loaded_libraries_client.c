@@ -278,3 +278,15 @@ static void hidden(void)
 	note(" %d", named("lz32.dll") != NULL);
 	note("\n");
 }
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	lists();
+	notices();
+	hidden();
+	measured_end();
+}
