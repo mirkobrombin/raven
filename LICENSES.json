@@ -1770,6 +1770,7 @@
         "native/guest/raven-small/lz32.c",
         "native/guest/raven-small/magnification.c",
         "native/guest/raven-small/mapistub.def",
+        "native/guest/raven-small/mgmtapi.c",
         "native/guest/raven-small/microtype.c",
         "native/guest/raven-small/microtype.h",
         "native/guest/raven-small/mprapi.c",
