@@ -189,3 +189,97 @@ BOOL WINAPI PostThreadMessageA(DWORD thread, UINT message, WPARAM wide, LPARAM l
 }
 
 /* ---- the queue ---- */
+
+BOOL WINAPI PeekMessageA(LPMSG message, HWND window, UINT first, UINT last, UINT flags)
+{
+	const BOOL found = PeekMessageW(message, window, first, last, flags);
+	if (found)
+		message->wParam = ansi_narrow_word(message->message, message->wParam);
+	return found;
+}
+
+BOOL WINAPI GetMessageA(LPMSG message, HWND window, UINT first, UINT last)
+{
+	const BOOL found = GetMessageW(message, window, first, last);
+	if (found > 0)
+		message->wParam = ansi_narrow_word(message->message, message->wParam);
+	return found;
+}
+
+LRESULT WINAPI DispatchMessageA(const MSG *message)
+{
+	MSG passed = *message;
+	passed.wParam = ansi_wide_word(message->message, message->wParam);
+	if (passed.wParam == message->wParam)
+		return DispatchMessageW(message);
+	struct ansi_passage passage = {NULL, message->hwnd, message->message, message->wParam, message->lParam, passed.wParam, passed.lParam};
+	ansi_passage_begin(&passage);
+	const LRESULT answer = DispatchMessageW(&passed);
+	ansi_passage_end(&passage);
+	return answer;
+}
+
+BOOL WINAPI IsDialogMessageA(HWND dialog, LPMSG message)
+{
+	MSG passed = *message;
+	passed.wParam = ansi_wide_word(message->message, message->wParam);
+	return IsDialogMessageW(dialog, &passed);
+}
+
+int WINAPI TranslateAcceleratorA(HWND window, HACCEL table, LPMSG message)
+{
+	MSG passed = *message;
+	passed.wParam = ansi_wide_word(message->message, message->wParam);
+	return TranslateAcceleratorW(window, table, &passed);
+}
+
+/* ---- titles ---- */
+
+BOOL WINAPI SetWindowTextA(HWND window, LPCSTR text)
+{
+	DWORD process = 0;
+	if (!GetWindowThreadProcessId(window, &process)) {
+		SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+		return FALSE;
+	}
+	if (process == GetCurrentProcessId())
+		return SendMessageA(window, WM_SETTEXT, 0, (LPARAM)text) >= 0;
+	WCHAR *const wide = text ? (WCHAR *)kept_text(text) : NULL;
+	return SetWindowTextW(window, wide);
+}
+
+int WINAPI GetWindowTextA(HWND window, LPSTR text, int room)
+{
+	DWORD process = 0;
+	if (!text || room <= 0)
+		return 0;
+	text[0] = 0;
+	if (!GetWindowThreadProcessId(window, &process)) {
+		SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+		return 0;
+	}
+	if (process == GetCurrentProcessId()) {
+		const int length = (int)SendMessageA(window, WM_GETTEXT, room, (LPARAM)text);
+		if (length < room)
+			return length;
+		text[room - 1] = 0;
+		return room - 1;
+	}
+	WCHAR wide[1024];
+	char made[4096];
+	const int size = WideCharToMultiByte(CP_ACP, 0, wide, GetWindowTextW(window, wide, ARRAYSIZE(wide)), made, sizeof made, NULL, NULL);
+	const int given = min(size, room - 1);
+	CopyMemory(text, made, given);
+	text[given] = 0;
+	return given;
+}
+
+int WINAPI GetWindowTextLengthA(HWND window)
+{
+	DWORD process = 0;
+	if (GetWindowThreadProcessId(window, &process) && process == GetCurrentProcessId())
+		return (int)SendMessageA(window, WM_GETTEXTLENGTH, 0, 0);
+	return GetWindowTextLengthW(window);
+}
+
+/* ---- the procedures as narrow functions tell and take them ---- */
