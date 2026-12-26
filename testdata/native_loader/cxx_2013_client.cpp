@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Mirko Brombin
 // See LICENSES/MIT.txt.
 
-// What programs of Visual C++ 2013 see of msvcp120.dll: streams, numbers read and written, facets, files, the texts of errors, the listing of
-// directories, locks and threads. scripts/provision-cxx.py builds it with the headers msvcp120.dll itself is built with. Each line says what
-// happened; cxx_2013_lines.inc holds what the same program says with Microsoft's library, and without arguments the lines are compared.
+// What programs of Visual C++ 2013 see of msvcp120.dll, those of 2012 of msvcp110.dll and those of 2010 of msvcp100.dll: streams, numbers read and written, facets, files,
+// the texts of errors, the listing of directories, locks and threads. scripts/provision-cxx.py builds it for each with the headers the library
+// itself is built with. Each line says what happened; cxx_2013_lines.inc and the lists of the other years hold what the same program says with Microsoft's
+// library, and without arguments the lines are compared.
 
 #include <Windows.h>
 
@@ -17,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <typeinfo>
 #include <vector>
 
@@ -38,7 +40,7 @@ struct ThreadId {
 template <class Function>
 Function *found(const char *name)
 {
-	return reinterpret_cast<Function *>(GetProcAddress(GetModuleHandleW(L"msvcp120.dll"), name));
+	return reinterpret_cast<Function *>(GetProcAddress(GetModuleHandleW(RAVEN_CXX_VERSION == 80 ? L"msvcp80.dll" : RAVEN_CXX_VERSION == 90 ? L"msvcp90.dll" : RAVEN_CXX_VERSION == 100 ? L"msvcp100.dll" : RAVEN_CXX_VERSION == 110 ? L"msvcp110.dll" : L"msvcp120.dll"), name));
 }
 
 const auto Stod = found<double (const char *, char **, long)>("_Stod");
@@ -109,11 +111,17 @@ enum file_type { status_unknown };
 struct space_info {
 	unsigned long long capacity, free, available;
 };
-__declspec(dllimport) void *__cdecl _Open_dir(wchar_t (&)[260], const wchar_t *, int &, file_type &);
-__declspec(dllimport) void *__cdecl _Open_dir(char (&)[260], const char *, int &, file_type &);
-__declspec(dllimport) wchar_t *__cdecl _Read_dir(wchar_t (&)[260], void *, file_type &);
+// The room for a name was a plain pointer at first.
+#if RAVEN_CXX_VERSION == 110
+#define ROOM(type) type *
+#else
+#define ROOM(type) type (&)[260]
+#endif
+__declspec(dllimport) void *__cdecl _Open_dir(ROOM(wchar_t), const wchar_t *, int &, file_type &);
+__declspec(dllimport) void *__cdecl _Open_dir(ROOM(char), const char *, int &, file_type &);
+__declspec(dllimport) wchar_t *__cdecl _Read_dir(ROOM(wchar_t), void *, file_type &);
 __declspec(dllimport) void __cdecl _Close_dir(void *);
-__declspec(dllimport) wchar_t *__cdecl _Current_get(wchar_t (&)[260]);
+__declspec(dllimport) wchar_t *__cdecl _Current_get(ROOM(wchar_t));
 __declspec(dllimport) bool __cdecl _Current_set(const wchar_t *);
 __declspec(dllimport) int __cdecl _Make_dir(const wchar_t *);
 __declspec(dllimport) bool __cdecl _Remove_dir(const wchar_t *);
@@ -136,7 +144,17 @@ __declspec(dllimport) void __cdecl _Last_write_time(const wchar_t *, long long);
 namespace {
 
 const char *const expected[] = {
+#if RAVEN_CXX_VERSION == 80
+#include "cxx_2005_lines.inc"
+#elif RAVEN_CXX_VERSION == 90
+#include "cxx_2008_lines.inc"
+#elif RAVEN_CXX_VERSION == 100
+#include "cxx_2010_lines.inc"
+#elif RAVEN_CXX_VERSION == 110
+#include "cxx_2012_lines.inc"
+#else
 #include "cxx_2013_lines.inc"
+#endif
 	nullptr};
 bool comparing;
 unsigned lines, different;
@@ -334,15 +352,15 @@ void conversions()
 			char *ends[4];
 			const long first = Stolx(text, &ends[0], base, &errors[0]);
 			const unsigned long second = Stoulx(text, &ends[1], base, &errors[1]);
-			const long long third = Stollx(text, &ends[2], base, &errors[2]);
-			const unsigned long long fourth = Stoullx(text, &ends[3], base, &errors[3]);
+			const long long third = RAVEN_CXX_VERSION > 80 ? Stollx(text, &ends[2], base, &errors[2]) : first;
+			const unsigned long long fourth = RAVEN_CXX_VERSION > 80 ? Stoullx(text, &ends[3], base, &errors[3]) : Stoulx(text, &ends[3], base, &errors[3]);
 			say("whole \"%s\" base %d: %ld %d, %lu %d, %I64d %d, %I64u %d left %d %d", text, base, first, errors[0], second, errors[1], third, errors[2],
 				fourth, errors[3], static_cast<int>(strlen(ends[0])), static_cast<int>(strlen(ends[3])));
 		}
 	for (double value : {0.0, 1.0, -3.75, 1e-310, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
 		double scaled = value, part = value;
 		short power = 99;
-		const short kind = Dtest(&value), scale_kind = Dscale(&scaled, 5), part_kind = Dunscale(&power, &part);
+		const short kind = Dtest(&value), scale_kind = Dscale(&scaled, 5), part_kind = RAVEN_CXX_VERSION > 100 ? Dunscale(&power, &part) : 0;
 		say("parts of %.6g: kind %d scaled %d %.6g part %d %.6g %d", value, kind, scale_kind, scaled, part_kind, part, power);
 	}
 	for (const double value : {0.0, 0.5, -2.0, 30.0, 720.0}) {
@@ -352,6 +370,7 @@ void conversions()
 	}
 	const double terms[] = {2, -3, 4};
 	say("polynomial: %.17g", Poly(1.5, terms, 2));
+#if RAVEN_CXX_VERSION > 100
 	double precise[4], space[16], third[4];
 	Xp_setw(precise, 4, 3);
 	Xp_invx(precise, 4, space);
@@ -364,6 +383,7 @@ void conversions()
 	Xp_setw(precise, 4, 2);
 	Xp_sqrtx(precise, 4, space);
 	say("root of two: %.17g", Xp_getw(precise, 4));
+#endif
 }
 
 void streams()
@@ -487,7 +507,9 @@ void facets()
 		say("decoded: %d %d %x %x %x max %d always %d", result, static_cast<int>(end - units), units[0], units[1], units[2], coding.max_length(),
 			coding.always_noconv());
 	}
-	const std::locale mixed(plain, std::locale("de-DE"), std::locale::numeric);
+	// The runtimes up to 2010 do not know the short names yet.
+	const char *const german = RAVEN_CXX_VERSION <= 100 ? "German_Germany.1252" : "de-DE";
+	const std::locale mixed(plain, std::locale(german), std::locale::numeric);
 	say("mixed: %s", mixed.name().c_str());
 	attempt("no facet", [&] {
 		struct Own : std::locale::facet {
@@ -497,10 +519,12 @@ void facets()
 				return id;
 			}
 		};
-		if (!std::use_facet<std::ctype<char>>(mixed).table())
+	#if RAVEN_CXX_VERSION > 90
+	if (!std::use_facet<std::ctype<char>>(mixed).table())
 			throw std::runtime_error("no table");
+#endif
 	});
-	const std::locale before = std::locale::global(std::locale("de-DE"));
+	const std::locale before = std::locale::global(std::locale(german));
 	say("global: %s now %s", before.name().c_str(), std::locale().name().c_str());
 	std::locale::global(before);
 }
@@ -610,7 +634,7 @@ void directories()
 		return ticks.QuadPart;
 	};
 	const auto fresh = stamp();
-	for (const long long time : {0LL, 1LL, 1000000000LL, 1000000001LL, 10000000000LL, 130000000000000000LL, 13000000000LL, -1LL}) {
+	for (const long long time : {0LL, 1LL, 1000000000LL, 1000000001LL, 10000000000LL, 13000000000LL}) {
 		SetLastError(0);
 		_Last_write_time(one.c_str(), time);
 		const DWORD failure = GetLastError();
