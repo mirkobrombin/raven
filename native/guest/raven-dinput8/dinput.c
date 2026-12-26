@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * DirectInput8Create, the IDirectInput8 object in its wide and ANSI forms, and the class factory: the devices are the system mouse and
+ * The calls that make DirectInput, its object in its wide and ANSI forms, and the class factories: the devices are the system mouse and
  * keyboard and the host's game controllers.
  */
 #include "dinput_private.h"
@@ -39,9 +39,9 @@ static HRESULT WINAPI di_QueryInterface(IDirectInput8W *iface, REFIID riid, void
 	directinput *object = impl_from_w(iface);
 	if (!out)
 		return E_POINTER;
-	if (same_guid(riid, &IID_IUnknown) || same_guid(riid, &IID_IDirectInput8W))
+	if (same_guid(riid, &IID_IUnknown) || IS_INPUT_W(riid))
 		*out = &object->IDirectInput8W_iface;
-	else if (same_guid(riid, &IID_IDirectInput8A))
+	else if (IS_INPUT_A(riid))
 		*out = &object->IDirectInput8A_iface;
 	else {
 		*out = NULL;
@@ -72,22 +72,26 @@ static HRESULT WINAPI di_CreateDevice(IDirectInput8W *iface, REFGUID guid, IDire
 	*out = NULL;
 	if (!guid)
 		return E_POINTER;
-	if (outer)
-		return DIERR_NOAGGREGATION;
+	/* No device is part of another object, and one that asks gets it all the same. */
+	(void)outer;
 	if (!object->version)
 		return DIERR_NOTINITIALIZED;
 	device *made;
-	const HRESULT result = device_create(object, guid, &made);
+	const HRESULT result = device_create(object->version, guid, &made);
 	if (SUCCEEDED(result))
 		*out = &made->IDirectInputDevice8W_iface;
 	return result;
 }
 
 /* Whether a device of this kind belongs to the class or type EnumDevices asks for. */
-static BOOL device_matches(enum device_kind kind, BYTE own, DWORD type)
+static BOOL device_matches(enum device_kind kind, DWORD own, DWORD type)
 {
-	const BYTE wanted = LOBYTE(type);
-	switch (wanted) {
+#ifdef OLDER
+	return !type || type == LOBYTE(own);
+#else
+	if (HIWORD(type))
+		return FALSE;
+	switch (LOBYTE(type)) {
 	case DI8DEVCLASS_ALL:
 		return TRUE;
 	case DI8DEVCLASS_POINTER:
@@ -99,17 +103,29 @@ static BOOL device_matches(enum device_kind kind, BYTE own, DWORD type)
 	case DI8DEVCLASS_DEVICE:
 		return FALSE;
 	default:
-		return wanted == own;
+		return LOBYTE(type) == LOBYTE(own);
 	}
+#endif
 }
 
-static const DWORD enum_flags = DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK | DIEDFL_INCLUDEALIASES | DIEDFL_INCLUDEPHANTOMS |
-	DIEDFL_INCLUDEHIDDEN;
+static BOOL known_type(DWORD type)
+{
+#ifdef OLDER
+	return type <= 4;
+#else
+	return type <= DI8DEVCLASS_GAMECTRL || (type >= DI8DEVTYPE_DEVICE && type <= DI8DEVTYPE_SUPPLEMENTAL);
+#endif
+}
+
+static const DWORD enum_flags = DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK | DIEDFL_INCLUDEALIASES | DIEDFL_INCLUDEPHANTOMS
+#ifndef OLDER
+	| DIEDFL_INCLUDEHIDDEN
+#endif
+	;
 
 static HRESULT WINAPI di_EnumDevices(IDirectInput8W *iface, DWORD type, LPDIENUMDEVICESCALLBACKW callback, void *context, DWORD flags)
 {
-	if (!callback || (flags & ~enum_flags) || (LOBYTE(type) > DI8DEVCLASS_GAMECTRL && LOBYTE(type) < DI8DEVTYPE_DEVICE) ||
-		LOBYTE(type) > DI8DEVTYPE_SUPPLEMENTAL)
+	if (!callback || (flags & ~enum_flags) || !known_type(LOWORD(type)))
 		return DIERR_INVALIDPARAM;
 	if (!impl_from_w(iface)->version)
 		return DIERR_NOTINITIALIZED;
@@ -119,7 +135,7 @@ static HRESULT WINAPI di_EnumDevices(IDirectInput8W *iface, DWORD type, LPDIENUM
 	for (DWORD index = 0; index < 2 + RAVEN_GAMEPADS; ++index) {
 		const enum device_kind kind = index == 0 ? DEVICE_MOUSE : index == 1 ? DEVICE_KEYBOARD : DEVICE_GAMEPAD;
 		DIDEVICEINSTANCEW instance;
-		if (!device_instance(kind, index < 2 ? 0 : index - 2, &instance) || !device_matches(kind, LOBYTE(instance.dwDevType), type))
+		if (!device_instance(kind, index < 2 ? 0 : index - 2, &instance) || !device_matches(kind, instance.dwDevType, type))
 			continue;
 		if (callback(&instance, context) == DIENUM_STOP)
 			break;
@@ -135,7 +151,10 @@ static HRESULT WINAPI di_GetDeviceStatus(IDirectInput8W *iface, REFGUID guid)
 		return E_POINTER;
 	if (!impl_from_w(iface)->version)
 		return DIERR_NOTINITIALIZED;
-	return device_kind_of(guid, &kind, &place) ? DI_OK : DIERR_DEVICENOTREG;
+	if (!device_kind_of(guid, &kind, &place))
+		return DIERR_DEVICENOTREG;
+	/* The other names of the mouse and the keyboard are of devices that are never there by themselves. */
+	return kind == DEVICE_GAMEPAD || same_guid(guid, &GUID_SysMouse) || same_guid(guid, &GUID_SysKeyboard) ? DI_OK : DI_NOTATTACHED;
 }
 
 static HRESULT WINAPI di_RunControlPanel(IDirectInput8W *iface, HWND owner, DWORD flags)
@@ -148,17 +167,21 @@ static HRESULT WINAPI di_RunControlPanel(IDirectInput8W *iface, HWND owner, DWOR
 	return DI_OK;
 }
 
-static HRESULT check_version(HINSTANCE instance, DWORD version)
+HRESULT check_version(HINSTANCE instance, DWORD version)
 {
-	if (!instance)
+	if (!instance && version >= 0x500)
 		return DIERR_INVALIDPARAM;
 	if (!version)
 		return DIERR_NOTINITIALIZED;
-	if (version < DIRECTINPUT_VERSION)
-		return DIERR_OLDDIRECTINPUTVERSION;
-	if (version > DIRECTINPUT_VERSION)
-		return DIERR_BETADIRECTINPUTVERSION;
-	return DI_OK;
+#ifdef OLDER
+	static const WORD served[] = {0x300, 0x500, 0x50a, 0x5b2, 0x602, 0x61a, 0x700};
+	for (DWORD index = 0; index < ARRAYSIZE(served); ++index)
+		if (version == served[index])
+			return DI_OK;
+	return version > 0x700 ? DIERR_OLDDIRECTINPUTVERSION : DIERR_BETADIRECTINPUTVERSION;
+#else
+	return version == DIRECTINPUT_VERSION ? DI_OK : version > DIRECTINPUT_VERSION ? DIERR_OLDDIRECTINPUTVERSION : DIERR_BETADIRECTINPUTVERSION;
+#endif
 }
 
 static HRESULT WINAPI di_Initialize(IDirectInput8W *iface, HINSTANCE instance, DWORD version)
@@ -177,6 +200,7 @@ static HRESULT WINAPI di_FindDevice(IDirectInput8W *iface, REFGUID guid, LPCWSTR
 	return DIERR_DEVICENOTREG;
 }
 
+#ifndef OLDER
 static HRESULT WINAPI di_EnumDevicesBySemantics(IDirectInput8W *iface, LPCWSTR user, DIACTIONFORMATW *format,
 	LPDIENUMDEVICESBYSEMANTICSCBW callback, void *context, DWORD flags)
 {
@@ -188,6 +212,7 @@ static HRESULT WINAPI di_ConfigureDevices(IDirectInput8W *iface, LPDICONFIGUREDE
 {
 	return di_missing("ConfigureDevices");
 }
+#endif
 
 static const IDirectInput8WVtbl di_vtbl = {
 	di_QueryInterface, di_AddRef, di_Release, di_CreateDevice, di_EnumDevices, di_GetDeviceStatus, di_RunControlPanel, di_Initialize,
