@@ -144,3 +144,97 @@ public:
 		// The segment of the first block that others wait for must be made even when this range begins inside a later one of them.
 		each_run(begin, end, true, [&](char *memory, size_t count, size_t) { init(memory, source, count); });
 	}
+
+private:
+	void use_table()
+	{
+		void **few = own_.few;
+		if (own_.segments != few)
+			return;
+		auto *table = static_cast<void **>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, all_segments * sizeof(void *)));
+		if (!table)
+			throw std::bad_alloc();
+		Concurrency::details::_SpinWaitBackoffNone spin(Concurrency::details::_UnderlyingYield);
+		for (size_t each = 0; each < few_segments; ++each) {
+			while (!static_cast<void *volatile *>(few)[each])
+				spin._SpinOnce();
+			table[each] = few[each];
+		}
+		if (InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(&own_.segments), table, few) != few)
+			HeapFree(GetProcessHeap(), 0, table);
+	}
+
+	void *allocate(size_t count)
+	{
+		try {
+			return own_.allocator(vector_, count);
+		} catch (...) {
+			return reinterpret_cast<void *>(no_memory);
+		}
+	}
+
+	void make_together(size_t segments)
+	{
+		char *memory = static_cast<char *>(allocate(size_of(segments - 1) + base_of(segments - 1)));
+		const bool made = reinterpret_cast<ULONG_PTR>(memory) > no_memory;
+		// The later ones are written into the larger table first, for nobody looks at them before the first one is there.
+		if (segments > few_segments) {
+			auto *table = static_cast<void **>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, all_segments * sizeof(void *)));
+			if (table) {
+				for (size_t each = 0; each < segments; ++each)
+					table[each] = made ? memory + base_of(each) * element_size_ : memory;
+				void **few = own_.few;
+				if (InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(&own_.segments), table, few) != few)
+					HeapFree(GetProcessHeap(), 0, table);
+			}
+		}
+		for (size_t each = 0; each < segments && (each < few_segments || own_.segments != own_.few); ++each)
+			store(own_.segments + each, made ? memory + base_of(each) * element_size_ : memory);
+		for (size_t each = 0; each < few_segments && each < segments; ++each)
+			store(own_.few + each, made ? memory + base_of(each) * element_size_ : memory);
+	}
+
+	static void store(void *volatile *place, void *value) { InterlockedExchangePointer(place, value); }
+
+	void *vector_;
+	VectorStorage &own_;
+	size_t element_size_;
+};
+
+size_t segments_made(const VectorStorage &own)
+{
+	const size_t most = own.segments == own.few ? few_segments : all_segments;
+	size_t count = 0;
+	while (count < most && reinterpret_cast<ULONG_PTR>(own.segments[count]) > no_memory)
+		++count;
+	return count;
+}
+
+}
+
+unsigned long raven::highest_bit(size_t value)
+{
+	unsigned long result = 0;
+#ifdef _WIN64
+	_BitScanReverse64(&result, value);
+#else
+	_BitScanReverse(&result, value);
+#endif
+	return result;
+}
+
+namespace Concurrency {
+
+namespace details {
+
+_CONCRTIMP unsigned long Log2(size_t value)
+{
+	return raven::highest_bit(value);
+}
+
+_Concurrent_queue_base_v4::_Concurrent_queue_base_v4(size_t item_size)
+{
+	_Items_per_page = item_size <= 8 ? 32 : item_size <= 16 ? 16 : item_size <= 32 ? 8 : item_size <= 64 ? 4 : item_size <= 128 ? 2 : 1;
+	_Item_size = item_size;
+	_My_rep = reinterpret_cast<_Concurrent_queue_rep *>(new QueueState{});
+}
