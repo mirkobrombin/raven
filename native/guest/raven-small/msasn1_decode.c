@@ -604,3 +604,79 @@ static unsigned first_of(ULONGLONG number)
 {
 	return number < 40 ? 0 : number < 80 ? 1 : 2;
 }
+
+static BOOL take_dotted(ASN1decoding_t decoding, const content *value, ASN1uint32_t *numbers, ASN1uint32_t room, ASN1uint32_t *count)
+{
+	const ASN1octet_t *at = value->at, *const end = at + value->length;
+	*count = 0;
+	while (at < end) {
+		ULONGLONG number;
+		const ASN1error_e error = take_sevens(&at, end, MAXDWORD, &number);
+		if (error)
+			return refuse_decoding(decoding, error);
+		if (*count + 1 + !*count > room)
+			return refuse_decoding(decoding, ASN1_ERR_LARGE);
+		if (!*count) {
+			numbers[(*count)++] = first_of(number);
+			number -= numbers[0] * 40;
+		}
+		numbers[(*count)++] = (ASN1uint32_t)number;
+	}
+	decoding->pos += value->length;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecObjectIdentifier2(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1objectidentifier2_t *value)
+{
+	content found;
+	ASN1uint32_t numbers[ARRAYSIZE(value->value)], count;
+	if (!take_plain(decoding, tag, &found) || !take_dotted(decoding, &found, numbers, ARRAYSIZE(numbers), &count))
+		return FALSE;
+	value->count = (ASN1uint16_t)count;
+	CopyMemory(value->value, numbers, count * sizeof *numbers);
+	return TRUE;
+}
+
+/* The whole list is one block, that is released by its first member. */
+int ASN1 ASN1BERDecObjectIdentifier(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1objectidentifier_t *value)
+{
+	content found;
+	ASN1uint32_t count;
+	if (!take_plain(decoding, tag, &found))
+		return FALSE;
+	const ASN1uint32_t room = found.length + 1;
+	if (room > MAXDWORD / sizeof(struct ASN1objectidentifier_s))
+		return refuse_decoding(decoding, ASN1_ERR_LARGE);
+	ASN1uint32_t *const numbers = take_memory(room * sizeof *numbers);
+	if (!numbers)
+		return refuse_decoding(decoding, ASN1_ERR_MEMORY);
+	BOOL fine = take_dotted(decoding, &found, numbers, room, &count);
+	if (fine) {
+		count += !count;
+		struct ASN1objectidentifier_s *const list = ASN1DecAlloc(decoding, count * sizeof *list);
+		fine = list != NULL;
+		for (ASN1uint32_t index = 0; fine && index < count; ++index)
+			list[index] = (struct ASN1objectidentifier_s){index + 1 < count ? &list[index + 1] : NULL, numbers[index]};
+		if (fine)
+			*value = list;
+	}
+	drop_memory(numbers);
+	return fine;
+}
+
+int ASN1 ASN1BERDecEoid(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1encodedOID_t *value)
+{
+	content found;
+	ASN1octet_t *copy = NULL;
+	if (!take_plain(decoding, tag, &found))
+		return FALSE;
+	if (found.length > MAXWORD)
+		return refuse_decoding(decoding, ASN1_ERR_LARGE);
+	if (found.length && !(copy = ASN1DecAlloc(decoding, found.length)))
+		return FALSE;
+	CopyMemory(copy, found.at, found.length);
+	value->length = (ASN1uint16_t)found.length;
+	value->value = copy;
+	decoding->pos += found.length;
+	return TRUE;
+}
