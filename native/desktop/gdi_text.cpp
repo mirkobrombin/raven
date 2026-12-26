@@ -2290,6 +2290,15 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		std::vector<int32_t> deltas(static_cast<size_t>(count)), shifts(static_cast<size_t>(count));
 		for (int32_t index = 0; index < count; ++index) {
 			deltas[size_t(index)] = call.load<int32_t>((call[12] ? call[12] : call[11]) + uint64_t(index) * 4);
+			// GOFFSET: how far a glyph is drawn from its place; the way up is left out.
+			shifts[size_t(index)] = call[13] ? call.load<int32_t>(call[13] + uint64_t(index) * 8) : 0;
+		}
+		const auto analysis = load_analysis(call, call[6]);
+		if ((analysis.run & ScriptAnalysis::right) && !analysis.reversed()) {
+			std::reverse(text.begin(), text.end());
+			std::reverse(deltas.begin(), deltas.end());
+			std::reverse(shifts.begin(), shifts.end());
+		}
 		std::optional<DesktopRect> rect;
 		if (call[5])
 			rect = DesktopRect{call.load<int32_t>(call[5]), call.load<int32_t>(call[5] + 4), call.load<int32_t>(call[5] + 8), call.load<int32_t>(call[5] + 12)};
@@ -2298,7 +2307,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto &font = *objects.font(dc->font);
 		bool lacking = false, known = true;
 		std::u16string characters;
-		std::vector<int32_t> character_deltas;
+		std::vector<int32_t> character_deltas, character_shifts;
 		for (int32_t index = 0; index < count && known; ++index) {
 			const auto [glyph_characters, missing] = script_characters(font, uint16_t(text[size_t(index)]));
 			lacking = lacking || missing;
@@ -2308,49 +2317,73 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			characters += *glyph_characters;
 			character_deltas.push_back(deltas[size_t(index)]);
 			character_deltas.resize(characters.size(), 0);
+			character_shifts.resize(characters.size(), shifts[size_t(index)]);
 		}
 		if (lacking && known)
-			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, characters, character_deltas);
+			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, characters, character_deltas, false, true, character_shifts);
 		else
-			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, text, deltas, true);
+			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, text, deltas, true, true, shifts);
 		call.ret(0);
 	});
+	// The characters of a cluster share its width evenly, but where the script has marks the caret only stops at whole clusters.
+	const auto character_places = [load_analysis](const ApiCall &call, int32_t count, int32_t glyphs, uint64_t clusters, uint64_t advances, uint64_t analysis) {
+		std::vector<uint16_t> names(static_cast<size_t>(count));
+		for (size_t i = 0; i < names.size(); ++i)
+			names[i] = clusters ? call.load<uint16_t>(clusters + i * 2) : uint16_t(i);
+		const auto run = load_analysis(call, analysis);
+		const bool whole = run.script() < text_scripts().size() && (text_scripts()[run.script()].flags & TextScript::needs_caret);
+		CharacterPlaces made;
+		int32_t x = 0;
+		for (size_t first = 0; first < names.size();) {
+			size_t last = first + 1;
+			while (last < names.size() && names[last] == names[first])
+				++last;
+			const auto [start, stop] = cluster_glyphs(names, first, last, glyphs, run.reversed());
+			int32_t width = 0;
+			for (int32_t glyph = start; glyph < stop; ++glyph)
+				width += call.load<int32_t>(advances + uint64_t(glyph) * 4);
+			const auto length = int32_t(last - first);
+			for (int32_t i = 0; i < length; ++i) {
+				// The parts are even from the left, whichever side the text runs from.
+				const int32_t part = whole ? 0 : run.reversed() ? width - width * (length - i) / length : width * i / length;
+				made.places.push_back(x + part);
+				made.clusters.push_back(whole ? first : first + size_t(i));
+			}
+			x += width;
+			first = last;
+		}
+		made.places.push_back(x);
+		made.clusters.push_back(names.size());
+		return made;
+	};
 	// ScriptCPtoX(position, trailing, characters, glyphs, clusters, visual attributes, advances, analysis, x).
-	registry.add("ScriptCPtoX", 9, [](ApiCall &call) {
+	registry.add("ScriptCPtoX", 9, [=](ApiCall &call) {
 		const int32_t position = call.i32(0), count = call.i32(2);
-		if (!call[6] || !call[8] || count < 0) {
+		if (!call[6] || !call[8] || count < 0 || count > 0x100000) {
 			call.ret(0x80070057U);
 			return;
 		}
-		// A character's glyph is the one its cluster names, so both units of a surrogate pair sit at their one glyph.
-		const int32_t glyphs = call[4] ? std::max(0, call.i32(3)) : count;
-		const auto glyph_of = [&](int32_t character) {
-			if (character >= count)
-				return glyphs;
-			return call[4] ? int32_t(call.load<uint16_t>(call[4] + uint64_t(character) * 2)) : character;
-		};
-		int32_t x = 0;
-		const int32_t glyph = position < 0 ? 0 : glyph_of(position);
-		for (int32_t index = 0; index < std::min(glyph, glyphs); ++index)
-			x += call.load<int32_t>(call[6] + uint64_t(index) * 4);
-		if (call.u32(1) && position >= 0 && position < count && glyph < glyphs)
-			x += call.load<int32_t>(call[6] + uint64_t(glyph) * 4);
-		call.store<int32_t>(call[8], x);
+		const auto made = character_places(call, count, call[4] ? std::max(0, call.i32(3)) : count, call[4], call[6], call[7]);
+		int32_t x = position < 0 ? 0 : made.places[size_t(std::min(position, count))];
+		if (call.u32(1) && position >= 0 && position < count) {
+			auto next = size_t(position) + 1;
+			while (next < size_t(count) && made.clusters[next] == made.clusters[size_t(position)])
+				++next;
+			x = made.places[next];
+		}
+		call.store<int32_t>(call[8], load_analysis(call, call[7]).reversed() ? made.places.back() - x : x);
 		call.ret(0);
 	});
 	// ScriptXtoCP(x, characters, glyphs, clusters, visual attributes, advances, analysis, position, trailing).
-	registry.add("ScriptXtoCP", 9, [](ApiCall &call) {
-		const int32_t x = call.i32(0), count = call.i32(1);
-		if (!call[5] || !call[7] || !call[8] || count < 0) {
+	registry.add("ScriptXtoCP", 9, [=](ApiCall &call) {
+		const int32_t count = call.i32(1);
+		if (!call[5] || !call[7] || !call[8] || count < 0 || count > 0x100000) {
 			call.ret(0x80070057U);
 			return;
 		}
-		// The advances are per glyph; the position is the first character of the glyph's cluster and the trailing count its length.
-		const int32_t glyphs = call[3] ? std::max(0, call.i32(2)) : count;
-		const auto cluster = [&](int32_t character) {
-			return call[3] ? int32_t(call.load<uint16_t>(call[3] + uint64_t(character) * 2)) : character;
-		};
-		int32_t position = count, trailing = 0, start = 0;
+		const auto made = character_places(call, count, call[3] ? std::max(0, call.i32(2)) : count, call[3], call[5], call[6]);
+		const int32_t x = load_analysis(call, call[6]).reversed() ? made.places.back() - call.i32(0) : call.i32(0);
+		int32_t position = count, trailing = 0;
 		if (x < 0) {
 			position = -1;
 			trailing = 1;
