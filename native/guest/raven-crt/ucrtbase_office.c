@@ -1007,24 +1007,8 @@ CRT void *_expand(void *block, size_t size)
 	return same;
 }
 
-/* The old contents are as large as what is left of the raw allocation past the aligned start. */
-CRT void *_aligned_realloc(void *block, size_t size, size_t alignment)
-{
-	if (!block)
-		return _aligned_malloc(size, alignment);
-	if (!size) {
-		_aligned_free(block);
-		return NULL;
-	}
-	char *raw = ((char **)block)[-1];
-	const size_t old = HeapSize(GetProcessHeap(), 0, raw) - (size_t)((char *)block - raw);
-	void *moved = _aligned_malloc(size, alignment);
-	if (!moved)
-		return NULL;
-	memcpy(moved, block, old < size ? old : size);
-	_aligned_free(block);
-	return moved;
-}
+static void *move_aligned(void *block, size_t size, size_t alignment, size_t offset);
+CRT void *_aligned_realloc(void *block, size_t size, size_t alignment) { return move_aligned(block, size, alignment, 0); }
 
 /* No walk of the heap is offered: the first call reports its end. */
 CRT int _heapwalk(struct _heapinfo *entry) { return -5; }
@@ -1054,7 +1038,7 @@ CRT uintptr_t _beginthread(void (__cdecl *function)(void *), unsigned stack, voi
 	SimpleThreadStart *start = HeapAlloc(GetProcessHeap(), 0, sizeof *start);
 	if (!start || !function) {
 		HeapFree(GetProcessHeap(), 0, start);
-		set_errno(22);
+		refuse(22);
 		return (uintptr_t)-1;
 	}
 	start->function = function;
@@ -1103,7 +1087,7 @@ CRT int _get_pgmptr(char **out)
 {
 	static char path[MAX_PATH];
 	if (!out)
-		return 22;
+		return refuse(22);
 	if (!path[0])
 		GetModuleFileNameA(NULL, path, MAX_PATH);
 	*out = path;
@@ -1127,7 +1111,10 @@ static void swap_elements(unsigned char *a, unsigned char *b, size_t size)
 CRT void qsort_s(void *data, size_t count, size_t size, int (__cdecl *compare)(void *, const void *, const void *), void *context)
 {
 	unsigned char *base = data;
-	if (count < 2 || !size)
+	if (!data && !count)
+		return;
+	EXPECT(data && size && compare, );
+	if (count < 2)
 		return;
 	for (size_t start = count / 2; start-- > 0;)
 		for (size_t root = start, child; (child = root * 2 + 1) < count; root = child) {
@@ -1152,6 +1139,7 @@ CRT void qsort_s(void *data, size_t count, size_t size, int (__cdecl *compare)(v
 CRT void *bsearch_s(const void *key, const void *data, size_t count, size_t size, int (__cdecl *compare)(void *, const void *, const void *),
 	void *context)
 {
+	EXPECT((data || !count) && size && compare, NULL);
 	const unsigned char *base = data;
 	size_t low = 0, high = count;
 	while (low < high) {
@@ -1178,31 +1166,34 @@ CRT float acoshf(float x) { return (float)acosh(x); }
 CRT float asinhf(float x) { return (float)asinh(x); }
 CRT float atanhf(float x) { return (float)atanh(x); }
 
-/* The usable size of an aligned block: what is left of its allocation past the aligned start. */
+/* The bytes that were asked for. */
 CRT size_t _aligned_msize(void *block, size_t alignment, size_t offset)
 {
-	if (!block) {
-		set_errno(22);
-		return (size_t)-1;
-	}
-	char *raw = ((char **)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)))[-1];
-	return HeapSize(GetProcessHeap(), 0, raw) - (size_t)((char *)block - raw);
+	EXPECT(block, (size_t)-1);
+	return aligned_record(block)->size;
 }
 
 CRT int _heapmin(void) { return 0; }
-CRT int _set_error_mode(int mode) { return 0; }
+/* 0 the standard error stream, 1 a message box, 2 whatever suits the program; 3 only asks. */
+CRT int _set_error_mode(int mode)
+{
+	static int chosen;
+	const int previous = chosen;
+	EXPECT(mode >= 0 && mode <= 3, -1);
+	if (mode != 3)
+		chosen = mode;
+	return previous;
+}
 
 CRT int _fcvt_s(char *buffer, size_t size, double value, int count, int *point, int *sign)
 {
 	if (!buffer || !size || !point || !sign) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	const char *digits = _fcvt(value, count, point, sign);
 	if (strlen(digits) + 1 > size) {
 		buffer[0] = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	memcpy(buffer, digits, strlen(digits) + 1);
 	return 0;
@@ -1211,7 +1202,9 @@ CRT int _fcvt_s(char *buffer, size_t size, double value, int count, int *point, 
 CRT char *_fullpath(char *buffer, const char *path, size_t size)
 {
 	wchar_t wide[MAX_PATH], whole[MAX_PATH];
-	if (!path || !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH) || !_wfullpath(whole, wide, MAX_PATH))
+	if (!path || !*path)
+		return _getcwd(buffer, size > 0x7fffffff ? 0x7fffffff : (int)size);
+	if (!MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH) || !_wfullpath(whole, wide, MAX_PATH))
 		return NULL;
 	const int needed = WideCharToMultiByte(CP_ACP, 0, whole, -1, NULL, 0, NULL, NULL);
 	if (needed <= 0)
@@ -1231,8 +1224,7 @@ CRT char *_fullpath(char *buffer, const char *path, size_t size)
 CRT int _get_tzname(size_t *length, char *buffer, size_t size, int index)
 {
 	if (!length || index < 0 || index > 1 || (buffer && !size)) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	_tzset();
 	*length = strlen(_tzname[index]) + 1;
@@ -1240,7 +1232,7 @@ CRT int _get_tzname(size_t *length, char *buffer, size_t size, int index)
 		return 0;
 	if (*length > size) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(buffer, _tzname[index], *length);
 	return 0;
@@ -1266,27 +1258,10 @@ CRT void _wmakepath(wchar_t *path, const wchar_t *drive, const wchar_t *director
 	_wmakepath_s(path, 260, drive, directory, name, extension);
 }
 
-CRT int _wgetenv_s(size_t *length, wchar_t *buffer, size_t size, const wchar_t *name)
-{
-	if (!length || !name || (!buffer && size)) {
-		set_errno(22);
-		return 22;
-	}
-	const wchar_t *value = _wgetenv(name);
-	if (buffer && size)
-		buffer[0] = 0;
-	*length = value ? wcslen(value) + 1 : 0;
-	if (!value || !buffer)
-		return 0;
-	if (*length > size)
-		return 34;
-	memcpy(buffer, value, *length * sizeof(wchar_t));
-	return 0;
-}
-
 /* A linear search with no ordering; the count is not changed. */
 CRT void *_lfind(const void *key, const void *data, unsigned *count, unsigned size, int (__cdecl *compare)(const void *, const void *))
 {
+	EXPECT(key && count && (data || !*count) && size && compare, NULL);
 	const unsigned char *at = data;
 	for (unsigned index = 0; index < *count; ++index, at += size)
 		if (!compare(key, at))
@@ -1307,10 +1282,6 @@ CRT void *_memccpy(void *to, const void *from, int stop, size_t count)
 	return NULL;
 }
 
-CRT int _ismbcalpha(unsigned code) { return code < 0x100 && ((code | 32) >= 'a' && (code | 32) <= 'z'); }
-CRT int _ismbcdigit(unsigned code) { return code >= '0' && code <= '9'; }
-CRT int _ismbcalnum(unsigned code) { return _ismbcalpha(code) || _ismbcdigit(code); }
-CRT int _ismbcprint(unsigned code) { return code >= 0x100 || (code >= 0x20 && code < 0x7f); }
 CRT unsigned _mbctolower(unsigned code) { return mb_lower(code); }
 CRT unsigned _mbctoupper(unsigned code) { return mb_upper(code); }
 
