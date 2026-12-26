@@ -190,3 +190,99 @@ void schedule(Collection *collection, Concurrency::details::_UnrealizedChore *pr
 		throw;
 	}
 }
+
+void wait_for_tasks(Collection *collection)
+{
+	Engine *engine = current_engine();
+	while (Job *job = engine->take(collection)) {
+		raven::run_chore_job(*job);
+		delete job;
+	}
+	ThreadContext *context = current_context();
+	Waiter waiter{context, nullptr, 0};
+	{
+		Guard hold(lock_of(collection));
+		if (!collection->pending)
+			return;
+		waiter.next = collection->waiting == not_waited ? nullptr : collection->waiters;
+		collection->waiters = &waiter;
+		collection->waiting = 0;
+	}
+	context->wait(waiter, INFINITE);
+}
+
+Concurrency::details::_TaskCollectionStatus run_and_wait(Collection *collection, Concurrency::details::_UnrealizedChore *program_chore)
+{
+	if (Chore *chore = reinterpret_cast<Chore *>(program_chore)) {
+		if (chore->collection)
+			throw Concurrency::invalid_multiple_scheduling();
+		const bool owned = chore->runtime_owns;
+		run_body(collection, chore);
+		if (owned)
+			delete reinterpret_cast<Deletable *>(chore);
+	}
+	wait_for_tasks(collection);
+	const bool was_cancelled = (outcome_of(collection) & cancelled) != 0 || token_cancelled(collection);
+	void *outcome = InterlockedExchangePointer(&collection->outcome, nullptr);
+	if (auto *kept = reinterpret_cast<std::exception_ptr *>(reinterpret_cast<ULONG_PTR>(outcome) & ~flags)) {
+		const std::exception_ptr exception = *kept;
+		delete kept;
+		std::rethrow_exception(exception);
+	}
+	return was_cancelled ? Concurrency::details::_Canceled : Concurrency::details::_Completed;
+}
+
+// A task whose own group was cancelled leaves by an exception that the runtime takes back.
+void leave_when_cancelled()
+{
+	const ThreadContext *context = known_context();
+	if (context && context->collection && is_cancelled(context->collection))
+		throw Concurrency::details::_Interruption_exception();
+}
+
+void drop_outcome(Collection *collection)
+{
+	delete reinterpret_cast<std::exception_ptr *>(outcome_of(collection) & ~flags);
+	collection->outcome = nullptr;
+}
+
+void __cdecl cancel_by_token(void *data)
+{
+	cancel(static_cast<Collection *>(data));
+}
+
+}
+
+void raven::run_chore_job(Job &job)
+{
+	run_wrapped(static_cast<Concurrency::details::_UnrealizedChore *>(job.data));
+}
+
+namespace Concurrency {
+
+bool Context::IsCurrentTaskCollectionCanceling()
+{
+	const ThreadContext *context = known_context();
+	return context && context->collection && is_cancelled(context->collection);
+}
+
+bool is_current_task_group_canceling()
+{
+	return Context::IsCurrentTaskCollectionCanceling();
+}
+
+namespace details {
+
+// The program is about to destroy a task that may still have to run. While an exception leaves its function, what the task waits for may
+// come from an object destroyed only later, so the group itself waits at its own end; otherwise the group ends here.
+void _UnrealizedChore::_CheckTaskCollection()
+{
+	Collection *collection = reinterpret_cast<const Chore *>(this)->collection;
+	if (!collection)
+		return;
+	cancel(collection);
+	if (std::uncaught_exceptions())
+		return;
+	wait_for_tasks(collection);
+	throw missing_wait();
+}
