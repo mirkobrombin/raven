@@ -87,3 +87,52 @@ constexpr SystemSetting settings[] = {
 	{0x202c, 0x202d, unkept, desktop, u"Setting202c", 0},
 	{0x202e, 0x202f, unkept, desktop, u"Setting202e", 0},
 };
+
+constexpr SettingField filter_fields[] = {{4, u"Flags", 126}, {8, u"DelayBeforeAcceptance", 1000}, {12, u"AutoRepeatDelay", 1000}, {16, u"AutoRepeatRate", 500},
+	{20, u"BounceTime", 0}};
+constexpr SettingField toggle_fields[] = {{4, u"Flags", 62}}, sticky_fields[] = {{4, u"Flags", 510}}, timeout_fields[] = {{4, u"Flags", 2}, {8, u"TimeToWait", 300000}},
+	mouse_fields[] = {{4, u"Flags", 62}, {8, u"MaximumSpeed", 80}, {12, u"TimeToMaximumSpeed", 3000}, {16, u"CtrlSpeed", 0}},
+	sentry_fields[] = {{4, u"Flags", 2}, {8, u"FSTextEffect", 0}, {32, u"WindowsEffect", 1}},
+	// Raven's windows are minimized without being drawn on their way.
+	animation_fields[] = {{4, u"MinAnimate", 0}}, description_fields[] = {{4, u"On", 0}, {8, u"Locale", 0}};
+constexpr SettingBlock blocks[] = {
+	{0x32, 0x33, 24, 24, u"Accessibility\\Keyboard Response", filter_fields},
+	{0x34, 0x35, 8, 8, u"Accessibility\\ToggleKeys", toggle_fields},
+	{0x36, 0x37, 28, 28, u"Accessibility\\MouseKeys", mouse_fields},
+	{0x3a, 0x3b, 8, 8, u"Accessibility\\StickyKeys", sticky_fields},
+	{0x3c, 0x3d, 12, 12, u"Accessibility\\TimeOut", timeout_fields},
+	{0x40, 0x41, 56, 48, u"Accessibility\\SoundSentry", sentry_fields},
+	{0x48, 0x49, 8, 8, metrics, animation_fields, true},
+	{0x74, 0x75, 12, 12, u"Accessibility\\AudioDescription", description_fields},
+};
+
+ControlPanelValue text_value(std::u16string_view path, std::u16string_view name, std::u16string_view content)
+{
+	return {std::u16string(path), std::u16string(name), text_type, registry_text(content)};
+}
+
+ControlPanelValue number_value(std::u16string_view path, std::u16string_view name, uint32_t content)
+{
+	ControlPanelValue value{std::u16string(path), std::u16string(name), number_type, std::vector<uint8_t>(4)};
+	std::memcpy(value.data.data(), &content, 4);
+	return value;
+}
+
+std::u16string digits(int64_t value)
+{
+	const auto narrow = std::to_string(value);
+	return {narrow.begin(), narrow.end()};
+}
+
+// A LOGFONTW of the interface's face, nine points high and smoothed for the colours of the screen's dots.
+std::vector<uint8_t> interface_face()
+{
+	std::vector<uint8_t> bytes(92);
+	const int32_t height = -12, weight = 400;
+	std::memcpy(bytes.data(), &height, 4);
+	std::memcpy(bytes.data() + 16, &weight, 4);
+	bytes[23] = 1;
+	bytes[26] = 5;
+	std::memcpy(bytes.data() + 28, u"Segoe UI", 16);
+	return bytes;
+}
