@@ -539,61 +539,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		call.put_narrow(call[1], text, size_t(capacity));
 		call.ret(text.size());
 	});
-	});
-	registry.add("GetClipboardData", 1, [this](ApiCall &call) {
-		if (!clipboard_window) {
-			call.fail(1418);
-			return;
-		}
-		const auto found = clipboard_data.find(call.u32(0));
-		call.ret(found == clipboard_data.end() ? 0 : found->second);
-	});
-	registry.add("IsClipboardFormatAvailable", 1, [this, import_host](ApiCall &call) { import_host(call); call.ret(clipboard_data.contains(call.u32(0))); });
-	registry.add("CountClipboardFormats", 0, [this, import_host](ApiCall &call) { import_host(call); call.ret(clipboard_data.size()); });
-	// The first of a list of formats that the clipboard has: 0 when it is empty, -1 when it has none of them.
-	registry.add("GetPriorityClipboardFormat", 2, [this, import_host](ApiCall &call) {
-		import_host(call);
-		if (clipboard_data.empty()) {
-			call.ret(0);
-			return;
-		}
-		const int count = int(call.u32(1));
-		const auto list = count > 0 && call[0] ? call.read(call[0], size_t(count) * 4) : std::vector<uint8_t>{};
-		for (size_t at = 0; at + 4 <= list.size(); at += 4) {
-			uint32_t format = 0;
-			std::memcpy(&format, list.data() + at, 4);
-			if (clipboard_data.contains(format)) {
-				call.ret(format);
-				return;
-			}
-		}
-		call.ret(uint32_t(-1));
-	});
-	registry.add("EnumClipboardFormats", 1, [this, import_host](ApiCall &call) {
-		import_host(call);
-		const auto next = clipboard_data.upper_bound(call.u32(0));
-		call.ret(next == clipboard_data.end() ? 0 : next->first);
-	});
-	registry.add("GetClipboardOwner", 0, [this](ApiCall &call) { call.ret(clipboard_owner); });
-	registry.add("GetClipboardSequenceNumber", 0, [this, import_host](ApiCall &call) { import_host(call); call.ret(clipboard_sequence); });
-	// A listener gets WM_CLIPBOARDUPDATE once the clipboard closes after a change, and after text another host client copied comes in.
-	registry.add("AddClipboardFormatListener", 1, [this](ApiCall &call) {
-		if (!objects.window(call[0])) {
-			call.fail(1400);
-			return;
-		}
-		clipboard_listeners.insert(call[0]);
-		call.ret(1);
-	});
-	registry.add("RemoveClipboardFormatListener", 1, [this](ApiCall &call) {
-		if (!clipboard_listeners.erase(call[0])) {
-			call.fail(1400);
-			return;
-		}
-		call.ret(1);
-	});
-	registry.add("SetClipboardViewer", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("ChangeClipboardChain", 2, [](ApiCall &call) { call.ret(1); });
 
 	// ---- keyboard state and layout ----
 	// The left and right modifier keys share the state of their generic key.
