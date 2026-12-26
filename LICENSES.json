@@ -1317,6 +1317,7 @@
         "native/guest/raven-cxx/msvcp100-x64.def",
         "native/guest/raven-cxx/msvcp100-x86.def",
         "native/guest/raven-cxx/msvcp110-x64.def",
+        "native/guest/raven-cxx/msvcp110-x86.def",
         "native/guest/raven-cxx/msvcp120-x64.def",
         "native/guest/raven-cxx/msvcp120-x86.def",
         "native/guest/raven-cxx/msvcp120.def",
