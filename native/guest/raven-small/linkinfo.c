@@ -255,3 +255,89 @@ static BOOL network_within(const BYTE *start, DWORD size)
 	return network->name <= SHORT_NETWORK || (network->size >= sizeof *network && text_within(start, network->size, network->wide_name, TRUE) &&
 		(!(network->flags & WITH_DEVICE) || text_within(start, network->size, network->wide_device, TRUE)));
 }
+
+EXPORT BOOL WINAPI IsValidLinkInfo(const link_info *link)
+{
+	const BYTE *const start = (const BYTE *)link;
+	if (!link || link->size < SHORT_HEADER || link->header > link->size || (link->header != SHORT_HEADER && link->header < sizeof *link))
+		return FALSE;
+	const BOOL wide = link->header >= sizeof *link;
+	if (link->flags & ON_VOLUME && (link->volume >= link->size || !volume_within(start + link->volume, link->size - link->volume) ||
+		!text_within(start, link->size, link->path, FALSE) || (wide && !text_within(start, link->size, link->wide_path, TRUE))))
+		return FALSE;
+	if (link->flags & ON_NETWORK && (link->network >= link->size || !network_within(start + link->network, link->size - link->network)))
+		return FALSE;
+	return text_within(start, link->size, link->suffix, FALSE) && (!wide || text_within(start, link->size, link->wide_suffix, TRUE));
+}
+
+static const volume_info *volume_of(const link_info *link)
+{
+	return link->flags & ON_VOLUME ? (const volume_info *)((const BYTE *)link + link->volume) : NULL;
+}
+
+static const network_info *network_of(const link_info *link)
+{
+	return link->flags & ON_NETWORK ? (const network_info *)((const BYTE *)link + link->network) : NULL;
+}
+
+enum { SERIAL, TYPE, LABEL, BASE_PATH, NET_NAME, NET_DEVICE, SUFFIX, NET_PROVIDER, WIDE_LABEL, WIDE_NET_NAME, WIDE_NET_DEVICE, WIDE_BASE_PATH, WIDE_SUFFIX };
+
+/* A wide text is asked for with success also when there is only a narrow one; the answer is then none. */
+EXPORT BOOL WINAPI GetLinkInfoData(const link_info *link, DWORD kind, const void **found)
+{
+	const volume_info *const volume = volume_of(link);
+	const network_info *const network = network_of(link);
+	const BYTE *const start = (const BYTE *)link;
+	const BOOL wide = link->header >= sizeof *link, wide_label = volume && volume->label == sizeof *volume,
+		wide_name = network && network->name > SHORT_NETWORK, device = network && network->flags & WITH_DEVICE;
+	const void *data = NULL;
+	BOOL there = volume != NULL;
+	switch (kind) {
+	case SERIAL: data = &volume->serial; break;
+	case TYPE: data = &volume->type; break;
+	case LABEL: data = there ? (const BYTE *)volume + volume->label : NULL; break;
+	case BASE_PATH: data = start + link->path; break;
+	case WIDE_LABEL: data = wide_label ? (const BYTE *)volume + volume->wide_label : NULL; break;
+	case WIDE_BASE_PATH: data = wide ? start + link->wide_path : NULL; break;
+	case NET_NAME: data = (there = network != NULL) ? (const BYTE *)network + network->name : NULL; break;
+	case NET_DEVICE: data = (there = device) ? (const BYTE *)network + network->device : NULL; break;
+	case NET_PROVIDER: there = network && network->flags & WITH_PROVIDER; data = &network->provider; break;
+	case WIDE_NET_NAME: there = network != NULL; data = wide_name ? (const BYTE *)network + network->wide_name : NULL; break;
+	case WIDE_NET_DEVICE: there = device; data = wide_name && device ? (const BYTE *)network + network->wide_device : NULL; break;
+	case SUFFIX: there = TRUE; data = start + link->suffix; break;
+	case WIDE_SUFFIX: there = TRUE; data = wide ? start + link->wide_suffix : NULL; break;
+	default: there = FALSE; break;
+	}
+	if (there)
+		*found = data;
+	return there;
+}
+
+/* One of the texts as wide characters, from whichever form the link has. */
+static const WCHAR *text_of(const link_info *link, DWORD narrow, DWORD wide, WCHAR *room)
+{
+	const void *found = NULL;
+	if (GetLinkInfoData(link, wide, &found) && found)
+		return found;
+	return GetLinkInfoData(link, narrow, &found) ? widened(found, room) : NULL;
+}
+
+/* ---- Finding the file again ---- */
+
+/* The drive a share of this very computer stands for, such as C$; 0 for others. */
+static WCHAR own_drive(const WCHAR *share)
+{
+	WCHAR name[MAX_COMPUTERNAME_LENGTH + 1];
+	DWORD room = ARRAYSIZE(name);
+	const WCHAR *const server = share + 2;
+	int length = 0;
+	while (server[length] && server[length] != '\\')
+		++length;
+	const WCHAR *const drive = server + length;
+	if (!length || !drive[0] || !drive[1] || drive[2] != '$' || drive[3])
+		return 0;
+	if (CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, server, length, L"localhost", -1) != CSTR_EQUAL &&
+		(!GetComputerNameW(name, &room) || CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, server, length, name, -1) != CSTR_EQUAL))
+		return 0;
+	return drive[1];
+}
