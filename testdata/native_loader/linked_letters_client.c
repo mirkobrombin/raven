@@ -77,3 +77,33 @@ static void check_linked(const answer *wanted, const WCHAR *name, HDC canvas, co
 	wsprintfA(what, "%S", text);
 	check(wanted, name, what, advance(canvas, text), expected, 1 + expected / 15);
 }
+
+void raven_entry(void)
+{
+	const HDC canvas = CreateCompatibleDC(NULL);
+	DWORD count;
+	for (int form = 0; form < ARRAYSIZE(fonts); ++form) {
+		const WCHAR *const name = fonts[form].name;
+		make_font(&file, name, 0);
+		set_cell(fonts[form].ascent, fonts[form].descent);
+		AddFontMemResourceEx(file.bytes, file.size, NULL, &count);
+		for (int at = 0; at < ARRAYSIZE(fonts[form].answers); ++at) {
+			const answer *const wanted = &fonts[form].answers[at];
+			const HGDIOBJ old = SelectObject(canvas, CreateFontW(wanted->height, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, NONANTIALIASED_QUALITY, 0, name));
+			TEXTMETRICW metrics;
+			GetTextMetricsW(canvas, &metrics);
+			check(wanted, name, "the cell", metrics.tmHeight, wanted->cell, 0);
+			check(wanted, name, "the ascent", metrics.tmAscent, wanted->ascent, 0);
+			check(wanted, name, "A", advance(canvas, L"A"), wanted->own, 0);
+			check_linked(wanted, name, canvas, L"&", wanted->ampersand);
+			check_linked(wanted, name, canvas, L"H", wanted->capital);
+			check_linked(wanted, name, canvas, L"mm", wanted->two);
+			DeleteObject(SelectObject(canvas, old));
+		}
+	}
+	if (!failures) {
+		char text[40];
+		WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, wsprintfA(text, "%d checks passed\n", checks), &count, NULL);
+	}
+	ExitProcess(failures != 0);
+}
