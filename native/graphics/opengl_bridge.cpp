@@ -1215,12 +1215,40 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		s.publish_elements(call);
 		call.ret(1);
 	});
+	// There are no planes but the main one, whose number is 0 as a layer and whose bit is the first of those to swap.
+	registry.add("wglCreateLayerContext", 2, [create = registry.find("wglCreateContext")->second](ApiCall &call) {
+		if (call.i32(1)) { call.fail(2000); return; }
+		create(call);
+	});
+	registry.add("wglSwapLayerBuffers", 2, [swap](ApiCall &call) {
+		if (!(call.u32(1) & 1)) { call.fail(87); return; }
+		swap(call);
+	});
+	// Each entry is a device context and the planes of it to swap.
+	registry.add("wglSwapMultipleBuffers", 2, [swap](ApiCall &call) {
+		if (!call.u32(0) || call.u32(0) > 16) { call.fail(87); return; }
+		uint32_t swapped = 0;
+		for (uint32_t index = 0; index < call.u32(0); ++index) {
+			const uint64_t entry = call[1] + index * 2 * call.pointer_width();
+			auto one = call.with({call.load_pointer(entry)});
+			if (call.load<uint32_t>(entry + call.pointer_width()) & 1) swap(one);
+			if (one.result) swapped |= 1U << index;
+		}
+		call.ret(swapped);
+	});
+	for (const auto &[name, count] : {std::pair{"wglDescribeLayerPlane", 5}, {"wglGetLayerPaletteEntries", 5}, {"wglSetLayerPaletteEntries", 5},
+		{"wglRealizeLayerPalette", 3}})
+		registry.add(name, uint32_t(count), [](ApiCall &call) { call.fail(2000); });
+	// The driver of the host copies no state from one context to another.
+	registry.add("wglCopyContext", 3, [](ApiCall &call) { call.fail(50); });
+	registry.add("wglGetDefaultProcAddress", 1, [](ApiCall &) {});
 	registry.add("wglShareLists", 2, [&s](ApiCall &call) {
 		const auto source = s.contexts.find(call[0]), destination = s.contexts.find(call[1]);
 		if (source == s.contexts.end() || destination == s.contexts.end() || source == destination) { call.fail(6); return; }
 		if (destination->second.used) { call.fail(50); return; }
 		s.claim();
-		const auto shared = eglCreateContext(s.display, s.config, source->second.host, nullptr);
+		const auto shared = eglCreateContext(s.display, s.known.at(destination->second.format - 1).config, source->second.host,
+			destination->second.attributes.empty() ? nullptr : destination->second.attributes.data());
 		if (shared == EGL_NO_CONTEXT) { call.fail(50); return; }
 		if (!eglDestroyContext(s.display, destination->second.host)) { eglDestroyContext(s.display, shared); call.fail(50); return; }
 		destination->second.host = shared;
@@ -1231,27 +1259,30 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	registry.add("wglGetProcAddress", 1, [&s](ApiCall &call) {
 		if (!s.selected(call).context) { call.fail(6); return; }
 		const auto name = call.narrow(call[0], 256);
+		if (name.starts_with("gl")) s.activate(call);
 		const auto exports = OpenGLBridge::exports();
 		if (!std::binary_search(exports.begin(), exports.end(), name)) { call.ret(0); return; }
 		if (name.starts_with("gl") && !eglGetProcAddress(name.c_str())) { call.ret(0); return; }
+		// The host names functions its driver doesn't have, and programs take a function that is there for one that works.
+		if (const auto *known = find_opengl_call(name)) {
+			const auto &context = s.offered(call);
+			if (!offers_call(*known, context.version, context.extension_names)) { call.ret(0); return; }
+		}
 		call.ret(s.modules.resolve({"opengl32.dll", name, 0, false, 0}));
 	});
-	const auto add = [&registry, &s](const char *name, uint32_t count, ApiHandler handler) {
-		static constexpr std::string_view array_changes[] = {
-			"glBindVertexArray", "glCallList", "glCallLists", "glColorPointer", "glDeleteBuffers", "glDeleteVertexArrays", "glDisableClientState",
-			"glDisableVertexAttribArray", "glEdgeFlagPointer", "glEnableClientState", "glEnableVertexAttribArray", "glFogCoordPointer",
-			"glIndexPointer", "glInterleavedArrays", "glNormalPointer", "glPopClientAttrib", "glSecondaryColorPointer", "glTexCoordPointer",
-			"glVertexAttribDivisor", "glVertexAttribIPointer", "glVertexAttribPointer", "glVertexPointer"};
-		const bool changed = std::find(std::begin(array_changes), std::end(array_changes), name) != std::end(array_changes);
-		const bool elements = std::string_view(name) == "glBindVertexArray" || std::string_view(name) == "glDeleteBuffers" ||
-			std::string_view(name) == "glDeleteVertexArrays" || std::string_view(name) == "glPopClientAttrib";
-		const bool binding = std::string_view(name) == "glBindBuffer";
-		registry.add(name, count, [&s, changed, elements, binding, handler = std::move(handler)](ApiCall &call) {
-			s.activate(call);
-			// Only array state changes invalidate the check; buffer binds alone leave the recorded array sources intact.
-			if (changed) s.contexts.at(s.selected(call).context).arrays_valid = false;
-			handler(call);
-			if (elements || (binding && call.u32(0) == GL_ELEMENT_ARRAY_BUFFER)) s.publish_elements(call, true);
+	const auto place = [&registry, &s](const Signature &passed, ApiHandler handler) {
+		if (s.process.mode() != NativeMode::x86 || !passed.wide) { registry.add(passed.name, passed.count, std::move(handler)); return; }
+		// The handlers take every argument whole, as a 64-bit program passes it.
+		registry.add(passed.name, passed.words(), [count = passed.count, wide = passed.wide, handler = std::move(handler)](ApiCall &call) {
+			std::vector<uint64_t> whole;
+			for (size_t index = 0, word = 0; index < count; ++index) {
+				uint64_t value = call[word++];
+				if (wide >> index & 1) value = uint32_t(value) | uint64_t(call.u32(word++)) << 32;
+				whole.push_back(value);
+			}
+			auto inner = call.with(std::move(whole));
+			handler(inner);
+			call.ret(inner.result);
 		});
 	};
 	const auto scalar = [&add]<typename Result, typename... Args>(const char *name, Result (*function)(Args...)) {
