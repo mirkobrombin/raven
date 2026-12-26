@@ -91,3 +91,99 @@ struct Exclusive {
 			ThreadContext::tell(*next);
 	}
 };
+
+// Writers go before readers that come after them.
+struct Shared {
+	SRWLOCK guard;
+	ThreadContext *writer;
+	Queue writers;
+	Waiter *readers;
+	LONG reading;
+
+	void let_in()
+	{
+		if (writer || reading)
+			return;
+		if (Waiter *next = writers.take()) {
+			writer = next->context;
+			ThreadContext::tell(*next);
+			return;
+		}
+		while (Waiter *reader = readers) {
+			readers = reader->next;
+			++reading;
+			ThreadContext::tell(*reader);
+		}
+	}
+};
+
+struct Signal {
+	Waiter *waiters;
+	void *is_set;
+	SRWLOCK guard;
+};
+
+template <class Kept, class Object>
+Kept &as(Object *object)
+{
+	static_assert(sizeof(Kept) <= sizeof(Object));
+	return *reinterpret_cast<Kept *>(object);
+}
+
+// An event's waiter that stands in the queues of several events at once.
+struct EventWaiter : Waiter {
+	Signal *signal;
+	struct EventWait *wait;
+	size_t index;
+};
+
+struct EventWait {
+	Waiter done;
+	SRWLOCK guard;
+	size_t missing;
+	size_t which;
+};
+
+// The event's lock is held.
+void tell_event(EventWaiter &waiter)
+{
+	EventWait &wait = *waiter.wait;
+	Guard hold(wait.guard);
+	waiter.ready = 1;
+	if (wait.missing && !--wait.missing) {
+		wait.which = waiter.index;
+		ThreadContext::tell(wait.done);
+	}
+}
+
+}
+
+namespace Concurrency {
+
+namespace details {
+
+// The C++ library waits with this one, and only it knows the declaration.
+class _CONCRTIMP _Condition_variable {
+public:
+	_Condition_variable();
+	~_Condition_variable();
+	void wait(critical_section &section);
+	bool wait_for(critical_section &section, unsigned int milliseconds);
+	void notify_one();
+	void notify_all();
+	_Condition_variable(const _Condition_variable &) = delete;
+	_Condition_variable &operator=(const _Condition_variable &) = delete;
+
+private:
+	Waiter *first_;
+	critical_section lock_;
+};
+
+}
+
+critical_section::critical_section()
+{
+	memset(this, 0, sizeof(*this));
+}
+
+critical_section::~critical_section() {}
