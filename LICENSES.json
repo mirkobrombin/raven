@@ -1307,6 +1307,7 @@
         "native/guest/raven-cxx/concurrency.cpp",
         "native/guest/raven-cxx/files.cpp",
         "native/guest/raven-cxx/msvcp120-x64.def",
+        "native/guest/raven-cxx/msvcp120-x86.def",
         "native/guest/raven-d3d10/block.c",
         "native/guest/raven-d3d10/d3d10.def",
         "native/guest/raven-d3d10/d3d10_1.def",
