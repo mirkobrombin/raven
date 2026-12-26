@@ -186,3 +186,90 @@ static NTSTATUS copied_layout(ULONG flags, const layout **form)
 	const NTSTATUS status = layout_of(flags, form);
 	return status ? status : (*form)->machine & (X86 | X64) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
+
+NATIVE(NTSTATUS) RtlCopyExtendedContext(parts *to, ULONG flags, parts *from)
+{
+	const layout *form;
+	const NTSTATUS status = copied_layout(flags, &form);
+	if (status)
+		return status;
+	BYTE *const target = RtlLocateLegacyContext(to, NULL);
+	copy_legacy(target, RtlLocateLegacyContext(from, NULL), form, flags);
+	*(ULONG *)(target + form->flags) = flags;
+	return flags & EXTENDED ? copy_states(to, from) : STATUS_SUCCESS;
+}
+
+/* What both the request names and the source has goes over, and the target says that it has it. The extended states need their room in both. */
+NATIVE(NTSTATUS) RtlCopyContext(void *to, ULONG flags, void *from)
+{
+	const layout *form;
+	const NTSTATUS status = copied_layout(flags, &form);
+	if (status)
+		return status;
+	ULONG *const own = (ULONG *)((BYTE *)to + form->flags);
+	const ULONG held = *(const ULONG *)((const BYTE *)from + form->flags);
+	if (!(held & *own & form->machine))
+		return STATUS_INVALID_PARAMETER;
+	const ULONG copied = flags & held;
+	if ((copied & EXTENDED) && !(*own & EXTENDED))
+		return STATUS_BUFFER_OVERFLOW;
+	copy_legacy(to, from, form, copied);
+	*own |= copied;
+	return copied & EXTENDED ? copy_states(parts_of(to, form), parts_of(from, form)) : STATUS_SUCCESS;
+}
+
+/* The Win32 calls know the extended states only of the processor the program runs on. */
+#ifdef _WIN64
+static const layout *const native_layout = &layouts[1];
+enum { NATIVE_FLOATING = 8, SAVED = 0x100, VECTORS = 256 };
+#else
+static const layout *const native_layout = &layouts[0];
+enum { NATIVE_FLOATING = 0x20, SAVED = 0xcc, VECTORS = 128 };
+#endif
+enum { SAVED_HEAD = 160 };
+
+static ULONG *native_flags(void *context)
+{
+	ULONG *const flags = (ULONG *)((BYTE *)context + native_layout->flags);
+	return *flags & native_layout->machine ? flags : NULL;
+}
+
+static BOOL refuse(DWORD error)
+{
+	SetLastError(error);
+	return FALSE;
+}
+
+NATIVE(BOOL) InitializeContext2(void *room, DWORD flags, PCONTEXT *context, DWORD *length, ULONG64 wanted)
+{
+	ULONG needed;
+	NTSTATUS status = RtlGetExtendedContextLength2(flags, &needed, wanted);
+	if (status)
+		return refuse(RtlNtStatusToDosError(status));
+	const BOOL fits = room && *length >= needed;
+	*length = needed;
+	if (!fits)
+		return refuse(ERROR_INSUFFICIENT_BUFFER);
+	parts *own;
+	status = RtlInitializeExtendedContext2(room, flags, &own, wanted);
+	if (status)
+		return refuse(RtlNtStatusToDosError(status));
+	*context = RtlLocateLegacyContext(own, NULL);
+	return TRUE;
+}
+
+NATIVE(BOOL) InitializeContext(void *room, DWORD flags, PCONTEXT *context, DWORD *length)
+{
+	return InitializeContext2(room, flags, context, length, ~(ULONG64)0);
+}
+
+NATIVE(BOOL) GetXStateFeaturesMask(PCONTEXT context, DWORD64 *mask)
+{
+	const ULONG *const flags = native_flags(context);
+	*mask = 0;
+	if (flags && (*flags & NATIVE_FLOATING))
+		*mask |= LEGACY_BITS;
+	if (flags && (*flags & EXTENDED))
+		*mask |= RtlGetExtendedFeaturesMask(parts_of(context, native_layout));
+	return TRUE;
+}
