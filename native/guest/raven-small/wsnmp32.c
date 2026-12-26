@@ -553,3 +553,98 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpOidToStr(smiLPCOID name, smiUINT32 size, LPSTR 
 	text[used - 1] = 0;
 	return used;
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpOidCopy(smiLPCOID from, smiLPOID to)
+{
+	AsnObjectIdentifier made;
+	if (!ready())
+		return SNMPAPI_FAILURE;
+	if (!from)
+		return fail(NULL, SNMPAPI_ALLOC_ERROR);
+	if (!to)
+		return fail(NULL, SNMPAPI_NOOP);
+	if (!from->len || !from->ptr || from->len > MAXOBJIDSIZE)
+		return fail(NULL, SNMPAPI_OID_INVALID);
+	if (!copy_name(&made, (const UINT *)from->ptr, from->len))
+		return fail(NULL, SNMPAPI_ALLOC_ERROR);
+	to->len = made.idLength;
+	to->ptr = (smiLPUINT32)made.ids;
+	return to->len;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpOidCompare(smiLPCOID first, smiLPCOID second, smiUINT32 most, smiLPINT result)
+{
+	UINT at = 0;
+	if (!ready())
+		return SNMPAPI_FAILURE;
+	if (!first || !second)
+		return fail(NULL, SNMPAPI_ALLOC_ERROR);
+	if (most > MAXOBJIDSIZE)
+		return fail(NULL, SNMPAPI_SIZE_INVALID);
+	if (!result)
+		return fail(NULL, SNMPAPI_NOOP);
+	const UINT both = min(first->len, second->len), compared = most ? min(most, both) : both;
+	while (at < compared && first->ptr[at] == second->ptr[at])
+		++at;
+	/* How far the numbers are from one another, or the lengths when the comparison went past the shorter one. */
+	if (at < compared)
+		*result = (smiINT)(first->ptr[at] - second->ptr[at]);
+	else
+		*result = most && most <= both ? 0 : (smiINT)(first->len - second->len);
+	return SNMPAPI_SUCCESS;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpFreeDescriptor(smiUINT32 kind, smiLPOPAQUE descriptor)
+{
+	if (!ready())
+		return SNMPAPI_FAILURE;
+	if (!is_text(kind) && kind != SNMP_SYNTAX_OID)
+		return fail(NULL, descriptor ? SNMPAPI_SYNTAX_INVALID : SNMPAPI_OPERATION_INVALID);
+	if (!descriptor || !descriptor->ptr || !descriptor->len)
+		return fail(NULL, SNMPAPI_OPERATION_INVALID);
+	SnmpUtilMemFree(descriptor->ptr);
+	descriptor->ptr = NULL;
+	descriptor->len = 0;
+	return SNMPAPI_SUCCESS;
+}
+
+/* ---- Lists of values ---- */
+
+static SNMPAPI_STATUS set_name(SnmpVarBind *binding, const smiOID *name)
+{
+	AsnObjectIdentifier made;
+	if (!copy_name(&made, (const UINT *)name->ptr, name->len))
+		return SNMPAPI_ALLOC_ERROR;
+	SnmpUtilMemFree(binding->name.ids);
+	binding->name = made;
+	return SNMPAPI_SUCCESS;
+}
+
+/* Index 0 stands for a new value at the end. */
+static SNMPAPI_STATUS put_value_at(object *list, UINT index, const smiOID *name, const smiVALUE *value)
+{
+	SnmpVarBind *binding;
+	AsnAny made;
+	SNMPAPI_STATUS done = take_value(&made, value);
+	if (done != SNMPAPI_SUCCESS)
+		return fail(list->session, done);
+	if (!index) {
+		SnmpVarBind *const grown = SnmpUtilMemReAlloc(list->values.list, (list->values.len + 1) * sizeof *grown);
+		if (!grown) {
+			free_value(&made);
+			return fail(list->session, SNMPAPI_ALLOC_ERROR);
+		}
+		list->values.list = grown;
+		index = ++list->values.len;
+		ZeroMemory(&grown[index - 1], sizeof *grown);
+		grown[index - 1].value.asnType = SNMP_SYNTAX_NULL;
+	}
+	binding = &list->values.list[index - 1];
+	if (name && set_name(binding, name) != SNMPAPI_SUCCESS) {
+		free_value(&made);
+		return fail(list->session, SNMPAPI_ALLOC_ERROR);
+	}
+	free_value(&binding->value);
+	binding->value = made;
+	return index;
+}
