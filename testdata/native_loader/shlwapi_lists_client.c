@@ -483,3 +483,54 @@ static void show_file(void)
 		note(" %02x", (BYTE)bytes[at]);
 	note("\n");
 }
+
+static void show_opened(void)
+{
+	static const DWORD modes[] = {0, 1, 2, 3, 0x10, 0x20, 0x21, 0x30, 0x40, 0x42, 0x50, 0x1000, 0x1001, 0x1012, 0x20000, 0x20001, 0x10000, 0x10002, 0x40000, 0x200000,
+		0x400000, 0x100000, 0x4000000, 0x4000002, 0x8000000, 0x21002, 0x80, 0x100};
+	for (int at = 0; at < ARRAYSIZE(modes); ++at)
+		for (int form = 0; form < 6; ++form) {
+			IStream *stream = (IStream *)1;
+			HRESULT status;
+			STATSTG stat;
+			if (form & 1)
+				put_file("0123456789", 10);
+			else
+				DeleteFileW(path);
+			if (form < 4)
+				status = SHCreateStreamOnFileEx(path, modes[at], FILE_ATTRIBUTE_NORMAL, form > 1, NULL, &stream);
+			else
+				status = SHCreateStreamOnFileW(path, modes[at], &stream);
+			note("open %lx, %d: %08lx", modes[at], form, status);
+			if (FAILED(status)) {
+				note(" %d\n", stream == NULL);
+				continue;
+			}
+			HANDLE other = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+			note(" reader %ld", other == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+			CloseHandle(other);
+			other = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+			note(" writer %ld", other == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+			if (other != INVALID_HANDLE_VALUE)
+				CloseHandle(other);
+			status = IStream_Stat(stream, &stat, STATFLAG_DEFAULT);
+			note(" stat %08lx %lx", status, stat.grfMode);
+			note(" %lu", stat.cbSize.LowPart);
+			note(" %d", stat.pwcsName && !lstrcmpiW(stat.pwcsName, PathFindFileNameW(path)));
+			note(" %lx %lx %lu\n", stat.grfLocksSupported, stat.grfStateBits, stat.type);
+			CoTaskMemFree(stat.pwcsName);
+			IStream_Release(stream);
+		}
+	IStream *stream = (IStream *)1;
+	HRESULT status = SHCreateStreamOnFileEx(NULL, 0, 0, FALSE, NULL, &stream);
+	note("open nothing %08lx", status);
+	note(" %d\n", stream == NULL);
+	status = SHCreateStreamOnFileW(NULL, 0, &stream);
+	note("open nothing %08lx\n", status);
+	status = SHCreateStreamOnFileA(NULL, 0, &stream);
+	note("open nothing %08lx\n", status);
+	status = SHCreateStreamOnFileW(folder, 0, &stream);
+	note("open folder %08lx\n", status);
+	status = SHCreateStreamOnFileW(L"", 0, &stream);
+	note("open empty %08lx\n", status);
+}
