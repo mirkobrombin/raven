@@ -557,3 +557,101 @@ static void a_device(void *input, BOOL eighth, BOOL mouse, DWORD version)
 		result = GUARD(IDirectInputDevice8_CreateEffect(device, &GUID_ConstantForce, NULL, &effect, NULL));
 		note("effect %08lx %d\n", result, effect ? 1 : 0);
 		result = GUARD(IDirectInputDevice8_EnumEffects(device, (LPDIENUMEFFECTSCALLBACKW)count_object, &answer, 0));
+		note("effects %08lx\n", result);
+		DIEFFECTINFOW effect_info = {sizeof effect_info};
+		result = GUARD(IDirectInputDevice8_GetEffectInfo(device, &effect_info, &GUID_ConstantForce));
+		note("effect info %08lx\n", result);
+		result = GUARD(IDirectInputDevice8_GetForceFeedbackState(device, &answer));
+		note("force state %08lx %ld\n", result, answer);
+		result = GUARD(IDirectInputDevice8_SendForceFeedbackCommand(device, DISFFC_RESET));
+		note("force command %08lx\n", result);
+		result = GUARD(IDirectInputDevice8_EnumCreatedEffectObjects(device, (LPDIENUMCREATEDEFFECTOBJECTSCALLBACK)count_object, &answer, 0));
+		note("effects made %08lx\n", result);
+		DIEFFESCAPE escape = {sizeof escape};
+		result = GUARD(IDirectInputDevice8_Escape(device, &escape));
+		note("escape %08lx\n", result);
+		DWORD sent = 0;
+		result = GUARD(IDirectInputDevice8_SendDeviceData(device, sizeof(DIDEVICEOBJECTDATA), NULL, &sent, 0));
+		note("sent %08lx\n", result);
+	}
+	hear(device, mouse);
+	note("device left %ld\n", drop(device));
+}
+
+static void an_input(void *input, BOOL eighth, DWORD version)
+{
+	IDirectInput8W *const face = input;
+	every_face("input", input);
+	static const DWORD kinds[] = {0, 1, 2, 3, 4, 5, 6, 0x10, 0x11, 0x12, 0x13, 0x14, 0x1c, 0x1d, 0x102, 0x203, 0x10000};
+	HRESULT result;
+	for (UINT at = 0; at < ARRAYSIZE(kinds); ++at) {
+		result = GUARD(IDirectInput8_EnumDevices(face, kinds[at], tell_device, NULL, DIEDFL_ATTACHEDONLY));
+		note("devices of %lx %08lx\n", kinds[at], result);
+	}
+	static const DWORD flags[] = {0, 2, DIEDFL_FORCEFEEDBACK, DIEDFL_INCLUDEALIASES, DIEDFL_INCLUDEPHANTOMS, DIEDFL_INCLUDEHIDDEN, 0x100000};
+	for (UINT at = 0; at < ARRAYSIZE(flags); ++at) {
+		result = GUARD(IDirectInput8_EnumDevices(face, 0, tell_device, NULL, flags[at]));
+		note("devices with %lx %08lx\n", flags[at], result);
+	}
+	result = GUARD(IDirectInput8_EnumDevices(face, 0, tell_device, (void *)1, 0));
+	note("first device %08lx\n", result);
+	result = GUARD(IDirectInput8_EnumDevices(face, 0, NULL, NULL, 0));
+	note("devices to nobody %08lx\n", result);
+	for (UINT at = 0; at < 8; ++at) {
+		void *device = (void *)1;
+		result = GUARD(IDirectInput8_GetDeviceStatus(face, things[at].id));
+		note("status %s %08lx\n", things[at].name, result);
+		result = GUARD(IDirectInput8_CreateDevice(face, things[at].id, (void *)&device, NULL));
+		note("device %s %08lx %s\n", things[at].name, result, device ? "some" : "none");
+		if (SUCCEEDED(result)) {
+			DIDEVICEINSTANCEW about = {sizeof about};
+			result = GUARD(IDirectInputDevice8_GetDeviceInfo((IDirectInputDevice8W *)device, &about));
+			note("  %08lx", result);
+			note(" %s", thing(&about.guidInstance));
+			note(" %s", thing(&about.guidProduct));
+			note(" %lx", about.dwDevType);
+			note("\n");
+			drop(device);
+		}
+	}
+	void *device = (void *)1;
+	result = GUARD(IDirectInput8_CreateDevice(face, NULL, (void *)&device, NULL));
+	note("device of nothing %08lx\n", result);
+	result = GUARD(IDirectInput8_CreateDevice(face, &GUID_SysMouse, NULL, NULL));
+	note("device nowhere %08lx\n", result);
+	device = (void *)1;
+	result = GUARD(IDirectInput8_CreateDevice(face, &GUID_SysMouse, (void *)&device, (IUnknown *)face));
+	note("device within %08lx %s\n", result, device ? "some" : "none");
+	result = GUARD(IDirectInput8_GetDeviceStatus(face, NULL));
+	note("status of nothing %08lx\n", result);
+	result = GUARD(IDirectInput8_RunControlPanel(face, NULL, 5));
+	note("panel %08lx\n", result);
+	static const DWORD versions[] = {0, 1, 0x300, 0x301, 0x400, 0x500, 0x501, 0x50a, 0x5b2, 0x600, 0x602, 0x61a, 0x700, 0x701, 0x800, 0x801, 0x900};
+	for (UINT at = 0; at < ARRAYSIZE(versions); ++at) {
+		result = GUARD(IDirectInput8_Initialize(face, self, versions[at]));
+		note("begun %lx %08lx\n", versions[at], result);
+	}
+	result = GUARD(IDirectInput8_Initialize(face, NULL, version));
+	note("begun by nobody %08lx\n", result);
+	result = GUARD(IDirectInput8_Initialize(face, self, version));
+	note("begun again %08lx\n", result);
+	if (eighth || version >= 0x500) {
+		GUID found = GUID_XAxis;
+		result = GUARD(IDirectInput8_FindDevice(face, &GUID_SysMouse, L"nothing", &found));
+		note("found %08lx", result);
+		note(" %s", thing(&found));
+		note("\n");
+		result = GUARD(IDirectInput8_FindDevice(face, NULL, L"nothing", &found));
+		note("found by nothing %08lx\n", result);
+	}
+	if (!eighth && version >= 0x700)
+		for (UINT at = 0; at < ARRAYSIZE(faces); ++at) {
+			device = (void *)1;
+			result = GUARD(IDirectInput7_CreateDeviceEx((IDirectInput7W *)face, &GUID_SysKeyboard, faces[at].id, &device, NULL));
+			note("device as %s %08lx %s\n", faces[at].name, result, device ? "some" : "none");
+			if (SUCCEEDED(result))
+				drop(device);
+		}
+	a_device(input, eighth, TRUE, version);
+	a_device(input, eighth, FALSE, version);
+	note("input left %ld\n", drop(input));
