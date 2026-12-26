@@ -171,3 +171,90 @@ bool ThreadContext::IsSynchronouslyBlocked() const
 {
 	return blocked == 1;
 }
+
+// The count is one while the thread waits and minus one when it was let go before it began to.
+void ThreadContext::Unblock()
+{
+	if (this == known_context())
+		throw Concurrency::context_self_unblock();
+	const LONG now = InterlockedDecrement(&blocked);
+	if (now == 0) {
+		SetEvent(gate);
+	} else if (now < -1) {
+		InterlockedIncrement(&blocked);
+		throw Concurrency::context_unblock_unbalanced();
+	}
+}
+
+void ThreadContext::block()
+{
+	if (InterlockedIncrement(&blocked) != 1)
+		return;
+	WaitScope scope(*this);
+	while (blocked == 1)
+		WaitForSingleObject(gate, INFINITE);
+}
+
+bool ThreadContext::wait(Waiter &waiter, DWORD milliseconds)
+{
+	if (waiter.ready)
+		return true;
+	WaitScope scope(*this);
+	const ULONGLONG start = GetTickCount64();
+	while (!waiter.ready) {
+		DWORD left = INFINITE;
+		if (milliseconds != INFINITE) {
+			const ULONGLONG gone = GetTickCount64() - start;
+			if (gone >= milliseconds)
+				return false;
+			left = static_cast<DWORD>(milliseconds - gone);
+		}
+		WaitForSingleObject(gate, left);
+	}
+	return true;
+}
+
+// The waiter is on the stack of a thread that goes on as soon as it is ready, so its context is read before.
+void ThreadContext::tell(Waiter &waiter)
+{
+	const HANDLE gate = waiter.context->gate;
+	InterlockedExchange(&waiter.ready, 1);
+	SetEvent(gate);
+}
+
+unsigned int processor_count()
+{
+	SYSTEM_INFO system;
+	GetSystemInfo(&system);
+	DWORD_PTR mask = allowed_processors & system.dwActiveProcessorMask;
+	if (!mask)
+		return system.dwNumberOfProcessors;
+	unsigned int count = 0;
+	for (; mask; mask &= mask - 1)
+		++count;
+	return count;
+}
+
+Engine *current_engine()
+{
+	ThreadContext *context = current_context();
+	if (!context->schedulers) {
+		Engine *engine = default_scheduler();
+		context->schedulers = new SchedulerLink{engine, nullptr};
+		engine->Reference();
+	}
+	return context->schedulers->engine;
+}
+
+bool detach()
+{
+	ThreadContext *context = known_context();
+	if (!context || !context->schedulers)
+		return false;
+	SchedulerLink *link = context->schedulers;
+	context->schedulers = link->next;
+	Engine *engine = link->engine;
+	delete link;
+	engine->Release();
+	return true;
+}
