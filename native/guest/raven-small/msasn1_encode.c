@@ -535,3 +535,51 @@ SILENT(ASN1CEREncChar16String, ASN1uint32_t length, ASN1char16_t *value)
 SILENT(ASN1CEREncChar32String, ASN1uint32_t length, ASN1char32_t *value)
 SILENT(ASN1CEREncMultibyteString, ASN1charstring_t *value)
 SILENT(ASN1CEREncZeroMultibyteString, ASN1ztcharstring_t value)
+
+/* The distinguished rules only differ in how the elements of a set are ordered, which the block knows by itself. */
+#define TAGGED(name, basic, type) \
+	int WINAPI name(ASN1encoding_t encoding, ASN1uint32_t tag, type value); \
+	int ASN1 name(ASN1encoding_t encoding, ASN1uint32_t tag, type value) \
+	{ \
+		return basic(encoding, tag, value); \
+	}
+#define COUNTED(name, basic, type) \
+	int WINAPI name(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, type value); \
+	int ASN1 name(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, type value) \
+	{ \
+		return basic(encoding, tag, length, value); \
+	}
+TAGGED(ASN1DEREncGeneralizedTime, ASN1BEREncGeneralizedTime, ASN1generalizedtime_t *)
+TAGGED(ASN1DEREncUTCTime, ASN1BEREncUTCTime, ASN1utctime_t *)
+TAGGED(ASN1DEREncMultibyteString, ASN1BEREncMultibyteString, ASN1charstring_t *)
+TAGGED(ASN1DEREncZeroMultibyteString, ASN1BEREncZeroMultibyteString, ASN1ztcharstring_t)
+COUNTED(ASN1DEREncOctetString, ASN1BEREncOctetString, ASN1octet_t *)
+COUNTED(ASN1DEREncBitString, ASN1BEREncBitString, ASN1octet_t *)
+COUNTED(ASN1DEREncCharString, ASN1BEREncCharString, ASN1char_t *)
+COUNTED(ASN1DEREncChar16String, ASN1BEREncChar16String, ASN1char16_t *)
+COUNTED(ASN1DEREncChar32String, ASN1BEREncChar32String, ASN1char32_t *)
+COUNTED(ASN1DEREncUTF8String, ASN1BEREncUTF8String, WCHAR *)
+
+int WINAPI ASN1DEREncBeginBlk(ASN1encoding_t encoding, ASN1blocktype_e kind, void **made);
+int ASN1 ASN1DEREncBeginBlk(ASN1encoding_t encoding, ASN1blocktype_e kind, void **made)
+{
+	return ASN1CEREncBeginBlk(encoding, kind, made);
+}
+
+int WINAPI ASN1DEREncNewBlkElement(void *data, ASN1encoding_t *made);
+int ASN1 ASN1DEREncNewBlkElement(void *data, ASN1encoding_t *made)
+{
+	return ASN1CEREncNewBlkElement(data, made);
+}
+
+int WINAPI ASN1DEREncFlushBlkElement(void *data);
+int ASN1 ASN1DEREncFlushBlkElement(void *data)
+{
+	return ASN1CEREncFlushBlkElement(data);
+}
+
+int WINAPI ASN1DEREncEndBlk(void *data);
+int ASN1 ASN1DEREncEndBlk(void *data)
+{
+	return ASN1CEREncEndBlk(data);
+}
