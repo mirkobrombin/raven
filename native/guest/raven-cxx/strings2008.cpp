@@ -355,3 +355,94 @@ public:
 	const E &operator[](size_t place) const { return const_cast<basic_string &>(*this)[place]; }
 	E &operator[](_Size_type_nosscl place) { return _Myptr()[place.value]; }
 	const E &operator[](_Size_type_nosscl place) const { return _Myptr()[place.value]; }
+
+	void push_back(E letter) { append(1, letter); }
+	const E *c_str() const { return _Myptr(); }
+	const E *data() const { return _Myptr(); }
+	size_t length() const { return _Mysize; }
+	size_t size() const { return _Mysize; }
+	size_t max_size() const { return this->_Alval.max_size() - 1; }
+	size_t capacity() const { return _Myres; }
+	bool empty() const { return !_Mysize; }
+	A get_allocator() const { return this->_Alval; }
+
+	void resize(size_t length) { resize(length, E()); }
+	void resize(size_t length, E letter)
+	{
+		if (length <= _Mysize)
+			erase(length, npos);
+		else
+			append(length - _Mysize, letter);
+	}
+	void reserve(size_t room = 0)
+	{
+		if (room >= _Mysize && room != _Myres) {
+			const size_t length = _Mysize;
+			if (_Grow(room, true))
+				_Eos(length);
+		}
+	}
+
+	size_t copy(E *to, size_t count, size_t at = 0) const { return _Copy_s(to, npos, count, at); }
+	size_t _Copy_s(E *to, size_t room, size_t count, size_t at = 0) const
+	{
+		count = rest(at, count);
+		T::_Copy_s(to, room, _Myptr() + at, count);
+		return count;
+	}
+	void swap(basic_string &other)
+	{
+		if (this == &other)
+			return;
+		unsigned char kept[sizeof(_Bxty) + 2 * sizeof(size_t)];
+		memcpy(kept, &_Bx, sizeof(kept));
+		memcpy(&_Bx, &other._Bx, sizeof(kept));
+		memcpy(&other._Bx, kept, sizeof(kept));
+	}
+
+	size_t find(const basic_string &what, size_t from = 0) const { return find(what._Myptr(), from, what._Mysize); }
+	size_t find(const E *what, size_t from, size_t count) const
+	{
+		if (!count && from <= _Mysize)
+			return from;
+		for (size_t at = from; at < _Mysize && count <= _Mysize - at; ++at)
+			if (!T::compare(_Myptr() + at, what, count))
+				return at;
+		return npos;
+	}
+	size_t find(const E *what, size_t from = 0) const { return find(what, from, T::length(what)); }
+	size_t find(E what, size_t from = 0) const { return find(&what, from, 1); }
+
+	size_t rfind(const basic_string &what, size_t from = npos) const { return rfind(what._Myptr(), from, what._Mysize); }
+	size_t rfind(const E *what, size_t from, size_t count) const
+	{
+		if (count > _Mysize)
+			return npos;
+		for (size_t at = from < _Mysize - count ? from : _Mysize - count;; --at) {
+			if (!T::compare(_Myptr() + at, what, count))
+				return at;
+			if (!at)
+				return npos;
+		}
+	}
+	size_t rfind(const E *what, size_t from = npos) const { return rfind(what, from, T::length(what)); }
+	size_t rfind(E what, size_t from = npos) const { return rfind(&what, from, 1); }
+
+	size_t find_first_of(const basic_string &what, size_t from = 0) const { return find_first_of(what._Myptr(), from, what._Mysize); }
+	size_t find_first_of(const E *what, size_t from, size_t count) const { return count ? forward(what, from, count, true) : npos; }
+	size_t find_first_of(const E *what, size_t from = 0) const { return find_first_of(what, from, T::length(what)); }
+	size_t find_first_of(E what, size_t from = 0) const { return find(&what, from, 1); }
+	size_t find_last_of(const basic_string &what, size_t from = npos) const { return find_last_of(what._Myptr(), from, what._Mysize); }
+	size_t find_last_of(const E *what, size_t from, size_t count) const { return count ? backward(what, from, count, true) : npos; }
+	size_t find_last_of(const E *what, size_t from = npos) const { return find_last_of(what, from, T::length(what)); }
+	size_t find_last_of(E what, size_t from = npos) const { return rfind(&what, from, 1); }
+	size_t find_first_not_of(const basic_string &what, size_t from = 0) const { return find_first_not_of(what._Myptr(), from, what._Mysize); }
+	size_t find_first_not_of(const E *what, size_t from, size_t count) const { return forward(what, from, count, false); }
+	size_t find_first_not_of(const E *what, size_t from = 0) const { return find_first_not_of(what, from, T::length(what)); }
+	size_t find_first_not_of(E what, size_t from = 0) const { return find_first_not_of(&what, from, 1); }
+	size_t find_last_not_of(const basic_string &what, size_t from = npos) const { return find_last_not_of(what._Myptr(), from, what._Mysize); }
+	size_t find_last_not_of(const E *what, size_t from, size_t count) const { return backward(what, from, count, false); }
+	size_t find_last_not_of(const E *what, size_t from = npos) const { return find_last_not_of(what, from, T::length(what)); }
+	size_t find_last_not_of(E what, size_t from = npos) const { return find_last_not_of(&what, from, 1); }
+
+	basic_string substr(size_t at = 0, size_t count = npos) const { return basic_string(*this, at, count); }
