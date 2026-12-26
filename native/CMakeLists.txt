@@ -9967,6 +9967,82 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${authz_sources} ${authz_source}/authz.h VERBATIM)
                 add_custom_target(authz_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/authz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/authz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll)
+                # Names, questions and answers of the network management protocol.
+                foreach(width 64 32)
+                    set(network_management_client ${CMAKE_CURRENT_BINARY_DIR}/network-management${width}.exe)
+                    add_custom_command(OUTPUT ${network_management_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${network_management_client} ${LOADER_SOURCES}/network_management_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/network_management_client.c ${LOADER_SOURCES}/network_management_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(network_management_fixture${width} ALL DEPENDS ${network_management_client})
+                    add_test(NAME native_network_management_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${network_management_client})
+                    set_tests_properties(native_network_management_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # Sessions, messages and names of the library for managers of the network.
+                foreach(width 64 32)
+                    set(winsnmp_client ${CMAKE_CURRENT_BINARY_DIR}/winsnmp${width}.exe)
+                    add_custom_command(OUTPUT ${winsnmp_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${winsnmp_client} ${LOADER_SOURCES}/winsnmp_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/winsnmp_client.c ${LOADER_SOURCES}/winsnmp_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(winsnmp_fixture${width} ALL DEPENDS ${winsnmp_client})
+                    add_test(NAME native_winsnmp_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${winsnmp_client})
+                    set_tests_properties(native_winsnmp_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # Messages of ASN.1, written and read.
+                foreach(width 64 32)
+                    set(asn1_messages_client ${CMAKE_CURRENT_BINARY_DIR}/asn1_messages${width}.exe)
+                    add_custom_command(OUTPUT ${asn1_messages_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${asn1_messages_client} ${LOADER_SOURCES}/asn1_messages_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/asn1_messages_client.c ${LOADER_SOURCES}/asn1_messages_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(asn1_messages_fixture${width} ALL DEPENDS ${asn1_messages_client})
+                    add_test(NAME native_asn1_messages_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${asn1_messages_client})
+                    set_tests_properties(native_asn1_messages_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The library of component categories that old installers register, the update agent, what the system's libraries tell of their
+                # version, how the C runtime refuses what it cannot take, and both generations of DirectInput.
+                foreach(width 64 32)
+                    foreach(client category_library update_agent library_versions crt_refusals input_devices)
+                        set(class_client ${CMAKE_CURRENT_BINARY_DIR}/${client}${width}.exe)
+                        add_custom_command(OUTPUT ${class_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${class_client} ${LOADER_SOURCES}/${client}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luser32 -luuid -ldinput8 -ldxguid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/${client}_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(${client}_fixture${width} ALL DEPENDS ${class_client})
+                        add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${class_client})
+                        set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    endforeach()
+                endforeach()
+                # Where a shortcut's file was, and the calls of ksuser.dll.
+                foreach(width 64 32)
+                    set(link_places_client ${CMAKE_CURRENT_BINARY_DIR}/link-places${width}.exe)
+                    add_custom_command(OUTPUT ${link_places_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${link_places_client} ${LOADER_SOURCES}/link_places_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/link_places_client.c ${LOADER_SOURCES}/link_places_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(link_places_fixture${width} ALL DEPENDS ${link_places_client})
+                    add_test(NAME native_link_places_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${link_places_client})
+                    set_tests_properties(native_link_places_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The Concurrency Runtime of the C runtimes of Visual C++ 2010 to 2013.
+                foreach(width 64 32)
+                    set(runtime_concurrency_client ${CMAKE_CURRENT_BINARY_DIR}/runtime-concurrency${width}.exe)
+                    add_custom_command(OUTPUT ${runtime_concurrency_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${runtime_concurrency_client} ${LOADER_SOURCES}/runtime_concurrency_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/runtime_concurrency_client.c ${LOADER_SOURCES}/runtime_concurrency_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(runtime_concurrency_fixture${width} ALL DEPENDS ${runtime_concurrency_client})
+                    add_test(NAME native_runtime_concurrency_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${runtime_concurrency_client})
+                    set_tests_properties(native_runtime_concurrency_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
                 # Fonts put into documents and used from there, against the answers of Windows.
                 foreach(width 64 32)
                     set(embedded_fonts_client ${CMAKE_CURRENT_BINARY_DIR}/embedded-fonts${width}.exe)
@@ -10048,6 +10124,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(msdmo_libraries -lole32 -ladvapi32 -luuid)
                 set(rtutils_libraries -ladvapi32 -luser32)
                 set(snmpapi_libraries -luser32)
+                set(snmpapi_parts ${small_source}/snmpvalues.h)
+                set(inetmib1_libraries -liphlpapi -lws2_32 -lsnmpapi -luser32)
+                set(inetmib1_parts ${small_source}/snmpvalues.h)
+                set(mgmtapi_libraries -lsnmpapi -lws2_32 -luser32)
+                set(mgmtapi_parts ${small_source}/snmpmessage.c ${small_source}/snmpmessage.h ${small_source}/snmpvalues.h ${small_source}/mgmtnames.inc)
+                set(wsnmp32_libraries -lsnmpapi -lws2_32 -luser32)
+                set(wsnmp32_parts ${small_source}/snmpmessage.c ${small_source}/snmpmessage.h ${small_source}/snmpvalues.h)
+                set(ksuser_libraries -lole32 -lntdll)
+                set(linkinfo_libraries -lmpr -luser32)
+                set(msasn1_libraries -luser32)
+                set(comcat_libraries -lole32 -luuid)
+                set(msasn1_parts ${small_source}/msasn1_encode.c ${small_source}/msasn1_decode.c ${small_source}/msasn1_values.c ${small_source}/msasn1.h)
                 set(qwave_libraries -lws2_32)
                 set(newdev_libraries -lsetupapi)
                 set(fwpuclnt_libraries -luser32)
@@ -10071,7 +10159,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(t2embed_parts ${small_source}/microtype.c ${small_source}/microtype.h)
                 set(small_programs fontsub lz32 dhcpcsvc dhcpcsvc6 avicap32 ndfapi tdh msdmo rtutils snmpapi wlanapi qwave virtdisk newdev fltlib
                     clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof
-                    wing32 url winnls32 dciman32 vdmdbg nddeapi sfc_os riched32 cards ctl3d32 faultrep xolehlp twain_32 initpki rtworkq t2embed prntvpt)
+                    wing32 url winnls32 dciman32 vdmdbg nddeapi sfc_os riched32 cards ctl3d32 faultrep xolehlp twain_32 initpki rtworkq t2embed prntvpt
+                    inetmib1 mgmtapi wsnmp32 ksuser linkinfo msasn1 comcat actxprxy)
                 # Libraries whose functions are those of another one.
                 set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel
                     wmi icmp coml2 srclient mapistub ieframe shdocvw cryptdll mscat32 twaindsm)
