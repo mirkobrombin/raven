@@ -267,3 +267,97 @@ std::string with_file_header(const std::vector<uint8_t> &dib)
 	file.insert(file.end(), dib.begin(), dib.end());
 	return {file.begin(), file.end()};
 }
+
+std::vector<uint8_t> dib_of(const Pixels &pixels)
+{
+	std::vector<uint8_t> dib;
+	const uint32_t size = pixels.width * pixels.height * 4;
+	put_word(dib, info5_header);
+	put_word(dib, pixels.width);
+	put_word(dib, pixels.height);
+	put_word(dib, 1, 2);
+	put_word(dib, 32, 2);
+	put_word(dib, 3);
+	put_word(dib, size);
+	for (int index = 0; index < 4; ++index)
+		put_word(dib, 0);
+	for (const uint32_t mask : {0xff0000U, 0xff00U, 0xffU, 0xff000000U})
+		put_word(dib, mask);
+	put_word(dib, 0x73524742);
+	dib.resize(info5_header);
+	// LCS_GM_IMAGES as the intent, after the end points and the gammas that an sRGB picture leaves empty.
+	dib[108] = 4;
+	dib.reserve(info5_header + size);
+	for (uint32_t row = pixels.height; row--;)
+		for (uint32_t column = 0; column < pixels.width; ++column) {
+			const auto *from = &pixels.rgba[(size_t(row) * pixels.width + column) * 4];
+			dib.insert(dib.end(), {from[2], from[1], from[0], from[3]});
+		}
+	return dib;
+}
+
+uint8_t masked(uint32_t value, uint32_t mask)
+{
+	if (!mask)
+		return 0;
+	const int shift = __builtin_ctz(mask);
+	const uint32_t most = mask >> shift;
+	return uint8_t(((value & mask) >> shift) * uint64_t(255) / most);
+}
+
+std::optional<Pixels> pixels_of(const std::vector<uint8_t> &dib)
+{
+	const size_t header = word_at(dib, 0);
+	const int32_t width = int32_t(word_at(dib, 4)), height = int32_t(word_at(dib, 8));
+	const uint32_t depth = word_at(dib, 14, 2), compression = word_at(dib, 16);
+	const uint32_t rows = uint32_t(height < 0 ? -int64_t(height) : height);
+	if (header < info_header || width <= 0 || width > 16384 || !rows || rows > 16384 || (compression != 0 && compression != 3))
+		return std::nullopt;
+	if (depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32)
+		return std::nullopt;
+	const size_t start = pixels_offset(dib), stride = (size_t(width) * depth + 31) / 32 * 4;
+	if (start + stride * rows > dib.size())
+		return std::nullopt;
+	std::array<uint32_t, 4> masks{0xff0000, 0xff00, 0xff, 0};
+	if (depth == 16)
+		masks = {0x7c00, 0x3e0, 0x1f, 0};
+	if (compression == 3)
+		for (size_t index = 0; index < (header >= 56 ? 4 : 3); ++index)
+			masks[index] = word_at(dib, 40 + index * 4);
+	Pixels pixels{uint32_t(width), rows, std::vector<uint8_t>(size_t(width) * rows * 4)};
+	bool transparent = false;
+	for (uint32_t row = 0; row < rows; ++row) {
+		const auto line = std::span(dib).subspan(start + stride * (height < 0 ? row : rows - 1 - row), stride);
+		for (uint32_t column = 0; column < uint32_t(width); ++column) {
+			auto *out = &pixels.rgba[(size_t(row) * uint32_t(width) + column) * 4];
+			out[3] = 255;
+			if (depth <= 8) {
+				const uint32_t index = line[column * depth / 8] >> (8 - depth - column * depth % 8) & ((1U << depth) - 1);
+				const uint32_t colour = word_at(dib, start - size_t(word_at(dib, 32) ? word_at(dib, 32) : 1U << depth) * 4 + index * 4);
+				out[0] = uint8_t(colour >> 16);
+				out[1] = uint8_t(colour >> 8);
+				out[2] = uint8_t(colour);
+				continue;
+			}
+			const uint32_t value = word_at(line, size_t(column) * depth / 8, depth / 8);
+			for (size_t part = 0; part < 3; ++part)
+				out[part] = masked(value, masks[part]);
+			if (masks[3])
+				out[3] = masked(value, masks[3]);
+			transparent |= out[3] != 0;
+		}
+	}
+	// A picture that is clear all over only has nothing in its fourth byte.
+	if (depth > 8 && !transparent)
+		for (size_t at = 3; at < pixels.rgba.size(); at += 4)
+			pixels.rgba[at] = 255;
+	return pixels;
+}
+
+}
+
+const std::string &raven_form()
+{
+	static const std::string form = "application/x-raven-clipboard-" + prefix_tag();
+	return form;
+}
