@@ -2293,44 +2293,46 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 			value = decltype(+value)(access == GL_MAP_READ_BIT ? GL_READ_ONLY : access == GL_MAP_WRITE_BIT ? GL_WRITE_ONLY : GL_READ_WRITE);
 		}
 	};
-	add("glGetBufferParameteriv", 3, [mapping_value](ApiCall &call) {
-		GLint value = 0;
-		call.store(call[2], call.load<GLint>(call[2]));
-		glGetBufferParameteriv(call.u32(0), call.u32(1), &value);
-		mapping_value(call, call.u32(0), call.u32(1), value);
-		call.store(call[2], value);
-	});
-	add("glGetBufferParameteri64v", 3, [mapping_value](ApiCall &call) {
-		GLint64 value = 0;
-		call.store(call[2], call.load<GLint64>(call[2]));
-		glGetBufferParameteri64v(call.u32(0), call.u32(1), &value);
-		mapping_value(call, call.u32(0), call.u32(1), value);
-		call.store(call[2], value);
-	});
-	add("glGetBufferPointerv", 3, [&s](ApiCall &call) {
-		const auto found = s.mappings.find({s.selected(call).context, bound_buffer(buffer_binding(call.u32(0)))});
-		call.store_pointer(call[2], found != s.mappings.end() && call.u32(1) == GL_BUFFER_MAP_POINTER ? found->second.address : 0);
-	});
-	const auto map_range = [&s](ApiCall &call, GLenum target, uint64_t offset, uint64_t length, GLbitfield access) -> uint64_t {
-		const auto buffer = bound_buffer(buffer_binding(target));
-		GLint64 size = 0;
-		if (buffer) glGetBufferParameteri64v(target, GL_BUFFER_SIZE, &size);
-		const std::pair key{s.selected(call).context, buffer};
-		const bool valid = buffer && size >= 0 && length && offset <= uint64_t(size) && length <= uint64_t(size) - offset &&
-			(access & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT)) && !s.mappings.contains(key) && length <= (256ULL << 20);
-		if (!valid) {
-			// The driver raises the error a refused mapping raises; a mapping it grants anyway is undone at once.
-			if (glMapBufferRange(target, GLintptr(offset), GLsizeiptr(length), access)) glUnmapBuffer(target);
-			return 0;
-		}
-		const auto address = s.process.map_memory(size_t((length + 4095) & ~uint64_t(4095)), PROT_READ | PROT_WRITE);
-		if (!(access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT))) {
-			std::vector<uint8_t> bytes(length);
-			glGetBufferSubData(target, GLintptr(offset), GLsizeiptr(length), bytes.data());
-			s.process.write_memory(address, bytes);
-		}
-		s.mappings.emplace(key, State::Mapping{address, offset, length, access});
-		return address;
+	// Each of these takes the target a buffer is bound to, or the buffer itself.
+	const auto bound = [](ApiCall &call) { return BufferMappings::Named{call.u32(0), bound_buffer(buffer_binding(call.u32(0)))}; };
+	const auto named = [](ApiCall &call) { return BufferMappings::Named{0, call.u32(0)}; };
+	const auto add_mapping = [&]<typename Which>(Which which, bool by_name) {
+		add(by_name ? "glGetNamedBufferParameteriv" : "glGetBufferParameteriv", 3, [=](ApiCall &call) {
+			GLint value = 0;
+			call.store(call[2], call.load<GLint>(call[2]));
+			if (by_name) RAVEN_GL_HOST(glGetNamedBufferParameteriv)(call.u32(0), call.u32(1), &value);
+			else glGetBufferParameteriv(call.u32(0), call.u32(1), &value);
+			mapping_value(call, which(call).buffer, call.u32(1), value);
+			call.store(call[2], value);
+		});
+		add(by_name ? "glGetNamedBufferParameteri64v" : "glGetBufferParameteri64v", 3, [=](ApiCall &call) {
+			GLint64 value = 0;
+			call.store(call[2], call.load<GLint64>(call[2]));
+			if (by_name) RAVEN_GL_HOST(glGetNamedBufferParameteri64v)(call.u32(0), call.u32(1), &value);
+			else glGetBufferParameteri64v(call.u32(0), call.u32(1), &value);
+			mapping_value(call, which(call).buffer, call.u32(1), value);
+			call.store(call[2], value);
+		});
+		add(by_name ? "glGetNamedBufferPointerv" : "glGetBufferPointerv", 3, [&s, which](ApiCall &call) {
+			const auto *range = s.mappings.find(s.selected(call).context, which(call).buffer);
+			call.store_pointer(call[2], range && call.u32(1) == GL_BUFFER_MAP_POINTER ? range->address : 0);
+		});
+		add(by_name ? "glMapNamedBufferRange" : "glMapBufferRange", 4, [&s, which](ApiCall &call) {
+			call.ret(s.mappings.map(s.selected(call).context, which(call), call[1], call[2], call.u32(3)));
+		});
+		add(by_name ? "glMapNamedBuffer" : "glMapBuffer", 2, [&s, which, by_name](ApiCall &call) {
+			const auto buffer = which(call);
+			GLint64 size = 0;
+			if (by_name) RAVEN_GL_HOST(glGetNamedBufferParameteri64v)(buffer.buffer, GL_BUFFER_SIZE, &size);
+			else if (buffer.buffer) glGetBufferParameteri64v(buffer.target, GL_BUFFER_SIZE, &size);
+			const auto access = call.u32(1) == GL_READ_ONLY ? GL_MAP_READ_BIT : call.u32(1) == GL_WRITE_ONLY ? GL_MAP_WRITE_BIT :
+				call.u32(1) == GL_READ_WRITE ? GL_MAP_READ_BIT | GL_MAP_WRITE_BIT : 0;
+			call.ret(s.mappings.map(s.selected(call).context, buffer, 0, uint64_t(std::max<GLint64>(size, 0)), access));
+		});
+		add(by_name ? "glFlushMappedNamedBufferRange" : "glFlushMappedBufferRange", 3,
+			[&s, which](ApiCall &call) { s.mappings.flush(s.selected(call).context, which(call), call[1], call[2]); });
+		add(by_name ? "glUnmapNamedBuffer" : "glUnmapBuffer", 1,
+			[&s, which](ApiCall &call) { call.ret(s.mappings.unmap(s.selected(call).context, which(call))); });
 	};
 	add("glMapBufferRange", 4, [map_range](ApiCall &call) { call.ret(map_range(call, call.u32(0), call[1], call[2], call.u32(3))); });
 	add("glMapBuffer", 2, [map_range](ApiCall &call) {
