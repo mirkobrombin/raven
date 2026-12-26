@@ -44,6 +44,10 @@ struct TextRenderer::State {
 	}
 	// Optional host faces that supply glyphs the bundled family lacks; only the general (non-qualified) text path uses them.
 	std::vector<sk_sp<SkTypeface>> fallbacks;
+	// The ascent and descent of each at a size of one.
+	std::vector<std::array<float,2>> fallback_cells;
+	std::mutex programs_lock;
+	std::map<uint32_t,bool> programs;
 	sk_sp<SkFontMgr> manager=SkFontMgr_New_Custom_Empty();
 
 	// A font of the program or of the system, with what GDI measures by: the ascent and descent of its cell and the space between lines, for
@@ -111,6 +115,9 @@ struct TextRenderer::State {
 		return library.emplace(std::move(key),std::move(result)).first->second;
 	}
 
+	// The least size of a font, and the least height of a cell.
+	static constexpr int32_t least_size=2;
+
 	// The ascent, descent and line gap of a font at its size.
 	struct Cell {
 		float ascent,descent,leading;
@@ -125,6 +132,69 @@ struct TextRenderer::State {
 		}
 		SkFontMetrics source; font.getMetrics(&source);
 		return {-source.fAscent,source.fDescent,source.fLeading};
+	}
+
+	// The cell of a logical font. A height above zero is the whole cell's, whatever size its letters are drawn at.
+	Cell cell(const SkFont &font,std::span<const uint8_t,92> definition)
+	{
+		const auto height=int32_t(field(definition,0));
+		auto result=cell(font);
+		if (const float whole=result.ascent+result.descent; height>=least_size && whole>0) {
+			const float scale=float(height)/whole;
+			result={std::round(result.ascent*scale),float(height)-std::round(result.ascent*scale),result.leading*scale};
+			if (!whole_sizes(*font.getTypeface())) {
+				// The two parts are rounded each by itself, from a scale of sixteen binary places, so the cell may miss the height by one.
+				const auto units=cell(SkFont(font.refTypeface(),float(font.getTypeface()->getUnitsPerEm())));
+				const auto ascent=int64_t(std::lround(units.ascent)),descent=int64_t(std::lround(units.descent));
+				const int64_t step=int64_t(height)*65536/std::max<int64_t>(ascent+descent,1);
+				result.ascent=float((ascent*step+0x8000)>>16);
+				result.descent=float((descent*step+0x8000)>>16);
+			}
+		}
+		// Half a pixel under the line is not a pixel.
+		result.descent=std::ceil(result.descent-0.5f);
+		return result;
+	}
+
+	void add_fallback(sk_sp<SkTypeface> face)
+	{
+		SkFont font(face,100.0f); SkFontMetrics source; font.getMetrics(&source);
+		std::array<float,2> own{-source.fAscent/100,source.fDescent/100};
+		// Faces for East Asian text leave much more room between lines than their letters take, which fill the square.
+		std::array<uint8_t,4> typographic{};
+		if (own[0]+own[1]>1.3f && face->getTableData(0x4f532f32,68,typographic.size(),typographic.data())==typographic.size()) {
+			const auto units=float(face->getUnitsPerEm());
+			own={float(int16_t(typographic[0]<<8|typographic[1]))/units,-float(int16_t(typographic[2]<<8|typographic[3]))/units};
+		}
+		fallback_cells.push_back(own);
+		fallbacks.push_back(std::move(face));
+	}
+
+	// A fallback face beside a font: as large as fits in the font's cell, but never less than three quarters of the size that was asked for.
+	SkFont linked(const SkFont &font,std::span<const uint8_t,92> definition,size_t index)
+	{
+		const auto [ascent,descent]=fallback_cells[index];
+		const auto room=cell(font,definition);
+		const auto height=int32_t(field(definition,0));
+		const float whole=std::round(room.ascent)+room.descent,asked=height<0 ? float(-height) : height>0 && ascent+descent>0 ? float(height)/(ascent+descent) : 16.0f;
+		float size=std::floor((room.descent+0.5f)/std::max(descent,0.01f));
+		size=std::min(size,std::ceil(whole/std::max(ascent+descent,0.01f)));
+		while (size>1 && std::round(ascent*size)+std::ceil(descent*size-0.5f)>whole) --size;
+		SkFont result(fallbacks[index],std::max({size,std::round(asked*0.75f),float(least_size)}));
+		result.setEdging(font.getEdging()); result.setHinting(font.getHinting()); result.setSubpixel(false); result.setLinearMetrics(false);
+		return result;
+	}
+
+	// Whether a TrueType face has programs that fit its letters to the pixels; one without is drawn as its outlines are, as GDI draws it.
+	bool has_programs(const SkTypeface &face)
+	{
+		std::lock_guard guard(programs_lock);
+		if (const auto known=programs.find(face.uniqueID()); known!=programs.end()) return known->second;
+		std::array<uint8_t,2> most{};
+		const bool found=!face.getTableSize(0x676c7966) || face.getTableData(0x6d617870,26,most.size(),most.data())!=most.size() || most[0] || most[1] ||
+			face.getTableSize(0x70726570)>7;
+		programs.emplace(face.uniqueID(),found);
+		return found;
 	}
 
 	bool is_fixed(const SkTypeface *face)
@@ -168,17 +238,15 @@ struct TextRenderer::State {
 		if (!face) face=styled[family][style];
 		if (!face) face=styled[family][0];
 		if (!face) face=faces[family];
-		float size=height<0 ? float(-height) : height>0 ? float(height) : 12.0f;
-		const auto whole=cell(SkFont(face,100.0f));
+		// Twelve points when no height is asked for.
+		float size=height<0 ? float(-height) : 16.0f;
 		if (height>0) {
-			// A positive height is the whole cell (ascent plus descent); scale so the rounded cell matches it.
+			// A positive height is the whole cell, ascent plus descent.
+			const auto whole=cell(SkFont(face,100.0f));
 			size=float(height)/((whole.ascent+whole.descent)/100.0f);
-			const auto measured=cell(SkFont(face,size));
-			const float adjusted=float(height)/std::max(1.0f,float(std::lround(measured.ascent)+std::lround(measured.descent)))*size;
-			if (std::fabs(adjusted-size)<size*0.15f) size=adjusted;
 		}
-		SkFont result(face,std::max(size,1.0f));
-		result.setHinting(SkFontHinting::kFull); result.setSubpixel(false); result.setLinearMetrics(false);
+		SkFont result(face,std::max(whole_sizes(*face) ? std::round(size) : size,float(least_size)));
+		result.setHinting(has_programs(*face) ? SkFontHinting::kFull : SkFontHinting::kNone); result.setSubpixel(false); result.setLinearMetrics(false);
 		result.setEdging(quality==3 ? SkFont::Edging::kAlias : SkFont::Edging::kAntiAlias);
 		if (own.face) {
 			result.setEmbolden(own.embolden);
