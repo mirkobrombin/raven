@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ *
+ * The locales of the C runtime: their names, and what follows them in classes, numbers, money, dates, comparisons and bytes. */
+#include <windows.h>
+#include <locale.h>
+#include "measured_lines.h"
+#ifndef SHOW_LINES
+#include "runtime_locales_answers.inc"
+#endif
+
+typedef struct {
+	char *decimal_point, *thousands_sep, *grouping, *int_curr_symbol, *currency_symbol, *mon_decimal_point, *mon_thousands_sep, *mon_grouping, *positive_sign,
+		*negative_sign, numbers[8];
+	WCHAR *wide[8];
+} conventions;
+typedef struct {
+	int sec, min, hour, mday, mon, year, wday, yday, isdst;
+} moment;
+typedef struct {
+	unsigned long value;
+	unsigned short bytes, state;
+} half_character;
+typedef struct {
+	const unsigned short *classes;
+	int most;
+	unsigned page;
+} locale_data;
+typedef struct {
+	const locale_data *data;
+	void *bytes;
+} *runtime_locale;
+
+/* Each call by its name in the library. */
+#define CALLS(CALL) \
+	CALL(char *, setlocale, (int, const char *)) CALL(WCHAR *, _wsetlocale, (int, const WCHAR *)) CALL(conventions *, localeconv, (void)) \
+	CALL(int, _configthreadlocale, (int)) CALL(runtime_locale, _create_locale, (int, const char *)) CALL(void, _free_locale, (runtime_locale)) \
+	CALL(runtime_locale, _get_current_locale, (void)) CALL(unsigned, ___lc_codepage_func, (void)) CALL(unsigned, ___lc_collate_cp_func, (void)) \
+	CALL(int, ___mb_cur_max_func, (void)) CALL(WCHAR **, ___lc_locale_name_func, (void)) CALL(const unsigned short *, __pctype_func, (void)) \
+	CALL(int, toupper, (int)) CALL(int, tolower, (int)) CALL(int, isalpha, (int)) CALL(int, isupper, (int)) CALL(int, isleadbyte, (int)) CALL(int, isprint, (int)) \
+	CALL(int, ispunct, (int)) CALL(int, isspace, (int)) CALL(int, isalnum, (int)) CALL(int, iscntrl, (int)) CALL(int, isgraph, (int)) CALL(int, _isalpha_l, (int, runtime_locale)) \
+	CALL(int, _toupper_l, (int, runtime_locale)) CALL(unsigned short, towupper, (unsigned short)) CALL(unsigned short, towlower, (unsigned short)) \
+	CALL(int, iswalpha, (unsigned short)) CALL(int, iswupper, (unsigned short)) CALL(int, iswctype, (unsigned short, unsigned short)) \
+	CALL(size_t, strftime, (char *, size_t, const char *, const moment *)) CALL(size_t, wcsftime, (WCHAR *, size_t, const WCHAR *, const moment *)) \
+	CALL(size_t, _strftime_l, (char *, size_t, const char *, const moment *, runtime_locale)) \
+	CALL(int, strcoll, (const char *, const char *)) CALL(int, wcscoll, (const WCHAR *, const WCHAR *)) CALL(int, _stricoll, (const char *, const char *)) \
+	CALL(size_t, strxfrm, (char *, const char *, size_t)) CALL(size_t, wcsxfrm, (WCHAR *, const WCHAR *, size_t)) CALL(int, _stricmp, (const char *, const char *)) \
+	CALL(int, _wcsicmp, (const WCHAR *, const WCHAR *)) CALL(int, _stricmp_l, (const char *, const char *, runtime_locale)) \
+	CALL(int, mbtowc, (WCHAR *, const char *, size_t)) CALL(int, wctomb, (char *, WCHAR)) CALL(size_t, mbstowcs, (WCHAR *, const char *, size_t)) \
+	CALL(size_t, wcstombs, (char *, const WCHAR *, size_t)) CALL(int, mblen, (const char *, size_t)) CALL(size_t, mbrtowc, (WCHAR *, const char *, size_t, half_character *)) \
+	CALL(size_t, wcrtomb, (char *, WCHAR, half_character *)) CALL(unsigned short, btowc, (int)) CALL(int, wctob, (unsigned short)) CALL(size_t, _mbstrlen, (const char *)) \
+	CALL(size_t, _mbstowcs_l, (WCHAR *, const char *, size_t, runtime_locale)) \
+	CALL(double, strtod, (const char *, char **)) CALL(double, wcstod, (const WCHAR *, WCHAR **)) CALL(double, _strtod_l, (const char *, char **, runtime_locale)) \
+	CALL(double, atof, (const char *)) CALL(int, __stdio_common_vsprintf, (unsigned __int64, char *, size_t, const char *, runtime_locale, va_list)) \
+	CALL(int, __stdio_common_vswprintf, (unsigned __int64, WCHAR *, size_t, const WCHAR *, runtime_locale, va_list)) \
+	CALL(int, __stdio_common_vsscanf, (unsigned __int64, const char *, size_t, const char *, runtime_locale, va_list)) \
+	CALL(char *, _strupr, (char *)) CALL(WCHAR *, _wcsupr, (WCHAR *)) CALL(char *, _Getdays, (void)) CALL(char *, _Getmonths, (void)) CALL(WCHAR *, _W_Getdays, (void)) \
+	CALL(char *, _gcvt, (double, int, char *)) CALL(int *, _errno, (void)) CALL(void, free, (void *)) CALL(char *, asctime, (const moment *)) \
+	CALL(void *, _set_invalid_parameter_handler, (void *)) CALL(int, isblank, (int)) CALL(int, iswblank, (unsigned short)) CALL(int, iswprint, (unsigned short)) \
+	CALL(const unsigned short *, __pwctype_func, (void)) CALL(void *, fopen, (const char *, const char *)) CALL(int, fclose, (void *)) \
+	CALL(unsigned short, fputwc, (WCHAR, void *)) CALL(int, fputws, (const WCHAR *, void *)) CALL(unsigned short, fgetwc, (void *)) CALL(int, ferror, (void *)) CALL(int, fflush, (void *)) \
+	CALL(unsigned short, ungetwc, (unsigned short, void *)) CALL(WCHAR *, fgetws, (WCHAR *, int, void *)) CALL(int, _setmode, (int, int)) CALL(int, _fileno, (void *)) \
+	CALL(int, __stdio_common_vfwprintf, (unsigned __int64, void *, const WCHAR *, runtime_locale, va_list)) \
+	CALL(int, __stdio_common_vfprintf, (unsigned __int64, void *, const char *, runtime_locale, va_list)) \
+	CALL(int, __stdio_common_vswscanf, (unsigned __int64, const WCHAR *, size_t, const WCHAR *, runtime_locale, va_list))
+
+#define DECLARE(type, name, parameters) static type(__cdecl *crt_##name) parameters;
+CALLS(DECLARE)
+
+static HMODULE library;
+
+static void find_calls(void)
+{
+#define FIND(type, name, parameters) \
+	if (!(crt_##name = (void *)GetProcAddress(library, #name))) \
+		note("no %s\n", #name);
+	CALLS(FIND)
+}
+
+static void __cdecl go_on(const WCHAR *what, const WCHAR *function, const WCHAR *file, unsigned line, uintptr_t reserved) {}
+
+/* Letters outside ASCII are shown by their numbers. */
+static void show(const char *text)
+{
+	if (!text) {
+		note("none");
+		return;
+	}
+	for (const char *at = text; *at; ++at) {
+		if ((BYTE)*at < 32 || (BYTE)*at > 126)
+			note("<%x>", (BYTE)*at);
+		else
+			note("%c", *at);
+	}
+}
