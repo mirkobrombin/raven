@@ -650,3 +650,81 @@ void errors()
 }
 
 int counted;
+
+void __cdecl count_once()
+{
+	++counted;
+}
+
+struct Shared {
+	Handle mutex, condition;
+	int slot, turn, ended;
+};
+
+void __cdecl slot_ends(void *value)
+{
+	++*static_cast<int *>(value);
+}
+
+int __cdecl work(void *argument)
+{
+	Shared &shared = *static_cast<Shared *>(argument);
+	Tss_set(shared.slot, &shared.ended);
+	Mtx_lock(&shared.mutex);
+	shared.turn = 1;
+	Cnd_broadcast(&shared.condition);
+	while (shared.turn != 2)
+		Cnd_wait(&shared.condition, &shared.mutex);
+	Mtx_unlock(&shared.mutex);
+	return 42;
+}
+
+Time later(int milliseconds)
+{
+	Time time;
+	xtime_get(&time, 1);
+	time.nanoseconds += milliseconds * 1000000;
+	time.seconds += time.nanoseconds / 1000000000;
+	time.nanoseconds %= 1000000000;
+	return time;
+}
+
+void threads()
+{
+	for (const int kind : {1, 2, 4, 0x101, 0x102, 0x104}) {
+		Handle mutex = nullptr;
+		const int made = Mtx_init(&mutex, kind), locked = Mtx_lock(&mutex), again = kind == 1 || kind == 4 ? -1 : Mtx_trylock(&mutex);
+		const int owns = Mtx_current_owns(&mutex);
+		if (!again)
+			Mtx_unlock(&mutex);
+		say("mutex %x: %d %d again %d owns %d unlocked %d owns %d", kind, made, locked, again, owns, Mtx_unlock(&mutex), Mtx_current_owns(&mutex));
+		Mtx_destroy(&mutex);
+	}
+	Shared shared = {};
+	Mtx_init(&shared.mutex, 4);
+	Cnd_init(&shared.condition);
+	const int slot = Tss_create(&shared.slot, slot_ends);
+	say("slot: %d empty %d", slot, Tss_get(shared.slot) == nullptr);
+	ThreadId thread = {};
+	Mtx_lock(&shared.mutex);
+	const int made = Thrd_create(&thread, work, &shared);
+	while (shared.turn != 1)
+		Cnd_wait(&shared.condition, &shared.mutex);
+	Time until = later(20);
+	const int late = Cnd_timedwait(&shared.condition, &shared.mutex, &until);
+	shared.turn = 2;
+	Cnd_signal(&shared.condition);
+	Mtx_unlock(&shared.mutex);
+	int result = 0;
+	const int same = Thrd_equal(thread, Thrd_current()), joined = Thrd_join(thread, &result);
+	say("thread: %d same %d joined %d result %d waited %d slots ended %d", made, same, joined, result, late, shared.ended);
+	Tss_delete(shared.slot);
+	Cnd_destroy(&shared.condition);
+	Mtx_destroy(&shared.mutex);
+	int once = 0;
+	Call_once(&once, count_once);
+	Call_once(&once, count_once);
+	say("once: %d", counted);
+}
+
+}
