@@ -419,6 +419,8 @@ static HRESULT WINAPI factory_QueryInterface(IClassFactory *iface, REFIID riid, 
 static ULONG WINAPI factory_AddRef(IClassFactory *iface) { return 2; }
 static ULONG WINAPI factory_Release(IClassFactory *iface) { return 1; }
 
+static IClassFactory device_factory;
+
 static HRESULT WINAPI factory_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **out)
 {
 	if (!out)
@@ -426,6 +428,8 @@ static HRESULT WINAPI factory_CreateInstance(IClassFactory *iface, IUnknown *out
 	*out = NULL;
 	if (outer)
 		return CLASS_E_NOAGGREGATION;
+	if (iface == &device_factory)
+		return device_unbegun(riid, out);
 	directinput *object = directinput_new();
 	if (!object)
 		return E_OUTOFMEMORY;
@@ -445,16 +449,21 @@ static HRESULT WINAPI factory_LockServer(IClassFactory *iface, BOOL lock)
 
 static const IClassFactoryVtbl factory_vtbl = {factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateInstance,
 	factory_LockServer};
-static IClassFactory factory = {&factory_vtbl};
+static IClassFactory factory = {&factory_vtbl}, device_factory = {&factory_vtbl};
 
 HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
 {
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	if (!same_guid(clsid, &CLSID_DirectInput8))
-		return CLASS_E_CLASSNOTAVAILABLE;
-	return factory_QueryInterface(&factory, riid, out);
+#ifdef OLDER
+	const GUID *const input = &CLSID_DirectInput, *const input_device = &CLSID_DirectInputDevice;
+#else
+	const GUID *const input = &CLSID_DirectInput8, *const input_device = &CLSID_DirectInputDevice8;
+#endif
+	if (same_guid(clsid, input))
+		return factory_QueryInterface(&factory, riid, out);
+	return same_guid(clsid, input_device) ? factory_QueryInterface(&device_factory, riid, out) : CLASS_E_CLASSNOTAVAILABLE;
 }
 
 HRESULT WINAPI DllCanUnloadNow(void) { return locks ? S_FALSE : S_OK; }
