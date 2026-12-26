@@ -249,3 +249,101 @@ static void edges(void)
 		DestroyMenu(menu);
 	}
 }
+
+/* Which item a number names, with menus inside menus, and what the calls on one item answer. */
+static void named(void)
+{
+	const HMENU menu = CreateMenu(), first = CreatePopupMenu(), second = CreatePopupMenu(), spare = CreatePopupMenu();
+	AppendMenuW(first, MF_STRING, 10, L"ten");
+	AppendMenuW(first, MF_STRING | MF_GRAYED, 11, L"eleven");
+	AppendMenuW(first, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(second, MF_STRING, 10, L"ten again");
+	AppendMenuW(second, MF_STRING, 21, L"twenty one");
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)first, L"first");
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)second, L"second");
+	AppendMenuW(menu, MF_STRING, 21, L"outer");
+	MENUITEMINFOW item = {sizeof item, MIIM_ID};
+	item.wID = 11;
+	SetMenuItemInfoW(menu, 1, TRUE, &item);
+	for (int which = -1; which < 26; which = which == 4 ? 10 : which == 11 ? 21 : which + 1)
+		for (int position = 0; position < 2; ++position) {
+			const UINT how = position ? MF_BYPOSITION : MF_BYCOMMAND;
+			WCHAR text[30] = L"-";
+			note("item %d %d:", which, position);
+			SetLastError(0xdeadbeef);
+			note(" state %x", GetMenuState(menu, which, how));
+			note(" %d", error());
+			note(" text %d", GetMenuStringW(menu, which, text, 30, how));
+			note(" %d", error());
+			note(" [%S]", text);
+			note(" long %d", GetMenuStringW(menu, which, NULL, 0, how));
+			note(" id %d", GetMenuItemID(menu, which));
+			note(" %d", error());
+			note(" sub %d", GetSubMenu(menu, which) != NULL);
+			note(" %d", error());
+			note(" enable %x", EnableMenuItem(menu, which, how | MF_GRAYED));
+			note(" %d", error());
+			note(" %x", EnableMenuItem(menu, which, how | MF_ENABLED));
+			note(" check %x", CheckMenuItem(menu, which, how | MF_CHECKED));
+			note(" %d", error());
+			note(" %x", CheckMenuItem(menu, which, how));
+			note(" default %d", SetMenuDefaultItem(menu, which, position));
+			note(" %d", error());
+			note(" is %d", GetMenuDefaultItem(menu, FALSE, 0) == (UINT)(ULONG_PTR)first ? -7 : (int)GetMenuDefaultItem(menu, FALSE, 0));
+			note(" %d", GetMenuDefaultItem(menu, TRUE, 0));
+			note(" %d\n", error());
+		}
+	note("no menu: state %x", GetMenuState(NULL, 0, 0));
+	note(" %d", error());
+	note(" count %d", GetMenuItemCount(NULL));
+	note(" %d", error());
+	note(" id %d", GetMenuItemID(NULL, 0));
+	note(" %d", error());
+	note(" sub %d", GetSubMenu(NULL, 0) != NULL);
+	note(" %d", error());
+	note(" default %d", GetMenuDefaultItem(NULL, 0, 0));
+	note(" %d", error());
+	note(" append %d", AppendMenuW(NULL, 0, 0, L"a"));
+	note(" %d", error());
+	note(" append a menu that isn't %d", AppendMenuW(menu, MF_POPUP, 0x1234, L"a"));
+	note(" %d", error());
+	note(" text %d", GetMenuStringW(NULL, 0, buffer, 3, 0));
+	note(" %d", error());
+	note(" enable %x", EnableMenuItem(NULL, 0, 0));
+	note(" %d", error());
+	note(" check %x", CheckMenuItem(NULL, 0, 0));
+	note(" %d", error());
+	note(" remove %d", RemoveMenu(NULL, 0, 0));
+	note(" %d", error());
+	note(" destroy %d", DestroyMenu(NULL));
+	note(" %d\n", error());
+	note("remove %d", RemoveMenu(menu, 99, MF_BYCOMMAND));
+	note(" %d", error());
+	note(" %d", RemoveMenu(menu, 9, MF_BYPOSITION));
+	note(" %d", error());
+	note(" inner %d", RemoveMenu(menu, 10, MF_BYCOMMAND));
+	note(" %d", error());
+	note(" left %d", GetMenuItemCount(first));
+	note(" %d", GetMenuItemCount(second));
+	note(" popup %d", RemoveMenu(menu, 0, MF_BYPOSITION));
+	note(" lives %d", IsMenu(first));
+	note(" delete %d", DeleteMenu(menu, 0, MF_BYPOSITION));
+	note(" lives %d\n", IsMenu(second));
+	item.fMask = MIIM_SUBMENU;
+	item.hSubMenu = spare;
+	AppendMenuW(menu, MF_STRING, 5, L"five");
+	note("give a menu %d", SetMenuItemInfoW(menu, 0, TRUE, &item));
+	note(" %d", error());
+	note(" id %d", GetMenuItemID(menu, 0));
+	item.hSubMenu = (HMENU)0x1234;
+	note(" one that isn't %d", SetMenuItemInfoW(menu, 0, TRUE, &item));
+	note(" %d", error());
+	item.hSubMenu = menu;
+	note(" itself %d", SetMenuItemInfoW(menu, 0, TRUE, &item));
+	note(" %d", error());
+	item.hSubMenu = NULL;
+	note(" none %d", SetMenuItemInfoW(menu, 0, TRUE, &item));
+	note(" lives %d\n", IsMenu(spare));
+	DestroyMenu(menu);
+	DestroyMenu(first);
+}
