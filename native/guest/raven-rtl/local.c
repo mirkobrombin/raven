@@ -311,17 +311,15 @@ static HLOCAL resize_block(heap_side side, HLOCAL handle, SIZE_T size, UINT flag
 		LAST_ERROR = ERROR_INVALID_HANDLE;
 		return NULL;
 	}
-	if (flags & LOCAL_MODIFY) {
-		if (flags & LOCAL_MOVEABLE) {
-			lock_tables();
-			BOOLEAN kept = address_map_put(&movable_blocks, (ULONG_PTR)handle, (ULONG_PTR)handle, FALSE);
-			unlock_tables();
-			if (!kept) {
-				LAST_ERROR = ERROR_NOT_ENOUGH_MEMORY;
-				return NULL;
-			}
-		}
-		return handle;
+	if (flags & LOCAL_MODIFY)
+		return modify_block(side, handle, block, old, flags);
+	if (!size && any_movable()) {
+		lock_tables();
+		const address_slot *item = address_map_find(&block_marks, (ULONG_PTR)handle);
+		const BOOLEAN locked = item && item->value & MOST_LOCKS;
+		unlock_tables();
+		if (locked)
+			return NULL;
 	}
 	PVOID moved = allocate(flags & LOCAL_ZEROINIT, size);
 	if (!moved) {
@@ -352,6 +350,9 @@ static HLOCAL resize_block(heap_side side, HLOCAL handle, SIZE_T size, UINT flag
 	release((ULONG_PTR)handle);
 	return moved;
 }
+
+HLOCAL WINAPI RavenLocalReAlloc(HLOCAL handle, SIZE_T size, UINT flags) { return resize_block(on_local, handle, size, flags); }
+HLOCAL WINAPI RavenGlobalReAlloc(HLOCAL handle, SIZE_T size, UINT flags) { return resize_block(on_global, handle, size, flags); }
 
 /* ---- for the runtime, which hands a program blocks it frees with LocalFree and reads the blocks of handles a program gives it; none of these
    touches the thread's last error ---- */
