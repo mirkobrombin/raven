@@ -94,3 +94,65 @@ static void leave(const worker *own)
 		Sleep(1);
 	CloseHandle(own->done);
 }
+
+static void before(void)
+{
+	DWORD queue = 77, task = 77;
+	IRtwqAsyncResult *result = NULL;
+	worker one;
+	make(&one);
+	note("before: allocate %lx", call_RtwqAllocateWorkQueue(RTWQ_STANDARD_WORKQUEUE, &queue));
+	note(" serial %lx", call_RtwqAllocateSerialWorkQueue(RTWQ_CALLBACK_QUEUE_STANDARD, &queue));
+	note(" shared %lx", call_RtwqLockSharedWorkQueue(L"Audio", 0, &task, &queue));
+	note(" lock %lx", call_RtwqLockWorkQueue(RTWQ_CALLBACK_QUEUE_STANDARD));
+	note(" result %lx", call_RtwqCreateAsyncResult(NULL, &one.face, NULL, &result));
+	if (result) {
+		note(" put %lx", call_RtwqPutWorkItem(RTWQ_CALLBACK_QUEUE_STANDARD, 0, result));
+		note(" schedule %lx", call_RtwqScheduleWorkItem(result, -10, NULL));
+		note(" invoke %lx", call_RtwqInvokeCallback(result));
+		note(" ran %d", WaitForSingleObject(one.done, 200) == WAIT_OBJECT_0);
+		IRtwqAsyncResult_Release(result);
+	}
+	note(" periodic %lx\n", call_RtwqAddPeriodicCallback(tick, NULL, &task));
+	note("lock platform %lx", call_RtwqLockPlatform());
+	note(" unlock %lx", call_RtwqUnlockPlatform());
+	note(" shut down %lx\n", call_RtwqShutdown());
+	leave(&one);
+}
+
+static void results(void)
+{
+	static const struct {
+		const char *name;
+		const GUID *iid;
+	} faces[] = {{"IUnknown", &IID_IUnknown}, {"IRtwqAsyncResult", &IID_IRtwqAsyncResult}, {"IRtwqAsyncCallback", &IID_IRtwqAsyncCallback}, {"IMarshal", &IID_IMarshal}};
+	IRtwqAsyncResult *result = NULL;
+	IUnknown *out;
+	worker one;
+	make(&one);
+	note("result: %lx", call_RtwqCreateAsyncResult((IUnknown *)&one.face, &one.face, (IUnknown *)&one.face, &result));
+	note(" references %ld", one.references);
+	for (int at = 0; at < ARRAYSIZE(faces); ++at) {
+		out = NULL;
+		note(" %s", faces[at].name);
+		note(" %lx", IRtwqAsyncResult_QueryInterface(result, faces[at].iid, (void **)&out));
+		if (out)
+			IUnknown_Release(out);
+	}
+	note("\n status %lx", IRtwqAsyncResult_GetStatus(result));
+	note(" %lx", IRtwqAsyncResult_SetStatus(result, E_FAIL));
+	note(" %lx", IRtwqAsyncResult_GetStatus(result));
+	note(" state %lx", IRtwqAsyncResult_GetState(result, &out));
+	note(" object %lx", IRtwqAsyncResult_GetObject(result, &out));
+	note(" borrowed %d", IRtwqAsyncResult_GetStateNoAddRef(result) == (IUnknown *)&one.face);
+	note(" references %ld", one.references);
+	const RTWQASYNCRESULT *const inside = (const RTWQASYNCRESULT *)result;
+	note(" inside %lx %d event %d", inside->hrStatusResult, inside->pCallback == &one.face, inside->hEvent != NULL);
+	note(" gone %lu", IRtwqAsyncResult_Release(result));
+	note(" references %ld\n", one.references);
+	note("nothing: %lx", call_RtwqCreateAsyncResult(NULL, NULL, NULL, &result));
+	note(" state %lx", IRtwqAsyncResult_GetState(result, &out));
+	note(" object %lx\n", IRtwqAsyncResult_GetObject(result, &out));
+	IRtwqAsyncResult_Release(result);
+	leave(&one);
+}
