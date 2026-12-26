@@ -68,3 +68,101 @@ bool takes_marks(uint16_t script)
 {
 	return (script >= neutral_script && script <= 0xa) || script == 0xc || script == mathematical_script || script == symbol_script || script == 0xc3;
 }
+
+void join_marks(Units &units)
+{
+	std::vector<size_t> marks;
+	for (size_t i = 0; i < units.size(); ++i)
+		if (units[i].script == joined_marks)
+			marks.push_back(i);
+	for (const auto i : marks) {
+		if (!i || !takes_marks(units[i - 1].script))
+			continue;
+		const uint16_t own = units[i - 1].script;
+		for (size_t at = i; at && units[at - 1].script == own; --at)
+			units[at - 1].script = joined_marks;
+	}
+	const auto weak = [](TextDirection direction) {
+		return direction == TextDirection::european_separator || direction == TextDirection::european_terminator || direction == TextDirection::common_separator ||
+			direction == TextDirection::boundary || direction == TextDirection::blank || direction == TextDirection::neutral || direction == TextDirection::mark;
+	};
+	for (const auto i : marks) {
+		if (units[i].direction != TextDirection::mark)
+			continue;
+		if (!i) {
+			units[i].direction = TextDirection::left;
+			units[i].joins = false;
+		} else if (weak(units[i - 1].direction) && (units[i - 1].script == joined_marks || units[i - 1].script == blank_script)) {
+			// A sign with a mark is written like a letter.
+			units[i - 1].direction = units[i].direction = TextDirection::left;
+		}
+	}
+}
+
+void substitute_digits(Units &units, std::u16string_view text, const TextItemSettings &settings)
+{
+	const auto national = digits_of_language(settings.language & 0x3ff);
+	if (!national)
+		return;
+	std::optional<uint16_t> letters;
+	for (size_t i = 0; i < units.size(); ++i) {
+		auto &unit = units[i];
+		if (unit.direction == TextDirection::paragraph)
+			letters.reset();
+		else if (unit.direction <= TextDirection::arabic && unit.script != control_script)
+			letters = text_scripts()[unit.script].language;
+		if (text[i] < u'0' || text[i] > u'9')
+			continue;
+		unit.substituted = true;
+		if (const auto wanted = settings.digits_by_context && letters ? digits_of_language(*letters) : national)
+			unit.script = *wanted;
+	}
+}
+
+bool needs_order(const Units &units, const TextItemSettings &settings)
+{
+	return settings.level || std::any_of(units.begin(), units.end(), [](const Unit &unit) {
+		switch (unit.direction) {
+		case TextDirection::right: case TextDirection::arabic: case TextDirection::arabic_number: case TextDirection::paragraph:
+		case TextDirection::segment: case TextDirection::left_embedding: case TextDirection::left_override:
+		case TextDirection::right_embedding: case TextDirection::right_override: case TextDirection::embedding_end:
+			return true;
+		default:
+			return unit.substituted;
+		}
+	});
+}
+
+void take_run(Unit &unit, const Unit &from)
+{
+	unit.script = from.script;
+	unit.level = from.level;
+	unit.right = from.right;
+	unit.layout = from.layout;
+}
+
+// Each character has the direction of its own script.
+void order_by_script(Units &units)
+{
+	for (size_t i = 0; i < units.size(); ++i) {
+		auto &unit = units[i];
+		if ((unit.joins || unit.direction == TextDirection::mark) && i && units[i - 1].script != control_script) {
+			if (unit.joins)
+				unit.script = units[i - 1].script;
+			unit.direction = units[i - 1].direction;
+		}
+		if ((unit.direction == TextDirection::right || unit.direction == TextDirection::arabic) && unit.script != control_script) {
+			unit.level = 1;
+			unit.right = unit.layout = true;
+		} else if (unit.direction == TextDirection::arabic_number) {
+			unit.level = 2;
+			unit.layout = true;
+		}
+	}
+	for (size_t i = 1; i < units.size(); ++i)
+		if (units[i].script == blank_script && units[i - 1].script != control_script && units[i - 1].script != blank_script)
+			take_run(units[i], units[i - 1]);
+	const auto first = std::find_if(units.begin(), units.end(), [](const Unit &unit) { return unit.script != blank_script; });
+	if (first != units.end() && first->script != control_script)
+		std::for_each(units.begin(), first, [&](Unit &unit) { take_run(unit, *first); });
+}
