@@ -175,3 +175,98 @@ ASN1error_e ASN1 ASN1_SetEncoderOption(ASN1encoding_t encoding, ASN1optionparam_
 	}
 	return ASN1EncSetError(encoding, ASN1_SUCCESS);
 }
+
+ASN1error_e ASN1 ASN1_GetEncoderOption(ASN1encoding_t encoding, ASN1optionparam_t *option)
+{
+	if (!encoding || !option)
+		return ASN1_ERR_BADARGS;
+	if (option->eOption != ASN1OPT_GET_RULE)
+		return ASN1EncSetError(encoding, ASN1_ERR_BADARGS);
+	option->eRule = encoding->eRule;
+	return ASN1EncSetError(encoding, ASN1_SUCCESS);
+}
+
+ASN1error_e ASN1 ASN1_CreateDecoderEx(ASN1module_t module, ASN1decoding_t *made, ASN1octet_t *bytes, ASN1uint32_t size, ASN1decoding_t parent, ASN1uint32_t flags)
+{
+	(void)flags;
+	if (!module || !made)
+		return ASN1_ERR_BADARGS;
+	decoder *const own = take_memory(sizeof *own), *const above = (decoder *)parent;
+	*made = &own->seen;
+	if (!own)
+		return ASN1_ERR_MEMORY;
+	own->seen.magic = 0x44434544;
+	own->seen.module = module;
+	own->seen.eRule = parent ? parent->eRule : module->eRule;
+	own->seen.dwFlags = module->dwFlags;
+	if (bytes && size) {
+		own->seen.buf = own->seen.pos = bytes;
+		own->seen.size = size;
+		own->seen.dwFlags |= ASN1DECODE_SETBUFFER;
+	}
+	if (above) {
+		own->parent = above;
+		own->next = above->children;
+		above->children = own;
+	}
+	return ASN1_SUCCESS;
+}
+
+ASN1error_e ASN1 ASN1_CreateDecoder(ASN1module_t module, ASN1decoding_t *made, ASN1octet_t *bytes, ASN1uint32_t size, ASN1decoding_t parent)
+{
+	return ASN1_CreateDecoderEx(module, made, bytes, size, parent, 0);
+}
+
+/* A message that breaks off leaves decoders of its inner parts behind. */
+static void close_children(decoder *own)
+{
+	while (own->children)
+		ASN1_CloseDecoder(&own->children->seen);
+}
+
+void ASN1 ASN1_CloseDecoder(ASN1decoding_t decoding)
+{
+	decoder *const own = (decoder *)decoding;
+	if (!own)
+		return;
+	close_children(own);
+	if (own->parent)
+		for (decoder **link = &own->parent->children; *link; link = &(*link)->next)
+			if (*link == own) {
+				*link = own->next;
+				break;
+			}
+	drop_memory(own);
+}
+
+static decoder *outermost(ASN1decoding_t decoding)
+{
+	decoder *own = (decoder *)decoding;
+	while (own->parent)
+		own = own->parent;
+	return own;
+}
+
+static BOOL in_room(const decoder *own, const void *memory)
+{
+	return own->has_room && (const ASN1octet_t *)memory >= own->room && (const ASN1octet_t *)memory < own->room + own->room_size;
+}
+
+void *ASN1 ASN1DecAlloc(ASN1decoding_t decoding, ASN1uint32_t size)
+{
+	decoder *const own = outermost(decoding);
+	void *memory = NULL;
+	if (own->has_room) {
+		const ASN1uint32_t whole = (size + 7) & ~7u;
+		own->room_needed += whole;
+		if (whole >= size && whole <= own->room_size - own->room_used) {
+			memory = own->room + own->room_used;
+			own->room_used += whole;
+			ZeroMemory(memory, whole);
+		}
+	} else
+		memory = take_memory(size);
+	if (!memory)
+		ASN1DecSetError(decoding, ASN1_ERR_MEMORY);
+	return memory;
+}
