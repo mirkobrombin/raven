@@ -118,3 +118,101 @@ std::vector<uint8_t> standard_profile()
 	out.patch(0, uint32_t(out.bytes.size()));
 	return out.bytes;
 }
+
+class ColorProfiles {
+public:
+	ColorProfiles(KernelContext &context, bool wide) : context(context), wide(wide) {}
+
+	void directory(ApiCall &call) const
+	{
+		if (call[0] || !call[2]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		(void)folder();
+		give(call, 1, 2, std::u16string(color_folder));
+	}
+	// GetStandardColorSpaceProfile(machine, space, name, size)
+	void standard(ApiCall &call) const
+	{
+		constexpr uint32_t srgb = 0x73524742, windows_space = 0x57696e20;
+		if (!here(call))
+			return;
+		if (!call[3]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (call.u32(1) != srgb && call.u32(1) != windows_space) {
+			call.fail(error_file_not_found);
+			return;
+		}
+		(void)folder();
+		give(call, 2, 3, std::u16string(color_folder) + u'\\' + std::u16string(standard_name));
+	}
+	// EnumColorProfiles(machine, wanted, names, size, count): the names one after the other, with an empty one at the end.
+	void list(ApiCall &call) const
+	{
+		if (!here(call))
+			return;
+		if (!call[1] || !call[3]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		std::vector<std::u16string> names;
+		std::error_code error;
+		for (const auto &file : std::filesystem::directory_iterator(folder(), error))
+			if (file.is_regular_file(error) && is_wanted(call, file.path()))
+				names.push_back(from_utf8(file.path().filename().string()));
+		std::sort(names.begin(), names.end());
+		std::vector<uint8_t> bytes;
+		for (const auto &name : names)
+			append(bytes, name);
+		append(bytes, u"");
+		const uint32_t capacity = call.load<uint32_t>(call[3]);
+		call.store<uint32_t>(call[3], uint32_t(bytes.size()));
+		if (call[4])
+			call.store<uint32_t>(call[4], uint32_t(names.size()));
+		if (!call[2] || capacity < bytes.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		call.write(call[2], bytes);
+		call.ret(1);
+	}
+	void install(ApiCall &call) const
+	{
+		const auto name = named(call);
+		if (!name)
+			return;
+		const auto from = context.paths.resolve(*name);
+		std::error_code error;
+		if (!from || !from->exists || !std::filesystem::is_regular_file(from->host, error)) {
+			call.fail(error_file_not_found);
+			return;
+		}
+		const auto target = folder() / to_utf8(last_part(*name));
+		if (!std::filesystem::equivalent(from->host, target, error))
+			std::filesystem::copy_file(from->host, target, std::filesystem::copy_options::overwrite_existing, error);
+		if (error && !std::filesystem::exists(target))
+			call.fail(5);
+		else
+			call.ret(1);
+	}
+	// UninstallColorProfile(machine, name, delete): what is in the folder is installed, so a profile is taken away with its file.
+	void uninstall(ApiCall &call) const
+	{
+		const auto name = named(call);
+		if (!name)
+			return;
+		const auto found = context.paths.resolve(std::u16string(color_folder) + u'\\' + last_part(*name));
+		if (!found || !found->exists) {
+			call.fail(error_file_not_found);
+			return;
+		}
+		std::error_code error;
+		if (call.u32(2))
+			std::filesystem::remove(found->host, error);
+		if (error)
+			call.fail(5);
+		else
+			call.ret(1);
