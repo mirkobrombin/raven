@@ -2334,36 +2334,8 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		add(by_name ? "glUnmapNamedBuffer" : "glUnmapBuffer", 1,
 			[&s, which](ApiCall &call) { call.ret(s.mappings.unmap(s.selected(call).context, which(call))); });
 	};
-	add("glMapBufferRange", 4, [map_range](ApiCall &call) { call.ret(map_range(call, call.u32(0), call[1], call[2], call.u32(3))); });
-	add("glMapBuffer", 2, [map_range](ApiCall &call) {
-		GLint64 size = 0;
-		if (bound_buffer(buffer_binding(call.u32(0)))) glGetBufferParameteri64v(call.u32(0), GL_BUFFER_SIZE, &size);
-		const auto access = call.u32(1) == GL_READ_ONLY ? GL_MAP_READ_BIT : call.u32(1) == GL_WRITE_ONLY ? GL_MAP_WRITE_BIT :
-			call.u32(1) == GL_READ_WRITE ? GL_MAP_READ_BIT | GL_MAP_WRITE_BIT : 0;
-		call.ret(map_range(call, call.u32(0), 0, uint64_t(std::max<GLint64>(size, 0)), access));
-	});
-	add("glFlushMappedBufferRange", 3, [&s](ApiCall &call) {
-		const auto found = s.mappings.find({s.selected(call).context, bound_buffer(buffer_binding(call.u32(0)))});
-		if (found == s.mappings.end() || !(found->second.access & GL_MAP_FLUSH_EXPLICIT_BIT) || call[1] > found->second.length ||
-			call[2] > found->second.length - call[1]) {
-			glFlushMappedBufferRange(call.u32(0), GLintptr(call[1]), GLsizeiptr(call[2]));
-			return;
-		}
-		const auto bytes = call.read(found->second.address + call[1], size_t(call[2]));
-		glBufferSubData(call.u32(0), GLintptr(found->second.offset + call[1]), GLsizeiptr(call[2]), bytes.data());
-	});
-	add("glUnmapBuffer", 1, [&s](ApiCall &call) {
-		const auto found = s.mappings.find({s.selected(call).context, bound_buffer(buffer_binding(call.u32(0)))});
-		if (found == s.mappings.end()) { call.ret(glUnmapBuffer(call.u32(0))); return; }
-		const auto mapping = found->second;
-		s.mappings.erase(found);
-		if ((mapping.access & GL_MAP_WRITE_BIT) && !(mapping.access & GL_MAP_FLUSH_EXPLICIT_BIT)) {
-			const auto bytes = s.process.read_memory(mapping.address, size_t(mapping.length));
-			glBufferSubData(call.u32(0), GLintptr(mapping.offset), GLsizeiptr(mapping.length), bytes.data());
-		}
-		s.process.unmap_memory(mapping.address);
-		call.ret(GL_TRUE);
-	});
+	add_mapping(bound, false);
+	add_mapping(named, true);
 
 	// Queries: a query buffer bound takes the result at an offset instead of client memory.
 	const auto query_object = [&add]<typename T>(const char *name, void (*function)(GLuint, GLenum, T *)) {
@@ -2449,6 +2421,49 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		call.ret(errors.front());
 		errors.erase(errors.begin());
 	});
+
+	add("glCreateShaderProgramv", 3, [](ApiCall &call) {
+		const auto strings = guest_strings(call, call[2], call.i32(1));
+		std::vector<const char *> pointers;
+		for (const auto &text : strings) pointers.push_back(text.c_str());
+		call.ret(RAVEN_GL_HOST(glCreateShaderProgramv)(call.u32(0), call.i32(1), pointers.data()));
+	});
+	add("glGetProgramStringARB", 3, [](ApiCall &call) {
+		GLint length = 0;
+		RAVEN_GL_HOST(glGetProgramivARB)(call.u32(0), GL_PROGRAM_LENGTH_ARB, &length);
+		output<uint8_t>(call, call[2], size_t(std::max(length, 0)),
+			[&](uint8_t *text) { RAVEN_GL_HOST(glGetProgramStringARB)(call.u32(0), call.u32(1), text); });
+	});
+	add("glDebugMessageCallback", 2, [&s](ApiCall &call) {
+		auto &debug = s.contexts.at(s.selected(call).context).debug;
+		if (!debug) debug = std::make_unique<OpenGLDebug>();
+		debug->listen(call[0], call[1]);
+	});
+	add("glObjectPtrLabel", 3, [&s](ApiCall &call) {
+		const auto found = s.syncs.find(call[0]);
+		std::string text;
+		if (call[2] && call.i32(1) < 0) text = call.narrow(call[2], 65536);
+		else if (call[2]) {
+			if (call.u32(1) > 65536) throw std::runtime_error("OpenGL label exceeds bounds");
+			const auto bytes = call.read(call[2], call.u32(1));
+			text.assign(bytes.begin(), bytes.end());
+		}
+		RAVEN_GL_HOST(glObjectPtrLabel)(found == s.syncs.end() ? nullptr : found->second, GLsizei(text.size()), call[2] ? text.c_str() : nullptr);
+	});
+	add("glGetObjectPtrLabel", 4, [&s, text_output](ApiCall &call) {
+		const auto found = s.syncs.find(call[0]);
+		text_output(call, 1, 2, 3, [&](GLsizei *length, char *text) {
+			RAVEN_GL_HOST(glGetObjectPtrLabel)(found == s.syncs.end() ? nullptr : found->second, call.i32(1), length, text);
+		});
+	});
+	register_opengl_rows(placer);
+	// The other names of the calls above, which do the same.
+	for (const auto &known : opengl_calls()) {
+		if (known.alias.empty()) continue;
+		const auto same = registry.find(known.alias);
+		if (!same) throw std::logic_error("OpenGL call " + std::string(known.name) + " is another name of none");
+		registry.add(known.name, same->first, same->second);
+	}
 }
 
 }
