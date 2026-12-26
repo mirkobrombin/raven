@@ -187,3 +187,100 @@ static HRESULT WINAPI searcher_put_ServiceID(searcher *self, BSTR value)
 	self->service = made;
 	return S_OK;
 }
+
+static HRESULT WINAPI searcher_Search(searcher *self, BSTR criteria, IDispatch **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return criteria_read(criteria ? criteria : L"") ? search_result_new(out) : WU_E_INVALID_CRITERIA;
+}
+
+static HRESULT WINAPI searcher_BeginSearch(searcher *self, BSTR criteria, IUnknown *callback, VARIANT state, IDispatch **out)
+{
+	search_job *made;
+	IDispatch *named = NULL;
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!callback)
+		return E_POINTER;
+	made = thing_new(sizeof *made, search_job_methods, &search_job_kind);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+	status = made->done ? VariantCopy(&made->state, &state) : E_OUTOFMEMORY;
+	if (SUCCEEDED(status))
+		status = searcher_Search(self, criteria, &made->result);
+	if (SUCCEEDED(status) && FAILED(IUnknown_QueryInterface(callback, &IID_ISearchCompletedCallback, (void **)&made->callback))) {
+		made->callback = NULL;
+		status = IUnknown_QueryInterface(callback, &IID_IDispatch, (void **)&named);
+		if (SUCCEEDED(status)) {
+			status = CoMarshalInterThreadInterfaceInStream(&IID_IDispatch, (IUnknown *)named, &made->named);
+			IDispatch_Release(named);
+		}
+	}
+	if (SUCCEEDED(status)) {
+		thing_AddRef(made);
+		if (!QueueUserWorkItem(search_job_run, made, WT_EXECUTELONGFUNCTION)) {
+			status = HRESULT_FROM_WIN32(GetLastError());
+			thing_Release(made);
+		}
+	}
+	if (FAILED(status)) {
+		thing_Release(made);
+		return status;
+	}
+	*out = (IDispatch *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI searcher_EndSearch(searcher *self, IDispatch *job, IDispatch **out)
+{
+	search_job *const ended = (search_job *)job;
+	if (!job || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (ended->base.methods != search_job_methods)
+		return E_INVALIDARG;
+	WaitForSingleObject(ended->done, INFINITE);
+	return copy_object(out, ended->result);
+}
+
+/* A quote in a text of the criteria stands in brackets. */
+static HRESULT WINAPI searcher_EscapeString(searcher *self, BSTR text, BSTR *out)
+{
+	const UINT length = SysStringLen(text);
+	UINT at, quotes = 0, to = 0;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!length)
+		return S_OK;
+	for (at = 0; at < length; ++at)
+		quotes += text[at] == '\'';
+	*out = SysAllocStringLen(NULL, length + quotes * 2);
+	if (!*out)
+		return E_OUTOFMEMORY;
+	for (at = 0; at < length; ++at) {
+		const BOOL quote = text[at] == '\'';
+		if (quote)
+			(*out)[to++] = '[';
+		(*out)[to++] = text[at];
+		if (quote)
+			(*out)[to++] = ']';
+	}
+	return S_OK;
+}
+
+HRESULT history_query(LONG start, LONG count, IDispatch **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return start < 0 || count <= 0 ? WU_E_INVALIDINDEX : give_new(list_new(LIST_FIXED, TRUE, &IID_IUpdateHistoryEntryCollection), out);
+}
+
+static HRESULT WINAPI searcher_QueryHistory(searcher *self, LONG start, LONG count, IDispatch **out) { return history_query(start, count, out); }
+static HRESULT WINAPI searcher_GetTotalHistoryCount(searcher *self, LONG *out) { return out ? (*out = 0, S_OK) : E_POINTER; }
