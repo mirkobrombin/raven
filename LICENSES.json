@@ -1375,6 +1375,7 @@
         "native/guest/raven-d3dx11/device.c",
         "native/guest/raven-d3dx11/drawing.h",
         "native/guest/raven-d3dx11/drawing_device.c",
+        "native/guest/raven-d3dx11/fonts.c",
         "native/guest/raven-d3dx11/formats.c",
         "native/guest/raven-d3dx11/helper.h",
         "native/guest/raven-d3dx11/image.c",
