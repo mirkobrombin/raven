@@ -79,3 +79,91 @@ static void tell_registry(void)
 			tell_key(path, 0);
 		}
 }
+
+static void search(IFilterMapper *mapper, const char *name, DWORD merit, BOOL needs_input, const GUID *major, const GUID *minor, BOOL shows, BOOL needs_output,
+	const GUID *out_major, const GUID *out_minor)
+{
+	IEnumRegFilters *list = NULL;
+	REGFILTER *one;
+	ULONG given;
+	const HRESULT status = IFilterMapper_EnumMatchingFilters(mapper, &list, merit, needs_input, *major, *minor, shows, needs_output, *out_major, *out_minor);
+	note(" %s %x", name, (UINT)status);
+	if (SUCCEEDED(status) && list) {
+		while (IEnumRegFilters_Next(list, 1, &one, &given) == S_OK) {
+			if (!memcmp(&one->Clsid, &own_filter, 15))
+				note(" %d \"%S\"", one->Clsid.Data4[7], one->Name);
+			CoTaskMemFree(one);
+		}
+		IEnumRegFilters *copy = (void *)7;
+		const HRESULT copied = IEnumRegFilters_Clone(list, &copy);
+		note(" copy %x", (UINT)copied);
+		if (SUCCEEDED(copied) && copy)
+			IEnumRegFilters_Release(copy);
+		note(" skip %x", (UINT)IEnumRegFilters_Skip(list, 1));
+		note(" reset %x", (UINT)IEnumRegFilters_Reset(list));
+		note(" next %x", (UINT)IEnumRegFilters_Next(list, 0, &one, &given));
+		IEnumRegFilters_Release(list);
+	}
+	note("\n");
+}
+
+static void searches(IFilterMapper *mapper)
+{
+	search(mapper, "any", 0, FALSE, &GUID_NULL, &GUID_NULL, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "liked", MERIT_NORMAL + 1, FALSE, &GUID_NULL, &GUID_NULL, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "input", 0, TRUE, &GUID_NULL, &GUID_NULL, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "own input", 0, TRUE, &own_major, &GUID_NULL, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "own minor", 0, TRUE, &own_major, &own_minor, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "other minor", 0, TRUE, &own_major, &other_minor, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "not needed", 0, FALSE, &own_major, &other_minor, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "shows", 0, TRUE, &own_major, &own_minor, TRUE, FALSE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "output", 0, TRUE, &own_major, &own_minor, FALSE, TRUE, &GUID_NULL, &GUID_NULL);
+	search(mapper, "own output", 0, TRUE, &own_major, &own_minor, FALSE, TRUE, &own_major, &own_minor);
+	search(mapper, "other output", 0, TRUE, &own_major, &own_minor, FALSE, TRUE, &own_major, &other_minor);
+}
+
+static void tell_property(IPropertyBag *bag, const WCHAR *name)
+{
+	VARIANT value;
+	VariantInit(&value);
+	const HRESULT status = IPropertyBag_Read(bag, name, &value, NULL);
+	note(" %S %x %d", name, (UINT)status, value.vt);
+	if (SUCCEEDED(status) && value.vt == VT_BSTR)
+		note(" \"%S\"", value.bstrVal);
+	else if (SUCCEEDED(status) && value.vt == (VT_ARRAY | VT_UI1)) {
+		BYTE *bytes;
+		LONG last = -1;
+		SafeArrayGetUBound(value.parray, 1, &last);
+		SafeArrayAccessData(value.parray, (void **)&bytes);
+		for (LONG at = 0; at <= last; ++at)
+			note("%c%02x", at ? ' ' : ':', bytes[at]);
+		SafeArrayUnaccessData(value.parray);
+	}
+	VariantClear(&value);
+}
+
+/* The same filters as objects that name them, which the newer interfaces give. */
+static void tell_names(IEnumMoniker *list)
+{
+	IMoniker *one;
+	while (IEnumMoniker_Next(list, 1, &one, NULL) == S_OK) {
+		WCHAR *name = NULL;
+		IPropertyBag *bag = NULL;
+		if (SUCCEEDED(IMoniker_GetDisplayName(one, NULL, NULL, &name)) && name) {
+			WCHAR *found = name;
+			while (*found && CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, found, 9, L"{0B1F1C51", 9) != CSTR_EQUAL)
+				++found;
+			if (*found && SUCCEEDED(IMoniker_BindToStorage(one, NULL, NULL, &IID_IPropertyBag, (void **)&bag))) {
+				note("  name \"%S\"", name);
+				tell_property(bag, L"FriendlyName");
+				tell_property(bag, L"CLSID");
+				tell_property(bag, L"FilterData");
+				tell_property(bag, L"Merit");
+				note("\n");
+				IPropertyBag_Release(bag);
+			}
+			CoTaskMemFree(name);
+		}
+		IMoniker_Release(one);
+	}
+}
