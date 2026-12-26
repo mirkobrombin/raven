@@ -242,3 +242,61 @@ static void faces(const GUID *class, const char *name)
 	note("\n");
 	IUnknown_Release(object);
 }
+
+void raven_entry(void)
+{
+	static WCHAR first[] = L"First", second[] = L"Second", third[] = L"Third", film[] = L"Own film", other[] = L"Other", kind[] = L"Kind", missing[] = L"Missing";
+	IFilterMapper *mapper = NULL;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	faces(&CLSID_FilterMapper, "older");
+	faces(&CLSID_FilterMapper2, "newer");
+	drop_class(&own_filter);
+	drop_class(&other_filter);
+	drop_class(&own_instance);
+	HRESULT status = CoCreateInstance(&CLSID_FilterMapper, NULL, CLSCTX_INPROC_SERVER, &IID_IFilterMapper, (void **)&mapper);
+	note("mapper %x\n", (UINT)status);
+	note("pin without a class %x\n", (UINT)IFilterMapper_RegisterPin(mapper, own_filter, first, FALSE, FALSE, FALSE, FALSE, GUID_NULL, NULL));
+	note("filter without a class %x\n", (UINT)IFilterMapper_RegisterFilter(mapper, other_filter, other, MERIT_NORMAL));
+	tell_registry();
+	make_class(&own_filter, L"Class name");
+	note("filter %x\n", (UINT)IFilterMapper_RegisterFilter(mapper, own_filter, film, MERIT_NORMAL));
+	note("pins %x", (UINT)IFilterMapper_RegisterPin(mapper, own_filter, first, FALSE, FALSE, FALSE, TRUE, GUID_NULL, NULL));
+	note(" %x", (UINT)IFilterMapper_RegisterPin(mapper, own_filter, second, TRUE, FALSE, TRUE, FALSE, other_filter, film));
+	note(" %x", (UINT)IFilterMapper_RegisterPin(mapper, own_filter, third, FALSE, TRUE, FALSE, FALSE, GUID_NULL, first));
+	note(" without a name %x\n", (UINT)IFilterMapper_RegisterPin(mapper, own_filter, NULL, FALSE, TRUE, FALSE, FALSE, GUID_NULL, NULL));
+	note("types %x", (UINT)IFilterMapper_RegisterPinType(mapper, own_filter, first, own_major, own_minor));
+	note(" %x", (UINT)IFilterMapper_RegisterPinType(mapper, own_filter, first, own_major, own_minor));
+	note(" %x", (UINT)IFilterMapper_RegisterPinType(mapper, own_filter, second, own_major, GUID_NULL));
+	note(" %x", (UINT)IFilterMapper_RegisterPinType(mapper, own_filter, third, own_major, own_minor));
+	note(" on no pin %x", (UINT)IFilterMapper_RegisterPinType(mapper, own_filter, missing, own_major, own_minor));
+	note(" without a name %x\n", (UINT)IFilterMapper_RegisterPinType(mapper, own_filter, NULL, own_major, own_minor));
+	tell_registry();
+	mapper = anew(mapper);
+	searches(mapper);
+	newer_searches();
+	note("instance %x\n", (UINT)IFilterMapper_RegisterFilterInstance(mapper, own_filter, kind, (CLSID *)&own_instance));
+	note("no name %x\n", (UINT)IFilterMapper_RegisterFilter(mapper, own_filter, NULL, MERIT_NORMAL));
+	note("again %x\n", (UINT)IFilterMapper_RegisterFilter(mapper, own_filter, other, MERIT_PREFERRED));
+	mapper = anew(mapper);
+	search(mapper, "liked", MERIT_NORMAL + 1, FALSE, &GUID_NULL, &GUID_NULL, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	note("away pin %x", (UINT)IFilterMapper_UnregisterPin(mapper, own_filter, second));
+	note(" %x", (UINT)IFilterMapper_UnregisterPin(mapper, own_filter, second));
+	note(" %x\n", (UINT)IFilterMapper_UnregisterPin(mapper, own_filter, NULL));
+	note("away instance %x\n", (UINT)IFilterMapper_UnregisterFilterInstance(mapper, own_instance));
+	note("away filter %x", (UINT)IFilterMapper_UnregisterFilter(mapper, own_filter));
+	note(" %x", (UINT)IFilterMapper_UnregisterFilter(mapper, own_filter));
+	note(" %x\n", (UINT)IFilterMapper_UnregisterFilter(mapper, other_filter));
+	tell_registry();
+	search(mapper, "any", 0, FALSE, &GUID_NULL, &GUID_NULL, FALSE, FALSE, &GUID_NULL, &GUID_NULL);
+	note("nowhere to %x\n", (UINT)IFilterMapper_EnumMatchingFilters(mapper, NULL, 0, FALSE, GUID_NULL, GUID_NULL, FALSE, FALSE, GUID_NULL, GUID_NULL));
+	IFilterMapper_Release(mapper);
+	drop_class(&own_filter);
+	drop_class(&other_filter);
+	drop_class(&own_instance);
+	CoUninitialize();
+	measured_end();
+}
