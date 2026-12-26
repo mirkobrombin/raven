@@ -185,3 +185,67 @@ static void rewritten(void)
 				popup = kept;
 			}
 }
+
+/* Rooms too small, sizes of the structure, the numbers that stand for a system's bitmap, and state bits. */
+static void edges(void)
+{
+	HMENU menu = begun(0);
+	for (UINT room = 0; room < 7; ++room) {
+		note("room %d", room);
+		read(menu, MIIM_TYPE, TRUE, room);
+		read(menu, MIIM_STRING, TRUE, room);
+		read(menu, MIIM_STRING, FALSE, room);
+		buffer[0] = narrow ? '#' : L'#';
+		buffer[1] = 0;
+		note(" | %d", narrow ? GetMenuStringA(menu, 0, (char *)buffer, room, MF_BYPOSITION) : GetMenuStringW(menu, 0, buffer, room, MF_BYPOSITION));
+		note(narrow ? " [%s]\n" : " [%S]\n", buffer);
+	}
+	for (int size = sizeof(MENUITEMINFOW) + 8; size >= (int)sizeof(MENUITEMINFOW) - 48; size -= 4) {
+		MENUITEMINFOW item = filled(MIIM_TYPE, MFT_STRING, word(TRUE));
+		item.cbSize = size;
+		note("size %d less", (int)sizeof(MENUITEMINFOW) - size);
+		note(" insert %d", put(menu, FALSE, &item));
+		note(" %d", error());
+		note(" set %d", put(menu, TRUE, &item));
+		note(" %d", error());
+		item.dwTypeData = buffer;
+		SetLastError(0xdeadbeef);
+		note(" get %d", narrow ? GetMenuItemInfoA(menu, 0, TRUE, (MENUITEMINFOA *)&item) : GetMenuItemInfoW(menu, 0, TRUE, &item));
+		note(" %d\n", error());
+	}
+	DestroyMenu(menu);
+	for (int number = -1; number < 14; ++number) {
+		menu = CreatePopupMenu();
+		MENUITEMINFOW item = filled(MIIM_BITMAP | MIIM_ID, 0, NULL);
+		item.hbmpItem = (HBITMAP)(INT_PTR)number;
+		note("system's %d", number);
+		note(": %d", put(menu, FALSE, &item));
+		note(" %d", error());
+		item.hbmpItem = NULL;
+		item.fMask = MIIM_BITMAP | MIIM_FTYPE;
+		GetMenuItemInfoW(menu, 0, TRUE, &item);
+		note(" %d", (int)(INT_PTR)item.hbmpItem);
+		note(" %x", item.fType);
+		item.fMask = MIIM_TYPE;
+		GetMenuItemInfoW(menu, 0, TRUE, &item);
+		note(" %x", item.fType);
+		note(" %d\n", (int)(INT_PTR)item.dwTypeData);
+		DestroyMenu(menu);
+	}
+	for (int bit = 0; bit < 32; ++bit) {
+		menu = CreatePopupMenu();
+		MENUITEMINFOW item = filled(MIIM_STATE | MIIM_FTYPE, 0, NULL);
+		item.fState = 1u << bit;
+		note("bit %x", 1u << bit);
+		note(": state %d", put(menu, FALSE, &item));
+		note(" %d", error());
+		read(menu, MIIM_STATE, FALSE, 0);
+		item.fState = 0;
+		item.fType = 1u << bit;
+		note(" type %d", put(menu, FALSE, &item));
+		note(" %d", error());
+		read(menu, MIIM_FTYPE, FALSE, 0);
+		note("\n");
+		DestroyMenu(menu);
+	}
+}
