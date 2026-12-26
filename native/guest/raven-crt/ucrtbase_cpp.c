@@ -513,132 +513,20 @@ CRT short _fdclass(float x)
 	return -1;
 }
 
-CRT wint_t btowc(int c)
+/* The forms of the C++ library, which kept what _Gettnames told of another locale. */
+CRT size_t _Strftime(char *to, size_t capacity, const char *format, const void *time, void *names)
 {
-	char byte = (char)c;
-	wchar_t wide = 0;
-	if (c == -1)
-		return 0xffff;
-	if ((unsigned)c < 0x80)
-		return (wint_t)c;
-	return MultiByteToWideChar(CP_ACP, 0, &byte, 1, &wide, 1) == 1 ? wide : 0xffff;
+	TimeText text = {to, NULL, 0, capacity, names ? names : locale_now()->times};
+	return time_text(&text, format, NULL, time, FALSE);
 }
 
-/* The character classes of the C locale, with one entry before them for EOF: upper 1, lower 2, digit 4, space 8, punctuation 16, control 32,
- * blank 64, hexadecimal 128 and letter 256. Wide characters below 256 have the same. */
-#define CLASS(first, last) [(first) + 1 ... (last) + 1]
-const unsigned short raven_character_classes[257] = {CLASS(0, 8) = 0x20, CLASS(9, 9) = 0x68, CLASS(10, 13) = 0x28, CLASS(14, 31) = 0x20,
-	CLASS(' ', ' ') = 0x48, CLASS('!', '/') = 0x10, CLASS('0', '9') = 0x84, CLASS(':', '@') = 0x10, CLASS('A', 'F') = 0x181, CLASS('G', 'Z') = 0x101,
-	CLASS('[', '`') = 0x10, CLASS('a', 'f') = 0x182, CLASS('g', 'z') = 0x102, CLASS('{', '~') = 0x10, CLASS(127, 127) = 0x20};
-#undef CLASS
-__asm__(".section .drectve\n\t.ascii \" -export:_wctype=raven_character_classes,DATA\"\n\t.text");
-CRT const unsigned short *__pctype_func(void) { return raven_character_classes + 1; }
-
-/* The C locale: no collation code page, no locale names, and nothing to lock. */
-CRT unsigned ___lc_collate_cp_func(void) { return 0; }
-CRT wchar_t **___lc_locale_name_func(void)
+CRT size_t _Wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time, void *names)
 {
-	static wchar_t *names[6];
-	return names;
-}
-CRT void _lock_locales(void) {}
-CRT void _unlock_locales(void) {}
-
-static const char *const cpp_day_names[7][2] = {{"Sun", "Sunday"}, {"Mon", "Monday"}, {"Tue", "Tuesday"}, {"Wed", "Wednesday"}, {"Thu", "Thursday"},
-	{"Fri", "Friday"}, {"Sat", "Saturday"}};
-static const char *const cpp_month_names[12][2] = {{"Jan", "January"}, {"Feb", "February"}, {"Mar", "March"}, {"Apr", "April"}, {"May", "May"},
-	{"Jun", "June"}, {"Jul", "July"}, {"Aug", "August"}, {"Sep", "September"}, {"Oct", "October"}, {"Nov", "November"}, {"Dec", "December"}};
-
-/* The names as the C++ library asks for them: ":Sun:Sunday:Mon:Monday..." in memory the caller frees. */
-static char *joined_names(const char *const (*names)[2], int count)
-{
-	size_t size = 1;
-	for (int index = 0; index < count; ++index)
-		size += strlen(names[index][0]) + strlen(names[index][1]) + 2;
-	char *text = malloc(size), *at = text;
-	if (!text)
-		return NULL;
-	for (int index = 0; index < count; ++index)
-		for (int form = 0; form < 2; ++form) {
-			const size_t length = strlen(names[index][form]);
-			*at++ = ':';
-			memcpy(at, names[index][form], length);
-			at += length;
-		}
-	*at = 0;
-	return text;
+	TimeText text = {NULL, to, 0, capacity, names ? names : locale_now()->times};
+	return time_text(&text, NULL, format, time, FALSE);
 }
 
-static wchar_t *widened_names(const char *narrow)
-{
-	if (!narrow)
-		return NULL;
-	const size_t length = strlen(narrow);
-	wchar_t *wide = malloc((length + 1) * sizeof(wchar_t));
-	if (wide)
-		for (size_t index = 0; index <= length; ++index)
-			wide[index] = (unsigned char)narrow[index];
-	free((void *)narrow);
-	return wide;
-}
-
-CRT char *_Getdays(void) { return joined_names(cpp_day_names, 7); }
-CRT char *_Getmonths(void) { return joined_names(cpp_month_names, 12); }
-CRT wchar_t *_W_Getdays(void) { return widened_names(_Getdays()); }
-CRT wchar_t *_W_Getmonths(void) { return widened_names(_Getmonths()); }
-
-/* The time names of the C locale in the layout of the CRT's __lc_time_data, in memory the caller frees as one block. */
-typedef struct {
-	const char *wday_abbr[7], *wday[7], *month_abbr[12], *month[12], *ampm[2], *ww_sdatefmt, *ww_ldatefmt, *ww_timefmt;
-	int ww_caltype;
-	long refcount;
-	const wchar_t *_W_wday_abbr[7], *_W_wday[7], *_W_month_abbr[12], *_W_month[12], *_W_ampm[2], *_W_ww_sdatefmt, *_W_ww_ldatefmt,
-		*_W_ww_timefmt, *_W_ww_locale_name;
-} TimeNames;
-
-static const wchar_t *const wide_days[7][2] = {{L"Sun", L"Sunday"}, {L"Mon", L"Monday"}, {L"Tue", L"Tuesday"}, {L"Wed", L"Wednesday"},
-	{L"Thu", L"Thursday"}, {L"Fri", L"Friday"}, {L"Sat", L"Saturday"}};
-static const wchar_t *const wide_months[12][2] = {{L"Jan", L"January"}, {L"Feb", L"February"}, {L"Mar", L"March"}, {L"Apr", L"April"},
-	{L"May", L"May"}, {L"Jun", L"June"}, {L"Jul", L"July"}, {L"Aug", L"August"}, {L"Sep", L"September"}, {L"Oct", L"October"},
-	{L"Nov", L"November"}, {L"Dec", L"December"}};
-
-CRT void *_Gettnames(void)
-{
-	TimeNames *names = calloc(1, sizeof *names);
-	if (!names)
-		return NULL;
-	for (int index = 0; index < 7; ++index) {
-		names->wday_abbr[index] = cpp_day_names[index][0];
-		names->wday[index] = cpp_day_names[index][1];
-		names->_W_wday_abbr[index] = wide_days[index][0];
-		names->_W_wday[index] = wide_days[index][1];
-	}
-	for (int index = 0; index < 12; ++index) {
-		names->month_abbr[index] = cpp_month_names[index][0];
-		names->month[index] = cpp_month_names[index][1];
-		names->_W_month_abbr[index] = wide_months[index][0];
-		names->_W_month[index] = wide_months[index][1];
-	}
-	names->ampm[0] = "AM";
-	names->ampm[1] = "PM";
-	names->_W_ampm[0] = L"AM";
-	names->_W_ampm[1] = L"PM";
-	names->ww_sdatefmt = "MM/dd/yy";
-	names->ww_ldatefmt = "dddd, MMMM dd, yyyy";
-	names->ww_timefmt = "HH:mm:ss";
-	names->_W_ww_sdatefmt = L"MM/dd/yy";
-	names->_W_ww_ldatefmt = L"dddd, MMMM dd, yyyy";
-	names->_W_ww_timefmt = L"HH:mm:ss";
-	names->_W_ww_locale_name = L"";
-	names->refcount = 1;
-	return names;
-}
-CRT void *_W_Gettnames(void) { return _Gettnames(); }
-
-CRT size_t _Strftime(char *to, size_t capacity, const char *format, const void *time, void *names) { return strftime(to, capacity, format, time); }
-CRT size_t _Wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time, void *names) { return wcsftime(to, capacity, format, time); }
-
-/* Streams: positions as 64-bit offsets, wide characters read as single bytes of the C locale, and no buffer handed out, so the C++
+/* Streams: positions as 64-bit offsets, and no buffer handed out, so the C++
    library reads and writes through the stream functions. */
 CRT int fgetpos(void *stream, long long *position)
 {
@@ -649,11 +537,6 @@ CRT int fgetpos(void *stream, long long *position)
 	return 0;
 }
 CRT int fsetpos(void *stream, const long long *position) { return _fseeki64(stream, *position, 0); }
-CRT wint_t fgetwc(void *stream)
-{
-	const int c = stream_get(stream);
-	return c < 0 ? 0xffff : btowc(c);
-}
 CRT int _get_stream_buffer_pointers(void *stream, char ***base, char ***pointer, int **count)
 {
 	static char *no_base, *no_pointer;

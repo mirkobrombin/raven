@@ -8,9 +8,14 @@
 
 /* ---- descriptors ---- */
 #define MAX_DESCRIPTORS 1024
+/* What wide characters are in a file: bytes of the locale, themselves, or a form of Unicode. */
+enum { FORM_LOCALE, FORM_RAW, FORM_UTF8, FORM_UTF16 };
 typedef struct {
 	HANDLE handle;
-	int open, text, append;
+	int open, text, append, form;
+	/* The first half of a pair that waits for the other, one that was written and one that is still to be read. */
+	character_state written_half;
+	wchar_t half_to_read;
 } Descriptor;
 
 static Descriptor descriptors[MAX_DESCRIPTORS];
@@ -32,6 +37,8 @@ static Descriptor *descriptor_of(int fd)
 /* The mode of a file: its text is translated, and what is written goes to its end. */
 #define MODE_TEXT 1
 #define MODE_APPEND 2
+/* A form of Unicode, times this. */
+#define MODE_FORM 16
 
 static int allocate_descriptor(HANDLE handle, int mode)
 {
@@ -40,6 +47,9 @@ static int allocate_descriptor(HANDLE handle, int mode)
 			descriptors[fd].handle = handle;
 			descriptors[fd].open = 1;
 			descriptors[fd].text = mode & MODE_TEXT;
+			descriptors[fd].form = mode / MODE_FORM ? mode / MODE_FORM : mode & MODE_TEXT ? FORM_LOCALE : FORM_RAW;
+			descriptors[fd].written_half = (character_state){0};
+			descriptors[fd].half_to_read = 0;
 			descriptors[fd].append = mode & MODE_APPEND;
 			return fd;
 		}
@@ -49,6 +59,38 @@ static int allocate_descriptor(HANDLE handle, int mode)
 
 /* What others may do with a file while it is open (_SH_DENYRW and its neighbours). */
 enum { SHARE_ALL = 0x40, SHARE_SECURE = 0x80 };
+
+/* The forms of Unicode a file can be asked to have: that its start tells or else the locale's bytes, and UTF-16 or UTF-8 unless it tells. */
+enum { ASKED_WIDE = 0x10000, ASKED_UTF16 = 0x20000, ASKED_UTF8 = 0x40000, ASKED_ANY = 0x70000 };
+
+/* The form a file has by the mark at its start, which one that is empty gets. The position comes to stand behind the mark. */
+static int file_form(const wchar_t *path, HANDLE file, int flags)
+{
+	static const unsigned char utf8_mark[] = {0xef, 0xbb, 0xbf}, utf16_mark[] = {0xff, 0xfe};
+	const int fallback = flags & ASKED_UTF8 ? FORM_UTF8 : flags & ASKED_UTF16 ? FORM_UTF16 : FORM_LOCALE, wanted = fallback == FORM_LOCALE ? FORM_UTF16 : fallback;
+	unsigned char start[3] = {0};
+	LARGE_INTEGER size;
+	DWORD done = 0;
+	if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size))
+		return wanted;
+	if (!size.QuadPart) {
+		if ((flags & 3) == 0)
+			return fallback;
+		WriteFile(file, wanted == FORM_UTF8 ? utf8_mark : utf16_mark, wanted == FORM_UTF8 ? 3 : 2, &done, NULL);
+		return wanted;
+	}
+	const BOOL readable = (flags & 3) != 1;
+	const HANDLE from = readable ? file : CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (from == INVALID_HANDLE_VALUE)
+		return fallback;
+	ReadFile(from, start, 3, &done, NULL);
+	const int form = done >= 3 && !memcmp(start, utf8_mark, 3) ? FORM_UTF8 : done >= 2 && !memcmp(start, utf16_mark, 2) ? FORM_UTF16 : FORM_LOCALE;
+	if (readable)
+		SetFilePointer(file, form == FORM_UTF8 ? 3 : form == FORM_UTF16 ? 2 : 0, NULL, FILE_BEGIN);
+	else
+		CloseHandle(from);
+	return form == FORM_LOCALE ? fallback : form;
+}
 
 static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 {
@@ -78,6 +120,8 @@ static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 	}
 	/* The default translation mode is text unless the flags or the default mode say binary. */
 	*mode = (flags & 0x8000) ? 0 : (flags & 0x4000) ? MODE_TEXT : (fmode & 0x8000) ? 0 : MODE_TEXT;
+	if (flags & ASKED_ANY)
+		*mode = MODE_TEXT | file_form(path, handle, flags) * MODE_FORM;
 	if (flags & 8)
 		*mode |= MODE_APPEND;
 	return handle;
@@ -115,6 +159,19 @@ static int open_shared(const char *path, int flags, int share)
 	return fd;
 }
 
+/* A wide character as a file has it, without the carriage return that a line feed in bytes gets with the others. */
+static int encode_unit(Descriptor *entry, wchar_t c, char *bytes)
+{
+	const int form = entry ? entry->form : FORM_LOCALE;
+	if (form == FORM_RAW || form == FORM_UTF16) {
+		const wchar_t units[2] = {'\r', c};
+		const BOOL line = c == '\n' && form == FORM_UTF16 && entry->text;
+		memcpy(bytes, units + !line, line ? 4 : 2);
+		return line ? 4 : 2;
+	}
+	return form == FORM_UTF8 ? encode_utf8(bytes, c, &entry->written_half) : narrow_character(bytes, c, entry ? &entry->written_half : &(character_state){0});
+}
+
 CRT int _open(const char *path, int flags, ...) { return open_shared(path, flags, SHARE_ALL); }
 
 CRT int _close(int fd)
@@ -140,7 +197,14 @@ CRT int _read(int fd, void *buffer, unsigned count)
 	}
 	if (!ReadFile(entry->handle, buffer, count, &got, NULL))
 		return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
-	if (entry->text) {
+	if (entry->text && entry->form == FORM_UTF16) {
+		wchar_t *const units = buffer;
+		DWORD kept = 0;
+		for (DWORD at = 0; at < got / 2; ++at)
+			if (units[at] != '\r' || at + 1 == got / 2 || units[at + 1] != '\n')
+				units[kept++] = units[at];
+		got = kept * 2;
+	} else if (entry->text) {
 		/* Text mode drops the carriage return of a CRLF pair and stops at a Ctrl-Z. */
 		unsigned char *bytes = buffer;
 		DWORD kept = 0;
@@ -177,6 +241,21 @@ CRT int _write(int fd, const void *buffer, unsigned count)
 	}
 	if (entry->append)
 		SetFilePointer(entry->handle, 0, NULL, FILE_END);
+	if (entry->form == FORM_UTF8 || entry->form == FORM_UTF16) {
+		/* A file in a form of Unicode takes wide characters. */
+		const wchar_t *const units = buffer;
+		for (unsigned at = 0; at < count / 2; ++at) {
+			char bytes[WIDE_FORM * 2];
+			int size = encode_unit(entry, units[at], bytes);
+			if (entry->form == FORM_UTF8 && entry->text && units[at] == '\n') {
+				bytes[size++] = '\n';
+				bytes[size - 2] = '\r';
+			}
+			if (size > 0 && !WriteFile(entry->handle, bytes, (DWORD)size, &done, NULL))
+				return -1;
+		}
+		return (int)count;
+	}
 	if (entry->text && fd > 2) {
 		const char *bytes = buffer;
 		unsigned total = 0;
@@ -218,8 +297,19 @@ CRT int _setmode(int fd, int mode)
 		set_errno(9);
 		return -1;
 	}
-	int previous = entry->text ? 0x4000 : 0x8000;
-	entry->text = mode == 0x4000;
+	const int previous = entry->form == FORM_UTF8 ? ASKED_UTF8 : entry->form == FORM_UTF16 ? ASKED_WIDE : entry->form == FORM_RAW ? 0x8000 : 0x4000;
+	switch (mode) {
+	case 0x4000: entry->form = FORM_LOCALE; break;
+	case 0x8000: entry->form = FORM_RAW; break;
+	case ASKED_WIDE: case ASKED_UTF16: entry->form = FORM_UTF16; break;
+	case ASKED_UTF8: entry->form = FORM_UTF8; break;
+	default:
+		_invalid_parameter_noinfo();
+		set_errno(22);
+		return -1;
+	}
+	/* The standard streams never write a carriage return. */
+	entry->text = fd > 2 && entry->form != FORM_RAW;
 	return previous;
 }
 
@@ -270,7 +360,7 @@ CRT int _fstat64(int fd, void *result)
    locks instead. */
 static CRITICAL_SECTION *stream_lock(Stream *stream) { return (CRITICAL_SECTION *)(stream + 1); }
 
-static Stream *new_stream(HANDLE handle, int fd, int text, int writable)
+static Stream *new_stream(HANDLE handle, int fd, int writable)
 {
 	Stream *stream = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(Stream) + sizeof(CRITICAL_SECTION));
 	if (!stream)
@@ -278,9 +368,7 @@ static Stream *new_stream(HANDLE handle, int fd, int text, int writable)
 	InitializeCriticalSection(stream_lock(stream));
 	stream->handle = handle;
 	stream->index = fd;
-	stream->text = text;
 	stream->writable = writable;
-	stream->pushed = -1;
 	return stream;
 }
 
@@ -301,6 +389,17 @@ static int parse_mode(const char *mode, int *text)
 			flags = (flags & ~0xc000) | 0x8000, *text = 0;
 		else if (*at == 't')
 			flags = (flags & ~0xc000) | 0x4000, *text = 1;
+		else if (*at == ',') {
+			/* The form of Unicode comes last: ", ccs=UTF-8". */
+			while (*at == ',' || *at == ' ')
+				++at;
+			if (_strnicmp(at, "ccs", 3))
+				return -1;
+			for (at += 3; *at == ' ' || *at == '=';)
+				++at;
+			const int form = !_strnicmp(at, "UTF-8", 5) ? ASKED_UTF8 : !_strnicmp(at, "UTF-16LE", 8) ? ASKED_UTF16 : !_strnicmp(at, "UNICODE", 7) ? ASKED_WIDE : 0;
+			return form ? flags | form : -1;
+		}
 	}
 	return flags;
 }
@@ -321,7 +420,7 @@ static void *open_stream_wide(const wchar_t *path, const char *mode, int share)
 		CloseHandle(handle);
 		return NULL;
 	}
-	Stream *stream = new_stream(handle, fd, text & MODE_TEXT, (flags & 3) != 0);
+	Stream *stream = new_stream(handle, fd, (flags & 3) != 0);
 	if (!stream) {
 		_close(fd);
 		return NULL;
@@ -343,7 +442,7 @@ CRT void *fopen(const char *path, const char *mode) { return _fsopen(path, mode,
 
 CRT void *_wfsopen(const wchar_t *path, const wchar_t *mode, int share)
 {
-	char narrow[8];
+	char narrow[40];
 	size_t at = 0;
 	while (mode[at] && at + 1 < sizeof narrow) {
 		narrow[at] = mode[at] < 128 ? (char)mode[at] : '?';
@@ -364,7 +463,7 @@ CRT void *_fdopen(int fd, const char *mode)
 		set_errno(9);
 		return NULL;
 	}
-	return new_stream(entry->handle, fd, entry->text, (flags & 3) != 0);
+	return new_stream(entry->handle, fd, (flags & 3) != 0);
 }
 
 /* Pending read-ahead is returned to the file position before anything else touches it. */
@@ -378,11 +477,40 @@ static void discard_read_ahead(Stream *stream)
 	stream->buffer_length = stream->buffer_position = 0;
 }
 
+static BOOL stream_text(const Stream *stream)
+{
+	const Descriptor *const entry = descriptor_of(stream->index);
+	return entry && entry->text;
+}
+
+static BOOL stream_holds_units(const Stream *stream)
+{
+	const Descriptor *const entry = descriptor_of(stream->index);
+	return entry && entry->form == FORM_UTF16;
+}
+
+/* Whether what is written is wide characters for the console, which takes them as they are. */
+static BOOL stream_shows_wide(const Stream *stream)
+{
+	const Descriptor *const entry = descriptor_of(stream->index);
+	DWORD mode;
+	return entry && entry->form >= FORM_UTF8 && GetConsoleMode(stream->handle, &mode);
+}
+
+static int encode_wide(Stream *stream, wchar_t c, char *bytes)
+{
+	if (stream_shows_wide(stream)) {
+		memcpy(bytes, &c, 2);
+		return 2;
+	}
+	return encode_unit(descriptor_of(stream->index), c, bytes);
+}
+
 static void stream_prepare_write(Stream *stream)
 {
 	if (stream->index > 2 || stream->buffer_length)
 		discard_read_ahead(stream);
-	stream->pushed = -1;
+	stream->pushed_count = 0;
 	const Descriptor *const entry = descriptor_of(stream->index);
 	if (entry && entry->append)
 		SetFilePointer(stream->handle, 0, NULL, FILE_END);
@@ -406,18 +534,40 @@ static BOOL fill_stream(Stream *stream)
 	return TRUE;
 }
 
+/* Bytes put back, of which the last comes first. */
+static void push_byte(Stream *stream, unsigned char byte)
+{
+	stream->pushed = stream->pushed << 8 | byte;
+	++stream->pushed_count;
+	stream->end_of_file = 0;
+}
+
+static int take_pushed(Stream *stream)
+{
+	const int byte = stream->pushed & 0xff;
+	stream->pushed >>= 8;
+	--stream->pushed_count;
+	return byte;
+}
+
+/* A byte as the file has it. */
+static int stream_byte(Stream *stream)
+{
+	if (stream->pushed_count)
+		return take_pushed(stream);
+	return stream->buffer_position == stream->buffer_length && !fill_stream(stream) ? -1 : stream->buffer[stream->buffer_position++];
+}
+
 static int stream_get(Stream *stream)
 {
-	if (stream->pushed >= 0) {
-		int value = stream->pushed;
-		stream->pushed = -1;
-		return value;
-	}
+	const BOOL text = stream_text(stream);
+	if (stream->pushed_count)
+		return take_pushed(stream);
 	for (;;) {
 		if (stream->buffer_position == stream->buffer_length && !fill_stream(stream))
 			return -1;
 		int value = stream->buffer[stream->buffer_position++];
-		if (stream->text) {
+		if (text) {
 			/* The line feed of a pair may be the first of the next bytes; when nothing follows, the end is told by the next call. */
 			if (value == '\r' && stream->buffer_position == stream->buffer_length && !fill_stream(stream)) {
 				stream->end_of_file = 0;
@@ -439,10 +589,9 @@ CRT int fgetc(void *stream) { return stream_get(stream); }
 CRT int ungetc(int c, void *stream)
 {
 	Stream *file = stream;
-	if (c == -1 || file->pushed >= 0)
+	if (c == -1 || file->pushed_count)
 		return -1;
-	file->pushed = c & 0xff;
-	file->end_of_file = 0;
+	push_byte(file, (unsigned char)c);
 	return c & 0xff;
 }
 
@@ -484,16 +633,114 @@ CRT int putc(int c, void *stream) { return fputc(c, stream); }
 
 CRT wint_t fputwc(wchar_t c, void *stream)
 {
-	/* The narrow code page is the stream encoding here; wider characters become a question mark. */
-	return fputc(c < 256 ? (int)c : '?', stream) < 0 ? (wint_t)0xffff : c;
+	char bytes[WIDE_FORM];
+	const int size = encode_wide(stream, c, bytes);
+	return size < 0 || (size && write_stream(stream, bytes, (size_t)size) < 0) ? 0xffff : c;
 }
 CRT wint_t putwc(wchar_t c, void *stream) { return fputwc(c, stream); }
-CRT wint_t getwc(void *stream)
+
+/* A unit of a file that holds wide characters; a line's end in text comes as one. */
+static wint_t read_raw_unit(Stream *stream, BOOL text)
 {
-	int c = stream_get(stream);
-	return c < 0 ? (wint_t)0xffff : (wint_t)c;
+	const int low = stream_byte(stream), high = low < 0 ? -1 : stream_byte(stream);
+	const wint_t unit = (wint_t)(low | high << 8);
+	if (high < 0)
+		return 0xffff;
+	if (text && unit == '\r') {
+		const int next = stream_byte(stream), rest = next < 0 ? -1 : stream_byte(stream);
+		if (next == '\n' && !rest)
+			return '\n';
+		if (rest >= 0)
+			push_byte(stream, (unsigned char)rest);
+		if (next >= 0)
+			push_byte(stream, (unsigned char)next);
+	}
+	if (text && unit == 0x1a) {
+		stream->end_of_file = 1;
+		return 0xffff;
+	}
+	return unit;
 }
-CRT wint_t ungetwc(wint_t c, void *stream) { return c == 0xffff || c > 255 ? (wint_t)0xffff : (wint_t)ungetc((int)c, stream); }
+
+/* A character of UTF-8. Bytes that are none read as the character that stands for them, and an end inside one is an error. */
+static wint_t read_utf8_unit(Stream *stream, Descriptor *entry)
+{
+	char bytes[4];
+	size_t count = 0;
+	unsigned value = 0;
+	if (entry->half_to_read) {
+		const wchar_t half = entry->half_to_read;
+		entry->half_to_read = 0;
+		return half;
+	}
+	for (;;) {
+		const int next = stream_get(stream);
+		if (next < 0) {
+			stream->error |= count != 0;
+			return 0xffff;
+		}
+		bytes[count++] = (char)next;
+		character_state state = {0};
+		const int taken = read_utf8(&value, bytes, count, &state);
+		if (taken >= 0)
+			break;
+		if (taken == -1) {
+			if (count > 1)
+				push_byte(stream, (unsigned char)next);
+			return 0xfffd;
+		}
+	}
+	if (value < 0x10000)
+		return (wint_t)value;
+	entry->half_to_read = (wchar_t)(0xdc00 + (value & 0x3ff));
+	return (wint_t)(0xd800 + ((value - 0x10000) >> 10));
+}
+
+CRT wint_t fgetwc(void *stream)
+{
+	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
+	const int form = entry ? entry->form : FORM_LOCALE;
+	if (form == FORM_RAW || form == FORM_UTF16)
+		return read_raw_unit(stream, form == FORM_UTF16 && entry->text);
+	if (form == FORM_UTF8)
+		return read_utf8_unit(stream, entry);
+	char bytes[2];
+	const int first = stream_get(stream);
+	size_t count = 1;
+	if (first < 0)
+		return 0xffff;
+	bytes[0] = (char)first;
+	if (isleadbyte(first)) {
+		const int second = stream_get(stream);
+		if (second >= 0)
+			bytes[count++] = (char)second;
+	}
+	/* A character of UTF-8 with more than two bytes fails here, and comes with the next call, whose bytes go on with it. */
+	wchar_t wide = 0;
+	return mbtowc(&wide, bytes, count) < 0 ? 0xffff : wide;
+}
+CRT wint_t getwc(void *stream) { return fgetwc(stream); }
+
+CRT wint_t ungetwc(wint_t c, void *stream)
+{
+	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
+	const int form = entry ? entry->form : FORM_LOCALE;
+	char bytes[WIDE_FORM];
+	character_state state = {0};
+	const wchar_t unit = (wchar_t)c;
+	int size = 2;
+	if (c == 0xffff || ((Stream *)stream)->pushed_count)
+		return 0xffff;
+	if (form == FORM_RAW || form == FORM_UTF16)
+		memcpy(bytes, &unit, 2);
+	else
+		size = form == FORM_UTF8 ? encode_utf8(bytes, unit, &state) : narrow_character(bytes, unit, &state);
+	if (size <= 0)
+		return 0xffff;
+	while (size)
+		push_byte(stream, (unsigned char)bytes[--size]);
+	return c;
+}
 
 /* Where the next character comes from. A line's end put back in text mode takes the carriage return before it along. */
 CRT long long _ftelli64(void *stream)
@@ -504,8 +751,8 @@ CRT long long _ftelli64(void *stream)
 	if (!SetFilePointerEx(file->handle, zero, &position, FILE_CURRENT))
 		return -1;
 	const unsigned at = file->buffer_position;
-	const int with_return = file->text && file->pushed == '\n' && at > 1 && file->buffer[at - 1] == '\n' && file->buffer[at - 2] == '\r';
-	return position.QuadPart - (long long)(file->buffer_length - at) - (file->pushed >= 0 ? 1 : 0) - with_return;
+	const int with_return = stream_text(file) && file->pushed_count == 1 && file->pushed == '\n' && at > 1 && file->buffer[at - 1] == '\n' && file->buffer[at - 2] == '\r';
+	return position.QuadPart - (long long)(file->buffer_length - at) - file->pushed_count - with_return;
 }
 
 CRT int _fseeki64(void *stream, long long offset, int origin)
@@ -521,7 +768,7 @@ CRT int _fseeki64(void *stream, long long offset, int origin)
 	}
 	target.QuadPart = offset;
 	file->buffer_length = file->buffer_position = 0;
-	file->pushed = -1;
+	file->pushed_count = 0;
 	file->end_of_file = 0;
 	return SetFilePointerEx(file->handle, target, &ignored, (DWORD)origin) ? 0 : -1;
 }
@@ -655,144 +902,6 @@ CRT char *strncat(char *to, const char *from, size_t count)
 
 CRT long long strtoll(const char *text, char **end, int base) { return _strtoi64(text, end, base); }
 CRT unsigned long long strtoull(const char *text, char **end, int base) { return whole_number(text, end, base, ~0ULL, 0); }
-
-CRT int isprint(int c) { return c >= 32 && c < 127; }
-CRT int iswctype(wint_t c, unsigned short type)
-{
-	/* The type values are the classification bits of the C runtime: upper 1, lower 2, digit 4, space 8, punct 16, cntrl 32, blank 64, hex 128, alpha 256. */
-	int upper = c >= 'A' && c <= 'Z', lower = c >= 'a' && c <= 'z', digit = c >= '0' && c <= '9';
-	int result = 0;
-	if (upper) result |= 1;
-	if (lower) result |= 2;
-	if (digit) result |= 4;
-	if (c == ' ' || (c >= 9 && c <= 13)) result |= 8;
-	if ((c > 32 && c < 127) && !upper && !lower && !digit) result |= 16;
-	if (c < 32 || c == 127) result |= 32;
-	if (c == ' ' || c == '\t') result |= 64;
-	if (digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) result |= 128;
-	if (upper || lower || c >= 0xc0) result |= 256;
-	return (result & type) != 0;
-}
-
-CRT unsigned short wctype(const char *name)
-{
-	static const struct { const char *name; unsigned short bits; } table[] = {
-		{"upper", 1}, {"lower", 2}, {"digit", 4}, {"space", 8}, {"punct", 16}, {"cntrl", 32}, {"blank", 64}, {"xdigit", 128},
-		{"alpha", 256}, {"alnum", 256 | 4}, {"graph", 256 | 4 | 16}, {"print", 256 | 4 | 16 | 64}};
-	for (size_t at = 0; at < sizeof table / sizeof table[0]; ++at)
-		if (!strcmp(name, table[at].name))
-			return table[at].bits;
-	return 0;
-}
-
-CRT int strcoll(const char *a, const char *b) { return strcmp(a, b); }
-CRT int wcscoll(const wchar_t *a, const wchar_t *b) { return wcscmp(a, b); }
-CRT size_t strxfrm(char *to, const char *from, size_t count)
-{
-	size_t length = strlen(from);
-	if (to && count) {
-		size_t copy = length < count - 1 ? length : count - 1;
-		memcpy(to, from, copy);
-		to[copy] = 0;
-	}
-	return length;
-}
-CRT size_t wcsxfrm(wchar_t *to, const wchar_t *from, size_t count)
-{
-	size_t length = wcslen(from);
-	if (to && count) {
-		size_t copy = length < count - 1 ? length : count - 1;
-		memcpy(to, from, copy * sizeof(wchar_t));
-		to[copy] = 0;
-	}
-	return length;
-}
-
-CRT int ___mb_cur_max_func(void) { return 1; }
-/* The code page of the locale's multibyte characters: zero is the "C" locale, whose bytes stand for themselves. Older programs
- * and MinGW-w64's own conversion helpers read it straight from msvcrt's __lc_codepage variable. */
-unsigned int raven_lc_codepage = 0;
-__asm__(".section .drectve\n\t.ascii \" -export:__lc_codepage=raven_lc_codepage,DATA\"\n\t.text");
-CRT unsigned int ___lc_codepage_func(void) { return raven_lc_codepage; }
-CRT size_t mbrtowc(wchar_t *wide, const char *bytes, size_t count, void *state)
-{
-	if (!bytes)
-		return 0;
-	if (!count)
-		return (size_t)-2;
-	if (wide)
-		*wide = (unsigned char)bytes[0];
-	return bytes[0] ? 1 : 0;
-}
-CRT size_t mbrlen(const char *bytes, size_t count, void *state) { return mbrtowc(NULL, bytes, count, state); }
-/* The older form: the bytes the character takes, zero for the terminator, -1 when they are not a character. */
-CRT int mbtowc(wchar_t *wide, const char *bytes, size_t count)
-{
-	if (!bytes)
-		return 0;
-	const size_t taken = mbrtowc(wide, bytes, count, NULL);
-	return taken == (size_t)-1 || taken == (size_t)-2 ? -1 : (int)taken;
-}
-
-/* The bytes a multibyte character can take in the "C" locale, as a variable older programs read directly. */
-int raven_mb_cur_max = 1;
-__asm__(".section .drectve\n\t.ascii \" -export:__mb_cur_max=raven_mb_cur_max,DATA\"\n\t.text");
-CRT size_t mbsrtowcs(wchar_t *to, const char **from, size_t count, void *state)
-{
-	size_t done = 0;
-	const char *cursor = *from;
-	while (!to || done < count) {
-		wchar_t c = (unsigned char)*cursor;
-		if (to)
-			to[done] = c;
-		if (!c) {
-			if (to)
-				*from = NULL;
-			return done;
-		}
-		++cursor;
-		++done;
-	}
-	*from = cursor;
-	return done;
-}
-CRT size_t wcrtomb(char *to, wchar_t c, void *state)
-{
-	if (!to)
-		return 1;
-	if (c > 255) {
-		set_errno(42);
-		return (size_t)-1;
-	}
-	*to = (char)c;
-	return 1;
-}
-
-typedef struct {
-	char *decimal_point, *thousands_sep, *grouping, *int_curr_symbol, *currency_symbol, *mon_decimal_point, *mon_thousands_sep, *mon_grouping,
-		*positive_sign, *negative_sign;
-	char int_frac_digits, frac_digits, p_cs_precedes, p_sep_by_space, n_cs_precedes, n_sep_by_space, p_sign_posn, n_sign_posn;
-	wchar_t *w_decimal_point, *w_thousands_sep, *w_int_curr_symbol, *w_currency_symbol, *w_mon_decimal_point, *w_mon_thousands_sep,
-		*w_positive_sign, *w_negative_sign;
-} LocaleConventions;
-
-CRT void *localeconv(void)
-{
-	static char dot[] = ".", empty[] = "";
-	static wchar_t wide_dot[] = L".", wide_empty[] = L"";
-	static LocaleConventions conventions;
-	conventions = (LocaleConventions){dot, empty, empty, empty, empty, empty, empty, empty, empty, empty,
-		127, 127, 127, 127, 127, 127, 127, 127, wide_dot, wide_empty, wide_empty, wide_empty, wide_empty, wide_empty, wide_empty, wide_empty};
-	return &conventions;
-}
-
-CRT char *setlocale(int category, const char *name)
-{
-	static char c_locale[] = "C";
-	if (name && *name && strcmp(name, "C") && strcmp(name, "POSIX"))
-		return NULL;
-	return c_locale;
-}
 
 CRT char *strerror(int code)
 {
@@ -942,14 +1051,12 @@ typedef struct {
 	int sec, min, hour, mday, mon, year, wday, yday, isdst;
 } BrokenTime;
 
-static const char *const day_names[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-static const char *const month_names[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
-
 /* Where the text of a time goes, in bytes or in wide characters; what does not fit is counted alone. */
 typedef struct {
 	char *bytes;
 	wchar_t *wide;
 	size_t used, capacity;
+	const TimeNames *names;
 } TimeText;
 
 static void time_letter(TimeText *to, wchar_t letter)
@@ -963,10 +1070,23 @@ static void time_letter(TimeText *to, wchar_t letter)
 	++to->used;
 }
 
-static void time_words(TimeText *to, const char *text, size_t limit)
+/* A character of a name or a format, which in bytes takes the form it has in the code page of the locale's times. */
+static void time_wide_letter(TimeText *to, wchar_t letter)
 {
-	while (*text && limit--)
-		time_letter(to, (unsigned char)*text++);
+	char bytes[8];
+	if (to->wide || letter < 0x80) {
+		time_letter(to, letter);
+		return;
+	}
+	const int length = WideCharToMultiByte(locale_now()->times->page, 0, &letter, 1, bytes, sizeof bytes, NULL, NULL);
+	for (int at = 0; at < length; ++at)
+		time_letter(to, (unsigned char)bytes[at]);
+}
+
+static void time_name(TimeText *to, const wchar_t *name)
+{
+	while (*name)
+		time_wide_letter(to, *name++);
 }
 
 /* A number with at least `digits` digits, filled up in front with `fill`. */
@@ -1006,14 +1126,8 @@ static void time_zone(TimeText *to, int daylight, BOOL name)
 	GetTimeZoneInformation(&zone);
 	if (name) {
 		const wchar_t *const words = daylight > 0 ? zone.DaylightName : zone.StandardName;
-		if (to->wide) {
-			for (int at = 0; at < 32 && words[at]; ++at)
-				time_letter(to, words[at]);
-		} else {
-			char text[128];
-			const int length = WideCharToMultiByte(CP_ACP, 0, words, -1, text, sizeof text, NULL, NULL);
-			time_words(to, text, length > 0 ? (size_t)length : 0);
-		}
+		for (int at = 0; at < 32 && words[at]; ++at)
+			time_wide_letter(to, words[at]);
 		return;
 	}
 	const long minutes = -(zone.Bias + (daylight > 0 ? zone.DaylightBias : zone.StandardBias));
@@ -1023,11 +1137,67 @@ static void time_zone(TimeText *to, int daylight, BOOL name)
 
 static void time_parts(TimeText *to, const char *parts, const BrokenTime *time, BOOL older);
 
+/* A date or a time in a format of the locale, where a letter that repeats asks for a longer form and a text between quotes stands for itself. */
+static void time_format(TimeText *to, const wchar_t *format, const BrokenTime *time)
+{
+	const TimeNames *const names = to->names;
+	const int year = time->year + 1900, month = time->mon % 12, day = time->wday % 7, noon = time->hour >= 12, hour = time->hour % 12 ? time->hour % 12 : 12;
+	for (const wchar_t *at = format; *at;) {
+		const wchar_t letter = *at;
+		int count = 1;
+		if (letter == '\'') {
+			for (++at; *at && (*at != '\'' || at[1] == '\''); ++at) {
+				at += *at == '\'';
+				time_wide_letter(to, *at);
+			}
+			at += *at != 0;
+			continue;
+		}
+		while (at[count] == letter)
+			++count;
+		at += count;
+		switch (letter) {
+		case 'd': count > 2 ? time_name(to, count == 3 ? names->_W_wday_abbr[day] : names->_W_wday[day]) : time_number(to, time->mday, count, '0'); break;
+		case 'M': count > 2 ? time_name(to, count == 3 ? names->_W_month_abbr[month] : names->_W_month[month]) : time_number(to, time->mon + 1, count, '0'); break;
+		case 'y': count > 2 ? time_number(to, year, 4, '0') : time_number(to, year % 100, count, '0'); break;
+		case 'H': time_number(to, time->hour, count > 1 ? 2 : 1, '0'); break;
+		case 'h': time_number(to, hour, count > 1 ? 2 : 1, '0'); break;
+		case 'm': time_number(to, time->min, count > 1 ? 2 : 1, '0'); break;
+		case 's': time_number(to, time->sec, count > 1 ? 2 : 1, '0'); break;
+		case 't':
+			if (count > 1)
+				time_name(to, names->_W_ampm[noon]);
+			else if (*names->_W_ampm[noon])
+				time_wide_letter(to, *names->_W_ampm[noon]);
+			break;
+		case 'g': break;
+		default:
+			while (count--)
+				time_wide_letter(to, letter);
+		}
+	}
+}
+
+/* The date, which a locale with a calendar of its own has the system write. */
+static void time_date(TimeText *to, const wchar_t *format, const BrokenTime *time)
+{
+	const int calendar = to->names->ww_caltype;
+	if (calendar <= CAL_GREGORIAN_US || (calendar >= CAL_GREGORIAN_ME_FRENCH && calendar <= CAL_GREGORIAN_XLIT_FRENCH)) {
+		time_format(to, format, time);
+		return;
+	}
+	const SYSTEMTIME date = {(WORD)(time->year + 1900), (WORD)(time->mon + 1), (WORD)time->wday, (WORD)time->mday};
+	wchar_t text[256];
+	if (GetDateFormatEx(to->names->_W_ww_locale_name, 0, &date, format, text, ARRAYSIZE(text), NULL))
+		time_name(to, text);
+}
+
 /* One conversion of a time's format. With # a number goes without its zeros in front, and the date and the date with the time are the long
- * ones. The runtimes before the Universal CRT write the date with the time in the user's short form. */
+ * ones. The Universal CRT writes the date with the time of the C locale in a form of its own, the runtimes before it do not. */
 static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime *time, BOOL older)
 {
-	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7;
+	const TimeNames *const names = to->names;
+	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7, plain = names == &c_times;
 	int week_year;
 	switch (letter) {
 	case 'Y': time_number(to, year, brief ? 1 : 4, '0'); break;
@@ -1054,19 +1224,28 @@ static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime
 		break;
 	case 'w': time_number(to, time->wday, 1, '0'); break;
 	case 'u': time_number(to, since_monday + 1, 1, '0'); break;
-	case 'p': time_words(to, time->hour < 12 ? "AM" : "PM", 2); break;
-	case 'a': time_words(to, day_names[time->wday % 7], 3); break;
-	case 'A': time_words(to, day_names[time->wday % 7], 32); break;
-	case 'b': case 'h': time_words(to, month_names[time->mon % 12], 3); break;
-	case 'B': time_words(to, month_names[time->mon % 12], 32); break;
+	case 'p': time_name(to, names->_W_ampm[time->hour >= 12]); break;
+	case 'a': time_name(to, names->_W_wday_abbr[time->wday % 7]); break;
+	case 'A': time_name(to, names->_W_wday[time->wday % 7]); break;
+	case 'b': case 'h': time_name(to, names->_W_month_abbr[time->mon % 12]); break;
+	case 'B': time_name(to, names->_W_month[time->mon % 12]); break;
 	case 'Z': case 'z': time_zone(to, time->isdst, letter == 'Z'); break;
 	case 'F': time_parts(to, "Y-m-d", time, older); break;
-	case 'T': case 'X': time_parts(to, "H:M:S", time, older); break;
+	case 'X': time_format(to, names->_W_ww_timefmt, time); break;
+	case 'T': time_parts(to, "H:M:S", time, older); break;
 	case 'R': time_parts(to, "H:M", time, older); break;
-	case 'r': time_parts(to, "I:M:S p", time, older); break;
+	case 'r': plain ? time_parts(to, "I:M:S p", time, older) : time_format(to, names->_W_ww_timefmt, time); break;
 	case 'D': time_parts(to, "m/d/y", time, older); break;
-	case 'c': time_parts(to, brief ? "A, B d, Y H:M:S" : older ? "m/d/y H:M:S" : "a b e H:M:S Y", time, older); break;
-	case 'x': time_parts(to, brief ? "A, B d, Y" : "m/d/y", time, older); break;
+	case 'c':
+		if (plain && !brief && !older) {
+			time_parts(to, "a b e H:M:S Y", time, older);
+			break;
+		}
+		time_date(to, brief ? names->_W_ww_ldatefmt : names->_W_ww_sdatefmt, time);
+		time_letter(to, ' ');
+		time_format(to, names->_W_ww_timefmt, time);
+		break;
+	case 'x': time_date(to, brief ? names->_W_ww_ldatefmt : names->_W_ww_sdatefmt, time); break;
 	case 'n': time_letter(to, '\n'); break;
 	case 't': time_letter(to, '\t'); break;
 	case '%': time_letter(to, '%'); break;
@@ -1115,13 +1294,13 @@ static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_fo
 
 CRT size_t strftime(char *to, size_t capacity, const char *format, const void *time)
 {
-	TimeText text = {to, NULL, 0, capacity};
+	TimeText text = {to, NULL, 0, capacity, locale_now()->times};
 	return time_text(&text, format, NULL, time, FALSE);
 }
 
 CRT size_t wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time)
 {
-	TimeText text = {NULL, to, 0, capacity};
+	TimeText text = {NULL, to, 0, capacity, locale_now()->times};
 	return time_text(&text, NULL, format, time, FALSE);
 }
 

@@ -373,7 +373,7 @@ static int float_hex(wchar_t c)
  * an optional binary exponent, infinity or nan. used is how many characters it took, zero for none. */
 static double float_read(const wchar_t *text, size_t *used)
 {
-	const wchar_t *c = text;
+	const wchar_t *c = text, dot = FLOAT_POINT;
 	*used = 0;
 	if (float_word(c, "inf")) {
 		*used = float_word(c, "infinity") ? 8 : 3;
@@ -393,7 +393,7 @@ static double float_read(const wchar_t *text, size_t *used)
 		parts.bits = 0x7fffffffffffffffULL;
 		return parts.value;
 	}
-	if (c[0] == '0' && float_lower(c[1]) == 'x' && (float_hex(c[2]) >= 0 || (c[2] == '.' && float_hex(c[3]) >= 0))) {
+	if (c[0] == '0' && float_lower(c[1]) == 'x' && (float_hex(c[2]) >= 0 || (c[2] == dot && float_hex(c[3]) >= 0))) {
 		ULONGLONG q = 0;
 		int exponent = 0;
 		BOOL sticky = FALSE;
@@ -404,7 +404,7 @@ static double float_read(const wchar_t *text, size_t *used)
 			} else
 				q = q << 4 | (ULONGLONG)float_hex(*c);
 		}
-		if (*c == '.')
+		if (*c == dot)
 			for (++c; float_hex(*c) >= 0; ++c)
 				if (!(q >> 60)) {
 					q = q << 4 | (ULONGLONG)float_hex(*c);
@@ -435,7 +435,7 @@ static double float_read(const wchar_t *text, size_t *used)
 			dropped |= *c != '0';
 		}
 	}
-	if (*c == '.')
+	if (*c == dot)
 		for (++c; *c >= '0' && *c <= '9'; ++c, ++seen) {
 			if (count < (int)sizeof digits) {
 				digits[count++] = (char)*c;
@@ -545,7 +545,46 @@ static int float_older_digits(double value, int places, int leading, char *digit
 	return 1;
 }
 
-/* The text of a positive or zero value, or of a name with its sign, for the conversions f, e and g, without its sign: a finite one, or any as the older runtimes write it, with
+/* The hexadecimal digits of a finite value that is not negative, with an exponent of two: as many after the point as the number has, unless
+ * told how many. */
+static int float_layout_powers(char *text, double value, int fraction, int alternate, int upper)
+{
+	const char *const digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+	const float_bits parts = {value};
+	ULONGLONG bits = parts.bits & 0xfffffffffffffULL;
+	int exponent = (int)(parts.bits >> 52 & 0x7ff), length = 0, places = 0;
+	if (exponent)
+		bits |= 1ULL << 52;
+	exponent = exponent ? exponent - 1023 : bits ? -1022 : 0;
+	if (fraction < 0)
+		fraction = 13;
+	if (fraction < 13) {
+		const int dropped = 4 * (13 - fraction);
+		const ULONGLONG rest = bits & ((1ULL << dropped) - 1), half = 1ULL << (dropped - 1);
+		bits >>= dropped;
+		bits += rest >= half;
+		bits <<= dropped;
+	}
+	text[length++] = '0';
+	text[length++] = upper ? 'X' : 'x';
+	text[length++] = digits[bits >> 52];
+	if (fraction > 0 || alternate)
+		text[length++] = '.';
+	for (int i = 0; i < fraction; ++i)
+		text[length++] = i < 13 ? digits[bits >> (48 - 4 * i) & 15] : '0';
+	text[length++] = upper ? 'P' : 'p';
+	text[length++] = exponent < 0 ? '-' : '+';
+	if (exponent < 0)
+		exponent = -exponent;
+	for (int scale = 1000; scale; scale /= 10)
+		if (exponent >= scale || places || scale == 1) {
+			text[length++] = (char)('0' + exponent / scale % 10);
+			++places;
+		}
+	return length;
+}
+
+/* The text of a positive or zero value, or of a name with its sign, for the conversions a, f, e and g, without its sign: a finite one, or any as the older runtimes write it, with
  * the options of the formatter for them. text holds FLOAT_DIGITS + 340. */
 static int float_text(char *text, double value, wchar_t spec, int precision, int alternate, unsigned long long options)
 {
@@ -553,10 +592,15 @@ static int float_text(char *text, double value, wchar_t spec, int precision, int
 	char digits[FLOAT_DIGITS + 340];
 	const int upper = spec == 'E' || spec == 'G';
 	int point;
-	if (precision < 0)
-		precision = 6;
 	if (precision > FLOAT_DIGITS - 10)
 		precision = FLOAT_DIGITS - 10;
+	/* The runtimes before the Universal CRT write six digits here too. */
+	if (precision < 0 && older)
+		precision = 6;
+	if (spec == 'a' || spec == 'A')
+		return float_layout_powers(text, value, precision, alternate, spec == 'A');
+	if (precision < 0)
+		precision = 6;
 	if (spec == 'f' || spec == 'F') {
 		const int count = older ? float_older_digits(value, precision, 0, digits, &point) : float_fixed_digits(value, precision, half_up, digits, &point);
 		return float_layout_fixed(text, digits, count, point, precision, alternate);

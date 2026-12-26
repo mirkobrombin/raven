@@ -37,6 +37,8 @@
 #undef towlower
 #undef towupper
 
+#include "ucrtbase_locale.h"
+#define FLOAT_POINT decimal_point()
 #include "ucrtbase_float.c"
 
 /* ---- memory and strings: string instructions for the block moves, plain loops elsewhere, no compiler idiom recognition, so they cannot call themselves ---- */
@@ -243,21 +245,6 @@ CRT wchar_t *wcsstr(const wchar_t *text, const wchar_t *pattern)
 	return NULL;
 }
 
-CRT int tolower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-CRT int toupper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
-CRT wint_t towlower(wint_t c) { return c >= 'A' && c <= 'Z' ? c + 32 : (c >= 0xc0 && c <= 0xde && c != 0xd7) ? c + 32 : c; }
-CRT wint_t towupper(wint_t c) { return c >= 'a' && c <= 'z' ? c - 32 : (c >= 0xe0 && c <= 0xfe && c != 0xf7) ? c - 32 : c; }
-CRT int isdigit(int c) { return c >= '0' && c <= '9'; }
-CRT int isalpha(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
-CRT int isalnum(int c) { return isdigit(c) || isalpha(c); }
-CRT int isspace(int c) { return c == ' ' || (c >= 9 && c <= 13); }
-CRT int isupper(int c) { return c >= 'A' && c <= 'Z'; }
-CRT int islower(int c) { return c >= 'a' && c <= 'z'; }
-CRT int isxdigit(int c) { return isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
-CRT int iswspace(wint_t c) { return c == ' ' || (c >= 9 && c <= 13); }
-CRT int iswdigit(wint_t c) { return c >= '0' && c <= '9'; }
-CRT int iswalpha(wint_t c) { return isalpha((int)c) || c >= 0xc0; }
-
 CRT int _stricmp(const char *a, const char *b)
 {
 	while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b))
@@ -270,13 +257,6 @@ CRT int _strnicmp(const char *a, const char *b, size_t count)
 	while (count && *a && tolower((unsigned char)*a) == tolower((unsigned char)*b))
 		++a, ++b, --count;
 	return count ? tolower((unsigned char)*a) - tolower((unsigned char)*b) : 0;
-}
-
-CRT int _wcsicmp(const wchar_t *a, const wchar_t *b)
-{
-	while (*a && towlower(*a) == towlower(*b))
-		++a, ++b;
-	return (int)towlower(*a) - (int)towlower(*b);
 }
 
 /* A whole number at the start of a text: blanks, a sign, the 0x of base 16 when a digit follows it, and the digits. `most` is the largest value
@@ -370,11 +350,12 @@ double raven_wcstod(const wchar_t *text, wchar_t **end)
 	if (!used)
 		return 0;
 	/* Digits that make no number of the type: too large a one, or one so small that only zero is left. */
-	const int by_digits = whole_digit(*at) < 10 || *at == '.';
+	const wchar_t dot = decimal_point();
+	const int by_digits = whole_digit(*at) < 10 || *at == dot;
 	int some = 0;
 	const int hexadecimal = at[0] == '0' && (at[1] | 32) == 'x';
-	for (const wchar_t *digit = hexadecimal ? at + 2 : at; digit < at + used && (*digit == '.' || whole_digit(*digit) < (hexadecimal ? 16 : 10)); ++digit)
-		some |= *digit != '0' && *digit != '.';
+	for (const wchar_t *digit = hexadecimal ? at + 2 : at; digit < at + used && (*digit == dot || whole_digit(*digit) < (hexadecimal ? 16 : 10)); ++digit)
+		some |= *digit != '0' && *digit != dot;
 	if (by_digits && (value == float_infinity() || (value == 0 && some)))
 		*_errno() = 34;
 	return negative ? -value : value;
@@ -437,7 +418,6 @@ CRT int _set_new_mode(int mode)
 	return previous;
 }
 CRT int _query_new_mode(void) { return new_mode; }
-CRT int _configthreadlocale(int mode) { return 0; }
 CRT void __setusermatherr(void *handler) {}
 CRT int _crt_atexit(void (__cdecl *function)(void));
 
@@ -649,6 +629,8 @@ typedef struct {
 	int throwing;
 	struct held_object *held;
 	void *translator, *unexpected;
+	/* The locale of the call that is given one, and the thread's own when it does not follow the program's. */
+	const crt_locale *borrowed_locale, *own_locale;
 } ErrorState;
 
 DWORD _tls_index;
@@ -690,10 +672,10 @@ CRT void _invalid_parameter_noinfo_noreturn(void)
 typedef struct {
 	char *macro_pointer;
 	int macro_count;
-	/* File streams: text mode translates CRLF, reads are buffered, one character can be pushed back. */
-	int pushed;
+	/* File streams: text mode translates CRLF, reads are buffered, the bytes of one character can be pushed back. */
+	unsigned pushed;
 	unsigned char *buffer;
-	unsigned char text, end_of_file, error, writable;
+	unsigned char pushed_count, end_of_file, error, writable;
 	int index;
 	HANDLE handle;
 	unsigned buffer_length, buffer_position;
@@ -702,7 +684,7 @@ typedef struct {
 _Static_assert(sizeof(Stream) == 48, "a stream must have the size of msvcrt's FILE");
 #endif
 
-Stream streams[3] = {{.index = 0, .pushed = -1}, {.index = 1, .pushed = -1}, {.index = 2, .pushed = -1}};
+Stream streams[3] = {{.index = 0}, {.index = 1}, {.index = 2}};
 /* A standard stream follows the process's standard handle until freopen puts a file of its own behind it. */
 static BOOL standard_reopened[3];
 
@@ -719,6 +701,9 @@ CRT void *__acrt_iob_func(unsigned index)
 }
 
 static void stream_prepare_write(Stream *stream);
+static BOOL stream_text(const Stream *stream);
+static BOOL stream_shows_wide(const Stream *stream);
+static BOOL stream_holds_units(const Stream *stream);
 
 static int write_stream(Stream *stream, const char *bytes, size_t count)
 {
@@ -726,7 +711,9 @@ static int write_stream(Stream *stream, const char *bytes, size_t count)
 	if (!stream || !count)
 		return 0;
 	stream_prepare_write(stream);
-	if (stream->text) {
+	if (stream_shows_wide(stream))
+		return WriteConsoleW(stream->handle, bytes, (DWORD)count / 2, &written, NULL) ? (int)count : -1;
+	if (stream_text(stream) && !stream_holds_units(stream)) {
 		/* Text mode writes each line feed as a carriage return and a line feed. */
 		char chunk[1024];
 		size_t done = 0;
@@ -776,6 +763,8 @@ typedef struct {
 	unsigned long long options;
 	/* A format this formatter refuses (named and unnamed arguments mixed, an argument not named): the call fails with EINVAL. */
 	int invalid;
+	/* Whether what is printed comes in wide characters, which a stream has in its own form, and a character that has none there. */
+	int wide_format, lost;
 } Sink;
 
 static void sink_flush(Sink *sink)
@@ -785,19 +774,91 @@ static void sink_flush(Sink *sink)
 	sink->chunk_length = 0;
 }
 
+/* A wide character in the form its stream keeps, which takes no more bytes than this; -1 when it has none there. */
+#define WIDE_FORM 8
+static int encode_wide(Stream *stream, wchar_t c, char *bytes);
+
 static void sink_put(Sink *sink, wchar_t c)
 {
-	if (sink->stream) {
-		sink->chunk[sink->chunk_length++] = c < 128 ? (char)c : '?';
+	if (sink->lost)
+		return;
+	if (sink->stream && sink->wide_format) {
+		if (sink->chunk_length + WIDE_FORM > sizeof sink->chunk)
+			sink_flush(sink);
+		const int size = encode_wide(sink->stream, c, sink->chunk + sink->chunk_length);
+		if (size < 0) {
+			sink->lost = 1;
+			return;
+		}
+		sink->chunk_length += (size_t)size;
+	} else if (sink->stream) {
+		sink->chunk[sink->chunk_length++] = (char)c;
 		if (sink->chunk_length == sizeof sink->chunk)
 			sink_flush(sink);
 	} else if (sink->length + 1 < sink->capacity) {
 		if (sink->wide)
 			sink->wide[sink->length] = c;
 		else
-			sink->narrow[sink->length] = c < 256 ? (char)c : '?';
+			sink->narrow[sink->length] = (char)c;
 	}
 	++sink->length;
+}
+
+/* The characters of a text up to `most` of them; in bytes a lead byte counts together with the one behind it. */
+static int count_argument(const void *argument, BOOL wide_argument, int most)
+{
+	const unsigned short *const classes = locale_now()->classes;
+	int count = 0;
+	if (wide_argument)
+		return (int)wcsnlen(argument, (size_t)most);
+	for (const unsigned char *at = argument; count < most && *at; ++count, ++at)
+		at += classes[*at] & 0x8000 && at[1];
+	return count;
+}
+
+/* Prints that many characters of a text in the other width. One that has no form there ends the printing with a failure. */
+static BOOL put_converted(Sink *sink, const void *argument, BOOL wide_argument, int count)
+{
+	character_state state = {0};
+	if (wide_argument)
+		for (const wchar_t *at = argument; count--; ++at) {
+			char bytes[8];
+			const int size = narrow_character(bytes, *at, &state);
+			if (size < 0) {
+				sink->lost = 1;
+				return FALSE;
+			}
+			for (int byte = 0; byte < size; ++byte)
+				sink_put(sink, (unsigned char)bytes[byte]);
+		}
+	else
+		/* Nothing is printed of a text with bytes that are none. */
+		for (BOOL printing = FALSE; ; printing = TRUE) {
+			const char *at = argument;
+			for (int left = count; left-- && *at;) {
+				wchar_t unit = 0;
+				const int size = widen_character(&unit, at, strnlen(at, 4), &state);
+				if (size <= 0) {
+					sink->lost = 1;
+					return FALSE;
+				}
+				if (printing)
+					sink_put(sink, unit);
+				at += size;
+			}
+			if (printing)
+				break;
+		}
+	return TRUE;
+}
+
+/* A text of the program in a wide stream has a question mark for what the stream has no form for, where the format itself fails. */
+static void sink_text(Sink *sink, wchar_t c)
+{
+	char bytes[WIDE_FORM];
+	if (sink->stream && c >= 0x80 && encode_wide(sink->stream, c, bytes) < 0)
+		c = '?';
+	sink_put(sink, c);
 }
 
 static void pad(Sink *sink, int count, wchar_t c)
@@ -822,7 +883,6 @@ static int argument_kind(wchar_t spec, int size)
 		return KIND_POINTER;
 	if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o')
 		return size >= 2 ? KIND_LONG_LONG : KIND_INT;
-	/* shortcut: %a and %A take their double but print as an unknown spec does ("%a"); write the hex digits when a program prints them. */
 	if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G' || spec == 'a' || spec == 'A')
 		return KIND_DOUBLE;
 	return KIND_NONE;
@@ -976,10 +1036,29 @@ print:
 		if (spec == '%') {
 			sink_put(sink, '%');
 		} else if (spec == 'c' || spec == 'C') {
-			wchar_t value = (wchar_t)operand.integer;
-			pad(sink, left ? 0 : width - 1, ' ');
-			sink_put(sink, value);
-			pad(sink, left ? width - 1 : 0, ' ');
+			const wchar_t value = (wchar_t)operand.integer;
+			int wide_argument = size == 1 || size == 3 || (spec == 'c' ? wide_format != NULL : wide_format == NULL);
+			if (size == -1 || (!size && spec == 'c' && wide_format && !(sink->options & 4)))
+				wide_argument = 0;
+			else if (!size && wide_format && !(sink->options & 4))
+				wide_argument = 1;
+			char bytes[8] = {(char)value};
+			wchar_t unit = value;
+			int units = 1;
+			if (wide_argument && !wide_format) {
+				character_state state = {0};
+				units = narrow_character(bytes, value, &state);
+			} else if (!wide_argument && wide_format) {
+				character_state state = {0};
+				units = widen_character(&unit, bytes, 1, &state) < 0 ? 0 : 1;
+			}
+			/* A character without a form in the other width leaves nothing, not even the room it asks for. */
+			if (units <= 0)
+				continue;
+			pad(sink, left ? 0 : width - units, ' ');
+			for (int at = 0; at < units; ++at)
+				sink_put(sink, wide_format ? unit : (unsigned char)bytes[at]);
+			pad(sink, left ? width - units : 0, ' ');
 		} else if (spec == 's' || spec == 'S' || spec == 'Z') {
 			/* %s follows the format's width, %S the opposite; %ls and %hs force one. */
 			int wide_argument = size == 1 || size == 3 || (spec == 's' ? wide_format != NULL : wide_format == NULL);
@@ -994,11 +1073,19 @@ print:
 				wide_argument = 0;
 			if (!argument)
 				argument = wide_argument ? (const void *)L"(null)" : (const void *)"(null)";
+			if (wide_argument != (wide_format != NULL)) {
+				const int count = count_argument(argument, wide_argument, precision < 0 ? 0x7fffffff : precision);
+				pad(sink, left ? 0 : width - count, ' ');
+				if (!put_converted(sink, argument, wide_argument, count))
+					return -1;
+				pad(sink, left ? width - count : 0, ' ');
+				continue;
+			}
 			while ((precision < 0 || (int)length < precision) && (wide_argument ? ((const wchar_t *)argument)[length] : ((const unsigned char *)argument)[length]))
 				++length;
 			pad(sink, left ? 0 : width - (int)length, ' ');
 			for (index = 0; index < length; ++index)
-				sink_put(sink, wide_argument ? ((const wchar_t *)argument)[index] : ((const unsigned char *)argument)[index]);
+				wide_argument ? sink_text(sink, ((const wchar_t *)argument)[index]) : sink_put(sink, ((const unsigned char *)argument)[index]);
 			pad(sink, left ? width - (int)length : 0, ' ');
 		} else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o' || spec == 'p') {
 			unsigned long long value;
@@ -1061,11 +1148,12 @@ print:
 				*(short *)out = (short)sink->length;
 			else
 				*(int *)out = (int)sink->length;
-		} else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
+		} else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G' || spec == 'a' || spec == 'A') {
 			double value = operand.real;
 			float_bits parts = {value};
 			const int negative = (int)(parts.bits >> 63), finite = ((parts.bits >> 52) & 0x7ff) != 0x7ff;
-			const int upper = spec == 'F' || spec == 'E' || spec == 'G';
+			const int upper = spec == 'F' || spec == 'E' || spec == 'G' || spec == 'A', powers = spec == 'a' || spec == 'A';
+			const wchar_t dot = sink->wide || sink->wide_format ? decimal_point() : (unsigned char)*locale_now()->conventions.decimal_point;
 			char text[FLOAT_DIGITS + 340];
 			int count, total;
 			if (negative)
@@ -1094,10 +1182,14 @@ print:
 			if (negative) sink_put(sink, '-');
 			else if (plus) sink_put(sink, '+');
 			else if (space) sink_put(sink, ' ');
+			/* Zeros that fill the width stand behind the 0x. */
+			const int marked = powers && finite ? 2 : 0;
+			for (int at = 0; at < marked; ++at)
+				sink_put(sink, (wchar_t)text[at]);
 			if (!left && zero)
 				pad(sink, width - total, '0');
-			for (int at = 0; at < count; ++at)
-				sink_put(sink, (wchar_t)text[at]);
+			for (int at = marked; at < count; ++at)
+				sink_put(sink, text[at] == '.' ? dot : (wchar_t)text[at]);
 			if (left)
 				pad(sink, width - total, ' ');
 		} else {
@@ -1140,7 +1232,7 @@ static int finish(Sink *sink)
 		*_errno() = 22;
 		return -1;
 	}
-	return (int)sink->length;
+	return sink->lost ? -1 : (int)sink->length;
 }
 
 CRT int __stdio_common_vfprintf(unsigned long long options, void *stream, const char *text, void *locale, va_list arguments)
@@ -1150,8 +1242,7 @@ CRT int __stdio_common_vfprintf(unsigned long long options, void *stream, const 
 		return -1;
 	sink.options = options;
 	sink.stream = stream;
-	format(&sink, text, NULL, arguments);
-	return finish(&sink);
+	return UNDER(locale, (format(&sink, text, NULL, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vfwprintf(unsigned long long options, void *stream, const wchar_t *text, void *locale, va_list arguments)
@@ -1161,8 +1252,8 @@ CRT int __stdio_common_vfwprintf(unsigned long long options, void *stream, const
 		return -1;
 	sink.options = options;
 	sink.stream = stream;
-	format(&sink, NULL, text, arguments);
-	return finish(&sink);
+	sink.wide_format = 1;
+	return UNDER(locale, (format(&sink, NULL, text, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vsprintf(unsigned long long options, char *buffer, size_t count, const char *text, void *locale, va_list arguments)
@@ -1173,8 +1264,7 @@ CRT int __stdio_common_vsprintf(unsigned long long options, char *buffer, size_t
 	sink.options = options;
 	sink.narrow = buffer;
 	sink.capacity = count;
-	format(&sink, text, NULL, arguments);
-	return finish(&sink);
+	return UNDER(locale, (format(&sink, text, NULL, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vswprintf(unsigned long long options, wchar_t *buffer, size_t count, const wchar_t *text, void *locale, va_list arguments)
@@ -1185,8 +1275,8 @@ CRT int __stdio_common_vswprintf(unsigned long long options, wchar_t *buffer, si
 	sink.options = options;
 	sink.wide = buffer;
 	sink.capacity = count;
-	format(&sink, NULL, text, arguments);
-	return finish(&sink);
+	sink.wide_format = 1;
+	return UNDER(locale, (format(&sink, NULL, text, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vsnprintf_s(unsigned long long options, char *buffer, size_t size, size_t count, const char *text, void *locale, va_list arguments)
@@ -1204,6 +1294,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 }
 
 #include "ucrtbase_io.c"
+#include "ucrtbase_locale.c"
+#include "ucrtbase_letters.c"
 #include "ucrtbase_scan.c"
 #include "ucrtbase_legacy.c"
 #include "ucrtbase_msvcrt.c"

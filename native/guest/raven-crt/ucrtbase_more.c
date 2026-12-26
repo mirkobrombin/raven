@@ -313,7 +313,8 @@ CRT int _open_osfhandle(intptr_t handle, int flags)
 		set_errno(9);
 		return -1;
 	}
-	return allocate_descriptor((HANDLE)handle, !(flags & 0x8000) && (flags & 0x4000));
+	const int form = flags & ASKED_UTF8 ? FORM_UTF8 : flags & (ASKED_WIDE | ASKED_UTF16) ? FORM_UTF16 : FORM_LOCALE;
+	return allocate_descriptor((HANDLE)handle, form * MODE_FORM | (form || (!(flags & 0x8000) && (flags & 0x4000)) ? MODE_TEXT : 0));
 }
 
 CRT int _dup(int fd)
@@ -324,7 +325,7 @@ CRT int _dup(int fd)
 		set_errno(9);
 		return -1;
 	}
-	const int made = allocate_descriptor(copy, (entry->text ? MODE_TEXT : 0) | (entry->append ? MODE_APPEND : 0));
+	const int made = allocate_descriptor(copy, entry->form * MODE_FORM | (entry->text ? MODE_TEXT : 0) | (entry->append ? MODE_APPEND : 0));
 	if (made < 0)
 		CloseHandle(copy);
 	return made;
@@ -344,6 +345,7 @@ CRT int _dup2(int from, int to)
 	descriptors[to].handle = copy;
 	descriptors[to].open = 1;
 	descriptors[to].text = entry->text;
+	descriptors[to].form = entry->form;
 	descriptors[to].append = entry->append;
 	if (to <= 2) {
 		static const DWORD ids[3] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
@@ -719,6 +721,8 @@ static void *reopen(void *stream, void *opened)
 	if (index <= 2) {
 		descriptors[index].handle = fresh->handle;
 		descriptors[index].open = 1;
+		descriptors[index].text = descriptors[fresh->index].text;
+		descriptors[index].form = descriptors[fresh->index].form;
 		descriptors[fresh->index].open = 0;
 		if (old >= streams && old < streams + 3)
 			standard_reopened[old - streams] = TRUE;
@@ -982,7 +986,7 @@ CRT void *tmpfile(void)
 		CloseHandle(handle);
 		return NULL;
 	}
-	Stream *stream = new_stream(handle, fd, 0, 1);
+	Stream *stream = new_stream(handle, fd, 1);
 	if (!stream)
 		_close(fd);
 	return stream;
@@ -1201,21 +1205,11 @@ CRT void quick_exit(int status)
 /* The callback that runs thread-local destructors of the executable; threads here end without running it. */
 CRT void _register_thread_local_exe_atexit_callback(void *callback) {}
 
-/* ---- locales ---- */
-
-/* Every locale is the C locale with the ANSI code page here, which zero stands for, so a created locale is one shared object. */
-static struct { int code_page; } shared_locale = {0};
-
-CRT void *_create_locale(int category, const char *name) { return &shared_locale; }
-CRT void *_wcreate_locale(int category, const wchar_t *name) { return &shared_locale; }
-CRT void _free_locale(void *locale) {}
-CRT void *_get_current_locale(void) { return &shared_locale; }
+/* ---- strings and conversions ---- */
 
 CRT long _wcstol_l(const wchar_t *text, wchar_t **end, int base, _locale_t locale) { return wcstol(text, end, base); }
 CRT unsigned long _wcstoul_l(const wchar_t *text, wchar_t **end, int base, _locale_t locale) { return wcstoul(text, end, base); }
-CRT double _wcstod_l(const wchar_t *text, wchar_t **end, _locale_t locale) { return raven_wcstod(text, end); }
-
-/* ---- strings and conversions ---- */
+CRT double _wcstod_l(const wchar_t *text, wchar_t **end, _locale_t locale) { return UNDER(locale, raven_wcstod(text, end)); }
 
 /* The unsigned 64-bit form reads the whole range through the narrow conversion, as the digits are ASCII. */
 CRT unsigned long long wcstoull(const wchar_t *text, wchar_t **end, int base) { return whole_wide_number(text, end, base, ~0ULL, 0); }
@@ -1230,28 +1224,6 @@ CRT long long _wtoll(const wchar_t *text) { return _wcstoi64(text, NULL, 10); }
 CRT long _wtol(const wchar_t *text) { return wcstol(text, NULL, 10); }
 CRT long long atoll(const char *text) { return strtoll(text, NULL, 10); }
 CRT long long _atoi64(const char *text) { return strtoll(text, NULL, 10); }
-
-CRT size_t mbstowcs(wchar_t *to, const char *text, size_t count)
-{
-	const int needed = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
-	if (needed <= 0) {
-		set_errno(42);
-		return (size_t)-1;
-	}
-	if (!to)
-		return (size_t)needed - 1;
-	const int written = MultiByteToWideChar(CP_ACP, 0, text, -1, to, (int)count);
-	if (written > 0)
-		return (size_t)written - 1;
-	/* A buffer too small for the terminator holds what fits, unterminated, as the C library allows. */
-	wchar_t *whole = malloc((size_t)needed * sizeof(wchar_t));
-	if (!whole)
-		return (size_t)-1;
-	MultiByteToWideChar(CP_ACP, 0, text, -1, whole, needed);
-	memcpy(to, whole, count * sizeof(wchar_t));
-	free(whole);
-	return count;
-}
 
 CRT size_t strspn(const char *text, const char *accepted)
 {
@@ -1327,12 +1299,6 @@ CRT wchar_t *wcsncat(wchar_t *to, const wchar_t *from, size_t count)
 	return to;
 }
 
-#undef iswprint
-#undef iscntrl
-#undef ispunct
-CRT int iswprint(wint_t c) { return c >= 0x20 && c != 0x7f && !(c >= 0x80 && c < 0xa0) && c != 0xffff; }
-CRT int iscntrl(int c) { return (c >= 0 && c < 0x20) || c == 0x7f; }
-CRT int ispunct(int c) { return c > 0x20 && c < 0x7f && !isalnum(c); }
 
 /* div returns the quotient and remainder together; the headers of one width declare it and not the other, so it has a name of its own. */
 typedef struct {
@@ -1620,9 +1586,6 @@ overflow:
 	return 34;
 }
 
-CRT int isblank(int c) { return c == ' ' || c == '\t'; }
-CRT int isgraph(int c) { return c > 0x20 && c < 0x7f; }
-
 /* The bounded conversions: the count includes the terminator, _TRUNCATE keeps what fits and reports STRUNCATE (80), and a result that
    does not fit otherwise empties the destination. */
 static int bounded_result(size_t *converted, size_t length, size_t size, size_t count, size_t *kept)
@@ -1642,17 +1605,6 @@ static int bounded_result(size_t *converted, size_t length, size_t size, size_t 
 	return result;
 }
 
-/* The bytes the character at the start of a text takes in the ANSI code page, without going past the end of the text. */
-static size_t narrow_width(const char *text)
-{
-	const unsigned char lead = (unsigned char)text[0];
-	size_t width = lead < 0x80 ? 1 : GetACP() == CP_UTF8 ? lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4 : IsDBCSLeadByte(lead) ? 2 : 1;
-	for (size_t index = 1; index < width; ++index)
-		if (!text[index])
-			return index;
-	return width;
-}
-
 /* Converts whole characters while no more than `limit` units are made of them, and keeps those that fit in front of a terminator. Tells the
  * units made, or -1 for a character that is none and that there is room for, and where in the source the kept ones end. */
 static size_t widen_units(wchar_t *to, size_t size, const char *text, size_t limit, size_t *taken)
@@ -1663,20 +1615,20 @@ static size_t widen_units(wchar_t *to, size_t size, const char *text, size_t lim
 	to[0] = 0;
 	while (made < limit && *at) {
 		wchar_t units[2];
-		const size_t width = narrow_width(at);
-		const int count = (unsigned char)*at < 0x80 ? (units[0] = *at, 1) :
-			MultiByteToWideChar(CP_ACP, width > 1 ? MB_ERR_INVALID_CHARS : 0, at, (int)width, units, 2);
-		if (count <= 0)
+		character_state state = {0};
+		size_t count;
+		const int width = widen_next(units, &count, at, &state);
+		if (width < 0)
 			return made + 1 < size ? (size_t)-1 : made + 1;
-		if (made + (size_t)count > limit)
+		if (made + count > limit)
 			break;
 		at += width;
-		if (made + (size_t)count < size) {
-			memcpy(to + made, units, (size_t)count * sizeof(wchar_t));
-			to[made + (size_t)count] = 0;
+		if (made + count < size) {
+			memcpy(to + made, units, count * sizeof(wchar_t));
+			to[made + count] = 0;
 			*taken = (size_t)(at - text);
 		}
-		made += (size_t)count;
+		made += count;
 	}
 	return made;
 }
@@ -1689,11 +1641,12 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 	to[0] = 0;
 	while (made < limit && *at) {
 		char bytes[8];
-		BOOL lost = FALSE;
-		const BOOL plain = *at < 0x80, unicode = !plain && GetACP() == CP_UTF8;
+		character_state state = {0};
 		const int width = at[0] >= 0xd800 && at[0] < 0xdc00 && at[1] >= 0xdc00 && at[1] < 0xe000 ? 2 : 1;
-		const int count = plain ? (bytes[0] = (char)*at, 1) : WideCharToMultiByte(CP_ACP, 0, at, width, bytes, sizeof bytes, NULL, unicode ? NULL : &lost);
-		if (count <= 0 || lost)
+		int count = narrow_character(bytes, *at, &state);
+		if (!count && width == 2)
+			count = narrow_character(bytes, at[1], &state);
+		if (count <= 0)
 			return made + 1 < size ? (size_t)-1 : made + 1;
 		if (made + (size_t)count > limit)
 			break;
@@ -1752,15 +1705,8 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 		return result; \
 	}
 
-static int measured_loss(const wchar_t *text)
-{
-	BOOL lost = FALSE;
-	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, GetACP() == CP_UTF8 ? NULL : &lost);
-	return lost ? 0 : needed;
-}
-
-CONVERT(widen_bounded, wchar_t, char, widen_units, MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0))
-CONVERT(narrow_bounded, char, wchar_t, narrow_units, measured_loss(text))
+CONVERT(widen_bounded, wchar_t, char, widen_units, (int)mbstowcs(NULL, text, 0) + 1)
+CONVERT(narrow_bounded, char, wchar_t, narrow_units, (int)wcstombs(NULL, text, 0) + 1)
 
 CRT int mbstowcs_s(size_t *converted, wchar_t *to, size_t size, const char *text, size_t count)
 {

@@ -49,6 +49,8 @@ std::u16string decode_double_byte(const NativeDoubleBytePage &page,std::string_v
 // The page's bytes for a character (a lead byte in the high half when there are two), best fit unless exact is asked for;
 // nothing when the page has none.
 int encode_double_byte(const NativeDoubleBytePage &page,char16_t character,bool exact);
+// The same for 1252, 28591 and 20127.
+int encode_latin(uint32_t code_page,char16_t character,bool exact);
 
 std::string encode_ansi(std::u16string_view text,uint32_t code_page);
 std::string encode_utf8(std::u16string_view text,bool replace_invalid=false);

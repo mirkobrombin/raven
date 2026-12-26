@@ -1,10 +1,9 @@
 #include "text.h"
 
 #include "nls.h"
+#include "text_tables.h"
 
-#include <clocale>
 #include <cstdint>
-#include <cwctype>
 
 namespace raven {
 
@@ -73,30 +72,18 @@ std::u16string from_utf8(std::string_view text)
 	return result;
 }
 
-static void use_unicode_locale()
-{
-	static const bool ready = std::setlocale(LC_CTYPE, "C.UTF-8") != nullptr;
-	(void)ready;
-}
-
 char16_t fold_case(char16_t character)
 {
 	if (character < 0x80)
 		return character >= u'A' && character <= u'Z' ? char16_t(character + 32) : character;
-	if (character >= 0xd800 && character < 0xe000)
-		return character;
-	use_unicode_locale();
-	return char16_t(std::towlower(character));
+	return windows_lower(character);
 }
 
 char16_t upper_case(char16_t character)
 {
 	if (character < 0x80)
 		return character >= u'a' && character <= u'z' ? char16_t(character - 32) : character;
-	if (character >= 0xd800 && character < 0xe000)
-		return character;
-	use_unicode_locale();
-	return char16_t(std::towupper(character));
+	return windows_upper(character);
 }
 
 int compare_fold(std::u16string_view left, std::u16string_view right)

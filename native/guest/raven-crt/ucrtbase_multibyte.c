@@ -5,12 +5,6 @@
 /* The rest of the multibyte strings: the classes of double byte characters, the Japanese conversions, and the copies, counts and
  * comparisons by characters and by bytes. Included by ucrtbase.c after the parts it takes its helpers from. */
 
-/* A function whose name the public headers declare in their own way, or define inline: it has a name of its own here, and the export the
- * documented one. */
-#define OWN(type, name) \
-	__asm__(".section .drectve\n\t.ascii \" -export:" #name "=raven_crt_" #name "\"\n\t.text"); \
-	type raven_crt_##name
-
 /* ---- classes ---- */
 
 static int mb_japanese(void) { return _getmbcp() == 932; }

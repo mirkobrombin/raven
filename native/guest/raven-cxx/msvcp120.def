@@ -1,0 +1,179 @@
+; The C names of msvcp120.dll; those of its classes are exported where they are defined.
+LIBRARY msvcp120.dll
+EXPORTS
+	_Call_once
+	_Call_onceEx
+	_Cnd_broadcast
+	_Cnd_destroy
+	_Cnd_do_broadcast_at_thread_exit
+	_Cnd_init
+	_Cnd_register_at_thread_exit
+	_Cnd_signal
+	_Cnd_timedwait
+	_Cnd_unregister_at_thread_exit
+	_Cnd_wait
+	_Cosh
+	_Denorm DATA
+	_Dint
+	_Dnorm
+	_Do_call
+	_Dscale
+	_Dtento
+	_Dtest
+	_Dunscale
+	_Eps DATA
+	_Exp
+	_FCosh
+	_FDenorm DATA
+	_FDint
+	_FDnorm
+	_FDscale
+	_FDtento
+	_FDtest
+	_FDunscale
+	_FEps DATA
+	_FExp
+	_FInf DATA
+	_FNan DATA
+	_FPlsw
+	_FPmsw
+	_FRteps DATA
+	_FSinh
+	_FSnan DATA
+	_FXbig DATA
+	_FXp_addh
+	_FXp_addx
+	_FXp_getw
+	_FXp_invx
+	_FXp_ldexpx
+	_FXp_movx
+	_FXp_mulh
+	_FXp_mulx
+	_FXp_setn
+	_FXp_setw
+	_FXp_sqrtx
+	_FXp_subx
+	_FZero DATA
+	_Getcoll
+	_Getctype
+	_Getcvt
+	_Getdateorder
+	_Getwctype
+	_Getwctypes
+	_Hugeval DATA
+	_Inf DATA
+	_LCosh
+	_LDenorm DATA
+	_LDint
+	_LDscale
+	_LDtento
+	_LDtest
+	_LDunscale
+	_LEps DATA
+	_LExp
+	_LInf DATA
+	_LNan DATA
+	_LPlsw
+	_LPmsw
+	_LPoly
+	_LRteps DATA
+	_LSinh
+	_LSnan DATA
+	_LXbig DATA
+	_LXp_addh
+	_LXp_addx
+	_LXp_getw
+	_LXp_invx
+	_LXp_ldexpx
+	_LXp_movx
+	_LXp_mulh
+	_LXp_mulx
+	_LXp_setn
+	_LXp_setw
+	_LXp_sqrtx
+	_LXp_subx
+	_LZero DATA
+	_Lock_shared_ptr_spin_lock
+	_Mbrtowc
+	_Mtx_clear_owner
+	_Mtx_current_owns
+	_Mtx_destroy
+	_Mtx_getconcrtcs
+	_Mtx_init
+	_Mtx_lock
+	_Mtx_reset_owner
+	_Mtx_timedlock
+	_Mtx_trylock
+	_Mtx_unlock
+	_Mtxdst
+	_Mtxinit
+	_Mtxlock
+	_Mtxunlock
+	_Nan DATA
+	_Once
+	_Plsw
+	_Pmsw
+	_Poly
+	_Rteps DATA
+	_Sinh
+	_Snan DATA
+	_Stod
+	_Stodx
+	_Stof
+	_Stoflt
+	_Stofx
+	_Stold
+	_Stoldx
+	_Stoll
+	_Stollx
+	_Stolx
+	_Stopfx
+	_Stoul
+	_Stoull
+	_Stoullx
+	_Stoulx
+	_Stoxflt
+	_Strcoll
+	_Strxfrm
+	_Thrd_abort
+	_Thrd_create
+	_Thrd_current
+	_Thrd_detach
+	_Thrd_equal
+	_Thrd_exit
+	_Thrd_join
+	_Thrd_lt
+	_Thrd_sleep
+	_Thrd_start
+	_Thrd_yield
+	_Tolower
+	_Toupper
+	_Towlower
+	_Towupper
+	_Tss_create
+	_Tss_delete
+	_Tss_get
+	_Tss_set
+	_Unlock_shared_ptr_spin_lock
+	_Wcrtomb
+	_Wcscoll
+	_Wcsxfrm
+	_Xbig DATA
+	_Xp_addh
+	_Xp_addx
+	_Xp_getw
+	_Xp_invx
+	_Xp_ldexpx
+	_Xp_movx
+	_Xp_mulh
+	_Xp_mulx
+	_Xp_setn
+	_Xp_setw
+	_Xp_sqrtx
+	_Xp_subx
+	_Xtime_diff_to_millis
+	_Xtime_diff_to_millis2
+	_Xtime_get_ticks
+	_Zero DATA
+	__Wcrtomb_lk
+	xtime_get

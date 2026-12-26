@@ -15,7 +15,7 @@ on:
         default: ""
 
 permissions:
-  actions: read
+  actions: read # The program and the tests come from other runs.
   contents: read
 
 concurrency:

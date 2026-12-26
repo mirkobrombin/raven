@@ -72,7 +72,8 @@ static void scan_leave(scan_source *from)
 		from->wide ? (void)_ungetwch((wint_t)from->next) : (void)_ungetch(from->next);
 }
 
-static int scan_blank(const scan_source *from, int c) { return c >= 0 && (from->wide || c < 0x80) && iswspace((wint_t)c); }
+/* Bytes above ASCII end nothing, whatever the page has them for. */
+static int scan_blank(const scan_source *from, int c) { return c >= 0 && (from->wide ? iswspace((wint_t)c) : c < 0x80 && isspace(c)); }
 
 static void scan_skip_blanks(scan_source *from)
 {
@@ -92,39 +93,36 @@ typedef struct {
 	char *narrow;
 	wchar_t *wide;
 	size_t room, written;
-	/* The first byte of a character of two, while its second is awaited. */
-	int lead;
+	/* What is known of a character that takes more bytes. */
+	character_state state;
+	/* Whether the next byte belongs to a character that was stored. */
+	int trail;
 } scan_target;
 
 /* Stores a character in the width of the target; false when there is no room for it and for what must follow. */
 static int scan_store(scan_target *to, const scan_source *from, int c, size_t after)
 {
-	char bytes[2] = {(char)c};
+	char bytes[8] = {(char)c};
 	wchar_t wide = (wchar_t)c;
 	int length = 1;
 	if (to->narrow) {
-		if (from->wide && c >= 0x80 && (length = WideCharToMultiByte(CP_ACP, 0, &wide, 1, bytes, 2, NULL, NULL)) <= 0) {
-			bytes[0] = '?';
-			length = 1;
+		if (from->wide && (length = narrow_character(bytes, wide, &to->state)) < 0) {
+			/* Left out. */
+			return 1;
 		}
 		if (to->written + (size_t)length + after > to->room)
 			return 0;
 		for (int at = 0; at < length; ++at)
 			to->narrow[to->written++] = bytes[at];
 	} else if (to->wide) {
-		if (!from->wide && (to->lead || c >= 0x80)) {
-			if (!to->lead && IsDBCSLeadByte((BYTE)c)) {
-				to->lead = c;
+		if (!from->wide) {
+			/* The runtime widens the byte itself, with its sign, and passes over the one behind a lead byte. */
+			if (to->trail) {
+				to->trail = 0;
 				return 1;
 			}
-			if (to->lead) {
-				bytes[0] = (char)to->lead;
-				bytes[1] = (char)c;
-				length = 2;
-				to->lead = 0;
-			}
-			if (MultiByteToWideChar(CP_ACP, 0, bytes, length, &wide, 1) != 1)
-				wide = L'?';
+			to->trail = isleadbyte(c) && locale_now()->code_page != CP_UTF8;
+			wide = (wchar_t)(signed char)c;
 		}
 		if (to->written + 1 + after > to->room)
 			return 0;
@@ -197,6 +195,7 @@ static int read_integer(scan_source *from, int base, int width, unsigned long lo
 static int read_float(scan_source *from, int width, double *out)
 {
 	wchar_t field[900];
+	const wchar_t dot = decimal_point();
 	size_t length = 0, used = 0;
 	int negative = 0, exponent = 0, point = 0, base = 10;
 	const int sign = scan_look(from);
@@ -222,7 +221,7 @@ static int read_float(scan_source *from, int width, double *out)
 		}
 		for (; MORE(); KEEP()) {
 			c = scan_look(from);
-			if (!exponent && c == '.' && !point)
+			if (!exponent && c == dot && !point)
 				point = 1;
 			else if (!exponent && length && (c | 0x20) == (base == 16 ? 'p' : 'e')) {
 				KEEP();
@@ -416,37 +415,37 @@ static int scan_from(scan_source *from, const void *format, va_list arguments, u
 CRT int __stdio_common_vsscanf(unsigned long long options, const char *input, size_t count, const char *format, void *locale, va_list arguments)
 {
 	scan_source from = {.text = input, .left = count ? count : !input};
-	return scan_from(&from, format, arguments, options);
+	return UNDER(locale, scan_from(&from, format, arguments, options));
 }
 
 CRT int __stdio_common_vswscanf(unsigned long long options, const wchar_t *input, size_t count, const wchar_t *format, void *locale, va_list arguments)
 {
 	scan_source from = {.text = input, .left = count ? count : !input, .wide = 1};
-	return scan_from(&from, format, arguments, options);
+	return UNDER(locale, scan_from(&from, format, arguments, options));
 }
 
 CRT int __stdio_common_vfscanf(unsigned long long options, void *stream, const char *format, void *locale, va_list arguments)
 {
 	scan_source from = {.stream = stream, .left = !stream};
-	return scan_from(&from, format, arguments, options);
+	return UNDER(locale, scan_from(&from, format, arguments, options));
 }
 
 CRT int __stdio_common_vfwscanf(unsigned long long options, void *stream, const wchar_t *format, void *locale, va_list arguments)
 {
 	scan_source from = {.stream = stream, .left = !stream, .wide = 1};
-	return scan_from(&from, format, arguments, options);
+	return UNDER(locale, scan_from(&from, format, arguments, options));
 }
 
 CRT int __conio_common_vcscanf(unsigned long long options, const char *format, void *locale, va_list arguments)
 {
 	scan_source from = {0};
-	return scan_from(&from, format, arguments, options);
+	return UNDER(locale, scan_from(&from, format, arguments, options));
 }
 
 CRT int __conio_common_vcwscanf(unsigned long long options, const wchar_t *format, void *locale, va_list arguments)
 {
 	scan_source from = {.wide = 1};
-	return scan_from(&from, format, arguments, options);
+	return UNDER(locale, scan_from(&from, format, arguments, options));
 }
 
 CRT int vsscanf(const char *input, const char *format, va_list arguments) { return __stdio_common_vsscanf(0, input, (size_t)-1, format, NULL, arguments); }

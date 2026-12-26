@@ -30,14 +30,14 @@ int raven_entry(void)
 {
 	if (MFStartup(MF_VERSION, MFSTARTUP_FULL) != S_OK)
 		return 35;
-	DWORD task_index = 0xdead;
+	DWORD task_index = 0;
 	HANDLE task = AvSetMmThreadCharacteristicsW(L"Audio", &task_index);
-	if (!task || task_index != 0)
+	if (!task || !task_index)
 		return 1;
 	if (!AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH))
 		return 2;
 	ULONG responsiveness = 0xdead;
-	if (AvQuerySystemResponsiveness(task, &responsiveness) != S_OK || responsiveness != 0)
+	if (!AvQuerySystemResponsiveness(task, &responsiveness) || responsiveness != 20)
 		return 3;
 	if (!AvRevertMmThreadCharacteristics(task))
 		return 4;

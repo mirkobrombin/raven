@@ -105,6 +105,13 @@ OWN = {
     "en-GB": {"long_date": "dd MMMM yyyy"},
     "th-TH": {"long_date": "d MMMM yyyy", "time": "H:mm:ss", "short_time": "H:mm"}, "tr-TR": {"short_date": "d.MM.yyyy"}, "en-US": {"money_negative": "0"}, "en-AU": {"short_date": "d/MM/yyyy"},
 }
+# Short names of days, from Monday on, and of months, and the whole names of months, where Windows has its own.
+OWN_NAMES = {
+    "de-DE": {"days": "Mo Di Mi Do Fr Sa So", "short_months": "Jan Feb Mrz Apr Mai Jun Jul Aug Sep Okt Nov Dez"},
+    "ja-JP": {"short_months": "1 2 3 4 5 6 7 8 9 10 11 12"},
+    "ru-RU": {"days": "Пн Вт Ср Чт Пт Сб Вс", "short_months": "янв фев мар апр май июн июл авг сен окт ноя дек",
+              "months": "Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь"},
+}
 # The names of locales that CLDR keeps under another one.
 ELSEWHERE = {"ku-Arab-IQ": "ckb", "prs-AF": "fa-AF", "nb-NO": "no", "es-ES_tradnl": "es", "tzm-Latn-DZ": "tzm", "ha-Latn-NG": "ha", "arn-CL": "arn",
              "fil-PH": "fil", "quz-BO": "qu-BO", "quz-EC": "qu-EC", "quz-PE": "qu", "sd-Deva-IN": "sd-Deva", "zh-TW": "zh-Hant", "zh-HK": "zh-Hant-HK",
@@ -279,7 +286,7 @@ def record(data, name):
     shapes = data.supplemental("numberingSystems")["numberingSystems"].get(native_system, {}).get("_digits", "0123456789")
     chinese = {"zh-CN": "Simplified", "zh-SG": "Simplified", "zh-TW": "Traditional", "zh-HK": "Traditional", "zh-MO": "Traditional"}.get(name)
     language_name = {"prs": "Dari", "ku": "Central Kurdish", "quz": "Quechua", "tzm": "Central Atlas Tamazight"}.get(language) or english["languages"].get(code, code)
-    country = {"MO": "Macao SAR", "HK": "Hong Kong SAR", "MM": "Myanmar", "BA": "Bosnia and Herzegovina", "TR": "Türkiye", "029": "Caribbean",
+    country = {"MO": "Macao SAR", "HK": "Hong Kong SAR", "MM": "Myanmar", "BA": "Bosnia and Herzegovina", "TR": "Türkiye", "KR": "Korea", "029": "Caribbean",
                "CS": "Serbia and Montenegro (Former)"}.get(region) or english["territories"].get(region, region)
     native_language = own["languages"].get({"ku": "ckb"}.get(code, code), language_name)
     native_country = own["territories"].get(region, country)
@@ -324,10 +331,14 @@ def record(data, name):
     }
     fields.update(OWN.get(name, {}))
     values = list(fields.values())
-    values += names("days", "format", "wide", DAYS) + names("days", "format", "abbreviated", DAYS)
+    ours = {kind: text.split() for kind, text in OWN_NAMES.get(name, {}).items()}
+    values += names("days", "format", "wide", DAYS) + ours.get("days", names("days", "format", "abbreviated", DAYS))
     values += names("days", "format", "short" if "short" in dates["days"]["format"] else "narrow", DAYS)
     alone, inner = names("months", "stand-alone", "wide", months), names("months", "format", "wide", months)
     alone_short, inner_short = names("months", "stand-alone", "abbreviated", months), names("months", "format", "abbreviated", months)
+    alone = ours.get("months", alone)
+    if "short_months" in ours:
+        alone_short = inner_short = ours["short_months"]
     values += alone + alone_short
     values += ["" if same == other else other for same, other in zip(alone, inner)]
     values += ["" if same == other else other for same, other in zip(alone_short, inner_short)]

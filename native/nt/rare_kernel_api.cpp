@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <clocale>
 #include <cstring>
 #include <cwctype>
 #include <optional>
@@ -460,7 +461,8 @@ void register_sorting(const Rare &rare)
 			std::memcpy(text.data(), bytes.data(), bytes.size());
 		}
 		// Makes the host know every letter, and not only those of its own language.
-		fold_case(u'\u0100');
+		static const bool unicode = std::setlocale(LC_CTYPE, "C.UTF-8") != nullptr;
+		(void)unicode;
 		for (size_t index = 0; index < text.size(); ++index) {
 			char32_t letter = text[index];
 			if ((letter & 0xfc00) == 0xd800 && index + 1 < text.size() && (text[index + 1] & 0xfc00) == 0xdc00)

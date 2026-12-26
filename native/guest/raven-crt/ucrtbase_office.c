@@ -265,9 +265,9 @@ CRT wchar_t *_ltow(long value, wchar_t *to, int radix)
 	return to;
 }
 
-CRT double _atof_l(const char *text, _locale_t locale) { return text ? raven_strtod(text, NULL) : 0.0; }
-CRT double _wtof_l(const wchar_t *text, _locale_t locale) { return text ? raven_wcstod(text, NULL) : 0.0; }
-CRT double _strtod_l(const char *text, char **end, _locale_t locale) { return raven_strtod(text, end); }
+CRT double _atof_l(const char *text, _locale_t locale) { return text ? UNDER(locale, raven_strtod(text, NULL)) : 0.0; }
+CRT double _wtof_l(const wchar_t *text, _locale_t locale) { return text ? UNDER(locale, raven_wcstod(text, NULL)) : 0.0; }
+CRT double _strtod_l(const char *text, char **end, _locale_t locale) { return UNDER(locale, raven_strtod(text, end)); }
 
 /* The significant decimal digits of a positive finite value, rounded to nearest at `count` and padded with zeros, and the power of ten of
    the first. */
@@ -344,6 +344,7 @@ CRT char *_fcvt(double value, int count, int *point, int *sign)
 CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 {
 	char digits[352], text[400];
+	const char dot = *locale_now()->conventions.decimal_point;
 	size_t length = 0;
 	if (!buffer || !size || count < 0) {
 		set_errno(22);
@@ -364,7 +365,7 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 		--used;
 	if (exponent < -4 || exponent >= count) {
 		text[length++] = digits[0];
-		text[length++] = '.';
+		text[length++] = dot;
 		for (int at = 1; at < used; ++at)
 			text[length++] = digits[at];
 		const int magnitude = exponent < 0 ? -exponent : exponent;
@@ -376,7 +377,7 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 		text[length++] = (char)('0' + magnitude % 10);
 	} else if (exponent < 0) {
 		text[length++] = '0';
-		text[length++] = '.';
+		text[length++] = dot;
 		for (int at = -1; at > exponent; --at)
 			text[length++] = '0';
 		for (int at = 0; at < used; ++at)
@@ -384,7 +385,7 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 	} else {
 		for (int at = 0; at <= exponent; ++at)
 			text[length++] = at < used ? digits[at] : '0';
-		text[length++] = '.';
+		text[length++] = dot;
 		for (int at = exponent + 1; at < used; ++at)
 			text[length++] = digits[at];
 	}
@@ -505,8 +506,6 @@ CRT wchar_t *_wcsrev(wchar_t *text)
 	return text;
 }
 
-CRT int _wcsicoll(const wchar_t *a, const wchar_t *b) { return _wcsicmp(a, b); }
-CRT int _isctype_l(int c, int mask, _locale_t locale) { return c >= -1 && c < 256 ? __pctype_func()[c + 1] & mask : 0; }
 #undef _iswdigit_l
 #undef _iswlower_l
 #undef _iswupper_l
@@ -515,41 +514,6 @@ CRT int _iswdigit_l(wint_t c, _locale_t locale) { return iswdigit(c); }
 CRT int _iswlower_l(wint_t c, _locale_t locale) { return iswlower(c); }
 CRT int _iswupper_l(wint_t c, _locale_t locale) { return iswupper(c); }
 CRT int _iswpunct_l(wint_t c, _locale_t locale) { return iswpunct(c); }
-CRT wint_t _towlower_l(wint_t c, _locale_t locale) { return towlower(c); }
-CRT wint_t _towupper_l(wint_t c, _locale_t locale) { return towupper(c); }
-#undef iswascii
-#undef iswblank
-#undef iswgraph
-CRT int iswascii(wint_t c) { return c < 0x80; }
-CRT int iswblank(wint_t c) { return c == L' ' || c == L'\t' || iswctype(c, 0x40); }
-CRT int iswgraph(wint_t c) { return iswctype(c, 0x10 | 0x100 | 0x4); }
-
-CRT int wctomb_s(int *length, char *to, size_t size, wchar_t character)
-{
-	char bytes[8];
-	BOOL lost = FALSE;
-	if (length)
-		*length = 0;
-	if (!to && size) {
-		set_errno(22);
-		return 22;
-	}
-	if (!to)
-		return 0;
-	const int used = WideCharToMultiByte(CP_ACP, 0, &character, 1, bytes, sizeof bytes, NULL, &lost);
-	if (!used || lost) {
-		set_errno(42);
-		return 42;
-	}
-	if ((size_t)used > size) {
-		set_errno(34);
-		return 34;
-	}
-	memcpy(to, bytes, (size_t)used);
-	if (length)
-		*length = used;
-	return 0;
-}
 
 /* ---- multibyte strings in the ANSI code page: a lead byte and its trail are one character ---- */
 static unsigned mb_code_page;
@@ -1100,18 +1064,6 @@ CRT int _get_pgmptr(char **out)
 	return 0;
 }
 
-CRT wchar_t *_wsetlocale(int category, const wchar_t *name)
-{
-	static wchar_t result[128];
-	char narrow[128];
-	if (name && !WideCharToMultiByte(CP_ACP, 0, name, -1, narrow, sizeof narrow, NULL, NULL))
-		return NULL;
-	const char *chosen = setlocale(category, name ? narrow : NULL);
-	if (!chosen || !MultiByteToWideChar(CP_ACP, 0, chosen, -1, result, 128))
-		return NULL;
-	return result;
-}
-
 CRT int __uncaught_exception(void) { return thread_errors()->throwing != 0; }
 
 
@@ -1248,14 +1200,8 @@ CRT int _get_tzname(size_t *length, char *buffer, size_t size, int index)
 	return 0;
 }
 
-CRT int _isctype(int c, int mask) { return _isctype_l(c, mask, NULL); }
 #undef _iswprint_l
-#undef _isctype
 CRT int _iswprint_l(wint_t c, _locale_t locale) { return iswprint(c); }
-CRT int _wcsicmp_l(const wchar_t *a, const wchar_t *b, _locale_t locale) { return _wcsicmp(a, b); }
-CRT int _wcsnicmp_l(const wchar_t *a, const wchar_t *b, size_t count, _locale_t locale) { return _wcsnicmp(a, b, count); }
-CRT int _stricmp_l(const char *a, const char *b, _locale_t locale) { return _stricmp(a, b); }
-CRT int _strnicmp_l(const char *a, const char *b, size_t count, _locale_t locale) { return _strnicmp(a, b, count); }
 
 CRT wchar_t *_itow(int value, wchar_t *to, int radix)
 {
@@ -1313,13 +1259,6 @@ CRT void *_memccpy(void *to, const void *from, int stop, size_t count)
 			return a;
 	}
 	return NULL;
-}
-
-CRT int mblen(const char *text, size_t count)
-{
-	if (!text || !*text || !count)
-		return 0;
-	return mb_lead((unsigned char)*text) ? (count >= 2 && text[1] ? 2 : -1) : 1;
 }
 
 CRT int _ismbcalpha(unsigned code) { return code < 0x100 && ((code | 32) >= 'a' && (code | 32) <= 'z'); }

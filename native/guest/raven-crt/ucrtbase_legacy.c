@@ -5,57 +5,6 @@
 /* The older msvcrt.dll entry points that programs import next to the Universal CRT ones: bounded formatting with the
  * historic truncation rules, wide scanning, wide character classes and the C++ allocation operators. Included by ucrtbase.c. */
 
-CRT int iswalnum(wint_t c) { return iswdigit(c) || iswalpha(c); }
-CRT int iswcntrl(wint_t c) { return c < 32 || (c >= 0x7f && c < 0xa0); }
-CRT int iswupper(wint_t c) { return towlower(c) != c; }
-CRT int iswlower(wint_t c) { return towupper(c) != c; }
-CRT int iswxdigit(wint_t c) { return iswdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
-CRT int iswpunct(wint_t c) { return c > 32 && c < 127 && !iswalnum(c); }
-
-CRT int _wcsnicmp(const wchar_t *a, const wchar_t *b, size_t count)
-{
-	while (count--) {
-		wint_t x = towlower(*a), y = towlower(*b);
-		if (x != y)
-			return x < y ? -1 : 1;
-		if (!x)
-			return 0;
-		++a;
-		++b;
-	}
-	return 0;
-}
-
-CRT wchar_t *_wcslwr(wchar_t *text)
-{
-	for (wchar_t *at = text; *at; ++at)
-		*at = towlower(*at);
-	return text;
-}
-
-CRT char *_strlwr(char *text)
-{
-	for (char *at = text; *at; ++at)
-		if (*at >= 'A' && *at <= 'Z')
-			*at = (char)(*at + 32);
-	return text;
-}
-
-CRT char *_strupr(char *text)
-{
-	for (char *at = text; *at; ++at)
-		if (*at >= 'a' && *at <= 'z')
-			*at = (char)(*at - 32);
-	return text;
-}
-
-CRT wchar_t *_wcsupr(wchar_t *text)
-{
-	for (wchar_t *at = text; *at; ++at)
-		*at = towupper(*at);
-	return text;
-}
-
 CRT wchar_t *_wcsdup(const wchar_t *text)
 {
 	if (!text)
@@ -327,17 +276,6 @@ CRT char *_itoa(int value, char *to, int radix)
 CRT char *_ultoa(unsigned long value, char *to, int radix) { return digits_of(value, 0, to, radix); }
 CRT unsigned long long _strtoui64(const char *text, char **end, int base) { return strtoull(text, end, base); }
 
-CRT int isleadbyte(int character) { return IsDBCSLeadByte((BYTE)character); }
-
-/* The characters of a multibyte string, a lead byte and its trail counting as one. */
-CRT size_t _mbstrlen(const char *text)
-{
-	size_t count = 0;
-	for (; *text; ++count)
-		text += IsDBCSLeadByte((BYTE)*text) && text[1] ? 2 : 1;
-	return count;
-}
-
 /* The character before `current`, found by walking from the start, since a trail byte can look like a lead byte. */
 CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *current)
 {
@@ -349,46 +287,6 @@ CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *curr
 		at += IsDBCSLeadByte(*at) && at[1] ? 2 : 1;
 	}
 	return (unsigned char *)previous;
-}
-
-CRT int wctomb(char *to, wchar_t character)
-{
-	BOOL lost = FALSE;
-	int length;
-	if (!to)
-		return 0;
-	length = WideCharToMultiByte(CP_ACP, 0, &character, 1, to, 5, NULL, &lost);
-	if (!length || lost) {
-		*_errno() = 42;
-		return -1;
-	}
-	return length;
-}
-
-/* Up to `count` bytes of the ANSI form of a wide string; without a buffer, the bytes the whole of it takes. */
-CRT size_t wcstombs(char *to, const wchar_t *text, size_t count)
-{
-	BOOL lost = FALSE;
-	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, &lost);
-	char *whole;
-	if (!needed || lost) {
-		*_errno() = 42;
-		return (size_t)-1;
-	}
-	if (!to)
-		return (size_t)needed - 1;
-	whole = malloc((size_t)needed);
-	if (!whole)
-		return (size_t)-1;
-	WideCharToMultiByte(CP_ACP, 0, text, -1, whole, needed, NULL, NULL);
-	if (count > (size_t)needed - 1) {
-		memcpy(to, whole, (size_t)needed);
-		count = (size_t)needed - 1;
-	} else {
-		memcpy(to, whole, count);
-	}
-	free(whole);
-	return count;
 }
 
 CRT int _vscprintf(const char *text, va_list arguments) { return __stdio_common_vsprintf(PRINT_OLDER, NULL, 0, text, NULL, arguments); }
