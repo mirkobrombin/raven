@@ -422,16 +422,21 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 	// The sockets with a WSAEventSelect selection, which the scheduler looks at (see accept and WSAEventSelect below).
 	auto selected = std::make_shared<std::vector<std::weak_ptr<SocketObject>>>();
 
-	// Waits until the descriptor is ready for the events or the time is up; true when it is ready. Other guest threads run meanwhile.
-	const auto wait_ready = [&threads](int descriptor, short events, std::optional<std::chrono::steady_clock::time_point> wake) {
-		const auto ready = [descriptor, events] {
-			pollfd entry{descriptor, events, 0};
-			return ::poll(&entry, 1, 0) > 0;
+	// How a transfer ends when another thread closes its socket: a connection counts as given up, any other wait as interrupted.
+	const auto closed_error = [](const SocketObject &socket) {
+		return socket.type == SOCK_STREAM ? wsaeconnaborted : wsaeintr;
+	};
+	// Waits until the socket is ready for the events, while other guest threads run. False when another thread closed it meanwhile.
+	const auto wait_ready = [&threads](const std::shared_ptr<SocketObject> &socket, short events) {
+		const auto ready = [&socket, events] {
+			pollfd entry{socket->descriptor, events, 0};
+			return socket->closed || ::poll(&entry, 1, 0) > 0;
 		};
-		if (ready())
-			return true;
-		HostWait waiting;
-		return threads.block(ready, wake);
+		if (!ready()) {
+			HostWait waiting;
+			threads.block(ready, std::nullopt);
+		}
+		return !socket->closed;
 	};
 
 	const auto make_socket = [&objects](ApiCall &call, int family, int type, int protocol) -> uint64_t {
@@ -567,7 +572,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			fail(call, wsaewouldblock);
 			return;
 		}
-		wait_ready(socket->descriptor, POLLOUT, std::nullopt);
+		if (!wait_ready(socket, POLLOUT)) {
+			fail(call, wsaeintr);
+			return;
+		}
 		int error = 0;
 		socklen_t length = sizeof(error);
 		::getsockopt(socket->descriptor, SOL_SOCKET, SO_ERROR, &error, &length);
@@ -631,7 +639,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				fail(call, wsaewouldblock);
 				return;
 			}
-			wait_ready(socket->descriptor, POLLIN, std::nullopt);
+			if (!wait_ready(socket, POLLIN)) {
+				fail(call, wsaeintr);
+				return;
+			}
 		}
 	};
 	registry.add("accept", 3, accept_socket);
@@ -701,7 +712,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		return result;
 	};
 	// Receives into the guest buffer; the byte count, or -1 with the Windows error set.
-	const auto receive = [wait_ready, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
+	const auto receive = [wait_ready, closed_error, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
 		uint32_t flags, sockaddr_storage *from, socklen_t *from_length) -> int64_t {
 		std::vector<uint8_t> bytes(std::min<size_t>(length, 1 << 20));
 		// Reading re-enables the readable notification of WSAEventSelect.
@@ -726,10 +737,13 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				call.set_last_error(wsaewouldblock);
 				return -1;
 			}
-			wait_ready(socket->descriptor, POLLIN, std::nullopt);
+			if (!wait_ready(socket, POLLIN)) {
+				call.set_last_error(closed_error(*socket));
+				return -1;
+			}
 		}
 	};
-	const auto transmit = [wait_ready, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
+	const auto transmit = [wait_ready, closed_error, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
 		uint32_t flags, const sockaddr *to, socklen_t to_length) -> int64_t {
 		const auto bytes = call.read(buffer, length);
 		if (std::getenv("RAVEN_TRACE_SOCKETS"))
@@ -758,7 +772,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				call.set_last_error(wsaewouldblock);
 				return -1;
 			}
-			wait_ready(socket->descriptor, POLLOUT, std::nullopt);
+			if (!wait_ready(socket, POLLOUT)) {
+				call.set_last_error(closed_error(*socket));
+				return -1;
+			}
 		}
 		return int64_t(sent);
 	};
@@ -1172,7 +1189,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	});
 
-	registry.add("WSASendMsg", 6, [socket_of, fail, buffers_of, start, attempt, wait_ready](ApiCall &call) {
+	registry.add("WSASendMsg", 6, [socket_of, fail, buffers_of, start, attempt, wait_ready, closed_error](ApiCall &call) {
 		try {
 			const auto socket = socket_of(call[0]);
 			if (!socket) { fail(call, wsaenotsock); return; }
@@ -1213,7 +1230,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			while (attempt(transfer, status, sent)) {
 				socket->select_enabled |= fd_write;
 				if (socket->guest_nonblocking) { fail(call, wsaewouldblock); return; }
-				wait_ready(socket->descriptor, POLLOUT, std::nullopt);
+				if (!wait_ready(socket, POLLOUT)) {
+					fail(call, closed_error(*socket));
+					return;
+				}
 			}
 			if (status) { fail(call, status); return; }
 			call.store<uint32_t>(call[3], uint32_t(sent));
@@ -1465,14 +1485,16 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		error = 0;
 		return true;
 	};
-	const auto begin_transmission = [fail, finish, wait_ready, advance, &reactor](ApiCall &call, const std::shared_ptr<Transmission> &work, uint64_t overlapped) {
+	const auto begin_transmission = [fail, finish, wait_ready, closed_error, advance, &reactor](ApiCall &call, const std::shared_ptr<Transmission> &work, uint64_t overlapped) {
 		const size_t width = call.pointer_width();
 		uint32_t error = 0;
 		bool done = advance(*work, error);
 		if (!overlapped)
 			while (!done) {
-				wait_ready(work->socket->descriptor, POLLOUT, std::nullopt);
-				done = advance(*work, error);
+				const bool open = wait_ready(work->socket, POLLOUT);
+				done = open ? advance(*work, error) : true;
+				if (!open)
+					error = closed_error(*work->socket);
 			}
 		if (done && error) {
 			fail(call, error, 0);
