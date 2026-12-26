@@ -472,3 +472,90 @@ static void show_verbs(void)
 }
 
 /* ---- names of folders on the web ---- */
+
+static void show_web_names(void)
+{
+	DWORD (WINAPI *to_web)(LPCWSTR, LPWSTR, DWORD *) = entry("netapi32.dll", "DavGetHTTPFromUNCPath");
+	DWORD (WINAPI *to_share)(LPCWSTR, LPWSTR, DWORD *) = entry("netapi32.dll", "DavGetUNCFromHTTPPath");
+	static const WCHAR *const shares[] = {L"", L"c:\\", L"\\\\", L"\\\\c", L"\\\\.\\C:", L"\\\\?\\C:", L"\\\\server", L"\\\\server\\", L"\\\\server\\folder", L"\\\\server\\folder\\",
+		L"\\\\server@80\\folder", L"\\\\server@81\\folder", L"\\\\server@ssl\\folder", L"\\\\server@SSL\\folder", L"\\\\server@ssl@443\\folder", L"\\\\server@ssl@99\\folder",
+		L"\\\\server@SSL@99\\folder\\sub", L"\\\\server\\DavWWWRoot\\folder", L"\\\\server\\DavWWWRoot", L"\\\\server@99@ssl\\folder", L"\\\\server@\\folder",
+		L"\\\\server\\folder/sub", L"\\\\server@65537\\folder"};
+	static const WCHAR *const webs[] = {L"", L"http://", L"http://server", L"http://server/", L"http://server/folder", L"https://server/folder", L"http://server:80/folder",
+		L"http://server:81/folder", L"https://server:443/folder", L"https://server:99/folder", L"https://server:99/folder/", L"https://server:99/folder/sub", L"ftp://server/folder",
+		L"HTTP://server/folder", L"http:server", L"http://server:/folder", L"http://server/folder\\sub", L"http:////server"};
+	for (int kind = 0; kind < 2; ++kind) {
+		DWORD (WINAPI *call)(LPCWSTR, LPWSTR, DWORD *) = kind ? to_share : to_web;
+		if (!call)
+			continue;
+		for (int at = 0; at < (kind ? (int)ARRAYSIZE(webs) : (int)ARRAYSIZE(shares)); ++at) {
+			WCHAR out[128] = L"-";
+			char narrow[128];
+			DWORD size = ARRAYSIZE(out);
+			const DWORD error = call(kind ? webs[at] : shares[at], out, &size);
+			WideCharToMultiByte(CP_ACP, 0, out, -1, narrow, sizeof narrow, NULL, NULL);
+			note("web %d %d: %lu", kind, at, error);
+			note(" %lu '%s'\n", size, narrow);
+		}
+		WCHAR out[128];
+		DWORD size = 3, error = call(kind ? L"http://server/folder" : L"\\\\server\\folder", out, &size);
+		note("web %d small: %lu", kind, error);
+		note(" %lu\n", size);
+		size = 20;
+		error = call(kind ? L"http://server/folder" : L"\\\\server\\folder", NULL, &size);
+		note("web %d nowhere: %lu", kind, error);
+		note(" %lu\n", size);
+		error = call(NULL, out, &size);
+		note("web %d nothing: %lu\n", kind, error);
+	}
+}
+
+/* ---- colour profiles ---- */
+
+static void show_profiles(void)
+{
+	char name[MAX_PATH] = "-", again[MAX_PATH];
+	DWORD size = sizeof name;
+	BOOL done = GetStandardColorSpaceProfileA(NULL, COMMON_SPACE, name, &size);
+	note("standard %d", done);
+	note(", %d", size == (DWORD)lstrlenA(name) + 1);
+	note(" %d", GetFileAttributesA(name) != INVALID_FILE_ATTRIBUTES);
+	note("\n");
+	const char *last = name;
+	for (const char *at = name; *at; ++at)
+		if (*at == '\\')
+			last = at + 1;
+	lstrcpynA(again, last, sizeof again);
+	CharLowerA(again);
+	note("named %s\n", again);
+	static const DWORD spaces[] = {0, SYSTEM_SPACE, LCS_CALIBRATED_RGB, 12, ~0u};
+	for (int at = 0; at < ARRAYSIZE(spaces); ++at) {
+		size = sizeof name;
+		SetLastError(0);
+		done = GetStandardColorSpaceProfileA(NULL, spaces[at], name, &size);
+		note("space %lx: %d", spaces[at], done);
+		note(" %lu\n", done ? 0 : GetLastError());
+	}
+	size = 0;
+	SetLastError(0);
+	done = GetStandardColorSpaceProfileA(NULL, COMMON_SPACE, name, &size);
+	note("no room %d", done);
+	note(" %lu", GetLastError());
+	note(" %d\n", size > 10);
+	SetLastError(0);
+	size = 1;
+	done = GetStandardColorSpaceProfileA(NULL, COMMON_SPACE, NULL, &size);
+	note("nowhere %d", done);
+	note(" %lu", GetLastError());
+	note(" %d\n", size > 10);
+	SetLastError(0);
+	done = GetStandardColorSpaceProfileA(NULL, COMMON_SPACE, name, NULL);
+	note("no size %d", done);
+	note(" %lu", GetLastError());
+	note("\n");
+	SetLastError(0);
+	size = sizeof name;
+	done = GetStandardColorSpaceProfileA("machine", COMMON_SPACE, name, &size);
+	note("another machine %d", done);
+	note(" %lu", GetLastError());
+	note("\n");
