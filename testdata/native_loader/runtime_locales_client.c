@@ -320,3 +320,95 @@ static void dates(void)
 }
 
 static int sign(int value) { return value == 0x7fffffff ? 9 : value > 0 ? 1 : value < 0 ? -1 : 0; }
+
+static void orders(void)
+{
+	static const char *const words[] = {"a", "B", "b", "A", "z", "\xe4", "\xc4", "ae", "co-op", "coop", "\xdf", "ss", ""};
+	static const WCHAR *const wide[] = {L"a", L"B", L"b", L"A", L"z", L"\xe4", L"\xc4", L"ae", L"co-op", L"coop", L"\xdf", L"ss", L""};
+	char key[100];
+	note(" order");
+	for (int at = 0; at + 1 < ARRAYSIZE(words); ++at) {
+		note(" %d", sign(crt_strcoll(words[at], words[at + 1])));
+		note("%d", sign(crt_wcscoll(wide[at], wide[at + 1])));
+		note("%d", sign(crt__stricoll(words[at], words[at + 1])));
+		note("%d", sign(crt__stricmp(words[at], words[at + 1])));
+		note("%d", sign(crt__wcsicmp(wide[at], wide[at + 1])));
+	}
+	note(" case %d", sign(crt__stricmp("\xe4", "\xc4")));
+	note("%d", sign(crt__wcsicmp(L"\xe4", L"\xc4")));
+	note("%d", sign(crt__wcsicmp(L"\x44f", L"\x42f")));
+	size_t size = crt_strxfrm(key, "aB", sizeof key);
+	note(" key %u", (UINT)size);
+	for (size_t at = 0; at < size && at < 20; ++at)
+		note(" %02x", (BYTE)key[at]);
+	size = crt_strxfrm(NULL, "aBc", 0);
+	note(" needs %u", (UINT)size);
+	WCHAR wide_key[100];
+	size = crt_wcsxfrm(wide_key, L"aB", ARRAYSIZE(wide_key));
+	note(" wide key %u", (UINT)size);
+	for (size_t at = 0; at < size && at < 20; ++at)
+		note(" %x", wide_key[at]);
+	char upper[] = "stra\xdf" "e \xe4\xf6";
+	WCHAR wide_upper[] = L"stra\xdf" L"e \xe4\xf6\x44f";
+	note(" ");
+	show(crt__strupr(upper));
+	note(" ");
+	show_wide(crt__wcsupr(wide_upper));
+	note("\n");
+}
+
+static void bytes(void)
+{
+	static const char text[] = "a\x82\xa0\xe4\x80";
+	WCHAR wide[20];
+	char narrow[20];
+	half_character state = {0};
+	ZeroMemory(wide, sizeof wide);
+	*crt__errno() = 0;
+	size_t size = crt_mbstowcs(wide, text, 20);
+	note(" whole %d", (int)size);
+	note(" error %d ", *crt__errno());
+	show_wide(wide);
+	*crt__errno() = 0;
+	note(" one");
+	for (int at = 0; at < 5; ++at) {
+		WCHAR one = 0x5555;
+		const int taken = crt_mbtowc(&one, text + at, 5 - at);
+		note(" %d", taken);
+		if (taken >= 0)
+			note("/%x", one);
+		note("/%d", crt_mblen(text + at, 5 - at));
+	}
+	note(" cut %d", crt_mbtowc(wide, "\x82", 1));
+	note(" error %d", *crt__errno());
+	note(" step");
+	for (int at = 0; at < 5; ++at) {
+		WCHAR one = 0x5555;
+		size = crt_mbrtowc(&one, text + at, 1, &state);
+		note(" %d", (int)size);
+		if ((int)size >= 0)
+			note("/%x", one);
+	}
+	state = (half_character){0};
+	static const WCHAR back[] = {'a', 0xe4, 0x20ac, 0x3042, 0x416, 0xfffd};
+	note(" back");
+	for (int at = 0; at < ARRAYSIZE(back); ++at) {
+		ZeroMemory(narrow, sizeof narrow);
+		*crt__errno() = 0;
+		note(" %d", crt_wctomb(narrow, back[at]));
+		note("/");
+		show(narrow);
+		note("/%d", *crt__errno());
+		ZeroMemory(narrow, sizeof narrow);
+		note("/%d", (int)crt_wcrtomb(narrow, back[at], &state));
+		note("/%d", crt_wctob(back[at]));
+	}
+	ZeroMemory(narrow, sizeof narrow);
+	note(" text %d ", (int)crt_wcstombs(narrow, L"a\xe4\x20ac", 20));
+	show(narrow);
+	note(" room %d", (int)crt_wcstombs(NULL, L"a\xe4\x20ac", 0));
+	note(" single %x", crt_btowc(0xe4));
+	note(" %x", crt_btowc(0x80));
+	note(" %x", crt_btowc(0x82));
+	note(" long %d\n", (int)crt__mbstrlen(text));
+}
