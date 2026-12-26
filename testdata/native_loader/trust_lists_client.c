@@ -623,3 +623,65 @@ static void look_up(PCCTL_CONTEXT list, int first)
 	show_blob("attributes", found.pbData, found.pbData ? found.cbData : 0);
 	note("\n");
 }
+
+/* Lists laid out for a quick search: an extension says where the entries of each bucket begin. */
+static void sorted_lists(void)
+{
+	static BYTE data[1 << 16];
+	static bytes from;
+	static const int counts[] = {1, 2, 4, 7, 12, 20, 45, 61, 62, 100, 200, 500, 5};
+	CMSG_SIGNED_ENCODE_INFO sign = {sizeof sign};
+	for (int each = 0; each < (int)ARRAYSIZE(counts); ++each)
+		for (DWORD flags = 1; flags < 4; flags += 2) {
+			shape of = plain;
+			of.entries = counts[each];
+			of.longer = counts[each] == 5;
+			list_of(&from, &of);
+			const PCCTL_CONTEXT list = CertCreateCTLContext(BOTH, from.data, from.size);
+			DWORD size = sizeof data;
+			SetLastError(UNSET);
+			const BOOL made = CryptMsgEncodeAndSignCTL(BOTH, list->pCtlInfo, &sign, flags, data, &size);
+			note("sorted %d", counts[each]);
+			note(" with %lu", flags);
+			note(": %d", made);
+			note(" %lx", GetLastError());
+			note("\n");
+			CertFreeCTLContext(list);
+			if (!made)
+				continue;
+			const PCCTL_CONTEXT sorted = CertCreateContext(CERT_STORE_CTL_CONTEXT, BOTH, data, size, CERT_CREATE_CONTEXT_SORTED_FLAG, NULL);
+			const PCCTL_CONTEXT whole = CertCreateCTLContext(BOTH, data, size);
+			if (whole) {
+				const CTL_INFO *const info = whole->pCtlInfo;
+				note(" extension %s of %lu:", info->rgExtension[0].pszObjId, info->rgExtension[0].Value.cbData);
+				for (DWORD at = 0; at + 4 <= info->rgExtension[0].Value.cbData && at < 1200; at += 4)
+					note(" %lx", *(const DWORD *)(info->rgExtension[0].Value.pbData + at));
+				note("\n entries");
+				for (DWORD at = 0; at < info->cCTLEntry && at < 20; ++at)
+					show_blob("subject", info->rgCTLEntry[at].SubjectIdentifier.pbData, info->rgCTLEntry[at].SubjectIdentifier.cbData);
+				note("\n");
+				look_up(whole, 32);
+				CertFreeCTLContext(whole);
+			}
+			if (sorted) {
+				look_up(sorted, 0);
+				look_up(sorted, 32);
+				look_up(sorted, 200);
+				walk(sorted);
+				CertFreeCTLContext(sorted);
+			}
+			if (each < 1) {
+				note(" bytes %lu ", size);
+				for (DWORD at = 0; at < size && at < 600; ++at)
+					note("%02x", data[at]);
+				note("\n");
+			}
+		}
+	const PCCTL_CONTEXT list = CertCreateContext(CERT_STORE_CTL_CONTEXT, BOTH, list_plain.data, list_plain.size, CERT_CREATE_CONTEXT_SORTED_FLAG, NULL);
+	note("of a plain one\n");
+	look_up(list, 0);
+	look_up(list, 32);
+	look_up(list, 33);
+	walk(list);
+	CertFreeCTLContext(list);
+}
