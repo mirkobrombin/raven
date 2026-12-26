@@ -21,6 +21,7 @@ typedef struct {
 static Descriptor descriptors[MAX_DESCRIPTORS];
 
 static void set_errno(int value) { *_errno() = value; }
+static int windows_failure(void);
 
 static Descriptor *descriptor_of(int fd)
 {
@@ -102,9 +103,12 @@ static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 	case SHARE_ALL: others = FILE_SHARE_READ | FILE_SHARE_WRITE; break;
 	case SHARE_SECURE: others = flags & 3 ? 0 : FILE_SHARE_READ; break;
 	default:
-		set_errno(22);
+		refuse(22);
 		return INVALID_HANDLE_VALUE;
 	}
+	/* The file is looked for all the same. */
+	if ((flags & 3) == 3)
+		refuse(22);
 	DWORD access = (flags & 3) == 0 ? GENERIC_READ : (flags & 3) == 1 ? GENERIC_WRITE : GENERIC_READ | GENERIC_WRITE;
 	DWORD disposition = OPEN_EXISTING;
 	if (flags & 0x100)
@@ -113,9 +117,7 @@ static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 		disposition = TRUNCATE_EXISTING;
 	HANDLE handle = CreateFileW(path, access, others, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (handle == INVALID_HANDLE_VALUE) {
-		DWORD error = GetLastError();
-		*__doserrno() = error;
-		set_errno(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 2 : error == ERROR_FILE_EXISTS ? 17 : 13);
+		windows_failure();
 		return INVALID_HANDLE_VALUE;
 	}
 	/* The default translation mode is text unless the flags or the default mode say binary. */
@@ -172,13 +174,17 @@ static int encode_unit(Descriptor *entry, wchar_t c, char *bytes)
 	return form == FORM_UTF8 ? encode_utf8(bytes, c, &entry->written_half) : narrow_character(bytes, c, entry ? &entry->written_half : &(character_state){0});
 }
 
-CRT int _open(const char *path, int flags, ...) { return open_shared(path, flags, SHARE_ALL); }
+CRT int _open(const char *path, int flags, ...)
+{
+	EXPECT(path, -1);
+	return open_shared(path, flags, SHARE_ALL);
+}
 
 CRT int _close(int fd)
 {
 	Descriptor *entry = descriptor_of(fd);
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (fd > 2)
@@ -192,7 +198,7 @@ CRT int _read(int fd, void *buffer, unsigned count)
 	Descriptor *entry = descriptor_of(fd);
 	DWORD got;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (!ReadFile(entry->handle, buffer, count, &got, NULL))
@@ -236,7 +242,7 @@ CRT int _write(int fd, const void *buffer, unsigned count)
 	Descriptor *entry = descriptor_of(fd);
 	DWORD done;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (entry->append)
@@ -281,7 +287,7 @@ CRT long long _lseeki64(int fd, long long offset, int origin)
 	Descriptor *entry = descriptor_of(fd);
 	LARGE_INTEGER target, result;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	target.QuadPart = offset;
@@ -294,7 +300,7 @@ CRT int _setmode(int fd, int mode)
 {
 	Descriptor *entry = descriptor_of(fd);
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	const int previous = entry->form == FORM_UTF8 ? ASKED_UTF8 : entry->form == FORM_UTF16 ? ASKED_WIDE : entry->form == FORM_RAW ? 0x8000 : 0x4000;
@@ -304,8 +310,7 @@ CRT int _setmode(int fd, int mode)
 	case ASKED_WIDE: case ASKED_UTF16: entry->form = FORM_UTF16; break;
 	case ASKED_UTF8: entry->form = FORM_UTF8; break;
 	default:
-		_invalid_parameter_noinfo();
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	/* The standard streams never write a carriage return. */
@@ -333,9 +338,10 @@ CRT int _fstat64(int fd, void *result)
 	BY_HANDLE_FILE_INFORMATION info;
 	StatBuffer *buffer = result;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
+	EXPECT(buffer, -1);
 	memset(buffer, 0, sizeof *buffer);
 	DWORD type = GetFileType(entry->handle);
 	if (type != FILE_TYPE_DISK) {
@@ -408,10 +414,7 @@ static void *open_stream_wide(const wchar_t *path, const char *mode, int share)
 {
 	int text;
 	int flags = parse_mode(mode, &text);
-	if (flags < 0) {
-		set_errno(22);
-		return NULL;
-	}
+	EXPECT(flags >= 0, NULL);
 	HANDLE handle = open_file(path, flags, share, &text);
 	if (handle == INVALID_HANDLE_VALUE)
 		return NULL;
@@ -430,6 +433,11 @@ static void *open_stream_wide(const wchar_t *path, const char *mode, int share)
 
 CRT void *_fsopen(const char *path, const char *mode, int share)
 {
+	EXPECT(path && mode && *mode, NULL);
+	if (!*path) {
+		set_errno(22);
+		return NULL;
+	}
 	wchar_t *wide = widen_path(path);
 	if (!wide)
 		return NULL;
@@ -442,6 +450,11 @@ CRT void *fopen(const char *path, const char *mode) { return _fsopen(path, mode,
 
 CRT void *_wfsopen(const wchar_t *path, const wchar_t *mode, int share)
 {
+	EXPECT(path && mode && *mode, NULL);
+	if (!*path) {
+		set_errno(22);
+		return NULL;
+	}
 	char narrow[40];
 	size_t at = 0;
 	while (mode[at] && at + 1 < sizeof narrow) {
@@ -458,11 +471,13 @@ CRT void *_fdopen(int fd, const char *mode)
 {
 	Descriptor *entry = descriptor_of(fd);
 	int text;
+	EXPECT(mode, NULL);
 	int flags = parse_mode(mode, &text);
-	if (!entry || flags < 0) {
-		set_errno(9);
+	if (!entry) {
+		refuse(9);
 		return NULL;
 	}
+	EXPECT(flags >= 0, NULL);
 	return new_stream(entry->handle, fd, (flags & 3) != 0);
 }
 
@@ -584,10 +599,21 @@ static int stream_get(Stream *stream)
 	}
 }
 
-CRT int getc(void *stream) { return stream_get(stream); }
-CRT int fgetc(void *stream) { return stream_get(stream); }
+CRT int getc(void *stream)
+{
+	EXPECT(stream, -1);
+	return stream_get(stream);
+}
+
+CRT int fgetc(void *stream)
+{
+	EXPECT(stream, -1);
+	return stream_get(stream);
+}
+
 CRT int ungetc(int c, void *stream)
 {
+	EXPECT(stream, -1);
 	Stream *file = stream;
 	if (c == -1 || file->pushed_count)
 		return -1;
@@ -598,7 +624,8 @@ CRT int ungetc(int c, void *stream)
 CRT char *fgets(char *buffer, int size, void *stream)
 {
 	int at = 0;
-	if (size <= 0)
+	EXPECT(stream && size >= 0 && (buffer || !size), NULL);
+	if (!size)
 		return NULL;
 	while (at + 1 < size) {
 		int c = stream_get(stream);
@@ -620,6 +647,7 @@ CRT size_t fread(void *data, size_t size, size_t count, void *stream)
 	size_t total = size * count, done = 0;
 	if (!size || !count)
 		return 0;
+	EXPECT(data && stream && count <= (size_t)-1 / size, 0);
 	while (done < total) {
 		int c = stream_get(stream);
 		if (c < 0)
@@ -633,6 +661,7 @@ CRT int putc(int c, void *stream) { return fputc(c, stream); }
 
 CRT wint_t fputwc(wchar_t c, void *stream)
 {
+	EXPECT(stream, 0xffff);
 	char bytes[WIDE_FORM];
 	const int size = encode_wide(stream, c, bytes);
 	return size < 0 || (size && write_stream(stream, bytes, (size_t)size) < 0) ? 0xffff : c;
@@ -698,6 +727,7 @@ static wint_t read_utf8_unit(Stream *stream, Descriptor *entry)
 
 CRT wint_t fgetwc(void *stream)
 {
+	EXPECT(stream, 0xffff);
 	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
 	const int form = entry ? entry->form : FORM_LOCALE;
 	if (form == FORM_RAW || form == FORM_UTF16)
@@ -723,6 +753,7 @@ CRT wint_t getwc(void *stream) { return fgetwc(stream); }
 
 CRT wint_t ungetwc(wint_t c, void *stream)
 {
+	EXPECT(stream, 0xffff);
 	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
 	const int form = entry ? entry->form : FORM_LOCALE;
 	char bytes[WIDE_FORM];
@@ -745,6 +776,7 @@ CRT wint_t ungetwc(wint_t c, void *stream)
 /* Where the next character comes from. A line's end put back in text mode takes the carriage return before it along. */
 CRT long long _ftelli64(void *stream)
 {
+	EXPECT(stream, -1);
 	Stream *file = stream;
 	LARGE_INTEGER zero, position;
 	zero.QuadPart = 0;
@@ -757,6 +789,7 @@ CRT long long _ftelli64(void *stream)
 
 CRT int _fseeki64(void *stream, long long offset, int origin)
 {
+	EXPECT(stream && origin >= 0 && origin <= 2, -1);
 	Stream *file = stream;
 	LARGE_INTEGER target, ignored;
 	if (origin == 1) {
@@ -776,8 +809,18 @@ CRT int _fseeki64(void *stream, long long offset, int origin)
 CRT int fseek(void *stream, long offset, int origin) { return _fseeki64(stream, offset, origin); }
 
 CRT long ftell(void *stream) { return (long)_ftelli64(stream); }
-CRT void rewind(void *stream) { fseek(stream, 0, 0); ((Stream *)stream)->error = 0; }
-CRT int setvbuf(void *stream, char *buffer, int mode, size_t size) { return 0; }
+CRT void rewind(void *stream)
+{
+	EXPECT(stream, );
+	fseek(stream, 0, 0);
+	((Stream *)stream)->error = 0;
+}
+/* Streams keep their own buffer, so what is asked for is only checked: in full or by lines of 2 bytes to 2 GB, or none. */
+CRT int setvbuf(void *stream, char *buffer, int mode, size_t size)
+{
+	EXPECT(stream && (mode == 4 || ((mode == 0 || mode == 0x40) && size >= 2 && size <= 0x7fffffff)), -1);
+	return 0;
+}
 CRT void _lock_file(void *stream)
 {
 	if (stream && ((Stream *)stream)->index > 2)
@@ -792,9 +835,8 @@ CRT void _unlock_file(void *stream)
 
 CRT int fclose(void *stream)
 {
+	EXPECT(stream, -1);
 	Stream *file = stream;
-	if (!file)
-		return -1;
 	if (file->index > 2) {
 		int fd = file->index;
 		discard_read_ahead(file);
@@ -807,62 +849,43 @@ CRT int fclose(void *stream)
 	return 0;
 }
 
-CRT int remove(const char *path)
-{
-	wchar_t *wide = widen_path(path);
-	BOOL ok;
-	if (!wide)
-		return -1;
-	ok = DeleteFileW(wide);
-	HeapFree(GetProcessHeap(), 0, wide);
-	if (!ok)
-		set_errno(2);
-	return ok ? 0 : -1;
-}
+CRT int _unlink(const char *path);
+CRT int remove(const char *path) { return _unlink(path); }
 
 /* ---- memory, strings and conversions ---- */
-CRT void *_aligned_malloc(size_t size, size_t alignment)
-{
-	char *raw;
-	uintptr_t aligned;
-	if (!alignment || (alignment & (alignment - 1)))
-		return NULL;
-	if (alignment < sizeof(void *))
-		alignment = sizeof(void *);
-	raw = HeapAlloc(GetProcessHeap(), 0, size + alignment + sizeof(void *));
-	if (!raw)
-		return NULL;
-	aligned = ((uintptr_t)raw + sizeof(void *) + alignment - 1) & ~(uintptr_t)(alignment - 1);
-	((void **)aligned)[-1] = raw;
-	return (void *)aligned;
-}
+/* In front of an aligned block, in the last pointer that fits whole: where its allocation begins and how many bytes were asked for. */
+typedef struct {
+	void *allocation;
+	size_t size;
+} AlignedBlock;
 
-/* The block's own allocation sits in the pointer-sized slot below it, rounded down for blocks aligned at an offset. */
+static AlignedBlock *aligned_record(void *block) { return (AlignedBlock *)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)) - 1; }
+
 CRT void _aligned_free(void *block)
 {
 	if (block)
-		HeapFree(GetProcessHeap(), 0, ((void **)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)))[-1]);
+		HeapFree(GetProcessHeap(), 0, aligned_record(block)->allocation);
 }
 
+/* The byte at the offset stands on the alignment, not the block's first. */
 CRT void *_aligned_offset_malloc(size_t size, size_t alignment, size_t offset)
 {
-	char *raw;
-	uintptr_t aligned;
-	if (!alignment || (alignment & (alignment - 1)) || (size && offset >= size)) {
-		set_errno(22);
-		return NULL;
-	}
+	EXPECT(alignment && !(alignment & (alignment - 1)) && (!offset || offset < size), NULL);
 	if (alignment < sizeof(void *))
 		alignment = sizeof(void *);
-	raw = HeapAlloc(GetProcessHeap(), 0, size + alignment + 2 * sizeof(void *));
-	if (!raw) {
+	const size_t room = sizeof(AlignedBlock) + sizeof(void *) + alignment - 1;
+	char *const allocation = size + room < size ? NULL : HeapAlloc(GetProcessHeap(), 0, size + room);
+	if (!allocation) {
 		set_errno(12);
 		return NULL;
 	}
-	aligned = (((uintptr_t)raw + 2 * sizeof(void *) + offset + alignment - 1) & ~(uintptr_t)(alignment - 1)) - offset;
-	((void **)(aligned & ~(uintptr_t)(sizeof(void *) - 1)))[-1] = raw;
-	return (void *)aligned;
+	char *const block = (char *)((((uintptr_t)allocation + sizeof(AlignedBlock) + sizeof(void *) - 1 + offset + alignment - 1) & ~(uintptr_t)(alignment - 1)) - offset);
+	*aligned_record(block) = (AlignedBlock){allocation, size};
+	return block;
 }
+
+CRT void *_aligned_malloc(size_t size, size_t alignment) { return _aligned_offset_malloc(size, alignment, 0); }
+
 
 CRT char *_strdup(const char *text)
 {
@@ -903,98 +926,34 @@ CRT char *strncat(char *to, const char *from, size_t count)
 CRT long long strtoll(const char *text, char **end, int base) { return _strtoi64(text, end, base); }
 CRT unsigned long long strtoull(const char *text, char **end, int base) { return whole_number(text, end, base, ~0ULL, 0); }
 
+/* The words of an error; those from 100 on came with the Universal CRT. */
 CRT char *strerror(int code)
 {
-	switch (code) {
-	case 0: return "No error";
-	case 1: return "Operation not permitted";
-	case 2: return "No such file or directory";
-	case 9: return "Bad file descriptor";
-	case 12: return "Not enough space";
-	case 13: return "Permission denied";
-	case 17: return "File exists";
-	case 22: return "Invalid argument";
-	case 24: return "Too many open files";
-	case 28: return "No space left on device";
-	case 33: return "Domain error";
-	case 34: return "Result too large";
-	case 42: return "Illegal byte sequence";
-	default: return "Unknown error";
-	}
+	static const char *const words[] = {"No error", "Operation not permitted", "No such file or directory", "No such process", "Interrupted function call",
+		"Input/output error", "No such device or address", "Arg list too long", "Exec format error", "Bad file descriptor", "No child processes",
+		"Resource temporarily unavailable", "Not enough space", "Permission denied", "Bad address", NULL, "Resource device", "File exists", "Improper link",
+		"No such device", "Not a directory", "Is a directory", "Invalid argument", "Too many open files in system", "Too many open files",
+		"Inappropriate I/O control operation", NULL, "File too large", "No space left on device", "Invalid seek", "Read-only file system", "Too many links",
+		"Broken pipe", "Domain error", "Result too large", NULL, "Resource deadlock avoided", NULL, "Filename too long", "No locks available",
+		"Function not implemented", "Directory not empty", "Illegal byte sequence"};
+	static const char *const later[] = {"address in use", "address not available", "address family not supported", "connection already in progress",
+		"bad message", "operation canceled", "connection aborted", "connection refused", "connection reset", "destination address required",
+		"host unreachable", "identifier removed", "operation in progress", "already connected", "too many symbolic link levels", "message size",
+		"network down", "network reset", "network unreachable", "no buffer space", "no message available", "no link", "no message", "no protocol option",
+		"no stream resources", "not a stream", "not connected", "state not recoverable", "not a socket", "not supported", "operation not supported", NULL,
+		"value too large", "owner dead", "protocol error", "protocol not supported", "wrong protocol type", "stream timeout", "timed out", "text file busy",
+		"operation would block"};
+	const char *const found = code >= 0 && code < (int)ARRAYSIZE(words) ? words[code] :
+		code >= 100 && code < 100 + (int)ARRAYSIZE(later) ? later[code - 100] : NULL;
+	return (char *)(found ? found : "Unknown error");
 }
 
-/* _putenv takes "NAME=value" and sets the variable in the process environment that getenv reads; an empty value removes it. */
-CRT int _putenv_s(const char *name, const char *value)
-{
-	if (!name || !*name || !value)
-		return 22;
-	return SetEnvironmentVariableA(name, *value ? value : NULL) || !*value ? 0 : 22;
-}
-
-CRT int _wputenv_s(const wchar_t *name, const wchar_t *value)
-{
-	if (!name || !*name || !value)
-		return 22;
-	return SetEnvironmentVariableW(name, *value ? value : NULL) || !*value ? 0 : 22;
-}
-
-CRT int _putenv(const char *assignment)
-{
-	const char *equals = assignment ? strchr(assignment, '=') : NULL;
-	char name[1024];
-	if (!equals || equals == assignment || (size_t)(equals - assignment) >= sizeof(name))
-		return -1;
-	memcpy(name, assignment, (size_t)(equals - assignment));
-	name[equals - assignment] = 0;
-	return _putenv_s(name, equals + 1) ? -1 : 0;
-}
-
-CRT int _wputenv(const wchar_t *assignment)
-{
-	const wchar_t *equals = assignment ? wcschr(assignment, L'=') : NULL;
-	wchar_t name[1024];
-	if (!equals || equals == assignment || (size_t)(equals - assignment) >= sizeof(name) / sizeof(*name))
-		return -1;
-	memcpy(name, assignment, (size_t)(equals - assignment) * sizeof(wchar_t));
-	name[equals - assignment] = 0;
-	return _wputenv_s(name, equals + 1) ? -1 : 0;
-}
-
-CRT char *getenv(const char *name)
-{
-	static struct { char *name, *value; } cache[64];
-	size_t slot = 64;
-	for (size_t at = 0; at < 64; ++at)
-		if (cache[at].name && !strcmp(cache[at].name, name)) {
-			slot = at;
-			break;
-		} else if (!cache[at].name && slot == 64) {
-			slot = at;
-		}
-	if (slot == 64)
-		return NULL;
-	DWORD needed = GetEnvironmentVariableA(name, NULL, 0);
-	if (!needed) {
-		if (cache[slot].value) {
-			HeapFree(GetProcessHeap(), 0, cache[slot].value);
-			cache[slot].value = NULL;
-		}
-		return NULL;
-	}
-	char *value = HeapAlloc(GetProcessHeap(), 0, needed);
-	if (!value)
-		return NULL;
-	GetEnvironmentVariableA(name, value, needed);
-	if (!cache[slot].name)
-		cache[slot].name = _strdup(name);
-	if (cache[slot].value)
-		HeapFree(GetProcessHeap(), 0, cache[slot].value);
-	cache[slot].value = value;
-	return value;
-}
+CRT char *raven_msvcrt_strerror(int code) { return strerror(code < 100 ? code : -1); }
 
 CRT int rand_s(unsigned int *value)
 {
+	if (!value)
+		return refuse(22);
 	static unsigned long long state;
 	LARGE_INTEGER counter;
 	QueryPerformanceCounter(&counter);
@@ -1002,8 +961,6 @@ CRT int rand_s(unsigned int *value)
 	state ^= state << 13;
 	state ^= state >> 7;
 	state ^= state << 17;
-	if (!value)
-		return 22;
 	*value = (unsigned int)(state >> 16);
 	return 0;
 }
@@ -1036,7 +993,10 @@ static void sift_down(unsigned char *base, size_t size, size_t start, size_t cou
 CRT void qsort(void *data, size_t count, size_t size, int (__cdecl *compare)(const void *, const void *))
 {
 	unsigned char *base = data;
-	if (count < 2 || !size)
+	if (!data && !count)
+		return;
+	EXPECT(data && size && compare, );
+	if (count < 2)
 		return;
 	for (size_t start = count / 2; start-- > 0;)
 		sift_down(base, size, start, count, compare);
@@ -1057,6 +1017,8 @@ typedef struct {
 	wchar_t *wide;
 	size_t used, capacity;
 	const TimeNames *names;
+	/* A conversion there is none of, or a field no time has. */
+	BOOL refused;
 } TimeText;
 
 static void time_letter(TimeText *to, wchar_t letter)
@@ -1100,6 +1062,11 @@ static void time_number(TimeText *to, int value, int digits, char fill)
 	} while (value && length < 15);
 	while (length < digits && length < 15)
 		text[length++] = fill;
+	/* A number is written whole or not at all. */
+	if (to->used + (size_t)length > to->capacity) {
+		to->used = to->capacity;
+		return;
+	}
 	while (length)
 		time_letter(to, (unsigned char)text[--length]);
 }
@@ -1192,10 +1159,49 @@ static void time_date(TimeText *to, const wchar_t *format, const BrokenTime *tim
 		time_name(to, text);
 }
 
+/* Whether the fields a conversion reads are within what a time can have. */
+static BOOL fields_hold(wchar_t letter, const BrokenTime *time)
+{
+	static const struct { char field; const char *letters; } readers[] = {{'y', "CyYGgVcxDF"}, {'m', "bBhmcxDF"}, {'d', "decxDF"}, {'w', "aAwuUWGgVc"},
+		{'j', "jUWGgV"}, {'H', "HIpcXrRT"}, {'M', "McXrRT"}, {'S', "ScXrT"}};
+	for (size_t at = 0; at < ARRAYSIZE(readers); ++at) {
+		const char *letters = readers[at].letters;
+		while (*letters && *letters != letter)
+			++letters;
+		if (!*letters)
+			continue;
+		switch (readers[at].field) {
+		case 'y': if (time->year < -1900 || time->year > 8099) return FALSE; break;
+		case 'm': if (time->mon < 0 || time->mon > 11) return FALSE; break;
+		case 'd': if (time->mday < 1 || time->mday > 31) return FALSE; break;
+		case 'w': if (time->wday < 0 || time->wday > 6) return FALSE; break;
+		case 'j': if (time->yday < 0 || time->yday > 365) return FALSE; break;
+		case 'H': if (time->hour < 0 || time->hour > 23) return FALSE; break;
+		case 'M': if (time->min < 0 || time->min > 59) return FALSE; break;
+		case 'S': if (time->sec < 0 || time->sec > 60) return FALSE; break;
+		}
+	}
+	return TRUE;
+}
+
+/* The conversions there were before the Universal CRT. */
+static BOOL older_conversion(wchar_t letter)
+{
+	for (const char *letters = "aAbBcdHIjmMpSUwWxXyYzZ%"; *letters; ++letters)
+		if (*letters == letter)
+			return TRUE;
+	return FALSE;
+}
+
 /* One conversion of a time's format. With # a number goes without its zeros in front, and the date and the date with the time are the long
  * ones. The Universal CRT writes the date with the time of the C locale in a form of its own, the runtimes before it do not. */
 static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime *time, BOOL older)
 {
+	if (!fields_hold(letter, time) || (older && (!older_conversion(letter) || (time->sec > 59 && (letter == 'S' || letter == 'X' || letter == 'c'))))) {
+		refuse(22);
+		to->refused = TRUE;
+		return;
+	}
 	const TimeNames *const names = to->names;
 	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7, plain = names == &c_times;
 	int week_year;
@@ -1249,7 +1255,7 @@ static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime
 	case 'n': time_letter(to, '\n'); break;
 	case 't': time_letter(to, '\t'); break;
 	case '%': time_letter(to, '%'); break;
-	default: time_letter(to, '%'); time_letter(to, letter); break;
+	default: to->refused = TRUE; break;
 	}
 }
 
@@ -1266,9 +1272,13 @@ static void time_parts(TimeText *to, const char *parts, const BrokenTime *time, 
 /* One of the two formats is null. The answer is the length, or 0 with an empty text when it does not fit. */
 static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_format, const BrokenTime *time, BOOL older)
 {
-	if (!to->capacity)
-		return 0;
-	for (size_t at = 0;; ++at) {
+	EXPECT((to->bytes || to->wide) && to->capacity, 0);
+	if (to->wide)
+		to->wide[0] = 0;
+	else
+		to->bytes[0] = 0;
+	EXPECT((format || wide_format) && (time || older), 0);
+	for (size_t at = 0; !to->refused; ++at) {
 		wchar_t letter = format ? (unsigned char)format[at] : wide_format[at];
 		if (!letter)
 			break;
@@ -1278,17 +1288,20 @@ static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_fo
 		}
 		letter = format ? (unsigned char)format[++at] : wide_format[++at];
 		const BOOL brief = letter == '#';
-		if (brief || letter == 'E' || letter == 'O')
+		if (brief || (!older && (letter == 'E' || letter == 'O')))
 			letter = format ? (unsigned char)format[++at] : wide_format[++at];
-		if (!letter)
-			break;
+		EXPECT(time, 0);
 		time_part(to, letter, brief, time, older);
 	}
-	const size_t length = to->used < to->capacity ? to->used : 0;
+	const size_t length = !to->refused && to->used < to->capacity ? to->used : 0;
 	if (to->wide)
 		to->wide[length] = 0;
 	else
 		to->bytes[length] = 0;
+	if (to->refused)
+		refuse(22);
+	else if (to->used >= to->capacity)
+		set_errno(34);
 	return length;
 }
 
@@ -1745,6 +1758,11 @@ CRT uintptr_t _beginthreadex(void *security, unsigned stack, unsigned (__stdcall
 	ThreadStart *start = HeapAlloc(GetProcessHeap(), 0, sizeof *start);
 	DWORD id = 0;
 	HANDLE thread;
+	if (!function) {
+		HeapFree(GetProcessHeap(), 0, start);
+		refuse(22);
+		return 0;
+	}
 	if (!start)
 		return 0;
 	start->function = function;
@@ -1752,6 +1770,7 @@ CRT uintptr_t _beginthreadex(void *security, unsigned stack, unsigned (__stdcall
 	thread = CreateThread(security, stack, thread_trampoline, start, flags, &id);
 	if (!thread) {
 		HeapFree(GetProcessHeap(), 0, start);
+		windows_failure();
 		return 0;
 	}
 	if (identifier)

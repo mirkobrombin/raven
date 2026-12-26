@@ -110,6 +110,7 @@ static wint_t compared_case(wint_t c) { return c < 0x100 && locale_now()->code_p
 
 CRT int _wcsicmp(const wchar_t *a, const wchar_t *b)
 {
+	EXPECT(a && b, NOT_COMPARED);
 	while (*a && compared_case(*a) == compared_case(*b))
 		++a, ++b;
 	return (int)compared_case(*a) - (int)compared_case(*b);
@@ -117,6 +118,9 @@ CRT int _wcsicmp(const wchar_t *a, const wchar_t *b)
 
 CRT int _wcsnicmp(const wchar_t *a, const wchar_t *b, size_t count)
 {
+	if (!count)
+		return 0;
+	EXPECT(a && b && count <= 0x7fffffff, NOT_COMPARED);
 	for (; count; --count, ++a, ++b) {
 		const wint_t one = compared_case(*a), other = compared_case(*b);
 		if (one != other)
@@ -371,8 +375,9 @@ CRT int wctomb(char *to, wchar_t character)
 	if (!to)
 		return 0;
 	const int size = narrow_character(to, character, &state);
-	if (size)
+	if (size > 0)
 		return size;
+	*to = 0;
 	set_errno(NO_SUCH_CHARACTER);
 	return -1;
 }
@@ -382,22 +387,17 @@ CRT int wctomb_s(int *length, char *to, size_t size, wchar_t character)
 	char bytes[8];
 	if (length)
 		*length = 0;
-	if (!to && size) {
-		set_errno(22);
-		return 22;
-	}
 	if (!to)
 		return 0;
 	const int used = wctomb(bytes, character);
 	if (used < 0) {
+		memset(to, 0, size);
 		if (length)
 			*length = -1;
 		return NO_SUCH_CHARACTER;
 	}
-	if ((size_t)used > size) {
-		set_errno(34);
-		return 34;
-	}
+	if ((size_t)used > size)
+		return refuse(34);
 	memcpy(to, bytes, (size_t)used);
 	if (length)
 		*length = used;
@@ -512,6 +512,12 @@ static size_t narrow_text_units(char *to, const wchar_t *text, size_t count, con
 
 CRT size_t mbstowcs(wchar_t *to, const char *text, size_t count)
 {
+	if (!text) {
+		if (to && count)
+			*to = 0;
+		refuse(22);
+		return (size_t)-1;
+	}
 	const unsigned page = locale_now()->code_page;
 	character_state state = {0};
 	/* In a page of its own a text that is none leaves the destination alone, unless there is no room for all of it: then only what is taken counts. */
@@ -522,6 +528,7 @@ CRT size_t mbstowcs(wchar_t *to, const char *text, size_t count)
 
 CRT size_t wcstombs(char *to, const wchar_t *text, size_t count)
 {
+	EXPECT(text, (size_t)-1);
 	character_state state = {0};
 	return narrow_text_units(to, text, count, NULL, &state);
 }
@@ -582,11 +589,21 @@ static char *change_text_case(char *text, BOOL upper)
 	return text;
 }
 
-CRT char *_strlwr(char *text) { return change_text_case(text, FALSE); }
-CRT char *_strupr(char *text) { return change_text_case(text, TRUE); }
+CRT char *_strlwr(char *text)
+{
+	EXPECT(text, NULL);
+	return change_text_case(text, FALSE);
+}
+
+CRT char *_strupr(char *text)
+{
+	EXPECT(text, NULL);
+	return change_text_case(text, TRUE);
+}
 
 CRT wchar_t *_wcslwr(wchar_t *text)
 {
+	EXPECT(text, NULL);
 	for (wchar_t *at = text; *at; ++at)
 		*at = whole_case(*at, FALSE);
 	return text;
@@ -594,14 +611,13 @@ CRT wchar_t *_wcslwr(wchar_t *text)
 
 CRT wchar_t *_wcsupr(wchar_t *text)
 {
+	EXPECT(text, NULL);
 	for (wchar_t *at = text; *at; ++at)
 		*at = whole_case(*at, TRUE);
 	return text;
 }
 
 /* ---- order ---- */
-
-enum { NOT_COMPARED = 0x7fffffff };
 
 /* A bounded text up to its end; a count of -1 is the whole. */
 static size_t text_length(const char *text, size_t most)
@@ -660,14 +676,61 @@ static int narrow_order(const char *a, const char *b, size_t count, DWORD flags)
 static BOOL has_order(void) { return locale_now()->inner[CATEGORY_COLLATE] != NULL; }
 #define WIDE_ORDER(a, b, count, flags) order_of(a, (int)wide_text_length(a, count), b, (int)wide_text_length(b, count), flags)
 
-CRT int strcoll(const char *a, const char *b) { return has_order() ? narrow_order(a, b, (size_t)-1, 0) : strcmp(a, b); }
-CRT int wcscoll(const wchar_t *a, const wchar_t *b) { return has_order() ? WIDE_ORDER(a, b, (size_t)-1, 0) : wcscmp(a, b); }
-OWN(int, _stricoll)(const char *a, const char *b) { return has_order() ? narrow_order(a, b, (size_t)-1, NORM_IGNORECASE) : _stricmp(a, b); }
-CRT int _wcsicoll(const wchar_t *a, const wchar_t *b) { return has_order() ? WIDE_ORDER(a, b, (size_t)-1, NORM_IGNORECASE) : _wcsicmp(a, b); }
-OWN(int, _strncoll)(const char *a, const char *b, size_t count) { return has_order() ? narrow_order(a, b, count, 0) : strncmp(a, b, count); }
-OWN(int, _strnicoll)(const char *a, const char *b, size_t count) { return has_order() ? narrow_order(a, b, count, NORM_IGNORECASE) : _strnicmp(a, b, count); }
-OWN(int, _wcsncoll)(const wchar_t *a, const wchar_t *b, size_t count) { return has_order() ? WIDE_ORDER(a, b, count, 0) : wcsncmp(a, b, count); }
-OWN(int, _wcsnicoll)(const wchar_t *a, const wchar_t *b, size_t count) { return has_order() ? WIDE_ORDER(a, b, count, NORM_IGNORECASE) : _wcsnicmp(a, b, count); }
+CRT int strcoll(const char *a, const char *b)
+{
+	EXPECT(a && b, NOT_COMPARED);
+	return has_order() ? narrow_order(a, b, (size_t)-1, 0) : strcmp(a, b);
+}
+
+CRT int wcscoll(const wchar_t *a, const wchar_t *b)
+{
+	EXPECT(a && b, NOT_COMPARED);
+	return has_order() ? WIDE_ORDER(a, b, (size_t)-1, 0) : wcscmp(a, b);
+}
+
+OWN(int, _stricoll)(const char *a, const char *b)
+{
+	EXPECT(a && b, NOT_COMPARED);
+	return has_order() ? narrow_order(a, b, (size_t)-1, NORM_IGNORECASE) : _stricmp(a, b);
+}
+
+CRT int _wcsicoll(const wchar_t *a, const wchar_t *b)
+{
+	EXPECT(a && b, NOT_COMPARED);
+	return has_order() ? WIDE_ORDER(a, b, (size_t)-1, NORM_IGNORECASE) : _wcsicmp(a, b);
+}
+
+OWN(int, _strncoll)(const char *a, const char *b, size_t count)
+{
+	if (!count)
+		return 0;
+	EXPECT(a && b && count <= 0x7fffffff, NOT_COMPARED);
+	return has_order() ? narrow_order(a, b, count, 0) : strncmp(a, b, count);
+}
+
+OWN(int, _strnicoll)(const char *a, const char *b, size_t count)
+{
+	if (!count)
+		return 0;
+	EXPECT(a && b && count <= 0x7fffffff, NOT_COMPARED);
+	return has_order() ? narrow_order(a, b, count, NORM_IGNORECASE) : _strnicmp(a, b, count);
+}
+
+OWN(int, _wcsncoll)(const wchar_t *a, const wchar_t *b, size_t count)
+{
+	if (!count)
+		return 0;
+	EXPECT(a && b && count <= 0x7fffffff, NOT_COMPARED);
+	return has_order() ? WIDE_ORDER(a, b, count, 0) : wcsncmp(a, b, count);
+}
+
+OWN(int, _wcsnicoll)(const wchar_t *a, const wchar_t *b, size_t count)
+{
+	if (!count)
+		return 0;
+	EXPECT(a && b && count <= 0x7fffffff, NOT_COMPARED);
+	return has_order() ? WIDE_ORDER(a, b, count, NORM_IGNORECASE) : _wcsnicmp(a, b, count);
+}
 
 /* The key of a text, whose bytes order as the locale does; the caller frees it. The size counts the zero that ends it. */
 static unsigned char *order_key(const wchar_t *text, int length, int *size)

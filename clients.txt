@@ -1,0 +1,3 @@
+input_devices -lole32 -luser32 -luuid -ldinput8 -ldxguid
+library_versions -luser32
+crt_refusals -luser32
