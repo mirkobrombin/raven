@@ -194,3 +194,101 @@ static int WINAPI decode(ASN1decoding_t d, ASN1uint32_t tag, void *data)
 	case 4: {
 		ASN1octetstring_t s = {0};
 		fine = CALL(ASN1BERDecOctetString)(d, 4, &s); note("octets %d err %d pos %d\n", fine, d->err, (int)(d->pos - d->buf)); if (fine) { bytes("octets", s.value, s.length); CALL(ASN1octetstring_free)(&s); note("freed %d %u\n", s.value != NULL, s.length); } AFTER();
+		fine = CALL(ASN1BERDecOctetString2)(d, 4, &s); note("octets2 %d err %d pos %d inside %d\n", fine, d->err, (int)(d->pos - d->buf), s.value >= d->buf && s.value < d->buf + d->size); if (fine) bytes("octets2", s.value, s.length);
+		break;
+	}
+	case 3: {
+		ASN1bitstring_t s = {0};
+		fine = CALL(ASN1BERDecBitString)(d, 3, &s); note("bits %d err %d pos %d %u\n", fine, d->err, (int)(d->pos - d->buf), s.length); if (fine) bytes("bits", s.value, (s.length + 7) / 8); AFTER();
+		fine = CALL(ASN1BERDecBitString2)(d, 3, &s); note("bits2 %d err %d pos %d %u\n", fine, d->err, (int)(d->pos - d->buf), s.length); if (fine) bytes("bits2", s.value, (s.length + 7) / 8);
+		break;
+	}
+	case 0x16: {
+		ASN1charstring_t s = {0}; ASN1ztcharstring_t z = NULL;
+		fine = CALL(ASN1BERDecCharString)(d, 22, &s); note("chars %d err %d\n", fine, d->err); if (fine) bytes("chars", s.value, s.length + 1); AFTER();
+		fine = CALL(ASN1BERDecZeroCharString)(d, 22, &z); note("zero %d err %d\n", fine, d->err); if (fine) bytes("zero", z, lstrlenA(z) + 1);
+		break;
+	}
+	case 0x1e: {
+		ASN1char16string_t s = {0}; ASN1ztchar16string_t z = NULL; ASN1charstring_t m = {0}; ASN1ztcharstring_t n = NULL;
+		fine = CALL(ASN1BERDecChar16String)(d, 30, &s); note("wide %d err %d\n", fine, d->err); if (fine) bytes("wide", s.value, 2 * s.length + 2); AFTER();
+		fine = CALL(ASN1BERDecZeroChar16String)(d, 30, &z); note("widezero %d err %d\n", fine, d->err); if (fine) bytes("widezero", z, 6); AFTER();
+		fine = CALL(ASN1BERDecMultibyteString)(d, 30, &m); note("multi %d err %d\n", fine, d->err); if (fine) bytes("multi", m.value, m.length + 1); AFTER();
+		fine = CALL(ASN1BERDecZeroMultibyteString)(d, 30, &n); note("multizero %d err %d\n", fine, d->err); if (fine) bytes("multizero", n, 3);
+		break;
+	}
+	case 0x1c: { ASN1char32string_t s = {0}; fine = CALL(ASN1BERDecChar32String)(d, 28, &s); note("long %d err %d\n", fine, d->err); if (fine) bytes("long", s.value, 4 * s.length + 4); break; }
+	case 0x0c: { ASN1wstring_t s = {0}; fine = CALL(ASN1BERDecUTF8String)(d, 12, &s); note("utf8 %d err %d\n", fine, d->err); if (fine) { bytes("utf8", s.value, 2 * s.length); CALL(ASN1utf8string_free)(&s); } break; }
+	case 6: {
+		ASN1objectidentifier_t o = NULL; ASN1encodedOID_t e = {0}; char *dots = NULL;
+		fine = CALL(ASN1BERDecObjectIdentifier)(d, 6, &o); note("oid %d err %d:", fine, d->err); if (fine) for (; o; o = o->next) note(" %u", o->value); note("\n"); AFTER();
+		fine = CALL(ASN1BERDecObjectIdentifier2)(d, 6, oid2); note("oid2 %d err %d:", fine, d->err); if (fine) for (int i = 0; i < oid2->count; ++i) note(" %u", oid2->value[i]); note("\n"); AFTER();
+		fine = CALL(ASN1BERDecEoid)(d, 6, &e); note("eoid %d err %d\n", fine, d->err);
+		if (fine) { bytes("eoid", e.value, e.length); fine = CALL(ASN1BEREoid2DotVal)(d, &e, &dots); note("dots %d %s err %d\n", fine, dots ? dots : "none", d->err); if (fine) CALL(ASN1Free)(dots); CALL(ASN1BEREoid_free)(&e); note("eoid freed %d %u\n", e.value != NULL, e.length); }
+		break;
+	}
+	case 9: { double r = 0; fine = CALL(ASN1BERDecDouble)(d, 9, &r); ULONGLONG raw; CopyMemory(&raw, &r, 8); note("real %d %08x%08x err %d\n", fine, (UINT)(raw >> 32), (UINT)raw, d->err); break; }
+	case 0x18: { ASN1generalizedtime_t t = {0}; fine = CALL(ASN1BERDecGeneralizedTime)(d, 24, &t); note("time %d err %d %u-%u-%u %u:%u:%u.%u %u %d\n", fine, d->err, t.year, t.month, t.day, t.hour, t.minute, t.second, t.millisecond, t.universal, t.diff); break; }
+	case 0x17: { ASN1utctime_t t = {0}; fine = CALL(ASN1BERDecUTCTime)(d, 23, &t); note("utc %d err %d %u-%u-%u %u:%u:%u %u %d\n", fine, d->err, t.year, t.month, t.day, t.hour, t.minute, t.second, t.universal, t.diff); break; }
+	case 0x30: {
+		ASN1decoding_t in = NULL; ASN1octet_t *end = NULL; int value = 0, more;
+		fine = CALL(ASN1BERDecExplicitTag)(d, 0x10, &in, &end); note("explicit %d err %d same %d end %d\n", fine, d->err, in == d, end ? (int)(end - d->buf) : -1);
+		if (!fine) break;
+		more = CALL(ASN1BERDecNotEndOfContents)(in, end); note("more %d\n", more);
+		fine = CALL(ASN1BERDecS32Val)(in, 2, (void *)&value); note("inner %d %d err %d\n", fine, value, in->err);
+		more = CALL(ASN1BERDecNotEndOfContents)(in, end); note("more %d\n", more);
+		fine = CALL(ASN1BERDecEndOfContents)(d, in, end); note("endof %d err %d pos %d\n", fine, d->err, (int)(d->pos - d->buf));
+		break;
+	}
+	}
+	(void)value;
+	d->err = 0;
+	d->pos = d->buf + d->size;
+	if (step == 0) { d->pos = d->buf + 1; note("check %d", CALL(ASN1BERDecCheck)(d, 2)); {
+		note(" %d", CALL(ASN1BERDecCheck)(d, 3));
+		note(" err %d", d->err);
+		note("\n");
+	} d->err = 0; }
+	if (step == 1) return 0;
+	if (step == 2) { CALL(ASN1DecSetError)(d, ASN1_ERR_CHOICE); return 0; }
+	if (step == 3) CALL(ASN1DecSetError)(d, ASN1_WRN_EXTENDED);
+	return 1;
+}
+static void state(const char *what, ASN1decoding_t d, int answer, void *out)
+{
+	note("%s %d", what, answer);
+	if (d) note(" magic %x version %x err %d len %u size %u bit %u pos %d rule %x flags %x out %d", d->magic, d->version, d->err, d->len, d->size, d->bit, d->buf ? (int)(d->pos - d->buf) : -1, d->eRule, d->dwFlags, out != NULL);
+	note("\n");
+}
+static void compares(void)
+{
+	static BYTE v[][6] = {{0}, {5}, {0xff}, {0, 0x80}, {0x7f, 0xff}, {0, 0, 0, 5}, {0, 0xff, 0xff, 0xff, 0xff}, {0x80, 0, 0, 0}, {1, 0, 0, 0, 0}};
+	static const int n[] = {1, 1, 1, 2, 2, 4, 5, 4, 5};
+	const compare_t compare = (compare_t)GetProcAddress(library, "ASN1intx_cmp");
+	for (int i = 0; i < 9; ++i) {
+		ASN1intx_t a = {n[i], v[i]}, r = {0};
+		note("intx %d", i);
+		note(": int %d", CALL(ASN1intx2int32)(&a));
+		note(" uint %u", CALL(ASN1intx2uint32)(&a));
+		note(" is %d", CALL(ASN1intxisuint32)(&a));
+		note(" octets %u\n", CALL(ASN1intx_uoctets)(&a));
+		for (int j = 0; j < 9; ++j) {
+			ASN1intx_t b = {n[j], v[j]};
+			const int order = compare(&a, &b);
+			note("cmp %d", order > 0 ? 1 : order < 0 ? -1 : 0);
+			CALL(ASN1intx_add)(&r, &a, &b); bytes(" add", r.value, r.length); CALL(ASN1intx_free)(&r);
+			CALL(ASN1intx_sub)(&r, &a, &b); bytes(" sub", r.value, r.length); CALL(ASN1intx_free)(&r);
+		}
+	}
+	static const UINT u[] = {0, 1, 127, 128, 255, 256, 65535, 65536, 0xffffff, 0x1000000, 0x80000000, 0xffffffff};
+	for (int i = 0; i < 12; ++i) {
+		ASN1intx_t r = {0};
+		CALL(ASN1intx_setuint32)(&r, u[i]);
+		note("%u ", CALL(ASN1uint32_uoctets)(u[i])); bytes("set", r.value, r.length);
+	}
+	for (int i = 0; i < 7; ++i) for (int j = 0; j < 7; ++j) {
+		note("%d", CALL(ASN1objectidentifier2_cmp)(&flat[i], &flat[j]));
+		note("%s", j == 6 ? "\n" : " ");
+	}
+	for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j) {
+		note("%d", CALL(ASN1generalizedtime_cmp)(&times[i], &times[j]));
