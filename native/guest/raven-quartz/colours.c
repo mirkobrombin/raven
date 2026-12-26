@@ -75,3 +75,93 @@ static void own_colours(RGBQUAD out[OWN_COLOURS])
 		out[count++] = (RGBQUAD){shade, shade, shade, 0};
 	}
 }
+
+static HRESULT colours_offer(converter *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	const AM_MEDIA_TYPE *const input = &input_of(self)->type;
+	const BITMAPINFOHEADER *const from = header_of(input);
+	if (index >= ARRAYSIZE(kinds))
+		return VFW_S_NO_MORE_ITEMS;
+	const pixel_kind *const kind = &kinds[index];
+	/* What the input has behind its header stays there, below what the output needs. */
+	union {
+		RGBQUAD palette[256];
+		DWORD masks[3];
+	} more = {0};
+	ULONG size = min(input->cbFormat - sizeof(VIDEOINFOHEADER), sizeof more);
+	BITMAPINFOHEADER header = {.biSize = sizeof header, .biWidth = from->biWidth, .biHeight = magnitude(from->biHeight), .biPlanes = 1, .biBitCount = kind->bits,
+		.biSizeImage = size_of_lines(from->biWidth, from->biHeight, kind->bits)};
+	memcpy(&more, behind(input), size);
+	if (kind->bits == 16) {
+		header.biCompression = BI_BITFIELDS;
+		memcpy(more.masks, kind->masks, sizeof more.masks);
+		size = max(size, sizeof more.masks);
+	} else if (kind->bits == 8 && from->biBitCount == 8) {
+		header.biClrUsed = from->biClrUsed;
+		header.biClrImportant = from->biClrImportant;
+	} else if (kind->bits == 8) {
+		header.biClrUsed = header.biClrImportant = OWN_COLOURS;
+		memset(&more, 0, sizeof more);
+		own_colours(more.palette);
+		size = sizeof more;
+	}
+	return picture_type(input, &header, kind->subtype, &more, size, out);
+}
+
+static LONG colours_room(converter *self)
+{
+	const BITMAPINFOHEADER *const to = header_of(&output_of(self)->type);
+	return size_of_lines(to->biWidth, to->biHeight, to->biBitCount);
+}
+
+/* ---- the pixels ---- */
+
+static ULONG palette_of(const AM_MEDIA_TYPE *type, RGBQUAD out[256])
+{
+	const ULONG count = header_of(type)->biClrUsed ? header_of(type)->biClrUsed : 256;
+	memset(out, 0, 256 * sizeof *out);
+	memcpy(out, behind(type), count * sizeof *out);
+	return count;
+}
+
+static HRESULT colours_begin(converter *self)
+{
+	colours *const mine = (colours *)self;
+	if (header_of(&input_of(self)->type)->biBitCount == 8)
+		palette_of(&input_of(self)->type, mine->colours);
+	if (header_of(&output_of(self)->type)->biBitCount != 8)
+		return S_OK;
+	RGBQUAD to[256];
+	const ULONG count = palette_of(&output_of(self)->type, to);
+	for (int value = 0; value < ARRAYSIZE(mine->nearest); ++value) {
+		const int red = (value >> 10) * 255 / 31, green = (value >> 5 & 31) * 255 / 31, blue = (value & 31) * 255 / 31;
+		int best = MAXLONG;
+		for (ULONG at = 0; at < count && best; ++at) {
+			const int apart = (to[at].rgbRed - red) * (to[at].rgbRed - red) + (to[at].rgbGreen - green) * (to[at].rgbGreen - green) + (to[at].rgbBlue - blue) * (to[at].rgbBlue - blue);
+			if (apart < best) {
+				best = apart;
+				mine->nearest[value] = at;
+			}
+		}
+	}
+	return S_OK;
+}
+
+static BYTE widen(DWORD value, DWORD bits) { return value << (8 - bits) | value >> (2 * bits - 8); }
+
+/* A pixel as 0xAARRGGBB. */
+static DWORD get(const colours *self, const pixel_kind *kind, const BYTE *line, LONG at)
+{
+	const BYTE *const bytes = line + at * kind->bits / 8;
+	if (kind->bits == 32)
+		return *(const UNALIGNED DWORD *)bytes;
+	if (kind->bits == 24)
+		return bytes[0] | bytes[1] << 8 | bytes[2] << 16;
+	if (kind->bits == 8) {
+		const RGBQUAD colour = self->colours[*bytes];
+		return colour.rgbBlue | colour.rgbGreen << 8 | colour.rgbRed << 16;
+	}
+	const WORD value = *(const UNALIGNED WORD *)bytes;
+	return kind->masks[1] == 0x7e0 ? widen(value & 31, 5) | widen(value >> 5 & 63, 6) << 8 | widen(value >> 11, 5) << 16 :
+		widen(value & 31, 5) | widen(value >> 5 & 31, 5) << 8 | widen(value >> 10 & 31, 5) << 16;
+}
