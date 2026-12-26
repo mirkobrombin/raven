@@ -185,3 +185,99 @@ EXPORT BOOL WINAPI SnmpMgrClose(LPVOID given)
 	WSACleanup();
 	return TRUE;
 }
+
+EXPORT BOOL WINAPI SnmpMgrCtl(LPVOID given, DWORD control, LPVOID in, DWORD in_size, LPVOID out, DWORD out_size, LPDWORD returned)
+{
+	session *const opened = given;
+	(void)out, (void)out_size, (void)returned;
+	if (control != CONTROL_AGENT_PORT) {
+		SetLastError(MGMT_BAD_CONTROL);
+		return FALSE;
+	}
+	if (!opened) {
+		SetLastError(MGMT_BAD_SESSION);
+		return FALSE;
+	}
+	if (!in || in_size < sizeof(UINT)) {
+		SetLastError(MGMT_BAD_BUFFER);
+		return FALSE;
+	}
+	/* The port stands at the same place in the addresses of both families. */
+	((SOCKADDR_IN *)&opened->agent)->sin_port = htons((WORD)*(const UINT *)in);
+	return TRUE;
+}
+
+/* Waits for the answer to a question; whatever else arrives meanwhile is passed over. */
+static BOOL await_answer(const session *opened, BYTE *buffer, LONG request, snmp_message *answer)
+{
+	const ULONGLONG until = GetTickCount64() + (ULONGLONG)(opened->timeout > 0 ? opened->timeout : 0);
+	for (;;) {
+		const ULONGLONG now = GetTickCount64();
+		const DWORD left = now < until ? (DWORD)(until - now) : 0;
+		const TIMEVAL time = {(LONG)(left / 1000), (LONG)(left % 1000 * 1000)};
+		fd_set ready;
+		int size;
+		FD_ZERO(&ready);
+		FD_SET(opened->socket, &ready);
+		if ((size = select(0, &ready, NULL, NULL, &time)) <= 0) {
+			SetLastError(size ? MGMT_SELECT_ERRORS : MGMT_TIMEOUT);
+			return FALSE;
+		}
+		/* An agent that isn't there answers with an error of the network, after which the wait goes on. */
+		if ((size = recv(opened->socket, (char *)buffer, LONGEST_MESSAGE, 0)) <= 0)
+			continue;
+		if (read_snmp_message(buffer, (UINT)size, answer) && answer->kind == SNMP_ANSWER && answer->request == request)
+			return TRUE;
+		free_snmp_message(answer);
+	}
+}
+
+EXPORT INT WINAPI SnmpMgrRequest(LPVOID given, BYTE kind, SnmpVarBindList *list, LONG *status, LONG *index)
+{
+	const session *const opened = given;
+	snmp_message question = {.version = SNMP_VERSION_ONE, .kind = kind}, answer;
+	BYTE *buffer, *bytes;
+	BOOL answered = FALSE;
+	UINT size;
+	if (!opened || !list) {
+		SetLastError(MGMT_BAD_SESSION);
+		return FALSE;
+	}
+	if (!(buffer = SnmpUtilMemAlloc(LONGEST_MESSAGE)))
+		return FALSE;
+	question.community = opened->community;
+	question.request = InterlockedIncrement(&last_request);
+	question.bindings = *list;
+	/* The same question every time, so that a late answer to the first one serves as well. */
+	for (INT attempt = 0; !answered && attempt <= opened->retries; ++attempt) {
+		if (!(bytes = write_snmp_message(&question, buffer, LONGEST_MESSAGE, &size)))
+			break;
+		if (sendto(opened->socket, (const char *)bytes, (int)size, 0, (const SOCKADDR *)&opened->agent, opened->agent_size) == SOCKET_ERROR) {
+			SetLastError(WSAGetLastError());
+			break;
+		}
+		answered = await_answer(opened, buffer, question.request, &answer);
+	}
+	SnmpUtilMemFree(buffer);
+	if (!answered)
+		return FALSE;
+	*status = answer.status;
+	*index = answer.index;
+	/* An answer that refuses leaves the caller's values alone. */
+	if (!answer.status) {
+		SnmpUtilVarBindListFree(list);
+		*list = answer.bindings;
+		ZeroMemory(&answer.bindings, sizeof answer.bindings);
+	}
+	free_snmp_message(&answer);
+	return TRUE;
+}
+
+/* ---- Traps ---- */
+
+typedef struct trap {
+	struct trap *next;
+	snmp_message message;
+	/* Whom it came from, as the network says. */
+	BYTE source[4];
+} trap;
