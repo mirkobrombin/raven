@@ -287,3 +287,101 @@ static void show_sets(void)
 			PropVariantInit(&value);
 			set = NULL;
 			status = IPropertySetStorage_Open(sets, ids[at], modes[mode] | STGM_SHARE_EXCLUSIVE, &set);
+			note("open %d %08lx: %08lx", at, modes[mode], status);
+			if (set) {
+				status = IPropertyStorage_ReadMultiple(set, 1, &which, &value);
+				note(" %08lx %d", status, value.vt);
+				note(" %ld", value.lVal);
+				IPropertyStorage_Release(set);
+			}
+			note("\n");
+		}
+	status = IPropertySetStorage_Enum(sets, &all);
+	note("all %08lx\n", status);
+	for (int at = 0; at < 5; ++at) {
+		status = IEnumSTATPROPSETSTG_Next(all, 1, &about, &count);
+		note("next %08lx %lu", status, count);
+		int found = -1;
+		for (int one = 0; status == S_OK && one < ARRAYSIZE(ids); ++one)
+			if (IsEqualGUID(&about.fmtid, ids[one]))
+				found = one;
+		note(" %d\n", found >= 0);
+	}
+	IEnumSTATPROPSETSTG_Reset(all);
+	for (ULONG by = 0; by < 6; by += 2) {
+		status = IEnumSTATPROPSETSTG_Skip(all, by);
+		note("skip %lu %08lx\n", by, status);
+	}
+	IEnumSTATPROPSETSTG_Release(all);
+	/* The sets of a document, each made when the other is there. */
+	for (int at = 0; at < 3; ++at) {
+		static const DWORD create[] = {0, 0, STGM_CREATE};
+		const FMTID *const id_of = at ? &FMTID_UserDefinedProperties : &FMTID_DocSummaryInformation;
+		if (at < 2)
+			IPropertySetStorage_Delete(sets, &FMTID_UserDefinedProperties);
+		if (!at)
+			IPropertySetStorage_Delete(sets, &FMTID_DocSummaryInformation);
+		set = NULL;
+		status = IPropertySetStorage_Create(sets, id_of, NULL, PROPSETFLAG_ANSI, create[at] | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+		note("document %d %08lx", at, status);
+		if (set)
+			IPropertyStorage_Release(set);
+		for (int one = 1; one < 3; ++one) {
+			set = NULL;
+			status = IPropertySetStorage_Open(sets, ids[one], STGM_READ | STGM_SHARE_EXCLUSIVE, &set);
+			note(" %08lx", status);
+			if (set)
+				IPropertyStorage_Release(set);
+		}
+		note("\n");
+	}
+	IPropertySetStorage_Release(sets);
+	IStorage_Release(made);
+}
+
+/* ---- names of objects ---- */
+
+static void show_moniker(IBindCtx *context, const WCHAR *name)
+{
+	IMoniker *made = (IMoniker *)1;
+	ULONG eaten = 0xdeadbeef;
+	DWORD kind = 77;
+	WCHAR *back = NULL;
+	const HRESULT status = MkParseDisplayName(context, name, &eaten, &made);
+	note("name %S:", name);
+	note(" %08lx %lu", status, eaten);
+	if (SUCCEEDED(status) && made) {
+		IMoniker_IsSystemMoniker(made, &kind);
+		IMoniker_GetDisplayName(made, context, NULL, &back);
+		note(" %lu %S", kind, back ? back : L"none");
+		CoTaskMemFree(back);
+		IMoniker_Release(made);
+	} else {
+		note(" %d", (int)(made == NULL));
+	}
+	note("\n");
+}
+
+static void show_monikers(void)
+{
+	static const WCHAR *const names[] = {
+		L"clsid:11111111-0000-0000-2222-444444444444", L"clsid:11111111-0000-0000-2222-444444444444:", L"CLSID:{11111111-0000-0000-2222-444444444444}:",
+		L"clsid:11111111-0000-0000-2222-444444444444;extra data:", L"clsid:11111111-0000-0000-2222-444444444444;extra data",
+		L"clsid:11111111-0000-0000-2222-444444444444;different;more:rest", L"clsid:11111111-0000-0000-2222-444444444444rest", L"clsid:",
+		L"new:11111111-0000-0000-2222-444444444444", L"new:{11111111-0000-0000-2222-444444444444};extra:", L"no.such.name:thing", L"@no.such.name", L"C:\\no such file",
+	};
+	IBindCtx *context;
+	CreateBindCtx(0, &context);
+	for (int at = 0; at < 16; ++at) {
+		ULONG eaten = 0xdeadbeef;
+		IMoniker *made = (IMoniker *)0xbeef;
+		const HRESULT status = MkParseDisplayName(at & 8 ? context : NULL, at & 4 ? L"" : NULL, at & 2 ? &eaten : NULL, at & 1 ? &made : NULL);
+		note("parse %d: %08lx %d", at, status, eaten == 0xdeadbeef);
+		note(" %d\n", made == (IMoniker *)0xbeef);
+	}
+	for (int at = 0; at < ARRAYSIZE(names); ++at)
+		show_moniker(context, names[at]);
+	IBindCtx_Release(context);
+}
+
+/* ---- where things are dropped ---- */
