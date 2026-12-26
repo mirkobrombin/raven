@@ -99,6 +99,11 @@ static void free_states(state_list *list)
 static void free_shape(parameter *own)
 {
 	const UINT count = own->elements ? own->elements : own->members;
+	/* The value goes first: its parts are told by the shapes of the children. */
+	if (own->top == own && own->block && !InterlockedDecrement(&own->block->references)) {
+		drop_value(own, own->block->data);
+		FREE(own->block);
+	}
 	for (UINT index = 0; own->children && index < count; ++index)
 		free_shape(&own->children[index]);
 	for (UINT index = 0; own->annotations && index < own->annotation_count; ++index)
@@ -106,10 +111,6 @@ static void free_shape(parameter *own)
 	if (own->sampler && !own->elements) {
 		free_states(own->sampler);
 		FREE(own->sampler);
-	}
-	if (own->top == own && own->block && !InterlockedDecrement(&own->block->references)) {
-		drop_value(own, own->block->data);
-		FREE(own->block);
 	}
 	FREE(own->children);
 	FREE(own->annotations);
