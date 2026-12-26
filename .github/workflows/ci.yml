@@ -802,11 +802,17 @@ jobs:
         env:
           SOURCE: /__w/${{ github.event.repository.name }}/${{ github.event.repository.name }}
         run: |
-          docker run --rm --device /dev/ntsync --cap-add SYS_PTRACE --security-opt seccomp=unconfined --shm-size 2g \
-            -v "${GITHUB_WORKSPACE}:${SOURCE}" -v "${RUNNER_TEMP}/ci:/opt/ci" -w "${SOURCE}" \
-            -e BUILD=/opt/ci/build -e COMPONENTS=/opt/ci/components -e ARCHIVES=/opt/ci/archives -e XDG_RUNTIME_DIR=/run/ci-runtime \
-            fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c \
-            sh .github/scripts/ntsync-waits.sh
+          # Exit code 125 is Docker's own, as when the registry does not answer: the container did not start and no test ran.
+          for pause in 10 30 60 120 0; do
+            status=0
+            docker run --rm --device /dev/ntsync --cap-add SYS_PTRACE --security-opt seccomp=unconfined --shm-size 2g \
+              -v "${GITHUB_WORKSPACE}:${SOURCE}" -v "${RUNNER_TEMP}/ci:/opt/ci" -w "${SOURCE}" \
+              -e BUILD=/opt/ci/build -e COMPONENTS=/opt/ci/components -e ARCHIVES=/opt/ci/archives -e XDG_RUNTIME_DIR=/run/ci-runtime \
+              fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c \
+              sh .github/scripts/ntsync-waits.sh || status=$?
+            if [ $status != 125 ] || [ $pause = 0 ]; then exit $status; fi
+            sleep $pause
+          done
 
       - name: Upload results
         if: always()
