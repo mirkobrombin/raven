@@ -315,3 +315,100 @@ void numbers_read()
 	pointer >> address;
 	say("pointer read: %x", static_cast<unsigned>(reinterpret_cast<ULONG_PTR>(address)));
 }
+
+void conversions()
+{
+	char *end;
+	int error;
+	for (const char *text : {"1.25", "  7e2z", "", "1e999", "-1e-999", "0x10", "+.5e-3", "infinity"}) {
+		error = 0;
+		const double value = Stodx(text, &end, 0, &error);
+		say("to a number \"%s\": %.17g left %d error %d", text, value, static_cast<int>(strlen(end)), error);
+		error = 0;
+		const float smaller = Stofx(text, &end, 1, &error);
+		say("to a float, times ten: %.9g left %d error %d", smaller, static_cast<int>(strlen(end)), error);
+	}
+	for (const char *text : {"42", "-42", "0x1F", "017", "99999999999999999999", "-99999999999999999999", "2147483648", "-2147483649", "zz", "", "  9 "})
+		for (const int base : {0, 10, 16, 36, 1}) {
+			int errors[4] = {};
+			char *ends[4];
+			const long first = Stolx(text, &ends[0], base, &errors[0]);
+			const unsigned long second = Stoulx(text, &ends[1], base, &errors[1]);
+			const long long third = Stollx(text, &ends[2], base, &errors[2]);
+			const unsigned long long fourth = Stoullx(text, &ends[3], base, &errors[3]);
+			say("whole \"%s\" base %d: %ld %d, %lu %d, %I64d %d, %I64u %d left %d %d", text, base, first, errors[0], second, errors[1], third, errors[2],
+				fourth, errors[3], static_cast<int>(strlen(ends[0])), static_cast<int>(strlen(ends[3])));
+		}
+	for (double value : {0.0, 1.0, -3.75, 1e-310, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+		double scaled = value, part = value;
+		short power = 99;
+		const short kind = Dtest(&value), scale_kind = Dscale(&scaled, 5), part_kind = Dunscale(&power, &part);
+		say("parts of %.6g: kind %d scaled %d %.6g part %d %.6g %d", value, kind, scale_kind, scaled, part_kind, part, power);
+	}
+	for (const double value : {0.0, 0.5, -2.0, 30.0, 720.0}) {
+		double grown = value;
+		const short kind = Exp(&grown, 2, 0);
+		say("powers of %g: %d %.12g %.12g %.12g", value, kind, grown, Cosh(value, 1), Sinh(value, 1));
+	}
+	const double terms[] = {2, -3, 4};
+	say("polynomial: %.17g", Poly(1.5, terms, 2));
+	double precise[4], space[16], third[4];
+	Xp_setw(precise, 4, 3);
+	Xp_invx(precise, 4, space);
+	say("a third: %.17g %.17g", Xp_getw(precise, 4), precise[0]);
+	Xp_setw(third, 4, 3);
+	Xp_mulx(precise, 4, third, 4, space);
+	Xp_setw(third, 4, 1);
+	Xp_subx(precise, 4, third, 4);
+	say("three thirds less one: %d", Xp_getw(precise, 4) > -1e-30 && Xp_getw(precise, 4) < 1e-30);
+	Xp_setw(precise, 4, 2);
+	Xp_sqrtx(precise, 4, space);
+	say("root of two: %.17g", Xp_getw(precise, 4));
+}
+
+void streams()
+{
+	std::istringstream words("  one two\n three   ");
+	std::string word;
+	words >> std::ws;
+	say("after blanks: %c", words.peek());
+	while (words >> word)
+		say("word: %s", word.c_str());
+	say("words end: %d", words.rdstate());
+	std::istringstream text("line one\nline two\r\n\nlast");
+	char part[8];
+	text.getline(part, sizeof(part));
+	say("part: %s state %d count %d", part, text.rdstate(), static_cast<int>(text.gcount()));
+	text.clear();
+	text.getline(part, sizeof(part));
+	say("part: %s state %d count %d", part, text.rdstate(), static_cast<int>(text.gcount()));
+	text.ignore(6);
+	say("ignored: %d at %d", static_cast<int>(text.gcount()), static_cast<int>(text.tellg()));
+	text.unget();
+	text.putback('e');
+	say("put back: %d %c", text.rdstate(), text.peek());
+	text.seekg(-4, std::ios_base::end);
+	text.read(part, 7);
+	part[text.gcount()] = 0;
+	say("read: %s %d state %d", part, static_cast<int>(text.gcount()), text.rdstate());
+	attempt("a stream that throws", [&] { text.exceptions(std::ios_base::eofbit); });
+	attempt("a stream without a buffer that throws", [] {
+		std::ostream none(nullptr);
+		say("no buffer: %d", none.rdstate());
+		none.exceptions(std::ios_base::badbit);
+	});
+	std::ostringstream out;
+	out << "a" << std::setw(5) << "b" << std::left << std::setw(4) << 'c' << std::setfill('.') << std::setw(6) << 12 << std::endl << std::ends;
+	say("put: %s size %d", out.str().c_str(), static_cast<int>(out.str().size()));
+	out.seekp(1);
+	out << "XY";
+	say("put over: %s", out.str().substr(0, 5).c_str());
+	std::ios copy(nullptr);
+	copy.copyfmt(out);
+	say("copied: %c %d", copy.fill(), static_cast<int>(copy.flags()));
+	const int place = std::ios_base::xalloc() - std::ios_base::xalloc();
+	out.iword(3) = 5;
+	say("own words: %d %ld %d", place, out.iword(3), out.pword(4) == nullptr);
+	std::cout.clear();
+	say("standard: %d %d %d", std::cout.good(), std::cin.tie() == &std::cout, std::cerr.tie() == &std::cout);
+}
