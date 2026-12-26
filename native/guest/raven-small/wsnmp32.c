@@ -1308,3 +1308,95 @@ static DWORD repeat_questions(void)
 	}
 	return next == ~0ULL ? INFINITE : (DWORD)min(next - now, MAXLONG);
 }
+
+static DWORD WINAPI watch_network(LPVOID buffer)
+{
+	for (;;) {
+		DWORD wait;
+		EnterCriticalSection(&lock);
+		if (asking != INVALID_SOCKET)
+			while (hear(asking, buffer))
+				;
+		for (UINT at = 0; at < object_room; ++at)
+			while (objects[at] && objects[at]->kind == OBJECT_ENTITY && objects[at]->entity.listening != INVALID_SOCKET &&
+				hear(objects[at]->entity.listening, buffer))
+				;
+		wait = repeat_questions();
+		LeaveCriticalSection(&lock);
+		WaitForSingleObject(network_event, wait);
+	}
+	return 0;
+}
+
+/* A socket whose datagrams wake the thread above, which is made with the first one and stays, and the library with it. */
+static SOCKET open_socket(const SOCKADDR_IN *at)
+{
+	static BOOL watching;
+	SOCKET made;
+	if (!watching) {
+		HMODULE self;
+		HANDLE thread;
+		LPVOID const buffer = SnmpUtilMemAlloc(LONGEST_MESSAGE);
+		if (!network_event)
+			network_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+		if (!buffer || !network_event || !(thread = CreateThread(NULL, 0, watch_network, buffer, 0, NULL))) {
+			SnmpUtilMemFree(buffer);
+			return INVALID_SOCKET;
+		}
+		CloseHandle(thread);
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&lock, &self);
+		watching = TRUE;
+	}
+	if ((made = socket(AF_INET, SOCK_DGRAM, 0)) == INVALID_SOCKET)
+		return made;
+	if (bind(made, (const SOCKADDR *)at, sizeof *at) || WSAEventSelect(made, network_event, FD_READ)) {
+		const int error = WSAGetLastError();
+		closesocket(made);
+		WSASetLastError(error);
+		return INVALID_SOCKET;
+	}
+	return made;
+}
+
+/* ---- Sessions ---- */
+
+EXPORT HSNMP_SESSION WINAPI SnmpCreateSession(HWND window, UINT message, SNMPAPI_CALLBACK heard, LPVOID data)
+{
+	HANDLE handle = NULL;
+	object *session;
+	EnterCriticalSection(&lock);
+	if (!started)
+		fail(NULL, SNMPAPI_NOT_INITIALIZED);
+	else if (!heard && (!IsWindow(window) || !message))
+		fail(NULL, SNMPAPI_HWND_INVALID);
+	else if ((session = make(NULL, OBJECT_SESSION))) {
+		session->session_of.window = window;
+		session->session_of.message = message;
+		session->session_of.heard = heard;
+		session->session_of.data = data;
+		session->session_of.error = SNMPAPI_SUCCESS;
+		session->session_of.end = &session->session_of.first;
+		handle = session->handle;
+	}
+	LeaveCriticalSection(&lock);
+	return handle;
+}
+
+EXPORT HSNMP_SESSION WINAPI SnmpOpen(HWND window, UINT message)
+{
+	return SnmpCreateSession(window, message, NULL, NULL);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpClose(HSNMP_SESSION given)
+{
+	object *session;
+	EnterCriticalSection(&lock);
+	if ((session = found(given, OBJECT_SESSION))) {
+		for (UINT at = 0; at < object_room; ++at)
+			if (objects[at] && objects[at] != session && objects[at]->session == given)
+				discard(objects[at]);
+		discard(session);
+	}
+	LeaveCriticalSection(&lock);
+	return session ? SNMPAPI_SUCCESS : SNMPAPI_FAILURE;
+}
