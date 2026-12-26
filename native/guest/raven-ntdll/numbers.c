@@ -172,15 +172,39 @@ NATIVE(ULONG) RtlRandom(ULONG *seed)
 	return RtlRandomEx(seed);
 }
 
+static ULONGLONG cyclic_sum(ULONGLONG initial, const BYTE *bytes, SIZE_T length, ULONGLONG polynomial)
+{
+	ULONGLONG sum = ~initial;
+	while (length--) {
+		sum ^= *bytes++;
+		for (int bit = 0; bit < 8; ++bit)
+			sum = sum >> 1 ^ (sum & 1 ? polynomial : 0);
+	}
+	return ~sum;
+}
+
 NATIVE(ULONG) RtlComputeCrc32(ULONG initial, const BYTE *bytes, LONG length)
 {
-	ULONG crc = ~initial;
-	while (length-- > 0) {
-		crc ^= *bytes++;
-		for (int bit = 0; bit < 8; ++bit)
-			crc = crc >> 1 ^ (crc & 1 ? 0xedb88320U : 0);
-	}
-	return ~crc;
+	return (ULONG)cyclic_sum(0xffffffff00000000ULL | initial, bytes, length > 0 ? length : 0, 0xedb88320);
+}
+
+/* The two sums of newer programs: Castagnoli's, which the processor computes too, and the one of 64 bits that NVMe drives use. */
+NATIVE(ULONG) RtlCrc32(const void *bytes, SIZE_T length, ULONG initial)
+{
+	return (ULONG)cyclic_sum(0xffffffff00000000ULL | initial, bytes, length, 0x82f63b78);
+}
+
+NATIVE(ULONGLONG) RtlCrc64(const void *bytes, SIZE_T length, ULONGLONG initial)
+{
+	return cyclic_sum(initial, bytes, length, 0x9a6c9329ac4bc9b5);
+}
+
+NATIVE(BOOLEAN) RtlIsZeroMemory(const void *memory, SIZE_T length)
+{
+	for (SIZE_T index = 0; index < length; ++index)
+		if (((const BYTE *)memory)[index])
+			return FALSE;
+	return TRUE;
 }
 
 NATIVE(SIZE_T) RtlCompareMemory(const void *left, const void *right, SIZE_T length)

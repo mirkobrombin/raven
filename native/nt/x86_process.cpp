@@ -25,6 +25,7 @@
 #include "child_process.h"
 #include "paths.h"
 #include "x86_compat_api.h"
+#include "x86_context.h"
 #include "registry_words.h"
 #include "system_exports.h"
 #include "loader.h"
@@ -1209,17 +1210,15 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			}
 			std::cerr << std::dec << '\n';
 		}
-		// CONTEXT_FULL of the i386 layout: segments, integer and control registers, at their offsets in the 716-byte structure.
-		std::vector<uint8_t> context(716, 0), record(80, 0);
+		// Everything the context of 32-bit code holds, as it was at the faulting instruction.
+		std::vector<uint8_t> context(x86_context::size, 0), record(80, 0);
 		const auto put = [](std::vector<uint8_t> &bytes, size_t at, uint64_t value) {
 			const auto word = uint32_t(value);
 			std::memcpy(bytes.data() + at, &word, 4);
 		};
-		put(context, 0, 0x10007);
-		put(context, 140, r.gs); put(context, 144, r.fs); put(context, 148, r.es); put(context, 152, r.ds);
-		put(context, 156, r.rdi); put(context, 160, r.rsi); put(context, 164, r.rbx); put(context, 168, r.rdx);
-		put(context, 172, r.rcx); put(context, 176, r.rax); put(context, 180, r.rbp); put(context, 184, address);
-		put(context, 188, r.cs); put(context, 192, r.eflags); put(context, 196, r.rsp); put(context, 200, r.ss);
+		put(context, 0, x86_context::everything);
+		read_x86_context(native, context);
+		put(context, 184, address);
 		put(record, 0, status); put(record, 12, address); put(record, 16, parameters.size());
 		for (size_t index = 0; index < parameters.size(); ++index)
 			put(record, 20 + index * 4, parameters[index]);
