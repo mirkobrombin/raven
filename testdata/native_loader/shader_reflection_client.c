@@ -96,3 +96,101 @@ static void parts(int which)
 		note("\n");
 	}
 }
+
+static void refusals(void)
+{
+	const BYTE *const code = (const BYTE *)(reflected_code + reflected_places[0]);
+	const SIZE_T size = (reflected_places[1] - reflected_places[0]) * 4;
+	static DWORD broken[4096];
+	static const SIZE_T sizes[] = {0, 4, 27, 28, 31, 32, 36, 64, 100};
+	ID3DBlob *blob;
+	void *made;
+	for (int at = 0; at < ARRAYSIZE(sizes); ++at) {
+		blob = (ID3DBlob *)1;
+		note("short %d", (int)sizes[at]);
+		note(" part %x %d", (UINT)blob_part(code, sizes[at], D3D_BLOB_INPUT_SIGNATURE_BLOB, 0, &blob), blob == (ID3DBlob *)1);
+		blob = (ID3DBlob *)1;
+		note(" strip %x %d", (UINT)strip(code, sizes[at], 1, &blob), blob == (ID3DBlob *)1);
+		made = (void *)1;
+		note(" reflect %x %d\n", (UINT)reflect(code, sizes[at], &own_reflection, &made), made == (void *)1);
+	}
+	blob = (ID3DBlob *)1;
+	note("longer %x", (UINT)blob_part(code, size + 1, D3D_BLOB_INPUT_SIGNATURE_BLOB, 0, &blob));
+	note(" flags %x", (UINT)blob_part(code, size, D3D_BLOB_INPUT_SIGNATURE_BLOB, 1, &blob));
+	note(" no data %x", (UINT)blob_part(NULL, size, D3D_BLOB_INPUT_SIGNATURE_BLOB, 0, &blob));
+	note(" no place %x", (UINT)blob_part(code, size, D3D_BLOB_INPUT_SIGNATURE_BLOB, 0, NULL));
+	note(" strip %x", (UINT)strip(NULL, size, 0, &blob));
+	note(" %x\n", (UINT)strip(code, size, 0, NULL));
+	static const char *const names[] = {"D3DGetInputSignatureBlob", "D3DGetOutputSignatureBlob", "D3DGetInputAndOutputSignatureBlob", "D3DGetDebugInfo"};
+	for (int at = 0; at < ARRAYSIZE(names); ++at) {
+		get_part = (void *)GetProcAddress(GetModuleHandleA("d3dcompiler_47.dll"), names[at]);
+		blob = (ID3DBlob *)1;
+		note("%s %x", names[at], (UINT)get_part(code, size, &blob));
+		note(" %d", blob == (ID3DBlob *)1);
+		note(" %x", (UINT)get_part(NULL, size, &blob));
+		note(" %x", (UINT)get_part(code, 8, &blob));
+		note(" %x\n", (UINT)get_part(code, size, NULL));
+	}
+	/* A container with a wrong word at each of its first places. */
+	for (UINT word = 0; word < 12; ++word) {
+		memcpy(broken, code, size);
+		broken[word] ^= 1;
+		blob = NULL;
+		note("broken %d part %x", word, (UINT)blob_part(broken, size, D3D_BLOB_INPUT_SIGNATURE_BLOB, 0, &blob));
+		note(" strip %x", (UINT)strip(broken, size, 0, &blob));
+		made = NULL;
+		note(" reflect %x\n", (UINT)reflect(broken, size, &own_reflection, &made));
+	}
+	/* The same behind a right sum. */
+	for (UINT word = 5; word < 12; ++word)
+		for (int more = -1; more < 2; more += 2) {
+			memcpy(broken, code, size);
+			broken[word] += more;
+			seal(broken, (UINT)size);
+			blob = NULL;
+			note("changed %d %d", word, more);
+			note(" part %x", (UINT)blob_part(broken, size, D3D_BLOB_INPUT_SIGNATURE_BLOB, 0, &blob));
+			note(" strip %x", (UINT)strip(broken, size, 0, &blob));
+			made = NULL;
+			note(" reflect %x\n", (UINT)reflect(broken, size, &own_reflection, &made));
+		}
+	/* A part whose letters nobody knows, one after the other. */
+	for (UINT part = 0; part < 5; ++part) {
+		memcpy(broken, code, size);
+		*(DWORD *)((BYTE *)broken + broken[8 + part]) = 0x58585858;
+		seal(broken, (UINT)size);
+		note("without %d", part);
+		for (int kind = 0; kind < 4; ++kind)
+			note(" %x", (UINT)blob_part(broken, size, kind, 0, &blob));
+		note(" strip %x", (UINT)strip(broken, size, 0, &blob));
+		made = NULL;
+		note(" reflect %x\n", (UINT)reflect(broken, size, &own_reflection, &made));
+	}
+	/* Parts in another order, with room between them, behind the last, twice under one name, and no sum at all. */
+	for (int way = 0; way < 6; ++way) {
+		memset(broken, 0, sizeof broken);
+		UINT whole = (UINT)size;
+		const DWORD *const from = (const DWORD *)code;
+		if (way == 1 || way == 2) {
+			/* The first two parts change places, in the table alone or altogether. */
+			memcpy(broken, code, size);
+			broken[8] = from[9];
+			broken[9] = from[8];
+			if (way == 2) {
+				const UINT first = from[9] - from[8], second = from[10] - from[9];
+				memcpy((BYTE *)broken + from[8], code + from[9], second);
+				memcpy((BYTE *)broken + from[8] + second, code + from[8], first);
+				broken[8] = from[8];
+				broken[9] = from[8] + second;
+			}
+		} else if (way == 3) {
+			/* Four bytes more before the second part. */
+			memcpy(broken, code, from[9]);
+			memcpy((BYTE *)broken + from[9] + 4, code + from[9], size - from[9]);
+			for (int part = 1; part < 5; ++part)
+				broken[8 + part] += 4;
+			whole += 4;
+		} else if (way == 4) {
+			memcpy(broken, code, size);
+			whole += 4;
+		} else if (way == 5) {
