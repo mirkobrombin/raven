@@ -653,3 +653,56 @@ static SNMPAPI_STATUS CALLBACK heard(HSNMP_SESSION from, HWND window, UINT messa
 	SetEvent(arrived);
 	return SNMPAPI_SUCCESS;
 }
+
+/* The answer is the question with another kind: 0xa2 stands where the kind is, after the version and the community. */
+static DWORD WINAPI answer_questions(LPVOID unused)
+{
+	(void)unused;
+	for (;;) {
+		SOCKADDR_IN from;
+		int size = sizeof from;
+		const int got = recvfrom(agent, (char *)question, sizeof question, 0, (SOCKADDR *)&from, &size);
+		if (got <= 0)
+			return 0;
+		question_size = got;
+		InterlockedIncrement(&asked);
+		if (silent)
+			continue;
+		BYTE reply[2048];
+		CopyMemory(reply, question, got);
+		const UINT kind = 2 + 3 + 2 + reply[6];
+		reply[kind] = 0xa2;
+		sendto(agent, (const char *)reply, got, 0, (const SOCKADDR *)&from, size);
+	}
+}
+
+static void receive(const char *name)
+{
+	const DWORD waited = WaitForSingleObject(arrived, 8000);
+	note("%s: told %d window %d message %u kind %u request %d data %x same %d", name, waited == WAIT_OBJECT_0, news.window != NULL, news.message, (UINT)news.kind,
+		(int)news.request, (UINT)(UINT_PTR)news.data, news.same);
+	HSNMP_ENTITY from = NULL, to = NULL;
+	HSNMP_CONTEXT with = NULL;
+	HSNMP_PDU pdu = NULL;
+	UINT answer = SnmpRecvMsg(session, &from, &to, &with, &pdu);
+	UINT error = last();
+	note(" received %u error %u from %d to %d with %d", answer, answer ? 0 : error, from != NULL, to != NULL, with != NULL);
+	if (answer) {
+		char text[64] = "";
+		smiOCTETS community = {0};
+		SnmpEntityToStr(from, sizeof text, text);
+		note(" from %s", text);
+		if (to) {
+			SnmpEntityToStr(to, sizeof text, text);
+			note(" to %s", text);
+		}
+		SnmpContextToStr(with, &community);
+		note(" community ");
+		note_bytes(community.ptr, community.len);
+		note_pdu(pdu);
+		SnmpFreePdu(pdu);
+	}
+	answer = SnmpRecvMsg(session, &from, &to, &with, &pdu);
+	error = last();
+	note(" then %u error %u\n", answer, answer ? 0 : error);
+}
