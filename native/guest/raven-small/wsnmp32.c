@@ -1489,3 +1489,84 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpRecvMsg(HSNMP_SESSION given, LPHSNMP_ENTITY fro
 	LeaveCriticalSection(&lock);
 	return done;
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpCancelMsg(HSNMP_SESSION session, smiINT32 request)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION)) {
+		question **at = &questions;
+		while (*at && ((*at)->session != session || (*at)->request != request))
+			at = &(*at)->next;
+		if (*at) {
+			question *const one = *at;
+			*at = one->next;
+			SnmpUtilMemFree(one->bytes);
+			SnmpUtilMemFree(one);
+			done = SNMPAPI_SUCCESS;
+		} else
+			fail(session, SNMPAPI_PDU_INVALID);
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+/* Windows tells every session what arrives, whatever it asked for here. */
+EXPORT SNMPAPI_STATUS WINAPI SnmpRegister(HSNMP_SESSION session, HSNMP_ENTITY from, HSNMP_ENTITY to, HSNMP_CONTEXT with, smiLPCOID notice, smiUINT32 state)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	(void)notice, (void)state;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION)) {
+		if ((from && !found(from, OBJECT_ENTITY)) || (to && !found(to, OBJECT_ENTITY)))
+			fail(session, SNMPAPI_ENTITY_INVALID);
+		else if (with && !found(with, OBJECT_CONTEXT))
+			fail(session, SNMPAPI_CONTEXT_INVALID);
+		else
+			done = SNMPAPI_SUCCESS;
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpListenEx(HSNMP_ENTITY given, SNMPAPI_STATUS state, smiUINT32 where)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *entity;
+	EnterCriticalSection(&lock);
+	if ((entity = found(given, OBJECT_ENTITY))) {
+		if (state > SNMPAPI_ON || where > SNMPLISTEN_ALL_ADDR)
+			fail(entity->session, SNMPAPI_MODE_INVALID);
+		else if (state == SNMPAPI_ON) {
+			SOCKADDR_IN here = {.sin_family = AF_INET, .sin_port = htons(entity->entity.port ? entity->entity.port : NOTICE_PORT)};
+			if (where == SNMPLISTEN_USEENTITY_ADDR)
+				here.sin_addr = entity->entity.address;
+			if (entity->entity.listening != INVALID_SOCKET || (entity->entity.listening = open_socket(&here)) != INVALID_SOCKET)
+				done = SNMPAPI_SUCCESS;
+			else
+				fail(entity->session, WSAGetLastError() == WSAEADDRINUSE ? SNMPAPI_TL_IN_USE : SNMPAPI_TL_OTHER);
+		} else {
+			if (entity->entity.listening != INVALID_SOCKET)
+				closesocket(entity->entity.listening);
+			entity->entity.listening = INVALID_SOCKET;
+			done = SNMPAPI_SUCCESS;
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpListen(HSNMP_ENTITY entity, SNMPAPI_STATUS state)
+{
+	return SnmpListenEx(entity, state, SNMPLISTEN_USEENTITY_ADDR);
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH) {
+		DisableThreadLibraryCalls(module);
+		InitializeCriticalSection(&lock);
+	}
+	return TRUE;
+}
