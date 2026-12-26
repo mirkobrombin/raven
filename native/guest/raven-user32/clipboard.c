@@ -170,3 +170,92 @@ static UINT pixels_at(const BYTE *dib, UINT size)
 		pixels = header->biSizeImage;
 	return at + pixels <= size ? (UINT)at : 0;
 }
+
+static void *bitmap_bytes(HBITMAP bitmap, UINT *size)
+{
+	BITMAP shape;
+	BITMAPINFOHEADER *header;
+	UINT depth, stride, colours;
+	HDC screen;
+	BOOL whole;
+	if (GetObjectW(bitmap, sizeof(shape), &shape) != sizeof(shape) || shape.bmWidth <= 0 || shape.bmHeight <= 0)
+		return NULL;
+	depth = shape.bmBitsPixel == 16 ? 24 : shape.bmBitsPixel;
+	colours = depth <= 8 ? 1u << depth : 0;
+	stride = (UINT)(((ULONGLONG)shape.bmWidth * depth + 31) / 32 * 4);
+	*size = sizeof(*header) + colours * sizeof(RGBQUAD) + stride * shape.bmHeight;
+	if (!(header = take(*size)))
+		return NULL;
+	header->biSize = sizeof(*header);
+	header->biWidth = shape.bmWidth;
+	header->biHeight = shape.bmHeight;
+	header->biPlanes = 1;
+	header->biBitCount = (WORD)depth;
+	header->biSizeImage = stride * shape.bmHeight;
+	screen = GetDC(NULL);
+	whole = GetDIBits(screen, bitmap, 0, shape.bmHeight, (BYTE *)(header + 1) + colours * sizeof(RGBQUAD), (BITMAPINFO *)header, DIB_RGB_COLORS) != 0;
+	ReleaseDC(NULL, screen);
+	if (whole)
+		return header;
+	drop(header);
+	return NULL;
+}
+
+static HBITMAP bitmap_from(const BYTE *dib, UINT size)
+{
+	const BITMAPINFOHEADER *const header = (const BITMAPINFOHEADER *)dib;
+	const UINT at = pixels_at(dib, size);
+	HBITMAP bitmap;
+	HDC screen;
+	/* Windows makes no bitmap of a picture whose lines go downwards. */
+	if (!at || header->biHeight < 0) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return NULL;
+	}
+	screen = GetDC(NULL);
+	if (header->biBitCount == 1) {
+		bitmap = CreateBitmap(header->biWidth, header->biHeight, 1, 1, NULL);
+		if (bitmap)
+			SetDIBits(screen, bitmap, 0, header->biHeight, dib + at, (const BITMAPINFO *)dib, DIB_RGB_COLORS);
+	}
+	else
+		bitmap = CreateDIBitmap(screen, header, CBM_INIT, dib + at, (const BITMAPINFO *)dib, DIB_RGB_COLORS);
+	ReleaseDC(NULL, screen);
+	return bitmap;
+}
+
+/* The same picture with the header of the other length. */
+static void *with_header(const BYTE *dib, UINT size, BOOL fifth, UINT *made_size)
+{
+	const BITMAPINFOHEADER *const header = (const BITMAPINFOHEADER *)dib;
+	const UINT at = pixels_at(dib, size);
+	UINT colours, masks_from = 0, masks_to = 0, length = fifth ? sizeof(BITMAPV5HEADER) : sizeof(BITMAPINFOHEADER);
+	DWORD masks[4] = {0};
+	BITMAPV5HEADER *made;
+	if (!at)
+		return NULL;
+	colours = colours_of(header) * sizeof(RGBQUAD);
+	if (header->biCompression == BI_BITFIELDS) {
+		masks_from = header->biSize >= sizeof(BITMAPV4HEADER) ? 16 : 12;
+		CopyMemory(masks, dib + sizeof(BITMAPINFOHEADER), masks_from);
+	}
+	if (!fifth && header->biCompression == BI_BITFIELDS)
+		masks_to = 12;
+	*made_size = length + masks_to + colours + (size - at);
+	if (!(made = take(*made_size)))
+		return NULL;
+	CopyMemory(made, header, sizeof(*header));
+	made->bV5Size = length;
+	if (fifth) {
+		if (header->biCompression == BI_BITFIELDS)
+			CopyMemory(&made->bV5RedMask, masks, sizeof(masks));
+		made->bV5CSType = LCS_sRGB;
+		made->bV5Intent = LCS_GM_IMAGES;
+	}
+	else
+		CopyMemory((BYTE *)made + length, masks, masks_to);
+	CopyMemory((BYTE *)made + length + masks_to, dib + at - colours, colours + (size - at));
+	return made;
+}
+
+/* ---- handles as bytes, and back ---- */
