@@ -230,3 +230,87 @@ static void complex(void)
 		}
 	}
 }
+
+/* The names of scripts in the tables of fonts. */
+static void tags(void)
+{
+	static const WCHAR all[] = L"A1.\x0394\x0416\x0531\x05d0\x0627\x0661\x06f1\x0710\x0780\x07ca\x0905\x0966\x0985\x09e6\x0a05\x0a66\x0a85\x0ae6\x0b05\x0b66\x0b85\x0be6\x0c05\x0c66\x0c85\x0ce6\x0d05\x0d66\x0d85"
+		L"\x0e01\x0e51\x0e81\x0ed1\x0f40\x0f21\x1000\x1040\x10a0\x1100\x1200\x13a0\x1401\x1681\x16a0\x1780\x17e1\x1820\x1811\x1950\x1980\x1a00\x20ac\x2200\x2801\x2c80\x2d30\x3042\x30a2\x3105\x4e00\xa000\xac00"
+		L"\xe000\xff21\xff66\x200e\n";
+	for (int at = 0; all[at]; ++at) {
+		OPENTYPE_TAG names[8] = {0};
+		SCRIPT_CONTROL control = {0};
+		SCRIPT_STATE state = {0};
+		int count = -1;
+		const HRESULT status = ScriptItemizeOpenType(&all[at], 1, 7, &control, &state, items, names, &count);
+		note("tag %x %x %d", all[at], (UINT)status, count);
+		note(" %x %x\n", items[0].a.eScript, (UINT)names[0]);
+	}
+	OPENTYPE_TAG name = 0;
+	int count = -1;
+	note("tags refused %x", (UINT)ScriptItemizeOpenType(all, 1, 7, NULL, NULL, items, NULL, &count));
+	note(" %x", (UINT)ScriptItemizeOpenType(all, 1, 7, NULL, NULL, items, &name, NULL));
+	note(" %d %x\n", count, (UINT)name);
+}
+
+/* Whole lines: where each character stands, told by who comes before whom. */
+static void whole(void)
+{
+	static const WCHAR *const all[] = {L"abc \x05d0\x05d1 def", L"\x05d0\x05d1 12 c", L"\x0628\x0628 (a)"};
+	for (int at = 0; at < ARRAYSIZE(all); ++at)
+		for (int kind = 0; kind < 2; ++kind) {
+			SCRIPT_STRING_ANALYSIS held = NULL;
+			const int length = lstrlenW(all[at]);
+			int widths[16] = {0}, edges[17][2], total;
+			note("whole %d", at);
+			note(" %d", kind);
+			note(" %x", (UINT)ScriptStringAnalyse(dc, all[at], length, 64, -1, SSA_GLYPHS | (kind ? SSA_RTL : 0), 0, NULL, NULL, NULL, NULL, NULL, &held));
+			if (!held) {
+				note("\n");
+				continue;
+			}
+			ScriptStringGetLogicalWidths(held, widths);
+			for (int one = 0; one < length; ++one) {
+				ScriptStringCPtoX(held, one, FALSE, &edges[one][0]);
+				ScriptStringCPtoX(held, one, TRUE, &edges[one][1]);
+				int before = 0;
+				for (int other = 0; other < length; ++other) {
+					int place = 0;
+					ScriptStringCPtoX(held, other, FALSE, &place);
+					before += place < edges[one][0];
+				}
+				note(" %d%s", before, edges[one][1] < edges[one][0] ? "<" : ">");
+				total = edges[one][1] - edges[one][0];
+				if ((total < 0 ? -total : total) != widths[one])
+					note("!");
+				int position = -1, trailing = -1;
+				ScriptStringXtoCP(held, (edges[one][0] + edges[one][1]) / 2 + (edges[one][1] < edges[one][0] ? 1 : -1), &position, &trailing);
+				note("%d.%d", position, trailing);
+			}
+			note("\n");
+			ScriptStringFree(&held);
+		}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	dc = CreateCompatibleDC(NULL);
+	const HFONT font = CreateFontW(-32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Arial");
+	const HGDIOBJ old = SelectObject(dc, font);
+	shape(FALSE);
+	shape(TRUE);
+	places();
+	properties();
+	complex();
+	tags();
+	whole();
+	ScriptFreeCache(&cache);
+	SelectObject(dc, old);
+	DeleteObject(font);
+	DeleteDC(dc);
+	measured_end();
+}
