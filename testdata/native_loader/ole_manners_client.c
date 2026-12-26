@@ -436,3 +436,55 @@ static void show_dropping(void)
 
 typedef ULONG (__RPC_USER *size_call)(ULONG *, ULONG, void *);
 typedef BYTE *(__RPC_USER *write_call)(ULONG *, BYTE *, void *);
+
+static void show_handle(const char *name, void *handle, ULONG own, HMODULE library)
+{
+	char call[64];
+	ULONG room[256];
+	wsprintfA(call, "%s_UserSize", name);
+	const size_call size = (size_call)GetProcAddress(library, call);
+	wsprintfA(call, "%s_UserMarshal", name);
+	const write_call write = (write_call)GetProcAddress(library, call);
+	if (!size || !write) {
+		note("%s missing\n", name);
+		return;
+	}
+	/* A window or a device context means nothing on another machine: Windows raises an error there. */
+	const BOOL local = !lstrcmpA(name, "HWND") || !lstrcmpA(name, "HDC");
+	for (ULONG context = 0; context < 4; ++context) {
+		if (local && context == MSHCTX_DIFFERENTMACHINE)
+			continue;
+		USER_MARSHAL_CB about;
+		MIDL_STUB_MESSAGE stub;
+		RPC_MESSAGE message;
+		BYTE *const bytes = (BYTE *)room;
+		memset(&about, 0, sizeof about);
+		memset(&stub, 0, sizeof stub);
+		memset(&message, 0, sizeof message);
+		memset(room, 0xcc, sizeof room);
+		message.DataRepresentation = NDR_LOCAL_DATA_REPRESENTATION;
+		stub.RpcMsg = &message;
+		stub.IsClient = TRUE;
+		about.Flags = MAKELONG(context, NDR_LOCAL_DATA_REPRESENTATION);
+		about.pStubMsg = &stub;
+		about.Signature = USER_MARSHAL_CB_SIGNATURE;
+		about.CBType = USER_MARSHAL_CB_BUFFER_SIZE;
+		const ULONG needed = size(&about.Flags, 1, handle);
+		message.Buffer = stub.Buffer = stub.BufferStart = bytes;
+		message.BufferLength = stub.BufferLength = sizeof room;
+		stub.BufferEnd = bytes + sizeof room;
+		about.CBType = USER_MARSHAL_CB_MARSHALL;
+		const BYTE *const end = write(&about.Flags, bytes + 1, handle);
+		const int length = (int)(end - bytes);
+		note("%s for %lu: %d", name, context, length);
+		note(" %d", needed >= (ULONG)length);
+		for (int at = 1; at < (length + 3) / 4 && at < 24; ++at)
+			if (own && room[at] == own)
+				note(" own");
+			else if (sizeof(void *) == 8 && own && !room[at] && at > 1 && room[at - 1] == own)
+				note(" high");
+			else
+				note(" %lx", room[at]);
+		note("\n");
+	}
+}
