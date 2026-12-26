@@ -69,3 +69,83 @@ static HGLOBAL resize(const heap_calls *heap, HGLOBAL block, SIZE_T size, UINT f
 	note(" same %d %lu\n", made == block, code);
 	return made ? made : block;
 }
+
+static void show_heap(const heap_calls *heap)
+{
+	static const UINT kinds[] = {0, GMEM_ZEROINIT, GMEM_MOVEABLE, GMEM_MOVEABLE | GMEM_DISCARDABLE, GMEM_MOVEABLE | GMEM_SHARE, GMEM_MOVEABLE | GMEM_NOTIFY};
+	note("-- %s\n", heap->name);
+	for (int kind = 0; kind < ARRAYSIZE(kinds); ++kind) {
+		HGLOBAL block = heap->allocate(kinds[kind], 20);
+		note("kind %x", kinds[kind]);
+		show_state(heap, "new", block);
+		unlock(heap, block);
+		lock(heap, block);
+		lock(heap, block);
+		unlock(heap, block);
+		unlock(heap, block);
+		unlock(heap, block);
+		lock(heap, block);
+		note(" its own handle %d\n", heap->handle(heap->lock(block)) == block);
+		/* Emptied, filled again and changed, first while it is locked. */
+		block = resize(heap, block, 0, GMEM_MOVEABLE);
+		show_state(heap, "emptied", block);
+		if (heap->size(block)) {
+			unlock(heap, block);
+			unlock(heap, block);
+			block = resize(heap, block, 0, GMEM_MOVEABLE);
+			show_state(heap, "emptied", block);
+		}
+		lock(heap, block);
+		unlock(heap, block);
+		block = resize(heap, block, 30, GMEM_MOVEABLE | GMEM_ZEROINIT);
+		show_state(heap, "filled", block);
+		block = resize(heap, block, 0, GMEM_MODIFY | GMEM_DISCARDABLE | GMEM_MOVEABLE);
+		show_state(heap, "discardable", block);
+		block = resize(heap, block, 0, GMEM_MODIFY);
+		show_state(heap, "fixed", block);
+		block = resize(heap, block, 0, GMEM_MODIFY | GMEM_MOVEABLE);
+		show_state(heap, "movable", block);
+		SetLastError(0xdeadbeef);
+		const HGLOBAL left = heap->release(block);
+		note(" free %d", left == NULL);
+		note(" %lu\n", error());
+	}
+	for (UINT flags = 0; flags < 3; flags += 2) {
+		HGLOBAL block = heap->allocate(flags, 0);
+		note("nothing %x", flags);
+		show_state(heap, "new", block);
+		lock(heap, block);
+		unlock(heap, block);
+		heap->release(block);
+	}
+	/* A locked block goes as well. */
+	HGLOBAL block = heap->allocate(GMEM_MOVEABLE, 20);
+	heap->lock(block);
+	SetLastError(0xdeadbeef);
+	const HGLOBAL left = heap->release(block);
+	note("free locked %d", left == NULL);
+	note(" %lu\n", error());
+	/* More often than the count can tell. */
+	block = heap->allocate(GMEM_MOVEABLE, 20);
+	for (int times = 0; times < 300; ++times)
+		heap->lock(block);
+	note("often %x", heap->flags(block));
+	int times = 0;
+	while (times < 400 && heap->unlock(block))
+		++times;
+	note(" unlocked %d\n", times);
+	heap->release(block);
+}
+
+void raven_entry(void)
+{
+	static const heap_calls global = {"global", GlobalAlloc, GlobalLock, GlobalUnlock, GlobalFlags, GlobalSize, GlobalHandle, GlobalReAlloc, GlobalFree},
+		local = {"local", LocalAlloc, LocalLock, LocalUnlock, LocalFlags, LocalSize, LocalHandle, LocalReAlloc, LocalFree};
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	show_heap(&global);
+	show_heap(&local);
+	measured_end();
+}
