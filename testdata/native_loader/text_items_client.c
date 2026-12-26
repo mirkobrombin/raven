@@ -270,3 +270,20 @@ static void show_bracketed(void)
 			note("\n");
 		}
 }
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	ScriptGetProperties(&scripts, &script_count);
+	divide();
+	breaks();
+	order();
+	refusals();
+	strings();
+	show_marked();
+	show_bracketed();
+	measured_end();
+}
