@@ -81,3 +81,96 @@ static void classes(void)
 		if (object) IUnknown_Release(object);
 	}
 }
+
+static void automatic(void)
+{
+	static const WCHAR *const all[] = {L"DetectNow", L"Pause", L"Resume", L"ShowSettingsDialog", L"Settings", L"ServiceEnabled", L"EnableService", L"Results"};
+	IAutomaticUpdates *updates = NULL; IAutomaticUpdatesSettings *settings = NULL; VARIANT_BOOL flag = 7; long value = 77; HRESULT result;
+	if (FAILED(CoCreateInstance(&CLSID_AutomaticUpdates, NULL, CLSCTX_INPROC_SERVER, &IID_IAutomaticUpdates, (void **)&updates))) return;
+	names("automatic", (IDispatch *)updates, all, ARRAYSIZE(all));
+	result = IAutomaticUpdates_get_ServiceEnabled(updates, &flag); note("service %08lx %d\n", result, flag);
+	result = IAutomaticUpdates_get_ServiceEnabled(updates, NULL); note("service nowhere %08lx\n", result);
+	result = IAutomaticUpdates_get_Settings(updates, &settings); note("settings %08lx %d\n", result, settings != NULL);
+	if (settings) {
+		AutomaticUpdatesNotificationLevel level = 77; AutomaticUpdatesScheduledInstallationDay day = 77;
+		flag = 7; result = IAutomaticUpdatesSettings_get_ReadOnly(settings, &flag); note("read only %08lx %d\n", result, flag);
+		result = IAutomaticUpdatesSettings_get_NotificationLevel(settings, &level); note("level %08lx %d\n", result, level >= 0 && level <= 4);
+		result = IAutomaticUpdatesSettings_get_ScheduledInstallationDay(settings, &day); note("day %08lx %d\n", result, day);
+		result = IAutomaticUpdatesSettings_get_ScheduledInstallationTime(settings, &value); note("time %08lx %ld\n", result, value);
+		result = IAutomaticUpdatesSettings_Refresh(settings); note("refresh %08lx\n", result);
+		face("settings3", (IUnknown *)settings, &settings3_id);
+		IAutomaticUpdatesSettings_Release(settings);
+	}
+	face("automatic2", (IUnknown *)updates, &automatic2_id);
+	IDispatch *results = NULL; void *newer = NULL;
+	if (SUCCEEDED(IAutomaticUpdates_QueryInterface(updates, &automatic2_id, &newer))) {
+		VARIANT date; VariantInit(&date);
+		result = SLOT(newer, 14, void *, IDispatch **)(newer, &results); note("results %08lx %d\n", result, results != NULL);
+		if (results) {
+			result = SLOT(results, 7, void *, VARIANT *)(results, &date); {
+				note("searched %08lx", result);
+				note(" %d", V_VT(&date) == VT_EMPTY || V_VT(&date) == VT_DATE);
+				note("\n");
+			} VariantClear(&date);
+			result = SLOT(results, 8, void *, VARIANT *)(results, &date); {
+				note("installed %08lx", result);
+				note(" %d", V_VT(&date) == VT_EMPTY || V_VT(&date) == VT_DATE);
+				note("\n");
+			} VariantClear(&date);
+			IDispatch_Release(results);
+		}
+		IUnknown_Release((IUnknown *)newer);
+	}
+	IAutomaticUpdates_Release(updates);
+}
+
+static void agent(void)
+{
+	static const WCHAR *const all[] = {L"ApiMajorVersion", L"ApiMinorVersion", L"ProductVersionString", L"apimajorversion", L"Nothing", L""};
+	IWindowsUpdateAgentInfo *info = NULL; ISystemInformation *system = NULL; HRESULT result; VARIANT out; VARIANT_BOOL flag = 7; BSTR link = (BSTR)1;
+	static const WCHAR *const one[] = {L"GetInfo"}, *const two[] = {L"OemHardwareSupportLink", L"RebootRequired"};
+	if (SUCCEEDED(CoCreateInstance(&CLSID_WindowsUpdateAgentInfo, NULL, CLSCTX_INPROC_SERVER, &IID_IWindowsUpdateAgentInfo, (void **)&info))) {
+		names("agent", (IDispatch *)info, one, 1);
+		for (int i = 0; i < ARRAYSIZE(all); ++i) {
+			VARIANT asked; V_VT(&asked) = VT_BSTR; V_BSTR(&asked) = SysAllocString(all[i]); VariantInit(&out);
+			result = IWindowsUpdateAgentInfo_GetInfo(info, asked, &out);
+			note("info %ls", all[i]);
+			note(" %08lx", result);
+			note(" %d", V_VT(&out));
+			note(" %ls", V_VT(&out) == VT_BSTR ? L"text" : L"");
+			note("\n");
+			if (V_VT(&out) == VT_I4) note("number %ld\n", V_I4(&out));
+			VariantClear(&asked); VariantClear(&out);
+		}
+		VARIANT number; V_VT(&number) = VT_I4; V_I4(&number) = 1; VariantInit(&out);
+		result = IWindowsUpdateAgentInfo_GetInfo(info, number, &out); {
+			note("info by number %08lx", result);
+			note(" %d", V_VT(&out));
+			note("\n");
+		}
+		IWindowsUpdateAgentInfo_Release(info);
+	}
+	if (SUCCEEDED(CoCreateInstance(&CLSID_SystemInformation, NULL, CLSCTX_INPROC_SERVER, &IID_ISystemInformation, (void **)&system))) {
+		names("system", (IDispatch *)system, two, 2);
+		result = ISystemInformation_get_RebootRequired(system, &flag); note("reboot %08lx %d\n", result, flag);
+		result = ISystemInformation_get_OemHardwareSupportLink(system, &link); text("link", result, link);
+		ISystemInformation_Release(system);
+	}
+}
+
+static void collection(IUpdateCollection *updates)
+{
+	static const WCHAR *const all[] = {L"Item", L"_NewEnum", L"Count", L"ReadOnly", L"Add", L"Clear", L"Copy", L"Insert", L"RemoveAt"};
+	LONG count = 77; VARIANT_BOOL flag = 7; IUpdate *update = (IUpdate *)1; IUnknown *walk = NULL; IUpdateCollection *copy = NULL; HRESULT result;
+	names("collection", (IDispatch *)updates, all, ARRAYSIZE(all));
+	result = IUpdateCollection_get_Count(updates, &count); note("count %08lx %ld\n", result, count);
+	result = IUpdateCollection_get_ReadOnly(updates, &flag); note("read only %08lx %d\n", result, flag);
+	result = IUpdateCollection_get_Item(updates, 0, &update); note("item %08lx %d\n", result, update == NULL);
+	result = IUpdateCollection_Add(updates, NULL, &count); note("add nothing %08lx\n", result);
+	result = IUpdateCollection_RemoveAt(updates, 0); note("remove %08lx\n", result);
+	result = IUpdateCollection_Clear(updates); note("clear %08lx\n", result);
+	result = IUpdateCollection_Copy(updates, &copy); note("copy %08lx %d\n", result, copy && copy != updates);
+	result = IUpdateCollection_get__NewEnum(updates, &walk); note("walk %08lx %d\n", result, walk != NULL);
+	if (copy) IUpdateCollection_Release(copy);
+	if (walk) IUnknown_Release(walk);
+}
