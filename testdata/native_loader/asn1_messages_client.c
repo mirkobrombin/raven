@@ -292,3 +292,101 @@ static void compares(void)
 	}
 	for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j) {
 		note("%d", CALL(ASN1generalizedtime_cmp)(&times[i], &times[j]));
+		note("%s", j == 4 ? "\n" : " ");
+	}
+	for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+		note("%d", CALL(ASN1utctime_cmp)(&shorts[i], &shorts[j]));
+		note("%s", j == 3 ? "\n" : " ");
+	}
+	ASN1octetstring_t o[] = {{0, NULL}, {2, (BYTE *)"ab"}, {3, (BYTE *)"abc"}, {2, (BYTE *)"b\xff"}, {2, (BYTE *)"a\xff"}};
+	for (int i = 0; i < 5; ++i) for (int j = 0; j < 5; ++j) { note("%d ", CALL(ASN1octetstring_cmp)(&o[i], &o[j])); note("%d ", CALL(ASN1charstring_cmp)((void *)&o[i], (void *)&o[j])); {
+		note("%d", CALL(ASN1open_cmp)((void *)&o[i], (void *)&o[j]));
+		note("%s", j == 4 ? "\n" : " / ");
+	} }
+	ASN1bitstring_t b[] = {{0, NULL}, {8, (BYTE *)"\xa0"}, {4, (BYTE *)"\xa7"}, {3, (BYTE *)"\xbf"}, {9, (BYTE *)"\xa0\x80"}, {16, (BYTE *)"\xa0\x00"}};
+	for (int t = 0; t < 2; ++t) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
+		note("%d", CALL(ASN1bitstring_cmp)(&b[i], &b[j], t));
+		note("%s", j == 5 ? "\n" : " ");
+	}
+	note("%d ", CALL(ASN1ztcharstring_cmp)("ab", "abc")); note("%d ", CALL(ASN1ztcharstring_cmp)("b", "abc")); note("%d ", CALL(ASN1ztcharstring_cmp)("", "")); note("%d ", CALL(ASN1ztcharstring_cmp)("a", "\xe9")); note("%d\n", CALL(ASN1ztcharstring_cmp)("z", "a"));
+	note("%d ", CALL(ASN1ztchar16string_cmp)(L"ab", L"abc")); note("%d ", CALL(ASN1ztchar16string_cmp)(L"b", L"abc")); note("%d\n", CALL(ASN1ztchar16string_cmp)(L"\xffff", L"a"));
+	struct { UINT bits; BYTE v[4]; } z[] = {{32, {0xa0, 0, 0, 0}}, {13, {0x01, 0x07}}, {8, {0}}, {0, {0}}, {10, {0xff, 0xff}}};
+	for (int i = 0; i < 5; ++i) { UINT n = z[i].bits; const int a = CALL(ASN1BEREncRemoveZeroBits)((void *)&n, z[i].v); note("zero bits %d %u\n", a, n); }
+}
+static int part;
+static BYTE big[5000];
+static int WINAPI several(ASN1encoding_t e, ASN1uint32_t tag, void *data)
+{
+	(void)tag; (void)data;
+	int fine = 1;
+	ASN1encodedOID_t dotted = {7, NULL};
+	ASN1charstring_t text = {4, "ab\xe9z"};
+	static char *const dots[] = {"", "1", "1.2", "1.2.", "abc", "3.50.1", "0.39.127", "1.2.4294967295", "1.2.4294967296", "1..2", "1.2.3.4.5.6.7.8.9.10.11.12.13.14.15.16.17.18.19.20", "2.999"};
+	static const int many[] = {1, 250, 1020, 1021, 1022, 1030, 3000, 5000};
+	if (part < 12) {
+		fine = CALL(ASN1BERDotVal2Eoid)(e, dots[part], &dotted);
+		note("dotted %s %d err %d ", dots[part], fine, e->err);
+		if (fine) bytes("made", dotted.value, dotted.length); else note("none\n");
+		e->err = 0;
+		if (fine) CALL(ASN1BEREoid_free)(&dotted);
+		return 1;
+	}
+	if (part < 20) {
+		return CALL(ASN1BEREncOctetString)(e, 4, many[part - 12], big);
+	}
+	switch (part) {
+	case 20: for (int i = 0; i < 400; ++i) CALL(ASN1BEREncS32)(e, 2, i); return 1;
+	case 21: { ASN1intx_t none = {0, NULL}; return CALL(ASN1BEREncSX)(e, 2, &none); }
+	case 22: return CALL(ASN1BEREncUTF8String)(e, 12, 1, L"\xd800");
+	case 23: { ASN1generalizedtime_t t = {5, 1, 2, 3, 4, 5, 12, 1, 0}; return CALL(ASN1BEREncGeneralizedTime)(e, 24, &t); }
+	case 24: { ASN1open_t o = {.length = 0}; return CALL(ASN1BEREncOpenType)(e, &o); }
+	case 25: note("fine %d\n", CALL(ASN1BEREncCheck)(e, 5)); note("size %u pos %d\n", e->size, (int)(e->pos - e->buf)); note("fine %d\n", CALL(ASN1BEREncCheck)(e, 5000)); note("size %u\n", e->size); return CALL(ASN1BEREncNull)(e, 5);
+	case 26: return CALL(ASN1BEREncBool)(e, 1, 77);
+	case 27: return CALL(ASN1DEREncOctetString)(e, 4, 5, blob);
+	case 28: return CALL(ASN1DEREncBitString)(e, 3, 13, blob);
+	case 29: return CALL(ASN1DEREncCharString)(e, 22, 4, "ab\xe9z");
+	case 30: return CALL(ASN1DEREncChar16String)(e, 30, 4, wide);
+	case 31: return CALL(ASN1DEREncChar32String)(e, 28, 3, huge);
+	case 32: return CALL(ASN1DEREncMultibyteString)(e, 30, &text);
+	case 33: return CALL(ASN1DEREncZeroMultibyteString)(e, 30, "ab\xe9z");
+	case 34: return CALL(ASN1DEREncUTF8String)(e, 12, 6, unicode);
+	case 35: return CALL(ASN1CEREncChar16String)(e, 30, 4, wide);
+	case 36: return CALL(ASN1CEREncChar32String)(e, 28, 3, huge);
+	case 37: return CALL(ASN1CEREncMultibyteString)(e, 30, &text);
+	case 38: return CALL(ASN1CEREncZeroMultibyteString)(e, 30, "ab\xe9z");
+	case 39: return CALL(ASN1DEREncGeneralizedTime)(e, 24, &times[1]);
+	case 40: return CALL(ASN1DEREncUTCTime)(e, 23, &shorts[3]);
+	case 41: { void *block = NULL; ASN1encoding_t inner = NULL; note("begin %d\n", CALL(ASN1DEREncBeginBlk)(e, ASN1_DER_SET_OF_BLOCK, &block)); for (int i = 4; i--;) { note("new %d ", CALL(ASN1DEREncNewBlkElement)(block, &inner)); note("put %d ", CALL(ASN1BEREncS32)(inner, 2, i)); note("flush %d\n", CALL(ASN1DEREncFlushBlkElement)(block)); } return CALL(ASN1DEREncEndBlk)(block); }
+	case 42: return CALL(ASN1BEREncOctetString)(e, 4, 1023, big) && CALL(ASN1BEREncOctetString)(e, 4, 1023, big);
+	case 43: return CALL(ASN1BEREncCheck)(e, 3000);
+	}
+	return 1;
+}
+static int WINAPI taken(ASN1decoding_t d, ASN1uint32_t tag, void *data)
+{
+	(void)tag; (void)data;
+	const int fine = CALL(ASN1BERDecNull)(d, 5);
+	note("taken %d pos %d\n", fine, (int)(d->pos - d->buf));
+	return fine;
+}
+static void more(void)
+{
+	const ASN1GenericFun_t encoders[] = {(ASN1GenericFun_t)several, (ASN1GenericFun_t)none}, decoders[] = {(ASN1GenericFun_t)taken, (ASN1GenericFun_t)none};
+	const ASN1FreeFun_t frees[] = {loosen, loosen};
+	const ASN1uint32_t sizes[] = {64, 16};
+	ASN1module_t module = CALL(ASN1_CreateModule)(0x10000, ASN1_BER_RULE_DER, 0, 2, encoders, decoders, frees, sizes, 0x74736574);
+	ASN1encoding_t e = NULL, child = NULL;
+	ASN1decoding_t d = NULL, inner = NULL;
+	BYTE room[64];
+	int answer = CALL(ASN1_CreateEncoder)(NULL, &e, NULL, 0, NULL); note("no module %d %d\n", answer, e != NULL);
+	answer = CALL(ASN1_CreateEncoder)(module, NULL, NULL, 0, NULL); note("no place %d\n", answer);
+	answer = CALL(ASN1_CreateEncoder)(module, &e, room, 64, NULL); note("with room %d %d\n", answer, e != NULL);
+	if (e) {
+		name("roomy", e, answer);
+		part = 26; answer = CALL(ASN1_Encode)(e, &part, 0, 0, NULL, 0); name("roomy", e, answer); bytes("room", room, 6);
+		answer = CALL(ASN1_Encode)(e, &part, 1, 0, NULL, 0); name("empty", e, answer); bytes("room", room, 6);
+		answer = CALL(ASN1_CreateEncoder)(module, &child, NULL, 0, e); note("child %d parent len %u\n", answer, e->len);
+		if (child) { name("child", child, answer); CALL(ASN1_CloseEncoder2)(child); child = NULL; }
+		answer = CALL(ASN1_CreateEncoder)(module, &child, room, 9, e); note("roomy child %d\n", answer);
+		if (child) { name("child", child, answer); CALL(ASN1_CloseEncoder)(child); }
+		CALL(ASN1_CloseEncoder)(e);
