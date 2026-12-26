@@ -221,3 +221,78 @@ static void queues(void)
 		note("\n");
 	}
 }
+
+static void order(void)
+{
+	enum { ITEMS = 6 };
+	DWORD serial = 0, queue = 0;
+	IRtwqAsyncResult *made[ITEMS];
+	worker workers[ITEMS];
+	note("serial of a queue nobody has %lx", call_RtwqAllocateSerialWorkQueue(0x12340000, &serial));
+	note(" of the standard %lx\n", call_RtwqAllocateSerialWorkQueue(RTWQ_CALLBACK_QUEUE_STANDARD, &serial));
+	turns = 0;
+	for (int at = 0; at < ITEMS; ++at) {
+		make(&workers[at]);
+		call_RtwqCreateAsyncResult(NULL, &workers[at].face, NULL, &made[at]);
+	}
+	for (int at = 0; at < ITEMS; ++at)
+		call_RtwqPutWorkItem(serial, 0, made[at]);
+	for (int at = 0; at < ITEMS; ++at)
+		WaitForSingleObject(workers[at].done, 2000);
+	note("in order:");
+	for (int at = 0; at < ITEMS; ++at)
+		note(" %lu", workers[at].order);
+	/* A result invoked goes to the queue its callback names. */
+	call_RtwqAllocateWorkQueue(RTWQ_WINDOW_WORKQUEUE, &queue);
+	workers[0].parameters = S_OK;
+	workers[0].queue = serial;
+	workers[0].order = 0;
+	note("\ninvoke %lx", call_RtwqInvokeCallback(made[0]));
+	note(" ran %d", WaitForSingleObject(workers[0].done, 2000) == WAIT_OBJECT_0);
+	note(" elsewhere %d\n", workers[0].thread != GetCurrentThreadId());
+	for (int at = 0; at < ITEMS; ++at)
+		IRtwqAsyncResult_Release(made[at]);
+	call_RtwqUnlockWorkQueue(serial);
+	call_RtwqUnlockWorkQueue(queue);
+	for (int at = 0; at < ITEMS; ++at)
+		leave(&workers[at]);
+}
+
+static void waiting(void)
+{
+	const HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	IRtwqAsyncResult *result;
+	RTWQWORKITEM_KEY key = 0;
+	DWORD periodic = 0;
+	/* What waits for nothing keeps it until the platform ends. */
+	static worker one;
+	make(&one);
+	call_RtwqCreateAsyncResult(NULL, &one.face, NULL, &result);
+	note("waiting %lx", call_RtwqPutWaitingWorkItem(event, 0, result, &key));
+	note(" key %d", key != 0);
+	note(" early %d", WaitForSingleObject(one.done, 50) == WAIT_OBJECT_0);
+	SetEvent(event);
+	note(" ran %d", WaitForSingleObject(one.done, 2000) == WAIT_OBJECT_0);
+	Sleep(20);
+	note(" cancel after %lx\n", call_RtwqCancelWorkItem(key));
+	note("cancelled %lx", call_RtwqPutWaitingWorkItem(event, 0, result, &key));
+	note(" %lx", call_RtwqCancelWorkItem(key));
+	SetEvent(event);
+	note(" ran %d", WaitForSingleObject(one.done, 200) == WAIT_OBJECT_0);
+	note(" status %lx\n", IRtwqAsyncResult_GetStatus(result));
+	ResetEvent(event);
+	note("scheduled %lx", call_RtwqScheduleWorkItem(result, -50, &key));
+	note(" ran %d", WaitForSingleObject(one.done, 2000) == WAIT_OBJECT_0);
+	note(" far %lx", call_RtwqScheduleWorkItem(result, -500000, &key));
+	note(" cancel %lx", call_RtwqCancelWorkItem(key));
+	note(" again %lx", call_RtwqCancelWorkItem(key));
+	note(" no key %lx\n", call_RtwqCancelWorkItem(0));
+	note("nothing: %lx", call_RtwqPutWaitingWorkItem(NULL, 0, result, &key));
+	note(" ran %d\n", WaitForSingleObject(one.done, 200) == WAIT_OBJECT_0);
+	note("periodic %lx", call_RtwqAddPeriodicCallback(tick, NULL, &periodic));
+	Sleep(300);
+	note(" ticked %d", ticks > 5);
+	note(" remove %lx", call_RtwqRemovePeriodicCallback(periodic));
+	note(" again %lx\n", call_RtwqRemovePeriodicCallback(periodic));
+	IRtwqAsyncResult_Release(result);
+}
