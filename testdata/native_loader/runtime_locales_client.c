@@ -684,3 +684,62 @@ static DWORD WINAPI other_thread(void *parameter)
 	}
 	return 0;
 }
+
+static void run_there(void *parameter)
+{
+	const HANDLE thread = CreateThread(NULL, 0, other_thread, parameter, 0, NULL);
+	WaitForSingleObject(thread, INFINITE);
+	CloseHandle(thread);
+}
+
+static void threads(void)
+{
+	crt_setlocale(LC_ALL, "de-DE");
+	note("threads:");
+	run_there(NULL);
+	run_there(&library);
+	note(" here ");
+	show(crt_setlocale(LC_ALL, NULL));
+	note(" mode %d", crt__configthreadlocale(1));
+	show(crt_setlocale(LC_ALL, "fr-FR"));
+	run_there(NULL);
+	note(" back %d ", crt__configthreadlocale(2));
+	show(crt_setlocale(LC_ALL, NULL));
+	note(" wrong %d", crt__configthreadlocale(7));
+	crt_setlocale(LC_ALL, "C");
+	note("\n");
+}
+
+void raven_entry(void)
+{
+	static const char *const tried[] = {"C", "en-US", "German_Germany.1252", "it-IT", "Japanese_Japan.932", "ru-RU", ".UTF8", "fr-FR", "tr-TR", "ar-SA"};
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	library = LoadLibraryW(L"ucrtbase.dll");
+	find_calls();
+	/* A wrong argument is answered, where it would end the program. */
+	crt__set_invalid_parameter_handler(go_on);
+	names();
+	for (int at = 0; at < ARRAYSIZE(tried); ++at) {
+		note("in %s: ", tried[at]);
+		show(crt_setlocale(LC_ALL, tried[at]));
+		note("\n");
+		classes();
+		money();
+		numbers();
+		dates();
+		orders();
+		bytes();
+		other_width();
+		streams();
+		beyond();
+	}
+	crt_setlocale(LC_ALL, "C");
+	wide_classes();
+	powers();
+	passed();
+	threads();
+	measured_end();
+}
