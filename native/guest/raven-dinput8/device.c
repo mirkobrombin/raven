@@ -709,41 +709,67 @@ static HRESULT WINAPI device_GetDeviceState(IDirectInputDevice8W *iface, DWORD s
 /* Puts a change at the end of the buffer. A full one, which has room for one change less than its size, loses the oldest. */
 static void hold(device *owner, const DIDEVICEOBJECTDATA *item)
 {
-	const DWORD capacity = *count;
-	RavenInputRecord records[64];
+	const DWORD most = owner->buffer_size > 1 ? owner->buffer_size - 1 : 1;
+	if (owner->held_count >= most) {
+		const DWORD gone = owner->held_count - most + 1;
+		owner->overflow = TRUE;
+		owner->held_count -= gone;
+		memmove(owner->held, owner->held + gone, owner->held_count * sizeof *owner->held);
+	}
+	if (owner->held_count == owner->held_room) {
+		const DWORD room = owner->held_room ? owner->held_room * 2 : 32;
+		DIDEVICEOBJECTDATA *const more = ALLOC(room * sizeof *more);
+		if (!more) {
+			owner->overflow = TRUE;
+			return;
+		}
+		if (owner->held) {
+			memcpy(more, owner->held, owner->held_count * sizeof *more);
+			FREE(owner->held);
+		}
+		owner->held = more;
+		owner->held_room = room;
+	}
+	owner->held[owner->held_count++] = *item;
+}
+
+/* Takes the changes up to now of the objects in the data format into the buffer. */
+static void collect(device *owner)
+{
+	RavenInputRecord records[64], last = {0};
 	RavenInputState state;
-	DWORD cursor = owner->after, given = 0, held = 0, last_held = 0, kept_after = owner->after, now = 0;
-	DWORD lost_after = owner->lost_after, lost_through = owner->lost_through;
-	INT64 totals[3], kept_totals[3];
-	BOOL overflow = owner->overflow, first = TRUE, all_given = TRUE;
-	memcpy(totals, owner->totals, sizeof totals);
-	memcpy(kept_totals, totals, sizeof totals);
+	DWORD now = 0, number = 0;
+	BOOL first = TRUE;
 	for (;;) {
-		const DWORD read = read_records(owner, cursor, records, 64, &state);
+		const DWORD read = read_records(owner, owner->after, records, 64, &state);
 		if (first) {
 			first = FALSE;
 			now = state.sequence;
-			/* The runtime no longer keeps every change after the last one given: what was in between is lost. */
-			if (cursor + 1 < state.oldest) {
-				overflow = TRUE;
-				totals[0] = state.x;
-				totals[1] = state.y;
-				totals[2] = state.z;
-				memcpy(kept_totals, totals, sizeof totals);
-				cursor = kept_after = now;
-				break;
+			/* The runtime no longer keeps every change after the last one looked at: what was in between is lost. */
+			if (owner->after + 1 < state.oldest) {
+				owner->overflow = TRUE;
+				owner->totals[0] = state.x;
+				owner->totals[1] = state.y;
+				owner->totals[2] = state.z;
+				owner->after = now;
+				return;
 			}
 		}
 		DWORD index = 0;
 		for (; index < read && records[index].sequence <= now; ++index) {
-			const RavenInputRecord *record = &records[index];
-			cursor = record->sequence;
+			const RavenInputRecord *const record = &records[index];
+			const BOOL axis = record->kind == RAVEN_INPUT_AXIS;
+			/* What one movement changes along two axes is one change, and says so by its number. */
+			if (!(axis && last.kind == RAVEN_INPUT_AXIS && last.sequence + 1 == record->sequence && last.code < record->code && last.time == record->time))
+				number = record->sequence;
+			last = *record;
+			owner->after = record->sequence;
 			const int object = object_of(owner, record);
 			if (object < 0)
 				continue;
-			if (record->kind == RAVEN_INPUT_AXIS && owner->kind == DEVICE_MOUSE)
-				totals[record->code] += record->value;
-			if (owner->offsets[object] < 0 || (record->sequence > lost_after && record->sequence <= lost_through))
+			if (axis && owner->kind == DEVICE_MOUSE)
+				owner->totals[record->code] += record->value;
+			if (owner->offsets[object] < 0)
 				continue;
 			if (held == owner->buffer_size) {
 				/* The buffer is full: this change and the later ones up to now are dropped. */
