@@ -187,3 +187,101 @@ static void offer_routes(search *seek)
 	}
 	HeapFree(GetProcessHeap(), 0, table);
 }
+
+static void offer_neighbours(search *seek)
+{
+	MIB_IPNETTABLE *const table = read_table((table_reader)GetIpNetTable);
+	for (DWORD at = 0; table && at < table->dwNumEntries; ++at) {
+		const MIB_IPNETROW *const row = &table->table[at];
+		UINT index[5] = {row->dwIndex};
+		const value columns[] = {number_of(ASN_INTEGER, row->dwIndex), bytes_of(ASN_OCTETSTRING, row->bPhysAddr, row->dwPhysAddrLen),
+			address_of(row->dwAddr), number_of(ASN_INTEGER, row->dwType)};
+		offer_row(seek, GROUP_IP, 22, index, 1 + address_index(index + 1, row->dwAddr), columns, ARRAYSIZE(columns));
+	}
+	HeapFree(GetProcessHeap(), 0, table);
+}
+
+static void offer_ip(search *seek)
+{
+	static const BYTE types[] = {ASN_INTEGER, ASN_INTEGER, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32,
+		ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32, ASN_INTEGER, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32,
+		ASN_COUNTER32, ASN_COUNTER32};
+	MIB_IPSTATS all;
+	if (!GetIpStatistics(&all)) {
+		const DWORD numbers[] = {all.dwForwarding, all.dwDefaultTTL, all.dwInReceives, all.dwInHdrErrors, all.dwInAddrErrors, all.dwForwDatagrams,
+			all.dwInUnknownProtos, all.dwInDiscards, all.dwInDelivers, all.dwOutRequests, all.dwOutDiscards, all.dwOutNoRoutes, all.dwReasmTimeout,
+			all.dwReasmReqds, all.dwReasmOks, all.dwReasmFails, all.dwFragOks, all.dwFragFails, all.dwFragCreates};
+		offer_numbers(seek, GROUP_IP, 1, numbers, ARRAYSIZE(numbers), types);
+		offer_numbers(seek, GROUP_IP, 23, &all.dwRoutingDiscards, 1, NULL);
+	}
+	offer_addresses(seek);
+	offer_routes(seek);
+	offer_neighbours(seek);
+}
+
+static void offer_icmp(search *seek)
+{
+	MIB_ICMP all;
+	if (!GetIcmpStatistics(&all)) {
+		offer_numbers(seek, GROUP_ICMP, 1, (const DWORD *)&all.stats.icmpInStats, 13, NULL);
+		offer_numbers(seek, GROUP_ICMP, 14, (const DWORD *)&all.stats.icmpOutStats, 13, NULL);
+	}
+}
+
+static void offer_tcp(search *seek)
+{
+	static const BYTE types[] = {ASN_INTEGER, ASN_INTEGER, ASN_INTEGER, ASN_INTEGER, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32,
+		ASN_GAUGE32, ASN_COUNTER32, ASN_COUNTER32, ASN_COUNTER32};
+	MIB_TCPSTATS all;
+	if (!GetTcpStatistics(&all)) {
+		const DWORD numbers[] = {all.dwRtoAlgorithm, all.dwRtoMin, all.dwRtoMax, all.dwMaxConn, all.dwActiveOpens, all.dwPassiveOpens,
+			all.dwAttemptFails, all.dwEstabResets, all.dwCurrEstab, all.dwInSegs, all.dwOutSegs, all.dwRetransSegs};
+		const DWORD last[] = {all.dwInErrs, all.dwOutRsts};
+		offer_numbers(seek, GROUP_TCP, 1, numbers, ARRAYSIZE(numbers), types);
+		offer_numbers(seek, GROUP_TCP, 14, last, ARRAYSIZE(last), NULL);
+	}
+	MIB_TCPTABLE *const table = read_table((table_reader)GetTcpTable);
+	for (DWORD at = 0; table && at < table->dwNumEntries; ++at) {
+		const MIB_TCPROW *const row = &table->table[at];
+		const UINT remote = row->dwState == MIB_TCP_STATE_LISTEN ? 0 : port_of(row->dwRemotePort);
+		UINT index[10];
+		address_index(index, row->dwLocalAddr);
+		index[4] = port_of(row->dwLocalPort);
+		address_index(index + 5, row->dwRemoteAddr);
+		index[9] = remote;
+		const value columns[] = {number_of(ASN_INTEGER, row->dwState), address_of(row->dwLocalAddr), number_of(ASN_INTEGER, index[4]),
+			address_of(row->dwRemoteAddr), number_of(ASN_INTEGER, remote)};
+		offer_row(seek, GROUP_TCP, 13, index, ARRAYSIZE(index), columns, ARRAYSIZE(columns));
+	}
+	HeapFree(GetProcessHeap(), 0, table);
+}
+
+static void offer_udp(search *seek)
+{
+	MIB_UDPSTATS all;
+	if (!GetUdpStatistics(&all)) {
+		const DWORD numbers[] = {all.dwInDatagrams, all.dwNoPorts, all.dwInErrors, all.dwOutDatagrams};
+		offer_numbers(seek, GROUP_UDP, 1, numbers, ARRAYSIZE(numbers), NULL);
+	}
+	MIB_UDPTABLE *const table = read_table((table_reader)GetUdpTable);
+	for (DWORD at = 0; table && at < table->dwNumEntries; ++at) {
+		const MIB_UDPROW *const row = &table->table[at];
+		UINT index[5];
+		address_index(index, row->dwLocalAddr);
+		index[4] = port_of(row->dwLocalPort);
+		const value columns[] = {address_of(row->dwLocalAddr), number_of(ASN_INTEGER, index[4])};
+		offer_row(seek, GROUP_UDP, 5, index, ARRAYSIZE(index), columns, ARRAYSIZE(columns));
+	}
+	HeapFree(GetProcessHeap(), 0, table);
+}
+
+static void offer_group(search *seek, UINT group)
+{
+	switch (group) {
+	case GROUP_INTERFACES: offer_interfaces(seek); break;
+	case GROUP_IP: offer_ip(seek); break;
+	case GROUP_ICMP: offer_icmp(seek); break;
+	case GROUP_TCP: offer_tcp(seek); break;
+	case GROUP_UDP: offer_udp(seek); break;
+	}
+}
