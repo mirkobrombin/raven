@@ -237,3 +237,65 @@ static void texts(void)
 		RtlInitUnicodeString(&part, parts[at][1]);
 		const WCHAR *const same = RtlFindUnicodeSubstring(&all, &part, FALSE), *const any = RtlFindUnicodeSubstring(&all, &part, TRUE);
 		note("part %ls %ls %d %d\n", parts[at][0], parts[at][1], same ? (int)(same - all.text) : -1, any ? (int)(any - all.text) : -1);
+	}
+}
+
+static void identifiers(void)
+{
+	NATIVE(LONG, RtlLengthSidAsUnicodeString, PSID, ULONG *)
+	NATIVE(BOOLEAN, RtlIsCapabilitySid, PSID)
+	NATIVE(BOOLEAN, RtlIsPackageSid, PSID)
+	NATIVE(LONG, RtlGetAppContainerSidType, PSID, int *)
+	NATIVE(LONG, RtlCheckTokenMembership, HANDLE, PSID, BOOLEAN *)
+	NATIVE(LONG, RtlCheckTokenMembershipEx, HANDLE, PSID, ULONG, BOOLEAN *)
+	NATIVE(LONG, RtlCheckTokenCapability, HANDLE, PSID, BOOLEAN *)
+	NATIVE(BOOLEAN, RtlOwnerAcesPresent, PACL)
+	static const struct {
+		BYTE authority;
+		BYTE count;
+		DWORD parts[11];
+	} sids[] = {{1, 1, {0}}, {5, 1, {18}}, {5, 2, {32, 544}}, {5, 2, {32, 545}}, {15, 2, {2, 1}}, {15, 8, {2, 1, 2, 3, 4, 5, 6, 7}}, {15, 2, {3, 1}}, {15, 9, {3, 1024, 1, 2, 3, 4, 5, 6, 7}},
+		{15, 11, {2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}, {5, 5, {21, 4000000000u, 1, 2, 3}}, {15, 1, {2}}, {15, 0, {0}}, {16, 1, {8192}}, {3, 1, {4}}, {15, 3, {3, 1, 2}}};
+	for (int at = 0; at < ARRAYSIZE(sids); ++at) {
+		BYTE room[SECURITY_MAX_SID_SIZE];
+		SID *const sid = (SID *)room;
+		SID_IDENTIFIER_AUTHORITY authority = {{0, 0, 0, 0, 0, sids[at].authority}};
+		ULONG length = 0xeeee;
+		int kind = 77;
+		BOOLEAN member = 7, member_too = 7, capable = 7;
+		InitializeSid(sid, &authority, sids[at].count);
+		for (int part = 0; part < sids[at].count; ++part)
+			*GetSidSubAuthority(sid, part) = sids[at].parts[part];
+		LONG status = RtlLengthSidAsUnicodeString(sid, &length);
+		note("sid %d", at);
+		note(": %x", (UINT)status);
+		note(" %d", (int)length);
+		note(" capability %d", RtlIsCapabilitySid(sid));
+		note(" package %d", RtlIsPackageSid(sid));
+		status = RtlGetAppContainerSidType(sid, &kind);
+		note(" type %x %d", (UINT)status, kind);
+		status = RtlCheckTokenMembership(NULL, sid, &member);
+		note(" member %x %d", (UINT)status, member);
+		status = RtlCheckTokenMembershipEx(NULL, sid, 1, &member_too);
+		note(" %x %d", (UINT)status, member_too);
+		status = RtlCheckTokenMembershipEx(NULL, sid, 8, &member_too);
+		note(" %x", (UINT)status);
+		status = RtlCheckTokenCapability(NULL, sid, &capable);
+		note(" capable %x %d\n", (UINT)status, capable);
+	}
+	BYTE list[256], owner[SECURITY_MAX_SID_SIZE];
+	DWORD size = sizeof owner;
+	InitializeAcl((ACL *)list, sizeof list, ACL_REVISION);
+	note("owner %d", RtlOwnerAcesPresent((ACL *)list));
+	CreateWellKnownSid(WinWorldSid, NULL, owner, &size);
+	AddAccessAllowedAce((ACL *)list, ACL_REVISION, GENERIC_READ, owner);
+	note(" %d", RtlOwnerAcesPresent((ACL *)list));
+	size = sizeof owner;
+	CreateWellKnownSid(WinCreatorOwnerRightsSid, NULL, owner, &size);
+	AddAccessAllowedAceEx((ACL *)list, ACL_REVISION, INHERIT_ONLY_ACE | OBJECT_INHERIT_ACE, GENERIC_READ, owner);
+	note(" %d", RtlOwnerAcesPresent((ACL *)list));
+	AddAccessAllowedAce((ACL *)list, ACL_REVISION, GENERIC_READ, owner);
+	note(" %d", RtlOwnerAcesPresent((ACL *)list));
+	note(" %d", RtlOwnerAcesPresent(NULL));
+	note("\n");
+}
