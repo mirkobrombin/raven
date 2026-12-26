@@ -67,6 +67,9 @@ void NativeWindows::shutdown()
 	const DesktopScope desktop_scope;
 	dump_windows();
 	try { flush_dirty(true); } catch (...) {}
+	// What the process left open is closed, as if it had done so itself.
+	if (const auto state=clipboard.look(); state.open && state.open_process==uint32_t(::getpid()))
+		try { close_clipboard(); } catch (...) {}
 	for (const auto handle : objects.window_handles()) {
 		const auto *window=std::as_const(objects).window(handle);
 		if (handle!=desktop && !window->parent && window->bitmap && presentation.remove) remove_host_window(handle);
@@ -661,6 +664,14 @@ void NativeWindows::deliver_pending()
 		// event no longer has a target, as one for a surface the host no longer shows. A menu popup is no guest window; the menu
 		// loop decides about its events.
 		const bool popup=event.window>=0x7b000000ULL && event.window<next_popup;
+		if (event.kind==DesktopEventKind::selection_request) {
+			answer_host_selection(event.wparam,event.keymap);
+			continue;
+		}
+		if (event.kind==DesktopEventKind::selection_changed) {
+			import_host_selection();
+			continue;
+		}
 		if (event.window && !popup && (!std::as_const(objects).window(event.window) || !std::as_const(objects).window(event.window)->visible))
 			continue;
 		receive(event);
@@ -1182,6 +1193,13 @@ bool NativeWindows::post_message(uint64_t window,uint32_t message,uint64_t wpara
 	try { post(window,message,wparam,lparam); return true; } catch (uint32_t) { return false; }
 }
 
+// Messages whose parameters point at what their sender holds, which has to wait for the answer.
+bool NativeWindows::points_to_memory(uint32_t message)
+{
+	static constexpr uint32_t pointing[]={0x01,0x0c,0x0d,0x24,0x46,0x47,0x4a,0x4e,0x81,0x83};
+	return std::find(std::begin(pointing),std::end(pointing),message)!=std::end(pointing);
+}
+
 void NativeWindows::post(uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam)
 {
 	// A broadcast goes to every top-level window, each in its own thread's queue, those of the other programs of the prefix included. A
@@ -1195,8 +1213,7 @@ void NativeWindows::post(uint64_t window,uint32_t message,uint64_t wparam,uint64
 	if (window && !std::as_const(objects).window(window)) {
 		if (!foreign_window_size(window)) throw uint32_t(1400);
 		// A message whose parameters point into this process cannot reach another one; Windows answers that it may only be sent.
-		static constexpr uint32_t pointing[]={0x01,0x0c,0x0d,0x24,0x46,0x47,0x4a,0x4e,0x81,0x83};
-		if (std::find(std::begin(pointing),std::end(pointing),message)!=std::end(pointing)) throw uint32_t(1159);
+		if (points_to_memory(message)) throw uint32_t(1159);
 		const auto data=pack_dde(message,lparam);
 		if (!post_foreign_message(window,message,wparam,lparam,data)) throw uint32_t(1400);
 		return;
@@ -1309,11 +1326,20 @@ void NativeWindows::answer_foreign_sends()
 	if (stamp==sends_stamp) return;
 	sends_stamp=stamp;
 	take_foreign_sends([this](uint64_t window) { return std::as_const(objects).window(window)!=nullptr; },
-		[this](uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,const std::vector<uint8_t> &data) -> uint64_t {
+		[this](uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,const std::vector<uint8_t> &data,bool answered) -> uint64_t {
 			if (!std::as_const(objects).window(window)) return 0;
 			// A trusted program answers no message other programs send.
 			if (sandbox().trusted()) return 0;
-			if (message!=0x4a) return send(window,message,wparam,lparam);
+			// Its sender waits in the other process, which a reply given early reaches with the answer.
+			const auto item=std::make_shared<SentMessage>(SentMessage{window,message,wparam,lparam});
+			item->from=answered ? UINT32_MAX : 0;
+			const auto deliver=[&](uint64_t pointer) {
+				arriving=item;
+				const auto answer=send(window,message,wparam,pointer);
+				arriving.reset();
+				return item->replied ? item->result : answer;
+			};
+			if (message!=0x4a) return deliver(lparam);
 			// WM_COPYDATA: the bytes and a COPYDATASTRUCT that points at them live in this process while the window reads them.
 			const bool narrow=process.mode()==NativeMode::x86;
 			const size_t header=narrow ? 12 : 24;
@@ -1326,7 +1352,7 @@ void NativeWindows::answer_foreign_sends()
 				put_at(narrow ? 8 : 16,data.empty() ? 0 : address+header,narrow ? 4 : 8);
 				if (!data.empty()) std::memcpy(bytes.data()+header,data.data(),data.size());
 				process.write_memory(address,bytes);
-				const auto result=send(window,message,wparam,address);
+				const auto result=deliver(address);
 				process.unmap_memory(address);
 				return result;
 			} catch (...) {
@@ -1334,6 +1360,15 @@ void NativeWindows::answer_foreign_sends()
 				throw;
 			}
 		});
+}
+
+// Where the message that a thread is handling came from, in the numbers of InSendMessageEx.
+uint32_t NativeWindows::sent_state(uint32_t thread) const
+{
+	const auto found=handled.find(thread);
+	const auto item=found==handled.end() || found->second.empty() ? nullptr : found->second.back();
+	if (!item) return 0;
+	return (item->callback ? 4 : item->from ? 1 : 2) | (item->replied ? 8 : 0);
 }
 
 std::optional<uint64_t> NativeWindows::send_foreign(uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,std::chrono::milliseconds timeout)
@@ -1390,6 +1425,8 @@ bool NativeWindows::sent_for(uint32_t thread) const
 
 void NativeWindows::thread_ended(uint32_t thread)
 {
+	clipboard_thread_ended(thread);
+	handled.erase(thread);
 	std::erase_if(sent,[&](const auto &item) {
 		if (item->thread!=thread || item->taken) return false;
 		item->result=0;
@@ -1417,7 +1454,11 @@ void NativeWindows::serve_sent()
 				continue;
 			}
 			const bool stale=item->activation && (item->message==7 ? focus : active)!=item->window;
-			item->result=!stale && objects.window(item->window) ? send(item->window,item->message,item->wparam,item->lparam) : 0;
+			arriving=item;
+			const auto answer=!stale && objects.window(item->window) ? send(item->window,item->message,item->wparam,item->lparam) : 0;
+			arriving.reset();
+			// The sender of a message that was replied to has gone on with that answer.
+			if (!item->replied) item->result=answer;
 			if (item->release) process.unmap_memory(std::exchange(item->release,0));
 			if (item->callback) {
 				auto back=std::make_shared<SentMessage>(*item);
@@ -1729,6 +1770,8 @@ void NativeWindows::receive(const DesktopEvent &event)
 		else if (event.message==0x112) { mask=16; message=0x207; }
 		else throw std::runtime_error("unsupported pointer button");
 		if (event.wparam>1) throw std::runtime_error("invalid pointer button state");
+		// A program that exchanged the buttons gets the left one's messages from the right one and the other way round.
+		if (mask!=16 && objects.nonclient_metrics().swapped_buttons) { mask^=3; message^=5; }
 		if (event.wparam) buttons|=mask; else { buttons&=~mask; ++message; }
 	}
 	// RAVEN_TRACE_TIME stamps each pointer event as the host hands it over, to follow its way to the guest and the screen.
@@ -1893,7 +1936,7 @@ void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uin
 		const auto now=message_time();
 		const auto *type=objects.window_class(window->class_id);
 		const bool again=last_press.window==target && last_press.message==message && now-last_press.time<=double_click_time &&
-			std::abs(int64_t(x)-last_press.x)<=2 && std::abs(int64_t(y)-last_press.y)<=2;
+			std::abs(int64_t(x)-last_press.x)<=objects.nonclient_metrics().double_click_x/2 && std::abs(int64_t(y)-last_press.y)<=objects.nonclient_metrics().double_click_y/2;
 		if (again && type && (type->style & 8)) { message+=2; last_press={}; }
 		else last_press={target,message,now,int32_t(x),int32_t(y)};
 	}
@@ -2284,6 +2327,12 @@ uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam,
 		}
 		return item->result;
 	}
+	// What is handled within the procedure is this message, until it returns or throws.
+	struct Handling {
+		std::vector<std::shared_ptr<SentMessage>> &messages;
+		Handling(std::vector<std::shared_ptr<SentMessage>> &list,std::shared_ptr<SentMessage> item) : messages(list) { messages.push_back(std::move(item)); }
+		~Handling() { messages.pop_back(); }
+	} const handling(handled[environment.thread_id()],std::exchange(arriving,nullptr));
 	if (!posted && has_hook(4)) {
 		show_sent(4,handle,message,wparam,lparam,0);
 		if (!(window=std::as_const(objects).window(handle))) return 0;
@@ -2297,7 +2346,10 @@ uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam,
 	const bool traced=trace_message && (std::string_view(trace_message)=="1" || std::strtoull(trace_message,nullptr,16)==handle);
 	if (traced) fprintf(stderr,"msg %llx %x %llx %llx\n",(unsigned long long)handle,message,(unsigned long long)wparam,(unsigned long long)lparam);
 	const auto began=std::chrono::steady_clock::now();
-	const auto result=invoke(procedure,arguments);
+	const auto result=[&] {
+		const ContextScope context(*this,window->dpi_context);
+		return invoke(procedure,arguments);
+	}();
 	if (result.stop!=NativeStop::returned) throw result;
 	// The trace also says how long the procedure kept the message, to find the ones a program is slow on.
 	if (traced) fprintf(stderr,"msg %llx %x -> %llx in %lld ms\n",(unsigned long long)handle,message,(unsigned long long)result.value,
@@ -2311,6 +2363,7 @@ void NativeWindows::notify(uint64_t handle, uint32_t message, uint64_t wparam, u
 	const auto *window=std::as_const(objects).window(handle);
 	if (!window) {
 		if (release) process.unmap_memory(release);
+		else notify_foreign_message(handle,message,wparam,lparam);
 		return;
 	}
 	if (const auto me=environment.thread_id(); window->thread && me && window->thread!=me && block_hook) {
@@ -2453,6 +2506,7 @@ bool NativeWindows::destroy(uint64_t handle)
 	if (active==handle) activate(successor(handle));
 	if (focus==handle || objects.is_child(handle,focus)) set_focus(0);
 	parent_notify(handle,2);
+	release_clipboard(handle);
 	send(handle,2,0,0);
 	for (const auto child:objects.child_windows(handle,true)) if (std::as_const(objects).window(child)) destroy(child);
 	if (std::as_const(objects).window(handle)) send(handle,0x82,0,0);
@@ -2474,6 +2528,7 @@ bool NativeWindows::destroy(uint64_t handle)
 		system_menus.erase(menu);
 	}
 	forget_input_context(handle);
+	forget_clipboard_window(handle);
 	unthemed_windows.erase(handle);
 	dark_windows.erase(handle);
 	named_windows.erase(handle);
@@ -2531,9 +2586,9 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 	}
 	if (message==0x210 && (uint16_t(args[2])==1 || uint16_t(args[2])==2 || uint16_t(args[2])==0x201 || uint16_t(args[2])==0x204 || uint16_t(args[2])==0x207)) return 0;
 	if (message==0x86) return 1;
-	// WM_NOTIFYFORMAT: a window of DefWindowProcW takes Unicode notifications (NFR_UNICODE); NF_REQUERY asks the parent again.
+	// WM_NOTIFYFORMAT: a window takes notifications in the characters its procedure does (NFR_ANSI, NFR_UNICODE); NF_REQUERY asks the parent again.
 	if (message==0x55) {
-		if (uint32_t(args[3])==3) return 2;
+		if (uint32_t(args[3])==3) return takes_narrow(window->procedure) ? 1 : 2;
 		if (uint32_t(args[3])==4 && window->parent) return send(window->parent,0x55,args[0],3);
 		return 0;
 	}
@@ -2637,8 +2692,8 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		for (size_t index=0;index<4;++index)
 			put(rect,index*4,uint32_t(int32_t(read(rect,index*4,4))-edges[index]),4);
 		// Scroll bars sit between the edge and the client area on the right and bottom.
-		if (window->style & 0x200000U) put(rect,8,uint32_t(int32_t(read(rect,8,4))-17),4);
-		if (window->style & 0x100000U) put(rect,12,uint32_t(int32_t(read(rect,12,4))-17),4);
+		if (window->style & 0x200000U) put(rect,8,uint32_t(int32_t(read(rect,8,4))-objects.nonclient_metrics().scroll_width),4);
+		if (window->style & 0x100000U) put(rect,12,uint32_t(int32_t(read(rect,12,4))-objects.nonclient_metrics().scroll_width),4);
 		process.write_memory(args[3],rect);
 		return 0;
 	}
@@ -2757,6 +2812,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 	if (args[2]) window_text(args[2]);
 	DesktopWindow record{class_atom,definition->procedure,{},x,y,width,height};
 	record.thread=environment.thread_id();
+	record.dpi_context=child && parent ? parent->dpi_context : context_of_new_window();
 	record.instance=args[10]; record.style=effective_style | (child ? 0U : 0x04000000U);record.ex_style=ex_style;
 	record.parent=child ? args[8] : 0;record.child_id=child ? args[9] : 0;record.client_ready=false;
 	record.owner=child ? 0 : owner_handle;
@@ -2993,6 +3049,7 @@ static void window_fields(const DesktopWindow &window,uint8_t *record,bool sends
 	put(NativeWindows::window_origin,window.x); put(NativeWindows::window_origin+4,window.y);
 	// The thread that made the window, zero while the runtime has to say which it is, and the process.
 	put(NativeWindows::window_owner,sends_hooked ? 0U : uint32_t(window.thread)); put(NativeWindows::window_owner+4,uint32_t(::getpid()));
+	put(NativeWindows::window_context,window.dpi_context);
 	// Extra bytes beyond the record are read by the runtime.
 	const bool extra=window.extra.size()<=NativeWindows::window_extra_bytes;
 	put(80,uint32_t(extra ? window.extra.size() : 0));
@@ -3129,7 +3186,7 @@ void NativeWindows::publish_windows()
 		window_fields(*window,fields,sends_hooked());
 		const size_t extra=window->extra.size()<=window_extra_bytes ? window->extra.size() : 0;
 		if (std::memcmp(fields+8,record+8,76) || std::memcmp(fields+88,record+88,8) || (extra && std::memcmp(fields+160,record+160,extra)) ||
-			std::memcmp(fields+window_owner,record+window_owner,16))
+			std::memcmp(fields+window_context,record+window_context,24))
 			publish_window_record(handle,window);
 	}
 	publish_menus();
@@ -3198,7 +3255,8 @@ void NativeWindows::publish_menu(uint64_t handle,const DesktopMenu *menu)
 		std::memcpy(block,fields,16);
 		std::memcpy(block+16,&item.submenu,8);
 		std::memcpy(block+24,&text,4);
-		std::memset(block+28,0,4);
+		const uint32_t told=menu_item_state(item);
+		std::memcpy(block+28,&told,4);
 		std::memcpy(menu_table+text,item.text.data(),item.text.size()*2);
 		text+=uint32_t(item.text.size()*2);
 		block+=32;
@@ -3223,12 +3281,13 @@ bool NativeWindows::menu_matches(uint64_t handle,const DesktopMenu &menu) const
 	if (place[1]!=menu.items.size()) return false;
 	const auto *block=menu_table+place[0];
 	for (const auto &item : menu.items) {
-		uint32_t fields[4]={},text=0;
+		uint32_t fields[4]={},text=0,told=0;
 		uint64_t submenu=0;
 		std::memcpy(fields,block,16);
+		std::memcpy(&told,block+28,4);
 		std::memcpy(&submenu,block+16,8);
 		std::memcpy(&text,block+24,4);
-		if (fields[0]!=item.type || fields[1]!=item.state || fields[2]!=item.id || fields[3]!=item.text.size() || submenu!=item.submenu ||
+		if (fields[0]!=item.type || fields[1]!=item.state || fields[2]!=item.id || fields[3]!=item.text.size() || submenu!=item.submenu || told!=menu_item_state(item) ||
 			std::memcmp(menu_table+text,item.text.data(),item.text.size()*2))
 			return false;
 		block+=32;
