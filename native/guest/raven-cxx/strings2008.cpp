@@ -172,3 +172,89 @@ protected:
 
 	A _Alval;
 };
+
+template <class E, class T, class A>
+class basic_string : public _String_val<E, A> {
+public:
+	struct _Size_type_nosscl {
+		size_t value;
+	};
+	typedef _String_iterator<E, T, A> iterator;
+	typedef _String_const_iterator<E, T, A> const_iterator;
+	// Where a string changes was told by an iterator that may write in 2005.
+#if RAVEN_CXX_VERSION <= 80
+	typedef iterator position;
+#else
+	typedef const_iterator position;
+#endif
+	typedef reverse_iterator<iterator> back_iterator;
+	typedef reverse_iterator<const_iterator> const_back_iterator;
+
+	static const size_t npos;
+
+	basic_string() { empty_text(); }
+	explicit basic_string(const A &of) : _String_val<E, A>(of) { empty_text(); }
+	basic_string(const basic_string &from) : _String_val<E, A>(from._Alval) { empty_text(), assign(from, 0, npos); }
+	basic_string(const basic_string &from, size_t at, size_t count = npos) { empty_text(), assign(from, at, count); }
+	basic_string(const basic_string &from, size_t at, size_t count, const A &of) : _String_val<E, A>(of) { empty_text(), assign(from, at, count); }
+	basic_string(const E *text, size_t count) { empty_text(), assign(text, count); }
+	basic_string(const E *text, size_t count, const A &of) : _String_val<E, A>(of) { empty_text(), assign(text, count); }
+	basic_string(const E *text) { empty_text(), assign(text); }
+	basic_string(const E *text, const A &of) : _String_val<E, A>(of) { empty_text(), assign(text); }
+	basic_string(size_t count, E letter) { empty_text(), assign(count, letter); }
+	basic_string(size_t count, E letter, const A &of) : _String_val<E, A>(of) { empty_text(), assign(count, letter); }
+	basic_string(const E *first, const E *last) { empty_text(), assign(first, last); }
+	basic_string(const_iterator first, const_iterator last) { empty_text(), assign(first, last); }
+	~basic_string() { _Tidy(true, 0); }
+
+	basic_string &operator=(const basic_string &from) { return assign(from); }
+	basic_string &operator=(const E *text) { return assign(text); }
+	basic_string &operator=(E letter) { return assign(1, letter); }
+	basic_string &operator+=(const basic_string &from) { return append(from); }
+	basic_string &operator+=(const E *text) { return append(text); }
+	basic_string &operator+=(E letter) { return append(1, letter); }
+
+	basic_string &append(const basic_string &from) { return append(from, 0, npos); }
+	basic_string &append(const basic_string &from, size_t at, size_t count) { return replace(_Mysize, 0, from, at, count); }
+	basic_string &append(const E *text, size_t count) { return replace(_Mysize, 0, text, count); }
+	basic_string &append(const E *text) { return append(text, T::length(text)); }
+	basic_string &append(size_t count, E letter) { return replace(_Mysize, 0, count, letter); }
+	basic_string &append(const_iterator first, const_iterator last) { return append(first.place, _Pdif(last, first)); }
+	basic_string &append(const E *first, const E *last) { return append(first, size_t(last - first)); }
+
+	basic_string &assign(const basic_string &from) { return assign(from, 0, npos); }
+	basic_string &assign(const basic_string &from, size_t at, size_t count)
+	{
+		count = from.rest(at, count);
+		return assign(from._Myptr() + at, count);
+	}
+	basic_string &assign(const E *text, size_t count)
+	{
+		if (_Inside(text)) {
+			T::move(_Myptr(), text, count);
+			_Eos(count);
+		} else {
+			replace(0, _Mysize, text, count);
+		}
+		return *this;
+	}
+	basic_string &assign(const E *text) { return assign(text, T::length(text)); }
+	basic_string &assign(size_t count, E letter) { return replace(0, _Mysize, count, letter); }
+	basic_string &assign(const_iterator first, const_iterator last) { return assign(first.place, _Pdif(last, first)); }
+	basic_string &assign(const E *first, const E *last) { return assign(first, size_t(last - first)); }
+
+	basic_string &insert(size_t at, const basic_string &from) { return insert(at, from, 0, npos); }
+	basic_string &insert(size_t at, const basic_string &from, size_t start, size_t count) { return replace(at, 0, from, start, count); }
+	basic_string &insert(size_t at, const E *text, size_t count) { return replace(at, 0, text, count); }
+	basic_string &insert(size_t at, const E *text) { return insert(at, text, T::length(text)); }
+	basic_string &insert(size_t at, size_t count, E letter) { return replace(at, 0, count, letter); }
+	iterator insert(position at) { return insert(at, E()); }
+	iterator insert(position at, E letter)
+	{
+		const size_t place = from_start(at);
+		insert(place, 1, letter);
+		return iterator(_Myptr() + place, this);
+	}
+	void insert(position at, size_t count, E letter) { insert(from_start(at), count, letter); }
+	void insert(position at, const_iterator first, const_iterator last) { insert(from_start(at), first.place, _Pdif(last, first)); }
+	void insert(position at, const E *first, const E *last) { insert(from_start(at), first, size_t(last - first)); }
