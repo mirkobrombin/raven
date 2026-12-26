@@ -238,3 +238,100 @@ _Concurrent_queue_base_v4::_Concurrent_queue_base_v4(size_t item_size)
 	_Item_size = item_size;
 	_My_rep = reinterpret_cast<_Concurrent_queue_rep *>(new QueueState{});
 }
+
+_Concurrent_queue_base_v4::~_Concurrent_queue_base_v4()
+{
+	delete reinterpret_cast<QueueState *>(_My_rep);
+}
+
+namespace {
+
+// Finds the place for one more item, lets `make` fill it and shows it to the front.
+template <class Allocate, class Release, class Make>
+void put(QueueState &state, size_t page_items, Allocate allocate, Release release, Make make)
+{
+	Guard hold(state.back);
+	const size_t index = state.put % page_items;
+	if (!index) {
+		auto *page = reinterpret_cast<Page *>(allocate());
+		if (!page)
+			throw std::bad_alloc();
+		page->next = nullptr;
+		page->mask = 0;
+		try {
+			make(page, index);
+		} catch (...) {
+			release(page);
+			throw;
+		}
+		(state.last ? state.last->next : state.first) = page;
+		state.last = page;
+	} else {
+		make(state.last, index);
+	}
+	++state.put;
+	InterlockedIncrementSizeT(reinterpret_cast<volatile SIZE_T *>(&state.count));
+}
+
+}
+
+void _Concurrent_queue_base_v4::_Internal_push(const void *source)
+{
+	put(*reinterpret_cast<QueueState *>(_My_rep), _Items_per_page, [this] { return _Allocate_page(); },
+		[this](Page *page) { _Deallocate_page(reinterpret_cast<_Page *>(page)); },
+		[&](Page *page, size_t index) { _Copy_item(*reinterpret_cast<_Page *>(page), index, source); });
+}
+
+void _Concurrent_queue_base_v4::_Internal_move_push(void *source)
+{
+	put(*reinterpret_cast<QueueState *>(_My_rep), _Items_per_page, [this] { return _Allocate_page(); },
+		[this](Page *page) { _Deallocate_page(reinterpret_cast<_Page *>(page)); },
+		[&](Page *page, size_t index) { _Move_item(*reinterpret_cast<_Page *>(page), index, source); });
+}
+
+bool _Concurrent_queue_base_v4::_Internal_pop_if_present(void *destination)
+{
+	QueueState &state = *reinterpret_cast<QueueState *>(_My_rep);
+	if (state.count <= 0)
+		return false;
+	Guard hold(state.front);
+	if (state.count <= 0)
+		return false;
+	const size_t index = state.taken % _Items_per_page;
+	if (!index && state.taken) {
+		Page *empty = state.first;
+		state.first = empty->next;
+		_Deallocate_page(reinterpret_cast<_Page *>(empty));
+	}
+	// The item is gone even when the program's assignment throws.
+	struct Taken {
+		QueueState &state;
+		~Taken()
+		{
+			++state.taken;
+			InterlockedDecrementSizeT(reinterpret_cast<volatile SIZE_T *>(&state.count));
+		}
+	} taken{state};
+	_Assign_and_destroy_item(destination, *reinterpret_cast<_Page *>(state.first), index);
+	return true;
+}
+
+size_t _Concurrent_queue_base_v4::_Internal_size() const
+{
+	return static_cast<size_t>(reinterpret_cast<const QueueState *>(_My_rep)->count);
+}
+
+bool _Concurrent_queue_base_v4::_Internal_empty() const
+{
+	return reinterpret_cast<const QueueState *>(_My_rep)->count <= 0;
+}
+
+void _Concurrent_queue_base_v4::_Internal_finish_clear()
+{
+	QueueState &state = *reinterpret_cast<QueueState *>(_My_rep);
+	while (Page *page = state.first) {
+		state.first = page->next;
+		_Deallocate_page(reinterpret_cast<_Page *>(page));
+	}
+	state = QueueState{};
+}
