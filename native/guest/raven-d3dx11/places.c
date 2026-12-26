@@ -4,6 +4,9 @@
  */
 /* The functions that take a source from memory, a file or a resource and do one thing with it. */
 #include "helper.h"
+#if DIRECT3D == 10
+#include "drawing.h"
+#endif
 
 /* Each function in its five forms. MAKE makes the processor, named after NAME and TEXT when it says where the source is from. */
 #define FROM_MEMORY(name, before, after, make, object) \
@@ -157,6 +160,76 @@ static HRESULT shader(data_loader *loader, HRESULT made, const shader_work *wish
 
 SHADER_FROM(Compile, COMPILED, COMPILE_WISH)
 SHADER_FROM(PreprocessShader, PREPROCESSED, PREPROCESS_WISH)
+
+#if DIRECT3D == 10
+typedef struct {
+	const char *name, *profile;
+	const shader_macro *defines;
+	ID3DInclude *include;
+	UINT flags, effect_flags;
+	ID3D10Device *device;
+	ID3D10EffectPool *given;
+	thread_pump *pump;
+	ID3D10Blob **errors;
+	HRESULT *result;
+	void **object;
+	BOOL is_pool;
+} effect_work;
+
+static HRESULT effect_of(data_loader *loader, HRESULT made, const effect_work *wish)
+{
+	data_processor *processor = NULL;
+	if (SUCCEEDED(made))
+		made = wish->is_pool ? D3DX10CreateAsyncEffectPoolCreateProcessor(wish->name, wish->defines, wish->include, wish->profile, wish->flags, wish->effect_flags,
+			wish->device, wish->errors, &processor) :
+			D3DX10CreateAsyncEffectCreateProcessor(wish->name, wish->defines, wish->include, wish->profile, wish->flags, wish->effect_flags, wish->device,
+			wish->given, wish->errors, &processor);
+	return work(loader, made, processor, wish->pump, wish->result, wish->object);
+}
+
+#define EFFECT_WISH(name) {name, profile, defines, include, flags, effect_flags, device, pool, pump, errors, result, (void **)effect, FALSE}
+#define POOL_WISH(name) {name, profile, defines, include, flags, effect_flags, device, NULL, pump, errors, result, (void **)pool, TRUE}
+
+#define EFFECT_FROM(kind, middle, wish_of) \
+	HRESULT WINAPI D3DX10Create##kind##FromMemory(const void *data, SIZE_T size, const char *name, EFFECT_ARGUMENTS, PASS middle, EFFECT_ENDS) \
+	{ \
+		const effect_work wish = wish_of(name); \
+		data_loader *loader = NULL; \
+		const HRESULT made = D3DX10CreateAsyncMemoryLoader(data, size, &loader); \
+		return effect_of(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX10Create##kind##FromFileA(const char *path, EFFECT_ARGUMENTS, PASS middle, EFFECT_ENDS) \
+	{ \
+		const effect_work wish = wish_of(path); \
+		data_loader *loader = NULL; \
+		const HRESULT made = D3DX10CreateAsyncFileLoaderA(path, &loader); \
+		return effect_of(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX10Create##kind##FromFileW(const WCHAR *path, EFFECT_ARGUMENTS, PASS middle, EFFECT_ENDS) \
+	{ \
+		effect_work wish = wish_of(NULL); \
+		data_loader *loader = NULL; \
+		const HRESULT made = name_loader(D3DX10CreateAsyncFileLoaderW(path, &loader), &loader, path, &wish.name); \
+		return effect_of(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX10Create##kind##FromResourceA(HMODULE module, const char *resource, const char *name, EFFECT_ARGUMENTS, PASS middle, EFFECT_ENDS) \
+	{ \
+		const effect_work wish = wish_of(name); \
+		data_loader *loader = NULL; \
+		const HRESULT made = D3DX10CreateAsyncResourceLoaderA(module, resource, &loader); \
+		return effect_of(loader, made, &wish); \
+	} \
+	HRESULT WINAPI D3DX10Create##kind##FromResourceW(HMODULE module, const WCHAR *resource, const WCHAR *name, EFFECT_ARGUMENTS, PASS middle, EFFECT_ENDS) \
+	{ \
+		effect_work wish = wish_of(NULL); \
+		data_loader *loader = NULL; \
+		const HRESULT made = name_loader(D3DX10CreateAsyncResourceLoaderW(module, resource, &loader), &loader, name, &wish.name); \
+		return effect_of(loader, made, &wish); \
+	}
+
+EFFECT_FROM(Effect, (ID3D10EffectPool *pool, thread_pump *pump, ID3D10Effect **effect), EFFECT_WISH)
+EFFECT_FROM(EffectPool, (thread_pump *pump, ID3D10EffectPool **pool), POOL_WISH)
+#endif
 
 HRESULT WINAPI D3DX(CheckVersion)(UINT sdk, UINT helper)
 {
