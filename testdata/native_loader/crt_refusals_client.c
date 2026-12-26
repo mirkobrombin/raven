@@ -357,3 +357,41 @@ typedef struct { void **first, **last, **end; } exit_table;
 static void __cdecl counted(void) { ++fired; }
 static void __cdecl simple_end(void *given) { if (given) ExitThread(3); }
 static unsigned __stdcall numbered_end(void *given) { return 5; }
+
+static void threads(void)
+{
+	static exit_table table;
+	static unsigned id;
+	UINT_PTR (__cdecl *begin)(void (__cdecl *)(void *), unsigned, void *) = (void *)GetProcAddress(runtime, "_beginthread");
+	UINT_PTR (__cdecl *begin_numbered)(void *, unsigned, unsigned (__stdcall *)(void *), void *, unsigned, unsigned *) = (void *)GetProcAddress(runtime, "_beginthreadex");
+	I("_beginthread", NULL, 0, NULL); I("_beginthreadex", NULL, 0, NULL, NULL, 0, NULL);
+	HANDLE thread = (HANDLE)begin(simple_end, 0, (void *)1); DWORD code = 0, waited = WaitForSingleObject(thread, 2000);
+	GetExitCodeThread(thread, &code); BOOL closed = CloseHandle(thread); note("ended by itself %lu %lu %d\n", waited, code, closed);
+	thread = (HANDLE)begin_numbered(NULL, 0, numbered_end, NULL, 0, &id); waited = WaitForSingleObject(thread, 2000); GetExitCodeThread(thread, &code); closed = CloseHandle(thread); note("numbered %lu %lu %d %d\n", waited, code, closed, id != 0);
+	I("_initialize_onexit_table", NULL); I("_initialize_onexit_table", &table); note("table %d %d\n", table.first == table.last, table.first == table.end); I("_register_onexit_function", NULL, counted); I("_register_onexit_function", &table, counted); note("table %d %d\n", (int)(table.last - table.first), (int)(table.end - table.first));
+	I("_register_onexit_function", &table, NULL); note("table %d\n", (int)(table.last - table.first)); I("_register_onexit_function", &table, counted); I("_initialize_onexit_table", &table); note("table %d\n", (int)(table.last - table.first)); I("_execute_onexit_table", NULL); I("_execute_onexit_table", &table); note("table %d %d\n", table.first == table.last, table.first == table.end); I("_execute_onexit_table", &table);
+	for (int i = 0; i < 40; ++i) { int (__cdecl *more)(void *, void *) = (void *)GetProcAddress(runtime, "_register_onexit_function"); if (more) more(&table, counted); }
+	note("table %d %d\n", (int)(table.last - table.first), (int)(table.end - table.first)); I("_execute_onexit_table", &table);
+	P("signal", 99, NULL); P("signal", 2, NULL); I("raise", 99); I("_set_error_mode", 9); I("_set_error_mode", 3); I("_set_abort_behavior", 0, 0); I("_get_pgmptr", NULL); I("_get_wpgmptr", NULL); N("_set_controlfp", 0, 0); P("_onexit", NULL); I("atexit", NULL);
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	static const WCHAR *const names[] = {L"msvcrt.dll", L"ucrtbase.dll"};
+	AddVectoredExceptionHandler(1, caught);
+	for (int i = 0; i < ARRAYSIZE(names); ++i) {
+		runtime = LoadLibraryW(names[i]);
+		error_place = (void *)GetProcAddress(runtime, "_errno");
+		void *(__cdecl *listen)(void *) = (void *)GetProcAddress(runtime, "_set_invalid_parameter_handler");
+		/* The older runtime has no such handler. */
+		older = i == 0;
+		if (listen && !older) listen(refused);
+		note("==== %ls\n", names[i]);
+		texts(); numbers(); environment(); blocks(); files(); times(); characters(); threads(); errors();
+	}
+	measured_end();
+}
