@@ -96,3 +96,91 @@ int ASN1 ASN1objectidentifier2_cmp(ASN1objectidentifier2_t *first, ASN1objectide
 			return (int)(first->value[index] - second->value[index]);
 	return first->count - second->count;
 }
+
+int ASN1 ASN1objectidentifier_cmp(ASN1objectidentifier_t *first, ASN1objectidentifier_t *second)
+{
+	ASN1objectidentifier_t one = *first, other = *second;
+	int left = 0;
+	for (; one && other; one = one->next, other = other->next)
+		if (one->value != other->value)
+			return (int)(one->value - other->value);
+	for (; one; one = one->next)
+		++left;
+	for (; other; other = other->next)
+		--left;
+	return left;
+}
+
+/* Times of two zones are only known not to be the same. */
+#define TIMES(first, second, ...) \
+	if ((first)->universal != (second)->universal || (first)->diff != (second)->diff) \
+		return 1; \
+	const int differences[] = {__VA_ARGS__}; \
+	for (int index = 0; index < ARRAYSIZE(differences); ++index) \
+		if (differences[index]) \
+			return differences[index]; \
+	return 0
+#define FIELD(name) first->name - second->name
+
+int ASN1 ASN1generalizedtime_cmp(ASN1generalizedtime_t *first, ASN1generalizedtime_t *second)
+{
+	TIMES(first, second, FIELD(year), FIELD(month), FIELD(day), FIELD(hour), FIELD(minute), FIELD(second), FIELD(millisecond));
+}
+
+int ASN1 ASN1utctime_cmp(ASN1utctime_t *first, ASN1utctime_t *second)
+{
+	TIMES(first, second, FIELD(year), FIELD(month), FIELD(day), FIELD(hour), FIELD(minute), FIELD(second));
+}
+
+/* Numbers of any size, in two's complement with the highest byte first. */
+static ASN1octet_t byte_of(const ASN1intx_t *value, ASN1uint32_t size, ASN1uint32_t index)
+{
+	return index >= size - value->length ? value->value[index - (size - value->length)] : value->length && value->value[0] & 0x80 ? 0xff : 0;
+}
+
+ASN1int32_t ASN1 ASN1intx_cmp(ASN1intx_t *first, ASN1intx_t *second)
+{
+	const ASN1uint32_t size = max(first->length, second->length);
+	for (ASN1uint32_t index = 0; index < size; ++index) {
+		/* The first byte holds the sign. */
+		const ASN1octet_t flip = index ? 0 : 0x80;
+		const int difference = (byte_of(first, size, index) ^ flip) - (byte_of(second, size, index) ^ flip);
+		if (difference)
+			return difference;
+	}
+	return 0;
+}
+
+ASN1uint32_t ASN1 ASN1intx2uint32(ASN1intx_t *value)
+{
+	ASN1uint32_t number = 0;
+	for (ASN1uint32_t index = 0; index < value->length; ++index)
+		number = number << 8 | value->value[index];
+	return number;
+}
+
+ASN1int32_t ASN1 ASN1intx2int32(ASN1intx_t *value)
+{
+	const ASN1uint32_t number = ASN1intx2uint32(value);
+	if (!value->length || value->length >= 4 || !(value->value[0] & 0x80))
+		return (ASN1int32_t)number;
+	return (ASN1int32_t)(number | MAXDWORD << value->length * 8);
+}
+
+ASN1uint32_t ASN1 ASN1intx_uoctets(ASN1intx_t *value)
+{
+	ASN1uint32_t zeros = 0;
+	while (zeros < value->length && !value->value[zeros])
+		++zeros;
+	return value->length - zeros;
+}
+
+int ASN1 ASN1intxisuint32(ASN1intx_t *value)
+{
+	return !(value->length && value->value[0] & 0x80) && ASN1intx_uoctets(value) <= 4;
+}
+
+ASN1uint32_t ASN1 ASN1uint32_uoctets(ASN1uint32_t value)
+{
+	return value > 0xffffff ? 4 : value > 0xffff ? 3 : value > 0xff ? 2 : 1;
+}
