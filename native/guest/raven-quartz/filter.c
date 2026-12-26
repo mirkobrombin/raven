@@ -7,16 +7,14 @@
 
 HRESULT list_pins(filter *owner, IEnumPins **out);
 
-ULONG reference_filter(filter *self) { return InterlockedIncrement(&self->references); }
+HRESULT query_filter(filter *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+ULONG reference_filter(filter *self) { return reference_joint(&self->joint); }
+ULONG release_filter(filter *self) { return release_joint(&self->joint); }
 
-ULONG release_filter(filter *self)
+static void destroy_filter(void *owner)
 {
-	const ULONG left = InterlockedDecrement(&self->references);
+	filter *const self = owner;
 	pin *old;
-	if (left)
-		return left;
-	/* The parts of the filter may still take and drop references while it goes. */
-	self->references = 1 << 30;
 	if (self->class->destroy)
 		self->class->destroy(self);
 	remove_pins(self, 0);
@@ -27,15 +25,12 @@ ULONG release_filter(filter *self)
 		IReferenceClock_Release(self->clock);
 	DeleteCriticalSection(&self->lock);
 	LocalFree(self);
-	return 0;
 }
 
-HRESULT query_filter(filter *self, REFIID iid, void **out)
+static HRESULT find_in_filter(void *owner, REFIID iid, void **out)
 {
-	if (!out)
-		return E_POINTER;
-	*out = NULL;
-	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IPersist) && !same(iid, &IID_IMediaFilter) && !same(iid, &IID_IBaseFilter))
+	filter *const self = owner;
+	if (!same(iid, &IID_IPersist) && !same(iid, &IID_IMediaFilter) && !same(iid, &IID_IBaseFilter))
 		return self->class->query ? self->class->query(self, iid, out) : E_NOINTERFACE;
 	*out = &self->face;
 	reference_filter(self);
@@ -143,7 +138,7 @@ static HRESULT WINAPI face_find(IBaseFilter *self, const WCHAR *id, IPin **out)
 	*out = NULL;
 	EnterCriticalSection(&mine->lock);
 	for (index = 0; index < mine->count && !*out; ++index)
-		if (!lstrcmpW(mine->pins[index]->name, id)) {
+		if (!lstrcmpW(mine->pins[index]->id ? mine->pins[index]->id : mine->pins[index]->name, id)) {
 			*out = &mine->pins[index]->face;
 			IPin_AddRef(*out);
 		}
@@ -199,13 +194,13 @@ void tell_graph(filter *self, LONG code, LONG_PTR first, LONG_PTR second)
 	}
 }
 
-filter *make_filter(SIZE_T size, REFCLSID identity, const filter_class *class)
+filter *make_filter(SIZE_T size, REFCLSID identity, IUnknown *outer, const filter_class *class)
 {
 	filter *const made = LocalAlloc(LPTR, size);
 	if (!made)
 		return NULL;
 	made->face.lpVtbl = &face_table;
-	made->references = 1;
+	open_joint(&made->joint, made, outer, find_in_filter, destroy_filter);
 	made->class = class;
 	made->identity = *identity;
 	InitializeCriticalSection(&made->lock);

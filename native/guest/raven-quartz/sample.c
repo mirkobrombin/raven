@@ -20,7 +20,7 @@ typedef struct sample {
 
 struct allocator {
 	IMemAllocator face;
-	LONG references;
+	joint joint;
 	CRITICAL_SECTION lock;
 	CONDITION_VARIABLE returned;
 	ALLOCATOR_PROPERTIES wanted;
@@ -221,31 +221,25 @@ static void free_samples(allocator *self)
 	self->made = 0;
 }
 
-static HRESULT WINAPI allocator_query(IMemAllocator *self, REFIID iid, void **out)
+static HRESULT WINAPI allocator_query(IMemAllocator *self, REFIID iid, void **out) { return query_joint(&of_allocator(self)->joint, iid, out); }
+static ULONG WINAPI allocator_reference(IMemAllocator *self) { return reference_joint(&of_allocator(self)->joint); }
+static ULONG WINAPI allocator_release(IMemAllocator *self) { return release_joint(&of_allocator(self)->joint); }
+
+static HRESULT find_in_allocator(void *owner, REFIID iid, void **out)
 {
-	if (!out)
-		return E_POINTER;
-	if (!same(iid, &IID_IUnknown) && !same(iid, &IID_IMemAllocator)) {
-		*out = NULL;
+	allocator *const mine = owner;
+	if (!same(iid, &IID_IMemAllocator))
 		return E_NOINTERFACE;
-	}
-	*out = self;
-	IMemAllocator_AddRef(self);
-	return S_OK;
+	*out = &mine->face;
+	return reference_joint(&mine->joint), S_OK;
 }
 
-static ULONG WINAPI allocator_reference(IMemAllocator *self) { return InterlockedIncrement(&of_allocator(self)->references); }
-
-static ULONG WINAPI allocator_release(IMemAllocator *self)
+static void destroy_allocator(void *owner)
 {
-	allocator *const mine = of_allocator(self);
-	const ULONG left = InterlockedDecrement(&mine->references);
-	if (!left) {
-		free_samples(mine);
-		DeleteCriticalSection(&mine->lock);
-		LocalFree(mine);
-	}
-	return left;
+	allocator *const mine = owner;
+	free_samples(mine);
+	DeleteCriticalSection(&mine->lock);
+	LocalFree(mine);
 }
 
 /* A sample that is away holds a reference to the allocator. */
@@ -387,16 +381,17 @@ static HRESULT WINAPI allocator_take_back(IMemAllocator *self, IMediaSample *bac
 static IMemAllocatorVtbl allocator_table = {allocator_query, allocator_reference, allocator_release, allocator_set, allocator_get, allocator_commit,
 	allocator_decommit, allocator_give, allocator_take_back};
 
-HRESULT make_allocator(IMemAllocator **out)
+HRESULT make_joined_allocator(IUnknown *outer, REFIID iid, void **out)
 {
 	allocator *const self = LocalAlloc(LPTR, sizeof *self);
 	if (!self)
 		return E_OUTOFMEMORY;
 	self->face.lpVtbl = &allocator_table;
-	self->references = 1;
+	open_joint(&self->joint, self, outer, find_in_allocator, destroy_allocator);
 	self->wanted.cbAlign = 1;
 	InitializeCriticalSection(&self->lock);
 	InitializeConditionVariable(&self->returned);
-	*out = &self->face;
-	return S_OK;
+	return hand_out(&self->joint, iid, out);
 }
+
+HRESULT make_allocator(IMemAllocator **out) { return make_joined_allocator(NULL, &IID_IMemAllocator, (void **)out); }
