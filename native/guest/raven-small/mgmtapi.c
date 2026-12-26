@@ -93,3 +93,95 @@ EXPORT BOOL WINAPI SnmpMgrStrToOid(LPSTR text, AsnObjectIdentifier *name)
 	found.idLength = count;
 	return SnmpUtilOidCpy(name, &found) != SNMPAPI_ERROR;
 }
+
+EXPORT BOOL WINAPI SnmpMgrOidToStr(AsnObjectIdentifier *name, LPSTR *text)
+{
+	const UINT below = ARRAYSIZE(mib2);
+	int node = -1;
+	UINT at = 0;
+	char *out;
+	if (!name || !text || !(*text = out = SnmpUtilMemAlloc(name->idLength * NAME_LONGEST + 1)))
+		return FALSE;
+	if (name->idLength > below && !memcmp(name->ids, mib2, sizeof mib2))
+		for (; at < below; ++at)
+			node = find_under(node, NULL, 0, name->ids[at]);
+	for (const UINT start = at; at < name->idLength; ++at) {
+		node = find_under(node, NULL, 0, name->ids[at]);
+		if (at > start || !start || node == (int)ARRAYSIZE(names))
+			*out++ = '.';
+		if (node < (int)ARRAYSIZE(names)) {
+			lstrcpynA(out, names[node].name, NAME_LONGEST - 1);
+			out += lstrlenA(out);
+		} else
+			out += wsprintfA(out, "%d", (INT)name->ids[at]);
+	}
+	return TRUE;
+}
+
+/* ---- Questions ---- */
+
+typedef struct {
+	SOCKET socket;
+	SOCKADDR_STORAGE agent;
+	int agent_size;
+	AsnOctetString community;
+	INT timeout, retries;
+} session;
+
+static LONG last_request;
+
+EXPORT LPVOID WINAPI SnmpMgrOpen(LPSTR agent, LPSTR community, INT timeout, INT retries)
+{
+	ADDRINFOA wanted = {0}, *found = NULL;
+	SOCKADDR_STORAGE any = {0};
+	session *opened;
+	WSADATA data;
+	int error;
+	if ((error = WSAStartup(MAKEWORD(2, 2), &data))) {
+		SetLastError(error);
+		return NULL;
+	}
+	wanted.ai_socktype = SOCK_DGRAM;
+	if ((error = getaddrinfo(agent, "161", &wanted, &found)) || !(opened = SnmpUtilMemAlloc(sizeof *opened))) {
+		if (found)
+			freeaddrinfo(found);
+		WSACleanup();
+		SetLastError(error ? (DWORD)error : ERROR_NOT_ENOUGH_MEMORY);
+		return NULL;
+	}
+	CopyMemory(&opened->agent, found->ai_addr, found->ai_addrlen);
+	opened->agent_size = (int)found->ai_addrlen;
+	freeaddrinfo(found);
+	opened->timeout = timeout;
+	opened->retries = retries;
+	any.ss_family = opened->agent.ss_family;
+	opened->socket = socket(any.ss_family, SOCK_DGRAM, 0);
+	opened->community.length = community ? (UINT)lstrlenA(community) : 0;
+	opened->community.stream = SnmpUtilMemAlloc(opened->community.length + 1);
+	if (opened->socket == INVALID_SOCKET || !opened->community.stream || bind(opened->socket, (SOCKADDR *)&any, opened->agent_size)) {
+		error = opened->community.stream ? WSAGetLastError() : ERROR_NOT_ENOUGH_MEMORY;
+		if (opened->socket != INVALID_SOCKET)
+			closesocket(opened->socket);
+		SnmpUtilMemFree(opened->community.stream);
+		SnmpUtilMemFree(opened);
+		WSACleanup();
+		SetLastError(error);
+		return NULL;
+	}
+	CopyMemory(opened->community.stream, community, opened->community.length);
+	return opened;
+}
+
+EXPORT BOOL WINAPI SnmpMgrClose(LPVOID given)
+{
+	session *const opened = given;
+	if (!opened) {
+		SetLastError(MGMT_BAD_SESSION);
+		return FALSE;
+	}
+	closesocket(opened->socket);
+	SnmpUtilMemFree(opened->community.stream);
+	SnmpUtilMemFree(opened);
+	WSACleanup();
+	return TRUE;
+}
