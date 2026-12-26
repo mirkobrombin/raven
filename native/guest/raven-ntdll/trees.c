@@ -322,3 +322,35 @@ NATIVE(void) RtlAvlInsertNodeEx(tree *self, node *parent, BOOLEAN right, node *o
 		return;
 	}
 }
+
+NATIVE(void) RtlAvlRemoveNode(tree *self, node *own)
+{
+	UINT side, mark;
+	node *parent = remove_from(self, own, mark_of(own) != LEFT_HEAVY, &side, &mark);
+	while (parent) {
+		node *const above = parent_of(parent);
+		const UINT above_side = side_of(above, parent);
+		if (mark_of(parent) == EVEN) {
+			set_mark(parent, heavy(!side));
+			return;
+		}
+		if (mark_of(parent) == heavy(side))
+			set_mark(parent, EVEN);
+		else {
+			node *const beside = parent->children[!side];
+			if (mark_of(beside) == heavy(side))
+				turn_twice(self, parent, !side);
+			else {
+				const BOOL was_even = mark_of(beside) == EVEN;
+				turn(self, parent, side);
+				set_mark(parent, was_even ? heavy(!side) : EVEN);
+				set_mark(beside, was_even ? heavy(side) : EVEN);
+				/* The subtree is as high as before. */
+				if (was_even)
+					return;
+			}
+		}
+		parent = above;
+		side = above_side;
+	}
+}
