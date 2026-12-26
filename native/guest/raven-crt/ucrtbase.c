@@ -564,30 +564,6 @@ CRT int _configure_wide_argv(int mode)
 	return 0;
 }
 
-CRT int _initialize_narrow_environment(void)
-{
-	LPWCH block = GetEnvironmentStringsW(), at;
-	size_t count = 0, index = 0;
-	if (!block)
-		return 0;
-	for (at = block; *at; at += wcslen(at) + 1)
-		++count;
-	environment = malloc((count + 1) * sizeof(char *));
-	for (at = block; *at && environment; at += wcslen(at) + 1) {
-		int size = WideCharToMultiByte(CP_ACP, 0, at, -1, NULL, 0, NULL, NULL);
-		environment[index] = malloc((size_t)size);
-		if (environment[index])
-			WideCharToMultiByte(CP_ACP, 0, at, -1, environment[index], size, NULL, NULL);
-		++index;
-	}
-	if (environment)
-		environment[index] = NULL;
-	FreeEnvironmentStringsW(block);
-	return 0;
-}
-
-CRT char **_get_initial_narrow_environment(void) { return environment; }
-
 #define MAX_EXIT_FUNCTIONS 64
 static void (__cdecl *exit_functions[MAX_EXIT_FUNCTIONS])(void);
 static int exit_function_count;
@@ -645,7 +621,8 @@ CRT int _execute_onexit_table(struct onexit_table *table)
 	/* Last registered, first run; a function may register more, which run before those registered earlier. */
 	while (table->first && table->last != table->first) {
 		void (__cdecl *function)(void) = *--table->last;
-		function();
+		if (function)
+			function();
 	}
 	free(table->first);
 	table->first = table->last = table->end = NULL;
@@ -785,18 +762,35 @@ static int write_stream(Stream *stream, const char *bytes, size_t count)
 
 CRT size_t fwrite(const void *data, size_t size, size_t count, void *stream)
 {
-	int written = write_stream(stream, data, size * count);
-	return written < 0 || !size ? 0 : (size_t)written / size;
+	if (!size || !count)
+		return 0;
+	EXPECT(data && stream && count <= (size_t)-1 / size, 0);
+	const int written = write_stream(stream, data, size * count);
+	return written < 0 ? 0 : (size_t)written / size;
 }
 
-CRT int fputs(const char *text, void *stream) { return write_stream(stream, text, strlen(text)) < 0 ? -1 : 0; }
-CRT int fputc(int c, void *stream) { char byte = (char)c; return write_stream(stream, &byte, 1) == 1 ? (unsigned char)c : -1; }
+CRT int fputs(const char *text, void *stream)
+{
+	EXPECT(text && stream, -1);
+	return write_stream(stream, text, strlen(text)) < 0 ? -1 : 0;
+}
+
+CRT int fputc(int c, void *stream)
+{
+	const char byte = (char)c;
+	EXPECT(stream, -1);
+	return write_stream(stream, &byte, 1) == 1 ? (unsigned char)c : -1;
+}
 CRT int putchar(int c) { return fputc(c, __acrt_iob_func(1)); }
 CRT int puts(const char *text) { return fputs(text, __acrt_iob_func(1)) < 0 || putchar('\n') < 0 ? -1 : 0; }
 CRT int fflush(void *stream) { return 0; }
 /* Streams write through to their descriptor, so there is never anything waiting to be flushed. */
 CRT int _flushall(void) { return 0; }
-CRT int _fileno(void *stream) { return stream ? ((Stream *)stream)->index : -1; }
+CRT int _fileno(void *stream)
+{
+	EXPECT(stream, -1);
+	return ((Stream *)stream)->index;
+}
 static intptr_t descriptor_handle(int fd);
 CRT intptr_t _get_osfhandle(int fd) { return descriptor_handle(fd); }
 
@@ -1347,6 +1341,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_letters.c"
 #include "ucrtbase_scan.c"
 #include "ucrtbase_legacy.c"
+#include "ucrtbase_environment.c"
 #include "ucrtbase_msvcrt.c"
 #include "ucrtbase_cpp.c"
 #include "ucrtbase_cxx.c"
