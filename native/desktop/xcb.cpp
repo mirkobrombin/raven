@@ -1067,27 +1067,29 @@ struct XcbPresentation::State {
 
 	std::optional<SelectionOffer> offered_selection() {
 		if (!connection || owns_selection || !selection_present) return std::nullopt;
-		for (const auto target : {atoms[utf8_string],atoms[string_type]}) {
-			selection_arrived=false; selection_property=XCB_NONE;
-			xcb_delete_property(connection,utility,atoms[raven_selection]);
-			xcb_convert_selection(connection,utility,atoms[clipboard],target,atoms[raven_selection],last_time);
-			xcb_flush(connection);
-			const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-			while (!selection_arrived) {
-				const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(limit-std::chrono::steady_clock::now());
-				if (left.count()<=0) break;
-				events(std::min(left,std::chrono::milliseconds(20)),true);
+		if (known_offer.counter!=selection_counter) {
+			known_offer={selection_counter,{}};
+			const auto list=convert_selection(atoms[targets],std::chrono::steady_clock::now()+std::chrono::seconds(1));
+			for (size_t at=0;list && at+4<=list->size();at+=4) {
+				xcb_atom_t atom=XCB_NONE;
+				std::memcpy(&atom,list->data()+at,4);
+				if (atom) known_offer.forms.insert(atom_text(atom));
 			}
-			if (!selection_arrived) break;
-			if (selection_property==XCB_NONE) continue;
-			Reply value(xcb_get_property_reply(connection,xcb_get_property(connection,1,utility,atoms[raven_selection],XCB_GET_PROPERTY_TYPE_ANY,0,
-				(16U<<20)/4),nullptr));
-			// A transfer in increments is too large to be taken here.
-			if (!value || value->type==atoms[incr] || value->format!=8) return std::make_pair(selection_counter,std::string());
-			const auto *data=static_cast<const char *>(xcb_get_property_value(value.value));
-			return std::make_pair(selection_counter,std::string(data,size_t(xcb_get_property_value_length(value.value))));
+			// An old client that tells nothing of its forms has text.
+			if (known_offer.forms.empty() || known_offer.forms.contains("STRING")) known_offer.forms.insert("UTF8_STRING");
 		}
-		return std::make_pair(selection_counter,std::string());
+		return known_offer;
+	}
+
+	std::map<std::string,std::string> fetch_selection(const std::vector<std::string> &forms) {
+		std::map<std::string,std::string> taken;
+		const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+		for (const auto &form : forms) {
+			auto data=convert_selection(named_atom(form),limit);
+			if (!data && form=="UTF8_STRING") data=convert_selection(atoms[string_type],limit);
+			if (data) taken.emplace(form,std::move(*data));
+		}
+		return taken;
 	}
 
 	std::optional<HostSurface> host_surface(uint64_t handle,uint64_t window,int32_t x,int32_t y,uint32_t width,uint32_t height,bool shown) {
@@ -1247,8 +1249,10 @@ DesktopPresentation XcbPresentation::callbacks()
 	[this](uint64_t handle,uint64_t parent,int32_t x,int32_t y,uint32_t width,uint32_t height,std::span<const uint8_t> pixels) {
 		state->popup_surface(handle,parent,x,y,width,height,pixels);
 	},[this](uint64_t handle,uint32_t action) { state->interactive(handle,action); },
-	[this](std::string_view text) { state->publish_text(text); },
-	[this]() { return state->fetch_text(); },
+	[this](const std::vector<std::string> &forms) { state->publish_selection(forms); },
+	[this](uint64_t request,std::string_view data) { state->answer_selection(request,data); },
+	[this]() { return state->offered_selection(); },
+	[this](const std::vector<std::string> &forms) { return state->fetch_selection(forms); },
 	[this](uint64_t handle,uint64_t window,int32_t x,int32_t y,uint32_t width,uint32_t height,bool shown) {
 		return state->host_surface(handle,window,x,y,width,height,shown);
 	},
