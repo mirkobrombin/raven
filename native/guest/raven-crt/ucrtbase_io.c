@@ -560,16 +560,14 @@ static int stream_byte(Stream *stream)
 
 static int stream_get(Stream *stream)
 {
-	if (stream->pushed >= 0) {
-		int value = stream->pushed;
-		stream->pushed = -1;
-		return value;
-	}
+	const BOOL text = stream_text(stream);
+	if (stream->pushed_count)
+		return take_pushed(stream);
 	for (;;) {
 		if (stream->buffer_position == stream->buffer_length && !fill_stream(stream))
 			return -1;
 		int value = stream->buffer[stream->buffer_position++];
-		if (stream->text) {
+		if (text) {
 			/* The line feed of a pair may be the first of the next bytes; when nothing follows, the end is told by the next call. */
 			if (value == '\r' && stream->buffer_position == stream->buffer_length && !fill_stream(stream)) {
 				stream->end_of_file = 0;
@@ -591,10 +589,9 @@ CRT int fgetc(void *stream) { return stream_get(stream); }
 CRT int ungetc(int c, void *stream)
 {
 	Stream *file = stream;
-	if (c == -1 || file->pushed >= 0)
+	if (c == -1 || file->pushed_count)
 		return -1;
-	file->pushed = c & 0xff;
-	file->end_of_file = 0;
+	push_byte(file, (unsigned char)c);
 	return c & 0xff;
 }
 
@@ -636,14 +633,33 @@ CRT int putc(int c, void *stream) { return fputc(c, stream); }
 
 CRT wint_t fputwc(wchar_t c, void *stream)
 {
-	/* The narrow code page is the stream encoding here; wider characters become a question mark. */
-	return fputc(c < 256 ? (int)c : '?', stream) < 0 ? (wint_t)0xffff : c;
+	char bytes[WIDE_FORM];
+	const int size = encode_wide(stream, c, bytes);
+	return size < 0 || (size && write_stream(stream, bytes, (size_t)size) < 0) ? 0xffff : c;
 }
 CRT wint_t putwc(wchar_t c, void *stream) { return fputwc(c, stream); }
-CRT wint_t getwc(void *stream)
+
+/* A unit of a file that holds wide characters; a line's end in text comes as one. */
+static wint_t read_raw_unit(Stream *stream, BOOL text)
 {
-	int c = stream_get(stream);
-	return c < 0 ? (wint_t)0xffff : (wint_t)c;
+	const int low = stream_byte(stream), high = low < 0 ? -1 : stream_byte(stream);
+	const wint_t unit = (wint_t)(low | high << 8);
+	if (high < 0)
+		return 0xffff;
+	if (text && unit == '\r') {
+		const int next = stream_byte(stream), rest = next < 0 ? -1 : stream_byte(stream);
+		if (next == '\n' && !rest)
+			return '\n';
+		if (rest >= 0)
+			push_byte(stream, (unsigned char)rest);
+		if (next >= 0)
+			push_byte(stream, (unsigned char)next);
+	}
+	if (text && unit == 0x1a) {
+		stream->end_of_file = 1;
+		return 0xffff;
+	}
+	return unit;
 }
 CRT wint_t ungetwc(wint_t c, void *stream) { return c == 0xffff || c > 255 ? (wint_t)0xffff : (wint_t)ungetc((int)c, stream); }
 
