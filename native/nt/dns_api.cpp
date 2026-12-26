@@ -399,6 +399,72 @@ void register_messages(ApiRegistry &registry, GuestAllocator &allocator)
 	}
 }
 
+// A service somebody offers, as DNS_SERVICE_INSTANCE: a block that has what its pointers name behind the structure.
+struct ServiceInstance {
+	std::u16string name;
+	std::optional<std::u16string> host;
+	std::vector<uint8_t> version4, version6;
+	uint16_t port = 0, priority = 0, weight = 0;
+	std::vector<std::pair<std::u16string, std::optional<std::u16string>>> properties;
+	uint32_t interface_index = 0;
+};
+
+uint64_t place_instance(ApiCall &call, GuestAllocator &allocator, const ServiceInstance &instance)
+{
+	const size_t width = call.pointer_width(), numbers = 4 * width, count_at = numbers + 8, lists = (count_at + 4 + width - 1) / width * width;
+	const size_t header = lists + 2 * width + 8, listed = instance.properties.size() * width;
+	const auto length = [](const std::optional<std::u16string> &text) { return text ? (text->size() + 1) * 2 : 0; };
+	size_t size = header + 2 * listed + instance.version4.size() + instance.version6.size() + length(instance.name) + length(instance.host);
+	for (const auto &[key, value] : instance.properties)
+		size += length(key) + length(value);
+	const uint64_t block = allocator.allocate(size, true);
+	if (!block)
+		return 0;
+	uint64_t next = block + header + 2 * listed;
+	const auto put_bytes = [&](uint64_t field, const std::vector<uint8_t> &bytes) {
+		if (bytes.empty())
+			return;
+		call.write(next, bytes);
+		call.store_pointer(field, next);
+		next += bytes.size();
+	};
+	const auto put_text = [&](uint64_t field, const std::optional<std::u16string> &text) {
+		if (!text)
+			return;
+		call.put_wide(next, *text, text->size() + 1);
+		call.store_pointer(field, next);
+		next += length(text);
+	};
+	put_bytes(block + 2 * width, instance.version4);
+	put_bytes(block + 3 * width, instance.version6);
+	put_text(block, instance.name);
+	put_text(block + width, instance.host);
+	call.store(block + numbers, instance.port);
+	call.store(block + numbers + 2, instance.priority);
+	call.store(block + numbers + 4, instance.weight);
+	call.store(block + count_at, uint32_t(instance.properties.size()));
+	const uint64_t keys = block + header, values = keys + listed;
+	if (listed) {
+		call.store_pointer(block + lists, keys);
+		call.store_pointer(block + lists + width, values);
+	}
+	for (size_t at = 0; at < instance.properties.size(); ++at) {
+		put_text(keys + at * width, instance.properties[at].first);
+		put_text(values + at * width, instance.properties[at].second);
+	}
+	call.store(block + lists + 2 * width, instance.interface_index);
+	return block;
+}
+
+// The names and values of a service are two lists of pointers; a value may be missing.
+void read_properties(ApiCall &call, ServiceInstance &instance, uint32_t count, uint64_t keys, uint64_t values)
+{
+	const size_t width = call.pointer_width();
+	for (uint32_t at = 0; keys && at < count; ++at) {
+		const uint64_t key = call.load_pointer(keys + at * width), value = values ? call.load_pointer(values + at * width) : 0;
+		instance.properties.emplace_back(key ? call.wide(key) : std::u16string(), value ? std::optional(call.wide(value)) : std::nullopt);
+	}
+}
 void register_names(ApiRegistry &registry)
 {
 	for (const auto &[suffix, text] : {std::pair<const char *, Text>{"W", Text::wide}, {"A", Text::ansi}, {"UTF8", Text::utf8}}) {
