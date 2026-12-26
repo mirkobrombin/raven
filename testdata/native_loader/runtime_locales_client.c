@@ -252,3 +252,71 @@ static int scan(const char *text, const char *format, ...)
 	va_end(list);
 	return count;
 }
+
+static void numbers(void)
+{
+	char text[200], *end;
+	WCHAR wide[200], *wide_end;
+	double value = 0;
+	int count = print(text, "%.2f %g %e %a %#.0f", 1234.5, 0.001, 12.5, 1.5, 3.0);
+	note(" printed %d ", count);
+	show(text);
+	count = print_wide(wide, L"%.2f %g %e", 1234.5, 0.001, 12.5);
+	note(" wide %d ", count);
+	show_wide(wide);
+	note(" read %ld", (long)(crt_strtod("3,75.5x", &end) * 100));
+	note(" to %s", end);
+	note(" %ld", (long)(crt_wcstod(L"3,75.5x", &wide_end) * 100));
+	note(" to %ls", wide_end);
+	note(" %ld", (long)(crt_atof("1.25") * 100));
+	count = scan("6,25", "%lf", &value);
+	note(" scanned %d", count);
+	note(" %ld ", (long)(value * 100));
+	crt__gcvt(2.5, 5, text);
+	show(text);
+	note("\n");
+}
+
+static void dates(void)
+{
+	static const moment when = {5, 4, 15, 17, 9, 113, 4, 289, 0}, morning = {9, 7, 3, 2, 2, 104, 2, 61, 1};
+	static const char kinds[] = "aAbBcdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%";
+	char text[300], format[4] = "%?";
+	for (int at = 0; kinds[at]; ++at) {
+		format[1] = kinds[at];
+		if (kinds[at] == 'z' || kinds[at] == 'Z')
+			continue;
+		size_t size = crt_strftime(text, sizeof text, format, &when);
+		note(" %c %u ", kinds[at], (UINT)size);
+		show(text);
+		size = crt_strftime(text, sizeof text, format, &morning);
+		note(" ");
+		show(text);
+	}
+	static const char *const longer[] = {"%#c", "%#x", "%#d", "%#I", "%Ec", "%Ex", "%Od"};
+	for (int at = 0; at < ARRAYSIZE(longer); ++at) {
+		const size_t size = crt_strftime(text, sizeof text, longer[at], &when);
+		note(" %s ", longer[at]);
+		note("%u ", (UINT)size);
+		show(size ? text : "");
+	}
+	WCHAR wide[300];
+	crt_wcsftime(wide, ARRAYSIZE(wide), L"%c|%A|%B|%p", &when);
+	note(" wide ");
+	show_wide(wide);
+	note("\n");
+	char *const days = crt__Getdays(), *const months = crt__Getmonths();
+	WCHAR *const wide_days = crt__W_Getdays();
+	note(" days ");
+	show(days);
+	note(" months ");
+	show(months);
+	note(" ");
+	show_wide(wide_days);
+	note("\n");
+	crt_free(days);
+	crt_free(months);
+	crt_free(wide_days);
+}
+
+static int sign(int value) { return value == 0x7fffffff ? 9 : value > 0 ? 1 : value < 0 ? -1 : 0; }
