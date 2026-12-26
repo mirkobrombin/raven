@@ -18,6 +18,7 @@
 #include "restart.h"
 #include "confine.h"
 #include "sandbox.h"
+#include "status_errors.h"
 #include "text.h"
 
 #include <algorithm>
@@ -680,7 +681,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	const auto resolve = [&](ApiCall &call, std::u16string_view name) -> std::optional<NativePaths::Resolved> {
 		const auto resolved = paths.resolve(name);
 		if (!resolved)
-			call.set_last_error(name.empty() ? 2 : 123);
+			call.set_last_error(name.empty() ? 3 : 123);
 		else if (resolved->denied) {
 			call.set_last_error(5);
 			return std::nullopt;
@@ -697,6 +698,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		return resolved;
 	};
+	// No path at all is refused as an empty one: as a folder that is not there.
+	const auto path_at = [](ApiCall &call, size_t index) { return call[index] ? call.wide(call[index]) : std::u16string(); };
 	const auto missing = [&](const NativePaths::Resolved &resolved) { return resolved.parent_exists ? 2U : 3U; };
 	// A relative link's target as Windows finds it: from the folder that really holds the link, with its ".." taken by name, and none
 	// past the drive's root (MS-FSCC 2.1.2.4; "Creating Symbolic Links" on learn.microsoft.com). Kept that way, without "..": the host
@@ -1353,6 +1356,13 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			path = name.substr(12);
 		} else {
 			return 0xc000003bU;
+		}
+		// A name with a zero in it is no file's; its folder is looked for first.
+		if (const size_t zero = path.find(u'\0'); zero != path.npos) {
+			const size_t end = path.rfind(u'\\', zero);
+			const auto folder = context.paths.resolve(path.substr(0, end == path.npos ? 0 : end));
+			std::error_code failure;
+			return folder && std::filesystem::is_directory(folder->host, failure) ? 0xc0000033U : 0xc000003aU;
 		}
 		constexpr uint32_t directory_file = 0x1, write_through = 0x2, sequential_only = 0x4, no_buffering = 0x8, synchronous_alert = 0x10,
 			synchronous_nonalert = 0x20, non_directory_file = 0x40, random_access = 0x800, delete_on_close = 0x1000, open_reparse_point = 0x200000;
@@ -2065,13 +2075,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				call.ret(1);
 				return;
 			}
-			uint32_t error = 317;
-			if (const auto translator = registry.find("RtlNtStatusToDosError")) {
-				ApiCall translate(call.process, call.environment, {status});
-				translator->second(translate);
-				error = uint32_t(translate.result);
-			}
-			call.fail(error);
+			call.fail(error_of_status(status));
 			return;
 		}
 		const auto file = file_of(call[0]);
@@ -2247,8 +2251,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
-	registry.add("CreateDirectoryW", 2, [&, resolve, resolve_change, missing, file_of](ApiCall &call) {
-		const auto name = call.wide(call[0]);
+	registry.add("CreateDirectoryW", 2, [&, resolve, resolve_change, missing, file_of, path_at](ApiCall &call) {
+		const auto name = path_at(call, 0);
 		// A folder that is there already is ERROR_ALREADY_EXISTS whether or not the program may change it, as on Windows: a program
 		// that makes each folder of a path in turn goes on past the ones it may only read, and nothing was refused.
 		if (const auto seen = resolve(call, name); !seen || seen->exists) {
@@ -2270,8 +2274,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		keep_created_security(call, paths, name, call[1]);
 		call.ret(1);
 	});
-	registry.add("RemoveDirectoryW", 1, [&, resolve, resolve_change, missing, file_of](ApiCall &call) {
-		const auto resolved = resolve_change(call, call.wide(call[0]));
+	registry.add("RemoveDirectoryW", 1, [&, resolve, resolve_change, missing, file_of, path_at](ApiCall &call) {
+		const auto resolved = resolve_change(call, path_at(call, 0));
 		if (!resolved)
 			return;
 		if (const int failure = resolved->exists ? paths.remove(resolved->host, true) : ENOENT) {
@@ -2280,8 +2284,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
-	registry.add("DeleteFileW", 1, [&, resolve, resolve_change, missing, file_of](ApiCall &call) {
-		const auto resolved = resolve_change(call, call.wide(call[0]));
+	registry.add("DeleteFileW", 1, [&, resolve, resolve_change, missing, file_of, path_at](ApiCall &call) {
+		const auto resolved = resolve_change(call, path_at(call, 0));
 		if (!resolved)
 			return;
 		if (resolved->exists && file_refuses(resolved->host, {.remove = true})) {
@@ -2571,15 +2575,20 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		app_layer().hide(from->host);
 		call.ret(1);
 	});
-	registry.add("MoveFileW", 2, [&, resolve, resolve_change, missing, file_of, copy_file](ApiCall &call) {
-		auto from = resolve_change(call, call.wide(call[0]));
-		auto to = from ? resolve_change(call, call.wide(call[1])) : std::nullopt;
-		if (!from || !to)
+	registry.add("MoveFileW", 2, [&, resolve, resolve_change, missing, file_of, copy_file, path_at](ApiCall &call) {
+		const auto name = path_at(call, 0);
+		const auto seen = resolve(call, name);
+		if (!seen)
 			return;
-		if (!from->exists) {
-			call.set_last_error(missing(*from));
+		// What is not there cannot be moved, whether or not the program may change its folder.
+		if (!seen->exists) {
+			call.set_last_error(missing(*seen));
 			return;
 		}
+		auto from = resolve_change(call, name);
+		auto to = from ? resolve_change(call, path_at(call, 1)) : std::nullopt;
+		if (!from || !to)
+			return;
 		if (to->exists) {
 			call.set_last_error(183);
 			return;
@@ -2656,8 +2665,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(capacity > length ? length : length + 1);
 	});
 	registry.add("SetCurrentDirectoryW", 1, [&, resolve, missing, file_of, copy_file](ApiCall &call) {
-		if (!paths.set_current(call.wide(call[0]))) {
-			call.fail(2);
+		const auto name = call.wide(call[0]);
+		if (!paths.set_current(name)) {
+			call.fail(name.empty() ? 123 : 2);
 			return;
 		}
 		call.ret(1);
@@ -2712,6 +2722,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				text.push_back(u'\\');
 		} else {
 			text = paths.full(name);
+			// A drive the caller names keeps its letter as written.
+			if (!text.empty() && name.size() > 2 && name[1] == u':' && separator(name[2]))
+				text[0] = name[0];
 		}
 		if (text.empty()) {
 			call.fail(123);
