@@ -1,5 +1,12 @@
 #define GL_GLEXT_PROTOTYPES
 #include "opengl_bridge.h"
+#include "glu_bridge.h"
+#include "opengl_calls.h"
+#include "opengl_debug.h"
+#include "opengl_mappings.h"
+#include "opengl_pixels.h"
+#include "wgl_attributes.h"
+#include "wgl_fonts.h"
 #include "desktop/objects.h"
 #include "desktop/windows.h"
 #include "nt/api.h"
@@ -22,8 +29,12 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <map>
+#include <memory>
+#include <set>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -149,40 +160,69 @@ namespace {
 	X(glTexImage1D) X(glTexParameterIiv) X(glTexParameterIuiv) X(glTexParameterfv) X(glTexParameteriv) X(glTexSubImage1D) \
 	X(glTexSubImage3D) X(glTransformFeedbackVaryings) X(glUnmapBuffer) X(glVertexAttribIPointer) X(glWaitSync)
 
+// The calls beside those, of the first versions and of the extensions programs ask for most.
+#define RAVEN_GL_PLAIN(X) \
+	X(glBegin) X(glClear) X(glClearColor) X(glColor4f) X(glDeleteLists) X(glDisable) X(glEnable) X(glEnd) X(glEndList) \
+	X(glGenLists) X(glGetError) X(glGetString) X(glLoadIdentity) X(glMatrixMode) X(glNewList) X(glReadPixels) X(glVertex2f) \
+	X(glVertex3f) X(glViewport) X(glCallList) X(glGenBuffers) X(glDeleteBuffers) X(glBindBuffer) X(glBufferData) \
+	X(glEnableClientState) X(glDisableClientState) X(glVertexPointer) X(glDrawArrays) X(glActiveTexture) X(glAlphaFunc) \
+	X(glAttachShader) X(glBindFramebuffer) X(glBindRenderbuffer) X(glBindTexture) X(glBindVertexArray) X(glBlendFunc) \
+	X(glBlitFramebuffer) X(glCheckFramebufferStatus) X(glClampColor) X(glClearDepth) X(glClientActiveTexture) X(glColor3f) \
+	X(glColorMask) X(glCompileShader) X(glCreateProgram) X(glCreateShader) X(glCullFace) X(glDeleteProgram) X(glDeleteShader) \
+	X(glDepthFunc) X(glDepthMask) X(glDisableVertexAttribArray) X(glDrawBuffer) X(glEnableVertexAttribArray) X(glFinish) \
+	X(glFlush) X(glFramebufferRenderbuffer) X(glFramebufferTexture2D) X(glFrontFace) X(glFrustum) X(glGetDoublev) X(glGetFloatv) \
+	X(glGetIntegerv) X(glGetStringi) X(glHint) X(glLinkProgram) X(glOrtho) X(glPixelStorei) X(glPolygonMode) X(glPopMatrix) \
+	X(glPushMatrix) X(glReadBuffer) X(glRenderbufferStorageMultisample) X(glRotatef) X(glScalef) X(glScissor) X(glShadeModel) \
+	X(glStencilFunc) X(glStencilMask) X(glStencilOp) X(glTexCoord2f) X(glTexEnvf) X(glTexGeni) X(glTexImage2DMultisample) \
+	X(glTexParameterf) X(glTexParameteri) X(glTranslatef) X(glUniform1f) X(glUniform1i) X(glUniform2f) X(glUniform3f) \
+	X(glUniform4f) X(glUseProgram) X(glBindAttribLocation) X(glColorPointer) X(glDeleteTextures) X(glDrawBuffers) \
+	X(glDrawElements) X(glGenFramebuffers) X(glGenRenderbuffers) X(glGenTextures) X(glGenVertexArrays) X(glGetProgramInfoLog) \
+	X(glGetProgramiv) X(glGetShaderInfoLog) X(glGetShaderiv) X(glGetTexLevelParameteriv) X(glGetUniformLocation) \
+	X(glNormalPointer) X(glShaderSource) X(glTexCoordPointer) X(glTexGenfv) X(glTexImage2D) X(glTexImage3D) X(glUniformMatrix4fv) \
+	X(glVertexAttribPointer) X(glColor4fv) X(glColor4ub) X(glIsTexture) X(glLineWidth) X(glRenderMode) X(glTexSubImage2D) \
+	X(glColorMaterial) X(glCopyTexSubImage2D) X(glInterleavedArrays) X(glLightfv) X(glLineStipple) X(glPointSize) X(glRectd)
+
 #define RAVEN_GL_NAME(function, ...) #function,
 constexpr std::string_view names[] = {
 	RAVEN_GL_SCALARS(RAVEN_GL_NAME) RAVEN_GL_VECTORS(RAVEN_GL_NAME) RAVEN_GL_UNIFORMS(RAVEN_GL_NAME)
-	RAVEN_GL_HANDLED(RAVEN_GL_NAME)
-	"glBegin", "glClear", "glClearColor", "glColor4f", "glDeleteLists", "glDisable", "glEnable", "glEnd", "glEndList",
-	"glGenLists", "glGetError", "glGetString", "glLoadIdentity", "glMatrixMode", "glNewList", "glReadPixels",
-	"glVertex2f", "glVertex3f", "glViewport", "glCallList",
-	"glGenBuffers", "glDeleteBuffers", "glBindBuffer", "glBufferData", "glEnableClientState", "glDisableClientState",
-	"glVertexPointer", "glDrawArrays",
-	"glActiveTexture", "glAlphaFunc", "glAttachShader", "glBindFramebuffer", "glBindRenderbuffer",
-	"glBindTexture", "glBindVertexArray", "glBlendFunc", "glBlitFramebuffer", "glCheckFramebufferStatus", "glClampColor",
-	"glClearDepth", "glClientActiveTexture", "glColor3f", "glColorMask", "glCompileShader", "glCreateProgram", "glCreateShader",
-	"glCullFace", "glDeleteProgram", "glDeleteShader", "glDepthFunc", "glDepthMask", "glDisableVertexAttribArray",
-	"glDrawBuffer", "glEnableVertexAttribArray", "glFinish", "glFlush", "glFramebufferRenderbuffer", "glFramebufferTexture2D",
-	"glFrontFace", "glFrustum", "glGetDoublev", "glGetFloatv", "glGetIntegerv", "glGetStringi", "glHint", "glLinkProgram",
-	"glOrtho", "glPixelStorei", "glPolygonMode", "glPopMatrix", "glPushMatrix", "glReadBuffer", "glRenderbufferStorageMultisample",
-	"glRotatef", "glScalef", "glScissor", "glShadeModel", "glStencilFunc", "glStencilMask", "glStencilOp", "glTexCoord2f",
-	"glTexEnvf", "glTexGeni", "glTexImage2DMultisample", "glTexParameterf", "glTexParameteri", "glTranslatef",
-	"glUniform1f", "glUniform1i", "glUniform2f", "glUniform3f", "glUniform4f", "glUseProgram",
-	"glBindAttribLocation", "glColorPointer", "glDeleteTextures", "glDrawBuffers", "glDrawElements", "glGenFramebuffers",
-	"glGenRenderbuffers", "glGenTextures", "glGenVertexArrays", "glGetProgramInfoLog", "glGetProgramiv", "glGetShaderInfoLog",
-	"glGetShaderiv", "glGetTexLevelParameteriv", "glGetUniformLocation", "glNormalPointer", "glShaderSource", "glTexCoordPointer",
-	"glTexGenfv", "glTexImage2D", "glTexImage3D", "glUniformMatrix4fv", "glVertexAttribPointer",
-	"glColor4fv", "glColor4ub", "glIsTexture", "glLineWidth", "glRenderMode", "glTexSubImage2D", "wglShareLists",
-	"glColorMaterial", "glCopyTexSubImage2D", "glInterleavedArrays", "glLightfv", "glLineStipple", "glPointSize", "glRectd",
-	"wglGetExtensionsStringARB", "wglGetExtensionsStringEXT", "wglSwapIntervalEXT", "wglGetSwapIntervalEXT",
+	RAVEN_GL_HANDLED(RAVEN_GL_NAME) RAVEN_GL_PLAIN(RAVEN_GL_NAME)
+	"wglCreateContextAttribsARB", "wglMakeContextCurrentARB", "wglGetCurrentReadDCARB", "wglChoosePixelFormatARB",
+	"wglGetPixelFormatAttribivARB", "wglGetPixelFormatAttribfvARB",
+	"wglShareLists", "wglGetExtensionsStringARB", "wglGetExtensionsStringEXT", "wglSwapIntervalEXT", "wglGetSwapIntervalEXT",
 	"wglChoosePixelFormat", "wglCreateContext", "wglDeleteContext", "wglDescribePixelFormat", "wglGetCurrentContext",
-	"wglGetCurrentDC", "wglGetPixelFormat", "wglGetProcAddress", "wglMakeCurrent", "wglSetPixelFormat", "wglSwapBuffers"
+	"wglGetCurrentDC", "wglGetPixelFormat", "wglGetProcAddress", "wglMakeCurrent", "wglSetPixelFormat", "wglSwapBuffers",
+	"wglCopyContext", "wglCreateLayerContext", "wglDescribeLayerPlane", "wglGetDefaultProcAddress", "wglGetLayerPaletteEntries",
+	"wglRealizeLayerPalette", "wglSetLayerPaletteEntries", "wglSwapLayerBuffers", "wglSwapMultipleBuffers",
+	"wglUseFontBitmapsA", "wglUseFontBitmapsW", "wglUseFontOutlinesA", "wglUseFontOutlinesW"
 };
 #undef RAVEN_GL_NAME
 
+const Signature *find_signature(std::string_view name)
+{
+#define RAVEN_GL_SIGNATURE(function, ...) signature(#function, function),
+	static const auto sorted = [] {
+		std::vector<Signature> result{
+			RAVEN_GL_SCALARS(RAVEN_GL_SIGNATURE) RAVEN_GL_VECTORS(RAVEN_GL_SIGNATURE) RAVEN_GL_UNIFORMS(RAVEN_GL_SIGNATURE)
+			RAVEN_GL_HANDLED(RAVEN_GL_SIGNATURE) RAVEN_GL_PLAIN(RAVEN_GL_SIGNATURE)
+			RAVEN_GL_SIGNATURE(gluBuild1DMipmaps) RAVEN_GL_SIGNATURE(gluBuild2DMipmaps) RAVEN_GL_SIGNATURE(gluErrorString) RAVEN_GL_SIGNATURE(gluLookAt)
+			RAVEN_GL_SIGNATURE(gluOrtho2D) RAVEN_GL_SIGNATURE(gluPerspective) RAVEN_GL_SIGNATURE(gluPickMatrix)
+			RAVEN_GL_SIGNATURE(gluProject)
+			RAVEN_GL_SIGNATURE(gluScaleImage) RAVEN_GL_SIGNATURE(gluUnProject)
+		};
+		std::sort(result.begin(), result.end(), [](const Signature &left, const Signature &right) { return left.name < right.name; });
+		return result;
+	}();
+#undef RAVEN_GL_SIGNATURE
+	const auto found = std::lower_bound(sorted.begin(), sorted.end(), name, [](const Signature &item, std::string_view wanted) { return item.name < wanted; });
+	if (found != sorted.end() && found->name == name) return &*found;
+	const auto *call = find_opengl_call(name);
+	if (!call) return nullptr;
+	return call->alias.empty() ? &call->passed : find_signature(call->alias);
+}
+
 std::array<float, 4> floats(ApiCall &call)
 {
-	const auto bits = call.process.api_float_arguments();
+	const auto bits = float_arguments(call);
 	std::array<float, 4> result;
 	for (size_t index = 0; index < result.size(); ++index)
 		std::memcpy(&result[index], &bits[index], sizeof(float));
