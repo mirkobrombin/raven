@@ -1884,12 +1884,14 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		start_image(entry);
 		entry_started = true;
 		const auto result = invoke(program_start(modules, entry), {});
-		windows.shutdown();
-		return result;
+		if (result.stop != NativeStop::returned) {
+			windows.shutdown();
+			return result;
+		}
+		const auto last = end_process({static_cast<uint32_t>(result.value), 0});
+		return last.stop == NativeStop::exited && !last.instruction && last.value == static_cast<uint32_t>(result.value) ? result : last;
 	} catch (const ProcessExit &request) {
-		guest_threads.stop_time_slicing();
-		windows.shutdown();
-		return {NativeStop::exited, request.code, request.instruction, 0};
+		return end_process(request);
 	} catch (const NativeResult &stopped) {
 		windows.shutdown();
 		return stopped;
