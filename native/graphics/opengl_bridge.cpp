@@ -1285,6 +1285,54 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 			call.ret(inner.result);
 		});
 	};
+	const auto add_drawing = [&place, &s](const Signature &call_signature, ApiHandler handler) {
+		// An extension's call does to the arrays and the bindings what the call it became does.
+		auto name = call_signature.name;
+		for (const std::string_view vendor : {"ARB", "EXT", "APPLE", "NV"})
+			if (name.ends_with(vendor)) name.remove_suffix(vendor.size());
+		static constexpr std::string_view array_changes[] = {
+			"glBindBuffersBase", "glBindBuffersRange", "glBindVertexArray", "glBindVertexBuffer", "glBindVertexBuffers", "glCallList",
+			"glCallLists", "glColorPointer", "glDeleteBuffers", "glDeleteVertexArrays", "glDisableClientState", "glDisableVertexArrayAttrib",
+			"glDisableVertexAttribArray", "glEdgeFlagPointer", "glEnableClientState", "glEnableVertexArrayAttrib", "glEnableVertexAttribArray",
+			"glFogCoordPointer", "glIndexPointer", "glInterleavedArrays", "glNormalPointer", "glPopClientAttrib", "glSecondaryColorPointer",
+			"glTexCoordPointer", "glVertexArrayAttribBinding", "glVertexArrayAttribFormat", "glVertexArrayAttribIFormat",
+			"glVertexArrayAttribLFormat", "glVertexArrayBindingDivisor", "glVertexArrayVertexBuffer", "glVertexArrayVertexBuffers",
+			"glVertexAttribBinding", "glVertexAttribDivisor", "glVertexAttribFormat", "glVertexAttribIFormat", "glVertexAttribIPointer",
+			"glVertexAttribLFormat", "glVertexAttribLPointer", "glVertexAttribPointer", "glVertexBindingDivisor", "glVertexPointer"};
+		const bool changed = std::find(std::begin(array_changes), std::end(array_changes), name) != std::end(array_changes);
+		const bool elements = name == "glBindVertexArray" || name == "glDeleteBuffers" || name == "glVertexArrayElementBuffer" ||
+			name == "glDeleteVertexArrays" || name == "glPopClientAttrib";
+		const bool binding = name == "glBindBuffer";
+		// The calls the driver may read a buffer in, and those after which a program may read what the driver wrote.
+		const auto starts = [name](std::initializer_list<std::string_view> all) {
+			return std::ranges::any_of(all, [name](std::string_view one) { return name.starts_with(one); });
+		};
+		const bool reads = starts({"glDraw", "glMultiDraw", "glDispatch", "glCopy", "glFlush", "glFinish", "glFenceSync", "glTex", "glCompressedTex",
+			"glGetBufferSubData", "glGetNamedBufferSubData", "glCallList", "glArrayElement", "glMemoryBarrier"});
+		const bool wrote = starts({"glClientWaitSync", "glFinish", "glGetSync", "glMemoryBarrier", "glGetQueryObject"});
+		place(call_signature, [&s, changed, elements, binding, reads, wrote, handler = std::move(handler)](ApiCall &call) {
+			s.activate(call);
+			const auto context = s.selected(call).context;
+			auto &current = s.contexts.at(context);
+			// Only array state changes invalidate the check; buffer binds alone leave the recorded array sources intact.
+			if (changed) current.arrays_valid = false;
+			if (reads && s.mappings.copied(context)) s.mappings.to_driver(context);
+			handler(call);
+			if (wrote && s.mappings.copied(context)) s.mappings.from_driver(context);
+			if (elements || (binding && call.u32(0) == GL_ELEMENT_ARRAY_BUFFER)) s.publish_elements(call, true);
+			if (current.debug && current.debug->waiting()) current.debug->deliver(call, s.invoke);
+		});
+	};
+	const auto add = [&add_drawing](const char *name, uint32_t count, ApiHandler handler) {
+		const auto *known = find_signature(name);
+		add_drawing(known ? *known : Signature{name, count}, std::move(handler));
+	};
+	const CallPlacer placer = [&place, &add_drawing](const Signature &call_signature, bool draws, ApiHandler handler) {
+		if (draws) add_drawing(call_signature, std::move(handler));
+		else place(call_signature, std::move(handler));
+	};
+	s.glu.register_api(placer);
+	register_wgl_fonts(placer, s.objects, s.find_drawing);
 	const auto scalar = [&add]<typename Result, typename... Args>(const char *name, Result (*function)(Args...)) {
 		add(name, sizeof...(Args), [function](ApiCall &call) { scalar_call(call, function, std::index_sequence_for<Args...>{}); });
 	};
@@ -1387,9 +1435,34 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	scalar("gluPerspective", gluPerspective);
 	scalar("gluLookAt", gluLookAt);
 	scalar("gluOrtho2D", gluOrtho2D);
-	add("gluErrorString", 1, [&s](ApiCall &call) {
+	add("gluPickMatrix", 5, [](ApiCall &call) {
+		const auto floating = float_arguments(call);
+		auto viewport = input<GLint>(call, call[4], 4);
+		gluPickMatrix(scalar_argument<GLdouble>(call, floating, 0), scalar_argument<GLdouble>(call, floating, 1),
+			scalar_argument<GLdouble>(call, floating, 2), scalar_argument<GLdouble>(call, floating, 3), viewport.data());
+	});
+	// What these say needs no context.
+	registry.add("gluErrorString", 1, [&s](ApiCall &call) {
 		const auto *text = gluErrorString(call.u32(0));
 		call.ret(text ? s.string(reinterpret_cast<const char *>(text)) : 0);
+	});
+	registry.add("gluErrorUnicodeStringEXT", 1, [&s](ApiCall &call) {
+		const auto *text = reinterpret_cast<const char *>(gluErrorString(call.u32(0)));
+		if (!text) return;
+		std::string wide;
+		for (; *text; ++text) { wide.push_back(*text); wide.push_back(0); }
+		wide.push_back(0);
+		call.ret(s.string(std::move(wide)));
+	});
+	// The version is that of the library of Windows, whose extension the host's version has built in.
+	registry.add("gluGetString", 1, [&s](ApiCall &call) {
+		if (call.u32(0) == GLU_VERSION) call.ret(s.string("1.2.2.0"));
+		else if (call.u32(0) == GLU_EXTENSIONS) call.ret(s.string("GL_EXT_bgra"));
+	});
+	add("gluBuild1DMipmaps", 6, [](ApiCall &call) {
+		if (bound_buffer(GL_PIXEL_UNPACK_BUFFER_BINDING)) throw std::runtime_error("GLU mipmap input cannot reference an unpack buffer");
+		const auto bytes = input<uint8_t>(call, call[5], unpack_size(call.i32(2), 1, 1, call.u32(3), call.u32(4)));
+		call.ret(uint32_t(gluBuild1DMipmaps(call.u32(0), call.i32(1), call.i32(2), call.u32(3), call.u32(4), bytes.data())));
 	});
 	add("gluBuild2DMipmaps", 7, [](ApiCall &call) {
 		GLint buffer = 0;
@@ -1439,7 +1512,7 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	});
 	for (const auto [name, function] : {std::pair{"gluProject", &gluProject}, {"gluUnProject", gluUnProject}})
 		add(name, 9, [function](ApiCall &call) {
-			const auto floating = call.process.api_float_arguments();
+			const auto floating = float_arguments(call);
 			const auto model = input<GLdouble>(call, call[3], 16), projection = input<GLdouble>(call, call[4], 16);
 			const auto viewport = input<GLint>(call, call[5], 4);
 			std::array<GLdouble, 3> result;
@@ -1455,7 +1528,9 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	for (const auto name : {"wglGetExtensionsStringARB", "wglGetExtensionsStringEXT"})
 		registry.add(name, std::string_view(name).ends_with("ARB") ? 1 : 0, [&s](ApiCall &call) {
 			if (!s.selected(call).context) { call.fail(6); return; }
-			call.ret(s.string("WGL_EXT_extensions_string WGL_ARB_extensions_string WGL_EXT_swap_control"));
+			call.ret(s.string(std::string("WGL_EXT_extensions_string WGL_ARB_extensions_string WGL_EXT_swap_control WGL_ARB_create_context "
+				"WGL_ARB_create_context_profile WGL_ARB_make_current_read WGL_ARB_pixel_format WGL_ARB_multisample") +
+				(s.known.back().srgb ? " WGL_ARB_framebuffer_sRGB WGL_EXT_framebuffer_sRGB" : "")));
 		});
 	add("wglSwapIntervalEXT", 1, [&s](ApiCall &call) {
 		if (call.i32(0) < 0 || !eglSwapInterval(s.display, call.i32(0))) { call.fail(87); return; }
@@ -1464,10 +1539,16 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	});
 	add("wglGetSwapIntervalEXT", 0, [&s](ApiCall &call) { call.ret(s.contexts.at(s.selected(call).context).interval); });
 	add("glGetStringi", 2, [&s](ApiCall &call) {
-		const auto *text = glGetStringi(call.u32(0), call.u32(1));
+		const auto &extensions = s.offered(call).extensions;
+		if (call.u32(0) == GL_EXTENSIONS && call.u32(1) < extensions.size()) { call.ret(s.string(extensions[call.u32(1)])); return; }
+		const auto *text = glGetStringi(call.u32(0), call.u32(0) == GL_EXTENSIONS ? UINT32_MAX : call.u32(1));
 		call.ret(text ? s.string(reinterpret_cast<const char *>(text)) : 0);
 	});
-	add("glGetIntegerv", 2, [](ApiCall &call) {
+	add("glGetIntegerv", 2, [&s](ApiCall &call) {
+		if (call.u32(0) == GL_NUM_EXTENSIONS && s.offered(call).version >= 30) {
+			call.store(call[1], GLint(s.offered(call).extensions.size()));
+			return;
+		}
 		query_output<GLint>(call, call[1], [&](GLint *values) { glGetIntegerv(call.u32(0), values); }, state_limit(call.u32(0)));
 	});
 	add("glGetFloatv", 2, [](ApiCall &call) {
