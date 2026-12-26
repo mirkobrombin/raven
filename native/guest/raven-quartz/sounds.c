@@ -247,3 +247,100 @@ static HRESULT fill(sounds *self, IMediaSample *to, DWORD at, DWORD *used, DWORD
 	acmStreamUnprepareHeader(self->stream, &header, 0);
 	return status;
 }
+
+static HRESULT sounds_convert(converter *self, IMediaSample *sample)
+{
+	sounds *const mine = (sounds *)self;
+	pin *const output = output_of(self);
+	const DWORD size = IMediaSample_GetActualDataLength(sample);
+	REFERENCE_TIME start = mine->next, stop = mine->next;
+	DWORD at = 0, used, made;
+	BOOL first = TRUE;
+	BYTE *bytes;
+	HRESULT status;
+	if (SUCCEEDED(IMediaSample_GetTime(sample, &start, &stop)))
+		mine->next = stop;
+	else
+		start = mine->next;
+	if (FAILED(status = IMediaSample_GetPointer(sample, &bytes)))
+		return status;
+	if (!gather_bytes(mine, bytes, size))
+		return E_OUTOFMEMORY;
+	while (status == S_OK && at < mine->left) {
+		IMediaSample *next;
+		if (FAILED(status = take_output(self, &next)))
+			break;
+		if (SUCCEEDED(status = fill(mine, next, at, &used, &made)) && made) {
+			const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)output->type.pbFormat;
+			stop = start + (REFERENCE_TIME)made * 10000000 / max(wave->nAvgBytesPerSec, 1);
+			IMediaSample_SetActualDataLength(next, made);
+			IMediaSample_SetTime(next, &start, &stop);
+			IMediaSample_SetSyncPoint(next, IMediaSample_IsSyncPoint(sample) == S_OK);
+			IMediaSample_SetDiscontinuity(next, first && IMediaSample_IsDiscontinuity(sample) == S_OK);
+			status = deliver(output, next);
+			start = stop;
+			first = FALSE;
+		}
+		IMediaSample_Release(next);
+		at += used;
+		if (!used)
+			break;
+	}
+	if (FAILED(status))
+		mine->left = 0;
+	else {
+		mine->left -= at;
+		memmove(mine->kept, mine->kept + at, mine->left);
+	}
+	return status;
+}
+
+/* ---- the format the program tells ---- */
+
+static sounds *of_config(IAMStreamConfig *face) { return CONTAINING_RECORD(face, sounds, config); }
+static HRESULT WINAPI config_query(IAMStreamConfig *face, REFIID iid, void **out) { return IPin_QueryInterface(&output_of(&of_config(face)->base)->face, iid, out); }
+static ULONG WINAPI config_reference(IAMStreamConfig *face) { return IPin_AddRef(&output_of(&of_config(face)->base)->face); }
+static ULONG WINAPI config_release(IAMStreamConfig *face) { return IPin_Release(&output_of(&of_config(face)->base)->face); }
+
+static HRESULT WINAPI config_set(IAMStreamConfig *face, AM_MEDIA_TYPE *type)
+{
+	sounds *const mine = of_config(face);
+	pin *const input = input_of(&mine->base), *const output = output_of(&mine->base);
+	if (!type)
+		return E_POINTER;
+	if (!input->peer)
+		return VFW_E_NOT_CONNECTED;
+	if (mine->base.filter.state != State_Stopped)
+		return VFW_E_NOT_STOPPED;
+	WAVEFORMATEX *const from = wave_of(&input->type), *const to = wave_of(type);
+	const HRESULT status = !to || to->wFormatTag != mine->tag ? VFW_E_INVALIDMEDIATYPE : !from || !converts(from, to) ? E_FAIL : S_OK;
+	LocalFree(from);
+	if (FAILED(status)) {
+		LocalFree(to);
+		return status;
+	}
+	LocalFree(mine->told);
+	mine->told = to;
+	return output->peer && mine->base.filter.graph ? IFilterGraph_Reconnect(mine->base.filter.graph, &output->face) : S_OK;
+}
+
+static HRESULT give_type(sounds *self, ULONG index, AM_MEDIA_TYPE **out)
+{
+	AM_MEDIA_TYPE found;
+	const HRESULT status = input_of(&self->base)->peer ? sounds_offer(&self->base, index, &found) : offer_alone(&self->base, index, &found);
+	*out = NULL;
+	if (status != S_OK)
+		return status;
+	if (!(*out = CoTaskMemAlloc(sizeof found))) {
+		clear_type(&found);
+		return E_OUTOFMEMORY;
+	}
+	**out = found;
+	return S_OK;
+}
+
+static HRESULT WINAPI config_get(IAMStreamConfig *face, AM_MEDIA_TYPE **out)
+{
+	sounds *const mine = of_config(face);
+	return !out ? E_POINTER : input_of(&mine->base)->peer ? give_type(mine, 0, out) : VFW_E_NOT_CONNECTED;
+}
