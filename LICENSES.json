@@ -1683,6 +1683,7 @@
         "native/guest/raven-ntdll/ciphers.c",
         "native/guest/raven-ntdll/contexts.c",
         "native/guest/raven-ntdll/debug.c",
+        "native/guest/raven-ntdll/parameters.c",
         "native/guest/raven-oledb32/convert.c",
         "native/guest/raven-oledb32/data.h",
         "native/guest/raven-oledb32/errors.c",
