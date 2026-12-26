@@ -1217,3 +1217,72 @@ static void end_differences(difference_writer *self)
 	while (self->count)
 		add_low_bit(self, 0);
 }
+
+/* What the widths of a font are expected to be at a size. */
+typedef struct {
+	font_table hmtx;
+	DWORD glyphs, advances, units;
+} font_widths;
+
+static int expected_width(const font_widths *self, DWORD glyph, DWORD size)
+{
+	const DWORD at = min(glyph, self->advances - 1) * 4;
+	const DWORD advance = at + 2 <= self->hmtx.size ? get16(self->hmtx.bytes + at) : 0;
+	return ((64 * size * advance + self->units / 2) / self->units + 32) / 64;
+}
+
+enum { DEVICE_HEADER = 8, KEPT_AS_IS = 0x8000 };
+
+/* A table that would not get smaller is there as it was, but for its version. */
+static BOOL kept_as_is(const font_table *table, byte_buffer *out)
+{
+	if (table->size < 2 || get16(table->bytes) < KEPT_AS_IS)
+		return FALSE;
+	buffer_add(out, table->bytes, table->size);
+	if (!out->failed)
+		put16(out->bytes, 0xffff - get16(table->bytes));
+	return TRUE;
+}
+
+static BOOL unpack_widths(byte_reader *from, const font_widths *font, byte_buffer *out)
+{
+	const BYTE *const head = take(from, DEVICE_HEADER);
+	const DWORD records = get16(head + 2), size = get32(head + 4);
+	buffer_add(out, head, DEVICE_HEADER);
+	const BYTE *const sizes = take(from, records * 2);
+	if (from->overrun || size < font->glyphs + 2 || size > font->glyphs + 64)
+		return FALSE;
+	difference_reader differences = {from, 0, 0};
+	for (DWORD record = 0; record < records && !from->overrun; ++record) {
+		BYTE *const to = buffer_room(out, size);
+		if (!to)
+			return FALSE;
+		memcpy(to, sizes + record * 2, 2);
+		for (DWORD glyph = 0; glyph < font->glyphs; ++glyph)
+			to[2 + glyph] = (BYTE)(expected_width(font, glyph, to[0]) + take_difference(&differences));
+	}
+	return !from->overrun;
+}
+
+static BOOL pack_widths(const font_table *table, const font_widths *font, byte_buffer *out)
+{
+	const DWORD records = table->size >= DEVICE_HEADER ? get16(table->bytes + 2) : 0, size = records ? get32(table->bytes + 4) : 0;
+	if (!records || size < font->glyphs + 2 || size > font->glyphs + 64 || records > (table->size - DEVICE_HEADER) / size)
+		return FALSE;
+	buffer_add(out, table->bytes, DEVICE_HEADER);
+	for (DWORD record = 0; record < records; ++record)
+		buffer_add(out, table->bytes + DEVICE_HEADER + record * size, 2);
+	difference_writer differences = {out, 0, 0};
+	for (DWORD record = 0; record < records && out->size < table->size; ++record) {
+		const BYTE *const from = table->bytes + DEVICE_HEADER + record * size;
+		for (DWORD glyph = 0; glyph < font->glyphs; ++glyph)
+			add_difference(&differences, from[2 + glyph] - expected_width(font, glyph, from[0]));
+	}
+	end_differences(&differences);
+	return out->size < table->size;
+}
+
+enum { VERTICAL_HEADER = 6, SMALLEST_SIZE = 8 };
+
+/* How high and low a font reaches at a size, for a share of it in 2048ths. */
+static int expected_reach(int size, int share) { return (size * share + 1024) / 2048; }
