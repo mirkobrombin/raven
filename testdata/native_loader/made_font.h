@@ -186,3 +186,36 @@ static void make_font_with(made_font *font, const WCHAR *family, WORD rights, BO
 	const short across[] = {1, 0, 800, -200, 100, 800, 50, 50, 750, 1, 0, 0, 0, 0, 0, 0, 0, MADE_GLYPHS};
 	font_words(font, across, ARRAYSIZE(across));
 	font_end(font, "hhea");
+
+	font_begin(font);
+	for (int glyph = 0; glyph < MADE_GLYPHS; ++glyph) {
+		font16(font, advances[glyph]);
+		font16(font, 50);
+	}
+	font_end(font, "hmtx");
+
+	font_begin(font);
+	for (int glyph = 0; glyph <= MADE_GLYPHS; ++glyph)
+		font16(font, offsets[glyph] / 2);
+	font_end(font, "loca");
+
+	font_begin(font);
+	const short most[] = {1, 0, MADE_GLYPHS, 4, 1, 4, 1, 1, 0, 0, hinted, 0, hinted ? 64 : 0, hinted ? 32 : 0, 1, 1};
+	font_words(font, most, ARRAYSIZE(most));
+	font_end(font, "maxp");
+
+	font_begin(font);
+	font_name(font, names, ARRAYSIZE(names));
+	font_end(font, "name");
+
+	font_begin(font);
+	const short postscript[] = {3, 0, 0, 0, -100, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	font_words(font, postscript, ARRAYSIZE(postscript));
+	font_end(font, "post");
+	font_hint_table(font, "prep");
+	font_place(font->bytes + head + 8, 0xb1b0afba - font_sum(font->bytes, font->size));
+}
+
+static void make_font(made_font *font, const WCHAR *family, WORD rights) { make_font_with(font, family, rights, FALSE); }
+
+#endif
