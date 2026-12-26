@@ -1751,6 +1751,7 @@
         "native/guest/raven-small/newdev.c",
         "native/guest/raven-small/olepro32.def",
         "native/guest/raven-small/powrprof.c",
+        "native/guest/raven-small/prntvpt.c",
         "native/guest/raven-small/qwave.c",
         "native/guest/raven-small/rasdlg.c",
         "native/guest/raven-small/riched32.c",
