@@ -465,62 +465,6 @@ std::vector<std::string> guest_strings(ApiCall &call, uint64_t address, int32_t 
 	return strings;
 }
 
-GLenum buffer_binding(GLenum target)
-{
-	switch (target) {
-	case GL_ARRAY_BUFFER: return GL_ARRAY_BUFFER_BINDING;
-	case GL_ELEMENT_ARRAY_BUFFER: return GL_ELEMENT_ARRAY_BUFFER_BINDING;
-	case GL_PIXEL_PACK_BUFFER: return GL_PIXEL_PACK_BUFFER_BINDING;
-	case GL_PIXEL_UNPACK_BUFFER: return GL_PIXEL_UNPACK_BUFFER_BINDING;
-	case GL_UNIFORM_BUFFER: return GL_UNIFORM_BUFFER_BINDING;
-	case GL_TEXTURE_BUFFER: return GL_TEXTURE_BUFFER_BINDING;
-	case GL_TRANSFORM_FEEDBACK_BUFFER: return GL_TRANSFORM_FEEDBACK_BUFFER_BINDING;
-	case GL_COPY_READ_BUFFER: return GL_COPY_READ_BUFFER_BINDING;
-	case GL_COPY_WRITE_BUFFER: return GL_COPY_WRITE_BUFFER_BINDING;
-	case GL_DRAW_INDIRECT_BUFFER: return GL_DRAW_INDIRECT_BUFFER_BINDING;
-	case GL_QUERY_BUFFER: return GL_QUERY_BUFFER_BINDING;
-	default: return 0;
-	}
-}
-
-GLuint bound_buffer(GLenum binding)
-{
-	GLint buffer = 0;
-	if (binding) glGetIntegerv(binding, &buffer);
-	return GLuint(buffer);
-}
-
-// The pixels an upload reads: guest memory, or an offset into the bound unpack buffer, which must lie inside it. A null pointer is
-// accepted only where the call allocates without reading.
-const void *unpack_data(ApiCall &call, uint64_t address, size_t size, std::vector<uint8_t> &bytes, bool null_allowed = false)
-{
-	if (bound_buffer(GL_PIXEL_UNPACK_BUFFER_BINDING)) {
-		GLint64 capacity = 0;
-		glGetBufferParameteri64v(GL_PIXEL_UNPACK_BUFFER, GL_BUFFER_SIZE, &capacity);
-		if (capacity < 0 || address > uint64_t(capacity) || size > uint64_t(capacity) - address)
-			throw std::runtime_error("OpenGL upload offset exceeds its buffer");
-		return reinterpret_cast<const void *>(address);
-	}
-	if (!address && null_allowed) return nullptr;
-	bytes = call.read(address, size);
-	return bytes.data();
-}
-
-// Pixels a read-back writes: into guest memory, or at an offset into the bound pack buffer, which must lie inside it.
-template<typename Read> void pack_output(ApiCall &call, uint64_t address, size_t size, Read read)
-{
-	if (bound_buffer(GL_PIXEL_PACK_BUFFER_BINDING)) {
-		GLint64 capacity = 0;
-		glGetBufferParameteri64v(GL_PIXEL_PACK_BUFFER, GL_BUFFER_SIZE, &capacity);
-		if (capacity < 0 || address > uint64_t(capacity) || size > uint64_t(capacity) - address)
-			throw std::runtime_error("OpenGL read-back offset exceeds its buffer");
-		read(reinterpret_cast<void *>(address));
-		return;
-	}
-	if (size > (256ULL << 20)) throw std::runtime_error("OpenGL read-back exceeds bounds");
-	output<uint8_t>(call, address, size, [&](uint8_t *bytes) { read(bytes); });
-}
-
 }
 
 struct OpenGLBridge::State {
@@ -530,7 +474,9 @@ struct OpenGLBridge::State {
 	NativeWindows &windows;
 	NativeThreads *threads = nullptr;
 	EGLDisplay display = EGL_NO_DISPLAY;
+	// The configuration plain formats have, and the formats a window can take, whose numbers count from 1.
 	EGLConfig config = nullptr;
+	std::vector<WglFormat> known;
 	// Whether contexts draw to host windows, and on which window system; without one they draw to offscreen buffers.
 	bool windowed = false;
 	// Windows shows an OpenGL window opaque whatever alpha its pixels hold, and a game that never writes alpha leaves it at zero. A
@@ -541,6 +487,9 @@ struct OpenGLBridge::State {
 	uint64_t queued_draws = 0;
 	struct Context {
 		EGLContext host;
+		// The pixel format it is for, and what it was made with, which sharing lists makes it with again.
+		uint32_t format = 1;
+		std::vector<EGLint> attributes{};
 		uint32_t owner = 0;
 		int interval = 1;
 		bool used = false, arrays_valid = false, elements = false;
@@ -551,15 +500,19 @@ struct OpenGLBridge::State {
 		// The feedback or selection buffer the driver fills while the render mode lasts, copied to the guest's when it ends.
 		struct Capture { uint64_t address = 0; std::vector<uint8_t> bytes; };
 		Capture feedback{}, selection{};
+		// What the driver offers, found when first asked for: the version, ten times the major number and the minor one, and the extensions
+		// Raven has all the calls of, in the driver's order.
+		int version = 0;
+		std::vector<std::string> extensions{};
+		std::set<std::string, std::less<>> extension_names{};
+		std::unique_ptr<OpenGLDebug> debug{};
 	};
 	// Sync objects by the token the guest holds, so that the guest never hands the driver an address.
 	std::map<uint64_t, GLsync> syncs;
 	uint64_t next_sync = 0x5900000000000001ULL;
-	// A buffer range the guest mapped: guest memory stands in for the driver's mapping, filled from the buffer when the guest reads it,
-	// and written to the buffer when the guest unmaps or flushes it. Keyed by context and buffer name.
-	struct Mapping { uint64_t address = 0, offset = 0, length = 0; GLbitfield access = 0; };
-	std::map<std::pair<uint64_t, GLuint>, Mapping> mappings;
-	struct Current { uint64_t context = 0, dc = 0; };
+	BufferMappings mappings{process};
+	GuestInvoke invoke;
+	struct Current { uint64_t context = 0, dc = 0, read_dc = 0; };
 	struct Surface {
 		EGLSurface host = EGL_NO_SURFACE;
 #ifdef RAVEN_OPENGL_WAYLAND
@@ -577,6 +530,8 @@ struct OpenGLBridge::State {
 	std::map<uint64_t, uint32_t> formats;
 	std::map<std::string, uint64_t> strings;
 	uint64_t next_context = 0x4700000000000001ULL;
+	GluBridge glu{process};
+	std::function<std::optional<std::pair<uint32_t, ApiHandler>>(std::string_view)> find_drawing;
 
 	~State()
 	{
