@@ -1368,3 +1368,89 @@ static BOOL pack_group(const font_table *table, DWORD place, byte_buffer *out)
 	end_differences(&differences);
 	return TRUE;
 }
+
+/* The groups are written in the order of their places, each once, and the shapes name their new places. */
+static BOOL pack_heights(const font_table *table, byte_buffer *out)
+{
+	const DWORD ratios = table->size >= VERTICAL_HEADER ? get16(table->bytes + 4) : 0, places = VERTICAL_HEADER + ratios * 4;
+	if (!ratios || places + ratios * 2 > table->size)
+		return FALSE;
+	buffer_add(out, table->bytes, places + ratios * 2);
+	DWORD groups = 0;
+	for (DWORD done = 0;;) {
+		DWORD next = 0x10000;
+		for (DWORD ratio = 0; ratio < ratios; ++ratio) {
+			const DWORD place = get16(table->bytes + places + ratio * 2);
+			if (place > done && place < next)
+				next = place;
+		}
+		if (next == 0x10000)
+			break;
+		const DWORD begun = out->size;
+		if (!pack_group(table, next, out) || out->failed || out->size >= table->size)
+			return FALSE;
+		for (DWORD ratio = 0; ratio < ratios; ++ratio)
+			if (get16(table->bytes + places + ratio * 2) == next)
+				put16(out->bytes + places + ratio * 2, begun);
+		done = next;
+		++groups;
+	}
+	return groups == get16(table->bytes + 2);
+}
+
+/* ---- the font ---- */
+
+enum { PACKED_HEADER = 10, PACKED_VERSION = 3, HEAD_UNITS = 18, HEAD_PLACES = 50, WIDE_METRICS = 34 };
+
+/* What the tables that change need of the ones that do not. */
+static BOOL measure_font(font_table *tables, DWORD count, font_widths *widths, BOOL *long_places)
+{
+	const font_table head = *table_of(tables, count, FONT_TAG('h', 'e', 'a', 'd')), hhea = *table_of(tables, count, FONT_TAG('h', 'h', 'e', 'a')),
+		maxp = *table_of(tables, count, FONT_TAG('m', 'a', 'x', 'p'));
+	widths->hmtx = *table_of(tables, count, FONT_TAG('h', 'm', 't', 'x'));
+	if (head.size < HEAD_PLACES + 2 || maxp.size < 6 || hhea.size < WIDE_METRICS + 2)
+		return FALSE;
+	widths->glyphs = get16(maxp.bytes + 4);
+	widths->advances = get16(hhea.bytes + WIDE_METRICS);
+	widths->units = get16(head.bytes + HEAD_UNITS);
+	*long_places = get16(head.bytes + HEAD_PLACES) != 0;
+	return widths->glyphs && widths->advances && widths->units;
+}
+
+static BOOL unpack_tables(font_table *tables, DWORD count, const byte_buffer *blocks, byte_buffer *made)
+{
+	font_widths widths;
+	BOOL long_places;
+	if (!measure_font(tables, count, &widths, &long_places))
+		return FALSE;
+	enum { GLYF, LOCA, CVT, HDMX, VDMX };
+	static const DWORD tags[] = {FONT_TAG('g', 'l', 'y', 'f'), FONT_TAG('l', 'o', 'c', 'a'), FONT_TAG('c', 'v', 't', ' '), FONT_TAG('h', 'd', 'm', 'x'), FONT_TAG('V', 'D', 'M', 'X')};
+	for (int part = 0; part < ARRAYSIZE(tags); ++part) {
+		font_table *const table = table_of(tables, count, tags[part]);
+		byte_reader from = {table->bytes, table->size, 0, FALSE};
+		BOOL read = TRUE;
+		if (!table->tag || (part != LOCA && !table->size))
+			continue;
+		if (part == GLYF) {
+			/* Its size is not to be trusted: what follows it may be part of it. */
+			outline_reader reader = {{table->bytes, (DWORD)(blocks[0].bytes + blocks[0].size - table->bytes), 0, FALSE}, {blocks[1].bytes, blocks[1].size, 0, FALSE}, {blocks[2].bytes, blocks[2].size, 0, FALSE}};
+			buffer_room(&made[LOCA], (widths.glyphs + 1) * (long_places ? 4 : 2));
+			read = !made[LOCA].failed && unpack_outlines(&reader, widths.glyphs, long_places, &made[GLYF], &made[LOCA]);
+			if (reader.values.values)
+				HeapFree(GetProcessHeap(), 0, reader.values.values);
+			if (reader.points.points)
+				HeapFree(GetProcessHeap(), 0, reader.points.points);
+		} else if (part == CVT) {
+			read = unpack_values(&from, &made[CVT]);
+		} else if (part == HDMX) {
+			read = kept_as_is(table, &made[HDMX]) || unpack_widths(&from, &widths, &made[HDMX]);
+		} else if (part == VDMX) {
+			read = kept_as_is(table, &made[VDMX]) || unpack_heights(&from, &made[VDMX]);
+		}
+		if (!read || made[part].failed)
+			return FALSE;
+		table->bytes = made[part].bytes;
+		table->size = made[part].size;
+	}
+	return TRUE;
+}
