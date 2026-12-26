@@ -321,3 +321,101 @@ void NativeWindows::register_clipboard_api(ApiRegistry &registry)
 		if (!opened_here(state, environment.thread_id())) {
 			call.fail(error_clipboard_not_open);
 			return;
+		}
+		const auto *entry = state.find(call.u32(0));
+		if (!entry) {
+			call.fail(error_not_found);
+			return;
+		}
+		const auto bytes = entry->serial ? clipboard.bytes(entry->serial) : std::nullopt;
+		const std::array<uint32_t, 7> words{entry->from, entry->kind, uint32_t(entry->serial), uint32_t(entry->serial >> 32), bytes ? uint32_t(bytes->size()) : 0,
+			uint32_t(state.owner), uint32_t(state.owner >> 32)};
+		call.write(call[1], {reinterpret_cast<const uint8_t *>(words.data()), sizeof words});
+		call.ret(1);
+	});
+	registry.add("RavenClipboardRead", 3, [this](ApiCall &call) {
+		const auto bytes = clipboard.bytes(call.load<uint64_t>(call[0]));
+		if (!bytes || bytes->size() > call.u32(2)) {
+			call.fail(error_not_found);
+			return;
+		}
+		call.write(call[1], *bytes);
+		call.ret(1);
+	});
+	registry.add("RavenClipboardHold", 2, [this](ApiCall &call) {
+		if (auto *const bitmap = objects.bitmap(call[0]))
+			bitmap->held = call.u32(1) != 0;
+		else if (auto *const palette = objects.palette(call[0]))
+			palette->held = call.u32(1) != 0;
+		call.ret(1);
+	});
+	registry.add("RavenClipboardRendering", 1, [this](ApiCall &call) {
+		const bool begins = call.u32(0) != 0;
+		clipboard.with([&](ClipboardState &state) { return state.rendering = begins ? this_process() : 0, true; });
+		call.ret(1);
+	});
+
+	registry.add("IsClipboardFormatAvailable", 1, [this](ApiCall &call) {
+		import_host_selection();
+		call.ret(clipboard.look().find(call.u32(0)) != nullptr);
+	});
+	registry.add("CountClipboardFormats", 0, [this](ApiCall &call) {
+		import_host_selection();
+		call.ret(clipboard.look().formats.size());
+	});
+	registry.add("EnumClipboardFormats", 1, [this](ApiCall &call) {
+		auto state = clipboard.look();
+		if (!opened_here(state, environment.thread_id())) {
+			call.fail(error_clipboard_not_open);
+			return;
+		}
+		const auto *after = call.u32(0) ? state.find(call.u32(0)) : nullptr;
+		const size_t next = !call.u32(0) ? 0 : after ? size_t(after - state.formats.data()) + 1 : state.formats.size();
+		call.set_last_error(0);
+		call.ret(next < state.formats.size() ? state.formats[next].format : 0);
+	});
+	// The first of a list of formats that the clipboard has: 0 when it is empty, -1 when it has none of them.
+	registry.add("GetPriorityClipboardFormat", 2, [this](ApiCall &call) {
+		import_host_selection();
+		auto state = clipboard.look();
+		if (state.formats.empty()) {
+			call.ret(0);
+			return;
+		}
+		const int count = call.i32(1);
+		for (int index = 0; call[0] && index < count; ++index) {
+			const auto format = call.load<uint32_t>(call[0] + uint64_t(index) * 4);
+			if (state.find(format)) {
+				call.ret(format);
+				return;
+			}
+		}
+		call.ret(uint32_t(-1));
+	});
+	registry.add("GetUpdatedClipboardFormats", 3, [this](ApiCall &call) {
+		if (!call[2]) {
+			call.fail(error_no_access);
+			return;
+		}
+		import_host_selection();
+		const auto formats = clipboard.look().formats;
+		call.store<uint32_t>(call[2], uint32_t(formats.size()));
+		if (formats.empty()) {
+			call.ret(1);
+			return;
+		}
+		if (call.u32(1) < formats.size() || !call[0]) {
+			call.fail(call.u32(1) < formats.size() ? error_insufficient_buffer : error_no_access);
+			return;
+		}
+		for (size_t index = 0; index < formats.size(); ++index)
+			call.store<uint32_t>(call[0] + index * 4, formats[index].format);
+		call.ret(1);
+	});
+	registry.add("GetClipboardOwner", 0, [this](ApiCall &call) { call.ret(clipboard.look().owner); });
+	registry.add("GetClipboardViewer", 0, [this](ApiCall &call) { call.ret(clipboard.look().viewer); });
+	registry.add("GetOpenClipboardWindow", 0, [this](ApiCall &call) { call.ret(clipboard.look().open_window); });
+	registry.add("GetClipboardSequenceNumber", 0, [this](ApiCall &call) {
+		import_host_selection();
+		call.ret(clipboard.look().sequence);
+	});
