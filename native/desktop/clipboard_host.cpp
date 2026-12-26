@@ -90,3 +90,85 @@ std::string host_lines(const std::string &text)
 			out.push_back(text[at]);
 	return out;
 }
+
+// HTML on the Windows clipboard begins with the places, in bytes, of the page and of the fragment that was copied.
+std::string windows_html(const std::string &page)
+{
+	static constexpr std::string_view opening = "<!--StartFragment-->", closing = "<!--EndFragment-->";
+	std::string body = page;
+	if (body.find(opening) == std::string::npos || body.find(closing) == std::string::npos) {
+		if (body.find("<html") != std::string::npos || body.find("<HTML") != std::string::npos)
+			body = std::string(opening) + body + std::string(closing);
+		else
+			body = "<html><body>\r\n" + std::string(opening) + body + std::string(closing) + "\r\n</body></html>";
+	}
+	const auto header = [](size_t start, size_t end, size_t first, size_t last) {
+		std::array<char, 128> text{};
+		const int length = std::snprintf(text.data(), text.size(), "Version:0.9\r\nStartHTML:%010zu\r\nEndHTML:%010zu\r\nStartFragment:%010zu\r\nEndFragment:%010zu\r\n",
+			start, end, first, last);
+		return std::string(text.data(), size_t(std::max(length, 0)));
+	};
+	const size_t length = header(0, 0, 0, 0).size();
+	return header(length, length + body.size(), length + body.find(opening) + opening.size(), length + body.find(closing)) + body;
+}
+
+std::string host_html(const std::string &text)
+{
+	const auto place = [&](std::string_view name) -> std::optional<size_t> {
+		const auto at = text.find(name);
+		if (at == std::string::npos || at > 512)
+			return std::nullopt;
+		size_t value = 0, digits = 0;
+		for (size_t index = at + name.size(); index < text.size() && std::isdigit(static_cast<unsigned char>(text[index])) && digits < 12; ++index, ++digits)
+			value = value * 10 + size_t(text[index] - '0');
+		return digits ? std::optional(value) : std::nullopt;
+	};
+	auto start = place("StartHTML:"), end = place("EndHTML:");
+	// Without a page around it, as with -1 for its start, the fragment is all there is.
+	if (!start || !end || *end <= *start || *end > text.size()) {
+		start = place("StartFragment:");
+		end = place("EndFragment:");
+	}
+	if (!start || !end || *end <= *start || *end > text.size())
+		return {};
+	return text.substr(*start, *end - *start);
+}
+
+std::string escaped(const std::string &path)
+{
+	std::string out = "file://";
+	for (const char character : path) {
+		const auto byte = static_cast<unsigned char>(character);
+		if (std::isalnum(byte) || std::strchr("/-_.~!$&'()*+,;=:@", character)) {
+			out.push_back(character);
+			continue;
+		}
+		std::array<char, 4> code{};
+		(void)std::snprintf(code.data(), code.size(), "%%%02X", byte);
+		out += code.data();
+	}
+	return out;
+}
+
+std::string plain_path(std::string_view address)
+{
+	if (!address.starts_with("file://"))
+		return {};
+	address.remove_prefix(7);
+	// The machine's name may stand before the path.
+	const auto slash = address.find('/');
+	if (slash == std::string_view::npos)
+		return {};
+	address.remove_prefix(slash);
+	std::string out;
+	const auto digit = [](char character) { return character <= '9' ? character - '0' : (character | 32) - 'a' + 10; };
+	for (size_t at = 0; at < address.size(); ++at) {
+		if (address[at] == '%' && at + 2 < address.size() && std::isxdigit(static_cast<unsigned char>(address[at + 1])) &&
+			std::isxdigit(static_cast<unsigned char>(address[at + 2]))) {
+			out.push_back(char(digit(address[at + 1]) * 16 + digit(address[at + 2])));
+			at += 2;
+		} else
+			out.push_back(address[at]);
+	}
+	return out;
+}
