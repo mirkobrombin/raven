@@ -93,3 +93,41 @@ KEEPS_FLAG(installer, AllowSourcePrompts, prompts)
 KEEPS_FLAG(installer, ForceQuiet, quiet)
 KEEPS_FLAG(installer, AttemptCloseAppsIfNecessary, close)
 KEEPS_OBJECT(installer, Updates, updates)
+
+static HRESULT WINAPI installer_get_ParentHwnd(installer *self, HWND *out) { return out ? (*out = self->parent, S_OK) : E_POINTER; }
+static HRESULT WINAPI installer_put_ParentHwnd(installer *self, HWND value) { return self->parent = value, S_OK; }
+static HRESULT WINAPI installer_put_ParentWindow(installer *self, IUnknown *value) { return set_object((IDispatch **)&self->window, (IDispatch *)value); }
+static HRESULT WINAPI installer_get_ParentWindow(installer *self, IUnknown **out) { return copy_object((IDispatch **)out, (IDispatch *)self->window); }
+static HRESULT WINAPI installer_no(installer *self, VARIANT_BOOL *out) { return out ? (*out = VARIANT_FALSE, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI installer_Begin(installer *self, IUnknown *progress, IUnknown *callback, VARIANT state, IDispatch **out)
+{
+	return out ? (*out = NULL, ready(self->updates)) : E_POINTER;
+}
+
+static HRESULT WINAPI installer_End(installer *self, IDispatch *job, IDispatch **out) { return !job || !out ? E_POINTER : (*out = NULL, E_INVALIDARG); }
+static HRESULT WINAPI installer_Install(installer *self, IDispatch **out) { return out ? (*out = NULL, ready(self->updates)) : E_POINTER; }
+static HRESULT WINAPI installer_RunWizard(installer *self, BSTR title, IDispatch **out) { return out ? (*out = NULL, ready(self->updates)) : E_POINTER; }
+static HRESULT WINAPI installer_Commit(installer *self, DWORD flags) { return S_OK; }
+
+static const void *const installer_methods[] = {BASE, (void *)installer_get_ClientApplicationID, (void *)installer_put_ClientApplicationID,
+	(void *)installer_get_IsForced, (void *)installer_put_IsForced, (void *)installer_get_ParentHwnd, (void *)installer_put_ParentHwnd,
+	(void *)installer_put_ParentWindow, (void *)installer_get_ParentWindow, (void *)installer_get_Updates, (void *)installer_put_Updates,
+	(void *)installer_Begin, (void *)installer_Begin, (void *)installer_End, (void *)installer_End, (void *)installer_Install, (void *)installer_RunWizard,
+	(void *)installer_no, (void *)installer_Install, (void *)installer_get_AllowSourcePrompts, (void *)installer_put_AllowSourcePrompts, (void *)installer_no,
+	(void *)installer_get_ForceQuiet, (void *)installer_put_ForceQuiet, (void *)installer_get_AttemptCloseAppsIfNecessary,
+	(void *)installer_put_AttemptCloseAppsIfNecessary, (void *)installer_Commit};
+static const thing_kind installer_kind = {{&IID_IUpdateInstaller, &IID_IUpdateInstaller2, &IID_IUpdateInstaller3, &IID_IUpdateInstaller4}, installer_members,
+	ARRAYSIZE(installer_members), installer_end, .type = L"IUpdateInstaller4"};
+
+HRESULT installer_new(BSTR client, IDispatch **out)
+{
+	installer *const made = thing_new(sizeof *made, installer_methods, &installer_kind);
+	if (made) {
+		made->prompts = VARIANT_TRUE;
+		set_text(&made->client, client);
+	}
+	return give_new(made, out);
+}
+
+HRESULT installer_create(IDispatch **out) { return installer_new(NULL, out); }
