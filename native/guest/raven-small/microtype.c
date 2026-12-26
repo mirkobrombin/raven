@@ -192,3 +192,99 @@ static void write_bits(bit_writer *self, DWORD value, DWORD count)
 /* ---- codes that adapt ---- */
 
 enum { PLAIN_CODES = 256, CHUNKS = 8, LONGEST_DISTANCE = 8, REPEATS = 3, MOST_CODES = PLAIN_CODES + CHUNKS * LONGEST_DISTANCE + REPEATS, DISTANT = 512 };
+
+/* A tree of weights where each node weighs no less than the ones after it, and its root is node 1. */
+typedef struct {
+	short up[2 * MOST_CODES], left[2 * MOST_CODES], right[2 * MOST_CODES], code[2 * MOST_CODES], leaf[MOST_CODES];
+	DWORD weight[2 * MOST_CODES];
+} code_tree;
+
+static void set_node(code_tree *self, short node, short left, short right, short code)
+{
+	self->left[node] = left;
+	self->right[node] = right;
+	self->code[node] = code;
+	if (code >= 0) {
+		self->leaf[code] = node;
+	} else {
+		self->up[left] = node;
+		self->up[right] = node;
+	}
+}
+
+static void swap_nodes(code_tree *self, short one, short other)
+{
+	const short left = self->left[one], right = self->right[one], code = self->code[one];
+	set_node(self, one, self->left[other], self->right[other], self->code[other]);
+	set_node(self, other, left, right, code);
+}
+
+/* A node that gets heavier first changes places with the first of those that weigh as much. */
+static void count_code(code_tree *self, DWORD code)
+{
+	short node = self->leaf[code];
+	while (node != 1) {
+		short first = node;
+		while (first > 2 && self->weight[first - 1] == self->weight[node])
+			--first;
+		if (first != node) {
+			swap_nodes(self, node, first);
+			node = first;
+		}
+		++self->weight[node];
+		node = self->up[node];
+	}
+	++self->weight[1];
+}
+
+static void begin_tree(code_tree *self, DWORD codes)
+{
+	memset(self, 0, sizeof *self);
+	for (DWORD at = 0; at < codes; ++at) {
+		self->weight[codes + at] = 1;
+		set_node(self, (short)(codes + at), -1, -1, (short)at);
+	}
+	for (DWORD node = codes - 1; node; --node) {
+		set_node(self, (short)node, (short)(node * 2), (short)(node * 2 + 1), -1);
+		self->weight[node] = self->weight[node * 2] + self->weight[node * 2 + 1];
+	}
+	if (codes > PLAIN_CODES) {
+		/* What is likely before anything was met: the nearest copies, and the same byte again. */
+		count_code(self, PLAIN_CODES);
+		count_code(self, PLAIN_CODES + 1);
+		for (int time = 0; time < 12; ++time)
+			count_code(self, codes - 3);
+		for (int time = 0; time < 6; ++time)
+			count_code(self, codes - 2);
+	} else {
+		for (int time = 0; time < 2; ++time)
+			for (DWORD code = 0; code < codes; ++code)
+				count_code(self, code);
+	}
+}
+
+static DWORD read_code(code_tree *self, bit_reader *bits)
+{
+	short node = 1;
+	while (self->code[node] < 0)
+		node = read_bit(bits) ? self->right[node] : self->left[node];
+	const DWORD code = self->code[node];
+	count_code(self, code);
+	return code;
+}
+
+static void write_code(code_tree *self, bit_writer *bits, DWORD code)
+{
+	BYTE path[2 * MOST_CODES];
+	DWORD length = 0;
+	for (short node = self->leaf[code]; node != 1; node = self->up[node])
+		path[length++] = self->right[self->up[node]] == node;
+	while (length--)
+		write_bit(bits, path[length]);
+	count_code(self, code);
+}
+
+/* ---- blocks ---- */
+
+/* What copies can be made of before there is anything: every pair of a small number and a byte below 96, and every byte four times. */
+enum { PRELOADED = 32 * 96 * 2 + 256 * 4, SHORTEST_COPY = 2, HASHES = 4096, MOST_TRIES = 64 };
