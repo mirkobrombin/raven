@@ -472,3 +472,100 @@ static void stream(IBaseFilter *filter, IPin *in, IPin *out, const AM_MEDIA_TYPE
 	IMemInputPin_Release(memory);
 	IPin_Disconnect(out);
 }
+
+/* Joins the input with a type, tells what is offered then, and streams with a few of the offers. */
+static void convert(const char *name, const GUID *id, const AM_MEDIA_TYPE *type, LONG size, int streams)
+{
+	IBaseFilter *const filter = make(name, id);
+	if (!filter)
+		return;
+	IFilterGraph *graph = NULL;
+	CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IFilterGraph, (void **)&graph);
+	IFilterGraph_AddFilter(graph, filter, L"filter");
+	IPin *const in = pin_at(filter, 0), *const out = pin_at(filter, 1);
+	given_type = type;
+	note("%s", name);
+	note(": accepts %x", (UINT)IPin_QueryAccept(in, type));
+	const HRESULT status = IPin_ReceiveConnection(in, &source, type);
+	note(" joins %x\n", (UINT)status);
+	int count = 0;
+	if (SUCCEEDED(status)) {
+		tell_types(in, "in");
+		tell_types(out, "out");
+		note(" own back %x\n", (UINT)IPin_QueryAccept(out, type));
+		for (AM_MEDIA_TYPE *offer; (offer = type_at(out, count)); ++count) {
+			note(" %x", (UINT)IPin_QueryAccept(out, offer));
+			free_type(offer);
+		}
+		note("\n");
+		for (int at = 0; at < min(count, streams); ++at) {
+			AM_MEDIA_TYPE *const offer = type_at(out, at);
+			stream(filter, in, out, offer, size);
+			free_type(offer);
+		}
+	}
+	IPin_Disconnect(in);
+	IPin_Release(in);
+	IPin_Release(out);
+	IFilterGraph_Release(graph);
+	note(" left %d\n", (int)IBaseFilter_Release(filter));
+}
+
+/* ---- the streams ---- */
+
+static AM_MEDIA_TYPE sound_type(const GUID *kind, WAVEFORMATEX *wave, int size)
+{
+	return (AM_MEDIA_TYPE){MEDIATYPE_Audio, *kind, TRUE, FALSE, wave->nBlockAlign, FORMAT_WaveFormatEx, NULL, size, (BYTE *)wave};
+}
+
+static void sounds(void)
+{
+	WAVEFORMATEX plain = {WAVE_FORMAT_PCM, 1, 8000, 16000, 2, 16, 0}, law = {WAVE_FORMAT_MULAW, 1, 8000, 8000, 1, 8, 0}, stereo = {WAVE_FORMAT_PCM, 2, 44100, 176400, 4, 16, 0},
+		odd = {0x7777, 1, 8000, 8000, 1, 8, 0};
+	IMAADPCMWAVEFORMAT packed = {{WAVE_FORMAT_IMA_ADPCM, 1, 8000, 4055, 256, 4, 2}, 505};
+	const GUID law_kind = {WAVE_FORMAT_MULAW, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}}, packed_kind = {WAVE_FORMAT_IMA_ADPCM, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}},
+		odd_kind = {0x7777, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+	for (int at = 0; at < 4096; ++at)
+		input_bytes[at] = (BYTE)(at * 7 + at / 64);
+	AM_MEDIA_TYPE type = sound_type(&law_kind, &law, sizeof law);
+	convert("mu-law", &class_sound, &type, 320, 3);
+	type.subtype = GUID_NULL;
+	convert("mu-law without a kind", &class_sound, &type, 320, 0);
+	type = sound_type(&MEDIASUBTYPE_PCM, &plain, sizeof plain);
+	convert("plain", &class_sound, &type, 320, 2);
+	type = sound_type(&MEDIASUBTYPE_PCM, &stereo, sizeof stereo);
+	convert("plain stereo", &class_sound, &type, 1764, 1);
+	for (int at = 0; at < 1024; ++at)
+		input_bytes[at] = at % 256 < 4 ? 0 : (BYTE)(at * 5);
+	type = sound_type(&packed_kind, &packed.wfx, sizeof packed);
+	convert("packed", &class_sound, &type, 512, 1);
+	type = sound_type(&odd_kind, &odd, sizeof odd);
+	convert("odd", &class_sound, &type, 320, 1);
+	type.majortype = MEDIATYPE_Video;
+	convert("not sound", &class_sound, &type, 320, 1);
+}
+
+/* ---- the format the sound converter is told to give ---- */
+
+/* A bag that names what is asked of it and has a codec's number. */
+static HRESULT WINAPI bag_query(IPropertyBag *self, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IPropertyBag) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI bag_count(IPropertyBag *self) { return (void)self, 2; }
+
+static HRESULT WINAPI bag_read(IPropertyBag *self, LPCOLESTR name, VARIANT *value, IErrorLog *log)
+{
+	(void)self, (void)log;
+	note(" reads \"%S", name);
+	note("\" as %d", V_VT(value));
+	V_VT(value) = VT_I4;
+	V_I4(value) = WAVE_FORMAT_MULAW;
+	return S_OK;
+}
+
+static HRESULT WINAPI bag_write(IPropertyBag *self, LPCOLESTR name, VARIANT *value) { return (void)self, note(" writes \"%S\" %d %d", name, V_VT(value), (int)V_I4(value)), S_OK; }
+static IPropertyBagVtbl bag_table = {bag_query, bag_count, bag_count, bag_read, bag_write};
+static IPropertyBag bag = {&bag_table};
