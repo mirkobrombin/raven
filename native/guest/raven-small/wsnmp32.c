@@ -822,3 +822,73 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpFreePdu(HSNMP_PDU pdu)
 {
 	return release(pdu, OBJECT_PDU);
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetPduData(HSNMP_PDU given, smiLPINT kind, smiLPINT32 request, smiLPINT status, smiLPINT index, LPHSNMP_VBL values)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *pdu, *list;
+	EnterCriticalSection(&lock);
+	if ((pdu = found(given, OBJECT_PDU))) {
+		if (!kind && !request && !status && !index && !values)
+			fail(pdu->session, SNMPAPI_NOOP);
+		else {
+			done = SNMPAPI_SUCCESS;
+			if (kind)
+				*kind = pdu->pdu.kind;
+			if (request)
+				*request = pdu->pdu.request;
+			if (status)
+				*status = pdu->pdu.status;
+			if (index)
+				*index = pdu->pdu.index;
+			if (values) {
+				*values = NULL;
+				if (!(list = make(pdu->session, OBJECT_VBL)))
+					done = SNMPAPI_FAILURE;
+				else if (!copy_values(&list->values, &pdu->pdu.values)) {
+					discard(list);
+					done = fail(pdu->session, SNMPAPI_ALLOC_ERROR);
+				} else
+					*values = list->handle;
+			}
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSetPduData(HSNMP_PDU given, const smiINT *kind, const smiINT32 *request, const smiINT *repeaters, const smiINT *repetitions,
+	const HSNMP_VBL *values)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *pdu, *list = NULL;
+	SnmpVarBindList copy;
+	EnterCriticalSection(&lock);
+	if ((pdu = found(given, OBJECT_PDU))) {
+		if (!kind && !request && !repeaters && !repetitions && !values)
+			fail(pdu->session, SNMPAPI_NOOP);
+		else if (values && !(list = found(*values, OBJECT_VBL)))
+			fail(pdu->session, SNMPAPI_VBL_INVALID);
+		else if (list && !copy_values(&copy, &list->values))
+			fail(pdu->session, SNMPAPI_ALLOC_ERROR);
+		else {
+			done = SNMPAPI_SUCCESS;
+			if (kind)
+				pdu->pdu.kind = *kind;
+			if (request)
+				pdu->pdu.request = *request;
+			if (repeaters)
+				pdu->pdu.status = *repeaters;
+			if (repetitions)
+				pdu->pdu.index = *repetitions;
+			if (list) {
+				free_values(&pdu->pdu.values);
+				pdu->pdu.values = copy;
+			}
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+/* ---- Computers and communities ---- */
