@@ -96,3 +96,100 @@ static void *lay(struct layout *to, const void *data, DWORD size)
 	to->used += (size + 7) & ~7;
 	return at;
 }
+
+static BOOL lay_property(struct layout *to, CRYPT_ATTRIBUTE *attribute, CRYPT_ATTR_BLOB *value, PCCERT_CONTEXT certificate, DWORD property)
+{
+	struct buffer octets = {0};
+	char name[64];
+	BYTE *data;
+	DWORD size = 0;
+	if (!CertGetCertificateContextProperty(certificate, property, NULL, &size) || !(data = crypt_allocate(size + 1)))
+		return FALSE;
+	const BOOL done = CertGetCertificateContextProperty(certificate, property, data, &size);
+	if (done)
+		der_put(&octets, DER_OCTETS, data, size);
+	crypt_free(data);
+	if (!done || octets.failed) {
+		buffer_free(&octets);
+		return FALSE;
+	}
+	const DWORD length = wsprintfA(name, PROPERTY_NAMES "%lu", property) + 1;
+	void *const text = lay(to, name, length), *const bytes = lay(to, octets.data, octets.size);
+	if (to->block) {
+		attribute->pszObjId = text;
+		attribute->cValue = 1;
+		attribute->rgValue = value;
+		value->cbData = octets.size;
+		value->pbData = bytes;
+	}
+	buffer_free(&octets);
+	return TRUE;
+}
+
+static BOOL lay_entry(struct layout *to, PCCERT_CONTEXT certificate, DWORD count, DWORD option_count, const CRYPT_ATTRIBUTE *options)
+{
+	CTL_ENTRY *const entry = (CTL_ENTRY *)to->block;
+	CRYPT_ATTRIBUTE *const attributes = entry ? (CRYPT_ATTRIBUTE *)(entry + 1) : NULL;
+	CRYPT_ATTR_BLOB *const values = attributes ? (CRYPT_ATTR_BLOB *)(attributes + count + option_count) : NULL;
+	BYTE hash[20];
+	DWORD at = 0, size = sizeof hash;
+	if (!CertGetCertificateContextProperty(certificate, CERT_SHA1_HASH_PROP_ID, hash, &size))
+		return FALSE;
+	void *const subject = lay(to, hash, size);
+	if (entry) {
+		entry->SubjectIdentifier.cbData = size;
+		entry->SubjectIdentifier.pbData = subject;
+		entry->cAttribute = count + option_count;
+		entry->rgAttribute = attributes;
+	}
+	for (DWORD property = 0; at < count && (property = CertEnumCertificateContextProperties(certificate, property));)
+		if (travels(property)) {
+			if (!lay_property(to, attributes ? attributes + at : NULL, values ? values + at : NULL, certificate, property))
+				return FALSE;
+			++at;
+		}
+	for (DWORD each = 0; each < option_count; ++each) {
+		const CRYPT_ATTRIBUTE *const option = &options[each];
+		void *const text = lay(to, option->pszObjId, lstrlenA(option->pszObjId) + 1);
+		CRYPT_ATTR_BLOB *const own = lay(to, option->rgValue, option->cValue * sizeof *own);
+		for (DWORD value = 0; value < option->cValue; ++value) {
+			void *const bytes = lay(to, option->rgValue[value].pbData, option->rgValue[value].cbData);
+			if (own)
+				own[value].pbData = bytes;
+		}
+		if (attributes) {
+			attributes[count + each].pszObjId = text;
+			attributes[count + each].cValue = option->cValue;
+			attributes[count + each].rgValue = own;
+		}
+	}
+	return TRUE;
+}
+
+BOOL WINAPI CertCreateCTLEntryFromCertificateContextProperties(PCCERT_CONTEXT certificate, DWORD option_count, CRYPT_ATTRIBUTE *options, DWORD flags, void *reserved,
+	CTL_ENTRY *entry, DWORD *size)
+{
+	DWORD count = 0;
+	if (!certificate || !size)
+		return refuse((DWORD)E_INVALIDARG);
+	/* A list of a chain also says whose the certificate is. */
+	work_out(certificate, CERT_MD5_HASH_PROP_ID);
+	if (flags & CTL_ENTRY_FROM_PROP_CHAIN_FLAG) {
+		work_out(certificate, CERT_KEY_IDENTIFIER_PROP_ID);
+		work_out(certificate, CERT_SUBJECT_NAME_MD5_HASH_PROP_ID);
+	}
+	for (DWORD property = 0; (property = CertEnumCertificateContextProperties(certificate, property));)
+		count += travels(property);
+	const DWORD fixed = sizeof *entry + (count + option_count) * sizeof *entry->rgAttribute + count * sizeof *entry->rgAttribute->rgValue;
+	struct layout measured = {NULL, fixed, fixed}, made = {(BYTE *)entry, fixed, fixed};
+	if (!lay_entry(&measured, certificate, count, option_count, options))
+		return FALSE;
+	const DWORD room = *size;
+	*size = measured.used;
+	if (entry && room < measured.used)
+		return refuse(ERROR_MORE_DATA);
+	if (entry && !lay_entry(&made, certificate, count, option_count, options))
+		return FALSE;
+	SetLastError(ERROR_SUCCESS);
+	return TRUE;
+}
