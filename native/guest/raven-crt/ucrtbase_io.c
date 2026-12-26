@@ -1196,7 +1196,8 @@ static void time_date(TimeText *to, const wchar_t *format, const BrokenTime *tim
  * ones. The Universal CRT writes the date with the time of the C locale in a form of its own, the runtimes before it do not. */
 static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime *time, BOOL older)
 {
-	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7;
+	const TimeNames *const names = to->names;
+	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7, plain = names == &c_times;
 	int week_year;
 	switch (letter) {
 	case 'Y': time_number(to, year, brief ? 1 : 4, '0'); break;
@@ -1223,19 +1224,28 @@ static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime
 		break;
 	case 'w': time_number(to, time->wday, 1, '0'); break;
 	case 'u': time_number(to, since_monday + 1, 1, '0'); break;
-	case 'p': time_words(to, time->hour < 12 ? "AM" : "PM", 2); break;
-	case 'a': time_words(to, day_names[time->wday % 7], 3); break;
-	case 'A': time_words(to, day_names[time->wday % 7], 32); break;
-	case 'b': case 'h': time_words(to, month_names[time->mon % 12], 3); break;
-	case 'B': time_words(to, month_names[time->mon % 12], 32); break;
+	case 'p': time_name(to, names->_W_ampm[time->hour >= 12]); break;
+	case 'a': time_name(to, names->_W_wday_abbr[time->wday % 7]); break;
+	case 'A': time_name(to, names->_W_wday[time->wday % 7]); break;
+	case 'b': case 'h': time_name(to, names->_W_month_abbr[time->mon % 12]); break;
+	case 'B': time_name(to, names->_W_month[time->mon % 12]); break;
 	case 'Z': case 'z': time_zone(to, time->isdst, letter == 'Z'); break;
 	case 'F': time_parts(to, "Y-m-d", time, older); break;
-	case 'T': case 'X': time_parts(to, "H:M:S", time, older); break;
+	case 'X': time_format(to, names->_W_ww_timefmt, time); break;
+	case 'T': time_parts(to, "H:M:S", time, older); break;
 	case 'R': time_parts(to, "H:M", time, older); break;
-	case 'r': time_parts(to, "I:M:S p", time, older); break;
+	case 'r': plain ? time_parts(to, "I:M:S p", time, older) : time_format(to, names->_W_ww_timefmt, time); break;
 	case 'D': time_parts(to, "m/d/y", time, older); break;
-	case 'c': time_parts(to, brief ? "A, B d, Y H:M:S" : older ? "m/d/y H:M:S" : "a b e H:M:S Y", time, older); break;
-	case 'x': time_parts(to, brief ? "A, B d, Y" : "m/d/y", time, older); break;
+	case 'c':
+		if (plain && !brief && !older) {
+			time_parts(to, "a b e H:M:S Y", time, older);
+			break;
+		}
+		time_date(to, brief ? names->_W_ww_ldatefmt : names->_W_ww_sdatefmt, time);
+		time_letter(to, ' ');
+		time_format(to, names->_W_ww_timefmt, time);
+		break;
+	case 'x': time_date(to, brief ? names->_W_ww_ldatefmt : names->_W_ww_sdatefmt, time); break;
 	case 'n': time_letter(to, '\n'); break;
 	case 't': time_letter(to, '\t'); break;
 	case '%': time_letter(to, '%'); break;
@@ -1284,13 +1294,13 @@ static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_fo
 
 CRT size_t strftime(char *to, size_t capacity, const char *format, const void *time)
 {
-	TimeText text = {to, NULL, 0, capacity};
+	TimeText text = {to, NULL, 0, capacity, locale_now()->times};
 	return time_text(&text, format, NULL, time, FALSE);
 }
 
 CRT size_t wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time)
 {
-	TimeText text = {NULL, to, 0, capacity};
+	TimeText text = {NULL, to, 0, capacity, locale_now()->times};
 	return time_text(&text, NULL, format, time, FALSE);
 }
 
