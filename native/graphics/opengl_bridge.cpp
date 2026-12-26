@@ -776,6 +776,39 @@ struct OpenGLBridge::State {
 		context.owner = 0;
 	}
 
+	// The surfaces a context draws to and reads from, which are one unless the program named two windows.
+	std::pair<EGLSurface, EGLSurface> surfaces_of(uint64_t window, uint64_t read_dc)
+	{
+		const auto draw = surface(window);
+		const auto other = read_dc ? dc_window(read_dc) : 0;
+		return {draw, other && other != window ? surface(other) : draw};
+	}
+
+	// Finds what the current context offers.
+	const Context &offered(ApiCall &call)
+	{
+		auto &context = contexts.at(selected(call).context);
+		if (context.version) return context;
+		quietly(call, [&context] {
+			int major = 1, minor = 0;
+			if (const auto *text = reinterpret_cast<const char *>(glGetString(GL_VERSION))) std::sscanf(text, "%d.%d", &major, &minor);
+			context.version = major * 10 + minor;
+			const auto add = [&context](std::string name) {
+				if (offers_extension(name) && context.extension_names.insert(name).second) context.extensions.push_back(std::move(name));
+			};
+			if (major >= 3) {
+				GLint count = 0;
+				glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+				for (GLint index = 0; index < count; ++index)
+					if (const auto *text = glGetStringi(GL_EXTENSIONS, GLuint(index))) add(reinterpret_cast<const char *>(text));
+			} else if (const auto *text = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS))) {
+				std::istringstream all(text);
+				for (std::string name; all >> name;) add(name);
+			}
+		});
+		return context;
+	}
+
 	void activate(ApiCall &call)
 	{
 		const auto selected = this->selected(call);
@@ -783,9 +816,9 @@ struct OpenGLBridge::State {
 		const auto window = dc_window(selected.dc);
 		// Windows ignores a drawing call without a current context.
 		if (found == contexts.end() || !window) throw uint32_t(6);
-		const auto draw = surface(window);
-		if (eglGetCurrentContext() != found->second.host || eglGetCurrentSurface(EGL_DRAW) != draw) {
-			if (!eglMakeCurrent(display, draw, draw, found->second.host)) throw std::runtime_error("cannot bind OpenGL rendering context");
+		const auto [draw, read] = surfaces_of(window, selected.read_dc);
+		if (eglGetCurrentContext() != found->second.host || eglGetCurrentSurface(EGL_DRAW) != draw || eglGetCurrentSurface(EGL_READ) != read) {
+			if (!eglMakeCurrent(display, draw, read, found->second.host)) throw std::runtime_error("cannot bind OpenGL rendering context");
 			if (draw != EGL_NO_SURFACE && !eglSwapInterval(display, found->second.interval))
 				throw std::runtime_error("cannot restore OpenGL swap interval");
 		}
@@ -907,7 +940,7 @@ struct OpenGLBridge::State {
 		return address;
 	}
 
-	std::array<uint8_t, 40> descriptor() const
+	std::array<uint8_t, 40> descriptor(EGLConfig config) const
 	{
 		std::array<uint8_t, 40> result{};
 		result[0] = 40; result[2] = 1; result[4] = 0x25;
@@ -932,7 +965,7 @@ OpenGLBridge::OpenGLBridge(NativeProcess &process, ModuleSet &modules, DesktopOb
 
 OpenGLBridge::~OpenGLBridge() = default;
 
-// The bridge is the OpenGL of 64-bit programs unless a guest build of the libraries is supplied or RAVEN_NATIVE_OPENGL=0 turns it off.
+// The bridge is the OpenGL of every program unless a guest build of the libraries is supplied or RAVEN_NATIVE_OPENGL=0 turns it off.
 bool OpenGLBridge::enabled()
 {
 	const auto *value = std::getenv("RAVEN_NATIVE_OPENGL");
@@ -972,16 +1005,43 @@ std::span<const std::string_view> OpenGLBridge::exports()
 {
 	static const auto sorted = [] {
 		std::vector<std::string_view> result(std::begin(names), std::end(names));
+		for (const auto &call : opengl_calls()) result.push_back(call.name);
 		std::sort(result.begin(), result.end());
 		return result;
 	}();
 	return sorted;
 }
 
+void OpenGLBridge::set_guest(GuestInvoke invoke, std::function<std::optional<std::pair<uint32_t, ApiHandler>>(std::string_view)> find_drawing)
+{
+	state->glu.set_call(invoke);
+	state->invoke = std::move(invoke);
+	state->find_drawing = std::move(find_drawing);
+}
+
+uint32_t OpenGLBridge::words(std::string_view name)
+{
+	const auto *found = find_signature(name);
+	if (found) return found->words();
+	// The extension calls of WGL are in no table of the system's.
+	static constexpr std::pair<std::string_view, uint32_t> extensions[] = {
+		{"wglChoosePixelFormatARB", 6}, {"wglCreateContextAttribsARB", 3}, {"wglGetCurrentReadDCARB", 0}, {"wglGetExtensionsStringARB", 1},
+		{"wglGetExtensionsStringEXT", 0}, {"wglGetPixelFormatAttribfvARB", 6}, {"wglGetPixelFormatAttribivARB", 6}, {"wglGetSwapIntervalEXT", 0},
+		{"wglMakeContextCurrentARB", 3}, {"wglSwapIntervalEXT", 1}};
+	for (const auto &[extension, words] : extensions)
+		if (name == extension) return words;
+	return UINT32_MAX;
+}
+
 void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 {
 	auto &s = *state;
 	s.threads = &threads;
+	// The handles a 32-bit program holds are words.
+	if (s.process.mode() == NativeMode::x86) {
+		s.next_context = 0x47000001;
+		s.next_sync = 0x59000001;
+	}
 	// A host thread that ends with a binding would keep its context and surface from every other thread.
 	threads.set_host_end([&s] {
 		if (s.display == EGL_NO_DISPLAY || eglGetCurrentContext() == EGL_NO_CONTEXT) return;
@@ -998,17 +1058,23 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	};
 	const auto describe = [&s](ApiCall &call) {
 		if (!s.dc_window(call[0])) { call.fail(6); return; }
-		if (call.u32(1) != 1 || (call[3] && call.u32(2) < 40)) { call.fail(2000); return; }
 		if (!s.initialize()) { call.fail(50); return; }
-		if (call[3]) call.write(call[3], s.descriptor());
-		call.ret(1);
+		if (!call.u32(1) || call.u32(1) > s.known.size() || (call[3] && call.u32(2) < 40)) { call.fail(2000); return; }
+		if (call[3]) call.write(call[3], s.known[call.u32(1) - 1].descriptor);
+		call.ret(s.known.size());
 	};
 	const auto set = [&s](ApiCall &call) {
 		const auto window = s.dc_window(call[0]);
 		if (!window) { call.fail(6); return; }
-		if (call.u32(1) != 1 || s.formats.contains(window)) { call.fail(2000); return; }
 		if (!s.initialize()) { call.fail(50); return; }
-		s.formats[window] = 1;
+		// A window keeps its first format; setting it again changes nothing.
+		const auto [found, first] = s.formats.try_emplace(window, call.u32(1));
+		if (!first && found->second == call.u32(1)) { call.ret(1); return; }
+		if (!first || !call.u32(1) || call.u32(1) > s.known.size()) {
+			if (first) s.formats.erase(found);
+			call.fail(2000);
+			return;
+		}
 		call.ret(1);
 	};
 	const auto get = [&s](ApiCall &call) {
@@ -1032,9 +1098,11 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		registry.add(std::string(prefix) + "GetPixelFormat", 1, get);
 		registry.add(std::string(prefix) + "SwapBuffers", 1, swap);
 	}
-	registry.add("wglCreateContext", 1, [&s](ApiCall &call) {
+	const auto create = [&s](ApiCall &call, uint64_t share, std::vector<EGLint> attributes) {
 		const auto window = s.dc_window(call[0]);
 		if (!window || !s.formats.contains(window)) { call.fail(2000); return; }
+		const auto other = s.contexts.find(share);
+		if (share && other == s.contexts.end()) { call.fail(6); return; }
 		s.claim();
 		const auto context = eglCreateContext(s.display, s.config, EGL_NO_CONTEXT, nullptr);
 		if (context == EGL_NO_CONTEXT) { call.fail(50); return; }
