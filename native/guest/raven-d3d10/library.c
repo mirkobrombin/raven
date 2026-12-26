@@ -72,7 +72,9 @@ HRESULT WINAPI D3D10DisassembleEffect(ID3D10Effect *effect, BOOL color, ID3D10Bl
 
 HRESULT WINAPI D3D10ReflectShader(const void *code, SIZE_T size, ID3D10ShaderReflection **out)
 {
-	return D3DReflect(code, size, &IID_ID3D10ShaderReflection, (void **)out);
+	/* The compiler library answers no caller by this interface, so it has a name of its own for it. */
+	HRESULT (WINAPI *const reflect)(const void *, SIZE_T, void **) = (void *)GetProcAddress(GetModuleHandleW(L"d3dcompiler_47.dll"), "raven_reflect_10");
+	return reflect ? reflect(code, size, (void **)out) : E_FAIL;
 }
 
 HRESULT WINAPI D3D10GetInputSignatureBlob(const void *code, SIZE_T size, ID3D10Blob **out)
