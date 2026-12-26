@@ -35,7 +35,26 @@ static BOOL read_file(const WCHAR *path, struct buffer *out)
 struct answer {
 	DWORD content, format;
 	struct message *message;
-	const CERT_CONTEXT *certificate;
+	/* One element alone, of the kind CERT_STORE_*_CONTEXT says, or a whole store. */
+	DWORD kind;
+	const void *context;
+	HCERTSTORE store;
+};
+
+/* The kinds of elements a store holds: what each is called alone and as a store writes it, and the calls for it. */
+static const struct element_kind {
+	DWORD content, written;
+	const void *(WINAPI *create)(DWORD, const BYTE *, DWORD);
+	BOOL (WINAPI *add)(HCERTSTORE, const void *, DWORD, const void **);
+	BOOL (WINAPI *release)(const void *);
+} element_kinds[] = {
+	{0},
+	[CERT_STORE_CERTIFICATE_CONTEXT] = {CERT_QUERY_CONTENT_CERT, CERT_QUERY_CONTENT_SERIALIZED_CERT, (void *)CertCreateCertificateContext,
+		(void *)CertAddCertificateContextToStore, (void *)CertFreeCertificateContext},
+	[CERT_STORE_CRL_CONTEXT] = {CERT_QUERY_CONTENT_CRL, CERT_QUERY_CONTENT_SERIALIZED_CRL, (void *)CertCreateCRLContext, (void *)CertAddCRLContextToStore,
+		(void *)CertFreeCRLContext},
+	[CERT_STORE_CTL_CONTEXT] = {CERT_QUERY_CONTENT_CTL, CERT_QUERY_CONTENT_SERIALIZED_CTL, (void *)CertCreateCTLContext, (void *)CertAddCTLContextToStore,
+		(void *)CertFreeCTLContext},
 };
 
 static struct message *open_signed(const struct buffer *data, DWORD type)
@@ -53,13 +72,29 @@ static BOOL recognize(const struct buffer *data, DWORD expected, struct answer *
 {
 	CRYPT_DATA_BLOB blob = {data->size, data->data};
 
-	if (expected & CERT_QUERY_CONTENT_FLAG_CERT && (out->certificate = CertCreateCertificateContext(X509_ASN_ENCODING, data->data, data->size))) {
-		out->content = CERT_QUERY_CONTENT_CERT;
+	for (out->kind = CERT_STORE_CERTIFICATE_CONTEXT; out->kind < ARRAYSIZE(element_kinds); ++out->kind)
+		if (expected & 1u << element_kinds[out->kind].content &&
+			(out->context = element_kinds[out->kind].create(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, data->data, data->size))) {
+			out->content = element_kinds[out->kind].content;
+			return TRUE;
+		}
+	if (expected & CERT_QUERY_CONTENT_FLAG_SERIALIZED_STORE && (out->store = CertOpenStore(CERT_STORE_PROV_SERIALIZED, 0, 0, 0, &blob))) {
+		out->content = CERT_QUERY_CONTENT_SERIALIZED_STORE;
 		return TRUE;
 	}
+	if (CertAddSerializedElementToStore(NULL, data->data, data->size, CERT_STORE_ADD_ALWAYS, 0, CERT_STORE_ALL_CONTEXT_FLAG, &out->kind, &out->context)) {
+		out->content = element_kinds[out->kind].written;
+		if (expected & 1u << out->content)
+			return TRUE;
+		element_kinds[out->kind].release(out->context);
+	}
+	out->context = NULL;
 	if (expected & (CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED | CERT_QUERY_CONTENT_FLAG_PKCS7_UNSIGNED) && (out->message = open_signed(data, 0))) {
 		out->content = out->message->kind == CMSG_SIGNED ? CERT_QUERY_CONTENT_PKCS7_SIGNED : CERT_QUERY_CONTENT_PKCS7_UNSIGNED;
-		if (expected & 1u << out->content)
+		/* A trust list is a kind of its own. */
+		if (!lstrcmpA(out->message->inner, szOID_CTL))
+			out->content = 0;
+		if (out->content && expected & 1u << out->content)
 			return TRUE;
 		CryptMsgClose(out->message);
 		out->message = NULL;
@@ -71,7 +106,7 @@ static BOOL recognize(const struct buffer *data, DWORD expected, struct answer *
 	return FALSE;
 }
 
-/* A signature in a file is not text, so only the bytes as they are may hold one. */
+/* A signature in a file is not text, so only the bytes as they are may hold one. The file of a trust list is its own signature. */
 static BOOL recognize_embedded(const struct buffer *data, DWORD expected, struct answer *out)
 {
 	struct buffer signature = {0};
@@ -84,6 +119,12 @@ static BOOL recognize_embedded(const struct buffer *data, DWORD expected, struct
 		out->message = open_signed(&signature, 0);
 		out->content = CERT_QUERY_CONTENT_PKCS7_SIGNED_EMBED;
 		buffer_free(&signature);
+	} else if ((out->message = open_signed(data, 0))) {
+		out->content = CERT_QUERY_CONTENT_PKCS7_SIGNED_EMBED;
+		if (out->message->kind != CMSG_SIGNED || lstrcmpA(out->message->inner, szOID_CTL)) {
+			CryptMsgClose(out->message);
+			out->message = NULL;
+		}
 	}
 	return out->message != NULL;
 }
@@ -103,14 +144,16 @@ static BOOL recognize_text(const struct buffer *data, DWORD expected, struct ans
 
 static HCERTSTORE answer_store(const struct answer *answer)
 {
-	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+	const HCERTSTORE store = answer->store ? CertDuplicateStore(answer->store) : CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
 	DWORD at;
 
-	if (store && answer->certificate)
-		CertAddCertificateContextToStore(store, answer->certificate, CERT_STORE_ADD_ALWAYS, NULL);
+	if (store && answer->context)
+		element_kinds[answer->kind].add(store, answer->context, CERT_STORE_ADD_ALWAYS, NULL);
 	for (at = 0; store && answer->message && at < answer->message->certificates.count; ++at)
 		CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, answer->message->certificates.at[at].data, answer->message->certificates.at[at].size,
 			CERT_STORE_ADD_ALWAYS, NULL);
+	for (at = 0; store && answer->message && at < answer->message->revocations.count; ++at)
+		CertAddEncodedCRLToStore(store, X509_ASN_ENCODING, answer->message->revocations.at[at].data, answer->message->revocations.at[at].size, CERT_STORE_ADD_ALWAYS, NULL);
 	return store;
 }
 
@@ -153,7 +196,7 @@ BOOL WINAPI CryptQueryObject(DWORD kind, const void *object, DWORD contents, DWO
 		return FALSE;
 	}
 	if (encoding)
-		*encoding = answer.message ? PKCS_7_ASN_ENCODING | X509_ASN_ENCODING : X509_ASN_ENCODING;
+		*encoding = answer.message || answer.store || (answer.context && answer.kind == CERT_STORE_CTL_CONTEXT) ? PKCS_7_ASN_ENCODING | X509_ASN_ENCODING : X509_ASN_ENCODING;
 	if (content)
 		*content = answer.content;
 	if (format)
@@ -165,9 +208,11 @@ BOOL WINAPI CryptQueryObject(DWORD kind, const void *object, DWORD contents, DWO
 	else if (answer.message)
 		CryptMsgClose(answer.message);
 	if (context)
-		*context = answer.certificate;
-	else if (answer.certificate)
-		CertFreeCertificateContext(answer.certificate);
+		*context = answer.context;
+	else if (answer.context)
+		element_kinds[answer.kind].release(answer.context);
+	if (answer.store)
+		CertCloseStore(answer.store, 0);
 	return TRUE;
 }
 
@@ -175,7 +220,7 @@ BOOL WINAPI CryptQueryObject(DWORD kind, const void *object, DWORD contents, DWO
 BOOL WINAPI CryptMsgGetAndVerifySigner(HCRYPTMSG handle, DWORD count, HCERTSTORE *stores, DWORD flags, PCCERT_CONTEXT *signer, DWORD *index)
 {
 	struct message *message = handle;
-	const struct answer own = {0, 0, message, NULL};
+	const struct answer own = {.message = message};
 	const HCERTSTORE carried = message ? answer_store(&own) : NULL;
 	const CERT_CONTEXT *certificate = NULL;
 	DWORD at = flags & CMSG_USE_SIGNER_INDEX_FLAG && index ? *index : 0, store, size;
