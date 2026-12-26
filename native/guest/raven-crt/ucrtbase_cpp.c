@@ -40,7 +40,7 @@ __asm__(".section .drectve\n\t.ascii \" -export:?_set_new_mode@@YAHH@Z=_set_new_
 CRT int _callnewh(size_t size) { return current_new_handler && current_new_handler(size); }
 CRT void _invoke_watson(const wchar_t *expression, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t reserved)
 {
-	ExitProcess(0xc0000417);
+	TerminateProcess(GetCurrentProcess(), 0xc0000417);
 }
 CRT int _seh_filter_dll(unsigned long code, void *pointers) { return 0; }
 
