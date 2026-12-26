@@ -246,3 +246,84 @@ static const locale_name *name_of(const char *asked)
 	name->next = known_names;
 	return known_names = name;
 }
+
+static void fill_letters(crt_locale *locale)
+{
+	const unsigned page = locale->code_page;
+	CPINFO info = {1};
+	wchar_t letters[256], changed[2][256];
+	WORD types[256] = {0};
+	GetCPInfo(page, &info);
+	locale->most_bytes = page == CP_UTF8 ? 4 : (int)info.MaxCharSize;
+	locale->classes = locale->class_table + 1;
+	for (int byte = 0; byte < 256; ++byte) {
+		const char text = (char)byte;
+		letters[byte] = page == CP_UTF8 && byte >= 0x80 ? 0 : MultiByteToWideChar(page, 0, &text, 1, letters + byte, 1) == 1 ? letters[byte] : 0;
+		locale->lower[byte] = locale->upper[byte] = (unsigned char)byte;
+	}
+	GetStringTypeW(CT_CTYPE1, letters, 256, types);
+	LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, letters, 256, changed[0], 256, NULL, NULL, 0);
+	LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, letters, 256, changed[1], 256, NULL, NULL, 0);
+	for (int byte = 0; byte < 256; ++byte) {
+		BOOL lead = page == CP_UTF8 && byte >= 0xc2 && byte <= 0xf4, lost = FALSE;
+		for (int range = 0; page != CP_UTF8 && range < MAX_LEADBYTES && info.LeadByte[range]; range += 2)
+			lead |= byte >= info.LeadByte[range] && byte <= info.LeadByte[range + 1];
+		if (lead || (page == CP_UTF8 && byte >= 0x80)) {
+			locale->class_table[byte + 1] = lead ? 0x8000 : 0;
+			continue;
+		}
+		locale->class_table[byte + 1] = types[byte] & 0x3ff;
+		if (!(types[byte] & 3))
+			continue;
+		char bytes[8];
+		const int way = types[byte] & 1 ? 0 : 1;
+		if (WideCharToMultiByte(page, 0, &changed[way][byte], 1, bytes, sizeof bytes, NULL, page == CP_UTF8 ? NULL : &lost) == 1 && !lost)
+			(way ? locale->upper : locale->lower)[byte] = (unsigned char)bytes[0];
+	}
+}
+
+/* "3;2;0" becomes the bytes 3 and 2. */
+static char *grouping_of(const wchar_t *locale, LCTYPE kind)
+{
+	wchar_t text[32];
+	int length = 0;
+	ask(locale, kind, text, ARRAYSIZE(text));
+	char *const groups = calloc(1, ARRAYSIZE(text));
+	if (!groups)
+		return no_text;
+	for (const wchar_t *at = text; *at; ++at)
+		if (*at >= '1' && *at <= '9')
+			groups[length++] = (char)(*at - '0');
+	return groups;
+}
+
+static void fill_conventions(crt_locale *locale)
+{
+	LocaleConventions *const out = &locale->conventions;
+	const wchar_t *const number = locale->inner[CATEGORY_NUMERIC], *const money = locale->inner[CATEGORY_MONETARY];
+	*out = c_locale.conventions;
+#define TEXT_OF(narrow, wide, from, kind) (out->wide = kept_answer(locale->inner[from], kind), out->narrow = kept_narrow(out->wide, locale->pages[from]))
+	if (number) {
+		TEXT_OF(decimal_point, w_decimal_point, CATEGORY_NUMERIC, LOCALE_SDECIMAL);
+		TEXT_OF(thousands_sep, w_thousands_sep, CATEGORY_NUMERIC, LOCALE_STHOUSAND);
+		out->grouping = grouping_of(number, LOCALE_SGROUPING);
+	}
+	if (money) {
+		TEXT_OF(int_curr_symbol, w_int_curr_symbol, CATEGORY_MONETARY, LOCALE_SINTLSYMBOL);
+		TEXT_OF(currency_symbol, w_currency_symbol, CATEGORY_MONETARY, LOCALE_SCURRENCY);
+		TEXT_OF(mon_decimal_point, w_mon_decimal_point, CATEGORY_MONETARY, LOCALE_SMONDECIMALSEP);
+		TEXT_OF(mon_thousands_sep, w_mon_thousands_sep, CATEGORY_MONETARY, LOCALE_SMONTHOUSANDSEP);
+		TEXT_OF(positive_sign, w_positive_sign, CATEGORY_MONETARY, LOCALE_SPOSITIVESIGN);
+		TEXT_OF(negative_sign, w_negative_sign, CATEGORY_MONETARY, LOCALE_SNEGATIVESIGN);
+		out->mon_grouping = grouping_of(money, LOCALE_SMONGROUPING);
+		out->int_frac_digits = (char)number_answer(money, LOCALE_IINTLCURRDIGITS);
+		out->frac_digits = (char)number_answer(money, LOCALE_ICURRDIGITS);
+		out->p_cs_precedes = (char)number_answer(money, LOCALE_IPOSSYMPRECEDES);
+		out->p_sep_by_space = (char)number_answer(money, LOCALE_IPOSSEPBYSPACE);
+		out->n_cs_precedes = (char)number_answer(money, LOCALE_INEGSYMPRECEDES);
+		out->n_sep_by_space = (char)number_answer(money, LOCALE_INEGSEPBYSPACE);
+		out->p_sign_posn = (char)number_answer(money, LOCALE_IPOSSIGNPOSN);
+		out->n_sign_posn = (char)number_answer(money, LOCALE_INEGSIGNPOSN);
+	}
+#undef TEXT_OF
+}
