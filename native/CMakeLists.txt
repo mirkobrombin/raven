@@ -9979,6 +9979,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_network_management_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${network_management_client})
                     set_tests_properties(native_network_management_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
                 endforeach()
+                # Calls that wait on a socket another thread closes.
+                foreach(width 64 32)
+                    set(closed_socket_client ${CMAKE_CURRENT_BINARY_DIR}/closed-socket${width}.exe)
+                    add_custom_command(OUTPUT ${closed_socket_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${closed_socket_client} ${LOADER_SOURCES}/closed_socket_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/closed_socket_client.c VERBATIM)
+                    add_custom_target(closed_socket_fixture${width} ALL DEPENDS ${closed_socket_client})
+                    add_test(NAME native_closed_socket_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${closed_socket_client})
+                    set_tests_properties(native_closed_socket_x${width} PROPERTIES TIMEOUT 60)
+                endforeach()
                 # Sessions, messages and names of the library for managers of the network.
                 foreach(width 64 32)
                     set(winsnmp_client ${CMAKE_CURRENT_BINARY_DIR}/winsnmp${width}.exe)
