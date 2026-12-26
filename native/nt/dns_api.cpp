@@ -300,6 +300,62 @@ void register_queries(ApiRegistry &registry, GuestAllocator &allocator)
 	registry.add("DnsReplaceRecordSetW", 5, [](ApiCall &call) { call.ret(refused); });
 }
 
+// The same name, type and data, whatever the section and the time a record is kept; the texts of a text record count to the letter.
+bool same_record(const dns::Record &first, const dns::Record &second)
+{
+	if (first.type != second.type || first.numbers != second.numbers || first.data != second.data || !same_name(first.name, second.name))
+		return false;
+	if (first.type == dns::type_txt)
+		return first.texts == second.texts;
+	return std::equal(first.texts.begin(), first.texts.end(), second.texts.begin(), second.texts.end(), same_name);
+}
+
+void register_records(ApiRegistry &registry, GuestAllocator &allocator)
+{
+	registry.add("DnsRecordCompare", 2, [](ApiCall &call) {
+		auto first = read_records(call, call[0]), second = read_records(call, call[1]);
+		call.ret(!first.empty() && !second.empty() && same_record(first.front(), second.front()));
+	});
+	// DnsRecordSetCompare(first, second, what only the first has, what only the second has)
+	registry.add("DnsRecordSetCompare", 4, [&allocator](ApiCall &call) {
+		const std::array lists{read_records(call, call[0]), read_records(call, call[1])};
+		const auto only_in = [](const std::vector<dns::Record> &one, const std::vector<dns::Record> &other) {
+			std::vector<dns::Record> left;
+			for (const auto &record : one)
+				if (std::none_of(other.begin(), other.end(), [&](const auto &known) { return same_record(record, known); }))
+					left.push_back(record);
+			return left;
+		};
+		bool same = !lists[0].empty() || !lists[1].empty();
+		for (size_t side = 0; side < 2; ++side) {
+			const auto left = only_in(lists[side], lists[1 - side]);
+			same = same && left.empty();
+			if (!call[2 + side])
+				continue;
+			uint64_t list = 0;
+			if (!left.empty())
+				give_records(call, allocator, left, Text(std::max(1U, call.load<uint32_t>(call[side] + 2 * call.pointer_width() + 4) >> 3 & 3)), list);
+			call.store_pointer(call[2 + side], list);
+		}
+		call.ret(same);
+	});
+	// Cuts a list after the records of its first name and type, and gives the rest.
+	registry.add("DnsRecordSetDetach", 1, [](ApiCall &call) {
+		const auto records = read_records(call, call[0]);
+		uint64_t at = call[0];
+		for (size_t index = 1; index < records.size(); ++index) {
+			const uint64_t next = call.load_pointer(at);
+			if (records[index].type != records[0].type || !same_name(records[index].name, records[0].name)) {
+				call.store_pointer(at, 0);
+				call.ret(next);
+				return;
+			}
+			at = next;
+		}
+		call.ret(0);
+	});
+}
+
 void register_messages(ApiRegistry &registry, GuestAllocator &allocator)
 {
 	for (const auto &[suffix, text] : {std::pair<const char *, Text>{"W", Text::wide}, {"UTF8", Text::utf8}}) {
