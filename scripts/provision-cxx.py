@@ -572,6 +572,65 @@ extern "C++" class _CRTIMP2_PURE_IMPORT _Locinfo {""", 1),
      r"""    basic_filebuf* open(const unsigned short\g<1>        return open(reinterpret_cast<const wchar_t*>(_Filename), _Mode);
     }
 
+\g<0>""", 2),
+    # What throws the library's errors was no function of its own yet.
+    *((name, r"\[\[noreturn\]\] _CRTIMP2_PURE (void __CLRCALL_PURE_OR_CDECL _X[a-z])", r"[[noreturn]] \g<1>", count) for name, count in
+      (("inc/functional", 1), ("inc/regex", 1), ("inc/xutility", 6), ("src/locale0.cpp", 1), ("src/xthrow.cpp", 8))),
+    ("inc/xlocnum", r"int __CLRCALL_OR_CDECL _Hexdig\(", "int __CLR_OR_THIS_CALL _Hexdig(", 1),
+    ("inc/xiosbase", r"void __CLR_OR_THIS_CALL _Tidy\(\) noexcept", "void __cdecl _Tidy() noexcept", 1),
+    # Facets made for a locale of a name, and what later versions pass along.
+    ("inc/xlocale", r"    explicit __CLR_OR_THIS_CALL (codecvt|ctype)\(size_t _Refs = 0\) : (codecvt|ctype)_base\(_Refs\) \{\n", r"""protected:
+    __CLR_OR_THIS_CALL \g<1>(const char* _Locname, size_t _Refs) : \g<2>_base(_Refs) {
+        _Init(_Locinfo(_Locname));
+    }
+
+public:
+\g<0>""", 6),
+    ("inc/xlocnum", r"    // TRANSITION, ABI, unused now\n    int __CLRCALL_OR_CDECL _Getffld\(", r"""    int __CLRCALL_OR_CDECL _Getffld(char* _Ac, _InIt& _First, _InIt& _Last, const locale& _Loc) const {
+        const auto _Parse_result = _Parse_fp_with_locale(_Ac, _MAX_SIG_DIG_V1, _First, _Last, _Loc);
+        if (_Parse_result._Base == 0 || _Parse_result._Bad_grouping) {
+            *_Ac = '\\0';
+        }
+
+        return 0;
+    }
+
+\g<0>""", 1),
+    ("inc/xlocmon", r"    string _Getmfld\(_InIt& _First, _InIt& _Last, bool _Intl, ios_base& _Iosbase,\n", r"""    string_type _Getmfld(_InIt& _First, _InIt& _Last, bool _Intl, ios_base& _Iosbase) const {
+        _Elem _Atoms[12];
+        const string _Str = _Getmfld(_First, _Last, _Intl, _Iosbase, _Atoms);
+        string_type _Val(_Str.size(), _Elem{});
+        for (size_t _Idx = 0; _Idx < _Str.size(); ++_Idx) {
+            _Val[_Idx] = _Atoms[_Str[_Idx] == '-' ? 10 : _Str[_Idx] - '0'];
+        }
+
+        return _Val;
+    }
+
+\g<0>""", 1),
+    ("inc/xlocmon", r"    _OutIt _Putmfld\(\n", r"""    _OutIt _Putmfld(_OutIt _Dest, bool _Intl, ios_base& _Iosbase, _Elem _Fill, bool _Neg, string_type _Val) const {
+        return _Putmfld(_Dest, _Intl, _Iosbase, _Fill, _Neg, _Val, _STD use_facet<ctype<_Elem>>(_Iosbase.getloc()).widen('0'));
+    }
+
+\g<0>""", 1),
+    ("inc/xlocale", r"    const (locale& operator=\(const locale& _Right\) noexcept \{\n)", r"""private:
+    explicit locale(_Locimp* _Made) noexcept : _Ptr(_Made) {}
+
+public:
+    locale& _Addfac(facet* _Facptr, size_t _Id, size_t _Catmask) {
+        _Ptr->_Addfac(_Facptr, _Id);
+        if (_Catmask != 0) {
+            _Ptr->_Catmask = 0;
+            _Ptr->_Name    = "*";
+        }
+
+        return *this;
+    }
+
+    \g<1>""", 1),
+    ("inc/xlocale", r"#if !_HAS_CXX20\n(    _NODISCARD bool operator!=\(const locale& _Right\))", r"#if 1\n\g<1>", 1),
+]
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
