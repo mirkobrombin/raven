@@ -1,3 +1,0 @@
-EXPORTS
-	DXGIDeclareAdapterRemovalSupport = dxgi-backend.DXGIDeclareAdapterRemovalSupport
-	DXGIGetDebugInterface1 = dxgi-backend.DXGIGetDebugInterface1
