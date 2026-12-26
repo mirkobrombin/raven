@@ -501,3 +501,76 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 			}
 			const auto work = objects.nonclient_metrics().work_area();
 			const int32_t rect[] = {work.left, work.top, work.right, work.bottom};
+			call.write(pointer, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(rect), 16));
+			call.ret(1);
+			return;
+		}
+		// The work area is what the panels of the host's desktop leave, so another one is taken note of and given back by its owner.
+		case 0x2f: {
+			if (!pointer) {
+				call.fail(error_no_access);
+				return;
+			}
+			if (call.load<int32_t>(pointer) >= call.load<int32_t>(pointer + 8) || call.load<int32_t>(pointer + 4) >= call.load<int32_t>(pointer + 12)) {
+				call.fail(error_parameter);
+				return;
+			}
+			changed();
+			return;
+		}
+		case 0x42:
+		case 0x43:
+			if (!contrast(call, action == 0x42, pointer, ansi, keep))
+				call.ret(0);
+			else if (action == 0x42)
+				call.ret(1);
+			else
+				changed();
+			return;
+		case 0x59:
+			if (!pointer) {
+				call.fail(error_no_access);
+				return;
+			}
+			call.store_pointer(pointer, 0x04090409);
+			call.ret(1);
+			return;
+		// The pointers and the icons of the system are read again: they did not change.
+		case 0x57:
+		case 0x58: changed(); return;
+		// Changes the system takes and does nothing about: the power savers of old screens, the input language and how far a window is
+		// dragged before it is arranged.
+		case 0x51: case 0x52: case 0x55: case 0x56: case 0x5a: case 0x5b: case 0x79: case 0x7b: case 0x7f: case 0x81: case 0x83: case 0x85: case 0x87:
+		case 0x89: case 0x8b: call.ret(1); return;
+		case 0x15:
+		case 0x61: call.ret(0); return;
+		// What the system does not know, 32-bit programs are told that it is not there.
+		default: call.fail(call.pointer_width() == 4 && action > 0x98 ? 120 : error_parameter);
+		}
+	};
+	registry.add("SystemParametersInfoW", 4, [inform](ApiCall &call) { inform(call, false); });
+	registry.add("SystemParametersInfoA", 4, [inform](ApiCall &call) { inform(call, true); });
+
+	registry.add("GetDoubleClickTime", 0, [this](ApiCall &call) { call.ret(double_click_time); });
+	// 0 stands for the usual time, and none is longer than five seconds.
+	registry.add("SetDoubleClickTime", 1, [this](ApiCall &call) {
+		constexpr uint32_t usual = 500, longest = 5000;
+		const auto time = call.u32(0) ? std::min(call.u32(0), longest) : usual;
+		set_panel_value({mouse_place, u"DoubleClickSpeed", text_type, registry_text(digits(time))}, false);
+		apply_panel();
+		call.ret(1);
+	});
+	registry.add("SwapMouseButton", 1, [this](ApiCall &call) {
+		const bool swapped = objects.nonclient_metrics().swapped_buttons;
+		set_panel_value({mouse_place, u"SwapMouseButtons", text_type, registry_text(call.u32(0) ? u"1" : u"0")}, false);
+		apply_panel();
+		call.ret(swapped);
+	});
+	registry.add("GetCaretBlinkTime", 0, [this](ApiCall &call) { call.ret(caret_blink); });
+	registry.add("SetCaretBlinkTime", 1, [this](ApiCall &call) {
+		caret_blink = call.u32(0);
+		call.ret(1);
+	});
+}
+
+}
