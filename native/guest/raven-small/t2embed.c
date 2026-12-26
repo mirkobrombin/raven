@@ -85,3 +85,97 @@ static void read_name(const font_table *table, DWORD kind, WCHAR *out, DWORD roo
 		out[count] = 0;
 	}
 }
+
+/* The names again, with another family, or without the ones a font with some characters does not need. */
+static BOOL rewrite_names(const font_table *table, const WCHAR *family, BOOL fewer, byte_buffer *out)
+{
+	const BYTE *record, *text;
+	byte_buffer texts = {0};
+	DWORD count = 0;
+	buffer_add(out, table->bytes, table->size < NAME_HEAD ? table->size : NAME_HEAD);
+	for (; name_at(table, count, &record, &text); ++count) {
+		const DWORD kind = get16(record + 6), place = texts.size;
+		if (family && (kind == NAME_FAMILY || kind == NAME_TYPOGRAPHIC_FAMILY)) {
+			for (const WCHAR *letter = family; *letter; ++letter) {
+				if (get16(record) == MACINTOSH_PLATFORM)
+					buffer_byte(&texts, *letter < 128 ? *letter : '?');
+				else
+					buffer_word(&texts, *letter);
+			}
+		} else if (!fewer || (kind != NAME_UNIQUE && kind != NAME_FULL)) {
+			buffer_add(&texts, text, get16(record + 8));
+		}
+		buffer_add(out, record, 8);
+		buffer_word(out, texts.size - place);
+		buffer_word(out, place);
+	}
+	if (!out->failed && out->size >= NAME_HEAD) {
+		put16(out->bytes + 2, count);
+		put16(out->bytes + 4, NAME_HEAD + count * NAME_RECORD);
+	}
+	buffer_add(out, texts.bytes, texts.size);
+	const BOOL made = !texts.failed && !out->failed && texts.size <= 0xffff;
+	buffer_free(&texts);
+	return made;
+}
+
+/* ---- what may be done with a font ---- */
+
+static DWORD kind_of_rights(DWORD rights)
+{
+	return rights & RIGHT_EDITING ? FOR_EDITING : rights & RIGHT_PRINTING ? FOR_PRINTING : rights & RIGHT_NONE ? FOR_NOTHING : FOR_KEEPING;
+}
+
+static DWORD system_tag(char a, char b, char c, char d) { return (BYTE)a | (BYTE)b << 8 | (BYTE)c << 16 | (DWORD)(BYTE)d << 24; }
+
+EXPORT LONG WINAPI TTGetEmbeddingType(HDC canvas, ULONG *kind)
+{
+	BYTE rights[2];
+	if (!canvas)
+		return NO_DEVICE;
+	if (!kind)
+		return NO_KIND;
+	if (GetFontData(canvas, system_tag('O', 'S', '/', '2'), 8, rights, sizeof rights) != sizeof rights)
+		return NO_OUTLINES;
+	*kind = kind_of_rights(get16(rights));
+	return 0;
+}
+
+/* The fonts somebody switched embedding off for are values of a key, by their names. */
+static const WCHAR excluded[] = L"SOFTWARE\\Microsoft\\Shared Tools\\t2embed";
+
+static BOOL is_excluded(const WCHAR *face)
+{
+	HKEY key;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, excluded, 0, KEY_QUERY_VALUE, &key))
+		return FALSE;
+	const BOOL found = !RegQueryValueExW(key, face, NULL, NULL, NULL, NULL);
+	RegCloseKey(key);
+	return found;
+}
+
+static BOOL widen(const char *from, WCHAR *to, DWORD room) { return from && MultiByteToWideChar(CP_ACP, 0, from, -1, to, room); }
+
+EXPORT LONG WINAPI TTIsEmbeddingEnabledForFacename(LPCSTR name, BOOL *enabled)
+{
+	WCHAR face[LF_FULLFACESIZE];
+	if (!widen(name, face, ARRAYSIZE(face)))
+		return NO_FACE_NAME;
+	if (!enabled)
+		return NO_ENABLED;
+	*enabled = !is_excluded(face);
+	return 0;
+}
+
+EXPORT LONG WINAPI TTIsEmbeddingEnabled(HDC canvas, BOOL *enabled)
+{
+	WCHAR face[LF_FULLFACESIZE];
+	if (!canvas)
+		return NO_DEVICE;
+	if (!enabled)
+		return NO_ENABLED;
+	if (!GetTextFaceW(canvas, ARRAYSIZE(face), face))
+		return NO_DEVICE;
+	*enabled = !is_excluded(face);
+	return 0;
+}
