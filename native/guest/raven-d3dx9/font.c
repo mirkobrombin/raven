@@ -160,34 +160,32 @@ static INT draw_text(font *self, ID3DXSprite *sprite, const void *text, BOOL wid
 	}
 	const INT height = lettering_draw(&self->letters, text, wide, count, rect, format, paint_letter, &one);
 	if (own)
-		ID3DXSprite_End(work.sprite);
-	FREE(lines);
+		ID3DXSprite_End(one.sprite);
 	return height;
 }
 
 static INT WINAPI font_draw_a(ID3DXFont *iface, ID3DXSprite *sprite, const char *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
 {
-	INT length;
-	if (!text || !count)
-		return 0;
-	WCHAR *const wide = counted_wide(text, count, &length);
-	const INT height = wide && length ? font_draw_w(iface, sprite, wide, length, rect, format, color) : 0;
-	FREE(wide);
-	return height;
+	return draw_text((font *)iface, sprite, text, FALSE, count, rect, format, color);
+}
+
+static INT WINAPI font_draw_w(ID3DXFont *iface, ID3DXSprite *sprite, const WCHAR *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
+{
+	return draw_text((font *)iface, sprite, text, TRUE, count, rect, format, color);
 }
 
 static HRESULT WINAPI font_lost(ID3DXFont *iface)
 {
 	font *const self = (font *)iface;
 	if (self->pool == D3DPOOL_DEFAULT)
-		forget_glyphs(self);
+		lettering_forget(&self->letters);
 	return self->sprite ? ID3DXSprite_OnLostDevice(self->sprite) : D3D_OK;
 }
 
 static HRESULT WINAPI font_reset(ID3DXFont *iface)
 {
-	(void)iface;
-	return D3D_OK;
+	font *const self = (font *)iface;
+	return self->sprite ? ID3DXSprite_OnResetDevice(self->sprite) : D3D_OK;
 }
 
 static ID3DXFontVtbl font_methods = {font_query, font_add, font_release, font_get_device, font_get_desc_a, font_get_desc_w, font_metrics_a,
@@ -197,7 +195,6 @@ static ID3DXFontVtbl font_methods = {font_query, font_add, font_release, font_ge
 HRESULT WINAPI D3DXCreateFontIndirectW(IDirect3DDevice9 *device, const D3DXFONT_DESCW *desc, ID3DXFont **out)
 {
 	IDirect3DDevice9Ex *extended;
-	D3DCAPS9 caps;
 	if (!device || !desc || !out)
 		return D3DERR_INVALIDCALL;
 	*out = NULL;
@@ -208,18 +205,6 @@ HRESULT WINAPI D3DXCreateFontIndirectW(IDirect3DDevice9 *device, const D3DXFONT_
 	self->references = 1;
 	self->device = device;
 	IDirect3DDevice9_AddRef(device);
-	self->desc = *desc;
-	self->desc.FaceName[LF_FACESIZE - 1] = 0;
-	self->context = CreateCompatibleDC(NULL);
-	self->font = CreateFontW(desc->Height, desc->Width, 0, 0, desc->Weight, desc->Italic, FALSE, FALSE, desc->CharSet, desc->OutputPrecision,
-		CLIP_DEFAULT_PRECIS, desc->Quality, desc->PitchAndFamily, self->desc.FaceName);
-	if (!self->context || !self->font) {
-		font_free(self);
-		return D3DXERR_INVALIDDATA;
-	}
-	SelectObject(self->context, self->font);
-	SetTextAlign(self->context, TA_TOP | TA_LEFT);
-	GetTextMetricsW(self->context, &self->metrics);
 	/* The device's extended form keeps no textures of its own. */
 	self->pool = D3DPOOL_MANAGED;
 	if (SUCCEEDED(IDirect3DDevice9_QueryInterface(device, &IID_IDirect3DDevice9Ex, (void **)&extended))) {
@@ -227,12 +212,11 @@ HRESULT WINAPI D3DXCreateFontIndirectW(IDirect3DDevice9 *device, const D3DXFONT_
 		self->pool = D3DPOOL_DEFAULT;
 		self->usage = D3DUSAGE_DYNAMIC;
 	}
-	self->format = D3DFMT_A8R8G8B8;
-	IDirect3DDevice9_GetDeviceCaps(device, &caps);
-	const UINT tall = (UINT)MAX(self->metrics.tmHeight, self->metrics.tmMaxCharWidth);
-	for (self->sheet_size = 256; self->sheet_size < tall * 8 && self->sheet_size < 4096; self->sheet_size *= 2) {
+	const HRESULT result = lettering_open(&self->letters, desc, &sheets, self);
+	if (FAILED(result)) {
+		font_free(self);
+		return result;
 	}
-	self->sheet_size = MIN(self->sheet_size, caps.MaxTextureWidth ? MIN(caps.MaxTextureWidth, caps.MaxTextureHeight) : self->sheet_size);
 	*out = &self->ID3DXFont_iface;
 	return D3D_OK;
 }
@@ -242,8 +226,7 @@ HRESULT WINAPI D3DXCreateFontIndirectA(IDirect3DDevice9 *device, const D3DXFONT_
 	D3DXFONT_DESCW wide;
 	if (!desc)
 		return D3DERR_INVALIDCALL;
-	memcpy(&wide, desc, FIELD_OFFSET(D3DXFONT_DESCA, FaceName));
-	MultiByteToWideChar(CP_ACP, 0, desc->FaceName, -1, wide.FaceName, LF_FACESIZE);
+	lettering_widen(desc, &wide);
 	return D3DXCreateFontIndirectW(device, &wide, out);
 }
 
