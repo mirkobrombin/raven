@@ -879,3 +879,96 @@ static BOOL copy_parts(byte_reader *from, byte_buffer *out)
 	}
 	return instructions;
 }
+
+static BYTE flag_of(const point *points, DWORD at)
+{
+	const int x = points[at].x - (at ? points[at - 1].x : 0), y = points[at].y - (at ? points[at - 1].y : 0);
+	BYTE flag = points[at].on ? ON_CURVE : 0;
+	flag |= !x ? SAME_X : x > -256 && x < 256 ? SHORT_X | (x > 0 ? SAME_X : 0) : 0;
+	flag |= !y ? SAME_Y : y > -256 && y < 256 ? SHORT_Y | (y > 0 ? SAME_Y : 0) : 0;
+	return flag;
+}
+
+static void write_coordinate(byte_buffer *out, int step, BOOL small)
+{
+	if (small)
+		buffer_byte(out, step < 0 ? -step : step);
+	else if (step)
+		buffer_word(out, step);
+}
+
+static void write_points(byte_buffer *out, const point *points, DWORD count)
+{
+	for (DWORD at = 0, same; at < count; at += same) {
+		const BYTE flag = flag_of(points, at);
+		for (same = 1; same < 256 && at + same < count && flag_of(points, at + same) == flag; ++same)
+			;
+		buffer_byte(out, same > 1 ? flag | REPEATED : flag);
+		if (same > 1)
+			buffer_byte(out, same - 1);
+	}
+	for (DWORD at = 0; at < count; ++at)
+		write_coordinate(out, points[at].x - (at ? points[at - 1].x : 0), (flag_of(points, at) & SHORT_X) != 0);
+	for (DWORD at = 0; at < count; ++at)
+		write_coordinate(out, points[at].y - (at ? points[at - 1].y : 0), (flag_of(points, at) & SHORT_Y) != 0);
+}
+
+static BOOL unpack_simple(outline_reader *self, DWORD contours, byte_buffer *glyf)
+{
+	byte_reader *const from = &self->outlines;
+	const BYTE *given = NULL;
+	if (contours == BOX_FOLLOWS) {
+		contours = get16(take(from, 2));
+		given = take(from, 8);
+	}
+	if (!contours)
+		return !from->overrun;
+	if (contours > from->size)
+		return FALSE;
+	const DWORD begun = glyf->size;
+	buffer_room(glyf, 10);
+	DWORD count = 0;
+	for (DWORD contour = 0; contour < contours; ++contour) {
+		count += take_count(from) + !contour;
+		if (count > MOST_POINTS || from->overrun)
+			return FALSE;
+		buffer_word(glyf, count - 1);
+	}
+	point *const points = room_for_points(&self->points, count);
+	const BYTE *const flags = take(from, count);
+	int x = 0, y = 0;
+	if (!points || from->overrun)
+		return FALSE;
+	for (DWORD at = 0; at < count; ++at) {
+		int across, up;
+		take_step(from, flags[at] & 0x7f, &across, &up);
+		points[at].x = x = (short)(x + across);
+		points[at].y = y = (short)(y + up);
+		points[at].on = !(flags[at] & OFF_CURVE);
+	}
+	if (from->overrun || !write_instructions(self, glyf))
+		return FALSE;
+	write_points(glyf, points, count);
+	if (glyf->failed)
+		return FALSE;
+	const box around = box_of(points, count);
+	BYTE *const head = glyf->bytes + begun;
+	put16(head, contours);
+	put16(head + 2, around.left);
+	put16(head + 4, around.bottom);
+	put16(head + 6, around.right);
+	put16(head + 8, around.top);
+	if (given)
+		memcpy(head + 2, given, 8);
+	return TRUE;
+}
+
+static BOOL unpack_glyph(outline_reader *self, byte_buffer *glyf)
+{
+	const int contours = take_word(&self->outlines);
+	if (contours >= 0)
+		return unpack_simple(self, contours, glyf);
+	buffer_word(glyf, contours);
+	buffer_add(glyf, take(&self->outlines, 8), 8);
+	return !copy_parts(&self->outlines, glyf) || write_instructions(self, glyf);
+}
