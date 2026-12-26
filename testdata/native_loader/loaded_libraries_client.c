@@ -95,3 +95,89 @@ static const library *named(const char *name)
 			return (const library *)link;
 	return NULL;
 }
+
+/* Whether the entries that share a hash with this one lead round to it again. */
+static int round_trip(const LIST_ENTRY *start)
+{
+	int steps = 0;
+	for (const LIST_ENTRY *link = start->Flink; link != start; link = link->Flink)
+		if (++steps > 500 || link->Flink->Blink != link)
+			return -1;
+	return steps > 0;
+}
+
+static void show(const char *name)
+{
+	const library *const found = named(name);
+	note("%s: %d", name, found != NULL);
+	if (!found) {
+		note("\n");
+		return;
+	}
+	const IMAGE_NT_HEADERS *const header = (const IMAGE_NT_HEADERS *)(found->base + ((const IMAGE_DOS_HEADER *)found->base)->e_lfanew);
+	WCHAR path[MAX_PATH] = L"";
+	const DWORD length = GetModuleFileNameW((HMODULE)found->base, path, MAX_PATH);
+	note(" handle %d", GetModuleHandleA(name) == (HMODULE)found->base);
+	note(" entry %d", found->entry == (header->OptionalHeader.AddressOfEntryPoint ? found->base + header->OptionalHeader.AddressOfEntryPoint : NULL));
+	note(" size %d", found->size == header->OptionalHeader.SizeOfImage);
+	note(" stamp %d", found->stamp == header->FileHeader.TimeDateStamp);
+	note(" path %d", found->full.length == length * 2);
+	note(" %d", !lstrcmpiW(path, found->full.text));
+	note(" inside %d", found->name.text == found->full.text + (found->full.length - found->name.length) / 2);
+	note(" ends %d", !found->name.text[found->name.length / 2]);
+	note(" room %d", found->full.room - found->full.length);
+	note(" %d", found->name.room - found->name.length);
+	note(" flags %x", (UINT)found->flags);
+	note(" count %d", (SHORT)found->count);
+	note(" tls %d", (SHORT)found->tls);
+	note(" hash %d", round_trip(&found->hash));
+	note(" context %d lock %d node %d parent %d reason %d time %d\n", found->context != NULL, found->lock != NULL, found->node != NULL, found->parent != NULL,
+		(int)found->reason, found->time.QuadPart != 0);
+}
+
+/* The sum of a name by which Windows finds a library's list of those with the same one. */
+static UINT sum_of(const counted *name)
+{
+	UINT sum = 0;
+	for (int at = 0; at < name->length / 2; ++at) {
+		const WCHAR unit = name->text[at];
+		sum = sum * 65599 + (unit >= 'a' && unit <= 'z' ? unit - 32 : unit);
+	}
+	return sum;
+}
+
+static void lists(void)
+{
+	static const char *const known[] = {"ntdll.dll", "kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll"};
+	int all[3] = {0}, wrong = 0, sums = 0;
+	list = own_loader();
+	note("loader %x ready %d handle %d progress %d ending %d %d\n", (UINT)list->length, list->ready, list->handle != NULL, list->in_progress != NULL, list->ending,
+		list->ending_thread != NULL);
+	const library *const first = (const library *)list->load.Flink;
+	note("first %d", first->base == (BYTE *)GetModuleHandleW(NULL));
+	note(" last %d", list->load.Blink->Flink == &list->load);
+	note("\n");
+	for (const LIST_ENTRY *link = list->load.Flink; link != &list->load; link = link->Flink, ++all[0]) {
+		wrong += link->Flink->Blink != link;
+		sums += ((const library *)link)->name_hash != sum_of(&((const library *)link)->name);
+	}
+	for (const LIST_ENTRY *link = list->memory.Flink; link != &list->memory; link = link->Flink, ++all[1])
+		wrong += link->Flink->Blink != link;
+	for (const LIST_ENTRY *link = list->start.Flink; link != &list->start; link = link->Flink, ++all[2])
+		wrong += link->Flink->Blink != link;
+	note("same %d started %d wrong %d sums %d\n", all[0] == all[1], all[0] - all[2], wrong, sums);
+	for (int at = 0; at < 5; ++at) {
+		if (at < 3)
+			{
+				note("%s", known[at]);
+				note(" at %d", place(&list->load, 0, known[at]));
+				note(" %d", place(&list->memory, offsetof(library, memory), known[at]));
+				note(" %d", place(&list->start, offsetof(library, start), known[at]));
+				note("\n");
+			}
+		show(known[at]);
+	}
+	const library own = *first;
+	note("program: tls %d flags %x count %d reason %d room %d %d parent %d started %d\n", (SHORT)own.tls, (UINT)own.flags, (SHORT)own.count, (int)own.reason,
+		own.full.room - own.full.length, own.name.room - own.name.length, own.parent != NULL, own.start.Flink != NULL);
+}
