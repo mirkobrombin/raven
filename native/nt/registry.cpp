@@ -209,6 +209,10 @@ void NativeRegistry::register_runtime_classes()
 		{u"{6BC1CFFA-8FC1-4261-AC22-CFB4CC38DB50}", u"quartz.dll"}, {u"{B87BEB7B-8D29-423F-AE4D-6582C10175AC}", u"quartz.dll"},
 		{u"{51B4ABF3-748F-4E3B-A276-C828330E926A}", u"quartz.dll"}, {u"{E436EBB1-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"},
 		{u"{1E651CC0-B199-11D0-8212-00C04FC32C45}", u"quartz.dll"}, {u"{CDA42200-BD88-11D0-BD4E-00A0C911CE86}", u"quartz.dll"},
+		// quartz.dll: the older mapper, seeking for a program's own renderers, and the filters that turn sound, video and colours into others.
+		{u"{E436EBB2-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"}, {u"{060AF76C-68DD-11D0-8FC1-00C04FD9189D}", u"quartz.dll"},
+		{u"{6A08CF80-0E18-11CF-A24D-0020AFD79767}", u"quartz.dll"}, {u"{CF49D4E0-1115-11CE-B03A-0020AF0BA770}", u"quartz.dll"},
+		{u"{1643E180-90F5-11CE-97D5-00AA0055595A}", u"quartz.dll"},
 		{u"{62BE5D10-60EB-11D0-BD3B-00A0C911CE86}", u"devenum.dll"}, {u"{4315D437-5B8C-11D0-BD3B-00A0C911CE86}", u"devenum.dll"},
 		{u"{C1F400A0-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"}, {u"{C1F400A4-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"},
 		{u"{65BD0711-24D2-4FF7-9324-ED2E5D3ABAFA}", u"qedit.dll"},

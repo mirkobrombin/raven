@@ -5,36 +5,31 @@
 /* Raven quartz component: what quartz.dll exports. */
 #include "classes.h"
 
-HRESULT make_mapper(REFIID iid, void **out);
+HRESULT make_mapper(IUnknown *outer, REFIID iid, void **out);
 
 /* ---- classes ---- */
 
 static HRESULT new_graph(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_graph(outer, iid, out); }
-static HRESULT new_reader(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, (void)outer, make_reader(iid, out); }
-static HRESULT new_splitter(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)outer, make_splitter(identity, iid, out); }
-static HRESULT new_sound(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, (void)outer, make_sound_renderer(iid, out); }
-static HRESULT new_video(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)outer, make_video_renderer(identity, iid, out); }
-static HRESULT new_clock(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, (void)outer, make_system_clock(iid, out); }
-static HRESULT new_mapper(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, (void)outer, make_mapper(iid, out); }
-
-static HRESULT new_allocator(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
-{
-	IMemAllocator *made;
-	HRESULT status = make_allocator(&made);
-	(void)identity, (void)outer;
-	if (FAILED(status))
-		return status;
-	status = IMemAllocator_QueryInterface(made, iid, out);
-	IMemAllocator_Release(made);
-	return status;
-}
+static HRESULT new_reader(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_reader(outer, iid, out); }
+static HRESULT new_splitter(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return make_splitter(identity, outer, iid, out); }
+static HRESULT new_sound(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_sound_renderer(outer, iid, out); }
+static HRESULT new_video(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return make_video_renderer(identity, outer, iid, out); }
+static HRESULT new_clock(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_system_clock(outer, iid, out); }
+static HRESULT new_mapper(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_mapper(outer, iid, out); }
+static HRESULT new_sounds(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_sounds(outer, iid, out); }
+static HRESULT new_pictures(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_pictures(outer, iid, out); }
+static HRESULT new_colours(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_colours(outer, iid, out); }
+static HRESULT new_passer(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_passer(outer, iid, out); }
+static HRESULT new_allocator(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_joined_allocator(outer, iid, out); }
 
 static const class_entry classes[] = {
-	{&CLSID_FilterGraph, new_graph, TRUE}, {&CLSID_FilterGraphNoThread, new_graph, TRUE}, {&CLSID_AsyncReader, new_reader, FALSE},
-	{&CLSID_AviSplitter, new_splitter, FALSE}, {&CLSID_MPEG1Splitter, new_splitter, FALSE}, {&CLSID_DSoundRender, new_sound, FALSE},
-	{&CLSID_AudioRender, new_sound, FALSE}, {&CLSID_VideoRenderer, new_video, FALSE}, {&CLSID_VideoRendererDefault, new_video, FALSE},
-	{&CLSID_VideoMixingRenderer, new_video, FALSE}, {&CLSID_VideoMixingRenderer9, new_video, FALSE}, {&CLSID_SystemClock, new_clock, FALSE},
-	{&CLSID_MemoryAllocator, new_allocator, FALSE}, {&CLSID_FilterMapper2, new_mapper, FALSE}
+	{&CLSID_FilterGraph, new_graph, JOINS}, {&CLSID_FilterGraphNoThread, new_graph, JOINS}, {&CLSID_AsyncReader, new_reader, JOINS},
+	{&CLSID_AviSplitter, new_splitter, JOINS}, {&CLSID_MPEG1Splitter, new_splitter, JOINS}, {&CLSID_DSoundRender, new_sound, JOINS},
+	{&CLSID_AudioRender, new_sound, JOINS}, {&CLSID_VideoRenderer, new_video, JOINS}, {&CLSID_VideoRendererDefault, new_video, JOINS},
+	{&CLSID_VideoMixingRenderer, new_video, JOINS}, {&CLSID_VideoMixingRenderer9, new_video, JOINS}, {&CLSID_SystemClock, new_clock, JOINS},
+	{&CLSID_MemoryAllocator, new_allocator, JOINS}, {&CLSID_FilterMapper2, new_mapper, JOINS},
+	{&CLSID_FilterMapper, new_mapper, JOINS}, {&CLSID_SeekingPassThru, new_passer, JOINS}, {&CLSID_ACMWrapper, new_sounds, JOINS},
+	{&CLSID_AVIDec, new_pictures, JOINS}, {&CLSID_Colour, new_colours, JOINS}
 };
 
 EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out) { return give_class(classes, ARRAYSIZE(classes), identity, iid, out); }
