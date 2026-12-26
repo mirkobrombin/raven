@@ -95,3 +95,97 @@ static WAVEFORMATEX *copy_wave(const WAVEFORMATEX *wave)
 	}
 	return made;
 }
+
+static BOOL CALLBACK count_down(HACMDRIVERID driver, ACMFORMATDETAILSW *details, DWORD_PTR context, DWORD support)
+{
+	search *const mine = (search *)context;
+	(void)driver, (void)support;
+	if (details->pwfx->wFormatTag != mine->tag || (mine->from && !converts(mine->from, details->pwfx)) || mine->left--)
+		return TRUE;
+	mine->found = copy_wave(details->pwfx);
+	return FALSE;
+}
+
+/* The format with an index of one kind, among those that `from` can become when there is one; from LocalAlloc. */
+static WAVEFORMATEX *codec_format(const WAVEFORMATEX *from, DWORD tag, ULONG index)
+{
+	search mine = {.from = from, .tag = tag, .left = index};
+	DWORD size = 0;
+	acmMetrics(NULL, ACM_METRIC_MAX_SIZE_FORMAT, &size);
+	size = max(size, sizeof *from + (from ? from->cbSize : 0));
+	WAVEFORMATEX *const wave = LocalAlloc(LPTR, size);
+	if (!wave)
+		return NULL;
+	if (from)
+		memcpy(wave, from, sizeof *from + from->cbSize);
+	else
+		*wave = (WAVEFORMATEX){.wFormatTag = tag};
+	ACMFORMATDETAILSW details = {.cbStruct = sizeof details, .pwfx = wave, .cbwfx = size, .dwFormatTag = from ? WAVE_FORMAT_UNKNOWN : tag};
+	acmFormatEnumW(NULL, &details, count_down, (DWORD_PTR)&mine, from ? ACM_FORMATENUMF_CONVERT : ACM_FORMATENUMF_WFORMATTAG);
+	LocalFree(wave);
+	return mine.found;
+}
+
+/* The format a codec gives by itself comes first, then all that can be had. */
+static WAVEFORMATEX *format_at(const WAVEFORMATEX *from, DWORD tag, ULONG index)
+{
+	WAVEFORMATEX plain;
+	if (tag != WAVE_FORMAT_PCM)
+		return codec_format(from, tag, from && index ? index - 1 : index);
+	if (from && !index)
+		return suggested(from, &plain) ? copy_wave(&plain) : NULL;
+	if (from && from->wFormatTag != WAVE_FORMAT_PCM)
+		return codec_format(from, tag, index - 1);
+	for (ULONG at = 0; at < PLAIN_FORMATS; ++at) {
+		plain = plain_format(at);
+		if (from ? converts(from, &plain) && !--index : !index--)
+			return copy_wave(&plain);
+	}
+	return NULL;
+}
+
+static HRESULT offer(sounds *self, const WAVEFORMATEX *from, ULONG index, AM_MEDIA_TYPE *out)
+{
+	WAVEFORMATEX *const found = self->told && !index ? copy_wave(self->told) : format_at(from, self->tag, index);
+	const HRESULT status = found ? give_wave(found, out) : VFW_S_NO_MORE_ITEMS;
+	LocalFree(found);
+	return status;
+}
+
+static HRESULT offer_alone(converter *self, ULONG index, AM_MEDIA_TYPE *out) { return offer((sounds *)self, NULL, index, out); }
+
+static HRESULT sounds_offer(converter *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	WAVEFORMATEX *const from = wave_of(&input_of(self)->type);
+	const HRESULT status = from ? offer((sounds *)self, from, index, out) : E_OUTOFMEMORY;
+	LocalFree(from);
+	return status;
+}
+
+static HRESULT sounds_takes(converter *self, const AM_MEDIA_TYPE *type)
+{
+	WAVEFORMATEX *const wave = wave_of(type);
+	WAVEFORMATEX plain;
+	const BOOL good = wave && suggested(wave, &plain);
+	(void)self;
+	LocalFree(wave);
+	return good ? S_OK : VFW_E_INVALIDMEDIATYPE;
+}
+
+static HRESULT sounds_gives(converter *self, const AM_MEDIA_TYPE *type)
+{
+	WAVEFORMATEX *const from = wave_of(&input_of(self)->type), *const to = wave_of(type);
+	const BOOL good = from && to && converts(from, to);
+	LocalFree(from);
+	LocalFree(to);
+	return good ? S_OK : VFW_E_TYPE_NOT_ACCEPTED;
+}
+
+/* ---- the stream ---- */
+
+/* A quarter of a second. */
+static LONG sounds_room(converter *self)
+{
+	const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)output_of(self)->type.pbFormat;
+	return max(wave->nAvgBytesPerSec / 4, wave->nBlockAlign);
+}
