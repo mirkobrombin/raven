@@ -210,20 +210,21 @@ RavenLongDivision raven_ldiv(long numerator, long denominator)
 static int integer_to_narrow(unsigned long long value, int negative, char *buffer, size_t size, int radix)
 {
 	wchar_t wide[66];
-	size_t at = 0;
-	if (!buffer || !size) {
-		set_errno(22);
-		return 22;
-	}
-	const int result = integer_to_wide(value, negative, wide, size < 66 ? size : 66, radix);
-	if (result) {
+	const size_t room = size < 66 ? size : 66;
+	if (!buffer || !size)
+		return refuse(22);
+	memset(wide, 0, sizeof wide);
+	const int result = integer_to_wide(value, negative, wide, room, radix);
+	if (result == 22) {
 		buffer[0] = 0;
 		return result;
 	}
-	do
+	for (size_t at = 0; at < room; ++at) {
 		buffer[at] = (char)wide[at];
-	while (wide[at++]);
-	return 0;
+		if (!wide[at] && at)
+			break;
+	}
+	return result;
 }
 
 /* Negative values carry a sign in base ten only; in other bases the bits of the type are written as they are. */
@@ -286,8 +287,7 @@ CRT int _ecvt_s(char *buffer, size_t size, double value, int count, int *point, 
 {
 	char digits[352];
 	if (!buffer || !size || !point || !sign) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	buffer[0] = 0;
 	if (count < 0)
@@ -295,8 +295,7 @@ CRT int _ecvt_s(char *buffer, size_t size, double value, int count, int *point, 
 	if (count > 348)
 		count = 348;
 	if ((size_t)count + 1 > size) {
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	*sign = __builtin_signbit(value) != 0;
 	value = fabs(value);
@@ -347,8 +346,7 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 	const char dot = *locale_now()->conventions.decimal_point;
 	size_t length = 0;
 	if (!buffer || !size || count < 0) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	if (!count)
 		count = 1;
@@ -392,8 +390,7 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 	text[length] = 0;
 	if (length + 1 > size) {
 		buffer[0] = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	memcpy(buffer, text, length + 1);
 	return 0;
@@ -403,16 +400,12 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 static int change_case_narrow(char *text, size_t size, char *(*change)(char *))
 {
 	size_t length = 0;
-	if (!text || !size) {
-		set_errno(22);
-		return 22;
-	}
-	while (length < size && text[length])
+	while (text && length < size && text[length])
 		++length;
-	if (length == size) {
-		text[0] = 0;
-		set_errno(22);
-		return 22;
+	if (!text || length == size) {
+		if (text)
+			text[0] = 0;
+		return refuse(22);
 	}
 	change(text);
 	return 0;
@@ -426,28 +419,23 @@ CRT int _strupr_s(char *text, size_t size) { return change_case_narrow(text, siz
 CRT int strncat_s(char *to, size_t size, const char *from, size_t count)
 {
 	size_t end = 0, at = 0;
-	if (!to || !size || (!from && count)) {
-		if (to && size)
-			to[0] = 0;
-		set_errno(22);
-		return 22;
-	}
+	if (!to && !size && !count)
+		return 0;
+	if (!to || !size)
+		return refuse(22);
 	while (end < size && to[end])
 		++end;
-	if (end == size) {
+	if (end == size || (!from && count)) {
 		to[0] = 0;
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	while (at < count && from[at]) {
 		if (end + at + 1 >= size) {
-			if (count == (size_t)-1) {
-				to[end + at] = 0;
+			to[end + at] = count == (size_t)-1 ? 0 : from[at];
+			if (count == (size_t)-1)
 				return 80;
-			}
 			to[0] = 0;
-			set_errno(34);
-			return 34;
+			return refuse(34);
 		}
 		to[end + at] = from[at];
 		++at;
@@ -458,6 +446,9 @@ CRT int strncat_s(char *to, size_t size, const char *from, size_t count)
 
 CRT int _memicmp(const void *a, const void *b, size_t count)
 {
+	if (!count)
+		return 0;
+	EXPECT(a && b, NOT_COMPARED);
 	const unsigned char *left = a, *right = b;
 	for (size_t at = 0; at < count; ++at) {
 		const int x = tolower(left[at]), y = tolower(right[at]);
@@ -516,11 +507,24 @@ CRT int _iswupper_l(wint_t c, _locale_t locale) { return iswupper(c); }
 CRT int _iswpunct_l(wint_t c, _locale_t locale) { return iswpunct(c); }
 
 /* ---- multibyte strings in the ANSI code page: a lead byte and its trail are one character ---- */
-static unsigned mb_code_page;
+/* The double byte code page the _mbs functions follow, or 0 when each byte is a character; at first that of the system. */
+#define SYSTEM_PAGE (~0u)
+static unsigned mb_code_page = SYSTEM_PAGE;
 
-CRT int _getmbcp(void) { return mb_code_page ? (int)mb_code_page : (int)GetACP(); }
+static unsigned double_byte_page(unsigned page)
+{
+	CPINFO info;
+	return page != CP_UTF8 && GetCPInfo(page, &info) && info.MaxCharSize == 2 ? page : 0;
+}
 
-/* -3 selects the ANSI code page, -2 the OEM one and -4 the current locale's, which here is the ANSI one too. */
+CRT int _getmbcp(void)
+{
+	if (mb_code_page == SYSTEM_PAGE)
+		mb_code_page = double_byte_page(GetACP());
+	return (int)mb_code_page;
+}
+
+/* -2 selects the OEM code page, -3 the ANSI one, -4 the current locale's, and 0 single bytes. */
 CRT int _setmbcp(int code_page)
 {
 	if (code_page == -2)
