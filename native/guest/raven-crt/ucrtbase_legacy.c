@@ -27,6 +27,7 @@ CRT int rand(void)
 
 CRT void *bsearch(const void *key, const void *base, size_t count, size_t size, int (__cdecl *compare)(const void *, const void *))
 {
+	EXPECT((base || !count) && size && compare, NULL);
 	const char *low = base;
 	while (count) {
 		const char *middle = low + (count / 2) * size;
@@ -189,16 +190,22 @@ typedef struct {
 	int second, minute, hour, day, month, year, weekday, yearday, daylight;
 } RavenTime;
 
+/* The last second of 18 January 3001: no later time has fields. */
+#define LAST_TIME 0x793582affLL
+
 CRT RavenTime *_gmtime64(const long long *time)
 {
 	static RavenTime result;
-	if (!time || *time < 0)
+	EXPECT(time, NULL);
+	if (*time < -12 * 3600 || *time > LAST_TIME) {
+		*_errno() = 22;
 		return NULL;
-	long long days = *time / 86400, rest = *time % 86400;
+	}
+	const long long days = (*time + 86400) / 86400 - 1, rest = *time - days * 86400;
 	result.hour = (int)(rest / 3600);
 	result.minute = (int)(rest / 60 % 60);
 	result.second = (int)(rest % 60);
-	result.weekday = (int)((days + 4) % 7);
+	result.weekday = (int)((days + 11) % 7);
 	/* Days to the civil date, counting eras of 400 years from 0000-03-01. */
 	long long z = days + 719468, era = z / 146097, offset = z - era * 146097;
 	long long year_of_era = (offset - offset / 1460 + offset / 36524 - offset / 146096) / 365;
@@ -276,19 +283,6 @@ CRT char *_itoa(int value, char *to, int radix)
 CRT char *_ultoa(unsigned long value, char *to, int radix) { return digits_of(value, 0, to, radix); }
 CRT unsigned long long _strtoui64(const char *text, char **end, int base) { return strtoull(text, end, base); }
 
-/* The character before `current`, found by walking from the start, since a trail byte can look like a lead byte. */
-CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *current)
-{
-	const unsigned char *at = start, *previous = NULL;
-	if (current <= start)
-		return NULL;
-	while (at < current) {
-		previous = at;
-		at += IsDBCSLeadByte(*at) && at[1] ? 2 : 1;
-	}
-	return (unsigned char *)previous;
-}
-
 CRT int _vscprintf(const char *text, va_list arguments) { return __stdio_common_vsprintf(PRINT_OLDER, NULL, 0, text, NULL, arguments); }
 
 /* The local time as hh:mm:ss, and the local date as mm/dd/yy. */
@@ -339,7 +333,7 @@ CRT char *_mktemp(char *name)
 {
 	const size_t length = name ? strlen(name) : 0;
 	if (length < 6 || memcmp(name + length - 6, "XXXXXX", 6)) {
-		*_errno() = 22;
+		refuse(22);
 		return NULL;
 	}
 	char *suffix = name + length - 6;
@@ -375,43 +369,34 @@ __asm__(".section .drectve\n\t.ascii \" -export:__pioinfo=raven_pioinfo,DATA -ex
 
 /* ---- the file system, as msvcrt's POSIX names see it ---- */
 
+CRT int _waccess(const wchar_t *path, int mode);
 CRT int _access(const char *path, int mode)
 {
-	DWORD attributes = GetFileAttributesA(path);
-	if (attributes == INVALID_FILE_ATTRIBUTES) {
-		*_errno() = 2;
-		return -1;
-	}
-	if ((mode & 2) && (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-		*_errno() = 13;
-		return -1;
-	}
-	return 0;
+	EXPECT(path && !(mode & ~6), -1);
+	wchar_t *const wide = widen_path(path);
+	const int result = wide ? _waccess(wide, mode) : -1;
+	HeapFree(GetProcessHeap(), 0, wide);
+	return result;
 }
 
-CRT int _mkdir(const char *path)
-{
-	if (CreateDirectoryA(path, NULL))
-		return 0;
-	*_errno() = GetLastError() == ERROR_ALREADY_EXISTS ? 17 : 2;
-	return -1;
-}
+CRT int _mkdir(const char *path) { return CreateDirectoryA(path, NULL) ? 0 : windows_failure(); }
 
+/* The buffer made for a caller without one holds at least what it asks for. */
 CRT char *_getcwd(char *buffer, int size)
 {
-	DWORD length = GetCurrentDirectoryA(0, NULL);
-	if (!length)
+	EXPECT(size >= 0 && (!buffer || size), NULL);
+	const DWORD length = GetCurrentDirectoryA(0, NULL);
+	if (!length) {
+		windows_failure();
 		return NULL;
-	if (!buffer) {
-		if ((DWORD)size < length)
-			size = (int)length;
-		buffer = malloc((size_t)size);
-		if (!buffer)
-			return NULL;
-	} else if ((DWORD)size < length) {
+	}
+	if (buffer && (DWORD)size < length) {
+		*buffer = 0;
 		*_errno() = 34;
 		return NULL;
 	}
+	if (!buffer && !(buffer = malloc((size_t)(size = (DWORD)size < length ? (int)length : size))))
+		return NULL;
 	GetCurrentDirectoryA((DWORD)size, buffer);
 	return buffer;
 }
@@ -453,21 +438,15 @@ static int fill_stat(const WIN32_FILE_ATTRIBUTE_DATA *data, RavenStat *out)
 CRT int _stat(const char *path, RavenStat *out)
 {
 	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
-		*_errno() = 2;
-		return -1;
-	}
-	return fill_stat(&data, out);
+	EXPECT(path && out, -1);
+	return GetFileAttributesExA(path, GetFileExInfoStandard, &data) ? fill_stat(&data, out) : windows_failure();
 }
 
 CRT int _wstat(const wchar_t *path, RavenStat *out)
 {
 	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data)) {
-		*_errno() = 2;
-		return -1;
-	}
-	return fill_stat(&data, out);
+	EXPECT(path && out, -1);
+	return GetFileAttributesExW(path, GetFileExInfoStandard, &data) ? fill_stat(&data, out) : windows_failure();
 }
 
 CRT long long _time64(long long *result)
@@ -480,8 +459,16 @@ CRT long long _time64(long long *result)
 	return seconds;
 }
 
-CRT int ferror(void *stream) { return stream ? ((Stream *)stream)->error : 0; }
-CRT int feof(void *stream) { return stream ? ((Stream *)stream)->end_of_file : 0; }
+CRT int ferror(void *stream)
+{
+	EXPECT(stream, 0);
+	return ((Stream *)stream)->error;
+}
+CRT int feof(void *stream)
+{
+	EXPECT(stream, 0);
+	return ((Stream *)stream)->end_of_file;
+}
 
 /* ---- time and startup ---- */
 

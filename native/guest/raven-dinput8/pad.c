@@ -42,8 +42,7 @@ BOOL pad_instance(DWORD place, DIDEVICEINSTANCEW *instance)
 	instance->guidInstance.Data4[7] = (BYTE)place;
 	instance->guidProduct = product_guid;
 	instance->guidProduct.Data1 = MAKELONG(pad.vendor, pad.product);
-	instance->dwDevType = DIDEVTYPE_HID | (standard ? DI8DEVTYPE_GAMEPAD | (DI8DEVTYPEGAMEPAD_STANDARD << 8) :
-		DI8DEVTYPE_JOYSTICK | (DI8DEVTYPEJOYSTICK_STANDARD << 8));
+	instance->dwDevType = DIDEVTYPE_HID | (standard ? TYPE_GAMEPAD : TYPE_JOYSTICK);
 	lstrcpynW(instance->tszInstanceName, (const WCHAR *)pad.name, MAX_PATH);
 	lstrcpynW(instance->tszProductName, (const WCHAR *)pad.name, MAX_PATH);
 	instance->wUsagePage = 1;
