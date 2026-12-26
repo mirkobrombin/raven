@@ -143,8 +143,8 @@ static BOOL stream_rtf(re_editor *editor, const char *text, INT length, WPARAM f
 	return stream.dwError == 0;
 }
 
-// The host hands an ANSI window WM_SETTEXT, EM_REPLACESEL, WM_GETTEXT and the creation title as UTF-16, whichever function sent them; the
-// messages it does not know about keep their narrow text.
+// The text of WM_SETTEXT, EM_REPLACESEL, WM_GETTEXT and the creation title is UTF-16 in here for an ANSI window too, whose procedure turns
+// it (ansi_message); the other messages have their narrow text as it is.
 static BOOL wide_is_rtf(const WCHAR *text)
 {
 	return !wcsncmp(text, L"{\\rtf", 5) || !wcsncmp(text, L"{\\urtf", 6);
@@ -2109,6 +2109,41 @@ LRESULT re_message(re_editor *editor, UINT message, WPARAM wparam, LPARAM lparam
 	}
 }
 
+// What an ANSI window is told in narrow text, with that text as UTF-16.
+static LRESULT ansi_message(re_editor *editor, UINT message, WPARAM wparam, LPARAM lparam, BOOL *handled)
+{
+	WCHAR *wide = NULL;
+	LRESULT result = 0;
+	INT size;
+	if (message == WM_GETTEXT) {
+		const INT capacity = (INT)wparam;
+		if (handled)
+			*handled = TRUE;
+		if (!lparam || capacity <= 0)
+			return 0;
+		if (!(wide = re_alloc(capacity * sizeof(WCHAR))))
+			return 0;
+		size = (INT)re_message(editor, message, wparam, (LPARAM)wide, NULL);
+		// A character of several bytes that no longer fits is left out whole.
+		while (size && WideCharToMultiByte(CP_ACP, 0, wide, size, NULL, 0, NULL, NULL) > capacity - 1)
+			size--;
+		if (size)
+			result = WideCharToMultiByte(CP_ACP, 0, wide, size, (char *)lparam, capacity - 1, NULL, NULL);
+		((char *)lparam)[result] = 0;
+		re_free(wide);
+		return result;
+	}
+	if (!lparam || (message != WM_SETTEXT && message != EM_REPLACESEL))
+		return re_message(editor, message, wparam, lparam, handled);
+	if (handled)
+		*handled = TRUE;
+	if (!(wide = re_ansi_to_wide((const char *)lparam, -1, CP_ACP, &size)))
+		return 0;
+	result = re_message(editor, message, wparam, (LPARAM)wide, handled);
+	re_free(wide);
+	return result;
+}
+
 static LRESULT window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, BOOL ansi)
 {
 	re_editor *editor = (re_editor *)GetWindowLongPtrW(hwnd, 0);
@@ -2137,7 +2172,9 @@ static LRESULT window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
 			if (create->style & WS_HSCROLL)
 				SetScrollRange(hwnd, SB_HORZ, 0, 1, FALSE);
 		}
-		if (create->lpszName && create->lpszName[0])
+		if (ansi && create->lpszName && *(const char *)create->lpszName)
+			ansi_message(editor, WM_SETTEXT, 0, (LPARAM)create->lpszName, NULL);
+		else if (!ansi && create->lpszName && create->lpszName[0])
 			on_set_text(editor, create->lpszName);
 		re_update_scrollbars(editor);
 		return 0;
@@ -2153,7 +2190,7 @@ static LRESULT window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
 		editor->has_caret = FALSE;
 	}
 	BOOL handled;
-	LRESULT result = re_message(editor, message, wparam, lparam, &handled);
+	LRESULT result = ansi ? ansi_message(editor, message, wparam, lparam, &handled) : re_message(editor, message, wparam, lparam, &handled);
 	if (!handled)
 		return ansi ? DefWindowProcA(hwnd, message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
 	return result;
