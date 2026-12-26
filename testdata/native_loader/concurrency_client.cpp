@@ -334,3 +334,82 @@ void algorithms()
 	});
 	say("canceled: %d", status);
 }
+
+struct Counted {
+	static std::atomic<int> alive;
+	int value;
+	Counted(int value = 0) : value(value) { ++alive; }
+	Counted(const Counted &other) : value(other.value)
+	{
+		if (value == 666)
+			throw std::runtime_error("copied");
+		++alive;
+	}
+	Counted &operator=(const Counted &) = default;
+	~Counted() { --alive; }
+};
+std::atomic<int> Counted::alive{0};
+
+void queues()
+{
+	{
+		concurrent_queue<Counted> queue;
+		Counted item;
+		say("queue: empty %d %d", queue.empty(), queue.try_pop(item));
+		for (int each = 0; each < 100; ++each)
+			queue.push(each);
+		say("queue: size %u", static_cast<unsigned>(queue.unsafe_size()));
+		int sum = 0;
+		for (auto each = queue.unsafe_begin(); each != queue.unsafe_end(); ++each)
+			sum += each->value;
+		say("queue: sum %d", sum);
+		for (int each = 0; each < 40; ++each)
+			queue.try_pop(item);
+		say("queue: item %d first %d alive %d", item.value, queue.unsafe_begin()->value, Counted::alive.load());
+		attempt("queue: an item that cannot be copied", [&] {
+			concurrent_queue<Counted> other;
+			Counted bad(1);
+			bad.value = 666;
+			other.push(bad);
+		});
+		concurrent_queue<Counted> copy(queue);
+		say("queue: copy %u", static_cast<unsigned>(copy.unsafe_size()));
+		copy.clear();
+		say("queue: cleared %u %d", static_cast<unsigned>(copy.unsafe_size()), copy.empty());
+		copy.push(5);
+		concurrent_queue<Counted> moved(std::move(copy));
+		say("queue: moved %u", static_cast<unsigned>(moved.unsafe_size()));
+	}
+	say("queue: alive %d", Counted::alive.load());
+	concurrent_queue<int> numbers;
+	std::atomic<int> taken{0};
+	std::atomic<long long> sum{0};
+	parallel_invoke(
+		[&] {
+			parallel_for(0, 5000, [&](int each) { numbers.push(each); });
+		},
+		[&] {
+			while (taken < 5000) {
+				int number;
+				if (numbers.try_pop(number)) {
+					sum += number;
+					++taken;
+				} else {
+					Context::Yield();
+				}
+			}
+		});
+	say("queue: across tasks %lld", sum.load());
+	struct Large {
+		char bytes[300];
+	};
+	concurrent_queue<Large> large;
+	Large one{};
+	for (int each = 0; each < 5; ++each) {
+		one.bytes[299] = static_cast<char>(each);
+		large.push(one);
+	}
+	large.try_pop(one);
+	large.try_pop(one);
+	say("queue: large %d", one.bytes[299]);
+}
