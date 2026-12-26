@@ -54,9 +54,10 @@ static const pixel_format formats[] = {
 	{D3DFMT_DXT3, PIXEL_BLOCK, 16, {0}, {0}, 0},
 	{D3DFMT_DXT4, PIXEL_BLOCK, 16, {0}, {0}, 0},
 	{D3DFMT_DXT5, PIXEL_BLOCK, 16, {0}, {0}, 0},
-	/* Depth is copied as it is, never brought to another format. */
+	/* The one kind of depth programs reach themselves takes the first channel. */
+	PLAIN(D3DFMT_D16_LOCKABLE, 2, 0, 16, 0, 0, 0, 0, 0, 0),
+	/* Other depth is copied as it is, never brought to another format. */
 	{D3DFMT_D16, PIXEL_OPAQUE, 2, {0}, {0}, 0},
-	{D3DFMT_D16_LOCKABLE, PIXEL_OPAQUE, 2, {0}, {0}, 0},
 	{D3DFMT_D32, PIXEL_OPAQUE, 4, {0}, {0}, 0},
 	{D3DFMT_D24S8, PIXEL_OPAQUE, 4, {0}, {0}, 0},
 	{D3DFMT_D24X8, PIXEL_OPAQUE, 4, {0}, {0}, 0},
@@ -109,7 +110,8 @@ static double nearest(double value)
 	const double low = floor(value), rest = value - low;
 	return rest > 0.5 || (rest == 0.5 && fmod(low, 2) != 0) ? low + 1 : low;
 #else
-	return floor(value + 0.5);
+	const float raised = (float)value + 0.5f;
+	return floor(raised);
 #endif
 }
 
@@ -126,14 +128,10 @@ static float channel_from(UINT64 pixel, UINT bits, UINT shift, BOOL is_signed)
 	return MAX((float)whole / ((1 << (bits - 1)) - 1), -1.0f);
 }
 
-/* A part of a format's range as a number of its steps. */
-static double level_of(float value, UINT most)
+/* A part of a format's range as a number of its steps, as exact as the parts are and no more. */
+static float level_of(float value, UINT most)
 {
-#ifdef DIRECT3D
 	return value * (float)most;
-#else
-	return (double)value * most;
-#endif
 }
 
 static UINT64 channel_to(float value, UINT bits, UINT shift, BOOL is_signed, float dither)
@@ -376,12 +374,13 @@ static void write_pair(D3DFORMAT id, BYTE *pair, const D3DXVECTOR4 *first, const
 /* An even pattern of small steps that keeps the mean of what a format of few bits cannot hold. */
 static float dither_at(UINT x, UINT y)
 {
-	static const BYTE order[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-	return (order[y & 3][x & 3] - 7.5f) / 16;
+	/* The sixteenth of a step around which each place takes the next one, as Windows' library has them. */
+	static const BYTE from[4][4] = {{1, 9, 3, 11}, {7, 15, 5, 13}, {4, 12, 2, 10}, {6, 14, 8, 16}};
+	return (8.5f - from[y & 3][x & 3]) / 16;
 }
 
 /* Puts rows into the picture's box. Blocks are made once their four rows are there: room holds them. */
-static void write_pixels(const picture *to, UINT y, UINT z, const D3DXVECTOR4 *in, BOOL dither, D3DXVECTOR4 *room)
+static void write_pixels(const picture *to, UINT y, UINT z, const D3DXVECTOR4 *in, BOOL dither, BOOL half, D3DXVECTOR4 *room)
 {
 	const pixel_format *const format = to->format;
 	BYTE *const slice = to->bits + (size_t)(to->z + z) * to->slice_pitch;
@@ -431,7 +430,13 @@ static void write_pixels(const picture *to, UINT y, UINT z, const D3DXVECTOR4 *i
 			write_whole(format, at, whole);
 			continue;
 		}
+		/* The mean of four pixels lies on quarters of a step: what falls between two steps is raised whatever the parts lost on their way. */
+#ifdef DIRECT3D
 		const float noise = dither ? dither_at(x, y) : 0;
+		(void)half;
+#else
+		const float noise = dither ? dither_at(x, y) : half ? 1.0f / 1024 : 0;
+#endif
 		UINT64 pixel = 0;
 		if (format->kind == PIXEL_INDEXED) {
 			pixel = nearest_entry(to->palette, in + x);
@@ -682,6 +687,15 @@ HRESULT copy_picture(const picture *to, const picture *from, DWORD filter, D3DCO
 	if (to->format->kind == PIXEL_OPAQUE || from->format->kind == PIXEL_OPAQUE)
 		return E_NOTIMPL;
 	const BOOL filtered = way > D3DX_FILTER_POINT && !same_size, dither = (filter & (D3DX_FILTER_DITHER | D3DX_FILTER_DITHER_DIFFUSION)) != 0;
+	const BOOL half = filtered && way == D3DX_FILTER_BOX && halves(to->width, from->width) && halves(to->height, from->height) && halves(to->depth, from->depth);
+#if !defined(_WIN64) && !defined(DIRECT3D)
+	/* The 32-bit library takes the mean of all four bytes, also of the one that no colour is in. */
+	if (half && same_format && to->format->id == D3DFMT_X8R8G8B8) {
+		picture whole_to = *to, whole_from = *from;
+		whole_to.format = whole_from.format = format_of(D3DFMT_A8R8G8B8);
+		return copy_picture(&whole_to, &whole_from, filter, key);
+	}
+#endif
 	const row_source source = {from, filter, key};
 	side sides[3] = {{NULL}};
 	row_store store = {NULL};
@@ -691,7 +705,6 @@ HRESULT copy_picture(const picture *to, const picture *from, DWORD filter, D3DCO
 	if (!row || !blocks || !store.whole)
 		goto done;
 	if (filtered) {
-		const BOOL half = way == D3DX_FILTER_BOX && halves(to->width, from->width) && halves(to->height, from->height) && halves(to->depth, from->depth);
 		if (!make_side(&sides[0], to->width, from->width, way, half) || !make_side(&sides[1], to->height, from->height, way, half) ||
 			!make_side(&sides[2], to->depth, from->depth, way, half))
 			goto done;
@@ -734,7 +747,7 @@ HRESULT copy_picture(const picture *to, const picture *from, DWORD filter, D3DCO
 					row[x].z = from_linear(row[x].z, back);
 				}
 			change_range(row, to->width, from->format, to->format);
-			write_pixels(to, y, z, row, dither, blocks);
+			write_pixels(to, y, z, row, dither, half, blocks);
 		}
 	result = D3D_OK;
 done:
