@@ -182,3 +182,50 @@ NATIVE(NTSTATUS) NtSetTimerResolution(ULONG wanted, BOOLEAN set, ULONG *current)
 	}
 	return InterlockedExchange(&asked, 0) ? STATUS_SUCCESS : STATUS_TIMER_RESOLUTION_NOT_SET;
 }
+
+/* No second counter runs beside the performance counter here. */
+NATIVE(NTSTATUS) NtQueryAuxiliaryCounterFrequency(ULONGLONG *frequency) { return STATUS_NOT_SUPPORTED; }
+
+NATIVE(NTSTATUS) NtConvertBetweenAuxiliaryCounterAndPerformanceCounter(BOOLEAN to_auxiliary, const ULONGLONG *from, ULONGLONG *to, ULONGLONG *error)
+{
+	return STATUS_NOT_SUPPORTED;
+}
+
+NATIVE(HRESULT) ConvertAuxiliaryCounterToPerformanceCounter(ULONGLONG auxiliary, ULONGLONG *counter, ULONGLONG *error) { return E_NOTIMPL; }
+NATIVE(HRESULT) ConvertPerformanceCounterToAuxiliaryCounter(ULONGLONG counter, ULONGLONG *auxiliary, ULONGLONG *error) { return E_NOTIMPL; }
+
+#define UUID_SEED 6
+#define UUID_RANGE 0x400
+/* From the start of the Gregorian calendar to that of Windows' times, in 100 ns units. */
+#define UUID_EPOCH 0x00146bf33e42c000LL
+
+__declspec(dllimport) BOOLEAN NTAPI SystemFunction036(void *buffer, ULONG length);
+
+/* A span of times that nobody else is given, with a sequence and an address of this process's own; the address is marked as not a card's. */
+NATIVE(NTSTATUS) NtAllocateUuids(LARGE_INTEGER *time, ULONG *range, ULONG *sequence, UCHAR *seed)
+{
+	static volatile LONG64 last;
+	static ULONG number;
+	static UCHAR address[UUID_SEED];
+	static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+	BOOL pending = FALSE;
+	if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) {
+		SystemFunction036(&number, sizeof number);
+		SystemFunction036(address, sizeof address);
+		address[0] |= 1;
+		number &= 0x3fff;
+		InitOnceComplete(&once, 0, NULL);
+	}
+	LONG64 before, now;
+	do {
+		FILETIME current;
+		GetSystemTimeAsFileTime(&current);
+		before = last;
+		now = max((LONG64)((ULONGLONG)current.dwHighDateTime << 32 | current.dwLowDateTime) + UUID_EPOCH, before + UUID_RANGE);
+	} while (InterlockedCompareExchange64(&last, now, before) != before);
+	time->QuadPart = now;
+	*range = UUID_RANGE;
+	*sequence = number;
+	CopyMemory(seed, address, sizeof address);
+	return STATUS_SUCCESS;
+}

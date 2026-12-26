@@ -552,7 +552,7 @@ void register_consoles(const Rare &rare)
 
 /* ---- the machine and its processes ---- */
 
-void register_machine(const Rare &rare)
+void register_machine(const Rare &rare, KernelContext &context)
 {
 	rare.registry.add("GetSystemRegistryQuota", 2, [](ApiCall &call) {
 		constexpr uint32_t allowed = 0x08000000, used = 0x01000000;
@@ -592,10 +592,10 @@ void register_machine(const Rare &rare)
 			call.ret(1);
 		});
 	// GetWriteWatch(flags, start, size, pages, count, size of a page): what the program wrote is not followed, so every page may have been.
-	rare.registry.add("GetWriteWatch", 6, [](ApiCall &call) {
+	rare.registry.add("GetWriteWatch", 6, [&context](ApiCall &call) {
 		constexpr uint64_t page = 4096;
 		const size_t width = call.pointer_width();
-		if (!call[3] || !call[4] || (call.u32(0) & ~1U) || !call[2]) {
+		if (!call[3] || !call[4] || (call.u32(0) & ~1U) || !call.load_pointer(call[4]) || !context.memory.watches(call[1], call[2])) {
 			call.fail(error_invalid_parameter, UINT32_MAX);
 			return;
 		}
@@ -612,17 +612,13 @@ void register_machine(const Rare &rare)
 			call.store<uint32_t>(call[5], uint32_t(page));
 		call.ret(0);
 	});
-	rare.answer("ResetWriteWatch", 2, 0);
-	rare.registry.add("QueryThreadpoolStackInformation", 2, [](ApiCall &call) {
-		// TP_POOL_STACK_INFORMATION: what is reserved and what is there from the start.
-		constexpr uint32_t reserved = 0x100000, committed = 0x1000;
-		if (call[1]) {
-			call.store_pointer(call[1], reserved);
-			call.store_pointer(call[1] + call.pointer_width(), committed);
-		}
-		call.ret(call[1] != 0);
+	rare.registry.add("ResetWriteWatch", 2, [&context](ApiCall &call) {
+		if (context.memory.watches(call[0], call[1]))
+			call.ret(0);
+		else
+			call.fail(error_invalid_parameter, UINT32_MAX);
 	});
-	for (const auto &[name, words] : {std::pair{"SetThreadpoolStackInformation", 2U}, std::pair{"SetProcessAffinityUpdateMode", 2U}, std::pair{"SetProcessDefaultCpuSets", 3U},
+	for (const auto &[name, words] : {std::pair{"SetProcessAffinityUpdateMode", 2U}, std::pair{"SetProcessDefaultCpuSets", 3U},
 			std::pair{"SetThreadSelectedCpuSets", 3U}, std::pair{"InitAtomTable", 1U}, std::pair{"SetTermsrvAppInstallMode", 1U},
 			std::pair{"BaseFlushAppcompatCache", 0U}, std::pair{"RequestWakeupLatency", 1U}, std::pair{"RequestDeviceWakeup", 1U}})
 		rare.answer(name, words, 1);
@@ -648,7 +644,7 @@ void register_machine(const Rare &rare)
 
 }
 
-void register_rare_kernel_api(ApiRegistry &registry)
+void register_rare_kernel_api(ApiRegistry &registry, KernelContext &context)
 {
 	const Rare rare{registry};
 	register_names(rare);
@@ -656,7 +652,7 @@ void register_rare_kernel_api(ApiRegistry &registry)
 	register_texts(rare);
 	register_sorting(rare);
 	register_consoles(rare);
-	register_machine(rare);
+	register_machine(rare, context);
 }
 
 }

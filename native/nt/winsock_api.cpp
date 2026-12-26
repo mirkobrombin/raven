@@ -16,14 +16,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <map>
+#include <memory>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <optional>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <string>
+#include <string_view>
 #include <unistd.h>
 
 namespace raven {
@@ -1577,17 +1582,53 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			return {{}, 0xc0000022U};
 		return {port, 0};
 	};
-	const auto create_completion = [&objects](ApiCall &call, bool wait_packet) {
+	// The ports of this process that have a name, while a handle to them is open.
+	const auto named_ports = std::make_shared<std::map<std::u16string, std::weak_ptr<CompletionPort>>>();
+	// The name in OBJECT_ATTRIBUTES, empty without one: a path in the session's or the global directory of named objects, or a name in
+	// a directory the program opened. Nothing when it lies anywhere else.
+	const auto object_name = [](ApiCall &call, uint64_t attributes) -> std::optional<std::u16string> {
+		const size_t width = call.pointer_width();
+		const uint64_t root = call.load_pointer(attributes + width), text = call.load_pointer(attributes + 2 * width);
+		const uint16_t length = text ? call.load<uint16_t>(text) : 0;
+		if (!length)
+			return std::u16string();
+		std::u16string name = call.wide(call.load_pointer(text + width), length / 2);
+		if (root)
+			return name;
+		constexpr std::u16string_view sessions = u"\\Sessions\\", based = u"\\BaseNamedObjects\\", global = u"Global\\", local = u"Local\\";
+		bool own = false;
+		if (name.starts_with(sessions)) {
+			name.erase(0, std::min(name.find(u'\\', sessions.size()), name.size()));
+			own = true;
+		}
+		if (!name.starts_with(based))
+			return std::nullopt;
+		name.erase(0, based.size());
+		for (const auto prefix : {global, local})
+			if (own && name.starts_with(prefix)) {
+				own = prefix == local;
+				name.erase(0, prefix.size());
+			}
+		return own ? name : std::u16string(global) + name;
+	};
+	const auto create_completion = [&objects, named_ports, object_name](ApiCall &call, bool wait_packet) {
 		try {
 			const size_t width = call.pointer_width();
 			call.process.validate_write_memory(call[0], width);
 			uint32_t attributes = 0;
+			std::u16string name;
 			if (const auto address = call[2]) {
 				if (call.load<uint32_t>(address) != 6 * width) {
 					call.ret(0xc000000dU);
 					return;
 				}
-				if (call.load_pointer(address + 2 * width) || call.load_pointer(address + 4 * width)) {
+				const auto found = object_name(call, address);
+				if (!found) {
+					call.ret(0xc000003aU);
+					return;
+				}
+				name = *found;
+				if (call.load_pointer(address + 4 * width) || (wait_packet && !name.empty())) {
 					call.ret(0xc00000bbU);
 					return;
 				}
@@ -1605,17 +1646,32 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				return;
 			}
 			std::shared_ptr<KernelObject> object;
-			if (wait_packet)
+			constexpr uint32_t open_if_there = 0x80, already_there = 0x40000000U;
+			bool there = false;
+			if (wait_packet) {
 				object = std::make_shared<WaitCompletionPacket>();
-			else
-				object = std::make_shared<CompletionPort>();
+			} else {
+				if (const auto found = named_ports->find(name); !name.empty() && found != named_ports->end())
+					object = found->second.lock();
+				there = object != nullptr;
+				if (there && !(attributes & open_if_there)) {
+					call.ret(0xc0000035U);
+					return;
+				}
+				if (!there) {
+					const auto port = std::make_shared<CompletionPort>();
+					if (!name.empty())
+						(*named_ports)[name] = port;
+					object = port;
+				}
+			}
 			const auto made = objects.add_object(std::move(object));
 			if (!made.status) {
 				objects.set_access(made.value, access);
 				objects.set_inherit(made.value, (attributes & 2) != 0);
 				call.store_pointer(call[0], made.value);
 			}
-			call.ret(made.status);
+			call.ret(!made.status && there ? already_there : made.status);
 		} catch (const ApiFault &) {
 			call.ret(0xc0000005U);
 		} catch (const std::runtime_error &) {
@@ -1625,6 +1681,32 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		}
 	};
 	registry.add("NtCreateIoCompletion", 4, [create_completion](ApiCall &call) { create_completion(call, false); });
+	registry.add("NtOpenIoCompletion", 3, [&objects, named_ports, object_name](ApiCall &call) {
+		constexpr uint32_t all_access = 0x001f0003U;
+		if (!call[0] || !call[2] || call.load<uint32_t>(call[2]) != 6 * call.pointer_width()) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const auto name = object_name(call, call[2]);
+		if (!name || name->empty()) {
+			call.ret(name ? 0xc000003bU : 0xc000003aU);
+			return;
+		}
+		const auto found = named_ports->find(*name);
+		const auto port = found == named_ports->end() ? nullptr : found->second.lock();
+		if (!port) {
+			call.ret(0xc0000034U);
+			return;
+		}
+		const auto made = objects.add_object(port);
+		if (!made.status) {
+			const uint32_t access = call.u32(1);
+			objects.set_access(made.value, access & 0xf2000000U ? all_access : access & all_access);
+			objects.set_inherit(made.value, (call.load<uint32_t>(call[2] + 3 * call.pointer_width()) & 2) != 0);
+			call.store_pointer(call[0], made.value);
+		}
+		call.ret(made.status);
+	});
 	registry.add("NtCreateWaitCompletionPacket", 3, [create_completion](ApiCall &call) { create_completion(call, true); });
 	registry.add("NtAllocateReserveObject", 3, [&objects](ApiCall &call) {
 		if (call.u32(2) != 1 || call[1]) {

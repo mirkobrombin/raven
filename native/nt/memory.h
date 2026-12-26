@@ -34,6 +34,8 @@ public:
 	NativeMemoryRange free(uint64_t address, uint64_t size, uint32_t type);
 	NativeMemoryRange protect(uint64_t address, uint64_t size, uint32_t protection);
 	std::optional<std::array<uint8_t,48>> query(uint64_t address) const;
+	// Whether the range was reserved with MEM_WRITE_WATCH.
+	bool watches(uint64_t address, uint64_t size);
 	// A touch of a PAGE_GUARD page: the guard comes off that page, which keeps the access under it, and the touch is then a
 	// STATUS_GUARD_PAGE_VIOLATION. False when the page holds no guard.
 	bool take_guard(uint64_t address);
@@ -109,6 +111,7 @@ private:
 		uint64_t size;
 		uint32_t allocation_protection;
 		PageMap pages;
+		bool watched = false;
 	};
 	struct Image {
 		uint64_t size;

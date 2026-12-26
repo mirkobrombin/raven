@@ -267,3 +267,73 @@ NATIVE(ULONG) RtlSetCriticalSectionSpinCount(CRITICAL_SECTION *section, ULONG sp
 {
 	return SetCriticalSectionSpinCount(section, spins);
 }
+
+NATIVE(ULONG) RtlGetCriticalSectionRecursionCount(const CRITICAL_SECTION *section)
+{
+	return RtlIsCriticalSectionLockedByThread(section) ? (ULONG)section->RecursionCount : 0;
+}
+
+/* A slim lock is one word: 1 held exclusively, 2 for each shared holder, and the top bit while a thread waits for it. */
+#define SLIM_EXCLUSIVE ((ULONG_PTR)1)
+#define SLIM_SHARED ((ULONG_PTR)2)
+#define SLIM_WAITED ((ULONG_PTR)1 << (sizeof(ULONG_PTR) * 8 - 1))
+
+/* The lock never stands free in between; those that wait look again, for the shared ones may now have it. */
+NATIVE(void) RtlConvertSRWLockExclusiveToShared(SRWLOCK *lock)
+{
+	if ((ULONG_PTR)InterlockedExchangePointer(&lock->Ptr, (void *)SLIM_SHARED) & SLIM_WAITED)
+		RtlWakeAddressAll(&lock->Ptr);
+}
+
+/* The only shared holder becomes the exclusive one; otherwise the caller's hold ends. */
+NATIVE(BOOLEAN) RtlTryConvertSRWLockSharedToExclusiveOrRelease(SRWLOCK *lock)
+{
+	for (;;) {
+		const ULONG_PTR value = (ULONG_PTR)lock->Ptr;
+		if ((value & ~SLIM_WAITED) != SLIM_SHARED)
+			break;
+		if (InterlockedCompareExchangePointer(&lock->Ptr, (void *)(value - SLIM_SHARED + SLIM_EXCLUSIVE), (void *)value) == (void *)value)
+			return TRUE;
+	}
+	ReleaseSRWLockShared(lock);
+	return FALSE;
+}
+
+/* Waits until those that hold the lock now have let it go. */
+NATIVE(void) RtlAcquireReleaseSRWLockExclusive(SRWLOCK *lock)
+{
+	AcquireSRWLockExclusive(lock);
+	ReleaseSRWLockExclusive(lock);
+}
+
+/* The head of a list of entries: the first entry, and the depth in the low 16 bits under a sequence that each change advances. */
+typedef struct {
+	ULONG_PTR first, depth;
+} list_head;
+
+static BOOL exchange_head(list_head *head, list_head *seen, list_head next)
+{
+#ifdef _WIN64
+	BOOLEAN same;
+	__asm__ __volatile__("lock cmpxchg16b %1; sete %0" : "=q"(same), "+m"(*head), "+a"(seen->first), "+d"(seen->depth) : "b"(next.first), "c"(next.depth) : "cc", "memory");
+	return same;
+#else
+	const LONG64 before = *(const LONG64 *)seen, found = __sync_val_compare_and_swap((volatile LONG64 *)head, before, (LONG64)((ULONG64)next.depth << 32 | next.first));
+	seen->first = (ULONG_PTR)found;
+	seen->depth = (ULONG_PTR)((ULONG64)found >> 32);
+	return found == before;
+#endif
+}
+
+/* Puts a chain of entries before those of a list at once; the entry that was the first, or NULL. */
+NATIVE(SLIST_ENTRY *) RtlInterlockedPushListSListEx(SLIST_HEADER *list, SLIST_ENTRY *first, SLIST_ENTRY *last, ULONG count)
+{
+	list_head *const head = (list_head *)list;
+	list_head seen = *(volatile list_head *)head, next;
+	do {
+		last->Next = (SLIST_ENTRY *)seen.first;
+		next.first = (ULONG_PTR)first;
+		next.depth = (seen.depth & ~(ULONG_PTR)0xffff) + 0x10000 + (((seen.depth & 0xffff) + count) & 0xffff);
+	} while (!exchange_head(head, &seen, next));
+	return (SLIST_ENTRY *)seen.first;
+}

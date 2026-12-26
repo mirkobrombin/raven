@@ -208,3 +208,72 @@ NATIVE(NTSTATUS) RtlFindCharInUnicodeString(ULONG flags, const UNICODE_STRING *t
 	}
 	return STATUS_NOT_FOUND;
 }
+
+/* Unlike the wide form, a text that is too long leaves an empty one. */
+NATIVE(NTSTATUS) RtlInitStringEx(ANSI_STRING *target, const char *source)
+{
+	const SIZE_T length = source ? lstrlenA(source) : 0;
+	const BOOL fits = length < 0xffff;
+	target->Length = fits ? (USHORT)length : 0;
+	target->MaximumLength = source && fits ? (USHORT)(length + 1) : 0;
+	target->Buffer = fits ? (char *)source : NULL;
+	return fits ? STATUS_SUCCESS : STATUS_NAME_TOO_LONG;
+}
+
+NATIVE(NTSTATUS) RtlInitUTF8StringEx(ANSI_STRING *target, const char *source) { return RtlInitStringEx(target, source); }
+
+/* A longer text is taken as far as the lengths can say. */
+NATIVE(void) RtlInitUTF8String(ANSI_STRING *target, const char *source)
+{
+	const SIZE_T length = source ? min((SIZE_T)lstrlenA(source), 0xfffe) : 0;
+	target->Length = (USHORT)length;
+	target->MaximumLength = source ? (USHORT)(length + 1) : 0;
+	target->Buffer = (char *)source;
+}
+
+/* Whether the last part of a path has a wildcard, those of DOS included. */
+NATIVE(BOOLEAN) RtlDoesNameContainWildCards(const UNICODE_STRING *name)
+{
+	for (int at = name->Length / (int)sizeof(WCHAR) - 1; at >= 0 && name->Buffer[at] != '\\'; --at)
+		switch (name->Buffer[at]) {
+		case '*':
+		case '?':
+		case '<':
+		case '>':
+		case '"':
+			return TRUE;
+		}
+	return FALSE;
+}
+
+__declspec(dllimport) BOOLEAN NTAPI RtlIsNameInExpression(const UNICODE_STRING *expression, const UNICODE_STRING *name, BOOLEAN ignore_case, WCHAR *table);
+
+/* The same as RtlIsNameInExpression for an expression that isn't in upper case yet. */
+NATIVE(BOOLEAN) RtlIsNameInUnUpcasedExpression(const UNICODE_STRING *expression, const UNICODE_STRING *name, BOOLEAN ignore_case, WCHAR *table)
+{
+	UNICODE_STRING upper = *expression;
+	if (!ignore_case || !expression->Length)
+		return RtlIsNameInExpression(expression, name, ignore_case, table);
+	if (!(upper.Buffer = copy_counted(expression)))
+		return FALSE;
+	for (int at = 0; at < upper.Length / (int)sizeof(WCHAR); ++at)
+		upper.Buffer[at] = table ? table[upper.Buffer[at]] : upper_character(upper.Buffer[at]);
+	const BOOLEAN matches = RtlIsNameInExpression(&upper, name, TRUE, table);
+	release(upper.Buffer);
+	return matches;
+}
+
+/* Where a text has another in it. */
+NATIVE(WCHAR *) RtlFindUnicodeSubstring(const UNICODE_STRING *text, const UNICODE_STRING *part, BOOLEAN ignore_case)
+{
+	const int length = text->Length / sizeof(WCHAR), wanted = part->Length / sizeof(WCHAR);
+	for (int at = 0; at + wanted <= length; ++at) {
+		int same = 0;
+		while (same < wanted && (text->Buffer[at + same] == part->Buffer[same] ||
+			(ignore_case && upper_character(text->Buffer[at + same]) == upper_character(part->Buffer[same]))))
+			++same;
+		if (same == wanted)
+			return text->Buffer + at;
+	}
+	return NULL;
+}

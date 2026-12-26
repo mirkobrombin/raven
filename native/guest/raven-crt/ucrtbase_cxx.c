@@ -553,6 +553,14 @@ static void __attribute__((noreturn)) resume_context(const CONTEXT *context)
 	frame[1] = context->Eax;
 	frame[2] = context->EFlags;
 	frame[3] = context->Eip;
+	/* The handler may have mended the floating-point state: the vector registers come first, and what the x87 part says last. */
+	if ((context->ContextFlags & CONTEXT_EXTENDED_REGISTERS) == CONTEXT_EXTENDED_REGISTERS) {
+		BYTE __attribute__((aligned(16))) registers[sizeof context->ExtendedRegisters];
+		memcpy(registers, context->ExtendedRegisters, sizeof registers);
+		__asm__ volatile("fxrstor %0" : : "m"(registers));
+	}
+	if ((context->ContextFlags & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT)
+		__asm__ volatile("frstor %0" : : "m"(context->FloatSave));
 	__asm__ volatile("movl %c[edi](%%eax), %%edi\n\t"
 		"movl %c[esi](%%eax), %%esi\n\t"
 		"movl %c[ebx](%%eax), %%ebx\n\t"
