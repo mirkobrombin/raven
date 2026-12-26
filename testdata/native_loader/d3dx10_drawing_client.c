@@ -173,3 +173,67 @@ static void show_state(const char *what)
 	note(" view %d input %d indices %d", view == plain ? 1 : view == other ? 2 : view ? 3 : 0, input != NULL, indices != NULL);
 	if (layout)
 		CALL(layout, Release);
+	if (vertex)
+		CALL(vertex, Release);
+	if (geometry)
+		CALL(geometry, Release);
+	if (pixel)
+		CALL(pixel, Release);
+	if (view)
+		CALL(view, Release);
+	if (input)
+		CALL(input, Release);
+	if (indices)
+		CALL(indices, Release);
+	for (int stage = 0; stage < 3; ++stage) {
+		stage == 0 ? CALL(device, VSGetConstantBuffers, 0, 4, buffers) : stage == 1 ? CALL(device, GSGetConstantBuffers, 0, 4, buffers) :
+			CALL(device, PSGetConstantBuffers, 0, 4, buffers);
+		note(" ");
+		for (int index = 0; index < 4; ++index) {
+			note("%d", buffers[index] != NULL);
+			if (buffers[index])
+				CALL(buffers[index], Release);
+			buffers[index] = NULL;
+		}
+	}
+	note("\n");
+}
+
+/* A state of the program's own, all of it other than what a device starts with. */
+static void set_own_state(void)
+{
+	static const float factor[] = {0.1f, 0.2f, 0.3f, 0.4f};
+	const D3D10_BLEND_DESC blend_desc = {.BlendEnable = {TRUE}, .SrcBlend = D3D10_BLEND_SRC_ALPHA, .DestBlend = D3D10_BLEND_INV_SRC_ALPHA, .BlendOp = D3D10_BLEND_OP_ADD,
+		.SrcBlendAlpha = D3D10_BLEND_ONE, .DestBlendAlpha = D3D10_BLEND_ZERO, .BlendOpAlpha = D3D10_BLEND_OP_ADD, .RenderTargetWriteMask = {15}};
+	const D3D10_DEPTH_STENCIL_DESC depth_desc = {TRUE, D3D10_DEPTH_WRITE_MASK_ZERO, D3D10_COMPARISON_GREATER, FALSE, 255, 255,
+		{D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_COMPARISON_ALWAYS},
+		{D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_COMPARISON_ALWAYS}};
+	const D3D10_RASTERIZER_DESC raster_desc = {.FillMode = D3D10_FILL_SOLID, .CullMode = D3D10_CULL_FRONT, .DepthClipEnable = TRUE};
+	const D3D10_SAMPLER_DESC sampler_desc = {.Filter = D3D10_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D10_TEXTURE_ADDRESS_WRAP, .AddressV = D3D10_TEXTURE_ADDRESS_WRAP,
+		.AddressW = D3D10_TEXTURE_ADDRESS_WRAP, .MaxAnisotropy = 1, .ComparisonFunc = D3D10_COMPARISON_NEVER, .MaxLOD = 5};
+	/* A device doesn't hold what is set on it, so these stay. */
+	static ID3D10BlendState *blend;
+	static ID3D10DepthStencilState *depth;
+	static ID3D10RasterizerState *raster;
+	static ID3D10SamplerState *sampler;
+	if (!blend) {
+		CALL(device, CreateBlendState, &blend_desc, &blend);
+		CALL(device, CreateDepthStencilState, &depth_desc, &depth);
+		CALL(device, CreateRasterizerState, &raster_desc, &raster);
+		CALL(device, CreateSamplerState, &sampler_desc, &sampler);
+	}
+	CALL(device, OMSetBlendState, blend, factor, 0x1234567);
+	CALL(device, OMSetDepthStencilState, depth, 7);
+	CALL(device, RSSetState, raster);
+	CALL(device, PSSetSamplers, 0, 1, &sampler);
+	CALL(device, PSSetShaderResources, 0, 1, &other);
+	CALL(device, IASetPrimitiveTopology, D3D10_PRIMITIVE_TOPOLOGY_LINELIST);
+}
+
+/* ---- sprites ---- */
+
+static sprite_piece piece_at(float x, float y, float width, float height, ID3D10ShaderResourceView *view)
+{
+	const sprite_piece out = {{{{width, 0, 0, 0, 0, height, 0, 0, 0, 0, 1, 0, x, y, 0, 1}}}, {0, 0}, {1, 1}, {1, 1, 1, 1}, view, 0};
+	return out;
+}
