@@ -814,7 +814,44 @@ struct XcbPresentation::State {
 			selection_reply(request,true);
 			return;
 		}
-		xcb_send_event(connection,0,request.requestor,XCB_EVENT_MASK_NO_EVENT,reinterpret_cast<const char *>(&reply));
+		auto form=atom_text(event.target);
+		// The names that text had before the MIME ones.
+		if (form=="STRING" || form=="TEXT") form="UTF8_STRING";
+		if (std::find(source_forms.begin(),source_forms.end(),form)==source_forms.end() || selection_requests.size()>=1000) { selection_reply(request,false); return; }
+		selection_requests.emplace(++last_request,request);
+		DesktopEvent asked{0,0,last_request,0,DesktopEventKind::selection_request};
+		asked.keymap=std::move(form);
+		queue(std::move(asked));
+	}
+
+	void answer_selection(uint64_t number,std::string_view data) {
+		const auto found=selection_requests.find(number);
+		if (found==selection_requests.end()) return;
+		const auto request=found->second;
+		selection_requests.erase(found);
+		if (data.empty()) { selection_reply(request,false); return; }
+		const auto type=request.target==atoms[text_type] ? atoms[utf8_string] : request.target;
+		if (data.size()+256<request_bytes) {
+			property(request.requestor,request.property,type,8,uint32_t(data.size()),data.data());
+			selection_reply(request,true);
+			return;
+		}
+		// More than one request holds goes in pieces: each is put when the client has deleted the one before, and an empty one ends them.
+		const uint32_t changes=XCB_EVENT_MASK_PROPERTY_CHANGE,size=uint32_t(data.size());
+		xcb_change_window_attributes(connection,request.requestor,XCB_CW_EVENT_MASK,&changes);
+		transfers[{request.requestor,request.property}]={type,std::string(data),0};
+		property(request.requestor,request.property,atoms[incr],32,1,&size);
+		selection_reply(request,true);
+	}
+
+	void transfer_more(xcb_window_t window,xcb_atom_t name) {
+		const auto found=transfers.find({window,name});
+		if (found==transfers.end()) return;
+		auto &transfer=found->second;
+		const auto part=std::min(request_bytes-256,transfer.data.size()-transfer.sent);
+		property(window,name,transfer.type,8,uint32_t(part),transfer.data.data()+transfer.sent);
+		transfer.sent+=part;
+		if (!part) transfers.erase(found);
 		xcb_flush(connection);
 	}
 
@@ -833,7 +870,10 @@ struct XcbPresentation::State {
 			const auto &notice=*reinterpret_cast<const xcb_xfixes_selection_notify_event_t *>(generic);
 			if (notice.selection!=atoms[clipboard]) return;
 			selection_present=notice.owner!=XCB_NONE;
-			if (notice.owner!=utility) { owns_selection=false; ++selection_counter; }
+			if (notice.owner!=utility) {
+				owns_selection=false; ++selection_counter;
+				if (selection_present) queue({0,0,0,0,DesktopEventKind::selection_changed});
+			}
 			return;
 		}
 		switch (type) {
@@ -870,6 +910,8 @@ struct XcbPresentation::State {
 		case XCB_PROPERTY_NOTIFY: {
 			// Window managers that keep minimized windows mapped, such as Muffin and Mutter, only change WM_STATE back to normal.
 			const auto &event=*reinterpret_cast<const xcb_property_notify_event_t *>(generic);
+			if (event.window==utility && event.atom==atoms[raven_selection] && event.state==XCB_PROPERTY_NEW_VALUE) { piece_arrived=true; return; }
+			if (event.state==XCB_PROPERTY_DELETE) { transfer_more(event.window,event.atom); return; }
 			if (event.atom!=atoms[wm_state] || event.state!=XCB_PROPERTY_NEW_VALUE) return;
 			for (auto &[handle,window] : windows) {
 				if (window->id!=event.window || !window->iconic) continue;
@@ -974,9 +1016,9 @@ struct XcbPresentation::State {
 		drain();
 	}
 
-	void publish_text(std::string_view text) {
+	void publish_selection(const std::vector<std::string> &forms) {
 		connect();
-		source_text.assign(text);
+		source_forms=forms;
 		xcb_set_selection_owner(connection,utility,atoms[clipboard],last_time);
 		Reply owner(xcb_get_selection_owner_reply(connection,xcb_get_selection_owner(connection,atoms[clipboard]),nullptr));
 		owns_selection=owner && owner->owner==utility;
@@ -984,7 +1026,46 @@ struct XcbPresentation::State {
 		xcb_flush(connection);
 	}
 
-	std::optional<std::pair<uint64_t,std::string>> fetch_text() {
+	template<typename Done> bool wait_events(std::chrono::steady_clock::time_point limit,Done &&done) {
+		while (!done()) {
+			const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(limit-std::chrono::steady_clock::now());
+			if (left.count()<=0) return false;
+			events(std::min(left,std::chrono::milliseconds(20)),true);
+		}
+		return true;
+	}
+
+	// The selection converted to one target: its bytes, or nothing when the owner refuses it or takes longer than the limit.
+	std::optional<std::string> convert_selection(xcb_atom_t target,std::chrono::steady_clock::time_point limit) {
+		selection_arrived=false; selection_property=XCB_NONE;
+		xcb_delete_property(connection,utility,atoms[raven_selection]);
+		xcb_convert_selection(connection,utility,atoms[clipboard],target,atoms[raven_selection],last_time);
+		xcb_flush(connection);
+		if (!wait_events(limit,[&] { return selection_arrived; }) || selection_property==XCB_NONE) return std::nullopt;
+		piece_arrived=false;
+		const auto take=[&](bool &pieces) -> std::optional<std::string> {
+			Reply value(xcb_get_property_reply(connection,xcb_get_property(connection,1,utility,atoms[raven_selection],XCB_GET_PROPERTY_TYPE_ANY,0,
+				(64U<<20)/4),nullptr));
+			if (!value) return std::nullopt;
+			pieces=value->type==atoms[incr];
+			return std::string(static_cast<const char *>(xcb_get_property_value(value.value)),size_t(xcb_get_property_value_length(value.value)));
+		};
+		bool pieces=false;
+		auto whole=take(pieces);
+		if (!whole || !pieces) return whole;
+		// Deleting the announcement asked for the first piece; every piece taken asks for the next, and an empty one is the end.
+		whole->clear();
+		for (;;) {
+			if (!wait_events(limit,[&] { return piece_arrived; })) return std::nullopt;
+			piece_arrived=false;
+			const auto piece=take(pieces);
+			if (!piece || whole->size()>(64U<<20)) return std::nullopt;
+			if (piece->empty()) return whole;
+			*whole+=*piece;
+		}
+	}
+
+	std::optional<SelectionOffer> offered_selection() {
 		if (!connection || owns_selection || !selection_present) return std::nullopt;
 		for (const auto target : {atoms[utf8_string],atoms[string_type]}) {
 			selection_arrived=false; selection_property=XCB_NONE;
