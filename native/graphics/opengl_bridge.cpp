@@ -1104,17 +1104,34 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		const auto other = s.contexts.find(share);
 		if (share && other == s.contexts.end()) { call.fail(6); return; }
 		s.claim();
-		const auto context = eglCreateContext(s.display, s.config, EGL_NO_CONTEXT, nullptr);
-		if (context == EGL_NO_CONTEXT) { call.fail(50); return; }
+		const auto context = eglCreateContext(s.display, s.format_of(window).config, share ? other->second.host : EGL_NO_CONTEXT,
+			attributes.empty() ? nullptr : attributes.data());
+		// Drivers say so of a version they don't have, with the mark of a Windows error in an HRESULT.
+		constexpr uint32_t invalid_version = 0xc0072095;
+		if (context == EGL_NO_CONTEXT) { call.fail(attributes.empty() ? 50 : invalid_version); return; }
 		const auto token = s.next_context++;
-		s.contexts.emplace(token, State::Context{context});
+		s.contexts.emplace(token, State::Context{context, s.formats.at(window), std::move(attributes)});
 		call.ret(token);
+	};
+	registry.add("wglCreateContext", 1, [create](ApiCall &call) { create(call, 0, {}); });
+	registry.add("wglCreateContextAttribsARB", 3, [create](ApiCall &call) {
+		std::vector<int32_t> pairs;
+		constexpr size_t most = 64;
+		for (uint64_t at = call[2]; at && pairs.size() < most; at += 8) {
+			const auto name = call.load<int32_t>(at);
+			if (!name) break;
+			pairs.push_back(name);
+			pairs.push_back(call.load<int32_t>(at + 4));
+		}
+		auto request = context_request(pairs);
+		if (request.error) { call.fail(request.error); return; }
+		create(call, call[1], std::move(request.attributes));
 	});
-	registry.add("wglMakeCurrent", 2, [&s](ApiCall &call) {
+	const auto make_current = [&s](ApiCall &call, uint64_t dc, uint64_t read_dc, uint64_t context) {
 		const auto thread = call.environment.thread_id();
 		const auto previous = s.selected(call);
 		s.claim();
-		if (!call[1]) {
+		if (!context) {
 			if (!previous.context) { s.process.set_queued_gl_elements(false); call.ret(1); return; }
 			if (!eglMakeCurrent(s.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) { call.fail(50); return; }
 			if (const auto found = s.contexts.find(previous.context); found != s.contexts.end()) found->second.owner = 0;
@@ -1123,19 +1140,62 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 			call.ret(1);
 			return;
 		}
-		const auto found = s.contexts.find(call[1]);
-		const auto window = s.dc_window(call[0]);
-		if (found == s.contexts.end() || !window || !s.formats.contains(window)) { call.fail(6); return; }
+		const auto found = s.contexts.find(context);
+		const auto window = s.dc_window(dc), read_window = s.dc_window(read_dc);
+		if (found == s.contexts.end() || !window || !read_window || !s.formats.contains(window) || !s.formats.contains(read_window)) {
+			call.fail(6);
+			return;
+		}
+		if (s.formats.at(window) != found->second.format || s.formats.at(read_window) != found->second.format) { call.fail(2000); return; }
 		s.release_finished_owner(found->second);
 		if (found->second.owner && found->second.owner != thread) { call.fail(170); return; }
-		const auto draw = s.surface(window);
-		if (!eglMakeCurrent(s.display, draw, draw, found->second.host)) { call.fail(50); return; }
+		const auto [draw, read] = s.surfaces_of(window, read_dc);
+		if (!eglMakeCurrent(s.display, draw, read, found->second.host)) { call.fail(50); return; }
 		if (draw != EGL_NO_SURFACE && !eglSwapInterval(s.display, found->second.interval)) { call.fail(50); return; }
 		if (const auto old = s.contexts.find(previous.context); old != s.contexts.end()) old->second.owner = 0;
 		found->second.owner = thread;
 		found->second.used = true;
-		s.current[thread] = {call[1], call[0]};
+		s.current[thread] = {context, dc, read_dc};
 		s.publish_elements(call);
+		call.ret(1);
+	};
+	registry.add("wglMakeCurrent", 2, [make_current](ApiCall &call) { make_current(call, call[0], call[0], call[1]); });
+	registry.add("wglMakeContextCurrentARB", 3, [make_current](ApiCall &call) { make_current(call, call[0], call[1], call[2]); });
+	registry.add("wglGetCurrentReadDCARB", 0, [&s](ApiCall &call) { call.ret(s.selected(call).read_dc); });
+	for (const bool whole : {true, false})
+		registry.add(whole ? "wglGetPixelFormatAttribivARB" : "wglGetPixelFormatAttribfvARB", 6, [&s, whole](ApiCall &call) {
+			if (!s.dc_window(call[0])) { call.fail(6); return; }
+			if (!s.initialize()) { call.fail(50); return; }
+			if (call.u32(3) > 256) { call.fail(87); return; }
+			std::vector<uint32_t> values;
+			for (const auto attribute : input<int32_t>(call, call[4], call.u32(3))) {
+				// The number of formats is asked of none of them.
+				constexpr int32_t number_of_formats = 0x2000;
+				const auto number = attribute == number_of_formats ? 1 : call.u32(1);
+				if (!number || number > s.known.size() || call.i32(2)) { call.fail(2000); return; }
+				const auto value = format_attribute(s.known[number - 1], s.known.size(), attribute);
+				if (!value) { call.fail(13); return; }
+				values.push_back(whole ? uint32_t(*value) : std::bit_cast<uint32_t>(float(*value)));
+			}
+			call.write(call[5], {reinterpret_cast<const uint8_t *>(values.data()), values.size() * sizeof(uint32_t)});
+			call.ret(1);
+		});
+	registry.add("wglChoosePixelFormatARB", 6, [&s](ApiCall &call) {
+		if (!s.dc_window(call[0])) { call.fail(6); return; }
+		if (!s.initialize()) { call.fail(50); return; }
+		std::vector<std::pair<int32_t, int32_t>> asked;
+		constexpr size_t most = 256;
+		for (const bool whole : {true, false})
+			for (uint64_t at = call[whole ? 1 : 2]; at && asked.size() < most; at += 8) {
+				const auto name = whole ? call.load<int32_t>(at) : int32_t(call.load<float>(at));
+				if (!name) break;
+				asked.emplace_back(name, whole ? call.load<int32_t>(at + 4) : int32_t(call.load<float>(at + 4)));
+			}
+		const auto chosen = choose_formats(s.known, asked);
+		if (!chosen) { call.fail(13); return; }
+		const auto given = std::min<size_t>(chosen->size(), call.u32(3));
+		if (given) call.write(call[4], {reinterpret_cast<const uint8_t *>(chosen->data()), given * sizeof(int32_t)});
+		call.store(call[5], uint32_t(chosen->size()));
 		call.ret(1);
 	});
 	registry.add("wglDeleteContext", 1, [&s](ApiCall &call) {
@@ -1149,6 +1209,7 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 			s.current.erase(found->second.owner);
 		}
 		if (!eglDestroyContext(s.display, found->second.host)) { call.fail(50); return; }
+		s.mappings.forget(found->first);
 		s.contexts.erase(found);
 		if (s.contexts.empty()) while (!s.surfaces.empty()) s.drop_surface(s.surfaces.begin()->first);
 		s.publish_elements(call);
