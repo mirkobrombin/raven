@@ -431,3 +431,95 @@ void find_levels(Units &units)
 			unit.layout = false;
 	}
 }
+
+// A blank goes with the text before it, or else with the one after it, when they run alike.
+void join_blanks(Units &units)
+{
+	const auto takes = [](const Unit &unit, const Unit &other) {
+		return other.level == unit.level && other.right == unit.right && other.script != control_script && other.script != blank_script;
+	};
+	for (size_t i = 1; i < units.size(); ++i)
+		if (units[i].script == blank_script && takes(units[i], units[i - 1]) && units[i].layout == units[i - 1].layout)
+			take_run(units[i], units[i - 1]);
+	for (size_t i = units.size(); i-- > 1;)
+		if (units[i - 1].script == blank_script && takes(units[i - 1], units[i]))
+			take_run(units[i - 1], units[i]);
+}
+
+void merge_neutrals(Units &units)
+{
+	const auto kept = [](uint16_t script) {
+		return script == control_script || script == blank_script || script == undefined_script || script == symbol_script;
+	};
+	for (size_t i = 1; i < units.size(); ++i)
+		if (units[i].script >= neutral_script && units[i].script <= digit_script && units[i].level == units[i - 1].level && !kept(units[i - 1].script))
+			units[i].script = units[i - 1].script;
+	for (size_t i = units.size(); i-- > 1;) {
+		auto &unit = units[i - 1];
+		const auto &next = units[i];
+		if (unit.level != next.level)
+			continue;
+		if ((unit.script == neutral_script || unit.script == sign_script) && !kept(next.script))
+			unit.script = next.script;
+		else if (unit.script == digit_script && next.script == latin_script)
+			unit.script = latin_script;
+	}
+}
+
+}
+
+TextItems divide_text(std::u16string_view text, const TextItemSettings *settings)
+{
+	TextItems made;
+	auto units = read_units(text);
+	join_marks(units);
+	if (settings && settings->national_digits)
+		substitute_digits(units, text, *settings);
+	made.ordered = settings && needs_order(units, *settings);
+	if (made.ordered) {
+		find_embeddings(units, *settings);
+		find_parts(units, *settings);
+		join_numbers(units);
+		pair_brackets(units, *settings);
+		resolve_directions(units, *settings);
+		find_levels(units);
+		join_blanks(units);
+	} else {
+		order_by_script(units);
+	}
+	if (settings && settings->merge_neutrals)
+		merge_neutrals(units);
+	for (size_t i = 0; i < units.size(); ++i) {
+		const TextItem item{i, units[i].script, units[i].level, units[i].right, units[i].layout, made.ordered && units[i].told};
+		const bool inside = i && text[i] >= 0xdc00 && text[i] < 0xe000 && text[i - 1] >= 0xd800 && text[i - 1] < 0xdc00;
+		if (made.items.empty() || (item.script == control_script && !inside) || !made.items.back().same_run(item))
+			made.items.push_back(item);
+	}
+	return made;
+}
+
+bool has_digits(uint16_t language)
+{
+	return digits_of_language(language).has_value();
+}
+
+std::vector<int32_t> visual_order(std::span<const uint8_t> levels)
+{
+	std::vector<int32_t> order(levels.size());
+	for (size_t i = 0; i < order.size(); ++i)
+		order[i] = int32_t(i);
+	const uint8_t highest = levels.empty() ? 0 : *std::max_element(levels.begin(), levels.end());
+	for (uint8_t level = highest; level; --level)
+		for (size_t first = 0; first < levels.size(); ++first) {
+			if (levels[first] < level)
+				continue;
+			size_t end = first;
+			while (end < levels.size() && levels[end] >= level)
+				++end;
+			std::reverse(order.begin() + ptrdiff_t(first), order.begin() + ptrdiff_t(end));
+			first = end;
+		}
+	return order;
+}
+
+}
