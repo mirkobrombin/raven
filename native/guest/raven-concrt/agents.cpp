@@ -177,3 +177,93 @@ void agent::wait_for_one(size_t count, agent **agents, agent_status &status, siz
 }
 
 namespace details {
+
+_CONCRTIMP HANDLE GetSharedTimerQueue()
+{
+	static const HANDLE queue = CreateTimerQueue();
+	if (!queue)
+		throw scheduler_resource_allocation_error(HRESULT_FROM_WIN32(GetLastError()));
+	return queue;
+}
+
+_Timer::_Timer(unsigned int milliseconds, bool repeating) : _M_hTimer(nullptr), _M_ms(milliseconds), _M_fRepeating(repeating) {}
+
+_Timer::~_Timer()
+{
+	if (_M_hTimer)
+		_Stop();
+}
+
+namespace {
+
+struct Fires {
+	virtual ~Fires() = 0;
+	virtual void fire() = 0;
+};
+
+void CALLBACK fire_timer(void *timer, BOOLEAN)
+{
+	static_cast<Fires *>(timer)->fire();
+}
+
+}
+
+void _Timer::_Start()
+{
+	if (_M_hTimer)
+		return;
+	if (!CreateTimerQueueTimer(&_M_hTimer, GetSharedTimerQueue(), fire_timer, this, _M_ms, _M_fRepeating ? _M_ms : 0,
+		_M_fRepeating ? WT_EXECUTEDEFAULT : WT_EXECUTEONLYONCE))
+		throw scheduler_resource_allocation_error(HRESULT_FROM_WIN32(GetLastError()));
+}
+
+void _Timer::_Stop()
+{
+	const HANDLE timer = _M_hTimer;
+	_M_hTimer = nullptr;
+	if (timer && !DeleteTimerQueueTimer(GetSharedTimerQueue(), timer, INVALID_HANDLE_VALUE) && GetLastError() == ERROR_IO_PENDING)
+		GetLastError();
+}
+
+_CONCRTIMP size_t NFS_GetLineSize()
+{
+	return cache_line;
+}
+
+// The address of the whole block stands just before the aligned part.
+_CONCRTIMP void *NFS_Allocate(size_t count, size_t element_size, void *)
+{
+	const size_t size = count * element_size;
+	if (element_size && size / element_size != count || size + 2 * cache_line < size)
+		throw std::bad_alloc();
+	void *whole = HeapAlloc(GetProcessHeap(), 0, size + 2 * cache_line);
+	if (!whole)
+		throw std::bad_alloc();
+	const ULONG_PTR aligned = (reinterpret_cast<ULONG_PTR>(whole) + sizeof(void *) + cache_line - 1) & ~(cache_line - 1);
+	reinterpret_cast<void **>(aligned)[-1] = whole;
+	return reinterpret_cast<void *>(aligned);
+}
+
+_CONCRTIMP void NFS_Free(void *memory)
+{
+	if (memory)
+		HeapFree(GetProcessHeap(), 0, static_cast<void **>(memory)[-1]);
+}
+
+// A table with at least twice as many places as there are processors finds one at once.
+_CONCRTIMP size_t _GetCombinableSize()
+{
+	const unsigned int count = GetProcessorCount();
+	size_t size = 11;
+	while (size < count)
+		size = size * 2 + 1;
+	return size;
+}
+
+_Runtime_object::_Runtime_object() : _M_id(raven::next_object_id()) {}
+
+_Runtime_object::_Runtime_object(int id) : _M_id(id) {}
+
+}
+
+}
