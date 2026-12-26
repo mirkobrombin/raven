@@ -302,3 +302,86 @@ static void show_arrays(void)
 		found = (void *)(call); \
 		note(#call ": %d\n", found ? (int)((found - (const BYTE *)(text)) / sizeof *(text)) : -1); \
 	} while (0)
+
+static void show_searches(void)
+{
+	static const char narrow[] = "abcABCabc\xe9\xc9 end";
+	static const WCHAR wide[] = L"abcABCabc\x00e9\x00c9 e\x0301nd\x00df";
+	const BYTE *found;
+	FOUND(StrChrA(narrow, 'b'), narrow);
+	FOUND(StrChrA(narrow, 0), narrow);
+	FOUND(StrChrA(narrow, 0xe9), narrow);
+	FOUND(StrChrA(narrow, 0x162), narrow);
+	FOUND(StrChrA(NULL, 'b'), narrow);
+	FOUND(StrChrIA(narrow, 'B'), narrow);
+	FOUND(StrChrIA(narrow, 0xc9), narrow);
+	FOUND(StrChrIA(narrow, 0), narrow);
+	FOUND(StrChrW(wide, 'B'), wide);
+	FOUND(StrChrW(wide, 0), wide);
+	FOUND(StrChrW(NULL, 'b'), wide);
+	FOUND(StrChrIW(wide, 'B'), wide);
+	FOUND(StrChrIW(wide, 0xc9), wide);
+	FOUND(StrChrIW(wide, 'E'), wide);
+	FOUND(StrChrIW(wide, 0), wide);
+	FOUND(StrChrIW(NULL, 'b'), wide);
+	FOUND(StrRChrA(narrow, NULL, 'b'), narrow);
+	FOUND(StrRChrA(narrow, narrow + 7, 'b'), narrow);
+	FOUND(StrRChrA(narrow, narrow + 8, 'b'), narrow);
+	FOUND(StrRChrA(narrow, narrow, 'a'), narrow);
+	FOUND(StrRChrA(narrow, narrow + 5, 'z'), narrow);
+	FOUND(StrRChrA(narrow, NULL, 0), narrow);
+	FOUND(StrRChrA(narrow, NULL, 0x162), narrow);
+	FOUND(StrRChrA(NULL, NULL, 'b'), narrow);
+	FOUND(StrRChrIA(narrow, NULL, 'B'), narrow);
+	FOUND(StrRChrIA(narrow, narrow + 5, 'c'), narrow);
+	FOUND(StrRChrIA(narrow, NULL, 0xe9), narrow);
+	FOUND(StrRChrIA(NULL, NULL, 'b'), narrow);
+	FOUND(StrRChrW(wide, NULL, 'b'), wide);
+	FOUND(StrRChrW(wide, wide + 7, 'b'), wide);
+	FOUND(StrRChrW(wide, NULL, 0), wide);
+	FOUND(StrRChrW(NULL, NULL, 'b'), wide);
+	FOUND(StrRChrIW(wide, NULL, 'B'), wide);
+	FOUND(StrRChrIW(wide, wide + 5, 'c'), wide);
+	FOUND(StrRChrIW(wide, NULL, 0xe9), wide);
+	FOUND(StrRChrIW(NULL, NULL, 'b'), wide);
+	FOUND(StrStrA(narrow, "ABC"), narrow);
+	FOUND(StrStrA(narrow, ""), narrow);
+	FOUND(StrStrA(narrow, NULL), narrow);
+	FOUND(StrStrA(NULL, "a"), narrow);
+	FOUND(StrStrIA(narrow, "CAB"), narrow);
+	FOUND(StrStrIA(narrow, "\xc9\xe9"), narrow);
+	FOUND(StrStrIA(narrow, ""), narrow);
+	FOUND(StrStrW(wide, L"ABC"), wide);
+	FOUND(StrStrW(wide, L""), wide);
+	FOUND(StrStrW(wide, NULL), wide);
+	FOUND(StrStrW(NULL, L"a"), wide);
+	FOUND(StrStrIW(wide, L"CAB"), wide);
+	FOUND(StrStrIW(wide, L"\x00c9\x00e9"), wide);
+	FOUND(StrStrIW(wide, L"ss"), wide);
+	FOUND(StrStrIW(wide, L""), wide);
+	FOUND(StrRStrIA(narrow, NULL, "ABC"), narrow);
+	FOUND(StrRStrIA(narrow, narrow + 6, "ABC"), narrow);
+	FOUND(StrRStrIA(narrow, narrow + 7, "ABC"), narrow);
+	FOUND(StrRStrIA(narrow, NULL, ""), narrow);
+	FOUND(StrRStrIW(wide, NULL, L"ABC"), wide);
+	FOUND(StrRStrIW(wide, wide + 6, L"ABC"), wide);
+	FOUND(StrRStrIW(wide, wide + 7, L"ABC"), wide);
+	FOUND(StrRStrIW(wide, NULL, L""), wide);
+	FOUND(StrPBrkA(narrow, "xBc"), narrow);
+	FOUND(StrPBrkA(narrow, ""), narrow);
+	FOUND(StrPBrkA(NULL, "x"), narrow);
+	FOUND(StrPBrkW(wide, L"xBc"), wide);
+	FOUND(StrPBrkW(wide, L""), wide);
+	FOUND(StrPBrkW(NULL, L"x"), wide);
+}
+
+#define ANSWER(call) \
+	do { \
+		value = (int)(call); \
+		note(#call ": %d\n", value); \
+	} while (0)
+#define SIGN(call) \
+	do { \
+		value = (int)(call); \
+		note(#call ": %s\n", value < 0 ? "less" : value > 0 ? "more" : "same"); \
+	} while (0)
