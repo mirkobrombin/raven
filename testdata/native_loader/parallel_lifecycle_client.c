@@ -11,6 +11,10 @@ static DWORD WINAPI worker(void *parameter)
 		Sleep(20);
 		*(volatile LONG *)(ULONG_PTR)0x123 = 42;
 	}
+	if (mode == 'l') {
+		Sleep(20);
+		ExitProcess(7);
+	}
 	for (;;) InterlockedIncrement(&counter);
 }
 
@@ -21,7 +25,7 @@ int raven_entry(void)
 		if (*at == ' ') argument = at + 1;
 	mode = *argument;
 	if (!CreateThread(0, 0, worker, 0, 0, 0)) return 1;
-	if (mode == 'f' || mode == 't')
+	if (mode != 'e')
 		for (;;) InterlockedIncrement(&counter);
 	Sleep(20);
 	return 0;
