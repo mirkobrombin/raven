@@ -393,3 +393,46 @@ static void CALLBACK expired(TP_CALLBACK_INSTANCE *instance, void *context, TP_T
 	(void)timer;
 	SetEvent(context);
 }
+
+static void pools(void)
+{
+	NATIVE(BOOL, TpSetTimerEx, TP_TIMER *, LARGE_INTEGER *, LONG, LONG)
+	NATIVE(LONG, TpSetPoolStackInformation, TP_POOL *, TP_POOL_STACK_INFORMATION *)
+	NATIVE(LONG, TpQueryPoolStackInformation, TP_POOL *, TP_POOL_STACK_INFORMATION *)
+	(void)unused;
+	TP_POOL *const pool = CreateThreadpool(NULL);
+	TP_POOL_STACK_INFORMATION sizes = {7, 7};
+	LONG status = TpQueryPoolStackInformation(pool, &sizes);
+	note("stack %x %x %x", (UINT)status, (UINT)sizes.StackReserve, (UINT)sizes.StackCommit);
+	sizes.StackReserve = 0x80000;
+	sizes.StackCommit = 0x4000;
+	status = TpSetPoolStackInformation(pool, &sizes);
+	note(" %x", (UINT)status);
+	sizes.StackReserve = 1;
+	status = TpQueryPoolStackInformation(pool, &sizes);
+	note(" %x %x %x\n", (UINT)status, (UINT)sizes.StackReserve, (UINT)sizes.StackCommit);
+	CloseThreadpool(pool);
+	HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	TP_TIMER *const timer = CreateThreadpoolTimer(expired, event, NULL);
+	LARGE_INTEGER due = {.QuadPart = -10000000ll * 100};
+	const BOOL first = TpSetTimerEx(timer, &due, 0, 0), second = TpSetTimerEx(timer, &due, 0, 0), third = TpSetTimerEx(timer, NULL, 0, 0), fourth = TpSetTimerEx(timer, NULL, 0, 0);
+	note("timer %d %d %d %d", first & 0xff, second & 0xff, third & 0xff, fourth & 0xff);
+	due.QuadPart = -1;
+	TpSetTimerEx(timer, &due, 0, 0);
+	note(" %d\n", (int)WaitForSingleObject(event, 5000));
+	CloseThreadpoolTimer(timer);
+	CloseHandle(event);
+}
+
+void raven_entry(void)
+{
+	static void (*const parts[])(void) = {process_parameters, completion, asynchronous, walking, mapped, stacks, small, pools};
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	ntdll = GetModuleHandleW(L"ntdll.dll");
+	for (int at = 0; at < ARRAYSIZE(parts); ++at)
+		parts[at]();
+	measured_end();
+}
