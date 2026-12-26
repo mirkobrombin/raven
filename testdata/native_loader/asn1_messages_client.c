@@ -488,3 +488,78 @@ void raven_entry(void)
 	const ASN1FreeFun_t frees[] = {loosen, loosen};
 	const ASN1uint32_t sizes[] = {64, 16};
 	static const int rules[] = {ASN1_BER_RULE_DER, ASN1_BER_RULE_BER, ASN1_BER_RULE_CER};
+	for (int r = 0; r < 3; ++r) {
+		ASN1module_t module = CALL(ASN1_CreateModule)(0x10000, rules[r], ASN1FLAGS_NOASSERT, 2, encoders, decoders, frees, sizes, 0x74736574);
+		note("module %d\n", module != NULL);
+		if (!module) continue;
+		note("%x %x %x %u %d %d %d %d\n", module->nModuleName, module->eRule, module->dwFlags, module->cPDUs, module->apfnFreeMemory == frees, module->acbStructSize == sizes, (void *)module->BER.apfnEncoder == encoders, (void *)module->BER.apfnDecoder == decoders);
+		ASN1encoding_t e = NULL;
+		int answer = CALL(ASN1_CreateEncoder)(module, &e, NULL, 0, NULL);
+		note("encoder %d magic %x version %x module %d size %u\n", answer, e->magic, e->version, e->module == module, e->size);
+		name("made", e, answer);
+		for (step = 0; step < STEPS; ++step) {
+			if (r && step < 45) continue;
+			answer = CALL(ASN1_Encode)(e, &step, 0, ASN1ENCODE_ALLOCATEBUFFER, NULL, 0);
+			note("%d ", step); name("encode", e, answer);
+			if (e->buf && answer >= 0) { bytes("bytes", e->buf, e->len); CALL(ASN1_FreeEncoded)(e, e->buf); }
+		}
+		BYTE room[64];
+		step = 3; FillMemory(room, 64, 0xcc);
+		answer = CALL(ASN1_Encode)(e, &step, 0, ASN1ENCODE_SETBUFFER, room, 64); name("set", e, answer); note("own %d\n", e->buf == room); bytes("room", room, 8);
+		step = 5; answer = CALL(ASN1_Encode)(e, &step, 0, ASN1ENCODE_APPEND, NULL, 0); name("append", e, answer); bytes("room", room, 12);
+		step = 6; answer = CALL(ASN1_Encode)(e, &step, 0, ASN1ENCODE_REUSEBUFFER, NULL, 0); name("reuse", e, answer); bytes("room", room, 12);
+		step = 12; answer = CALL(ASN1_Encode)(e, &step, 0, ASN1ENCODE_SETBUFFER, room, 3); name("small", e, answer);
+		answer = CALL(ASN1_Encode)(e, &step, 0, 0, NULL, 0); name("plain", e, answer);
+		answer = CALL(ASN1_Encode)(e, &step, 1, ASN1ENCODE_ALLOCATEBUFFER, NULL, 0); name("second", e, answer);
+		answer = CALL(ASN1_Encode)(e, &step, 2, ASN1ENCODE_ALLOCATEBUFFER, NULL, 0); name("beyond", e, answer);
+		answer = CALL(ASN1_Encode)(e, NULL, 1, ASN1ENCODE_ALLOCATEBUFFER, NULL, 0); name("nothing", e, answer);
+		answer = CALL(ASN1_Encode)(NULL, &step, 0, 0, NULL, 0); note("no encoder %d\n", answer);
+		ASN1optionparam_t option = {.eOption = ASN1OPT_GET_RULE};
+		note("get rule %d", CALL(ASN1_GetEncoderOption)(e, &option));
+		note(" %x", option.eRule);
+		note("\n");
+		option.eOption = ASN1OPT_CHANGE_RULE; option.eRule = ASN1_BER_RULE_BER;
+		answer = CALL(ASN1_SetEncoderOption)(e, &option); name("change", e, answer);
+		option.eOption = ASN1OPT_NOT_REUSE_BUFFER; note("not reuse %d\n", CALL(ASN1_SetEncoderOption)(e, &option));
+		option.eOption = ASN1OPT_REWIND_BUFFER; note("rewind %d\n", CALL(ASN1_SetEncoderOption)(e, &option));
+		option.eOption = 0x999; note("odd %d", CALL(ASN1_SetEncoderOption)(e, &option)); note(" %d\n", CALL(ASN1_GetEncoderOption)(e, &option));
+		ASN1encoding_t child = NULL;
+		answer = CALL(ASN1_CreateEncoder)(module, &child, NULL, 0, e); note("child %d %d\n", answer, child == e); if (child) name("child", child, answer);
+		if (child && child != e) CALL(ASN1_CloseEncoder)(child);
+		CALL(ASN1_CloseEncoder)(e);
+		ASN1decoding_t d = NULL;
+		answer = CALL(ASN1_CreateDecoder)(module, &d, NULL, 0, NULL); state("decoder", d, answer, NULL);
+		for (step = 0; step < ARRAYSIZE(samples); ++step) {
+			void *out = NULL;
+			bytes("sample", samples[step].text, samples[step].size);
+			answer = CALL(ASN1_Decode)(d, &out, 0, ASN1DECODE_SETBUFFER, (BYTE *)samples[step].text, samples[step].size); state("decode", d, answer, out);
+			if (out) CALL(ASN1_FreeDecoded)(d, out, 0);
+		}
+		void *out = NULL;
+		step = 12; BYTE two[] = {5, 0, 5, 0, 9};
+		answer = CALL(ASN1_Decode)(d, &out, 1, ASN1DECODE_SETBUFFER, two, 5); state("unread", d, answer, out);
+		answer = CALL(ASN1_Decode)(d, &out, 1, ASN1DECODE_REWINDBUFFER, NULL, 0); state("rewound", d, answer, out);
+		answer = CALL(ASN1_Decode)(d, &out, 1, ASN1DECODE_APPENDED, two, 5); state("appended", d, answer, out);
+		answer = CALL(ASN1_Decode)(d, &out, 2, ASN1DECODE_SETBUFFER, two, 5); state("beyond", d, answer, out);
+		answer = CALL(ASN1_Decode)(d, NULL, 1, ASN1DECODE_SETBUFFER, two, 5); state("nowhere", d, answer, NULL);
+		answer = CALL(ASN1_Decode)(d, &out, 1, ASN1DECODE_SETBUFFER, NULL, 0); state("nothing", d, answer, out);
+		option.eOption = ASN1OPT_GET_RULE; {
+			note("get rule %d", CALL(ASN1_GetDecoderOption)(d, &option));
+			note(" %x", option.eRule);
+			note("\n");
+		}
+		option.eOption = ASN1OPT_GET_DECODED_BUFFER_SIZE; note("get size %d", CALL(ASN1_GetDecoderOption)(d, &option)); note(" %d\n", option.cbRequiredDecodedBufSize > 0);
+		option.eOption = ASN1OPT_CHANGE_RULE; option.eRule = ASN1_BER_RULE_CER; answer = CALL(ASN1_SetDecoderOption)(d, &option); state("change", d, answer, NULL);
+		option.eOption = 0x999; note("odd %d\n", CALL(ASN1_SetDecoderOption)(d, &option));
+		CALL(ASN1_CloseDecoder)(d);
+		CALL(ASN1_CloseModule)(module);
+	}
+	note("wrong %d", CALL(ASN1_CreateModule)(0x10000, 0, 0, 2, encoders, decoders, frees, sizes, 1) != NULL);
+	note(" %d", CALL(ASN1_CreateModule)(0x20000, ASN1_BER_RULE_DER, 0, 2, encoders, decoders, frees, sizes, 1) != NULL);
+	note(" %d", CALL(ASN1_CreateModule)(0x10000, ASN1_BER_RULE_DER, 0, 0, encoders, decoders, frees, sizes, 1) != NULL);
+	note(" %d", CALL(ASN1_CreateModule)(0x10000, ASN1_PER_RULE_ALIGNED, 0, 2, encoders, decoders, frees, sizes, 1) != NULL);
+	note(" %d\n", CALL(ASN1_CreateModule)(0x10000, ASN1_BER_RULE_DER, 0, 2, NULL, decoders, frees, sizes, 1) != NULL);
+	compares();
+	more();
+	measured_end();
+}
