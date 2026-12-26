@@ -467,3 +467,28 @@ _Cancellation_beacon::_Cancellation_beacon()
 		InterlockedIncrement(&beacon->signals);
 	_M_pRef = reinterpret_cast<_Beacon_reference *>(beacon);
 }
+
+_Cancellation_beacon::~_Cancellation_beacon()
+{
+	Beacon *beacon = reinterpret_cast<Beacon *>(_M_pRef);
+	{
+		Guard hold(beacon_lock);
+		(beacon->previous ? beacon->previous->next : beacons) = beacon->next;
+		if (beacon->next)
+			beacon->next->previous = beacon->previous;
+	}
+	delete beacon;
+}
+
+bool _Cancellation_beacon::_Confirm_cancel()
+{
+	Beacon *beacon = reinterpret_cast<Beacon *>(_M_pRef);
+	if (beacon->collection && is_cancelled(beacon->collection))
+		return true;
+	InterlockedDecrement(&beacon->signals);
+	return false;
+}
+
+}
+
+}
