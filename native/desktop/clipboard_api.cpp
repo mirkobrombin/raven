@@ -223,3 +223,101 @@ void NativeWindows::answer_host_selection(uint64_t request, const std::string &f
 	if (presentation.selection_answer)
 		presentation.selection_answer(request, answer);
 }
+
+void NativeWindows::register_clipboard_api(ApiRegistry &registry)
+{
+	// RavenClipboardOpen(window, ours): the public OpenClipboard, which also tells whether the owner is a window of this process.
+	registry.add("RavenClipboardOpen", 2, [this](ApiCall &call) {
+		const uint64_t window = call[0];
+		if (window && !reachable(window)) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		import_host_selection();
+		bool taken = false, ours = false;
+		clipboard.with([&](ClipboardState &state) {
+			if (state.open && state.open_window != window)
+				return false;
+			taken = state.open = true;
+			state.open_window = window;
+			state.open_process = this_process();
+			state.open_thread = environment.thread_id();
+			ours = state.owner && state.owner_process == this_process();
+			return true;
+		});
+		if (!taken) {
+			call.fail(error_access_denied);
+			return;
+		}
+		call.store<uint32_t>(call[1], ours);
+		call.ret(1);
+	});
+	registry.add("CloseClipboard", 0, [this](ApiCall &call) {
+		if (!opened_here(clipboard.look(), environment.thread_id())) {
+			call.fail(error_clipboard_not_open);
+			return;
+		}
+		close_clipboard();
+		call.ret(1);
+	});
+	registry.add("RavenClipboardEmpty", 0, [this](ApiCall &call) {
+		const auto before = clipboard.look();
+		if (!opened_here(before, environment.thread_id())) {
+			call.fail(error_clipboard_not_open);
+			return;
+		}
+		if (before.owner && reachable(before.owner))
+			send(before.owner, message_destroy_clipboard, 0, 0);
+		clipboard.with([&](ClipboardState &state) {
+			state.formats.clear();
+			state.host_sum = 0;
+			state.owner = state.open_window;
+			// The desktop window belongs to no program, and so is never the asking one's.
+			state.owner_process = !state.owner || state.owner == desktop_window() ? 0 : foreign_window_owner(state.owner).value_or(this_process());
+			++state.sequence;
+			return true;
+		});
+		call.ret(1);
+	});
+	// RavenClipboardPut(format, kind, bytes, size, from): what a program puts there, a promise to render it without bytes, or what was made of
+	// another format.
+	registry.add("RavenClipboardPut", 5, [this](ApiCall &call) {
+		const uint32_t format = call.u32(0), kind = call.u32(1), from = call.u32(4);
+		const auto bytes = call[2] ? call.read(call[2], call.u32(3)) : std::vector<uint8_t>{};
+		uint32_t error = 0;
+		uint64_t serial = 0;
+		bool ours = false;
+		clipboard.with([&](ClipboardState &state) {
+			auto *entry = state.find(format);
+			if (!state.open || !format || (from && !entry)) {
+				error = error_clipboard_not_open;
+				return false;
+			}
+			if (call[2] && !(serial = clipboard.keep(state, bytes))) {
+				error = error_not_enough_memory;
+				return false;
+			}
+			if (entry)
+				*entry = {format, from, kind, serial};
+			else
+				state.formats.push_back({format, from, kind, serial});
+			if (!from && !state.rendering)
+				++state.sequence;
+			ours = opened_here(state, environment.thread_id());
+			return true;
+		});
+		if (error) {
+			call.fail(error);
+			return;
+		}
+		if (!ours)
+			call.set_last_error(0);
+		call.ret(serial ? serial : 1);
+	});
+	// RavenClipboardFind(format, what): what there is of a format, as seven words: where it is made from, its kind, its number in two halves,
+	// its size and the owner in two halves.
+	registry.add("RavenClipboardFind", 2, [this](ApiCall &call) {
+		auto state = clipboard.look();
+		if (!opened_here(state, environment.thread_id())) {
+			call.fail(error_clipboard_not_open);
+			return;
