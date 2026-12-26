@@ -433,3 +433,97 @@ void register_contexts(ApiRegistry &registry, KernelContext &context, const Shar
 	registry.add("CertDeleteCTLFromStore", 1, [&objects, contexts](ApiCall &call) {
 		if (!call[0]) {
 			call.fail(error_invalid_argument);
+			return;
+		}
+		if (const auto store = objects.object_as<CertificateStore>(call.load_pointer(call[0] + 4 * call.pointer_width())))
+			store->remove_trust_list(certificate_encoding(call, call[0]));
+		contexts->release(call, call[0]);
+		call.ret(1);
+	});
+	registry.add("CertEnumCTLsInStore", 2, [&objects, contexts](ApiCall &call) {
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		const auto lists = store ? store->all_trust_lists() : std::vector<Encoding>();
+		const size_t next = next_place(call, *contexts, lists, call[1]);
+		if (next < lists.size())
+			call.ret(contexts->create(call, lists[next], call[0]));
+		else
+			call.fail(store ? error_not_found : error_invalid_handle, 0);
+	});
+	registry.add("CertGetCTLContextProperty", 4, [&objects](ApiCall &call) { answer_property(call, objects, ElementKind::trust_list); });
+	for (const auto &[name, model, count] : {std::tuple<const char *, const char *, uint32_t>{"CertSetCTLContextProperty", "CertSetCertificateContextProperty", 4},
+			{"CertEnumCTLContextProperties", "CertEnumCertificateContextProperties", 2}})
+		if (const auto found = registry.find(model))
+			registry.add(name, count, found->second);
+}
+
+// ---- searches ----
+
+// CTL_FIND_USAGE_PARA: the purposes, the name and the signer a list has to have. What its size leaves out asks for nothing.
+struct WantedUse {
+	static constexpr uint32_t no_name = 0xffffffff;
+	std::vector<std::string> usages;
+	std::optional<Bytes> name;
+	bool unsigned_only = false, exactly = false;
+	std::optional<Signer> signer;
+
+	WantedUse(ApiCall &call, uint64_t from, bool exactly) : exactly(exactly)
+	{
+		const size_t width = call.pointer_width();
+		const uint32_t size = from ? call.load<uint32_t>(from) : 0;
+		if (size >= 3 * width)
+			for (uint32_t index = 0; index < call.load<uint32_t>(from + width); ++index)
+				usages.push_back(call.narrow(call.load_pointer(call.load_pointer(from + 2 * width) + index * width)));
+		if (size >= 5 * width && call.load<uint32_t>(from + 3 * width))
+			name = call.load<uint32_t>(from + 3 * width) == no_name ? Bytes() : blob_bytes(call, from + 3 * width);
+		if (const uint64_t by = size >= 6 * width ? call.load_pointer(from + 5 * width) : 0; by == (width == 4 ? 0xffffffffU : UINT64_MAX)) {
+			unsigned_only = true;
+		} else if (by) {
+			// CERT_INFO: the version, the number, the algorithm with its parameters, and the issuer.
+			auto number = blob_bytes(call, by + width);
+			signer.emplace(blob_bytes(call, by + 6 * width), std::move(number));
+		}
+	}
+	bool met_by(const TrustList &list) const
+	{
+		return std::all_of(usages.begin(), usages.end(), [&](const auto &usage) { return list.allows(usage); }) && (!exactly || usages.size() == list.usages.size()) &&
+			(!name || *name == list.name) && (!unsigned_only || list.signers.empty()) && (!signer || list.signers.contains(*signer));
+	}
+};
+
+void register_searches(ApiRegistry &registry, KernelContext &context, const SharedContexts &contexts)
+{
+	auto &objects = context.objects;
+	// CertFindCTLInStore(store, encoding, flags, type, parameter, previous).
+	registry.add("CertFindCTLInStore", 6, [&objects, contexts](ApiCall &call) {
+		constexpr uint32_t find_any = 0, find_sha1 = 1, find_md5 = 2, find_usage = 3, find_subject_of = 4, find_existing = 5, same_usage = 1;
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		const auto lists = store ? store->all_trust_lists() : std::vector<Encoding>();
+		size_t next = next_place(call, *contexts, lists, call[5]);
+		const uint32_t type = call.u32(3);
+		if (!store || (type != find_any && type <= find_existing && !call[4])) {
+			call.fail(store ? error_invalid_argument : error_invalid_handle, 0);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const auto hash = type == find_sha1 || type == find_md5 ? blob_bytes(call, call[4]) : Bytes();
+		const auto existing = type == find_existing ? parse_trust_list(certificate_encoding(call, call[4])) : std::nullopt;
+		const uint64_t use = type == find_usage ? call[4] : type == find_subject_of ? call.load_pointer(call[4] + width) : 0;
+		const WantedUse wanted(call, use, use && (call.u32(2) & same_usage));
+		for (; type <= find_existing && next < lists.size(); ++next) {
+			const auto list = parse_trust_list(lists[next]);
+			if (!list || !wanted.met_by(*list))
+				continue;
+			const bool match = type == find_any || type == find_usage || (existing && existing->same_series(*list)) ||
+				((type == find_sha1 || type == find_md5) && hash == worked_out_property(ElementKind::trust_list, lists[next], type == find_sha1 ? property_sha1 : property_md5)) ||
+				// CTL_FIND_SUBJECT_PARA: its size, the use, and the subject with its type.
+				(type == find_subject_of && find_subject(call, *list, call.load<uint32_t>(call[4] + 2 * width), call.load_pointer(call[4] + 3 * width)));
+			if (match) {
+				call.ret(contexts->create(call, lists[next], call[0]));
+				return;
+			}
+		}
+		call.fail(error_not_found, 0);
+	});
+}
+
+}
