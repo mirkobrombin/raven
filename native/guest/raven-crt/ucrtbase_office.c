@@ -1285,16 +1285,28 @@ CRT void *_memccpy(void *to, const void *from, int stop, size_t count)
 CRT unsigned _mbctolower(unsigned code) { return mb_lower(code); }
 CRT unsigned _mbctoupper(unsigned code) { return mb_upper(code); }
 
+/* Whether the fields of a time are a moment there is, up to the second a minute can have more. */
+static int moment_holds(const RavenTime *time)
+{
+	static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	const int year = time->year + 1900;
+	return time->year >= 0 && time->month >= 0 && time->month <= 11 && time->hour >= 0 && time->hour <= 23 && time->minute >= 0 && time->minute <= 59 &&
+		time->second >= 0 && time->second <= 60 && time->weekday >= 0 && time->weekday <= 6 && time->day >= 1 &&
+		time->day <= days[time->month] + (time->month == 1 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0));
+}
+
 CRT int asctime_s(char *buffer, size_t size, const RavenTime *time)
 {
 	static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-	if (!buffer || size < 26 || !time || time->month < 0 || time->month > 11 || time->weekday < 0 || time->weekday > 6) {
+	if (!buffer || size < 26 || !time || !moment_holds(time)) {
 		if (buffer && size)
 			buffer[0] = 0;
-		return 22;
+		return refuse(22);
 	}
-	print_into(buffer, size, "%.3s %.3s %02d %02d:%02d:%02d %d\n", days + time->weekday * 3, months + time->month * 3, time->day,
-		time->hour, time->minute, time->second, time->year + 1900);
+	/* Four places hold the year, whose first digit goes on past nine. */
+	const int year = time->year + 1900;
+	print_into(buffer, size, "%.3s %.3s %2d %02d:%02d:%02d %c%03d\n", days + time->weekday * 3, months + time->month * 3, time->day,
+		time->hour, time->minute, time->second, '0' + year / 1000, year % 1000);
 	return 0;
 }
 
