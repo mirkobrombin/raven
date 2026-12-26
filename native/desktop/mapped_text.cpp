@@ -177,7 +177,7 @@ void NativeDesktop::register_mapped_text(ApiRegistry &registry)
 		uint32_t numbers;
 		bool range;
 	};
-	for (const auto &widths : {Widths{"GetCharWidthW", 1, true}, Widths{"GetCharWidth32W", 1, true}, Widths{"GetCharWidthA", 1, true}, Widths{"GetCharWidth32A", 1, true}, Widths{"GetCharABCWidthsW", 3, true},
+	for (const auto &widths : {Widths{"GetCharWidthW", 1, true}, Widths{"GetCharWidth32W", 1, true}, Widths{"GetCharWidthA", 1, true}, Widths{"GetCharWidth32A", 1, true}, Widths{"GetCharABCWidthsW", 3, true}, Widths{"GetCharABCWidthsA", 3, true},
 			Widths{"GetCharWidthI", 1, false}, Widths{"GetCharABCWidthsI", 3, false}})
 		wrap(widths.name, [widths](MappedDrawing &drawing) {
 			auto &call = drawing.call;

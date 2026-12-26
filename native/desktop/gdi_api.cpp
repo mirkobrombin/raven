@@ -350,7 +350,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			state.origin_x = dc.origin_x; state.origin_y = dc.origin_y; state.position_x = dc.position_x; state.position_y = dc.position_y;
 			state.brush_org_x = dc.brush_org_x; state.brush_org_y = dc.brush_org_y; state.window_org_x = dc.window_org_x;
 			state.window_org_y = dc.window_org_y; state.viewport_org_x = dc.viewport_org_x; state.viewport_org_y = dc.viewport_org_y;
-			state.graphics_mode = dc.graphics_mode; state.stretch_mode = dc.stretch_mode; state.arc_direction = dc.arc_direction; state.world = dc.world;
+			state.graphics_mode = dc.graphics_mode; state.stretch_mode = dc.stretch_mode; state.arc_direction = dc.arc_direction; state.coordinates = dc.coordinates; state.world = dc.world;
 			state.spacing = dc.spacing; state.miter_limit = dc.miter_limit;
 			state.mapping = dc.mapping; state.mapped = dc.mapped; state.user_dx = dc.user_dx; state.user_dy = dc.user_dy;
 			dc.saved.push_back(std::move(state));
@@ -376,7 +376,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			dc.origin_x = state.origin_x; dc.origin_y = state.origin_y; dc.position_x = state.position_x; dc.position_y = state.position_y;
 			dc.brush_org_x = state.brush_org_x; dc.brush_org_y = state.brush_org_y; dc.window_org_x = state.window_org_x;
 			dc.window_org_y = state.window_org_y; dc.viewport_org_x = state.viewport_org_x; dc.viewport_org_y = state.viewport_org_y;
-			dc.graphics_mode = state.graphics_mode; dc.stretch_mode = state.stretch_mode; dc.arc_direction = state.arc_direction; dc.world = state.world;
+			dc.graphics_mode = state.graphics_mode; dc.stretch_mode = state.stretch_mode; dc.arc_direction = state.arc_direction; dc.coordinates = state.coordinates; dc.world = state.world;
 			dc.spacing = state.spacing; dc.miter_limit = state.miter_limit;
 			move_path(dc, state.user_dx, state.user_dy);
 			dc.mapping = state.mapping; dc.mapped = state.mapped; dc.user_dx = state.user_dx; dc.user_dy = state.user_dy;
@@ -396,6 +396,13 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			dc.graphics_mode = mode;
 			call.ret(previous);
 		});
+	});
+	// Whether coordinates count from the last point: kept, and like Windows used by nothing.
+	registry.add("GetRelAbs", 2, [=, this](ApiCall &call) {
+		guarded(call, 0, [&] { call.ret(require_dc(call, 0).coordinates); });
+	});
+	registry.add("SetRelAbs", 2, [=, this](ApiCall &call) {
+		guarded(call, 0, [&] { call.ret(std::exchange(require_dc(call, 0).coordinates, call.u32(1))); });
 	});
 	registry.add("GetGraphicsMode", 1, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] { call.ret(require_dc(call, 0).graphics_mode); });
@@ -739,16 +746,12 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 				const size_t stride = ((size_t(width) * bits_per_pixel + 15) / 16) * 2;
 				const auto source = call.read(call[4], stride * size_t(height));
 				auto destination = bitmap->pixels();
-				for (int32_t y = 0; y < height; ++y)
+				// Monochrome rows are kept as they come, the bits behind the last pixel too.
+				if (bits_per_pixel == 1)
+					std::copy_n(source.begin(), std::min(source.size(), destination.size()), destination.begin());
+				for (int32_t y = 0; y < height && bits_per_pixel != 1; ++y)
 					for (int32_t x = 0; x < width; ++x) {
 						const uint8_t *line = source.data() + size_t(y) * stride;
-						if (bits_per_pixel == 1) {
-							const size_t target_stride = ((size_t(width) + 15) / 16) * 2;
-							const bool set = (line[x / 8] >> (7 - x % 8)) & 1;
-							auto &byte = destination[size_t(y) * target_stride + x / 8];
-							byte = uint8_t(set ? (byte | (0x80 >> (x % 8))) : (byte & ~(0x80 >> (x % 8))));
-							continue;
-						}
 						uint8_t blue = 0, green = 0, red = 0;
 						switch (bits_per_pixel) {
 						case 32: blue = line[x * 4]; green = line[x * 4 + 1]; red = line[x * 4 + 2]; break;
@@ -2237,45 +2240,6 @@ void NativeDesktop::register_image_api(ApiRegistry &registry)
 			if (call[1] >= 0x10000)
 				throw uint32_t(120);
 			call.ret(menu_resource(call[0], call[1]));
-		});
-	});
-	registry.add("CopyImage", 5, [=, this](ApiCall &call) {
-		guarded(call, 0, [&] {
-			const uint32_t type = call.u32(1);
-			if (type == 0) {
-				const auto *source = objects.bitmap(call[0]);
-				if (!source)
-					throw uint32_t(1409);
-				const uint32_t width = call.u32(2) ? call.u32(2) : source->width, height = call.u32(3) ? call.u32(3) : source->height;
-				const auto handle = allocate_bitmap(width, height, source->depth, false, true);
-				if (!handle)
-					throw uint32_t(8);
-				auto *copy = objects.bitmap(handle);
-				if (source->depth == 32) {
-					const auto from = source->pixels();
-					auto to = copy->pixels();
-					for (uint32_t y = 0; y < height; ++y)
-						for (uint32_t x = 0; x < width; ++x) {
-							const size_t sy = source->top_down ? size_t(y) * source->height / height : source->height - 1 - size_t(y) * source->height / height;
-							const size_t sx = size_t(x) * source->width / width;
-							std::memcpy(&to[(size_t(y) * width + x) * 4], &from[(sy * source->width + sx) * 4], 4);
-						}
-				} else if (width == source->width && height == source->height) {
-					std::copy(source->pixels().begin(), source->pixels().end(), copy->pixels().begin());
-				}
-				call.ret(handle);
-			} else {
-				const auto *icon = objects.icon(call[0]);
-				if (!icon)
-					throw uint32_t(1402);
-				auto copy = *icon;
-				copy.shared = (call.u32(4) & 0x8000) != 0;
-				resize_icon(copy, call.u32(2) ? call.u32(2) : copy.image.color.width, call.u32(3) ? call.u32(3) : copy.image.color.height);
-				const auto handle = objects.add(std::move(copy));
-				if (!handle)
-					throw uint32_t(8);
-				call.ret(handle);
-			}
 		});
 	});
 	// An icon or cursor from its planes: a monochrome mask whose rows are padded to words, and the color image in the same top-down rows,

@@ -1032,15 +1032,16 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(1);
 		});
 	});
-	registry.add("GetCharABCWidthsW", 4, [=, this](ApiCall &call) {
+	for (const bool narrow : {false, true})
+	registry.add(narrow ? "GetCharABCWidthsA" : "GetCharABCWidthsW", 4, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
 			const auto &font = selected_font(dc);
 			const uint32_t first = call.u32(1), last = call.u32(2);
-			if (last < first || last - first > 65535)
+			if (last < first || (narrow ? last > 255 : last - first > 65535))
 				throw uint32_t(87);
 			for (uint32_t c = first; c <= last; ++c) {
-				const uint16_t unit = uint16_t(c);
+				const uint16_t unit = narrow ? uint16_t(from_ansi(std::string(1, char(c)), system_ansi_page()).at(0)) : uint16_t(c);
 				const auto advance = measured_advances(font.definition, std::span<const uint16_t>(&unit, 1));
 				// ABC spacing: no side bearings, so the whole advance is the glyph body.
 				const uint64_t at = call[3] + uint64_t(c - first) * 12;
