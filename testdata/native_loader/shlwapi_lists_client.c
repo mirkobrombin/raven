@@ -632,3 +632,32 @@ static void show_used(DWORD mode)
 	note(" %d\n", second == (IStream *)1 ? 1 : second ? 2 : 0);
 	status = IStream_Stat(stream, NULL, 0);
 	note("stat nowhere: %08lx\n", status);
+	IUnknown *face;
+	status = IStream_QueryInterface(stream, &IID_IPersist, (void **)&face);
+	note("another face: %08lx\n", status);
+	done = IStream_Release(stream);
+	note("release: %lu\n", done);
+	show_file();
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	library = LoadLibraryA("shlwapi.dll");
+	show_lists();
+	show_arrays();
+	show_searches();
+	show_comparisons();
+	GetTempPathW(MAX_PATH, folder);
+	lstrcpyW(path, folder);
+	lstrcatW(path, L"shlwapi_lists.bin");
+	show_opened();
+	show_used(STGM_READ | STGM_SHARE_DENY_WRITE);
+	show_used(STGM_READWRITE);
+	show_used(STGM_WRITE | STGM_SHARE_EXCLUSIVE);
+	DeleteFileW(path);
+	measured_end();
+}
