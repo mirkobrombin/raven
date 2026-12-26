@@ -233,3 +233,97 @@ LoaderLists::LoaderLists(NativeProcess &process, uint64_t peb, const ModuleSet &
 		throw;
 	}
 }
+
+uint64_t LoaderLists::bucket(std::u16string_view path) const
+{
+	return block + rounded(layout.loader_size) + hash_of(file_name(path)) % hash_buckets * 2 * layout.pointer;
+}
+
+void LoaderLists::append(uint64_t head, uint64_t link)
+{
+	const uint64_t last = load(head + layout.pointer);
+	store(link, head);
+	store(link + layout.pointer, last);
+	store(last, link);
+	store(head + layout.pointer, link);
+}
+
+// A link the program took out itself has neighbours that no longer name it, or that are gone: they are left as they are.
+void LoaderLists::unlink(uint64_t link)
+{
+	try {
+		const uint64_t next = load(link), previous = load(link + layout.pointer);
+		if (!next || load(next + layout.pointer) != link || load(previous) != link)
+			return;
+		store(previous, next);
+		store(next + layout.pointer, previous);
+	} catch (const std::runtime_error &) {
+	}
+}
+
+void LoaderLists::change_flags(uint64_t node, uint32_t set, uint32_t cleared)
+{
+	uint32_t flags = 0;
+	const auto bytes = process.read_memory(node + layout.flags, 4);
+	std::memcpy(&flags, bytes.data(), 4);
+	flags = (flags & ~cleared) | set;
+	process.write_memory(node + layout.flags, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&flags), 4));
+}
+
+void LoaderLists::add(const PEModule &module, const PEModule *importer, bool only_mapped)
+{
+	if (nodes.contains(&module))
+		throw std::runtime_error("invalid dynamic native loader module");
+	if (process.read_memory(module.loaded.base(), 2) != std::vector<uint8_t>{0x4d, 0x5a})
+		throw std::runtime_error("dynamic native loader module is not mapped");
+	const auto path = path_of(module);
+	const size_t size = (layout.entry_size + layout.node_size + layout.notice_size + (path.size() + 1) * 2 + 4095) & ~size_t(4095);
+	const uint64_t address = process.map_memory(size, PROT_READ | PROT_WRITE);
+	const uint32_t flags = in_lists | in_indexes | in_exception_table |
+		(only_mapped ? 0 : image_dll | entry_processed | (importer ? static_import : 0) | (layout.pointer == 4 ? load_configured : 0));
+	try {
+		process.write_memory(address, describe(module, path, address, importer ? importer->loaded.base() : 0, importer ? reason_static : reason_dynamic, flags, false));
+		for (uint32_t list = 0; list < 2; ++list)
+			append(block + layout.lists + list * 2 * layout.pointer, address + list * 2 * layout.pointer);
+		append(bucket(path), address + layout.hash);
+	} catch (...) {
+		process.unmap_memory(address);
+		throw;
+	}
+	nodes[&module] = {address, address, false, false, only_mapped};
+}
+
+void LoaderLists::started(const PEModule &module)
+{
+	const auto found = nodes.find(&module);
+	if (found == nodes.end() || found->second.started)
+		return;
+	append(block + layout.lists + 4 * layout.pointer, found->second.address + 4 * layout.pointer);
+	change_flags(found->second.address, attach_called, 0);
+	found->second.started = true;
+}
+
+void LoaderLists::leaving(const PEModule &module)
+{
+	const auto found = nodes.find(&module);
+	if (found == nodes.end() || !found->second.started)
+		return;
+	unlink(found->second.address + 4 * layout.pointer);
+	found->second.started = false;
+}
+
+void LoaderLists::remove(const PEModule &module)
+{
+	const auto found = nodes.find(&module);
+	if (found == nodes.end())
+		return;
+	if (!found->second.allocation)
+		throw std::runtime_error("native loader release requires a dynamic entry");
+	leaving(module);
+	const auto node = found->second;
+	unlink(node.address);
+	unlink(node.address + 2 * layout.pointer);
+	unlink(node.address + layout.hash);
+	nodes.erase(found);
+	process.unmap_memory(node.allocation);
+}
