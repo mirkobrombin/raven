@@ -310,3 +310,86 @@ static void breaks(font_type *font)
 			note(" = %d\n", height);
 		}
 }
+
+#if DIRECT3D == 10
+/* What a font draws by itself, on a canvas of the device. */
+static void on_canvas(font_type *font)
+{
+	enum { WIDE = 48, HIGH = 24 };
+	D3D10_TEXTURE2D_DESC desc = {WIDE, HIGH, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D10_USAGE_DEFAULT, D3D10_BIND_RENDER_TARGET, 0, 0};
+	static const float back[] = {0.2f, 0.4f, 0.6f, 0.8f};
+	const D3D10_VIEWPORT port = {0, 0, WIDE, HIGH, 0, 1}, part = {8, 4, 32, 16, 0, 1};
+	const RECT rects[] = {{0, 0, WIDE, HIGH}, {2, 1, 14, 12}};
+	ID3D10Texture2D *canvas, *copy;
+	ID3D10RenderTargetView *target;
+	CALL(device, CreateTexture2D, &desc, NULL, &canvas);
+	desc.Usage = D3D10_USAGE_STAGING;
+	desc.BindFlags = 0;
+	desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+	CALL(device, CreateTexture2D, &desc, NULL, &copy);
+	CALL(device, CreateRenderTargetView, (ID3D10Resource *)canvas, NULL, &target);
+	for (int which = 0; which < 5; ++which) {
+		ID3DX10Sprite *sprite = NULL;
+		ID3D10BlendState *blend = NULL;
+		ID3D10DepthStencilState *depth = NULL;
+		ID3D10VertexShader *shader = NULL;
+		D3D10_PRIMITIVE_TOPOLOGY topology;
+		float factor[4];
+		UINT mask, reference;
+		D3D10_MAPPED_TEXTURE2D mapped;
+		CALL(device, ClearState);
+		CALL(device, OMSetRenderTargets, 1, &target, NULL);
+		CALL(device, RSSetViewports, 1, which == 2 ? &part : &port);
+		CALL(device, IASetPrimitiveTopology, D3D10_PRIMITIVE_TOPOLOGY_LINELIST);
+		CALL(device, ClearRenderTargetView, target, back);
+		if (which >= 3) {
+			D3DX10CreateSprite(device, 0, &sprite);
+			CALL(sprite, Begin, which == 3 ? 0 : SPRITE_SAVE_STATE);
+		}
+		whole_pieces = TRUE;
+		note("canvas %d projection", which);
+		RECT rect = rects[which == 1];
+		CALL(font, DrawTextW, &own_sprite, L"", -1, &rect, 0, COLOR);
+		whole_pieces = FALSE;
+		const INT height = CALL(font, DrawTextW, sprite, L"AB C", -1, &rect, 0, COLOR);
+		note(" height %d", height);
+		if (sprite) {
+			const HRESULT ended = CALL(sprite, End);
+			note(" end %x", ended);
+			D3DXMATRIX matrix;
+			CALL(sprite, GetProjectionTransform, &matrix);
+			note(" projection %d", thousandths(matrix.m[0][0]));
+			note(" %d", thousandths(matrix.m[3][0]));
+		}
+		CALL(device, OMGetBlendState, &blend, factor, &mask);
+		CALL(device, OMGetDepthStencilState, &depth, &reference);
+		CALL(device, VSGetShader, &shader);
+		CALL(device, IAGetPrimitiveTopology, &topology);
+		note(" blend %d depth %d shader %d topology %d\n", blend != NULL, depth != NULL, shader != NULL, topology);
+		/* A device doesn't hold what is set on it, so the sprite goes last. */
+		if (sprite)
+			CALL(sprite, Release);
+		if (blend)
+			CALL(blend, Release);
+		if (depth)
+			CALL(depth, Release);
+		if (shader)
+			CALL(shader, Release);
+		CALL(device, CopyResource, (ID3D10Resource *)copy, (ID3D10Resource *)canvas);
+		if (FAILED(CALL(copy, Map, 0, D3D10_MAP_READ, 0, &mapped)))
+			continue;
+		for (UINT y = 0; y < HIGH; ++y) {
+			note("%d:", y);
+			for (UINT x = 0; x < WIDE; ++x) {
+				const DWORD color = ((const DWORD *)((const BYTE *)mapped.pData + y * mapped.RowPitch))[x];
+				if (color == 0xcc996633)
+					note(".");
+				else
+					note(" %x", color);
+			}
+			note("\n");
+		}
+		CALL(copy, Unmap, 0);
+	}
+}
+#endif
