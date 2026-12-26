@@ -92,3 +92,88 @@ static void tell_type(const AM_MEDIA_TYPE *type);
 static IPin sink;
 static IMemInputPin sink_memory;
 static AM_MEDIA_TYPE sink_type;
+
+static HRESULT WINAPI sink_query(IPin *self, REFIID iid, void **out)
+{
+	(void)self;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IPin) ? (void *)&sink : IsEqualGUID(iid, &IID_IMemInputPin) ? (void *)&sink_memory : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static HRESULT WINAPI sink_direction(IPin *self, PIN_DIRECTION *out) { return (void)self, *out = PINDIR_INPUT, S_OK; }
+static HRESULT WINAPI sink_receive_type(IPin *self, IPin *peer, const AM_MEDIA_TYPE *type)
+{
+	(void)self, (void)peer;
+	note(" given");
+	tell_type(type);
+	return S_OK;
+}
+
+static HRESULT WINAPI sink_type_of(IPin *self, AM_MEDIA_TYPE *out) { return (void)self, copy_type(out, &sink_type), S_OK; }
+static HRESULT WINAPI sink_end(IPin *self) { return (void)self, note(" [end]"), S_OK; }
+static HRESULT WINAPI sink_begin_flush(IPin *self) { return (void)self, note(" [flush]"), S_OK; }
+static HRESULT WINAPI sink_end_flush(IPin *self) { return (void)self, note(" [flushed]"), S_OK; }
+
+static HRESULT WINAPI sink_segment(IPin *self, REFERENCE_TIME start, REFERENCE_TIME stop, double rate)
+{
+	(void)self;
+	note(" [segment %d %d %d]", (int)start, (int)stop, (int)(rate * 100));
+	return S_OK;
+}
+
+static IPinVtbl sink_table = {sink_query, pin_count, pin_count, pin_connect, sink_receive_type, pin_disconnect, pin_peer, sink_type_of, sink_info, sink_direction, pin_id,
+	pin_accepts, pin_types, pin_inside, sink_end, sink_begin_flush, sink_end_flush, sink_segment};
+static IPin sink = {&sink_table};
+
+static HRESULT WINAPI memory_query(IMemInputPin *self, REFIID iid, void **out) { return (void)self, sink_query(&sink, iid, out); }
+static ULONG WINAPI memory_count(IMemInputPin *self) { return (void)self, 2; }
+static HRESULT WINAPI memory_allocator(IMemInputPin *self, IMemAllocator **out) { return (void)self, *out = NULL, VFW_E_NO_ALLOCATOR; }
+
+static HRESULT WINAPI memory_told(IMemInputPin *self, IMemAllocator *allocator, BOOL read_only)
+{
+	ALLOCATOR_PROPERTIES actual = {0};
+	(void)self;
+	const HRESULT status = IMemAllocator_GetProperties(allocator, &actual);
+	note("  between %x %d %d", (UINT)status, (int)actual.cBuffers, (int)actual.cbBuffer);
+	note(" %d %d %d\n", (int)actual.cbAlign, (int)actual.cbPrefix, read_only);
+	return S_OK;
+}
+
+static HRESULT WINAPI memory_asks(IMemInputPin *self, ALLOCATOR_PROPERTIES *out) { return (void)self, (void)out, E_NOTIMPL; }
+
+static HRESULT WINAPI memory_receive(IMemInputPin *self, IMediaSample *sample)
+{
+	REFERENCE_TIME start = -1, stop = -1;
+	LONGLONG first = -1, last = -1;
+	AM_MEDIA_TYPE *changed = NULL;
+	BYTE *bytes;
+	(void)self;
+	const LONG size = IMediaSample_GetActualDataLength(sample);
+	const HRESULT timed = IMediaSample_GetTime(sample, &start, &stop);
+	IMediaSample_GetPointer(sample, &bytes);
+	note("  got %d", (int)size);
+	note(" sum %08x", sum_of(bytes, size));
+	for (LONG at = 0; at < size && at < 12; ++at)
+		note(" %02x", bytes[at]);
+	note(" time %x %d %d", (UINT)timed, (int)start, (int)stop);
+	const HRESULT media = IMediaSample_GetMediaTime(sample, &first, &last);
+	note(" media %x %d %d", (UINT)media, (int)first, (int)last);
+	note(" marks %d", IMediaSample_IsSyncPoint(sample) == S_OK);
+	note("%d", IMediaSample_IsPreroll(sample) == S_OK);
+	note("%d", IMediaSample_IsDiscontinuity(sample) == S_OK);
+	note(" type %x\n", (UINT)IMediaSample_GetMediaType(sample, &changed));
+	return S_OK;
+}
+
+static HRESULT WINAPI memory_receive_more(IMemInputPin *self, IMediaSample **samples, LONG count, LONG *done)
+{
+	for (*done = 0; *done < count; ++*done)
+		memory_receive(self, samples[*done]);
+	return S_OK;
+}
+
+static HRESULT WINAPI memory_blocks(IMemInputPin *self) { return (void)self, S_FALSE; }
+static IMemInputPinVtbl memory_table = {memory_query, memory_count, memory_count, memory_allocator, memory_told, memory_asks, memory_receive, memory_receive_more, memory_blocks};
+static IMemInputPin sink_memory = {&memory_table};
+
+/* ---- types ---- */
