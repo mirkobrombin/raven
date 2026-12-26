@@ -274,3 +274,60 @@ static int span_a(LPCSTR text, LPCSTR set, BOOL ignore_case)
 			break;
 	return (int)(text - from);
 }
+
+static int span_w(LPCWSTR text, LPCWSTR set, BOOL ignore_case)
+{
+	if (!text || !set)
+		return 0;
+	LPCWSTR from = text;
+	for (; *text; ++text)
+		if (find_first_w(set, *text, ignore_case))
+			break;
+	return (int)(text - from);
+}
+
+int WINAPI StrCSpnA(LPCSTR text, LPCSTR set)
+{
+	return span_a(text, set, FALSE);
+}
+
+int WINAPI StrCSpnIA(LPCSTR text, LPCSTR set)
+{
+	return span_a(text, set, TRUE);
+}
+
+int WINAPI StrCSpnW(LPCWSTR text, LPCWSTR set)
+{
+	return span_w(text, set, FALSE);
+}
+
+int WINAPI StrCSpnIW(LPCWSTR text, LPCWSTR set)
+{
+	return span_w(text, set, TRUE);
+}
+
+INT WINAPI StrToIntA(LPCSTR text)
+{
+	if (!text)
+		return 0;
+	BOOL negative = *text == '-';
+	if (negative)
+		++text;
+	INT value = 0;
+	for (; *text >= '0' && *text <= '9'; ++text)
+		value = value * 10 + (*text - '0');
+	return negative ? -value : value;
+}
+
+INT WINAPI StrToIntW(LPCWSTR text)
+{
+	if (!text)
+		return 0;
+	BOOL negative = *text == L'-';
+	if (negative)
+		++text;
+	INT value = 0;
+	for (; *text >= L'0' && *text <= L'9'; ++text)
+		value = value * 10 + (*text - L'0');
+	return negative ? -value : value;
+}
