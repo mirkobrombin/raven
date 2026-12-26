@@ -93,3 +93,99 @@ constexpr uint16_t weight_of_rank(uint32_t rank)
 	const uint32_t above = rank - 2;
 	return uint16_t((above / 254) << 8 | (above % 254 + 2));
 }
+
+constexpr bool is_lead(char16_t unit)
+{
+	return (unit >= 0x1100 && unit <= 0x115f) || (unit >= 0xa960 && unit <= 0xa97c);
+}
+
+constexpr bool is_vowel(char16_t unit)
+{
+	return (unit >= 0x1160 && unit <= 0x11a7) || (unit >= 0xd7b0 && unit <= 0xd7c6);
+}
+
+constexpr bool is_trail(char16_t unit)
+{
+	return (unit >= 0x11a8 && unit <= 0x11ff) || (unit >= 0xd7cb && unit <= 0xd7fb);
+}
+
+class UnitTable {
+public:
+	UnitTable()
+	{
+		for (const PlainRun &run : plain_runs)
+			for (uint32_t at = 0; at < run.count; ++at) {
+				Unit &unit = units[run.first + at];
+				unit.kind = run.ideograph ? UnitKind::ideograph : UnitKind::letter;
+				unit.value = weight_of_rank(uint32_t(run.rank + at * int16_t(run.step)));
+				unit.mark = run.mark;
+				unit.cased = run.cased;
+				unit.kana = run.kana;
+			}
+		for (const CompoundUnit &several : compound_units) {
+			Unit &unit = units[several.unit];
+			unit.kind = is_lead(several.unit) || is_vowel(several.unit) || is_trail(several.unit) ? UnitKind::jamo : UnitKind::letters;
+			unit.value = several.elements;
+			unit.count = several.count;
+			unit.kana = several.kana;
+		}
+		for (const MarkRun &run : mark_runs)
+			for (uint32_t at = 0; at < run.count; ++at) {
+				units[run.first + at].kind = UnitKind::mark;
+				units[run.first + at].mark = uint8_t(run.value + at * run.step);
+			}
+		for (const Punctuation &sign : punctuation) {
+			Unit &unit = units[sign.unit];
+			unit.kind = UnitKind::punctuation;
+			unit.value = sign.weight;
+			unit.mark = sign.mark;
+			unit.cased = sign.cased;
+		}
+		for (const auto &[unit, mark] : repeats) {
+			units[unit].kind = UnitKind::repeat;
+			units[unit].mark = uint8_t(mark);
+		}
+		for (const MarkRun &run : digit_runs)
+			for (uint32_t at = 0; at < run.count; ++at)
+				units[run.first + at].digit = uint8_t(run.value + at * run.step);
+		for (uint32_t unit = 0xe000; unit <= 0xf8ff; ++unit)
+			units[unit].kind = UnitKind::private_use;
+	}
+
+	const Unit &operator[](char16_t unit) const
+	{
+		return units[unit];
+	}
+
+private:
+	std::array<Unit, 65536> units;
+};
+
+const UnitTable &unit_table()
+{
+	static const auto table = std::make_unique<UnitTable>();
+	return *table;
+}
+
+// The longest rule of the language that the text begins with.
+const LanguageRule *find_rule(std::u16string_view text, uint8_t language)
+{
+	const auto before = [](const LanguageRule &rule, std::pair<uint8_t, char16_t> wanted) { return std::pair(rule.language, rule.units[0]) < wanted; };
+	const LanguageRule *best = nullptr;
+	for (auto rule = std::lower_bound(std::begin(language_rules), std::end(language_rules), std::pair(language, text[0]), before);
+		rule != std::end(language_rules) && rule->language == language && rule->units[0] == text[0]; ++rule)
+		if ((!best || rule->count > best->count) && text.substr(0, rule->count) == std::u16string_view(rule->units, rule->count))
+			best = rule;
+	return best;
+}
+
+// The scripts whose letters have case and diacritics in the linguistic sense.
+constexpr bool has_linguistic_case(uint8_t script)
+{
+	return (script >= 0x0d && script < 0x22) || script == 0x29 || script == 1;
+}
+
+constexpr bool has_linguistic_marks(uint8_t script)
+{
+	return (script >= 0x0d && script < 0x28) || script == 0x29 || script == 1;
+}
