@@ -343,6 +343,76 @@ static REGFILTER *describe(IMoniker *moniker)
 	VariantClear(&identity);
 	return made;
 }
+
+static HRESULT WINAPI finding_next(IEnumRegFilters *self, ULONG wanted, REGFILTER **out, ULONG *given)
+{
+	finding *const mine = finding_of(self);
+	IMoniker *one;
+	ULONG count = 0;
+	if (!out)
+		return E_POINTER;
+	while (count < wanted && IEnumMoniker_Next(mine->found, 1, &one, NULL) == S_OK) {
+		if ((out[count] = describe(one)))
+			++count;
+		IMoniker_Release(one);
+	}
+	if (given)
+		*given = count;
+	return count == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI finding_skip(IEnumRegFilters *self, ULONG count) { return (void)self, (void)count, E_NOTIMPL; }
+static HRESULT WINAPI finding_reset(IEnumRegFilters *self) { return IEnumMoniker_Reset(finding_of(self)->found); }
+static HRESULT WINAPI finding_clone(IEnumRegFilters *self, IEnumRegFilters **out) { return (void)self, (void)out, E_NOTIMPL; }
+static IEnumRegFiltersVtbl finding_table = {finding_query, finding_reference, finding_release, finding_next, finding_skip, finding_reset, finding_clone};
+
+/* ---- IFilterMapper ---- */
+
+/* The key that the older interface keeps a filter in, or one below it. */
+static void class_key(REFCLSID filter, const WCHAR *below, WCHAR out[400])
+{
+	lstrcpyW(out, L"CLSID\\");
+	StringFromGUID2(filter, out + lstrlenW(out), 40);
+	if (below) {
+		lstrcatW(out, L"\\Pins\\");
+		lstrcpynW(out + lstrlenW(out), below, 200);
+	}
+}
+
+static HRESULT set_number(HKEY key, const WCHAR *name, DWORD value)
+{
+	return registry_result(RegSetValueExW(key, name, 0, REG_DWORD, (const BYTE *)&value, sizeof value));
+}
+
+static HRESULT open_there(const WCHAR *path, HKEY *out)
+{
+	return RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ | KEY_WRITE, out) ? VFW_E_BAD_KEY : S_OK;
+}
+
+static HRESULT WINAPI older_register(IFilterMapper *self, CLSID filter, LPCWSTR name, DWORD merit)
+{
+	WCHAR path[400] = L"Filter\\";
+	HRESULT status;
+	HKEY key, pins;
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	StringFromGUID2(&filter, path + lstrlenW(path), 40);
+	if (FAILED(status = open_key(path, &key)))
+		return status;
+	status = set_text(key, NULL, name);
+	RegCloseKey(key);
+	class_key(&filter, NULL, path);
+	if (FAILED(status) || FAILED(status = open_key(path, &key)))
+		return status;
+	status = set_number(key, L"Merit", merit);
+	if (SUCCEEDED(status) && SUCCEEDED(status = registry_result(RegCreateKeyExW(key, L"Pins", 0, NULL, 0, KEY_WRITE, NULL, &pins, NULL))))
+		RegCloseKey(pins);
+	RegCloseKey(key);
+	return status;
+}
+
+static HRESULT WINAPI older_instance(IFilterMapper *self, CLSID filter, LPCWSTR name, CLSID *out) { return (void)self, (void)filter, (void)name, (void)out, E_NOTIMPL; }
 {
 	mapper *const made = LocalAlloc(LPTR, sizeof *made);
 	HRESULT status;
