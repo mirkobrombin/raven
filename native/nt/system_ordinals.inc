@@ -95,7 +95,7 @@ constexpr std::pair<std::string_view, uint16_t> oleaut32_spec_ordinals[]{
 
 constexpr std::pair<std::string_view, uint16_t> shlwapi_spec_ordinals[]{
 	{"AssocCopyVerbs", 381}, {"AssocMakeApplicationByKeyW", 409}, {"AssocMakeProgid", 407}, {"CharUpperNoDBCSW", 452}, {"ConnectToConnectionPoint", 168}, {"DelayLoadFailureHook", 547},
-	{"DoesStringRoundTripW", 365}, {"FDSA_DeleteItem", 211}, {"FDSA_Initialize", 208}, {"FDSA_InsertItem", 210}, {"FixSlashesAndColonW", 448}, {"GUIDFromStringW", 270},
+	{"DoesStringRoundTripW", 365}, {"FDSA_DeleteItem", 211}, {"FDSA_Destroy", 209}, {"FDSA_Initialize", 208}, {"FDSA_InsertItem", 210}, {"FixSlashesAndColonW", 448}, {"GUIDFromStringW", 270},
 	{"GetAcceptLanguagesA", 14}, {"GetAcceptLanguagesW", 15}, {"IShellFolder_GetDisplayNameOf", 316}, {"IShellFolder_ParseDisplayName", 317}, {"IStream_Read", 184}, {"IStream_ReadPidl", 512},
 	{"IStream_Reset", 213}, {"IStream_Size", 214}, {"IStream_Write", 212}, {"IStream_WritePidl", 513}, {"IUnknown_AtomicRelease", 169}, {"IUnknown_CPContainerInvokeIndirect", 288},
 	{"IUnknown_EnableModeless", 355}, {"IUnknown_Exec", 164}, {"IUnknown_GetSite", 256}, {"IUnknown_GetWindow", 172}, {"IUnknown_HasFocusIO", 481}, {"IUnknown_OnFocusChangeIS", 509},

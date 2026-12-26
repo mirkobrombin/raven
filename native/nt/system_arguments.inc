@@ -1028,7 +1028,7 @@ static constexpr std::pair<std::string_view, uint8_t> shlwapi_words[]{
 	{"AssocQueryKeyA",5},{"AssocQueryKeyW",5},{"AssocQueryStringA",6},{"AssocQueryStringByKeyA",6},{"AssocQueryStringByKeyW",6},{"AssocQueryStringW",6},
 	{"CalculateAspectRatio",3},{"CharUpperNoDBCSW",1},{"ChrCmpIA",2},{"ChrCmpIW",2},{"ColorAdjustLuma",3},{"ColorHLSToRGB",3},
 	{"ColorRGBToHLS",4},{"ConnectToConnectionPoint",6},{"DelayLoadFailureHook",2},{"DllGetVersion",1},{"DoesStringRoundTripW",3},{"DupWideToAnsi",2},
-	{"FDSA_DeleteItem",2},{"FDSA_Initialize",5},{"FDSA_InsertItem",3},{"FixSlashesAndColonW",1},{"GetAcceptLanguagesA",2},{"GetAcceptLanguagesW",2},
+	{"FDSA_DeleteItem",2},{"FDSA_Destroy",1},{"FDSA_Initialize",5},{"FDSA_InsertItem",3},{"FixSlashesAndColonW",1},{"GetAcceptLanguagesA",2},{"GetAcceptLanguagesW",2},
 	{"GetMenuPosFromID",2},{"HashData",4},{"IShellFolder_GetDisplayNameOf",5},{"IShellFolder_ParseDisplayName",7},{"IStream_Copy",3},{"IStream_Read",3},
 	{"IStream_ReadPidl",2},{"IStream_ReadStr",2},{"IStream_Reset",1},{"IStream_Size",2},{"IStream_Write",3},{"IStream_WritePidl",2},
 	{"IStream_WriteStr",2},{"IUnknown_AtomicRelease",1},{"IUnknown_CPContainerInvokeIndirect",3},{"IUnknown_EnableModeless",2},{"IUnknown_Exec",6},{"IUnknown_GetSite",3},
@@ -2192,7 +2192,7 @@ static constexpr std::pair<std::string_view, uint8_t> winspool_words[]{
 };
 static constexpr std::pair<std::string_view, uint8_t> ravenhost_words[]{
 	{"RavenActivationUri",2},{"RavenAppDiscard",1},{"RavenAppList",2},{"RavenAudioClose",1},{"RavenAudioOpen",6},{"RavenAudioReset",1},{"RavenAudioSetEvent",2},{"RavenAudioStart",1},{"RavenAudioStop",1},{"RavenCanvasBatch",2},{"RavenCanvasBounds",2},{"RavenCanvasChanged",3},{"RavenCanvasCreate",2},{"RavenCanvasDestroy",1},{"RavenCanvasDraw",4},
-	{"RavenCanvasPixels",8},{"RavenCanvasSize",2},{"RavenComposeMail",2},{"RavenComputeEvent",1},{"RavenCreateSharedVisual",1},{"RavenEmbedWindow",2},{"RavenEmbeddedSignature",4},{"RavenFontClose",1},{"RavenFontGlyphs",4},{"RavenFontInfo",2},{"RavenFontMetrics",3},
+	{"RavenCanvasPixels",8},{"RavenCanvasSize",2},{"RavenClipboardEmpty",0},{"RavenClipboardFind",2},{"RavenClipboardHold",2},{"RavenClipboardOpen",2},{"RavenClipboardPut",5},{"RavenClipboardRead",3},{"RavenClipboardRendering",1},{"RavenComposeMail",2},{"RavenComputeEvent",1},{"RavenCreateSharedVisual",1},{"RavenEmbedWindow",2},{"RavenEmbeddedSignature",4},{"RavenFontClose",1},{"RavenFontGlyphs",4},{"RavenFontInfo",2},{"RavenFontMetrics",3},
 	{"RavenFontName",4},{"RavenFontOpen",3},{"RavenFontOutline",4},{"RavenFontRender",10},{"RavenFontScan",2},{"RavenFontTable",5},
 	{"RavenGamepadRead",2},{"RavenGamepadRumble",3},{"RavenGrantPath",2},{"RavenHostApps",2},{"RavenHostOpen",1},{"RavenIdentifiers",1},{"RavenInputContext",3},{"RavenInputMethodOpen",2},{"RavenInputPlace",2},{"RavenInputRead",4},{"RavenInputRestart",0},{"RavenLinkMap",1},{"RavenLinkWait",3},{"RavenLinkWake",1},{"RavenMediaClose",1},{"RavenMediaDescribe",2},{"RavenMediaEnd",2},{"RavenMediaFeed",3},{"RavenMediaMade",4},{"RavenMediaMake",4},{"RavenMediaOpen",2},{"RavenMediaPut",4},{"RavenMediaStart",4},{"RavenMediaStream",5},{"RavenMediaTake",5},{"RavenMediaWanted",2},{"RavenMetafileClose",3},{"RavenMetafileCreate",5},{"RavenNotify",3},{"RavenOpenAddress",2},{"RavenOpenStore",5},{"RavenPathCombine",8},{"RavenPathWiden",7},{"RavenPublishPackage",2},{"RavenReadKeyFile",5},{"RavenSandboxLog",2},
 	{"RavenSandboxRead",2},{"RavenSandboxWrite",1},{"RavenShaderRelease",1},{"RavenShaderRequest",2},{"RavenShaderResult",4},{"RavenSnapshotDelete",1},
