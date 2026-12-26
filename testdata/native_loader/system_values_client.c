@@ -175,3 +175,101 @@ static UINT value_of(UINT action)
 	SystemParametersInfoW(action, 0, &value, 0);
 	return value;
 }
+
+/* A change with everything it does: the answer, who hears of it, what is stored, and what is read afterwards. */
+static void change(UINT action, UINT parameter, const void *pointer, UINT flags, UINT asks)
+{
+	heard[0] = 0;
+	SetLastError(0xdeadbeef);
+	note("set %x", action);
+	note(" %d", parameter);
+	note(" %x", pointer && (ULONG_PTR)pointer < 0x10000 ? (UINT)(ULONG_PTR)pointer : 0);
+	note(" how %d:", flags);
+	const BOOL done = SystemParametersInfoW(action, parameter, (void *)pointer, flags);
+	note(" %d", done);
+	note(" %d", error());
+	if (asks)
+		note(" now %x", value_of(asks));
+	note(" heard%s", heard);
+	show_changes();
+	note("\n");
+}
+
+static void changes(void)
+{
+	/* The value is the second argument. */
+	static const struct { USHORT set, get, values[3]; } by_parameter[] = {{2, 1, {0, 1, 1}}, {6, 5, {15, 1, 1}}, {0xb, 0xa, {0, 31, 40}}, {0xd, 0, {80, 75, 10}}, {0xf, 0xe, {60, 0, 900}}, {0x11, 0x10, {1, 0, 7}},
+		{0x17, 0x16, {0, 3, 9}}, {0x18, 0, {90, 75, 0}}, {0x1a, 0x19, {0, 1, 2}}, {0x1c, 0x1b, {1, 0, 0}}, {0x1d, 0, {8, 4, 0}}, {0x1e, 0, {8, 4, 0}}, {0x20, 0, {700, 500, 0}},
+		{0x21, 0, {1, 0, 0}}, {0x25, 0x26, {0, 1, 1}}, {0x39, 0x38, {1, 0, 0}}, {0x45, 0x44, {1, 0, 0}}, {0x47, 0x46, {1, 0, 0}}, {0x4b, 0x4a, {0, 1, 1}}, {0x51, 0x4f, {100, 0, 0}},
+		{0x52, 0x50, {100, 0, 0}}, {0x55, 0x53, {1, 0, 0}}, {0x56, 0x54, {1, 0, 0}}, {0x5b, 0, {0, 0, 0}}, {0x5d, 0x5e, {3, 0, 0}}, {0x60, 0x5f, {1, 0, 0}}, {0x63, 0x62, {8, 4, 0}},
+		{0x65, 0x64, {8, 4, 0}}, {0x67, 0x66, {300, 400, 0}}, {0x69, 0x68, {5, 0, 3}}, {0x6b, 0x6a, {200, 65535, 400}}, {0x6d, 0x6c, {5, 3, 3}}, {0x6f, 0x6e, {0, 1, 1}}, {0x71, 0x70, {15, 10, 25}},
+		{0x77, 0x76, {1, 0, 0}}, {0x85, 0x84, {3, 0, 0}}, {0x87, 0x86, {30, 4, 0}}, {0x89, 0x88, {30, 4, 0}}, {0x8b, 0x8a, {0, 1, 1}}, {0x8d, 0x8c, {0, 1, 1}}, {0x8f, 0x8e, {0, 1, 1}}, {0x91, 0x90, {0, 1, 1}}, {0x97, 0x96, {1, 0, 0}}};
+	for (UINT index = 0; index < ARRAYSIZE(by_parameter); ++index)
+		for (int value = 0; value < 3; ++value)
+			change(by_parameter[index].set, by_parameter[index].values[value], NULL, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE, by_parameter[index].get);
+	/* The value is the third. */
+	for (UINT action = 0x1001; action < 0x1056; action += 2) {
+		const UINT was = value_of(action - 1);
+		if (action == 0x1001 || action == 0x100f)
+			continue;
+		change(action, 0, (void *)(ULONG_PTR)!was, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE, action - 1);
+		change(action, 0, (void *)(ULONG_PTR)(was != 0), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE, action - 1);
+	}
+	for (UINT action = 0x2001; action < 0x202a; action += 2) {
+		const UINT was = value_of(action - 1);
+		change(action, 0, (void *)(ULONG_PTR)3, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE, action - 1);
+		change(action, 0, (void *)(ULONG_PTR)was, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE, action - 1);
+	}
+	/* How much is kept and told goes by the flags. */
+	for (UINT flags = 0; flags < 8; ++flags) {
+		change(0x69, 4 + flags, NULL, flags, 0x68);
+		change(0x1049, 0, (void *)(ULONG_PTR)(flags & 1), flags, 0x1048);
+	}
+	change(0x69, 3, NULL, 3, 0x68);
+	change(0x1049, 0, (void *)1, 3, 0x1048);
+	const int mouse[3] = {2, 5, 1}, usual[3] = {6, 10, 1};
+	change(4, 0, mouse, 3, 0);
+	ask(3, 0, 0, FALSE, " changed");
+	change(4, 0, usual, 3, 0);
+	RECT area = {10, 20, 700, 500};
+	change(0x2f, 0, &area, 3, 0);
+	ask(0x30, 0, 0, FALSE, " changed");
+	area.left = area.right = 5;
+	change(0x2f, 0, &area, 3, 0);
+	change(0x2f, 0, NULL, 3, 0);
+	ask(0x30, 0, 0, FALSE, " whole");
+	MINIMIZEDMETRICS small = {sizeof small, 170, 3, 4, 8};
+	change(0x2c, sizeof small, &small, 3, 0);
+	ask(0x2b, sizeof small, sizeof small, FALSE, " changed");
+	small.iWidth = 154, small.iHorzGap = small.iVertGap = 0;
+	change(0x2c, 0, &small, 3, 0);
+	small.cbSize = 5;
+	change(0x2c, sizeof small, &small, 3, 0);
+	ICONMETRICSW icons = {sizeof icons};
+	SystemParametersInfoW(0x2d, sizeof icons, &icons, 0);
+	icons.iHorzSpacing = 90;
+	icons.iTitleWrap = 0;
+	change(0x2e, sizeof icons, &icons, 3, 0);
+	icons.iHorzSpacing = 75;
+	icons.iTitleWrap = 1;
+	change(0x2e, sizeof icons, &icons, 3, 0);
+	change(0x22, sizeof icons.lfFont, &icons.lfFont, 3, 0);
+	NONCLIENTMETRICSW frame = {sizeof frame};
+	SystemParametersInfoW(0x29, sizeof frame, &frame, 0);
+	const NONCLIENTMETRICSW kept = frame;
+	frame.iBorderWidth = 3, frame.iScrollWidth = 20, frame.iScrollHeight = 21, frame.iCaptionHeight = 30, frame.iMenuHeight = 25, frame.iPaddedBorderWidth = 2;
+	change(0x2a, sizeof frame, &frame, 3, 5);
+	for (int metric = 0; metric < 98; ++metric)
+		if (metric != SM_SWAPBUTTON)
+			note(" %d", GetSystemMetrics(metric));
+	note("\n");
+	frame = kept;
+	change(0x2a, sizeof frame, &frame, 3, 5);
+	for (int metric = 0; metric < 98; ++metric)
+		note(" %d", GetSystemMetrics(metric));
+	note("\n");
+	FILTERKEYS filter = {sizeof filter, FKF_AVAILABLE | FKF_CLICKON, 100, 200, 300, 0};
+	change(0x33, sizeof filter, &filter, 3, 0);
+	TOGGLEKEYS toggle = {sizeof toggle, TKF_AVAILABLE};
+	change(0x35, sizeof toggle, &toggle, 3, 0);
+	MOUSEKEYS keys = {sizeof keys, MKF_AVAILABLE, 50, 2000, 3};
