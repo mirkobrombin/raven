@@ -7,12 +7,17 @@
 
 namespace raven {
 
+uint32_t menu_item_state(const DesktopMenuItem &item)
+{
+	return item.state | item.type | (item.bitmap_item && !item.texted ? 4U : 0U);
+}
+
 namespace {
 
 constexpr uint32_t by_position = 0x400, popup_flag = 0x10;
-constexpr uint32_t type_string = 0, type_bitmap = 4, type_menubar_break = 0x20, type_menu_break = 0x40, type_owner_draw = 0x100,
-	type_radio = 0x200, type_separator = 0x800, type_right_justify = 0x4000, type_mask = type_bitmap | type_menubar_break | type_menu_break |
-	type_owner_draw | type_radio | type_separator | type_right_justify;
+constexpr uint32_t type_bitmap = 4, type_owner_draw = 0x100, type_radio = 0x200, type_separator = 0x800, type_right_justify = 0x4000;
+// The bits an item's type has, and those programs may give it (two more of the system's own); and those of its state.
+constexpr uint32_t type_mask = 0x6b64, type_given = type_mask | 0x30000, state_given = 0x108b;
 constexpr uint32_t state_grayed = 3, state_disabled = 2, state_checked = 8, state_hilite = 0x80, state_default = 0x1000;
 
 // MENUITEMINFOW: size, mask, type, state, id, submenu, bitmaps, item data, type data, length, item bitmap.
@@ -54,6 +59,35 @@ ItemInfo read_item_info(ApiCall &call, uint64_t address)
 	return info;
 }
 
+// What an item was given as its type, text and bitmap settles what it is: one with nothing to show and nobody to draw it is a separator, and
+// a separator can never be chosen.
+void settle(DesktopMenuItem &item)
+{
+	if (!(item.type & (type_owner_draw | type_separator)) && !item.texted && !item.bitmap_item)
+		item.type = type_separator;
+	if (item.type & type_separator)
+		item.state |= state_grayed;
+}
+
+void set_text(DesktopMenuItem &item, ApiCall &call, uint64_t text)
+{
+	item.text = text ? call.wide(text, 4096) : std::u16string();
+	item.texted = text != 0;
+}
+
+// The type and what goes with it in one argument: a bitmap, or text; what is only drawn by the program or separates keeps what there was.
+void set_type(DesktopMenuItem &item, ApiCall &call, uint32_t type, uint64_t data)
+{
+	item.type = type & type_mask;
+	if (type & type_bitmap) {
+		item.bitmap_item = data;
+		set_text(item, call, 0);
+	} else if (!(type & (type_separator | type_owner_draw))) {
+		item.bitmap_item = 0;
+		set_text(item, call, data);
+	}
+}
+
 void write_item_info(ApiCall &call, uint64_t address, const ItemInfo &info)
 {
 	const auto layout = item_layout(call);
@@ -77,48 +111,18 @@ void write_item_info(ApiCall &call, uint64_t address, const ItemInfo &info)
 
 void NativeWindows::register_menu_api(ApiRegistry &registry)
 {
-	// An item is found by command id (searching submenus too) or by position in one menu.
-	struct Location {
-		uint64_t menu = 0;
-		size_t index = 0;
-		bool found = false;
-	};
-	const auto locate = [this](uint64_t menu, uint32_t id, uint32_t flags) -> Location {
-		const auto *top = objects.menu(menu);
-		if (!top)
-			return {};
-		if (flags & by_position)
-			return id < top->items.size() ? Location{menu, id, true} : Location{};
-		const auto search = [&](auto &&self, uint64_t handle) -> Location {
-			const auto *level = objects.menu(handle);
-			if (!level)
-				return {};
-			for (size_t index = 0; index < level->items.size(); ++index)
-				if (!level->items[index].submenu && level->items[index].id == id)
-					return {handle, index, true};
-			for (const auto &item : level->items)
-				if (item.submenu)
-					if (const auto inner = self(self, item.submenu); inner.found)
-						return inner;
-			return {};
-		};
-		return search(search, menu);
-	};
-	// Builds an item from AppendMenu/InsertMenu/ModifyMenu arguments.
-	const auto make_item = [this](ApiCall &call, uint32_t flags, uint64_t id, uint64_t data) -> std::optional<DesktopMenuItem> {
-		DesktopMenuItem item{};
-		item.type = flags & type_mask;
-		item.state = (flags & 1 ? state_grayed : 0) | (flags & 2 ? state_disabled : 0) | (flags & state_checked) | (flags & state_hilite) | (flags & state_default);
-		if (flags & popup_flag) {
-			if (!objects.menu(id))
-				return std::nullopt;
-			item.submenu = id;
-		}
-		// The number of an item that opens a menu is the menu itself.
+	const auto locate = [this](uint64_t menu, uint32_t id, uint32_t flags) { return objects.find_item(menu, id, flags & by_position); };
+	// What AppendMenu, InsertMenu and ModifyMenu give an item. A popup that is no menu leaves an item without one, and the error says so.
+	const auto fill_item = [this](ApiCall &call, DesktopMenuItem &item, uint32_t flags, uint64_t id, uint64_t data) {
+		item.state = flags & (state_grayed | state_checked | state_hilite);
 		item.id = uint32_t(id);
-		if (item.type & type_separator)
-			item.state = 0;
-		else if (item.type & type_owner_draw)
+		if (flags & popup_flag) {
+			item.submenu = objects.menu(id) ? id : 0;
+			if (!item.submenu)
+				call.set_last_error(1401);
+		}
+		set_type(item, call, flags, data);
+		if (flags & type_owner_draw)
 			item.data = data;
 		else if (item.type & type_bitmap)
 			item.bitmap_item = data;
