@@ -1,0 +1,1 @@
+helper_text -DDIRECT3D=9 -ld3dx9_43 -ld3d9 -luser32 -lgdi32
