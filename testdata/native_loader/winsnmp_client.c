@@ -706,3 +706,78 @@ static void receive(const char *name)
 	error = last();
 	note(" then %u error %u\n", answer, answer ? 0 : error);
 }
+
+static void questions(void)
+{
+	SOCKADDR_IN here = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	int size = sizeof here;
+	arrived = CreateEventW(NULL, FALSE, FALSE, NULL);
+	agent = socket(AF_INET, SOCK_DGRAM, 0);
+	bind(agent, (SOCKADDR *)&here, sizeof here);
+	getsockname(agent, (SOCKADDR *)&here, &size);
+	const HANDLE thread = CreateThread(NULL, 0, answer_questions, NULL, 0, NULL);
+	static const int kinds[] = {SNMP_PDU_GET, SNMP_PDU_GETNEXT, SNMP_PDU_SET, SNMP_PDU_GETBULK};
+	const smiOCTETS text = {6, (smiLPBYTE)"public"};
+	const HSNMP_VBL list = one_value(300);
+	for (UINT mode = 1; mode < 3; ++mode) {
+		SnmpSetTranslateMode(mode);
+		const HSNMP_ENTITY there = SnmpStrToEntity(session, "127.0.0.1");
+		const HSNMP_CONTEXT context = SnmpStrToContext(session, &text);
+		SnmpSetPort(there, ntohs(here.sin_port));
+		SnmpSetTimeout(there, 100);
+		SnmpSetRetry(there, 1);
+		for (int at = 0; at < (int)ARRAYSIZE(kinds); ++at) {
+			char name[32];
+			const HSNMP_PDU pdu = SnmpCreatePdu(session, kinds[at], 100 + at, 0, 0, list);
+			ZeroMemory(&news, sizeof news);
+			const UINT answer = SnmpSendMsg(session, NULL, there, context, pdu), error = last();
+			note("mode %u send %x: %u error %u\n", mode, kinds[at], answer, answer ? 0 : error);
+			wsprintfA(name, "mode %u answer to %x", mode, kinds[at]);
+			if (answer) {
+				receive(name);
+				note("asked: ");
+				note_bytes(question, question_size);
+				note("\n");
+			}
+			SnmpFreePdu(pdu);
+		}
+		/* Nobody answers: the question is asked again, and then given up. */
+		silent = TRUE;
+		asked = 0;
+		SnmpSetTimeout(there, 50);
+		SnmpSetRetry(there, 2);
+		const HSNMP_PDU pdu = SnmpCreatePdu(session, SNMP_PDU_GET, 200, 0, 0, list);
+		ZeroMemory(&news, sizeof news);
+		UINT answer = SnmpSendMsg(session, NULL, there, context, pdu);
+		note("send to a silent one: %u\n", answer);
+		receive("silence");
+		note("asked %d times\n", asked);
+		asked = 0;
+		answer = SnmpSendMsg(session, NULL, there, context, pdu);
+		answer = SnmpCancelMsg(session, 200);
+		UINT error = last();
+		note("cancelled: %u error %u", answer, answer ? 0 : error);
+		answer = SnmpCancelMsg(session, 200);
+		error = last();
+		note(" again %u error %u", answer, answer ? 0 : error);
+		note(" told %d\n", WaitForSingleObject(arrived, 1500) == WAIT_OBJECT_0);
+		silent = FALSE;
+		answer = SnmpSendMsg(session, NULL, NULL, context, pdu);
+		note("send to nobody: %u error %u\n", answer, last());
+		answer = SnmpSendMsg(session, NULL, there, NULL, pdu);
+		error = last();
+		note("send without a community: %u error %u\n", answer, answer ? 0 : error);
+		if (answer)
+			receive("no community");
+		answer = SnmpSendMsg(session, NULL, there, context, NULL);
+		note("send nothing: %u error %u\n", answer, last());
+		SnmpFreePdu(pdu);
+		SnmpFreeContext(context);
+		SnmpFreeEntity(there);
+	}
+	SnmpFreeVbl(list);
+	closesocket(agent);
+	WaitForSingleObject(thread, 2000);
+}
+
+/* ---- Traps, sent to a port this program listens at ---- */
