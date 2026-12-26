@@ -258,3 +258,100 @@ bool detach()
 	engine->Release();
 	return true;
 }
+
+Engine::Engine(const Concurrency::SchedulerPolicy &policy) : policy_(policy), id_(static_cast<unsigned int>(InterlockedIncrement(&last_scheduler)))
+{
+	const unsigned int present = processor_count();
+	const unsigned int most = policy_.GetPolicyValue(Concurrency::MaxConcurrency);
+	const unsigned int least = policy_.GetPolicyValue(Concurrency::MinConcurrency);
+	const unsigned int factor = policy_.GetPolicyValue(Concurrency::TargetOversubscriptionFactor);
+	const unsigned long long wanted = static_cast<unsigned long long>(present) * factor;
+	processors_ = wanted > most ? most : static_cast<unsigned int>(wanted);
+	if (least != Concurrency::MaxExecutionResources && processors_ < least)
+		processors_ = least;
+	allowed_ = static_cast<int>(processors_);
+}
+
+Engine::~Engine()
+{
+	for (unsigned int event = 0; event < event_count_; ++event) {
+		SetEvent(events_[event]);
+		CloseHandle(events_[event]);
+	}
+	HeapFree(GetProcessHeap(), 0, events_);
+}
+
+unsigned int Engine::Id() const
+{
+	return id_;
+}
+
+unsigned int Engine::GetNumberOfVirtualProcessors() const
+{
+	return processors_;
+}
+
+Concurrency::SchedulerPolicy Engine::GetPolicy() const
+{
+	return policy_;
+}
+
+unsigned int Engine::Reference()
+{
+	return static_cast<unsigned int>(InterlockedIncrement(&references_));
+}
+
+unsigned int Engine::Release()
+{
+	const LONG left = InterlockedDecrement(&references_);
+	if (!left)
+		close_when_done();
+	return static_cast<unsigned int>(left);
+}
+
+// The threads finish what is queued, and the last one takes the scheduler with it.
+void Engine::close_when_done()
+{
+	bool alone;
+	{
+		Guard guard(lock_);
+		closing_ = true;
+		alone = !threads_;
+	}
+	if (alone)
+		delete this;
+	else
+		WakeAllConditionVariable(&more_);
+}
+
+void Engine::RegisterShutdownEvent(HANDLE event)
+{
+	HANDLE own;
+	if (!event || event == INVALID_HANDLE_VALUE)
+		throw std::invalid_argument("eventObject");
+	if (!DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &own, 0, FALSE, DUPLICATE_SAME_ACCESS))
+		throw Concurrency::scheduler_resource_allocation_error(HRESULT_FROM_WIN32(GetLastError()));
+	Guard guard(lock_);
+	const SIZE_T size = (event_count_ + 1) * sizeof(*events_);
+	void *grown = events_ ? HeapReAlloc(GetProcessHeap(), 0, events_, size) : HeapAlloc(GetProcessHeap(), 0, size);
+	if (!grown) {
+		CloseHandle(own);
+		throw std::bad_alloc();
+	}
+	events_ = static_cast<HANDLE *>(grown);
+	events_[event_count_++] = own;
+}
+
+void Engine::Attach()
+{
+	ThreadContext *context = current_context();
+	if (context->worker_of || (context->schedulers && context->schedulers->engine == this))
+		throw Concurrency::improper_scheduler_attach();
+	context->schedulers = new SchedulerLink{this, context->schedulers};
+	Reference();
+}
+
+Concurrency::ScheduleGroup *Engine::CreateScheduleGroup()
+{
+	return new Group(this);
+}
