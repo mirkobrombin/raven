@@ -124,11 +124,7 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		set_type(item, call, flags, data);
 		if (flags & type_owner_draw)
 			item.data = data;
-		else if (item.type & type_bitmap)
-			item.bitmap_item = data;
-		else if (data)
-			item.text = call.wide(data, 4096);
-		return item;
+		settle(item);
 	};
 	const auto adopt = [this](uint64_t parent, const DesktopMenuItem &item) {
 		if (item.submenu)
@@ -151,66 +147,26 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		}
 		call.ret(handle);
 	});
-	const auto append = [this, make_item, adopt](ApiCall &call) {
-		auto *menu = objects.edit_menu(call[0]);
-		if (!menu) {
+	registry.add("AppendMenuW", 4, [this, fill_item, adopt](ApiCall &call) {
+		if (!objects.menu(call[0])) {
 			call.fail(1401);
 			return;
 		}
-		const auto item = make_item(call, call.u32(1), call[2], call[3]);
-		if (!item) {
-			call.fail(1401);
-			return;
-		}
-		menu->items.push_back(*item);
-		adopt(call[0], *item);
-		call.ret(1);
-	};
-	registry.add("AppendMenuW", 4, append);
-	registry.add("AppendMenuA", 4, [this, make_item, adopt](ApiCall &call) {
-		auto *menu = objects.edit_menu(call[0]);
-		if (!menu) {
-			call.fail(1401);
-			return;
-		}
-		const uint32_t flags = call.u32(1);
 		DesktopMenuItem item{};
-		if (!(flags & (type_separator | type_owner_draw | type_bitmap)) && call[3]) {
-			// ANSI item text is widened through the Windows code page.
-			const auto text = from_ansi(call.narrow(call[3], 4096), system_ansi_page());
-			const auto stored = objects.add(DesktopMenu{});
-			objects.erase(stored);
-			const auto made = make_item(call, flags, call[2], 0);
-			if (!made) {
-				call.fail(1401);
-				return;
-			}
-			item = *made;
-			item.text = text;
-		} else {
-			const auto made = make_item(call, flags, call[2], call[3]);
-			if (!made) {
-				call.fail(1401);
-				return;
-			}
-			item = *made;
-		}
-		menu->items.push_back(item);
+		fill_item(call, item, call.u32(1), call[2], call[3]);
+		objects.edit_menu(call[0])->items.push_back(item);
 		adopt(call[0], item);
 		call.ret(1);
 	});
-	registry.add("InsertMenuW", 5, [this, locate, make_item, adopt](ApiCall &call) {
+	registry.add("InsertMenuW", 5, [this, locate, fill_item, adopt](ApiCall &call) {
 		auto *menu = objects.edit_menu(call[0]);
 		if (!menu) {
 			call.fail(1401);
 			return;
 		}
 		const uint32_t flags = call.u32(2);
-		const auto item = make_item(call, flags, call[3], call[4]);
-		if (!item) {
-			call.fail(1401);
-			return;
-		}
+		DesktopMenuItem item{};
+		fill_item(call, item, flags, call[3], call[4]);
 		// The item goes before the one named, in whichever menu holds it; past the end, or before a command no menu has, it goes last.
 		uint64_t target = call[0];
 		size_t position = menu->items.size();
@@ -219,32 +175,30 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			menu = objects.edit_menu(target);
 			position = where.index;
 		}
-		menu->items.insert(menu->items.begin() + ptrdiff_t(position), *item);
-		adopt(target, *item);
+		menu->items.insert(menu->items.begin() + ptrdiff_t(position), item);
+		adopt(target, item);
 		call.ret(1);
 	});
-	registry.add("ModifyMenuW", 5, [this, locate, make_item, adopt](ApiCall &call) {
+	// A submenu that another one, or none, takes the place of goes with everything in it.
+	const auto let_go = [this](uint64_t previous, const DesktopMenuItem &item, uint64_t holder) {
+		if (!previous || previous == item.submenu || previous == holder)
+			return;
+		if (auto *old = objects.edit_menu(previous); old && old->parent == holder) {
+			old->parent = 0;
+			objects.erase(previous);
+		}
+	};
+	registry.add("ModifyMenuW", 5, [this, locate, fill_item, adopt, let_go](ApiCall &call) {
 		const uint32_t flags = call.u32(2);
 		const auto where = locate(call[0], call.u32(1), flags);
 		if (!where.found) {
 			call.fail(1456);
 			return;
 		}
-		auto *menu = objects.edit_menu(where.menu);
-		const auto item = make_item(call, flags, call[3], call[4]);
-		if (!item) {
-			call.fail(1401);
-			return;
-		}
 		// Without MF_POPUP the item keeps its submenu and only its text, look and id change, as on Windows, where programs rewrite a
-		// submenu's title this way. A new popup replaces the old one, which stays alive as a free menu.
-		auto replacement = *item;
-		const auto previous = menu->items[where.index].submenu;
-		if (!(flags & popup_flag))
-			replacement.submenu = previous;
-		else if (previous && previous != replacement.submenu)
-			if (auto *old = objects.edit_menu(previous))
-				old->parent = 0;
+		// submenu's title this way.
+		auto &item = objects.edit_menu(where.menu)->items[where.index];
+		const auto previous = item.submenu;
 		// Replacing an item's text, bitmap or owner keeps its placement at the right edge of the menu bar; only a new MF_HELP adds it.
 		replacement.type |= menu->items[where.index].type & type_right_justify;
 		menu->items[where.index] = replacement;
