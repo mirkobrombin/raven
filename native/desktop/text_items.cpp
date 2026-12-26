@@ -246,3 +246,101 @@ bool number(Part part)
 {
 	return part == Part::number || part == Part::arabic_letter_number || part == Part::arabic_number;
 }
+
+// Signs between two numbers and beside one belong to them.
+void join_numbers(Units &units)
+{
+	for (size_t i = 1; i + 1 < units.size(); ++i) {
+		const auto &before = units[i - 1], &after = units[i + 1];
+		const bool separates = units[i].part == Part::neutral && before.part == after.part && before.embedding == after.embedding &&
+			((units[i].direction == TextDirection::european_separator && before.part == Part::number) ||
+				(units[i].direction == TextDirection::common_separator && number(before.part)));
+		if (separates) {
+			units[i].part = before.part;
+			units[i].script = before.script;
+		}
+	}
+	const auto sign = [&](size_t i) { return units[i].part == Part::neutral && units[i].direction == TextDirection::european_terminator; };
+	for (size_t i = 0; i < units.size(); ++i) {
+		if (!sign(i))
+			continue;
+		size_t end = i;
+		while (end < units.size() && sign(end))
+			++end;
+		const bool before = i && units[i - 1].part == Part::number, after = end < units.size() && units[end].part == Part::number;
+		if (before || after) {
+			const uint16_t script = units[before ? i - 1 : end].script;
+			for (size_t one = i; one < end; ++one) {
+				units[one].part = Part::number;
+				units[one].script = script;
+			}
+		}
+		i = end - 1;
+	}
+}
+
+// Both brackets of a pair run with the text of the line when some of it stands inside, or numbers alone do; and against it when all inside
+// does and so does the text on either side.
+void pair_brackets(Units &units, const TextItemSettings &settings)
+{
+	struct Pair {
+		size_t first, last;
+	};
+	std::vector<Pair> pairs;
+	std::vector<size_t> open;
+	for (size_t i = 0; i < units.size(); ++i) {
+		if (units[i].part == Part::paragraph)
+			open.clear();
+		const auto other = units[i].part == Part::neutral ? paired_bracket(units[i].code) : 0;
+		if (!other)
+			continue;
+		if (opens_pair(units[i].code)) {
+			// Unicode gives up on pairs deeper than this.
+			if (open.size() == 63)
+				break;
+			open.push_back(i);
+			continue;
+		}
+		const auto found = std::find_if(open.rbegin(), open.rend(), [&](size_t at) { return units[at].code == other && units[at].embedding == units[i].embedding; });
+		if (found == open.rend())
+			continue;
+		pairs.push_back({*found, i});
+		open.erase(found.base() - 1, open.end());
+	}
+	std::sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.first < b.first; });
+	for (const auto &pair : pairs) {
+		const uint8_t embedding = units[pair.first].embedding;
+		const Part along = embedding & 1 ? Part::right : Part::left, against = embedding & 1 ? Part::left : Part::right;
+		bool has_along = false, has_against = false, has_number = false;
+		for (size_t i = pair.first + 1; i < pair.last; ++i) {
+			has_number |= number(units[i].part);
+			has_along |= units[i].part == along && units[i].embedding == embedding;
+			has_against |= units[i].part == against && units[i].embedding == embedding;
+		}
+		if (!has_along && !has_against && !has_number)
+			continue;
+		Part taken = along;
+		if (!has_along && has_against) {
+			Part before = settings.level & 1 ? Part::right : Part::left, after = along;
+			for (size_t i = pair.first; i; --i) {
+				const Part part = units[i - 1].part;
+				if (part == Part::left || part == Part::right || part == Part::arabic_number) {
+					before = part == Part::left ? Part::left : Part::right;
+					break;
+				}
+				if (part == Part::paragraph || part == Part::segment || part == Part::embedding || (part == Part::neutral && settings.neutrals_apart)) {
+					before = along;
+					break;
+				}
+			}
+			for (size_t i = pair.last + 1; i < units.size(); ++i) {
+				const Part part = units[i].part;
+				if (part == Part::neutral || part == Part::embedding)
+					continue;
+				if (part == Part::left || part == Part::right)
+					after = part;
+				else if (part == Part::arabic_number)
+					after = Part::right;
+				break;
+			}
+			if (before == against || after == against)
