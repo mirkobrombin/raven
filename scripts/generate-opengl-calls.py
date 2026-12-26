@@ -131,3 +131,67 @@ def drawn_by_hand(name):
     """Draws read the program's vertices, and mappings are kept by the bridge: neither is ever a plain row."""
     return re.match(r"gl(Multi)?(Draw(Arrays|Elements|RangeElements|Element)|Map|ModeDraw)|glUnmap|glArrayElement", name) is not None
 
+
+def main():
+    registry = ElementTree.parse(sys.argv[1]).getroot()
+    source = open(sys.argv[2], encoding="utf-8").read()
+    plain = set()
+    for block in re.findall(r"#define RAVEN_GL_(?:SCALARS|VECTORS|UNIFORMS)\(X\)(.*?)\n\n", source, re.S):
+        plain |= set(re.findall(r"X\((gl\w+)[,)]", block))
+    answered = (plain | set(re.findall(r"X\((gl\w+)[,)]", source))) - WRITTEN
+    commands = {command.name: command for command in map(Command, registry.find("commands"))}
+    providers, extensions = {}, {}
+    for feature in registry.findall("feature"):
+        if feature.get("api") == "gl":
+            for command in feature.iter("command"):
+                providers.setdefault(command.get("name"), []).append(feature.get("name")[len("GL_VERSION_"):].replace("_", "."))
+    for extension in registry.find("extensions"):
+        if re.search(r"\bgl(core)?\b", extension.get("supported")):
+            extensions[extension.get("name")] = list(dict.fromkeys(command.get("name") for command in extension.iter("command")))
+
+    def way(name, seen=()):
+        command = commands[name]
+        if name in answered or name in WRITTEN:
+            return "answered"
+        # An alias of a call that a row or a plain call makes is a call of its own, which some drivers treat otherwise.
+        if command.alias and command.alias not in seen and command.alias not in plain and not (
+                command.alias not in answered | WRITTEN and command.passed() is not None):
+            target = way(command.alias, (*seen, name))
+            if target:
+                return "alias"
+        if not drawn_by_hand(name) and command.passed() is not None:
+            return "row"
+        return "alias" if command.alias in plain else None
+
+    told, withheld = {}, []
+    for name, listed in extensions.items():
+        if not listed:
+            continue
+        missing = [command for command in listed if not way(command)]
+        if name.split("_")[1] not in VENDORS or FOREIGN.search(name) or missing:
+            withheld.append(name)
+            print(f"{name}: {len(missing)} of {len(listed)}: {' '.join(missing)[:160]}", file=sys.stderr)
+            continue
+        for command in listed:
+            told.setdefault(command, []).append(name[len("GL_"):])
+    wanted = [name for name in {**providers, **told} if name not in answered]
+    lost = [name for name in wanted if not way(name)]
+    if lost:
+        raise SystemExit("no way to call " + " ".join(lost))
+    print("// Written by scripts/generate-opengl-calls.py from the registry of OpenGL.")
+    for name in sorted(wanted):
+        command = commands[name]
+        by = " ".join([*providers.get(name, [])[:1], *told.get(name, [])])
+        if name in WRITTEN:
+            print(f'RAVEN_GL_WRITTEN({name}, "{by}")')
+        elif way(name) == "alias":
+            print(f'RAVEN_GL_ALIAS({name}, {command.alias}, "{by}")')
+        else:
+            lengths = "".join(f", {{{row}}}" for row in command.passed())
+            kinds = ", ".join(command.types).replace(" *", "*")
+            print(f'RAVEN_GL_ROW({name}, "{by}", {command.wide():#x}, {command.result}({kinds}){lengths})')
+    for name in sorted(withheld):
+        print(f"RAVEN_GL_WITHHELD({name})")
+
+
+main()
