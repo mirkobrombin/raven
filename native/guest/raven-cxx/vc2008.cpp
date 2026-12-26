@@ -190,3 +190,82 @@ basic_istream<E, T> &__cdecl operator>>(basic_istream<E, T> &stream, E *text)
 	stream.setstate(state);
 	return stream;
 }
+
+template <class T>
+basic_istream<char, T> &__cdecl operator>>(basic_istream<char, T> &stream, signed char *text)
+{
+	return stream >> reinterpret_cast<char *>(text);
+}
+
+template <class T>
+basic_istream<char, T> &__cdecl operator>>(basic_istream<char, T> &stream, unsigned char *text)
+{
+	return stream >> reinterpret_cast<char *>(text);
+}
+
+template class OLDER_EXPORT _Locbase<int>;
+
+#define FACETS(E) \
+	template class OLDER_EXPORT _Mpunct<E>; \
+	template class OLDER_EXPORT moneypunct<E, true>; \
+	template class OLDER_EXPORT moneypunct<E, false>; \
+	template class OLDER_EXPORT numpunct<E>; \
+	template class OLDER_EXPORT collate<E>; \
+	template class OLDER_EXPORT messages<E>; \
+	template class OLDER_EXPORT money_get<E>; \
+	template class OLDER_EXPORT money_put<E>;
+#define FILES(E) \
+	template class OLDER_EXPORT basic_filebuf<E>; \
+	template class OLDER_EXPORT basic_ifstream<E>; \
+	template class OLDER_EXPORT basic_ofstream<E>; \
+	template class OLDER_EXPORT basic_fstream<E>;
+#define TEXTS(E) \
+	template class OLDER_EXPORT basic_stringbuf<E>; \
+	template class OLDER_EXPORT basic_istringstream<E>; \
+	template class OLDER_EXPORT basic_ostringstream<E>; \
+	template class OLDER_EXPORT basic_stringstream<E>;
+#define TEXT_OF(E) basic_string<E, char_traits<E>, allocator<E>>
+#define STREAMED(E) \
+	template OLDER_EXPORT basic_istream<E> &__cdecl operator>><E, char_traits<E>>(basic_istream<E> &, E &); \
+	template OLDER_EXPORT basic_istream<E> &__cdecl operator>><E, char_traits<E>>(basic_istream<E> &, E *); \
+	template OLDER_EXPORT basic_istream<E> &__cdecl operator>><E, char_traits<E>, allocator<E>>(basic_istream<E> &, TEXT_OF(E) &); \
+	template OLDER_EXPORT basic_ostream<E> &__cdecl operator<<<E, char_traits<E>, allocator<E>>(basic_ostream<E> &, const TEXT_OF(E) &); \
+	template OLDER_EXPORT basic_istream<E> &__cdecl getline<E, char_traits<E>, allocator<E>>(basic_istream<E> &, TEXT_OF(E) &); \
+	template OLDER_EXPORT basic_istream<E> &__cdecl getline<E, char_traits<E>, allocator<E>>(basic_istream<E> &, TEXT_OF(E) &, const E);
+#define EVERY(E) \
+	FACETS(E) \
+	FILES(E) \
+	TEXTS(E) \
+	STREAMED(E)
+EVERY(char)
+EVERY(unsigned short)
+EVERY(wchar_t)
+
+#define WRITTEN(E) \
+	template OLDER_EXPORT basic_ostream<E> &__cdecl operator<<<E, char_traits<E>>(basic_ostream<E> &, E); \
+	template OLDER_EXPORT basic_ostream<E> &__cdecl operator<<<E, char_traits<E>>(basic_ostream<E> &, const E *);
+WRITTEN(unsigned short)
+WRITTEN(wchar_t)
+template OLDER_EXPORT ostream &__cdecl operator<<<char_traits<char>>(ostream &, char);
+template OLDER_EXPORT ostream &__cdecl operator<<<char_traits<char>>(ostream &, signed char);
+template OLDER_EXPORT ostream &__cdecl operator<<<char_traits<char>>(ostream &, unsigned char);
+template OLDER_EXPORT ostream &__cdecl operator<<<char_traits<char>>(ostream &, const char *);
+template OLDER_EXPORT ostream &__cdecl operator<<<char_traits<char>>(ostream &, const signed char *);
+template OLDER_EXPORT ostream &__cdecl operator<<<char_traits<char>>(ostream &, const unsigned char *);
+template OLDER_EXPORT istream &__cdecl operator>><char_traits<char>>(istream &, signed char &);
+template OLDER_EXPORT istream &__cdecl operator>><char_traits<char>>(istream &, unsigned char &);
+template OLDER_EXPORT istream &__cdecl operator>><char_traits<char>>(istream &, signed char *);
+template OLDER_EXPORT istream &__cdecl operator>><char_traits<char>>(istream &, unsigned char *);
+
+template <class N>
+complex<N> __cdecl pow(const complex<N> &value, int power)
+{
+	complex<N> square = value, made(1);
+	for (unsigned left = power < 0 ? 0u - power : power; left; left >>= 1) {
+		if (left & 1)
+			made *= square;
+		if (left > 1)
+			square *= square;
+	}
+	return power < 0 ? complex<N>(1) / made : made;
+}
