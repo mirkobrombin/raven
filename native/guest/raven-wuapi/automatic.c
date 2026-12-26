@@ -90,3 +90,67 @@ static const thing_kind automatic_results_kind = {{&IID_IAutomaticUpdatesResults
 
 static HRESULT WINAPI automatic_done(thing *self) { return S_OK; }
 static HRESULT WINAPI automatic_ShowSettingsDialog(thing *self) { return WU_E_NOT_SUPPORTED; }
+
+static HRESULT WINAPI automatic_get_Settings(thing *self, IDispatch **out)
+{
+	settings *made;
+	if (!out)
+		return E_POINTER;
+	made = thing_new(sizeof *made, settings_methods, &settings_kind);
+	if (made)
+		settings_Refresh(made);
+	return give_new(made, out);
+}
+
+static HRESULT WINAPI automatic_get_ServiceEnabled(thing *self, VARIANT_BOOL *out) { return out ? (*out = VARIANT_TRUE, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI automatic_get_Results(thing *self, IDispatch **out)
+{
+	return out ? give_new(thing_new(sizeof(thing), automatic_results_methods, &automatic_results_kind), out) : E_POINTER;
+}
+
+static const void *const automatic_methods[] = {BASE, (void *)automatic_done, (void *)automatic_done, (void *)automatic_done, (void *)automatic_ShowSettingsDialog,
+	(void *)automatic_get_Settings, (void *)automatic_get_ServiceEnabled, (void *)automatic_done, (void *)automatic_get_Results};
+static const thing_kind automatic_kind = {{&IID_IAutomaticUpdates, &IID_IAutomaticUpdates2}, automatic_members, ARRAYSIZE(automatic_members), NULL,
+	.type = L"IAutomaticUpdates2"};
+
+HRESULT automatic_create(IDispatch **out) { return give_new(thing_new(sizeof(thing), automatic_methods, &automatic_kind), out); }
+
+/* ---- the system ---- */
+
+static HRESULT WINAPI system_get_OemHardwareSupportLink(thing *self, BSTR *out) { return out ? give_text(out, L"") : E_POINTER; }
+static HRESULT WINAPI system_get_RebootRequired(thing *self, VARIANT_BOOL *out) { return out ? (*out = VARIANT_FALSE, S_OK) : E_POINTER; }
+
+static const void *const system_methods[] = {BASE, (void *)system_get_OemHardwareSupportLink, (void *)system_get_RebootRequired};
+static const thing_kind system_kind = {{&IID_ISystemInformation}, system_members, ARRAYSIZE(system_members), NULL, .type = L"ISystemInformation"};
+
+HRESULT system_create(IDispatch **out) { return give_new(thing_new(sizeof(thing), system_methods, &system_kind), out); }
+
+/* ---- the agent ---- */
+
+static HRESULT WINAPI agent_GetInfo(thing *self, VARIANT asked, VARIANT *out)
+{
+	const VARIANT *const name = asked.vt == (VT_BYREF | VT_VARIANT) ? asked.pvarVal : &asked;
+	BOOL major;
+	if (!out)
+		return E_POINTER;
+	VariantInit(out);
+	if (name->vt != VT_BSTR || !name->bstrVal)
+		return E_INVALIDARG;
+	major = !lstrcmpiW(name->bstrVal, L"ApiMajorVersion");
+	if (major || !lstrcmpiW(name->bstrVal, L"ApiMinorVersion")) {
+		out->vt = VT_I4;
+		out->lVal = major ? 8 : 0;
+		return S_OK;
+	}
+	if (lstrcmpiW(name->bstrVal, L"ProductVersionString"))
+		return E_INVALIDARG;
+	out->bstrVal = SysAllocString(L"10.0.19045.5247");
+	out->vt = out->bstrVal ? VT_BSTR : VT_EMPTY;
+	return out->bstrVal ? S_OK : E_OUTOFMEMORY;
+}
+
+static const void *const agent_methods[] = {BASE, (void *)agent_GetInfo};
+static const thing_kind agent_kind = {{&IID_IWindowsUpdateAgentInfo}, agent_members, ARRAYSIZE(agent_members), NULL, .type = L"IWindowsUpdateAgentInfo"};
+
+HRESULT agent_create(IDispatch **out) { return give_new(thing_new(sizeof(thing), agent_methods, &agent_kind), out); }
