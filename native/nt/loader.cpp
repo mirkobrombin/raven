@@ -98,75 +98,9 @@ std::vector<const PEModule *> initialization_order(const ModuleSet &modules, con
 
 std::u16string module_location(const PEModule &module, const PEModule &entry, const std::u16string &image_path, const NativePaths &paths)
 {
-
-void NativeLoaderData::add(const PEModule &module)
-{
-	const auto found = modules.all().find(module.name);
-	if (found == modules.all().end() || found->second.get() != &module || nodes.contains(&module) ||
-		nodes.size() >= 10000 || !module.image.is_64 || (!(module.image.characteristics & 0x2000) && module.image.entry) ||
-		module.name.size() > 32766 || std::any_of(module.name.begin(), module.name.end(), [](unsigned char c) { return c > 127; }))
-		throw std::runtime_error("invalid dynamic native loader module");
-	validate();
-	if (process.read_memory(module.loaded.base(), 2) != std::vector<uint8_t>{0x4d, 0x5a})
-		throw std::runtime_error("dynamic native loader module is not mapped");
-	std::vector<uint8_t> bytes((0x120 + (module.name.size() + 1) * 2 + 4095) & ~size_t(4095));
-	const auto address = process.map_memory(bytes.size(), PROT_READ | PROT_WRITE);
-	try {
-		const auto put = [&](size_t offset, uint64_t value, size_t width = 8) {
-			for (size_t index = 0; index < width; ++index)
-				bytes.at(offset + index) = static_cast<uint8_t>(value >> (index * 8));
-		};
-		put(0x30, module.loaded.base());
-		put(0x38, module.image.entry ? module.loaded.base() + module.image.entry : 0);
-		put(0x40, module.image.image_size, 4);
-		for (const size_t offset : {size_t(0x48), size_t(0x58)}) {
-			put(offset, module.name.size() * 2, 2);
-			put(offset + 2, (module.name.size() + 1) * 2, 2);
-			put(offset + 8, address + 0x120);
-		}
-		for (size_t index = 0; index < module.name.size(); ++index)
-			put(0x120 + index * 2, static_cast<unsigned char>(module.name[index]), 2);
-		process.write_memory(address, bytes);
-		auto proposed = nodes;
-		auto load = loaded;
-		proposed.emplace(&module, Node{address, address});
-		load.push_back(&module);
-		publish(proposed, load, started);
-		nodes.swap(proposed);
-		loaded.swap(load);
-	} catch (...) {
-		process.unmap_memory(address);
-		throw;
-	}
-}
-
-void NativeLoaderData::initialized(const PEModule &module)
-{
-	if (!nodes.contains(&module) || !nodes.at(&module).allocation ||
-		std::find(started.begin(), started.end(), &module) != started.end())
-		throw std::runtime_error("invalid dynamic native loader initialization notification");
-	auto init = started;
-	init.push_back(&module);
-	publish(nodes, loaded, init);
-	started.swap(init);
-}
-
-void NativeLoaderData::remove(const PEModule &module)
-{
-	if (!nodes.contains(&module) || !nodes.at(&module).allocation)
-		throw std::runtime_error("native loader release requires a dynamic entry");
-	auto proposed = nodes;
-	auto load = loaded;
-	auto init = started;
-	const auto allocation = proposed.at(&module).allocation;
-	proposed.erase(&module);
-	std::erase(load, &module);
-	std::erase(init, &module);
-	publish(proposed, load, init);
-	process.unmap_memory(allocation);
-	nodes.swap(proposed);
-	loaded.swap(load);
-	started.swap(init);
+	const auto name = from_utf8(module.name);
+	return &module == &entry ? image_path : module.runtime_api ? u"C:\\Windows\\System32\\" + name :
+		!module.file.empty() ? paths.dos(module.file) : paths.library_location(image_path, name, entry.image.is_64);
 }
 
 }
