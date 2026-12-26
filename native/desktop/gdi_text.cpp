@@ -1,13 +1,16 @@
 #include "api.h"
 #include "mapping.h"
 #include "gdi.h"
+#include "text_shapes.h"
 #include "nt/kernel_context.h"
+#include "nt/locales.h"
 #include "nt/text.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <numeric>
 #include <vector>
 #include <string>
 #include <optional>
@@ -15,6 +18,7 @@
 #include <map>
 #include <set>
 #include <span>
+#include <utility>
 #include <sys/mman.h>
 
 #ifdef RAVEN_SKIA
@@ -22,6 +26,72 @@
 namespace raven {
 
 namespace {
+
+// The tag of a script in the tables of fonts: 0 where Uniscribe has none.
+uint32_t open_type_script(uint16_t script)
+{
+	const auto tag = [](const char (&name)[5]) { return uint32_t(name[0]) | uint32_t(name[1]) << 8 | uint32_t(name[2]) << 16 | uint32_t(name[3]) << 24; };
+	switch (script) {
+	case 0x05: case 0x06: case 0x58: return tag("latn");
+	case 0x07: return tag("grek");
+	case 0x08: return tag("cyrl");
+	case 0x09: return tag("armn");
+	case 0x0a: return tag("geor");
+	case 0x0e: return tag("kana");
+	case 0x11: case 0x16: return tag("hani");
+	case 0x13: return tag("hang");
+	case 0x14: return tag("bopo");
+	case 0x15: return tag("yi  ");
+	case 0x18: case 0x19: return tag("hebr");
+	case 0x1a: case 0x1b: case 0x1c: case 0x1d: return tag("arab");
+	case 0x1e: return tag("syrc");
+	case 0x1f: case 0x20: case 0x21: return tag("thai");
+	case 0x22: case 0x23: return tag("deva");
+	case 0x24: case 0x25: return tag("taml");
+	case 0x26: case 0x27: case 0x28: return tag("beng");
+	case 0x29: case 0x2a: return tag("guru");
+	case 0x2b: case 0x2c: case 0x2d: return tag("gujr");
+	case 0x2e: case 0x2f: return tag("orya");
+	case 0x30: case 0x31: return tag("telu");
+	case 0x32: case 0x33: return tag("knda");
+	case 0x34: case 0x35: return tag("mlym");
+	case 0x36: case 0x37: return tag("tibt");
+	case 0x38: case 0x39: return tag("lao ");
+	case 0x3a: case 0x3b: return tag("khmr");
+	case 0x3c: return tag("mymr");
+	case 0x3e: case 0x3f: return tag("mong");
+	case 0x40: return tag("ethi");
+	case 0x42: return tag("thaa");
+	case 0x43: return tag("cans");
+	case 0x44: return tag("cher");
+	case 0x45: return tag("brai");
+	case 0x46: return tag("runr");
+	case 0x47: return tag("ogam");
+	case 0x48: return tag("sinh");
+	case 0x4b: return tag("tale");
+	case 0x4c: return tag("talu");
+	case 0x4f: return tag("nko ");
+	case 0x54: return tag("tfng");
+	case 0x5e: return tag("bugi");
+	case 0x60: return tag("copt");
+	default: return 0;
+	}
+}
+
+// The glyphs of the cluster of the characters from first to last, whose next cluster stands to its right or, reversed, to its left.
+std::pair<int32_t, int32_t> cluster_glyphs(std::span<const uint16_t> clusters, size_t first, size_t last, int32_t glyphs, bool reversed)
+{
+	const int32_t own = std::min<int32_t>(clusters[first], glyphs), next = last < clusters.size() ? clusters[last] : reversed ? -1 : glyphs;
+	if (reversed)
+		return {std::clamp(next + 1, 0, own), std::min(own + 1, glyphs)};
+	return {own, std::clamp(next, own, glyphs)};
+}
+
+// Where the characters of a run stand: the place each begins at and the last ends at, from the side the run starts from.
+struct CharacterPlaces {
+	std::vector<int32_t> places;
+	std::vector<size_t> clusters;
+};
 
 std::vector<uint16_t> to_units(std::u16string_view text)
 {
@@ -256,7 +326,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		}
 	};
 	// Cumulative advances: the qualified measurement when the font is inside the measured subset, the general one otherwise.
-	const auto measured_advances = [this](std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
+	const auto plain_advances = [this](std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
 		try {
 			return objects.text().advances(definition, units);
 		} catch (const uint32_t &error) {
