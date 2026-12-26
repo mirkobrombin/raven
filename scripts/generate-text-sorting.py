@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mirko Brombin
+# See LICENSES/MIT.txt.
+"""Writes native/nt/text_sorting.inc: the weights that Windows sorts every UTF-16 unit by, and what each language orders in its own way.
+
+The input is what testdata/native_loader/text_weights_client.c prints on Windows when it is built with SHOW_LINES: the sort keys of every unit
+alone, and in each language those of the units and joined units that differ. A key is the primary weights, the diacritics, the case, what only
+Japanese has, and the punctuation set aside, each closed by a 1.
+"""
+
+import re
+import sys
+
+# The languages with an order of their own, by the longest name that covers them, and the one that was measured for each.
+LANGUAGES = {
+    "arn": "arn-CL", "az": "az-Cyrl", "ba": "ba-RU", "bg": "bg-BG", "br": "br-FR", "bs": "bs-Cyrl", "cs": "cs-CZ", "cy": "cy-GB", "da": "da-DK",
+    "de-DE_phoneb": "de-DE_phoneb", "es": "es-419", "es-ES_tradnl": "es-ES_tradnl", "et": "et-EE", "fa": "fa-IR", "fa-AF": "fa-AF", "fi": "fi-FI",
+    "fr": "fr-029", "fy": "fy-NL", "haw": "haw-US", "hr": "bs-Cyrl", "hsb": "hsb-DE", "hu": "hu-HU", "hu-HU_technl": "hu-HU_technl", "is": "is-IS",
+    "ja": "ja-JP", "ka-GE_modern": "ka-GE_modern", "kk": "kk-KZ", "kl": "da-DK", "ko": "ko-KP", "ky": "bg-BG", "lt": "lt-LT", "lv": "lv-LV",
+    "mi": "mi-NZ", "mk": "mk-MK", "mn": "bg-BG", "moh": "moh-CA", "mt": "mt-MT", "nb": "nb-NO", "nn": "nb-NO", "no": "nb-NO", "oc": "fr-029",
+    "pa-Arab": "pa-Arab", "pl": "pl-PL", "ps": "fa-AF", "quc": "es-419", "rm": "rm-CH", "ro": "ro-MD", "ru": "bg-BG", "sah": "sah-RU", "sd": "pa-Arab",
+    "se": "se-NO", "se-FI": "se-FI", "se-SE": "se-FI", "sk": "sk-SK", "sl": "sl-SI", "sma": "se-FI", "sma-NO": "se-NO", "smj": "se-FI",
+    "smj-NO": "se-NO", "smn": "se-FI", "sms": "se-FI", "sq": "sq-AL", "sr": "bs-Cyrl", "sv": "fi-FI", "syr": "syr-SY", "tg": "bg-BG", "ti": "ti-ER",
+    "tk": "tk-TM", "tr": "tr-CY", "tt": "tt-RU", "tzm": "tzm-Arab", "ug": "ug-CN", "uk": "uk-UA", "ur": "ur-IN", "uz-Cyrl": "bg-BG", "vi": "vi-VN",
+    "wo": "fr-029"}
+# The marks for sounds repeated or drawn out take the weight of what they follow.
+REPEATS = {0x3005, 0x3031, 0x3032, 0x3033, 0x3034, 0x3035, 0x303b, 0x309d, 0x309e, 0x30a0, 0x30fc, 0x30fd, 0x30fe, 0xa015, 0xff70}
+REPEAT_WEIGHTS = {0x3005: 6, 0x303b: 6, 0x3032: 5, 0x3034: 5, 0x309e: 5, 0x30fe: 5, 0xa015: 7}
+
+
+class Weights:
+    """A key taken apart: elements of primary weight, diacritic and case; what is kept for Japanese; what was set aside."""
+
+    def __init__(self, key, backwards=False):
+        at = 4 if key[:2] == b"\0\0" else 0
+        # An element whose weight is 1 and 0 stands in the place of a letter that a mark was added to.
+        while not at or key[0]:
+            if key[at] > 1:
+                at += 1
+            elif key[at + 1:at + 2] == b"\0" and key[at + 2] != 0:
+                at += 2
+            else:
+                break
+        rest = key[at + 1:]
+        levels = []
+        for _ in range(2):
+            end = rest.index(1)
+            levels.append(rest[:end])
+            rest = rest[end + 1:]
+        primary = key[:at]
+        self.pairs = [primary[each:each + 2] for each in range(0, len(primary), 2)]
+        self.marks, self.cases = levels
+        if backwards and self.pairs:
+            self.marks = self.marks.ljust(len(self.pairs), b"\2")[::-1].rstrip(b"\2")
+        end = rest.index(1) if rest[0] != 0xff and rest[0] != 0xc4 or 0xff not in rest else self.kana_end(rest)
+        self.kana, self.aside = rest[:end], rest[end + 1:-1]
+        self.elements = [(int.from_bytes(pair, "big"), self.weight(self.marks, each), self.weight(self.cases, each)) for each, pair in enumerate(self.pairs)]
+
+    @staticmethod
+    def weight(level, at):
+        return level[at] if at < len(level) else 2
+
+    @staticmethod
+    def kana_end(rest):
+        """Four lists, the second closed by a 2 and the others by ff."""
+        at = rest.index(0xff)
+        at = rest.index(2, at)
+        at = rest.index(0xff, at)
+        return rest.index(0xff, at + 1) + 1
+
+    def kana_kind(self):
+        """1 for a small letter, 2 for katakana, 4 for half width; 8 says that it is kana."""
+        if not self.kana:
+            return 0
+        small, _, rest = self.kana.partition(b"\xff\x02")
+        katakana, _, half = rest.partition(b"\xff")
+        return 8 | bool(small) | bool(katakana) << 1 | (half[:1] == b"\xc4") << 2
+
+
+def rank(primary):
+    """Both bytes count from 2, so the weights that follow each other do so in 254s."""
+    return (primary >> 8) * 254 + (primary & 0xff)
+
