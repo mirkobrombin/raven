@@ -642,3 +642,89 @@ static void tell_saved(IBaseFilter *filter)
 	IPersistStream_Release(saved);
 	IPersistPropertyBag_Release(kept);
 }
+
+static void told_format(void)
+{
+	static const struct {
+		const char *name;
+		WAVEFORMATEX wave;
+	} wanted[] = {{"rate", {WAVE_FORMAT_PCM, 1, 11025, 22050, 2, 16, 0}}, {"packed", {WAVE_FORMAT_ALAW, 1, 8000, 8000, 1, 8, 0}}, {"plain", {WAVE_FORMAT_PCM, 1, 8000, 16000, 2, 16, 0}}};
+	WAVEFORMATEX law = {WAVE_FORMAT_MULAW, 1, 8000, 8000, 1, 8, 0};
+	const GUID law_kind = {WAVE_FORMAT_MULAW, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+	AM_MEDIA_TYPE type = sound_type(&law_kind, &law, sizeof law);
+	IAMStreamConfig *config = NULL;
+	IBaseFilter *const filter = make("told", &class_sound);
+	if (!filter)
+		return;
+	IFilterGraph *graph = NULL;
+	CoCreateInstance(&CLSID_FilterGraph, NULL, CLSCTX_INPROC_SERVER, &IID_IFilterGraph, (void **)&graph);
+	IFilterGraph_AddFilter(graph, filter, L"filter");
+	IPin *const in = pin_at(filter, 0), *const out = pin_at(filter, 1);
+	note("told\n");
+	tell_saved(filter);
+	IPin_QueryInterface(out, &IID_IAMStreamConfig, (void **)&config);
+	if (config) {
+		tell_config(config);
+		note(" none %x\n", (UINT)IAMStreamConfig_SetFormat(config, NULL));
+		note(" early %x\n", (UINT)IAMStreamConfig_SetFormat(config, &type));
+		given_type = &type;
+		note(" joins %x\n", (UINT)IPin_ReceiveConnection(in, &source, &type));
+		tell_config(config);
+		for (int at = 0; at < ARRAYSIZE(wanted); ++at) {
+			WAVEFORMATEX wave = wanted[at].wave;
+			AM_MEDIA_TYPE one = sound_type(&MEDIASUBTYPE_PCM, &wave, sizeof wave);
+			one.subtype.Data1 = wave.wFormatTag;
+			note(" set %s", wanted[at].name);
+			note(" %x", (UINT)IAMStreamConfig_SetFormat(config, &one));
+			note("\n");
+			tell_types(out, "out");
+			AM_MEDIA_TYPE *now = NULL;
+			const HRESULT status = IAMStreamConfig_GetFormat(config, &now);
+			note(" now %x", (UINT)status);
+			if (SUCCEEDED(status) && now) {
+				tell_type(now);
+				free_type(now);
+			} else
+				note("\n");
+		}
+		tell_saved(filter);
+		note(" back %x\n", (UINT)IAMStreamConfig_SetFormat(config, NULL));
+		tell_types(out, "out");
+		IPin_Disconnect(in);
+		IAMStreamConfig_Release(config);
+	}
+	IPersistPropertyBag *kept = NULL;
+	IBaseFilter_QueryInterface(filter, &IID_IPersistPropertyBag, (void **)&kept);
+	if (kept) {
+		note(" bag load");
+		note(" %x\n", (UINT)IPersistPropertyBag_Load(kept, &bag, NULL));
+		IPersistPropertyBag_Release(kept);
+		tell_types(out, "out");
+		WAVEFORMATEX plain = {WAVE_FORMAT_PCM, 1, 8000, 16000, 2, 16, 0};
+		AM_MEDIA_TYPE from = sound_type(&MEDIASUBTYPE_PCM, &plain, sizeof plain);
+		given_type = &from;
+		note(" joins %x\n", (UINT)IPin_ReceiveConnection(in, &source, &from));
+		tell_types(out, "out");
+		tell_saved(filter);
+		IPin_Disconnect(in);
+	}
+	IPin_Release(in);
+	IPin_Release(out);
+	IFilterGraph_Release(graph);
+	note(" left %d\n", (int)IBaseFilter_Release(filter));
+}
+
+typedef struct {
+	VIDEOINFOHEADER video;
+	DWORD rest[256];
+} picture_format;
+
+static AM_MEDIA_TYPE picture_type(const GUID *kind, picture_format *format, int width, int height, int bits, DWORD compression, int rest)
+{
+	ZeroMemory(format, sizeof *format);
+	format->video.AvgTimePerFrame = 400000;
+	format->video.bmiHeader = (BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER), width, height, 1, (WORD)bits, compression, 0, 0, 0, 0, 0};
+	const int line = (width * bits + 31) / 32 * 4;
+	format->video.bmiHeader.biSizeImage = line * (height < 0 ? -height : height);
+	return (AM_MEDIA_TYPE){MEDIATYPE_Video, *kind, TRUE, FALSE, format->video.bmiHeader.biSizeImage, FORMAT_VideoInfo, NULL, sizeof(VIDEOINFOHEADER) + rest * 4, (BYTE *)format};
+}
