@@ -281,3 +281,88 @@ void reader_writer_lock::lock_read()
 	}
 	context->wait(waiter, INFINITE);
 }
+
+bool reader_writer_lock::try_lock_read()
+{
+	Shared &own = as<Shared>(this);
+	Guard hold(own.guard);
+	if (own.writer || own.writers.first)
+		return false;
+	++own.reading;
+	return true;
+}
+
+void reader_writer_lock::unlock()
+{
+	Shared &own = as<Shared>(this);
+	Guard hold(own.guard);
+	if (own.reading) {
+		--own.reading;
+		own.let_in();
+		return;
+	}
+	own.writer = nullptr;
+	// The readers that came while the writer had the lock go before the next writer, so that neither side waits for ever.
+	if (own.readers)
+		while (Waiter *reader = own.readers) {
+			own.readers = reader->next;
+			++own.reading;
+			ThreadContext::tell(*reader);
+		}
+	else
+		own.let_in();
+}
+
+reader_writer_lock::scoped_lock::scoped_lock(reader_writer_lock &lock) : _M_reader_writer_lock(lock)
+{
+	lock.lock();
+}
+
+reader_writer_lock::scoped_lock::~scoped_lock()
+{
+	_M_reader_writer_lock.unlock();
+}
+
+reader_writer_lock::scoped_lock_read::scoped_lock_read(reader_writer_lock &lock) : _M_reader_writer_lock(lock)
+{
+	lock.lock_read();
+}
+
+reader_writer_lock::scoped_lock_read::~scoped_lock_read()
+{
+	_M_reader_writer_lock.unlock();
+}
+
+event::event()
+{
+	memset(this, 0, sizeof(*this));
+}
+
+event::~event() {}
+
+void event::set()
+{
+	Signal &own = as<Signal>(this);
+	Guard hold(own.guard);
+	own.is_set = &own;
+	Waiter *each = own.waiters;
+	own.waiters = nullptr;
+	while (each) {
+		Waiter *next = each->next;
+		tell_event(static_cast<EventWaiter &>(*each));
+		each = next;
+	}
+}
+
+void event::reset()
+{
+	Signal &own = as<Signal>(this);
+	Guard hold(own.guard);
+	own.is_set = nullptr;
+}
+
+size_t event::wait(unsigned int milliseconds)
+{
+	event *self = this;
+	return wait_for_multiple(&self, 1, true, milliseconds);
+}
