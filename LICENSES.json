@@ -1190,6 +1190,17 @@
       "provenance": "native/upstream/windows-bestfit/provenance.json"
     },
     {
+      "name": "OpenGL call table",
+      "paths": [
+        "native/graphics/opengl_calls.inc"
+      ],
+      "license": "Apache-2.0",
+      "review": "reviewed",
+      "revision": "1cdd228e34966dd6b95bd203e9f84faba0f371a1",
+      "provenance": "The names, argument types and lengths of the OpenGL calls in xml/gl.xml of https://github.com/KhronosGroup/OpenGL-Registry, written by scripts/generate-opengl-calls.py",
+      "boundary": "A table of call names and argument shapes compiled into raven. No code of the registry."
+    },
+    {
       "name": "Windows locale identifiers",
       "paths": [
         "native/nt/locale_identifiers.inc"
