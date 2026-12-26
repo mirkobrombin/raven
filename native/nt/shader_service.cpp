@@ -82,7 +82,7 @@ void blob_part(const std::vector<shader::Chunk> &chunks, uint32_t part, ShaderRe
 		result.status = part >= 0x8000 && part <= 0x8003 ? absent : refused;
 		return;
 	}
-	// The first chunk of each name counts, in the order they stand in.
+	// The first chunk of each name counts, in the order of the lists: the signatures come before the one of the patch.
 	std::vector<size_t> picked;
 	for (const auto &names : kinds[part]) {
 		const auto found = std::find_if(chunks.begin(), chunks.end(), [&](const shader::Chunk &chunk) {
@@ -94,7 +94,6 @@ void blob_part(const std::vector<shader::Chunk> &chunks, uint32_t part, ShaderRe
 		}
 		picked.push_back(size_t(found - chunks.begin()));
 	}
-	std::sort(picked.begin(), picked.end());
 	std::vector<shader::Chunk> parts;
 	for (const auto at : picked)
 		parts.push_back(chunks[at]);
