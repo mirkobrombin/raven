@@ -337,3 +337,54 @@ NATIVE(IMAGE_BASE_RELOCATION *) LdrProcessRelocationBlock(void *page, UINT count
 	}
 	return (IMAGE_BASE_RELOCATION *)relocations;
 }
+
+#define HEADER_ANY_SIZE 1
+#define HEADER_FLAGS 3
+
+/* The headers of a mapped program. Unless the caller says that its size isn't known, they have to lie within it. */
+NATIVE(NTSTATUS) RtlImageNtHeaderEx(ULONG flags, void *base, ULONGLONG size, IMAGE_NT_HEADERS **headers)
+{
+	if (!headers)
+		return STATUS_INVALID_PARAMETER;
+	*headers = NULL;
+	if (flags & ~HEADER_FLAGS || !base || base == (void *)-1)
+		return STATUS_INVALID_PARAMETER;
+	const BOOL bounded = !(flags & HEADER_ANY_SIZE);
+	const IMAGE_DOS_HEADER *const dos = base;
+	if ((bounded && size < sizeof *dos) || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0)
+		return STATUS_INVALID_IMAGE_FORMAT;
+	if (bounded && (ULONGLONG)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS) > size)
+		return STATUS_INVALID_IMAGE_FORMAT;
+	IMAGE_NT_HEADERS *const found = (IMAGE_NT_HEADERS *)((BYTE *)base + dos->e_lfanew);
+	if (found->Signature != IMAGE_NT_SIGNATURE)
+		return STATUS_INVALID_IMAGE_FORMAT;
+	*headers = found;
+	return STATUS_SUCCESS;
+}
+
+/* Where the file of a program, as it lies in memory, has the bytes of an address. */
+NATIVE(void *) RtlAddressInSectionTable(const IMAGE_NT_HEADERS *headers, HMODULE file, DWORD address)
+{
+	return RtlImageRvaToVa(headers, file, address, NULL);
+}
+
+/* The name of a set of functions, without an extension. */
+NATIVE(NTSTATUS) RtlIsApiSetImplemented(const char *name)
+{
+	const int length = name ? lstrlenA(name) : 0;
+	if (length < 4 || (CompareStringA(LOCALE_INVARIANT, NORM_IGNORECASE, name, 4, "api-", 4) != CSTR_EQUAL &&
+		CompareStringA(LOCALE_INVARIANT, NORM_IGNORECASE, name, 4, "ext-", 4) != CSTR_EQUAL))
+		return STATUS_INVALID_PARAMETER;
+	NTSTATUS (NTAPI *const is_there)(const UNICODE_STRING *name, BOOLEAN *there) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "ApiSetQueryApiSetPresence");
+	WCHAR wide[MAX_PATH];
+	UNICODE_STRING text = {(USHORT)(length * sizeof(WCHAR)), (USHORT)(length * sizeof(WCHAR)), wide};
+	BOOLEAN there = FALSE;
+	if (length > ARRAYSIZE(wide))
+		return STATUS_NOT_FOUND;
+	for (int at = 0; at < length; ++at) {
+		if (name[at] == '.')
+			return STATUS_INVALID_PARAMETER;
+		wide[at] = (BYTE)name[at];
+	}
+	return is_there && NT_SUCCESS(is_there(&text, &there)) && there ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+}
