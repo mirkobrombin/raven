@@ -59,7 +59,7 @@ private:
 	// call made from inside another (seeding, the layer), and before the handle space's own lock, never after it.
 	mutable std::recursive_mutex guard;
 	struct Value { std::u16string name; uint32_t type; std::vector<uint8_t> data; };
-	struct Key { std::u16string path; std::map<std::u16string, Value> values; };
+	struct Key { std::u16string path; std::map<std::u16string, Value> values; bool given = false; };
 	std::filesystem::path file, layer_file;
 	std::function<bool(std::u16string_view)> layer_owns;
 	std::function<void(std::u16string_view)> layer_claim;
@@ -123,6 +123,13 @@ private:
 	// Whether there is a key at this path below its root's name.
 	bool holds(const std::u16string &path) const;
 	void register_event_logs();
+	// The time zones, whose keys are made when a program first looks for them and are never written down: what they say comes with the
+	// runtime and the system. Any key a program keeps there itself is one like all others.
+	void show_time_zones(std::u16string_view folded);
+	void add_time_zones();
+	bool zones_shown = false;
+	// The records that write down a key given so far without any, as the key becomes one like all others.
+	static std::string keep(Key &key);
 	void register_system_environment();
 	bool seeding = false;
 };

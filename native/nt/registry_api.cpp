@@ -70,7 +70,7 @@ std::u16string registry_view(bool wow64, uint64_t parent, std::u16string path, u
 		return path;
 	const auto below = fold(path.substr(first + 1)) + u'\\';
 	if (below.starts_with(u"MICROSOFT\\SYSTEMCERTIFICATES\\") || below.starts_with(u"MICROSOFT\\ENTERPRISECERTIFICATES\\") ||
-		below.starts_with(u"POLICIES\\MICROSOFT\\SYSTEMCERTIFICATES\\"))
+		below.starts_with(u"POLICIES\\MICROSOFT\\SYSTEMCERTIFICATES\\") || below.starts_with(u"MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\TIME ZONES\\"))
 		return path;
 	return path.substr(0, first + 1) + u"Wow6432Node\\" + path.substr(first + 1);
 }
@@ -110,6 +110,30 @@ void apply_registry_settings(NativeRegistry &hive)
 			::setenv("RAVEN_THEME", "classic", 0);
 		hive.close(key);
 	}
+}
+
+ControlPanel control_panel_of(NativeRegistry &hive)
+{
+	constexpr uint64_t current_user = 0x80000001;
+	ControlPanel panel;
+	panel.read = [&hive](const std::u16string &path, const std::u16string &name) -> std::optional<ControlPanelValue> {
+		uint64_t key = 0;
+		if (hive.open(current_user, u"Control Panel\\" + path, key))
+			return std::nullopt;
+		ControlPanelValue value{path, name, 0, {}};
+		const auto status = hive.query(key, name, value.type, value.data);
+		hive.close(key);
+		return status ? std::nullopt : std::optional(std::move(value));
+	};
+	panel.write = [&hive](const ControlPanelValue &value) {
+		uint64_t key = 0;
+		uint32_t disposition = 0;
+		if (hive.create(current_user, u"Control Panel\\" + value.path, key, disposition))
+			return;
+		hive.set(key, value.name, value.type, value.data);
+		hive.close(key);
+	};
+	return panel;
 }
 
 void register_registry_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)

@@ -7,6 +7,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "desktop/system_parameters.h"
 #include "nls.h"
 
 #include <algorithm>
@@ -751,6 +752,26 @@ void NativeRegistry::seed()
 			close(key);
 		}
 	}
+	// The control panel's values of a new profile, which SystemParametersInfo changes; a profile that has the last of them was given all.
+	{
+		constexpr uint64_t current_user = 0x80000001ULL;
+		uint64_t key = 0;
+		uint32_t type = 0;
+		std::vector<uint8_t> present;
+		bool given = false;
+		if (!open(current_user, u"Control Panel\\Desktop\\WindowMetrics", key)) {
+			given = !query(key, u"AppliedDPI", type, present);
+			close(key);
+		}
+		if (!given)
+			for (const auto &value : control_panel_defaults()) {
+				uint32_t disposition = 0;
+				if (create(current_user, u"Control Panel\\" + value.path, key, disposition))
+					continue;
+				fill(key, value.name, value.type, value.data);
+				close(key);
+			}
+	}
 	// Windows Installer keeps what it knows about installed products in the 64-bit view, whatever the width of the setup. Raven's
 	// engine once wrote what 32-bit setups installed under Wow6432Node, where 64-bit programs never look: a hive from then has that
 	// moved to the 64-bit view, what is already there kept as it is.
@@ -845,6 +866,7 @@ uint32_t NativeRegistry::create(uint64_t parent, std::u16string_view path, uint6
 	if (open_keys.size() >= 10000)
 		return 8;
 	disposition = 2;
+	show_time_zones(folded);
 	// Every ancestor exists once a key does, so enumeration of parents stays consistent.
 	std::string records;
 	size_t end = 0;
@@ -852,7 +874,10 @@ uint32_t NativeRegistry::create(uint64_t parent, std::u16string_view path, uint6
 	while (end != folded.npos) {
 		end = folded.find(u'\\', end + 1);
 		const auto partial = folded.substr(0, end);
-		if (!keys.contains(partial)) {
+		const auto known = keys.find(partial);
+		if (known != keys.end() && known->second.given && partial != folded)
+			records += keep(known->second);
+		if (known == keys.end()) {
 			if (made.empty())
 				made = partial;
 			keys.emplace(partial, Key{display.substr(0, end), {}});
@@ -880,6 +905,7 @@ uint32_t NativeRegistry::open(uint64_t parent, std::u16string_view path, uint64_
 	std::u16string folded, display;
 	if (!resolve(parent, path, folded, display))
 		return open_keys.contains(parent) ? key_deleted : bad_handle;
+	show_time_zones(folded);
 	if (!keys.contains(folded))
 		return file_not_found;
 	if (open_keys.size() >= 10000)
@@ -948,9 +974,24 @@ uint32_t NativeRegistry::set(uint64_t key, std::u16string_view name, uint32_t ty
 		return 234;
 	auto &target = keys.at(found->second);
 	target.values[fold(name)] = Value{std::u16string(name), type, std::vector<uint8_t>(data.begin(), data.end())};
-	journal("V\t" + escape(target.path) + '\t' + escape(std::u16string(name)) + '\t' + std::to_string(type) + '\t' +
+	std::string records;
+	for (size_t end = target.given ? found->second.find(u'\\') : found->second.npos; end != found->second.npos;) {
+		end = found->second.find(u'\\', end + 1);
+		if (const auto known = keys.find(found->second.substr(0, end)); known != keys.end() && known->second.given)
+			records += keep(known->second);
+	}
+	journal(records + "V\t" + escape(target.path) + '\t' + escape(std::u16string(name)) + '\t' + std::to_string(type) + '\t' +
 		hex(std::vector<uint8_t>(data.begin(), data.end())) + '\n', found->second);
 	return 0;
+}
+
+std::string NativeRegistry::keep(Key &key)
+{
+	key.given = false;
+	std::string records = "K\t" + escape(key.path) + '\n';
+	for (const auto &[unused, value] : key.values)
+		records += "V\t" + escape(key.path) + '\t' + escape(value.name) + '\t' + std::to_string(value.type) + '\t' + hex(value.data) + '\n';
+	return records;
 }
 
 std::vector<std::u16string> NativeRegistry::children(const std::u16string &folded) const
@@ -1128,6 +1169,8 @@ void NativeRegistry::refresh() const
 	else {
 		self.keys.clear();
 		self.load();
+		if (zones_shown)
+			self.add_time_zones();
 	}
 	self.replay_layer();
 	stamp = now;
@@ -1145,6 +1188,8 @@ void NativeRegistry::save() const
 		if (!output)
 			throw std::runtime_error("cannot write the registry hive");
 		for (const auto &[folded, key] : keys) {
+			if (key.given)
+				continue;
 			output << "K\t" << escape(key.path) << '\n';
 			for (const auto &[value_folded, value] : key.values)
 				output << "V\t" << escape(key.path) << '\t' << escape(value.name) << '\t' << value.type << '\t' << hex(value.data) << '\n';
@@ -1210,7 +1255,10 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 			break;
 		written += size_t(done);
 	}
+	const bool whole = !loaded;
 	replay(loaded);
+	if (whole && zones_shown)
+		add_time_zones();
 	stamp = current_stamp();
 	if (written == records.size() && layer_file.empty() && stamp.size > 4 * 1024 * 1024 && stamp.size > 3 * compacted)
 		save();
