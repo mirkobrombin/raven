@@ -771,56 +771,30 @@ static void collect(device *owner)
 				owner->totals[record->code] += record->value;
 			if (owner->offsets[object] < 0)
 				continue;
-			if (held == owner->buffer_size) {
-				/* The buffer is full: this change and the later ones up to now are dropped. */
-				overflow = TRUE;
-				lost_after = last_held;
-				lost_through = now;
-				continue;
-			}
-			++held;
-			last_held = record->sequence;
-			if (given == capacity) {
-				all_given = FALSE;
-				continue;
-			}
-			if (items) {
-				DIDEVICEOBJECTDATA *item = (DIDEVICEOBJECTDATA *)((BYTE *)items + given * item_size);
-				item->dwOfs = (DWORD)owner->offsets[object];
-				if (record->kind == RAVEN_INPUT_AXIS && owner->kind == DEVICE_MOUSE)
-					item->dwData = (DWORD)(owner->absolute ? (LONG)totals[record->code] : record->value);
-				else
-					item->dwData = (DWORD)record->value;
-				item->dwTimeStamp = record->time;
-				item->dwSequence = record->sequence;
-				if (item_size == sizeof(DIDEVICEOBJECTDATA))
-					item->uAppData = (UINT_PTR)-1;
-			}
-			++given;
-			if (all_given) {
-				kept_after = record->sequence;
-				memcpy(kept_totals, totals, sizeof totals);
-			}
+			const LONG value = axis && owner->kind == DEVICE_MOUSE && owner->absolute ? (LONG)owner->totals[record->code] : (LONG)record->value;
+			const DIDEVICEOBJECTDATA item = {(DWORD)owner->offsets[object], (DWORD)value, record->time, number, owner->objects[object].kept};
+			hold(owner, &item);
 		}
 		if (index < read || read < 64)
-			break;
+			return;
 	}
-	/* Everything up to now was given or dropped: the next read starts after it. */
-	if (all_given) {
-		kept_after = cursor > kept_after ? cursor : kept_after;
-		memcpy(kept_totals, totals, sizeof totals);
+}
+
+/* Gives at most *count of the changes in the buffer, oldest first, and takes them out of it unless the program only peeks. */
+static HRESULT read_buffer(device *owner, DWORD item_size, DIDEVICEOBJECTDATA *items, DWORD *count, BOOL peek)
+{
+	collect(owner);
+	const DWORD given = *count < owner->held_count ? *count : owner->held_count;
+	for (DWORD index = 0; items && index < given; ++index)
+		memcpy((BYTE *)items + index * item_size, &owner->held[index], item_size);
+	if (!peek) {
+		owner->held_count -= given;
+		memmove(owner->held, owner->held + given, owner->held_count * sizeof *owner->held);
 	}
 	*count = given;
-	const BOOL overflowed = overflow;
-	if (!peek) {
-		owner->after = kept_after;
-		memcpy(owner->totals, kept_totals, sizeof kept_totals);
-		overflow = FALSE;
-	}
-	owner->lost_after = lost_after;
-	owner->lost_through = lost_through;
-	owner->overflow = overflow;
-	return overflowed ? DI_BUFFEROVERFLOW : DI_OK;
+	const BOOL overflow = owner->overflow;
+	owner->overflow = FALSE;
+	return overflow ? DI_BUFFEROVERFLOW : DI_OK;
 }
 
 static HRESULT WINAPI device_GetDeviceData(IDirectInputDevice8W *iface, DWORD item_size, DIDEVICEOBJECTDATA *items, DWORD *count, DWORD flags)
@@ -828,6 +802,7 @@ static HRESULT WINAPI device_GetDeviceData(IDirectInputDevice8W *iface, DWORD it
 	device *owner = impl_from_w(iface);
 	if (!count)
 		return E_POINTER;
+	EXPECT_BEGUN(owner);
 	if ((item_size != sizeof(DIDEVICEOBJECTDATA) && item_size != sizeof(DIDEVICEOBJECTDATA_DX3)) || (flags & ~DIGDD_PEEK))
 		return DIERR_INVALIDPARAM;
 	HRESULT result;
@@ -841,8 +816,6 @@ static HRESULT WINAPI device_GetDeviceData(IDirectInputDevice8W *iface, DWORD it
 	else
 		result = read_buffer(owner, item_size, items, count, (flags & DIGDD_PEEK) != 0);
 	LeaveCriticalSection(&di_lock);
-	if (FAILED(result))
-		*count = 0;
 	return result;
 }
 
@@ -854,8 +827,13 @@ static HRESULT WINAPI device_SetDataFormat(IDirectInputDevice8W *iface, const DI
 	device *owner = impl_from_w(iface);
 	if (!format)
 		return E_POINTER;
+	EXPECT_BEGUN(owner);
 	if (format->dwSize != sizeof(DIDATAFORMAT) || format->dwObjSize != sizeof(DIOBJECTDATAFORMAT) || (format->dwDataSize & 3) ||
-		(format->dwNumObjs && !format->rgodf) || (format->dwFlags & ~AXIS_MODES) || (format->dwFlags & AXIS_MODES) == AXIS_MODES)
+		(format->dwFlags & ~AXIS_MODES))
+		return DIERR_INVALIDPARAM;
+	if (owner->acquired)
+		return DIERR_ACQUIRED;
+	if ((format->dwNumObjs && !format->rgodf) || (format->dwFlags & AXIS_MODES) == AXIS_MODES)
 		return DIERR_INVALIDPARAM;
 	LONG offsets[MAX_OBJECTS];
 	DWORD empty_hats[4], empty_hat_count = 0;
@@ -872,7 +850,7 @@ static HRESULT WINAPI device_SetDataFormat(IDirectInputDevice8W *iface, const DI
 		for (DWORD index = 0; index < owner->object_count && found < 0; ++index) {
 			const device_object *object = &owner->objects[index];
 			if (offsets[index] >= 0 || (types && !(DIDFT_GETTYPE(object->type) & types)) ||
-				(!any && DIDFT_GETINSTANCE(object->type) != instance) || (wanted->pguid && !same_guid(wanted->pguid, object->guid)))
+				(any ? object->rare : DIDFT_GETINSTANCE(object->type) != instance) || (wanted->pguid && !same_guid(wanted->pguid, object->guid)))
 				continue;
 			found = (int)index;
 		}
@@ -892,7 +870,10 @@ static HRESULT WINAPI device_SetDataFormat(IDirectInputDevice8W *iface, const DI
 		memcpy(owner->empty_hats, empty_hats, sizeof empty_hats);
 		owner->empty_hat_count = empty_hat_count;
 		owner->data_size = format->dwDataSize;
+		for (DWORD index = 0; index < owner->object_count; ++index)
+			owner->objects[index].kept = (UINT_PTR)-1;
 		owner->has_format = TRUE;
+		owner->held_count = 0;
 		if (format->dwFlags & DIDF_ABSAXIS)
 			owner->absolute = TRUE;
 		else if (format->dwFlags & DIDF_RELAXIS)
@@ -905,14 +886,19 @@ static HRESULT WINAPI device_SetDataFormat(IDirectInputDevice8W *iface, const DI
 static HRESULT WINAPI device_SetEventNotification(IDirectInputDevice8W *iface, HANDLE event)
 {
 	device *owner = impl_from_w(iface);
+	DWORD about;
 	HRESULT result = DI_OK;
+	EXPECT_BEGUN(owner);
 	EnterCriticalSection(&di_lock);
-	if (owner->acquired) {
+	/* An event stays until the program takes it back. */
+	if (owner->acquired)
 		result = DIERR_ACQUIRED;
-	} else {
+	else if (event && !GetHandleInformation(event, &about))
+		result = E_HANDLE;
+	else if (event && owner->event)
+		result = DIERR_HANDLEEXISTS;
+	else
 		owner->event = event;
-		result = DI_OK;
-	}
 	LeaveCriticalSection(&di_lock);
 	return result;
 }
