@@ -337,3 +337,100 @@ static INT units_at(const wide_run *run, INT index)
 {
 	return index + 1 < run->count && IS_HIGH_SURROGATE(run->text[index]) && IS_LOW_SURROGATE(run->text[index + 1]) ? 2 : 1;
 }
+
+HRESULT lettering_ready_text(lettering *self, const void *text, BOOL wide, INT count)
+{
+	wide_run run;
+	if (!text && count)
+		return D3DERR_INVALIDCALL;
+	if (!count)
+		return D3D_OK;
+	HRESULT result = open_run(text, wide, count, &run) ? D3D_OK : E_OUTOFMEMORY;
+	for (INT index = 0; SUCCEEDED(result) && index < run.count; index += units_at(&run, index)) {
+		const character *letter;
+		const glyph *own;
+		result = find_character(self, run.text + index, units_at(&run, index), &letter);
+		if (SUCCEEDED(result) && letter->glyph != NO_GLYPH)
+			result = find_glyph(self, letter->glyph, &own);
+	}
+	FREE(run.made);
+	return result;
+}
+
+HRESULT lettering_ready_characters(lettering *self, UINT first, UINT last)
+{
+	for (UINT value = first; value <= last && value < 0x10000; ++value) {
+		const WCHAR one = (WCHAR)value;
+		if (one && FAILED(lettering_ready_text(self, &one, TRUE, 1)))
+			break;
+	}
+	return D3D_OK;
+}
+
+/* Where a line may end. Runs of one script stay whole, and marks, numbers and letters are runs of their own. */
+
+enum script { SCRIPT_MARKS, SCRIPT_BLANK, SCRIPT_NUMBERS, SCRIPT_LATIN, SCRIPT_GREEK, SCRIPT_CYRILLIC, SCRIPT_HANGUL, SCRIPT_IDEOGRAPHS, SCRIPT_BLOCKS };
+
+static UINT script_of(WCHAR value)
+{
+	static const struct { WCHAR first, last; BYTE script; } ranges[] = {{'\t', '\t', SCRIPT_BLANK}, {' ', ' ', SCRIPT_BLANK}, {'0', '9', SCRIPT_NUMBERS},
+		{'A', 'Z', SCRIPT_LATIN}, {'a', 'z', SCRIPT_LATIN}, {0xaa, 0xaa, SCRIPT_LATIN}, {0xb5, 0xb7, SCRIPT_LATIN}, {0xba, 0xba, SCRIPT_LATIN}, {0xc0, 0xd6, SCRIPT_LATIN},
+		{0xd8, 0xf6, SCRIPT_LATIN}, {0xf8, 0x36f, SCRIPT_LATIN}, {0x370, 0x3ff, SCRIPT_GREEK}, {0x400, 0x52f, SCRIPT_CYRILLIC}, {0x1e00, 0x1eff, SCRIPT_LATIN},
+		{0x1f00, 0x1fff, SCRIPT_GREEK}, {0x3040, 0x30ff, SCRIPT_IDEOGRAPHS}, {0x3400, 0x9fff, SCRIPT_IDEOGRAPHS}, {0xac00, 0xd7a3, SCRIPT_HANGUL},
+		{0xf900, 0xfaff, SCRIPT_IDEOGRAPHS}, {0xff10, 0xff9f, SCRIPT_IDEOGRAPHS}};
+	for (UINT index = 0; index < COUNT(ranges); ++index)
+		if (value >= ranges[index].first && value <= ranges[index].last)
+			return ranges[index].script;
+	return value >= 0x530 && value < 0x1e00 ? SCRIPT_BLOCKS + (value >> 7) : SCRIPT_MARKS;
+}
+
+static BOOL may_break(WCHAR before, WCHAR after)
+{
+	const UINT left = script_of(before), right = script_of(after);
+	const BOOL money = before >= 0x20a0 && before <= 0x20cf;
+	if (right == SCRIPT_BLANK || IS_LOW_SURROGATE(after))
+		return FALSE;
+	if (left == SCRIPT_BLANK)
+		return TRUE;
+	/* A percent sign stays with its number, and a sum with its currency; the marks that end a phrase never start a line. */
+	if (after == '%' || after == 0x3001 || after == 0x3002)
+		return FALSE;
+	if (money || (after >= 0x20a0 && after <= 0x20cf))
+		return !money || right == SCRIPT_MARKS;
+	return left != right || left == SCRIPT_IDEOGRAPHS;
+}
+
+typedef struct {
+	INT from, to;
+	LONG width;
+	BOOL starts_paragraph, after_word;
+} text_line;
+
+typedef struct {
+	lettering *self;
+	wide_run run;
+	const character **letters;
+	UINT format;
+	LONG tab;
+	text_line *lines;
+	UINT count, room;
+	LONG widest;
+} layout;
+
+static LONG advance_at(const layout *work, INT index, LONG x)
+{
+	if (work->run.text[index] == '\t')
+		return work->format & DT_EXPANDTABS ? (x / work->tab + 1) * work->tab - x : 0;
+	return work->letters[index] ? work->letters[index]->advance : 0;
+}
+
+/* The width of a line is without the blanks at its end. */
+static LONG width_of(const layout *work, INT from, INT to)
+{
+	LONG x = 0;
+	while (to > from && (script_of(work->run.text[to - 1]) == SCRIPT_BLANK || work->run.text[to - 1] == '\r'))
+		--to;
+	for (INT index = from; index < to; ++index)
+		x += advance_at(work, index, x);
+	return x;
+}
