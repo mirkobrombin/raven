@@ -3815,10 +3815,17 @@ bool NativeWindows::dispatch_call(std::string_view name)
 		else if (name=="InternalGetWindowText") {
 			if (int32_t(args[2])>0) result=copy_window_text(args[0],args[1],uint32_t(args[2]));
 		}
-		else if (name=="PostMessageW") { post(args[0],uint32_t(args[1]),args[2],args[3]); result=1; }
+		else if (name=="PostMessageW") {
+			if (points_to_memory(uint32_t(args[1])) && std::as_const(objects).window(args[0])) throw uint32_t(1159);
+			post(args[0],uint32_t(args[1]),args[2],args[3]);
+			result=1;
+		}
 		// A notification does not wait for the receivers, which get it in their queues.
 		else if (name=="SendNotifyMessageW") {
-			post(args[0],uint32_t(args[1]),args[2],args[3]);
+			if (points_to_memory(uint32_t(args[1])) && !to_every_window(args[0])) throw uint32_t(1159);
+			if (std::as_const(objects).window(args[0])) notify(args[0],uint32_t(args[1]),args[2],args[3]);
+			else if (!foreign_window_size(args[0]) || to_every_window(args[0]) || !notify_foreign_message(args[0],uint32_t(args[1]),args[2],args[3]))
+				post(args[0],uint32_t(args[1]),args[2],args[3]);
 			result=1;
 		}
 		// SendMessageCallbackW: a window of this thread answers at once and the callback follows its procedure; one of another thread
@@ -3916,7 +3923,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			if (class_extra>4096 || window_extra>4096) throw uint32_t(120);
 			const auto background=read(bytes,5*P+8+shift,P);
 			if (background && background>31 && !objects.brush(background)) throw uint32_t(background<=32 ? 120 : 6);
-			const auto procedure=read(bytes,P+shift,P), instance=read(bytes,2*P+8+shift,P);
+			const auto procedure=wide_procedure(read(bytes,P+shift,P)), instance=read(bytes,2*P+8+shift,P);
 			auto class_name=text(read(bytes,7*P+8+shift,P));
 			if (!procedure || class_name.empty()) throw uint32_t(87);
 			// Inside an activation context whose assembly declares the class, it registers under its versioned name.
