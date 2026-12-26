@@ -403,3 +403,92 @@ static void find_subjects(const char *what, const bytes *from, PCCERT_CONTEXT ce
 	note("\n");
 	CertFreeCTLContext(list);
 }
+
+static void add(HCERTSTORE store, const char *what, const bytes *list, DWORD disposition)
+{
+	PCCTL_CONTEXT made = NULL;
+	SetLastError(UNSET);
+	note("add %s", what);
+	note(" %lu", disposition);
+	note(": %d", CertAddEncodedCTLToStore(store, BOTH, list->data, list->size, disposition, &made));
+	note(" %lx", GetLastError());
+	note(" %s", which(made));
+	if (made)
+		note(" store %d", made->hCertStore == store);
+	note("\n");
+	if (made)
+		CertFreeCTLContext(made);
+}
+
+static void placing(void)
+{
+	HCERTSTORE store = new_store();
+	SetLastError(UNSET);
+	note("add nothing %d", CertAddEncodedCTLToStore(store, BOTH, NULL, 0, CERT_STORE_ADD_ALWAYS, NULL));
+	note(" %lx", GetLastError());
+	SetLastError(UNSET);
+	note(" no encoding %d", CertAddEncodedCTLToStore(store, 0, list_plain.data, list_plain.size, CERT_STORE_ADD_ALWAYS, NULL));
+	note(" %lx", GetLastError());
+	SetLastError(UNSET);
+	note(" no store %d", CertAddEncodedCTLToStore(NULL, BOTH, list_plain.data, list_plain.size, CERT_STORE_ADD_ALWAYS, NULL));
+	note(" %lx\n", GetLastError());
+	show_store("empty", store);
+	add(store, "plain", &list_plain, CERT_STORE_ADD_NEW);
+	add(store, "plain", &list_plain, CERT_STORE_ADD_NEW);
+	add(store, "later", &list_later, CERT_STORE_ADD_NEW);
+	add(store, "later", &list_later, CERT_STORE_ADD_USE_EXISTING);
+	show_store("store", store);
+	add(store, "later", &list_later, CERT_STORE_ADD_NEWER);
+	show_store("store", store);
+	add(store, "plain", &list_plain, CERT_STORE_ADD_NEWER);
+	add(store, "plain", &list_plain, CERT_STORE_ADD_REPLACE_EXISTING);
+	add(store, "later", &list_later, CERT_STORE_ADD_ALWAYS);
+	add(store, "named", &list_named, CERT_STORE_ADD_NEW);
+	add(store, "other", &list_other, CERT_STORE_ADD_NEW);
+	add(store, "second", &list_second, CERT_STORE_ADD_NEW);
+	add(store, "bare", &list_bare, CERT_STORE_ADD_NEW);
+	add(store, "plain", &list_plain, 8);
+	add(store, "plain", &list_plain, 0);
+	show_store("store", store);
+	PCCTL_CONTEXT list = CertEnumCTLsInStore(store, NULL);
+	SetLastError(UNSET);
+	note("delete %d", CertDeleteCTLFromStore(list));
+	note(" %lx none", GetLastError());
+	SetLastError(UNSET);
+	note(" %d", CertDeleteCTLFromStore(NULL));
+	note(" %lx\n", GetLastError());
+	show_store("store", store);
+	const HCERTSTORE second = new_store();
+	list = CertCreateCTLContext(BOTH, list_named.data, list_named.size);
+	PCCTL_CONTEXT made = NULL;
+	SetLastError(UNSET);
+	note("add context %d", CertAddCTLContextToStore(second, list, CERT_STORE_ADD_ALWAYS, &made));
+	note(" %s", which(made));
+	note(" same %d", made == list);
+	if (made)
+		CertFreeCTLContext(made);
+	made = NULL;
+	SetLastError(UNSET);
+	note(" link %d", CertAddCTLLinkToStore(second, list, CERT_STORE_ADD_ALWAYS, &made));
+	note(" %lx", GetLastError());
+	note(" %s", which(made));
+	note("\n");
+	if (made)
+		CertFreeCTLContext(made);
+	show_store("second", second);
+	CertFreeCTLContext(list);
+	CertCloseStore(second, 0);
+	SetLastError(UNSET);
+	note("close %d", CertCloseStore(store, CERT_CLOSE_STORE_CHECK_FLAG));
+	note(" %lx\n", GetLastError());
+}
+
+static void find(HCERTSTORE store, const char *what, DWORD flags, DWORD type, const void *parameter)
+{
+	PCCTL_CONTEXT list = NULL;
+	note("find %s:", what);
+	SetLastError(UNSET);
+	for (int at = 0; at < 8 && (list = CertFindCTLInStore(store, BOTH, flags, type, parameter, list)); ++at)
+		note(" %s", which(list));
+	note(" end %lx\n", GetLastError());
+}
