@@ -474,12 +474,7 @@ uint32_t verify_package_signature(std::span<const uint8_t> p7x, std::span<const 
 // The identifier of a certificate's key: the one it carries, or the SHA-1 digest of the key.
 std::vector<uint8_t> key_identifier(X509 *certificate)
 {
-	if (const ASN1_OCTET_STRING *carried = X509_get0_subject_key_id(certificate))
-		return asn1_bytes(carried);
-	const auto key = asn1_bytes(X509_get0_pubkey_bitstr(certificate));
-	std::vector<uint8_t> digest(SHA_DIGEST_LENGTH);
-	SHA1(key.data(), key.size(), digest.data());
-	return digest;
+	return worked_out_property(ElementKind::certificate, der_encoding(i2d_X509, certificate), property_key_identifier);
 }
 
 uint32_t trust_of(int error)
@@ -801,9 +796,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		const uint64_t provider = call[0];
 		if (provider == store_provider_system_w || provider == store_provider_system_a)
 			hand_store(call, system_store(provider == store_provider_system_w ? call.wide(call[4], 512) : narrow_name(call, call[4])));
-		else if (provider == store_provider_memory || provider == store_provider_collection)
-			hand_store(call, std::make_shared<CertificateStore>());
-		else
+		else if (provider == store_provider_memory || provider == store_provider_collection) {
+			auto store = std::make_shared<CertificateStore>();
+			store->is_collection = provider == store_provider_collection;
+			hand_store(call, std::move(store));
+		} else
 			call.fail(0x80092009U, 0);
 	});
 	// CertOpenSystemStore opens the current user's system store of that name, as CertOpenStore does with the system provider; the
@@ -853,7 +850,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		call.ret(made);
 	});
 	// A certificate is the same one as another only when their encodings are, so none is newer than the one it matches.
-	const auto add_to_store = [](CertificateStore &store, const Encoding &encoded, uint32_t disposition, Encoding &kept) {
+	const auto add_to_store = [](CertificateStore &asked, const Encoding &encoded, uint32_t disposition, Encoding &kept) {
+		auto *const receiving = asked.receiving();
+		if (!receiving)
+			return error_no_receiving_store;
+		auto &store = *receiving;
 		if (store.read_only)
 			return 5U;
 		const uint32_t error = place_in_store(store.certificates, encoded, disposition, [&](const Encoding &held) { return held == encoded; },
@@ -1204,47 +1205,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 
 	// Properties a certificate context answers from its encoded certificate: its SHA-1, SHA-256 and MD5 hashes, and its key identifier,
 	// which is the subject key identifier the certificate names or else the SHA-1 of its public key; then those a program gave it.
-	registry.add("CertGetCertificateContextProperty", 4, [encoded_of](ApiCall &call) {
-		constexpr uint32_t sha1_hash = 3, md5_hash = 4, key_name = 20, sha256_hash = 107, more_data = 234, not_found = 0x80092004U;
-		if (!call[0] || !call[3]) {
-			call.fail(error_invalid_parameter);
-			return;
-		}
-		const auto encoded = encoded_of(call, call[0]);
-		std::vector<uint8_t> value;
-		if (call.u32(1) == sha1_hash) {
-			value.resize(SHA_DIGEST_LENGTH);
-			SHA1(encoded.data(), encoded.size(), value.data());
-		} else if (call.u32(1) == sha256_hash) {
-			value.resize(SHA256_DIGEST_LENGTH);
-			SHA256(encoded.data(), encoded.size(), value.data());
-		} else if (call.u32(1) == md5_hash) {
-			value.resize(16);
-			unsigned int size = 0;
-			EVP_Digest(encoded.data(), encoded.size(), value.data(), &size, EVP_md5(), nullptr);
-		} else if (call.u32(1) == key_name) {
-			if (const auto certificate = parse_certificate(encoded))
-				value = key_identifier(certificate.get());
-		}
-		if (value.empty())
-			value = encoded.property(call.u32(1));
-		if (value.empty()) {
-			call.fail(not_found);
-			return;
-		}
-		const uint32_t capacity = call.load<uint32_t>(call[3]);
-		call.store<uint32_t>(call[3], uint32_t(value.size()));
-		if (!call[2]) {
-			call.ret(1);
-			return;
-		}
-		if (capacity < value.size()) {
-			call.fail(more_data);
-			return;
-		}
-		call.write(call[2], value);
-		call.ret(1);
-	});
+	registry.add("CertGetCertificateContextProperty", 4, [&objects](ApiCall &call) { answer_property(call, objects, ElementKind::certificate); });
 	// Security catalogs: a context hashes files as the catalogs index them. No catalog is installed, so a lookup by hash finds none and a
 	// program falls back to the file's own signature.
 	const auto acquire_catalogs = [&context](ApiCall &call, bool sha256) {
@@ -1331,6 +1292,10 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 	});
 	registry.add("CryptCATAdminReleaseCatalogContext", 3, [](ApiCall &call) { call.fail(87); });
 	registry.add("CryptCATCatalogInfoFromContext", 3, [](ApiCall &call) { call.fail(87); });
+	// CryptCATAdminRemoveCatalog(administrator, name, flags): none is kept.
+	registry.add("CryptCATAdminRemoveCatalog", 3, [&context](ApiCall &call) {
+		call.fail(context.objects.object_as<CatalogAdmin>(call[0]) && call[1] && !call.u32(2) ? 2 : 87);
+	});
 	// Authenticode: WinVerifyTrust checks the file a WINTRUST_FILE_INFO names. With WTD_STATEACTION_VERIFY it keeps what it found under a
 	// state handle, from which the trust helpers build the provider data, the signer and its certificate chain; WTD_STATEACTION_CLOSE
 	// releases them.
@@ -1398,6 +1363,8 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		}
 		call.ret(status);
 	});
+	// The same check, with its data declared as WINTRUST_DATA.
+	registry.add("WinVerifyTrustEx", 3, ApiHandler(registry.handler("WinVerifyTrust")));
 	// The provider data of a verification: one signer, whose certificates are those of the chain, signer first, and the chain context.
 	registry.add("WTHelperProvDataFromStateData", 1, [&context, write_chain, provider_layout](ApiCall &call) {
 		const auto state = context.objects.object_as<TrustState>(call[0]);
@@ -1704,6 +1671,7 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 	};
 	register_certificates_api(registry, context);
 	register_revocation_api(registry, context);
+	register_trust_lists_api(registry, context);
 	register_system_stores_api(registry, context, hive);
 	register_certificate_files_api(registry, context);
 	register_certificate_codec_api(registry, context);

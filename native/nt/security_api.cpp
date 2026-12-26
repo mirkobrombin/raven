@@ -869,6 +869,34 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 				call.put_narrow(call[6], std::string(spn.begin(), spn.end()), capacity);
 			call.ret(0);
 		});
+	// DsClientMakeSpnForTargetServer(class, server, size, name): "class/server", for a server named in full.
+	registry.add("DsClientMakeSpnForTargetServerW", 4, [](ApiCall &call) {
+		constexpr uint32_t error_buffer_overflow = 111, error_invalid_domain_name = 1212;
+		if (!call[0] || !call[1] || !call[2]) {
+			call.ret(87);
+			return;
+		}
+		auto server = call.wide(call[1], 4096);
+		if (server.ends_with(u'.'))
+			server.pop_back();
+		if (server.find_first_not_of(u"0123456789.") == server.npos || server.find(u':') != server.npos) {
+			call.ret(87);
+			return;
+		}
+		if (server.find(u'.') == server.npos) {
+			call.ret(error_invalid_domain_name);
+			return;
+		}
+		const auto spn = call.wide(call[0], 4096) + u"/" + server;
+		const auto capacity = call.load<uint32_t>(call[2]);
+		call.store<uint32_t>(call[2], uint32_t(spn.size() + 1));
+		if (!call[3] || capacity < spn.size() + 1) {
+			call.ret(error_buffer_overflow);
+			return;
+		}
+		call.put_wide(call[3], spn, capacity);
+		call.ret(0);
+	});
 	// Every token here belongs to the one user and carries the same groups, so two tokens differ only in their integrity level and in
 	// which privileges they still hold; whether a privilege is enabled does not count.
 	registry.add("NtCompareTokens", 3, [&objects](ApiCall &call) {
