@@ -1122,6 +1122,7 @@
         "native/guest/raven-wuapi/guids.h",
         "native/guest/raven-wuapi/installer.c",
         "native/guest/raven-wuapi/lists.c",
+        "native/guest/raven-wuapi/main.c",
         "native/guest/raven-xaudio2/older.c",
         "native/guest/raven-xaudio2/xact_banks.c",
         "native/guest/raven-xaudio2/xact_cues.c",
