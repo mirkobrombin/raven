@@ -568,3 +568,69 @@ void _Concurrent_vector_base_v4::_Internal_copy(const _Concurrent_vector_base_v4
 		own.size = begin + count;
 	});
 }
+
+void _Concurrent_vector_base_v4::_Internal_assign(const _Concurrent_vector_base_v4 &source, size_t element_size, _My_internal_array_op1 destroy,
+	_My_internal_array_op2 assign, _My_internal_array_op2 copy)
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	const size_t size = reinterpret_cast<const VectorStorage &>(source).size;
+	Vector to(this, element_size);
+	Vector from(const_cast<_Concurrent_vector_base_v4 *>(&source), element_size);
+	const size_t before = own.size;
+	if (before > size) {
+		own.size = size;
+		to.each_run(size, before, false, [&](char *memory, size_t count, size_t) { destroy(memory, count); });
+	}
+	const size_t common = (std::min)(before, size);
+	to.each_run(0, common, false, [&](char *memory, size_t count, size_t begin) { assign(memory, from.element(begin), count); });
+	if (size > common) {
+		to.begin_with(segment_of(size - 1) + 1);
+		const size_t made = segments_made(own);
+		for (size_t number = made; number <= segment_of(size - 1); ++number)
+			to.segment(number, true);
+		to.each_run(common, size, false, [&](char *memory, size_t count, size_t begin) {
+			copy(memory, from.element(begin), count);
+			own.size = begin + count;
+		});
+	}
+}
+
+void _Concurrent_vector_base_v4::_Internal_resize(size_t size, size_t element_size, size_t most, _My_internal_array_op1 destroy,
+	_My_internal_array_op2 init, const void *source)
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	const size_t before = own.size;
+	if (size > before) {
+		_Internal_reserve(size, element_size, most);
+		own.size = size;
+		Vector(this, element_size).each_run(before, size, false, [&](char *memory, size_t count, size_t) { init(memory, source, count); });
+	} else {
+		own.size = size;
+		Vector(this, element_size).each_run(size, before, false, [&](char *memory, size_t count, size_t) { destroy(memory, count); });
+	}
+}
+
+void _Concurrent_vector_base_v4::_Internal_swap(_Concurrent_vector_base_v4 &other)
+{
+	VectorStorage &left = *reinterpret_cast<VectorStorage *>(this);
+	VectorStorage &right = reinterpret_cast<VectorStorage &>(other);
+	const VectorStorage first{left.allocator, {left.few[0], left.few[1], left.few[2]}, left.first_block, left.size, left.segments};
+	const bool left_small = left.segments == left.few;
+	const bool right_small = right.segments == right.few;
+	memcpy(left.few, right.few, sizeof(left.few));
+	left.first_block = right.first_block;
+	left.size = right.size;
+	left.segments = right_small ? left.few : right.segments;
+	memcpy(right.few, first.few, sizeof(right.few));
+	right.first_block = first.first_block;
+	right.size = first.size;
+	right.segments = left_small ? right.few : first.segments;
+}
+
+extern _CONCRTIMP const unsigned char _Byte_reverse_table[256] = {
+#include "reversed_bytes.inc"
+};
+
+}
+
+}
