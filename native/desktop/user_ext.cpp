@@ -65,21 +65,6 @@ std::u16string key_name(uint32_t vk)
 	}
 }
 
-// Fills NONCLIENTMETRICSW with the metrics this desktop uses; the fonts are the classic 9 point UI face.
-void write_logfont(std::vector<uint8_t> &bytes, size_t at, int32_t height, int32_t weight)
-{
-	std::memcpy(bytes.data() + at, &height, 4);
-	std::memcpy(bytes.data() + at + 16, &weight, 4);
-	bytes[at + 23] = 1;
-	bytes[at + 26] = 5;
-	bytes[at + 27] = 0x22;
-	const char16_t face[] = u"Segoe UI";
-	for (size_t i = 0; i < 8; ++i) {
-		bytes[at + 28 + i * 2] = uint8_t(face[i]);
-		bytes[at + 29 + i * 2] = uint8_t(face[i] >> 8);
-	}
-}
-
 }
 
 uint64_t NativeWindows::scratch_allocate(size_t size)
@@ -219,7 +204,10 @@ void NativeWindows::caret_idle()
 	const auto now = std::chrono::steady_clock::now();
 	if (now < caret->next)
 		return;
-	caret->next = now + std::chrono::milliseconds(530);
+	// INFINITE keeps the caret from blinking.
+	if (caret_blink == UINT32_MAX)
+		return;
+	caret->next = now + std::chrono::milliseconds(std::max(caret_blink, 50U));
 	if (caret->blank) {
 		caret->drawn = !caret->drawn;
 		return;
@@ -255,16 +243,6 @@ void NativeWindows::track_pointer(uint64_t window)
 }
 
 // WM_CLIPBOARDUPDATE to each listener still there.
-void NativeWindows::clipboard_changed()
-{
-	for (auto listener = clipboard_listeners.begin(); listener != clipboard_listeners.end();)
-		if (objects.window(*listener)) {
-			post(*listener, 0x031d, 0, 0);
-			++listener;
-		} else
-			listener = clipboard_listeners.erase(listener);
-}
-
 void NativeWindows::register_ext_api(ApiRegistry &registry)
 {
 	// ---- DPI: one 96 dpi screen ----
@@ -278,7 +256,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		call.ret(1);
 	});
 	registry.add("GetDpiForSystem", 0, [](ApiCall &call) { call.ret(96); });
-	registry.add("GetDpiForWindow", 1, [](ApiCall &call) { call.ret(96); });
 	registry.add("GetSystemDpiForProcess", 1, [](ApiCall &call) { call.ret(96); });
 	// The cursor position and the time of the message the thread last took from its queue, not those of now: a program that handles
 	// its input late still learns where and when each event happened.
@@ -428,7 +405,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		int32_t width = call.i32(2), height = call.i32(3);
 		if (width <= 0) width = 1;
 		if (height <= 0) height = 16;
-		caret = Caret{call[0], width, height, 0, 0, 1, false, false, std::chrono::steady_clock::now() + std::chrono::milliseconds(530)};
+		caret = Caret{call[0], width, height, 0, 0, 1, false, false, std::chrono::steady_clock::now() + std::chrono::milliseconds(caret_blink == UINT32_MAX ? 530U : std::max(caret_blink, 50U))};
 		if (call[1] > 1)
 			if (const auto *shape = objects.bitmap(call[1]); shape && shape->depth == 1 && !shape->shared && !shape->address)
 				caret->blank = std::all_of(shape->bits.begin(), shape->bits.end(), [](uint8_t byte) { return byte == 0; });
@@ -490,27 +467,44 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		caret_sync();
 		call.ret(1);
 	});
-	registry.add("SetCaretBlinkTime", 1, [](ApiCall &call) { call.ret(1); });
 
-	// ---- in-process clipboard ----
-	registry.add("RegisterClipboardFormatW", 1, [this](ApiCall &call) {
+	// ---- the names of clipboard formats, which compare without case; "#1234" is the format of that number ----
+	const auto clipboard_format = [this](const std::u16string &name) -> uint32_t {
+		if (name.size() > 1 && name.size() < 7 && name[0] == u'#' && std::all_of(name.begin() + 1, name.end(), [](char16_t digit) { return digit >= u'0' && digit <= u'9'; })) {
+			uint32_t number = 0;
+			for (const auto digit : name.substr(1))
+				number = number * 10 + (digit - u'0');
+			if (number && number < 0xc000)
+				return number;
+		}
+		std::u16string folded = name;
+		for (auto &character : folded)
+			character = fold_case(character);
+		auto &known = registered_messages[u"clipboard:" + folded];
+		if (!known)
+			known = registered_names().add(u"clipboard:" + name, true);
+		return known;
+	};
+	registry.add("RegisterClipboardFormatW", 1, [clipboard_format](ApiCall &call) {
 		const auto name = call.wide(call[0], 255);
+		// Windows leaves the last error alone for an empty name.
 		if (name.empty()) {
-			call.fail(87);
+			call.ret(0);
 			return;
 		}
-		if (const uint32_t format = registered(u"clipboard:" + name))
+		if (const uint32_t format = clipboard_format(name))
 			call.ret(format);
 		else
 			call.fail(8);
 	});
-	registry.add("RegisterClipboardFormatA", 1, [this](ApiCall &call) {
+	registry.add("RegisterClipboardFormatA", 1, [clipboard_format](ApiCall &call) {
 		const auto name = from_ansi(call.narrow(call[0], 255), system_ansi_page());
+		// Windows leaves the last error alone for an empty name.
 		if (name.empty()) {
-			call.fail(87);
+			call.ret(0);
 			return;
 		}
-		if (const uint32_t format = registered(u"clipboard:" + name))
+		if (const uint32_t format = clipboard_format(name))
 			call.ret(format);
 		else
 			call.fail(8);
@@ -1212,6 +1206,8 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		try {
 			if (window && (!window->thread || window->thread == environment.thread_id()))
 				send_ansi(call, call[0], call.u32(1), call[2], call[3]);
+			else if (window)
+				notify(call[0], call.u32(1), call[2], call[3]);
 			else
 				post(call[0], call.u32(1), call[2], call[3]);
 			call.ret(1);
