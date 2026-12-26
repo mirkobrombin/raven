@@ -2,7 +2,7 @@
  *
  * The system mouse and keyboard, and a game controller (pad.c), as IDirectInputDevice8 in its wide and ANSI forms. A device maps its objects into the program's data
  * format, reads its state from the runtime's record of the input, and holds its buffer as the numbered changes after the last one it
- * gave: changes beyond the buffer's size are dropped as a full buffer drops them. A thread sets the events of acquired devices.
+ * gave: a full buffer loses its oldest changes. A thread sets the events of acquired devices.
  */
 #include "dinput_private.h"
 
@@ -33,11 +33,9 @@ BOOL device_instance(enum device_kind kind, DWORD place, DIDEVICEINSTANCEW *inst
 	instance->dwSize = sizeof *instance;
 	const BOOL mouse = kind == DEVICE_MOUSE;
 	instance->guidInstance = instance->guidProduct = mouse ? GUID_SysMouse : GUID_SysKeyboard;
-	instance->dwDevType = mouse ? DI8DEVTYPE_MOUSE | (DI8DEVTYPEMOUSE_UNKNOWN << 8) : DI8DEVTYPE_KEYBOARD | (DI8DEVTYPEKEYBOARD_PCENH << 8);
+	instance->dwDevType = mouse ? TYPE_MOUSE : TYPE_KEYBOARD;
 	lstrcpynW(instance->tszInstanceName, mouse ? L"Mouse" : L"Keyboard", MAX_PATH);
 	lstrcpynW(instance->tszProductName, mouse ? L"Mouse" : L"Keyboard", MAX_PATH);
-	instance->wUsagePage = 1;
-	instance->wUsage = mouse ? 2 : 6;
 	return TRUE;
 }
 
@@ -62,6 +60,14 @@ static const BYTE key_codes[] = {
 	0xdb, 0xdc, 0xdd, 0xde, 0xdf, 0xe3, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed,
 };
 
+/* Those of them that keyboards for Japanese, NEC's and those with more than twelve function keys have, and one the eighth version leaves out. */
+static const BYTE rare_codes[] = {
+	0x64, 0x65, 0x66, 0x70, 0x79, 0x7b, 0x7d, 0x8d, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0xb3,
+#ifndef OLDER
+	0x73,
+#endif
+};
+
 void add_object(device *made, const GUID *guid, DWORD type, DWORD flags, DWORD native, DWORD code, WORD page, WORD usage)
 {
 	device_object *object = &made->objects[made->object_count++];
@@ -72,6 +78,7 @@ void add_object(device *made, const GUID *guid, DWORD type, DWORD flags, DWORD n
 	object->code = code;
 	object->usage_page = page;
 	object->usage = usage;
+	object->kept = (UINT_PTR)-1;
 }
 
 /* The mouse: X and Y, the wheel, and five buttons, laid out as DIMOUSESTATE2; the keyboard: its keys, at their codes. */
@@ -79,17 +86,19 @@ static void add_objects(device *made)
 {
 	if (made->kind == DEVICE_MOUSE) {
 		static const GUID *const axes[3] = {&GUID_XAxis, &GUID_YAxis, &GUID_ZAxis};
-		static const WORD usages[3] = {0x30, 0x31, 0x38};
 		for (DWORD axis = 0; axis < 3; ++axis)
-			add_object(made, axes[axis], DIDFT_RELAXIS | DIDFT_MAKEINSTANCE(axis), DIDOI_ASPECTPOSITION, axis * 4, axis, 1, usages[axis]);
+			add_object(made, axes[axis], DIDFT_RELAXIS | DIDFT_MAKEINSTANCE(axis), DIDOI_ASPECTPOSITION, axis * 4, axis, 0, 0);
 		for (DWORD button = 0; button < 5; ++button)
-			add_object(made, &GUID_Button, DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(3 + button), 0, 12 + button, button, 9, (WORD)(button + 1));
+			add_object(made, &GUID_Button, DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(3 + button), 0, 12 + button, button, 0, 0);
 		return;
 	}
 	for (DWORD code = 1; code <= 0x53; ++code)
 		add_object(made, &GUID_Key, DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(code), 0, code, code, 0, 0);
-	for (DWORD index = 0; index < sizeof key_codes; ++index)
+	for (DWORD index = 0; index < sizeof key_codes; ++index) {
 		add_object(made, &GUID_Key, DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(key_codes[index]), 0, key_codes[index], key_codes[index], 0, 0);
+		for (DWORD rare = 0; rare < sizeof rare_codes; ++rare)
+			made->objects[made->object_count - 1].rare |= rare_codes[rare] == key_codes[index];
+	}
 }
 
 static void object_name(const device *owner, const device_object *object, WCHAR *name, int size)
@@ -156,13 +165,15 @@ static int object_by(const device *owner, DWORD which, DWORD how)
 {
 	for (DWORD index = 0; index < owner->object_count; ++index) {
 		const device_object *object = &owner->objects[index];
+		if (object->rare)
+			continue;
 		switch (how) {
 		case DIPH_BYOFFSET:
 			if (owner->has_format && owner->offsets[index] == (LONG)which)
 				return (int)index;
 			break;
 		case DIPH_BYID:
-			if (DIDFT_GETINSTANCE(object->type) == DIDFT_GETINSTANCE(which) && (DIDFT_GETTYPE(object->type) & DIDFT_GETTYPE(which)))
+			if (object->type == which)
 				return (int)index;
 			break;
 		case DIPH_BYUSAGE:
@@ -180,7 +191,11 @@ static void object_instance(const device *owner, DWORD index, DIDEVICEOBJECTINST
 	memset(instance, 0, sizeof *instance);
 	instance->dwSize = sizeof *instance;
 	instance->guidType = *object->guid;
-	instance->dwOfs = owner->has_format && owner->offsets[index] >= 0 ? (DWORD)owner->offsets[index] : object->native;
+	instance->dwOfs = object->native;
+#ifdef OLDER
+	if (owner->has_format && owner->offsets[index] >= 0)
+		instance->dwOfs = (DWORD)owner->offsets[index];
+#endif
 	instance->dwType = object->type;
 	instance->dwFlags = object->flags;
 	object_name(owner, object, instance->tszName, MAX_PATH);
@@ -233,6 +248,8 @@ static void confine(device *owner, BOOL on)
 		ShowCursor(TRUE);
 	}
 }
+
+static void collect(device *owner);
 
 static void unacquire(device *owner)
 {
@@ -301,9 +318,9 @@ static HRESULT WINAPI device_QueryInterface(IDirectInputDevice8W *iface, REFIID 
 	device *owner = impl_from_w(iface);
 	if (!out)
 		return E_POINTER;
-	if (same_guid(riid, &IID_IUnknown) || same_guid(riid, &IID_IDirectInputDevice8W))
+	if (same_guid(riid, &IID_IUnknown) || IS_DEVICE_W(riid))
 		*out = &owner->IDirectInputDevice8W_iface;
-	else if (same_guid(riid, &IID_IDirectInputDevice8A))
+	else if (IS_DEVICE_A(riid))
 		*out = &owner->IDirectInputDevice8A_iface;
 	else {
 		*out = NULL;
@@ -312,6 +329,9 @@ static HRESULT WINAPI device_QueryInterface(IDirectInputDevice8W *iface, REFIID 
 	InterlockedIncrement(&owner->ref);
 	return S_OK;
 }
+
+/* A device its class made says nothing of itself before Initialize. */
+#define EXPECT_BEGUN(owner) do { if (!(owner)->begun) return DIERR_NOTINITIALIZED; } while (0)
 
 static ULONG WINAPI device_AddRef(IDirectInputDevice8W *iface) { return InterlockedIncrement(&impl_from_w(iface)->ref); }
 
@@ -329,7 +349,9 @@ static ULONG WINAPI device_Release(IDirectInputDevice8W *iface)
 			break;
 		}
 	LeaveCriticalSection(&di_lock);
-	IDirectInput8_Release(&owner->parent->IDirectInput8W_iface);
+	drop_library();
+	if (owner->held)
+		FREE(owner->held);
 	if (owner->pad)
 		FREE(owner->pad);
 	FREE(owner);
@@ -344,15 +366,20 @@ static HRESULT WINAPI device_GetCapabilities(IDirectInputDevice8W *iface, DIDEVC
 	const DWORD size = capabilities->dwSize;
 	if (size != sizeof(DIDEVCAPS) && size != sizeof(DIDEVCAPS_DX3))
 		return DIERR_INVALIDPARAM;
+	EXPECT_BEGUN(owner);
 	memset(capabilities, 0, size);
 	capabilities->dwSize = size;
-	capabilities->dwFlags = DIDC_ATTACHED;
+	/* The system's own devices are what their drivers make of all there are. */
+	capabilities->dwFlags = DIDC_ATTACHED | (owner->kind == DEVICE_GAMEPAD ? 0 : DIDC_EMULATED);
 	DIDEVICEINSTANCEW instance;
 	if (!device_instance(owner->kind, owner->place, &instance))
 		capabilities->dwFlags = 0;
 	else
 		capabilities->dwDevType = instance.dwDevType;
 	for (DWORD index = 0; index < owner->object_count; ++index) {
+		/* The key the eighth version doesn't list is still counted. */
+		if (owner->objects[index].rare && owner->objects[index].code != 0x73)
+			continue;
 		capabilities->dwAxes += (owner->objects[index].type & DIDFT_AXIS) != 0;
 		capabilities->dwButtons += (owner->objects[index].type & DIDFT_BUTTON) != 0;
 		capabilities->dwPOVs += (owner->objects[index].type & DIDFT_POV) != 0;
@@ -360,19 +387,21 @@ static HRESULT WINAPI device_GetCapabilities(IDirectInputDevice8W *iface, DIDEVC
 	return DI_OK;
 }
 
-static const DWORD feedback_attributes = DIDFT_FFACTUATOR | DIDFT_FFEFFECTTRIGGER | DIDFT_OUTPUT | DIDFT_VENDORDEFINED;
+static const DWORD feedback_attributes = DIDFT_FFACTUATOR | DIDFT_FFEFFECTTRIGGER | DIDFT_OUTPUT;
+static const DWORD known_attributes = 0x1fffffff;
 
 static HRESULT WINAPI device_EnumObjects(IDirectInputDevice8W *iface, LPDIENUMDEVICEOBJECTSCALLBACKW callback, void *context, DWORD flags)
 {
 	device *owner = impl_from_w(iface);
-	if (!callback)
+	if (!callback || (flags & ~known_attributes))
 		return DIERR_INVALIDPARAM;
-	/* No object has force feedback, an output or a vendor's meaning. */
-	if (flags & feedback_attributes)
+	EXPECT_BEGUN(owner);
+	/* No object has force feedback or an output, none is part of a collection, and the oldest programs hear of no other marks. */
+	if ((flags & feedback_attributes) || (flags & DIDFT_ANYINSTANCE) || (owner->version < 0x500 && (flags & (DIDFT_ALIAS | DIDFT_VENDORDEFINED))))
 		return DI_OK;
 	const DWORD types = DIDFT_GETTYPE(flags);
 	for (DWORD index = 0; index < owner->object_count; ++index) {
-		if (types && !(DIDFT_GETTYPE(owner->objects[index].type) & types))
+		if (owner->objects[index].rare || (types && !(DIDFT_GETTYPE(owner->objects[index].type) & types)))
 			continue;
 		DIDEVICEOBJECTINSTANCEW instance;
 		EnterCriticalSection(&di_lock);
@@ -384,18 +413,16 @@ static HRESULT WINAPI device_EnumObjects(IDirectInputDevice8W *iface, LPDIENUMDE
 	return DI_OK;
 }
 
-/* The header of a property and the size of the structure it heads; an object property names its object. */
-static HRESULT property_object(const device *owner, const DIPROPHEADER *header, DWORD size, BOOL object_wanted, int *index)
+/* The object the header of a property names, or -1 for the device itself, once its sizes are right. */
+static HRESULT property_object(const device *owner, const DIPROPHEADER *header, DWORD size, int *index)
 {
-	if (!header)
-		return E_POINTER;
-	if (header->dwHeaderSize != sizeof(DIPROPHEADER) || header->dwSize != size)
+	if (!header || header->dwHeaderSize != sizeof(DIPROPHEADER) || (size && header->dwSize != size) || header->dwHow > DIPH_BYUSAGE)
 		return DIERR_INVALIDPARAM;
 	*index = -1;
 	if (header->dwHow == DIPH_DEVICE)
-		return header->dwObj || object_wanted ? DIERR_INVALIDPARAM : DI_OK;
-	if (header->dwHow > DIPH_BYUSAGE)
-		return DIERR_INVALIDPARAM;
+		return header->dwObj ? DIERR_INVALIDPARAM : DI_OK;
+	if (header->dwHow == DIPH_BYUSAGE && owner->kind != DEVICE_GAMEPAD)
+		return DIERR_UNSUPPORTED;
 	*index = object_by(owner, header->dwObj, header->dwHow);
 	return *index < 0 ? DIERR_OBJECTNOTFOUND : DI_OK;
 }
