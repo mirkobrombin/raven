@@ -365,3 +365,58 @@ typedef struct frame {
 	struct frame *previous;
 	void *context;
 } frame;
+
+static void frames(void)
+{
+	NATIVE(void, RtlPushFrame, frame *)
+	NATIVE(void, RtlPopFrame, frame *)
+	NATIVE(frame *, RtlGetFrame, void)
+	NATIVE(LONG, RtlImageNtHeaderEx, ULONG, void *, ULONG64, IMAGE_NT_HEADERS **)
+	NATIVE(BYTE *, RtlAddressInSectionTable, IMAGE_NT_HEADERS *, void *, ULONG)
+	NATIVE(LONG, RtlIsApiSetImplemented, const char *)
+	NATIVE(BOOLEAN, RtlIsZeroMemory, void *, SIZE_T)
+	frame first = {NULL, (void *)1}, second = {NULL, (void *)2};
+	note("frame %d", RtlGetFrame() != NULL);
+	RtlPushFrame(&first);
+	RtlPushFrame(&second);
+	note(" %d", RtlGetFrame() == &second);
+	note(" %d", second.previous == &first);
+	RtlPopFrame(&second);
+	note(" %d", RtlGetFrame() == &first);
+	RtlPopFrame(&first);
+	note(" %d\n", RtlGetFrame() != NULL);
+	BYTE *const self = (BYTE *)GetModuleHandleW(NULL);
+	IMAGE_NT_HEADERS *header = (void *)7;
+	const IMAGE_NT_HEADERS *const own = (const IMAGE_NT_HEADERS *)(self + ((IMAGE_DOS_HEADER *)self)->e_lfanew);
+	static const struct { ULONG flags; int wrong; ULONG64 size; } heads[] = {{0, 0, 0x1000}, {1, 0, 0}, {0, 0, 0}, {0, 0, 0x40}, {0, 1, 0x1000}, {2, 0, 0x1000}, {0, 2, 0x1000}, {1, 1, 0}};
+	for (int at = 0; at < ARRAYSIZE(heads); ++at) {
+		header = (void *)7;
+		const LONG status = RtlImageNtHeaderEx(heads[at].flags, heads[at].wrong == 2 ? NULL : self + (heads[at].wrong ? 0x1000 : 0), heads[at].size, &header);
+		note("header %d %d %x: %x %d\n", (int)heads[at].flags, heads[at].wrong, (int)heads[at].size, (UINT)status, header == own ? 1 : header == NULL ? 0 : 2);
+	}
+	const IMAGE_SECTION_HEADER *const section = IMAGE_FIRST_SECTION(own);
+	const BYTE *const inside = RtlAddressInSectionTable((void *)own, self, section->VirtualAddress + 8);
+	note("section %d", inside == self + section->PointerToRawData + 8);
+	note(" %d", RtlAddressInSectionTable((void *)own, self, 8) == NULL);
+	note("\n");
+	static const char *const sets[] = {"api-ms-win-core-file-l1-1-0", "api-ms-win-core-file-l1-1-0.dll", "api-ms-win-core-nothing-l1-1-0", "kernel32", "", "ext-ms-win-ntuser-window-l1-1-0", "API-MS-WIN-CORE-FILE-L1-1-0", "api-ms-win-core-file-l1-2-9"};
+	for (int at = 0; at < ARRAYSIZE(sets); ++at)
+		{
+			note("set \"%s", sets[at]);
+			note("\" %x", (UINT)RtlIsApiSetImplemented(sets[at]));
+			note("\n");
+		}
+}
+
+void raven_entry(void)
+{
+	static void (*const parts[])(void) = {ethernet, addresses, bits, texts, identifiers, lists, frames};
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	ntdll = GetModuleHandleW(L"ntdll.dll");
+	for (int at = 0; at < ARRAYSIZE(parts); ++at)
+		parts[at]();
+	measured_end();
+}
