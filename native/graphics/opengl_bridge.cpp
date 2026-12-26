@@ -2049,6 +2049,11 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	add("glGetPointerv", 2, [&s](ApiCall &call) {
 		void *value = nullptr;
 		call.store_pointer(call[1], 0);
+		const auto &debug = s.contexts.at(s.selected(call).context).debug;
+		if (call.u32(0) == GL_DEBUG_CALLBACK_FUNCTION || call.u32(0) == GL_DEBUG_CALLBACK_USER_PARAM) {
+			if (debug) call.store_pointer(call[1], call.u32(0) == GL_DEBUG_CALLBACK_FUNCTION ? debug->listener() : debug->listener_parameter());
+			return;
+		}
 		glGetPointerv(call.u32(0), &value);
 		call.store_pointer(call[1], reinterpret_cast<uintptr_t>(value));
 	});
@@ -2131,7 +2136,7 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	};
 	const auto map1 = [&add, map_values, map_points]<typename T>(const char *name, void (*function)(GLenum, T, T, GLint, GLint, const T *)) {
 		add(name, 6, [function, map_values, map_points](ApiCall &call) {
-			const auto floating = call.process.api_float_arguments();
+			const auto floating = float_arguments(call);
 			const auto span = map_points(call.u32(0), call.i32(3), call.i32(4));
 			auto points = input<T>(call, call[5], span ? span + map_values(call.u32(0)) : 0);
 			points.resize(std::max<size_t>(points.size(), 16));
@@ -2143,7 +2148,7 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 	const auto map2 = [&add, map_values, map_points]<typename T>(const char *name,
 		void (*function)(GLenum, T, T, GLint, GLint, T, T, GLint, GLint, const T *)) {
 		add(name, 10, [function, map_values, map_points](ApiCall &call) {
-			const auto floating = call.process.api_float_arguments();
+			const auto floating = float_arguments(call);
 			const auto u = map_points(call.u32(0), call.i32(3), call.i32(4)), v = map_points(call.u32(0), call.i32(7), call.i32(8));
 			const bool valid = map_values(call.u32(0)) && call.i32(4) >= 1 && call.i32(8) >= 1 && call.i32(4) <= 64 && call.i32(8) <= 64 &&
 				call.i32(3) >= GLint(map_values(call.u32(0))) && call.i32(7) >= GLint(map_values(call.u32(0))) && call.i32(3) <= 65536 && call.i32(7) <= 65536;
@@ -2187,7 +2192,7 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		pack_output(call, call[0], pixel_size(32, 32, 1, GL_COLOR_INDEX, GL_BITMAP, true), [](void *mask) { glGetPolygonStipple(static_cast<GLubyte *>(mask)); });
 	});
 	add("glBitmap", 7, [](ApiCall &call) {
-		const auto floating = call.process.api_float_arguments();
+		const auto floating = float_arguments(call);
 		std::vector<uint8_t> bytes;
 		const auto *bitmap = static_cast<const GLubyte *>(unpack_data(call, call[6], pixel_size(call.i32(0), call.i32(1), 1, GL_COLOR_INDEX, GL_BITMAP, false),
 			bytes, true));
@@ -2276,15 +2281,15 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		output<uint8_t>(call, call[3], size_t(call[2]), [&](uint8_t *bytes) { glGetBufferSubData(call.u32(0), GLintptr(call[1]), GLsizeiptr(call[2]), bytes); });
 	});
 	// What the driver says of a mapping is said of the guest's.
-	const auto mapping_value = [&s](ApiCall &call, GLenum target, GLenum name, auto &value) {
-		const auto found = s.mappings.find({s.selected(call).context, bound_buffer(buffer_binding(target))});
-		if (found == s.mappings.end()) return;
+	const auto mapping_value = [&s](ApiCall &call, GLuint buffer, GLenum name, auto &value) {
+		const auto *range = s.mappings.find(s.selected(call).context, buffer);
+		if (!range) return;
 		if (name == GL_BUFFER_MAPPED) value = GL_TRUE;
-		else if (name == GL_BUFFER_MAP_OFFSET) value = decltype(+value)(found->second.offset);
-		else if (name == GL_BUFFER_MAP_LENGTH) value = decltype(+value)(found->second.length);
-		else if (name == GL_BUFFER_ACCESS_FLAGS) value = decltype(+value)(found->second.access);
+		else if (name == GL_BUFFER_MAP_OFFSET) value = decltype(+value)(range->offset);
+		else if (name == GL_BUFFER_MAP_LENGTH) value = decltype(+value)(range->length);
+		else if (name == GL_BUFFER_ACCESS_FLAGS) value = decltype(+value)(range->access);
 		else if (name == GL_BUFFER_ACCESS) {
-			const auto access = found->second.access & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
+			const auto access = range->access & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
 			value = decltype(+value)(access == GL_MAP_READ_BIT ? GL_READ_ONLY : access == GL_MAP_WRITE_BIT ? GL_WRITE_ONLY : GL_READ_WRITE);
 		}
 	};
