@@ -448,3 +448,49 @@ size_t skip_operand(const std::vector<uint32_t> &tokens, size_t at, size_t end, 
 	}
 	return at;
 }
+
+bool is_declaration(uint32_t opcode)
+{
+	// 44 is a label, which starts a function.
+	return opcode == customdata || opcode == 44 || (opcode >= dcl_resource && opcode <= dcl_global_flags) || (opcode >= hs_decls && opcode <= hs_join_phase) ||
+		(opcode >= dcl_stream && opcode <= dcl_resource_structured) || opcode == dcl_gs_instance_count;
+}
+
+// The places of the numbers in the chunk.
+enum Count : size_t {
+	instructions, temp_registers, definitions, declared, floats, integers, unsigneds, static_flow, dynamic_flow, macros, temp_array, array_moves,
+	cuts, emits, samples, loads, comparing_samples, biased_samples, gradient_samples, moves, conditional_moves, conversions, bitwise,
+	input_primitive, output_topology, output_vertices, gathers, unused, per_sample, instances, control_points, output_primitive, partitioning,
+	domain, barriers, interlocked, stores, all_counts
+};
+
+Count count_of(uint32_t opcode)
+{
+	switch (opcode) {
+	case mov: return moves;
+	case movc: return conditional_moves;
+	case ftoi: case ftou: case itof: case utof: case dtof: case ftod: case dtoi: case dtou: case itod: case utod: return conversions;
+	case iadd: case ieq: case ige: case ilt: case imad: case imax: case imin: case imul: case ine: case ineg: case ishl: case ishr: return integers;
+	case op_and: case op_or: case op_xor: case op_not: case udiv: case ult: case uge: case umul: case umad: case umax: case umin: case ushr: case bfi: return unsigneds;
+	case ret: case op_else: case op_break: case op_continue: return static_flow;
+	case op_if: case breakc: case continuec: case retc: case op_switch: return dynamic_flow;
+	case cut: case cut_stream: return cuts;
+	case emit: case emit_stream: return emits;
+	case sample: case sample_cl_feedback: return samples;
+	case ld: case ld_ms: case sample_l: case ld_uav_typed: case ld_structured: case ld_feedback: case ld_ms_feedback: case sample_l_feedback:
+	case ld_uav_typed_feedback: case ld_structured_feedback: return loads;
+	case sample_c: case sample_c_lz: case sample_c_lz_feedback: case sample_c_cl_feedback: return comparing_samples;
+	case sample_b: case sample_b_cl_feedback: return biased_samples;
+	case sample_d: case sample_d_cl_feedback: return gradient_samples;
+	case gather4: case gather4_c: case gather4_po: case gather4_po_c: case gather4_feedback: case gather4_c_feedback: case gather4_po_feedback:
+	case gather4_po_c_feedback: return gathers;
+	case sync: return barriers;
+	case store_uav_typed: case store_structured: return stores;
+	case add: case div: case dp2: case dp3: case dp4: case eq: case exp: case frc: case ge: case log: case lt: case mad: case min: case max: case mul:
+	case ne: case round_ne: case round_ni: case round_pi: case round_z: case rsq: case sqrt: case sincos: case rcp: case deriv_rtx: case deriv_rty:
+	case deriv_rtx_coarse: case deriv_rtx_fine: case deriv_rty_coarse: case deriv_rty_fine: return floats;
+	default: return opcode >= atomic_and && opcode <= imm_atomic_umin ? interlocked : all_counts;
+	}
+}
+
+}
