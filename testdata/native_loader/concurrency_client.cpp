@@ -651,3 +651,56 @@ void contexts()
 	say("version: %d", GetOSVersion());
 	say("spins: %u", details::_SpinCount::_Value());
 }
+
+void later_tasks()
+{
+	auto chain = create_task([] { return 20; }).then([](int number) { return number + 1; });
+	say("task: %d", chain.get());
+	auto failing = create_task([]() -> int { throw std::runtime_error("later"); });
+	attempt("task: failed", [&] { failing.get(); });
+	std::vector<task<int>> several;
+	for (int each = 0; each < 10; ++each)
+		several.push_back(create_task([each] { return each; }));
+	const auto results = when_all(several.begin(), several.end()).get();
+	say("tasks: %d", std::accumulate(results.begin(), results.end(), 0));
+	cancellation_token_source source;
+	event begun;
+	const cancellation_token stop = source.get_token();
+	auto stopped = create_task([&] {
+		begun.set();
+		while (!stop.is_canceled())
+			Context::Yield();
+		cancel_current_task();
+	}, source.get_token());
+	begun.wait();
+	source.cancel();
+	say("task: %d", stopped.wait());
+}
+
+}
+
+int main(int count, char **arguments)
+{
+	std::set_terminate([] {
+		attempt("terminate", [] { throw; });
+		_exit(3);
+	});
+	const struct {
+		const char *name;
+		void (*run)();
+	} parts[] = {{"schedulers", schedulers}, {"policies", policies}, {"locks", locks}, {"events", events}, {"groups", groups}, {"algorithms", algorithms}, {"queues", queues},
+		{"vectors", vectors}, {"maps", maps}, {"agents", agents}, {"contexts", contexts}, {"later", later_tasks}};
+	comparing = count < 2;
+	say("before: scheduler %x context %x processors %x", CurrentScheduler::Id(), Context::Id(), CurrentScheduler::GetNumberOfVirtualProcessors());
+	attempt("before: detach", [&] { CurrentScheduler::Detach(); });
+	for (const auto &part : parts)
+		if (comparing || !strcmp(arguments[1], "all") || !strcmp(arguments[1], part.name))
+			part.run();
+	if (comparing && lines != _countof(expected) - 1) {
+		++different;
+		printf("FAIL %u lines of %u\n", static_cast<unsigned>(lines), static_cast<unsigned>(_countof(expected) - 1));
+	}
+	if (!different)
+		puts(comparing ? "concurrency: checks passed" : "concurrency: finished");
+	return different != 0;
+}
