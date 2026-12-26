@@ -259,3 +259,95 @@ static void *with_header(const BYTE *dib, UINT size, BOOL fifth, UINT *made_size
 }
 
 /* ---- handles as bytes, and back ---- */
+
+/* The bytes of what a program puts on the clipboard. Text always ends with a zero there, whatever its last character was. */
+static void *bytes_of(UINT format, HANDLE handle, UINT *size)
+{
+	BYTE *bytes = NULL;
+	switch (kind_of(format)) {
+	case KIND_BITMAP: return bitmap_bytes(handle, size);
+	case KIND_PALETTE: {
+		const UINT count = GetPaletteEntries(handle, 0, 0, NULL);
+		LOGPALETTE *palette;
+		*size = FIELD_OFFSET(LOGPALETTE, palPalEntry) + count * sizeof(PALETTEENTRY);
+		if (!count || !(palette = take(*size)))
+			return NULL;
+		palette->palVersion = 0x300;
+		palette->palNumEntries = (WORD)count;
+		GetPaletteEntries(handle, 0, count, palette->palPalEntry);
+		return palette;
+	}
+	case KIND_ENHANCED:
+		*size = GetEnhMetaFileBits(handle, 0, NULL);
+		if (*size && (bytes = take(*size)))
+			GetEnhMetaFileBits(handle, *size, bytes);
+		return bytes;
+	case KIND_PICTURE: {
+		const METAFILEPICT *const picture = GlobalLock(handle);
+		struct picture_header *header;
+		UINT length;
+		if (!picture)
+			return NULL;
+		length = GetMetaFileBitsEx(picture->hMF, 0, NULL);
+		*size = sizeof(*header) + length;
+		if (length && (bytes = take(*size))) {
+			header = (struct picture_header *)bytes;
+			header->mode = picture->mm;
+			header->width = picture->xExt;
+			header->height = picture->yExt;
+			GetMetaFileBitsEx(picture->hMF, length, header + 1);
+		}
+		GlobalUnlock(handle);
+		return bytes;
+	}
+	}
+	{
+		BYTE *const memory = GlobalLock(handle);
+		*size = (UINT)GlobalSize(handle);
+		if (!memory)
+			return NULL;
+		if (format == CF_UNICODETEXT) {
+			if (*size >= sizeof(WCHAR))
+				ZeroMemory(memory + *size - sizeof(WCHAR), sizeof(WCHAR));
+			else if (*size) {
+				GlobalUnlock(handle);
+				SetLastError(ERROR_INVALID_PARAMETER);
+				return NULL;
+			}
+		}
+		else if ((format == CF_TEXT || format == CF_OEMTEXT) && *size)
+			memory[*size - 1] = 0;
+		if ((bytes = take(*size)))
+			CopyMemory(bytes, memory, *size);
+		if (!*size)
+			*size = format == CF_UNICODETEXT ? sizeof(WCHAR) : 1;
+		GlobalUnlock(handle);
+	}
+	return bytes;
+}
+
+static HANDLE handle_from(UINT kind, BYTE *bytes, UINT size)
+{
+	HANDLE handle = NULL;
+	switch (kind) {
+	case KIND_BITMAP: return bitmap_from(bytes, size);
+	case KIND_PALETTE: return CreatePalette((const LOGPALETTE *)bytes);
+	case KIND_ENHANCED: return SetEnhMetaFileBits(size, bytes);
+	case KIND_PICTURE: {
+		const struct picture_header *const header = (const struct picture_header *)bytes;
+		METAFILEPICT *const picture = GlobalAlloc(GMEM_FIXED, sizeof(*picture));
+		if (!picture)
+			return NULL;
+		picture->mm = header->mode;
+		picture->xExt = header->width;
+		picture->yExt = header->height;
+		picture->hMF = SetMetaFileBitsEx(size - sizeof(*header), (const BYTE *)(header + 1));
+		return picture;
+	}
+	}
+	if ((handle = GlobalAlloc(GMEM_FIXED, size)))
+		CopyMemory(handle, bytes, size);
+	return handle;
+}
+
+/* ---- the formats made from others ---- */
