@@ -1764,6 +1764,7 @@
         "native/guest/raven-small/ieframe.def",
         "native/guest/raven-small/inetmib1.c",
         "native/guest/raven-small/initpki.c",
+        "native/guest/raven-small/ksuser.c",
         "native/guest/raven-small/logoncli.def",
         "native/guest/raven-small/lz32.c",
         "native/guest/raven-small/magnification.c",
