@@ -264,3 +264,100 @@ static void formats(IDirectInputDevice8W *device, BOOL mouse)
 	TRY("again");
 #undef TRY
 }
+
+static void level(IDirectInputDevice8W *device, const char *what, HWND owner, DWORD flags)
+{
+	const HRESULT result = GUARD(IDirectInputDevice8_SetCooperativeLevel(device, owner, flags));
+	note("level %s %lx %08lx\n", what, flags, result);
+}
+
+static void levels(IDirectInputDevice8W *device)
+{
+	for (DWORD flags = 0; flags < 32; ++flags)
+		level(device, "window", window, flags);
+	for (DWORD flags = 0; flags < 16; ++flags)
+		level(device, "nobody", NULL, flags);
+	level(device, "child", child, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	level(device, "desktop", GetDesktopWindow(), DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	level(device, "stray", (HWND)(ULONG_PTR)0x1234, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	level(device, "stray", (HWND)(ULONG_PTR)0x1234, DISCL_NONEXCLUSIVE | DISCL_FOREGROUND);
+	level(device, "window", window, 32 | DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	level(device, "window", window, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+}
+
+static void pump(void)
+{
+	MSG message;
+	for (int turn = 0; turn < 40; ++turn) {
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+			DispatchMessageW(&message);
+		Sleep(10);
+	}
+}
+
+static void press(WORD key, WORD scan, DWORD flags)
+{
+	INPUT input = {INPUT_KEYBOARD};
+	input.ki.wVk = key;
+	input.ki.wScan = scan;
+	input.ki.dwFlags = flags;
+	SendInput(1, &input, sizeof input);
+}
+
+static void move(LONG x, LONG y, LONG wheel, DWORD flags)
+{
+	INPUT input = {INPUT_MOUSE};
+	input.mi.dx = x;
+	input.mi.dy = y;
+	input.mi.mouseData = wheel;
+	input.mi.dwFlags = flags;
+	SendInput(1, &input, sizeof input);
+}
+
+static void data(IDirectInputDevice8W *device, const char *what, DWORD size, DWORD room, BOOL store, DWORD flags)
+{
+	DIDEVICEOBJECTDATA items[16];
+	DWORD count = room;
+	memset(items, 0, sizeof items);
+	const HRESULT result = GUARD(IDirectInputDevice8_GetDeviceData(device, size, store ? items : NULL, &count, flags));
+	note("data %s %d %lx %08lx %ld:", what, room, flags, result, count);
+	DWORD before = 0;
+	for (DWORD at = 0; store && SUCCEEDED(result) && at < count && at < room; ++at) {
+		const DIDEVICEOBJECTDATA *item = (const DIDEVICEOBJECTDATA *)((const BYTE *)items + at * size);
+		note(" %d=%ld%s", item->dwOfs, item->dwData, at && item->dwSequence == before ? "=" : at && (LONG)(item->dwSequence - before) <= 0 ? "!" : "");
+		before = item->dwSequence;
+		if (size == sizeof *item)
+			note("%s", item->uAppData == 0 ? "" : item->uAppData == (UINT_PTR)-1 ? "~" : "?");
+	}
+	note("\n");
+}
+
+static void state(IDirectInputDevice8W *device, const char *what, DWORD size)
+{
+	BYTE bytes[256];
+	memset(bytes, 0xcc, sizeof bytes);
+	const HRESULT result = GUARD(IDirectInputDevice8_GetDeviceState(device, size, bytes));
+	note("state %s %d %08lx:", what, size, result);
+	for (DWORD at = 0; at < size && SUCCEEDED(result); ++at)
+		if (bytes[at])
+			note(" %d=%d", at, bytes[at]);
+	note("\n");
+}
+
+static void acquire(IDirectInputDevice8W *device, const char *what)
+{
+	const HRESULT result = GUARD(IDirectInputDevice8_Acquire(device));
+	note("acquire %s %08lx\n", what, result);
+}
+
+static void unacquire(IDirectInputDevice8W *device, const char *what)
+{
+	const HRESULT result = GUARD(IDirectInputDevice8_Unacquire(device));
+	note("release %s %08lx\n", what, result);
+}
+
+static void poll(IDirectInputDevice8W *device, const char *what)
+{
+	const HRESULT result = GUARD(IDirectInputDevice8_Poll(device));
+	note("poll %s %08lx\n", what, result);
+}
