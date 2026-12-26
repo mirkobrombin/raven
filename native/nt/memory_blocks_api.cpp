@@ -146,3 +146,52 @@ void resize_block(ApiCall &call, GuestAllocator &allocator, bool global)
 }
 
 }
+
+void register_block_api(ApiRegistry &registry, GuestAllocator &allocator)
+{
+	for (const bool global : {false, true}) {
+		const std::string heap = global ? "Global" : "Local";
+		registry.add(heap + "Alloc", 2, [&allocator, global](ApiCall &call) {
+			if (!global && call.u32(0) & ~local_flags) {
+				call.fail(error_invalid_parameter);
+				return;
+			}
+			if (const auto block = allocate_block(allocator, global, call.u32(0), call[1]))
+				call.ret(block);
+			else
+				call.fail(error_not_enough_memory);
+		});
+		registry.add(heap + "Free", 1, [&allocator](ApiCall &call) {
+			if (call[0] && !allocator.release(call[0]))
+				call.fail(error_invalid_handle, call[0]);
+			else
+				call.ret(0);
+		});
+		registry.add(heap + "Lock", 1, [&allocator](ApiCall &call) { lock_block(call, allocator); });
+		registry.add(heap + "Unlock", 1, [&allocator, global](ApiCall &call) { unlock_block(call, allocator, global); });
+		registry.add(heap + "ReAlloc", 3, [&allocator, global](ApiCall &call) { resize_block(call, allocator, global); });
+		registry.add(heap + "Size", 1, [&allocator](ApiCall &call) {
+			const auto size = allocator.size(allocator.data(call[0]));
+			if (size == UINT64_MAX)
+				call.fail(error_invalid_handle);
+			else
+				call.ret(size);
+		});
+		registry.add(heap + "Handle", 1, [&allocator](ApiCall &call) {
+			if (allocator.size(call[0]) == UINT64_MAX)
+				call.fail(error_invalid_handle);
+			else
+				call.ret(allocator.handle(call[0]));
+		});
+		registry.add(heap + "Flags", 1, [&allocator](ApiCall &call) {
+			const auto size = allocator.size(allocator.data(call[0]));
+			const auto *const marks = allocator.marks(call[0]);
+			if (size == UINT64_MAX)
+				call.fail(error_invalid_handle, invalid_flag);
+			else
+				call.ret(!marks ? 0 : *marks | (size ? 0 : discarded_flag));
+		});
+	}
+}
+
+}
