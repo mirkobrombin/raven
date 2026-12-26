@@ -289,46 +289,6 @@ CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *curr
 	return (unsigned char *)previous;
 }
 
-CRT int wctomb(char *to, wchar_t character)
-{
-	BOOL lost = FALSE;
-	int length;
-	if (!to)
-		return 0;
-	length = WideCharToMultiByte(CP_ACP, 0, &character, 1, to, 5, NULL, &lost);
-	if (!length || lost) {
-		*_errno() = 42;
-		return -1;
-	}
-	return length;
-}
-
-/* Up to `count` bytes of the ANSI form of a wide string; without a buffer, the bytes the whole of it takes. */
-CRT size_t wcstombs(char *to, const wchar_t *text, size_t count)
-{
-	BOOL lost = FALSE;
-	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, &lost);
-	char *whole;
-	if (!needed || lost) {
-		*_errno() = 42;
-		return (size_t)-1;
-	}
-	if (!to)
-		return (size_t)needed - 1;
-	whole = malloc((size_t)needed);
-	if (!whole)
-		return (size_t)-1;
-	WideCharToMultiByte(CP_ACP, 0, text, -1, whole, needed, NULL, NULL);
-	if (count > (size_t)needed - 1) {
-		memcpy(to, whole, (size_t)needed);
-		count = (size_t)needed - 1;
-	} else {
-		memcpy(to, whole, count);
-	}
-	free(whole);
-	return count;
-}
-
 CRT int _vscprintf(const char *text, va_list arguments) { return __stdio_common_vsprintf(PRINT_OLDER, NULL, 0, text, NULL, arguments); }
 
 /* The local time as hh:mm:ss, and the local date as mm/dd/yy. */

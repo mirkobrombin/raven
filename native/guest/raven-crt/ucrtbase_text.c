@@ -52,13 +52,8 @@ OWN(int, _wcsnset_s)(wchar_t *text, size_t size, wchar_t c, size_t count)
 
 OWN(int, _wcsset_s)(wchar_t *text, size_t size, wchar_t c) { return raven_crt__wcsnset_s(text, size, c, (size_t)-1); }
 
-/* ---- collation, which is the order of the codes here ---- */
+/* ---- collation ---- */
 
-OWN(int, _stricoll)(const char *a, const char *b) { return _stricmp(a, b); }
-OWN(int, _strncoll)(const char *a, const char *b, size_t count) { return strncmp(a, b, count); }
-OWN(int, _strnicoll)(const char *a, const char *b, size_t count) { return _strnicmp(a, b, count); }
-OWN(int, _wcsncoll)(const wchar_t *a, const wchar_t *b, size_t count) { return wcsncmp(a, b, count); }
-OWN(int, _wcsnicoll)(const wchar_t *a, const wchar_t *b, size_t count) { return _wcsnicmp(a, b, count); }
 OWN(int, _mbsnbcoll)(const unsigned char *a, const unsigned char *b, size_t bytes) { return _mbsnbcmp(a, b, bytes); }
 OWN(int, _mbsnbicoll)(const unsigned char *a, const unsigned char *b, size_t bytes) { return _mbsnbicmp(a, b, bytes); }
 
@@ -74,50 +69,9 @@ OWN(int, __iswcsym)(wint_t c) { return c == '_' || iswalnum(c); }
 OWN(int, _tolower)(int c) { return c - 'A' + 'a'; }
 OWN(int, _toupper)(int c) { return c - 'a' + 'A'; }
 
-OWN(int, wctob)(wint_t c)
-{
-	char bytes[4];
-	const wchar_t wide = (wchar_t)c;
-	BOOL replaced = FALSE;
-	if (c == 0xffff)
-		return -1;
-	if (c < 0x80)
-		return (int)c;
-	return WideCharToMultiByte(CP_ACP, 0, &wide, 1, bytes, sizeof bytes, NULL, &replaced) == 1 && !replaced ? (unsigned char)bytes[0] : -1;
-}
-
 /* The two conversions a program can name: 1 to capitals, 2 to small letters. */
 OWN(unsigned short, wctrans)(const char *name) { return !strcmp(name, "toupper") ? 1 : !strcmp(name, "tolower") ? 2 : 0; }
 OWN(wint_t, towctrans)(wint_t c, unsigned short conversion) { return conversion == 1 ? towupper(c) : towlower(c); }
-
-/* Text up to and including its end; the source pointer follows what was converted, and is cleared once all was. */
-OWN(size_t, wcsrtombs)(char *to, const wchar_t **from, size_t count, void *state)
-{
-	size_t done = 0;
-	for (const wchar_t *at = *from;; ++at) {
-		char bytes[4];
-		BOOL replaced = FALSE;
-		const int size = !*at ? 1 : WideCharToMultiByte(CP_ACP, 0, at, 1, bytes, sizeof bytes, NULL, GetACP() == CP_UTF8 ? NULL : &replaced);
-		if (size <= 0 || replaced) {
-			if (to)
-				*from = at;
-			set_errno(42);
-			return (size_t)-1;
-		}
-		if (to && done + (size_t)size > count) {
-			*from = at;
-			return done;
-		}
-		if (to)
-			memcpy(to + done, *at ? bytes : "", (size_t)size);
-		if (!*at) {
-			if (to)
-				*from = NULL;
-			return done;
-		}
-		done += (size_t)size;
-	}
-}
 
 /* ---- error messages ---- */
 
