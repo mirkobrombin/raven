@@ -3272,50 +3272,81 @@ raven_prelude_string_\name:
 	movzx eax, word ptr [r8 + rcx * 2]
 	movzx ebx, word ptr [r10 + rcx * 2]
 	cmp eax, 0x80
-	jae .Lstring_compare_d8
-	cmp ebx, 0x80
-	jae .Lstring_compare_d8
-	/* A hyphen or an apostrophe is set aside unless the flags ask otherwise, which the runtime knows how to do. */
-	cmp eax, 0x2d
-	je .Lstring_compare_d8
-	cmp eax, 0x27
-	je .Lstring_compare_d8
-	cmp ebx, 0x2d
-	je .Lstring_compare_d8
-	cmp ebx, 0x27
-	je .Lstring_compare_d8
+	jae .Lstring_\name\()_give_up
+	cmp eax, ebx
+	je .Lstring_\name\()_same
+	/* Only letters and digits differ in a way that one character tells. */
+	test edi, edi
+	je .Lstring_\name\()_give_up
 	lea esi, [rax - 0x61]
 	cmp esi, 0x19
-	ja .Lstring_compare_7b
+	ja .Lstring_\name\()_folded
 	sub eax, 0x20
-.Lstring_compare_7b:
+.Lstring_\name\()_folded:
 	lea esi, [rbx - 0x61]
 	cmp esi, 0x19
-	ja .Lstring_compare_86
+	ja .Lstring_\name\()_other_folded
 	sub ebx, 0x20
-.Lstring_compare_86:
+.Lstring_\name\()_other_folded:
 	cmp eax, ebx
-	jb .Lstring_compare_c2
-	ja .Lstring_compare_c9
+	je .Lstring_\name\()_same
+	lea esi, [rax - 0x41]
+	cmp esi, 0x19
+	jbe .Lstring_\name\()_known
+	lea esi, [rax - 0x30]
+	cmp esi, 0x9
+	ja .Lstring_\name\()_give_up
+.Lstring_\name\()_known:
+	lea esi, [rbx - 0x41]
+	cmp esi, 0x19
+	jbe .Lstring_\name\()_both_known
+	lea esi, [rbx - 0x30]
+	cmp esi, 0x9
+	ja .Lstring_\name\()_give_up
+.Lstring_\name\()_both_known:
+	cmp eax, ebx
+	jb .Lstring_\name\()_less
+	jmp .Lstring_\name\()_greater
+.Lstring_\name\()_same:
 	inc rcx
-	jmp .Lstring_compare_4d
-.Lstring_compare_91:
+	jmp .Lstring_\name\()_next
+.Lstring_\name\()_ended:
 	cmp r9, r11
-	jb .Lstring_compare_c2
-	ja .Lstring_compare_c9
-	test edx, 0x10000011
-	jne .Lstring_compare_d0
+	je .Lstring_\name\()_cases
+	/* The longer text comes after if what it goes on with is a letter or a digit. */
+	test edi, edi
+	je .Lstring_\name\()_give_up
+	mov rsi, r8
+	cmp r9, r11
+	ja .Lstring_\name\()_rest
+	mov rsi, r10
+.Lstring_\name\()_rest:
+	movzx eax, word ptr [rsi + rcx * 2]
+	lea ebx, [rax - 0x30]
+	cmp ebx, 0x9
+	jbe .Lstring_\name\()_longer
+	or eax, 0x20
+	lea ebx, [rax - 0x61]
+	cmp ebx, 0x19
+	ja .Lstring_\name\()_give_up
+.Lstring_\name\()_longer:
+	cmp r9, r11
+	jb .Lstring_\name\()_less
+	jmp .Lstring_\name\()_greater
+.Lstring_\name\()_cases:
+	test edx, 0x11
+	jne .Lstring_\name\()_equal
 	xor ecx, ecx
-.Lstring_compare_a2:
+.Lstring_\name\()_next_case:
 	cmp rcx, r9
-	je .Lstring_compare_d0
+	je .Lstring_\name\()_equal
 	movzx eax, word ptr [r8 + rcx * 2]
 	movzx ebx, word ptr [r10 + rcx * 2]
 	cmp eax, ebx
-	jne .Lstring_compare_ba
+	jne .Lstring_\name\()_case
 	inc rcx
-	jmp .Lstring_compare_a2
-.Lstring_compare_ba:
+	jmp .Lstring_\name\()_next_case
+.Lstring_\name\()_case:
 	lea esi, [rax - 0x41]
 	cmp esi, 0x19
 	jbe .Lstring_compare_c9
