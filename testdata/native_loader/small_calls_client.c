@@ -825,12 +825,6 @@ void raven_entry(void)
 	show_names();
 	show_provider();
 	show_counters();
-#if defined(__i386__) && !defined(SHOW_LINES)
-	/* 32-bit programs have OpenGL only from a library given to them, so these last lines are left out. */
-	measured_line = measured_count;
-	(void)show_scaled;
-#else
 	show_scaled();
-#endif
 	measured_end();
 }
