@@ -176,3 +176,71 @@ static void process_choice(int way)
 	in_thread();
 	note("\n");
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const HMODULE user = LoadLibraryA("user32.dll"), core = LoadLibraryA("shcore.dll");
+#define FIND(name, from, symbol) name = (void *)GetProcAddress(from, symbol)
+	FIND(valid, user, "IsValidDpiAwarenessContext");
+	FIND(equal, user, "AreDpiAwarenessContextsEqual");
+	FIND(awareness, user, "GetAwarenessFromDpiAwarenessContext");
+	FIND(resolution, user, "GetDpiFromDpiAwarenessContext");
+	FIND(set_thread, user, "SetThreadDpiAwarenessContext");
+	FIND(get_thread, user, "GetThreadDpiAwarenessContext");
+	FIND(set_process, user, "SetProcessDpiAwarenessContext");
+	FIND(window_context, user, "GetWindowDpiAwarenessContext");
+	FIND(of_process, user, "GetDpiAwarenessContextForProcess");
+	FIND(of_system, user, "GetDpiForSystem");
+	FIND(of_window, user, "GetDpiForWindow");
+	FIND(set_internal, user, "SetProcessDpiAwarenessInternal");
+	FIND(get_internal, user, "GetProcessDpiAwarenessInternal");
+	FIND(set_level, core, "SetProcessDpiAwareness");
+	FIND(get_level, core, "GetProcessDpiAwareness");
+	const char *line = GetCommandLineA();
+	const char *at = line + lstrlenA(line);
+	while (at > line && at[-1] >= '0' && at[-1] <= '9')
+		--at;
+	if (*at && at > line && at[-1] == '=') {
+		int way = 0;
+		while (*at)
+			way = way * 10 + (*at++ - '0');
+		/* A child says its one line itself. */
+		measured_line = 72 + way;
+		process_choice(way);
+		return measured_bad;
+	}
+	note("start");
+	show_state();
+	note(" system %d\n", of_system());
+	ranges();
+	meanings();
+	threads();
+	while (measured_line < 72)
+		note("\n");
+	for (int way = 0; way < 2 * (7 + (int)ARRAYSIZE(some)); ++way) {
+		char command[600], file[400];
+		GetModuleFileNameA(NULL, file, 400);
+		wsprintfA(command, "\"%s\" way=%d", file, way);
+		STARTUPINFOA start = {sizeof start};
+		start.dwFlags = STARTF_USESTDHANDLES;
+		start.hStdOutput = start.hStdError = GetStdHandle(STD_OUTPUT_HANDLE);
+		PROCESS_INFORMATION child;
+		DWORD bad = 1;
+		if (CreateProcessA(NULL, command, NULL, NULL, TRUE, 0, NULL, NULL, &start, &child)) {
+			WaitForSingleObject(child.hProcess, 20000);
+			GetExitCodeProcess(child.hProcess, &bad);
+			CloseHandle(child.hThread);
+			CloseHandle(child.hProcess);
+		}
+		measured_bad += bad;
+#ifndef SHOW_LINES
+		++measured_line;
+#endif
+	}
+	measured_end();
+	return 0;
+}
