@@ -248,3 +248,57 @@ static void show_lists(void)
 }
 
 /* ---- arrays that grow ---- */
+
+typedef struct {
+	DWORD items;
+	BYTE *memory;
+	DWORD room;
+	BYTE step, item;
+	BYTE flags;
+} growing;
+
+static void show_growing(const char *what, const growing *array, const void *first)
+{
+	char text[128];
+	const DWORD bytes = min(array->items * array->item, 100u);
+	CopyMemory(text, array->memory, bytes);
+	text[bytes] = 0;
+	note("%s: %lu of %lu", what, array->items, array->room);
+	note(", step %d, size %d, flags %d", array->step, array->item, array->flags);
+	note(", %s '%s'\n", array->memory == first ? "first" : "own", text);
+}
+
+/* The library still has the numbers, but no longer takes an array. */
+static void show_arrays(void)
+{
+	BOOL (WINAPI *start)(DWORD size, DWORD step, growing *array, void *memory, DWORD room) = numbered(208);
+	BOOL (WINAPI *end)(growing *array) = numbered(209);
+	DWORD (WINAPI *insert)(growing *array, DWORD where, const void *item) = numbered(210);
+	BOOL (WINAPI *drop)(growing *array, DWORD where) = numbered(211);
+	char first[16] = "abcdefgh";
+	growing array = {0, (BYTE *)first, 4, 1, 4, 0};
+	SetLastError(77);
+	const BOOL started = start(4, 3, &array, first, 4);
+	note("start %d", started);
+	note(" %lu", GetLastError());
+	note("\n");
+	show_growing("new", &array, first);
+	array.items = 1;
+	const DWORD where = insert(&array, 0, "new1");
+	note("insert %ld\n", where);
+	show_growing("now", &array, first);
+	const BOOL dropped = drop(&array, 0);
+	note("drop %d\n", dropped);
+	show_growing("now", &array, first);
+	const BOOL ended = end(&array);
+	note("end %d\n", ended);
+	show_growing("now", &array, first);
+}
+
+/* ---- text ---- */
+
+#define FOUND(call, text) \
+	do { \
+		found = (void *)(call); \
+		note(#call ": %d\n", found ? (int)((found - (const BYTE *)(text)) / sizeof *(text)) : -1); \
+	} while (0)
