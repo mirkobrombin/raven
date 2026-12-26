@@ -187,3 +187,97 @@ critical_section::critical_section()
 }
 
 critical_section::~critical_section() {}
+
+void critical_section::lock()
+{
+	if (!as<Exclusive>(this).lock(INFINITE))
+		throw improper_lock("Lock already taken");
+}
+
+bool critical_section::try_lock()
+{
+	return as<Exclusive>(this).try_lock();
+}
+
+bool critical_section::try_lock_for(unsigned int milliseconds)
+{
+	Exclusive &own = as<Exclusive>(this);
+	if (own.owner == current_context())
+		throw improper_lock("Lock already taken");
+	return own.lock(milliseconds);
+}
+
+void critical_section::unlock()
+{
+	as<Exclusive>(this).unlock();
+}
+
+critical_section::native_handle_type critical_section::native_handle()
+{
+	return *this;
+}
+
+critical_section::scoped_lock::scoped_lock(critical_section &section) : _M_critical_section(section)
+{
+	section.lock();
+}
+
+critical_section::scoped_lock::~scoped_lock()
+{
+	_M_critical_section.unlock();
+}
+
+reader_writer_lock::reader_writer_lock()
+{
+	memset(this, 0, sizeof(*this));
+}
+
+reader_writer_lock::~reader_writer_lock() {}
+
+void reader_writer_lock::lock()
+{
+	Shared &own = as<Shared>(this);
+	ThreadContext *context = current_context();
+	Waiter waiter{context, nullptr, 0};
+	{
+		Guard hold(own.guard);
+		if (own.writer == context)
+			throw improper_lock("Lock already taken");
+		if (!own.writer && !own.reading) {
+			own.writer = context;
+			return;
+		}
+		own.writers.add(waiter);
+	}
+	context->wait(waiter, INFINITE);
+}
+
+bool reader_writer_lock::try_lock()
+{
+	Shared &own = as<Shared>(this);
+	ThreadContext *context = current_context();
+	Guard hold(own.guard);
+	if (own.writer || own.reading)
+		return false;
+	own.writer = context;
+	return true;
+}
+
+void reader_writer_lock::lock_read()
+{
+	Shared &own = as<Shared>(this);
+	ThreadContext *context = current_context();
+	Waiter waiter{context, nullptr, 0};
+	{
+		Guard hold(own.guard);
+		if (own.writer == context)
+			throw improper_lock("Lock already taken as a writer");
+		if (!own.writer && !own.writers.first) {
+			++own.reading;
+			return;
+		}
+		waiter.next = own.readers;
+		own.readers = &waiter;
+	}
+	context->wait(waiter, INFINITE);
+}
