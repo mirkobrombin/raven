@@ -1,0 +1,1 @@
+native_texts -ladvapi32 -luser32
