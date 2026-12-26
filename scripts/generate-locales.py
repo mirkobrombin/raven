@@ -103,7 +103,7 @@ OWN = {
     "ko-KR": {"short_date": "yyyy-MM-dd", "date_separator": "-"}, "es-ES": {"short_date": "dd/MM/yyyy", "money_negative": "8"},
     "nl-NL": {"short_date": "d-M-yyyy", "date_separator": "-"}, "da-DK": {"short_date": "dd-MM-yyyy", "date_separator": "-"},
     "en-GB": {"long_date": "dd MMMM yyyy"},
-    "ru-RU": {"time": "H:mm:ss", "short_time": "H:mm"}, "th-TH": {"long_date": "d MMMM yyyy", "time": "H:mm:ss", "short_time": "H:mm"}, "tr-TR": {"short_date": "d.MM.yyyy"}, "en-US": {"money_negative": "0"}, "en-AU": {"short_date": "d/MM/yyyy"},
+    "ru-RU": {"long_date": "d MMMM yyyy 'г.'", "time": "H:mm:ss", "short_time": "H:mm"}, "th-TH": {"long_date": "d MMMM yyyy", "time": "H:mm:ss", "short_time": "H:mm"}, "tr-TR": {"short_date": "d.MM.yyyy"}, "en-US": {"money_negative": "0"}, "en-AU": {"short_date": "d/MM/yyyy"},
 }
 # Short names of days, from Monday on, and of months, and the whole names of months, where Windows has its own.
 OWN_NAMES = {
