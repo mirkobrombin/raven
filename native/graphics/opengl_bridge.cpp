@@ -1294,6 +1294,44 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		const auto bytes = input<uint8_t>(call, call[6], size);
 		call.ret(uint64_t(int64_t(gluBuild2DMipmaps(call.u32(0), call.i32(1), call.i32(2), call.i32(3), call.u32(4), call.u32(5), bytes.data()))));
 	});
+	// gluScaleImage(format, width, height, type, from, to width, to height, to type, to)
+	registry.add("gluScaleImage", 9, [&s](ApiCall &call) {
+		if (!s.contexts.contains(s.selected(call).context)) {
+			call.ret(GL_OUT_OF_MEMORY);
+			return;
+		}
+		s.activate(call);
+		const GLint width = call.i32(1), height = call.i32(2), new_width = call.i32(5), new_height = call.i32(6);
+		if (width < 0 || height < 0 || new_width < 0 || new_height < 0) {
+			call.ret(GLU_INVALID_VALUE);
+			return;
+		}
+		if (!width || !height || !new_width || !new_height) {
+			call.ret(0);
+			return;
+		}
+		// The library of Windows knows no type that packs a pixel's parts into one number.
+		const auto packed = [](GLenum type) { return (type >= 0x8032 && type <= 0x8036) || (type >= 0x8362 && type <= 0x8368); };
+		if (packed(call.u32(3)) || packed(call.u32(7))) {
+			call.ret(GLU_INVALID_ENUM);
+			return;
+		}
+		size_t size = 0, new_size = 0;
+		try {
+			size = pixel_size(width, height, 1, call.u32(0), call.u32(3), false);
+			new_size = pixel_size(new_width, new_height, 1, call.u32(0), call.u32(7), true);
+		} catch (const std::runtime_error &) {
+			call.ret(GLU_INVALID_ENUM);
+			return;
+		}
+		const auto from = call.read(call[4], size);
+		// What lies between the rows stays the program's.
+		auto to = call.read(call[8], new_size);
+		const auto status = gluScaleImage(call.u32(0), width, height, call.u32(3), from.data(), new_width, new_height, call.u32(7), to.data());
+		if (!status)
+			call.write(call[8], to);
+		call.ret(uint32_t(status));
+	});
 	for (const auto [name, function] : {std::pair{"gluProject", &gluProject}, {"gluUnProject", gluUnProject}})
 		add(name, 9, [function](ApiCall &call) {
 			const auto floating = call.process.api_float_arguments();

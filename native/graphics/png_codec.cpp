@@ -28,4 +28,21 @@ Pixels decode_png(std::span<const uint8_t> bytes)
 	return pixels;
 }
 
+std::string encode_png(const Pixels &pixels)
+{
+	png_image image{};
+	image.version = PNG_IMAGE_VERSION;
+	image.width = pixels.width;
+	image.height = pixels.height;
+	image.format = PNG_FORMAT_RGBA;
+	png_alloc_size_t size = 0;
+	if (!png_image_write_to_memory(&image, nullptr, &size, 0, pixels.rgba.data(), 0, nullptr))
+		return {};
+	std::string bytes(size, '\0');
+	if (!png_image_write_to_memory(&image, bytes.data(), &size, 0, pixels.rgba.data(), 0, nullptr))
+		return {};
+	bytes.resize(size);
+	return bytes;
+}
+
 }
