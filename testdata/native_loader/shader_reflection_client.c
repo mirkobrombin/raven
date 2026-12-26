@@ -474,3 +474,45 @@ static void nothing(void)
 		note("\n");
 	}
 	own->lpVtbl->Release(own);
+}
+
+__declspec(dllexport) void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const HMODULE library = LoadLibraryA("d3dcompiler_47.dll");
+	compile = (void *)GetProcAddress(library, "D3DCompile");
+	reflect = (void *)GetProcAddress(library, "D3DReflect");
+	blob_part = (void *)GetProcAddress(library, "D3DGetBlobPart");
+	strip = (void *)GetProcAddress(library, "D3DStripShader");
+	set_blob_part = (void *)GetProcAddress(library, "D3DSetBlobPart");
+	refusals();
+	nothing();
+	statistics();
+	for (int at = 0; at < ARRAYSIZE(reflected_shaders); ++at) {
+		ID3D11ShaderReflection *own = NULL;
+		parts(at);
+		const HRESULT status = reflect(reflected_code + reflected_places[at], (reflected_places[at + 1] - reflected_places[at]) * 4, &own_reflection, (void **)&own);
+		note("reflect %s %x\n", reflected_shaders[at].name, (UINT)status);
+		if (own) {
+			describe(reflected_shaders[at].name, own, TRUE);
+			own->lpVtbl->Release(own);
+		}
+	}
+	for (int at = 0; at < ARRAYSIZE(reflected_shaders); ++at) {
+		ID3DBlob *code = NULL;
+		const char *const text = reflected_shaders[at].source;
+		const HRESULT status = compile(text, lstrlenA(text), "own", NULL, NULL, "main", reflected_shaders[at].target, 0, 0, &code, NULL);
+		note("compile %s %x\n", reflected_shaders[at].name, (UINT)status);
+		ID3D11ShaderReflection *own = NULL;
+		if (code && SUCCEEDED(reflect(code->lpVtbl->GetBufferPointer(code), code->lpVtbl->GetBufferSize(code), &own_reflection, (void **)&own))) {
+			describe(reflected_shaders[at].name, own, FALSE);
+			own->lpVtbl->Release(own);
+		}
+		if (code)
+			code->lpVtbl->Release(code);
+	}
+	measured_end();
+}
