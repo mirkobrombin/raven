@@ -92,3 +92,23 @@ EXPORT HRESULT WINAPI KsCreateAllocator2(HANDLE pin, void *framing, HANDLE *made
 	const HRESULT error = ready(pin, made);
 	return FAILED(error) ? error : HRESULT_FROM_WIN32(KsCreateAllocator(pin, framing, made));
 }
+
+EXPORT HRESULT WINAPI KsCreateClock2(HANDLE pin, void *clock, HANDLE *made)
+{
+	const HRESULT error = ready(pin, made);
+	return FAILED(error) ? error : HRESULT_FROM_WIN32(KsCreateClock(pin, clock, made));
+}
+
+EXPORT HRESULT WINAPI KsCreateTopologyNode2(HANDLE filter, void *node, ACCESS_MASK access, HANDLE *made)
+{
+	const HRESULT error = ready(filter, made);
+	return FAILED(error) ? error : HRESULT_FROM_WIN32(KsCreateTopologyNode(filter, node, access, made));
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
