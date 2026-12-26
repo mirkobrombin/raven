@@ -989,6 +989,20 @@ bool NativeProcess::State::covers(uint64_t address, size_t size, int protection)
 	return true;
 }
 
+// Empties the x87 and vector registers of an extended state, as Windows starts a thread; the control words and the memory keys stay.
+static void clear_vectors(std::vector<uint8_t> &xstate)
+{
+	constexpr size_t registers = 32, registers_end = 416, present = 512;
+	constexpr uint64_t kept = 0x203;
+	std::fill(xstate.begin() + registers, xstate.begin() + registers_end, uint8_t(0));
+	if (xstate.size() < present + 8)
+		return;
+	uint64_t parts = 0;
+	std::memcpy(&parts, xstate.data() + present, sizeof parts);
+	parts &= kept;
+	std::memcpy(xstate.data() + present, &parts, sizeof parts);
+}
+
 NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::string &bootstrap,
 	std::chrono::milliseconds setup_timeout, NativeMode mode, uint64_t stack_reserve) : state(std::make_unique<State>())
 {
@@ -1071,7 +1085,10 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 	registers.orig_rax = uint64_t(-1);
 	registers.eflags = 0x202;
 	trace(PTRACE_SETREGS, child.pid(), &registers);
-	context();
+	// The threads the runtime starts later are copies of this one.
+	auto fresh = context();
+	clear_vectors(fresh.xstate);
+	set_task_xstate(child.pid(), fresh.xstate);
 	if (std::getenv("RAVEN_PARALLEL")) {
 		child.enable_parallel();
 		// This task only executes owned memory gates, including while every Windows thread is running.
@@ -2571,6 +2588,7 @@ NativeThreadState NativeProcess::new_thread(uint64_t stack_top, uint64_t teb)
 	state->require_stopped();
 	NativeThreadState thread{};
 	thread.context = context();
+	clear_vectors(thread.context.xstate);
 	if (state->mode == NativeMode::x86) {
 		// Every thread owns an LDT entry, so a switch only reloads registers.
 		const uint32_t entry = state->ldt_entries++;

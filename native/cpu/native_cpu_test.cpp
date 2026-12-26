@@ -774,6 +774,10 @@ int main(int argc, char **argv)
 		bytes = fixture({0x48, 0x89, 0xe0, 0x83, 0xe0, 15, 0x48, 0xc7, 0x44, 0x24, 32, 1, 0, 0, 0, 0xc3});
 		result = run(bytes);
 		check(result.stop == raven::NativeStop::returned && result.value == 8, "Windows x64 stack contract differs");
+		// movq rax, xmm6; movq rcx, xmm7; or rax, rcx; ret: a program finds nothing of the runtime in the vector registers.
+		bytes = fixture({0x66, 0x48, 0x0f, 0x7e, 0xf0, 0x66, 0x48, 0x0f, 0x7e, 0xf9, 0x48, 0x09, 0xc8, 0xc3});
+		result = run(bytes);
+		check(result.stop == raven::NativeStop::returned && result.value == 0, "a program starts with used vector registers");
 		bytes = fixture({0xc7, 0x05, 0xf6, 0x1f, 0, 0, 0x52, 0, 0, 0, 0xc3});
 		{
 			const raven::PEImage image(bytes);
