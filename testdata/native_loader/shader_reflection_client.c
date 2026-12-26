@@ -194,3 +194,87 @@ static void refusals(void)
 			memcpy(broken, code, size);
 			whole += 4;
 		} else if (way == 5) {
+			memcpy(broken, code, size);
+			*(DWORD *)((BYTE *)broken + broken[8]) = *(const DWORD *)(code + from[9]);
+		} else {
+			memcpy(broken, code, size);
+			memset(broken + 1, 0, 16);
+		}
+		if (way) {
+			broken[6] = whole;
+			seal(broken, whole);
+		}
+		blob = NULL;
+		note("arranged %d", way);
+		const HRESULT status = blob_part(broken, whole, D3D_BLOB_INPUT_SIGNATURE_BLOB, 0, &blob);
+		note(" part %x", (UINT)status);
+		if (SUCCEEDED(status) && blob)
+			show_container(blob);
+		note(" strip %x", (UINT)strip(broken, whole, 0, &blob));
+		made = NULL;
+		note(" reflect %x\n", (UINT)reflect(broken, whole, &own_reflection, &made));
+	}
+	made = (void *)1;
+	note("reflect no place %x", (UINT)reflect(code, size, &own_reflection, NULL));
+	note(" no data %x", (UINT)reflect(NULL, size, &own_reflection, &made));
+	note(" as unknown %x", (UINT)reflect(code, size, &IID_IUnknown, &made));
+	note(" %d", made == (void *)1);
+	made = (void *)1;
+	note(" older %x", (UINT)reflect(code, size, &older_reflection, &made));
+	note(" %d\n", made == (void *)1);
+	static const BYTE own[] = "a word of our own";
+	static const UINT kinds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 0x8000, 0x8001, 0x8002};
+	for (int kind = 0; kind < ARRAYSIZE(kinds); ++kind) {
+		blob = NULL;
+		const HRESULT status = set_blob_part(code, size, kinds[kind], 0, own, sizeof own, &blob);
+		note("set %x %x", kinds[kind], (UINT)status);
+		if (SUCCEEDED(status) && blob)
+			show_container(blob);
+		note("\n");
+	}
+	note("set refused %x", (UINT)set_blob_part(NULL, size, D3D_BLOB_PRIVATE_DATA, 0, own, sizeof own, &blob));
+	note(" %x", (UINT)set_blob_part(code, size, D3D_BLOB_PRIVATE_DATA, 1, own, sizeof own, &blob));
+	note(" %x", (UINT)set_blob_part(code, size, D3D_BLOB_PRIVATE_DATA, 0, NULL, 4, &blob));
+	note(" %x", (UINT)set_blob_part(code, size, D3D_BLOB_PRIVATE_DATA, 0, own, 0, &blob));
+	note(" %x\n", (UINT)set_blob_part(code, size, D3D_BLOB_PRIVATE_DATA, 0, own, sizeof own, NULL));
+}
+
+static const char *text_of(const char *text)
+{
+	return text ? text : "(none)";
+}
+
+static void show_type(ID3D11ShaderReflectionType *type, int depth)
+{
+	D3D11_SHADER_TYPE_DESC desc = {0};
+	const HRESULT status = type->lpVtbl->GetDesc(type, &desc);
+	if (FAILED(status)) {
+		note(" type %x", (UINT)status);
+		return;
+	}
+	note(" [%d %d", desc.Class, desc.Type);
+	note(" %dx%d", desc.Rows, desc.Columns);
+	note(" of %d members %d at %d", desc.Elements, desc.Members, desc.Offset);
+	note(" %s", text_of(desc.Name));
+	note(" interfaces %d", type->lpVtbl->GetNumInterfaces(type));
+	ID3D11ShaderReflectionType *const base = type->lpVtbl->GetBaseClass(type), *const under = type->lpVtbl->GetSubType(type);
+	D3D11_SHADER_TYPE_DESC other = {0};
+	note(" base %s", !base ? "null" : FAILED(base->lpVtbl->GetDesc(base, &other)) ? "refused" : text_of(other.Name));
+	other.Name = NULL;
+	note(" sub %s", !under ? "null" : FAILED(under->lpVtbl->GetDesc(under, &other)) ? "refused" : text_of(other.Name));
+	for (UINT member = 0; member < desc.Members && depth < 4; ++member) {
+		note(" %s", text_of(type->lpVtbl->GetMemberTypeName(type, member)));
+		show_type(type->lpVtbl->GetMemberTypeByIndex(type, member), depth + 1);
+	}
+	note("]");
+}
+
+static void show_parameter(const char *kind, UINT index, const D3D11_SIGNATURE_PARAMETER_DESC *desc)
+{
+	note("  %s %d", kind, index);
+	note(" %s%d", text_of(desc->SemanticName), desc->SemanticIndex);
+	note(" register %d value %d", desc->Register, desc->SystemValueType);
+	note(" type %d mask %x", desc->ComponentType, desc->Mask);
+	note(" uses %x stream %d", desc->ReadWriteMask, desc->Stream);
+	note(" least %d\n", desc->MinPrecision);
+}
