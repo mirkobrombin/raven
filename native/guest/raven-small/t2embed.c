@@ -704,3 +704,82 @@ static LONG read_font(document_reader *from, const document_head *head, const WC
 	}
 	return error;
 }
+
+static LONG install(const byte_buffer *font, HANDLE *reference)
+{
+	font_table tables[MOST_FONT_TABLES];
+	DWORD count = 0;
+	loaded_font *const made = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *made);
+	if (!made)
+		return NO_MEMORY;
+	if (!(made->held = AddFontMemResourceEx(font->bytes, font->size, NULL, &count))) {
+		HeapFree(GetProcessHeap(), 0, made);
+		return NOT_INSTALLED;
+	}
+	const DWORD held = read_tables(font->bytes, font->size, tables);
+	read_name(table_of(tables, held, FONT_TAG('n', 'a', 'm', 'e')), NAME_FAMILY, made->name, ARRAYSIZE(made->name));
+	AcquireSRWLockExclusive(&lock);
+	made->next = fonts;
+	fonts = made;
+	ReleaseSRWLockExclusive(&lock);
+	*reference = made;
+	return 0;
+}
+
+static LONG open_document(ULONG *kind, ULONG *status, stream_call read, const document_reader *begun, const place_name *opened, document_reader *from, document_head *head)
+{
+	if (!kind)
+		return NO_PRIVATE_STATUS;
+	if (!status)
+		return NO_STATUS;
+	if (!read)
+		return NO_STREAM;
+	*from = *begun;
+	*status = 0;
+	const LONG error = read_head(from, opened, head);
+	if (!error && head->flags & SOME_CHARACTERS)
+		*status = STATUS_SUBSET;
+	return error;
+}
+
+/* The fonts are the process's own whatever is asked, since nobody else would know when the document is closed. */
+EXPORT LONG WINAPI TTLoadEmbeddedFont(HANDLE *reference, ULONG flags, ULONG *kind, ULONG wanted, ULONG *status, stream_call read, void *stream, LPWSTR name, LPSTR narrow_name, place_name *opened)
+{
+	const document_reader begun = {read, stream, FALSE};
+	document_reader from;
+	document_head head;
+	byte_buffer font = {0};
+	WCHAR other[LF_FULLFACESIZE];
+	if (!reference)
+		return NO_REFERENCE;
+	LONG error = open_document(kind, status, read, &begun, opened, &from, &head);
+	if (error)
+		return error;
+	if (!name && narrow_name && widen(narrow_name, other, ARRAYSIZE(other)))
+		name = other;
+	if (!(error = read_font(&from, &head, name && *name ? name : NULL, &font)))
+		error = install(&font, reference);
+	buffer_free(&font);
+	if (!error)
+		*kind = kind_of_rights(head.rights);
+	return error;
+}
+
+EXPORT LONG WINAPI TTGetEmbeddedFontInfo(ULONG flags, ULONG *kind, ULONG wanted, ULONG *status, stream_call read, void *stream, place_name *opened)
+{
+	const document_reader begun = {read, stream, FALSE};
+	document_reader from;
+	document_head head;
+	const LONG error = open_document(kind, status, read, &begun, opened, &from, &head);
+	if (!error)
+		*kind = kind_of_rights(head.rights);
+	return error;
+}
+
+static loaded_font **find_font(HANDLE reference)
+{
+	loaded_font **place = &fonts;
+	while (*place && (HANDLE)*place != reference)
+		place = &(*place)->next;
+	return place;
+}
