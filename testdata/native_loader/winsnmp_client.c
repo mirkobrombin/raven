@@ -143,3 +143,48 @@ static UINT last(void)
 }
 
 /* ---- Before the library is started ---- */
+
+static void before(void)
+{
+	smiUINT32 mode = 77, version[5] = {9, 9, 9, 9, 9};
+	smiOID name = {0};
+	UINT answer = SnmpGetTranslateMode(&mode);
+	note("before: mode %u %u error %u\n", answer, mode, SnmpGetLastError(NULL));
+	answer = SnmpStrToOid("1.3.6", &name);
+	note("before: name %u error %u\n", answer, SnmpGetLastError(NULL));
+	const HSNMP_SESSION opened = SnmpOpen(NULL, 0);
+	note("before: session %d error %u\n", opened != NULL, SnmpGetLastError(NULL));
+	const HSNMP_ENTITY entity = SnmpStrToEntity(NULL, "127.0.0.1");
+	note("before: entity %d error %u\n", entity != NULL, SnmpGetLastError(NULL));
+	answer = SnmpCleanup();
+	note("before: cleanup %u error %u\n", answer, SnmpGetLastError(NULL));
+	answer = SnmpStartup(NULL, NULL, NULL, NULL, NULL);
+	note("start into nothing: %u error %u\n", answer, SnmpGetLastError(NULL));
+	answer = SnmpCleanup();
+	note("cleanup: %u error %u\n", answer, SnmpGetLastError(NULL));
+	answer = SnmpStartup(&version[0], &version[1], &version[2], &version[3], &version[4]);
+	note("start: %u version %u.%u level %u translation %u repeating %u\n", answer, version[0], version[1], version[2], version[3], version[4]);
+	answer = SnmpStartup(&version[0], &version[1], &version[2], &version[3], &version[4]);
+	note("start again: %u error %u\n", answer, SnmpGetLastError(NULL));
+	answer = SnmpCleanup();
+	note("cleanup: %u\n", answer);
+	answer = SnmpStrToOid("1.3.6", &name);
+	note("still started: %u error %u\n", answer, SnmpGetLastError(NULL));
+	SnmpStartup(&version[0], &version[1], &version[2], &version[3], &version[4]);
+	for (UINT wanted = 0; wanted < 5; ++wanted) {
+		const UINT set = SnmpSetTranslateMode(wanted), set_error = SnmpGetLastError(NULL);
+		answer = SnmpGetTranslateMode(&mode);
+		note("translation %u: %u error %u then %u %u\n", wanted, set, set_error, answer, mode);
+	}
+	for (UINT wanted = 0; wanted < 3; ++wanted) {
+		const UINT set = SnmpSetRetransmitMode(wanted), set_error = SnmpGetLastError(NULL);
+		answer = SnmpGetRetransmitMode(&mode);
+		note("repeating %u: %u error %u then %u %u\n", wanted, set, set_error, answer, mode);
+	}
+	answer = SnmpGetRetransmitMode(NULL);
+	note("repeating into nothing: %u error %u\n", answer, SnmpGetLastError(NULL));
+	SnmpSetTranslateMode(SNMPAPI_TRANSLATED);
+	SnmpSetRetransmitMode(SNMPAPI_ON);
+}
+
+/* ---- Names ---- */
