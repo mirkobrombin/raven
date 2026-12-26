@@ -91,3 +91,95 @@ static SNMPAPI_STATUS fail(HANDLE session, SNMPAPI_STATUS error)
 	last_error = error;
 	return SNMPAPI_FAILURE;
 }
+
+static object *found(HANDLE handle, BYTE kind)
+{
+	const UINT_PTR at = (UINT_PTR)handle - 1;
+	if (!started)
+		fail(NULL, SNMPAPI_NOT_INITIALIZED);
+	else if (!handle || at >= object_room || !objects[at] || objects[at]->kind != kind)
+		fail(NULL, missing[kind]);
+	else
+		return objects[at];
+	return NULL;
+}
+
+static object *make(HANDLE session, BYTE kind)
+{
+	object *made = SnmpUtilMemAlloc(sizeof *made);
+	UINT at = 0;
+	while (at < object_room && objects[at])
+		++at;
+	if (made && at == object_room) {
+		const UINT room = object_room ? object_room * 2 : 32;
+		object **const grown = SnmpUtilMemReAlloc(objects, room * sizeof *grown);
+		if (grown) {
+			ZeroMemory(grown + object_room, (room - object_room) * sizeof *grown);
+			objects = grown;
+			object_room = room;
+		} else {
+			SnmpUtilMemFree(made);
+			made = NULL;
+		}
+	}
+	if (!made) {
+		fail(session, SNMPAPI_ALLOC_ERROR);
+		return NULL;
+	}
+	made->kind = kind;
+	made->handle = (HANDLE)(UINT_PTR)(at + 1);
+	made->session = kind == OBJECT_SESSION ? made->handle : session;
+	return objects[at] = made;
+}
+
+/* ---- Names and values ---- */
+
+static BOOL is_text(UINT kind)
+{
+	return kind == SNMP_SYNTAX_OCTETS || kind == SNMP_SYNTAX_IPADDR || kind == SNMP_SYNTAX_OPAQUE || kind == SNMP_SYNTAX_NSAPADDR || kind == SNMP_SYNTAX_BITS;
+}
+
+static BOOL copy_text(AsnOctetString *to, const void *bytes, UINT count)
+{
+	ZeroMemory(to, sizeof *to);
+	if (!count || !bytes)
+		return TRUE;
+	if (!(to->stream = SnmpUtilMemAlloc(count)))
+		return FALSE;
+	CopyMemory(to->stream, bytes, count);
+	to->length = count;
+	to->dynamic = TRUE;
+	return TRUE;
+}
+
+static BOOL copy_name(AsnObjectIdentifier *to, const UINT *ids, UINT count)
+{
+	ZeroMemory(to, sizeof *to);
+	if (!count || !ids)
+		return TRUE;
+	if (!(to->ids = SnmpUtilMemAlloc(count * sizeof *ids)))
+		return FALSE;
+	CopyMemory(to->ids, ids, count * sizeof *ids);
+	to->idLength = count;
+	return TRUE;
+}
+
+static void free_value(AsnAny *value)
+{
+	if (is_text(value->asnType))
+		SnmpUtilMemFree(value->asnValue.string.stream);
+	else if (value->asnType == SNMP_SYNTAX_OID)
+		SnmpUtilMemFree(value->asnValue.object.ids);
+	ZeroMemory(value, sizeof *value);
+	value->asnType = SNMP_SYNTAX_NULL;
+}
+
+static void free_values(SnmpVarBindList *list)
+{
+	for (UINT at = 0; at < list->len; ++at) {
+		SnmpUtilMemFree(list->list[at].name.ids);
+		free_value(&list->list[at].value);
+	}
+	SnmpUtilMemFree(list->list);
+	ZeroMemory(list, sizeof *list);
+}
