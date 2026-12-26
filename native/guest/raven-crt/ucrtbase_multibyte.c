@@ -332,8 +332,15 @@ static int mb_store(unsigned char *to, size_t size, size_t start, const unsigned
 	if (cut && !truncate) {
 		memcpy(to + start, from, size - start);
 		*to = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
+	}
+	/* Half a character at the end is left out and told of. */
+	const size_t whole = bytes ? mb_whole(from, bytes) : 0;
+	if (!cut && whole < bytes) {
+		memcpy(to + start, from, whole);
+		to[start + whole] = to[start + whole + 1] = 0;
+		set_errno(42);
+		return 42;
 	}
 	if (cut)
 		bytes = mb_whole(from, size - start - 1);
@@ -360,11 +367,11 @@ OWN(int, _mbsncat_s)(unsigned char *to, size_t size, const unsigned char *from, 
 }
 OWN(int, _mbsnbcpy_s)(unsigned char *to, size_t size, const unsigned char *from, size_t bytes)
 {
-	return mb_store(to, size, 0, from, from ? mb_whole(from, bytes) : bytes != 0, bytes == (size_t)-1);
+	return mb_store(to, size, 0, from, from ? strnlen((const char *)from, bytes) : bytes != 0, bytes == (size_t)-1);
 }
 OWN(int, _mbsnbcat_s)(unsigned char *to, size_t size, const unsigned char *from, size_t bytes)
 {
-	return mb_store(to, size, mb_length(to, size), from, from ? mb_whole(from, bytes) : bytes != 0, bytes == (size_t)-1);
+	return mb_store(to, size, mb_length(to, size), from, from ? strnlen((const char *)from, bytes) : bytes != 0, bytes == (size_t)-1);
 }
 
 /* ---- fills ---- */
@@ -393,8 +400,18 @@ OWN(unsigned char *, _mbsnset)(unsigned char *text, unsigned code, size_t count)
 	return mb_fill(text, code, count < length / size ? count * size : length);
 }
 
-OWN(unsigned char *, _mbslwr)(unsigned char *text) { mb_change_case(text, (size_t)-1, mb_lower); return text; }
-OWN(unsigned char *, _mbsupr)(unsigned char *text) { mb_change_case(text, (size_t)-1, mb_upper); return text; }
+OWN(unsigned char *, _mbslwr)(unsigned char *text)
+{
+	if (text)
+		mb_change_case(text, (size_t)-1, mb_lower);
+	return text;
+}
+OWN(unsigned char *, _mbsupr)(unsigned char *text)
+{
+	if (text)
+		mb_change_case(text, (size_t)-1, mb_upper);
+	return text;
+}
 
 OWN(unsigned char *, _mbstok)(unsigned char *text, const unsigned char *separators)
 {
