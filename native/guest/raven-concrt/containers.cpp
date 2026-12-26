@@ -83,3 +83,64 @@ size_t segment_of(size_t index)
 		throw std::range_error("Index is inside segment which failed to be allocated");
 	}
 }
+
+class Vector {
+public:
+	Vector(void *vector, size_t element_size) : vector_(vector), own_(*static_cast<VectorStorage *>(vector)), element_size_(element_size) {}
+
+	// The first block is as large as the first request for room.
+	void begin_with(size_t segments)
+	{
+		if (!own_.first_block)
+			InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(&own_.first_block), reinterpret_cast<void *>(segments), nullptr);
+	}
+
+	// Makes the segment's memory when `index` is its first element, and waits for the thread that makes it otherwise.
+	char *segment(size_t number, bool make)
+	{
+		if (number >= few_segments)
+			use_table();
+		void *volatile *place = own_.segments + number;
+		if (make && !*place) {
+			const size_t together = own_.first_block;
+			if (number < together) {
+				if (!number)
+					make_together(together);
+			} else {
+				store(place, allocate(size_of(number)));
+			}
+		}
+		Concurrency::details::_SpinWaitBackoffNone spin(Concurrency::details::_UnderlyingYield);
+		while (!*place)
+			spin._SpinOnce();
+		if (reinterpret_cast<ULONG_PTR>(*place) <= no_memory)
+			throw std::bad_alloc();
+		return static_cast<char *>(*place);
+	}
+
+	char *element(size_t index)
+	{
+		const size_t number = segment_of(index);
+		return segment(number, false) + (index - base_of(number)) * element_size_;
+	}
+
+	// Calls a function for each run of elements that lie together.
+	template <class Function>
+	void each_run(size_t begin, size_t end, bool make, Function function)
+	{
+		while (begin < end) {
+			const size_t number = segment_of(begin);
+			const size_t start = base_of(number);
+			const size_t stop = (std::min)(end, start + size_of(number));
+			char *memory = segment(number, make && begin == start);
+			function(memory + (begin - start) * element_size_, stop - begin, begin);
+			begin = stop;
+		}
+	}
+
+	void grow(size_t begin, size_t end, void(__cdecl *init)(void *, const void *, size_t), const void *source)
+	{
+		begin_with(segment_of(end - 1) + 1);
+		// The segment of the first block that others wait for must be made even when this range begins inside a later one of them.
+		each_run(begin, end, true, [&](char *memory, size_t count, size_t) { init(memory, source, count); });
+	}
