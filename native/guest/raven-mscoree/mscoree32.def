@@ -1,3 +1,0 @@
-EXPORTS
-	raven_mscoree_shim_interface @24 NONAME
-	raven_mscoree_version = raven_mscoree_version@4 @142 NONAME

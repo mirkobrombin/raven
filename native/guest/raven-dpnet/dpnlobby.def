@@ -1,5 +1,0 @@
-; The lobby of DirectPlay 8 had a library of its own, which only leads to dpnet.dll.
-EXPORTS
-	DirectPlay8LobbyCreate = dpnet.DirectPlay8LobbyCreate
-	DllCanUnloadNow = dpnet.DllCanUnloadNow PRIVATE
-	DllGetClassObject = dpnet.DllGetClassObject PRIVATE
