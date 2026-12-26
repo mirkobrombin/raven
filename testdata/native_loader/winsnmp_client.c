@@ -573,3 +573,83 @@ static void entities(void)
 }
 
 /* ---- Messages as bytes ---- */
+
+static smiOCTETS copied(const smiOCTETS *given)
+{
+	static BYTE room[1024];
+	const smiOCTETS made = {given->len, room};
+	CopyMemory(room, given->ptr, given->len);
+	return made;
+}
+
+static void bytes(void)
+{
+	static const int kinds[] = {SNMP_PDU_GET, SNMP_PDU_GETNEXT, SNMP_PDU_RESPONSE, SNMP_PDU_SET, SNMP_PDU_GETBULK, SNMP_PDU_INFORM, SNMP_PDU_TRAP, SNMP_PDU_V1TRAP};
+	const smiOCTETS text = {6, (smiLPBYTE)"public"};
+	const HSNMP_VBL list = one_value(-129);
+	SnmpSetTranslateMode(SNMPAPI_TRANSLATED);
+	const HSNMP_CONTEXT known = SnmpStrToContext(session, &text);
+	note("public translated: %d\n", known != NULL);
+	for (UINT mode = 1; mode < 3; ++mode) {
+		SnmpSetTranslateMode(mode);
+		const HSNMP_ENTITY here = SnmpStrToEntity(session, "127.0.0.1"), there = SnmpStrToEntity(session, "127.0.0.2");
+		const HSNMP_CONTEXT context = SnmpStrToContext(session, &text);
+		for (int at = 0; at < (int)ARRAYSIZE(kinds); ++at) {
+			const HSNMP_PDU pdu = SnmpCreatePdu(session, kinds[at], 0x1234, 1, 2, list);
+			smiOCTETS message = {0};
+			UINT answer = SnmpEncodeMsg(session, here, there, context, pdu, &message);
+			UINT error = last();
+			note("mode %u message %x: %u error %u %u:", mode, kinds[at], answer, answer ? 0 : error, answer ? message.len : 0);
+			if (answer) {
+				note_bytes(message.ptr, message.len);
+				HSNMP_ENTITY from = NULL, to = NULL;
+				HSNMP_CONTEXT with = NULL;
+				HSNMP_PDU read = NULL;
+				const smiOCTETS copy = copied(&message);
+				answer = SnmpDecodeMsg(session, &from, &to, &with, &read, &copy);
+				error = last();
+				note(" read %u error %u from %d to %d with %d", answer, answer ? 0 : error, from != NULL, to != NULL, with != NULL);
+				if (answer) {
+					note_pdu(read);
+					SnmpFreePdu(read);
+				}
+				answer = SnmpFreeDescriptor(SNMP_SYNTAX_OCTETS, &message);
+				note(" freed %u", answer);
+			}
+			note("\n");
+			SnmpFreePdu(pdu);
+		}
+		SnmpFreeContext(context);
+		SnmpFreeEntity(here);
+		SnmpFreeEntity(there);
+	}
+	static smiBYTE damaged[][16] = {{0x30, 0x03, 0x02, 0x01, 0x00}, {0x30, 0x80}, {0x04, 0x00}, {0}};
+	for (int at = 0; at < (int)ARRAYSIZE(damaged); ++at) {
+		const smiOCTETS message = {at ? 2 : 5, damaged[at]};
+		HSNMP_PDU read = NULL;
+		const UINT answer = SnmpDecodeMsg(session, NULL, NULL, NULL, &read, &message);
+		note("damaged %d: %u error %u\n", at, answer, last());
+	}
+	SnmpFreeVbl(list);
+}
+
+/* ---- Questions to an agent, which answers from its own list ---- */
+
+static SOCKET agent;
+static volatile LONG silent, asked;
+static BYTE question[2048];
+static volatile int question_size;
+static HANDLE arrived;
+static struct { HWND window; UINT message; WPARAM kind; LPARAM request; LPVOID data; BOOL same; } news;
+
+static SNMPAPI_STATUS CALLBACK heard(HSNMP_SESSION from, HWND window, UINT message, WPARAM kind, LPARAM request, LPVOID data)
+{
+	news.window = window;
+	news.message = message;
+	news.kind = kind;
+	news.request = request;
+	news.data = data;
+	news.same = from == session;
+	SetEvent(arrived);
+	return SNMPAPI_SUCCESS;
+}
