@@ -1,7 +1,0 @@
-; The functions of netapi32.dll for jobs at a time, under the library that newer programs import them from.
-LIBRARY schedcli.dll
-EXPORTS
-	NetScheduleJobAdd = netapi32.NetScheduleJobAdd
-	NetScheduleJobDel = netapi32.NetScheduleJobDel
-	NetScheduleJobEnum = netapi32.NetScheduleJobEnum
-	NetScheduleJobGetInfo = netapi32.NetScheduleJobGetInfo
