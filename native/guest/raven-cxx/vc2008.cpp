@@ -363,3 +363,14 @@ OLDER_EXPORT void __cdecl _Xinvalid(const char *message)
 {
 	throw invalid_argument(message);
 }
+
+OLDER_EXPORT void __cdecl _Xoutrange()
+{
+	throw out_of_range("invalid array<T, N> subscript");
+}
+
+}
+
+}
+
+#endif
