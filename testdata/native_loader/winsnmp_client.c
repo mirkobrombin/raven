@@ -281,3 +281,101 @@ static void names(void)
 /* ---- Sessions ---- */
 
 static SNMPAPI_STATUS CALLBACK heard(HSNMP_SESSION from, HWND window, UINT message, WPARAM kind, LPARAM request, LPVOID data);
+
+static void sessions(void)
+{
+	HSNMP_SESSION opened = SnmpOpen(NULL, 0);
+	note("no window: %d error %u\n", opened != NULL, SnmpGetLastError(NULL));
+	if (opened)
+		SnmpClose(opened);
+	opened = SnmpOpen((HWND)1, WM_USER);
+	note("no such window: %d error %u\n", opened != NULL, SnmpGetLastError(NULL));
+	if (opened)
+		SnmpClose(opened);
+	opened = SnmpOpen(GetDesktopWindow(), WM_USER);
+	note("another's window: %d error %u\n", opened != NULL, SnmpGetLastError(NULL));
+	if (opened)
+		SnmpClose(opened);
+	opened = SnmpCreateSession(NULL, 0, NULL, NULL);
+	note("neither window nor function: %d error %u\n", opened != NULL, SnmpGetLastError(NULL));
+	if (opened)
+		SnmpClose(opened);
+	opened = SnmpCreateSession(NULL, 5, heard, NULL);
+	note("function and number: %d error %u\n", opened != NULL, SnmpGetLastError(NULL));
+	if (opened)
+		SnmpClose(opened);
+	opened = SnmpCreateSession((HWND)1, 0, NULL, NULL);
+	note("window without number: %d error %u\n", opened != NULL, SnmpGetLastError(NULL));
+	if (opened)
+		SnmpClose(opened);
+	UINT answer = SnmpClose((HSNMP_SESSION)0x1234);
+	note("close another: %u error %u\n", answer, SnmpGetLastError(NULL));
+	answer = SnmpClose(NULL);
+	note("close nothing: %u error %u\n", answer, SnmpGetLastError(NULL));
+	answer = SnmpGetLastError((HSNMP_SESSION)0x1234);
+	note("error of another: %u\n", answer);
+	session = SnmpCreateSession(NULL, 0, heard, (LPVOID)0x4242);
+	note("function: %d error %u\n", session != NULL, SnmpGetLastError(NULL));
+}
+
+/* ---- Lists of values ---- */
+
+static void lists(void)
+{
+	static smiBYTE bytes[] = {1, 2, 0xff, 0}, address[] = {127, 0, 0, 1};
+	static smiUINT32 ids[] = {1, 3, 6, 1, 2, 1, 1, 1, 0}, other_ids[] = {1, 3, 6, 1, 4, 1, 311};
+	const smiOID name = {ARRAYSIZE(ids), ids};
+	smiVALUE values[] = {{.syntax = SNMP_SYNTAX_INT, .value.sNumber = -5}, {.syntax = SNMP_SYNTAX_OCTETS, .value.string = {sizeof bytes, bytes}},
+		{.syntax = SNMP_SYNTAX_NULL}, {.syntax = SNMP_SYNTAX_OID, .value.oid = {ARRAYSIZE(other_ids), other_ids}},
+		{.syntax = SNMP_SYNTAX_IPADDR, .value.string = {4, address}}, {.syntax = SNMP_SYNTAX_CNTR32, .value.uNumber = 0xfffffff0},
+		{.syntax = SNMP_SYNTAX_GAUGE32, .value.uNumber = 7}, {.syntax = SNMP_SYNTAX_TIMETICKS, .value.uNumber = 0x80000000},
+		{.syntax = SNMP_SYNTAX_OPAQUE, .value.string = {3, bytes}}, {.syntax = SNMP_SYNTAX_CNTR64, .value.hNumber = {0x80000001, 2}},
+		{.syntax = SNMP_SYNTAX_UINT32, .value.uNumber = 8}, {.syntax = SNMP_SYNTAX_NOSUCHOBJECT}, {.syntax = SNMP_SYNTAX_NOSUCHINSTANCE},
+		{.syntax = SNMP_SYNTAX_ENDOFMIBVIEW}, {.syntax = SNMP_SYNTAX_BITS, .value.string = {2, bytes}}, {.syntax = SNMP_SYNTAX_NSAPADDR, .value.string = {2, bytes}},
+		{.syntax = 0x77, .value.uNumber = 9}, {.syntax = SNMP_SYNTAX_OCTETS, .value.string = {0, NULL}}, {.syntax = SNMP_SYNTAX_OID, .value.oid = {0, NULL}}};
+	for (int at = 0; at < (int)ARRAYSIZE(values); ++at) {
+		const HSNMP_VBL list = SnmpCreateVbl(session, &name, &values[at]);
+		const UINT error = last();
+		note("list of %x: %d error %u", values[at].syntax, list != NULL, error);
+		if (list) {
+			note_list(list);
+			SnmpFreeVbl(list);
+		}
+		note("\n");
+	}
+	HSNMP_VBL list = SnmpCreateVbl(session, &name, NULL);
+	note("without a value: %d", list != NULL);
+	note_list(list);
+	note("\n");
+	SnmpFreeVbl(list);
+	list = SnmpCreateVbl(NULL, &name, NULL);
+	note("without a session: %d error %u\n", list != NULL, SnmpGetLastError(NULL));
+	list = SnmpCreateVbl(session, NULL, &values[0]);
+	UINT error = last();
+	note("a value without a name: %d error %u\n", list != NULL, error);
+	if (list) {
+		note_list(list);
+		note("\n");
+		SnmpFreeVbl(list);
+	}
+	list = SnmpCreateVbl(session, NULL, NULL);
+	UINT answer = SnmpCountVbl(list);
+	error = last();
+	note("empty: %d count %u error %u\n", list != NULL, answer, error);
+	for (UINT index = 0; index < 3; ++index) {
+		smiOID got = {0};
+		smiVALUE value = {0};
+		answer = SnmpGetVb(list, index, &got, &value);
+		error = last();
+		note("value %u of none: %u error %u\n", index, answer, error);
+	}
+	answer = SnmpDeleteVb(list, 1);
+	error = last();
+	note("delete from none: %u error %u\n", answer, error);
+	static const UINT places[] = {2, 1, 0, 0, 2, 9, 1};
+	for (int at = 0; at < (int)ARRAYSIZE(places); ++at) {
+		answer = SnmpSetVb(list, places[at], &name, &values[at]);
+		error = last();
+		note("put at %u: %u error %u", places[at], answer, error);
+		note_list(list);
+		note("\n");
