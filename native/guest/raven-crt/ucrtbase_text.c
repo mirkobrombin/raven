@@ -25,32 +25,29 @@ OWN(wchar_t *, _wcsnset)(wchar_t *text, wchar_t c, size_t count)
 OWN(char *, _strset)(char *text, int c) { return raven_crt__strnset(text, c, (size_t)-1); }
 OWN(wchar_t *, _wcsset)(wchar_t *text, wchar_t c) { return raven_crt__wcsnset(text, c, (size_t)-1); }
 
-/* The secure fills empty a buffer whose text does not end inside it. */
-OWN(int, _strnset_s)(char *text, size_t size, int c, size_t count)
-{
-	if (!text || !size || strnlen(text, size) == size) {
-		if (text && size)
-			*text = 0;
-		set_errno(22);
-		return 22;
+/* The secure fills empty a buffer whose text does not end inside it, once they have written over what they found. */
+#define SECURE_FILL(name, character) \
+	static int name(character *text, size_t size, character c, size_t count) \
+	{ \
+		if (!text && !size && !count) \
+			return 0; \
+		if (!text || !size) \
+			return refuse(22); \
+		size_t at = 0; \
+		for (; at < size && text[at]; ++at) \
+			if (at < count && at + 1 < size) \
+				text[at] = c; \
+		if (at < size) \
+			return 0; \
+		text[0] = 0; \
+		return refuse(22); \
 	}
-	raven_crt__strnset(text, c, count);
-	return 0;
-}
-
-OWN(int, _wcsnset_s)(wchar_t *text, size_t size, wchar_t c, size_t count)
-{
-	if (!text || !size || wcsnlen(text, size) == size) {
-		if (text && size)
-			*text = 0;
-		set_errno(22);
-		return 22;
-	}
-	raven_crt__wcsnset(text, c, count);
-	return 0;
-}
-
-OWN(int, _wcsset_s)(wchar_t *text, size_t size, wchar_t c) { return raven_crt__wcsnset_s(text, size, c, (size_t)-1); }
+SECURE_FILL(fill_text, char)
+SECURE_FILL(fill_wide_text, wchar_t)
+OWN(int, _strnset_s)(char *text, size_t size, int c, size_t count) { return fill_text(text, size, (char)c, count); }
+OWN(int, _strset_s)(char *text, size_t size, int c) { return fill_text(text, size, (char)c, (size_t)-1); }
+OWN(int, _wcsnset_s)(wchar_t *text, size_t size, wchar_t c, size_t count) { return fill_wide_text(text, size, c, count); }
+OWN(int, _wcsset_s)(wchar_t *text, size_t size, wchar_t c) { return fill_wide_text(text, size, c, (size_t)-1); }
 
 /* ---- collation ---- */
 
@@ -75,17 +72,34 @@ OWN(wint_t, towctrans)(wint_t c, unsigned short conversion) { return conversion 
 
 /* ---- error messages ---- */
 
-/* The message of the last error behind the program's own words, or alone, as a line. */
+/* The words of the last error behind the program's own, which are left out when there is no room for all of it. */
+OWN(int, _strerror_s)(char *buffer, size_t size, const char *words)
+{
+	const char *const message = strerror(*_errno());
+	const size_t length = strlen(message), own = words && *words ? strlen(words) : 0;
+	size_t used = 0;
+	if (!buffer || !size)
+		return refuse(22);
+	if (own && own + 2 + length < size) {
+		memcpy(buffer, words, own);
+		buffer[own] = ':';
+		buffer[own + 1] = ' ';
+		used = own + 2;
+	}
+	const size_t kept = length < size - used ? length : size - used - 1;
+	memcpy(buffer + used, message, kept);
+	buffer[used + kept] = 0;
+	return 0;
+}
+
+/* The same as a line. */
 OWN(char *, _strerror)(const char *words)
 {
 	static char line[256];
-	char *at = line, *const end = line + sizeof line - 2;
-	const char *parts[] = {words && *words ? words : "", words && *words ? ": " : "", strerror(*_errno())};
-	for (size_t part = 0; part < 3; ++part)
-		for (const char *from = parts[part]; *from && at < end; ++from)
-			*at++ = *from;
-	*at++ = '\n';
-	*at = 0;
+	raven_crt__strerror_s(line, sizeof line - 1, words);
+	const size_t length = strlen(line);
+	line[length] = '\n';
+	line[length + 1] = 0;
 	return line;
 }
 
@@ -99,15 +113,13 @@ OWN(wchar_t *, _wcserror)(int code)
 OWN(int, __wcserror_s)(wchar_t *buffer, size_t size, const wchar_t *words)
 {
 	const char *message = strerror(*_errno());
-	const size_t length = words && *words ? wcslen(words) : 0, needed = (length ? length + 2 : 0) + strlen(message) + 2;
+	const size_t length = words && *words ? wcslen(words) : 0, needed = (length ? length + 2 : 0) + strlen(message) + 1;
 	if (!buffer || !size) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	if (needed > size) {
 		*buffer = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	if (length) {
 		memcpy(buffer, words, length * sizeof *buffer);
@@ -117,15 +129,19 @@ OWN(int, __wcserror_s)(wchar_t *buffer, size_t size, const wchar_t *words)
 	}
 	while (*message)
 		*buffer++ = (unsigned char)*message++;
-	buffer[0] = '\n';
-	buffer[1] = 0;
+	*buffer = 0;
 	return 0;
 }
 
 OWN(wchar_t *, __wcserror)(const wchar_t *words)
 {
 	static wchar_t text[256];
-	return raven_crt___wcserror_s(text, 256, words) ? NULL : text;
+	if (raven_crt___wcserror_s(text, ARRAYSIZE(text) - 1, words))
+		return NULL;
+	const size_t length = wcslen(text);
+	text[length] = '\n';
+	text[length + 1] = 0;
+	return text;
 }
 
 OWN(void, _makepath)(char *path, const char *drive, const char *folder, const char *name, const char *extension)
@@ -182,6 +198,7 @@ typedef int (__cdecl *compare_with)(void *, const void *, const void *);
 
 OWN(void *, _lfind_s)(const void *key, const void *data, unsigned *count, size_t size, compare_with compare, void *context)
 {
+	EXPECT(key && count && (data || !*count) && size && compare, NULL);
 	for (unsigned at = 0; at < *count; ++at)
 		if (!compare(context, key, (const char *)data + at * size))
 			return (char *)data + at * size;
@@ -197,13 +214,6 @@ OWN(void *, _lsearch)(const void *key, void *data, unsigned *count, unsigned siz
 
 /* ---- aligned blocks ---- */
 
-/* The caller's bytes of an aligned block: its allocation's, less what comes before it. */
-static size_t aligned_bytes(void *block)
-{
-	char *raw = ((char **)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)))[-1];
-	return HeapSize(GetProcessHeap(), 0, raw) - (size_t)((char *)block - raw);
-}
-
 static void *move_aligned(void *block, size_t size, size_t alignment, size_t offset)
 {
 	if (block && !size) {
@@ -212,7 +222,7 @@ static void *move_aligned(void *block, size_t size, size_t alignment, size_t off
 	}
 	void *moved = _aligned_offset_malloc(size, alignment, offset);
 	if (moved && block) {
-		const size_t old = aligned_bytes(block);
+		const size_t old = aligned_record(block)->size;
 		memcpy(moved, block, old < size ? old : size);
 		_aligned_free(block);
 	}
@@ -253,8 +263,7 @@ static wchar_t *wide_program_path(void)
 OWN(int, _get_wpgmptr)(wchar_t **out)
 {
 	if (!out) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	*out = wide_program_path();
 	return 0;
@@ -281,8 +290,7 @@ OWN(wchar_t **, __p__wcmdln)(void) { return &_wcmdln; }
 OWN(int, _get_fmode)(int *mode)
 {
 	if (!mode) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	*mode = *__p__fmode();
 	return 0;

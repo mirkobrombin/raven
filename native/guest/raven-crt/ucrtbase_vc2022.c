@@ -92,7 +92,7 @@ CRT int wcrtomb_s(size_t *length, char *to, size_t size, wchar_t c, void *state)
 		if (size < written) {
 			if (size)
 				to[0] = 0;
-			return 34;
+			return refuse(34);
 		}
 		memcpy(to, bytes, written);
 	}
@@ -106,11 +106,7 @@ CRT int wcrtomb_s(size_t *length, char *to, size_t size, wchar_t c, void *state)
 CRT char *asctime(const RavenTime *time)
 {
 	static char text[26];
-	if (asctime_s(text, sizeof text, time)) {
-		set_errno(22);
-		return NULL;
-	}
-	return text;
+	return asctime_s(text, sizeof text, time) ? NULL : text;
 }
 
 /* The 32-bit forms of api-ms-win-crt-time: the 64-bit calendar, held to the range a 32-bit time can name, 1970 to January 2038. */
@@ -166,13 +162,10 @@ CRT char *_ctime32(const long *time)
 /* The _s forms of ctime: a buffer too small for the 26 characters of the text gets an empty string and ERANGE. */
 static int time_text_s(char *buffer, size_t size, const long long *time)
 {
-	if (!buffer || !size)
-		return 22;
-	buffer[0] = 0;
-	if (!time || *time < 0)
-		return 22;
-	if (size < 26)
-		return 34;
+	if (buffer && size)
+		buffer[0] = 0;
+	if (!buffer || size < 26 || !time)
+		return refuse(22);
 	const char *text = _ctime64(time);
 	if (!text)
 		return 22;
@@ -219,11 +212,10 @@ CRT wchar_t *_wasctime(const RavenTime *time)
 CRT int _wasctime_s(wchar_t *buffer, size_t size, const RavenTime *time)
 {
 	char text[26];
-	if (!buffer || !size)
-		return 22;
-	buffer[0] = 0;
-	if (size < 26)
-		return 34;
+	if (buffer && size)
+		buffer[0] = 0;
+	if (!buffer || size < 26)
+		return refuse(22);
 	const int failure = asctime_s(text, sizeof text, time);
 	if (failure)
 		return failure;
@@ -255,7 +247,7 @@ CRT void _ftime32(RavenTimeB32 *out)
 CRT int _ftime32_s(RavenTimeB32 *out)
 {
 	if (!out)
-		return 22;
+		return refuse(22);
 	_ftime32(out);
 	return 0;
 }
@@ -263,7 +255,7 @@ CRT int _ftime32_s(RavenTimeB32 *out)
 CRT int _get_dstbias(long *seconds)
 {
 	if (!seconds)
-		return 22;
+		return refuse(22);
 	_tzset();
 	*seconds = _dstbias;
 	return 0;
@@ -291,10 +283,10 @@ CRT unsigned _setsystime(const RavenTime *time, unsigned milliseconds)
 static int clock_text_s(char *buffer, size_t size, char *(*make)(char *))
 {
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	if (size < 9) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	make(buffer);
 	return 0;
@@ -347,7 +339,7 @@ CRT int _futime64(int fd, const RavenUtime *times)
 {
 	const HANDLE file = (HANDLE)descriptor_handle(fd);
 	if (file == INVALID_HANDLE_VALUE) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	FILETIME access, modify;
@@ -382,7 +374,7 @@ CRT int _getmaxstdio(void) { return stream_limit; }
 CRT int _setmaxstdio(int count)
 {
 	if (count < 20 || count > 8192) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	return stream_limit = count;
@@ -394,13 +386,25 @@ CRT int _creat(const char *path, int permission) { return _open(path, 0x0001 | 0
 CRT int _wfreopen_s(void **out, const wchar_t *path, const wchar_t *mode, void *stream)
 {
 	if (!out || !mode || !stream)
-		return 22;
+		return refuse(22);
 	*out = _wfreopen(path, mode, stream);
 	return *out ? 0 : *_errno();
 }
 
 /* The permission mask new files take: only the owner's write bit means anything on Windows, but the mask is kept as given. */
 static int permission_mask;
+/* Only the owner's rights to read and to write count. */
+CRT int _umask_s(int mask, int *previous)
+{
+	if (!previous)
+		return refuse(22);
+	*previous = permission_mask;
+	if (mask & ~0600)
+		return refuse(22);
+	permission_mask = mask;
+	return 0;
+}
+
 CRT int _umask(int mask)
 {
 	const int previous = permission_mask;
@@ -432,7 +436,7 @@ CRT intptr_t _findfirst64i32(const char *pattern, RavenFind64i32 *out)
 {
 	WIN32_FIND_DATAA data;
 	if (!pattern || !out) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	HANDLE search = FindFirstFileA(pattern, &data);
@@ -637,7 +641,7 @@ CRT int _vsnprintf_s(char *buffer, size_t size, size_t count, const char *text, 
 	if (!buffer || !size || !text) {
 		if (buffer && size)
 			buffer[0] = 0;
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	const size_t room = truncate || count >= size ? size - 1 : count;
@@ -647,7 +651,7 @@ CRT int _vsnprintf_s(char *buffer, size_t size, size_t count, const char *text, 
 	if (truncate || room < size - 1)
 		return -1;
 	buffer[0] = 0;
-	set_errno(34);
+	refuse(34);
 	return -1;
 }
 
@@ -673,7 +677,7 @@ CRT intptr_t _findfirst64(const char *pattern, RavenFind64 *out)
 {
 	WIN32_FIND_DATAA data;
 	if (!pattern || !out) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	HANDLE search = FindFirstFileA(pattern, &data);
@@ -688,10 +692,9 @@ CRT intptr_t _findfirst64(const char *pattern, RavenFind64 *out)
 CRT int _findnext64(intptr_t search, RavenFind64 *out)
 {
 	WIN32_FIND_DATAA data;
-	if (!out || !FindNextFileA((HANDLE)search, &data)) {
-		set_errno(out ? 2 : 22);
-		return -1;
-	}
+	EXPECT(out && search != -1, -1);
+	if (!FindNextFileA((HANDLE)search, &data))
+		return windows_failure();
 	fill_found_64(out, &data);
 	return 0;
 }
@@ -712,7 +715,7 @@ CRT void *_popen(const char *command, const char *mode)
 	HANDLE read_end, write_end;
 	char shell[MAX_PATH];
 	if (!command || !mode || (mode[0] != 'r' && mode[0] != 'w')) {
-		set_errno(22);
+		refuse(22);
 		return NULL;
 	}
 	const int reading = mode[0] == 'r';
@@ -788,7 +791,7 @@ CRT int _pclose(void *stream)
 		}
 	ReleaseSRWLockExclusive(&command_pipes_lock);
 	if (!process) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	fclose(stream);
@@ -939,7 +942,7 @@ static intptr_t spawn_program(int mode, const wchar_t *name, const wchar_t *cons
 	wchar_t path[MAX_PATH], shell[MAX_PATH];
 	int batch = 0;
 	if (!name || !arguments || !arguments[0] || !arguments[0][0] || mode < SPAWN_WAIT || mode > SPAWN_DETACH) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	if (!find_program(name, path, &batch, search) || (batch && !command_interpreter(shell))) {
@@ -1038,7 +1041,7 @@ static intptr_t spawn_narrow(int mode, const char *name, const char *const *argu
 {
 	size_t count = 0;
 	if (!name || !arguments) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	while (arguments[count])
@@ -1104,7 +1107,7 @@ CRT intptr_t _cwait(int *status, intptr_t process, int action)
 CRT int freopen_s(void **out, const char *path, const char *mode, void *stream)
 {
 	if (!out || !mode || !stream)
-		return 22;
+		return refuse(22);
 	*out = freopen(path, mode, stream);
 	return *out ? 0 : *_errno();
 }
