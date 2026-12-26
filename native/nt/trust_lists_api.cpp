@@ -335,3 +335,101 @@ void register_subjects(ApiRegistry &registry, const SharedContexts &contexts)
 		}
 		put_blob(call, call[2], at, places[next].subject);
 		put_blob(call, call[3], at, places[next].attributes);
+		call.store_pointer(call[1], next + 1);
+		call.ret(1);
+	});
+}
+
+// ---- contexts and stores ----
+
+uint32_t place_list(CertificateStore &asked, const Encoding &encoded, uint32_t disposition, Encoding &kept)
+{
+	const auto list = parse_trust_list(encoded);
+	if (!list)
+		return error_invalid_data;
+	auto *const receiving = asked.receiving();
+	if (!receiving)
+		return error_no_receiving_store;
+	auto &store = *receiving;
+	const uint32_t error = store.read_only ? error_access_denied : place_in_store(store.trust_lists, encoded, disposition, [&](const Encoding &held) {
+		const auto other = parse_trust_list(held);
+		return other && list->same_series(*other);
+	}, [&](const Encoding &held) {
+		const auto other = parse_trust_list(held);
+		return !other || list->this_update > other->this_update;
+	}, kept);
+	if (!error)
+		store.changed();
+	return error;
+}
+
+void register_contexts(ApiRegistry &registry, KernelContext &context, const SharedContexts &contexts)
+{
+	auto &objects = context.objects;
+	const auto create = [contexts](ApiCall &call, uint32_t encoding, uint64_t bytes, uint32_t size, uint32_t flags) {
+		if (!encoding) {
+			call.fail(error_invalid_argument, 0);
+			return;
+		}
+		if (const auto made = bytes ? contexts->create(call, call.read(bytes, size), 0, flags) : 0)
+			call.ret(made);
+		else
+			call.fail(error_invalid_data, 0);
+	};
+	registry.add("CertCreateCTLContext", 3, [create](ApiCall &call) { create(call, call.u32(0), call[1], call.u32(2), 0); });
+	// CertCreateContext(type, encoding, bytes, size, flags, parameters) makes the context of any element.
+	registry.add("CertCreateContext", 6, [create, &registry](ApiCall &call) {
+		switch (call.u32(0)) {
+		case 1: call.ret(serve(registry, call, "CertCreateCertificateContext", {call[1], call[2], call[3]})); break;
+		case 2: call.ret(serve(registry, call, "CertCreateCRLContext", {call[1], call[2], call[3]})); break;
+		case 3: create(call, call.u32(1), call[2], call.u32(3), call.u32(4)); break;
+		default: call.fail(error_invalid_argument, 0); break;
+		}
+	});
+	registry.add("CertDuplicateCTLContext", 1, [contexts](ApiCall &call) { call.ret(contexts->share(call[0])); });
+	registry.add("CertFreeCTLContext", 1, [contexts](ApiCall &call) {
+		if (call[0])
+			contexts->release(call, call[0]);
+		call.ret(1);
+	});
+	const auto add = [&objects, contexts](ApiCall &call, const Encoding &encoded, uint32_t disposition, uint64_t out, bool link = false) {
+		constexpr uint32_t use_existing = 2, add_always = 4;
+		const auto store = objects.object_as<CertificateStore>(call[0]);
+		Encoding kept = encoded;
+		const uint32_t before = call.last_error();
+		if (const uint32_t error = store ? place_list(*store, encoded, disposition, kept) : call[0] ? error_invalid_handle : 0; error) {
+			call.fail(error);
+			return;
+		}
+		if (out)
+			call.store_pointer(out, contexts->create(call, kept, call[0]));
+		// The search for a list that would be the same leaves its error, and a link that needs none leaves the caller's.
+		call.set_last_error(link && disposition == add_always ? before
+			: !store || disposition == use_existing || disposition == add_always ? error_success : error_not_found);
+		call.ret(1);
+	};
+	registry.add("CertAddEncodedCTLToStore", 6, [add](ApiCall &call) {
+		if (!call.u32(1)) {
+			call.fail(error_invalid_argument);
+			return;
+		}
+		const Encoding encoded(call[2] ? call.read(call[2], call.u32(3)) : Bytes());
+		if (trust_list_in(encoded))
+			add(call, encoded, call.u32(4), call[5]);
+		else
+			call.fail(error_invalid_data);
+	});
+	// A link is the element itself, and shares its properties; otherwise the store gets one of its own.
+	for (const bool link : {false, true})
+		registry.add(link ? "CertAddCTLLinkToStore" : "CertAddCTLContextToStore", 4, [add, link](ApiCall &call) {
+			if (!call[1]) {
+				call.fail(error_invalid_argument);
+				return;
+			}
+			const auto element = certificate_encoding(call, call[1]);
+			add(call, link ? element : element.apart(), call.u32(2), call[3], link);
+		});
+	// The context is released whether or not its store still holds the list.
+	registry.add("CertDeleteCTLFromStore", 1, [&objects, contexts](ApiCall &call) {
+		if (!call[0]) {
+			call.fail(error_invalid_argument);
