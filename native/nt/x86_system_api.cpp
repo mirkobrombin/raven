@@ -16,12 +16,10 @@ constexpr std::array exported{
 	Export{"kernel32.dll", "WakeByAddressAll", 1}, Export{"kernel32.dll", "TlsAlloc", 0}, Export{"kernel32.dll", "TlsFree", 1},
 	Export{"kernel32.dll", "TlsGetValue", 1}, Export{"kernel32.dll", "TlsSetValue", 2},
 	Export{"kernel32.dll", "GetCurrentThread", 0}, Export{"kernel32.dll", "SuspendThread", 1},
-	Export{"kernel32.dll", "GetThreadContext", 2}, Export{"kernel32.dll", "SetThreadContext", 2},
-	Export{"kernel32.dll", "GetProcessAffinityMask", 3},
-	Export{"kernel32.dll", "SetProcessAffinityMask", 2}, Export{"kernel32.dll", "GetSystemInfo", 1}, Export{"kernel32.dll", "VirtualQuery", 3},
+	Export{"kernel32.dll", "VirtualQuery", 3},
 	Export{"kernel32.dll", "DuplicateHandle", 7}, Export{"kernel32.dll", "VirtualQueryEx", 4}, Export{"kernel32.dll", "SetProcessDEPPolicy", 1},
 	Export{"kernel32.dll", "CompareObjectHandles", 2}, Export{"ntdll.dll", "NtCompareObjects", 2},
-	Export{"advapi32.dll", "AllocateLocallyUniqueId", 1}, Export{"advapi32.dll", "RegNotifyChangeKeyValue", 5},
+	Export{"advapi32.dll", "RegNotifyChangeKeyValue", 5},
 	Export{"setupapi.dll", "SetupDiEnumDeviceInterfaces", 5}, Export{"setupapi.dll", "SetupDiGetClassDevsW", 4},
 	Export{"setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", 6}, Export{"setupapi.dll", "SetupDiOpenDevRegKey", 6},
 };
@@ -142,24 +140,6 @@ bool NativeX86System::dispatch(std::string_view name)
 			else
 				process.return_api(previous);
 		}
-	} else if (name == "GetThreadContext" || name == "SetThreadContext") {
-		fail(50);
-	} else if (name == "GetProcessAffinityMask") {
-		if (args[1])
-			write32(args[1], 0xf);
-		if (args[2])
-			write32(args[2], 0xf);
-		process.return_api(1);
-	} else if (name == "SetProcessAffinityMask") {
-		process.return_api(1);
-	} else if (name == "GetSystemInfo") {
-		std::vector<uint8_t> info(36);
-		const uint32_t fields[] = {0, 4096, 0x10000, 0x7ffeffff, 0xf, 4, 586, 65536, 0x0a000006};
-		for (size_t index = 0; index < 9; ++index)
-			for (size_t byte = 0; byte < 4; ++byte)
-				info[index * 4 + byte] = uint8_t(fields[index] >> (byte * 8));
-		process.write_memory(args[0], info);
-		process.return_api(0);
 	} else if (name == "VirtualQuery" || name == "VirtualQueryEx") {
 		// The shared process API queries other processes through their owner's channel.
 		const bool other = name == "VirtualQueryEx" && args[0] != 0xffffffffULL;
@@ -208,10 +188,6 @@ bool NativeX86System::dispatch(std::string_view name)
 			fail(status == 0xc0000008U ? 6 : 1656);
 		else
 			process.return_api(1);
-	} else if (name == "AllocateLocallyUniqueId") {
-		write32(args[0], unique_counter++);
-		write32(args[0] + 4, 0);
-		process.return_api(1);
 	} else if (name == "RegNotifyChangeKeyValue") {
 		process.return_api(0);
 	} else if (name == "SetupDiEnumDeviceInterfaces") {

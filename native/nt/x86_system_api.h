@@ -33,7 +33,6 @@ private:
 	// Slot 0 is taken before the program runs, as the system libraries of a Windows process take it: programs (older Rust runtimes
 	// among them) take an index of 0 for "not allocated".
 	std::vector<bool> tls_used = [] { std::vector<bool> used(1088, false); used[0] = true; return used; }();
-	uint32_t unique_counter = 1;
 	void write32(uint64_t address, uint32_t value);
 	uint32_t read32(uint64_t address);
 };
