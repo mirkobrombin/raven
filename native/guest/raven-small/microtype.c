@@ -421,3 +421,99 @@ typedef struct {
 } earlier_places;
 
 static DWORD hash_of(const BYTE *at) { return ((at[0] << 8) ^ (at[1] << 4) ^ at[2]) % HASHES; }
+
+/* The longest copy that can be made for the bytes at a place. A copy ends before the place it is for. */
+static DWORD find_copy(const earlier_places *places, const byte_buffer *window, DWORD at, DWORD reach, DWORD *distance)
+{
+	DWORD best = 0;
+	if (window->size - at < 3)
+		return 0;
+	DWORD from = places->last[hash_of(window->bytes + at)];
+	for (int tries = 0; from && tries < MOST_TRIES; ++tries, from = places->before[from - 1]) {
+		const DWORD start = from - 1, most = min(window->size - at, at - start);
+		DWORD length = 0;
+		while (length < most && window->bytes[start + length] == window->bytes[at + length])
+			++length;
+		if (length <= best || length < 3)
+			continue;
+		const DWORD distance_back = at - start - length + 1;
+		if (distance_back > reach || (length == 3 && distance_back >= DISTANT * 8))
+			continue;
+		best = length;
+		*distance = distance_back;
+	}
+	return best;
+}
+
+static void remember_place(earlier_places *places, const byte_buffer *window, DWORD at)
+{
+	if (window->size - at < 3)
+		return;
+	DWORD *const last = &places->last[hash_of(window->bytes + at)];
+	places->before[at] = *last;
+	*last = at + 1;
+}
+
+static void write_copy(block_codes *codes, bit_writer *bits, DWORD length, DWORD distance)
+{
+	const DWORD count = length - SHORTEST_COPY - (distance >= DISTANT);
+	DWORD digits = 1, chunks = 1;
+	while ((distance - 1) >> 3 * digits)
+		++digits;
+	while (count >> 2 * chunks)
+		++chunks;
+	write_code(&codes->codes, bits, PLAIN_CODES + (digits - 1) * CHUNKS + (count >> 2 * (chunks - 1)) + (chunks > 1 ? 4 : 0));
+	for (DWORD at = chunks - 1; at--;)
+		write_code(&codes->lengths, bits, ((count >> 2 * at) & 3) + (at ? 4 : 0));
+	for (DWORD at = digits; at--;)
+		write_code(&codes->distances, bits, ((distance - 1) >> 3 * at) & 7);
+}
+
+static BOOL write_block(const byte_buffer *plain, byte_buffer *out)
+{
+	byte_buffer shorter = {0}, window = {0};
+	const BOOL runs = collapse_runs(plain, &shorter);
+	const byte_buffer *const from = runs ? &shorter : plain;
+	block_codes *const codes = HeapAlloc(GetProcessHeap(), 0, sizeof *codes);
+	earlier_places *const places = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *places);
+	bit_writer bits = {out, 0, 0};
+	preload(&window);
+	buffer_add(&window, from->bytes, from->size);
+	if (places)
+		places->before = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, window.size * sizeof(DWORD));
+	const BOOL ready = codes && places && places->before && !window.failed && from->size < 1 << 24;
+	if (ready) {
+		begin_codes(codes, from->size);
+		const DWORD repeats = PLAIN_CODES + codes->digits * CHUNKS, reach = 1u << 3 * codes->digits;
+		write_bit(&bits, runs);
+		write_bits(&bits, from->size, 24);
+		for (DWORD at = 0; at < PRELOADED; ++at)
+			remember_place(places, &window, at);
+		for (DWORD at = PRELOADED, length; at < window.size; at += length) {
+			DWORD distance = 0, again = 0;
+			if ((length = find_copy(places, &window, at, reach, &distance))) {
+				write_copy(codes, &bits, length, distance);
+			} else {
+				length = 1;
+				while (again < REPEATS && window.bytes[at - 2 * (again + 1)] != window.bytes[at])
+					++again;
+				write_code(&codes->codes, &bits, again < REPEATS ? repeats + again : window.bytes[at]);
+			}
+			for (DWORD each = 0; each < length; ++each)
+				remember_place(places, &window, at + each);
+		}
+		while (bits.count)
+			write_bit(&bits, 0);
+	}
+	if (places && places->before)
+		HeapFree(GetProcessHeap(), 0, places->before);
+	if (places)
+		HeapFree(GetProcessHeap(), 0, places);
+	if (codes)
+		HeapFree(GetProcessHeap(), 0, codes);
+	buffer_free(&window);
+	buffer_free(&shorter);
+	return ready && !out->failed;
+}
+
+/* ---- numbers of one to three bytes ---- */
