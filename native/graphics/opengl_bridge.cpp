@@ -414,73 +414,6 @@ void draw_client(ApiCall &call, const std::vector<ClientArray> &arrays, int64_t 
 	glBindBuffer(GL_ARRAY_BUFFER, GLuint(buffer));
 }
 
-// The bytes a pixel of format and type takes, or zero for bitmaps, whose pixels are bits.
-size_t pixel_bytes(GLenum format, GLenum type)
-{
-	switch (type) {
-	case GL_BITMAP:
-		if (format != GL_COLOR_INDEX && format != GL_STENCIL_INDEX) throw std::runtime_error("unsupported OpenGL bitmap format");
-		return 0;
-	case GL_UNSIGNED_BYTE_3_3_2: case GL_UNSIGNED_BYTE_2_3_3_REV: return 1;
-	case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_5_6_5_REV: case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_4_4_4_4_REV:
-	case GL_UNSIGNED_SHORT_5_5_5_1: case GL_UNSIGNED_SHORT_1_5_5_5_REV: return 2;
-	case GL_UNSIGNED_INT_8_8_8_8: case GL_UNSIGNED_INT_8_8_8_8_REV: case GL_UNSIGNED_INT_10_10_10_2: case GL_UNSIGNED_INT_2_10_10_10_REV:
-	case GL_UNSIGNED_INT_10F_11F_11F_REV: case GL_UNSIGNED_INT_5_9_9_9_REV: case GL_UNSIGNED_INT_24_8: return 4;
-	case GL_FLOAT_32_UNSIGNED_INT_24_8_REV: return 8;
-	}
-	if (format == GL_DEPTH_STENCIL) throw std::runtime_error("unsupported OpenGL depth-stencil element");
-	size_t components = 0, element = 0;
-	switch (format) {
-	case GL_RED: case GL_GREEN: case GL_BLUE: case GL_ALPHA: case GL_LUMINANCE: case GL_DEPTH_COMPONENT: case GL_STENCIL_INDEX:
-	case GL_COLOR_INDEX: case GL_RED_INTEGER: case GL_GREEN_INTEGER: case GL_BLUE_INTEGER: case GL_ALPHA_INTEGER: components = 1; break;
-	case GL_RG: case GL_LUMINANCE_ALPHA: case GL_RG_INTEGER: components = 2; break;
-	case GL_RGB: case GL_BGR: case GL_RGB_INTEGER: case GL_BGR_INTEGER: components = 3; break;
-	case GL_RGBA: case GL_BGRA: case GL_RGBA_INTEGER: case GL_BGRA_INTEGER: components = 4; break;
-	default: throw std::runtime_error("unsupported OpenGL texture format");
-	}
-	switch (type) {
-	case GL_UNSIGNED_BYTE: case GL_BYTE: element = 1; break;
-	case GL_UNSIGNED_SHORT: case GL_SHORT: case GL_HALF_FLOAT: element = 2; break;
-	case GL_UNSIGNED_INT: case GL_INT: case GL_FLOAT: element = 4; break;
-	default: throw std::runtime_error("unsupported OpenGL texture element");
-	}
-	return components * element;
-}
-
-// The bytes an image of the given size spans in client memory under the pack or unpack state, from its first byte to its last.
-size_t pixel_size(GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, bool pack)
-{
-	if (width < 0 || height < 0 || depth < 0 || width > 8192 || height > 8192 || depth > 2048)
-		throw std::runtime_error("OpenGL texture dimensions exceed bounds");
-	if (!width || !height || !depth) return 0;
-	const size_t bytes_per_pixel = pixel_bytes(format, type);
-	GLint alignment = 0, row = 0, image = 0, skip_rows = 0, skip_pixels = 0, skip_images = 0;
-	glGetIntegerv(pack ? GL_PACK_ALIGNMENT : GL_UNPACK_ALIGNMENT, &alignment);
-	glGetIntegerv(pack ? GL_PACK_ROW_LENGTH : GL_UNPACK_ROW_LENGTH, &row);
-	glGetIntegerv(pack ? GL_PACK_IMAGE_HEIGHT : GL_UNPACK_IMAGE_HEIGHT, &image);
-	glGetIntegerv(pack ? GL_PACK_SKIP_ROWS : GL_UNPACK_SKIP_ROWS, &skip_rows);
-	glGetIntegerv(pack ? GL_PACK_SKIP_PIXELS : GL_UNPACK_SKIP_PIXELS, &skip_pixels);
-	glGetIntegerv(pack ? GL_PACK_SKIP_IMAGES : GL_UNPACK_SKIP_IMAGES, &skip_images);
-	if ((alignment != 1 && alignment != 2 && alignment != 4 && alignment != 8) || row < 0 || image < 0 ||
-		skip_rows < 0 || skip_pixels < 0 || skip_images < 0 || row > 8192 || image > 8192 ||
-		skip_rows > 8192 || skip_pixels > 8192 || skip_images > 2048)
-		throw std::runtime_error("OpenGL unpack state exceeds bounds");
-	const size_t pixels = size_t(row ? row : width);
-	// A bitmap row holds a bit for each pixel; skipped pixels are skipped bits.
-	const size_t stride = bytes_per_pixel ? ((pixels * bytes_per_pixel + alignment - 1) / alignment) * alignment :
-		(((pixels + 7) / 8 + alignment - 1) / alignment) * alignment;
-	const size_t last_row = bytes_per_pixel ? (size_t(skip_pixels) + width) * bytes_per_pixel : (size_t(skip_pixels) + width + 7) / 8;
-	const size_t layer = stride * size_t(image ? image : height);
-	const size_t bytes = (size_t(skip_images) + depth - 1) * layer + (size_t(skip_rows) + height - 1) * stride + last_row;
-	if (bytes > (256ULL << 20)) throw std::runtime_error("OpenGL texture upload exceeds bounds");
-	return bytes;
-}
-
-size_t unpack_size(GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type)
-{
-	return pixel_size(width, height, depth, format, type, false);
-}
-
 // How many values a query writes for its name. A query writes the same values each time it is asked, so running it over two buffers
 // with different fills shows which elements it wrote: those that differ from their fill in either run. Queries write a prefix.
 template<typename T, typename Query> size_t written_count(Query query, size_t limit = 64)
@@ -515,7 +448,7 @@ void vector_call(ApiCall &call, void (*function)(Args...), size_t count, std::in
 	using Value = std::remove_cv_t<std::remove_pointer_t<last_argument<Args...>>>;
 	const auto values = input<Value>(call, call[sizeof...(Args) - 1], count);
 	std::array<uint64_t, 4> floating{};
-	if constexpr ((std::is_floating_point_v<Args> || ...)) floating = call.process.api_float_arguments();
+	if constexpr ((std::is_floating_point_v<Args> || ...)) floating = float_arguments(call);
 	function(scalar_argument<std::tuple_element_t<Index, std::tuple<Args...>>>(call, floating, Index)..., values.data());
 }
 
