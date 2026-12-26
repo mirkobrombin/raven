@@ -44,6 +44,8 @@ struct TextRenderer::State {
 	}
 	// Optional host faces that supply glyphs the bundled family lacks; only the general (non-qualified) text path uses them.
 	std::vector<sk_sp<SkTypeface>> fallbacks;
+	std::mutex programs_lock;
+	std::map<uint32_t,bool> programs;
 	sk_sp<SkFontMgr> manager=SkFontMgr_New_Custom_Empty();
 
 	// A font of the program or of the system, with what GDI measures by: the ascent and descent of its cell and the space between lines, for
@@ -111,6 +113,9 @@ struct TextRenderer::State {
 		return library.emplace(std::move(key),std::move(result)).first->second;
 	}
 
+	// The least size of a font, and the least height of a cell.
+	static constexpr int32_t least_size=2;
+
 	// The ascent, descent and line gap of a font at its size.
 	struct Cell {
 		float ascent,descent,leading;
@@ -125,6 +130,32 @@ struct TextRenderer::State {
 		}
 		SkFontMetrics source; font.getMetrics(&source);
 		return {-source.fAscent,source.fDescent,source.fLeading};
+	}
+
+	// The cell of a logical font. A height above zero is the whole cell's, whatever size its letters are drawn at.
+	Cell cell(const SkFont &font,std::span<const uint8_t,92> definition)
+	{
+		const auto height=int32_t(field(definition,0));
+		auto result=cell(font);
+		if (const float whole=result.ascent+result.descent; height>=least_size && whole>0) {
+			const float scale=float(height)/whole;
+			result={std::round(result.ascent*scale),float(height)-std::round(result.ascent*scale),result.leading*scale};
+		}
+		// Half a pixel under the line is not a pixel.
+		result.descent=std::ceil(result.descent-0.5f);
+		return result;
+	}
+
+	// Whether a TrueType face has programs that fit its letters to the pixels; one without is drawn as its outlines are, as GDI draws it.
+	bool has_programs(const SkTypeface &face)
+	{
+		std::lock_guard guard(programs_lock);
+		if (const auto known=programs.find(face.uniqueID()); known!=programs.end()) return known->second;
+		std::array<uint8_t,2> most{};
+		const bool found=!face.getTableSize(0x676c7966) || face.getTableData(0x6d617870,26,most.size(),most.data())!=most.size() || most[0] || most[1] ||
+			face.getTableSize(0x70726570)>7;
+		programs.emplace(face.uniqueID(),found);
+		return found;
 	}
 
 	bool is_fixed(const SkTypeface *face)
@@ -168,17 +199,16 @@ struct TextRenderer::State {
 		if (!face) face=styled[family][style];
 		if (!face) face=styled[family][0];
 		if (!face) face=faces[family];
-		float size=height<0 ? float(-height) : height>0 ? float(height) : 12.0f;
-		const auto whole=cell(SkFont(face,100.0f));
+		// Twelve points when no height is asked for.
+		float size=height<0 ? float(-height) : 16.0f;
 		if (height>0) {
-			// A positive height is the whole cell (ascent plus descent); scale so the rounded cell matches it.
+			// A positive height is the whole cell, ascent plus descent.
+			const auto whole=cell(SkFont(face,100.0f));
 			size=float(height)/((whole.ascent+whole.descent)/100.0f);
-			const auto measured=cell(SkFont(face,size));
-			const float adjusted=float(height)/std::max(1.0f,float(std::lround(measured.ascent)+std::lround(measured.descent)))*size;
-			if (std::fabs(adjusted-size)<size*0.15f) size=adjusted;
 		}
-		SkFont result(face,std::max(size,1.0f));
-		result.setHinting(SkFontHinting::kFull); result.setSubpixel(false); result.setLinearMetrics(false);
+		// Letters are drawn at whole sizes.
+		SkFont result(face,std::max(std::round(size),float(least_size)));
+		result.setHinting(has_programs(*face) ? SkFontHinting::kFull : SkFontHinting::kNone); result.setSubpixel(false); result.setLinearMetrics(false);
 		result.setEdging(quality==3 ? SkFont::Edging::kAlias : SkFont::Edging::kAntiAlias);
 		if (own.face) {
 			result.setEmbolden(own.embolden);
@@ -238,6 +268,8 @@ TextRenderer::TextRenderer(const std::string &directory,FontLibrary fonts) : sta
 			state->styled[family][style+1]=load(styles[family][style]);
 	state->styled[3][0]=load("RavenSans-Regular.ttf");
 	state->styled[3][1]=load("RavenSans-Bold.ttf");
+	// The own face first, so that what most fonts lack looks the same on every system.
+	state->fallbacks.push_back(state->faces[0]);
 	for (const auto *path : {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/local/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"})
 		if (auto face=manager->makeFromFile(path)) state->fallbacks.push_back(std::move(face));
 }
@@ -382,6 +414,7 @@ static std::vector<SkScalar> resolved_widths(const SkFont &font,const std::vecto
 			SkFont alternative(fallbacks[size_t(ids[i].fallback)],font.getSize());
 			alternative.getWidths({&ids[i].id,1},{&widths[i],1});
 		}
+		widths[i]=std::round(widths[i]);
 	}
 	return widths;
 }
@@ -486,7 +519,7 @@ TextMetrics TextRenderer::logical_metrics(std::span<const uint8_t,92> definition
 	try { return metrics(definition); } catch (const uint32_t &) {}
 	auto font=state->logical(definition); SkFontMetrics source; font.getMetrics(&source);
 	const auto rounded=[](float value) { return int32_t(std::lround(value)); };
-	const auto cell=state->cell(font);
+	const auto cell=state->cell(font,definition);
 	const auto ascent=rounded(cell.ascent),descent=rounded(cell.descent);
 	const auto average=source.fAvgCharWidth>0 ? source.fAvgCharWidth : font.getSize()*0.5f;
 	const auto maximum=source.fMaxCharWidth>0 ? source.fMaxCharWidth : font.getSize();
@@ -629,7 +662,7 @@ std::vector<uint8_t> TextRenderer::render(std::span<const uint8_t,92> definition
 	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(width),int(height)),alpha.data(),width)) throw std::bad_alloc();
 	SkCanvas canvas(bitmap); canvas.clear(SK_ColorTRANSPARENT);
 	SkPaint paint; paint.setColor(SK_ColorBLACK); paint.setAntiAlias(font.getEdging()!=SkFont::Edging::kAlias);
-	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font).ascent));
+	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font,definition).ascent));
 	const auto widths=resolved_widths(font,ids,state->fallbacks);
 	std::vector<SkGlyphID> drawn; std::vector<SkPoint> points;
 	SkScalar cursor=0;
@@ -858,7 +891,7 @@ std::vector<uint8_t> TextRenderer::render_glyphs(std::span<const uint8_t,92> def
 	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(width),int(height)),alpha.data(),width)) throw std::bad_alloc();
 	SkCanvas canvas(bitmap); canvas.clear(SK_ColorTRANSPARENT);
 	SkPaint paint; paint.setColor(SK_ColorBLACK); paint.setAntiAlias(font.getEdging()!=SkFont::Edging::kAlias);
-	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font).ascent));
+	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font,definition).ascent));
 	std::vector<SkGlyphID> ids(glyphs.begin(),glyphs.end());
 	std::vector<SkScalar> widths(ids.size());
 	font.getWidths(ids,widths);
