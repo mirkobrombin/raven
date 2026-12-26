@@ -167,3 +167,78 @@ static void tell_names(IEnumMoniker *list)
 		IMoniker_Release(one);
 	}
 }
+
+static void newer_searches(void)
+{
+	IFilterMapper2 *mapper = NULL;
+	ICreateDevEnum *devices = NULL;
+	IEnumMoniker *list = NULL;
+	CoCreateInstance(&CLSID_FilterMapper2, NULL, CLSCTX_INPROC_SERVER, &IID_IFilterMapper2, (void **)&mapper);
+	HRESULT status = IFilterMapper2_EnumMatchingFilters(mapper, &list, 0, TRUE, 0, TRUE, 0, NULL, NULL, NULL, FALSE, FALSE, 0, NULL, NULL, NULL);
+	note(" newer %x\n", (UINT)status);
+	if (status == S_OK) {
+		tell_names(list);
+		IEnumMoniker_Release(list);
+	}
+	IFilterMapper2_Release(mapper);
+	status = CoCreateInstance(&CLSID_SystemDeviceEnum, NULL, CLSCTX_INPROC_SERVER, &IID_ICreateDevEnum, (void **)&devices);
+	status = ICreateDevEnum_CreateClassEnumerator(devices, &CLSID_LegacyAmFilterCategory, &list, 0);
+	note(" devices %x\n", (UINT)status);
+	if (status == S_OK) {
+		tell_names(list);
+		IEnumMoniker_Release(list);
+	}
+	ICreateDevEnum_Release(devices);
+}
+
+static IFilterMapper *anew(IFilterMapper *old)
+{
+	IFilterMapper *made = NULL;
+	IFilterMapper_Release(old);
+	CoCreateInstance(&CLSID_FilterMapper, NULL, CLSCTX_INPROC_SERVER, &IID_IFilterMapper, (void **)&made);
+	return made;
+}
+
+static void make_class(const GUID *id, const WCHAR *name)
+{
+	WCHAR path[80], text[40];
+	HKEY key;
+	StringFromGUID2(id, text, ARRAYSIZE(text));
+	wsprintfW(path, L"CLSID\\%s", text);
+	RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL);
+	if (name)
+		RegSetValueExW(key, NULL, 0, REG_SZ, (const BYTE *)name, (lstrlenW(name) + 1) * 2);
+	RegCloseKey(key);
+}
+
+static void drop_class(const GUID *id)
+{
+	WCHAR path[80], text[40];
+	StringFromGUID2(id, text, ARRAYSIZE(text));
+	wsprintfW(path, L"CLSID\\%s", text);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+	wsprintfW(path, L"Filter\\%s", text);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+}
+
+static void faces(const GUID *class, const char *name)
+{
+	static const struct {
+		const char *name;
+		const GUID *id;
+	} known[] = {{"1", &IID_IFilterMapper}, {"2", &IID_IFilterMapper2}, {"3", &IID_IFilterMapper3}, {"data", &filter_data}};
+	IUnknown *object = NULL, *found;
+	const HRESULT status = CoCreateInstance(class, NULL, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)&object);
+	note("%s %x has", name, (UINT)status);
+	if (FAILED(status)) {
+		note("\n");
+		return;
+	}
+	for (int at = 0; at < ARRAYSIZE(known); ++at)
+		if (SUCCEEDED(IUnknown_QueryInterface(object, known[at].id, (void **)&found))) {
+			note(" %s", known[at].name);
+			IUnknown_Release(found);
+		}
+	note("\n");
+	IUnknown_Release(object);
+}
