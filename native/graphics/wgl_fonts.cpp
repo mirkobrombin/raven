@@ -89,3 +89,83 @@ void use_bitmaps(ApiCall &call, const ApiHandler &glyph_outline, bool narrow)
 	}
 	call.ret(1);
 }
+
+// The contours of a glyph as straight lines that stay within a distance of its curves, in units of the font's em.
+std::vector<std::vector<Place>> flattened(const Outline &outline, double em, double deviation)
+{
+	std::vector<std::vector<Place>> contours;
+	const auto distance = [](double x, double y) { return std::sqrt(x * x + y * y); };
+	for (const auto &contour : outline.contours) {
+		std::vector<Place> points;
+		Outline::Point last = contour.start;
+		const auto add = [&](double x, double y) {
+			const Place place{x / em, y / em, 0};
+			if (points.empty() || points.back() != place) points.push_back(place);
+		};
+		add(last.x, last.y);
+		const auto curve = [&](Outline::Point first, Outline::Point second, Outline::Point end, bool cubic) {
+			// How far a chord strays grows with the second difference of the points and falls with the square of their number.
+			double bend = distance(last.x - 2 * first.x + (cubic ? second.x : end.x), last.y - 2 * first.y + (cubic ? second.y : end.y)) / 4;
+			if (cubic) bend = 3 * std::max(bend, distance(first.x - 2 * second.x + end.x, first.y - 2 * second.y + end.y) / 4);
+			const int steps = std::clamp(int(std::ceil(std::sqrt(bend / deviation))), 1, 64);
+			for (int step = 1; step <= steps; ++step) {
+				const double t = double(step) / steps, u = 1 - t;
+				if (cubic)
+					add(u * u * u * last.x + 3 * u * u * t * first.x + 3 * u * t * t * second.x + t * t * t * end.x,
+						u * u * u * last.y + 3 * u * u * t * first.y + 3 * u * t * t * second.y + t * t * t * end.y);
+				else
+					add(u * u * last.x + 2 * u * t * first.x + t * t * end.x, u * u * last.y + 2 * u * t * first.y + t * t * end.y);
+			}
+			last = end;
+		};
+		for (const auto &part : contour.parts) {
+			const auto &run = part.points;
+			if (part.kind == Outline::lines) {
+				for (const auto &point : run) { add(point.x, point.y); last = point; }
+			} else if (part.kind == Outline::quadratic) {
+				for (size_t index = 0; index + 1 < run.size(); ++index) {
+					const bool ends = index + 2 == run.size();
+					const Outline::Point end = ends ? run[index + 1] : Outline::Point{(run[index].x + run[index + 1].x) / 2, (run[index].y + run[index + 1].y) / 2};
+					curve(run[index], {}, end, false);
+				}
+			} else {
+				for (size_t index = 0; index + 2 < run.size(); index += 3) curve(run[index], run[index + 1], run[index + 2], true);
+			}
+		}
+		while (points.size() > 1 && points.back() == points.front()) points.pop_back();
+		if (points.size() > 1) contours.push_back(std::move(points));
+	}
+	return contours;
+}
+
+// One face of a filled glyph, seen from in front or from behind.
+void draw_face(const std::vector<std::vector<Place>> &contours, double depth, bool behind)
+{
+	struct Points { std::deque<Place> made; } points;
+	auto *tessellator = gluNewTess();
+	if (!tessellator) throw std::bad_alloc();
+	const auto set = [tessellator](GLenum which, auto function) { gluTessCallback(tessellator, which, reinterpret_cast<_GLUfuncptr>(function)); };
+	set(GLU_TESS_BEGIN, glBegin);
+	set(GLU_TESS_END, glEnd);
+	set(GLU_TESS_VERTEX, glVertex3dv);
+	set(GLU_TESS_COMBINE_DATA, +[](GLdouble place[3], void *[4], GLfloat[4], void **made, void *data) {
+		auto &all = static_cast<Points *>(data)->made;
+		all.push_back({place[0], place[1], place[2]});
+		*made = all.back().data();
+	});
+	gluTessProperty(tessellator, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_NONZERO);
+	const GLdouble normal = behind ? -1 : 1;
+	gluTessNormal(tessellator, 0, 0, normal);
+	glNormal3d(0, 0, normal);
+	gluTessBeginPolygon(tessellator, &points);
+	for (const auto &contour : contours) {
+		gluTessBeginContour(tessellator);
+		for (const auto &place : contour) {
+			points.made.push_back({place[0], place[1], depth});
+			gluTessVertex(tessellator, points.made.back().data(), points.made.back().data());
+		}
+		gluTessEndContour(tessellator);
+	}
+	gluTessEndPolygon(tessellator);
+	gluDeleteTess(tessellator);
+}
