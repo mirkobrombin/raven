@@ -136,8 +136,38 @@ std::u16string decode_ansi(std::string_view text, uint32_t code_page)
 	return result;
 }
 
+// Letters that are the same text as the two they stand for.
+static std::u16string_view two_letters(char16_t unit)
+{
+	return unit == 0xdf ? u"ss" : unit == 0xe6 ? u"ae" : unit == 0xc6 ? u"AE" : u"";
+}
+
+// The text as it is compared: a letter and the mark that follows it are the same as the one letter that has the mark.
+static std::u16string compared_text(std::u16string_view text)
+{
+	std::u16string result;
+	for (const char16_t unit : fold_string(text, 0x20)) {
+		if (const auto letters = two_letters(unit); !letters.empty())
+			result += letters;
+		else
+			result.push_back(unit);
+	}
+	return result;
+}
+
+// Whether that may differ from the text itself.
+static bool compared_apart(std::u16string_view text)
+{
+	return std::any_of(text.begin(), text.end(), [](char16_t unit) { return (unit >= 0x300 && unit < 0x370) || !two_letters(unit).empty(); });
+}
+
 int collate(std::u16string_view left, std::u16string_view right, uint32_t flags)
 {
+	std::u16string joined_left, joined_right;
+	if (compared_apart(left))
+		left = joined_left = compared_text(left);
+	if (compared_apart(right))
+		right = joined_right = compared_text(right);
 	const bool ignore_case = flags & (0x1 | 0x10000000 | 0x10);
 	// Word sort sets hyphens and apostrophes aside unless SORT_STRINGSORT asks otherwise; they only break ties.
 	if (!(flags & 0x1000) && (left.find_first_of(u"-'") != left.npos || right.find_first_of(u"-'") != right.npos)) {
@@ -176,6 +206,9 @@ int collate(std::u16string_view left, std::u16string_view right, uint32_t flags)
 // sort below every unit.
 static std::vector<uint8_t> sort_key(std::u16string_view text, uint32_t flags)
 {
+	const std::u16string joined = compared_apart(text) ? compared_text(text) : std::u16string();
+	if (!joined.empty())
+		text = joined;
 	const bool ignore_case = flags & (0x1 | 0x10000000 | 0x10), string_sort = flags & 0x1000;
 	std::vector<uint8_t> key;
 	const auto put = [&](unsigned value) {

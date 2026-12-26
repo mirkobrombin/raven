@@ -13,6 +13,7 @@
 #include "desktop/api.h"
 #include "desktop/printer.h"
 #include "desktop/windows.h"
+#include "elevation.h"
 #include "api.h"
 #include "ansi_api.h"
 #include "guest_allocator.h"
@@ -497,12 +498,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	// that serves one library alone also gives it the names only it has.
 	struct Rule { const char *library, *component, *prefix; bool names = false; };
 	static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."}, {"imm32.dll", "raven-user32.dll", "raven-user32."},
-		{"comdlg32.dll", "raven-shell.dll", "raven-shell."},
+		{"comdlg32.dll", "raven-shell.dll", "raven-shell."}, {"oledlg.dll", "raven-shell.dll", "raven-shell."}, {"pdh.dll", "raven-shell.dll", "raven-shell."},
 		{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"shcore.dll", "raven-shell.dll", "raven-shell."},
 		{"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
-		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
+		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"combase.dll", "raven-storage.dll", "raven-storage."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 		{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
-		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."},
+		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."}, {"wintrust.dll", "raven-crypt32.dll", "raven-crypt32."},
 		{"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true},
 		{"ntdll.dll", "raven-ntdll.dll", "raven-ntdll.", true}, {"kernel32.dll", "raven-ntdll.dll", "raven-ntdll."},
 		{"kernelbase.dll", "raven-ntdll.dll", "raven-ntdll."}, {"advapi32.dll", "raven-ntdll.dll", "raven-ntdll."}};
@@ -937,6 +938,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	DesktopObjects desktop_objects;
 	NativeDesktop desktop(process, environment, desktop_objects, resources);
 	// LoadImage with LR_LOADFROMFILE reads an icon, cursor or bitmap file the program names, as a 64-bit program's does.
+	desktop.set_dos_paths([&paths](const std::string &host) { return paths.dos(host); });
 	desktop.set_host_files([&paths](std::u16string_view path) -> std::optional<std::vector<uint8_t>> {
 		const auto resolved = paths.resolve(path);
 		std::error_code error;
@@ -951,6 +953,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	if (const auto component = modules.all().find("raven-user32.dll"); component != modules.all().end() && !component->second->runtime_api)
 		desktop.set_oem_module(component->second->loaded.base());
 	NativeWindows windows(process, environment, desktop_objects);
+	windows.set_menu_loader([&desktop](uint64_t instance, uint64_t identifier) { return desktop.menu_resource(instance, identifier); });
 #ifdef RAVEN_VULKAN_THUNK32
 	VulkanBridge vulkan(process, modules);
 #endif
@@ -1029,6 +1032,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	desktop.register_image_api(shared_api);
 	desktop.register_context_api(shared_api);
 	desktop.register_placed_images(shared_api);
+	desktop.register_image_copies(shared_api);
+	desktop.register_font_files(shared_api);
 	desktop.register_metafile_api(shared_api);
 	desktop.register_printer_api(shared_api);
 	register_spooler_api(shared_api);
@@ -1599,6 +1604,17 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	NativeHeap guest_heap(process, environment, modules, entry.image);
 	GuestAllocator allocator(memory, guest_heap);
 	compat.set_commit([&memory](uint64_t address, uint64_t size) { return memory.allocate_program(address, size, 0x1000, 4).status == 0; });
+	{
+		// These change the tables the desktop lock guards.
+		const DesktopScope desktop_scope;
+		windows.set_control_panel(control_panel_of(registry));
+		windows.start_process_context(dpi_context::of_manifest(program_manifest(entry.image)));
+	}
+	windows.set_clipboard_paths({[&paths](const std::filesystem::path &host) { return paths.dos(host); },
+		[&paths](std::u16string_view name) {
+			const auto found = paths.resolve(name);
+			return found && !found->denied ? found->host : std::filesystem::path();
+		}});
 	windows.set_global_memory({[&allocator](uint64_t size) { return allocator.allocate(size, true); },
 		[&allocator](uint64_t handle) { return allocator.data(handle); }, [&allocator](uint64_t block) { return allocator.size(block); },
 		[&allocator](uint64_t handle) { return allocator.release(handle); }});
@@ -1638,6 +1654,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_performance_api(shared_api, kernel);
 	register_web_names_api(shared_api, kernel);
 	register_dns_api(shared_api, kernel);
+	register_performance_provider_api(shared_api, kernel);
+	register_color_profile_api(shared_api, kernel);
+	register_web_folder_api(shared_api);
 	register_network_accounts_api(shared_api, kernel);
 	register_directory_service_api(shared_api, kernel);
 	register_logon_api(shared_api, kernel);
@@ -1732,7 +1751,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		guest_threads.block(std::move(ready), wake, false, false, true);
 	});
 	windows.set_tell([&guest_threads](uint32_t thread) { guest_threads.tell(thread); });
-	guest_threads.add_end_listener([&windows](uint32_t thread) { windows.thread_ended(thread); });
+	guest_threads.add_end_listener([&windows](uint32_t thread) { const DesktopScope desktop_scope; windows.thread_ended(thread); });
 	crt.set_call(invoke);
 	try {
 		wait_suspended_process(launch->suspended_fd, kernel_objects);
