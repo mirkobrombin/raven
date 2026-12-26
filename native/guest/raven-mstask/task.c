@@ -784,9 +784,7 @@ static HRESULT WINAPI scheduler_delete(ITaskScheduler *face, LPCWSTR name)
 {
 	WCHAR path[MAX_PATH];
 	const HRESULT status = path_of(name, path);
-	if (FAILED(status))
-		return status;
-	return DeleteFileW(path) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	return FAILED(status) ? status : delete_task(path);
 }
 
 static HRESULT WINAPI scheduler_new(ITaskScheduler *face, LPCWSTR name, REFCLSID clsid, REFIID iid, IUnknown **out)

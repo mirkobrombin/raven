@@ -122,7 +122,7 @@ HRESULT read_task(task *into, const WCHAR *path)
 {
 	LARGE_INTEGER size;
 	DWORD done;
-	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
 	if (file == INVALID_HANDLE_VALUE)
 		return last_error();
 	BYTE *const data = GetFileSizeEx(file, &size) && size.QuadPart <= MOST_FILE ? memory(size.LowPart + 1) : NULL;
@@ -248,18 +248,31 @@ typedef struct watched {
 	WCHAR path[MAX_PATH];
 } watched;
 
+/* Held while a result is written: who has read it may delete the file at once, which has to be closed by then. */
+static SRWLOCK results = SRWLOCK_INIT;
+
 /* The file of a task changes where it is, so that whoever has it open sees what came of it. */
 static void write_result(const WCHAR *path, const DWORD *exit_code, const SYSTEMTIME *when)
 {
 	DWORD done;
-	const HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-	if (file == INVALID_HANDLE_VALUE)
-		return;
-	if (exit_code && SetFilePointer(file, offsetof(job_head, exit_code), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER)
-		WriteFile(file, exit_code, sizeof *exit_code, &done, NULL);
-	if (when && SetFilePointer(file, offsetof(job_head, last_run), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER)
-		WriteFile(file, when, sizeof *when, &done, NULL);
-	CloseHandle(file);
+	AcquireSRWLockExclusive(&results);
+	const HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (file != INVALID_HANDLE_VALUE) {
+		if (exit_code && SetFilePointer(file, offsetof(job_head, exit_code), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER)
+			WriteFile(file, exit_code, sizeof *exit_code, &done, NULL);
+		if (when && SetFilePointer(file, offsetof(job_head, last_run), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER)
+			WriteFile(file, when, sizeof *when, &done, NULL);
+		CloseHandle(file);
+	}
+	ReleaseSRWLockExclusive(&results);
+}
+
+HRESULT delete_task(const WCHAR *path)
+{
+	AcquireSRWLockExclusive(&results);
+	const HRESULT status = DeleteFileW(path) ? S_OK : last_error();
+	ReleaseSRWLockExclusive(&results);
+	return status;
 }
 
 static DWORD WINAPI watch(void *context)

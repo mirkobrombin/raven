@@ -44,6 +44,7 @@ typedef struct task {
 /* job.c: a task and its file. */
 HRESULT read_task(task *into, const WCHAR *path);
 HRESULT write_task(task *from, const WCHAR *path, BOOL replace);
+HRESULT delete_task(const WCHAR *path);
 /* What a task is told to be once it is saved or read. */
 void find_status(task *self);
 HRESULT run_task(task *self);
