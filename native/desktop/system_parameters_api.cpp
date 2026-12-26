@@ -403,3 +403,101 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 				call.ret(1);
 			else
 				changed(u"WindowMetrics");
+			return;
+		}
+		switch (action) {
+		case 0x03:
+		case 0x04: {
+			static constexpr const char16_t *names[] = {u"MouseThreshold1", u"MouseThreshold2", u"MouseSpeed"};
+			if (!pointer) {
+				call.fail(error_no_access);
+				return;
+			}
+			for (uint32_t index = 0; index < 3; ++index)
+				if (action == 0x03)
+					call.store<int32_t>(pointer + index * 4, int32_t(number_in(text_of(panel_value(mouse_place, names[index])))));
+				else
+					text_setting(mouse_place, names[index], call.load<int32_t>(pointer + index * 4));
+			if (action == 0x03)
+				call.ret(1);
+			else
+				changed();
+			return;
+		}
+		case 0x05: answer(uint32_t(panel_length(u"BorderWidth"))); return;
+		case 0x06:
+			if (int32_t(parameter) == panel_length(u"BorderWidth")) {
+				call.ret(1);
+				return;
+			}
+			set_panel_value(length_value(u"BorderWidth", int32_t(parameter)), keep);
+			changed();
+			return;
+		// The spacing of icons: with a pointer the calls ask for it.
+		case 0x0d:
+		case 0x18: {
+			const auto *name = action == 0x0d ? u"IconSpacing" : u"IconVerticalSpacing";
+			if (pointer) {
+				answer(uint32_t(panel_length(name)));
+				return;
+			}
+			if (!parameter) {
+				call.ret(1);
+				return;
+			}
+			constexpr int32_t least = 32;
+			set_panel_value(length_value(name, std::max(int32_t(parameter), least)), keep);
+			changed();
+			return;
+		}
+		case 0x12:
+			if (pointer)
+				call.store<uint32_t>(pointer, 0);
+			call.fail(error_unknown_setting);
+			return;
+		case 0x14: {
+			std::u16string path;
+			if (pointer)
+				path = ansi ? from_ansi(call.narrow(pointer), system_ansi_page()) : call.wide(pointer);
+			set_panel_value({desktop_place, u"WallPaper", text_type, registry_text(path)}, keep);
+			changed();
+			return;
+		}
+		case 0x73: {
+			if (!pointer || !parameter) {
+				call.ret(0);
+				return;
+			}
+			const auto path = text_of(panel_value(desktop_place, u"WallPaper"));
+			if (ansi)
+				call.put_narrow(pointer, to_ansi(path, system_ansi_page()), parameter);
+			else
+				call.put_wide(pointer, path, parameter);
+			call.ret(1);
+			return;
+		}
+		case 0x1f:
+			if (!pointer) {
+				call.fail(error_no_access);
+				return;
+			}
+			title_font(call, pointer, ansi, 96);
+			call.ret(1);
+			return;
+		case 0x22: {
+			if (!pointer) {
+				call.ret(0);
+				return;
+			}
+			const auto font = call.read(pointer, ansi ? 60 : 92);
+			set_panel_value({metrics_place, u"IconFont", binary_type, ansi ? wide_font(font) : font}, keep);
+			changed();
+			return;
+		}
+		case 0x30: {
+			if (!pointer) {
+				call.fail(error_no_access);
+				return;
+			}
+			const auto work = objects.nonclient_metrics().work_area();
+			const int32_t rect[] = {work.left, work.top, work.right, work.bottom};
