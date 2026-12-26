@@ -268,3 +268,92 @@ static void parts(const char *path, char *drive, size_t drive_room, char *folder
 	show_buffer(shown);
 	note("_splitpath_s %d errno %d fired %d [%s]\n", result, error, fired, shown);
 }
+
+static void files(void)
+{
+	static struct { int all[40]; } state;
+	static void *stream;
+	I("fopen_s", NULL, "raven_none.txt", "r"); I("fopen_s", &stream, NULL, "r"); I("fopen_s", &stream, "raven_none.txt", NULL); stream = (void *)1; I("fopen_s", &stream, "raven_none.txt", "r"); note("stream %d\n", stream == NULL); I("fopen_s", &stream, "", "r");
+	P("fopen", NULL, "r"); P("fopen", "raven_none.txt", NULL); P("fopen", "raven_none.txt", ""); P("fopen", "raven_none.txt", "q"); P("fopen", "raven_none.txt", "r"); P("fopen", "", "r"); P("_wfopen", NULL, L"r"); P("_fsopen", "raven_none.txt", "r", 0x20);
+	I("fclose", NULL); I("fread", NULL, 1, 1, NULL); I("fread", buffer, 0, 1, NULL); I("fread", buffer, 1, 1, NULL); I("fwrite", NULL, 0, 0, NULL); I("fwrite", "a", 1, 1, NULL); I("fseek", NULL, 0, 0); I("ftell", NULL); I("fgetc", NULL); I("fputc", 'a', NULL); I("ungetc", 'a', NULL);
+	P("fgets", NULL, 1, NULL); P("fgets", buffer, 4, NULL); I("fputs", "a", NULL); I("feof", NULL); I("ferror", NULL); N("clearerr", NULL); I("_fileno", NULL); I("setvbuf", NULL, NULL, 0, 0); I("fgetpos", NULL, NULL); N("rewind", NULL); P("freopen", "a", "r", NULL); I("_fclose_nolock", NULL);
+	I("_open", NULL, 0); I("_open", "raven_none.txt", 0); I("_open", "raven_none.txt", 3); I("_sopen_s", NULL, "raven_none.txt", 0, 0x40, 0); I("_sopen_s", &state, NULL, 0, 0x40, 0); I("_sopen_s", &state, "raven_none.txt", 0, 0x40, 0); note("handle %d\n", state.all[0]); I("_sopen_s", &state, "raven_none.txt", 0x100, 0x40, 1);
+	I("_close", -1); I("_close", 99); I("_close", 5000); I("_read", -1, buffer, 1); I("_read", 99, buffer, 1); I("_write", -1, "a", 1); I("_write", 99, "a", 1); I("_lseek", -1, 0, 0); I("_lseek", 99, 0, 0); I("_isatty", -1); I("_isatty", 99); I("_isatty", 5000); I("_commit", -1); I("_commit", 99); I("_dup", -1); I("_dup", 99); I("_dup2", 99, 5); I("_dup2", 0, -1);
+	I("_get_osfhandle", -1); I("_get_osfhandle", 99); I("_get_osfhandle", 5000); I("_tell", -1); I("_eof", -1); I("_eof", 99); I("_filelength", -1); I("_filelength", 99); I("_chsize", -1, 0); I("_chsize_s", 99, 0, 0); I("_setmode", -1, 0x4000); I("_setmode", 99, 0x4000); I("_setmode", 0, 5); I("_locking", -1, 0, 0); I("_fstat64", -1, &state); I("_fstat64", 99, &state); I("_fstat64", 0, NULL);
+	I("_access", NULL, 0); I("_access", "raven_none.txt", 0); I("_access", "raven_none.txt", 8); I("_access_s", NULL, 0); I("_access_s", "raven_none.txt", 0); I("_access_s", "raven_none.txt", 9); I("_chmod", NULL, 0); I("_chmod", "raven_none.txt", 0); I("_mkdir", NULL); I("_mkdir", ""); I("_rmdir", NULL); I("_rmdir", "raven_none"); I("_chdir", NULL); I("_chdir", "raven_none"); I("_chdir", "");
+	I("_unlink", NULL); I("_unlink", "raven_none.txt"); I("remove", NULL); I("remove", "raven_none.txt"); I("rename", NULL, "a"); I("rename", "raven_none.txt", "raven_other.txt"); I("_stat64", NULL, &state); I("_stat64", "raven_none.txt", &state); I("_stat64", "raven*.txt", &state); I("_stat64", "raven_none.txt", NULL); I("_wstat64", NULL, &state);
+	I("_findfirst64", NULL, &state); I("_findfirst64", "raven_none.txt", NULL); I("_findfirst64", "raven_none.txt", other); I("_findnext64", -1, other); I("_findclose", -1); I("_chdrive", 0); I("_chdrive", 27); I("_chdrive", 9);
+	P("_fullpath", buffer, "c:\\a\\..\\b.txt", 96); P("_fullpath", buffer, "c:\\a\\b.txt", 5); P("_fullpath", buffer, "c:\\a\\b.txt", 0); P("_fullpath", NULL, "c:\\a\\b.txt", 0); P("_fullpath", NULL, NULL, 0); P("_getcwd", buffer, 1); P("_getcwd", NULL, 0); P("_getcwd", NULL, -1); P("_getdcwd", 30, buffer, 90); P("_getdcwd", 9, buffer, 90); P("_wgetcwd", buffer, 1);
+	SetCurrentDirectoryW(L"C:\\Windows"); P("_getcwd", buffer, 96); P("_getdcwd", 0, buffer, 96); P("_getdcwd", 3, buffer, 96); P("_fullpath", buffer, NULL, 96); P("_fullpath", buffer, "", 96); P("_fullpath", buffer, "x", 96); P("_fullpath", buffer, ".", 96); P("_fullpath", buffer, "\\x", 96); I("_getdrive", 0); P("_wfullpath", buffer, NULL, 40); P("_wfullpath", buffer, L"", 40);
+	I("_makepath_s", buffer, 96, "c", "\\a", "b", "txt"); I("_makepath_s", buffer, 5, "c", "\\a", "b", "txt"); I("_makepath_s", NULL, 5, "c", "\\a", "b", "txt"); I("_makepath_s", buffer, 0, "c", "\\a", "b", "txt"); I("_makepath_s", buffer, 96, NULL, NULL, NULL, NULL); I("_makepath_s", buffer, 96, "cde:", "a/", "b", ".txt");
+	parts("c:\\a\\b.txt", NULL, 0, buffer, 90, NULL, 0, NULL, 0); parts(NULL, buffer, 3, NULL, 0, NULL, 0, NULL, 0); parts("c:\\a\\b.txt", buffer, 2, NULL, 0, NULL, 0, NULL, 0); parts("c:\\a\\b.txt", buffer, 3, NULL, 0, NULL, 0, NULL, 0); parts("c:\\a\\b.txt", NULL, 3, NULL, 0, NULL, 0, NULL, 0);
+	parts("c:\\a\\b.txt", buffer, 0, NULL, 0, NULL, 0, NULL, 0); parts("c:\\a\\b.txt", buffer, 3, buffer + 10, 4, buffer + 20, 2, buffer + 30, 5); parts("c:\\a\\b.txt", buffer, 3, buffer + 10, 3, buffer + 20, 2, buffer + 30, 5); parts("c:\\a\\b.txt", buffer, 3, buffer + 10, 4, buffer + 20, 2, buffer + 30, 4); parts("", buffer, 3, buffer + 10, 4, buffer + 20, 2, buffer + 30, 4);
+	IS("fileXXXXXX", "_mktemp_s", buffer, 8); I("_mktemp_s", NULL, 9); P("_mktemp", NULL); I("tmpnam_s", NULL, 9); I("tmpnam_s", buffer, 0); I("tmpnam_s", buffer, 2); I("tmpfile_s", NULL); I("_umask_s", 0x100, NULL); I("_umask", 0);
+	P("_popen", NULL, "r"); P("_popen", "cmd", NULL); I("_pclose", NULL); I("system", NULL); I("_pipe", NULL, 1, 1); I("_pipe", &state, 256, 0x1111111); I("_spawnl", 0, NULL, NULL); I("_execl", NULL, NULL); I("_cwait", NULL, 0, 0); N("_searchenv", "raven_none.txt", "PATH", buffer); I("_searchenv_s", "raven_none.txt", "PATH", buffer, 96); I("_searchenv_s", NULL, "PATH", buffer, 96); I("_searchenv_s", "", "PATH", buffer, 96);
+	I("_get_fmode", NULL); I("_set_fmode", 5); I("_set_fmode", 0x4000); I("_set_fmode", 0x4000 << 1); I("_getmaxstdio", 0); I("_setmaxstdio", 1); I("_setmaxstdio", 600); I("_setmaxstdio", 9000); I("_getmaxstdio", 0); I("_setmaxstdio", 512);
+}
+
+static void times(void)
+{
+	static struct { int second, minute, hour, day, month, year, week, day_of_year, summer; } when = {5, 4, 3, 2, 1, 100, 3, 32, 0}, wrong;
+	static __time64_t never = -1, zero, far_off = 0x793406fffLL + 90000;
+	static const char *const formats[] = {"%a %A", "%b %B", "%c", "%d %H %I", "%j %m %M %p", "%S %U %w %W", "%x|%X", "%y %Y", "%%", "%#c", "%#x", "%#d %#m", "%C", "%D", "%e|", "%F", "%g %G", "%h", "%n|%t|", "%r", "%R", "%T", "%u", "%V", "%Ey", "%Od", "%q", "%", "abc", ""};
+	I("localtime_s", NULL, &zero); I("localtime_s", &wrong, NULL); I("localtime_s", &wrong, &never); note("wrong %d %d %d\n", wrong.second, wrong.year, wrong.summer); I("_localtime64_s", &wrong, &far_off); I("_gmtime64_s", NULL, &zero); I("_gmtime64_s", &wrong, NULL); I("_gmtime64_s", &wrong, &zero); note("zero %d %d %d\n", wrong.second, wrong.year, wrong.week);
+	P("_gmtime64", NULL); P("_gmtime64", &never); P("_gmtime64", &far_off); P("_localtime64", &never); P("_localtime64", NULL); I("_mktime64", NULL); I("_mkgmtime64", NULL); I("_mkgmtime64", &when); I("asctime_s", buffer, 26, &when); I("asctime_s", buffer, 25, &when); I("asctime_s", NULL, 26, &when); I("asctime_s", buffer, 26, NULL); P("asctime", NULL); P("asctime", &when);
+	wrong = when; wrong.month = 12; I("asctime_s", buffer, 26, &wrong); P("asctime", &wrong); wrong = when; wrong.year = 8100; I("asctime_s", buffer, 26, &wrong); wrong = when; wrong.day = 31; I("asctime_s", buffer, 26, &wrong); I("_wasctime_s", buffer, 26, &when); I("_wasctime_s", buffer, 0, &when);
+	I("_ctime64_s", buffer, 26, NULL); I("_ctime64_s", buffer, 25, &zero); I("_ctime64_s", NULL, 26, &zero); I("_ctime64_s", buffer, 26, &never); P("_ctime64", NULL); P("_ctime64", &never); I("_strdate_s", NULL, 9); I("_strdate_s", buffer, 8); I("_strtime_s", buffer, 0); I("_strtime_s", buffer, 8); I("_ftime64_s", NULL); I("_get_timezone", NULL); I("_get_daylight", NULL); I("_get_dstbias", NULL);
+	for (int i = 0; i < ARRAYSIZE(formats); ++i) { note("format %s\n", formats[i]); I("strftime", buffer, 90, formats[i], &when); }
+	I("strftime", buffer, 3, "%Y", &when); I("strftime", buffer, 5, "%Y", &when); I("strftime", NULL, 5, "%Y", &when); I("strftime", buffer, 0, "%Y", &when); I("strftime", buffer, 5, NULL, &when); I("strftime", buffer, 5, "%Y", NULL); I("strftime", buffer, 5, "a", NULL); I("strftime", buffer, 1, "", &when);
+	static const struct { int *field; int value; const char *format; } bad[] = {{&when.second, 61, "%S"}, {&when.second, 60, "%S"}, {&when.minute, 60, "%M"}, {&when.hour, 24, "%H"}, {&when.day, 0, "%d"}, {&when.day, 32, "%d"}, {&when.month, 12, "%m"}, {&when.year, -1, "%y"}, {&when.year, -1901, "%Y"}, {&when.year, 8100, "%Y"}, {&when.week, 7, "%a"}, {&when.day_of_year, 366, "%j"}, {&when.week, -1, "%w"}};
+	for (int i = 0; i < ARRAYSIZE(bad); ++i) { const int kept = *bad[i].field; *bad[i].field = bad[i].value; note("bad %s %d\n", bad[i].format, bad[i].value); I("strftime", buffer, 20, bad[i].format, &when); *bad[i].field = kept; }
+	I("wcsftime", buffer, 40, L"%Y-%m", &when); I("wcsftime", buffer, 3, L"%Y-%m", &when); I("wcsftime", NULL, 3, L"%Y", &when);
+}
+
+static void characters(void)
+{
+	static const unsigned char mixed[] = "\x81\x40\x82\xa0" "A\xb0\x81\x40z", lead[] = "\x81";
+	static size_t length;
+	const int before = (int)I("_getmbcp", 0);
+	I("_setmbcp", 932); I("_getmbcp", 0);
+	for (int i = 0; i < 10; ++i) { note("at %d\n", i); I("_ismbslead", mixed, mixed + i); I("_ismbstrail", mixed, mixed + i); I("_mbsbtype", mixed, i); }
+	I("_ismbslead", lead, lead); I("_ismbslead", lead, lead + 1); I("_ismbstrail", lead, lead + 1); I("_ismbstrail", lead, lead); I("_ismbslead", NULL, lead); I("_ismbstrail", lead, NULL); I("_mbsbtype", NULL, 0); I("_mbsbtype", lead, 0); I("_mbsbtype", lead, 1);
+	I("_mbslen", mixed); I("_mbslen", lead); I("_mbstrlen", "abc"); I("_mbsnbcnt", mixed, 2); I("_mbsnccnt", mixed, 3); I("_mbsnccnt", mixed, 4); I("_mbsnbcnt", NULL, 1); I("_mbsnextc", mixed); I("_mbsnextc", "a"); I("_mbsnextc", lead); I("_mbsnextc", NULL); I("_mbclen", mixed); I("_mbclen", "a"); I("_mbclen", lead);
+	P("_mbsinc", mixed); P("_mbsinc", NULL); P("_mbsdec", mixed, mixed); P("_mbsdec", NULL, mixed); PS("\x81\x40z", "_mbsdec", buffer, buffer + 2); PS("\x81\x40z", "_mbsninc", buffer, 1); PS("\x81\x40z", "_mbsninc", buffer, 9); PS("\x81\x40zq", "_mbschr", buffer, 0x8140); PS("\x81\x40zq", "_mbschr", buffer, 0x40); PS("\x81\x40zq", "_mbschr", buffer, 0); P("_mbschr", NULL, 'a'); PS("a\x81\x40" "a", "_mbsrchr", buffer, 'a'); PS("\x81\x40zq", "_mbsrchr", buffer, 0x40);
+	I("_mbscmp", mixed, "a"); I("_mbscmp", NULL, "a"); I("_mbscmp", "a", NULL); I("_mbsicmp", "aB", "Ab"); I("_mbsicmp", NULL, "a"); I("_mbsncmp", mixed, mixed, 0); I("_mbsncmp", mixed, "a", 1); I("_mbsnbcmp", mixed, "\x81", 1); I("_mbsnbicmp", "AB", "ac", 2); I("_mbsnbcmp", NULL, "a", 1); I("_mbsnicmp", "AB", "aC", 2);
+	I("_mbscpy_s", buffer, 3, "\x81\x40"); I("_mbscpy_s", buffer, 2, "\x81\x40"); I("_mbscpy_s", buffer, 4, "a\x81"); I("_mbscpy_s", NULL, 4, "a"); I("_mbscpy_s", buffer, 4, NULL); I("_mbsnbcpy_s", buffer, 9, "\x81\x40z", 1); I("_mbsnbcpy_s", buffer, 9, "\x81\x40z", 2); I("_mbsnbcpy_s", buffer, 9, "\x81\x40z", 9); P("_mbsnbcpy", buffer, "\x81\x40z", 1); P("_mbsnbcpy", buffer, "\x81\x40z", 5); P("_mbsncpy", buffer, "\x81\x40z", 1); P("_mbsncpy", buffer, "\x81\x40z", 4);
+	IS("a", "_mbscat_s", buffer, 4, "\x81\x40"); IS("a", "_mbscat_s", buffer, 3, "\x81\x40"); IS("a", "_mbsnbcat_s", buffer, 9, "\x81\x40z", 1); PS("a", "_mbsnbcat", buffer, "\x81\x40z", 1); PS("a", "_mbsnbcat", buffer, "\x81\x40z", 2); PS("a\x81", "_mbsnbcat", buffer, "bc", 2); PS("a\x81", "_mbscat", buffer, "bc");
+	PS("aB\x82\x60", "_mbslwr", buffer); PS("aB\x82\x81", "_mbsupr", buffer); IS("aB", "_mbslwr_s", buffer, 2); IS("aB", "_mbsupr_s", buffer, 3); P("_mbslwr", NULL); PS("a\x81\x40z", "_mbsrev", buffer); PS("abc", "_mbsset", buffer, 0x8140); PS("abcd", "_mbsset", buffer, 0x8140); PS("abc", "_mbsnbset", buffer, 'z', 2); PS("abc", "_mbsnset", buffer, 'z', 2);
+	PS("a \x81\x40", "_mbstok", buffer, " "); P("_mbstok", NULL, " "); PS("abc", "_mbsspnp", buffer, "ab"); I("_mbsspn", "abc", "ab"); I("_mbscspn", "abc", "c"); PS("abc", "_mbspbrk", buffer, "cb"); PS("abc", "_mbsstr", buffer, "bc"); PS("abc", "_mbsstr", buffer, ""); P("_mbsstr", NULL, "a");
+	I("_ismbblead", 0x81); I("_ismbblead", 0x41); I("_ismbbtrail", 0x40); I("_ismbblead", 0x181); I("_ismbclegal", 0x8140); I("_ismbclegal", 0x817f); I("_ismbcalpha", 0x8281); I("_ismbcalpha", 'a'); I("_ismbcdigit", 0x824f); I("_ismbcdigit", '5'); I("_ismbcprint", 0x8140); I("_ismbcspace", 0x8140); I("_ismbcspace", ' '); I("_ismbcalnum", 'a'); I("_ismbbalpha", 0xb1); I("_ismbbalnum", 0xb1); I("_ismbbgraph", 0xb1); I("_ismbbprint", 0xb1); I("_ismbbpunct", 0xa1); I("_ismbbpunct", '!'); I("_ismbbkana", 0xb1); I("_ismbbkpunct", 0xa1); I("_ismbbkalnum", 0xb1);
+	I("_mbctolower", 0x8260); I("_mbctolower", 'A'); I("_mbctoupper", 0x8281); I("_mbctoupper", 0x181); I("_mbbtype", 0x81, 0); I("_mbbtype", 0x40, 1); I("_mbbtype", 0x20, 1); I("_mbbtype", 0x20, 0); I("_mbbtype", 5, 0); I("_mbbtype", 0xb1, 0); I("_mbccpy_s", buffer, 1, &length, "\x81\x40"); I("_mbccpy_s", buffer, 2, &length, "\x81\x40"); N("_mbccpy", buffer, "\x81\x40"); N("_mbccpy", buffer, "\x81");
+	I("_setmbcp", 12345); I("_getmbcp", 0); I("_setmbcp", 0); I("_getmbcp", 0); I("_ismbblead", 0x81); I("_setmbcp", 1361); I("_getmbcp", 0); I("_setmbcp", 65001); I("_getmbcp", 0); I("_setmbcp", -4); I("_setmbcp", before);
+	P("setlocale", 99, "C"); P("setlocale", -1, "C"); P("setlocale", 0, "nowhere"); I("_configthreadlocale", 9); I("_configthreadlocale", 0); I("_configthreadlocale", 2); I("_configthreadlocale", -1); P("_create_locale", 99, "C"); P("_create_locale", 0, NULL); P("_create_locale", 0, "nowhere"); P("_wsetlocale", 99, L"C");
+}
+
+/* The words for every error, and the error each of the system's own becomes. */
+static void errors(void)
+{
+	const char *(__cdecl *words)(int) = (void *)GetProcAddress(runtime, "strerror");
+	void (__cdecl *turn)(DWORD) = (void *)GetProcAddress(runtime, "_dosmaperr");
+	int before = -1;
+	for (int i = 0; i < 145; ++i)
+		note("%d %s\n", i, words(i));
+	note("turned %d\n", turn != NULL);
+	for (DWORD i = 0; turn && i < 12000; ++i) {
+		*error_place() = 777;
+		turn(i);
+		if (*error_place() != before)
+			note("from %lu: %d\n", i, before = *error_place());
+	}
+	*error_place() = 2;
+	P("_strerror", NULL); note("%s|\n", TEXT_OF(((char *(__cdecl *)(const char *))GetProcAddress(runtime, "_strerror"))("hey")));
+	note("%s|\n", TEXT_OF(((char *(__cdecl *)(const char *))GetProcAddress(runtime, "_strerror"))("")));
+	note("%ls|\n", ((WCHAR *(__cdecl *)(const WCHAR *))GetProcAddress(runtime, "__wcserror"))(L"hey"));
+	*error_place() = 2; N("perror", "hey"); N("_wperror", L"hey"); N("perror", NULL);
+	SetLastError(5); N("_seterrormode", 0); N("_beep", 0, 0); I("_heapset", 1); I("_resetstkoflw", 0); 
+}
+
+typedef struct { void **first, **last, **end; } exit_table;
+static void __cdecl counted(void) { ++fired; }
+static void __cdecl simple_end(void *given) { if (given) ExitThread(3); }
+static unsigned __stdcall numbered_end(void *given) { return 5; }
