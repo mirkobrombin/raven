@@ -245,3 +245,22 @@ OLDER agent_status __cdecl raven_agent_wait(raven_agent *agent, unsigned int mil
 {
 	return receive<agent_status>(agent->status, is_final, milliseconds);
 }
+
+OLDER void __cdecl raven_agent_wait_for_one(size_t count, raven_agent **agents, agent_status *status, size_t *index, unsigned int milliseconds)
+{
+	// Each agent's status is passed on to one place, with the agent's number.
+	struct Found {
+		size_t index;
+		agent_status status;
+	};
+	single_assignment<Found> first;
+	std::vector<std::unique_ptr<transformer<agent_status, Found>>> numbers;
+	for (size_t each = 0; each < count; ++each) {
+		numbers.push_back(std::make_unique<transformer<agent_status, Found>>([each](const agent_status &now) { return Found{each, now}; }, &first,
+			is_final));
+		agents[each]->status.link_target(numbers.back().get());
+	}
+	const Found found = receive(first, milliseconds);
+	*status = found.status;
+	*index = found.index;
+}
