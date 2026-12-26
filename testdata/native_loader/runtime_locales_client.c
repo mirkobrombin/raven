@@ -588,3 +588,99 @@ static void powers(void)
 	show_wide(wide);
 	note("\n");
 }
+
+/* Characters of UTF-8 that take four bytes, and halves of pairs. */
+static void beyond(void)
+{
+	static const char face[] = "\xf0\x9f\x98\x80!";
+	WCHAR wide[8] = {0x5555, 0x5555, 0x5555};
+	char narrow[20] = "";
+	half_character state = {0};
+	note(" one %d", (int)crt_mbrtowc(wide, face, 5, &state));
+	note("/%x", wide[0]);
+	note(" older %d", crt_mbtowc(wide, face, 5));
+	note("/%x", wide[0]);
+	ZeroMemory(wide, sizeof wide);
+	note(" whole %d ", (int)crt_mbstowcs(wide, face, 8));
+	show_wide(wide);
+	ZeroMemory(wide, sizeof wide);
+	note(" room for one %d ", (int)crt_mbstowcs(wide, face, 1));
+	show_wide(wide);
+	note(" length %d", (int)crt__mbstrlen(face));
+	note(" back %d ", (int)crt_wcstombs(narrow, L"\xd83d\xde00!", 20));
+	show(narrow);
+	ZeroMemory(narrow, sizeof narrow);
+	state = (half_character){0};
+	note(" halves %d", (int)crt_wcrtomb(narrow, 0xd83d, &state));
+	note("/%d ", (int)crt_wcrtomb(narrow, 0xde00, &state));
+	show(narrow);
+	state = (half_character){0};
+	note(" lone %d", (int)crt_wcrtomb(narrow, 0xde00, &state));
+	note(" %d", crt_wctomb(narrow, 0xd83d));
+	note(" %d\n", (int)crt_wcstombs(narrow, L"\xd83dx", 20));
+}
+
+/* What does not follow the locale: the classes of wide characters. */
+static void wide_classes(void)
+{
+	const unsigned short *const table = crt___pwctype_func();
+	for (int row = 0; row < 256; row += 32) {
+		note("%02x:", row);
+		for (int at = row; at < row + 32; ++at)
+			note(" %x", table[at]);
+		note("\n");
+	}
+	note("tab %x", crt_isblank('\t'));
+	note(" %x", crt_isprint('\t'));
+	note(" %x", crt_iswblank('\t'));
+	note(" %x", crt_iswprint('\t'));
+	note(" %x", crt_iswctype('\t', 0x40));
+	note(" space %x", crt_iswblank(0xa0));
+	note(" %x\n", crt_iswblank(0x3000));
+}
+
+/* A locale that is only passed along leaves the current one alone. */
+static void passed(void)
+{
+	const runtime_locale german = crt__create_locale(LC_ALL, "de-DE"), none = crt__create_locale(LC_ALL, "nowhere"), numbers = crt__create_locale(LC_NUMERIC, "it-IT");
+	note("made %d", german != NULL);
+	note(" %d", none != NULL);
+	note(" %d", numbers != NULL);
+	if (german && numbers) {
+		note(" page %u", german->data->page);
+		note(" most %d", german->data->most);
+		note(" class %x", german->data->classes[0xe4]);
+		note(" other page %u", numbers->data->page);
+		note(" letter %d", crt__isalpha_l(0xe4, german) != 0);
+		note(" %x", crt__toupper_l(0xe4, german));
+		note(" plain %x", crt_toupper(0xe4));
+		note(" value %ld", (long)(crt__strtod_l("1,5", NULL, numbers) * 10));
+		note(" %ld", (long)(crt__strtod_l("1,5", NULL, NULL) * 10));
+		note(" order %d", sign(crt__stricmp_l("\xe4", "\xc4", german)));
+		static const moment when = {5, 4, 15, 17, 9, 113, 4, 289, 0};
+		char text[100];
+		crt__strftime_l(text, sizeof text, "%A %x %c", &when, german);
+		note(" ");
+		show(text);
+		WCHAR wide[10];
+		note(" bytes %d", (int)crt__mbstowcs_l(wide, "\x80", 10, german));
+		note(" %x", wide[0]);
+		crt__free_locale(german);
+		crt__free_locale(numbers);
+	}
+	note(" kept ");
+	show(crt_setlocale(LC_ALL, NULL));
+	note("\n");
+}
+
+static DWORD WINAPI other_thread(void *parameter)
+{
+	note(" there ");
+	show(crt_setlocale(LC_ALL, NULL));
+	note(" mode %d", crt__configthreadlocale(0));
+	if (parameter) {
+		note(" %d", crt__configthreadlocale(1));
+		show(crt_setlocale(LC_ALL, "it-IT"));
+	}
+	return 0;
+}
