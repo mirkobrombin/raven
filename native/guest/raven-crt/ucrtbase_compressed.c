@@ -168,7 +168,7 @@ static cxx_catch packed_read_catch(const BYTE **at, ULONG64 base, unsigned start
 }
 
 /* Offers the exception to the catch blocks of one try block. */
-static void packed_offer(const EXCEPTION_RECORD *record, DISPATCHER_CONTEXT *dispatch, ULONG64 frame, const packed_try *block, BOOL cxx)
+static void packed_offer(const EXCEPTION_RECORD *record, DISPATCHER_CONTEXT *dispatch, ULONG64 frame, BOOL within, const packed_try *block, BOOL cxx)
 {
 	const ULONG64 base = dispatch->ImageBase;
 	void *object = cxx ? (void *)record->ExceptionInformation[1] : NULL;
@@ -186,7 +186,7 @@ static void packed_offer(const EXCEPTION_RECORD *record, DISPATCHER_CONTEXT *dis
 			if (choice.offset)
 				copy_object(object, frame, &choice, type, thrown_base);
 		}
-		enter_catch(record, dispatch, frame, base + choice.handler, block->start, go_on);
+		enter_catch(record, dispatch, frame, within, base + choice.handler, block->start, go_on);
 	}
 }
 
@@ -200,23 +200,27 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler4(EXCEPTION_RECORD *record, ULONG64
 	/* A catch block keeps the frame of its function in its own. */
 	if (running)
 		frame = *(const ULONG64 *)(frame + function.frame);
-	const cxx_active *const active = running ? NULL : active_catch(frame);
-	if (active)
-		state = active->state;
 	const BYTE *at = function.tries;
 	const unsigned count = at ? packed_number(&at) : 0;
+	/* What a catch block built are the states after those of its try block, up to the level of its catches; the innermost such block is it. */
+	packed_try own = {.start = -2, .end = -2};
+	const BYTE *entry = at;
+	for (unsigned index = 0; running && index < count && own.end == -2; ++index) {
+		const packed_try block = packed_read_try(&entry, base);
+		if (state > block.end && state <= block.catch_level)
+			own = block;
+	}
+	const cxx_active *const active = active_catch(frame, own.end);
+	if (active)
+		state = active->state;
 	if (record->ExceptionFlags & UNWINDING) {
-		int target = running ? state : unwind_target(record);
-		/* What a catch block built are the states after those of its try block, up to the level of its catches; the innermost such block is it. */
-		const BYTE *entry = at;
-		for (unsigned index = 0; running && index < count; ++index) {
-			const packed_try block = packed_read_try(&entry, base);
-			if (state > block.end && state <= block.catch_level) {
-				target = block.end;
-				break;
-			}
-		}
+		int target = unwind_target(record);
+		const BOOL leaves = running && target < 0;
+		if (leaves)
+			target = own.end == -2 ? state : own.end;
 		packed_unwind(frame, base, function.unwind, state, target);
+		if (leaves)
+			abandon_catch(record, frame, own.start);
 		return ExceptionContinueSearch;
 	}
 	/* The catch blocks of a function whose own catch block is running were offered to the exception from that block's frame. */
@@ -226,13 +230,15 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler4(EXCEPTION_RECORD *record, ULONG64
 		record->ExceptionInformation[0] >= CXX_MAGIC_FIRST && record->ExceptionInformation[0] <= CXX_MAGIC_LAST;
 	if (!cxx && (function.flags & PACKED_SYNCHRONOUS))
 		return ExceptionContinueSearch;
+	if (cxx)
+		name_rethrown(record);
 	BOOL translated = cxx;
 	for (unsigned index = 0; index < count; ++index) {
 		const packed_try block = packed_read_try(&at, base);
 		if (state < block.start || state > block.end)
 			continue;
 		translate_exception(record, context, &translated);
-		packed_offer(record, dispatch, frame, &block, cxx);
+		packed_offer(record, dispatch, frame, running && block.start > own.end, &block, cxx);
 	}
 	/* Nothing leaves a function that says it throws nothing. */
 	if (cxx && (function.flags & PACKED_NO_EXCEPT))
