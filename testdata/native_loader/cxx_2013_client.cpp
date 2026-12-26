@@ -555,3 +555,98 @@ void files()
 	std::filebuf moved(std::move(buffer));
 	say("moved: %d %d %x", buffer.is_open(), moved.is_open(), moved.sbumpc());
 }
+
+void directories()
+{
+	using namespace std::tr2::sys;
+	const std::wstring inner = folder + L"\\inner", one = inner + L"\\one", two = inner + L"\\two", three = inner + L"\\three";
+	const int made = _Make_dir(inner.c_str()), again = _Make_dir(inner.c_str()), deep = _Make_dir((folder + L"\\a\\b").c_str());
+	say("directory: %d again %d without a parent %d", made, again, deep);
+	{
+		std::ofstream file(one);
+		file << "12345";
+	}
+	int copied = _Copy_file(one.c_str(), two.c_str(), true);
+	say("copy: %d", copied);
+	copied = _Copy_file(one.c_str(), two.c_str(), true);
+	say("copy again: %d %d", copied, _Copy_file(one.c_str(), two.c_str(), false));
+	say("rename: %d", _Rename(two.c_str(), three.c_str()));
+	say("rename nothing: %d", _Rename(two.c_str(), three.c_str()));
+	say("link: %d", _Link(one.c_str(), two.c_str()));
+	say("same: %d %d %d", _Equivalent(one.c_str(), two.c_str()), _Equivalent(one.c_str(), three.c_str()), _Equivalent(one.c_str(), L"nowhere"));
+	say("size: %I64d nothing %I64d", _File_size(one.c_str()), _File_size(L"nowhere"));
+	for (const wchar_t *path : {one.c_str(), inner.c_str(), L"nowhere", L"", L"nowhere\\at\\all"}) {
+		int error = 77, link_error = 77;
+		const int kind = _Stat(path, error), link_kind = _Lstat(path, link_error);
+		say("kind: %d %d, %d %d", kind, error, link_kind, link_error);
+	}
+	wchar_t found[260] = L"?";
+	int error = 77;
+	file_type kind = file_type(99);
+	std::vector<std::string> names;
+	void *listing = _Open_dir(found, inner.c_str(), error, kind);
+	say("listing: %d error %d", listing != nullptr, error);
+	while (listing && *found) {
+		names.push_back(narrow(found) + " " + std::to_string(static_cast<int>(kind)));
+		_Read_dir(found, listing, kind);
+	}
+	if (listing)
+		_Close_dir(listing);
+	std::sort(names.begin(), names.end());
+	for (const auto &each : names)
+		say("listed: %s", each.c_str());
+	error = 77;
+	kind = file_type(99);
+	listing = _Open_dir(found, L"nowhere", error, kind);
+	say("no listing: %d error %d kind %d name %d", listing != nullptr, error, kind, *found);
+	const auto stamp = [&one] {
+		const HANDLE file = CreateFileW(one.c_str(), 0, 7, nullptr, OPEN_EXISTING, 0, nullptr);
+		ULARGE_INTEGER ticks = {};
+		FILETIME time = {};
+		GetFileTime(file, nullptr, nullptr, &time);
+		CloseHandle(file);
+		ticks.LowPart = time.dwLowDateTime;
+		ticks.HighPart = time.dwHighDateTime;
+		return ticks.QuadPart;
+	};
+	const auto fresh = stamp();
+	for (const long long time : {0LL, 1LL, 1000000000LL, 1000000001LL, 10000000000LL, 130000000000000000LL, 13000000000LL, -1LL}) {
+		SetLastError(0);
+		_Last_write_time(one.c_str(), time);
+		const DWORD failure = GetLastError();
+		const auto now = stamp();
+		say("written %I64d: %I64d kept %d ticks %I64u error %u", time, now == fresh ? 0 : _Last_write_time(one.c_str()), now == fresh, now == fresh ? 0 : now, failure);
+	}
+	say("no write time: %I64d", _Last_write_time(L"nowhere"));
+	const space_info room = _Statvfs(folder.c_str()), none = _Statvfs(L"Q:\\nowhere");
+	say("room: %d %d nothing %I64u %I64u %I64u", room.capacity > room.free, room.available <= room.free, none.capacity, none.free, none.available);
+	wchar_t before[260];
+	_Current_get(before);
+	const bool went = _Current_set(inner.c_str()), lost = _Current_set(L"nowhere");
+	_Current_get(found);
+	say("current: %d %d %d", went, lost, !lstrcmpiW(found, inner.c_str()));
+	_Current_set(before);
+	say("not empty: %d", _Remove_dir(inner.c_str()));
+	for (const auto &path : {one, two, three})
+		_Unlink(path.c_str());
+	say("removed: %d nothing %d %d", _Remove_dir(inner.c_str()), _Remove_dir(inner.c_str()), _Unlink(one.c_str()));
+}
+
+void errors()
+{
+	for (int code = -1; code < 145; ++code)
+		if (code < 45 || code > 99)
+			say("error %d: %s", code, std::_Syserror_map(code));
+	for (int code = -1; code < 20000; ++code)
+		if (const char *text = std::_Winerror_map(code))
+			say("windows error %d: %s", code, text);
+	for (int code = 0; code < 7; ++code) {
+		const char *text = std::_Future_error_map(code);
+		say("future error %d: %s", code, text ? text : "none");
+	}
+	attempt("too long", [] { std::string("ab").append(std::string::npos, 'x'); });
+	attempt("too far", [] { std::string("ab").substr(3); });
+	attempt("vector", [] { std::vector<int>(3).at(3); });
+}
+
+int counted;
