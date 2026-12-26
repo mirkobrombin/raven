@@ -178,3 +178,95 @@ static void refusals(void)
 	note(" %x", (UINT)ScriptBreak(L"a", 1, &a, NULL));
 	note(" %x\n", (UINT)ScriptBreak(L"a", -1, &a, all));
 }
+
+/* A whole text as an edit control reads it: the places of its characters on the line. */
+static void strings(void)
+{
+	static const DWORD wanted[] = {SSA_GLYPHS | SSA_BREAK, SSA_GLYPHS | SSA_BREAK | SSA_RTL, SSA_GLYPHS | SSA_FALLBACK, SSA_GLYPHS | SSA_RTL | SSA_LINK};
+	const HDC dc = CreateCompatibleDC(NULL);
+	const HFONT font = CreateFontW(-20, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, L"Arial");
+	const HGDIOBJ old = SelectObject(dc, font);
+	for (int at = 0; at < ARRAYSIZE(texts); ++at) {
+		const int length = lstrlenW(texts[at].text);
+		for (int kind = 0; kind < ARRAYSIZE(wanted); ++kind) {
+			SCRIPT_STRING_ANALYSIS whole = NULL;
+			UINT places[64];
+			const HRESULT status = ScriptStringAnalyse(dc, texts[at].text, length, length * 3 + 16, -1, wanted[kind], 0, NULL, NULL, NULL, NULL, NULL, &whole);
+			note("line %s %d", texts[at].name, kind);
+			note(" %x", (UINT)status);
+			if (FAILED(status)) {
+				note("\n");
+				continue;
+			}
+			const int *const shown = ScriptString_pcOutChars(whole);
+			note(" shown %d", shown ? *shown : -1);
+			note(" order %x", (UINT)ScriptStringGetOrder(whole, places));
+			for (int one = 0; one < length; ++one)
+				note(" %d", places[one]);
+			const SCRIPT_LOGATTR *const all = ScriptString_pLogAttr(whole);
+			note(" breaks");
+			if (all)
+				show_breaks(all, length);
+			else
+				note(" none");
+			note("\n");
+			ScriptStringFree(&whole);
+		}
+	}
+	SelectObject(dc, old);
+	DeleteObject(font);
+	DeleteDC(dc);
+}
+
+/* Letters with marks of their own, and brackets around text of another direction. */
+static const WCHAR *const marked[] = {L"e\x0301x", L"ae\x0301x", L"e\x0301 x", L"e\x0301\x0302xy", L"1\x0301" L"2", L"\x0301x", L" \x0301x",
+	L"\x03b1\x0301\x03b2", L"\x0435\x0301\x0436", L"e\x20dd" L"f", L"e\xfe0f" L"f", L"e\x0301.x", L"xe\x0301", L"\x05d0\x0301\x05d1", L"\x4e00\x0301\x4e01",
+	L"-\x0301-", L"e\x0301" L"f\x0302g", L"e\x1ab0x", L"e\x1dc0x", L"e\xfe20x", L"e\x0483x", L"\x0435\x0483\x0436", L"\x3042\x3099\x3044", L"e\x200dx", L"e\x0301\x0436", L"e\x034fx",
+	L"\x0561\x0301\x0562", L"\x10d0\x0301\x10d1", L"e\x0489x", L"a b\x0301 c d", L"\x1e63\x0301x", L"\xd835\xdc00\x0301x", L"!\x0301!", L"\x0100\x0301x"};
+static const WCHAR *const bracketed[] = {L"\x05d0(\x05d1)", L"\x05d0(\x05d1) c", L"\x05d0[\x05d1", L"a(\x05d1)", L"\x05d0(1)", L"\x05d0(a)\x05d1", L"\x05d0 (\x05d1 [\x05d2] \x05d3) e",
+	L"\x05d0<\x05d1>", L"\x05d0\xab\x05d1\xbb", L"\x05d0(\x05d1.", L"\x05d0!", L"\x05d0)", L"\x05d0(", L"\x05d0 )", L"(\x05d0)", L"(\x05d0) \x05d1", L"\x05d0{\x05d1}", L"\x05d0(\x05d1]", L"\x05d0(\x05d1)!",
+	L"\x05d0(\x05d1 a)", L"\x05d0(a \x05d1)", L"a (\x05d1) \x05d2", L"\x0628(\x0628)", L"\x05d0(\x05d1) ", L"\x05d0()", L"\x05d0\x300c\x05d1\x300d", L"\x05d0(\x05d1)1", L"\x05d0(\x05d1)a", L"a(b \x05d0)", L"\x05d0\"\x05d1\"",
+	L"\x05d0(\x05d1-", L"\x05d0(\x05d1)\n", L"\x05d0(\x05d1)-c", L"\x05d0((\x05d1))", L"\x05d0(\x05d1)(\x05d2)", L"\x05d0(\x05d1)[1]"};
+
+static void show_marked(void)
+{
+	for (int way = 0; way < 3; ++way)
+		for (int at = 0; at < ARRAYSIZE(marked); ++at) {
+			SCRIPT_CONTROL control = {0};
+			SCRIPT_STATE state = {0};
+			int count = 0;
+			if (way == 2)
+				state.uBidiLevel = 1;
+			const HRESULT status = ScriptItemize(marked[at], lstrlenW(marked[at]), 31, way ? &control : NULL, way ? &state : NULL, items, &count);
+			note("%d %d %x", way, at, (UINT)status);
+			for (int item = 0; item < count; ++item) {
+				note(" | %d", items[item].iCharPos);
+				note(" %d", items[item].a.eScript);
+				note(" %d", items[item].a.s.uBidiLevel);
+			}
+			note("\n");
+		}
+}
+
+static void show_bracketed(void)
+{
+	for (int way = 0; way < 4; ++way)
+		for (int at = 0; at < ARRAYSIZE(bracketed); ++at) {
+			SCRIPT_CONTROL control = {0};
+			SCRIPT_STATE state = {0};
+			int count = 0;
+			if (way == 2)
+				state.uBidiLevel = 1;
+			if (way == 3)
+				control.fNeutralOverride = 1;
+			const HRESULT status = ScriptItemize(bracketed[at], lstrlenW(bracketed[at]), 31, way ? &control : NULL, way ? &state : NULL, items, &count);
+			note("%d %d %x", way, at, (UINT)status);
+			for (int item = 0; item < count; ++item) {
+				note(" | %d", items[item].iCharPos);
+				note(" %d", items[item].a.eScript);
+				note(" %d%d", items[item].a.fRTL, items[item].a.fLayoutRTL);
+				note(" %d", items[item].a.s.uBidiLevel);
+			}
+			note("\n");
+		}
+}
