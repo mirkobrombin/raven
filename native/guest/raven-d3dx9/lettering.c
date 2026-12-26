@@ -164,3 +164,86 @@ static UINT even_bits(UINT value)
 		out |= (value >> 2 * bit & 1) << bit;
 	return out;
 }
+
+static HRESULT next_cell(lettering *self, UINT *sheet, POINT *corner)
+{
+	const UINT across = self->sheet_size / self->cell;
+	if (!self->sheet_count || self->used_cells == across * across) {
+		void **const sheets = grow(self->sheets, (self->sheet_count + 1) * sizeof *sheets);
+		if (!sheets)
+			return E_OUTOFMEMORY;
+		self->sheets = sheets;
+		const HRESULT result = self->methods->add(self->owner, self->sheet_size, self->levels, &sheets[self->sheet_count]);
+		if (FAILED(result))
+			return result;
+		++self->sheet_count;
+		self->used_cells = 0;
+	}
+	*sheet = self->sheet_count - 1;
+	corner->x = (LONG)(even_bits(self->used_cells) * self->cell);
+	corner->y = (LONG)(even_bits(self->used_cells >> 1) * self->cell);
+	++self->used_cells;
+	return D3D_OK;
+}
+
+static HRESULT draw_glyph(lettering *self, glyph *own)
+{
+	const LONG cell = (LONG)self->cell, height = self->metrics.tmHeight;
+	RECT ink;
+	POINT corner;
+	own->blank = !draw_alone(self, own->index, &ink);
+	if (own->blank)
+		return D3D_OK;
+	HRESULT result = next_cell(self, &own->sheet, &corner);
+	DWORD *const pixels = SUCCEEDED(result) ? ALLOC((size_t)cell * cell * sizeof *pixels) : NULL;
+	if (!pixels)
+		return SUCCEEDED(result) ? E_OUTOFMEMORY : result;
+	/* The ink lies in the middle of its cell, and an empty pixel on each side goes with it, for a filter to fade into. */
+	const LONG x = (cell - ink.right) >> 1, y = (cell - height) >> 1;
+	for (LONG row = 0; row < cell; ++row)
+		for (LONG column = 0; column < cell; ++column) {
+			const BOOL inside = row - y >= ink.top && row - y < ink.bottom && column - x >= ink.left && column - x < ink.right;
+			const DWORD shade = inside ? self->pixels[(row - y) * self->canvas_width + column - x] >> 8 & 0xff : 0;
+			pixels[row * cell + column] = shade << 24 | 0xffffff;
+		}
+	own->place.x = MAX(x + ink.left - 1, 0) - x;
+	own->place.y = MAX(y + ink.top - 1, 0) - y;
+	SetRect(&own->box, corner.x + x + own->place.x, corner.y + y + own->place.y, corner.x + MIN(x + ink.right + 1, cell), corner.y + MIN(y + ink.bottom + 1, cell));
+	for (UINT level = 0; level < self->levels && SUCCEEDED(result); ++level) {
+		const LONG size = cell >> level;
+		const RECT box = {corner.x >> level, corner.y >> level, (corner.x >> level) + size, (corner.y >> level) + size};
+		result = self->methods->fill(self->owner, self->sheets[own->sheet], level, &box, pixels);
+		/* Each pixel of the next level is the mean of four. */
+		for (LONG row = 0; row < size / 2; ++row)
+			for (LONG column = 0; column < size / 2; ++column) {
+				const DWORD *const from = &pixels[(row * size + column) * 2];
+				const DWORD sum = (from[0] >> 24) + (from[1] >> 24) + (from[size] >> 24) + (from[size + 1] >> 24);
+				pixels[row * (size / 2) + column] = (sum + 2) / 4 << 24 | 0xffffff;
+			}
+	}
+	FREE(pixels);
+	return result;
+}
+
+static HRESULT find_glyph(lettering *self, UINT index, const glyph **out)
+{
+	glyph **const bucket = &self->glyphs[index % LETTER_BUCKETS];
+	for (const glyph *own = *bucket; own; own = own->next)
+		if (own->index == index) {
+			*out = own;
+			return D3D_OK;
+		}
+	glyph *const own = ALLOC(sizeof *own);
+	if (!own)
+		return E_OUTOFMEMORY;
+	own->index = index;
+	const HRESULT result = draw_glyph(self, own);
+	if (FAILED(result)) {
+		FREE(own);
+		return result;
+	}
+	own->next = *bucket;
+	*bucket = own;
+	*out = own;
+	return D3D_OK;
+}
