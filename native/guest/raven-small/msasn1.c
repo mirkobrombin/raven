@@ -270,3 +270,96 @@ void *ASN1 ASN1DecAlloc(ASN1decoding_t decoding, ASN1uint32_t size)
 		ASN1DecSetError(decoding, ASN1_ERR_MEMORY);
 	return memory;
 }
+
+void *ASN1 ASN1DecRealloc(ASN1decoding_t decoding, void *memory, ASN1uint32_t size)
+{
+	if (!memory)
+		return ASN1DecAlloc(decoding, size);
+	decoder *const own = outermost(decoding);
+	if (in_room(own, memory)) {
+		void *const moved = ASN1DecAlloc(decoding, size);
+		if (moved)
+			MoveMemory(moved, memory, min(size, (ASN1uint32_t)((ASN1octet_t *)moved - (ASN1octet_t *)memory)));
+		return moved;
+	}
+	void *const moved = LocalReAlloc(memory, size, LMEM_MOVEABLE | LMEM_ZEROINIT);
+	if (!moved)
+		ASN1DecSetError(decoding, ASN1_ERR_MEMORY);
+	return moved;
+}
+
+void ASN1 ASN1Free(void *memory)
+{
+	drop_memory(memory);
+}
+
+void ASN1 ASN1_FreeDecoded(ASN1decoding_t decoding, void *data, ASN1uint32_t number)
+{
+	if (!decoding || !data || outermost(decoding)->has_room)
+		return;
+	if (number != ASN1DECFREE_NON_PDU_ID) {
+		if (number >= decoding->module->cPDUs)
+			return;
+		const ASN1FreeFun_t release = decoding->module->apfnFreeMemory[number];
+		if (release)
+			release(data);
+	}
+	drop_memory(data);
+}
+
+ASN1error_e ASN1 ASN1_Decode(ASN1decoding_t decoding, void **data, ASN1uint32_t number, ASN1uint32_t flags, ASN1octet_t *bytes, ASN1uint32_t size)
+{
+	if (!decoding || !data)
+		return ASN1_ERR_BADARGS;
+	*data = NULL;
+	ASN1DecSetError(decoding, ASN1_SUCCESS);
+	if (flags & ASN1DECODE_SETBUFFER) {
+		if (!bytes || !size)
+			return ASN1DecSetError(decoding, ASN1_ERR_BADARGS);
+		decoding->buf = decoding->pos = bytes;
+		decoding->size = size;
+		decoding->len = 0;
+	} else if (!(flags & ASN1DECODE_APPENDED)) {
+		decoding->pos = decoding->buf;
+		decoding->len = 0;
+	}
+	decoding->bit = 0;
+	if (number >= decoding->module->cPDUs)
+		return ASN1DecSetError(decoding, ASN1_ERR_BADPDU);
+	void *const made = ASN1DecAlloc(decoding, decoding->module->acbStructSize[number]);
+	if (!made)
+		return decoding->err;
+	const BOOL fine = ((worker)decoding->module->BER.apfnDecoder[number])(decoding, 0, made);
+	close_children((decoder *)decoding);
+	if (!fine || decoding->err < 0) {
+		if (decoding->err >= 0)
+			ASN1DecSetError(decoding, ASN1_ERR_CORRUPT);
+		ASN1_FreeDecoded(decoding, made, number);
+		return decoding->err;
+	}
+	ASN1BERDecFlush(decoding);
+	decoding->len = (ASN1uint32_t)(decoding->pos - decoding->buf);
+	if (decoding->len < decoding->size)
+		ASN1DecSetError(decoding, ASN1_WRN_NOEOD);
+	*data = made;
+	return decoding->err;
+}
+
+ASN1error_e ASN1 ASN1_SetDecoderOption(ASN1decoding_t decoding, ASN1optionparam_t *option)
+{
+	if (!decoding || !option)
+		return ASN1_ERR_BADARGS;
+	decoder *const own = outermost(decoding);
+	switch (option->eOption) {
+	case ASN1OPT_CHANGE_RULE: decoding->eRule = option->eRule; break;
+	case ASN1OPT_SET_DECODED_BUFFER:
+		own->room = option->Buffer.pbBuf;
+		own->room_size = option->Buffer.cbBufSize;
+		own->room_used = own->room_needed = 0;
+		own->has_room = TRUE;
+		break;
+	case ASN1OPT_DEL_DECODED_BUFFER: own->has_room = FALSE; break;
+	default: return ASN1DecSetError(decoding, ASN1_ERR_BADARGS);
+	}
+	return ASN1DecSetError(decoding, ASN1_SUCCESS);
+}
