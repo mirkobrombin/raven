@@ -90,3 +90,95 @@ static ASN1uint32_t length_bytes(ASN1octet_t *bytes, ASN1uint32_t length)
 		bytes[index] = (ASN1octet_t)length;
 	return count + 1;
 }
+
+/* The length and the room for that many bytes behind it. */
+int ASN1 ASN1BEREncLength(ASN1encoding_t encoding, ASN1uint32_t length)
+{
+	ASN1octet_t bytes[5];
+	const ASN1uint32_t count = length_bytes(bytes, length);
+	if (length > MAXDWORD - count)
+		return refuse_encoding(encoding, ASN1_ERR_LARGE);
+	return ASN1BEREncCheck(encoding, count + length) && put_bytes(encoding, bytes, count);
+}
+
+ASN1octet_t *put_value(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length)
+{
+	if (!ASN1BEREncTag(encoding, tag) || !ASN1BEREncLength(encoding, length))
+		return NULL;
+	ASN1octet_t *const room = encoding->pos;
+	encoding->pos += length;
+	return room;
+}
+
+static BOOL put_text(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, const void *text)
+{
+	ASN1octet_t *const room = put_value(encoding, tag, length);
+	if (room && length)
+		CopyMemory(room, text, length);
+	return room != NULL;
+}
+
+/* One byte is kept for the length; the end moves the content when that isn't enough. */
+int ASN1 ASN1BEREncExplicitTag(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t *place)
+{
+	if (!ASN1BEREncTag(encoding, tag | CONSTRUCTED << 24) || !ASN1BEREncCheck(encoding, 1))
+		return FALSE;
+	*place = (ASN1uint32_t)(encoding->pos - encoding->buf);
+	*encoding->pos++ = 0;
+	return TRUE;
+}
+
+int ASN1 ASN1BEREncEndOfContents(ASN1encoding_t encoding, ASN1uint32_t place)
+{
+	ASN1octet_t bytes[5];
+	const ASN1uint32_t length = (ASN1uint32_t)(encoding->pos - encoding->buf) - place - 1, count = length_bytes(bytes, length);
+	if (!ASN1BEREncCheck(encoding, count - 1))
+		return FALSE;
+	ASN1octet_t *const at = encoding->buf + place;
+	if (count > 1)
+		MoveMemory(at + count, at + 1, length);
+	CopyMemory(at, bytes, count);
+	encoding->pos += count - 1;
+	return TRUE;
+}
+
+static BOOL put_integer(ASN1encoding_t encoding, ASN1uint32_t tag, const ASN1octet_t *bytes, ASN1uint32_t count)
+{
+	/* A first byte that only repeats the sign of the next is left out. */
+	for (; count > 1 && ((!bytes[0] && !(bytes[1] & 0x80)) || (bytes[0] == 0xff && bytes[1] & 0x80)); ++bytes)
+		--count;
+	return put_text(encoding, tag, count, bytes);
+}
+
+int ASN1 ASN1BEREncSX(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1intx_t *value)
+{
+	return put_integer(encoding, tag, value->value, value->length);
+}
+
+int ASN1 ASN1BEREncS32(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1int32_t value)
+{
+	const ASN1octet_t bytes[] = {(ASN1octet_t)(value >> 24), (ASN1octet_t)(value >> 16), (ASN1octet_t)(value >> 8), (ASN1octet_t)value};
+	return put_integer(encoding, tag, bytes, sizeof bytes);
+}
+
+int ASN1 ASN1BEREncU32(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t value)
+{
+	const ASN1octet_t bytes[] = {0, (ASN1octet_t)(value >> 24), (ASN1octet_t)(value >> 16), (ASN1octet_t)(value >> 8), (ASN1octet_t)value};
+	return put_integer(encoding, tag, bytes, sizeof bytes);
+}
+
+int ASN1 ASN1BEREncBool(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1bool_t value)
+{
+	const ASN1octet_t byte = value ? 0xff : 0;
+	return put_text(encoding, tag, 1, &byte);
+}
+
+int ASN1 ASN1BEREncNull(ASN1encoding_t encoding, ASN1uint32_t tag)
+{
+	return put_value(encoding, tag, 0) != NULL;
+}
+
+int ASN1 ASN1BEREncOctetString(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, ASN1octet_t *value)
+{
+	return put_text(encoding, tag, length, value);
+}
