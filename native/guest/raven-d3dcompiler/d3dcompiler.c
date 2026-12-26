@@ -1290,59 +1290,47 @@ static BOOL read_program(reflection *object)
 		const UINT length = opcode == customdata ? word_at(&part, at * 4 + 4) : token >> 24 & 0x7f;
 		if (!length)
 			break;
-		switch (opcode) {
-		case OP_MOV: ++object->movs; break;
-		case OP_MOVC: ++object->movcs; break;
-		case OP_FTOI: case OP_FTOU: case OP_ITOF: case OP_UTOF: case OP_F32TOF16: case OP_F16TOF32: ++object->conversions; break;
-		case OP_EMIT: case OP_EMIT_STREAM: ++desc->EmitInstructionCount; break;
-		case OP_CUT: case OP_CUT_STREAM: ++desc->CutInstructionCount; break;
-		case OP_SAMPLE: case OP_SAMPLE_L: case OP_GATHER4: case OP_GATHER4_PO: ++desc->TextureNormalInstructions; break;
-		case OP_LD: case OP_LD_MS: case OP_LD_UAV_TYPED: case OP_LD_RAW: case OP_LD_STRUCTURED: ++desc->TextureLoadInstructions; break;
-		case OP_SAMPLE_C: case OP_SAMPLE_C_LZ: case OP_GATHER4_C: case OP_GATHER4_PO_C: ++desc->TextureCompInstructions; break;
-		case OP_SAMPLE_B: ++desc->TextureBiasInstructions; break;
-		case OP_SAMPLE_D: ++desc->TextureGradientInstructions; break;
-		case OP_STORE_UAV_TYPED: ++desc->cTextureStoreInstructions; break;
-		case OP_SYNC: ++desc->cBarrierInstructions; break;
-		case OP_DCL_GS_INPUT_PRIMITIVE: desc->InputPrimitive = (D3D_PRIMITIVE)(token >> 11 & 0x3f); break;
-		case OP_DCL_GS_OUTPUT_TOPOLOGY: desc->GSOutputTopology = (D3D_PRIMITIVE_TOPOLOGY)(token >> 11 & 0x7f); break;
-		case OP_DCL_MAX_OUTPUT_VERTEX_COUNT: desc->GSMaxOutputVertexCount = word_at(&part, at * 4 + 4); break;
-		case OP_DCL_GS_INSTANCE_COUNT: desc->cGSInstanceCount = word_at(&part, at * 4 + 4); break;
-		case OP_DCL_INDEXABLE_TEMP: desc->TempArrayCount += word_at(&part, at * 4 + 8); break;
-		/* A hull shader reports the control points it puts out, a domain shader those it reads. The tessellator's settings
-		 * share their numbering with D3D_TESSELLATOR_DOMAIN, _PARTITIONING and _OUTPUT_PRIMITIVE. */
-		case OP_DCL_INPUT_CONTROL_POINT_COUNT:
-			if (!desc->cControlPoints)
-				desc->cControlPoints = token >> 11 & 0x3f;
-			break;
-		case OP_DCL_OUTPUT_CONTROL_POINT_COUNT: desc->cControlPoints = token >> 11 & 0x3f; break;
-		case OP_DCL_TESS_DOMAIN: desc->TessellatorDomain = (D3D_TESSELLATOR_DOMAIN)(token >> 11 & 3); break;
-		case OP_DCL_TESS_PARTITIONING: desc->HSPartitioning = (D3D_TESSELLATOR_PARTITIONING)(token >> 11 & 7); break;
-		case OP_DCL_TESS_OUTPUT_PRIMITIVE: desc->HSOutputPrimitive = (D3D_TESSELLATOR_OUTPUT_PRIMITIVE)(token >> 11 & 7); break;
-		case OP_DCL_THREAD_GROUP:
-			object->group[0] = word_at(&part, at * 4 + 4);
-			object->group[1] = word_at(&part, at * 4 + 8);
-			object->group[2] = word_at(&part, at * 4 + 12);
-			break;
-		case OP_DCL_INPUT_PS: case OP_DCL_INPUT_PS_SIV: {
-			/* linear sample and linear noperspective sample interpolation run the shader per sample. */
-			const UINT mode = token >> 11 & 15;
-			if (mode == 6 || mode == 7)
-				object->sample_frequency = 1;
-			break;
-		}
-		default:
-			if (opcode >= OP_ATOMIC_FIRST && opcode <= OP_ATOMIC_LAST)
-				++desc->cInterlockedInstructions;
-			else if (is_bitwise(opcode))
-				++object->bitwise;
-			break;
-		}
+		if (opcode == dcl_global_flags && token >> 13 & 1)
+			object->needs |= D3D_SHADER_REQUIRES_EARLY_DEPTH_STENCIL;
+		if (opcode == dcl_thread_group)
+			for (index = 0; index < 3; ++index)
+				object->group[index] = word_at(&part, (at + 1 + index) * 4);
 		at += length;
+	}
+	return TRUE;
+}
+
+/* The numbers of the description all stand in one part, words in an order of their own. */
+static void read_statistics(reflection *object)
+{
+	D3D11_SHADER_DESC *const desc = &object->desc;
+	struct {
+		UINT place;
+		void *number;
+	} const numbers[] = {{0, &desc->InstructionCount}, {1, &desc->TempRegisterCount}, {2, &desc->DefCount}, {3, &desc->DclCount}, {4, &desc->FloatInstructionCount},
+		{5, &desc->IntInstructionCount}, {6, &desc->UintInstructionCount}, {7, &desc->StaticFlowControlCount}, {8, &desc->DynamicFlowControlCount},
+		{9, &desc->MacroInstructionCount}, {10, &desc->TempArrayCount}, {11, &desc->ArrayInstructionCount}, {12, &desc->CutInstructionCount},
+		{13, &desc->EmitInstructionCount}, {14, &desc->TextureNormalInstructions}, {15, &desc->TextureLoadInstructions}, {16, &desc->TextureCompInstructions},
+		{17, &desc->TextureBiasInstructions}, {18, &desc->TextureGradientInstructions}, {19, &object->movs}, {20, &object->movcs}, {21, &object->conversions},
+		{22, &object->bitwise}, {23, &desc->InputPrimitive}, {24, &desc->GSOutputTopology}, {25, &desc->GSMaxOutputVertexCount}, {28, &object->sample_frequency},
+		{29, &desc->cGSInstanceCount}, {30, &desc->cControlPoints}, {31, &desc->HSOutputPrimitive}, {32, &desc->HSPartitioning}, {33, &desc->TessellatorDomain},
+		{34, &desc->cBarrierInstructions}, {35, &desc->cInterlockedInstructions}, {36, &desc->cTextureStoreInstructions}};
+	chunk part;
+	UINT index;
+	if (!find_chunk(object, "STAT", &part))
+		return;
+	for (index = 0; index < ARRAYSIZE(numbers); ++index) {
+		const UINT value = word_at(&part, numbers[index].place * 4);
+		memcpy(numbers[index].number, &value, sizeof value);
 	}
 }
 
-static void read_statistics(reflection *object)
+/* Direct3D 10 describes the shaders of its own models alone: neither those also meant for older cards nor any with a part it does not know. */
+static BOOL known_to_10(const reflection *object)
 {
+	static const char *const unknown[] = {"Aon9", "ISG1", "OSG1", "SFI0"};
+	/* Kinds 0 to 2 are pixel, vertex and geometry shaders. */
+	const UINT kind = object->desc.Version >> 16, model = object->desc.Version >> 4 & 15;
 	chunk part;
 	if (!find_chunk(object, "STAT", &part))
 		return;
