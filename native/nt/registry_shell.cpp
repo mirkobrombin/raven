@@ -141,6 +141,22 @@ void NativeRegistry::register_shell_classes(const value_store &store)
 	}
 	describe(store, u"WinHttp.WinHttpRequest.5.1", {{u"", u"WinHttpRequest Component version 5.1"}});
 	describe(store, u"WinHttp.WinHttpRequest.5.1\\CLSID", {{u"", u"{2087C2F4-2CEF-4953-A8AB-66779B670495}"}});
+	// The font and the picture that controls keep as objects.
+	static constexpr struct {
+		const char16_t *clsid, *name, *title;
+	} ole_objects[] = {{u"{0BE35203-8F91-11CE-9DE3-00AA004BB851}", u"StdFont", u"Standard Font"},
+		{u"{0BE35204-8F91-11CE-9DE3-00AA004BB851}", u"StdPicture", u"Standard Picture"}};
+	for (const auto &[clsid, name, title] : ole_objects) {
+		for (const std::u16string view : {u"", u"Wow6432Node\\"}) {
+			const auto path = view + u"CLSID\\" + clsid;
+			describe(store, path, {{u"", title}});
+			describe(store, path + u"\\InprocServer32", {{u"", view.empty() ? u"C:\\Windows\\System32\\oleaut32.dll" : u"C:\\Windows\\SysWOW64\\oleaut32.dll"},
+				{u"ThreadingModel", u"Both"}});
+			describe(store, path + u"\\ProgID", {{u"", name}});
+		}
+		describe(store, name, {{u"", title}});
+		describe(store, std::u16string(name) + u"\\CLSID", {{u"", clsid}});
+	}
 	static constexpr std::pair<const char16_t *, const char16_t *> schemes[] = {{u"http", u"{79EAC9E2-BAF9-11CE-8C82-00AA004BA90B}"},
 		{u"ftp", u"{79EAC9E3-BAF9-11CE-8C82-00AA004BA90B}"}, {u"https", u"{79EAC9E5-BAF9-11CE-8C82-00AA004BA90B}"},
 		{u"mk", u"{79EAC9E6-BAF9-11CE-8C82-00AA004BA90B}"}, {u"file", u"{79EAC9E7-BAF9-11CE-8C82-00AA004BA90B}"},

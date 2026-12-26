@@ -36,6 +36,7 @@
 #include "desktop/api.h"
 #include "desktop/printer.h"
 #include "desktop/windows.h"
+#include "elevation.h"
 #include "cpu/served_queue.h"
 #include "cpu/preludes.h"
 #include "cpu/served_stub.h"
@@ -757,7 +758,7 @@ static const std::vector<uint8_t> &nt_decommit_prelude()
 }
 
 // IsChild walks the parents the window table holds, GetFocus reads the focus window the runtime publishes with it, and GetDpiForWindow
-// answers 96 as the runtime does.
+// answers 96 for a window of this process.
 static constexpr size_t focus_published = 0x710, focus_window = 0x718;
 
 static const std::vector<uint8_t> &window_child_prelude()
@@ -827,8 +828,8 @@ static const std::vector<uint8_t> &menu_id_prelude()
 }
 
 // GetMenuState, and GetMenuStringW by command as well as by position: an item looked up by command is searched for in the order the
-// runtime searches, a level's own items first and then each submenu in turn, on the guest's stack; a menu missing from the table or
-// a tree deeper than the stack allows goes to the runtime.
+// runtime searches, a submenu's items where the submenu stands, on the guest's stack; a menu missing from the table, a submenu with the
+// number itself, a tree deeper than the stack allows and an item without text to find go to the runtime.
 static const std::vector<uint8_t> &menu_state_prelude()
 {
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_menu_state, raven_prelude_menu_state_end);
@@ -1208,10 +1209,9 @@ static const std::vector<uint8_t> &monitor_prelude()
 	return code;
 }
 
-// Every window reports DPI_AWARENESS_CONTEXT_SYSTEM_AWARE (-2), as the served form answers.
+// The scaling context a window was made with, which its record holds.
 static const std::vector<uint8_t> &window_dpi_context_prelude()
 {
-	// lea r11,[rip+block]; mov rax,-2; ret; jmp trap
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_window_dpi_context, raven_prelude_window_dpi_context_end);
 	return code;
 }
@@ -1231,10 +1231,10 @@ static const std::vector<uint8_t> &window_iconic_prelude()
 	return code;
 }
 
-// The DPI awareness context the threads set and read, kept in the served block at 0x760 (zero until the first change, which reads as
-// DPI_AWARENESS_CONTEXT_UNAWARE, -1): SetThreadDpiAwarenessContext swaps in a valid context (-5 to -1) and returns the one before, as the
-// served form does; anything else goes to the runtime.
-static constexpr size_t dpi_context_at = 0x760;
+// The scaling context of a thread, in its block at 0x940 and zero when it has none of its own; the process's is in the served block at 0x760
+// (see NativeWindows::publish_process_context). SetThreadDpiAwarenessContext swaps in one of the known contexts and returns the one before,
+// marked when it was the process's; anything else goes to the runtime.
+static constexpr size_t dpi_context_at = NativeWindows::process_context_at;
 
 static const std::vector<uint8_t> &dpi_set_prelude()
 {
@@ -2344,7 +2344,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"RtlUnsubscribeWnfStateChangeNotification", "ApiSetQueryApiSetPresence", "NtAllocateLocallyUniqueId", "NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
 		"NtWriteFile", "NtQueryDirectoryFile", "ZwQueryDirectoryFile", "RtlNtStatusToDosError", "NtQueryObject", "NtMapViewOfSection", "NtUnmapViewOfSection",
 		"NtPowerInformation", "ZwPowerInformation", "NtQuerySemaphore", "ZwQuerySemaphore", "NtQueryMutant", "ZwQueryMutant", "NtQueryIoCompletion", "ZwQueryIoCompletion",
-		"NtQueryTimer", "ZwQueryTimer", "NtAdjustGroupsToken",
+		"NtQueryTimer", "ZwQueryTimer", "NtAdjustGroupsToken", "NtQueryInformationAtom", "ZwQueryInformationAtom",
 		"NtCreateIoCompletion", "NtAllocateReserveObject", "NtSetIoCompletionEx", "NtRemoveIoCompletionEx", "NtCreateWaitCompletionPacket",
 		"NtAssociateWaitCompletionPacket", "NtCancelWaitCompletionPacket",
 		"AlpcGetHeaderSize", "AlpcGetMessageAttribute", "AlpcInitializeMessageAttribute", "NtAlpcCreatePort",
@@ -2558,17 +2558,18 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			static constexpr Overlay overlays[] = {
 				{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."},
 				{"imm32.dll", "raven-user32.dll", "raven-user32."},
+				{"oledlg.dll", "raven-shell.dll", "raven-shell."}, {"pdh.dll", "raven-shell.dll", "raven-shell."},
 				{"comdlg32.dll", "raven-shell.dll", "raven-shell."},
 				{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."},
 				{"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"shcore.dll", "raven-shell.dll", "raven-shell."}, {"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
-				{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."},
+				{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"combase.dll", "raven-storage.dll", "raven-storage."},
 				{"uiautomationcore.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 				{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."},
 				// The multimedia timers, wave devices, mixer and PlaySound call the program back on guest threads; the clock stays here.
 				{"winmm.dll", "raven-winmm.dll", "raven-winmm."},
 				{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."},
 				// Cryptographic messages and what is signed with keys that live in the guest.
-				{"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."},
+				{"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."}, {"wintrust.dll", "raven-crypt32.dll", "raven-crypt32."},
 				// The heap, critical sections and the free paths of SRW locks and condition variables run in the guest RTL.
 				{"kernel32.dll", "raven-rtl.dll", "raven-rtl."}, {"kernelbase.dll", "raven-rtl.dll", "raven-rtl."},
 				// The generic AVL tables, critical sections, SRW locks, waits on an address, frame unwinding and the growth of code
@@ -3307,6 +3308,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			return std::nullopt;
 		return std::make_pair(section->descriptor, section->size);
 	});
+	desktop.set_dos_paths([&paths](const std::string &host) { return paths.dos(host); });
 	desktop.set_host_files([&paths](std::u16string_view path) -> std::optional<std::vector<uint8_t>> {
 		const auto resolved = paths.resolve(path);
 		if (!resolved || !resolved->exists || !std::filesystem::is_regular_file(resolved->host))
@@ -3354,6 +3356,17 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		windows.take_arriving_input();
 	});
 	kernel.reactor->set_watch_added([&threads](int descriptor, short events) { threads.watch_added(descriptor, events); });
+	{
+		// These change the tables the desktop lock guards.
+		const DesktopScope desktop_scope;
+		windows.set_control_panel(control_panel_of(hive));
+		windows.start_process_context(dpi_context::of_manifest(program_manifest(entry.image)));
+	}
+	windows.set_clipboard_paths({[&paths](const std::filesystem::path &host) { return paths.dos(host); },
+		[&paths](std::u16string_view name) {
+			const auto found = paths.resolve(name);
+			return found && !found->denied ? found->host : std::filesystem::path();
+		}});
 	windows.set_global_memory({[&allocator](uint64_t size) { return allocator.allocate(size,true); },
 		[&allocator](uint64_t handle) { return allocator.data(handle); }, [&allocator](uint64_t block) { return allocator.size(block); },
 		[&allocator](uint64_t handle) { return allocator.release(handle); }});
@@ -4200,6 +4213,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	desktop.register_image_api(desktop_api);
 	desktop.register_context_api(desktop_api);
 	desktop.register_placed_images(desktop_api);
+	desktop.register_image_copies(desktop_api);
+	desktop.register_font_files(desktop_api);
 	desktop.register_metafile_api(desktop_api);
 	desktop.register_printer_api(desktop_api);
 	register_spooler_api(desktop_api);
@@ -4218,6 +4233,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_performance_api(api_registry, kernel);
 	register_web_names_api(api_registry, kernel);
 	register_dns_api(api_registry, kernel);
+	register_performance_provider_api(api_registry, kernel);
+	register_color_profile_api(api_registry, kernel);
+	register_web_folder_api(api_registry);
 	register_network_accounts_api(api_registry, kernel);
 	register_directory_service_api(api_registry, kernel);
 	register_logon_api(api_registry, kernel);
