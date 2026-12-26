@@ -777,3 +777,20 @@ int ASN1 ASN1BERDecGeneralizedTime(ASN1decoding_t decoding, ASN1uint32_t tag, AS
 	ASN1_FreeDecoded(decoding, whole.bytes, ASN1DECFREE_NON_PDU_ID);
 	return TRUE;
 }
+
+int ASN1 ASN1BERDecUTCTime(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1utctime_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	clock_text text;
+	if (!take_clock(decoding, tag, &whole, &text))
+		return FALSE;
+	value->year = (ASN1uint8_t)take_two(&text);
+	value->month = (ASN1uint8_t)take_two(&text);
+	value->day = (ASN1uint8_t)take_two(&text);
+	value->hour = (ASN1uint8_t)take_two(&text);
+	value->minute = (ASN1uint8_t)take_two(&text);
+	value->second = more_digits(&text) ? (ASN1uint8_t)take_two(&text) : 0;
+	take_zone(&text, &value->universal, &value->diff);
+	ASN1_FreeDecoded(decoding, whole.bytes, ASN1DECFREE_NON_PDU_ID);
+	return TRUE;
+}
