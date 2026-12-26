@@ -892,3 +892,83 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpSetPduData(HSNMP_PDU given, const smiINT *kind,
 }
 
 /* ---- Computers and communities ---- */
+
+EXPORT HSNMP_ENTITY WINAPI SnmpStrToEntity(HSNMP_SESSION session, LPCSTR text)
+{
+	const ADDRINFOA wanted = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM};
+	ADDRINFOA *known = NULL;
+	IN_ADDR address = {0};
+	HANDLE handle = NULL;
+	object *entity;
+	BOOL usable, translated;
+	EnterCriticalSection(&lock);
+	usable = found(session, OBJECT_SESSION) != NULL;
+	translated = translation == SNMPAPI_TRANSLATED;
+	if (usable && (!text || !*text)) {
+		fail(session, SNMPAPI_ALLOC_ERROR);
+		usable = FALSE;
+	}
+	LeaveCriticalSection(&lock);
+	if (!usable)
+		return NULL;
+	address.s_addr = inet_addr(text);
+	/* Looking for a name takes its time, which the other threads don't wait for. */
+	if (address.s_addr == INADDR_NONE && translated && !getaddrinfo(text, NULL, &wanted, &known) && known) {
+		address = ((const SOCKADDR_IN *)known->ai_addr)->sin_addr;
+		freeaddrinfo(known);
+	}
+	EnterCriticalSection(&lock);
+	if (address.s_addr == INADDR_NONE)
+		fail(session, translated ? SNMPAPI_ENTITY_UNKNOWN : SNMPAPI_FAILURE);
+	else if (found(session, OBJECT_SESSION) && (entity = make(session, OBJECT_ENTITY))) {
+		entity->entity.address = address;
+		entity->entity.timeout = USUAL_TIMEOUT;
+		entity->entity.retries = USUAL_RETRIES;
+		entity->entity.listening = INVALID_SOCKET;
+		handle = entity->handle;
+	}
+	LeaveCriticalSection(&lock);
+	return handle;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpEntityToStr(HSNMP_ENTITY given, smiUINT32 size, LPSTR text)
+{
+	SOCKADDR_IN address = {.sin_family = AF_INET};
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	char name[NI_MAXHOST];
+	HANDLE session = NULL;
+	object *entity;
+	BOOL usable = FALSE, translated;
+	EnterCriticalSection(&lock);
+	translated = translation == SNMPAPI_TRANSLATED;
+	if ((entity = found(given, OBJECT_ENTITY))) {
+		session = entity->session;
+		address.sin_addr = entity->entity.address;
+		if (!text)
+			fail(session, SNMPAPI_ALLOC_ERROR);
+		else if (!size)
+			fail(session, SNMPAPI_SIZE_INVALID);
+		else
+			usable = TRUE;
+	}
+	LeaveCriticalSection(&lock);
+	if (!usable)
+		return SNMPAPI_FAILURE;
+	if (!translated || getnameinfo((const SOCKADDR *)&address, sizeof address, name, sizeof name, NULL, 0, NI_NAMEREQD)) {
+		const BYTE *const part = (const BYTE *)&address.sin_addr;
+		wsprintfA(name, "%u.%u.%u.%u", part[0], part[1], part[2], part[3]);
+	}
+	lstrcpynA(text, name, (int)min(size, MAXLONG));
+	EnterCriticalSection(&lock);
+	if ((UINT)lstrlenA(name) < size)
+		done = (UINT)lstrlenA(name) + 1;
+	else
+		fail(session, SNMPAPI_OUTPUT_TRUNCATED);
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpFreeEntity(HSNMP_ENTITY entity)
+{
+	return release(entity, OBJECT_ENTITY);
+}
