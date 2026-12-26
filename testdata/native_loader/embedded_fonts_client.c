@@ -164,3 +164,93 @@ static void try_embedding(const char *what, ULONG flags, ULONG charset, USHORT *
 	if (!error)
 		show_document(what);
 }
+
+static void try_loading(const char *what, ULONG flags, ULONG license, WCHAR *family, root_name *root)
+{
+	ULONG private = 77, status = 77;
+	HANDLE reference = (HANDLE)77;
+	made.at = 0;
+	made.calls = 0;
+	LONG error = about(1, &private, license, &status, get, &made, root);
+	note("%s about: %lx private %lu", what, error, private);
+	note(" status %lx read %lu\n", status, made.at);
+	private = status = 77;
+	made.at = 0;
+	error = load(&reference, flags, &private, license, &status, get, &made, family, NULL, root);
+	note("%s flags %lx: %lx", what, flags, error);
+	note(" private %lu status %lx read all %d reference %d\n", private, status, made.at == made.size, reference != (HANDLE)77);
+	if (error)
+		return;
+	WCHAR name[64] = L"-";
+	error = new_name(&reference, name, ARRAYSIZE(name), NULL, 0);
+	note(" name %lx", error);
+	note(" %d", lstrlenW(name) != 1);
+	note("\n");
+	show_font(" as it was called", L"Raven Embeds");
+	if (family)
+		show_font(" as asked", family);
+	status = 77;
+	error = unload(reference, 0, &status);
+	note(" gone: %lx status %lx\n", error, status);
+	show_font(" after", family ? family : L"Raven Embeds");
+}
+
+static void try_rights(WORD rights)
+{
+	DWORD count = 0;
+	ULONG kind = 77;
+	BOOL allowed = 77;
+	make_font(&font, L"Raven Embeds", rights);
+	const HANDLE held = AddFontMemResourceEx(font.bytes, font.size, NULL, &count);
+	const HFONT handle = use(L"Raven Embeds");
+	const LONG error = kind_of(canvas, &kind);
+	note("rights %x: added %d %lu kind %lx", rights, held != NULL, count, error);
+	note(" %lu", kind);
+	note(" enabled %lx", enabled(canvas, &allowed));
+	note(" %d\n", allowed);
+	USHORT text[] = {'A', 'D'};
+	try_embedding("whole", 0, 1, NULL, 0, NULL);
+	if (!rights || rights & 0x300)
+		try_embedding("some", 1, 1, text, 2, NULL);
+	drop(handle);
+	RemoveFontMemResourceEx(held);
+	if (made.size)
+		try_loading("loaded", 1, 0, NULL, NULL);
+}
+
+static void try_forms(void)
+{
+	static WCHAR site[] = L"http://useraven.org", renamed[] = L"Raven Was Renamed";
+	USHORT text[] = {'A', 'D'};
+	root_name root = {sizeof root, sizeof site, (USHORT *)site}, there = {sizeof there, sizeof site, (USHORT *)site}, elsewhere = {sizeof elsewhere, sizeof renamed, (USHORT *)renamed};
+	DWORD count = 0;
+	make_font(&font, L"Raven Embeds", 0);
+	for (int form = 0; form < 9; ++form) {
+		static const ULONG flags[] = {0x10000000, 4, 0x10000004, 5, 0x80, 0x84, 1, 4, 5};
+		if (form == 7)
+			make_font_with(&font, L"Raven Embeds", 0, TRUE);
+		const HANDLE held = AddFontMemResourceEx(font.bytes, font.size, NULL, &count);
+		const HFONT handle = use(L"Raven Embeds");
+		try_embedding("form", flags[form], 1, flags[form] & 1 ? text : NULL, flags[form] & 1 ? 2 : 0, flags[form] & 0x80 ? &root : NULL);
+		drop(handle);
+		RemoveFontMemResourceEx(held);
+		if (made.size) {
+			try_loading("form", 1, 0, form == 2 ? renamed : NULL, flags[form] & 0x80 ? &there : NULL);
+			if (flags[form] & 0x80)
+				try_loading("elsewhere", 1, 0, NULL, &elsewhere);
+		}
+	}
+	try_loading("cut", 1, 0, NULL, NULL);
+	made.size -= 100;
+	try_loading("cut short", 1, 0, NULL, NULL);
+	made.size = 10;
+	try_loading("ten bytes", 1, 0, NULL, NULL);
+	CopyMemory(made.bytes, embedded_by_windows, made.size = sizeof embedded_by_windows);
+	try_loading("compressed by Windows", 1, 0, NULL, NULL);
+	for (DWORD at = 300; at < made.size; at += 40)
+		made.bytes[at] ^= 0x55;
+	ULONG private = 77, status = 77;
+	HANDLE reference;
+	made.at = 0;
+	note("damaged: refused %d\n", load(&reference, 1, &private, 0, &status, get, &made, NULL, NULL, NULL) != 0);
+}
