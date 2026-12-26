@@ -229,22 +229,11 @@ std::array<float, 4> floats(ApiCall &call)
 	return result;
 }
 
-template<typename T> T scalar_argument(ApiCall &call, const std::array<uint64_t, 4> &floating, size_t index)
-{
-	static_assert(!std::is_pointer_v<T>);
-	if constexpr (std::is_floating_point_v<T>) {
-		const auto bits = index < floating.size() ? floating[index] : call[index];
-		T value;
-		std::memcpy(&value, &bits, sizeof(value));
-		return value;
-	} else return T(call[index]);
-}
-
 template<typename Result, typename... Args, size_t... Index>
 void scalar_call(ApiCall &call, Result (*function)(Args...), std::index_sequence<Index...>)
 {
 	std::array<uint64_t, 4> floating{};
-	if constexpr ((std::is_floating_point_v<Args> || ...)) floating = call.process.api_float_arguments();
+	if constexpr ((std::is_floating_point_v<Args> || ...)) floating = float_arguments(call);
 	if constexpr (std::is_void_v<Result>) function(scalar_argument<Args>(call, floating, Index)...);
 	else call.ret(uint64_t(function(scalar_argument<Args>(call, floating, Index)...)));
 }
@@ -266,29 +255,6 @@ size_t state_limit(GLenum name)
 	return size_t(count) + 64;
 }
 
-template<typename T, typename Function> void output(ApiCall &call, uint64_t address, size_t count, Function function)
-{
-	if (count > (256ULL << 20) / sizeof(T)) throw std::runtime_error("OpenGL output exceeds bounds");
-	if (!count) { function(static_cast<T *>(nullptr)); return; }
-	auto bytes = call.read(address, count * sizeof(T));
-	call.write(address, bytes);
-	std::vector<T> values(count);
-	std::memcpy(values.data(), bytes.data(), bytes.size());
-	function(values.data());
-	call.write(address, {reinterpret_cast<const uint8_t *>(values.data()), bytes.size()});
-}
-
-template<typename T> std::vector<T> input(ApiCall &call, uint64_t address, size_t count)
-{
-	if (count > (256ULL << 20) / sizeof(T)) throw std::runtime_error("OpenGL input exceeds bounds");
-	std::vector<T> values(count);
-	if (count) {
-		const auto bytes = call.read(address, count * sizeof(T));
-		std::memcpy(values.data(), bytes.data(), bytes.size());
-	}
-	return values;
-}
-
 // An array the guest pointed at its own memory instead of a buffer. The host driver keeps the guest's address only as a value: each draw
 // reads a copy of the vertices it uses (see draw_client).
 struct ClientArray {
@@ -296,7 +262,7 @@ struct ClientArray {
 	GLenum kind = 0;
 	// The texture unit of a texture coordinate array, or the index of a generic attribute.
 	GLuint index = 0;
-	GLint size = 0, stride = 0, normalized = 0, integer = 0, divisor = 0;
+	GLint size = 0, stride = 0, normalized = 0, integer = 0, divisor = 0, wide = 0;
 	GLenum type = 0;
 	uint64_t address = 0;
 };
@@ -377,6 +343,7 @@ std::vector<ClientArray> find_client_arrays()
 		glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &array.normalized);
 		glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_INTEGER, &array.integer);
 		glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_DIVISOR, &array.divisor);
+		if (type == GL_DOUBLE) glGetVertexAttribiv(index, GL_VERTEX_ATTRIB_ARRAY_LONG, &array.wide);
 		array.type = GLenum(type);
 		void *address = nullptr;
 		glGetVertexAttribPointerv(index, GL_VERTEX_ATTRIB_ARRAY_POINTER, &address);
@@ -402,7 +369,8 @@ void point_array(const ClientArray &array, const void *data)
 		glTexCoordPointer(array.size, array.type, array.stride, data);
 		break;
 	default:
-		if (array.integer) glVertexAttribIPointer(array.index, array.size, array.type, array.stride, data);
+		if (array.wide) RAVEN_GL_HOST(glVertexAttribLPointer)(array.index, array.size, array.type, array.stride, data);
+		else if (array.integer) glVertexAttribIPointer(array.index, array.size, array.type, array.stride, data);
 		else glVertexAttribPointer(array.index, array.size, array.type, GLboolean(array.normalized), array.stride, data);
 	}
 }
