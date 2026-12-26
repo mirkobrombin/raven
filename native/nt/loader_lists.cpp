@@ -95,3 +95,43 @@ void LoaderLists::store(uint64_t address, uint64_t value)
 {
 	process.write_memory(address, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&value), layout.pointer));
 }
+
+// A library's entry, the node of its dependencies, room for what its listeners are given, and the text of its path.
+std::vector<uint8_t> LoaderLists::describe(const PEModule &module, const std::u16string &path, uint64_t address, uint64_t parent, uint32_t reason, uint32_t flags,
+	bool first) const
+{
+	const size_t node = layout.entry_size, notice = node + layout.node_size, text = notice + layout.notice_size;
+	std::vector<uint8_t> bytes(rounded(text + (path.size() + 1) * 2));
+	const auto name = file_name(path);
+	const uint64_t base = module.loaded.base();
+	put(bytes, layout.base, base);
+	put(bytes, layout.entry, module.image.entry ? base + module.image.entry : 0);
+	put(bytes, layout.size, module.image.image_size, 4);
+	const auto counted = [&](size_t at, size_t from) {
+		put(bytes, at, (path.size() - from) * 2, 2);
+		put(bytes, at + 2, (path.size() - from + 1) * 2, 2);
+		put(bytes, at + layout.pointer, address + text + from * 2);
+	};
+	counted(layout.full, 0);
+	counted(layout.name, path.size() - name.size());
+	std::memcpy(bytes.data() + text, path.data(), path.size() * 2);
+	put(bytes, layout.flags, flags, 4);
+	// The old count of references: only whether the library stays for good is told.
+	put(bytes, layout.count, first ? 0xffff : 6, 2);
+	put(bytes, layout.tls, module.image.directories[9].address ? 0xffff : 0, 2);
+	put(bytes, layout.stamp, time_stamp(module), 4);
+	put(bytes, layout.node, address + node);
+	put(bytes, layout.parent, parent);
+	put(bytes, layout.original, module.image.image_base);
+	put(bytes, layout.time, file_time_now(), 8);
+	put(bytes, layout.name_hash, hash_of(name), 4);
+	put(bytes, layout.reason, reason, 4);
+	put(bytes, layout.references, 1, 4);
+	for (const auto &[from, to] : {std::pair<size_t, size_t>{node, layout.node_link}, {layout.node_link, node}}) {
+		put(bytes, from, address + to);
+		put(bytes, from + layout.pointer, address + to);
+	}
+	put(bytes, node + layout.node_count, first ? 0xffffffff : 1, 4);
+	put(bytes, node + layout.node_state, state_ready, 4);
+	return bytes;
+}
