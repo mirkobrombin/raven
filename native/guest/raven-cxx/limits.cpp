@@ -96,3 +96,38 @@ public:
 	LIMIT bool is_modulo = false; LIMIT bool is_signed = false;
 	LIMIT int digits = 1; LIMIT int digits10 = 0; LIMIT int max_digits10 = 0;
 };
+
+// The library's own constants, each under its bits.
+union Constant {
+	unsigned short words[8];
+	float narrow;
+	double wide;
+	long double longest;
+};
+extern "C" __declspec(dllexport) const Constant _FDenorm, _FInf, _FNan, _FSnan, _Denorm, _Inf, _Nan, _Snan, _LDenorm, _LInf, _LNan, _LSnan;
+
+#define REAL_NUMBER(kind, member, prefix, smallest, largest, step, digit_count, decimal, top, top10, bottom, bottom10) \
+	template <> \
+	class OLDER_EXPORT numeric_limits<kind> : public _Num_float_base { \
+	public: \
+		typedef kind type; \
+		ANSWER min() noexcept { return smallest; } \
+		ANSWER max() noexcept { return largest; } \
+		ANSWER lowest() noexcept { return -(largest); } \
+		ANSWER epsilon() noexcept { return step; } \
+		ANSWER round_error() noexcept { return 0.5; } \
+		ANSWER denorm_min() noexcept { return prefix##Denorm.member; } \
+		ANSWER infinity() noexcept { return prefix##Inf.member; } \
+		ANSWER quiet_NaN() noexcept { return prefix##Nan.member; } \
+		ANSWER signaling_NaN() noexcept { return prefix##Snan.member; } \
+		LIMIT int digits = digit_count; LIMIT int digits10 = decimal; LIMIT int max_digits10 = 2 + decimal; LIMIT int max_exponent = top; \
+		LIMIT int max_exponent10 = top10; LIMIT int min_exponent = bottom; LIMIT int min_exponent10 = bottom10; \
+	};
+
+REAL_NUMBER(float, narrow, _F, 1.175494351e-38F, 3.402823466e+38F, 1.192092896e-07F, 24, 6, 128, 38, -125, -37)
+REAL_NUMBER(double, wide, _, 2.2250738585072014e-308, 1.7976931348623157e+308, 2.2204460492503131e-16, 53, 15, 1024, 308, -1021, -307)
+REAL_NUMBER(long double, longest, _L, 2.2250738585072014e-308L, 1.7976931348623157e+308L, 2.2204460492503131e-16L, 53, 15, 1024, 308, -1021, -307)
+
+}
+
+#endif
