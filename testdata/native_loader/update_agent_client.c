@@ -174,3 +174,76 @@ static void collection(IUpdateCollection *updates)
 	if (copy) IUpdateCollection_Release(copy);
 	if (walk) IUnknown_Release(walk);
 }
+
+/* Which criteria a search takes; the update named in them is none. */
+static void criteria_rules(IUpdateSearcher *search)
+{
+	static const WCHAR *const all[] = {
+		L"UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"IsInstalled=0 and UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"IsInstalled=1 and UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"IsInstalled = 0 and UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"isinstalled=0 AND UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and Type='Software'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and Type='Driver'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and Type='software'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and Type='Other'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and Type=Software",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and Type!='Driver'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden=2",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden='0'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden!=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsAssigned=1",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and BrowseOnly=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and AutoSelectOnWebSites=1",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsPresent=1",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and RebootRequired=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and RevisionNumber=100",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and RevisionNumber!=100",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and RevisionNumber=-1",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and DeploymentAction='Installation'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and DeploymentAction='Uninstallation'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and DeploymentAction=*",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and DeploymentAction='Optional'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and DeploymentAction='Nothing'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and CategoryIDs contains '0fa1201d-4330-4fa8-8ae9-b877473b6441'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and CategoryIDs='0fa1201d-4330-4fa8-8ae9-b877473b6441'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and CategoryIDs contains 'bad'",
+		L"UpdateID!='00000000-0000-0000-0000-000000000000' and UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"UpdateID='bad'",
+		L"UpdateID=''",
+		L"(UpdateID='00000000-0000-0000-0000-000000000000')",
+		L"(UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden=0)",
+		L"(UpdateID='00000000-0000-0000-0000-000000000000') and IsHidden=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' or UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"(UpdateID='00000000-0000-0000-0000-000000000000') or (UpdateID='00000000-0000-0000-0000-000000000000')",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden=0 or UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden=1",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and (IsHidden=0 or IsHidden=1)",
+		L"( UpdateID='00000000-0000-0000-0000-000000000000' ) ",
+		L"((UpdateID='00000000-0000-0000-0000-000000000000'))",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and",
+		L"and UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' UpdateID='00000000-0000-0000-0000-000000000000'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000',IsHidden=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and not IsHidden=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and Title='x'",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsPotentiallySuperseded=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsBeta=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsMandatory=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsDownloaded=0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden<1",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden==0",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden=00",
+		L"UpdateID='00000000-0000-0000-0000-000000000000' and IsHidden=0;",
+		L" ",
+		L" UpdateID='00000000-0000-0000-0000-000000000000'",
+	};
+	for (int i = 0; i < ARRAYSIZE(all); ++i) {
+		BSTR in = SysAllocString(all[i]); ISearchResult *found = NULL;
+		const HRESULT result = lstrlenW(all[i]) > 1 ? IUpdateSearcher_Search(search, in, &found) : S_FALSE;
+		note("criteria %ls %08lx\n", all[i], result);
+		if (found) ISearchResult_Release(found);
+		SysFreeString(in);
+	}
+}
