@@ -757,3 +757,99 @@ static HRESULT merge_ticket(const provider *self, const asked_settings *asked, E
 	*mode = checked;
 	return S_OK;
 }
+
+/* A ticket as settings; the printer's own for no ticket. */
+static HRESULT settings_of_ticket(const provider *self, IStream *ticket, HRESULT refused, EPrintTicketScope scope, DEVMODEW **mode, BSTR *message)
+{
+	asked_settings asked = {0};
+	HRESULT error = ticket ? read_ticket(ticket, refused, &asked, message) : S_OK;
+	if (SUCCEEDED(error) && !*mode && !(*mode = settings_of(self, NULL)))
+		error = HRESULT_FROM_WIN32(ERROR_INVALID_PRINTER_NAME);
+	if (SUCCEEDED(error) && ticket)
+		error = merge_ticket(self, &asked, scope, mode);
+	CoTaskMemFree(asked.settings);
+	return error;
+}
+
+/* ---- the calls ---- */
+
+EXPORT HRESULT WINAPI PTQuerySchemaVersionSupport(PCWSTR name, DWORD *most)
+{
+	HANDLE printer;
+	if (!name || !most)
+		return E_INVALIDARG;
+	if (!OpenPrinterW((WCHAR *)name, &printer, NULL))
+		return HRESULT_FROM_WIN32(ERROR_INVALID_PRINTER_NAME);
+	ClosePrinter(printer);
+	*most = SCHEMA_VERSION;
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI PTOpenProvider(PCWSTR name, DWORD version, HPTPROVIDER *out)
+{
+	HANDLE printer;
+	if (!name || !out || !version)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (version > SCHEMA_VERSION)
+		return NO_SUCH_VERSION;
+	if (!OpenPrinterW((WCHAR *)name, &printer, NULL))
+		return HRESULT_FROM_WIN32(ERROR_INVALID_PRINTER_NAME);
+	provider *const made = CoTaskMemAlloc(sizeof *made + lstrlenW(name) * sizeof *name);
+	if (!made) {
+		ClosePrinter(printer);
+		return E_OUTOFMEMORY;
+	}
+	made->mark = PROVIDER_MARK;
+	made->printer = printer;
+	lstrcpyW(made->name, name);
+	*out = (HPTPROVIDER)made;
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI PTOpenProviderEx(PCWSTR name, DWORD most, DWORD preferred, HPTPROVIDER *out, DWORD *used)
+{
+	if (!most || !preferred || preferred > most || !used)
+		return E_INVALIDARG;
+	*used = SCHEMA_VERSION;
+	return PTOpenProvider(name, SCHEMA_VERSION, out);
+}
+
+EXPORT HRESULT WINAPI PTCloseProvider(HPTPROVIDER handle)
+{
+	provider *const self = check(handle);
+	if (!self)
+		return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+	ClosePrinter(self->printer);
+	self->mark = 0;
+	CoTaskMemFree(self);
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI PTReleaseMemory(PVOID block)
+{
+	if (!block)
+		return E_INVALIDARG;
+	CoTaskMemFree(block);
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI PTGetPrintCapabilities(HPTPROVIDER handle, IStream *ticket, IStream *out, BSTR *message)
+{
+	const provider *const self = check(handle);
+	DEVMODEW *mode = NULL;
+	text_buffer text = {0};
+	if (message)
+		*message = NULL;
+	if (!self)
+		return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+	if (!out)
+		return E_INVALIDARG;
+	HRESULT error = settings_of_ticket(self, ticket, E_PRINTTICKET_FORMAT, kPTJobScope, &mode, message);
+	if (SUCCEEDED(error)) {
+		write_capabilities(self, mode, &text);
+		error = put_text(&text, out);
+	}
+	CoTaskMemFree(mode);
+	return error;
+}
