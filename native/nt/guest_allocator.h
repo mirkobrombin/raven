@@ -27,8 +27,9 @@ public:
 	// A movable block (LMEM_MOVEABLE, GMEM_MOVEABLE) keeps its handle for life. The handle is the address the block started at, so what
 	// reads a handle as a pointer keeps working until the block first moves; the first block then stays behind as the handle's anchor.
 	uint64_t allocate_movable(uint64_t size, bool zero);
-	void make_movable(uint64_t address);
 	bool movable(uint64_t handle) const { return movable_blocks.contains(handle); }
+	// The marks of a movable block: how often it is locked in the low byte, and the flags it is told to have. Null for any other.
+	uint32_t *marks(uint64_t handle);
 	// The block a handle stands for, and the handle of a block; anything else maps to itself.
 	uint64_t data(uint64_t handle) const;
 	uint64_t handle(uint64_t block) const;
@@ -47,6 +48,7 @@ private:
 	std::array<std::vector<uint64_t>, size_classes> free_blocks;
 	std::array<std::pair<uint64_t, uint64_t>, size_classes> cutting{};
 	std::map<uint64_t, uint64_t> movable_blocks, moved_blocks;
+	std::map<uint64_t, uint32_t> block_marks;
 	std::set<uint64_t> empty;
 	bool release_block(uint64_t address);
 };

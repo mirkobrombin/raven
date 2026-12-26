@@ -226,6 +226,7 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 			call.ret(0xc000009aU);
 		}
 	});
+	register_block_api(registry, allocator);
 	registry.add("GlobalMemoryStatusEx", 1, [](ApiCall &call) {
 		std::vector<uint8_t> bytes(64);
 		const auto memory = host_memory();

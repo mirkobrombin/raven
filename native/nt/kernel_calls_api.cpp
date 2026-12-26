@@ -242,9 +242,6 @@ static void register_process_calls(ApiRegistry &registry, KernelContext &context
 		call.store_pointer(field, call.u32(1));
 		call.ret(uint32_t(before));
 	});
-	// GMEM_ and LMEM_ flags with the lock count: a block that is not locked.
-	registry.add("GlobalFlags", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("LocalFlags", 1, [](ApiCall &call) { call.ret(0); });
 
 	// ---- what the computer is ----
 	registry.add("GetFirmwareType", 1, [](ApiCall &call) {

@@ -21,7 +21,6 @@ constexpr std::array exported{
 	Export{"kernel32.dll", "SetProcessAffinityMask", 2}, Export{"kernel32.dll", "GetSystemInfo", 1}, Export{"kernel32.dll", "VirtualQuery", 3},
 	Export{"kernel32.dll", "DuplicateHandle", 7}, Export{"kernel32.dll", "VirtualQueryEx", 4}, Export{"kernel32.dll", "SetProcessDEPPolicy", 1},
 	Export{"kernel32.dll", "CompareObjectHandles", 2}, Export{"ntdll.dll", "NtCompareObjects", 2},
-	Export{"user32.dll", "SetProcessDPIAware", 0},
 	Export{"advapi32.dll", "AllocateLocallyUniqueId", 1}, Export{"advapi32.dll", "RegNotifyChangeKeyValue", 5},
 	Export{"setupapi.dll", "SetupDiEnumDeviceInterfaces", 5}, Export{"setupapi.dll", "SetupDiGetClassDevsW", 4},
 	Export{"setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", 6}, Export{"setupapi.dll", "SetupDiOpenDevRegKey", 6},
@@ -209,8 +208,6 @@ bool NativeX86System::dispatch(std::string_view name)
 			fail(status == 0xc0000008U ? 6 : 1656);
 		else
 			process.return_api(1);
-	} else if (name == "SetProcessDPIAware") {
-		process.return_api(1);
 	} else if (name == "AllocateLocallyUniqueId") {
 		write32(args[0], unique_counter++);
 		write32(args[0] + 4, 0);

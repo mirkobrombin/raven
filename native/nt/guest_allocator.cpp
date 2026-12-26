@@ -66,14 +66,16 @@ uint64_t GuestAllocator::allocate_movable(uint64_t size, bool zero)
 	empty.erase(address);
 	moved_blocks.erase(address);
 	movable_blocks[address] = address;
+	block_marks[address] = 0;
 	if (!size)
 		empty.insert(address);
 	return address;
 }
 
-void GuestAllocator::make_movable(uint64_t address)
+uint32_t *GuestAllocator::marks(uint64_t handle)
 {
-	movable_blocks.emplace(address, address);
+	const auto found = block_marks.find(handle);
+	return found == block_marks.end() ? nullptr : &found->second;
 }
 
 uint64_t GuestAllocator::data(uint64_t handle) const
@@ -112,6 +114,7 @@ bool GuestAllocator::release(uint64_t address)
 			release_block(found->second);
 		}
 		movable_blocks.erase(found);
+		block_marks.erase(block);
 	}
 	return release_block(block);
 }
