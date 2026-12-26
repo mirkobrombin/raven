@@ -340,3 +340,85 @@ static void add_text(byte_buffer *out, const WCHAR *text, DWORD letters)
 }
 
 static void add_name(byte_buffer *out, const WCHAR *text) { add_text(out, text, lstrlenW(text) + 1); }
+
+static DWORD sum_of_text(const WCHAR *text, DWORD letters)
+{
+	const BYTE *const bytes = (const BYTE *)text;
+	DWORD sum = 0;
+	for (DWORD at = 0; at < letters * sizeof *text; ++at)
+		sum += bytes[at];
+	return sum;
+}
+
+/* The place is told in letters. What comes after its end is not the program's to give. */
+static BOOL add_place(byte_buffer *out, const place_name *place)
+{
+	const DWORD letters = place && place->text ? place->length : 0;
+	WCHAR *const text = letters ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, letters * sizeof *text) : NULL;
+	if (letters && !text)
+		return FALSE;
+	for (DWORD at = 0; at < letters && (text[at] = place->text[at]); ++at)
+		;
+	add_text(out, text, letters);
+	const DWORD end[] = {SUM_KEY ^ sum_of_text(text, letters), GetACP(), 0, 0, 0};
+	buffer_add(out, end, sizeof end);
+	if (text)
+		HeapFree(GetProcessHeap(), 0, text);
+	return TRUE;
+}
+
+static void write_head(const embedding *asked, const byte_buffer *font, DWORD flags, byte_buffer *out)
+{
+	font_table tables[MOST_FONT_TABLES];
+	const DWORD count = read_tables(font->bytes, font->size, tables);
+	const font_table metrics = *table_of(tables, count, FONT_TAG('O', 'S', '/', '2')), names = *table_of(tables, count, FONT_TAG('n', 'a', 'm', 'e')),
+		head = *table_of(tables, count, FONT_TAG('h', 'e', 'a', 'd'));
+	document_head begin = {.version = VERSION_2_2, .flags = flags, .weight = FW_NORMAL, .magic = DOCUMENT_MAGIC};
+	WCHAR text[256];
+	if (metrics.size >= 64) {
+		begin.weight = get16(metrics.bytes + 4);
+		begin.rights = (WORD)get16(metrics.bytes + 8);
+		memcpy(begin.panose, metrics.bytes + 32, sizeof begin.panose);
+		for (int at = 0; at < 4; ++at)
+			begin.ranges[at] = get32(metrics.bytes + 42 + at * 4);
+		begin.italic = metrics.bytes[63] & 1;
+	}
+	if (metrics.size >= 86) {
+		begin.pages[0] = get32(metrics.bytes + 78);
+		begin.pages[1] = get32(metrics.bytes + 82);
+	}
+	if (head.size >= 12)
+		begin.adjustment = get32(head.bytes + 8);
+	buffer_add(out, &begin, sizeof begin);
+	/* The family and the style are those of the font in use, which another file may have been named with. */
+	GetTextFaceW(asked->canvas, ARRAYSIZE(text), text);
+	add_name(out, text);
+	*text = 0;
+	const UINT size = GetOutlineTextMetricsW(asked->canvas, 0, NULL);
+	OUTLINETEXTMETRICW *const told = size ? HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+	if (told && GetOutlineTextMetricsW(asked->canvas, size, told))
+		lstrcpynW(text, (const WCHAR *)((const BYTE *)told + (ULONG_PTR)told->otmpStyleName), ARRAYSIZE(text));
+	if (told)
+		HeapFree(GetProcessHeap(), 0, told);
+	add_name(out, text);
+	/* These two are the font's own, which end without a zero there. */
+	read_name(&names, NAME_VERSION, text, ARRAYSIZE(text));
+	add_text(out, text, lstrlenW(text));
+	read_name(&names, NAME_FULL, text, ARRAYSIZE(text));
+	add_text(out, text, lstrlenW(text));
+	if (!add_place(out, flags & BOUND_TO_PLACE ? asked->place : NULL))
+		out->failed = TRUE;
+}
+
+static LONG check(const embedding *asked)
+{
+	if (!asked->canvas)
+		return NO_DEVICE;
+	if (!asked->write)
+		return NO_STREAM;
+	if (!asked->kind)
+		return NO_PRIVATE_STATUS;
+	if (!asked->status)
+		return NO_STATUS;
+	return asked->charset < CHARACTERS_UNICODE || asked->charset > CHARACTERS_GLYPHS ? NO_CHARSET : 0;
+}
