@@ -87,3 +87,54 @@ HRESULT make_pass_through(IUnknown *outer, IPin *input, IUnknown **out)
 	*out = &made->joint.own;
 	return S_OK;
 }
+
+/* ---- the class ---- */
+
+/* The same for filters of programs, which make the object as a part of themselves and tell it their input pin. */
+typedef struct {
+	joint joint;
+	ISeekingPassThru face;
+	IUnknown *seeking;
+} passer;
+
+static HRESULT query_passer(passer *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+static ULONG reference_passer(passer *self) { return reference_joint(&self->joint); }
+static ULONG release_passer(passer *self) { return release_joint(&self->joint); }
+
+FACE_OF(passer, ISeekingPassThru, face, query_passer, reference_passer, release_passer)
+
+static HRESULT WINAPI face_start(ISeekingPassThru *self, BOOL shows, IPin *input)
+{
+	passer *const mine = of_face(self);
+	(void)shows;
+	return mine->seeking ? E_FAIL : make_pass_through(mine->joint.whole, input, &mine->seeking);
+}
+
+static ISeekingPassThruVtbl face_table = {face_query, face_reference, face_release, face_start};
+
+static HRESULT find_in_passer(void *owner, REFIID iid, void **out)
+{
+	passer *const mine = owner;
+	if (!same(iid, &IID_ISeekingPassThru))
+		return mine->seeking ? IUnknown_QueryInterface(mine->seeking, iid, out) : E_NOINTERFACE;
+	*out = &mine->face;
+	return reference_passer(mine), S_OK;
+}
+
+static void destroy_passer(void *owner)
+{
+	passer *const mine = owner;
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	LocalFree(mine);
+}
+
+HRESULT make_passer(IUnknown *outer, REFIID iid, void **out)
+{
+	passer *const made = LocalAlloc(LPTR, sizeof *made);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->face.lpVtbl = &face_table;
+	open_joint(&made->joint, made, outer, find_in_passer, destroy_passer);
+	return hand_out(&made->joint, iid, out);
+}
