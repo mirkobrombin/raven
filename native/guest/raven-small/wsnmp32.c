@@ -1221,3 +1221,90 @@ static BOOL keep(object *session, snmp_message *message, const SOCKADDR_IN *from
 	session->session_of.end = &one->next;
 	return TRUE;
 }
+
+/* Reads one datagram; FALSE when none is there. */
+static BOOL hear(SOCKET socket, BYTE *buffer)
+{
+	SOCKADDR_IN from;
+	int from_size = sizeof from;
+	const int size = recvfrom(socket, (char *)buffer, LONGEST_MESSAGE, 0, (SOCKADDR *)&from, &from_size);
+	HANDLE told = NULL;
+	LPARAM request = 0;
+	snmp_message message;
+	/* A computer that isn't there answers with an error of the network, after which the next datagram may wait. */
+	if (size < 0)
+		return WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAEMSGSIZE;
+	if (!read_snmp_message(buffer, (UINT)size, &message)) {
+		free_snmp_message(&message);
+		return TRUE;
+	}
+	if (message.kind == SNMP_PDU_RESPONSE) {
+		for (question **at = &questions; *at; at = &(*at)->next) {
+			question *const one = *at;
+			object *const session = one->number == message.request ? found(one->session, OBJECT_SESSION) : NULL;
+			if (!session)
+				continue;
+			request = message.request = one->request;
+			if (keep(session, &message, &from))
+				told = session->handle;
+			*at = one->next;
+			SnmpUtilMemFree(one->bytes);
+			SnmpUtilMemFree(one);
+			break;
+		}
+		free_snmp_message(&message);
+		if (told) {
+			LeaveCriticalSection(&lock);
+			tell(told, 0, request);
+			EnterCriticalSection(&lock);
+		}
+		return TRUE;
+	}
+	free_snmp_message(&message);
+	/* Every session hears what agents tell on their own; each gets a message of its own. */
+	for (UINT at = 0; at < object_room; ++at) {
+		if (!objects[at] || objects[at]->kind != OBJECT_SESSION)
+			continue;
+		if (read_snmp_message(buffer, (UINT)size, &message) && (message.kind == SNMP_PDU_V1TRAP || message.kind == SNMP_PDU_TRAP || message.kind == SNMP_PDU_INFORM)) {
+			request = message.request;
+			told = keep(objects[at], &message, &from) ? objects[at]->handle : NULL;
+			if (told) {
+				LeaveCriticalSection(&lock);
+				tell(told, 0, request);
+				EnterCriticalSection(&lock);
+			}
+		}
+		free_snmp_message(&message);
+	}
+	return TRUE;
+}
+
+/* Asks again what nobody answered in time, and gives up what was asked often enough; the answer is how long to wait for the next. */
+static DWORD repeat_questions(void)
+{
+	const ULONGLONG now = GetTickCount64();
+	ULONGLONG next = ~0ULL;
+	for (question **at = &questions; *at;) {
+		question *const one = *at;
+		if (one->due <= now) {
+			if (!one->left) {
+				const HANDLE session = one->session;
+				const LONG request = one->request;
+				*at = one->next;
+				SnmpUtilMemFree(one->bytes);
+				SnmpUtilMemFree(one);
+				LeaveCriticalSection(&lock);
+				tell(session, SNMPAPI_TL_TIMEOUT, request);
+				EnterCriticalSection(&lock);
+				/* The list may be another one by now. */
+				return 0;
+			}
+			--one->left;
+			one->due = now + one->period;
+			sendto(asking, (const char *)one->bytes, (int)one->size, 0, (const SOCKADDR *)&one->to, sizeof one->to);
+		}
+		next = min(next, one->due);
+		at = &one->next;
+	}
+	return next == ~0ULL ? INFINITE : (DWORD)min(next - now, MAXLONG);
+}
