@@ -454,3 +454,59 @@ unsigned __cdecl _Thrd_hardware_concurrency()
 struct _Thrd_imp_t;
 
 namespace std {
+
+// What a thread object of the program derives from: the new thread runs _Go, which calls _Release once it has its copy of the arguments.
+class __declspec(dllexport) _Pad {
+public:
+	_Pad();
+	_Pad(const _Pad &) = default;
+	_Pad &operator=(const _Pad &) = default;
+	~_Pad();
+	void _Launch(::_Thrd_imp_t *thread);
+	void _Release();
+	virtual unsigned _Go() = 0;
+
+private:
+	Condition *condition;
+	Mutex *mutex;
+	bool launched;
+};
+
+_Pad::_Pad() : launched(false)
+{
+	_Cnd_init(&condition);
+	_Mtx_init(&mutex, plain);
+	_Mtx_lock(&mutex);
+}
+
+_Pad::~_Pad()
+{
+	_Mtx_unlock(&mutex);
+	_Mtx_destroy(&mutex);
+	_Cnd_destroy(&condition);
+}
+
+static unsigned __stdcall run_pad(void *pad)
+{
+	return static_cast<_Pad *>(pad)->_Go();
+}
+
+__declspec(dllimport) void __cdecl _Throw_C_error(int code);
+
+void _Pad::_Launch(::_Thrd_imp_t *thread)
+{
+	if (const int result = _Thrd_start(reinterpret_cast<ThreadId *>(thread), run_pad, this))
+		_Throw_C_error(result);
+	while (!launched)
+		_Cnd_wait(&condition, &mutex);
+}
+
+void _Pad::_Release()
+{
+	_Mtx_lock(&mutex);
+	launched = true;
+	_Cnd_signal(&condition);
+	_Mtx_unlock(&mutex);
+}
+
+}
