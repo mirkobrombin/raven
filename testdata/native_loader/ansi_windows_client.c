@@ -190,3 +190,72 @@ static int which(LONG_PTR procedure, LONG_PTR other)
 {
 	return !procedure ? 0 : procedure == (LONG_PTR)narrow_procedure ? 1 : procedure == (LONG_PTR)wide_procedure ? 2 : procedure == other ? 3 : 4;
 }
+
+static void through(LONG_PTR procedure, HWND window)
+{
+	given = (LPARAM)wide_text;
+	watching = TRUE;
+	note(" w:");
+	CallWindowProcW((WNDPROC)procedure, window, WM_SETTEXT, 0, given);
+	given = (LPARAM)narrow_text;
+	note(" a:");
+	CallWindowProcA((WNDPROC)procedure, window, WM_SETTEXT, 0, given);
+	watching = FALSE;
+}
+
+static void procedures(void)
+{
+	for (int way = 0; way < 16; ++way) {
+		const HWND window = make(way & 1 ? "RavenNarrow" : "RavenWide", way & 2);
+		note("window %d: unicode", way);
+		note(" %d", IsWindowUnicode(window));
+		const LONG_PTR as_narrow = GetWindowLongPtrA(window, GWLP_WNDPROC), as_wide = GetWindowLongPtrW(window, GWLP_WNDPROC);
+		note(" procedures %d", which(as_narrow, 0));
+		note(" %d", which(as_wide, as_narrow));
+		note(" class %d", which(GetClassLongPtrA(window, GCLP_WNDPROC), 0));
+		note(" %d;", which(GetClassLongPtrW(window, GCLP_WNDPROC), 0));
+		through(as_narrow, window);
+		through(as_wide, window);
+		/* Another procedure, given through either function. */
+		const LONG_PTR fresh = way & 4 ? (LONG_PTR)narrow_procedure : (LONG_PTR)wide_procedure;
+		const LONG_PTR previous = way & 8 ? SetWindowLongPtrA(window, GWLP_WNDPROC, fresh) : SetWindowLongPtrW(window, GWLP_WNDPROC, fresh);
+		note("; set, was %d", which(previous, as_narrow));
+		note(" unicode %d", IsWindowUnicode(window));
+		note(" procedures %d", which(GetWindowLongPtrA(window, GWLP_WNDPROC), 0));
+		note(" %d", which(GetWindowLongPtrW(window, GWLP_WNDPROC), 0));
+		one(window, WM_SETTEXT, 0, 1);
+		through(previous, window);
+		/* What was there goes back through the same function. */
+		if (way & 8)
+			SetWindowLongPtrA(window, GWLP_WNDPROC, previous);
+		else
+			SetWindowLongPtrW(window, GWLP_WNDPROC, previous);
+		note("; back, unicode %d", IsWindowUnicode(window));
+		one(window, WM_SETTEXT, 0, 1);
+		note("\n");
+		DestroyWindow(window);
+	}
+}
+
+static WNDPROC below;
+static LRESULT WINAPI narrow_layer(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	if (watching && (message == WM_SETTEXT || message == WM_CHAR || message == WM_GETTEXT || message == LB_ADDSTRING)) {
+		note(" layer %x", message);
+		note(" %x", (UINT)wide);
+		if (message == WM_SETTEXT || message == LB_ADDSTRING)
+			show_string((const void *)lengthy);
+	}
+	return CallWindowProcA(below, window, message, wide, lengthy);
+}
+
+static LRESULT WINAPI wide_layer(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	if (watching && (message == WM_SETTEXT || message == WM_CHAR || message == WM_GETTEXT || message == LB_ADDSTRING)) {
+		note(" layer %x", message);
+		note(" %x", (UINT)wide);
+		if (message == WM_SETTEXT || message == LB_ADDSTRING)
+			show_string((const void *)lengthy);
+	}
+	return CallWindowProcW(below, window, message, wide, lengthy);
+}
