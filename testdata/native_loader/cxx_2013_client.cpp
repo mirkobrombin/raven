@@ -751,6 +751,85 @@ void threads()
 	say("once: %d", counted);
 }
 
+// What the library of 2012 had and the next one did not.
+#if RAVEN_CXX_VERSION == 110
+void only_2012()
+{
+	const auto kind = found<unsigned short (const char *)>("wctype");
+	for (const char *const name : {"alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit", "none"})
+		say("kind %s: %x", name, kind(name));
+	const auto way = found<unsigned short (const char *)>("wctrans");
+	const auto change = found<wint_t (wint_t, unsigned short)>("towctrans");
+	for (const char *const name : {"tolower", "toupper", "none"})
+		say("way %s: %x", name, way(name));
+	for (unsigned short number = 0; number < 4; ++number)
+		say("way %u: %x %x", number, change(L'a', number), change(L'A', number));
+	const auto text = found<const char *(int)>(sizeof(void *) == 8 ? "?_Get_future_error_what@std@@YAPEBDH@Z" : "?_Get_future_error_what@std@@YAPBDH@Z");
+	for (int error = -1; error < 4; ++error) {
+		const char *const what = text(error);
+		say("future %d: %s", error, what ? what : "none");
+	}
+	using Pointer = const void *(__thiscall *)(const std::ios_base *);
+	const auto pointer = reinterpret_cast<Pointer>(found<void()>(sizeof(void *) == 8 ? "??Bios_base@std@@QEBAPEAXXZ" : "??Bios_base@std@@QBEPAXXZ"));
+	std::ostringstream stream;
+	const std::ios_base *const base = &stream;
+	say("pointer: %d", pointer(base) == base);
+	stream.setstate(std::ios_base::eofbit);
+	say("pointer at the end: %d", pointer(base) == base);
+	stream.setstate(std::ios_base::failbit);
+	say("pointer after a failure: %d", pointer(base) == nullptr);
+	stream.clear();
+	using Manipulator = std::ostream &(__cdecl *)(std::ostream &);
+	for (const char *const name : {"endl", "ends", "flush"}) {
+		char full[120];
+		wsprintfA(full, sizeof(void *) == 8 ? "?%s@std@@YAAEAV?$basic_ostream@DU?$char_traits@D@std@@@1@AEAV21@@Z" :
+			"?%s@std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@1@AAV21@@Z", name);
+		reinterpret_cast<Manipulator>(found<void()>(full))(stream);
+		say("%s: %u", name, static_cast<unsigned>(stream.str().size()));
+	}
+	const auto cancelled = found<bool()>("?is_task_cancellation_requested@Concurrency@@YA_NXZ");
+	say("cancelled: %d", cancelled());
+	try {
+		found<void()>("?cancel_current_task@Concurrency@@YAXXZ")();
+	} catch (const std::exception &error) {
+		say("cancelling: %s", error.what());
+	}
+	const auto next = found<unsigned()>("?_GetNextAsyncId@details@Concurrency@@YAIXZ");
+	const unsigned first = next();
+	say("numbers: %u", next() - first);
+	say("thread: %d", found<unsigned long()>("?_GetCurrentThreadId@details@Concurrency@@YAKXZ")() == GetCurrentThreadId());
+}
+#endif
+
+// What the library of 2010 had and the next one did not, and what tells its classes from those after it.
+#if RAVEN_CXX_VERSION == 100
+#define NAME(wide, narrow) (sizeof(void *) == 8 ? wide : narrow)
+
+template <class Number>
+void limits_of(const char *letter)
+{
+	const auto function = [&](const char *name) {
+		char full[120];
+		wsprintfA(full, "?%s@?$numeric_limits@%s@std@@SA%sXZ", name, letter, letter);
+		return found<Number ()>(full);
+	};
+	const auto value = [&](const char *name) {
+		char full[120];
+		wsprintfA(full, "?%s@?$numeric_limits@%s@std@@2HB", name, letter);
+		const auto there = reinterpret_cast<const int *>(found<void()>(full));
+		return there ? *there : -1;
+	};
+	say("limits of %s: digits %d %d %d", letter, value("digits"), value("digits10"), value("max_digits10"));
+	for (const char *const name : {"min", "max", "lowest", "epsilon", "round_error", "denorm_min", "infinity", "quiet_NaN", "signaling_NaN"}) {
+		Number number = function(name)();
+		unsigned long long bits = 0;
+		memcpy(&bits, &number, sizeof(number));
+		// The way a number that signals is returned on x86 makes it quiet.
+		if (Number(0.5) != Number(0) && !strcmp(name, "signaling_NaN"))
+			bits = number != number;
+		say(" %s %I64x", name, bits);
+	}
+}
 }
 
 extern "C" void cxx_2013_entry()
