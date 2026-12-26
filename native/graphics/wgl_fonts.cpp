@@ -169,3 +169,50 @@ void draw_face(const std::vector<std::vector<Place>> &contours, double depth, bo
 	gluTessEndPolygon(tessellator);
 	gluDeleteTess(tessellator);
 }
+
+// The sides between the two faces, each looking away from the glyph.
+void draw_sides(const std::vector<std::vector<Place>> &contours, double depth)
+{
+	double area = 0;
+	for (const auto &contour : contours)
+		for (size_t index = 0; index < contour.size(); ++index) {
+			const auto &from = contour[index], &to = contour[(index + 1) % contour.size()];
+			area += from[0] * to[1] - to[0] * from[1];
+		}
+	// The outer contours of most fonts run clockwise, which leaves the outside on their left.
+	const bool clockwise = area < 0;
+	glBegin(GL_QUADS);
+	for (const auto &contour : contours)
+		for (size_t index = 0; index < contour.size(); ++index) {
+			const auto *from = &contour[index], *to = &contour[(index + 1) % contour.size()];
+			if (!clockwise) std::swap(from, to);
+			const double x = (*to)[0] - (*from)[0], y = (*to)[1] - (*from)[1], length = std::sqrt(x * x + y * y);
+			if (length > 0) glNormal3d(-y / length, x / length, 0);
+			glVertex3d((*from)[0], (*from)[1], 0);
+			glVertex3d((*to)[0], (*to)[1], 0);
+			glVertex3d((*to)[0], (*to)[1], depth);
+			glVertex3d((*from)[0], (*from)[1], depth);
+		}
+	glEnd();
+}
+
+void draw_lines(const std::vector<std::vector<Place>> &contours, double depth)
+{
+	const auto loops = [&contours](double at) {
+		for (const auto &contour : contours) {
+			glBegin(GL_LINE_LOOP);
+			for (const auto &place : contour) glVertex3d(place[0], place[1], at);
+			glEnd();
+		}
+	};
+	loops(0);
+	if (depth == 0) return;
+	loops(depth);
+	glBegin(GL_LINES);
+	for (const auto &contour : contours)
+		for (const auto &place : contour) {
+			glVertex3d(place[0], place[1], 0);
+			glVertex3d(place[0], place[1], depth);
+		}
+	glEnd();
+}
