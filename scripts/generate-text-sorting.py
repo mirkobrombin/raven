@@ -82,3 +82,81 @@ def rank(primary):
     """Both bytes count from 2, so the weights that follow each other do so in 254s."""
     return (primary >> 8) * 254 + (primary & 0xff)
 
+
+def runs(units, value_of, step_of=lambda now, before: now - before):
+    """Runs of neighbouring units whose value grows by the same amount each: the first unit, how many, its value, the step and the rest."""
+    found = []
+    last = None
+    for unit in units:
+        value, *others = value_of[unit]
+        if found and unit == found[-1][0] + found[-1][1] and others == found[-1][4]:
+            step = step_of(value, last)
+            if step == found[-1][3] or (found[-1][1] == 1 and -0x8000 <= step < 0x8000):
+                found[-1][1] += 1
+                found[-1][3] = step
+                last = value
+                continue
+        found.append([unit, 1, value, 0, others])
+        last = value
+    return [(first, count, value, step & 0xffff, *others) for first, count, value, step, others in found]
+
+
+def rows(entries, per_line):
+    for at in range(0, len(entries), per_line):
+        yield "\t" + " ".join("{" + ", ".join(f"{value:#x}" if value > 9 else str(value) for value in entry) + "}," for entry in entries[at:at + per_line])
+
+
+class Elements:
+    """The elements of what has more than one, each list kept once."""
+
+    def __init__(self):
+        self.all = []
+        self.places = {}
+
+    def place(self, elements):
+        elements = tuple(elements)
+        if elements not in self.places:
+            self.places[elements] = len(self.all)
+            self.all += elements
+        return self.places[elements]
+
+
+def blocks(lines, flags):
+    at = lines.index(f"flags {flags:x}")
+    keys = []
+    for block in range(256):
+        name, _, values = lines[at + 1 + block].partition(": ")
+        assert int(name, 16) == block * 256
+        keys += [bytes.fromhex(value) for value in values.split(" ")]
+    return keys
+
+
+def aside(key):
+    """What a unit set aside weighs where punctuation is sorted as any other character."""
+    weights = Weights(key)
+    (primary, mark, case), = weights.elements
+    assert primary >> 8 == 6
+    return primary & 0xff, mark, case
+
+
+def units_of(keys, strings, numbers, elements):
+    plain, compound, marks, punctuation, digits = {}, [], {}, [], {}
+    for unit in range(1, 65536):
+        if unit in REPEATS or 0xe000 <= unit <= 0xf8ff:
+            continue
+        weights = Weights(keys[unit])
+        if weights.aside:
+            punctuation.append((unit, *aside(strings[unit])))
+        elif len(weights.elements) == 1 or len(weights.elements) == 2 and weights.elements[0][0] == 0xfdff:
+            # An ideograph's weight has four bytes that count as one element, of which the first two are always the same.
+            primary = weights.elements[-1][0]
+            mark, case = weights.elements[0][1:]
+            plain[unit] = (rank(primary), len(weights.elements) - 1, mark, case, weights.kana_kind())
+        elif weights.elements:
+            compound.append((unit, elements.place(weights.elements), len(weights.elements), weights.kana_kind()))
+        elif weights.marks:
+            marks[unit] = (weights.marks[0],)
+        if numbers[unit] != keys[unit]:
+            digits[unit] = (0 if numbers[unit][2] == 2 else numbers[unit][3] - 0x22,)
+    return plain, compound, marks, punctuation, digits
+
