@@ -95,3 +95,58 @@ static HRESULT WINAPI told_nothing(IStream *iface)
 	note(" other");
 	return E_NOTIMPL;
 }
+
+static IStreamVtbl told_table;
+
+static void told_start(told_stream *self)
+{
+	told_table.QueryInterface = told_query;
+	told_table.AddRef = told_table.Release = told_count;
+	told_table.Read = told_read;
+	told_table.Write = told_write;
+	told_table.Seek = told_seek;
+	told_table.Stat = told_stat;
+	told_table.Revert = told_nothing;
+	ZeroMemory(self, sizeof *self);
+	self->iface.lpVtbl = &told_table;
+	self->limit = ~0u;
+}
+
+/* ---- lists of data blocks ---- */
+
+static BOOL (WINAPI *add_block)(DATABLOCK_HEADER **list, const DATABLOCK_HEADER *block);
+static BOOL (WINAPI *remove_block)(DATABLOCK_HEADER **list, DWORD signature);
+static DATABLOCK_HEADER *(WINAPI *find_block)(DATABLOCK_HEADER *list, DWORD signature);
+static HRESULT (WINAPI *write_blocks)(IStream *stream, DATABLOCK_HEADER *list);
+static HRESULT (WINAPI *read_blocks)(IStream *stream, DATABLOCK_HEADER **list);
+static void (WINAPI *free_blocks)(DATABLOCK_HEADER *list);
+
+static void show_blocks(const char *what, const DATABLOCK_HEADER *list)
+{
+	const BYTE *at = (const BYTE *)list;
+	note("%s:", what);
+	if (!list) {
+		note(" none\n");
+		return;
+	}
+	note(" %d bytes", (int)LocalSize((HLOCAL)list));
+	while (((const DATABLOCK_HEADER *)at)->cbSize) {
+		const DATABLOCK_HEADER *block = (const DATABLOCK_HEADER *)at;
+		note(" [%lu %lx", block->cbSize, block->dwSignature);
+		for (DWORD index = sizeof *block; index < block->cbSize; index += 4)
+			note(" %lx", *(const DWORD *)(at + index));
+		note("]");
+		at += block->cbSize;
+	}
+	note("\n");
+}
+
+static BOOL add_one(DATABLOCK_HEADER **list, DWORD size, DWORD signature)
+{
+	BYTE bytes[128];
+	for (int index = 0; index < 128; ++index)
+		bytes[index] = (BYTE)(index * 3 + signature);
+	((DATABLOCK_HEADER *)bytes)->cbSize = size;
+	((DATABLOCK_HEADER *)bytes)->dwSignature = signature;
+	return add_block(list, (DATABLOCK_HEADER *)bytes);
+}
