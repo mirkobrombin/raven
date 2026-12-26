@@ -1744,6 +1744,7 @@
         "native/guest/raven-small/browseui.def",
         "native/guest/raven-small/cards.c",
         "native/guest/raven-small/clusapi.c",
+        "native/guest/raven-small/comcat.c",
         "native/guest/raven-small/coml2.def",
         "native/guest/raven-small/cryptdll.def",
         "native/guest/raven-small/cryptnet.c",
