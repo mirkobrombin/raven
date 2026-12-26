@@ -337,3 +337,87 @@ static BOOL expand_runs(const BYTE *bytes, DWORD size, byte_buffer *out)
 	}
 	return !out->failed;
 }
+
+static BOOL read_block(const BYTE *bytes, DWORD size, byte_buffer *out)
+{
+	bit_reader bits = {bytes, size, 0, 0, FALSE};
+	byte_buffer window = {0};
+	block_codes *const codes = HeapAlloc(GetProcessHeap(), 0, sizeof *codes);
+	const BOOL runs = read_bit(&bits);
+	const DWORD length = read_bits(&bits, 24);
+	if (!codes)
+		return FALSE;
+	begin_codes(codes, length);
+	preload(&window);
+	const DWORD repeats = PLAIN_CODES + codes->digits * CHUNKS;
+	while (window.size < PRELOADED + length && !window.failed && !bits.overrun) {
+		const DWORD code = read_code(&codes->codes, &bits);
+		if (code < PLAIN_CODES) {
+			buffer_byte(&window, code);
+			continue;
+		}
+		if (code >= repeats) {
+			buffer_byte(&window, window.bytes[window.size - 2 * (code - repeats + 1)]);
+			continue;
+		}
+		DWORD chunk = (code - PLAIN_CODES) % CHUNKS, count = chunk & 3, distance = 0;
+		while (chunk & 4 && !bits.overrun) {
+			chunk = read_code(&codes->lengths, &bits);
+			count = count << 2 | (chunk & 3);
+		}
+		for (DWORD digit = 0; digit <= (code - PLAIN_CODES) / CHUNKS; ++digit)
+			distance = distance << 3 | read_code(&codes->distances, &bits);
+		++distance;
+		count += SHORTEST_COPY + (distance >= DISTANT);
+		if (count > PRELOADED + length - window.size || distance + count - 1 > window.size) {
+			bits.overrun = TRUE;
+			break;
+		}
+		const DWORD from = window.size - distance - count + 1;
+		BYTE *const to = buffer_room(&window, count);
+		if (to)
+			memcpy(to, window.bytes + from, count);
+	}
+	BOOL read = !window.failed && !bits.overrun;
+	if (read && runs && length)
+		read = expand_runs(window.bytes + PRELOADED, length, out);
+	else if (read)
+		buffer_add(out, window.bytes + PRELOADED, length);
+	buffer_free(&window);
+	HeapFree(GetProcessHeap(), 0, codes);
+	return read && !out->failed;
+}
+
+static BOOL collapse_runs(const byte_buffer *plain, byte_buffer *out)
+{
+	DWORD met[256] = {0}, seldom = 0;
+	for (DWORD at = 0; at < plain->size; ++at)
+		++met[plain->bytes[at]];
+	for (DWORD value = 1; value < 256; ++value)
+		if (met[value] < met[seldom])
+			seldom = value;
+	buffer_byte(out, seldom);
+	for (DWORD at = 0, count; at < plain->size; at += count) {
+		const BYTE value = plain->bytes[at];
+		for (count = 1; count < 255 && at + count < plain->size && plain->bytes[at + count] == value; ++count)
+			;
+		if (count > 3) {
+			buffer_byte(out, seldom);
+			buffer_byte(out, count);
+			buffer_byte(out, value);
+		} else {
+			count = 1;
+			buffer_byte(out, value);
+			if (value == seldom)
+				buffer_byte(out, 0);
+		}
+	}
+	return !out->failed && out->size < plain->size;
+}
+
+typedef struct {
+	/* The last place of each three bytes, and the one before each place, plus one. */
+	DWORD last[HASHES], *before;
+} earlier_places;
+
+static DWORD hash_of(const BYTE *at) { return ((at[0] << 8) ^ (at[1] << 4) ^ at[2]) % HASHES; }
