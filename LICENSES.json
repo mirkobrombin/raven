@@ -1284,6 +1284,7 @@
         "native/guest/raven-concrt/agents.cpp",
         "native/guest/raven-concrt/containers.cpp",
         "native/guest/raven-concrt/engine.cpp",
+        "native/guest/raven-concrt/engine.h",
         "native/guest/raven-crt/ucrtbase_compressed.c",
         "native/guest/raven-crt/ucrtbase_formats.c",
         "native/guest/raven-crt/ucrtbase_older.c",
