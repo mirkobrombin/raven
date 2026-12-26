@@ -152,3 +152,99 @@ int ASN1 ASN1BERDecEndOfContents(ASN1decoding_t decoding, ASN1decoding_t inner, 
 		ASN1_CloseDecoder(inner);
 	return !error || refuse_decoding(decoding, error);
 }
+
+/* Contents without a length only end with two zeros, and may hold others like them. */
+static BOOL pass_endless(ASN1decoding_t decoding)
+{
+	struct ASN1decoding_s inside = *decoding;
+	ASN1uint32_t deep = 1;
+	while (deep) {
+		ASN1uint32_t tag, length = 0;
+		BOOL constructed;
+		if (left(&inside) >= 2 && !inside.pos[0] && !inside.pos[1]) {
+			inside.pos += 2;
+			--deep;
+			continue;
+		}
+		ASN1error_e error = read_tag(&inside, &tag, &constructed);
+		if (error)
+			return refuse_decoding(decoding, error);
+		if (left(&inside) && *inside.pos == 0x80) {
+			if (!constructed)
+				return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+			++inside.pos;
+			++deep;
+			continue;
+		}
+		decoder single = {.seen = inside};
+		if (!ASN1BERDecLength(&single.seen, &length, NULL))
+			return refuse_decoding(decoding, single.seen.err);
+		inside.pos = single.seen.pos + length;
+	}
+	decoding->pos = inside.pos;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecSkip(ASN1decoding_t decoding)
+{
+	ASN1uint32_t tag;
+	content value;
+	if (!ASN1BERDecPeekTag(decoding, &tag)) {
+		if (decoding->err >= 0)
+			ASN1DecSetError(decoding, ASN1_WRN_EXTENDED);
+		return FALSE;
+	}
+	if (!take_value(decoding, tag, &value))
+		return FALSE;
+	if (!value.endless) {
+		decoding->pos += value.length;
+		return TRUE;
+	}
+	return value.constructed ? pass_endless(decoding) : refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+}
+
+int ASN1 ASN1BERDecOpenType2(ASN1decoding_t decoding, ASN1open_t *value)
+{
+	ASN1octet_t *const start = decoding->pos;
+	ASN1uint32_t tag;
+	if (!ASN1BERDecPeekTag(decoding, &tag) || !ASN1BERDecSkip(decoding))
+		return FALSE;
+	value->length = (ASN1uint32_t)(decoding->pos - start);
+	value->encoded = start;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecOpenType(ASN1decoding_t decoding, ASN1open_t *value)
+{
+	ASN1open_t there;
+	if (!ASN1BERDecOpenType2(decoding, &there))
+		return FALSE;
+	void *const copy = ASN1DecAlloc(decoding, there.length);
+	if (!copy)
+		return FALSE;
+	CopyMemory(copy, there.encoded, there.length);
+	value->length = there.length;
+	value->encoded = copy;
+	return TRUE;
+}
+
+/* The pieces of a string in order. A string of bits counts in bits, and each piece says how many of its last byte don't count. */
+typedef struct {
+	ASN1octet_t *bytes;
+	ASN1uint32_t length;
+	ASN1uint32_t unit;
+} joined;
+
+static ASN1error_e join_piece(joined *whole, const ASN1octet_t *at, ASN1uint32_t length)
+{
+	if (whole->unit == BITS) {
+		if (!length || at[0] > 7 || (length == 1 && at[0]) || whole->length % 8)
+			return ASN1_ERR_CORRUPT;
+		CopyMemory(whole->bytes + whole->length / 8, at + 1, length - 1);
+		whole->length += (length - 1) * 8 - at[0];
+	} else {
+		CopyMemory(whole->bytes + whole->length, at, length);
+		whole->length += length;
+	}
+	return ASN1_SUCCESS;
+}
