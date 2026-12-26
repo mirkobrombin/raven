@@ -333,3 +333,30 @@ static void try_file(void)
 	note("no file: %lx\n", embed_file(canvas, "C:\\nobody has it.ttf", 0, 0, 1, &private, &status, put, &made, NULL, 0, 0, NULL));
 	DeleteFileA(path);
 }
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const HMODULE library = LoadLibraryA("t2embed.dll");
+	const struct {
+		const char *name;
+		void *call;
+	} names[] = {{"TTEmbedFont", &embed}, {"TTEmbedFontFromFileA", &embed_file}, {"TTLoadEmbeddedFont", &load}, {"TTGetEmbeddedFontInfo", &about}, {"TTDeleteEmbeddedFont", &unload},
+		{"TTGetEmbeddingType", &kind_of}, {"TTIsEmbeddingEnabled", &enabled}, {"TTIsEmbeddingEnabledForFacename", &enabled_by_name}, {"TTEnableEmbeddingForFacename", &enable},
+		{"TTCharToUnicode", &characters}, {"TTGetNewFontName", &new_name}};
+	for (int at = 0; at < ARRAYSIZE(names); ++at)
+		if (!(*(FARPROC *)names[at].call = GetProcAddress(library, names[at].name)))
+			note("no %s\n", names[at].name);
+	canvas = CreateCompatibleDC(NULL);
+	static const WORD rights[] = {0, 2, 4, 8, 6, 12, 1, 0x100, 0x200, 0x104};
+	for (int at = 0; at < ARRAYSIZE(rights); ++at)
+		try_rights(rights[at]);
+	try_forms();
+	try_arguments();
+	try_file();
+	DeleteDC(canvas);
+	measured_end();
+}
