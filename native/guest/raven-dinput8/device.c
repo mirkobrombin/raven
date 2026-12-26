@@ -427,6 +427,28 @@ static HRESULT property_object(const device *owner, const DIPROPHEADER *header, 
 	return *index < 0 ? DIERR_OBJECTNOTFOUND : DI_OK;
 }
 
+/* The size of the structure a property comes in, or 0 for one that is not known. */
+static DWORD property_size(ULONG_PTR property)
+{
+	switch (property) {
+	case (ULONG_PTR)DIPROP_BUFFERSIZE: case (ULONG_PTR)DIPROP_AXISMODE: case (ULONG_PTR)DIPROP_GRANULARITY: case (ULONG_PTR)DIPROP_DEADZONE:
+	case (ULONG_PTR)DIPROP_SATURATION: case (ULONG_PTR)DIPROP_FFGAIN: case (ULONG_PTR)DIPROP_FFLOAD: case (ULONG_PTR)DIPROP_AUTOCENTER:
+	case (ULONG_PTR)DIPROP_CALIBRATIONMODE: case (ULONG_PTR)DIPROP_JOYSTICKID: case (ULONG_PTR)DIPROP_SCANCODE: case (ULONG_PTR)DIPROP_VIDPID:
+		return sizeof(DIPROPDWORD);
+	case (ULONG_PTR)DIPROP_RANGE: case (ULONG_PTR)DIPROP_PHYSICALRANGE: case (ULONG_PTR)DIPROP_LOGICALRANGE:
+		return sizeof(DIPROPRANGE);
+	case (ULONG_PTR)DIPROP_INSTANCENAME: case (ULONG_PTR)DIPROP_PRODUCTNAME: case (ULONG_PTR)DIPROP_GETPORTDISPLAYNAME:
+	case (ULONG_PTR)DIPROP_KEYNAME: case (ULONG_PTR)DIPROP_USERNAME: case (ULONG_PTR)DIPROP_TYPENAME:
+		return sizeof(DIPROPSTRING);
+	case (ULONG_PTR)DIPROP_GUIDANDPATH:
+		return sizeof(DIPROPGUIDANDPATH);
+	case (ULONG_PTR)DIPROP_APPDATA:
+		return sizeof(DIPROPPOINTER);
+	default:
+		return 0;
+	}
+}
+
 static void property_text(DIPROPHEADER *header, const WCHAR *text) { lstrcpynW(((DIPROPSTRING *)header)->wsz, text, MAX_PATH); }
 
 /* A property only controllers have; FALSE for one that is every device's. */
@@ -436,7 +458,7 @@ static BOOL pad_property(device *owner, ULONG_PTR property, DIPROPHEADER *out, c
 	int index;
 	if (!size)
 		return FALSE;
-	if (SUCCEEDED(*result = property_object(owner, out ? out : in, size, FALSE, &index)))
+	if (SUCCEEDED(*result = property_object(owner, out ? out : in, size, &index)))
 		*result = out ? pad_get_property(owner, property, index, out) : pad_set_property(owner, property, index, in);
 	return TRUE;
 }
@@ -444,35 +466,44 @@ static BOOL pad_property(device *owner, ULONG_PTR property, DIPROPHEADER *out, c
 static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID property, DIPROPHEADER *header)
 {
 	device *owner = impl_from_w(iface);
-	if (!property)
-		return E_POINTER;
-	if (HIWORD((ULONG_PTR)property))
+	EXPECT_BEGUN(owner);
+	if (!property || !header)
+		return DIERR_INVALIDPARAM;
+	const ULONG_PTR number = (ULONG_PTR)property;
+	if (HIWORD(number))
 		return DIERR_UNSUPPORTED;
 	int index;
 	HRESULT result;
 	EnterCriticalSection(&di_lock);
-	if (pad_property(owner, (ULONG_PTR)property, header, NULL, &result)) {
+	if (pad_property(owner, number, header, NULL, &result)) {
 		LeaveCriticalSection(&di_lock);
 		return result;
 	}
-	switch ((ULONG_PTR)property) {
+	result = property_object(owner, header, property_size(number), &index);
+	if (FAILED(result)) {
+		LeaveCriticalSection(&di_lock);
+		return result;
+	}
+	const device_object *object = index < 0 ? NULL : &owner->objects[index];
+	const BOOL axis = object && (object->type & DIDFT_AXIS);
+	DWORD *const value = &((DIPROPDWORD *)header)->dwData;
+	result = DIERR_UNSUPPORTED;
+	switch (number) {
 	case (ULONG_PTR)DIPROP_BUFFERSIZE:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index)))
-			result = index < 0 ? (((DIPROPDWORD *)header)->dwData = owner->buffer_size, DI_OK) : DIERR_UNSUPPORTED;
+		if (!object)
+			*value = owner->buffer_size, result = DI_OK;
 		break;
 	case (ULONG_PTR)DIPROP_AXISMODE:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index)))
-			result = index < 0 && owner->kind != DEVICE_KEYBOARD ?
-				(((DIPROPDWORD *)header)->dwData = owner->absolute ? DIPROPAXISMODE_ABS : DIPROPAXISMODE_REL, DI_OK) : DIERR_UNSUPPORTED;
+		if (!object)
+			*value = owner->absolute ? DIPROPAXISMODE_ABS : DIPROPAXISMODE_REL, result = DI_OK;
+		break;
+	case (ULONG_PTR)DIPROP_FFGAIN:
+		if (!object)
+			*value = 10000, result = DI_OK;
 		break;
 	case (ULONG_PTR)DIPROP_GRANULARITY:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), TRUE, &index))) {
-			const device_object *object = &owner->objects[index];
-			if (!(object->type & DIDFT_AXIS))
-				result = DIERR_UNSUPPORTED;
-			else
-				((DIPROPDWORD *)header)->dwData = object->code == 2 ? WHEEL_DELTA : 1;
-		}
+		if (axis)
+			*value = object->code == 2 ? WHEEL_DELTA : 1, result = DI_OK;
 		break;
 	case (ULONG_PTR)DIPROP_RANGE:
 		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPRANGE), TRUE, &index))) {
