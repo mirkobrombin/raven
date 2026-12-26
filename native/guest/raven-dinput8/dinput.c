@@ -214,10 +214,33 @@ static HRESULT WINAPI di_ConfigureDevices(IDirectInput8W *iface, LPDICONFIGUREDE
 }
 #endif
 
+#ifdef OLDER
+/* The seventh version makes a device with the face the program names; the methods before it are those of every version. */
+static HRESULT WINAPI di_CreateDeviceEx(IDirectInput7W *iface, REFGUID guid, REFIID riid, void **out, IUnknown *outer)
+{
+	IDirectInputDevice8W *made;
+	if (!out || !riid)
+		return E_POINTER;
+	*out = NULL;
+	HRESULT result = di_CreateDevice((IDirectInput8W *)iface, guid, &made, outer);
+	if (FAILED(result))
+		return result;
+	result = IDirectInputDevice8_QueryInterface(made, riid, out);
+	IDirectInputDevice8_Release(made);
+	return result;
+}
+
+#define METHOD(name) (void *)name
+static void *const di_vtbl[] = {
+	METHOD(di_QueryInterface), METHOD(di_AddRef), METHOD(di_Release), METHOD(di_CreateDevice), METHOD(di_EnumDevices),
+	METHOD(di_GetDeviceStatus), METHOD(di_RunControlPanel), METHOD(di_Initialize), METHOD(di_FindDevice), METHOD(di_CreateDeviceEx),
+};
+#else
 static const IDirectInput8WVtbl di_vtbl = {
 	di_QueryInterface, di_AddRef, di_Release, di_CreateDevice, di_EnumDevices, di_GetDeviceStatus, di_RunControlPanel, di_Initialize,
 	di_FindDevice, di_EnumDevicesBySemantics, di_ConfigureDevices,
 };
+#endif
 
 /* The ANSI form: the same object, with the instances and names it passes in the program's code page. */
 
@@ -284,6 +307,7 @@ static HRESULT WINAPI dia_FindDevice(IDirectInput8A *iface, REFGUID guid, LPCSTR
 	return DIERR_DEVICENOTREG;
 }
 
+#ifndef OLDER
 static HRESULT WINAPI dia_EnumDevicesBySemantics(IDirectInput8A *iface, LPCSTR user, DIACTIONFORMATA *format,
 	LPDIENUMDEVICESBYSEMANTICSCBA callback, void *context, DWORD flags)
 {
@@ -295,35 +319,43 @@ static HRESULT WINAPI dia_ConfigureDevices(IDirectInput8A *iface, LPDICONFIGURED
 {
 	return di_missing("ConfigureDevices");
 }
+#endif
 
+#ifdef OLDER
+static HRESULT WINAPI dia_CreateDeviceEx(IDirectInput7A *iface, REFGUID guid, REFIID riid, void **out, IUnknown *outer)
+{
+	return di_CreateDeviceEx((IDirectInput7W *)&impl_from_a((IDirectInput8A *)iface)->IDirectInput8W_iface, guid, riid, out, outer);
+}
+
+static void *const dia_vtbl[] = {
+	METHOD(dia_QueryInterface), METHOD(dia_AddRef), METHOD(dia_Release), METHOD(dia_CreateDevice), METHOD(dia_EnumDevices),
+	METHOD(dia_GetDeviceStatus), METHOD(dia_RunControlPanel), METHOD(dia_Initialize), METHOD(dia_FindDevice), METHOD(dia_CreateDeviceEx),
+};
+#else
 static const IDirectInput8AVtbl dia_vtbl = {
 	dia_QueryInterface, dia_AddRef, dia_Release, dia_CreateDevice, dia_EnumDevices, dia_GetDeviceStatus, dia_RunControlPanel,
 	dia_Initialize, dia_FindDevice, dia_EnumDevicesBySemantics, dia_ConfigureDevices,
 };
+#endif
+
+void hold_library(void) { InterlockedIncrement(&locks); }
+void drop_library(void) { InterlockedDecrement(&locks); }
 
 static directinput *directinput_new(void)
 {
 	directinput *object = ALLOC(sizeof *object);
 	if (!object)
 		return NULL;
-	object->IDirectInput8W_iface.lpVtbl = &di_vtbl;
-	object->IDirectInput8A_iface.lpVtbl = &dia_vtbl;
+	object->IDirectInput8W_iface.lpVtbl = (const IDirectInput8WVtbl *)&di_vtbl;
+	object->IDirectInput8A_iface.lpVtbl = (const IDirectInput8AVtbl *)&dia_vtbl;
 	object->ref = 1;
 	InterlockedIncrement(&locks);
 	return object;
 }
 
-HRESULT WINAPI DirectInput8Create(HINSTANCE instance, DWORD version, REFIID riid, void **out, IUnknown *outer)
+/* A DirectInput of a version, begun, by the face the program names. */
+static HRESULT create(HINSTANCE instance, DWORD version, REFIID riid, void **out)
 {
-	if (!out)
-		return E_POINTER;
-	*out = NULL;
-	if (!riid)
-		return E_POINTER;
-	if (!same_guid(riid, &IID_IUnknown) && !same_guid(riid, &IID_IDirectInput8W) && !same_guid(riid, &IID_IDirectInput8A))
-		return DIERR_NOINTERFACE;
-	if (outer)
-		return DIERR_NOAGGREGATION;
 	HRESULT result = check_version(instance, version);
 	if (FAILED(result))
 		return result;
@@ -336,7 +368,41 @@ HRESULT WINAPI DirectInput8Create(HINSTANCE instance, DWORD version, REFIID riid
 	return result;
 }
 
-/* The class factory of CLSID_DirectInput8, whose objects need Initialize before they serve. */
+#ifdef OLDER
+HRESULT WINAPI DirectInputCreateEx(HINSTANCE instance, DWORD version, REFIID riid, void **out, IUnknown *outer)
+{
+	if (!out || !riid)
+		return E_POINTER;
+	if (!IS_INPUT_W(riid) && !IS_INPUT_A(riid))
+		return DIERR_NOINTERFACE;
+	*out = NULL;
+	return outer ? DIERR_INVALIDPARAM : create(instance, version, riid, out);
+}
+
+HRESULT WINAPI DirectInputCreateW(HINSTANCE instance, DWORD version, IDirectInputW **out, IUnknown *outer)
+{
+	return DirectInputCreateEx(instance, version, &IID_IDirectInputW, (void **)out, outer);
+}
+
+HRESULT WINAPI DirectInputCreateA(HINSTANCE instance, DWORD version, IDirectInputA **out, IUnknown *outer)
+{
+	return DirectInputCreateEx(instance, version, &IID_IDirectInputA, (void **)out, outer);
+}
+#else
+HRESULT WINAPI DirectInput8Create(HINSTANCE instance, DWORD version, REFIID riid, void **out, IUnknown *outer)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!riid)
+		return E_POINTER;
+	if (!same_guid(riid, &IID_IUnknown) && !IS_INPUT_W(riid) && !IS_INPUT_A(riid))
+		return DIERR_NOINTERFACE;
+	return outer ? DIERR_INVALIDPARAM : create(instance, version, riid, out);
+}
+#endif
+
+/* The class factories, whose objects need Initialize before they serve: one makes DirectInput itself, the other a device. */
 
 static HRESULT WINAPI factory_QueryInterface(IClassFactory *iface, REFIID riid, void **out)
 {
