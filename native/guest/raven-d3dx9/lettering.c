@@ -247,3 +247,93 @@ static HRESULT find_glyph(lettering *self, UINT index, const glyph **out)
 	*out = own;
 	return D3D_OK;
 }
+
+HRESULT lettering_glyph(lettering *self, UINT index, void **sheet, RECT *box, POINT *place)
+{
+	const glyph *own;
+	index &= 0xffff;
+	const BOOL known = index < self->glyph_count;
+	const HRESULT result = find_glyph(self, known ? index : 0, &own);
+	if (FAILED(result))
+		return result;
+	*sheet = own->blank ? NULL : self->sheets[own->sheet];
+	if (box)
+		*box = own->box;
+	if (place)
+		*place = own->place;
+	return known ? S_OK : S_FALSE;
+}
+
+HRESULT lettering_ready_glyphs(lettering *self, UINT first, UINT last)
+{
+	const glyph *own;
+	for (UINT index = first; index <= last && index < self->glyph_count; ++index)
+		if (FAILED(find_glyph(self, index, &own)))
+			break;
+	return D3D_OK;
+}
+
+/* Characters that only say how others are read, and those that end lines, are never drawn. */
+static BOOL is_silent(UINT value)
+{
+	return value < ' ' || (value >= 0x200b && value <= 0x200f) || (value >= 0x202a && value <= 0x202e) || (value >= 0x2060 && value <= 0x2069) || value == 0xfeff;
+}
+
+static HRESULT find_character(lettering *self, const WCHAR *text, INT units, const character **out)
+{
+	const UINT value = units == 2 ? 0x10000 + ((text[0] - 0xd800) << 10) + (text[1] - 0xdc00) : text[0];
+	character **const bucket = &self->characters[value % LETTER_BUCKETS];
+	for (const character *own = *bucket; own; own = own->next)
+		if (own->value == value) {
+			*out = own;
+			return D3D_OK;
+		}
+	character *const own = ALLOC(sizeof *own);
+	if (!own)
+		return E_OUTOFMEMORY;
+	own->value = value;
+	own->glyph = NO_GLYPH;
+	if (!is_silent(value)) {
+		SCRIPT_ANALYSIS analysis = {0};
+		SCRIPT_VISATTR attributes[4];
+		WORD glyphs[4], clusters[2];
+		int advances[4], count = 0;
+		GOFFSET offsets[4];
+		ABC all;
+		if (SUCCEEDED(ScriptShape(self->canvas, &self->cache, text, units, COUNT(glyphs), &analysis, glyphs, clusters, attributes, &count)) && count &&
+			SUCCEEDED(ScriptPlace(self->canvas, &self->cache, glyphs, count, attributes, &analysis, advances, offsets, &all))) {
+			own->glyph = glyphs[0];
+			own->advance = advances[0];
+		}
+	}
+	own->next = *bucket;
+	*bucket = own;
+	*out = own;
+	return D3D_OK;
+}
+
+/* A text as wide characters: the program's own, or a copy to free. */
+typedef struct {
+	const WCHAR *text;
+	WCHAR *made;
+	INT count;
+} wide_run;
+
+static BOOL open_run(const void *text, BOOL wide, INT count, wide_run *out)
+{
+	INT length = 0;
+	/* The count may be more than the text has. */
+	while (length != count && (wide ? ((const WCHAR *)text)[length] : ((const char *)text)[length]))
+		++length;
+	*out = (wide_run){text, NULL, length};
+	if (wide || !length)
+		return TRUE;
+	out->count = MultiByteToWideChar(CP_ACP, 0, text, length, NULL, 0);
+	out->text = out->made = ALLOC((out->count + 1) * sizeof(WCHAR));
+	return out->made && MultiByteToWideChar(CP_ACP, 0, text, length, out->made, out->count) == out->count;
+}
+
+static INT units_at(const wide_run *run, INT index)
+{
+	return index + 1 < run->count && IS_HIGH_SURROGATE(run->text[index]) && IS_LOW_SURROGATE(run->text[index + 1]) ? 2 : 1;
+}
