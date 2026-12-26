@@ -179,3 +179,71 @@ static void try_queues(void)
 	show_queue(" shared", first);
 	note("stop %lx\n", stop());
 }
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const HMODULE avrt = LoadLibraryA("avrt.dll"), mf = LoadLibraryA("mfplat.dll");
+	DWORD index = 0;
+	find(avrt, "AvSetMmThreadCharacteristicsA", &join_a);
+	find(avrt, "AvSetMmThreadCharacteristicsW", &join);
+	find(avrt, "AvSetMmMaxThreadCharacteristicsA", &join_two_a);
+	find(avrt, "AvSetMmMaxThreadCharacteristicsW", &join_two);
+	find(avrt, "AvRevertMmThreadCharacteristics", &leave);
+	find(avrt, "AvSetMmThreadPriority", &raise);
+	find(avrt, "AvQuerySystemResponsiveness", &responsiveness);
+	find(mf, "MFStartup", &start);
+	find(mf, "MFShutdown", &stop);
+	find(mf, "MFLockWorkQueue", &lock_queue);
+	find(mf, "MFUnlockWorkQueue", &unlock_queue);
+	find(mf, "MFAllocateWorkQueue", &make_queue);
+	find(mf, "MFGetWorkQueueMMCSSClass", &class_of);
+	find(mf, "MFGetWorkQueueMMCSSTaskId", &task_of);
+	find(mf, "MFGetWorkQueueMMCSSPriority", &priority_of);
+	find(mf, "MFLockSharedWorkQueue", &shared);
+	find(mf, "MFBeginRegisterWorkQueueWithMMCSS", &begin);
+	find(mf, "MFBeginRegisterWorkQueueWithMMCSSEx", &begin_with);
+	find(mf, "MFEndRegisterWorkQueueWithMMCSS", &end);
+	find(mf, "MFBeginUnregisterWorkQueueWithMMCSS", &begin_leaving);
+	find(mf, "MFEndUnregisterWorkQueueWithMMCSS", &end_leaving);
+	find(mf, "MFRegisterPlatformWithMMCSS", &platform);
+	find(mf, "MFUnregisterPlatformFromMMCSS", &no_platform);
+	find(mf, "MFCreateAsyncResult", &make_result);
+	find(mf, "MFPutWorkItemEx", &put);
+	find(mf, "MFPutWaitingWorkItem", &wait_for);
+	find(mf, "MFCancelWorkItem", &cancel);
+	static const WCHAR *const tasks[] = {L"Audio", L"Capture", L"Distribution", L"Games", L"Playback", L"Pro Audio", L"Window Manager", L"DisplayPostProcessing", L"Low Latency",
+		L"audio", L"Nobody Has It", L""};
+	for (int at = 0; at < ARRAYSIZE(tasks); ++at)
+		try_task(tasks[at], 0);
+	try_task(L"Audio", 12345);
+	SetLastError(0xdeadbeef);
+	note("nothing: %d", leave(NULL));
+	note(" %lx", GetLastError());
+	SetLastError(0xdeadbeef);
+	note(" %d", raise(NULL, 0));
+	note(" %lx", GetLastError());
+	ULONG value = 77;
+	SetLastError(0xdeadbeef);
+	note(" %d", responsiveness(NULL, &value));
+	note(" %lx\n", GetLastError());
+	HANDLE task = join_a("Games", &index);
+	note("narrow: %d", task != NULL);
+	note(" %d", index != 0);
+	leave(task);
+	index = 0;
+	task = join_two(L"Audio", L"Playback", &index);
+	note(" two %d", task != NULL);
+	note(" %d", index != 0);
+	leave(task);
+	index = 0;
+	SetLastError(0xdeadbeef);
+	task = join_two_a("Audio", "Nobody Has It", &index);
+	note(" one of two %d", task != NULL);
+	note(" %lx\n", left(task != NULL));
+	try_queues();
+	measured_end();
+}
