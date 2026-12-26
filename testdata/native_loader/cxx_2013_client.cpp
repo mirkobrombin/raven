@@ -266,3 +266,52 @@ void numbers_written()
 	say("truth: %s %s", written<char>(true, {}, 6, 0, ' ').c_str(), written<char>(false, ios_base::boolalpha, 6, 8, '-').c_str());
 	say("short: %s", written<char>(static_cast<short>(-1), ios_base::hex, 6, 0, ' ').c_str());
 }
+
+template <class Value>
+void read_as(const char *name, const char *text, std::ios_base::fmtflags flags)
+{
+	std::istringstream stream(text);
+	stream.flags(flags | std::ios_base::skipws);
+	Value value = 77;
+	stream >> value;
+	const int state = stream.rdstate();
+	stream.clear();
+	std::string rest;
+	std::getline(stream, rest);
+	std::ostringstream shown;
+	shown << std::setprecision(17) << value;
+	say("read %s \"%s\": %s state %d rest \"%s\"", name, text, shown.str().c_str(), state, rest.c_str());
+}
+
+void numbers_read()
+{
+	using std::ios_base;
+	for (const char *text : {"12", " -7x", "0x1f", "077", "+5", "99999999999", "-99999999999", "", "x", "1,234", "-", "0x", "08"}) {
+		read_as<int>("int", text, ios_base::dec);
+		read_as<int>("int of any base", text, {});
+		read_as<unsigned>("unsigned", text, ios_base::hex);
+		read_as<long long>("long long", text, ios_base::dec);
+	}
+	for (const char *text : {"40000", "-40000", "32767"})
+		read_as<short>("short", text, ios_base::dec);
+	for (const char *text : {"1.5", "-2e3", "1e", "1e+", ".5", "5.", "1e400", "-1e400", "1e-400", "0x1.8p3", "inf", "nan", "1.5.5", "12345678901234567890", "1e5000",
+			 "0.1000000000000000055511151231257827021181583404541015625", "4.9e-324", "."}) {
+		read_as<double>("double", text, ios_base::dec);
+		read_as<float>("float", text, ios_base::dec);
+	}
+	std::istringstream truth("true false 1 2 tru");
+	bool value;
+	std::string seen;
+	truth >> std::boolalpha >> value;
+	seen += value ? 'T' : 'F';
+	truth >> value;
+	seen += value ? 'T' : 'F';
+	truth >> std::noboolalpha >> value;
+	seen += value ? 'T' : 'F';
+	truth >> value;
+	say("truth read: %s%c state %d", seen.c_str(), value ? 'T' : 'F', truth.rdstate());
+	void *address = nullptr;
+	std::istringstream pointer("1234abcd");
+	pointer >> address;
+	say("pointer read: %x", static_cast<unsigned>(reinterpret_cast<ULONG_PTR>(address)));
+}
