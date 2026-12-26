@@ -253,3 +253,74 @@ BOOL WINAPI CryptSIPLoad(const GUID *kind, DWORD flags, SIP_DISPATCH_INFO *dispa
 }
 
 /* ---- which kind a file is ---- */
+
+/* Asks the registered libraries whether the file is one of theirs. */
+static BOOL claimed(int call, HANDLE file, const WCHAR *name, GUID *kind)
+{
+	WCHAR path[PATH_ROOM], id[40];
+	BOOL mine = FALSE;
+	HKEY key;
+	wsprintfW(path, L"%s%s", KINDS_KEY, calls[call]);
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key))
+		return FALSE;
+	for (DWORD at = 0, length = ARRAYSIZE(id); !mine; ++at, length = ARRAYSIZE(id)) {
+		const LSTATUS status = RegEnumKeyExW(key, at, id, &length, NULL, NULL, NULL, NULL);
+		if (status == ERROR_MORE_DATA)
+			continue;
+		if (status)
+			break;
+		wsprintfW(path, L"%s%s\\%s", KINDS_KEY, calls[call], id);
+		const FARPROC function = function_under(path);
+		if (function)
+			mine = call == CALL_IS_MINE ? ((pfnIsFileSupported)function)(file, kind) : ((pfnIsFileSupportedName)function)((WCHAR *)name, kind);
+	}
+	RegCloseKey(key);
+	return mine;
+}
+
+static BOOL kind_of_file(const WCHAR *name, HANDLE given, GUID *kind, BOOL flat)
+{
+	const BOOL own = !given || given == INVALID_HANDLE_VALUE;
+	LARGE_INTEGER size;
+	DWORD start, offset, length, error = ERROR_SUCCESS;
+	if ((!name && own) || !kind)
+		return refuse(ERROR_INVALID_PARAMETER);
+	ZeroMemory(kind, sizeof *kind);
+	const HANDLE file = own ? CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL) : given;
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	if (!GetFileSizeEx(file, &size))
+		error = GetLastError();
+	else if (size.QuadPart < (LONGLONG)sizeof start)
+		error = ERROR_INVALID_PARAMETER;
+	else if (!read_at(file, 0, &start, sizeof start))
+		error = GetLastError();
+	else if (start == 0x4643534d)
+		*kind = kind_cabinet;
+	else if (certificates_of(file, &offset, &length))
+		*kind = kind_program;
+	else if (!claimed(CALL_IS_MINE, file, name, kind) && !(name && claimed(CALL_IS_MINE_BY_NAME, file, name, kind)))
+		error = TRUST_E_SUBJECT_FORM_UNKNOWN;
+	if (!own) {
+		const LARGE_INTEGER first = {{0}};
+		SetFilePointerEx(file, first, NULL, FILE_BEGIN);
+	} else {
+		CloseHandle(file);
+	}
+	if (error && flat) {
+		*kind = kind_flat;
+		return TRUE;
+	}
+	return !error || refuse(error);
+}
+
+BOOL WINAPI CryptSIPRetrieveSubjectGuid(LPCWSTR name, HANDLE file, GUID *kind)
+{
+	return kind_of_file(name, file, kind, FALSE);
+}
+
+/* A catalog may list any file: one that is of no kind is a plain row of bytes. */
+BOOL WINAPI CryptSIPRetrieveSubjectGuidForCatalogFile(LPCWSTR name, HANDLE file, GUID *kind)
+{
+	return kind_of_file(name, file, kind, TRUE);
+}
