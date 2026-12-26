@@ -141,3 +141,99 @@ std::vector<EntryPlace> entry_places(std::span<const uint8_t> content)
 	}
 	return places;
 }
+
+// The contexts of trust lists programs hold. CTL_CONTEXT begins as CERT_CONTEXT does; the open message of the list and the list itself
+// follow.
+class TrustContexts {
+public:
+	explicit TrustContexts(KernelContext &context) : context(context), held(context.allocator) {}
+	uint64_t create(ApiCall &call, const Encoding &encoded, uint64_t store, uint32_t flags = 0)
+	{
+		const auto place = trust_list_in(encoded);
+		const size_t width = call.pointer_width();
+		const auto image = place ? decode_structure(trust_list_structure, Bytes(encoded.begin() + ptrdiff_t(place->first), encoded.begin() + ptrdiff_t(place->first + place->second)), width, false) : std::nullopt;
+		if (!image)
+			return 0;
+		const size_t head = 8 * width, bytes_at = head + (image->bytes.size() + 7) / 8 * 8;
+		if (!store)
+			store = no_store();
+		const auto made = held.create(call, encoded, [&](uint64_t base) {
+			Bytes block(bytes_at + encoded.size());
+			const auto put = [&](size_t at, uint64_t value, size_t size) { std::memcpy(block.data() + at, &value, size); };
+			put(0, both_encodings, 4);
+			put(width, base + bytes_at, width);
+			put(2 * width, encoded.size(), 4);
+			put(3 * width, base + head, width);
+			put(4 * width, store, width);
+			put(6 * width, base + bytes_at + place->first, width);
+			put(7 * width, place->second, 4);
+			const auto info = image->placed(base + head, width);
+			std::copy(info.begin(), info.end(), block.begin() + ptrdiff_t(head));
+			if (flags & (without_entries | for_search)) {
+				const ListLayout layout(width);
+				put(head + layout.entry_count, 0, 4);
+				put(head + layout.entries, 0, width);
+			}
+			std::copy(encoded.begin(), encoded.end(), block.begin() + ptrdiff_t(bytes_at));
+			return block;
+		});
+		if (made && !(flags & (without_message | for_search)))
+			call.store_pointer(made + 5 * width, open_message(made + bytes_at, encoded.size()));
+		if (made && (flags & for_search)) {
+			const std::lock_guard guard(lock);
+			searchable.insert(made);
+		}
+		return made;
+	}
+	uint64_t share(uint64_t list) { return held.share(list); }
+	void release(ApiCall &call, uint64_t list)
+	{
+		held.release(list, [&] {
+			if (const auto message = call.load_pointer(list + 5 * call.pointer_width()))
+				guest("CryptMsgClose", {message});
+			const std::lock_guard guard(lock);
+			searchable.erase(list);
+		});
+	}
+	bool is_searchable(uint64_t list)
+	{
+		const std::lock_guard guard(lock);
+		return searchable.contains(list);
+	}
+
+private:
+	// The messages are crypt32's own work in the program.
+	uint64_t guest(const char *name, std::initializer_list<uint64_t> arguments)
+	{
+		const auto function = context.modules.resolve(PEImport{"crypt32.dll", name, 0, false, 0});
+		const auto result = context.call(function, std::span(arguments.begin(), arguments.size()));
+		if (result.stop != NativeStop::returned)
+			throw result;
+		return result.value;
+	}
+	uint64_t open_message(uint64_t bytes, size_t size)
+	{
+		const auto message = guest("CryptMsgOpenToDecode", {both_encodings, 0, 0, 0, 0, 0});
+		if (message && !uint32_t(guest("CryptMsgUpdate", {message, bytes, size, 1}))) {
+			guest("CryptMsgClose", {message});
+			return 0;
+		}
+		return message;
+	}
+	// A context that is in no store still names one, which holds nothing.
+	uint64_t no_store()
+	{
+		const std::lock_guard guard(lock);
+		if (!empty_store)
+			empty_store = context.objects.add_object(std::make_shared<CertificateStore>()).value;
+		return empty_store;
+	}
+
+	KernelContext &context;
+	HeldContexts held;
+	std::mutex lock;
+	std::set<uint64_t> searchable;
+	uint64_t empty_store = 0;
+};
+
+using SharedContexts = std::shared_ptr<TrustContexts>;
