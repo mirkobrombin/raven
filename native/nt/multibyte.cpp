@@ -157,6 +157,8 @@ bool NativeEnvironment::multibyte_information(std::string_view name)
 		bool invalid=false,insufficient=false;
 		if (dbcs) {
 			text=decode_double_byte(*dbcs,std::string_view(reinterpret_cast<const char *>(input.data()),input.size()),&invalid);
+			// Asked to refuse them, the function writes nothing when there are bytes of no character.
+			if (invalid && (flags & 8)) text.clear();
 			result=text.size();
 			if (capacity && text.size()>size_t(capacity)) { text.resize(size_t(capacity));insufficient=true; }
 		} else if (code_page==1252 || single || ascii || latin1) {

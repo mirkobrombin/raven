@@ -3,6 +3,7 @@
 #include "nls-sbcs.h"
 #include "nls-dbcs.h"
 #include "text.h"
+#include "text_tables.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -79,15 +80,23 @@ std::u16string decode_single_byte(const NativeSingleBytePage &page,std::string_v
 	return result;
 }
 
+// What a character fits when the page lacks it. The question mark stands for whatever fits nothing, so it is no fit.
+static int fitting_bytes(uint32_t code_page,char16_t character,int listed)
+{
+	const int fit=windows_best_fit(code_page,character);
+	const int bytes=fit>=0 ? fit : listed;
+	return bytes=='?' ? -1 : bytes;
+}
+
 int encode_single_byte(const NativeSingleBytePage &page,char16_t character,bool exact)
 {
 	const auto end=page.best_fit+page.best_fit_count;
 	const auto found=std::lower_bound(page.best_fit,end,uint16_t(character),
 		[](const std::array<uint16_t,2> &entry,uint16_t value) { return entry[0]<value; });
-	if (found==end || (*found)[0]!=character) return -1;
+	const int byte=found==end || (*found)[0]!=character ? -1 : (*found)[1];
 	// A best fit is a byte that reads back as another character.
-	if (exact && page.bytes[(*found)[1]]!=character) return -1;
-	return (*found)[1];
+	if (byte>=0 && page.bytes[byte]==character) return byte;
+	return exact ? -1 : fitting_bytes(page.id,character,byte);
 }
 
 const NativeDoubleBytePage *native_double_byte_page(uint32_t code_page)
@@ -104,10 +113,18 @@ std::u16string decode_double_byte(const NativeDoubleBytePage &page,std::string_v
 	for (size_t at=0;at<text.size();++at) {
 		const auto byte=static_cast<unsigned char>(text[at]);
 		const auto slot=page.slots[byte];
-		if (!slot) { result.push_back(char16_t(page.bytes[byte]));continue; }
+		if (!slot) {
+			// The bytes the page has no character for are of private use, and not valid either.
+			const auto character=char16_t(page.bytes[byte]);
+			if (character>=0xe000 && character<0xf900 && invalid) *invalid=true;
+			result.push_back(character);
+			continue;
+		}
 		// A lead byte takes the byte after it as its trail, whatever that byte is.
-		const auto character=at+1<text.size() ? page.pairs[(slot-1)*256U+static_cast<unsigned char>(text[at+1])] : uint16_t(0);
+		auto character=at+1<text.size() ? page.pairs[(slot-1)*256U+static_cast<unsigned char>(text[at+1])] : uint16_t(0);
 		if (at+1<text.size()) ++at;
+		// The page's tables also hold the default character where a lead byte has no character at all.
+		if (character==page.default_wide && encode_double_byte(page,char16_t(character),true)!=(byte<<8 | static_cast<unsigned char>(text[at]))) character=0;
 		if (!character && invalid) *invalid=true;
 		result.push_back(char16_t(character ? character : page.default_wide));
 	}
@@ -119,13 +136,21 @@ int encode_double_byte(const NativeDoubleBytePage &page,char16_t character,bool 
 	const auto end=page.best_fit+page.best_fit_count;
 	const auto found=std::lower_bound(page.best_fit,end,uint16_t(character),
 		[](const std::array<uint16_t,2> &entry,uint16_t value) { return entry[0]<value; });
-	if (found==end || (*found)[0]!=character) return -1;
-	const auto bytes=(*found)[1];
-	if (exact) {
-		const auto back=bytes>0xff ? page.pairs[(page.slots[bytes>>8]-1)*256U+(bytes & 0xff)] : page.bytes[bytes];
-		if (back!=character) return -1;
+	const int bytes=found==end || (*found)[0]!=character ? -1 : (*found)[1];
+	if (bytes>=0 && (bytes>0xff ? page.pairs[(page.slots[bytes>>8]-1)*256U+(bytes & 0xff)] : page.bytes[bytes])==character) return bytes;
+	return exact ? -1 : fitting_bytes(page.id,character,bytes);
+}
+
+int encode_latin(uint32_t code_page,char16_t character,bool exact)
+{
+	if (character<0x80 || (character<0x100 && code_page==28591)) return character;
+	if (code_page==1252) {
+		if (character>=0xa0 && character<0x100) return character;
+		// The bytes from 80 to 9f are of other characters, and the five that are of none stand for themselves.
+		for (unsigned byte=0x80;byte<0xa0;++byte)
+			if (native_mb1252[byte]==character) return int(byte);
 	}
-	return bytes;
+	return exact ? -1 : windows_best_fit(code_page,character);
 }
 
 std::string encode_ansi(std::u16string_view text,uint32_t code_page)
@@ -150,7 +175,10 @@ std::string encode_ansi(std::u16string_view text,uint32_t code_page)
 	}
 	if (code_page==65001) return to_utf8(text);
 	if (code_page!=1252) throw std::runtime_error("unsupported native ANSI code page");
-	for (const auto character : text) result.push_back(static_cast<char>(native_cp1252[character]));
+	for (const auto character : text) {
+		const auto byte=encode_latin(code_page,character,false);
+		result.push_back(byte<0 ? '?' : static_cast<char>(byte));
+	}
 	return result;
 }
 
