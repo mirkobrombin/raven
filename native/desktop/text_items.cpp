@@ -344,3 +344,90 @@ void pair_brackets(Units &units, const TextItemSettings &settings)
 				break;
 			}
 			if (before == against || after == against)
+				taken = against;
+		}
+		units[pair.first].part = units[pair.last].part = taken;
+	}
+}
+
+void resolve_directions(Units &units, const TextItemSettings &settings)
+{
+	const auto base = [&](size_t i) { return bool(units[i].embedding & 1); };
+	bool context = settings.level & 1;
+	const auto following = [&](size_t i, size_t next) {
+		if (next == units.size() || units[next].part == Part::paragraph || units[next].part == Part::segment)
+			return base(i);
+		if (units[next].part == Part::number || units[next].part == Part::arabic_letter_number)
+			return context;
+		return units[next].part != Part::left;
+	};
+	const auto skip = [&](size_t i, bool embeddings) {
+		while (i < units.size() && (units[i].part == Part::neutral || (embeddings && units[i].part == Part::embedding)))
+			++i;
+		return i;
+	};
+	for (size_t i = 0; i < units.size();) {
+		auto &unit = units[i];
+		switch (unit.part) {
+		case Part::left: case Part::right:
+			unit.resolved_right = context = unit.part == Part::right;
+			break;
+		case Part::arabic_number:
+			unit.layout = context = true;
+			break;
+		case Part::number: case Part::arabic_letter_number:
+			unit.layout = context;
+			break;
+		case Part::paragraph: case Part::segment:
+			unit.resolved_right = context = base(i);
+			break;
+		case Part::embedding: {
+			const bool next = following(i, skip(i, true));
+			unit.resolved_right = context == next ? context : base(i);
+			context = unit.direction == TextDirection::embedding_end ? base(i) : unit.turns_right;
+			break;
+		}
+		case Part::neutral: {
+			const size_t end = skip(i, false);
+			const bool next = following(i, skip(end, true)), agreed = context == next && !settings.neutrals_apart;
+			const bool wanted = agreed ? context : base(i);
+			const size_t first = i;
+			for (; i < end; ++i) {
+				if (settings.neutrals_apart && units[i].after_end)
+					units[i].embedding = units[i].ended;
+				units[i].resolved_right = agreed ? wanted : base(i);
+			}
+			if (settings.neutrals_apart)
+				context = base(first);
+			continue;
+		}
+		}
+		++i;
+	}
+}
+
+void find_levels(Units &units)
+{
+	for (size_t i = 0; i < units.size(); ++i) {
+		auto &unit = units[i];
+		const bool odd = unit.embedding & 1;
+		if (unit.told) {
+			unit.level = unit.embedding;
+			if (odd)
+				unit.layout = true;
+			else if (unit.part == Part::arabic_number)
+				unit.layout = i && ((!number(units[i - 1].part) && units[i - 1].resolved_right) ||
+					(units[i - 1].part == Part::arabic_number && units[i - 1].layout));
+		} else if (number(unit.part)) {
+			unit.level = uint8_t(unit.embedding + (odd ? 1 : 2));
+		} else {
+			unit.level = uint8_t(unit.embedding + (odd != unit.resolved_right));
+		}
+		if (unit.part == Part::embedding)
+			unit.right = unit.layout = unit.turns_right;
+		else if (unit.level & 1)
+			unit.right = unit.layout = true;
+		else if (!number(unit.part))
+			unit.layout = false;
+	}
+}
