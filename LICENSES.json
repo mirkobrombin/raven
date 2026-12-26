@@ -1316,6 +1316,7 @@
         "native/guest/raven-cxx/runtime.cpp",
         "native/guest/raven-cxx/streams.cpp",
         "native/guest/raven-cxx/templates.cpp",
+        "native/guest/raven-cxx/threads.cpp",
         "native/guest/raven-d3d10/block.c",
         "native/guest/raven-d3d10/d3d10.def",
         "native/guest/raven-d3d10/d3d10_1.def",
