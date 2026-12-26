@@ -150,3 +150,30 @@ NATIVE(NTSTATUS) NtGetWriteWatch(HANDLE process, ULONG flags, void *base, SIZE_T
 		return STATUS_ACCESS_VIOLATION;
 	return GetWriteWatch(flags, base, size, pages, count, page) ? STATUS_INVALID_PARAMETER_1 : STATUS_SUCCESS;
 }
+
+NATIVE(NTSTATUS) NtResetWriteWatch(HANDLE process, void *base, SIZE_T size)
+{
+	const NTSTATUS status = own_process(process);
+	if (!NT_SUCCESS(status))
+		return status;
+	return ResetWriteWatch(base, size) ? STATUS_INVALID_PARAMETER_1 : STATUS_SUCCESS;
+}
+
+__declspec(dllimport) DWORD WINAPI K32GetMappedFileNameW(HANDLE process, void *address, WCHAR *name, DWORD room);
+
+/* Two views count as the same when they are one, or when both are of the same program's file mapped as a program. */
+NATIVE(NTSTATUS) NtAreMappedFilesTheSame(void *first, void *second)
+{
+	void *const addresses[] = {first, second};
+	MEMORY_BASIC_INFORMATION places[2];
+	WCHAR names[2][MAX_PATH];
+	for (int index = 0; index < 2; ++index)
+		if (!VirtualQuery(addresses[index], &places[index], sizeof places[index]) || places[index].State == MEM_FREE)
+			return STATUS_INVALID_ADDRESS;
+	if (places[0].AllocationBase == places[1].AllocationBase)
+		return STATUS_SUCCESS;
+	for (int index = 0; index < 2; ++index)
+		if (places[index].Type == MEM_PRIVATE || !K32GetMappedFileNameW(GetCurrentProcess(), addresses[index], names[index], MAX_PATH))
+			return STATUS_CONFLICTING_ADDRESSES;
+	return places[0].Type == MEM_IMAGE && places[1].Type == MEM_IMAGE && !lstrcmpiW(names[0], names[1]) ? STATUS_SUCCESS : STATUS_NOT_SAME_DEVICE;
+}

@@ -277,3 +277,30 @@ NATIVE(NTSTATUS) NtCreateTransaction(HANDLE *handle, ACCESS_MASK access, const O
 
 NATIVE(NTSTATUS) NtCommitTransaction(HANDLE transaction, BOOLEAN wait) { return done(SetEvent(transaction)); }
 NATIVE(NTSTATUS) NtRollbackTransaction(HANDLE transaction, BOOLEAN wait) { return done(SetEvent(transaction)); }
+
+typedef struct {
+	LONG Type, State;
+} event_information;
+
+#define AUTOMATIC_EVENT 1
+
+__declspec(dllimport) NTSTATUS NTAPI NtQueryEvent(HANDLE event, ULONG kind, void *information, ULONG size, ULONG *used);
+
+/* Sets an event that lets one thread through; the scheduler here has no boost to give it. */
+NATIVE(NTSTATUS) NtSetEventBoostPriority(HANDLE event)
+{
+	event_information state;
+	const NTSTATUS status = NtQueryEvent(event, 0, &state, sizeof state, NULL);
+	if (!NT_SUCCESS(status))
+		return status;
+	return state.Type == AUTOMATIC_EVENT ? done(SetEvent(event)) : STATUS_OBJECT_TYPE_MISMATCH;
+}
+
+/* No object outlives its handles here, so each is already a temporary one. */
+NATIVE(NTSTATUS) NtMakeTemporaryObject(HANDLE object)
+{
+	DWORD flags;
+	return done(GetHandleInformation(object, &flags));
+}
+
+NATIVE(NTSTATUS) NtMakePermanentObject(HANDLE object) { return STATUS_PRIVILEGE_NOT_HELD; }

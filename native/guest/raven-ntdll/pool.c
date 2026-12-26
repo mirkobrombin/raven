@@ -112,3 +112,12 @@ NATIVE(NTSTATUS) RtlFlsGetValue(ULONG index, void **value)
 	*value = FlsGetValue(index);
 	return *value || !GetLastError() ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
+
+/* Whether the timer was set before; without a time it is stopped. */
+NATIVE(BOOL) TpSetTimerEx(TP_TIMER *timer, LARGE_INTEGER *when, LONG period, LONG window)
+{
+	return SetThreadpoolTimerEx(timer, (FILETIME *)when, period, window);
+}
+
+NATIVE(NTSTATUS) TpSetPoolStackInformation(TP_POOL *pool, TP_POOL_STACK_INFORMATION *sizes) { return done(SetThreadpoolStackInformation(pool, sizes)); }
+NATIVE(NTSTATUS) TpQueryPoolStackInformation(TP_POOL *pool, TP_POOL_STACK_INFORMATION *sizes) { return done(QueryThreadpoolStackInformation(pool, sizes)); }
