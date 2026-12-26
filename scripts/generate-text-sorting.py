@@ -229,3 +229,39 @@ def same_as_apart(weights, made):
             elements[-1][1] = (elements[-1][1] + part.marks[0]) & 0xff
     return [tuple(element) for element in elements] == weights.elements
 
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage: generate-text-sorting.py PRINTED OUTPUT")
+    with open(sys.argv[1], encoding="ascii") as printed:
+        lines = printed.read().split("\n")
+    keys, strings, numbers = blocks(lines, 0), blocks(lines, 0x1000), blocks(lines, 8)
+    elements = Elements()
+    plain, compound, marks, punctuation, digits = units_of(keys, strings, numbers, elements)
+    measured, rules = rules_of(lines, keys, elements)
+    out = ["// Written by scripts/generate-text-sorting.py. The first unit of a run, how many follow each other, the rank of its primary weight and how much",
+           "// it grows; whether it is an ideograph's, the diacritic, the case and the kind of kana.",
+           "static constexpr PlainRun plain_runs[]{", *rows(runs(sorted(plain), plain), 6), "};",
+           "// Units of several elements: where these begin, how many they are and the kind of kana.",
+           "static constexpr CompoundUnit compound_units[]{", *rows(compound, 10), "};",
+           "// Marks, which add to the diacritic of what they follow.",
+           "static constexpr MarkRun mark_runs[]{", *rows(runs(sorted(marks), marks), 10), "};",
+           "// Punctuation that sorting by words sets aside: its weight, diacritic and case.",
+           "static constexpr Punctuation punctuation[]{", *rows(punctuation, 10), "};",
+           "static constexpr MarkRun digit_runs[]{", *rows(runs(sorted(digits), digits), 10), "};",
+           "// Marks that repeat what they follow, and the diacritic each gives it.",
+           "static constexpr std::array<uint16_t, 2> repeats[]{", *rows([(unit, REPEAT_WEIGHTS.get(unit, 2)) for unit in sorted(REPEATS)], 10), "};",
+           "// What languages order in their own way: the language, whether it is letters, punctuation, a mark or nothing, how many units, these, and",
+           "// where the elements begin and how many they are.",
+           "static constexpr LanguageRule language_rules[]{", *rows(rules, 5), "};",
+           "// The primary weight, the diacritic and the case.",
+           "static constexpr Element elements[]{", *rows(elements.all, 10), "};",
+           "static constexpr LanguageName language_names[]{",
+           *(f"\t{{u\"{name.lower()}\", {measured.index(LANGUAGES[name])}, {str(LANGUAGES[name] == 'fr-029').lower()}}}," for name in sorted(LANGUAGES, key=str.lower)),
+           "};"]
+    with open(sys.argv[2], "w", encoding="ascii") as output:
+        output.write("\n".join(out) + "\n")
+
+
+if __name__ == "__main__":
+    main()
