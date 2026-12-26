@@ -269,3 +269,97 @@ complex<N> __cdecl pow(const complex<N> &value, int power)
 	}
 	return power < 0 ? complex<N>(1) / made : made;
 }
+
+#define OF_ONE(name, N) template OLDER_EXPORT complex<N> __cdecl name(const complex<N> &);
+#define NUMBER_OF(name, N) template OLDER_EXPORT N __cdecl name(const complex<N> &);
+#define OPERATION(sign, N) \
+	template OLDER_EXPORT complex<N> __cdecl operator sign(const complex<N> &, const complex<N> &); \
+	template OLDER_EXPORT complex<N> __cdecl operator sign(const complex<N> &, const N &); \
+	template OLDER_EXPORT complex<N> __cdecl operator sign(const N &, const complex<N> &);
+#define COMPARISON(sign, N) \
+	template OLDER_EXPORT bool __cdecl operator sign(const complex<N> &, const complex<N> &); \
+	template OLDER_EXPORT bool __cdecl operator sign(const complex<N> &, const N &); \
+	template OLDER_EXPORT bool __cdecl operator sign(const N &, const complex<N> &);
+#define SPOKEN(N, E) \
+	template OLDER_EXPORT basic_istream<E> &__cdecl operator>>(basic_istream<E> &, complex<N> &); \
+	template OLDER_EXPORT basic_ostream<E> &__cdecl operator<<(basic_ostream<E> &, const complex<N> &);
+#define NUMBERS(N) \
+	OPERATION(+, N) \
+	OPERATION(-, N) \
+	OPERATION(*, N) \
+	OPERATION(/, N) \
+	COMPARISON(==, N) \
+	COMPARISON(!=, N) \
+	OF_ONE(operator+, N) \
+	OF_ONE(operator-, N) \
+	OF_ONE(conj, N) \
+	OF_ONE(cos, N) \
+	OF_ONE(cosh, N) \
+	OF_ONE(exp, N) \
+	OF_ONE(log, N) \
+	OF_ONE(log10, N) \
+	OF_ONE(sin, N) \
+	OF_ONE(sinh, N) \
+	OF_ONE(sqrt, N) \
+	OF_ONE(tan, N) \
+	OF_ONE(tanh, N) \
+	NUMBER_OF(abs, N) \
+	NUMBER_OF(arg, N) \
+	template OLDER_EXPORT N __cdecl imag(const complex<N> &) noexcept; \
+	NUMBER_OF(norm, N) \
+	template OLDER_EXPORT N __cdecl real(const complex<N> &) noexcept; \
+	template OLDER_EXPORT N __cdecl _Fabs<N>(const complex<N> &, int *); \
+	template OLDER_EXPORT complex<N> __cdecl polar<N>(const N &); \
+	template OLDER_EXPORT complex<N> __cdecl polar<N>(const N &, const N &); \
+	template OLDER_EXPORT complex<N> __cdecl pow<N>(const complex<N> &, int); \
+	template OLDER_EXPORT complex<N> __cdecl pow<N>(const complex<N> &, const N &); \
+	template OLDER_EXPORT complex<N> __cdecl pow<N>(const N &, const complex<N> &); \
+	template OLDER_EXPORT complex<N> __cdecl pow<N>(const complex<N> &, const complex<N> &); \
+	SPOKEN(N, char) \
+	SPOKEN(N, unsigned short) \
+	SPOKEN(N, wchar_t)
+NUMBERS(float)
+NUMBERS(double)
+NUMBERS(long double)
+
+// The library's variables, for programs of managed code.
+#define HANDED(kind, name, variable) \
+	OLDER_EXPORT kind &__cdecl name() { return variable; }
+HANDED(istream, _Cin_func, cin)
+HANDED(ostream, _Cout_func, cout)
+HANDED(ostream, _Cerr_func, cerr)
+HANDED(ostream, _Clog_func, clog)
+
+extern _CRTDATA2_IMPORT const streamoff _BADOFF;
+extern OLDER_EXPORT fpos_t _Fpz;
+OLDER_EXPORT fpos_t _Fpz = 0;
+HANDED(const streamoff, _BADOFF_func, _BADOFF)
+HANDED(fpos_t, _Fpz_func, _Fpz)
+
+OLDER_EXPORT void __cdecl _Debug_message(const char *message, const char *place)
+{
+	OutputDebugStringA(message);
+	OutputDebugStringA(place);
+}
+
+OLDER_EXPORT FILE *__cdecl _Xfsopen(const wchar_t *name, const wchar_t *mode, int sharing)
+{
+	return _wfsopen(name, mode, sharing);
+}
+
+namespace tr1 {
+
+class bad_weak_ptr : public exception {
+public:
+	const char *__CLR_OR_THIS_CALL what() const noexcept override { return "tr1::bad_weak_ptr"; }
+};
+
+OLDER_EXPORT void __cdecl _Xweak()
+{
+	throw bad_weak_ptr();
+}
+
+OLDER_EXPORT void __cdecl _Xinvalid(const char *message)
+{
+	throw invalid_argument(message);
+}
