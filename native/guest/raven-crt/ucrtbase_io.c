@@ -21,6 +21,7 @@ typedef struct {
 static Descriptor descriptors[MAX_DESCRIPTORS];
 
 static void set_errno(int value) { *_errno() = value; }
+static int windows_failure(void);
 
 static Descriptor *descriptor_of(int fd)
 {
@@ -102,9 +103,12 @@ static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 	case SHARE_ALL: others = FILE_SHARE_READ | FILE_SHARE_WRITE; break;
 	case SHARE_SECURE: others = flags & 3 ? 0 : FILE_SHARE_READ; break;
 	default:
-		set_errno(22);
+		refuse(22);
 		return INVALID_HANDLE_VALUE;
 	}
+	/* The file is looked for all the same. */
+	if ((flags & 3) == 3)
+		refuse(22);
 	DWORD access = (flags & 3) == 0 ? GENERIC_READ : (flags & 3) == 1 ? GENERIC_WRITE : GENERIC_READ | GENERIC_WRITE;
 	DWORD disposition = OPEN_EXISTING;
 	if (flags & 0x100)
@@ -113,9 +117,7 @@ static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 		disposition = TRUNCATE_EXISTING;
 	HANDLE handle = CreateFileW(path, access, others, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (handle == INVALID_HANDLE_VALUE) {
-		DWORD error = GetLastError();
-		*__doserrno() = error;
-		set_errno(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 2 : error == ERROR_FILE_EXISTS ? 17 : 13);
+		windows_failure();
 		return INVALID_HANDLE_VALUE;
 	}
 	/* The default translation mode is text unless the flags or the default mode say binary. */
@@ -172,13 +174,17 @@ static int encode_unit(Descriptor *entry, wchar_t c, char *bytes)
 	return form == FORM_UTF8 ? encode_utf8(bytes, c, &entry->written_half) : narrow_character(bytes, c, entry ? &entry->written_half : &(character_state){0});
 }
 
-CRT int _open(const char *path, int flags, ...) { return open_shared(path, flags, SHARE_ALL); }
+CRT int _open(const char *path, int flags, ...)
+{
+	EXPECT(path, -1);
+	return open_shared(path, flags, SHARE_ALL);
+}
 
 CRT int _close(int fd)
 {
 	Descriptor *entry = descriptor_of(fd);
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (fd > 2)
@@ -192,7 +198,7 @@ CRT int _read(int fd, void *buffer, unsigned count)
 	Descriptor *entry = descriptor_of(fd);
 	DWORD got;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (!ReadFile(entry->handle, buffer, count, &got, NULL))
@@ -236,7 +242,7 @@ CRT int _write(int fd, const void *buffer, unsigned count)
 	Descriptor *entry = descriptor_of(fd);
 	DWORD done;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (entry->append)
@@ -281,7 +287,7 @@ CRT long long _lseeki64(int fd, long long offset, int origin)
 	Descriptor *entry = descriptor_of(fd);
 	LARGE_INTEGER target, result;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	target.QuadPart = offset;
@@ -294,7 +300,7 @@ CRT int _setmode(int fd, int mode)
 {
 	Descriptor *entry = descriptor_of(fd);
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	const int previous = entry->form == FORM_UTF8 ? ASKED_UTF8 : entry->form == FORM_UTF16 ? ASKED_WIDE : entry->form == FORM_RAW ? 0x8000 : 0x4000;
@@ -304,8 +310,7 @@ CRT int _setmode(int fd, int mode)
 	case ASKED_WIDE: case ASKED_UTF16: entry->form = FORM_UTF16; break;
 	case ASKED_UTF8: entry->form = FORM_UTF8; break;
 	default:
-		_invalid_parameter_noinfo();
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	/* The standard streams never write a carriage return. */
@@ -333,9 +338,10 @@ CRT int _fstat64(int fd, void *result)
 	BY_HANDLE_FILE_INFORMATION info;
 	StatBuffer *buffer = result;
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
+	EXPECT(buffer, -1);
 	memset(buffer, 0, sizeof *buffer);
 	DWORD type = GetFileType(entry->handle);
 	if (type != FILE_TYPE_DISK) {
@@ -408,10 +414,7 @@ static void *open_stream_wide(const wchar_t *path, const char *mode, int share)
 {
 	int text;
 	int flags = parse_mode(mode, &text);
-	if (flags < 0) {
-		set_errno(22);
-		return NULL;
-	}
+	EXPECT(flags >= 0, NULL);
 	HANDLE handle = open_file(path, flags, share, &text);
 	if (handle == INVALID_HANDLE_VALUE)
 		return NULL;
@@ -430,6 +433,11 @@ static void *open_stream_wide(const wchar_t *path, const char *mode, int share)
 
 CRT void *_fsopen(const char *path, const char *mode, int share)
 {
+	EXPECT(path && mode && *mode, NULL);
+	if (!*path) {
+		set_errno(22);
+		return NULL;
+	}
 	wchar_t *wide = widen_path(path);
 	if (!wide)
 		return NULL;
@@ -442,6 +450,11 @@ CRT void *fopen(const char *path, const char *mode) { return _fsopen(path, mode,
 
 CRT void *_wfsopen(const wchar_t *path, const wchar_t *mode, int share)
 {
+	EXPECT(path && mode && *mode, NULL);
+	if (!*path) {
+		set_errno(22);
+		return NULL;
+	}
 	char narrow[40];
 	size_t at = 0;
 	while (mode[at] && at + 1 < sizeof narrow) {
@@ -458,11 +471,13 @@ CRT void *_fdopen(int fd, const char *mode)
 {
 	Descriptor *entry = descriptor_of(fd);
 	int text;
+	EXPECT(mode, NULL);
 	int flags = parse_mode(mode, &text);
-	if (!entry || flags < 0) {
-		set_errno(9);
+	if (!entry) {
+		refuse(9);
 		return NULL;
 	}
+	EXPECT(flags >= 0, NULL);
 	return new_stream(entry->handle, fd, (flags & 3) != 0);
 }
 
@@ -584,10 +599,21 @@ static int stream_get(Stream *stream)
 	}
 }
 
-CRT int getc(void *stream) { return stream_get(stream); }
-CRT int fgetc(void *stream) { return stream_get(stream); }
+CRT int getc(void *stream)
+{
+	EXPECT(stream, -1);
+	return stream_get(stream);
+}
+
+CRT int fgetc(void *stream)
+{
+	EXPECT(stream, -1);
+	return stream_get(stream);
+}
+
 CRT int ungetc(int c, void *stream)
 {
+	EXPECT(stream, -1);
 	Stream *file = stream;
 	if (c == -1 || file->pushed_count)
 		return -1;
@@ -598,7 +624,8 @@ CRT int ungetc(int c, void *stream)
 CRT char *fgets(char *buffer, int size, void *stream)
 {
 	int at = 0;
-	if (size <= 0)
+	EXPECT(stream && size >= 0 && (buffer || !size), NULL);
+	if (!size)
 		return NULL;
 	while (at + 1 < size) {
 		int c = stream_get(stream);
@@ -620,6 +647,7 @@ CRT size_t fread(void *data, size_t size, size_t count, void *stream)
 	size_t total = size * count, done = 0;
 	if (!size || !count)
 		return 0;
+	EXPECT(data && stream && count <= (size_t)-1 / size, 0);
 	while (done < total) {
 		int c = stream_get(stream);
 		if (c < 0)
@@ -633,6 +661,7 @@ CRT int putc(int c, void *stream) { return fputc(c, stream); }
 
 CRT wint_t fputwc(wchar_t c, void *stream)
 {
+	EXPECT(stream, 0xffff);
 	char bytes[WIDE_FORM];
 	const int size = encode_wide(stream, c, bytes);
 	return size < 0 || (size && write_stream(stream, bytes, (size_t)size) < 0) ? 0xffff : c;
@@ -698,6 +727,7 @@ static wint_t read_utf8_unit(Stream *stream, Descriptor *entry)
 
 CRT wint_t fgetwc(void *stream)
 {
+	EXPECT(stream, 0xffff);
 	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
 	const int form = entry ? entry->form : FORM_LOCALE;
 	if (form == FORM_RAW || form == FORM_UTF16)
@@ -723,6 +753,7 @@ CRT wint_t getwc(void *stream) { return fgetwc(stream); }
 
 CRT wint_t ungetwc(wint_t c, void *stream)
 {
+	EXPECT(stream, 0xffff);
 	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
 	const int form = entry ? entry->form : FORM_LOCALE;
 	char bytes[WIDE_FORM];
@@ -745,6 +776,7 @@ CRT wint_t ungetwc(wint_t c, void *stream)
 /* Where the next character comes from. A line's end put back in text mode takes the carriage return before it along. */
 CRT long long _ftelli64(void *stream)
 {
+	EXPECT(stream, -1);
 	Stream *file = stream;
 	LARGE_INTEGER zero, position;
 	zero.QuadPart = 0;
@@ -757,6 +789,7 @@ CRT long long _ftelli64(void *stream)
 
 CRT int _fseeki64(void *stream, long long offset, int origin)
 {
+	EXPECT(stream && origin >= 0 && origin <= 2, -1);
 	Stream *file = stream;
 	LARGE_INTEGER target, ignored;
 	if (origin == 1) {
@@ -776,8 +809,18 @@ CRT int _fseeki64(void *stream, long long offset, int origin)
 CRT int fseek(void *stream, long offset, int origin) { return _fseeki64(stream, offset, origin); }
 
 CRT long ftell(void *stream) { return (long)_ftelli64(stream); }
-CRT void rewind(void *stream) { fseek(stream, 0, 0); ((Stream *)stream)->error = 0; }
-CRT int setvbuf(void *stream, char *buffer, int mode, size_t size) { return 0; }
+CRT void rewind(void *stream)
+{
+	EXPECT(stream, );
+	fseek(stream, 0, 0);
+	((Stream *)stream)->error = 0;
+}
+/* Streams keep their own buffer, so what is asked for is only checked: in full or by lines of 2 bytes to 2 GB, or none. */
+CRT int setvbuf(void *stream, char *buffer, int mode, size_t size)
+{
+	EXPECT(stream && (mode == 4 || ((mode == 0 || mode == 0x40) && size >= 2 && size <= 0x7fffffff)), -1);
+	return 0;
+}
 CRT void _lock_file(void *stream)
 {
 	if (stream && ((Stream *)stream)->index > 2)
@@ -792,6 +835,7 @@ CRT void _unlock_file(void *stream)
 
 CRT int fclose(void *stream)
 {
+	EXPECT(stream, -1);
 	Stream *file = stream;
 	if (!file)
 		return -1;
