@@ -170,3 +170,81 @@ int fibonacci(int number)
 	tasks.run_and_wait([&] { right = fibonacci(number - 2); });
 	return left + right;
 }
+
+void groups()
+{
+	task_group tasks;
+	std::atomic<int> count{0};
+	for (int each = 0; each < 100; ++each)
+		tasks.run([&] { ++count; });
+	const auto finished = tasks.wait();
+	say("group: %d %d", finished, count.load());
+	say("group: empty %d canceling %d", tasks.wait(), tasks.is_canceling());
+	say("fibonacci: %d", fibonacci(18));
+	attempt("group: a task that throws", [&] {
+		tasks.run([] { throw std::runtime_error("from a task"); });
+		tasks.wait();
+	});
+	say("group: after it %d canceling %d", tasks.wait(), tasks.is_canceling());
+	attempt("group: a number thrown", [&] { tasks.run_and_wait([] { throw 7; }); });
+	attempt("structured: a task that throws", [&] {
+		structured_task_group own;
+		auto first = make_task([] { throw std::logic_error("structured"); });
+		own.run(first);
+		own.wait();
+	});
+	attempt("structured: the same task twice", [&] {
+		structured_task_group own;
+		event decided;
+		auto first = make_task([&] { decided.wait(); });
+		own.run(first);
+		try {
+			own.run(first);
+		} catch (...) {
+			decided.set();
+			own.wait();
+			throw;
+		}
+		decided.set();
+		own.wait();
+	});
+	count = 0;
+	tasks.cancel();
+	say("group: canceling %d", tasks.is_canceling());
+	tasks.run([&] { ++count; });
+	say("group: canceled %d ran %d canceling %d", tasks.wait(), count.load(), tasks.is_canceling());
+	say("group: outside %d", is_current_task_group_canceling());
+	const auto status = tasks.run_and_wait([&] {
+		say("inside: %d", is_current_task_group_canceling());
+		structured_task_group inner;
+		tasks.cancel();
+		say("inside: %d inner %d", is_current_task_group_canceling(), inner.is_canceling());
+		auto first = make_task([&] { ++count; });
+		inner.run(first);
+		inner.wait();
+		say("not left");
+	});
+	say("group: canceled inside %d ran %d", status, count.load());
+	{
+		structured_task_group own;
+		own.cancel();
+		say("structured: canceling %d", own.is_canceling());
+		say("structured: %d canceling %d", own.wait(), own.is_canceling());
+	}
+	cancellation_token_source source;
+	{
+		task_group own(source.get_token());
+		event begun;
+		own.run([&] {
+			begun.set();
+			while (!is_current_task_group_canceling())
+				Context::Yield();
+			++count;
+		});
+		begun.wait();
+		source.cancel();
+		const auto cancelled = own.wait();
+		say("token: %d ran %d", cancelled, count.load());
+	}
+	run_with_cancellation_token([] { say("token: canceling %d", is_current_task_group_canceling()); }, cancellation_token::none());
+}
