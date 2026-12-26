@@ -89,3 +89,98 @@ CRT int _initialize_narrow_environment(void)
 	ReleaseSRWLockExclusive(&variables_lock);
 	return list ? 0 : -1;
 }
+
+CRT int _initialize_wide_environment(void)
+{
+	AcquireSRWLockExclusive(&variables_lock);
+	void *const list = *variables_of(sizeof(wchar_t));
+	ReleaseSRWLockExclusive(&variables_lock);
+	return list ? 0 : -1;
+}
+
+CRT char **_get_initial_narrow_environment(void) { return environment; }
+CRT wchar_t ***__p__wenviron(void) { return &wide_environment; }
+CRT wchar_t **_get_initial_wide_environment(void) { return wide_environment; }
+
+/* The text of a variable inside its entry. One that the program gave the process itself joins the list when it is asked for: the libraries of
+ * a program that each have a runtime of their own on Windows share this one, and theirs would have found it when they were loaded. */
+static void *variable_value(const void *name, size_t unit)
+{
+	const size_t length = variable_length(name, unit);
+	void *value = NULL;
+	if (!length)
+		return NULL;
+	AcquireSRWLockExclusive(&variables_lock);
+	void ***const list = variables_of(unit);
+	size_t at = *list ? variable_place(*list, name, length, unit) : 0;
+	if (*list && !(*list)[at]) {
+		const DWORD room = unit == 1 ? GetEnvironmentVariableA(name, NULL, 0) : GetEnvironmentVariableW(name, NULL, 0);
+		char *const entry = room ? malloc((length + 1 + room) * unit) : NULL;
+		if (entry) {
+			memcpy(entry, name, length * unit);
+			if (unit == 1) {
+				entry[length] = '=';
+				GetEnvironmentVariableA(name, entry + length + 1, room);
+			} else {
+				((wchar_t *)entry)[length] = '=';
+				GetEnvironmentVariableW(name, (wchar_t *)entry + length + 1, room);
+			}
+			if (!change_variables(list, name, length, entry, unit))
+				free(entry);
+			at = variable_place(*list, name, length, unit);
+		}
+	}
+	if (*list && (*list)[at])
+		value = (char *)(*list)[at] + (length + 1) * unit;
+	ReleaseSRWLockExclusive(&variables_lock);
+	return value;
+}
+
+CRT char *getenv(const char *name)
+{
+	EXPECT(name, NULL);
+	return variable_value(name, 1);
+}
+
+CRT wchar_t *_wgetenv(const wchar_t *name)
+{
+	EXPECT(name, NULL);
+	return variable_value(name, sizeof(wchar_t));
+}
+
+/* Copies a variable with its end into a buffer; without one only the length is told. */
+static int copy_variable(size_t *length, void *buffer, size_t size, const void *name, size_t unit)
+{
+	if (!length || !buffer != !size)
+		return refuse(22);
+	const void *const value = name ? variable_value(name, unit) : NULL;
+	*length = value ? variable_length(value, unit) + 1 : 0;
+	if (buffer)
+		memset(buffer, 0, unit);
+	if (!value || !buffer)
+		return 0;
+	if (*length > size)
+		return 34;
+	memcpy(buffer, value, *length * unit);
+	return 0;
+}
+
+CRT int getenv_s(size_t *length, char *buffer, size_t size, const char *name) { return copy_variable(length, buffer, size, name, 1); }
+CRT int _wgetenv_s(size_t *length, wchar_t *buffer, size_t size, const wchar_t *name) { return copy_variable(length, buffer, size, name, sizeof(wchar_t)); }
+
+static int doubled_variable(void **value, size_t *length, const void *name, size_t unit)
+{
+	if (!value || !name)
+		return refuse(22);
+	const void *const found = variable_value(name, unit);
+	const size_t size = found ? variable_length(found, unit) + 1 : 0;
+	*value = found ? malloc(size * unit) : NULL;
+	if (*value)
+		memcpy(*value, found, size * unit);
+	if (length)
+		*length = *value ? size : 0;
+	return found && !*value ? 12 : 0;
+}
+
+CRT int _dupenv_s(char **value, size_t *length, const char *name) { return doubled_variable((void **)value, length, name, 1); }
+CRT int _wdupenv_s(wchar_t **value, size_t *length, const wchar_t *name) { return doubled_variable((void **)value, length, name, sizeof(wchar_t)); }
