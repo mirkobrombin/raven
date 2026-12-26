@@ -459,3 +459,101 @@ static void hear(IDirectInputDevice8W *device, BOOL mouse)
 	poll(device, "let go");
 	acquire(device, "once more");
 	data(device, "from before", item, 16, TRUE, 0);
+	unacquire(device, "the end");
+	result = GUARD(IDirectInputDevice8_SetEventNotification(device, NULL));
+	note("event gone %08lx\n", result);
+	CloseHandle(event);
+}
+
+static void a_device(void *input, BOOL eighth, BOOL mouse, DWORD version)
+{
+	IDirectInputDevice8W *device = NULL;
+	HRESULT result = GUARD(IDirectInput8_CreateDevice((IDirectInput8W *)input, mouse ? &GUID_SysMouse : &GUID_SysKeyboard, &device, NULL));
+	note("%s %08lx\n", mouse ? "mouse" : "keyboard", result);
+	if (!device)
+		return;
+	every_face("device", device);
+	for (int turn = 0; turn < 4; ++turn) {
+		DIDEVCAPS about;
+		memset(&about, 0x11, sizeof about);
+		about.dwSize = turn == 0 ? sizeof about : turn == 1 ? sizeof(DIDEVCAPS_DX3) : turn == 2 ? 0 : sizeof about + 4;
+		result = GUARD(IDirectInputDevice8_GetCapabilities(device, &about));
+		note("abilities %08lx %d flags %lx type %lx %d %d %d force %lx %lx versions %lx %lx %lx\n", result, about.dwSize, about.dwFlags, about.dwDevType, about.dwAxes,
+			mouse ? about.dwButtons > 2 : about.dwButtons, about.dwPOVs, about.dwFFSamplePeriod, about.dwFFMinTimeResolution, about.dwFirmwareRevision, about.dwHardwareRevision,
+			about.dwFFDriverVersion);
+	}
+	result = GUARD(IDirectInputDevice8_GetCapabilities(device, NULL));
+	note("abilities nowhere %08lx\n", result);
+	for (int turn = 0; turn < 3; ++turn) {
+		DIDEVICEINSTANCEW about;
+		memset(&about, 0, sizeof about);
+		about.dwSize = turn == 0 ? sizeof about : turn == 1 ? sizeof(DIDEVICEINSTANCE_DX3W) : 12;
+		result = GUARD(IDirectInputDevice8_GetDeviceInfo(device, &about));
+		note("info %08lx\n", result);
+		if (SUCCEEDED(result))
+			tell_device(&about, NULL);
+	}
+	int count = 0;
+	result = GUARD(IDirectInputDevice8_EnumObjects(device, mouse ? tell_object : count_object, mouse ? NULL : (void *)&count, DIDFT_AXIS));
+	note("axes %08lx %d\n", result, count);
+	static const DWORD kinds[] = {DIDFT_ALL, DIDFT_RELAXIS, DIDFT_ABSAXIS, DIDFT_PSHBUTTON, DIDFT_TGLBUTTON, DIDFT_BUTTON, DIDFT_POV, DIDFT_COLLECTION, DIDFT_NODATA, 0x8000,
+		DIDFT_FFACTUATOR, DIDFT_OUTPUT, DIDFT_ALIAS, DIDFT_VENDORDEFINED, DIDFT_ENUMCOLLECTION(1), DIDFT_NOCOLLECTION, 0x20000000};
+	for (UINT at = 0; at < ARRAYSIZE(kinds); ++at) {
+		count = 0;
+		result = GUARD(IDirectInputDevice8_EnumObjects(device, count_object, &count, kinds[at]));
+		note("objects of %lx %08lx %d\n", kinds[at], result, mouse && count > 3 ? 4 : count);
+	}
+	result = GUARD(IDirectInputDevice8_EnumObjects(device, NULL, NULL, 0));
+	note("objects to nobody %08lx\n", result);
+	if (!mouse) {
+		static BYTE there[256];
+		char line[140];
+		for (int code = 0; code < 256; ++code) {
+			DIDEVICEOBJECTINSTANCEW found = {sizeof found};
+			there[code] = SUCCEEDED(IDirectInputDevice8_GetObjectInfo(device, &found, DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(code), DIPH_BYID));
+		}
+		for (int row = 0; row < 4; ++row) {
+			for (int at = 0; at < 64; ++at)
+				line[at] = there[row * 64 + at] ? '1' : '0';
+			line[64] = 0;
+			note("keys %s\n", line);
+		}
+	}
+	for (int turn = 0; turn < 2; ++turn) {
+		const DWORD size = turn ? sizeof(DIDEVICEOBJECTINSTANCE_DX3W) : sizeof(DIDEVICEOBJECTINSTANCEW);
+		object_info(device, size, 0, DIPH_DEVICE, FALSE);
+		object_info(device, size, mouse ? 4 : 30, DIPH_BYOFFSET, !mouse);
+		object_info(device, size, mouse ? 12 : 200, DIPH_BYOFFSET, TRUE);
+		object_info(device, size, mouse ? DIDFT_RELAXIS | DIDFT_MAKEINSTANCE(2) : DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(30), DIPH_BYID, !mouse);
+		object_info(device, size, DIDFT_POV, DIPH_BYID, FALSE);
+		object_info(device, size, mouse ? DIDFT_AXIS : DIDFT_BUTTON | DIDFT_MAKEINSTANCE(30), DIPH_BYID, !mouse);
+		object_info(device, size, mouse ? DIDFT_ABSAXIS : DIDFT_TGLBUTTON | DIDFT_MAKEINSTANCE(30), DIPH_BYID, !mouse);
+		object_info(device, size, 0x10030, DIPH_BYUSAGE, FALSE);
+		object_info(device, size, 5000, DIPH_BYOFFSET, FALSE);
+	}
+	object_info(device, 20, 0, DIPH_BYOFFSET, FALSE);
+	acquire(device, "without a format");
+	properties(device, mouse);
+	formats(device, mouse);
+	object_info(device, sizeof(DIDEVICEOBJECTINSTANCEW), 4, DIPH_BYOFFSET, TRUE);
+	object_info(device, sizeof(DIDEVICEOBJECTINSTANCEW), 8, DIPH_BYOFFSET, TRUE);
+	result = GUARD(IDirectInputDevice8_SetDataFormat(device, mouse ? mouse_format() : &c_dfDIKeyboard));
+	note("own format %08lx\n", result);
+	properties(device, mouse);
+	acquire(device, "without a level");
+	unacquire(device, "without a level");
+	levels(device);
+	result = GUARD(IDirectInputDevice8_Initialize(device, self, version, &GUID_SysMouse));
+	note("begun as mouse %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_Initialize(device, NULL, version, &GUID_SysMouse));
+	note("begun without program %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_Initialize(device, self, 0, &GUID_SysMouse));
+	note("begun without version %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_Initialize(device, self, version, &GUID_XAxis));
+	note("begun as nothing %08lx\n", result);
+	if (eighth || version >= 0x500) {
+		DWORD answer = 7;
+		IDirectInputEffect *effect = (IDirectInputEffect *)1;
+		result = GUARD(IDirectInputDevice8_CreateEffect(device, &GUID_ConstantForce, NULL, &effect, NULL));
+		note("effect %08lx %d\n", result, effect ? 1 : 0);
+		result = GUARD(IDirectInputDevice8_EnumEffects(device, (LPDIENUMEFFECTSCALLBACKW)count_object, &answer, 0));
