@@ -526,3 +526,96 @@ namespace {
 // Without a policy of its own every scheduler begins with these.
 constexpr unsigned int default_values[MaxPolicyElementKey] = {ThreadScheduler, MaxExecutionResources, 1, 1, 8, 0, THREAD_PRIORITY_NORMAL,
 	EnhanceScheduleGroupLocality, ProgressFeedbackEnabled, InitializeWinRTAsMTA};
+
+void check_value(PolicyElementKey key, unsigned int value)
+{
+	const int priority = static_cast<int>(value);
+	switch (key) {
+	case SchedulerKind:
+		if (value != ThreadScheduler)
+			throw invalid_scheduler_policy_value("SchedulerKind");
+		break;
+	case TargetOversubscriptionFactor:
+		if (static_cast<int>(value) <= 0)
+			throw invalid_scheduler_policy_value("TargetOversubscriptionFactor");
+		break;
+	case LocalContextCacheSize:
+		if (static_cast<int>(value) < 0)
+			throw invalid_scheduler_policy_value("LocalContextCacheSize");
+		break;
+	case ContextStackSize:
+		if (static_cast<int>(value) < 0)
+			throw invalid_scheduler_policy_value("ContextStackSize");
+		break;
+	case ContextPriority:
+		if ((priority < -7 || priority > 6) && priority != THREAD_PRIORITY_IDLE && priority != THREAD_PRIORITY_TIME_CRITICAL &&
+			value != INHERIT_THREAD_PRIORITY)
+			throw invalid_scheduler_policy_value("ContextPriority");
+		break;
+	case SchedulingProtocol:
+		if (value > 1)
+			throw invalid_scheduler_policy_value("SchedulingProtocol");
+		break;
+	case DynamicProgressFeedback:
+		if (value > 1)
+			throw invalid_scheduler_policy_value("DynamicProgressFeedback");
+		break;
+	case WinRTInitialization:
+		if (value > 1)
+			throw invalid_scheduler_policy_value("WinRTInitialization");
+		break;
+	default:
+		break;
+	}
+}
+
+unsigned int *values_of(void *bag)
+{
+	return static_cast<unsigned int *>(bag);
+}
+
+}
+
+void SchedulerPolicy::_Initialize(size_t count, va_list *arguments)
+{
+	_M_pPolicyBag = new _PolicyBag;
+	unsigned int *values = values_of(_M_pPolicyBag);
+	memcpy(values, default_values, sizeof(default_values));
+	unsigned int least = values[MinConcurrency];
+	unsigned int most = values[MaxConcurrency];
+	try {
+		for (size_t pair = 0; pair < count; ++pair) {
+			const PolicyElementKey key = va_arg(*arguments, PolicyElementKey);
+			const unsigned int value = va_arg(*arguments, unsigned int);
+			if (key == MinConcurrency)
+				least = value;
+			else if (key == MaxConcurrency)
+				most = value;
+			else
+				SetPolicyValue(key, value);
+		}
+		SetConcurrencyLimits(least, most);
+	} catch (...) {
+		delete _M_pPolicyBag;
+		throw;
+	}
+}
+
+SchedulerPolicy::SchedulerPolicy()
+{
+	_Initialize(0, nullptr);
+}
+
+SchedulerPolicy::SchedulerPolicy(size_t count, ...)
+{
+	va_list arguments;
+	va_start(arguments, count);
+	_Initialize(count, &arguments);
+	va_end(arguments);
+}
+
+SchedulerPolicy::SchedulerPolicy(const SchedulerPolicy &other)
+{
+	_Initialize(0, nullptr);
+	*this = other;
+}
