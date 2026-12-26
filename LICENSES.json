@@ -1327,6 +1327,7 @@
         "native/guest/raven-cxx/msvcp90-x86.def",
         "native/guest/raven-cxx/msvcp90.def",
         "native/guest/raven-cxx/msvcr120.def",
+        "native/guest/raven-cxx/numbers.cpp",
         "native/guest/raven-cxx/older.h",
         "native/guest/raven-cxx/older_file.h",
         "native/guest/raven-cxx/precision.cpp",
