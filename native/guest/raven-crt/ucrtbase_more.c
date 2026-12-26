@@ -324,7 +324,7 @@ CRT int _dup(int fd)
 	const Descriptor *entry = descriptor_of(fd);
 	HANDLE copy;
 	if (!entry || !DuplicateHandle(GetCurrentProcess(), entry->handle, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	const int made = allocate_descriptor(copy, entry->form * MODE_FORM | (entry->text ? MODE_TEXT : 0) | (entry->append ? MODE_APPEND : 0));
@@ -339,7 +339,7 @@ CRT int _dup2(int from, int to)
 	HANDLE copy;
 	if (!entry || to < 0 || to >= MAX_DESCRIPTORS ||
 		!DuplicateHandle(GetCurrentProcess(), entry->handle, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (descriptors[to].open && to > 2)
@@ -361,10 +361,11 @@ CRT int _pipe(int *descriptors_out, unsigned size, int flags)
 {
 	HANDLE reader, writer;
 	SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, !(flags & 0x80)};
-	if (!descriptors_out || !CreatePipe(&reader, &writer, &inherit, size)) {
-		set_errno(24);
-		return -1;
-	}
+	/* Both ends are text or both are not, and nothing else but their inheritance is asked for. */
+	EXPECT(descriptors_out && !(flags & ~(0x80 | ASKED_ANY | 0xc000)) && (flags & 0xc000) != 0xc000, -1);
+	descriptors_out[0] = descriptors_out[1] = -1;
+	if (!CreatePipe(&reader, &writer, &inherit, size))
+		return windows_failure();
 	const int text = !(flags & 0x8000) && (flags & 0x4000);
 	descriptors_out[0] = allocate_descriptor(reader, text);
 	descriptors_out[1] = allocate_descriptor(writer, text);
@@ -376,43 +377,84 @@ CRT int _pipe(int *descriptors_out, unsigned size, int flags)
 	return 0;
 }
 
-CRT int _wopen(const wchar_t *path, int flags, ...) { return open_shared_wide(path, flags, SHARE_ALL); }
-CRT int _wsopen(const wchar_t *path, int flags, int share, ...) { return open_shared_wide(path, flags, share); }
-CRT int _sopen(const char *path, int flags, int share, ...) { return open_shared(path, flags, share); }
+CRT int _wopen(const wchar_t *path, int flags, ...)
+{
+	EXPECT(path, -1);
+	return open_shared_wide(path, flags, SHARE_ALL);
+}
+
+CRT int _wsopen(const wchar_t *path, int flags, int share, ...)
+{
+	EXPECT(path, -1);
+	return open_shared_wide(path, flags, share);
+}
+
+CRT int _sopen(const char *path, int flags, int share, ...)
+{
+	EXPECT(path, -1);
+	return open_shared(path, flags, share);
+}
 
 CRT int _wsopen_dispatch(const wchar_t *path, int flags, int share, int permission, int *fd, int secure)
 {
-	if (!fd)
-		return 22;
+	if (fd)
+		*fd = -1;
+	/* A file that may be made has permissions, to read and to write; the older function takes any. */
+	if (!fd || !path || (secure && (flags & 0x100) && (permission & ~0600)))
+		return refuse(22);
 	*fd = open_shared_wide(path, flags, share);
 	return *fd < 0 ? *_errno() : 0;
 }
 
 CRT int _sopen_dispatch(const char *path, int flags, int share, int permission, int *fd, int secure)
 {
-	if (!fd)
-		return 22;
+	if (fd)
+		*fd = -1;
+	/* A file that may be made has permissions, to read and to write; the older function takes any. */
+	if (!fd || !path || (secure && (flags & 0x100) && (permission & ~0600)))
+		return refuse(22);
 	*fd = open_shared(path, flags, share);
 	return *fd < 0 ? *_errno() : 0;
 }
 
 /* ---- file names ---- */
 
+/* The error of the runtime that stands for one of the system's. */
+static int error_of(DWORD error)
+{
+	static const struct { unsigned short system, own; } errors[] = {
+		{ERROR_FILE_NOT_FOUND, 2}, {ERROR_PATH_NOT_FOUND, 2}, {ERROR_TOO_MANY_OPEN_FILES, 24}, {ERROR_ACCESS_DENIED, 13}, {ERROR_INVALID_HANDLE, 9},
+		{ERROR_ARENA_TRASHED, 12}, {ERROR_NOT_ENOUGH_MEMORY, 12}, {ERROR_INVALID_BLOCK, 12}, {ERROR_BAD_ENVIRONMENT, 7}, {ERROR_BAD_FORMAT, 8},
+		{ERROR_INVALID_DRIVE, 2}, {ERROR_CURRENT_DIRECTORY, 13}, {ERROR_NOT_SAME_DEVICE, 18}, {ERROR_NO_MORE_FILES, 2}, {ERROR_LOCK_VIOLATION, 13},
+		{ERROR_BAD_NETPATH, 2}, {ERROR_NETWORK_ACCESS_DENIED, 13}, {ERROR_BAD_NET_NAME, 2}, {ERROR_FILE_EXISTS, 17}, {ERROR_CANNOT_MAKE, 13},
+		{ERROR_FAIL_I24, 13}, {ERROR_NO_PROC_SLOTS, 11}, {ERROR_DRIVE_LOCKED, 13}, {ERROR_BROKEN_PIPE, 32}, {ERROR_DISK_FULL, 28},
+		{ERROR_INVALID_TARGET_HANDLE, 9}, {ERROR_WAIT_NO_CHILDREN, 10}, {ERROR_CHILD_NOT_COMPLETE, 10}, {ERROR_DIRECT_ACCESS_HANDLE, 9},
+		{ERROR_SEEK_ON_DEVICE, 13}, {ERROR_DIR_NOT_EMPTY, 41}, {ERROR_NOT_LOCKED, 13}, {ERROR_BAD_PATHNAME, 2}, {ERROR_MAX_THRDS_REACHED, 11},
+		{ERROR_LOCK_FAILED, 13}, {ERROR_ALREADY_EXISTS, 17}, {ERROR_FILENAME_EXCED_RANGE, 2}, {ERROR_NESTING_NOT_ALLOWED, 11},
+		{ERROR_NO_UNICODE_TRANSLATION, 42}, {ERROR_NOT_ENOUGH_QUOTA, 12}};
+	for (size_t at = 0; at < ARRAYSIZE(errors); ++at)
+		if (errors[at].system == error)
+			return errors[at].own;
+	return error >= ERROR_WRITE_PROTECT && error <= ERROR_SHARING_BUFFER_EXCEEDED ? 13 :
+		error >= ERROR_INVALID_STARTING_CODESEG && error <= ERROR_INFLOOP_IN_RELOC_CHAIN ? 8 : 22;
+}
+
 static int windows_failure(void)
 {
 	const DWORD error = GetLastError();
-	set_errno(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 2 : error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS ?
-		17 : error == ERROR_DIR_NOT_EMPTY ? 41 : 13);
+	*__doserrno() = error;
+	set_errno(error_of(error));
 	return -1;
 }
 
 /* _stat64 and _wstat64 fill msvcrt's struct _stat64; _stat64i32 has a 32-bit size between the device fields and the times. */
 static int stat_wide(const wchar_t *path, StatBuffer *out)
 {
+	EXPECT(path && out, -1);
 	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (!path || !GetFileAttributesExW(path, GetFileExInfoStandard, &data))
-		return windows_failure();
 	memset(out, 0, sizeof *out);
+	if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data))
+		return windows_failure();
 	out->st_mode = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 0x4000 | 0x1ed : 0x8000 | ((data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0x124 : 0x1b6);
 	out->st_nlink = 1;
 	out->st_size = ((long long)data.nFileSizeHigh << 32) | data.nFileSizeLow;
@@ -429,6 +471,7 @@ CRT int _wstat64(const wchar_t *path, StatBuffer *out) { return stat_wide(path, 
 
 CRT int _stat64(const char *path, StatBuffer *out)
 {
+	EXPECT(path && out, -1);
 	wchar_t *wide = widen_path(path);
 	const int result = wide ? stat_wide(wide, out) : -1;
 	HeapFree(GetProcessHeap(), 0, wide);
@@ -536,12 +579,13 @@ CRT int _fstat64i32(int fd, StatBuffer64i32 *out)
 	return 0;
 }
 
-CRT int _waccess(const wchar_t *path, int mode)
+static int reach_file(const wchar_t *path, int mode)
 {
-	const DWORD attributes = path ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+	const DWORD attributes = GetFileAttributesW(path);
 	if (attributes == INVALID_FILE_ATTRIBUTES)
 		return windows_failure();
 	if ((mode & 2) && (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+		*__doserrno() = ERROR_ACCESS_DENIED;
 		set_errno(13);
 		return -1;
 	}
