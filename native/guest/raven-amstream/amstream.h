@@ -84,7 +84,7 @@ struct hub {
 };
 
 /* hub.c */
-HRESULT make_hub(REFIID iid, void **out);
+HRESULT make_hub(IUnknown *outer, REFIID iid, void **out);
 hub *hub_of_face(IMediaStreamFilter *face);
 HRESULT add_channel(hub *self, channel *added);
 channel *find_channel(hub *self, REFGUID purpose);

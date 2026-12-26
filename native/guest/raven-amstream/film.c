@@ -297,7 +297,7 @@ HRESULT make_film(REFIID iid, void **out)
 	HRESULT status;
 	if (!made)
 		return E_OUTOFMEMORY;
-	if (FAILED(status = make_hub(&IID_IMediaStreamFilter, (void **)&filter))) {
+	if (FAILED(status = make_hub(NULL, &IID_IMediaStreamFilter, (void **)&filter))) {
 		LocalFree(made);
 		return status;
 	}

@@ -7,7 +7,7 @@
 #include "../raven-quartz/classes.h"
 
 static HRESULT new_film(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, (void)outer, make_film(iid, out); }
-static HRESULT new_hub(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, (void)outer, make_hub(iid, out); }
+static HRESULT new_hub(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, make_hub(outer, iid, out); }
 static HRESULT new_data(REFCLSID identity, IUnknown *outer, REFIID iid, void **out) { return (void)identity, (void)outer, make_audio_data(iid, out); }
 
 static HRESULT new_stream(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
@@ -23,8 +23,8 @@ static HRESULT new_stream(REFCLSID identity, IUnknown *outer, REFIID iid, void *
 	return status;
 }
 
-static const class_entry classes[] = {{&CLSID_AMMultiMediaStream, new_film, FALSE}, {&CLSID_MediaStreamFilter, new_hub, FALSE},
-	{&CLSID_AMDirectDrawStream, new_stream, FALSE}, {&CLSID_AMAudioStream, new_stream, FALSE}, {&CLSID_AMAudioData, new_data, FALSE}};
+static const class_entry classes[] = {{&CLSID_AMMultiMediaStream, new_film, OVERLOOKS}, {&CLSID_MediaStreamFilter, new_hub, JOINS_ALONE},
+	{&CLSID_AMDirectDrawStream, new_stream, OVERLOOKS}, {&CLSID_AMAudioStream, new_stream, OVERLOOKS}, {&CLSID_AMAudioData, new_data, OVERLOOKS}};
 
 EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out) { return give_class(classes, ARRAYSIZE(classes), identity, iid, out); }
 EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }

@@ -311,9 +311,9 @@ static IMediaStreamFilterVtbl face_table = {face_query, face_reference, face_rel
 	face_clock, face_pins, face_find, face_info, face_join, face_vendor, face_add, face_stream, face_streams, face_seeking, face_to_stream, face_now,
 	face_wait, face_flush, face_end};
 
-HRESULT make_hub(REFIID iid, void **out)
+HRESULT make_hub(IUnknown *outer, REFIID iid, void **out)
 {
-	hub *const made = (hub *)make_filter(sizeof *made, &CLSID_MediaStreamFilter, &hub_class);
+	hub *const made = (hub *)make_filter(sizeof *made, &CLSID_MediaStreamFilter, outer, &hub_class);
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->face.lpVtbl = &face_table;
