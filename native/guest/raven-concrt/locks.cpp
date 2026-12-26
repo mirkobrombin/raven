@@ -461,3 +461,101 @@ bool _ReentrantBlockingLock::_TryAcquire()
 {
 	return TryEnterCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection)) != 0;
 }
+
+void _ReentrantBlockingLock::_Release()
+{
+	LeaveCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+unsigned int _SpinCount::_Value()
+{
+	static const unsigned int count = GetProcessorCount() > 1 ? 4000 : 0;
+	return count;
+}
+
+void _UnderlyingYield()
+{
+	SwitchToThread();
+}
+
+template class _CONCRTIMP _SpinWait<0>;
+template class _CONCRTIMP _SpinWait<1>;
+
+namespace {
+
+void wait_for_zero(volatile long &value, long wanted, long next)
+{
+	_SpinWaitBackoffNone spin(_UnderlyingYield);
+	while (InterlockedCompareExchange(&value, next, wanted) != wanted)
+		spin._SpinOnce();
+}
+
+}
+
+_SpinLock::_SpinLock(volatile long &flag) : _M_flag(flag)
+{
+	wait_for_zero(_M_flag, 0, 1);
+}
+
+_SpinLock::~_SpinLock()
+{
+	InterlockedExchange(&_M_flag, 0);
+}
+
+_ReentrantLock::_ReentrantLock() : _M_recursionCount(0), _M_owner(-1) {}
+
+void _ReentrantLock::_Acquire()
+{
+	const long self = static_cast<long>(GetCurrentThreadId());
+	if (_M_owner != self)
+		wait_for_zero(_M_owner, -1, self);
+	++_M_recursionCount;
+}
+
+bool _ReentrantLock::_TryAcquire()
+{
+	const long self = static_cast<long>(GetCurrentThreadId());
+	if (_M_owner != self && InterlockedCompareExchange(&_M_owner, self, -1) != -1)
+		return false;
+	++_M_recursionCount;
+	return true;
+}
+
+void _ReentrantLock::_Release()
+{
+	if (_M_owner != static_cast<long>(GetCurrentThreadId()) || _M_recursionCount < 1)
+		return;
+	if (!--_M_recursionCount)
+		InterlockedExchange(&_M_owner, -1);
+}
+
+// The state counts the readers, and is minus one while a writer has the lock.
+_ReaderWriterLock::_ReaderWriterLock() : _M_state(_ReaderWriterLock::_Free), _M_numberOfWriters(0) {}
+
+void _ReaderWriterLock::_AcquireRead()
+{
+	_SpinWaitBackoffNone spin(_UnderlyingYield);
+	for (;;) {
+		const long now = _M_state;
+		if (now >= 0 && !_M_numberOfWriters && InterlockedCompareExchange(&_M_state, now + 1, now) == now)
+			return;
+		spin._SpinOnce();
+	}
+}
+
+void _ReaderWriterLock::_ReleaseRead()
+{
+	InterlockedDecrement(&_M_state);
+}
+
+void _ReaderWriterLock::_AcquireWrite()
+{
+	InterlockedIncrement(&_M_numberOfWriters);
+	wait_for_zero(_M_state, 0, -1);
+	InterlockedDecrement(&_M_numberOfWriters);
+}
+
+void _ReaderWriterLock::_ReleaseWrite()
+{
+	InterlockedExchange(&_M_state, 0);
+}
