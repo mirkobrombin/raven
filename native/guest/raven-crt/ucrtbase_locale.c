@@ -96,3 +96,70 @@ static DWORD number_answer(const wchar_t *locale, LCTYPE kind)
 }
 
 /* ---- names ---- */
+
+static BOOL same_word(const wchar_t *one, const wchar_t *other) { return CompareStringOrdinal(one, -1, other, -1, TRUE) == CSTR_EQUAL; }
+
+/* The other words for languages and countries that the documentation of setlocale lists, by the abbreviation Windows has for them. */
+typedef struct { const wchar_t *word, *stands_for; } other_word;
+static const other_word language_words[] = {{L"american", L"ENU"}, {L"american english", L"ENU"}, {L"american-english", L"ENU"},
+	{L"australian", L"ENA"}, {L"belgian", L"NLB"}, {L"canadian", L"ENC"}, {L"chinese", L"CHS"}, {L"chinese-hongkong", L"ZHH"},
+	{L"chinese-simplified", L"CHS"}, {L"chinese-singapore", L"ZHI"}, {L"chinese-traditional", L"CHT"}, {L"dutch-belgian", L"NLB"},
+	{L"english-american", L"ENU"}, {L"english-aus", L"ENA"}, {L"english-can", L"ENC"}, {L"english-nz", L"ENZ"}, {L"english-uk", L"ENG"},
+	{L"english-us", L"ENU"}, {L"english-usa", L"ENU"}, {L"french-belgian", L"FRB"}, {L"french-canadian", L"FRC"}, {L"french-swiss", L"FRS"},
+	{L"german-austrian", L"DEA"}, {L"german-swiss", L"DES"}, {L"italian-swiss", L"ITS"}, {L"norwegian", L"NOR"}, {L"norwegian-bokmal", L"NOR"},
+	{L"norwegian-nynorsk", L"NON"}, {L"portuguese-brazilian", L"PTB"}, {L"spanish-mexican", L"ESM"}, {L"spanish-modern", L"ESN"},
+	{L"swiss", L"DES"}, {L"uk", L"ENG"}, {L"us", L"ENU"}, {L"usa", L"ENU"}};
+static const other_word country_words[] = {{L"america", L"USA"}, {L"britain", L"GBR"}, {L"england", L"GBR"}, {L"great britain", L"GBR"},
+	{L"holland", L"NLD"}, {L"hong-kong", L"HKG"}, {L"new-zealand", L"NZL"}, {L"nz", L"NZL"}, {L"pr china", L"CHN"}, {L"pr-china", L"CHN"},
+	{L"puerto-rico", L"PRI"}, {L"slovak", L"SVK"}, {L"south africa", L"ZAF"}, {L"south korea", L"KOR"}, {L"south-africa", L"ZAF"},
+	{L"south-korea", L"KOR"}, {L"trinidad & tobago", L"TTO"}, {L"uk", L"GBR"}, {L"united-kingdom", L"GBR"}, {L"united-states", L"USA"},
+	{L"us", L"USA"}};
+
+static const wchar_t *meant_word(const wchar_t *word, const other_word *words, size_t count)
+{
+	for (size_t at = 0; at < count; ++at)
+		if (same_word(word, words[at].word))
+			return words[at].stands_for;
+	return word;
+}
+
+typedef struct { const wchar_t *language, *country; wchar_t found[LOCALE_NAME_MAX_LENGTH]; } locale_search;
+
+static BOOL is_called(const wchar_t *locale, const wchar_t *word, LCTYPE name, LCTYPE abbreviation)
+{
+	wchar_t text[128];
+	ask(locale, name, text, ARRAYSIZE(text));
+	if (same_word(text, word))
+		return TRUE;
+	ask(locale, abbreviation, text, ARRAYSIZE(text));
+	return same_word(text, word);
+}
+
+static BOOL CALLBACK consider_locale(LPWSTR name, DWORD kind, LPARAM parameter)
+{
+	locale_search *const search = (locale_search *)parameter;
+	if (!is_called(name, search->language, LOCALE_SENGLISHLANGUAGENAME, LOCALE_SABBREVLANGNAME) ||
+		(search->country && !is_called(name, search->country, LOCALE_SENGLISHCOUNTRYNAME, LOCALE_SABBREVCTRYNAME)))
+		return TRUE;
+	lstrcpynW(search->found, name, ARRAYSIZE(search->found));
+	return FALSE;
+}
+
+/* The page after the point of a name: none, the system's, UTF-8, or a number; zero for what is none. */
+static unsigned named_page(const wchar_t *word, const wchar_t *locale)
+{
+	unsigned page = 0;
+	if (!word) {
+		page = number_answer(locale, LOCALE_IDEFAULTANSICODEPAGE);
+		return page ? page : CP_UTF8;
+	}
+	if (same_word(word, L"utf8") || same_word(word, L"utf-8"))
+		return CP_UTF8;
+	if (same_word(word, L"ACP"))
+		return number_answer(locale, LOCALE_IDEFAULTANSICODEPAGE);
+	if (same_word(word, L"OCP"))
+		return number_answer(locale, LOCALE_IDEFAULTCODEPAGE);
+	for (; *word >= '0' && *word <= '9' && page < 100000; ++word)
+		page = page * 10 + (unsigned)(*word - '0');
+	return !*word && page != 65000 && IsValidCodePage(page) ? page : 0;
+}
