@@ -95,3 +95,90 @@ void BufferMappings::release(Mapping &mapping)
 	}
 	process.unmap_memory(mapping.base);
 }
+
+bool BufferMappings::contains_copy(uint64_t context) const
+{
+	return std::ranges::any_of(mappings, [context](const auto &entry) { return entry.first.first == context && entry.second->view; });
+}
+
+const BufferMappings::Range *BufferMappings::find(uint64_t context, GLuint buffer) const
+{
+	const auto found = mappings.find({context, buffer});
+	return found == mappings.end() ? nullptr : &found->second->range;
+}
+
+uint64_t BufferMappings::map(uint64_t context, Named buffer, uint64_t offset, uint64_t length, GLbitfield access)
+{
+	const Key key{context, buffer.buffer};
+	GLint64 size = 0;
+	if (buffer.buffer) {
+		if (buffer.target) glGetBufferParameteri64v(buffer.target, GL_BUFFER_SIZE, &size);
+		else RAVEN_GL_HOST(glGetNamedBufferParameteri64v)(buffer.buffer, GL_BUFFER_SIZE, &size);
+	}
+	const bool lasting = access & GL_MAP_PERSISTENT_BIT;
+	const bool valid = buffer.buffer && size >= 0 && length && offset <= uint64_t(size) && length <= uint64_t(size) - offset &&
+		(access & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT)) && !mappings.contains(key) && (lasting || length <= most_mapped);
+	if (!valid) {
+		// The driver raises the error a refused mapping raises; a mapping it grants anyway is undone at once.
+		if (host_map(buffer, offset, length, access)) host_unmap(buffer);
+		return 0;
+	}
+	if (lasting) return map_lasting(key, buffer, offset, length, access);
+	auto mapping = std::make_unique<Mapping>();
+	mapping->base = process.map_memory(size_t((length + 4095) & ~uint64_t(4095)), PROT_READ | PROT_WRITE);
+	mapping->range = {mapping->base, offset, length, access};
+	if (!(access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT)))
+		process.write_memory(mapping->base, host_read(buffer, offset, length));
+	return mappings.emplace(key, std::move(mapping)).first->second->range.address;
+}
+
+uint64_t BufferMappings::map_lasting(Key key, Named buffer, uint64_t offset, uint64_t length, GLbitfield access)
+{
+	auto mapping = std::make_unique<Mapping>();
+	void *host = nullptr;
+	mapping->kept = std::make_unique<KeptDescriptors>([&] { host = host_map(buffer, offset, length, access); });
+	if (!host) return 0;
+	mapping->host = static_cast<uint8_t *>(host);
+	if (const auto shared = map_gpu_memory(process, host, size_t(length), mapping->kept.get())) {
+		mapping->base = shared->base;
+		mapping->range = {shared->address, offset, length, access};
+	} else {
+		if (length > most_copied) {
+			host_unmap(buffer);
+			throw std::runtime_error("a lasting OpenGL mapping exceeds bounds");
+		}
+		mapping->view_size = size_t((length + 4095) & ~uint64_t(4095));
+		const int file = memfd_create("raven-opengl-mapping", MFD_CLOEXEC);
+		void *view = MAP_FAILED;
+		if (file >= 0 && ftruncate(file, off_t(mapping->view_size)) == 0)
+			view = mmap(nullptr, mapping->view_size, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+		if (view == MAP_FAILED) {
+			if (file >= 0) close(file);
+			host_unmap(buffer);
+			throw std::runtime_error("cannot make a copy of an OpenGL mapping");
+		}
+		mapping->view = static_cast<uint8_t *>(view);
+		// Reading the driver's own mapping can be very slow, and asking for the buffer's bytes isn't.
+		mapping->snapshot = host_read(buffer, offset, length);
+		std::copy(mapping->snapshot.begin(), mapping->snapshot.end(), mapping->view);
+		mapping->base = process.map_shared(file, mapping->view_size);
+		close(file);
+		mapping->range = {mapping->base, offset, length, access};
+		++copies;
+	}
+	return mappings.emplace(key, std::move(mapping)).first->second->range.address;
+}
+
+void BufferMappings::to_driver(uint64_t context)
+{
+	for (auto &[key, mapping] : mappings)
+		if (key.first == context && mapping->view && (mapping->range.access & GL_MAP_WRITE_BIT))
+			copy_changes(mapping->view, mapping->snapshot.data(), mapping->host, mapping->snapshot.size());
+}
+
+void BufferMappings::from_driver(uint64_t context)
+{
+	for (auto &[key, mapping] : mappings)
+		if (key.first == context && mapping->view && (mapping->range.access & GL_MAP_READ_BIT))
+			copy_changes(mapping->host, mapping->snapshot.data(), mapping->view, mapping->snapshot.size());
+}
