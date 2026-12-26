@@ -82,3 +82,63 @@ void copy_pixels(const DesktopBitmap &from, DesktopBitmap &to)
 		}
 	}
 }
+
+// What a monochrome copy makes of the pixels that fall into one: the bits they all have, so that black lines stay.
+void join_pixels(const DesktopBitmap &from, DesktopBitmap &to)
+{
+	const auto source = from.pixels();
+	const auto target = to.pixels();
+	const bool same = same_values(from, to);
+	const auto first = [](size_t place, size_t size, size_t source_size) { return place * source_size / size; };
+	const auto behind = [&](size_t place, size_t size, size_t source_size) {
+		return std::max(first(place, size, source_size) + 1, first(place + 1, size, source_size));
+	};
+	for (size_t y = 0; y < to.height; ++y) {
+		uint8_t *const out = target.data() + row_at(to, y);
+		for (size_t x = 0; x < to.width; ++x) {
+			uint32_t value = UINT32_MAX;
+			for (size_t row = first(y, to.height, from.height); row < behind(y, to.height, from.height); ++row) {
+				const uint8_t *const line = source.data() + row_at(from, row);
+				for (size_t column = first(x, to.width, from.width); column < behind(x, to.width, from.width); ++column)
+					value &= same ? pixel_value(from.depth, line, column) : uint32_t(light(bitmap_color(from, line, int64_t(column))));
+			}
+			write_value(to.depth, value, out, x);
+		}
+	}
+}
+
+// Where a pixel of an enlarged image lies in the original, whose first and last pixels stay the first and last: the pixel before it and
+// the part of 256 that the next one has.
+struct Between {
+	size_t before, after;
+	uint32_t part;
+
+	Between(size_t place, size_t size, size_t source_size)
+	{
+		const uint64_t step = size > 1 ? (uint64_t(source_size - 1) << 16) / (size - 1) : 0, at = place * step;
+		before = size_t(at >> 16);
+		after = std::min(before + 1, source_size - 1);
+		part = uint32_t(at >> 8 & 0xff);
+	}
+};
+
+void enlarge_pixels(const DesktopBitmap &from, DesktopBitmap &to)
+{
+	const auto source = from.pixels();
+	const auto target = to.pixels();
+	const auto mix = [](uint32_t first, uint32_t second, uint32_t part) { return (first * (256 - part) + second * part) >> 8; };
+	for (size_t y = 0; y < to.height; ++y) {
+		const Between row(y, to.height, from.height);
+		const uint8_t *const above = source.data() + row_at(from, row.before), *const below = source.data() + row_at(from, row.after);
+		uint8_t *const out = target.data() + row_at(to, y);
+		for (size_t x = 0; x < to.width; ++x) {
+			const Between column(x, to.width, from.width);
+			for (size_t part = 0; part < 4; ++part) {
+				const size_t left = column.before * 4 + part, right = column.after * 4 + part;
+				out[x * 4 + part] = uint8_t(mix(mix(above[left], above[right], column.part), mix(below[left], below[right], column.part), row.part));
+			}
+		}
+	}
+}
+
+}
