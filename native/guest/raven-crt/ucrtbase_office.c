@@ -527,40 +527,92 @@ CRT int _getmbcp(void)
 /* -2 selects the OEM code page, -3 the ANSI one, -4 the current locale's, and 0 single bytes. */
 CRT int _setmbcp(int code_page)
 {
-	if (code_page == -2)
-		mb_code_page = GetOEMCP();
-	else if (code_page == -3 || code_page == -4 || code_page == 0)
-		mb_code_page = 0;
-	else if (IsValidCodePage((unsigned)code_page))
-		mb_code_page = (unsigned)code_page;
-	else {
+	const unsigned page = code_page == -2 ? GetOEMCP() : code_page == -3 ? GetACP() : code_page == -4 ? locale_now()->code_page : (unsigned)code_page;
+	if (page && !IsValidCodePage(page)) {
 		set_errno(22);
 		return -1;
 	}
+	mb_code_page = page ? double_byte_page(page) : 0;
 	return 0;
 }
 
-static int mb_lead(unsigned char byte) { return IsDBCSLeadByteEx(mb_code_page ? mb_code_page : CP_ACP, byte); }
+static int mb_lead(unsigned char byte)
+{
+	const unsigned page = (unsigned)_getmbcp();
+	return page && IsDBCSLeadByteEx(page, byte);
+}
 static size_t mb_size(const unsigned char *at) { return mb_lead(*at) && at[1] ? 2 : 1; }
 static unsigned mb_code(const unsigned char *at) { return mb_size(at) == 2 ? (unsigned)at[0] << 8 | at[1] : at[0]; }
-static unsigned mb_lower(unsigned code) { return code >= 'A' && code <= 'Z' ? code + 32 : code; }
-static unsigned mb_upper(unsigned code) { return code >= 'a' && code <= 'z' ? code - 32 : code; }
+
+/* The full width letters of the double byte code pages: how far the small ones are from the capitals. */
+static const struct { unsigned short page, first, last, distance; } mb_capitals[] = {
+	{932, 0x8260, 0x8279, 0x21}, {936, 0xa3c1, 0xa3da, 0x20}, {949, 0xa3c1, 0xa3da, 0x20}, {950, 0xa2cf, 0xa2e4, 0x1a}, {950, 0xa2e5, 0xa2e8, 0x5b}};
+
+static unsigned mb_lower(unsigned code)
+{
+	const int page = code > 0xff ? _getmbcp() : 0;
+	for (size_t at = 0; page && at < ARRAYSIZE(mb_capitals); ++at)
+		if (mb_capitals[at].page == page && code >= mb_capitals[at].first && code <= mb_capitals[at].last)
+			return code + mb_capitals[at].distance;
+	return code >= 'A' && code <= 'Z' ? code + 32 : code;
+}
+
+static unsigned mb_upper(unsigned code)
+{
+	const int page = code > 0xff ? _getmbcp() : 0;
+	for (size_t at = 0; page && at < ARRAYSIZE(mb_capitals); ++at)
+		if (mb_capitals[at].page == page && code >= mb_capitals[at].first + mb_capitals[at].distance && code <= mb_capitals[at].last + mb_capitals[at].distance)
+			return code - mb_capitals[at].distance;
+	return code >= 'a' && code <= 'z' ? code - 32 : code;
+}
+
 
 CRT size_t _mbclen(const unsigned char *at) { return mb_size(at); }
-CRT unsigned char *_mbsinc(const unsigned char *at) { return (unsigned char *)at + mb_size(at); }
-CRT int _ismbcspace(unsigned code) { return code < 0x100 && (code == ' ' || (code >= '\t' && code <= '\r')); }
 
-/* Whether `at` is a lead byte, judged by walking from the start, since a trail byte can look like one. */
+CRT unsigned char *_mbsinc(const unsigned char *at)
+{
+	EXPECT(at, NULL);
+	return (unsigned char *)at + mb_size(at);
+}
+
+/* The character before `current`, found by walking from the start, since a trail byte can look like a lead byte. */
+CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *current)
+{
+	const unsigned char *at = start, *previous = NULL;
+	EXPECT(start && current, NULL);
+	if (current <= start)
+		return NULL;
+	while (at < current) {
+		previous = at;
+		at += mb_size(at);
+	}
+	return (unsigned char *)previous;
+}
+
+/* What the byte at `at` is, judged by walking from the start, since a trail byte can look like a lead one: 1 a lead byte, 2 a trail one. */
+static int mb_role(const unsigned char *start, const unsigned char *at)
+{
+	for (; start <= at && *start; ++start)
+		if (mb_lead(*start)) {
+			if (start == at)
+				return 1;
+			if (++start == at)
+				return 2;
+			if (!*start)
+				return 0;
+		}
+	return 0;
+}
+
 CRT int _ismbslead(const unsigned char *start, const unsigned char *at)
 {
-	const unsigned char *walk = start;
-	while (*walk && walk < at)
-		walk += mb_size(walk);
-	return walk == at && *at && mb_size(at) == 2 ? -1 : 0;
+	EXPECT(start && at, 0);
+	return mb_role(start, at) == 1 ? -1 : 0;
 }
 
 CRT unsigned char *_mbschr(const unsigned char *text, unsigned code)
 {
+	EXPECT(text, NULL);
 	for (; *text; text += mb_size(text))
 		if (mb_code(text) == code)
 			return (unsigned char *)text;
@@ -569,12 +621,16 @@ CRT unsigned char *_mbschr(const unsigned char *text, unsigned code)
 
 CRT unsigned char *_mbsrchr(const unsigned char *text, unsigned code)
 {
+	EXPECT(text, NULL);
 	const unsigned char *found = NULL;
 	for (; *text; text += mb_size(text))
 		if (mb_code(text) == code)
 			found = text;
 	return (unsigned char *)(code ? found : text);
 }
+
+/* A character as the comparisons take it: half a one, at the end of the text or of the count, ends the text. */
+static unsigned mb_compared(const unsigned char *at, size_t left) { return mb_lead(*at) && (left < 2 || !at[1]) ? 0 : mb_code(at); }
 
 static int mb_compare(const unsigned char *a, const unsigned char *b, size_t bytes, int fold)
 {
