@@ -4197,7 +4197,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 #ifdef RAVEN_OPENGL
 	// OpenGL draws into windows' contexts and surfaces.
 	api_registry.set_desktop(true);
-	if (opengl) opengl->register_api(api_registry, threads);
+	if (opengl) {
+		opengl->set_guest(invoke, [&desktop_api](std::string_view name) { return desktop_api.find(name); });
+		opengl->register_api(api_registry, threads);
+	}
 	api_registry.set_desktop(false);
 #endif
 	windows.register_api(desktop_api);

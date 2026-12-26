@@ -809,7 +809,7 @@ int main(int argc, char **argv)
 							package_graph = raven::msix_package_graph(prefix, *app);
 					const auto source = [&](std::string_view name) -> std::optional<raven::ModuleBytes> {
 #ifdef RAVEN_OPENGL
-						if (entry->image.is_64 && raven::OpenGLBridge::enabled() && name == "opengl32.dll") return std::nullopt;
+						if (raven::OpenGLBridge::enabled() && name == "opengl32.dll") return std::nullopt;
 #endif
 						// The Windows Installer, the libraries it installs with and remote procedure calls are the runtime's components, whatever copies a program
 						// ships or an installer leaves in the system directory.
@@ -967,7 +967,7 @@ int main(int argc, char **argv)
 					};
 					if (imports_any({"opengl32.dll", "glu32.dll"})
 #ifdef RAVEN_OPENGL
-						&& !(entry->image.is_64 && raven::OpenGLBridge::enabled())
+						&& !raven::OpenGLBridge::enabled()
 #endif
 						)
 						if (const char *graphics = std::getenv("RAVEN_OPENGL_DIRECTORY"))
