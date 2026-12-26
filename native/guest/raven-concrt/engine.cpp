@@ -899,3 +899,22 @@ void set_task_execution_resources(unsigned short count, PGROUP_AFFINITY groups)
 		}
 	throw invalid_operation();
 }
+
+unsigned int GetProcessorCount()
+{
+	return raven::processor_count();
+}
+
+unsigned int GetProcessorNodeCount()
+{
+	return 1;
+}
+
+}
+
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, void *)
+{
+	if (reason == DLL_THREAD_DETACH)
+		raven::leave_thread();
+	return TRUE;
+}
