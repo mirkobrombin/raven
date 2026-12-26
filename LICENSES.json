@@ -1295,6 +1295,7 @@
         "native/guest/raven-concrt/tasks.cpp",
         "native/guest/raven-concrt/tokens.cpp",
         "native/guest/raven-crt/ucrtbase_compressed.c",
+        "native/guest/raven-crt/ucrtbase_environment.c",
         "native/guest/raven-crt/ucrtbase_formats.c",
         "native/guest/raven-crt/ucrtbase_letters.c",
         "native/guest/raven-crt/ucrtbase_locale.c",
