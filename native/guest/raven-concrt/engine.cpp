@@ -803,3 +803,99 @@ void Context::_SpinYield()
 {
 	SwitchToThread();
 }
+
+void Context::Oversubscribe(bool begin)
+{
+	raven::ThreadContext *context = known_context();
+	if (context && context->worker_of)
+		context->worker_of->oversubscribe(begin ? 1 : -1);
+}
+
+namespace details {
+
+_Context _Context::_CurrentContext()
+{
+	return _Context(Context::CurrentContext());
+}
+
+void _Context::_Yield()
+{
+	Context::Yield();
+}
+
+void _Context::_Oversubscribe(bool begin)
+{
+	Context::Oversubscribe(begin);
+}
+
+bool _Context::_IsSynchronouslyBlocked() const
+{
+	return _M_pContext->IsSynchronouslyBlocked();
+}
+
+unsigned int _Scheduler::_Reference()
+{
+	return _M_pScheduler->Reference();
+}
+
+unsigned int _Scheduler::_Release()
+{
+	return _M_pScheduler->Release();
+}
+
+_Scheduler _CurrentScheduler::_Get()
+{
+	return _Scheduler(CurrentScheduler::Get());
+}
+
+unsigned int _CurrentScheduler::_GetNumberOfVirtualProcessors()
+{
+	return current_engine()->GetNumberOfVirtualProcessors();
+}
+
+unsigned int _CurrentScheduler::_Id()
+{
+	return current_engine()->Id();
+}
+
+void _CurrentScheduler::_ScheduleTask(TaskProc function, void *data)
+{
+	current_engine()->ScheduleTask(function, data);
+}
+
+size_t &_StackGuard::_GetCurrentInlineDepth()
+{
+	return current_context()->inline_depth;
+}
+
+unsigned int _GetConcurrency()
+{
+	return raven::processor_count();
+}
+
+}
+
+void set_task_execution_resources(DWORD_PTR mask)
+{
+	DWORD_PTR process;
+	DWORD_PTR system;
+	GetProcessAffinityMask(GetCurrentProcess(), &process, &system);
+	if (!(mask & process))
+		throw std::invalid_argument("dwProcessAffinityMask");
+	raven::Guard guard(raven::default_lock);
+	if (raven::default_engine)
+		throw invalid_operation();
+	raven::allowed_processors = mask & process;
+}
+
+void set_task_execution_resources(unsigned short count, PGROUP_AFFINITY groups)
+{
+	if (!count || !groups)
+		throw std::invalid_argument("count");
+	for (unsigned short group = 0; group < count; ++group)
+		if (!groups[group].Group) {
+			set_task_execution_resources(static_cast<DWORD_PTR>(groups[group].Mask));
+			return;
+		}
+	throw invalid_operation();
+}
