@@ -185,3 +185,38 @@ static void converter_destroy(filter *self)
 }
 
 static const filter_class converter_class = {.pause = converter_pause, .stop = converter_stop, .query = converter_query, .destroy = converter_destroy};
+
+converter *make_converter(SIZE_T size, REFCLSID identity, IUnknown *outer, const conversion *how)
+{
+	converter *const made = (converter *)make_filter(size, identity, outer, &converter_class);
+	pin *input, *output;
+	if (!made)
+		return NULL;
+	made->how = how;
+	InitializeCriticalSection(&made->busy);
+	input = add_pin(&made->filter, sizeof *input, PINDIR_INPUT, how->input_name, &input_class);
+	output = input ? add_pin(&made->filter, sizeof *output, PINDIR_OUTPUT, how->output_name, how->keeps ? &keeping_output_class : &output_class) : NULL;
+	if (!output || FAILED(make_pass_through((IUnknown *)&output->face, &input->face, &made->seeking))) {
+		release_filter(&made->filter);
+		return NULL;
+	}
+	input->id = L"In";
+	output->id = L"Out";
+	return made;
+}
+
+/* ---- types of pictures ---- */
+
+HRESULT picture_type(const AM_MEDIA_TYPE *like, const BITMAPINFOHEADER *header, const GUID *subtype, const void *behind, ULONG size, AM_MEDIA_TYPE *out)
+{
+	const VIDEOINFOHEADER *const from = (const VIDEOINFOHEADER *)like->pbFormat;
+	VIDEOINFOHEADER *const made = CoTaskMemAlloc(sizeof *made + size);
+	if (!made)
+		return E_OUTOFMEMORY;
+	*made = *from;
+	made->bmiHeader = *header;
+	memcpy(made + 1, behind, size);
+	*out = (AM_MEDIA_TYPE){.majortype = MEDIATYPE_Video, .subtype = *subtype, .bFixedSizeSamples = TRUE, .lSampleSize = header->biSizeImage,
+		.formattype = FORMAT_VideoInfo, .cbFormat = sizeof *made + size, .pbFormat = (BYTE *)made};
+	return S_OK;
+}
