@@ -191,3 +191,92 @@ static void show_subjects(void)
 	show_key(L"Software\\Microsoft\\Cryptography\\OID\\EncodingType 0\\CryptSIPDllGetSignedDataMsg\\{5A1D2C3B-1111-4222-8333-444455556666}", NULL, 0);
 	note("\n");
 }
+
+static void show_kind(const char *name, const void *data, DWORD size, BOOL catalog)
+{
+	WCHAR folder[MAX_PATH], path[MAX_PATH];
+	GUID kind;
+	DWORD written;
+	GetTempPathW(MAX_PATH, folder);
+	GetTempFileNameW(folder, L"sip", 0, path);
+	HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(file, data, size, &written, NULL);
+	CloseHandle(file);
+	memset(&kind, 0x11, sizeof kind);
+	SetLastError(0xbeef);
+	BOOL done = catalog ? CryptSIPRetrieveSubjectGuidForCatalogFile(path, NULL, &kind) : CryptSIPRetrieveSubjectGuid(path, NULL, &kind);
+	DWORD error = GetLastError();
+	note("%s: %d %lx", name, done, done ? 0 : error);
+	show_id(&kind);
+	file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	memset(&kind, 0x11, sizeof kind);
+	SetLastError(0xbeef);
+	done = catalog ? CryptSIPRetrieveSubjectGuidForCatalogFile(NULL, file, &kind) : CryptSIPRetrieveSubjectGuid(NULL, file, &kind);
+	error = GetLastError();
+	note(" open: %d %lx", done, done ? 0 : error);
+	show_id(&kind);
+	note(" at %lu\n", SetFilePointer(file, 0, NULL, FILE_CURRENT));
+	CloseHandle(file);
+	DeleteFileW(path);
+}
+
+static void show_kinds(void)
+{
+	static const BYTE cabinet[64] = "MSCF", archive[64] = "PK\3\4", compound[64] = {0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}, java[64] = {0xca, 0xfe, 0xba, 0xbe},
+		old_program[128] = "MZ", list[64] = {0x30, 0x3e, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02, 0xa0, 0x2f}, text[64] = "Hello World, this is nothing";
+	static BYTE program[2048];
+	GUID kind;
+	IMAGE_DOS_HEADER *const start = (IMAGE_DOS_HEADER *)program;
+	IMAGE_NT_HEADERS64 *const head = (IMAGE_NT_HEADERS64 *)(program + 0x80);
+	start->e_magic = IMAGE_DOS_SIGNATURE;
+	start->e_lfanew = 0x80;
+	head->Signature = IMAGE_NT_SIGNATURE;
+	head->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+	head->FileHeader.SizeOfOptionalHeader = sizeof head->OptionalHeader;
+	head->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+	head->OptionalHeader.NumberOfRvaAndSizes = 16;
+	for (int catalog = 0; catalog < 2; ++catalog) {
+		show_kind("empty", "", 0, catalog);
+		show_kind("three", "MZ", 3, catalog);
+		show_kind("four", "MSCF", 4, catalog);
+		show_kind("cabinet", cabinet, sizeof cabinet, catalog);
+		show_kind("archive", archive, sizeof archive, catalog);
+		show_kind("compound", compound, sizeof compound, catalog);
+		show_kind("java", java, sizeof java, catalog);
+		show_kind("old program", old_program, sizeof old_program, catalog);
+		show_kind("program", program, sizeof program, catalog);
+		show_kind("list", list, sizeof list, catalog);
+		show_kind("text", text, sizeof text, catalog);
+	}
+	SetLastError(0xbeef);
+	BOOL done = CryptSIPRetrieveSubjectGuid(NULL, NULL, &kind);
+	DWORD error = GetLastError();
+	note("no file %d %lx\n", done, error);
+	SetLastError(0xbeef);
+	done = CryptSIPRetrieveSubjectGuid(L"c:\\no\\such.file", NULL, &kind);
+	error = GetLastError();
+	note("missing file %d %lx\n", done, error);
+	SetLastError(0xbeef);
+	done = CryptSIPRetrieveSubjectGuid(L"c:\\no\\such.file", NULL, NULL);
+	error = GetLastError();
+	note("no place %d %lx\n", done, error);
+}
+
+static void show_action_keys(void)
+{
+	static const WCHAR *const steps[] = {L"Initialization", L"Message", L"Signature", L"Certificate", L"CertCheck", L"FinalPolicy", L"DiagnosticPolicy", L"Cleanup"};
+	static const WCHAR *const names[] = {L"$DLL", L"$Function"};
+	for (int at = 0; at < ARRAYSIZE(steps); ++at) {
+		WCHAR path[200];
+		wsprintfW(path, L"Software\\Microsoft\\Cryptography\\Providers\\Trust\\%s\\{5A1D2C3B-1111-4222-8333-444455556666}", steps[at]);
+		note("%S:", steps[at]);
+		show_key(path, names, ARRAYSIZE(names));
+		note("\n");
+	}
+}
+
+static CRYPT_TRUST_REG_ENTRY step(const WCHAR *name)
+{
+	const CRYPT_TRUST_REG_ENTRY entry = {sizeof entry, (WCHAR *)(name ? L"kernel32.dll" : NULL), (WCHAR *)name};
+	return entry;
+}
