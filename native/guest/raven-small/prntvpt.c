@@ -466,3 +466,101 @@ typedef struct {
 	int orientation, side, collation, color, copies, bin, paper, width, height, across, down;
 	DEVMODEW *settings;
 } asked_settings;
+
+enum { LONGEST_NAME = 128 };
+
+typedef struct {
+	IXmlReader *xml;
+	/* The prefixes the document gives the keywords and the names of this library. */
+	WCHAR keywords[16], own[16];
+	WCHAR outer[LONGEST_NAME], option[LONGEST_NAME], inner[LONGEST_NAME];
+} ticket_reader;
+
+/* The name without its prefix; empty when it is of neither kind. */
+static const WCHAR *plain_name(const ticket_reader *self, const WCHAR *name, BOOL own)
+{
+	const WCHAR *const prefix = own ? self->own : self->keywords;
+	const int length = lstrlenW(prefix);
+	return length && !memcmp(name, prefix, min(length, lstrlenW(name)) * sizeof *name) && lstrlenW(name) > length && name[length] == ':' ? name + length + 1 : L"";
+}
+
+static BOOL is_named(const WCHAR *name, const char *wanted)
+{
+	while (*name && *name == (BYTE)*wanted) {
+		++name;
+		++wanted;
+	}
+	return !*name && !*wanted;
+}
+
+static int number_of(const WCHAR *text)
+{
+	int value = 0;
+	BOOL negative = FALSE;
+	while (*text == ' ' || *text == '\t' || *text == '\n' || *text == '\r')
+		++text;
+	if (*text == '-') {
+		negative = TRUE;
+		++text;
+	}
+	while (*text >= '0' && *text <= '9' && value < 100000000)
+		value = value * 10 + *text++ - '0';
+	return negative ? -value : value;
+}
+
+static int value_of(const choice *list, int count, const WCHAR *name)
+{
+	for (int at = 0; at < count; ++at)
+		if (is_named(name, list[at].name))
+			return list[at].value;
+	return 0;
+}
+
+static void read_option(const ticket_reader *self, asked_settings *asked)
+{
+	const WCHAR *const feature = plain_name(self, self->outer, FALSE), *const known = plain_name(self, self->option, FALSE), *const own = plain_name(self, self->option, TRUE);
+	if (is_named(feature, "PageOrientation")) {
+		asked->orientation = value_of(orientations, ARRAYSIZE(orientations), known);
+	} else if (is_named(feature, "JobDuplexAllDocumentsContiguously") || is_named(feature, "DocumentDuplex")) {
+		asked->side = value_of(sides, ARRAYSIZE(sides), known);
+	} else if (is_named(feature, "DocumentCollate")) {
+		asked->collation = is_named(known, "Collated") ? 1 : is_named(known, "Uncollated") ? -1 : 0;
+	} else if (is_named(feature, "PageOutputColor")) {
+		asked->color = is_named(known, "Color") ? DMCOLOR_COLOR : is_named(known, "Monochrome") || is_named(known, "Grayscale") ? DMCOLOR_MONOCHROME : 0;
+	} else if (is_named(feature, "JobInputBin") || is_named(feature, "DocumentInputBin") || is_named(feature, "PageInputBin")) {
+		asked->bin = is_named(known, "AutoSelect") ? DMBIN_AUTO : is_named(known, "Manual") ? DMBIN_MANUAL : own[0] == 'B' && own[1] == 'i' && own[2] == 'n' ? number_of(own + 3) : 0;
+	} else if (is_named(feature, "PageMediaSize")) {
+		asked->paper = asked->width = asked->height = 0;
+		for (int at = 0; at < ARRAYSIZE(papers); ++at)
+			if (is_named(known, papers[at].name))
+				asked->paper = papers[at].number;
+		if (own[0] == 'P' && own[1] == 'a')
+			asked->paper = number_of(own + 5);
+	}
+}
+
+/* The settings somebody put into a ticket as they are. */
+static DEVMODEW *read_settings(const WCHAR *text)
+{
+	const DWORD length = lstrlenW(text);
+	BYTE *const bytes = CoTaskMemAlloc(length / 4 * 3 + 4);
+	DWORD size = 0, held = 0, bits = 0;
+	if (!bytes)
+		return NULL;
+	for (DWORD at = 0; at < length && text[at] != '='; ++at) {
+		DWORD digit = 0;
+		while (digit < 64 && digits[digit] != text[at])
+			++digit;
+		if (digit == 64)
+			continue;
+		held = held << 6 | digit;
+		bits += 6;
+		if (bits >= 8)
+			bytes[size++] = (BYTE)(held >> (bits -= 8));
+	}
+	const DEVMODEW *const mode = (const DEVMODEW *)bytes;
+	if (size >= offsetof(DEVMODEW, dmFields) + sizeof(DWORD) && mode->dmSize >= offsetof(DEVMODEW, dmFields) + sizeof(DWORD) && mode->dmSize + mode->dmDriverExtra <= size)
+		return (DEVMODEW *)bytes;
+	CoTaskMemFree(bytes);
+	return NULL;
+}
