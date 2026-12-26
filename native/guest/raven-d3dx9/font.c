@@ -158,61 +158,6 @@ static INT draw_text(font *self, ID3DXSprite *sprite, const void *text, BOOL wid
 		one.sprite = self->sprite;
 		ID3DXSprite_Begin(one.sprite, D3DXSPRITE_ALPHABLEND | D3DXSPRITE_SORT_TEXTURE);
 	}
-	if (draw && key_at >= 0 && !(work->format & DT_HIDEPREFIX)) {
-		/* The line under a key: a stretch of the dash would not fit every width, so it is drawn as the font's own line of dashes. */
-		const WCHAR low = '_';
-		WORD index;
-		glyph *own;
-		GetGlyphIndicesW(self->context, &low, 1, &index, 0);
-		if (SUCCEEDED(find_glyph(self, index, &own)) && !IsRectEmpty(&own->box)) {
-			RECT box = own->box;
-			const D3DXVECTOR3 place = {(float)(x + key_at), (float)(y + own->place.y), 0};
-			box.right = MIN(box.right, box.left + key_width);
-			refresh_sheets(self);
-			ID3DXSprite_Draw(work->sprite, self->sheets[own->sheet].texture, &box, NULL, &place, work->color);
-		}
-	}
-	return width;
-}
-
-/* The next line: up to its end in the text, or as many words as fit. */
-static const WCHAR *next_line(text_work *work, const WCHAR *text, const WCHAR *end, LONG room, text_line *out)
-{
-	const BOOL single = (work->format & DT_SINGLELINE) != 0;
-	const WCHAR *stop = text;
-	while (stop < end && (single || (*stop != '\n' && *stop != '\r')))
-		++stop;
-	out->text = text;
-	out->length = (INT)(stop - text);
-	out->width = run_of(work, text, out->length, 0, 0, FALSE);
-	if (!single && work->format & DT_WORDBREAK && out->width > room) {
-		const WCHAR *fits = NULL;
-		for (const WCHAR *at = text; at < stop; ++at) {
-			if (*at != ' ' && *at != '\t')
-				continue;
-			if (at > text && run_of(work, text, (INT)(at - text), 0, 0, FALSE) > room)
-				break;
-			fits = at;
-		}
-		if (fits && fits > text) {
-			out->length = (INT)(fits - text);
-			out->width = run_of(work, text, out->length, 0, 0, FALSE);
-			return fits + 1;
-		}
-		/* A word longer than the line stays whole, up to the next space. */
-		const WCHAR *space = text;
-		while (space < stop && *space != ' ')
-			++space;
-		if (space < stop) {
-			out->length = (INT)(space - text);
-			out->width = run_of(work, text, out->length, 0, 0, FALSE);
-			return space + 1;
-		}
-	}
-	if (stop < end && !single)
-		stop += *stop == '\r' && stop + 1 < end && stop[1] == '\n' ? 2 : 1;
-	return stop;
-}
 
 static INT WINAPI font_draw_w(ID3DXFont *iface, ID3DXSprite *sprite, const WCHAR *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
 {
