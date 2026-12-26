@@ -114,3 +114,65 @@ static UINT_PTR ask(char kind, const char *start, const char *name, UINT_PTR a, 
 #define N(name, ...) ask('v', NULL, name, SIX(__VA_ARGS__, 0, 0, 0, 0, 0, 0))
 #define NS(start, name, ...) ask('v', start, name, SIX(__VA_ARGS__, 0, 0, 0, 0, 0, 0))
 #define TEXT_OF(p) ((p) ? (const char *)(p) : "(null)")
+
+static void texts(void)
+{
+	static size_t length;
+	static char *next;
+	I("strcpy_s", buffer, 4, "abc"); I("strcpy_s", buffer, 3, "abc"); I("strcpy_s", buffer, 0, "abc"); I("strcpy_s", NULL, 4, "abc"); I("strcpy_s", buffer, 4, NULL);
+	I("wcscpy_s", buffer, 4, L"abc"); I("wcscpy_s", buffer, 3, L"abc"); I("wcscpy_s", buffer, 4, NULL); I("wcscpy_s", NULL, 4, L"abc");
+	IS("ab", "strcat_s", buffer, 6, "cde"); IS("ab", "strcat_s", buffer, 5, "cde"); IS("ab", "strcat_s", buffer, 2, "c"); IS("ab", "strcat_s", buffer, 6, NULL);
+	I("strcat_s", NULL, 6, "a"); I("strcat_s", buffer, 4, "a"); I("strcat_s", buffer, 0, "a");
+	I("strncpy_s", buffer, 4, "abcdef", 3); I("strncpy_s", buffer, 4, "abcdef", 4); I("strncpy_s", buffer, 4, "abcdef", -1); I("strncpy_s", buffer, 4, NULL, 2);
+	I("strncpy_s", buffer, 4, NULL, 0); I("strncpy_s", NULL, 0, NULL, 0); I("strncpy_s", NULL, 4, "a", 1); I("strncpy_s", buffer, 0, "a", 1); I("strncpy_s", buffer, 4, "abc", 0);
+	IS("ab", "strncat_s", buffer, 6, "cdefg", 3); IS("ab", "strncat_s", buffer, 5, "cdefg", 3); IS("ab", "strncat_s", buffer, 5, "cdefg", -1); IS("ab", "strncat_s", buffer, 6, NULL, 1);
+	IS("ab", "strncat_s", buffer, 6, NULL, 0); IS("ab", "strncat_s", buffer, 2, "c", 0); I("strncat_s", NULL, 0, NULL, 0);
+	I("wcsncpy_s", buffer, 4, L"abcdef", 3); I("wcsncpy_s", buffer, 4, L"abcdef", 4); I("wcsncpy_s", buffer, 4, L"abcdef", -1); I("wcsncpy_s", buffer, 4, NULL, 1);
+	I("wcscat_s", buffer, 4, L"a"); I("wcscat_s", buffer, 4, NULL); I("wcsncat_s", buffer, 4, L"a", 1); I("wcsncat_s", NULL, 0, NULL, 0);
+	I("memcpy_s", buffer, 4, "abcd", 4); I("memcpy_s", buffer, 4, "abcde", 5); I("memcpy_s", buffer, 4, NULL, 4); I("memcpy_s", NULL, 4, "abcd", 4); I("memcpy_s", NULL, 0, NULL, 0);
+	I("memmove_s", buffer, 4, "abcde", 5); I("memmove_s", buffer, 4, NULL, 4); I("memmove_s", NULL, 4, "abcd", 4); I("memmove_s", buffer, 4, "abcd", 4);
+	I("_memicmp", NULL, NULL, 0); I("_memicmp", NULL, "a", 1); I("_memicmp", "a", NULL, 1); I("_memicmp", "aB", "Ab", 2); I("_memicmp", "ab", "aC", 2); I("_memicmp", "ad", "aC", 2);
+	I("_stricmp", NULL, "a"); I("_stricmp", "a", NULL); I("_stricmp", "ab", "AC"); I("_stricmp", "ad", "AC"); I("_strnicmp", NULL, "a", 1); I("_strnicmp", "a", "B", 0); I("_strnicmp", "a", "B", -1);
+	I("_strnicmp", "a", "a", 0x7fffffff); I("_strnicmp", "a", "a", V(0x80000000u)); I("_wcsicmp", NULL, L"a"); I("_wcsicmp", L"ab", L"AC"); I("_wcsnicmp", NULL, L"a", 1); I("_wcsnicmp", L"ab", L"AC", 2);
+	I("_stricoll", NULL, "a"); I("_strncoll", NULL, "a", 1); I("_strnicoll", "a", "b", -1); I("strcoll", "a", "b"); I("strcoll", NULL, "b"); I("wcscoll", NULL, L"b");
+	IS("AbC", "_strlwr_s", buffer, 4); IS("AbC", "_strlwr_s", buffer, 3); I("_strlwr_s", NULL, 3); I("_strlwr_s", buffer, 0); IS("AbC", "_strupr_s", buffer, 4); IS("AbC", "_strupr_s", buffer, 3);
+	PS("AbC", "_strlwr", buffer); P("_strlwr", NULL); P("_strupr", NULL); P("_wcslwr", NULL); P("_wcsupr", NULL); I("_wcslwr_s", NULL, 1); I("_wcsupr_s", buffer, 0);
+	IS("abc", "_strset_s", buffer, 4, 'z'); IS("abc", "_strset_s", buffer, 3, 'z'); I("_strset_s", NULL, 3, 'z'); IS("abc", "_strnset_s", buffer, 4, 'z', 2); IS("abc", "_strnset_s", buffer, 4, 'z', 9);
+	IS("abc", "_strnset_s", buffer, 3, 'z', 9); I("_strnset_s", NULL, 0, 'z', 0); PS("abc", "_strrev", buffer); P("_strdup", NULL); P("_wcsdup", NULL); P("_mbsdup", NULL);
+	next = NULL; PS("a,b", "strtok_s", buffer, ",", &next); P("strtok_s", NULL, ",", NULL); P("strtok_s", NULL, ",", &next); next = NULL; P("strtok_s", NULL, ",", &next); P("strtok_s", buffer, NULL, &next);
+	PS("a b", "strtok", buffer, " "); P("wcstok_s", NULL, L",", NULL);
+	I("strnlen", "abc", 2); I("strnlen", "abc", 9); I("wcsnlen", L"abc", 2); I("wcsnlen", L"abc", 9); I("strcspn", "abc", "c"); I("_strnextc", "a");
+	I("strerror_s", buffer, 96, 0); I("strerror_s", buffer, 96, 2); I("strerror_s", buffer, 5, 2); I("strerror_s", buffer, 1, 2); I("strerror_s", buffer, 0, 2); I("strerror_s", NULL, 5, 2);
+	I("strerror_s", buffer, 96, -1); I("strerror_s", buffer, 96, 999); I("_strerror_s", buffer, 96, NULL); I("_strerror_s", buffer, 96, "hey"); I("_strerror_s", buffer, 8, "hey"); I("_strerror_s", NULL, 8, "hey");
+	I("_strerror_s", buffer, 96, ""); I("_wcserror_s", buffer, 40, 2); I("_wcserror_s", NULL, 40, 2); I("__wcserror_s", buffer, 40, L"hey"); I("__wcserror_s", buffer, 40, NULL);
+	I("mbstowcs_s", &length, buffer, 4, "abc", 9); note("length %d\n", (int)length); I("mbstowcs_s", &length, buffer, 3, "abc", 9); note("length %d\n", (int)length);
+	I("mbstowcs_s", &length, buffer, 3, "abc", -1); note("length %d\n", (int)length); I("mbstowcs_s", &length, NULL, 0, "abc", 9); note("length %d\n", (int)length);
+	I("mbstowcs_s", NULL, buffer, 4, "abc", 9); I("mbstowcs_s", &length, buffer, 0, "abc", 9); I("mbstowcs_s", &length, buffer, 4, NULL, 9); I("mbstowcs_s", &length, NULL, 4, "abc", 9); I("mbstowcs_s", &length, buffer, 4, "abc", 2);
+	I("wcstombs_s", &length, buffer, 4, L"abc", 9); note("length %d\n", (int)length); I("wcstombs_s", &length, buffer, 3, L"abc", 9); note("length %d\n", (int)length);
+	I("wcstombs_s", &length, buffer, 3, L"abc", -1); note("length %d\n", (int)length); I("wcstombs_s", &length, NULL, 0, L"abc", 9); note("length %d\n", (int)length);
+	I("wcstombs_s", NULL, buffer, 4, L"abc", 9); I("wcstombs_s", &length, buffer, 0, L"abc", 9); I("wcstombs_s", &length, buffer, 4, NULL, 9); I("wcstombs_s", &length, buffer, 4, L"abc", 2);
+	I("mbstowcs", buffer, "abc", 2); I("mbstowcs", NULL, "abc", 0); I("mbstowcs", buffer, NULL, 2); I("wcstombs", buffer, L"abc", 2); I("wcstombs", NULL, L"abc", 0); I("wcstombs", buffer, NULL, 2);
+	I("wcstombs", buffer, L"a\x4e00", 4); I("wctomb", buffer, 0x4e00); I("wctomb", NULL, 'a'); I("wctomb_s", &length, buffer, 4, 'a'); I("wctomb_s", &length, buffer, 4, 0x4e00); I("wctomb_s", &length, NULL, 4, 'a'); I("wctomb_s", &length, NULL, 0, 'a');
+	I("wctomb_s", &length, buffer, 0, 'a'); I("mbtowc", buffer, "ab", 1); I("mbtowc", buffer, "ab", 0); I("mbtowc", buffer, NULL, 1); I("mblen", "ab", 1); I("mblen", "", 1); I("mblen", NULL, 0); I("mblen", "ab", 0);
+}
+
+static int __cdecl by_bytes(const void *one, const void *two) { return *(const char *)one - *(const char *)two; }
+static int __cdecl with_context(void *context, const void *one, const void *two) { return *(const char *)one - *(const char *)two; }
+
+static void numbers(void)
+{
+	static int point, sign;
+	static double half = 0.5, big = 1234.5678;
+	I("_itoa_s", 123, buffer, 4, 10); I("_itoa_s", 123, buffer, 3, 10); I("_itoa_s", -5, buffer, 3, 10); I("_itoa_s", -5, buffer, 9, 16); I("_itoa_s", 5, buffer, 9, 1); I("_itoa_s", 5, buffer, 9, 37); I("_itoa_s", 5, buffer, 0, 10);
+	I("_itoa_s", 5, NULL, 9, 10); I("_itow_s", 123, buffer, 4, 10); I("_itow_s", 123, buffer, 3, 10); I("_itow_s", 5, NULL, 9, 10); I("_ultoa_s", -1, buffer, 40, 2); I("_ultoa_s", 7, buffer, 1, 10); I("_ultow_s", 7, buffer, 1, 10);
+	P("_itoa", 35, buffer, 36); P("_itoa", -35, buffer, 10); P("_ultoa", -1, buffer, 16); P("_ltow", -7, buffer, 10);
+	I("strtol", "12x", NULL, 10); I("strtol", NULL, NULL, 10); I("strtol", "12", NULL, 1); I("strtol", "12", NULL, 37); I("strtol", "99999999999", NULL, 10); I("strtol", "-99999999999", NULL, 10); I("strtol", "0x1f", NULL, 0); I("strtol", "zz", NULL, 36);
+	I("strtoul", "-1", NULL, 10); I("strtoul", "99999999999", NULL, 10); I("strtoul", NULL, NULL, 10); I("wcstol", NULL, NULL, 10); I("wcstol", L"12", NULL, 1); I("atoi", NULL); I("atoi", "99999999999"); I("atoi", " -7x"); I("_wtoi", NULL); I("atol", NULL);
+	I("_ecvt_s", buffer, 0, 0, 0, 0, 0); I("_gcvt_s", NULL, 9, 0, 0, 3);
+	P("bsearch", "c", "abcd", 4, 1, by_bytes); P("bsearch", "c", NULL, 4, 1, by_bytes); P("bsearch", "c", "abcd", 4, 1, NULL); P("bsearch", "c", "abcd", 4, 0, by_bytes); P("bsearch", "c", NULL, 0, 1, by_bytes); P("bsearch", NULL, "abcd", 4, 1, NULL);
+	P("bsearch_s", "c", "abcd", 4, 1, with_context); P("bsearch_s", "c", NULL, 4, 1, with_context); NS("dcba", "qsort", buffer, 4, 1, by_bytes); N("qsort", NULL, 4, 1, by_bytes); NS("dcba", "qsort", buffer, 4, 1, NULL); NS("dcba", "qsort", buffer, 4, 0, by_bytes);
+	NS("dcba", "qsort_s", buffer, 4, 1, with_context); N("qsort_s", NULL, 4, 1, with_context); N("qsort_s", NULL, 0, 1, with_context); NS("dcba", "qsort_s", buffer, 4, 0, with_context); NS("dcba", "qsort_s", buffer, 4, 1, NULL);
+	static unsigned four = 4; P("_lfind_s", "c", "abcd", &four, 1, with_context); P("_lfind_s", "c", "abcd", NULL, 1, with_context); P("_lfind_s", "c", NULL, &four, 1, with_context); P("_lfind_s", NULL, "abcd", &four, 1, with_context); P("_lfind_s", "c", "abcd", &four, 0, with_context); P("_lfind_s", "c", "abcd", &four, 1, NULL);
+	I("rand_s", NULL); I("_controlfp_s", NULL, 0, 0); I("_controlfp_s", &point, 0, 0xffffffff); I("_controlfp_s", &point, 0x9001f, 0xffffffff); I("_get_errno", NULL); I("_set_errno", 5); I("_get_doserrno", NULL); I("_set_doserrno", 5); I("abs", -5); I("isalpha", 'a'); I("isalpha", -1); I("toupper", 'a'); I("toupper", 300); I("tolower", -1);
+	(void)sign; (void)half; (void)big;
+}
