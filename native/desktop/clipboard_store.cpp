@@ -179,3 +179,76 @@ ClipboardStore::~ClipboardStore()
 	}
 	::close(file);
 }
+
+void ClipboardStore::open()
+{
+	if (std::exchange(opened, true))
+		return;
+	const StoreLock guard;
+	const auto directory = clipboard_directory();
+	file = ::open((directory / "state").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	if (file < 0)
+		return;
+	// Every process of the prefix keeps the file locked while it lives: one that gets it alone finds what a session that ended left.
+	if (::flock(file, LOCK_EX | LOCK_NB) == 0) {
+		(void)!::ftruncate(file, 0);
+		std::error_code error;
+		for (const auto &entry : std::filesystem::directory_iterator(directory, error))
+			if (entry.path().filename().string().starts_with("data-"))
+				std::filesystem::remove(entry.path(), error);
+	}
+	while (::flock(file, LOCK_SH) != 0 && errno == EINTR) {}
+	struct flock mine{};
+	mine.l_type = F_WRLCK;
+	mine.l_whence = SEEK_SET;
+	mine.l_start = presence + ::getpid();
+	mine.l_len = 1;
+	(void)::fcntl(file, F_OFD_SETLK, &mine);
+}
+
+bool ClipboardStore::living(uint32_t process) const
+{
+	if (process == uint32_t(::getpid()))
+		return true;
+	struct flock theirs{};
+	theirs.l_type = F_WRLCK;
+	theirs.l_whence = SEEK_SET;
+	theirs.l_start = presence + off_t(process);
+	theirs.l_len = 1;
+	return ::fcntl(file, F_OFD_GETLK, &theirs) != 0 || theirs.l_type != F_UNLCK;
+}
+
+bool ClipboardStore::clean(ClipboardState &state) const
+{
+	bool changed = false;
+	if (state.open && !living(state.open_process)) {
+		state.open = false;
+		state.open_window = 0;
+		changed = true;
+	}
+	if (state.rendering && !living(state.rendering)) {
+		state.rendering = 0;
+		changed = true;
+	}
+	if (state.owner && state.owner_process && !living(state.owner_process)) {
+		const size_t before = state.formats.size();
+		state.drop_promises();
+		state.owner = 0;
+		if (state.formats.size() != before)
+			++state.sequence;
+		changed = true;
+	}
+	return changed;
+}
+
+void ClipboardStore::discard(const ClipboardState &before, const ClipboardState &after)
+{
+	for (const auto &entry : before.formats) {
+		if (!entry.serial || std::any_of(after.formats.begin(), after.formats.end(), [&](const auto &other) { return other.serial == entry.serial; }))
+			continue;
+		if (file < 0)
+			std::erase_if(own_bytes, [&](const auto &kept) { return kept.first == entry.serial; });
+		else
+			::unlink(bytes_path(entry.serial).c_str());
+	}
+}
