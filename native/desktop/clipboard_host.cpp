@@ -361,3 +361,96 @@ const std::string &raven_form()
 	static const std::string form = "application/x-raven-clipboard-" + prefix_tag();
 	return form;
 }
+
+std::vector<std::string> host_forms(const ClipboardState &state)
+{
+	std::vector<std::string> forms;
+	const auto has = [&](uint32_t format) {
+		return std::any_of(state.formats.begin(), state.formats.end(), [&](const auto &entry) { return entry.format == format; });
+	};
+	if (has(format_unicode_text))
+		forms.insert(forms.end(), std::begin(text_forms), std::end(text_forms));
+	if (has(html_format()))
+		forms.emplace_back("text/html");
+	if (has(rich_format()))
+		forms.insert(forms.end(), std::begin(rich_forms), std::end(rich_forms));
+	if (has(format_files))
+		forms.emplace_back("text/uri-list");
+	if (has(format_dib))
+		forms.insert(forms.end(), {"image/png", "image/bmp"});
+	if (!forms.empty())
+		forms.push_back(raven_form());
+	return forms;
+}
+
+std::vector<std::string> wanted_forms(const std::set<std::string> &offered)
+{
+	std::vector<std::string> wanted;
+	const auto first_of = [&](const auto &forms) {
+		for (const std::string_view form : forms)
+			if (offered.contains(std::string(form))) {
+				wanted.emplace_back(form);
+				return;
+			}
+	};
+	first_of(text_forms);
+	first_of(std::array<std::string_view, 1>{"text/html"});
+	first_of(rich_forms);
+	first_of(std::array<std::string_view, 1>{"text/uri-list"});
+	first_of(std::array<std::string_view, 2>{"image/png", "image/bmp"});
+	return wanted;
+}
+
+HostClipboard from_host_forms(const std::map<std::string, std::string> &forms, const ClipboardPaths &paths)
+{
+	HostClipboard taken;
+	const auto add = [&](uint32_t format, std::vector<uint8_t> bytes) {
+		if (format && !bytes.empty())
+			taken.formats.emplace_back(format, std::move(bytes));
+	};
+	taken.sum = 14695981039346656037ULL;
+	const auto mix = [&](std::string_view text) {
+		for (const char character : text)
+			taken.sum = (taken.sum ^ static_cast<unsigned char>(character)) * 1099511628211ULL;
+		taken.sum = (taken.sum ^ 0x100) * 1099511628211ULL;
+	};
+	for (const auto &[form, data] : forms) {
+		mix(form);
+		mix(data);
+		if (data.empty())
+			continue;
+		if (among(text_forms, form))
+			add(format_unicode_text, wide_bytes(windows_lines(from_utf8(data)) + u'\0'));
+		else if (form == "text/html")
+			add(html_format(), as_bytes(windows_html(data) + '\0'));
+		else if (among(rich_forms, form))
+			add(rich_format(), as_bytes(data + '\0'));
+		else if (form == "text/uri-list")
+			add(format_files, windows_files(data, paths));
+		else if (form == "image/bmp")
+			add(format_dib, without_file_header(data));
+		else if (form == "image/png") {
+			try {
+				add(format_dib5, dib_of(decode_png(as_bytes(data))));
+			} catch (const std::exception &) {
+				// A damaged picture is none.
+			}
+		}
+	}
+	return taken;
+}
+
+std::vector<uint32_t> formats_of_host_form(std::string_view form)
+{
+	if (among(text_forms, form))
+		return {format_unicode_text, format_text};
+	if (form == "text/html")
+		return {html_format()};
+	if (among(rich_forms, form))
+		return {rich_format()};
+	if (form == "text/uri-list")
+		return {format_files};
+	if (form == "image/png" || form == "image/bmp")
+		return {format_dib5, format_dib, format_bitmap};
+	return {};
+}
