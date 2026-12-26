@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shlwapi.h>
+#include "../raven-shell/library_version.h"
 
 /* The library's start, its window subclassing, and the small functions that do not belong to any one control.
  * The standard controls of the versioned library (button, edit and the rest) are the ones in raven-user32. */
@@ -143,13 +144,10 @@ BOOLEAN WINAPI RegisterClassNameW(const WCHAR *name)
 
 HRESULT WINAPI DllGetVersion(DLLVERSIONINFO *info)
 {
-	if (!info || (info->cbSize != sizeof(DLLVERSIONINFO) && info->cbSize != sizeof(DLLVERSIONINFO2)))
-		return E_INVALIDARG;
-	info->dwMajorVersion = 6;
-	info->dwMinorVersion = 10;
-	info->dwBuildNumber = 7601;
-	info->dwPlatformID = DLLVER_PLATFORM_NT;
-	return S_OK;
+	/* A program whose manifest names the common controls has their sixth version; any other the classic one. */
+	ACTCTX_SECTION_KEYED_DATA found = {sizeof found};
+	const BOOL named = FindActCtxSectionStringW(0, NULL, ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION, L"comctl32.dll", &found);
+	return tell_library_version(info, named ? 6 : 5, named ? 10 : 82, DLLVER_PLATFORM_NT);
 }
 
 HRESULT WINAPI DllInstall(BOOL install, const WCHAR *command)
