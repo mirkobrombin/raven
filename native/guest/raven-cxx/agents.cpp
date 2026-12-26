@@ -95,3 +95,45 @@ bool agent::done()
 {
 	return raven_agent_done(shared);
 }
+
+agent_status agent::wait(agent *waited, unsigned int milliseconds)
+{
+	if (!waited)
+		throw std::invalid_argument("pAgent");
+	return raven_agent_wait(waited->shared, milliseconds);
+}
+
+void agent::wait_for_all(size_t count, agent **agents, agent_status *statuses, unsigned int milliseconds)
+{
+	if (!agents)
+		throw std::invalid_argument("pAgents");
+	for (size_t each = 0; each < count; ++each)
+		if (!agents[each])
+			throw std::invalid_argument("pAgents");
+	const ULONGLONG start = GetTickCount64();
+	for (size_t each = 0; each < count; ++each) {
+		unsigned int left = milliseconds;
+		if (milliseconds != INFINITE) {
+			const ULONGLONG gone = GetTickCount64() - start;
+			left = gone < milliseconds ? static_cast<unsigned int>(milliseconds - gone) : 0;
+		}
+		const agent_status status = wait(agents[each], left);
+		if (statuses)
+			statuses[each] = status;
+	}
+}
+
+void agent::wait_for_one(size_t count, agent **agents, agent_status &status, size_t &index, unsigned int milliseconds)
+{
+	if (!agents)
+		throw std::invalid_argument("pAgents");
+	std::vector<raven_agent *> all;
+	for (size_t each = 0; each < count; ++each) {
+		if (!agents[each])
+			throw std::invalid_argument("pAgents");
+		all.push_back(agents[each]->shared);
+	}
+	raven_agent_wait_for_one(count, all.data(), &status, &index, milliseconds);
+}
+
+}
