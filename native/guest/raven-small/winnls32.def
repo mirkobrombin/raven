@@ -1,4 +1,0 @@
-LIBRARY winnls32.dll
-EXPORTS
-	WINNLS32EnableIME @1
-	WINNLS32GetEnableStatus @2
