@@ -880,7 +880,7 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 	auto exceptions = std::make_shared<Exceptions>(context, unwinder);
 	context.raise_fault = [exceptions, &context, &unwinder](const NativeResult &fault) {
 		auto native = context.process.context();
-		auto origin = context_from_process(native);
+		auto origin = context_from_process(native, x64_context::faulted_flags);
 		const uint64_t rip = context_rip(origin);
 		const auto raised = processor_exception(fault.fault, true, [&context](uint64_t address) { return context.memory.take_guard(address); });
 		if (fault.fault.kind == FaultKind::fast_fail) {
@@ -1039,7 +1039,7 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 	registry.add("DebugBreak", 0, [exceptions, &context](ApiCall &) {
 		constexpr uint32_t breakpoint = 0x80000003U;
 		static constexpr uint64_t parameters[] = {0};
-		auto origin = context_from_process(context.process.context());
+		auto origin = context_from_process(context.process.context(), x64_context::faulted_flags);
 		exceptions->raise_stub = context_rip(origin);
 		const uint64_t at = context_rip(origin) - 1;
 		set_context_rip(origin, at);

@@ -45,7 +45,7 @@ ProcessorException processor_exception(const ProcessorFault &fault, bool wide, c
 	case FaultKind::divide_overflow:
 		return {0xc0000095U, {}, fault.instruction};
 	case FaultKind::x87:
-		return {float_status(fault.x87_status & ~fault.x87_control & 0x3f, fault.x87_status & 0x40), {}, fault.instruction};
+		return {float_status(fault.x87_status & ~fault.x87_control & 0x3f, fault.x87_status & 0x40), {0}, fault.instruction};
 	case FaultKind::sse: {
 		// MXCSR keeps its masks seven bits above the flags. A 32-bit program hears only of which kind the exceptions were: those found
 		// before the operation ran, invalid, denormal and divide by zero, or those of its result.
