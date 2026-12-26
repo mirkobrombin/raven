@@ -692,3 +692,94 @@ static DWORD bytes_ahead(const pushed_values *values, DWORD at)
 		++count;
 	return count;
 }
+
+/* The instructions that push the values: in bytes where they fit, and in words where a byte or two among them would cost another instruction. */
+static void write_pushing(byte_buffer *out, const pushed_values *values)
+{
+	for (DWORD at = 0, count; at < values->count; at += count) {
+		const DWORD bytes = bytes_ahead(values, at);
+		const BOOL words = !bytes;
+		count = bytes;
+		while (words && at + count < values->count) {
+			const DWORD among = bytes_ahead(values, at + count);
+			if (among > 2 || (among && at + count + among == values->count))
+				break;
+			count += among ? among : 1;
+		}
+		count = min(count, MOST_PUSHED);
+		if (count <= FEW_PUSHED) {
+			buffer_byte(out, (words ? PUSHW : PUSHB) + count - 1);
+		} else {
+			buffer_byte(out, words ? NPUSHW : NPUSHB);
+			buffer_byte(out, count);
+		}
+		for (DWORD each = 0; each < count; ++each)
+			if (words)
+				buffer_word(out, values->values[at + each]);
+			else
+				buffer_byte(out, values->values[at + each]);
+	}
+}
+
+/* ---- outlines ---- */
+
+enum { ON_CURVE = 1, SHORT_X = 2, SHORT_Y = 4, REPEATED = 8, SAME_X = 16, SAME_Y = 32 };
+enum { PART_WORDS = 1, PART_SCALE = 8, PART_MORE = 32, PART_TWO_SCALES = 64, PART_MATRIX = 128, PART_INSTRUCTIONS = 256 };
+enum { BOX_FOLLOWS = 0x7fff, MOST_POINTS = 0xffff, OFF_CURVE = 0x80 };
+
+typedef struct {
+	int x, y;
+	BOOL on;
+} point;
+
+typedef struct {
+	point *points;
+	DWORD room;
+} point_room;
+
+typedef struct {
+	int left, bottom, right, top;
+} box;
+
+static point *room_for_points(point_room *self, DWORD count)
+{
+	if (count > self->room) {
+		point *const grown = HeapAlloc(GetProcessHeap(), 0, count * sizeof *grown);
+		if (!grown)
+			return NULL;
+		if (self->points)
+			HeapFree(GetProcessHeap(), 0, self->points);
+		self->points = grown;
+		self->room = count;
+	}
+	return self->points;
+}
+
+static int with_sign(DWORD positive, int value) { return positive & 1 ? value : -value; }
+
+/* A point is a flag that tells how many bytes follow, the high bits of the step from the point before, and its signs. */
+static void take_step(byte_reader *from, DWORD flag, int *x, int *y)
+{
+	*x = *y = 0;
+	if (flag < 10) {
+		*y = with_sign(flag, ((flag & 14) << 7) + take_byte(from));
+	} else if (flag < 20) {
+		*x = with_sign(flag, (((flag - 10) & 14) << 7) + take_byte(from));
+	} else if (flag < 84) {
+		const DWORD high = flag - 20, low = take_byte(from);
+		*x = with_sign(flag, 1 + (high & 0x30) + (low >> 4));
+		*y = with_sign(flag >> 1, 1 + ((high & 0x0c) << 2) + (low & 15));
+	} else if (flag < 120) {
+		const DWORD high = flag - 84;
+		*x = with_sign(flag, 1 + (high / 12 << 8) + take_byte(from));
+		*y = with_sign(flag >> 1, 1 + (high % 12 >> 2 << 8) + take_byte(from));
+	} else if (flag < 124) {
+		const BYTE *const bytes = take(from, 3);
+		*x = with_sign(flag, bytes[0] << 4 | bytes[1] >> 4);
+		*y = with_sign(flag >> 1, (bytes[1] & 15) << 8 | bytes[2]);
+	} else {
+		const BYTE *const bytes = take(from, 4);
+		*x = with_sign(flag, get16(bytes));
+		*y = with_sign(flag >> 1, get16(bytes + 2));
+	}
+}
