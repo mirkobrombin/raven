@@ -216,3 +216,101 @@ public:
 			call.fail(5);
 		else
 			call.ret(1);
+	}
+
+private:
+	// Only the profiles of this machine are served.
+	bool here(ApiCall &call) const
+	{
+		if (call[0])
+			call.fail(error_not_supported);
+		return !call[0];
+	}
+	std::optional<std::u16string> named(ApiCall &call) const
+	{
+		if (!here(call))
+			return std::nullopt;
+		if (!call[1]) {
+			call.fail(error_invalid_parameter);
+			return std::nullopt;
+		}
+		return wide ? call.wide(call[1], 260) : from_ansi(call.narrow(call[1], 260), system_ansi_page());
+	}
+	static std::u16string last_part(const std::u16string &name)
+	{
+		const auto slash = name.find_last_of(u"\\/:");
+		return slash == name.npos ? name : name.substr(slash + 1);
+	}
+	// The folder is made, with the standard profile in it, when it is first asked for.
+	std::filesystem::path folder() const
+	{
+		const auto resolved = context.paths.resolve(std::u16string(color_folder));
+		if (!resolved)
+			return {};
+		std::error_code error;
+		std::filesystem::create_directories(resolved->host, error);
+		const std::filesystem::path path = resolved->host, file = path / to_utf8(std::u16string(standard_name));
+		if (!std::filesystem::exists(file, error)) {
+			const auto bytes = standard_profile();
+			std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size()));
+		}
+		return path;
+	}
+	void append(std::vector<uint8_t> &bytes, const std::u16string &text) const
+	{
+		if (wide) {
+			const auto *data = reinterpret_cast<const uint8_t *>(text.c_str());
+			bytes.insert(bytes.end(), data, data + (text.size() + 1) * 2);
+		} else {
+			const auto narrow = to_ansi(text, system_ansi_page());
+			bytes.insert(bytes.end(), narrow.c_str(), narrow.c_str() + narrow.size() + 1);
+		}
+	}
+	// The size is in bytes with the terminator; a buffer that is missing or short learns the size it needs.
+	void give(ApiCall &call, size_t buffer, size_t size, const std::u16string &text) const
+	{
+		std::vector<uint8_t> bytes;
+		append(bytes, text);
+		const uint32_t capacity = call.load<uint32_t>(call[size]);
+		call.store<uint32_t>(call[size], uint32_t(bytes.size()));
+		if (!call[buffer] || capacity < bytes.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		call.write(call[buffer], bytes);
+		call.ret(1);
+	}
+	// Whether a file is a profile with what ENUMTYPE asks for: each field that counts has a bit, and stands at a place of the header.
+	bool is_wanted(ApiCall &call, const std::filesystem::path &path) const
+	{
+		struct Field { uint32_t bit; size_t header, words, wanted; };
+		// Places count from the field after the device's name.
+		static constexpr Field fields[] = {{0x10, 4, 1, 16}, {0x20, 12, 1, 20}, {0x40, 16, 1, 24}, {0x80, 20, 1, 28}, {0x100, 36, 1, 32},
+			{0x200, 40, 1, 36}, {0x400, 44, 1, 40}, {0x800, 48, 1, 44}, {0x1000, 52, 1, 48}, {0x2000, 56, 2, 52}, {0x4000, 64, 1, 60},
+			{0x8000, 80, 1, 64}};
+		constexpr uint32_t of_devices = 0xf | 0x10000;
+		std::array<uint8_t, header_size> header{};
+		std::ifstream file(path, std::ios::binary);
+		if (!file.read(reinterpret_cast<char *>(header.data()), std::streamsize(header.size())) || std::memcmp(header.data() + 36, "acsp", 4))
+			return false;
+		// No device has a profile of its own here.
+		const uint32_t asked = call.load<uint32_t>(call[1] + 8);
+		if (asked & of_devices)
+			return false;
+		const uint64_t after_name = call[1] + (call.pointer_width() == 8 ? 24 : 16);
+		for (const auto &field : fields)
+			for (size_t word = 0; asked & field.bit && word < field.words; ++word) {
+				uint32_t value = 0;
+				for (size_t byte = 0; byte < 4; ++byte)
+					value = value << 8 | header[field.header + 4 * word + byte];
+				if (value != call.load<uint32_t>(after_name + field.wanted + 4 * word))
+					return false;
+			}
+		return true;
+	}
+
+	KernelContext &context;
+	const bool wide;
+};
+
+}
