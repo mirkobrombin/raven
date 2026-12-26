@@ -804,6 +804,63 @@ static void sink_put(Sink *sink, wchar_t c)
 	++sink->length;
 }
 
+/* The characters of a text up to `most` of them; in bytes a lead byte counts together with the one behind it. */
+static int count_argument(const void *argument, BOOL wide_argument, int most)
+{
+	const unsigned short *const classes = locale_now()->classes;
+	int count = 0;
+	if (wide_argument)
+		return (int)wcsnlen(argument, (size_t)most);
+	for (const unsigned char *at = argument; count < most && *at; ++count, ++at)
+		at += classes[*at] & 0x8000 && at[1];
+	return count;
+}
+
+/* Prints that many characters of a text in the other width. One that has no form there ends the printing with a failure. */
+static BOOL put_converted(Sink *sink, const void *argument, BOOL wide_argument, int count)
+{
+	character_state state = {0};
+	if (wide_argument)
+		for (const wchar_t *at = argument; count--; ++at) {
+			char bytes[8];
+			const int size = narrow_character(bytes, *at, &state);
+			if (size < 0) {
+				sink->lost = 1;
+				return FALSE;
+			}
+			for (int byte = 0; byte < size; ++byte)
+				sink_put(sink, (unsigned char)bytes[byte]);
+		}
+	else
+		/* Nothing is printed of a text with bytes that are none. */
+		for (BOOL printing = FALSE; ; printing = TRUE) {
+			const char *at = argument;
+			for (int left = count; left-- && *at;) {
+				wchar_t unit = 0;
+				const int size = widen_character(&unit, at, strnlen(at, 4), &state);
+				if (size <= 0) {
+					sink->lost = 1;
+					return FALSE;
+				}
+				if (printing)
+					sink_put(sink, unit);
+				at += size;
+			}
+			if (printing)
+				break;
+		}
+	return TRUE;
+}
+
+/* A text of the program in a wide stream has a question mark for what the stream has no form for, where the format itself fails. */
+static void sink_text(Sink *sink, wchar_t c)
+{
+	char bytes[WIDE_FORM];
+	if (sink->stream && c >= 0x80 && encode_wide(sink->stream, c, bytes) < 0)
+		c = '?';
+	sink_put(sink, c);
+}
+
 static void pad(Sink *sink, int count, wchar_t c)
 {
 	while (count-- > 0)
@@ -826,7 +883,6 @@ static int argument_kind(wchar_t spec, int size)
 		return KIND_POINTER;
 	if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o')
 		return size >= 2 ? KIND_LONG_LONG : KIND_INT;
-	/* shortcut: %a and %A take their double but print as an unknown spec does ("%a"); write the hex digits when a program prints them. */
 	if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G' || spec == 'a' || spec == 'A')
 		return KIND_DOUBLE;
 	return KIND_NONE;
@@ -980,10 +1036,29 @@ print:
 		if (spec == '%') {
 			sink_put(sink, '%');
 		} else if (spec == 'c' || spec == 'C') {
-			wchar_t value = (wchar_t)operand.integer;
-			pad(sink, left ? 0 : width - 1, ' ');
-			sink_put(sink, value);
-			pad(sink, left ? width - 1 : 0, ' ');
+			const wchar_t value = (wchar_t)operand.integer;
+			int wide_argument = size == 1 || size == 3 || (spec == 'c' ? wide_format != NULL : wide_format == NULL);
+			if (size == -1 || (!size && spec == 'c' && wide_format && !(sink->options & 4)))
+				wide_argument = 0;
+			else if (!size && wide_format && !(sink->options & 4))
+				wide_argument = 1;
+			char bytes[8] = {(char)value};
+			wchar_t unit = value;
+			int units = 1;
+			if (wide_argument && !wide_format) {
+				character_state state = {0};
+				units = narrow_character(bytes, value, &state);
+			} else if (!wide_argument && wide_format) {
+				character_state state = {0};
+				units = widen_character(&unit, bytes, 1, &state) < 0 ? 0 : 1;
+			}
+			/* A character without a form in the other width leaves nothing, not even the room it asks for. */
+			if (units <= 0)
+				continue;
+			pad(sink, left ? 0 : width - units, ' ');
+			for (int at = 0; at < units; ++at)
+				sink_put(sink, wide_format ? unit : (unsigned char)bytes[at]);
+			pad(sink, left ? width - units : 0, ' ');
 		} else if (spec == 's' || spec == 'S' || spec == 'Z') {
 			/* %s follows the format's width, %S the opposite; %ls and %hs force one. */
 			int wide_argument = size == 1 || size == 3 || (spec == 's' ? wide_format != NULL : wide_format == NULL);
