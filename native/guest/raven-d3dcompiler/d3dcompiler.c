@@ -1332,35 +1332,44 @@ static BOOL known_to_10(const reflection *object)
 	/* Kinds 0 to 2 are pixel, vertex and geometry shaders. */
 	const UINT kind = object->desc.Version >> 16, model = object->desc.Version >> 4 & 15;
 	chunk part;
-	if (!find_chunk(object, "STAT", &part))
-		return;
-	object->desc.InstructionCount = word_at(&part, 0);
-	object->desc.TempRegisterCount = word_at(&part, 4);
-	object->desc.DefCount = word_at(&part, 8);
-	object->desc.DclCount = word_at(&part, 12);
+	for (UINT index = 0; index < ARRAYSIZE(unknown); ++index)
+		if (find_chunk(object, unknown[index], &part))
+			return FALSE;
+	return kind <= 2 && model == 4;
 }
 
-EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, void **out)
+static HRESULT reflect(const void *data, SIZE_T size, REFIID riid, void **out, reflection_shape shape)
 {
 	static const char *const inputs[] = {"ISG1", "ISGN", NULL}, *const outputs[] = {"OSG1", "OSG5", "OSGN", NULL}, *const patch[] = {"PSG1", "PCSG", NULL};
 	reflection *object;
-	UINT index;
+	chunk part;
+	HRESULT result;
 	if (!out)
-		return E_INVALIDARG;
-	*out = NULL;
-	if (!IsEqualGUID(riid, &IID_ID3D11ShaderReflection) && !earlier_reflection(riid))
-		return E_NOINTERFACE;
-	if (!is_container(data, size) || size > 0x7fffffff)
 		return E_FAIL;
+	if (!is_container(data, size) || size > 0x7fffffff)
+		return D3DERR_INVALIDCALL;
+	if (FAILED(result = container_request(MODE_CHECK, data, size, 0, NULL, 0, FALSE, NULL)))
+		return result;
+	if (!IsEqualGUID(riid, &reflection_faces[shape])) {
+		if (shape == SHAPE_47)
+			return E_INVALIDARG;
+		if (!IsEqualGUID(riid, &IID_IUnknown))
+			return E_NOINTERFACE;
+	}
 	if (!(object = ALLOC(sizeof(reflection))) || !(object->data = ALLOC(size))) {
 		FREE(object);
 		return E_OUTOFMEMORY;
 	}
 	object->iface.lpVtbl = &reflection_vtbl;
 	object->refs = 1;
-	object->earlier = earlier_reflection(riid);
+	object->shape = shape;
 	object->size = size;
 	memcpy(object->data, data, size);
+	if (!read_program(object) || (shape == SHAPE_10 && !known_to_10(object)) || !(find_chunk(object, "ISGN", &part) || find_chunk(object, "ISG1", &part)) ||
+		!(find_chunk(object, "OSGN", &part) || find_chunk(object, "OSG5", &part) || find_chunk(object, "OSG1", &part))) {
+		free_reflection(object);
+		return E_INVALIDARG;
+	}
 	if (!read_definitions(object) || !read_signature(object, inputs, &object->inputs) || !read_signature(object, outputs, &object->outputs) ||
 		!read_signature(object, patch, &object->patch)) {
 		free_reflection(object);
@@ -1369,12 +1378,31 @@ EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, voi
 	object->desc.InputParameters = object->inputs.count;
 	object->desc.OutputParameters = object->outputs.count;
 	object->desc.PatchConstantParameters = object->patch.count;
-	for (index = 0; index < 3; ++index)
-		object->group[index] = 0;
-	read_program(object);
 	read_statistics(object);
 	*out = &object->iface;
 	return S_OK;
+}
+
+EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, void **out)
+{
+	return reflect(data, size, riid, out, SHAPE_47);
+}
+
+/* What the older names of the library stand on, which know the interface by other identifiers. */
+EXPORT HRESULT WINAPI raven_reflect_43(const void *data, SIZE_T size, REFIID riid, void **out)
+{
+	return reflect(data, size, riid, out, SHAPE_43);
+}
+
+EXPORT HRESULT WINAPI raven_reflect_42(const void *data, SIZE_T size, REFIID riid, void **out)
+{
+	return reflect(data, size, riid, out, SHAPE_42);
+}
+
+/* D3D10ReflectShader of d3d10.dll. */
+EXPORT HRESULT WINAPI raven_reflect_10(const void *data, SIZE_T size, void **out)
+{
+	return reflect(data, size, &reflection_faces[SHAPE_10], out, SHAPE_10);
 }
 
 /* Assembly text of shader models 1 to 3, then what nothing in Raven compiles for: library reflection, compression and traces. */
