@@ -972,3 +972,87 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpFreeEntity(HSNMP_ENTITY entity)
 {
 	return release(entity, OBJECT_ENTITY);
 }
+
+/* The policy is what the program set; what the network really takes is never measured. */
+static SNMPAPI_STATUS get_policy(HANDLE given, size_t field, smiLPUINT32 policy, smiLPUINT32 actual)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *entity;
+	EnterCriticalSection(&lock);
+	if ((entity = found(given, OBJECT_ENTITY))) {
+		if (!policy && !actual)
+			fail(NULL, SNMPAPI_NOOP);
+		else
+			done = SNMPAPI_SUCCESS;
+		if (policy)
+			*policy = *(const DWORD *)((const BYTE *)entity + field);
+		if (actual)
+			*actual = 0;
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+static SNMPAPI_STATUS set_policy(HANDLE given, size_t field, DWORD policy)
+{
+	object *entity;
+	EnterCriticalSection(&lock);
+	if ((entity = found(given, OBJECT_ENTITY)))
+		*(DWORD *)((BYTE *)entity + field) = policy;
+	LeaveCriticalSection(&lock);
+	return entity ? SNMPAPI_SUCCESS : SNMPAPI_FAILURE;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetTimeout(HSNMP_ENTITY entity, smiLPTIMETICKS policy, smiLPTIMETICKS actual)
+{
+	return get_policy(entity, offsetof(object, entity.timeout), policy, actual);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSetTimeout(HSNMP_ENTITY entity, smiTIMETICKS policy)
+{
+	return set_policy(entity, offsetof(object, entity.timeout), policy);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetRetry(HSNMP_ENTITY entity, smiLPUINT32 policy, smiLPUINT32 actual)
+{
+	return get_policy(entity, offsetof(object, entity.retries), policy, actual);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSetRetry(HSNMP_ENTITY entity, smiUINT32 policy)
+{
+	return set_policy(entity, offsetof(object, entity.retries), policy);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSetPort(HSNMP_ENTITY given, UINT port)
+{
+	object *entity;
+	EnterCriticalSection(&lock);
+	if ((entity = found(given, OBJECT_ENTITY)))
+		entity->entity.port = (WORD)port;
+	LeaveCriticalSection(&lock);
+	return entity ? SNMPAPI_SUCCESS : SNMPAPI_FAILURE;
+}
+
+EXPORT HSNMP_CONTEXT WINAPI SnmpStrToContext(HSNMP_SESSION session, smiLPCOCTETS text)
+{
+	HANDLE handle = NULL;
+	object *context;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION)) {
+		if (!text)
+			fail(session, SNMPAPI_ALLOC_ERROR);
+		/* Nobody told this computer what the names of communities to be translated stand for. */
+		else if (text->len && translation == SNMPAPI_TRANSLATED)
+			fail(session, SNMPAPI_CONTEXT_UNKNOWN);
+		else if ((context = make(session, OBJECT_CONTEXT))) {
+			if (copy_text(&context->context, text->ptr, text->len))
+				handle = context->handle;
+			else {
+				discard(context);
+				fail(session, SNMPAPI_ALLOC_ERROR);
+			}
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return handle;
+}
