@@ -95,3 +95,27 @@ std::optional<int32_t> format_attribute(const WglFormat &format, size_t formats,
 		(attribute >= 0x2070 && attribute <= 0x2087) || (attribute >= 0x20a0 && attribute <= 0x20a8)) return 0;
 	return std::nullopt;
 }
+
+std::optional<std::vector<int32_t>> choose_formats(std::span<const WglFormat> formats, std::span<const std::pair<int32_t, int32_t>> asked)
+{
+	std::vector<int32_t> chosen;
+	for (size_t index = 0; index < formats.size(); ++index) {
+		bool meets = true;
+		for (const auto &[attribute, value] : asked) {
+			const auto has = format_attribute(formats[index], formats.size(), attribute);
+			if (!has) return std::nullopt;
+			// How a swap leaves the back buffer is only a wish, and the number of formats asks for nothing.
+			if (attribute == swap_method || attribute == number_of_formats) continue;
+			meets = meets && (least(attribute) ? *has >= value : *has == value);
+		}
+		if (meets) chosen.push_back(int32_t(index + 1));
+	}
+	// Fewer samples come first, and formats without sRGB before the same ones with it.
+	std::ranges::stable_sort(chosen, {}, [&formats](int32_t number) {
+		const auto &format = formats[size_t(number - 1)];
+		return format.samples * 2 + int32_t(format.srgb);
+	});
+	return chosen;
+}
+
+}
