@@ -297,8 +297,19 @@ CRT int _setmode(int fd, int mode)
 		set_errno(9);
 		return -1;
 	}
-	int previous = entry->text ? 0x4000 : 0x8000;
-	entry->text = mode == 0x4000;
+	const int previous = entry->form == FORM_UTF8 ? ASKED_UTF8 : entry->form == FORM_UTF16 ? ASKED_WIDE : entry->form == FORM_RAW ? 0x8000 : 0x4000;
+	switch (mode) {
+	case 0x4000: entry->form = FORM_LOCALE; break;
+	case 0x8000: entry->form = FORM_RAW; break;
+	case ASKED_WIDE: case ASKED_UTF16: entry->form = FORM_UTF16; break;
+	case ASKED_UTF8: entry->form = FORM_UTF8; break;
+	default:
+		_invalid_parameter_noinfo();
+		set_errno(22);
+		return -1;
+	}
+	/* The standard streams never write a carriage return. */
+	entry->text = fd > 2 && entry->form != FORM_RAW;
 	return previous;
 }
 
@@ -349,7 +360,7 @@ CRT int _fstat64(int fd, void *result)
    locks instead. */
 static CRITICAL_SECTION *stream_lock(Stream *stream) { return (CRITICAL_SECTION *)(stream + 1); }
 
-static Stream *new_stream(HANDLE handle, int fd, int text, int writable)
+static Stream *new_stream(HANDLE handle, int fd, int writable)
 {
 	Stream *stream = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(Stream) + sizeof(CRITICAL_SECTION));
 	if (!stream)
@@ -357,9 +368,7 @@ static Stream *new_stream(HANDLE handle, int fd, int text, int writable)
 	InitializeCriticalSection(stream_lock(stream));
 	stream->handle = handle;
 	stream->index = fd;
-	stream->text = text;
 	stream->writable = writable;
-	stream->pushed = -1;
 	return stream;
 }
 
@@ -380,6 +389,17 @@ static int parse_mode(const char *mode, int *text)
 			flags = (flags & ~0xc000) | 0x8000, *text = 0;
 		else if (*at == 't')
 			flags = (flags & ~0xc000) | 0x4000, *text = 1;
+		else if (*at == ',') {
+			/* The form of Unicode comes last: ", ccs=UTF-8". */
+			while (*at == ',' || *at == ' ')
+				++at;
+			if (_strnicmp(at, "ccs", 3))
+				return -1;
+			for (at += 3; *at == ' ' || *at == '=';)
+				++at;
+			const int form = !_strnicmp(at, "UTF-8", 5) ? ASKED_UTF8 : !_strnicmp(at, "UTF-16LE", 8) ? ASKED_UTF16 : !_strnicmp(at, "UNICODE", 7) ? ASKED_WIDE : 0;
+			return form ? flags | form : -1;
+		}
 	}
 	return flags;
 }
@@ -400,7 +420,7 @@ static void *open_stream_wide(const wchar_t *path, const char *mode, int share)
 		CloseHandle(handle);
 		return NULL;
 	}
-	Stream *stream = new_stream(handle, fd, text & MODE_TEXT, (flags & 3) != 0);
+	Stream *stream = new_stream(handle, fd, (flags & 3) != 0);
 	if (!stream) {
 		_close(fd);
 		return NULL;
@@ -422,7 +442,7 @@ CRT void *fopen(const char *path, const char *mode) { return _fsopen(path, mode,
 
 CRT void *_wfsopen(const wchar_t *path, const wchar_t *mode, int share)
 {
-	char narrow[8];
+	char narrow[40];
 	size_t at = 0;
 	while (mode[at] && at + 1 < sizeof narrow) {
 		narrow[at] = mode[at] < 128 ? (char)mode[at] : '?';
@@ -443,7 +463,7 @@ CRT void *_fdopen(int fd, const char *mode)
 		set_errno(9);
 		return NULL;
 	}
-	return new_stream(entry->handle, fd, entry->text, (flags & 3) != 0);
+	return new_stream(entry->handle, fd, (flags & 3) != 0);
 }
 
 /* Pending read-ahead is returned to the file position before anything else touches it. */
@@ -457,11 +477,40 @@ static void discard_read_ahead(Stream *stream)
 	stream->buffer_length = stream->buffer_position = 0;
 }
 
+static BOOL stream_text(const Stream *stream)
+{
+	const Descriptor *const entry = descriptor_of(stream->index);
+	return entry && entry->text;
+}
+
+static BOOL stream_holds_units(const Stream *stream)
+{
+	const Descriptor *const entry = descriptor_of(stream->index);
+	return entry && entry->form == FORM_UTF16;
+}
+
+/* Whether what is written is wide characters for the console, which takes them as they are. */
+static BOOL stream_shows_wide(const Stream *stream)
+{
+	const Descriptor *const entry = descriptor_of(stream->index);
+	DWORD mode;
+	return entry && entry->form >= FORM_UTF8 && GetConsoleMode(stream->handle, &mode);
+}
+
+static int encode_wide(Stream *stream, wchar_t c, char *bytes)
+{
+	if (stream_shows_wide(stream)) {
+		memcpy(bytes, &c, 2);
+		return 2;
+	}
+	return encode_unit(descriptor_of(stream->index), c, bytes);
+}
+
 static void stream_prepare_write(Stream *stream)
 {
 	if (stream->index > 2 || stream->buffer_length)
 		discard_read_ahead(stream);
-	stream->pushed = -1;
+	stream->pushed_count = 0;
 	const Descriptor *const entry = descriptor_of(stream->index);
 	if (entry && entry->append)
 		SetFilePointer(stream->handle, 0, NULL, FILE_END);
@@ -483,6 +532,30 @@ static BOOL fill_stream(Stream *stream)
 	}
 	stream->buffer_length = got;
 	return TRUE;
+}
+
+/* Bytes put back, of which the last comes first. */
+static void push_byte(Stream *stream, unsigned char byte)
+{
+	stream->pushed = stream->pushed << 8 | byte;
+	++stream->pushed_count;
+	stream->end_of_file = 0;
+}
+
+static int take_pushed(Stream *stream)
+{
+	const int byte = stream->pushed & 0xff;
+	stream->pushed >>= 8;
+	--stream->pushed_count;
+	return byte;
+}
+
+/* A byte as the file has it. */
+static int stream_byte(Stream *stream)
+{
+	if (stream->pushed_count)
+		return take_pushed(stream);
+	return stream->buffer_position == stream->buffer_length && !fill_stream(stream) ? -1 : stream->buffer[stream->buffer_position++];
 }
 
 static int stream_get(Stream *stream)
