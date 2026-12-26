@@ -58,3 +58,87 @@ static void show_numbers(HDC canvas)
 	realization about = {sizeof about};
 	note(" %d\n", long_info(NULL, &about));
 }
+
+static void show_file(HDC canvas)
+{
+	realization about = {sizeof about}, again = {sizeof again};
+	file_info info;
+	SIZE_T needed = 0;
+	DWORD error;
+	BOOL done;
+	long_info(canvas, &about);
+	long_info(canvas, &again);
+	note("the same %d\n", about.instance == again.instance);
+	memset(&info, 0, sizeof info);
+	done = about_file(about.instance, 0, &info, sizeof info, &needed);
+	const HANDLE file = CreateFileW(info.path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	LARGE_INTEGER size = {{0}};
+	FILETIME written = {0};
+	DWORD got = 0;
+	GetFileSizeEx(file, &size);
+	GetFileTime(file, NULL, NULL, &written);
+	ReadFile(file, from_disk, sizeof from_disk, &got, NULL);
+	CloseHandle(file);
+	note("file %d", done);
+	note(" opens %d", file != INVALID_HANDLE_VALUE);
+	note(" size %d", size.QuadPart == info.size.QuadPart);
+	note(" time %d", !CompareFileTime(&written, &info.time));
+	note(" needed %d", (int)(needed - lstrlenW(info.path) * sizeof(WCHAR)));
+	note("\n");
+	const DWORD whole = GetFontData(canvas, 0, 0, NULL, 0);
+	GetFontData(canvas, 0, 0, from_context, sizeof from_context);
+	done = file_data(about.instance, 0, 0, from_font, sizeof from_font);
+	note("data %d", done);
+	note(" %d", whole == info.size.LowPart);
+	note(" %d", !memcmp(from_font, from_context, sizeof from_font));
+	note(" %d", !memcmp(from_font, from_disk, sizeof from_font));
+	note("\n");
+
+	const SIZE_T full = needed;
+	const SIZE_T rooms[] = {0, 8, 16, 18, full - 1, full};
+	for (int at = 0; at < ARRAYSIZE(rooms); ++at) {
+		needed = 7;
+		SetLastError(0xbeef);
+		done = about_file(about.instance, 0, &info, rooms[at], &needed);
+		error = GetLastError();
+		note("room %d: %d %lu", at, done, done ? 0 : error);
+		note(" %d\n", needed == full);
+	}
+	SetLastError(0xbeef);
+	needed = 7;
+	done = about_file(about.instance, 0, NULL, 0, &needed);
+	error = GetLastError();
+	note("nowhere %d %lu", done, error);
+	note(" %d\n", needed == full);
+	SetLastError(0xbeef);
+	done = about_file(0xdeadbeef, 0, &info, sizeof info, &needed);
+	error = GetLastError();
+	note("nobody %d %lu\n", done, error);
+	SetLastError(0xbeef);
+	done = about_file(about.instance, 5, &info, sizeof info, &needed);
+	error = GetLastError();
+	note("fifth %d %lu\n", done, error);
+
+	SetLastError(0xbeef);
+	done = file_data(about.instance, 0, 0, NULL, 0);
+	error = GetLastError();
+	note("nothing %d %lu\n", done, error);
+	SetLastError(0xbeef);
+	done = file_data(about.instance, 0, 0, NULL, 4);
+	error = GetLastError();
+	note("no buffer %d %lu\n", done, error);
+	const struct {
+		DWORD font, file;
+		UINT64 offset;
+		SIZE_T size;
+	} asked[] = {{about.instance, 0, 0, 0}, {about.instance, 0, 4, 4}, {about.instance, 0, whole - 4, 4}, {about.instance, 0, whole - 4, 5}, {about.instance, 0, whole, 1},
+		{about.instance, 0, whole, 0}, {about.instance, 0, ~(UINT64)0, 1}, {about.instance, 5, 0, 4}, {0xdeadbeef, 0, 0, 4}, {0xdeadbeef, 0, 0, 0}};
+	for (int at = 0; at < ARRAYSIZE(asked); ++at) {
+		memset(from_font, 0xcc, sizeof from_font);
+		SetLastError(0xbeef);
+		done = file_data(asked[at].font, asked[at].file, asked[at].offset, from_font, asked[at].size);
+		error = GetLastError();
+		note("ask %d: %d %lu", at, done, done ? 0 : error);
+		note(" %d\n", from_font[0] == 0xcc && from_font[1] == 0xcc);
+	}
+}
