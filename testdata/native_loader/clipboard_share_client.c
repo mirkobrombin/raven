@@ -231,3 +231,78 @@ static DWORD WINAPI on_thread(void *what)
 	}
 	return 0;
 }
+
+static void run_thread(int what)
+{
+	const HANDLE thread = CreateThread(NULL, 0, on_thread, (void *)(INT_PTR)what, 0, NULL);
+	while (MsgWaitForMultipleObjects(1, &thread, FALSE, 5000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+		turn();
+	CloseHandle(thread);
+}
+
+static void run_child(const WCHAR *what)
+{
+	WCHAR path[MAX_PATH], line[MAX_PATH + 20];
+	STARTUPINFOW start = {sizeof start};
+	PROCESS_INFORMATION child;
+	DWORD code = 99;
+	GetModuleFileNameW(NULL, path, MAX_PATH);
+	wsprintfW(line, L"\"%s\" %s", path, what);
+	if (!CreateProcessW(path, line, NULL, NULL, FALSE, 0, NULL, NULL, &start, &child)) {
+		note("no child %d\n", GetLastError());
+		return;
+	}
+	while (MsgWaitForMultipleObjects(1, &child.hProcess, FALSE, 15000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+		turn();
+	GetExitCodeProcess(child.hProcess, &code);
+	note(" child answers %x\n", code);
+	CloseHandle(child.hThread);
+	CloseHandle(child.hProcess);
+}
+
+/* The other process: its answers are the bits of its exit code. */
+static UINT as_child(const WCHAR *what)
+{
+	UINT code = 0;
+	switch (*what) {
+	case 't': {
+		/* Text that another process has, rendered for this one. */
+		if (!opened(NULL))
+			return 0x100;
+		const WCHAR *const text = GetClipboardData(CF_UNICODETEXT);
+		if (text)
+			code = 1 | (GlobalSize((HGLOBAL)text) == 20) << 1 | (text[3] == 0xe9 && text[4] == 0x3b1) << 2;
+		const char *const narrow = GetClipboardData(CF_TEXT);
+		if (narrow)
+			code |= 8 | (GlobalSize((HGLOBAL)narrow) == 10) << 4 | (narrow[4] == '?') << 5;
+		code |= (GetClipboardOwner() != NULL) << 6 | (CountClipboardFormats() == 4) << 7;
+		CloseClipboard();
+		return code;
+	}
+	case 'g':
+		/* Takes it over and leaves something of its own there. */
+		code = opened(NULL);
+		code |= EmptyClipboard() << 1 | (SetClipboardData(CF_TEXT, narrow_text()) != NULL) << 2;
+		return code;
+	case 'p':
+		/* Puts something on a clipboard that somebody else has open. */
+		SetLastError(0);
+		code = SetClipboardData(CF_TEXT, narrow_text()) != NULL;
+		return code | GetLastError() << 4;
+	case 'b': {
+		BITMAP shape = {0};
+		PALETTEENTRY entry = {0};
+		code = opened(NULL);
+		const HANDLE bitmap = GetClipboardData(CF_BITMAP), palette = GetClipboardData(CF_PALETTE), enhanced = GetClipboardData(CF_ENHMETAFILE);
+		const METAFILEPICT *const picture = GetClipboardData(CF_METAFILEPICT);
+		if (bitmap && GetObjectW(bitmap, sizeof shape, &shape))
+			code |= (shape.bmWidth == 13) << 1 | (shape.bmHeight == 17) << 2 | (shape.bmBitsPixel == 1) << 3;
+		if (palette && GetPaletteEntries(palette, 0, 1, &entry))
+			code |= (entry.peRed == 0x12) << 4;
+		code |= (GetObjectType(enhanced) == OBJ_ENHMETAFILE) << 5 | (picture && GetObjectType(picture->hMF) == OBJ_METAFILE) << 6;
+		CloseClipboard();
+		return code;
+	}
+	}
+	return 0x1000;
+}
