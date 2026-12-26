@@ -165,3 +165,75 @@ static DWORD get(const colours *self, const pixel_kind *kind, const BYTE *line, 
 	return kind->masks[1] == 0x7e0 ? widen(value & 31, 5) | widen(value >> 5 & 63, 6) << 8 | widen(value >> 11, 5) << 16 :
 		widen(value & 31, 5) | widen(value >> 5 & 31, 5) << 8 | widen(value >> 10 & 31, 5) << 16;
 }
+
+static void put(const colours *self, const pixel_kind *kind, BYTE *line, LONG at, DWORD value)
+{
+	BYTE *const bytes = line + at * kind->bits / 8;
+	if (kind->bits == 32)
+		*(UNALIGNED DWORD *)bytes = value;
+	else if (kind->bits == 24) {
+		bytes[0] = value;
+		bytes[1] = value >> 8;
+		bytes[2] = value >> 16;
+	} else if (kind->bits == 8)
+		*bytes = self->nearest[(value >> 9 & 0x7c00) | (value >> 6 & 0x3e0) | (value >> 3 & 31)];
+	else
+		*(UNALIGNED WORD *)bytes = kind->masks[1] == 0x7e0 ? (value >> 8 & 0xf800) | (value >> 5 & 0x7e0) | (value >> 3 & 31) :
+			(value >> 9 & 0x7c00) | (value >> 6 & 0x3e0) | (value >> 3 & 31);
+}
+
+/* The line of a picture, counted from the top. */
+static BYTE *line_of(BYTE *bytes, const BITMAPINFOHEADER *header, LONG at)
+{
+	const LONG height = magnitude(header->biHeight);
+	return bytes + (SIZE_T)size_of_lines(header->biWidth, 1, header->biBitCount) * (header->biHeight > 0 ? height - 1 - at : at);
+}
+
+static HRESULT colours_convert(converter *self, IMediaSample *sample)
+{
+	const AM_MEDIA_TYPE *const input = &input_of(self)->type;
+	const BITMAPINFOHEADER *const from = header_of(input);
+	const BOOL last = IMediaSample_IsDiscontinuity(sample) == S_OK;
+	REFERENCE_TIME start, stop;
+	LONGLONG first, end;
+	IMediaSample *next;
+	BYTE *bytes, *out;
+	HRESULT status;
+	if (FAILED(status = IMediaSample_GetPointer(sample, &bytes)))
+		return status;
+	if (IMediaSample_GetActualDataLength(sample) < size_of_lines(from->biWidth, from->biHeight, from->biBitCount))
+		return VFW_E_BUFFER_UNDERFLOW;
+	if (FAILED(status = take_output(self, &next)))
+		return status;
+	const BITMAPINFOHEADER *const to = header_of(&output_of(self)->type);
+	const pixel_kind *const got = kind_of(input), *const wanted = kind_of(&output_of(self)->type);
+	if (IMediaSample_GetSize(next) < colours_room(self))
+		status = VFW_E_BUFFER_OVERFLOW;
+	else if (SUCCEEDED(status = IMediaSample_GetPointer(next, &out))) {
+		for (LONG line = 0; line < magnitude(from->biHeight); ++line) {
+			const BYTE *const source = line_of(bytes, from, line);
+			BYTE *const target = line_of(out, to, line);
+			for (LONG at = 0; at < from->biWidth; ++at)
+				put((colours *)self, wanted, target, at, get((colours *)self, got, source, at));
+		}
+		const HRESULT timed = IMediaSample_GetTime(sample, &start, &stop);
+		IMediaSample_SetActualDataLength(next, colours_room(self));
+		IMediaSample_SetTime(next, SUCCEEDED(timed) ? &start : NULL, timed == S_OK ? &stop : NULL);
+		if (IMediaSample_GetMediaTime(sample, &first, &end) == S_OK)
+			IMediaSample_SetMediaTime(next, &first, &end);
+		IMediaSample_SetSyncPoint(next, IMediaSample_IsSyncPoint(sample) == S_OK);
+		IMediaSample_SetPreroll(next, IMediaSample_IsPreroll(sample) == S_OK);
+		IMediaSample_SetDiscontinuity(next, last);
+		status = deliver(output_of(self), next);
+	}
+	IMediaSample_Release(next);
+	return status;
+}
+
+static const conversion colours_how = {.input_name = L"Input", .output_name = L"XForm Out", .takes = colours_takes, .gives = colours_gives, .offer = colours_offer,
+	.room = colours_room, .begin = colours_begin, .convert = colours_convert};
+
+HRESULT make_colours(IUnknown *outer, REFIID iid, void **out)
+{
+	return hand_over((filter *)make_converter(sizeof(colours), &CLSID_Colour, outer, &colours_how), iid, out);
+}
