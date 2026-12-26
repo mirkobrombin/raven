@@ -364,3 +364,87 @@ static void name_done(struct name *name)
 		SetLastError(error);
 	}
 }
+
+/* A class tells its menu's name for as long as the program runs. */
+static const char *kept_name(const WCHAR *text)
+{
+	static struct kept { struct kept *next; char text[1]; } *all;
+	static SRWLOCK lock = SRWLOCK_INIT;
+	if ((ULONG_PTR)text < 0x10000)
+		return (const char *)text;
+	const int size = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+	struct kept *made = HeapAlloc(GetProcessHeap(), 0, sizeof *made + size), *at;
+	if (!made)
+		return NULL;
+	WideCharToMultiByte(CP_ACP, 0, text, -1, made->text, size, NULL, NULL);
+	AcquireSRWLockExclusive(&lock);
+	for (at = all; at && lstrcmpA(at->text, made->text); at = at->next)
+		;
+	if (at)
+		HeapFree(GetProcessHeap(), 0, made);
+	else {
+		made->next = all;
+		at = all = made;
+	}
+	ReleaseSRWLockExclusive(&lock);
+	return at->text;
+}
+
+ATOM WINAPI RegisterClassExA(const WNDCLASSEXA *definition)
+{
+	struct name name, menu;
+	WNDCLASSEXW made = *(const WNDCLASSEXW *)definition;
+	made.lpszClassName = wide_name(&name, definition->lpszClassName);
+	made.lpszMenuName = wide_name(&menu, definition->lpszMenuName);
+	made.lpfnWndProc = face_taking_wide(definition->lpfnWndProc);
+	const ATOM atom = RegisterClassExW(&made);
+	name_done(&name);
+	name_done(&menu);
+	return atom;
+}
+
+ATOM WINAPI RegisterClassA(const WNDCLASSA *definition)
+{
+	struct name name, menu;
+	WNDCLASSW made = *(const WNDCLASSW *)definition;
+	made.lpszClassName = wide_name(&name, definition->lpszClassName);
+	made.lpszMenuName = wide_name(&menu, definition->lpszMenuName);
+	made.lpfnWndProc = face_taking_wide(definition->lpfnWndProc);
+	const ATOM atom = RegisterClassW(&made);
+	name_done(&name);
+	name_done(&menu);
+	return atom;
+}
+
+BOOL WINAPI GetClassInfoExA(HINSTANCE instance, LPCSTR class_name, LPWNDCLASSEXA definition)
+{
+	struct name name;
+	const BOOL found = GetClassInfoExW(instance, wide_name(&name, class_name), (WNDCLASSEXW *)definition);
+	name_done(&name);
+	if (found) {
+		definition->lpfnWndProc = face_taking_narrow(definition->lpfnWndProc);
+		definition->lpszMenuName = kept_name((const WCHAR *)definition->lpszMenuName);
+		definition->lpszClassName = class_name;
+	}
+	return found;
+}
+
+BOOL WINAPI GetClassInfoA(HINSTANCE instance, LPCSTR class_name, LPWNDCLASSA definition)
+{
+	struct name name;
+	const BOOL found = GetClassInfoW(instance, wide_name(&name, class_name), (WNDCLASSW *)definition);
+	name_done(&name);
+	if (found) {
+		definition->lpfnWndProc = face_taking_narrow(definition->lpfnWndProc);
+		definition->lpszMenuName = kept_name((const WCHAR *)definition->lpszMenuName);
+		definition->lpszClassName = class_name;
+	}
+	return found;
+}
+
+void ansi_mark(HWND window)
+{
+	const WNDPROC marked = face_marked((WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC));
+	if (marked)
+		SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)marked);
+}
