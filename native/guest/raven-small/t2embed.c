@@ -517,3 +517,93 @@ EXPORT LONG WINAPI TTEmbedFontEx(HDC canvas, ULONG flags, ULONG charset, ULONG *
 	HeapFree(GetProcessHeap(), 0, narrow);
 	return error;
 }
+
+/* One font of a file with several, by itself. */
+static BOOL take_face(byte_buffer *file, DWORD face)
+{
+	font_table tables[MOST_FONT_TABLES];
+	byte_buffer alone = {0};
+	if (file->size < FONT_HEADER || get32(file->bytes) != FONT_TAG('t', 't', 'c', 'f'))
+		return !face;
+	if (face >= get32(file->bytes + 8) || face >= (file->size - FONT_HEADER) / 4)
+		return FALSE;
+	const DWORD place = get32(file->bytes + FONT_HEADER + face * 4), count = place <= file->size - FONT_HEADER ? get16(file->bytes + place + 4) : 0;
+	if (!count || count > MOST_FONT_TABLES || count * FONT_ENTRY > file->size - place - FONT_HEADER)
+		return FALSE;
+	for (DWORD at = 0; at < count; ++at) {
+		const BYTE *const entry = file->bytes + place + FONT_HEADER + at * FONT_ENTRY;
+		tables[at].tag = get32(entry);
+		tables[at].bytes = file->bytes + get32(entry + 8);
+		tables[at].size = get32(entry + 12);
+		if (get32(entry + 8) > file->size || tables[at].size > file->size - get32(entry + 8))
+			return FALSE;
+	}
+	if (!write_tables(get32(file->bytes + place), tables, count, &alone)) {
+		buffer_free(&alone);
+		return FALSE;
+	}
+	buffer_free(file);
+	*file = alone;
+	return TRUE;
+}
+
+EXPORT LONG WINAPI TTEmbedFontFromFileA(HDC canvas, LPCSTR path, USHORT face, ULONG flags, ULONG charset, ULONG *kind, ULONG *status, stream_call write, void *stream, USHORT *list,
+	USHORT count, USHORT language, place_name *place)
+{
+	const embedding asked = {canvas, flags, charset, kind, status, write, stream, list, count, language, place};
+	byte_buffer font = {0};
+	DWORD read = 0;
+	LONG error = check(&asked);
+	if (error)
+		return error;
+	const HANDLE file = path ? CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+	if (file == INVALID_HANDLE_VALUE)
+		return NO_FILE;
+	const DWORD size = GetFileSize(file, NULL);
+	BYTE *const bytes = size != INVALID_FILE_SIZE ? buffer_room(&font, size) : NULL;
+	const BOOL whole = bytes && ReadFile(file, bytes, size, &read, NULL) && read == size;
+	CloseHandle(file);
+	error = !whole ? 0xc : !take_face(&font, face) ? 0x18 : write_document(&asked, &font);
+	/* Fonts of files are told as ones with some characters, though they are whole. */
+	if (!error)
+		*status |= STATUS_SUBSET;
+	buffer_free(&font);
+	return error;
+}
+
+/* ---- reading ---- */
+
+typedef struct {
+	stream_call read;
+	void *stream;
+	BOOL failed;
+} document_reader;
+
+static void read_bytes(document_reader *self, void *out, DWORD size)
+{
+	if (size && !self->failed && self->read(self->stream, out, size) != size)
+		self->failed = TRUE;
+	if (self->failed)
+		memset(out, 0, size);
+}
+
+static DWORD read_short(document_reader *self)
+{
+	WORD value;
+	read_bytes(self, &value, sizeof value);
+	return value;
+}
+
+static DWORD read_long(document_reader *self)
+{
+	DWORD value;
+	read_bytes(self, &value, sizeof value);
+	return value;
+}
+
+static void skip_bytes(document_reader *self, DWORD size)
+{
+	BYTE nothing[256];
+	for (DWORD part; size && !self->failed; size -= part)
+		read_bytes(self, nothing, part = min(size, sizeof nothing));
+}
