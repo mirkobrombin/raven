@@ -1519,3 +1519,37 @@ static BOOL pack_font(const BYTE *bytes, font_table *tables, DWORD count, outlin
 	}
 	return !out->failed;
 }
+
+BOOL microtype_pack(const BYTE *bytes, DWORD size, byte_buffer *packed)
+{
+	font_table tables[MOST_FONT_TABLES];
+	outline_writer outlines = {{0}};
+	byte_buffer font = {0};
+	const DWORD count = read_tables(bytes, size, tables);
+	BOOL made = count && pack_font(bytes, tables, count, &outlines, &font);
+	if (made) {
+		buffer_room(packed, PACKED_HEADER);
+		made = write_block(&font, packed);
+		const DWORD second = packed->size;
+		made = made && write_block(&outlines.pushed, packed);
+		const DWORD third = packed->size;
+		made = made && write_block(&outlines.code, packed) && third < 1 << 24;
+		if (made) {
+			/* How far back a copy may reach, which readers may take as the room they need. */
+			const DWORD reach = PRELOADED + max(font.size, max(outlines.pushed.size, outlines.code.size)) + 256;
+			packed->bytes[0] = PACKED_VERSION;
+			put24(packed->bytes + 1, min(reach, 0xffffff));
+			put24(packed->bytes + 4, second);
+			put24(packed->bytes + 7, third);
+		}
+	}
+	buffer_free(&font);
+	buffer_free(&outlines.outlines);
+	buffer_free(&outlines.pushed);
+	buffer_free(&outlines.code);
+	if (outlines.values.values)
+		HeapFree(GetProcessHeap(), 0, outlines.values.values);
+	if (outlines.points.points)
+		HeapFree(GetProcessHeap(), 0, outlines.points.points);
+	return made;
+}
