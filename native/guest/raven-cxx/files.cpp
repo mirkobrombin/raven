@@ -188,3 +188,88 @@ OLDER_EXPORT int __cdecl _Link(const wchar_t *existing, const wchar_t *name)
 {
 	return existing && name ? result_of(CreateHardLinkW(name, existing, nullptr)) : ERROR_INVALID_PARAMETER;
 }
+
+OLDER_EXPORT int __cdecl _Link(const char *existing, const char *name)
+{
+	return _Link(static_cast<const wchar_t *>(Widened(existing)), static_cast<const wchar_t *>(Widened(name)));
+}
+
+OLDER_EXPORT int __cdecl _Symlink(const wchar_t *existing, const wchar_t *name)
+{
+	return existing && name ? result_of(CreateSymbolicLinkW(name, existing, 0)) : ERROR_INVALID_PARAMETER;
+}
+
+OLDER_EXPORT int __cdecl _Symlink(const char *existing, const char *name)
+{
+	return _Symlink(static_cast<const wchar_t *>(Widened(existing)), static_cast<const wchar_t *>(Widened(name)));
+}
+
+OLDER_EXPORT int __cdecl _Unlink(const wchar_t *path)
+{
+	return result_of(DeleteFileW(path));
+}
+
+OLDER_EXPORT int __cdecl _Unlink(const char *path)
+{
+	return _Unlink(static_cast<const wchar_t *>(Widened(path)));
+}
+
+OLDER_EXPORT file_type __cdecl _Stat(const wchar_t *path, int &error)
+{
+	const DWORD attributes = path ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+	error = path ? 0 : ERROR_INVALID_PARAMETER;
+	if (attributes != INVALID_FILE_ATTRIBUTES)
+		return type_of(attributes);
+	if (!path)
+		return status_unknown;
+	switch (const DWORD reason = GetLastError()) {
+	case ERROR_FILE_NOT_FOUND:
+	case ERROR_PATH_NOT_FOUND:
+	case ERROR_BAD_NETPATH:
+	case ERROR_INVALID_NAME:
+	case ERROR_BAD_PATHNAME:
+		return file_not_found;
+	default:
+		error = static_cast<int>(reason);
+		return status_unknown;
+	}
+}
+
+OLDER_EXPORT file_type __cdecl _Stat(const char *path, int &error)
+{
+	return _Stat(static_cast<const wchar_t *>(Widened(path)), error);
+}
+
+OLDER_EXPORT file_type __cdecl _Lstat(const wchar_t *path, int &error)
+{
+	return _Stat(path, error);
+}
+
+OLDER_EXPORT file_type __cdecl _Lstat(const char *path, int &error)
+{
+	return _Stat(path, error);
+}
+
+OLDER_EXPORT unsigned long long __cdecl _File_size(const wchar_t *path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	return GetFileAttributesExW(path, GetFileExInfoStandard, &data) ? static_cast<unsigned long long>(data.nFileSizeHigh) << 32 | data.nFileSizeLow : 0;
+}
+
+OLDER_EXPORT unsigned long long __cdecl _File_size(const char *path)
+{
+	return _File_size(static_cast<const wchar_t *>(Widened(path)));
+}
+
+OLDER_EXPORT space_info __cdecl _Statvfs(const wchar_t *path)
+{
+	ULARGE_INTEGER available, total, unused;
+	if (!path || !GetDiskFreeSpaceExW(path, &available, &total, &unused))
+		return {};
+	return {total.QuadPart, unused.QuadPart, available.QuadPart};
+}
+
+OLDER_EXPORT space_info __cdecl _Statvfs(const char *path)
+{
+	return _Statvfs(static_cast<const wchar_t *>(Widened(path)));
+}
