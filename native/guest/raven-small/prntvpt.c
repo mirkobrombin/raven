@@ -96,3 +96,100 @@ static DEVMODEW *settings_of(const provider *self, const DEVMODEW *asked)
 	CoTaskMemFree(made);
 	return NULL;
 }
+
+/* ---- writing ---- */
+
+typedef struct {
+	char *text;
+	DWORD size, room;
+	BOOL failed;
+} text_buffer;
+
+static void add_bytes(text_buffer *self, const char *text, DWORD size)
+{
+	if (self->failed)
+		return;
+	if (self->size + size > self->room) {
+		const DWORD room = (self->size + size) * 2 + 1024;
+		char *const grown = CoTaskMemRealloc(self->text, room);
+		if (!grown) {
+			self->failed = TRUE;
+			return;
+		}
+		self->text = grown;
+		self->room = room;
+	}
+	memcpy(self->text + self->size, text, size);
+	self->size += size;
+}
+
+static void add(text_buffer *self, const char *text) { add_bytes(self, text, lstrlenA(text)); }
+
+static void add_number(text_buffer *self, int value)
+{
+	char text[16];
+	add_bytes(self, text, wsprintfA(text, "%d", value));
+}
+
+/* Text of the driver, with what has a meaning in XML written out. */
+static void add_text(text_buffer *self, const WCHAR *text)
+{
+	for (; *text; ++text) {
+		char bytes[4];
+		if (*text == '<')
+			add(self, "&lt;");
+		else if (*text == '&')
+			add(self, "&amp;");
+		else if (*text < 0xd800 || *text > 0xdfff)
+			add_bytes(self, bytes, WideCharToMultiByte(CP_UTF8, 0, text, 1, bytes, sizeof bytes, NULL, NULL));
+	}
+}
+
+static void begin(text_buffer *self, const char *element, const char *name)
+{
+	add(self, "<psf:");
+	add(self, element);
+	add(self, " name=\"");
+	add(self, name);
+	add(self, "\">");
+}
+
+static void end(text_buffer *self, const char *element)
+{
+	add(self, "</psf:");
+	add(self, element);
+	add(self, ">");
+}
+
+static void add_value(text_buffer *self, const char *element, const char *name, const char *type, const char *text, int number)
+{
+	begin(self, element, name);
+	add(self, "<psf:Value xsi:type=\"xsd:");
+	add(self, type);
+	add(self, "\">");
+	if (text)
+		add(self, text);
+	else
+		add_number(self, number);
+	add(self, "</psf:Value>");
+	end(self, element);
+}
+
+static void scored(text_buffer *self, const char *name, int value) { add_value(self, "ScoredProperty", name, "integer", NULL, value); }
+
+static void shown_name(text_buffer *self, const WCHAR *name)
+{
+	begin(self, "Property", "psk:DisplayName");
+	add(self, "<psf:Value xsi:type=\"xsd:string\">");
+	add_text(self, name);
+	add(self, "</psf:Value>");
+	end(self, "Property");
+}
+
+static void begin_document(text_buffer *self, const char *root)
+{
+	add(self, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<psf:");
+	add(self, root);
+	add(self, " xmlns:psf=\"" FRAMEWORK "\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" version=\"1\" xmlns:ns0000=\"" OWN_NAMES
+		"\" xmlns:psk=\"" KEYWORDS "\">");
+}
