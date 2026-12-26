@@ -316,3 +316,59 @@ static void refusals(ID3DX10Sprite *sprite)
 	result = CALL(sprite, End);
 	note(" %x\n", result);
 }
+
+static void states(ID3DX10Sprite *sprite)
+{
+	static const UINT flags[] = {0, SPRITE_SAVE_STATE};
+	sprite_piece piece = piece_at(0, 0, 1, 1, plain);
+	for (int own = 0; own < 2; ++own)
+		for (int index = 0; index < ARRAYSIZE(flags); ++index) {
+			start();
+			if (own)
+				set_own_state();
+			note("states %d %x\n", own, flags[index]);
+			show_state("before");
+			CALL(sprite, Begin, flags[index]);
+			show_state("begun");
+			CALL(sprite, DrawSpritesBuffered, &piece, 1);
+			show_state("drawn");
+			CALL(sprite, Flush);
+			show_state("flushed");
+			CALL(sprite, DrawSpritesImmediate, &piece, 1, 0, 0);
+			show_state("at once");
+			CALL(sprite, End);
+			show_state("ended");
+			show_canvas("canvas");
+		}
+	start();
+	set_own_state();
+	CALL(sprite, DrawSpritesImmediate, &piece, 1, 0, 0);
+	show_state("outside");
+	show_canvas("canvas");
+	/* What the program sets after the start. */
+	start();
+	CALL(sprite, Begin, 0);
+	set_own_state();
+	CALL(sprite, DrawSpritesBuffered, &piece, 1);
+	CALL(sprite, End);
+	show_state("set within");
+	show_canvas("canvas");
+}
+
+static D3DXMATRIX camera, lens;
+
+static void draw_all(const char *what, UINT flags, sprite_piece *pieces, UINT count)
+{
+	ID3DX10Sprite *sprite = NULL;
+	start();
+	D3DX10CreateSprite(device, 0, &sprite);
+	CALL(sprite, SetViewTransform, &camera);
+	CALL(sprite, SetProjectionTransform, &lens);
+	CALL(sprite, Begin, flags);
+	HRESULT result = CALL(sprite, DrawSpritesBuffered, pieces, count);
+	note("%s %x", what, result);
+	result = CALL(sprite, End);
+	note(" %x ", result);
+	show_canvas("canvas");
+	CALL(sprite, Release);
+}
