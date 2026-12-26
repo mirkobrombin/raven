@@ -68,7 +68,7 @@ bool valid_sid(ApiCall &call, uint64_t sid)
 		return false;
 	try {
 		const auto header = call.read(sid, 2);
-		return header[0] == 1 && header[1] >= 1 && header[1] <= 15;
+		return header[0] == 1 && header[1] <= 15;
 	} catch (const ApiFault &) {
 		return false;
 	}
@@ -1098,11 +1098,33 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		case 34: sid = make_sid(5, {32, 552}); break;
 		case 35: sid = make_sid(5, {32, 554}); break;
 		case 36: sid = make_sid(5, {32, 555}); break;
+		case 51: sid = make_sid(5, {64, 10}); break;
+		case 52: sid = make_sid(5, {64, 21}); break;
+		case 53: sid = make_sid(5, {64, 14}); break;
+		case 54: sid = make_sid(5, {15}); break;
+		case 55: sid = make_sid(5, {1000}); break;
+		case 56: sid = make_sid(5, {32, 557}); break;
+		case 57: sid = make_sid(5, {32, 558}); break;
+		case 58: sid = make_sid(5, {32, 559}); break;
+		case 59: sid = make_sid(5, {32, 560}); break;
+		case 60: sid = make_sid(5, {32, 561}); break;
+		case 61: sid = make_sid(5, {32, 562}); break;
+		case 62: sid = make_sid(5, {32, 568}); break;
+		case 63: sid = make_sid(5, {17}); break;
+		case 64: sid = make_sid(5, {32, 569}); break;
 		case 65: sid = make_sid(16, {0}); break;
 		case 66: sid = make_sid(16, {4096}); break;
 		case 67: sid = make_sid(16, {8192}); break;
 		case 68: sid = make_sid(16, {12288}); break;
 		case 69: sid = make_sid(16, {16384}); break;
+		case 70: sid = make_sid(5, {33}); break;
+		case 71: sid = make_sid(3, {4}); break;
+		case 74: sid = make_sid(5, {22}); break;
+		case 76: sid = make_sid(5, {32, 573}); break;
+		case 78: sid = make_sid(5, {32, 574}); break;
+		case 79: sid = make_sid(16, {8448}); break;
+		case 81: sid = make_sid(2, {1}); break;
+		case 84: sid = make_sid(15, {2, 1}); break;
 		default: break;
 		}
 		return sid;
