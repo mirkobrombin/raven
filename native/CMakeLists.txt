@@ -5038,6 +5038,100 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ole_manners_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${ole_manners_client})
                     set_tests_properties(native_ole_manners_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
                         FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-manners-prefix${width})
+                    set(time_zones_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(time_zones_client ${CMAKE_CURRENT_BINARY_DIR}/time-zones${width}.exe)
+                    add_custom_command(OUTPUT ${time_zones_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${time_zones_client} ${time_zones_source}/time_zones_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${time_zones_source}/time_zones_client.c ${time_zones_source}/time_zones_answers.inc
+                            ${time_zones_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(time_zones_fixture${width} ALL DEPENDS ${time_zones_client})
+                    add_test(NAME native_time_zones_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${time_zones_client})
+                    set_tests_properties(native_time_zones_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/time-zones-prefix${width};TZ=UTC")
+                    set(shlwapi_lists_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(shlwapi_lists_client ${CMAKE_CURRENT_BINARY_DIR}/shlwapi-lists${width}.exe)
+                    add_custom_command(OUTPUT ${shlwapi_lists_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${shlwapi_lists_client} ${shlwapi_lists_source}/shlwapi_lists_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lshlwapi -lole32 -luuid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${shlwapi_lists_source}/shlwapi_lists_client.c ${shlwapi_lists_source}/shlwapi_lists_answers.inc
+                            ${shlwapi_lists_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(shlwapi_lists_fixture${width} ALL DEPENDS ${shlwapi_lists_client})
+                    add_test(NAME native_shlwapi_lists_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${shlwapi_lists_client})
+                    set_tests_properties(native_shlwapi_lists_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/shlwapi-lists-prefix${width}")
+                    set(memory_locks_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(memory_locks_client ${CMAKE_CURRENT_BINARY_DIR}/memory-locks${width}.exe)
+                    add_custom_command(OUTPUT ${memory_locks_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${memory_locks_client} ${memory_locks_source}/memory_locks_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -luser32 -lkernel32 -lgcc
+                        DEPENDS ${memory_locks_source}/memory_locks_client.c ${memory_locks_source}/memory_locks_answers.inc
+                            ${memory_locks_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(memory_locks_fixture${width} ALL DEPENDS ${memory_locks_client})
+                    add_test(NAME native_memory_locks_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${memory_locks_client})
+                    set_tests_properties(native_memory_locks_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/memory-locks-prefix${width}")
+                    set(small_calls_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(small_calls_client ${CMAKE_CURRENT_BINARY_DIR}/small-calls${width}.exe)
+                    add_custom_command(OUTPUT ${small_calls_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${small_calls_client} ${small_calls_source}/small_calls_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lnetapi32 -ldnsapi -lole32 -loleaut32 -loledlg -lmscms -lpdh -lgdi32 -luser32 -ladvapi32 -lkernel32 -lgcc
+                        DEPENDS ${small_calls_source}/small_calls_client.c ${small_calls_source}/small_calls_answers.inc
+                            ${small_calls_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(small_calls_fixture${width} ALL DEPENDS ${small_calls_client})
+                    add_test(NAME native_small_calls_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${small_calls_client})
+                    set_tests_properties(native_small_calls_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/small-calls-prefix${width};LIBGL_ALWAYS_SOFTWARE=1")
+                    set(font_files_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(font_files_client ${CMAKE_CURRENT_BINARY_DIR}/font-files${width}.exe)
+                    add_custom_command(OUTPUT ${font_files_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${font_files_client} ${font_files_source}/font_files_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${font_files_source}/font_files_client.c ${font_files_source}/font_files_answers.inc
+                            ${font_files_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(font_files_fixture${width} ALL DEPENDS ${font_files_client})
+                    add_test(NAME native_font_files_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${font_files_client})
+                    set_tests_properties(native_font_files_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/font-files-prefix${width}")
+                    set(trust_providers_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(trust_providers_client ${CMAKE_CURRENT_BINARY_DIR}/trust-providers${width}.exe)
+                    add_custom_command(OUTPUT ${trust_providers_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${trust_providers_client} ${trust_providers_source}/trust_providers_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lwintrust -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${trust_providers_source}/trust_providers_client.c ${trust_providers_source}/trust_providers_answers.inc
+                            ${trust_providers_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(trust_providers_fixture${width} ALL DEPENDS ${trust_providers_client})
+                    add_test(NAME native_trust_providers_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${trust_providers_client})
+                    set_tests_properties(native_trust_providers_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/trust-providers-prefix${width}")
+                    set(object_queries_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(object_queries_client ${CMAKE_CURRENT_BINARY_DIR}/object-queries${width}.exe)
+                    add_custom_command(OUTPUT ${object_queries_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${object_queries_client} ${object_queries_source}/object_queries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${object_queries_source}/object_queries_client.c ${object_queries_source}/object_queries_answers.inc
+                            ${object_queries_source}/measured_lines.h ${object_queries_source}/trust_lists_certificate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(object_queries_fixture${width} ALL DEPENDS ${object_queries_client})
+                    add_test(NAME native_object_queries_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${object_queries_client})
+                    set_tests_properties(native_object_queries_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/object-queries-prefix${width}")
+                    set(trust_lists_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(trust_lists_client ${CMAKE_CURRENT_BINARY_DIR}/trust-lists${width}.exe)
+                    add_custom_command(OUTPUT ${trust_lists_client}
                     set(snapshot_client ${CMAKE_CURRENT_BINARY_DIR}/thread-snapshot${width}.exe)
                     add_custom_command(OUTPUT ${snapshot_client}
                         COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
