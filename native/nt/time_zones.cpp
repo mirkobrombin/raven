@@ -237,3 +237,99 @@ Names names_here(int year)
 	const auto standard = from_utf8(first.name);
 	return {standard, from_utf8(second.name), standard};
 }
+
+void convert(ApiCall &call, bool to_local, bool named)
+{
+	const auto ticks = ticks_from(call.read(call[1], 16));
+	if (!ticks) {
+		call.fail(87);
+		return;
+	}
+	std::optional<uint64_t> result;
+	if (!call[0]) {
+		const int64_t moment = int64_t(*ticks);
+		// The clock of this system, whose database knows its past; a local time is looked up as if it were one of the world first.
+		int offset = zone_at(time_t((moment - int64_t(filetime_epoch_offset)) / 10000000)).offset_minutes;
+		if (!to_local)
+			offset = zone_at(time_t((moment - offset * ticks_per_minute - int64_t(filetime_epoch_offset)) / 10000000)).offset_minutes;
+		const int64_t there = moment + (to_local ? offset : -offset) * ticks_per_minute;
+		if (there >= 0)
+			result = uint64_t(there);
+	} else if (named) {
+		const auto key = call.wide(call[0] + 172, 128);
+		const auto *zone = find_zone(key);
+		if (!zone) {
+			call.fail(2);
+			return;
+		}
+		const int year = civil_from_days(int64_t(*ticks / 864000000000ULL) - 134774).year;
+		// The last year a clock can show is not one these calls take.
+		if (year < 30827)
+			result = converted(call.load<uint8_t>(call[0] + 428) ? rules_now(*zone) : rules_of(*zone, year), *ticks, to_local, true);
+	} else {
+		result = converted(rules_read(call, call[0]), *ticks, to_local, false);
+	}
+	if (!result) {
+		call.fail(87);
+		return;
+	}
+	call.write(call[2], system_time(*result));
+	call.ret(1);
+}
+
+}
+
+// SYSTEMTIME: year, month, weekday, day, hour, minute, second, milliseconds as 16-bit words.
+std::vector<uint8_t> system_time(uint64_t ticks)
+{
+	const uint64_t seconds = ticks / 10000000ULL;
+	const int64_t days = int64_t(seconds / 86400);
+	const auto civil = civil_from_days(days - 134774);
+	const uint16_t fields[8] = {uint16_t(civil.year), uint16_t(civil.month), uint16_t((days + 1) % 7), uint16_t(civil.day),
+		uint16_t(seconds % 86400 / 3600), uint16_t(seconds % 3600 / 60), uint16_t(seconds % 60), uint16_t(ticks / 10000 % 1000)};
+	std::vector<uint8_t> bytes(16);
+	std::memcpy(bytes.data(), fields, 16);
+	return bytes;
+}
+
+std::optional<uint64_t> ticks_from(std::span<const uint8_t> bytes)
+{
+	uint16_t fields[8];
+	std::memcpy(fields, bytes.data(), 16);
+	if (fields[1] < 1 || fields[1] > 12 || fields[3] < 1 || fields[3] > 31 || fields[4] > 23 || fields[5] > 59 || fields[6] > 59 || fields[7] > 999 || fields[0] < 1601)
+		return std::nullopt;
+	static constexpr int month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	const bool leap = fields[0] % 4 == 0 && (fields[0] % 100 != 0 || fields[0] % 400 == 0);
+	if (fields[3] > month_days[fields[1] - 1] + (fields[1] == 2 && leap))
+		return std::nullopt;
+	const int64_t days = days_from_civil(fields[0], fields[1], fields[3]) + 134774;
+	return (uint64_t(days) * 86400ULL + fields[4] * 3600ULL + fields[5] * 60ULL + fields[6]) * 10000000ULL + fields[7] * 10000ULL;
+}
+
+ZoneInfo zone_at(time_t instant)
+{
+	tm local{};
+	::localtime_r(&instant, &local);
+	return {int(local.tm_gmtoff / 60), local.tm_isdst > 0, local.tm_zone ? local.tm_zone : "UTC"};
+}
+
+std::u16string WindowsZone::standard_name() const { return standard ? standard : key; }
+
+std::u16string WindowsZone::daylight_name() const
+{
+	if (daylight)
+		return daylight;
+	std::u16string name(key);
+	const std::u16string_view usual = u"Standard Time";
+	if (const auto at = name.find(usual); at != name.npos)
+		name.replace(at, usual.size(), u"Daylight Time");
+	return name;
+}
+
+std::span<const WindowsZone> windows_zones() { return zones; }
+
+const WindowsZone *find_zone(std::u16string_view key)
+{
+	const auto found = std::ranges::find_if(zones, [&](const WindowsZone &zone) { return same_name(zone.key, key); });
+	return found == std::end(zones) ? nullptr : &*found;
+}
