@@ -193,3 +193,97 @@ static void begin_document(text_buffer *self, const char *root)
 	add(self, " xmlns:psf=\"" FRAMEWORK "\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" version=\"1\" xmlns:ns0000=\"" OWN_NAMES
 		"\" xmlns:psk=\"" KEYWORDS "\">");
 }
+
+/* In a list of what there is, an option also tells whether something else rules it out. */
+static void begin_option(text_buffer *self, const char *space, const char *name, BOOL listed)
+{
+	add(self, "<psf:Option name=\"");
+	add(self, space);
+	add(self, name);
+	add(self, listed ? "\" constrained=\"psk:None\">" : "\">");
+}
+
+static void begin_feature(text_buffer *self, const char *name, BOOL listed)
+{
+	begin(self, "Feature", name);
+	if (listed)
+		add_value(self, "Property", "psf:SelectionType", "QName", "psk:PickOne", 0);
+}
+
+static const char *paper_name(short number)
+{
+	for (int at = 0; at < ARRAYSIZE(papers); ++at)
+		if (papers[at].number == number)
+			return papers[at].name;
+	return NULL;
+}
+
+static void add_paper(text_buffer *self, short number, POINT size, const WCHAR *shown)
+{
+	const char *const known = paper_name(number);
+	char own[16];
+	wsprintfA(own, "Paper%d", number);
+	begin_option(self, known ? "psk:" : "ns0000:", known ? known : own, shown != NULL);
+	scored(self, "psk:MediaSizeWidth", size.x * MICRONS_PER_TENTH);
+	scored(self, "psk:MediaSizeHeight", size.y * MICRONS_PER_TENTH);
+	if (shown)
+		shown_name(self, shown);
+	end(self, "Option");
+}
+
+static void add_resolution(text_buffer *self, int across, int down, BOOL listed)
+{
+	char name[40];
+	wsprintfA(name, "Resolution%dx%d", across, down);
+	begin_option(self, "ns0000:", name, listed);
+	scored(self, "psk:ResolutionX", across);
+	scored(self, "psk:ResolutionY", down);
+	end(self, "Option");
+}
+
+static void add_color(text_buffer *self, const choice *color, BOOL listed)
+{
+	begin_option(self, "psk:", color->name, listed);
+	scored(self, "psk:DeviceBitsPerPixel", color->value == DMCOLOR_COLOR ? 24 : 1);
+	scored(self, "psk:DriverBitsPerPixel", 24);
+	end(self, "Option");
+}
+
+static void add_bin(text_buffer *self, WORD number, const WCHAR *shown)
+{
+	char own[16];
+	const char *const known = number == DMBIN_AUTO || number == DMBIN_FORMSOURCE ? "AutoSelect" : number == DMBIN_MANUAL ? "Manual" : NULL;
+	wsprintfA(own, "Bin%d", number);
+	begin_option(self, known ? "psk:" : "ns0000:", known ? known : own, shown != NULL);
+	if (shown)
+		shown_name(self, shown);
+	end(self, "Option");
+}
+
+/* The option of a setting, or all of them for a value nobody has. */
+static void add_choices(text_buffer *self, const char *feature, const choice *list, int count, int value)
+{
+	begin_feature(self, feature, value < 0);
+	for (int at = 0; at < count; ++at) {
+		if (value >= 0 && list[at].value != value)
+			continue;
+		if (list == colors) {
+			add_color(self, &list[at], value < 0);
+			continue;
+		}
+		begin_option(self, "psk:", list[at].name, value < 0);
+		end(self, "Option");
+	}
+	end(self, "Feature");
+}
+
+static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static void add_base64(text_buffer *self, const BYTE *bytes, DWORD size)
+{
+	for (DWORD at = 0; at < size; at += 3) {
+		const DWORD left = size - at, three = bytes[at] << 16 | (left > 1 ? bytes[at + 1] << 8 : 0) | (left > 2 ? bytes[at + 2] : 0);
+		const char four[] = {digits[three >> 18], digits[three >> 12 & 63], left > 1 ? digits[three >> 6 & 63] : '=', left > 2 ? digits[three & 63] : '='};
+		add_bytes(self, four, sizeof four);
+	}
+}
