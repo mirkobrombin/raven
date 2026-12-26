@@ -2112,16 +2112,19 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			first = last;
 			if (begin >= end || end > glyphs)
 				continue;
-			int32_t given = 0;
-			for (int32_t i = glyph; i < next; ++i)
-				given += widths[size_t(i)];
-			widths[size_t(next) - 1] += wanted - given;
-			change += wanted - given;
+			int32_t rest = wanted;
+			for (int32_t i = begin; i < end; ++i)
+				rest -= widths[size_t(i)];
+			for (int32_t i = begin; i < end; ++i) {
+				const int32_t share = i + 1 == end ? rest : rest / (end - i);
+				widths[size_t(i)] += share;
+				rest -= share;
+			}
 		}
 		for (size_t i = 0; i < widths.size(); ++i)
 			call.store<int32_t>(call[8] + i * 4, widths[i]);
 		if (call[7])
-			call.store<int32_t>(call[7] + 4, int32_t(call.load<int32_t>(call[7] + 4) + change));
+			call.store<int32_t>(call[7] + 4, std::accumulate(widths.begin(), widths.end(), 0) - call.load<int32_t>(call[7]) - call.load<int32_t>(call[7] + 8));
 		call.ret(0);
 	});
 	// ScriptShape(dc, cache, text, count, glyph capacity, analysis, glyphs, clusters, visual attributes, glyph count).
@@ -2139,19 +2142,17 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto text = call.read(call[2], size_t(count) * 2);
 		std::vector<uint16_t> units(static_cast<size_t>(count));
 		std::memcpy(units.data(), text.data(), text.size());
-		const auto ids = objects.text().logical_glyph_ids(shaped->definition, units);
 		auto &table = script_glyphs[std::string(shaped->definition.begin(), shaped->definition.end())];
 		table.base = objects.text().logical_glyph_count(shaped->definition);
-		// One glyph per character, and one for a surrogate pair, whose two units share its cluster.
+		const auto analysis = load_analysis(call, call[5]);
+		const auto drawn = shape_text({reinterpret_cast<const char16_t *>(units.data()), units.size()}, analysis.item(),
+			!(analysis.state & ScriptAnalysis::no_swapping), has_character(shaped->definition));
 		std::vector<uint16_t> glyphs;
 		std::vector<uint8_t> clusters(size_t(count) * 2), attributes;
-		for (int32_t index = 0; index < count;) {
-			const bool pair = units[size_t(index)] >= 0xd800 && units[size_t(index)] <= 0xdbff && index + 1 < count &&
-				units[size_t(index) + 1] >= 0xdc00 && units[size_t(index) + 1] <= 0xdfff;
-			const int32_t length = pair ? 2 : 1;
-			const std::u16string character(units.begin() + index, units.begin() + index + length);
-			uint16_t glyph = ids[size_t(index)];
-			if (!glyph && units[size_t(index)]) {
+		for (size_t index = 0; index < drawn.size(); ++index) {
+			const auto &character = drawn[index].shown;
+			uint16_t glyph = objects.text().logical_glyph_ids(shaped->definition, to_units(character)).front();
+			if (!glyph && character[0]) {
 				// A character the face lacks keeps its own identifier past the face's glyphs, while those last.
 				auto found = std::find(table.missing.begin(), table.missing.end(), character);
 				if (found == table.missing.end() && table.missing.size() < 4096) {
@@ -2164,17 +2165,22 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			} else if (glyph) {
 				table.characters.emplace(glyph, character);
 			}
-			const auto at = uint16_t(glyphs.size());
-			for (int32_t unit = index; unit < index + length; ++unit) {
-				clusters[size_t(unit) * 2] = uint8_t(at);
-				clusters[size_t(unit) * 2 + 1] = uint8_t(at >> 8);
+			const auto at = uint16_t(analysis.reversed() ? drawn.size() - 1 - index : index);
+			for (size_t unit = drawn[index].first; drawn[index].starts && unit < drawn[index].first + drawn[index].count; ++unit) {
+				clusters[unit * 2] = uint8_t(at);
+				clusters[unit * 2 + 1] = uint8_t(at >> 8);
 			}
 			glyphs.push_back(glyph);
-			// SCRIPT_VISATTR: every glyph starts its cluster; a space stretches as a blank when text is justified.
-			attributes.push_back(uint8_t(0x10 | (character == u" " ? 4 : 2)));
-			attributes.push_back(0);
-			index += length;
+			// SCRIPT_VISATTR: how it stretches, whether it starts its cluster, a mark over a letter, and one without a width.
+			attributes.push_back(uint8_t(drawn[index].justification | (drawn[index].starts ? 0x10 : 0) | (drawn[index].mark ? 0x20 : 0) |
+				(drawn[index].mark || drawn[index].hidden ? 0x40 : 0)));
 		}
+		if (analysis.reversed()) {
+			std::reverse(glyphs.begin(), glyphs.end());
+			std::reverse(attributes.begin(), attributes.end());
+		}
+		for (size_t i = attributes.size(); i-- > 0;)
+			attributes.insert(attributes.begin() + ptrdiff_t(i) + 1, 0);
 		if (size_t(capacity) < glyphs.size()) {
 			call.ret(0x8007000eU);
 			return;
@@ -2208,13 +2214,32 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				const auto cumulative = measured_advances(font->definition, to_units(*characters));
 				advances[index] = cumulative.empty() ? 0 : cumulative.back();
 			}
+		const auto attributes = call[4] ? call.read(call[4], size_t(count) * 2) : std::vector<uint8_t>(size_t(count) * 2, 0x10);
+		constexpr uint8_t starts = 0x10, diacritic = 0x20, zero_width = 0x40;
+		for (size_t index = 0; index < glyphs.size(); ++index)
+			if (attributes[index * 2] & zero_width)
+				advances[index] = 0;
+		// A mark goes over the middle of its letter: the one before it, or after it where the text runs from the right.
+		std::vector<uint8_t> offsets(size_t(count) * 8, 0);
+		const bool reversed = load_analysis(call, call[5]).reversed();
+		const uint32_t face_glyphs = objects.text().logical_glyph_count(font->definition);
+		for (size_t index = 0; index < glyphs.size(); ++index) {
+			if (!(attributes[index * 2] & diacritic) || glyphs[index] >= face_glyphs)
+				continue;
+			size_t base = index;
+			while (!(attributes[base * 2] & starts) && (reversed ? base + 1 < glyphs.size() : base > 0))
+				reversed ? ++base : --base;
+			const auto box = objects.text().logical_glyph_box(font->definition, glyphs[index]);
+			const int32_t shift = (advances[base] - box.left - box.right) / 2 - (reversed ? 0 : advances[base]);
+			std::memcpy(&offsets[index * 8], &shift, 4);
+		}
 		int64_t total = 0;
 		for (int32_t index = 0; index < count; ++index) {
 			call.store<int32_t>(call[6] + uint64_t(index) * 4, advances[size_t(index)]);
 			total += advances[size_t(index)];
 		}
 		if (call[7])
-			call.write(call[7], std::vector<uint8_t>(size_t(count) * 8, 0));
+			call.write(call[7], offsets);
 		if (call[8]) {
 			call.store<int32_t>(call[8], 0);
 			call.store<uint32_t>(call[8] + 4, uint32_t(total));
@@ -2224,8 +2249,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	});
 	// ScriptGetLogicalWidths(analysis, characters, glyphs, glyph advances, clusters, visual attributes, character widths): each run of
 	// characters that names the same first glyph is one cluster, and the advances of its glyphs, up to the next cluster's first glyph, are
-	// shared out evenly among its characters, the last taking what does not divide. Clusters run left to right, as ScriptShape makes them.
-	registry.add("ScriptGetLogicalWidths", 7, [](ApiCall &call) {
+	// shared out evenly among its characters, the last taking what does not divide.
+	registry.add("ScriptGetLogicalWidths", 7, [load_analysis](ApiCall &call) {
 		const int32_t characters = call.i32(1), glyphs = call.i32(2);
 		if (characters <= 0 || glyphs <= 0 || !call[3] || !call[4] || !call[6] || characters > 0x100000 || glyphs > 0x100000)
 			return call.ret(uint32_t(0x80070057));
@@ -2235,12 +2260,12 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			advance[size_t(index)] = call.load<int32_t>(call[3] + uint64_t(index) * 4);
 		for (int32_t index = 0; index < characters; ++index)
 			cluster[size_t(index)] = call.load<uint16_t>(call[4] + uint64_t(index) * 2);
+		const bool reversed = load_analysis(call, call[0]).reversed();
 		for (int32_t first = 0; first < characters;) {
 			int32_t last = first + 1;
 			while (last < characters && cluster[size_t(last)] == cluster[size_t(first)])
 				++last;
-			const int32_t start = std::min<int32_t>(cluster[size_t(first)], glyphs);
-			const int32_t stop = last < characters ? std::clamp<int32_t>(cluster[size_t(last)], start, glyphs) : glyphs;
+			const auto [start, stop] = cluster_glyphs(cluster, size_t(first), size_t(last), glyphs, reversed);
 			int32_t width = 0;
 			for (int32_t glyph = start; glyph < stop; ++glyph)
 				width += advance[size_t(glyph)];
@@ -2262,8 +2287,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto bytes = call.read(call[9], size_t(count) * 2);
 		std::u16string text(size_t(count), u'\0');
 		std::memcpy(text.data(), bytes.data(), bytes.size());
-		std::vector<int32_t> deltas(static_cast<size_t>(count));
-		for (int32_t index = 0; index < count; ++index)
+		std::vector<int32_t> deltas(static_cast<size_t>(count)), shifts(static_cast<size_t>(count));
+		for (int32_t index = 0; index < count; ++index) {
 			deltas[size_t(index)] = call.load<int32_t>((call[12] ? call[12] : call[11]) + uint64_t(index) * 4);
 		std::optional<DesktopRect> rect;
 		if (call[5])
