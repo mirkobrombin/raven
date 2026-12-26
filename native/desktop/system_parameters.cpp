@@ -233,3 +233,11 @@ const SystemSetting *setting_changed(uint32_t action)
 	const auto found = std::find_if(std::begin(settings), std::end(settings), [action](const SystemSetting &setting) { return action && setting.set == action; });
 	return found == std::end(settings) ? nullptr : found;
 }
+
+const SettingBlock *setting_block(uint32_t action)
+{
+	const auto found = std::find_if(std::begin(blocks), std::end(blocks), [action](const SettingBlock &block) { return block.get == action || block.set == action; });
+	return found == std::end(blocks) ? nullptr : found;
+}
+
+}
