@@ -631,6 +631,61 @@ public:
     ("inc/xlocale", r"#if !_HAS_CXX20\n(    _NODISCARD bool operator!=\(const locale& _Right\))", r"#if 1\n\g<1>", 1),
 ]
 
+# What the library of 2005 had in another way than that of 2008.
+CHANGES_2005 = [
+    # A move that went well left the state alone.
+    ("inc/istream", r"        if \(_State\) \{\n( *)    (_Myios::setstate\(_State\);)\n *\} else \{\n *_Myios::clear\(\);\n *\}", r"\g<1>\g<2>", 2),
+    # Every iterator began with the container it belongs to, which those of streams don't have.
+    ("inc/iterator", r"    (?=bool _Failed = false;|mutable streambuf_type\* _Strbuf;)", "    const void* _Container = nullptr;\n    ", 2),
+    ("inc/xlocale", r"_Getcat\(&_Psave, &_Loc\)", "_Getcat(&_Psave)", 1),
+    # Fixed and scientific together weren't hexadecimal yet but nothing at all.
+    ("inc/xlocnum", r"(_Is_hex +)= _Float_flags == \(ios_base::fixed \| ios_base::scientific\)", r"\g<1>= false", 3),
+    ("inc/xlocnum", r"\n            \} else if \(_Ffl == \(ios_base::scientific \| ios_base::fixed\)\) \{\n                _Ch = '[aA]';", "", 2),
+    ("inc/xlocnum", r"\(_Iosbase\.flags\(\) & ios_base::floatfield\) != \(ios_base::scientific \| ios_base::fixed\)", "true", 1),
+    # Categories were asked for without the locale a facet is made for, and punctuation without saying whether it is that of every locale.
+    *((name, r"static size_t (?:__CLRCALL_OR_CDECL )?_Getcat\(const (locale::)?facet\*\* (_Ppf )?= nullptr, const locale\*( _Ploc)? = nullptr\) \{",
+       r"""static size_t __cdecl _Getcat(const \g<1>facet** _Ppf = nullptr) {
+        return _Getcat(_Ppf, &locale::classic());
+    }
+
+    static size_t __cdecl _Getcat(const \g<1>facet** \g<2>, const locale*\g<3>) {""", count) for name, count in
+      (("inc/xlocale", 12), ("inc/xlocnum", 3), ("inc/xlocmon", 3), ("inc/xlocmes", 1), ("inc/xloctime", 4), ("inc/locale", 1))),
+    ("inc/xlocnum", r"    (numpunct\(const _Locinfo& _Lobj, size_t _Refs) = 0, bool _Isdef = false\)", r"""    \g<1> = 0) : numpunct(_Lobj, _Refs, false) {}
+
+    \g<1>, bool _Isdef)""", 1),
+    ("inc/xlocnum", r"    (numpunct\(const char\* _Locname, size_t _Refs) = 0, bool _Isdef = false\)", r"""    \g<1> = 0) : numpunct(_Locname, _Refs, false) {}
+
+    \g<1>, bool _Isdef)""", 1),
+    ("inc/xlocmon", r"    (_Mpunct\(const (?:_Locinfo& |char\* ))(_\w+)(, size_t _Refs, bool _Intl), bool _Isdef = false\)\n",
+     r"""    \g<1>\g<2>\g<3>) : _Mpunct(\g<2>, _Refs, _Intl, false) {}
+
+    \g<1>\g<2>\g<3>, bool _Isdef)
+""", 2),
+    ("inc/xlocmon", r"    (moneypunct\(const _Locinfo& _Lobj, size_t _Refs) = 0, bool _Isdef = false\)", r"""    \g<1> = 0) : moneypunct(_Lobj, _Refs, false) {}
+
+    \g<1>, bool _Isdef)""", 1),
+    *((name, r"    void _Init\(const _Locinfo& _Lobj, bool _Isdef = false\) \{", """    void _Init(const _Locinfo& _Lobj) {
+        _Init(_Lobj, false);
+    }
+
+    void _Init(const _Locinfo& _Lobj, bool _Isdef) {""", 1) for name in ("inc/xlocnum", "inc/xlocmon")),
+    ("inc/__msvc_ostream.hpp", r"    __CLR_OR_THIS_CALL basic_ostream\(_Uninitialized, bool _Addit = true\) \{",
+     r"""    __CLR_OR_THIS_CALL basic_ostream(_Uninitialized) {
+        _Myios::_Addstd(this);
+    }
+
+    __CLR_OR_THIS_CALL basic_ostream(_Uninitialized, bool _Addit) {""", 1),
+    # Each facet of a program was told to the library by its own function.
+    ("inc/xlocale", r"(    public:\n)(        static size_t __cdecl _Getcat\(const facet\*\* _Ppf = nullptr\) \{)", r"""    private:
+        static void __cdecl facet_Register(facet* _This);
+
+\g<1>        void __CLR_OR_THIS_CALL _Register() {
+            facet_Register(this);
+        }
+
+\g<2>""", 1),
+]
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
