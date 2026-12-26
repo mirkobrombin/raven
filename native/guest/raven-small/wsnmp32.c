@@ -457,3 +457,99 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpSetRetransmitMode(smiUINT32 mode)
 {
 	return set_mode(&repeating, mode, SNMPAPI_ON);
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetVendorInfo(smiLPVENDORINFO vendor)
+{
+	if (!vendor)
+		return fail(NULL, SNMPAPI_ALLOC_ERROR);
+	ZeroMemory(vendor, sizeof *vendor);
+	lstrcpynA(vendor->vendorName, "Raven", sizeof vendor->vendorName);
+	lstrcpynA(vendor->vendorContact, "useraven.org", sizeof vendor->vendorContact);
+	lstrcpynA(vendor->vendorVersionId, "1.0", sizeof vendor->vendorVersionId);
+	lstrcpynA(vendor->vendorVersionDate, "2026", sizeof vendor->vendorVersionDate);
+	return SNMPAPI_SUCCESS;
+}
+
+/* ---- Names as text ---- */
+
+/* The functions of names belong to no session. */
+static BOOL ready(void)
+{
+	if (!started)
+		fail(NULL, SNMPAPI_NOT_INITIALIZED);
+	return started;
+}
+
+/* Reads a number as the C library does: blanks and a sign may stand before it, and the empty text at the end is 0. */
+static BOOL take_number(const char **text, UINT *number)
+{
+	const char *at = *text;
+	BOOL negative;
+	ULONGLONG value = 0;
+	while (*at == ' ' || (*at >= '\t' && *at <= '\r'))
+		++at;
+	negative = *at == '-';
+	if (negative || *at == '+')
+		++at;
+	if (*at < '0' || *at > '9') {
+		*number = 0;
+		return !**text;
+	}
+	for (; *at >= '0' && *at <= '9'; ++at)
+		if ((value = value * 10 + (UINT)(*at - '0')) > MAXDWORD)
+			return FALSE;
+	*number = negative ? 0 - (UINT)value : (UINT)value;
+	*text = at;
+	return !*at || *at == '.';
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpStrToOid(LPCSTR text, smiLPOID name)
+{
+	UINT ids[MAXOBJIDSIZE], count = 0;
+	AsnObjectIdentifier made;
+	if (!ready())
+		return SNMPAPI_FAILURE;
+	if (!text)
+		return fail(NULL, SNMPAPI_ALLOC_ERROR);
+	if (!name)
+		return fail(NULL, SNMPAPI_NOOP);
+	if (*text == '.')
+		++text;
+	do
+		if (count == ARRAYSIZE(ids) || !take_number(&text, &ids[count++]))
+			return fail(NULL, SNMPAPI_OID_INVALID);
+	while (*text++ == '.');
+	if (count < 2)
+		return fail(NULL, SNMPAPI_OID_INVALID);
+	if (!copy_name(&made, ids, count))
+		return fail(NULL, SNMPAPI_ALLOC_ERROR);
+	name->len = count;
+	name->ptr = (smiLPUINT32)made.ids;
+	return count;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpOidToStr(smiLPCOID name, smiUINT32 size, LPSTR text)
+{
+	UINT used = 0;
+	if (!ready())
+		return SNMPAPI_FAILURE;
+	if (!name)
+		return fail(NULL, SNMPAPI_ALLOC_ERROR);
+	if (!size)
+		return fail(NULL, SNMPAPI_SIZE_INVALID);
+	if (!text)
+		return fail(NULL, SNMPAPI_NOOP);
+	if (!name->len || !name->ptr || name->len > MAXOBJIDSIZE)
+		return fail(NULL, SNMPAPI_OID_INVALID);
+	/* A point follows every number, and the last one goes once all have found room. */
+	for (UINT at = 0; at < name->len; ++at) {
+		char number[16];
+		const UINT length = (UINT)wsprintfA(number, "%u.", name->ptr[at]);
+		lstrcpynA(text + used, number, (int)(size - used));
+		if (length >= size - used)
+			return fail(NULL, SNMPAPI_OUTPUT_TRUNCATED);
+		used += length;
+	}
+	text[used - 1] = 0;
+	return used;
+}
