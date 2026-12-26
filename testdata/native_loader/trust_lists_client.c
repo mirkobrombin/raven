@@ -63,3 +63,93 @@ static void entry_of(bytes *to, const BYTE *id, DWORD size, BOOL attribute)
 		wrap(&inside, 0x31, friendly, sizeof friendly);
 	wrap(to, 0x30, inside.data, inside.size);
 }
+
+/* The list itself, as a message holds it. */
+static void inner_list(bytes *to, const shape *of)
+{
+	static bytes inside, part;
+	inside.size = part.size = 0;
+	char time[16];
+	if (of->usages & 1)
+		put(&part, usage_first, sizeof usage_first);
+	if (of->usages & 2)
+		put(&part, usage_second, sizeof usage_second);
+	wrap(&inside, 0x30, part.data, part.size);
+	if (of->name)
+		wrap(&inside, 0x04, of->name, lstrlenA(of->name));
+	if (of->number) {
+		const BYTE number[2] = {(BYTE)(of->number >> 8), (BYTE)of->number};
+		wrap(&inside, 0x02, number, 2);
+	}
+	wrap(&inside, 0x17, time, wsprintfA(time, "%02d0304050607Z", of->year));
+	if (of->ends)
+		wrap(&inside, 0x17, time, wsprintfA(time, "%02d0304050607Z", of->year + 1));
+	if (of->md5)
+		put(&inside, md5_name, sizeof md5_name);
+	else
+		put(&inside, sha1_name, sizeof sha1_name);
+	if (of->entries) {
+		part.size = 0;
+		for (int at = 0; at < of->entries; ++at) {
+			BYTE id[32];
+			for (int byte = 0; byte < 32; ++byte)
+				id[byte] = at == 1 && byte < 20 ? certificate_hash[byte] : at > 15 && byte < 2 ? (BYTE)(at >> byte * 8) : (BYTE)(at * 16 + byte);
+			entry_of(&part, id, of->longer ? 32 : 20, at != 0);
+		}
+		wrap(&inside, 0x30, part.data, part.size);
+	}
+	if (of->extension) {
+		static const BYTE extension[] = {0x30, 0x0c, 0x30, 0x0a, 0x06, 0x03, 0x2a, 0x03, 0x06, 0x04, 0x03, 0x02, 0x01, 0x09};
+		wrap(&inside, 0xa0, extension, sizeof extension);
+	}
+	wrap(to, 0x30, inside.data, inside.size);
+}
+
+/* The message around it; nobody has signed it. */
+static void message_of(bytes *to, const BYTE *content_name, DWORD name_size, const bytes *content)
+{
+	static bytes first, second, third;
+	static const BYTE version[] = {0x02, 0x01, 0x01, 0x31, 0x00}, no_signers[] = {0x31, 0x00};
+	first.size = second.size = third.size = 0;
+	put(&first, content_name, name_size);
+	wrap(&first, 0xa0, content->data, content->size);
+	put(&second, version, sizeof version);
+	wrap(&second, 0x30, first.data, first.size);
+	put(&second, no_signers, sizeof no_signers);
+	wrap(&third, 0x30, second.data, second.size);
+	first.size = 0;
+	put(&first, signed_name, sizeof signed_name);
+	wrap(&first, 0xa0, third.data, third.size);
+	to->size = 0;
+	wrap(to, 0x30, first.data, first.size);
+}
+
+static void list_of(bytes *to, const shape *of)
+{
+	static bytes inside;
+	inside.size = 0;
+	inner_list(&inside, of);
+	message_of(to, list_name, sizeof list_name, &inside);
+}
+
+static const shape plain = {1, NULL, 0, 20, FALSE, FALSE, FALSE, 3, FALSE}, later = {1, NULL, 0, 22, FALSE, FALSE, FALSE, 2, FALSE},
+	named = {3, "raven", 0x1234, 21, TRUE, FALSE, TRUE, 4, FALSE}, other_name = {1, "other", 0, 20, FALSE, TRUE, FALSE, 1, FALSE}, bare = {0, NULL, 0, 20, FALSE, FALSE, FALSE, 0, FALSE},
+	second_use = {2, NULL, 0, 20, FALSE, FALSE, FALSE, 1, FALSE};
+static bytes list_plain, list_later, list_named, list_other, list_bare, list_second;
+
+/* ---- what is told ---- */
+
+static void show_blob(const char *name, const BYTE *data, DWORD size)
+{
+	note(" %s %lu", name, size);
+	if (size)
+		note(":");
+	for (DWORD at = 0; at < size && at < 64; ++at)
+		note("%02x", data[at]);
+}
+
+static void show_algorithm(const CRYPT_ALGORITHM_IDENTIFIER *algorithm)
+{
+	note(" algorithm %s", algorithm->pszObjId ? algorithm->pszObjId : "none");
+	show_blob("with", algorithm->Parameters.pbData, algorithm->Parameters.cbData);
+}
