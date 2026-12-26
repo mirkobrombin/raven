@@ -333,3 +333,93 @@ static void searcher(IUpdateSession *session)
 	if (history) IUpdateHistoryEntryCollection_Release(history);
 	IUpdateSearcher_Release(search);
 }
+
+static void installing(IUpdateSession *session)
+{
+	static const WCHAR *const downloads[] = {L"ClientApplicationID", L"IsForced", L"Priority", L"Updates", L"BeginDownload", L"Download", L"EndDownload"};
+	static const WCHAR *const installs[] = {L"ClientApplicationID", L"IsForced", L"ParentHwnd", L"ParentWindow", L"Updates", L"BeginInstall", L"BeginUninstall", L"EndInstall", L"EndUninstall",
+		L"Install", L"RunWizard", L"IsBusy", L"Uninstall", L"AllowSourcePrompts", L"RebootRequiredBeforeInstallation", L"ForceQuiet"};
+	IUpdateDownloader *downloader = NULL; IUpdateInstaller *installer = NULL; IUpdateCollection *updates = NULL; VARIANT_BOOL flag = 7; DownloadPriority priority = 77; HRESULT result;
+	result = IUpdateSession_CreateUpdateDownloader(session, &downloader); note("downloader %08lx\n", result);
+	if (downloader) {
+		IDownloadResult *done = NULL;
+		names("downloader", (IDispatch *)downloader, downloads, ARRAYSIZE(downloads));
+		result = IUpdateDownloader_get_IsForced(downloader, &flag); note("forced %08lx %d\n", result, flag);
+		result = IUpdateDownloader_get_Priority(downloader, &priority); note("priority %08lx %d\n", result, priority);
+		result = IUpdateDownloader_put_Priority(downloader, 9); note("bad priority %08lx\n", result);
+		result = IUpdateDownloader_get_Updates(downloader, &updates); note("updates %08lx %d\n", result, updates != NULL);
+		result = IUpdateDownloader_Download(downloader, &done); note("download %08lx %d\n", result, done != NULL);
+		result = IUpdateDownloader_put_Updates(downloader, NULL); note("no updates %08lx\n", result);
+		IUpdateCollection *empty = NULL; CoCreateInstance(&collection_class, NULL, CLSCTX_INPROC_SERVER, &IID_IUpdateCollection, (void **)&empty);
+		result = IUpdateDownloader_put_Updates(downloader, empty); note("empty updates %08lx\n", result);
+		done = NULL; result = IUpdateDownloader_Download(downloader, &done); note("download %08lx %d\n", result, done != NULL);
+		if (done) IDownloadResult_Release(done);
+		IUpdateCollection *kept = NULL; result = IUpdateDownloader_get_Updates(downloader, &kept); note("kept %08lx %d\n", result, kept == empty);
+		if (kept) IUpdateCollection_Release(kept);
+		if (empty) IUpdateCollection_Release(empty);
+		if (updates) IUpdateCollection_Release(updates);
+		IUpdateDownloader_Release(downloader);
+	}
+	result = IUpdateSession_CreateUpdateInstaller(session, &installer); note("installer %08lx\n", result);
+	if (installer) {
+		HWND parent = (HWND)7; IInstallationResult *done = NULL; IUnknown *window = NULL;
+		names("installer", (IDispatch *)installer, installs, ARRAYSIZE(installs));
+		flag = 7; result = IUpdateInstaller_get_IsForced(installer, &flag); note("forced %08lx %d\n", result, flag);
+		flag = 7; result = IUpdateInstaller_get_IsBusy(installer, &flag); note("busy %08lx %d\n", result, flag);
+		flag = 7; result = IUpdateInstaller_get_AllowSourcePrompts(installer, &flag); note("prompts %08lx %d\n", result, flag);
+		flag = 7; result = IUpdateInstaller_get_RebootRequiredBeforeInstallation(installer, &flag); note("reboot before %08lx %d\n", result, flag);
+		result = IUpdateInstaller_get_ParentHwnd(installer, &parent); note("parent %08lx %d\n", result, parent == NULL);
+		result = IUpdateInstaller_get_ParentWindow(installer, &window); note("window %08lx %d\n", result, window == NULL);
+		updates = NULL; result = IUpdateInstaller_get_Updates(installer, &updates); note("updates %08lx %d\n", result, updates != NULL);
+		result = IUpdateInstaller_Install(installer, &done); note("install %08lx %d\n", result, done != NULL);
+		result = IUpdateInstaller_Uninstall(installer, &done); note("uninstall %08lx %d\n", result, done != NULL);
+		IUpdateCollection *empty = NULL; CoCreateInstance(&collection_class, NULL, CLSCTX_INPROC_SERVER, &IID_IUpdateCollection, (void **)&empty);
+		result = IUpdateInstaller_put_Updates(installer, empty); note("empty updates %08lx\n", result);
+		done = NULL; result = IUpdateInstaller_Install(installer, &done); note("install %08lx %d\n", result, done != NULL);
+		if (done) IInstallationResult_Release(done);
+		if (empty) IUpdateCollection_Release(empty);
+		face("installer2", (IUnknown *)installer, &installer2_id); face("installer4", (IUnknown *)installer, &installer4_id);
+		if (updates) IUpdateCollection_Release(updates);
+		IUpdateInstaller_Release(installer);
+	}
+}
+
+static void session(void)
+{
+	static const WCHAR *const all[] = {L"ClientApplicationID", L"ReadOnly", L"WebProxy", L"CreateUpdateSearcher", L"CreateUpdateDownloader", L"CreateUpdateInstaller", L"UserLocale", L"CreateUpdateServiceManager"};
+	IUpdateSession *self = NULL; IWebProxy *proxy = NULL; VARIANT_BOOL flag = 7; BSTR out = NULL; HRESULT result;
+	if (FAILED(CoCreateInstance(&CLSID_UpdateSession, NULL, CLSCTX_INPROC_SERVER, &IID_IUpdateSession, (void **)&self))) return;
+	names("session", (IDispatch *)self, all, ARRAYSIZE(all));
+	result = IUpdateSession_get_ReadOnly(self, &flag); note("read only %08lx %d\n", result, flag);
+	result = IUpdateSession_get_ClientApplicationID(self, &out); text("client", result, out);
+	BSTR name = SysAllocString(L"Sample program"); result = IUpdateSession_put_ClientApplicationID(self, name); note("named %08lx\n", result); SysFreeString(name);
+	out = NULL; result = IUpdateSession_get_ClientApplicationID(self, &out); text("client", result, out);
+	result = IUpdateSession_get_WebProxy(self, &proxy); note("proxy %08lx %d\n", result, proxy != NULL);
+	if (proxy) {
+		static const WCHAR *const members[] = {L"Address", L"BypassList", L"BypassProxyOnLocal", L"ReadOnly", L"UserName", L"SetPassword", L"PromptForCredentials", L"PromptForCredentialsFromHwnd", L"AutoDetect"};
+		names("proxy", (IDispatch *)proxy, members, ARRAYSIZE(members));
+		out = NULL; result = IWebProxy_get_Address(proxy, &out); text("address", result, out);
+		out = NULL; result = IWebProxy_get_UserName(proxy, &out); text("user", result, out);
+		flag = 7; result = IWebProxy_get_AutoDetect(proxy, &flag); note("detect %08lx %d\n", result, flag);
+		flag = 7; result = IWebProxy_get_BypassProxyOnLocal(proxy, &flag); note("local %08lx %d\n", result, flag);
+		flag = 7; result = IWebProxy_get_ReadOnly(proxy, &flag); note("read only %08lx %d\n", result, flag);
+		IWebProxy_Release(proxy);
+	}
+	face("session2", (IUnknown *)self, &session2_id); face("session3", (IUnknown *)self, &session3_id);
+	void *newer = NULL;
+	if (SUCCEEDED(IUpdateSession_QueryInterface(self, &session3_id, &newer))) {
+		LCID locale = 0; IUnknown *manager = NULL;
+		result = SLOT(newer, 15, void *, LCID *)(newer, &locale); {
+			note("locale %08lx", result);
+			note(" %d", locale == GetUserDefaultLCID());
+			note("\n");
+		}
+		result = SLOT(newer, 16, void *, LCID)(newer, 0x410); SLOT(newer, 15, void *, LCID *)(newer, &locale); note("italian %08lx %lx\n", result, locale);
+		result = SLOT(newer, 17, void *, IUnknown **)(newer, &manager); note("manager %08lx %d\n", result, manager != NULL);
+		if (manager) IUnknown_Release(manager);
+		IUnknown_Release((IUnknown *)newer);
+	}
+	searcher(self);
+	installing(self);
+	IUpdateSession_Release(self);
+}
