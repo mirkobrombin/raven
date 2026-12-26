@@ -504,6 +504,94 @@ static void CALLBACK join(GLdouble place[3], void *around[4], GLfloat weights[4]
 	if (around[0] && around[3] && close_to(weights[0] + weights[1] + weights[2] + weights[3], 1)) ++joined;
 	*made = joint;
 }
+
+// The objects of the utility library, which call the program back while they work, and a font's glyphs as display lists.
+static int library_objects(void)
+{
+	const GLubyte *version = gluGetString(GLU_VERSION);
+	if (!version || version[0] != '1' || version[1] != '.') return 120;
+	GLUquadricObj *quadric = gluNewQuadric();
+	if (!quadric) return 121;
+	gluQuadricCallback(quadric, GLU_ERROR, (void (CALLBACK *)(void))keep_error);
+	gluSphere(quadric, -1, 8, 8);
+	if (library_error != GLU_INVALID_VALUE) return 122;
+	gluQuadricDrawStyle(quadric, GLU_FILL);
+	gluQuadricNormals(quadric, GLU_SMOOTH);
+	gluQuadricOrientation(quadric, GLU_OUTSIDE);
+	gluQuadricTexture(quadric, GL_FALSE);
+	glClearColor(0, 0, 0, 1);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glColor4f(0, 1, 1, 1);
+	gluPartialDisk(quadric, 0, 1, 16, 2, 0, 180);
+	if (!pixel(24, 16, 0, 255, 255) || !pixel(8, 16, 0, 0, 0)) return 123;
+	gluDeleteQuadric(quadric);
+
+	static GLdouble corners[4][3] = {{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {0, 1, 0}};
+	GLUtesselator *tessellator = gluNewTess();
+	if (!tessellator) return 124;
+	gluTessCallback(tessellator, GLU_TESS_BEGIN_DATA, (void (CALLBACK *)(void))count_begin);
+	gluTessCallback(tessellator, GLU_TESS_END, (void (CALLBACK *)(void))count_end);
+	gluTessCallback(tessellator, GLU_TESS_VERTEX, (void (CALLBACK *)(void))count_vertex);
+	gluTessCallback(tessellator, GLU_TESS_COMBINE, (void (CALLBACK *)(void))join);
+	gluTessProperty(tessellator, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_NONZERO);
+	GLdouble rule = 0;
+	gluGetTessProperty(tessellator, GLU_TESS_WINDING_RULE, &rule);
+	if (!close_to(rule, GLU_TESS_WINDING_NONZERO)) return 125;
+	gluTessNormal(tessellator, 0, 0, 1);
+	gluTessBeginPolygon(tessellator, (void *)0x1234);
+	gluTessBeginContour(tessellator);
+	for (unsigned index = 0; index < 4; ++index) gluTessVertex(tessellator, corners[index], corners[index]);
+	gluTessEndContour(tessellator);
+	gluTessEndPolygon(tessellator);
+	gluDeleteTess(tessellator);
+	if (!begun || begun != ended || vertices < 6 || !joined || !close_to(joint[0], .5) || !close_to(joint[1], .5)) return 126;
+
+	static GLfloat knots[] = {0, 0, 1, 1}, patch[] = {-1, -1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0};
+	GLUnurbsObj *surface = gluNewNurbsRenderer();
+	if (!surface) return 127;
+	gluNurbsProperty(surface, GLU_SAMPLING_TOLERANCE, 25);
+	GLfloat tolerance = 0;
+	gluGetNurbsProperty(surface, GLU_SAMPLING_TOLERANCE, &tolerance);
+	if (!close_to(tolerance, 25)) return 128;
+	glColor4f(1, 1, 0, 1);
+	gluBeginSurface(surface);
+	gluNurbsSurface(surface, 4, knots, 4, knots, 6, 3, patch, 2, 2, GL_MAP2_VERTEX_3);
+	gluEndSurface(surface);
+	gluDeleteNurbsRenderer(surface);
+	if (!pixel(3, 3, 255, 255, 0) || !pixel(28, 28, 255, 255, 0)) return 129;
+
+	const GLuint lists = glGenLists(4);
+	if (!wglUseFontBitmapsA(device, 'M', 2, lists) || !glIsList(lists) || !glIsList(lists + 1)) return 130;
+	GLfloat before[4], after[4];
+	glRasterPos2f(-1, -1);
+	glGetFloatv(GL_CURRENT_RASTER_POSITION, before);
+	glCallList(lists);
+	glGetFloatv(GL_CURRENT_RASTER_POSITION, after);
+	if (after[0] < before[0] + 3 || after[0] > before[0] + 60 || !close_to(after[1], before[1])) return 131;
+	GLYPHMETRICSFLOAT metrics[2];
+	if (!wglUseFontOutlinesW(device, L'M', 2, lists + 2, 0, .25f, WGL_FONT_POLYGONS, metrics)) return 132;
+	if (metrics[0].gmfBlackBoxX < .3f || metrics[0].gmfBlackBoxX > 1.5f || metrics[0].gmfBlackBoxY < .4f || metrics[0].gmfBlackBoxY > 1.2f ||
+		metrics[0].gmfCellIncX < .4f || metrics[0].gmfCellIncX > 1.5f) return 133;
+	glMatrixMode(GL_MODELVIEW);
+	glPushMatrix();
+	glLoadIdentity();
+	glClear(GL_COLOR_BUFFER_BIT);
+	glCallList(lists + 2);
+	GLfloat moved[16];
+	glGetFloatv(GL_MODELVIEW_MATRIX, moved);
+	glPopMatrix();
+	if (!close_to(moved[12], metrics[0].gmfCellIncX)) return 134;
+	// The left stem of the letter stands a little right of the middle of the picture.
+	int found = 0;
+	unsigned char row[16 * 4];
+	glReadPixels(16, 20, 16, 1, GL_RGBA, GL_UNSIGNED_BYTE, row);
+	for (unsigned index = 0; index < 16; ++index) found += row[index * 4] == 255 && row[index * 4 + 1] == 255 && !row[index * 4 + 2];
+	if (!found) return 135;
+	glDeleteLists(lists, 4);
+	glColor4f(1, 1, 1, 1);
+	return glGetError() ? 136 : 0;
+}
+
 int raven_entry(void)
 {
 	if (wglGetCurrentContext() || wglGetCurrentDC() || !wglMakeCurrent(NULL, NULL) ||
