@@ -94,3 +94,77 @@ public:
 	{
 		return WaitForSingleObject(ready, 5000) ? -1 : values[read++ % 8];
 	}
+
+private:
+	HANDLE ready;
+	agent_status values[8] = {};
+	unsigned count = 0, read = 0;
+};
+
+class Listener : public ITarget<agent_status> {
+public:
+	message_status propagate(message<agent_status> *told, ISource<agent_status> *source) override { return heard.take(told, source, this); }
+	message_status send(message<agent_status> *told, ISource<agent_status> *source) override { return heard.take(told, source, this); }
+	void link_source(ISource<agent_status> *source) override { source->acquire_ref(this); }
+	void unlink_source(ISource<agent_status> *source) override { source->release_ref(this); }
+	void unlink_sources() override {}
+	Heard heard;
+};
+
+// The headers of Visual C++ 2010 had one virtual function less in a block that hears.
+class OlderListener {
+public:
+	virtual ~OlderListener() = default;
+	virtual message_status propagate(message<agent_status> *told, ISource<agent_status> *source) { return heard.take(told, source, block()); }
+	virtual message_status send(message<agent_status> *told, ISource<agent_status> *source) { return heard.take(told, source, block()); }
+	virtual void link_source(ISource<agent_status> *source) { source->acquire_ref(block()); }
+	virtual void unlink_source(ISource<agent_status> *source) { source->release_ref(block()); }
+	virtual void unlink_sources() {}
+	ITarget<agent_status> *block() { return reinterpret_cast<ITarget<agent_status> *>(this); }
+	Heard heard;
+};
+
+struct Agent {
+	void *room[128];
+	bool finishes = true, waits = false, stays = false;
+	unsigned runs = 0;
+};
+
+// In the place of the program's own class: its destructor, which nobody calls here, and what it runs.
+void __fastcall no_destructor(SELF) {}
+void __fastcall run(SELF)
+{
+	Agent *const agent = static_cast<Agent *>(self);
+	++agent->runs;
+	if (agent->waits)
+		WaitForSingleObject(go_on, 10000);
+	if (agent->stays)
+		WaitForSingleObject(all_go_on, 10000);
+	if (agent->finishes)
+		done(OF(agent->room));
+}
+void *functions[] = {reinterpret_cast<void *>(no_destructor), reinterpret_cast<void *>(run)};
+
+void build(Agent &agent)
+{
+	memset(agent.room, 0xcd, sizeof agent.room);
+	make(OF(agent.room));
+	agent.room[0] = functions;
+}
+
+template <class Function>
+const char *thrown(Function function)
+{
+	static char text[200];
+	try {
+		function();
+	} catch (const std::invalid_argument &error) {
+		snprintf(text, sizeof text, "invalid_argument %s", error.what());
+		return text;
+	} catch (const operation_timed_out &) {
+		return "timed out";
+	} catch (const std::exception &) {
+		return "exception";
+	}
+	return "nothing";
+}
