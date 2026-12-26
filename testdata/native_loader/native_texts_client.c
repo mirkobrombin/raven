@@ -139,3 +139,101 @@ static void bits(void)
 	RtlClearBit(&source, 127);
 	note("cleared %08x %08x\n", (UINT)from[0], (UINT)from[3]);
 }
+
+static void texts(void)
+{
+	NATIVE(LONG, RtlInitStringEx, counted *, const char *)
+	NATIVE(void, RtlInitUTF8String, counted *, const char *)
+	NATIVE(LONG, RtlInitUTF8StringEx, counted *, const char *)
+	NATIVE(void, RtlInitUnicodeString, wide_counted *, const WCHAR *)
+	NATIVE(BOOLEAN, RtlDoesNameContainWildCards, const wide_counted *)
+	NATIVE(BOOLEAN, RtlIsNameInUnUpcasedExpression, const wide_counted *, const wide_counted *, BOOLEAN, const WCHAR *)
+	NATIVE(LONG, RtlGetIntegerAtom, const WCHAR *, USHORT *)
+	NATIVE(LONG, RtlConvertLCIDToString, ULONG, ULONG, ULONG, WCHAR *, ULONG)
+	NATIVE(BOOLEAN, RtlLCIDToCultureName, ULONG, wide_counted *)
+	NATIVE(BOOLEAN, RtlCultureNameToLCID, const wide_counted *, ULONG *)
+	NATIVE(const WCHAR *, RtlGetNtSystemRoot, void)
+	NATIVE(WCHAR *, RtlFindUnicodeSubstring, const wide_counted *, const wide_counted *, BOOLEAN)
+	counted narrow = {7, 7, (char *)7};
+	LONG status = RtlInitStringEx(&narrow, NULL);
+	note("null %x %d %d %d", (UINT)status, narrow.length, narrow.room, narrow.text != NULL);
+	status = RtlInitStringEx(&narrow, "four");
+	note(" text %x %d %d", (UINT)status, narrow.length, narrow.room);
+	status = RtlInitUTF8StringEx(&narrow, "five!");
+	note(" %x %d %d", (UINT)status, narrow.length, narrow.room);
+	RtlInitUTF8String(&narrow, "sixsix");
+	note(" %d %d\n", narrow.length, narrow.room);
+	char *const large = VirtualAlloc(NULL, 0x20000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	memset(large, 'a', 0x1ffff);
+	narrow.length = narrow.room = 7;
+	status = RtlInitStringEx(&narrow, large);
+	note("long %x %x %x", (UINT)status, narrow.length, narrow.room);
+	RtlInitUTF8String(&narrow, large);
+	note(" %x %x", narrow.length, narrow.room);
+	large[0xfffe] = 0;
+	status = RtlInitStringEx(&narrow, large);
+	note(" %x %x %x\n", (UINT)status, narrow.length, narrow.room);
+	static const WCHAR *const names[] = {L"plain.txt", L"a*b", L"a?b", L"a<b", L"a>b", L"a\"b", L"", L"a.b*", L"folder*\\file", L"*"};
+	for (int at = 0; at < ARRAYSIZE(names); ++at) {
+		wide_counted name;
+		RtlInitUnicodeString(&name, names[at]);
+		note("wild %ls", names[at]);
+		note(" %d", RtlDoesNameContainWildCards(&name));
+		note("\n");
+	}
+	static const WCHAR *const pairs[][2] = {{L"*.txt", L"File.TXT"}, {L"FILE.*", L"file.txt"}, {L"f?le", L"FILE"}, {L"abc", L"ABC"}, {L"", L""}, {L"a*c", L"abd"}};
+	for (int at = 0; at < ARRAYSIZE(pairs); ++at) {
+		wide_counted expression, name;
+		RtlInitUnicodeString(&expression, pairs[at][0]);
+		RtlInitUnicodeString(&name, pairs[at][1]);
+		note("expression %ls", pairs[at][0]);
+		note(" %ls", pairs[at][1]);
+		note(" %d", RtlIsNameInUnUpcasedExpression(&expression, &name, TRUE, NULL));
+		note(" %d\n", RtlIsNameInUnUpcasedExpression(&expression, &name, FALSE, NULL));
+	}
+	static const WCHAR *const atoms[] = {L"#1", L"#49151", L"#49152", L"#65535", L"#65536", L"#0", L"#", L"12", L"#12a", L"# 12", L"#-1", L"##1", L"#00012"};
+	for (int at = 0; at < ARRAYSIZE(atoms); ++at) {
+		USHORT atom = 0xeeee;
+		const LONG found = RtlGetIntegerAtom(atoms[at], &atom);
+		note("atom %ls %x %x\n", atoms[at], (UINT)(BYTE)found, atom);
+	}
+	static const ULONG numbers[][4] = {{0x409, 16, 4, 20}, {0x409, 16, 8, 9}, {0x409, 16, 8, 8}, {1033, 10, 0, 20}, {1033, 10, 6, 6}, {7, 8, 4, 20}, {0xffffffff, 2, 0, 40}, {5, 7, 0, 20}, {0, 16, 0, 20}, {0, 16, 2, 20}, {0x12345678, 16, 4, 20}};
+	for (int at = 0; at < ARRAYSIZE(numbers); ++at) {
+		WCHAR text[64];
+		for (int unit = 0; unit < 45; ++unit)
+			text[unit] = '-';
+		text[45] = 0;
+		status = RtlConvertLCIDToString(numbers[at][0], numbers[at][1], numbers[at][2], text, numbers[at][3]);
+		note("number %x %d %d %d: %x %ls\n", (UINT)numbers[at][0], (int)numbers[at][1], (int)numbers[at][2], (int)numbers[at][3], (UINT)status, text);
+	}
+	static const ULONG locales[] = {0x409, 0x410, 0x7f, 0, 0x400, 0x800, 0x9, 0x1000, 0x12345, 0xc0a, 0x10407};
+	for (int at = 0; at < ARRAYSIZE(locales); ++at) {
+		WCHAR room[90];
+		wide_counted name = {0, sizeof room, room};
+		const BOOLEAN found = RtlLCIDToCultureName(locales[at], &name);
+		note("culture %x %d ", (UINT)locales[at], found);
+		if (found)
+			wide(&name);
+		name.length = 0;
+		name.room = 8;
+		note(" %d", RtlLCIDToCultureName(locales[at], &name));
+		note(" %d", name.room);
+		note("\n");
+	}
+	static const WCHAR *const cultures[] = {L"en-US", L"it-IT", L"EN-us", L"", L"xx-YY", L"en", L"nonsense", L"de-DE_phoneb"};
+	for (int at = 0; at < ARRAYSIZE(cultures); ++at) {
+		wide_counted name;
+		ULONG number = 0xeeee;
+		RtlInitUnicodeString(&name, cultures[at]);
+		const BOOLEAN found = RtlCultureNameToLCID(&name, &number);
+		note("number of %ls %d %x\n", cultures[at], found, (UINT)number);
+	}
+	const WCHAR *const root = RtlGetNtSystemRoot();
+	note("root %d\n", root && root[1] == ':' && !lstrcmpiW(root + 2, L"\\Windows"));
+	static const WCHAR *const parts[][2] = {{L"abcabc", L"bc"}, {L"abcabc", L"BC"}, {L"abc", L"abcd"}, {L"abc", L""}, {L"", L"a"}, {L"abc", L"abc"}};
+	for (int at = 0; at < ARRAYSIZE(parts); ++at) {
+		wide_counted all, part;
+		RtlInitUnicodeString(&all, parts[at][0]);
+		RtlInitUnicodeString(&part, parts[at][1]);
+		const WCHAR *const same = RtlFindUnicodeSubstring(&all, &part, FALSE), *const any = RtlFindUnicodeSubstring(&all, &part, TRUE);
+		note("part %ls %ls %d %d\n", parts[at][0], parts[at][1], same ? (int)(same - all.text) : -1, any ? (int)(any - all.text) : -1);
