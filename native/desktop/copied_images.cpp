@@ -142,3 +142,82 @@ void enlarge_pixels(const DesktopBitmap &from, DesktopBitmap &to)
 }
 
 }
+
+uint64_t NativeDesktop::copy_bitmap(uint64_t handle, uint32_t width, uint32_t height, uint32_t flags)
+{
+	const auto *source = objects.bitmap(handle);
+	if (!source)
+		throw error_invalid_handle;
+	width = width ? width : source->width;
+	height = height ? height : source->height;
+	uint64_t made;
+	if (flags & section_copy) {
+		const auto masks = source->masks;
+		const uint32_t depth = source->depth;
+		auto palette = depth == 1 && source->palette.empty() ? std::vector<uint32_t>{black, white} : source->palette;
+		made = allocate_dib(width, height, depth, false, std::move(palette));
+		if (made)
+			objects.bitmap(made)->masks = masks;
+	} else {
+		made = allocate_bitmap(width, height, (flags & one_bit) || black_and_white(*source) ? 1 : 32, false, true);
+	}
+	if (!made)
+		throw error_not_enough_memory;
+	source = objects.bitmap(handle);
+	auto &copy = *objects.bitmap(made);
+	// The bits of a monochrome bitmap without colors of its own are its pixels, black where they are 0.
+	const bool one_color = (flags & one_bit) || black_and_white(*source);
+	if (source->depth == 32 && copy.depth == 32) {
+		if (width >= source->width && height >= source->height)
+			enlarge_pixels(*source, copy);
+		else
+			copy_pixels(*source, copy);
+	} else if (one_color) {
+		join_pixels(*source, copy);
+	} else {
+		copy_pixels(*source, copy);
+	}
+	if (flags & delete_original)
+		delete_bitmap(handle);
+	return made;
+}
+
+uint64_t NativeDesktop::copy_icon(uint64_t handle, uint32_t width, uint32_t height, uint32_t flags)
+{
+	const auto *source = objects.icon(handle);
+	if (!source)
+		throw error_invalid_icon;
+	const auto size = [flags](uint32_t asked, uint32_t own) { return asked ? asked : flags & default_size ? default_icon_size : own; };
+	width = size(width, source->image.color.width);
+	height = size(height, source->image.color.height);
+	if ((flags & return_original) && width == source->image.color.width && height == source->image.color.height)
+		return handle;
+	auto copy = *source;
+	copy.shared = (flags & share) != 0;
+	resize_icon(copy, width, height);
+	const bool shared = source->shared;
+	const uint64_t made = objects.add(std::move(copy));
+	if (!made)
+		throw error_not_enough_memory;
+	if ((flags & delete_original) && !shared)
+		objects.erase(handle);
+	return made;
+}
+
+void NativeDesktop::register_image_copies(ApiRegistry &registry)
+{
+	registry.add("CopyImage", 5, [this](ApiCall &call) {
+		try {
+			const uint32_t type = call.u32(1);
+			if (type > image_cursor || call.i32(2) < 0 || call.i32(3) < 0)
+				throw error_invalid_parameter;
+			call.ret(type == image_bitmap ? copy_bitmap(call[0], call.u32(2), call.u32(3), call.u32(4)) : copy_icon(call[0], call.u32(2), call.u32(3), call.u32(4)));
+		} catch (const uint32_t &error) {
+			call.fail(error, 0);
+		} catch (const std::bad_alloc &) {
+			call.fail(error_not_enough_memory, 0);
+		}
+	});
+}
+
+}
