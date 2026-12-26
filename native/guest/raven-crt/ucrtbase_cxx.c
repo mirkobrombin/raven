@@ -894,6 +894,35 @@ static int unwind_target(const EXCEPTION_RECORD *record)
 	return -1;
 }
 
+/* A catch block that the unwinding of another exception takes away is over, and its own exception with it. */
+static void abandon_catch(const EXCEPTION_RECORD *record, ULONG64 frame, int start)
+{
+	cxx_active *const item = current_exception();
+	if (!item || item->frame != frame || item->state != start)
+		return;
+	void *going = NULL;
+	if (record->ExceptionCode == CXX_EXCEPTION && record->NumberParameters >= 4)
+		going = (void *)record->ExceptionInformation[1];
+	else if (record->ExceptionCode == STATUS_UNWIND_CONSOLIDATE && record->NumberParameters >= CATCH_PARAMETERS &&
+		record->ExceptionInformation[CATCH_CALLBACK] == (ULONG_PTR)run_catch)
+		going = (void *)record->ExceptionInformation[CATCH_OBJECT];
+	set_current_exception(item->outer);
+	tell_current(item->outer ? &item->outer->record : NULL);
+	if (item->object != going)
+		destroy_thrown(item);
+}
+
+/* A library that raises the exception of a rethrow itself names no object: it is the one being handled. */
+static void name_rethrown(EXCEPTION_RECORD *record)
+{
+	const cxx_active *const current = current_exception();
+	if (record->ExceptionInformation[1] || record->ExceptionInformation[2] || !current || !current->info)
+		return;
+	record->ExceptionInformation[1] = (ULONG_PTR)current->object;
+	record->ExceptionInformation[2] = (ULONG_PTR)current->info;
+	record->ExceptionInformation[3] = current->base;
+}
+
 EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 frame, CONTEXT *context, DISPATCHER_CONTEXT *dispatch)
 {
 	const ULONG64 base = dispatch->ImageBase;
@@ -915,13 +944,16 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 
 				break;
 			}
 	}
-	const cxx_active *active = running ? NULL : active_catch(frame);
+	const cxx_active *active = active_catch(frame, running ? running->end : -2);
 	if (active)
 		state = active->state;
 	if (record->ExceptionFlags & UNWINDING) {
 		/* The catching function keeps what it built before the try block; every other function loses all it built, and a catch block
 		 * what it built itself. */
-		unwind_function(frame, base, function, state, running ? running->end : unwind_target(record));
+		const int target = unwind_target(record);
+		unwind_function(frame, base, function, state, running && target < 0 ? running->end : target);
+		if (running && target < 0)
+			abandon_catch(record, frame, running->start);
 		return ExceptionContinueSearch;
 	}
 	/* The catch blocks of a function whose own catch block is running were offered to the exception from that block's frame. */
@@ -932,6 +964,8 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 
 	/* Functions compiled for synchronous exceptions only catch what C++ throws. */
 	if (!cxx && magic >= CXX_MAGIC_LAST && (function->flags & FUNCTION_SYNCHRONOUS))
 		return ExceptionContinueSearch;
+	if (cxx)
+		name_rethrown(record);
 	void *object = cxx ? (void *)record->ExceptionInformation[1] : NULL;
 	const cxx_throw_info *info = cxx ? (const cxx_throw_info *)record->ExceptionInformation[2] : NULL;
 	const ULONG64 thrown_base = cxx ? record->ExceptionInformation[3] : 0;
@@ -952,7 +986,7 @@ EXCEPTION_DISPOSITION raven_cxx_frame_handler(EXCEPTION_RECORD *record, ULONG64 
 				if (block->offset)
 					copy_object(object, frame, block, type, thrown_base);
 			}
-			enter_catch(record, dispatch, frame, base + block->handler, try_block->start, NULL);
+			enter_catch(record, dispatch, frame, running && try_block->start > running->end, base + block->handler, try_block->start, NULL);
 		}
 	}
 	return ExceptionContinueSearch;
