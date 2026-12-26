@@ -423,3 +423,45 @@ static void session(void)
 	installing(self);
 	IUpdateSession_Release(self);
 }
+
+static void strings(void)
+{
+	static const WCHAR *const all[] = {L"Item", L"_NewEnum", L"Count", L"ReadOnly", L"Add", L"Clear", L"Copy", L"Insert", L"RemoveAt"};
+	IStringCollection *list = NULL, *copy = NULL; LONG at = 77; VARIANT_BOOL flag = 7; BSTR out, word = SysAllocString(L"one"), other = SysAllocString(L"two"); IUnknown *walk = NULL;
+	HRESULT result = CoCreateInstance(&strings_class, NULL, CLSCTX_INPROC_SERVER, &IID_IStringCollection, (void **)&list);
+	note("strings %08lx\n", result);
+	if (!list) return;
+	names("strings", (IDispatch *)list, all, ARRAYSIZE(all));
+	result = IStringCollection_get_ReadOnly(list, &flag); note("read only %08lx %d\n", result, flag);
+	result = IStringCollection_Add(list, word, &at); note("add %08lx %ld\n", result, at);
+	result = IStringCollection_Add(list, other, NULL); note("add nowhere %08lx\n", result);
+	result = IStringCollection_Add(list, NULL, &at); note("add nothing %08lx %ld\n", result, at);
+	result = IStringCollection_Insert(list, 0, other); note("insert %08lx\n", result);
+	result = IStringCollection_Insert(list, 9, other); note("insert far %08lx\n", result);
+	result = IStringCollection_Insert(list, -1, other); note("insert before %08lx\n", result);
+	result = IStringCollection_put_Item(list, 1, other); note("put %08lx\n", result);
+	result = IStringCollection_put_Item(list, 9, other); note("put far %08lx\n", result);
+	result = IStringCollection_get_Count(list, &at); note("count %08lx %ld\n", result, at);
+	for (LONG i = -1; i < 5; ++i) { out = NULL; result = IStringCollection_get_Item(list, i, &out); text("item", result, out); }
+	result = IStringCollection_Copy(list, &copy); note("copy %08lx\n", result);
+	result = IStringCollection_RemoveAt(list, 9); note("remove far %08lx\n", result);
+	result = IStringCollection_RemoveAt(list, 0); note("remove %08lx\n", result);
+	result = IStringCollection_Clear(list); IStringCollection_get_Count(list, &at); note("clear %08lx %ld\n", result, at);
+	if (copy) {
+		flag = 7; IStringCollection_get_ReadOnly(copy, &flag); IStringCollection_get_Count(copy, &at); note("copy has %ld %d\n", at, flag);
+		result = IStringCollection_get__NewEnum(copy, &walk); note("walk %08lx\n", result);
+		if (walk) {
+			IEnumVARIANT *items = NULL; VARIANT value; ULONG got = 0; VariantInit(&value);
+			result = IUnknown_QueryInterface(walk, &IID_IEnumVARIANT, (void **)&items); note("items %08lx\n", result);
+			while (items && IEnumVARIANT_Next(items, 1, &value, &got) == S_OK) { {
+				note("value %d", V_VT(&value));
+				note(" %ls", V_VT(&value) == VT_BSTR && V_BSTR(&value) ? V_BSTR(&value) : L"");
+				note("\n");
+			} VariantClear(&value); }
+			if (items) IEnumVARIANT_Release(items);
+			IUnknown_Release(walk);
+		}
+		IStringCollection_Release(copy);
+	}
+	IStringCollection_Release(list); SysFreeString(word); SysFreeString(other);
+}
