@@ -1,0 +1,2 @@
+helper_text -DDIRECT3D=10 -ld3dx10_43 -ld3d10 -luser32 -lgdi32
+d3dx10_drawing -ld3dx10_43 -ld3d10 -luser32 -lgdi32
