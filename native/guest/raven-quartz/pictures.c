@@ -170,3 +170,70 @@ static HRESULT pictures_begin(converter *self)
 	mine->shown = NULL;
 	return E_FAIL;
 }
+
+static void pictures_end(converter *self)
+{
+	pictures *const mine = (pictures *)self;
+	ICDecompressEnd(mine->codec);
+	LocalFree(mine->shown);
+	mine->shown = NULL;
+}
+
+static void pictures_forget(converter *self) { ((pictures *)self)->lost = TRUE; }
+
+/* The picture goes out with the times it came with. */
+static HRESULT show(pictures *self, IMediaSample *sample)
+{
+	converter *const base = &self->base;
+	const LONG size = pictures_room(base);
+	REFERENCE_TIME start, stop;
+	IMediaSample *next;
+	BYTE *bytes;
+	HRESULT status = take_output(base, &next);
+	if (FAILED(status))
+		return status;
+	if (IMediaSample_GetSize(next) < size)
+		status = VFW_E_BUFFER_OVERFLOW;
+	else if (SUCCEEDED(status = IMediaSample_GetPointer(next, &bytes))) {
+		const HRESULT timed = IMediaSample_GetTime(sample, &start, &stop);
+		memcpy(bytes, self->shown, size);
+		IMediaSample_SetActualDataLength(next, size);
+		IMediaSample_SetTime(next, SUCCEEDED(timed) ? &start : NULL, timed == S_OK ? &stop : NULL);
+		IMediaSample_SetSyncPoint(next, TRUE);
+		IMediaSample_SetDiscontinuity(next, IMediaSample_IsDiscontinuity(sample) == S_OK);
+		status = deliver(output_of(base), next);
+	}
+	IMediaSample_Release(next);
+	return status;
+}
+
+static HRESULT pictures_convert(converter *self, IMediaSample *sample)
+{
+	pictures *const mine = (pictures *)self;
+	const LONG size = IMediaSample_GetActualDataLength(sample);
+	const BOOL whole = IMediaSample_IsSyncPoint(sample) == S_OK, ahead = IMediaSample_IsPreroll(sample) == S_OK;
+	BITMAPINFOHEADER *const from = header_of(&input_of(self)->type);
+	BYTE *bytes;
+	HRESULT status;
+	if (whole)
+		mine->lost = FALSE;
+	else if (IMediaSample_IsDiscontinuity(sample) == S_OK)
+		mine->lost = TRUE;
+	if (mine->lost || !size)
+		return S_OK;
+	if (FAILED(status = IMediaSample_GetPointer(sample, &bytes)))
+		return status;
+	from->biSizeImage = size;
+	const DWORD answer = ICDecompress(mine->codec, (whole ? 0 : ICDECOMPRESS_NOTKEYFRAME) | (ahead ? ICDECOMPRESS_PREROLL : 0), from, bytes,
+		header_of(&output_of(self)->type), mine->shown);
+	return answer || ahead ? S_OK : show(mine, sample);
+}
+
+static const conversion pictures_how = {.input_name = L"XForm In", .output_name = L"XForm Out", .takes = pictures_takes, .gives = pictures_gives, .offer = pictures_offer,
+	.joined = pictures_joined, .left = pictures_left, .room = pictures_room, .begin = pictures_begin, .end = pictures_end, .convert = pictures_convert, .forget = pictures_forget,
+	.keeps = TRUE};
+
+HRESULT make_pictures(IUnknown *outer, REFIID iid, void **out)
+{
+	return hand_over((filter *)make_converter(sizeof(pictures), &CLSID_AVIDec, outer, &pictures_how), iid, out);
+}
