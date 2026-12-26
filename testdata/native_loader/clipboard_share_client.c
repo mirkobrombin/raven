@@ -457,3 +457,75 @@ static void messages(void)
 	note("close %d\n", CloseClipboard());
 	render = FALSE;
 }
+
+static void updates(void)
+{
+	UINT list[8], count = 77;
+	note("open %d", opened(NULL));
+	note(" empty %d", EmptyClipboard());
+	note("\n");
+	SetLastError(0xdeadbeef);
+	note("updated %d", updated_formats(NULL, 0, &count));
+	note(" %d", count);
+	note(" error %d", error());
+	SetLastError(0xdeadbeef);
+	note(" uncounted %d", updated_formats(list, 8, NULL));
+	note(" error %d\n", error());
+	SetClipboardData(CF_UNICODETEXT, wide_text());
+	SetClipboardData(CF_TEXT, narrow_text());
+	CloseClipboard();
+	for (int room = 0; room <= 8; room += 2) {
+		for (int index = 0; index < 8; ++index)
+			list[index] = 0;
+		SetLastError(0xdeadbeef);
+		note("room %d", room);
+		note(": %d", updated_formats(list, room, &count));
+		note(" %d", count);
+		note(" error %d", error());
+		note(" %x %x %x %x\n", list[0], list[1], list[2], list[3]);
+	}
+	SetLastError(0xdeadbeef);
+	note("nowhere %d", updated_formats(NULL, 8, &count));
+	note(" %d", count);
+	note(" error %d", error());
+	note("\n");
+}
+
+static HGLOBAL picture(BOOL fifth, int depth, BOOL top_down)
+{
+	BYTE bytes[sizeof(BITMAPV5HEADER) + 8 + 3 * 8] = {0};
+	BITMAPV5HEADER *const header = (BITMAPV5HEADER *)bytes;
+	const UINT length = fifth ? sizeof(*header) : sizeof(BITMAPINFOHEADER), colours = depth == 1 ? 8 : 0, stride = (2 * depth + 31) / 32 * 4;
+	header->bV5Size = length;
+	header->bV5Width = 2;
+	header->bV5Height = top_down ? -3 : 3;
+	header->bV5Planes = 1;
+	header->bV5BitCount = (WORD)depth;
+	if (fifth) {
+		header->bV5RedMask = 0xff0000;
+		header->bV5GreenMask = 0xff00;
+		header->bV5BlueMask = 0xff;
+		header->bV5AlphaMask = 0xff000000;
+		header->bV5CSType = LCS_sRGB;
+	}
+	for (UINT index = 0; index < colours + stride * 3; ++index)
+		bytes[length + index] = (BYTE)(index * 7 + 1);
+	return memory(GMEM_MOVEABLE, bytes, length + colours + stride * 3);
+}
+
+static HENHMETAFILE enhanced(void)
+{
+	const RECT frame = {0, 0, 1000, 2000};
+	const HDC device = CreateEnhMetaFileW(NULL, NULL, &frame, NULL);
+	Rectangle(device, 1, 2, 10, 20);
+	return CloseEnhMetaFile(device);
+}
+
+static HGLOBAL old_metafile(void)
+{
+	const HDC device = CreateMetaFileW(NULL);
+	METAFILEPICT picture = {MM_ANISOTROPIC, 100, 200, NULL};
+	Rectangle(device, 1, 2, 10, 20);
+	picture.hMF = CloseMetaFile(device);
+	return memory(GMEM_MOVEABLE, &picture, sizeof picture);
+}
