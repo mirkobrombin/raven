@@ -95,3 +95,90 @@ static HRESULT service_new(const WCHAR *id, IDispatch **out)
 }
 
 /* ---- whether one is registered ---- */
+
+typedef struct {
+	thing base;
+	WCHAR id[37];
+} registration;
+
+static HRESULT WINAPI registration_get_RegistrationState(registration *self, LONG *out)
+{
+	return out ? (*out = service_known(self->id) ? STATE_KNOWN : STATE_UNKNOWN, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI registration_get_ServiceID(registration *self, BSTR *out) { return out ? give_text(out, self->id) : E_POINTER; }
+static HRESULT WINAPI registration_get_IsPendingRegistrationWithAU(registration *self, VARIANT_BOOL *out) { return out ? (*out = VARIANT_FALSE, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI registration_get_Service(registration *self, IDispatch **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return service_known(self->id) ? service_new(self->id, out) : S_OK;
+}
+
+static const void *const registration_methods[] = {BASE, (void *)registration_get_RegistrationState, (void *)registration_get_ServiceID,
+	(void *)registration_get_IsPendingRegistrationWithAU, (void *)registration_get_Service};
+static const thing_kind registration_kind = {{&IID_IUpdateServiceRegistration}, registration_members, ARRAYSIZE(registration_members), NULL,
+	.value = L"RegistrationState", .type = L"IUpdateServiceRegistration"};
+
+/* ---- the manager ---- */
+
+typedef struct {
+	thing base;
+	BSTR client;
+} manager;
+
+static void manager_end(thing *base) { SysFreeString(((manager *)base)->client); }
+
+KEEPS_TEXT(manager, ClientApplicationID, client)
+
+static HRESULT WINAPI manager_get_Services(manager *self, IDispatch **out)
+{
+	list *made;
+	IDispatch *one;
+	HRESULT status;
+	WCHAR name[40];
+	DWORD index;
+	HKEY key;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	made = list_new(LIST_FIXED, TRUE, &IID_IUpdateServiceCollection);
+	if (!made)
+		return E_OUTOFMEMORY;
+	status = service_new(WINDOWS_UPDATE, &one);
+	if (SUCCEEDED(status))
+		status = list_take(made, one);
+	if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, SERVICES_KEY, 0, KEY_READ, &key)) {
+		for (index = 0; SUCCEEDED(status) && !RegEnumKeyW(key, index, name, ARRAYSIZE(name)); ++index) {
+			if (lstrlenW(name) != 36 || !lstrcmpiW(name, WINDOWS_UPDATE))
+				continue;
+			status = service_new(name, &one);
+			if (SUCCEEDED(status))
+				status = list_take(made, one);
+		}
+		RegCloseKey(key);
+	}
+	if (FAILED(status))
+		thing_Release(made);
+	else
+		*out = (IDispatch *)made;
+	return status;
+}
+
+static HRESULT WINAPI manager_QueryServiceRegistration(manager *self, BSTR id, IDispatch **out)
+{
+	WCHAR read[37];
+	registration *made;
+	const HRESULT status = read_service(id, read);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	made = thing_new(sizeof *made, registration_methods, &registration_kind);
+	if (made)
+		lstrcpyW(made->id, read);
+	return give_new(made, out);
+}
