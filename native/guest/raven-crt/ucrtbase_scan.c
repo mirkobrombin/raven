@@ -75,10 +75,9 @@ static void scan_leave(scan_source *from)
 /* Bytes above ASCII end nothing, whatever the page has them for. */
 static int scan_blank(const scan_source *from, int c) { return c >= 0 && (from->wide ? iswspace((wint_t)c) : c < 0x80 && isspace(c)); }
 
-/* Before a value the locale's own blanks are skipped too. */
 static void scan_skip_blanks(scan_source *from)
 {
-	while (scan_blank(from, scan_look(from)) || (!from->wide && scan_look(from) >= 0 && isspace(scan_look(from))))
+	while (scan_blank(from, scan_look(from)))
 		scan_take(from);
 }
 
@@ -393,7 +392,7 @@ static int scan_from(scan_source *from, const void *format, va_list arguments, u
 	wchar_t near_format[128], *copy = NULL;
 	const wchar_t *wide = format;
 	if (!format || (!from->text && !from->stream && from->left)) {
-		set_errno(22);
+		refuse(22);
 		return SCAN_END;
 	}
 	if (!from->wide) {
