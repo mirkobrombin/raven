@@ -244,3 +244,99 @@ static DWORD longest_instructions(font_table *tables, DWORD count, DWORD glyphs,
 	}
 	return longest;
 }
+
+/* The glyphs that go have no widths either, and the names that only tell fonts apart go too. */
+static BOOL lighten(const byte_buffer *font, byte_buffer *out)
+{
+	font_table tables[MOST_FONT_TABLES];
+	byte_buffer made[CHANGED] = {{0}};
+	const DWORD count = read_tables(font->bytes, font->size, tables);
+	const font_table maxp = *table_of(tables, count, changed_tags[MAXP]), hhea = *table_of(tables, count, FONT_TAG('h', 'h', 'e', 'a'));
+	const DWORD glyphs = maxp.size >= 6 ? get16(maxp.bytes + 4) : 0, advances = hhea.size >= 36 ? get16(hhea.bytes + 34) : 0;
+	BYTE *const stays = glyphs ? HeapAlloc(GetProcessHeap(), 0, glyphs) : NULL;
+	if (!stays)
+		return FALSE;
+	const DWORD longest = longest_instructions(tables, count, glyphs, stays);
+	BOOL right = TRUE;
+	for (int part = 0; part < CHANGED && right; ++part) {
+		font_table *const table = table_of(tables, count, changed_tags[part]);
+		if (!table->tag)
+			continue;
+		if (part == NAME)
+			right = rewrite_names(table, NULL, TRUE, &made[part]);
+		else
+			buffer_add(&made[part], table->bytes, table->size);
+		if (!right || made[part].failed) {
+			right = FALSE;
+			break;
+		}
+		BYTE *const bytes = made[part].bytes;
+		const DWORD size = made[part].size;
+		/* The last of the widths stands for the glyphs after it. */
+		for (DWORD glyph = 0; part == HMTX && glyph < glyphs; ++glyph) {
+			const BOOL shared = glyph + 1 >= advances && glyphs > advances;
+			const DWORD at = glyph < advances ? glyph * 4 + (shared ? 2 : 0) : advances * 4 + (glyph - advances) * 2, wide = shared ? 2 : 4;
+			if (!stays[glyph] && at + wide <= size)
+				memset(bytes + at, 0, wide);
+		}
+		const DWORD record = part == HDMX && size >= 8 ? get32(bytes + 4) : 0;
+		for (DWORD at = 8; record >= glyphs + 2 && at < size && record <= size - at; at += record)
+			for (DWORD glyph = 0; glyph < glyphs; ++glyph)
+				if (!stays[glyph])
+					bytes[at + 2 + glyph] = 0;
+		if (part == MAXP && size >= 28 && get16(bytes + 26))
+			put16(bytes + 26, longest);
+		table->bytes = bytes;
+		table->size = size;
+	}
+	right = right && write_tables(get32(font->bytes), tables, count, out);
+	for (int part = 0; part < CHANGED; ++part)
+		buffer_free(&made[part]);
+	HeapFree(GetProcessHeap(), 0, stays);
+	return right;
+}
+
+/* The font with these characters only, in place of the whole one. */
+static LONG choose_characters(byte_buffer *font, const USHORT *list, DWORD count, ULONG charset, WORD language)
+{
+	unsigned char *some = NULL;
+	ULONG room = 0, size = 0;
+	const WORD flags = TTFCFP_FLAGS_SUBSET | (charset == CHARACTERS_GLYPHS ? TTFCFP_FLAGS_GLYPHLIST : 0), encoding = charset == CHARACTERS_SYMBOL ? TTFCFP_SYMBOL_CHAR_SET : TTFCFP_UNICODE_CHAR_SET;
+	if (CreateFontPackage(font->bytes, font->size, &some, &room, &size, flags, 0, TTFCFP_SUBSET, language, TTFCFP_MS_PLATFORMID, encoding, list, (WORD)count, allocate, reallocate, release, NULL))
+		return NOT_SUBSET;
+	const byte_buffer chosen = {some, size, room, FALSE};
+	byte_buffer lighter = {0};
+	const BOOL made = lighten(&chosen, &lighter);
+	release(some);
+	if (!made) {
+		buffer_free(&lighter);
+		return NOT_SUBSET;
+	}
+	buffer_free(font);
+	*font = lighter;
+	return 0;
+}
+
+/* ---- writing ---- */
+
+typedef struct {
+	HDC canvas;
+	ULONG flags, charset;
+	ULONG *kind, *status;
+	stream_call write;
+	void *stream;
+	const USHORT *list;
+	USHORT count, language;
+	const place_name *place;
+} embedding;
+
+/* A length in bytes and the text, after two bytes of nothing. */
+static void add_text(byte_buffer *out, const WCHAR *text, DWORD letters)
+{
+	const WORD size = (WORD)(letters * sizeof(WCHAR)), nothing = 0;
+	buffer_add(out, &nothing, sizeof nothing);
+	buffer_add(out, &size, sizeof size);
+	buffer_add(out, text, size);
+}
+
+static void add_name(byte_buffer *out, const WCHAR *text) { add_text(out, text, lstrlenW(text) + 1); }
