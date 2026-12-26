@@ -91,3 +91,97 @@ static const UINT types[] = {MFT_STRING, MFT_BITMAP, MFT_SEPARATOR, MFT_OWNERDRA
 static const UINT masks[] = {MIIM_TYPE, MIIM_FTYPE, MIIM_STRING, MIIM_BITMAP, MIIM_FTYPE | MIIM_STRING, MIIM_FTYPE | MIIM_BITMAP,
 	MIIM_FTYPE | MIIM_STRING | MIIM_BITMAP, MIIM_STRING | MIIM_BITMAP, MIIM_TYPE | MIIM_STRING, MIIM_TYPE | MIIM_FTYPE, MIIM_TYPE | MIIM_BITMAP,
 	MIIM_TYPE | MIIM_ID | MIIM_DATA | MIIM_STATE | MIIM_CHECKMARKS, 0, 0x200};
+
+static void inserted(void)
+{
+	for (int mask = 0; mask < (int)ARRAYSIZE(masks); ++mask)
+		for (int type = 0; type < (int)ARRAYSIZE(types); ++type)
+			for (int data = 0; data < 2; ++data) {
+				const HMENU menu = CreatePopupMenu();
+				const MENUITEMINFOW item = filled(masks[mask], types[type], data ? NULL : masks[mask] & MIIM_TYPE && types[type] & MFT_BITMAP ? (void *)bitmap : word(FALSE));
+				note("insert %x", masks[mask]);
+				note(" %x", types[type]);
+				note(" %s", what(item.dwTypeData));
+				const BOOL done = put(menu, FALSE, &item);
+				note(": %d", done);
+				note(" %d", error());
+				note(" of %d", GetMenuItemCount(menu));
+				if (done)
+					show(menu);
+				else
+					note("\n");
+				DestroyMenu(menu);
+			}
+}
+
+/* The item that changes begin from: text, a bitmap, a separator, one the program draws, or text with a bitmap. */
+static HMENU begun(int kind)
+{
+	const HMENU menu = CreatePopupMenu();
+	MENUITEMINFOW item = filled(MIIM_TYPE | MIIM_ID | MIIM_DATA, MFT_STRING, word(FALSE));
+	switch (kind) {
+	case 1: item.fType = MFT_BITMAP; item.dwTypeData = (WCHAR *)bitmap; break;
+	case 2: item.fType = MFT_SEPARATOR; break;
+	case 3: item.fMask = MIIM_FTYPE | MIIM_STRING; item.fType = MFT_OWNERDRAW; break;
+	case 4: item.fMask = MIIM_FTYPE | MIIM_STRING | MIIM_BITMAP | MIIM_STATE; break;
+	}
+	put(menu, FALSE, &item);
+	return menu;
+}
+
+static void changed(void)
+{
+	for (int kind = 0; kind < 5; ++kind)
+		for (int mask = 0; mask < (int)ARRAYSIZE(masks); ++mask)
+			for (int type = 0; type < 6; ++type)
+				for (int data = 0; data < 2; ++data) {
+					const HMENU menu = begun(kind);
+					MENUITEMINFOW item = filled(masks[mask], types[type], data ? NULL : masks[mask] & MIIM_TYPE && types[type] & MFT_BITMAP ? (void *)other_bitmap : word(TRUE));
+					item.hbmpItem = other_bitmap;
+					item.dwItemData = 0x8765;
+					note("change %d", kind);
+					note(" %x", masks[mask]);
+					note(" %x", types[type]);
+					note(" %s", what(item.dwTypeData));
+					note(": %d", put(menu, TRUE, &item));
+					note(" %d", error());
+					show(menu);
+					DestroyMenu(menu);
+				}
+}
+
+static void rewritten(void)
+{
+	static const UINT flags[] = {MF_STRING, MF_BITMAP, MF_SEPARATOR, MF_OWNERDRAW, MF_BITMAP | MF_OWNERDRAW, MF_SEPARATOR | MF_BITMAP, MF_GRAYED | MF_CHECKED, MF_DISABLED | MF_HILITE,
+		MF_MENUBREAK, MF_MENUBARBREAK | MF_HELP, MF_POPUP, MF_POPUP | MF_BITMAP, MF_DEFAULT, MF_USECHECKBITMAPS};
+	for (int kind = 0; kind < 6; ++kind)
+		for (int index = 0; index < (int)ARRAYSIZE(flags); ++index)
+			for (int data = 0; data < 2; ++data) {
+				const HMENU menu = kind == 5 ? CreatePopupMenu() : begun(kind);
+				const HMENU inner = CreatePopupMenu(), kept = popup;
+				const void *const given = data ? NULL : flags[index] & MF_BITMAP ? (void *)other_bitmap : word(TRUE);
+				const UINT_PTR id = flags[index] & MF_POPUP ? (UINT_PTR)inner : 0x12345;
+				BOOL done;
+				if (flags[index] & MF_POPUP)
+					popup = inner;
+				SetLastError(0xdeadbeef);
+				if (kind == 5)
+					done = narrow ? AppendMenuA(menu, flags[index], id, given) : AppendMenuW(menu, flags[index], id, given);
+				else
+					done = narrow ? ModifyMenuA(menu, 0, flags[index] | MF_BYPOSITION, id, given) : ModifyMenuW(menu, 0, flags[index] | MF_BYPOSITION, id, given);
+				note(kind == 5 ? "append" : "rewrite %d", kind);
+				note(" %x", flags[index]);
+				note(" %s", what(given));
+				note(": %d", done);
+				note(" %d", error());
+				if (GetMenuItemCount(menu)) {
+					read(menu, MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_CHECKMARKS | MIIM_DATA, FALSE, 0);
+					show(menu);
+				} else
+					note("\n");
+				DestroyMenu(menu);
+				if (IsMenu(inner))
+					DestroyMenu(inner);
+				popup = kept;
+			}
+}
