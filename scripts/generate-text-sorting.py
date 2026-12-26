@@ -160,3 +160,72 @@ def units_of(keys, strings, numbers, elements):
             digits[unit] = (0 if numbers[unit][2] == 2 else numbers[unit][3] - 0x22,)
     return plain, compound, marks, punctuation, digits
 
+
+def rules_of(lines, keys, elements):
+    """What each measured language has of its own: the units, how many of them, the elements and how many of these."""
+    measured = sorted(set(LANGUAGES.values()))
+    common = [Weights(key) for key in keys]
+    rules = []
+    for number, name in enumerate(measured):
+        at = lines.index(f"language {name}") + 1
+        own = {}
+        # French compares the diacritics from the end.
+        backwards = name == "fr-029"
+        while at < len(lines) and re.match(r"\w+( joined)?:", lines[at]):
+            for units, key in re.findall(r" ([\w,]+):(\w+)", lines[at]):
+                own[tuple(int(unit, 16) for unit in units.split(","))] = Weights(bytes.fromhex(key), backwards)
+            at += 1
+        if name.startswith("hu-"):
+            own.update(doubled(lines, name))
+        own.update(own_marks(own, common))
+        for units in sorted(own, key=lambda units: (units[0], len(units), units)):
+            weights = own[units]
+            made = [part for unit in units for part in ([own[(unit,)]] if (unit,) in own else [common[unit]])]
+            # A mark joins only what stands before it.
+            if len(units) > 1 and (not made[0].elements or same_as_apart(weights, made)):
+                continue
+            if weights.aside:
+                first = weights.aside
+                entry = [(0x600 | first[2], first[3] >> 3 or 2, first[3] & 7 | first[3] & 0x10)]
+                kind = 1
+            elif weights.elements:
+                entry, kind = weights.elements, 0
+            else:
+                entry, kind = ([(0, weights.marks[0], 2)], 2) if weights.marks else ([(0, 2, 2)], 3)
+            rules.append((number, kind, len(units), *(units + (0, 0, 0))[:4], elements.place(entry), len(entry)))
+    return measured, rules
+
+
+def own_marks(own, common):
+    """The marks that a language weighs differently, seen after the letters that it leaves alone."""
+    said = {}
+    for units, weights in own.items():
+        if len(units) == 2 and common[units[1]].marks and not common[units[1]].elements:
+            base = common[units[0]] if (units[0],) not in own else own[(units[0],)]
+            if len(base.elements) == 1 and len(weights.elements) == 1 and base.elements[0][0] == weights.elements[0][0]:
+                said.setdefault(units[1], []).append((weights.elements[0][1] - base.elements[0][1]) & 0xff)
+    # What most letters say; the others are rules of their own.
+    return {(mark,): Weights(b"\1" + bytes([max(set(amounts), key=amounts.count)]) + b"\1\1\1\0") for mark, amounts in said.items() if len(amounts) > 20}
+
+
+def doubled(lines, name):
+    """Hungarian: the lines after the language's own texts, first those of the plain order and then those of the technical one."""
+    pattern = re.compile(r"((?:[4-7]\w ){3,4})flags 0: (\w+)$")
+    found = [pattern.match(line) for line in lines]
+    found = [match for match in found if match]
+    size = 8 * 9 + 16
+    part = found[-2 * size:-size] if name == "hu-HU" else found[-size:]
+    return {tuple(int(unit, 16) for unit in match[1].split()): Weights(bytes.fromhex(match[2])) for match in part}
+
+
+def same_as_apart(weights, made):
+    elements = []
+    for part in made:
+        if part.aside:
+            return False
+        if part.elements:
+            elements += [list(element) for element in part.elements]
+        elif part.marks:
+            elements[-1][1] = (elements[-1][1] + part.marks[0]) & 0xff
+    return [tuple(element) for element in elements] == weights.elements
+
