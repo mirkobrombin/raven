@@ -42,6 +42,9 @@ HRESULT WINAPI FmtIdToPropStgName(const FMTID *id, WCHAR *name)
 		if (shift > 3 && byte + 1 < 16)
 			value |= bytes[byte + 1] << (8 - shift);
 		name[at] = name_alphabet[value & 31];
+		/* Every eighth letter is a capital one; reading a name back takes either. */
+		if ((at - 1) % 8 == 0 && name[at] >= 'a')
+			name[at] -= 'a' - 'A';
 	}
 	name[27] = 0;
 	return S_OK;
@@ -52,9 +55,9 @@ HRESULT WINAPI PropStgNameToFmtId(const LPOLESTR name, FMTID *id)
 	BYTE *bytes = (BYTE *)id;
 	int at, bit = 0;
 
-	if (!name || !id)
+	if (!id)
 		return E_INVALIDARG;
-	if (name[0] != 5)
+	if (!name)
 		return STG_E_INVALIDNAME;
 	if (!lstrcmpiW(name, summary_name)) {
 		*id = summary_id;
@@ -64,10 +67,9 @@ HRESULT WINAPI PropStgNameToFmtId(const LPOLESTR name, FMTID *id)
 		*id = document_id;
 		return S_OK;
 	}
-	if (lstrlenW(name) != 27)
-		return STG_E_INVALIDNAME;
+	/* The first character is skipped, whatever it is, and a name that ends early leaves the rest of the id empty. */
 	memset(id, 0, sizeof(*id));
-	for (at = 1; at <= 26; at++, bit += 5) {
+	for (at = 1; at <= 26 && name[0] && name[at]; at++, bit += 5) {
 		WCHAR unit = name[at];
 		int value, byte = bit / 8, shift = bit % 8;
 		if (unit >= 'a' && unit <= 'z')
@@ -962,7 +964,8 @@ static ULONG WINAPI store_Release(IPropertyStorage *iface)
 
 	if (refs)
 		return refs;
-	if ((store->mode & 3) != STGM_READ)
+	/* What a transacted set was given and nobody committed is lost. */
+	if ((store->mode & 3) != STGM_READ && !(store->mode & STGM_TRANSACTED))
 		store_flush(store);
 	store_clear(store);
 	IStream_Release(store->stream);
@@ -997,6 +1000,10 @@ static HRESULT WINAPI store_ReadMultiple(IPropertyStorage *iface, ULONG count, c
 	for (at = 0; at < count; at++) {
 		property *item;
 		PropVariantInit(&values[at]);
+		if (specs[at].ulKind == PRSPEC_PROPID && (specs[at].propid == PID_DICTIONARY || specs[at].propid == PID_MODIFY_TIME || specs[at].propid == PID_SECURITY)) {
+			status = specs[at].propid == PID_DICTIONARY ? STG_E_INVALIDPARAMETER : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+			break;
+		}
 		if (specs[at].ulKind == PRSPEC_PROPID && specs[at].propid == PID_CODEPAGE) {
 			values[at].vt = VT_I2;
 			values[at].iVal = (SHORT)store->code_page;
@@ -1052,18 +1059,13 @@ static HRESULT write_special(property_store *store, const PROPSPEC *spec, const 
 		store->code_page = (WORD)value->iVal;
 		return S_OK;
 	case PID_LOCALE:
-		if (value->vt != VT_I4 && value->vt != VT_UI4)
+		if (value->vt != VT_UI4)
 			return STG_E_INVALIDPARAMETER;
 		store->locale = value->ulVal;
 		store->has_locale = TRUE;
 		return S_OK;
-	case PID_BEHAVIOR:
-		if (value->vt != VT_I4 && value->vt != VT_UI4)
-			return STG_E_INVALIDPARAMETER;
-		store->behavior = value->ulVal;
-		store->has_behavior = TRUE;
-		return S_OK;
 	default:
+		/* Whether names tell capitals apart is settled when the set is made. */
 		return STG_E_INVALIDPARAMETER;
 	}
 }
@@ -1495,12 +1497,17 @@ static HRESULT store_new(IStream *stream, const FMTID *id, const CLSID *clsid, D
 		store->clsid = *clsid;
 	if (create) {
 		store->dirty = TRUE;
+		store->locale = GetSystemDefaultLCID();
+		store->has_locale = TRUE;
 		if (flags & PROPSETFLAG_CASE_SENSITIVE) {
 			store->behavior = 1;
 			store->has_behavior = TRUE;
 		}
 	} else {
 		status = store_load(store);
+		/* The two sets of a document share a stream, which may hold only one of them. */
+		if (SUCCEEDED(status) && !IsEqualGUID(&store->id, id) && (IsEqualGUID(id, &user_id) || IsEqualGUID(id, &document_id)))
+			status = STG_E_FILENOTFOUND;
 		store->id = *id;
 	}
 	if (FAILED(status)) {
@@ -1695,6 +1702,16 @@ static HRESULT WINAPI set_Delete(IPropertySetStorage *iface, REFFMTID id)
 	status = FmtIdToPropStgName(id, name);
 	if (FAILED(status))
 		return status;
+	/* Without the properties of the user the rest of the document's stay. */
+	if (IsEqualGUID(id, &user_id) && SUCCEEDED(set_Open(iface, &document_id, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &document))) {
+		property_store *store = store_of(document);
+		const BOOL found = store->other_section != NULL;
+		mem_free(store->other_section);
+		store->other_section = NULL;
+		store->dirty = found;
+		IPropertyStorage_Release(document);
+		return found ? S_OK : STG_E_FILENOTFOUND;
+	}
 	return IStorage_DestroyElement(set_of(iface)->storage, name);
 }
 
@@ -1757,7 +1774,7 @@ static HRESULT WINAPI set_enum_Next(IEnumSTATPROPSETSTG *iface, ULONG count, STA
 		FMTID id;
 		if (IEnumSTATSTG_Next(object->names, 1, &stat, NULL) != S_OK)
 			break;
-		if (SUCCEEDED(PropStgNameToFmtId(stat.pwcsName, &id))) {
+		if (stat.pwcsName[0] == 5 && SUCCEEDED(PropStgNameToFmtId(stat.pwcsName, &id))) {
 			IPropertySetStorage *sets;
 			IPropertyStorage *store;
 			memset(&out[done], 0, sizeof(out[done]));
@@ -1789,6 +1806,8 @@ static HRESULT WINAPI set_enum_Skip(IEnumSTATPROPSETSTG *iface, ULONG count)
 {
 	STATPROPSETSTG ignored;
 
+	if (!count)
+		return S_FALSE;
 	while (count) {
 		HRESULT status = IEnumSTATPROPSETSTG_Next(iface, 1, &ignored, NULL);
 		if (status != S_OK)

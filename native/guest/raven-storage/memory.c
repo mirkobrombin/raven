@@ -533,12 +533,6 @@ static HRESULT WINAPI memory_stream_Seek(IStream *iface, LARGE_INTEGER move, DWO
 			status = S_OK;
 		}
 	}
-	if (SUCCEEDED(status) && base + move.QuadPart < 0) {
-		status = STG_E_SEEKERROR;
-		base = (LONGLONG)object->position;
-		move.QuadPart = 0;
-	}
-	object->position = (ULONGLONG)(base + move.QuadPart);
 	if (position)
 		position->QuadPart = object->position;
 	return status;
@@ -548,9 +542,7 @@ static HRESULT WINAPI memory_stream_SetSize(IStream *iface, ULARGE_INTEGER size)
 {
 	memory_stream *object = memory_stream_of(iface);
 
-	if (size.QuadPart == object->block->size)
-		return S_OK;
-	return block_resize(object->block, size.QuadPart);
+	return size.LowPart == object->block->size ? S_OK : block_resize(object->block, size.LowPart);
 }
 
 static HRESULT WINAPI memory_stream_CopyTo(IStream *iface, IStream *target, ULARGE_INTEGER count, ULARGE_INTEGER *read, ULARGE_INTEGER *written)
@@ -669,4 +661,38 @@ HRESULT WINAPI GetHGlobalFromStream(IStream *stream, HGLOBAL *memory)
 		return E_INVALIDARG;
 	*memory = memory_stream_of(stream)->block->memory;
 	return S_OK;
+}
+
+HRESULT copy_of_bytes(ILockBytes *from, ILockBytes **out)
+{
+	ILockBytes *copy;
+	STATSTG stat;
+	ULARGE_INTEGER at;
+	BYTE *block = mem_alloc(65536);
+	HRESULT status;
+
+	if (!block)
+		return E_OUTOFMEMORY;
+	status = CreateILockBytesOnHGlobal(NULL, TRUE, &copy);
+	if (FAILED(status)) {
+		mem_free(block);
+		return status;
+	}
+	status = ILockBytes_Stat(from, &stat, STATFLAG_NONAME);
+	if (SUCCEEDED(status))
+		status = ILockBytes_SetSize(copy, stat.cbSize);
+	for (at.QuadPart = 0; SUCCEEDED(status) && at.QuadPart < stat.cbSize.QuadPart;) {
+		ULONG got = 0, put;
+		status = ILockBytes_ReadAt(from, at, block, 65536, &got);
+		if (FAILED(status) || !got)
+			break;
+		status = ILockBytes_WriteAt(copy, at, block, got, &put);
+		at.QuadPart += got;
+	}
+	mem_free(block);
+	if (FAILED(status))
+		ILockBytes_Release(copy);
+	else
+		*out = copy;
+	return status;
 }
