@@ -258,6 +258,91 @@ static HRESULT WINAPI face_devices(IFilterMapper3 *self, ICreateDevEnum **out)
 
 static IFilterMapper3Vtbl face_table = {face_query, face_reference, face_release, face_category, face_unregister, face_register, face_matching, face_devices};
 
+/* ---- IAMFilterData ---- */
+
+static HRESULT WINAPI data_parse(IAMFilterData *self, BYTE *bytes, ULONG size, BYTE **out)
+{
+	mapper *const mine = of_data(self);
+	if (!bytes || !out)
+		return E_POINTER;
+	const HRESULT status = unpack_filter(bytes, size, &mine->read);
+	*out = SUCCEEDED(status) ? (BYTE *)&mine->read : NULL;
+	return status;
+}
+
+static HRESULT WINAPI data_create(IAMFilterData *self, REGFILTER2 *filter, BYTE **out, ULONG *size)
+{
+	BYTE *packed;
+	DWORD length;
+	(void)self;
+	if (!filter || !out || !size)
+		return E_POINTER;
+	HRESULT status = pack_filter(filter, &packed, &length);
+	if (FAILED(status))
+		return status;
+	if ((*out = CoTaskMemAlloc(length)))
+		memcpy(*out, packed, length);
+	else
+		status = E_OUTOFMEMORY;
+	*size = length;
+	LocalFree(packed);
+	return status;
+}
+
+static IAMFilterDataVtbl data_table = {data_query, data_reference, data_release, data_parse, data_create};
+
+/* ---- the filters an older search found ---- */
+
+typedef struct {
+	IEnumRegFilters face;
+	LONG references;
+	IEnumMoniker *found;
+} finding;
+
+static ULONG reference_finding(finding *self) { return InterlockedIncrement(&self->references); }
+
+static ULONG release_finding(finding *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		IEnumMoniker_Release(self->found);
+		LocalFree(self);
+	}
+	return left;
+}
+
+static HRESULT query_finding(finding *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IEnumRegFilters) ? self : NULL;
+	return *out ? reference_finding(self), S_OK : E_NOINTERFACE;
+}
+
+static finding *finding_of(IEnumRegFilters *self) { return CONTAINING_RECORD(self, finding, face); }
+static HRESULT WINAPI finding_query(IEnumRegFilters *self, REFIID iid, void **out) { return query_finding(finding_of(self), iid, out); }
+static ULONG WINAPI finding_reference(IEnumRegFilters *self) { return reference_finding(finding_of(self)); }
+static ULONG WINAPI finding_release(IEnumRegFilters *self) { return release_finding(finding_of(self)); }
+
+/* One block with the class and, behind it, the name. */
+static REGFILTER *describe(IMoniker *moniker)
+{
+	VARIANT identity, name;
+	REGFILTER *made = NULL;
+	if (FAILED(read_value(moniker, L"CLSID", &identity)))
+		return NULL;
+	if (SUCCEEDED(read_value(moniker, L"FriendlyName", &name))) {
+		if (identity.vt == VT_BSTR && name.vt == VT_BSTR && (made = CoTaskMemAlloc(sizeof *made + (SysStringLen(name.bstrVal) + 1) * sizeof(WCHAR)))) {
+			made->Name = (WCHAR *)(made + 1);
+			memcpy(made->Name, name.bstrVal, (SysStringLen(name.bstrVal) + 1) * sizeof(WCHAR));
+			if (FAILED(CLSIDFromString(identity.bstrVal, &made->Clsid)))
+				made->Clsid = GUID_NULL;
+		}
+		VariantClear(&name);
+	}
+	VariantClear(&identity);
+	return made;
+}
 {
 	mapper *const made = LocalAlloc(LPTR, sizeof *made);
 	HRESULT status;
