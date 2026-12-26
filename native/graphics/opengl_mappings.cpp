@@ -182,3 +182,48 @@ void BufferMappings::from_driver(uint64_t context)
 		if (key.first == context && mapping->view && (mapping->range.access & GL_MAP_READ_BIT))
 			copy_changes(mapping->host, mapping->snapshot.data(), mapping->view, mapping->snapshot.size());
 }
+
+void BufferMappings::flush(uint64_t context, Named buffer, uint64_t offset, uint64_t length)
+{
+	const auto found = mappings.find({context, buffer.buffer});
+	Mapping *mapping = found == mappings.end() ? nullptr : found->second.get();
+	const bool valid = mapping && (mapping->range.access & GL_MAP_FLUSH_EXPLICIT_BIT) && offset <= mapping->range.length &&
+		length <= mapping->range.length - offset;
+	if (valid && !mapping->host) {
+		host_write(buffer, mapping->range.offset + offset, process.read_memory(mapping->range.address + offset, size_t(length)));
+		return;
+	}
+	if (valid && mapping->view) copy_changes(mapping->view + offset, mapping->snapshot.data() + offset, mapping->host + offset, size_t(length));
+	if (buffer.target) glFlushMappedBufferRange(buffer.target, GLintptr(offset), GLsizeiptr(length));
+	else RAVEN_GL_HOST(glFlushMappedNamedBufferRange)(buffer.buffer, GLintptr(offset), GLsizeiptr(length));
+}
+
+GLboolean BufferMappings::unmap(uint64_t context, Named buffer)
+{
+	const auto found = mappings.find({context, buffer.buffer});
+	if (found == mappings.end()) return host_unmap(buffer);
+	const auto mapping = std::move(found->second);
+	mappings.erase(found);
+	const auto &range = mapping->range;
+	GLboolean result = GL_TRUE;
+	if (mapping->host) {
+		if (mapping->view && (range.access & GL_MAP_WRITE_BIT))
+			copy_changes(mapping->view, mapping->snapshot.data(), mapping->host, mapping->snapshot.size());
+		result = host_unmap(buffer);
+	} else if ((range.access & GL_MAP_WRITE_BIT) && !(range.access & GL_MAP_FLUSH_EXPLICIT_BIT)) {
+		host_write(buffer, range.offset, process.read_memory(range.address, size_t(range.length)));
+	}
+	release(*mapping);
+	return result;
+}
+
+void BufferMappings::forget(uint64_t context, std::optional<GLuint> buffer)
+{
+	for (auto entry = mappings.begin(); entry != mappings.end();) {
+		if (entry->first.first != context || (buffer && entry->first.second != *buffer)) { ++entry; continue; }
+		release(*entry->second);
+		entry = mappings.erase(entry);
+	}
+}
+
+}
