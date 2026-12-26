@@ -274,3 +274,42 @@ static BOOL id_of(const WCHAR *text, GUID *id)
 	}
 	return TRUE;
 }
+
+BOOL WINAPI WintrustGetDefaultForUsage(DWORD order, const char *usage, CRYPT_PROVIDER_DEFUSAGE *defaults)
+{
+	WCHAR path[PATH_ROOM], id[40];
+	DWORD size = sizeof id;
+	if (!usage || !defaults || defaults->cbStruct < sizeof *defaults || (order != DWACTION_ALLOCANDFILL && order != DWACTION_FREE))
+		return refuse(ERROR_INVALID_PARAMETER);
+	if (!usage_key(path, usage))
+		return FALSE;
+	if (order == DWACTION_FREE) {
+		const PFN_FREEDEFUSAGE release = (PFN_FREEDEFUSAGE)function_named(path, L"CallbackFreeFunction");
+		const BOOL done = !release || release(usage, defaults);
+		defaults->pDefPolicyCallbackData = NULL;
+		defaults->pDefSIPClientData = NULL;
+		return done;
+	}
+	const DWORD whole = defaults->cbStruct;
+	ZeroMemory(defaults, sizeof *defaults);
+	defaults->cbStruct = whole;
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, path, L"DefaultId", RRF_RT_REG_SZ, NULL, id, &size) || !id_of(id, &defaults->gActionID))
+		return FALSE;
+	const PFN_ALLOCANDFILLDEFUSAGE fill = (PFN_ALLOCANDFILLDEFUSAGE)function_named(path, L"CallbackAllocFunction");
+	return !fill || fill(usage, defaults);
+}
+
+/* ---- the settings ---- */
+
+void WINAPI WintrustGetRegPolicyFlags(DWORD *flags)
+{
+	DWORD size = sizeof *flags;
+	if (RegGetValueW(HKEY_CURRENT_USER, SETTINGS_KEY, L"State", RRF_RT_REG_DWORD, NULL, flags, &size))
+		*flags = DEFAULT_SETTINGS;
+}
+
+BOOL WINAPI WintrustSetRegPolicyFlags(DWORD flags)
+{
+	const LSTATUS status = RegSetKeyValueW(HKEY_CURRENT_USER, SETTINGS_KEY, L"State", REG_DWORD, &flags, sizeof flags);
+	return !status || refuse(status);
+}
