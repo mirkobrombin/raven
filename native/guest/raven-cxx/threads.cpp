@@ -188,3 +188,85 @@ int __cdecl _Cnd_signal(Condition **condition)
 	WakeConditionVariable(&(*condition)->signalled);
 	return success;
 }
+
+int __cdecl _Cnd_broadcast(Condition **condition)
+{
+	AcquireSRWLockExclusive(&(*condition)->guard);
+	ReleaseSRWLockExclusive(&(*condition)->guard);
+	WakeAllConditionVariable(&(*condition)->signalled);
+	return success;
+}
+
+void __cdecl _Cnd_register_at_thread_exit(Condition **condition, Mutex **mutex, int *done)
+{
+	const auto added = static_cast<Leaving *>(malloc(sizeof(Leaving)));
+	if (!added)
+		return;
+	AcquireSRWLockExclusive(&leaving_lock);
+	*added = {leaving, GetCurrentThreadId(), condition, mutex, done};
+	leaving = added;
+	ReleaseSRWLockExclusive(&leaving_lock);
+}
+
+// Takes the first entry out that is of the thread, or of the mutex when one is given.
+static Leaving *take_leaving(Mutex **mutex, DWORD thread)
+{
+	Leaving *taken = nullptr;
+	AcquireSRWLockExclusive(&leaving_lock);
+	for (Leaving **link = &leaving; *link; link = &(*link)->next) {
+		if (mutex ? (*link)->mutex != mutex : (*link)->thread != thread)
+			continue;
+		taken = *link;
+		*link = taken->next;
+		break;
+	}
+	ReleaseSRWLockExclusive(&leaving_lock);
+	return taken;
+}
+
+void __cdecl _Cnd_unregister_at_thread_exit(Mutex **mutex)
+{
+	while (const auto taken = take_leaving(mutex, 0))
+		free(taken);
+}
+
+void __cdecl _Cnd_do_broadcast_at_thread_exit(void)
+{
+	while (const auto taken = take_leaving(nullptr, GetCurrentThreadId())) {
+		if (taken->done)
+			*taken->done = 1;
+		_Mtx_unlock(taken->mutex);
+		_Cnd_broadcast(taken->condition);
+		free(taken);
+	}
+}
+
+int __cdecl _Tss_create(int *slot, void(__cdecl *destructor)(void *))
+{
+	const DWORD given = TlsAlloc();
+	if (given == TLS_OUT_OF_INDEXES)
+		return failed;
+	if (given >= most_slots) {
+		TlsFree(given);
+		return failed;
+	}
+	slot_destructors[given] = destructor;
+	*slot = static_cast<int>(given);
+	return success;
+}
+
+int __cdecl _Tss_delete(int slot)
+{
+	slot_destructors[slot] = nullptr;
+	return TlsFree(static_cast<DWORD>(slot)) ? success : failed;
+}
+
+int __cdecl _Tss_set(int slot, void *value)
+{
+	return TlsSetValue(static_cast<DWORD>(slot), value) ? success : failed;
+}
+
+void *__cdecl _Tss_get(int slot)
+{
+	return TlsGetValue(static_cast<DWORD>(slot));
+}
