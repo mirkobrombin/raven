@@ -419,3 +419,67 @@ void NativeWindows::register_clipboard_api(ApiRegistry &registry)
 		import_host_selection();
 		call.ret(clipboard.look().sequence);
 	});
+	// A listener gets WM_CLIPBOARDUPDATE once the clipboard closes after a change, and after what another client of the host's desktop
+	// copied comes in.
+	registry.add("AddClipboardFormatListener", 1, [this](ApiCall &call) {
+		if (!reachable(call[0])) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		bool added = false;
+		clipboard.with([&](ClipboardState &state) {
+			if ((added = std::find(state.listeners.begin(), state.listeners.end(), call[0]) == state.listeners.end()))
+				state.listeners.push_back(call[0]);
+			return added;
+		});
+		if (added)
+			call.ret(1);
+		else
+			call.fail(error_invalid_parameter);
+	});
+	registry.add("RemoveClipboardFormatListener", 1, [this](ApiCall &call) {
+		if (!reachable(call[0])) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		bool removed = false;
+		clipboard.with([&](ClipboardState &state) { return removed = std::erase(state.listeners, call[0]) != 0; });
+		if (removed)
+			call.ret(1);
+		else
+			call.fail(error_invalid_parameter);
+	});
+	// The viewers of the clipboard keep a chain among themselves: the system knows the first one, and each knows the next.
+	registry.add("SetClipboardViewer", 1, [this](ApiCall &call) {
+		if (call[0] && !reachable(call[0])) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		uint64_t before = 0;
+		clipboard.with([&](ClipboardState &state) {
+			before = std::exchange(state.viewer, call[0]);
+			return true;
+		});
+		if (call[0])
+			draw_clipboard(call[0]);
+		call.ret(before);
+	});
+	registry.add("ChangeClipboardChain", 2, [this](ApiCall &call) {
+		if (!reachable(call[0]) || (call[1] && !reachable(call[1]))) {
+			call.fail(error_invalid_window);
+			return;
+		}
+		uint64_t viewer = 0;
+		clipboard.with([&](ClipboardState &state) {
+			if (state.viewer != call[0]) {
+				viewer = state.viewer;
+				return false;
+			}
+			state.viewer = call[1];
+			return true;
+		});
+		call.ret(viewer && reachable(viewer) ? send(viewer, message_change_chain, call[0], call[1]) != 0 : 1);
+	});
+}
+
+}
