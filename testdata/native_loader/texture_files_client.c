@@ -152,3 +152,71 @@ static void short_files(void)
 		}
 	}
 }
+
+/* Which bits of a filter are refused, and where. */
+static void filters(void)
+{
+	static const DWORD words[] = {0, 1, 2, 3, 4, 5, 6, 0xff, 0x101, 0x201, 0x8001, 0x10001, 0x20001, 0x40001, 0x80001, 0x100001, 0x180001, 0x200001, 0x400001, 0x600001, 0x800001, 0x1000001,
+		0x2000001, 0x4000001, 0x8000001, 0x10000001, 0x20000001, 0x40000001, 0x80000001, 0x7c000003, 0xff800001, 0xfffffffe, 0xfffffffd, 0xffff, 0x7c000000, 0xffffffff};
+	for (int at = 0; at < ARRAYSIZE(words); ++at) {
+		IDirect3DTexture9 *texture = NULL, *flat = NULL;
+		IDirect3DVolumeTexture9 *deep = NULL;
+		IDirect3DSurface9 *surface = NULL, *other = NULL;
+		static const RECT rect = {0, 0, 4, 4};
+		static DWORD pixels[16];
+		IDirect3DDevice9_CreateTexture(device, 8, 8, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &texture, NULL);
+		IDirect3DDevice9_CreateVolumeTexture(device, 4, 4, 4, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &deep, NULL);
+		IDirect3DDevice9_CreateOffscreenPlainSurface(device, 8, 8, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH, &surface, NULL);
+		IDirect3DDevice9_CreateOffscreenPlainSurface(device, 4, 4, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH, &other, NULL);
+		note("filter %x", words[at]);
+		note(": levels %x", (UINT)D3DXFilterTexture((IDirect3DBaseTexture9 *)texture, NULL, 0, words[at]));
+		note(" last %x", (UINT)D3DXFilterTexture((IDirect3DBaseTexture9 *)texture, NULL, 3, words[at]));
+		note(" deep %x", (UINT)D3DXFilterTexture((IDirect3DBaseTexture9 *)deep, NULL, 0, words[at]));
+		note(" memory %x", (UINT)D3DXLoadSurfaceFromMemory(surface, NULL, NULL, pixels, D3DFMT_A8R8G8B8, 16, NULL, &rect, words[at], 0));
+		note(" same %x", (UINT)D3DXLoadSurfaceFromMemory(other, NULL, NULL, pixels, D3DFMT_A8R8G8B8, 16, NULL, &rect, words[at], 0));
+		note(" surface %x", (UINT)D3DXLoadSurfaceFromSurface(surface, NULL, NULL, other, NULL, NULL, words[at], 0));
+		const UINT size = make_file(4, 4, 0, 2, 32, 0, 0);
+		note(" file %x", (UINT)D3DXLoadSurfaceFromFileInMemory(surface, NULL, NULL, &file, size, NULL, words[at], 0, NULL));
+		HRESULT status = D3DXCreateTextureFromFileInMemoryEx(device, &file, size, 16, 16, 0, 0, 0, D3DPOOL_SYSTEMMEM, words[at], D3DX_DEFAULT, 0, NULL, NULL, &flat);
+		note(" texture %x", (UINT)status);
+		if (SUCCEEDED(status))
+			IDirect3DTexture9_Release(flat);
+		status = D3DXCreateTextureFromFileInMemoryEx(device, &file, size, 16, 16, 0, 0, 0, D3DPOOL_SYSTEMMEM, D3DX_FILTER_POINT, words[at], 0, NULL, NULL, &flat);
+		note(" its levels %x", (UINT)status);
+		if (SUCCEEDED(status)) {
+			note_texture((IDirect3DBaseTexture9 *)flat, TRUE);
+			IDirect3DTexture9_Release(flat);
+		}
+		note("\n");
+		IDirect3DTexture9_Release(texture);
+		IDirect3DVolumeTexture9_Release(deep);
+		IDirect3DSurface9_Release(surface);
+		IDirect3DSurface9_Release(other);
+	}
+}
+
+/* Levels of a file that are left out, and what is told of the file then. */
+static void skipped_levels(void)
+{
+	for (UINT kind = 0; kind < 3; ++kind)
+		for (UINT skip = 0; skip < 6; ++skip)
+			for (UINT asked = 0; asked < 3; ++asked) {
+				static const UINT sizes[] = {D3DX_DEFAULT, D3DX_FROM_FILE, 16};
+				const UINT size = kind == 0 ? make_file(12, 8, 0, 4, 32, 0, 0) : kind == 1 ? make_file(8, 8, 0, 3, 0, D3DFMT_DXT1, 0) : make_file(8, 8, 0, 4, 32, 0, DDS_CUBE | DDS_FACES);
+				IDirect3DBaseTexture9 *texture = NULL;
+				D3DXIMAGE_INFO info;
+				memset(&info, 0, sizeof info);
+				const DWORD filter = D3DX_SKIP_DDS_MIP_LEVELS(skip, D3DX_FILTER_POINT);
+				const HRESULT status = kind == 2 ?
+					D3DXCreateCubeTextureFromFileInMemoryEx(device, &file, size, sizes[asked], asked == 1 ? D3DX_FROM_FILE : D3DX_DEFAULT, 0, 0, D3DPOOL_SYSTEMMEM, D3DX_FILTER_POINT, filter, 0, &info, NULL, (void *)&texture) :
+					D3DXCreateTextureFromFileInMemoryEx(device, &file, size, sizes[asked], sizes[asked], asked == 1 ? D3DX_FROM_FILE : D3DX_DEFAULT, 0, 0, D3DPOOL_SYSTEMMEM, D3DX_FILTER_POINT, filter, 0, &info, NULL, (void *)&texture);
+				note("skip %d %d %d:", kind, skip, asked);
+				note(" %x", (UINT)status);
+				note_info(&info);
+				if (SUCCEEDED(status)) {
+					note_texture(texture, TRUE);
+					IDirect3DBaseTexture9_Release(texture);
+				}
+				note("\n");
+			}
+}
