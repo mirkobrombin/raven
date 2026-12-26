@@ -1,0 +1,1 @@
+loaded_libraries -lgdi32 -luser32
