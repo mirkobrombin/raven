@@ -5,7 +5,9 @@
 #include "text.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <optional>
 
 // The resolver of dnsapi.dll: queries, the records they answer with, and messages programs send on their own.
 
@@ -123,6 +125,46 @@ private:
 	std::vector<std::pair<size_t, size_t>> links;
 	std::vector<std::pair<size_t, std::string>> strings;
 };
+
+// The records of a program's list, up to one that has the program's own mistake of leading back.
+std::vector<dns::Record> read_records(ApiCall &call, uint64_t list)
+{
+	constexpr size_t most = 4096;
+	const size_t width = call.pointer_width();
+	std::vector<dns::Record> records;
+	for (; list && records.size() < most; list = call.load_pointer(list)) {
+		const uint32_t flags = call.load<uint32_t>(list + 2 * width + 4), set = flags >> 3 & 3;
+		const Text text = set ? Text(set) : Text::ansi;
+		const uint64_t data = list + 2 * width + 16;
+		dns::Record record;
+		record.name = read_name(call, call.load_pointer(list + width), text);
+		record.type = call.load<uint16_t>(list + 2 * width);
+		record.section = uint8_t(flags & 3);
+		record.ttl = call.load<uint32_t>(list + 2 * width + 8);
+		const size_t size = call.load<uint16_t>(list + 2 * width + 2);
+		if (record.type == dns::type_txt) {
+			const uint32_t count = std::min(call.load<uint32_t>(data), 65535U);
+			for (uint32_t index = 0; index < count; ++index) {
+				const auto address = call.load_pointer(data + width * (1 + index));
+				record.texts.push_back(text == Text::wide ? to_utf8(call.wide(address)) : text == Text::utf8 ? call.narrow(address) :
+					to_utf8(from_ansi(call.narrow(address), system_ansi_page())));
+			}
+		} else if (dns::holds_names(record.type)) {
+			const bool authority = record.type == dns::type_soa;
+			const size_t names = authority ? 2 : 1, numbers = authority ? 5 : record.type == dns::type_mx ? 1 : record.type == dns::type_srv ? 3 : 0;
+			for (size_t index = 0; index < names; ++index)
+				record.texts.push_back(read_name(call, call.load_pointer(data + width * index), text));
+			for (size_t index = 0; index < numbers; ++index)
+				record.numbers.push_back(authority ? call.load<uint32_t>(data + 2 * width + 4 * index) : call.load<uint16_t>(data + width + 2 * index));
+		} else if (record.type == dns::type_a || record.type == dns::type_aaaa) {
+			record.data = call.read(data, size);
+		} else if (size >= 4) {
+			record.data = call.read(data + 4, std::min<size_t>(call.load<uint32_t>(data), 65535));
+		}
+		records.push_back(std::move(record));
+	}
+	return records;
+}
 
 uint32_t give_records(ApiCall &call, GuestAllocator &allocator, const std::vector<dns::Record> &records, Text text, uint64_t &list)
 {
@@ -246,7 +288,8 @@ void register_queries(ApiRegistry &registry, GuestAllocator &allocator)
 		});
 	// Nothing is kept of earlier answers here.
 	registry.add("DnsFlushResolverCache", 0, [](ApiCall &call) { call.ret(1); });
-	registry.add("DnsFlushResolverCacheEntry_W", 1, [](ApiCall &call) { call.ret(1); });
+	for (const char *name : {"DnsFlushResolverCacheEntry_W", "DnsFlushResolverCacheEntry_A", "DnsFlushResolverCacheEntry_UTF8"})
+		registry.add(name, 1, [](ApiCall &call) { call.ret(call[0] != 0); });
 	registry.add("DnsGetCacheDataTable", 1, [](ApiCall &call) {
 		if (call[0])
 			call.store_pointer(call[0], 0);
