@@ -175,3 +175,18 @@ static void pass_on(BOOL shows)
 	IPin_Release(pin);
 	IBaseFilter_Release(filter);
 }
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	for (int at = 0; at < ARRAYSIZE(classes); ++at)
+		join(classes[at].name, classes[at].id, classes[at].face);
+	pass_on(FALSE);
+	pass_on(TRUE);
+	CoUninitialize();
+	measured_end();
+}
