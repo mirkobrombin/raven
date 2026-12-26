@@ -948,78 +948,12 @@ CRT char *strerror(int code)
 	return (char *)(found ? found : "Unknown error");
 }
 
-/* _putenv takes "NAME=value" and sets the variable in the process environment that getenv reads; an empty value removes it. */
-CRT int _putenv_s(const char *name, const char *value)
-{
-	if (!name || !*name || !value)
-		return 22;
-	return SetEnvironmentVariableA(name, *value ? value : NULL) || !*value ? 0 : 22;
-}
-
-CRT int _wputenv_s(const wchar_t *name, const wchar_t *value)
-{
-	if (!name || !*name || !value)
-		return 22;
-	return SetEnvironmentVariableW(name, *value ? value : NULL) || !*value ? 0 : 22;
-}
-
-CRT int _putenv(const char *assignment)
-{
-	const char *equals = assignment ? strchr(assignment, '=') : NULL;
-	char name[1024];
-	if (!equals || equals == assignment || (size_t)(equals - assignment) >= sizeof(name))
-		return -1;
-	memcpy(name, assignment, (size_t)(equals - assignment));
-	name[equals - assignment] = 0;
-	return _putenv_s(name, equals + 1) ? -1 : 0;
-}
-
-CRT int _wputenv(const wchar_t *assignment)
-{
-	const wchar_t *equals = assignment ? wcschr(assignment, L'=') : NULL;
-	wchar_t name[1024];
-	if (!equals || equals == assignment || (size_t)(equals - assignment) >= sizeof(name) / sizeof(*name))
-		return -1;
-	memcpy(name, assignment, (size_t)(equals - assignment) * sizeof(wchar_t));
-	name[equals - assignment] = 0;
-	return _wputenv_s(name, equals + 1) ? -1 : 0;
-}
-
-CRT char *getenv(const char *name)
-{
-	static struct { char *name, *value; } cache[64];
-	size_t slot = 64;
-	for (size_t at = 0; at < 64; ++at)
-		if (cache[at].name && !strcmp(cache[at].name, name)) {
-			slot = at;
-			break;
-		} else if (!cache[at].name && slot == 64) {
-			slot = at;
-		}
-	if (slot == 64)
-		return NULL;
-	DWORD needed = GetEnvironmentVariableA(name, NULL, 0);
-	if (!needed) {
-		if (cache[slot].value) {
-			HeapFree(GetProcessHeap(), 0, cache[slot].value);
-			cache[slot].value = NULL;
-		}
-		return NULL;
-	}
-	char *value = HeapAlloc(GetProcessHeap(), 0, needed);
-	if (!value)
-		return NULL;
-	GetEnvironmentVariableA(name, value, needed);
-	if (!cache[slot].name)
-		cache[slot].name = _strdup(name);
-	if (cache[slot].value)
-		HeapFree(GetProcessHeap(), 0, cache[slot].value);
-	cache[slot].value = value;
-	return value;
-}
+CRT char *raven_msvcrt_strerror(int code) { return strerror(code < 100 ? code : -1); }
 
 CRT int rand_s(unsigned int *value)
 {
+	if (!value)
+		return refuse(22);
 	static unsigned long long state;
 	LARGE_INTEGER counter;
 	QueryPerformanceCounter(&counter);
@@ -1027,8 +961,6 @@ CRT int rand_s(unsigned int *value)
 	state ^= state << 13;
 	state ^= state >> 7;
 	state ^= state << 17;
-	if (!value)
-		return 22;
 	*value = (unsigned int)(state >> 16);
 	return 0;
 }
@@ -1061,7 +993,10 @@ static void sift_down(unsigned char *base, size_t size, size_t start, size_t cou
 CRT void qsort(void *data, size_t count, size_t size, int (__cdecl *compare)(const void *, const void *))
 {
 	unsigned char *base = data;
-	if (count < 2 || !size)
+	if (!data && !count)
+		return;
+	EXPECT(data && size && compare, );
+	if (count < 2)
 		return;
 	for (size_t start = count / 2; start-- > 0;)
 		sift_down(base, size, start, count, compare);
@@ -1082,6 +1017,8 @@ typedef struct {
 	wchar_t *wide;
 	size_t used, capacity;
 	const TimeNames *names;
+	/* A conversion there is none of, or a field no time has. */
+	BOOL refused;
 } TimeText;
 
 static void time_letter(TimeText *to, wchar_t letter)
@@ -1125,6 +1062,11 @@ static void time_number(TimeText *to, int value, int digits, char fill)
 	} while (value && length < 15);
 	while (length < digits && length < 15)
 		text[length++] = fill;
+	/* A number is written whole or not at all. */
+	if (to->used + (size_t)length > to->capacity) {
+		to->used = to->capacity;
+		return;
+	}
 	while (length)
 		time_letter(to, (unsigned char)text[--length]);
 }
