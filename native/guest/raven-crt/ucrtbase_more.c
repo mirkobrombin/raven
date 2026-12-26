@@ -1283,31 +1283,32 @@ CRT char *strtok_s(char *text, const char *delimiters, char **context)
 
 CRT char *strtok(char *text, const char *delimiters)
 {
-	return strtok_s(text, delimiters, &thread_errors()->token);
+	char **const context = &thread_errors()->token;
+	return text || *context ? strtok_s(text, delimiters, context) : NULL;
 }
 
 /* strncpy_s copies at most count characters and always terminates; _TRUNCATE copies what fits. */
 CRT int strncpy_s(char *to, size_t size, const char *from, size_t count)
 {
-	if (!to || !size)
-		return 22;
-	if (!from) {
-		to[0] = 0;
-		return 22;
-	}
 	size_t length = 0;
+	if (!to && !size && !count)
+		return 0;
+	if (!to || !size)
+		return refuse(22);
+	if (!from || !count) {
+		to[0] = 0;
+		return count ? refuse(22) : 0;
+	}
 	while (length < count && from[length])
 		++length;
-	if (length >= size) {
-		if (count != (size_t)-1) {
-			to[0] = 0;
-			return 34;
-		}
-		length = size - 1;
+	if (length < size) {
+		memcpy(to, from, length);
+		to[length] = 0;
+		return 0;
 	}
-	memcpy(to, from, length);
-	to[length] = 0;
-	return count == (size_t)-1 && from[length] && length == size - 1 ? 80 : 0;
+	memcpy(to, from, size);
+	to[count == (size_t)-1 ? size - 1 : 0] = 0;
+	return count == (size_t)-1 ? 80 : refuse(34);
 }
 
 CRT wchar_t *wcspbrk(const wchar_t *text, const wchar_t *set)
@@ -1431,7 +1432,7 @@ CRT int _ui64toa_s(unsigned long long value, char *buffer, size_t size, int radi
 	wchar_t wide[66];
 	size_t at = 0;
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	const int result = integer_to_wide(value, 0, wide, size < 66 ? size : 66, radix);
 	if (result) {
 		buffer[0] = 0;
@@ -1484,7 +1485,7 @@ static int utc_now(int base, long long *seconds, long *nanoseconds)
 CRT int _timespec64_get(struct timespec_64 *time, int base)
 {
 	if (!time) {
-		set_errno(22);
+		refuse(22);
 		return 0;
 	}
 	return utc_now(base, &time->seconds, &time->nanoseconds);
@@ -1493,7 +1494,7 @@ CRT int _timespec32_get(struct timespec_32 *time, int base)
 {
 	long long seconds;
 	if (!time) {
-		set_errno(22);
+		refuse(22);
 		return 0;
 	}
 	if (!utc_now(base, &seconds, &time->nanoseconds))
@@ -1506,16 +1507,12 @@ CRT int _timespec32_get(struct timespec_32 *time, int base)
 static int change_case_s(wchar_t *text, size_t size, wchar_t *(*change)(wchar_t *))
 {
 	size_t length = 0;
-	if (!text || !size) {
-		set_errno(22);
-		return 22;
-	}
-	while (length < size && text[length])
+	while (text && length < size && text[length])
 		++length;
-	if (length == size) {
-		text[0] = 0;
-		set_errno(22);
-		return 22;
+	if (!text || length == size) {
+		if (text)
+			text[0] = 0;
+		return refuse(22);
 	}
 	change(text);
 	return 0;
@@ -1523,13 +1520,11 @@ static int change_case_s(wchar_t *text, size_t size, wchar_t *(*change)(wchar_t 
 CRT int _wcslwr_s(wchar_t *text, size_t size) { return change_case_s(text, size, _wcslwr); }
 CRT int _wcsupr_s(wchar_t *text, size_t size) { return change_case_s(text, size, _wcsupr); }
 
-/* One part of a split path into its own buffer; a part that does not fit fails the whole split. */
+/* One part of a path. A part nobody asked for needs neither a buffer nor a size. */
 static int path_part(wchar_t *to, size_t size, const wchar_t *from, size_t length)
 {
 	if (!to)
-		return size ? 22 : 0;
-	if (!size)
-		return 22;
+		return 0;
 	if (length >= size)
 		return 34;
 	memcpy(to, from, length * sizeof(wchar_t));
@@ -1537,19 +1532,18 @@ static int path_part(wchar_t *to, size_t size, const wchar_t *from, size_t lengt
 	return 0;
 }
 
-CRT int _wsplitpath_s(const wchar_t *path, wchar_t *drive, size_t drive_size, wchar_t *directory, size_t directory_size, wchar_t *name,
-	size_t name_size, wchar_t *extension, size_t extension_size)
+static int split_path(const wchar_t *path, wchar_t *const parts[4], const size_t sizes[4])
 {
-	const wchar_t *at = path, *last_slash = NULL, *last_dot = NULL;
-	size_t drive_length = 0;
-	int result;
-	if (!path) {
-		result = 22;
-		goto failed;
-	}
-	if (path[0] && path[1] == L':')
-		drive_length = 2;
-	for (at = path + drive_length; *at; ++at)
+	for (int part = 0; part < 4; ++part)
+		if (!path || !parts[part] != !sizes[part]) {
+			for (part = 0; part < 4; ++part)
+				if (parts[part])
+					parts[part][0] = 0;
+			return refuse(22);
+		}
+	const size_t drive_length = path[0] && path[1] == L':' ? 2 : 0;
+	const wchar_t *last_slash = NULL, *last_dot = NULL, *at = path + drive_length;
+	for (; *at; ++at)
 		if (*at == L'\\' || *at == L'/')
 			last_slash = at;
 		else if (*at == L'.')
