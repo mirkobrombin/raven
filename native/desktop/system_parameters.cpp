@@ -136,3 +136,100 @@ std::vector<uint8_t> interface_face()
 	std::memcpy(bytes.data() + 28, u"Segoe UI", 16);
 	return bytes;
 }
+
+std::vector<ControlPanelValue> make_defaults()
+{
+	std::vector<ControlPanelValue> values;
+	for (const auto &setting : settings)
+		if (setting.form == text)
+			values.push_back(text_value(setting.path, setting.name, digits(setting.initial)));
+		else if (setting.form == number)
+			values.push_back(number_value(setting.path, setting.name, setting.initial));
+		else if (setting.form == SettingForm::answer)
+			values.push_back(text_value(setting.path, setting.name, setting.initial ? u"Yes" : u"No"));
+		else if (setting.form == SettingForm::smoothing)
+			values.push_back(text_value(setting.path, setting.name, setting.initial ? u"2" : u"0"));
+	for (const auto &block : blocks)
+		for (const auto &field : block.fields)
+			if (std::u16string_view(field.name) != u"CtrlSpeed")
+				values.push_back(text_value(block.path, field.name, digits(field.initial)));
+	values.push_back(text_value(u"Accessibility\\HighContrast", u"Flags", u"126"));
+	values.push_back(text_value(u"Accessibility\\HighContrast", u"High Contrast Scheme", u""));
+	// A bit for each effect of the interface, the one an action beginning with 0x1000 names twice over.
+	values.push_back({desktop, u"UserPreferencesMask", binary_type, {0xb0, 0x12, 0x05, 0x80, 0x10, 0x00, 0x00, 0x00}});
+	for (const auto &[name, content] : {std::pair{u"WallPaper", u""}, {u"WallpaperStyle", u"10"}, {u"TileWallpaper", u"0"}, {u"Pattern", u""}, {u"CursorBlinkRate", u"530"},
+			{u"CoolSwitchColumns", u"7"}, {u"CoolSwitchRows", u"3"}, {u"LeftOverlapChars", u"3"}, {u"RightOverlapChars", u"3"}, {u"WindowArrangementActive", u"1"},
+			{u"BlockSendInputResets", u"0"}})
+		values.push_back(text_value(desktop, name, content));
+	values.push_back(number_value(desktop, u"LogPixels", 96));
+	for (const auto &[name, content] : {std::pair{u"MouseSpeed", u"1"}, {u"MouseThreshold1", u"6"}, {u"MouseThreshold2", u"10"}, {u"Beep", u"No"}, {u"ExtendedSounds", u"No"}})
+		values.push_back(text_value(mouse, name, content));
+	values.push_back(text_value(keyboard, u"InitialKeyboardIndicators", u"2147483648"));
+	values.push_back(text_value(u"Sound", u"ExtendedSounds", u"yes"));
+	// Sizes are kept in twips, below zero, whatever the resolution.
+	for (const auto &[name, content] : {std::pair{u"BorderWidth", u"-15"}, {u"PaddedBorderWidth", u"0"}, {u"CaptionWidth", u"-270"}, {u"CaptionHeight", u"-375"},
+			{u"SmCaptionWidth", u"-255"}, {u"SmCaptionHeight", u"-255"}, {u"MenuWidth", u"-255"}, {u"MenuHeight", u"-270"}, {u"ScrollWidth", u"-255"},
+			{u"ScrollHeight", u"-255"}, {u"IconSpacing", u"-1125"}, {u"IconVerticalSpacing", u"-1125"}, {u"MinWidth", u"-2310"}, {u"MinHorzGap", u"0"},
+			{u"MinVertGap", u"0"}, {u"MinArrange", u"8"}, {u"Shell Icon Size", u"32"}})
+		values.push_back(text_value(metrics, name, content));
+	for (const auto *name : {u"CaptionFont", u"SmCaptionFont", u"MenuFont", u"StatusFont", u"MessageFont", u"IconFont"})
+		values.push_back({metrics, name, binary_type, interface_face()});
+	values.push_back(number_value(metrics, u"AppliedDPI", 96));
+	for (const auto &[name, content] : {std::pair{u"ActiveBorder", u"180 180 180"}, {u"ActiveTitle", u"153 180 209"}, {u"AppWorkspace", u"171 171 171"},
+			{u"Background", u"0 0 0"}, {u"ButtonAlternateFace", u"0 0 0"}, {u"ButtonDkShadow", u"105 105 105"}, {u"ButtonFace", u"240 240 240"},
+			{u"ButtonHilight", u"255 255 255"}, {u"ButtonLight", u"227 227 227"}, {u"ButtonShadow", u"160 160 160"}, {u"ButtonText", u"0 0 0"},
+			{u"GradientActiveTitle", u"185 209 234"}, {u"GradientInactiveTitle", u"215 228 242"}, {u"GrayText", u"109 109 109"}, {u"Hilight", u"0 120 215"},
+			{u"HilightText", u"255 255 255"}, {u"HotTrackingColor", u"0 102 204"}, {u"InactiveBorder", u"244 247 252"}, {u"InactiveTitle", u"191 205 219"},
+			{u"InactiveTitleText", u"0 0 0"}, {u"InfoText", u"0 0 0"}, {u"InfoWindow", u"255 255 225"}, {u"Menu", u"240 240 240"}, {u"MenuBar", u"240 240 240"},
+			{u"MenuHilight", u"0 120 215"}, {u"MenuText", u"0 0 0"}, {u"Scrollbar", u"200 200 200"}, {u"TitleText", u"0 0 0"}, {u"Window", u"255 255 255"},
+			{u"WindowFrame", u"100 100 100"}, {u"WindowText", u"0 0 0"}})
+		values.push_back(text_value(u"Colors", name, content));
+	return values;
+}
+
+bool same(std::u16string_view left, std::u16string_view right)
+{
+	const auto fold = [](char16_t character) { return character >= u'A' && character <= u'Z' ? char16_t(character + 32) : character; };
+	return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), [&](char16_t a, char16_t b) { return fold(a) == fold(b); });
+}
+
+}
+
+std::vector<uint8_t> registry_text(std::u16string_view content)
+{
+	std::vector<uint8_t> bytes((content.size() + 1) * 2);
+	std::memcpy(bytes.data(), content.data(), content.size() * 2);
+	return bytes;
+}
+
+std::u16string text_of(const ControlPanelValue &value)
+{
+	std::u16string content(value.data.size() / 2, u'\0');
+	std::memcpy(content.data(), value.data.data(), content.size() * 2);
+	return content.substr(0, content.find(u'\0'));
+}
+
+const std::vector<ControlPanelValue> &control_panel_defaults()
+{
+	static const auto values = make_defaults();
+	return values;
+}
+
+const ControlPanelValue *control_panel_default(std::u16string_view path, std::u16string_view name)
+{
+	const auto &values = control_panel_defaults();
+	const auto found = std::find_if(values.begin(), values.end(), [&](const ControlPanelValue &value) { return same(value.path, path) && same(value.name, name); });
+	return found == values.end() ? nullptr : &*found;
+}
+
+const SystemSetting *setting_asked(uint32_t action)
+{
+	const auto found = std::find_if(std::begin(settings), std::end(settings), [action](const SystemSetting &setting) { return action && setting.get == action; });
+	return found == std::end(settings) ? nullptr : found;
+}
+
+const SystemSetting *setting_changed(uint32_t action)
+{
+	const auto found = std::find_if(std::begin(settings), std::end(settings), [action](const SystemSetting &setting) { return action && setting.set == action; });
+	return found == std::end(settings) ? nullptr : found;
+}
