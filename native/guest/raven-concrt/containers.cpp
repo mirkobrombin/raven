@@ -429,3 +429,69 @@ void _Concurrent_vector_base_v4::_Internal_throw_exception(size_t reason) const
 {
 	refuse(reason);
 }
+
+void _Concurrent_vector_base_v4::_Internal_reserve(size_t count, size_t element_size, size_t most)
+{
+	if (count > most)
+		throw std::length_error("argument to concurrent_vector::reserve() exceeds concurrent_vector::max_size()");
+	if (!count)
+		return;
+	Vector vector(this, element_size);
+	vector.begin_with(segment_of(count - 1) + 1);
+	const VectorStorage &own = *reinterpret_cast<const VectorStorage *>(this);
+	for (size_t number = segments_made(own); base_of(number) < count; number = segments_made(own))
+		vector.segment(number, true);
+}
+
+size_t _Concurrent_vector_base_v4::_Internal_grow_by(size_t delta, size_t element_size, _My_internal_array_op2 init, const void *source)
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	const size_t before = InterlockedExchangeAddSizeT(&own.size, delta);
+	if (delta)
+		Vector(this, element_size).grow(before, before + delta, init, source);
+	return before;
+}
+
+size_t _Concurrent_vector_base_v4::_Internal_grow_to_at_least_with_result(size_t size, size_t element_size, _My_internal_array_op2 init,
+	const void *source)
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	size_t before = own.size;
+	while (before < size) {
+		const size_t seen = reinterpret_cast<size_t>(InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(&own.size),
+			reinterpret_cast<void *>(size), reinterpret_cast<void *>(before)));
+		if (seen == before) {
+			Vector(this, element_size).grow(before, size, init, source);
+			break;
+		}
+		before = seen;
+	}
+	// The elements another thread adds are there only when their memory is.
+	if (size)
+		for (size_t number = 0; number <= segment_of(size - 1); ++number)
+			Vector(this, element_size).segment(number, false);
+	return before;
+}
+
+void *_Concurrent_vector_base_v4::_Internal_push_back(size_t element_size, size_t &index)
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	index = InterlockedExchangeAddSizeT(&own.size, 1);
+	Vector vector(this, element_size);
+	vector.begin_with(segment_of(index) + 1);
+	const size_t number = segment_of(index);
+	return vector.segment(number, base_of(number) == index) + (index - base_of(number)) * element_size;
+}
+
+size_t _Concurrent_vector_base_v4::_Internal_clear(_My_internal_array_op1 destroy)
+{
+	VectorStorage &own = *reinterpret_cast<VectorStorage *>(this);
+	const size_t size = own.size;
+	own.size = 0;
+	// The functions of the program know the size of an element, so each segment is given back from its own beginning.
+	const size_t made = segments_made(own);
+	for (size_t number = made; number--;)
+		if (base_of(number) < size)
+			destroy(own.segments[number], (std::min)(size - base_of(number), size_of(number)));
+	return made;
+}
