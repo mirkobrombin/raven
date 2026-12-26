@@ -188,3 +188,10 @@ private:
 };
 
 }
+
+IResourceManager *CreateResourceManager()
+{
+	return new Manager;
+}
+
+}
