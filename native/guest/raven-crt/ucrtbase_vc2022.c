@@ -456,7 +456,7 @@ CRT intptr_t _findfirst64i32(const char *pattern, RavenFind64i32 *out)
 {
 	WIN32_FIND_DATAA data;
 	if (!pattern || !out) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	HANDLE search = FindFirstFileA(pattern, &data);
@@ -661,7 +661,7 @@ CRT int _vsnprintf_s(char *buffer, size_t size, size_t count, const char *text, 
 	if (!buffer || !size || !text) {
 		if (buffer && size)
 			buffer[0] = 0;
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	const size_t room = truncate || count >= size ? size - 1 : count;
@@ -671,7 +671,7 @@ CRT int _vsnprintf_s(char *buffer, size_t size, size_t count, const char *text, 
 	if (truncate || room < size - 1)
 		return -1;
 	buffer[0] = 0;
-	set_errno(34);
+	refuse(34);
 	return -1;
 }
 
@@ -697,7 +697,7 @@ CRT intptr_t _findfirst64(const char *pattern, RavenFind64 *out)
 {
 	WIN32_FIND_DATAA data;
 	if (!pattern || !out) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	HANDLE search = FindFirstFileA(pattern, &data);
@@ -712,10 +712,9 @@ CRT intptr_t _findfirst64(const char *pattern, RavenFind64 *out)
 CRT int _findnext64(intptr_t search, RavenFind64 *out)
 {
 	WIN32_FIND_DATAA data;
-	if (!out || !FindNextFileA((HANDLE)search, &data)) {
-		set_errno(out ? 2 : 22);
-		return -1;
-	}
+	EXPECT(out && search != -1, -1);
+	if (!FindNextFileA((HANDLE)search, &data))
+		return windows_failure();
 	fill_found_64(out, &data);
 	return 0;
 }
@@ -736,7 +735,7 @@ CRT void *_popen(const char *command, const char *mode)
 	HANDLE read_end, write_end;
 	char shell[MAX_PATH];
 	if (!command || !mode || (mode[0] != 'r' && mode[0] != 'w')) {
-		set_errno(22);
+		refuse(22);
 		return NULL;
 	}
 	const int reading = mode[0] == 'r';
@@ -812,7 +811,7 @@ CRT int _pclose(void *stream)
 		}
 	ReleaseSRWLockExclusive(&command_pipes_lock);
 	if (!process) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	fclose(stream);
@@ -963,7 +962,7 @@ static intptr_t spawn_program(int mode, const wchar_t *name, const wchar_t *cons
 	wchar_t path[MAX_PATH], shell[MAX_PATH];
 	int batch = 0;
 	if (!name || !arguments || !arguments[0] || !arguments[0][0] || mode < SPAWN_WAIT || mode > SPAWN_DETACH) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	if (!find_program(name, path, &batch, search) || (batch && !command_interpreter(shell))) {
@@ -1062,7 +1061,7 @@ static intptr_t spawn_narrow(int mode, const char *name, const char *const *argu
 {
 	size_t count = 0;
 	if (!name || !arguments) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	while (arguments[count])
@@ -1128,7 +1127,7 @@ CRT intptr_t _cwait(int *status, intptr_t process, int action)
 CRT int freopen_s(void **out, const char *path, const char *mode, void *stream)
 {
 	if (!out || !mode || !stream)
-		return 22;
+		return refuse(22);
 	*out = freopen(path, mode, stream);
 	return *out ? 0 : *_errno();
 }
