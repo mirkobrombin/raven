@@ -341,3 +341,96 @@ static WCHAR own_drive(const WCHAR *share)
 		return 0;
 	return drive[1];
 }
+
+static BOOL resolve(const link_info *link, WCHAR *path, DWORD flags, HWND owner, DWORD *changed)
+{
+	WCHAR base[MAX_PATH], rest[MAX_PATH];
+	if (flags & ~ALL_WAYS || (flags & FOR_NOW && !(flags & MAY_CONNECT)) || (flags & MAY_ASK && (!(flags & MAY_CONNECT) || !IsWindow(owner)))) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	const WCHAR *start = text_of(link, BASE_PATH, WIDE_BASE_PATH, base);
+	const WCHAR *const suffix = text_of(link, SUFFIX, WIDE_SUFFIX, rest);
+	WCHAR drive[] = L"C:";
+	if (!start && (start = text_of(link, NET_NAME, WIDE_NET_NAME, base)) && (drive[0] = own_drive(start)))
+		start = drive;
+	if (!start || !suffix) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	const int length = lstrlenW(start);
+	const BOOL between = length && *suffix && start[length - 1] != '\\';
+	if (length + between + lstrlenW(suffix) >= MAX_PATH) {
+		SetLastError(ERROR_FILENAME_EXCED_RANGE);
+		return FALSE;
+	}
+	lstrcpyW(path, start);
+	if (between)
+		lstrcatW(path, L"\\");
+	lstrcatW(path, suffix);
+	if (changed)
+		*changed = 0;
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI ResolveLinkInfoW(const link_info *link, LPWSTR path, DWORD flags, HWND owner, DWORD *changed, void **updated)
+{
+	(void)updated;
+	return resolve(link, path, flags, owner, changed);
+}
+
+EXPORT BOOL WINAPI ResolveLinkInfoA(const link_info *link, LPSTR path, DWORD flags, HWND owner, DWORD *changed, void **updated)
+{
+	WCHAR wide[MAX_PATH];
+	(void)updated;
+	if (!resolve(link, wide, flags, owner, changed))
+		return FALSE;
+	return WideCharToMultiByte(CP_ACP, 0, wide, -1, path, MAX_PATH, NULL, NULL) != 0;
+}
+
+EXPORT BOOL WINAPI ResolveLinkInfo(const link_info *link, LPSTR path, DWORD flags, HWND owner, DWORD *changed, void **updated)
+{
+	return ResolveLinkInfoA(link, path, flags, owner, changed, updated);
+}
+
+EXPORT BOOL WINAPI DisconnectLinkInfo(const link_info *link)
+{
+	WCHAR room[MAX_PATH];
+	const WCHAR *name = text_of(link, NET_DEVICE, WIDE_NET_DEVICE, room);
+	if (!name)
+		name = text_of(link, NET_NAME, WIDE_NET_NAME, room);
+	const DWORD error = name ? WNetCancelConnection2W(name, 0, FALSE) : ERROR_INVALID_PARAMETER;
+	if (error)
+		SetLastError(error);
+	return !error;
+}
+
+/* ---- Comparing ---- */
+
+static int order_of(const WCHAR *one, const WCHAR *other)
+{
+	const int order = lstrcmpiW(one ? one : L"", other ? other : L"");
+	return order < 0 ? -1 : order > 0;
+}
+
+/* A place on a volume comes before one on the network. */
+EXPORT int WINAPI CompareLinkInfoVolumes(const link_info *one, const link_info *other)
+{
+	const volume_info *const first = volume_of(one), *const second = volume_of(other);
+	WCHAR room[2][MAX_PATH];
+	if (first && second)
+		return first->serial < second->serial ? -1 : first->serial > second->serial;
+	if (first || second)
+		return first ? -1 : 1;
+	return order_of(text_of(one, NET_NAME, WIDE_NET_NAME, room[0]), text_of(other, NET_NAME, WIDE_NET_NAME, room[1]));
+}
+
+EXPORT int WINAPI CompareLinkInfoReferents(const link_info *one, const link_info *other)
+{
+	WCHAR room[2][MAX_PATH];
+	const int order = CompareLinkInfoVolumes(one, other);
+	return order || !volume_of(one) ? order :
+		order_of(text_of(one, BASE_PATH, WIDE_BASE_PATH, room[0]), text_of(other, BASE_PATH, WIDE_BASE_PATH, room[1]));
+}
+
+/* ---- The parts of a path ---- */
