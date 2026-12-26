@@ -117,6 +117,9 @@ private:
 	void register_web_classes(const value_store &store);
 	void register_shell_classes(const value_store &store);
 	void register_network_classes(const value_store &store);
+	void register_versioned_classes(const value_store &store, const char16_t *library, const char16_t *model,
+		std::span<const std::pair<const char16_t *, const char16_t *>> classes);
+	void register_update_classes(const value_store &store);
 	void register_management_classes(const value_store &store);
 	// Writes a key with its values unless it is there: one of the machine when the path begins with SOFTWARE, one of the classes otherwise.
 	void describe(const value_store &store, const std::u16string &path, const text_values &values);
