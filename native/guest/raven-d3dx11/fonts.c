@@ -90,3 +90,97 @@ static HRESULT WINAPI font_get_desc_a(ID3DX10Font *iface, font_desc_a *out)
 	lettering_describe(&((font *)iface)->letters, out);
 	return S_OK;
 }
+
+static HRESULT WINAPI font_get_desc_w(ID3DX10Font *iface, font_desc_w *out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = ((font *)iface)->letters.desc;
+	return S_OK;
+}
+
+static BOOL WINAPI font_metrics_a(ID3DX10Font *iface, TEXTMETRICA *out)
+{
+	return GetTextMetricsA(((font *)iface)->letters.context, out);
+}
+
+static BOOL WINAPI font_metrics_w(ID3DX10Font *iface, TEXTMETRICW *out)
+{
+	return GetTextMetricsW(((font *)iface)->letters.context, out);
+}
+
+static HDC WINAPI font_get_context(ID3DX10Font *iface)
+{
+	return ((font *)iface)->letters.context;
+}
+
+static HRESULT WINAPI font_glyph_data(ID3DX10Font *iface, UINT index, ID3D10ShaderResourceView **texture, RECT *box, POINT *place)
+{
+	void *sheet;
+	const HRESULT result = lettering_glyph(&((font *)iface)->letters, index, &sheet, box, place);
+	if (SUCCEEDED(result) && texture) {
+		*texture = sheet;
+		if (sheet)
+			CALL(*texture, AddRef);
+	}
+	return result;
+}
+
+static HRESULT WINAPI font_preload_characters(ID3DX10Font *iface, UINT first, UINT last)
+{
+	return lettering_ready_characters(&((font *)iface)->letters, first, last);
+}
+
+static HRESULT WINAPI font_preload_glyphs(ID3DX10Font *iface, UINT first, UINT last)
+{
+	return lettering_ready_glyphs(&((font *)iface)->letters, first, last);
+}
+
+static HRESULT WINAPI font_preload_text_a(ID3DX10Font *iface, const char *text, INT count)
+{
+	return lettering_ready_text(&((font *)iface)->letters, text, FALSE, count);
+}
+
+static HRESULT WINAPI font_preload_text_w(ID3DX10Font *iface, const WCHAR *text, INT count)
+{
+	return lettering_ready_text(&((font *)iface)->letters, text, TRUE, count);
+}
+
+typedef struct {
+	ID3DX10Sprite *sprite;
+	D3DXCOLOR color;
+	float height, size;
+} painter;
+
+static void paint_letter(void *context, void *sheet, const RECT *from, const RECT *to, const RECT *whole)
+{
+	const painter *const self = context;
+	const float width = (float)(to->right - to->left), height = (float)(to->bottom - to->top);
+	sprite_piece piece = {.TexCoord = {(float)from->left / self->size, (float)from->top / self->size}, .TexSize = {width / self->size, height / self->size},
+		.ColorModulate = self->color, .pTexture = sheet};
+	(void)whole;
+	D3DXMatrixScaling(&piece.matWorld, width, height, 1);
+	piece.matWorld.m[3][0] = (float)(to->left + to->right) / 2;
+	piece.matWorld.m[3][1] = self->height - (float)(to->top + to->bottom) / 2;
+	piece.matWorld.m[3][2] = 0.5f;
+	CALL(self->sprite, DrawSpritesBuffered, &piece, 1);
+}
+
+/* A pixel of the viewport is one unit, and the rows go up from its lower side. */
+static void set_projection(font *self, ID3DX10Sprite *sprite, float *height)
+{
+	D3D10_VIEWPORT port = {0};
+	UINT count = 1;
+	D3DXMATRIX seen;
+	CALL(self->device, RSGetViewports, &count, &port);
+	const float wide = (float)port.Width, high = (float)port.Height;
+	D3DXMatrixIdentity(&seen);
+	seen.m[0][0] = 2 / wide;
+	seen.m[1][1] = 2 / high;
+	seen.m[2][2] = 1 / 0.9f;
+	seen.m[3][0] = -1 - 2 * (float)port.TopLeftX / wide;
+	seen.m[3][1] = -1 - 2 * (float)port.TopLeftY / high;
+	seen.m[3][2] = -0.1f / 0.9f;
+	CALL(sprite, SetProjectionTransform, &seen);
+	*height = high;
+}
