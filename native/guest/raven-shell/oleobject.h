@@ -23,11 +23,6 @@ HRESULT raven_draw_picture(CLIPFORMAT format, const STGMEDIUM *medium, HDC dc, c
 /* A device independent bitmap in global memory from a bitmap. */
 HGLOBAL raven_dib_of(HBITMAP bitmap);
 
-/* The data behind a handle as bytes in memory of the process heap, how many they are, and a handle to such data. */
-BYTE *raven_handle_bytes(CLIPFORMAT format, HANDLE handle, ULONG *size);
-ULONG raven_handle_size(CLIPFORMAT format, HANDLE handle);
-HANDLE raven_handle_from(CLIPFORMAT format, const BYTE *bytes, ULONG size);
-
 /* One picture in a stream, in the form [MS-OLEDS] gives the streams "\2OlePres000" and on. */
 HRESULT raven_save_picture(IStream *stream, const FORMATETC *format, DWORD flags, const STGMEDIUM *medium);
 HRESULT raven_load_picture(IStream *stream, FORMATETC *format, DWORD *flags, STGMEDIUM *medium);

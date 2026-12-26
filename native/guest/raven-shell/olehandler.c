@@ -696,7 +696,12 @@ static HRESULT WINAPI persist_GetClassID(IPersistStorage *iface, CLSID *out)
 	handler *self = SELF(iface, persist);
 	if (!out)
 		return E_POINTER;
-	*out = self->linked ? raven_link_class : self->clsid;
+	/* The class is that of the storage, which a new one does not have yet. */
+	STATSTG stat = {0};
+	if (!self->linked && self->storage && SUCCEEDED(IStorage_Stat(self->storage, &stat, STATFLAG_NONAME)))
+		*out = stat.clsid;
+	else
+		*out = self->linked ? raven_link_class : self->clsid;
 	return S_OK;
 }
 
@@ -708,10 +713,26 @@ static HRESULT WINAPI persist_IsDirty(IPersistStorage *iface)
 	return self->server_persist ? IPersistStorage_IsDirty(self->server_persist) : S_FALSE;
 }
 
+/* The stream every embedded object has: the version of its form, then flags, when to update a link, a reserved number and the size of
+ * the moniker of a link, all of which are 0 for an object that is not one. */
+static HRESULT mark_embedded(IStorage *storage)
+{
+	static const DWORD head[5] = {0x02000001};
+	IStream *stream;
+	HRESULT result = IStorage_CreateStream(storage, ole_stream, STGM_CREATE | STGM_WRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream);
+	if (FAILED(result))
+		return result;
+	result = raven_write(stream, head, sizeof head);
+	IStream_Release(stream);
+	return result;
+}
+
 static HRESULT WINAPI persist_InitNew(IPersistStorage *iface, IStorage *storage)
 {
 	handler *self = SELF(iface, persist);
 	HRESULT result = IPersistStorage_InitNew(self->cache_persist, storage);
+	if (SUCCEEDED(result) && !self->linked)
+		result = mark_embedded(storage);
 	if (SUCCEEDED(result) && self->server_persist)
 		result = IPersistStorage_InitNew(self->server_persist, storage);
 	if (SUCCEEDED(result))
