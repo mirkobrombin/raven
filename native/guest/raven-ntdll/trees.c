@@ -240,3 +240,85 @@ NATIVE(void) RtlRbInsertNodeEx(tree *self, node *parent, BOOLEAN right, node *ow
 	}
 	set_mark(self->root, BLACK);
 }
+
+NATIVE(void) RtlRbRemoveNode(tree *self, node *own)
+{
+	UINT side, mark;
+	if (self->least == own) {
+		/* What follows the least node: the first on its right, which has no left child, or its parent. */
+		node *next = own->children[1];
+		while (next && next->children[0])
+			next = next->children[0];
+		self->least = next ? next : parent_of(own);
+	}
+	node *parent = remove_from(self, own, 1, &side, &mark);
+	if (mark == RED)
+		return;
+	node *at = parent ? parent->children[side] : self->root;
+	while (parent && mark_of(at) == BLACK) {
+		node *beside = parent->children[!side];
+		if (mark_of(beside) == RED) {
+			set_mark(beside, BLACK);
+			set_mark(parent, RED);
+			turn(self, parent, side);
+			beside = parent->children[!side];
+		}
+		if (mark_of(beside->children[0]) == BLACK && mark_of(beside->children[1]) == BLACK) {
+			set_mark(beside, RED);
+			at = parent;
+			parent = parent_of(at);
+			side = side_of(parent, at);
+			continue;
+		}
+		if (mark_of(beside->children[!side]) == BLACK) {
+			set_mark(beside->children[side], BLACK);
+			set_mark(beside, RED);
+			turn(self, beside, !side);
+			beside = parent->children[!side];
+		}
+		set_mark(beside, mark_of(parent));
+		set_mark(parent, BLACK);
+		set_mark(beside->children[!side], BLACK);
+		turn(self, parent, side);
+		at = self->root;
+		break;
+	}
+	if (at)
+		set_mark(at, BLACK);
+}
+
+/* Which of two marks says that a side is the higher one. */
+static UINT heavy(UINT side) { return side ? RIGHT_HEAVY : LEFT_HEAVY; }
+
+/* A node whose higher child leans the other way: that one's inner child comes up two levels. */
+static void turn_twice(tree *self, node *top, UINT side)
+{
+	node *const child = top->children[side], *const inner = child->children[!side];
+	const UINT leaned = mark_of(inner);
+	turn(self, child, side);
+	turn(self, top, !side);
+	set_mark(top, leaned == heavy(side) ? heavy(!side) : EVEN);
+	set_mark(child, leaned == heavy(!side) ? heavy(side) : EVEN);
+	set_mark(inner, EVEN);
+}
+
+NATIVE(void) RtlAvlInsertNodeEx(tree *self, node *parent, BOOLEAN right, node *own)
+{
+	add_below(self, parent, right, own, EVEN);
+	for (; parent; own = parent, parent = parent_of(own)) {
+		const UINT side = side_of(parent, own), mark = mark_of(parent);
+		if (mark == EVEN) {
+			set_mark(parent, heavy(side));
+			continue;
+		}
+		if (mark == heavy(!side))
+			set_mark(parent, EVEN);
+		else if (mark_of(own) == heavy(side)) {
+			turn(self, parent, !side);
+			set_mark(parent, EVEN);
+			set_mark(own, EVEN);
+		} else
+			turn_twice(self, parent, side);
+		return;
+	}
+}
