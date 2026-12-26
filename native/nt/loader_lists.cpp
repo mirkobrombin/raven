@@ -135,3 +135,101 @@ std::vector<uint8_t> LoaderLists::describe(const PEModule &module, const std::u1
 	put(bytes, node + layout.node_state, state_ready, 4);
 	return bytes;
 }
+
+LoaderLists::LoaderLists(NativeProcess &process, uint64_t peb, const ModuleSet &modules, const PEModule &entry, PathOf path)
+	: process(process), layout(layout_of(entry.image.is_64)), path_of(std::move(path))
+{
+	if (process.active() || load(peb + layout.pointer * 2) != entry.loaded.base())
+		throw std::runtime_error("native loader graph does not match the PEB image");
+	if (load(peb + layout.peb_loader))
+		throw std::runtime_error("native PEB loader data already exists");
+	if (!path_of)
+		path_of = [](const PEModule &module) { return from_utf8(module.name); };
+	// The program, then the libraries every process has, in the places programs expect them at, then the others.
+	std::vector<const PEModule *> listed{&entry};
+	const auto kernel_first = [&](std::vector<const PEModule *> &out, std::initializer_list<const char *> names) {
+		for (const auto *name : names)
+			if (const auto found = modules.all().find(name); found != modules.all().end() && found->second.get() != &entry)
+				out.push_back(found->second.get());
+	};
+	const auto add_new = [](std::vector<const PEModule *> &out, const PEModule *module) {
+		if (std::find(out.begin(), out.end(), module) == out.end())
+			out.push_back(module);
+	};
+	kernel_first(listed, {"ntdll.dll", "kernel32.dll", "kernelbase.dll"});
+	const size_t kept = listed.size();
+	for (const auto &[name, module] : modules.all())
+		add_new(listed, module.get());
+	std::vector<const PEModule *> start;
+	kernel_first(start, {"ntdll.dll", "kernelbase.dll", "kernel32.dll"});
+	for (const auto *module : initialization_order(modules, entry))
+		if (module->image.characteristics & 0x2000)
+			add_new(start, module);
+	// Each library is there for the first one that imports it.
+	std::map<std::string, const PEModule *> importers;
+	for (const auto *module : listed) {
+		const std::string *previous = nullptr;
+		for (const auto &symbol : module->imports) {
+			if (previous && *previous == symbol.module)
+				continue;
+			previous = &symbol.module;
+			auto name = symbol.module;
+			std::transform(name.begin(), name.end(), name.begin(), [](char unit) { return unit >= 'A' && unit <= 'Z' ? char(unit + 32) : unit; });
+			importers.emplace(std::move(name), module);
+		}
+	}
+	std::vector<std::u16string> paths;
+	const size_t heads = rounded(layout.loader_size), entries = heads + hash_buckets * 2 * layout.pointer;
+	size_t size = entries;
+	for (const auto *module : listed) {
+		paths.push_back(path_of(*module));
+		size += rounded(layout.entry_size + layout.node_size + layout.notice_size + (paths.back().size() + 1) * 2);
+	}
+	size = (size + 4095) & ~size_t(4095);
+	block = process.map_memory(size, PROT_READ | PROT_WRITE);
+	std::vector<uint8_t> bytes(size);
+	put(bytes, 0, layout.loader_size, 4);
+	put(bytes, 4, 1, 1);
+	size_t at = entries;
+	for (size_t index = 0; index < listed.size(); ++index) {
+		const auto &module = *listed[index];
+		const bool library = &module != &entry, asked = !library || module.name == "kernel32.dll";
+		const auto importer = importers.find(module.name);
+		const auto *parent = asked || module.name == "ntdll.dll" ? nullptr : importer != importers.end() && importer->second != &module ? importer->second : nullptr;
+		if (module.name == "kernelbase.dll" && listed.size() > 2 && listed[2]->name == "kernel32.dll")
+			parent = listed[2];
+		const uint32_t flags = image_dll | notifications_sent | in_lists | in_indexes | in_exception_table | entry_processed | (layout.pointer == 4 || !library ? load_configured : 0) |
+			(library ? static_import | attach_called : 0);
+		const auto own = describe(module, paths[index], block + at, parent ? parent->loaded.base() : 0, asked ? reason_dynamic : reason_static, flags, index < kept);
+		std::copy(own.begin(), own.end(), bytes.begin() + ptrdiff_t(at));
+		nodes[&module] = {block + at, 0, library, true};
+		at += own.size();
+	}
+	// Each list is a ring through its head.
+	const auto link = [&](uint64_t head, uint32_t member, const std::vector<const PEModule *> &list) {
+		uint64_t previous = head;
+		for (const auto *module : list) {
+			const uint64_t own = nodes.at(module).address + member;
+			put(bytes, previous - block, own);
+			put(bytes, own - block + layout.pointer, previous);
+			previous = own;
+		}
+		put(bytes, previous - block, head);
+		put(bytes, head - block + layout.pointer, previous);
+	};
+	for (uint32_t list = 0; list < 3; ++list)
+		link(block + layout.lists + list * 2 * layout.pointer, list * 2 * layout.pointer, list == 2 ? start : listed);
+	std::array<std::vector<const PEModule *>, hash_buckets> buckets;
+	for (size_t index = 0; index < listed.size(); ++index)
+		buckets[hash_of(file_name(paths[index])) % hash_buckets].push_back(listed[index]);
+	for (uint32_t index = 0; index < hash_buckets; ++index)
+		link(block + heads + index * 2 * layout.pointer, layout.hash, buckets[index]);
+	try {
+		process.write_memory(block, bytes);
+		// Published only once every link is there.
+		store(peb + layout.peb_loader, block);
+	} catch (...) {
+		process.unmap_memory(block);
+		throw;
+	}
+}
