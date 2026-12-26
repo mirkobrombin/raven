@@ -3,4 +3,5 @@ LIBRARY ieframe.dll
 EXPORTS
 	DllCanUnloadNow = raven-ieframe.DllCanUnloadNow
 	DllGetClassObject = raven-ieframe.DllGetClassObject
+	DllGetVersion = shlwapi.DllGetVersion
 	OpenURL = raven-ieframe.OpenURL

@@ -5,6 +5,7 @@
 /* Raven shell component: small calls of shell32.dll about messages, disks, names of files and variables in a text. */
 #include "items.h"
 #include <stdarg.h>
+#include "library_version.h"
 
 /* ---- messages with values in them ---- */
 
@@ -244,3 +245,8 @@ PIDLIST_ABSOLUTE WINAPI ILCreateFromPathA(PCSTR path)
 	WCHAR wide[MAX_PATH];
 	return path && MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH) ? ILCreateFromPathW(wide) : NULL;
 }
+
+/* ---- the libraries ---- */
+
+HRESULT WINAPI DllGetVersion(DLLVERSIONINFO *info) { return tell_library_version(info, 10, 0, DLLVER_PLATFORM_NT); }
+HRESULT WINAPI ShlwapiDllGetVersion(DLLVERSIONINFO *info) { return tell_library_version(info, 10, 0, DLLVER_PLATFORM_WINDOWS); }
