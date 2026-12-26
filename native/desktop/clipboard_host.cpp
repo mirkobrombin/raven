@@ -172,3 +172,98 @@ std::string plain_path(std::string_view address)
 	}
 	return out;
 }
+
+// A DROPFILES structure: where the names begin, a point that means nothing here, and that they are wide; then the names, each with its
+// zero, and one more.
+std::vector<uint8_t> windows_files(const std::string &list, const ClipboardPaths &paths)
+{
+	std::u16string names;
+	for (size_t at = 0; at < list.size();) {
+		const auto end = std::min(list.find_first_of("\r\n", at), list.size());
+		const auto line = std::string_view(list).substr(at, end - at);
+		at = end + 1;
+		if (line.empty() || line.front() == '#')
+			continue;
+		const auto host = plain_path(line);
+		const auto name = host.empty() || !paths.guest ? std::u16string() : paths.guest(host);
+		if (!name.empty())
+			names += name + u'\0';
+	}
+	if (names.empty())
+		return {};
+	names.push_back(u'\0');
+	std::vector<uint8_t> bytes;
+	put_word(bytes, files_header);
+	for (int index = 0; index < 3; ++index)
+		put_word(bytes, 0);
+	put_word(bytes, 1);
+	const auto text = wide_bytes(names);
+	bytes.insert(bytes.end(), text.begin(), text.end());
+	return bytes;
+}
+
+std::string host_files(const std::vector<uint8_t> &bytes, const ClipboardPaths &paths)
+{
+	const size_t start = word_at(bytes, 0);
+	const bool wide = word_at(bytes, 16) != 0;
+	std::string list;
+	if (start < files_header || !paths.host)
+		return list;
+	for (size_t at = start; at < bytes.size();) {
+		std::u16string name;
+		if (wide) {
+			for (; at + 2 <= bytes.size() && word_at(bytes, at, 2); at += 2)
+				name.push_back(char16_t(word_at(bytes, at, 2)));
+			at += 2;
+		} else {
+			std::string narrow;
+			for (; at < bytes.size() && bytes[at]; ++at)
+				narrow.push_back(char(bytes[at]));
+			++at;
+			name = from_ansi(narrow, system_ansi_page());
+		}
+		if (name.empty())
+			break;
+		if (const auto host = paths.host(name); !host.empty())
+			list += escaped(host.string()) + "\r\n";
+	}
+	return list;
+}
+
+// Where the pixels of a packed picture begin: after its header, the masks that follow a short one and its colours.
+size_t pixels_offset(std::span<const uint8_t> dib)
+{
+	const size_t header = word_at(dib, 0);
+	const uint32_t depth = word_at(dib, 14, 2), compression = word_at(dib, 16);
+	size_t colours = word_at(dib, 32);
+	if (depth <= 8 && !colours)
+		colours = size_t(1) << depth;
+	return header + (header == info_header && compression == 3 ? 12 : 0) + colours * 4;
+}
+
+std::vector<uint8_t> without_file_header(const std::string &file)
+{
+	if (file.size() < file_header + info_header || !file.starts_with("BM"))
+		return {};
+	const auto bytes = as_bytes(file);
+	const std::span<const uint8_t> dib(bytes.data() + file_header, bytes.size() - file_header);
+	const size_t place = word_at(bytes, 10), packed = pixels_offset(dib);
+	if (word_at(dib, 0) < info_header || place < file_header + packed || place > bytes.size())
+		return {};
+	// On the clipboard the pixels follow the header at once; a file may leave room between them.
+	std::vector<uint8_t> out(dib.begin(), dib.begin() + ptrdiff_t(packed));
+	out.insert(out.end(), bytes.begin() + ptrdiff_t(place), bytes.end());
+	return out;
+}
+
+std::string with_file_header(const std::vector<uint8_t> &dib)
+{
+	if (dib.size() < info_header || word_at(dib, 0) < info_header || pixels_offset(dib) > dib.size())
+		return {};
+	std::vector<uint8_t> file{'B', 'M'};
+	put_word(file, uint32_t(file_header + dib.size()));
+	put_word(file, 0);
+	put_word(file, uint32_t(file_header + pixels_offset(dib)));
+	file.insert(file.end(), dib.begin(), dib.end());
+	return {file.begin(), file.end()};
+}
