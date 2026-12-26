@@ -254,3 +254,82 @@ static void try_forms(void)
 	made.at = 0;
 	note("damaged: refused %d\n", load(&reference, 1, &private, 0, &status, get, &made, NULL, NULL, NULL) != 0);
 }
+
+static void try_arguments(void)
+{
+	ULONG private = 77, status = 77, kind = 77;
+	BOOL allowed = 77;
+	HANDLE reference = NULL;
+	USHORT out[8] = {0};
+	DWORD count = 0;
+	SelectObject(canvas, GetStockObject(SYSTEM_FONT));
+	note("a font of points: kind %lx", kind_of(canvas, &kind));
+	note(" %lu", kind);
+	note(" enabled %lx", enabled(canvas, &allowed));
+	note(" %d embed", allowed);
+	note(" %lx\n", embed(canvas, 0, 1, &private, &status, put, &made, NULL, 0, 0, NULL));
+	const HANDLE held = AddFontMemResourceEx(font.bytes, font.size, NULL, &count);
+	const HFONT handle = use(L"Raven Embeds");
+	note("nothing: %lx", kind_of(NULL, &kind));
+	note(" %lx", kind_of((HDC)0xdeadbee0, &kind));
+	note(" %lx", kind_of(canvas, NULL));
+	note(" %lx", enabled(NULL, &allowed));
+	note(" %lx", enabled(canvas, NULL));
+	note(" %lx", enabled_by_name(NULL, &allowed));
+	note(" %lx", enabled_by_name("Raven Embeds", NULL));
+	note(" %lx\n", enable(NULL, TRUE));
+	note("embed: %lx", embed(NULL, 0, 1, &private, &status, put, &made, NULL, 0, 0, NULL));
+	note(" %lx", embed(canvas, 0, 1, &private, &status, NULL, &made, NULL, 0, 0, NULL));
+	note(" %lx", embed(canvas, 0, 1, NULL, &status, put, &made, NULL, 0, 0, NULL));
+	note(" %lx", embed(canvas, 0, 1, &private, NULL, put, &made, NULL, 0, 0, NULL));
+	note(" %lx", embed(canvas, 0, 9, &private, &status, put, &made, NULL, 0, 0, NULL));
+	note(" %lx", embed(canvas, 1, 1, &private, &status, put, &made, NULL, 0, 0, NULL));
+	note(" %lx\n", embed(canvas, 0x80, 1, &private, &status, put, &made, NULL, 0, 0, NULL));
+	ZeroMemory(&made, sizeof made);
+	embed(canvas, 0, 1, &private, &status, put, &made, NULL, 0, 0, NULL);
+	note("load: %lx", load(NULL, 1, &private, 0, &status, get, &made, NULL, NULL, NULL));
+	made.at = 0;
+	note(" %lx", load(&reference, 1, NULL, 0, &status, get, &made, NULL, NULL, NULL));
+	made.at = 0;
+	note(" %lx", load(&reference, 1, &private, 0, NULL, get, &made, NULL, NULL, NULL));
+	made.at = 0;
+	note(" %lx", load(&reference, 1, &private, 0, &status, NULL, &made, NULL, NULL, NULL));
+	note(" %lx\n", unload(NULL, 0, &status));
+	/* The names somebody switched off, whose list Windows keeps. */
+	for (int step = 0; step < 4; ++step) {
+		allowed = 77;
+		if (step)
+			note("switch %lx ", enable("Raven Embeds", step != 1));
+		note("by name %lx", enabled_by_name(step == 3 ? "Nobody Has It" : "raven embeds", &allowed));
+		note(" %d", allowed);
+		note(" by font %lx", enabled(canvas, &allowed));
+		note(" %d", allowed);
+		note(" kind %lx", kind_of(canvas, &kind));
+		note(" %lu embed", kind);
+		note(" %lx\n", embed(canvas, 0, 1, &private, &status, put, &made, NULL, 0, 0, NULL));
+	}
+	UCHAR letters[] = {'A', 'z', 0x80, 0xe9};
+	note("characters %lx", characters(canvas, letters, 4, out, 4, 0));
+	note(" %x %x %x %x\n", out[0], out[1], out[2], out[3]);
+	drop(handle);
+	RemoveFontMemResourceEx(held);
+}
+
+static void try_file(void)
+{
+	char path[MAX_PATH];
+	ULONG private = 77, status = 77;
+	DWORD written;
+	GetTempPathA(ARRAYSIZE(path) - 20, path);
+	lstrcatA(path, "raven-embeds.ttf");
+	const HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(file, font.bytes, font.size, &written, NULL);
+	CloseHandle(file);
+	ZeroMemory(&made, sizeof made);
+	const LONG error = embed_file(canvas, path, 0, 0, 1, &private, &status, put, &made, NULL, 0, 0, NULL);
+	note("file: %lx private %lu status %lx\n", error, private, status);
+	if (!error)
+		show_document("file");
+	note("no file: %lx\n", embed_file(canvas, "C:\\nobody has it.ttf", 0, 0, 1, &private, &status, put, &made, NULL, 0, 0, NULL));
+	DeleteFileA(path);
+}
