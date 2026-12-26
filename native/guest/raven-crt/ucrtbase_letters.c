@@ -322,3 +322,97 @@ CRT size_t mbrlen(const char *bytes, size_t count, void *state)
 	static character_state own;
 	return mbrtowc(NULL, bytes, count, state ? state : &own);
 }
+
+/* The older form: the bytes the character takes, zero for the terminator, -1 when they are not a character. In UTF-8 one that was begun goes
+ * on with the next call. */
+CRT int mbtowc(wchar_t *wide, const char *bytes, size_t count)
+{
+	static character_state utf8;
+	character_state fresh = {0};
+	character_state *const state = locale_now()->code_page == CP_UTF8 ? &utf8 : &fresh;
+	if (!bytes) {
+		*state = (character_state){0};
+		return 0;
+	}
+	if (!count)
+		return 0;
+	const int taken = widen_character(wide, bytes, count, state);
+	if (taken == -2)
+		set_errno(NO_SUCH_CHARACTER);
+	return taken < 0 ? -1 : taken;
+}
+
+CRT int mblen(const char *text, size_t count)
+{
+	character_state state = {0};
+	if (!text || !*text || !count)
+		return 0;
+	const int taken = widen_character(NULL, text, count, &state);
+	return taken < 0 ? -1 : taken;
+}
+
+CRT size_t wcrtomb(char *to, wchar_t c, void *state)
+{
+	if (!to) {
+		*shared_state(state) = (character_state){0};
+		return 1;
+	}
+	/* Half of a pair is no character here, whatever comes next. */
+	character_state own = {0};
+	const int size = narrow_character(to, c, &own);
+	if (!size)
+		set_errno(NO_SUCH_CHARACTER);
+	return size ? (size_t)(ptrdiff_t)size : (size_t)-1;
+}
+
+CRT int wctomb(char *to, wchar_t character)
+{
+	character_state state = {0};
+	if (!to)
+		return 0;
+	const int size = narrow_character(to, character, &state);
+	if (size)
+		return size;
+	set_errno(NO_SUCH_CHARACTER);
+	return -1;
+}
+
+CRT int wctomb_s(int *length, char *to, size_t size, wchar_t character)
+{
+	char bytes[8];
+	if (length)
+		*length = 0;
+	if (!to && size) {
+		set_errno(22);
+		return 22;
+	}
+	if (!to)
+		return 0;
+	const int used = wctomb(bytes, character);
+	if (used < 0) {
+		if (length)
+			*length = -1;
+		return NO_SUCH_CHARACTER;
+	}
+	if ((size_t)used > size) {
+		set_errno(34);
+		return 34;
+	}
+	memcpy(to, bytes, (size_t)used);
+	if (length)
+		*length = used;
+	return 0;
+}
+
+CRT wint_t btowc(int c)
+{
+	const crt_locale *const locale = locale_now();
+	const char byte = (char)c;
+	character_state state = {0};
+	wchar_t wide = 0;
+	if (c == -1)
+		return 0xffff;
+	if ((locale->classes[(unsigned char)c] & LEAD) || (locale->code_page == CP_UTF8 && (byte & 0x80)))
+		return 0xffff;
+	return widen_character(&wide, &byte, 1, &state) < 0 ? 0xffff : wide;
+}
