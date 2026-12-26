@@ -247,3 +247,89 @@ static void criteria_rules(IUpdateSearcher *search)
 		SysFreeString(in);
 	}
 }
+
+static void searcher(IUpdateSession *session)
+{
+	static const WCHAR *const all[] = {L"CanAutomaticallyUpgradeService", L"ClientApplicationID", L"IncludePotentiallySupersededUpdates", L"ServerSelection", L"BeginSearch",
+		L"EndSearch", L"EscapeString", L"QueryHistory", L"Search", L"Online", L"GetTotalHistoryCount", L"ServiceID", L"IgnoreDownloadPriority", L"SearchScope"};
+	static const WCHAR *const escapes[] = {L"plain", L"it's", L"a\"b", L"a%b\\c", L""};
+	IUpdateSearcher *search = NULL; VARIANT_BOOL flag = 7; ServerSelection server = 77; BSTR out = NULL; HRESULT result = IUpdateSession_CreateUpdateSearcher(session, &search);
+	note("searcher %08lx\n", result);
+	if (!search) return;
+	names("searcher", (IDispatch *)search, all, ARRAYSIZE(all));
+	result = IUpdateSearcher_get_CanAutomaticallyUpgradeService(search, &flag); note("upgrade %08lx %d\n", result, flag);
+	flag = 7; result = IUpdateSearcher_get_IncludePotentiallySupersededUpdates(search, &flag); note("superseded %08lx %d\n", result, flag);
+	flag = 7; result = IUpdateSearcher_get_Online(search, &flag); note("online %08lx %d\n", result, flag);
+	result = IUpdateSearcher_get_ServerSelection(search, &server); note("server %08lx %d\n", result, server);
+	result = IUpdateSearcher_get_ServiceID(search, &out); text("service", result, out); out = NULL;
+	result = IUpdateSearcher_get_ClientApplicationID(search, &out); text("client", result, out);
+	for (int i = 0; i < ARRAYSIZE(escapes); ++i) {
+		BSTR in = SysAllocString(escapes[i]); out = NULL; result = IUpdateSearcher_EscapeString(search, in, &out); text("escape", result, out); SysFreeString(in);
+	}
+	result = IUpdateSearcher_put_ServerSelection(search, 9); note("bad server %08lx\n", result);
+	result = IUpdateSearcher_put_Online(search, VARIANT_FALSE); note("offline %08lx\n", result);
+	static const WCHAR *const criteria[] = {L"IsInstalled=2", L"nonsense", L"IsInstalled=0 and", L"UpdateID='00000000-0000-0000-0000-000000000000'"};
+	for (int i = 0; i < ARRAYSIZE(criteria); ++i) {
+		BSTR in = SysAllocString(criteria[i]); ISearchResult *found = NULL; result = IUpdateSearcher_Search(search, in, &found);
+		note("search %ls %08lx %d\n", criteria[i], result, found != NULL);
+		if (found) {
+			OperationResultCode code = 77; ICategoryCollection *roots = NULL; IUpdateCollection *updates = NULL; IUpdateExceptionCollection *warnings = NULL; LONG count = -1;
+			result = ISearchResult_get_ResultCode(found, &code); note("code %08lx %d\n", result, code);
+			result = ISearchResult_get_RootCategories(found, &roots); note("roots %08lx %d\n", result, roots != NULL);
+			if (roots) { result = ICategoryCollection_get_Count(roots, &count); note("roots count %08lx\n", result); ICategoryCollection_Release(roots); }
+			result = ISearchResult_get_Warnings(found, &warnings); note("warnings %08lx %d\n", result, warnings != NULL);
+			if (warnings) { count = -1; result = IUpdateExceptionCollection_get_Count(warnings, &count); note("warnings count %08lx %ld\n", result, count); IUpdateExceptionCollection_Release(warnings); }
+			result = ISearchResult_get_Updates(found, &updates); note("updates %08lx %d\n", result, updates != NULL);
+			if (updates) { collection(updates); IUpdateCollection_Release(updates); }
+			ISearchResult_Release(found);
+		}
+		SysFreeString(in);
+	}
+	criteria_rules(search);
+	face("searcher2", (IUnknown *)search, &searcher2_id);
+	void *newer = NULL;
+	if (SUCCEEDED(IUpdateSearcher_QueryInterface(search, &searcher3_id, &newer))) {
+		int scope = 77;
+		flag = 7; result = SLOT(newer, 25, void *, VARIANT_BOOL *)(newer, &flag); note("ignore %08lx %d\n", result, flag);
+		result = SLOT(newer, 27, void *, int *)(newer, &scope); note("scope %08lx %d\n", result, scope);
+		result = SLOT(newer, 28, void *, int)(newer, 9); note("bad scope %08lx\n", result);
+		result = SLOT(newer, 28, void *, int)(newer, 2); scope = 77; SLOT(newer, 27, void *, int *)(newer, &scope); note("user scope %08lx %d\n", result, scope);
+		SLOT(newer, 28, void *, int)(newer, 1);
+		IUnknown_Release((IUnknown *)newer);
+	}
+	{
+		BSTR in = SysAllocString(L"UpdateID='00000000-0000-0000-0000-000000000000'"); VARIANT state, back; ISearchJob *job = NULL; ISearchResult *found = NULL;
+		V_VT(&state) = VT_I4; V_I4(&state) = 42; VariantInit(&back);
+		result = IUpdateSearcher_BeginSearch(search, in, NULL, state, &job); note("begin %08lx %d\n", result, job != NULL);
+		if (job) {
+			static const WCHAR *const members[] = {L"AsyncState", L"IsCompleted", L"CleanUp", L"RequestAbort"};
+			names("job", (IDispatch *)job, members, ARRAYSIZE(members));
+			result = ISearchJob_get_AsyncState(job, &back); {
+				note("state %08lx", result);
+				note(" %d", V_VT(&back));
+				note(" %ld", V_I4(&back));
+				note("\n");
+			}
+			result = IUpdateSearcher_EndSearch(search, job, &found); note("end %08lx %d\n", result, found != NULL);
+			flag = 7; result = ISearchJob_get_IsCompleted(job, &flag); note("completed %08lx %d\n", result, flag);
+			if (found) ISearchResult_Release(found);
+			found = NULL; result = IUpdateSearcher_EndSearch(search, job, &found); note("end again %08lx %d\n", result, found != NULL);
+			if (found) ISearchResult_Release(found);
+			result = ISearchJob_RequestAbort(job); note("abort %08lx\n", result);
+			result = ISearchJob_CleanUp(job); note("clean %08lx\n", result);
+			ISearchJob_Release(job);
+		}
+		found = NULL; result = IUpdateSearcher_EndSearch(search, NULL, &found); note("end nothing %08lx\n", result);
+		result = IUpdateSearcher_Search(search, NULL, &found); note("search nothing %08lx\n", result);
+		result = IUpdateSearcher_Search(search, in, NULL); note("search nowhere %08lx\n", result);
+		SysFreeString(in);
+		in = SysAllocString(L"not an id"); result = IUpdateSearcher_put_ServiceID(search, in); text("bad service", result, in); in = NULL;
+		IUpdateSearcher_get_ServiceID(search, &in); text("service", 0, in);
+	}
+	LONG total = -1; result = IUpdateSearcher_GetTotalHistoryCount(search, &total); note("history %08lx %d\n", result, total >= 0);
+	IUpdateHistoryEntryCollection *history = NULL; result = IUpdateSearcher_QueryHistory(search, 0, 0, &history); note("history none %08lx %d\n", result, history != NULL);
+	if (history) IUpdateHistoryEntryCollection_Release(history);
+	history = NULL; result = IUpdateSearcher_QueryHistory(search, -1, 1, &history); note("history before %08lx %d\n", result, history != NULL);
+	if (history) IUpdateHistoryEntryCollection_Release(history);
+	IUpdateSearcher_Release(search);
+}
