@@ -96,3 +96,84 @@ EXPORTS
 	_Lock_shared_ptr_spin_lock
 	_Mbrtowc
 	_Mtx_clear_owner
+	_Mtx_current_owns
+	_Mtx_destroy
+	_Mtx_getconcrtcs
+	_Mtx_init
+	_Mtx_lock
+	_Mtx_reset_owner
+	_Mtx_timedlock
+	_Mtx_trylock
+	_Mtx_unlock
+	_Mtxdst
+	_Mtxinit
+	_Mtxlock
+	_Mtxunlock
+	_Nan DATA
+	_Once
+	_Plsw
+	_Pmsw
+	_Poly
+	_Rteps DATA
+	_Sinh
+	_Snan DATA
+	_Stod
+	_Stodx
+	_Stof
+	_Stoflt
+	_Stofx
+	_Stold
+	_Stoldx
+	_Stoll
+	_Stollx
+	_Stolx
+	_Stopfx
+	_Stoul
+	_Stoull
+	_Stoullx
+	_Stoulx
+	_Stoxflt
+	_Strcoll
+	_Strxfrm
+	_Thrd_abort
+	_Thrd_create
+	_Thrd_current
+	_Thrd_detach
+	_Thrd_equal
+	_Thrd_exit
+	_Thrd_join
+	_Thrd_lt
+	_Thrd_sleep
+	_Thrd_start
+	_Thrd_yield
+	_Tolower
+	_Toupper
+	_Towlower
+	_Towupper
+	_Tss_create
+	_Tss_delete
+	_Tss_get
+	_Tss_set
+	_Unlock_shared_ptr_spin_lock
+	_Wcrtomb
+	_Wcscoll
+	_Wcsxfrm
+	_Xbig DATA
+	_Xp_addh
+	_Xp_addx
+	_Xp_getw
+	_Xp_invx
+	_Xp_ldexpx
+	_Xp_movx
+	_Xp_mulh
+	_Xp_mulx
+	_Xp_setn
+	_Xp_setw
+	_Xp_sqrtx
+	_Xp_subx
+	_Xtime_diff_to_millis
+	_Xtime_diff_to_millis2
+	_Xtime_get_ticks
+	_Zero DATA
+	__Wcrtomb_lk
+	xtime_get
