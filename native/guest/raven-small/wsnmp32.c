@@ -1056,3 +1056,76 @@ EXPORT HSNMP_CONTEXT WINAPI SnmpStrToContext(HSNMP_SESSION session, smiLPCOCTETS
 	LeaveCriticalSection(&lock);
 	return handle;
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpContextToStr(HSNMP_CONTEXT given, smiLPOCTETS text)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *context;
+	EnterCriticalSection(&lock);
+	if ((context = found(given, OBJECT_CONTEXT))) {
+		if (!text)
+			fail(context->session, SNMPAPI_NOOP);
+		else if (!give_text(text, &context->context))
+			fail(context->session, SNMPAPI_ALLOC_ERROR);
+		else
+			done = SNMPAPI_SUCCESS;
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpFreeContext(HSNMP_CONTEXT context)
+{
+	return release(context, OBJECT_CONTEXT);
+}
+
+/* ---- Messages as bytes ---- */
+
+/* The bytes of a message, which the caller frees; `number` is the one it has in the network. */
+static BYTE *bytes_of(const object *context, const object *pdu, LONG number, UINT *size)
+{
+	snmp_message message = {.community = context->context, .kind = (BYTE)pdu->pdu.kind, .request = number, .status = pdu->pdu.status, .index = pdu->pdu.index,
+		.bindings = pdu->pdu.values};
+	BYTE *const room = SnmpUtilMemAlloc(LONGEST_MESSAGE);
+	BYTE *written;
+	if (!room)
+		return NULL;
+	/* What the first version has no message for goes as one of the second, but for the question for many values. */
+	message.version = translation == SNMPAPI_UNTRANSLATED_V2 || message.kind == SNMP_PDU_INFORM || message.kind == SNMP_PDU_TRAP;
+	if (!message.version && message.kind == SNMP_PDU_GETBULK)
+		message.kind = SNMP_PDU_GETNEXT;
+	if ((written = write_snmp_message(&message, room, LONGEST_MESSAGE, size))) {
+		MoveMemory(room, written, *size);
+		return room;
+	}
+	SnmpUtilMemFree(room);
+	return NULL;
+}
+
+/* What was read becomes the program's, as a message and a community. */
+static BOOL give_message(HANDLE session, snmp_message *message, LPHSNMP_CONTEXT with, LPHSNMP_PDU given)
+{
+	object *const pdu = make(session, OBJECT_PDU), *const context = make(session, OBJECT_CONTEXT);
+	if (!pdu || !context) {
+		if (pdu)
+			discard(pdu);
+		return FALSE;
+	}
+	pdu->pdu.kind = message->kind;
+	pdu->pdu.request = message->request;
+	pdu->pdu.status = message->status;
+	pdu->pdu.index = message->index;
+	pdu->pdu.values = message->bindings;
+	context->context = message->community;
+	ZeroMemory(&message->bindings, sizeof message->bindings);
+	ZeroMemory(&message->community, sizeof message->community);
+	if (with)
+		*with = context->handle;
+	else
+		discard(context);
+	if (given)
+		*given = pdu->handle;
+	else
+		discard(pdu);
+	return TRUE;
+}
