@@ -27,7 +27,11 @@ static int option_requested(const char *wanted)
 static volatile uint64_t *queue_block(void)
 {
 	uintptr_t address;
+#ifdef _WIN64
 	__asm__ volatile("movq %%gs:0x1ff0, %0" : "=r"(address));
+#else
+	address = 0;
+#endif
 	return (volatile uint64_t *)address;
 }
 
@@ -447,7 +451,8 @@ int raven_entry(void)
 	if (!index || !DescribePixelFormat(device, index, sizeof(format), &format) || format.nSize != sizeof(format) ||
 		format.cRedBits < 8 || format.cDepthBits < 24 || GetPixelFormat(device) ||
 		!SetPixelFormat(device, index, &format) || GetPixelFormat(device) != index) return 3;
-	if (SetPixelFormat(device, index, &format) || GetPixelFormat(device) != index) return 4;
+	// A window keeps its format: setting another one fails, and setting the same one again changes nothing.
+	if (!SetPixelFormat(device, index, &format) || SetPixelFormat(device, 9999, &format) || GetPixelFormat(device) != index) return 4;
 	owned = wglCreateContext(device);
 	if (!owned || !wglMakeCurrent(device, owned) || wglGetCurrentContext() != owned || wglGetCurrentDC() != device) return 5;
 	if (wglGetProcAddress("glRavenMissing")) return 6;
@@ -615,6 +620,10 @@ int raven_entry(void)
 	release(1, &buffer);
 	const int client = client_arrays();
 	if (client) return client;
+	const int wide = wide_arguments();
+	if (wide) return wide;
+	const int objects = library_objects();
+	if (objects) return objects;
 	const int features = game_features();
 	if (features) return features;
 	const int profile = compatibility_profile();
