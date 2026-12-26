@@ -259,3 +259,74 @@ static LRESULT WINAPI wide_layer(HWND window, UINT message, WPARAM wide, LPARAM 
 	}
 	return CallWindowProcW(below, window, message, wide, lengthy);
 }
+
+/* The system's own controls with a procedure of the program's above theirs. */
+static void controls(void)
+{
+	static const char *const names[] = {"EDIT", "LISTBOX", "COMBOBOX", "STATIC", "BUTTON", "SCROLLBAR"};
+	for (UINT index = 0; index < ARRAYSIZE(names); ++index)
+		for (int way = 0; way < 4; ++way) {
+			const HWND window = make(names[index], way & 1);
+			note("%s", names[index]);
+			note(" %d: unicode", way);
+			note(" %d", IsWindowUnicode(window));
+			WNDCLASSA described = {0};
+			note(" class %d", GetClassInfoA(NULL, names[index], &described) != 0);
+			note(" %d", (LONG_PTR)described.lpfnWndProc == GetWindowLongPtrA(window, GWLP_WNDPROC));
+			note(" %d", GetWindowLongPtrW(window, GWLP_WNDPROC) == GetWindowLongPtrA(window, GWLP_WNDPROC));
+			below = (WNDPROC)(way & 2 ? SetWindowLongPtrA(window, GWLP_WNDPROC, (LONG_PTR)narrow_layer) : SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)wide_layer));
+			note(" now %d:", IsWindowUnicode(window));
+			watching = TRUE;
+			SetWindowTextW(window, wide_text);
+			SetWindowTextA(window, narrow_text);
+			if (index == 0) {
+				SendMessageW(window, WM_CHAR, 0x20ac, 0);
+				SendMessageA(window, WM_CHAR, 0x80, 0);
+			}
+			if (index == 1) {
+				SendMessageW(window, LB_ADDSTRING, 0, (LPARAM)wide_text);
+				SendMessageA(window, LB_ADDSTRING, 0, (LPARAM)narrow_text);
+			}
+			WCHAR text[40] = {0};
+			char small[40] = {0};
+			note(" text %d", GetWindowTextW(window, text, 40));
+			show_string(text);
+			note(" %d", GetWindowTextA(window, small, 40));
+			show_string(small);
+			note(" %d", GetWindowTextLengthW(window));
+			note(" %d", GetWindowTextLengthA(window));
+			watching = FALSE;
+			if (index == 1) {
+				SendMessageW(window, LB_GETTEXT, 1, (LPARAM)text);
+				SendMessageA(window, LB_GETTEXT, 0, (LPARAM)small);
+				show_string(text);
+				show_string(small);
+			}
+			note("\n");
+			DestroyWindow(window);
+		}
+}
+
+static LRESULT WINAPI narrow_birth(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	if (message == WM_NCCREATE || message == WM_CREATE) {
+		const CREATESTRUCTA *const made = (const void *)lengthy;
+		note(" narrow %x", message);
+		show_string(made->lpszName);
+		show_string(made->lpszClass);
+		note(" %x", (UINT)(ULONG_PTR)made->lpCreateParams);
+	}
+	return DefWindowProcA(window, message, wide, lengthy);
+}
+
+static LRESULT WINAPI wide_birth(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	if (message == WM_NCCREATE || message == WM_CREATE) {
+		const CREATESTRUCTA *const made = (const void *)lengthy;
+		note(" wide %x", message);
+		show_string(made->lpszName);
+		show_string(made->lpszClass);
+		note(" %x", (UINT)(ULONG_PTR)made->lpCreateParams);
+	}
+	return DefWindowProcW(window, message, wide, lengthy);
+}
