@@ -1386,6 +1386,7 @@
         "native/guest/raven-d3dx11/processor.c",
         "native/guest/raven-d3dx11/pump.c",
         "native/guest/raven-d3dx11/save.c",
+        "native/guest/raven-d3dx11/sprites.c",
         "native/guest/raven-d3dx11/texture.c",
         "native/guest/raven-d3dx9/animation.c",
         "native/guest/raven-d3dx9/animation_set.c",

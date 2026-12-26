@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Sprites of Direct3D 10: each piece is one point of the buffer, and the geometry shader makes a rectangle of it. */
+#include "helper.h"
+
+#if DIRECT3D == 10
+#include <d3dcompiler.h>
+#include <stdlib.h>
+
+#include "drawing.h"
+
+/* Between Begin and the drawing the program sees its own blending, depth and rasterizer: nothing here ever sets them. */
+static const char source[] =
+	"cbuffer camera { row_major float4x4 seen; };\n"
+	"struct piece { float4 right : A, up : B, depth : C, at : D, part : E, color : F; uint layer : G; };\n"
+	"struct corner { float4 place : SV_Position; float4 color : F; float3 at : E; };\n"
+	"piece vertex(piece one) { return one; }\n"
+	"[maxvertexcount(4)] void geometry(point piece one[1], inout TriangleStream<corner> made)\n"
+	"{\n"
+	"	for (uint index = 0; index < 4; ++index) {\n"
+	"		const float2 side = float2(index & 1, index >> 1);\n"
+	"		corner next;\n"
+	"		next.place = mul(one[0].right * (side.x - 0.5) + one[0].up * (0.5 - side.y) + one[0].at, seen);\n"
+	"		next.color = one[0].color;\n"
+	"		next.at = float3(one[0].part.xy + one[0].part.zw * side, one[0].layer);\n"
+	"		made.Append(next);\n"
+	"	}\n"
+	"}\n"
+	"SamplerState smooth;\n"
+	"Texture2D flat_picture : register(t0);\n"
+	"Texture2DArray layered_picture : register(t0);\n"
+	"float4 flat_pixel(corner from) : SV_Target { return flat_picture.Sample(smooth, from.at.xy) * from.color; }\n"
+	"float4 layered_pixel(corner from) : SV_Target { return layered_picture.Sample(smooth, from.at) * from.color; }\n";
+
+enum { SHADERS = 4, USUAL_PIECES = 4096, MOST_PIECES = 1 << 16 };
+
+typedef struct {
+	float world[16], part[4], color[4];
+	UINT layer;
+} vertex;
+
+typedef struct {
+	sprite_piece own;
+	float depth;
+	UINT order;
+} piece;
+
+/* What Begin and the drawing change on the device, kept for a program that asked for it. */
+typedef struct {
+	D3D10_PRIMITIVE_TOPOLOGY topology;
+	ID3D10InputLayout *layout;
+	ID3D10Buffer *input, *constants;
+	UINT stride, offset;
+	ID3D10VertexShader *vertex;
+	ID3D10GeometryShader *geometry;
+	ID3D10PixelShader *pixel;
+	ID3D10SamplerState *sampler;
+	ID3D10ShaderResourceView *view;
+} device_state;
+
+typedef struct {
+	ID3DX10Sprite ID3DX10Sprite_iface;
+	LONG references;
+	ID3D10Device *device;
+	ID3D10VertexShader *vertex;
+	ID3D10GeometryShader *geometry;
+	ID3D10PixelShader *flat, *layered;
+	ID3D10InputLayout *layout;
+	ID3D10SamplerState *sampler;
+	ID3D10Buffer *input, *constants;
+	UINT capacity, used;
+	D3DXMATRIX view, projection;
+	UINT flags;
+	BOOL begun;
+	device_state before;
+	piece *pieces;
+	UINT count, room;
+} sprite;
+
+/* The code of the shaders is the same for every sprite of the program. */
+static INIT_ONCE compiled = INIT_ONCE_STATIC_INIT;
+static ID3D10Blob *codes[SHADERS];
