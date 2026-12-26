@@ -333,3 +333,94 @@ int ASN1 ASN1BERDecBitString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1bits
 	joined whole = {.unit = BITS};
 	return take_string(decoding, tag, &whole) && give_string(decoding, &whole, (ASN1octetstring_t *)value);
 }
+
+/* The string where it lies in the message, which it can only be in one piece. */
+static BOOL take_place(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1uint32_t unit, content *found)
+{
+	ASN1octet_t *start = NULL;
+	BOOL endless[DEEPEST];
+	const ASN1octet_t *ends[DEEPEST];
+	int deep = 0;
+	decoder single = {.seen = *decoding};
+	for (;; tag = unit) {
+		if (!take_value(&single.seen, tag, found)) {
+			decoding->pos = start ? start : single.seen.pos;
+			found->at = NULL;
+			return refuse_decoding(decoding, single.seen.err);
+		}
+		if (!start)
+			decoding->pos = start = single.seen.pos;
+		if (!found->constructed)
+			break;
+		if (deep == DEEPEST)
+			return refuse_decoding(decoding, ASN1_ERR_LARGE);
+		endless[deep] = found->endless;
+		ends[deep++] = found->at + found->length;
+		if (!found->endless)
+			single.seen.size = (ASN1uint32_t)(ends[deep - 1] - single.seen.buf);
+	}
+	const ASN1octet_t *at = found->at + found->length, *const all = decoding->buf + decoding->size;
+	while (deep--) {
+		if (!endless[deep] && at != ends[deep])
+			return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+		if (endless[deep]) {
+			if (all - at < 2)
+				return refuse_decoding(decoding, ASN1_ERR_EOD);
+			if (at[0] || at[1])
+				return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+			at += 2;
+		}
+	}
+	decoding->pos = (ASN1octet_t *)at;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecOctetString2(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1octetstring_t *value)
+{
+	content found = {0};
+	const BOOL fine = take_place(decoding, tag, OCTETS, &found);
+	if (found.at) {
+		value->length = found.length;
+		value->value = found.length || found.endless ? (ASN1octet_t *)found.at : NULL;
+	}
+	return fine;
+}
+
+int ASN1 ASN1BERDecBitString2(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1bitstring_t *value)
+{
+	content found = {0};
+	const ASN1octet_t *const start = decoding->pos;
+	const BOOL fine = take_place(decoding, tag, BITS, &found);
+	if (!found.at || found.at == start)
+		return fine;
+	if (!found.length || found.at[0] > 7 || (found.length == 1 && found.at[0])) {
+		if (fine)
+			decoding->pos = (ASN1octet_t *)found.at;
+		return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+	}
+	value->length = (found.length - 1) * 8 - found.at[0];
+	value->value = value->length ? (ASN1octet_t *)found.at + 1 : NULL;
+	return fine;
+}
+
+/* Text of one byte a character can't hold the one that ends it. */
+static BOOL take_text(ASN1decoding_t decoding, ASN1uint32_t tag, joined *whole)
+{
+	if (!take_string(decoding, tag, whole))
+		return FALSE;
+	for (ASN1uint32_t index = 0; index < whole->length; ++index)
+		if (!whole->bytes[index]) {
+			ASN1_FreeDecoded(decoding, whole->bytes, ASN1DECFREE_NON_PDU_ID);
+			return refuse_decoding(decoding, ASN1_ERR_RULE);
+		}
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecCharString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1charstring_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	if (!take_text(decoding, tag, &whole))
+		return FALSE;
+	*value = (ASN1charstring_t){whole.length, (ASN1char_t *)whole.bytes};
+	return TRUE;
+}
