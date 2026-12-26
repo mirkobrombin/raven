@@ -751,23 +751,41 @@ static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_interface(ID3D11Shader
 
 static HRESULT STDMETHODCALLTYPE type_is_of(ID3D11ShaderReflectionType *iface, ID3D11ShaderReflectionType *other)
 {
-	return type_equal(iface, other);
+	const reflected_type *type = (reflected_type *)iface;
+	if (type == &null_type)
+		return E_FAIL;
+	if ((reflected_type *)other == &null_type)
+		return S_FALSE;
+	for (; type; type = type->base)
+		if (types_equal(type, (reflected_type *)other))
+			return S_OK;
+	return S_FALSE;
 }
 
 static HRESULT STDMETHODCALLTYPE type_implements(ID3D11ShaderReflectionType *iface, ID3D11ShaderReflectionType *base)
 {
+	const reflected_type *type = (reflected_type *)iface;
+	UINT index;
+	if (type == &null_type)
+		return E_FAIL;
+	if ((reflected_type *)base == &null_type)
+		return S_FALSE;
+	for (; type; type = type->base)
+		for (index = 0; index < type->interface_count; ++index)
+			if (types_equal(type->interfaces[index], (reflected_type *)base))
+				return S_OK;
 	return S_FALSE;
 }
 
-static ID3D11ShaderReflectionTypeVtbl type_vtbl = {type_desc, type_member, type_member_named, type_member_name, type_equal, type_none,
-	type_none, type_interface_count, type_interface, type_is_of, type_implements};
+static ID3D11ShaderReflectionTypeVtbl type_vtbl = {type_desc, type_member, type_member_named, type_member_name, type_equal, type_sub,
+	type_base, type_interface_count, type_interface, type_is_of, type_implements};
 
 static HRESULT STDMETHODCALLTYPE variable_desc(ID3D11ShaderReflectionVariable *iface, D3D11_SHADER_VARIABLE_DESC *desc)
 {
 	const reflected_variable *variable = (reflected_variable *)iface;
 	if (variable == &null_variable || !desc)
 		return E_FAIL;
-	*desc = variable->desc;
+	memcpy(desc, &variable->desc, variable->told);
 	return S_OK;
 }
 
@@ -785,7 +803,8 @@ static ID3D11ShaderReflectionConstantBuffer *STDMETHODCALLTYPE variable_buffer(I
 
 static UINT STDMETHODCALLTYPE variable_slot(ID3D11ShaderReflectionVariable *iface, UINT index)
 {
-	return ~0u;
+	const reflected_variable *variable = (reflected_variable *)iface;
+	return index < variable->slots ? variable->slot + index : ~0u;
 }
 
 static ID3D11ShaderReflectionVariableVtbl variable_vtbl = {variable_desc, variable_type, variable_buffer, variable_slot};
@@ -823,17 +842,16 @@ static ID3D11ShaderReflectionConstantBufferVtbl buffer_vtbl = {buffer_desc, buff
 
 static ULONG STDMETHODCALLTYPE reflection_add_ref(ID3D11ShaderReflection *iface);
 
-/* ID3D11ShaderReflection as the compilers up to 42 and that of 43 identify it. */
-static BOOL earlier_reflection(REFIID riid)
-{
-	static const GUID older = {0x17f27486, 0xa342, 0x4d10, {0x88, 0x42, 0xab, 0x08, 0x74, 0xe7, 0xf6, 0x70}};
-	static const GUID old = {0x0a233719, 0x3960, 0x4578, {0x9d, 0x7c, 0x20, 0x3b, 0x8b, 0x1d, 0x9c, 0xc1}};
-	return IsEqualGUID(riid, &older) || IsEqualGUID(riid, &old);
-}
+/* The interface each shape is known by. */
+static const GUID reflection_faces[] = {
+	[SHAPE_10] = {0xd40e20b6, 0xf8f7, 0x42ad, {0xab, 0x20, 0x4b, 0xaf, 0x8f, 0x15, 0xdf, 0xaa}},
+	[SHAPE_42] = {0x17f27486, 0xa342, 0x4d10, {0x88, 0x42, 0xab, 0x08, 0x74, 0xe7, 0xf6, 0x70}},
+	[SHAPE_43] = {0x0a233719, 0x3960, 0x4578, {0x9d, 0x7c, 0x20, 0x3b, 0x8b, 0x1d, 0x9c, 0xc1}},
+	[SHAPE_47] = {0x8d536ca1, 0x0cca, 0x4956, {0xa8, 0x37, 0x78, 0x69, 0x63, 0x75, 0x55, 0x84}}};
 
 static HRESULT STDMETHODCALLTYPE reflection_query(ID3D11ShaderReflection *iface, REFIID riid, void **out)
 {
-	if (IsEqualGUID(riid, &IID_ID3D11ShaderReflection) || (((reflection *)iface)->earlier && earlier_reflection(riid)) || IsEqualGUID(riid, &IID_IUnknown)) {
+	if (IsEqualGUID(riid, &reflection_faces[((reflection *)iface)->shape]) || IsEqualGUID(riid, &IID_IUnknown)) {
 		*out = iface;
 		reflection_add_ref(iface);
 		return S_OK;
@@ -853,6 +871,7 @@ static void free_reflection(reflection *object)
 	while (object->types) {
 		reflected_type *next = object->types->next;
 		FREE(object->types->members);
+		FREE(object->types->interfaces);
 		FREE(object->types->member_names);
 		FREE(object->types);
 		object->types = next;
@@ -881,7 +900,7 @@ static HRESULT STDMETHODCALLTYPE reflection_desc(ID3D11ShaderReflection *iface, 
 {
 	if (!desc)
 		return E_FAIL;
-	*desc = ((reflection *)iface)->desc;
+	memcpy(desc, &((reflection *)iface)->desc, ((reflection *)iface)->shape == SHAPE_10 ? offsetof(D3D11_SHADER_DESC, InputPrimitive) : sizeof *desc);
 	return S_OK;
 }
 
@@ -983,15 +1002,14 @@ static BOOL STDMETHODCALLTYPE reflection_sample_frequency(ID3D11ShaderReflection
 
 static UINT STDMETHODCALLTYPE reflection_interface_slots(ID3D11ShaderReflection *iface)
 {
-	return 0;
+	return ((reflection *)iface)->interface_slots;
 }
 
 static HRESULT STDMETHODCALLTYPE reflection_feature_level(ID3D11ShaderReflection *iface, D3D_FEATURE_LEVEL *level)
 {
-	const UINT version = ((reflection *)iface)->desc.Version, major = version >> 4 & 15, minor = version & 15;
 	if (!level)
 		return E_INVALIDARG;
-	*level = major >= 5 ? D3D_FEATURE_LEVEL_11_0 : major == 4 && minor >= 1 ? D3D_FEATURE_LEVEL_10_1 : D3D_FEATURE_LEVEL_10_0;
+	*level = ((reflection *)iface)->level;
 	return S_OK;
 }
 
@@ -1009,7 +1027,7 @@ static UINT STDMETHODCALLTYPE reflection_group(ID3D11ShaderReflection *iface, UI
 
 static UINT64 STDMETHODCALLTYPE reflection_requires(ID3D11ShaderReflection *iface)
 {
-	return 0;
+	return ((reflection *)iface)->needs;
 }
 
 static ID3D11ShaderReflectionVtbl reflection_vtbl = {reflection_query, reflection_add_ref, reflection_release, reflection_desc,
@@ -1078,8 +1096,23 @@ static reflected_type *read_type(reflection *object, const chunk *part, UINT off
 	type->desc.Elements = word_at(part, offset + 8) & 0xffff;
 	members = word_at(part, offset + 8) >> 16;
 	type->desc.Offset = member_offset;
-	if (sm5)
+	type->offset = offset;
+	type->told = object->shape == SHAPE_10 ? offsetof(D3D11_SHADER_TYPE_DESC, Name) : sizeof type->desc;
+	if (sm5 && depth <= 32) {
+		const UINT under = word_at(part, offset + 16), base = word_at(part, offset + 20), list = word_at(part, offset + 28);
+		UINT count = word_at(part, offset + 24);
 		type->desc.Name = string_at(part, word_at(part, offset + 32));
+		if ((under && !(type->sub = read_type(object, part, under, sm5, 0, depth + 1))) ||
+			(base && !(type->base = read_type(object, part, base, sm5, 0, depth + 1))))
+			return NULL;
+		if (!list || list > part->size || count > (part->size - list) / 4)
+			count = 0;
+		if (count && !(type->interfaces = ALLOC(count * sizeof(reflected_type *))))
+			return NULL;
+		for (; type->interface_count < count; ++type->interface_count)
+			if (!(type->interfaces[type->interface_count] = read_type(object, part, word_at(part, list + type->interface_count * 4), sm5, 0, depth + 1)))
+				return NULL;
+	}
 	at = word_at(part, offset + 12);
 	if (!members || depth > 32 || !at)
 		return type;
@@ -1107,6 +1140,7 @@ static BOOL read_definitions(reflection *object)
 	/* "RD11", or the tag of shader model 5.1, whose bindings also carry their space and range. */
 	sm5 = word_at(&part, 28) == 0x31314452 || word_at(&part, 28) == 0x25441313;
 	binding_size = word_at(&part, 28) == 0x25441313 ? 40 : 32;
+	object->interface_slots = sm5 ? word_at(&part, 56) : 0;
 	object->desc.Creator = string_at(&part, word_at(&part, 24));
 	object->desc.Flags = word_at(&part, 20);
 	object->desc.ConstantBuffers = word_at(&part, 0);
@@ -1125,7 +1159,8 @@ static BOOL read_definitions(reflection *object)
 		binding->NumSamples = word_at(&part, at + 16);
 		binding->BindPoint = word_at(&part, at + 20);
 		binding->BindCount = word_at(&part, at + 24);
-		binding->uFlags = word_at(&part, at + 28);
+		/* How many components a texture gives is news of Direct3D 11. */
+		binding->uFlags = word_at(&part, at + 28) & (object->shape == SHAPE_10 ? D3D_SIF_USERPACKED | D3D_SIF_COMPARISON_SAMPLER : ~0u);
 	}
 	if (object->desc.ConstantBuffers && !(object->buffers = ALLOC(object->desc.ConstantBuffers * sizeof(reflected_buffer))))
 		return FALSE;
@@ -1149,6 +1184,7 @@ static BOOL read_definitions(reflection *object)
 			reflected_variable *variable = &buffer->variables[k];
 			variable->iface.lpVtbl = &variable_vtbl;
 			variable->buffer = buffer;
+			variable->told = object->shape == SHAPE_10 ? offsetof(D3D11_SHADER_VARIABLE_DESC, StartTexture) : sizeof variable->desc;
 			variable->desc.Name = string_at(&part, word_at(&part, entry));
 			variable->desc.StartOffset = word_at(&part, entry + 4);
 			variable->desc.Size = word_at(&part, entry + 8);
@@ -1159,6 +1195,11 @@ static BOOL read_definitions(reflection *object)
 			variable->desc.TextureSize = sm5 ? word_at(&part, entry + 28) : 0;
 			variable->desc.StartSampler = sm5 ? word_at(&part, entry + 32) : ~0u;
 			variable->desc.SamplerSize = sm5 ? word_at(&part, entry + 36) : 0;
+			/* A buffer of interfaces counts its places in slots. */
+			if (buffer->desc.Type == D3D_CT_INTERFACE_POINTERS) {
+				variable->slot = variable->desc.StartOffset;
+				variable->slots = variable->desc.Size;
+			}
 			if (!(variable->type = read_type(object, &part, word_at(&part, entry + 16), sm5, 0, 0)))
 				return FALSE;
 		}
