@@ -69,16 +69,14 @@ CRT invalid_parameter_handler _set_thread_local_invalid_parameter_handler(invali
 	return previous;
 }
 
-/* ---- conversions under a locale: the runtime has the C locale only, so each is the plain function ---- */
+/* ---- conversions under a locale: the numbers without a point are the same in all ---- */
 
 long long raven_strtoi64_l(const char *text, char **end, int base, _locale_t locale) { return _strtoi64(text, end, base); }
 unsigned long long raven_strtoui64_l(const char *text, char **end, int base, _locale_t locale) { return _strtoui64(text, end, base); }
-CRT float _strtof_l(const char *text, char **end, _locale_t locale) { return (float)raven_strtod(text, end); }
-CRT int _mbtowc_l(wchar_t *wide, const char *bytes, size_t count, _locale_t locale) { return mbtowc(wide, bytes, count); }
-CRT int ___mb_cur_max_l_func(_locale_t locale) { return ___mb_cur_max_func(); }
+CRT float _strtof_l(const char *text, char **end, _locale_t locale) { return UNDER(locale, (float)raven_strtod(text, end)); }
 CRT size_t _strftime_l(char *to, size_t capacity, const char *format, const void *time, _locale_t locale)
 {
-	return strftime(to, capacity, format, time);
+	return UNDER(locale, strftime(to, capacity, format, time));
 }
 
 CRT int wcrtomb_s(size_t *length, char *to, size_t size, wchar_t c, void *state)
@@ -235,7 +233,7 @@ CRT int _wasctime_s(wchar_t *buffer, size_t size, const RavenTime *time)
 
 CRT size_t _wcsftime_l(wchar_t *to, size_t capacity, const wchar_t *format, const void *time, _locale_t locale)
 {
-	return wcsftime(to, capacity, format, time);
+	return UNDER(locale, wcsftime(to, capacity, format, time));
 }
 
 typedef struct {

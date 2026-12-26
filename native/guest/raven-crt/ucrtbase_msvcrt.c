@@ -244,7 +244,7 @@ static BOOL older_number(const wchar_t *text)
 		++text;
 	if (*text == '-' || *text == '+')
 		++text;
-	return (*text >= '0' && *text <= '9') || *text == '.';
+	return (*text >= '0' && *text <= '9') || *text == decimal_point();
 }
 
 CRT double raven_msvcrt_wcstod(const wchar_t *text, wchar_t **end)
@@ -263,8 +263,8 @@ CRT double raven_msvcrt_wcstod(const wchar_t *text, wchar_t **end)
 		*end = stop;
 	if (value != 0)
 		return value;
-	for (; at < stop && (*at == '.' || (*at >= '0' && *at <= '9')); ++at)
-		if (*at != '0' && *at != '.')
+	for (; at < stop && (*at == decimal_point() || (*at >= '0' && *at <= '9')); ++at)
+		if (*at != '0' && *at != decimal_point())
 			return 0;
 	return value;
 }
@@ -284,9 +284,9 @@ CRT double raven_msvcrt_strtod(const char *text, char **end)
 
 CRT double raven_msvcrt_atof(const char *text) { return raven_msvcrt_strtod(text, NULL); }
 CRT double raven_msvcrt__wtof(const wchar_t *text) { return raven_msvcrt_wcstod(text, NULL); }
-CRT double raven_msvcrt__strtod_l(const char *text, char **end, _locale_t locale) { return raven_msvcrt_strtod(text, end); }
-CRT double raven_msvcrt__wcstod_l(const wchar_t *text, wchar_t **end, _locale_t locale) { return raven_msvcrt_wcstod(text, end); }
-CRT double raven_msvcrt__atof_l(const char *text, _locale_t locale) { return raven_msvcrt_strtod(text, NULL); }
+CRT double raven_msvcrt__strtod_l(const char *text, char **end, _locale_t locale) { return UNDER(locale, raven_msvcrt_strtod(text, end)); }
+CRT double raven_msvcrt__wcstod_l(const wchar_t *text, wchar_t **end, _locale_t locale) { return UNDER(locale, raven_msvcrt_wcstod(text, end)); }
+CRT double raven_msvcrt__atof_l(const char *text, _locale_t locale) { return UNDER(locale, raven_msvcrt_strtod(text, NULL)); }
 
 /* Whole numbers without a sign: a negative one that is too large is the largest one negated. Those that answer no error keep the low bits. */
 #define OLDER_WHOLE(name, character, type, reader, most) \
@@ -328,12 +328,12 @@ OLDER_DIGITS(_wtol, wchar_t, long)
 
 CRT size_t raven_msvcrt_strftime(char *to, size_t capacity, const char *format, const void *time)
 {
-	TimeText text = {to, NULL, 0, capacity};
+	TimeText text = {to, NULL, 0, capacity, locale_now()->times};
 	return time_text(&text, format, NULL, time, TRUE);
 }
 
 CRT size_t raven_msvcrt_wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time)
 {
-	TimeText text = {NULL, to, 0, capacity};
+	TimeText text = {NULL, to, 0, capacity, locale_now()->times};
 	return time_text(&text, NULL, format, time, TRUE);
 }

@@ -1643,8 +1643,10 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 		char bytes[8];
 		character_state state = {0};
 		const int width = at[0] >= 0xd800 && at[0] < 0xdc00 && at[1] >= 0xdc00 && at[1] < 0xe000 ? 2 : 1;
-		const int count = plain ? (bytes[0] = (char)*at, 1) : WideCharToMultiByte(CP_ACP, 0, at, width, bytes, sizeof bytes, NULL, unicode ? NULL : &lost);
-		if (count <= 0 || lost)
+		int count = narrow_character(bytes, *at, &state);
+		if (!count && width == 2)
+			count = narrow_character(bytes, at[1], &state);
+		if (count <= 0)
 			return made + 1 < size ? (size_t)-1 : made + 1;
 		if (made + (size_t)count > limit)
 			break;
@@ -1703,15 +1705,8 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 		return result; \
 	}
 
-static int measured_loss(const wchar_t *text)
-{
-	BOOL lost = FALSE;
-	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, GetACP() == CP_UTF8 ? NULL : &lost);
-	return lost ? 0 : needed;
-}
-
-CONVERT(widen_bounded, wchar_t, char, widen_units, MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0))
-CONVERT(narrow_bounded, char, wchar_t, narrow_units, measured_loss(text))
+CONVERT(widen_bounded, wchar_t, char, widen_units, (int)mbstowcs(NULL, text, 0) + 1)
+CONVERT(narrow_bounded, char, wchar_t, narrow_units, (int)wcstombs(NULL, text, 0) + 1)
 
 CRT int mbstowcs_s(size_t *converted, wchar_t *to, size_t size, const char *text, size_t count)
 {

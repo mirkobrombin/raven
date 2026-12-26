@@ -97,7 +97,7 @@ VARIABLE(double, _HUGE, = __builtin_inf())
 VARIABLE(char *, _pgmptr)
 VARIABLE(wchar_t *, _wpgmptr)
 TOLD_VARIABLE(const unsigned short *, _pctype, = raven_character_classes + 1)
-TOLD_VARIABLE(const unsigned short *, _pwctype, = raven_character_classes + 1)
+TOLD_VARIABLE(const unsigned short *, _pwctype, = raven_wide_classes + 1)
 __asm__(".section .drectve\n\t.ascii \" -export:_ctype=raven_character_classes,DATA -export:_mbctype=raven_byte_classes,DATA"
 	" -export:_environ=environment,DATA -export:_wenviron=wide_environment,DATA\"\n\t.text");
 
@@ -139,13 +139,12 @@ OWN(unsigned char *, __p__mbcasemap)(void)
 
 /* ---- the locale the older runtime keeps ---- */
 
-/* The C locale in every category, which nothing has to be locked for. */
+/* What setting the program's locale changes of it. */
 VARIABLE(LCID, __lc_handle, [6])
 VARIABLE(unsigned, __lc_collate_cp)
 VARIABLE(int, __setlc_active)
 VARIABLE(int, __unguarded_readlc_active)
 __asm__(".section .drectve\n\t.ascii \" -export:__lc_collate=raven_crt___lc_handle,DATA\"\n\t.text");
-OWN(LCID *, ___lc_handle_func)(void) { return raven_crt___lc_handle; }
 OWN(int, ___setlc_active_func)(void) { return raven_crt___setlc_active; }
 OWN(int *, ___unguarded_readlc_active_add_func)(void) { return &raven_crt___unguarded_readlc_active; }
 
