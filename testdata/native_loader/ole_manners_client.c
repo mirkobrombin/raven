@@ -92,3 +92,100 @@ static void resize(DWORD high, DWORD low)
 	note("size %08lx.%08lx:", high, low);
 	note(" %08lx %08lx.%08lx\n", status, about.cbSize.HighPart, about.cbSize.LowPart);
 }
+
+static void show_stream(void)
+{
+	HRESULT status = CreateStreamOnHGlobal(NULL, TRUE, &memory);
+	ULONG done = 7;
+	note("stream %08lx\n", status);
+	status = IStream_Write(memory, "Hello World!", 12, &done);
+	note("write %08lx %lu\n", status, done);
+	move(0, 0, STREAM_SEEK_CUR);
+	move(0, 123, 3);
+	move(0, 0, STREAM_SEEK_SET);
+	move(0, 0, STREAM_SEEK_END);
+	move(0, (DWORD)-4, STREAM_SEEK_END);
+	move(~0u, (DWORD)-4, STREAM_SEEK_CUR);
+	move(~0u, 3, STREAM_SEEK_SET);
+	move(5, 3, STREAM_SEEK_SET);
+	move(0, 0x80000000, STREAM_SEEK_CUR);
+	move(0, 0x80000000, STREAM_SEEK_SET);
+	move(0, 0x7fffffff, STREAM_SEEK_SET);
+	move(0, 9, STREAM_SEEK_CUR);
+	move(0, 0x7fffffff, STREAM_SEEK_CUR);
+	move(0, (DWORD)-9, STREAM_SEEK_CUR);
+	move(0, 0x7fffffff, STREAM_SEEK_END);
+	move(0, 12, STREAM_SEEK_SET);
+	move(0, (DWORD)-13, STREAM_SEEK_CUR);
+	resize(~0u, 0);
+	resize(1, 20);
+	resize(0, 8);
+	resize(0, 0);
+	IStream_Release(memory);
+}
+
+/* ---- storages ---- */
+
+static WCHAR file[MAX_PATH];
+
+static IStorage *open(DWORD mode, HRESULT *status)
+{
+	IStorage *made = NULL;
+	*status = StgOpenStorage(file, NULL, mode, NULL, 0, &made);
+	return made;
+}
+
+static void show_opening(DWORD mode)
+{
+	static const DWORD seconds[] = {STGM_SHARE_EXCLUSIVE, STGM_SHARE_DENY_WRITE, STGM_SHARE_DENY_NONE | STGM_TRANSACTED, STGM_PRIORITY};
+	static const DWORD streams[] = {STGM_SHARE_EXCLUSIVE, STGM_SHARE_EXCLUSIVE | STGM_WRITE, STGM_SHARE_EXCLUSIVE | STGM_READWRITE, STGM_SHARE_DENY_WRITE};
+	HRESULT status;
+	IStorage *const first = open(mode, &status);
+	note("open %08lx: %08lx", mode, status);
+	if (!first) {
+		note("\n");
+		return;
+	}
+	for (int at = 0; at < ARRAYSIZE(seconds); ++at) {
+		IStorage *const second = open(seconds[at], &status);
+		note(" %08lx", status);
+		if (second)
+			IStorage_Release(second);
+	}
+	note(", streams");
+	for (int at = 0; at < ARRAYSIZE(streams); ++at) {
+		IStream *stream = NULL;
+		status = IStorage_OpenStream(first, L"inside", NULL, streams[at], 0, &stream);
+		note(" %08lx", status);
+		if (stream)
+			IStream_Release(stream);
+	}
+	IStream *made = NULL;
+	status = IStorage_CreateStream(first, L"new", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &made);
+	note(" %08lx", status);
+	if (made)
+		IStream_Release(made);
+	note(", left %lu\n", IStorage_Release(first));
+}
+
+static void show_storages(void)
+{
+	static const DWORD shares[] = {0, STGM_SHARE_EXCLUSIVE, STGM_SHARE_DENY_WRITE, STGM_SHARE_DENY_READ, STGM_SHARE_DENY_NONE};
+	static const DWORD kinds[] = {0, STGM_TRANSACTED, STGM_PRIORITY, STGM_TRANSACTED | STGM_NOSCRATCH, STGM_TRANSACTED | STGM_NOSNAPSHOT, STGM_DIRECT_SWMR};
+	WCHAR folder[MAX_PATH];
+	IStorage *made;
+	IStream *stream;
+	GetTempPathW(ARRAYSIZE(folder), folder);
+	GetTempFileNameW(folder, L"ole", 0, file);
+	HRESULT status = StgCreateDocfile(file, STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE, 0, &made);
+	note("file %08lx\n", status);
+	status = IStorage_CreateStream(made, L"inside", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream);
+	note("stream %08lx\n", status);
+	IStream_Write(stream, "abc", 3, NULL);
+	IStream_Release(stream);
+	IStorage_Release(made);
+	for (int kind = 0; kind < ARRAYSIZE(kinds); ++kind)
+		for (int share = 0; share < ARRAYSIZE(shares); ++share)
+			for (DWORD access = STGM_READ; access <= STGM_READWRITE; ++access)
+				show_opening(kinds[kind] | shares[share] | access);
+}
