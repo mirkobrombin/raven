@@ -152,3 +152,101 @@ NativeWindows::ContextScope::~ContextScope()
 	if (changed)
 		windows.set_thread_context(previous);
 }
+
+void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
+{
+	const auto given = [](ApiCall &call, size_t index) {
+		// A 32-bit program's constants are negative in its own words.
+		const auto context = dpi_context::named(call.pointer_width() == 4 ? uint64_t(call.u32(index)) : call[index]);
+		if (!context)
+			call.set_last_error(87);
+		return context;
+	};
+	registry.add("IsValidDpiAwarenessContext", 1, [=](ApiCall &call) { call.ret(given(call, 0) ? 1 : 0); });
+	registry.add("GetAwarenessFromDpiAwarenessContext", 1, [=](ApiCall &call) {
+		const auto context = given(call, 0);
+		call.ret(context ? dpi_context::awareness(*context) : UINT32_MAX);
+	});
+	registry.add("GetDpiFromDpiAwarenessContext", 1, [=](ApiCall &call) {
+		const auto context = given(call, 0);
+		call.ret(context ? dpi_context::resolution(*context) : 0);
+	});
+	registry.add("AreDpiAwarenessContextsEqual", 2, [=](ApiCall &call) {
+		const auto first = given(call, 0), second = given(call, 1);
+		call.ret(first && second && !((*first ^ *second) & ~dpi_context::of_process));
+	});
+	registry.add("GetThreadDpiAwarenessContext", 0, [this](ApiCall &call) { call.ret(current_context()); });
+	registry.add("SetThreadDpiAwarenessContext", 1, [=, this](ApiCall &call) {
+		const auto context = given(call, 0);
+		if (!context || (!(*context & dpi_context::of_process) && !dpi_context::usable(*context))) {
+			call.fail(87);
+			return;
+		}
+		const auto previous = thread_context();
+		set_thread_context(*context & dpi_context::of_process ? 0 : *context);
+		call.ret(previous ? previous : process_context | dpi_context::of_process);
+	});
+	// Another process of the prefix is taken for one that never asked.
+	const auto of_process = [this](uint64_t handle) {
+		return !handle || uint32_t(handle) == UINT32_MAX ? current_context() : dpi_context::unaware;
+	};
+	registry.add("GetDpiAwarenessContextForProcess", 1, [=](ApiCall &call) { call.ret(of_process(call[0])); });
+	registry.add("IsProcessDPIAware", 0, [this](ApiCall &call) { call.ret(dpi_context::awareness(current_context()) ? 1 : 0); });
+	registry.add("GetProcessDpiAwarenessInternal", 2, [=](ApiCall &call) {
+		if (!call[1]) {
+			call.fail(87);
+			return;
+		}
+		call.store<uint32_t>(call[1], dpi_context::awareness(of_process(call[0])));
+		call.ret(1);
+	});
+	registry.add("GetProcessDpiAwareness", 2, [=](ApiCall &call) {
+		if (!call[1]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint32_t>(call[1], dpi_context::awareness(of_process(call[0])));
+		call.ret(0);
+	});
+	// The process chooses once, by whichever of these functions comes first.
+	registry.add("SetProcessDPIAware", 0, [this](ApiCall &call) {
+		choose_process_context(dpi_context::system_aware);
+		call.ret(1);
+	});
+	registry.add("SetProcessDpiAwarenessContext", 1, [=, this](ApiCall &call) {
+		const auto context = given(call, 0);
+		if (!context)
+			call.fail(87);
+		else if (!dpi_context::usable(*context) || !choose_process_context(*context))
+			call.fail(5);
+		else
+			call.ret(1);
+	});
+	static constexpr std::array<uint32_t, 3> levels{dpi_context::unaware, dpi_context::system_aware, dpi_context::per_monitor};
+	const auto choose_level = [this](uint32_t level) -> uint32_t {
+		return level >= levels.size() ? 87 : choose_process_context(levels[level]) ? 0 : 5;
+	};
+	registry.add("SetProcessDpiAwarenessInternal", 1, [=](ApiCall &call) {
+		if (const auto error = choose_level(call.u32(0)))
+			call.fail(error);
+		else
+			call.ret(1);
+	});
+	registry.add("SetProcessDpiAwareness", 1, [=](ApiCall &call) {
+		const auto error = choose_level(call.u32(0));
+		if (error)
+			call.set_last_error(error);
+		call.ret(error ? 0x80070000U | error : 0);
+	});
+	registry.add("GetWindowDpiAwarenessContext", 1, [this](ApiCall &call) {
+		if (const auto *window = std::as_const(objects).window(call[0]))
+			call.ret(window->dpi_context);
+		else if (foreign_window_size(call[0]))
+			call.ret(dpi_context::unaware);
+		else
+			call.fail(1400);
+	});
+	registry.add("GetDpiForWindow", 1, [this](ApiCall &call) {
+		if (!call[0])
+			call.fail(87);
+		else if (std::as_const(objects).window(call[0]) || foreign_window_size(call[0]))
