@@ -363,3 +363,17 @@ ASN1error_e ASN1 ASN1_SetDecoderOption(ASN1decoding_t decoding, ASN1optionparam_
 	}
 	return ASN1DecSetError(decoding, ASN1_SUCCESS);
 }
+
+ASN1error_e ASN1 ASN1_GetDecoderOption(ASN1decoding_t decoding, ASN1optionparam_t *option)
+{
+	if (!decoding || !option)
+		return ASN1_ERR_BADARGS;
+	const decoder *const own = outermost(decoding);
+	if (option->eOption == ASN1OPT_GET_RULE)
+		option->eRule = decoding->eRule;
+	else if (option->eOption == ASN1OPT_GET_DECODED_BUFFER_SIZE && own->has_room)
+		option->cbRequiredDecodedBufSize = own->room_needed;
+	else
+		return ASN1DecSetError(decoding, ASN1_ERR_BADARGS);
+	return ASN1DecSetError(decoding, ASN1_SUCCESS);
+}
