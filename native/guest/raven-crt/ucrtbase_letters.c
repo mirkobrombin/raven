@@ -90,3 +90,85 @@ static wint_t whole_case(wint_t c, BOOL upper)
 	const letter_tables *const letters = locale_now()->code_page ? all_letters() : NULL;
 	return !letters ? c : upper ? letters->upper[c] : letters->lower[c];
 }
+
+/* The first 256 characters, when they are letters of the other case, change as the bytes of the same number do, whatever those stand for, but in
+ * UTF-8, which has none for them. */
+CRT wint_t towlower(wint_t c)
+{
+	const crt_locale *const locale = locale_now();
+	return c < 0x100 && locale->code_page && locale->code_page != CP_UTF8 ? iswupper(c) ? locale->lower[c] : c : whole_case(c, FALSE);
+}
+
+CRT wint_t towupper(wint_t c)
+{
+	const crt_locale *const locale = locale_now();
+	return c < 0x100 && locale->code_page && locale->code_page != CP_UTF8 ? iswlower(c) ? locale->upper[c] : c : whole_case(c, TRUE);
+}
+
+/* A comparison takes the bytes of UTF-8 as they are, too. */
+static wint_t compared_case(wint_t c) { return c < 0x100 && locale_now()->code_page ? locale_now()->lower[c] : whole_case(c, FALSE); }
+
+CRT int _wcsicmp(const wchar_t *a, const wchar_t *b)
+{
+	while (*a && compared_case(*a) == compared_case(*b))
+		++a, ++b;
+	return (int)compared_case(*a) - (int)compared_case(*b);
+}
+
+CRT int _wcsnicmp(const wchar_t *a, const wchar_t *b, size_t count)
+{
+	for (; count; --count, ++a, ++b) {
+		const wint_t one = compared_case(*a), other = compared_case(*b);
+		if (one != other)
+			return one < other ? -1 : 1;
+		if (!one)
+			break;
+	}
+	return 0;
+}
+
+/* ---- bytes ---- */
+
+static int byte_class(int c, int type) { return (unsigned)(c + 1) <= 256 ? locale_now()->classes[c] & type : 0; }
+
+CRT int _isctype(int c, int type) { return byte_class(c, type); }
+CRT int isalpha(int c) { return byte_class(c, LETTER | UPPER | LOWER); }
+CRT int isupper(int c) { return byte_class(c, UPPER); }
+CRT int islower(int c) { return byte_class(c, LOWER); }
+CRT int isdigit(int c) { return byte_class(c, DIGIT); }
+CRT int isxdigit(int c) { return byte_class(c, HEXADECIMAL); }
+CRT int isspace(int c) { return byte_class(c, SPACE); }
+CRT int ispunct(int c) { return byte_class(c, PUNCTUATION); }
+CRT int isalnum(int c) { return byte_class(c, LETTER | UPPER | LOWER | DIGIT); }
+CRT int isprint(int c) { return c == '\t' ? 0 : byte_class(c, BLANK | PUNCTUATION | LETTER | UPPER | LOWER | DIGIT); }
+CRT int isgraph(int c) { return byte_class(c, PUNCTUATION | LETTER | UPPER | LOWER | DIGIT); }
+CRT int iscntrl(int c) { return byte_class(c, CONTROL); }
+CRT int isblank(int c) { return c == '\t' ? BLANK : byte_class(c, BLANK); }
+CRT int isleadbyte(int c) { return locale_now()->classes[(unsigned char)c] & LEAD; }
+
+/* A character of two bytes comes as one number, with its lead byte on top. */
+static int change_byte_case(int c, BOOL upper)
+{
+	const crt_locale *const locale = locale_now();
+	if ((unsigned)c < 0x80 || !locale->code_page || c < 0)
+		return upper ? c >= 'a' && c <= 'z' ? c - 32 : c : c >= 'A' && c <= 'Z' ? c + 32 : c;
+	if (c < 256)
+		return upper ? locale->upper[c] : locale->lower[c];
+	char bytes[8] = {(char)(c >> 8), (char)c};
+	wchar_t wide;
+	BOOL lost = FALSE;
+	if (!(locale->classes[(unsigned char)bytes[0]] & LEAD) || locale->code_page == CP_UTF8 ||
+		MultiByteToWideChar(locale->code_page, MB_ERR_INVALID_CHARS, bytes, 2, &wide, 1) != 1)
+		return c;
+	wide = (wchar_t)whole_case(wide, upper);
+	const int size = WideCharToMultiByte(locale->code_page, 0, &wide, 1, bytes, sizeof bytes, NULL, &lost);
+	return lost || size <= 0 ? c : size == 1 ? (unsigned char)bytes[0] : (unsigned char)bytes[0] << 8 | (unsigned char)bytes[1];
+}
+
+CRT int tolower(int c) { return change_byte_case(c, FALSE); }
+CRT int toupper(int c) { return change_byte_case(c, TRUE); }
+
+/* ---- conversions ---- */
+
+/* The bytes of UTF-8, which may come in pieces: what is known of a character stays in the state with a mark that keeps it from being zero. */
+#define PENDING 0x40000000UL
