@@ -602,3 +602,83 @@ CRT wchar_t *_wcsupr(wchar_t *text)
 /* ---- order ---- */
 
 enum { NOT_COMPARED = 0x7fffffff };
+
+/* A bounded text up to its end; a count of -1 is the whole. */
+static size_t text_length(const char *text, size_t most)
+{
+	size_t length = 0;
+	while (length < most && text[length])
+		++length;
+	return length;
+}
+
+static size_t wide_text_length(const wchar_t *text, size_t most)
+{
+	size_t length = 0;
+	while (length < most && text[length])
+		++length;
+	return length;
+}
+
+/* The bytes of the text in the page the order of the locale has, and one more unit; the caller frees it. */
+static wchar_t *widened_for_order(const char *text, size_t size, int *length)
+{
+	const unsigned page = locale_now()->pages[CATEGORY_COLLATE];
+	*length = size ? MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, text, (int)size, NULL, 0) : 0;
+	if (size && *length <= 0)
+		return NULL;
+	wchar_t *const wide = malloc(((size_t)*length + 1) * sizeof *wide);
+	if (wide && size)
+		MultiByteToWideChar(page, 0, text, (int)size, wide, *length);
+	return wide;
+}
+
+static int order_of(const wchar_t *a, int a_length, const wchar_t *b, int b_length, DWORD flags)
+{
+	const int order = a_length && b_length ?
+		CompareStringEx(locale_now()->inner[CATEGORY_COLLATE], SORT_STRINGSORT | flags, a, a_length, b, b_length, NULL, NULL, 0) :
+		2 + (a_length > 0) - (b_length > 0);
+	if (order)
+		return order - 2;
+	set_errno(22);
+	return NOT_COMPARED;
+}
+
+static int narrow_order(const char *a, const char *b, size_t count, DWORD flags)
+{
+	int a_length, b_length, order = NOT_COMPARED;
+	wchar_t *const a_wide = widened_for_order(a, text_length(a, count), &a_length), *const b_wide = widened_for_order(b, text_length(b, count), &b_length);
+	if (a_wide && b_wide)
+		order = order_of(a_wide, a_length, b_wide, b_length, flags);
+	else
+		set_errno(22);
+	free(a_wide);
+	free(b_wide);
+	return order;
+}
+
+static BOOL has_order(void) { return locale_now()->inner[CATEGORY_COLLATE] != NULL; }
+#define WIDE_ORDER(a, b, count, flags) order_of(a, (int)wide_text_length(a, count), b, (int)wide_text_length(b, count), flags)
+
+CRT int strcoll(const char *a, const char *b) { return has_order() ? narrow_order(a, b, (size_t)-1, 0) : strcmp(a, b); }
+CRT int wcscoll(const wchar_t *a, const wchar_t *b) { return has_order() ? WIDE_ORDER(a, b, (size_t)-1, 0) : wcscmp(a, b); }
+OWN(int, _stricoll)(const char *a, const char *b) { return has_order() ? narrow_order(a, b, (size_t)-1, NORM_IGNORECASE) : _stricmp(a, b); }
+CRT int _wcsicoll(const wchar_t *a, const wchar_t *b) { return has_order() ? WIDE_ORDER(a, b, (size_t)-1, NORM_IGNORECASE) : _wcsicmp(a, b); }
+OWN(int, _strncoll)(const char *a, const char *b, size_t count) { return has_order() ? narrow_order(a, b, count, 0) : strncmp(a, b, count); }
+OWN(int, _strnicoll)(const char *a, const char *b, size_t count) { return has_order() ? narrow_order(a, b, count, NORM_IGNORECASE) : _strnicmp(a, b, count); }
+OWN(int, _wcsncoll)(const wchar_t *a, const wchar_t *b, size_t count) { return has_order() ? WIDE_ORDER(a, b, count, 0) : wcsncmp(a, b, count); }
+OWN(int, _wcsnicoll)(const wchar_t *a, const wchar_t *b, size_t count) { return has_order() ? WIDE_ORDER(a, b, count, NORM_IGNORECASE) : _wcsnicmp(a, b, count); }
+
+/* The key of a text, whose bytes order as the locale does; the caller frees it. The size counts the zero that ends it. */
+static unsigned char *order_key(const wchar_t *text, int length, int *size)
+{
+	const wchar_t *const locale = locale_now()->inner[CATEGORY_COLLATE];
+	const DWORD flags = LCMAP_SORTKEY | SORT_STRINGSORT;
+	*size = LCMapStringEx(locale, flags, text, length, NULL, 0, NULL, NULL, 0);
+	unsigned char *const key = *size > 0 ? malloc((size_t)*size) : NULL;
+	if (key)
+		LCMapStringEx(locale, flags, text, length, (wchar_t *)key, *size, NULL, NULL, 0);
+	else
+		set_errno(NO_SUCH_CHARACTER);
+	return key;
+}
