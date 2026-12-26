@@ -177,3 +177,100 @@ LPSTR WINAPI StrRChrA(LPCSTR text, LPCSTR end, WORD wanted)
 {
 	return find_last_a(text, end, wanted, FALSE);
 }
+
+LPSTR WINAPI StrRChrIA(LPCSTR text, LPCSTR end, WORD wanted)
+{
+	return find_last_a(text, end, wanted, TRUE);
+}
+
+LPWSTR WINAPI StrRChrW(LPCWSTR text, LPCWSTR end, WORD wanted)
+{
+	return find_last_w(text, end, wanted, FALSE);
+}
+
+LPWSTR WINAPI StrRChrIW(LPCWSTR text, LPCWSTR end, WORD wanted)
+{
+	return find_last_w(text, end, wanted, TRUE);
+}
+
+/* ---- finding strings ---- */
+
+static LPSTR find_text_a(LPCSTR text, LPCSTR wanted, DWORD flags)
+{
+	if (!text || !wanted || !*wanted)
+		return NULL;
+	const int length = lstrlenA(wanted);
+	/* Text shorter than what is searched for never holds it, however the two compare. */
+	for (const char *end = text + lstrlenA(text) - length; text <= end; text = CharNextA(text))
+		if (!compare_a(text, wanted, length, flags))
+			return (LPSTR)text;
+	return NULL;
+}
+
+static LPWSTR find_text_w(LPCWSTR text, LPCWSTR wanted, DWORD flags)
+{
+	if (!text || !wanted || !*wanted)
+		return NULL;
+	const int length = lstrlenW(wanted);
+	for (const WCHAR *end = text + lstrlenW(text) - length; text <= end; ++text)
+		if (!compare_w(text, wanted, length, flags))
+			return (LPWSTR)text;
+	return NULL;
+}
+
+LPSTR WINAPI StrStrA(LPCSTR text, LPCSTR wanted)
+{
+	return find_text_a(text, wanted, 0);
+}
+
+LPSTR WINAPI StrStrIA(LPCSTR text, LPCSTR wanted)
+{
+	return find_text_a(text, wanted, NORM_IGNORECASE);
+}
+
+LPWSTR WINAPI StrStrW(LPCWSTR text, LPCWSTR wanted)
+{
+	return find_text_w(text, wanted, 0);
+}
+
+LPWSTR WINAPI StrStrIW(LPCWSTR text, LPCWSTR wanted)
+{
+	return find_text_w(text, wanted, NORM_IGNORECASE);
+}
+
+LPSTR WINAPI StrRStrIA(LPCSTR text, LPCSTR end, LPCSTR wanted)
+{
+	if (!text || !wanted || !*wanted)
+		return NULL;
+	int length = lstrlenA(wanted);
+	LPCSTR found = NULL;
+	for (; *text && (!end || text < end); text = CharNextA(text))
+		if (!compare_a(text, wanted, length, NORM_IGNORECASE))
+			found = text;
+	return (LPSTR)found;
+}
+
+LPWSTR WINAPI StrRStrIW(LPCWSTR text, LPCWSTR end, LPCWSTR wanted)
+{
+	if (!text || !wanted || !*wanted)
+		return NULL;
+	int length = lstrlenW(wanted);
+	LPCWSTR found = NULL;
+	for (; *text && (!end || text < end); ++text)
+		if (!compare_w(text, wanted, length, NORM_IGNORECASE))
+			found = text;
+	return (LPWSTR)found;
+}
+
+/* ---- spans and numbers ---- */
+
+static int span_a(LPCSTR text, LPCSTR set, BOOL ignore_case)
+{
+	if (!text || !set)
+		return 0;
+	LPCSTR from = text;
+	for (; *text; text = CharNextA(text))
+		if (find_first_a(set, unit_a(text), ignore_case))
+			break;
+	return (int)(text - from);
+}
