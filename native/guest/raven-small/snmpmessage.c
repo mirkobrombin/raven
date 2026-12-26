@@ -96,3 +96,96 @@ static void put_name(writer *out, const AsnObjectIdentifier *name)
 	}
 	close_value(out, ASN_OBJECTIDENTIFIER, end);
 }
+
+static void put_value(writer *out, const AsnAny *value)
+{
+	const BYTE *const end = out->at;
+	switch (value->asnType) {
+	case ASN_INTEGER:
+		put_number(out, value->asnType, value->asnValue.number);
+		break;
+	case ASN_COUNTER32: case ASN_GAUGE32: case ASN_TIMETICKS: case TAG_UNSIGNED:
+		put_number(out, value->asnType, value->asnValue.gauge);
+		break;
+	case TAG_COUNTER64:
+		put_counter64(out, value->asnValue.counter64.QuadPart);
+		break;
+	case ASN_OBJECTIDENTIFIER:
+		put_name(out, &value->asnValue.object);
+		break;
+	case ASN_OCTETSTRING: case ASN_BITS: case ASN_IPADDRESS: case ASN_OPAQUE: case TAG_NETWORK_ADDRESS:
+		put_bytes(out, value->asnValue.string.stream, value->asnValue.string.length);
+		close_value(out, value->asnType, end);
+		break;
+	case ASN_NULL: case TAG_NO_OBJECT: case TAG_NO_INSTANCE: case TAG_END_OF_VIEW:
+		close_value(out, value->asnType, end);
+		break;
+	default:
+		out->failed = TRUE;
+	}
+}
+
+BYTE *write_snmp_message(const snmp_message *message, BYTE *buffer, UINT size, UINT *used)
+{
+	const BYTE *const end = buffer + size;
+	writer out = {buffer, buffer + size, FALSE};
+	for (UINT at = message->bindings.len; at; --at) {
+		const SnmpVarBind *const binding = &message->bindings.list[at - 1];
+		const BYTE *const binding_end = out.at;
+		put_value(&out, &binding->value);
+		put_name(&out, &binding->name);
+		close_value(&out, ASN_SEQUENCE, binding_end);
+	}
+	close_value(&out, ASN_SEQUENCE, end);
+	if (message->kind == SNMP_TRAP_ONE) {
+		const BYTE *agent_end;
+		put_number(&out, ASN_TIMETICKS, message->time);
+		put_number(&out, ASN_INTEGER, message->specific);
+		put_number(&out, ASN_INTEGER, message->generic);
+		agent_end = out.at;
+		put_bytes(&out, message->agent, sizeof message->agent);
+		close_value(&out, ASN_IPADDRESS, agent_end);
+		put_name(&out, &message->enterprise);
+	} else {
+		put_number(&out, ASN_INTEGER, message->index);
+		put_number(&out, ASN_INTEGER, message->status);
+		put_number(&out, ASN_INTEGER, message->request);
+	}
+	close_value(&out, message->kind, end);
+	{
+		const BYTE *const community_end = out.at;
+		put_bytes(&out, message->community.stream, message->community.length);
+		close_value(&out, ASN_OCTETSTRING, community_end);
+	}
+	put_number(&out, ASN_INTEGER, message->version);
+	close_value(&out, ASN_SEQUENCE, end);
+	*used = (UINT)(end - out.at);
+	return out.failed ? NULL : out.at;
+}
+
+/* ---- Reading; what comes from the network is never taken at its word ---- */
+
+typedef struct {
+	const BYTE *at, *end;
+} reader;
+
+static BOOL take(reader *from, BYTE *tag, reader *content)
+{
+	UINT size;
+	if (from->end - from->at < 2)
+		return FALSE;
+	*tag = *from->at++;
+	size = *from->at++;
+	if (size >= 0x80) {
+		UINT count = size & 0x7f;
+		if (!count || count > 4 || (UINT)(from->end - from->at) < count)
+			return FALSE;
+		for (size = 0; count; --count)
+			size = size << 8 | *from->at++;
+	}
+	if (size > (UINT)(from->end - from->at))
+		return FALSE;
+	content->at = from->at;
+	content->end = from->at += size;
+	return TRUE;
+}
