@@ -296,3 +296,70 @@ static void waiting(void)
 	note(" again %lx\n", call_RtwqRemovePeriodicCallback(periodic));
 	IRtwqAsyncResult_Release(result);
 }
+
+static void media_classes(void)
+{
+	IRtwqAsyncResult *result;
+	WCHAR name[64] = L"-";
+	DWORD queue = 0, task = 0, length = ARRAYSIZE(name);
+	LONG priority = 77;
+	HANDLE request = NULL, cookie = NULL;
+	worker one;
+	make(&one);
+	call_RtwqAllocateWorkQueue(RTWQ_STANDARD_WORKQUEUE, &queue);
+	call_RtwqCreateAsyncResult(NULL, &one.face, NULL, &result);
+	note("register %lx", call_RtwqBeginRegisterWorkQueueWithMMCSS(queue, L"Audio", 0, 1, &one.face, NULL));
+	note(" told %d", WaitForSingleObject(one.done, 2000) == WAIT_OBJECT_0);
+	note(" class %lx", call_RtwqGetWorkQueueMMCSSClass(queue, name, &length));
+	note(" %ls %lu", name, length);
+	note(" task %lx", call_RtwqGetWorkQueueMMCSSTaskId(queue, &task));
+	note(" %d", task != 0);
+	note(" priority %lx", call_RtwqGetWorkQueueMMCSSPriority(queue, &priority));
+	note(" %ld", priority);
+	note(" unregister %lx", call_RtwqBeginUnregisterWorkQueueWithMMCSS(queue, &one.face, NULL));
+	note(" told %d\n", WaitForSingleObject(one.done, 2000) == WAIT_OBJECT_0);
+	note("platform %lx", call_RtwqRegisterPlatformWithMMCSS(L"Audio", &task, 0));
+	note(" %lx", call_RtwqUnregisterPlatformFromMMCSS());
+	note(" nobody's %lx\n", call_RtwqRegisterPlatformWithMMCSS(L"Nobody Has It", &task, 0));
+	note("deadline %lx", call_RtwqSetDeadline(queue, 100000, &request));
+	note(" given %d", request != NULL);
+	note(" cancel %lx", call_RtwqCancelDeadline(request));
+	note(" second %lx", call_RtwqSetDeadline2(queue, 100000, 50000, &request));
+	note(" cancel %lx", call_RtwqCancelDeadline(request));
+	note(" nothing %lx\n", call_RtwqCancelDeadline(NULL));
+	note("join %lx", call_RtwqJoinWorkQueue(queue, INVALID_HANDLE_VALUE, &cookie));
+	note(" unjoin %lx\n", call_RtwqUnjoinWorkQueue(queue, cookie));
+	call_RtwqUnlockWorkQueue(queue);
+	IRtwqAsyncResult_Release(result);
+	leave(&one);
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	static const struct {
+		const char *name;
+		void *call;
+	} names[] = {CALLS(FIND)};
+	const HMODULE library = LoadLibraryA("rtworkq.dll");
+	for (int at = 0; at < ARRAYSIZE(names); ++at)
+		if (!(*(FARPROC *)names[at].call = GetProcAddress(library, names[at].name)))
+			note("no %s\n", names[at].name);
+	CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	before();
+	note("start %lx", call_RtwqStartup());
+	note(" again %lx", call_RtwqStartup());
+	note(" shut down %lx\n", call_RtwqShutdown());
+	results();
+	queues();
+	order();
+	waiting();
+	media_classes();
+	note("shut down %lx", call_RtwqShutdown());
+	note(" once more %lx\n", call_RtwqShutdown());
+	before();
+	measured_end();
+}
