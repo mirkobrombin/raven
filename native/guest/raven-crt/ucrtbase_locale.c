@@ -604,3 +604,18 @@ CRT void _unlock_locales(void) {}
 	}
 JOINED_NAMES(joined_names, char)
 JOINED_NAMES(joined_wide_names, wchar_t)
+
+CRT char *_Getdays(void) { return joined_names(locale_now()->times->wday_abbr, locale_now()->times->wday, 7); }
+CRT char *_Getmonths(void) { return joined_names(locale_now()->times->month_abbr, locale_now()->times->month, 12); }
+CRT wchar_t *_W_Getdays(void) { return joined_wide_names(locale_now()->times->_W_wday_abbr, locale_now()->times->_W_wday, 7); }
+CRT wchar_t *_W_Getmonths(void) { return joined_wide_names(locale_now()->times->_W_month_abbr, locale_now()->times->_W_month, 12); }
+
+/* The names and formats of times in memory the caller frees as one block; the texts are the locale's own. */
+CRT void *_Gettnames(void)
+{
+	TimeNames *const names = malloc(sizeof *names);
+	if (names)
+		*names = *locale_now()->times;
+	return names;
+}
+CRT void *_W_Gettnames(void) { return _Gettnames(); }
