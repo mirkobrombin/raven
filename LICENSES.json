@@ -1293,6 +1293,7 @@
         "native/guest/raven-crt/ucrtbase_formats.c",
         "native/guest/raven-crt/ucrtbase_letters.c",
         "native/guest/raven-crt/ucrtbase_locale.c",
+        "native/guest/raven-crt/ucrtbase_locale.h",
         "native/guest/raven-crt/ucrtbase_older.c",
         "native/guest/raven-crt/ucrtbase_scan.c",
         "native/guest/raven-crt/ucrtbase_undecorate.c",
