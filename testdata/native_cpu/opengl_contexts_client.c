@@ -163,3 +163,69 @@ static void old_names(void)
 	glBindProgramARB(GL_VERTEX_PROGRAM_ARB, 0);
 	check(frame && name && !glGetError(), "the calls of old games");
 }
+
+static void computed(void)
+{
+	CALL(PFNGLCREATESHADERPROGRAMVPROC, glCreateShaderProgramv);
+	CALL(PFNGLGETPROGRAMIVPROC, glGetProgramiv);
+	CALL(PFNGLUSEPROGRAMPROC, glUseProgram);
+	CALL(PFNGLDISPATCHCOMPUTEPROC, glDispatchCompute);
+	CALL(PFNGLMEMORYBARRIERPROC, glMemoryBarrier);
+	CALL(PFNGLCREATEBUFFERSPROC, glCreateBuffers);
+	CALL(PFNGLNAMEDBUFFERSTORAGEPROC, glNamedBufferStorage);
+	CALL(PFNGLMAPNAMEDBUFFERRANGEPROC, glMapNamedBufferRange);
+	CALL(PFNGLUNMAPNAMEDBUFFERPROC, glUnmapNamedBuffer);
+	CALL(PFNGLBINDBUFFERSRANGEPROC, glBindBuffersRange);
+	CALL(PFNGLFENCESYNCPROC, glFenceSync);
+	CALL(PFNGLCLIENTWAITSYNCPROC, glClientWaitSync);
+	CALL(PFNGLDELETESYNCPROC, glDeleteSync);
+	CALL(PFNGLPROGRAMUNIFORM2UIPROC, glProgramUniform2ui);
+	CALL(PFNGLGETNAMEDBUFFERPARAMETERI64VPROC, glGetNamedBufferParameteri64v);
+	CALL(PFNGLOBJECTLABELPROC, glObjectLabel);
+	CALL(PFNGLGETOBJECTLABELPROC, glGetObjectLabel);
+	CALL(PFNGLPROGRAMUNIFORM1DPROC, glProgramUniform1d);
+	if (failures) return;
+	const char *source[] = {"#version 450\n", "layout(local_size_x = 4) in; layout(std430, binding = 0) buffer Data { uint values[]; };\n"
+		"layout(location = 0) uniform uvec2 rule; layout(location = 1) uniform double scale;\n"
+		"void main() { uint i = gl_GlobalInvocationID.x; values[i] = values[i] * rule.x + rule.y + uint(scale); }\n"};
+	const GLuint program = glCreateShaderProgramv(GL_COMPUTE_SHADER, 2, source);
+	GLint linked = 0;
+	glGetProgramiv(program, GL_LINK_STATUS, &linked);
+	check(program && linked, "a compute program");
+	GLuint buffer = 0;
+	const GLbitfield access = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+	glCreateBuffers(1, &buffer);
+	glNamedBufferStorage(buffer, 8 * sizeof(GLuint), NULL, access);
+	volatile GLuint *values = glMapNamedBufferRange(buffer, 0, 8 * sizeof(GLuint), access);
+	check(values != NULL, "a lasting mapping");
+	if (!values) return;
+	const GLintptr offset = 0;
+	const GLsizeiptr size = 8 * sizeof(GLuint);
+	glBindBuffersRange(GL_SHADER_STORAGE_BUFFER, 0, 1, &buffer, &offset, &size);
+	glUseProgram(program);
+	glProgramUniform2ui(program, 0, 3, 5);
+	glProgramUniform1d(program, 1, 2.0);
+	/* The buffer stays mapped while the program writes it, the shader works on it and the program reads it again. */
+	int right = 1;
+	for (GLuint round = 1; round <= 3; ++round) {
+		for (GLuint index = 0; index < 8; ++index) values[index] = index * round;
+		glDispatchCompute(2, 1, 1);
+		glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
+		const GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		const GLenum waited = glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 5000000000ull);
+		glDeleteSync(sync);
+		right = right && (waited == GL_ALREADY_SIGNALED || waited == GL_CONDITION_SATISFIED);
+		for (GLuint index = 0; index < 8; ++index) right = right && values[index] == index * round * 3 + 7;
+	}
+	check(right, "a buffer mapped while it is used");
+	GLint64 length = 0;
+	glGetNamedBufferParameteri64v(buffer, GL_BUFFER_MAP_LENGTH, &length);
+	check(length == size, "the length of a mapping");
+	glObjectLabel(GL_BUFFER, buffer, -1, "the values");
+	char label[32];
+	GLsizei written = 0;
+	glGetObjectLabel(GL_BUFFER, buffer, sizeof(label), &written, label);
+	check(written == 10 && !lstrcmpA(label, "the values"), "a label");
+	check(glUnmapNamedBuffer(buffer), "the end of a mapping");
+	check(!glGetError(), "the calls of OpenGL 4");
+}
