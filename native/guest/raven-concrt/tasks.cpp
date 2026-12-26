@@ -378,3 +378,92 @@ _TaskCollection::_TaskCollection(_CancellationTokenState *token)
 		_M_pNextAlias = reinterpret_cast<_TaskCollection *>(token->_RegisterCallback(cancel_by_token, &own));
 	}
 }
+
+_TaskCollection::~_TaskCollection()
+{
+	Collection &own = *reinterpret_cast<Collection *>(this);
+	const bool missing = own.pending != 0;
+	if (missing) {
+		cancel(&own);
+		wait_for_tasks(&own);
+	}
+	if (auto *token = static_cast<_CancellationTokenState *>(own.token)) {
+		auto *registration = reinterpret_cast<_CancellationTokenRegistration *>(_M_pNextAlias);
+		token->_DeregisterCallback(registration);
+		registration->_Release();
+		token->_Release();
+	}
+	drop_outcome(&own);
+	if (missing && !std::uncaught_exceptions())
+		throw missing_wait();
+}
+
+void _TaskCollection::_Schedule(_UnrealizedChore *chore)
+{
+	schedule(reinterpret_cast<Collection *>(this), chore);
+}
+
+void _TaskCollection::_Schedule(_UnrealizedChore *chore, location *)
+{
+	schedule(reinterpret_cast<Collection *>(this), chore);
+}
+
+_TaskCollectionStatus __stdcall _TaskCollection::_RunAndWait(_UnrealizedChore *chore)
+{
+	Collection *own = reinterpret_cast<Collection *>(this);
+	Collection *outer = current_context()->collection;
+	// Another thread may wait for it too, or this very group may be the one whose task runs here.
+	const bool adopted = outer && !is_within(outer, own) && !InterlockedCompareExchangePointer(reinterpret_cast<void *volatile *>(&own->parent), outer, nullptr);
+	if (adopted && is_cancelled(outer))
+		signal_beacons(own);
+	_TaskCollectionStatus status;
+	try {
+		status = run_and_wait(own, chore);
+	} catch (...) {
+		if (adopted)
+			own->parent = nullptr;
+		throw;
+	}
+	if (adopted)
+		own->parent = nullptr;
+	leave_when_cancelled();
+	return status;
+}
+
+void _TaskCollection::_Cancel()
+{
+	cancel(reinterpret_cast<Collection *>(this));
+}
+
+bool _TaskCollection::_IsCanceling()
+{
+	return is_cancelled(reinterpret_cast<Collection *>(this));
+}
+
+_AsyncTaskCollection::_AsyncTaskCollection(_CancellationTokenState *token) : _M_taskCollection(token) {}
+
+_AsyncTaskCollection *_AsyncTaskCollection::_NewCollection(_CancellationTokenState *token)
+{
+	return new _AsyncTaskCollection(token);
+}
+
+void _AsyncTaskCollection::_Destroy()
+{
+	delete this;
+}
+
+_Cancellation_beacon::_Cancellation_beacon()
+{
+	const ThreadContext *context = known_context();
+	auto *beacon = new Beacon{0, context ? context->collection : nullptr, nullptr, nullptr};
+	{
+		Guard hold(beacon_lock);
+		beacon->next = beacons;
+		if (beacons)
+			beacons->previous = beacon;
+		beacons = beacon;
+	}
+	if (beacon->collection && is_cancelled(beacon->collection))
+		InterlockedIncrement(&beacon->signals);
+	_M_pRef = reinterpret_cast<_Beacon_reference *>(beacon);
+}
