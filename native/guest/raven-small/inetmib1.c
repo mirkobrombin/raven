@@ -89,3 +89,101 @@ static UINT address_index(UINT *index, DWORD address)
 static UINT port_of(DWORD port) { return ntohs((u_short)port); }
 
 /* ---- What the groups hold ---- */
+
+/* Numbers that lie one after another, the first of them being the one the manager calls by `first`. */
+static void offer_numbers(search *seek, UINT group, UINT first, const DWORD *numbers, UINT count, const BYTE *types)
+{
+	static const UINT none = 0;
+	for (UINT at = 0; at < count; ++at) {
+		const UINT path[] = {group, first + at};
+		offer(seek, path, 2, &none, 1, number_of(types ? types[at] : ASN_COUNTER32, numbers[at]));
+	}
+}
+
+static void offer_row(search *seek, UINT group, UINT table, const UINT *index, UINT index_count, const value *columns, UINT count)
+{
+	for (UINT at = 0; at < count; ++at) {
+		const UINT path[] = {group, table, 1, at + 1};
+		if (columns[at].type)
+			offer(seek, path, 4, index, index_count, columns[at]);
+	}
+}
+
+typedef DWORD(WINAPI *table_reader)(void *, DWORD *, BOOL);
+
+/* A table of the network's functions, which starts with the number of its rows; none counts as one without rows. */
+static void *read_table(table_reader read)
+{
+	DWORD size = 0;
+	void *table = NULL;
+	for (int attempt = 0; attempt < 4; ++attempt) {
+		const DWORD error = read(table, &size, TRUE);
+		if (!error && table)
+			return table;
+		if (table)
+			HeapFree(GetProcessHeap(), 0, table);
+		table = NULL;
+		if (error && error != ERROR_INSUFFICIENT_BUFFER && error != ERROR_BUFFER_OVERFLOW)
+			break;
+		size = max(size, sizeof(DWORD));
+		if (!(table = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size)))
+			break;
+	}
+	if (table)
+		HeapFree(GetProcessHeap(), 0, table);
+	return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DWORD));
+}
+
+static const value no_details = {.type = ASN_OBJECTIDENTIFIER};
+
+static void offer_interfaces(search *seek)
+{
+	MIB_IFTABLE *const table = read_table((table_reader)GetIfTable);
+	if (!table)
+		return;
+	const BYTE type = ASN_INTEGER;
+	offer_numbers(seek, GROUP_INTERFACES, 1, &table->dwNumEntries, 1, &type);
+	for (DWORD at = 0; at < table->dwNumEntries; ++at) {
+		const MIB_IFROW *const row = &table->table[at];
+		const UINT index = row->dwIndex;
+		const value columns[] = {number_of(ASN_INTEGER, row->dwIndex), bytes_of(ASN_OCTETSTRING, row->bDescr, row->dwDescrLen),
+			number_of(ASN_INTEGER, row->dwType), number_of(ASN_INTEGER, row->dwMtu), number_of(ASN_GAUGE32, row->dwSpeed),
+			bytes_of(ASN_OCTETSTRING, row->bPhysAddr, row->dwPhysAddrLen), number_of(ASN_INTEGER, row->dwAdminStatus),
+			number_of(ASN_INTEGER, row->dwOperStatus >= IF_OPER_STATUS_CONNECTED ? 1 : 2), number_of(ASN_TIMETICKS, row->dwLastChange),
+			number_of(ASN_COUNTER32, row->dwInOctets), number_of(ASN_COUNTER32, row->dwInUcastPkts), number_of(ASN_COUNTER32, row->dwInNUcastPkts),
+			number_of(ASN_COUNTER32, row->dwInDiscards), number_of(ASN_COUNTER32, row->dwInErrors), number_of(ASN_COUNTER32, row->dwInUnknownProtos),
+			number_of(ASN_COUNTER32, row->dwOutOctets), number_of(ASN_COUNTER32, row->dwOutUcastPkts), number_of(ASN_COUNTER32, row->dwOutNUcastPkts),
+			number_of(ASN_COUNTER32, row->dwOutDiscards), number_of(ASN_COUNTER32, row->dwOutErrors), number_of(ASN_GAUGE32, row->dwOutQLen), no_details};
+		offer_row(seek, GROUP_INTERFACES, 2, &index, 1, columns, ARRAYSIZE(columns));
+	}
+	HeapFree(GetProcessHeap(), 0, table);
+}
+
+static void offer_addresses(search *seek)
+{
+	MIB_IPADDRTABLE *const table = read_table((table_reader)GetIpAddrTable);
+	for (DWORD at = 0; table && at < table->dwNumEntries; ++at) {
+		const MIB_IPADDRROW *const row = &table->table[at];
+		UINT index[4];
+		const value columns[] = {address_of(row->dwAddr), number_of(ASN_INTEGER, row->dwIndex), address_of(row->dwMask),
+			number_of(ASN_INTEGER, row->dwBCastAddr), number_of(ASN_INTEGER, row->dwReasmSize)};
+		offer_row(seek, GROUP_IP, 20, index, address_index(index, row->dwAddr), columns, ARRAYSIZE(columns));
+	}
+	HeapFree(GetProcessHeap(), 0, table);
+}
+
+static void offer_routes(search *seek)
+{
+	MIB_IPFORWARDTABLE *const table = read_table((table_reader)GetIpForwardTable);
+	for (DWORD at = 0; table && at < table->dwNumEntries; ++at) {
+		const MIB_IPFORWARDROW *const row = &table->table[at];
+		UINT index[4];
+		const value columns[] = {address_of(row->dwForwardDest), number_of(ASN_INTEGER, row->dwForwardIfIndex),
+			number_of(ASN_INTEGER, row->dwForwardMetric1), number_of(ASN_INTEGER, row->dwForwardMetric2), number_of(ASN_INTEGER, row->dwForwardMetric3),
+			number_of(ASN_INTEGER, row->dwForwardMetric4), address_of(row->dwForwardNextHop), number_of(ASN_INTEGER, row->dwForwardType),
+			number_of(ASN_INTEGER, row->dwForwardProto), number_of(ASN_INTEGER, row->dwForwardAge), address_of(row->dwForwardMask),
+			number_of(ASN_INTEGER, row->dwForwardMetric5), no_details};
+		offer_row(seek, GROUP_IP, 21, index, address_index(index, row->dwForwardDest), columns, ARRAYSIZE(columns));
+	}
+	HeapFree(GetProcessHeap(), 0, table);
+}
