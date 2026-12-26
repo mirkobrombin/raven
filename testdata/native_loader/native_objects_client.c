@@ -310,3 +310,86 @@ static void __attribute__((noinline)) ask_callers(void **caller, void **above)
 	NATIVE(void, RtlGetCallersAddress, void **, void **)
 	RtlGetCallersAddress(caller, above);
 }
+
+static void small(void)
+{
+	NATIVE(LONG, NtAllocateUuids, LARGE_INTEGER *, ULONG *, ULONG *, UCHAR *)
+	NATIVE(LONG, NtFlushWriteBuffer, void)
+	NATIVE(LONG, NtMakeTemporaryObject, HANDLE)
+	NATIVE(LONG, NtMakePermanentObject, HANDLE)
+	NATIVE(LONG, NtSetEventBoostPriority, HANDLE)
+	NATIVE(LONG, NtImpersonateAnonymousToken, HANDLE)
+	NATIVE(LONG, NtGetWriteWatch, HANDLE, ULONG, void *, SIZE_T, void **, ULONG_PTR *, ULONG *)
+	NATIVE(LONG, NtResetWriteWatch, HANDLE, void *, SIZE_T)
+	NATIVE(LONG, NtConvertBetweenAuxiliaryCounterAndPerformanceCounter, BOOLEAN, ULONG64 *, ULONG64 *, ULONG64 *)
+	NATIVE(LONG, NtQueryAuxiliaryCounterFrequency, ULONG64 *)
+	LARGE_INTEGER time;
+	ULONG range = 0, sequence = 0;
+	UCHAR seed[6];
+	LONG status = NtAllocateUuids(&time, &range, &sequence, seed);
+	note("identifiers %x %d\n", (UINT)status, range != 0);
+	status = NtFlushWriteBuffer();
+	note("flushed %x\n", (UINT)status);
+	HANDLE automatic = CreateEventW(NULL, FALSE, FALSE, NULL), manual = CreateEventW(NULL, TRUE, FALSE, NULL), nothing = CreateSemaphoreW(NULL, 0, 1, NULL);
+	status = NtSetEventBoostPriority(automatic);
+	note("boost %x", (UINT)status);
+	note(" %d", (int)WaitForSingleObject(automatic, 0));
+	status = NtSetEventBoostPriority(manual);
+	note(" %x", (UINT)status);
+	status = NtSetEventBoostPriority(nothing);
+	note(" %x\n", (UINT)status);
+	status = NtMakeTemporaryObject(automatic);
+	note("temporary %x", (UINT)status);
+	status = NtMakeTemporaryObject((HANDLE)0x1230);
+	note(" %x", (UINT)status);
+	status = NtMakePermanentObject((HANDLE)0x1230);
+	note(" permanent %x\n", (UINT)status);
+	status = NtImpersonateAnonymousToken(GetCurrentThread());
+	HANDLE token = NULL;
+	const BOOL opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token);
+	note("anonymous %x %d", (UINT)status, opened);
+	RevertToSelf();
+	if (opened)
+		CloseHandle(token);
+	status = NtImpersonateAnonymousToken((HANDLE)0x1230);
+	note(" %x\n", (UINT)status);
+	BYTE *const watched = VirtualAlloc(NULL, 0x4000, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE), *const plain = VirtualAlloc(NULL, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	void *pages[8];
+	ULONG_PTR count = 8;
+	ULONG size = 0;
+	watched[0x1000] = 1;
+	status = NtGetWriteWatch(GetCurrentProcess(), 0, watched, 0x4000, pages, &count, &size);
+	note("watch %x %d %x\n", (UINT)status, count >= 1, (UINT)size);
+	count = 8;
+	status = NtGetWriteWatch(GetCurrentProcess(), 0, plain, 0x4000, pages, &count, &size);
+	note("plain %x", (UINT)status);
+	count = 0;
+	status = NtGetWriteWatch(GetCurrentProcess(), 0, watched, 0x4000, pages, &count, &size);
+	note(" none %x", (UINT)status);
+	count = 8;
+	status = NtGetWriteWatch(GetCurrentProcess(), 2, watched, 0x4000, pages, &count, &size);
+	note(" flags %x", (UINT)status);
+	status = NtGetWriteWatch(GetCurrentProcess(), 0, watched, 0, pages, &count, &size);
+	note(" empty %x", (UINT)status);
+	status = NtResetWriteWatch(GetCurrentProcess(), watched, 0x4000);
+	note(" reset %x", (UINT)status);
+	status = NtResetWriteWatch(GetCurrentProcess(), plain, 0x4000);
+	note(" %x\n", (UINT)status);
+	ULONG64 from = 5, to = 7, error = 9, frequency = 11;
+	status = NtConvertBetweenAuxiliaryCounterAndPerformanceCounter(FALSE, &from, &to, &error);
+	note("counter %x", (UINT)status);
+	status = NtQueryAuxiliaryCounterFrequency(&frequency);
+	note(" %x\n", (UINT)status);
+	void *caller = NULL, *above = NULL;
+	ask_callers(&caller, &above);
+	note("callers %d\n", caller != NULL);
+}
+
+static LONG WINAPI unused(void *context) { return context != NULL; }
+
+static void CALLBACK expired(TP_CALLBACK_INSTANCE *instance, void *context, TP_TIMER *timer)
+{
+	(void)instance;
+	(void)timer;
+	SetEvent(context);
+}
