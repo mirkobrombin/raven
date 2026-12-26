@@ -479,3 +479,30 @@ static void other_ways(HWND narrow, HWND wide)
 		note("\n");
 	}
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	WNDCLASSA narrow = {0};
+	WNDCLASSW wide = {0};
+	narrow.lpfnWndProc = narrow_procedure;
+	narrow.lpszClassName = "RavenNarrow";
+	narrow.hInstance = wide.hInstance = GetModuleHandleA(NULL);
+	wide.lpfnWndProc = wide_procedure;
+	wide.lpszClassName = L"RavenWide";
+	RegisterClassA(&narrow);
+	RegisterClassW(&wide);
+	const HWND narrow_window = make("RavenNarrow", TRUE), wide_window = make("RavenWide", FALSE);
+	messages(narrow_window, wide_window);
+	posts(narrow_window, wide_window);
+	procedures();
+	controls();
+	births();
+	dialogs(narrow_window, wide_window);
+	other_ways(narrow_window, wide_window);
+	measured_end();
+	return 0;
+}
