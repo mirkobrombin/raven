@@ -274,3 +274,73 @@ static void tell_faces(IUnknown *object, const char *name)
 	}
 	note("\n");
 }
+
+static IPin *pin_at(IBaseFilter *filter, int index)
+{
+	IEnumPins *pins;
+	IPin *pin = NULL;
+	if (FAILED(IBaseFilter_EnumPins(filter, &pins)))
+		return NULL;
+	if (index)
+		IEnumPins_Skip(pins, index);
+	if (IEnumPins_Next(pins, 1, &pin, NULL) != S_OK)
+		pin = NULL;
+	IEnumPins_Release(pins);
+	return pin;
+}
+
+static void tell_pin(IPin *pin)
+{
+	PIN_INFO info;
+	WCHAR *id = NULL;
+	PIN_DIRECTION direction = 9;
+	IPin *peer = (void *)7;
+	AM_MEDIA_TYPE type;
+	ULONG count = 7;
+	HRESULT status = IPin_QueryPinInfo(pin, &info);
+	note(" pin %x %d \"%S\"", (UINT)status, info.dir, info.achName);
+	if (info.pFilter)
+		IBaseFilter_Release(info.pFilter);
+	status = IPin_QueryId(pin, &id);
+	note(" id %x \"%S\"", (UINT)status, id ? id : L"");
+	CoTaskMemFree(id);
+	IPin_QueryDirection(pin, &direction);
+	note(" way %d", direction);
+	status = IPin_ConnectedTo(pin, &peer);
+	note(" peer %x %d", (UINT)status, peer == NULL);
+	note(" type %x", (UINT)IPin_ConnectionMediaType(pin, &type));
+	note(" leave %x", (UINT)IPin_Disconnect(pin));
+	note(" inside %x", (UINT)IPin_QueryInternalConnections(pin, NULL, &count));
+	note(" %d\n", (int)count);
+	tell_faces((IUnknown *)pin, "it");
+}
+
+static void tell_state(IBaseFilter *filter)
+{
+	FILTER_STATE state = 9;
+	HRESULT status = IBaseFilter_GetState(filter, 0, &state);
+	note(" state %x %d", (UINT)status, state);
+	status = IBaseFilter_Pause(filter);
+	note(" pause %x", (UINT)status);
+	status = IBaseFilter_GetState(filter, 0, &state);
+	note(" %x %d", (UINT)status, state);
+	status = IBaseFilter_Run(filter, 0);
+	note(" run %x", (UINT)status);
+	status = IBaseFilter_GetState(filter, 0, &state);
+	note(" %x %d", (UINT)status, state);
+	status = IBaseFilter_Stop(filter);
+	note(" stop %x", (UINT)status);
+	status = IBaseFilter_GetState(filter, 0, &state);
+	note(" %x %d\n", (UINT)status, state);
+}
+
+static const WCHAR *const pin_names[] = {L"In", L"Out", L"input pin", L"output pin", L"XForm In", L"XForm Out", L"Input", L"Output"};
+
+static IBaseFilter *make(const char *name, const GUID *id)
+{
+	IBaseFilter *filter = NULL;
+	const HRESULT status = CoCreateInstance(id, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&filter);
+	if (FAILED(status))
+		note("%s: %x\n", name, (UINT)status);
+	return filter;
+}
