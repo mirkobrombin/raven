@@ -9816,7 +9816,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(media_components ${CMAKE_CURRENT_BINARY_DIR}/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/x86/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
-                    ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll ${acm_codecs}
+                    ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/resampledmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/mp3dmod.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mp3dmod.dll)
                 add_custom_command(OUTPUT ${media_components}
@@ -9849,8 +9849,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
                     DEPENDS ${layer3_object_sources} ${media_source}/avrt.c ${msacm_sources} ${msacm_source}/manager.h ${msacm_source}/driver.h ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/resampledmo.c
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
-                add_custom_target(media_component ALL DEPENDS ${media_components})
-                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components})
+                add_custom_target(media_component ALL DEPENDS ${media_components} ${acm_codecs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components} ${acm_codecs})
                 # A media library imports both, as cri_ware_unity.dll does; the fixture does too, and asks each one for its answers.
                 foreach(width 64 32)
                     set(media_client ${CMAKE_CURRENT_BINARY_DIR}/media-client${width}.exe)
