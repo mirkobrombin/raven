@@ -261,3 +261,100 @@ int ASN1 ASN1BEREncDouble(ASN1encoding_t encoding, ASN1uint32_t tag, double valu
 	(void)value;
 	return TRUE;
 }
+
+static BOOL put_dotted(ASN1encoding_t encoding, ASN1uint32_t tag, const ASN1uint32_t *numbers, ASN1uint32_t count)
+{
+	ASN1octet_t bytes[5];
+	ASN1uint32_t length = 0;
+	for (int written = FALSE;; written = TRUE) {
+		ASN1octet_t *room = NULL;
+		if (written && !(room = put_value(encoding, tag, length)))
+			return FALSE;
+		for (ASN1uint32_t index = 0; index < count; ++index) {
+			/* The first two numbers share one. */
+			const ASN1uint32_t number = index || count == 1 ? numbers[index] : numbers[0] * 40 + numbers[1], size = in_sevens(bytes, number);
+			index += !index;
+			if (written) {
+				CopyMemory(room, bytes, size);
+				room += size;
+			} else
+				length += size;
+		}
+		if (written)
+			return TRUE;
+	}
+}
+
+int ASN1 ASN1BEREncObjectIdentifier2(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1objectidentifier2_t *value)
+{
+	return put_dotted(encoding, tag, value->value, value->count);
+}
+
+int ASN1 ASN1BEREncObjectIdentifier(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1objectidentifier_t *value)
+{
+	ASN1uint32_t count = 0;
+	for (ASN1objectidentifier_t each = *value; each; each = each->next)
+		++count;
+	ASN1uint32_t *const numbers = take_memory((count + 1) * sizeof *numbers);
+	if (!numbers)
+		return refuse_encoding(encoding, ASN1_ERR_MEMORY);
+	count = 0;
+	for (ASN1objectidentifier_t each = *value; each; each = each->next)
+		numbers[count++] = each->value;
+	const BOOL fine = put_dotted(encoding, tag, numbers, count);
+	drop_memory(numbers);
+	return fine;
+}
+
+int ASN1 ASN1BEREncEoid(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1encodedOID_t *value)
+{
+	return put_text(encoding, tag, value->length, value->value);
+}
+
+int ASN1 ASN1BERDotVal2Eoid(ASN1encoding_t encoding, char *text, ASN1encodedOID_t *made)
+{
+	made->length = 0;
+	made->value = NULL;
+	/* No number takes more bytes than it has digits, but for the first that holds two. */
+	ASN1octet_t *const bytes = text ? take_memory(lstrlenA(text) + 10) : NULL;
+	ULONGLONG first = 0;
+	ASN1uint32_t size = 0, count = 0;
+	if (!bytes)
+		return refuse_encoding(encoding, text ? ASN1_ERR_MEMORY : ASN1_ERR_BADARGS);
+	for (const char *at = text;; ++at) {
+		ULONGLONG number = 0;
+		if (*at < '0' || *at > '9')
+			break;
+		for (; *at >= '0' && *at <= '9'; ++at)
+			number = number * 10 + (*at - '0');
+		if (!count)
+			first = number;
+		if (first > 2 || (count == 1 && first < 2 && number >= 40))
+			break;
+		if (count)
+			size += in_sevens(bytes + size, count == 1 ? first * 40 + number : number);
+		++count;
+		if (!*at && count > 1 && size <= MAXWORD) {
+			made->length = (ASN1uint16_t)size;
+			made->value = bytes;
+			return TRUE;
+		}
+		if (*at != '.')
+			break;
+	}
+	drop_memory(bytes);
+	return refuse_encoding(encoding, ASN1_ERR_BADARGS);
+}
+
+void ASN1 ASN1BEREoid_free(ASN1encodedOID_t *value)
+{
+	if (value)
+		drop_memory(value->value);
+}
+
+static char *put_digits(char *at, unsigned value, int digits)
+{
+	for (int index = digits; index--; value /= 10)
+		at[index] = (char)('0' + value % 10);
+	return at + digits;
+}
