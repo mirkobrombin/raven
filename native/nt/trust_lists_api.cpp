@@ -237,3 +237,101 @@ private:
 };
 
 using SharedContexts = std::shared_ptr<TrustContexts>;
+
+size_t next_place(ApiCall &call, TrustContexts &contexts, const std::vector<Encoding> &lists, uint64_t previous)
+{
+	struct Release {
+		ApiCall &call;
+		TrustContexts &contexts;
+		void release(uint64_t list) { contexts.release(call, list); }
+	} release{call, contexts};
+	return after_previous(call, release, lists, previous);
+}
+
+// ---- what a list says about a subject ----
+
+// CertFindSubjectInCTL's subject: CTL_ANY_SUBJECT_INFO, the hash and maybe its algorithm, or a certificate, whose hash is the list's kind.
+std::optional<size_t> find_subject(ApiCall &call, const TrustList &list, uint32_t type, uint64_t subject)
+{
+	Bytes wanted;
+	if (type == any_subject) {
+		const size_t width = call.pointer_width();
+		const auto algorithm = call.load_pointer(subject);
+		if (algorithm && call.narrow(algorithm) != list.algorithm)
+			return std::nullopt;
+		wanted = blob_bytes(call, subject + 3 * width);
+	} else {
+		const std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)> name(OBJ_txt2obj(list.algorithm.c_str(), 1), ASN1_OBJECT_free);
+		const auto *const kind = name ? EVP_get_digestbyobj(name.get()) : nullptr;
+		const auto certificate = certificate_encoding(call, subject);
+		if (!kind)
+			return std::nullopt;
+		wanted.resize(size_t(EVP_MD_get_size(kind)));
+		EVP_Digest(certificate.data(), certificate.size(), wanted.data(), nullptr, kind, nullptr);
+	}
+	const auto at = std::find(list.subjects.begin(), list.subjects.end(), wanted);
+	return at == list.subjects.end() ? std::nullopt : std::optional(size_t(at - list.subjects.begin()));
+}
+
+void register_subjects(ApiRegistry &registry, const SharedContexts &contexts)
+{
+	registry.add("CertFindSubjectInCTL", 5, [](ApiCall &call) {
+		const uint32_t type = call.u32(1);
+		if ((type != any_subject && type != certificate_subject) || !call[2] || !call[3]) {
+			call.fail(error_invalid_argument, 0);
+			return;
+		}
+		const size_t width = call.pointer_width();
+		const ListLayout layout(width);
+		const auto info = call.load_pointer(call[3] + 3 * width);
+		const auto list = parse_trust_list(certificate_encoding(call, call[3]));
+		const auto found = list ? find_subject(call, *list, type, call[2]) : std::nullopt;
+		if (found && *found < call.load<uint32_t>(info + layout.entry_count))
+			call.ret(call.load_pointer(info + layout.entries) + *found * layout.entry_size);
+		else
+			call.fail(error_not_found, 0);
+	});
+	const auto put_blob = [](ApiCall &call, uint64_t blob, uint64_t content, std::pair<size_t, size_t> place) {
+		if (!blob)
+			return;
+		call.store<uint32_t>(blob, uint32_t(place.second));
+		call.store_pointer(blob + call.pointer_width(), place.second ? content + place.first : 0);
+	};
+	const auto content_of = [](ApiCall &call, uint64_t list) {
+		const size_t width = call.pointer_width();
+		const auto at = call.load_pointer(list + 6 * width);
+		return std::pair(at, call.read(at, call.load<uint32_t>(list + 7 * width)));
+	};
+	// CertFindSubjectInSortedCTL(subject, list, flags, reserved, attributes), for a context that was made for searches.
+	registry.add("CertFindSubjectInSortedCTL", 5, [contexts, content_of, put_blob](ApiCall &call) {
+		if (!call[0] || !call[1] || call[2] || call[3] || !contexts->is_searchable(call[1])) {
+			call.fail(error_invalid_argument);
+			return;
+		}
+		const auto wanted = blob_bytes(call, call[0]);
+		const auto [at, content] = content_of(call, call[1]);
+		for (const auto &entry : entry_places(content))
+			if (std::ranges::equal(std::span(content).subspan(entry.subject.first, entry.subject.second), wanted)) {
+				put_blob(call, call[4], at, entry.attributes);
+				call.ret(1);
+				return;
+			}
+		put_blob(call, call[4], 0, {});
+		call.fail(error_not_found);
+	});
+	// CertEnumSubjectInSortedCTL(list, next, subject, attributes): the program keeps where the walk stands.
+	registry.add("CertEnumSubjectInSortedCTL", 4, [contexts, content_of, put_blob](ApiCall &call) {
+		if (!call[0] || !call[1] || !contexts->is_searchable(call[0])) {
+			call.fail(error_invalid_argument);
+			return;
+		}
+		const auto [at, content] = content_of(call, call[0]);
+		const auto places = entry_places(content);
+		const uint64_t next = call.load_pointer(call[1]);
+		if (next >= places.size()) {
+			call.store_pointer(call[1], 0);
+			call.fail(error_not_found);
+			return;
+		}
+		put_blob(call, call[2], at, places[next].subject);
+		put_blob(call, call[3], at, places[next].attributes);
