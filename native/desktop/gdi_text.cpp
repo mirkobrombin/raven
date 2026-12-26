@@ -334,6 +334,75 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			return objects.text().logical_advances(definition, units);
 		}
 	};
+	const auto has_character = [this](std::span<const uint8_t, 92> definition) -> HasCharacter {
+		return [this, definition](char16_t character) {
+			const uint16_t unit = character;
+			return objects.text().logical_glyph_ids(definition, std::span<const uint16_t>(&unit, 1)).front() != 0;
+		};
+	};
+	const auto shown_width = [plain_advances](std::span<const uint8_t, 92> definition, const ShapedGlyph &glyph) {
+		return glyph.mark || glyph.hidden ? 0 : plain_advances(definition, to_units(glyph.shown)).back();
+	};
+	// The same, for a text whose letters join: the characters of a glyph share its width.
+	const auto measured_advances = [=](std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
+		const std::u16string text(units.begin(), units.end());
+		if (!needs_visual_order(text))
+			return plain_advances(definition, units);
+		std::vector<int32_t> widths(units.size());
+		for (const auto &glyph : visual_text(text, {}, has_character(definition)).glyphs) {
+			const auto width = shown_width(definition, glyph);
+			for (size_t i = 0; i < glyph.count; ++i)
+				widths[glyph.first + i] = width / int32_t(glyph.count) + (i + 1 == glyph.count ? width % int32_t(glyph.count) : 0);
+		}
+		for (size_t i = 1; i < widths.size(); ++i)
+			widths[i] += widths[i - 1];
+		return widths;
+	};
+	// How a line with text from the right is drawn: the characters to show from the left, and where each stands. Every character of the
+	// line brings the width it has there.
+	struct PlacedLine {
+		std::vector<uint16_t> units;
+		std::vector<int32_t> offsets;
+		int32_t width = 0;
+	};
+	const auto placed_line = [this, has_character](std::span<const uint8_t, 92> definition, std::u16string_view text, bool from_right, std::span<const int32_t> widths) {
+		PlacedLine line;
+		TextItemSettings settings;
+		settings.level = from_right;
+		const auto seen = visual_text(text, settings, has_character(definition));
+		// A mark goes over the middle of its letter, which comes after it where the text runs from the right.
+		int32_t base_left = 0, base_width = 0;
+		std::vector<size_t> waiting;
+		const auto put_mark = [&](size_t at) {
+			const auto glyph = objects.text().logical_glyph_ids(definition, std::span<const uint16_t>(&line.units[at], 1)).front();
+			if (!glyph)
+				return;
+			const auto box = objects.text().logical_glyph_box(definition, glyph);
+			line.offsets[at] = base_left + (base_width - box.left - box.right) / 2;
+		};
+		for (const auto &glyph : seen.glyphs) {
+			const bool right = seen.levels[glyph.first] & 1;
+			if (glyph.starts) {
+				base_left = line.width;
+				base_width = 0;
+				for (size_t i = 0; i < glyph.count; ++i)
+					base_width += widths[glyph.first + i];
+				line.width += base_width;
+			}
+			for (const auto unit : glyph.shown) {
+				line.units.push_back(unit);
+				line.offsets.push_back(glyph.mark ? line.width : base_left);
+			}
+			if (glyph.mark && right)
+				waiting.push_back(line.units.size() - 1);
+			else if (glyph.mark)
+				put_mark(line.units.size() - 1);
+			else if (glyph.starts)
+				for (const auto at : std::exchange(waiting, {}))
+					put_mark(at);
+		}
+		return line;
+	};
 	// How far each character moves the next one with the spacing of the context, in the units its font is in; none without any spacing.
 	const auto spaced_deltas = [this, measured_advances](const DesktopDC &dc, std::span<const uint8_t, 92> definition, std::span<const uint16_t> units,
 		bool glyphs) -> std::vector<int32_t> {
@@ -367,12 +436,12 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	};
 	// Draws one run of text with GDI alignment, background and clipping rules; returns the run's advance width. With glyphs set the run
 	// holds glyph identifiers of the selected font (ETO_GLYPH_INDEX, Uniscribe) instead of characters.
-	const auto draw_run = [this, measured_advances, spaced_deltas](DesktopDC &dc, int32_t x, int32_t y, uint32_t options, const DesktopRect *clip_rect,
-		std::u16string_view text, std::span<const int32_t> deltas, bool glyphs = false) -> int32_t {
+	const auto draw_run = [this, measured_advances, spaced_deltas, placed_line](DesktopDC &dc, int32_t x, int32_t y, uint32_t options, const DesktopRect *clip_rect,
+		std::u16string_view text, std::span<const int32_t> deltas, bool glyphs = false, bool shown_as_is = false, std::span<const int32_t> shifts = {}) -> int32_t {
 		Painter painter(objects, dc);
 		const auto &font = *context_font(objects, dc);
 		const auto metrics = objects.text().logical_metrics(font.definition);
-		const auto units = to_units(text);
+		auto units = to_units(text);
 		// lfEscapement turns the run about its reference point, in tenths of a degree counterclockwise.
 		int32_t escapement = 0;
 		std::memcpy(&escapement, font.definition.data() + 8, 4);
@@ -384,7 +453,20 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			spaced = spaced_deltas(dc, font.definition, units, glyphs);
 			deltas = spaced;
 		}
-		if (!units.empty()) {
+		// The reading order of the run or of the context: ETO_RTLREADING and TA_RTLREADING.
+		const bool from_right = ((options & 0x80) || (dc.text_align & 0x100)) && !shown_as_is;
+		if (!glyphs && !units.empty() && (from_right || (!shown_as_is && needs_visual_order(text)))) {
+			std::vector<int32_t> widths(deltas.begin(), deltas.end());
+			if (widths.empty()) {
+				widths = measured_advances(font.definition, units);
+				for (size_t i = widths.size(); i-- > 1;)
+					widths[i] -= widths[i - 1];
+			}
+			auto line = placed_line(font.definition, text, from_right, widths);
+			units = std::move(line.units);
+			offsets = std::move(line.offsets);
+			advance = line.width;
+		} else if (!units.empty()) {
 			if (!deltas.empty()) {
 				int32_t position = 0;
 				for (size_t i = 0; i < units.size(); ++i) {
@@ -400,6 +482,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				advance = cumulative.back();
 			}
 		}
+		for (size_t i = 0; i < shifts.size() && i < offsets.size(); ++i)
+			offsets[i] += shifts[i];
 		// Horizontal alignment moves the starting point by the run width; vertical alignment by the cell.
 		const uint32_t align = dc.text_align;
 		if ((align & 6) == 6)
