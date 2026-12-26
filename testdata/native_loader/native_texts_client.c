@@ -70,3 +70,72 @@ static void ethernet(void)
 		note("\n");
 	}
 }
+
+static void addresses(void)
+{
+	NATIVE(LONG, RtlIpv6StringToAddressA, const char *, const char **, IN6_ADDR *)
+	NATIVE(LONG, RtlIpv6StringToAddressExA, const char *, IN6_ADDR *, ULONG *, USHORT *)
+	static const char *const texts[] = {"::", "::1", "1:2:3:4:5:6:7:8", "fe80::1%12", "[::1]:80", "::ffff:1.2.3.4", "1:2:3", "::1 ", "12345::", "1::2::3", "", ":", ":::", "1:2:3:4:5:6:7:8:9", "abcd::EF", "::1.2.3", "::1.2.3.400",
+		"g::", "1::", "0:0:0:0:0:0:0:0", "1:2:3:4:5:6:1.2.3.4", "::0x1"};
+	for (int at = 0; at < ARRAYSIZE(texts); ++at) {
+		IN6_ADDR out;
+		const char *stop = NULL;
+		ULONG scope = 0xeeee;
+		USHORT port = 0xeeee;
+		memset(&out, 0xab, sizeof out);
+		LONG status = RtlIpv6StringToAddressA(texts[at], &stop, &out);
+		note("\"%s\" %x %d ", texts[at], (UINT)status, stop ? (int)(stop - texts[at]) : -1);
+		if (!status)
+			bytes(&out, 16);
+		memset(&out, 0xab, sizeof out);
+		status = RtlIpv6StringToAddressExA(texts[at], &out, &scope, &port);
+		note(" %x", (UINT)status);
+		if (!status) {
+			note(" ");
+			bytes(&out, 16);
+			note(" %x %x", (UINT)scope, port);
+		}
+		note("\n");
+	}
+}
+
+static void bits(void)
+{
+	NATIVE(ULONG, RtlNumberOfSetBitsUlongPtr, ULONG_PTR)
+	NATIVE(ULONG, RtlNumberOfSetBitsInRange, bit_map *, ULONG, ULONG)
+	NATIVE(ULONG, RtlNumberOfClearBitsInRange, bit_map *, ULONG, ULONG)
+	NATIVE(void, RtlCopyBitMap, bit_map *, bit_map *, ULONG)
+	NATIVE(void, RtlExtractBitMap, bit_map *, bit_map *, ULONG, ULONG)
+	NATIVE(void, RtlClearBit, bit_map *, ULONG)
+	ULONG from[4] = {0x12345678, 0x9abcdef0, 0x0f0f0f0f, 0xffffffff}, to[4];
+	bit_map source = {100, from}, target = {100, to};
+	note("bits %d", (int)RtlNumberOfSetBitsUlongPtr(0));
+	note(" %d", (int)RtlNumberOfSetBitsUlongPtr(~(ULONG_PTR)0));
+	note(" %d", (int)RtlNumberOfSetBitsUlongPtr(0x12345678));
+	note("\n");
+	static const ULONG ranges[][2] = {{0, 100}, {0, 32}, {5, 60}, {31, 2}, {99, 1}, {99, 5}, {100, 1}, {0, 101}, {3, 0}};
+	for (int at = 0; at < ARRAYSIZE(ranges); ++at) {
+		const ULONG set = RtlNumberOfSetBitsInRange(&source, ranges[at][0], ranges[at][1]);
+		note("range %d", (int)ranges[at][0]);
+		note(" %d", (int)ranges[at][1]);
+		note(": %d", (int)set);
+		note(" %d", (int)RtlNumberOfClearBitsInRange(&source, ranges[at][0], ranges[at][1]));
+		note("\n");
+	}
+	static const ULONG places[] = {0, 1, 31, 32, 37, 99};
+	for (int at = 0; at < ARRAYSIZE(places); ++at) {
+		source.size = 60;
+		target.size = 128;
+		memset(to, 0x55, sizeof to);
+		RtlCopyBitMap(&source, &target, places[at] < 68 ? places[at] : 68);
+		note("copy %d: %08x %08x %08x %08x", (int)places[at], (UINT)to[0], (UINT)to[1], (UINT)to[2], (UINT)to[3]);
+		source.size = 128;
+		target.size = 29;
+		memset(to, 0x55, sizeof to);
+		RtlExtractBitMap(&source, &target, places[at], 29);
+		note(" extract %08x %08x\n", (UINT)to[0], (UINT)to[1]);
+	}
+	RtlClearBit(&source, 3);
+	RtlClearBit(&source, 127);
+	note("cleared %08x %08x\n", (UINT)from[0], (UINT)from[3]);
+}
