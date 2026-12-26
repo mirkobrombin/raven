@@ -70,3 +70,96 @@ private:
 	OlderBlock *const older;
 	ISource<agent_status> *const port;
 };
+
+// An agent's status as those blocks see it.
+class StatusPort : public ISource<agent_status> {
+public:
+	explicit StatusPort(ISource<agent_status> *source) : source(source) {}
+	~StatusPort()
+	{
+		while (blocks)
+			delete std::exchange(blocks, blocks->next);
+	}
+	void link_target(ITarget<agent_status> *block) override
+	{
+		source->link_target(seen(block));
+	}
+	void unlink_target(ITarget<agent_status> *block) override
+	{
+		source->unlink_target(seen(block));
+	}
+	void unlink_targets() override
+	{
+		source->unlink_targets();
+	}
+	message<agent_status> *accept(runtime_object_identity id, ITarget<agent_status> *block) override
+	{
+		return source->accept(id, seen(block));
+	}
+	bool reserve(runtime_object_identity id, ITarget<agent_status> *block) override
+	{
+		return source->reserve(id, seen(block));
+	}
+	message<agent_status> *consume(runtime_object_identity id, ITarget<agent_status> *block) override
+	{
+		return source->consume(id, seen(block));
+	}
+	void release(runtime_object_identity id, ITarget<agent_status> *block) override
+	{
+		source->release(id, seen(block));
+	}
+	void acquire_ref(ITarget<agent_status> *block) override
+	{
+		source->acquire_ref(seen(block));
+	}
+	void release_ref(ITarget<agent_status> *block) override
+	{
+		source->release_ref(seen(block));
+	}
+
+private:
+	// A block may take a message after it was unlinked, so what stands for it stays as long as the agent does.
+	ITarget<agent_status> *seen(ITarget<agent_status> *block)
+	{
+		if (!block)
+			return nullptr;
+		AcquireSRWLockExclusive(&lock);
+		LinkedBlock *found = blocks;
+		while (found && found->block != block)
+			found = found->next;
+		if (!found)
+			found = blocks = new (std::nothrow) LinkedBlock(block, this, blocks);
+		ReleaseSRWLockExclusive(&lock);
+		if (!found)
+			throw std::bad_alloc();
+		return found;
+	}
+
+	ISource<agent_status> *const source;
+	LinkedBlock *blocks = nullptr;
+	SRWLOCK lock = SRWLOCK_INIT;
+};
+
+}
+
+struct raven_agent {
+	StatusPort older_port{&status};
+	overwrite_buffer<agent_status> status;
+	volatile LONG startable = TRUE, cancelable = TRUE;
+	Scheduler *scheduler;
+	ScheduleGroup *group;
+	void(__cdecl *run)(void *);
+	void *object;
+};
+
+namespace {
+
+agent_status status_of(raven_agent *agent)
+{
+	return agent->status.has_value() ? agent->status.value() : agent_created;
+}
+
+bool is_final(const agent_status &status)
+{
+	return status == agent_canceled || status == agent_done;
+}
