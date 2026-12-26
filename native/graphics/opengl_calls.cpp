@@ -83,3 +83,81 @@ std::vector<uint8_t> lenient_input(ApiCall &call, uint64_t address, size_t eleme
 	bytes.resize(16 * element);
 	return bytes;
 }
+
+template<typename Element> void prepare(ApiCall &call, const Passed &passed, Room &room)
+{
+	using Value = std::remove_cv_t<Element>;
+	constexpr bool constant = std::is_const_v<Element>;
+	if constexpr (!std::is_void_v<Value>) room.element = sizeof(Value);
+	const uint64_t address = room.address = call[passed.index];
+	const auto fill = [&](size_t size) {
+		if (size > most_bytes) throw std::runtime_error("OpenGL argument exceeds bounds");
+		if (!address) return;
+		room.bytes = call.read(address, size);
+		if (!constant) {
+			call.write(address, room.bytes);
+			room.written = true;
+		}
+		// A list of nothing still has an address, which some drivers ask for.
+		if (room.bytes.empty()) room.bytes.resize(1), room.written = false;
+		room.data = room.bytes.data();
+	};
+	switch (passed.kind) {
+	case Passed::address: room.data = reinterpret_cast<const void *>(address); return;
+	case Passed::values: fill(counted(call, passed) * room.element); return;
+	case Passed::bytes: fill(counted(call, passed)); return;
+	case Passed::words: {
+		const size_t count = counted(call, passed), width = call.pointer_width();
+		if (!address) return;
+		const auto words = call.read(address, count * width);
+		room.bytes.resize(std::max<size_t>(count, 1) * sizeof(int64_t));
+		for (size_t index = 0; index < count; ++index) {
+			int64_t value = 0;
+			if (width == 4) {
+				int32_t narrow;
+				std::memcpy(&narrow, words.data() + index * width, sizeof(narrow));
+				value = narrow;
+			} else std::memcpy(&value, words.data() + index * width, sizeof(value));
+			std::memcpy(room.bytes.data() + index * sizeof(value), &value, sizeof(value));
+		}
+		room.data = room.bytes.data();
+		return;
+	}
+	case Passed::label:
+		if (call.i32(size_t(passed.count)) >= 0) { fill(counted(call, passed)); return; }
+		[[fallthrough]];
+	case Passed::text: {
+		if (!address) return;
+		const auto text = call.narrow(address, 16 * 1024 * 1024);
+		room.bytes.assign(text.begin(), text.end());
+		room.bytes.push_back(0);
+		room.data = room.bytes.data();
+		return;
+	}
+	case Passed::some:
+		if (address) room.bytes = lenient_input(call, address, room.element), room.data = room.bytes.data();
+		return;
+	case Passed::query:
+		if (address) room.bytes.resize(query_room * room.element), room.data = room.bytes.data();
+		return;
+	case Passed::pixel:
+		if (address) fill(pixel_bytes(side(call, passed, 0, 0), side(call, passed, 1, 0)));
+		return;
+	case Passed::image:
+	case Passed::image_bytes: {
+		if (bound_buffer(constant ? GL_PIXEL_UNPACK_BUFFER_BINDING : GL_PIXEL_PACK_BUFFER_BINDING)) {
+			room.data = reinterpret_cast<const void *>(address);
+			return;
+		}
+		fill(passed.kind == Passed::image_bytes ? counted(call, passed) : pixel_size(GLsizei(side(call, passed, 2, 1)),
+			GLsizei(side(call, passed, 3, 1)), GLsizei(side(call, passed, 4, 1)), side(call, passed, 0, 0), side(call, passed, 1, 0), !constant));
+		return;
+	}
+	}
+}
+
+template<typename T> T argument(ApiCall &call, const std::array<uint64_t, 4> &floating, std::vector<Room> &rooms, size_t index)
+{
+	if constexpr (std::is_pointer_v<T>) return static_cast<T>(const_cast<void *>(rooms[index].data));
+	else return scalar_argument<T>(call, floating, index);
+}
