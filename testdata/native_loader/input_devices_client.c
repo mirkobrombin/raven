@@ -361,3 +361,101 @@ static void poll(IDirectInputDevice8W *device, const char *what)
 	const HRESULT result = GUARD(IDirectInputDevice8_Poll(device));
 	note("poll %s %08lx\n", what, result);
 }
+
+/* What is typed and moved while the device listens. */
+static void hear(IDirectInputDevice8W *device, BOOL mouse)
+{
+	const DWORD size = mouse ? sizeof(DIMOUSESTATE) : 256, item = sizeof(DIDEVICEOBJECTDATA);
+	const HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	HRESULT result = GUARD(IDirectInputDevice8_SetDataFormat(device, mouse ? mouse_format() : &c_dfDIKeyboard));
+	note("own format %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_SetEventNotification(device, event));
+	note("event %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_SetEventNotification(device, event));
+	note("event again %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_SetEventNotification(device, (HANDLE)(ULONG_PTR)0xdead0));
+	note("event stray %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_SetEventNotification(device, event));
+	note("event once more %08lx\n", result);
+	state(device, "before", size);
+	data(device, "before", item, 16, TRUE, 0);
+	poll(device, "before");
+	acquire(device, "first");
+	acquire(device, "again");
+	poll(device, "held");
+	data(device, "without a buffer", item, 16, TRUE, 0);
+	state(device, "of another size", size - 4);
+	state(device, "of a larger size", size == 256 ? 252 : 20);
+	set_property(device, "buffer held", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 6, 0);
+	set_property(device, "axis mode held", DIPROP_AXISMODE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, DIPROPAXISMODE_ABS, 0);
+	formats(device, mouse);
+	level(device, "held", window, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+	result = GUARD(IDirectInputDevice8_SetEventNotification(device, NULL));
+	note("event held %08lx\n", result);
+	unacquire(device, "first");
+	unacquire(device, "again");
+	set_property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 6, 0);
+	result = GUARD(IDirectInputDevice8_SetDataFormat(device, mouse ? mouse_format() : &c_dfDIKeyboard));
+	note("own format %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_SetEventNotification(device, event));
+	note("event %08lx\n", result);
+	acquire(device, "with a buffer");
+	data(device, "of an odd size", item - 4, 16, TRUE, 0);
+	data(device, "nothing yet", item, 16, TRUE, 0);
+	ResetEvent(event);
+	if (mouse) {
+		move(5, -3, 0, MOUSEEVENTF_MOVE);
+		pump();
+		move(0, 0, 0, MOUSEEVENTF_MIDDLEDOWN);
+		move(0, 0, 120, MOUSEEVENTF_WHEEL);
+	} else {
+		press('A', 0x1e, 0);
+		pump();
+		press('A', 0x1e, KEYEVENTF_KEYUP);
+		press(VK_UP, 0x48, KEYEVENTF_EXTENDEDKEY);
+	}
+	pump();
+	note("told %ld\n", WaitForSingleObject(event, 0));
+	note("told once %ld\n", WaitForSingleObject(event, 0));
+	data(device, "peeked", item, 16, TRUE, DIGDD_PEEK);
+	data(device, "counted", item, INFINITE, FALSE, DIGDD_PEEK);
+	data(device, "in part", item, 2, TRUE, 0);
+	data(device, "rest", item, 16, TRUE, 0);
+	data(device, "none left", item, 16, TRUE, 0);
+	state(device, "after", size);
+	state(device, "after again", size);
+	if (mouse) {
+		move(0, 0, 0, MOUSEEVENTF_MIDDLEUP);
+		for (int turn = 0; turn < 5; ++turn) {
+			move(1 + turn, 2, 0, MOUSEEVENTF_MOVE);
+			pump();
+		}
+	} else {
+		press(VK_UP, 0x48, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+		for (int turn = 0; turn < 4; ++turn) {
+			press('B', 0x30, 0);
+			press('B', 0x30, KEYEVENTF_KEYUP);
+		}
+	}
+	pump();
+	data(device, "too many", item, 16, TRUE, DIGDD_PEEK);
+	data(device, "too many read", item, 16, TRUE, 0);
+	data(device, "after too many", item, 16, TRUE, 0);
+	if (!mouse)
+		press('C', 0x2e, 0), press('C', 0x2e, KEYEVENTF_KEYUP);
+	else
+		move(0, 0, 0, MOUSEEVENTF_MIDDLEDOWN), move(0, 0, 0, MOUSEEVENTF_MIDDLEUP);
+	pump();
+	data(device, "flushed", item, INFINITE, FALSE, 0);
+	data(device, "after the flush", item, 16, TRUE, 0);
+	if (!mouse)
+		press('C', 0x2e, 0), press('C', 0x2e, KEYEVENTF_KEYUP);
+	else
+		move(0, 0, 0, MOUSEEVENTF_MIDDLEDOWN), move(0, 0, 0, MOUSEEVENTF_MIDDLEUP);
+	pump();
+	unacquire(device, "at last");
+	data(device, "let go", item, 16, TRUE, 0);
+	state(device, "let go", size);
+	poll(device, "let go");
+	acquire(device, "once more");
+	data(device, "from before", item, 16, TRUE, 0);
