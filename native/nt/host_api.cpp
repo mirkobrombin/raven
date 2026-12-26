@@ -1122,16 +1122,12 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		if (!input && context.queue_quiet) context.queue_quiet(context.threads.current_id());
 		call.ret(input ? 1 : 0);
 	});
-	// Whether the message being handled was sent from another thread that waits for the reply: the window procedures of a program run
-	// on the thread that sent to them, so the answer is no (ISMEX_NOSEND).
-	registry.add("InSendMessage", 0, [](ApiCall &call) { call.ret(0); });
 	// Every thread already has the message queue and window state a GUI thread needs, so each one is a GUI thread and the conversion
 	// IsGUIThread(TRUE) asks for has nothing to do.
 	registry.add("IsGUIThread", 1, [](ApiCall &call) { call.ret(1); });
 	// The message filter that keeps lower integrity processes out: the prefix has no integrity levels, so every change is accepted
 	// (the per-window form is with the window functions).
 	registry.add("ChangeWindowMessageFilter", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("InSendMessageEx", 1, [](ApiCall &call) { call.ret(0); });
 	// Power information: the processors with their frequencies from the host, a machine on mains power with no battery, and no sleep states.
 	const auto power_information = [](ApiCall &call) {
 		constexpr uint32_t status_success = 0, status_buffer_too_small = 0xc0000023U, status_invalid_parameter = 0xc000000dU;
@@ -1417,32 +1413,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		}
 		volume_fields(call, true, uint32_t(metadata.st_dev));
 	});
-	// DPI awareness contexts are the pseudo handles -1 to -5; the process is system DPI aware at 96 dots per inch.
-	const auto awareness_of = [](uint64_t context) -> int32_t {
-		switch (int64_t(context)) {
-		case -1: case -5: return 0;
-		case -2: return 1;
-		case -3: case -4: return 2;
-		default: return -1;
-		}
-	};
-	registry.add("GetAwarenessFromDpiAwarenessContext", 1, [awareness_of](ApiCall &call) { call.ret(uint32_t(awareness_of(call[0]))); });
-	// The DPI a context draws at: 96 for an unaware or system aware one, as the system's DPI is 96; none (0) for a per-monitor context,
-	// whose DPI is the monitor's, or for a context that is not one.
-	registry.add("GetDpiFromDpiAwarenessContext", 1, [awareness_of](ApiCall &call) {
-		const int32_t awareness = awareness_of(call[0]);
-		call.ret(awareness == 0 || awareness == 1 ? 96 : 0);
-	});
-	// Two contexts are equal when they are the same context, not when they share an awareness: per-monitor aware and its second version,
-	// unaware and unaware with GDI scaling, are different contexts (WPF tells them apart to keep the bounds of each display per context).
-	registry.add("AreDpiAwarenessContextsEqual", 2, [awareness_of](ApiCall &call) {
-		if (awareness_of(call[0]) < 0 || awareness_of(call[1]) < 0) {
-			call.fail(87);
-			return;
-		}
-		call.ret(int64_t(call[0]) == int64_t(call[1]));
-	});
-	registry.add("GetWindowDpiAwarenessContext", 1, [](ApiCall &call) { call.ret(uint64_t(-2)); });
 	// The root of a path's volume: the drive letter and a separator.
 	registry.add("GetVolumePathNameW", 3, [](ApiCall &call) {
 		if (!call[0] || !call[1]) {

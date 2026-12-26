@@ -1398,7 +1398,12 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		call.ret(0x40101);
 	});
 	registry.add("ReleaseStgMedium", 1, [](ApiCall &) {});
-	registry.add("OleFlushClipboard", 0, [](ApiCall &call) { call.ret(s_ok); });
+	// The data went to the clipboard as it was put there, so nothing is left to do for a thread in an apartment.
+	registry.add("OleFlushClipboard", 0, [com, &context](ApiCall &call) {
+		const auto found = com->threads.find(context.environment.teb());
+		const bool joined = found != com->threads.end() && found->second.count;
+		call.ret(joined || com->mta_threads ? s_ok : 0x80004005U);
+	});
 	// No data object is ever put on the clipboard, so none is the current one.
 	registry.add("OleIsCurrentClipboard", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("OleGetClipboard", 1, [](ApiCall &call) {
@@ -2263,23 +2268,6 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		call.write(call[3], info);
 		call.ret(1);
 	});
-	// Display scaling: contexts are the small negative values of the Windows API; there is one display scale, so the setting is only remembered.
-	auto dpi_context = std::make_shared<int64_t>(-1);
-	registry.add("IsValidDpiAwarenessContext", 1, [](ApiCall &call) {
-		const auto value = int64_t(call[0]);
-		call.ret(value <= -1 && value >= -5);
-	});
-	registry.add("SetThreadDpiAwarenessContext", 1, [dpi_context](ApiCall &call) {
-		const auto value = call.pointer_width() == 4 ? int64_t(int32_t(call.u32(0))) : int64_t(call[0]);
-		if (value > -1 || value < -5) {
-			call.ret(0);
-			return;
-		}
-		const auto previous = *dpi_context;
-		*dpi_context = value;
-		call.ret(uint64_t(previous));
-	});
-	registry.add("GetThreadDpiAwarenessContext", 0, [dpi_context](ApiCall &call) { call.ret(uint64_t(*dpi_context)); });
 	// Windows of another scale are never hosted, so the hosting behavior is only remembered: 0 is DPI_HOSTING_BEHAVIOR_DEFAULT.
 	auto hosting = std::make_shared<int32_t>(0);
 	registry.add("SetThreadDpiHostingBehavior", 1, [hosting](ApiCall &call) {

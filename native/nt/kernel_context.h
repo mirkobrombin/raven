@@ -11,6 +11,7 @@
 #include "mailslot.h"
 #include "pipe.h"
 #include "session.h"
+#include "desktop/system_parameters.h"
 #include "threads.h"
 #include "unload_trace.h"
 #include <array>
@@ -122,6 +123,9 @@ void register_policy_api(ApiRegistry &registry, KernelContext &context, NativeRe
 void register_safer_api(ApiRegistry &registry, KernelContext &context);
 void register_object_security_api(ApiRegistry &registry, KernelContext &context);
 void register_performance_api(ApiRegistry &registry, KernelContext &context);
+void register_performance_provider_api(ApiRegistry &registry, KernelContext &context);
+void register_color_profile_api(ApiRegistry &registry, KernelContext &context);
+void register_web_folder_api(ApiRegistry &registry);
 void register_dns_api(ApiRegistry &registry, KernelContext &context);
 void register_network_accounts_api(ApiRegistry &registry, KernelContext &context);
 void register_directory_service_api(ApiRegistry &registry, KernelContext &context);
@@ -132,6 +136,8 @@ void register_computer_settings_api(ApiRegistry &registry, KernelContext &contex
 void register_shlwapi_settings_api(ApiRegistry &registry);
 void register_shlwapi_path_api(ApiRegistry &registry, KernelContext &context);
 void apply_registry_settings(NativeRegistry &hive);
+// The user's Control Panel key, for the settings the desktop answers for.
+ControlPanel control_panel_of(NativeRegistry &hive);
 void register_httpapi(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_service_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_platform_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
@@ -143,6 +149,8 @@ void register_system_api(ApiRegistry &registry, KernelContext &context);
 void register_sync_api(ApiRegistry &registry, KernelContext &context);
 void register_thread_api(ApiRegistry &registry, KernelContext &context);
 void register_memory_api(ApiRegistry &registry, KernelContext &context);
+// The blocks of LocalAlloc and GlobalAlloc.
+void register_block_api(ApiRegistry &registry, GuestAllocator &allocator);
 void register_text_api(ApiRegistry &registry, KernelContext &context);
 // The locales, dates and times, the languages of the interface and the regions.
 void register_locale_api(ApiRegistry &registry, KernelContext &context);
