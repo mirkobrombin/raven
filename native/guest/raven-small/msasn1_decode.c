@@ -517,3 +517,90 @@ static BOOL take_plain(ASN1decoding_t decoding, ASN1uint32_t tag, content *value
 {
 	return take_value(decoding, tag, value) && (!value->endless || refuse_decoding(decoding, ASN1_ERR_CORRUPT));
 }
+
+static BOOL take_integer(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1uint32_t size, BOOL has_sign, ASN1uint32_t *number)
+{
+	content value;
+	if (!take_plain(decoding, tag, &value))
+		return FALSE;
+	if (!value.length)
+		return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+	/* Only a zero in front of a number without sign may be one byte too many. */
+	if (value.length > size && (has_sign || value.length > size + 1 || value.at[0]))
+		return refuse_decoding(decoding, ASN1_ERR_LARGE);
+	*number = has_sign && value.at[0] & 0x80 ? MAXDWORD : 0;
+	for (ASN1uint32_t index = 0; index < value.length; ++index)
+		*number = *number << 8 | value.at[index];
+	decoding->pos += value.length;
+	return TRUE;
+}
+
+#define INTEGER(name, type, has_sign) \
+	int ASN1 name(ASN1decoding_t decoding, ASN1uint32_t tag, type *value) \
+	{ \
+		ASN1uint32_t number; \
+		if (!take_integer(decoding, tag, sizeof *value, has_sign, &number)) \
+			return FALSE; \
+		*value = (type)number; \
+		return TRUE; \
+	}
+INTEGER(ASN1BERDecS8Val, ASN1int8_t, TRUE)
+INTEGER(ASN1BERDecS16Val, ASN1int16_t, TRUE)
+INTEGER(ASN1BERDecS32Val, ASN1int32_t, TRUE)
+INTEGER(ASN1BERDecU8Val, ASN1uint8_t, FALSE)
+INTEGER(ASN1BERDecU16Val, ASN1uint16_t, FALSE)
+INTEGER(ASN1BERDecU32Val, ASN1uint32_t, FALSE)
+
+int ASN1 ASN1BERDecSXVal(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1intx_t *value)
+{
+	content found;
+	if (!take_plain(decoding, tag, &found))
+		return FALSE;
+	if (!found.length)
+		return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+	ASN1octet_t *const copy = ASN1DecAlloc(decoding, found.length);
+	if (!copy)
+		return FALSE;
+	CopyMemory(copy, found.at, found.length);
+	*value = (ASN1intx_t){found.length, copy};
+	decoding->pos += found.length;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecBool(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1bool_t *value)
+{
+	content found;
+	if (!take_plain(decoding, tag, &found))
+		return FALSE;
+	if (!found.length)
+		return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+	*value = found.at[0] != 0;
+	decoding->pos += found.length;
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecNull(ASN1decoding_t decoding, ASN1uint32_t tag)
+{
+	content found;
+	return take_plain(decoding, tag, &found) && (!found.length || refuse_decoding(decoding, ASN1_ERR_CORRUPT));
+}
+
+/* One number of an object identifier. */
+static ASN1error_e take_sevens(const ASN1octet_t **at, const ASN1octet_t *end, ULONGLONG most, ULONGLONG *number)
+{
+	*number = 0;
+	while (*at < end) {
+		const ASN1octet_t byte = *(*at)++;
+		if (*number > most >> 7)
+			return ASN1_ERR_LARGE;
+		*number = *number << 7 | (byte & 0x7f);
+		if (!(byte & 0x80))
+			return ASN1_SUCCESS;
+	}
+	return ASN1_ERR_RULE;
+}
+
+static unsigned first_of(ULONGLONG number)
+{
+	return number < 40 ? 0 : number < 80 ? 1 : 2;
+}
