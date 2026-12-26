@@ -454,3 +454,31 @@ std::vector<uint32_t> formats_of_host_form(std::string_view form)
 		return {format_dib5, format_dib, format_bitmap};
 	return {};
 }
+
+std::string to_host_form(std::string_view form, uint32_t format, const std::vector<uint8_t> &bytes, const ClipboardPaths &paths)
+{
+	// Text ends at its first zero, whatever lies after it in its memory.
+	const auto narrow = std::string(bytes.begin(), std::find(bytes.begin(), bytes.end(), 0));
+	if (among(text_forms, form)) {
+		if (format == format_text)
+			return host_lines(to_utf8(from_ansi(narrow, system_ansi_page())));
+		std::u16string text;
+		for (size_t at = 0; at + 2 <= bytes.size() && word_at(bytes, at, 2); at += 2)
+			text.push_back(char16_t(word_at(bytes, at, 2)));
+		return host_lines(to_utf8(text));
+	}
+	if (form == "text/html")
+		return host_html(narrow);
+	if (among(rich_forms, form))
+		return narrow;
+	if (form == "text/uri-list")
+		return host_files(bytes, paths);
+	if (form == "image/bmp")
+		return with_file_header(bytes);
+	if (form == "image/png")
+		if (const auto pixels = pixels_of(bytes))
+			return encode_png(*pixels);
+	return {};
+}
+
+}
