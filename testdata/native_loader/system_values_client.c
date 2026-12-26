@@ -273,3 +273,62 @@ static void changes(void)
 	TOGGLEKEYS toggle = {sizeof toggle, TKF_AVAILABLE};
 	change(0x35, sizeof toggle, &toggle, 3, 0);
 	MOUSEKEYS keys = {sizeof keys, MKF_AVAILABLE, 50, 2000, 3};
+	change(0x37, sizeof keys, &keys, 3, 0);
+	STICKYKEYS sticky = {sizeof sticky, SKF_AVAILABLE | SKF_AUDIBLEFEEDBACK};
+	change(0x3b, sizeof sticky, &sticky, 3, 0);
+	ACCESSTIMEOUT timeout = {sizeof timeout, ATF_ONOFFFEEDBACK, 60000};
+	change(0x3d, sizeof timeout, &timeout, 3, 0);
+	SOUNDSENTRYW sentry = {sizeof sentry, SSF_AVAILABLE};
+	change(0x41, sizeof sentry, &sentry, 3, 0);
+	ANIMATIONINFO animation = {sizeof animation, 0};
+	change(0x49, sizeof animation, &animation, 3, 0);
+	animation.iMinAnimate = 1;
+	change(0x49, sizeof animation, &animation, 3, 0);
+	change(0x14, 0, L"C:\\nowhere\\none.bmp", 3, 0);
+	change(0x14, 0, L"", 3, 0);
+	change(0x15, 0, L"1 2 3 4 5 6 7 8", 3, 0);
+	change(0x9999, 0, NULL, 3, 0);
+	/* The calls beside it that change the same values. */
+	heard[0] = 0;
+	note("double click %d", GetDoubleClickTime());
+	note(" %d", SetDoubleClickTime(600));
+	note(" %d", GetDoubleClickTime());
+	note(" %d", SetDoubleClickTime(9000));
+	note(" %d", GetDoubleClickTime());
+	note(" %d", SetDoubleClickTime(0));
+	note(" %d", GetDoubleClickTime());
+	note(" swap %d", SwapMouseButton(TRUE));
+	note(" %d", GetSystemMetrics(SM_SWAPBUTTON));
+	note(" %d", SwapMouseButton(FALSE));
+	note(" caret %d", SetCaretBlinkTime(700));
+	note(" %d", GetCaretBlinkTime());
+	note(" %d", SetCaretBlinkTime(530));
+	note(" heard%s", heard);
+	show_changes();
+	note("\n");
+}
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	WNDCLASSA kind = {0};
+	kind.lpfnWndProc = procedure;
+	kind.lpszClassName = "RavenValues";
+	kind.hInstance = GetModuleHandleA(NULL);
+	RegisterClassA(&kind);
+	CreateWindowExA(0, "RavenValues", "", WS_POPUP, 0, 0, 10, 10, NULL, NULL, kind.hInstance, NULL);
+	/* A profile may begin with other effects than the one that was measured. */
+	SystemParametersInfoW(SPI_SETKEYBOARDCUES, 0, NULL, SPIF_UPDATEINIFILE);
+	SystemParametersInfoW(SPI_SETFLATMENU, 0, (void *)1, SPIF_UPDATEINIFILE);
+	SystemParametersInfoW(SPI_SETDROPSHADOW, 0, NULL, SPIF_UPDATEINIFILE);
+	SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, (void *)0x7fffffff, SPIF_UPDATEINIFILE);
+	SystemParametersInfoW(SPI_SETFONTSMOOTHINGCONTRAST, 0, (void *)1200, SPIF_UPDATEINIFILE);
+	gather(before);
+	questions();
+	changes();
+	measured_end();
+	return 0;
+}
