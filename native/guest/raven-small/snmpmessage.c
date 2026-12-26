@@ -189,3 +189,100 @@ static BOOL take(reader *from, BYTE *tag, reader *content)
 	content->end = from->at += size;
 	return TRUE;
 }
+
+static BOOL take_as(reader *from, BYTE tag, reader *content)
+{
+	BYTE found;
+	return take(from, &found, content) && found == tag;
+}
+
+static BOOL number_of(const reader *content, ULONGLONG *number)
+{
+	const UINT size = (UINT)(content->end - content->at);
+	if (!size || size > 9 || (size == 9 && *content->at))
+		return FALSE;
+	*number = *content->at & 0x80 ? ~0ULL : 0;
+	for (const BYTE *at = content->at; at < content->end; ++at)
+		*number = *number << 8 | *at;
+	return TRUE;
+}
+
+static BOOL take_number(reader *from, BYTE tag, LONG *number)
+{
+	reader content;
+	ULONGLONG value;
+	if (!take_as(from, tag, &content) || !number_of(&content, &value))
+		return FALSE;
+	*number = (LONG)value;
+	return TRUE;
+}
+
+static BOOL name_of(const reader *content, AsnObjectIdentifier *name)
+{
+	const UINT size = (UINT)(content->end - content->at);
+	UINT number = 0, count = 0;
+	if (!size || size >= SNMP_MAX_OID_LEN * 5 || content->end[-1] & 0x80 || !(name->ids = SnmpUtilMemAlloc((size + 1) * sizeof *name->ids)))
+		return FALSE;
+	for (const BYTE *at = content->at; at < content->end; ++at) {
+		number = number << 7 | (*at & 0x7f);
+		if (*at & 0x80)
+			continue;
+		if (!count) {
+			name->ids[count++] = number < 80 ? number / 40 : 2;
+			number -= name->ids[0] * 40;
+		}
+		name->ids[count++] = number;
+		number = 0;
+	}
+	name->idLength = count;
+	return count <= SNMP_MAX_OID_LEN;
+}
+
+static BOOL text_of(const reader *content, AsnOctetString *text)
+{
+	const UINT size = (UINT)(content->end - content->at);
+	text->stream = NULL;
+	text->length = 0;
+	text->dynamic = FALSE;
+	if (!size)
+		return TRUE;
+	if (!(text->stream = SnmpUtilMemAlloc(size)))
+		return FALSE;
+	CopyMemory(text->stream, content->at, size);
+	text->length = size;
+	text->dynamic = TRUE;
+	return TRUE;
+}
+
+static BOOL take_value(reader *from, AsnAny *value)
+{
+	reader content;
+	ULONGLONG number;
+	BYTE tag;
+	if (!take(from, &tag, &content))
+		return FALSE;
+	switch (tag) {
+	case ASN_INTEGER: case ASN_COUNTER32: case ASN_GAUGE32: case ASN_TIMETICKS: case TAG_COUNTER64: case TAG_UNSIGNED:
+		if (!number_of(&content, &number))
+			return FALSE;
+		if (tag == TAG_COUNTER64)
+			value->asnValue.counter64.QuadPart = number;
+		else
+			value->asnValue.gauge = (ULONG)number;
+		break;
+	case ASN_OBJECTIDENTIFIER:
+		/* The kind is set first, so that a name read in part is freed with its value. */
+		value->asnType = tag;
+		return name_of(&content, &value->asnValue.object);
+	case ASN_OCTETSTRING: case ASN_BITS: case ASN_IPADDRESS: case ASN_OPAQUE: case TAG_NETWORK_ADDRESS:
+		if (!text_of(&content, &value->asnValue.string))
+			return FALSE;
+		break;
+	case ASN_NULL: case TAG_NO_OBJECT: case TAG_NO_INSTANCE: case TAG_END_OF_VIEW:
+		break;
+	default:
+		return FALSE;
+	}
+	value->asnType = tag;
+	return TRUE;
+}
