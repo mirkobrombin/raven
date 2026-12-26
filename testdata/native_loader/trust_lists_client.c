@@ -685,3 +685,71 @@ static void sorted_lists(void)
 	walk(list);
 	CertFreeCTLContext(list);
 }
+
+static void coding(void)
+{
+	static BYTE data[4096];
+	static bytes inside;
+	const PCCTL_CONTEXT list = CertCreateCTLContext(BOTH, list_named.data, list_named.size);
+	inside.size = 0;
+	inner_list(&inside, &named);
+	DWORD size = sizeof data;
+	SetLastError(UNSET);
+	const BOOL written = CryptEncodeObject(BOTH, PKCS_CTL, list->pCtlInfo, data, &size);
+	note("encode %d", written);
+	note(" %lx", GetLastError());
+	if (written)
+		show_blob("is", data, size);
+	DWORD same = 0;
+	while (written && same < size && same < inside.size && data[same] == inside.data[same])
+		++same;
+	note(" as given %d\n", written && same == inside.size && size == inside.size);
+	size = sizeof data;
+	SetLastError(UNSET);
+	const BOOL sorted = CryptEncodeObject(BOTH, PKCS_SORTED_CTL, list->pCtlInfo, data, &size);
+	note("sorted %d", sorted);
+	note(" %lx", GetLastError());
+	if (sorted) {
+		note(" %lu ", size);
+		for (DWORD at = 0; at < size && at < 400; ++at)
+			note("%02x", data[at]);
+	}
+	note("\n");
+	size = sizeof data;
+	SetLastError(UNSET);
+	const BOOL read = CryptDecodeObject(BOTH, PKCS_CTL, inside.data, inside.size, 0, data, &size);
+	note("decode %d", read);
+	note(" %lx", GetLastError());
+	if (read)
+		show_info((CTL_INFO *)data);
+	size = sizeof data;
+	SetLastError(UNSET);
+	note("by name %d", CryptDecodeObject(BOTH, szOID_CTL, inside.data, inside.size, 0, data, &size));
+	note(" %lx\n", GetLastError());
+	CMSG_SIGNED_ENCODE_INFO sign = {sizeof sign};
+	for (DWORD flags = 0; flags < 2; ++flags) {
+		size = sizeof data;
+		SetLastError(UNSET);
+		const BOOL made = CryptMsgEncodeAndSignCTL(BOTH, list->pCtlInfo, &sign, flags, data, &size);
+		note("message %lu", flags);
+		note(": %d", made);
+		note(" %lx", GetLastError());
+		if (made) {
+			note(" %lu ", size);
+			for (DWORD at = 0; at < size && at < 120; ++at)
+				note("%02x", data[at]);
+		}
+		note("\n");
+		if (made)
+			create("made", BOTH, data, size);
+	}
+	size = sizeof data;
+	SetLastError(UNSET);
+	const BOOL made = CryptMsgSignCTL(BOTH, inside.data, inside.size, &sign, 0, data, &size);
+	note("sign %d", made);
+	note(" %lx", GetLastError());
+	if (made)
+		show_blob("is", data, size);
+	note("\n");
+	CertFreeCTLContext(list);
+}
