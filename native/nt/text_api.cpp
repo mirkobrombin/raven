@@ -179,50 +179,7 @@ static void answer_comparison(ApiCall &call, std::u16string_view left, std::u16s
 		call.fail(1004);
 		return;
 	}
-	const int folded = compare_fold(left, right);
-	if (folded || ignore_case)
-		return folded;
-	for (size_t at = 0; at < std::min(left.size(), right.size()); ++at)
-		if (left[at] != right[at])
-			return fold_case(left[at]) == left[at] ? -1 : 1;
-	return 0;
-}
-
-// A sort key: bytes whose order and equality, compared as bytes, follow collate() under the same flags. The first level is the text
-// with case folded and, in word sort, without the hyphens and apostrophes that only break ties; the second the length and the whole folded text; the
-// third the case of each unit, left out when case is ignored. Each unit takes three bytes from 2 up, so the separator 1 and the closing 0
-// sort below every unit.
-static std::vector<uint8_t> sort_key(std::u16string_view text, uint32_t flags)
-{
-	const std::u16string joined = compared_apart(text) ? compared_text(text) : std::u16string();
-	if (!joined.empty())
-		text = joined;
-	const bool ignore_case = flags & (0x1 | 0x10000000 | 0x10), string_sort = flags & 0x1000;
-	std::vector<uint8_t> key;
-	const auto put = [&](unsigned value) {
-		key.push_back(uint8_t((value >> 14) + 2));
-		key.push_back(uint8_t(((value >> 7) & 0x7f) + 2));
-		key.push_back(uint8_t((value & 0x7f) + 2));
-	};
-	const auto level = [&](auto keep, auto unit_of) {
-		for (const char16_t unit : text)
-			if (keep(unit))
-				put(unit_of(unit));
-		key.push_back(1);
-	};
-	const auto everything = [](char16_t) { return true; };
-	level([&](char16_t unit) { return string_sort || (unit != u'-' && unit != u'\''); }, fold_case);
-	// Texts equal but for the units set aside order by length first, as collate() breaks the tie.
-	put(unsigned(std::min<size_t>(text.size(), 0xffff)));
-	level(everything, fold_case);
-	// Case: at the first unit where two texts differ only in case, the lower-case one sorts first.
-	if (!ignore_case) {
-		for (const char16_t unit : text)
-			key.push_back(fold_case(unit) == unit ? 2 : 3);
-		key.push_back(1);
-	}
-	key.push_back(0);
-	return key;
+	call.ret(uint32_t(compare_sorted(left, right, flags, language) + 2));
 }
 
 // Windows date and time pictures: d dd ddd dddd M MM MMM MMMM y yy yyyy and quoted literals; h hh H HH m mm s ss t tt.
@@ -641,14 +598,17 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		else
 			call.ret(uint32_t(compare()));
 	};
-	registry.add("lstrcmpW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0], 1 << 24), call.wide(call[1], 1 << 24), 0); }); });
-	registry.add("lstrcmpiW", 2, [ordered](ApiCall &call) { ordered(call, [&] { return collate(call.wide(call[0], 1 << 24), call.wide(call[1], 1 << 24), 1); }); });
-	registry.add("lstrcmpiA", 2, [ordered](ApiCall &call) {
-		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0], 1 << 24), system_ansi_page()), decode_ansi(call.narrow(call[1], 1 << 24), system_ansi_page()), 1); });
-	});
-	registry.add("lstrcmpA", 2, [ordered](ApiCall &call) {
-		ordered(call, [&] { return collate(decode_ansi(call.narrow(call[0], 1 << 24), system_ansi_page()), decode_ansi(call.narrow(call[1], 1 << 24), system_ansi_page()), 0); });
-	});
+	for (const auto &[name, flags] : {std::pair("lstrcmpW", 0U), std::pair("lstrcmpiW", 1U)})
+		registry.add(name, 2, [ordered, flags](ApiCall &call) {
+			ordered(call, [&] { return compare_sorted(call.wide(call[0], 1 << 24), call.wide(call[1], 1 << 24), flags, user_language()); });
+		});
+	for (const auto &[name, flags] : {std::pair("lstrcmpA", 0U), std::pair("lstrcmpiA", 1U)})
+		registry.add(name, 2, [ordered, flags](ApiCall &call) {
+			ordered(call, [&] {
+				const auto left = decode_ansi(call.narrow(call[0], 1 << 24), system_ansi_page()), right = decode_ansi(call.narrow(call[1], 1 << 24), system_ansi_page());
+				return compare_sorted(left, right, flags, user_language());
+			});
+		});
 
 	registry.add("WideCharToMultiByte", 8, [&, ansi_page](ApiCall &call) {
 		const uint32_t page = ansi_page(call.u32(0));
@@ -667,12 +627,13 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 			encoded = encode_utf8(source, true);
 			while (fits && fits < encoded.size() && (uint8_t(encoded[fits]) & 0xc0) == 0x80)
 				--fits;
-		} else if (const auto *single = native_single_byte_page(page)) {
-			// WC_NO_BEST_FIT_CHARS keeps only characters the page has a byte of their own for.
+		} else if (const auto *single = native_single_byte_page(page); single || page == 1252 || page == 28591 || page == 20127) {
+			// WC_NO_BEST_FIT_CHARS keeps only characters the page has a byte of their own for; the caller's default replaces the others.
 			const bool exact = call.u32(1) & 0x400;
+			const char fallback = call[6] ? char(call.read(call[6], 1)[0]) : '?';
 			for (const auto character : source) {
-				const auto byte = encode_single_byte(*single, character, exact);
-				encoded.push_back(byte < 0 ? '?' : char(byte));
+				const auto byte = single ? encode_single_byte(*single, character, exact) : encode_latin(page, character, exact);
+				encoded.push_back(byte < 0 ? fallback : char(byte));
 				replaced |= byte < 0;
 			}
 		} else if (const auto *dbcs = native_double_byte_page(page)) {
@@ -699,11 +660,6 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 				if (encoded.size() <= size_t(capacity))
 					fits = encoded.size();
 			}
-		} else if (page == 1252 || page == 28591 || page == 20127) {
-			encoded = encode_ansi(source, 1252);
-			for (size_t at = 0; at < source.size(); ++at)
-				if (source[at] > 0xff && !(source[at] >= 0x2013 && source[at] <= 0x2122) && encoded[at] == '?')
-					replaced = true;
 		} else {
 			call.fail(87);
 			return;
@@ -726,26 +682,25 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 
 	registry.add("CompareStringW", 6, [](ApiCall &call) {
 		const auto left = counted_wide(call, call[2], call.i32(3)), right = counted_wide(call, call[4], call.i32(5));
-		call.ret(uint32_t(collate(left, right, call.u32(1)) + 2));
+		answer_comparison(call, left, right, call.u32(1), language_of(call.u32(0)));
 	});
 	registry.add("CompareStringA", 6, [](ApiCall &call) {
 		const auto left = decode_ansi(counted_narrow(call, call[2], call.i32(3)), system_ansi_page());
 		const auto right = decode_ansi(counted_narrow(call, call[4], call.i32(5)), system_ansi_page());
-		call.ret(uint32_t(collate(left, right, call.u32(1)) + 2));
+		answer_comparison(call, left, right, call.u32(1), language_of(call.u32(0)));
 	});
 	registry.add("CompareStringEx", 9, [](ApiCall &call) {
 		const auto left = counted_wide(call, call[2], call.i32(3)), right = counted_wide(call, call[4], call.i32(5));
-		call.ret(uint32_t(collate(left, right, call.u32(1)) + 2));
+		answer_comparison(call, left, right, call.u32(1), language_named(call, call[0]));
 	});
 	// Where one text occurs in another, as the comparison flags make them equal: FIND_STARTSWITH and FIND_ENDSWITH test only the start
 	// or the end, FIND_FROMEND looks for the last occurrence. The index is returned and the length found stored; -1 when it is not there.
-	const auto find_string = [](ApiCall &call, uint32_t flags, size_t source_at, size_t value_at, uint64_t found_at) {
-		if (!call[source_at] || !call[value_at]) {
+	const auto find_string = [](ApiCall &call, uint32_t flags, SortingLanguage language) {
+		if (!call[2] || !call[4]) {
 			call.fail(87, uint64_t(int64_t(-1)));
 			return;
 		}
-		const auto source = counted_wide(call, call[source_at], call.i32(source_at + 1));
-		const auto value = counted_wide(call, call[value_at], call.i32(value_at + 1));
+		const auto source = counted_wide(call, call[2], call.i32(3)), value = counted_wide(call, call[4], call.i32(5));
 		const uint32_t compare = flags & ~0xf00000U;
 		const auto matches = [&](size_t at) { return collate(source.substr(at, value.size()), value, compare) == 0; };
 		int64_t index = -1;
