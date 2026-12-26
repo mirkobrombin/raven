@@ -602,3 +602,74 @@ COMPARED(<)
 COMPARED(<=)
 COMPARED(>)
 COMPARED(>=)
+
+#define STRING_OF(E) basic_string<E, char_traits<E>, allocator<E>>
+#define JOIN(E, left_type, right_type) \
+	template __declspec(dllexport) STRING_OF(E) __cdecl operator+<E, char_traits<E>, allocator<E>>(left_type, right_type);
+#define COMPARE(E, sign) \
+	template __declspec(dllexport) bool __cdecl operator sign<E, char_traits<E>, allocator<E>>(const STRING_OF(E) &, const STRING_OF(E) &); \
+	template __declspec(dllexport) bool __cdecl operator sign<E, char_traits<E>, allocator<E>>(const STRING_OF(E) &, const E *); \
+	template __declspec(dllexport) bool __cdecl operator sign<E, char_traits<E>, allocator<E>>(const E *, const STRING_OF(E) &);
+#define OPERATORS(E) \
+	JOIN(E, const STRING_OF(E) &, const STRING_OF(E) &) \
+	JOIN(E, const STRING_OF(E) &, const E *) \
+	JOIN(E, const STRING_OF(E) &, E) \
+	JOIN(E, const E *, const STRING_OF(E) &) \
+	JOIN(E, E, const STRING_OF(E) &) \
+	COMPARE(E, ==) \
+	COMPARE(E, !=) \
+	COMPARE(E, <) \
+	COMPARE(E, <=) \
+	COMPARE(E, >) \
+	COMPARE(E, >=)
+OPERATORS(char)
+OPERATORS(unsigned short)
+OPERATORS(wchar_t)
+
+template <>
+class __declspec(dllexport) allocator<void> {
+public:
+	allocator() throw() {}
+	allocator(const allocator &) throw() {}
+	allocator &operator=(const allocator &) { return *this; }
+};
+
+template <class E, class T>
+class ostreambuf_iterator {
+public:
+	ostreambuf_iterator(const ostreambuf_iterator &) = default;
+
+	bool failed;
+	void *buffer;
+};
+
+}
+
+// Puts letters where an iterator over a stream's buffer stands, in vc2008.cpp.
+void __cdecl raven_put_letters(void *iterator, const char *letters, size_t count);
+void __cdecl raven_put_letters(void *iterator, const unsigned short *letters, size_t count);
+void __cdecl raven_put_letters(void *iterator, const wchar_t *letters, size_t count);
+
+namespace std {
+
+// The one function of this class that names an iterator over strings of the time.
+template <class E, class I>
+class money_put {
+private:
+	__declspec(dllexport) static I __cdecl _Put(I target, _String_const_iterator<E, char_traits<E>, allocator<E>> letters, size_t count)
+	{
+		raven_put_letters(&target, letters.place, count);
+		return target;
+	}
+};
+#define PUT_BY(E) ostreambuf_iterator<E, char_traits<E>>
+#define PUT_LETTERS(E) \
+	template __declspec(dllexport) PUT_BY(E) __cdecl money_put<E, PUT_BY(E)>::_Put(PUT_BY(E), \
+		_String_const_iterator<E, char_traits<E>, allocator<E>>, size_t);
+PUT_LETTERS(char)
+PUT_LETTERS(unsigned short)
+PUT_LETTERS(wchar_t)
+
+}
+
+#endif
