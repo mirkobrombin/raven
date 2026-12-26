@@ -80,3 +80,93 @@ static void free_handle(UINT kind, HANDLE handle)
 	}
 	GlobalFree(handle);
 }
+
+/* Remembers a handle for a format in place of the one there was, which is freed; without a handle only that. */
+static void keep(UINT format, UINT kind, ULONGLONG serial, HANDLE handle)
+{
+	struct kept **at, *old;
+	struct kept *const entry = handle ? take(sizeof(*entry)) : NULL;
+	AcquireSRWLockExclusive(&kept_lock);
+	for (at = &every_kept; *at && (*at)->format != format; at = &(*at)->next)
+		;
+	if ((old = *at))
+		*at = old->next;
+	if (entry) {
+		entry->next = every_kept;
+		entry->format = format;
+		entry->kind = kind;
+		entry->serial = serial;
+		entry->handle = handle;
+		every_kept = entry;
+	}
+	ReleaseSRWLockExclusive(&kept_lock);
+	/* What lies there is not the program's to delete any more. */
+	if (entry && (kind == KIND_BITMAP || kind == KIND_PALETTE))
+		RavenClipboardHold(handle, TRUE);
+	if (!old)
+		return;
+	if (old->handle != handle)
+		free_handle(old->kind, old->handle);
+	drop(old);
+}
+
+/* Frees what is remembered: all of it, or only what lies in memory. */
+static void forget(BOOL graphics)
+{
+	struct kept **at = &every_kept, *gone = NULL;
+	AcquireSRWLockExclusive(&kept_lock);
+	while (*at) {
+		struct kept *const entry = *at;
+		if (!graphics && entry->kind != KIND_MEMORY && entry->kind != KIND_PICTURE) {
+			at = &entry->next;
+			continue;
+		}
+		*at = entry->next;
+		entry->next = gone;
+		gone = entry;
+	}
+	ReleaseSRWLockExclusive(&kept_lock);
+	while (gone) {
+		struct kept *const entry = gone;
+		gone = entry->next;
+		free_handle(entry->kind, entry->handle);
+		drop(entry);
+	}
+}
+
+static HANDLE remembered(UINT format, ULONGLONG serial)
+{
+	const struct kept *entry;
+	HANDLE handle = NULL;
+	UINT kind = 0;
+	AcquireSRWLockShared(&kept_lock);
+	for (entry = every_kept; entry; entry = entry->next)
+		if (entry->format == format && entry->serial == serial) {
+			handle = entry->handle;
+			kind = entry->kind;
+		}
+	ReleaseSRWLockShared(&kept_lock);
+	/* A program may delete the bitmap or the palette it gave away, which is then made again. */
+	return (kind == KIND_BITMAP || kind == KIND_PALETTE) && !GetObjectType(handle) ? NULL : handle;
+}
+
+/* ---- pictures in memory ---- */
+
+static UINT colours_of(const BITMAPINFOHEADER *header)
+{
+	return header->biBitCount > 8 ? header->biClrUsed : header->biClrUsed ? header->biClrUsed : 1u << header->biBitCount;
+}
+
+/* Where the pixels begin, after the masks that follow a short header and the colours; 0 when the picture is not whole. */
+static UINT pixels_at(const BYTE *dib, UINT size)
+{
+	const BITMAPINFOHEADER *const header = (const BITMAPINFOHEADER *)dib;
+	ULONGLONG at, pixels;
+	if (size < sizeof(*header) || header->biSize < sizeof(*header) || header->biSize > size || header->biWidth <= 0 || !header->biHeight || colours_of(header) > 65536)
+		return 0;
+	at = header->biSize + (header->biSize == sizeof(*header) && header->biCompression == BI_BITFIELDS ? 12 : 0) + colours_of(header) * sizeof(RGBQUAD);
+	pixels = (ULONGLONG)((ULONGLONG)header->biWidth * header->biBitCount + 31) / 32 * 4 * (header->biHeight < 0 ? -(LONGLONG)header->biHeight : header->biHeight);
+	if (header->biCompression != BI_RGB && header->biCompression != BI_BITFIELDS)
+		pixels = header->biSizeImage;
+	return at + pixels <= size ? (UINT)at : 0;
+}
