@@ -285,3 +285,94 @@ static void offer_group(search *seek, UINT group)
 	case GROUP_UDP: offer_udp(seek); break;
 	}
 }
+
+/* ---- Answers ---- */
+
+static BOOL store(SnmpVarBind *binding, const UINT *ids, UINT count, const value *given)
+{
+	UINT nothing[2] = {0, 0};
+	SnmpVarBind made = {.value = {.asnType = ASN_NULL}};
+	AsnObjectIdentifier name = {count, (UINT *)ids}, details = {2, nothing};
+	if (!SnmpUtilOidCpy(&made.name, &name))
+		return FALSE;
+	if (given) {
+		made.value.asnType = given->type;
+		if (given->type == ASN_OCTETSTRING || given->type == ASN_IPADDRESS) {
+			if (!(made.value.asnValue.string.stream = SnmpUtilMemAlloc(given->size + 1u))) {
+				SnmpUtilVarBindFree(&made);
+				return FALSE;
+			}
+			CopyMemory(made.value.asnValue.string.stream, given->bytes, given->size);
+			made.value.asnValue.string.length = given->size;
+			made.value.asnValue.string.dynamic = TRUE;
+		} else if (given->type == ASN_OBJECTIDENTIFIER) {
+			if (!SnmpUtilOidCpy(&made.value.asnValue.object, &details)) {
+				made.value.asnType = ASN_NULL;
+				SnmpUtilVarBindFree(&made);
+				return FALSE;
+			}
+		} else
+			made.value.asnValue.gauge = given->number;
+	}
+	SnmpUtilVarBindFree(binding);
+	*binding = made;
+	return TRUE;
+}
+
+/* The next name after the one given. One that no group has any more gets the name behind the group, which another agent answers. */
+static INT answer_next(SnmpVarBind *binding)
+{
+	UINT past[ARRAYSIZE(base) + 1];
+	CopyMemory(past, base, sizeof base);
+	for (UINT at = 0; at < ARRAYSIZE(groups); ++at) {
+		past[ARRAYSIZE(base)] = groups[at] + 1;
+		if (compare(binding->name.ids, binding->name.idLength, past, ARRAYSIZE(past)) >= 0 && at + 1 < ARRAYSIZE(groups))
+			continue;
+		search seek = {.wanted = &binding->name, .after = TRUE};
+		offer_group(&seek, groups[at]);
+		return (seek.count ? store(binding, seek.best, seek.count, &seek.found) : store(binding, past, ARRAYSIZE(past), NULL)) ? 0 : NO_SUCH_NAME;
+	}
+	return 0;
+}
+
+static INT answer_same(SnmpVarBind *binding)
+{
+	if (binding->name.idLength <= ARRAYSIZE(base) || compare(binding->name.ids, ARRAYSIZE(base), base, ARRAYSIZE(base)))
+		return 0;
+	search seek = {.wanted = &binding->name};
+	offer_group(&seek, binding->name.ids[ARRAYSIZE(base)]);
+	return seek.count && store(binding, seek.best, seek.count, &seek.found) ? 0 : NO_SUCH_NAME;
+}
+
+/* ---- What the service calls ---- */
+
+static AsnObjectIdentifier region(UINT at)
+{
+	static UINT names[ARRAYSIZE(groups)][ARRAYSIZE(base) + 1];
+	CopyMemory(names[at], base, sizeof base);
+	names[at][ARRAYSIZE(base)] = groups[at];
+	return (AsnObjectIdentifier){ARRAYSIZE(names[at]), names[at]};
+}
+
+EXPORT BOOL WINAPI SnmpExtensionInit(DWORD started, HANDLE *trap, AsnObjectIdentifier *first)
+{
+	static HANDLE event;
+	(void)started;
+	if (!event)
+		event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	*trap = event;
+	*first = region(0);
+	InterlockedExchange(&told, 1);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI SnmpExtensionInitEx(AsnObjectIdentifier *next)
+{
+	const LONG at = InterlockedIncrement(&told) - 1;
+	if (at < 1 || at >= (LONG)ARRAYSIZE(groups)) {
+		*next = (AsnObjectIdentifier){0, NULL};
+		return FALSE;
+	}
+	*next = region(at);
+	return TRUE;
+}
