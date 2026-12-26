@@ -141,3 +141,92 @@ static const line lines[] = {
 	{"right clusters", 5, 4, TRUE, {3, 3, 2, 1, 1}, {10, 2, 9, 12}, {0, 1, 1, 1}},
 	{"right wide", 3, 2, TRUE, {1, 1, 0}, {7, 15}, {1, 1}}
 };
+
+static void places(void)
+{
+	for (int at = 0; at < ARRAYSIZE(lines); ++at) {
+		const line *const one = &lines[at];
+		SCRIPT_VISATTR kinds[8] = {0};
+		SCRIPT_ANALYSIS a = {0};
+		a.fRTL = a.fLayoutRTL = one->right;
+		a.s.uBidiLevel = one->right;
+		for (int glyph = 0; glyph < one->glyphs; ++glyph) {
+			kinds[glyph].fClusterStart = one->starts[glyph];
+			kinds[glyph].uJustification = SCRIPT_JUSTIFY_CHARACTER;
+		}
+		for (int order = 0; order < (one->right ? 1 : 2); ++order) {
+			a.fLogicalOrder = order;
+			note("%s %d x", one->name, order);
+			for (int position = -1; position <= one->characters + 1; ++position)
+				for (int edge = 0; edge < 2; ++edge) {
+					int x = -77;
+					const HRESULT status = ScriptCPtoX(position, edge, one->characters, one->glyphs, one->clusters, kinds, one->advances, &a, &x);
+					note(" %x/%d", (UINT)status, x);
+				}
+			note("\n");
+			note("%s %d at", one->name, order);
+			for (int x = -3; x <= 40; ++x) {
+				int position = -77, trailing = -77;
+				const HRESULT status = ScriptXtoCP(x, one->characters, one->glyphs, one->clusters, kinds, one->advances, &a, &position, &trailing);
+				if (status)
+					note(" %x", (UINT)status);
+				note(" %d.%d", position, trailing);
+			}
+			note("\n");
+			int widths[8] = {0};
+			note("%s", one->name);
+			note(" %d", order);
+			note(" widths %x", (UINT)ScriptGetLogicalWidths(&a, one->characters, one->glyphs, one->advances, one->clusters, kinds, widths));
+			for (int character = 0; character < one->characters; ++character)
+				note(" %d", widths[character]);
+			int wanted[8] = {20, 1, 9, 4, 30}, justified[8] = {0};
+			ABC box = {1, 40, 2};
+			note(" applied %x", (UINT)ScriptApplyLogicalWidth(wanted, one->characters, one->glyphs, one->clusters, kinds, one->advances, &a, &box, justified));
+			for (int glyph = 0; glyph < one->glyphs; ++glyph)
+				note(" %d", justified[glyph]);
+			note(" box %d %d %d\n", box.abcA, box.abcB, box.abcC);
+		}
+	}
+}
+
+static void properties(void)
+{
+	static const LCID locales[] = {MAKELANGID(LANG_ENGLISH, 1), MAKELANGID(LANG_ARABIC, 1), MAKELANGID(LANG_THAI, 1), MAKELANGID(LANG_HINDI, 1), MAKELANGID(LANG_PERSIAN, 1), MAKELANGID(LANG_HEBREW, 1), LOCALE_USER_DEFAULT};
+	for (int at = 0; at < ARRAYSIZE(locales); ++at) {
+		SCRIPT_DIGITSUBSTITUTE digits = {0};
+		SCRIPT_CONTROL control = {0};
+		SCRIPT_STATE state = {0};
+		const HRESULT status = ScriptRecordDigitSubstitution(locales[at], &digits);
+		note("digits %d %x %x", at, (UINT)status, digits.NationalDigitLanguage);
+		note(" %x %d", digits.TraditionalDigitLanguage, digits.DigitSubstitute);
+		note(" applied %x", (UINT)ScriptApplyDigitSubstitution(&digits, &control, &state));
+		note(" %x %d%d", control.uDefaultLanguage, control.fContextDigits, state.fDigitSubstitute);
+		for (int kind = 0; kind < 5; ++kind) {
+			digits.DigitSubstitute = kind;
+			ZeroMemory(&control, sizeof control);
+			ZeroMemory(&state, sizeof state);
+			note(" %x", (UINT)ScriptApplyDigitSubstitution(&digits, &control, &state));
+			note(":%x %d%d", control.uDefaultLanguage, control.fContextDigits, state.fDigitSubstitute);
+		}
+		note("\n");
+	}
+}
+
+/* Which texts are complex, by their first character. */
+static void complex(void)
+{
+	static const DWORD flags[] = {SIC_COMPLEX, SIC_ASCIIDIGIT, SIC_NEUTRAL};
+	for (int kind = 0; kind < ARRAYSIZE(flags); ++kind) {
+		HRESULT last = 0;
+		int first = 0;
+		for (int unit = 0; unit <= 0x10000; ++unit) {
+			const WCHAR text = (WCHAR)unit;
+			const HRESULT now = unit < 0x10000 ? ScriptIsComplex(&text, 1, flags[kind]) : -1;
+			if (unit && now != last) {
+				note("complex %x: %x-%x %x\n", flags[kind], first, unit - 1, (UINT)last);
+				first = unit;
+			}
+			last = now;
+		}
+	}
+}
