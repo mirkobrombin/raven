@@ -1805,6 +1805,7 @@
         "native/guest/raven-small/snmpapi.c",
         "native/guest/raven-small/snmpmessage.c",
         "native/guest/raven-small/snmpmessage.h",
+        "native/guest/raven-small/snmpvalues.h",
         "native/guest/raven-small/softpub.def",
         "native/guest/raven-small/srclient.def",
         "native/guest/raven-small/srvcli.def",
