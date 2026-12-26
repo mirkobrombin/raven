@@ -652,3 +652,28 @@ bool _Condition_variable::wait_for(critical_section &section, unsigned int milli
 	section.lock();
 	return told;
 }
+
+void _Condition_variable::notify_one()
+{
+	critical_section::scoped_lock hold(lock_);
+	if (Waiter *waiter = first_) {
+		first_ = waiter->next;
+		ThreadContext::tell(*waiter);
+	}
+}
+
+void _Condition_variable::notify_all()
+{
+	critical_section::scoped_lock hold(lock_);
+	Waiter *waiter = first_;
+	first_ = nullptr;
+	while (waiter) {
+		Waiter *next = waiter->next;
+		ThreadContext::tell(*waiter);
+		waiter = next;
+	}
+}
+
+}
+
+}
