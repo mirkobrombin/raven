@@ -783,3 +783,99 @@ static void take_step(byte_reader *from, DWORD flag, int *x, int *y)
 		*y = with_sign(flag >> 1, get16(bytes + 2));
 	}
 }
+
+static BYTE write_step(byte_buffer *out, int x, int y)
+{
+	const int across = x < 0 ? -x : x, up = y < 0 ? -y : y;
+	const BYTE signs = (x >= 0) | (y >= 0) << 1;
+	if (!x && up < 1280) {
+		buffer_byte(out, up);
+		return (BYTE)((up & 0xf00) >> 7 | (y >= 0));
+	}
+	if (!y && across < 1280) {
+		buffer_byte(out, across);
+		return (BYTE)(10 + ((across & 0xf00) >> 7 | (x >= 0)));
+	}
+	if (across && up && across < 65 && up < 65) {
+		buffer_byte(out, ((across - 1) & 15) << 4 | ((up - 1) & 15));
+		return (BYTE)(20 + ((across - 1) & 0x30) + (((up - 1) & 0x30) >> 2) + signs);
+	}
+	if (across && up && across < 769 && up < 769) {
+		buffer_byte(out, across - 1);
+		buffer_byte(out, up - 1);
+		return (BYTE)(84 + 12 * ((across - 1) >> 8) + 4 * ((up - 1) >> 8) + signs);
+	}
+	if (across < 4096 && up < 4096) {
+		buffer_byte(out, across >> 4);
+		buffer_byte(out, (across & 15) << 4 | up >> 8);
+		buffer_byte(out, up);
+		return (BYTE)(120 + signs);
+	}
+	buffer_word(out, across);
+	buffer_word(out, up);
+	return (BYTE)(124 + signs);
+}
+
+static box box_of(const point *points, DWORD count)
+{
+	box around = {0};
+	for (DWORD at = 0; at < count; ++at) {
+		if (!at || points[at].x < around.left)
+			around.left = points[at].x;
+		if (!at || points[at].x > around.right)
+			around.right = points[at].x;
+		if (!at || points[at].y < around.bottom)
+			around.bottom = points[at].y;
+		if (!at || points[at].y > around.top)
+			around.top = points[at].y;
+	}
+	return around;
+}
+
+static void write_box(byte_buffer *out, const box *around)
+{
+	buffer_word(out, around->left);
+	buffer_word(out, around->bottom);
+	buffer_word(out, around->right);
+	buffer_word(out, around->top);
+}
+
+/* The three streams of a font. */
+typedef struct {
+	byte_reader outlines, pushed, code;
+	pushed_values values;
+	point_room points;
+} outline_reader;
+
+static BOOL write_instructions(outline_reader *self, byte_buffer *glyf)
+{
+	const DWORD pushed = take_count(&self->outlines), size = take_count(&self->outlines), begun = glyf->size;
+	buffer_word(glyf, 0);
+	if (!read_pushed(&self->pushed, pushed, &self->values))
+		return FALSE;
+	write_pushing(glyf, &self->values);
+	const BYTE *const code = take(&self->code, size);
+	if (self->code.overrun)
+		return FALSE;
+	buffer_add(glyf, code, size);
+	if (glyf->failed || glyf->size - begun - 2 > 0xffff)
+		return FALSE;
+	put16(glyf->bytes + begun, glyf->size - begun - 2);
+	return TRUE;
+}
+
+/* The records of the parts of a glyph made of others. Returns whether instructions follow. */
+static BOOL copy_parts(byte_reader *from, byte_buffer *out)
+{
+	DWORD flags = PART_MORE;
+	BOOL instructions = FALSE;
+	while (flags & PART_MORE && !from->overrun) {
+		const BYTE *const record = take(from, 4);
+		flags = get16(record);
+		buffer_add(out, record, 4);
+		const DWORD more = (flags & PART_WORDS ? 4 : 2) + (flags & PART_SCALE ? 2 : flags & PART_TWO_SCALES ? 4 : flags & PART_MATRIX ? 8 : 0);
+		buffer_add(out, take(from, more), more);
+		instructions |= (flags & PART_INSTRUCTIONS) != 0;
+	}
+	return instructions;
+}
