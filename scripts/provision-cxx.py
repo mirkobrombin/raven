@@ -148,6 +148,84 @@ def compiler_environment(arch):
     return dict(line.split("=", 1) for line in said.splitlines() if "=" in line and not line.startswith("="))
 
 
+def change_for_older(source, target):
+    """Copies the library's headers and sources with the changes an older version needs."""
+    shutil.rmtree(target, ignore_errors=True)
+    for folder in ("inc", "src"):
+        shutil.copytree(source / "stl" / folder, target / folder)
+    for pattern, old, new, count in OLDER_CHANGES:
+        made = 0
+        for path in target.glob(pattern):
+            if path.is_file():
+                text, times = re.subn(old, lambda _: new, path.read_text(encoding="utf-8"))
+                if times:
+                    path.write_text(text, encoding="utf-8")
+                made += times
+        if not made or (count is not None and made != count):
+            raise SystemExit(f"{pattern}: {old!r} is there {made} times, not {count}")
+
+
+def listed_sources(source, name):
+    """The files a list of upstream's CMakeLists.txt names."""
+    text = (source / "stl/CMakeLists.txt").read_text(encoding="utf-8")
+    block = re.search(rf"^set\({name}\n(.*?)^\)", text, re.S | re.M).group(1)
+    return [Path(line).stem for line in re.findall(r"src/(\w+\.cpp)", block)]
+
+
+def tool_runner(env):
+    """Runs a tool of the compiler, without its banner, in a folder."""
+    def run(name, *arguments, folder):
+        tool = shutil.which(name, path=env.get("PATH") or env.get("Path"))
+        subprocess.run([tool, "/nologo", *map(str, arguments)], env=env, check=True, cwd=folder)
+
+    return run
+
+
+def build_concurrency(build, output, env):
+    """Builds concrt140.dll, whose import library stays in the build's folder."""
+    run = tool_runner(env)
+    shutil.rmtree(build, ignore_errors=True)
+    build.mkdir(parents=True)
+    run("cl", "/c", "/MP", "/O2", "/MD", "/EHsc", "/W3", "/std:c++17", "/D_CONCRTIMP=__declspec(dllexport)", "/D_CRTIMP2=", "/DNOMINMAX",
+        *sorted(CONCURRENCY_PARTS.glob("*.cpp")), folder=build)
+    run("link", "/dll", "/release", "/opt:ref,icf", f"/out:{output / 'concrt140.dll'}", "/implib:concrt140.lib", *sorted(build.glob("*.obj")), folder=build)
+
+
+def build_older(source, build, output, env, arch, version, concurrency, test):
+    """Builds msvcp<version>.dll over the C runtime of the same version, whose import library is made from the names in its definition file."""
+    run = tool_runner(env)
+    tree = build / "tree"
+    change_for_older(source, tree)
+    library = [name for name in listed_sources(source, "SOURCES") + ["instances"] if name not in OLDER_LEFT_OUT]
+    extra = [name for name in listed_sources(source, "IMPLIB_SOURCES") + ["winapisupp"] if name not in OLDER_LEFT_OUT]
+    tools = Path(env.get("VCToolsInstallDir") or env["VCTOOLSINSTALLDIR"])
+    flags = ["/c", "/MP", "/O2", "/Gy", "/W3", "/Zp8", "/std:c++latest", "/permissive-", "/Zc:preprocessor", "/Zc:threadSafeInit-", "/Zc:sizedDealloc-",
+             "/Zl", "/GS-", "/EHsc", "/d2FH4-", "/D_CRTBLD", "/D_VCRT_ALLOW_INTERNALS", "/D_HAS_OLD_IOSTREAMS_MEMBERS=1", "/DCRTDLL2", "/D_DLL",
+             "/D_NO_CRT_STDIO_INLINE", "/D_USE_STD_VECTOR_ALGORITHMS=0", "/D_X86_" if arch == "x86" else "/D_AMD64_", f"/DRAVEN_CXX_VERSION={version}",
+             f"/FI{OLDER_PARTS / 'older.h'}", f"/I{tree / 'inc'}", f"/I{tree / 'src'}", f"/I{tools / 'crt/src/vcruntime'}"]
+    for folder, files in (("library", [tree / "src" / f"{name}.cpp" for name in library]), ("extra", [tree / "src" / f"{name}.cpp" for name in extra]),
+                          ("own", sorted(OLDER_PARTS.glob("*.cpp")))):
+        objects = build / folder
+        objects.mkdir(parents=True, exist_ok=True)
+        run("cl", *flags, *files, folder=objects)
+    run("lib", "/out:extra.lib", *sorted((build / "extra").glob("*.obj")), folder=build)
+    machine = {"x64": "X64", "x86": "X86"}[arch]
+    name = f"msvcp{version}"
+    definition = build / f"{name}.def"
+    definition.write_text((OLDER_PARTS / f"{name}.def").read_text() + (OLDER_PARTS / f"{name}-{arch}.def").read_text())
+    run("lib", f"/machine:{machine}", f"/def:{OLDER_PARTS / f'msvcr{version}.def'}", f"/out:msvcr{version}.lib", folder=build)
+    run("link", "/dll", "/nodefaultlib", "/release", "/opt:ref,icf", "/largeaddressaware", "/safeseh:no" if arch == "x86" else "/dynamicbase",
+        "/entry:raven_library_entry", f"/machine:{machine}", f"/def:{definition}", f"/out:{output / name}.dll", f"/implib:{name}.lib",
+        *sorted((build / "library").glob("*.obj")), *sorted((build / "own").glob("*.obj")), "extra.lib", concurrency, f"msvcr{version}.lib",
+        "msvcrt.lib", "kernel32.lib", folder=build)
+    # The program that tests it sees the library through the same headers.
+    client = ROOT / "testdata/native_loader" / "cxx_2013_client.cpp"
+    seen = [flag for flag in flags if flag not in ("/MP", "/D_CRTBLD", "/DCRTDLL2")]
+    run("cl", *seen, client, f"/Fo{build / 'client.obj'}", folder=build)
+    run("link", "/nodefaultlib", "/release", "/entry:cxx_2013_entry", "/subsystem:console", f"/machine:{machine}", f"/out:{test / 'cxx-2013.exe'}",
+        "client.obj", build / "own" / "runtime.obj", build / "own" / "streams.obj", "extra.lib", f"{name}.lib", f"msvcr{version}.lib", "msvcrt.lib", "kernel32.lib", "user32.lib", folder=build)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build Microsoft's C++ standard library from source on Windows")
     parser.add_argument("--arch", choices=sorted(FOLDERS), required=True)
@@ -166,13 +244,17 @@ def main():
     subprocess.run([tool, "--build", str(build), "--target", *LIBRARIES], env=env, check=True)
     for name in LIBRARIES.values():
         shutil.copy2(build / "out" / "bin" / FOLDERS[args.arch] / name, output / name)
-    for notice in ("LICENSE.txt", "NOTICE.txt"):
-        shutil.copy2(source / notice, output / notice)
     test = output / "test"
     test.mkdir()
+    build_concurrency(source / "concurrency", output, env)
+    build_older(source, source / "older120", output, env, args.arch, 120, source / "concurrency/concrt140.lib", test)
+    for notice in ("LICENSE.txt", "NOTICE.txt"):
+        shutil.copy2(source / notice, output / notice)
     compiler = shutil.which("cl", path=env.get("PATH") or env.get("Path"))
-    subprocess.run([compiler, "/nologo", "/std:c++20", "/O2", "/MD", "/EHsc", "/W3", str(CLIENT), f"/Fe{test / 'cxx-library.exe'}", f"/Fo{build / 'client.obj'}",
-                    "/link", "/subsystem:console"], env=env, check=True)
+    for name, standard in CLIENTS.items():
+        client = ROOT / "testdata/native_loader" / f"{name.replace('-', '_')}_client.cpp"
+        subprocess.run([compiler, "/nologo", f"/std:{standard}", "/O2", "/MD", "/EHsc", "/W3", str(client), f"/Fe{test / name}.exe",
+                        f"/Fo{build / 'client.obj'}", "/link", "/subsystem:console"], env=env, check=True)
     version = subprocess.run([compiler], env=env, capture_output=True, text=True, errors="replace").stderr.splitlines()[0]
     record = dict(repository=REPOSITORY, tag=TAG, commit=COMMIT, boost_math=math, architecture=args.arch, compiler=version,
                   files={path.relative_to(output).as_posix(): digest(path) for path in sorted(output.rglob("*")) if path.is_file()})
