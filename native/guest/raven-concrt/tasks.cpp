@@ -92,3 +92,101 @@ void signal_beacons(const Collection *collection)
 		if (is_within(beacon->collection, collection))
 			InterlockedIncrement(&beacon->signals);
 }
+
+void cancel(Collection *collection)
+{
+	for (;;) {
+		void *now = collection->outcome;
+		if (reinterpret_cast<ULONG_PTR>(now) & cancelled)
+			return;
+		void *next = reinterpret_cast<void *>(reinterpret_cast<ULONG_PTR>(now) | cancelled);
+		if (InterlockedCompareExchangePointer(&collection->outcome, next, now) == now)
+			break;
+	}
+	signal_beacons(collection);
+}
+
+// The first exception of a group is the one its waiter gets.
+void keep_exception(Collection *collection)
+{
+	auto *kept = new std::exception_ptr(std::current_exception());
+	for (;;) {
+		void *now = collection->outcome;
+		if (reinterpret_cast<ULONG_PTR>(now) & ~flags) {
+			delete kept;
+			break;
+		}
+		void *next = reinterpret_cast<void *>(reinterpret_cast<ULONG_PTR>(now) | reinterpret_cast<ULONG_PTR>(kept));
+		if (InterlockedCompareExchangePointer(&collection->outcome, next, now) == now)
+			break;
+	}
+	cancel(collection);
+}
+
+void run_body(Collection *collection, Chore *chore)
+{
+	ThreadContext *context = current_context();
+	Collection *before = context->collection;
+	context->collection = collection;
+	try {
+		if (!is_cancelled(collection))
+			chore->function(chore);
+	} catch (const Concurrency::details::_Interruption_exception &) {
+	} catch (...) {
+		keep_exception(collection);
+	}
+	context->collection = before;
+}
+
+void count_one(Collection *collection)
+{
+	Guard hold(lock_of(collection));
+	if (InterlockedDecrement(&collection->pending) || collection->waiting == not_waited)
+		return;
+	Waiter *waiter = collection->waiters;
+	collection->waiters = nullptr;
+	while (waiter) {
+		Waiter *next = waiter->next;
+		ThreadContext::tell(*waiter);
+		waiter = next;
+	}
+}
+
+void take_ownership(Collection *collection)
+{
+	if (collection->owner)
+		return;
+	ThreadContext *context = current_context();
+	collection->parent = context->collection;
+	collection->owner = context;
+}
+
+void __cdecl run_wrapped(Concurrency::details::_UnrealizedChore *program_chore)
+{
+	Chore *chore = reinterpret_cast<Chore *>(program_chore);
+	Collection *collection = chore->collection;
+	const bool owned = chore->runtime_owns;
+	run_body(collection, chore);
+	chore->collection = nullptr;
+	if (owned)
+		delete reinterpret_cast<Deletable *>(chore);
+	count_one(collection);
+}
+
+void schedule(Collection *collection, Concurrency::details::_UnrealizedChore *program_chore)
+{
+	Chore *chore = reinterpret_cast<Chore *>(program_chore);
+	if (chore->collection)
+		throw Concurrency::invalid_multiple_scheduling();
+	take_ownership(collection);
+	chore->collection = collection;
+	chore->wrapper = run_wrapped;
+	InterlockedIncrement(&collection->pending);
+	try {
+		current_engine()->submit(nullptr, chore, collection, current_context()->group);
+	} catch (...) {
+		chore->collection = nullptr;
+		InterlockedDecrement(&collection->pending);
+		throw;
+	}
+}
