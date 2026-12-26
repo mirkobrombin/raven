@@ -150,3 +150,101 @@ static BOOL add_one(DATABLOCK_HEADER **list, DWORD size, DWORD signature)
 	((DATABLOCK_HEADER *)bytes)->dwSignature = signature;
 	return add_block(list, (DATABLOCK_HEADER *)bytes);
 }
+
+static void show_lists(void)
+{
+	static const DWORD blocks[][2] = {{12, 1}, {16, 3}, {11, 11}, {8, 5}, {41, 16}, {9, 82}, {24, 1}, {7, 70}, {0, 71}, {20, ~0u}, {12, 0}};
+	static told_stream stream;
+	DATABLOCK_HEADER *list = NULL, *found;
+	HRESULT status;
+	BOOL done;
+	add_block = numbered(20);
+	free_blocks = numbered(19);
+	write_blocks = numbered(17);
+	read_blocks = numbered(18);
+	remove_block = numbered(21);
+	find_block = numbered(22);
+	for (int at = 0; at < ARRAYSIZE(blocks); ++at) {
+		done = add_one(&list, blocks[at][0], blocks[at][1]);
+		note("add %lu %lx: %d\n", blocks[at][0], blocks[at][1], done);
+		show_blocks("list", list);
+	}
+	for (DWORD signature = 0; signature < 90; ++signature)
+		if ((found = find_block(list, signature)))
+			note("find %lx: %lu at %d\n", signature, found->cbSize, (int)((BYTE *)found - (BYTE *)list));
+	found = find_block(list, ~0u);
+	note("find container: %d\n", found ? (int)((BYTE *)found - (BYTE *)list) : -1);
+	found = find_block(NULL, 1);
+	note("find in none: %d\n", found != NULL);
+
+	told_start(&stream);
+	note("write:");
+	status = write_blocks(&stream.iface, list);
+	note(" %08lx, %lu bytes\n", status, stream.size);
+	const ULONG whole = stream.size;
+	stream.at = 0;
+	DATABLOCK_HEADER *again = (DATABLOCK_HEADER *)LocalAlloc(LPTR, 64);
+	note("read:");
+	status = read_blocks(&stream.iface, &again);
+	note(" %08lx, at %lu\n", status, stream.at);
+	show_blocks("again", again);
+	stream.at = 0;
+	stream.size = whole - 4;
+	again = NULL;
+	note("read without the end:");
+	status = read_blocks(&stream.iface, &again);
+	note(" %08lx, at %lu\n", status, stream.at);
+	show_blocks("again", again);
+	stream.at = 0;
+	stream.size = 18;
+	again = NULL;
+	note("read cut:");
+	status = read_blocks(&stream.iface, &again);
+	note(" %08lx, at %lu\n", status, stream.at);
+	show_blocks("again", again);
+	static const DWORD sizes[] = {4, 7, 8, 9, 0xffff, 0x10000, 0xffff01, 0x80000000};
+	for (int at = 0; at < ARRAYSIZE(sizes); ++at) {
+		told_start(&stream);
+		stream.size = 40;
+		*(DWORD *)stream.data = sizes[at];
+		stream.data[4] = 9;
+		again = NULL;
+		note("read size %lx:", sizes[at]);
+		status = read_blocks(&stream.iface, &again);
+		note(" %08lx, at %lu\n", status, stream.at);
+		show_blocks("again", again);
+	}
+	told_start(&stream);
+	stream.failure = STG_E_ACCESSDENIED;
+	note("write refused:");
+	status = write_blocks(&stream.iface, list);
+	note(" %08lx\n", status);
+	again = NULL;
+	note("read refused:");
+	status = read_blocks(&stream.iface, &again);
+	note(" %08lx", status);
+	note(" %d\n", again == NULL);
+	told_start(&stream);
+	stream.limit = 5;
+	note("write short:");
+	status = write_blocks(&stream.iface, list);
+	note(" %08lx\n", status);
+	told_start(&stream);
+	note("write none:");
+	status = write_blocks(&stream.iface, NULL);
+	note(" %08lx, %lu bytes\n", status, stream.size);
+
+	static const DWORD removed[] = {11, 4, 1, 1, 1, 82, ~0u, 16, 5, 3, 0, 0};
+	for (int at = 0; at < ARRAYSIZE(removed) && list; ++at) {
+		done = remove_block(&list, removed[at]);
+		note("remove %lx: %d\n", removed[at], done);
+		show_blocks("list", list);
+	}
+	free_blocks(list);
+	list = NULL;
+	done = remove_block(&list, 1);
+	note("remove from none: %d\n", done);
+	free_blocks(NULL);
+}
+
+/* ---- arrays that grow ---- */
