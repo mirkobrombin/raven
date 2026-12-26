@@ -27,7 +27,7 @@ uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name
 
 // How a counter's value comes from what is counted: as it is, by the second, or as a share of a base in percent, over the time between two
 // collections or at the last one. A count is a value of 32 bits, and a rest is what a share of the base leaves.
-enum class Kind { value, count, rate, share, rest, portion };
+enum class Kind { value, count, rate, share, rest, portion, age };
 
 struct Sample {
 	uint64_t value = 0, base = 0;
@@ -41,13 +41,14 @@ struct CounterInfo {
 	uint32_t type() const
 	{
 		constexpr uint32_t small_count = 0x00010000, large_count = 0x00010100, bulk_rate = 0x10410500, timer = 0x20510500, inverse_timer = 0x21510500,
-			fraction = 0x20020400;
+			fraction = 0x20020400, elapsed_time = 0x30240500;
 		switch (kind) {
 		case Kind::value: return large_count;
 		case Kind::count: return small_count;
 		case Kind::rate: return bulk_rate;
 		case Kind::share: return timer;
 		case Kind::rest: return inverse_timer;
+		case Kind::age: return elapsed_time;
 		case Kind::portion: break;
 		}
 		return fraction;
@@ -66,7 +67,7 @@ constexpr CounterInfo counters[] = {
 	{u"Memory", u"Available MBytes", 4, 1382, Kind::value}, {u"Memory", u"Committed Bytes", 4, 26, Kind::value},
 	{u"Memory", u"Commit Limit", 4, 30, Kind::value}, {u"Memory", u"% Committed Bytes In Use", 4, 1406, Kind::portion},
 	{u"Memory", u"Cache Bytes", 4, 818, Kind::value},
-	{u"System", u"System Up Time", 2, 674, Kind::value}, {u"System", u"Context Switches/sec", 2, 146, Kind::rate},
+	{u"System", u"System Up Time", 2, 674, Kind::age}, {u"System", u"Context Switches/sec", 2, 146, Kind::rate},
 	{u"System", u"Processor Queue Length", 2, 44, Kind::count}, {u"System", u"Processes", 2, 248, Kind::count},
 	{u"System", u"Threads", 2, 250, Kind::count},
 	{u"PhysicalDisk", u"% Disk Time", 234, 200, Kind::share}, {u"PhysicalDisk", u"% Idle Time", 234, 1482, Kind::share},
@@ -330,7 +331,7 @@ public:
 	std::optional<double> worked_out(const Sample &last, const Sample *first) const
 	{
 		const auto [counted, base] = last;
-		if (info->kind == Kind::value || info->kind == Kind::count)
+		if (info->kind == Kind::value || info->kind == Kind::count || info->kind == Kind::age)
 			return double(counted);
 		if (info->kind == Kind::portion)
 			return base ? double(counted) * 100 / double(base) : 0;
@@ -650,8 +651,9 @@ void register_facts(ApiRegistry &registry, KernelContext &context)
 		// PdhGetCounterInfo(counter, with its explanation, size, info)
 		registry.add(std::string("PdhGetCounterInfo") + (wide ? "W" : "A"), 4, [&registry, &objects, wide](ApiCall &call) {
 			const auto counter = objects.object_as<PerformanceCounter>(call[0]);
-			if (!counter || !call[2]) {
-				call.ret(counter ? invalid_argument : invalid_handle);
+			const bool asked = call[2] && (call[3] || !call.load<uint32_t>(call[2]));
+			if (!counter || !asked) {
+				call.ret(asked ? invalid_handle : invalid_argument);
 				return;
 			}
 			const size_t width = call.pointer_width();
@@ -671,7 +673,7 @@ void register_facts(ApiRegistry &registry, KernelContext &context)
 				path.machine = call.wide(name);
 			number(4, counter->info->type(), 4);
 			number(16, uint32_t(counter->scale), 4);
-			number(20, counter->info->kind == Kind::count, 4);
+			number(20, uint32_t(counter->info->kind == Kind::age ? -5 : counter->info->kind == Kind::count), 4);
 			number(24, counter->user_data, width);
 			number(place(32, 28), counter->query_data, width);
 			string(place(40, 32), path.text());

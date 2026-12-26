@@ -383,32 +383,6 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("GetSystemWindowsDirectoryA", 2, [=](ApiCall &call) { directory(call, false, windows); });
 	registry.add("GetSystemDirectoryW", 2, [=](ApiCall &call) { directory(call, true, system); });
 	registry.add("GetSystemDirectoryA", 2, [=](ApiCall &call) { directory(call, false, system); });
-	// mscms: the folder colour profiles are installed to, created in the prefix on first use so a program can list it. Only the local
-	// machine is served. The size is in bytes with the terminator; a buffer too small learns the size it needs.
-	const auto color_directory = [&context](ApiCall &call, bool wide) {
-		static const std::string folder = "C:\\Windows\\System32\\spool\\drivers\\color";
-		if (call[0] || !call[2]) {
-			call.fail(87);
-			return;
-		}
-		if (const auto resolved = context.paths.resolve(from_utf8(folder)); resolved && !resolved->exists) {
-			std::error_code error;
-			std::filesystem::create_directories(resolved->host, error);
-		}
-		const size_t needed = (folder.size() + 1) * (wide ? 2 : 1), capacity = call.load<uint32_t>(call[2]);
-		call.store<uint32_t>(call[2], uint32_t(needed));
-		if (!call[1] || capacity < needed) {
-			call.fail(122);
-			return;
-		}
-		if (wide)
-			call.put_wide(call[1], from_utf8(folder), capacity / 2);
-		else
-			call.put_narrow(call[1], folder, capacity);
-		call.ret(1);
-	};
-	registry.add("GetColorDirectoryW", 3, [=](ApiCall &call) { color_directory(call, true); });
-	registry.add("GetColorDirectoryA", 3, [=](ApiCall &call) { color_directory(call, false); });
 	// The 64-bit system Raven presents keeps its 32-bit libraries in SysWOW64, whichever width asks.
 	registry.add("GetSystemWow64DirectoryW", 2, [=](ApiCall &call) { directory(call, true, wow64); });
 	registry.add("GetSystemWow64DirectoryA", 2, [=](ApiCall &call) { directory(call, false, wow64); });
@@ -497,6 +471,39 @@ void register_process_api(ApiRegistry &registry, KernelContext &context)
 		});
 	}
 
+	// NtQueryInformationAtom(atom, class, information, size, needed): how often an atom was added, whether it is a number, and its name,
+	// cut to the room there is.
+	registry.add("NtQueryInformationAtom", 5, [](ApiCall &call) {
+		constexpr uint32_t basic = 0, table = 1, wrong_length = 0xc0000004U, too_small = 0xc0000023U;
+		constexpr size_t header = 6, structure = 8;
+		const uint16_t atom = uint16_t(call[0]);
+		const size_t size = call.u32(3);
+		if (call.u32(1) != basic || size < header) {
+			call.ret(call.u32(1) > table ? 0xc0000003U : wrong_length);
+			return;
+		}
+		if (!atom) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const auto known = atom < 0xc000 ? SharedNames::Entry{u"#" + from_utf8(std::to_string(atom)), 1} : global_atoms().entry(atom).value_or(SharedNames::Entry{});
+		if (known.text.empty()) {
+			call.ret(0xc0000008U);
+			return;
+		}
+		const size_t length = std::min(known.text.size() * 2, size < structure ? 0 : (size - structure) & ~size_t(1));
+		if (call[4])
+			call.store<uint32_t>(call[4], uint32_t(length ? structure + length : header));
+		if (!length) {
+			call.ret(too_small);
+			return;
+		}
+		call.store<uint16_t>(call[2], uint16_t(known.references));
+		call.store<uint16_t>(call[2] + 2, atom < 0xc000);
+		call.store<uint16_t>(call[2] + 4, uint16_t(length));
+		call.put_wide(call[2] + header, known.text.substr(0, length / 2), length / 2 + 1);
+		call.ret(0);
+	});
 	registry.add("IsBadReadPtr", 2, [](ApiCall &call) { call.ret(!accessible(call, call[0], call[1], false)); });
 	registry.add("IsBadWritePtr", 2, [](ApiCall &call) { call.ret(!accessible(call, call[0], call[1], true)); });
 	registry.add("IsBadCodePtr", 1, [](ApiCall &call) { call.ret(!accessible(call, call[0], 1, false)); });
