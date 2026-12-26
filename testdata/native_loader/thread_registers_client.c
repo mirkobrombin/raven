@@ -266,3 +266,61 @@ static LONG CALLBACK mend(EXCEPTION_POINTERS *pointers)
 #else
 #define VECTORS_USED "memory",
 #endif
+
+static void mended_faults(void)
+{
+	void *const handler = AddVectoredExceptionHandler(1, mend);
+	static float __attribute__((aligned(16))) numbers[4] = {1, 2, 3, 4}, zeros[4], after[4];
+	WORD control = 0x37b, status = 0;
+	DWORD state = 0x1d80, kept = 0;
+	plan = 0;
+	__asm__ volatile("fninit\n\tfldcw %2\n\tfld1\n\tfldz\n\tfdivrp\n\t.globl " SYMBOL(x87_fault) "\n" SYMBOL(x87_fault) ":\tfwait\n\tfnstcw %0\n\tfnstsw %1\n\tfstp %%st(0)\n\tfninit"
+		: "=m"(control), "=m"(status) : "m"(control));
+	note("after x87 %x %x\n", control, status);
+	plan = 1;
+	__asm__ volatile("movups %2, %%xmm6\n\tmovups %3, %%xmm7\n\tldmxcsr %4\n\t.globl " SYMBOL(vector_fault) "\n" SYMBOL(vector_fault) ":\tdivss %%xmm7, %%xmm6\n\tstmxcsr %1\n\tmovups %%xmm6, %0"
+		: "=m"(after), "=m"(kept) : "m"(numbers), "m"(zeros), "m"(state) : VECTORS_USED "cc");
+	note("after vector %x", kept);
+	show_floats("vectors", after + 1, 3);
+	note(" first %x\n", *(DWORD *)after);
+	state = 0x1f80;
+	__asm__ volatile("ldmxcsr %0" : : "m"(state));
+	plan = 2;
+	DWORD general;
+	__asm__ volatile("movups %2, %%xmm6\n\tmovl $5, %%ebx\n\t.globl " SYMBOL(break_fault) "\n" SYMBOL(break_fault) ":\tint3\n\tmovups %%xmm6, %0\n\tmovl %%ebx, %1"
+		: "=m"(after), "=r"(general) : "m"(numbers) : VECTORS_USED "ebx");
+	note("after break %x", general);
+	show_floats("vectors", after, 4);
+	note("\n");
+	RemoveVectoredExceptionHandler(handler);
+}
+
+static void system_of_program(void)
+{
+	SYSTEM_INFO system, native;
+	DWORD_PTR process = 0, machine = 0;
+	GetSystemInfo(&system);
+	GetNativeSystemInfo(&native);
+	note("system %d %d %x", system.wProcessorArchitecture, system.dwProcessorType, system.dwPageSize);
+	note(" %x level %d", system.dwAllocationGranularity, system.wProcessorLevel == native.wProcessorLevel);
+	note(" native %d %d", native.wProcessorArchitecture, native.dwProcessorType);
+	note(" same %d %d", system.dwNumberOfProcessors == native.dwNumberOfProcessors, system.dwActiveProcessorMask == native.dwActiveProcessorMask);
+	note(" affinity %d", GetProcessAffinityMask(GetCurrentProcess(), &process, &machine));
+	note(" %d %d\n", process == machine, machine == system.dwActiveProcessorMask);
+	LUID first, second;
+	AllocateLocallyUniqueId(&first);
+	AllocateLocallyUniqueId(&second);
+	note("unique %d\n", second.LowPart > first.LowPart && first.LowPart > 100);
+}
+
+__declspec(dllexport) void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	system_of_program();
+	held_registers();
+	mended_faults();
+	measured_end();
+}
