@@ -2,6 +2,7 @@
 #include "paths.h"
 #include "providers.h"
 #include "system_exports.h"
+#include "text.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -95,8 +96,7 @@ std::vector<const PEModule *> initialization_order(const ModuleSet &modules, con
 	return result;
 }
 
-uint64_t initialize_loader_data(NativeProcess &process, uint64_t peb,
-	const ModuleSet &modules, const PEModule &entry)
+std::u16string module_location(const PEModule &module, const PEModule &entry, const std::u16string &image_path, const NativePaths &paths)
 {
 	if (process.active() || modules.all().size() > 10000 || peb > UINT64_MAX - 0x20)
 		throw std::runtime_error("invalid native loader initialization state");
