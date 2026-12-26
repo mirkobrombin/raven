@@ -325,3 +325,82 @@ static void show_drawing(void)
 }
 
 /* ---- pictures of another size ---- */
+
+static void show_scaled(void)
+{
+	GLint (WINAPI *scale)(GLenum, GLint, GLint, GLenum, const void *, GLint, GLint, GLenum, void *) = entry("glu32.dll", "gluScaleImage");
+	HGLRC (WINAPI *create)(HDC) = entry("opengl32.dll", "wglCreateContext");
+	BOOL (WINAPI *make)(HDC, HGLRC) = entry("opengl32.dll", "wglMakeCurrent");
+	void (WINAPI *store)(GLenum, GLint) = entry("opengl32.dll", "glPixelStorei");
+	static BYTE from[256], to[1024];
+	static USHORT words[64];
+	static float reals[256];
+	for (int at = 0; at < 256; ++at) {
+		from[at] = (BYTE)(at * at * 7 + at * 13);
+		reals[at] = at * 0.5f - 20;
+	}
+	GLint error = scale(GL_RGBA, 1, 1, GL_UNSIGNED_BYTE, from, 2, 2, GL_UNSIGNED_BYTE, to);
+	note("without a context %x\n", error);
+	HWND window = CreateWindowA("static", "", WS_POPUP, 0, 0, 40, 40, NULL, NULL, NULL, NULL);
+	HDC dc = GetDC(window);
+	PIXELFORMATDESCRIPTOR format = {sizeof format, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 24};
+	SetPixelFormat(dc, ChoosePixelFormat(dc, &format), &format);
+	HGLRC context = create(dc);
+	if (!make(dc, context)) {
+		note("no context\n");
+		return;
+	}
+	store(GL_UNPACK_ALIGNMENT, 1);
+	store(GL_PACK_ALIGNMENT, 1);
+	static const struct {
+		GLenum format;
+		GLint width, height, parts;
+		GLenum type;
+		GLint to_width, to_height;
+		GLenum to_type;
+	} cases[] = {
+		{GL_RGBA, 0, 0, 4, GL_UNSIGNED_BYTE, 2, 2, GL_UNSIGNED_BYTE}, {GL_RGBA, -1, 1, 4, GL_UNSIGNED_BYTE, 2, 2, GL_UNSIGNED_BYTE},
+		{GL_RGBA, 1, 1, 4, GL_UNSIGNED_BYTE, 2, -2, GL_UNSIGNED_BYTE}, {0x7777, 1, 1, 4, GL_UNSIGNED_BYTE, 2, 2, GL_UNSIGNED_BYTE},
+		{GL_RGBA, 1, 1, 4, 0x7777, 2, 2, GL_UNSIGNED_BYTE}, {GL_RGBA, 1, 1, 4, GL_UNSIGNED_BYTE, 2, 2, 0x8032},
+		{GL_RGBA, 4, 4, 4, GL_UNSIGNED_BYTE, 4, 4, GL_UNSIGNED_BYTE}, {GL_RGB, 4, 4, 3, GL_UNSIGNED_BYTE, 2, 2, GL_UNSIGNED_BYTE},
+		{GL_RGB, 4, 4, 3, GL_UNSIGNED_BYTE, 8, 8, GL_UNSIGNED_BYTE}, {GL_LUMINANCE, 8, 4, 1, GL_UNSIGNED_BYTE, 3, 3, GL_UNSIGNED_BYTE},
+		{GL_LUMINANCE, 5, 3, 1, GL_UNSIGNED_BYTE, 7, 2, GL_UNSIGNED_BYTE}, {GL_LUMINANCE_ALPHA, 3, 3, 2, GL_BYTE, 4, 2, GL_BYTE},
+		{GL_RED, 6, 1, 1, GL_UNSIGNED_SHORT, 2, 1, GL_UNSIGNED_SHORT}, {GL_RGBA, 2, 2, 4, GL_UNSIGNED_BYTE, 5, 5, GL_UNSIGNED_SHORT},
+		{GL_ALPHA, 4, 4, 1, GL_FLOAT, 2, 3, GL_SHORT}, {GL_RGB, 2, 2, 3, GL_UNSIGNED_BYTE, 1, 1, 0x8363}, {GL_COLOR_INDEX, 4, 4, 1, GL_UNSIGNED_BYTE, 2, 2, GL_UNSIGNED_BYTE},
+	};
+	for (int at = 0; at < ARRAYSIZE(cases); ++at) {
+		ZeroMemory(to, sizeof to);
+		error = scale(cases[at].format, cases[at].width, cases[at].height, cases[at].type, cases[at].type == GL_FLOAT ? (void *)reals : from, cases[at].to_width,
+			cases[at].to_height, cases[at].to_type, to);
+		note("scaled %d: %x", at, error);
+		const int bytes = cases[at].to_width * cases[at].to_height * cases[at].parts * (cases[at].to_type == GL_UNSIGNED_SHORT || cases[at].to_type == GL_SHORT ? 2 : 1);
+		for (int byte = 0; !error && byte < bytes; ++byte)
+			note(" %02x", to[byte]);
+		note("\n");
+	}
+	make(NULL, NULL);
+	ReleaseDC(window, dc);
+	DestroyWindow(window);
+}
+
+/* ---- the verbs of an object in a menu ---- */
+
+static void show_menu(const char *what, HMENU menu)
+{
+	const int count = GetMenuItemCount(menu);
+	note("%s: %d items\n", what, count);
+	for (int at = 0; at < count; ++at) {
+		WCHAR text[80] = L"";
+		char narrow[80];
+		MENUITEMINFOW about = {sizeof about, MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_TYPE};
+		about.dwTypeData = text;
+		about.cch = ARRAYSIZE(text);
+		GetMenuItemInfoW(menu, at, TRUE, &about);
+		WideCharToMultiByte(CP_ACP, 0, text, -1, narrow, sizeof narrow, NULL, NULL);
+		note(" %x %x", about.fType, about.fState);
+		note(" %u %d", about.hSubMenu ? 0 : about.wID, about.hSubMenu != NULL);
+		note(" '%s'\n", narrow);
+		if (about.hSubMenu)
+			show_menu("inside", about.hSubMenu);
+	}
+}
