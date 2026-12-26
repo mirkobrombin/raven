@@ -5,8 +5,10 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 #include <span>
 #include <string_view>
@@ -21,7 +23,9 @@ namespace raven {
 // pointer_relative: x and y carry the movement of the mouse itself, unaccelerated and not stopped by the screen edges.
 // resize: x and y carry the size the host gives the window, wparam 1 when the host shows it maximized.
 enum class DesktopEventKind { message, pointer_motion, pointer_button, keymap, modifiers, keyboard_focus, key, popup_done, resize, pointer_wheel,
-	pointer_relative, pointer_leave, composition };
+	pointer_relative, pointer_leave, composition,
+	// Another client copied something; one asks for what this process offered, by the request in wparam, in the form that keymap names.
+	selection_changed, selection_request };
 
 // What an input method of the host composed since it last spoke, in UTF-8: the text it settled, then the text still being composed, with
 // the part of it that the cursor covers, in bytes; both are -1 while the cursor is hidden.
@@ -61,6 +65,12 @@ struct HostSurface {
 	uint32_t window = 0, visual = 0;
 };
 
+// What another client of the host copied: the forms it comes in, and a counter that changes with every new selection.
+struct SelectionOffer {
+	uint64_t counter=0;
+	std::set<std::string> forms;
+};
+
 struct DesktopPresentation {
 	std::function<void(uint64_t,std::string_view,uint32_t,uint32_t,std::span<const uint8_t>)> present;
 	std::function<void(uint64_t)> remove;
@@ -69,10 +79,13 @@ struct DesktopPresentation {
 	std::function<void(uint64_t handle,uint64_t parent,int32_t x,int32_t y,uint32_t width,uint32_t height,std::span<const uint8_t> pixels)> popup;
 	// Hands a pointer drag that began on the frame to the compositor: 0 moves the window, 1..10 resize from that edge.
 	std::function<void(uint64_t handle,uint32_t action)> interactive;
-	// Offers UTF-8 text as the host selection.
-	std::function<void(std::string_view text)> clipboard_publish;
-	// Text of a selection owned by another client with a counter that changes with every new selection; empty when there is none.
-	std::function<std::optional<std::pair<uint64_t,std::string>>()> clipboard_fetch;
+	// Offers the host's selection in these forms, by their MIME names. A client that takes one makes a selection_request event, which
+	// selection_answer answers.
+	std::function<void(const std::vector<std::string> &forms)> selection_publish;
+	std::function<void(uint64_t request,std::string_view data)> selection_answer;
+	// The forms of a selection that another client owns; nothing while there is none, or while this process owns it.
+	std::function<std::optional<SelectionOffer>()> selection_offer;
+	std::function<std::map<std::string,std::string>(const std::vector<std::string> &forms)> selection_fetch;
 	// Returns the surface a driver renders to for the program's window (window), placed over the rectangle (x, y, width, height) of the
 	// frame of the host window of its root (handle) while shown, and kept where nothing shows it otherwise, or when that host window does
 	// not exist yet: a program makes its swap chain before it shows the window. Every window has a surface of its own. Pointer and

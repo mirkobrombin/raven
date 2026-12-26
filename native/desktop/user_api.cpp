@@ -79,6 +79,9 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	register_manager_api(registry);
 	register_menu_api(registry);
 	register_ext_api(registry);
+	register_clipboard_api(registry);
+	register_system_parameters(registry);
+	register_dpi_awareness(registry);
 	register_scroll_api(registry);
 	register_long_api(registry);
 	register_state_api(registry);
@@ -242,16 +245,6 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	registry.add("LockWindowUpdate", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("NotifyWinEvent", 4, [](ApiCall &) {});
 	registry.add("FlashWindowEx", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("GetDoubleClickTime", 0, [this](ApiCall &call) { call.ret(double_click_time); });
-	// 0 stands for the usual time, and none is longer than five seconds.
-	registry.add("SetDoubleClickTime", 1, [this](ApiCall &call) {
-		constexpr uint32_t usual = 500, longest = 5000;
-		double_click_time = call.u32(0) ? std::min(call.u32(0), longest) : usual;
-		call.ret(1);
-	});
-	// The host swaps the buttons of its mouse before they get here, so a program finds them as they are and cannot swap them.
-	registry.add("SwapMouseButton", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("GetCaretBlinkTime", 0, [](ApiCall &call) { call.ret(530); });
 	registry.add("GetKeyboardLayout", 1, [](ApiCall &call) { call.ret(0x04090409); });
 	// The extra information of a thread's last message: what the thread itself set, since no input source attaches any.
 	registry.add("GetMessageExtraInfo", 0, [](ApiCall &call) { call.ret(message_extra_info()); });

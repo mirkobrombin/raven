@@ -1,6 +1,7 @@
 #include "windows.h"
 #include "nt/text.h"
 
+#include <optional>
 #include <sys/mman.h>
 
 namespace raven {
@@ -39,6 +40,33 @@ uint64_t widen(ApiCall &call, Scratch &scratch, uint64_t address)
 	return at;
 }
 
+// What stands behind the code of a face, as raven-user32/ansi_faces.c lays it out.
+struct ProcedureFace {
+	static constexpr uint64_t takes_wide = 0, takes_narrow = 1;
+	static constexpr uint64_t known_mark = 0x5241564e46414345;
+	uint64_t mark, kind, wide, narrow;
+};
+
+std::optional<ProcedureFace> procedure_face(const NativeProcess &process, uint64_t procedure)
+{
+	ProcedureFace face{};
+	if (procedure <= 0xffff || procedure % 64 || !process.read_alone(procedure + 32, &face, sizeof face) || face.mark != ProcedureFace::known_mark)
+		return std::nullopt;
+	return face;
+}
+
+}
+
+bool NativeWindows::takes_narrow(uint64_t procedure) const
+{
+	const auto face = procedure_face(process, procedure);
+	return face && face->kind == ProcedureFace::takes_wide;
+}
+
+uint64_t NativeWindows::wide_procedure(uint64_t procedure) const
+{
+	const auto face = procedure_face(process, procedure);
+	return face && face->kind == ProcedureFace::takes_narrow ? face->wide : procedure;
 }
 
 // The ANSI window functions take the same structures as the wide ones apart from the strings in them, so each widens those and runs the wide
