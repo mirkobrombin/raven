@@ -1159,10 +1159,49 @@ static void time_date(TimeText *to, const wchar_t *format, const BrokenTime *tim
 		time_name(to, text);
 }
 
+/* Whether the fields a conversion reads are within what a time can have. */
+static BOOL fields_hold(wchar_t letter, const BrokenTime *time)
+{
+	static const struct { char field; const char *letters; } readers[] = {{'y', "CyYGgVcxDF"}, {'m', "bBhmcxDF"}, {'d', "decxDF"}, {'w', "aAwuUWGgVc"},
+		{'j', "jUWGgV"}, {'H', "HIpcXrRT"}, {'M', "McXrRT"}, {'S', "ScXrT"}};
+	for (size_t at = 0; at < ARRAYSIZE(readers); ++at) {
+		const char *letters = readers[at].letters;
+		while (*letters && *letters != letter)
+			++letters;
+		if (!*letters)
+			continue;
+		switch (readers[at].field) {
+		case 'y': if (time->year < -1900 || time->year > 8099) return FALSE; break;
+		case 'm': if (time->mon < 0 || time->mon > 11) return FALSE; break;
+		case 'd': if (time->mday < 1 || time->mday > 31) return FALSE; break;
+		case 'w': if (time->wday < 0 || time->wday > 6) return FALSE; break;
+		case 'j': if (time->yday < 0 || time->yday > 365) return FALSE; break;
+		case 'H': if (time->hour < 0 || time->hour > 23) return FALSE; break;
+		case 'M': if (time->min < 0 || time->min > 59) return FALSE; break;
+		case 'S': if (time->sec < 0 || time->sec > 60) return FALSE; break;
+		}
+	}
+	return TRUE;
+}
+
+/* The conversions there were before the Universal CRT. */
+static BOOL older_conversion(wchar_t letter)
+{
+	for (const char *letters = "aAbBcdHIjmMpSUwWxXyYzZ%"; *letters; ++letters)
+		if (*letters == letter)
+			return TRUE;
+	return FALSE;
+}
+
 /* One conversion of a time's format. With # a number goes without its zeros in front, and the date and the date with the time are the long
  * ones. The Universal CRT writes the date with the time of the C locale in a form of its own, the runtimes before it do not. */
 static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime *time, BOOL older)
 {
+	if (!fields_hold(letter, time) || (older && (!older_conversion(letter) || (time->sec > 59 && (letter == 'S' || letter == 'X' || letter == 'c'))))) {
+		refuse(22);
+		to->refused = TRUE;
+		return;
+	}
 	const TimeNames *const names = to->names;
 	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7, plain = names == &c_times;
 	int week_year;
@@ -1216,7 +1255,7 @@ static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime
 	case 'n': time_letter(to, '\n'); break;
 	case 't': time_letter(to, '\t'); break;
 	case '%': time_letter(to, '%'); break;
-	default: time_letter(to, '%'); time_letter(to, letter); break;
+	default: to->refused = TRUE; break;
 	}
 }
 
@@ -1233,9 +1272,13 @@ static void time_parts(TimeText *to, const char *parts, const BrokenTime *time, 
 /* One of the two formats is null. The answer is the length, or 0 with an empty text when it does not fit. */
 static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_format, const BrokenTime *time, BOOL older)
 {
-	if (!to->capacity)
-		return 0;
-	for (size_t at = 0;; ++at) {
+	EXPECT((to->bytes || to->wide) && to->capacity, 0);
+	if (to->wide)
+		to->wide[0] = 0;
+	else
+		to->bytes[0] = 0;
+	EXPECT((format || wide_format) && (time || older), 0);
+	for (size_t at = 0; !to->refused; ++at) {
 		wchar_t letter = format ? (unsigned char)format[at] : wide_format[at];
 		if (!letter)
 			break;
@@ -1245,17 +1288,20 @@ static size_t time_text(TimeText *to, const char *format, const wchar_t *wide_fo
 		}
 		letter = format ? (unsigned char)format[++at] : wide_format[++at];
 		const BOOL brief = letter == '#';
-		if (brief || letter == 'E' || letter == 'O')
+		if (brief || (!older && (letter == 'E' || letter == 'O')))
 			letter = format ? (unsigned char)format[++at] : wide_format[++at];
-		if (!letter)
-			break;
+		EXPECT(time, 0);
 		time_part(to, letter, brief, time, older);
 	}
-	const size_t length = to->used < to->capacity ? to->used : 0;
+	const size_t length = !to->refused && to->used < to->capacity ? to->used : 0;
 	if (to->wide)
 		to->wide[length] = 0;
 	else
 		to->bytes[length] = 0;
+	if (to->refused)
+		refuse(22);
+	else if (to->used >= to->capacity)
+		set_errno(34);
 	return length;
 }
 
@@ -1712,6 +1758,11 @@ CRT uintptr_t _beginthreadex(void *security, unsigned stack, unsigned (__stdcall
 	ThreadStart *start = HeapAlloc(GetProcessHeap(), 0, sizeof *start);
 	DWORD id = 0;
 	HANDLE thread;
+	if (!function) {
+		HeapFree(GetProcessHeap(), 0, start);
+		refuse(22);
+		return 0;
+	}
 	if (!start)
 		return 0;
 	start->function = function;
@@ -1719,6 +1770,7 @@ CRT uintptr_t _beginthreadex(void *security, unsigned stack, unsigned (__stdcall
 	thread = CreateThread(security, stack, thread_trampoline, start, flags, &id);
 	if (!thread) {
 		HeapFree(GetProcessHeap(), 0, start);
+		windows_failure();
 		return 0;
 	}
 	if (identifier)
