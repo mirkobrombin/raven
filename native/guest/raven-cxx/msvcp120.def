@@ -1,0 +1,98 @@
+; The C names of msvcp120.dll; those of its classes are exported where they are defined.
+LIBRARY msvcp120.dll
+EXPORTS
+	_Call_once
+	_Call_onceEx
+	_Cnd_broadcast
+	_Cnd_destroy
+	_Cnd_do_broadcast_at_thread_exit
+	_Cnd_init
+	_Cnd_register_at_thread_exit
+	_Cnd_signal
+	_Cnd_timedwait
+	_Cnd_unregister_at_thread_exit
+	_Cnd_wait
+	_Cosh
+	_Denorm DATA
+	_Dint
+	_Dnorm
+	_Do_call
+	_Dscale
+	_Dtento
+	_Dtest
+	_Dunscale
+	_Eps DATA
+	_Exp
+	_FCosh
+	_FDenorm DATA
+	_FDint
+	_FDnorm
+	_FDscale
+	_FDtento
+	_FDtest
+	_FDunscale
+	_FEps DATA
+	_FExp
+	_FInf DATA
+	_FNan DATA
+	_FPlsw
+	_FPmsw
+	_FRteps DATA
+	_FSinh
+	_FSnan DATA
+	_FXbig DATA
+	_FXp_addh
+	_FXp_addx
+	_FXp_getw
+	_FXp_invx
+	_FXp_ldexpx
+	_FXp_movx
+	_FXp_mulh
+	_FXp_mulx
+	_FXp_setn
+	_FXp_setw
+	_FXp_sqrtx
+	_FXp_subx
+	_FZero DATA
+	_Getcoll
+	_Getctype
+	_Getcvt
+	_Getdateorder
+	_Getwctype
+	_Getwctypes
+	_Hugeval DATA
+	_Inf DATA
+	_LCosh
+	_LDenorm DATA
+	_LDint
+	_LDscale
+	_LDtento
+	_LDtest
+	_LDunscale
+	_LEps DATA
+	_LExp
+	_LInf DATA
+	_LNan DATA
+	_LPlsw
+	_LPmsw
+	_LPoly
+	_LRteps DATA
+	_LSinh
+	_LSnan DATA
+	_LXbig DATA
+	_LXp_addh
+	_LXp_addx
+	_LXp_getw
+	_LXp_invx
+	_LXp_ldexpx
+	_LXp_movx
+	_LXp_mulh
+	_LXp_mulx
+	_LXp_setn
+	_LXp_setw
+	_LXp_sqrtx
+	_LXp_subx
+	_LZero DATA
+	_Lock_shared_ptr_spin_lock
+	_Mbrtowc
+	_Mtx_clear_owner
