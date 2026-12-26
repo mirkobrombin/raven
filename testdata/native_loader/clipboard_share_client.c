@@ -595,3 +595,98 @@ static BOOL there(HANDLE handle)
 		GlobalUnlock(handle);
 	return at != NULL;
 }
+
+static void handles(void)
+{
+	static const LOGPALETTE colours = {0x300, 1, {{0x12, 0x34, 0x56, 0}}};
+	for (int round = 0; round < 2; ++round) {
+		const HWND window = round ? first : NULL;
+		const HGLOBAL text = narrow_text(), other = narrow_text();
+		const HBITMAP bitmap = CreateBitmap(13, 17, 1, 1, NULL);
+		const HPALETTE palette = CreatePalette(&colours);
+		opened(window);
+		EmptyClipboard();
+		note("for %s", window_name(window));
+		note(": text %d", SetClipboardData(CF_TEXT, text) == text);
+		note(" again %d", SetClipboardData(CF_TEXT, other) == other);
+		note(" the first is gone %d", !GlobalSize(text));
+		note(" bitmap %d", SetClipboardData(CF_BITMAP, bitmap) == bitmap);
+		note(" palette %d", SetClipboardData(CF_PALETTE, palette) == palette);
+		note(" enhanced %d", SetClipboardData(CF_ENHMETAFILE, enhanced()) != NULL);
+		note(" picture %d\n", SetClipboardData(CF_METAFILEPICT, old_metafile()) != NULL);
+		note("same %d", GetClipboardData(CF_TEXT) == other);
+		note(" %d", GetClipboardData(CF_BITMAP) == bitmap);
+		note(" %d", GetClipboardData(CF_PALETTE) == palette);
+		note("\n");
+		note("deleted %d", DeleteObject(bitmap));
+		note(" still a bitmap %d\n", GetObjectType(GetClipboardData(CF_BITMAP)) == OBJ_BITMAP);
+		CloseClipboard();
+		note("closed: there %d\n", there(other));
+		run_child(L"b");
+		opened(window);
+		note("opened: same %d", GetClipboardData(CF_TEXT) == other);
+		note(" %d", GetClipboardData(CF_BITMAP) == bitmap);
+		note("\n");
+		show(CF_TEXT);
+		show(CF_OEMTEXT);
+		show(CF_PALETTE);
+		EmptyClipboard();
+		note("emptied: gone %d\n", !GlobalSize(other));
+		CloseClipboard();
+	}
+}
+
+static void ends(void)
+{
+	turn();
+	opened(first);
+	EmptyClipboard();
+	SetClipboardData(CF_UNICODETEXT, NULL);
+	SetClipboardData(CF_WAVE, narrow_text());
+	SetClipboardViewer(first);
+	state("before the end");
+	DestroyWindow(first);
+	first = NULL;
+	turn();
+	state("after the end");
+	SetLastError(0xdeadbeef);
+	note("close %d", CloseClipboard());
+	note(" error %d\n", error());
+	opened(second);
+	EmptyClipboard();
+	SetClipboardData(CF_UNICODETEXT, NULL);
+	CloseClipboard();
+	turn();
+	opened(NULL);
+	formats("promised");
+	note("ending\n");
+	DestroyWindow(second);
+	second = NULL;
+	state("ended");
+	formats("left");
+	show(CF_TEXT);
+	EmptyClipboard();
+	CloseClipboard();
+	state("last");
+}
+
+static void names(void)
+{
+	WCHAR name[32] = L"";
+	const UINT format = RegisterClipboardFormatW(L"Raven Clip Format");
+	note("same %d", RegisterClipboardFormatW(L"RAVEN clip FORMAT") == format);
+	note(" narrow %d", RegisterClipboardFormatA("raven clip format") == format);
+	note(" length %d", GetClipboardFormatNameW(format, name, ARRAYSIZE(name)));
+	note(" [%S]", name);
+	note(" short %d", GetClipboardFormatNameW(format, name, 6));
+	note(" [%S]\n", name);
+	note("numbers %x", RegisterClipboardFormatW(L"#1234"));
+	note(" %x", RegisterClipboardFormatW(L"#49151"));
+	note(" named %d\n", RegisterClipboardFormatW(L"#12x") >= 0xc000);
+	SetLastError(0xdeadbeef);
+	note("unknown %d", GetClipboardFormatNameW(CF_TEXT, name, ARRAYSIZE(name)));
+	note(" error %d", error());
+	SetLastError(0xdeadbeef);
+	note(" empty %d", RegisterClipboardFormatW(L""));
+	note(" error %d\n", error());
+}
