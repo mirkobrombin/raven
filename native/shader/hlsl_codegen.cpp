@@ -3894,6 +3894,7 @@ private:
 		Resource resource;
 		resource.name = variable.name;
 		resource.kind = variable.type.object;
+		resource.samples = variable.type.samples;
 		if (variable.type.element)
 			resource.element = *variable.type.element;
 		resource.register_class = is_sampler(resource.kind) ? 's' : is_uav(resource.kind) ? 'u' : 't';

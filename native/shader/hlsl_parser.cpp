@@ -272,6 +272,9 @@ private:
 			const bool sampler = object->second == ObjectKind::sampler || object->second == ObjectKind::sampler_comparison;
 			if (!sampler && object->second != ObjectKind::byte_address_buffer && object->second != ObjectKind::rw_byte_address_buffer)
 				result.element = std::make_shared<Type>(arguments.empty() ? Type::make_vector(Scalar::floating, 4) : type_from_text(arguments[0]));
+			if ((object->second == ObjectKind::texture2dms || object->second == ObjectKind::texture2dms_array) && arguments.size() > 1 &&
+				!arguments[1].empty() && arguments[1].size() < 4 && arguments[1].find_first_not_of("0123456789") == arguments[1].npos)
+				result.samples = uint32_t(std::stoul(arguments[1]));
 		} else if (const auto structure = find_struct(name)) {
 			result.shape = Type::Shape::structure;
 			result.structure = structure;

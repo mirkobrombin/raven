@@ -36,6 +36,8 @@ struct Type {
 	std::shared_ptr<StructType> structure;
 	// Outermost first; zero means the size comes from the initializer.
 	std::vector<uint32_t> array;
+	// The samples of a multisampled texture that names how many it has.
+	uint32_t samples = 0;
 	bool row_major = false;
 
 	static Type make(Shape shape, Scalar kind, uint8_t rows, uint8_t columns)
