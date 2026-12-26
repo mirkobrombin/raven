@@ -81,3 +81,86 @@ static UINT count_glyphs(HDC context)
 	BYTE count[2];
 	return GetFontData(context, 0x7078616d, 4, count, sizeof count) == sizeof count ? count[0] << 8 | count[1] : 0xffff;
 }
+
+HRESULT lettering_open(lettering *self, const D3DXFONT_DESCW *desc, const sheet_methods *methods, void *owner)
+{
+	memset(self, 0, sizeof *self);
+	self->methods = methods;
+	self->owner = owner;
+	self->desc = *desc;
+	self->desc.FaceName[LF_FACESIZE - 1] = 0;
+	self->context = CreateCompatibleDC(NULL);
+	self->canvas = CreateCompatibleDC(NULL);
+	self->font = CreateFontW(desc->Height, desc->Width, 0, 0, desc->Weight, desc->Italic, FALSE, FALSE, desc->CharSet, desc->OutputPrecision, CLIP_DEFAULT_PRECIS,
+		desc->Quality, desc->PitchAndFamily, self->desc.FaceName);
+	if (!self->context || !self->canvas || !self->font) {
+		lettering_close(self);
+		return D3DXERR_INVALIDDATA;
+	}
+	SelectObject(self->context, self->font);
+	GetTextMetricsW(self->context, &self->metrics);
+	self->canvas_width = MAX(self->metrics.tmMaxCharWidth, self->metrics.tmHeight);
+	const BITMAPINFO info = {.bmiHeader = {sizeof info.bmiHeader, self->canvas_width, -self->metrics.tmHeight, 1, 32, BI_RGB}};
+	self->bitmap = CreateDIBSection(self->canvas, &info, DIB_RGB_COLORS, (void **)&self->pixels, NULL, 0);
+	if (!self->bitmap) {
+		lettering_close(self);
+		return E_OUTOFMEMORY;
+	}
+	self->first_font = SelectObject(self->canvas, self->font);
+	self->first_bitmap = SelectObject(self->canvas, self->bitmap);
+	SetTextColor(self->canvas, 0xffffff);
+	SetBkMode(self->canvas, TRANSPARENT);
+	self->glyph_count = count_glyphs(self->context);
+	UINT levels = 1;
+	for (self->cell = 1; self->cell < (UINT)self->metrics.tmHeight; self->cell *= 2)
+		++levels;
+	self->levels = desc->MipLevels && desc->MipLevels < levels ? desc->MipLevels : levels;
+	self->sheet_size = MAX(MIN(self->cell * (count_characters(self->context) <= FEW_CHARACTERS ? 8 : 16), LARGEST_USUAL_SHEET), self->cell);
+	return D3D_OK;
+}
+
+void lettering_describe(const lettering *self, D3DXFONT_DESCA *out)
+{
+	memcpy(out, &self->desc, FIELD_OFFSET(D3DXFONT_DESCA, FaceName));
+	WideCharToMultiByte(CP_ACP, 0, self->desc.FaceName, -1, out->FaceName, LF_FACESIZE, NULL, NULL);
+}
+
+void lettering_widen(const D3DXFONT_DESCA *desc, D3DXFONT_DESCW *out)
+{
+	memcpy(out, desc, FIELD_OFFSET(D3DXFONT_DESCA, FaceName));
+	if (!MultiByteToWideChar(CP_ACP, 0, desc->FaceName, -1, out->FaceName, LF_FACESIZE))
+		out->FaceName[0] = 0;
+}
+
+/* Draws a glyph alone, and finds the box of its ink. */
+static BOOL draw_alone(lettering *self, UINT index, RECT *ink)
+{
+	const LONG height = self->metrics.tmHeight, width = self->canvas_width;
+	const WORD one = (WORD)index;
+	const int advance = (int)width;
+	const GOFFSET none = {0, 0};
+	const SCRIPT_ANALYSIS analysis = {0};
+	GdiFlush();
+	memset(self->pixels, 0, (size_t)width * height * sizeof *self->pixels);
+	ScriptTextOut(self->canvas, &self->cache, 0, 0, 0, NULL, &analysis, NULL, 0, &one, 1, &advance, NULL, &none);
+	GdiFlush();
+	SetRect(ink, width, height, 0, 0);
+	for (LONG y = 0; y < height; ++y)
+		for (LONG x = 0; x < width; ++x)
+			if (self->pixels[y * width + x] & 0xff00) {
+				ink->left = MIN(ink->left, x);
+				ink->right = MAX(ink->right, x + 1);
+				ink->top = MIN(ink->top, y);
+				ink->bottom = MAX(ink->bottom, y + 1);
+			}
+	return ink->left < ink->right;
+}
+
+/* Cells are taken in the order of interleaved bits: each square of four, sixteen and so on is full before the next one starts. */
+static UINT even_bits(UINT value)
+{
+	UINT out = 0;
+	for (UINT bit = 0; bit < 16; ++bit)
+		out |= (value >> 2 * bit & 1) << bit;
+	return out;
+}
