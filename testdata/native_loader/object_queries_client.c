@@ -91,3 +91,42 @@ static void save(HCERTSTORE store, DWORD form, const char *what)
 	ask_all(what, saved.pbData, saved.cbData);
 	LocalFree(saved.pbData);
 }
+
+void raven_entry(void)
+{
+	static BYTE element[2048];
+	DWORD size = sizeof element;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const PCCERT_CONTEXT certificate = CertCreateCertificateContext(X509_ASN_ENCODING, trust_lists_certificate, sizeof trust_lists_certificate);
+	const PCCRL_CONTEXT list = CertCreateCRLContext(X509_ASN_ENCODING, revocations, sizeof revocations);
+	const PCCTL_CONTEXT allowed = CertCreateCTLContext(BOTH, trust, sizeof trust);
+	note("made %d %d", certificate != NULL, list != NULL);
+	note(" %d\n", allowed != NULL);
+	ask_all("certificate", trust_lists_certificate, sizeof trust_lists_certificate);
+	ask_all("revocations", revocations, sizeof revocations);
+	ask_all("trust list", trust, sizeof trust);
+	CertSerializeCertificateStoreElement(certificate, 0, element, &size);
+	ask_all("certificate element", element, size);
+	size = sizeof element;
+	CertSerializeCRLStoreElement(list, 0, element, &size);
+	ask_all("revocations element", element, size);
+	size = sizeof element;
+	CertSerializeCTLStoreElement(allowed, 0, element, &size);
+	ask_all("trust element", element, size);
+	const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+	CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_ALWAYS, NULL);
+	CertAddCRLContextToStore(store, list, CERT_STORE_ADD_ALWAYS, NULL);
+	save(store, CERT_STORE_SAVE_AS_PKCS7, "message");
+	CertAddCTLContextToStore(store, allowed, CERT_STORE_ADD_ALWAYS, NULL);
+	save(store, CERT_STORE_SAVE_AS_STORE, "store");
+	save(store, CERT_STORE_SAVE_AS_PKCS7, "message without the trust list");
+	ask_all("nothing known", (const BYTE *)"nothing known", 13);
+	CertCloseStore(store, 0);
+	CertFreeCertificateContext(certificate);
+	CertFreeCRLContext(list);
+	CertFreeCTLContext(allowed);
+	measured_end();
+}
