@@ -92,3 +92,96 @@ static HRESULT output_offer(pin *self, ULONG index, AM_MEDIA_TYPE *out)
 	converter *const mine = converter_of(self);
 	return input_of(mine)->peer ? mine->how->offer(mine, index, out) : mine->how->offer_alone ? mine->how->offer_alone(mine, index, out) : VFW_S_NO_MORE_ITEMS;
 }
+
+static void output_buffers(pin *self, ALLOCATOR_PROPERTIES *wanted)
+{
+	converter *const mine = converter_of(self);
+	const LONG size = max(mine->how->room(mine), 1);
+	wanted->cBuffers = max(wanted->cBuffers, 1);
+	wanted->cbBuffer = max(wanted->cbBuffer, size);
+}
+
+static HRESULT output_query(pin *self, REFIID iid, void **out)
+{
+	converter *const mine = converter_of(self);
+	if (same(iid, &IID_IMediaSeeking) || same(iid, &IID_IMediaPosition))
+		return mine->seeking ? IUnknown_QueryInterface(mine->seeking, iid, out) : E_NOINTERFACE;
+	return mine->how->query_output ? mine->how->query_output(mine, iid, out) : E_NOINTERFACE;
+}
+
+static const pin_class output_class = {.accepts = output_accepts, .refuses = output_refuses, .offer = output_offer, .buffers = output_buffers, .query = output_query};
+static const pin_class keeping_output_class = {.accepts = output_accepts, .refuses = output_refuses, .offer = output_offer, .buffers = output_buffers, .query = output_query,
+	.keeps = TRUE};
+
+HRESULT take_output(converter *self, IMediaSample **out)
+{
+	pin *const output = output_of(self);
+	AM_MEDIA_TYPE *changed = NULL;
+	HRESULT status = take_buffer(output, out);
+	if (FAILED(status) || IMediaSample_GetMediaType(*out, &changed) != S_OK)
+		return status;
+	/* Who shows the samples asks for another type through the buffer it gives. */
+	if (SUCCEEDED(status = self->how->gives(self, changed))) {
+		finish(self);
+		clear_type(&output->type);
+		output->type = *changed;
+		CoTaskMemFree(changed);
+		status = start(self);
+	} else
+		delete_type(changed);
+	if (FAILED(status)) {
+		IMediaSample_Release(*out);
+		*out = NULL;
+	}
+	return status;
+}
+
+/* ---- the filter ---- */
+
+static HRESULT converter_pause(filter *self)
+{
+	converter *const mine = (converter *)self;
+	pin *const output = output_of(mine);
+	HRESULT status = S_OK;
+	input_of(mine)->ended = FALSE;
+	if (!input_of(mine)->peer || !output->peer)
+		return S_OK;
+	EnterCriticalSection(&mine->busy);
+	if (SUCCEEDED(status = start(mine)) && output->allocator)
+		status = IMemAllocator_Commit(output->allocator);
+	LeaveCriticalSection(&mine->busy);
+	return status;
+}
+
+static HRESULT converter_stop(filter *self)
+{
+	converter *const mine = (converter *)self;
+	/* Whoever waits for a buffer goes on now. */
+	if (output_of(mine)->allocator)
+		IMemAllocator_Decommit(output_of(mine)->allocator);
+	EnterCriticalSection(&mine->busy);
+	finish(mine);
+	if (mine->how->forget)
+		mine->how->forget(mine);
+	LeaveCriticalSection(&mine->busy);
+	return S_OK;
+}
+
+static HRESULT converter_query(filter *self, REFIID iid, void **out)
+{
+	converter *const mine = (converter *)self;
+	return mine->how->query ? mine->how->query(mine, iid, out) : E_NOINTERFACE;
+}
+
+static void converter_destroy(filter *self)
+{
+	converter *const mine = (converter *)self;
+	finish(mine);
+	if (mine->how->destroy)
+		mine->how->destroy(mine);
+	if (mine->seeking)
+		IUnknown_Release(mine->seeking);
+	DeleteCriticalSection(&mine->busy);
+}
+
+static const filter_class converter_class = {.pause = converter_pause, .stop = converter_stop, .query = converter_query, .destroy = converter_destroy};
