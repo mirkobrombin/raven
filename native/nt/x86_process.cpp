@@ -32,6 +32,7 @@
 #include "x86_tls.h"
 #ifdef RAVEN_VULKAN_THUNK32
 #include "graphics/vulkan_thunk32_engine.h"
+#include "graphics/opengl_bridge.h"
 #endif
 #include "x86_system_api.h"
 #include "x86_d3d9.h"
@@ -794,6 +795,16 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		return uint32_t(0);
 	});
 #endif
+#ifdef RAVEN_OPENGL
+	// The host's OpenGL, unless a guest build of the library was supplied (see OpenGLBridge::enabled).
+	const bool native_opengl = OpenGLBridge::enabled() && (OpenGLBridge::requested() || !modules.all().contains("opengl32.dll"));
+	if (native_opengl)
+		add_library("opengl32.dll", OpenGLBridge::exports(), {}, [](std::string_view name) {
+			const auto words = OpenGLBridge::words(name);
+			return words == UINT32_MAX ? 0 : words;
+		});
+
+#endif
 	add_library("version.dll", version_exports, {}, [](std::string_view name) { return registry_words(name); });
 	std::vector<std::string_view> shell_names(shell_exports.begin(), shell_exports.end());
 	shell_names.push_back("SHBrowseForFolderW");
@@ -1066,6 +1077,23 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	VulkanThunk32 vulkan32(process, vulkan);
 #endif
 	windows.set_presentation(std::move(presentation));
+#ifdef RAVEN_OPENGL
+	std::unique_ptr<OpenGLBridge> opengl;
+	ApiRegistry opengl_api;
+	if (native_opengl) {
+		opengl = std::make_unique<OpenGLBridge>(process, modules, desktop_objects, windows);
+		opengl->set_guest([&call_guest](uint64_t address, std::span<const uint64_t> arguments) { return call_guest(address, arguments); },
+			[&shared_api](std::string_view name) { return shared_api.find(name); });
+		opengl->register_api(opengl_api, guest_threads);
+	}
+	// OpenGL draws into windows' contexts and surfaces.
+	const auto opengl_dispatch = [&](std::string_view api) {
+		if (!opengl_api.has(api))
+			return false;
+		const DesktopScope desktop_scope;
+		return opengl_api.dispatch(process, environment, api, true);
+	};
+#endif
 	desktop.set_updated([&](uint64_t window,const DesktopRect *area) { windows.drawing(window,area); });
 	// USER and GDI are served under the desktop lock, as on x64: the scheduler looks at waits on the desktop under it (NativeWindows::
 	// desktop_condition).
@@ -1515,6 +1543,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 						malloc_dispatch(api) ||
 #ifdef RAVEN_VULKAN_THUNK32
 						vulkan32.dispatch(api) ||
+#endif
+#ifdef RAVEN_OPENGL
+						opengl_dispatch(api) ||
 #endif
 						object_api.dispatch(api) || module_api.dispatch(api) || resources.dispatch(api) ||
 						memory.dispatch(api) || kernel_string_api(process, environment, entry, *launch, api) ||
