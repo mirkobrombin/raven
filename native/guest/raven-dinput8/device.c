@@ -1331,38 +1331,51 @@ static const IDirectInputDevice8AVtbl devicea_vtbl = {
 	devicea_EnumEffectsInFile, devicea_WriteEffectToFile, devicea_BuildActionMap, devicea_SetActionMap, devicea_GetImageInfo,
 };
 
-HRESULT device_create(directinput *parent, const GUID *guid, device **out)
+static device *device_new(void)
+{
+	device *made = ALLOC(sizeof *made);
+	if (!made)
+		return NULL;
+	made->IDirectInputDevice8W_iface.lpVtbl = &device_vtbl;
+	made->IDirectInputDevice8A_iface.lpVtbl = &devicea_vtbl;
+	made->ref = 1;
+	made->absolute = TRUE;
+	hold_library();
+	made->cooperation = DISCL_NONEXCLUSIVE | DISCL_BACKGROUND;
+	for (DWORD index = 0; index < MAX_OBJECTS; ++index)
+		made->offsets[index] = -1;
+	EnterCriticalSection(&di_lock);
+	made->next = devices;
+	devices = made;
+	LeaveCriticalSection(&di_lock);
+	return made;
+}
+
+HRESULT device_create(DWORD version, const GUID *guid, device **out)
 {
 	enum device_kind kind;
 	DWORD place = 0;
 	*out = NULL;
 	if (!device_kind_of(guid, &kind, &place))
 		return DIERR_DEVICENOTREG;
-	device *made = ALLOC(sizeof *made);
+	device *made = device_new();
 	if (!made)
 		return DIERR_OUTOFMEMORY;
-	made->IDirectInputDevice8W_iface.lpVtbl = &device_vtbl;
-	made->IDirectInputDevice8A_iface.lpVtbl = &devicea_vtbl;
-	made->ref = 1;
-	made->kind = kind;
-	made->cooperation = DISCL_NONEXCLUSIVE | DISCL_BACKGROUND;
-	made->place = place;
-	if (kind != DEVICE_GAMEPAD) {
-		add_objects(made);
-	} else if (!pad_open(made)) {
-		if (made->pad)
-			FREE(made->pad);
-		FREE(made);
-		return DIERR_DEVICENOTREG;
+	const HRESULT result = device_begin(made, guid, kind, place, version);
+	if (FAILED(result)) {
+		device_Release(&made->IDirectInputDevice8W_iface);
+		return result;
 	}
-	for (DWORD index = 0; index < MAX_OBJECTS; ++index)
-		made->offsets[index] = -1;
-	made->parent = parent;
-	IDirectInput8_AddRef(&parent->IDirectInput8W_iface);
-	EnterCriticalSection(&di_lock);
-	made->next = devices;
-	devices = made;
-	LeaveCriticalSection(&di_lock);
 	*out = made;
 	return DI_OK;
+}
+
+HRESULT device_unbegun(REFIID riid, void **out)
+{
+	device *made = device_new();
+	if (!made)
+		return E_OUTOFMEMORY;
+	const HRESULT result = device_QueryInterface(&made->IDirectInputDevice8W_iface, riid, out);
+	device_Release(&made->IDirectInputDevice8W_iface);
+	return result;
 }
