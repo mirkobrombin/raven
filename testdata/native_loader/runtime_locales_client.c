@@ -94,3 +94,75 @@ static void show(const char *text)
 			note("%c", *at);
 	}
 }
+
+static void show_wide(const WCHAR *text)
+{
+	if (!text) {
+		note("none");
+		return;
+	}
+	for (const WCHAR *at = text; *at; ++at) {
+		if (*at < 32 || *at > 126)
+			note("<%x>", *at);
+		else
+			note("%c", *at);
+	}
+}
+
+static void names(void)
+{
+	static const char *const asked[] = {"", "C", "POSIX", "c", "en-US", "en_US", "EN-us", "en", "de-DE", "de", "German", "german_germany", "German_Germany.1252", "German_Austria",
+		"German_Germany.850", "German_Germany.65001", "de-DE.1252", "de-DE.UTF-8", "de-DE.utf8", ".1252", ".ACP", ".OCP", ".UTF8", ".437", ".932", "Japanese", "Japanese_Japan.932", "ja-JP",
+		"it-IT", "Italian_Italy.1252", "ita", "ita_ITA.1252", "american", "english-us", "usa", "us", "_USA", "enu", "English_United States.1252", "English_United Kingdom", "uk", "english",
+		"chinese", "chinese-traditional", "cht", "Russian_Russia.1251", "ru-RU", "Korean_Korea.949", "xx-XX", "Klingon", "German_Nowhere", "de-US", "German_Germany.99", "German_Germany.",
+		"LC_COLLATE=C;LC_CTYPE=de-DE;LC_MONETARY=C;LC_NUMERIC=it-IT;LC_TIME=C", "LC_CTYPE=de-DE", "fr-CA", "French_Canada", "ar-SA", "hi-IN", "zh-Hans", "zh-CN", "tr-TR", "x-IV", "sr-Latn-RS",
+		"de-DE_phoneb"};
+	for (int at = 0; at < ARRAYSIZE(asked); ++at) {
+		crt_setlocale(LC_ALL, "C");
+		const char *const made = crt_setlocale(LC_ALL, asked[at]);
+		note("%s: ", asked[at]);
+		show(made);
+		if (made) {
+			note(" page %u", crt____lc_codepage_func());
+			note(" %u", crt____lc_collate_cp_func());
+			note(" most %d", crt____mb_cur_max_func());
+			WCHAR **const inner = crt____lc_locale_name_func();
+			for (int category = 1; category < 6; ++category) {
+				note(" ");
+				show_wide(inner[category]);
+			}
+		}
+		note("\n");
+	}
+	crt_setlocale(LC_ALL, "C");
+	/* One category at a time. */
+	static const char *const mixed[] = {"C", "de-DE", "it-IT", "en-US", "Japanese_Japan.932", "Russian_Russia.1251"};
+	for (int category = 1; category < 6; ++category) {
+		note("category %d: ", category);
+		show(crt_setlocale(category, mixed[category]));
+		note(" all ");
+		show(crt_setlocale(LC_ALL, NULL));
+		note(" page %u", crt____lc_codepage_func());
+		note(" %u\n", crt____lc_collate_cp_func());
+	}
+	note("one asked: ");
+	show(crt_setlocale(LC_MONETARY, NULL));
+	note(" wide ");
+	show_wide(crt__wsetlocale(LC_ALL, NULL));
+	char whole[300];
+	lstrcpynA(whole, crt_setlocale(LC_ALL, NULL), sizeof whole);
+	crt_setlocale(LC_ALL, "C");
+	note("\nback ");
+	show(crt_setlocale(LC_ALL, whole));
+	*crt__errno() = 0;
+	note("\nno such category ");
+	show(crt_setlocale(6, "C"));
+	note(" %d ", *crt__errno());
+	show(crt_setlocale(-1, "C"));
+	note(" kept ");
+	show(crt_setlocale(LC_ALL, NULL));
+	note("\nwide ");
+	show_wide(crt__wsetlocale(LC_ALL, L"German_Germany.1252"));
+	crt_setlocale(LC_ALL, "C");
+	note("\n");
+}
