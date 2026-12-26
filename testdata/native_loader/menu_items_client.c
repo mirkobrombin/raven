@@ -435,3 +435,26 @@ static void radio(void)
 	note(" %d\n", error());
 	DestroyMenu(outer);
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	bitmap = CreateBitmap(1, 1, 1, 1, NULL);
+	other_bitmap = CreateBitmap(2, 2, 1, 1, NULL);
+	popup = CreatePopupMenu();
+	for (int width = 0; width < 2; ++width) {
+		narrow = width == 0;
+		inserted();
+		changed();
+		rewritten();
+		edges();
+	}
+	named();
+	hanging();
+	radio();
+	measured_end();
+	return 0;
+}
