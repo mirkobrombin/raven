@@ -192,3 +192,64 @@ extern "C" void *__fastcall raven_ios_assigned(void *target HIDDEN, const void *
 	memcpy(static_cast<char *>(target) + table, static_cast<const char *>(source) + table, sizeof(std::ios_base) - table);
 	return target;
 }
+
+// The implementation of a locale made with the constructor's usual argument.
+extern "C" void *__fastcall raven_locimp_construct_as(void *target HIDDEN, bool transparent);
+extern "C" void __fastcall raven_locimp_made(void *target)
+{
+#ifdef _WIN64
+	raven_locimp_construct_as(target, false);
+#else
+	raven_locimp_construct_as(target, nullptr, false);
+#endif
+}
+
+// The functions that hand out the categories are the headers' own; something has to ask for them to have them here.
+extern "C" const void *const raven_categories[] = {&std::generic_category(), &std::iostream_category(), &std::system_category()};
+
+#ifdef _WIN64
+#pragma comment(linker, "/include:raven_categories")
+ALSO_NAMED("raven_locimp_construct_as", "??0_Locimp@locale@std@@AEAA@_N@Z")
+ALSO_NAMED("??_F_Locimp@locale@std@@QEAAXXZ", "raven_locimp_made")
+ALSO_NAMED("??0ios_base@std@@QEAA@AEBV01@@Z", "raven_ios_made")
+ALSO_NAMED("??4ios_base@std@@QEAAAEAV01@AEBV01@@Z", "raven_ios_assigned")
+ALSO_NAMED("?_Rng_abort@tr1@std@@YAXPEBD@Z", "?_Rng_abort@std@@YAXPEBD@Z")
+ALSO_NAMED("?_MP_Add@tr1@std@@YAXQEA_K_K@Z", "?_MP_Add@std@@YAXQEA_K_K@Z")
+ALSO_NAMED("?_MP_Get@tr1@std@@YA_KQEA_K@Z", "?_MP_Get@std@@YA_KQEA_K@Z")
+ALSO_NAMED("?_MP_Mul@tr1@std@@YAXQEA_K_K1@Z", "?_MP_Mul@std@@YAXQEA_K_K1@Z")
+ALSO_NAMED("?_MP_Rem@tr1@std@@YAXQEA_K_K@Z", "?_MP_Rem@std@@YAXQEA_K_K@Z")
+#define MOVED(kind, letter) \
+	ALSO_NAMED("??0?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@QEAA@$$QEAV01@@Z", \
+		"??0?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@IEAA@$$QEAV01@@Z") \
+	ALSO_NAMED("??4?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@QEAAAEAV01@$$QEAV01@@Z", \
+		"??4?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@IEAAAEAV01@$$QEAV01@@Z") \
+	ALSO_NAMED("?swap@?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@QEAAXAEAV12@@Z", \
+		"?swap@?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@IEAAXAEAV12@@Z")
+#else
+#pragma comment(linker, "/include:_raven_categories")
+ALSO_NAMED("@raven_locimp_construct_as@12", "??0_Locimp@locale@std@@AAE@_N@Z")
+ALSO_NAMED("??_F_Locimp@locale@std@@QAEXXZ", "@raven_locimp_made@4")
+ALSO_NAMED("??0ios_base@std@@QAE@ABV01@@Z", "@raven_ios_made@12")
+ALSO_NAMED("??4ios_base@std@@QAEAAV01@ABV01@@Z", "@raven_ios_assigned@12")
+ALSO_NAMED("?_Rng_abort@tr1@std@@YAXPBD@Z", "?_Rng_abort@std@@YAXPBD@Z")
+ALSO_NAMED("?_MP_Add@tr1@std@@YAXQA_K_K@Z", "?_MP_Add@std@@YAXQA_K_K@Z")
+ALSO_NAMED("?_MP_Get@tr1@std@@YA_KQA_K@Z", "?_MP_Get@std@@YA_KQA_K@Z")
+ALSO_NAMED("?_MP_Mul@tr1@std@@YAXQA_K_K1@Z", "?_MP_Mul@std@@YAXQA_K_K1@Z")
+ALSO_NAMED("?_MP_Rem@tr1@std@@YAXQA_K_K@Z", "?_MP_Rem@std@@YAXQA_K_K@Z")
+#define MOVED(kind, letter) \
+	ALSO_NAMED("??0?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@QAE@$$QAV01@@Z", \
+		"??0?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@IAE@$$QAV01@@Z") \
+	ALSO_NAMED("??4?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@QAEAAV01@$$QAV01@@Z", \
+		"??4?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@IAEAAV01@$$QAV01@@Z") \
+	ALSO_NAMED("?swap@?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@QAEXAAV12@@Z", \
+		"?swap@?$basic_" kind "@" letter "U?$char_traits@" letter "@std@@@std@@IAEXAAV12@@Z")
+#endif
+MOVED("istream", "D") MOVED("istream", "G") MOVED("istream", "_W")
+MOVED("ostream", "D") MOVED("ostream", "G") MOVED("ostream", "_W")
+MOVED("iostream", "D") MOVED("iostream", "G") MOVED("iostream", "_W")
+ALSO_NAMED("?_Random_device@tr1@std@@YAIXZ", "?_Random_device@std@@YAIXZ")
+ALSO_NAMED("?_XLgamma@tr1@std@@YAMM@Z", "?_XLgamma@std@@YAMM@Z")
+ALSO_NAMED("?_XLgamma@tr1@std@@YANN@Z", "?_XLgamma@std@@YANN@Z")
+ALSO_NAMED("?_XLgamma@tr1@std@@YAOO@Z", "?_XLgamma@std@@YAOO@Z")
+
+#endif
