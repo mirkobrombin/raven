@@ -134,6 +134,94 @@ OLDER_CHANGES = [
         if ((fp = _Xfsopen(filename, n, prot)) == nullptr) {""", 1),
 ]
 
+# Up to 2012 a stream was tested through a pointer.
+CHANGES_2012 = [
+    ("inc/xiosbase", r"explicit __CLR_OR_THIS_CALL operator bool\(\) const noexcept /\* strengthened \*/ \{\n        return !fail\(\);",
+     "__CLR_OR_THIS_CALL operator void*() const noexcept /* strengthened */ {\n        return fail() ? nullptr : const_cast<ios_base*>(this);", 1),
+    # The text of a stream's failure was the message alone.
+    ("inc/xiosbase", r"(        explicit failure\(const (?:string&|char\*) _Message, [^\n]*\n            : system_error\(_Errcode, _Message\)) \{\}",
+     r"\g<1> {\n            static_cast<runtime_error&>(*this) = runtime_error(_Message);\n        }", 2),
+    # There were no hexadecimal numbers but whole ones.
+    ("src/xstopfx.cpp", r"isxdigit\(static_cast<unsigned char>\(\*s1\)\)", "false", 1),
+]
+
+# What the library of 2010 had besides: facets that count their own references, a lock in every stream buffer, streams without a hidden word
+# before their common part, and locales known by the number of their language.
+CHANGES_2010 = [
+    ("inc/xfacet", r"(?s)extern \"C\+\+\" class _CRTIMP2_PURE_IMPORT _Facet_base \{.*?_Facet_Register\(_Facet_base\*\);\n#endif[^\n]*\n", "", 1),
+    ("inc/xlocale", r"class _CRTIMP2_PURE_IMPORT facet : public _Facet_base, public _Crt_new_delete \{",
+     "class _CRTIMP2_PURE_IMPORT facet : public _Crt_new_delete {", 1),
+    ("inc/xlocale", r"_Incref\(\) noexcept override", "_Incref() noexcept", 1),
+    ("inc/xlocale", r"_Facet_base\* __CLR_OR_THIS_CALL _Decref\(\) noexcept override", "facet* __CLR_OR_THIS_CALL _Decref() noexcept", 1),
+    ("inc/xlocale", r"    protected:\n(        explicit __CLR_OR_THIS_CALL facet\(size_t _Initrefs = 0\)(?s:.*?)\{\}\n)\n"
+     r"        __CLR_OR_THIS_CALL ~facet\(\) noexcept override \{\}\n",
+     r"""    protected:
+\g<1>
+    public:
+        virtual __CLR_OR_THIS_CALL ~facet() noexcept {}
+""", 1),
+    ("inc/xlocale", r"template <class _Facet>\nstruct _Facetptr \{", """using _Facet_base = locale::facet;
+extern "C++" void __CLRCALL_OR_CDECL _Facet_Register(_Facet_base*);
+
+template <class _Facet>
+struct _Facetptr {""", 1),
+    ("inc/xlocale", r"_Init\(bool _Do_incref = false\); // initialize locale", """_Init(bool _Do_incref); // initialize locale
+    static _MRTIMP2_PURE _Locimp* __CLRCALL_PURE_OR_CDECL _Init();""", 1),
+    # What a locale is made with was in the header, and so in the programs.
+    ("inc/xlocale", r"locale\(\) noexcept : _Ptr\(_Init\(true\)\) \{\}", "locale() noexcept : _Ptr(_Init()) {\n        _Ptr->_Incref();\n    }", 1),
+    ("inc/xlocale", r"_Locimp::_New_Locimp\(\)", "new _Locimp(false)", 2),
+    ("inc/xlocale", r"_Locimp::_New_Locimp\((\*_\w+(?:\._Ptr)?)\)", r"new _Locimp(\g<1>)", 5),
+    ("inc/xlocale", r"_Xbad_alloc\(\);", "_THROW(bad_alloc{});", 4),
+    ("inc/xlocnum", r"_Xbad_alloc\(\);", "_THROW(bad_alloc{});", 1),
+    ("inc/sstream", r"_Xbad_alloc\(\);", "_THROW(bad_alloc{});", 1),
+    ("src/locale0.cpp", r"(?<=    )_Xbad_alloc\(\);", "_THROW(bad_alloc{});", 1),
+    # Numbers were read by the C runtime, whose error came back as it was.
+    ("inc/xlocnum", r"(?s)    if \(_Errno_ref == 0 && _Wide != 0.*?\n    \}\n", "", 1),
+    ("src/xxstod.hpp", r"(?s)\{ // convert string to FTYPE.*\Z", """{ // convert string to FTYPE, with checking
+    const int before = errno;
+    errno = 0;
+    double value;
+    if constexpr (sizeof(CTYPE) == 1) {
+        value = _CSTD strtod(reinterpret_cast<const char*>(s), reinterpret_cast<char**>(endptr));
+    } else {
+        value = _CSTD wcstod(reinterpret_cast<const wchar_t*>(s), reinterpret_cast<wchar_t**>(endptr));
+    }
+    if (perr != nullptr) {
+        *perr = errno;
+    }
+    errno = before;
+    for (; pten > 0; --pten) {
+        value *= 10;
+    }
+    for (; pten < 0; ++pten) {
+        value /= 10;
+    }
+    return static_cast<FTYPE>(value);
+}
+""", 1),
+    # Every category told the C runtime's text of an error and left the error in itself.
+    ("inc/system_error", r"return _Syserror_text\(_Errcode\);", "return _CSTD strerror(_Errcode);", 2),
+    ("inc/system_error", r"(?s)        const _System_error_message _Msg\(.*?\n        \}\n    \}\n\n    _NODISCARD error_condition default_error_condition"
+     r"\(int _Errval\).*?\n    \}\n(?=\};)", "        return _CSTD strerror(_Errcode);\n    }\n", 1),
+    ("*/*", r"#pragma vtordisp\(push, 2\)", "#pragma vtordisp(push, 0)", 3),
+    ("inc/streambuf", r"extern \"C\+\+\" template <class _Elem, class _Traits>\nclass basic_streambuf \{", """extern "C++" class _CRTIMP2_PURE_IMPORT _Mutex { // the lock of a stream buffer
+public:
+    __CLR_OR_THIS_CALL _Mutex(_Uninitialized) {}
+    __CLR_OR_THIS_CALL _Mutex() {
+        _Mutex_ctor(this);
+    }
+    __CLR_OR_THIS_CALL ~_Mutex() {
+        _Mutex_dtor(this);
+    }
+    void __CLR_OR_THIS_CALL _Lock() {
+        _Mutex_Lock(this);
+    }
+    void __CLR_OR_THIS_CALL _Unlock() {
+        _Mutex_Unlock(this);
+    }
+
+    _Mutex(const _Mutex&)            = delete;
+    _Mutex& operator=(const _Mutex&) = delete;
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
