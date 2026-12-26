@@ -146,3 +146,90 @@ static void NTAPI called(void *first, void *second, void *third)
 {
 	calls = calls * 1000 + (int)(INT_PTR)first * 100 + (int)(INT_PTR)second * 10 + (int)(INT_PTR)third;
 }
+
+static void asynchronous(void)
+{
+	NATIVE(LONG, NtQueueApcThreadEx, HANDLE, HANDLE, void *, void *, void *, void *)
+	NATIVE(LONG, NtQueueApcThreadEx2, HANDLE, HANDLE, ULONG, void *, void *, void *, void *)
+	NATIVE(LONG, NtTestAlert, void)
+	NATIVE(LONG, NtAlertMultipleThreadByThreadId, HANDLE *, ULONG, void *, void *)
+	NATIVE(LONG, NtWaitForAlertByThreadId, void *, LARGE_INTEGER *)
+	LONG status = NtQueueApcThreadEx(GetCurrentThread(), NULL, called, (void *)1, (void *)2, (void *)3);
+	note("queued %x", (UINT)status);
+	const DWORD slept = SleepEx(0, TRUE);
+	note(" %d %d", (int)slept, calls);
+	calls = 0;
+	status = NtQueueApcThreadEx2(GetCurrentThread(), NULL, 0, called, (void *)4, (void *)5, (void *)6);
+	note(" %x", (UINT)status);
+	status = NtTestAlert();
+	note(" %x %d\n", (UINT)status, calls);
+	calls = 0;
+	/* A special call comes at once, without a wait that can be alerted. */
+	status = NtQueueApcThreadEx(GetCurrentThread(), (HANDLE)1, called, (void *)1, (void *)1, (void *)1);
+	Sleep(0);
+	note("special %x", (UINT)status);
+	note(" %d", calls);
+	calls = 0;
+	status = NtQueueApcThreadEx2(GetCurrentThread(), NULL, 1, called, (void *)2, (void *)2, (void *)2);
+	Sleep(0);
+	note(" %x", (UINT)status);
+	note(" %d\n", calls);
+	status = NtQueueApcThreadEx2(GetCurrentThread(), NULL, 0x80, called, NULL, NULL, NULL);
+	note("flags %x", (UINT)status);
+	status = NtQueueApcThreadEx((HANDLE)0x1230, NULL, called, NULL, NULL, NULL);
+	note(" handle %x\n", (UINT)status);
+	HANDLE threads[2] = {(HANDLE)(ULONG_PTR)GetCurrentThreadId(), (HANDLE)(ULONG_PTR)GetCurrentThreadId()};
+	LARGE_INTEGER none = {.QuadPart = 0};
+	status = NtAlertMultipleThreadByThreadId(threads, 1, NULL, NULL);
+	note("alerted %x", (UINT)status);
+	status = NtWaitForAlertByThreadId(NULL, &none);
+	note(" %x", (UINT)status);
+	status = NtWaitForAlertByThreadId(NULL, &none);
+	note(" %x", (UINT)status);
+	status = NtAlertMultipleThreadByThreadId(threads, 0, NULL, NULL);
+	note(" none %x", (UINT)status);
+	threads[0] = (HANDLE)0x7ffffff0;
+	status = NtAlertMultipleThreadByThreadId(threads, 1, NULL, NULL);
+	note(" unknown %x\n", (UINT)status);
+}
+
+static DWORD WINAPI wait_a_while(void *event) { return WaitForSingleObject(event, 10000); }
+
+static void walking(void)
+{
+	NATIVE(LONG, NtGetNextProcess, HANDLE, ACCESS_MASK, ULONG, ULONG, HANDLE *)
+	NATIVE(LONG, NtGetNextThread, HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, HANDLE *)
+	HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL), other = CreateThread(NULL, 0, wait_a_while, event, 0, NULL), last = NULL, next = NULL;
+	int count = 0, own = 0, current = 0;
+	LONG status;
+	while (!(status = NtGetNextThread(GetCurrentProcess(), last, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &next)) && ++count < 1000) {
+		own += GetThreadId(next) == GetThreadId(other);
+		current += GetThreadId(next) == GetCurrentThreadId();
+		if (last)
+			CloseHandle(last);
+		last = next;
+	}
+	note("threads %d %d %d end %x\n", count >= 2, own, current, (UINT)status);
+	CloseHandle(last);
+	last = NULL;
+	count = own = 0;
+	while (!(status = NtGetNextProcess(last, PROCESS_QUERY_LIMITED_INFORMATION, 0, 0, &next)) && ++count < 5000) {
+		own += GetProcessId(next) == GetCurrentProcessId();
+		if (last)
+			CloseHandle(last);
+		last = next;
+	}
+	note("processes %d %d end %x\n", count >= 1, own, (UINT)status);
+	if (last)
+		CloseHandle(last);
+	status = NtGetNextProcess(NULL, PROCESS_QUERY_LIMITED_INFORMATION, 0, 8, &next);
+	note("flags %x", (UINT)status);
+	status = NtGetNextThread(GetCurrentProcess(), NULL, THREAD_QUERY_LIMITED_INFORMATION, 0, 8, &next);
+	note(" %x", (UINT)status);
+	status = NtGetNextThread((HANDLE)0x1230, NULL, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &next);
+	note(" handle %x\n", (UINT)status);
+	SetEvent(event);
+	WaitForSingleObject(other, INFINITE);
+	CloseHandle(other);
+	CloseHandle(event);
+}
