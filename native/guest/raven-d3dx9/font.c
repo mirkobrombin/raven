@@ -158,73 +158,7 @@ static INT draw_text(font *self, ID3DXSprite *sprite, const void *text, BOOL wid
 		one.sprite = self->sprite;
 		ID3DXSprite_Begin(one.sprite, D3DXSPRITE_ALPHABLEND | D3DXSPRITE_SORT_TEXTURE);
 	}
-
-static INT WINAPI font_draw_w(ID3DXFont *iface, ID3DXSprite *sprite, const WCHAR *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
-{
-	font *const self = (font *)iface;
-	const RECT none = {0, 0, 0, 0};
-	if (!text || !count)
-		return 0;
-	if (count < 0)
-		count = lstrlenW(text);
-	if (!count)
-		return 0;
-	RECT box = rect ? *rect : none;
-	if (!rect)
-		format |= DT_NOCLIP;
-	const LONG spacing = self->metrics.tmHeight + (format & DT_EXTERNALLEADING ? self->metrics.tmExternalLeading : 0);
-	text_work work = {self, format, MAX(self->metrics.tmAveCharWidth * (LONG)(format & DT_TABSTOP ? MAX(format >> 8 & 255, 1) : 8), 1), sprite, color, D3D_OK};
-	text_line *lines = NULL;
-	UINT line_count = 0, room = 0;
-	LONG widest = 0;
-	for (const WCHAR *at = text, *const end = text + count; at < end && line_count < LONGEST_LINE; ++line_count) {
-		if (line_count == room) {
-			text_line *const more = grow(lines, (room = room ? room * 2 : 16) * sizeof *more);
-			if (!more)
-				break;
-			lines = more;
-		}
-		at = next_line(&work, at, end, box.right - box.left, &lines[line_count]);
-		widest = MAX(widest, lines[line_count].width);
-	}
-	const LONG height = (LONG)line_count * spacing;
-	if (format & DT_SINGLELINE) {
-		if (format & DT_VCENTER)
-			box.top += (box.bottom - box.top - height) / 2;
-		else if (format & DT_BOTTOM)
-			box.top = box.bottom - height;
-	}
-	if (format & DT_CALCRECT) {
-		if (rect) {
-			const LONG wide = rect->right - rect->left;
-			if (format & DT_CENTER)
-				rect->left += (wide - widest) / 2;
-			else if (format & DT_RIGHT)
-				rect->left = rect->right - widest;
-			rect->right = rect->left + widest;
-			rect->top = box.top;
-			rect->bottom = box.top + height;
-		}
-		FREE(lines);
-		return height;
-	}
-	/* Without a sprite of the program's, one of the font's own draws at once. */
-	const BOOL own = !sprite;
-	if (own) {
-		if (!self->sprite && FAILED(D3DXCreateSprite(self->device, &self->sprite))) {
-			FREE(lines);
-			return 0;
-		}
-		work.sprite = self->sprite;
-		ID3DXSprite_Begin(work.sprite, D3DXSPRITE_ALPHABLEND | D3DXSPRITE_SORT_TEXTURE);
-	}
-	for (UINT index = 0; index < line_count; ++index) {
-		const LONG free_width = box.right - box.left - lines[index].width;
-		const LONG x = box.left + (format & DT_CENTER ? free_width / 2 : format & DT_RIGHT ? free_width : 0), y = box.top + (LONG)index * spacing;
-		if (!(format & DT_NOCLIP) && y >= box.bottom)
-			break;
-		run_of(&work, lines[index].text, lines[index].length, x, y, TRUE);
-	}
+	const INT height = lettering_draw(&self->letters, text, wide, count, rect, format, paint_letter, &one);
 	if (own)
 		ID3DXSprite_End(work.sprite);
 	FREE(lines);
