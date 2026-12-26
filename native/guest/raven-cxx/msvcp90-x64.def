@@ -1,0 +1,27 @@
+; Names of msvcp90.dll that stand for something of another name, as vc2010.cpp and vc2008.cpp say.
+EXPORTS
+	??0ios_base@std@@QEAA@AEBV01@@Z
+	??4ios_base@std@@QEAAAEAV01@AEBV01@@Z
+	??_F_Locimp@locale@std@@QEAAXXZ
+	?_Cl@?5???$log@M@std@@YA?AV?$complex@M@1@AEBV21@@Z@4MB DATA
+	?_Cl@?5???$log@N@std@@YA?AV?$complex@N@1@AEBV21@@Z@4NB DATA
+	?_Cm@?5???$log@M@std@@YA?AV?$complex@M@1@AEBV21@@Z@4MB DATA
+	?_Cm@?5???$log@N@std@@YA?AV?$complex@N@1@AEBV21@@Z@4NB DATA
+	?_MP_Add@tr1@std@@YAXQEA_K_K@Z
+	?_MP_Get@tr1@std@@YA_KQEA_K@Z
+	?_MP_Mul@tr1@std@@YAXQEA_K_K1@Z
+	?_MP_Rem@tr1@std@@YAXQEA_K_K@Z
+	?_Oneplusroot2high@?CA@???$_Fabs@M@std@@YAMAEBV?$complex@M@1@PEAH@Z@4MB DATA
+	?_Oneplusroot2high@?CA@???$_Fabs@N@std@@YANAEBV?$complex@N@1@PEAH@Z@4NB DATA
+	?_Oneplusroot2low@?CA@???$_Fabs@M@std@@YAMAEBV?$complex@M@1@PEAH@Z@4MB DATA
+	?_Oneplusroot2low@?CA@???$_Fabs@N@std@@YANAEBV?$complex@N@1@PEAH@Z@4NB DATA
+	?_Random_device@tr1@std@@YAIXZ
+	?_Rng_abort@tr1@std@@YAXPEBD@Z
+	?_Root2@?CA@???$_Fabs@M@std@@YAMAEBV?$complex@M@1@PEAH@Z@4MB DATA
+	?_Root2@?CA@???$_Fabs@N@std@@YANAEBV?$complex@N@1@PEAH@Z@4NB DATA
+	?_XLgamma@tr1@std@@YAMM@Z
+	?_XLgamma@tr1@std@@YANN@Z
+	?_XLgamma@tr1@std@@YAOO@Z
+	?_Xran@ctype_base@std@@KAXXZ
+	?classic_table@?$ctype@D@std@@KAPEBFXZ
+	?table@?$ctype@D@std@@IEBAPEBFXZ
