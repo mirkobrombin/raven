@@ -1,4 +1,0 @@
-; The first DirectPlay had a library of its own, which only leads to dplayx.dll.
-EXPORTS
-	DirectPlayCreate = dplayx.DirectPlayCreate
-	DirectPlayEnumerate = dplayx.DirectPlayEnumerateA
