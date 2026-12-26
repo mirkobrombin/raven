@@ -14,3 +14,10 @@ using raven_state = int;
 #endif
 
 #define OLDER_EXPORT __declspec(dllexport)
+
+// A member of a class that the library of 2008 exports whole, which a program takes on its own.
+#ifdef _CRTBLD
+#define OLDER_MEMBER
+#else
+#define OLDER_MEMBER _CRTIMP2_PURE_IMPORT
+#endif
