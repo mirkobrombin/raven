@@ -559,3 +559,96 @@ void _ReaderWriterLock::_ReleaseWrite()
 {
 	InterlockedExchange(&_M_state, 0);
 }
+
+bool _ReaderWriterLock::_TryAcquireWrite()
+{
+	return InterlockedCompareExchange(&_M_state, -1, 0) == 0;
+}
+
+_NonReentrantPPLLock::_NonReentrantPPLLock() {}
+
+void _NonReentrantPPLLock::_Acquire(void *)
+{
+	_M_criticalSection.lock();
+}
+
+void _NonReentrantPPLLock::_Release()
+{
+	_M_criticalSection.unlock();
+}
+
+_NonReentrantPPLLock::_Scoped_lock::_Scoped_lock(_NonReentrantPPLLock &lock) : _M_lock(lock)
+{
+	lock._Acquire(_M_lockNode);
+}
+
+_NonReentrantPPLLock::_Scoped_lock::~_Scoped_lock()
+{
+	_M_lock._Release();
+}
+
+_ReentrantPPLLock::_ReentrantPPLLock() : _M_recursionCount(0), _M_owner(-1) {}
+
+void _ReentrantPPLLock::_Acquire(void *)
+{
+	const long self = static_cast<long>(GetCurrentThreadId());
+	if (_M_owner != self) {
+		_M_criticalSection.lock();
+		_M_owner = self;
+	}
+	++_M_recursionCount;
+}
+
+void _ReentrantPPLLock::_Release()
+{
+	if (!--_M_recursionCount) {
+		_M_owner = -1;
+		_M_criticalSection.unlock();
+	}
+}
+
+_ReentrantPPLLock::_Scoped_lock::_Scoped_lock(_ReentrantPPLLock &lock) : _M_lock(lock)
+{
+	lock._Acquire(_M_lockNode);
+}
+
+_ReentrantPPLLock::_Scoped_lock::~_Scoped_lock()
+{
+	_M_lock._Release();
+}
+
+// The condition keeps its waiters under the lock that is part of it.
+_Condition_variable::_Condition_variable() : first_(nullptr) {}
+
+_Condition_variable::~_Condition_variable() {}
+
+void _Condition_variable::wait(critical_section &section)
+{
+	wait_for(section, COOPERATIVE_TIMEOUT_INFINITE);
+}
+
+bool _Condition_variable::wait_for(critical_section &section, unsigned int milliseconds)
+{
+	ThreadContext *context = current_context();
+	Waiter waiter{context, nullptr, 0};
+	{
+		critical_section::scoped_lock hold(lock_);
+		Waiter **link = &first_;
+		while (*link)
+			link = &(*link)->next;
+		*link = &waiter;
+	}
+	section.unlock();
+	bool told = context->wait(waiter, milliseconds);
+	if (!told) {
+		critical_section::scoped_lock hold(lock_);
+		told = waiter.ready != 0;
+		for (Waiter **link = &first_; *link; link = &(*link)->next)
+			if (*link == &waiter) {
+				*link = waiter.next;
+				break;
+			}
+	}
+	section.lock();
+	return told;
+}
