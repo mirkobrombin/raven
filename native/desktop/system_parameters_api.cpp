@@ -237,3 +237,71 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 		height = int32_t((int64_t(height) * dpi - 48) / 96);
 		std::memcpy(font.data(), &height, 4);
 		call.write(pointer, ansi ? narrow_font(font) : font);
+	};
+	// SystemParametersInfoForDpi(action, parameter, data, update, dpi) answers only what has fonts, scaled for the DPI it names.
+	registry.add("SystemParametersInfoForDpi", 5, [=](ApiCall &call) {
+		const uint32_t action = call.u32(0), dpi = call.u32(4);
+		if (!call[2] || !dpi || (action != 0x1f && action != 0x29 && action != 0x2d)) {
+			call.fail(error_parameter);
+			return;
+		}
+		if (action == 0x1f)
+			title_font(call, call[2], false, dpi);
+		call.ret(action == 0x1f || sizes(call, action, call[2], false, dpi, false).value_or(false));
+	});
+
+	// The accessibility structures. One of the wrong size is refused without an error, as is one whose size the call names differently,
+	// which is emptied.
+	const auto block_call = [this](ApiCall &call, const SettingBlock &block, uint32_t action, uint32_t parameter, uint64_t pointer, bool keep) {
+		const uint32_t size = call.pointer_width() == 4 ? block.narrow_size : block.size;
+		if (!pointer || call.load<uint32_t>(pointer) != size)
+			return false;
+		if (action == block.get && parameter != size && (parameter || block.told)) {
+			call.write(pointer + 4, std::vector<uint8_t>(size - 4));
+			return false;
+		}
+		if (action == block.get)
+			call.write(pointer + 4, std::vector<uint8_t>(size - 4));
+		for (const auto &field : block.fields) {
+			if (action == block.get)
+				call.store<uint32_t>(pointer + field.place, uint32_t(number_in(text_of(panel_value(block.path, field.name)))));
+			else
+				set_panel_value({block.path, field.name, text_type, registry_text(digits(call.load<uint32_t>(pointer + field.place)))},
+					keep && control_panel_default(block.path, field.name));
+		}
+		// The keys that move the pointer are in the mode of digits.
+		constexpr uint32_t mouse_keys = 0x36, digits_mode = 0x10000000;
+		if (action == mouse_keys)
+			call.store<uint32_t>(pointer + 4, call.load<uint32_t>(pointer + 4) | digits_mode);
+		return true;
+	};
+	// HIGHCONTRAST ends in a pointer to the name of a scheme, which is always there.
+	const auto contrast = [this](ApiCall &call, bool ask, uint64_t pointer, bool ansi, bool keep) {
+		const size_t width = call.pointer_width();
+		if (!pointer || call.load<uint32_t>(pointer) != 8 + width)
+			return false;
+		if (ask) {
+			constexpr size_t page = 4096;
+			if (!high_contrast_scheme)
+				high_contrast_scheme = process.map_memory(page, PROT_READ | PROT_WRITE);
+			// The narrow name has the second half of the page.
+			const auto scheme = text_of(panel_value(contrast_place, u"High Contrast Scheme"));
+			call.put_wide(high_contrast_scheme, scheme, page / 4);
+			call.put_narrow(high_contrast_scheme + page / 2, to_ansi(scheme, system_ansi_page()), page / 2);
+			call.store<uint32_t>(pointer + 4, uint32_t(number_in(text_of(panel_value(contrast_place, u"Flags")))));
+			call.store_pointer(pointer + 8, high_contrast_scheme + (ansi ? page / 2 : 0));
+			return true;
+		}
+		set_panel_value({contrast_place, u"Flags", text_type, registry_text(digits(call.load<uint32_t>(pointer + 4)))}, keep);
+		if (const auto name = call.load_pointer(pointer + 8))
+			set_panel_value({contrast_place, u"High Contrast Scheme", text_type,
+				registry_text(ansi ? from_ansi(call.narrow(name), system_ansi_page()) : call.wide(name))}, keep);
+		return true;
+	};
+	// One of the effects of the interface: a bit of a mask, the lower of the two actions that name it asking for it.
+	const auto effect = [](uint32_t action) { return std::pair<size_t, uint8_t>{(action - 0x1000) / 16, uint8_t(1U << ((action - 0x1000) / 2 % 8))}; };
+	const auto effects = [this] {
+		auto mask = panel_value(desktop_place, u"UserPreferencesMask").data;
+		mask.resize(8);
+		return mask;
+	};
