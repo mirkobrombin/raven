@@ -305,3 +305,76 @@ void GluBridge::register_api(const CallPlacer &place)
 			gluTessCallback(tessellator, base + with_data, wanted ? tessellator_function(base) : nullptr);
 		});
 	});
+
+	make("gluNewNurbsRenderer", Kind::nurbs, gluNewNurbsRenderer);
+	remove("gluDeleteNurbsRenderer", Kind::nurbs);
+	plain("gluBeginCurve", Kind::nurbs, true, gluBeginCurve);
+	plain("gluEndCurve", Kind::nurbs, true, gluEndCurve);
+	plain("gluBeginSurface", Kind::nurbs, true, gluBeginSurface);
+	plain("gluEndSurface", Kind::nurbs, true, gluEndSurface);
+	plain("gluBeginTrim", Kind::nurbs, true, gluBeginTrim);
+	plain("gluEndTrim", Kind::nurbs, true, gluEndTrim);
+	plain("gluNurbsProperty", Kind::nurbs, false, gluNurbsProperty);
+	place(signature("gluGetNurbsProperty", gluGetNurbsProperty), false, [on](ApiCall &call) {
+		on(call, Kind::nurbs, [&](Object &object) {
+			output<GLfloat>(call, call[2], 1, [&](GLfloat *value) { gluGetNurbsProperty(static_cast<GLUnurbs *>(object.host), call.u32(1), value); });
+		});
+	});
+	place(signature("gluLoadSamplingMatrices", gluLoadSamplingMatrices), false, [on](ApiCall &call) {
+		on(call, Kind::nurbs, [&](Object &object) {
+			gluLoadSamplingMatrices(static_cast<GLUnurbs *>(object.host), input<GLfloat>(call, call[1], 16).data(),
+				input<GLfloat>(call, call[2], 16).data(), input<GLint>(call, call[3], 4).data());
+		});
+	});
+	// Errors are the one thing the version of Windows calls a program for.
+	place(signature("gluNurbsCallback", gluNurbsCallback), false, [on](ApiCall &call) {
+		on(call, Kind::nurbs, [&](Object &object) {
+			auto *nurbs = static_cast<GLUnurbs *>(object.host);
+			if (call.u32(1) != GLU_ERROR) {
+				gluNurbsCallback(nurbs, 0, nullptr);
+				return;
+			}
+			object.callbacks[GLU_ERROR] = call[2];
+			gluNurbsCallback(nurbs, GLU_ERROR, call[2] ? reinterpret_cast<_GLUfuncptr>(object_error) : nullptr);
+		});
+	});
+	// gluNurbsCurve(renderer, knots, the knots, values between points, points, order, kind)
+	place(signature("gluNurbsCurve", gluNurbsCurve), true, [on](ApiCall &call) {
+		on(call, Kind::nurbs, [&](Object &object) {
+			const GLint count = call.i32(1), stride = call.i32(3), order = call.i32(5);
+			const size_t values = point_values(call.u32(6));
+			const bool read = values && count > 0 && count <= most_knots && order > 0 && count > order && stride >= 0 && stride <= 65536;
+			auto knots = numbers(call, call[2], read ? size_t(count) : 0);
+			auto points = numbers(call, call[4], read ? size_t(count - order - 1) * size_t(stride) + values : 0);
+			gluNurbsCurve(static_cast<GLUnurbs *>(object.host), read ? count : 0, knots.data(), stride, points.data(), order, call.u32(6));
+		});
+	});
+	// gluNurbsSurface(renderer, knots along s, those, knots along t, those, values between points along s and t, points, orders, kind)
+	place(signature("gluNurbsSurface", gluNurbsSurface), true, [on](ApiCall &call) {
+		on(call, Kind::nurbs, [&](Object &object) {
+			const GLint first = call.i32(1), second = call.i32(3), first_stride = call.i32(5), second_stride = call.i32(6);
+			const GLint first_order = call.i32(8), second_order = call.i32(9);
+			const size_t values = point_values(call.u32(10));
+			const auto fits = [](GLint count, GLint order, GLint stride) {
+				return count > 0 && count <= most_knots && order > 0 && count > order && stride >= 0 && stride <= 65536;
+			};
+			const bool read = values && fits(first, first_order, first_stride) && fits(second, second_order, second_stride);
+			auto first_knots = numbers(call, call[2], read ? size_t(first) : 0), second_knots = numbers(call, call[4], read ? size_t(second) : 0);
+			const size_t span = read ? size_t(first - first_order - 1) * size_t(first_stride) + size_t(second - second_order - 1) * size_t(second_stride) + values : 0;
+			auto points = numbers(call, call[7], span);
+			gluNurbsSurface(static_cast<GLUnurbs *>(object.host), read ? first : 0, first_knots.data(), read ? second : 0, second_knots.data(),
+				first_stride, second_stride, points.data(), first_order, second_order, call.u32(10));
+		});
+	});
+	place(signature("gluPwlCurve", gluPwlCurve), true, [on](ApiCall &call) {
+		on(call, Kind::nurbs, [&](Object &object) {
+			const GLint count = call.i32(1), stride = call.i32(3);
+			const size_t values = point_values(call.u32(4));
+			const bool read = values && count > 0 && count <= most_knots && stride >= 0 && stride <= 65536;
+			auto points = numbers(call, call[2], read ? size_t(count - 1) * size_t(stride) + values : 0);
+			gluPwlCurve(static_cast<GLUnurbs *>(object.host), read ? count : 0, points.data(), stride, call.u32(4));
+		});
+	});
+}
+
+}
