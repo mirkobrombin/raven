@@ -682,3 +682,57 @@ static unsigned char *order_key(const wchar_t *text, int length, int *size)
 		set_errno(NO_SUCH_CHARACTER);
 	return key;
 }
+
+CRT size_t strxfrm(char *to, const char *from, size_t count)
+{
+	size_t length = strlen(from);
+	if (!has_order()) {
+		if (to && count)
+			strncpy(to, from, count);
+		return length;
+	}
+	int wide_length, size = 0;
+	wchar_t *const wide = widened_for_order(from, length, &wide_length);
+	unsigned char *const key = wide && length ? order_key(wide, wide_length, &size) : NULL;
+	free(wide);
+	if (!wide)
+		set_errno(NO_SUCH_CHARACTER);
+	if (!key && (!wide || length))
+		return NOT_COMPARED;
+	length = key ? (size_t)size - 1 : 0;
+	if (to && count > length)
+		memcpy(to, key ? (const char *)key : "", length + 1);
+	else if (to && count) {
+		*to = 0;
+		set_errno(34);
+	}
+	free(key);
+	return length;
+}
+
+CRT size_t wcsxfrm(wchar_t *to, const wchar_t *from, size_t count)
+{
+	size_t length = wcslen(from);
+	if (!has_order()) {
+		if (to && count)
+			wcsncpy(to, from, count);
+		return length;
+	}
+	int size = 0;
+	unsigned char *const key = length ? order_key(from, (int)length, &size) : NULL;
+	if (!key && length)
+		return NOT_COMPARED;
+	length = key ? (size_t)size - 1 : 0;
+	if (to && count > length)
+		/* Each byte of the key becomes a character. */
+		for (size_t at = 0; at <= length; ++at)
+			to[at] = key ? key[at] : 0;
+	else if (to && count) {
+		*to = 0;
+		set_errno(34);
+	}
+	free(key);
+	return length;
+}
+
+/* ---- the same under a locale that is passed ---- */
