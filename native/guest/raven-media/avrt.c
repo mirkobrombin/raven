@@ -97,19 +97,68 @@ static HANDLE join(BOOL exists, DWORD *index)
 	return NULL;
 }
 
-__declspec(dllexport) HRESULT WINAPI AvQuerySystemResponsiveness(HANDLE handle, PULONG value)
+static BOOL widen(const char *name, WCHAR *out) { return name && MultiByteToWideChar(CP_ACP, 0, name, -1, out, LONGEST_NAME); }
+
+EXPORT HANDLE WINAPI AvSetMmThreadCharacteristicsW(LPCWSTR task, LPDWORD index) { return join(task_exists(task), index); }
+
+EXPORT HANDLE WINAPI AvSetMmThreadCharacteristicsA(LPCSTR task, LPDWORD index)
 {
-	if (!handle)
-		return (HRESULT)0x80070057L;
-	if (value)
-		*value = 0;
-	return 0;
+	WCHAR name[LONGEST_NAME];
+	return join(widen(task, name) && task_exists(name), index);
+}
+
+EXPORT HANDLE WINAPI AvSetMmMaxThreadCharacteristicsW(LPCWSTR first, LPCWSTR second, LPDWORD index) { return join(task_exists(first) && task_exists(second), index); }
+
+EXPORT HANDLE WINAPI AvSetMmMaxThreadCharacteristicsA(LPCSTR first, LPCSTR second, LPDWORD index)
+{
+	WCHAR one[LONGEST_NAME], other[LONGEST_NAME];
+	return join(widen(first, one) && widen(second, other) && task_exists(one) && task_exists(other), index);
+}
+
+static BOOL forget(member **(*find)(void *), void *what)
+{
+	AcquireSRWLockExclusive(&lock);
+	member **const place = find(what), *const found = *place;
+	if (found)
+		*place = found->next;
+	ReleaseSRWLockExclusive(&lock);
+	if (found)
+		HeapFree(GetProcessHeap(), 0, found);
+	return found != NULL;
+}
+
+static member **find_thread(void *thread) { return member_of((DWORD)(ULONG_PTR)thread); }
+
+EXPORT BOOL WINAPI AvRevertMmThreadCharacteristics(HANDLE handle) { return forget(member_by_handle, handle) || refuse(ERROR_INVALID_HANDLE); }
+
+static BOOL is_member(HANDLE handle)
+{
+	AcquireSRWLockShared(&lock);
+	const BOOL found = *member_by_handle(handle) != NULL;
+	ReleaseSRWLockShared(&lock);
+	return found || refuse(ERROR_INVALID_HANDLE);
+}
+
+EXPORT BOOL WINAPI AvSetMmThreadPriority(HANDLE handle, int priority)
+{
+	return is_member(handle) && ((priority >= LOWEST_PRIORITY && priority <= HIGHEST_PRIORITY) || refuse(ERROR_INVALID_PARAMETER));
+}
+
+EXPORT BOOL WINAPI AvQuerySystemResponsiveness(HANDLE handle, PULONG value)
+{
+	if (!is_member(handle))
+		return FALSE;
+	if (!value)
+		return refuse(ERROR_INVALID_PARAMETER);
+	*value = RESPONSIVENESS;
+	return TRUE;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
 	(void)instance;
-	(void)reason;
 	(void)reserved;
+	if (reason == DLL_THREAD_DETACH)
+		forget(find_thread, (void *)(ULONG_PTR)GetCurrentThreadId());
 	return TRUE;
 }
