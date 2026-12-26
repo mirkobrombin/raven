@@ -94,3 +94,98 @@ static BOOL narrow_window(HWND window)
 	BOOL system;
 	return face_hides_narrow((WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC), &system) && !system;
 }
+
+static LRESULT send_narrow(LRESULT (*pass)(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, LPARAM lengthy), const void *options,
+	HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	const struct ansi_way way = {pass, NULL, FALSE, TRUE, options};
+	if (!ansi_carries_text(message))
+		return pass(&way, window, message, wide, lengthy);
+	if (!narrow_window(window))
+		return ansi_to_wide(&way, window, message, wide, lengthy);
+	struct ansi_passage passage = {NULL, window, message, wide, lengthy, wide, lengthy};
+	ansi_passage_begin(&passage);
+	const LRESULT answer = pass(&way, window, message, wide, lengthy);
+	ansi_passage_end(&passage);
+	return answer;
+}
+
+static LRESULT pass_sent(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	return SendMessageW(window, message, wide, lengthy);
+}
+
+LRESULT WINAPI SendMessageA(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	return ansi_carries_text(message) ? send_narrow(pass_sent, NULL, window, message, wide, lengthy) : SendMessageW(window, message, wide, lengthy);
+}
+
+struct waiting {
+	UINT flags, time;
+	BOOL answered;
+};
+
+static LRESULT pass_waiting(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	struct waiting *const waiting = (struct waiting *)way->options;
+	DWORD_PTR answer = 0;
+	waiting->answered = SendMessageTimeoutW(window, message, wide, lengthy, waiting->flags, waiting->time, &answer) != 0;
+	return answer;
+}
+
+LRESULT WINAPI SendMessageTimeoutA(HWND window, UINT message, WPARAM wide, LPARAM lengthy, UINT flags, UINT time, PDWORD_PTR answer)
+{
+	struct waiting waiting = {flags, time};
+	const LRESULT given = send_narrow(pass_waiting, &waiting, window, message, wide, lengthy);
+	if (!waiting.answered)
+		return 0;
+	if (answer)
+		*answer = given;
+	return TRUE;
+}
+
+/* A text a program sends on to every window without waiting has to outlast the call. */
+static const WCHAR *kept_text(const char *text)
+{
+	static struct kept { struct kept *next; WCHAR text[1]; } *all;
+	static SRWLOCK lock = SRWLOCK_INIT;
+	const int count = MultiByteToWideChar(CP_ACP, 0, text, -1, NULL, 0);
+	struct kept *made = HeapAlloc(GetProcessHeap(), 0, sizeof *made + count * sizeof(WCHAR)), *at;
+	if (!made)
+		return NULL;
+	MultiByteToWideChar(CP_ACP, 0, text, -1, made->text, count);
+	AcquireSRWLockExclusive(&lock);
+	for (at = all; at && lstrcmpW(at->text, made->text); at = at->next)
+		;
+	if (at)
+		HeapFree(GetProcessHeap(), 0, made);
+	else {
+		made->next = all;
+		at = all = made;
+	}
+	ReleaseSRWLockExclusive(&lock);
+	return at->text;
+}
+
+BOOL WINAPI SendNotifyMessageA(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	if (window == HWND_BROADCAST && (message == WM_SETTINGCHANGE || message == WM_DEVMODECHANGE) && (ULONG_PTR)lengthy > 0xffff)
+		lengthy = (LPARAM)kept_text((const char *)lengthy);
+	else if (ansi_carries_pointer(message) && lengthy) {
+		SetLastError(ERROR_MESSAGE_SYNC_ONLY);
+		return FALSE;
+	}
+	return SendNotifyMessageW(window, message, ansi_wide_word(message, wide), lengthy);
+}
+
+BOOL WINAPI PostMessageA(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	return PostMessageW(window, message, ansi_posted_word(message, wide), lengthy);
+}
+
+BOOL WINAPI PostThreadMessageA(DWORD thread, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	return PostThreadMessageW(thread, message, ansi_posted_word(message, wide), lengthy);
+}
+
+/* ---- the queue ---- */
