@@ -929,22 +929,23 @@ CRT unsigned long long strtoull(const char *text, char **end, int base) { return
 /* The words of an error; those from 100 on came with the Universal CRT. */
 CRT char *strerror(int code)
 {
-	switch (code) {
-	case 0: return "No error";
-	case 1: return "Operation not permitted";
-	case 2: return "No such file or directory";
-	case 9: return "Bad file descriptor";
-	case 12: return "Not enough space";
-	case 13: return "Permission denied";
-	case 17: return "File exists";
-	case 22: return "Invalid argument";
-	case 24: return "Too many open files";
-	case 28: return "No space left on device";
-	case 33: return "Domain error";
-	case 34: return "Result too large";
-	case 42: return "Illegal byte sequence";
-	default: return "Unknown error";
-	}
+	static const char *const words[] = {"No error", "Operation not permitted", "No such file or directory", "No such process", "Interrupted function call",
+		"Input/output error", "No such device or address", "Arg list too long", "Exec format error", "Bad file descriptor", "No child processes",
+		"Resource temporarily unavailable", "Not enough space", "Permission denied", "Bad address", NULL, "Resource device", "File exists", "Improper link",
+		"No such device", "Not a directory", "Is a directory", "Invalid argument", "Too many open files in system", "Too many open files",
+		"Inappropriate I/O control operation", NULL, "File too large", "No space left on device", "Invalid seek", "Read-only file system", "Too many links",
+		"Broken pipe", "Domain error", "Result too large", NULL, "Resource deadlock avoided", NULL, "Filename too long", "No locks available",
+		"Function not implemented", "Directory not empty", "Illegal byte sequence"};
+	static const char *const later[] = {"address in use", "address not available", "address family not supported", "connection already in progress",
+		"bad message", "operation canceled", "connection aborted", "connection refused", "connection reset", "destination address required",
+		"host unreachable", "identifier removed", "operation in progress", "already connected", "too many symbolic link levels", "message size",
+		"network down", "network reset", "network unreachable", "no buffer space", "no message available", "no link", "no message", "no protocol option",
+		"no stream resources", "not a stream", "not connected", "state not recoverable", "not a socket", "not supported", "operation not supported", NULL,
+		"value too large", "owner dead", "protocol error", "protocol not supported", "wrong protocol type", "stream timeout", "timed out", "text file busy",
+		"operation would block"};
+	const char *const found = code >= 0 && code < (int)ARRAYSIZE(words) ? words[code] :
+		code >= 100 && code < 100 + (int)ARRAYSIZE(later) ? later[code - 100] : NULL;
+	return (char *)(found ? found : "Unknown error");
 }
 
 /* _putenv takes "NAME=value" and sets the variable in the process environment that getenv reads; an empty value removes it. */
