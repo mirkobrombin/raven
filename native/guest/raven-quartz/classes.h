@@ -7,11 +7,14 @@
 
 #include "quartz.h"
 
+/* What a class does when it is asked for a part of another object: it refuses, makes one, makes one but words the refusal of an interface as
+ * that of the part, or makes an object of its own as if it was not asked. */
+typedef enum { STANDS_ALONE, JOINS, JOINS_ALONE, OVERLOOKS } class_joins;
+
 typedef struct {
 	const CLSID *identity;
 	HRESULT (*make)(REFCLSID identity, IUnknown *outer, REFIID iid, void **out);
-	/* Whether the object can be a part of another one. */
-	BOOL joins;
+	class_joins joins;
 } class_entry;
 
 /* What DllGetClassObject answers for a table of classes. */

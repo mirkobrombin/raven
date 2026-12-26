@@ -49,6 +49,30 @@ static HRESULT WINAPI member##_invoke(iface *self, DISPID id, REFIID iid, LCID l
 	return E_NOTIMPL; \
 }
 
+/* ---- parts of other objects ---- */
+
+/* Gives an interface of the object beside IUnknown, with a reference. */
+typedef HRESULT joint_find(void *owner, REFIID iid, void **out);
+typedef void joint_destroy(void *owner);
+/* The identity of an object that can be a part of another one: `own` is its own IUnknown, which counts its references, and every other
+ * interface answers for `whole`, the object it is a part of or itself. */
+typedef struct {
+	IUnknown own;
+	IUnknown *whole;
+	LONG references;
+	joint_find *find;
+	joint_destroy *destroy;
+	void *owner;
+} joint;
+
+/* The object has one reference, and `destroy` frees it. */
+void open_joint(joint *self, void *owner, IUnknown *outer, joint_find *find, joint_destroy *destroy);
+HRESULT query_joint(joint *self, REFIID iid, void **out);
+ULONG reference_joint(joint *self);
+ULONG release_joint(joint *self);
+/* Hands a new object to the caller who asked for one of its interfaces. */
+HRESULT hand_out(joint *self, REFIID iid, void **out);
+
 /* ---- media types ---- */
 
 HRESULT copy_type(AM_MEDIA_TYPE *to, const AM_MEDIA_TYPE *from);
@@ -69,6 +93,8 @@ typedef struct pin pin;
 /* What a kind of pin does. Any but `accepts` may be NULL. */
 typedef struct {
 	BOOL (*accepts)(pin *self, const AM_MEDIA_TYPE *type);
+	/* What a connection with a type that is not accepted gets instead of the usual error. */
+	HRESULT (*refuses)(pin *self, const AM_MEDIA_TYPE *type);
 	/* The types the pin offers, by index; VFW_S_NO_MORE_ITEMS after the last. */
 	HRESULT (*offer)(pin *self, ULONG index, AM_MEDIA_TYPE *out);
 	/* A connection with the type in `type` is made, before its buffers are, and one is over. */
@@ -85,6 +111,10 @@ typedef struct {
 	HRESULT (*query)(pin *self, REFIID iid, void **out);
 	/* The output pin is read from through IAsyncReader, so no buffers are agreed on. */
 	BOOL pulled;
+	/* The samples stay the filter's own, and who gets them only reads them. */
+	BOOL keeps;
+	/* What comes in goes out at once, so it waits only when somebody behind the filter does. */
+	BOOL passes;
 	/* Of such a pin, once the other side took it: whether that side can read from it. */
 	HRESULT (*reached)(pin *self);
 } pin_class;
@@ -97,6 +127,8 @@ struct pin {
 	const pin_class *class;
 	PIN_DIRECTION direction;
 	WCHAR name[32];
+	/* What the pin is found by, when that is not its name. */
+	const WCHAR *id;
 	IPin *peer;
 	IMemInputPin *receiver;
 	IMemAllocator *allocator;
@@ -124,7 +156,7 @@ typedef struct {
 
 struct filter {
 	IBaseFilter face;
-	LONG references;
+	joint joint;
 	const filter_class *class;
 	CLSID identity;
 	CRITICAL_SECTION lock;
@@ -140,7 +172,7 @@ struct filter {
 };
 
 /* An object larger than its filter starts with it. The filter has one reference. */
-filter *make_filter(SIZE_T size, REFCLSID identity, const filter_class *class);
+filter *make_filter(SIZE_T size, REFCLSID identity, IUnknown *outer, const filter_class *class);
 /* The same for a pin, which the filter keeps and frees. */
 pin *add_pin(filter *owner, SIZE_T size, PIN_DIRECTION direction, const WCHAR *name, const pin_class *class);
 /* Drops the pins from `first` on, and disconnects them. */
@@ -205,12 +237,16 @@ REFERENCE_TIME system_time(void);
 /* ---- the objects ---- */
 
 HRESULT make_allocator(IMemAllocator **out);
-HRESULT make_system_clock(REFIID iid, void **out);
+HRESULT make_joined_allocator(IUnknown *outer, REFIID iid, void **out);
+HRESULT make_system_clock(IUnknown *outer, REFIID iid, void **out);
 HRESULT make_graph(IUnknown *outer, REFIID iid, void **out);
-HRESULT make_reader(REFIID iid, void **out);
-HRESULT make_splitter(REFCLSID identity, REFIID iid, void **out);
-HRESULT make_sound_renderer(REFIID iid, void **out);
-HRESULT make_video_renderer(REFCLSID identity, REFIID iid, void **out);
+HRESULT make_reader(IUnknown *outer, REFIID iid, void **out);
+HRESULT make_splitter(REFCLSID identity, IUnknown *outer, REFIID iid, void **out);
+HRESULT make_sound_renderer(IUnknown *outer, REFIID iid, void **out);
+HRESULT make_sounds(IUnknown *outer, REFIID iid, void **out);
+HRESULT make_pictures(IUnknown *outer, REFIID iid, void **out);
+HRESULT make_colours(IUnknown *outer, REFIID iid, void **out);
+HRESULT make_video_renderer(REFCLSID identity, IUnknown *outer, REFIID iid, void **out);
 /* Positions in seconds, a part of an object that has IMediaSeeking as well. */
 typedef struct {
 	IMediaPosition position;
@@ -220,13 +256,5 @@ typedef struct {
 void make_seconds(seconds *self, IUnknown *outer);
 /* Seeking for a renderer, which asks the filter above its input pin: `outer` is the renderer, and the IUnknown given is the inner one. */
 HRESULT make_pass_through(IUnknown *outer, IPin *input, IUnknown **out);
-/* Hands a new filter to the caller who asked for one of its interfaces. */
-static inline HRESULT hand_over(filter *made, REFIID iid, void **out)
-{
-	HRESULT status;
-	if (!made)
-		return E_OUTOFMEMORY;
-	status = query_filter(made, iid, out);
-	release_filter(made);
-	return status;
-}
+HRESULT make_passer(IUnknown *outer, REFIID iid, void **out);
+static inline HRESULT hand_over(filter *made, REFIID iid, void **out) { return made ? hand_out(&made->joint, iid, out) : E_OUTOFMEMORY; }
