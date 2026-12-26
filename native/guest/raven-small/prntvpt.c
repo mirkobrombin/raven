@@ -287,3 +287,85 @@ static void add_base64(text_buffer *self, const BYTE *bytes, DWORD size)
 		add_bytes(self, four, sizeof four);
 	}
 }
+
+static void add_settings(text_buffer *self, const DEVMODEW *mode)
+{
+	begin(self, "ParameterInit", "ns0000:PageDevmodeSnapshot");
+	add(self, "<psf:Value xsi:type=\"xsd:string\">");
+	add_base64(self, (const BYTE *)mode, mode->dmSize + mode->dmDriverExtra);
+	add(self, "</psf:Value>");
+	end(self, "ParameterInit");
+}
+
+static POINT paper_size(const provider *self, const DEVMODEW *mode)
+{
+	POINT size = {mode->dmPaperWidth, mode->dmPaperLength};
+	DWORD count, places;
+	WORD *const numbers = ask_list(self, DC_PAPERS, sizeof *numbers, &count);
+	POINT *const sizes = ask_list(self, DC_PAPERSIZE, sizeof *sizes, &places);
+	for (DWORD at = 0; at < count && at < places; ++at)
+		if (numbers[at] == mode->dmPaperSize)
+			size = sizes[at];
+	CoTaskMemFree(numbers);
+	CoTaskMemFree(sizes);
+	return size;
+}
+
+/* A page's ticket tells of the page alone, a document's of its pages too, and a job's of everything. */
+static void write_ticket(const provider *self, const DEVMODEW *mode, EPrintTicketScope scope, text_buffer *out)
+{
+	begin_document(out, "PrintTicket");
+	add_settings(out, mode);
+	if (scope == kPTJobScope) {
+		add_value(out, "ParameterInit", "psk:JobCopiesAllDocuments", "integer", NULL, max(mode->dmCopies, 1));
+		if (ask_number(self, DC_DUPLEX))
+			add_choices(out, "psk:JobDuplexAllDocumentsContiguously", sides, ARRAYSIZE(sides), mode->dmFields & DM_DUPLEX ? mode->dmDuplex : DMDUP_SIMPLEX);
+		if (ask_number(self, DC_BINS) > 1) {
+			begin_feature(out, "psk:JobInputBin", FALSE);
+			add_bin(out, mode->dmDefaultSource, NULL);
+			end(out, "Feature");
+		}
+	}
+	if (scope != kPTPageScope && ask_number(self, DC_COLLATE))
+		add_choices(out, "psk:DocumentCollate", collations, ARRAYSIZE(collations), mode->dmCollate == DMCOLLATE_TRUE ? DMCOLLATE_TRUE : DMCOLLATE_FALSE);
+	begin_feature(out, "psk:PageMediaSize", FALSE);
+	add_paper(out, mode->dmPaperSize, paper_size(self, mode), NULL);
+	end(out, "Feature");
+	add_choices(out, "psk:PageOrientation", orientations, ARRAYSIZE(orientations), mode->dmOrientation == DMORIENT_LANDSCAPE ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT);
+	if (mode->dmPrintQuality > 0) {
+		begin_feature(out, "psk:PageResolution", FALSE);
+		add_resolution(out, mode->dmPrintQuality, mode->dmFields & DM_YRESOLUTION && mode->dmYResolution > 0 ? mode->dmYResolution : mode->dmPrintQuality, FALSE);
+		end(out, "Feature");
+	}
+	add_choices(out, "psk:PageOutputColor", colors, ARRAYSIZE(colors), mode->dmColor == DMCOLOR_COLOR && ask_number(self, DC_COLORDEVICE) ? DMCOLOR_COLOR : DMCOLOR_MONOCHROME);
+	end(out, "PrintTicket");
+}
+
+/* The bounds of a parameter: how long a text is, or how large a number. */
+static void add_bounds(text_buffer *out, const char *unit, const char *least, int smallest, const char *most, int largest, const char *when)
+{
+	add_value(out, "Property", "psf:UnitType", "string", unit, 0);
+	add_value(out, "Property", least, "integer", NULL, smallest);
+	add_value(out, "Property", most, "integer", NULL, largest);
+	add_value(out, "Property", "psf:Mandatory", "QName", when, 0);
+}
+
+/* What of the sheet can be printed on, in the settings asked for. */
+static void add_printable(const provider *self, const DEVMODEW *mode, text_buffer *out)
+{
+	const HDC device = CreateICW(L"WINSPOOL", self->name, NULL, mode);
+	if (!device)
+		return;
+	const int across = max(GetDeviceCaps(device, LOGPIXELSX), 1), down = max(GetDeviceCaps(device, LOGPIXELSY), 1);
+	begin(out, "Property", "psk:PageImageableSize");
+	add_value(out, "Property", "psk:ImageableSizeWidth", "integer", NULL, MulDiv(GetDeviceCaps(device, PHYSICALWIDTH), 25400, across));
+	add_value(out, "Property", "psk:ImageableSizeHeight", "integer", NULL, MulDiv(GetDeviceCaps(device, PHYSICALHEIGHT), 25400, down));
+	begin(out, "Property", "psk:ImageableArea");
+	add_value(out, "Property", "psk:OriginWidth", "integer", NULL, MulDiv(GetDeviceCaps(device, PHYSICALOFFSETX), 25400, across));
+	add_value(out, "Property", "psk:OriginHeight", "integer", NULL, MulDiv(GetDeviceCaps(device, PHYSICALOFFSETY), 25400, down));
+	add_value(out, "Property", "psk:ExtentWidth", "integer", NULL, MulDiv(GetDeviceCaps(device, HORZRES), 25400, across));
+	add_value(out, "Property", "psk:ExtentHeight", "integer", NULL, MulDiv(GetDeviceCaps(device, VERTRES), 25400, down));
+	end(out, "Property");
+	end(out, "Property");
+	DeleteDC(device);
+}
