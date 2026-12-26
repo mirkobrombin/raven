@@ -1,0 +1,11 @@
+; Names of msvcp80.dll that msvcp90.dll does not have.
+EXPORTS
+	_Dtentox=_Dtento
+	_Dunscale
+	_FDtentox=_FDtento
+	_FDunscale
+	_LDtentox=_LDtento
+	_LDunscale
+	_Stoflt
+	_Stopfx
+	_Stoxflt
