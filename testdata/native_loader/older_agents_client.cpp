@@ -259,3 +259,64 @@ void agents(bool oldest)
 }
 
 }
+
+// What ended the program, when lines are shown.
+LONG CALLBACK fallen(EXCEPTION_POINTERS *told)
+{
+	const EXCEPTION_RECORD &record = *told->ExceptionRecord;
+	if (record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION && record.ExceptionCode != 0xe06d7363)
+		return EXCEPTION_CONTINUE_SEARCH;
+	void *frames[24];
+	const USHORT depth = CaptureStackBackTrace(0, _countof(frames), frames, nullptr);
+	printf("exception %lx at %p\n", record.ExceptionCode, record.ExceptionAddress);
+	for (USHORT each = 0; each < depth; ++each) {
+		HMODULE module = nullptr;
+		char name[MAX_PATH] = "?";
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<char *>(frames[each]), &module))
+			GetModuleFileNameA(module, name, sizeof name);
+		const char *const last = strrchr(name, '\\');
+		printf("  %s+%Ix\n", last ? last + 1 : name, static_cast<char *>(frames[each]) - reinterpret_cast<char *>(module));
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+int main(int count, char **)
+{
+	if (count > 1)
+		AddVectoredExceptionHandler(1, fallen);
+	shown = count > 1;
+	go_on = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	all_go_on = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	unsigned found = 0;
+	for (const char *const name : {"msvcp120.dll", "msvcp110.dll", "msvcp100.dll"}) {
+		const HMODULE library = LoadLibraryA(name);
+		if (!library || !find(library, make, NAMED("??0agent@Concurrency@@QEAA@XZ", "??0agent@Concurrency@@QAE@XZ")) ||
+			!find(library, unmake, NAMED("??1agent@Concurrency@@UEAA@XZ", "??1agent@Concurrency@@UAE@XZ")) ||
+			!find(library, status_port, NAMED("?status_port@agent@Concurrency@@QEAAPEAV?$ISource@W4agent_status@Concurrency@@@2@XZ",
+				"?status_port@agent@Concurrency@@QAEPAV?$ISource@W4agent_status@Concurrency@@@2@XZ")) ||
+			!find(library, status, NAMED("?status@agent@Concurrency@@QEAA?AW4agent_status@2@XZ", "?status@agent@Concurrency@@QAE?AW4agent_status@2@XZ")) ||
+			!find(library, start, NAMED("?start@agent@Concurrency@@QEAA_NXZ", "?start@agent@Concurrency@@QAE_NXZ")) ||
+			!find(library, cancel, NAMED("?cancel@agent@Concurrency@@QEAA_NXZ", "?cancel@agent@Concurrency@@QAE_NXZ")) ||
+			!find(library, done, NAMED("?done@agent@Concurrency@@IEAA_NXZ", "?done@agent@Concurrency@@IAE_NXZ")) ||
+			!find(library, wait_one, NAMED("?wait@agent@Concurrency@@SA?AW4agent_status@2@PEAV12@I@Z", "?wait@agent@Concurrency@@SA?AW4agent_status@2@PAV12@I@Z")) ||
+			!find(library, wait_all, NAMED("?wait_for_all@agent@Concurrency@@SAX_KPEAPEAV12@PEAW4agent_status@2@I@Z",
+				"?wait_for_all@agent@Concurrency@@SAXIPAPAV12@PAW4agent_status@2@I@Z")) ||
+			!find(library, wait_first, NAMED("?wait_for_one@agent@Concurrency@@SAX_KPEAPEAV12@AEAW4agent_status@2@AEA_KI@Z",
+				"?wait_for_one@agent@Concurrency@@SAXIPAPAV12@AAW4agent_status@2@AAII@Z"))) {
+			printf("FAIL %s: error %lu\n", name, GetLastError());
+			++different;
+			continue;
+		}
+		++found;
+		if (shown)
+			printf("== %s\n", name);
+		lines = 0;
+		agents(!strcmp(name, "msvcp100.dll"));
+		if (!shown && lines != _countof(expected) - 1)
+			printf("FAIL %s: %u lines\n", name, lines), ++different;
+	}
+	if (!shown && !different)
+		printf("%u checks passed\n", found * lines);
+	return different != 0;
+}
