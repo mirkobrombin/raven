@@ -278,3 +278,87 @@ static BOOL copy_values(SnmpVarBindList *to, const SnmpVarBindList *from)
 }
 
 /* ---- The end of an object ---- */
+
+static void free_arrival(arrival *one)
+{
+	free_values(&one->message.bindings);
+	free_snmp_message(&one->message);
+	SnmpUtilMemFree(one);
+}
+
+static void drop_questions(HANDLE session)
+{
+	for (question **at = &questions; *at;) {
+		question *const one = *at;
+		if (session && one->session != session) {
+			at = &one->next;
+			continue;
+		}
+		*at = one->next;
+		SnmpUtilMemFree(one->bytes);
+		SnmpUtilMemFree(one);
+	}
+}
+
+static void discard(object *given)
+{
+	switch (given->kind) {
+	case OBJECT_SESSION:
+		for (arrival *one = given->session_of.first; one;) {
+			arrival *const next = one->next;
+			free_arrival(one);
+			one = next;
+		}
+		drop_questions(given->handle);
+		break;
+	case OBJECT_ENTITY:
+		if (given->entity.listening != INVALID_SOCKET)
+			closesocket(given->entity.listening);
+		break;
+	case OBJECT_CONTEXT:
+		SnmpUtilMemFree(given->context.stream);
+		break;
+	case OBJECT_PDU:
+		free_values(&given->pdu.values);
+		break;
+	case OBJECT_VBL:
+		free_values(&given->values);
+	}
+	objects[(UINT_PTR)given->handle - 1] = NULL;
+	SnmpUtilMemFree(given);
+}
+
+static SNMPAPI_STATUS release(HANDLE handle, BYTE kind)
+{
+	object *given;
+	EnterCriticalSection(&lock);
+	if ((given = found(handle, kind)))
+		discard(given);
+	LeaveCriticalSection(&lock);
+	return given ? SNMPAPI_SUCCESS : SNMPAPI_FAILURE;
+}
+
+/* ---- The library as a whole ---- */
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpStartup(smiLPUINT32 major, smiLPUINT32 minor, smiLPUINT32 level, smiLPUINT32 translate, smiLPUINT32 repeat)
+{
+	WSADATA data;
+	EnterCriticalSection(&lock);
+	if (!started) {
+		WSAStartup(MAKEWORD(2, 2), &data);
+		started = TRUE;
+	}
+	if (major)
+		*major = 2;
+	if (minor)
+		*minor = 0;
+	if (level)
+		*level = SNMPAPI_V2_SUPPORT;
+	if (translate)
+		*translate = translation;
+	if (repeat)
+		*repeat = repeating;
+	last_error = SNMPAPI_SUCCESS;
+	LeaveCriticalSection(&lock);
+	return SNMPAPI_SUCCESS;
+}
