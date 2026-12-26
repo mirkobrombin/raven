@@ -47,20 +47,18 @@ CRT int _seh_filter_dll(unsigned long code, void *pointers) { return 0; }
 /* Bounded copies: a destination that cannot hold the whole source is emptied and the call fails, as the secure CRT does. */
 CRT int strcpy_s(char *to, size_t size, const char *from)
 {
-	size_t length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
-	length = strlen(from);
-	if (length >= size) {
-		to[0] = 0;
-		return 34;
-	}
-	memcpy(to, from, length + 1);
-	return 0;
+	const size_t length = strlen(from);
+	memcpy(to, from, length < size ? length + 1 : size);
+	if (length < size)
+		return 0;
+	to[0] = 0;
+	return refuse(34);
 }
 
 /* Bounded appends: the destination must hold a terminated string, and the whole result must fit, or the destination is emptied. */
@@ -68,17 +66,18 @@ CRT int strcat_s(char *to, size_t size, const char *from)
 {
 	size_t used = 0, length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	while (used < size && to[used])
 		++used;
 	if (used == size || !from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	length = strlen(from);
 	if (used + length >= size) {
+		memcpy(to + used, from, (size - used));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to + used, from, length + 1);
 	return 0;
@@ -88,17 +87,18 @@ CRT int wcscat_s(wchar_t *to, size_t size, const wchar_t *from)
 {
 	size_t used = 0, length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	while (used < size && to[used])
 		++used;
 	if (used == size || !from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	length = wcslen(from);
 	if (used + length >= size) {
+		memcpy(to + used, from, (size - used) * sizeof(wchar_t));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to + used, from, (length + 1) * sizeof(wchar_t));
 	return 0;
@@ -106,31 +106,31 @@ CRT int wcscat_s(wchar_t *to, size_t size, const wchar_t *from)
 
 CRT int wcscpy_s(wchar_t *to, size_t size, const wchar_t *from)
 {
-	size_t length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
-	length = wcslen(from);
-	if (length >= size) {
-		to[0] = 0;
-		return 34;
-	}
-	memcpy(to, from, (length + 1) * sizeof(wchar_t));
-	return 0;
+	const size_t length = wcslen(from);
+	memcpy(to, from, (length < size ? length + 1 : size) * sizeof(wchar_t));
+	if (length < size)
+		return 0;
+	to[0] = 0;
+	return refuse(34);
 }
 
 /* _TRUNCATE, (size_t)-1, copies what fits and reports the truncation with STRUNCATE (80). */
 CRT int wcsncpy_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	size_t length = 0;
+	if (!to && !size && !count)
+		return 0;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		to[0] = 0;
-		return count ? 22 : 0;
+		return count ? refuse(22) : 0;
 	}
 	while (length < count && from[length])
 		++length;
@@ -140,8 +140,9 @@ CRT int wcsncpy_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 			to[size - 1] = 0;
 			return 80;
 		}
+		memcpy(to, from, size * sizeof(wchar_t));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to, from, length * sizeof(wchar_t));
 	to[length] = 0;
@@ -155,16 +156,16 @@ static int checked_copy(void *to, size_t size, const void *from, size_t count, i
 	if (!count)
 		return 0;
 	if (!to)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		if (!move)
 			memset(to, 0, size);
-		return 22;
+		return refuse(22);
 	}
 	if (size < count) {
 		if (!move)
 			memset(to, 0, size);
-		return 34;
+		return refuse(34);
 	}
 	memmove(to, from, count);
 	return 0;
@@ -183,14 +184,14 @@ CRT int memmove_s(void *to, size_t size, const void *from, size_t count)
 CRT int wmemcpy_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	if (size > (size_t)-1 / sizeof(wchar_t) || count > (size_t)-1 / sizeof(wchar_t))
-		return 34;
+		return refuse(34);
 	return checked_copy(to, size * sizeof(wchar_t), from, count * sizeof(wchar_t), 0);
 }
 
 CRT int wmemmove_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	if (size > (size_t)-1 / sizeof(wchar_t) || count > (size_t)-1 / sizeof(wchar_t))
-		return 34;
+		return refuse(34);
 	return checked_copy(to, size * sizeof(wchar_t), from, count * sizeof(wchar_t), 1);
 }
 
@@ -198,19 +199,21 @@ CRT int wmemmove_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 CRT int wcsncat_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	size_t used = 0, length = 0;
+	if (!to && !size && !count)
+		return 0;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	while (used < size && to[used])
 		++used;
 	if (used == size) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	if (!from) {
 		if (!count)
 			return 0;
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	while (length < count && from[length])
 		++length;
@@ -220,8 +223,9 @@ CRT int wcsncat_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 			to[size - 1] = 0;
 			return 80;
 		}
+		memcpy(to + used, from, (size - used) * sizeof(wchar_t));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to + used, from, length * sizeof(wchar_t));
 	to[used + length] = 0;
@@ -230,8 +234,7 @@ CRT int wcsncat_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 
 CRT wchar_t *wcstok_s(wchar_t *text, const wchar_t *delimiters, wchar_t **context)
 {
-	if (!delimiters || !context || (!text && !*context))
-		return NULL;
+	EXPECT(delimiters && context && (text || *context), NULL);
 	if (!text)
 		text = *context;
 	while (*text && wcschr(delimiters, *text))
@@ -252,28 +255,35 @@ CRT wchar_t *wcstok_s(wchar_t *text, const wchar_t *delimiters, wchar_t **contex
 /* Integers to wide text in a buffer of known size; a negative value has its sign only in base 10. */
 static int integer_to_wide(unsigned long long value, int negative, wchar_t *buffer, size_t size, int radix)
 {
-	wchar_t digits[66];
 	size_t count = 0;
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	if (radix < 2 || radix > 36) {
 		buffer[0] = 0;
-		return 22;
+		return refuse(22);
 	}
+	if (negative && count < size)
+		buffer[count++] = L'-';
+	const size_t first = count;
 	do {
 		const unsigned digit = (unsigned)(value % (unsigned)radix);
-		digits[count++] = (wchar_t)(digit < 10 ? L'0' + digit : L'a' + digit - 10);
+		if (count == size) {
+			buffer[0] = 0;
+			return refuse(34);
+		}
+		buffer[count++] = (wchar_t)(digit < 10 ? L'0' + digit : L'a' + digit - 10);
 		value /= (unsigned)radix;
 	} while (value);
-	if (negative)
-		digits[count++] = L'-';
-	if (count >= size) {
+	if (count == size) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
-	for (size_t at = 0; at < count; ++at)
-		buffer[at] = digits[count - 1 - at];
 	buffer[count] = 0;
+	for (size_t from = first, to = count - 1; from < to; ++from, --to) {
+		const wchar_t digit = buffer[from];
+		buffer[from] = buffer[to];
+		buffer[to] = digit;
+	}
 	return 0;
 }
 
@@ -530,6 +540,7 @@ CRT size_t _Wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const 
    library reads and writes through the stream functions. */
 CRT int fgetpos(void *stream, long long *position)
 {
+	EXPECT(stream && position, -1);
 	const long long at = _ftelli64(stream);
 	if (at < 0)
 		return -1;
@@ -564,20 +575,19 @@ CRT int _wrename(const wchar_t *from, const wchar_t *to) { return windows_result
 CRT int _wrmdir(const wchar_t *path) { return windows_result(RemoveDirectoryW(path)); }
 CRT wchar_t *_wgetcwd(wchar_t *buffer, int size)
 {
-	const DWORD needed = GetCurrentDirectoryW(0, NULL);
-	if (!needed)
+	EXPECT(size >= 0 && (!buffer || size), NULL);
+	const DWORD length = GetCurrentDirectoryW(0, NULL);
+	if (!length) {
+		windows_failure();
 		return NULL;
-	if (!buffer) {
-		const int capacity = size > (int)needed ? size : (int)needed;
-		buffer = malloc((size_t)capacity * sizeof(wchar_t));
-		if (!buffer)
-			return NULL;
-		size = capacity;
 	}
-	if ((DWORD)size < needed) {
+	if (buffer && (DWORD)size < length) {
+		*buffer = 0;
 		set_errno(34);
 		return NULL;
 	}
+	if (!buffer && !(buffer = malloc((size_t)(size = (DWORD)size < length ? (int)length : size) * sizeof *buffer)))
+		return NULL;
 	GetCurrentDirectoryW((DWORD)size, buffer);
 	return buffer;
 }

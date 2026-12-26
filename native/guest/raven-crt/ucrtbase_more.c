@@ -33,7 +33,7 @@ CRT void _tzset(void)
 CRT int _get_timezone(long *seconds)
 {
 	if (!seconds)
-		return 22;
+		return refuse(22);
 	_tzset();
 	*seconds = _timezone;
 	return 0;
@@ -42,7 +42,7 @@ CRT int _get_timezone(long *seconds)
 CRT int _get_daylight(int *hours)
 {
 	if (!hours)
-		return 22;
+		return refuse(22);
 	_tzset();
 	*hours = _daylight;
 	return 0;
@@ -97,15 +97,16 @@ static void fill_tm(RavenTime *out, const SYSTEMTIME *time, int daylight)
 
 CRT int _localtime64_s(RavenTime *out, const long long *time)
 {
-	if (!out || !time || *time < 0) {
-		if (out)
-			memset(out, 0xff, sizeof *out);
+	if (out)
+		memset(out, 0xff, sizeof *out);
+	if (!out || !time)
+		return refuse(22);
+	SYSTEMTIME utc, local;
+	const FILETIME universal = unix_to_file_time(*time >= 0 && *time <= LAST_TIME ? *time : 0);
+	if (*time < 0 || *time > LAST_TIME || !FileTimeToSystemTime(&universal, &utc) || !SystemTimeToTzSpecificLocalTime(NULL, &utc, &local)) {
+		set_errno(22);
 		return 22;
 	}
-	const FILETIME universal = unix_to_file_time(*time);
-	SYSTEMTIME utc, local;
-	if (!FileTimeToSystemTime(&universal, &utc) || !SystemTimeToTzSpecificLocalTime(NULL, &utc, &local))
-		return 22;
 	TIME_ZONE_INFORMATION zone;
 	const DWORD kind = GetTimeZoneInformation(&zone);
 	fill_tm(out, &local, kind == TIME_ZONE_ID_DAYLIGHT);
@@ -120,13 +121,13 @@ CRT RavenTime *_localtime64(const long long *time)
 
 CRT int _gmtime64_s(RavenTime *out, const long long *time)
 {
-	const RavenTime *found = _gmtime64(time);
-	if (!out)
-		return 22;
-	if (!found) {
+	if (out)
 		memset(out, 0xff, sizeof *out);
+	if (!out || !time)
+		return refuse(22);
+	const RavenTime *const found = _gmtime64(time);
+	if (!found)
 		return 22;
-	}
 	*out = *found;
 	return 0;
 }
@@ -134,8 +135,7 @@ CRT int _gmtime64_s(RavenTime *out, const long long *time)
 /* _mkgmtime64 reads the fields as UTC, _mktime64 as local time; both normalize the structure they were given. */
 CRT long long _mkgmtime64(RavenTime *time)
 {
-	if (!time)
-		return -1;
+	EXPECT(time, -1);
 	const long long seconds = days_from_civil(time->year + 1900LL, time->month, time->day) * 86400 + time->hour * 3600LL + time->minute * 60LL + time->second;
 	const RavenTime *normal = _gmtime64(&seconds);
 	if (!normal)
@@ -146,8 +146,7 @@ CRT long long _mkgmtime64(RavenTime *time)
 
 CRT long long _mktime64(RavenTime *time)
 {
-	if (!time)
-		return -1;
+	EXPECT(time, -1);
 	const long long as_utc = days_from_civil(time->year + 1900LL, time->month, time->day) * 86400 + time->hour * 3600LL + time->minute * 60LL + time->second;
 	const RavenTime *fields = _gmtime64(&as_utc);
 	if (!fields)
@@ -170,16 +169,13 @@ static int print_into(char *buffer, size_t size, const char *format, ...)
 	return result;
 }
 
+CRT int asctime_s(char *buffer, size_t size, const RavenTime *time);
 CRT char *_ctime64(const long long *time)
 {
-	static char text[32];
-	static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-	const RavenTime *local = _localtime64(time);
-	if (!local)
-		return NULL;
-	print_into(text, sizeof text, "%.3s %.3s %02d %02d:%02d:%02d %d\n", days + local->weekday * 3, months + local->month * 3, local->day,
-		local->hour, local->minute, local->second, local->year + 1900);
-	return text;
+	static char text[26];
+	EXPECT(time, NULL);
+	const RavenTime *const local = _localtime64(time);
+	return local && !asctime_s(text, sizeof text, local) ? text : NULL;
 }
 
 CRT double _difftime64(long long later, long long earlier) { return (double)(later - earlier); }
@@ -214,7 +210,7 @@ CRT void _ftime64(RavenTimeB *out)
 CRT int _ftime64_s(RavenTimeB *out)
 {
 	if (!out)
-		return 22;
+		return refuse(22);
 	_ftime64(out);
 	return 0;
 }
@@ -224,7 +220,11 @@ CRT int _ftime64_s(RavenTimeB *out)
 static intptr_t descriptor_handle(int fd)
 {
 	const Descriptor *entry = descriptor_of(fd);
-	return entry ? (intptr_t)entry->handle : -1;
+	if (!entry) {
+		refuse(9);
+		return -1;
+	}
+	return (intptr_t)entry->handle;
 }
 
 CRT long _lseek(int fd, long offset, int origin) { return (long)_lseeki64(fd, offset, origin); }
@@ -235,10 +235,12 @@ CRT long long _filelengthi64(int fd)
 {
 	const Descriptor *entry = descriptor_of(fd);
 	LARGE_INTEGER size;
-	if (!entry || !GetFileSizeEx(entry->handle, &size)) {
-		set_errno(9);
+	if (!entry) {
+		refuse(9);
 		return -1;
 	}
+	if (!GetFileSizeEx(entry->handle, &size))
+		return windows_failure();
 	return size.QuadPart;
 }
 
@@ -246,6 +248,10 @@ CRT long _filelength(int fd) { return (long)_filelengthi64(fd); }
 
 CRT int _eof(int fd)
 {
+	if (!descriptor_of(fd)) {
+		refuse(9);
+		return -1;
+	}
 	const long long position = _telli64(fd), size = _filelengthi64(fd);
 	return position < 0 || size < 0 ? -1 : position >= size;
 }
@@ -254,7 +260,7 @@ CRT int _commit(int fd)
 {
 	const Descriptor *entry = descriptor_of(fd);
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	FlushFileBuffers(entry->handle);
@@ -266,9 +272,9 @@ CRT int _chsize_s(int fd, long long size)
 	const Descriptor *entry = descriptor_of(fd);
 	LARGE_INTEGER here, zero = {0}, end;
 	if (!entry)
-		return 9;
+		return refuse(9);
 	if (size < 0)
-		return 22;
+		return refuse(22);
 	end.QuadPart = size;
 	if (!SetFilePointerEx(entry->handle, zero, &here, FILE_CURRENT) || !SetFilePointerEx(entry->handle, end, NULL, FILE_BEGIN) ||
 		!SetEndOfFile(entry->handle))
@@ -277,23 +283,19 @@ CRT int _chsize_s(int fd, long long size)
 	return 0;
 }
 
-CRT int _chsize(int fd, long size)
-{
-	const int error = _chsize_s(fd, size);
-	if (error)
-		set_errno(error);
-	return error ? -1 : 0;
-}
+CRT int _chsize(int fd, long size) { return _chsize_s(fd, size) ? -1 : 0; }
 
 /* _locking takes a range from the current position: unlock, lock (retrying for about ten seconds) or lock without waiting. */
 CRT int _locking(int fd, int mode, long count)
 {
 	const Descriptor *entry = descriptor_of(fd);
-	const long long start = _telli64(fd);
-	if (!entry || start < 0 || count < 0) {
-		set_errno(entry ? 22 : 9);
+	if (!entry || count < 0) {
+		refuse(entry ? 22 : 9);
 		return -1;
 	}
+	const long long start = _telli64(fd);
+	if (start < 0)
+		return -1;
 	const DWORD low = (DWORD)start, high = (DWORD)(start >> 32);
 	if (mode == 0)
 		return UnlockFile(entry->handle, low, high, (DWORD)count, 0) ? 0 : (set_errno(13), -1);
@@ -310,7 +312,7 @@ CRT int _locking(int fd, int mode, long count)
 CRT int _open_osfhandle(intptr_t handle, int flags)
 {
 	if (handle == (intptr_t)INVALID_HANDLE_VALUE || !handle) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	const int form = flags & ASKED_UTF8 ? FORM_UTF8 : flags & (ASKED_WIDE | ASKED_UTF16) ? FORM_UTF16 : FORM_LOCALE;
@@ -322,7 +324,7 @@ CRT int _dup(int fd)
 	const Descriptor *entry = descriptor_of(fd);
 	HANDLE copy;
 	if (!entry || !DuplicateHandle(GetCurrentProcess(), entry->handle, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	const int made = allocate_descriptor(copy, entry->form * MODE_FORM | (entry->text ? MODE_TEXT : 0) | (entry->append ? MODE_APPEND : 0));
@@ -337,7 +339,7 @@ CRT int _dup2(int from, int to)
 	HANDLE copy;
 	if (!entry || to < 0 || to >= MAX_DESCRIPTORS ||
 		!DuplicateHandle(GetCurrentProcess(), entry->handle, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	if (descriptors[to].open && to > 2)
@@ -359,10 +361,11 @@ CRT int _pipe(int *descriptors_out, unsigned size, int flags)
 {
 	HANDLE reader, writer;
 	SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, !(flags & 0x80)};
-	if (!descriptors_out || !CreatePipe(&reader, &writer, &inherit, size)) {
-		set_errno(24);
-		return -1;
-	}
+	/* Both ends are text or both are not, and nothing else but their inheritance is asked for. */
+	EXPECT(descriptors_out && !(flags & ~(0x80 | ASKED_ANY | 0xc000)) && (flags & 0xc000) != 0xc000, -1);
+	descriptors_out[0] = descriptors_out[1] = -1;
+	if (!CreatePipe(&reader, &writer, &inherit, size))
+		return windows_failure();
 	const int text = !(flags & 0x8000) && (flags & 0x4000);
 	descriptors_out[0] = allocate_descriptor(reader, text);
 	descriptors_out[1] = allocate_descriptor(writer, text);
@@ -374,43 +377,84 @@ CRT int _pipe(int *descriptors_out, unsigned size, int flags)
 	return 0;
 }
 
-CRT int _wopen(const wchar_t *path, int flags, ...) { return open_shared_wide(path, flags, SHARE_ALL); }
-CRT int _wsopen(const wchar_t *path, int flags, int share, ...) { return open_shared_wide(path, flags, share); }
-CRT int _sopen(const char *path, int flags, int share, ...) { return open_shared(path, flags, share); }
+CRT int _wopen(const wchar_t *path, int flags, ...)
+{
+	EXPECT(path, -1);
+	return open_shared_wide(path, flags, SHARE_ALL);
+}
+
+CRT int _wsopen(const wchar_t *path, int flags, int share, ...)
+{
+	EXPECT(path, -1);
+	return open_shared_wide(path, flags, share);
+}
+
+CRT int _sopen(const char *path, int flags, int share, ...)
+{
+	EXPECT(path, -1);
+	return open_shared(path, flags, share);
+}
 
 CRT int _wsopen_dispatch(const wchar_t *path, int flags, int share, int permission, int *fd, int secure)
 {
-	if (!fd)
-		return 22;
+	if (fd)
+		*fd = -1;
+	/* A file that may be made has permissions, to read and to write; the older function takes any. */
+	if (!fd || !path || (secure && (flags & 0x100) && (permission & ~0600)))
+		return refuse(22);
 	*fd = open_shared_wide(path, flags, share);
 	return *fd < 0 ? *_errno() : 0;
 }
 
 CRT int _sopen_dispatch(const char *path, int flags, int share, int permission, int *fd, int secure)
 {
-	if (!fd)
-		return 22;
+	if (fd)
+		*fd = -1;
+	/* A file that may be made has permissions, to read and to write; the older function takes any. */
+	if (!fd || !path || (secure && (flags & 0x100) && (permission & ~0600)))
+		return refuse(22);
 	*fd = open_shared(path, flags, share);
 	return *fd < 0 ? *_errno() : 0;
 }
 
 /* ---- file names ---- */
 
+/* The error of the runtime that stands for one of the system's. */
+static int error_of(DWORD error)
+{
+	static const struct { unsigned short system, own; } errors[] = {
+		{ERROR_FILE_NOT_FOUND, 2}, {ERROR_PATH_NOT_FOUND, 2}, {ERROR_TOO_MANY_OPEN_FILES, 24}, {ERROR_ACCESS_DENIED, 13}, {ERROR_INVALID_HANDLE, 9},
+		{ERROR_ARENA_TRASHED, 12}, {ERROR_NOT_ENOUGH_MEMORY, 12}, {ERROR_INVALID_BLOCK, 12}, {ERROR_BAD_ENVIRONMENT, 7}, {ERROR_BAD_FORMAT, 8},
+		{ERROR_INVALID_DRIVE, 2}, {ERROR_CURRENT_DIRECTORY, 13}, {ERROR_NOT_SAME_DEVICE, 18}, {ERROR_NO_MORE_FILES, 2}, {ERROR_LOCK_VIOLATION, 13},
+		{ERROR_BAD_NETPATH, 2}, {ERROR_NETWORK_ACCESS_DENIED, 13}, {ERROR_BAD_NET_NAME, 2}, {ERROR_FILE_EXISTS, 17}, {ERROR_CANNOT_MAKE, 13},
+		{ERROR_FAIL_I24, 13}, {ERROR_NO_PROC_SLOTS, 11}, {ERROR_DRIVE_LOCKED, 13}, {ERROR_BROKEN_PIPE, 32}, {ERROR_DISK_FULL, 28},
+		{ERROR_INVALID_TARGET_HANDLE, 9}, {ERROR_WAIT_NO_CHILDREN, 10}, {ERROR_CHILD_NOT_COMPLETE, 10}, {ERROR_DIRECT_ACCESS_HANDLE, 9},
+		{ERROR_SEEK_ON_DEVICE, 13}, {ERROR_DIR_NOT_EMPTY, 41}, {ERROR_NOT_LOCKED, 13}, {ERROR_BAD_PATHNAME, 2}, {ERROR_MAX_THRDS_REACHED, 11},
+		{ERROR_LOCK_FAILED, 13}, {ERROR_ALREADY_EXISTS, 17}, {ERROR_FILENAME_EXCED_RANGE, 2}, {ERROR_NESTING_NOT_ALLOWED, 11},
+		{ERROR_NO_UNICODE_TRANSLATION, 42}, {ERROR_NOT_ENOUGH_QUOTA, 12}};
+	for (size_t at = 0; at < ARRAYSIZE(errors); ++at)
+		if (errors[at].system == error)
+			return errors[at].own;
+	return error >= ERROR_WRITE_PROTECT && error <= ERROR_SHARING_BUFFER_EXCEEDED ? 13 :
+		error >= ERROR_INVALID_STARTING_CODESEG && error <= ERROR_INFLOOP_IN_RELOC_CHAIN ? 8 : 22;
+}
+
 static int windows_failure(void)
 {
 	const DWORD error = GetLastError();
-	set_errno(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 2 : error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS ?
-		17 : error == ERROR_DIR_NOT_EMPTY ? 41 : 13);
+	*__doserrno() = error;
+	set_errno(error_of(error));
 	return -1;
 }
 
 /* _stat64 and _wstat64 fill msvcrt's struct _stat64; _stat64i32 has a 32-bit size between the device fields and the times. */
 static int stat_wide(const wchar_t *path, StatBuffer *out)
 {
+	EXPECT(path && out, -1);
 	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (!path || !GetFileAttributesExW(path, GetFileExInfoStandard, &data))
-		return windows_failure();
 	memset(out, 0, sizeof *out);
+	if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data))
+		return windows_failure();
 	out->st_mode = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 0x4000 | 0x1ed : 0x8000 | ((data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0x124 : 0x1b6);
 	out->st_nlink = 1;
 	out->st_size = ((long long)data.nFileSizeHigh << 32) | data.nFileSizeLow;
@@ -427,6 +471,7 @@ CRT int _wstat64(const wchar_t *path, StatBuffer *out) { return stat_wide(path, 
 
 CRT int _stat64(const char *path, StatBuffer *out)
 {
+	EXPECT(path && out, -1);
 	wchar_t *wide = widen_path(path);
 	const int result = wide ? stat_wide(wide, out) : -1;
 	HeapFree(GetProcessHeap(), 0, wide);
@@ -536,10 +581,12 @@ CRT int _fstat64i32(int fd, StatBuffer64i32 *out)
 
 CRT int _waccess(const wchar_t *path, int mode)
 {
-	const DWORD attributes = path ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+	EXPECT(path && !(mode & ~6), -1);
+	const DWORD attributes = GetFileAttributesW(path);
 	if (attributes == INVALID_FILE_ATTRIBUTES)
 		return windows_failure();
 	if ((mode & 2) && (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+		*__doserrno() = ERROR_ACCESS_DENIED;
 		set_errno(13);
 		return -1;
 	}
@@ -551,7 +598,8 @@ CRT int _waccess_s(const wchar_t *path, int mode) { return _waccess(path, mode) 
 /* The write permission bit decides the read-only attribute; the other bits have no Windows counterpart. */
 CRT int _wchmod(const wchar_t *path, int mode)
 {
-	const DWORD attributes = path ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+	EXPECT(path, -1);
+	const DWORD attributes = GetFileAttributesW(path);
 	if (attributes == INVALID_FILE_ATTRIBUTES)
 		return windows_failure();
 	const DWORD wanted = (mode & 0x80) ? attributes & ~FILE_ATTRIBUTE_READONLY : attributes | FILE_ATTRIBUTE_READONLY;
@@ -560,6 +608,7 @@ CRT int _wchmod(const wchar_t *path, int mode)
 
 CRT int _chmod(const char *path, int mode)
 {
+	EXPECT(path, -1);
 	wchar_t *wide = widen_path(path);
 	const int result = wide ? _wchmod(wide, mode) : -1;
 	HeapFree(GetProcessHeap(), 0, wide);
@@ -570,7 +619,12 @@ CRT int _wmkdir(const wchar_t *path) { return CreateDirectoryW(path, NULL) ? 0 :
 CRT int _rmdir(const char *path) { return RemoveDirectoryA(path) ? 0 : windows_failure(); }
 CRT int _unlink(const char *path) { return DeleteFileA(path) ? 0 : windows_failure(); }
 CRT int _wunlink(const wchar_t *path) { return DeleteFileW(path) ? 0 : windows_failure(); }
-CRT int _chdir(const char *path) { return SetCurrentDirectoryA(path) ? 0 : windows_failure(); }
+
+CRT int _chdir(const char *path)
+{
+	EXPECT(path, -1);
+	return SetCurrentDirectoryA(path) ? 0 : windows_failure();
+}
 
 typedef struct {
 	long long access_time, modify_time;
@@ -604,9 +658,13 @@ CRT int _utime64(const char *path, const RavenUtime *times)
 
 CRT wchar_t *_wfullpath(wchar_t *buffer, const wchar_t *path, size_t size)
 {
+	if (!path || !*path)
+		return _wgetcwd(buffer, size > 0x7fffffff ? 0x7fffffff : (int)size);
 	const DWORD needed = GetFullPathNameW(path, 0, NULL, NULL);
-	if (!needed)
+	if (!needed) {
+		windows_failure();
 		return NULL;
+	}
 	if (!buffer) {
 		buffer = malloc(needed * sizeof(wchar_t));
 		size = needed;
@@ -619,23 +677,30 @@ CRT wchar_t *_wfullpath(wchar_t *buffer, const wchar_t *path, size_t size)
 	return buffer;
 }
 
-/* The current directory of another drive is that drive's root here, where only the current drive keeps one. */
+/* The current folder of another drive is that drive's root here, where only the current drive keeps one. */
 CRT wchar_t *_wgetdcwd(int drive, wchar_t *buffer, int size)
 {
 	wchar_t current[MAX_PATH];
-	GetCurrentDirectoryW(MAX_PATH, current);
-	if (drive && (current[0] | 0x20) - L'a' + 1 != drive) {
-		const wchar_t root[4] = {(wchar_t)(L'A' + drive - 1), L':', L'\\', 0};
-		if (!buffer)
-			return _wcsdup(root);
-		if (size < 4) {
-			set_errno(34);
-			return NULL;
-		}
-		memcpy(buffer, root, sizeof root);
-		return buffer;
+	const wchar_t root[4] = {(wchar_t)(L'A' + drive - 1), L':', L'\\', 0};
+	EXPECT(size >= 0, NULL);
+	if (drive && (drive < 0 || drive > 26 || GetDriveTypeW(root) <= DRIVE_NO_ROOT_DIR)) {
+		*__doserrno() = ERROR_INVALID_DRIVE;
+		if (drive < 0 || drive > 26)
+			refuse(13);
+		refuse(13);
+		return NULL;
 	}
-	return _wgetcwd(buffer, size);
+	GetCurrentDirectoryW(MAX_PATH, current);
+	if (!drive || (current[0] | 0x20) - L'a' + 1 == drive)
+		return _wgetcwd(buffer, size);
+	if (!buffer)
+		return _wcsdup(root);
+	if (size < 4) {
+		set_errno(34);
+		return NULL;
+	}
+	memcpy(buffer, root, sizeof root);
+	return buffer;
 }
 
 CRT int _getdrive(void)
@@ -665,6 +730,7 @@ static void fill_found(RavenFindWide *out, const WIN32_FIND_DATAW *data)
 
 CRT intptr_t _wfindfirst64(const wchar_t *pattern, RavenFindWide *out)
 {
+	EXPECT(pattern && out, -1);
 	WIN32_FIND_DATAW data;
 	HANDLE search = FindFirstFileW(pattern, &data);
 	if (search == INVALID_HANDLE_VALUE) {
@@ -677,31 +743,32 @@ CRT intptr_t _wfindfirst64(const wchar_t *pattern, RavenFindWide *out)
 
 CRT int _wfindnext64(intptr_t search, RavenFindWide *out)
 {
+	EXPECT(search != -1 && out, -1);
 	WIN32_FIND_DATAW data;
 	if (!FindNextFileW((HANDLE)search, &data)) {
-		set_errno(2);
+		windows_failure();
 		return -1;
 	}
 	fill_found(out, &data);
 	return 0;
 }
 
-CRT int _findclose(intptr_t search) { return FindClose((HANDLE)search) ? 0 : (set_errno(9), -1); }
+CRT int _findclose(intptr_t search) { return FindClose((HANDLE)search) ? 0 : (set_errno(22), -1); }
 
 /* ---- streams ---- */
 
 CRT int fopen_s(void **stream, const char *path, const char *mode)
 {
 	if (!stream)
-		return 22;
+		return refuse(22);
 	*stream = _fsopen(path, mode, SHARE_SECURE);
-	return *stream ? 0 : *_errno() ? *_errno() : 2;
+	return *stream ? 0 : *_errno();
 }
 
 CRT int _wfopen_s(void **stream, const wchar_t *path, const wchar_t *mode)
 {
 	if (!stream)
-		return 22;
+		return refuse(22);
 	*stream = _wfsopen(path, mode, SHARE_SECURE);
 	return *stream ? 0 : *_errno() ? *_errno() : 2;
 }
@@ -735,8 +802,16 @@ static void *reopen(void *stream, void *opened)
 	return old;
 }
 
-CRT void *freopen(const char *path, const char *mode, void *stream) { return reopen(stream, path ? fopen(path, mode) : NULL); }
-CRT void *_wfreopen(const wchar_t *path, const wchar_t *mode, void *stream) { return reopen(stream, path ? _wfopen(path, mode) : NULL); }
+CRT void *freopen(const char *path, const char *mode, void *stream)
+{
+	EXPECT(path && mode && *mode && stream, NULL);
+	return reopen(stream, fopen(path, mode));
+}
+CRT void *_wfreopen(const wchar_t *path, const wchar_t *mode, void *stream)
+{
+	EXPECT(path && mode && *mode && stream, NULL);
+	return reopen(stream, _wfopen(path, mode));
+}
 
 /* The buffer refill and flush that msvcrt's getc and putc macros call when a FILE's count runs out. */
 CRT int _filbuf(void *stream)
@@ -753,8 +828,8 @@ CRT int _flsbuf(int c, void *stream)
 
 CRT void clearerr(void *stream)
 {
-	if (stream)
-		((Stream *)stream)->error = ((Stream *)stream)->end_of_file = 0;
+	EXPECT(stream, );
+	((Stream *)stream)->error = ((Stream *)stream)->end_of_file = 0;
 }
 
 CRT int fputws(const wchar_t *text, void *stream)
@@ -1034,8 +1109,11 @@ CRT int *__sys_nerr(void) { return &_sys_nerr; }
 
 CRT int _get_errno(int *value)
 {
-	if (!value)
+	/* This one leaves errno alone, which it is about. */
+	if (!value) {
+		_invalid_parameter_noinfo();
 		return 22;
+	}
 	*value = *_errno();
 	return 0;
 }
@@ -1044,9 +1122,9 @@ CRT int _set_errno(int value) { *_errno() = value; return 0; }
 
 CRT int _get_doserrno(unsigned long *value)
 {
+	/* This one leaves errno alone, which it is about. */
 	if (!value) {
 		_invalid_parameter_noinfo();
-		*_errno() = 22;
 		return 22;
 	}
 	*value = *__doserrno();
@@ -1058,7 +1136,7 @@ CRT int _set_doserrno(unsigned long value) { *__doserrno() = value; return 0; }
 CRT int strerror_s(char *buffer, size_t size, int code)
 {
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	const char *text = strerror(code);
 	size_t length = strlen(text);
 	if (length >= size)
@@ -1071,7 +1149,7 @@ CRT int strerror_s(char *buffer, size_t size, int code)
 CRT int _wcserror_s(wchar_t *buffer, size_t size, int code)
 {
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	const char *text = strerror(code);
 	size_t length = 0;
 	/* The messages are ASCII, so each byte is one character. */
@@ -1080,73 +1158,6 @@ CRT int _wcserror_s(wchar_t *buffer, size_t size, int code)
 	buffer[length] = 0;
 	return 0;
 }
-
-/* ---- environment ---- */
-
-CRT wchar_t *_wgetenv(const wchar_t *name)
-{
-	static struct { wchar_t *name, *value; } cache[64];
-	size_t slot = 64;
-	for (size_t at = 0; at < 64; ++at)
-		if (cache[at].name && !wcscmp(cache[at].name, name)) {
-			slot = at;
-			break;
-		} else if (!cache[at].name && slot == 64) {
-			slot = at;
-		}
-	if (slot == 64)
-		return NULL;
-	const DWORD needed = GetEnvironmentVariableW(name, NULL, 0);
-	if (!needed)
-		return NULL;
-	wchar_t *value = HeapAlloc(GetProcessHeap(), 0, needed * sizeof(wchar_t));
-	if (!value)
-		return NULL;
-	GetEnvironmentVariableW(name, value, needed);
-	if (!cache[slot].name)
-		cache[slot].name = _wcsdup(name);
-	else
-		HeapFree(GetProcessHeap(), 0, cache[slot].value);
-	cache[slot].value = value;
-	return value;
-}
-
-CRT int getenv_s(size_t *length, char *buffer, size_t size, const char *name)
-{
-	if (!length || !name)
-		return 22;
-	const DWORD needed = GetEnvironmentVariableA(name, NULL, 0);
-	*length = needed;
-	if (!needed) {
-		if (buffer && size)
-			buffer[0] = 0;
-		return 0;
-	}
-	if (!buffer || size < needed)
-		return buffer ? 34 : 0;
-	GetEnvironmentVariableA(name, buffer, (DWORD)size);
-	return 0;
-}
-
-CRT int _initialize_wide_environment(void)
-{
-	LPWCH block = GetEnvironmentStringsW(), at;
-	size_t count = 0, index = 0;
-	if (!block)
-		return 0;
-	for (at = block; *at; at += wcslen(at) + 1)
-		++count;
-	wide_environment = malloc((count + 1) * sizeof(wchar_t *));
-	for (at = block; *at && wide_environment; at += wcslen(at) + 1)
-		wide_environment[index++] = _wcsdup(at);
-	if (wide_environment)
-		wide_environment[index] = NULL;
-	FreeEnvironmentStringsW(block);
-	return 0;
-}
-
-CRT wchar_t ***__p__wenviron(void) { return &wide_environment; }
-CRT wchar_t **_get_initial_wide_environment(void) { return wide_environment; }
 
 /* What WinMain receives: the command line after the program name and the blanks that follow it. */
 static const wchar_t *after_program_name(const wchar_t *line)
@@ -1180,7 +1191,14 @@ CRT char *_get_narrow_winmain_command_line(void)
 
 /* ---- startup and termination ---- */
 
-CRT unsigned _set_abort_behavior(unsigned flags, unsigned mask) { return 0; }
+/* Whether abort writes a message (1) and reports the program's end (2). */
+CRT unsigned _set_abort_behavior(unsigned flags, unsigned mask)
+{
+	static unsigned behavior = 2;
+	const unsigned previous = behavior;
+	behavior = (behavior & ~mask) | (flags & mask);
+	return previous;
+}
 
 static void (__cdecl *quick_exit_functions[32])(void);
 static int quick_exit_count;
@@ -1235,12 +1253,9 @@ CRT size_t strspn(const char *text, const char *accepted)
 
 CRT char *strtok_s(char *text, const char *delimiters, char **context)
 {
-	if (!context || !delimiters)
-		return NULL;
+	EXPECT(context && delimiters && (text || *context), NULL);
 	if (!text)
 		text = *context;
-	if (!text)
-		return NULL;
 	text += strspn(text, delimiters);
 	if (!*text) {
 		*context = text;
@@ -1255,31 +1270,32 @@ CRT char *strtok_s(char *text, const char *delimiters, char **context)
 
 CRT char *strtok(char *text, const char *delimiters)
 {
-	return strtok_s(text, delimiters, &thread_errors()->token);
+	char **const context = &thread_errors()->token;
+	return text || *context ? strtok_s(text, delimiters, context) : NULL;
 }
 
 /* strncpy_s copies at most count characters and always terminates; _TRUNCATE copies what fits. */
 CRT int strncpy_s(char *to, size_t size, const char *from, size_t count)
 {
-	if (!to || !size)
-		return 22;
-	if (!from) {
-		to[0] = 0;
-		return 22;
-	}
 	size_t length = 0;
+	if (!to && !size && !count)
+		return 0;
+	if (!to || !size)
+		return refuse(22);
+	if (!from || !count) {
+		to[0] = 0;
+		return count ? refuse(22) : 0;
+	}
 	while (length < count && from[length])
 		++length;
-	if (length >= size) {
-		if (count != (size_t)-1) {
-			to[0] = 0;
-			return 34;
-		}
-		length = size - 1;
+	if (length < size) {
+		memcpy(to, from, length);
+		to[length] = 0;
+		return 0;
 	}
-	memcpy(to, from, length);
-	to[length] = 0;
-	return count == (size_t)-1 && from[length] && length == size - 1 ? 80 : 0;
+	memcpy(to, from, size);
+	to[count == (size_t)-1 ? size - 1 : 0] = 0;
+	return count == (size_t)-1 ? 80 : refuse(34);
 }
 
 CRT wchar_t *wcspbrk(const wchar_t *text, const wchar_t *set)
@@ -1403,7 +1419,7 @@ CRT int _ui64toa_s(unsigned long long value, char *buffer, size_t size, int radi
 	wchar_t wide[66];
 	size_t at = 0;
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	const int result = integer_to_wide(value, 0, wide, size < 66 ? size : 66, radix);
 	if (result) {
 		buffer[0] = 0;
@@ -1456,7 +1472,7 @@ static int utc_now(int base, long long *seconds, long *nanoseconds)
 CRT int _timespec64_get(struct timespec_64 *time, int base)
 {
 	if (!time) {
-		set_errno(22);
+		refuse(22);
 		return 0;
 	}
 	return utc_now(base, &time->seconds, &time->nanoseconds);
@@ -1465,7 +1481,7 @@ CRT int _timespec32_get(struct timespec_32 *time, int base)
 {
 	long long seconds;
 	if (!time) {
-		set_errno(22);
+		refuse(22);
 		return 0;
 	}
 	if (!utc_now(base, &seconds, &time->nanoseconds))
@@ -1478,16 +1494,12 @@ CRT int _timespec32_get(struct timespec_32 *time, int base)
 static int change_case_s(wchar_t *text, size_t size, wchar_t *(*change)(wchar_t *))
 {
 	size_t length = 0;
-	if (!text || !size) {
-		set_errno(22);
-		return 22;
-	}
-	while (length < size && text[length])
+	while (text && length < size && text[length])
 		++length;
-	if (length == size) {
-		text[0] = 0;
-		set_errno(22);
-		return 22;
+	if (!text || length == size) {
+		if (text)
+			text[0] = 0;
+		return refuse(22);
 	}
 	change(text);
 	return 0;
@@ -1495,13 +1507,11 @@ static int change_case_s(wchar_t *text, size_t size, wchar_t *(*change)(wchar_t 
 CRT int _wcslwr_s(wchar_t *text, size_t size) { return change_case_s(text, size, _wcslwr); }
 CRT int _wcsupr_s(wchar_t *text, size_t size) { return change_case_s(text, size, _wcsupr); }
 
-/* One part of a split path into its own buffer; a part that does not fit fails the whole split. */
+/* One part of a path. A part nobody asked for needs neither a buffer nor a size. */
 static int path_part(wchar_t *to, size_t size, const wchar_t *from, size_t length)
 {
 	if (!to)
-		return size ? 22 : 0;
-	if (!size)
-		return 22;
+		return 0;
 	if (length >= size)
 		return 34;
 	memcpy(to, from, length * sizeof(wchar_t));
@@ -1509,44 +1519,41 @@ static int path_part(wchar_t *to, size_t size, const wchar_t *from, size_t lengt
 	return 0;
 }
 
-CRT int _wsplitpath_s(const wchar_t *path, wchar_t *drive, size_t drive_size, wchar_t *directory, size_t directory_size, wchar_t *name,
-	size_t name_size, wchar_t *extension, size_t extension_size)
+static int split_path(const wchar_t *path, wchar_t *const parts[4], const size_t sizes[4])
 {
-	const wchar_t *at = path, *last_slash = NULL, *last_dot = NULL;
-	size_t drive_length = 0;
-	int result;
-	if (!path) {
-		result = 22;
-		goto failed;
-	}
-	if (path[0] && path[1] == L':')
-		drive_length = 2;
-	for (at = path + drive_length; *at; ++at)
+	for (int part = 0; part < 4; ++part)
+		if (!path || !parts[part] != !sizes[part]) {
+			for (part = 0; part < 4; ++part)
+				if (parts[part])
+					parts[part][0] = 0;
+			return refuse(22);
+		}
+	const size_t drive_length = path[0] && path[1] == L':' ? 2 : 0;
+	const wchar_t *last_slash = NULL, *last_dot = NULL, *at = path + drive_length;
+	for (; *at; ++at)
 		if (*at == L'\\' || *at == L'/')
 			last_slash = at;
 		else if (*at == L'.')
 			last_dot = at;
-	const wchar_t *base = last_slash ? last_slash + 1 : path + drive_length;
-	if (last_dot && last_dot < base)
-		last_dot = NULL;
-	const wchar_t *end = last_dot ? last_dot : at;
-	if ((result = path_part(drive, drive_size, path, drive_length)) ||
-		(result = path_part(directory, directory_size, path + drive_length, (size_t)(base - path - drive_length))) ||
-		(result = path_part(name, name_size, base, (size_t)(end - base))) ||
-		(result = path_part(extension, extension_size, end, (size_t)(at - end))))
-		goto failed;
-	return 0;
-failed:
-	if (drive && drive_size)
-		drive[0] = 0;
-	if (directory && directory_size)
-		directory[0] = 0;
-	if (name && name_size)
-		name[0] = 0;
-	if (extension && extension_size)
-		extension[0] = 0;
+	const wchar_t *const base = last_slash ? last_slash + 1 : path + drive_length;
+	const wchar_t *const end = last_dot && last_dot >= base ? last_dot : at;
+	const wchar_t *const starts[5] = {path, path + drive_length, base, end, at};
+	int result = 0;
+	for (int part = 0; part < 4 && !result; ++part)
+		result = path_part(parts[part], sizes[part], starts[part], (size_t)(starts[part + 1] - starts[part]));
+	if (!result)
+		return 0;
+	for (int part = 0; part < 4; ++part)
+		if (parts[part])
+			parts[part][0] = 0;
 	set_errno(result);
 	return result;
+}
+
+CRT int _wsplitpath_s(const wchar_t *path, wchar_t *drive, size_t drive_size, wchar_t *directory, size_t directory_size, wchar_t *name,
+	size_t name_size, wchar_t *extension, size_t extension_size)
+{
+	return split_path(path, (wchar_t *const[4]){drive, directory, name, extension}, (const size_t[4]){drive_size, directory_size, name_size, extension_size});
 }
 
 /* A drive letter gains its colon, a directory its trailing separator and an extension its dot. */
@@ -1554,10 +1561,9 @@ CRT int _wmakepath_s(wchar_t *path, size_t size, const wchar_t *drive, const wch
 {
 	size_t length = 0;
 	if (!path || !size) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
-#define PUT(character) do { if (length + 1 >= size) goto overflow; path[length++] = (character); } while (0)
+#define PUT(character) do { if (length == size) goto overflow; path[length++] = (character); } while (0)
 	if (drive && *drive) {
 		PUT(drive[0]);
 		PUT(L':');
@@ -1577,13 +1583,12 @@ CRT int _wmakepath_s(wchar_t *path, size_t size, const wchar_t *drive, const wch
 		for (const wchar_t *at = extension; *at; ++at)
 			PUT(*at);
 	}
+	PUT(0);
 #undef PUT
-	path[length] = 0;
 	return 0;
 overflow:
 	path[0] = 0;
-	set_errno(34);
-	return 34;
+	return refuse(34);
 }
 
 /* The bounded conversions: the count includes the terminator, _TRUNCATE keeps what fits and reports STRUNCATE (80), and a result that
@@ -1595,7 +1600,7 @@ static int bounded_result(size_t *converted, size_t length, size_t size, size_t 
 		length = count;
 	if (length >= size) {
 		if (count != (size_t)-1)
-			return 34;
+			return refuse(34);
 		length = size - 1;
 		result = 80;
 	}
@@ -1623,8 +1628,8 @@ static size_t widen_units(wchar_t *to, size_t size, const char *text, size_t lim
 		if (made + count > limit)
 			break;
 		at += width;
+		memcpy(to + made, units, (made + count < size ? count : made < size ? size - made : 0) * sizeof(wchar_t));
 		if (made + count < size) {
-			memcpy(to + made, units, count * sizeof(wchar_t));
 			to[made + count] = 0;
 			*taken = (size_t)(at - text);
 		}
@@ -1651,8 +1656,8 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 		if (made + (size_t)count > limit)
 			break;
 		at += width;
+		memcpy(to + made, bytes, made + (size_t)count < size ? (size_t)count : made < size ? size - made : 0);
 		if (made + (size_t)count < size) {
-			memcpy(to + made, bytes, (size_t)count);
 			to[made + (size_t)count] = 0;
 			*taken = (size_t)(at - text);
 		}
@@ -1672,8 +1677,7 @@ static size_t narrow_units(char *to, size_t size, const wchar_t *text, size_t li
 		if (!text || (!to && size) || (to && !size)) { \
 			if (to && size) \
 				to[0] = 0; \
-			set_errno(22); \
-			return 22; \
+			return refuse(22); \
 		} \
 		if (!to) { \
 			const int needed = measure; \
@@ -1731,8 +1735,7 @@ CRT int wcstombs_s(size_t *converted, char *to, size_t size, const wchar_t *text
 		if (!from) { \
 			if (to && size) \
 				to[0] = 0; \
-			set_errno(22); \
-			return 22; \
+			return refuse(22); \
 		} \
 		const int result = convert(&done, to, size, *from, count, &taken); \
 		if (converted) \

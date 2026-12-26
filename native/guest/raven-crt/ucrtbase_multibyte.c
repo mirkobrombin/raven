@@ -27,10 +27,30 @@ static int mb_within(unsigned code, unsigned first, unsigned last) { return mb_j
 OWN(int, _ismbbtrail)(unsigned c) { return mb_trail(c & 0xff); }
 OWN(int, _ismbbkana)(unsigned c) { return mb_japanese() && c >= 0xa1 && c <= 0xdf; }
 OWN(int, _ismbclegal)(unsigned code) { return mb_legal(code); }
-OWN(int, _ismbcgraph)(unsigned code) { return code > 0xff ? mb_legal(code) : code > 0x20 && code < 0x7f; }
-OWN(int, _ismbcpunct)(unsigned code) { return code < 0x80 && ispunct((int)code); }
-OWN(int, _ismbclower)(unsigned code) { return (code >= 'a' && code <= 'z') || mb_within(code, 0x8281, 0x829a); }
-OWN(int, _ismbcupper)(unsigned code) { return (code >= 'A' && code <= 'Z') || mb_within(code, 0x8260, 0x8279); }
+/* The classes of a character: the bits of a single byte's, and of a double byte one those the system gives it. */
+static int mb_classes(unsigned code, unsigned mask)
+{
+	if (code <= 0xff)
+		return raven_crt__pctype[code] & mask;
+	const unsigned char bytes[2] = {(unsigned char)(code >> 8), (unsigned char)code};
+	WCHAR letters[2];
+	WORD classes[2];
+	if (!mb_legal(code))
+		return 0;
+	const int count = MultiByteToWideChar((unsigned)_getmbcp(), MB_ERR_INVALID_CHARS, (const char *)bytes, 2, letters, 2);
+	return count == 1 && GetStringTypeW(CT_CTYPE1, letters, 1, classes) && (classes[0] & mask) != 0;
+}
+
+CRT int _ismbcalpha(unsigned code) { return mb_classes(code, 0x103) != 0; }
+CRT int _ismbcdigit(unsigned code) { return mb_classes(code, 4); }
+CRT int _ismbcalnum(unsigned code) { return mb_classes(code, 0x107) != 0; }
+CRT int _ismbcspace(unsigned code) { return mb_classes(code, 8); }
+CRT int _ismbcprint(unsigned code) { return code > 0xff ? mb_legal(code) : mb_classes(code, 0x157); }
+OWN(int, _ismbcgraph)(unsigned code) { return code > 0xff ? mb_legal(code) : mb_classes(code, 0x117); }
+OWN(int, _ismbcpunct)(unsigned code) { return mb_classes(code, 0x10); }
+OWN(int, _ismbclower)(unsigned code) { return mb_classes(code, 2); }
+OWN(int, _ismbcupper)(unsigned code) { return mb_classes(code, 1); }
+CRT int _ismbblead(unsigned c) { return mb_lead((unsigned char)c); }
 OWN(int, _ismbchira)(unsigned code) { return mb_within(code, 0x829f, 0x82f1); }
 OWN(int, _ismbckata)(unsigned code) { return mb_within(code, 0x8340, 0x8396); }
 OWN(int, _ismbcsymbol)(unsigned code) { return mb_within(code, 0x8141, 0x81ac); }
@@ -42,9 +62,8 @@ OWN(int, _ismbcl2)(unsigned code) { return mb_within(code, 0x989f, 0xeaa4); }
 /* Whether `at` is the second byte of a character, judged from the start of the text. */
 OWN(int, _ismbstrail)(const unsigned char *start, const unsigned char *at)
 {
-	while (*start && start < at)
-		start += mb_size(start);
-	return start > at ? -1 : 0;
+	EXPECT(start && at, 0);
+	return mb_role(start, at) == 2 ? -1 : 0;
 }
 
 /* What a byte is after one of the given kind: single 0, lead 1, trail 2, and -1 for one that cannot stand there. */
@@ -52,11 +71,12 @@ OWN(int, _mbbtype)(unsigned char c, int previous)
 {
 	if (previous == 1)
 		return mb_trail(c) ? 2 : -1;
-	return mb_lead(c) ? 1 : c < 0x20 || c == 0x7f ? -1 : 0;
+	return mb_lead(c) ? 1 : c < 0x20 || c == 0x7f || c == 0x80 || c > 0xfc ? -1 : 0;
 }
 
 OWN(int, _mbsbtype)(const unsigned char *text, size_t count)
 {
+	EXPECT(text, -1);
 	int type = 0;
 	for (size_t at = 0; at <= count; ++at) {
 		if (!text[at])
@@ -135,25 +155,36 @@ OWN(unsigned, _mbcjmstojis)(unsigned code)
 }
 
 /* ---- characters of a text ---- */
+OWN(unsigned, _mbsnextc)(const unsigned char *text)
+{
+	EXPECT(text, 0);
+	return mb_code(text);
+}
 
-OWN(unsigned, _mbsnextc)(const unsigned char *text) { return mb_code(text); }
-OWN(void, _mbccpy)(unsigned char *to, const unsigned char *from) { memcpy(to, from, mb_size(from)); }
+OWN(int, _mbccpy_s)(unsigned char *to, size_t size, int *copied, const unsigned char *from);
+OWN(void, _mbccpy)(unsigned char *to, const unsigned char *from) { raven_crt__mbccpy_s(to, 2, NULL, from); }
 
 OWN(int, _mbccpy_s)(unsigned char *to, size_t size, int *copied, const unsigned char *from)
 {
-	const size_t length = from ? mb_size(from) : 0;
 	if (copied)
 		*copied = 0;
 	if (!to || !size || !from) {
 		if (to && size)
 			*to = 0;
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
+	/* Half a character is none. */
+	if (mb_lead(*from) && !from[1]) {
+		*to = 0;
+		if (copied)
+			*copied = 1;
+		set_errno(42);
+		return 42;
+	}
+	const size_t length = mb_size(from);
 	if (length > size) {
 		*to = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to, from, length);
 	if (copied)
@@ -174,16 +205,17 @@ static size_t mb_span(const unsigned char *text, size_t count)
 static size_t mb_whole(const unsigned char *text, size_t bytes)
 {
 	size_t done = 0;
-	while (done < bytes && text[done] && done + mb_size(text + done) <= bytes)
+	while (done < bytes && text[done] && (!mb_lead(text[done]) || (done + 1 < bytes && text[done + 1])))
 		done += mb_size(text + done);
 	return done;
 }
 
+/* Half a character at the end counts for none. */
 OWN(size_t, _mbslen)(const unsigned char *text)
 {
 	size_t count = 0;
 	for (; *text; text += mb_size(text))
-		++count;
+		count += !mb_lead(*text) || text[1];
 	return count;
 }
 
@@ -199,6 +231,7 @@ OWN(size_t, _mbsnlen)(const unsigned char *text, size_t bytes)
 /* Characters in the first bytes, and bytes in the first characters. */
 OWN(size_t, _mbsnccnt)(const unsigned char *text, size_t bytes)
 {
+	EXPECT(text || !bytes, 0);
 	size_t count = 0;
 	for (size_t at = 0; at < bytes && text[at]; at += mb_size(text + at))
 		if (at + mb_size(text + at) <= bytes)
@@ -206,7 +239,12 @@ OWN(size_t, _mbsnccnt)(const unsigned char *text, size_t bytes)
 	return count;
 }
 
-OWN(size_t, _mbsnbcnt)(const unsigned char *text, size_t count) { return mb_span(text, count); }
+OWN(size_t, _mbsnbcnt)(const unsigned char *text, size_t count)
+{
+	EXPECT(text || !count, 0);
+	return mb_span(text, count);
+}
+
 OWN(unsigned char *, _mbsninc)(const unsigned char *text, size_t count) { return text ? (unsigned char *)text + mb_span(text, count) : NULL; }
 
 OWN(unsigned char *, _mbsspnp)(const unsigned char *text, const unsigned char *set)
@@ -219,6 +257,9 @@ OWN(unsigned char *, _mbsspnp)(const unsigned char *text, const unsigned char *s
 
 static int mb_compare_characters(const unsigned char *a, const unsigned char *b, size_t count, int fold)
 {
+	if (!count)
+		return 0;
+	EXPECT(a && b, NOT_COMPARED);
 	for (; count--; a += mb_size(a), b += mb_size(b)) {
 		const unsigned x = fold ? mb_lower(mb_code(a)) : mb_code(a), y = fold ? mb_lower(mb_code(b)) : mb_code(b);
 		if (x != y)
@@ -268,7 +309,15 @@ static unsigned char *mb_append(unsigned char *to, const unsigned char *from, si
 }
 
 OWN(unsigned char *, _mbsncat)(unsigned char *to, const unsigned char *from, size_t count) { return mb_append(to, from, mb_span(from, count)); }
-OWN(unsigned char *, _mbsnbcat)(unsigned char *to, const unsigned char *from, size_t bytes) { return mb_append(to, from, mb_whole(from, bytes)); }
+/* Half a character that the count leaves becomes a zero, a second one after the end. */
+OWN(unsigned char *, _mbsnbcat)(unsigned char *to, const unsigned char *from, size_t bytes)
+{
+	const size_t whole = mb_whole(from, bytes);
+	mb_append(to, from, whole);
+	if (whole < bytes && from[whole])
+		to[strlen((char *)to) + 1] = 0;
+	return to;
+}
 
 /* The secure copies: the text at `start` of the buffer becomes the given bytes, or the buffer is emptied. A count of all characters that fit
  * (-1) cuts the text instead, and says so. */
@@ -277,14 +326,21 @@ static int mb_store(unsigned char *to, size_t size, size_t start, const unsigned
 	if (!to || !size || start >= size || (!from && bytes)) {
 		if (to && size)
 			*to = 0;
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	const int cut = bytes >= size - start;
 	if (cut && !truncate) {
+		memcpy(to + start, from, size - start);
 		*to = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
+	}
+	/* Half a character at the end is left out and told of. */
+	const size_t whole = bytes ? mb_whole(from, bytes) : 0;
+	if (!cut && whole < bytes) {
+		memcpy(to + start, from, whole);
+		to[start + whole] = to[start + whole + 1] = 0;
+		set_errno(42);
+		return 42;
 	}
 	if (cut)
 		bytes = mb_whole(from, size - start - 1);
@@ -311,11 +367,11 @@ OWN(int, _mbsncat_s)(unsigned char *to, size_t size, const unsigned char *from, 
 }
 OWN(int, _mbsnbcpy_s)(unsigned char *to, size_t size, const unsigned char *from, size_t bytes)
 {
-	return mb_store(to, size, 0, from, from ? mb_whole(from, bytes) : bytes != 0, bytes == (size_t)-1);
+	return mb_store(to, size, 0, from, from ? strnlen((const char *)from, bytes) : bytes != 0, bytes == (size_t)-1);
 }
 OWN(int, _mbsnbcat_s)(unsigned char *to, size_t size, const unsigned char *from, size_t bytes)
 {
-	return mb_store(to, size, mb_length(to, size), from, from ? mb_whole(from, bytes) : bytes != 0, bytes == (size_t)-1);
+	return mb_store(to, size, mb_length(to, size), from, from ? strnlen((const char *)from, bytes) : bytes != 0, bytes == (size_t)-1);
 }
 
 /* ---- fills ---- */
@@ -344,8 +400,18 @@ OWN(unsigned char *, _mbsnset)(unsigned char *text, unsigned code, size_t count)
 	return mb_fill(text, code, count < length / size ? count * size : length);
 }
 
-OWN(unsigned char *, _mbslwr)(unsigned char *text) { mb_change_case(text, (size_t)-1, mb_lower); return text; }
-OWN(unsigned char *, _mbsupr)(unsigned char *text) { mb_change_case(text, (size_t)-1, mb_upper); return text; }
+OWN(unsigned char *, _mbslwr)(unsigned char *text)
+{
+	if (text)
+		mb_change_case(text, (size_t)-1, mb_lower);
+	return text;
+}
+OWN(unsigned char *, _mbsupr)(unsigned char *text)
+{
+	if (text)
+		mb_change_case(text, (size_t)-1, mb_upper);
+	return text;
+}
 
 OWN(unsigned char *, _mbstok)(unsigned char *text, const unsigned char *separators)
 {

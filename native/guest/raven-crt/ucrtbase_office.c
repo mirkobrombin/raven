@@ -210,20 +210,21 @@ RavenLongDivision raven_ldiv(long numerator, long denominator)
 static int integer_to_narrow(unsigned long long value, int negative, char *buffer, size_t size, int radix)
 {
 	wchar_t wide[66];
-	size_t at = 0;
-	if (!buffer || !size) {
-		set_errno(22);
-		return 22;
-	}
-	const int result = integer_to_wide(value, negative, wide, size < 66 ? size : 66, radix);
-	if (result) {
+	const size_t room = size < 66 ? size : 66;
+	if (!buffer || !size)
+		return refuse(22);
+	memset(wide, 0, sizeof wide);
+	const int result = integer_to_wide(value, negative, wide, room, radix);
+	if (result == 22) {
 		buffer[0] = 0;
 		return result;
 	}
-	do
+	for (size_t at = 0; at < room; ++at) {
 		buffer[at] = (char)wide[at];
-	while (wide[at++]);
-	return 0;
+		if (!wide[at] && at)
+			break;
+	}
+	return result;
 }
 
 /* Negative values carry a sign in base ten only; in other bases the bits of the type are written as they are. */
@@ -286,8 +287,7 @@ CRT int _ecvt_s(char *buffer, size_t size, double value, int count, int *point, 
 {
 	char digits[352];
 	if (!buffer || !size || !point || !sign) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	buffer[0] = 0;
 	if (count < 0)
@@ -295,8 +295,7 @@ CRT int _ecvt_s(char *buffer, size_t size, double value, int count, int *point, 
 	if (count > 348)
 		count = 348;
 	if ((size_t)count + 1 > size) {
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	*sign = __builtin_signbit(value) != 0;
 	value = fabs(value);
@@ -347,8 +346,7 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 	const char dot = *locale_now()->conventions.decimal_point;
 	size_t length = 0;
 	if (!buffer || !size || count < 0) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	if (!count)
 		count = 1;
@@ -392,8 +390,7 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 	text[length] = 0;
 	if (length + 1 > size) {
 		buffer[0] = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	memcpy(buffer, text, length + 1);
 	return 0;
@@ -403,16 +400,12 @@ CRT int _gcvt_s(char *buffer, size_t size, double value, int count)
 static int change_case_narrow(char *text, size_t size, char *(*change)(char *))
 {
 	size_t length = 0;
-	if (!text || !size) {
-		set_errno(22);
-		return 22;
-	}
-	while (length < size && text[length])
+	while (text && length < size && text[length])
 		++length;
-	if (length == size) {
-		text[0] = 0;
-		set_errno(22);
-		return 22;
+	if (!text || length == size) {
+		if (text)
+			text[0] = 0;
+		return refuse(22);
 	}
 	change(text);
 	return 0;
@@ -426,28 +419,23 @@ CRT int _strupr_s(char *text, size_t size) { return change_case_narrow(text, siz
 CRT int strncat_s(char *to, size_t size, const char *from, size_t count)
 {
 	size_t end = 0, at = 0;
-	if (!to || !size || (!from && count)) {
-		if (to && size)
-			to[0] = 0;
-		set_errno(22);
-		return 22;
-	}
+	if (!to && !size && !count)
+		return 0;
+	if (!to || !size)
+		return refuse(22);
 	while (end < size && to[end])
 		++end;
-	if (end == size) {
+	if (end == size || (!from && count)) {
 		to[0] = 0;
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	while (at < count && from[at]) {
 		if (end + at + 1 >= size) {
-			if (count == (size_t)-1) {
-				to[end + at] = 0;
+			to[end + at] = count == (size_t)-1 ? 0 : from[at];
+			if (count == (size_t)-1)
 				return 80;
-			}
 			to[0] = 0;
-			set_errno(34);
-			return 34;
+			return refuse(34);
 		}
 		to[end + at] = from[at];
 		++at;
@@ -458,6 +446,9 @@ CRT int strncat_s(char *to, size_t size, const char *from, size_t count)
 
 CRT int _memicmp(const void *a, const void *b, size_t count)
 {
+	if (!count)
+		return 0;
+	EXPECT(a && b, NOT_COMPARED);
 	const unsigned char *left = a, *right = b;
 	for (size_t at = 0; at < count; ++at) {
 		const int x = tolower(left[at]), y = tolower(right[at]);
@@ -516,47 +507,112 @@ CRT int _iswupper_l(wint_t c, _locale_t locale) { return iswupper(c); }
 CRT int _iswpunct_l(wint_t c, _locale_t locale) { return iswpunct(c); }
 
 /* ---- multibyte strings in the ANSI code page: a lead byte and its trail are one character ---- */
-static unsigned mb_code_page;
+/* The double byte code page the _mbs functions follow, or 0 when each byte is a character; at first that of the system. */
+#define SYSTEM_PAGE (~0u)
+static unsigned mb_code_page = SYSTEM_PAGE;
 
-CRT int _getmbcp(void) { return mb_code_page ? (int)mb_code_page : (int)GetACP(); }
+static unsigned double_byte_page(unsigned page)
+{
+	CPINFO info;
+	return page != CP_UTF8 && GetCPInfo(page, &info) && info.MaxCharSize == 2 ? page : 0;
+}
 
-/* -3 selects the ANSI code page, -2 the OEM one and -4 the current locale's, which here is the ANSI one too. */
+CRT int _getmbcp(void)
+{
+	if (mb_code_page == SYSTEM_PAGE)
+		mb_code_page = double_byte_page(GetACP());
+	return (int)mb_code_page;
+}
+
+/* -2 selects the OEM code page, -3 the ANSI one, -4 the current locale's, and 0 single bytes. */
 CRT int _setmbcp(int code_page)
 {
-	if (code_page == -2)
-		mb_code_page = GetOEMCP();
-	else if (code_page == -3 || code_page == -4 || code_page == 0)
-		mb_code_page = 0;
-	else if (IsValidCodePage((unsigned)code_page))
-		mb_code_page = (unsigned)code_page;
-	else {
+	const unsigned page = code_page == -2 ? GetOEMCP() : code_page == -3 ? GetACP() : code_page == -4 ? locale_now()->code_page : (unsigned)code_page;
+	if (page && !IsValidCodePage(page)) {
 		set_errno(22);
 		return -1;
 	}
+	mb_code_page = page ? double_byte_page(page) : 0;
 	return 0;
 }
 
-static int mb_lead(unsigned char byte) { return IsDBCSLeadByteEx(mb_code_page ? mb_code_page : CP_ACP, byte); }
+static int mb_lead(unsigned char byte)
+{
+	const unsigned page = (unsigned)_getmbcp();
+	return page && IsDBCSLeadByteEx(page, byte);
+}
 static size_t mb_size(const unsigned char *at) { return mb_lead(*at) && at[1] ? 2 : 1; }
 static unsigned mb_code(const unsigned char *at) { return mb_size(at) == 2 ? (unsigned)at[0] << 8 | at[1] : at[0]; }
-static unsigned mb_lower(unsigned code) { return code >= 'A' && code <= 'Z' ? code + 32 : code; }
-static unsigned mb_upper(unsigned code) { return code >= 'a' && code <= 'z' ? code - 32 : code; }
+
+/* The full width letters of the double byte code pages: how far the small ones are from the capitals. */
+static const struct { unsigned short page, first, last, distance; } mb_capitals[] = {
+	{932, 0x8260, 0x8279, 0x21}, {936, 0xa3c1, 0xa3da, 0x20}, {949, 0xa3c1, 0xa3da, 0x20}, {950, 0xa2cf, 0xa2e4, 0x1a}, {950, 0xa2e5, 0xa2e8, 0x5b}};
+
+static unsigned mb_lower(unsigned code)
+{
+	const int page = code > 0xff ? _getmbcp() : 0;
+	for (size_t at = 0; page && at < ARRAYSIZE(mb_capitals); ++at)
+		if (mb_capitals[at].page == page && code >= mb_capitals[at].first && code <= mb_capitals[at].last)
+			return code + mb_capitals[at].distance;
+	return code >= 'A' && code <= 'Z' ? code + 32 : code;
+}
+
+static unsigned mb_upper(unsigned code)
+{
+	const int page = code > 0xff ? _getmbcp() : 0;
+	for (size_t at = 0; page && at < ARRAYSIZE(mb_capitals); ++at)
+		if (mb_capitals[at].page == page && code >= mb_capitals[at].first + mb_capitals[at].distance && code <= mb_capitals[at].last + mb_capitals[at].distance)
+			return code - mb_capitals[at].distance;
+	return code >= 'a' && code <= 'z' ? code - 32 : code;
+}
+
 
 CRT size_t _mbclen(const unsigned char *at) { return mb_size(at); }
-CRT unsigned char *_mbsinc(const unsigned char *at) { return (unsigned char *)at + mb_size(at); }
-CRT int _ismbcspace(unsigned code) { return code < 0x100 && (code == ' ' || (code >= '\t' && code <= '\r')); }
 
-/* Whether `at` is a lead byte, judged by walking from the start, since a trail byte can look like one. */
+CRT unsigned char *_mbsinc(const unsigned char *at)
+{
+	EXPECT(at, NULL);
+	return (unsigned char *)at + mb_size(at);
+}
+
+/* The character before `current`, found by walking from the start, since a trail byte can look like a lead byte. */
+CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *current)
+{
+	const unsigned char *at = start, *previous = NULL;
+	EXPECT(start && current, NULL);
+	if (current <= start)
+		return NULL;
+	while (at < current) {
+		previous = at;
+		at += mb_size(at);
+	}
+	return (unsigned char *)previous;
+}
+
+/* What the byte at `at` is, judged by walking from the start, since a trail byte can look like a lead one: 1 a lead byte, 2 a trail one. */
+static int mb_role(const unsigned char *start, const unsigned char *at)
+{
+	for (; start <= at && *start; ++start)
+		if (mb_lead(*start)) {
+			if (start == at)
+				return 1;
+			if (++start == at)
+				return 2;
+			if (!*start)
+				return 0;
+		}
+	return 0;
+}
+
 CRT int _ismbslead(const unsigned char *start, const unsigned char *at)
 {
-	const unsigned char *walk = start;
-	while (*walk && walk < at)
-		walk += mb_size(walk);
-	return walk == at && *at && mb_size(at) == 2 ? -1 : 0;
+	EXPECT(start && at, 0);
+	return mb_role(start, at) == 1 ? -1 : 0;
 }
 
 CRT unsigned char *_mbschr(const unsigned char *text, unsigned code)
 {
+	EXPECT(text, NULL);
 	for (; *text; text += mb_size(text))
 		if (mb_code(text) == code)
 			return (unsigned char *)text;
@@ -565,6 +621,7 @@ CRT unsigned char *_mbschr(const unsigned char *text, unsigned code)
 
 CRT unsigned char *_mbsrchr(const unsigned char *text, unsigned code)
 {
+	EXPECT(text, NULL);
 	const unsigned char *found = NULL;
 	for (; *text; text += mb_size(text))
 		if (mb_code(text) == code)
@@ -572,11 +629,18 @@ CRT unsigned char *_mbsrchr(const unsigned char *text, unsigned code)
 	return (unsigned char *)(code ? found : text);
 }
 
+/* A character as the comparisons take it: half a one, at the end of the text or of the count, ends the text. */
+static unsigned mb_compared(const unsigned char *at, size_t left) { return mb_lead(*at) && (left < 2 || !at[1]) ? 0 : mb_code(at); }
+
 static int mb_compare(const unsigned char *a, const unsigned char *b, size_t bytes, int fold)
 {
 	const unsigned char *start = a;
+	if (!bytes)
+		return 0;
+	EXPECT(a && b, NOT_COMPARED);
 	while ((size_t)(a - start) < bytes) {
-		unsigned x = mb_code(a), y = mb_code(b);
+		const size_t left = bytes - (size_t)(a - start);
+		unsigned x = mb_compared(a, left), y = mb_compared(b, left);
 		if (fold) {
 			x = mb_lower(x);
 			y = mb_lower(y);
@@ -608,6 +672,7 @@ static int mb_in_set(unsigned code, const unsigned char *set)
 
 CRT size_t _mbscspn(const unsigned char *text, const unsigned char *set)
 {
+	EXPECT(text && set, 0);
 	const unsigned char *at = text;
 	while (*at && !mb_in_set(mb_code(at), set))
 		at += mb_size(at);
@@ -616,6 +681,7 @@ CRT size_t _mbscspn(const unsigned char *text, const unsigned char *set)
 
 CRT size_t _mbsspn(const unsigned char *text, const unsigned char *set)
 {
+	EXPECT(text && set, 0);
 	const unsigned char *at = text;
 	while (*at && mb_in_set(mb_code(at), set))
 		at += mb_size(at);
@@ -624,6 +690,7 @@ CRT size_t _mbsspn(const unsigned char *text, const unsigned char *set)
 
 CRT unsigned char *_mbspbrk(const unsigned char *text, const unsigned char *set)
 {
+	EXPECT(text && set, NULL);
 	text += _mbscspn(text, set);
 	return *text ? (unsigned char *)text : NULL;
 }
@@ -631,6 +698,7 @@ CRT unsigned char *_mbspbrk(const unsigned char *text, const unsigned char *set)
 /* A match counts only where a character starts, never at a trail byte. */
 CRT unsigned char *_mbsstr(const unsigned char *text, const unsigned char *part)
 {
+	EXPECT(text && part, NULL);
 	const size_t length = strlen((const char *)part);
 	for (; *text; text += mb_size(text))
 		if (!memcmp(text, part, length))
@@ -664,19 +732,23 @@ static int mb_change_case(unsigned char *text, size_t size, unsigned (*change)(u
 {
 	size_t length = 0;
 	if (!text || !size) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	while (length < size && text[length])
 		++length;
 	if (length == size) {
 		text[0] = 0;
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
-	for (unsigned char *at = text; *at; at += mb_size(at))
+	for (unsigned char *at = text; *at; at += mb_size(at)) {
+		const unsigned code = change(mb_code(at));
 		if (mb_size(at) == 1)
-			*at = (unsigned char)change(*at);
+			*at = (unsigned char)code;
+		else {
+			at[0] = (unsigned char)(code >> 8);
+			at[1] = (unsigned char)code;
+		}
+	}
 	return 0;
 }
 
@@ -685,10 +757,7 @@ CRT int _mbsupr_s(unsigned char *text, size_t size) { return mb_change_case(text
 
 CRT unsigned char *_mbstok_s(unsigned char *text, const unsigned char *separators, unsigned char **context)
 {
-	if (!context || !separators || (!text && !*context)) {
-		set_errno(22);
-		return NULL;
-	}
+	EXPECT(context && separators && (text || *context), NULL);
 	if (!text)
 		text = *context;
 	text += _mbsspn(text, separators);
@@ -713,39 +782,37 @@ CRT unsigned char *_mbstok_s(unsigned char *text, const unsigned char *separator
 CRT int _splitpath_s(const char *path, char *drive, size_t drive_size, char *directory, size_t directory_size, char *name, size_t name_size,
 	char *extension, size_t extension_size)
 {
-	wchar_t wide[MAX_PATH * 2], parts[4][MAX_PATH * 2];
-	char *outs[4] = {drive, directory, name, extension};
+	char *const outs[4] = {drive, directory, name, extension};
 	const size_t sizes[4] = {drive_size, directory_size, name_size, extension_size};
-	int result = 22;
-	if (!path || !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH * 2))
-		goto failed;
-	if ((result = _wsplitpath_s(wide, parts[0], MAX_PATH * 2, parts[1], MAX_PATH * 2, parts[2], MAX_PATH * 2, parts[3], MAX_PATH * 2)))
-		goto failed;
-	for (int part = 0; part < 4; ++part) {
-		if (!outs[part]) {
-			if (sizes[part]) {
-				result = 22;
-				goto failed;
-			}
-			continue;
-		}
-		const int needed = WideCharToMultiByte(CP_ACP, 0, parts[part], -1, NULL, 0, NULL, NULL);
-		if (!sizes[part] || needed <= 0) {
-			result = 22;
-			goto failed;
-		}
-		if ((size_t)needed > sizes[part]) {
-			result = 34;
-			goto failed;
-		}
-		WideCharToMultiByte(CP_ACP, 0, parts[part], -1, outs[part], (int)sizes[part], NULL, NULL);
-	}
-	return 0;
-failed:
+	int given = path != NULL;
 	for (int part = 0; part < 4; ++part)
-		if (outs[part] && sizes[part])
+		given = given && !outs[part] == !sizes[part];
+	wchar_t *const wide = given ? widen_path(path) : NULL;
+	const size_t length = wide ? wcslen(wide) + 1 : 0;
+	wchar_t *const room = wide ? malloc(4 * length * sizeof *room) : NULL;
+	int result = given ? 0 : 22;
+	if (room) {
+		wchar_t *const parts[4] = {room, room + length, room + 2 * length, room + 3 * length};
+		split_path(wide, parts, (const size_t[4]){length, length, length, length});
+		for (int part = 0; part < 4 && !result; ++part) {
+			const char *const narrow = outs[part] ? narrowed(parts[part], CP_ACP) : NULL;
+			const size_t size = narrow ? strlen(narrow) + 1 : 0;
+			if (narrow && size <= sizes[part])
+				memcpy(outs[part], narrow, size);
+			result = size > sizes[part] ? 34 : 0;
+			free((void *)narrow);
+		}
+	} else if (given)
+		result = 12;
+	free(room);
+	free(wide);
+	for (int part = 0; result && part < 4; ++part)
+		if (outs[part])
 			outs[part][0] = 0;
-	set_errno(result);
+	if (result == 22)
+		return refuse(22);
+	if (result)
+		set_errno(result);
 	return result;
 }
 
@@ -759,10 +826,9 @@ CRT int _makepath_s(char *path, size_t size, const char *drive, const char *dire
 {
 	size_t length = 0;
 	if (!path || !size) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
-#define PUT(character) do { if (length + 1 >= size) goto overflow; path[length++] = (character); } while (0)
+#define PUT(character) do { if (length == size) goto overflow; path[length++] = (character); } while (0)
 	if (drive && *drive) {
 		PUT(drive[0]);
 		PUT(':');
@@ -782,41 +848,15 @@ CRT int _makepath_s(char *path, size_t size, const char *drive, const char *dire
 		for (const char *at = extension; *at; ++at)
 			PUT(*at);
 	}
+	PUT(0);
 #undef PUT
-	path[length] = 0;
 	return 0;
 overflow:
 	path[0] = 0;
-	set_errno(34);
-	return 34;
+	return refuse(34);
 }
 
-/* ---- environment and files ---- */
-CRT int _dupenv_s(char **value, size_t *length, const char *name)
-{
-	if (!value || !name) {
-		set_errno(22);
-		return 22;
-	}
-	const char *found = getenv(name);
-	*value = found ? _strdup(found) : NULL;
-	if (length)
-		*length = *value ? strlen(*value) + 1 : 0;
-	return found && !*value ? 12 : 0;
-}
-
-CRT int _wdupenv_s(wchar_t **value, size_t *length, const wchar_t *name)
-{
-	if (!value || !name) {
-		set_errno(22);
-		return 22;
-	}
-	const wchar_t *found = _wgetenv(name);
-	*value = found ? _wcsdup(found) : NULL;
-	if (length)
-		*length = *value ? wcslen(*value) + 1 : 0;
-	return found && !*value ? 12 : 0;
-}
+/* ---- files ---- */
 
 CRT int _access_s(const char *path, int mode) { return _access(path, mode) ? *_errno() : 0; }
 CRT int _sopen_s(int *fd, const char *path, int flags, int share, int permission) { return _sopen_dispatch(path, flags, share, permission, fd, 1); }
@@ -827,12 +867,13 @@ CRT int _wsopen_s(int *fd, const wchar_t *path, int flags, int share, int permis
 
 CRT int _chdrive(int drive)
 {
-	char root[3] = {(char)('A' + drive - 1), ':', 0};
+	const char root[4] = {(char)('A' + drive - 1), ':', '\\', 0};
 	if (drive < 1 || drive > 26) {
-		set_errno(13);
+		*__doserrno() = ERROR_INVALID_DRIVE;
+		refuse(13);
 		return -1;
 	}
-	return SetCurrentDirectoryA(root) ? 0 : -1;
+	return SetCurrentDirectoryA(root) ? 0 : windows_failure();
 }
 
 typedef struct {
@@ -845,7 +886,7 @@ CRT unsigned _getdiskfree(unsigned drive, RavenDiskFree *out)
 	char root[4] = {(char)('A' + drive - 1), ':', '\\', 0};
 	DWORD sectors, bytes, available, total;
 	if (!out || drive > 26)
-		return 22;
+		return refuse(22);
 	if (!GetDiskFreeSpaceA(drive ? root : NULL, &sectors, &bytes, &available, &total))
 		return GetLastError();
 	out->total_clusters = total;
@@ -858,12 +899,17 @@ CRT unsigned _getdiskfree(unsigned drive, RavenDiskFree *out)
 CRT int tmpnam_s(char *buffer, size_t size)
 {
 	char name[MAX_PATH];
-	if (!buffer || !size)
-		return 22;
+	if (!buffer)
+		return refuse(22);
+	if (!size) {
+		set_errno(34);
+		return 34;
+	}
 	if (!tmpnam(name))
 		return 13;
 	if (strlen(name) + 1 > size) {
 		buffer[0] = 0;
+		set_errno(34);
 		return 34;
 	}
 	memcpy(buffer, name, strlen(name) + 1);
@@ -876,8 +922,7 @@ CRT void setbuf(void *stream, char *buffer) { setvbuf(stream, buffer, buffer ? 0
 CRT int clearerr_s(void *stream)
 {
 	if (!stream) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	clearerr(stream);
 	return 0;
@@ -922,14 +967,13 @@ CRT wchar_t *_wctime64(const long long *time)
 
 CRT int _wctime64_s(wchar_t *buffer, size_t size, const long long *time)
 {
-	if (!buffer || !size || !time)
-		return 22;
-	buffer[0] = 0;
-	if (size < 26)
-		return 34;
+	if (buffer && size)
+		buffer[0] = 0;
+	if (!buffer || size < 26 || !time)
+		return refuse(22);
 	const wchar_t *text = _wctime64(time);
 	if (!text)
-		return 22;
+		return refuse(22);
 	memcpy(buffer, text, (wcslen(text) + 1) * sizeof(wchar_t));
 	return 0;
 }
@@ -938,10 +982,10 @@ static int clock_string_s(wchar_t *buffer, size_t size, char *(*make)(char *))
 {
 	char text[16];
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	if (size < 9) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	make(text);
 	for (size_t at = 0; at < 9; ++at)
@@ -956,29 +1000,15 @@ CRT int _wstrtime_s(wchar_t *buffer, size_t size) { return clock_string_s(buffer
 /* A block can shrink where it is; growing it would move it, which _expand never does. */
 CRT void *_expand(void *block, size_t size)
 {
-	if (!block)
-		return NULL;
-	return HeapReAlloc(GetProcessHeap(), HEAP_REALLOC_IN_PLACE_ONLY, block, size ? size : 1);
+	EXPECT(block, NULL);
+	void *const same = HeapReAlloc(GetProcessHeap(), HEAP_REALLOC_IN_PLACE_ONLY, block, size ? size : 1);
+	if (!same)
+		set_errno(12);
+	return same;
 }
 
-/* The old contents are as large as what is left of the raw allocation past the aligned start. */
-CRT void *_aligned_realloc(void *block, size_t size, size_t alignment)
-{
-	if (!block)
-		return _aligned_malloc(size, alignment);
-	if (!size) {
-		_aligned_free(block);
-		return NULL;
-	}
-	char *raw = ((char **)block)[-1];
-	const size_t old = HeapSize(GetProcessHeap(), 0, raw) - (size_t)((char *)block - raw);
-	void *moved = _aligned_malloc(size, alignment);
-	if (!moved)
-		return NULL;
-	memcpy(moved, block, old < size ? old : size);
-	_aligned_free(block);
-	return moved;
-}
+static void *move_aligned(void *block, size_t size, size_t alignment, size_t offset);
+CRT void *_aligned_realloc(void *block, size_t size, size_t alignment) { return move_aligned(block, size, alignment, 0); }
 
 /* No walk of the heap is offered: the first call reports its end. */
 CRT int _heapwalk(struct _heapinfo *entry) { return -5; }
@@ -1008,7 +1038,7 @@ CRT uintptr_t _beginthread(void (__cdecl *function)(void *), unsigned stack, voi
 	SimpleThreadStart *start = HeapAlloc(GetProcessHeap(), 0, sizeof *start);
 	if (!start || !function) {
 		HeapFree(GetProcessHeap(), 0, start);
-		set_errno(22);
+		refuse(22);
 		return (uintptr_t)-1;
 	}
 	start->function = function;
@@ -1057,7 +1087,7 @@ CRT int _get_pgmptr(char **out)
 {
 	static char path[MAX_PATH];
 	if (!out)
-		return 22;
+		return refuse(22);
 	if (!path[0])
 		GetModuleFileNameA(NULL, path, MAX_PATH);
 	*out = path;
@@ -1081,7 +1111,10 @@ static void swap_elements(unsigned char *a, unsigned char *b, size_t size)
 CRT void qsort_s(void *data, size_t count, size_t size, int (__cdecl *compare)(void *, const void *, const void *), void *context)
 {
 	unsigned char *base = data;
-	if (count < 2 || !size)
+	if (!data && !count)
+		return;
+	EXPECT(data && size && compare, );
+	if (count < 2)
 		return;
 	for (size_t start = count / 2; start-- > 0;)
 		for (size_t root = start, child; (child = root * 2 + 1) < count; root = child) {
@@ -1106,6 +1139,7 @@ CRT void qsort_s(void *data, size_t count, size_t size, int (__cdecl *compare)(v
 CRT void *bsearch_s(const void *key, const void *data, size_t count, size_t size, int (__cdecl *compare)(void *, const void *, const void *),
 	void *context)
 {
+	EXPECT((data || !count) && size && compare, NULL);
 	const unsigned char *base = data;
 	size_t low = 0, high = count;
 	while (low < high) {
@@ -1132,31 +1166,34 @@ CRT float acoshf(float x) { return (float)acosh(x); }
 CRT float asinhf(float x) { return (float)asinh(x); }
 CRT float atanhf(float x) { return (float)atanh(x); }
 
-/* The usable size of an aligned block: what is left of its allocation past the aligned start. */
+/* The bytes that were asked for. */
 CRT size_t _aligned_msize(void *block, size_t alignment, size_t offset)
 {
-	if (!block) {
-		set_errno(22);
-		return (size_t)-1;
-	}
-	char *raw = ((char **)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)))[-1];
-	return HeapSize(GetProcessHeap(), 0, raw) - (size_t)((char *)block - raw);
+	EXPECT(block, (size_t)-1);
+	return aligned_record(block)->size;
 }
 
 CRT int _heapmin(void) { return 0; }
-CRT int _set_error_mode(int mode) { return 0; }
+/* 0 the standard error stream, 1 a message box, 2 whatever suits the program; 3 only asks. */
+CRT int _set_error_mode(int mode)
+{
+	static int chosen;
+	const int previous = chosen;
+	EXPECT(mode >= 0 && mode <= 3, -1);
+	if (mode != 3)
+		chosen = mode;
+	return previous;
+}
 
 CRT int _fcvt_s(char *buffer, size_t size, double value, int count, int *point, int *sign)
 {
 	if (!buffer || !size || !point || !sign) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	const char *digits = _fcvt(value, count, point, sign);
 	if (strlen(digits) + 1 > size) {
 		buffer[0] = 0;
-		set_errno(34);
-		return 34;
+		return refuse(34);
 	}
 	memcpy(buffer, digits, strlen(digits) + 1);
 	return 0;
@@ -1165,7 +1202,9 @@ CRT int _fcvt_s(char *buffer, size_t size, double value, int count, int *point, 
 CRT char *_fullpath(char *buffer, const char *path, size_t size)
 {
 	wchar_t wide[MAX_PATH], whole[MAX_PATH];
-	if (!path || !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH) || !_wfullpath(whole, wide, MAX_PATH))
+	if (!path || !*path)
+		return _getcwd(buffer, size > 0x7fffffff ? 0x7fffffff : (int)size);
+	if (!MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH) || !_wfullpath(whole, wide, MAX_PATH))
 		return NULL;
 	const int needed = WideCharToMultiByte(CP_ACP, 0, whole, -1, NULL, 0, NULL, NULL);
 	if (needed <= 0)
@@ -1185,8 +1224,7 @@ CRT char *_fullpath(char *buffer, const char *path, size_t size)
 CRT int _get_tzname(size_t *length, char *buffer, size_t size, int index)
 {
 	if (!length || index < 0 || index > 1 || (buffer && !size)) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	_tzset();
 	*length = strlen(_tzname[index]) + 1;
@@ -1194,7 +1232,7 @@ CRT int _get_tzname(size_t *length, char *buffer, size_t size, int index)
 		return 0;
 	if (*length > size) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(buffer, _tzname[index], *length);
 	return 0;
@@ -1220,27 +1258,10 @@ CRT void _wmakepath(wchar_t *path, const wchar_t *drive, const wchar_t *director
 	_wmakepath_s(path, 260, drive, directory, name, extension);
 }
 
-CRT int _wgetenv_s(size_t *length, wchar_t *buffer, size_t size, const wchar_t *name)
-{
-	if (!length || !name || (!buffer && size)) {
-		set_errno(22);
-		return 22;
-	}
-	const wchar_t *value = _wgetenv(name);
-	if (buffer && size)
-		buffer[0] = 0;
-	*length = value ? wcslen(value) + 1 : 0;
-	if (!value || !buffer)
-		return 0;
-	if (*length > size)
-		return 34;
-	memcpy(buffer, value, *length * sizeof(wchar_t));
-	return 0;
-}
-
 /* A linear search with no ordering; the count is not changed. */
 CRT void *_lfind(const void *key, const void *data, unsigned *count, unsigned size, int (__cdecl *compare)(const void *, const void *))
 {
+	EXPECT(key && count && (data || !*count) && size && compare, NULL);
 	const unsigned char *at = data;
 	for (unsigned index = 0; index < *count; ++index, at += size)
 		if (!compare(key, at))
@@ -1261,23 +1282,31 @@ CRT void *_memccpy(void *to, const void *from, int stop, size_t count)
 	return NULL;
 }
 
-CRT int _ismbcalpha(unsigned code) { return code < 0x100 && ((code | 32) >= 'a' && (code | 32) <= 'z'); }
-CRT int _ismbcdigit(unsigned code) { return code >= '0' && code <= '9'; }
-CRT int _ismbcalnum(unsigned code) { return _ismbcalpha(code) || _ismbcdigit(code); }
-CRT int _ismbcprint(unsigned code) { return code >= 0x100 || (code >= 0x20 && code < 0x7f); }
 CRT unsigned _mbctolower(unsigned code) { return mb_lower(code); }
 CRT unsigned _mbctoupper(unsigned code) { return mb_upper(code); }
+
+/* Whether the fields of a time are a moment there is, up to the second a minute can have more. */
+static int moment_holds(const RavenTime *time)
+{
+	static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	const int year = time->year + 1900;
+	return time->year >= 0 && time->month >= 0 && time->month <= 11 && time->hour >= 0 && time->hour <= 23 && time->minute >= 0 && time->minute <= 59 &&
+		time->second >= 0 && time->second <= 60 && time->weekday >= 0 && time->weekday <= 6 && time->day >= 1 &&
+		time->day <= days[time->month] + (time->month == 1 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0));
+}
 
 CRT int asctime_s(char *buffer, size_t size, const RavenTime *time)
 {
 	static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-	if (!buffer || size < 26 || !time || time->month < 0 || time->month > 11 || time->weekday < 0 || time->weekday > 6) {
+	if (!buffer || size < 26 || !time || !moment_holds(time)) {
 		if (buffer && size)
 			buffer[0] = 0;
-		return 22;
+		return refuse(22);
 	}
-	print_into(buffer, size, "%.3s %.3s %02d %02d:%02d:%02d %d\n", days + time->weekday * 3, months + time->month * 3, time->day,
-		time->hour, time->minute, time->second, time->year + 1900);
+	/* Four places hold the year, whose first digit goes on past nine. */
+	const int year = time->year + 1900;
+	print_into(buffer, size, "%.3s %.3s %2d %02d:%02d:%02d %c%03d\n", days + time->weekday * 3, months + time->month * 3, time->day,
+		time->hour, time->minute, time->second, '0' + year / 1000, year % 1000);
 	return 0;
 }
 
