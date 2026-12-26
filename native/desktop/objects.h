@@ -65,6 +65,8 @@ struct DesktopBitmap {
 	std::array<uint32_t,3> masks{};
 	// The physical size a program records with SetBitmapDimensionEx, in 0.1 mm; GDI keeps it and never uses it.
 	int32_t dimension_x = 0, dimension_y = 0;
+	// It lies on the clipboard, which deletes it: a program that does so changes nothing (RavenClipboardHold).
+	bool held = false;
 	std::span<uint8_t> pixels() { return shared ? std::span<uint8_t>(shared->data(), shared->size()) : std::span<uint8_t>(bits); }
 	std::span<const uint8_t> pixels() const { return shared ? std::span<const uint8_t>(shared->data(), shared->size()) : std::span<const uint8_t>(bits); }
 };
@@ -72,6 +74,7 @@ struct DesktopBitmap {
 // A logical palette: its entries as COLORREF, in the program's order.
 struct DesktopPalette {
 	std::vector<uint32_t> entries{};
+	bool held = false;
 };
 
 // A metafile that is not being recorded: the bytes its file has, enhanced or of 16-bit Windows.
@@ -137,7 +140,7 @@ struct DesktopDCState {
 	int32_t origin_x=0,origin_y=0,position_x=0,position_y=0;
 	std::optional<DesktopRect> bounds{};
 	int32_t brush_org_x=0,brush_org_y=0,window_org_x=0,window_org_y=0,viewport_org_x=0,viewport_org_y=0;
-	uint32_t graphics_mode=1,stretch_mode=1,arc_direction=1;
+	uint32_t graphics_mode=1,stretch_mode=1,arc_direction=1,coordinates=1;
 	std::array<float,6> world{1,0,0,1,0,0};
 	DesktopMapping mapping{};
 	bool mapped=false;
@@ -182,6 +185,8 @@ struct DesktopDC {
 	float miter_limit=10;
 	// AD_COUNTERCLOCKWISE until SetArcDirection.
 	uint32_t arc_direction=1;
+	// What SetRelAbs keeps: ABSOLUTE or RELATIVE.
+	uint32_t coordinates=1;
 	std::array<float,6> world{1,0,0,1,0,0};
 	DesktopMapping mapping{};
 	// The mapping or the world transform does more than move: logical coordinates are converted before drawing (see settle_mapping).
@@ -280,9 +285,21 @@ struct DesktopMenuItem {
 	uint32_t type,state,id;
 	std::u16string text;
 	uint64_t submenu=0;
+	// Text was given, though it may be empty.
+	bool texted=false;
 	// Owner-draw payload and the check-mark and item bitmaps an application attached.
 	uint64_t data=0,bitmap_checked=0,bitmap_unchecked=0,bitmap_item=0;
 };
+
+// Where an item is: the menu that holds it and its place there.
+struct MenuPlace {
+	uint64_t menu=0;
+	size_t index=0;
+	bool found=false;
+};
+
+// What GetMenuState tells of an item that has no submenu.
+uint32_t menu_item_state(const DesktopMenuItem &item);
 
 struct DesktopMenu {
 	std::vector<DesktopMenuItem> items;
@@ -340,6 +357,8 @@ struct DesktopWindow {
 	DesktopRect outer{x,y,int32_t(int64_t(x)+width),int32_t(int64_t(y)+height)};
 	uint64_t parent = 0,child_id = 0;
 	uint32_t ex_style = 0;
+	// How the window takes to scaling (see dpi_awareness.h).
+	uint32_t dpi_context = 0x6010;
 	// SetWindowDisplayAffinity: whether the window asks to be left out of screen captures.
 	uint32_t display_affinity = 0;
 	// The help topic SetWindowContextHelpId gave the window.
@@ -376,6 +395,8 @@ public:
 	bool erase(uint64_t handle);
 	const DesktopMenu *menu(uint64_t handle) const;
 	DesktopMenu *edit_menu(uint64_t handle);
+	// An item by its position in one menu, or by its number in the menu and its submenus.
+	MenuPlace find_item(uint64_t menu, uint32_t id, bool by_position) const;
 	// Accelerator tables live outside the object map; their handles never collide with GDI or window handles.
 	uint64_t add_accelerators(std::vector<DesktopAccelerator> table);
 	const std::vector<DesktopAccelerator> *accelerators(uint64_t handle) const;
@@ -507,6 +528,7 @@ public:
 	const DesktopMetrics &nonclient_metrics() const;
 	bool set_screen_size(int32_t width,int32_t height);
 	void set_work_area(int32_t width,int32_t height);
+	void set_nonclient_metrics(const DesktopMetrics &metrics);
 
 private:
 	// Calls under the shared desktop lock (desktop_hold.h) may add and remove objects of their own while others read the table: while

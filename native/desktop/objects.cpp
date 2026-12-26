@@ -4,7 +4,11 @@
 #include "nt/desktop_lock.h"
 #include "nt/text.h"
 
+#include <execinfo.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -72,6 +76,12 @@ DesktopObjects::DesktopObjects(size_t limit, IconDisplay display,DesktopMetrics 
 
 const DesktopMetrics &DesktopObjects::nonclient_metrics() const { return window_metrics; }
 
+void DesktopObjects::set_nonclient_metrics(const DesktopMetrics &metrics)
+{
+	const TableHold hold(*this, true);
+	window_metrics=metrics;
+}
+
 bool DesktopObjects::set_screen_size(int32_t width,int32_t height)
 {
 	const TableHold hold(*this, true);
@@ -96,6 +106,29 @@ const DesktopMenu *DesktopObjects::menu(uint64_t handle) const
 	const TableHold hold(*this, false);
 	const auto found=objects.find(handle);
 	return found==objects.end() ? nullptr : std::get_if<DesktopMenu>(&found->second);
+}
+
+MenuPlace DesktopObjects::find_item(uint64_t handle, uint32_t id, bool by_position) const
+{
+	const auto *top=menu(handle);
+	if (!top) return {};
+	if (by_position) return id<top->items.size() ? MenuPlace{handle,id,true} : MenuPlace{};
+	// A submenu's items come where the submenu stands; one that has the number itself counts only when nothing else does.
+	MenuPlace hanging;
+	const auto search=[&](auto &&self, uint64_t at, unsigned depth) -> MenuPlace {
+		const auto *level=menu(at);
+		if (!level || depth>64) return {};
+		for (size_t index=0; index<level->items.size(); ++index) {
+			const auto &item=level->items[index];
+			if (item.submenu) {
+				if (const auto inner=self(self,item.submenu,depth+1); inner.found) return inner;
+				if (item.id==id && !hanging.found) hanging={at,index,true};
+			} else if (item.id==id) return {at,index,true};
+		}
+		return {};
+	};
+	const auto found=search(search,handle,0);
+	return found.found ? found : hanging;
 }
 
 DesktopMenu *DesktopObjects::edit_menu(uint64_t handle)
@@ -148,7 +181,7 @@ uint64_t DesktopObjects::load_menu(const MenuTemplate &definition)
 					if (!child) throw uint32_t(8);
 					try { children.push_back(child); } catch (...) { erase(child); throw; }
 				}
-				record.items.push_back({item.type,item.state,item.id,item.text,child});
+				record.items.push_back({item.type,item.state,child && !item.id ? uint32_t(child) : item.id,item.text,child,!item.text.empty()});
 			}
 			const auto handle=add(std::move(record));
 			if (!handle) throw uint32_t(8);
@@ -241,8 +274,10 @@ bool DesktopObjects::erase(uint64_t handle)
 	if (const auto *menu=std::get_if<DesktopMenu>(&found->second)) {
 		if (menu->parent) return false;
 		for (const auto &item:menu->items) if (item.submenu) {
-			std::get<DesktopMenu>(objects.at(item.submenu)).parent=0;
-			erase(item.submenu);
+			if (auto *child=edit_menu(item.submenu); child && child->parent==handle) {
+				child->parent=0;
+				erase(item.submenu);
+			}
 		}
 	}
 	const auto *device=std::get_if<DesktopDC>(&found->second);
@@ -500,6 +535,8 @@ void DesktopObjects::TableHold::check_whole()
 	if (desktop_lock().held_whole())
 		return;
 	std::fprintf(stderr, "raven: the desktop's table is read without the desktop lock\n");
+	std::array<void *, 24> frames;
+	::backtrace_symbols_fd(frames.data(), ::backtrace(frames.data(), int(frames.size())), STDERR_FILENO);
 	std::abort();
 }
 
