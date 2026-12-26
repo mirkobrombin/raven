@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <string>
 #include <mutex>
 #include <vector>
 #include <initializer_list>
@@ -32,6 +33,15 @@ struct TextRenderer::State {
 	std::array<sk_sp<SkTypeface>,3> faces;
 	// Every bundled style: family (sans, mono, serif, then the dialog face) by regular, bold, italic, bold italic.
 	std::array<std::array<sk_sp<SkTypeface>,4>,4> styled;
+	// What the faces were loaded from, by the number each has: a program may ask for it after the library has changed.
+	std::map<uint32_t,FontSource> sources;
+	mutable std::mutex sources_lock;
+
+	void note_source(const SkTypeface &face,FontSource source)
+	{
+		std::lock_guard guard(sources_lock);
+		sources.insert_or_assign(face.uniqueID(),std::move(source));
+	}
 	// Optional host faces that supply glyphs the bundled family lacks; only the general (non-qualified) text path uses them.
 	std::vector<sk_sp<SkTypeface>> fallbacks;
 	sk_sp<SkFontMgr> manager=SkFontMgr_New_Custom_Empty();
@@ -93,6 +103,7 @@ struct TextRenderer::State {
 		LibraryFace result;
 		if (const auto source=fonts.find(name,weight,italic,stands_for(lower))) {
 			result=open_library_face(*manager,*source);
+			if (result.face) note_source(*result.face,*source);
 			// GDI thickens a face for a bold text and slants it for an italic one when the family has none of its own.
 			result.embolden=weight>=600 && source->weight<600;
 			result.slant=italic && !source->italic;
@@ -206,9 +217,15 @@ TextRenderer::TextRenderer(const std::string &directory,FontLibrary fonts) : sta
 {
 	state->fonts=std::move(fonts);
 	const auto &manager=state->manager;
+	const auto load=[&](const char *name) {
+		const std::string path=directory+"/"+name;
+		auto face=manager->makeFromFile(path.c_str());
+		if (face) state->note_source(*face,FontSource{.path=path});
+		return face;
+	};
 	const std::array<const char *,3> files{"LiberationSans-Regular.ttf","LiberationMono-Regular.ttf","LiberationSerif-Regular.ttf"};
 	for (size_t i=0;i<files.size();++i) {
-		state->faces[i]=manager->makeFromFile((directory+"/"+files[i]).c_str());
+		state->faces[i]=load(files[i]);
 		if (!state->faces[i]) throw std::runtime_error("cannot load qualified native font file");
 		state->styled[i][0]=state->faces[i];
 	}
@@ -218,9 +235,9 @@ TextRenderer::TextRenderer(const std::string &directory,FontLibrary fonts) : sta
 		{"LiberationSerif-Bold.ttf","LiberationSerif-Italic.ttf","LiberationSerif-BoldItalic.ttf"}}};
 	for (size_t family=0;family<3;++family)
 		for (size_t style=0;style<3;++style)
-			state->styled[family][style+1]=manager->makeFromFile((directory+"/"+styles[family][style]).c_str());
-	state->styled[3][0]=manager->makeFromFile((directory+"/RavenSans-Regular.ttf").c_str());
-	state->styled[3][1]=manager->makeFromFile((directory+"/RavenSans-Bold.ttf").c_str());
+			state->styled[family][style+1]=load(styles[family][style]);
+	state->styled[3][0]=load("RavenSans-Regular.ttf");
+	state->styled[3][1]=load("RavenSans-Bold.ttf");
 	for (const auto *path : {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/local/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"})
 		if (auto face=manager->makeFromFile(path)) state->fallbacks.push_back(std::move(face));
 }
@@ -546,6 +563,20 @@ std::vector<uint8_t> TextRenderer::logical_file(std::span<const uint8_t,92> defi
 	if (stream->read(bytes.data(),bytes.size())!=bytes.size()) return {};
 	collection=bytes.size()>=4 && bytes[0]=='t' && bytes[1]=='t' && bytes[2]=='c' && bytes[3]=='f';
 	return bytes;
+}
+
+TextRenderer::FaceUse TextRenderer::logical_face(std::span<const uint8_t,92> definition)
+{
+	if (is_marlett(definition)) return {};
+	const auto font=state->logical(definition);
+	return font.getTypeface() ? FaceUse{font.getTypeface()->uniqueID(),font.isEmbolden(),font.getSkewX()!=0} : FaceUse{};
+}
+
+std::optional<FontSource> TextRenderer::face_source(uint32_t face) const
+{
+	std::lock_guard guard(state->sources_lock);
+	const auto found=state->sources.find(face);
+	return found==state->sources.end() ? std::nullopt : std::optional(found->second);
 }
 
 uint32_t TextRenderer::logical_units_per_em(std::span<const uint8_t,92> definition)

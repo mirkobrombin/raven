@@ -55,6 +55,15 @@ public:
 	// The characters of the first plane the face has a glyph for, in order, each with its glyph.
 	std::vector<std::pair<uint16_t,uint16_t>> logical_characters(std::span<const uint8_t,92> definition);
 	std::vector<KerningPair> logical_kerning(std::span<const uint8_t,92> definition);
+	// That face as a number, the same for every logical font it stands for, and whether it is thickened or slanted for this one; 0 for the
+	// symbol face, which has no file.
+	struct FaceUse {
+		uint32_t face=0;
+		bool embolden=false,slant=false;
+	};
+	FaceUse logical_face(std::span<const uint8_t,92> definition);
+	// What a face with such a number was loaded from: a host file, or the bytes a program handed over.
+	std::optional<FontSource> face_source(uint32_t face) const;
 	// The design units per em of that face, from its head table; 0 for the symbol face that has none.
 	uint32_t logical_units_per_em(std::span<const uint8_t,92> definition);
 	// Cumulative pixel advance after each UTF-16 unit; control characters advance by zero.
