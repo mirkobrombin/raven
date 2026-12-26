@@ -182,3 +182,13 @@ DWORD WINAPI FDSA_InsertItem(growing_array *array, DWORD at, const void *item)
 	++array->count;
 	return at;
 }
+
+BOOL WINAPI FDSA_DeleteItem(growing_array *array, DWORD at)
+{
+	const DWORD size = array->size;
+	if (at >= array->count)
+		return FALSE;
+	--array->count;
+	MoveMemory(array->items + (SIZE_T)at * size, array->items + (SIZE_T)(at + 1) * size, (SIZE_T)(array->count - at) * size);
+	return TRUE;
+}
