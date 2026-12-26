@@ -3,6 +3,7 @@
 #include "file_objects.h"
 #include "kernel_context.h"
 #include "sandbox.h"
+#include "status_errors.h"
 #include "winsock_socket.h"
 
 #include <algorithm>
@@ -1910,7 +1911,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 	const auto port_error = [](PortWait ended) -> uint32_t {
 		return ended == PortWait::abandoned ? 735 : ended == PortWait::apcs ? 0xc0 : 258;
 	};
-	registry.add("GetQueuedCompletionStatus", 5, [&registry, completion_for_modify, wait_packet, win32_deadline, port_error](ApiCall &call) {
+	registry.add("GetQueuedCompletionStatus", 5, [completion_for_modify, wait_packet, win32_deadline, port_error](ApiCall &call) {
 		const auto [port, status] = completion_for_modify(call[0]);
 		if (!port) {
 			call.fail(status == 0xc0000022U ? 5 : 6);
@@ -1931,15 +1932,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			call.store_pointer(call[3], packet.overlapped);
 		uint32_t error = packet.status;
 		if (packet.native_status && int32_t(*packet.native_status) < 0) {
-			if ((*packet.native_status & 0xffff0000U) == 0xc0070000U) {
-				error = *packet.native_status & 0xffffU;
-			} else if (const auto translator = registry.find("RtlNtStatusToDosError")) {
-				ApiCall translate(call.process, call.environment, {*packet.native_status});
-				translator->second(translate);
-				error = uint32_t(translate.result);
-			} else {
-				error = 317;
-			}
+			error = error_of_status(*packet.native_status);
 		}
 		if (error) {
 			call.fail(error);

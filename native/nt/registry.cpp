@@ -250,7 +250,8 @@ void NativeRegistry::register_runtime_classes()
 		{u"{DA825E1B-6830-43D7-835D-0B5AD82956A2}", u"dpnet.dll"}, {u"{FC47060E-6153-4B34-B975-8E4121EB7F3C}", u"dpnet.dll"},
 		{u"{934A9523-A3CA-4BC5-ADA0-D6D95D979421}", u"dpnet.dll"}, {u"{667955AD-6B3B-43CA-B949-BC69B5BAFF7F}", u"dpnet.dll"},
 		{u"{3B2B6775-70B6-45AF-8DEA-A209C69559F3}", u"dpnet.dll"},
-		{u"{25E609E4-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}};
+		{u"{25E609E0-B259-11CF-BFC7-444553540000}", u"dinput.dll"}, {u"{25E609E1-B259-11CF-BFC7-444553540000}", u"dinput.dll"},
+		{u"{25E609E4-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}, {u"{25E609E5-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}};
 	register_animation_classes();
 	const auto store = [&](uint64_t key, const char16_t *name, std::u16string_view value) {
 		std::vector<uint8_t> data;
@@ -301,6 +302,7 @@ void NativeRegistry::register_runtime_classes()
 	register_web_classes(store);
 	register_shell_classes(store);
 	register_network_classes(store);
+	register_update_classes(store);
 	register_management_classes(store);
 	// Scripts create the scheduler, programs the MSXML 6.0 classes and script hosts the VBScript and JScript engines, by name.
 	static constexpr std::pair<const char16_t *, const char16_t *> names[] = {{u"Schedule.Service", u"{0F87369F-A4E5-4CFC-BD3E-73E6154572DD}"},

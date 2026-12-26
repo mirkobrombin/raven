@@ -393,7 +393,7 @@ static int scan_from(scan_source *from, const void *format, va_list arguments, u
 	wchar_t near_format[128], *copy = NULL;
 	const wchar_t *wide = format;
 	if (!format || (!from->text && !from->stream && from->left)) {
-		set_errno(22);
+		refuse(22);
 		return SCAN_END;
 	}
 	if (!from->wide) {

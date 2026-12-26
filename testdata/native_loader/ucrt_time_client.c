@@ -81,8 +81,11 @@ int raven_entry(void)
 	const calendar *shared = gmtime32(&stamp);
 	if (!shared || shared->day != 25 || shared->hour != 17)
 		return 3;
-	const long negative = -1;
+	/* The half day before 1970 is taken, what lies before it is not. */
+	const long negative = -43201, before = -43199;
 	if (gmtime32_s(&fields, &negative) != 22 || fields.year != -1 || gmtime32(&negative))
+		return 4;
+	if (gmtime32_s(&fields, &before) || fields.year != 70 || fields.day != 1 || fields.hour != -11)
 		return 4;
 	if (mkgmtime32(&fields) != -1)
 		return 5;

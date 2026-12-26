@@ -34,7 +34,7 @@ static intptr_t spawn_with(int mode, const char *name, const char *const *argume
 	if (!environment)
 		return spawn_narrow(mode, name, arguments, search);
 	if (!name || !arguments) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	wchar_t *wide_name = widen(name), **wide = widen_vector(arguments), **wide_environment = widen_vector(environment);
@@ -164,8 +164,7 @@ OWN(int, _wsearchenv_s)(const wchar_t *file, const wchar_t *variable, wchar_t *p
 	if (!path || !size || !file) {
 		if (path && size)
 			*path = 0;
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	*path = 0;
 	const wchar_t *folders = *file && GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES && variable ? _wgetenv(variable) : NULL;
@@ -187,13 +186,19 @@ OWN(void, _wsearchenv)(const wchar_t *file, const wchar_t *variable, wchar_t *pa
 
 OWN(int, _searchenv_s)(const char *file, const char *variable, char *path, size_t size)
 {
-	wchar_t found[MAX_PATH], *wide_file = file ? widen(file) : NULL, *wide_variable = variable ? widen(variable) : NULL;
+	wchar_t found[MAX_PATH], *wide_file, *wide_variable;
+	if (!path || !size)
+		return refuse(22);
+	if (!file) {
+		*path = 0;
+		return refuse(22);
+	}
+	wide_file = widen(file);
+	wide_variable = variable ? widen(variable) : NULL;
 	int error = raven_crt__wsearchenv_s(wide_file, wide_variable, found, MAX_PATH);
 	free(wide_file);
 	free(wide_variable);
-	if (!path || !size)
-		error = 22;
-	else if (error || !WideCharToMultiByte(CP_ACP, 0, found, -1, path, (int)size, NULL, NULL)) {
+	if (error || !WideCharToMultiByte(CP_ACP, 0, found, -1, path, (int)size, NULL, NULL)) {
 		*path = 0;
 		error = error ? error : 34;
 	}
@@ -322,7 +327,7 @@ OWN(wchar_t *, _wmktemp)(wchar_t *name)
 {
 	const size_t length = name ? wcslen(name) : 0;
 	if (length < 6 || memcmp(name + length - 6, L"XXXXXX", 12)) {
-		set_errno(22);
+		refuse(22);
 		return NULL;
 	}
 	wchar_t *suffix = name + length - 6;
@@ -346,8 +351,7 @@ OWN(int, _wmktemp_s)(wchar_t *name, size_t size)
 		return raven_crt__wmktemp(name) ? 0 : *_errno();
 	if (name && size)
 		*name = 0;
-	set_errno(22);
-	return 22;
+	return refuse(22);
 }
 
 OWN(int, _mktemp_s)(char *name, size_t size)
@@ -356,8 +360,7 @@ OWN(int, _mktemp_s)(char *name, size_t size)
 		return _mktemp(name) ? 0 : *_errno();
 	if (name && size)
 		*name = 0;
-	set_errno(22);
-	return 22;
+	return refuse(22);
 }
 
 OWN(int, _wtmpnam_s)(wchar_t *buffer, size_t size)
@@ -376,8 +379,7 @@ OWN(int, _wtmpnam_s)(wchar_t *buffer, size_t size)
 OWN(int, tmpfile_s)(void **out)
 {
 	if (!out) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	*out = tmpfile();
 	return *out ? 0 : 13;
@@ -441,7 +443,7 @@ OWN(int, _putw)(int value, void *stream) { return fwrite(&value, sizeof value, 1
 OWN(char *, _cgets)(char *buffer)
 {
 	if (!buffer || !buffer[0]) {
-		set_errno(22);
+		refuse(22);
 		return NULL;
 	}
 	const unsigned room = (unsigned char)buffer[0];
@@ -459,7 +461,7 @@ OWN(char *, _cgets)(char *buffer)
 OWN(int, _cputws)(const wchar_t *text)
 {
 	if (!text) {
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	for (; *text; ++text)
