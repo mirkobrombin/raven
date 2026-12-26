@@ -93,3 +93,100 @@ static LRESULT seen(const char *who, BOOL narrow, UINT message, WPARAM wide, LPA
 		note(" %x", (UINT)lengthy);
 	return 3;
 }
+
+static LRESULT WINAPI narrow_procedure(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	BOOL done;
+	const LRESULT answer = seen("narrow", TRUE, message, wide, lengthy, &done);
+	return done ? answer : DefWindowProcA(window, message, wide, lengthy);
+}
+
+static LRESULT WINAPI wide_procedure(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	BOOL done;
+	const LRESULT answer = seen("wide", FALSE, message, wide, lengthy, &done);
+	return done ? answer : DefWindowProcW(window, message, wide, lengthy);
+}
+
+static HWND make(const char *name, BOOL narrow)
+{
+	WCHAR class_name[40];
+	MultiByteToWideChar(CP_ACP, 0, name, -1, class_name, 40);
+	return narrow ? CreateWindowExA(0, name, "title", WS_POPUP, 0, 0, 100, 50, NULL, NULL, GetModuleHandleA(NULL), NULL) :
+		CreateWindowExW(0, class_name, L"title", WS_POPUP, 0, 0, 100, 50, NULL, NULL, GetModuleHandleA(NULL), NULL);
+}
+
+static void one(HWND window, UINT message, WPARAM wide, int form)
+{
+	note(" |");
+	for (int narrow = 0; narrow < 2; ++narrow) {
+		for (UINT index = 0; index < sizeof block; ++index)
+			block[index] = 0xcc;
+		MDICREATESTRUCTA request = {(LPCSTR)(narrow ? (const void *)narrow_text : wide_text), (LPCSTR)(narrow ? (const void *)narrow_text : wide_text), NULL, 1, 2, 3, 4, 5, 6};
+		given = form == 1 ? (LPARAM)(narrow ? (const void *)narrow_text : wide_text) : form == 2 ? (LPARAM)block : form == 3 ? (LPARAM)&request : form == 4 ? 0 : 0x12345;
+		if (message == EM_GETLINE)
+			*(WORD *)block = 20;
+		watching = TRUE;
+		const LRESULT answer = narrow ? SendMessageA(window, message, wide, given) : SendMessageW(window, message, wide, given);
+		watching = FALSE;
+		note(" = %d", (int)answer);
+		if (form == 2) {
+			note(" got ");
+			show_bytes(block, 14);
+		}
+		note(";");
+	}
+}
+
+/* Every message to a window of each kind, through the wide function first. */
+static void messages(HWND narrow, HWND wide)
+{
+	static const struct { USHORT message, value, form; } cases[] = {{WM_SETTEXT, 0, 1}, {WM_SETTEXT, 0, 4}, {WM_GETTEXT, 20, 2}, {WM_GETTEXT, 3, 2}, {WM_GETTEXT, 0, 2}, {WM_GETTEXTLENGTH, 0, 0},
+		{WM_CHAR, 0x41, 0}, {WM_CHAR, 0xe9, 0}, {WM_CHAR, 0x80, 0}, {WM_CHAR, 0x20ac, 0}, {WM_CHAR, 0x3b1, 0}, {WM_SYSCHAR, 0x20ac, 0}, {WM_DEADCHAR, 0x20ac, 0}, {WM_SYSDEADCHAR, 0x20ac, 0},
+		{WM_UNICHAR, 0x20ac, 0}, {WM_IME_CHAR, 0x20ac, 0}, {WM_IME_CHAR, 0xe9, 0}, {WM_MENUCHAR, 0x20ac, 0}, {WM_CHARTOITEM, 0x20ac, 0}, {EM_SETPASSWORDCHAR, 0x20ac, 0}, {WM_KEYDOWN, 0xac, 0},
+		{WM_SETTINGCHANGE, 0, 1}, {WM_SETTINGCHANGE, 0, 4}, {WM_DEVMODECHANGE, 0, 1}, {WM_ASKCBFORMATNAME, 20, 2}, {WM_MDICREATE, 0, 3}, {EM_REPLACESEL, 1, 1}, {EM_GETLINE, 2, 2},
+		{CB_ADDSTRING, 0, 1}, {CB_INSERTSTRING, 3, 1}, {CB_FINDSTRING, 3, 1}, {CB_SELECTSTRING, 3, 1}, {CB_FINDSTRINGEXACT, 3, 1}, {CB_DIR, 0, 1}, {CB_GETLBTEXT, 1, 2}, {CB_GETLBTEXTLEN, 1, 0},
+		{LB_ADDSTRING, 0, 1}, {LB_INSERTSTRING, 3, 1}, {LB_FINDSTRING, 3, 1}, {LB_SELECTSTRING, 3, 1}, {LB_FINDSTRINGEXACT, 3, 1}, {LB_DIR, 0, 1}, {LB_ADDFILE, 0, 1}, {LB_GETTEXT, 1, 2},
+		{LB_GETTEXTLEN, 1, 0}, {WM_NOTIFYFORMAT, 5, 0}, {WM_USER + 5, 0x1234, 0}, {WM_COMMAND, 0x20ac, 0}, {0xc123, 0x20ac, 0}};
+	for (UINT index = 0; index < ARRAYSIZE(cases); ++index) {
+		note("message %x", cases[index].message);
+		note(" %x:", cases[index].value);
+		one(narrow, cases[index].message, cases[index].value, cases[index].form);
+		one(wide, cases[index].message, cases[index].value, cases[index].form);
+		note("\n");
+	}
+}
+
+/* Characters that go through the queue. */
+static void posts(HWND narrow, HWND wide)
+{
+	static const UINT characters[] = {0x41, 0xe9, 0x80, 0x20ac};
+	for (UINT index = 0; index < ARRAYSIZE(characters); ++index)
+		for (int way = 0; way < 16; ++way) {
+			const HWND window = way & 1 ? narrow : wide;
+			MSG message;
+			given = 0x12345;
+			note("post %x", characters[index]);
+			note(" %d:", way);
+			if (way & 2)
+				PostMessageA(window, WM_CHAR, characters[index], given);
+			else
+				PostMessageW(window, WM_CHAR, characters[index], given);
+			while (way & 4 ? PeekMessageA(&message, window, WM_CHAR, WM_CHAR, PM_REMOVE) : PeekMessageW(&message, window, WM_CHAR, WM_CHAR, PM_REMOVE)) {
+				note(" %x", (UINT)message.wParam);
+				watching = TRUE;
+				if (way & 8)
+					DispatchMessageA(&message);
+				else
+					DispatchMessageW(&message);
+				watching = FALSE;
+			}
+			note("\n");
+		}
+}
+
+/* A procedure's address: the one of the program's own it is, or something else. */
+static int which(LONG_PTR procedure, LONG_PTR other)
+{
+	return !procedure ? 0 : procedure == (LONG_PTR)narrow_procedure ? 1 : procedure == (LONG_PTR)wide_procedure ? 2 : procedure == other ? 3 : 4;
+}
