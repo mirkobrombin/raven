@@ -416,3 +416,96 @@ CRT wint_t btowc(int c)
 		return 0xffff;
 	return widen_character(&wide, &byte, 1, &state) < 0 ? 0xffff : wide;
 }
+
+OWN(int, wctob)(wint_t c)
+{
+	char bytes[8];
+	return c != 0xffff && wctomb(bytes, (wchar_t)c) == 1 ? bytes[0] : -1;
+}
+
+/* The units of the character at the start of a text, two of them for one beyond the first 65536: the bytes it takes, or -1 for what is none. */
+static int widen_next(wchar_t *units, size_t *made, const char *text, character_state *state)
+{
+	unsigned value = 0;
+	int taken;
+	*made = 1;
+	if (!(*text & 0x80) && !state->lead)
+		return (units[0] = (unsigned char)*text) != 0;
+	if (locale_now()->code_page != CP_UTF8) {
+		taken = widen_character(units, text, text[0] && text[1] ? 2 : 1, state);
+		return taken < 0 ? -1 : taken;
+	}
+	if ((taken = read_utf8(&value, text, 4, state)) > 0 && value > 0xffff) {
+		units[0] = (wchar_t)(0xd800 + ((value - 0x10000) >> 10));
+		units[1] = (wchar_t)(0xdc00 + (value & 0x3ff));
+		*made = 2;
+	} else
+		units[0] = (wchar_t)value;
+	return taken < 0 ? -1 : taken;
+}
+
+/* Wide text from bytes and back a character at a time, up to `count` units, which may end without a terminator. Without a destination the
+ * whole is counted. The source, when asked for, is told where it stopped: nowhere once the terminator was converted. */
+static size_t widen_text_units(wchar_t *to, const char *text, size_t count, const char **stopped, character_state *state)
+{
+	size_t done = 0;
+	while (!to || done < count) {
+		wchar_t units[2] = {0};
+		size_t made;
+		const int taken = widen_next(units, &made, text, state);
+		if (taken < 0) {
+			set_errno(NO_SUCH_CHARACTER);
+			if (stopped && to)
+				*stopped = text;
+			return (size_t)-1;
+		}
+		if (to && done + made > count)
+			break;
+		if (to)
+			memcpy(to + done, units, made * sizeof *to);
+		if (!taken) {
+			text = NULL;
+			break;
+		}
+		text += taken;
+		done += made;
+	}
+	if (stopped && to)
+		*stopped = text;
+	return done;
+}
+
+static size_t narrow_text_units(char *to, const wchar_t *text, size_t count, const wchar_t **stopped, character_state *state)
+{
+	const unsigned page = locale_now()->code_page;
+	size_t done = 0;
+	BOOL lost = FALSE;
+	while (!to || done < count) {
+		char bytes[8];
+		int size = *text < 0x80 && !state->lead ? (*bytes = (char)*text, 1) : narrow_character(bytes, *text, state);
+		if (size < 0 && page && page != CP_UTF8) {
+			/* The rest is written all the same. */
+			lost = TRUE;
+			size = 1;
+			*bytes = '?';
+		}
+		if (size < 0) {
+			if (stopped && to)
+				*stopped = text;
+			return (size_t)-1;
+		}
+		if (to && done + (size_t)size > count)
+			break;
+		if (to)
+			memcpy(to + done, bytes, (size_t)size);
+		if (!*text) {
+			text = NULL;
+			break;
+		}
+		++text;
+		done += (size_t)size;
+	}
+	if (stopped && to)
+		*stopped = text;
+	return lost ? (size_t)-1 : done;
+}
