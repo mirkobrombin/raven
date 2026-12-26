@@ -77,3 +77,101 @@ ASN1error_e ASN1 ASN1DecSetError(ASN1decoding_t decoding, ASN1error_e error)
 		each->seen.err = error;
 	return error;
 }
+
+ASN1error_e ASN1 ASN1_CreateEncoder(ASN1module_t module, ASN1encoding_t *made, ASN1octet_t *room, ASN1uint32_t size, ASN1encoding_t parent)
+{
+	if (!module || !made)
+		return ASN1_ERR_BADARGS;
+	encoder *const own = take_memory(sizeof *own);
+	*made = &own->seen;
+	if (!own)
+		return ASN1_ERR_MEMORY;
+	own->seen.magic = 0x44434e45;
+	own->seen.module = module;
+	own->seen.eRule = parent ? parent->eRule : module->eRule;
+	own->seen.dwFlags = module->dwFlags;
+	own->parent = (encoder *)parent;
+	if (room && size) {
+		own->seen.buf = own->seen.pos = room;
+		own->seen.size = size;
+		own->seen.dwFlags |= ASN1ENCODE_SETBUFFER;
+	} else if (parent && !ASN1BEREncCheck(&own->seen, 1)) {
+		drop_memory(own);
+		*made = NULL;
+		return ASN1_ERR_MEMORY;
+	}
+	return ASN1_SUCCESS;
+}
+
+/* The bytes belong to the program, which releases them with ASN1_FreeEncoded. */
+void ASN1 ASN1_CloseEncoder(ASN1encoding_t encoding)
+{
+	drop_memory(encoding);
+}
+
+void ASN1 ASN1_CloseEncoder2(ASN1encoding_t encoding)
+{
+	drop_memory(encoding);
+}
+
+void ASN1 ASN1_FreeEncoded(ASN1encoding_t encoding, void *bytes)
+{
+	drop_memory(bytes);
+	/* The size stays, and the next message starts with as much room. */
+	if (encoding && encoding->buf == bytes)
+		encoding->buf = encoding->pos = NULL;
+}
+
+static ASN1error_e encoding_failed(ASN1encoding_t encoding)
+{
+	if (encoding->err >= 0)
+		ASN1EncSetError(encoding, ASN1_ERR_CORRUPT);
+	encoding->len = 0;
+	if (!(encoding->dwFlags & ASN1ENCODE_SETBUFFER)) {
+		drop_memory(encoding->buf);
+		encoding->buf = encoding->pos = NULL;
+		encoding->size = 0;
+	}
+	return encoding->err;
+}
+
+ASN1error_e ASN1 ASN1_Encode(ASN1encoding_t encoding, void *data, ASN1uint32_t number, ASN1uint32_t flags, ASN1octet_t *room, ASN1uint32_t size)
+{
+	if (!encoding)
+		return ASN1_ERR_BADARGS;
+	ASN1EncSetError(encoding, ASN1_SUCCESS);
+	if (flags & ASN1ENCODE_SETBUFFER) {
+		encoding->buf = encoding->pos = room;
+		encoding->size = size;
+		encoding->dwFlags |= ASN1ENCODE_SETBUFFER;
+		encoding->len = 0;
+	} else if (flags & ASN1ENCODE_ALLOCATEBUFFER) {
+		encoding->buf = encoding->pos = NULL;
+		encoding->size = encoding->len = 0;
+		encoding->dwFlags &= ~ASN1ENCODE_SETBUFFER;
+	} else if (!(flags & ASN1ENCODE_APPEND)) {
+		encoding->pos = encoding->buf;
+		encoding->len = 0;
+	}
+	encoding->bit = 0;
+	if (number >= encoding->module->cPDUs) {
+		ASN1EncSetError(encoding, ASN1_ERR_BADPDU);
+		return encoding_failed(encoding);
+	}
+	if (!((worker)encoding->module->BER.apfnEncoder[number])(encoding, 0, data) || encoding->err < 0 || !ASN1BEREncFlush(encoding))
+		return encoding_failed(encoding);
+	return encoding->err;
+}
+
+ASN1error_e ASN1 ASN1_SetEncoderOption(ASN1encoding_t encoding, ASN1optionparam_t *option)
+{
+	if (!encoding || !option)
+		return ASN1_ERR_BADARGS;
+	switch (option->eOption) {
+	case ASN1OPT_CHANGE_RULE: encoding->eRule = option->eRule; break;
+	case ASN1OPT_NOT_REUSE_BUFFER: encoding->dwFlags &= ~ASN1ENCODE_REUSEBUFFER; break;
+	case ASN1OPT_REWIND_BUFFER: encoding->dwFlags |= ASN1ENCODE_REUSEBUFFER; break;
+	default: return ASN1EncSetError(encoding, ASN1_ERR_BADARGS);
+	}
+	return ASN1EncSetError(encoding, ASN1_SUCCESS);
+}
