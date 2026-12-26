@@ -117,3 +117,71 @@ static UINT balanced_shape(const balanced *node, UINT sum)
 	sum = (sum ^ (UINT)(node->parent & 3)) * 16777619u;
 	return balanced_shape(node->children[1], balanced_shape(node->children[0], sum));
 }
+
+static void balanced_trees(const char *title, const char *insert_name, const char *remove_name)
+{
+	void (NTAPI *const insert)(balanced_tree *, balanced *, BOOLEAN, balanced *) = (void *)GetProcAddress(library, insert_name);
+	void (NTAPI *const erase)(balanced_tree *, balanced *) = (void *)GetProcAddress(library, remove_name);
+	balanced_tree tree = {NULL, NULL};
+	BOOL in[NODES] = {0};
+	if (!insert || !erase) {
+		note("no %s\n", insert_name);
+		return;
+	}
+	for (int step = 0; step < 600; ++step) {
+		const int index = (int)any(NODES);
+		balanced *const node = &leaves[index];
+		if (in[index])
+			erase(&tree, node);
+		else {
+			balanced *at = tree.root, *parent = NULL;
+			BOOLEAN right = FALSE;
+			while (at) {
+				parent = at;
+				right = node > at;
+				at = at->children[right];
+			}
+			insert(&tree, parent, right, node);
+		}
+		in[index] = !in[index];
+		note("%s", title);
+		note(" %d", step);
+		note(": %d", index);
+		note(" root %d", leaf((ULONG_PTR)tree.root));
+		note(" least %d", leaf((ULONG_PTR)tree.least));
+		note(" %x", balanced_shape(tree.root, 2166136261u));
+		note("\n");
+	}
+}
+
+static void sums(void)
+{
+	NATIVE(ULONG, RtlCrc32, (const void *, SIZE_T, ULONG));
+	NATIVE(ULONGLONG, RtlCrc64, (const void *, SIZE_T, ULONGLONG));
+	NATIVE(ULONG, RtlComputeCrc32, (ULONG, const void *, ULONG));
+	NATIVE(BOOLEAN, RtlIsZeroMemory, (const void *, SIZE_T));
+	static const char text[] = "123456789 and some more of it";
+	static BYTE zeros[40];
+	for (int size = 0; size < (int)sizeof text; size += 9)
+		for (int start = 0; start < 3; ++start) {
+			const ULONG first = start == 1 ? 0xffffffff : start;
+			const ULONGLONG wide = RtlCrc64 ? RtlCrc64(text, size, start == 1 ? ~0ull : (ULONGLONG)start) : 0;
+			note("sum %d", size);
+			note(" %d", start);
+			note(": %x", RtlCrc32 ? RtlCrc32(text, size, first) : 0);
+			note(" %x%08x", (UINT)(wide >> 32), (UINT)wide);
+			note(" %x\n", RtlComputeCrc32 ? RtlComputeCrc32(first, text, size) : 0);
+		}
+	if (HAS(RtlIsZeroMemory))
+		for (int size = 0; size <= 40; size += 5) {
+			zeros[37] = 0;
+			note("zero %d", size);
+			note(": %d", RtlIsZeroMemory(zeros, size));
+			zeros[37] = 1;
+			note(" %d\n", RtlIsZeroMemory(zeros + 1, size > 1 ? size - 1 : 0));
+		}
+}
+
+/* The states of the processor that a context may carry. The machine's own are masked, so that every machine gives the same lines. */
+static BYTE __attribute__((aligned(64))) room[2][8192];
+static void show_status(const char *title, NTSTATUS status) { note("%s %x", title, status); }
