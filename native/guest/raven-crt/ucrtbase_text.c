@@ -136,7 +136,12 @@ OWN(int, __wcserror_s)(wchar_t *buffer, size_t size, const wchar_t *words)
 OWN(wchar_t *, __wcserror)(const wchar_t *words)
 {
 	static wchar_t text[256];
-	return raven_crt___wcserror_s(text, 256, words) ? NULL : text;
+	if (raven_crt___wcserror_s(text, ARRAYSIZE(text) - 1, words))
+		return NULL;
+	const size_t length = wcslen(text);
+	text[length] = '\n';
+	text[length + 1] = 0;
+	return text;
 }
 
 OWN(void, _makepath)(char *path, const char *drive, const char *folder, const char *name, const char *extension)
@@ -193,6 +198,7 @@ typedef int (__cdecl *compare_with)(void *, const void *, const void *);
 
 OWN(void *, _lfind_s)(const void *key, const void *data, unsigned *count, size_t size, compare_with compare, void *context)
 {
+	EXPECT(key && count && (data || !*count) && size && compare, NULL);
 	for (unsigned at = 0; at < *count; ++at)
 		if (!compare(context, key, (const char *)data + at * size))
 			return (char *)data + at * size;
@@ -208,13 +214,6 @@ OWN(void *, _lsearch)(const void *key, void *data, unsigned *count, unsigned siz
 
 /* ---- aligned blocks ---- */
 
-/* The caller's bytes of an aligned block: its allocation's, less what comes before it. */
-static size_t aligned_bytes(void *block)
-{
-	char *raw = ((char **)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)))[-1];
-	return HeapSize(GetProcessHeap(), 0, raw) - (size_t)((char *)block - raw);
-}
-
 static void *move_aligned(void *block, size_t size, size_t alignment, size_t offset)
 {
 	if (block && !size) {
@@ -223,7 +222,7 @@ static void *move_aligned(void *block, size_t size, size_t alignment, size_t off
 	}
 	void *moved = _aligned_offset_malloc(size, alignment, offset);
 	if (moved && block) {
-		const size_t old = aligned_bytes(block);
+		const size_t old = aligned_record(block)->size;
 		memcpy(moved, block, old < size ? old : size);
 		_aligned_free(block);
 	}
@@ -264,8 +263,7 @@ static wchar_t *wide_program_path(void)
 OWN(int, _get_wpgmptr)(wchar_t **out)
 {
 	if (!out) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	*out = wide_program_path();
 	return 0;
@@ -292,8 +290,7 @@ OWN(wchar_t **, __p__wcmdln)(void) { return &_wcmdln; }
 OWN(int, _get_fmode)(int *mode)
 {
 	if (!mode) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	*mode = *__p__fmode();
 	return 0;
