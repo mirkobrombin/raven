@@ -514,3 +514,79 @@ static void draw_letter(const layout *work, const character *what, LONG x, LONG 
 		own->box.bottom + to.bottom - whole.bottom};
 	draw(context, work->self->sheets[own->sheet], &from, &to, &whole);
 }
+
+static void draw_line(const layout *work, const text_line *line, LONG left, LONG top, const RECT *clip, letter_drawer draw, void *context)
+{
+	const BOOL reversed = (work->format & DT_RTLREADING) != 0;
+	LONG x = 0;
+	for (INT from = line->from; from < line->to;) {
+		/* The parts between tabs of a line that is read from the right follow each other from there. */
+		INT end = from;
+		LONG width = 0;
+		for (; end < line->to && !(reversed && work->run.text[end] == '\t'); ++end)
+			width += advance_at(work, end, x + width);
+		const LONG start = left + (reversed ? line->width - x - MIN(width, line->width - x) : x) - x;
+		for (; from < end; ++from) {
+			draw_letter(work, work->letters[from], start + x, top, clip, draw, context);
+			x += advance_at(work, from, x);
+		}
+		if (end < line->to)
+			x += advance_at(work, end, x);
+		from = end + 1;
+	}
+}
+
+BOOL lettering_takes(UINT format)
+{
+	return !(format & ~TAKEN_FORMATS);
+}
+
+static INT place_lines(layout *work, RECT *rect, letter_drawer draw, void *context)
+{
+	RECT box = rect ? *rect : (RECT){0, 0, 0, 0};
+	const LONG spacing = work->self->metrics.tmHeight;
+	if (!rect)
+		work->format |= DT_NOCLIP;
+	if (!find_lines(work, box.right - box.left))
+		return 0;
+	const UINT format = work->format;
+	const LONG height = (LONG)work->count * spacing, widest = work->widest;
+	if (!rect)
+		SetRect(&box, 0, 0, widest, height);
+	/* Text that is read from the right stands there, and the format for the right puts it on the left. */
+	const BOOL right = !(format & DT_RTLREADING) != !(format & DT_RIGHT);
+	const LONG left = format & DT_CENTER ? (box.left + box.right - widest) / 2 : right ? box.right - widest : box.left;
+	const LONG top = format & DT_VCENTER ? (box.top + box.bottom - height) / 2 : format & DT_BOTTOM ? box.bottom - height : box.top;
+	if (format & DT_CALCRECT) {
+		if (rect)
+			SetRect(rect, left, top, left + widest, top + height);
+		return top + height - box.top;
+	}
+	LONG y = top;
+	for (UINT index = 0; index < work->count; ++index, y += spacing) {
+		const text_line *const line = &work->lines[index];
+		/* Below the rectangle no paragraph starts; one that goes on there stops where a word ended a line that was already outside. */
+		if (!(format & (DT_NOCLIP | DT_VCENTER | DT_BOTTOM)) && ((line->starts_paragraph && y >= box.bottom) || (line->after_word && y - spacing >= box.bottom)))
+			break;
+		draw_line(work, line, left + (format & DT_CENTER ? (widest - line->width) / 2 : right ? widest - line->width : 0), y, &box, draw, context);
+	}
+	return y - box.top;
+}
+
+INT lettering_draw(lettering *self, const void *text, BOOL wide, INT count, RECT *rect, UINT format, letter_drawer draw, void *context)
+{
+	layout work = {.self = self, .format = format, .tab = MAX(self->metrics.tmAveCharWidth * 8, 1)};
+	INT height = 0;
+	if (!text || !lettering_takes(format))
+		return 0;
+	work.letters = open_run(text, wide, count, &work.run) ? ALLOC((work.run.count + 1) * sizeof *work.letters) : NULL;
+	BOOL whole = work.letters != NULL;
+	for (INT index = 0; whole && index < work.run.count; index += units_at(&work.run, index))
+		whole = SUCCEEDED(find_character(self, work.run.text + index, units_at(&work.run, index), &work.letters[index]));
+	if (whole)
+		height = place_lines(&work, rect, draw, context);
+	FREE(work.lines);
+	FREE(work.letters);
+	FREE(work.run.made);
+	return height;
+}
