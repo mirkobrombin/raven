@@ -1,4 +1,5 @@
 #include "access_token.h"
+#include "loader.h"
 #include "child_process.h"
 #include "elevation.h"
 #include "file_objects.h"
@@ -1062,9 +1063,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 	};
 	// The program's own path for the executable; the libraries beside it, or the system directory for those the runtime supplies.
 	const auto module_path = [&context](const PEModule &module) {
-		const auto name = from_utf8(module.name);
-		return &module == &context.entry ? context.launch.image_path : module.runtime_api ? u"C:\\Windows\\System32\\" + name :
-			!module.file.empty() ? context.paths.dos(module.file) : context.paths.library_location(context.launch.image_path, name, context.entry.image.is_64);
+		return module_location(module, context.entry, context.launch.image_path, context.paths);
 	};
 	registry.add("EnumProcessModules", 4, [is_self, module_list](ApiCall &call) {
 		if (!is_self(call[0]) || !call[3]) {
@@ -1661,9 +1660,9 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[2], info);
 		call.ret(1);
 	});
-	// The file a mapped address of this process comes from, as an NT device path: the image the address lies in.
+	// The file a mapped address of this process comes from, as an NT device path: that of the image or of the view the address lies in.
 	for (const bool wide : {true, false})
-		registry.add(wide ? "GetMappedFileNameW" : "GetMappedFileNameA", 4, [&registry, &modules, is_self, wide](ApiCall &call) {
+		registry.add(wide ? "GetMappedFileNameW" : "GetMappedFileNameA", 4, [&registry, &modules, &context, is_self, wide](ApiCall &call) {
 			if (!is_self(call[0])) {
 				call.fail(5);
 				return;
@@ -1673,15 +1672,17 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				if (call[1] >= module->loaded.base() && call[1] - module->loaded.base() < module->image.image_size)
 					base = module->loaded.base();
 			const auto path_of = registry.find("GetModuleFileNameW");
-			if (!base || !path_of) {
-				call.fail(487);
-				return;
+			std::u16string dos;
+			if (base && path_of) {
+				const uint64_t scratch = call.process.map_memory(4096, PROT_READ | PROT_WRITE);
+				ApiCall inner(call.process, call.environment, {base, scratch, 1024});
+				path_of->second(inner);
+				if (inner.result)
+					dos = call.wide(scratch, 1024);
+				call.process.unmap_memory(scratch);
+			} else if (context.viewed_file) {
+				dos = context.viewed_file(call[1]);
 			}
-			const uint64_t scratch = call.process.map_memory(4096, PROT_READ | PROT_WRITE);
-			ApiCall inner(call.process, call.environment, {base, scratch, 1024});
-			path_of->second(inner);
-			const auto dos = inner.result ? call.wide(scratch, 1024) : std::u16string();
-			call.process.unmap_memory(scratch);
 			if (dos.size() < 3 || dos[1] != u':') {
 				call.fail(487);
 				return;

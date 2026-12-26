@@ -74,6 +74,8 @@ struct KernelContext {
 	std::function<std::vector<uint64_t>(size_t)> capture_stack;
 	// The module and offset of a guest address, as describe_stack names a frame; the address alone outside every module.
 	std::function<std::string(uint64_t)> describe_address;
+	// The Windows path of the file a view of this process shows at an address; empty where there is no such view.
+	std::function<std::u16string(uint64_t)> viewed_file;
 	// Current and new queue categories for a thread; the last argument clears the requested new bits.
 	std::function<uint32_t(uint32_t,uint32_t,bool)> queue_status;
 	// After a poll of a thread's queue found nothing: lets the guest answer the next polls itself for a moment.
@@ -160,7 +162,7 @@ void register_locale_format_api(ApiRegistry &registry, KernelContext &context);
 void register_resource_list_api(ApiRegistry &registry, KernelContext &context);
 // The calls of kernel32 that stand on other calls or name things this system does not have.
 void register_kernel_calls_api(ApiRegistry &registry, KernelContext &context);
-void register_rare_kernel_api(ApiRegistry &registry);
+void register_rare_kernel_api(ApiRegistry &registry, KernelContext &context);
 void register_web_names_api(ApiRegistry &registry, KernelContext &context);
 // The console functions over the host terminal.
 void register_console_api(ApiRegistry &registry, KernelContext &context);

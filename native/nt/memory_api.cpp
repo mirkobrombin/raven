@@ -573,6 +573,13 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 	});
 	const auto views_owner = std::make_shared<std::map<uint64_t, View>>();
 	auto &views = *views_owner;
+	context.viewed_file = [views_owner](uint64_t address) {
+		const auto after = views_owner->upper_bound(address);
+		if (after == views_owner->begin())
+			return std::u16string();
+		const auto &[start, view] = *std::prev(after);
+		return address - start < view.size && view.mapping->file ? view.mapping->file->dos_path : std::u16string();
+	};
 	// The view goes where the caller asks when `base` is not zero: an address that is not a multiple of the allocation granularity
 	// fails with ERROR_MAPPED_ALIGNMENT and one already taken with ERROR_INVALID_ADDRESS, as on Windows. The .NET runtime places the
 	// views it writes and runs its code through within reach of its own library this way.
@@ -657,6 +664,7 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 			if (count > 0)
 				call.write(range.address, std::span<const uint8_t>(bytes.data(), size_t(count)));
 		}
+		memory.hold_view(range.address);
 		views[range.address] = {mapping, offset, size, bool(call.u32(1) & 2)};
 		call.ret(range.address);
 	};
