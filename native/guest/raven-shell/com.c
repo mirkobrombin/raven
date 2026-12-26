@@ -517,6 +517,53 @@ HRESULT WINAPI CLSIDFromProgID(LPCOLESTR identifier, LPCLSID clsid)
 	return S_OK;
 }
 
+/* Reads that many digits; the value they have, and whether all of them were digits. */
+static BOOL hexadecimal(const WCHAR *text, int digits, ULONG *value)
+{
+	*value = 0;
+	for (; digits; --digits, ++text) {
+		const WCHAR small = *text | 0x20;
+		if (*text >= '0' && *text <= '9')
+			*value = *value << 4 | (*text - '0');
+		else if (small >= 'a' && small <= 'f')
+			*value = *value << 4 | (small - 'a' + 10);
+		else
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* A class in braces, or a program identifier. Of a text that breaks off, what came before stays in the class, as on Windows. */
+HRESULT WINAPI CLSIDFromString(LPCOLESTR text, LPCLSID clsid)
+{
+	static const BYTE places[8] = {20, 22, 25, 27, 29, 31, 33, 35};
+	ULONG value;
+	if (!clsid)
+		return E_INVALIDARG;
+	ZeroMemory(clsid, sizeof *clsid);
+	if (!text || !*text)
+		return S_OK;
+	if (*text != '{')
+		return CLSIDFromProgID(text, clsid);
+	if (!hexadecimal(text + 1, 8, &value))
+		return CO_E_CLASSSTRING;
+	clsid->Data1 = value;
+	if (text[9] != '-' || !hexadecimal(text + 10, 4, &value))
+		return CO_E_CLASSSTRING;
+	clsid->Data2 = (USHORT)value;
+	if (text[14] != '-' || !hexadecimal(text + 15, 4, &value))
+		return CO_E_CLASSSTRING;
+	clsid->Data3 = (USHORT)value;
+	if (text[19] != '-')
+		return CO_E_CLASSSTRING;
+	for (int at = 0; at < 8; ++at) {
+		if ((at == 2 && text[24] != '-') || !hexadecimal(text + places[at], 2, &value))
+			return CO_E_CLASSSTRING;
+		clsid->Data4[at] = (BYTE)value;
+	}
+	return text[37] == '}' && !text[38] ? S_OK : CO_E_CLASSSTRING;
+}
+
 /* The object context of an apartment, whose pointer is also its token: a runtime compares tokens to know whether two calls come from the
  * same context and asks the object to run a call in it. Every call here already runs in its own context, so a callback runs at once.
  * The multithreaded apartment is one context for all its threads; each single-threaded apartment has its own, kept for the process. */
