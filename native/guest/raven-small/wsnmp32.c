@@ -1129,3 +1129,95 @@ static BOOL give_message(HANDLE session, snmp_message *message, LPHSNMP_CONTEXT 
 		discard(pdu);
 	return TRUE;
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpEncodeMsg(HSNMP_SESSION session, HSNMP_ENTITY from, HSNMP_ENTITY to, HSNMP_CONTEXT with, HSNMP_PDU given, smiLPOCTETS bytes)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	const object *context, *pdu;
+	BYTE *written;
+	UINT size;
+	(void)from, (void)to;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION)) {
+		if (!(context = found(with, OBJECT_CONTEXT)))
+			fail(session, SNMPAPI_CONTEXT_INVALID);
+		else if (!(pdu = found(given, OBJECT_PDU)))
+			fail(session, SNMPAPI_PDU_INVALID);
+		else if (!bytes)
+			fail(session, SNMPAPI_ALLOC_ERROR);
+		else if (!(written = bytes_of(context, pdu, pdu->pdu.request, &size)))
+			fail(session, SNMPAPI_PDU_INVALID);
+		else {
+			bytes->ptr = written;
+			done = bytes->len = size;
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpDecodeMsg(HSNMP_SESSION session, LPHSNMP_ENTITY from, LPHSNMP_ENTITY to, LPHSNMP_CONTEXT with, LPHSNMP_PDU given,
+	smiLPCOCTETS bytes)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	snmp_message message;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION)) {
+		if (!bytes || !bytes->ptr)
+			fail(session, SNMPAPI_ALLOC_ERROR);
+		else {
+			if (!read_snmp_message(bytes->ptr, bytes->len, &message))
+				fail(session, SNMPAPI_MESSAGE_INVALID);
+			else if (give_message(session, &message, with, given)) {
+				/* The bytes don't say whom they came from. */
+				if (from)
+					*from = NULL;
+				if (to)
+					*to = NULL;
+				fail(session, SNMPAPI_SUCCESS);
+				done = bytes->len;
+			}
+			free_snmp_message(&message);
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+/* ---- The network ---- */
+
+/* Tells a program, without the lock, what its session has for it. */
+static void tell(HANDLE handle, WPARAM what, LPARAM request)
+{
+	object *session;
+	SNMPAPI_CALLBACK heard = NULL;
+	LPVOID data = NULL;
+	HWND window = NULL;
+	UINT message = 0;
+	EnterCriticalSection(&lock);
+	if ((session = started ? found(handle, OBJECT_SESSION) : NULL)) {
+		heard = session->session_of.heard;
+		data = session->session_of.data;
+		window = session->session_of.window;
+		message = session->session_of.message;
+	}
+	LeaveCriticalSection(&lock);
+	if (heard)
+		heard(handle, window, message, what, request, data);
+	else if (window)
+		PostMessageW(window, message, what, request);
+}
+
+/* Puts a message where SnmpRecvMsg finds it; the message becomes the session's. */
+static BOOL keep(object *session, snmp_message *message, const SOCKADDR_IN *from)
+{
+	arrival *const one = SnmpUtilMemAlloc(sizeof *one);
+	if (!one)
+		return FALSE;
+	one->message = *message;
+	one->from = *from;
+	ZeroMemory(message, sizeof *message);
+	*session->session_of.end = one;
+	session->session_of.end = &one->next;
+	return TRUE;
+}
