@@ -1423,6 +1423,7 @@
         "native/guest/raven-d3dx9/quaternion.c",
         "native/guest/raven-d3dx9/refused.c",
         "native/guest/raven-d3dx9/relief.c",
+        "native/guest/raven-d3dx9/replacements.c",
         "native/guest/raven-d3dx9/save.c",
         "native/guest/raven-d3dx9/shader.c",
         "native/guest/raven-d3dx9/shader.h",
