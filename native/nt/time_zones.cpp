@@ -410,3 +410,82 @@ std::optional<std::pair<int, int>> changing_years(const WindowsZone &zone)
 		--last;
 	return std::pair(first, last);
 }
+
+void register_time_zone_api(ApiRegistry &registry)
+{
+	const auto here = [](ApiCall &call, bool dynamic) {
+		const int year = year_now();
+		const auto rules = rules_here(year);
+		const auto names = names_here(year);
+		call.write(call[0], zone_bytes(rules, names.standard, names.daylight, dynamic ? &names.key : nullptr));
+		// Daylight time is whatever the clock is ahead of the year's standard time by, whatever the zone calls it: America/Vancouver's
+		// lasting daylight time is named MST, a standard time to the host.
+		call.ret(!rules.standard[1] ? 0 : zone_at(::time(nullptr)).offset_minutes != -rules.bias ? 2 : 1);
+	};
+	registry.add("GetTimeZoneInformation", 1, [here](ApiCall &call) { here(call, false); });
+	registry.add("GetDynamicTimeZoneInformation", 1, [here](ApiCall &call) { here(call, true); });
+	// A year's rules for the zone named, or for the clock of this system when none is.
+	registry.add("GetTimeZoneInformationForYear", 3, [](ApiCall &call) {
+		if (!call[2]) {
+			call.fail(87);
+			return;
+		}
+		const int year = uint16_t(call[0]) ? int(uint16_t(call[0])) : year_now();
+		if (!call[1]) {
+			const auto names = names_here(year);
+			call.write(call[2], zone_bytes(rules_here(year), names.standard, names.daylight, nullptr));
+			call.ret(1);
+			return;
+		}
+		const auto key = call.wide(call[1] + 172, 128);
+		const auto *zone = find_zone(key);
+		// The clock of this system may follow a zone Windows has no name for.
+		const auto names = names_here(year);
+		if (!zone && (key.empty() || key != names.key)) {
+			call.fail(2);
+			return;
+		}
+		const bool lasting = call.load<uint8_t>(call[1] + 428);
+		if (zone)
+			call.write(call[2], zone_bytes(lasting ? rules_now(*zone) : rules_of(*zone, year), zone->standard_name(),
+				zone->daylight_name(), nullptr));
+		else
+			call.write(call[2], zone_bytes(rules_here(lasting ? year_now() : year), names.standard, names.daylight, nullptr));
+		call.ret(1);
+	});
+	registry.add("SystemTimeToTzSpecificLocalTime", 3, [](ApiCall &call) { convert(call, true, false); });
+	registry.add("SystemTimeToTzSpecificLocalTimeEx", 3, [](ApiCall &call) { convert(call, true, true); });
+	registry.add("TzSpecificLocalTimeToSystemTime", 3, [](ApiCall &call) { convert(call, false, false); });
+	registry.add("TzSpecificLocalTimeToSystemTimeEx", 3, [](ApiCall &call) { convert(call, false, true); });
+	registry.add("EnumDynamicTimeZoneInformation", 2, [](ApiCall &call) {
+		if (!call[1]) {
+			call.ret(87);
+			return;
+		}
+		if (call.u32(0) >= std::size(zones)) {
+			call.ret(259);
+			return;
+		}
+		const auto &zone = zones[call.u32(0)];
+		const std::u16string key = zone.key;
+		call.write(call[1], zone_bytes(rules_now(zone), zone.standard_name(), zone.daylight_name(), &key));
+		call.ret(0);
+	});
+	registry.add("GetDynamicTimeZoneInformationEffectiveYears", 3, [](ApiCall &call) {
+		if (!call[0] || !call[1] || !call[2]) {
+			call.ret(87);
+			return;
+		}
+		const auto *zone = find_zone(call.wide(call[0] + 172, 128));
+		const auto years = zone ? changing_years(*zone) : std::nullopt;
+		if (!years) {
+			call.ret(2);
+			return;
+		}
+		call.store<uint32_t>(call[1], uint32_t(years->first));
+		call.store<uint32_t>(call[2], uint32_t(years->second));
+		call.ret(0);
+	});
+}
+
+}
