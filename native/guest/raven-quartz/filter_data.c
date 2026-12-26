@@ -169,3 +169,79 @@ static HKEY inner_key(HKEY key, DWORD index, GUID *id)
 		return NULL;
 	return inner;
 }
+
+/* The pairs of identifiers under a pin, the inner key naming the subtype; only counted without room for them. */
+static DWORD types_of(HKEY pin, REGPINTYPES *out, GUID *ids)
+{
+	DWORD count = 0;
+	HKEY types;
+	if (RegOpenKeyExW(pin, L"Types", 0, KEY_READ, &types))
+		return 0;
+	for (DWORD at = 0; at < inner_keys(types); ++at) {
+		GUID major, minor;
+		const HKEY one = inner_key(types, at, &major);
+		if (!one)
+			continue;
+		for (DWORD index = 0; index < inner_keys(one); ++index) {
+			const HKEY last = inner_key(one, index, &minor);
+			if (!last)
+				continue;
+			RegCloseKey(last);
+			if (out) {
+				ids[2 * count] = major;
+				ids[2 * count + 1] = minor;
+				out[count] = (REGPINTYPES){&ids[2 * count], &ids[2 * count + 1]};
+			}
+			++count;
+		}
+		RegCloseKey(one);
+	}
+	RegCloseKey(types);
+	return count;
+}
+
+static REGFILTERPINS2 pin_of(HKEY key)
+{
+	REGFILTERPINS2 pin = {.dwFlags = (number_of(key, L"Direction") ? REG_PINFLAG_B_OUTPUT : 0) | (number_of(key, L"IsRendered") ? REG_PINFLAG_B_RENDERER : 0) |
+		(number_of(key, L"AllowedZero") ? REG_PINFLAG_B_ZERO : 0) | (number_of(key, L"AllowedMany") ? REG_PINFLAG_B_MANY : 0)};
+	const DWORD count = types_of(key, NULL, NULL);
+	REGPINTYPES *const types = count ? LocalAlloc(LPTR, count * (sizeof *types + 2 * sizeof(GUID))) : NULL;
+	if (types) {
+		pin.lpMediaType = types;
+		pin.nMediaTypes = min(types_of(key, types, (GUID *)(types + count)), count);
+	}
+	return pin;
+}
+
+HRESULT pack_older_filter(const WCHAR *class, BYTE **out, DWORD *size)
+{
+	REGFILTER2 filter = {.dwVersion = 2};
+	REGFILTERPINS2 *pins;
+	HKEY key, all;
+	const HRESULT status = registry_result(RegOpenKeyExW(HKEY_CLASSES_ROOT, class, 0, KEY_READ, &key));
+	if (FAILED(status))
+		return status;
+	filter.dwMerit = number_of(key, L"Merit");
+	if (RegOpenKeyExW(key, L"Pins", 0, KEY_READ, &all))
+		all = NULL;
+	const DWORD count = all ? inner_keys(all) : 0;
+	if ((pins = LocalAlloc(LPTR, (count + 1) * sizeof *pins)))
+		for (DWORD at = 0; at < count; ++at) {
+			const HKEY one = inner_key(all, at, NULL);
+			if (!one)
+				continue;
+			pins[filter.cPins2++] = pin_of(one);
+			RegCloseKey(one);
+		}
+	if (all)
+		RegCloseKey(all);
+	RegCloseKey(key);
+	if (!pins)
+		return E_OUTOFMEMORY;
+	filter.rgPins2 = pins;
+	const HRESULT packed = pack_filter(&filter, out, size);
+	for (DWORD at = 0; at < filter.cPins2; ++at)
+		LocalFree((void *)pins[at].lpMediaType);
+	LocalFree(pins);
+	return packed;
+}
