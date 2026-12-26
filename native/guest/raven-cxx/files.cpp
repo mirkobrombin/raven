@@ -273,3 +273,58 @@ OLDER_EXPORT space_info __cdecl _Statvfs(const char *path)
 {
 	return _Statvfs(static_cast<const wchar_t *>(Widened(path)));
 }
+
+// Whether both names are of one file; less than zero when neither can be opened.
+OLDER_EXPORT int __cdecl _Equivalent(const wchar_t *first, const wchar_t *second)
+{
+	const HANDLE files[] = {open_file(first, 0), open_file(second, 0)};
+	BY_HANDLE_FILE_INFORMATION told[2];
+	int opened = 0, known = 0;
+	for (int index = 0; index < 2; ++index) {
+		if (files[index] == INVALID_HANDLE_VALUE)
+			continue;
+		++opened;
+		known += GetFileInformationByHandle(files[index], &told[index]) != 0;
+		CloseHandle(files[index]);
+	}
+	if (opened == 1)
+		return 0;
+	if (known != 2)
+		return -1;
+	return told[0].dwVolumeSerialNumber == told[1].dwVolumeSerialNumber && told[0].nFileIndexHigh == told[1].nFileIndexHigh
+		&& told[0].nFileIndexLow == told[1].nFileIndexLow;
+}
+
+OLDER_EXPORT int __cdecl _Equivalent(const char *first, const char *second)
+{
+	return _Equivalent(static_cast<const wchar_t *>(Widened(first)), static_cast<const wchar_t *>(Widened(second)));
+}
+
+OLDER_EXPORT long long __cdecl _Last_write_time(const wchar_t *path)
+{
+	const HANDLE file = open_file(path, 0);
+	if (file == INVALID_HANDLE_VALUE)
+		return 0;
+	FILETIME written;
+	const bool known = GetFileTime(file, nullptr, nullptr, &written);
+	CloseHandle(file);
+	return known ? ((static_cast<long long>(written.dwHighDateTime) << 32 | written.dwLowDateTime) - epoch) / second : 0;
+}
+
+OLDER_EXPORT long long __cdecl _Last_write_time(const char *path)
+{
+	return _Last_write_time(static_cast<const wchar_t *>(Widened(path)));
+}
+
+// The library never changed the time of a file: it only told the program so.
+OLDER_EXPORT void __cdecl _Last_write_time(const wchar_t *, long long)
+{
+	SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+}
+
+OLDER_EXPORT void __cdecl _Last_write_time(const char *, long long)
+{
+	SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+}
+
+} } }
