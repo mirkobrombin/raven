@@ -281,3 +281,88 @@ typedef struct trap {
 	/* Whom it came from, as the network says. */
 	BYTE source[4];
 } trap;
+
+static CRITICAL_SECTION trap_lock;
+static HANDLE trap_arrived;
+static SOCKET trap_socket = INVALID_SOCKET;
+static trap *first_trap, **trap_end = &first_trap;
+
+static DWORD WINAPI hear_traps(LPVOID buffer)
+{
+	for (;;) {
+		SOCKADDR_IN from;
+		int from_size = sizeof from;
+		const int size = recvfrom(trap_socket, buffer, LONGEST_MESSAGE, 0, (SOCKADDR *)&from, &from_size);
+		trap *heard;
+		if (size == SOCKET_ERROR && WSAGetLastError() != WSAECONNRESET && WSAGetLastError() != WSAEMSGSIZE)
+			break;
+		if (size <= 0 || !(heard = SnmpUtilMemAlloc(sizeof *heard)))
+			continue;
+		if (!read_snmp_message(buffer, (UINT)size, &heard->message) || heard->message.kind != SNMP_TRAP_ONE) {
+			free_snmp_message(&heard->message);
+			SnmpUtilMemFree(heard);
+			continue;
+		}
+		CopyMemory(heard->source, &from.sin_addr, sizeof heard->source);
+		EnterCriticalSection(&trap_lock);
+		*trap_end = heard;
+		trap_end = &heard->next;
+		SetEvent(trap_arrived);
+		LeaveCriticalSection(&trap_lock);
+	}
+	SnmpUtilMemFree(buffer);
+	return 0;
+}
+
+EXPORT BOOL WINAPI SnmpMgrTrapListen(HANDLE *available)
+{
+	SOCKADDR_IN here = {.sin_family = AF_INET, .sin_port = htons(TRAP_PORT)};
+	HANDLE thread = NULL;
+	LPVOID buffer = NULL;
+	DWORD error = MGMT_TRAP_ERRORS;
+	WSADATA data;
+	EnterCriticalSection(&trap_lock);
+	if (trap_arrived) {
+		LeaveCriticalSection(&trap_lock);
+		SetLastError(MGMT_TRAP_TWICE);
+		return FALSE;
+	}
+	if (!WSAStartup(MAKEWORD(2, 2), &data)) {
+		trap_arrived = CreateEventW(NULL, TRUE, FALSE, NULL);
+		buffer = SnmpUtilMemAlloc(LONGEST_MESSAGE);
+		trap_socket = socket(AF_INET, SOCK_DGRAM, 0);
+		if (trap_arrived && buffer && trap_socket != INVALID_SOCKET && !bind(trap_socket, (SOCKADDR *)&here, sizeof here))
+			thread = CreateThread(NULL, 0, hear_traps, buffer, 0, NULL);
+		if (!thread) {
+			if (trap_socket != INVALID_SOCKET)
+				closesocket(trap_socket);
+			if (trap_arrived)
+				CloseHandle(trap_arrived);
+			SnmpUtilMemFree(buffer);
+			trap_socket = INVALID_SOCKET;
+			trap_arrived = NULL;
+			WSACleanup();
+		}
+	}
+	if (thread) {
+		CloseHandle(thread);
+		if (available)
+			*available = trap_arrived;
+	}
+	LeaveCriticalSection(&trap_lock);
+	if (!thread)
+		SetLastError(error);
+	return thread != NULL;
+}
+
+/* An address as a value of the protocol, which its caller frees. */
+static void give_address(AsnOctetString *address, const BYTE bytes[4])
+{
+	if (!address)
+		return;
+	address->stream = SnmpUtilMemAlloc(4);
+	address->length = address->stream ? 4 : 0;
+	address->dynamic = address->stream != NULL;
+	if (address->stream)
+		CopyMemory(address->stream, bytes, 4);
+}
