@@ -783,3 +783,53 @@ static loaded_font **find_font(HANDLE reference)
 		place = &(*place)->next;
 	return place;
 }
+
+EXPORT LONG WINAPI TTDeleteEmbeddedFont(HANDLE reference, ULONG flags, ULONG *status)
+{
+	if (!reference)
+		return NO_REFERENCE;
+	if (!status)
+		return NO_STATUS;
+	AcquireSRWLockExclusive(&lock);
+	loaded_font **const place = find_font(reference), *const found = *place;
+	if (found)
+		*place = found->next;
+	ReleaseSRWLockExclusive(&lock);
+	if (!found)
+		return NO_REFERENCE;
+	*status = 0;
+	if (!(flags & KEEP_FONT))
+		RemoveFontMemResourceEx(found->held);
+	HeapFree(GetProcessHeap(), 0, found);
+	return 0;
+}
+
+EXPORT LONG WINAPI TTGetNewFontName(HANDLE *reference, LPWSTR name, LONG room, LPSTR narrow_name, LONG narrow_room)
+{
+	WCHAR found_name[LF_FULLFACESIZE];
+	if (!reference)
+		return NO_REFERENCE;
+	AcquireSRWLockShared(&lock);
+	const loaded_font *const found = *find_font(*reference);
+	if (found)
+		lstrcpynW(found_name, found->name, ARRAYSIZE(found_name));
+	ReleaseSRWLockShared(&lock);
+	if (!found)
+		return NO_REFERENCE;
+	if (name && room > 0)
+		lstrcpynW(name, found_name, room);
+	if (narrow_name && narrow_room > 0 && !WideCharToMultiByte(CP_ACP, 0, found_name, -1, narrow_name, narrow_room, NULL, NULL))
+		*narrow_name = 0;
+	return 0;
+}
+
+/* Drawing every character of a font with and without being embedded, to see whether they look the same: nothing is changed by embedding here. */
+EXPORT LONG WINAPI TTRunValidationTests(HDC canvas, void *asked) { return !canvas ? NO_DEVICE : asked ? 0 : 0x19; }
+EXPORT LONG WINAPI TTRunValidationTestsEx(HDC canvas, void *asked) { return TTRunValidationTests(canvas, asked); }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
