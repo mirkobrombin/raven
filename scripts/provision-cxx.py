@@ -308,6 +308,92 @@ int __cdecl raven_character_size(unsigned int);
                                                   : -1;
     }
 
+""", 1),
+    ("inc/xlocnum", r"(?=    _OutIt __CLRCALL_OR_CDECL _Rep\()", """    _OutIt __CLRCALL_OR_CDECL _Putc(_OutIt _Dest, const char* _Text, size_t _Count) const {
+        const auto _Cvt = _Locinfo()._Getcvt();
+        for (; _Count; --_Count, ++_Text) {
+            *_Dest++ = _Maklocchr(*_Text, static_cast<_Elem*>(nullptr), _Cvt);
+        }
+        return _Dest;
+    }
+
+    _OutIt __CLRCALL_OR_CDECL _Putgrouped(_OutIt _Dest, const char* _Text, size_t _Count, _Elem _Separator) const {
+        const auto _Cvt = _Locinfo()._Getcvt();
+        for (; _Count; --_Count, ++_Text) {
+            *_Dest++ = *_Text == ',' ? _Separator : _Maklocchr(*_Text, static_cast<_Elem*>(nullptr), _Cvt);
+        }
+        return _Dest;
+    }
+
+""", 1),
+]
+
+
+# Visual C++ 2008 kept whole strings, files and locales in the library, and its strings began with their allocator.
+CHANGES_2008 = [
+    ("inc/xstring", r"(    _Compressed_pair<_Alty, _Scary_val> _Mypair;)", "    char _Raven_allocator{};\n\\g<1>", 1),
+    # The runtime's description of a language had no wide texts yet.
+    ("inc/xlocmon", r"if constexpr \(is_same_v<_Elem, wchar_t>\) \{\n( +_Currencysign)", r"if constexpr (false) {\n\g<1>", 1),
+    ("inc/xlocnum", r"if constexpr \(is_same_v<_Elem, wchar_t>\) \{\n( +_Dp )", r"if constexpr (false) {\n\g<1>", 1),
+    ("src/xwstoxfl.cpp", r"localeconv\(\)->_W_decimal_point\[0\]", "static_cast<unsigned char>(localeconv()->decimal_point[0])", 1),
+    # A stream at its end stayed there when a character was put back, and a move cleared the state of one that had failed without moving it.
+    ("inc/istream", r"(?s)(basic_istream& __CLR_OR_THIS_CALL seekg\([^\n]*\n.*?) *ios_base::iostate _Oldstate = [^\n]*\n[^\n]*clear\([^\n]*\n[^\n]*sentry[^\n]*\n(.*?)        _Myios::setstate\(_State\);",
+     r"""\g<1>\g<2>        if (_State) {
+            _Myios::setstate(_State);
+        } else {
+            _Myios::clear();
+        }""", 2),
+    ("inc/istream", r"        _Myios::clear\(_Oldstate & ~ios_base::eofbit\);\n(        const sentry _Ok\(\*this, true\);\n\n        if \(_Ok\))", r"\g<1>", 2),
+    ("inc/istream", r"((?:tellg|sync)\(\) \{[^\n]*\n)        const sentry _Ok\(\*this, true\);\n", r"\g<1>", 2),
+    # A file that must not be there yet was only looked for when it was also to be read.
+    ("src/fiopen.cpp", r"\(mode & ios_base::_Noreplace\) && \(fp", "(mode & ios_base::_Noreplace) && (mode & ios_base::in) && (fp", 1),
+    # Programs of the time freed the memory of strings by themselves.
+    ("inc/xmemory", r"_Bytes >= _Big_allocation_threshold", "false", 4),
+    ("inc/iosfwd", r"_EXPORT_STD using streamoff  = long long;\n_EXPORT_STD using streamsize = long long;", """#ifdef _WIN64
+using streamoff  = long long;
+using streamsize = long long;
+#else
+using streamoff  = long;
+using streamsize = int;
+#endif""", 1),
+    # The errors held their texts in strings.
+    ("inc/stdexcept", r"(class _NODISCARD (?:logic|runtime)_error : public exception \{[^\n]*\npublic:\n    using _Mybase = exception;\n\n)"
+     r"(    explicit \w+\(const string& _Message\)) : _Mybase\(_Message\.c_str\(\)\) \{\}\n\n(    explicit \w+\(const char\* _Message\)) : _Mybase\(_Message\) \{\}\n",
+     r"""\g<1>\g<2> : _Str(_Message) {}
+
+\g<3> : _Str(_Message) {}
+
+    _NODISCARD const char* what() const noexcept override {
+        return _Str.c_str();
+    }
+
+private:
+    string _Str;
+
+public:
+""", 2),
+    ("inc/xiosbase", r"(?s)class _NODISCARD failure : public system_error \{.*?(?=#if !_HAS_EXCEPTIONS)", """class _NODISCARD failure : public runtime_error {
+    public:
+        explicit failure(const string& _Message) : runtime_error(_Message) {}
+
+""", 1),
+    # A stream buffer locked itself, and only itself, and knew the room a program had for what it read.
+    ("inc/streambuf", r"virtual void __CLR_OR_THIS_CALL _(Lock|Unlock)\(\)", r"void __CLR_OR_THIS_CALL _\g<1>()", 2),
+    ("inc/streambuf", r"virtual streamsize __CLR_OR_THIS_CALL xsgetn\(_Elem\* _Ptr, streamsize _Count\) \{[^\n]*\n",
+     """virtual streamsize __CLR_OR_THIS_CALL xsgetn(_Elem* _Ptr, streamsize _Count) {
+        return _Xsgetn_s(_Ptr, static_cast<size_t>(-1), _Count);
+    }
+
+    virtual streamsize __CLR_OR_THIS_CALL _Xsgetn_s(_Elem* _Ptr, size_t _Room, streamsize _Count) {
+        if (0 < _Count && _Room < static_cast<size_t>(_Count)) {
+            _CSTD _invalid_parameter_noinfo_noreturn();
+        }
+
+""", 1),
+    ("inc/streambuf", r"(    streamsize __CLR_OR_THIS_CALL sgetn\(_Elem\* _Ptr,)", r"""    streamsize __CLR_OR_THIS_CALL _Sgetn_s(_Elem* _Ptr, size_t _Room, streamsize _Count) {
+        return _Xsgetn_s(_Ptr, _Room, _Count);
+    }
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
