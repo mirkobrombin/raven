@@ -216,3 +216,75 @@ void draw_lines(const std::vector<std::vector<Place>> &contours, double depth)
 		}
 	glEnd();
 }
+
+// wglUseFontOutlines(context, first, count, first list, deviation, extrusion, lines or polygons, metrics of each glyph)
+void use_outlines(ApiCall &call, DesktopObjects &objects, bool narrow)
+{
+	const auto floating = float_arguments(call);
+	const auto deviation = scalar_argument<GLfloat>(call, floating, 4), extrusion = scalar_argument<GLfloat>(call, floating, 5);
+	const auto *dc = objects.dc(call[0]);
+	const auto *font = dc ? objects.font(dc->font) : nullptr;
+	if (!font) { call.fail(6); return; }
+	if (call.u32(2) > most_glyphs || call.u32(6) > 1 || !(deviation >= 0) || !(extrusion >= 0)) { call.fail(87); return; }
+	const bool filled = call.u32(6) == 1;
+	auto definition = font->definition;
+	const auto em = objects.text().logical_units_per_em(definition);
+	if (!em) { call.fail(87); return; }
+	// The font in its design size: a height of one em, whose width follows unless the program gave one.
+	int32_t height, width;
+	std::memcpy(&height, definition.data(), 4);
+	std::memcpy(&width, definition.data() + 4, 4);
+	const int32_t design = -int32_t(em);
+	width = height ? int32_t(int64_t(width) * em / std::abs(int64_t(height))) : 0;
+	std::memcpy(definition.data(), &design, 4);
+	std::memcpy(definition.data() + 4, &width, 4);
+	const double depth = -double(extrusion), tolerance = std::max(double(deviation) * em, 1.0);
+	uint32_t list = call.u32(3);
+	uint64_t metrics = call[7];
+	constexpr std::array<float, 4> as_it_is{1, 0, 0, 1};
+	for (const auto character : characters(call.u32(1), call.u32(2), narrow)) {
+		const auto outline = objects.text().glyph_outline(definition, character, false, as_it_is, false, false);
+		if (!outline) { call.fail(120); return; }
+		const auto contours = flattened(*outline, em, tolerance);
+		const float along = float(outline->box.advance) / float(em), up = outline->advance.y / float(em);
+		if (metrics) {
+			const auto &box = outline->box;
+			const float scale = 1 / float(em);
+			const std::array<float, 6> values{float(box.right - box.left) * scale, float(box.bottom - box.top) * scale, float(box.left) * scale,
+				float(-box.top) * scale, along, up};
+			call.store(metrics, values);
+			metrics += sizeof(values);
+		}
+		glNewList(list++, GL_COMPILE);
+		if (!contours.empty() && filled) {
+			glFrontFace(GL_CCW);
+			draw_face(contours, 0, false);
+			if (depth != 0) {
+				draw_face(contours, depth, true);
+				draw_sides(contours, depth);
+			}
+		} else if (!contours.empty()) {
+			draw_lines(contours, depth);
+		}
+		glTranslatef(along, up, 0);
+		glEndList();
+	}
+	call.ret(1);
+}
+
+}
+
+void register_wgl_fonts(const CallPlacer &place, DesktopObjects &objects, CallFinder find)
+{
+	for (const bool narrow : {true, false}) {
+		place(Signature{narrow ? "wglUseFontBitmapsA" : "wglUseFontBitmapsW", 4}, true, [find, narrow](ApiCall &call) {
+			const auto glyph_outline = find ? find("GetGlyphOutlineW") : std::nullopt;
+			if (!glyph_outline) { call.fail(120); return; }
+			use_bitmaps(call, glyph_outline->second, narrow);
+		});
+		place(Signature{narrow ? "wglUseFontOutlinesA" : "wglUseFontOutlinesW", 8}, true,
+			[&objects, narrow](ApiCall &call) { use_outlines(call, objects, narrow); });
+	}
+}
+
+}
