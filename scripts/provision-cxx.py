@@ -3,9 +3,10 @@
 
 The five libraries programs of Visual C++ 2015 and later load, msvcp140.dll and its satellites, come from the pinned commit unmodified, with
 upstream's own CMake build, which needs Visual Studio's compiler; nothing else of the build is kept, Visual Studio's libraries least of all.
-msvcp120.dll, for programs of Visual C++ 2013, comes from the same commit with the changes OLDER_CHANGES names, stands on msvcr120.dll, and has
-what the newer library dropped from native/guest/raven-cxx. concrt140.dll, the Concurrency Runtime, whose source is not public, is Raven's own
-(native/guest/raven-concrt), built over the compiler's headers.
+msvcp120.dll, msvcp110.dll, msvcp100.dll, msvcp90.dll and msvcp80.dll, for programs of Visual C++ 2013 to 2005, come from the same commit with the changes
+the lists of CHANGES name, stand on the C runtime of their version, and have what the newer library dropped from
+native/guest/raven-cxx. concrt140.dll, the Concurrency Runtime, whose source is not public, is Raven's own (native/guest/raven-concrt), built
+over the compiler's headers.
 Beside them go the programs of Raven's tests, built with the same compiler against the libraries as programs ship, and upstream's license
 and notices. provenance.json says how each file was made.
 
@@ -31,11 +32,24 @@ FOLDERS = {"x64": "amd64", "x86": "i386"}
 ROOT = Path(__file__).resolve().parents[1]
 OLDER_PARTS = ROOT / "native/guest/raven-cxx"
 CONCURRENCY_PARTS = ROOT / "native/guest/raven-concrt"
-CLIENTS = {"cxx-library": "c++20", "concurrency": "c++17"}
+CLIENTS = {"cxx-library": "c++20", "concurrency": "c++17", "older-agents": "c++17"}
+
+# The versions built from the changed source, the newest first, and the functions of its C runtime that the ones before do not have.
+OLDER_VERSIONS = (120, 110, 100, 90, 80)
+OLDER_CLIENTS = {120: "cxx-2013", 110: "cxx-2012", 100: "cxx-2010", 90: "cxx-2008", 80: "cxx-2005"}
+LATER_FUNCTIONS = {110: {"_dclass", "_ldclass", "copysign", "copysignf", "strtof"},
+                   100: {"_W_Getdays", "_W_Getmonths", "_W_Gettnames", "_Wcsftime", "___lc_locale_name_func", "_libm_sse2_log_precise",
+                         "_libm_sse2_sqrt_precise"}}
+# What the older runtimes alone are asked for: up to 2010, and up to 2008, whose library had the complex numbers itself.
+OLDEST_FUNCTIONS = {100: {"any": ["___lc_handle_func"]},
+                    90: {"any": ["atan2", "cos", "exp", "pow", "sin", "tan", "_hypot", "_hypotf", "_logb"],
+                         "x64": ["atan2f", "cosf", "expf", "powf", "sinf", "tanf"], "x86": ["_CIatan2"]}}
 
 # Files of the library an older version has no use for: what it exports itself with other arguments, or what newer programs alone ask for.
 OLDER_LEFT_OUT = {"cond", "cthread", "mutex", "xnotify", "excptptr", "pplerror", "ppltasks", "taskscheduler", "filesys", "uncaught_exceptions", "dllmain",
                   "vector_algorithms"}
+# Threads, futures and folders came with later versions, so neither the library nor Raven's own files bring them to that of 2008.
+OLDEST_LEFT_OUT = {"future", "agents", "concurrency", "files"}
 # Each change is made in every file of its pattern and must be there as often as said; None is any number but zero.
 OLDER_CHANGES = [
     # The C runtime's conversion state was an int, and the names of the locale's classes say so.
