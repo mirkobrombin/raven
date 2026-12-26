@@ -2,7 +2,7 @@
 title: "Adding a function or a library"
 order: 3
 description: "Where a missing Windows function goes, how a call handler in the runtime reads its arguments and answers, and how one of Raven's own Windows libraries is built."
-covers: ["native/nt/api.h", "native/nt/providers.cpp", "native/nt/system_exports.inc", "native/nt/registry_words.inc", "scripts/generate-system-exports.py", "scripts/generate-registry-words.py", "native/guest"]
+covers: ["native/nt/api.h", "native/nt/providers.cpp", "native/nt/system_exports.inc", "native/nt/registry_words.inc", "scripts/generate-system-exports.py", "scripts/generate-registry-words.py", "scripts/generate-opengl-calls.py", "native/guest"]
 ---
 When a program stops with `raven: unimplemented native API <FunctionName>`, the function is one Raven knows by name but does not answer yet. This page shows where its answer goes. [How calls are answered](/docs/how-it-works/system-calls/) explains the paths a call takes.
 
@@ -49,6 +49,8 @@ Two generated tables go with a new name:
 
 - `native/nt/system_exports.inc`, the export names of Windows' system libraries, from the MinGW-w64 import libraries (`scripts/generate-system-exports.py`). A name not in it is not exported to programs.
 - `native/nt/registry_words.inc`, the argument words of every handler, which 32-bit export tables need before the registry exists (`scripts/generate-registry-words.py`).
+
+OpenGL calls have a table of their own, `native/graphics/opengl_calls.inc`, from the OpenGL registry (`scripts/generate-opengl-calls.py`): it says what each pointer of a call names, so most calls need no code. One whose memory the registry cannot describe is written in `native/graphics/opengl_bridge.cpp` and named in the generator.
 
 A new handler runs in the runtime's turn. Serving it beside the turn, so threads do not wait for one another, is a separate decision made in `native/nt/providers.cpp`, once the handler is known to keep its own lock; see [Threads and waits](/docs/how-it-works/threads-and-waits/).
 
