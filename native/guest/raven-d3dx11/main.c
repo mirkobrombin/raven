@@ -5,6 +5,9 @@
 /* The start of the library. */
 #include <initguid.h>
 #include "helper.h"
+#if DIRECT3D == 10
+#include "drawing.h"
+#endif
 
 void *grow(void *block, size_t size)
 {
