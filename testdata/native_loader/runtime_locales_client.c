@@ -412,3 +412,82 @@ static void bytes(void)
 	note(" %x", crt_btowc(0x82));
 	note(" long %d\n", (int)crt__mbstrlen(text));
 }
+
+static int print_to(void *stream, const WCHAR *format, ...)
+{
+	va_list list;
+	va_start(list, format);
+	const int size = crt___stdio_common_vfwprintf(1, stream, format, NULL, list);
+	va_end(list);
+	return size;
+}
+
+static int print_bytes_to(void *stream, const char *format, ...)
+{
+	va_list list;
+	va_start(list, format);
+	const int size = crt___stdio_common_vfprintf(1, stream, format, NULL, list);
+	va_end(list);
+	return size;
+}
+
+static int scan_wide(const WCHAR *text, const WCHAR *format, ...)
+{
+	va_list list;
+	va_start(list, format);
+	const int count = crt___stdio_common_vswscanf(0, text, (size_t)-1, format, NULL, list);
+	va_end(list);
+	return count;
+}
+
+/* Texts of the other width, in what is printed and read, and wide characters in a stream of bytes. */
+static void other_width(void)
+{
+	static const char some[] = "a\x82\xa0z", *const formats[] = {"[%S]", "[%ls]", "[%.2S]", "[%5S]", "[%-5.1S]"};
+	static const WCHAR *const wide_formats[] = {L"[%S]", L"[%hs]", L"[%.2S]", L"[%6S]", L"[%-6.1S]"}, *const texts[] = {L"b\xe4z", L"\x3042\x3044", L"q\xd83d\xde00"};
+	char text[200];
+	WCHAR wide[200];
+	note(" to bytes");
+	for (int at = 0; at < ARRAYSIZE(formats); ++at)
+		for (int which = 0; which < ARRAYSIZE(texts); ++which) {
+			ZeroMemory(text, sizeof text);
+			*crt__errno() = 0;
+			note(" %d ", print(text, formats[at], texts[which]));
+			show(text);
+			note(" %d", *crt__errno());
+		}
+	note("\n letters");
+	static const WCHAR letters[] = {'x', 0xe4, 0x3042, 0};
+	for (int at = 0; at < ARRAYSIZE(letters); ++at) {
+		ZeroMemory(text, sizeof text);
+		*crt__errno() = 0;
+		note(" %d ", print(text, "[%C|%3lc]", letters[at], letters[at]));
+		show(text);
+		note(" %d", *crt__errno());
+	}
+	note("\n to wide");
+	for (int at = 0; at < ARRAYSIZE(wide_formats); ++at) {
+		ZeroMemory(wide, sizeof wide);
+		*crt__errno() = 0;
+		note(" %d ", print_wide(wide, wide_formats[at], some));
+		show_wide(wide);
+		note(" %d", *crt__errno());
+	}
+	ZeroMemory(wide, sizeof wide);
+	note(" letter %d ", print_wide(wide, L"[%C|%hc]", 0xe4, 'y'));
+	show_wide(wide);
+	ZeroMemory(wide, sizeof wide);
+	note(" iso %d ", print_wide(wide, L"[%hs|%ls]", "\xe4", L"\xe4"));
+	show_wide(wide);
+	note("\n read");
+	ZeroMemory(wide, sizeof wide);
+	note(" %d ", scan("a\x82\xa0z q", "%S", wide));
+	show_wide(wide);
+	ZeroMemory(text, sizeof text);
+	note(" %d ", scan_wide(L"b\xe4\x3042z q", L"%S", text));
+	show(text);
+	ZeroMemory(text, sizeof text);
+	note(" %d ", scan("\xa0q", "%s", text));
+	show(text);
+	note("\n");
+}
