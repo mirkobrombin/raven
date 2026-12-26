@@ -20,6 +20,8 @@
 #include "api.h"
 #include "apiset.h"
 #include "text.h"
+#include "text_sorting.h"
+#include "locales.h"
 #include "kernel_context.h"
 #include "clock_calibration.h"
 #include "event.h"
@@ -604,21 +606,19 @@ static const std::vector<GuestPrelude> &string_preludes()
 	// destination. MultiByteToWideChar and WideCharToMultiByte: code page 0, 1252 or UTF-8, only flags that leave plain ASCII as it is
 	// (MB_PRECOMPOSED and MB_ERR_INVALID_CHARS, none for UTF-8 beyond the second), the length counted when it is -1, every character
 	// below 0x80, and the result written when there is room or its length returned when the buffer is absent or empty; the
-	// used-default flag is cleared when asked for. lstrcmpW: two ASCII strings ordered as the runtime orders them, by their upper case
-	// letters and then, on a tie, with the lower case letter first. CompareStringEx and CompareStringW: the same order for two ASCII
-	// strings, counted or terminated, the case ignored for the flags the runtime ignores it for (the CLR compares names this way by the
-	// thousand while Paint.NET draws). GetThreadLocale: what the thread's block holds.
-	static const std::vector<uint8_t> compare = prelude_code(raven_prelude_string_compare, raven_prelude_string_compare_end);
+	// used-default flag is cleared when asked for. lstrcmpW: two ASCII strings that first differ in a letter or a digit, or in the case of
+	// letters alone, where the user's language orders these as English does. CompareStringEx and CompareStringW: the same for two ASCII
+	// strings, counted or terminated, of an English locale or none, and equal ones of any (the CLR compares names this way by the thousand
+	// while Paint.NET draws). GetThreadLocale: what the thread's block holds.
 	static const std::vector<GuestPrelude> preludes = {
 		{"lstrlenW", prelude_code(raven_prelude_string_lstrlen_w, raven_prelude_string_lstrlen_w_end)},
 		{"lstrlenA", prelude_code(raven_prelude_string_lstrlen_a, raven_prelude_string_lstrlen_a_end)},
 		{"lstrcpynW", prelude_code(raven_prelude_string_lstrcpyn_w, raven_prelude_string_lstrcpyn_w_end)},
 		{"lstrcpynA", prelude_code(raven_prelude_string_lstrcpyn_a, raven_prelude_string_lstrcpyn_a_end)},
-		{"lstrcmpW", prelude_code(raven_prelude_string_lstrcmp_w, raven_prelude_string_lstrcmp_w_end)},
 		{"MultiByteToWideChar", prelude_code(raven_prelude_string_multi_byte_to_wide_char, raven_prelude_string_multi_byte_to_wide_char_end)},
 		{"WideCharToMultiByte", prelude_code(raven_prelude_string_wide_char_to_multi_byte, raven_prelude_string_wide_char_to_multi_byte_end)},
-		{"CompareStringEx", compare},
-		{"CompareStringW", compare},
+		{"CompareStringEx", prelude_code(raven_prelude_string_compare_named, raven_prelude_string_compare_named_end)},
+		{"CompareStringW", prelude_code(raven_prelude_string_compare, raven_prelude_string_compare_end)},
 		{"GetThreadLocale", prelude_code(raven_prelude_string_get_thread_locale, raven_prelude_string_get_thread_locale_end)},
 		// The code pages and the user's and the system's language stay as they are while the process runs, once its manifest is read.
 		{"GetACP", constant_prelude(system_ansi_page())},
@@ -637,6 +637,11 @@ static const GuestPrelude *string_prelude(std::string_view module, std::string_v
 {
 	if (module != "kernel32.dll" && module != "kernelbase.dll")
 		return nullptr;
+	// A language with an order of its own compares its texts in the runtime.
+	static const bool plain_order = sorting_language(user_locale().name).rules == 0xff;
+	static const GuestPrelude compare{"lstrcmpW", prelude_code(raven_prelude_string_lstrcmp_w, raven_prelude_string_lstrcmp_w_end)};
+	if (name == compare.name)
+		return plain_order ? &compare : nullptr;
 	for (const auto &prelude : string_preludes())
 		if (prelude.name == name)
 			return &prelude;

@@ -3527,12 +3527,24 @@ raven_prelude_string_lstrcmp_w:
 	mov eax, 0x1
 	ja .Lstring_lstrcmp_w_done
 	mov eax, 0xffffffff
+.Lstring_lstrcmp_w_done:
 	ret
-.Lstring_lstrcmp_w_81:
-	mov eax, 0x1
-	ret
-.Lstring_lstrcmp_w_87:
-	xor eax, eax
+	/* The first difference of case decides where nothing else does: the small letter comes first. */
+.Lstring_lstrcmp_w_case:
+	test r11d, r11d
+	jne .Lstring_lstrcmp_w_go_on
+	mov r11d, 0x1
+	cmp ax, word ptr [rcx + r8 * 2]
+	je .Lstring_lstrcmp_w_go_on
+	mov r11d, 0xffffffff
+.Lstring_lstrcmp_w_go_on:
+	inc r8
+	jmp .Lstring_lstrcmp_w_next
+.Lstring_lstrcmp_w_same:
+	inc r8
+	test eax, eax
+	jne .Lstring_lstrcmp_w_next
+	mov eax, r11d
 	ret
 .Lstring_lstrcmp_w_slow:
 	.byte 0xe9
