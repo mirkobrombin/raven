@@ -507,3 +507,98 @@ protected:
 		E *_Ptr;
 	} _Bx;
 	size_t _Mysize, _Myres;
+
+private:
+	__forceinline void empty_text()
+	{
+		_Myres = ROOM - 1;
+		_Eos(0);
+	}
+	// How many letters there are from a place on, at most the number asked for.
+	__forceinline size_t rest(size_t at, size_t count) const
+	{
+		if (at > _Mysize)
+			_String_base::_Xran();
+		return count < _Mysize - at ? count : _Mysize - at;
+	}
+	__forceinline size_t from_start(const const_iterator &at) const { return at.place ? size_t(at.place - _Myptr()) : 0; }
+	__forceinline void grow(size_t length, size_t kept)
+	{
+		const size_t most = max_size(), half_more = _Myres + _Myres / 2;
+		size_t room = length | (ROOM - 1);
+		if (room > most)
+			room = length;
+		else if (room < half_more && _Myres <= most - _Myres / 2)
+			room = half_more;
+		E *const memory = this->_Alval.allocate(room + 1);
+		if (kept)
+			T::copy(memory, _Myptr(), kept);
+		_Tidy(true, 0);
+		_Bx._Ptr = memory;
+		_Myres = room;
+		_Eos(kept);
+	}
+	// Makes the hole a new piece of text goes into, whose old text is gone, and ends the string behind what follows.
+	__forceinline E *opened(size_t at, size_t gone, size_t length)
+	{
+		const size_t after = _Mysize - at - gone;
+		if (length >= npos - (_Mysize - gone))
+			_String_base::_Xlen();
+		const size_t whole = _Mysize - gone + length;
+		if (length < gone)
+			T::move(_Myptr() + at + length, _Myptr() + at + gone, after);
+		if (_Grow(whole, false)) {
+			if (length > gone)
+				T::move(_Myptr() + at + length, _Myptr() + at + gone, after);
+			_Eos(whole);
+		}
+		return _Myptr() + at;
+	}
+	__forceinline size_t forward(const E *what, size_t from, size_t count, bool wanted) const
+	{
+		for (size_t at = from; at < _Mysize; ++at)
+			if ((T::find(what, count, _Myptr()[at]) != nullptr) == wanted)
+				return at;
+		return npos;
+	}
+	__forceinline size_t backward(const E *what, size_t from, size_t count, bool wanted) const
+	{
+		for (size_t at = from < _Mysize ? from + 1 : _Mysize; at; --at)
+			if ((T::find(what, count, _Myptr()[at - 1]) != nullptr) == wanted)
+				return at - 1;
+		return npos;
+	}
+};
+
+template <class E, class T, class A>
+const size_t basic_string<E, T, A>::npos = size_t(-1);
+
+#define STRINGS(E) \
+	template struct __declspec(dllexport) _Allocator_base<E>; \
+	template class __declspec(dllexport) allocator<E>; \
+	template struct __declspec(dllexport) char_traits<E>; \
+	template class __declspec(dllexport) basic_string<E, char_traits<E>, allocator<E>>;
+template class __declspec(dllexport) _String_val<char, allocator<char>>;
+STRINGS(char)
+STRINGS(unsigned short)
+STRINGS(wchar_t)
+
+#define TEXT basic_string<E, T, A>
+#define ANY_TEXT template <class E, class T, class A>
+
+ANY_TEXT TEXT __cdecl operator+(const TEXT &left, const TEXT &right) { return TEXT(left) += right; }
+ANY_TEXT TEXT __cdecl operator+(const TEXT &left, const E *right) { return TEXT(left) += right; }
+ANY_TEXT TEXT __cdecl operator+(const TEXT &left, E right) { return TEXT(left) += right; }
+ANY_TEXT TEXT __cdecl operator+(const E *left, const TEXT &right) { return TEXT(left) += right; }
+ANY_TEXT TEXT __cdecl operator+(E left, const TEXT &right) { return TEXT(1, left) += right; }
+
+#define COMPARED(sign) \
+	ANY_TEXT bool __cdecl operator sign(const TEXT &left, const TEXT &right) { return left.compare(right) sign 0; } \
+	ANY_TEXT bool __cdecl operator sign(const TEXT &left, const E *right) { return left.compare(right) sign 0; } \
+	ANY_TEXT bool __cdecl operator sign(const E *left, const TEXT &right) { return 0 sign right.compare(left); }
+COMPARED(==)
+COMPARED(!=)
+COMPARED(<)
+COMPARED(<=)
+COMPARED(>)
+COMPARED(>=)
