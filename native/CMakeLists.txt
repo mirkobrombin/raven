@@ -9969,7 +9969,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_runtime_locales_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
                 endforeach()
                 # The tables of characters, the weights that texts are sorted by and the order that comes of them.
-                foreach(client text_tables text_weights text_order)
+                foreach(client text_tables text_weights text_order refused_bytes)
                     string(REPLACE "_" "-" program ${client})
                     foreach(width 64 32)
                         set(text_client ${CMAKE_CURRENT_BINARY_DIR}/${program}${width}.exe)
