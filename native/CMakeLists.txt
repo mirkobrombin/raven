@@ -10488,17 +10488,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # quartz.dll, the filters and the filter graph of DirectShow, devenum.dll, which lists them, and qedit.dll, which hands out samples, for each width.
                 set(quartz_source ${PROJECT_SOURCE_DIR}/native/guest/raven-quartz)
                 set(quartz_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
-                foreach(part audio classes clock control devices events filter forward frame graph main mapper pace pass pin plain position reader sample seek split types video window)
+                foreach(part audio classes clock colours control convert devices events filter filter_data forward frame graph joint main mapper pace pass pictures pin plain position reader sample seek sounds split types video window)
                     list(APPEND quartz_sources ${quartz_source}/${part}.c)
                 endforeach()
-                set(devenum_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-devenum/devenum.c ${quartz_source}/classes.c ${quartz_source}/devices.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(devenum_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-devenum/devenum.c ${quartz_source}/classes.c ${quartz_source}/devices.c ${quartz_source}/filter_data.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 set(qedit_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/detector.c ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.c
                     ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
-                foreach(part classes filter pace pass pin position sample types)
+                foreach(part classes filter joint pace pass pin position sample types)
                     list(APPEND qedit_sources ${quartz_source}/${part}.c)
                 endforeach()
-                set(quartz_libraries -lole32 -loleaut32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
-                set(quartz_headers ${quartz_source}/quartz.h ${quartz_source}/classes.h ${quartz_source}/devices.h ${quartz_source}/frame.h ${quartz_source}/graph.h ${quartz_source}/video.h ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.h
+                set(quartz_libraries -lole32 -loleaut32 -lmsacm32 -lmsvfw32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                set(quartz_headers ${quartz_source}/quartz.h ${quartz_source}/classes.h ${quartz_source}/devices.h ${quartz_source}/convert.h ${quartz_source}/filter_data.h ${quartz_source}/frame.h ${quartz_source}/graph.h ${quartz_source}/video.h ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.h
                     ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll
                         ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll
@@ -10524,7 +10524,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 foreach(part builder main mixer tee writer)
                     list(APPEND qcap_sources ${qcap_source}/${part}.c)
                 endforeach()
-                foreach(part classes filter pace pass pin position sample types)
+                foreach(part classes filter joint pace pass pin position sample types)
                     list(APPEND qcap_sources ${quartz_source}/${part}.c)
                 endforeach()
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll
@@ -10541,7 +10541,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 foreach(part channel film hub main picture sound)
                     list(APPEND amstream_sources ${amstream_source}/${part}.c)
                 endforeach()
-                foreach(part classes filter frame pace pass pin position sample types)
+                foreach(part classes filter frame joint pace pass pin position sample types)
                     list(APPEND amstream_sources ${quartz_source}/${part}.c)
                 endforeach()
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll
@@ -10679,6 +10679,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(qedit_fixture${width} ALL DEPENDS ${qedit_client})
                         add_test(NAME native_qedit_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${qedit_client} -- ${film_path})
                         set_tests_properties(native_qedit_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        # The objects of DirectShow as parts of others, the registration of filters, and the filters that convert.
+                        foreach(client joined_objects filter_mapper converter_filters)
+                            set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client}-client${width}.exe)
+                            add_custom_command(OUTPUT ${client_program}
+                                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                    -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                    -o ${client_program} ${LOADER_SOURCES}/${client}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                    -lole32 -loleaut32 -lstrmiids -ladvapi32 -luser32 -luuid -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/${client}_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                    ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                            add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                            add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${client_program})
+                            set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL "
+                                ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width}")
+                        endforeach()
                         set(amstream_client ${CMAKE_CURRENT_BINARY_DIR}/amstream-client${width}.exe)
                         add_custom_command(OUTPUT ${amstream_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
