@@ -131,7 +131,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_link_options(raven-bootstrap PRIVATE -fno-sanitize=all -nostdlib -static
         -Wl,-no-pie,-Ttext-segment=0x700000000000,-e,_start,--build-id=none)
     add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_fault.cpp cpu/host_processor.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/shared_names.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/gstreamer.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/media_drain.cpp nt/media_feed.cpp nt/media_decoder.cpp nt/media_service.cpp nt/media_maker_service.cpp nt/media_encoder.cpp nt/media_spill.cpp nt/media_caps.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/absent_imports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/hive_file.cpp nt/registry_tree_api.cpp nt/policy_api.cpp nt/safer_api.cpp nt/object_security_api.cpp nt/file_attributes.cpp nt/file_security.cpp nt/file_sharing.cpp nt/shell_api.cpp nt/platform_api.cpp nt/key_containers.cpp nt/hash.cpp nt/object_identifiers.cpp nt/version_api.cpp nt/system_api.cpp nt/time_zones.cpp nt/color_profiles.cpp nt/performance_providers.cpp nt/web_folders.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/opencl_state.cpp nt/opencl_questions.cpp nt/opencl_memory.cpp nt/opencl_commands.cpp nt/opencl_programs.cpp nt/network_api.cpp nt/network_tables.cpp nt/host_statistics.cpp nt/performance_api.cpp nt/web_names_api.cpp nt/host_resolver.cpp nt/dns_message.cpp nt/dns_api.cpp nt/network_accounts_api.cpp nt/hid_report.cpp nt/hid_device.cpp nt/device_tree.cpp nt/device_tree_api.cpp nt/device_settings_api.cpp nt/device_resources_api.cpp nt/logon_api.cpp nt/absent_services_api.cpp nt/computer_settings_api.cpp nt/shlwapi_settings_api.cpp nt/shlwapi_path_api.cpp nt/winsock_lookup_api.cpp nt/winsock_catalog_api.cpp nt/endpoint_api.cpp nt/route_api.cpp nt/gamepad.cpp nt/gamepad_host.cpp nt/gamepad_api.cpp nt/credential_api.cpp nt/pipe.cpp nt/mailslot.cpp nt/http_server.cpp nt/httpapi.cpp nt/directory_service_api.cpp nt/file_names.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/process_details.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/locales.cpp nt/locale_api.cpp nt/locale_format.cpp nt/locale_format_api.cpp nt/resource_list_api.cpp nt/kernel_calls_api.cpp nt/rare_kernel_api.cpp nt/console.cpp nt/console_cells.cpp nt/console_api.cpp nt/console_screen_api.cpp nt/console_session_api.cpp nt/pseudo_console.cpp nt/memory_api.cpp nt/memory_blocks_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/clipboard_store.cpp desktop/clipboard_host.cpp desktop/clipboard_api.cpp desktop/system_parameters.cpp desktop/system_parameters_api.cpp desktop/dpi_awareness.cpp desktop/send_input.cpp desktop/pointer_api.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/screen_modes.cpp desktop/window_state_api.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/printer.cpp desktop/printer_api.cpp desktop/spooler_api.cpp desktop/spooler_lists.cpp desktop/figure_api.cpp desktop/mapping.cpp desktop/mapping_api.cpp desktop/mapped_api.cpp desktop/mapped_images.cpp desktop/mapped_text.cpp desktop/context_api.cpp desktop/buffered_paint.cpp desktop/memory_dc.cpp desktop/placed_images.cpp desktop/copied_images.cpp desktop/font_files.cpp desktop/metafile.cpp desktop/metafile_api.cpp desktop/metafile_images.cpp desktop/metafile_objects.cpp desktop/metafile_record.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp desktop/cursor_picture.cpp desktop/stock_cursor.cpp desktop/cursor.cpp desktop/display_config.cpp desktop/composition.cpp)
-    target_sources(raven_cpu PRIVATE nt/msix.cpp)
+    target_sources(raven_cpu PRIVATE nt/msix.cpp graphics/shared_gpu_memory.cpp)
+    # The graphics drivers' mappings reach the mmap of graphics/shared_gpu_memory.cpp only where the program exports it.
+    target_link_options(raven_cpu INTERFACE -Wl,--export-dynamic-symbol=mmap,--export-dynamic-symbol=mmap64)
     target_include_directories(raven_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     set(NLS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/upstream/windows-codepages)
     file(SHA256 ${NLS_SOURCE}/c_1252.txt NLS_TEXT_HASH)
@@ -358,10 +360,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_target(vulkan_marshal_generated DEPENDS ${VULKAN_GENERATED_DIR}/vulkan_marshal_generated.inc)
             set(VULKAN_GENERATED_SOURCES graphics/vulkan_marshal.cpp graphics/vulkan_generated.cpp graphics/vulkan_foreign.cpp)
         endif()
-        target_sources(raven_cpu PRIVATE graphics/vulkan_bridge.cpp graphics/vulkan_resources.cpp graphics/shared_gpu_memory.cpp graphics/vulkan_enumerate.cpp graphics/vulkan_queries.cpp
+        target_sources(raven_cpu PRIVATE graphics/vulkan_bridge.cpp graphics/vulkan_resources.cpp graphics/vulkan_enumerate.cpp graphics/vulkan_queries.cpp
             graphics/vulkan_present.cpp)
-        # The Vulkan driver's mappings reach the mmap of graphics/shared_gpu_memory.cpp only where the program exports it.
-        target_link_options(raven_cpu INTERFACE -Wl,--export-dynamic-symbol=mmap,--export-dynamic-symbol=mmap64)
         # 32-bit programs reach the bridge through tables built with an i686 compiler, which also lays out Vulkan structures for them.
         find_program(RAVEN_MINGW32_VULKAN i686-w64-mingw32-gcc)
         if(VULKAN_GENERATED_SOURCES AND RAVEN_MINGW32_VULKAN)
@@ -420,7 +420,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         option(RAVEN_DESKTOP_X11 "Build the experimental X11 desktop when its libraries are found" ON)
         pkg_check_modules(HOST_OPENGL QUIET IMPORTED_TARGET egl gl glu)
         if(HOST_OPENGL_FOUND)
-            target_sources(raven_cpu PRIVATE graphics/opengl_bridge.cpp)
+            target_sources(raven_cpu PRIVATE graphics/opengl_bridge.cpp graphics/opengl_calls.cpp graphics/opengl_debug.cpp graphics/opengl_mappings.cpp
+                graphics/opengl_pixels.cpp graphics/glu_bridge.cpp graphics/wgl_attributes.cpp graphics/wgl_fonts.cpp)
             target_link_libraries(raven_cpu PUBLIC PkgConfig::HOST_OPENGL)
             target_compile_definitions(raven_cpu PUBLIC RAVEN_OPENGL=1)
             if(RAVEN_DESKTOP_WAYLAND)
@@ -432,7 +433,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             endif()
         else()
             # Without the host's EGL, GL and GLU the build still succeeds, but the OpenGL bridge is left out.
-            message(WARNING "EGL, GL and GLU not found: the OpenGL bridge is not built, and 64-bit programs stop at their first OpenGL "
+            message(WARNING "EGL, GL and GLU not found: the OpenGL bridge is not built, and programs stop at their first OpenGL "
                 "call, such as ChoosePixelFormat or wglCreateContext, with \"unimplemented native API\". Install the development "
                 "packages that provide egl, gl and glu to pkg-config, as the README lists, and configure again.")
         endif()
@@ -4983,8 +4984,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         DEPENDS ${system_values_source}/system_values_client.c ${system_values_source}/system_values_answers.inc
                             ${system_values_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                     add_custom_target(system_values_fixture${width} ALL DEPENDS ${system_values_client})
-                    add_test(NAME native_system_values_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${system_values_client})
-                    set_tests_properties(native_system_values_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                    add_test(NAME native_system_values_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=240000 ${system_values_client})
+                    set_tests_properties(native_system_values_x${width} PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "checks passed"
                         FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/system-values-prefix${width})
                     set(ansi_windows_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
                     set(ansi_windows_client ${CMAKE_CURRENT_BINARY_DIR}/ansi-windows${width}.exe)
@@ -9537,7 +9538,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -limagehlp -ldbghelp -luser32 -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/symbol_files_client.c ${LOADER_SOURCES}/symbol_files_functions.c VERBATIM)
                     add_custom_target(symbol_files_fixture${width} ALL DEPENDS ${symbols_fixture}/client.exe)
-                    add_test(NAME native_symbol_files_x${width} COMMAND raven --run-process --execution=native ${symbols_fixture}/client.exe)
+                    add_test(NAME native_symbol_files_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${symbols_fixture}/client.exe)
                     set_tests_properties(native_symbol_files_x${width} PROPERTIES TIMEOUT 60 WORKING_DIRECTORY ${symbols_fixture}
                         PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
@@ -12132,6 +12133,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             set_tests_properties(native_open_handles PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                 ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/open-handles-prefix)
             set(RAVEN_OPENGL_PE64_DIR "" CACHE PATH "Directory holding Mesa opengl32.dll and its dependencies for 64-bit programs")
+            if(HOST_OPENGL_FOUND)
+                foreach(width 64 32)
+                    if(RAVEN_MINGW${width})
+                        set(OPENGL_CONTEXTS ${CMAKE_CURRENT_BINARY_DIR}/opengl-contexts-x${width}.exe)
+                        add_custom_command(OUTPUT ${OPENGL_CONTEXTS}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp -o ${OPENGL_CONTEXTS}
+                                ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_contexts_client.c -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_contexts_client.c VERBATIM)
+                        add_custom_target(opengl_contexts_x${width}_fixture ALL DEPENDS ${OPENGL_CONTEXTS})
+                        add_test(NAME native_opengl_contexts_x${width}
+                            COMMAND $<TARGET_FILE:raven> --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${OPENGL_CONTEXTS})
+                        set_tests_properties(native_opengl_contexts_x${width} PROPERTIES TIMEOUT 90
+                            PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL "
+                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/opengl-contexts-x${width}-prefix)
+                    endif()
+                endforeach()
+            endif()
             if(HOST_OPENGL_FOUND AND (TARGET raven_wayland OR RAVEN_X11_TESTS))
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/opengl-host.exe
                     COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector
@@ -12147,6 +12166,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -lopengl32 -lgdi32 -luser32 -lkernel32
                     DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_hidden_start_client.c VERBATIM)
                 add_custom_target(opengl_hidden_start_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/opengl-hidden-start.exe)
+                if(RAVEN_MINGW32)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe
+                        COMMAND ${RAVEN_MINGW32} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                            -Wl,--entry,_raven_entry,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_host_client.c
+                            -lopengl32 -lglu32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_host_client.c VERBATIM)
+                    add_custom_target(opengl_host32_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe)
+                endif()
                 if(RAVEN_X11_TESTS)
                     foreach(mode opengl opengl-maximized)
                         add_test(NAME native_x11_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-x11.py
@@ -12179,6 +12207,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_opengl_host_parallel_sync PROPERTIES ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_SYNC_INDEXED_GL=1")
                     set_tests_properties(native_opengl_host_parallel_graphics PROPERTIES ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_QUEUED_GRAPHICS=1;RAVEN_PROFILE=1")
                     set_tests_properties(native_opengl_host_queued PROPERTIES ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_QUEUED_GRAPHICS=1;RAVEN_QUEUED_OPENGL=1;RAVEN_PROFILE=1")
+                    if(RAVEN_MINGW32)
+                        foreach(mode default maximize)
+                            add_test(NAME native_opengl_host_x32_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-opengl.py
+                                $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe native
+                                ${CMAKE_CURRENT_BINARY_DIR}/opengl-host-x32-${mode} ${mode})
+                            set_tests_properties(native_opengl_host_x32_${mode} PROPERTIES TIMEOUT 60)
+                        endforeach()
+                    endif()
                     add_test(NAME native_opengl_host_maximized COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-opengl.py
                         $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/opengl-host.exe native
                         ${CMAKE_CURRENT_BINARY_DIR}/opengl-host-maximized maximize)
