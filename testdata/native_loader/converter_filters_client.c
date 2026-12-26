@@ -569,3 +569,76 @@ static HRESULT WINAPI bag_read(IPropertyBag *self, LPCOLESTR name, VARIANT *valu
 static HRESULT WINAPI bag_write(IPropertyBag *self, LPCOLESTR name, VARIANT *value) { return (void)self, note(" writes \"%S\" %d %d", name, V_VT(value), (int)V_I4(value)), S_OK; }
 static IPropertyBagVtbl bag_table = {bag_query, bag_count, bag_count, bag_read, bag_write};
 static IPropertyBag bag = {&bag_table};
+
+static void tell_config(IAMStreamConfig *config)
+{
+	AM_MEDIA_TYPE *type = NULL;
+	int count = 7, size = 7;
+	HRESULT status = IAMStreamConfig_GetFormat(config, &type);
+	note(" format %x", (UINT)status);
+	if (SUCCEEDED(status) && type) {
+		tell_type(type);
+		free_type(type);
+	} else
+		note("\n");
+	status = IAMStreamConfig_GetNumberOfCapabilities(config, &count, &size);
+	note(" count %x %d %d\n", (UINT)status, count, size);
+	const int asked[] = {0, 1, 5, 200, -1};
+	for (int at = 0; at < ARRAYSIZE(asked); ++at) {
+		AUDIO_STREAM_CONFIG_CAPS caps;
+		FillMemory(&caps, sizeof caps, 0);
+		type = NULL;
+		status = IAMStreamConfig_GetStreamCaps(config, asked[at], &type, (BYTE *)&caps);
+		note(" caps %d %x", asked[at], (UINT)status);
+		note(" %08x %d %d %d", (UINT)caps.guid.Data1, (int)caps.MinimumChannels, (int)caps.MaximumChannels, (int)caps.ChannelsGranularity);
+		note(" %d %d %d", (int)caps.MinimumBitsPerSample, (int)caps.MaximumBitsPerSample, (int)caps.BitsPerSampleGranularity);
+		note(" %d %d %d", (int)caps.MinimumSampleFrequency, (int)caps.MaximumSampleFrequency, (int)caps.SampleFrequencyGranularity);
+		if (status == S_OK && type) {
+			tell_type(type);
+			free_type(type);
+		} else
+			note("\n");
+	}
+}
+
+static void tell_saved(IBaseFilter *filter)
+{
+	IPersistStream *saved = NULL;
+	IPersistPropertyBag *kept = NULL;
+	IStream *stream = NULL;
+	ULARGE_INTEGER size;
+	STATSTG state;
+	HGLOBAL memory;
+	size.QuadPart = 0xeeee;
+	IBaseFilter_QueryInterface(filter, &IID_IPersistStream, (void **)&saved);
+	IBaseFilter_QueryInterface(filter, &IID_IPersistPropertyBag, (void **)&kept);
+	if (!saved || !kept) {
+		note(" nothing saved\n");
+		return;
+	}
+	HRESULT status = IPersistStream_GetSizeMax(saved, &size);
+	note(" most %x %d", (UINT)status, (int)size.QuadPart);
+	note(" changed %x", (UINT)IPersistStream_IsDirty(saved));
+	CreateStreamOnHGlobal(NULL, TRUE, &stream);
+	status = IPersistStream_Save(saved, stream, TRUE);
+	note(" save %x", (UINT)status);
+	IStream_Stat(stream, &state, STATFLAG_NONAME);
+	GetHGlobalFromStream(stream, &memory);
+	const DWORD length = state.cbSize.LowPart;
+	const BYTE *const bytes = GlobalLock(memory);
+	note(" %d:", (int)length);
+	for (DWORD at = 0; at < length && at < 160; ++at)
+		note("%02x", bytes[at]);
+	GlobalUnlock(memory);
+	note(" changed %x\n", (UINT)IPersistStream_IsDirty(saved));
+	LARGE_INTEGER zero = {0};
+	IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
+	note(" load %x\n", (UINT)IPersistStream_Load(saved, stream));
+	IStream_Release(stream);
+	note(" bag new %x\n", (UINT)IPersistPropertyBag_InitNew(kept));
+	note(" bag save");
+	status = IPersistPropertyBag_Save(kept, &bag, TRUE, TRUE);
+	note(" %x\n", (UINT)status);
+	IPersistStream_Release(saved);
+	IPersistPropertyBag_Release(kept);
+}
