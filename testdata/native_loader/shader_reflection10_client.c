@@ -138,3 +138,57 @@ static void show(ID3D10ShaderReflection *own)
 	}
 	note("\n");
 }
+
+/* Which shape of the object each compiler answers with. */
+static void faces(void)
+{
+	static const GUID face11 = {0x8d536ca1, 0x0cca, 0x4956, {0xa8, 0x37, 0x78, 0x69, 0x63, 0x75, 0x55, 0x84}};
+	static const GUID face43 = {0x0a233719, 0x3960, 0x4578, {0x9d, 0x7c, 0x20, 0x3b, 0x8b, 0x1d, 0x9c, 0xc1}};
+	static const GUID face42 = {0x17f27486, 0xa342, 0x4d10, {0x88, 0x42, 0xab, 0x08, 0x74, 0xe7, 0xf6, 0x70}};
+	const struct { const char *name; const GUID *face; } all[] = {{"11", &face11}, {"43", &face43}, {"42", &face42}, {"10", &IID_ID3D10ShaderReflection},
+		{"10.1", &IID_ID3D10ShaderReflection1}, {"any", &IID_IUnknown}};
+	static const char *const libraries[] = {"d3dcompiler_47.dll", "d3dcompiler_43.dll", "d3dcompiler_42.dll", "d3dcompiler_41.dll", "d3dcompiler_40.dll", "d3dcompiler_39.dll",
+		"d3dcompiler_36.dll", "d3dcompiler_33.dll"};
+	for (int at = 0; at < ARRAYSIZE(libraries); ++at) {
+		const HMODULE library = LoadLibraryA(libraries[at]);
+		reflect_by_face reflect = (reflect_by_face)GetProcAddress(library, "D3DReflect");
+		const BOOL by_code = !reflect;
+		if (by_code)
+			reflect = (reflect_by_face)GetProcAddress(library, "D3DReflectCode");
+		note("%s %d %d:", libraries[at], !!library, by_code);
+		for (int face = 0; reflect && face < ARRAYSIZE(all); ++face) {
+			IUnknown *own = NULL;
+			note(" %s", all[face].name);
+			note(" %x", (UINT)reflect(reflected_code + reflected_places[1], (reflected_places[2] - reflected_places[1]) * 4, all[face].face, (void **)&own));
+			for (int other = 0; own && other < ARRAYSIZE(all); ++other) {
+				IUnknown *second = NULL;
+				note(SUCCEEDED(IUnknown_QueryInterface(own, all[other].face, (void **)&second)) ? "+" : "-");
+				if (second)
+					IUnknown_Release(second);
+			}
+			if (own)
+				IUnknown_Release(own);
+		}
+		note("\n");
+	}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const reflect_code reflect = (reflect_code)GetProcAddress(LoadLibraryA("d3d10.dll"), "D3D10ReflectShader");
+	faces();
+	for (int at = 0; at < ARRAYSIZE(reflected_shaders); ++at) {
+		ID3D10ShaderReflection *own = NULL;
+		note("shader %s", reflected_shaders[at].name);
+		note(" %x\n", (UINT)reflect(reflected_code + reflected_places[at], (reflected_places[at + 1] - reflected_places[at]) * 4, (void **)&own));
+		if (own) {
+			show(own);
+			ID3D10ShaderReflection_Release(own);
+		}
+	}
+	measured_end();
+}
