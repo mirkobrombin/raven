@@ -55,9 +55,15 @@ D3DFORMAT dds_pixels(const DWORD numbers[8])
 	return D3DFMT_UNKNOWN;
 }
 
+/* A side of a level; files may name more levels than there are sizes. */
+static UINT side_at(UINT side, UINT level)
+{
+	return level < 32 && side >> level ? side >> level : 1;
+}
+
 static size_t level_size(const image_file *file, UINT level)
 {
-	const UINT width = MAX(file->info.Width >> level, 1), height = MAX(file->info.Height >> level, 1), depth = MAX(file->info.Depth >> level, 1);
+	const UINT width = side_at(file->info.Width, level), height = side_at(file->info.Height, level), depth = side_at(file->info.Depth, level);
 	return (size_t)row_bytes(file->format, width) * row_count(file->format, height) * depth;
 }
 
@@ -81,7 +87,7 @@ static HRESULT open_dds(const BYTE *data, UINT size, image_file *out)
 		info->Depth = MIN(MAX(header.depth, 1), 1 << 12);
 		info->ResourceType = D3DRTYPE_VOLUMETEXTURE;
 	} else if (header.caps2 & DDS_CUBE) {
-		if ((header.caps2 & DDS_ALL_FACES) != DDS_ALL_FACES || info->Width != info->Height)
+		if ((header.caps2 & DDS_ALL_FACES) != DDS_ALL_FACES)
 			return D3DXERR_INVALIDDATA;
 		info->ResourceType = D3DRTYPE_CUBETEXTURE;
 	}
@@ -97,17 +103,14 @@ static HRESULT open_dds(const BYTE *data, UINT size, image_file *out)
 		out->bits += sizeof out->palette;
 		out->size -= sizeof out->palette;
 	}
-	/* A file cut short still gives the levels it holds. */
+	/* A file cut short gives nothing, not even the levels it holds. */
+	const size_t most = out->size / (info->ResourceType == D3DRTYPE_CUBETEXTURE ? 6 : 1);
 	size_t whole = 0;
-	UINT level = 0;
-	for (; level < MIN(info->MipLevels, 17); ++level) {
+	for (UINT level = 0; level < info->MipLevels; ++level) {
 		whole += level_size(out, level);
-		if (whole * (info->ResourceType == D3DRTYPE_CUBETEXTURE ? 6 : 1) > out->size)
-			break;
+		if (whole > most)
+			return D3DXERR_INVALIDDATA;
 	}
-	if (!level)
-		return D3DXERR_INVALIDDATA;
-	info->MipLevels = level;
 	return D3D_OK;
 }
 
@@ -123,9 +126,9 @@ BOOL image_level(const image_file *file, UINT face, UINT level, picture *out)
 	}
 	memset(out, 0, sizeof *out);
 	out->format = file->format;
-	out->width = out->whole_width = MAX(file->info.Width >> level, 1);
-	out->height = out->whole_height = MAX(file->info.Height >> level, 1);
-	out->depth = MAX(file->info.Depth >> level, 1);
+	out->width = out->whole_width = side_at(file->info.Width, level);
+	out->height = out->whole_height = side_at(file->info.Height, level);
+	out->depth = side_at(file->info.Depth, level);
 	out->row_pitch = level ? row_bytes(file->format, out->width) : file->row_pitch;
 	out->slice_pitch = out->row_pitch * row_count(file->format, out->height);
 	out->bits = (BYTE *)file->bits + face * whole + place;
@@ -465,6 +468,23 @@ static void spread_bits(image_file *out, UINT bits)
 	}
 }
 
+/* The codecs never tell that a bitmap has transparent pixels: it does when any pixel has something in the byte for it. */
+static BOOL has_alpha(IWICBitmapSource *source, UINT width, UINT height)
+{
+	const UINT pitch = width * 4;
+	BYTE *const row = width <= 1 << 16 ? ALLOC(pitch) : NULL;
+	BOOL found = FALSE;
+	for (UINT y = 0; row && !found && y < height; ++y) {
+		const WICRect line = {0, (INT)y, (INT)width, 1};
+		if (FAILED(IWICBitmapSource_CopyPixels(source, &line, pitch, pitch, row)))
+			break;
+		for (UINT x = 3; !found && x < pitch; x += 4)
+			found = row[x] != 0;
+	}
+	FREE(row);
+	return found;
+}
+
 /* An image the system's codecs know. */
 HRESULT open_coded(const BYTE *data, UINT size, BOOL pixels, D3DXIMAGE_FILEFORMAT kind, image_file *out)
 {
@@ -496,6 +516,20 @@ HRESULT open_coded(const BYTE *data, UINT size, BOOL pixels, D3DXIMAGE_FILEFORMA
 				bits = coded[index].bits;
 				result = IWICBitmapFrameDecode_QueryInterface(frame, &IID_IWICBitmapSource, (void **)&source);
 			}
+		/* Three bytes a pixel stay so in bitmaps alone. */
+		if (SUCCEEDED(result) && made == D3DFMT_R8G8B8 && kind != D3DXIFF_BMP && kind != D3DXIFF_DIB) {
+			IWICBitmapSource_Release(source);
+			source = NULL;
+			made = D3DFMT_X8R8G8B8;
+			result = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGR, (IWICBitmapSource *)frame, &source);
+		} else if (made == D3DFMT_X8R8G8B8 && kind == D3DXIFF_BMP && SUCCEEDED(result) && has_alpha(source, width, height))
+			made = D3DFMT_A8R8G8B8;
+		if (IsEqualGUID(&format, &GUID_WICPixelFormatBlackWhite) || IsEqualGUID(&format, &GUID_WICPixelFormat2bppGray) ||
+			IsEqualGUID(&format, &GUID_WICPixelFormat4bppGray)) {
+			made = D3DFMT_L8;
+			bits = 8;
+			result = WICConvertBitmapSource(&GUID_WICPixelFormat8bppGray, (IWICBitmapSource *)frame, &source);
+		}
 		if (made == D3DFMT_UNKNOWN) {
 			/* The deep forms PNG has become sixteen bits a channel, everything else eight. */
 			const BOOL deep = IsEqualGUID(&format, &GUID_WICPixelFormat48bppRGB) || IsEqualGUID(&format, &GUID_WICPixelFormat48bppBGR) ||

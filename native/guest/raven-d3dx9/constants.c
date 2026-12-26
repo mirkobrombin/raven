@@ -438,9 +438,10 @@ static const D3DXSHADER_TYPEINFO *type_at(const table *self, DWORD offset)
 	return offset + sizeof(D3DXSHADER_TYPEINFO) <= self->size ? (const void *)(self->data + offset) : NULL;
 }
 
+/* A text that goes on past the end of the table stops there: the copy has a zero behind it. */
 static const char *text_at(const table *self, DWORD offset)
 {
-	return offset < self->size && memchr(self->data + offset, 0, self->size - offset) ? (const char *)self->data + offset : NULL;
+	return offset < self->size ? (const char *)self->data + offset : NULL;
 }
 
 /* How many nodes stand below one of this type; 0 for a table that is not sound. */
@@ -526,7 +527,7 @@ HRESULT read_table(const void *data, UINT size, ID3DXConstantTable **out)
 	table *const self = ALLOC(sizeof *self);
 	if (!self)
 		return E_OUTOFMEMORY;
-	self->data = ALLOC(size);
+	self->data = ALLOC(size + 1);
 	if (self->data)
 		memcpy(self->data, data, size);
 	self->size = size;

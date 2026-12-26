@@ -74,6 +74,7 @@ typedef struct {
 } picture;
 
 const pixel_format *format_of(D3DFORMAT id);
+const BYTE *replacements_of(D3DFORMAT id);
 UINT row_bytes(const pixel_format *format, UINT width);
 UINT row_count(const pixel_format *format, UINT height);
 void read_pixels(const picture *from, UINT y, UINT z, D3DXVECTOR4 *out);
