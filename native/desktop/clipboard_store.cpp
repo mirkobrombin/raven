@@ -252,3 +252,82 @@ void ClipboardStore::discard(const ClipboardState &before, const ClipboardState 
 			::unlink(bytes_path(entry.serial).c_str());
 	}
 }
+
+void ClipboardStore::with(const std::function<bool(ClipboardState &)> &use)
+{
+	const std::lock_guard held(lock);
+	open();
+	if (file < 0) {
+		const auto before = own;
+		use(own);
+		discard(before, own);
+		return;
+	}
+	const StoreLock guard;
+	ClipboardState state;
+	if (auto bytes = read_all(file); !bytes.empty()) {
+		Reader reader(std::move(bytes));
+		every_field(state, reader);
+		reader.list(state.listeners);
+		reader.list(state.formats);
+	}
+	const auto before = state;
+	const bool cleaned = clean(state);
+	if (!use(state) && !cleaned)
+		return;
+	Writer writer;
+	every_field(state, writer);
+	writer.list(state.listeners);
+	writer.list(state.formats);
+	if (write_all(file, writer.bytes))
+		discard(before, state);
+}
+
+ClipboardState ClipboardStore::look()
+{
+	ClipboardState copy;
+	with([&](ClipboardState &state) {
+		copy = state;
+		return false;
+	});
+	return copy;
+}
+
+uint64_t ClipboardStore::keep(ClipboardState &state, std::span<const uint8_t> bytes)
+{
+	const uint64_t serial = state.last_serial + 1;
+	if (file < 0) {
+		own_bytes.emplace_back(serial, std::vector<uint8_t>(bytes.begin(), bytes.end()));
+	} else {
+		const auto path = bytes_path(serial);
+		const int target = ::open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
+		if (target < 0)
+			return 0;
+		const bool written = write_all(target, bytes);
+		::close(target);
+		if (!written) {
+			::unlink(path.c_str());
+			return 0;
+		}
+	}
+	state.last_serial = serial;
+	return serial;
+}
+
+std::optional<std::vector<uint8_t>> ClipboardStore::bytes(uint64_t serial)
+{
+	if (file < 0) {
+		for (const auto &kept : own_bytes)
+			if (kept.first == serial)
+				return kept.second;
+		return std::nullopt;
+	}
+	const int source = ::open(bytes_path(serial).c_str(), O_RDONLY | O_CLOEXEC);
+	if (source < 0)
+		return std::nullopt;
+	auto bytes = read_all(source);
+	::close(source);
+	return bytes;
+}
+
+}
