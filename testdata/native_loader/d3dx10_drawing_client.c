@@ -667,3 +667,37 @@ static void devices(void)
 	note("unset %x ", result);
 	show_state("state");
 }
+
+__declspec(dllexport) void raven_entry(void)
+{
+	HRESULT (WINAPI *const create)(IDXGIAdapter *, D3D10_DRIVER_TYPE, HMODULE, UINT, D3D10_FEATURE_LEVEL1, UINT, ID3D10Device1 **) =
+		(void *)GetProcAddress(LoadLibraryA("d3d10_1.dll"), "D3D10CreateDevice1");
+	HRESULT result = create(NULL, KIND, NULL, 0, D3D10_FEATURE_LEVEL_10_1, D3D10_1_SDK_VERSION, (ID3D10Device1 **)&device);
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	note("device %x\n", result);
+	if (SUCCEEDED(result)) {
+		ID3DX10Sprite *sprite = UNTOUCHED;
+		prepare();
+		result = D3DX10CreateSprite(NULL, 0, &sprite);
+		note("no device %x %d", result, sprite == UNTOUCHED);
+		result = D3DX10CreateSprite(device, 0, NULL);
+		note(" nowhere %x", result);
+		start();
+		result = D3DX10CreateSprite(device, 0, &sprite);
+		note(" made %x ", result);
+		show_state("then");
+		if (SUCCEEDED(result)) {
+			refusals(sprite);
+			states(sprite);
+			pictures();
+			note("sprite left %d\n", CALL(sprite, Release));
+			counts();
+		}
+		effects();
+		devices();
+	}
+	measured_end();
+}
