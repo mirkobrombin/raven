@@ -96,3 +96,46 @@ void NativeWindows::set_control_panel(ControlPanel panel)
 	control_panel = std::move(panel);
 	apply_panel();
 }
+
+// What the runtime itself goes by: the sizes of the frame's parts, the double click, the buttons and the caret.
+void NativeWindows::apply_panel()
+{
+	const auto number = [&](uint32_t action) { return int32_t(panel_number(*setting_changed(action))); };
+	auto metrics = objects.nonclient_metrics();
+	// Neither a frame nor a bar has a size that hides the window; a value that no control panel offers is brought into reach.
+	const auto length = [&](const char16_t *name, int32_t least) { return std::clamp(panel_length(name), least, 200); };
+	metrics.frame_x = metrics.dialog_x + length(u"BorderWidth", 0) + length(u"PaddedBorderWidth", 0);
+	metrics.frame_y = metrics.dialog_y + length(u"BorderWidth", 0) + length(u"PaddedBorderWidth", 0);
+	metrics.button_x = length(u"CaptionWidth", 8);
+	metrics.button_y = length(u"CaptionHeight", 8);
+	metrics.caption = metrics.button_y + 1;
+	metrics.small_button_x = length(u"SmCaptionWidth", 8);
+	metrics.small_button_y = length(u"SmCaptionHeight", 8);
+	metrics.small_caption = metrics.small_button_y + 1;
+	metrics.menu_button = length(u"MenuWidth", 8);
+	metrics.menu = length(u"MenuHeight", 8) + 1;
+	metrics.scroll_width = length(u"ScrollWidth", 8);
+	metrics.scroll_height = length(u"ScrollHeight", 8);
+	metrics.icon_spacing_x = length(u"IconSpacing", 32);
+	metrics.icon_spacing_y = length(u"IconVerticalSpacing", 32);
+	metrics.arrange = panel_length(u"MinArrange");
+	metrics.double_click_x = number(0x1d);
+	metrics.double_click_y = number(0x1e);
+	metrics.drag_x = number(0x4c);
+	metrics.drag_y = number(0x4d);
+	metrics.menus_to_the_left = number(0x1c) != 0;
+	metrics.show_sounds = number(0x39) != 0;
+	metrics.swapped_buttons = number(0x21) != 0;
+	objects.set_nonclient_metrics(metrics);
+	double_click_time = std::min(number(0x20) > 0 ? uint32_t(number(0x20)) : 500U, 5000U);
+	if (system_table)
+		set_system_table(system_table);
+}
+
+// WM_SETTINGCHANGE to every window, naming the part of the registry that changed when it is one of its own.
+void NativeWindows::tell_setting(uint32_t action, std::u16string_view part)
+{
+	const auto name = scratch_allocate((part.size() + 1) * 2);
+	process.write_memory(name, registry_text(part));
+	send_to_all(0x1a, action, name, std::chrono::seconds(1));
+}
