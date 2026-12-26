@@ -181,3 +181,100 @@ static void lists(void)
 	note("program: tls %d flags %x count %d reason %d room %d %d parent %d started %d\n", (SHORT)own.tls, (UINT)own.flags, (SHORT)own.count, (int)own.reason,
 		own.full.room - own.full.length, own.name.room - own.name.length, own.parent != NULL, own.start.Flink != NULL);
 }
+
+static void CALLBACK heard(ULONG reason, const notice *told, void *context)
+{
+	const library *const entry = named("lz32.dll");
+	char name[64];
+	int at = 0;
+	for (; at < told->name->length / 2 && at < 63; ++at)
+		name[at] = (char)told->name->text[at];
+	name[at] = 0;
+	if (lstrcmpiA(name, "lz32.dll"))
+		return;
+	note("  heard %d", (int)reason);
+	note(" by %d", (int)(INT_PTR)context);
+	note(": flags %x", (UINT)told->flags);
+	note(" %s", name);
+	note(" size %d", told->size == (told->base ? ((const IMAGE_NT_HEADERS *)((const BYTE *)told->base + ((const IMAGE_DOS_HEADER *)told->base)->e_lfanew))->OptionalHeader.SizeOfImage : 0));
+	note(" base %d", told->base == (void *)GetModuleHandleA("lz32.dll"));
+	note(" listed %d", entry != NULL);
+	if (entry)
+		{
+			note(" same %d", &entry->full == told->full || entry->full.text == told->full->text);
+			note(" %d", entry->name.text == told->name->text);
+			note(" flags %x", (UINT)entry->flags);
+			note(" started %d", place(&list->start, offsetof(library, start), "lz32.dll") >= 0);
+		}
+	note("\n");
+}
+
+static void notices(void)
+{
+	void *first = (void *)1, *second = (void *)1;
+	const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	watch = (void *)GetProcAddress(ntdll, "LdrRegisterDllNotification");
+	forget = (void *)GetProcAddress(ntdll, "LdrUnregisterDllNotification");
+	note("no listener %x", (UINT)watch(0, NULL, NULL, &first));
+	note(" %d", first == (void *)1);
+	note("\n");
+	note("no cookie %x\n", (UINT)watch(0, heard, NULL, NULL));
+	note("flags %x", (UINT)watch(1, heard, NULL, &first));
+	note(" %d", first == (void *)1);
+	note("\n");
+	note("one %x\n", (UINT)watch(0, heard, (void *)1, &first));
+	note("two %x\n", (UINT)watch(0, heard, (void *)2, &second));
+	HMODULE library_one = LoadLibraryW(L"lz32.dll");
+	note("loaded %d\n", library_one != NULL);
+	show("lz32.dll");
+	LoadLibraryW(L"lz32.dll");
+	show("lz32.dll");
+	FreeLibrary(library_one);
+	note("freed once %d\n", named("lz32.dll") != NULL);
+	FreeLibrary(library_one);
+	note("freed twice %d\n", named("lz32.dll") != NULL);
+	note("forgotten %x\n", (UINT)forget(first));
+	note("again %x\n", (UINT)forget(first));
+	note("none %x\n", (UINT)forget(NULL));
+	library_one = LoadLibraryExW(L"lz32.dll", NULL, DONT_RESOLVE_DLL_REFERENCES);
+	note("only mapped %d\n", library_one != NULL);
+	show("lz32.dll");
+	FreeLibrary(library_one);
+	library_one = LoadLibraryExW(L"lz32.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+	note("data %d", library_one != NULL);
+	note(" %d", named("lz32.dll") != NULL);
+	note("\n");
+	FreeLibrary(library_one);
+	note("forgotten %x\n", (UINT)forget(second));
+	library_one = LoadLibraryW(L"lz32.dll");
+	note("silence %d\n", library_one != NULL);
+}
+
+/* A library that a program takes out of the lists, as some hide theirs, is still found by its address and freed. */
+static void hidden(void)
+{
+	library *const entry = (library *)named("lz32.dll");
+	if (!entry)
+		return;
+	const HMODULE base = (HMODULE)entry->base;
+	LIST_ENTRY *const links[] = {&entry->load, &entry->memory, &entry->start};
+	for (int at = 0; at < 3; ++at) {
+		links[at]->Flink->Blink = links[at]->Blink;
+		links[at]->Blink->Flink = links[at]->Flink;
+	}
+	note("hidden %d", named("lz32.dll") == NULL);
+	note(" by address %d", GetProcAddress(base, "LZCopy") != NULL);
+	note("\n");
+	const HMODULE other = LoadLibraryW(L"version.dll");
+	note("another %d", other != NULL);
+	note(" listed %d", named("version.dll") != NULL);
+	note("\n");
+	for (int at = 0; at < 3; ++at) {
+		links[at]->Flink->Blink = links[at];
+		links[at]->Blink->Flink = links[at];
+	}
+	note("back %d\n", named("lz32.dll") != NULL);
+	note("freed %d", FreeLibrary(base));
+	note(" %d", named("lz32.dll") != NULL);
+	note("\n");
+}
