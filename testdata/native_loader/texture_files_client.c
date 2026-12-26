@@ -307,3 +307,62 @@ static void WINAPI tell_flat(D3DXVECTOR4 *out, const D3DXVECTOR2 *place, const D
 	(void)own;
 	*out = (D3DXVECTOR4){place->x, place->y, texel->x, texel->y};
 }
+
+/* Textures a program's function fills. */
+static void filled(void)
+{
+	for (int kind = 0; kind < 2; ++kind) {
+		IDirect3DCubeTexture9 *cube;
+		IDirect3DDevice9_CreateCubeTexture(device, 4, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &cube, NULL);
+		note("cube %d", kind);
+		note(": %x", (UINT)D3DXFillCubeTexture(cube, tell_place, &kind));
+		note_texture((IDirect3DBaseTexture9 *)cube, TRUE);
+		for (UINT face = 0; face < 6; ++face) {
+			D3DLOCKED_RECT locked;
+			IDirect3DCubeTexture9_LockRect(cube, face, 0, &locked, NULL, D3DLOCK_READONLY);
+			note(" %x", *(DWORD *)locked.pBits);
+			IDirect3DCubeTexture9_UnlockRect(cube, face, 0);
+		}
+		note("\n");
+		IDirect3DCubeTexture9_Release(cube);
+	}
+	static const struct { D3DFORMAT format; DWORD usage; D3DPOOL pool; } kinds[] = {{D3DFMT_A8R8G8B8, 0, D3DPOOL_SYSTEMMEM}, {D3DFMT_A8R8G8B8, 0, D3DPOOL_DEFAULT},
+		{D3DFMT_R5G6B5, 0, D3DPOOL_SCRATCH}, {D3DFMT_A8L8, 0, D3DPOOL_SCRATCH}, {D3DFMT_DXT1, 0, D3DPOOL_SCRATCH}, {D3DFMT_D16_LOCKABLE, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT},
+		{D3DFMT_D24S8, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT}, {D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT}};
+	for (int at = 0; at < ARRAYSIZE(kinds); ++at) {
+		IDirect3DTexture9 *texture = NULL;
+		note("fill %d", at);
+		note(" %x", (UINT)IDirect3DDevice9_CreateTexture(device, 8, 8, 1, kinds[at].usage, kinds[at].format, kinds[at].pool, &texture, NULL));
+		note(":");
+		if (texture) {
+			note(" %x", (UINT)D3DXFillTexture(texture, tell_flat, NULL));
+			note_texture((IDirect3DBaseTexture9 *)texture, kinds[at].pool != D3DPOOL_DEFAULT);
+			IDirect3DTexture9_Release(texture);
+		}
+		note("\n");
+	}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	IDirect3D9 *const direct3d = Direct3DCreate9(D3D_SDK_VERSION);
+	const HWND window = CreateWindowExA(0, "STATIC", "text", WS_OVERLAPPED, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+	D3DPRESENT_PARAMETERS presented = {.Windowed = TRUE, .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = window, .BackBufferWidth = 64, .BackBufferHeight = 64};
+	HRESULT status = IDirect3D9_CreateDevice(direct3d, 0, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &presented, &device);
+	if (FAILED(status))
+		status = IDirect3D9_CreateDevice(direct3d, 0, D3DDEVTYPE_NULLREF, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &presented, &device);
+	note("device %x\n", (UINT)status);
+	if (device) {
+		short_files();
+		filters();
+		skipped_levels();
+		odd_cubes();
+		own_levels();
+		filled();
+	}
+	measured_end();
+}
