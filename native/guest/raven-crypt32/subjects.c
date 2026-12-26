@@ -171,3 +171,85 @@ BOOL WINAPI CryptSIPCreateIndirectData(SIP_SUBJECTINFO *subject, DWORD *size, SI
 	const pCryptSIPCreateIndirectData create = (pCryptSIPCreateIndirectData)function_for(CALL_CREATE, subject->pgSubjectType);
 	return create ? create(subject, size, data) : refuse(TRUST_E_SUBJECT_FORM_UNKNOWN);
 }
+
+BOOL WINAPI CryptSIPVerifyIndirectData(SIP_SUBJECTINFO *subject, SIP_INDIRECT_DATA *data)
+{
+	if (!names_kind(subject))
+		return FALSE;
+	const pCryptSIPVerifyIndirectData verify = (pCryptSIPVerifyIndirectData)function_for(CALL_VERIFY, subject->pgSubjectType);
+	return verify ? verify(subject, data) : refuse(TRUST_E_SUBJECT_FORM_UNKNOWN);
+}
+
+BOOL WINAPI CryptSIPRemoveSignedDataMsg(SIP_SUBJECTINFO *subject, DWORD index)
+{
+	if (!names_kind(subject))
+		return FALSE;
+	const pCryptSIPRemoveSignedDataMsg remove = (pCryptSIPRemoveSignedDataMsg)function_for(CALL_REMOVE, subject->pgSubjectType);
+	return remove ? remove(subject, index) : refuse(TRUST_E_SUBJECT_FORM_UNKNOWN);
+}
+
+/* ---- the kinds that are registered ---- */
+
+BOOL WINAPI CryptSIPAddProvider(SIP_ADD_NEWPROVIDER *provider)
+{
+	if (!provider || provider->cbStruct < sizeof *provider || !provider->pgSubject || !provider->pwszDLLFileName || !provider->pwszGetFuncName ||
+		!provider->pwszPutFuncName || !provider->pwszCreateFuncName || !provider->pwszVerifyFuncName || !provider->pwszRemoveFuncName)
+		return refuse(ERROR_INVALID_PARAMETER);
+	const WCHAR *const names[] = {provider->pwszGetFuncName, provider->pwszPutFuncName, provider->pwszCreateFuncName, provider->pwszVerifyFuncName,
+		provider->pwszRemoveFuncName, provider->pwszIsFunctionName, provider->pwszIsFunctionNameFmt2};
+	for (int call = 0; call < (int)ARRAYSIZE(names); ++call) {
+		WCHAR path[PATH_ROOM];
+		HKEY key;
+		if (!names[call])
+			continue;
+		kind_key(path, call, provider->pgSubject);
+		const LSTATUS status = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL);
+		if (status)
+			return refuse(status);
+		const BOOL done = put_text(key, L"Dll", provider->pwszDLLFileName) && put_text(key, L"FuncName", names[call]);
+		RegCloseKey(key);
+		if (!done)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Every call of the kind goes, and one that was not there is told as a failure after that. */
+BOOL WINAPI CryptSIPRemoveProvider(GUID *kind)
+{
+	LSTATUS failure = ERROR_SUCCESS;
+	if (!kind)
+		return refuse(ERROR_INVALID_PARAMETER);
+	for (int call = 0; call < CALL_COUNT; ++call) {
+		WCHAR path[PATH_ROOM];
+		kind_key(path, call, kind);
+		const LSTATUS status = RegDeleteKeyW(HKEY_LOCAL_MACHINE, path);
+		if (status)
+			failure = status;
+	}
+	return !failure || refuse(failure);
+}
+
+/* The calls of a kind are the ones that hand over: the library itself is loaded when one is made. */
+BOOL WINAPI CryptSIPLoad(const GUID *kind, DWORD flags, SIP_DISPATCH_INFO *dispatch)
+{
+	WCHAR path[PATH_ROOM];
+	HKEY key;
+	if (!kind || flags || !dispatch)
+		return refuse(ERROR_INVALID_PARAMETER);
+	if (!IsEqualGUID(kind, &kind_program)) {
+		kind_key(path, CALL_GET, kind);
+		if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key))
+			return refuse(TRUST_E_SUBJECT_FORM_UNKNOWN);
+		RegCloseKey(key);
+	}
+	dispatch->hSIP = NULL;
+	dispatch->pfGet = CryptSIPGetSignedDataMsg;
+	dispatch->pfPut = CryptSIPPutSignedDataMsg;
+	dispatch->pfCreate = CryptSIPCreateIndirectData;
+	dispatch->pfVerify = CryptSIPVerifyIndirectData;
+	dispatch->pfRemove = CryptSIPRemoveSignedDataMsg;
+	return TRUE;
+}
+
+/* ---- which kind a file is ---- */
