@@ -1290,6 +1290,7 @@
         "native/guest/raven-concrt/older-x64.def",
         "native/guest/raven-concrt/older-x86.def",
         "native/guest/raven-concrt/older.cpp",
+        "native/guest/raven-concrt/older_agents.cpp",
         "native/guest/raven-concrt/reversed_bytes.inc",
         "native/guest/raven-concrt/tasks.cpp",
         "native/guest/raven-crt/ucrtbase_compressed.c",
