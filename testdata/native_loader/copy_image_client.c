@@ -80,3 +80,90 @@ static void tell(HBITMAP picture, BOOL pixels)
 	HeapFree(GetProcessHeap(), 0, bits);
 	DeleteDC(canvas);
 }
+
+static void copy(WORD depth, BOOL section, BOOL down, BOOL grey, UINT flags, int width, int height)
+{
+	const HBITMAP from = make(depth, section, down, grey);
+	SetLastError(0xbeef);
+	const HBITMAP made = CopyImage(from, IMAGE_BITMAP, width, height, flags);
+	const DWORD error = GetLastError();
+	note("%s%s%s of %d", section ? "section" : "bitmap", down ? " down" : "", grey ? " grey" : "", depth);
+	note(" with %x to %dx%d:", flags, width, height);
+	note(" %d %lu %d", made != NULL, made ? 0 : error, made == from);
+	if (made)
+		tell(made, TRUE);
+	note(" from");
+	tell(from, FALSE);
+	note("\n");
+	if (made && made != from)
+		DeleteObject(made);
+	DeleteObject(from);
+}
+
+static void show_icons(void)
+{
+	static const int sizes[][2] = {{0, 0}, {0, 20}, {20, 0}, {16, 16}, {48, 48}, {32, 32}, {-5, 7}};
+	static const UINT flags[] = {0, LR_MONOCHROME, LR_COPYRETURNORG, LR_COPYFROMRESOURCE, LR_DEFAULTSIZE, LR_CREATEDIBSECTION, LR_SHARED};
+	for (int kind = IMAGE_ICON; kind <= IMAGE_CURSOR; ++kind) {
+		const HANDLE from = kind == IMAGE_ICON ? (HANDLE)LoadIconW(NULL, (const WCHAR *)IDI_APPLICATION) : (HANDLE)LoadCursorW(NULL, (const WCHAR *)IDC_ARROW);
+		for (int flag = 0; flag < ARRAYSIZE(flags); ++flag)
+			for (int size = 0; size < ARRAYSIZE(sizes); ++size) {
+				const HANDLE made = CopyImage(from, kind, sizes[size][0], sizes[size][1], flags[flag]);
+				ICONINFO about = {0};
+				note("kind %d with %x to %dx%d:", kind, flags[flag], sizes[size][0], sizes[size][1]);
+				note(" %d", made != NULL);
+				if (made)
+					{
+						note(" %d", made == from);
+						note(" %d", GetIconInfo(made, &about));
+					}
+				BITMAP mask = {0}, colour = {0};
+				if (about.hbmMask)
+					GetObjectW(about.hbmMask, sizeof mask, &mask);
+				if (about.hbmColor)
+					GetObjectW(about.hbmColor, sizeof colour, &colour);
+				note(" %d %ldx%ld", about.fIcon, mask.bmWidth, mask.bmHeight);
+				note(" %d %ldx%ld", mask.bmBitsPixel, colour.bmWidth, colour.bmHeight);
+				note(" %d\n", colour.bmBitsPixel);
+				DeleteObject(about.hbmMask);
+				DeleteObject(about.hbmColor);
+				if (made && made != from)
+					DestroyIcon(made);
+			}
+	}
+}
+
+void raven_entry(void)
+{
+	static const WORD depths[] = {1, 4, 8, 16, 24, 32};
+	static const UINT flags[] = {0, LR_MONOCHROME, LR_CREATEDIBSECTION, LR_CREATEDIBSECTION | LR_MONOCHROME, LR_COPYRETURNORG, LR_COPYDELETEORG, LR_COPYFROMRESOURCE,
+		LR_DEFAULTSIZE, LR_COPYRETURNORG | LR_COPYDELETEORG, LR_COPYRETURNORG | LR_CREATEDIBSECTION, LR_COPYRETURNORG | LR_MONOCHROME, LR_SHARED};
+	static const int sizes[][2] = {{0, 0}, {5, 3}, {10, 0}, {0, 9}, {3, 2}, {-5, 3}};
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	for (int depth = 0; depth < ARRAYSIZE(depths); ++depth)
+		for (int flag = 0; flag < ARRAYSIZE(flags); ++flag)
+			for (int size = 0; size < ARRAYSIZE(sizes); ++size) {
+				copy(depths[depth], TRUE, FALSE, FALSE, flags[flag], sizes[size][0], sizes[size][1]);
+				if (depths[depth] == 1) {
+					copy(1, TRUE, FALSE, TRUE, flags[flag], sizes[size][0], sizes[size][1]);
+					copy(1, FALSE, FALSE, FALSE, flags[flag], sizes[size][0], sizes[size][1]);
+				}
+				if (depths[depth] == 32) {
+					copy(32, FALSE, FALSE, FALSE, flags[flag], sizes[size][0], sizes[size][1]);
+					copy(32, TRUE, TRUE, FALSE, flags[flag], sizes[size][0], sizes[size][1]);
+				}
+			}
+	show_icons();
+	SetLastError(0xbeef);
+	const HANDLE nothing = CopyImage(NULL, IMAGE_BITMAP, 0, 0, 0);
+	note("nothing %d", nothing != NULL);
+	note(" %lu\n", GetLastError());
+	SetLastError(0xbeef);
+	const HANDLE wrong = CopyImage((HANDLE)1, 7, 0, 0, 0);
+	note("wrong %d", wrong != NULL);
+	note(" %lu\n", GetLastError());
+	measured_end();
+}
