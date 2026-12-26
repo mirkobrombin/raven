@@ -8,7 +8,7 @@
 
 typedef struct {
 	IMediaDet face;
-	LONG references;
+	joint joint;
 	/* The filter that is looked at, and the file it was made for, if any. */
 	IBaseFilter *filter;
 	BSTR file;
@@ -119,27 +119,23 @@ static HRESULT open_file(detector *self, const WCHAR *path)
 
 /* ---- identity ---- */
 
-static ULONG reference_detector(detector *self) { return InterlockedIncrement(&self->references); }
+static HRESULT query_detector(detector *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+static ULONG reference_detector(detector *self) { return reference_joint(&self->joint); }
+static ULONG release_detector(detector *self) { return release_joint(&self->joint); }
 
-static ULONG release_detector(detector *self)
+static HRESULT find_in_detector(void *owner, REFIID iid, void **out)
 {
-	const ULONG left = InterlockedDecrement(&self->references);
-	if (!left) {
-		forget(self);
-		LocalFree(self);
-	}
-	return left;
+	detector *const mine = owner;
+	if (!same(iid, &IID_IMediaDet))
+		return E_NOINTERFACE;
+	*out = &mine->face;
+	return reference_detector(mine), S_OK;
 }
 
-static HRESULT query_detector(detector *self, REFIID iid, void **out)
+static void destroy_detector(void *owner)
 {
-	if (!out)
-		return E_POINTER;
-	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IMediaDet) ? self : NULL;
-	if (!*out)
-		return E_NOINTERFACE;
-	reference_detector(self);
-	return S_OK;
+	forget(owner);
+	LocalFree(owner);
 }
 
 FACE_OF(detector, IMediaDet, face, query_detector, reference_detector, release_detector)
@@ -475,13 +471,10 @@ static IMediaDetVtbl face_table = {face_query, face_reference, face_release, fac
 HRESULT new_detector(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
 	detector *const made = LocalAlloc(LPTR, sizeof *made);
-	HRESULT status;
-	(void)identity, (void)outer;
+	(void)identity;
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->face.lpVtbl = &face_table;
-	made->references = 1;
-	status = query_detector(made, iid, out);
-	release_detector(made);
-	return status;
+	open_joint(&made->joint, made, outer, find_in_detector, destroy_detector);
+	return hand_out(&made->joint, iid, out);
 }
