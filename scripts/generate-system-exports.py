@@ -87,7 +87,7 @@ NAMES_ONLY = {"ravenhost": ["RavenFontClose", "RavenFontGlyphs", "RavenFontInfo"
                             "RavenShaderRequest", "RavenShaderResult", "RavenShaderRelease",
                             "RavenGrantPath", "RavenOpenAddress", "RavenInputContext", "RavenInputMethodOpen", "RavenInputPlace", "RavenInputRestart", "RavenComposeMail", "RavenComputeEvent", "RavenSandboxRead", "RavenSandboxWrite", "RavenSandboxLog", "RavenSnapshotList", "RavenSnapshotTake", "RavenSnapshotRestore", "RavenSnapshotDelete", "RavenHostOpen", "RavenHostApps", "RavenAppList", "RavenAppDiscard",
                             "RavenAudioOpen", "RavenAudioSetEvent", "RavenAudioStart", "RavenAudioStop", "RavenAudioReset", "RavenAudioClose", "RavenLinkMap", "RavenLinkWait", "RavenLinkWake", "RavenMetafileClose", "RavenMetafileCreate", "RavenEmbedWindow", "RavenNotify", "RavenInputRead", "RavenGamepadRead", "RavenGamepadRumble", "RavenWmaDecode",
-                            "RavenActivationUri", "RavenCreateSharedVisual", "RavenPublishPackage", "RavenReadKeyFile", "RavenVerifyPackageSignature", "RavenWebSocketWork", "RavenWinRTClassLibrary", "RavenWriteKeyFile"]}
+                            "RavenActivationUri", "RavenClipboardEmpty", "RavenClipboardFind", "RavenClipboardHold", "RavenClipboardOpen", "RavenClipboardPut", "RavenClipboardRead", "RavenClipboardRendering", "RavenCreateSharedVisual", "RavenPublishPackage", "RavenReadKeyFile", "RavenVerifyPackageSignature", "RavenWebSocketWork", "RavenWinRTClassLibrary", "RavenWriteKeyFile"]}
 # win32u.dll, the calls into the window manager's kernel side, has no import library in mingw-w64: the private calls programs look up.
 NAMES_ONLY["win32u"] = ["NtCreateCompositionInputSink"]
 # atlthunk.dll, the window procedure thunks of Windows 10, has no import library in mingw-w64; its four functions are listed here.
@@ -121,7 +121,56 @@ COMBASE_WORDS.update({
     3, "RoReportFailedDelegate": 2, "RoReportUnhandledError": 1, "RoResolveRestrictedErrorInfoReference": 2,
     "RoRevokeActivationFactories": 1, "RoTransformError": 3, "RoTransformErrorW": 4, "RoUnregisterForApartmentShutdown":
     1})
-NAMES_ONLY["combase"] = sorted(COMBASE_WORDS)
+# What ole32.dll and combase.dll both export; the words of its arguments are those of ole32.dll.
+COMBASE_WITH_OLE32 = """
+    CLIPFORMAT_UserFree CLIPFORMAT_UserFree64 CLIPFORMAT_UserMarshal CLIPFORMAT_UserMarshal64 CLIPFORMAT_UserSize CLIPFORMAT_UserSize64
+    CLIPFORMAT_UserUnmarshal CLIPFORMAT_UserUnmarshal64 CLSIDFromOle1Class CLSIDFromProgID CLSIDFromProgIDEx CoAddRefServerProcess
+    CoAllowUnmarshalerCLSID CoCancelCall CoCopyProxy CoCreateInstanceEx CoCreateInstanceFromApp CoCreateObjectInContext CoDeactivateObject
+    CoDecodeProxy CoDisableCallCancellation CoDisconnectContext CoDisconnectObject CoEnableCallCancellation CoFileTimeNow
+    CoFreeUnusedLibraries CoFreeUnusedLibrariesEx CoGetActivationState CoGetApartmentID CoGetCallContext CoGetCallState CoGetCallerTID
+    CoGetCancelObject CoGetClassObject CoGetClassVersion CoGetContextToken CoGetCurrentLogicalThreadId CoGetCurrentProcess
+    CoGetDefaultContext CoGetInstanceFromFile CoGetInstanceFromIStorage CoGetInterfaceAndReleaseStream CoGetMarshalSizeMax CoGetModuleType
+    CoGetObjectContext CoGetPSClsid CoGetProcessIdentifier CoGetStandardMarshal CoGetStdMarshalEx CoGetSystemSecurityPermissions
+    CoGetTreatAsClass CoImpersonateClient CoInitializeSecurity CoInitializeWOW CoInvalidateRemoteMachineBindings CoIsHandlerConnected
+    CoIsOle1Class CoLockObjectExternal CoMarshalHresult CoMarshalInterThreadInterfaceInStream CoMarshalInterface CoPopServiceDomain
+    CoPushServiceDomain CoQueryAuthenticationServices CoQueryClientBlanket CoQueryProxyBlanket CoReactivateObject CoRegisterActivationFilter
+    CoRegisterClassObject CoRegisterInitializeSpy CoRegisterMallocSpy CoRegisterMessageFilter CoRegisterPSClsid CoRegisterSurrogate
+    CoRegisterSurrogateEx CoReleaseMarshalData CoReleaseServerProcess CoResumeClassObjects CoRetireServer CoRevertToSelf CoRevokeClassObject
+    CoRevokeInitializeSpy CoRevokeMallocSpy CoSetCancelObject CoSetProxyBlanket CoSuspendClassObjects CoSwitchCallContext CoTestCancel
+    CoTreatAsClass CoUnloadingWOW CoUnmarshalHresult CoUnmarshalInterface CoVrfCheckThreadState CoVrfGetThreadState CoVrfReleaseThreadState
+    CoWaitForMultipleHandles CoWaitForMultipleObjects CreateErrorInfo CreateStreamOnHGlobal DcomChannelSetHResult DllDebugObjectRPCHook
+    EnableHookObject FreePropVariantArray GetHGlobalFromStream GetHookInterface HACCEL_UserFree HACCEL_UserFree64 HACCEL_UserMarshal
+    HACCEL_UserMarshal64 HACCEL_UserSize HACCEL_UserSize64 HACCEL_UserUnmarshal HACCEL_UserUnmarshal64 HBITMAP_UserFree HBITMAP_UserFree64
+    HBITMAP_UserMarshal HBITMAP_UserMarshal64 HBITMAP_UserSize HBITMAP_UserSize64 HBITMAP_UserUnmarshal HBITMAP_UserUnmarshal64
+    HBRUSH_UserFree HBRUSH_UserFree64 HBRUSH_UserMarshal HBRUSH_UserMarshal64 HBRUSH_UserSize HBRUSH_UserSize64 HBRUSH_UserUnmarshal
+    HBRUSH_UserUnmarshal64 HDC_UserFree HDC_UserFree64 HDC_UserMarshal HDC_UserMarshal64 HDC_UserSize HDC_UserSize64 HDC_UserUnmarshal
+    HDC_UserUnmarshal64 HGLOBAL_UserFree HGLOBAL_UserFree64 HGLOBAL_UserMarshal HGLOBAL_UserMarshal64 HGLOBAL_UserSize HGLOBAL_UserSize64
+    HGLOBAL_UserUnmarshal HGLOBAL_UserUnmarshal64 HICON_UserFree HICON_UserFree64 HICON_UserMarshal HICON_UserMarshal64 HICON_UserSize
+    HICON_UserSize64 HICON_UserUnmarshal HICON_UserUnmarshal64 HMENU_UserFree HMENU_UserFree64 HMENU_UserMarshal HMENU_UserMarshal64
+    HMENU_UserSize HMENU_UserSize64 HMENU_UserUnmarshal HMENU_UserUnmarshal64 HMONITOR_UserFree HMONITOR_UserFree64 HMONITOR_UserMarshal
+    HMONITOR_UserMarshal64 HMONITOR_UserSize HMONITOR_UserSize64 HMONITOR_UserUnmarshal HMONITOR_UserUnmarshal64 HPALETTE_UserFree
+    HPALETTE_UserFree64 HPALETTE_UserMarshal HPALETTE_UserMarshal64 HPALETTE_UserSize HPALETTE_UserSize64 HPALETTE_UserUnmarshal
+    HPALETTE_UserUnmarshal64 HRGN_UserFree HRGN_UserMarshal HRGN_UserSize HRGN_UserUnmarshal HWND_UserFree HWND_UserFree64 HWND_UserMarshal
+    HWND_UserMarshal64 HWND_UserSize HWND_UserSize64 HWND_UserUnmarshal HWND_UserUnmarshal64 HkOleRegisterObject IIDFromString
+    NdrOleInitializeExtension NdrProxyForwardingFunction10 NdrProxyForwardingFunction11 NdrProxyForwardingFunction12
+    NdrProxyForwardingFunction13 NdrProxyForwardingFunction14 NdrProxyForwardingFunction15 NdrProxyForwardingFunction16
+    NdrProxyForwardingFunction17 NdrProxyForwardingFunction18 NdrProxyForwardingFunction19 NdrProxyForwardingFunction20
+    NdrProxyForwardingFunction21 NdrProxyForwardingFunction22 NdrProxyForwardingFunction23 NdrProxyForwardingFunction24
+    NdrProxyForwardingFunction25 NdrProxyForwardingFunction26 NdrProxyForwardingFunction27 NdrProxyForwardingFunction28
+    NdrProxyForwardingFunction29 NdrProxyForwardingFunction3 NdrProxyForwardingFunction30 NdrProxyForwardingFunction31
+    NdrProxyForwardingFunction32 NdrProxyForwardingFunction4 NdrProxyForwardingFunction5 NdrProxyForwardingFunction6
+    NdrProxyForwardingFunction7 NdrProxyForwardingFunction8 NdrProxyForwardingFunction9 ObjectStublessClient10 ObjectStublessClient11
+    ObjectStublessClient12 ObjectStublessClient13 ObjectStublessClient14 ObjectStublessClient15 ObjectStublessClient16
+    ObjectStublessClient17 ObjectStublessClient18 ObjectStublessClient19 ObjectStublessClient20 ObjectStublessClient21
+    ObjectStublessClient22 ObjectStublessClient23 ObjectStublessClient24 ObjectStublessClient25 ObjectStublessClient26
+    ObjectStublessClient27 ObjectStublessClient28 ObjectStublessClient29 ObjectStublessClient3 ObjectStublessClient30 ObjectStublessClient31
+    ObjectStublessClient32 ObjectStublessClient4 ObjectStublessClient5 ObjectStublessClient6 ObjectStublessClient7 ObjectStublessClient8
+    ObjectStublessClient9 ProgIDFromCLSID PropVariantClear PropVariantCopy StringFromCLSID StringFromIID UpdateDCOMSettings
+    UpdateProcessTracing WdtpInterfacePointer_UserFree WdtpInterfacePointer_UserFree64 WdtpInterfacePointer_UserMarshal
+    WdtpInterfacePointer_UserMarshal64 WdtpInterfacePointer_UserSize WdtpInterfacePointer_UserSize64 WdtpInterfacePointer_UserUnmarshal
+    WdtpInterfacePointer_UserUnmarshal64
+""".split()
+NAMES_ONLY["combase"] = sorted({*COMBASE_WORDS, *COMBASE_WITH_OLE32})
 # slc.dll, the software licensing client, has no import library in mingw-w64: the documented queries of Windows policy values.
 SLC_WORDS = {"SLGetWindowsInformation": 4, "SLGetWindowsInformationDWORD": 2}
 NAMES_ONLY["slc"] = sorted(SLC_WORDS)
@@ -178,7 +227,7 @@ NAMES_ONLY_WORDS = {**OPENCL_WORDS, **COMBASE_WORDS, **WINTYPES_WORDS, **SLC_WOR
                     "RavenFontOutline": 4, "RavenFontRender": 10, "RavenFontScan": 2, "RavenFontTable": 5, "RavenTrace": 1,
                     "RavenCanvasBatch": 2, "RavenCanvasBounds": 2, "RavenCanvasChanged": 3, "RavenCanvasCreate": 2, "RavenCanvasDestroy": 1, "RavenCanvasDraw": 4, "RavenCanvasPixels": 8, "RavenCanvasSize": 2, "RavenPathCombine": 8, "RavenPathWiden": 7,
                     "RavenShaderRequest": 2, "RavenShaderResult": 4, "RavenShaderRelease": 1, "RavenNotify": 3,
-                    "RavenGrantPath": 2, "RavenOpenAddress": 2, "RavenInputContext": 3, "RavenInputMethodOpen": 2, "RavenInputPlace": 2, "RavenInputRestart": 0, "RavenComposeMail": 2, "RavenComputeEvent": 1, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2, "RavenSnapshotList": 2, "RavenSnapshotTake": 1, "RavenSnapshotRestore": 1, "RavenSnapshotDelete": 1, "RavenHostOpen": 1, "RavenHostApps": 2, "RavenAppList": 2, "RavenAppDiscard": 1,
+                    "RavenClipboardEmpty": 0, "RavenClipboardFind": 2, "RavenClipboardHold": 2, "RavenClipboardOpen": 2, "RavenClipboardPut": 5, "RavenClipboardRead": 3, "RavenClipboardRendering": 1, "RavenGrantPath": 2, "RavenOpenAddress": 2, "RavenInputContext": 3, "RavenInputMethodOpen": 2, "RavenInputPlace": 2, "RavenInputRestart": 0, "RavenComposeMail": 2, "RavenComputeEvent": 1, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2, "RavenSnapshotList": 2, "RavenSnapshotTake": 1, "RavenSnapshotRestore": 1, "RavenSnapshotDelete": 1, "RavenHostOpen": 1, "RavenHostApps": 2, "RavenAppList": 2, "RavenAppDiscard": 1,
                     "RavenAudioOpen": 6, "RavenAudioSetEvent": 2, "RavenAudioStart": 1, "RavenAudioStop": 1, "RavenAudioReset": 1, "RavenAudioClose": 1,
                     "RavenLinkMap": 1, "RavenLinkWait": 3, "RavenLinkWake": 1, "RavenMetafileClose": 3, "RavenMetafileCreate": 5, "RavenEmbedWindow": 2, "RavenInputRead": 4, "RavenGamepadRead": 2, "RavenGamepadRumble": 3, "RavenWmaDecode": 5,
                     "RavenActivationUri": 2, "RavenCreateSharedVisual": 1, "RavenPublishPackage": 2, "RavenReadKeyFile": 5, "RavenVerifyPackageSignature": 5, "RavenWebSocketWork": 1, "RavenWinRTClassLibrary": 3, "RavenWriteKeyFile": 9}

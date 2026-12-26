@@ -110,12 +110,12 @@ def main():
         return
     # The host services Raven's components call: fonts measured and rasterized with FreeType, surfaces drawn with Skia, and the sandbox
     # calls of the control panel and the file picker.
-    host_names = ["RavenFontClose", "RavenFontGlyphs", "RavenFontInfo", "RavenFontMetrics", "RavenFontName", "RavenFontOpen", "RavenFontOutline",
+    host_names = ["RavenFontClose", "RavenClipboardEmpty", "RavenClipboardFind", "RavenClipboardHold", "RavenClipboardOpen", "RavenClipboardPut", "RavenClipboardRead", "RavenClipboardRendering", "RavenFontGlyphs", "RavenFontInfo", "RavenFontMetrics", "RavenFontName", "RavenFontOpen", "RavenFontOutline",
                   "RavenFontRender", "RavenFontScan", "RavenFontTable", "RavenTrace", "RavenCanvasBatch", "RavenCanvasBounds", "RavenCanvasChanged", "RavenCanvasCreate", "RavenCanvasDestroy", "RavenCanvasDraw",
                   "RavenCanvasPixels", "RavenCanvasSize", "RavenPathCombine", "RavenPathWiden",
                   "RavenGrantPath", "RavenSandboxRead", "RavenSandboxWrite", "RavenSandboxLog", "RavenSnapshotList", "RavenSnapshotTake", "RavenSnapshotRestore", "RavenSnapshotDelete", "RavenMetafileClose", "RavenMetafileCreate", "RavenHostOpen", "RavenHostApps", "RavenAppList", "RavenAppDiscard", "RavenInputContext", "RavenInputMethodOpen", "RavenInputPlace", "RavenInputRestart"]
     # A 32-bit program calls them as stdcall functions, named by the bytes of their arguments, which the import names leave out.
-    host_words = {"RavenFontClose": 1, "RavenFontGlyphs": 4, "RavenFontInfo": 2, "RavenFontMetrics": 3, "RavenFontName": 4, "RavenFontOpen": 3,
+    host_words = {"RavenFontClose": 1, "RavenClipboardEmpty": 0, "RavenClipboardFind": 2, "RavenClipboardHold": 2, "RavenClipboardOpen": 2, "RavenClipboardPut": 5, "RavenClipboardRead": 3, "RavenClipboardRendering": 1, "RavenFontGlyphs": 4, "RavenFontInfo": 2, "RavenFontMetrics": 3, "RavenFontName": 4, "RavenFontOpen": 3,
                   "RavenFontOutline": 4, "RavenFontRender": 10, "RavenFontScan": 2, "RavenFontTable": 5, "RavenTrace": 1, "RavenCanvasBatch": 2, "RavenCanvasBounds": 2, "RavenCanvasChanged": 3,
                   "RavenCanvasCreate": 2, "RavenCanvasDestroy": 1, "RavenCanvasDraw": 4, "RavenCanvasPixels": 8, "RavenCanvasSize": 2,
                   "RavenPathCombine": 8, "RavenPathWiden": 7, "RavenGrantPath": 2, "RavenSandboxRead": 2, "RavenSandboxWrite": 1, "RavenSandboxLog": 2,
@@ -126,7 +126,7 @@ def main():
     # The user32 component: Raven code on the public headers, with resources it generates itself.
     user_flags = ["-O2", "-w", "-fno-builtin", "-D_USER32_", "-D_GDI32_", "-D_WIN32_WINNT=0x600", "-DWINVER=0x600", "-DOEMRESOURCE", "-DUNICODE", "-D_UNICODE",
                   f"-ffile-prefix-map={repo}=raven", "-I" + str(own_user32)]
-    user_sources = [own_user32 / name for name in ("arrange.c", "button.c", "chars.c", "classes.c", "combo.c", "crt.c", "dde.c", "dde_client.c", "dde_data.c",
+    user_sources = [own_user32 / name for name in ("ansi_faces.c", "ansi_messages.c", "ansi_windows.c", "arrange.c", "button.c", "chars.c", "classes.c", "clipboard.c", "combo.c", "crt.c", "dde.c", "dde_client.c", "dde_data.c",
                                                    "dde_pack.c", "dde_server.c", "dialog.c", "draw.c", "edit.c", "format.c",
                                                    "gdi.c", "input_context.c", "input_legacy.c", "input_method.c", "input_text.c", "listbox.c", "mdi.c", "menu_forms.c", "messagebox.c", "metafile.c", "play_emf.c", "play_wmf.c", "scrollbar.c", "static.c", "text.c", "window_forms.c")]
 
@@ -183,6 +183,7 @@ def main():
                    "oleclass", "oleadvise", "olemenu", "comcalls", "moniker", "monikerbind",
                    "olepicture", "olecache", "olehandler", "olecontain", "oleicon", "olewire", "association", "itemmenu", "iconsource", "icons", "shellmisc", "changes", "dragimage", "shellnames", "shellpaths", "shellparts", "shellruns", "openwith", "iconpick", "properties", "folderlooks",
                    "shlwapi_text", "shlwapi_names", "shlwapi_settings", "shlwapi_threads",
+                   "oleverbs", "shlwapi_blocks", "visualbasic",
                    "application_identity", "propvariant", "propserial", "object", "ownclasses", "fileoperation", "destinations", "progressdialog",
                    "defaultprograms", "categories", "desktopobjects"):
         shell_objects.append(objects / f"shell_{source}.o")
@@ -193,6 +194,8 @@ def main():
     # One build tells what is wrong with every source.
     if failures:
         raise RuntimeError("".join(failures))
+    # The searches of text are the same functions in shlwapi.dll and comctl32.dll.
+    shell_objects.append(objects / "comctl32_searches.o")
     shell_defined = decorated(shell_objects)
     shell_names = ("GetRunningObjectTable", "CreateItemMoniker", "CoCreateInstance", "CoCreateInstanceEx", "CoGetClassObject", "CoGetTreatAsClass", "CoGetMalloc", "SHCreateItemFromParsingName", "SHGetPropertyStoreForWindow", "PropVariantClear", "SHAppBarMessage", "GetOpenFileNameW", "GetSaveFileNameW", "CommDlgExtendedError", "GetFileTitleW", "GetOpenFileNameA", "GetSaveFileNameA", "GetFileTitleA", "ChooseColorA", "ChooseColorW",
                    "ChooseFontA", "ChooseFontW", "FindTextA", "FindTextW", "ReplaceTextA", "ReplaceTextW", "PrintDlgA", "PrintDlgW",
@@ -202,6 +205,7 @@ def main():
                    "DoEnvironmentSubstW", "CheckEscapesA", "CheckEscapesW", "PathCleanupSpec", "PathGetShortPath", "PathIsExe",
                    "PathYetAnotherMakeUniqueName", "SHLimitInputEdit", "SHRestricted", "ILSaveToStream", "ILCreateFromPathA",
                    "PrintDlgExA", "PrintDlgExW", "PageSetupDlgA", "PageSetupDlgW", "IUnknown_QueryService", "QISearch", "CLSIDFromProgID",
+                   "CLSIDFromString",
                    "SHCreateStreamOnFileA", "SHCreateStreamOnFileW", "SHCreateStreamOnFileEx", "SHCreateMemStream", "IStream_Read", "IStream_Write", "IStream_Reset", "IStream_Size", "IStream_Copy", "IStream_ReadStr", "IStream_WriteStr", "PropVariantCopy", "CoGetContextToken", "CoGetObjectContext", "CoGetDefaultContext", "ExtractIconExW", "ExtractIconW", "SHDefExtractIconW", "UiaGetReservedNotSupportedValue", "UiaGetReservedMixedAttributeValue", "SHGetMalloc",
                    "OpenRegStream", "SHOpenRegStreamW", "SHOpenRegStreamA", "SHOpenRegStream2W", "SHOpenRegStream2A", "InitNetworkAddressControl",
                    "RoGetActivationFactory", "RoActivateInstance", "RoGetAgileReference", "RoFailFastWithErrorContext", "RoFailFastWithErrorContextInternal2", "CoCreateFreeThreadedMarshaler",
@@ -258,6 +262,11 @@ def main():
                     "IUnknown_Set", "IUnknown_SetSite", "IUnknown_GetSite", "IUnknown_GetWindow", "ConnectToConnectionPoint", "IStream_WritePidl", "IStream_ReadPidl",
                     "SHSkipJunction", "SHCreateStreamWrapper", "SHGetViewStatePropertyBag", "MLLoadLibraryW", "MLLoadLibraryA", "MLFreeLibrary",
                     "SHSendMessageBroadcastW", "SHSendMessageBroadcastA", "GetMenuPosFromID", "SHIsChildOrSelf", "SHCreateShellPalette", "GetDpiForShellUIComponent",
+                    "StrChrA", "StrChrW", "StrChrIW", "StrRChrA", "StrRChrW", "StrRChrIA", "StrRChrIW", "StrCmpNA", "StrCmpNW", "StrCmpNIA",
+                    "StrCmpNIW", "StrCSpnA", "StrCSpnW", "StrCSpnIA", "StrCSpnIW", "StrRStrIA", "StrRStrIW", "StrStrA", "StrStrW", "StrStrIA",
+                    "StrStrIW", "StrToIntA", "StrToIntW", "IntlStrEqWorkerA", "IntlStrEqWorkerW", "SHAddDataBlock", "SHRemoveDataBlock", "SHFindDataBlock",
+                    "SHFreeDataBlockList", "SHReadDataBlockList", "SHWriteDataBlockList", "FDSA_Initialize", "FDSA_Destroy", "FDSA_InsertItem", "FDSA_DeleteItem",
+                    "OleUIAddVerbMenuA", "OleUIAddVerbMenuW", "PdhVbGetDoubleCounterValue",
                     "RegisterScaleChangeEvent", "UnregisterScaleChangeEvent", "RegisterScaleChangeNotifications", "RevokeScaleChangeNotifications")
     shell_names += ("SHChangeNotifyRegister", "SHChangeNotifyDeregister", "SHChangeNotification_Lock", "SHChangeNotification_Unlock",
                     "SHChangeNotify", "DAD_SetDragImage", "DAD_ShowDragImage", "DAD_DragEnterEx", "DAD_DragMove", "DAD_DragLeave", "DAD_AutoScroll",
@@ -281,7 +290,7 @@ def main():
                     "SHDoDragDrop", "SHTestTokenMembership", "SHIsFileAvailableOffline", "SHLoadInProc", "SHStartNetConnectionDialogW",
                     "SHUpdateImageW", "SHUpdateImageA", "SHUpdateRecycleBinIcon")
     shell_names += tuple(kind + call for kind in (
-                    "CLIPFORMAT", "HACCEL", "HBITMAP", "HBRUSH", "HDC", "HENHMETAFILE", "HGLOBAL", "HICON", "HMENU", "HMETAFILEPICT", "HPALETTE",
+                    "CLIPFORMAT", "HACCEL", "HBITMAP", "HBRUSH", "HDC", "HENHMETAFILE", "HGLOBAL", "HICON", "HMENU", "HMETAFILE", "HMETAFILEPICT", "HPALETTE",
                     "HWND", "SNB", "STGMEDIUM", "WdtpInterfacePointer")
                          for call in ("_UserSize", "_UserMarshal", "_UserUnmarshal", "_UserFree"))
     icons = output / "shell-resources"
