@@ -1,0 +1,20 @@
+; Names of msvcp90.dll that stand for something of another name, as vc2010.cpp and vc2008.cpp say.
+EXPORTS
+	??0ios_base@std@@QAE@ABV01@@Z
+	??4ios_base@std@@QAEAAV01@ABV01@@Z
+	??_F_Locimp@locale@std@@QAEXXZ
+	?_Cl@?5???$log@N@std@@YA?AV?$complex@N@1@ABV21@@Z@4NB DATA
+	?_MP_Add@tr1@std@@YAXQA_K_K@Z
+	?_MP_Get@tr1@std@@YA_KQA_K@Z
+	?_MP_Mul@tr1@std@@YAXQA_K_K1@Z
+	?_MP_Rem@tr1@std@@YAXQA_K_K@Z
+	?_Oneplusroot2low@?CA@???$_Fabs@N@std@@YANABV?$complex@N@1@PAH@Z@4NB DATA
+	?_Random_device@tr1@std@@YAIXZ
+	?_Rng_abort@tr1@std@@YAXPBD@Z
+	?_Root2@?CA@???$_Fabs@N@std@@YANABV?$complex@N@1@PAH@Z@4NB DATA
+	?_XLgamma@tr1@std@@YAMM@Z
+	?_XLgamma@tr1@std@@YANN@Z
+	?_XLgamma@tr1@std@@YAOO@Z
+	?_Xran@ctype_base@std@@KAXXZ
+	?classic_table@?$ctype@D@std@@KAPBFXZ
+	?table@?$ctype@D@std@@IBEPBFXZ
