@@ -487,6 +487,91 @@ public:
     }
 };
 
+extern "C++" class _CRTIMP2_PURE_IMPORT _Locinfo {""", 1),
+    ("inc/xlocinfo", r"_Yarn<char> (_Days|_Months|_Oldlocname|_Newlocname);", r"raven_text \g<1>;", 4),
+    ("inc/xlocinfo", r"    const char\* __CLR_OR_THIS_CALL _Getname\(\) const \{\n        return _Newlocname\._C_str\(\);",
+     "    string __CLR_OR_THIS_CALL _Getname() const {\n        return _Newlocname;", 1),
+    ("inc/xlocinfo", r"(    static void __CLRCALL_PURE_OR_CDECL _Locinfo_ctor\(_Locinfo\*, )const char\*\);\n", r"""\g<0>\g<1>const string& _Name) {
+        _Locinfo_ctor(_This, _Name.c_str());
+    }
+
+    __CLR_OR_THIS_CALL _Locinfo(const string& _Name) : _Lock(_LOCK_LOCALE) {
+        _Locinfo_ctor(this, _Name);
+    }
+
+""", 1),
+    ("inc/xlocinfo", r"(_Locinfo_ctor\(_Locinfo\*)(, const string&)", r"\g<1> _This\g<2>", 1),
+    ("inc/xlocale", r"_Yarn<char> _Name;", "raven_text _Name;", 1),
+    ("inc/xlocale", r"_CSTD strcmp\(_Lobj\._Getname\(\), \"\*\"\)", "_Lobj._Getname().compare(\"*\")", 1),
+    ("inc/strstream", r"class _CXX17_DEPRECATE_STRSTREAM strstreambuf :", "class OLDER_EXPORT strstreambuf :", 1),
+    # Whole classes were exported, and the variables of some through functions too.
+    ("inc/xlocale", r"(?m)^((?:_EXPORT_STD )?(?:extern \"C\+\+\" )?class )(locale : public _Locbase<int> \{)", r"\g<1>OLDER_EXPORT \g<2>", 1),
+    ("inc/xlocale", r"static _MRTIMP2_PURE ", "static ", 7),
+    *((name, r"_CRTIMP2_PURE_IMPORT static ", "OLDER_MEMBER static ", count) for name, count in
+      (("inc/xlocnum", 1), ("inc/xlocmon", 4), ("inc/xlocmes", 1), ("inc/locale", 1))),
+    ("inc/xlocmes", r"(struct|class) messages_base(\s)", r"\g<1> OLDER_EXPORT messages_base\g<2>", 1),
+    ("inc/xlocmon", r"(struct|class) money_base(\s)", r"\g<1> OLDER_EXPORT money_base\g<2>", 1),
+    ("inc/xlocale", r"(    __PURE_APPDOMAIN_GLOBAL static locale::id id;)", r"""\g<1>
+    static locale::id& __cdecl _Id_func() {
+        return id;
+    }""", 7),
+    ("inc/xlocale", r"(        __PURE_APPDOMAIN_GLOBAL static (?:int|_Locimp\*) (_Id_cnt|_Clocptr);)", r"""\g<1>
+        static decltype(\g<2>)& __cdecl \g<2>_func() {
+            return \g<2>;
+        }""", 2),
+    ("inc/xiosbase", r"(    __PURE_APPDOMAIN_GLOBAL static (?:int|bool) (_Index|_Sync);)", r"""\g<1>
+    static decltype(\g<2>)& __cdecl \g<2>_func() {
+        return \g<2>;
+    }""", 2),
+    # These files are compiled twice, for the letters of both names.
+    *((f"src/{name}.cpp", r"\n_STD_END\n*\Z", f"\n__declspec(dllexport) {kind}& __cdecl _W{name[1:]}_func() {{\n    return {name};\n}}\n\n_STD_END\n", 1)
+      for name, kind in (("wcin", "wistream"), ("wcout", "wostream"), ("wcerr", "wostream"), ("wclog", "wostream"))),
+    # Complex numbers came from the library too, with what the headers of C had for them.
+    ("inc/complex", r"(?m)^class (_Ctraits|complex)(<(?:float|double|long double)>)( [:{])", r"class OLDER_EXPORT \g<1>\g<2>\g<3>", 6),
+    ("inc/complex", r"(    static constexpr _Ty _(Infv|Nanv)\(\) noexcept \{)", r"""    static _Ty _\g<2>(_Ty) noexcept {
+        return _\g<2>();
+    }
+
+\g<1>""", 6),
+    ("inc/complex", r"(    constexpr complex\(const _Ty& _Realval = 0, const _Ty& _Imagval = 0\) noexcept // strengthened\n        : )(_Complex_base<[^>]*>)",
+     r"""    complex(const _Fcomplex_value& _Right) noexcept : \g<2>(static_cast<_Ty>(_Right._Val[0]), static_cast<_Ty>(_Right._Val[1])) {}
+    complex(const _Dcomplex_value& _Right) noexcept : \g<2>(static_cast<_Ty>(_Right._Val[0]), static_cast<_Ty>(_Right._Val[1])) {}
+    complex(const _Lcomplex_value& _Right) noexcept : \g<2>(static_cast<_Ty>(_Right._Val[0]), static_cast<_Ty>(_Right._Val[1])) {}
+
+\g<1>\g<2>""", 3),
+    ("inc/complex", r"#if !_HAS_CXX20\n", "#if 1\n", 1),
+    ("inc/complex", r"_CONSTEXPR20 void (real|imag)(\(const _Ty& _Right\) [^{]*\{\n[^\n]*\n        )(this->)", r"_CONSTEXPR20 _Ty \g<1>\g<2>return \g<3>", 2),
+    # A program made objects without arguments through a function of their class, which the compiler makes for arguments that may be left out.
+    ("inc/__msvc_filebuf.hpp", r"    basic_filebuf\(\) : _Mysb\(\) \{\n[^\n]*\n    \}\n\n    explicit basic_filebuf\(FILE\* const _File\)",
+     "    explicit basic_filebuf(FILE* _File = nullptr)", 1),
+    ("inc/sstream", r"    basic_stringbuf\(\) : [^\n]*\n\n(    explicit basic_stringbuf\(ios_base::openmode _Mode)\)", r"\g<1> = ios_base::in | ios_base::out)", 1),
+    ("inc/sstream", r"    basic_istringstream\(\) : [^\n]*\n\n(    explicit basic_istringstream\(ios_base::openmode _Mode)\)", r"\g<1> = ios_base::in)", 1),
+    ("inc/sstream", r"    basic_ostringstream\(\) : [^\n]*\n\n(    explicit basic_ostringstream\(ios_base::openmode _Mode)\)", r"\g<1> = ios_base::out)", 1),
+    ("inc/sstream", r"    basic_stringstream\(\) : [^\n]*\n\n(    explicit basic_stringstream\(ios_base::openmode _Mode)\)", r"\g<1> = ios_base::in | ios_base::out)", 1),
+    ("inc/strstream", r"    __CLR_OR_THIS_CALL strstreambuf\(\) \{[^\n]*\n[^\n]*\n    \}\n\n(    explicit __CLR_OR_THIS_CALL strstreambuf\(streamsize _Count)\)", r"\g<1> = 0)", 1),
+    ("inc/xlocmes", r"    messages_base\(\) noexcept[^\n]*\n        : messages_base\(0\) \{\}\n(    explicit messages_base\(size_t _Refs)\)", r"\g<1> = 0)", 1),
+    ("inc/sstream", r"_Mystr str\(\) const&", "_Mystr str() const", 4),
+    ("inc/sstream", r"_Mystr str\(\) &&", "_Mystr _Take_str() &&", 4),
+    ("inc/sstream", r"static int _Getstate\(", "int _Getstate(", 1),
+    # The names of files were of either type for wide letters.
+    *((name, rf"(?s)(    explicit {kind}\(\s*)const wchar_t(\* _Filename, ios_base::openmode _Mode = [^,]*,\s*int _Prot = ios_base::_Default_open_prot\)\n        : )",
+       rf"\g<1>const unsigned short\g<2>{kind}(reinterpret_cast<const wchar_t*>(_Filename), _Mode, _Prot) {{}}\n\n\g<0>", 1)
+      for name, kind in (("inc/fstream", "basic_ifstream"), ("inc/fstream", "basic_ofstream"), ("inc/fstream", "basic_fstream"))),
+    ("inc/fstream", r"    void open\((\s*)const wchar_t(\* _Filename, ios_base::openmode _Mode = [^,]*,\s*int _Prot = ios_base::_Default_open_prot\) \{\n)",
+     r"""    void open(\g<1>const unsigned short\g<2>        open(reinterpret_cast<const wchar_t*>(_Filename), _Mode, _Prot);
+    }
+
+\g<0>""", 3),
+    ("inc/fstream", r"    void open\(const wchar_t\* _Filename, ios_base::open_mode _Mode\) \{\n",
+     r"""    void open(const unsigned short* _Filename, ios_base::open_mode _Mode) {
+        open(reinterpret_cast<const wchar_t*>(_Filename), static_cast<ios_base::openmode>(_Mode));
+    }
+
+\g<0>""", 3),
+    ("inc/__msvc_filebuf.hpp", r"    basic_filebuf\* open\(const wchar_t(\* _Filename, ios_base::(?:openmode _Mode, int _Prot = ios_base::_Default_open_prot|open_mode _Mode)\) \{\n)",
+     r"""    basic_filebuf* open(const unsigned short\g<1>        return open(reinterpret_cast<const wchar_t*>(_Filename), _Mode);
+    }
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
