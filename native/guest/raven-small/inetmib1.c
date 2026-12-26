@@ -376,3 +376,30 @@ EXPORT BOOL WINAPI SnmpExtensionInitEx(AsnObjectIdentifier *next)
 	*next = region(at);
 	return TRUE;
 }
+
+EXPORT BOOL WINAPI SnmpExtensionQuery(BYTE kind, SnmpVarBindList *list, LONG *status, LONG *wrong)
+{
+	*status = 0;
+	*wrong = 0;
+	for (UINT at = 0; at < list->len && !*status; ++at) {
+		*status = kind == PDU_SET ? NOT_WRITABLE : kind == PDU_GETNEXT ? answer_next(&list->list[at]) : answer_same(&list->list[at]);
+		if (*status)
+			*wrong = at + 1;
+	}
+	return TRUE;
+}
+
+/* Nothing here happens that a manager would have to be told of. */
+EXPORT BOOL WINAPI SnmpExtensionTrap(AsnObjectIdentifier *enterprise, INT *generic, INT *specific, DWORD *time, SnmpVarBindList *list)
+{
+	(void)enterprise, (void)generic, (void)specific, (void)time, (void)list;
+	return FALSE;
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
