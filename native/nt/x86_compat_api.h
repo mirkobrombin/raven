@@ -68,6 +68,9 @@ private:
 	uint64_t heap_alloc(uint32_t size, bool zero, bool executable = false);
 	void heap_free(uint64_t address);
 	uint32_t block_size(uint64_t address) const;
+	// The size a block was asked for with, which is what a program is told.
+	uint32_t asked_size(uint64_t address) const;
+	void set_asked_size(uint64_t address, uint32_t size);
 	uint64_t scratch_base();
 	bool forward(std::string_view wide_name);
 };

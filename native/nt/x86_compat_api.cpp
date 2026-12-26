@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <iostream>
+#include <stdexcept>
 #include <sys/mman.h>
 
 namespace raven {
@@ -61,8 +62,11 @@ size_t code_jump(std::vector<uint8_t> &code, uint8_t opcode)
 
 void code_land(std::vector<uint8_t> &code, std::initializer_list<size_t> jumps)
 {
-	for (const auto after : jumps)
+	for (const auto after : jumps) {
+		if (code.size() - after > INT8_MAX)
+			throw std::logic_error("a short jump of the guest heap reaches too far");
 		code[after - 1] = uint8_t(code.size() - after);
+	}
 }
 
 // The two calls that a C runtime makes for every malloc and free answer from free lists in guest memory, as a trap costs far more than
@@ -97,11 +101,12 @@ std::vector<uint8_t> alloc_prelude(uint32_t lock, uint32_t lists, uint32_t proce
 	code_bytes(code, {0xc7, 0x05}); // mov dword [lock],0
 	code_word(code, lock);
 	code_word(code, 0);
+	code_bytes(code, {0x6b, 0xd1, 0x10, 0x2b, 0x54, 0x24, 0x0c, 0x89, 0x50, 0xfc}); // imul edx,ecx,16; sub edx,[esp+12]; mov [eax-4],edx
 	code_bytes(code, {0xf6, 0x44, 0x24, 0x08, 0x08}); // test byte [esp+8],HEAP_ZERO_MEMORY
-	const auto zero = code_jump(code, 0x75);
+	const auto dirty = code_jump(code, 0x74);
+	code_bytes(code, {0x57, 0x89, 0xc7, 0x89, 0xc2, 0xc1, 0xe1, 0x02, 0x31, 0xc0, 0xf3, 0xab, 0x89, 0xd0, 0x5f}); // rep stosd over the class, keeping edi
+	code_land(code, {dirty});
 	code_bytes(code, {0xc2, 0x0c, 0x00}); // ret 12
-	code_land(code, {zero});
-	code_bytes(code, {0x57, 0x89, 0xc7, 0x89, 0xc2, 0xc1, 0xe1, 0x02, 0x31, 0xc0, 0xf3, 0xab, 0x89, 0xd0, 0x5f, 0xc2, 0x0c, 0x00}); // rep stosd over the class, keeping edi
 	code_land(code, {empty});
 	code_bytes(code, {0xc7, 0x05}); // mov dword [lock],0
 	code_word(code, lock);
@@ -156,14 +161,28 @@ uint32_t NativeX86Compat::block_size(uint64_t address) const
 	return read_word(process.read_memory(address - header, 4), 0);
 }
 
+uint32_t NativeX86Compat::asked_size(uint64_t address) const
+{
+	const auto words = process.read_memory(address - header, header);
+	return read_word(words, 0) - read_word(words, 12);
+}
+
+void NativeX86Compat::set_asked_size(uint64_t address, uint32_t size)
+{
+	std::vector<uint8_t> unused(4);
+	write_word(unused, 0, block_size(address) - size);
+	process.write_memory(address - header + 12, unused);
+}
+
 uint64_t NativeX86Compat::heap_alloc(uint32_t size, bool zero, bool executable)
 {
 	const uint32_t payload = (std::max<uint32_t>(size, 1) + 15) & ~uint32_t(15);
 	const int protection = PROT_READ | PROT_WRITE | (executable ? PROT_EXEC : 0);
-	// The header holds the payload size and the arena the block goes back to.
+	// The header holds the payload size, the arena the block goes back to, the link of a free list, and how much of the payload was not asked for.
 	std::vector<uint8_t> prefix(header);
 	write_word(prefix, 0, payload);
 	write_word(prefix, 4, executable ? 1 : 0);
+	write_word(prefix, 12, payload - size);
 	if (payload > large_block) {
 		const uint64_t length = (uint64_t(payload) + header + 4095) & ~uint64_t(4095);
 		const auto base = process.map_memory(length, protection);
@@ -176,6 +195,7 @@ uint64_t NativeX86Compat::heap_alloc(uint32_t size, bool zero, bool executable)
 	if (!list.empty()) {
 		address = list.back();
 		list.pop_back();
+		set_asked_size(address, size);
 		if (zero)
 			process.write_memory(address, std::vector<uint8_t>(payload));
 		return address;
@@ -387,7 +407,7 @@ bool NativeX86Compat::dispatch(std::string_view name)
 		if (heap)
 			process.return_api(block != heap->blocks.end() ? block->second : UINT32_MAX);
 		else
-			process.return_api(args[2] && global_block(args[2]) ? uint32_t(global_size(args[2])) : args[2] ? block_size(args[2]) : UINT32_MAX);
+			process.return_api(args[2] && global_block(args[2]) ? uint32_t(global_size(args[2])) : args[2] ? asked_size(args[2]) : UINT32_MAX);
 	} else if (api == "HeapReAlloc") {
 		const auto args = process.api_arguments(4);
 		if (const auto heap = placed_heap(args[0])) {
@@ -411,6 +431,7 @@ bool NativeX86Compat::dispatch(std::string_view name)
 		// HEAP_REALLOC_IN_PLACE_ONLY, which _expand asks for: the caller keeps using the block, so it may only stay where it is.
 		if (args[1] & 0x10) {
 			if (!global && size && size <= old_size) {
+				set_asked_size(args[2], size);
 				process.return_api(args[2]);
 				return true;
 			}
@@ -419,7 +440,9 @@ bool NativeX86Compat::dispatch(std::string_view name)
 			return true;
 		}
 		const auto fresh = heap_alloc(size, args[1] & 0x8, uint32_t(args[0]) == executable_heap_handle);
-		process.write_memory(fresh, process.read_memory(args[2], std::min(old_size, size)));
+		// What is asked to be zero past the old bytes must not be what lay behind them.
+		const uint32_t kept = !global && args[1] & 0x8 ? asked_size(args[2]) : old_size;
+		process.write_memory(fresh, process.read_memory(args[2], std::min(kept, size)));
 		if (global)
 			global_release(args[2]);
 		else
