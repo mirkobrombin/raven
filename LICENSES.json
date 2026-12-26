@@ -1304,6 +1304,7 @@
         "native/guest/raven-crypt32/subjects.c",
         "native/guest/raven-crypt32/trust.c",
         "native/guest/raven-cxx/classes.cpp",
+        "native/guest/raven-cxx/concurrency.cpp",
         "native/guest/raven-d3d10/block.c",
         "native/guest/raven-d3d10/d3d10.def",
         "native/guest/raven-d3d10/d3d10_1.def",
