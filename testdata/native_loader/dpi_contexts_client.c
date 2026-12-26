@@ -86,3 +86,93 @@ static void ranges(void)
 
 static const LONG some[] = {0, -1, -2, -3, -4, -5, -6, 0x10, 0x11, 0x12, 0x13, 0x22, 0x32, 0x6010, 0x6011, 0x7811, 0x9011, 0x6012, 0x6022, 0x40006010, 0x20006010, 0x40006011, 0x40000012,
 	(LONG)0x80006010, (LONG)0x80006011, (LONG)0x80000012, (LONG)0x80000022, (LONG)0xc0006010, (LONG)0x80000000};
+
+static void meanings(void)
+{
+	for (UINT index = 0; index < ARRAYSIZE(some); ++index) {
+		SetLastError(0xdeadbeef);
+		note("context %x:", some[index]);
+		note(" valid %d", valid(value(some[index])));
+		note(" %d", error());
+		note(" awareness %d", awareness(value(some[index])));
+		note(" %d", error());
+		note(" resolution %d", resolution(value(some[index])));
+		note(" %d", error());
+		note(" equal");
+		for (UINT other = 0; other < ARRAYSIZE(some); ++other)
+			note(" %d", equal(value(some[index]), value(some[other])));
+		note(" %d\n", error());
+	}
+}
+
+static DWORD WINAPI another(void *parameter)
+{
+	note(" in another thread %x", (UINT)(ULONG_PTR)get_thread());
+	return 0;
+}
+
+static void in_thread(void)
+{
+	CloseHandle((WaitForSingleObject(CreateThread(NULL, 0, another, NULL, 0, NULL), INFINITE), NULL));
+}
+
+static void threads(void)
+{
+	for (UINT index = 0; index < ARRAYSIZE(some); ++index) {
+		SetLastError(0xdeadbeef);
+		note("thread to %x:", some[index]);
+		note(" was %x", (UINT)(ULONG_PTR)set_thread(value(some[index])));
+		note(" %d", error());
+		note(" now %x", (UINT)(ULONG_PTR)get_thread());
+		const HWND window = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+		const context mine = window_context(window);
+		note(" window %x", (UINT)(ULONG_PTR)mine);
+		note(" %d", of_window(window));
+		const context before = set_thread(value(-3));
+		note(" after another %x", (UINT)(ULONG_PTR)window_context(window));
+		note(" was %x", (UINT)(ULONG_PTR)before);
+		set_thread(before);
+		DestroyWindow(window);
+		in_thread();
+		note("\n");
+	}
+	SetLastError(0xdeadbeef);
+	note("no window %x", (UINT)(ULONG_PTR)window_context(NULL));
+	note(" %d", error());
+	note(" %x", (UINT)(ULONG_PTR)window_context(value(0x1234)));
+	note(" %d", error());
+	note(" %d", of_window(NULL));
+	note(" %d", error());
+	note(" desktop %x", (UINT)(ULONG_PTR)window_context(GetDesktopWindow()));
+	note("\n");
+}
+
+/* The process chooses once; a program is started for each way of doing it. */
+static void process_choice(int way)
+{
+	note("process %d:", way);
+	SetLastError(0xdeadbeef);
+	if (way & 1)
+		set_thread(value(-3));
+	switch (way >> 1) {
+	case 0: note(" old %d", SetProcessDPIAware()); break;
+	case 1: note(" level %x", set_level(0)); break;
+	case 2: note(" level %x", set_level(1)); break;
+	case 3: note(" level %x", set_level(2)); break;
+	case 4: note(" level %x", set_level(3)); break;
+	case 5: note(" internal %d", set_internal(2)); break;
+	case 6: note(" internal %d", set_internal(7)); break;
+	default: note(" context %x", some[(way >> 1) - 7]); note(" %d", set_process(value(some[(way >> 1) - 7]))); break;
+	}
+	note(" %d", error());
+	show_state();
+	note(" again %d", set_process(value(-4)));
+	note(" %d", error());
+	note(" %d", SetProcessDPIAware());
+	note(" %d", error());
+	note(" %x", set_level(2));
+	note(" %d", error());
+	show_state();
+	in_thread();
+	note("\n");
+}
