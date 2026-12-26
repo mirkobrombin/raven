@@ -82,3 +82,95 @@ static void show_blocks(void)
 }
 
 /* ---- records of the name service ---- */
+
+static void show_records(void)
+{
+	static WCHAR lower[] = L"localhost", upper[] = L"LOCALHOST", other[] = L"example", dotted[] = L"localhost.", text_one[] = L"one", text_two[] = L"ONE";
+	DNS_RECORDW first = {NULL, lower, DNS_TYPE_A, sizeof(DNS_A_DATA), {0}, 1200, 0, {{0x01020304}}}, second = first, third = first;
+	DNS_RECORDW *more = NULL, *less = NULL;
+	int same;
+#define SAME(what) \
+	do { \
+		same = DnsRecordCompare((DNS_RECORD *)&first, (DNS_RECORD *)&second); \
+		note("record, " what ": %d\n", same); \
+	} while (0)
+	SAME("equal");
+	second.pName = upper;
+	SAME("other case");
+	second.pName = dotted;
+	SAME("dot at the end");
+	second.pName = other;
+	SAME("other name");
+	second.pName = lower;
+	second.dwTtl = 5;
+	SAME("other time");
+	second.Flags.S.Section = DnsSectionAnswer;
+	SAME("other section");
+	second.Flags.DW = 0;
+	second.wType = DNS_TYPE_AAAA;
+	SAME("other type");
+	second.wType = DNS_TYPE_A;
+	second.Data.A.IpAddress = 1;
+	SAME("other address");
+	second.wDataLength = 2;
+	SAME("shorter data");
+	first.wType = second.wType = DNS_TYPE_CNAME;
+	first.wDataLength = second.wDataLength = sizeof(DNS_PTR_DATAW);
+	first.Data.PTR.pNameHost = lower;
+	second.Data.PTR.pNameHost = upper;
+	SAME("target of another case");
+	second.Data.PTR.pNameHost = other;
+	SAME("other target");
+	first.wType = second.wType = DNS_TYPE_MX;
+	first.wDataLength = second.wDataLength = sizeof(DNS_MX_DATAW);
+	first.Data.MX.pNameExchange = second.Data.MX.pNameExchange = lower;
+	first.Data.MX.wPreference = 10;
+	second.Data.MX.wPreference = 20;
+	SAME("other preference");
+	second.Data.MX.wPreference = 10;
+	SAME("same exchange");
+	first.wType = second.wType = DNS_TYPE_TEXT;
+	first.Data.TXT.dwStringCount = second.Data.TXT.dwStringCount = 1;
+	first.wDataLength = second.wDataLength = sizeof(DNS_TXT_DATAW);
+	first.Data.TXT.pStringArray[0] = text_one;
+	second.Data.TXT.pStringArray[0] = text_two;
+	SAME("text of another case");
+	second.Data.TXT.pStringArray[0] = text_one;
+	SAME("same text");
+
+	ZeroMemory(&first.Data, sizeof first.Data);
+	first.wType = DNS_TYPE_A;
+	first.wDataLength = sizeof(DNS_A_DATA);
+	first.Data.A.IpAddress = 0x01020304;
+	first.Flags.S.CharSet = DnsCharSetUnicode;
+	second = third = first;
+	first.pNext = &second;
+	second.Data.A.IpAddress = 5;
+	third.Data.A.IpAddress = 6;
+#define SETS(what, one, two) \
+	do { \
+		more = less = (DNS_RECORDW *)1; \
+		same = DnsRecordSetCompare((DNS_RECORD *)(one), (DNS_RECORD *)(two), (DNS_RECORD **)&more, (DNS_RECORD **)&less); \
+		note("sets, " what ": %d", same); \
+		note(" %d %d", more == (DNS_RECORDW *)1 ? 9 : more ? (int)more->Data.A.IpAddress : 0, more && more != (DNS_RECORDW *)1 && more->pNext); \
+		note(" %d %d\n", less == (DNS_RECORDW *)1 ? 9 : less ? (int)less->Data.A.IpAddress : 0, less && less != (DNS_RECORDW *)1 && less->pNext); \
+	} while (0)
+	SETS("same", &first, &first);
+	SETS("one more", &first, &second);
+	SETS("one less", &second, &first);
+	SETS("other", &first, &third);
+	SETS("nothing on the right", &first, NULL);
+	SETS("nothing on the left", NULL, &first);
+	SETS("nothing", NULL, NULL);
+	same = DnsRecordSetCompare((DNS_RECORD *)&first, (DNS_RECORD *)&second, NULL, NULL);
+	note("sets without differences: %d\n", same);
+	second.pNext = &third;
+	DNS_RECORD *(WINAPI *detach)(DNS_RECORD *) = entry("dnsapi.dll", "DnsRecordSetDetach");
+	DNS_RECORD *last = detach((DNS_RECORD *)&first);
+	note("detached: %d %d", last == (DNS_RECORD *)&third, first.pNext == &second);
+	note(" %d\n", second.pNext != NULL);
+	last = detach(NULL);
+	note("detached from nothing: %d\n", last != NULL);
+}
+
+/* ---- room on a disk ---- */
