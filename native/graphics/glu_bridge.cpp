@@ -96,3 +96,95 @@ void run_guest(uint64_t function, std::initializer_list<uint64_t> arguments)
 		running->failure = std::current_exception();
 	}
 }
+
+void run_callback(GLenum which, std::initializer_list<uint64_t> arguments)
+{
+	if (!running) return;
+	const auto found = running->object->callbacks.find(which);
+	if (found != running->object->callbacks.end()) run_guest(found->second, arguments);
+}
+
+uint64_t word(const void *value)
+{
+	return reinterpret_cast<uintptr_t>(value);
+}
+
+// A tessellator's function in the form the program registered; the form with the program's value comes first.
+void run_tessellator(GLenum which, uint64_t value, void *data)
+{
+	const bool own = running && running->object->callbacks.contains(which + with_data);
+	if (own) run_callback(which + with_data, {value, word(data)});
+	else run_callback(which, {value});
+}
+
+void tessellator_begin(GLenum type, void *data) { run_tessellator(GLU_TESS_BEGIN, type, data); }
+void tessellator_vertex(void *vertex, void *data) { run_tessellator(GLU_TESS_VERTEX, word(vertex), data); }
+void tessellator_error(GLenum error, void *data) { run_tessellator(GLU_TESS_ERROR, error, data); }
+void tessellator_edge(GLboolean edge, void *data) { run_tessellator(GLU_TESS_EDGE_FLAG, edge, data); }
+
+void tessellator_end(void *data)
+{
+	const bool own = running && running->object->callbacks.contains(GLU_TESS_END_DATA);
+	if (own) run_callback(GLU_TESS_END_DATA, {word(data)});
+	else run_callback(GLU_TESS_END, {});
+}
+
+// Asks the program for the vertex where edges cross: its place, the four vertices around it and how much each weighs.
+void tessellator_combine(GLdouble place[3], void *vertices[4], GLfloat weights[4], void **made, void *data)
+{
+	*made = nullptr;
+	if (!running || running->failure) return;
+	try {
+		auto &process = *running->process;
+		auto &object = *running->object;
+		const size_t width = process.mode() == NativeMode::x86 ? 4 : 8;
+		constexpr size_t vertices_at = 24, weights_at = 64, made_at = 80, room = 96;
+		if (!object.scratch) object.scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
+		std::array<uint8_t, room> bytes{};
+		std::memcpy(bytes.data(), place, vertices_at);
+		for (size_t index = 0; index < 4; ++index) std::memcpy(bytes.data() + vertices_at + index * width, &vertices[index], width);
+		std::memcpy(bytes.data() + weights_at, weights, 4 * sizeof(GLfloat));
+		process.write_memory(object.scratch, bytes);
+		const uint64_t at = object.scratch;
+		if (object.callbacks.contains(GLU_TESS_COMBINE_DATA))
+			run_callback(GLU_TESS_COMBINE_DATA, {at, at + vertices_at, at + weights_at, at + made_at, word(data)});
+		else
+			run_callback(GLU_TESS_COMBINE, {at, at + vertices_at, at + weights_at, at + made_at});
+		if (running->failure) return;
+		const auto answer = process.read_memory(at + made_at, width);
+		std::memcpy(made, answer.data(), width);
+	} catch (...) {
+		running->failure = std::current_exception();
+	}
+}
+
+void object_error(GLenum error) { run_callback(GLU_ERROR, {error}); }
+
+_GLUfuncptr tessellator_function(GLenum which)
+{
+	switch (which) {
+	case GLU_TESS_BEGIN: return reinterpret_cast<_GLUfuncptr>(tessellator_begin);
+	case GLU_TESS_VERTEX: return reinterpret_cast<_GLUfuncptr>(tessellator_vertex);
+	case GLU_TESS_END: return reinterpret_cast<_GLUfuncptr>(tessellator_end);
+	case GLU_TESS_ERROR: return reinterpret_cast<_GLUfuncptr>(tessellator_error);
+	case GLU_TESS_EDGE_FLAG: return reinterpret_cast<_GLUfuncptr>(tessellator_edge);
+	case GLU_TESS_COMBINE: return reinterpret_cast<_GLUfuncptr>(tessellator_combine);
+	}
+	return nullptr;
+}
+
+// How many numbers each point of a curve or a surface has.
+size_t point_values(GLenum type)
+{
+	switch (type) {
+	case GL_MAP1_INDEX: case GL_MAP2_INDEX: case GL_MAP1_TEXTURE_COORD_1: case GL_MAP2_TEXTURE_COORD_1: return 1;
+	case GL_MAP1_TEXTURE_COORD_2: case GL_MAP2_TEXTURE_COORD_2: case GLU_MAP1_TRIM_2: return 2;
+	case GL_MAP1_VERTEX_3: case GL_MAP2_VERTEX_3: case GL_MAP1_NORMAL: case GL_MAP2_NORMAL: case GL_MAP1_TEXTURE_COORD_3:
+	case GL_MAP2_TEXTURE_COORD_3: case GLU_MAP1_TRIM_3: return 3;
+	case GL_MAP1_VERTEX_4: case GL_MAP2_VERTEX_4: case GL_MAP1_COLOR_4: case GL_MAP2_COLOR_4: case GL_MAP1_TEXTURE_COORD_4:
+	case GL_MAP2_TEXTURE_COORD_4: return 4;
+	}
+	return 0;
+}
+
+constexpr GLint most_knots = 1 << 20;
