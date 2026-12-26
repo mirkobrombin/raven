@@ -330,3 +330,66 @@ static LRESULT WINAPI wide_birth(HWND window, UINT message, WPARAM wide, LPARAM 
 	}
 	return DefWindowProcW(window, message, wide, lengthy);
 }
+
+static void births(void)
+{
+	WNDCLASSA narrow = {0};
+	WNDCLASSW wide = {0};
+	narrow.lpfnWndProc = narrow_birth;
+	narrow.lpszClassName = "RavenNarrowBirth";
+	narrow.lpszMenuName = "Menu";
+	narrow.hInstance = wide.hInstance = GetModuleHandleA(NULL);
+	wide.lpfnWndProc = wide_birth;
+	wide.lpszClassName = L"RavenWideBirth";
+	wide.lpszMenuName = L"Menu";
+	const ATOM one_atom = RegisterClassA(&narrow), other_atom = RegisterClassW(&wide);
+	for (int way = 0; way < 12; ++way) {
+		note("birth %d:", way);
+		const void *const class_name = way & 4 ? way & 1 ? (const void *)(ULONG_PTR)one_atom : (const void *)(ULONG_PTR)other_atom :
+			way & 1 ? way & 2 ? (const void *)"RavenNarrowBirth" : L"RavenNarrowBirth" : way & 2 ? (const void *)"RavenWideBirth" : L"RavenWideBirth";
+		if (way & 4)
+			note(" by number");
+		HWND window;
+		if (way & 2)
+			window = CreateWindowExA(0, class_name, way & 8 ? NULL : narrow_text, WS_POPUP, 0, 0, 10, 10, NULL, NULL, narrow.hInstance, (void *)0x77);
+		else
+			window = CreateWindowExW(0, class_name, way & 8 ? NULL : wide_text, WS_POPUP, 0, 0, 10, 10, NULL, NULL, narrow.hInstance, (void *)0x77);
+		WCHAR text[40] = {0};
+		note(" text %d", GetWindowTextW(window, text, 40));
+		show_string(text);
+		note("\n");
+		DestroyWindow(window);
+	}
+	WNDCLASSA described = {0};
+	WNDCLASSW described_wide = {0};
+	note("classes %d", GetClassInfoA(narrow.hInstance, "RavenNarrowBirth", &described) != 0);
+	note(" %d", described.lpfnWndProc == narrow_birth);
+	show_string(described.lpszMenuName);
+	show_string(described.lpszClassName);
+	note(" %d", GetClassInfoW(narrow.hInstance, L"RavenNarrowBirth", &described_wide) != 0);
+	note(" %d", described_wide.lpfnWndProc == narrow_birth);
+	show_string(described_wide.lpszMenuName);
+	show_string(described_wide.lpszClassName);
+	note(" %d", GetClassInfoA(narrow.hInstance, "RavenWideBirth", &described) != 0);
+	note(" %d", described.lpfnWndProc == wide_birth);
+	show_string(described.lpszMenuName);
+	show_string(described.lpszClassName);
+	note(" %d", GetClassInfoW(narrow.hInstance, L"RavenWideBirth", &described_wide) != 0);
+	note(" %d", described_wide.lpfnWndProc == wide_birth);
+	show_string(described_wide.lpszMenuName);
+	note("\n");
+}
+
+static INT_PTR WINAPI narrow_dialog(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	BOOL done;
+	seen("narrow", TRUE, message, wide, lengthy, &done);
+	return done;
+}
+
+static INT_PTR WINAPI wide_dialog(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	BOOL done;
+	seen("wide", FALSE, message, wide, lengthy, &done);
+	return done;
+}
