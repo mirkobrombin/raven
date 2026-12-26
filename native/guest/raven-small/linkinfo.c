@@ -159,3 +159,99 @@ static void put_network(writer *out, const place *at)
 	network.size = out->used - start;
 	CopyMemory(out->bytes + start, &network, head);
 }
+
+EXPORT BOOL WINAPI CreateLinkInfoW(LPCWSTR path, void **made)
+{
+	enum { MOST = 16 * MAX_PATH };
+	place at;
+	char base[MAX_PATH * 2], suffix[MAX_PATH * 2];
+	link_info link = {0};
+	if (!find_place(path, &at))
+		return FALSE;
+	const WCHAR drive[] = {at.path[0], ':', '\\', 0};
+	if (!at.remote && GetDriveTypeW(drive) <= DRIVE_NO_ROOT_DIR) {
+		SetLastError(ERROR_PATH_NOT_FOUND);
+		return FALSE;
+	}
+	writer out = {HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, MOST), 0};
+	if (!out.bytes) {
+		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+		return FALSE;
+	}
+	const WCHAR *const base_path = at.remote ? L"" : at.path, *const rest = at.remote ? at.rest : L"";
+	const BOOL whole = narrow_text(base_path, base, sizeof base) & narrow_text(rest, suffix, sizeof suffix);
+	link.header = whole ? SHORT_HEADER : sizeof link;
+	put(&out, &link, link.header, 1);
+	if (at.remote) {
+		link.flags = ON_NETWORK;
+		link.network = out.used;
+		put_network(&out, &at);
+	} else {
+		link.flags = ON_VOLUME;
+		link.volume = out.used;
+		put_volume(&out, at.path);
+		link.path = put_narrow(&out, base);
+		if (!whole)
+			link.wide_path = put_wide(&out, base_path);
+	}
+	link.suffix = put_narrow(&out, suffix);
+	if (!whole)
+		link.wide_suffix = put_wide(&out, rest);
+	link.size = out.used;
+	CopyMemory(out.bytes, &link, link.header);
+	*made = out.bytes;
+	return TRUE;
+}
+
+/* A text of the system's code page as wide characters, which fail when they do not fit. */
+static const WCHAR *widened(const char *text, WCHAR *room)
+{
+	if (!text)
+		return NULL;
+	if (MultiByteToWideChar(CP_ACP, 0, text, -1, room, MAX_PATH))
+		return room;
+	room[0] = 0;
+	return room;
+}
+
+EXPORT BOOL WINAPI CreateLinkInfoA(LPCSTR path, void **made)
+{
+	WCHAR wide[MAX_PATH];
+	return CreateLinkInfoW(widened(path, wide), made);
+}
+
+EXPORT BOOL WINAPI CreateLinkInfo(LPCSTR path, void **made) { return CreateLinkInfoA(path, made); }
+
+EXPORT VOID WINAPI DestroyLinkInfo(void *link) { HeapFree(GetProcessHeap(), 0, link); }
+
+/* ---- Reading one ---- */
+
+static BOOL text_within(const BYTE *start, DWORD size, DWORD at, BOOL wide)
+{
+	for (; at < size && size - at >= (wide ? sizeof(WCHAR) : 1); at += wide ? sizeof(WCHAR) : 1)
+		if (!start[at] && (!wide || !start[at + 1]))
+			return TRUE;
+	return FALSE;
+}
+
+static BOOL volume_within(const BYTE *start, DWORD size)
+{
+	const volume_info *const volume = (const volume_info *)start;
+	if (size < SHORT_VOLUME || volume->size < SHORT_VOLUME || volume->size > size || volume->label < SHORT_VOLUME)
+		return FALSE;
+	if (volume->label == sizeof *volume)
+		return volume->size >= sizeof *volume && text_within(start, volume->size, volume->wide_label, TRUE);
+	return text_within(start, volume->size, volume->label, FALSE);
+}
+
+static BOOL network_within(const BYTE *start, DWORD size)
+{
+	const network_info *const network = (const network_info *)start;
+	if (size < SHORT_NETWORK || network->size < SHORT_NETWORK || network->size > size || network->flags & ~(WITH_DEVICE | WITH_PROVIDER) ||
+		!text_within(start, network->size, network->name, FALSE))
+		return FALSE;
+	if (network->flags & WITH_DEVICE && !text_within(start, network->size, network->device, FALSE))
+		return FALSE;
+	return network->name <= SHORT_NETWORK || (network->size >= sizeof *network && text_within(start, network->size, network->wide_name, TRUE) &&
+		(!(network->flags & WITH_DEVICE) || text_within(start, network->size, network->wide_device, TRUE)));
+}
