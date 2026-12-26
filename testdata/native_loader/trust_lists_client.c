@@ -823,3 +823,71 @@ static void entries(PCCERT_CONTEXT certificate)
 			CertSetCertificateContextProperty(certificate, CERT_FRIENDLY_NAME_PROP_ID, 0, &name);
 	}
 }
+
+static void verified(PCCERT_CONTEXT certificate)
+{
+	char first[] = "1.2.3";
+	char *ids[] = {first};
+	CTL_USAGE usage = {1, ids};
+	HCERTSTORE stores[] = {new_store()};
+	CertAddEncodedCTLToStore(stores[0], BOTH, list_plain.data, list_plain.size, CERT_STORE_ADD_ALWAYS, NULL);
+	for (int step = 0; step < 4; ++step) {
+		CTL_VERIFY_USAGE_PARA how = {sizeof how};
+		CTL_VERIFY_USAGE_STATUS status = {sizeof status};
+		PCCTL_CONTEXT list = NULL;
+		how.cCtlStore = step ? 1 : 0;
+		how.rghCtlStore = stores;
+		status.ppCtl = &list;
+		status.dwError = UNSET;
+		SetLastError(UNSET);
+		note("usage %d", step);
+		note(": %d", CertVerifyCTLUsage(BOTH, CTL_CERT_SUBJECT_TYPE, (void *)certificate, &usage, step == 2 ? CERT_VERIFY_NO_TIME_CHECK_FLAG : step == 3 ? CERT_VERIFY_TRUSTED_SIGNERS_FLAG : 0, &how, &status));
+		note(" %lx", GetLastError());
+		note(" status %lx", status.dwError);
+		note(" flags %lx", status.dwFlags);
+		note(" %s", which(list));
+		note(" index %lu", status.dwCtlEntryIndex);
+		note(" signer %d", status.ppSigner != NULL);
+		note("\n");
+		if (list)
+			CertFreeCTLContext(list);
+	}
+	CertCloseStore(stores[0], 0);
+}
+
+void raven_entry(void)
+{
+	const PCCERT_CONTEXT certificate = CertCreateCertificateContext(X509_ASN_ENCODING, trust_lists_certificate, sizeof trust_lists_certificate);
+	DWORD size = sizeof certificate_hash;
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CertGetCertificateContextProperty(certificate, CERT_SHA1_HASH_PROP_ID, certificate_hash, &size);
+	list_of(&list_plain, &plain);
+	list_of(&list_later, &later);
+	list_of(&list_named, &named);
+	list_of(&list_other, &other_name);
+	list_of(&list_bare, &bare);
+	list_of(&list_second, &second_use);
+	contexts();
+	created_context("created", CERT_STORE_CTL_CONTEXT, BOTH, 0);
+	created_context("created without entries", CERT_STORE_CTL_CONTEXT, BOTH, CERT_CREATE_CONTEXT_NO_ENTRY_FLAG);
+	created_context("created without a message", CERT_STORE_CTL_CONTEXT, BOTH, CERT_CREATE_CONTEXT_NO_HCRYPTMSG_FLAG);
+	created_context("created sorted", CERT_STORE_CTL_CONTEXT, BOTH, CERT_CREATE_CONTEXT_SORTED_FLAG);
+	created_context("created as 9", 9, BOTH, 0);
+	properties();
+	find_subjects("plain", &list_plain, certificate);
+	find_subjects("other", &list_other, certificate);
+	find_subjects("bare", &list_bare, certificate);
+	placing();
+	searches(certificate);
+	serialized();
+	coding();
+	sorted_lists();
+	queries();
+	entries(certificate);
+	verified(certificate);
+	CertFreeCertificateContext(certificate);
+	measured_end();
+}
