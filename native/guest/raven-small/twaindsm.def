@@ -1,4 +1,0 @@
-; The TWAIN manager by the name of its second version.
-LIBRARY twaindsm.dll
-EXPORTS
-	DSM_Entry = twain_32.DSM_Entry @1

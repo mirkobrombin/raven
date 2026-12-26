@@ -1,6 +1,0 @@
-; The cryptographic functions advapi32.dll has too, under the library that newer programs import them from.
-LIBRARY cryptbase.dll
-EXPORTS
-	SystemFunction036 = advapi32.SystemFunction036
-	SystemFunction040 = advapi32.SystemFunction040
-	SystemFunction041 = advapi32.SystemFunction041
