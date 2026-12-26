@@ -5132,6 +5132,29 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set(trust_lists_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
                     set(trust_lists_client ${CMAKE_CURRENT_BINARY_DIR}/trust-lists${width}.exe)
                     add_custom_command(OUTPUT ${trust_lists_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${trust_lists_client} ${trust_lists_source}/trust_lists_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${trust_lists_source}/trust_lists_client.c ${trust_lists_source}/trust_lists_answers.inc
+                            ${trust_lists_source}/measured_lines.h ${trust_lists_source}/trust_lists_certificate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(trust_lists_fixture${width} ALL DEPENDS ${trust_lists_client})
+                    add_test(NAME native_trust_lists_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${trust_lists_client})
+                    set_tests_properties(native_trust_lists_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/trust-lists-prefix${width}")
+                    set(store_order_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(store_order_client ${CMAKE_CURRENT_BINARY_DIR}/store-order${width}.exe)
+                    add_custom_command(OUTPUT ${store_order_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${store_order_client} ${store_order_source}/store_order_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${store_order_source}/store_order_client.c ${store_order_source}/store_order_answers.inc
+                            ${store_order_source}/measured_lines.h ${store_order_source}/trust_lists_certificate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(store_order_fixture${width} ALL DEPENDS ${store_order_client})
+                    add_test(NAME native_store_order_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${store_order_client})
+                    set_tests_properties(native_store_order_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/store-order-prefix${width}")
                     set(snapshot_client ${CMAKE_CURRENT_BINARY_DIR}/thread-snapshot${width}.exe)
                     add_custom_command(OUTPUT ${snapshot_client}
                         COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
