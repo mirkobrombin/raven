@@ -635,8 +635,12 @@ static unsigned mb_compared(const unsigned char *at, size_t left) { return mb_le
 static int mb_compare(const unsigned char *a, const unsigned char *b, size_t bytes, int fold)
 {
 	const unsigned char *start = a;
+	if (!bytes)
+		return 0;
+	EXPECT(a && b, NOT_COMPARED);
 	while ((size_t)(a - start) < bytes) {
-		unsigned x = mb_code(a), y = mb_code(b);
+		const size_t left = bytes - (size_t)(a - start);
+		unsigned x = mb_compared(a, left), y = mb_compared(b, left);
 		if (fold) {
 			x = mb_lower(x);
 			y = mb_lower(y);
@@ -668,6 +672,7 @@ static int mb_in_set(unsigned code, const unsigned char *set)
 
 CRT size_t _mbscspn(const unsigned char *text, const unsigned char *set)
 {
+	EXPECT(text && set, 0);
 	const unsigned char *at = text;
 	while (*at && !mb_in_set(mb_code(at), set))
 		at += mb_size(at);
@@ -676,6 +681,7 @@ CRT size_t _mbscspn(const unsigned char *text, const unsigned char *set)
 
 CRT size_t _mbsspn(const unsigned char *text, const unsigned char *set)
 {
+	EXPECT(text && set, 0);
 	const unsigned char *at = text;
 	while (*at && mb_in_set(mb_code(at), set))
 		at += mb_size(at);
@@ -684,6 +690,7 @@ CRT size_t _mbsspn(const unsigned char *text, const unsigned char *set)
 
 CRT unsigned char *_mbspbrk(const unsigned char *text, const unsigned char *set)
 {
+	EXPECT(text && set, NULL);
 	text += _mbscspn(text, set);
 	return *text ? (unsigned char *)text : NULL;
 }
@@ -691,6 +698,7 @@ CRT unsigned char *_mbspbrk(const unsigned char *text, const unsigned char *set)
 /* A match counts only where a character starts, never at a trail byte. */
 CRT unsigned char *_mbsstr(const unsigned char *text, const unsigned char *part)
 {
+	EXPECT(text && part, NULL);
 	const size_t length = strlen((const char *)part);
 	for (; *text; text += mb_size(text))
 		if (!memcmp(text, part, length))
@@ -724,19 +732,23 @@ static int mb_change_case(unsigned char *text, size_t size, unsigned (*change)(u
 {
 	size_t length = 0;
 	if (!text || !size) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	while (length < size && text[length])
 		++length;
 	if (length == size) {
 		text[0] = 0;
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
-	for (unsigned char *at = text; *at; at += mb_size(at))
+	for (unsigned char *at = text; *at; at += mb_size(at)) {
+		const unsigned code = change(mb_code(at));
 		if (mb_size(at) == 1)
-			*at = (unsigned char)change(*at);
+			*at = (unsigned char)code;
+		else {
+			at[0] = (unsigned char)(code >> 8);
+			at[1] = (unsigned char)code;
+		}
+	}
 	return 0;
 }
 
@@ -745,10 +757,7 @@ CRT int _mbsupr_s(unsigned char *text, size_t size) { return mb_change_case(text
 
 CRT unsigned char *_mbstok_s(unsigned char *text, const unsigned char *separators, unsigned char **context)
 {
-	if (!context || !separators || (!text && !*context)) {
-		set_errno(22);
-		return NULL;
-	}
+	EXPECT(context && separators && (text || *context), NULL);
 	if (!text)
 		text = *context;
 	text += _mbsspn(text, separators);
@@ -773,39 +782,37 @@ CRT unsigned char *_mbstok_s(unsigned char *text, const unsigned char *separator
 CRT int _splitpath_s(const char *path, char *drive, size_t drive_size, char *directory, size_t directory_size, char *name, size_t name_size,
 	char *extension, size_t extension_size)
 {
-	wchar_t wide[MAX_PATH * 2], parts[4][MAX_PATH * 2];
-	char *outs[4] = {drive, directory, name, extension};
+	char *const outs[4] = {drive, directory, name, extension};
 	const size_t sizes[4] = {drive_size, directory_size, name_size, extension_size};
-	int result = 22;
-	if (!path || !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH * 2))
-		goto failed;
-	if ((result = _wsplitpath_s(wide, parts[0], MAX_PATH * 2, parts[1], MAX_PATH * 2, parts[2], MAX_PATH * 2, parts[3], MAX_PATH * 2)))
-		goto failed;
-	for (int part = 0; part < 4; ++part) {
-		if (!outs[part]) {
-			if (sizes[part]) {
-				result = 22;
-				goto failed;
-			}
-			continue;
-		}
-		const int needed = WideCharToMultiByte(CP_ACP, 0, parts[part], -1, NULL, 0, NULL, NULL);
-		if (!sizes[part] || needed <= 0) {
-			result = 22;
-			goto failed;
-		}
-		if ((size_t)needed > sizes[part]) {
-			result = 34;
-			goto failed;
-		}
-		WideCharToMultiByte(CP_ACP, 0, parts[part], -1, outs[part], (int)sizes[part], NULL, NULL);
-	}
-	return 0;
-failed:
+	int given = path != NULL;
 	for (int part = 0; part < 4; ++part)
-		if (outs[part] && sizes[part])
+		given = given && !outs[part] == !sizes[part];
+	wchar_t *const wide = given ? widen_path(path) : NULL;
+	const size_t length = wide ? wcslen(wide) + 1 : 0;
+	wchar_t *const room = wide ? malloc(4 * length * sizeof *room) : NULL;
+	int result = given ? 0 : 22;
+	if (room) {
+		wchar_t *const parts[4] = {room, room + length, room + 2 * length, room + 3 * length};
+		split_path(wide, parts, (const size_t[4]){length, length, length, length});
+		for (int part = 0; part < 4 && !result; ++part) {
+			const char *const narrow = outs[part] ? narrowed(parts[part], CP_ACP) : NULL;
+			const size_t size = narrow ? strlen(narrow) + 1 : 0;
+			if (narrow && size <= sizes[part])
+				memcpy(outs[part], narrow, size);
+			result = size > sizes[part] ? 34 : 0;
+			free((void *)narrow);
+		}
+	} else if (given)
+		result = 12;
+	free(room);
+	free(wide);
+	for (int part = 0; result && part < 4; ++part)
+		if (outs[part])
 			outs[part][0] = 0;
-	set_errno(result);
+	if (result == 22)
+		return refuse(22);
+	if (result)
+		set_errno(result);
 	return result;
 }
 
@@ -819,8 +826,7 @@ CRT int _makepath_s(char *path, size_t size, const char *drive, const char *dire
 {
 	size_t length = 0;
 	if (!path || !size) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 #define PUT(character) do { if (length + 1 >= size) goto overflow; path[length++] = (character); } while (0)
 	if (drive && *drive) {
