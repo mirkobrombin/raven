@@ -105,7 +105,12 @@ bool native_api_name(std::string_view name)
 
 std::string service_name(std::string_view library, std::string_view name)
 {
-	return library == "ntdll.dll" && name.starts_with("Zw") ? "Nt" + std::string(name.substr(2)) : std::string(name);
+	if (library == "ntdll.dll" && name.starts_with("Zw"))
+		return "Nt" + std::string(name.substr(2));
+	// The shell component answers for shell32.dll and shlwapi.dll, which tell their versions differently.
+	if (library == "shlwapi.dll" && name == "DllGetVersion")
+		return "ShlwapiDllGetVersion";
+	return std::string(name);
 }
 
 // The Windows numbers of a library's exports, as its specification records them, with the pins above added for names it lacks.

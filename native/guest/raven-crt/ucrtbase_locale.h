@@ -35,6 +35,8 @@ typedef struct locale_name {
 	const wchar_t *wide_shown, *inner;
 	unsigned page;
 	LCID number;
+	/* Named as the system names its locales, "it-IT", and not in words. */
+	BOOL by_system;
 } locale_name;
 
 typedef struct crt_locale {
