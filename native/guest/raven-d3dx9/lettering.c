@@ -434,3 +434,83 @@ static LONG width_of(const layout *work, INT from, INT to)
 		x += advance_at(work, index, x);
 	return x;
 }
+
+static BOOL add_line(layout *work, INT from, INT to, BOOL starts_paragraph, BOOL after_word)
+{
+	if (work->count == work->room) {
+		text_line *const more = grow(work->lines, (work->room = work->room ? work->room * 2 : 16) * sizeof *more);
+		if (!more)
+			return FALSE;
+		work->lines = more;
+	}
+	const LONG width = width_of(work, from, to);
+	work->lines[work->count++] = (text_line){from, to, width, starts_paragraph, after_word};
+	work->widest = MAX(work->widest, width);
+	return TRUE;
+}
+
+/* The end of the line that starts here: the last place it may end at before it is too wide, or else the letter that no longer fits. */
+static INT line_end(const layout *work, INT from, INT end, LONG room, BOOL *word)
+{
+	const WCHAR *const text = work->run.text;
+	INT last = from;
+	LONG x = 0;
+	*word = FALSE;
+	for (INT index = from; index < end; ++index) {
+		const LONG advance = advance_at(work, index, x);
+		if (index > from && may_break(text[index - 1], text[index]))
+			last = index;
+		if (x + advance > room) {
+			*word = text[index] == '\t' || last > from;
+			return text[index] == '\t' ? index + 1 : last > from ? last : MAX(index, from + units_at(&work->run, from));
+		}
+		x += advance;
+	}
+	return end;
+}
+
+static BOOL holds_only(const wide_run *run, const char *characters)
+{
+	INT index = 0;
+	while (index < run->count && run->text[index] < 128 && strchr(characters, (char)run->text[index]))
+		++index;
+	return index == run->count;
+}
+
+static BOOL find_lines(layout *work, LONG room)
+{
+	const BOOL single = (work->format & DT_SINGLELINE) != 0, wraps = work->format & DT_WORDBREAK && !single && room > 0;
+	if ((!(work->format & DT_EXPANDTABS) && holds_only(&work->run, "\t")) || (single && holds_only(&work->run, "\r\n")))
+		return TRUE;
+	for (INT from = 0; from < work->run.count;) {
+		INT end = from;
+		BOOL starts = TRUE, word = FALSE;
+		while (end < work->run.count && (single || work->run.text[end] != '\n'))
+			++end;
+		do {
+			BOOL next_word = FALSE;
+			const INT to = wraps ? line_end(work, from, end, room, &next_word) : end;
+			if (!add_line(work, from, to, starts, word))
+				return FALSE;
+			from = to;
+			starts = FALSE;
+			word = next_word;
+		} while (from < end);
+		from = end + 1;
+	}
+	return TRUE;
+}
+
+static void draw_letter(const layout *work, const character *what, LONG x, LONG y, const RECT *clip, letter_drawer draw, void *context)
+{
+	const glyph *own;
+	if (!what || what->glyph == NO_GLYPH || FAILED(find_glyph(work->self, what->glyph, &own)) || own->blank)
+		return;
+	const RECT whole = {x + own->place.x, y + own->place.y, x + own->place.x + own->box.right - own->box.left, y + own->place.y + own->box.bottom - own->box.top};
+	RECT to = whole;
+	if (!(work->format & DT_NOCLIP) && !IntersectRect(&to, &whole, clip))
+		return;
+	const RECT from = {own->box.left + to.left - whole.left, own->box.top + to.top - whole.top, own->box.right + to.right - whole.right,
+		own->box.bottom + to.bottom - whole.bottom};
+	draw(context, work->self->sheets[own->sheet], &from, &to, &whole);
+}
