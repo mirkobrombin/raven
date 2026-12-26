@@ -476,18 +476,20 @@ static BOOL is_legacy_program(const void *data, SIZE_T size)
 	return data && size >= 8 && !(size & 3) && (bytes[3] == 0xff && (bytes[2] == 0xff || bytes[2] == 0xfe)) && bytes[1] >= 1 && bytes[1] <= 3;
 }
 
+/* What the answers about a container are called: only a refusal has a name of its own. */
+static HRESULT container_status(UINT status)
+{
+	return status == DONE ? S_OK : status == REFUSED ? D3DERR_INVALIDCALL : E_FAIL;
+}
+
+/* Leaves `out` alone unless there is something to put in it. */
 static HRESULT container_request(UINT mode, const void *data, SIZE_T size, UINT word, const void *extra, SIZE_T extra_size, BOOL text,
 	ID3DBlob **out)
 {
 	request in = {NULL, 0, 0, FALSE};
+	ID3DBlob *made = NULL;
 	UINT status, handle;
-	HRESULT result = E_FAIL;
-	if (!out)
-		return E_INVALIDARG;
-	*out = NULL;
-	/* Shader model 1 to 3 programs are bare tokens, which only a listing is asked of. */
-	if (!is_container(data, size) && !(mode == MODE_DISASSEMBLE && is_legacy_program(data, size)))
-		return E_FAIL;
+	HRESULT result;
 	put_word(&in, mode);
 	put_bytes(&in, data, size);
 	put_word(&in, word);
@@ -495,16 +497,22 @@ static HRESULT container_request(UINT mode, const void *data, SIZE_T size, UINT 
 		put_bytes(&in, extra, extra_size);
 	if (!(handle = send(&in, &status, NULL)))
 		return in.failed ? E_OUTOFMEMORY : E_FAIL;
-	if (status == DONE)
-		result = answer_part(handle, PART_CODE, text, out);
+	result = container_status(status);
+	if (SUCCEEDED(result) && out)
+		result = answer_part(handle, PART_CODE, text, &made);
 	RavenShaderRelease(handle);
-	if (SUCCEEDED(result) && !*out)
-		result = E_FAIL;
+	if (SUCCEEDED(result) && out) {
+		if (!made)
+			return E_FAIL;
+		*out = made;
+	}
 	return result;
 }
 
 EXPORT HRESULT WINAPI D3DGetBlobPart(const void *data, SIZE_T size, D3D_BLOB_PART part, UINT flags, ID3DBlob **out)
 {
+	if (flags || !out || !is_container(data, size))
+		return D3DERR_INVALIDCALL;
 	return container_request(MODE_PART, data, size, (UINT)part, NULL, 0, FALSE, out);
 }
 
@@ -530,17 +538,29 @@ EXPORT HRESULT WINAPI D3DGetDebugInfo(const void *data, SIZE_T size, ID3DBlob **
 
 EXPORT HRESULT WINAPI D3DStripShader(const void *data, SIZE_T size, UINT flags, ID3DBlob **out)
 {
+	if (!out)
+		return E_FAIL;
+	if (!is_container(data, size))
+		return D3DERR_INVALIDCALL;
 	return container_request(MODE_STRIP, data, size, flags, NULL, 0, FALSE, out);
 }
 
 EXPORT HRESULT WINAPI D3DSetBlobPart(const void *data, SIZE_T size, D3D_BLOB_PART part, UINT flags, const void *part_data, SIZE_T part_size,
 	ID3DBlob **out)
 {
+	if (flags || !out || !part_data || !part_size || !is_container(data, size))
+		return D3DERR_INVALIDCALL;
 	return container_request(MODE_SET_PART, data, size, (UINT)part, part_data, part_size, FALSE, out);
 }
 
 EXPORT HRESULT WINAPI D3DDisassemble(const void *data, SIZE_T size, UINT flags, const char *comments, ID3DBlob **out)
 {
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	/* Shader model 1 to 3 programs are bare tokens, which only a listing is asked of. */
+	if (!is_container(data, size) && !is_legacy_program(data, size))
+		return E_FAIL;
 	return container_request(MODE_DISASSEMBLE, data, size, flags, NULL, 0, TRUE, out);
 }
 
@@ -577,11 +597,17 @@ EXPORT HRESULT WINAPI D3DWriteBlobToFile(ID3DBlob *source, const WCHAR *path, BO
 
 /* Reflection: everything is read once, when the reflector is made, from a copy of the container it keeps. */
 
+/* The interface began in Direct3D 10 and grew at its end, as did the descriptions it fills: each caller gets no more than its own knows. */
+typedef enum { SHAPE_10, SHAPE_42, SHAPE_43, SHAPE_47 } reflection_shape;
+
 typedef struct reflected_type {
 	ID3D11ShaderReflectionType iface;
 	D3D11_SHADER_TYPE_DESC desc;
 	struct reflected_type **members;
 	const char **member_names;
+	/* The class below, that of which an array is made or which an interface is, and the interfaces a class has. */
+	struct reflected_type *base, *sub, **interfaces;
+	UINT interface_count, offset, told;
 	struct reflected_type *next;
 } reflected_type;
 
@@ -592,6 +618,8 @@ typedef struct {
 	D3D11_SHADER_VARIABLE_DESC desc;
 	reflected_type *type;
 	reflected_buffer *buffer;
+	/* The slots of an interface, or none, and how much of the description is told. */
+	UINT slot, slots, told;
 } reflected_variable;
 
 struct reflected_buffer {
@@ -615,17 +643,19 @@ typedef struct {
 	D3D11_SHADER_INPUT_BIND_DESC *bindings;
 	reflected_signature inputs, outputs, patch;
 	reflected_type *types;
-	UINT group[3], movs, movcs, conversions, bitwise, sample_frequency;
-	/* Asked for by the interface of the compilers up to 43. */
-	BOOL earlier;
+	UINT group[3], movs, movcs, conversions, bitwise, sample_frequency, interface_slots;
+	UINT64 needs;
+	D3D_FEATURE_LEVEL level;
+	reflection_shape shape;
 } reflection;
 
-/* The description of a parameter without its minimum precision, which the interface of the compilers up to 43 does not have. */
+/* The description of a parameter: Direct3D 10 knows no streams and only the last interface minimum precisions. */
 static HRESULT signature_answer(const reflection *object, const reflected_signature *signature, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
 {
 	if (!desc || index >= signature->count)
 		return E_INVALIDARG;
-	memcpy(desc, &signature->elements[index], object->earlier ? offsetof(D3D11_SIGNATURE_PARAMETER_DESC, MinPrecision) : sizeof *desc);
+	memcpy(desc, &signature->elements[index], object->shape == SHAPE_10 ? offsetof(D3D11_SIGNATURE_PARAMETER_DESC, Stream) :
+		object->shape < SHAPE_47 ? offsetof(D3D11_SIGNATURE_PARAMETER_DESC, MinPrecision) : sizeof *desc);
 	return S_OK;
 }
 
@@ -639,7 +669,7 @@ static HRESULT STDMETHODCALLTYPE type_desc(ID3D11ShaderReflectionType *iface, D3
 	const reflected_type *type = (reflected_type *)iface;
 	if (type == &null_type || !desc)
 		return E_FAIL;
-	*desc = type->desc;
+	memcpy(desc, &type->desc, type->told);
 	return S_OK;
 }
 
@@ -666,9 +696,9 @@ static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_member_named(ID3D11Sha
 static const char *STDMETHODCALLTYPE type_member_name(ID3D11ShaderReflectionType *iface, UINT index)
 {
 	const reflected_type *type = (reflected_type *)iface;
-	if (type == &null_type || index >= type->desc.Members)
-		return NULL;
-	return type->member_names[index];
+	if (type == &null_type)
+		return "$Invalid";
+	return index < type->desc.Members ? type->member_names[index] : NULL;
 }
 
 static BOOL types_equal(const reflected_type *a, const reflected_type *b)
@@ -689,25 +719,34 @@ static BOOL types_equal(const reflected_type *a, const reflected_type *b)
 
 static HRESULT STDMETHODCALLTYPE type_equal(ID3D11ShaderReflectionType *iface, ID3D11ShaderReflectionType *other)
 {
-	if (!other || (reflected_type *)iface == &null_type || (reflected_type *)other == &null_type)
+	if ((reflected_type *)iface == &null_type)
 		return E_FAIL;
+	if ((reflected_type *)other == &null_type)
+		return S_FALSE;
 	return types_equal((reflected_type *)iface, (reflected_type *)other) ? S_OK : S_FALSE;
 }
 
-/* HLSL classes and interfaces are not compiled, so no type has a base, a subtype or an interface. */
-static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_none(ID3D11ShaderReflectionType *iface)
+static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_sub(ID3D11ShaderReflectionType *iface)
 {
-	return NULL;
+	reflected_type *const type = (reflected_type *)iface;
+	return type == &null_type ? iface : type->sub ? &type->sub->iface : NULL;
+}
+
+static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_base(ID3D11ShaderReflectionType *iface)
+{
+	reflected_type *const type = (reflected_type *)iface;
+	return type == &null_type ? iface : type->base ? &type->base->iface : NULL;
 }
 
 static UINT STDMETHODCALLTYPE type_interface_count(ID3D11ShaderReflectionType *iface)
 {
-	return 0;
+	return ((reflected_type *)iface)->interface_count;
 }
 
 static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_interface(ID3D11ShaderReflectionType *iface, UINT index)
 {
-	return NULL;
+	reflected_type *const type = (reflected_type *)iface;
+	return index < type->interface_count ? &type->interfaces[index]->iface : &null_type.iface;
 }
 
 static HRESULT STDMETHODCALLTYPE type_is_of(ID3D11ShaderReflectionType *iface, ID3D11ShaderReflectionType *other)
