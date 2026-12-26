@@ -394,6 +394,99 @@ public:
         return _Xsgetn_s(_Ptr, _Room, _Count);
     }
 
+\g<1>""", 1),
+    ("inc/__msvc_filebuf.hpp", r"(?s)    void __CLR_OR_THIS_CALL _Lock\(\) override \{.*?(?=#if _HAS_CXX23)", "", 1),
+    ("inc/__msvc_filebuf.hpp", r"(?s)    streamsize __CLR_OR_THIS_CALL xsgetn\(_Elem\* _Ptr, streamsize _Count\) override \{.*?\n    \}\n\n"
+     r"    streamsize __CLR_OR_THIS_CALL xsputn\(.*?\n    \}\n", "", 1),
+    ("inc/__msvc_filebuf.hpp", r"            _STD swap\(_Set_eback, _Right\._Set_eback\);\n            _STD swap\(_Set_egptr, _Right\._Set_egptr\);\n", "", 1),
+    # A letter put back was read from pointers of the buffer's own, so those of the file waited unchanged.
+    ("inc/__msvc_filebuf.hpp", r"(?s)    void _Reset_back\(\) noexcept \{.*?(?=\};\n\n_EXPORT_STD template <class _Elem, class _Traits>\nvoid swap\()", """    void _Connect() noexcept { // read and write in the buffer of the C stream
+        _Elem** _Pb = nullptr;
+        _Elem** _Pn = nullptr;
+        int* _Nr    = nullptr;
+        ::_get_stream_buffer_pointers(_Myfile, reinterpret_cast<char***>(&_Pb), reinterpret_cast<char***>(&_Pn), &_Nr);
+        _Mysb::_Init(_Pb, _Pn, _Nr, _Pb, _Pn, _Nr);
+    }
+
+    void _Reset_back() noexcept { // restore buffer after putback
+        if (_Mysb::eback() == &_Mychar) {
+            _Mysb::_Init();
+            if (sizeof(_Elem) == 1 && !_Pcvt && _Myfile) {
+                _Connect();
+            }
+        }
+    }
+
+    void _Set_back() noexcept { // set up putback area
+        if (_Mysb::eback() != &_Mychar) {
+            _Mysb::_Init();
+        }
+        _Mysb::setg(&_Mychar, &_Mychar, &_Mychar + 1);
+    }
+""", 1),
+    ("inc/__msvc_filebuf.hpp", r"    void _Initcvt\(const _Cvt& _Newcvt\) noexcept \{", r"""    void _Initcvt(_Cvt* _Newcvt) {
+        _Initcvt(*_Newcvt);
+    }
+
+\g<0>""", 1),
+    ("inc/__msvc_filebuf.hpp", r"(?s)off_type _Off = static_cast<off_type>\(_Pos\);(.*?)return pos_type\{_State, _Off\};",
+     r"fpos_t _Off = static_cast<off_type>(_Pos);\g<1>return pos_type{_State, _Off};", 1),
+    ("inc/istream", r"(?s)(    basic_istream& __CLR_OR_THIS_CALL )read(\(_Elem\* _Str, )(streamsize _Count\) \{)[^\n]*(\n.*?)rdbuf\(\)->sgetn\(_Str, _Count\)"
+     r"(.*?\n    \}\n)", r"""\g<1>read\g<2>\g<3>
+        return _Read_s(_Str, static_cast<size_t>(-1), _Count);
+    }
+
+\g<1>_Read_s\g<2>size_t _Room, \g<3>\g<4>rdbuf()->_Sgetn_s(_Str, _Room, _Count)\g<5>""", 1),
+    ("inc/istream", r"(?s)(    streamsize __CLR_OR_THIS_CALL )readsome(\(_Elem\* _Str, )(streamsize _Count\) \{)(.*?)            read\(_Str, ",
+     r"""\g<1>readsome\g<2>\g<3>
+        return _Readsome_s(_Str, static_cast<size_t>(-1), _Count);
+    }
+
+\g<1>_Readsome_s\g<2>size_t _Room, \g<3>\g<4>            _Read_s(_Str, _Room, """, 1),
+    # Letters were converted into a room of a known size as well.
+    ("inc/xlocale", r"(    virtual (?:char|_Elem) __CLR_OR_THIS_CALL do_narrow\(_Elem _Ch, char(?: _Dflt)?\) const \{)",
+     r"""    virtual const char* __CLR_OR_THIS_CALL _Do_widen_s(const char* _First, const char* _Last, _Elem* _Dest, size_t _Room) const {
+        if (_Room < static_cast<size_t>(_Last - _First)) {
+            _CSTD _invalid_parameter_noinfo_noreturn();
+        }
+
+        return do_widen(_First, _Last, _Dest);
+    }
+
+\g<1>""", 4),
+    ("inc/xlocale", r"(?s)(    virtual const _Elem\* __CLR_OR_THIS_CALL do_narrow\(.*?\n    \}\n)", r"""\g<1>
+    virtual const _Elem* __CLR_OR_THIS_CALL _Do_narrow_s(const _Elem* _First, const _Elem* _Last, char _Dflt, char* _Dest, size_t _Room) const {
+        if (_Room < static_cast<size_t>(_Last - _First)) {
+            _CSTD _invalid_parameter_noinfo_noreturn();
+        }
+
+        return do_narrow(_First, _Last, _Dflt, _Dest);
+    }
+""", 4),
+    ("inc/xlocale", r"(    (?:char|_Elem) __CLR_OR_THIS_CALL narrow\(_Elem _Ch, char _Dflt = '\\0'\) const \{)",
+     r"""    const char* __CLR_OR_THIS_CALL _Widen_s(const char* _First, const char* _Last, _Elem* _Dest, size_t _Room) const {
+        return _Do_widen_s(_First, _Last, _Dest, _Room);
+    }
+
+    const _Elem* __CLR_OR_THIS_CALL _Narrow_s(const _Elem* _First, const _Elem* _Last, char _Dflt, char* _Dest, size_t _Room) const {
+        return _Do_narrow_s(_First, _Last, _Dflt, _Dest, _Room);
+    }
+
+\g<1>""", 4),
+    ("inc/xloctime", r"virtual (_InIt __CLR_OR_THIS_CALL do_get\()", r"\g<1>", 1),
+    # The names of locales were strings.
+    ("inc/xlocinfo", r"extern \"C\+\+\" class _CRTIMP2_PURE_IMPORT _Locinfo \{", """struct raven_text : string { // a text of a locale
+    using string::string;
+    using string::operator=;
+
+    const char* _C_str() const noexcept {
+        return c_str();
+    }
+    bool _Empty() const noexcept {
+        return empty();
+    }
+};
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
