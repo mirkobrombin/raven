@@ -93,3 +93,26 @@ GLenum buffer_binding(GLenum target)
 	default: return 0;
 	}
 }
+
+GLuint bound_buffer(GLenum binding)
+{
+	GLint buffer = 0;
+	if (binding) glGetIntegerv(binding, &buffer);
+	return GLuint(buffer);
+}
+
+const void *unpack_data(ApiCall &call, uint64_t address, size_t size, std::vector<uint8_t> &bytes, bool null_allowed)
+{
+	if (bound_buffer(GL_PIXEL_UNPACK_BUFFER_BINDING)) {
+		GLint64 capacity = 0;
+		glGetBufferParameteri64v(GL_PIXEL_UNPACK_BUFFER, GL_BUFFER_SIZE, &capacity);
+		if (capacity < 0 || address > uint64_t(capacity) || size > uint64_t(capacity) - address)
+			throw std::runtime_error("OpenGL upload offset exceeds its buffer");
+		return reinterpret_cast<const void *>(address);
+	}
+	if (!address && null_allowed) return nullptr;
+	bytes = call.read(address, size);
+	return bytes.data();
+}
+
+}
