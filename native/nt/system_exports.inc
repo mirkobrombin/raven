@@ -1034,7 +1034,7 @@ static constexpr std::string_view shell32_exports[]{
 	"CIDLData_CreateFromIDArray","CallCPLEntry16","CheckEscapesA","CheckEscapesW","CommandLineToArgvW","Control_FillCache_RunDLL",
 	"Control_FillCache_RunDLLA","Control_FillCache_RunDLLW","Control_RunDLL","Control_RunDLLA","Control_RunDLLAsUserW","Control_RunDLLW",
 	"CreateStorageItemFromShellItem_FullTrustCaller","CreateStorageItemFromShellItem_FullTrustCaller_ForPackage","CreateStorageItemFromShellItem_FullTrustCaller_ForPackage_WithProcessHandle","CreateStorageItemFromShellItem_FullTrustCaller_UseImplicitFlagsAndPackage","DAD_AutoScroll","DAD_DragEnterEx",
-	"DAD_DragEnterEx2","DAD_DragLeave","DAD_DragMove","DAD_SetDragImage","DAD_ShowDragImage","DoEnvironmentSubst","DllGetClassObject","DoEnvironmentSubstA",
+	"DAD_DragEnterEx2","DAD_DragLeave","DAD_DragMove","DAD_SetDragImage","DAD_ShowDragImage","DllCanUnloadNow","DllGetClassObject","DllGetVersion","DoEnvironmentSubst","DoEnvironmentSubstA",
 	"DoEnvironmentSubstW","DragAcceptFiles","DragFinish","DragQueryFile","DragQueryFileA","DragQueryFileAorW",
 	"DragQueryFileW","DragQueryPoint","DriveType","DuplicateIcon","ExtractAssociatedIconA","ExtractAssociatedIconExA",
 	"ExtractAssociatedIconExW","ExtractAssociatedIconW","ExtractIconA","ExtractIconEx","ExtractIconExA","ExtractIconExW",
