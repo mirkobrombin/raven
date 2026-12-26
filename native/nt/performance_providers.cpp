@@ -137,3 +137,80 @@ public:
 		if (!provider)
 			return;
 		const auto instance = provider->instances.find(call[1]);
+		if (instance == provider->instances.end()) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const auto &counters = provider->sets.at(instance->second.set);
+		const auto counter = std::find_if(counters.begin(), counters.end(), [&](const auto &known) { return known.id == call.u32(2); });
+		if (counter == counters.end()) {
+			call.ret(error_not_found);
+			return;
+		}
+		if (bool(counter->attributes & by_reference) != reference || (!reference && counter->size != size)) {
+			call.ret(error_invalid_parameter);
+			return;
+		}
+		const uint64_t at = call[1] + 32 + 8 * uint64_t(counter - counters.begin());
+		if (reference)
+			call.store_pointer(at, call[3]);
+		else if (size == 4)
+			call.store<uint32_t>(at, uint32_t(changed(call.load<uint32_t>(at))));
+		else
+			call.store<uint64_t>(at, changed(call.load<uint64_t>(at)));
+	}
+
+private:
+	std::shared_ptr<CounterProvider> of(ApiCall &call) const
+	{
+		auto provider = context.objects.object_as<CounterProvider>(call[0]);
+		call.ret(provider ? 0 : error_invalid_handle);
+		return provider;
+	}
+	std::pair<std::shared_ptr<CounterProvider>, ProvidedInstance> asked(ApiCall &call) const
+	{
+		const auto provider = context.objects.object_as<CounterProvider>(call[0]);
+		if (!provider || !call[1] || !call[2]) {
+			call.fail(provider ? error_invalid_parameter : error_invalid_handle);
+			return {};
+		}
+		return {provider, {call.read(call[1], 16), call.wide(call[2]), call.u32(3)}};
+	}
+	static uint64_t find(const CounterProvider &provider, const ProvidedInstance &wanted)
+	{
+		for (const auto &[block, known] : provider.instances)
+			if (known.set == wanted.set && known.name == wanted.name && known.id == wanted.id)
+				return block;
+		return 0;
+	}
+
+	KernelContext &context;
+};
+
+}
+
+void register_performance_provider_api(ApiRegistry &registry, KernelContext &context)
+{
+	const Providers providers(context);
+	for (const char *name : {"PerfStartProvider", "PerfStartProviderEx"})
+		registry.add(name, 3, [providers](ApiCall &call) { providers.start(call); });
+	registry.add("PerfStopProvider", 1, [providers](ApiCall &call) { providers.stop(call); });
+	registry.add("PerfSetCounterSetInfo", 3, [providers](ApiCall &call) { providers.describe(call); });
+	registry.add("PerfCreateInstance", 4, [providers](ApiCall &call) { providers.create(call); });
+	registry.add("PerfQueryInstance", 4, [providers](ApiCall &call) { providers.query(call); });
+	registry.add("PerfDeleteInstance", 2, [providers](ApiCall &call) { providers.drop(call); });
+	registry.add("PerfSetCounterRefValue", 4, [providers](ApiCall &call) { providers.change(call, 0, true, {}); });
+	enum class Change { set, increment, decrement };
+	for (const auto &[verb, change] : {std::pair{"Set", Change::set}, {"Increment", Change::increment}, {"Decrement", Change::decrement}})
+		for (const bool large : {false, true})
+			// A 32-bit program passes a large value as two words.
+			registry.add(std::string("Perf") + verb + (large ? "ULongLongCounterValue" : "ULongCounterValue"), large ? 5 : 4,
+				[providers, change, large](ApiCall &call) {
+					const uint64_t value = !large ? call.u32(3) : call.pointer_width() == 8 ? call[3] : call.u32(3) | uint64_t(call.u32(4)) << 32;
+					providers.change(call, large ? 8 : 4, false, [&](uint64_t before) {
+						return change == Change::set ? value : change == Change::increment ? before + value : before - value;
+					});
+				});
+}
+
+}
