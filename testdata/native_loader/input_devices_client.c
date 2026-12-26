@@ -94,3 +94,77 @@ static void every_face(const char *what, void *object)
 	const HRESULT nowhere = GUARD(IUnknown_QueryInterface((IUnknown *)object, &IID_IUnknown, NULL));
 	note("%s into nothing %08lx\n", what, nowhere);
 }
+
+/* Only the system's own devices: a machine's game controllers are its own. */
+static BOOL CALLBACK tell_device(const DIDEVICEINSTANCEW *instance, void *context)
+{
+	if (same(&instance->guidInstance, &GUID_SysMouse) || same(&instance->guidInstance, &GUID_SysKeyboard)) {
+		note("  size %d", instance->dwSize);
+		note(" %s", thing(&instance->guidInstance));
+		note(" %s", thing(&instance->guidProduct));
+		note(" type %08lx", instance->dwDevType);
+		note(" [%ls] [%ls]", instance->tszInstanceName, instance->tszProductName);
+		note(" driver %s", thing(&instance->guidFFDriver));
+		note(" usage %d", instance->wUsagePage);
+		note(" %d", instance->wUsage);
+		note("\n");
+	}
+	return context ? DIENUM_STOP : DIENUM_CONTINUE;
+}
+
+static BOOL CALLBACK tell_device_ansi(const DIDEVICEINSTANCEA *instance, void *context)
+{
+	if (same(&instance->guidInstance, &GUID_SysMouse) || same(&instance->guidInstance, &GUID_SysKeyboard))
+		{
+			note("  size %d", instance->dwSize);
+			note(" %s", thing(&instance->guidInstance));
+			note(" [%s", instance->tszInstanceName);
+			note("] [%s", instance->tszProductName);
+			note("]\n");
+		}
+	return DIENUM_CONTINUE;
+}
+
+static BOOL CALLBACK tell_object(const DIDEVICEOBJECTINSTANCEW *instance, void *context)
+{
+	/* A mouse of a machine may have more buttons, and a key's name is the layout's. */
+	const BOOL button = instance->dwType & DIDFT_BUTTON;
+	note("  size %d", instance->dwSize);
+	note(" %s", thing(&instance->guidType));
+	note(" at %d", instance->dwOfs);
+	note(" type %08lx", instance->dwType);
+	note(" flags %lx", instance->dwFlags);
+	note(" [%ls]", context && button ? L"" : instance->tszName);
+	note(" force %d %d usage %d %d", instance->dwFFMaxForce, instance->dwFFForceResolution, instance->wUsagePage, instance->wUsage);
+	note(" set %d %d exponent %d report %d\n", instance->wCollectionNumber, instance->wDesignatorIndex, instance->dwDimension, instance->wExponent);
+	return DIENUM_CONTINUE;
+}
+
+static BOOL CALLBACK count_object(const DIDEVICEOBJECTINSTANCEW *instance, void *context)
+{
+	++*(int *)context;
+	return DIENUM_CONTINUE;
+}
+
+static void property(IDirectInputDevice8W *device, const char *what, const GUID *id, DWORD size, DWORD object, DWORD how)
+{
+	struct { DIPROPHEADER head; LONG value[600]; } all;
+	memset(&all, 0x55, sizeof all);
+	all.head.dwSize = size;
+	all.head.dwHeaderSize = sizeof all.head;
+	all.head.dwObj = object;
+	all.head.dwHow = how;
+	const HRESULT result = GUARD(IDirectInputDevice8_GetProperty(device, id, &all.head));
+	note("%s of %lx by %d %08lx", what, object, how, result);
+	if (size == sizeof(DIPROPSTRING) && SUCCEEDED(result))
+		note(" [%ls]\n", (WCHAR *)all.value);
+	else
+		note(" %ld %ld\n", all.value[0], all.value[1]);
+}
+
+static void set_property(IDirectInputDevice8W *device, const char *what, const GUID *id, DWORD size, DWORD object, DWORD how, LONG first, LONG second)
+{
+	DIPROPRANGE range = {{size, sizeof range.diph, object, how}, first, second};
+	const HRESULT result = GUARD(IDirectInputDevice8_SetProperty(device, id, &range.diph));
+	note("set %s of %lx by %d to %ld %ld %08lx\n", what, object, how, first, second, result);
+}
