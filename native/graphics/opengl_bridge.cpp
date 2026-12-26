@@ -554,6 +554,50 @@ struct OpenGLBridge::State {
 	bool initialize()
 	{
 		if (display != EGL_NO_DISPLAY) return true;
+		if (!open_display()) return false;
+		find_formats();
+		return true;
+	}
+
+	// The plain format, the same one with each number of samples, and each of them again with a surface that takes sRGB colours.
+	void find_formats()
+	{
+		const auto value = [this](EGLConfig one, EGLint attribute) {
+			EGLint result = 0;
+			eglGetConfigAttrib(display, one, attribute, &result);
+			return result;
+		};
+		known.push_back({config, 0, false, descriptor(config)});
+		for (const EGLint samples : {2, 4, 8, 16}) {
+			const EGLint attributes[] = {EGL_SURFACE_TYPE, windowed ? EGL_WINDOW_BIT : EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
+				EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_SAMPLE_BUFFERS, 1,
+				EGL_SAMPLES, samples, EGL_NONE};
+			std::array<EGLConfig, 256> configs{};
+			EGLint count = 0;
+			if (!eglChooseConfig(display, attributes, configs.data(), EGLint(configs.size()), &count)) continue;
+			for (const auto one : std::span(configs).first(size_t(count))) {
+				bool same = value(one, EGL_SAMPLES) == samples;
+				for (const EGLint attribute : {EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE, EGL_DEPTH_SIZE, EGL_STENCIL_SIZE,
+					EGL_NATIVE_VISUAL_ID})
+					same = same && value(one, attribute) == value(config, attribute);
+				if (!same) continue;
+				known.push_back({one, samples, false, descriptor(one)});
+				break;
+			}
+		}
+		const auto *extensions = eglQueryString(display, EGL_EXTENSIONS);
+		if (!extensions || std::string_view(extensions).find("EGL_KHR_gl_colorspace") == std::string_view::npos) return;
+		for (size_t index = 0, count = known.size(); index < count; ++index) {
+			auto twin = known[index];
+			twin.srgb = true;
+			known.push_back(twin);
+		}
+	}
+
+	const WglFormat &format_of(uint64_t window) const { return known.at(formats.at(window) - 1); }
+
+	bool open_display()
+	{
 		void *native = windows.host_display();
 		platform = windows.host_platform();
 		EGLenum kind = EGL_PLATFORM_SURFACELESS_MESA;
@@ -675,8 +719,10 @@ struct OpenGLBridge::State {
 		if (target.host != EGL_NO_SURFACE) return target.host;
 		// A window not shown yet gets its surface too, as a game makes its context current and swaps a first frame before it shows
 		// the window: Windows swaps it, and nothing appears until the window is shown.
+		const auto &format = format_of(handle);
 		if (windowed && platform == HostPlatform::xcb) {
 #ifdef RAVEN_XCB
+			const EGLAttrib srgb_window[] = {EGL_GL_COLORSPACE, EGL_GL_COLORSPACE_SRGB, EGL_NONE};
 			if (!target.xid) {
 				const auto native = windows.host_surface(handle, true);
 				if (!native) return EGL_NO_SURFACE;
@@ -685,7 +731,7 @@ struct OpenGLBridge::State {
 				target.xid = native->window;
 			}
 			xcb_window_t window = target.xid;
-			target.host = eglCreatePlatformWindowSurface(display, config, &window, nullptr);
+			target.host = eglCreatePlatformWindowSurface(display, format.config, &window, format.srgb ? srgb_window : nullptr);
 #endif
 		} else if (windowed) {
 #ifdef RAVEN_OPENGL_WAYLAND
@@ -697,13 +743,16 @@ struct OpenGLBridge::State {
 				target.window = wl_egl_window_create(static_cast<wl_surface *>(native->surface), int(target.width), int(target.height));
 				if (!target.window) throw std::runtime_error("cannot create OpenGL Wayland window");
 			}
-			const EGLint opaque[] = {EGL_PRESENT_OPAQUE_EXT, EGL_TRUE, EGL_NONE};
-			target.host = eglCreateWindowSurface(display, config, reinterpret_cast<EGLNativeWindowType>(target.window),
-				present_opaque ? opaque : nullptr);
+			std::vector<EGLint> attributes;
+			if (present_opaque) attributes = {EGL_PRESENT_OPAQUE_EXT, EGL_TRUE};
+			if (format.srgb) attributes.insert(attributes.end(), {EGL_GL_COLORSPACE, EGL_GL_COLORSPACE_SRGB});
+			attributes.push_back(EGL_NONE);
+			target.host = eglCreateWindowSurface(display, format.config, reinterpret_cast<EGLNativeWindowType>(target.window), attributes.data());
 #endif
 		} else {
-			const EGLint dimensions[] = {EGL_WIDTH, int(target.width), EGL_HEIGHT, int(target.height), EGL_NONE};
-			target.host = eglCreatePbufferSurface(display, config, dimensions);
+			const EGLint dimensions[] = {EGL_WIDTH, int(target.width), EGL_HEIGHT, int(target.height),
+				format.srgb ? EGL_GL_COLORSPACE : EGL_NONE, EGL_GL_COLORSPACE_SRGB, EGL_NONE};
+			target.host = eglCreatePbufferSurface(display, format.config, dimensions);
 		}
 		if (target.host == EGL_NO_SURFACE) {
 			drop_surface(handle);
