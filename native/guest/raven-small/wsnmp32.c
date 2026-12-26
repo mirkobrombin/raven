@@ -362,3 +362,98 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpStartup(smiLPUINT32 major, smiLPUINT32 minor, s
 	LeaveCriticalSection(&lock);
 	return SNMPAPI_SUCCESS;
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpCleanup(void)
+{
+	SNMPAPI_STATUS ended = SNMPAPI_SUCCESS;
+	EnterCriticalSection(&lock);
+	if (!started)
+		ended = fail(NULL, SNMPAPI_NOT_INITIALIZED);
+	else {
+		for (UINT at = 0; at < object_room; ++at)
+			if (objects[at])
+				discard(objects[at]);
+		drop_questions(NULL);
+		if (asking != INVALID_SOCKET)
+			closesocket(asking);
+		asking = INVALID_SOCKET;
+		WSACleanup();
+		started = FALSE;
+		last_error = SNMPAPI_NOT_INITIALIZED;
+	}
+	LeaveCriticalSection(&lock);
+	return ended;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpStartupEx(smiLPUINT32 major, smiLPUINT32 minor, smiLPUINT32 level, smiLPUINT32 translate, smiLPUINT32 repeat)
+{
+	return SnmpStartup(major, minor, level, translate, repeat);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpCleanupEx(void)
+{
+	return SnmpCleanup();
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetLastError(HSNMP_SESSION session)
+{
+	const UINT_PTR at = (UINT_PTR)session - 1;
+	SNMPAPI_STATUS error;
+	EnterCriticalSection(&lock);
+	if (!session || !started)
+		error = last_error;
+	else if (at < object_room && objects[at] && objects[at]->kind == OBJECT_SESSION)
+		error = objects[at]->session_of.error;
+	else
+		error = SNMPAPI_SESSION_INVALID;
+	LeaveCriticalSection(&lock);
+	return error;
+}
+
+static SNMPAPI_STATUS get_mode(const UINT *mode, smiLPUINT32 given)
+{
+	SNMPAPI_STATUS done = SNMPAPI_SUCCESS;
+	EnterCriticalSection(&lock);
+	if (!started)
+		done = fail(NULL, SNMPAPI_NOT_INITIALIZED);
+	else if (!given)
+		done = fail(NULL, SNMPAPI_ALLOC_ERROR);
+	else
+		*given = *mode;
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+static SNMPAPI_STATUS set_mode(UINT *mode, UINT wanted, UINT highest)
+{
+	SNMPAPI_STATUS done = SNMPAPI_SUCCESS;
+	EnterCriticalSection(&lock);
+	if (!started)
+		done = fail(NULL, SNMPAPI_NOT_INITIALIZED);
+	else if (wanted > highest)
+		done = fail(NULL, SNMPAPI_MODE_INVALID);
+	else
+		*mode = wanted;
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetTranslateMode(smiLPUINT32 mode)
+{
+	return get_mode(&translation, mode);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSetTranslateMode(smiUINT32 mode)
+{
+	return set_mode(&translation, mode, SNMPAPI_UNTRANSLATED_V2);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetRetransmitMode(smiLPUINT32 mode)
+{
+	return get_mode(&repeating, mode);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSetRetransmitMode(smiUINT32 mode)
+{
+	return set_mode(&repeating, mode, SNMPAPI_ON);
+}
