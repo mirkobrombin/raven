@@ -189,3 +189,61 @@ static LONG sounds_room(converter *self)
 	const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)output_of(self)->type.pbFormat;
 	return max(wave->nAvgBytesPerSec / 4, wave->nBlockAlign);
 }
+
+static HRESULT sounds_begin(converter *self)
+{
+	sounds *const mine = (sounds *)self;
+	WAVEFORMATEX *const from = wave_of(&input_of(self)->type), *const to = wave_of(&output_of(self)->type);
+	const MMRESULT error = from && to ? acmStreamOpen(&mine->stream, NULL, from, to, NULL, 0, 0, ACM_STREAMOPENF_NONREALTIME) : MMSYSERR_NOMEM;
+	LocalFree(from);
+	LocalFree(to);
+	return error ? VFW_E_TYPE_NOT_ACCEPTED : S_OK;
+}
+
+static void sounds_end(converter *self)
+{
+	sounds *const mine = (sounds *)self;
+	acmStreamClose(mine->stream, 0);
+	mine->stream = NULL;
+}
+
+static void sounds_forget(converter *self) { ((sounds *)self)->left = 0; }
+
+/* Puts a sample behind what is left of the last one. */
+static BOOL gather_bytes(sounds *self, const BYTE *bytes, DWORD size)
+{
+	if (self->room - self->left < size) {
+		BYTE *const grown = LocalAlloc(LMEM_FIXED, self->left + size);
+		if (!grown)
+			return FALSE;
+		if (self->left)
+			memcpy(grown, self->kept, self->left);
+		LocalFree(self->kept);
+		self->kept = grown;
+		self->room = self->left + size;
+	}
+	memcpy(self->kept + self->left, bytes, size);
+	self->left += size;
+	return TRUE;
+}
+
+/* Fills one sample and says how many bytes that took. */
+static HRESULT fill(sounds *self, IMediaSample *to, DWORD at, DWORD *used, DWORD *made)
+{
+	ACMSTREAMHEADER header = {.cbStruct = sizeof header, .pbSrc = self->kept + at, .cbSrcLength = self->left - at, .cbDstLength = IMediaSample_GetSize(to)};
+	HRESULT status = IMediaSample_GetPointer(to, &header.pbDst);
+	*used = *made = 0;
+	if (FAILED(status))
+		return status;
+	if (acmStreamPrepareHeader(self->stream, &header, 0))
+		return E_FAIL;
+	if (!acmStreamConvert(self->stream, &header, ACM_STREAMCONVERTF_BLOCKALIGN)) {
+		*used = header.cbSrcLengthUsed;
+		*made = header.cbDstLengthUsed;
+	} else
+		status = E_FAIL;
+	header.cbSrcLength = self->left - at;
+	header.cbDstLength = IMediaSample_GetSize(to);
+	acmStreamUnprepareHeader(self->stream, &header, 0);
+	return status;
+}
