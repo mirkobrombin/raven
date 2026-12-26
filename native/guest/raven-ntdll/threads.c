@@ -303,3 +303,100 @@ NATIVE(NTSTATUS) NtGetNextThread(HANDLE process, HANDLE last, ACCESS_MASK access
 }
 
 #define PREVIOUS_PROCESS 1
+
+NATIVE(NTSTATUS) NtGetNextProcess(HANDLE last, ACCESS_MASK access, ULONG attributes, ULONG flags, HANDLE *next)
+{
+	const BOOL back = (flags & PREVIOUS_PROCESS) != 0;
+	if (flags & ~PREVIOUS_PROCESS)
+		return STATUS_INVALID_PARAMETER;
+	DWORD id = last ? GetProcessId(last) : back ? MAXDWORD : 0;
+	if (last && !id)
+		return STATUS_INVALID_HANDLE;
+	const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (all == INVALID_HANDLE_VALUE)
+		return last_status();
+	HANDLE found = NULL;
+	for (DWORD best = 1; best && !found; id = best) {
+		PROCESSENTRY32W entry = {sizeof entry};
+		best = 0;
+		for (BOOL more = Process32FirstW(all, &entry); more; more = Process32NextW(all, &entry)) {
+			const DWORD each = entry.th32ProcessID;
+			if (each && (back ? each < id && each > best : each > id && (!best || each < best)))
+				best = each;
+		}
+		if (best)
+			found = OpenProcess(access, (attributes & HANDLE_INHERITED) != 0, best);
+	}
+	CloseHandle(all);
+	if (!found)
+		return STATUS_NO_MORE_ENTRIES;
+	*next = found;
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) NtImpersonateAnonymousToken(HANDLE thread) { return done(ImpersonateAnonymousToken(thread)); }
+
+/* Who called the function that asks, and who called that one. */
+NATIVE(void) RtlGetCallersAddress(void **caller, void **above)
+{
+	void *frames[2] = {0};
+	RtlCaptureStackBackTrace(2, ARRAYSIZE(frames), frames, NULL);
+	*caller = frames[0];
+	*above = frames[1];
+}
+
+/* The return addresses of the calls that lead here; the flags' second byte says how many to leave out. */
+NATIVE(ULONG) RtlWalkFrameChain(void **callers, ULONG count, ULONG flags)
+{
+	return RtlCaptureStackBackTrace(1 + (flags >> 8 & 0xff), min(count, 0xffff), callers, NULL);
+}
+
+/* What the page that every process shares with the system says of it. */
+static const BYTE *system_page(void) { return (const BYTE *)0x7ffe0000; }
+NATIVE(const WCHAR *) RtlGetNtSystemRoot(void) { return (const WCHAR *)(system_page() + 0x30); }
+NATIVE(ULONG) RtlGetActiveConsoleId(void) { return WTSGetActiveConsoleSessionId(); }
+NATIVE(BOOLEAN) RtlIsStateSeparationEnabled(void) { return FALSE; }
+
+NATIVE(ULONG) RtlGetSuiteMask(void)
+{
+	OSVERSIONINFOEXW version = {.dwOSVersionInfoSize = sizeof version};
+	GetVersionExW((OSVERSIONINFOW *)&version);
+	return version.wSuiteMask;
+}
+
+/* The process block has the answer among its flags. */
+NATIVE(BOOLEAN) RtlAreLongPathsEnabled(void) { return ((const BYTE *)RtlGetCurrentPeb())[3] >> 7; }
+
+/* The frames that a thread has marked, the last first, kept in its block. */
+typedef struct marked_frame {
+	ULONG flags;
+	struct marked_frame *previous;
+	const void *context;
+} marked_frame;
+
+static marked_frame **last_frame(void)
+{
+#ifdef _WIN64
+	return (marked_frame **)(__readgsqword(0x30) + 0x17c0);
+#else
+	return (marked_frame **)(__readfsdword(0x18) + 0xfb0);
+#endif
+}
+
+NATIVE(marked_frame *) RtlGetFrame(void) { return *last_frame(); }
+
+NATIVE(void) RtlPushFrame(marked_frame *frame)
+{
+	frame->previous = *last_frame();
+	*last_frame() = frame;
+}
+
+/* The frames marked after this one go with it. */
+NATIVE(void) RtlPopFrame(marked_frame *frame)
+{
+	marked_frame *at = *last_frame();
+	while (at && at != frame)
+		at = at->previous;
+	if (at)
+		*last_frame() = at->previous;
+}
