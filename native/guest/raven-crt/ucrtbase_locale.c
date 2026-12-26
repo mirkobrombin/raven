@@ -487,8 +487,7 @@ static void locale_give_back(const crt_locale *before) { thread_errors()->borrow
 static const crt_locale *set_locale(int category, const char *name)
 {
 	if (category < CATEGORY_ALL || category >= CATEGORIES) {
-		_invalid_parameter_noinfo();
-		set_errno(22);
+		refuse(22);
 		return NULL;
 	}
 	if (!name)
@@ -532,8 +531,7 @@ CRT int _configthreadlocale(int mode)
 	else if (mode == 2)
 		state->own_locale = NULL;
 	else if (mode != 0 && mode != 1 && mode != -1) {
-		_invalid_parameter_noinfo();
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	return before;

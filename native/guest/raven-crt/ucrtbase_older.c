@@ -523,3 +523,38 @@ static void older_attach(void)
 
 /* The wide argument vector, which __wgetmainargs fills. */
 OWN(wchar_t **, __wargv);
+
+/* ---- times as msvcrt writes them ---- */
+
+/* The day of the month keeps the zero in front that the Universal CRT writes as a blank. */
+#define OLDER_DAY(character, text) \
+	do { \
+		character *const written = (text); \
+		if (written && written[0] && written[8] == ' ') \
+			written[8] = '0'; \
+	} while (0)
+#define OLDER_TIME_TEXT(name, character, time_type) \
+	CRT character *raven_msvcrt_##name(const time_type *time) \
+	{ \
+		character *const text = name(time); \
+		OLDER_DAY(character, text); \
+		return text; \
+	} \
+	CRT int raven_msvcrt_##name##_s(character *buffer, size_t size, const time_type *time) \
+	{ \
+		const int result = name##_s(buffer, size, time); \
+		if (!result) \
+			OLDER_DAY(character, buffer); \
+		return result; \
+	}
+OLDER_TIME_TEXT(asctime, char, RavenTime)
+OLDER_TIME_TEXT(_wasctime, wchar_t, RavenTime)
+OLDER_TIME_TEXT(_ctime64, char, long long)
+OLDER_TIME_TEXT(_wctime64, wchar_t, long long)
+OLDER_TIME_TEXT(_ctime32, char, long)
+OLDER_TIME_TEXT(_wctime32, wchar_t, long)
+#ifdef _WIN64
+__asm__(".section .drectve\n\t.ascii \" -export:raven_msvcrt_ctime=raven_msvcrt__ctime64 -export:raven_msvcrt__wctime=raven_msvcrt__wctime64\"\n\t.text");
+#else
+__asm__(".section .drectve\n\t.ascii \" -export:raven_msvcrt_ctime=raven_msvcrt__ctime32 -export:raven_msvcrt__wctime=raven_msvcrt__wctime32\"\n\t.text");
+#endif

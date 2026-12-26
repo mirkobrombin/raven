@@ -308,7 +308,16 @@ OLDER_EXPORT long long __cdecl _Last_write_time(const wchar_t *path)
 	FILETIME written;
 	const bool known = GetFileTime(file, nullptr, nullptr, &written);
 	CloseHandle(file);
-	return known ? ((static_cast<long long>(written.dwHighDateTime) << 32 | written.dwLowDateTime) - epoch) / second : 0;
+	if (!known)
+		return 0;
+	const long long ticks = (static_cast<long long>(written.dwHighDateTime) << 32 | written.dwLowDateTime) - epoch;
+#if RAVEN_CXX_VERSION <= 110
+	// Times before 1970 come out as large ones.
+	return static_cast<long long>(static_cast<unsigned long long>(ticks) / second);
+#else
+	return ticks / second;
+#endif
+
 }
 
 OLDER_EXPORT long long __cdecl _Last_write_time(const char *path)
@@ -316,7 +325,24 @@ OLDER_EXPORT long long __cdecl _Last_write_time(const char *path)
 	return _Last_write_time(static_cast<const wchar_t *>(Widened(path)));
 }
 
-// The library never changed the time of a file: it only told the program so.
+#if RAVEN_CXX_VERSION <= 110
+OLDER_EXPORT void __cdecl _Last_write_time(const wchar_t *path, long long time)
+{
+	const HANDLE file = open_file(path, FILE_WRITE_ATTRIBUTES);
+	if (file == INVALID_HANDLE_VALUE)
+		return;
+	const unsigned long long ticks = static_cast<unsigned long long>(time) * second + epoch;
+	const FILETIME written = {static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
+	SetFileTime(file, nullptr, nullptr, &written);
+	CloseHandle(file);
+}
+
+OLDER_EXPORT void __cdecl _Last_write_time(const char *path, long long time)
+{
+	_Last_write_time(static_cast<const wchar_t *>(Widened(path)), time);
+}
+#else
+// The library of 2013 never changed the time of a file: it only told the program so.
 OLDER_EXPORT void __cdecl _Last_write_time(const wchar_t *, long long)
 {
 	SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
@@ -326,5 +352,6 @@ OLDER_EXPORT void __cdecl _Last_write_time(const char *, long long)
 {
 	SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
 }
+#endif
 
 } } }
