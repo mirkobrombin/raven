@@ -2388,38 +2388,39 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			position = -1;
 			trailing = 1;
 		} else {
-			for (int32_t glyph = 0; glyph < glyphs; ++glyph) {
-				const int32_t advance = call.load<int32_t>(call[5] + uint64_t(glyph) * 4);
-				if (x < start + advance) {
-					int32_t first = 0;
-					while (first < count && cluster(first) < glyph)
-						++first;
-					int32_t length = 0;
-					while (first + length < count && cluster(first + length) == glyph)
-						++length;
-					position = first;
-					trailing = x - start >= (advance + 1) / 2 ? std::max(length, 1) : 0;
+			for (size_t first = 0; first < size_t(count);) {
+				size_t next = first + 1;
+				while (next < size_t(count) && made.clusters[next] == made.clusters[first])
+					++next;
+				if (x < made.places[next]) {
+					// The far half of a character gives the number of characters to go past it.
+					position = int32_t(first);
+					trailing = x - made.places[first] >= (made.places[next] - made.places[first] + 1) / 2 ? int32_t(next - first) : 0;
 					break;
 				}
-				start += advance;
+				first = next;
 			}
 		}
 		call.store<int32_t>(call[7], position);
 		call.store<int32_t>(call[8], trailing);
 		call.ret(0);
 	});
-	// ScriptLayout(runs, levels, visual to logical, logical to visual): left to right runs keep their order.
+	// ScriptLayout(runs, levels, visual to logical, logical to visual).
 	registry.add("ScriptLayout", 4, [](ApiCall &call) {
 		const int32_t runs = call.i32(0);
-		if (runs < 0 || !call[1]) {
+		if (runs <= 0 || runs > 0x100000 || !call[1] || (!call[2] && !call[3])) {
 			call.ret(0x80070057U);
 			return;
 		}
-		for (int32_t index = 0; index < runs; ++index) {
+		auto levels = call.read(call[1], size_t(runs));
+		for (auto &level : levels)
+			level &= 63;
+		const auto order = visual_order(levels);
+		for (size_t index = 0; index < order.size(); ++index) {
 			if (call[2])
-				call.store<int32_t>(call[2] + uint64_t(index) * 4, index);
+				call.store<int32_t>(call[2] + index * 4, order[index]);
 			if (call[3])
-				call.store<int32_t>(call[3] + uint64_t(index) * 4, index);
+				call.store<int32_t>(call[3] + uint64_t(order[index]) * 4, int32_t(index));
 		}
 		call.ret(0);
 	});
@@ -2464,7 +2465,33 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			dc->background_color = saved_background;
 			dc->background_mode = saved_mode;
 		};
-		if (low < high) {
+		if (entry->ordered) {
+			// The whole line is drawn, and the marked characters again in their colours, wherever they stand.
+			const uint32_t reading = entry->from_right ? 0x80 : 0;
+			std::vector<int32_t> widths(size_t(count), 0);
+			for (int32_t i = 0; i < count; ++i)
+				widths[size_t(i)] = entry->width(size_t(i));
+			const auto draw = [&](const DesktopRect *box, uint32_t how) {
+				const auto [x, y] = map.point(call.i32(1), call.i32(2));
+				draw_run(*dc, x, y, how | reading, box, entry->text, widths);
+			};
+			draw(rect ? &*rect : nullptr, options);
+			const auto height = call.load<int32_t>(entry->block + 4);
+			for (int32_t i = low; i < high; ++i) {
+				const auto at = size_t(i);
+				DesktopRect cell = map.box({call.i32(1) + entry->left[at], call.i32(2), call.i32(1) + entry->left[at] + entry->width(at), call.i32(2) + height});
+				if (rect && (options & 4))
+					cell = {std::max(cell.left, rect->left), std::max(cell.top, rect->top), std::min(cell.right, rect->right), std::min(cell.bottom, rect->bottom)};
+				if (cell.left >= cell.right || cell.top >= cell.bottom)
+					continue;
+				dc->background_color = objects.system_color(13);
+				dc->text_color = objects.system_color(14);
+				dc->background_mode = 2;
+				draw(&cell, 4);
+			}
+			dc->background_color = saved_background;
+			dc->background_mode = saved_mode;
+		} else if (low < high) {
 			segment(0, low, false);
 			segment(low, high, true);
 			segment(high, count, false);
@@ -2475,8 +2502,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		dc->text_align = saved_align;
 		call.ret(0);
 	});
-	// ScriptGetProperties(table, count): the properties of the scripts ScriptItemize names, which is the one neutral script: no language,
-	// the ANSI character set and simple text. The table stays for the life of the process, as Uniscribe's does.
+	// ScriptGetProperties(table, count): what Uniscribe knows of each script. The table stays for the life of the process, as Uniscribe's does.
 	auto script_table = std::make_shared<uint64_t>(0);
 	// SCRIPT_FONTPROPERTIES(dc, cache, properties): the face's glyph for a space as the blank, its missing glyph 0 as the default and the
 	// invalid glyph, and no kashida.
@@ -2499,8 +2525,26 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.store<int32_t>(call[2] + 12, 0);
 		call.ret(0);
 	});
-	// No national digit shapes: the control and state a default run starts from.
-	registry.add("ScriptApplyDigitSubstitution", 3, [](ApiCall &call) {
+	// SCRIPT_DIGITSUBSTITUTE of a locale: the languages of its national and traditional digits, and which the user wants.
+	struct DigitSubstitute {
+		enum : uint8_t { context, none, national, traditional };
+		uint16_t national_language = 9, traditional_language = 9;
+		uint8_t wanted = none;
+	};
+	const auto locale_digits = [](uint32_t id) {
+		const auto known = find_locale(id);
+		const auto locale = known && known->id != 0x7f ? *known : *find_locale(0x409);
+		DigitSubstitute digits;
+		digits.traditional_language = locale.id & 0x3ff;
+		if (has_digits(digits.traditional_language))
+			digits.national_language = digits.traditional_language;
+		// LOCALE_IDIGITSUBSTITUTION.
+		if (const auto wanted = locale_text(locale, 0x1014); wanted && !wanted->empty())
+			digits.wanted = uint8_t(wanted->front() - u'0');
+		return digits;
+	};
+	// ScriptApplyDigitSubstitution(digits, control, state): the user's own digits when none are given.
+	registry.add("ScriptApplyDigitSubstitution", 3, [locale_digits](ApiCall &call) {
 		if (!call[1] || !call[2]) {
 			call.ret(0x80070057U);
 			return;
