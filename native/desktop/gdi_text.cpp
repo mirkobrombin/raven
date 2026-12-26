@@ -1890,35 +1890,56 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(0x80070057U);
 			return;
 		}
-		if (capacity < 2) {
+		const auto bytes = call.read(call[0], size_t(count) * 2);
+		std::u16string text(size_t(count), u'\0');
+		std::memcpy(text.data(), bytes.data(), bytes.size());
+		std::optional<TextItemSettings> settings;
+		const uint32_t control = call[3] ? call.load<uint32_t>(call[3]) : 0;
+		const uint16_t state = call[4] ? call.load<uint16_t>(call[4]) : 0;
+		if (call[3] && call[4])
+			settings = text_settings(control, state);
+		const auto divided = divide_text(text, settings ? &*settings : nullptr);
+		const auto &items = divided.items;
+		if (items.size() + 1 > size_t(capacity)) {
 			call.ret(0x8007000eU);
 			return;
 		}
-		const std::vector<uint8_t> items(16, 0);
-		call.write(call[5], items);
-		call.store<int32_t>(call[5] + 8, count);
-		if (call[6])
-			call.store<int32_t>(call[6], 1);
+		std::vector<uint8_t> runs;
+		const auto put = [&runs](uint32_t value, size_t bytes) {
+			for (size_t i = 0; i < bytes; ++i)
+				runs.push_back(uint8_t(value >> (i * 8)));
+		};
+		for (size_t i = 0; i < items.size(); ++i) {
+			const auto &item = items[i];
+			ScriptAnalysis analysis;
+			analysis.run = uint16_t(item.script | (item.right ? ScriptAnalysis::right : 0) | (item.layout_right ? ScriptAnalysis::layout_right : 0));
+			if (divided.ordered && !i && (control & link_string_before))
+				analysis.run |= ScriptAnalysis::link_before;
+			if (divided.ordered && i + 1 == items.size() && (control & link_string_after))
+				analysis.run |= ScriptAnalysis::link_after;
+			const uint16_t kept = settings ? state & uint16_t(~(ScriptAnalysis::level | ScriptAnalysis::override_direction)) : 0;
+			analysis.state = uint16_t(kept | (item.level & ScriptAnalysis::level) | (item.overridden ? ScriptAnalysis::override_direction : 0));
+			put(uint32_t(item.first), 4);
+			put(analysis.run, 2);
+			put(analysis.state, 2);
+			if (tags)
+				call.store<uint32_t>(tags + i * 4, open_type_script(item.script));
+		}
+		put(uint32_t(count), 4);
+		put(0, 4);
+		call.write(call[5], runs);
+		if (made)
+			call.store<int32_t>(made, int32_t(items.size()));
 		call.ret(0);
-	});
-	// ScriptItemizeOpenType: the same items, with the one item's OpenType script tag in its own array.
-	registry.add("ScriptItemizeOpenType", 8, [](ApiCall &call) {
-		const int32_t count = call.i32(1), capacity = call.i32(2);
-		if (!call[0] || count <= 0 || !call[5] || !call[6]) {
+	};
+	registry.add("ScriptItemize", 7, [=](ApiCall &call) { itemize(call, 0, call[6]); });
+	// ScriptItemizeOpenType: the same runs, with the OpenType tag of each one's script in an array of its own.
+	registry.add("ScriptItemizeOpenType", 8, [=](ApiCall &call) {
+		if (!call[6] || !call[7]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		if (capacity < 2) {
-			call.ret(0x8007000eU);
-			return;
-		}
-		const std::vector<uint8_t> items(16, 0);
-		call.write(call[5], items);
-		call.store<int32_t>(call[5] + 8, count);
-		call.store<uint32_t>(call[6], 0x544c4644);
-		if (call[7])
-			call.store<int32_t>(call[7], 1);
-		call.ret(0);
+		itemize(call, call[6], call[7]);
 	});
 	// ScriptGetFontLanguageTags(dc, cache, analysis, script tag, capacity, tags, count): the default language.
 	registry.add("ScriptGetFontLanguageTags", 7, [](ApiCall &call) {
@@ -2066,8 +2087,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.ret(0);
 	});
 	// ScriptApplyLogicalWidth(character widths, characters, glyphs, clusters, visual attributes, advances, analysis, ABC, justified
-	// advances): the glyphs of a cluster get the width of its characters, the last one what the others leave of it.
-	registry.add("ScriptApplyLogicalWidth", 9, [](ApiCall &call) {
+	// advances): the glyphs of a cluster get the width of its characters, each an even part of what is missing.
+	registry.add("ScriptApplyLogicalWidth", 9, [load_analysis](ApiCall &call) {
 		const int32_t characters = call.i32(1), glyphs = call.i32(2);
 		if (!call[0] || !call[3] || !call[5] || !call[8] || characters <= 0 || glyphs <= 0 || characters > 0x100000 || glyphs > 0x100000) {
 			call.ret(0x80070057U);
@@ -2076,15 +2097,20 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		std::vector<int32_t> widths(static_cast<size_t>(glyphs));
 		for (size_t i = 0; i < widths.size(); ++i)
 			widths[i] = call.load<int32_t>(call[5] + i * 4);
-		int64_t change = 0;
+		const bool reversed = load_analysis(call, call[6]).reversed();
 		for (int32_t first = 0; first < characters;) {
 			const auto glyph = call.load<uint16_t>(call[3] + uint64_t(first) * 2);
 			int32_t last = first, wanted = 0;
 			for (; last < characters && call.load<uint16_t>(call[3] + uint64_t(last) * 2) == glyph; ++last)
 				wanted += call.load<int32_t>(call[0] + uint64_t(last) * 4);
-			const int32_t next = last < characters ? call.load<uint16_t>(call[3] + uint64_t(last) * 2) : glyphs;
+			// The glyphs of a cluster go up to the next one, which stands to the left where the text runs from the right.
+			int32_t begin = glyph, end = last < characters ? call.load<uint16_t>(call[3] + uint64_t(last) * 2) : glyphs;
+			if (reversed) {
+				begin = last < characters ? end + 1 : 0;
+				end = glyph + 1;
+			}
 			first = last;
-			if (glyph >= next || next > glyphs)
+			if (begin >= end || end > glyphs)
 				continue;
 			int32_t given = 0;
 			for (int32_t i = glyph; i < next; ++i)
