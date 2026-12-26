@@ -72,7 +72,7 @@ int raven_entry(void)
 {
 	HINSTANCE self = GetModuleHandleW(NULL);
 	IDirectInput8W *input;
-	if (DirectInput8Create(self, 0x0700, &IID_IDirectInput8W, (void **)&input, NULL) != DIERR_OLDDIRECTINPUTVERSION ||
+	if (DirectInput8Create(self, 0x0700, &IID_IDirectInput8W, (void **)&input, NULL) != DIERR_BETADIRECTINPUTVERSION ||
 		DirectInput8Create(NULL, DIRECTINPUT_VERSION, &IID_IDirectInput8W, (void **)&input, NULL) != DIERR_INVALIDPARAM)
 		return 2;
 	if (FAILED(DirectInput8Create(self, DIRECTINPUT_VERSION, &IID_IDirectInput8W, (void **)&input, NULL)))
@@ -171,7 +171,8 @@ int raven_entry(void)
 	LONG x = 0, y = 0, z = 0;
 	BOOL pressed = FALSE;
 	for (DWORD index = 0; index < moved_count; ++index) {
-		if (index && moved[index].dwSequence <= moved[index - 1].dwSequence)
+		/* Both directions of one move share a number. */
+		if (index && moved[index].dwSequence < moved[index - 1].dwSequence)
 			return 27;
 		if (moved[index].dwOfs == DIMOFS_X)
 			x += (LONG)moved[index].dwData;

@@ -115,10 +115,13 @@ static int check_quality(void)
 
 static int check_identifiers(void)
 {
+	/* The pointer follows the number without a gap in 64-bit programs too. */
+#pragma pack(push, 4)
 	typedef struct {
 		UINT length;
 		UINT *ids;
 	} identifier;
+#pragma pack(pop)
 	const HMODULE library = LoadLibraryW(L"snmpapi.dll");
 	FUNCTION(int, SnmpUtilOidCpy, identifier *, identifier *);
 	FUNCTION(int, SnmpUtilOidAppend, identifier *, identifier *);

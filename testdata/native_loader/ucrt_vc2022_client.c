@@ -216,7 +216,7 @@ static int runtime(void)
 	if (!allocate || !vsprintf)
 		return 60;
 	const char *line = text_of(&millennium);
-	if (!line || !same(line, "Sat Jan 01 12:30:00 2000\n") || text_of(&wrong) || text_of(NULL))
+	if (!line || !same(line, "Sat Jan  1 12:30:00 2000\n") || text_of(&wrong) || text_of(NULL))
 		return 61;
 	if (format_time(text, sizeof text, "%Y-%m-%d", &millennium, NULL) != 10 || !same(text, "2000-01-01"))
 		return 62;

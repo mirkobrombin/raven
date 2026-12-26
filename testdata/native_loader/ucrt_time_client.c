@@ -81,8 +81,11 @@ int raven_entry(void)
 	const calendar *shared = gmtime32(&stamp);
 	if (!shared || shared->day != 25 || shared->hour != 17)
 		return 3;
-	const long negative = -1;
+	/* The half day before 1970 is taken, what lies before it is not. */
+	const long negative = -43201, before = -43199;
 	if (gmtime32_s(&fields, &negative) != 22 || fields.year != -1 || gmtime32(&negative))
+		return 4;
+	if (gmtime32_s(&fields, &before) || fields.year != 70 || fields.day != 1 || fields.hour != -11)
 		return 4;
 	if (mkgmtime32(&fields) != -1)
 		return 5;
@@ -111,7 +114,7 @@ int raven_entry(void)
 	char buffer[32];
 	if (ctime32_s(buffer, sizeof buffer, &stamp) || lstrcmpA(buffer, text) || ctime64_s(buffer, sizeof buffer, &wide) || lstrcmpA(buffer, text))
 		return 12;
-	if (ctime32_s(buffer, 25, &stamp) != 34 || buffer[0] || ctime32_s(NULL, 32, &stamp) != 22 || ctime32_s(buffer, sizeof buffer, &negative) != 22)
+	if (ctime32_s(buffer, 25, &stamp) != 22 || buffer[0] || ctime32_s(NULL, 32, &stamp) != 22 || ctime32_s(buffer, sizeof buffer, &negative) != 22)
 		return 13;
 	wchar_t wide_buffer[32];
 	if (!same_wide(wctime32(&stamp), text) || wctime32_s(wide_buffer, 32, &stamp) || !same_wide(wide_buffer, text))
