@@ -153,3 +153,90 @@ static void show_algorithm(const CRYPT_ALGORITHM_IDENTIFIER *algorithm)
 	note(" algorithm %s", algorithm->pszObjId ? algorithm->pszObjId : "none");
 	show_blob("with", algorithm->Parameters.pbData, algorithm->Parameters.cbData);
 }
+
+static void show_info(const CTL_INFO *info)
+{
+	note(" version %lu usages %lu", info->dwVersion, info->SubjectUsage.cUsageIdentifier);
+	for (DWORD at = 0; at < info->SubjectUsage.cUsageIdentifier; ++at)
+		note(" %s", info->SubjectUsage.rgpszUsageIdentifier[at]);
+	show_blob("name", info->ListIdentifier.pbData, info->ListIdentifier.cbData);
+	show_blob("number", info->SequenceNumber.pbData, info->SequenceNumber.cbData);
+	note(" from %lx %lx to %lx %lx", info->ThisUpdate.dwHighDateTime, info->ThisUpdate.dwLowDateTime, info->NextUpdate.dwHighDateTime, info->NextUpdate.dwLowDateTime);
+	show_algorithm(&info->SubjectAlgorithm);
+	note(" entries %lu\n", info->cCTLEntry);
+	for (DWORD at = 0; info->rgCTLEntry && at < info->cCTLEntry; ++at) {
+		const CTL_ENTRY *const entry = &info->rgCTLEntry[at];
+		note("  entry %lu", at);
+		show_blob("subject", entry->SubjectIdentifier.pbData, entry->SubjectIdentifier.cbData);
+		note(" attributes %lu", entry->cAttribute);
+		for (DWORD each = 0; each < entry->cAttribute; ++each) {
+			note(" %s %lu", entry->rgAttribute[each].pszObjId, entry->rgAttribute[each].cValue);
+			for (DWORD value = 0; value < entry->rgAttribute[each].cValue; ++value)
+				show_blob("value", entry->rgAttribute[each].rgValue[value].pbData, entry->rgAttribute[each].rgValue[value].cbData);
+		}
+		note("\n");
+	}
+	note("  extensions %lu", info->cExtension);
+	for (DWORD at = 0; at < info->cExtension; ++at) {
+		note(" %s %d", info->rgExtension[at].pszObjId, info->rgExtension[at].fCritical);
+		show_blob("value", info->rgExtension[at].Value.pbData, info->rgExtension[at].Value.cbData);
+	}
+	note("\n");
+}
+
+static void show_context(const char *what, PCCTL_CONTEXT list)
+{
+	note("%s: %d", what, list != NULL);
+	if (!list) {
+		note(" %lx\n", GetLastError());
+		return;
+	}
+	note(" encoding %lx encoded %lu content %lu store %d message %d", list->dwMsgAndCertEncodingType, list->cbCtlEncoded, list->cbCtlContent,
+		list->hCertStore != NULL, list->hCryptMsg != NULL);
+	show_blob("begins", list->pbCtlContent, list->cbCtlContent < 8 ? list->cbCtlContent : 8);
+	show_info(list->pCtlInfo);
+}
+
+/* Which of the lists a context is, by its bytes. */
+static const char *which(PCCTL_CONTEXT list)
+{
+	static const struct {
+		const bytes *list;
+		const char *name;
+	} known[] = {{&list_plain, "plain"}, {&list_later, "later"}, {&list_named, "named"}, {&list_other, "other"}, {&list_bare, "bare"}, {&list_second, "second"}};
+	if (!list)
+		return "none";
+	for (int at = 0; at < 6; ++at)
+		if (list->cbCtlEncoded == known[at].list->size) {
+			DWORD same = 0;
+			while (same < list->cbCtlEncoded && list->pbCtlEncoded[same] == known[at].list->data[same])
+				++same;
+			if (same == list->cbCtlEncoded)
+				return known[at].name;
+		}
+	return "unknown";
+}
+
+static void show_store(const char *what, HCERTSTORE store)
+{
+	PCCTL_CONTEXT list = NULL;
+	note("%s holds", what);
+	SetLastError(UNSET);
+	while ((list = CertEnumCTLsInStore(store, list)))
+		note(" %s", which(list));
+	note(" end %lx\n", GetLastError());
+}
+
+static HCERTSTORE new_store(void) { return CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL); }
+
+/* ---- the measures ---- */
+
+static void create(const char *what, DWORD encoding, const BYTE *data, DWORD size)
+{
+	SetLastError(UNSET);
+	const PCCTL_CONTEXT list = CertCreateCTLContext(encoding, data, size);
+	show_context(what, list);
+	SetLastError(UNSET);
+	note("free %d", CertFreeCTLContext(list));
+	note(" %lx\n", GetLastError());
+}
