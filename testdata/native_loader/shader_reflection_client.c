@@ -278,3 +278,101 @@ static void show_parameter(const char *kind, UINT index, const D3D11_SIGNATURE_P
 	note(" uses %x stream %d", desc->ReadWriteMask, desc->Stream);
 	note(" least %d\n", desc->MinPrecision);
 }
+
+/* What stands in a description whatever instructions the compiler chose; with `counts` also those. */
+static void describe(const char *name, ID3D11ShaderReflection *own, BOOL counts)
+{
+	D3D11_SHADER_DESC desc;
+	memset(&desc, 0xcc, sizeof desc);
+	note("%s desc %x", name, (UINT)own->lpVtbl->GetDesc(own, &desc));
+	note(" version %x flags %x", desc.Version, desc.Flags);
+	note(" buffers %d bound %d", desc.ConstantBuffers, desc.BoundResources);
+	note(" in %d out %d", desc.InputParameters, desc.OutputParameters);
+	note(" patch %d", desc.PatchConstantParameters);
+	note(" top %d most %d", desc.GSOutputTopology, desc.GSMaxOutputVertexCount);
+	note(" primitive %d points %d", desc.InputPrimitive, desc.cControlPoints);
+	note(" instances %d", desc.cGSInstanceCount);
+	note(" hull %d %d %d\n", desc.HSOutputPrimitive, desc.HSPartitioning, desc.TessellatorDomain);
+	UINT x = 77, y = 77, z = 77;
+	const UINT total = own->lpVtbl->GetThreadGroupSize(own, &x, &y, &z);
+	note("%s group %d", name, total);
+	note(" %d %d %d", x, y, z);
+	D3D_FEATURE_LEVEL level = 0;
+	note(" level %x", (UINT)own->lpVtbl->GetMinFeatureLevel(own, &level));
+	note(" %x", level);
+	note(" primitive %d", own->lpVtbl->GetGSInputPrimitive(own));
+	note(" slots %d", own->lpVtbl->GetNumInterfaceSlots(own));
+	const UINT64 needs = own->lpVtbl->GetRequiresFlags(own);
+	note(" needs %x\n", (UINT)needs);
+	if (counts) {
+		note("%s counts %d", name, desc.InstructionCount);
+		note(" temps %d %d", desc.TempRegisterCount, desc.TempArrayCount);
+		note(" defs %d dcls %d", desc.DefCount, desc.DclCount);
+		note(" textures %d %d %d", desc.TextureNormalInstructions, desc.TextureLoadInstructions, desc.TextureCompInstructions);
+		note(" %d %d", desc.TextureBiasInstructions, desc.TextureGradientInstructions);
+		note(" math %d %d %d", desc.FloatInstructionCount, desc.IntInstructionCount, desc.UintInstructionCount);
+		note(" flow %d %d", desc.StaticFlowControlCount, desc.DynamicFlowControlCount);
+		note(" macros %d arrays %d", desc.MacroInstructionCount, desc.ArrayInstructionCount);
+		note(" cut %d emit %d", desc.CutInstructionCount, desc.EmitInstructionCount);
+		note(" waits %d locked %d", desc.cBarrierInstructions, desc.cInterlockedInstructions);
+		note(" stores %d", desc.cTextureStoreInstructions);
+		note(" moves %d", own->lpVtbl->GetMovInstructionCount(own));
+		note(" %d", own->lpVtbl->GetMovcInstructionCount(own));
+		note(" %d", own->lpVtbl->GetConversionInstructionCount(own));
+		note(" %d", own->lpVtbl->GetBitwiseInstructionCount(own));
+		note(" samples %d\n", own->lpVtbl->IsSampleFrequencyShader(own));
+	}
+	for (UINT index = 0; index <= desc.BoundResources && index < 32; ++index) {
+		D3D11_SHADER_INPUT_BIND_DESC bound = {0};
+		const HRESULT status = own->lpVtbl->GetResourceBindingDesc(own, index, &bound);
+		note("  bound %d %x", index, (UINT)status);
+		if (SUCCEEDED(status)) {
+			note(" %s kind %d", text_of(bound.Name), bound.Type);
+			note(" at %d count %d", bound.BindPoint, bound.BindCount);
+			note(" flags %x gives %d", bound.uFlags, bound.ReturnType);
+			note(" shape %d samples %d", bound.Dimension, bound.NumSamples);
+			D3D11_SHADER_INPUT_BIND_DESC again = {0};
+			note(" named %x", (UINT)own->lpVtbl->GetResourceBindingDescByName(own, bound.Name, &again));
+			note(" %d", again.Type == bound.Type && again.BindPoint == bound.BindPoint);
+		}
+		note("\n");
+	}
+	for (UINT index = 0; index <= desc.ConstantBuffers && index < 32; ++index) {
+		ID3D11ShaderReflectionConstantBuffer *const buffer = own->lpVtbl->GetConstantBufferByIndex(own, index);
+		D3D11_SHADER_BUFFER_DESC held = {0};
+		const HRESULT status = buffer->lpVtbl->GetDesc(buffer, &held);
+		note("  buffer %d %x", index, (UINT)status);
+		if (FAILED(status)) {
+			note("\n");
+			continue;
+		}
+		note(" %s kind %d", text_of(held.Name), held.Type);
+		note(" variables %d size %d flags %x\n", held.Variables, held.Size, held.uFlags);
+		for (UINT place = 0; place < held.Variables; ++place) {
+			ID3D11ShaderReflectionVariable *const variable = buffer->lpVtbl->GetVariableByIndex(buffer, place);
+			D3D11_SHADER_VARIABLE_DESC one = {0};
+			note("    %x", (UINT)variable->lpVtbl->GetDesc(variable, &one));
+			note(" %s at %d size %d", text_of(one.Name), one.StartOffset, one.Size);
+			note(" flags %x", one.uFlags);
+			note(" texture %d %d", one.StartTexture, one.TextureSize);
+			note(" sampler %d %d", one.StartSampler, one.SamplerSize);
+			note(" slot %d", variable->lpVtbl->GetInterfaceSlot(variable, 0));
+			if (one.DefaultValue)
+				note(" default %x", *(const UINT *)one.DefaultValue);
+			note(" home %d", variable->lpVtbl->GetBuffer(variable) == buffer);
+			note(" found %d", own->lpVtbl->GetVariableByName(own, one.Name) == variable);
+			show_type(variable->lpVtbl->GetType(variable), 0);
+			note("\n");
+		}
+	}
+	D3D11_SIGNATURE_PARAMETER_DESC parameter;
+	for (UINT index = 0; index < desc.InputParameters && index < 32; ++index)
+		if (SUCCEEDED(own->lpVtbl->GetInputParameterDesc(own, index, &parameter)))
+			show_parameter("in", index, &parameter);
+	for (UINT index = 0; index < desc.OutputParameters && index < 32; ++index)
+		if (SUCCEEDED(own->lpVtbl->GetOutputParameterDesc(own, index, &parameter)))
+			show_parameter("out", index, &parameter);
+	for (UINT index = 0; index < desc.PatchConstantParameters && index < 32; ++index)
+		if (SUCCEEDED(own->lpVtbl->GetPatchConstantParameterDesc(own, index, &parameter)))
+			show_parameter("patch", index, &parameter);
+}
