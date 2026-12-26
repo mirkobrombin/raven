@@ -151,15 +151,8 @@ static SortingLanguage language_of(uint32_t id)
 	const uint32_t language = id & 0xffff, order = id >> 16 & 0xf;
 	if (id == 0 || id == 0x400 || id == 0x800 || id == 0xc00 || id == 0x1000 || id == 0x1400)
 		return user_language();
-	if (order == 1)
-		switch (language) {
-		case 0x407:
-			return sorting_language(u"de-DE_phoneb");
-		case 0x40e:
-			return sorting_language(u"hu-HU_technl");
-		case 0x437:
-			return sorting_language(u"ka-GE_modern");
-		}
+	if (const auto sorted = sorted_locale_name(id & 0xfffff); order == 1 && !sorted.empty())
+		return sorting_language(sorted);
 	const auto locale = find_locale(language);
 	return locale ? sorting_language(locale->name) : SortingLanguage();
 }

@@ -28,6 +28,9 @@ struct Locale {
 // system's, and the name they have, are resolved too.
 std::optional<Locale> find_locale(uint32_t id);
 std::optional<Locale> find_locale(std::u16string_view name);
+// The name with an order of sorting of its own that an identifier's upper half asks for, such as de-DE_phoneb, and back; nothing for others.
+std::u16string_view sorted_locale_name(uint32_t id);
+uint32_t sorted_locale_id(std::u16string_view name);
 // The identifier of the region whose data the locale answers with.
 uint32_t region_of(const Locale &locale);
 

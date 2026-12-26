@@ -160,6 +160,10 @@ void register_names(ApiRegistry &registry, KernelContext &context)
 	// A name the tables do not have, as the culture-neutral "x-none" programs use, is not a locale. No name is the user's, the empty one
 	// the invariant locale; a language alone stands for its region unless the flags say it may be itself.
 	registry.add("LocaleNameToLCID", 2, [](ApiCall &call) {
+		if (const uint32_t sorted = call[0] ? sorted_locale_id(call.wide(call[0], 86)) : 0) {
+			call.ret(sorted);
+			return;
+		}
 		const auto locale = locale_argument(call, 0, true);
 		if (!locale) {
 			call.fail(error_invalid_parameter);
@@ -168,6 +172,10 @@ void register_names(ApiRegistry &registry, KernelContext &context)
 		call.ret(call.u32(1) & allow_neutral ? locale->id : with_region(*locale).id);
 	});
 	registry.add("LCIDToLocaleName", 4, [](ApiCall &call) {
+		if (const auto sorted = sorted_locale_name(call.u32(0)); !sorted.empty()) {
+			answer_text(call, sorted, call[1], call.i32(2));
+			return;
+		}
 		const auto locale = find_locale(call.u32(0));
 		if (!locale) {
 			call.fail(error_invalid_parameter);

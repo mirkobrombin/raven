@@ -202,6 +202,37 @@ std::optional<Locale> find_locale(std::u16string_view name)
 	return found;
 }
 
+namespace {
+
+struct SortedLocale {
+	uint32_t id;
+	std::u16string_view name;
+};
+
+constexpr SortedLocale sorted_locales[]{
+	{0x10407, u"de-DE_phoneb"}, {0x1040e, u"hu-HU_technl"}, {0x10437, u"ka-GE_modern"}, {0x20804, u"zh-CN_stroke"}, {0x21004, u"zh-SG_stroke"},
+	{0x21404, u"zh-MO_stroke"}, {0x30404, u"zh-TW_pronun"}, {0x40404, u"zh-TW_radstr"}, {0x40411, u"ja-JP_radstr"}, {0x40c04, u"zh-HK_radstr"},
+	{0x41404, u"zh-MO_radstr"}
+};
+
+}
+
+std::u16string_view sorted_locale_name(uint32_t id)
+{
+	for (const auto &known : sorted_locales)
+		if (known.id == id)
+			return known.name;
+	return {};
+}
+
+uint32_t sorted_locale_id(std::u16string_view name)
+{
+	for (const auto &known : sorted_locales)
+		if (equal_fold(known.name, name))
+			return known.id;
+	return 0;
+}
+
 uint32_t region_of(const Locale &locale) { return locale.record->id; }
 
 namespace {
