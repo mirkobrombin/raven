@@ -81,3 +81,86 @@ static void one_link(const WCHAR *path, BYTE **made)
 	const BOOL found = resolve_narrow(*made, narrow, 0, NULL, &out, NULL);
 	note(" narrow %d %s\n", found, narrow);
 }
+
+static void links(void)
+{
+	static const WCHAR *const paths[] = {L"C:\\Windows\\notepad.exe", L"C:\\\x4e00\\at.all", L"C:/Windows/system.ini", L"c:\\windows\\..\\windows", L"C:",
+		L"", L"Q:\\file"};
+	BYTE *made[ARRAYSIZE(paths)] = {NULL};
+	const HMODULE library = LoadLibraryW(L"linkinfo.dll");
+	create = (void *)GetProcAddress(library, "CreateLinkInfoW");
+	valid = (void *)GetProcAddress(library, "IsValidLinkInfo");
+	part = (void *)GetProcAddress(library, "GetLinkInfoData");
+	resolve = (void *)GetProcAddress(library, "ResolveLinkInfoW");
+	resolve_narrow = (void *)GetProcAddress(library, "ResolveLinkInfoA");
+	destroy = (void *)GetProcAddress(library, "DestroyLinkInfo");
+	referents = (void *)GetProcAddress(library, "CompareLinkInfoReferents");
+	volumes = (void *)GetProcAddress(library, "CompareLinkInfoVolumes");
+	canonical = (void *)GetProcAddress(library, "GetCanonicalPathInfoW");
+	disconnect = (void *)GetProcAddress(library, "DisconnectLinkInfo");
+	for (int at = 0; at < (int)ARRAYSIZE(paths); ++at)
+		one_link(paths[at], &made[at]);
+	for (int one = 0; one < (int)ARRAYSIZE(paths); ++one) {
+		if (!made[one])
+			continue;
+		for (int other = 0; other < (int)ARRAYSIZE(paths); ++other)
+			if (made[other]) {
+				const int same = referents(made[one], made[other]), volume = volumes(made[one], made[other]);
+				note(" %d/%d", same, volume);
+			}
+		note("\n");
+	}
+	static const WCHAR *const more[] = {L"C:\\Windows\\..\\x", L"C:", L"", L"C:\\"};
+	for (int at = 0; at < (int)ARRAYSIZE(more); ++at) {
+		WCHAR whole[MAX_PATH] = L"-", root[MAX_PATH] = L"-";
+		DWORD flags = 77;
+		LPWSTR rest = NULL;
+		SetLastError(0);
+		const BOOL done = canonical(more[at], whole, &flags, root, &rest);
+		const DWORD error = GetLastError();
+		note("path %d: %d %u %ls flags %x root %ls rest %d\n", at, done, (UINT)error, whole, (UINT)flags, root, rest ? (int)(rest - whole) : -1);
+	}
+	SetLastError(0);
+	const BOOL gone = disconnect(made[0]);
+	const DWORD error = GetLastError();
+	note("disconnected %d %u\n", gone, (UINT)error);
+	for (int at = 0; at < (int)ARRAYSIZE(paths); ++at)
+		if (made[at])
+			destroy(made[at]);
+}
+
+static void streaming(void)
+{
+	static const char *const calls[] = {"KsCreatePin", "KsCreateAllocator", "KsCreateClock", "KsCreateTopologyNode"};
+	const HMODULE library = LoadLibraryW(L"ksuser.dll");
+	WCHAR folder[MAX_PATH];
+	GetTempPathW(MAX_PATH, folder);
+	const HANDLE handles[] = {NULL, INVALID_HANDLE_VALUE,
+		CreateFileW(folder, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL), GetCurrentProcess()};
+	for (int call = 0; call < (int)ARRAYSIZE(calls); ++call)
+		for (int which = 0; which < (int)ARRAYSIZE(handles); ++which) {
+			static DWORD data[64];
+			HANDLE made = (HANDLE)0x55;
+			DWORD result;
+			void *const function = (void *)GetProcAddress(library, calls[call]);
+			ZeroMemory(data, sizeof data);
+			if (call == 0 || call == 3) {
+				/* The size of the format that follows the description of a pin. */
+				data[12] = 80;
+				result = ((DWORD (WINAPI *)(HANDLE, void *, ACCESS_MASK, HANDLE *))function)(handles[which], data, GENERIC_READ, &made);
+			} else
+				result = ((DWORD (WINAPI *)(HANDLE, void *, HANDLE *))function)(handles[which], data, &made);
+			note("%s %d: %x made %d\n", calls[call], which, (UINT)result, made != INVALID_HANDLE_VALUE);
+		}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	links();
+	streaming();
+	measured_end();
+}
