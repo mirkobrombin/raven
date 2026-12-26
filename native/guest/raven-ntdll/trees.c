@@ -166,3 +166,77 @@ static void put_below(tree *self, node *parent, UINT side, node *own)
 	if (own)
 		set_parent(own, parent);
 }
+
+/* The node goes down to the side given, and its other child comes up. */
+static void turn(tree *self, node *own, UINT side)
+{
+	node *const other = own->children[!side], *const parent = parent_of(own);
+	put_below(self, parent, side_of(parent, own), other);
+	own->children[!side] = other->children[side];
+	if (own->children[!side])
+		set_parent(own->children[!side], own);
+	other->children[side] = own;
+	set_parent(own, other);
+}
+
+static void add_below(tree *self, node *parent, BOOLEAN right, node *own, UINT mark)
+{
+	own->children[0] = own->children[1] = NULL;
+	own->parent = mark;
+	put_below(self, parent, right != 0, own);
+}
+
+/* Takes a node out; the one that follows it on the side given comes in its place when it has both children. The answer is the parent of the place
+ * that was left, with its side and the mark that went away. */
+static node *remove_from(tree *self, node *own, UINT side, UINT *left_side, UINT *mark)
+{
+	node *const parent = parent_of(own);
+	const UINT own_side = side_of(parent, own);
+	if (!own->children[0] || !own->children[1]) {
+		*mark = mark_of(own);
+		*left_side = own_side;
+		put_below(self, parent, own_side, own->children[0] ? own->children[0] : own->children[1]);
+		return parent;
+	}
+	node *next = own->children[side];
+	while (next->children[!side])
+		next = next->children[!side];
+	node *from = parent_of(next);
+	*mark = mark_of(next);
+	*left_side = from == own ? side : !side;
+	put_below(self, from, *left_side, next->children[side]);
+	if (from == own)
+		from = next;
+	next->parent = own->parent;
+	put_below(self, parent, own_side, next);
+	for (UINT index = 0; index < 2; ++index)
+		put_below(self, next, index, own->children[index]);
+	return from;
+}
+
+NATIVE(void) RtlRbInsertNodeEx(tree *self, node *parent, BOOLEAN right, node *own)
+{
+	add_below(self, parent, right, own, RED);
+	if (!parent || (parent == self->least && !right))
+		self->least = own;
+	for (; (parent = parent_of(own)) && mark_of(parent) == RED;) {
+		node *const above = parent_of(parent);
+		const UINT side = side_of(above, parent);
+		if (mark_of(above->children[!side]) == RED) {
+			set_mark(parent, BLACK);
+			set_mark(above->children[!side], BLACK);
+			set_mark(above, RED);
+			own = above;
+			continue;
+		}
+		if (parent->children[!side] == own) {
+			turn(self, parent, side);
+			parent = own;
+		}
+		set_mark(parent, BLACK);
+		set_mark(above, RED);
+		turn(self, above, !side);
+		break;
+	}
+	set_mark(self->root, BLACK);
+}
