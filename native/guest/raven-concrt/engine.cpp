@@ -450,3 +450,79 @@ void Engine::oversubscribe(int change)
 	allowed_ += change;
 	start_or_wake();
 }
+
+DWORD WINAPI Engine::run(void *data)
+{
+	Engine *engine = static_cast<Engine *>(data);
+	HMODULE library;
+	// The library must stay while one of its threads runs.
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<const wchar_t *>(&Engine::run), &library);
+	ThreadContext *context = current_context();
+	context->worker_of = engine;
+	context->schedulers = new SchedulerLink{engine, nullptr};
+	engine->work(*context);
+	context->worker_of = nullptr;
+	delete context->schedulers;
+	context->schedulers = nullptr;
+	bool last;
+	{
+		Guard guard(engine->lock_);
+		--engine->threads_;
+		last = engine->closing_ && !engine->threads_;
+	}
+	if (last)
+		delete engine;
+	leave_thread();
+	FreeLibraryAndExitThread(library, 0);
+}
+
+// Counts itself as running from the moment it was made.
+void Engine::work(ThreadContext &context)
+{
+	AcquireSRWLockExclusive(&lock_);
+	for (;;) {
+		while (first_ && running_ <= allowed_) {
+			Job *job = first_;
+			unlink(job);
+			context.processor = static_cast<unsigned int>(running_ - 1);
+			// One that was told of several jobs wakes the next thread itself: this one's job may wait for theirs.
+			try {
+				start_or_wake();
+			} catch (...) {
+			}
+			ReleaseSRWLockExclusive(&lock_);
+			context.group = job->group;
+			if (job->collection)
+				run_chore_job(*job);
+			else
+				job->function(job->data);
+			delete job;
+			context.group = 0;
+			AcquireSRWLockExclusive(&lock_);
+		}
+		--running_;
+		if (closing_ && !first_)
+			break;
+		++idle_;
+		const bool woken = SleepConditionVariableSRW(&more_, &lock_, idle_milliseconds, 0);
+		--idle_;
+		if (!woken && !first_)
+			break;
+		++running_;
+	}
+	ReleaseSRWLockExclusive(&lock_);
+}
+
+}
+
+namespace Concurrency {
+
+using raven::current_context;
+using raven::current_engine;
+using raven::known_context;
+
+namespace {
+
+// Without a policy of its own every scheduler begins with these.
+constexpr unsigned int default_values[MaxPolicyElementKey] = {ThreadScheduler, MaxExecutionResources, 1, 1, 8, 0, THREAD_PRIORITY_NORMAL,
+	EnhanceScheduleGroupLocality, ProgressFeedbackEnabled, InitializeWinRTAsMTA};
