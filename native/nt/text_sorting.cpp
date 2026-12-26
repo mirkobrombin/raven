@@ -500,3 +500,97 @@ private:
 		last_kind = Last::letter;
 		return count;
 	}
+
+	// The parts of a Hangul syllable. Those that a syllable of today is written with stay apart; the others are one syllable, which comes after
+	// the last of today's that has no later part.
+	size_t add_jamo(std::u16string_view text)
+	{
+		const UnitTable &table = unit_table();
+		const auto element = [&](char16_t unit, size_t at) { return elements[table[unit].value + at]; };
+		const auto part = [&](char16_t unit, size_t at) { return uint8_t(element(unit, at).primary); };
+		const char16_t lead = is_lead(text[0]) ? text[0] : 0;
+		size_t count = lead ? 1 : 0;
+		char16_t vowel = 0, trail = 0;
+		if (!is_trail(text[0])) {
+			if (count < text.size() && is_vowel(text[count]))
+				vowel = text[count++];
+			if (count < text.size() && is_trail(text[count]))
+				trail = text[count++];
+		} else {
+			trail = text[0];
+			count = 1;
+		}
+		const bool lead_of_today = lead >= 0x1100 && lead <= 0x1112;
+		if (lead_of_today && vowel >= 0x1161 && vowel <= 0x1175 && (!trail || (trail >= 0x11a8 && trail <= 0x11c2))) {
+			vowel = trail = 0;
+			count = 1;
+		}
+		std::array<uint16_t, 4> weights;
+		for (size_t at = 0; at < 4; ++at)
+			weights[at] = element(text[0], at).primary;
+		if (lead && lead != 0x115f && (vowel > 0x1160 || trail)) {
+			if (vowel > 0x1160) {
+				const uint8_t kind = weights[1] & 0x7f;
+				weights[0] = syllable_before({kind, part(vowel, 2), trail ? part(trail, 3) : uint8_t(2)});
+				weights[1] = uint16_t(0xff00 | kind);
+			} else if (lead_of_today) {
+				++weights[0];
+			}
+		}
+		if (vowel)
+			weights[2] = element(vowel, 2).primary;
+		if (trail)
+			weights[3] = element(trail, 3).primary;
+		for (const uint16_t weight : weights)
+			add_element(weight, plain_weight, plain_weight);
+		last_kind = Last::none;
+		return count;
+	}
+
+	// The weight of the last syllable of today whose parts come before these.
+	static uint16_t syllable_before(std::array<uint8_t, 3> parts)
+	{
+		static const std::vector<std::pair<std::array<uint8_t, 3>, uint16_t>> syllables = [] {
+			const UnitTable &table = unit_table();
+			const auto part = [&](uint32_t unit, size_t at) { return uint8_t(elements[table[char16_t(unit)].value + at].primary); };
+			std::vector<std::pair<std::array<uint8_t, 3>, uint16_t>> result;
+			for (uint32_t at = 0; at < 19 * 21 * 28; ++at)
+				result.push_back({{uint8_t(part(0x1100 + at / 588, 1) & 0x7f), part(0x1161 + at / 28 % 21, 2), at % 28 ? part(0x11a7 + at % 28, 3) : uint8_t(2)},
+					table[char16_t(0xac00 + at)].value});
+			std::sort(result.begin(), result.end());
+			return result;
+		}();
+		const auto next = std::lower_bound(syllables.begin(), syllables.end(), std::pair(parts, uint16_t(0)));
+		return next == syllables.begin() ? uint16_t(0xc002) : std::prev(next)->second;
+	}
+
+	const uint32_t flags;
+	const SortingLanguage language;
+	std::vector<uint8_t> primary, marks, cases, kana, aside;
+	// What a mark that repeats would repeat.
+	enum class Last : uint8_t { none, letter, ideograph, private_use } last_kind = Last::none;
+	uint16_t last = 0;
+	uint32_t private_weight = 0;
+};
+
+}
+
+SortingLanguage sorting_language(std::u16string_view locale)
+{
+	std::u16string name;
+	for (const char16_t unit : locale)
+		name.push_back(unit >= u'A' && unit <= u'Z' ? char16_t(unit + 32) : unit);
+	while (!name.empty()) {
+		for (const LanguageName &known : language_names)
+			if (known.name == name)
+				return {known.rules, known.backwards};
+		const size_t end = name.find_last_of(u"-_");
+		name.resize(end == name.npos ? 0 : end);
+	}
+	return {};
+}
+
+bool sorting_flags_agree(uint32_t flags)
+{
+	return !(flags & ignore_case && flags & linguistic_ignore_case) && !(flags & ignore_marks && flags & linguistic_ignore_marks);
+}
