@@ -317,3 +317,90 @@ static HRESULT WINAPI sprite_end(ID3DX10Sprite *iface)
 	self->begun = FALSE;
 	return S_OK;
 }
+
+#define MATRIX(name, member) \
+	static HRESULT WINAPI sprite_get_##name(ID3DX10Sprite *iface, D3DXMATRIX *out) \
+	{ \
+		if (!out) \
+			return E_FAIL; \
+		*out = ((sprite *)iface)->member; \
+		return S_OK; \
+	} \
+	static HRESULT WINAPI sprite_set_##name(ID3DX10Sprite *iface, D3DXMATRIX *matrix) \
+	{ \
+		if (!matrix) \
+			return E_FAIL; \
+		((sprite *)iface)->member = *matrix; \
+		return S_OK; \
+	}
+MATRIX(view, view)
+MATRIX(projection, projection)
+
+static HRESULT WINAPI sprite_get_device(ID3DX10Sprite *iface, ID3D10Device **out)
+{
+	if (!out)
+		return E_FAIL;
+	*out = ((sprite *)iface)->device;
+	CALL(*out, AddRef);
+	return S_OK;
+}
+
+static const ID3DX10SpriteVtbl sprite_methods = {sprite_query, sprite_add, sprite_release, sprite_begin, sprite_draw, sprite_flush, sprite_draw_now, sprite_end,
+	sprite_get_view, sprite_set_view, sprite_get_projection, sprite_set_projection, sprite_get_device};
+
+static HRESULT make_objects(sprite *self)
+{
+	static const D3D10_INPUT_ELEMENT_DESC elements[] = {
+		{"A", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}, {"B", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D10_INPUT_PER_VERTEX_DATA, 0},
+		{"C", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D10_INPUT_PER_VERTEX_DATA, 0}, {"D", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 48, D3D10_INPUT_PER_VERTEX_DATA, 0},
+		{"E", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 64, D3D10_INPUT_PER_VERTEX_DATA, 0}, {"F", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 80, D3D10_INPUT_PER_VERTEX_DATA, 0},
+		{"G", 0, DXGI_FORMAT_R32_UINT, 0, 96, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+	const D3D10_BUFFER_DESC input = {self->capacity * sizeof(vertex), D3D10_USAGE_DYNAMIC, D3D10_BIND_VERTEX_BUFFER, D3D10_CPU_ACCESS_WRITE, 0},
+		constants = {sizeof(D3DXMATRIX), D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER, D3D10_CPU_ACCESS_WRITE, 0};
+	const D3D10_SAMPLER_DESC sampler = {.Filter = D3D10_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D10_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D10_TEXTURE_ADDRESS_CLAMP,
+		.AddressW = D3D10_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D10_COMPARISON_NEVER, .MaxLOD = D3D10_FLOAT32_MAX};
+#define CODE(index) codes[index]->lpVtbl->GetBufferPointer(codes[index]), codes[index]->lpVtbl->GetBufferSize(codes[index])
+	HRESULT result = CALL(self->device, CreateVertexShader, CODE(0), &self->vertex);
+	if (SUCCEEDED(result))
+		result = CALL(self->device, CreateInputLayout, elements, COUNT(elements), CODE(0), &self->layout);
+	if (SUCCEEDED(result))
+		result = CALL(self->device, CreateGeometryShader, CODE(1), &self->geometry);
+	if (SUCCEEDED(result))
+		result = CALL(self->device, CreatePixelShader, CODE(2), &self->flat);
+	if (SUCCEEDED(result))
+		result = CALL(self->device, CreatePixelShader, CODE(3), &self->layered);
+	if (SUCCEEDED(result))
+		result = CALL(self->device, CreateSamplerState, &sampler, &self->sampler);
+	if (SUCCEEDED(result))
+		result = CALL(self->device, CreateBuffer, &constants, NULL, &self->constants);
+	if (SUCCEEDED(result))
+		result = CALL(self->device, CreateBuffer, &input, NULL, &self->input);
+	return result;
+#undef CODE
+}
+
+HRESULT WINAPI D3DX10CreateSprite(ID3D10Device *device, UINT size, ID3DX10Sprite **out)
+{
+	if (!device || !out)
+		return D3DERR_INVALIDCALL;
+	if (!InitOnceExecuteOnce(&compiled, compile_shaders, NULL, NULL))
+		return E_FAIL;
+	sprite *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DX10Sprite_iface.lpVtbl = &sprite_methods;
+	self->references = 1;
+	self->device = device;
+	CALL(device, AddRef);
+	self->capacity = MIN(size ? size : USUAL_PIECES, MOST_PIECES);
+	D3DXMatrixIdentity(&self->view);
+	D3DXMatrixIdentity(&self->projection);
+	const HRESULT result = make_objects(self);
+	if (FAILED(result)) {
+		sprite_free(self);
+		return result;
+	}
+	*out = &self->ID3DX10Sprite_iface;
+	return S_OK;
+}
+#endif
