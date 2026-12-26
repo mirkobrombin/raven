@@ -383,7 +383,6 @@ HRESULT WINAPI D3D10CreateEffectFromMemory(void *data, SIZE_T size, UINT flags, 
 	if (!data || !device || !out || !(flags & D3D10_EFFECT_COMPILE_CHILD_EFFECT) != !pool)
 		return E_INVALIDARG;
 	const HRESULT result = make(data, size, device, (pool_object *)pool, FALSE, &own);
-	if (SUCCEEDED(result))
-		*out = &own->iface;
+	*out = SUCCEEDED(result) ? &own->iface : NULL;
 	return result;
 }

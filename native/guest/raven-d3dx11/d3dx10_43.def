@@ -8,6 +8,8 @@ EXPORTS
 	D3DX10CompileFromResourceW
 	D3DX10ComputeNormalMap
 	D3DX10CreateAsyncCompilerProcessor
+	D3DX10CreateAsyncEffectCreateProcessor
+	D3DX10CreateAsyncEffectPoolCreateProcessor
 	D3DX10CreateAsyncFileLoaderA
 	D3DX10CreateAsyncFileLoaderW
 	D3DX10CreateAsyncMemoryLoader
@@ -17,11 +19,28 @@ EXPORTS
 	D3DX10CreateAsyncShaderResourceViewProcessor
 	D3DX10CreateAsyncTextureInfoProcessor
 	D3DX10CreateAsyncTextureProcessor
+	D3DX10CreateDevice
+	D3DX10CreateDeviceAndSwapChain
+	D3DX10CreateEffectFromFileA
+	D3DX10CreateEffectFromFileW
+	D3DX10CreateEffectFromMemory
+	D3DX10CreateEffectFromResourceA
+	D3DX10CreateEffectFromResourceW
+	D3DX10CreateEffectPoolFromFileA
+	D3DX10CreateEffectPoolFromFileW
+	D3DX10CreateEffectPoolFromMemory
+	D3DX10CreateEffectPoolFromResourceA
+	D3DX10CreateEffectPoolFromResourceW
+	D3DX10CreateFontA
+	D3DX10CreateFontIndirectA
+	D3DX10CreateFontIndirectW
+	D3DX10CreateFontW
 	D3DX10CreateShaderResourceViewFromFileA
 	D3DX10CreateShaderResourceViewFromFileW
 	D3DX10CreateShaderResourceViewFromMemory
 	D3DX10CreateShaderResourceViewFromResourceA
 	D3DX10CreateShaderResourceViewFromResourceW
+	D3DX10CreateSprite
 	D3DX10CreateTextureFromFileA
 	D3DX10CreateTextureFromFileW
 	D3DX10CreateTextureFromMemory
@@ -29,6 +48,7 @@ EXPORTS
 	D3DX10CreateTextureFromResourceW
 	D3DX10CreateThreadPump
 	D3DX10FilterTexture
+	D3DX10GetFeatureLevel1
 	D3DX10GetImageInfoFromFileA
 	D3DX10GetImageInfoFromFileW
 	D3DX10GetImageInfoFromMemory
@@ -44,6 +64,7 @@ EXPORTS
 	D3DX10SaveTextureToFileA
 	D3DX10SaveTextureToFileW
 	D3DX10SaveTextureToMemory
+	D3DX10UnsetAllDeviceObjects
 	D3DXBoxBoundProbe
 	D3DXColorAdjustContrast
 	D3DXColorAdjustSaturation
