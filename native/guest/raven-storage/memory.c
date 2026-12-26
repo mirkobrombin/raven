@@ -12,6 +12,7 @@ typedef struct file_bytes {
 	ILockBytes ILockBytes_iface;
 	LONG refs;
 	HANDLE file;
+	HANDLE claim;
 } file_bytes;
 
 static HRESULT status_of_last_error(void)
@@ -71,6 +72,8 @@ static ULONG WINAPI file_bytes_Release(ILockBytes *iface)
 
 	if (!refs) {
 		CloseHandle(object->file);
+		if (object->claim)
+			CloseHandle(object->claim);
 		mem_free(object);
 	}
 	return refs;
@@ -154,23 +157,48 @@ static const ILockBytesVtbl file_bytes_vtable = {
 	file_bytes_Flush, file_bytes_SetSize, file_bytes_LockRegion, file_bytes_UnlockRegion, file_bytes_Stat,
 };
 
+/* Who opens a storage for itself alone claims the file with a second handle, which asks for the right to delete it. Nobody else shares
+ * that right, so a claim is refused while the storage is open anywhere, and whoever comes later can tell a claim, which Windows reports
+ * as a lock, from a use of the file that it does not want to share. */
+static HANDLE claim_file(const WCHAR *path)
+{
+	return CreateFileW(path, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+static HRESULT refusal(const WCHAR *path, DWORD access, DWORD share)
+{
+	const HRESULT status = status_of_last_error();
+	HANDLE file;
+
+	if (status != STG_E_SHAREVIOLATION)
+		return status;
+	file = CreateFileW(path, access, share | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return status;
+	CloseHandle(file);
+	return STG_E_LOCKVIOLATION;
+}
+
 HRESULT file_bytes_open(const WCHAR *path, DWORD mode, BOOL create, ILockBytes **result)
 {
 	DWORD access = GENERIC_READ, share, disposition = OPEN_EXISTING;
 	file_bytes *object;
-	HANDLE file;
+	HANDLE file, claim = NULL;
+	BOOL alone = FALSE;
 
 	if ((mode & 3) != STGM_READ)
 		access |= GENERIC_WRITE;
 	switch (mode & 0x70) {
 	case STGM_SHARE_EXCLUSIVE:
-		share = 0;
+		share = FILE_SHARE_READ;
+		alone = TRUE;
 		break;
 	case STGM_SHARE_DENY_WRITE:
 		share = FILE_SHARE_READ;
 		break;
 	case STGM_SHARE_DENY_READ:
-		share = FILE_SHARE_WRITE;
+		share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+		alone = TRUE;
 		break;
 	default:
 		share = FILE_SHARE_READ | FILE_SHARE_WRITE;
@@ -178,17 +206,38 @@ HRESULT file_bytes_open(const WCHAR *path, DWORD mode, BOOL create, ILockBytes *
 	}
 	if (create)
 		disposition = mode & STGM_CREATE ? CREATE_ALWAYS : CREATE_NEW;
-	file = CreateFileW(path, access, share, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (file == INVALID_HANDLE_VALUE)
-		return status_of_last_error();
+	if (alone && !create) {
+		claim = claim_file(path);
+		if (claim == INVALID_HANDLE_VALUE)
+			return status_of_last_error();
+	}
+	file = CreateFileW(path, access, alone ? share | FILE_SHARE_DELETE : share, NULL, disposition, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) {
+		const HRESULT status = alone || create ? status_of_last_error() : refusal(path, access, share);
+		if (claim)
+			CloseHandle(claim);
+		return status;
+	}
+	/* A new file can only be claimed once it is there. */
+	if (alone && create) {
+		claim = claim_file(path);
+		if (claim == INVALID_HANDLE_VALUE) {
+			const HRESULT status = status_of_last_error();
+			CloseHandle(file);
+			return status;
+		}
+	}
 	object = mem_alloc(sizeof(*object));
 	if (!object) {
 		CloseHandle(file);
+		if (claim)
+			CloseHandle(claim);
 		return E_OUTOFMEMORY;
 	}
 	object->ILockBytes_iface.lpVtbl = &file_bytes_vtable;
 	object->refs = 1;
 	object->file = file;
+	object->claim = claim;
 	*result = &object->ILockBytes_iface;
 	return S_OK;
 }
@@ -470,27 +519,19 @@ static HRESULT WINAPI memory_stream_Write(IStream *iface, const void *buffer, UL
 	return status;
 }
 
+/* Places in the stream are 32 bits wide: the upper half of the move is not looked at, and the lower one is signed. */
 static HRESULT WINAPI memory_stream_Seek(IStream *iface, LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *position)
 {
 	memory_stream *object = memory_stream_of(iface);
-	LONGLONG base;
-	HRESULT status = S_OK;
+	const LONGLONG bases[] = {0, (LONGLONG)object->position, (LONGLONG)object->block->size};
+	HRESULT status = STG_E_SEEKERROR;
 
-	switch (origin) {
-	case STREAM_SEEK_SET:
-		base = 0;
-		break;
-	case STREAM_SEEK_CUR:
-		base = (LONGLONG)object->position;
-		break;
-	case STREAM_SEEK_END:
-		base = (LONGLONG)object->block->size;
-		break;
-	default:
-		status = STG_E_SEEKERROR;
-		base = (LONGLONG)object->position;
-		move.QuadPart = 0;
-		break;
+	if (origin < ARRAYSIZE(bases)) {
+		const LONGLONG place = bases[origin] + (LONG)move.LowPart;
+		if (place >= 0 && place <= (LONGLONG)0xffffffff) {
+			object->position = (ULONGLONG)place;
+			status = S_OK;
+		}
 	}
 	if (SUCCEEDED(status) && base + move.QuadPart < 0) {
 		status = STG_E_SEEKERROR;
