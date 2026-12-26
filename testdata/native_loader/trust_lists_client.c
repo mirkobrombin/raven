@@ -544,3 +544,82 @@ static void searches(PCCERT_CONTEXT certificate)
 	CertFreeCTLContext(list);
 	CertCloseStore(store, 0);
 }
+
+static void serialized(void)
+{
+	static BYTE data[2048];
+	static const WCHAR text[] = L"friendly";
+	const CRYPT_DATA_BLOB name = {sizeof text, (BYTE *)text};
+	const PCCTL_CONTEXT list = CertCreateCTLContext(BOTH, list_plain.data, list_plain.size);
+	CertSetCTLContextProperty(list, CERT_FRIENDLY_NAME_PROP_ID, 0, &name);
+	DWORD size = UNSET, type = UNSET;
+	SetLastError(UNSET);
+	note("written size %d", CertSerializeCTLStoreElement(list, 0, NULL, &size));
+	note(" %lx", size);
+	note(" %lx", GetLastError());
+	size = 5;
+	SetLastError(UNSET);
+	note(" small %d", CertSerializeCTLStoreElement(list, 0, data, &size));
+	note(" %lx", size);
+	note(" %lx", GetLastError());
+	size = sizeof data;
+	SetLastError(UNSET);
+	note(" whole %d", CertSerializeCTLStoreElement(list, 0, data, &size));
+	note(" %lx", GetLastError());
+	show_blob("is", data, size);
+	note("\n");
+	const HCERTSTORE store = new_store();
+	const void *made = NULL;
+	SetLastError(UNSET);
+	note("read %d", CertAddSerializedElementToStore(store, data, size, CERT_STORE_ADD_ALWAYS, 0, CERT_STORE_ALL_CONTEXT_FLAG, &type, &made));
+	note(" %lx", GetLastError());
+	note(" type %lx", type);
+	note(" %s", which(made));
+	note("\n");
+	if (made) {
+		get_property(made, CERT_FRIENDLY_NAME_PROP_ID);
+		CertFreeCTLContext(made);
+	}
+	SetLastError(UNSET);
+	note("certificates only %d", CertAddSerializedElementToStore(store, data, size, CERT_STORE_ADD_ALWAYS, 0, CERT_STORE_CERTIFICATE_CONTEXT_FLAG, NULL, NULL));
+	note(" %lx\n", GetLastError());
+	CRYPT_DATA_BLOB saved = {0, NULL};
+	note("save %d", CertSaveStore(store, BOTH, CERT_STORE_SAVE_AS_STORE, CERT_STORE_SAVE_TO_MEMORY, &saved, 0));
+	saved.pbData = LocalAlloc(LPTR, saved.cbData + 1);
+	note(" %d", CertSaveStore(store, BOTH, CERT_STORE_SAVE_AS_STORE, CERT_STORE_SAVE_TO_MEMORY, &saved, 0));
+	note(" %lu\n", saved.cbData);
+	const HCERTSTORE again = CertOpenStore(CERT_STORE_PROV_SERIALIZED, 0, 0, 0, &saved);
+	show_store("read again", again);
+	CertCloseStore(again, 0);
+	LocalFree(saved.pbData);
+	CertCloseStore(store, 0);
+	CertFreeCTLContext(list);
+}
+
+static void walk(PCCTL_CONTEXT list)
+{
+	CRYPT_DATA_BLOB subject = {0, NULL}, attributes = {0, NULL};
+	void *next = NULL;
+	note("walk");
+	SetLastError(UNSET);
+	for (int at = 0; at < 20 && CertEnumSubjectInSortedCTL(list, &next, &subject, &attributes); ++at) {
+		show_blob("subject", subject.pbData, subject.cbData);
+		show_blob("attributes", attributes.pbData, attributes.cbData);
+		note(" inside %d", subject.pbData >= list->pbCtlContent && subject.pbData < list->pbCtlContent + list->cbCtlContent);
+	}
+	note(" end %lx\n", GetLastError());
+}
+
+static void look_up(PCCTL_CONTEXT list, int first)
+{
+	BYTE id[20];
+	CRYPT_DATA_BLOB wanted = {20, id}, found = {77, NULL};
+	for (int at = 0; at < 20; ++at)
+		id[at] = (BYTE)(first + at);
+	SetLastError(UNSET);
+	note("look up %d", first);
+	note(": %d", CertFindSubjectInSortedCTL(&wanted, list, 0, NULL, &found));
+	note(" %lx", GetLastError());
+	show_blob("attributes", found.pbData, found.pbData ? found.cbData : 0);
+	note("\n");
+}
