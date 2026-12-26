@@ -178,3 +178,84 @@ static BOOL holds_texts(HWND window, UINT message)
 		return !(style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) || style & LBS_HASSTRINGS;
 	return !(style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) || style & CBS_HASSTRINGS;
 }
+
+static enum carried carried_to(HWND window, UINT message)
+{
+	const enum carried kind = carried_by(message);
+	return kind >= ITEM_TEXT && !holds_texts(window, message) ? NOTHING : kind;
+}
+
+BOOL ansi_carries_text(UINT message) { return carried_by(message) != NOTHING; }
+
+BOOL ansi_carries_pointer(UINT message)
+{
+	const enum carried kind = carried_by(message);
+	return kind != NOTHING && kind != CHARACTER && kind != TEXT_LENGTH && kind != ITEM_LENGTH;
+}
+
+/* ---- messages on their way ---- */
+
+/* A narrow function's message to a narrow procedure arrives as it was sent, however many wide hands it goes through: what it became on the way
+ * is kept here until the procedure takes it. */
+static struct ansi_passage *passages;
+static SRWLOCK passage_lock = SRWLOCK_INIT;
+
+void ansi_passage_begin(struct ansi_passage *passage)
+{
+	passage->taken = FALSE;
+	AcquireSRWLockExclusive(&passage_lock);
+	passage->next = passages;
+	passages = passage;
+	ReleaseSRWLockExclusive(&passage_lock);
+}
+
+BOOL ansi_passage_end(struct ansi_passage *passage)
+{
+	AcquireSRWLockExclusive(&passage_lock);
+	struct ansi_passage **at = &passages;
+	while (*at != passage)
+		at = &(*at)->next;
+	*at = passage->next;
+	ReleaseSRWLockExclusive(&passage_lock);
+	return passage->taken;
+}
+
+static BOOL take_passage(HWND window, UINT message, WPARAM *wide, LPARAM *lengthy)
+{
+	BOOL found = FALSE;
+	if (!passages)
+		return FALSE;
+	AcquireSRWLockExclusive(&passage_lock);
+	for (struct ansi_passage *at = passages; at && !found; at = at->next)
+		if (!at->taken && at->window == window && at->message == message && at->sent_wide == *wide && at->sent_lengthy == *lengthy) {
+			at->taken = found = TRUE;
+			*wide = at->wide;
+			*lengthy = at->lengthy;
+		}
+	ReleaseSRWLockExclusive(&passage_lock);
+	return found;
+}
+
+/* ---- the procedure's answer ---- */
+
+/* A dialog procedure says only whether it handled the message; its answer is among the dialog's words. */
+static LRESULT ask(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, LPARAM lengthy, BOOL *handled)
+{
+	const LRESULT answer = way->pass(way, window, message, wide, lengthy);
+	*handled = !way->dialog || answer;
+	return way->dialog && answer ? GetWindowLongPtrW(window, DWLP_MSGRESULT) : answer;
+}
+
+static LRESULT reply(const struct ansi_way *way, HWND window, LRESULT answer)
+{
+	if (!way->dialog)
+		return answer;
+	SetWindowLongPtrW(window, DWLP_MSGRESULT, answer);
+	return TRUE;
+}
+
+/* Rooms no text will ever fill need no buffer of their size. */
+static SIZE_T room_of(WPARAM asked)
+{
+	return asked > 1 << 24 ? 1 << 24 : asked;
+}
