@@ -367,3 +367,78 @@ static void show_actions(void)
 	show_key(L"Software\\Microsoft\\Cryptography\\Providers\\Trust\\Initialization\\{5A1D2C3B-1111-4222-8333-444455556666}", NULL, 0);
 	note("\n");
 }
+
+static void show_usages(void)
+{
+	static const WCHAR *const names[] = {L"DefaultId", L"$DLL", L"CallbackAllocFunction", L"CallbackFreeFunction"};
+	CRYPT_PROVIDER_REGDEFUSAGE usage = {sizeof usage, &own_kind, NULL, NULL, NULL};
+	CRYPT_PROVIDER_DEFUSAGE found = {sizeof found};
+	BOOL done;
+	DWORD error;
+	SetLastError(0xbeef);
+	done = WintrustAddDefaultForUsage(NULL, &usage);
+	error = GetLastError();
+	note("usage without a name %d %lx\n", done, error);
+	SetLastError(0xbeef);
+	done = WintrustAddDefaultForUsage("1.2.3.4.5.6.7", NULL);
+	error = GetLastError();
+	note("usage without anything %d %lx\n", done, error);
+	usage.cbStruct = 0;
+	SetLastError(0xbeef);
+	done = WintrustAddDefaultForUsage("1.2.3.4.5.6.7", &usage);
+	error = GetLastError();
+	note("usage short %d %lx\n", done, error);
+	usage.cbStruct = sizeof usage;
+	SetLastError(0xbeef);
+	done = WintrustAddDefaultForUsage("1.2.3.4.5.6.7", &usage);
+	error = GetLastError();
+	note("usage %d %lx", done, done ? 0 : error);
+	show_key(L"Software\\Microsoft\\Cryptography\\Providers\\Trust\\Usages\\1.2.3.4.5.6.7", names, ARRAYSIZE(names));
+	note("\n");
+	SetLastError(0xbeef);
+	done = WintrustGetDefaultForUsage(DWACTION_ALLOCANDFILL, "1.2.3.4.5.6.7", &found);
+	error = GetLastError();
+	note("usage found %d %lx", done, done ? 0 : error);
+	show_id(&found.gActionID);
+	note(" %d %d\n", found.pDefPolicyCallbackData != NULL, found.pDefSIPClientData != NULL);
+	note("usage freed %d\n", WintrustGetDefaultForUsage(DWACTION_FREE, "1.2.3.4.5.6.7", &found));
+	SetLastError(0xbeef);
+	done = WintrustGetDefaultForUsage(DWACTION_ALLOCANDFILL, "1.2.3.4.5.6.8", &found);
+	error = GetLastError();
+	note("usage of nobody %d %lx\n", done, error);
+	usage.pwszDllName = (WCHAR *)L"kernel32.dll";
+	usage.pwszLoadCallbackDataFunctionName = (char *)"GetTickCount";
+	usage.pwszFreeCallbackDataFunctionName = (char *)"GetVersion";
+	done = WintrustAddDefaultForUsage("1.2.3.4.5.6.7", &usage);
+	note("usage with a library %d", done);
+	show_key(L"Software\\Microsoft\\Cryptography\\Providers\\Trust\\Usages\\1.2.3.4.5.6.7", names, ARRAYSIZE(names));
+	note("\n");
+	RegDeleteKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Cryptography\\Providers\\Trust\\Usages\\1.2.3.4.5.6.7");
+}
+
+static void show_settings(void)
+{
+	DWORD flags = 7, again = 7;
+	WintrustGetRegPolicyFlags(&flags);
+	note("settings %lx\n", flags);
+	BOOL done = WintrustSetRegPolicyFlags(flags | WTPF_TRUSTTEST);
+	WintrustGetRegPolicyFlags(&again);
+	note("settings changed %d %lx\n", done, again);
+	done = WintrustSetRegPolicyFlags(flags);
+	WintrustGetRegPolicyFlags(&again);
+	note("settings back %d %lx\n", done, again);
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	show_subjects();
+	show_kinds();
+	show_actions();
+	show_usages();
+	show_settings();
+	measured_end();
+}
