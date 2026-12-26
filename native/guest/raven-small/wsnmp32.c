@@ -648,3 +648,97 @@ static SNMPAPI_STATUS put_value_at(object *list, UINT index, const smiOID *name,
 	binding->value = made;
 	return index;
 }
+
+EXPORT HSNMP_VBL WINAPI SnmpCreateVbl(HSNMP_SESSION session, smiLPCOID name, smiLPCVALUE value)
+{
+	HANDLE handle = NULL;
+	object *list;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION) && (list = make(session, OBJECT_VBL))) {
+		handle = list->handle;
+		if (name && !put_value_at(list, 0, name, value)) {
+			discard(list);
+			handle = NULL;
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return handle;
+}
+
+EXPORT HSNMP_VBL WINAPI SnmpDuplicateVbl(HSNMP_SESSION session, HSNMP_VBL given)
+{
+	HANDLE handle = NULL;
+	object *list, *made;
+	EnterCriticalSection(&lock);
+	if (found(session, OBJECT_SESSION) && (list = found(given, OBJECT_VBL)) && (made = make(session, OBJECT_VBL))) {
+		if (copy_values(&made->values, &list->values))
+			handle = made->handle;
+		else {
+			discard(made);
+			fail(session, SNMPAPI_ALLOC_ERROR);
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return handle;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpFreeVbl(HSNMP_VBL list)
+{
+	return release(list, OBJECT_VBL);
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpCountVbl(HSNMP_VBL given)
+{
+	SNMPAPI_STATUS count = 0;
+	object *list;
+	EnterCriticalSection(&lock);
+	if ((list = found(given, OBJECT_VBL)) && !(count = list->values.len))
+		fail(list->session, SNMPAPI_NOOP);
+	LeaveCriticalSection(&lock);
+	return count;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpGetVb(HSNMP_VBL given, smiUINT32 index, smiLPOID name, smiLPVALUE value)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *list;
+	EnterCriticalSection(&lock);
+	if ((list = found(given, OBJECT_VBL))) {
+		if (!index || index > list->values.len)
+			fail(list->session, SNMPAPI_INDEX_INVALID);
+		else if (!name && !value)
+			fail(list->session, SNMPAPI_NOOP);
+		else {
+			const SnmpVarBind *const binding = &list->values.list[index - 1];
+			if (name && !give_name(name, &binding->name))
+				fail(list->session, SNMPAPI_ALLOC_ERROR);
+			else if (value && !give_value(value, &binding->value)) {
+				if (name)
+					SnmpUtilMemFree(name->ptr);
+				fail(list->session, SNMPAPI_ALLOC_ERROR);
+			} else
+				done = SNMPAPI_SUCCESS;
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSetVb(HSNMP_VBL given, smiUINT32 index, smiLPCOID name, smiLPCVALUE value)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *list;
+	EnterCriticalSection(&lock);
+	if ((list = found(given, OBJECT_VBL))) {
+		if (index > list->values.len)
+			fail(list->session, SNMPAPI_INDEX_INVALID);
+		else if (!index && !name)
+			fail(list->session, SNMPAPI_ALLOC_ERROR);
+		else if (!name && !value)
+			fail(list->session, SNMPAPI_NOOP);
+		else
+			done = put_value_at(list, index, name, value);
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
