@@ -96,3 +96,18 @@ void raven_entry(void)
 	measured_sums = answers;
 	measured_count = ARRAYSIZE(answers);
 #endif
+	for (UINT at = 0; at < 65536; ++at)
+		every[at] = (WCHAR)at;
+	cases(LCMAP_UPPERCASE);
+	cases(LCMAP_LOWERCASE);
+	cases(LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING);
+	cases(LCMAP_LOWERCASE | LCMAP_LINGUISTIC_CASING);
+	types(CT_CTYPE1);
+	types(CT_CTYPE2);
+	types(CT_CTYPE3);
+	for (int at = 0; at < ARRAYSIZE(doubles); ++at)
+		bytes(doubles[at]);
+	for (int at = 0; at < ARRAYSIZE(singles); ++at)
+		best(singles[at]);
+	measured_end();
+}
