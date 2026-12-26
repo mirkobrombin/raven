@@ -327,3 +327,89 @@ static void fill_conventions(crt_locale *locale)
 	}
 #undef TEXT_OF
 }
+
+static const TimeNames *times_of(const wchar_t *locale, unsigned page)
+{
+	TimeNames *const out = calloc(1, sizeof *out);
+	if (!out)
+		return &c_times;
+#define TEXT_OF(narrow, wide, kind) (out->wide = kept_answer(locale, kind), out->narrow = kept_narrow(out->wide, page))
+	/* The system counts the days from Monday. */
+	for (int day = 0; day < 7; ++day) {
+		TEXT_OF(wday_abbr[day], _W_wday_abbr[day], LOCALE_SABBREVDAYNAME1 + (day + 6) % 7);
+		TEXT_OF(wday[day], _W_wday[day], LOCALE_SDAYNAME1 + (day + 6) % 7);
+	}
+	for (int month = 0; month < 12; ++month) {
+		TEXT_OF(month_abbr[month], _W_month_abbr[month], LOCALE_SABBREVMONTHNAME1 + month);
+		TEXT_OF(month[month], _W_month[month], LOCALE_SMONTHNAME1 + month);
+	}
+	TEXT_OF(ampm[0], _W_ampm[0], LOCALE_S1159);
+	TEXT_OF(ampm[1], _W_ampm[1], LOCALE_S2359);
+	TEXT_OF(ww_sdatefmt, _W_ww_sdatefmt, LOCALE_SSHORTDATE);
+	TEXT_OF(ww_ldatefmt, _W_ww_ldatefmt, LOCALE_SLONGDATE);
+	TEXT_OF(ww_timefmt, _W_ww_timefmt, LOCALE_STIMEFORMAT);
+#undef TEXT_OF
+	out->ww_caltype = (int)number_answer(locale, LOCALE_ICALENDARTYPE);
+	out->_W_ww_locale_name = locale;
+	out->refcount = 1;
+	out->page = page;
+	return out;
+}
+
+/* All the categories' names in one text, unless they are the same. */
+static const wchar_t *shown_together(const crt_locale *locale)
+{
+	static const wchar_t *const words[CATEGORIES] = {NULL, L"LC_COLLATE=", L";LC_CTYPE=", L";LC_MONETARY=", L";LC_NUMERIC=", L";LC_TIME="};
+	size_t length = 1;
+	BOOL same = TRUE;
+	for (int category = 1; category < CATEGORIES; ++category) {
+		same &= !wcscmp(locale->names[category]->wide_shown, locale->names[1]->wide_shown);
+		length += wcslen(words[category]) + wcslen(locale->names[category]->wide_shown);
+	}
+	wchar_t *const text = same ? NULL : malloc(length * sizeof *text), *at = text;
+	if (!text)
+		return locale->names[1]->wide_shown;
+	for (int category = 1; category < CATEGORIES; ++category)
+		for (int part = 0; part < 2; ++part) {
+			const wchar_t *const word = part ? locale->names[category]->wide_shown : words[category];
+			memcpy(at, word, wcslen(word) * sizeof *at);
+			at += wcslen(word);
+		}
+	*at = 0;
+	return text;
+}
+
+/* The one locale with these names. The caller holds the lock. */
+static const crt_locale *locale_of_names(const locale_name *const *names)
+{
+	BOOL plain = TRUE;
+	for (int category = 1; category < CATEGORIES; ++category)
+		plain &= names[category] == &c_name;
+	if (plain)
+		return &c_locale;
+	for (const crt_locale *made = made_locales; made; made = made->next)
+		if (!memcmp(made->names + 1, names + 1, (CATEGORIES - 1) * sizeof *names))
+			return made;
+	crt_locale *const locale = malloc(sizeof *locale);
+	if (!locale)
+		return NULL;
+	*locale = c_locale;
+	for (int category = 1; category < CATEGORIES; ++category) {
+		locale->names[category] = names[category];
+		locale->inner[category] = names[category]->inner;
+		locale->pages[category] = names[category]->page;
+		locale->numbers[category] = names[category]->number;
+	}
+	locale->code_page = locale->pages[CATEGORY_CTYPE];
+	if (locale->inner[CATEGORY_CTYPE])
+		fill_letters(locale);
+	fill_conventions(locale);
+	if (locale->inner[CATEGORY_TIME])
+		locale->times = times_of(locale->inner[CATEGORY_TIME], locale->pages[CATEGORY_TIME]);
+	locale->wide_shown = shown_together(locale);
+	locale->shown = kept_narrow(locale->wide_shown, CP_ACP);
+	locale->next = made_locales;
+	made_locales = locale;
+	locales_used = TRUE;
+	return locale;
+}
