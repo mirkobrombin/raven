@@ -83,3 +83,100 @@ EXPORT HRESULT WINAPI RtwqShutdown(void)
 
 EXPORT HRESULT WINAPI RtwqLockPlatform(void) { return MFLockPlatform(); }
 EXPORT HRESULT WINAPI RtwqUnlockPlatform(void) { return MFUnlockPlatform(); }
+
+EXPORT HRESULT WINAPI RtwqRegisterPlatformEvents(platform_events *events)
+{
+	listener *made;
+	if (!events)
+		return E_POINTER;
+	if (!(made = HeapAlloc(GetProcessHeap(), 0, sizeof *made)))
+		return E_OUTOFMEMORY;
+	made->events = events;
+	events->calls->add(events);
+	AcquireSRWLockExclusive(&lock);
+	made->next = listeners;
+	listeners = made;
+	ReleaseSRWLockExclusive(&lock);
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI RtwqUnregisterPlatformEvents(platform_events *events)
+{
+	AcquireSRWLockExclusive(&lock);
+	listener **place = &listeners;
+	while (*place && (*place)->events != events)
+		place = &(*place)->next;
+	listener *const found = *place;
+	if (found)
+		*place = found->next;
+	ReleaseSRWLockExclusive(&lock);
+	if (found) {
+		events->calls->release(events);
+		HeapFree(GetProcessHeap(), 0, found);
+	}
+	return S_OK;
+}
+
+/* ---- results and queues ---- */
+
+EXPORT HRESULT WINAPI RtwqCreateAsyncResult(IUnknown *object, IMFAsyncCallback *callback, IUnknown *state, IMFAsyncResult **out) { return MFCreateAsyncResult(object, callback, state, out); }
+EXPORT HRESULT WINAPI RtwqInvokeCallback(IMFAsyncResult *result) { return MFInvokeCallback(result); }
+EXPORT HRESULT WINAPI RtwqPutWorkItem(DWORD queue, LONG priority, IMFAsyncResult *result) { return MFPutWorkItemEx2(queue, priority, result); }
+EXPORT HRESULT WINAPI RtwqPutWaitingWorkItem(HANDLE event, LONG priority, IMFAsyncResult *result, MFWORKITEM_KEY *key) { return MFPutWaitingWorkItem(event, priority, result, key); }
+EXPORT HRESULT WINAPI RtwqScheduleWorkItem(IMFAsyncResult *result, INT64 timeout, MFWORKITEM_KEY *key) { return MFScheduleWorkItemEx(result, timeout, key); }
+EXPORT HRESULT WINAPI RtwqCancelWorkItem(MFWORKITEM_KEY key) { return MFCancelWorkItem(key); }
+EXPORT HRESULT WINAPI RtwqAddPeriodicCallback(void *callback, IUnknown *context, DWORD *key) { return MFAddPeriodicCallback((MFPERIODICCALLBACK)callback, context, key); }
+EXPORT HRESULT WINAPI RtwqRemovePeriodicCallback(DWORD key) { return MFRemovePeriodicCallback(key); }
+EXPORT HRESULT WINAPI RtwqAllocateWorkQueue(DWORD type, DWORD *queue) { return MFAllocateWorkQueueEx((MFASYNC_WORKQUEUE_TYPE)type, queue); }
+EXPORT HRESULT WINAPI RtwqAllocateSerialWorkQueue(DWORD target, DWORD *queue) { return MFAllocateSerialWorkQueue(target, queue); }
+EXPORT HRESULT WINAPI RtwqLockWorkQueue(DWORD queue) { return MFLockWorkQueue(queue); }
+EXPORT HRESULT WINAPI RtwqUnlockWorkQueue(DWORD queue) { return MFUnlockWorkQueue(queue); }
+EXPORT HRESULT WINAPI RtwqLockSharedWorkQueue(PCWSTR class, LONG priority, DWORD *task, DWORD *queue) { return MFLockSharedWorkQueue(class, priority, task, queue); }
+
+/* Media Foundation has no function of its own for it. */
+EXPORT HRESULT WINAPI RtwqSetLongRunning(DWORD queue, BOOL longer)
+{
+	HRESULT(WINAPI *const set)(DWORD, BOOL) = (HRESULT(WINAPI *)(DWORD, BOOL))(void *)GetProcAddress(GetModuleHandleW(L"mfplat.dll"), "RavenSetLongRunning");
+	return set ? set(queue, longer) : E_NOTIMPL;
+}
+
+/* ---- the scheduler ---- */
+
+EXPORT HRESULT WINAPI RtwqBeginRegisterWorkQueueWithMMCSS(DWORD queue, PCWSTR class, DWORD task, LONG priority, IMFAsyncCallback *callback, IUnknown *state)
+{
+	return MFBeginRegisterWorkQueueWithMMCSSEx(queue, class, task, priority, callback, state);
+}
+EXPORT HRESULT WINAPI RtwqEndRegisterWorkQueueWithMMCSS(IMFAsyncResult *result, DWORD *task) { return MFEndRegisterWorkQueueWithMMCSS(result, task); }
+EXPORT HRESULT WINAPI RtwqBeginUnregisterWorkQueueWithMMCSS(DWORD queue, IMFAsyncCallback *callback, IUnknown *state) { return MFBeginUnregisterWorkQueueWithMMCSS(queue, callback, state); }
+EXPORT HRESULT WINAPI RtwqEndUnregisterWorkQueueWithMMCSS(IMFAsyncResult *result) { return MFEndUnregisterWorkQueueWithMMCSS(result); }
+EXPORT HRESULT WINAPI RtwqGetWorkQueueMMCSSClass(DWORD queue, PWSTR name, DWORD *length) { return MFGetWorkQueueMMCSSClass(queue, name, length); }
+EXPORT HRESULT WINAPI RtwqGetWorkQueueMMCSSTaskId(DWORD queue, DWORD *task) { return MFGetWorkQueueMMCSSTaskId(queue, task); }
+EXPORT HRESULT WINAPI RtwqGetWorkQueueMMCSSPriority(DWORD queue, LONG *priority) { return MFGetWorkQueueMMCSSPriority(queue, priority); }
+EXPORT HRESULT WINAPI RtwqRegisterPlatformWithMMCSS(PCWSTR class, DWORD *task, LONG priority) { return MFRegisterPlatformWithMMCSS(class, task, priority); }
+EXPORT HRESULT WINAPI RtwqUnregisterPlatformFromMMCSS(void) { return MFUnregisterPlatformFromMMCSS(); }
+
+/* The time by which the work of a queue should be done: a hint for a scheduler that wakes the machine for it, and there is none here. */
+EXPORT HRESULT WINAPI RtwqSetDeadline2(DWORD queue, LONGLONG deadline, LONGLONG before, HANDLE *request)
+{
+	(void)deadline;
+	(void)before;
+	LONG priority;
+	if (!request)
+		return E_POINTER;
+	const HRESULT error = MFGetWorkQueueMMCSSPriority(queue, &priority);
+	if (FAILED(error))
+		return error;
+	return (*request = HeapAlloc(GetProcessHeap(), 0, 1)) ? S_OK : E_OUTOFMEMORY;
+}
+
+EXPORT HRESULT WINAPI RtwqSetDeadline(DWORD queue, LONGLONG deadline, HANDLE *request) { return RtwqSetDeadline2(queue, deadline, 0, request); }
+
+EXPORT HRESULT WINAPI RtwqCancelDeadline(HANDLE request)
+{
+	if (!request)
+		return E_POINTER;
+	HeapFree(GetProcessHeap(), 0, request);
+	return S_OK;
+}
+
+/* ---- files whose operations end in a queue ---- */
