@@ -402,3 +402,73 @@ static void hand_in(IMemInputPin *memory, IMemAllocator *allocator, LONG size, R
 	IMediaSample_Release(sample);
 	note("\n");
 }
+
+/* Sends samples through the filter, whose input is joined, to a pin that takes one of the types it offers. */
+static void stream(IBaseFilter *filter, IPin *in, IPin *out, const AM_MEDIA_TYPE *wanted, LONG size)
+{
+	IMemInputPin *memory = NULL;
+	IMemAllocator *allocator = NULL;
+	ALLOCATOR_PROPERTIES asked = {1, 4096, 1, 0}, actual = {0};
+	LONGLONG first = 100, last = 200;
+	sink_type = *wanted;
+	note(" stream");
+	HRESULT status = IPin_Connect(out, &sink, wanted);
+	note("  joined %x\n", (UINT)status);
+	if (FAILED(status))
+		return;
+	IPin_QueryInterface(in, &IID_IMemInputPin, (void **)&memory);
+	status = IMemInputPin_GetAllocatorRequirements(memory, &actual);
+	note("  asks %x", (UINT)status);
+	status = IMemInputPin_GetAllocator(memory, &allocator);
+	note(" gives %x", (UINT)status);
+	status = IMemAllocator_SetProperties(allocator, &asked, &actual);
+	note(" room %x %d %d", (UINT)status, (int)actual.cBuffers, (int)actual.cbBuffer);
+	note(" told %x", (UINT)IMemInputPin_NotifyAllocator(memory, allocator, FALSE));
+	note(" blocks %x\n", (UINT)IMemInputPin_ReceiveCanBlock(memory));
+	IMediaSample *sample = NULL;
+	IMemAllocator_Commit(allocator);
+	IMemAllocator_GetBuffer(allocator, &sample, NULL, NULL, 0);
+	IMediaSample_SetActualDataLength(sample, size);
+	note("  stopped %x\n", (UINT)IMemInputPin_Receive(memory, sample));
+	status = IBaseFilter_Pause(filter);
+	note("  pause %x\n", (UINT)status);
+	status = IBaseFilter_Run(filter, 0);
+	note("  run %x\n", (UINT)status);
+	status = IPin_NewSegment(in, 0, 10000000, 1.0);
+	note("  segment %x\n", (UINT)status);
+	IMediaSample_Release(sample);
+	hand_in(memory, allocator, size, 0, 400000, TRUE);
+	hand_in(memory, allocator, size, 400000, 800000, FALSE);
+	hand_in(memory, allocator, size, 900000, -1, TRUE);
+	hand_in(memory, allocator, size, -1, -1, TRUE);
+	if (SUCCEEDED(IMemAllocator_GetBuffer(allocator, &sample, NULL, NULL, 0))) {
+		BYTE *bytes;
+		REFERENCE_TIME start = 2000000, stop = 3000000;
+		IMediaSample_GetPointer(sample, &bytes);
+		CopyMemory(bytes, input_bytes, size);
+		IMediaSample_SetActualDataLength(sample, size);
+		IMediaSample_SetTime(sample, &start, &stop);
+		IMediaSample_SetMediaTime(sample, &first, &last);
+		IMediaSample_SetPreroll(sample, TRUE);
+		IMediaSample_SetDiscontinuity(sample, TRUE);
+		IMediaSample_SetSyncPoint(sample, TRUE);
+		status = IMemInputPin_Receive(memory, sample);
+		note("  marked %x\n", (UINT)status);
+		IMediaSample_SetActualDataLength(sample, 0);
+		status = IMemInputPin_Receive(memory, sample);
+		note("  empty %x\n", (UINT)status);
+		IMediaSample_Release(sample);
+	}
+	status = IPin_EndOfStream(in);
+	note("  end %x", (UINT)status);
+	status = IPin_BeginFlush(in);
+	note(" flush %x", (UINT)status);
+	status = IPin_EndFlush(in);
+	note(" %x", (UINT)status);
+	status = IBaseFilter_Stop(filter);
+	note(" stop %x\n", (UINT)status);
+	IMemAllocator_Decommit(allocator);
+	IMemAllocator_Release(allocator);
+	IMemInputPin_Release(memory);
+	IPin_Disconnect(out);
+}
