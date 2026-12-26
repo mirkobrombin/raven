@@ -168,3 +168,94 @@ const char *thrown(Function function)
 	}
 	return "nothing";
 }
+
+void agents(bool oldest)
+{
+	Agent one;
+	build(one);
+	say("made: %d", status(OF(one.room)));
+	{
+		Listener listener;
+		OlderListener older;
+		ISource<agent_status> *const port = status_port(OF(one.room));
+		port->link_target(oldest ? older.block() : &listener);
+		say("received: %d", (oldest ? older.heard : listener.heard).next());
+		port->unlink_target(oldest ? older.block() : &listener);
+	}
+	say("finished before it began: %s", thrown([&] { wait_one(one.room, 20); }));
+	// Everything the agent becomes reaches what is linked to it.
+	{
+		Listener listener;
+		OlderListener older;
+		ITarget<agent_status> *const block = oldest ? older.block() : &listener;
+		Heard &heard = oldest ? older.heard : listener.heard;
+		status_port(OF(one.room))->link_target(block);
+		say("linked: %d", heard.next());
+		one.waits = true;
+		say("started: %d", start(OF(one.room)));
+		say("started again: %d", start(OF(one.room)));
+		say("heard: %d", heard.next());
+		say("heard: %d", heard.next());
+		const bool cancelled = cancel(OF(one.room));
+		say("running: %d cancelled %d", status(OF(one.room)), cancelled);
+		SetEvent(go_on);
+		say("heard: %d", heard.next());
+		const agent_status waited = wait_one(one.room, 5000);
+		say("waited: %d runs %u", waited, one.runs);
+		const bool again = done(OF(one.room));
+		say("done again: %d status %d", again, status(OF(one.room)));
+		status_port(OF(one.room))->unlink_target(block);
+	}
+	unmake(OF(one.room));
+
+	Agent stopped;
+	build(stopped);
+	say("cancelled: %d", cancel(OF(stopped.room)));
+	const bool twice = cancel(OF(stopped.room)), started = start(OF(stopped.room));
+	say("again: %d started %d", twice, started);
+	const agent_status end = wait_one(stopped.room, 5000);
+	say("waited: %d runs %u status %d", end, stopped.runs, status(OF(stopped.room)));
+	unmake(OF(stopped.room));
+
+	Agent several[4];
+	void *all[4];
+	for (int each = 0; each < 4; ++each) {
+		build(several[each]);
+		several[each].stays = each != 2;
+		all[each] = several[each].room;
+	}
+	// The others stay until the first one is found, which begins before them in case there are too few processors for all.
+	start(OF(several[2].room));
+	for (const int each : {0, 1, 3})
+		start(OF(several[each].room));
+	agent_status found = agent_created, statuses[4] = {};
+	size_t index = 99;
+	wait_first(4, all, found, index, 5000);
+	say("first: %d of %u", found, static_cast<unsigned>(index));
+	SetEvent(all_go_on);
+	wait_all(4, all, statuses, 5000);
+	ResetEvent(all_go_on);
+	say("all: %d %d %d %d", statuses[0], statuses[1], statuses[2], statuses[3]);
+	wait_all(4, all, nullptr, 5000);
+	for (Agent &agent : several)
+		unmake(OF(agent.room));
+
+	say("wait for none: %s", thrown([] { wait_one(nullptr, 1); }));
+	say("wait for no list: %s", thrown([] { wait_all(1, nullptr, nullptr, 1); }));
+	say("first of no list: %s", thrown([&] { wait_first(1, nullptr, found, index, 1); }));
+	void *none[1] = {};
+	say("wait for a list of none: %s", thrown([&] { wait_all(1, none, nullptr, 1); }));
+	say("first of a list of none: %s", thrown([&] { wait_first(1, none, found, index, 1); }));
+
+	Agent endless;
+	build(endless);
+	endless.finishes = false;
+	start(OF(endless.room));
+	say("never done: %s", thrown([&] { wait_one(endless.room, 200); }));
+	const agent_status still = status(OF(endless.room));
+	const bool ended = done(OF(endless.room));
+	say("status: %d done %d then %d", still, ended, status(OF(endless.room)));
+	unmake(OF(endless.room));
+}
+
+}
