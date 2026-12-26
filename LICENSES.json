@@ -1310,6 +1310,7 @@
         "native/guest/raven-cxx/msvcp120-x86.def",
         "native/guest/raven-cxx/msvcp120.def",
         "native/guest/raven-cxx/msvcr120.def",
+        "native/guest/raven-cxx/older.h",
         "native/guest/raven-d3d10/block.c",
         "native/guest/raven-d3d10/d3d10.def",
         "native/guest/raven-d3d10/d3d10_1.def",
