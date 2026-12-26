@@ -422,6 +422,88 @@ static int compatibility_profile(void)
 	return 0;
 }
 
+static int close_to(double left, double right)
+{
+	return left - right < 1e-4 && right - left < 1e-4;
+}
+
+// Calls that mix words with numbers of eight bytes, which a 32-bit program passes in two words each.
+static int wide_arguments(void)
+{
+	GLdouble range[2], matrix[16], model[16], projection[16], value[4], limits[4], x, y, z;
+	GLint viewport[4] = {0, 0, 200, 100}, depth_name = GL_DEPTH_CLEAR_VALUE;
+	glDepthRange(.25, .75);
+	glGetDoublev(GL_DEPTH_RANGE, range);
+	if (!close_to(range[0], .25) || !close_to(range[1], .75)) return 100;
+	glDepthRange(0, 1);
+	glClearDepth(.125);
+	glGetDoublev(depth_name, value);
+	if (!close_to(value[0], .125)) return 101;
+	glClearDepth(1);
+	glMatrixMode(GL_MODELVIEW);
+	glPushMatrix();
+	glLoadIdentity();
+	glTranslated(1, 2, 3);
+	glScaled(2, 4, 8);
+	glRotated(90, 0, 0, 1);
+	glGetDoublev(GL_MODELVIEW_MATRIX, matrix);
+	if (!close_to(matrix[1], 4) || !close_to(matrix[4], -2) || !close_to(matrix[10], 8) || !close_to(matrix[12], 1) || !close_to(matrix[13], 2) || !close_to(matrix[14], 3)) return 102;
+	glLoadIdentity();
+	gluLookAt(0, 0, 5, 0, 0, 0, 0, 1, 0);
+	glGetDoublev(GL_MODELVIEW_MATRIX, model);
+	if (!close_to(model[0], 1) || !close_to(model[5], 1) || !close_to(model[14], -5)) return 103;
+	glLoadIdentity();
+	glFrustum(-1, 1, -2, 2, 1, 3);
+	glGetDoublev(GL_MODELVIEW_MATRIX, projection);
+	if (!close_to(projection[0], 1) || !close_to(projection[5], .5) || !close_to(projection[10], -2) || !close_to(projection[14], -3)) return 104;
+	glPopMatrix();
+	if (!gluProject(1, 1, 3, model, projection, viewport, &x, &y, &z) || !close_to(x, 150) || !close_to(y, 62.5) || !close_to(z, .75)) return 105;
+	if (!gluUnProject(150, 62.5, .75, model, projection, viewport, &x, &y, &z) || !close_to(x, 1) || !close_to(y, 1) || !close_to(z, 3)) return 106;
+	static const GLdouble points[] = {1, 2, 3, 4, 5, 6};
+	glMap1d(GL_MAP1_VERTEX_3, -2, 7, 3, 2, points);
+	glGetMapdv(GL_MAP1_VERTEX_3, GL_DOMAIN, limits);
+	if (!close_to(limits[0], -2) || !close_to(limits[1], 7)) return 107;
+	static const GLfloat patch[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+	glMap2f(GL_MAP2_VERTEX_3, -1, 1, 3, 2, -3, 3, 6, 2, patch);
+	glGetMapdv(GL_MAP2_VERTEX_3, GL_DOMAIN, limits);
+	if (!close_to(limits[0], -1) || !close_to(limits[1], 1) || !close_to(limits[2], -3) || !close_to(limits[3], 3)) return 108;
+	static const GLdouble wide_patch[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+	glMap2d(GL_MAP2_VERTEX_3, -5, 5, 3, 2, -6, 6, 6, 2, wide_patch);
+	glGetMapdv(GL_MAP2_VERTEX_3, GL_DOMAIN, limits);
+	if (!close_to(limits[0], -5) || !close_to(limits[1], 5) || !close_to(limits[2], -6) || !close_to(limits[3], 6)) return 109;
+	glColor4d(.25, .5, .75, 1);
+	glGetDoublev(GL_CURRENT_COLOR, value);
+	if (!close_to(value[0], .25) || !close_to(value[1], .5) || !close_to(value[2], .75) || !close_to(value[3], 1)) return 110;
+	glTexGend(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+	void *(WINAPI *fence)(GLenum, GLbitfield) = (void *)wglGetProcAddress("glFenceSync");
+	GLenum (WINAPI *wait)(void *, GLbitfield, uint64_t) = (void *)wglGetProcAddress("glClientWaitSync");
+	void (WINAPI *hold)(void *, GLbitfield, uint64_t) = (void *)wglGetProcAddress("glWaitSync");
+	void (WINAPI *drop)(void *) = (void *)wglGetProcAddress("glDeleteSync");
+	if (!fence || !wait || !hold || !drop) return 111;
+	void *sync = fence(0x9117, 0);
+	const GLenum waited = sync ? wait(sync, 1, 5000000000ULL) : 0;
+	if (waited != 0x911a && waited != 0x911c) return 112;
+	hold(sync, 0, UINT64_MAX);
+	drop(sync);
+	glColor4f(1, 1, 1, 1);
+	return glGetError() ? 113 : 0;
+}
+
+static GLenum library_error;
+static unsigned begun, ended, vertices, joined;
+static GLdouble joint[3];
+
+static void CALLBACK keep_error(GLenum error) { library_error = error; }
+static void CALLBACK count_begin(GLenum type, void *data) { (void)type; if (data == (void *)0x1234) ++begun; }
+static void CALLBACK count_end(void) { ++ended; }
+static void CALLBACK count_vertex(void *vertex) { if (vertex) ++vertices; }
+
+static void CALLBACK join(GLdouble place[3], void *around[4], GLfloat weights[4], void **made)
+{
+	joint[0] = place[0]; joint[1] = place[1]; joint[2] = place[2];
+	if (around[0] && around[3] && close_to(weights[0] + weights[1] + weights[2] + weights[3], 1)) ++joined;
+	*made = joint;
+}
 int raven_entry(void)
 {
 	if (wglGetCurrentContext() || wglGetCurrentDC() || !wglMakeCurrent(NULL, NULL) ||
