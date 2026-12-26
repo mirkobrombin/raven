@@ -1575,24 +1575,69 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(uint32_t(result));
 		});
 	});
-	// ---- Uniscribe subset for left-to-right text ----
-	// A string analysis keeps the advance of every character measured with the font selected when it was made, which is what
-	// the edit control needs for alignment, caret placement and hit testing. Shaping and bidirectional text are not provided.
+	// ---- Uniscribe ----
+	// SCRIPT_ANALYSIS, two words: the script and the direction of a run, and its SCRIPT_STATE.
+	struct ScriptAnalysis {
+		enum : uint16_t { right = 0x400, layout_right = 0x800, link_before = 0x1000, link_after = 0x2000, logical_order = 0x4000 };
+		enum : uint16_t { level = 0x1f, override_direction = 0x20, no_swapping = 0x40, substitutes_digits = 0x100, arabic_numbers = 0x800 };
+		uint16_t run = 0, state = 0;
+		uint16_t script() const { return run & 0x3ff; }
+		TextItem item() const
+		{
+			TextItem made;
+			made.script = script();
+			made.level = state & level;
+			made.right = run & right;
+			return made;
+		}
+		// Whether the glyphs come in the opposite order of the characters.
+		bool reversed() const { return (run & right) && !(run & logical_order); }
+	};
+	const auto load_analysis = [](const ApiCall &call, uint64_t address) {
+		return address ? ScriptAnalysis{call.load<uint16_t>(address), call.load<uint16_t>(address + 2)} : ScriptAnalysis{};
+	};
+	// SCRIPT_CONTROL and SCRIPT_STATE as settings; none unless a program gives both.
+	enum ScriptControl : uint32_t {
+		context_digits = 0x10000, link_string_before = 0x80000, link_string_after = 0x100000, neutral_override = 0x200000,
+		numeric_override = 0x400000, merge_neutral_items = 0x1000000
+	};
+	const auto text_settings = [](uint32_t control, uint16_t state) {
+		TextItemSettings settings;
+		settings.level = state & ScriptAnalysis::level;
+		settings.overridden = state & ScriptAnalysis::override_direction;
+		settings.arabic_numbers = state & ScriptAnalysis::arabic_numbers;
+		settings.national_digits = state & ScriptAnalysis::substitutes_digits;
+		settings.digits_by_context = control & context_digits;
+		settings.language = uint16_t(control);
+		settings.numbers_apart = control & numeric_override;
+		settings.neutrals_apart = control & neutral_override;
+		settings.merge_neutrals = control & merge_neutral_items;
+		return settings;
+	};
+	// A string analysis keeps the place of every character measured with the font selected when it was made, which is what the edit
+	// control needs for alignment, caret placement and hit testing.
 	struct ScriptString {
 		uint64_t dc = 0;
 		std::u16string text;
 		std::vector<int32_t> position;
 		uint64_t block = 0;
-	};
-	// SCRIPT_LOGATTR of each character: where lines and words may break, what is white, and where the caret stops.
-	const auto break_attributes = [](std::u16string_view text) {
-		const auto white = [&](size_t i) { return text[i] == u' ' || text[i] == u'\t' || text[i] == u'\n' || text[i] == u'\r'; };
-		std::vector<uint8_t> attributes(text.size());
-		for (size_t i = 0; i < text.size(); ++i) {
-			const bool start = i && !white(i) && white(i - 1);
-			attributes[i] = uint8_t((start ? 1 : 0) | (white(i) ? 2 : 0) | 4 | (start ? 8 : 0));
+		// Where each character stands from the left, when the line has text from the right or runs from there.
+		bool ordered = false, from_right = false;
+		// SSA_BREAK, without which the line has no places to break at.
+		bool breaks = false;
+		std::vector<uint8_t> levels;
+		std::vector<int32_t> left;
+		// The glyph of each character, counted from the left.
+		std::vector<uint32_t> glyphs;
+		int32_t width(size_t index) const { return position[index + 1] - position[index]; }
+		bool right(size_t index) const { return ordered && (levels[index] & 1); }
+		// The edge a character begins at, or the one it ends at.
+		int32_t edge(size_t index, bool end) const
+		{
+			if (!ordered)
+				return position[index + end];
+			return left[index] + (end != right(index) ? width(index) : 0);
 		}
-		return attributes;
 	};
 	const auto strings = std::make_shared<std::map<uint64_t, ScriptString>>();
 	const auto next_string = std::make_shared<uint64_t>(0x5c0000);
@@ -1614,6 +1659,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			}
 			ScriptString entry;
 			entry.dc = call[0];
+			entry.breaks = flags & 0x40;
 			if (flags & 1) {
 				const auto character = call.read(call[1], 2);
 				entry.text.assign(size_t(length), char16_t(character[0] | (character[1] << 8)));
