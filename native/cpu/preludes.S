@@ -3192,41 +3192,83 @@ raven_prelude_theme_flags:
 	.long 0
 raven_prelude_theme_flags_end:
 
-	.global raven_prelude_string_compare, raven_prelude_string_compare_end
-raven_prelude_string_compare:
+/* CompareStringEx takes the locale's name and CompareStringW its identifier. */
+	.macro string_compare_prelude name, named
+	.global raven_prelude_string_\name, raven_prelude_string_\name\()_end
+raven_prelude_string_\name:
 	test r8, r8
-	je .Lstring_compare_slow
+	je .Lstring_\name\()_slow
 	mov r10, qword ptr [rsp + 0x28]
 	test r10, r10
-	je .Lstring_compare_slow
+	je .Lstring_\name\()_slow
+	/* Digits as numbers, and flags that cannot be meant together. */
+	test edx, 0x8
+	jne .Lstring_\name\()_slow
+	mov eax, edx
+	and eax, 0x11
+	cmp eax, 0x11
+	je .Lstring_\name\()_slow
+	mov eax, edx
+	and eax, 0x22
+	cmp eax, 0x22
+	je .Lstring_\name\()_slow
 	mov r11d, dword ptr [rsp + 0x30]
 	mov r9d, r9d
 	test r9d, r9d
-	jns .Lstring_compare_34
+	jns .Lstring_\name\()_counted
 	xor r9d, r9d
-.Lstring_compare_27:
+.Lstring_\name\()_count:
 	cmp word ptr [r8 + r9 * 2], 0x0
-	je .Lstring_compare_34
+	je .Lstring_\name\()_counted
 	inc r9
-	jmp .Lstring_compare_27
-.Lstring_compare_34:
+	jmp .Lstring_\name\()_count
+.Lstring_\name\()_counted:
 	test r11d, r11d
-	jns .Lstring_compare_49
+	jns .Lstring_\name\()_both_counted
 	xor r11d, r11d
-.Lstring_compare_3c:
+.Lstring_\name\()_count_other:
 	cmp word ptr [r10 + r11 * 2], 0x0
-	je .Lstring_compare_49
+	je .Lstring_\name\()_both_counted
 	inc r11
-	jmp .Lstring_compare_3c
-.Lstring_compare_49:
+	jmp .Lstring_\name\()_count_other
+.Lstring_\name\()_both_counted:
 	push rbx
 	push rsi
+	push rdi
+	push rcx
+	/* Whether the language is English or none, whose letters have no order of their own. */
+	xor edi, edi
+	.if \named
+	test rcx, rcx
+	je .Lstring_\name\()_begin
+	movzx eax, word ptr [rcx]
+	test eax, eax
+	je .Lstring_\name\()_plain
+	cmp eax, 0x65
+	jne .Lstring_\name\()_begin
+	cmp word ptr [rcx + 2], 0x6e
+	jne .Lstring_\name\()_begin
+	movzx eax, word ptr [rcx + 4]
+	test eax, eax
+	je .Lstring_\name\()_plain
+	cmp eax, 0x2d
+	jne .Lstring_\name\()_begin
+	.else
+	cmp ecx, 0x7f
+	je .Lstring_\name\()_plain
+	and ecx, 0xf03ff
+	cmp ecx, 0x9
+	jne .Lstring_\name\()_begin
+	.endif
+.Lstring_\name\()_plain:
+	inc edi
+.Lstring_\name\()_begin:
 	xor ecx, ecx
-.Lstring_compare_4d:
+.Lstring_\name\()_next:
 	cmp rcx, r9
-	je .Lstring_compare_91
+	je .Lstring_\name\()_ended
 	cmp rcx, r11
-	je .Lstring_compare_91
+	je .Lstring_\name\()_ended
 	movzx eax, word ptr [r8 + rcx * 2]
 	movzx ebx, word ptr [r10 + rcx * 2]
 	cmp eax, 0x80
