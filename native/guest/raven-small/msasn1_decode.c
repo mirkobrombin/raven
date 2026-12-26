@@ -680,3 +680,100 @@ int ASN1 ASN1BERDecEoid(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1encodedOI
 	decoding->pos += found.length;
 	return TRUE;
 }
+
+int ASN1 ASN1BEREoid2DotVal(ASN1decoding_t decoding, ASN1encodedOID_t *value, char **made)
+{
+	const ASN1octet_t *at = value->value, *const end = at + value->length;
+	*made = NULL;
+	if (!value->length)
+		return FALSE;
+	/* A byte is three digits at most, and the first may be two numbers. */
+	char *const text = ASN1DecAlloc(decoding, value->length * 4 + 4);
+	if (!text)
+		return FALSE;
+	for (int size = 0; at < end;) {
+		ULONGLONG number;
+		const ASN1error_e error = take_sevens(&at, end, MAXULONGLONG, &number);
+		if (error) {
+			ASN1_FreeDecoded(decoding, text, ASN1DECFREE_NON_PDU_ID);
+			return refuse_decoding(decoding, error);
+		}
+		if (!size) {
+			size += wsprintfA(text, "%u", first_of(number));
+			number -= first_of(number) * 40;
+		}
+		size += wsprintfA(text + size, ".%I64u", number);
+	}
+	*made = text;
+	return TRUE;
+}
+
+/* The digits of a time as they stand; nobody checks that the time exists. */
+typedef struct {
+	const char *at, *end;
+} clock_text;
+
+static unsigned take_two(clock_text *text)
+{
+	if (text->end - text->at < 2) {
+		text->at = text->end;
+		return 0;
+	}
+	text->at += 2;
+	return (unsigned)(text->at[-2] - '0') * 10 + (unsigned)(text->at[-1] - '0');
+}
+
+static BOOL more_digits(const clock_text *text)
+{
+	return text->at < text->end && *text->at >= '0' && *text->at <= '9';
+}
+
+static void take_zone(clock_text *text, ASN1bool_t *universal, ASN1int16_t *minutes)
+{
+	*universal = FALSE;
+	*minutes = 0;
+	if (text->at == text->end)
+		return;
+	const char sign = *text->at++;
+	*universal = sign == 'Z';
+	if (sign == '+' || sign == '-') {
+		int size = (int)take_two(text) * 60;
+		size += (int)take_two(text);
+		*minutes = (ASN1int16_t)(sign == '-' ? -size : size);
+	}
+}
+
+static BOOL take_clock(ASN1decoding_t decoding, ASN1uint32_t tag, joined *whole, clock_text *text)
+{
+	if (!take_text(decoding, tag, whole))
+		return FALSE;
+	*text = (clock_text){(const char *)whole->bytes, (const char *)whole->bytes + whole->length};
+	if (whole->length >= 10)
+		return TRUE;
+	ASN1_FreeDecoded(decoding, whole->bytes, ASN1DECFREE_NON_PDU_ID);
+	return refuse_decoding(decoding, ASN1_ERR_CORRUPT);
+}
+
+int ASN1 ASN1BERDecGeneralizedTime(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1generalizedtime_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	clock_text text;
+	if (!take_clock(decoding, tag, &whole, &text))
+		return FALSE;
+	const unsigned century = take_two(&text);
+	value->year = (ASN1uint16_t)(century * 100 + take_two(&text));
+	value->month = (ASN1uint8_t)take_two(&text);
+	value->day = (ASN1uint8_t)take_two(&text);
+	value->hour = (ASN1uint8_t)take_two(&text);
+	value->minute = more_digits(&text) ? (ASN1uint8_t)take_two(&text) : 0;
+	value->second = more_digits(&text) ? (ASN1uint8_t)take_two(&text) : 0;
+	value->millisecond = 0;
+	if (text.at < text.end && (*text.at == '.' || *text.at == ',')) {
+		unsigned worth = 100;
+		for (++text.at; more_digits(&text); ++text.at, worth /= 10)
+			value->millisecond += (ASN1uint16_t)((*text.at - '0') * worth);
+	}
+	take_zone(&text, &value->universal, &value->diff);
+	ASN1_FreeDecoded(decoding, whole.bytes, ASN1DECFREE_NON_PDU_ID);
+	return TRUE;
+}
