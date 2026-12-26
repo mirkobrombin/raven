@@ -267,18 +267,23 @@ static int integer_to_wide(unsigned long long value, int negative, wchar_t *buff
 	const size_t first = count;
 	do {
 		const unsigned digit = (unsigned)(value % (unsigned)radix);
-		digits[count++] = (wchar_t)(digit < 10 ? L'0' + digit : L'a' + digit - 10);
+		if (count == size) {
+			buffer[0] = 0;
+			return refuse(34);
+		}
+		buffer[count++] = (wchar_t)(digit < 10 ? L'0' + digit : L'a' + digit - 10);
 		value /= (unsigned)radix;
 	} while (value);
-	if (negative)
-		digits[count++] = L'-';
-	if (count >= size) {
+	if (count == size) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
-	for (size_t at = 0; at < count; ++at)
-		buffer[at] = digits[count - 1 - at];
 	buffer[count] = 0;
+	for (size_t from = first, to = count - 1; from < to; ++from, --to) {
+		const wchar_t digit = buffer[from];
+		buffer[from] = buffer[to];
+		buffer[to] = digit;
+	}
 	return 0;
 }
 
@@ -535,6 +540,7 @@ CRT size_t _Wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const 
    library reads and writes through the stream functions. */
 CRT int fgetpos(void *stream, long long *position)
 {
+	EXPECT(stream && position, -1);
 	const long long at = _ftelli64(stream);
 	if (at < 0)
 		return -1;
@@ -569,20 +575,19 @@ CRT int _wrename(const wchar_t *from, const wchar_t *to) { return windows_result
 CRT int _wrmdir(const wchar_t *path) { return windows_result(RemoveDirectoryW(path)); }
 CRT wchar_t *_wgetcwd(wchar_t *buffer, int size)
 {
-	const DWORD needed = GetCurrentDirectoryW(0, NULL);
-	if (!needed)
+	EXPECT(size >= 0 && (!buffer || size), NULL);
+	const DWORD length = GetCurrentDirectoryW(0, NULL);
+	if (!length) {
+		windows_failure();
 		return NULL;
-	if (!buffer) {
-		const int capacity = size > (int)needed ? size : (int)needed;
-		buffer = malloc((size_t)capacity * sizeof(wchar_t));
-		if (!buffer)
-			return NULL;
-		size = capacity;
 	}
-	if ((DWORD)size < needed) {
+	if (buffer && (DWORD)size < length) {
+		*buffer = 0;
 		set_errno(34);
 		return NULL;
 	}
+	if (!buffer && !(buffer = malloc((size_t)(size = (DWORD)size < length ? (int)length : size) * sizeof *buffer)))
+		return NULL;
 	GetCurrentDirectoryW((DWORD)size, buffer);
 	return buffer;
 }
