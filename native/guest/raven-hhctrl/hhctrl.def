@@ -1,9 +1,0 @@
-LIBRARY hhctrl.ocx
-EXPORTS
- doWinMain @13
- HtmlHelpA @14
- HtmlHelpW @15
- DllCanUnloadNow PRIVATE
- DllGetClassObject PRIVATE
- DllRegisterServer PRIVATE
- DllUnregisterServer PRIVATE

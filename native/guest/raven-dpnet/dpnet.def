@@ -1,6 +1,0 @@
-EXPORTS
-	DirectPlay8Create @1
-	DirectPlay8AddressCreate @2
-	DirectPlay8LobbyCreate @3
-	DllCanUnloadNow @4 PRIVATE
-	DllGetClassObject @5 PRIVATE
