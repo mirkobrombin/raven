@@ -139,3 +139,101 @@ void NativeWindows::tell_setting(uint32_t action, std::u16string_view part)
 	process.write_memory(name, registry_text(part));
 	send_to_all(0x1a, action, name, std::chrono::seconds(1));
 }
+
+void NativeWindows::register_system_parameters(ApiRegistry &registry)
+{
+	const auto length_value = [](const char16_t *name, int32_t value) {
+		return ControlPanelValue{metrics_place, name, text_type, registry_text(digits(is_plain(name) ? value : -int64_t(value) * 15))};
+	};
+	const auto font_of = [this](const char16_t *name) {
+		auto bytes = panel_value(metrics_place, name).data;
+		bytes.resize(92);
+		return bytes;
+	};
+	// A LOGFONT of the caller's kind from the wide one, and back.
+	const auto narrow_font = [](const std::vector<uint8_t> &wide) {
+		std::vector<uint8_t> bytes(wide.begin(), wide.begin() + 28);
+		bytes.resize(60);
+		std::u16string face(32, u'\0');
+		std::memcpy(face.data(), wide.data() + 28, 64);
+		const auto text = to_ansi(face.substr(0, face.find(u'\0')), system_ansi_page());
+		std::memcpy(bytes.data() + 28, text.data(), std::min<size_t>(text.size(), 31));
+		return bytes;
+	};
+	const auto wide_font = [](const std::vector<uint8_t> &narrow) {
+		std::vector<uint8_t> bytes(narrow.begin(), narrow.begin() + 28);
+		bytes.resize(92);
+		const std::string face(reinterpret_cast<const char *>(narrow.data() + 28), ::strnlen(reinterpret_cast<const char *>(narrow.data() + 28), 32));
+		const auto text = from_ansi(face, system_ansi_page());
+		std::memcpy(bytes.data() + 28, text.data(), std::min<size_t>(text.size(), 31) * 2);
+		return bytes;
+	};
+	// A structure of sizes and fonts, whose own size comes first: `names` are its fields.
+	const auto read_sizes = [=, this](ApiCall &call, uint64_t address, std::span<const char16_t *const> names, bool ansi, uint32_t dpi) {
+		const auto scale = [dpi](int32_t value) { return int32_t((int64_t(value) * dpi + (value < 0 ? -48 : 48)) / 96); };
+		uint64_t at = address + 4;
+		for (const auto *name : names) {
+			if (!is_font(name)) {
+				const auto value = panel_length(name);
+				call.store<int32_t>(at, is_plain(name) ? value : scale(value));
+				at += 4;
+				continue;
+			}
+			auto font = font_of(name);
+			int32_t height = 0;
+			std::memcpy(&height, font.data(), 4);
+			height = scale(height);
+			std::memcpy(font.data(), &height, 4);
+			if (ansi)
+				font = narrow_font(font);
+			call.write(at, font);
+			at += font.size();
+		}
+	};
+	const auto write_sizes = [=, this](ApiCall &call, uint64_t address, std::span<const char16_t *const> names, bool ansi, bool keep) {
+		uint64_t at = address + 4;
+		for (const auto *name : names) {
+			if (is_font(name)) {
+				auto font = call.read(at, ansi ? 60 : 92);
+				at += font.size();
+				set_panel_value({metrics_place, name, binary_type, ansi ? wide_font(font) : font}, keep);
+			} else {
+				set_panel_value(length_value(name, call.load<int32_t>(at)), keep);
+				at += 4;
+			}
+		}
+	};
+	// The three structures of sizes: whether the action is about one, and what became of it.
+	const auto sizes = [=](ApiCall &call, uint32_t action, uint64_t pointer, bool ansi, uint32_t dpi, bool keep) -> std::optional<bool> {
+		std::span<const char16_t *const> names;
+		if (action == 0x29 || action == 0x2a)
+			names = frame_names;
+		else if (action == 0x2b || action == 0x2c)
+			names = minimized_names;
+		else if (action == 0x2d || action == 0x2e)
+			names = icon_names;
+		else
+			return std::nullopt;
+		if (!pointer)
+			return false;
+		uint32_t whole = 4;
+		for (const auto *name : names)
+			whole += is_font(name) ? (ansi ? 60 : 92) : 4;
+		const auto size = call.load<uint32_t>(pointer);
+		if (names.data() == frame_names && size == whole - 4)
+			names = names.first(names.size() - 1);
+		else if (size != whole)
+			return false;
+		if (action & 1)
+			read_sizes(call, pointer, names, ansi, dpi);
+		else
+			write_sizes(call, pointer, names, ansi, keep);
+		return true;
+	};
+	const auto title_font = [=, this](ApiCall &call, uint64_t pointer, bool ansi, uint32_t dpi) {
+		auto font = font_of(u"IconFont");
+		int32_t height = 0;
+		std::memcpy(&height, font.data(), 4);
+		height = int32_t((int64_t(height) * dpi - 48) / 96);
+		std::memcpy(font.data(), &height, 4);
+		call.write(pointer, ansi ? narrow_font(font) : font);
