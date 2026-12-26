@@ -714,15 +714,21 @@ struct WaylandPresentation::State {
 		std::vector<char> buffer(65536);
 		for (size_t open=pipes.size();open;) {
 			const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(limit-std::chrono::steady_clock::now()).count();
-			if (left<=0 || ::poll(&entry,1,int(left))<=0) break;
-			char buffer[4096];
-			const auto count=read(pipes[0],buffer,sizeof buffer);
-			if (count<=0) break;
-			text.append(buffer,size_t(count));
-			if (text.size()>(16U<<20)) break;
+			if (left<=0 || ::poll(pipes.data(),pipes.size(),int(left))<=0) break;
+			for (size_t index=0;index<pipes.size();++index) {
+				if (pipes[index].fd<0 || !pipes[index].revents) continue;
+				const auto count=read(pipes[index].fd,buffer.data(),buffer.size());
+				auto &text=taken[names[index]];
+				if (count>0 && text.size()<=(64U<<20)) { text.append(buffer.data(),size_t(count)); continue; }
+				if (count>0) text.clear();
+				close(std::exchange(pipes[index].fd,-1));
+				--open;
+			}
 		}
-		close(pipes[0]);
-		return std::make_pair(selection_counter,std::move(text));
+		// A form cut short by the limit is not passed on.
+		for (size_t index=0;index<pipes.size();++index)
+			if (pipes[index].fd>=0) { close(pipes[index].fd); taken.erase(names[index]); }
+		return taken;
 	}
 
 	void watch_output(Output &output) {
@@ -1514,8 +1520,10 @@ DesktopPresentation WaylandPresentation::callbacks()
 		else if (action==0) xdg_toplevel_move(found->second->role,state->seat,state->last_serial);
 		else xdg_toplevel_resize(found->second->role,state->seat,state->last_serial,action);
 		wl_display_flush(state->display);
-	},[this](std::string_view text) { state->publish_text(text); },
-	[this]() { return state->fetch_text(); },
+	},[this](const std::vector<std::string> &forms) { state->publish_selection(forms); },
+	[this](uint64_t request,std::string_view data) { state->answer_selection(request,data); },
+	[this]() { return state->offered_selection(); },
+	[this](const std::vector<std::string> &forms) { return state->fetch_selection(forms); },
 	[this](uint64_t handle,uint64_t window,int32_t x,int32_t y,uint32_t width,uint32_t height,bool shown) {
 		return state->host_surface(handle,window,x,y,width,height,shown);
 	},

@@ -29,7 +29,8 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	switch (index) {
 	case 0: return uint32_t(screen.screen_x);
 	case 1: return uint32_t(screen.screen_y);
-	case 2: case 3: case 9: case 10: case 20: case 21: return 17;
+	case 2: case 3: return uint32_t(screen.scroll_width);
+	case 9: case 10: case 20: case 21: return uint32_t(screen.scroll_height);
 	case 4: return uint32_t(screen.caption);
 	case 5: case 6: return uint32_t(screen.border_x);
 	case 7: return uint32_t(screen.dialog_x);
@@ -39,18 +40,22 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	case 16: return uint32_t(screen.screen_x);
 	case 17: return uint32_t(screen.screen_y - screen.caption);
 	case 19: return 1;
-	case 22: case 23: case 41: case 44: case 63: case 67: case 70: case 73: case 74: case 82: case 86: case 87: case 88: case 89: return 0;
-	case 28: return 136;
-	case 29: return 39;
+	case 23: return screen.swapped_buttons;
+	case 22: case 41: case 44: case 63: case 67: case 73: case 74: case 82: case 86: case 87: case 88: case 89: return 0;
+	case 28: case 34: return uint32_t(128 + 2 * screen.frame_x);
+	case 29: case 35: return uint32_t(31 + 2 * screen.frame_y);
 	case 30: return uint32_t(screen.button_x);
 	case 31: return uint32_t(screen.button_y);
 	case 32: return uint32_t(screen.frame_x);
 	case 33: return uint32_t(screen.frame_y);
-	case 34: return 136;
-	case 35: return 39;
-	case 36: case 37: case 68: case 69: return 4;
-	case 38: case 39: return 75;
-	case 40: return 0;
+	case 36: return uint32_t(screen.double_click_x);
+	case 37: return uint32_t(screen.double_click_y);
+	case 68: return uint32_t(screen.drag_x);
+	case 69: return uint32_t(screen.drag_y);
+	case 38: return uint32_t(screen.icon_spacing_x);
+	case 39: return uint32_t(screen.icon_spacing_y);
+	case 40: return screen.menus_to_the_left;
+	case 70: return screen.show_sounds;
 	case 42: return 0;
 	case 43: return 3;
 	case 45: case 46: return 2;
@@ -59,9 +64,9 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	case 51: return uint32_t(screen.small_caption);
 	case 52: return uint32_t(screen.small_button_x);
 	case 53: return uint32_t(screen.small_button_y);
-	case 54: return uint32_t(screen.small_button_x);
+	case 54: return uint32_t(screen.menu_button);
 	case 55: return uint32_t(screen.menu);
-	case 56: return 8;
+	case 56: return uint32_t(screen.arrange);
 	case 57: return 160;
 	case 58: return 24;
 	case 59: case 61: return uint32_t(screen.screen_x + 8);
@@ -123,7 +128,7 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 						call.fail(87);
 						return;
 					}
-					window->procedure = value;
+					window->procedure = wide_procedure(value);
 				}
 				call.ret(narrow(previous));
 				return;
@@ -252,7 +257,13 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 				return;
 			}
 			case -16: exchange(definition->instance); return;
-			case -24: exchange(definition->procedure); return;
+			case -24: {
+				const auto previous = definition->procedure;
+				if (write)
+					definition->procedure = wide_procedure(value);
+				call.ret(narrow(previous));
+				return;
+			}
 			case -10: exchange(definition->background); return;
 			case -12: exchange(definition->cursor); return;
 			case -14: exchange(definition->icon); return;
