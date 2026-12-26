@@ -482,3 +482,99 @@ protected:
 private:
 	ISource<int> &source_;
 };
+
+void agents()
+{
+	unbounded_buffer<int> buffer;
+	Counter counter(buffer);
+	say("agent: %d", counter.status());
+	attempt("agent: too long", [&] { agent::wait(&counter, 10); });
+	say("agent: start %d", counter.start());
+	say("agent: start again %d", counter.start());
+	for (int number = 1; number <= 100; ++number)
+		send(buffer, number);
+	send(buffer, -1);
+	const auto ended = agent::wait(&counter);
+	say("agent: %d sum %d", ended, counter.sum);
+	say("agent: %d cancel %d", counter.status(), counter.cancel());
+	Counter other(buffer), third(buffer);
+	say("agent: cancel %d", other.cancel());
+	say("agent: %d start %d", other.status(), other.start());
+	agent *both[] = {&third, &other};
+	agent_status status;
+	size_t index = 9;
+	agent::wait_for_one(2, both, status, index);
+	say("agents: one %d %u", status, static_cast<unsigned>(index));
+	third.start();
+	send(buffer, -1);
+	agent_status statuses[2];
+	agent::wait_for_all(2, both, statuses);
+	say("agents: all %d %d", statuses[0], statuses[1]);
+
+	overwrite_buffer<int> last;
+	transformer<int, std::string> text([](int number) { return std::to_string(number * 2); });
+	single_assignment<std::string> first;
+	text.link_target(&first);
+	send(text, 21);
+	send(text, 22);
+	say("message: %s", receive(first).c_str());
+	send(last, 1);
+	send(last, 2);
+	say("message: %d %d", receive(last), receive(last));
+	call<int> called([&](int number) { send(last, number + 100); });
+	timer<int> later(20, 5, &called, false);
+	later.start();
+	while (receive(last) != 105)
+		Context::Yield();
+	say("timer: %d", receive(last));
+	int number = 0;
+	say("message: %d", try_receive(buffer, number));
+	attempt("message: too long", [&] { receive(buffer, 10); });
+	attempt("message: linked twice", [&] {
+		single_assignment<int> target;
+		buffer.link_target(&target);
+		buffer.link_target(&target);
+	});
+	unbounded_buffer<int> left, right;
+	auto joined = make_join(&left, &right);
+	send(left, 1);
+	send(right, 2);
+	const auto both_values = receive(joined);
+	say("joined: %d %d", std::get<0>(both_values), std::get<1>(both_values));
+}
+
+void policies()
+{
+	const PolicyElementKey keys[] = {SchedulerKind, MaxConcurrency, MinConcurrency, TargetOversubscriptionFactor, LocalContextCacheSize,
+		ContextStackSize, ContextPriority, SchedulingProtocol, DynamicProgressFeedback, WinRTInitialization};
+	SchedulerPolicy policy;
+	for (const PolicyElementKey key : keys)
+		say("policy %d: %x", key, policy.GetPolicyValue(key));
+	attempt("policy: unknown", [&] { policy.GetPolicyValue(MaxPolicyElementKey); });
+	attempt("policy: unknown", [&] { policy.SetPolicyValue(MaxPolicyElementKey, 1); });
+	attempt("policy: limits alone", [&] { policy.SetPolicyValue(MinConcurrency, 1); });
+	attempt("policy: limits alone", [&] { policy.SetPolicyValue(MaxConcurrency, 1); });
+	const unsigned tried[] = {0, 1, 2, 3, 6, 7, 15, 16, static_cast<unsigned>(-7), static_cast<unsigned>(-8), static_cast<unsigned>(-15), 0xffff, 0x7fffffff};
+	for (const PolicyElementKey key : keys)
+		if (key != MinConcurrency && key != MaxConcurrency)
+			for (const unsigned value : tried)
+				attempt(("policy " + std::to_string(key) + " to " + std::to_string(static_cast<int>(value))).c_str(),
+					[&] { say("before %x", policy.SetPolicyValue(key, value)); });
+	attempt("policy: limits", [&] { policy.SetConcurrencyLimits(3, 2); });
+	attempt("policy: limits", [&] { policy.SetConcurrencyLimits(0, 0); });
+	attempt("policy: limits", [&] { policy.SetConcurrencyLimits(0, 2); });
+	attempt("policy: limits", [&] { policy.SetConcurrencyLimits(2, 2); });
+	attempt("policy: limits", [&] { policy.SetConcurrencyLimits(MaxExecutionResources, 2); });
+	attempt("policy: limits", [&] { policy.SetConcurrencyLimits(MaxExecutionResources, MaxExecutionResources); });
+	say("policy: %x %x", policy.GetPolicyValue(MinConcurrency), policy.GetPolicyValue(MaxConcurrency));
+	attempt("policy: made wrong", [&] { SchedulerPolicy other(2, MinConcurrency, 5, MaxConcurrency, 1); });
+	attempt("policy: made with an unknown key", [&] { SchedulerPolicy other(1, 77, 5); });
+	SchedulerPolicy made(3, MinConcurrency, 1, MaxConcurrency, 2, ContextStackSize, 256);
+	policy = made;
+	say("policy: %x %x %x", policy.GetPolicyValue(MinConcurrency), policy.GetPolicyValue(MaxConcurrency), policy.GetPolicyValue(ContextStackSize));
+}
+
+void __cdecl count_one(void *data)
+{
+	++*static_cast<std::atomic<int> *>(data);
+}
