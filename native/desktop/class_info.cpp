@@ -1,5 +1,6 @@
 #include "windows.h"
 #include "nt/text.h"
+#include <sys/mman.h>
 #include <algorithm>
 #include <utility>
 
@@ -48,6 +49,16 @@ uint64_t NativeWindows::class_info(std::string_view name,std::span<const uint64_
 	return fill_class_info(atom(args[1],args[0]),name=="GetClassInfoExW",args);
 }
 
+uint64_t NativeWindows::kept_menu_name(const std::u16string &name)
+{
+	if (const auto known=menu_names.find(name); known!=menu_names.end()) return known->second;
+	std::vector<uint8_t> bytes((name.size()+1)*2);
+	std::copy_n(reinterpret_cast<const uint8_t *>(name.data()),name.size()*2,bytes.begin());
+	const auto at=process.map_memory((bytes.size()+4095) & ~size_t(4095),PROT_READ | PROT_WRITE);
+	process.write_memory(at,bytes);
+	return menu_names[name]=at;
+}
+
 uint64_t NativeWindows::fill_class_info(uint16_t id,bool extended,std::span<const uint64_t> args)
 {
 	const auto *definition=objects.window_class(id); if (!definition) throw uint32_t(1411);
@@ -59,7 +70,9 @@ uint64_t NativeWindows::fill_class_info(uint16_t id,bool extended,std::span<cons
 	put(bytes,extended ? 4 : 0,definition->style,4);
 	put(bytes,P+shift,definition->procedure,P);
 	put(bytes,2*P+shift,definition->extra.size(),4); put(bytes,2*P+4+shift,definition->window_extra,4);
-	put(bytes,2*P+8+shift,args[0],P); put(bytes,5*P+8+shift,definition->background,P); put(bytes,7*P+8+shift,args[1],P);
+	put(bytes,2*P+8+shift,args[0],P); put(bytes,3*P+8+shift,definition->icon,P); put(bytes,4*P+8+shift,definition->cursor,P);
+	put(bytes,6*P+8+shift,definition->menu_name.empty() ? definition->menu_id : kept_menu_name(definition->menu_name),P);
+	put(bytes,5*P+8+shift,definition->background,P); put(bytes,7*P+8+shift,args[1],P);
 	process.write_memory(args[2],bytes);
 	return definition->atom;
 }

@@ -300,29 +300,43 @@ std::vector<std::pair<uint64_t, uint32_t>> foreign_messages_waiting(const std::f
 	return waiting;
 }
 
-std::optional<uint64_t> send_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data,
-	std::chrono::milliseconds timeout, const std::function<void()> &meanwhile)
+// Leaves a message for the owner of a window in a file of its own, whose name without the extension comes back; empty when it cannot be
+// left. The owner answers it when `answered` says that the sender waits.
+static std::filesystem::path leave_sent_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data, bool answered)
 {
 	if (!foreign_record(window))
-		return std::nullopt;
+		return {};
 	static std::atomic<uint64_t> sequence{0};
 	char name[64];
 	std::snprintf(name, sizeof(name), "%s.%08x.%016llx", window_name(window).c_str(), unsigned(::getpid()),
 		static_cast<unsigned long long>(sequence++));
-	const auto request = window_directory() / (std::string(name) + ".send");
-	const auto temporary = window_directory() / (std::string(name) + ".sending");
-	const auto reply = window_directory() / (std::string(name) + ".reply");
+	const auto stem = window_directory() / name;
+	const auto temporary = std::filesystem::path(stem.string() + ".sending");
 	{
 		std::ofstream output(temporary, std::ios::trunc | std::ios::binary);
-		output << message << ' ' << wparam << ' ' << lparam << ' ' << data.size() << '\n';
+		output << message << ' ' << wparam << ' ' << lparam << ' ' << answered << ' ' << data.size() << '\n';
 		output.write(reinterpret_cast<const char *>(data.data()), std::streamsize(data.size()));
 		if (!output)
-			return std::nullopt;
+			return {};
 	}
 	std::error_code error;
-	std::filesystem::rename(temporary, request, error);
-	if (error)
+	std::filesystem::rename(temporary, std::filesystem::path(stem.string() + ".send"), error);
+	return error ? std::filesystem::path{} : stem;
+}
+
+bool notify_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam)
+{
+	return !leave_sent_message(window, message, wparam, lparam, {}, false).empty();
+}
+
+std::optional<uint64_t> send_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data,
+	std::chrono::milliseconds timeout, const std::function<void()> &meanwhile)
+{
+	const auto stem = leave_sent_message(window, message, wparam, lparam, data, true);
+	if (stem.empty())
 		return std::nullopt;
+	const auto request = std::filesystem::path(stem.string() + ".send"), reply = std::filesystem::path(stem.string() + ".reply");
+	std::error_code error;
 	// The owner answers from its message loop; this thread looks for the answer until the time is up or the owner is gone.
 	const auto deadline = std::chrono::steady_clock::now() + timeout;
 	for (unsigned round = 0;; ++round) {
@@ -345,7 +359,7 @@ std::optional<uint64_t> send_foreign_message(uint64_t window, uint32_t message, 
 }
 
 void take_foreign_sends(const std::function<bool(uint64_t)> &owned,
-	const std::function<uint64_t(uint64_t, uint32_t, uint64_t, uint64_t, const std::vector<uint8_t> &)> &use)
+	const std::function<uint64_t(uint64_t, uint32_t, uint64_t, uint64_t, const std::vector<uint8_t> &, bool)> &use)
 {
 	std::vector<std::filesystem::path> sent;
 	std::error_code error;
@@ -362,7 +376,8 @@ void take_foreign_sends(const std::function<bool(uint64_t)> &owned,
 		std::ifstream input(path, std::ios::binary);
 		uint32_t message = 0;
 		uint64_t wparam = 0, lparam = 0, size = 0;
-		if (!(input >> message >> wparam >> lparam >> size) || size > (64U << 20)) {
+		bool answered = true;
+		if (!(input >> message >> wparam >> lparam >> answered >> size) || size > (64U << 20)) {
 			std::filesystem::remove(path, error);
 			continue;
 		}
@@ -375,7 +390,9 @@ void take_foreign_sends(const std::function<bool(uint64_t)> &owned,
 		std::filesystem::remove(path, error);
 		if (error || !complete)
 			continue;
-		const auto result = use(window, message, wparam, lparam, data);
+		const auto result = use(window, message, wparam, lparam, data, answered);
+		if (!answered)
+			continue;
 		const auto stem = std::filesystem::path(path).replace_extension("");
 		const auto temporary = std::filesystem::path(stem.string() + ".replying");
 		{
