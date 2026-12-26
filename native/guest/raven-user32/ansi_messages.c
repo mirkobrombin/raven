@@ -314,3 +314,96 @@ static LRESULT fetch_wide(const struct ansi_way *way, HWND window, UINT message,
 	text_done(&text);
 	return handled ? reply(way, window, length) : 0;
 }
+
+LRESULT ansi_to_narrow(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	const enum carried kind = carried_to(window, message);
+	struct text first, second, third, fourth;
+	LRESULT answer;
+	BOOL handled;
+	if (kind == NOTHING)
+		return way->pass(way, window, message, wide, lengthy);
+	if (take_passage(window, message, &wide, &lengthy))
+		return way->pass(way, window, message, wide, lengthy);
+	switch (kind) {
+	case CHARACTER:
+		return way->pass(way, window, message, narrow_character(wide), lengthy);
+	case GIVEN_TEXT:
+	case ITEM_TEXT:
+		answer = way->pass(way, window, message, wide, (LPARAM)narrow(&first, (const WCHAR *)lengthy));
+		text_done(&first);
+		return answer;
+	case CREATION: {
+		CREATESTRUCTA made = *(const CREATESTRUCTA *)lengthy;
+		const CREATESTRUCTW *const given = (const CREATESTRUCTW *)lengthy;
+		MDICREATESTRUCTA document;
+		third.heap = fourth.heap = NULL;
+		made.lpszName = narrow(&first, given->lpszName);
+		made.lpszClass = narrow(&second, given->lpszClass);
+		if (given->dwExStyle & WS_EX_MDICHILD && given->lpCreateParams) {
+			const MDICREATESTRUCTW *const asked = given->lpCreateParams;
+			document = *(const MDICREATESTRUCTA *)asked;
+			document.szClass = narrow(&third, asked->szClass);
+			document.szTitle = narrow(&fourth, asked->szTitle);
+			made.lpCreateParams = &document;
+		}
+		answer = way->pass(way, window, message, wide, (LPARAM)&made);
+		text_done(&first);
+		text_done(&second);
+		text_done(&third);
+		text_done(&fourth);
+		return answer;
+	}
+	case DOCUMENT: {
+		const MDICREATESTRUCTW *const given = (const MDICREATESTRUCTW *)lengthy;
+		MDICREATESTRUCTA made = *(const MDICREATESTRUCTA *)lengthy;
+		made.szClass = narrow(&first, given->szClass);
+		made.szTitle = narrow(&second, given->szTitle);
+		answer = way->pass(way, window, message, wide, (LPARAM)&made);
+		text_done(&first);
+		text_done(&second);
+		return answer;
+	}
+	case FETCHED_TEXT:
+	case FETCHED_NAME:
+		return fetch_wide(way, window, message, wide, (WCHAR *)lengthy, lengthy ? room_of(wide) : 0, kind);
+	case FETCHED_LINE:
+		return fetch_wide(way, window, message, wide, (WCHAR *)lengthy, *(const WORD *)lengthy, kind);
+	case TEXT_LENGTH:
+	case ITEM_LENGTH: {
+		answer = ask(way, window, message, wide, 0, &handled);
+		if (!handled || answer <= 0)
+			return handled ? reply(way, window, answer) : 0;
+		const SIZE_T size = room_of(answer) + 1;
+		char *const from = text_room(&first, size);
+		if (!from)
+			return reply(way, window, answer);
+		from[0] = 0;
+		const LRESULT length = kind == TEXT_LENGTH ? ask(way, window, WM_GETTEXT, size, (LPARAM)from, &handled) :
+			ask(way, window, message == LB_GETTEXTLEN ? LB_GETTEXT : CB_GETLBTEXT, wide, (LPARAM)from, &handled);
+		if (handled && length > 0)
+			answer = MultiByteToWideChar(CP_ACP, 0, from, (int)min((SIZE_T)length, size), NULL, 0);
+		text_done(&first);
+		return reply(way, window, answer);
+	}
+	case ITEM_FETCHED: {
+		answer = ansi_to_narrow(way, window, message == LB_GETTEXT ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, wide, 0);
+		if (way->dialog && answer)
+			answer = GetWindowLongPtrW(window, DWLP_MSGRESULT);
+		const SIZE_T size = answer > 0 ? room_of(answer) * 4 + 1 : 1;
+		char *const from = text_room(&first, size + 64);
+		if (!from)
+			return reply(way, window, LB_ERR);
+		from[0] = 0;
+		answer = ask(way, window, message, wide, (LPARAM)from, &handled);
+		if (handled && answer >= 0 && lengthy)
+			answer = store_wide((WCHAR *)lengthy, (SIZE_T)answer + 1, from, size, answer);
+		text_done(&first);
+		return handled ? reply(way, window, answer) : 0;
+	}
+	default:
+		return way->pass(way, window, message, wide, lengthy);
+	}
+}
+
+/* ---- a narrow message to a wide procedure ---- */
