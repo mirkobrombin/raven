@@ -210,6 +210,7 @@ static BOOL understand(const wchar_t *asked, locale_name *out)
 			return FALSE;
 		lstrcpynW(inner, words, ARRAYSIZE(inner));
 		out->page = named_page(page_word, inner);
+		out->by_system = TRUE;
 		lstrcpynW(shown, asked, ARRAYSIZE(shown));
 	}
 	out->inner = kept_wide(inner);
@@ -226,8 +227,11 @@ static locale_name *known_names;
 static crt_locale *made_locales;
 static const crt_locale *program_locale = &c_locale;
 
+/* Which names a runtime takes: up to 2010 only languages and countries in words, up to 2013 also the system's own names, and UTF-8 since. */
+enum { NAMES_IN_WORDS, NAMES_OF_THE_SYSTEM, NAMES_WITH_UTF8 };
+
 /* Names that were understood once are kept. The caller holds the lock. */
-static const locale_name *name_of(const char *asked)
+static const locale_name *known_name(const char *asked)
 {
 	wchar_t wide[160];
 	if (!strcmp(asked, "C"))
@@ -245,6 +249,12 @@ static const locale_name *name_of(const char *asked)
 	name->asked = copy;
 	name->next = known_names;
 	return known_names = name;
+}
+
+static const locale_name *name_of(const char *asked, int taken)
+{
+	const locale_name *const name = known_name(asked);
+	return name && ((name->by_system && taken < NAMES_OF_THE_SYSTEM) || (name->page == CP_UTF8 && taken < NAMES_WITH_UTF8)) ? NULL : name;
 }
 
 static void fill_letters(crt_locale *locale)
@@ -415,7 +425,7 @@ static const crt_locale *locale_of_names(const locale_name *const *names)
 }
 
 /* A locale like another but for a category, or for those that a text of all of them names; those it names wrongly stay. */
-static const crt_locale *changed_locale(const crt_locale *base, int category, const char *text)
+static const crt_locale *changed_locale(const crt_locale *base, int category, const char *text, int taken)
 {
 	static const char *const words[CATEGORIES] = {NULL, "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_NUMERIC", "LC_TIME"};
 	const locale_name *names[CATEGORIES];
@@ -437,7 +447,7 @@ static const crt_locale *changed_locale(const crt_locale *base, int category, co
 			}
 			memcpy(word, sign + 1, length);
 			word[length] = 0;
-			const locale_name *const name = name_of(word);
+			const locale_name *const name = name_of(word, taken);
 			if (name) {
 				names[named] = name;
 				changed = TRUE;
@@ -445,7 +455,7 @@ static const crt_locale *changed_locale(const crt_locale *base, int category, co
 			text = end ? end + 1 : NULL;
 		}
 	} else {
-		const locale_name *const name = name_of(text);
+		const locale_name *const name = name_of(text, taken);
 		if ((changed = name != NULL))
 			for (int at = 1; at < CATEGORIES; ++at)
 				if (category == CATEGORY_ALL || category == at)
@@ -484,16 +494,15 @@ static const crt_locale *locale_borrow(void *given)
 
 static void locale_give_back(const crt_locale *before) { thread_errors()->borrowed_locale = before; }
 
-static const crt_locale *set_locale(int category, const char *name)
+static const crt_locale *set_locale(int category, const char *name, int taken)
 {
 	if (category < CATEGORY_ALL || category >= CATEGORIES) {
-		_invalid_parameter_noinfo();
-		set_errno(22);
+		refuse(22);
 		return NULL;
 	}
 	if (!name)
 		return locale_now();
-	const crt_locale *const locale = changed_locale(locale_now(), category, name);
+	const crt_locale *const locale = changed_locale(locale_now(), category, name, taken);
 	if (!locale)
 		return NULL;
 	ErrorState *const state = thread_errors();
@@ -508,19 +517,26 @@ static const crt_locale *set_locale(int category, const char *name)
 	return locale;
 }
 
-CRT char *setlocale(int category, const char *name)
+static char *choose(int category, const char *name, int taken)
 {
-	const crt_locale *const locale = set_locale(category, name);
+	const crt_locale *const locale = set_locale(category, name, taken);
 	return (char *)(!locale ? NULL : category ? locale->names[category]->shown : locale->shown);
 }
 
-CRT wchar_t *_wsetlocale(int category, const wchar_t *name)
+static wchar_t *choose_wide(int category, const wchar_t *name, int taken)
 {
 	char *const narrow = name ? narrowed(name, CP_ACP) : NULL;
-	const crt_locale *const locale = name && !narrow ? NULL : set_locale(category, narrow);
+	const crt_locale *const locale = name && !narrow ? NULL : set_locale(category, narrow, taken);
 	free(narrow);
 	return (wchar_t *)(!locale ? NULL : category ? locale->names[category]->wide_shown : locale->wide_shown);
 }
+
+CRT char *setlocale(int category, const char *name) { return choose(category, name, NAMES_WITH_UTF8); }
+CRT wchar_t *_wsetlocale(int category, const wchar_t *name) { return choose_wide(category, name, NAMES_WITH_UTF8); }
+CRT char *raven_msvcrt_setlocale(int category, const char *name) { return choose(category, name, NAMES_IN_WORDS); }
+CRT wchar_t *raven_msvcrt__wsetlocale(int category, const wchar_t *name) { return choose_wide(category, name, NAMES_IN_WORDS); }
+CRT char *raven_msvcr110_setlocale(int category, const char *name) { return choose(category, name, NAMES_OF_THE_SYSTEM); }
+CRT wchar_t *raven_msvcr110__wsetlocale(int category, const wchar_t *name) { return choose_wide(category, name, NAMES_OF_THE_SYSTEM); }
 
 /* A thread has the program's locale (2) until it asks for one of its own (1); asked for either, it hears which it had. */
 CRT int _configthreadlocale(int mode)
@@ -532,8 +548,7 @@ CRT int _configthreadlocale(int mode)
 	else if (mode == 2)
 		state->own_locale = NULL;
 	else if (mode != 0 && mode != 1 && mode != -1) {
-		_invalid_parameter_noinfo();
-		set_errno(22);
+		refuse(22);
 		return -1;
 	}
 	return before;
@@ -550,18 +565,25 @@ static void *pass_locale(const crt_locale *locale)
 	return passed;
 }
 
-CRT void *_create_locale(int category, const char *name)
+static void *make_locale(int category, const char *name, int taken)
 {
-	return name && category >= CATEGORY_ALL && category < CATEGORIES ? pass_locale(changed_locale(&c_locale, category, name)) : NULL;
+	return name && category >= CATEGORY_ALL && category < CATEGORIES ? pass_locale(changed_locale(&c_locale, category, name, taken)) : NULL;
 }
 
-CRT void *_wcreate_locale(int category, const wchar_t *name)
+static void *make_locale_wide(int category, const wchar_t *name, int taken)
 {
 	char *const narrow = name ? narrowed(name, CP_ACP) : NULL;
-	void *const locale = _create_locale(category, narrow);
+	void *const locale = make_locale(category, narrow, taken);
 	free(narrow);
 	return locale;
 }
+
+CRT void *_create_locale(int category, const char *name) { return make_locale(category, name, NAMES_WITH_UTF8); }
+CRT void *_wcreate_locale(int category, const wchar_t *name) { return make_locale_wide(category, name, NAMES_WITH_UTF8); }
+CRT void *raven_msvcrt__create_locale(int category, const char *name) { return make_locale(category, name, NAMES_IN_WORDS); }
+CRT void *raven_msvcrt__wcreate_locale(int category, const wchar_t *name) { return make_locale_wide(category, name, NAMES_IN_WORDS); }
+CRT void *raven_msvcr110__create_locale(int category, const char *name) { return make_locale(category, name, NAMES_OF_THE_SYSTEM); }
+CRT void *raven_msvcr110__wcreate_locale(int category, const wchar_t *name) { return make_locale_wide(category, name, NAMES_OF_THE_SYSTEM); }
 
 CRT void _free_locale(void *locale) { free(locale); }
 CRT void *_get_current_locale(void) { return pass_locale(locale_now()); }
