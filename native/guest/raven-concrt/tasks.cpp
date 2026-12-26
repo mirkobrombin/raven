@@ -286,3 +286,95 @@ void _UnrealizedChore::_CheckTaskCollection()
 	wait_for_tasks(collection);
 	throw missing_wait();
 }
+
+_StructuredTaskCollection::_StructuredTaskCollection(_CancellationTokenState *token)
+{
+	Collection &own = *reinterpret_cast<Collection *>(this);
+	own = Collection{nullptr, -1, nullptr, nullptr, 0, not_waited, nullptr, nullptr};
+	if (token && token != _CancellationTokenState::_None()) {
+		token->_Reference();
+		own.token = token;
+		take_ownership(&own);
+		_M_pTokenState = token;
+	}
+}
+
+_StructuredTaskCollection::~_StructuredTaskCollection()
+{
+	Collection &own = *reinterpret_cast<Collection *>(this);
+	const bool missing = own.pending != 0;
+	if (missing) {
+		_Cancel();
+		wait_for_tasks(&own);
+	}
+	_CleanupToken();
+	drop_outcome(&own);
+	if (missing && !std::uncaught_exceptions())
+		throw missing_wait();
+}
+
+void _StructuredTaskCollection::_CleanupToken()
+{
+	Collection &own = *reinterpret_cast<Collection *>(this);
+	if (auto *token = static_cast<_CancellationTokenState *>(own.token)) {
+		own.token = nullptr;
+		if (token != _CancellationTokenState::_None())
+			token->_Release();
+	}
+}
+
+void _StructuredTaskCollection::_Schedule(_UnrealizedChore *chore)
+{
+	schedule(reinterpret_cast<Collection *>(this), chore);
+}
+
+void _StructuredTaskCollection::_Schedule(_UnrealizedChore *chore, location *)
+{
+	schedule(reinterpret_cast<Collection *>(this), chore);
+}
+
+_TaskCollectionStatus __stdcall _StructuredTaskCollection::_RunAndWait(_UnrealizedChore *chore)
+{
+	Collection *own = reinterpret_cast<Collection *>(this);
+	take_ownership(own);
+	const _TaskCollectionStatus status = run_and_wait(own, chore);
+	leave_when_cancelled();
+	return status;
+}
+
+void _StructuredTaskCollection::_Abort()
+{
+	Collection *own = reinterpret_cast<Collection *>(this);
+	cancel(own);
+	wait_for_tasks(own);
+	drop_outcome(own);
+}
+
+void _StructuredTaskCollection::_Cancel()
+{
+	Collection *own = reinterpret_cast<Collection *>(this);
+	take_ownership(own);
+	cancel(own);
+}
+
+bool _StructuredTaskCollection::_IsCanceling()
+{
+	return is_cancelled(reinterpret_cast<Collection *>(this));
+}
+
+// A group of this kind may live longer than the task that made it, so it belongs to a surrounding group only while a task waits for it.
+_TaskCollection::_TaskCollection() : _TaskCollection(nullptr) {}
+
+_TaskCollection::_TaskCollection(_CancellationTokenState *token)
+{
+	memset(this, 0, sizeof(*this));
+	Collection &own = *reinterpret_cast<Collection *>(this);
+	own.depth = -1;
+	own.owner = this;
+	own.waiting = not_waited;
+	if (token && token != _CancellationTokenState::_None()) {
+		token->_Reference();
+		own.token = token;
+		_M_pNextAlias = reinterpret_cast<_TaskCollection *>(token->_RegisterCallback(cancel_by_token, &own));
+	}
+}
