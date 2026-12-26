@@ -230,97 +230,105 @@ static ULONG data_size(const ULONG *flags, ULONG start, data_kind kind, HANDLE h
 static BYTE *data_write(const ULONG *flags, BYTE *buffer, data_kind kind, HANDLE handle)
 {
 	BYTE *at = aligned_in(buffer, 4);
-	ULONG size = 0;
-	if (within_process(flags)) {
-		at = aligned_in(put_number(at, INPROC_MARK), sizeof handle);
+	ULONG size;
+	if (within_process(flags) && whole_pointer(kind)) {
+		at = aligned_in(put_number(at, WDT_INPROC64_CALL), sizeof handle);
 		CopyMemory(at, &handle, sizeof handle);
 		return at + sizeof handle;
 	}
-	BYTE *bytes = handle ? raven_handle_bytes(format, handle, &size) : NULL;
-	at = put_number(put_number(put_number(at, WDT_REMOTE_CALL), handle != NULL), size);
-	if (bytes)
-		CopyMemory(at, bytes, size);
-	HeapFree(GetProcessHeap(), 0, bytes);
+	at = put_number(put_number(at, within_process(flags) ? WDT_INPROC_CALL : WDT_REMOTE_CALL), (ULONG)(ULONG_PTR)handle);
+	if (within_process(flags) || !handle)
+		return at;
+	BYTE *data = data_of(kind, handle, &size);
+	CopyMemory(at, data, size);
+	HeapFree(GetProcessHeap(), 0, data);
 	return at + size;
 }
 
-static BYTE *data_read(BYTE *buffer, CLIPFORMAT format, HANDLE *handle)
+static BYTE *data_read(BYTE *buffer, data_kind kind, HANDLE *handle)
 {
-	ULONG mark, present, size;
+	ULONG mark, value;
 	BYTE *at = get_number(aligned_in(buffer, 4), &mark);
 	*handle = NULL;
-	if (mark == INPROC_MARK) {
+	if (mark == WDT_INPROC64_CALL && whole_pointer(kind)) {
 		at = aligned_in(at, sizeof *handle);
 		CopyMemory(handle, at, sizeof *handle);
 		return at + sizeof *handle;
 	}
-	if (mark != WDT_REMOTE_CALL)
+	if (mark != WDT_REMOTE_CALL && mark != WDT_INPROC_CALL)
 		RaiseException(RPC_S_INVALID_TAG, 0, 0, NULL);
-	at = get_number(get_number(at, &present), &size);
-	if (present)
-		*handle = raven_handle_from(format, at, size);
-	return at + size;
+	at = get_number(at, &value);
+	if (mark == WDT_INPROC_CALL)
+		*handle = (HANDLE)(LONG_PTR)(LONG)value;
+	else if (value)
+		*handle = data_from(kind, at, &at);
+	return at;
 }
 
-static void data_free(const ULONG *flags, CLIPFORMAT format, HANDLE handle)
+static void data_free(const ULONG *flags, data_kind kind, HANDLE handle)
 {
-	STGMEDIUM medium = {0};
+	static const DWORD media[] = {TYMED_HGLOBAL, TYMED_GDI, TYMED_GDI, TYMED_NULL, TYMED_MFPICT, TYMED_ENHMF};
+	STGMEDIUM medium = {media[kind], {.hGlobal = handle}};
 	if (within_process(flags) || !handle)
 		return;
-	medium.hGlobal = handle;
-	medium.tymed = raven_picture_medium(format);
-	if (format == CF_PALETTE)
-		medium.tymed = TYMED_GDI;
-	else if (medium.tymed == TYMED_NULL)
-		medium.tymed = TYMED_HGLOBAL;
-	ReleaseStgMedium(&medium);
+	if (kind == DATA_METAFILE)
+		DeleteMetaFile(handle);
+	else
+		ReleaseStgMedium(&medium);
 }
 
-#define DATA_HANDLE(type, format) \
+#define DATA_HANDLE(type, kind) \
 	ULONG __RPC_USER type##_UserSize(ULONG *flags, ULONG start, type *handle) \
 	{ \
-		return data_size(flags, start, format, *handle); \
+		return data_size(flags, start, kind, *handle); \
 	} \
 	BYTE *__RPC_USER type##_UserMarshal(ULONG *flags, BYTE *buffer, type *handle) \
 	{ \
-		return data_write(flags, buffer, format, *handle); \
+		return data_write(flags, buffer, kind, *handle); \
 	} \
 	BYTE *__RPC_USER type##_UserUnmarshal(ULONG *flags, BYTE *buffer, type *handle) \
 	{ \
 		HANDLE value; \
-		buffer = data_read(buffer, format, &value); \
+		buffer = data_read(buffer, kind, &value); \
 		*handle = value; \
 		return buffer; \
 	} \
 	void __RPC_USER type##_UserFree(ULONG *flags, type *handle) \
 	{ \
-		data_free(flags, format, *handle); \
+		data_free(flags, kind, *handle); \
 	}
 
-DATA_HANDLE(HGLOBAL, CF_DIB)
-DATA_HANDLE(HBITMAP, CF_BITMAP)
-DATA_HANDLE(HPALETTE, CF_PALETTE)
-DATA_HANDLE(HMETAFILEPICT, CF_METAFILEPICT)
-DATA_HANDLE(HENHMETAFILE, CF_ENHMETAFILE)
+DATA_HANDLE(HGLOBAL, DATA_GLOBAL)
+DATA_HANDLE(HBITMAP, DATA_BITMAP)
+DATA_HANDLE(HPALETTE, DATA_PALETTE)
+DATA_HANDLE(HMETAFILE, DATA_METAFILE)
+DATA_HANDLE(HMETAFILEPICT, DATA_PICTURE)
+DATA_HANDLE(HENHMETAFILE, DATA_ENHANCED)
 
-/* --- Formats: a registered one goes to another process by its name. --- */
+/* --- Formats: a registered one goes to another process by its name, and its number does where no memory is shared. --- */
 
 static ULONG format_name(CLIPFORMAT format, const ULONG *flags, WCHAR *name)
 {
-	return !within_process(flags) && format >= 0xc000 ? (ULONG)GetClipboardFormatNameW(format, name, 255) + 1 : 0;
+	const WORD context = LOWORD(*flags);
+	return (context == MSHCTX_LOCAL || context == MSHCTX_DIFFERENTMACHINE) && format >= 0xc000 ? (ULONG)GetClipboardFormatNameW(format, name, 255) + 1 : 0;
 }
 
+/* The name is an array, which has its size, where it begins and its length before it. */
 ULONG __RPC_USER CLIPFORMAT_UserSize(ULONG *flags, ULONG start, CLIPFORMAT *format)
 {
 	WCHAR name[256];
-	return aligned(start, 4) + 12 + format_name(*format, flags, name) * sizeof(WCHAR);
+	const ULONG length = format_name(*format, flags, name);
+	return aligned(start, 4) + 8 + (length ? 12 + length * sizeof(WCHAR) : 0);
 }
 
 BYTE *__RPC_USER CLIPFORMAT_UserMarshal(ULONG *flags, BYTE *buffer, CLIPFORMAT *format)
 {
 	WCHAR name[256];
 	const ULONG length = format_name(*format, flags, name);
-	BYTE *at = put_number(put_number(put_number(aligned_in(buffer, 4), length ? WDT_REMOTE_CALL : WDT_INPROC_CALL), *format), length);
+	BYTE *at = put_number(put_number(aligned_in(buffer, 4), length ? WDT_REMOTE_CALL : WDT_INPROC_CALL), *format);
+	if (!length)
+		return at;
+	at = put_number(put_number(put_number(at, length), 0), length);
 	CopyMemory(at, name, length * sizeof(WCHAR));
 	return at + length * sizeof(WCHAR);
 }
