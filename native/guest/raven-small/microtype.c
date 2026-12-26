@@ -288,3 +288,52 @@ static void write_code(code_tree *self, bit_writer *bits, DWORD code)
 
 /* What copies can be made of before there is anything: every pair of a small number and a byte below 96, and every byte four times. */
 enum { PRELOADED = 32 * 96 * 2 + 256 * 4, SHORTEST_COPY = 2, HASHES = 4096, MOST_TRIES = 64 };
+
+typedef struct {
+	code_tree distances, lengths, codes;
+	/* How many octal digits a distance may have. */
+	DWORD digits;
+} block_codes;
+
+static void begin_codes(block_codes *self, DWORD size)
+{
+	self->digits = 1;
+	for (DWORD reach = 8; reach < size; reach *= 8)
+		++self->digits;
+	begin_tree(&self->distances, 8);
+	begin_tree(&self->lengths, 8);
+	begin_tree(&self->codes, PLAIN_CODES + self->digits * CHUNKS + REPEATS);
+}
+
+static void preload(byte_buffer *window)
+{
+	for (int first = 0; first < 32; ++first)
+		for (int second = 0; second < 96; ++second) {
+			buffer_byte(window, first);
+			buffer_byte(window, second);
+		}
+	for (int value = 0; value < 256; ++value)
+		for (int time = 0; time < 4; ++time)
+			buffer_byte(window, value);
+}
+
+/* Runs of a byte are written as a byte met seldom, how many, and which; that byte itself as one with no run. */
+static BOOL expand_runs(const BYTE *bytes, DWORD size, byte_buffer *out)
+{
+	for (DWORD at = 1; at < size;) {
+		if (bytes[at] != bytes[0]) {
+			buffer_byte(out, bytes[at++]);
+		} else if (at + 1 < size && !bytes[at + 1]) {
+			buffer_byte(out, bytes[0]);
+			at += 2;
+		} else if (at + 2 < size) {
+			BYTE *const run = buffer_room(out, bytes[at + 1]);
+			if (run)
+				memset(run, bytes[at + 2], bytes[at + 1]);
+			at += 3;
+		} else {
+			return FALSE;
+		}
+	}
+	return !out->failed;
+}
