@@ -1775,6 +1775,7 @@
         "native/guest/raven-small/microtype.c",
         "native/guest/raven-small/microtype.h",
         "native/guest/raven-small/mprapi.c",
+        "native/guest/raven-small/msasn1.c",
         "native/guest/raven-small/mscat32.def",
         "native/guest/raven-small/msdmo.c",
         "native/guest/raven-small/mssip32.def",
