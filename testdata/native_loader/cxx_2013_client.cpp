@@ -873,6 +873,74 @@ void category(const char *name)
 		text->~basic_string();
 	}
 }
+
+void only_2010()
+{
+	limits_of<bool>("_N");
+	limits_of<char>("D");
+	limits_of<signed char>("C");
+	limits_of<unsigned char>("E");
+	limits_of<short>("F");
+	limits_of<unsigned short>("G");
+	limits_of<wchar_t>("_W");
+	limits_of<int>("H");
+	limits_of<unsigned>("I");
+	limits_of<long>("J");
+	limits_of<unsigned long>("K");
+	limits_of<__int64>("_J");
+	limits_of<unsigned __int64>("_K");
+	limits_of<float>("M");
+	limits_of<double>("N");
+	limits_of<long double>("O");
+	size_of("streambuf", NAME("??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAA@XZ", "??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAE@XZ"));
+	size_of<size_t>("codecvt", NAME("??0?$codecvt@_WDH@std@@QEAA@_K@Z", "??0?$codecvt@_WDH@std@@QAE@I@Z"), 1);
+	size_of<size_t>("wide ctype", NAME("??0?$ctype@_W@std@@QEAA@_K@Z", "??0?$ctype@_W@std@@QAE@I@Z"), 1);
+	size_of<const short *, bool, size_t>("narrow ctype", NAME("??0?$ctype@D@std@@QEAA@PEBF_N_K@Z", "??0?$ctype@D@std@@QAE@PBF_NI@Z"), nullptr, false, 1);
+	size_of<const char *>("locale information", NAME("??0_Locinfo@std@@QEAA@PEBD@Z", "??0_Locinfo@std@@QAE@PBD@Z"), "C");
+	place_of("??_7?$basic_streambuf@DU?$char_traits@D@std@@@std@@6B@", NAME("?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ",
+		"?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UAEXXZ"));
+	place_of("??_7?$codecvt@_WDH@std@@6B@", NAME("?do_out@?$codecvt@_WDH@std@@MEBAHAEAHPEB_W1AEAPEB_WPEAD3AEAPEAD@Z",
+		"?do_out@?$codecvt@_WDH@std@@MBEHAAHPB_W1AAPB_WPAD3AAPAD@Z"));
+	place_of("??_7?$codecvt@_WDH@std@@6B@", NAME("?do_length@?$codecvt@_WDH@std@@MEBAHAEBHPEBD1_K@Z", "?do_length@?$codecvt@_WDH@std@@MBEHABHPBD1I@Z"));
+	place_of("??_7?$ctype@_W@std@@6B@", NAME("?do_is@?$ctype@_W@std@@MEBA_NF_W@Z", "?do_is@?$ctype@_W@std@@MBE_NF_W@Z"));
+	place_of("??_7?$ctype@D@std@@6B@", NAME("?do_tolower@?$ctype@D@std@@MEBADD@Z", "?do_tolower@?$ctype@D@std@@MBEDD@Z"));
+	for (const char *const name : {"generic", "iostream", "system"})
+		category(name);
+	attempt("function", [] { found<void()>("?_Xfunc@tr1@std@@YAXXZ")(); });
+	attempt("memory", [] { found<void()>("?_Xmem@tr1@std@@YAXXZ")(); });
+	attempt("no memory", [] { found<void()>("?_Nomemory@std@@YAXXZ")(); });
+	attempt("expression", [] { found<void(int)>("?_Xbad@tr1@std@@YAXW4error_type@regex_constants@12@@Z")(3); });
+	struct Page {
+		unsigned long locale;
+		unsigned page;
+	};
+	const auto pages = found<Page()>("_Getcvt"), order = found<Page()>("_Getcoll");
+	for (const char *const name : {"C", "English_United States.1252", "Japanese_Japan.932"}) {
+		const char *const set = setlocale(LC_ALL, name);
+		const Page characters = pages(), sorted = order();
+		say("locale %s: %lx %u %lx %u", set ? set : "none", characters.locale, characters.page, sorted.locale, sorted.page);
+	}
+	{
+		// A length is told without touching the state it starts from.
+		const std::locale japanese("Japanese_Japan.932");
+		const auto &facet = std::use_facet<std::codecvt<wchar_t, char, raven_state>>(japanese);
+		raven_state state{};
+		const char text[] = "a\x82\xa0" "b\x82";
+		for (const size_t most : {0, 1, 2, 3, 9}) {
+			const int bytes = facet.length(state, text, text + 5, most);
+			say("length of %u: %d state %d", static_cast<unsigned>(most), bytes, *reinterpret_cast<const int *>(&state));
+			state = raven_state{};
+		}
+	}
+	setlocale(LC_ALL, "C");
+	const auto made = found<_locale_t(unsigned)>("_GetLocaleForCP")(1252);
+	say("locale of a code page: %d", made != nullptr);
+	unsigned long long left[2] = {0xffffffffffffffff, 1};
+	found<void(unsigned long long *, unsigned long long)>(NAME("?_MP_Add@tr1@std@@YAXQEA_K_K@Z", "?_MP_Add@tr1@std@@YAXQA_K_K@Z"))(left, 2);
+	say("sum: %I64x %I64x", left[0], left[1]);
+	say("gamma: %.10f", found<double(double)>("?_XLgamma@tr1@std@@YANN@Z")(4.5));
+}
+#endif
 }
 
 extern "C" void cxx_2013_entry()
