@@ -385,3 +385,54 @@ static void show_monikers(void)
 }
 
 /* ---- where things are dropped ---- */
+
+static LONG held;
+static HRESULT WINAPI target_query(IDropTarget *self, REFIID iid, void **out)
+{
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDropTarget) ? self : NULL;
+	if (*out)
+		++held;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI target_add(IDropTarget *self) { return ++held; }
+static ULONG WINAPI target_release(IDropTarget *self) { return --held; }
+static HRESULT WINAPI target_enter(IDropTarget *self, IDataObject *data, DWORD keys, POINTL at, DWORD *effect) { return S_OK; }
+static HRESULT WINAPI target_over(IDropTarget *self, DWORD keys, POINTL at, DWORD *effect) { return S_OK; }
+static HRESULT WINAPI target_leave(IDropTarget *self) { return S_OK; }
+static IDropTargetVtbl target_calls = {target_query, target_add, target_release, target_enter, target_over, target_leave, target_enter};
+static IDropTarget target = {&target_calls};
+
+static void show_dropping(void)
+{
+	const HWND window = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+	const HWND gone = CreateWindowExW(0, L"STATIC", NULL, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+	HRESULT status = RegisterDragDrop(window, &target);
+	note("drop without OLE %08lx %ld\n", status, held);
+	status = OleInitialize(NULL);
+	note("OLE %08lx\n", status);
+	status = RegisterDragDrop(window, NULL);
+	note("drop on nothing %08lx\n", status);
+	status = RegisterDragDrop(NULL, &target);
+	note("drop nowhere %08lx\n", status);
+	status = RegisterDragDrop(window, &target);
+	note("drop %08lx %d", status, held > 0);
+	note(" %d\n", GetPropW(window, L"OleDropTargetInterface") == (HANDLE)&target);
+	status = RegisterDragDrop(window, &target);
+	note("drop again %08lx\n", status);
+	status = RegisterDragDrop(gone, &target);
+	DestroyWindow(gone);
+	const HRESULT after = RevokeDragDrop(gone);
+	note("drop on what goes %08lx %08lx\n", status, after);
+	OleUninitialize();
+	note("without OLE %d", held > 0);
+	status = RevokeDragDrop(window);
+	note(" %08lx", status);
+	status = RevokeDragDrop(NULL);
+	note(" %08lx\n", status);
+	DestroyWindow(window);
+}
+
+/* ---- handles written for another place ---- */
+
+typedef ULONG (__RPC_USER *size_call)(ULONG *, ULONG, void *);
+typedef BYTE *(__RPC_USER *write_call)(ULONG *, BYTE *, void *);
