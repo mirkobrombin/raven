@@ -437,3 +437,46 @@ static HRESULT WINAPI saved_load(IPersistStream *face, IStream *from)
 		return status;
 	return got == sizeof kept && kept.size == sizeof kept - FIELD_OFFSET(kept_sounds, size) ? tell_kind(of_saved(face), LOWORD(kept.tag)) : E_FAIL;
 }
+
+static HRESULT WINAPI saved_save(IPersistStream *face, IStream *to, BOOL clean)
+{
+	kept_sounds kept = {.size = sizeof kept - FIELD_OFFSET(kept_sounds, size), .tag = of_saved(face)->tag};
+	(void)clean;
+	memcpy(kept.version, L"00000000000 ", sizeof kept.version);
+	return to ? IStream_Write(to, &kept, sizeof kept, NULL) : E_POINTER;
+}
+
+static HRESULT WINAPI saved_size(IPersistStream *face, ULARGE_INTEGER *out) { return (void)face, out ? out->QuadPart = sizeof(kept_sounds), S_OK : E_POINTER; }
+static IPersistStreamVtbl saved_table = {saved_query, saved_reference, saved_release, saved_class, saved_dirty, saved_load, saved_save, saved_size};
+
+static HRESULT sounds_query(converter *self, REFIID iid, void **out)
+{
+	sounds *const mine = (sounds *)self;
+	*out = same(iid, &IID_IPersistPropertyBag) ? (void *)&mine->bag : same(iid, &IID_IPersistStream) ? (void *)&mine->saved : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IUnknown_AddRef((IUnknown *)*out);
+	return S_OK;
+}
+
+static void sounds_destroy(converter *self)
+{
+	LocalFree(((sounds *)self)->told);
+	LocalFree(((sounds *)self)->kept);
+}
+
+static const conversion sounds_how = {.input_name = L"Input", .output_name = L"Output", .takes = sounds_takes, .gives = sounds_gives, .offer = sounds_offer,
+	.room = sounds_room, .begin = sounds_begin, .end = sounds_end, .convert = sounds_convert, .forget = sounds_forget, .query = sounds_query,
+	.query_output = sounds_query_output, .destroy = sounds_destroy, .offer_alone = offer_alone};
+
+HRESULT make_sounds(IUnknown *outer, REFIID iid, void **out)
+{
+	sounds *const made = (sounds *)make_converter(sizeof *made, &CLSID_ACMWrapper, outer, &sounds_how);
+	if (made) {
+		made->config.lpVtbl = &config_table;
+		made->bag.lpVtbl = &bag_table;
+		made->saved.lpVtbl = &saved_table;
+		made->tag = WAVE_FORMAT_PCM;
+	}
+	return hand_over((filter *)made, iid, out);
+}
