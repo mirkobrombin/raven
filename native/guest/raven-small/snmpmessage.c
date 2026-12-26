@@ -286,3 +286,54 @@ static BOOL take_value(reader *from, AsnAny *value)
 	value->asnType = tag;
 	return TRUE;
 }
+
+static BOOL take_bindings(reader *from, SnmpVarBindList *list)
+{
+	reader all, one, name;
+	UINT room = 0;
+	if (!take_as(from, ASN_SEQUENCE, &all))
+		return FALSE;
+	while (all.at < all.end) {
+		SnmpVarBind *binding;
+		if (list->len == room) {
+			SnmpVarBind *const grown = SnmpUtilMemReAlloc(list->list, (room = room ? room * 2 : 8) * sizeof *grown);
+			if (!grown)
+				return FALSE;
+			list->list = grown;
+		}
+		binding = &list->list[list->len++];
+		ZeroMemory(binding, sizeof *binding);
+		binding->value.asnType = ASN_NULL;
+		if (!take_as(&all, ASN_SEQUENCE, &one) || !take_as(&one, ASN_OBJECTIDENTIFIER, &name) || !name_of(&name, &binding->name) ||
+			!take_value(&one, &binding->value))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+BOOL read_snmp_message(const BYTE *bytes, UINT size, snmp_message *message)
+{
+	reader whole = {bytes, bytes + size}, all, body, part;
+	ZeroMemory(message, sizeof *message);
+	if (!take_as(&whole, ASN_SEQUENCE, &all) || !take_number(&all, ASN_INTEGER, &message->version) || !take_as(&all, ASN_OCTETSTRING, &part) ||
+		!text_of(&part, &message->community) || !take(&all, &message->kind, &body))
+		return FALSE;
+	if (message->kind != SNMP_TRAP_ONE)
+		return take_number(&body, ASN_INTEGER, &message->request) && take_number(&body, ASN_INTEGER, &message->status) &&
+			take_number(&body, ASN_INTEGER, &message->index) && take_bindings(&body, &message->bindings);
+	if (!take_as(&body, ASN_OBJECTIDENTIFIER, &part) || !name_of(&part, &message->enterprise) || !take_as(&body, ASN_IPADDRESS, &part) ||
+		part.end - part.at != sizeof message->agent)
+		return FALSE;
+	CopyMemory(message->agent, part.at, sizeof message->agent);
+	return take_number(&body, ASN_INTEGER, &message->generic) && take_number(&body, ASN_INTEGER, &message->specific) &&
+		take_number(&body, ASN_TIMETICKS, (LONG *)&message->time) && take_bindings(&body, &message->bindings);
+}
+
+void free_snmp_message(snmp_message *message)
+{
+	if (message->community.dynamic)
+		SnmpUtilMemFree(message->community.stream);
+	ZeroMemory(&message->community, sizeof message->community);
+	SnmpUtilOidFree(&message->enterprise);
+	SnmpUtilVarBindListFree(&message->bindings);
+}
