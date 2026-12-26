@@ -70,3 +70,46 @@ static void show_subject_keys(void)
 		note("\n");
 	}
 }
+
+/* The provider is found by the kind that the subject names, whoever the calls were loaded for. */
+static void show_call(const SIP_DISPATCH_INFO *calls)
+{
+	WCHAR path[MAX_PATH];
+	SIP_SUBJECTINFO subject;
+	DWORD encoding = 7, size = 0, error;
+	BOOL done;
+	if (!calls->pfGet)
+		return;
+	GetSystemDirectoryW(path, MAX_PATH);
+	lstrcatW(path, L"\\kernel32.dll");
+	memset(&subject, 0, sizeof subject);
+	subject.cbSize = sizeof subject;
+	subject.pwsFileName = path;
+	subject.pgSubjectType = &no_kind;
+	SetLastError(0xbeef);
+	done = calls->pfGet(&subject, &encoding, 0, &size, NULL);
+	error = GetLastError();
+	note("read as nobody %d %lx\n", done, error);
+	subject.pgSubjectType = &programs;
+	SetLastError(0xbeef);
+	done = calls->pfGet(&subject, &encoding, 0, &size, NULL);
+	error = GetLastError();
+	note("read %d %lx", done, done ? 0 : error);
+	note(" %lx %d\n", encoding, size > 100);
+	SetLastError(0xbeef);
+	done = calls->pfGet(&subject, &encoding, 5, &size, NULL);
+	error = GetLastError();
+	note("read the sixth %d %lx\n", done, error);
+	BYTE *const bytes = HeapAlloc(GetProcessHeap(), 0, 65536);
+	size = 4;
+	SetLastError(0xbeef);
+	done = calls->pfGet(&subject, &encoding, 0, &size, bytes);
+	error = GetLastError();
+	note("read in no room %d %lx %d\n", done, error, size > 100);
+	size = 65536;
+	bytes[0] = 0;
+	done = calls->pfGet(&subject, &encoding, 0, &size, bytes);
+	note("read whole %d %x", done, bytes[0]);
+	note(" %x %d\n", bytes[1], size > 100);
+	HeapFree(GetProcessHeap(), 0, bytes);
+}
