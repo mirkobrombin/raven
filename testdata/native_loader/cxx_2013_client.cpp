@@ -95,3 +95,83 @@ BOOL APIENTRY raven_library_entry(HMODULE module, DWORD reason, void *process_en
 void raven_threads_detached(void) {}
 
 }
+
+namespace std {
+
+__declspec(dllimport) const char *__cdecl _Syserror_map(int error);
+__declspec(dllimport) const char *__cdecl _Winerror_map(int error);
+__declspec(dllimport) const char *__cdecl _Future_error_map(int error);
+__declspec(dllimport) unsigned int __cdecl _Random_device();
+
+namespace tr2 { namespace sys {
+
+enum file_type { status_unknown };
+struct space_info {
+	unsigned long long capacity, free, available;
+};
+__declspec(dllimport) void *__cdecl _Open_dir(wchar_t (&)[260], const wchar_t *, int &, file_type &);
+__declspec(dllimport) void *__cdecl _Open_dir(char (&)[260], const char *, int &, file_type &);
+__declspec(dllimport) wchar_t *__cdecl _Read_dir(wchar_t (&)[260], void *, file_type &);
+__declspec(dllimport) void __cdecl _Close_dir(void *);
+__declspec(dllimport) wchar_t *__cdecl _Current_get(wchar_t (&)[260]);
+__declspec(dllimport) bool __cdecl _Current_set(const wchar_t *);
+__declspec(dllimport) int __cdecl _Make_dir(const wchar_t *);
+__declspec(dllimport) bool __cdecl _Remove_dir(const wchar_t *);
+__declspec(dllimport) int __cdecl _Copy_file(const wchar_t *, const wchar_t *, bool);
+__declspec(dllimport) int __cdecl _Rename(const wchar_t *, const wchar_t *);
+__declspec(dllimport) int __cdecl _Link(const wchar_t *, const wchar_t *);
+__declspec(dllimport) int __cdecl _Unlink(const wchar_t *);
+__declspec(dllimport) file_type __cdecl _Stat(const wchar_t *, int &);
+__declspec(dllimport) file_type __cdecl _Lstat(const wchar_t *, int &);
+__declspec(dllimport) unsigned long long __cdecl _File_size(const wchar_t *);
+__declspec(dllimport) space_info __cdecl _Statvfs(const wchar_t *);
+__declspec(dllimport) int __cdecl _Equivalent(const wchar_t *, const wchar_t *);
+__declspec(dllimport) long long __cdecl _Last_write_time(const wchar_t *);
+__declspec(dllimport) void __cdecl _Last_write_time(const wchar_t *, long long);
+
+} }
+
+}
+
+namespace {
+
+const char *const expected[] = {
+#include "cxx_2013_lines.inc"
+	nullptr};
+bool comparing;
+unsigned lines, different;
+HANDLE output;
+
+void put(const char *format, ...)
+{
+	char text[1200];
+	va_list arguments;
+	va_start(arguments, format);
+	const int size = _vsnprintf(text, sizeof(text) - 1, format, arguments);
+	va_end(arguments);
+	DWORD written;
+	WriteFile(output, text, size < 0 ? sizeof(text) - 1 : size, &written, nullptr);
+}
+
+void say(const char *format, ...)
+{
+	char line[512];
+	va_list arguments;
+	va_start(arguments, format);
+	const int size = _vsnprintf(line, sizeof(line) - 1, format, arguments);
+	va_end(arguments);
+	line[size < 0 ? sizeof(line) - 1 : size] = 0;
+	// Lines are lines of C strings too, so that the list of expected ones can be made of them.
+	for (char *at = line; *at; ++at)
+		if (*at == '\n' || *at == '\r' || *at == '\\' || *at == '"')
+			*at = '|';
+	if (comparing) {
+		const char *wanted = lines < _countof(expected) - 1 ? expected[lines] : "nothing";
+		++lines;
+		if (!strcmp(line, wanted))
+			return;
+		++different;
+		put("FAIL line %u, not \"%s\": ", lines, wanted);
+	}
+	put("%s\r\n", line);
+}
