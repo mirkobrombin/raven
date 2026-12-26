@@ -625,3 +625,25 @@ std::optional<std::vector<uint8_t>> sorted_trust_list(std::span<const uint8_t> c
 			entries.insert(entries.end(), content.begin() + ptrdiff_t(place->whole.first), content.begin() + ptrdiff_t(place->whole.first + place->whole.second));
 	}
 	table.push_back(uint32_t(entries.size()));
+	const auto before = content.subspan(whole.content, entries_begin - whole.content), others = list.subspan(extensions.content + first.size(), extensions.length - first.size());
+	const auto assembled = [&] {
+		const std::span words(reinterpret_cast<const uint8_t *>(table.data()), table.size() * 4);
+		const auto own = element(sequence, {sorted_name, element(octets, {words})});
+		return element(sequence, {before, entries, element(extension_list, {element(sequence, {own, others})})});
+	};
+	// The offsets count from the list's own beginning, whose length does not depend on them.
+	const size_t shift = first_element(assembled()).content + before.size();
+	for (size_t at = 3; at < table.size(); ++at)
+		table[at] += uint32_t(shift);
+	return assembled();
+}
+
+void register_trust_lists_api(ApiRegistry &registry, KernelContext &context)
+{
+	const auto contexts = std::make_shared<TrustContexts>(context);
+	register_contexts(registry, context, contexts);
+	register_subjects(registry, contexts);
+	register_searches(registry, context, contexts);
+}
+
+}
