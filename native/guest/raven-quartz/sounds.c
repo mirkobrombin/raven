@@ -344,3 +344,96 @@ static HRESULT WINAPI config_get(IAMStreamConfig *face, AM_MEDIA_TYPE **out)
 	sounds *const mine = of_config(face);
 	return !out ? E_POINTER : input_of(&mine->base)->peer ? give_type(mine, 0, out) : VFW_E_NOT_CONNECTED;
 }
+
+static HRESULT WINAPI config_count(IAMStreamConfig *face, int *count, int *size)
+{
+	AM_MEDIA_TYPE *type;
+	if (!count || !size)
+		return E_POINTER;
+	*size = sizeof(AUDIO_STREAM_CONFIG_CAPS);
+	for (*count = 0; give_type(of_config(face), *count, &type) == S_OK; ++*count)
+		delete_type(type);
+	return S_OK;
+}
+
+static HRESULT WINAPI config_caps(IAMStreamConfig *face, int index, AM_MEDIA_TYPE **out, BYTE *caps)
+{
+	if (index < 0)
+		return E_INVALIDARG;
+	if (!out || !caps)
+		return E_POINTER;
+	const HRESULT status = give_type(of_config(face), index, out);
+	if (status != S_OK)
+		return status == VFW_S_NO_MORE_ITEMS ? S_FALSE : status;
+	((AUDIO_STREAM_CONFIG_CAPS *)caps)->guid = MEDIATYPE_Audio;
+	return S_OK;
+}
+
+static IAMStreamConfigVtbl config_table = {config_query, config_reference, config_release, config_set, config_get, config_count, config_caps};
+
+static HRESULT sounds_query_output(converter *self, REFIID iid, void **out)
+{
+	if (!same(iid, &IID_IAMStreamConfig))
+		return E_NOINTERFACE;
+	*out = &((sounds *)self)->config;
+	IAMStreamConfig_AddRef((IAMStreamConfig *)*out);
+	return S_OK;
+}
+
+/* ---- what is kept with a graph ---- */
+
+/* The kind of format is told once. */
+static HRESULT tell_kind(sounds *self, DWORD tag)
+{
+	if (self->tag != WAVE_FORMAT_PCM)
+		return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
+	self->tag = tag;
+	return S_OK;
+}
+
+static sounds *of_bag(IPersistPropertyBag *face) { return CONTAINING_RECORD(face, sounds, bag); }
+static HRESULT WINAPI bag_query(IPersistPropertyBag *face, REFIID iid, void **out) { return query_joint(&of_bag(face)->base.filter.joint, iid, out); }
+static ULONG WINAPI bag_reference(IPersistPropertyBag *face) { return reference_joint(&of_bag(face)->base.filter.joint); }
+static ULONG WINAPI bag_release(IPersistPropertyBag *face) { return release_joint(&of_bag(face)->base.filter.joint); }
+static HRESULT give_class(CLSID *out) { return out ? *out = CLSID_ACMWrapper, S_OK : E_POINTER; }
+static HRESULT WINAPI bag_class(IPersistPropertyBag *face, CLSID *out) { return (void)face, give_class(out); }
+static HRESULT WINAPI bag_new(IPersistPropertyBag *face) { return tell_kind(of_bag(face), WAVE_FORMAT_PCM); }
+
+static HRESULT WINAPI bag_load(IPersistPropertyBag *face, IPropertyBag *from, IErrorLog *log)
+{
+	VARIANT value;
+	if (!from)
+		return E_POINTER;
+	V_VT(&value) = VT_I4;
+	V_I4(&value) = 0;
+	const HRESULT status = IPropertyBag_Read(from, L"AcmId", &value, log);
+	return FAILED(status) ? status : tell_kind(of_bag(face), V_I4(&value));
+}
+
+static HRESULT WINAPI bag_save(IPersistPropertyBag *face, IPropertyBag *to, BOOL clean, BOOL all) { return (void)face, (void)to, (void)clean, (void)all, E_NOTIMPL; }
+static IPersistPropertyBagVtbl bag_table = {bag_query, bag_reference, bag_release, bag_class, bag_new, bag_load, bag_save};
+
+/* A version in letters, then the size of the rest and the kind of format. */
+typedef struct {
+	WCHAR version[12];
+	DWORD size, tag;
+} kept_sounds;
+
+static sounds *of_saved(IPersistStream *face) { return CONTAINING_RECORD(face, sounds, saved); }
+static HRESULT WINAPI saved_query(IPersistStream *face, REFIID iid, void **out) { return query_joint(&of_saved(face)->base.filter.joint, iid, out); }
+static ULONG WINAPI saved_reference(IPersistStream *face) { return reference_joint(&of_saved(face)->base.filter.joint); }
+static ULONG WINAPI saved_release(IPersistStream *face) { return release_joint(&of_saved(face)->base.filter.joint); }
+static HRESULT WINAPI saved_class(IPersistStream *face, CLSID *out) { return (void)face, give_class(out); }
+static HRESULT WINAPI saved_dirty(IPersistStream *face) { return (void)face, S_FALSE; }
+
+static HRESULT WINAPI saved_load(IPersistStream *face, IStream *from)
+{
+	kept_sounds kept;
+	ULONG got = 0;
+	if (!from)
+		return E_POINTER;
+	const HRESULT status = IStream_Read(from, &kept, sizeof kept, &got);
+	if (FAILED(status))
+		return status;
+	return got == sizeof kept && kept.size == sizeof kept - FIELD_OFFSET(kept_sounds, size) ? tell_kind(of_saved(face), LOWORD(kept.tag)) : E_FAIL;
+}
