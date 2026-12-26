@@ -314,3 +314,18 @@ private:
 };
 
 }
+
+void register_color_profile_api(ApiRegistry &registry, KernelContext &context)
+{
+	for (const bool wide : {true, false}) {
+		const ColorProfiles profiles(context, wide);
+		const std::string letter = wide ? "W" : "A";
+		registry.add("GetColorDirectory" + letter, 3, [profiles](ApiCall &call) { profiles.directory(call); });
+		registry.add("GetStandardColorSpaceProfile" + letter, 4, [profiles](ApiCall &call) { profiles.standard(call); });
+		registry.add("EnumColorProfiles" + letter, 5, [profiles](ApiCall &call) { profiles.list(call); });
+		registry.add("InstallColorProfile" + letter, 2, [profiles](ApiCall &call) { profiles.install(call); });
+		registry.add("UninstallColorProfile" + letter, 3, [profiles](ApiCall &call) { profiles.uninstall(call); });
+	}
+}
+
+}
