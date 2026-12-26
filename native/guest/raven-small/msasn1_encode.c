@@ -358,3 +358,84 @@ static char *put_digits(char *at, unsigned value, int digits)
 		at[index] = (char)('0' + value % 10);
 	return at + digits;
 }
+
+static char *put_zone(char *at, BOOL universal, int minutes)
+{
+	if (universal)
+		*at++ = 'Z';
+	else if (minutes) {
+		const unsigned size = minutes < 0 ? -minutes : minutes;
+		*at++ = minutes < 0 ? '-' : '+';
+		at = put_digits(put_digits(at, size / 60, 2), size % 60, 2);
+	}
+	return at;
+}
+
+int ASN1 ASN1BEREncGeneralizedTime(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1generalizedtime_t *value)
+{
+	char text[40], *at = put_digits(text, value->year, 4);
+	at = put_digits(put_digits(put_digits(at, value->month, 2), value->day, 2), value->hour, 2);
+	at = put_digits(put_digits(at, value->minute, 2), value->second, 2);
+	if (value->millisecond) {
+		*at++ = '.';
+		at = put_digits(at, value->millisecond, 3);
+		while (at[-1] == '0')
+			--at;
+	}
+	at = put_zone(at, value->universal, value->diff);
+	return put_text(encoding, tag, (ASN1uint32_t)(at - text), text);
+}
+
+int ASN1 ASN1BEREncUTCTime(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1utctime_t *value)
+{
+	char text[32], *at = put_digits(put_digits(put_digits(text, value->year, 2), value->month, 2), value->day, 2);
+	at = put_digits(put_digits(put_digits(at, value->hour, 2), value->minute, 2), value->second, 2);
+	at = put_zone(at, value->universal, value->diff);
+	return put_text(encoding, tag, (ASN1uint32_t)(at - text), text);
+}
+
+static BOOL has_bit(const ASN1octet_t *value, ASN1uint32_t place)
+{
+	return value[place / 8] >> (7 - place % 8) & 1;
+}
+
+/* The zeros at the end of a list of named bits say nothing. */
+int WINAPI ASN1BEREncRemoveZeroBits2(ASN1uint32_t *bits, ASN1octet_t *value, ASN1uint32_t least);
+int ASN1 ASN1BEREncRemoveZeroBits2(ASN1uint32_t *bits, ASN1octet_t *value, ASN1uint32_t least)
+{
+	while (*bits > least && !has_bit(value, *bits - 1))
+		--*bits;
+	return TRUE;
+}
+
+int ASN1 ASN1BEREncRemoveZeroBits(ASN1uint32_t *bits, ASN1octet_t *value)
+{
+	return ASN1BEREncRemoveZeroBits2(bits, value, 0);
+}
+
+/* The elements of a set, which the distinguished rules put in the order of their bytes. */
+int ASN1 ASN1CEREncBeginBlk(ASN1encoding_t encoding, ASN1blocktype_e kind, void **made)
+{
+	(void)kind;
+	block *const own = take_memory(sizeof *own);
+	*made = own;
+	if (!own)
+		return refuse_encoding(encoding, ASN1_ERR_MEMORY);
+	own->target = encoding;
+	own->sorted = encoding->eRule == ASN1_BER_RULE_DER;
+	return TRUE;
+}
+
+int ASN1 ASN1CEREncNewBlkElement(void *data, ASN1encoding_t *made)
+{
+	block *const own = data;
+	if (own->current) {
+		ASN1_FreeEncoded(own->current, own->current->buf);
+		own->current->len = own->current->dwFlags = 0;
+		if (!ASN1BEREncCheck(own->current, 1))
+			return FALSE;
+	} else if (ASN1_CreateEncoder(own->target->module, &own->current, NULL, 0, own->target) < 0)
+		return refuse_encoding(own->target, ASN1_ERR_MEMORY);
+	*made = own->current;
+	return TRUE;
+}
