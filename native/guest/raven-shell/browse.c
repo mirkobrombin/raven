@@ -70,8 +70,6 @@ static PIDLIST_ABSOLUTE browse(HWND owner, PCIDLIST_ABSOLUTE root, const WCHAR *
 	if (callback && window)
 		callback(window, BFFM_INITIALIZED, 0, data);
 	dialog->options = FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
-	/* A folder chosen here is as often one to write into, which the program could not be told apart from one to read. */
-	dialog->writable = TRUE;
 	copy_text(dialog->title, ARRAYSIZE(dialog->title), title);
 	copy_text(dialog->ok_label, ARRAYSIZE(dialog->ok_label), state.label);
 	copy_text(dialog->dir, MAX_PATH, state.selected);

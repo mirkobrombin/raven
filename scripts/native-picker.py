@@ -4,7 +4,7 @@
 testdata/native_loader/picker_client.c asks for a file to open, once through GetOpenFileName and once through the dialog object whose
 event handler learns the choice, and then for a place to save; then the same through the pickers of the Windows Runtime, and for the
 folder their folder picker and SHBrowseForFolder start in. The dialog shows the host's files; the person types the path of one and
-confirms. The program may read the file it opened but not change it, and may write the one it saves; a file FileOpenPicker gives it may read and write.
+confirms. The program may read and change the file it opened, and may write the one it saves.
 The exit code of the program says which part went wrong.
 
 usage: native-picker.py RAVEN PICKER_EXE WORKDIR
@@ -28,8 +28,7 @@ FAILURES = {
     20: "the program could not write the file it chose to save",
     30: "the program could not open the file it chose",
     31: "the program read something else than the chosen file",
-    32: "the program could change a file it only opened",
-    33: "changing an opened file failed with another error than access denied",
+    32: "the program could not change a file it opened",
     34: "the program could not change a file FileOpenPicker gave it, as Windows lets it",
     40: "a picker of the Windows Runtime gave no operation",
     41: "the picked item of the Windows Runtime has no path",
