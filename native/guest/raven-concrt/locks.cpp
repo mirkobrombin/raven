@@ -366,3 +366,98 @@ size_t event::wait(unsigned int milliseconds)
 	event *self = this;
 	return wait_for_multiple(&self, 1, true, milliseconds);
 }
+
+size_t event::wait_for_multiple(event **events, size_t count, bool all, unsigned int milliseconds)
+{
+	if (!events)
+		throw std::invalid_argument("pEvents");
+	if (!count)
+		return 0;
+	for (size_t index = 0; index < count; ++index)
+		if (!events[index])
+			throw std::invalid_argument("pEvents");
+	ThreadContext *context = current_context();
+	EventWaiter one;
+	EventWaiter *waiters = count == 1 ? &one : new EventWaiter[count];
+	EventWait wait{{context, nullptr, 0}, SRWLOCK_INIT, all ? count : 1, COOPERATIVE_WAIT_TIMEOUT};
+	for (size_t index = 0; index < count; ++index) {
+		Signal &signal = as<Signal>(events[index]);
+		EventWaiter &waiter = waiters[index];
+		waiter.context = context;
+		waiter.ready = 0;
+		waiter.signal = &signal;
+		waiter.wait = &wait;
+		waiter.index = index;
+		Guard hold(signal.guard);
+		if (signal.is_set) {
+			tell_event(waiter);
+		} else {
+			waiter.next = signal.waiters;
+			signal.waiters = &waiter;
+		}
+	}
+	const bool done = context->wait(wait.done, milliseconds);
+	// Whoever tells a waiter holds its event's lock, so none is used any more once it was looked for under that lock.
+	for (size_t index = 0; index < count; ++index) {
+		Signal &signal = *waiters[index].signal;
+		Guard hold(signal.guard);
+		for (Waiter **link = &signal.waiters; *link; link = &(*link)->next)
+			if (*link == &waiters[index]) {
+				*link = waiters[index].next;
+				break;
+			}
+	}
+	if (waiters != &one)
+		delete[] waiters;
+	if (!done && !wait.done.ready)
+		return COOPERATIVE_WAIT_TIMEOUT;
+	return wait.which;
+}
+
+namespace details {
+
+_NonReentrantBlockingLock::_NonReentrantBlockingLock()
+{
+	static_assert(sizeof(_M_criticalSection) >= sizeof(CRITICAL_SECTION));
+	InitializeCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+_NonReentrantBlockingLock::~_NonReentrantBlockingLock()
+{
+	DeleteCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+void _NonReentrantBlockingLock::_Acquire()
+{
+	EnterCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+bool _NonReentrantBlockingLock::_TryAcquire()
+{
+	return TryEnterCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection)) != 0;
+}
+
+void _NonReentrantBlockingLock::_Release()
+{
+	LeaveCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+_ReentrantBlockingLock::_ReentrantBlockingLock()
+{
+	InitializeCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+_ReentrantBlockingLock::~_ReentrantBlockingLock()
+{
+	DeleteCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+void _ReentrantBlockingLock::_Acquire()
+{
+	EnterCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection));
+}
+
+bool _ReentrantBlockingLock::_TryAcquire()
+{
+	return TryEnterCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(_M_criticalSection)) != 0;
+}
